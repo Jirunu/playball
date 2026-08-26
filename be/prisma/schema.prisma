@@ -11,3 +11,37 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+
+model ChainEvent {
+  id          BigInt   @id @default(autoincrement())
+  chainId     Int
+  blockNumber BigInt
+  blockHash   String
+  txHash      String
+  logIndex    Int
+  address     String
+  eventName   String
+  args        Json
+  observedAt  DateTime @default(now())
+
+  @@unique([chainId, txHash, logIndex])
+  @@index([eventName, blockNumber])
+  @@index([blockNumber, logIndex])
+  @@map("chain_events")
+}
+
+model IndexerCursor {
+  id                 String   @id
+  lastProcessedBlock BigInt
+  updatedAt          DateTime @updatedAt
+
+  @@map("indexer_cursors")
+}
+
+model DemoItem {
+  id             String   @id
+  committedCount Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  @@map("demo_items")
+}
