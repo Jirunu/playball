@@ -2,6 +2,9 @@
 
 스마트 컨트랙트 개발 워크스페이스입니다. **Hardhat 2 + TypeScript** 기반입니다.
 
+컨트랙트는 백엔드의 하위 산출물이 아니라 도메인 **규칙의 원본**이므로 저장소 최상위에 둔다.
+로컬 노드는 체인 ID **31337** 로 띄운다.
+
 ## 사전 준비
 
 Node **22.x** 가 필요합니다 (`.nvmrc` 참고). `engine-strict=true` 이므로 다른 버전이면 설치가 막힙니다.
@@ -31,6 +34,17 @@ Invoke-RestMethod -Uri http://127.0.0.1:8545 -Method Post -ContentType applicati
 
 `result` 가 `0x7a69` (= 31337) 이면 정상입니다.
 
+### 컨테이너로 띄우기 (아직 미완)
+
+`infra/docker-compose.yml` 에 `chain` 프로필이 정의돼 있습니다.
+
+```powershell
+docker compose -f infra/docker-compose.yml --profile chain up -d
+```
+
+> ⚠️ 이 서비스는 `build: ../contracts` 로 **`contracts/Dockerfile` 을 필요로 하는데 아직 없습니다.**
+> 컨테이너 기동은 별도 티켓(S15P21A503-32)에서 다룹니다. 그때까지는 위의 `pnpm chain:node` 를 쓰세요.
+
 ## 이 패키지 안에서 쓰는 명령
 
 ```powershell
@@ -53,6 +67,10 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 
 > `contracts/contracts/` 로 한 겹 더 들어가는 구조는 Hardhat 기본 레이아웃입니다.
 > 바깥 `contracts/` 는 pnpm 워크스페이스 패키지, 안쪽 `contracts/` 는 `.sol` 소스 폴더입니다.
+
+## 테스트 픽스처 공유
+
+정산·미리보기 산식 테스트는 `packages/test-vectors` 의 픽스처를 백엔드와 공유한다. (규칙 1)
 
 ## 참고
 
