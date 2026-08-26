@@ -3,12 +3,22 @@
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
+  "private": true,
+  "engines": {
+    "node": ">=22 <23",
+    "pnpm": ">=10"
+  },
   "scripts": {
     "dev": "pnpm --filter be start:dev",
     "migrate": "pnpm --filter be prisma migrate dev",
+    "generate": "pnpm --filter be prisma generate",
+    "lint": "pnpm --filter be lint",
+    "typecheck": "pnpm --filter be exec tsc --noEmit",
     "replay": "pnpm --filter be replay",
     "depcruise": "pnpm --filter be depcruise",
     "test": "pnpm --filter be test",
+    "fe:dev": "pnpm --filter fe dev",
+    "fe:build": "pnpm --filter fe build",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
     "infra:down": "docker compose -f infra/docker-compose.yml down"
   },
