@@ -12,6 +12,7 @@
   "scripts": {
     "chain:node": "hardhat node --hostname 127.0.0.1 --port 8545",
     "compile": "hardhat compile",
+    "deploy:demo": "hardhat run scripts/deploy-demo.ts --network localhost",
     "test": "hardhat test",
     "clean": "hardhat clean",
     "typecheck": "hardhat compile && tsc --noEmit"
