@@ -1,4 +1,8 @@
-﻿packages:
+packages:
   - "be"
   - "fe"
   - "packages/*"
+allowBuilds:
+  '@prisma/engines': false
+  prisma: false
+  unrs-resolver: false
