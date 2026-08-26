@@ -1,6 +1,7 @@
 packages:
   - "be"
   - "fe"
+  - "contracts"
   - "packages/*"
 allowBuilds:
   '@prisma/engines': false
