@@ -1,0 +1,20 @@
+stages: [verify]
+
+backend-verify:
+  stage: verify
+  image: node:22
+  rules:
+  - changes:
+      - "be/**/*"
+      - "packages/**/*"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".gitlab-ci.yml"
+  before_script:
+    - corepack enable && pnpm i --frozen-lockfile
+  script:
+    - pnpm lint
+    - pnpm typecheck
+    - pnpm depcruise
+    - pnpm test
