@@ -34,26 +34,26 @@ Add-Content $PROFILE 'fnm env --use-on-cd --shell powershell | Out-String | Invo
 
 ```powershell
 fnm install 22
-cd be
+fnm default 22
 node -v                        # v22.x 확인
 ```
 
 ## 세팅 절차
 
-### 1. 클론 및 의존성 설치
+### 1. 클론
 
 ```powershell
 git clone <저장소 주소>
 cd S15P21A503
 git config --global core.autocrlf false     # .gitattributes가 줄바꿈을 관리합니다
-pnpm i
 ```
 
-### 2. pnpm 버전 맞추기
+### 2. pnpm 준비 및 의존성 설치
 
 ```powershell
 corepack enable
 pnpm -v                        # 10.x 확인
+pnpm i
 ```
 
 `package.json`의 `packageManager` 필드에 적힌 버전이 자동으로 활성화됩니다.

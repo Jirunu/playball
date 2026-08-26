@@ -13,7 +13,7 @@
     "migrate": "pnpm --filter be prisma migrate dev",
     "generate": "pnpm --filter be prisma generate",
     "lint": "pnpm --filter be lint",
-    "typecheck": "pnpm --filter be exec tsc --noEmit",
+    "typecheck": "pnpm -r typecheck",
     "replay": "pnpm --filter be replay",
     "depcruise": "pnpm --filter be depcruise",
     "test": "pnpm --filter be test",
