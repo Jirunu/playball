@@ -1,0 +1,24 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: dev
+      POSTGRES_PASSWORD: dev
+      POSTGRES_DB: app
+    ports: [ "5442:5432" ]
+    volumes: [ dbdata:/var/lib/postgresql/data ]
+  db-test:
+    # 통합 테스트 전용
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+      POSTGRES_DB: app_test
+    ports: [ "5443:5432" ]
+  chain:
+    # hardhat 로컬 노드
+    build: ../contracts # infra/ 기준 상대 경로
+    ports: [ "8545:8545" ]
+    profiles: [ "chain" ]
+volumes:
+  dbdata:

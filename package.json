@@ -1,0 +1,19 @@
+{
+  "name": "S15P21A503",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "pnpm --filter be start:dev",
+    "migrate": "pnpm --filter be prisma migrate dev",
+    "replay": "pnpm --filter be replay",
+    "depcruise": "pnpm --filter be depcruise",
+    "test": "pnpm --filter be test",
+    "infra:up": "docker compose -f infra/docker-compose.yml up -d",
+    "infra:down": "docker compose -f infra/docker-compose.yml down"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "packageManager": "pnpm@10.34.5"
+}
