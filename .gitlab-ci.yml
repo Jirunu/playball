@@ -27,6 +27,7 @@ backend-verify:
     - pnpm generate
     - apt-get update -qq && apt-get install -y -qq postgresql-client
     - PGPASSWORD=test psql -h db-test -U test -d app_test -c "CREATE DATABASE prisma_shadow;"
+    - pnpm --filter be exec prisma migrate deploy
   script:
     - pnpm lint
     - pnpm typecheck
