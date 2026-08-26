@@ -22,6 +22,17 @@ cp .env.example .env   # 이미 .env는 만들어져 있음 — 값만 채우면
 
 카카오/네이버 OAuth 로그인 기능은 제거되어 더 이상 필요한 환경변수가 아닙니다.
 
+## 로컬 실행 (Docker)
+
+로컬에 이미 떠 있는 MySQL(포트 3306)에 앱 컨테이너가 `host.docker.internal`로 접속합니다.
+`.env`의 `DB_USERNAME`/`DB_PASSWORD` 계정이 해당 MySQL에 미리 만들어져 있어야 합니다.
+
+```bash
+docker compose up --build
+```
+
+`http://localhost:8000` 에서 확인.
+
 ⚠️ 기존에 하드코딩돼 있던 값들은 원작자의 실제 계정 정보로 보이므로
 **재사용하지 말고, 각자 새로 발급받은 값을 사용할 것.**
 
