@@ -34,3 +34,7 @@ Node 는 **22.x** 로 고정한다(`.nvmrc` + `engines`). pnpm 은 `packageManag
 ## 환경 세팅
 
 [백엔드 환경 세팅 가이드](./docs/SETUP.md)
+
+## 설계 근거
+
+되돌리기 어려운 결정은 [ADR](./docs/adr/) 에 기록한다.
