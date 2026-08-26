@@ -14,4 +14,4 @@ import { envSchema } from './common/config/env.schema';
   controllers: [AppController],
   providers: [AppService],
 })
-export class AppModule { }
+export class AppModule {}
