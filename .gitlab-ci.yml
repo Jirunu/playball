@@ -1,6 +1,15 @@
 stages: [verify]
 
 backend-verify:
+  services:
+    - name: postgres:16-alpine
+      alias: db-test
+  variables:
+    POSTGRES_USER: test
+    POSTGRES_PASSWORD: test
+    POSTGRES_DB: app_test
+    DATABASE_URL: "postgresql://test:test@db-test:5432/app_test"
+    
   stage: verify
   image: node:22
   rules:
@@ -13,6 +22,7 @@ backend-verify:
       - ".gitlab-ci.yml"
   before_script:
     - corepack enable && pnpm i --frozen-lockfile
+    - pnpm generate
   script:
     - pnpm lint
     - pnpm typecheck
