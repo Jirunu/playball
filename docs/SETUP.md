@@ -54,9 +54,12 @@ git config --global core.autocrlf false     # .gitattributes가 줄바꿈을 관
 corepack enable
 pnpm -v                        # 10.x 확인
 pnpm i
+pnpm generate                  # Prisma Client 생성
 ```
 
 `package.json`의 `packageManager` 필드에 적힌 버전이 자동으로 활성화됩니다.
+
+`pnpm generate`를 빼먹으면 `pnpm typecheck`가 `Cannot find module '../../generated/prisma/client'`로 실패합니다. Prisma Client는 생성물이라 저장소에 없고, `pnpm i`가 만들어주지도 않습니다. DB 연결은 필요 없으니 이 시점에 돌려두면 됩니다.
 
 ### 3. 컨테이너 기동
 
