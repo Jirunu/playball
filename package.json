@@ -10,8 +10,8 @@
   },
   "scripts": {
     "dev": "pnpm --filter be start:dev",
-    "migrate": "pnpm --filter be prisma migrate dev",
-    "generate": "pnpm --filter be prisma generate",
+    "migrate": "pnpm --filter be exec prisma migrate dev",
+    "generate": "pnpm --filter be exec prisma generate",
     "lint": "pnpm --filter be lint",
     "typecheck": "pnpm --filter be exec tsc --noEmit",
     "replay": "pnpm --filter be replay",
