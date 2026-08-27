@@ -9,8 +9,12 @@ export interface NormalizedChainEvent {
   logIndex: number;
   address: string;
   eventName: string;
-  // Prisma 의 Json 필드는 bigint 를 받지 못한다.
-  // 어댑터가 여기 담기 전에 string 으로 정규화한다.
+  // 값의 모양은 어댑터가 맞춘다. 인덱서와 핸들러는 이 규약만 믿는다.
+  //   uint*/int*  -> 10진수 string  (Prisma Json 도 PostgreSQL BIGINT 도 uint256 을 못 담는다)
+  //   bytes32     -> 0x + 64자 hex  (임의의 32바이트가 항상 유효한 utf8 은 아니므로 디코딩하지 않는다)
+  //   address     -> 0x + 40자 hex
+  // 목 어댑터는 테스트 가독성을 위해 더 짧은 값을 쓰기도 한다.
+  // 그래서 핸들러는 id 의 "모양" 에 의존하면 안 된다 — 불투명한 문자열로만 다룬다.
   args: Record<string, unknown>;
 }
 
