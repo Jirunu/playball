@@ -8,7 +8,10 @@ export const demoCommittedHandler: ProjectionHandler = async (tx, event) => {
 
   await tx.demoItem.upsert({
     where: { id: itemId },
-    create: { id: itemId, committedCount: 1 },
-    update: { committedCount: { increment: 1 } },
+    create: { id: itemId, committedCount: 1, lastBlock: event.blockNumber },
+    update: {
+      committedCount: { increment: 1 },
+      lastBlock: event.blockNumber,
+    },
   });
 };
