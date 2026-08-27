@@ -3,7 +3,7 @@
 ## 브랜치 전략
 
 ```text
-main
+master
 └── develop
     ├── feature/*
     ├── bugfix/*
@@ -12,11 +12,11 @@ main
     └── chore/*
 ```
 
-- `main`: 배포 가능한 안정 버전
+- `master`: 배포 가능한 안정 버전 (저장소 기본 브랜치)
 - `develop`: 개발 통합 브랜치
 - `feature/*`: 신규 기능 개발
 - `bugfix/*`: 일반 버그 수정
-- `hotfix/*`: 운영 또는 `main` 기준 긴급 버그 수정
+- `hotfix/*`: 운영 또는 `master` 기준 긴급 버그 수정
 - `docs/*`: 문서 변경
 - `chore/*`: 설정, 의존성, CI 등 유지보수 작업
 
@@ -31,10 +31,10 @@ main
 예시:
 
 ```text
-feature/S15P11A502-23-oauth-login
-bugfix/S15P11A502-81-token-expiration
-hotfix/S15P11A502-105-login-failure
-docs/S15P11A502-17-readme
+feature/S15P21A503-23-oauth-login
+bugfix/S15P21A503-81-token-expiration
+hotfix/S15P21A503-105-login-failure
+docs/S15P21A503-17-readme
 ```
 
 - 작업 성격에 맞는 브랜치 prefix를 사용한다.
@@ -47,12 +47,18 @@ docs/S15P11A502-17-readme
 - PR은 Merge Commit 방식으로 병합한다.
 - 기능 단위의 브랜치와 변경 이력을 보존한다.
 - 일반 작업은 `develop`으로 병합한다.
-- 배포 또는 시연 시 `develop`을 `main`으로 병합한다.
-- `hotfix`는 `main` 병합 후 동일 변경을 `develop`에도 반영한다.
+- 배포 또는 시연 시 `develop`을 `master`로 병합한다.
+- `hotfix`는 `master` 병합 후 동일 변경을 `develop`에도 반영한다.
+
+> ⚠️ **GitLab 프로젝트 설정의 Squash commits 기본값이 켜져 있다.**
+> 그대로 병합하면 커밋이 하나로 합쳐져 위 규칙이 지켜지지 않는다.
+> 병합 화면에서 **Squash 체크를 해제한다.**
+>
+> 근본 해결은 설정을 바꾸는 것이다 — Settings › Merge requests › Squash commits › *Do not allow* 또는 *Off by default*.
 
 ## Branch Protection
 
-`main`, `develop` 브랜치에는 다음 규칙을 적용한다.
+`master`, `develop` 브랜치에는 다음 규칙을 적용한다.
 
 - 직접 push를 금지한다.
 - PR을 통해서만 병합할 수 있다.
@@ -81,9 +87,9 @@ docs/S15P11A502-17-readme
 예시:
 
 ```text
-feat: [S15P11A502-23] OAuth 로그인 구현
-fix: [S15P11A502-81] 토큰 만료 처리 오류 수정
-docs: [S15P11A502-17] 실행 방법 문서 추가
+feat: [S15P21A503-23] OAuth 로그인 구현
+fix: [S15P21A503-81] 토큰 만료 처리 오류 수정
+docs: [S15P21A503-17] 실행 방법 문서 추가
 ```
 
 - 하나의 커밋은 하나의 목적만 가진다.
@@ -102,28 +108,16 @@ docs: [S15P11A502-17] 실행 방법 문서 추가
 ### PR 제목
 
 ```text
-[S15P11A502-23] OAuth 로그인 구현
+[S15P21A503-23] OAuth 로그인 구현
 ```
 
 ### PR template
 
-```markdown
-## 관련 Issue
-- Closes S15P11A502-23
+저장소의 [`.gitlab/merge_request_templates/default.md`](../.gitlab/merge_request_templates/default.md) 를 쓴다.
+MR 생성 화면에서 자동으로 채워진다.
 
-## 작업 내용
-- 구현한 기능 또는 수정한 문제를 작성합니다.
-
-## 주요 변경 사항
-- 변경된 API, DB, 화면, 설정 등을 작성합니다.
-
-## 테스트
-- [ ] 단위 테스트 통과
-- [ ] 빌드 통과
-- [ ] 최종 PR 작성 직전 린트 및 타입체크 1회 통과
-- [ ] 수동 테스트 완료
-
-```
+문서에 템플릿을 복사해 두면 실물과 어긋나므로 여기서는 링크만 둔다.
+항목을 바꿔야 하면 템플릿 파일을 고친다.
 
 ### Merge 조건
 
