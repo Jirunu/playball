@@ -34,16 +34,38 @@ Invoke-RestMethod -Uri http://127.0.0.1:8545 -Method Post -ContentType applicati
 
 `result` 가 `0x7a69` (= 31337) 이면 정상입니다.
 
-### 컨테이너로 띄우기 (아직 미완)
+### 컨테이너로 띄우기
 
-`infra/docker-compose.yml` 에 `chain` 프로필이 정의돼 있습니다.
+터미널을 점유하지 않고 띄우는 방법입니다. `infra/docker-compose.yml` 의 `chain` 서비스가
+이 폴더의 `Dockerfile` 로 이미지를 만듭니다.
 
 ```powershell
 docker compose -f infra/docker-compose.yml --profile chain up -d
+docker compose -f infra/docker-compose.yml --profile chain ps    # Up (healthy) 확인
 ```
 
-> ⚠️ 이 서비스는 `build: ../contracts` 로 **`contracts/Dockerfile` 을 필요로 하는데 아직 없습니다.**
-> 컨테이너 기동은 별도 티켓(S15P21A503-32)에서 다룹니다. 그때까지는 위의 `pnpm chain:node` 를 쓰세요.
+`chain` 은 **profile 로 묶여 있어** 그냥 `up -d` 하면 뜨지 않습니다. DB만 필요한 사람이
+체인까지 받지 않게 하려는 의도이므로, `--profile chain` 을 반드시 붙이세요.
+
+노출 포트·chainId·계정 20개는 `pnpm chain:node` 와 완전히 동일합니다.
+배포 스크립트도 그대로 붙습니다.
+
+```powershell
+pnpm chain:deploy:demo
+```
+
+몇 가지 알아둘 점:
+
+- **둘 중 하나만 쓰세요.** `pnpm chain:node` 와 컨테이너는 같은 호스트 8545를 잡습니다.
+- 컨테이너를 내리면(`down`) **체인이 초기화됩니다.** 상태를 볼륨에 남기지 않습니다.
+  다시 띄웠다면 `pnpm chain:deploy:demo` 를 다시 실행하세요.
+- 이미지의 `HEALTHCHECK` 가 10초마다 `eth_chainId` 를 쏴서 `0x7a69` 인지 확인합니다.
+  `ps` 에 `healthy` 로 보이면 RPC가 실제로 응답하고 있다는 뜻입니다.
+- 의존성은 저장소 루트의 `pnpm-lock.yaml` 로 고정해 설치합니다. 그래서 빌드 컨텍스트가
+  `contracts/` 가 아니라 **저장소 루트**입니다 (`context: ..`).
+  컨테이너의 hardhat 버전이 여러분 로컬과 어긋나지 않습니다.
+
+로컬 개발용 이미지입니다. 테스트넷·운영에 쓰라고 만든 것이 아닙니다.
 
 ## 이 패키지 안에서 쓰는 명령
 

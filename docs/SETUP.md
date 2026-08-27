@@ -73,6 +73,46 @@ docker compose -f infra/docker-compose.yml ps
 | `infra-db-1` | **5442** | 개발용 |
 | `infra-db-test-1` | **5443** | 통합 테스트용 |
 
+### 3-1. 로컬 체인 기동 (선택)
+
+블록체인 연동 작업을 할 때만 필요합니다. 체인은 `chain` **profile** 로 묶여 있어서
+위의 `up -d` 만으로는 뜨지 않습니다. `--profile chain` 을 붙여야 합니다.
+
+```powershell
+docker compose -f infra/docker-compose.yml --profile chain up -d
+docker compose -f infra/docker-compose.yml --profile chain ps
+```
+
+`infra-chain-1` 이 `Up (healthy)` 가 되면 `127.0.0.1:8545` 에 chainId **31337** 인
+Hardhat 노드가 뜬 것입니다. 첫 빌드는 이미지를 만들어야 해서 1~2분 걸리고, 그 다음부터는
+몇 초면 뜹니다.
+
+확인:
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8545 -Method Post -ContentType application/json `
+  -Body '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'
+```
+
+`result` 가 `0x7a69` (= 31337) 이면 정상입니다. 이 확인은 컨테이너의 `HEALTHCHECK` 가
+10초마다 자동으로 수행하므로, `ps` 의 `healthy` 표시로 갈음해도 됩니다.
+
+> ⚠️ **`pnpm chain:node` 와 동시에 쓸 수 없습니다.** 둘 다 호스트 8545를 잡으므로
+> 하나만 띄우세요. 컨테이너 쪽을 쓰다가 터미널 방식으로 바꾸려면 먼저 내려야 합니다.
+>
+> ```powershell
+> docker compose -f infra/docker-compose.yml --profile chain down
+> ```
+
+체인은 **컨테이너를 내리면 초기화됩니다.** 배포해 둔 컨트랙트가 사라지므로,
+다시 띄운 뒤에는 배포를 한 번 더 하세요. 배포 스크립트는 터미널 방식과 동일합니다.
+
+```powershell
+pnpm chain:deploy:demo
+```
+
+컨트랙트 자체에 대한 설명은 `contracts/README.md` 를 보세요.
+
 ### 4. 환경변수
 
 ```powershell
