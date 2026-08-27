@@ -78,11 +78,12 @@
 무관하게 자유 서술을 허용한다 — 단, **환각(hallucination) 방지 원칙(아래)은
 예외 없이 적용**한다.
 
-**데이터 소스**: KBO 사이트 박스스코어(이닝별 스코어·결승타·투수 기록 등) 직접
-스크래핑은 보류한다(사유: 아래 "데이터 소스"의 kbo-scraper robots.txt 이슈 참고 —
-같은 문제가 반복되는 걸 피하기 위해 확장하지 않기로 함). 대신 **Naver 뉴스 검색
-API**(네이버 공식 제공 API. KBO 사이트를 직접 크롤링하는 게 아니므로 robots.txt와
-무관)로 경기 종료 후 발행되는 리뷰 기사를 검색해 근거 자료로 쓴다.
+**데이터 소스**: kbo-scraper의 박스스코어 엔드포인트(`/api/game-schedule/{gameKey}/boxscore`
+— 결승타·홈런·2루타·실책·병살타 등 이닝별 사실 텍스트, 자세한 내용은
+`ai/kbo-scraper/docs/box-score-data-source.md` 참고)와 **Naver 뉴스 검색 API**(네이버
+공식 제공 API, 경기 종료 후 발행되는 리뷰 기사)를 함께 근거 자료로 쓴다. 박스스코어를
+`/recap` 파이프라인에 정확히 어떻게 결합할지(뉴스 스니펫과의 우선순위, 팀 구분 처리 등)는
+아직 설계 확정 전이며 별도 작업으로 진행한다.
 
 **파이프라인**:
 1. **기사 검색** — `GET https://openapi.naver.com/v1/search/news.json`,
@@ -122,25 +123,16 @@ API**(네이버 공식 제공 API. KBO 사이트를 직접 크롤링하는 게 �
 
 ## 데이터 소스
 
-- **경기 일정/결과**: `kbo-scraper`(GitHub, colabear754) 기반. KBO 공식 사이트의
-  `/Schedule/Schedule.aspx` 경로를 크롤링. Spring Boot 기반 REST API로 일정과
-  결과(`homeScore`, `awayScore`, `gameStatus`)를 함께 제공. 개인 학습용 토이
-  프로젝트이므로 상업적 이용 금지 조건 준수, 서버 부하 주의.
-  ⚠️ **미해결 이슈 (2026-08-25 확인)**: README에는 "robots.txt 허용 확인됨"이라
-  적혀 있으나, 실제 `https://www.koreabaseball.com/robots.txt`를 재확인한 결과
-  `User-agent: *` 규칙이 `Disallow: /`(사이트 전체 차단)이고, 명시적으로 허용된
-  건 Googlebot/Yeti/Daumoa/Bingbot 4개 봇의 `/ws/` 제외 경로뿐이었음. Playwright로
-  크롤링하는 kbo-scraper는 이 4개 봇으로 식별되지 않으므로 현재 기준으로는 비허용
-  상태로 보임(정책이 바뀌었거나 원저작자 확인 시점과 다를 수 있음). **AI 파트
-  범위를 넘는 문제라 팀/멘토와 별도로 논의해 해결 방향을 정하기로 함.** 이 이슈
-  때문에 박스스코어 등 추가 스크래핑 확장은 보류하고, `/recap`은 Naver 뉴스 API
-  방식으로 대체(아래).
+- **경기 일정/결과/박스스코어**: `kbo-scraper`(GitHub, colabear754 기반 포크) 기반.
+  Spring Boot REST API로 일정·결과(`homeScore`, `awayScore`, `gameStatus`)와
+  박스스코어(결승타·홈런·2루타·실책·병살타 등, `/api/game-schedule/{gameKey}/boxscore`)를
+  제공한다. 데이터 소스·접근 방식의 상세 내용과 결정 배경은
+  `ai/kbo-scraper/docs/box-score-data-source.md`, `ai/decisions/0001-kbo-scraper-robots-risk-accepted.md`
+  참고. 개인 학습용 토이 프로젝트 기반이므로 상업적 이용 금지 조건 준수, 서버 부하 주의.
 - **경기 리뷰 텍스트** (`/recap`용): Naver 뉴스 검색 API
-  (`openapi.naver.com/v1/search/news.json`). 네이버가 공식 제공하는 검색 API라
-  KBO 사이트를 직접 크롤링하지 않으므로 위 robots.txt 이슈와 무관. 응답의
+  (`openapi.naver.com/v1/search/news.json`). 네이버가 공식 제공하는 검색 API다. 응답의
   `title`/`description` 스니펫만 근거 자료로 사용하고, 기사 원문 페이지는 별도로
-  스크래핑하지 않는다(언론사별 robots.txt를 다시 확인해야 하는 문제로 번지는 걸
-  피하기 위함). 상세 파이프라인은 "사후 복기(`/recap`)" 절 참고.
+  스크래핑하지 않는다. 상세 파이프라인은 "사후 복기(`/recap`)" 절 참고.
 - **선발 라인업**: 확보 불가. KBO 공식 기록업체(스포츠투아이)의 유료 라이선스
   데이터 영역. **MVP 범위에서 완전히 제외.**
 - **전적/순위/부상자**: 별도 확인 필요(kbo-scraper 범위 밖). 확정 전까지 목데이터로
