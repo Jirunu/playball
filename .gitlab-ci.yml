@@ -10,6 +10,8 @@ backend-verify:
     POSTGRES_DB: app_test
     DATABASE_URL: "postgresql://test:test@db-test:5432/app_test"
     SHADOW_DATABASE_URL: "postgresql://test:test@db-test:5432/prisma_shadow"
+    # 러너에 hardhat 노드가 없다. 조용히 건너뛰지 않고 명시적으로 끈다.
+    CHAIN_TESTS: "off"
     
   stage: verify
   image: node:22
