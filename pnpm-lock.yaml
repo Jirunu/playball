@@ -28,6 +28,9 @@ importers:
       '@prisma/client':
         specifier: ^7.9.1
         version: 7.9.1(prisma@7.9.1(@types/react-dom@19.2.5(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(typescript@5.9.3))(typescript@5.9.3)
+      ethers:
+        specifier: 6.17.0
+        version: 6.17.0
       reflect-metadata:
         specifier: ^0.2.2
         version: 0.2.2
