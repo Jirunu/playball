@@ -2,8 +2,10 @@ package com.ssafy.kboscraper.api.controllers
 
 import com.ssafy.kboscraper.api.domain.game.Team
 import com.ssafy.kboscraper.api.dto.requests.CollectKboDataRequest
+import com.ssafy.kboscraper.api.dto.responses.BoxScoreResponse
 import com.ssafy.kboscraper.api.dto.responses.CollectKboDataResponse
 import com.ssafy.kboscraper.api.dto.responses.FindGameInfoResponse
+import com.ssafy.kboscraper.api.services.BoxScoreFinderService
 import com.ssafy.kboscraper.api.services.CollectGameScheduleService
 import com.ssafy.kboscraper.api.services.GameInfoFinderService
 import org.springframework.web.bind.annotation.*
@@ -13,7 +15,8 @@ import java.time.LocalDate
 @RequestMapping("/api/game-schedule")
 class GameScheduleController(
     private val collectGameScheduleService: CollectGameScheduleService,
-    private val gameInfoFinderService: GameInfoFinderService
+    private val gameInfoFinderService: GameInfoFinderService,
+    private val boxScoreFinderService: BoxScoreFinderService
 ) {
     @PostMapping("/collect")
     suspend fun collectGameScheduleData(@RequestBody request: CollectKboDataRequest): CollectKboDataResponse {
@@ -43,5 +46,10 @@ class GameScheduleController(
     @GetMapping("/{gameKey}")
     suspend fun findSpecificGameInfo(@PathVariable gameKey: String): FindGameInfoResponse? {
         return gameInfoFinderService.findGameInfoByGameKey(gameKey)
+    }
+
+    @GetMapping("/{gameKey}/boxscore")
+    suspend fun findBoxScore(@PathVariable gameKey: String): BoxScoreResponse {
+        return boxScoreFinderService.findBoxScore(gameKey)
     }
 }
