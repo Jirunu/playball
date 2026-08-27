@@ -10,7 +10,7 @@
 | `be` | TypeScript | pnpm (워크스페이스) | `pnpm dev` |
 | `fe` | TypeScript | pnpm (워크스페이스) | `pnpm fe:dev` |
 | `ai` | Python | uv 또는 conda | `uvicorn main:app --reload` |
-| `contracts` | Solidity/TS | pnpm | `pnpm hardhat node` (3주차 합류) |
+| `contracts` | Solidity/TS | pnpm (워크스페이스) | `pnpm chain:node` |
 | `packages/test-vectors` | TypeScript | pnpm (워크스페이스) | — (컨트랙트·백엔드 공용 픽스처) |
 | `infra` | — | — | `pnpm infra:up` |
 
@@ -31,10 +31,16 @@ Node 는 **22.x** 로 고정한다(`.nvmrc` + `engines`). pnpm 은 `packageManag
 | `pnpm depcruise` | 모듈 경계 검사 |
 | `pnpm infra:up` / `pnpm infra:down` | 로컬 컨테이너 |
 
-## 환경 세팅
+## 문서
 
-[백엔드 환경 세팅 가이드](./docs/SETUP.md)
+| 문서 | 내용 |
+|---|---|
+| [백엔드 환경 세팅](./docs/SETUP.md) | 처음 클론했다면 여기부터 |
+| [백엔드 아키텍처](./docs/ARCHITECTURE.md) | 구조·데이터 흐름·API 규약 |
+| [ADR](./docs/adr/) | 되돌리기 어려운 결정의 근거 |
+| [Git 컨벤션](./docs/git_convention.md) · [Jira 컨벤션](./docs/jira_convention.md) | 브랜치·커밋·MR·이슈 규칙 |
 
-## 설계 근거
+폴더별 문서는 각 폴더의 `README.md` 에 있다 —
+[`be`](./be/README.md) · [`fe`](./fe/README.md) · [`ai`](./ai/README.md) · [`contracts`](./contracts/README.md) · [`infra`](./infra/README.md) · [`packages/test-vectors`](./packages/test-vectors/README.md)
 
-되돌리기 어려운 결정은 [ADR](./docs/adr/) 에 기록한다.
+파트별로 설계 결정 로그를 따로 두는 곳도 있다 — [`ai/decisions`](./ai/decisions/) · [`fe/docs/conventions`](./fe/docs/conventions/)

@@ -1,98 +1,49 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# be
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+NestJS 백엔드. 체인 이벤트를 읽어 DB에 쌓고, 그 결과를 API로 내보냅니다.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## 처음이라면
 
-## Description
+| 무엇을 알고 싶은가 | 어디를 보나 |
+|---|---|
+| 개발 환경을 세팅하고 싶다 | [docs/SETUP.md](../docs/SETUP.md) |
+| 구조와 데이터 흐름을 이해하고 싶다 | [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) |
+| API 응답 형식을 알고 싶다 | [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) 의 "API 규약" |
+| 왜 이렇게 만들었는지 알고 싶다 | [docs/adr/](../docs/adr/) |
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## 명령어
 
-## Project setup
+저장소 **루트**에서 실행합니다. CI도 같은 명령을 씁니다.
 
-```bash
-$ pnpm install
+```powershell
+pnpm dev               # 개발 서버 (watch)
+pnpm test              # 단위 + e2e/통합
+pnpm lint              # ESLint
+pnpm typecheck         # tsc --noEmit
+pnpm depcruise         # 모듈 경계 검사
+pnpm migrate           # Prisma 마이그레이션
+pnpm generate          # Prisma Client 생성
+pnpm replay            # 프로젝션 재계산
 ```
 
-## Compile and run the project
+## 폴더
 
-```bash
-# development
-$ pnpm run start
-
-# watch mode
-$ pnpm run start:dev
-
-# production mode
-$ pnpm run start:prod
+```
+src/
+├── clients/     외부 경계 — 포트와 어댑터
+├── indexer/     체인 이벤트를 DB에 쓰는 유일한 곳
+├── modules/     기능 슬라이스 (프로젝션 읽기 전용)
+└── common/      응답 봉투 · 예외 필터 · env 검증 · Prisma
 ```
 
-## Run tests
+각 폴더에 `README.md` 가 있고, **그 폴더의 규칙**이 적혀 있습니다.
+새 코드를 넣기 전에 해당 폴더의 README를 먼저 보세요.
 
-```bash
-# unit tests
-$ pnpm run test
+## 손대기 전에 알아둘 것
 
-# e2e tests
-$ pnpm run test:e2e
+- **`indexer/` 밖에서 온체인 유래 데이터를 쓰면 안 됩니다.** `pnpm depcruise` 가 CI에서 막습니다.
+- **모듈끼리 직접 import 하지 않습니다.** 필요하면 ID로 참조합니다.
+- **새 라이브러리·추상화를 추가하면 [ADR](../docs/adr/)을 남깁니다.** "나중에 필요할 것 같아서" 는 도입 사유가 아닙니다.
+- **`src/generated/` 는 생성물입니다.** 커밋되지 않고, lint 대상도 아닙니다.
 
-# test coverage
-$ pnpm run test:cov
-```
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ pnpm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+자세한 근거는 [ARCHITECTURE.md](../docs/ARCHITECTURE.md) 의 "아키텍처 규칙" 절에 있습니다.
