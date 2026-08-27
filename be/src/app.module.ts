@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
-import { ChainModule } from './clients/chain/chain.module';
+import { IndexerModule } from './indexer/indexer.module';
+import { DemoModule } from './modules/demo/demo.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ConfigModule } from '@nestjs/config';
@@ -12,7 +13,8 @@ import { PrismaService } from './common/prisma/prisma.service';
 
 @Module({
   imports: [
-    ChainModule,
+    IndexerModule,
+    DemoModule,
     ConfigModule.forRoot({
       isGlobal: true,
       validate: (config) => envSchema.parse(config),

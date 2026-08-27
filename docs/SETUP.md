@@ -123,16 +123,46 @@ Copy-Item be\.env.example be\.env
 
 ```
 DATABASE_URL="postgresql://dev:dev@localhost:5442/app"
+SHADOW_DATABASE_URL="postgresql://dev:dev@localhost:5442/prisma_shadow"
 ```
 
-### 5. 마이그레이션 및 기동
+### 5. 셰도우 DB 생성 (최초 1회)
+
+`prisma migrate dev`와 CI의 스키마 드리프트 검사는 **셰도우 DB**를 따로 씁니다. Prisma 7은 이 주소를 `prisma.config.ts`에서만 읽고, **DB 자체는 미리 만들어져 있어야** 합니다.
 
 ```powershell
-cd be
-pnpm prisma migrate dev
-pnpm start:dev
+docker exec -it infra-db-1 psql -U dev -d app -c "CREATE DATABASE prisma_shadow;"
+```
+
+건너뛰면 다음에서 막힙니다.
+
+```
+Error: You must set `datasource.shadowDatabaseUrl` in your `prisma.config.ts`
+       if you want to diff a migrations directory.
+```
+
+### 6. 마이그레이션 및 기동
+
+```powershell
+pnpm --filter be exec prisma migrate dev
+pnpm dev
 ```
 
 마이그레이션에서 `Datasource "db": PostgreSQL database "app" ... at "localhost:5442"`가 보이면 연결 성공입니다.
+
+### 7. 테스트 DB 준비 (최초 1회)
+
+통합 테스트는 `db-test`(**5443**)에 실제로 붙습니다. 테이블이 없으면 `The table public.demo_items does not exist`로 떨어집니다.
+
+```powershell
+$env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
+pnpm --filter be exec prisma migrate deploy
+```
+
+이후 테스트는 `be/.env.test`가 알아서 5443을 가리킵니다.
+
+```powershell
+pnpm test
+```
 
 ---

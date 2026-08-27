@@ -5,7 +5,9 @@ module.exports = {
             comment: '모듈 간 직접 import 금지 — ID로 참조',
             severity: 'error',
             from: { path: '^src/modules/([^/]+)/' },
-            to: { path: '^src/modules/(?!\\1)[^/]+/' },
+            // $1 은 from.path 의 캡처 그룹을 치환한다. \\1 로 쓰면 to 정규식 안의
+            // 역참조로 해석돼 그룹이 없어 항상 통과 — 같은 모듈 내부 import 까지 잡힌다.
+            to: { path: '^src/modules/(?!$1)[^/]+/' },
         },
         {
             name: 'modules-cannot-touch-indexer',

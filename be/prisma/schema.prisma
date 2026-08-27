@@ -41,6 +41,8 @@ model IndexerCursor {
 model DemoItem {
   id             String   @id
   committedCount Int      @default(0)
+  // 이 프로젝션이 어느 블록까지 반영한 것인지. 클라이언트가 신선도를 판단한다.
+  lastBlock      BigInt   @default(0)
   updatedAt      DateTime @updatedAt
 
   @@map("demo_items")
