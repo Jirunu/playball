@@ -1,12 +1,12 @@
 import { Module } from '@nestjs/common';
 import { ChainModule } from '../clients/chain/chain.module';
-import { PrismaService } from '../common/prisma/prisma.service';
+import { PrismaModule } from '../common/prisma/prisma.module';
 import { IndexerScheduler } from './indexer.scheduler';
 import { IndexerService } from './indexer.service';
 
 @Module({
-  imports: [ChainModule],
-  providers: [IndexerService, IndexerScheduler, PrismaService],
+  imports: [ChainModule, PrismaModule],
+  providers: [IndexerService, IndexerScheduler],
   exports: [IndexerService],
 })
 export class IndexerModule {}

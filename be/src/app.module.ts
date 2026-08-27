@@ -9,12 +9,13 @@ import { ResponseInterceptor } from './common/interceptors/response.interceptor'
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { envSchema } from './common/config/env.schema';
 import { HealthController } from './common/health/health.controller';
-import { PrismaService } from './common/prisma/prisma.service';
+import { PrismaModule } from './common/prisma/prisma.module';
 
 @Module({
   imports: [
     IndexerModule,
     DemoModule,
+    PrismaModule,
     ConfigModule.forRoot({
       isGlobal: true,
       validate: (config) => envSchema.parse(config),
@@ -24,7 +25,6 @@ import { PrismaService } from './common/prisma/prisma.service';
   controllers: [AppController, HealthController],
   providers: [
     AppService,
-    PrismaService,
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
   ],
