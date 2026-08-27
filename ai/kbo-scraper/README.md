@@ -193,6 +193,37 @@ KBO 사이트로부터 한 시즌의 경기 정보 데이터를 수집하여 DB�
 }
 ```
 
+### 5. 박스스코어 조회
+종료된 경기에 한해 결승타·홈런·2루타·실책·병살타·심판 등을 조회합니다. DB에 저장하지 않고 매 요청마다 KBO 사이트를 실시간으로 조회합니다. 데이터 소스와 접근 방식 상세는 [`docs/box-score-data-source.md`](./docs/box-score-data-source.md) 참고.
+
+* **URL**: `GET /api/game-schedule/{gameKey}/boxscore`
+* **Path Variable**:
+    * `gameKey`: 경기 고유 ID (종료된 경기만 가능, 아니면 400 반환)
+* **Response Example**:
+```json
+{
+    "code": "OK",
+    "message": "성공",
+    "data": {
+        "gameKey": "20260801-HANWHA-KT-1",
+        "awayTeam": "한화 이글스",
+        "homeTeam": "KT 위즈",
+        "awayScore": 4,
+        "homeScore": 7,
+        "stadium": "수원",
+        "crowd": "18,700",
+        "gameTime": "18:01~21:02 (2:59)",
+        "gameWinningHit": "김상수(3회 1사 만루서 우전 안타)",
+        "homeRuns": "허인서15호(4회2점 배제성) 노시환22호(4회1점 배제성)",
+        "triples": null,
+        "doubles": "채은성(2회) 오윤석2(2 3회) 이도윤(3회) 안현민(3회)",
+        "errors": "심우준(1회) 장준원(9회)",
+        "doublePlays": "문현빈(1회) 한지윤(5회) 오윤석(7회)",
+        "umpires": "문동균 이기중 장준영 김정"
+    }
+}
+```
+
 ---
 
 ## 📂 프로젝트 구조

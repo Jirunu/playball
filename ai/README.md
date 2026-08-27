@@ -9,12 +9,14 @@
 | 폴더 | 역할 | 언어 | 담당 |
 |---|---|---|---|
 | [`server/`](./server/) | AI 기능 본체 (`/summary`, `/qna`, `/recap`, RAG) | Python (FastAPI) | 직접 개발 |
-| [`kbo-scraper/`](./kbo-scraper/) | 경기 일정/결과 데이터 소스 (REST API) | Kotlin (Spring Boot) | 포크, HTTP로만 소비 |
-| [`kbo-info/`](./kbo-info/) | KBO 공식 사이트 선수 기록 스크래퍼 | Python (Selenium) | 직접 개발 |
+| [`kbo-scraper/`](./kbo-scraper/) | 경기 일정/결과/박스스코어 데이터 소스 (REST API) | Kotlin (Spring Boot) | 포크, HTTP로만 소비 |
 | [`decisions/`](./decisions/) | AI 파트 ADR 로그 | - | - |
 
 `kbo-scraper`는 Kotlin이라 직접 작성·수정하지 않는다 — `server/`(Python)에서 REST API로
-호출해서 쓰는 대상일 뿐이다. `kbo-info`는 Python이라 직접 다룰 수 있음.
+호출해서 쓰는 대상일 뿐이다.
+
+> `kbo-info`는 제거됨 — 실사용 데이터 소스가 아니었고(구 Java 포크), 이후 Python으로
+> 재구현했던 선수 기록 스크래퍼도 현재는 필요 없다고 판단해 없앴다.
 
 ## `server/` (진행 중인 실제 작업)
 
@@ -55,4 +57,4 @@
 - 승패/확률 예측, 추천 표현 생성 — 시스템 프롬프트 + 응답 후 정규식 필터로 이중 차단
 - GPU 자체 서빙 — LLM/임베딩 전부 API 호출로만 처리
 - 실시간 라인업 — 데이터 확보 불가
-- kbo-scraper/kbo-info 크롤링 우회·User-Agent 위장 등 — `decisions/0001` 참고
+- kbo-scraper 크롤링 우회·User-Agent 위장 등 — `decisions/0001` 참고
