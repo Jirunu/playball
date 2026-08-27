@@ -1,0 +1,12 @@
+services:
+  app:
+    build: .
+    env_file:
+      - .env
+    environment:
+      # 로컬에 이미 떠 있는 MySQL(Windows 서비스, 3306)에 붙는다
+      DB_URL: jdbc:mysql://host.docker.internal:3306/kbo?serverTimezone=Asia/Seoul
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8000:8000"

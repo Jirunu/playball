@@ -1,0 +1,39 @@
+stages: [verify]
+
+backend-verify:
+  services:
+    - name: postgres:16-alpine
+      alias: db-test
+  variables:
+    POSTGRES_USER: test
+    POSTGRES_PASSWORD: test
+    POSTGRES_DB: app_test
+    DATABASE_URL: "postgresql://test:test@db-test:5432/app_test"
+    SHADOW_DATABASE_URL: "postgresql://test:test@db-test:5432/prisma_shadow"
+    
+  stage: verify
+  image: node:22
+  rules:
+  - changes:
+      - "be/**/*"
+      - "packages/**/*"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".gitlab-ci.yml"
+      - "contracts/**"
+  before_script:
+    - corepack enable && pnpm i --frozen-lockfile
+    - pnpm generate
+    - apt-get update -qq && apt-get install -y -qq postgresql-client
+    - PGPASSWORD=test psql -h db-test -U test -d app_test -c "CREATE DATABASE prisma_shadow;"
+    - pnpm --filter be exec prisma migrate deploy
+  script:
+    - pnpm lint
+    - pnpm typecheck
+    - pnpm depcruise
+    - pnpm --filter be exec prisma migrate diff
+      --from-migrations prisma/migrations
+      --to-schema prisma/schema.prisma
+      --exit-code
+    - pnpm test

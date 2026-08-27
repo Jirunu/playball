@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>KBO 데일리 스코어 (로컬 테스트)</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, "Malgun Gothic", sans-serif;
+    max-width: 480px;
+    margin: 0 auto;
+    padding: 16px;
+    background: #0f1115;
+    color: #eee;
+  }
+  h1 { font-size: 18px; margin: 24px 0 8px; }
+  .sub { color: #888; font-size: 13px; margin-bottom: 12px; }
+  .card {
+    background: #1a1d24;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 10px;
+  }
+  .row { display: flex; justify-content: space-between; align-items: center; }
+  .team { font-size: 15px; font-weight: 600; }
+  .score { font-size: 20px; font-weight: 700; }
+  .meta { color: #888; font-size: 12px; margin-top: 4px; }
+  .pick-btns { display: flex; gap: 8px; margin-top: 10px; }
+  .pick-btn {
+    flex: 1;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #22262f;
+    color: #eee;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .pick-btn.selected { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+  .refresh {
+    width: 100%;
+    padding: 10px;
+    border-radius: 8px;
+    border: none;
+    background: #333;
+    color: #eee;
+    margin-bottom: 16px;
+    cursor: pointer;
+  }
+  .err { color: #f87171; font-size: 13px; }
+  .empty { color: #666; font-size: 13px; padding: 8px 0; }
+  .raw { font-size: 11px; color: #666; white-space: pre-wrap; word-break: break-all; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <button class="refresh" onclick="loadAll()">새로고침</button>
+
+  <h1>오늘의 승부</h1>
+  <div class="sub" id="upcoming-date"></div>
+  <div id="upcoming"></div>
+
+  <h1>어제 결과</h1>
+  <div class="sub" id="result-date"></div>
+  <div id="result"></div>
+
+<script>
+const API_BASE = "/api/game-schedule";
+
+function todayStr() {
+  const d = new Date();
+  return d.toISOString().slice(0, 10);
+}
+
+function pickKey(gameKey) {
+  return "kbo-pick-" + gameKey;
+}
+
+async function fetchGames(path) {
+  const res = await fetch(API_BASE + path);
+  const body = await res.json();
+  if (!res.ok || body.code !== "OK") {
+    throw new Error(body.message || ("HTTP " + res.status));
+  }
+  return body.data;
+}
+
+function renderUpcoming(games) {
+  const el = document.getElementById("upcoming");
+  el.innerHTML = "";
+  if (!games.length) {
+    el.innerHTML = '<div class="empty">예정된 경기가 없습니다.</div>';
+    return;
+  }
+  for (const g of games) {
+    const card = document.createElement("div");
+    card.className = "card";
+    const saved = localStorage.getItem(pickKey(g.gameKey));
+    card.innerHTML = `
+      <div class="row">
+        <div class="team">${g.awayTeam} @ ${g.homeTeam}</div>
+      </div>
+      <div class="meta">${g.date} ${g.time} · ${g.stadium}</div>
+      <div class="pick-btns">
+        <button class="pick-btn ${saved === "away" ? "selected" : ""}" data-side="away">${g.awayTeam} 승리</button>
+        <button class="pick-btn ${saved === "home" ? "selected" : ""}" data-side="home">${g.homeTeam} 승리</button>
+      </div>
+    `;
+    card.querySelectorAll(".pick-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        localStorage.setItem(pickKey(g.gameKey), btn.dataset.side);
+        card.querySelectorAll(".pick-btn").forEach(b => b.classList.remove("selected"));
+        btn.classList.add("selected");
+      });
+    });
+    el.appendChild(card);
+  }
+}
+
+function renderResult(games) {
+  const el = document.getElementById("result");
+  el.innerHTML = "";
+  if (!games.length) {
+    el.innerHTML = '<div class="empty">최근 경기 결과가 없습니다.</div>';
+    return;
+  }
+  for (const g of games) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `
+      <div class="row">
+        <div class="team">${g.awayTeam}</div>
+        <div class="score">${g.awayScore ?? "-"} : ${g.homeScore ?? "-"}</div>
+        <div class="team">${g.homeTeam}</div>
+      </div>
+      <div class="meta">${g.date} · ${g.stadium} · ${g.gameStatus}</div>
+    `;
+    el.appendChild(card);
+  }
+}
+
+async function loadAll() {
+  const today = todayStr();
+  document.getElementById("upcoming-date").textContent = today + " 기준";
+  document.getElementById("result-date").textContent = today + " 기준";
+
+  try {
+    const upcoming = await fetchGames("/upcoming/" + today);
+    renderUpcoming(upcoming);
+  } catch (e) {
+    document.getElementById("upcoming").innerHTML = '<div class="err">불러오기 실패: ' + e.message + '</div>';
+  }
+
+  try {
+    const result = await fetchGames("/latest-result/" + today);
+    renderResult(result);
+  } catch (e) {
+    document.getElementById("result").innerHTML = '<div class="err">불러오기 실패: ' + e.message + '</div>';
+  }
+}
+
+loadAll();
+</script>
+</body>
+</html>

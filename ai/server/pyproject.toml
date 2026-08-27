@@ -1,0 +1,32 @@
+[project]
+name = "kbo-ai-server"
+version = "0.1.0"
+description = "AI part independent FastAPI server: /summary, /qna, /recap, RAG"
+readme = "README.md"
+authors = [
+    { name = "박진우", email = "suhoo1018@naver.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.141.1",
+    "pydantic-settings>=2.15.0",
+    "uvicorn[standard]>=0.52.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.1.1",
+    "ruff>=0.16.4",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

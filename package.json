@@ -16,9 +16,11 @@
     "typecheck": "pnpm -r typecheck",
     "replay": "pnpm --filter be replay",
     "depcruise": "pnpm --filter be depcruise",
-    "test": "pnpm --filter be test",
+    "test": "pnpm --filter be test && pnpm --filter be test:e2e",
     "fe:dev": "pnpm --filter fe dev",
     "fe:build": "pnpm --filter fe build",
+    "chain:node": "pnpm --filter contracts chain:node",
+    "chain:deploy:demo": "pnpm --filter contracts deploy:demo",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
     "infra:down": "docker compose -f infra/docker-compose.yml down"
   },
