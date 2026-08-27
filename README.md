@@ -41,4 +41,6 @@ Node 는 **22.x** 로 고정한다(`.nvmrc` + `engines`). pnpm 은 `packageManag
 | [Git 컨벤션](./docs/git_convention.md) · [Jira 컨벤션](./docs/jira_convention.md) | 브랜치·커밋·MR·이슈 규칙 |
 
 폴더별 문서는 각 폴더의 `README.md` 에 있다 —
-[`be`](./be/README.md) · [`contracts`](./contracts/README.md) · [`infra`](./infra/README.md) · [`packages/test-vectors`](./packages/test-vectors/README.md)
+[`be`](./be/README.md) · [`fe`](./fe/README.md) · [`ai`](./ai/README.md) · [`contracts`](./contracts/README.md) · [`infra`](./infra/README.md) · [`packages/test-vectors`](./packages/test-vectors/README.md)
+
+파트별로 설계 결정 로그를 따로 두는 곳도 있다 — [`ai/decisions`](./ai/decisions/) · [`fe/docs/conventions`](./fe/docs/conventions/)
