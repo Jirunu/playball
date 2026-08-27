@@ -1,9 +1,14 @@
 stages: [verify]
 
 backend-verify:
+  # 정상일 때 1분이 안 걸린다. 기본값 1시간이면 막혔을 때 그만큼 서 있다가 죽는다.
+  timeout: 10m
   services:
     - name: postgres:16-alpine
       alias: db-test
+      # 매번 원격에서 받으면 레지스트리가 한 번 막힐 때 잡이 통째로 멈춘다.
+      # 실제로 이미지 pull 중 1시간 타임아웃으로 실패한 적이 있다.
+      pull_policy: if-not-present
   variables:
     POSTGRES_USER: test
     POSTGRES_PASSWORD: test
@@ -14,7 +19,9 @@ backend-verify:
     CHAIN_TESTS: "off"
     
   stage: verify
-  image: node:22
+  image:
+    name: node:22
+    pull_policy: if-not-present
   rules:
   - changes:
       - "be/**/*"
