@@ -50,6 +50,12 @@
   .err { color: #f87171; font-size: 13px; }
   .empty { color: #666; font-size: 13px; padding: 8px 0; }
   .raw { font-size: 11px; color: #666; white-space: pre-wrap; word-break: break-all; margin-top: 8px; }
+  .card.clickable { cursor: pointer; }
+  .box-score { margin-top: 10px; padding-top: 10px; border-top: 1px solid #333; font-size: 12px; display: none; }
+  .box-score.open { display: block; }
+  .box-score dt { color: #888; margin-top: 6px; }
+  .box-score dd { margin: 0; }
+  .box-score .loading { color: #666; }
 </style>
 </head>
 <body>
@@ -116,6 +122,27 @@ function renderUpcoming(games) {
   }
 }
 
+function renderBoxScoreFields(box) {
+  const fields = [
+    ["결승타", box.gameWinningHit],
+    ["홈런", box.homeRuns],
+    ["3루타", box.triples],
+    ["2루타", box.doubles],
+    ["실책", box.errors],
+    ["병살타", box.doublePlays],
+    ["심판", box.umpires],
+  ].filter(([, v]) => v);
+
+  const meta = [box.stadium, box.crowd && box.crowd + "명", box.gameTime].filter(Boolean).join(" · ");
+  const metaHtml = meta ? `<div class="meta">${meta}</div>` : "";
+
+  if (!fields.length) {
+    return metaHtml + '<div class="empty">박스스코어 상세 항목이 없습니다.</div>';
+  }
+  const dl = fields.map(([label, value]) => `<dt>${label}</dt><dd>${value}</dd>`).join("");
+  return metaHtml + `<dl>${dl}</dl>`;
+}
+
 function renderResult(games) {
   const el = document.getElementById("result");
   el.innerHTML = "";
@@ -124,8 +151,10 @@ function renderResult(games) {
     return;
   }
   for (const g of games) {
+    const isFinished = g.gameStatus === "경기 종료";
+
     const card = document.createElement("div");
-    card.className = "card";
+    card.className = "card" + (isFinished ? " clickable" : "");
     card.innerHTML = `
       <div class="row">
         <div class="team">${g.awayTeam}</div>
@@ -133,7 +162,28 @@ function renderResult(games) {
         <div class="team">${g.homeTeam}</div>
       </div>
       <div class="meta">${g.date} · ${g.stadium} · ${g.gameStatus}</div>
+      ${isFinished ? '<div class="box-score"></div>' : ""}
     `;
+
+    if (isFinished) {
+      const boxEl = card.querySelector(".box-score");
+      let loaded = false;
+      card.addEventListener("click", async () => {
+        const opening = !boxEl.classList.contains("open");
+        boxEl.classList.toggle("open");
+        if (!opening || loaded) return;
+
+        boxEl.innerHTML = '<div class="loading">박스스코어 불러오는 중... (수십 초 걸릴 수 있어요)</div>';
+        try {
+          const box = await fetchGames("/" + g.gameKey + "/boxscore");
+          boxEl.innerHTML = renderBoxScoreFields(box);
+          loaded = true;
+        } catch (e) {
+          boxEl.innerHTML = '<div class="err">불러오기 실패: ' + e.message + '</div>';
+        }
+      });
+    }
+
     el.appendChild(card);
   }
 }

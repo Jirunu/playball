@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>박스스코어 점검용 (로컬 테스트)</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, "Malgun Gothic", sans-serif;
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 16px;
+    background: #0f1115;
+    color: #eee;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #888; font-size: 13px; margin-bottom: 16px; }
+  .picker {
+    background: #1a1d24;
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 16px;
+  }
+  .picker-row { display: flex; gap: 8px; margin-bottom: 8px; }
+  .picker input {
+    flex: 1;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid #333;
+    background: #22262f;
+    color: #eee;
+    font-size: 13px;
+  }
+  .picker button, .game-chip {
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1px solid #333;
+    background: #333;
+    color: #eee;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .game-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .game-chip { font-size: 12px; background: #22262f; }
+
+  .teams {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #1a1d24;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 4px;
+  }
+  .team-name { font-size: 15px; font-weight: 600; }
+  .team-score { font-size: 22px; font-weight: 700; }
+  .meta { color: #888; font-size: 12px; margin: 6px 0 16px; }
+
+  .warn {
+    background: #3a2e1a;
+    border: 1px solid #6b5322;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12px;
+    color: #e0c07a;
+    margin-bottom: 16px;
+  }
+
+  .fields dt { color: #888; font-size: 12px; margin-top: 10px; }
+  .fields dd { margin: 2px 0 0; font-size: 14px; }
+  .fields dd.empty { color: #555; font-style: italic; }
+
+  h2 { font-size: 13px; color: #888; margin: 20px 0 6px; }
+  pre {
+    background: #1a1d24;
+    border-radius: 8px;
+    padding: 10px;
+    font-size: 11px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .err { color: #f87171; font-size: 13px; }
+  .empty { color: #666; font-size: 13px; }
+</style>
+</head>
+<body>
+  <h1>박스스코어 점검용</h1>
+  <div class="sub">gameKey로 박스스코어를 직접 조회해서 어떤 데이터가 나오는지 확인한다.</div>
+
+  <div class="picker">
+    <div class="picker-row">
+      <input id="game-key-input" placeholder="gameKey (예: 20260801-HANWHA-KT-1)" />
+      <button onclick="loadBoxScore()">조회</button>
+    </div>
+    <button onclick="loadRecentFinishedGames()">최근 종료 경기 불러오기</button>
+    <div class="game-list" id="game-list" style="margin-top:8px;"></div>
+  </div>
+
+  <div id="result"></div>
+
+<script>
+const API_BASE = "/api/game-schedule";
+
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function apiGet(path) {
+  const res = await fetch(API_BASE + path);
+  const body = await res.json();
+  if (!res.ok || body.code !== "OK") {
+    throw new Error(body.message || ("HTTP " + res.status));
+  }
+  return body.data;
+}
+
+async function loadRecentFinishedGames() {
+  const el = document.getElementById("game-list");
+  el.innerHTML = '<span class="empty">불러오는 중...</span>';
+  try {
+    const games = await apiGet("/latest-result/" + todayStr());
+    const finished = games.filter(g => g.gameStatus === "경기 종료");
+    if (!finished.length) {
+      el.innerHTML = '<span class="empty">최근 종료 경기가 없습니다.</span>';
+      return;
+    }
+    el.innerHTML = "";
+    for (const g of finished) {
+      const chip = document.createElement("button");
+      chip.className = "game-chip";
+      chip.textContent = `${g.awayTeam} ${g.awayScore} : ${g.homeScore} ${g.homeTeam}`;
+      chip.addEventListener("click", () => {
+        document.getElementById("game-key-input").value = g.gameKey;
+        loadBoxScore();
+      });
+      el.appendChild(chip);
+    }
+  } catch (e) {
+    el.innerHTML = '<span class="err">불러오기 실패: ' + e.message + '</span>';
+  }
+}
+
+function fieldRow(label, value) {
+  const cls = value ? "" : " empty";
+  return `<dt>${label}</dt><dd class="${cls.trim()}">${value || "(없음)"}</dd>`;
+}
+
+async function loadBoxScore() {
+  const gameKey = document.getElementById("game-key-input").value.trim();
+  const resultEl = document.getElementById("result");
+  if (!gameKey) {
+    resultEl.innerHTML = '<div class="err">gameKey를 입력하세요.</div>';
+    return;
+  }
+
+  resultEl.innerHTML = '<div class="empty">불러오는 중... (수십 초 걸릴 수 있어요)</div>';
+
+  try {
+    const box = await apiGet("/" + gameKey + "/boxscore");
+
+    const meta = [box.stadium, box.crowd && box.crowd + "명", box.gameTime].filter(Boolean).join(" · ");
+
+    resultEl.innerHTML = `
+      <div class="teams">
+        <div class="team-name">${box.awayTeam}</div>
+        <div class="team-score">${box.awayScore ?? "-"} : ${box.homeScore ?? "-"}</div>
+        <div class="team-name">${box.homeTeam}</div>
+      </div>
+      <div class="meta">${meta}</div>
+
+      <div class="warn">
+        ⚠️ 아래 결승타·홈런·2루타·실책·병살타는 KBO 원본 데이터 자체가 <b>양 팀을 구분하지 않고
+        한 리스트로</b> 준다. 위 팀 이름은 "이 경기가 어느 팀 간의 경기인지" 확인용이고,
+        각 항목이 정확히 어느 팀 소속인지는 이 텍스트만으로는 알 수 없다 — 선수 이름으로
+        직접 유추하거나, 별도로 KBO의 이닝별 라인스코어(table1/table2, 아직 미파싱)를
+        추가로 가져와야 한다.
+      </div>
+
+      <dl class="fields">
+        ${fieldRow("결승타", box.gameWinningHit)}
+        ${fieldRow("홈런", box.homeRuns)}
+        ${fieldRow("3루타", box.triples)}
+        ${fieldRow("2루타", box.doubles)}
+        ${fieldRow("실책", box.errors)}
+        ${fieldRow("병살타", box.doublePlays)}
+        ${fieldRow("심판", box.umpires)}
+      </dl>
+
+      <h2>원본 응답 (raw JSON)</h2>
+      <pre>${JSON.stringify(box, null, 2)}</pre>
+    `;
+  } catch (e) {
+    resultEl.innerHTML = '<div class="err">불러오기 실패: ' + e.message + '</div>';
+  }
+}
+
+loadRecentFinishedGames();
+</script>
+</body>
+</html>
