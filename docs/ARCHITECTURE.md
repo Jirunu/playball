@@ -9,64 +9,19 @@
 
 ![백엔드 아키텍처 구조도](./images/backend-architecture.png)
 
-> **① 수집 → ② 저장 → ③ 제공**, 한 방향으로만 흐릅니다.
+> **① 수집 → ② 저장 → ③ 제공**  
+> 한 방향으로만 흐릅니다.  
 > 거꾸로 가는 화살표가 생기는 순간이 아키텍처 규칙 위반입니다.
 >
-> 화살표 색이 곧 권한입니다 — **회색(실선)은 쓰기**, 인덱서만 할 수 있습니다.
-> **주황(점선)은 읽기**, API 영역은 이것만 할 수 있습니다.
+> 화살표 색이 곧 권한   
+> — **회색(실선)은 쓰기**, 인덱서만 할 수 있습니다.  
+> — **주황(점선)은 읽기**, API 영역은 이것만 할 수 있습니다.
 
 가장 중요한 것은 그림에서 점선 상자로 표시한 **트랜잭션 경계**입니다.
 원장 기록·커서 전진·통계 갱신 셋이 **함께 커밋되거나 함께 롤백됩니다.**
 셋이 나뉘면 커서만 앞서고 통계가 빈 상태가 생기는데, 그 상태는 재실행으로 복구되지 않습니다.
 
-<details>
-<summary>구조도 원본 (Mermaid) — 그림을 수정할 때 참고</summary>
-
-> 그림은 <code>docs/images/backend-architecture.svg</code> 를 직접 편집한 뒤
-> PNG 로 다시 뽑습니다. 아래 Mermaid 는 구조를 글로 남겨 둔 것입니다.
-
-```mermaid
-graph TD
-    BC["Blockchain / MockChain"]
-
-    subgraph "Indexer Module"
-        CP["ChainPort / Adapter"]
-        Poller["Indexer Poller / Scheduler"]
-        Handlers["Event Handlers"]
-    end
-
-    subgraph "Database (PostgreSQL)"
-        Ledger["ChainEvents (원장)"]
-        Cursor["IndexerCursor (책갈피)"]
-        Proj["DemoItems (프로젝션/통계)"]
-    end
-
-    subgraph "API Module"
-        Service["DemoService"]
-        Controller["DemoController"]
-    end
-
-    Replay["Replay CLI Script"]
-    Client["Client / Frontend"]
-
-    BC -->|"1. 블록체인 이벤트 발생"| CP
-    CP -->|"2. 이벤트 폴링 (주기적)"| Poller
-
-    Poller -->|"3-1. 원장 기록 (불변)"| Ledger
-    Poller -->|"3-2. 이벤트 전달"| Handlers
-    Handlers -->|"3-3. 통계 갱신 (Upsert)"| Proj
-    Poller -->|"3-4. 커서 전진"| Cursor
-
-    Proj -.->|"4. 데이터 읽기 (Read-Only)"| Service
-    Service -.-> Controller
-    Controller -.->|"5. JSON 응답"| Client
-
-    Replay -.->|"A. 기존 통계 초기화"| Proj
-    Ledger -.->|"B. 과거 원장 읽기"| Replay
-    Replay -.->|"C. 통계 재계산"| Proj
-```
-
-</details>
+> 그림을 수정하려면 `docs/images/backend-architecture.svg` 를 편집한 뒤 PNG 로 다시 뽑습니다.
 
 ## 📍 핵심 구역 설명
 
@@ -104,7 +59,8 @@ graph TD
 | **순서 보존** | 같은 블록 안에서는 `logIndex` 오름차순 | 재계산(Replay) 결과가 원래와 달라진다 |
 | **확정 블록** | 체인 머리보다 `CHAIN_CONFIRMATIONS` 만큼 뒤에서 따라간다 | 되돌려진 블록(리오그)의 이벤트를 진짜로 착각한다 |
 
-멱등성은 DB 제약으로 강제됩니다 — `ChainEvents` 에 `(chainId, txHash, logIndex)` 유니크 제약이 걸려 있어, 같은 로그는 두 번 들어갈 수 없습니다.
+멱등성은 DB 제약으로 강제됩니다.  
+— `ChainEvents` 에 `(chainId, txHash, logIndex)` 유니크 제약이 걸려 있어, 같은 로그는 두 번 들어갈 수 없습니다.
 
 ---
 

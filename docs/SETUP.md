@@ -165,4 +165,34 @@ pnpm --filter be exec prisma migrate deploy
 pnpm test
 ```
 
+### 8. 체인이 필요한 테스트
+
+`pnpm test` 안에는 **실제 Hardhat 노드를 요구하는 테스트**가 있습니다. 노드가 없으면 이렇게 실패합니다.
+
+```
+http://127.0.0.1:8545 에 체인이 없습니다.
+  docker compose -f infra/docker-compose.yml --profile chain up -d
+  pnpm chain:deploy:demo
+```
+
+**일부러 이렇게 만들었습니다.** 체인이 없을 때 조용히 건너뛰면 초록으로 보여서, 아무 데서도 안 도는 테스트가 됩니다.
+
+```powershell
+# A. 체인을 띄운다 (위 3-1 참고)
+docker compose -f infra/docker-compose.yml --profile chain up -d
+pnpm chain:deploy:demo
+pnpm test
+
+# B. 체인 테스트만 끈다
+$env:CHAIN_TESTS="off"
+pnpm test
+```
+
+체인 쪽을 만지지 않는 작업이라면 **B로 충분합니다.** CI도 러너에 노드가 없어 B를 씁니다.
+
 ---
+
+## 다음
+
+세팅이 끝났으면 [백엔드 아키텍처 문서](./ARCHITECTURE.md)를 보세요.
+구조·데이터 흐름·API 규약과 자주 막히는 지점이 정리돼 있습니다.
