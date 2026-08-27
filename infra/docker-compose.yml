@@ -16,9 +16,17 @@ services:
       POSTGRES_DB: app_test
     ports: [ "5443:5432" ]
   chain:
-    # hardhat 로컬 노드
-    build: ../contracts # infra/ 기준 상대 경로
+    # hardhat 로컬 노드 (chainId 31337)
+    #
+    # 컨텍스트가 contracts/ 가 아니라 저장소 루트인 이유:
+    # pnpm 락파일이 루트에만 있어서, contracts/ 안에서는 의존성 버전을 고정할 수 없다.
+    build:
+      context: .. # infra/ 기준 상대 경로 → 저장소 루트
+      dockerfile: contracts/Dockerfile
     ports: [ "8545:8545" ]
-    profiles: [ "chain" ]
+    profiles: [ "chain" ] # 기본 `up -d` 에는 뜨지 않는다. --profile chain 필요.
+    # tini 를 PID 1 로 넣어 SIGTERM 을 hardhat 까지 전달한다.
+    # 없으면 `docker stop` 이 매번 10초를 기다렸다가 SIGKILL 로 끝낸다.
+    init: true
 volumes:
   dbdata:
