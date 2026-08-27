@@ -14,6 +14,9 @@ pnpm --filter fe dev
 
 `http://localhost:5173/admin/events`
 
+관리자 이벤트 목록 API 초안과 목업 전환 방법은
+[`docs/api/admin-prediction-events.md`](./docs/api/admin-prediction-events.md)를 참고한다.
+
 ## 패키지 매니저
 
 pnpm 을 쓴다. 락파일은 저장소 루트의 `pnpm-lock.yaml` 하나뿐이고, `fe/` 는 자체 락파일을 갖지 않는다.
@@ -32,12 +35,19 @@ pnpm 을 쓴다. 락파일은 저장소 루트의 `pnpm-lock.yaml` 하나뿐이�
 src/
 ├─ main.tsx
 ├─ index.css
-└─ app/
-   ├─ App.tsx        공통 레이아웃 + 라우트 렌더
-   ├─ routes.tsx     /admin/events
-   ├─ types.ts       API 타입 + 화면 타입 + 폼 타입
-   ├─ api/           client.ts(도메인 무관) + 도메인별 API
-   └─ components/    화면
+├─ app/
+│  ├─ App.tsx        공통 레이아웃 + 라우트 렌더
+│  ├─ routes.tsx     /admin/events, /admin/events/new
+│  ├─ types.ts       공통 API 응답 타입
+│  ├─ api/           도메인을 모르는 HTTP client
+│  └─ components/    공통 레이아웃 + route guard
+└─ features/
+   └─ prediction-events/
+      ├─ components/ 관리자 이벤트 화면
+      ├─ api/        관리자 API 요청 + 응답 검증
+      ├─ adapters/   port + mock/http 구현
+      ├─ model/      이벤트 도메인 타입
+      └─ index.ts    외부 공개 진입점
 ```
 
-`utils/`, `hooks/`, `config/` 는 실제로 파일이 들어가는 시점에 만든다.
+도메인 기능은 `features/<domain>/`으로 묶고, 세부 계층은 실제 파일이 필요할 때 만든다.
