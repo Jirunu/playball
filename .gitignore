@@ -54,3 +54,6 @@ venv/
 contracts/artifacts/
 contracts/cache/
 contracts/typechain-types/
+
+# ---- oh-my-claudecode 툴 상태 (에이전트 작업 산출물, 커밋 대상 아님) ----
+.omc/
