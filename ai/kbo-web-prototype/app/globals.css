@@ -1,0 +1,25 @@
+:root {
+  --bg: #0b0d12;
+  --panel: #12151c;
+  --border: #262b36;
+  --text: #e8eaed;
+  --dim: #8b93a3;
+  --accent: #4ade80;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "Pretendard", "Segoe UI", sans-serif;
+}
+
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px 16px 64px;
+}
