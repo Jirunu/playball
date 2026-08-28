@@ -60,6 +60,7 @@ allOpen {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    jvmArgs("-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
     testLogging {
         events("passed", "skipped", "failed")
         showStandardStreams = false
