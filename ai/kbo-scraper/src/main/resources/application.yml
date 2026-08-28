@@ -13,3 +13,8 @@ spring:
   jackson:
     mapper:
       accept-case-insensitive-enums: true
+
+gms:
+  api-key: ${GMS_API_KEY:}
+  base-url: ${GMS_BASE_URL:https://gms.ssafy.io/gmsapi/api.openai.com/v1}
+  model: ${GMS_MODEL:gpt-4.1-mini}

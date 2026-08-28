@@ -55,7 +55,12 @@
   .box-score.open { display: block; }
   .box-score dt { color: #888; margin-top: 6px; }
   .box-score dd { margin: 0; }
+  .box-score .event { display: block; margin-top: 2px; }
+  .box-score .event b { color: #60a5fa; font-weight: 600; }
   .box-score .loading { color: #666; }
+  .recap { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #333; }
+  .recap-label { color: #60a5fa; font-size: 11px; font-weight: 600; margin-bottom: 4px; }
+  .recap-text { margin: 0; line-height: 1.5; color: #ddd; }
 </style>
 </head>
 <body>
@@ -90,6 +95,28 @@ async function fetchGames(path) {
   return body.data;
 }
 
+async function postGames(path, payload) {
+  const res = await fetch(API_BASE + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json();
+  if (!res.ok || body.code !== "OK") {
+    throw new Error(body.message || ("HTTP " + res.status));
+  }
+  return body.data;
+}
+
+async function loadRecap(el, box) {
+  try {
+    const recap = await postGames("/recap", box);
+    el.innerHTML = `<div class="recap-label">AI 요약</div><p class="recap-text">${recap.summary}</p>`;
+  } catch (e) {
+    el.innerHTML = '<div class="err">AI 요약 실패: ' + e.message + '</div>';
+  }
+}
+
 function renderUpcoming(games) {
   const el = document.getElementById("upcoming");
   el.innerHTML = "";
@@ -122,6 +149,13 @@ function renderUpcoming(games) {
   }
 }
 
+// event = { team, halfInning, text }. team이 "확인불가"면 로스터에서 못 찾은 것 — 팀 단정 안 함.
+function formatEvents(events) {
+  return (events || [])
+    .map((e) => `<span class="event"><b>[${e.halfInning ?? "?"}·${e.team}]</b> ${e.text}</span>`)
+    .join("");
+}
+
 function renderBoxScoreFields(box) {
   const fields = [
     ["결승타", box.gameWinningHit],
@@ -130,16 +164,15 @@ function renderBoxScoreFields(box) {
     ["2루타", box.doubles],
     ["실책", box.errors],
     ["병살타", box.doublePlays],
-    ["심판", box.umpires],
-  ].filter(([, v]) => v);
+  ].filter(([, events]) => events && events.length > 0);
 
-  const meta = [box.stadium, box.crowd && box.crowd + "명", box.gameTime].filter(Boolean).join(" · ");
+  const meta = [box.stadium].filter(Boolean).join(" · ");
   const metaHtml = meta ? `<div class="meta">${meta}</div>` : "";
 
   if (!fields.length) {
     return metaHtml + '<div class="empty">박스스코어 상세 항목이 없습니다.</div>';
   }
-  const dl = fields.map(([label, value]) => `<dt>${label}</dt><dd>${value}</dd>`).join("");
+  const dl = fields.map(([label, events]) => `<dt>${label}</dt><dd>${formatEvents(events)}</dd>`).join("");
   return metaHtml + `<dl>${dl}</dl>`;
 }
 
@@ -176,8 +209,9 @@ function renderResult(games) {
         boxEl.innerHTML = '<div class="loading">박스스코어 불러오는 중... (수십 초 걸릴 수 있어요)</div>';
         try {
           const box = await fetchGames("/" + g.gameKey + "/boxscore");
-          boxEl.innerHTML = renderBoxScoreFields(box);
+          boxEl.innerHTML = renderBoxScoreFields(box) + '<div class="recap"><div class="loading">AI 요약 생성 중...</div></div>';
           loaded = true;
+          loadRecap(boxEl.querySelector(".recap"), box);
         } catch (e) {
           boxEl.innerHTML = '<div class="err">불러오기 실패: ' + e.message + '</div>';
         }
