@@ -1,0 +1,219 @@
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.statusRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.live {
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.7); }
+}
+
+.statusDim {
+  color: var(--dim);
+}
+
+.dim {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.scoreRow {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.team {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.team:last-child {
+  text-align: right;
+  align-items: flex-end;
+}
+
+.teamName {
+  font-size: 14px;
+  color: var(--dim);
+}
+
+.score {
+  font-size: 40px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  display: inline-block;
+}
+
+.flash {
+  animation: flash 1.4s ease-out;
+}
+
+@keyframes flash {
+  0% { color: #fff; transform: scale(1.25); }
+  100% { color: inherit; transform: scale(1); }
+}
+
+.tag {
+  font-size: 11px;
+  color: #facc15;
+  font-weight: 700;
+}
+
+.stale {
+  color: #facc15;
+  font-size: 12px;
+  margin-left: auto;
+}
+
+.center {
+  text-align: center;
+  min-width: 120px;
+}
+
+.inning {
+  font-weight: 700;
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+
+.count {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.dots {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 3px;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.liveBlock {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 20px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.diamond {
+  width: 72px;
+  height: 72px;
+  flex-shrink: 0;
+  margin-top: 8px;
+}
+
+.players {
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  min-width: 140px;
+}
+
+.lineupBlock {
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.metaBlock {
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+
+.inningTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-bottom: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inningTable th,
+.inningTable td {
+  text-align: center;
+  padding: 3px 4px;
+  min-width: 20px;
+}
+
+.inningTable th {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.inningTable td:first-child,
+.inningTable th:first-child {
+  text-align: left;
+  min-width: 60px;
+}
+
+.recent ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.recent li {
+  font-size: 13px;
+  padding-left: 12px;
+  position: relative;
+}
+
+.recent li::before {
+  content: "▸";
+  position: absolute;
+  left: 0;
+  color: var(--dim);
+}

@@ -1,0 +1,23 @@
+.table {
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-bottom: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  text-align: center;
+  padding: 3px 10px;
+}
+
+.table th {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.team {
+  text-align: left !important;
+  color: var(--dim);
+  padding-right: 16px !important;
+}

@@ -1,0 +1,61 @@
+.wrap {
+  font-size: 13px;
+}
+
+.title {
+  color: var(--dim);
+  margin-bottom: 6px;
+}
+
+.table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.table td {
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+
+.marker {
+  color: #facc15;
+  width: 12px;
+}
+
+.order {
+  color: var(--dim);
+  width: 18px;
+}
+
+.pos {
+  color: var(--dim);
+  width: 20px;
+}
+
+.name {
+  min-width: 64px;
+}
+
+.avg {
+  color: var(--dim);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.hitAb {
+  color: var(--dim);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.current {
+  font-weight: 700;
+  color: #facc15;
+}
+
+.current .avg,
+.current .hitAb,
+.current .order,
+.current .pos {
+  color: inherit;
+}
