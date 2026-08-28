@@ -194,7 +194,11 @@ KBO 사이트로부터 한 시즌의 경기 정보 데이터를 수집하여 DB�
 ```
 
 ### 5. 박스스코어 조회
-종료된 경기에 한해 결승타·홈런·2루타·실책·병살타·심판 등을 조회합니다. DB에 저장하지 않고 매 요청마다 KBO 사이트를 실시간으로 조회합니다. 데이터 소스와 접근 방식 상세는 [`docs/box-score-data-source.md`](./docs/box-score-data-source.md) 참고.
+종료된 경기에 한해 결승타·홈런·2루타·실책·병살타 등을 조회합니다. 각 항목은 선수 텍스트뿐 아니라
+소속 팀(`team`)과 회초/회말(`halfInning`)까지 함께 내려줍니다(팀 로스터와 선수명을 대조해
+역산 — 상세는 [`docs/box-score-data-source.md`](./docs/box-score-data-source.md) 참고).
+로스터에서 못 찾은 이름은 `team: "확인불가"`. DB에 저장하지 않고 매 요청마다 KBO 사이트를
+실시간으로 조회합니다.
 
 * **URL**: `GET /api/game-schedule/{gameKey}/boxscore`
 * **Path Variable**:
@@ -205,21 +209,29 @@ KBO 사이트로부터 한 시즌의 경기 정보 데이터를 수집하여 DB�
     "code": "OK",
     "message": "성공",
     "data": {
-        "gameKey": "20260801-HANWHA-KT-1",
-        "awayTeam": "한화 이글스",
+        "gameKey": "20260827-DOOSAN-KT-1",
+        "awayTeam": "두산 베어스",
         "homeTeam": "KT 위즈",
         "awayScore": 4,
-        "homeScore": 7,
+        "homeScore": 5,
         "stadium": "수원",
-        "crowd": "18,700",
-        "gameTime": "18:01~21:02 (2:59)",
-        "gameWinningHit": "김상수(3회 1사 만루서 우전 안타)",
-        "homeRuns": "허인서15호(4회2점 배제성) 노시환22호(4회1점 배제성)",
-        "triples": null,
-        "doubles": "채은성(2회) 오윤석2(2 3회) 이도윤(3회) 안현민(3회)",
-        "errors": "심우준(1회) 장준원(9회)",
-        "doublePlays": "문현빈(1회) 한지윤(5회) 오윤석(7회)",
-        "umpires": "문동균 이기중 장준영 김정"
+        "gameWinningHit": [
+            { "team": "KT 위즈", "halfInning": "11회말", "text": "장진혁(11회 무사서 우월 홈런)" }
+        ],
+        "homeRuns": [
+            { "team": "두산 베어스", "halfInning": "8회초", "text": "양의지19호(8회3점 스기모토)" },
+            { "team": "KT 위즈", "halfInning": "11회말", "text": "장진혁2호(11회1점 이용찬)" }
+        ],
+        "triples": [],
+        "doubles": [
+            { "team": "KT 위즈", "halfInning": "5회말", "text": "안현민(5회)" }
+        ],
+        "errors": [
+            { "team": "두산 베어스", "halfInning": "4회초", "text": "안재석(4회)" }
+        ],
+        "doublePlays": [
+            { "team": "KT 위즈", "halfInning": "7회말", "text": "안현민(7회)" }
+        ]
     }
 }
 ```

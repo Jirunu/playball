@@ -34,6 +34,7 @@ dependencies {
     implementation("com.microsoft.playwright:playwright:1.55.0")
     implementation("org.springframework.boot:spring-boot-starter-cache")
     implementation("com.github.ben-manes.caffeine:caffeine")
+    implementation("me.paulschwarz:spring-dotenv:4.0.0")
     developmentOnly("org.springframework.boot:spring-boot-devtools")
     runtimeOnly("com.h2database:h2")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
