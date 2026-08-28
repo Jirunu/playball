@@ -1,0 +1,44 @@
+{
+  // ---- TypeScript ----
+  // pnpm 은 의존성을 node_modules/.pnpm 아래 두고 심링크(junction)로 연결한다.
+  // 심링크 너머를 감시하지 못하면 TS 서버가 "@types 없음" 상태를 계속 들고 있어서
+  // describe/it 이 "Cannot find name" 으로 남는다. 부모 디렉터리 감시로 이를 피한다.
+  "typescript.tsserver.watchOptions": {
+    "watchFile": "useFsEventsOnParentDirectory",
+    "watchDirectory": "useFsEvents",
+    "fallbackPolling": "dynamicPriority"
+  },
+  // typescript.tsdk 는 일부러 두지 않는다.
+  // 이 저장소는 패키지마다 TS 버전이 다르다 (contracts 5.9 · be 5.7 · fe 6.0).
+  // tsdk 를 하나로 고정하면 나머지 패키지의 진단이 깨진다. VSCode 내장 TS 를 쓴다.
+
+  // ---- Solidity (NomicFoundation.hardhat-solidity) ----
+  // .sol 은 4칸 들여쓰기가 관례다 (Solidity 공식 스타일 가이드).
+  "[solidity]": {
+    "editor.defaultFormatter": "NomicFoundation.hardhat-solidity",
+    "editor.tabSize": 4,
+    "editor.formatOnSave": true
+  },
+
+  // ---- 색인에서 제외 ----
+  // 컴파일 산출물·캐시·생성 타입은 검색 결과와 파일 감시를 오염시킨다.
+  // (typechain-types 는 tsconfig 에는 포함되지만 손으로 열 일이 없다)
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/pnpm-lock.yaml": true,
+    "contracts/artifacts": true,
+    "contracts/cache": true,
+    "contracts/typechain-types": true,
+    "be/dist": true,
+    "be/generated": true
+  },
+  "files.watcherExclude": {
+    "**/node_modules/**": true,
+    "**/.git/objects/**": true,
+    "contracts/artifacts/**": true,
+    "contracts/cache/**": true,
+    "be/dist/**": true
+  },
+
+  "files.eol": "\n"
+}
