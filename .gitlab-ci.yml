@@ -1,6 +1,12 @@
 stages: [verify]
 
 backend-verify:
+  # 정상일 때 1분이 안 걸린다. 기본값 1시간이면 막혔을 때 그만큼 서 있다가 죽는다.
+  #
+  # 근본 원인은 이미지를 매번 원격에서 받는 것이다(pull_policy: always).
+  # if-not-present 로 바꾸려면 러너의 allowed_pull_policies 를 함께 열어야 하는데,
+  # 러너 설정은 저장소 밖에 있어 여기서 강제할 수 없다. 별도 티켓에서 다룬다.
+  timeout: 10m
   services:
     - name: postgres:16-alpine
       alias: db-test

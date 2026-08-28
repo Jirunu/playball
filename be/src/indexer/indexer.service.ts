@@ -68,21 +68,28 @@ export class IndexerService {
 
       // 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션.
       // 어느 지점에서 죽어도 다음 tick 이 정확히 이어받는다.
-      await this.prisma.$transaction(async (tx) => {
-        for (const event of sortByBlockAndLogIndex(events)) {
-          const inserted = await this.insertIfAbsent(tx, event);
-          if (!inserted) continue;
+      await this.prisma.$transaction(
+        async (tx) => {
+          for (const event of sortByBlockAndLogIndex(events)) {
+            const inserted = await this.insertIfAbsent(tx, event);
+            if (!inserted) continue;
 
-          const handler = HANDLERS[event.eventName];
-          if (handler) await handler(tx, event);
-        }
+            const handler = HANDLERS[event.eventName];
+            if (handler) await handler(tx, event);
+          }
 
-        await tx.indexerCursor.upsert({
-          where: { id: this.cursorKey },
-          create: { id: this.cursorKey, lastProcessedBlock: to },
-          update: { lastProcessedBlock: to },
-        });
-      });
+          await tx.indexerCursor.upsert({
+            where: { id: this.cursorKey },
+            create: { id: this.cursorKey, lastProcessedBlock: to },
+            update: { lastProcessedBlock: to },
+          });
+        },
+        // Prisma 대화형 트랜잭션 기본 타임아웃은 5초다.
+        // INDEXER_BATCH_BLOCKS 만큼의 구간에 이벤트가 몰리면 그 안에 못 끝낼 수 있다.
+        // 넘기면 트랜잭션이 롤백되고 커서도 그대로라 데이터는 안 깨지지만,
+        // 같은 구간을 영영 통과하지 못하고 매 틱 실패만 반복하게 된다.
+        { timeout: 60 * 1000, maxWait: 10 * 1000 },
+      );
 
       this.logger.log(
         `커서 ${cursor} → ${to} (이벤트 ${events.length}건, safeHead ${safeHead})`,

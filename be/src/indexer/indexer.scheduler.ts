@@ -16,6 +16,8 @@ import { IndexerService } from './indexer.service';
 export class IndexerScheduler implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(IndexerScheduler.name);
   private timer?: NodeJS.Timeout;
+  // 진행 중인 틱. 종료할 때 이걸 기다려야 트랜잭션 도중 연결이 끊기지 않는다.
+  private inFlight: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly indexer: IndexerService,
@@ -27,12 +29,20 @@ export class IndexerScheduler implements OnModuleInit, OnModuleDestroy {
     if (this.config.get('NODE_ENV', { infer: true }) === 'test') return;
 
     const ms = this.config.get('INDEXER_POLL_MS', { infer: true });
-    this.timer = setInterval(() => void this.safeTick(), ms);
+    this.timer = setInterval(() => {
+      this.inFlight = this.safeTick();
+    }, ms);
     this.logger.log(`인덱서 폴링 시작 (${ms}ms)`);
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
+
+    // clearInterval 은 이미 시작한 틱을 멈추지 못한다.
+    // 기다리지 않으면 PrismaService 가 먼저 $disconnect 해서
+    // 트랜잭션 한가운데 연결이 끊긴다. 데이터는 롤백되지만 종료 때마다
+    // 에러 로그가 남고, 무엇이 실패한 것인지 구분하기 어려워진다.
+    await this.inFlight;
   }
 
   // 한 틱의 실패가 폴러를 죽이면 안 된다.
