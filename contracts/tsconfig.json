@@ -10,7 +10,16 @@
     "forceConsistentCasingInFileNames": true,
     "strict": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+
+    // 전역 타입을 명시한다. 비워 두면 TS 가 node_modules/@types 를 자동으로 훑는데,
+    // pnpm 은 @types 를 심링크(junction)로 깔기 때문에 에디터의 TS 서버가 이 탐색을
+    // 놓치는 일이 있다. 그러면 mocha 전역인 describe/it 이 "Cannot find name" 으로 뜬다.
+    //   node  : process, __dirname 등 (scripts/ 에서 사용)
+    //   mocha : describe, it (test/ 에서 사용)
+    //   chai  : expect 가 돌려주는 Assertion 타입
+    // 새 전역 타입 패키지를 깔면 여기에도 추가해야 한다.
+    "types": ["node", "mocha", "chai"]
   },
   "include": ["hardhat.config.ts", "test", "scripts", "typechain-types"],
   "exclude": ["node_modules", "artifacts", "cache"]

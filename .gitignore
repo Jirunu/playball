@@ -34,6 +34,9 @@ coverage/
 # ---- 에디터·OS ----
 .vscode/*
 !.vscode/extensions.json
+# settings.json 은 개인 취향이 아니라 이 저장소를 열 때 필요한 값(pnpm 심링크 감시,
+# solidity 포매터, 산출물 색인 제외)만 담는다. 팀이 공유해야 하므로 커밋한다.
+!.vscode/settings.json
 .idea/
 .DS_Store
 Thumbs.db

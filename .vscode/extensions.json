@@ -1,0 +1,20 @@
+{
+  // 이 저장소를 열면 VSCode 가 "추천 확장 설치" 알림을 띄웁니다.
+  // 알림을 놓쳤다면 확장 탭에서 `@recommended` 로 검색하세요.
+  "recommendations": [
+    // Solidity 언어 지원 (Hardhat 팀 공식).
+    // hardhat.config.ts 를 읽어 solc 0.8.28 · optimizer 설정을 그대로 쓰므로
+    // 에디터 진단과 `pnpm compile` 결과가 어긋나지 않는다.
+    "NomicFoundation.hardhat-solidity",
+
+    // be/ 의 eslint.config.mjs, 저장소 전역 .prettierrc 를 에디터에 물린다.
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode"
+  ],
+
+  "unwantedRecommendations": [
+    // JuanBlanco.solidity 와 동시에 설치하면 두 확장이 서로 다른 solc 로
+    // 중복 진단을 뿜어 "고쳐도 빨간 줄이 안 사라지는" 상태가 된다. 하나만 쓴다.
+    "JuanBlanco.solidity"
+  ]
+}
