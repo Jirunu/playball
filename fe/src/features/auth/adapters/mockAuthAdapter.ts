@@ -6,7 +6,7 @@ import {
   parseMyProfile,
   parseWalletNonce,
 } from '@/features/auth/api/authApi'
-import type { AuthAdapter } from '@/features/auth/adapters/authAdapter'
+import type { AuthAdapter } from '@/features/auth/adapters/authAdapterPort'
 import {
   AUTH_ERROR_CODES,
   type AuthUser,

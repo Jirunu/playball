@@ -1,5 +1,5 @@
-export { authAdapter } from './adapters/selectedAuthAdapter'
-export type { AuthAdapter } from './adapters/authAdapter'
+export { authAdapter } from './adapters/authAdapter'
+export type { AuthAdapter } from './adapters/authAdapterPort'
 export { AUTH_ERROR_CODES, AVAILABILITY_FIELDS, USER_ROLES } from './model/types'
 export type {
   AuthDomainErrorCode,

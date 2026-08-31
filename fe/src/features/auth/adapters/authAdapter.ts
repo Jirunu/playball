@@ -1,35 +1,16 @@
-import type {
-  AuthUser,
-  AvailabilityField,
-  LogInRequest,
-  LogInResult,
-  MyProfile,
-  SignUpRequest,
-  WalletNonce,
-} from '@/features/auth/model/types'
+import type { AuthAdapter } from '@/features/auth/adapters/authAdapterPort'
+import { HttpAuthAdapter } from '@/features/auth/adapters/httpAuthAdapter'
+import { MockAuthAdapter } from '@/features/auth/adapters/mockAuthAdapter'
 
-/**
- * 화면이 호출하는 유일한 인증 경계.
- * 조회는 AbortSignal 을 받고 생성·변경은 받지 않는다 —
- * POST 를 중간에 끊어도 서버 처리가 취소되지 않아, 실제로 만들어진 리소스를
- * 사용자에게 못 알려주는 상태가 되기 때문이다.
- */
-export interface AuthAdapter {
-  /** 아이디·닉네임 중복 확인. 사용 가능하면 true. */
-  checkAvailability(field: AvailabilityField, value: string, signal?: AbortSignal): Promise<boolean>
+const adapterName: string = import.meta.env.VITE_AUTH_ADAPTER ?? 'mock'
 
-  /** 지갑 소유권 검증용 일회용 논스를 발급받는다. */
-  requestWalletNonce(walletAddress: string): Promise<WalletNonce>
-
-  /** 계정 정보와 검증된 지갑을 하나의 요청으로 제출한다. */
-  signUp(request: SignUpRequest): Promise<AuthUser>
-
-  logIn(request: LogInRequest): Promise<LogInResult>
-
-  logOut(): Promise<void>
-
-  /** 앱 시작 시 세션 복원. 비로그인은 오류가 아니라 null 이다. */
-  getSession(signal?: AbortSignal): Promise<AuthUser | null>
-
-  getMyProfile(signal?: AbortSignal): Promise<MyProfile>
+// 알 수 없는 값이면 던진다. 오타가 조용히 목업으로 떨어지면
+// 백엔드를 붙였는데 가짜 데이터가 나오는 상황을 한나절 헤맨다.
+if (adapterName !== 'mock' && adapterName !== 'http') {
+  throw new Error(
+    `VITE_AUTH_ADAPTER 값이 올바르지 않습니다: "${adapterName}". mock 또는 http 여야 합니다.`,
+  )
 }
+
+export const authAdapter: AuthAdapter =
+  adapterName === 'http' ? new HttpAuthAdapter() : new MockAuthAdapter()

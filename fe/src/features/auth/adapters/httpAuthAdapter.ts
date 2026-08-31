@@ -1,5 +1,5 @@
 import * as authApi from '@/features/auth/api/authApi'
-import type { AuthAdapter } from '@/features/auth/adapters/authAdapter'
+import type { AuthAdapter } from '@/features/auth/adapters/authAdapterPort'
 import type {
   AuthUser,
   AvailabilityField,
