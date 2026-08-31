@@ -29,6 +29,15 @@ pnpm 을 쓴다. 락파일은 저장소 루트의 `pnpm-lock.yaml` 하나뿐이�
 3. `components/` 에서 `fetch` 와 `ethers` 를 직접 호출하지 않는다. 반드시 `api/` 또는 `utils/` 경유.
 4. 지갑 연동은 `window.ethereum` + ethers 를 직접 사용한다. wagmi / RainbowKit 는 쓰지 않는다.
 
+## 스타일 개발 상태
+
+Tailwind CSS 4 사용은 확정되었지만 색상, 타이포그래피, 간격, breakpoint와 공용 UI 규격은 아직 결정되지 않았다. 세부 디자인이 정해질 때까지 기능 개발은 [스타일 소켓 계약](./docs/conventions/styling.md)에 따라 진행한다.
+
+- 의미 있는 HTML, 접근성, 화면 상태와 최소 레이아웃은 구현한다.
+- 임시 시각값을 전역 토큰이나 제품 디자인 규칙으로 확정하지 않는다.
+- 업무 로직과 Tailwind class를 분리해 이후 스타일 교체가 기능 변경으로 번지지 않게 한다.
+- 디자인이 확정되면 이 계약과 `src/index.css`를 함께 갱신한다.
+
 ## 폴더
 
 ```
