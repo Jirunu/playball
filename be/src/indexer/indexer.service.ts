@@ -3,8 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '../generated/prisma/client';
 import {
   CHAIN_PORT,
+  WATCHED_ADDRESSES,
   type ChainPort,
   type NormalizedChainEvent,
+  type WatchedAddress,
 } from '../clients/chain/chain.port';
 import type { Env } from '../common/config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
@@ -14,7 +16,9 @@ function bigintMin(a: bigint, b: bigint): bigint {
   return a < b ? a : b;
 }
 
-// 같은 블록 안에서는 logIndex 오름차순 — 이벤트 순서를 보존해야 replay 가 성립한다
+// 같은 블록 안에서는 logIndex 오름차순 — 이벤트 순서를 보존해야 replay 가 성립한다.
+// 주소를 나눠 조회한 결과를 여기서 병합하므로, 이 정렬이 "두 컨트랙트의 이벤트가
+// 실제로 일어난 순서" 를 복원한다.
 function sortByBlockAndLogIndex(
   events: readonly NormalizedChainEvent[],
 ): NormalizedChainEvent[] {
@@ -26,6 +30,14 @@ function sortByBlockAndLogIndex(
   });
 }
 
+/** 한 주소에 대해 이번 틱이 처리할 구간. `to === null` 이면 처리할 것이 없다. */
+interface AddressPlan {
+  watched: WatchedAddress;
+  cursorKey: string;
+  from: bigint;
+  to: bigint | null;
+}
+
 @Injectable()
 export class IndexerService {
   private readonly logger = new Logger(IndexerService.name);
@@ -33,20 +45,24 @@ export class IndexerService {
 
   private readonly confirmations: number;
   private readonly batchBlocks: number;
-  private readonly cursorKey: string;
+  private readonly chainId: number;
 
   constructor(
     @Inject(CHAIN_PORT) private readonly chain: ChainPort,
+    @Inject(WATCHED_ADDRESSES)
+    private readonly watched: readonly WatchedAddress[],
     private readonly prisma: PrismaService,
     config: ConfigService<Env, true>,
   ) {
     this.confirmations = config.get('CHAIN_CONFIRMATIONS', { infer: true });
     this.batchBlocks = config.get('INDEXER_BATCH_BLOCKS', { infer: true });
+    this.chainId = config.get('CHAIN_ID', { infer: true });
+  }
 
-    const chainId = config.get('CHAIN_ID', { infer: true });
-    const address =
-      config.get('CHAIN_CONTRACT_ADDRESS', { infer: true }) ?? 'mock';
-    this.cursorKey = `${chainId}:${address}`;
+  // 커서는 주소마다 하나다. 두 컨트랙트의 배포 블록이 다르므로 각자 자기 시작점에서
+  // 출발해야 하고, 나중에 컨트랙트가 늘어도 그 컨트랙트만 처음부터 훑으면 된다.
+  private cursorKey(address: string): string {
+    return `${this.chainId}:${address.toLowerCase()}`;
   }
 
   async tick(): Promise<void> {
@@ -60,17 +76,27 @@ export class IndexerService {
       const safeHead = latest - BigInt(this.confirmations);
       if (safeHead <= 0n) return;
 
-      const cursor = await this.readCursor();
-      if (cursor >= safeHead) return;
+      const plans = await this.planAddresses(safeHead);
+      const pending = plans.filter(
+        (p): p is AddressPlan & { to: bigint } => p.to !== null,
+      );
+      if (pending.length === 0) return;
 
-      const to = bigintMin(cursor + BigInt(this.batchBlocks), safeHead);
-      const events = await this.chain.getEvents(cursor + 1n, to);
+      // 주소마다 범위가 다르므로 조회도 따로 한다. 커서가 서로 다른 블록에 있을 때
+      // 한 번의 호출로 두 범위를 요청할 수 없기 때문이다.
+      const fetched = await Promise.all(
+        pending.map((p) =>
+          this.chain.getEvents(p.from, p.to, [p.watched.address]),
+        ),
+      );
+      const events = sortByBlockAndLogIndex(fetched.flat());
 
-      // 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션.
-      // 어느 지점에서 죽어도 다음 tick 이 정확히 이어받는다.
+      // 원장 적재 · 프로젝션 갱신 · **두 커서 전진**이 한 트랜잭션.
+      // 커서를 따로 커밋하면 정산(market)과 잔액(token)이 다른 시점에 반영되어
+      // 화면이 서로 어긋난 상태를 보게 된다. 커서는 나누되 트랜잭션은 하나다.
       await this.prisma.$transaction(
         async (tx) => {
-          for (const event of sortByBlockAndLogIndex(events)) {
+          for (const event of events) {
             const inserted = await this.insertIfAbsent(tx, event);
             if (!inserted) continue;
 
@@ -78,11 +104,13 @@ export class IndexerService {
             if (handler) await handler(tx, event);
           }
 
-          await tx.indexerCursor.upsert({
-            where: { id: this.cursorKey },
-            create: { id: this.cursorKey, lastProcessedBlock: to },
-            update: { lastProcessedBlock: to },
-          });
+          for (const p of pending) {
+            await tx.indexerCursor.upsert({
+              where: { id: p.cursorKey },
+              create: { id: p.cursorKey, lastProcessedBlock: p.to },
+              update: { lastProcessedBlock: p.to },
+            });
+          }
         },
         // Prisma 대화형 트랜잭션 기본 타임아웃은 5초다.
         // INDEXER_BATCH_BLOCKS 만큼의 구간에 이벤트가 몰리면 그 안에 못 끝낼 수 있다.
@@ -91,19 +119,41 @@ export class IndexerService {
         { timeout: 60 * 1000, maxWait: 10 * 1000 },
       );
 
+      const moved = pending
+        .map((p) => `${p.watched.label} ${p.from - 1n}→${p.to}`)
+        .join(', ');
       this.logger.log(
-        `커서 ${cursor} → ${to} (이벤트 ${events.length}건, safeHead ${safeHead})`,
+        `커서 전진 [${moved}] (이벤트 ${events.length}건, safeHead ${safeHead})`,
       );
     } finally {
       this.running = false;
     }
   }
 
-  private async readCursor(): Promise<bigint> {
-    const row = await this.prisma.indexerCursor.findUnique({
-      where: { id: this.cursorKey },
+  // 주소별로 "어디까지 읽었나" 를 읽어 이번 틱의 구간을 정한다.
+  // 커서가 이미 safeHead 에 닿아 있으면 to = null — 그 주소는 이번 틱에서 건너뛴다.
+  private async planAddresses(safeHead: bigint): Promise<AddressPlan[]> {
+    const keys = this.watched.map((w) => this.cursorKey(w.address));
+    const rows = await this.prisma.indexerCursor.findMany({
+      where: { id: { in: keys } },
     });
-    return row?.lastProcessedBlock ?? 0n;
+    const byKey = new Map(rows.map((r) => [r.id, r.lastProcessedBlock]));
+
+    return this.watched.map((watched, i) => {
+      // keys 는 watched 와 같은 순서로 만들었으므로 인덱스가 대응한다.
+      const cursorKey = keys[i] ?? this.cursorKey(watched.address);
+      const cursor = byKey.get(cursorKey) ?? 0n;
+
+      return {
+        watched,
+        cursorKey,
+        from: cursor + 1n,
+        to:
+          cursor >= safeHead
+            ? null
+            : bigintMin(cursor + BigInt(this.batchBlocks), safeHead),
+      };
+    });
   }
 
   // unique 제약을 피하는 게 아니라 쓴다.
