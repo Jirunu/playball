@@ -182,14 +182,23 @@ Number("9007199254740993")  // → 9007199254740992   ← 틀렸는데 에러가
 | `CHAIN_ADAPTER` | — | **필수** · `mock` \| `rpc` |
 | `CHAIN_ID` | `31337` | 로컬 hardhat |
 | `CHAIN_RPC_URL` | — | `rpc` 일 때 필수 |
-| `CHAIN_CONTRACT_ADDRESS` | — | `rpc` 일 때 필수 |
+| `CHAIN_CONTRACT_ADDRESS` | — | `rpc` 일 때 필수 · 인덱서가 읽는 주소 |
+| `CHAIN_MARKET_ADDRESS` | — | `rpc` 일 때 필수 · PredictionMarket (관리자 쓰기 대상) |
+| `CHAIN_ADMIN_PRIVATE_KEY` | — | `rpc` 일 때 필수 · `createEvent`·`settle`·`cancel`·민팅 |
+| `CHAIN_RELAYER_PRIVATE_KEY` | — | `rpc` 일 때 필수 · 배치 제출. **관리자 키와 달라야 한다** |
 | `CHAIN_CONFIRMATIONS` | `5` | **로컬은 0** — 아래 참고 |
 | `INDEXER_POLL_MS` | `3000` | 폴링 주기 (최소 500) |
 | `INDEXER_BATCH_BLOCKS` | `500` | 한 번에 읽는 블록 수 |
+| `BETTING_CLOSE_BUFFER_MS` | — | **필수 · 기본값 없음** · 로컬 15000 / Sepolia 60000 — 아래 참고 |
+| `WALLET_CHALLENGE_SECRET` | — | **필수** · 32자 이상. `JWT_SECRET` 과 달라야 한다 |
+| `JWT_SECRET` | — | **필수** · 32자 이상 |
 | `AI_ADAPTER` | — | **필수** · `http` \| `fallback` |
 | `AI_BASE_URL` | — | `http` 일 때 필요 |
 | `AI_TIMEOUT_MS` | `3000` | |
 | `NOTI_ADAPTER` | `console` | |
+
+> 개인키·시크릿은 `.env` 에만 둡니다. `.env` 는 gitignore 되고, `.env.example` 과 `.env.test` 는
+> 커밋되므로 **실값을 적지 않습니다.** 시크릿 생성은 `openssl rand -hex 32`.
 
 앱이 읽지 않고 **도구가 읽는** 값도 둘 있습니다. 표에 없다고 빼먹지 마세요.
 
@@ -209,6 +218,26 @@ hardhat 로컬 노드는 **트랜잭션이 있을 때만 블록을 만듭니다.
 ```
 
 이벤트가 쌓여 있어도 한 건도 처리되지 않고, **에러도 나지 않습니다.** 로컬 체인은 리오그가 없으니 뒤에서 따라갈 이유 자체가 없습니다.
+
+### ⚠️ `BETTING_CLOSE_BUFFER_MS` — 기본값이 없는 이유
+
+**화면 마감 = `closesAt` − 이 값** 입니다. 베팅 접수는 화면 마감까지만 받고, 그 시점에 남은 대기 건을 편성 조건 무시하고 즉시 강제 제출합니다.
+
+왜 이런 구조인가 — 베팅은 서명을 모아 배치로 보냅니다. 마감 직전에 접수된 건은 배치가 편성돼 체인에 도착하는 사이에 온체인 마감이 지나버릴 수 있고, 그러면 **컨트랙트가 그 건들을 전부 거절합니다.** 여유를 두고 미리 접수를 닫으면 배치가 도착할 때 아직 `closesAt` 이전이라 정상 수용됩니다.
+
+> 대안 — 컨트랙트가 "백엔드가 마감 전에 접수했다"는 주장을 믿게 하는 방식 — 은 채택하지 않았습니다. 백엔드가 마감 후 베팅을 끼워넣을 수 있게 되어 온체인 신뢰성이 무너집니다.
+
+`CHAIN_CONFIRMATIONS` 와 **같은 종류의 함정**이라 기본값을 두지 않았습니다. 환경마다 맞는 값이 다르고, 틀려도 아무 에러 없이 조용히 오작동합니다.
+
+| 값 | 증상 |
+|---|---|
+| 너무 작다 | 마감 직전 베팅이 거절된다. **강제 제출 경로가 한 번도 안 밟혀** 시연 당일 처음 실행된다 |
+| 너무 크다 | "화면은 마감인데 체인은 한참 열려 있는" 구간이 길어진다 |
+
+```
+로컬(hardhat, 즉시 채굴)          15000
+Sepolia(블록 12초 + 재전송 여지)   60000
+```
 
 ---
 

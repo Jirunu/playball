@@ -18,14 +18,45 @@ export const envSchema = z
       .string()
       .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
-    // 관리자 전송용 개인키. .env 에만 두고 절대 커밋하지 않는다.
+    // 관리자 전송용 개인키. createEvent·settle·cancel 과 포인트 민팅을 이 계정으로 보낸다.
+    // 민터 키를 따로 두지 않은 근거는 ADR(S15P21A503-166)에 남긴다.
+    // .env 에만 두고 절대 커밋하지 않는다.
     CHAIN_ADMIN_PRIVATE_KEY: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{64}$/, '개인키는 0x + 64자 hex 여야 합니다')
+      .optional(),
+    // 배치 릴레이어용 개인키. 관리자 키와 **분리한다** —
+    // 이 키가 새면 가스만 털리고, 관리자 키가 새면 이벤트를 임의로 생성·정산할 수 있다.
+    CHAIN_RELAYER_PRIVATE_KEY: z
       .string()
       .regex(/^0x[0-9a-fA-F]{64}$/, '개인키는 0x + 64자 hex 여야 합니다')
       .optional(),
     CHAIN_CONFIRMATIONS: z.coerce.number().int().min(0).default(5),
     INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
     INDEXER_BATCH_BLOCKS: z.coerce.number().int().min(1).default(500),
+    // 화면 마감 = closesAt − 이 값. 접수는 화면 마감까지만 받고, 그 시점에 남은 대기 건을
+    // 강제 제출한다. 배치가 체인에 도착할 때 아직 closesAt 이전이므로 정상 수용된다.
+    //
+    // **기본값을 두지 않는다.** 환경마다 맞는 값이 다르고(로컬 15초 / Sepolia 60초),
+    // 틀려도 아무 에러 없이 조용히 오작동한다 — CHAIN_CONFIRMATIONS 의 기본값 5가
+    // 로컬에서 "이벤트가 하나도 안 잡히는데 에러도 안 나는" 함정이 된 것과 같은 성질이다.
+    // 한 번은 의식적으로 정하게 한다.
+    BETTING_CLOSE_BUFFER_MS: z.coerce
+      .number({
+        // 기본값이 없으므로 이 메시지가 "왜 안 뜨는지" 를 알려주는 유일한 단서다.
+        // coerce 는 값이 없으면 NaN 이 되어 기본 메시지가 'expected number, received NaN' 이다.
+        error:
+          'BETTING_CLOSE_BUFFER_MS 는 필수입니다 (기본값 없음). 로컬 15000 / Sepolia 60000',
+      })
+      .int()
+      .min(0),
+    // 지갑 소유권 챌린지 서명용. 저장소 없는 stateless 논스라 이 시크릿이 유일한 근거다.
+    WALLET_CHALLENGE_SECRET: z
+      .string()
+      .min(32, '시크릿은 32자 이상이어야 합니다'),
+    // 액세스 토큰 서명용. 챌린지 시크릿과 **다른 값**을 쓴다 —
+    // 하나가 새도 다른 하나가 함께 무력화되지 않게 한다.
+    JWT_SECRET: z.string().min(32, '시크릿은 32자 이상이어야 합니다'),
     AI_ADAPTER: z.enum(['http', 'fallback']),
     AI_BASE_URL: z.string().url().optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().default(3000),
@@ -50,6 +81,28 @@ export const envSchema = z
       message:
         'CHAIN_ADAPTER=rpc이면 CHAIN_MARKET_ADDRESS와 CHAIN_ADMIN_PRIVATE_KEY가 필수',
     },
-  );
+  )
+  // 릴레이어(S15P21A503-186)가 요구하는 값. 위와 따로 둔 이유는 메시지를 나눠서
+  // "무엇이 빠졌는지" 가 각각 보이게 하기 위해서다.
+  .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RELAYER_PRIVATE_KEY, {
+    message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RELAYER_PRIVATE_KEY가 필수',
+  })
+  // 관리자와 릴레이어는 서로 다른 계정이어야 한다. 같으면 키 분리의 의미가 사라지고,
+  // 배치 제출과 관리자 트랜잭션이 같은 논스 공간을 다투게 된다.
+  .refine(
+    (e) =>
+      !e.CHAIN_ADMIN_PRIVATE_KEY ||
+      !e.CHAIN_RELAYER_PRIVATE_KEY ||
+      e.CHAIN_ADMIN_PRIVATE_KEY.toLowerCase() !==
+        e.CHAIN_RELAYER_PRIVATE_KEY.toLowerCase(),
+    {
+      message:
+        'CHAIN_ADMIN_PRIVATE_KEY와 CHAIN_RELAYER_PRIVATE_KEY는 서로 달라야 합니다',
+    },
+  )
+  // 두 시크릿을 같은 값으로 두면 하나가 새는 순간 둘 다 무력화된다.
+  .refine((e) => e.WALLET_CHALLENGE_SECRET !== e.JWT_SECRET, {
+    message: 'WALLET_CHALLENGE_SECRET과 JWT_SECRET은 서로 달라야 합니다',
+  });
 
 export type Env = z.infer<typeof envSchema>;
