@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import SignupInformationStep from '@/features/auth/components/SignupInformationStep'
+import SignupWalletStep from '@/features/auth/components/SignupWalletStep'
 import {
   createEmptySignupInformation,
   SIGNUP_INFORMATION_FIELDS,
@@ -22,6 +23,8 @@ export default function SignupFlow() {
   const [information, setInformation] = useState<SignupInformationDraft>(
     createEmptySignupInformation,
   )
+  // 소문자 주소로 보관한다. 서명 티켓(S15P21A503-122)이 이 값을 받아 가입 요청에 싣는다.
+  const [walletAddress, setWalletAddress] = useState<string | null>(null)
 
   const handleInformationChange = (field: SignupInformationKey, value: string) => {
     setInformation((current) => updateSignupInformation(current, field, value))
@@ -44,7 +47,12 @@ export default function SignupFlow() {
           {(Object.keys(STEP_LABELS) as SignupStep[]).map((step, index) => (
             <li
               aria-current={currentStep === step ? 'step' : undefined}
-              className="rounded-md border border-slate-200 bg-white px-3 py-2 break-words"
+              // 색만으로 구분하지 않는다. 배경·테두리와 함께 굵기를 바꿔 색각 이상에서도 읽힌다.
+              className={`rounded-md border px-3 py-2 break-words ${
+                currentStep === step
+                  ? 'border-slate-900 bg-slate-900 font-medium text-white'
+                  : 'border-slate-200 bg-white'
+              }`}
               key={step}
             >
               {index + 1}. {STEP_LABELS[step]}
@@ -62,21 +70,33 @@ export default function SignupFlow() {
             onContinue={() => setCurrentStep('wallet')}
             values={information}
           />
-        ) : (
+        ) : null}
+
+        {currentStep === 'wallet' ? (
+          <SignupWalletStep
+            onBack={() => setCurrentStep('information')}
+            onConnected={setWalletAddress}
+            onContinue={() => setCurrentStep('signature')}
+            walletAddress={walletAddress}
+          />
+        ) : null}
+
+        {currentStep === 'signature' ? (
           <section className="space-y-4" aria-live="polite">
             <h2 className="text-lg font-semibold">{STEP_LABELS[currentStep]}</h2>
             <p className="break-words text-slate-600">
-              이 단계의 기능은 후속 작업에서 연결됩니다. 입력한 정보는 이전 단계로 돌아가도 유지됩니다.
+              이 단계의 기능은 후속 작업에서 연결됩니다. 입력한 정보는 이전 단계로 돌아가도
+              유지됩니다.
             </p>
             <button
               className="rounded-md border border-slate-300 bg-white px-4 py-2 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2"
-              onClick={() => setCurrentStep('information')}
+              onClick={() => setCurrentStep('wallet')}
               type="button"
             >
-              정보 입력으로 돌아가기
+              지갑 연결로 돌아가기
             </button>
           </section>
-        )}
+        ) : null}
       </div>
     </section>
   )
