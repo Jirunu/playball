@@ -37,6 +37,9 @@ backend-verify:
   before_script:
     - corepack enable && pnpm i --frozen-lockfile
     - pnpm generate
+    # @app/shared 는 dist/ 를 진입점으로 삼는데 dist 는 생성물이라 저장소에 없다.
+    # 빌드하지 않으면 이 패키지를 import 하는 코드에서 typecheck 가 깨진다.
+    - pnpm build
     - apt-get update -qq && apt-get install -y -qq postgresql-client
     - PGPASSWORD=test psql -h db-test -U test -d app_test -c "CREATE DATABASE prisma_shadow;"
     - pnpm --filter be exec prisma migrate deploy

@@ -12,6 +12,7 @@
     "dev": "pnpm --filter be start:dev",
     "migrate": "pnpm --filter be exec prisma migrate dev",
     "generate": "pnpm --filter be exec prisma generate",
+    "seed": "pnpm --filter be seed",
     "lint": "pnpm --filter be lint",
     "typecheck": "pnpm -r typecheck",
     "replay": "pnpm --filter be replay",
