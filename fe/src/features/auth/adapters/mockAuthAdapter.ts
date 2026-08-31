@@ -18,14 +18,15 @@ import {
   type WalletNonce,
 } from '@/features/auth/model/types'
 
-// 시드 유저는 백엔드 인증 스텁(x-mock-user)의 목록과 맞춘다.
-// 지갑 미바인딩 유저를 하나 포함하는 것도 그쪽 합의 사항이다.
+// 시드 유저는 백엔드 인증 스텁의 목록과 맞춘다.
+// 지갑 미바인딩 유저는 두지 않는다 — users.walletAddress 가 NOT NULL 이라
+// 그런 상태가 존재할 수 없다.
 type MockUser = {
   userId: string
   loginId: string
   password: string
   nickname: string
-  walletAddress: string | null
+  walletAddress: string
   role: 'USER' | 'ADMIN'
   address: string
   email: string
@@ -60,20 +61,6 @@ const MOCK_USERS: MockUser[] = [
     address: '부산광역시 해운대구 센텀중앙로 90',
     email: 'dohyun@example.com',
     phone: '010-2222-2222',
-    pointBalance: '0',
-    mileageBalance: '0',
-  },
-  {
-    // 지갑 미바인딩 유저 — 충전·베팅 같은 재화 기능이 막히는 경로를 확인하는 용도
-    userId: 'user_003',
-    loginId: 'nowallet',
-    password: MOCK_PASSWORD,
-    nickname: '지갑없는사람',
-    walletAddress: null,
-    role: 'USER',
-    address: '대전광역시 유성구 대학로 99',
-    email: 'nowallet@example.com',
-    phone: '010-3333-3333',
     pointBalance: '0',
     mileageBalance: '0',
   },
@@ -151,10 +138,18 @@ export class MockAuthAdapter implements AuthAdapter {
     await Promise.resolve()
 
     if (findByField('loginId', request.loginId)) {
-      throw new ApiError(AUTH_ERROR_CODES.LOGIN_ID_DUPLICATED, 409, '이미 사용 중인 아이디입니다.')
+      throw new ApiError(
+        AUTH_ERROR_CODES.USER_LOGIN_ID_DUPLICATED,
+        409,
+        '이미 사용 중인 아이디입니다.',
+      )
     }
     if (findByField('nickname', request.nickname)) {
-      throw new ApiError(AUTH_ERROR_CODES.NICKNAME_DUPLICATED, 409, '이미 사용 중인 닉네임입니다.')
+      throw new ApiError(
+        AUTH_ERROR_CODES.USER_NICKNAME_DUPLICATED,
+        409,
+        '이미 사용 중인 닉네임입니다.',
+      )
     }
 
     const address = request.walletAddress.toLowerCase()

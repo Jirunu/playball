@@ -12,9 +12,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   INVALID_REQUEST: '입력값을 확인해 주세요.',
   VALIDATION_FAILED: '입력값을 확인해 주세요.',
   UNAUTHORIZED: '로그인이 필요합니다.',
-  TOKEN_EXPIRED: '로그인이 만료되었습니다. 다시 시도해 주세요.',
+  TOKEN_EXPIRED: '로그인이 만료되었습니다. 다시 로그인해 주세요.',
   FORBIDDEN: '권한이 없습니다.',
-  WALLET_NOT_BOUND: '지갑 연결이 필요합니다.',
   NOT_FOUND: '요청한 정보를 찾을 수 없습니다.',
   INTERNAL_ERROR: FALLBACK_MESSAGE,
 }
@@ -46,11 +45,12 @@ type RequestOptions = {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   body?: unknown
   signal?: AbortSignal
-  /** 재화 변동 POST(충전·베팅·claim·인출·응모)에 필수. 호출자가 UUID 를 만들어 넘긴다. */
-  idempotencyKey?: string
 }
 
-function buildHeaders(body: unknown, idempotencyKey?: string): Record<string, string> | undefined {
+// 멱등 키 헤더는 두지 않는다. 백엔드가 DB UNIQUE 제약과 EIP-712 논스로 같은 문제를
+// 막기로 해서 헤더가 중복 방어가 된다. 응모 투입만 예외이며, 그것도 헤더가 아니라
+// 요청 바디의 requestId 로 보낸다.
+function buildHeaders(body: unknown): Record<string, string> | undefined {
   const headers: Record<string, string> = {}
 
   if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -59,23 +59,20 @@ function buildHeaders(body: unknown, idempotencyKey?: string): Record<string, st
   const token = getAccessToken()
   if (token !== null) headers.Authorization = `Bearer ${token}`
 
-  if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey
-
   return Object.keys(headers).length === 0 ? undefined : headers
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, signal, idempotencyKey } = options
+  const { method = 'GET', body, signal } = options
 
   let response: Response
   try {
+    // 쿠키를 쓰지 않는다. 리프레시 토큰을 두지 않기로 확정되어 httpOnly 쿠키가
+    // 필요 없어졌고, 액세스 토큰은 Authorization 헤더로만 보낸다.
     response = await fetch(`${BASE_URL}${path}`, {
       method,
       signal,
-      // 리프레시 토큰을 httpOnly 쿠키로 둘 가능성이 남아 있어 유지한다.
-      // 액세스 토큰 자체는 Authorization 헤더로 보낸다.
-      credentials: 'include',
-      headers: buildHeaders(body, idempotencyKey),
+      headers: buildHeaders(body),
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch (cause) {
@@ -91,8 +88,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (payload && payload.success === false) {
-    // TODO(S15P21A503-114): TOKEN_EXPIRED 는 갱신 후 1회 재시도한다.
-    // 갱신 엔드포인트가 확정되면 여기서 흡수한다. 그전까지는 코드만 구분해 던진다.
+    // 갱신 후 재시도는 하지 않는다. 리프레시 토큰을 두지 않기로 확정되어,
+    // TOKEN_EXPIRED 도 UNAUTHORIZED 와 같이 로그인 화면으로 보낸다 (S15P21A503-128).
     throw new ApiError(payload.error.code, response.status, payload.error.message, {
       details: payload.error.details,
       requestId: payload.error.requestId,

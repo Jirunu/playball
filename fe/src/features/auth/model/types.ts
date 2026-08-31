@@ -1,6 +1,6 @@
-// 백엔드 A트랙이 인증 DTO 를 확정하기 전까지 쓰는 임시 타입.
-// 필드는 설계 문서의 users 테이블에서 그대로 가져왔다.
-// packages/contracts 가 나오면 이 파일을 지우고 거기서 import 하도록 교체한다.
+// 공유 타입 패키지가 나오기 전까지 쓰는 타입. 필드는 설계 문서의 users 테이블에서
+// 가져왔고 백엔드 확정본과 일치한다.
+// packages/shared 가 나오면 이 파일을 지우고 거기서 import 하도록 교체한다.
 // 화면은 이 타입만 보므로, 교체해도 컴포넌트는 바뀌지 않는다.
 
 export const USER_ROLES = ['USER', 'ADMIN'] as const
@@ -12,10 +12,10 @@ export type AuthUser = {
   nickname: string
   /**
    * 소문자로 보관한다. 체크섬 표기는 화면에서만 쓴다.
-   * ERD 는 NOT NULL 인데 AuthContext 권장은 nullable 이라 서로 다르다.
-   * 넓은 쪽(nullable)으로 두고 백엔드 확정을 기다린다.
+   * 가입 절차 안에서 지갑 바인딩이 끝나므로 지갑 없는 계정은 존재할 수 없다.
+   * ERD 의 NOT NULL UNIQUE 가 최신이며, nullable 이던 AuthContext 권장은 구버전이다.
    */
-  walletAddress: string | null
+  walletAddress: string
   role: UserRole
 }
 
@@ -57,7 +57,10 @@ export type LogInResult = {
   accessToken: string
 }
 
-/** 지갑 소유권 검증용 일회용 논스. */
+/**
+ * 지갑 소유권 검증용 논스. 서버가 HMAC 으로 만드는 stateless 챌린지이며 만료는 5분이다.
+ * 저장소가 없어 일회용을 강제하지는 않는다.
+ */
 export type WalletNonce = {
   nonce: string
   /** 서명 대상 문구는 서버가 완성해 내려준다. 프론트가 조립하지 않는다. */
@@ -66,14 +69,12 @@ export type WalletNonce = {
 }
 
 /**
- * 인증 도메인 에러 코드.
- * WALLET_ALREADY_BOUND 는 컨벤션의 A트랙 접두사(WALLET_*)를 따르지만,
- * 아이디·닉네임 중복은 해당하는 접두사가 문서에 없어 임시로 지었다.
- * 확정되면 여기만 고친다.
+ * 인증 도메인 에러 코드. 백엔드가 확정한 접두사를 따른다.
+ * 아이디·닉네임 중복은 USER_ 접두사가 새로 배정됐고, 나머지 셋은 A트랙 기존 접두사다.
  */
 export const AUTH_ERROR_CODES = {
-  LOGIN_ID_DUPLICATED: 'LOGIN_ID_DUPLICATED',
-  NICKNAME_DUPLICATED: 'NICKNAME_DUPLICATED',
+  USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
+  USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',
   SIGNATURE_INVALID: 'SIGNATURE_INVALID',
   NONCE_EXPIRED: 'NONCE_EXPIRED',
