@@ -1,12 +1,13 @@
 import { useState } from 'react'
 
-import SignupInformationStep from '@/app/components/signup/SignupInformationStep'
+import SignupInformationStep from '@/features/auth/components/SignupInformationStep'
 import {
   createEmptySignupInformation,
   SIGNUP_INFORMATION_FIELDS,
   updateSignupInformation,
   type SignupInformationDraft,
-} from '@/app/components/signup/signupInformationAdapter'
+  type SignupInformationKey,
+} from '@/features/auth/components/signupInformationFields'
 
 export type SignupStep = 'information' | 'wallet' | 'signature'
 
@@ -22,7 +23,7 @@ export default function SignupFlow() {
     createEmptySignupInformation,
   )
 
-  const handleInformationChange = (field: string, value: string) => {
+  const handleInformationChange = (field: SignupInformationKey, value: string) => {
     setInformation((current) => updateSignupInformation(current, field, value))
   }
 
