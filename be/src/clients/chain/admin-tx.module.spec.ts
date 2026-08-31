@@ -22,10 +22,11 @@ const BASE = {
   JWT_SECRET: 'test-only-jwt-secret-not-a-real-value-do-not-reuse',
 };
 
+// 인덱서가 읽는 쪽. S15P21A503-157 이 주소를 둘로 나눠서, rpc 일 때 둘 다 필요하다.
 const RPC_READ = {
   CHAIN_ADAPTER: 'rpc',
   CHAIN_RPC_URL: 'http://127.0.0.1:8545',
-  CHAIN_CONTRACT_ADDRESS: '0x5FbDB2315678afecb367f032d93F642f64180aa3',
+  CHAIN_POINT_TOKEN_ADDRESS: '0x5FbDB2315678afecb367f032d93F642f64180aa3',
 };
 
 const RPC_WRITE = {
