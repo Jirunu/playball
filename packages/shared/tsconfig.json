@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    // CJS 로 낸다. be 와 contracts 가 moduleResolution: node 이므로 ESM 만 내면 require 하지 못한다.
+    // fe(Vite·ESM)는 번들러가 CJS 를 interop 해 주므로 이쪽이 셋 다 만족하는 유일한 조합이다.
+    "target": "ES2023",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "lib": ["ES2023"],
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    // 라이브러리라 소비자보다 엄격하게 잡는다. fe 가 noUncheckedIndexedAccess 를 켜 두었으므로
+    // 여기서도 켜야 fe 에서 쓸 때 갑자기 undefined 가 튀어나오지 않는다.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
+  },
+  "include": ["src"]
+}

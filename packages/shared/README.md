@@ -1,0 +1,66 @@
+# @app/shared
+
+FE·BE·컨트랙트가 **같은 값을 써야 하는 것**만 모아 둔다.
+
+세 파트가 각자 상수를 적어두면 어긋난다. 어긋나도 컴파일은 통과하고 런타임에 조용히 틀어진다.
+그 여지를 없애는 것이 이 패키지의 전부다.
+
+## 들어 있는 것
+
+| 파일 | 무엇 | 왜 공유해야 하나 |
+|---|---|---|
+| `statuses.ts` | 상태값 5종 + 포인트 방향 | ERD 가 `VarChar` 로 저장하고 CHECK 제약이 없다. 오타를 막을 곳이 타입뿐이다 |
+| `metadata-hash.ts` | `computeMetadataHash()` | **생성(-177)과 인덱서 재계산(-178)이 같은 값을 내야 한다.** 구현이 둘이면 대조가 성립하지 않는다 |
+| `eip712.ts` | 도메인 `name`·`version` | 컨트랙트의 `EIP712Domain` 과 글자 하나까지 같아야 서명 검증이 통과한다 |
+| `nonce.ts` | `issueNonce()` | 논스 폭·형식이 DB 컬럼과 컨트랙트 양쪽에 걸려 있다 |
+| `reject-reasons.ts` | 사유 코드 + 화면 문구 | 인덱서가 기록하고 화면이 읽는다 |
+
+## 들어 있지 않은 것 (의도)
+
+- **EIP-712 타입 구조체** (`PlaceBet`·`Claim`·`Withdraw`) — 구조는 각 컨트랙트 티켓
+  (`-184`·`-195`·`-198`)이 정한다. 여기서 만들면 추측이 된다.
+- **여유 상수** — `-155`가 env 로 관리하고 `-179`가 화면 마감을 계산해 응답에 실어 내려준다.
+  FE 가 상수를 알 필요가 없다.
+- **거절 사유의 온체인 숫자 코드** — `-184`가 컨트랙트에서 정한다. 문자열 코드만 여기 있다.
+- **API DTO 전체** — 이 패키지는 "값이 어긋나면 조용히 깨지는 것" 만 담는다. 응답 형태는
+  `docs/ARCHITECTURE.md` 의 API 규약을 따른다.
+
+기준은 하나다 — **한쪽만 바꿨을 때 조용히 틀어지는 값인가.** 아니면 넣지 않는다.
+
+## 쓰는 법
+
+```jsonc
+// 소비자의 package.json
+"dependencies": { "@app/shared": "workspace:*" }
+```
+
+```ts
+import { computeMetadataHash, BET_STATUSES } from '@app/shared';
+```
+
+`ethers` 는 `peerDependencies` 다. 세 소비자 모두 이미 갖고 있으므로 새로 깔리지 않는다.
+
+## 빌드가 필요하다
+
+```powershell
+pnpm --filter @app/shared build   # dist/index.js + dist/index.d.ts
+pnpm --filter @app/shared test
+```
+
+원본 `.ts` 를 그대로 import 하게 두지 않은 이유:
+
+- `be` 는 `composite: true` 라 `include` 밖의 `.ts` 를 끌어오면 "not listed within file list" 로
+  실패한다.
+- `fe` 는 `tsc -b`(빌드 모드)라 참조 프로젝트나 `.d.ts` 를 요구한다.
+
+산출물은 **CJS + `.d.ts`** 다. `be`·`contracts` 가 `moduleResolution: node` 이므로 ESM 만 내면
+`require` 하지 못하고, `fe`(Vite)는 번들러가 CJS 를 interop 해 준다. 셋을 다 만족하는 조합이
+이것뿐이다.
+
+## metadataHash 에 버전 필드가 없다
+
+해시 포맷을 바꾸면 이미 저장된 행의 해시가 맞지 않게 된다. 그래도 버전 필드를 넣지 않았다 —
+일어나지 않은 일에 대한 대비이기 때문이다(`CLAUDE.md` 2-2).
+
+포맷을 바꿔야 할 일이 실제로 생기면 그때 넣고, 기존 이벤트는 상태머신 규칙 6대로
+**cancel 후 재생성**한다. 온체인 커밋 후 메타데이터 수정은 어차피 금지다.
