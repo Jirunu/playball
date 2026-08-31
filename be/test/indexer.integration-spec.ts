@@ -1,3 +1,23 @@
+// 인덱서 파이프라인 통합 테스트 — 현재 보류 (인계 대기)
+//
+// 워킹 스켈레톤(DemoCommitted -> demo_items)을 검증 대상으로 쓰고 있었는데,
+// S15P21A503-152 에서 DemoItem 프로젝션이 제거되면서 볼 대상이 사라졌다.
+// 프로젝션 핸들러가 0개인 지금은 되살릴 수 없다.
+//
+// 지우지 않고 남기는 이유: 목 어댑터 배선, safeHead = latest - CHAIN_CONFIRMATIONS
+// 산수, 커서를 되돌려 재처리를 강제하는 방법이 아래에 그대로 들어 있다.
+// 첫 실제 핸들러(EventCreated)가 들어오면 emit() 의 eventName/args 와
+// 프로젝션 단언만 갈아끼우면 된다.
+//
+// 인계 대상: 인덱서 프로젝션 담당 (1주차 "인덱서: 로그 파싱 + 프로젝션")
+
+describe('IndexerService (통합)', () => {
+  it.todo('원장 적재 · 프로젝션 갱신 · 커서 전진이 함께 일어난다');
+  it.todo('확정 블록 수만큼 뒤에서 따라간다');
+  it.todo('같은 이벤트를 두 번 흘려도 프로젝션이 변하지 않는다');
+});
+
+/* ── 이하 DemoCommitted 기준 원본. 핸들러가 생기면 되살린다. ──────────────
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
@@ -103,3 +123,4 @@ describe('IndexerService (통합)', () => {
     ).resolves.toMatchObject({ committedCount: after1?.committedCount ?? 0 });
   });
 });
+─────────────────────────────────────────────────────────────────────── */

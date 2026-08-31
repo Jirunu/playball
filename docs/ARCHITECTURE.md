@@ -34,9 +34,9 @@
 
 * **ChainEvents (원장):** 절대 수정되거나 지워지지 않는 영구적인 원본 기록입니다.
 * **IndexerCursor (책갈피):** 어디까지 읽었는지 기억합니다.
-* **DemoItems (프로젝션):** 고객이 보기 편하게 미리 계산해 둔 '통계/결과' 테이블입니다.
+* **프로젝션:** 고객이 보기 편하게 미리 계산해 둔 '통계/결과' 테이블입니다. 체인에서 유래한 값은 인덱서만 씁니다 — `betting_events` · `betting_options`, 그리고 `bets` · `point_transactions` 의 이행 결과 컬럼이 여기 해당합니다.
 
-### 3. API 영역 (Demo Module)
+### 3. API 영역 (modules/)
 
 * **역할:** 고객(프론트엔드)이 데이터를 달라고 하면 꺼내서 보여주는 '매장 직원'입니다.
 * **특징:** 오직 DB(프로젝션)를 **읽기(Read)** 만 할 수 있습니다. 절대로 이 영역에서 DB의 데이터를 직접 수정해서는 안 됩니다. (아키텍처 규칙)
@@ -77,7 +77,7 @@ be/src/
 │   ├── handlers/             이벤트별 통계 갱신 규칙
 │   └── replay/               재계산 CLI
 ├── modules/                기능 슬라이스 (읽기 전용)
-│   └── demo/                 controller → service → prisma
+│   └── <슬라이스>/            controller → service → prisma
 └── common/                 공통 배선
     ├── config/               환경변수 검증 (zod)
     ├── interceptors/         응답 봉투
@@ -120,18 +120,17 @@ be/src/
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | `GET` | `/api/v1/health` | DB 연결까지 확인 (`{ "db": "ok" }`) |
-| `GET` | `/api/v1/demo/items` | 프로젝션 조회 — 워킹 스켈레톤 검증용 |
+
+워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152). 슬라이스 API 가 들어오면 이 표를 채웁니다. 응답 봉투 형태는 아래와 같습니다.
 
 ```jsonc
-// GET /api/v1/demo/items
 {
   "success": true,
   "data": [
     {
-      "id": "0x6974656d2d310000…",   // bytes32 를 hex 그대로
-      "committedCount": 3,
-      "lastBlock": "13",              // 숫자가 아니라 문자열
-      "updatedAt": "2026-08-27T03:50:17.327Z"
+      "id": "42",                     // ID 도 문자열로 통일
+      "amount": "1000",               // 금액은 최소 단위 문자열
+      "closesAt": "2026-08-27T03:50:17.327Z"
     }
   ]
 }
@@ -258,15 +257,28 @@ pnpm chain:deploy:demo
 
 지금 코드에는 **워킹 스켈레톤 검증용 임시 산출물**이 섞여 있습니다. 실제 슬라이스(참여·정산) 개발이 시작되면 정리 대상입니다.
 
-| 대상 | 무엇 |
-|---|---|
-| `be/src/modules/demo/` | 데모 API |
-| `be/src/indexer/handlers/demo-committed.handler.ts` | 데모 핸들러 |
-| `DemoItem` 모델 | 데모 프로젝션 테이블 |
-| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 |
-| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 |
-
 이것들은 기능이 아니라 **아키텍처가 실제로 동작하는지 확인하는 리트머스지**입니다. "체인 이벤트 하나가 API 응답까지 도달한다" 를 증명하고 나면 역할이 끝납니다.
+
+| 대상 | 무엇 | 상태 |
+|---|---|---|
+| `be/src/modules/demo/` | 데모 API | ✅ 제거 (S15P21A503-152) |
+| `be/src/indexer/handlers/demo-committed.handler.ts` | 데모 핸들러 | ✅ 제거 (S15P21A503-152) |
+| `DemoItem` 모델 | 데모 프로젝션 테이블 | ✅ 제거 (S15P21A503-152) |
+| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 | 남음 — 실제 컨트랙트 작업 때 |
+| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 | 남음 — 실제 컨트랙트 작업 때 |
+
+### 보류된 통합 테스트
+
+데모 프로젝션이 사라지면서 **검증 대상을 잃은 통합 테스트 두 개**가 있습니다. 지우지 않고 `it.todo` + 원본 주석 형태로 남겨 뒀습니다.
+
+| 파일 | 무엇을 지키던 것인가 |
+|---|---|
+| `be/test/indexer.integration-spec.ts` | 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션에서 함께 일어남 |
+| `be/test/replay.integration-spec.ts` | replay 가 폴러 결과를 재현 · 멱등 · 망가진 프로젝션 복구 · 커서 불변 · 블록 순서 정렬 |
+
+**첫 실제 프로젝션 핸들러(`EventCreated`)를 만드는 사람이 되살립니다.** 목 어댑터 배선, `safeHead = latest − CHAIN_CONFIRMATIONS` 산수, 원장을 블록 역순으로 직접 INSERT 해 정렬 로직을 검증하는 트릭이 그대로 들어 있어서, 백지에서 다시 쓰는 것보다 쌉니다. `emit()` 의 `eventName`·`args` 와 프로젝션 단언만 갈아끼우면 됩니다.
+
+> `HANDLERS` 가 비어 있고 `resetProjections` 가 no-op 인 것도 같은 이유입니다. 거짓이 아니라 **지금 프로젝션 핸들러가 정말 0개**라는 사실입니다.
 
 ---
 

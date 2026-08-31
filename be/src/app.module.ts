@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { IndexerModule } from './indexer/indexer.module';
-import { DemoModule } from './modules/demo/demo.module';
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
@@ -12,7 +11,6 @@ import { PrismaModule } from './common/prisma/prisma.module';
 @Module({
   imports: [
     IndexerModule,
-    DemoModule,
     PrismaModule,
     ConfigModule.forRoot({
       isGlobal: true,
