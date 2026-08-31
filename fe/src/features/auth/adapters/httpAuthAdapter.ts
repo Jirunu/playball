@@ -1,0 +1,45 @@
+import * as authApi from '@/features/auth/api/authApi'
+import type { AuthAdapter } from '@/features/auth/adapters/authAdapter'
+import type {
+  AuthUser,
+  AvailabilityField,
+  LogInRequest,
+  LogInResult,
+  MyProfile,
+  SignUpRequest,
+  WalletNonce,
+} from '@/features/auth/model/types'
+
+export class HttpAuthAdapter implements AuthAdapter {
+  checkAvailability(
+    field: AvailabilityField,
+    value: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    return authApi.checkAvailability(field, value, signal)
+  }
+
+  requestWalletNonce(walletAddress: string): Promise<WalletNonce> {
+    return authApi.requestWalletNonce(walletAddress)
+  }
+
+  signUp(request: SignUpRequest): Promise<AuthUser> {
+    return authApi.signUp(request)
+  }
+
+  logIn(request: LogInRequest): Promise<LogInResult> {
+    return authApi.logIn(request)
+  }
+
+  logOut(): Promise<void> {
+    return authApi.logOut()
+  }
+
+  getSession(signal?: AbortSignal): Promise<AuthUser | null> {
+    return authApi.getSession(signal)
+  }
+
+  getMyProfile(signal?: AbortSignal): Promise<MyProfile> {
+    return authApi.getMyProfile(signal)
+  }
+}
