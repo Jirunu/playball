@@ -13,10 +13,15 @@ export type CommonErrorCode =
 
 /**
  * 인증 전용 코드. UNAUTHORIZED·FORBIDDEN 은 공통과 겹치므로 여기 두지 않는다.
- * 401 이 둘로 갈리는 게 핵심이다 — TOKEN_EXPIRED 는 갱신 후 재시도,
- * UNAUTHORIZED 는 로그인 화면으로 보낸다.
+ *
+ * 리프레시 토큰을 두지 않기로 확정되어 TOKEN_EXPIRED 도 결국 로그인 화면으로 간다.
+ * 그래도 코드를 남겨두는 이유는 "만료됐다"와 "애초에 권한이 없다"를 로그와
+ * 안내 문구에서 구분하기 위해서다.
+ *
+ * WALLET_NOT_BOUND 는 제거했다. users.walletAddress 가 NOT NULL 이라
+ * 지갑 없는 계정이 존재할 수 없고, 따라서 이 오류가 발생하지 않는다.
  */
-export type AuthErrorCode = 'TOKEN_EXPIRED' | 'WALLET_NOT_BOUND'
+export type AuthErrorCode = 'TOKEN_EXPIRED'
 
 /** 서버가 주는 게 아니라 클라이언트가 만들어 내는 코드. */
 export type ClientErrorCode = 'NETWORK_ERROR' | 'UNEXPECTED_RESPONSE'

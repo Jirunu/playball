@@ -33,7 +33,7 @@ export function parseAuthUser(value: unknown): AuthUser {
     !isRecord(value) ||
     typeof value.userId !== 'string' ||
     typeof value.nickname !== 'string' ||
-    !(typeof value.walletAddress === 'string' || value.walletAddress === null) ||
+    typeof value.walletAddress !== 'string' ||
     !isRole(value.role)
   ) {
     throw new TypeError('사용자 응답 형식이 올바르지 않습니다.')
@@ -43,7 +43,8 @@ export function parseAuthUser(value: unknown): AuthUser {
     userId: value.userId,
     nickname: value.nickname,
     // 주소 표기는 소문자로 통일한다. 대조가 조용히 실패하는 걸 막는다.
-    walletAddress: value.walletAddress === null ? null : value.walletAddress.toLowerCase(),
+    // null 은 받지 않는다 — users.walletAddress 가 NOT NULL 이라 서버가 줄 일이 없다.
+    walletAddress: value.walletAddress.toLowerCase(),
     role: value.role,
   }
 }
