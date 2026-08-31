@@ -1,6 +1,6 @@
 // EIP-1193 provider(window.ethereum)에 닿는 가장 낮은 층.
 // 연결·계정 조회는 표준 API 로 충분해서 ethers 를 쓰지 않는다.
-// ethers 는 주소 검증과 서명·네트워크(-120, -122)에서 쓴다.
+// 네트워크 확인·전환(-120)도 표준 API 로 한다. ethers 는 주소 검증과 서명(-122)에서만 쓴다.
 
 import {
   WALLET_ERROR_CODES,
@@ -42,6 +42,15 @@ function isProviderError(value: unknown): value is { code: number } {
     value !== null &&
     typeof (value as { code?: unknown }).code === 'number'
   )
+}
+
+/**
+ * provider 오류의 숫자 코드를 그대로 꺼낸다.
+ * 공용 매핑(PROVIDER_ERROR_CODES)에 없는 코드를 호출부가 직접 봐야 할 때 쓴다.
+ * 예: 4902 는 네트워크 전환 요청에서만 나오므로 공용 매핑에 넣지 않는다.
+ */
+export function getProviderErrorCode(cause: unknown): number | undefined {
+  return isProviderError(cause) ? cause.code : undefined
 }
 
 /** provider 가 던진 것을 도메인 오류로 옮긴다. 화면은 code 로만 분기한다. */

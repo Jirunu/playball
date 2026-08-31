@@ -14,6 +14,15 @@ export const WALLET_ERROR_CODES = {
   REQUEST_PENDING: 'REQUEST_PENDING',
   /** 지갑이 잠겨 있어 계정을 내주지 않는다. */
   LOCKED: 'LOCKED',
+  /** 지원하지 않는 체인에 연결되어 있다. 전환을 요청해야 한다. */
+  WRONG_NETWORK: 'WRONG_NETWORK',
+  /**
+   * 네트워크 전환·등록 창에서 거부했다.
+   * provider 는 연결 거부와 똑같이 4001 을 주지만 안내 문구가 달라야 해서 코드를 나눈다.
+   */
+  SWITCH_REJECTED: 'SWITCH_REJECTED',
+  /** 지갑에 그 네트워크가 없고, 등록에 쓸 RPC 주소도 설정되어 있지 않다. */
+  NETWORK_NOT_ADDED: 'NETWORK_NOT_ADDED',
   /** 그 밖의 provider 오류. */
   UNKNOWN: 'UNKNOWN',
 } as const
@@ -25,6 +34,9 @@ export const WALLET_ERROR_MESSAGES: Record<WalletErrorCode, string> = {
   USER_REJECTED: '지갑 연결을 취소했습니다.',
   REQUEST_PENDING: '브라우저 우측 상단 MetaMask 아이콘을 눌러 대기 중인 요청을 처리해 주세요.',
   LOCKED: 'MetaMask 잠금을 해제한 뒤 다시 시도해 주세요.',
+  WRONG_NETWORK: '지원하지 않는 네트워크에 연결되어 있습니다. 네트워크를 전환해 주세요.',
+  SWITCH_REJECTED: '네트워크 전환을 취소했습니다.',
+  NETWORK_NOT_ADDED: 'MetaMask 에 네트워크를 직접 추가한 뒤 다시 시도해 주세요.',
   UNKNOWN: '지갑에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.',
 }
 
