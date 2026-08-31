@@ -21,22 +21,23 @@ describe('MockAdminTxAdapter', () => {
     adapter = new MockAdminTxAdapter(31337);
   });
 
-  it('세 메서드의 호출을 인자까지 기록한다', async () => {
+  it('세 메서드의 호출을 인자까지 기록하고, 기록된 txHash 는 돌려준 값과 같다', async () => {
     const p = params();
 
-    await adapter.createEvent(p);
-    await adapter.settle(7n, 1);
-    await adapter.cancel(9n);
+    const created = await adapter.createEvent(p);
+    const settled = await adapter.settle(7n, 1);
+    const cancelled = await adapter.cancel(9n);
 
+    // 돌려준 txHash 와 기록이 어긋나면 호출자가 남긴 txHash 로 이 호출을 되짚을 수 없다.
     expect(adapter.calls).toEqual([
-      { method: 'createEvent', params: p, txHash: expect.any(String) },
+      { method: 'createEvent', params: p, txHash: created.txHash },
       {
         method: 'settle',
         eventId: 7n,
         winningOption: 1,
-        txHash: expect.any(String),
+        txHash: settled.txHash,
       },
-      { method: 'cancel', eventId: 9n, txHash: expect.any(String) },
+      { method: 'cancel', eventId: 9n, txHash: cancelled.txHash },
     ]);
   });
 
