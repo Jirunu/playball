@@ -37,6 +37,15 @@ type MockUser = {
 
 const MOCK_PASSWORD = 'password1'
 
+/** 실제 서버(S15P21A503-168)와 같은 5분. */
+const NONCE_TTL_MS = 5 * 60 * 1000
+
+/** 논스 가운데 칸이 만료 유닉스 초다. 서버도 저장소 없이 이 값으로 판단한다. */
+function isNonceExpired(nonce: string): boolean {
+  const exp = Number(nonce.split('.')[1])
+  return !Number.isFinite(exp) || exp * 1000 <= Date.now()
+}
+
 const MOCK_USERS: MockUser[] = [
   {
     userId: 'user_001',
@@ -106,7 +115,6 @@ function findByField(field: AvailabilityField, value: string): MockUser | undefi
 
 export class MockAuthAdapter implements AuthAdapter {
   private currentUserId: string | null = null
-  private issuedNonces = new Map<string, string>()
 
   async checkAvailability(
     field: AvailabilityField,
@@ -119,18 +127,30 @@ export class MockAuthAdapter implements AuthAdapter {
     return parseAvailability({ available: findByField(field, value) === undefined })
   }
 
+  /**
+   * 실제 서버(S15P21A503-168)의 모양을 그대로 흉내 낸다.
+   *
+   * 논스는 `<random>.<exp>.<mac>` 이고 만료는 5분이다. 목업이 1년짜리 만료를 주면
+   * 만료와 얽힌 문제를 개발 중에 한 번도 못 만난다.
+   *
+   * 저장하지 않는다 — 실제 서버도 저장소가 없고, 논스 자체가 발급 근거를 들고 다닌다.
+   */
   async requestWalletNonce(walletAddress: string): Promise<WalletNonce> {
     await Promise.resolve()
 
     const address = walletAddress.toLowerCase()
-    const nonce = `mock-nonce-${address.slice(2, 10)}-${MOCK_USERS.length}`
-    this.issuedNonces.set(address, nonce)
+    const expiresAtMs = Date.now() + NONCE_TTL_MS
+    const expiresAt = new Date(expiresAtMs).toISOString()
+    const exp = Math.floor(expiresAtMs / 1000)
+    // 목업은 HMAC 을 만들지 않는다. 자리만 실제와 같게 채운다.
+    const nonce = `${address.slice(2, 20)}.${exp}.mockmac`
 
     return parseWalletNonce({
+      // 실제 서버가 완성된 문구를 내려준다. 프론트가 조립하지 않는다 —
+      // 프론트가 만들면 아무 문구나 서명받을 수 있어 재사용 공격을 막지 못한다.
       nonce,
-      // 실제 서버도 완성된 문구를 내려준다. 프론트가 조립하지 않는다.
-      message: `예측 서비스 지갑 소유권 확인\n주소: ${address}\n논스: ${nonce}`,
-      expiresAt: '2026-12-31T23:59:59Z',
+      message: `예측 서비스 지갑 소유권 확인\n주소: ${address}\n논스: ${nonce}\n만료: ${expiresAt}`,
+      expiresAt,
     })
   }
 
@@ -160,8 +180,9 @@ export class MockAuthAdapter implements AuthAdapter {
         '이미 다른 계정에 연결된 지갑입니다.',
       )
     }
-    // 목업은 서명을 실제로 복구하지 않는다. 발급한 논스와 값이 있는지만 확인한다.
-    if (this.issuedNonces.get(address) !== request.nonce) {
+    // 목업은 서명에서 주소를 복구하지 않는다. 논스가 만료됐는지만 본다 —
+    // 실제 서버도 저장소 없이 논스 안의 exp 로 판단하므로 "이미 쓴 논스"라는 개념이 없다.
+    if (isNonceExpired(request.nonce)) {
       throw new ApiError(
         AUTH_ERROR_CODES.NONCE_EXPIRED,
         400,
@@ -187,7 +208,6 @@ export class MockAuthAdapter implements AuthAdapter {
       mileageBalance: '0',
     }
     MOCK_USERS.push(created)
-    this.issuedNonces.delete(address)
 
     return parseAuthUser(toWireUser(created))
   }

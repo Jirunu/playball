@@ -1,4 +1,5 @@
 export { isWalletInstalled } from './lib/ethereum'
+export { signMessage } from './lib/messageSigning'
 export { getCurrentChainId, requestNetworkSwitch, subscribeToChainChange } from './lib/networkGuard'
 export {
   connectWallet,
