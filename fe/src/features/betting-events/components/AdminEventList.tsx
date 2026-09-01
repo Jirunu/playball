@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
+import { ROUTE_PATHS } from '@/app/routePaths'
+
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import AdminBettingEventCard from '@/features/betting-events/components/AdminBettingEventCard'
 import {
@@ -49,7 +51,7 @@ export default function AdminEventList() {
           <p className="mt-2 text-sm text-slate-600">생성한 예측 이벤트의 상태를 확인합니다.</p>
         </div>
         <Link
-          to="/admin/events/new"
+          to={ROUTE_PATHS.adminEventCreate}
           className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
         >
           이벤트 생성
