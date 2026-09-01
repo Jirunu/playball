@@ -5,13 +5,14 @@ import AdminRouteGuard from '@/app/components/AdminRouteGuard'
 import Home from '@/app/components/Home'
 import NotFound from '@/app/components/NotFound'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { SignupFlow } from '@/features/auth'
+import { LoginPage, SignupFlow } from '@/features/auth'
 import { AdminEventCreate, AdminEventList } from '@/features/betting-events'
 
 export default function AppRoutes() {
   return (
     <Routes>
       <Route path={ROUTE_PATHS.home} element={<Home />} />
+      <Route path={ROUTE_PATHS.login} element={<LoginPage />} />
       <Route path={ROUTE_PATHS.signup} element={<SignupFlow />} />
       <Route
         path={ROUTE_PATHS.admin}

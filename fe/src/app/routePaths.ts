@@ -4,6 +4,7 @@ const ADMIN = '/admin'
 
 export const ROUTE_PATHS = {
   home: '/',
+  login: '/login',
   signup: '/signup',
   admin: ADMIN,
   // 중첩 라우트에도 절대경로를 쓴다. 상대경로("events")를 쓰면 상수에 없는 조각이
