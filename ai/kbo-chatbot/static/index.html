@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>KBO 기록 챗봇 (로컬 테스트)</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, "Malgun Gothic", sans-serif;
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 16px;
+    background: #0f1115;
+    color: #eee;
+  }
+  h1 { font-size: 18px; margin: 8px 0 4px; }
+  .sub { color: #888; font-size: 13px; margin-bottom: 16px; }
+  #log { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+  .msg { padding: 10px 12px; border-radius: 10px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+  .msg.user { background: #3b82f6; color: #fff; align-self: flex-end; max-width: 80%; }
+  .msg.bot { background: #1a1d24; align-self: flex-start; max-width: 85%; }
+  .msg.bot.evasive { border: 1px solid #6b5322; color: #e0c07a; }
+  .sources { margin-top: 8px; font-size: 11px; color: #888; }
+  .sources summary { cursor: pointer; }
+  .sources li { margin-top: 4px; }
+  .row { display: flex; gap: 8px; }
+  input {
+    flex: 1;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #22262f;
+    color: #eee;
+    font-size: 14px;
+  }
+  button {
+    padding: 10px 16px;
+    border-radius: 8px;
+    border: none;
+    background: #3b82f6;
+    color: #fff;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  button:disabled { background: #333; cursor: default; }
+  .loading { color: #666; font-size: 13px; }
+  .err { color: #f87171; font-size: 13px; }
+</style>
+</head>
+<body>
+  <h1>KBO 기록 챗봇</h1>
+  <div class="sub">ai/server의 /qna 경유 (RAG + 웹검색 폴백 + 세션 내 맥락 기억)</div>
+
+  <div id="log"></div>
+  <div class="row">
+    <input id="question" placeholder="예: 2026시즌 김도영 성적 알려줘" autocomplete="off" />
+    <button id="send">전송</button>
+  </div>
+
+<script>
+const logEl = document.getElementById("log");
+const questionEl = document.getElementById("question");
+const sendBtn = document.getElementById("send");
+const QNA_ENDPOINT = "http://localhost:8000/qna";
+// 새로고침하면 새 session_id가 발급되고, 그게 곧 "맥락 초기화"다 (규칙 4).
+// 같은 페이지에 머무는 동안(탭 새로고침 전까지)만 이 값을 계속 재사용한다.
+const sessionId = crypto.randomUUID();
+
+function addMessage(role, text, extraClass) {
+  const el = document.createElement("div");
+  el.className = "msg " + role + (extraClass ? " " + extraClass : "");
+  el.textContent = text;
+  logEl.appendChild(el);
+  el.scrollIntoView({ behavior: "smooth", block: "end" });
+  return el;
+}
+
+async function ask() {
+  const question = questionEl.value.trim();
+  if (!question) return;
+
+  addMessage("user", question);
+  questionEl.value = "";
+  sendBtn.disabled = true;
+
+  const loadingEl = addMessage("bot", "생각 중...");
+
+  try {
+    const res = await fetch(QNA_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, session_id: sessionId }),
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+
+    loadingEl.textContent = data.answer;
+    if (data.guardrail_triggered) {
+      loadingEl.classList.add("evasive");
+    }
+  } catch (e) {
+    loadingEl.textContent = "오류: " + e.message;
+    loadingEl.classList.add("err");
+  } finally {
+    sendBtn.disabled = false;
+    questionEl.focus();
+  }
+}
+
+sendBtn.addEventListener("click", ask);
+questionEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") ask();
+});
+questionEl.focus();
+</script>
+</body>
+</html>

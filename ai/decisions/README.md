@@ -11,8 +11,8 @@
 
 | 번호 | 제목 | 상태 |
 |---|---|---|
-| [0000](./0000-kbo-scraper-attribution.md) | kbo-scraper 원저작자 어트리뷰션 유지 | 승인 |
-| [0001](./0001-kbo-scraper-robots-risk-accepted.md) | kbo-scraper의 robots.txt 미준수 리스크를 감수하고 그대로 사용 | 승인 |
+| [0002](./0002-kbo-chatbot-local-embedding.md) | kbo-chatbot 임베딩을 로컬 KURE-v1로 전환 | 승인 |
+| [0003](./0003-summary-data-sources.md) | `/summary` 필드별 데이터 소스 확정 (뉴스는 정형 필드에 안 씀) | 승인 |
 
 ## 쓰는 법
 
