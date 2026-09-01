@@ -1,7 +1,13 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
-import { signMessage, toChecksumAddress } from '@/features/wallet'
+import {
+  recoverSigner,
+  signMessage,
+  toChecksumAddress,
+  WALLET_ERROR_CODES,
+  WalletError,
+} from '@/features/wallet'
 
 const PRIMARY_BUTTON =
   'w-full rounded-md bg-slate-900 px-4 py-2.5 font-medium text-white outline-none hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
@@ -28,6 +34,12 @@ function formatExpiry(expiresAt: string): string | null {
   return new Intl.DateTimeFormat('ko-KR', { timeStyle: 'short' }).format(time)
 }
 
+/** 만료까지 남은 밀리초. 읽을 수 없는 값이면 만료로 본다 — 못 쓰는 서명이기는 마찬가지다. */
+function msUntilExpiry(expiresAt: string): number {
+  const time = new Date(expiresAt).getTime()
+  return Number.isNaN(time) ? 0 : time - Date.now()
+}
+
 type SignupSignatureStepProps = {
   walletAddress: string | null
   signature: SignupSignature | null
@@ -44,6 +56,28 @@ export default function SignupSignatureStep({
   const [error, setError] = useState<string | null>(null)
   const [isSigning, setIsSigning] = useState(false)
   const signLockRef = useRef(false)
+
+  // 만료 시각이 되면 화면을 다시 그리게 하는 용도. 값 자체는 읽지 않는다.
+  const [, markExpiryReached] = useState(0)
+
+  // 만료는 상태가 아니라 파생값이다. 매 렌더에서 지금 시각과 비교하면 어긋날 여지가 없다.
+  const isExpired = signature !== null && msUntilExpiry(signature.expiresAt) <= 0
+
+  /**
+   * 만료되는 순간에 한 번만 깨운다.
+   *
+   * 남은 시간을 초 단위로 세는 곳이 화면에 없으므로 매초 다시 그릴 이유가 없다.
+   * 화면을 열어 둔 채로 만료되는 경우만 잡으면 된다.
+   */
+  useEffect(() => {
+    if (signature === null) return
+
+    const remaining = msUntilExpiry(signature.expiresAt)
+    if (remaining <= 0) return
+
+    const timer = setTimeout(() => markExpiryReached((tick) => tick + 1), remaining)
+    return () => clearTimeout(timer)
+  }, [signature])
 
   /**
    * 논스를 여기서 받는다. 화면에 들어올 때가 아니다.
@@ -62,8 +96,19 @@ export default function SignupSignatureStep({
       const challenge = await authAdapter.requestWalletNonce(walletAddress)
       // 서버가 준 문구를 그대로 넘긴다. 한 글자만 달라도 서버가 복구한 주소가 달라진다.
       const walletSignature = await signMessage(walletAddress, challenge.message)
+
+      // 보관하기 전에 대조한다. 틀린 서명을 들고 다음 단계로 가면 가입 제출에서 실패하는데,
+      // 그때는 원인이 화면에 남아 있지 않다.
+      if (recoverSigner(challenge.message, walletSignature) !== walletAddress) {
+        throw new WalletError(WALLET_ERROR_CODES.SIGNATURE_ADDRESS_MISMATCH)
+      }
+
       onSigned({ nonce: challenge.nonce, walletSignature, expiresAt: challenge.expiresAt })
     } catch (cause) {
+      // 거부는 오류가 아니라 사용자 선택이다. 방금 스스로 누른 취소를 되돌려주지 않는다.
+      if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.SIGNATURE_REJECTED) {
+        return
+      }
       setError(cause instanceof Error ? cause.message : '서명을 받지 못했습니다.')
     } finally {
       signLockRef.current = false
@@ -96,12 +141,19 @@ export default function SignupSignatureStep({
         </p>
       </div>
 
-      {signature === null ? (
+      {signature === null || isExpired ? (
         <div className="space-y-3">
-          <p className="break-words text-slate-600">
-            이 지갑의 주인인지 확인하기 위해 서명이 필요합니다. 서명은 무료이며 블록체인에 기록되지
-            않습니다.
-          </p>
+          {isExpired ? (
+            // 만료된 서명값은 보여주지 않는다. 이미 못 쓰는 값이라 남겨 두면 헷갈린다.
+            <p className="break-words text-red-700" role="alert">
+              서명이 만료되었습니다. 서명은 5분간만 유효합니다. 다시 서명해 주세요.
+            </p>
+          ) : (
+            <p className="break-words text-slate-600">
+              이 지갑의 주인인지 확인하기 위해 서명이 필요합니다. 서명은 무료이며 블록체인에
+              기록되지 않습니다.
+            </p>
+          )}
           {error === null ? null : (
             <p className="text-sm break-words text-red-700" role="alert">
               {error}
@@ -113,7 +165,7 @@ export default function SignupSignatureStep({
             onClick={handleSign}
             type="button"
           >
-            {isSigning ? '서명 요청 중…' : '서명하기'}
+            {isSigning ? '서명 요청 중…' : isExpired ? '다시 서명하기' : '서명하기'}
           </button>
         </div>
       ) : (

@@ -29,6 +29,14 @@ export const WALLET_ERROR_CODES = {
    * 이미 연결한 사람에게 "지갑 연결을 취소했습니다" 가 나가면 틀린 안내다.
    */
   SIGNATURE_REJECTED: 'SIGNATURE_REJECTED',
+  /**
+   * 서명한 계정이 연결된 주소와 다르다.
+   * 서명 창은 그 시점의 활성 계정으로 서명하는데, MetaMask 계정 전환은 클릭 두 번이라
+   * 사용자가 무심코 바꿀 수 있다. 서버가 어떻게 판단하든 이 서명은 통과할 수 없다.
+   */
+  SIGNATURE_ADDRESS_MISMATCH: 'SIGNATURE_ADDRESS_MISMATCH',
+  /** 서명값에서 주소를 복구하지 못했다. 값이 깨졌거나 형식이 아니다. */
+  SIGNATURE_MALFORMED: 'SIGNATURE_MALFORMED',
   /** 그 밖의 provider 오류. */
   UNKNOWN: 'UNKNOWN',
 } as const
@@ -44,6 +52,9 @@ export const WALLET_ERROR_MESSAGES: Record<WalletErrorCode, string> = {
   SWITCH_REJECTED: '네트워크 전환을 취소했습니다.',
   NETWORK_NOT_ADDED: 'MetaMask 에 네트워크를 직접 추가한 뒤 다시 시도해 주세요.',
   SIGNATURE_REJECTED: '서명을 취소했습니다.',
+  SIGNATURE_ADDRESS_MISMATCH:
+    '연결된 지갑과 다른 계정으로 서명했습니다. MetaMask 에서 계정을 확인한 뒤 다시 시도해 주세요.',
+  SIGNATURE_MALFORMED: '서명을 읽지 못했습니다. 다시 시도해 주세요.',
   UNKNOWN: '지갑에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.',
 }
 

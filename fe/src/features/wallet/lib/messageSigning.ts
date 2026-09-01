@@ -6,6 +6,8 @@
 // EIP-712 타입 서명이 아니다. @app/shared 의 buildEip712Domain 은 베팅·수령·인출용이고,
 // 회원가입 논스는 그 셋에 없어서 컨트랙트 주소가 필요 없다.
 
+import { verifyMessage } from 'ethers'
+
 import {
   getEthereumProvider,
   getProviderErrorCode,
@@ -44,4 +46,24 @@ export async function signMessage(address: string, message: string): Promise<str
     throw new WalletError(WALLET_ERROR_CODES.UNKNOWN, '서명 결과를 읽지 못했습니다.')
   }
   return signature
+}
+
+/**
+ * 서명에서 서명자 주소를 되뽑는다.
+ *
+ * 서명은 개인키로만 만들 수 있고, 거꾸로 서명에서 주소를 복구할 수 있다. 서버가 소유권을
+ * 확인하는 방법이 이것이고, 프론트도 같은 계산으로 **확정적인 실패를 미리 잡을 수 있다.**
+ *
+ * "검증되었습니다" 라고 말하려는 것이 아니다 — 논스 만료나 서버 시크릿은 프론트가 모른다.
+ * 다만 서명자가 연결된 주소와 다르면 서버가 어떻게 판단하든 통과할 수 없으므로,
+ * 그 실패만 미리 알려준다.
+ *
+ * 소문자로 돌려준다. 저장·비교는 소문자, 체크섬 표기는 화면에서만 쓴다.
+ */
+export function recoverSigner(message: string, signature: string): string {
+  try {
+    return verifyMessage(message, signature).toLowerCase()
+  } catch {
+    throw new WalletError(WALLET_ERROR_CODES.SIGNATURE_MALFORMED)
+  }
 }
