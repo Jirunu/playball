@@ -15,6 +15,11 @@ const ERROR_MESSAGES: Record<string, string> = {
   TOKEN_EXPIRED: '로그인이 만료되었습니다. 다시 로그인해 주세요.',
   FORBIDDEN: '권한이 없습니다.',
   NOT_FOUND: '요청한 정보를 찾을 수 없습니다.',
+  // 다시 눌러도 같은 결과가 나오는 상황이라 "다시 시도" 를 권하지 않는다.
+  // 중복 가입 같은 것은 여기가 아니라 전용 코드(USER_LOGIN_ID_DUPLICATED 등)로 온다.
+  CONFLICT: '현재 상태에서는 처리할 수 없는 요청입니다.',
+  UNPROCESSABLE_ENTITY: '요청 내용을 처리할 수 없습니다.',
+  TOO_MANY_REQUESTS: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.',
   INTERNAL_ERROR: FALLBACK_MESSAGE,
 }
 

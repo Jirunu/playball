@@ -1,5 +1,5 @@
 // 브라우저 지갑(MetaMask) 연동 도메인 타입.
-// 서버와 주고받는 값이 아니라 브라우저 확장과 대화하는 값이라 packages/contracts 대상이 아니다.
+// 서버와 주고받는 값이 아니라 브라우저 확장과 대화하는 값이라 @app/shared 대상이 아니다.
 
 export const WALLET_ERROR_CODES = {
   /** window.ethereum 이 없다. 설치 안내를 보여준다. */

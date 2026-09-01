@@ -1,7 +1,7 @@
-// 공유 타입 패키지가 나오기 전까지 쓰는 타입. 필드는 설계 문서의 users 테이블에서
-// 가져왔고 백엔드 확정본과 일치한다.
-// packages/shared 가 나오면 이 파일을 지우고 거기서 import 하도록 교체한다.
-// 화면은 이 타입만 보므로, 교체해도 컴포넌트는 바뀌지 않는다.
+// 인증 도메인 타입. 필드는 설계 문서의 users 테이블에서 가져왔고 백엔드 확정본과 일치한다.
+//
+// @app/shared 가 생겼지만 인증 DTO 는 거기 없다 — 배팅 상태값·거절 사유·EIP-712 도메인만 있다.
+// 이 파일은 프론트가 계속 들고 간다. 백엔드가 인증 DTO 를 공유 패키지로 올리면 그때 교체한다.
 
 export const USER_ROLES = ['USER', 'ADMIN'] as const
 export type UserRole = (typeof USER_ROLES)[number]
