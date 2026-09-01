@@ -1,7 +1,15 @@
 {
   "compilerOptions": {
-    // CJS 로 낸다. be 와 contracts 가 moduleResolution: node 이므로 ESM 만 내면 require 하지 못한다.
-    // fe(Vite·ESM)는 번들러가 CJS 를 interop 해 주므로 이쪽이 셋 다 만족하는 유일한 조합이다.
+    // 여기는 **CJS 쪽** 설정이다. ESM 은 tsconfig.build.esm.json 이 따로 낸다(S15P21A503-231).
+    //
+    // 왜 둘 다 내나 — 소비자의 해석 방식이 다르다.
+    //   be   moduleResolution: node     → require. ESM 만 내면 못 읽는다
+    //   fe   moduleResolution: bundler  → import. package.json 의 exports 맵을 존중한다
+    //
+    // ⚠️ 예전 주석은 "fe 는 번들러가 CJS 를 interop 해 주므로 CJS 하나면 된다" 였는데
+    //    **절반만 맞았다.** vite build 는 변환해 주지만 **dev 서버는 안 해 준다** —
+    //    링크된 워크스페이스 의존성은 사전 번들 대상이 아니라 CJS 원본이 그대로 브라우저로
+    //    가고, 거기서 링크가 실패한다. CI 는 fe:build 만 부르므로 이 고장을 못 잡는다.
     "target": "ES2023",
     "module": "commonjs",
     "moduleResolution": "node",
@@ -9,7 +17,7 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-    "outDir": "./dist",
+    "outDir": "./dist/cjs",
     "rootDir": "./src",
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
