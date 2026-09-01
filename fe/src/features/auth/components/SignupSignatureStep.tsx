@@ -11,6 +11,21 @@ const SECONDARY_BUTTON =
 export type SignupSignature = {
   nonce: string
   walletSignature: string
+  /** 논스 만료 시각 (ISO 8601). 화면 안내용이며 검증은 서버가 논스 안의 값으로 한다. */
+  expiresAt: string
+}
+
+/**
+ * 서명 문구 안의 만료 시각은 서버가 UTC 로 넣어 보낸다. 그 문구는 글자 하나도 바꿀 수 없어
+ * MetaMask 창에는 UTC 가 그대로 뜬다. 대신 응답의 expiresAt 은 화면 안내용이라 이렇게
+ * 사람이 읽는 형식으로 바꿔도 된다.
+ *
+ * 브라우저 시간대를 그대로 쓴다 — 사용자가 실제로 사는 시간대가 기준이어야 한다.
+ */
+function formatExpiry(expiresAt: string): string | null {
+  const time = new Date(expiresAt)
+  if (Number.isNaN(time.getTime())) return null
+  return new Intl.DateTimeFormat('ko-KR', { timeStyle: 'short' }).format(time)
 }
 
 type SignupSignatureStepProps = {
@@ -47,7 +62,7 @@ export default function SignupSignatureStep({
       const challenge = await authAdapter.requestWalletNonce(walletAddress)
       // 서버가 준 문구를 그대로 넘긴다. 한 글자만 달라도 서버가 복구한 주소가 달라진다.
       const walletSignature = await signMessage(walletAddress, challenge.message)
-      onSigned({ nonce: challenge.nonce, walletSignature })
+      onSigned({ nonce: challenge.nonce, walletSignature, expiresAt: challenge.expiresAt })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '서명을 받지 못했습니다.')
     } finally {
@@ -116,6 +131,16 @@ export default function SignupSignatureStep({
           <p className="break-words text-slate-600">
             서명을 받았습니다. 이 지갑의 주인인지는 가입 요청 시 서버가 확인합니다.
           </p>
+          {/*
+            서명해 두고 가입 완료를 늦게 누르면 논스가 만료돼 실패한다. 만료가 언제인지
+            먼저 알려 두면 사용자가 그 실패를 안 겪는다.
+          */}
+          {formatExpiry(signature.expiresAt) === null ? null : (
+            <p className="text-sm break-words text-slate-600">
+              이 서명은 <strong className="font-medium">{formatExpiry(signature.expiresAt)}</strong>{' '}
+              까지 유효합니다. 그 전에 가입을 완료해 주세요.
+            </p>
+          )}
         </div>
       )}
 
