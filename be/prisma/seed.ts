@@ -14,7 +14,6 @@
 //    시드 이벤트에 대응하는 온체인 이벤트가 존재하지 않는다.
 //    185 구현 후 시드 이벤트에 실제 베팅을 걸면 릴레이어 제출이 revert 한다.
 import 'dotenv/config';
-import { scryptSync, timingSafeEqual } from 'node:crypto';
 
 import { PrismaPg } from '@prisma/adapter-pg';
 import {
@@ -25,7 +24,7 @@ import {
 import { HDNodeWallet, Mnemonic } from 'ethers';
 
 import { PrismaClient } from '../src/generated/prisma/client';
-import { hashPassword } from '../src/modules/auth/password';
+import { hashPassword, verifyPassword } from '../src/modules/auth/password';
 
 // ─────────────────────────────────────────────────────────────
 // 상수
@@ -57,30 +56,13 @@ const DAY = 24 * HOUR;
 // 유틸
 // ─────────────────────────────────────────────────────────────
 
-// 해시 함수는 `src/modules/auth/password.ts` 것을 그대로 쓴다 (S15P21A503-169).
+// 해시·검증 함수는 `src/modules/auth/password.ts` 것을 그대로 쓴다
+// (해시는 S15P21A503-169, 검증은 170).
 // 예전에는 여기 복사본이 있었는데, **포맷이 어긋나도 에러가 나지 않는다** — 가입은 성공하고
 // 로그인만 안 되므로 원인을 찾기 어렵다. 한 함수를 공유하면 어긋날 수가 없다.
-
-/**
- * 저장된 해시로 평문을 검증한다. 비교는 반드시 timingSafeEqual 로 한다.
- *
- * 아래 자체 점검(`main`)에서만 쓰는 로컬 구현이다. 서버 쪽 검증은 로그인(170)이
- * `password.ts` 에 자기 것으로 더한다 — 지금 거기 두면 호출자가 없다.
- */
-function verifyPassword(plain: string, stored: string): boolean {
-  const [scheme, n, r, p, salt, hash] = stored.split('$');
-  if (scheme !== 'scrypt') return false;
-
-  const expected = Buffer.from(hash, 'base64');
-  const actual = scryptSync(
-    plain,
-    Buffer.from(salt, 'base64'),
-    expected.length,
-    { N: Number(n), r: Number(r), p: Number(p) },
-  );
-
-  return timingSafeEqual(expected, actual);
-}
+//
+// 검증 복사본은 170 이 지웠다. 서버가 실제로 쓰는 함수로 자체 점검을 해야
+// "시드는 통과했는데 로그인은 안 된다" 가 나오지 않는다.
 
 /** hardhat 계정 주소. 소문자로 정규화한다 — 169 의 저장 규칙과 같다. */
 function hardhatAddress(index: number): string {
