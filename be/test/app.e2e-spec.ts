@@ -157,10 +157,15 @@ describe('응답 계약 (e2e)', () => {
         .get('/api/v1/boom/client')
         .expect(400);
 
-      expect(res.body).toEqual({
+      // requestId 는 요청마다 달라 고정할 수 없다. 존재만 보고 봉투는 따로 맞춘다
+      // (값 자체는 아래 requestId describe 가 검증한다).
+      expect(res.body).toMatchObject({
         success: false,
         error: { code: 'INVALID_REQUEST', message: '제목은 필수입니다' },
       });
+      expect(Object.keys((res.body as { error: object }).error).sort()).toEqual(
+        ['code', 'message', 'requestId'],
+      );
     });
 
     it('5xx 는 내부 메시지를 흘리지 않는다', async () => {
@@ -188,7 +193,7 @@ describe('응답 계약 (e2e)', () => {
         .get('/api/v1/boom/domain')
         .expect(409);
 
-      expect(res.body).toEqual({
+      expect(res.body).toMatchObject({
         success: false,
         error: {
           code: 'USER_LOGIN_ID_DUPLICATED',
@@ -242,5 +247,113 @@ describe('응답 계약 (e2e)', () => {
 
       expect(error).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+// 사용자가 본 화면과 서버 로그를 잇는 끈이다(S15P21A503-232).
+// 문의가 들어오면 이 값으로 로그를 찾는다.
+describe('requestId (e2e)', () => {
+  let app: NestExpressApplication;
+
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+  /** 에러 봉투에서 requestId 를 꺼낸다. */
+  function requestIdOf(body: unknown): string {
+    const parsed = body as { error?: { requestId?: string } };
+    return parsed.error?.requestId ?? '';
+  }
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+      controllers: [BoomController],
+    }).compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('4xx 응답에 실린다', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/boom/client')
+      .expect(400);
+
+    expect(requestIdOf(res.body)).toMatch(UUID);
+  });
+
+  it('5xx 응답에도 실린다 — 메시지는 없어도 추적은 돼야 한다', async () => {
+    // 5xx 야말로 추적이 필요한데, 내부 메시지를 가리므로 단서가 이것뿐이다.
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/boom/server')
+      .expect(500);
+
+    const body = res.body as { error: { message?: string } };
+    expect(body.error.message).toBeUndefined();
+    expect(requestIdOf(res.body)).toMatch(UUID);
+
+    jest.restoreAllMocks();
+  });
+
+  it('프레임워크가 던지는 404 에도 실린다', async () => {
+    // AppException 이 아니라 라우터가 던지는 경우다. 폴백 경로도 id 를 받아야 한다.
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/이런경로없음')
+      .expect(404);
+
+    expect(requestIdOf(res.body)).toMatch(UUID);
+  });
+
+  it('요청마다 새로 생긴다', async () => {
+    const [a, b] = await Promise.all([
+      request(app.getHttpServer()).get('/api/v1/boom/client').expect(400),
+      request(app.getHttpServer()).get('/api/v1/boom/client').expect(400),
+    ]);
+
+    expect(requestIdOf(a.body)).not.toBe(requestIdOf(b.body));
+  });
+
+  it('동시 20건이 서로 섞이지 않는다', async () => {
+    // id 가 req 객체에 붙으므로 공유 저장소가 없다 — 구조적으로 어긋날 수 없다.
+    // 이 단언은 그 성질이 실제로 지켜지는지 확인한다.
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        request(app.getHttpServer()).get('/api/v1/boom/client').expect(400),
+      ),
+    );
+
+    const ids = responses.map((r) => requestIdOf(r.body));
+
+    expect(ids).toHaveLength(20);
+    for (const id of ids) expect(id).toMatch(UUID);
+    expect(new Set(ids).size).toBe(20);
+  });
+
+  it('응답의 값과 로그의 값이 같다 — 이 티켓의 완료 기준', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/boom/client')
+      .expect(400);
+
+    const logged = warn.mock.calls[0]?.[0] as { requestId?: string };
+    expect(logged.requestId).toBe(requestIdOf(res.body));
+
+    jest.restoreAllMocks();
+  });
+
+  it('성공 응답은 모양이 바뀌지 않는다', async () => {
+    // 봉투를 넓히지 않았다. 성공 경로에 requestId 를 싣는 것은 범위 밖이다.
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/health')
+      .expect(200);
+
+    expect(res.body).toEqual({ success: true, data: { db: 'ok' } });
   });
 });
