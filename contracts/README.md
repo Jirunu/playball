@@ -74,8 +74,54 @@ pnpm --filter contracts compile     # 컴파일 + TypeChain 타입 생성
 pnpm --filter contracts test        # 테스트 (매번 새 인메모리 체인에서 실행)
 pnpm --filter contracts typecheck   # 컴파일 후 tsc --noEmit
 pnpm --filter contracts deploy:demo # DemoEmitter 를 로컬 노드(8545)에 배포
+pnpm --filter contracts export-abi  # abi/*.json 갱신 (노드 불필요)
 pnpm --filter contracts clean       # artifacts/ cache/ 정리
 ```
+
+## 도메인 컨트랙트 (스텁)
+
+`PointToken` 과 `PredictionMarket` 이 도메인 컨트랙트입니다.
+**지금은 스텁입니다** — 표면(ABI)만 확정하고 쓰기 함수 본문은 `NotImplemented` 로 되돌립니다
+([S15P21A503-151](https://ssafy.atlassian.net/browse/S15P21A503-151)).
+
+백엔드가 이 표면을 기다리느라 막혀 있어서 계약을 먼저 확정했습니다. 본문은 슬라이스별로 채웁니다.
+
+| 대상 | 티켓 |
+|---|---|
+| `PointToken` 전체 | `-173` (설계 근거 ADR은 `-166`) |
+| `createEvent` | `-176` |
+| `isNonceUsed` (비트맵 논스) | `-183` |
+| `placeBetBatch` | `-184` |
+| `settle` · `cancel` | `-190` |
+| `claimFor` | `-195` |
+| `withdrawFor` | `-198` |
+
+### `abi/` 와 `deployments/` 는 다른 것입니다
+
+| 경로 | 담는 것 | 노드 필요 | 만드는 명령 |
+|---|---|---|---|
+| `abi/<Contract>.json` | **계약 정의.** 주소 없음 | 불필요 | `export-abi` |
+| `deployments/<chainId>.json` | **배포 결과.** 주소·배포블록·배포txHash 포함 | 필요 | `deploy:demo` |
+
+백엔드는 둘 다 테스트에서만 읽습니다 (런타임에는 자기 ABI 조각만 들고 돕니다).
+
+- `be/.../rpc-admin-tx.adapter.spec.ts` → `abi/PredictionMarket.json`
+- `be/.../rpc-chain.adapter.spec.ts` → `deployments/31337.json` (DemoEmitter)
+
+**`.sol` 을 고쳤으면 `export-abi` 를 다시 돌려야 합니다.** 잊으면
+`test/PointToken.ts` · `test/PredictionMarket.ts` 의 "ABI 가 컴파일 산출물과 같다" 가 잡습니다.
+
+### 스텁의 테스트가 기능을 보지 않는 이유
+
+확인할 기능이 없습니다. `test/PredictionMarket.ts` 는 **계약**을 지킵니다 —
+관리자 함수 셀렉터 3개, 도메인 이벤트 8종의 `topic0`, `indexed` 배치,
+`stateMutability`, 커스텀 에러 셀렉터를 리터럴로 못 박습니다.
+
+`stateMutability` 를 고정하는 것이 특히 중요합니다. 그것은 JSON ABI 의 일부이고,
+ethers 는 `view`/`pure` 로 선언된 함수를 트랜잭션이 아니라 `eth_call` 로 보냅니다.
+셀렉터가 맞아도 mutability 가 틀리면 전송이 조용히 실패합니다.
+스텁 본문이 전부 `revert` 라서 컴파일러가 `pure` 로 좁히라고 권하는데, 따르면 안 되는 이유입니다
+(`PredictionMarket.sol` 의 `_stub()` 주석 참조).
 
 ## 더미 컨트랙트 배포 (백엔드 인덱서 검증용)
 
@@ -144,6 +190,7 @@ event DemoCommitted(bytes32 indexed itemId, uint256 amount);
 | `contracts/` | `.sol` 소스 | 커밋 |
 | `test/` | 테스트 | 커밋 |
 | `scripts/` | 배포·운영 스크립트 | 커밋 |
+| `abi/` | 도메인 컨트랙트의 ABI (백엔드 테스트가 대조) | **커밋** |
 | `deployments/` | 배포된 주소·ABI·배포 블록 (백엔드가 읽음) | **커밋** |
 | `hardhat.config.ts` | Hardhat 설정 | 커밋 |
 | `artifacts/` | 컴파일 산출물(ABI·bytecode) | 무시 |
@@ -164,3 +211,10 @@ event DemoCommitted(bytes32 indexed itemId, uint256 amount);
 
 `contracts/DemoEmitter.sol` · `test/DemoEmitter.ts` · `scripts/deploy-demo.ts` · `deployments/` 도
 **백엔드 인덱서 검증용 임시 산출물**입니다. 실제 슬라이스 컨트랙트가 들어오면 함께 정리합니다.
+
+> 도메인 컨트랙트 스텁이 들어왔지만(`-151`) **아직 지우지 않았습니다.**
+> `docs/ARCHITECTURE.md` 는 "첫 실제 프로젝션 핸들러(`EventCreated`)를 만드는 사람이
+> 되살린다" 고 하고, 인덱서는 아직 `DemoCommitted` 를 봅니다
+> (`be/.../rpc-chain.adapter.ts` 의 `WATCHED_EVENTS`).
+> 지금 지우면 실체인 위에서 인덱서를 검증할 수단이 사라집니다.
+> 정리 시점은 `-178`(이벤트 생성 인덱서 핸들러)입니다.

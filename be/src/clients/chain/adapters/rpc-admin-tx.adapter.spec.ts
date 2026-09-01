@@ -1,12 +1,17 @@
-import { Interface } from 'ethers';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Interface, type InterfaceAbi } from 'ethers';
 import { ADMIN_FUNCTIONS, mapEthersError } from './rpc-admin-tx.adapter';
 
 // 어댑터는 전체 ABI 를 들고 오지 않고 필요한 함수만 문자열로 선언한다.
 // 그 대가로 "컨트랙트가 바뀌었는데 백엔드는 모르는" 상태가 가능해진다.
 //
-// S15P21A503-151 이 확정 ABI 를 커밋하기 전이므로 배포 산출물과 대조할 수가 없다.
-// 그래서 지금은 셀렉터를 리터럴로 박아 **선언이 조용히 바뀌는 것**만 막는다.
-// 배포 ABI 와의 대조(rpc-chain.adapter.spec.ts 가 topicHash 로 하는 것)는 -151 의 몫이다.
+// 아래 두 describe 가 각각 다른 틈을 막는다.
+//   1. 셀렉터 리터럴  — 백엔드 **선언**이 조용히 바뀌는 것을 막는다
+//   2. 커밋된 ABI 대조 — 백엔드 선언이 **컨트랙트와 갈라지는** 것을 막는다 (S15P21A503-151)
+//
+// 1번만 있으면 컨트랙트를 고치고 컨트랙트 쪽 테스트만 갱신한 커밋이 통과한다.
+// 그러면 백엔드는 낡은 시그니처로 트랜잭션을 보내고 아무도 모른다.
 describe('RpcAdminTxAdapter 함수 시그니처', () => {
   const iface = new Interface(ADMIN_FUNCTIONS);
 
@@ -102,5 +107,83 @@ describe('mapEthersError', () => {
 
     // 원본 에러의 부속물을 물고 있으면 호출자가 ethers 모양에 의존하게 된다.
     expect(Object.keys(mapped).sort()).toEqual(['detail', 'failure', 'name']);
+  });
+});
+
+// S15P21A503-151 이 커밋한 확정 ABI 와 대조한다.
+//
+// 왜 이 파일이 contracts/ 를 읽나 — 런타임이 아니라 **테스트 시점**이다.
+// 백엔드 이미지에는 contracts/ 가 없고 어댑터는 여전히 ADMIN_FUNCTIONS 만 들고 돈다.
+// rpc-chain.adapter.spec.ts 가 deployments/31337.json 을 읽는 것과 같은 방식이다.
+// .gitlab-ci.yml 의 changes: 에 contracts/** 가 있어 컨트랙트만 바뀌어도 이 잡이 돈다.
+//
+// 읽는 파일이 abi/ 인 이유 (deployments/ 가 아닌 이유):
+//   abi/<Contract>.json        계약 정의.  주소 없음. hardhat compile 만으로 생성된다
+//   deployments/<chainId>.json 배포 결과.  주소 포함. 로컬 노드를 띄워야 생긴다
+// 스텁 단계에서는 배포할 것이 없으므로(모든 함수가 revert) 계약 정의만 대조한다.
+describe('ADMIN_FUNCTIONS 가 커밋된 컨트랙트 ABI 와 일치한다', () => {
+  const abiPath = join(
+    __dirname,
+    '../../../../../contracts/abi/PredictionMarket.json',
+  );
+
+  const committed = new Interface(
+    JSON.parse(readFileSync(abiPath, 'utf8')) as InterfaceAbi,
+  );
+  const declared = new Interface(ADMIN_FUNCTIONS);
+
+  it.each(['createEvent', 'settle', 'cancel'])(
+    '%s 의 셀렉터와 시그니처가 컨트랙트와 같다',
+    (name) => {
+      const declaredFragment = declared.getFunction(name);
+      const committedFragment = committed.getFunction(name);
+
+      expect(declaredFragment).not.toBeNull();
+      expect(committedFragment).not.toBeNull();
+
+      expect(declaredFragment?.selector).toBe(committedFragment?.selector);
+      // 셀렉터만 비교하면 실패했을 때 무엇이 달라졌는지 안 보인다.
+      expect(declaredFragment?.format('sighash')).toBe(
+        committedFragment?.format('sighash'),
+      );
+    },
+  );
+
+  it.each(['createEvent', 'settle', 'cancel'])(
+    '%s 의 stateMutability 가 컨트랙트와 같다',
+    (name) => {
+      // stateMutability 는 ABI 의 일부다. view/pure 로 선언된 함수를 ethers 는
+      // 트랜잭션이 아니라 eth_call 로 보낸다 — 셀렉터가 맞아도 전송이 안 된다.
+      expect(declared.getFunction(name)?.stateMutability).toBe(
+        committed.getFunction(name)?.stateMutability,
+      );
+    },
+  );
+
+  it('관리자 함수가 릴레이어 경로와 섞이지 않았다', () => {
+    // 컨트랙트에는 placeBetBatch·claimFor·withdrawFor 도 있다. 그것들이
+    // ADMIN_FUNCTIONS 에 들어오면 "관리자 직접 전송" 과 "릴레이어 대납" 경로 구분이
+    // 무너진다. 관리자 지갑이 사용자 대납 트랜잭션을 자기 가스로 보내게 된다.
+    const relayerOnly = ['placeBetBatch', 'claimFor', 'withdrawFor'];
+
+    for (const name of relayerOnly) {
+      // 컨트랙트에는 있어야 하고
+      expect(committed.getFunction(name)).not.toBeNull();
+      // 백엔드 관리자 선언에는 없어야 한다
+      expect(declared.getFunction(name)).toBeNull();
+    }
+  });
+
+  it('NOT_ADMIN 을 쪼갤 근거가 컨트랙트에 있다', () => {
+    // AdminTxFailure 는 아직 권한 실패를 REVERTED 로 뭉쳐 놓았다(admin-tx.port.ts 주석).
+    // -151 이 커스텀 에러로 사유를 확정했으므로 근거는 마련됐다.
+    //
+    // ⚠️ 다만 ethers 는 **ABI 를 모르는 커스텀 에러에 error.reason 을 채우지 않는다.**
+    //    그래서 실제로 NOT_ADMIN 으로 좁히려면 ADMIN_FUNCTIONS 에
+    //    'error NotAdmin()' 조각을 추가해야 한다. 그 변경은 소비자(-191 관리자 API)가
+    //    생길 때 함께 한다 — 지금 넣으면 분기만 늘고 검증할 수가 없다.
+    //
+    // 이 테스트는 그때까지 셀렉터가 살아 있는지만 지킨다.
+    expect(committed.getError('NotAdmin()')?.selector).toBe('0x7bfa4b9f');
   });
 });
