@@ -37,19 +37,20 @@ export const envSchema = z
     CHAIN_CONFIRMATIONS: z.coerce.number().int().min(0).default(5),
     INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
     INDEXER_BATCH_BLOCKS: z.coerce.number().int().min(1).default(500),
-    // 화면 마감 = closesAt − 이 값. 접수는 화면 마감까지만 받고, 그 시점에 남은 대기 건을
+    // 화면 마감 = closesAt − 이 값(초). 접수는 화면 마감까지만 받고, 그 시점에 남은 대기 건을
     // 강제 제출한다. 배치가 체인에 도착할 때 아직 closesAt 이전이므로 정상 수용된다.
     //
+    // 이름·단위는 합의 가이드 D13 이 정했다 — 초 단위이고 CLOSE_MARGIN_SECONDS 다.
     // **기본값을 두지 않는다.** 환경마다 맞는 값이 다르고(로컬 15초 / Sepolia 60초),
     // 틀려도 아무 에러 없이 조용히 오작동한다 — CHAIN_CONFIRMATIONS 의 기본값 5가
     // 로컬에서 "이벤트가 하나도 안 잡히는데 에러도 안 나는" 함정이 된 것과 같은 성질이다.
     // 한 번은 의식적으로 정하게 한다.
-    BETTING_CLOSE_BUFFER_MS: z.coerce
+    CLOSE_MARGIN_SECONDS: z.coerce
       .number({
         // 기본값이 없으므로 이 메시지가 "왜 안 뜨는지" 를 알려주는 유일한 단서다.
         // coerce 는 값이 없으면 NaN 이 되어 기본 메시지가 'expected number, received NaN' 이다.
         error:
-          'BETTING_CLOSE_BUFFER_MS 는 필수입니다 (기본값 없음). 로컬 15000 / Sepolia 60000',
+          'CLOSE_MARGIN_SECONDS 는 필수입니다 (기본값 없음). 로컬 15 / Sepolia 60',
       })
       .int()
       .min(0),
