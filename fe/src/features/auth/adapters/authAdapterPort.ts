@@ -18,7 +18,13 @@ export interface AuthAdapter {
   /** 아이디·닉네임 중복 확인. 사용 가능하면 true. */
   checkAvailability(field: AvailabilityField, value: string, signal?: AbortSignal): Promise<boolean>
 
-  /** 지갑 소유권 검증용 일회용 논스를 발급받는다. */
+  /**
+   * 지갑 소유권 검증용 논스를 발급받는다.
+   *
+   * **일회용이 아니다.** 서버가 HMAC 으로 만드는 stateless 챌린지라 저장소가 없고,
+   * "이미 쓴 논스" 를 알 방법이 없다. 만료 5분으로만 막는다. 같은 지갑의 중복 가입은
+   * users.walletAddress 의 UNIQUE 제약이 막는다.
+   */
   requestWalletNonce(walletAddress: string): Promise<WalletNonce>
 
   /** 계정 정보와 검증된 지갑을 하나의 요청으로 제출한다. */
