@@ -1,8 +1,12 @@
 # 박스스코어 데이터 소스 정리
 
-`GET /api/game-schedule/{gameKey}/boxscore`가 실제로 데이터를 어디서, 어떻게 가져오는지와
-그 방식의 문제점을 정리한 문서. "AI 경기 내용 요약" 기능(이닝별 텍스트를 LLM에 넘겨 요약)의
-데이터 소스 조사 결과이기도 하다.
+박스스코어가 실제로 데이터를 어디서, 어떻게 가져오는지와 그 방식의 문제점을 정리한 문서.
+"AI 경기 내용 요약" 기능(이닝별 텍스트를 LLM에 넘겨 요약)의 데이터 소스 조사 결과이기도 하다.
+
+> 원래 Kotlin `BoxScoreScraper.kt`(`GET /api/game-schedule/{gameKey}/boxscore`)로 구현했었으나,
+> 이후 Kotlin 앱을 삭제하고 `boxscore_service.py`(Playwright 기반, `GET /boxscore` on
+> `schedule_server.py`)로 포팅했다. 아래 내용(gameId 변환 규칙, 네트워크 가로채기 방식,
+> arrHitter/arrPitcher 팀 구분 로직)은 그대로 유효하다 - 코드만 Kotlin → Python으로 옮겨졌다.
 
 ## 1. 어떻게 가져오는가
 
@@ -89,27 +93,44 @@ curl로 직접 두드리면 세션 쿠키를 정상적으로 실어 보내도 `4
 각 셀에 `Class`/`Scope`/`RowSpan`/`ColSpan`/`Width`/`TypeObj` 등 렌더링용 필드가 더 있는데,
 지금 파싱 로직은 `Text`만 쓰고 나머지는 무시한다.
 
-### 2-2. kbo-scraper가 최종적으로 내려주는 형식 (`BoxScoreResponse`)
+### 2-2. `GetBoxScoreScroll`의 `arrHitter`/`arrPitcher` — 팀별 타순표 (팀 구분의 열쇠)
+
+`tableEtc`(결승타·홈런 등)는 양 팀 선수를 구분 없이 한 줄로 섞어 주지만, 같은 응답의
+`arrHitter`/`arrPitcher` 필드는 원정/홈 순서로 정확히 2개 항목을 담은 배열이고, 각 항목의
+`table1`이 그 팀의 타순표(타순·포지션·선수명 3칸 반복)다. 순서(원정 먼저, 홈 나중)는
+`HOME_NM`/`AWAY_NM` 등 이 응답의 다른 관례와 동일하고, 실제 선수 소속으로도 교차 검증됨
+(`20260827-DOOSAN-KT-1`에서 `arrHitter[0]`에 두산 소속 양의지가 들어있음).
+
+`tableEtc`의 각 항목 텍스트에서 선수명(맨 앞 한글 구간)을 뽑아 이 로스터와 대조하면 팀을
+역산할 수 있고, "원정팀은 항상 초, 홈팀은 항상 말"이라는 규칙으로 회초/회말도 함께 결정된다
+(`BoxScoreScraper.kt`의 `extractRosterNames`/`splitEvents`). 로스터에서 못 찾은 이름은
+`team: "확인불가"`로 남긴다 — 잘못 단정하는 것보다 모른다고 하는 게 안전.
+
+### 2-3. kbo-scraper가 최종적으로 내려주는 형식 (`BoxScoreResponse`)
 
 ```json
 {
-  "gameKey": "20260801-HANWHA-KT-1",
+  "gameKey": "20260827-DOOSAN-KT-1",
   "stadium": "수원",
-  "crowd": "18,700",
-  "gameTime": "18:01~21:02 (2:59)",
-  "gameWinningHit": "김상수(3회 1사 만루서 우전 안타)",
-  "homeRuns": "허인서15호(4회2점 배제성) 노시환22호(4회1점 배제성)",
-  "triples": null,
-  "doubles": "채은성(2회) 오윤석2(2 3회) 이도윤(3회) 안현민(3회)",
-  "errors": "심우준(1회) 장준원(9회)",
-  "doublePlays": "문현빈(1회) 한지윤(5회) 오윤석(7회)",
-  "umpires": "문동균 이기중 장준영 김정"
+  "gameWinningHit": [
+    { "team": "KT 위즈", "halfInning": "11회말", "text": "장진혁(11회 무사서 우월 홈런)" }
+  ],
+  "homeRuns": [
+    { "team": "두산 베어스", "halfInning": "8회초", "text": "양의지19호(8회3점 스기모토)" },
+    { "team": "KT 위즈", "halfInning": "11회말", "text": "장진혁2호(11회1점 이용찬)" }
+  ],
+  "triples": [],
+  "doubles": [ /* ... */ ],
+  "errors": [ /* ... */ ],
+  "doublePlays": [ /* ... */ ]
 }
 ```
-해당 이벤트가 그 경기에 없었으면(예: 3루타 없음) `null`로 내려간다 — 정상 케이스, 에러 아님.
+해당 이벤트가 그 경기에 없었으면(예: 3루타 없음) 빈 배열(`[]`)로 내려간다 — 정상 케이스, 에러
+아님.
 
-이닝별 점수 그리드(`table1`/`table2`)는 지금 파싱 대상에서 뺐다 — LLM 요약에 필요한 핵심
-텍스트(결승타·홈런 등)만 우선 가져온 상태이고, 필요해지면 추가로 파싱하면 된다.
+이닝별 점수 그리드(`table1`/`table2`, `GetScoreBoardScroll` 쪽)는 지금 파싱 대상에서 뺐다 —
+LLM 요약에 필요한 핵심 텍스트(결승타·홈런 등)만 우선 가져온 상태이고, 필요해지면 추가로
+파싱하면 된다.
 
 ## 3. 문제 없는지 판별
 

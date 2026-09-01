@@ -62,15 +62,32 @@
 
 ### 2. Q&A (`/qna`)
 
-**흐름**: 질문 분석(필요한 사실 카테고리 추출) → 해당 데이터만 근거로 답변 생성 →
-가드레일 필터 통과 확인
+**구현 상태(2026-08-31): 완료.** 11개 답변 원칙(사실 기반, 근거 불충분 시 보류, 승패예측
+금지, 세션 내 맥락 기억, Top-3 근거 제한, 선수명+소속팀 표기, 일반 상식 예외, 웹검색 폴백
+등)을 `ai/server/src/kbo_ai_server/services/qna_service.py`에 구현.
 
-**과거 데이터가 필요한 질문**(예: "최근 3시즌 상대전적 추이는?")에서만 RAG 검색을
-수행한다. 당일 데이터로 답변 가능한 질문은 RAG를 타지 않는다.
+**흐름**: 유도성 질문/욕설/과도한 길이 가드레일(생성 전 차단) → 내부 RAG(kbo-chatbot의
+`/api/retrieve`, top-3) → RAG로 불충분하면 Naver 뉴스 검색 웹 폴백 → 그래도 불충분하면
+고정 보류 응답("현재 제공되는 데이터로는 확인이 어렵습니다"). "근거 불충분" 여부는 LLM이
+구조화 출력(`{"sufficient": bool, "answer": str}`)으로 판단하되, 실제로 사용자에게 보이는
+보류 문구는 코드가 고정값으로 덮어써서 모델마다 다르게 얼버무리지 않도록 일관성을 강제한다.
+
+**세션 내 맥락 기억**: `session_id`별로 최근 6턴을 서버 메모리에만 보관(영속화 안 함,
+서버 재시작이나 새 `session_id` 발급 시 초기화). 후속 질문("그 선수 소속팀이 어디야?")의
+RAG 검색 쿼리에는 직전 질문(들)을 같이 넣어서 지시어가 뭘 가리키는지 보정한다 — 원본
+질문만으로 검색하면 전혀 다른 선수 정보가 잡히는 문제가 실측으로 확인됨.
 
 **필수 처리**: "누가 이길 것 같아?", "어디에 걸어야 해?" 같은 유도성 질문에는
 "저는 승패를 예측하거나 추천하지 않아요. 대신 최근 전적, 순위 같은 사실 정보를
-참고해서 직접 판단해 보세요"류의 정형화된 회피 응답을 반환한다.
+참고해서 직접 판단해 보세요"류의 정형화된 회피 응답을 반환한다. 팀간 상대전적처럼
+이미 끝난 경기의 확정된 결과를 "A팀이 B팀 상대로 M승 N패로 앞서고 있다"고 서술하는 건
+승부 예측이 아니므로 이 금지 규칙과 무관하다.
+
+**LLM 모델**: GMS 경유 `gpt-4o-mini`. Reasoning 계열(`gpt-5-nano`, `gpt-5-mini`)은 응답에
+15초 이상 걸리고 프롬프트가 길수록 비선형적으로 느려져서 챗봇 용도에 안 맞았음. 더 작은
+`gpt-4.1-nano`는 더 빠르지만(1.1~1.5초) 팀간 상대전적처럼 "누가 우위인지" 판단이 필요한
+질문에서 숫자는 맞는데 방향을 틀리게 말하는 경우가 실측으로 확인돼 정확도 우선으로
+`gpt-4o-mini`를 선택함.
 
 ### 3. 사후 복기 (`/recap`)
 
@@ -78,17 +95,23 @@
 무관하게 자유 서술을 허용한다 — 단, **환각(hallucination) 방지 원칙(아래)은
 예외 없이 적용**한다.
 
-**데이터 소스**: kbo-scraper의 박스스코어 엔드포인트(`/api/game-schedule/{gameKey}/boxscore`
+**구현 상태(2026-08-31)**: 박스스코어 단독 버전은 완료(`kbo-scraper/boxscore_service.py`의
+`generate_recap()`, `POST /recap` — 실제 경기로 검증됨). 아래 5단계 파이프라인 중 1번(박스
+스코어 확정 사실 근거)만 구현됐고, 2~5번(Naver 뉴스 스니펫 결합)은 아직 미구현 — 지금은
+박스스코어 사실만으로 복기 문단을 생성한다.
+
+**데이터 소스**: kbo-scraper의 박스스코어 엔드포인트(`GET /boxscore`, `schedule_server.py`
 — 결승타·홈런·2루타·실책·병살타 등 이닝별 사실 텍스트, 자세한 내용은
-`ai/kbo-scraper/docs/box-score-data-source.md` 참고)와 **Naver 뉴스 검색 API**(네이버
-공식 제공 API, 경기 종료 후 발행되는 리뷰 기사)를 함께 근거 자료로 쓴다. 박스스코어를
-`/recap` 파이프라인에 정확히 어떻게 결합할지(뉴스 스니펫과의 우선순위, 팀 구분 처리 등)는
-아직 설계 확정 전이며 별도 작업으로 진행한다.
+`ai/kbo-scraper/docs/box-score-data-source.md` 참고)와 **Naver 뉴스 검색 API**(NCP API Hub,
+경기 종료 후 발행되는 리뷰 기사)를 함께 근거 자료로 쓸 계획이나, 아직 뉴스 결합은
+미구현이다. 박스스코어를 `/recap` 파이프라인에 정확히 어떻게 결합할지(뉴스 스니펫과의
+우선순위, 팀 구분 처리 등)는 아직 설계 확정 전이며 별도 작업으로 진행한다.
 
 **파이프라인**:
-1. **기사 검색** — `GET https://openapi.naver.com/v1/search/news.json`,
-   쿼리 예: `"{원정팀} {홈팀} 리뷰"`. 응답은 `title`/`description`(스니펫)/
-   `link`/`pubDate`.
+1. **기사 검색** — NCP API Hub 뉴스 검색(`https://naverapihub.apigw.ntruss.com/search/v1/news`,
+   `X-NCP-APIGW-API-KEY-ID`/`X-NCP-APIGW-API-KEY` 헤더 — 이미 `ai/server`의
+   `naver_news_service.py`에 구현·검증되어 있어 재사용 가능), 쿼리 예:
+   `"{원정팀} {홈팀} 리뷰"`. 응답은 `title`/`description`(스니펫)/`link`/`pubDate`.
 2. **후보 필터링** — `pubDate`가 경기 당일~다음날인 것만, `title`/`description`에
    양 팀 이름이 모두 포함된 것만 남긴다. 매칭 결과가 없으면 5번(폴백)으로 이동.
 3. **복기 생성** — LLM에 kbo-scraper의 확정 사실(최종 스코어·팀·구장·날짜)과
@@ -113,32 +136,44 @@
 ### 4. RAG 파이프라인 (과거 데이터 전용)
 
 - 대상: 다년간 팀 간 상대전적, 선수 통산 기록 등 **당일 데이터로 커버 안 되는 것만**
-- 데이터 소스: `choosunsick/KBO_data`(GitHub, 2010~2018 올스타전까지 정규/시범경기
-  CSV) — 정적으로 이미 공개된 파일이라 robots.txt 문제와 무관. 단 저장소에 명시된
-  라이선스가 없고 README에 "문제 시 삭제 요청하면 즉시 삭제"라는 문구만 있어,
-  상업 서비스에 쓰기 전 원저작자 확인 절차를 한 번은 거치는 게 안전함(리스크로
-  기록만 해둠, 지금 단계는 진행).
-- 임베딩 → 벡터 검색 → 관련 청크만 `/qna` 프롬프트에 추가
+- **구현 상태(2026-08-31)**: `ai/kbo-chatbot`에 프로토타입으로 실제 구현됨 —
+  아래 원래 계획(`choosunsick/KBO_data`)은 실행 단계에서 대체됐다:
+  - 데이터 소스: `ai/dataset`(직접 크롤링 + HF `juhonov/KBOresearch`) —
+    타자/투수/팀 기록(2000-2026), 수비/주루/투수vs타자(2026)
+  - 임베딩: 로컬 **KURE-v1**(GMS API 아님) — `ai/decisions/0002-kbo-chatbot-local-embedding.md`
+    참고. 이 결정은 아래 "GPU 서버 자체 서빙 안 함" 원칙과 배치되는 예외이므로,
+    `ai/server`로 편입 시 재검토 필요.
+  - 벡터 DB: LanceDB (로컬, `.lancedb/`)
+  - 아직 `ai/server`에 정식 편입 전 — 독립 프로토타입 상태
+- (원래 계획, 아직 미채택) `choosunsick/KBO_data`(GitHub, 2010~2018 CSV) — 라이선스 불명확
+  리스크가 있어 실행 단계에서 자체 크롤링으로 대체됨
 - 당일 정형 데이터에는 RAG를 쓰지 않는다 (양이 적어 오버엔지니어링)
 
 ## 데이터 소스
 
-- **경기 일정/결과/박스스코어**: `kbo-scraper`(GitHub, colabear754 기반 포크) 기반.
-  Spring Boot REST API로 일정·결과(`homeScore`, `awayScore`, `gameStatus`)와
-  박스스코어(결승타·홈런·2루타·실책·병살타 등, `/api/game-schedule/{gameKey}/boxscore`)를
-  제공한다. 데이터 소스·접근 방식의 상세 내용과 결정 배경은
-  `ai/kbo-scraper/docs/box-score-data-source.md`, `ai/decisions/0001-kbo-scraper-robots-risk-accepted.md`
-  참고. 개인 학습용 토이 프로젝트 기반이므로 상업적 이용 금지 조건 준수, 서버 부하 주의.
-- **경기 리뷰 텍스트** (`/recap`용): Naver 뉴스 검색 API
-  (`openapi.naver.com/v1/search/news.json`). 네이버가 공식 제공하는 검색 API다. 응답의
-  `title`/`description` 스니펫만 근거 자료로 사용하고, 기사 원문 페이지는 별도로
-  스크래핑하지 않는다. 상세 파이프라인은 "사후 복기(`/recap`)" 절 참고.
+- **경기 일정/결과/박스스코어**: `ai/kbo-scraper`의 Python `schedule_server.py`(FastAPI,
+  `http://localhost:8020`) 기반 — 원래 Kotlin/Spring Boot 앱이었으나 2026-08-31에 Python으로
+  포팅하고 Kotlin 앱은 삭제함. 일정/결과(`GET /schedule-today`, `/schedule-latest-result`,
+  `/schedule/{date}`)와 박스스코어(`GET /boxscore`, 결승타·홈런·2루타·실책·병살타 등 팀·이닝
+  구분)를 제공한다. 데이터 소스·접근 방식의 상세 내용은
+  `ai/kbo-scraper/docs/box-score-data-source.md` 참고. KBO 공식 사이트를 직접 스크래핑하는
+  것이므로 상업적 이용 금지 조건 준수, 서버 부하 주의.
+- **뉴스**: Naver 뉴스 검색 API(NCP API Hub,
+  `naverapihub.apigw.ntruss.com/search/v1/news`, `naver_news_service.py`에 구현). 지금은
+  `/pregame`(사전 정보)에서 실사용 중. `/recap`에도 결합할 계획이나 아직 미구현 —
+  상세 파이프라인은 "사후 복기(`/recap`)" 절 참고. 응답의 `title`/`description` 스니펫만
+  근거 자료로 사용하고, 기사 원문 페이지는 별도로 스크래핑하지 않는다.
 - **선발 라인업**: 확보 불가. KBO 공식 기록업체(스포츠투아이)의 유료 라이선스
   데이터 영역. **MVP 범위에서 완전히 제외.**
-- **전적/순위/부상자**: 별도 확인 필요(kbo-scraper 범위 밖). 확정 전까지 목데이터로
-  개발 진행.
-- **과거 시즌 데이터(RAG용)**: `choosunsick/KBO_data`(GitHub, 2010~2018 CSV).
-  상세는 "RAG 파이프라인" 절 참고.
+- **순위/팀간 승패표**: 해결됨 — `kbo-teamrank.py`로 크롤링, `ai/dataset/kbo_2026_teamrank.json`
+  (`teams`: 순위표, `head_to_head`: 팀별 상대전적 10x10). `ai/server`의 `GET /api/pregame`이
+  순위를, kbo-chatbot RAG가 팀간 승패표를 사용 중 (`ADR-0003` 참고). 같은 페이지에 있어서
+  순위표 크롤링할 때 같이 갱신됨 — 별도 파이프라인 불필요.
+- **최근 5경기 전적**: 아직 미해결 — `schedule_server.py`(경기 일정/결과 DB 역할)에서
+  집계 가능하나 `ai/server`가 아직 그 API를 호출하도록 연동되지 않음.
+- **부상자**: 아직 미해결 — Naver 뉴스 검색 API로 채우기로 확정(`ADR-0003`)했으나 실제
+  추출·검증(생성 후 검증 절차) 로직은 미구현. 확정 전까지 목데이터로 진행.
+- **과거 시즌 데이터(RAG용)**: 상세는 "RAG 파이프라인" 절 참고.
 - 모든 자동 수집은 실패해도 서비스가 죽지 않도록 설계 (캐시된 이전 데이터로 폴백,
   "최근 업데이트: N시간 전" 형태 표시)
 
@@ -151,6 +186,12 @@
 - RAG 임베딩도 API 호출로 처리 (자체 서빙 모델 불필요, 데이터 양이 적음)
 - API 응답 스키마는 프론트/백엔드 팀원과 초반에 확정 — 병렬 개발 가능하도록
 - 실제 데이터 파이프라인 완성 전에는 더미 데이터로 먼저 개발
+- **환경변수는 `ai/.env` 하나로 통일한다.** `ai/` 밑의 모든 기능(kbo-scraper, ai/server,
+  kbo-chatbot 등)은 각자 폴더에 `.env`를 따로 두지 않고 `ai/.env`를 참조한다. 새 기능을
+  추가할 때도 이 규칙을 따른다. 값 채우는 방법은 `ai/.env.example` 참고. Python 기반
+  기능들(`ai/server`, `kbo-chatbot`은 `pydantic-settings`의 `env_file`, `kbo-scraper`의
+  `boxscore_service.py`는 `python-dotenv`)이 각자 `ai/.env` 경로를 지정해서 읽는다
+  (Kotlin 앱은 삭제됨, `spring-dotenv` 관련 설정은 더 이상 없음).
 
 ## 품질 보증
 
@@ -170,10 +211,14 @@
 - GPU 자체 서빙 (API 호출로 충분)
 - 자동 결과 확정 (MVP는 운영자 수동 확정, AI는 참고 정보만 제공)
 
-## 우선순위 (6주 기준)
+## 진행 상황 (2026-08-31 기준)
 
-1. `/summary` — 구조화 출력, 목데이터 기반으로 우선 완성
-2. `/qna` — 기본 체이닝 + 가드레일 필터
-3. kbo-scraper 연동 확인 및 실데이터 파이프라인 연결
-4. `/recap` — 여유 있으면 추가
-5. RAG(과거 데이터) — 여유 있으면 추가
+`/summary`, `/qna`, `/recap`, RAG(kbo-chatbot) 전부 로컬 환경에서 구현·검증 완료. 남은 것:
+
+1. **최근 5경기 전적 연동** — `schedule_server.py` 집계 결과를 `/summary`·`/pregame`이
+   호출하도록 연결
+2. **부상자 정보 추출·검증** — Naver 뉴스 기반 추출 로직 미구현, 확정 전까지 목데이터
+3. **EC2/GPU 서버 배포** — 지금은 전부 로컬 실행. kbo-scraper 매일 크롤링(EC2) →
+   kbo-chatbot 임베딩(GPU) → 챗봇 서빙(EC2)이 목표 아키텍처
+4. **`ai/server`로 RAG 정식 편입** — kbo-chatbot은 아직 독립 프로토타입, `/qna`가 HTTP로
+   호출만 하는 상태. 로컬 임베딩(KURE-v1) 예외를 편입 시 재검토할지 결정 필요

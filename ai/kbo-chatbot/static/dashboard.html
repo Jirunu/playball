@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>KBO AI 대시보드 (개발용)</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    font-family: -apple-system, "Malgun Gothic", sans-serif;
+    background: #0f1115;
+    color: #eee;
+  }
+  body { display: flex; flex-direction: column; }
+  header {
+    padding: 10px 16px;
+    border-bottom: 1px solid #2a2e38;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+  header h1 { font-size: 15px; margin: 0; white-space: nowrap; }
+  nav { display: flex; gap: 4px; flex-wrap: wrap; }
+  nav button {
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #1a1d24;
+    color: #ccc;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  nav button.active {
+    background: #3b82f6;
+    border-color: #3b82f6;
+    color: #fff;
+  }
+  .frame-wrap { flex: 1; position: relative; }
+  iframe {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: none;
+    display: none;
+  }
+  iframe.active { display: block; }
+  .port-hint { color: #666; font-size: 11px; margin-left: auto; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>⚾ KBO AI 대시보드</h1>
+    <nav id="tabs"></nav>
+    <span class="port-hint" id="port-hint"></span>
+  </header>
+  <div class="frame-wrap" id="frame-wrap"></div>
+
+<script>
+const TABS = [
+  { id: "chatbot", label: "챗봇", url: "http://localhost:8010/" },
+  { id: "schedule", label: "경기 일정", url: "http://localhost:8020/schedule.html" },
+  { id: "live", label: "실시간 중계 (목데이터)", url: "http://localhost:3000/" },
+  { id: "pregame", label: "사전 요약", url: "http://localhost:8000/pregame.html" },
+];
+
+const tabsEl = document.getElementById("tabs");
+const wrapEl = document.getElementById("frame-wrap");
+const hintEl = document.getElementById("port-hint");
+
+const frames = {};
+
+for (const tab of TABS) {
+  const btn = document.createElement("button");
+  btn.textContent = tab.label;
+  btn.addEventListener("click", () => activate(tab.id));
+  tabsEl.appendChild(btn);
+  tab._btn = btn;
+
+  const iframe = document.createElement("iframe");
+  iframe.dataset.tabId = tab.id;
+  wrapEl.appendChild(iframe);
+  frames[tab.id] = iframe;
+}
+
+function activate(id) {
+  for (const tab of TABS) {
+    const isActive = tab.id === id;
+    tab._btn.classList.toggle("active", isActive);
+    frames[tab.id].classList.toggle("active", isActive);
+    if (isActive) {
+      if (!frames[tab.id].src) frames[tab.id].src = tab.url;
+      hintEl.textContent = tab.url;
+    }
+  }
+}
+
+activate(TABS[0].id);
+</script>
+</body>
+</html>

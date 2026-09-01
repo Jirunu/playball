@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>사전 요약 정보 (개발용)</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, "Malgun Gothic", sans-serif;
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 16px;
+    background: #0f1115;
+    color: #eee;
+  }
+  h1 { font-size: 18px; margin: 8px 0 4px; }
+  .sub { color: #888; font-size: 13px; margin-bottom: 16px; }
+  .row { display: flex; gap: 8px; margin-bottom: 16px; }
+  select {
+    flex: 1;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #22262f;
+    color: #eee;
+  }
+  button {
+    padding: 10px 16px;
+    border-radius: 8px;
+    border: none;
+    background: #3b82f6;
+    color: #fff;
+    cursor: pointer;
+  }
+  .teams { display: flex; gap: 12px; }
+  .team-card {
+    flex: 1;
+    background: #1a1d24;
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .team-card h2 { font-size: 15px; margin: 0 0 8px; }
+  .stat-line { font-size: 13px; color: #ccc; margin: 2px 0; }
+  .dim { color: #888; }
+  .news-item { margin-top: 10px; padding-top: 10px; border-top: 1px solid #2a2e38; font-size: 12px; }
+  .news-item a { color: #60a5fa; text-decoration: none; }
+  .news-item .desc { color: #aaa; margin-top: 4px; }
+  .loading, .err, .empty { color: #666; font-size: 13px; }
+  .err { color: #f87171; }
+  .note {
+    margin-top: 16px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #3a2e1a;
+    border: 1px solid #6b5322;
+    color: #e0c07a;
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+  <h1>사전 요약 정보 (개발용)</h1>
+  <div class="sub">팀 순위 + 관련 뉴스 - recent_form/head_to_head는 아직 미구현 (ADR-0003 다음 단계)</div>
+
+  <div class="row">
+    <select id="team-a"></select>
+    <select id="team-b"></select>
+    <button id="fetch-btn">조회</button>
+  </div>
+
+  <div id="result"></div>
+
+<script>
+const TEAMS = ["삼성", "KT", "KIA", "LG", "두산", "NC", "롯데", "한화", "SSG", "키움"];
+
+function populateSelect(sel, defaultIndex) {
+  sel.innerHTML = TEAMS.map(t => `<option value="${t}">${t}</option>`).join("");
+  sel.selectedIndex = defaultIndex;
+}
+populateSelect(document.getElementById("team-a"), 0);
+populateSelect(document.getElementById("team-b"), 1);
+
+function renderTeam(label, team, news) {
+  const statLine = team.rank
+    ? `${team.rank}위 · ${team.w}승 ${team.l}패 ${team.d}무 · 승률 ${team.wpct} · 게임차 ${team.gb}`
+    : "순위 정보 없음";
+
+  const newsHtml = news.length
+    ? news.map(n => `
+        <div class="news-item">
+          <a href="${n.link}" target="_blank" rel="noopener">${n.title}</a>
+          <div class="desc">${n.description}</div>
+          <div class="dim">${n.pub_date}</div>
+        </div>
+      `).join("")
+    : '<div class="empty">관련 뉴스 없음</div>';
+
+  return `
+    <div class="team-card">
+      <h2>${team.team}</h2>
+      <div class="stat-line">${statLine}</div>
+      ${newsHtml}
+    </div>
+  `;
+}
+
+async function fetchBrief() {
+  const teamA = document.getElementById("team-a").value;
+  const teamB = document.getElementById("team-b").value;
+  const resultEl = document.getElementById("result");
+
+  if (teamA === teamB) {
+    resultEl.innerHTML = '<div class="err">두 팀을 다르게 선택해주세요.</div>';
+    return;
+  }
+
+  resultEl.innerHTML = '<div class="loading">불러오는 중...</div>';
+
+  try {
+    const res = await fetch(`/api/pregame?team_a=${encodeURIComponent(teamA)}&team_b=${encodeURIComponent(teamB)}`);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+
+    resultEl.innerHTML = `
+      <div class="teams">
+        ${renderTeam("A", data.team_a, data.news_a)}
+        ${renderTeam("B", data.team_b, data.news_b)}
+      </div>
+      <div class="note">
+        지금은 팀 순위 + 뉴스 스니펫만 보여줌. 실제 key_absence 추출(뉴스에서 부상자 판단)과
+        notable_facts 생성(GMS)은 아직 안 붙였음 - ADR-0003 참고.
+      </div>
+    `;
+  } catch (e) {
+    resultEl.innerHTML = '<div class="err">불러오기 실패: ' + e.message + '</div>';
+  }
+}
+
+document.getElementById("fetch-btn").addEventListener("click", fetchBrief);
+fetchBrief();
+</script>
+</body>
+</html>

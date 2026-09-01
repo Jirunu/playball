@@ -1,0 +1,240 @@
+"""
+경기 박스스코어(결승타/홈런/3루타/2루타/실책/병살타, 팀·이닝 구분) + AI 복기 요약.
+기존 Kotlin BoxScoreScraper.kt / RecapService.kt를 Python(Playwright)으로 포팅한 것.
+자세한 배경은 ai/kbo-scraper/docs/box-score-data-source.md 참고.
+
+KBO의 GetScoreBoardScroll/GetBoxScoreScroll은 비공식 내부(ASMX) API라 curl로 직접 부르면
+401이 난다 - 실제 브라우저로 렌더링하면서 페이지 자신이 호출하는 네트워크 응답을 가로채야
+한다. Selenium이 아니라 Playwright를 쓰는 이유(Kotlin 쪽과 동일 - 네트워크 인터셉트 API가
+훨씬 깔끔함).
+"""
+
+import json
+import re
+from pathlib import Path
+
+from dotenv import dotenv_values
+from openai import OpenAI
+
+GAME_CENTER_URL = "https://www.koreabaseball.com/Schedule/GameCenter/Main.aspx"
+
+# Team.kt와 동일 (팀 짧은 이름 -> 전체 이름/KBO 레거시 코드)
+TEAM_INFO = {
+    "두산": {"fullName": "두산 베어스", "kboCode": "OB"},
+    "삼성": {"fullName": "삼성 라이온즈", "kboCode": "SS"},
+    "롯데": {"fullName": "롯데 자이언츠", "kboCode": "LT"},
+    "한화": {"fullName": "한화 이글스", "kboCode": "HH"},
+    "LG": {"fullName": "LG 트윈스", "kboCode": "LG"},
+    "KIA": {"fullName": "KIA 타이거즈", "kboCode": "HT"},
+    "키움": {"fullName": "키움 히어로즈", "kboCode": "WO"},
+    "NC": {"fullName": "NC 다이노스", "kboCode": "NC"},
+    "KT": {"fullName": "KT 위즈", "kboCode": "KT"},
+    "SSG": {"fullName": "SSG 랜더스", "kboCode": "SK"},
+}
+
+_PLAYER_NAME_RE = re.compile(r"^[가-힣]+")
+_INNING_RE = re.compile(r"(\d+)회")
+_ENTRY_SPLIT_RE = re.compile(r"(?<=\))\s+")
+
+_ENV = dotenv_values(Path(__file__).resolve().parent.parent / ".env")
+
+_SYSTEM_PROMPT = """당신은 KBO(한국 프로야구) 경기 결과를 사후에 복기해주는 도우미입니다.
+
+사용자 메시지로 주어지는 JSON은 이미 종료된 경기의 확정된 사실입니다. gameWinningHit/homeRuns/triples/
+doubles/errors/doublePlays는 각각 이벤트 리스트이며, 각 이벤트는 {"team": 소속팀, "halfInning": "N회초"
+또는 "N회말"(null일 수 있음), "text": KBO 원문} 형태입니다. team이 "확인불가"인 이벤트는 어느 팀인지
+근거가 없다는 뜻이니 팀을 단정하지 말고 사실(문구)만 서술합니다.
+
+반드시 지킬 규칙:
+1. 주어진 JSON에 실제로 있는 사실만 근거로 서술합니다. 없는 이닝, 선수의 구체적 플레이, 스코어 변화
+   시점 등을 추측하거나 지어내지 않습니다.
+2. team 필드를 근거로 어느 팀의 홈런/2루타 등인지 명확히 구분해서 서술합니다(예: "A팀은 ~, B팀은 ~").
+   한쪽 팀 이벤트만 몰아서 서술하지 말고 실제 데이터 비중대로 양 팀을 균형 있게 다룹니다.
+3. 승패 예측·확률·추천 표현은 쓰지 않습니다.
+4. 문어체로 자연스러운 3~5문장의 한 문단을 작성합니다. 항목을 나열하지 말고 이야기하듯 재구성합니다.
+5. 빈 리스트이거나 값이 없는(null) 항목은 언급하지 않습니다.
+6. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다."""
+
+
+def build_game_id(game_date: str, away_team: str, home_team: str, game_number: int = 1) -> str:
+    """game_date: YYYY-MM-DD. 예: 20260801HHKT0"""
+    yyyymmdd = game_date.replace("-", "")
+    away_code = TEAM_INFO[away_team]["kboCode"]
+    home_code = TEAM_INFO[home_team]["kboCode"]
+    return f"{yyyymmdd}{away_code}{home_code}{game_number - 1}"
+
+
+def _parse_etc_table(box_score_json: dict) -> dict:
+    table_etc_raw = box_score_json.get("tableEtc")
+    if not table_etc_raw:
+        return {}
+    table = json.loads(table_etc_raw)
+    result = {}
+    for row in table.get("rows", []):
+        cells = row.get("row", [])
+        if len(cells) >= 2:
+            label = (cells[0].get("Text") or "").strip()
+            value = (cells[1].get("Text") or "").strip()
+            if label and value:
+                result[label] = value
+    return result
+
+
+def _extract_roster_names(box_score_json: dict, index: int) -> set[str]:
+    """arrHitter[index].table1 은 [타순, 포지션, 선수명] 3칸이 반복되는 타순표다."""
+    arr_hitter = box_score_json.get("arrHitter")
+    if not arr_hitter or len(arr_hitter) <= index:
+        return set()
+    table1_raw = arr_hitter[index].get("table1")
+    if not table1_raw:
+        return set()
+    table = json.loads(table1_raw)
+    cells = [
+        (cell.get("Text") or "").strip()
+        for row in table.get("rows", [])
+        for cell in row.get("row", [])
+    ]
+    return {cells[i] for i in range(2, len(cells), 3) if i < len(cells) and cells[i]}
+
+
+def _split_events(
+    raw: str | None, away_team: str, home_team: str, away_roster: set[str], home_roster: set[str]
+) -> list[dict]:
+    if not raw:
+        return []
+
+    events = []
+    for entry in _ENTRY_SPLIT_RE.split(raw):
+        text = entry.strip()
+        if not text:
+            continue
+
+        name_match = _PLAYER_NAME_RE.match(text)
+        name = name_match.group(0) if name_match else None
+        inning_match = _INNING_RE.search(text)
+        inning = inning_match.group(1) if inning_match else None
+
+        if name and name in away_roster:
+            team = away_team
+        elif name and name in home_roster:
+            team = home_team
+        else:
+            team = "확인불가"
+
+        if inning is None:
+            half_inning = None
+        elif team == away_team:
+            half_inning = f"{inning}회초"
+        elif team == home_team:
+            half_inning = f"{inning}회말"
+        else:
+            half_inning = f"{inning}회"
+
+        events.append({"team": team, "halfInning": half_inning, "text": text})
+
+    return events
+
+
+def scrape_box_score(
+    game_date: str,
+    away_team: str,
+    home_team: str,
+    away_score: int | None,
+    home_score: int | None,
+    game_number: int = 1,
+) -> dict:
+    from playwright.sync_api import sync_playwright
+
+    game_id = build_game_id(game_date, away_team, home_team, game_number)
+    yyyymmdd = game_date.replace("-", "")
+
+    score_board_json: dict | None = None
+    box_score_json: dict | None = None
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+
+        def handle_response(response):
+            nonlocal score_board_json, box_score_json
+            url = response.url
+            try:
+                if "GetScoreBoardScroll" in url:
+                    score_board_json = response.json()
+                elif "GetBoxScoreScroll" in url:
+                    box_score_json = response.json()
+            except Exception:
+                pass
+
+        page.on("response", handle_response)
+        page.goto(f"{GAME_CENTER_URL}?gameDate={yyyymmdd}&gameId={game_id}&section=REVIEW")
+        page.wait_for_timeout(3000)
+        browser.close()
+
+    if box_score_json is None:
+        raise RuntimeError(f"박스스코어 응답을 받지 못했습니다 (gameId={game_id})")
+
+    etc = _parse_etc_table(box_score_json)
+    away_roster = _extract_roster_names(box_score_json, 0)
+    home_roster = _extract_roster_names(box_score_json, 1)
+
+    def events(label: str) -> list[dict]:
+        return _split_events(etc.get(label), away_team, home_team, away_roster, home_roster)
+
+    stadium = score_board_json.get("S_NM") if score_board_json else None
+
+    return {
+        "gameId": game_id,
+        "awayTeam": away_team,
+        "homeTeam": home_team,
+        "awayScore": away_score,
+        "homeScore": home_score,
+        "stadium": stadium,
+        "gameWinningHit": events("결승타"),
+        "homeRuns": events("홈런"),
+        "triples": events("3루타"),
+        "doubles": events("2루타"),
+        "errors": events("실책"),
+        "doublePlays": events("병살타"),
+    }
+
+
+def generate_recap(box_score: dict) -> str:
+    api_key = _ENV.get("GMS_API_KEY")
+    base_url = _ENV.get("GMS_BASE_URL", "https://gms.ssafy.io/gmsapi/api.openai.com/v1")
+    model = _ENV.get("GMS_MODEL", "gpt-4.1-mini")
+
+    if not api_key:
+        return "GMS_API_KEY가 설정되지 않아 요약을 생성할 수 없습니다."
+
+    client = OpenAI(api_key=api_key, base_url=base_url)
+
+    user_content = json.dumps(
+        {
+            "awayTeam": box_score["awayTeam"],
+            "homeTeam": box_score["homeTeam"],
+            "awayScore": box_score["awayScore"],
+            "homeScore": box_score["homeScore"],
+            "stadium": box_score["stadium"],
+            "gameWinningHit": box_score["gameWinningHit"],
+            "homeRuns": box_score["homeRuns"],
+            "triples": box_score["triples"],
+            "doubles": box_score["doubles"],
+            "errors": box_score["errors"],
+            "doublePlays": box_score["doublePlays"],
+        },
+        ensure_ascii=False,
+    )
+
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+        )
+        content = response.choices[0].message.content
+        return content.strip() if content else "요약 생성에 실패했습니다 (빈 응답)."
+    except Exception as e:
+        return f"요약 생성 실패: {e}"
