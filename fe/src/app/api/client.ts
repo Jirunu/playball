@@ -1,4 +1,4 @@
-// 도메인을 모르는 HTTP 레이어. prediction-event 같은 문자열이 여기 등장하면 잘못된 것.
+// 도메인을 모르는 HTTP 레이어. betting-event 같은 문자열이 여기 등장하면 잘못된 것.
 
 import { getAccessToken } from '@/app/api/authToken'
 import type { ApiResponse } from '@/app/types'
@@ -99,7 +99,6 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     throw new ApiError('UNEXPECTED_RESPONSE', response.status)
   }
 
-  // 목록 응답의 meta(page·pageSize·total)는 여기서 버려진다.
-  // 목록 API 가 실제로 붙을 때 meta 를 함께 돌려주는 함수를 따로 만든다.
+  // 페이지 정보는 봉투가 아니라 data 안에 들어온다. 여기서 버려지는 것이 없다.
   return payload.data
 }

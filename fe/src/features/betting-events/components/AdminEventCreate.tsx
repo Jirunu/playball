@@ -1,13 +1,13 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
-import { adminPredictionEventsAdapter } from '@/features/prediction-events/adapters/adminPredictionEventsAdapter'
-import { toCreateRequest } from '@/features/prediction-events/api/adminPredictionEventsApi'
+import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
+import { toCreateRequest } from '@/features/betting-events/api/adminBettingEventsApi'
 import {
   EVENT_CATEGORIES,
-  type CreatePredictionEventResponse,
-  type PredictionEventForm,
-} from '@/features/prediction-events/model/types'
+  type CreateBettingEventResponse,
+  type BettingEventForm,
+} from '@/features/betting-events/model/types'
 
 const LABEL = 'block text-sm font-medium'
 const FIELD =
@@ -18,7 +18,7 @@ const SECONDARY_LINK =
   'inline-block rounded-md border border-slate-300 bg-white px-4 py-2.5 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2'
 
 /** 필드 하나에 오류 문구 하나. 키는 input 의 id 와 같아서 초점 이동에 그대로 쓴다. */
-type FormErrors = Partial<Record<keyof PredictionEventForm | 'labels0' | 'labels1', string>>
+type FormErrors = Partial<Record<keyof BettingEventForm | 'labels0' | 'labels1', string>>
 
 /** 오류를 이 순서로 훑어 첫 번째 필드에 초점을 준다. 화면 배치 순서와 같다. */
 const FIELD_ORDER = [
@@ -34,7 +34,7 @@ const FIELD_ORDER = [
   'maxBet',
 ] as const
 
-const EMPTY_FORM: PredictionEventForm = {
+const EMPTY_FORM: BettingEventForm = {
   title: '',
   category: 'KBO',
   teamA: '',
@@ -86,7 +86,7 @@ function nowLocalMinute(): string {
 }
 
 /** now 를 인자로 받는다. 시계를 함수 안에서 읽으면 같은 입력에 결과가 달라진다. */
-function validate(form: PredictionEventForm, now: string): FormErrors {
+function validate(form: BettingEventForm, now: string): FormErrors {
   const errors: FormErrors = {}
 
   if (!form.title.trim()) errors.title = '제목을 입력하세요.'
@@ -153,14 +153,14 @@ function validate(form: PredictionEventForm, now: string): FormErrors {
 export default function AdminEventCreate() {
   // 달력에서 지난 날짜를 고르지 못하게 한다. 실제 방어는 validate 가 하고, 이건 안내다.
   const today = nowLocalMinute().slice(0, 10)
-  const [form, setForm] = useState<PredictionEventForm>(EMPTY_FORM)
+  const [form, setForm] = useState<BettingEventForm>(EMPTY_FORM)
   const [errors, setErrors] = useState<FormErrors>({})
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [created, setCreated] = useState<CreatePredictionEventResponse | null>(null)
+  const [created, setCreated] = useState<CreateBettingEventResponse | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const submitLockRef = useRef(false)
 
-  const update = <K extends keyof PredictionEventForm>(key: K, value: PredictionEventForm[K]) => {
+  const update = <K extends keyof BettingEventForm>(key: K, value: BettingEventForm[K]) => {
     setForm((current) => ({ ...current, [key]: value }))
   }
 
@@ -236,7 +236,7 @@ export default function AdminEventCreate() {
     submitLockRef.current = true
     setIsSubmitting(true)
     try {
-      const result = await adminPredictionEventsAdapter.create(toCreateRequest(form))
+      const result = await adminBettingEventsAdapter.create(toCreateRequest(form))
       setCreated(result)
     } catch (cause) {
       // 입력값은 그대로 둔다. 다시 채우게 하면 안 된다.
@@ -324,7 +324,7 @@ export default function AdminEventCreate() {
             className={FIELD}
             id="event-category"
             onChange={(e) =>
-              update('category', e.currentTarget.value as PredictionEventForm['category'])
+              update('category', e.currentTarget.value as BettingEventForm['category'])
             }
             value={form.category}
           >

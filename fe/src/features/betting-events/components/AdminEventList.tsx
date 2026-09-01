@@ -1,35 +1,34 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
-import { adminPredictionEventsAdapter } from '@/features/prediction-events/adapters/adminPredictionEventsAdapter'
-import AdminPredictionEventCard from '@/features/prediction-events/components/AdminPredictionEventCard'
+import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
+import AdminBettingEventCard from '@/features/betting-events/components/AdminBettingEventCard'
 import {
-  PREDICTION_EVENT_STATUSES,
-  type PredictionEventPage,
-  type PredictionEventStatus,
-} from '@/features/prediction-events/model/types'
+  BETTING_EVENT_STATUSES,
+  type BettingEventPage,
+  type BettingEventStatus,
+} from '@/features/betting-events/model/types'
 
 const PAGE_SIZE = 20
 
-const FILTER_STATUS_LABELS: Record<PredictionEventStatus, string> = {
-  SCHEDULED: '예정',
+const FILTER_STATUS_LABELS: Record<BettingEventStatus, string> = {
   OPEN: '진행 중',
   CLOSED: '마감',
   SETTLED: '정산 완료',
-  CANCELED: '취소',
+  CANCELLED: '취소',
 }
 
 export default function AdminEventList() {
-  const [status, setStatus] = useState<PredictionEventStatus | ''>('')
+  const [status, setStatus] = useState<BettingEventStatus | ''>('')
   const [page, setPage] = useState(1)
-  const [result, setResult] = useState<PredictionEventPage | null>(null)
+  const [result, setResult] = useState<BettingEventPage | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
     void retryCount
-    void adminPredictionEventsAdapter
+    void adminBettingEventsAdapter
       .getAll({ page, size: PAGE_SIZE, ...(status ? { status } : {}) }, controller.signal)
       .then(setResult)
       .catch((cause: unknown) => {
@@ -67,13 +66,13 @@ export default function AdminEventList() {
           onChange={(event) => {
             setResult(null)
             setError(null)
-            setStatus(event.target.value as PredictionEventStatus | '')
+            setStatus(event.target.value as BettingEventStatus | '')
             setPage(1)
           }}
           className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
         >
           <option value="">전체</option>
-          {PREDICTION_EVENT_STATUSES.map((value) => (
+          {BETTING_EVENT_STATUSES.map((value) => (
             <option key={value} value={value}>
               {FILTER_STATUS_LABELS[value]}
             </option>
@@ -113,7 +112,7 @@ export default function AdminEventList() {
             <ul className="space-y-3">
               {result.items.map((event) => (
                 <li key={event.id}>
-                  <AdminPredictionEventCard event={event} />
+                  <AdminBettingEventCard event={event} />
                 </li>
               ))}
             </ul>
