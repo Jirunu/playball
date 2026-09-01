@@ -12,6 +12,8 @@ import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { AuthService } from './auth.service';
 import { AvailabilityQueryDto } from './dto/availability.query.dto';
 import { AvailabilityResponseDto } from './dto/availability.response.dto';
+import { SignUpRequestDto } from './dto/sign-up.request.dto';
+import { SignUpResponseDto } from './dto/sign-up.response.dto';
 import { WalletNonceRequestDto } from './dto/wallet-nonce.request.dto';
 import { WalletNonceResponseDto } from './dto/wallet-nonce.response.dto';
 
@@ -79,5 +81,42 @@ export class AuthController {
     @Body() body: WalletNonceRequestDto,
   ): WalletNonceResponseDto {
     return this.authService.issueWalletNonce(body.walletAddress);
+  }
+
+  /**
+   * 회원가입 — 계정 생성과 지갑 바인딩을 한 요청으로 처리한다 (Slice 0.1.4).
+   *
+   * `wallet-nonce` 로 받은 문구에 지갑으로 서명한 값을 함께 보낸다. 서버는 **서명에서 주소를
+   * 복구해** 요청의 `walletAddress` 와 대조한다 — 주소만 보내는 것으로는 소유를 증명할 수 없다.
+   *
+   * 여기서 맺어진 지갑은 **바꿀 수 없다.** 교체 엔드포인트를 두지 않는 것이 그 강제 수단이다.
+   *
+   * 응답에 토큰이 없다. 가입과 로그인은 다른 단계이고 토큰 발급은 로그인(170)이 한다.
+   */
+  @Post('sign-up')
+  // 여기는 @HttpCode 를 붙이지 않는다. 실제로 유저를 만들므로 Nest 의 POST 기본값 201 이 맞다.
+  // 아무것도 만들지 않는 wallet-nonce 가 200 으로 낮춘 것과 대비된다.
+  @ApiOperation({
+    summary: '회원가입',
+    description:
+      '지갑 서명을 검증한 뒤 계정을 만든다. **검증에 실패하면 계정이 생성되지 않는다.** ' +
+      '지갑 주소는 소문자로 정규화해 저장하며 가입 후 교체할 수 없다.',
+  })
+  @ApiEnvelope(SignUpResponseDto, {
+    status: 201,
+    description: '가입 성공. 액세스 토큰은 로그인 API 가 발급한다',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '입력값이 올바르지 않거나(VALIDATION_FAILED), 논스가 만료·위조되었거나(NONCE_EXPIRED), ' +
+      '서명자가 요청한 주소와 다르다(SIGNATURE_INVALID)',
+  )
+  @ApiErrorEnvelope(
+    409,
+    '아이디·닉네임·지갑 주소가 이미 사용 중이다 ' +
+      '(USER_LOGIN_ID_DUPLICATED · USER_NICKNAME_DUPLICATED · WALLET_ALREADY_BOUND)',
+  )
+  signUp(@Body() body: SignUpRequestDto): Promise<SignUpResponseDto> {
+    return this.authService.signUp(body);
   }
 }

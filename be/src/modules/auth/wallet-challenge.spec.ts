@@ -1,11 +1,16 @@
+import { Wallet } from 'ethers';
 import {
   buildChallengeMessage,
   computeChallengeMac,
   issueWalletChallenge,
+  verifyWalletChallenge,
 } from './wallet-challenge';
 
-// 이 파일이 잠그는 것은 **169 가 다시 계산할 대상의 형식**이다.
-// 형식이 조용히 바뀌면 깨지는 것은 169 의 테스트가 아니라 유저의 가입이다.
+// 이 파일이 잠그는 것은 **발급 형식**과 **서명 왕복**이다.
+// 형식이 조용히 바뀌면 깨지는 것은 테스트가 아니라 유저의 가입이다.
+//
+// 서명 검증은 바이트가 하나만 달라도 실패한다. 그래서 아래 verifyWalletChallenge 테스트는
+// 실제 개인키로 진짜 서명을 만들어 왕복시킨다 — 목을 쓰면 확인하려는 것이 사라진다.
 
 const SECRET = 'test-wallet-challenge-secret-at-least-32-chars';
 const ADDRESS = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
@@ -141,6 +146,147 @@ describe('buildChallengeMessage', () => {
 
     expect(buildChallengeMessage(ADDRESS, nonce, new Date(exp * 1000))).toBe(
       message,
+    );
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// verifyWalletChallenge — S15P21A503-169
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * 가입 시 프론트가 하는 일을 그대로 한다 — 발급받은 문구에 개인키로 서명한다.
+ * 이 왕복이 유닛에서 돌아가므로 실서버 없이도 서명 검증을 전부 확인할 수 있다.
+ */
+async function signChallenge(wallet: Wallet, message: string): Promise<string> {
+  return wallet.signMessage(message);
+}
+
+/** hardhat 0번 계정. ADDRESS 와 같은 주소다. */
+const WALLET = new Wallet(
+  '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
+);
+/** hardhat 1번 계정. "남의 지갑" 역할이다. */
+const OTHER_WALLET = new Wallet(
+  '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d',
+);
+
+describe('verifyWalletChallenge', () => {
+  it('WALLET 이 ADDRESS 의 개인키를 갖고 있다 — 아래 테스트들의 전제', () => {
+    expect(WALLET.address.toLowerCase()).toBe(ADDRESS);
+  });
+
+  it('정상 서명은 통과한다', async () => {
+    const { nonce, message } = issueWalletChallenge(SECRET, ADDRESS, NOW);
+    const signature = await signChallenge(WALLET, message);
+
+    expect(
+      verifyWalletChallenge(SECRET, ADDRESS, nonce, signature, NOW),
+    ).toEqual({ ok: true });
+  });
+
+  // 체크섬 표기로 가입 요청이 와도 발급 때와 같은 문구가 만들어져야 한다.
+  it('주장 주소가 체크섬 표기여도 통과한다', async () => {
+    const { nonce, message } = issueWalletChallenge(SECRET, ADDRESS, NOW);
+    const signature = await signChallenge(WALLET, message);
+
+    expect(
+      verifyWalletChallenge(SECRET, WALLET.address, nonce, signature, NOW),
+    ).toEqual({ ok: true });
+  });
+
+  // 이 테스트가 이 API 의 존재 이유다. 깨지면 아무나 남의 주소로 가입할 수 있다.
+  it('다른 지갑이 서명하면 SIGNATURE_INVALID', async () => {
+    const { nonce, message } = issueWalletChallenge(SECRET, ADDRESS, NOW);
+    const signature = await signChallenge(OTHER_WALLET, message);
+
+    expect(
+      verifyWalletChallenge(SECRET, ADDRESS, nonce, signature, NOW),
+    ).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('다른 문구에 서명하면 SIGNATURE_INVALID', async () => {
+    const { nonce } = issueWalletChallenge(SECRET, ADDRESS, NOW);
+    const signature = await signChallenge(WALLET, '내가 마음대로 정한 문구');
+
+    expect(
+      verifyWalletChallenge(SECRET, ADDRESS, nonce, signature, NOW),
+    ).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('서명이 hex 형식이 아니면 SIGNATURE_INVALID', () => {
+    const { nonce } = issueWalletChallenge(SECRET, ADDRESS, NOW);
+
+    expect(
+      verifyWalletChallenge(SECRET, ADDRESS, nonce, 'not-a-signature', NOW),
+    ).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('만료된 논스는 NONCE_EXPIRED', async () => {
+    const { nonce, message } = issueWalletChallenge(SECRET, ADDRESS, NOW);
+    const signature = await signChallenge(WALLET, message);
+
+    const sixMinutesLater = new Date(NOW.getTime() + 6 * 60_000);
+    expect(
+      verifyWalletChallenge(SECRET, ADDRESS, nonce, signature, sixMinutesLater),
+    ).toEqual({ ok: false, reason: 'NONCE_EXPIRED' });
+  });
+
+  // exp 만 미래로 바꾸면 mac 이 안 맞는다. 만료를 무기한 미룰 수 없다는 뜻이다.
+  it('exp 를 미래로 위조하면 NONCE_EXPIRED', async () => {
+    const { nonce } = issueWalletChallenge(SECRET, ADDRESS, NOW);
+    const { random, exp, mac } = splitNonce(nonce);
+    const forged = [random, exp + 3600, mac].join('.');
+
+    // 위조한 논스로 문구를 만들어 정직하게 서명한다 — 서명은 맞고 mac 만 틀린 상황이다.
+    const signature = await signChallenge(
+      WALLET,
+      buildChallengeMessage(ADDRESS, forged, new Date((exp + 3600) * 1000)),
+    );
+
+    expect(
+      verifyWalletChallenge(SECRET, ADDRESS, forged, signature, NOW),
+    ).toEqual({ ok: false, reason: 'NONCE_EXPIRED' });
+  });
+
+  it('다른 시크릿으로 만든 논스는 NONCE_EXPIRED', async () => {
+    const otherSecret = 'another-secret-at-least-32-characters';
+    const { nonce, message } = issueWalletChallenge(otherSecret, ADDRESS, NOW);
+    const signature = await signChallenge(WALLET, message);
+
+    expect(
+      verifyWalletChallenge(SECRET, ADDRESS, nonce, signature, NOW),
+    ).toEqual({ ok: false, reason: 'NONCE_EXPIRED' });
+  });
+
+  // A 에게 발급한 논스를 B 가 자기 서명과 함께 보내는 경우다.
+  it('다른 주소에게 발급된 논스는 NONCE_EXPIRED', async () => {
+    const other = OTHER_WALLET.address.toLowerCase();
+    const { nonce } = issueWalletChallenge(SECRET, ADDRESS, NOW);
+    const { exp } = splitNonce(nonce);
+
+    const signature = await signChallenge(
+      OTHER_WALLET,
+      buildChallengeMessage(other, nonce, new Date(exp * 1000)),
+    );
+
+    expect(verifyWalletChallenge(SECRET, other, nonce, signature, NOW)).toEqual(
+      { ok: false, reason: 'NONCE_EXPIRED' },
+    );
+  });
+
+  it.each([
+    ['조각이 둘', 'aaa.111'],
+    ['조각이 넷', 'aaa.111.bbb.ccc'],
+    ['빈 문자열', ''],
+    ['exp 가 숫자가 아니다', 'aaa.notanumber.bbb'],
+    ['exp 가 비어 있다', 'aaa..bbb'],
+  ])('형식이 깨진 논스(%s)는 NONCE_EXPIRED', (_label, broken) => {
+    expect(verifyWalletChallenge(SECRET, ADDRESS, broken, '0x00', NOW)).toEqual(
+      {
+        ok: false,
+        reason: 'NONCE_EXPIRED',
+      },
     );
   });
 });

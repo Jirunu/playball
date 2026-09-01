@@ -41,7 +41,18 @@ export const ERROR_CODES = {
   TOO_MANY_REQUESTS: 'TOO_MANY_REQUESTS',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 
-  // ── 도메인 ── 여기에 더한다. 지금은 던지는 곳이 없어서 비어 있다
+  // ── 인증 도메인 ── 전부 회원가입(S15P21A503-169)이 던진다.
+  // 이름은 `fe/src/features/auth/model/types.ts` 의 AUTH_ERROR_CODES 가 원본이다.
+  //
+  // 중복 셋이 409 인 것은 "요청은 올바른데 지금 상태와 충돌한다" 이기 때문이다.
+  // 논스·서명 둘은 400 이다 — 값 자체가 유효하지 않다.
+  USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
+  USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
+  WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',
+  // 만료뿐 아니라 형식이 깨졌거나 위조된 논스도 이 코드다. 사유를 나눠 알려 주면
+  // 어디까지 맞았는지 알려주는 셈이 된다 (wallet-challenge.ts 참고).
+  NONCE_EXPIRED: 'NONCE_EXPIRED',
+  SIGNATURE_INVALID: 'SIGNATURE_INVALID',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

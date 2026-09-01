@@ -1,4 +1,5 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { verifyMessage } from 'ethers';
 
 /**
  * 지갑 소유권 챌린지 — **저장소 없는(stateless) 논스**.
@@ -23,16 +24,11 @@ import { createHmac, randomBytes } from 'node:crypto';
  * **만료를 넣는 것도 마찬가지다** — 저장소가 없으니 서버가 기억할 수 없고, `exp` 만
  * 바꿔치기하면 `mac` 이 맞지 않는다.
  *
- * ## 검증하는 쪽(S15P21A503-169)이 할 일
+ * ## 검증도 이 파일에 있다 — {@link verifyWalletChallenge} (S15P21A503-169)
  *
- * 1. `nonce` 를 `.` 으로 쪼개 `random`·`exp`·`mac` 을 얻는다
- * 2. **서명에서 복구한 주소**로 {@link computeChallengeMac} 을 다시 계산해 `mac` 과 대조한다
- *    (클라이언트가 주장한 주소가 아니다 — 그래야 "서명한 사람 = 논스를 받은 사람" 이 증명된다)
- * 3. `exp` 가 지났는지 본다
- * 4. {@link buildChallengeMessage} 로 문구를 **똑같이 다시 만들어** 서명을 검증한다
- *
- * 4번 때문에 문구 조립을 여기 한 곳에만 둔다. 서명 검증은 바이트가 하나만 달라도 실패하므로
- * 구현이 두 벌이면 반드시 어긋난다.
+ * 발급과 검증을 한 파일에 마주 보게 둔다. 논스 형식(`NONCE_SEPARATOR`)과 문구 조립을
+ * 아는 곳이 하나여야 하기 때문이다. **서명 검증은 바이트가 하나만 달라도 실패하므로
+ * 구현이 두 벌이면 반드시 어긋난다.**
  *
  * ## 감수하는 한계 — 일회용을 강제하지 못한다
  *
@@ -138,4 +134,115 @@ export function issueWalletChallenge(
     message: buildChallengeMessage(address, nonce, expiresAt),
     expiresAt: expiresAt.toISOString(),
   };
+}
+
+/**
+ * 검증 결과. 실패는 **프론트가 기다리는 두 코드** 중 하나로 갈린다
+ * (`fe/src/features/auth/model/types.ts` 의 `AUTH_ERROR_CODES`).
+ *
+ * 왜 불리언이 아니라 사유를 돌려주나 — 호출하는 쪽이 화면에 다른 안내를 띄워야 한다.
+ * "서명을 다시 해 주세요" 와 "논스가 만료됐으니 처음부터" 는 유저가 할 일이 다르다.
+ */
+export type ChallengeVerdict =
+  { ok: true } | { ok: false; reason: 'NONCE_EXPIRED' | 'SIGNATURE_INVALID' };
+
+const EXPIRED: ChallengeVerdict = { ok: false, reason: 'NONCE_EXPIRED' };
+const INVALID: ChallengeVerdict = { ok: false, reason: 'SIGNATURE_INVALID' };
+
+/** 길이가 다르면 timingSafeEqual 이 던진다. 길이를 먼저 보고 같을 때만 비교한다. */
+function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+/**
+ * 가입 요청에 실려 온 논스와 서명을 검증한다 (S15P21A503-169).
+ *
+ * `walletAddress` 는 **클라이언트가 주장한** 주소다. 이 함수가 하는 일은 결국
+ * "그 주장이 맞는가" 를 판정하는 것이다.
+ *
+ * ## 순서에 이유가 있다
+ *
+ * ```
+ * 1. 논스를 random·exp·mac 으로 쪼갠다        형식이 깨졌으면      → NONCE_EXPIRED
+ * 2. exp 가 지났는지 본다                                        → NONCE_EXPIRED
+ * 3. buildChallengeMessage 로 문구를 다시 만든다
+ * 4. verifyMessage 로 서명자 주소를 복구한다   복구 실패          → SIGNATURE_INVALID
+ * 5. 복구 주소 ≠ 주장 주소                                       → SIGNATURE_INVALID
+ * 6. 복구한 주소로 mac 을 재계산해 대조        불일치            → NONCE_EXPIRED
+ * ```
+ *
+ * **3번이 4번보다 앞인 것은 피할 수 없다.** `verifyMessage` 는 *문구 + 서명* 에서 주소를
+ * 복구하므로 문구를 모르면 복구 자체가 불가능하다. 그래서 문구 조립에는 주장한 주소를 쓴다.
+ *
+ * **그래서 5번이 이 함수의 존재 이유다.** 5번을 빼면 "이 서명을 누가 만들었는가" 를 아무도
+ * 묻지 않게 되고, 6번의 mac 대조도 클라이언트가 부른 값끼리 맞춰 보는 셈이 되어 무의미해진다.
+ * 5번을 통과한 뒤의 복구 주소는 주장 주소와 같은 값이므로, 6번은 실질적으로
+ * **서명에서 복구한 주소**에 대한 대조다.
+ *
+ * ## 1·2·6 이 한 코드로 뭉치는 이유
+ *
+ * 만료·형식 오류·위조·다른 주소에게 발급된 논스를 각각 다른 코드로 알려 주면
+ * **공격자에게 어디까지 맞았는지 알려주는 셈**이다. 프론트도 이 코드에
+ * *"논스가 만료되었거나 올바르지 않습니다"* 를 붙여 두었다.
+ *
+ * ## 막지 못하는 것 — 재사용
+ *
+ * 저장소가 없어 "이미 쓴 논스인가" 를 알 수 없다. 만료 전에 같은 논스로 두 번 가입을
+ * 시도하면 둘 다 이 함수를 통과한다. 두 번째는 `users.walletAddress` UNIQUE 가 막는다.
+ *
+ * @param secret `WALLET_CHALLENGE_SECRET`. 발급 때와 같은 값이어야 한다
+ * @param walletAddress 클라이언트가 주장한 주소. 대소문자는 상관없다
+ * @param nonce 발급받은 논스를 그대로
+ * @param signature `message` 에 대한 개인 서명 (`0x` + 130자)
+ * @param now 테스트에서 시각을 고정하기 위한 주입점
+ */
+export function verifyWalletChallenge(
+  secret: string,
+  walletAddress: string,
+  nonce: string,
+  signature: string,
+  now: Date = new Date(),
+): ChallengeVerdict {
+  const [random, rawExp, mac, extra] = nonce.split(NONCE_SEPARATOR);
+
+  // 조각이 정확히 셋이어야 한다. extra 가 잡히면 구분자가 더 들어간 것이다.
+  if (
+    random === undefined ||
+    rawExp === undefined ||
+    mac === undefined ||
+    extra !== undefined
+  ) {
+    return EXPIRED;
+  }
+
+  // Number('') 은 0 이고 Number('12abc') 는 NaN 이다. 둘 다 걸러야 한다.
+  const exp = Number(rawExp);
+  if (rawExp.length === 0 || !Number.isInteger(exp)) return EXPIRED;
+
+  const expiresAt = new Date(exp * 1000);
+  if (expiresAt.getTime() <= now.getTime()) return EXPIRED;
+
+  // 발급 때 소문자로 만들었으므로 문구도 소문자 주소로 조립해야 같은 문자열이 된다.
+  const claimed = walletAddress.toLowerCase();
+  const message = buildChallengeMessage(claimed, nonce, expiresAt);
+
+  let recovered: string;
+  try {
+    recovered = verifyMessage(message, signature).toLowerCase();
+  } catch {
+    // 서명이 hex 가 아니거나 길이가 틀리면 던진다. 형식 오류도 "서명이 틀렸다" 로 본다.
+    return INVALID;
+  }
+
+  if (recovered !== claimed) return INVALID;
+
+  return constantTimeEquals(
+    computeChallengeMac(secret, recovered, exp, random),
+    mac,
+  )
+    ? { ok: true }
+    : EXPIRED;
 }

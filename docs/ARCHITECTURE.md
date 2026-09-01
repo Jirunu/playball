@@ -144,6 +144,20 @@ be/src/
 | `TOO_MANY_REQUESTS` | 429 | |
 | `INTERNAL_ERROR` | 5xx | |
 
+**인증 도메인 코드**입니다. 전부 회원가입(`POST /auth/sign-up`)이 던집니다.
+이름의 원본은 프론트의 `fe/src/features/auth/model/types.ts` 입니다.
+
+| 코드 | HTTP | 언제 |
+|---|---|---|
+| `USER_LOGIN_ID_DUPLICATED` | 409 | 같은 아이디로 가입한 사람이 이미 있다 |
+| `USER_NICKNAME_DUPLICATED` | 409 | 같은 닉네임이 이미 있다 |
+| `WALLET_ALREADY_BOUND` | 409 | 그 지갑이 이미 다른 계정에 묶여 있다 |
+| `NONCE_EXPIRED` | 400 | 논스가 만료됐거나, 형식이 깨졌거나, 위조됐다 |
+| `SIGNATURE_INVALID` | 400 | 서명을 복구할 수 없거나 서명자가 요청한 주소와 다르다 |
+
+> 논스 관련 실패를 사유별로 나누지 않는 것은 의도적입니다 — 어디까지 맞았는지 알려주는 셈이
+> 됩니다. 자세한 것은 `be/src/modules/auth/wallet-challenge.ts` 주석에 있습니다.
+
 > `5xx` 는 내부 메시지를 클라이언트로 흘리지 않습니다. `message` 가 비어 있는 것이 정상입니다.
 >
 > 위 표의 HTTP 열은 **던진 쪽이 코드를 명시하지 않았을 때의 폴백**입니다. 도메인 예외는
@@ -158,6 +172,7 @@ be/src/
 | `GET` | `/api/v1/health` | DB 연결까지 확인 (`{ "db": "ok" }`) |
 | `GET` | `/api/v1/auth/availability` | 아이디·닉네임 사용 가능 여부 (`?field=loginId\|nickname&value=`) |
 | `POST` | `/api/v1/auth/wallet-nonce` | 지갑 소유권 챌린지 발급. 저장소 없는 논스 + 서명할 문구 (만료 5분) |
+| `POST` | `/api/v1/auth/sign-up` | 회원가입. 지갑 서명을 검증하고 계정 생성 + 지갑 바인딩 (201) |
 
 워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152).
 
