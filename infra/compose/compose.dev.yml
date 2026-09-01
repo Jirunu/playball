@@ -1,0 +1,6 @@
+name: pred-block-dev
+services:
+  backend:
+    ports: ["127.0.0.1:13001:3000"]
+  frontend:
+    ports: ["127.0.0.1:14001:80"]

@@ -1,0 +1,6 @@
+name: pred-block-prod
+services:
+  backend:
+    ports: ["127.0.0.1:13000:3000"]
+  frontend:
+    ports: ["127.0.0.1:14000:80"]
