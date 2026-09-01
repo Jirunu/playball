@@ -18,6 +18,7 @@ generated/
 .env.*
 !.env.example
 !.env.test
+!.env.properties
 
 # ---- 로그·캐시 ----
 logs/

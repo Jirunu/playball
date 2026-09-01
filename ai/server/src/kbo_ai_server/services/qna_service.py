@@ -1,20 +1,175 @@
+"""
+/qna 답변 생성. 우선순위: 내부 RAG(kbo-chatbot) -> (근거 없으면) 웹 검색(Naver 뉴스) ->
+(그래도 없으면) 고정 보류 응답.
+
+"근거 불충분" 판정은 LLM이 구조화 출력(JSON)의 sufficient 필드로 표시하게 하고, 실제
+사용자에게 보이는 보류 문구는 코드가 고정값으로 덮어쓴다 - 모델마다 다르게 둘러대는 문장을
+쓰지 않고 항상 같은 문구로 일관되게 응답하기 위함(요구사항 2/7번).
+"""
+
+import json
+import logging
+
+from openai import OpenAI, OpenAIError
+
+from kbo_ai_server.config import GMS_OPENAI_BASE_URL, settings
+from kbo_ai_server.guardrails.input_filter import validate_question
 from kbo_ai_server.guardrails.prediction_filter import contains_banned_prediction_language
 from kbo_ai_server.models.qna import QnaRequest, QnaResponse
+from kbo_ai_server.services.naver_news_service import search_news
+from kbo_ai_server.services.rag_client import RagChunk, retrieve_chunks
+from kbo_ai_server.services.session_store import append_turn, get_history
+
+logger = logging.getLogger(__name__)
 
 _EVASIVE_RESPONSE = (
     "저는 승패를 예측하거나 추천하지 않아요. "
     "대신 최근 전적, 순위 같은 사실 정보를 참고해서 직접 판단해 보세요."
 )
+_INSUFFICIENT_RESPONSE = "죄송하지만 현재 제공되는 데이터로는 확인이 어렵습니다."
+
+_TOP_K = 3  # 요구사항 5번: 근거는 Top-3까지만
+
+_SYSTEM_PROMPT = """KBO(한국 프로야구) 기록 사실 답변 도우미. 규칙:
+1. [근거]에 실제로 있는 사실만, 완성된 자연스러운 한 문장으로 답변("9-5-0"처럼 숫자만
+   던지지 않음). 근거에 없는 내용 추론·각색 금지. 간결하게, 불필요한 부연 설명 금지.
+2. 근거 불충분하면 지어내지 말고 sufficient=false. "아마도" 류 얼버무림도 금지.
+3. 승패예측/확률단정/추천/추측 표현 금지.
+4. 선수명 뒤 (소속팀) 표기. 팀 정보 없으면 이름만 쓰고 지어내지 않음.
+5. 시즌 미언급 시 2026 기준, 문장 끝에 "(2026 시즌 기준)" 표기. 답변에 이미 연도가
+   들어가 있으면(예: "1982년 기록은...") 중복 표기하지 않음. 경기 날짜·이닝 등
+   세부사실은 자연스럽게 문장에 녹여 서술.
+6. 예외: 근거 없어도 KBO/야구 일반 상식(용어·규칙 설명)은 일반 지식으로 답변
+   가능(sufficient=true).
+7. 이전 대화 맥락 이어서 답변하되, 맥락에 없는 사실은 새로 지어내지 않음.
+8. "그 선수"/"걔"/"이 팀" 등 지시어는 직전 맥락에서 대상부터 확정한 뒤, [근거]에
+   다른 선수·팀 정보가 섞여 있어도 그 대상 하나에 대해서만 답함(나열·요약 금지).
+9. 팀간 상대전적은 딱 "A팀이 B팀 상대로 M승 N패 D무로 앞서고 있습니다" 한 문장으로만
+   답함(질문한 팀 기준 하나만, 반대쪽 관점 재설명·부연 금지). 확정된 결과 집계이지
+   승부 예측이 아니므로 규칙 3과 무관함.
+
+출력은 아래 JSON만, 다른 키/설명 금지: {"sufficient": true|false, "answer": "답변(불충분 시 빈 문자열)"}
+"""
 
 
-def answer_question(request: QnaRequest) -> QnaResponse:
-    """LLM 연동 전 스텁 구현.
+def _build_client() -> OpenAI:
+    return OpenAI(api_key=settings.gms_api_key, base_url=GMS_OPENAI_BASE_URL)
 
-    유도성 질문("누가 이길 것 같아?" 등) 감지는 가드레일 필터를 그대로 재사용해
-    지금도 실제로 동작한다. 사실 기반 답변 생성은 LLM이 붙기 전까지 없는 내용을
-    지어내지 않기 위해 미구현 상태를 명시적으로 알린다.
-    """
-    if contains_banned_prediction_language(request.question):
+
+def _evidence_lines(evidence: list[str]) -> str:
+    return "\n".join(f"- {text}" for text in evidence) if evidence else "(근거 없음)"
+
+
+def _build_messages(
+    question: str,
+    evidence: list[str],
+    evidence_label: str,
+    history: list[tuple[str, str]],
+) -> list[dict]:
+    messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
+    for prev_question, prev_answer in history:
+        messages.append({"role": "user", "content": prev_question})
+        messages.append({"role": "assistant", "content": prev_answer})
+
+    messages.append(
+        {
+            "role": "user",
+            "content": (
+                f"[근거 유형: {evidence_label}]\n{_evidence_lines(evidence)}\n\n[질문]\n{question}"
+            ),
+        }
+    )
+    return messages
+
+
+def _parse_llm_output(content: str | None) -> dict | None:
+    if not content:
+        return None
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or "sufficient" not in data:
+        return None
+    return data
+
+
+def _call_llm(
+    client: OpenAI,
+    question: str,
+    evidence: list[str],
+    evidence_label: str,
+    history: list[tuple[str, str]],
+) -> dict | None:
+    messages = _build_messages(question, evidence, evidence_label, history)
+    try:
+        completion = client.chat.completions.create(
+            model=settings.gms_model,
+            messages=messages,
+            response_format={"type": "json_object"},
+        )
+    except OpenAIError as error:
+        logger.warning("GMS /qna 호출 실패: %s", type(error).__name__)
+        return None
+    return _parse_llm_output(completion.choices[0].message.content)
+
+
+def _web_search_evidence(question: str) -> list[str]:
+    news = search_news(question, display=_TOP_K)
+    return [f"{item.title} - {item.description}" for item in news]
+
+
+def _retrieval_query(question: str, history: list[tuple[str, str]]) -> str:
+    """"그 선수 소속팀이 어디야?" 같은 지시어 위주 후속 질문은 그 문장만으로 임베딩
+    검색을 돌리면 이전에 얘기하던 선수와 무관한 청크가 나온다 (실측 확인됨) - 직전
+    질문(들)을 검색 쿼리에 같이 넣어 이번 질문이 뭘 가리키는지 보정한다. 답변 생성에
+    쓰는 질문 문구 자체는 그대로 두고(자연스러운 답변을 위해), 검색에만 이걸 쓴다."""
+    if not history:
+        return question
+    prior_questions = " ".join(prev_question for prev_question, _ in history[-2:])
+    return f"{prior_questions} {question}"
+
+
+def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaResponse:
+    question = request.question.strip()
+
+    # 유도성 질문("누가 이길 것 같아?" 등)은 LLM 호출 전에 고정 회피 응답으로 바로 처리.
+    if contains_banned_prediction_language(question):
         return QnaResponse(answer=_EVASIVE_RESPONSE, guardrail_triggered=True)
 
-    raise NotImplementedError("LLM 연동 전이라 사실 기반 답변 생성은 아직 구현되지 않았습니다.")
+    rejection = validate_question(question)
+    if rejection:
+        return QnaResponse(answer=rejection, guardrail_triggered=True)
+
+    try:
+        active_client = client or _build_client()
+    except OpenAIError as error:
+        logger.warning("GMS 클라이언트 생성 실패: %s", type(error).__name__)
+        return QnaResponse(answer=_INSUFFICIENT_RESPONSE)
+
+    history = get_history(request.session_id)
+    retrieval_query = _retrieval_query(question, history)
+
+    # 1순위: 내부 RAG
+    rag_chunks: list[RagChunk] = retrieve_chunks(retrieval_query, k=_TOP_K)
+    evidence = [chunk.text for chunk in rag_chunks]
+    evidence_label = "내부 데이터(RAG)"
+    result = _call_llm(active_client, question, evidence, evidence_label, history)
+
+    # 2순위: RAG가 없거나 불충분하면 웹 검색으로 한 번 더 시도
+    if result is None or not result.get("sufficient") or not result.get("answer"):
+        web_evidence = _web_search_evidence(retrieval_query)
+        if web_evidence:
+            result = _call_llm(active_client, question, web_evidence, "웹 검색", history)
+
+    # 3순위: 그래도 안 되면 고정 보류 응답
+    if result is None or not result.get("sufficient") or not result.get("answer"):
+        return QnaResponse(answer=_INSUFFICIENT_RESPONSE)
+
+    answer = result["answer"]
+    if contains_banned_prediction_language(answer):
+        logger.warning("/qna 생성 답변에 금지 표현 감지, 보류 응답으로 대체")
+        return QnaResponse(answer=_INSUFFICIENT_RESPONSE, guardrail_triggered=True)
+
+    append_turn(request.session_id, question, answer)
+    return QnaResponse(answer=answer)
