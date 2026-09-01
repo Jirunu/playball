@@ -74,7 +74,7 @@ export class HealthController {
 | 패키지 | 왜 |
 |---|---|
 | `@nestjs/swagger` **11.4.7** | 문서 생성. NestJS 11 에 맞춘 버전 |
-| `class-validator` | 요청 검증 (ADR-0004) |
+| `class-validator` | 요청 검증 ([ADR-0004](../../adr/0004-request-validation.md)) |
 | `class-transformer` | 쿼리스트링 문자열 → DTO 타입 변환 |
 
 ⚠️ `pnpm add @nestjs/swagger` 는 **12.0.1** 을 설치한다. NestJS 12 를 peer 로 요구해서 우리(11)와
@@ -109,6 +109,11 @@ FE가 `response.db` 를 읽으면 `undefined` 가 나온다.
 `ApiExtraModels` + `getSchemaPath` 로 `allOf` 스키마를 만드는 NestJS 표준 패턴이다.
 `ApiExtraModels` 가 필요한 이유는, 컨트롤러가 DTO 를 **직접 반환하지 않아서**(인터셉터가 감싼다)
 Swagger 가 그 타입을 자동으로 수집하지 못하기 때문이다. 명시적으로 등록해야 `$ref` 로 가리킬 수 있다.
+
+⚠️ **`envelope.ts` 는 우리가 만든 도구다.** NestJS 가 주는 것이 아니라 이 저장소에만 있고,
+앞으로 엔드포인트 30여 개가 전부 이것을 쓴다. 여기가 틀리면 문서 30개가 함께 틀린다.
+아키텍처 규칙 4(새 추상화는 ADR)에 해당하므로 [ADR-0004](../../adr/0004-request-validation.md) 에
+기각한 대안과 함께 기록했다.
 
 ### 2-2. 검증은 DTO 클래스로 (ADR-0004)
 
