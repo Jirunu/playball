@@ -48,9 +48,14 @@ contracts/typechain-types/
 **/.vite/
 
 # ---- Python (ai/) ----
+# FE/BE/contracts images use the repository root context but do not consume AI.
+ai/
 **/__pycache__/
 **/*.py[cod]
 **/.venv/
+
+# Deployment definitions are copied to servers separately, never into images.
+infra/
 
 # ---- 문서 · 에디터 · OS ----
 docs/
