@@ -1,6 +1,9 @@
 import { useState } from 'react'
 
 import SignupInformationStep from '@/features/auth/components/SignupInformationStep'
+import SignupSignatureStep, {
+  type SignupSignature,
+} from '@/features/auth/components/SignupSignatureStep'
 import SignupWalletStep from '@/features/auth/components/SignupWalletStep'
 import {
   createEmptySignupInformation,
@@ -25,6 +28,8 @@ export default function SignupFlow() {
   )
   // 소문자 주소로 보관한다. 서명 티켓(S15P21A503-122)이 이 값을 받아 가입 요청에 싣는다.
   const [walletAddress, setWalletAddress] = useState<string | null>(null)
+  // 서명 결과. S15P21A503-124 가 가입 요청에 싣는다.
+  const [signature, setSignature] = useState<SignupSignature | null>(null)
 
   const handleInformationChange = (field: SignupInformationKey, value: string) => {
     setInformation((current) => updateSignupInformation(current, field, value))
@@ -82,20 +87,12 @@ export default function SignupFlow() {
         ) : null}
 
         {currentStep === 'signature' ? (
-          <section className="space-y-4" aria-live="polite">
-            <h2 className="text-lg font-semibold">{STEP_LABELS[currentStep]}</h2>
-            <p className="break-words text-slate-600">
-              이 단계의 기능은 후속 작업에서 연결됩니다. 입력한 정보는 이전 단계로 돌아가도
-              유지됩니다.
-            </p>
-            <button
-              className="rounded-md border border-slate-300 bg-white px-4 py-2 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2"
-              onClick={() => setCurrentStep('wallet')}
-              type="button"
-            >
-              지갑 연결로 돌아가기
-            </button>
-          </section>
+          <SignupSignatureStep
+            onBack={() => setCurrentStep('wallet')}
+            onSigned={setSignature}
+            signature={signature}
+            walletAddress={walletAddress}
+          />
         ) : null}
       </div>
     </section>

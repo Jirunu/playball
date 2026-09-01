@@ -23,6 +23,12 @@ export const WALLET_ERROR_CODES = {
   SWITCH_REJECTED: 'SWITCH_REJECTED',
   /** 지갑에 그 네트워크가 없고, 등록에 쓸 RPC 주소도 설정되어 있지 않다. */
   NETWORK_NOT_ADDED: 'NETWORK_NOT_ADDED',
+  /**
+   * 서명 창에서 거부했다.
+   * provider 는 연결 거부·전환 거부와 똑같이 4001 을 주지만 안내 문구가 달라야 한다 --
+   * 이미 연결한 사람에게 "지갑 연결을 취소했습니다" 가 나가면 틀린 안내다.
+   */
+  SIGNATURE_REJECTED: 'SIGNATURE_REJECTED',
   /** 그 밖의 provider 오류. */
   UNKNOWN: 'UNKNOWN',
 } as const
@@ -37,6 +43,7 @@ export const WALLET_ERROR_MESSAGES: Record<WalletErrorCode, string> = {
   WRONG_NETWORK: '지원하지 않는 네트워크에 연결되어 있습니다. 네트워크를 전환해 주세요.',
   SWITCH_REJECTED: '네트워크 전환을 취소했습니다.',
   NETWORK_NOT_ADDED: 'MetaMask 에 네트워크를 직접 추가한 뒤 다시 시도해 주세요.',
+  SIGNATURE_REJECTED: '서명을 취소했습니다.',
   UNKNOWN: '지갑에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.',
 }
 
