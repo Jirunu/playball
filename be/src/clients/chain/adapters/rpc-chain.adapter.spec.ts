@@ -1,4 +1,6 @@
-import { Interface } from 'ethers';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Interface, type InterfaceAbi } from 'ethers';
 import {
   MARKET_EVENT_FRAGMENTS,
   TOKEN_EVENT_FRAGMENTS,
@@ -9,9 +11,16 @@ import { WATCHED_EVENTS } from './rpc-chain.adapter';
 // 어댑터는 전체 ABI 를 들고 오지 않고 필요한 이벤트만 문자열로 선언한다.
 // 그 대가로 "컨트랙트가 바뀌었는데 백엔드는 모르는" 상태가 가능해진다.
 //
-// 배포 산출물이 아직 없어서(컨트랙트 미배포) 대조 대상이 없다. 대신 **topic0 을 고정값으로
-// 잠근다** — S15P21A503-153 이 관리자 함수 셀렉터를 잠근 것과 같은 방식이다.
-// 실제 배포 ABI 와의 대조는 S15P21A503-160(실체인 전환 검증)이 맡는다.
+// 두 겹으로 막는다.
+//   1. topic0 고정값        — 선언이 조용히 바뀌는 것을 막는다 (아래 첫 describe)
+//   2. 커밋된 ABI 와 대조   — 선언이 컨트랙트와 갈라지는 것을 막는다 (파일 끝 describe)
+//
+// 2번은 S15P21A503-151 이 contracts/abi/*.json 을 커밋하면서 가능해졌다. 그전에는
+// 대조 대상 자체가 없어서 1번뿐이었다. 1번만으로는 부족하다 — 컨트랙트를 고치고
+// 컨트랙트 쪽 테스트만 갱신한 커밋이 여기를 그대로 통과한다.
+//
+// 실제 **배포된** 컨트랙트와의 대조(주소·배포블록 포함)는 여전히
+// S15P21A503-160(실체인 전환 검증)이 맡는다. 여기서 보는 것은 배포가 아니라 계약 정의다.
 describe('감시 이벤트 선언', () => {
   const iface = new Interface(WATCHED_EVENTS);
 
@@ -121,5 +130,83 @@ describe('감시 이벤트 선언', () => {
         'reason:false',
       ]);
     });
+  });
+});
+
+// S15P21A503-151 이 커밋한 확정 ABI 와 대조한다.
+//
+// 위 FROZEN_TOPIC0 은 "백엔드 선언이 안 바뀌었나" 만 본다. 컨트랙트가 바뀌어도
+// watched-events.ts 를 안 건드리면 그대로 통과한다 — 그러면 인덱서가 로그를
+// **에러 없이** 한 건도 못 받는 상태가 된다. 여기서 그 틈을 막는다.
+//
+// 런타임이 아니라 테스트 시점 import 다. 어댑터는 여전히 조각만 들고 돌고,
+// 백엔드 이미지에 contracts/ 는 없다. .gitlab-ci.yml 의 changes: 에 contracts/** 가
+// 있어 컨트랙트만 바뀌어도 이 잡이 돈다.
+describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () => {
+  function committed(name: 'PredictionMarket' | 'PointToken'): Interface {
+    const path = join(__dirname, `../../../../../contracts/abi/${name}.json`);
+    return new Interface(
+      JSON.parse(readFileSync(path, 'utf8')) as InterfaceAbi,
+    );
+  }
+
+  const market = committed('PredictionMarket');
+  const token = committed('PointToken');
+  const declared = new Interface([
+    ...MARKET_EVENT_FRAGMENTS,
+    ...TOKEN_EVENT_FRAGMENTS,
+  ]);
+
+  /** 이벤트가 어느 컨트랙트 것인지는 카탈로그가 이미 나눠 놓았다. */
+  const sourceOf = (name: string): Interface =>
+    (TOKEN_EVENT_FRAGMENTS as readonly string[]).some((f) =>
+      f.includes(`event ${name}(`),
+    )
+      ? token
+      : market;
+
+  it.each([...WATCHED_EVENT_NAMES])(
+    '%s 의 topic0 이 컨트랙트와 같다',
+    (name) => {
+      const mine = declared.getEvent(name);
+      const theirs = sourceOf(name).getEvent(name);
+
+      expect(mine).not.toBeNull();
+      expect(theirs).not.toBeNull();
+      // 실패했을 때 무엇이 달라졌는지 보이도록 사람이 읽는 형태를 먼저 비교한다.
+      expect(mine?.format('sighash')).toBe(theirs?.format('sighash'));
+      expect(mine?.topicHash).toBe(theirs?.topicHash);
+    },
+  );
+
+  it.each([...WATCHED_EVENT_NAMES])(
+    '%s 의 indexed 배치가 컨트랙트와 같다',
+    (name) => {
+      // topic0 은 indexed 를 반영하지 않는다. 배치가 어긋나면 topic0 이 맞는데도
+      // 값이 topics/data 사이에서 뒤바뀐 채 디코딩된다 — 예외 없이 틀린 값이 나온다.
+      //
+      // 사람이 읽는 ABI 는 비-indexed 를 null 로, JSON ABI 는 false 로 적는다.
+      // 같은 뜻이므로 boolean 으로 눌러서 비교한다 (위 shape() 와 같은 처리).
+      const shape = (i: Interface) =>
+        i
+          .getEvent(name)
+          ?.inputs.map((x) => `${x.name}:${String(Boolean(x.indexed))}`);
+
+      expect(shape(declared)).toEqual(shape(sourceOf(name)));
+    },
+  );
+
+  it('컨트랙트의 이벤트를 빠짐없이 감시한다', () => {
+    // 컨트랙트에만 있고 카탈로그에 없는 이벤트가 생기면 인덱서가 조용히 놓친다.
+    // PointToken 의 Approval 은 의도적 제외다 — 고정 operator 설계라 승인 흐름을
+    // 쓰지 않으므로 인덱서가 볼 이유가 없다(S15P21A503-173).
+    const onChain: string[] = [];
+    market.forEachEvent((e) => onChain.push(e.name));
+    token.forEachEvent((e) => onChain.push(e.name));
+
+    const watched = new Set<string>(WATCHED_EVENT_NAMES);
+    const missed = onChain.filter((n) => !watched.has(n) && n !== 'Approval');
+
+    expect(missed).toEqual([]);
   });
 });
