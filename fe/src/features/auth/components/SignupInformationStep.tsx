@@ -1,5 +1,6 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 
+import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import type {
   SignupInformationDraft,
   SignupInformationField,
@@ -9,6 +10,71 @@ import {
   validateSignupInformation,
   type SignupInformationErrors,
 } from '@/features/auth/components/signupInformationValidation'
+import type { AvailabilityField } from '@/features/auth/model/types'
+
+type AvailabilityStatus =
+  | 'unchecked'
+  | 'checking'
+  | 'available'
+  | 'unavailable'
+  | 'error'
+
+type AvailabilityState = {
+  status: AvailabilityStatus
+  checkedValue: string | null
+}
+
+type AvailabilityStates = Record<AvailabilityField, AvailabilityState>
+
+type AvailabilityRequest = {
+  requestId: number
+  controller: AbortController | null
+}
+
+const AVAILABILITY_LABELS: Record<AvailabilityField, string> = {
+  loginId: '아이디',
+  nickname: '닉네임',
+}
+
+const INITIAL_AVAILABILITY_STATE: AvailabilityStates = {
+  loginId: { status: 'unchecked', checkedValue: null },
+  nickname: { status: 'unchecked', checkedValue: null },
+}
+
+function isAvailabilityField(field: SignupInformationKey): field is AvailabilityField {
+  return field === 'loginId' || field === 'nickname'
+}
+
+function getAvailabilityMessage(
+  field: AvailabilityField,
+  status: AvailabilityStatus,
+): string {
+  const label = AVAILABILITY_LABELS[field]
+  switch (status) {
+    case 'unchecked':
+      return `${label} 중복 확인이 필요합니다.`
+    case 'checking':
+      return `${label} 사용 가능 여부를 확인하고 있습니다.`
+    case 'available':
+      return `사용 가능한 ${label}입니다.`
+    case 'unavailable':
+      return `이미 사용 중인 ${label}입니다.`
+    case 'error':
+      return `${label} 중복 확인에 실패했습니다. 다시 시도해 주세요.`
+  }
+}
+
+function getAvailabilitySubmitError(
+  field: AvailabilityField,
+  status: AvailabilityStatus,
+): string {
+  if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중입니다.`
+  if (status === 'unavailable') return `이미 사용 중인 ${AVAILABILITY_LABELS[field]}입니다.`
+  if (status === 'error') {
+    return `${AVAILABILITY_LABELS[field]} 중복 확인에 실패했습니다. 다시 확인해 주세요.`
+  }
+  return `${AVAILABILITY_LABELS[field]} 중복 확인을 완료해 주세요.`
+}
 
 type SignupInformationStepProps = {
   fields: readonly SignupInformationField[]
@@ -24,10 +90,36 @@ export default function SignupInformationStep({
   onContinue,
 }: SignupInformationStepProps) {
   const [errors, setErrors] = useState<SignupInformationErrors>({})
+  const [availability, setAvailability] = useState<AvailabilityStates>(
+    INITIAL_AVAILABILITY_STATE,
+  )
   const [isSubmitting, setIsSubmitting] = useState(false)
   const submitLockRef = useRef(false)
+  const availabilityRequestsRef = useRef<Record<AvailabilityField, AvailabilityRequest>>({
+    loginId: { requestId: 0, controller: null },
+    nickname: { requestId: 0, controller: null },
+  })
+
+  useEffect(() => {
+    const requests = availabilityRequestsRef.current
+    return () => {
+      requests.loginId.controller?.abort()
+      requests.nickname.controller?.abort()
+    }
+  }, [])
 
   const handleChange = (field: SignupInformationKey, value: string) => {
+    if (isAvailabilityField(field)) {
+      const request = availabilityRequestsRef.current[field]
+      request.controller?.abort()
+      request.controller = null
+      request.requestId += 1
+      setAvailability((current) => ({
+        ...current,
+        [field]: { status: 'unchecked', checkedValue: null },
+      }))
+    }
+
     onChange(field, value)
     setErrors((current) => {
       if (!current[field] && !(field === 'password' && current.passwordConfirmation)) return current
@@ -38,11 +130,79 @@ export default function SignupInformationStep({
     })
   }
 
+  const handleAvailabilityCheck = async (field: AvailabilityField) => {
+    const value = values[field]
+    const validationError = validateSignupInformation(values)[field]
+
+    if (validationError) {
+      setErrors((current) => ({ ...current, [field]: validationError }))
+      document.getElementById(`signup-${field}`)?.focus()
+      return
+    }
+
+    setErrors((current) => {
+      if (!current[field]) return current
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+
+    const request = availabilityRequestsRef.current[field]
+    request.controller?.abort()
+    const controller = new AbortController()
+    const requestId = request.requestId + 1
+    request.requestId = requestId
+    request.controller = controller
+
+    setAvailability((current) => ({
+      ...current,
+      [field]: { status: 'checking', checkedValue: value },
+    }))
+
+    try {
+      const available = await authAdapter.checkAvailability(field, value, controller.signal)
+      const latestRequest = availabilityRequestsRef.current[field]
+      if (controller.signal.aborted || latestRequest.requestId !== requestId) return
+
+      setAvailability((current) => ({
+        ...current,
+        [field]: {
+          status: available ? 'available' : 'unavailable',
+          checkedValue: value,
+        },
+      }))
+    } catch (cause) {
+      const latestRequest = availabilityRequestsRef.current[field]
+      if (
+        controller.signal.aborted ||
+        latestRequest.requestId !== requestId ||
+        (cause instanceof DOMException && cause.name === 'AbortError')
+      ) {
+        return
+      }
+
+      setAvailability((current) => ({
+        ...current,
+        [field]: { status: 'error', checkedValue: value },
+      }))
+    } finally {
+      const latestRequest = availabilityRequestsRef.current[field]
+      if (latestRequest.requestId === requestId) latestRequest.controller = null
+    }
+  }
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (submitLockRef.current) return
 
     const nextErrors = validateSignupInformation(values)
+    for (const field of ['loginId', 'nickname'] as const) {
+      const state = availability[field]
+      const confirmed = state.status === 'available' && state.checkedValue === values[field]
+      if (!nextErrors[field] && !confirmed) {
+        nextErrors[field] = getAvailabilitySubmitError(field, state.status)
+      }
+    }
     setErrors(nextErrors)
 
     const firstInvalidField = fields.find(({ key }) => nextErrors[key])
@@ -70,31 +230,66 @@ export default function SignupInformationStep({
         const descriptionId = `${inputId}-description`
         const errorId = `${inputId}-error`
         const error = errors[field.key]
+        const availabilityField = isAvailabilityField(field.key) ? field.key : null
+        const availabilityState = availabilityField ? availability[availabilityField] : null
+        const availabilityId = availabilityField ? `${inputId}-availability` : null
+        const describedBy = [descriptionId, error ? errorId : null, availabilityId]
+          .filter((id): id is string => id !== null)
+          .join(' ')
+        const availabilityInvalid =
+          availabilityState?.status === 'unavailable' || availabilityState?.status === 'error'
 
         return (
           <div className="space-y-2" key={field.key}>
             <label className="block text-sm font-medium" htmlFor={inputId}>
               {field.label}
             </label>
-            <input
-              aria-describedby={error ? `${descriptionId} ${errorId}` : descriptionId}
-              aria-invalid={error ? true : undefined}
-              autoComplete={field.autoComplete}
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 aria-invalid:border-red-700"
-              id={inputId}
-              maxLength={field.maxLength}
-              name={field.key}
-              onChange={(event) => handleChange(field.key, event.currentTarget.value)}
-              placeholder={field.placeholder}
-              type={field.type}
-              value={values[field.key]}
-            />
+            <div className={availabilityField ? 'flex flex-col gap-2 sm:flex-row' : undefined}>
+              <input
+                aria-describedby={describedBy}
+                aria-invalid={Boolean(error) || availabilityInvalid ? true : undefined}
+                autoComplete={field.autoComplete}
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 aria-invalid:border-red-700"
+                id={inputId}
+                maxLength={field.maxLength}
+                name={field.key}
+                onChange={(event) => handleChange(field.key, event.currentTarget.value)}
+                placeholder={field.placeholder}
+                type={field.type}
+                value={values[field.key]}
+              />
+              {availabilityField && availabilityState ? (
+                <button
+                  className="shrink-0 rounded-md border border-slate-300 bg-white px-4 py-2 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={availabilityState.status === 'checking'}
+                  onClick={() => void handleAvailabilityCheck(availabilityField)}
+                  type="button"
+                >
+                  {availabilityState.status === 'checking' ? '확인 중…' : '중복 확인'}
+                </button>
+              ) : null}
+            </div>
             <p className="text-sm break-words text-slate-600" id={descriptionId}>
               {field.description}
             </p>
             {error ? (
               <p className="text-sm break-words text-red-700" id={errorId}>
                 {error}
+              </p>
+            ) : null}
+            {availabilityField && availabilityState && availabilityId ? (
+              <p
+                aria-live="polite"
+                className={`text-sm break-words ${
+                  availabilityState.status === 'available'
+                    ? 'font-medium text-emerald-700'
+                    : availabilityInvalid
+                      ? 'text-red-700'
+                      : 'text-slate-600'
+                }`}
+                id={availabilityId}
+              >
+                {getAvailabilityMessage(availabilityField, availabilityState.status)}
               </p>
             ) : null}
           </div>
