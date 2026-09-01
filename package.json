@@ -22,6 +22,7 @@
     "fe:build": "pnpm build && pnpm --filter fe build",
     "chain:node": "pnpm --filter contracts chain:node",
     "chain:deploy:demo": "pnpm --filter contracts deploy:demo",
+    "chain:deploy:local": "pnpm --filter contracts deploy:local",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
     "infra:down": "docker compose -f infra/docker-compose.yml down",
     "build": "pnpm --filter @app/shared build"

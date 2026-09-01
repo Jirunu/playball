@@ -13,6 +13,7 @@
     "chain:node": "hardhat node --hostname 127.0.0.1 --port 8545",
     "compile": "hardhat compile",
     "deploy:demo": "hardhat run scripts/deploy-demo.ts --network localhost",
+    "deploy:local": "hardhat run scripts/deploy-local.ts --network localhost",
     "export-abi": "hardhat run scripts/export-abi.ts",
     "test": "hardhat test",
     "clean": "hardhat clean",
