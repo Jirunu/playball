@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
 import { adminPredictionEventsAdapter } from '@/features/prediction-events/adapters/adminPredictionEventsAdapter'
@@ -53,7 +53,40 @@ function isPositiveIntegerString(value: string): boolean {
   return /^\d+$/.test(value) && value !== '0'.repeat(value.length)
 }
 
-function validate(form: PredictionEventForm): FormErrors {
+/**
+ * <input type="date"> 는 연도를 네 자리로 제한하지 않는다. HTML 명세가 275760년까지
+ * 허용해서 "202699-09-09" 같은 값이 정상 입력으로 들어온다. max 속성을 붙여도 브라우저는
+ * 막지 않고 :invalid 표시만 한다.
+ *
+ * 아래 시각 비교가 문자열 사전순에 기대는 것도 이 형식이 지켜준다 — 자릿수가 다르면
+ * 사전순이 시간순과 어긋난다.
+ */
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+/** 다섯 자리 이상 연도를 네 자리로 자른다. 입력 시점에 잘라 6자리가 화면에 남지 않게 한다. */
+function clampYear(value: string): string {
+  const parts = /^(\d+)(-\d{2}-\d{2})$/.exec(value)
+  const year = parts?.[1]
+  const rest = parts?.[2]
+  if (year === undefined || rest === undefined) return value
+  return year.length > 4 ? `${year.slice(0, 4)}${rest}` : value
+}
+
+/**
+ * 로컬 시각 기준 "YYYY-MM-DDTHH:MM".
+ *
+ * Date 를 문자열로 만들 때 toISOString() 을 쓰지 않는다 — UTC 로 바뀌어 자정 근처에서
+ * 날짜가 하루 어긋난다. 입력값과 같은 형식으로 직접 조립해 문자열끼리 비교한다.
+ */
+function nowLocalMinute(): string {
+  const now = new Date()
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  return `${date}T${pad(now.getHours())}:${pad(now.getMinutes())}`
+}
+
+/** now 를 인자로 받는다. 시계를 함수 안에서 읽으면 같은 입력에 결과가 달라진다. */
+function validate(form: PredictionEventForm, now: string): FormErrors {
   const errors: FormErrors = {}
 
   if (!form.title.trim()) errors.title = '제목을 입력하세요.'
@@ -64,19 +97,37 @@ function validate(form: PredictionEventForm): FormErrors {
   }
 
   if (!form.startsAtDate) errors.startsAtDate = '경기 시작 날짜를 입력하세요.'
+  else if (!DATE_PATTERN.test(form.startsAtDate))
+    errors.startsAtDate = '연도를 네 자리로 입력하세요.'
   if (!form.startsAtTime) errors.startsAtTime = '경기 시작 시각을 입력하세요.'
+
   if (!form.closesAtDate) errors.closesAtDate = '참가 마감 날짜를 입력하세요.'
+  else if (!DATE_PATTERN.test(form.closesAtDate))
+    errors.closesAtDate = '연도를 네 자리로 입력하세요.'
   if (!form.closesAtTime) errors.closesAtTime = '참가 마감 시각을 입력하세요.'
 
-  // 마감이 경기 시작보다 앞이어야 한다. 베팅은 경기 시작 전에 닫힌다.
-  // 문자열 비교로 충분하다 — 같은 형식이라 사전순이 곧 시간순이다.
+  // 형식이 같으면 사전순이 곧 시간순이라 문자열 비교로 충분하다. 위에서 자릿수를
+  // 확인했을 때만 성립하므로, 형식 오류가 있으면 아래 비교를 건너뛴다.
   const startsAt = `${form.startsAtDate}T${form.startsAtTime}`
   const closesAt = `${form.closesAtDate}T${form.closesAtTime}`
+  const startsAtReady = !errors.startsAtDate && !errors.startsAtTime
+  const closesAtReady = !errors.closesAtDate && !errors.closesAtTime
+
+  // 지난 시각으로는 만들 수 없다. 이미 끝난 경기에 베팅을 받을 수 없고,
+  // 마감이 지난 이벤트는 만들자마자 닫혀 있다.
+  if (startsAtReady && startsAt <= now) {
+    errors.startsAtDate = '경기 시작은 현재 시각 이후여야 합니다.'
+  }
+  if (closesAtReady && closesAt <= now) {
+    errors.closesAtDate = '참가 마감은 현재 시각 이후여야 합니다.'
+  }
+
+  // 마감이 경기 시작보다 앞이어야 한다. 베팅은 경기 시작 전에 닫힌다.
   if (
-    form.startsAtDate &&
-    form.startsAtTime &&
-    form.closesAtDate &&
-    form.closesAtTime &&
+    startsAtReady &&
+    closesAtReady &&
+    !errors.startsAtDate &&
+    !errors.closesAtDate &&
     closesAt >= startsAt
   ) {
     errors.closesAtDate = '참가 마감은 경기 시작보다 앞이어야 합니다.'
@@ -100,6 +151,8 @@ function validate(form: PredictionEventForm): FormErrors {
 }
 
 export default function AdminEventCreate() {
+  // 달력에서 지난 날짜를 고르지 못하게 한다. 실제 방어는 validate 가 하고, 이건 안내다.
+  const today = nowLocalMinute().slice(0, 10)
   const [form, setForm] = useState<PredictionEventForm>(EMPTY_FORM)
   const [errors, setErrors] = useState<FormErrors>({})
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -137,6 +190,25 @@ export default function AdminEventCreate() {
     clearError(index === 0 ? 'labels0' : 'labels1')
   }
 
+  /**
+   * 날짜 입력은 연도를 잘라서 받는다.
+   *
+   * 잘린 값이 직전 상태와 같으면 React 가 DOM 을 다시 쓰지 않아 입력창에 여섯 자리가
+   * 그대로 남는다. 그래서 DOM 값을 직접 되돌린다.
+   */
+  const handleDateChange = (
+    key: 'startsAtDate' | 'closesAtDate',
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const raw = event.currentTarget.value
+    const clamped = clampYear(raw)
+    if (clamped !== raw) event.currentTarget.value = clamped
+
+    update(key, clamped)
+    clearError('startsAtDate')
+    clearError('closesAtDate')
+  }
+
   const updateLabel = (index: 0 | 1, value: string) => {
     setForm((current) => {
       const labels: [string, string] = [...current.labels]
@@ -151,7 +223,7 @@ export default function AdminEventCreate() {
     // React state 갱신 전에 두 번 눌리는 경우를 막는다.
     if (submitLockRef.current) return
 
-    const nextErrors = validate(form)
+    const nextErrors = validate(form, nowLocalMinute())
     setErrors(nextErrors)
     setSubmitError(null)
 
@@ -323,7 +395,8 @@ export default function AdminEventCreate() {
         <fieldset className="space-y-3">
           <legend className={LABEL}>경기 시작</legend>
           <p className="text-sm text-slate-600">
-            생성 후에는 바꿀 수 없습니다. 블록체인에 기록되는 값입니다.
+            지난 시각은 선택할 수 없습니다. 생성 후에는 바꿀 수 없습니다 — 블록체인에 기록되는
+            값입니다.
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <input
@@ -331,11 +404,9 @@ export default function AdminEventCreate() {
               aria-label="경기 시작 날짜"
               className={FIELD}
               id="event-startsAtDate"
-              onChange={(e) => {
-                update('startsAtDate', e.currentTarget.value)
-                clearError('startsAtDate')
-                clearError('closesAtDate')
-              }}
+              max="9999-12-31"
+              min={today}
+              onChange={(e) => handleDateChange('startsAtDate', e)}
               type="date"
               value={form.startsAtDate}
             />
@@ -363,17 +434,18 @@ export default function AdminEventCreate() {
 
         <fieldset className="space-y-3">
           <legend className={LABEL}>참가 마감</legend>
-          <p className="text-sm text-slate-600">경기 시작보다 앞이어야 합니다.</p>
+          <p className="text-sm text-slate-600">
+            지난 시각은 선택할 수 없습니다. 경기 시작보다 앞이어야 합니다.
+          </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <input
               aria-invalid={errors.closesAtDate ? true : undefined}
               aria-label="참가 마감 날짜"
               className={FIELD}
               id="event-closesAtDate"
-              onChange={(e) => {
-                update('closesAtDate', e.currentTarget.value)
-                clearError('closesAtDate')
-              }}
+              max="9999-12-31"
+              min={today}
+              onChange={(e) => handleDateChange('closesAtDate', e)}
               type="date"
               value={form.closesAtDate}
             />
