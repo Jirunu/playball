@@ -111,6 +111,11 @@ backend-verify:
 **이 판단의 근거를 파일 주석에 남겼다** — 나중에 누가 반대로 뒤집으려 할 때 읽을 자리가
 거기이기 때문이다.
 
+**그리고 이 MR 에서 그 구멍이 실증됐다.** 마지막 커밋 `2cbdacb` 는 **문서 한 개만 바꿨는데**
+`backend-verify` 가 정상적으로 돌았다(§3-4). MR 파이프라인이 `develop` 전체와 비교해
+`.gitlab-ci.yml` 이 바뀐 것을 보기 때문이다. 브랜치 파이프라인만 남겼다면 직전 커밋만 보고
+**그 검사를 건너뛰었을 것이다.**
+
 ### 2-2. 릴리스 MR 에 검사 공백이 생기지 않는가
 
 규칙 2 는 "MR 이 열린 브랜치의 push 를 막는다" 이다. 그러면 **`develop` → `master`
@@ -169,7 +174,34 @@ POST /api/v4/projects/.../ci/lint    →   valid: True   errors: []   warnings: 
        ^ 1초 차이로 2개                        ^ 1개
 ```
 
-### 3-4. 실행하지 않은 것 — 린트·타입체크
+### 3-4. 잡이 실제로 돌았는지도 확인했다 — 개수만 세면 반쪽이다
+
+파이프라인이 1개로 줄었어도 **그 1개가 아무 잡도 안 돌렸으면 검사가 사라진 것**이다.
+그래서 4개 파이프라인 전부의 잡 상태를 확인했다.
+
+```
+176816  backend-verify  success  49s     MR 열기 전 push
+176818  backend-verify  success  53s     MR 생성
+176819  backend-verify  success  50s     push 2
+176821  backend-verify  success  50s     push 3 (문서 1개만 바뀐 커밋)
+```
+
+마지막 줄이 §2-1 의 근거를 실증한다. `2cbdacb` 는 `docs/result/...md` **하나만** 바꾼
+커밋인데도 잡이 돌았다.
+
+```
+✔ no dependency violations found (109 modules, 297 dependencies cruised)
+Tests:  50 passed        (shared)
+Tests:  185 passed       (be unit)
+Tests:  8 todo, 82 passed (be e2e)
+Job succeeded
+```
+
+MR 파이프라인의 `changes:` 가 **타깃 브랜치 대비**로 평가되어 `.gitlab-ci.yml` 변경을
+보았기 때문이다. 반대 방향(브랜치 파이프라인만 남기는 안)을 택했다면 직전 커밋만 보고
+백엔드 검사를 통째로 건너뛰었을 것이다.
+
+### 3-5. 실행하지 않은 것 — 린트·타입체크
 
 **코드가 한 줄도 바뀌지 않았다.** `.gitlab-ci.yml` 은 `pnpm lint`(`eslint`) 와
 `pnpm typecheck`(`tsc`) 의 대상이 아니다. 대신 CI Lint API 로 검증했다(§3-1).
@@ -181,14 +213,21 @@ POST /api/v4/projects/.../ci/lint    →   valid: True   errors: []   warnings: 
 
 ## §4 아직 안 끝난 것 · 남은 위험
 
-### 4-1. 완료 기준 2 는 머지 시점에 확인된다
+### 4-1. 완료 기준 2 — 머지로 확인됐다
 
 > `develop`·`master` 로의 push 에서는 파이프라인이 계속 돌아야 한다
 
-규칙 3 이 이것을 담당하고, `develop` 에 직접 push 할 방법이 없다(브랜치 보호). **이 MR 의
-머지 커밋이 곧 그 push 다** — 머지 후 `develop` 에 파이프라인이 생기는지 확인해야 한다.
-논리적으로는 §3-2 의 1번 단계와 같은 규칙이라 이미 통과한 것이지만, `develop` 에서 직접
-관측한 것은 아니다.
+`develop` 에 직접 push 할 방법이 없어서(브랜치 보호) **이 MR 의 머지 커밋이 곧 그 push**
+였다. 머지 후 확인했다.
+
+```
+176822  success  push  a89c1bb  08:54:26      ← 머지 커밋
+```
+
+규칙 3 이 걸려 파이프라인이 1개 생겼고 통과했다. **세 완료 기준이 모두 실측으로 닫혔다.**
+
+머지 방식도 확인했다 — `a89c1bb` 의 부모가 2개이고 커밋 3개가 보존됐다. Squash 가 해제된
+merge commit 이다(`docs/git_convention.md` 4번).
 
 ### 4-2. 남은 위험
 
