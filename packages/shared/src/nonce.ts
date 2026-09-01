@@ -13,5 +13,8 @@ import { randomBytes, toBigInt } from 'ethers';
  * DB 의 `nonce VarChar(78)` 이 이 폭에 맞춰져 있다.
  */
 export function issueNonce(): string {
-  return toBigInt(randomBytes(32)).toString();
+  // 8바이트(uint64) — 합의 가이드 D6 이 정한 크기다. 비트맵 논스라 순서가 필요 없고,
+  // 64비트 공간에서 프로토타입 규모의 충돌 확률은 무시할 수준이다.
+  // 최종 방어선은 컨트랙트의 사용 여부 검증이지 이 난수의 크기가 아니다.
+  return toBigInt(randomBytes(8)).toString();
 }

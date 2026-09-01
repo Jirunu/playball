@@ -1,3 +1,4 @@
+import { keccak256, toUtf8Bytes } from 'ethers';
 import { computeMetadataHash, type EventMetadata } from './metadata-hash';
 
 // 이 함수의 존재 이유는 "-177 과 -178 이 같은 값을 낸다" 다.
@@ -68,12 +69,48 @@ describe('computeMetadataHash', () => {
   });
 
   it('필드 경계가 모호해지지 않는다', () => {
-    // 길이 접두사 없이 이어 붙이면 ('ab','c') 와 ('a','bc') 가 같은 바이트가 된다.
-    // ABI 인코딩을 쓰는 이유가 이것이므로 실제로 갈라지는지 확인한다.
+    // 그냥 이어 붙이면 ('ab','c') 와 ('a','bc') 가 같은 바이트가 된다.
+    // JSON 은 키와 따옴표가 경계를 만들어 주므로 갈라져야 한다.
     const left = computeMetadataHash(meta({ title: 'ab', description: 'c' }));
     const right = computeMetadataHash(meta({ title: 'a', description: 'bc' }));
 
     expect(left).not.toBe(right);
+  });
+
+  it('합의 가이드 D7 의 바이트열과 같다', () => {
+    // 이 함수의 존재 이유는 "-177 과 -178 이 같은 값을 낸다" 인데, 그 둘이 같기만 하고
+    // 가이드와 다르면 컨트랙트에 커밋된 값과 어긋난다. 규칙 자체를 못 박는다.
+    //   keccak256(utf8(JSON.stringify({t, d, l, s})))  — 키 순서 고정
+    const m = meta();
+    const expected = keccak256(
+      toUtf8Bytes(
+        JSON.stringify({
+          t: '두산 vs LG',
+          d: '2026 KBO 정규시즌',
+          l: ['두산', 'LG'],
+          s: Math.floor(m.startsAt.getTime() / 1000),
+        }),
+      ),
+    );
+
+    expect(computeMetadataHash(m)).toBe(expected);
+  });
+
+  it('description 이 null 이면 빈 문자열로 직렬화된다', () => {
+    // 정규화가 해시 계산 전에 일어나는지를 바이트열로 확인한다.
+    const m = meta({ description: null });
+    const expected = keccak256(
+      toUtf8Bytes(
+        JSON.stringify({
+          t: m.title,
+          d: '',
+          l: m.labels,
+          s: Math.floor(m.startsAt.getTime() / 1000),
+        }),
+      ),
+    );
+
+    expect(computeMetadataHash(m)).toBe(expected);
   });
 
   it('라벨이 비어 있어도 계산된다', () => {

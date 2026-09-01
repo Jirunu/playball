@@ -11,8 +11,10 @@
  * 사유 코드. `bets.failReason VarChar(255)` 에 이 문자열이 저장된다.
  *
  * 목록은 -184 가 "각각 사유 코드로 구분한다" 고 명시한 네 가지다.
- * 만료(deadline 초과)는 여기 없다 — 체인에 도달하지 못한 건이라 거절 로그가 없고,
- * `BetStatus` 의 EXPIRED 로 다룬다.
+ *
+ * 만료(deadline 초과)는 여기 없다 — 체인에 도달하지 못한 건이라 거절 로그가 없다.
+ * 다만 상태는 같은 REJECTED 이고(가이드 D5), 릴레이어가 failReason 에 만료를 적는다.
+ * 그 문구는 온체인 사유가 아니므로 이 표에 넣지 않는다.
  */
 export const REJECT_REASONS = [
   'EVENT_CLOSED',

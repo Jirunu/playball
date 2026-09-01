@@ -67,12 +67,17 @@ describe('값 목록에 중복이 없다', () => {
   });
 });
 
-describe('근거가 다른 상태를 합치지 않았다', () => {
-  it('베팅 건에 REJECTED 와 EXPIRED 가 모두 있다', () => {
-    // REJECTED 는 온체인 거절 로그가 근거이고, EXPIRED 는 체인에 도달조차 못한 건이다.
-    // 하나로 합치면 "거절 로그 수 = 거절 건수" 가 성립하지 않는다.
-    expect(BET_STATUSES).toContain('REJECTED');
-    expect(BET_STATUSES).toContain('EXPIRED');
+describe('베팅 상태는 화면이 아는 3종뿐이다', () => {
+  it('QUEUED · CONFIRMED · REJECTED 셋이다', () => {
+    // 합의 가이드 §9 FE 인계표가 "FE는 3종만 안다" 로 못 박았다.
+    // 여기가 늘면 FE 가 모르는 상태가 화면에 도달한다.
+    expect(BET_STATUSES).toEqual(['QUEUED', 'CONFIRMED', 'REJECTED']);
+  });
+
+  it('만료를 별도 상태로 두지 않는다', () => {
+    // deadline 경과는 릴레이어가 REJECTED + failReason 으로 적는다(가이드 D5).
+    // 온체인 거절과 근거는 다르지만 사용자에게는 똑같이 "안 들어갔다" 이다.
+    expect(BET_STATUSES).not.toContain('EXPIRED');
   });
 
   it('베팅 건에 운송 중간 상태가 없다', () => {

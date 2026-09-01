@@ -26,21 +26,17 @@ export const BETTING_EVENT_STATUSES = [
 export type BettingEventStatus = (typeof BETTING_EVENT_STATUSES)[number];
 
 /**
- * 베팅 한 건.
+ * 베팅 한 건. **3종뿐이다** — 합의 가이드 §9 가 "FE는 3종만 안다" 로 못 박았다.
  *
  * 운송 중간 상태(편성·제출·채굴)는 여기 없다 — batchId 로 tx_batches 를 조인해 파생한다.
  *
- * REJECTED 와 EXPIRED 는 근거가 다르다.
- *   REJECTED — 온체인 BetRejected 로그를 받아 붙인다
- *   EXPIRED  — deadline 이 지나 체인에 보내지도 못한 건. 로그가 없다
- * 하나로 합치면 "거절 로그 수 = 거절 건수" 가 성립하지 않는다.
+ * **만료도 REJECTED 다.** 별도 상태를 두지 않는다(가이드 D5).
+ *   deadline 경과 → 릴레이어가 REJECTED + 잔액 복구
+ *   온체인 BetRejected 로그 → 인덱서가 REJECTED + failReason
+ * 둘의 근거는 다르지만 사용자에게는 똑같이 "안 들어갔다" 이고, 구분이 필요하면
+ * failReason 이 한다. 화면에 상태를 하나 더 노출할 이유가 없다.
  */
-export const BET_STATUSES = [
-  'QUEUED',
-  'CONFIRMED',
-  'REJECTED',
-  'EXPIRED',
-] as const;
+export const BET_STATUSES = ['QUEUED', 'CONFIRMED', 'REJECTED'] as const;
 export type BetStatus = (typeof BET_STATUSES)[number];
 
 /** 포인트 원장의 방향. 1:1 고정 환율이라 금액 변환은 없다. */
