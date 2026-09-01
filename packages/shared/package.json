@@ -19,6 +19,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint \"src/**/*.ts\"",
+    "lint:fix": "eslint \"src/**/*.ts\" --fix",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "jest"
   },
@@ -26,11 +28,18 @@
     "ethers": "6.17.0"
   },
   "devDependencies": {
+    "@eslint/js": "^9.18.0",
     "@types/jest": "^30.0.0",
+    "eslint": "^9.18.0",
+    "eslint-config-prettier": "^10.0.1",
+    "eslint-plugin-prettier": "^5.2.2",
     "ethers": "6.17.0",
+    "globals": "^17.0.0",
     "jest": "^30.0.0",
+    "prettier": "^3.4.2",
     "ts-jest": "^29.2.5",
-    "typescript": "^5.7.3"
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.20.0"
   },
   "jest": {
     "rootDir": "src",
