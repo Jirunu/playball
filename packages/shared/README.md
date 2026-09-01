@@ -13,7 +13,7 @@ FE·BE·컨트랙트가 **같은 값을 써야 하는 것**만 모아 둔다.
 | `metadata-hash.ts` | `computeMetadataHash()` | **생성(-177)과 인덱서 재계산(-178)이 같은 값을 내야 한다.** 구현이 둘이면 대조가 성립하지 않는다 |
 | `eip712.ts` | 도메인 `name`·`version` | 컨트랙트의 `EIP712Domain` 과 글자 하나까지 같아야 서명 검증이 통과한다 |
 | `nonce.ts` | `issueNonce()` | 논스 폭·형식이 DB 컬럼과 컨트랙트 양쪽에 걸려 있다 |
-| `reject-reasons.ts` | 사유 코드 + 화면 문구 | 인덱서가 기록하고 화면이 읽는다 |
+| `reject-reasons.ts` | 사유 번호(1~9) + 코드 + 화면 문구 | **A·B·C 셋이 같은 표를 본다** (가이드 §4-5) |
 
 ## 들어 있지 않은 것 (의도)
 
@@ -21,7 +21,6 @@ FE·BE·컨트랙트가 **같은 값을 써야 하는 것**만 모아 둔다.
   (`-184`·`-195`·`-198`)이 정한다. 여기서 만들면 추측이 된다.
 - **여유 상수** — `-155`가 env 로 관리하고 `-179`가 화면 마감을 계산해 응답에 실어 내려준다.
   FE 가 상수를 알 필요가 없다.
-- **거절 사유의 온체인 숫자 코드** — `-184`가 컨트랙트에서 정한다. 문자열 코드만 여기 있다.
 - **API DTO 전체** — 이 패키지는 "값이 어긋나면 조용히 깨지는 것" 만 담는다. 응답 형태는
   `docs/ARCHITECTURE.md` 의 API 규약을 따른다.
 
@@ -56,6 +55,22 @@ pnpm --filter @app/shared test
 산출물은 **CJS + `.d.ts`** 다. `be`·`contracts` 가 `moduleResolution: node` 이므로 ESM 만 내면
 `require` 하지 못하고, `fe`(Vite)는 번들러가 CJS 를 interop 해 준다. 셋을 다 만족하는 조합이
 이것뿐이다.
+
+## 거절 사유는 번호가 온체인 값이다
+
+컨트랙트가 `uint8` 로 방출하는 번호(1~9)가 기준이고, 코드·문구는 거기 붙는다.
+
+```ts
+rejectReasonFromNumber(7)  // → 'INSUFFICIENT_BALANCE'
+REJECT_REASON_MESSAGES.INSUFFICIENT_BALANCE  // → '포인트가 부족합니다'
+```
+
+- **`bets.failReason` 에는 코드 문자열을 저장한다** — 번호가 아니다. 번호는 컨트랙트 구현이
+  바뀌면 재배치될 수 있지만 코드는 뜻을 담고 있어 그대로다.
+- 베팅 전용이 아니다 — **1~3 은 서명 공통, 4~7 은 베팅, 8~9 는 수령**이다.
+  배치 베팅은 `BetRejected` 로그로, 개별 전송(`claimFor`·`withdrawFor`)은 revert 로 온다.
+- `rejectReasonFromNumber` 는 모르는 번호에 **던지지 않는다.** 컨트랙트가 먼저 사유를 늘리는
+  것이 정상 순서이고, 그때 인덱서가 멈추면 원장 적재가 통째로 막힌다.
 
 ## metadataHash 의 바이트열 규칙
 

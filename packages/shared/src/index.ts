@@ -14,7 +14,9 @@ export { issueNonce } from './nonce';
 export {
   REJECT_REASONS,
   REJECT_REASON_MESSAGES,
-  type RejectReason,
+  rejectReasonFromNumber,
+  type RejectReasonCode,
+  type RejectReasonNumber,
 } from './reject-reasons';
 
 export {

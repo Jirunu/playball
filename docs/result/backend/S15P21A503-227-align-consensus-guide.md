@@ -7,7 +7,7 @@
 | **계획서** | [`docs/plan/backend/S15P21A503-227-align-consensus-guide.md`](../../plan/backend/S15P21A503-227-align-consensus-guide.md) |
 | **담당** | 이예준 |
 
-**한 줄 결과** — 합의 가이드 확정 전에 만든 값 네 개를 가이드에 맞췄다. 이 문서가 **네 값의
+**한 줄 결과** — 합의 가이드 확정 전에 만든 값 다섯 개를 가이드에 맞췄다. 이 문서가 **네 값의
 현재 기준**이다 — `-154`·`-155` 결과 문서의 해당 부분은 대체됐다.
 
 ---
@@ -33,11 +33,14 @@
 | 2 | `computeMetadataHash` | `abi.encode` | **`JSON.stringify({t,d,l,s})`** | D7 |
 | 3 | 여유 상수 | `BETTING_CLOSE_BUFFER_MS` (ms) | **`CLOSE_MARGIN_SECONDS`** (초) | D13 |
 | 4 | `issueNonce` | `randomBytes(32)` | **`randomBytes(8)`** | D6 |
+| 5 | 거절 사유 | 문자열 4종, 번호 없음 | **번호 1~9 + 코드 + 문구** | §4-5 |
 
 ```text
 packages/shared/src/statuses.ts            EXPIRED 제거 + 주석 재작성
 packages/shared/src/statuses.spec.ts       3종 단정으로 교체
-packages/shared/src/reject-reasons.ts      EXPIRED 언급 정리
+packages/shared/src/reject-reasons.ts      §4-5 표 전체로 교체 (번호 1~9)
+packages/shared/src/reject-reasons.spec.ts 신규 — 가이드 원문 대조
+packages/shared/src/index.ts               rejectReasonFromNumber export
 packages/shared/src/metadata-hash.ts       D7 JSON 방식
 packages/shared/src/metadata-hash.spec.ts  바이트열 규칙 단정 2건 추가
 packages/shared/src/nonce.ts               8바이트
@@ -119,12 +122,41 @@ keccak256(toUtf8Bytes(JSON.stringify({ t, d, l, s })))
 값도 15000/60000 → 15/60 으로 바뀌므로, **기존 `.env` 를 그대로 두면 15000초(4시간 남짓)가
 되어 화면 마감이 터무니없이 앞당겨진다.** 단순 개명이 아니라 값도 고쳐야 한다 (§4-1).
 
+### 2-5. 거절 사유 표를 §4-5 원문으로 채웠다
+
+착수 때는 표 원문이 없어 범위 밖으로 남겼는데, **작업 중 도착해 포함했다.** 계획 이탈이지만
+이 티켓이 "표가 오면 채운다" 고 적어 둔 바로 그 항목이다.
+
+기존에는 `-184` 본문에서 유추한 **문자열 4종**뿐이었다. 원문은 **번호 1~9** 이고, 알고 보니
+베팅 전용도 아니었다.
+
+| 범위 | 번호 |
+|---|---|
+| 서명 공통 | 1 서명 불일치 · 2 deadline 만료 · 3 nonce 재사용 |
+| 베팅 | 4 이벤트 미개방 · 5 이미 참여 · 6 금액 범위 · 7 잔액 부족 |
+| **수령** | 8 이미 수령 · 9 수령 자격 없음 |
+
+8·9 는 `claimFor` 의 사유다. 그쪽은 배치가 아니라 **개별 전송이라 실패가 revert** 이고,
+컨트랙트가 revert 사유를 같은 번호에 사상한다(가이드 D1). 즉 이 표는 `BetRejected` 로그만의
+것이 아니다 — 처음 만들 때 놓쳤던 부분이다.
+
+**`failReason` 에는 번호가 아니라 코드 문자열을 저장한다.** 번호는 컨트랙트 구현이 바뀌면
+재배치될 수 있지만 코드는 뜻을 담고 있어 그대로고, DB 를 열어 본 사람이 `7` 보다
+`INSUFFICIENT_BALANCE` 를 알아보기 쉽다.
+
+`rejectReasonFromNumber()` 는 **모르는 번호에 던지지 않는다.** 컨트랙트가 먼저 사유를 늘리고
+백엔드가 나중에 따라가는 것이 정상 순서인데, 그때 인덱서가 멈추면 **원장 적재가 통째로
+막힌다.** 호출자가 원본 번호를 남기고 넘어가면 된다.
+
+스펙에 **가이드 원문 9줄을 그대로 박아 뒀다.** 세 파트가 같은 표를 보는 것이 이 자산의 존재
+이유인데, 그 일치를 사람 눈에만 맡기면 조용히 갈라진다.
+
 ---
 
 ## 3. 검증 결과
 
 ```powershell
-pnpm --filter @app/shared test  # 3 suites / 35 passed (기존 32 + 신규 3)
+pnpm --filter @app/shared test  # 4 suites / 50 passed (기존 32 + 신규 18)
 pnpm --filter be test           # 6 suites / 57 passed
 pnpm --filter be test:e2e       # 3 suites / 12 passed, 8 todo
 pnpm typecheck                  # be · fe · contracts · packages/shared 전부 통과
@@ -181,7 +213,6 @@ CLOSE_MARGIN_SECONDS=15         ← 이걸로
 
 | 항목 | 이유 |
 |---|---|
-| 거절 사유 숫자 코드(reason 1~9) 매핑 | 가이드 §4-5 표 원문이 없다. 임의로 번호를 붙이면 컨트랙트와 어긋난 채 화면까지 흘러간다 |
 | EIP-712 타입 구조체 | D1 이 `BetIntent` 를 확정했지만 쓰는 티켓(`-184`·`-185`)이 없다 — "부를 쪽이 없는 것을 공유 자산으로 만들지 않는다" |
 | `-153` 파라미터 이름 (`minAmount`→`minBet`) | 읽기 편해지는 정도이고 **셀렉터가 이미 일치**한다(타입만 보므로) |
 
