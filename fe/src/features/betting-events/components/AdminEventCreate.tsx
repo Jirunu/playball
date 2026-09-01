@@ -1,6 +1,8 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
+import { ROUTE_PATHS } from '@/app/routePaths'
+
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import { toCreateRequest } from '@/features/betting-events/api/adminBettingEventsApi'
 import {
@@ -266,7 +268,7 @@ export default function AdminEventCreate() {
         </p>
 
         <div className="flex flex-col gap-2 sm:flex-row">
-          <Link className={SECONDARY_LINK} to="/admin/events">
+          <Link className={SECONDARY_LINK} to={ROUTE_PATHS.adminEvents}>
             이벤트 목록으로
           </Link>
           <button
@@ -289,7 +291,7 @@ export default function AdminEventCreate() {
       <div>
         <Link
           className="text-sm font-medium text-indigo-600 hover:text-indigo-700"
-          to="/admin/events"
+          to={ROUTE_PATHS.adminEvents}
         >
           ← 이벤트 목록
         </Link>

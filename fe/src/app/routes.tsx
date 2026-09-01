@@ -1,27 +1,33 @@
-import { Route, Routes } from 'react-router'
+import { Navigate, Route, Routes } from 'react-router'
 
 import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
+import Home from '@/app/components/Home'
+import NotFound from '@/app/components/NotFound'
+import { ROUTE_PATHS } from '@/app/routePaths'
 import { SignupFlow } from '@/features/auth'
 import { AdminEventCreate, AdminEventList } from '@/features/betting-events'
-
-export const SIGNUP_PATH = '/signup'
 
 export default function AppRoutes() {
   return (
     <Routes>
-      <Route path={SIGNUP_PATH} element={<SignupFlow />} />
+      <Route path={ROUTE_PATHS.home} element={<Home />} />
+      <Route path={ROUTE_PATHS.signup} element={<SignupFlow />} />
       <Route
-        path="/admin"
+        path={ROUTE_PATHS.admin}
         element={
           <AdminRouteGuard>
             <Admin />
           </AdminRouteGuard>
         }
       >
-        <Route path="events" element={<AdminEventList />} />
-        <Route path="events/new" element={<AdminEventCreate />} />
+        {/* /admin 단독으로 들어오면 목록으로 보낸다. replace 라 뒤로가기가 여기로 되돌아오지 않는다. */}
+        <Route index element={<Navigate replace to={ROUTE_PATHS.adminEvents} />} />
+        <Route path={ROUTE_PATHS.adminEvents} element={<AdminEventList />} />
+        <Route path={ROUTE_PATHS.adminEventCreate} element={<AdminEventCreate />} />
       </Route>
+      {/* 없는 경로는 빈 화면이 아니라 404 로 알린다. */}
+      <Route path="*" element={<NotFound />} />
     </Routes>
   )
 }
