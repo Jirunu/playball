@@ -1,9 +1,9 @@
-import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { configureApp } from './bootstrap';
 import type { Env } from './common/config/env.schema';
 
 /** 문서 주소. 전역 프리픽스 안에 두어 다른 엔드포인트와 앞부분을 맞춘다. */
@@ -13,23 +13,8 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const config = app.get<ConfigService<Env, true>>(ConfigService);
 
-  // Express 가 기본으로 붙이는 X-Powered-By 헤더를 끈다.
-  // 서버 종류를 굳이 알려줄 이유가 없다.
-  app.disable('x-powered-by');
-
-  app.setGlobalPrefix('api/v1');
-
-  // DTO 클래스 하나가 검증과 문서를 동시에 만든다 (ADR-0004).
-  //   whitelist          — DTO 에 없는 필드는 버린다
-  //   forbidNonWhitelisted — 버리는 대신 400 으로 알린다. 오타를 조용히 삼키지 않는다
-  //   transform          — 쿼리스트링은 전부 문자열이라 DTO 타입으로 변환이 필요하다
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    }),
-  );
+  // 요청 경계 설정은 e2e 와 공유한다. 여기서만 하면 테스트가 그것을 못 받는다.
+  configureApp(app, config);
 
   // createDocument 는 등록된 라우트를 훑으므로 앱이 완성된 뒤에 부른다.
   const documentConfig = new DocumentBuilder()
@@ -48,11 +33,6 @@ async function bootstrap() {
   );
 
   app.enableShutdownHooks();
-
-  app.enableCors({
-    origin: config.get('CORS_ORIGIN', { infer: true }),
-    credentials: true,
-  });
 
   await app.listen(config.get('PORT', { infer: true }));
 }
