@@ -3,13 +3,15 @@ set -euo pipefail
 case "${1:?part required}" in
   fe)
     pnpm install --frozen-lockfile
+    pnpm --filter @app/shared build
     pnpm --filter fe lint
     pnpm --filter fe typecheck
-    pnpm fe:build
+    pnpm --filter fe build
     ;;
   be)
     pnpm install --frozen-lockfile
     pnpm generate
+    pnpm --filter @app/shared build
     pnpm --filter be lint
     pnpm --filter be typecheck
     pnpm --filter be depcruise

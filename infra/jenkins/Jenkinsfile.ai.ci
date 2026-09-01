@@ -1,17 +1,21 @@
 pipeline {
   agent any
-  options { disableConcurrentBuilds(abortPrevious: true); timestamps(); timeout(time: 20, unit: 'MINUTES') }
+  options { skipDefaultCheckout(true); disableConcurrentBuilds(abortPrevious: true); timestamps(); timeout(time: 20, unit: 'MINUTES') }
   environment { PART_CHANGED = 'true' }
   stages {
-    stage('Check Changes') { steps { script {
-      if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
-        env.DIFF_BASE = env.CHANGE_TARGET ? "origin/${env.CHANGE_TARGET}" : (env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: 'HEAD^')
-        if (env.CHANGE_TARGET) sh 'git fetch origin "$CHANGE_TARGET" --prune'
-        env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh ai "$DIFF_BASE"', returnStatus: true) == 0 ? 'true' : 'false'
+    stage('Checkout Source') { steps { deleteDir(); script {
+      def sourceBranch = env.gitlabSourceBranch ?: env.gitlabBranch
+      if (sourceBranch) {
+        checkout([$class: 'GitSCM', branches: [[name: "*/${sourceBranch}"]], userRemoteConfigs: scm.userRemoteConfigs])
+      } else {
+        checkout scm
       }
     } } }
-    stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps {
-      sh 'docker run --rm -v "$WORKSPACE:/repo" -w /repo ghcr.io/astral-sh/uv:python3.12-bookworm-slim bash infra/jenkins/run-ci.sh ai'
-    } }
+    stage('Check Changes') { steps { script {
+      if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
+        env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh ai', returnStatus: true) == 0 ? 'true' : 'false'
+      }
+    } } }
+    stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-ci.sh ai' } }
   }
 }
