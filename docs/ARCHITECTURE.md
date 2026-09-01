@@ -58,6 +58,7 @@
 | **멱등성** | 같은 이벤트를 두 번 흘려도 결과가 같다 | 서버가 재시작할 때마다 카운트가 부풀어 오른다 |
 | **순서 보존** | 같은 블록 안에서는 `logIndex` 오름차순 | 재계산(Replay) 결과가 원래와 달라진다 |
 | **확정 블록** | 체인 머리보다 `CHAIN_CONFIRMATIONS` 만큼 뒤에서 따라간다 | 되돌려진 블록(리오그)의 이벤트를 진짜로 착각한다 |
+| **커서는 주소별, 트랜잭션은 하나** | 감시 주소마다 커서가 하나씩 있고, 한 틱이 그 커서 전부를 같은 트랜잭션에서 전진시킨다 | 커서를 따로 커밋하면 정산(마켓)과 잔액(토큰)이 다른 시점에 반영되어 화면이 서로 어긋난다 |
 
 멱등성은 DB 제약으로 강제됩니다.  
 — `ChainEvents` 에 `(chainId, txHash, logIndex)` 유니크 제약이 걸려 있어, 같은 로그는 두 번 들어갈 수 없습니다.
@@ -69,7 +70,9 @@
 ```
 be/src/
 ├── clients/chain/          체인과 말하는 유일한 통로
-│   ├── chain.port.ts         인터페이스 (인덱서는 이것만 안다)
+│   ├── chain.port.ts         읽기 인터페이스 + 감시 주소 토큰
+│   ├── admin-tx.port.ts      쓰기 인터페이스 (관리자 직접 전송)
+│   ├── watched-events.ts     읽는 이벤트 이름과 ABI 조각
 │   └── adapters/             구현체 — mock / rpc
 ├── indexer/                온체인 데이터를 쓰는 유일한 곳
 │   ├── indexer.service.ts    폴러 본체 (tick)
@@ -182,8 +185,8 @@ Number("9007199254740993")  // → 9007199254740992   ← 틀렸는데 에러가
 | `CHAIN_ADAPTER` | — | **필수** · `mock` \| `rpc` |
 | `CHAIN_ID` | `31337` | 로컬 hardhat |
 | `CHAIN_RPC_URL` | — | `rpc` 일 때 필수 |
-| `CHAIN_CONTRACT_ADDRESS` | — | `rpc` 일 때 필수 · 인덱서가 읽는 주소 |
-| `CHAIN_MARKET_ADDRESS` | — | `rpc` 일 때 필수 · PredictionMarket (관리자 쓰기 대상) |
+| `CHAIN_MARKET_ADDRESS` | — | `rpc` 일 때 필수 · PredictionMarket. 인덱서가 읽고 관리자가 쓴다 |
+| `CHAIN_POINT_TOKEN_ADDRESS` | — | `rpc` 일 때 필수 · PointToken. **마켓 주소와 달라야 한다** |
 | `CHAIN_ADMIN_PRIVATE_KEY` | — | `rpc` 일 때 필수 · `createEvent`·`settle`·`cancel`·민팅 |
 | `CHAIN_RELAYER_PRIVATE_KEY` | — | `rpc` 일 때 필수 · 배치 제출. **관리자 키와 달라야 한다** |
 | `CHAIN_CONFIRMATIONS` | `5` | **로컬은 0** — 아래 참고 |

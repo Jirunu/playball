@@ -11,10 +11,13 @@ export const envSchema = z
     CHAIN_ADAPTER: z.enum(['mock', 'rpc']),
     CHAIN_ID: z.coerce.number().int().default(31337),
     CHAIN_RPC_URL: z.string().url().optional(),
-    CHAIN_CONTRACT_ADDRESS: z.string().optional(),
-    // PredictionMarket 주소. 인덱서가 읽는 CHAIN_CONTRACT_ADDRESS 와 별개다 —
-    // 두 고정 주소로 나누는 정리는 S15P21A503-155·-157 이 한다.
+    // 인덱서가 읽고 관리자가 쓰는 두 고정 주소. 커서가 주소마다 따로다(S15P21A503-157).
+    // 데모 시절의 CHAIN_CONTRACT_ADDRESS 는 제거됐다 — 가리키던 컨트랙트가 사라졌다.
     CHAIN_MARKET_ADDRESS: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
+      .optional(),
+    CHAIN_POINT_TOKEN_ADDRESS: z
       .string()
       .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
@@ -62,24 +65,35 @@ export const envSchema = z
     AI_TIMEOUT_MS: z.coerce.number().int().default(3000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
   })
+  .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
+    message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
+  })
+  // 인덱서가 두 주소를 각자의 커서로 읽는다(S15P21A503-157).
+  // 하나만 있으면 그쪽 로그만 들어와 반쪽짜리 화면이 되므로 둘을 함께 요구한다.
   .refine(
     (e) =>
       e.CHAIN_ADAPTER !== 'rpc' ||
-      (!!e.CHAIN_RPC_URL && !!e.CHAIN_CONTRACT_ADDRESS),
+      (!!e.CHAIN_MARKET_ADDRESS && !!e.CHAIN_POINT_TOKEN_ADDRESS),
     {
       message:
-        'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL과 CHAIN_CONTRACT_ADDRESS가 필수',
+        'CHAIN_ADAPTER=rpc이면 CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS가 필수',
     },
   )
-  // 관리자 전송 경로(clients/chain/admin-tx.port.ts)가 요구하는 값들.
+  // 관리자 전송 경로(clients/chain/admin-tx.port.ts)가 요구하는 값.
   // 조건부로 둔 덕에 CHAIN_ADAPTER=mock 인 .env.test 는 비밀값 없이 통과한다.
+  .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_ADMIN_PRIVATE_KEY, {
+    message: 'CHAIN_ADAPTER=rpc이면 CHAIN_ADMIN_PRIVATE_KEY가 필수',
+  })
+  // 두 주소가 같으면 커서 두 행이 같은 id 가 되어 서로를 덮어쓴다.
   .refine(
     (e) =>
-      e.CHAIN_ADAPTER !== 'rpc' ||
-      (!!e.CHAIN_MARKET_ADDRESS && !!e.CHAIN_ADMIN_PRIVATE_KEY),
+      !e.CHAIN_MARKET_ADDRESS ||
+      !e.CHAIN_POINT_TOKEN_ADDRESS ||
+      e.CHAIN_MARKET_ADDRESS.toLowerCase() !==
+        e.CHAIN_POINT_TOKEN_ADDRESS.toLowerCase(),
     {
       message:
-        'CHAIN_ADAPTER=rpc이면 CHAIN_MARKET_ADDRESS와 CHAIN_ADMIN_PRIVATE_KEY가 필수',
+        'CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS는 서로 달라야 합니다',
     },
   )
   // 릴레이어(S15P21A503-186)가 요구하는 값. 위와 따로 둔 이유는 메시지를 나눠서
