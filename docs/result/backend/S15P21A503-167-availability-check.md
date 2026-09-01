@@ -159,9 +159,22 @@ FE 117 이 이미 화면에서 50자 제한을 검사한다(`signupInformationVa
 | 2 | 있는 아이디 | `field=loginId&value=admin` | ✅ `{"success":true,"data":{"available":false}}` |
 | 3 | 없는 아이디 | `field=loginId&value=nobody` | ✅ `{"success":true,"data":{"available":true}}` |
 | 4 | 있는 닉네임 | `field=nickname&value=관리자` | ✅ `available: false` |
-| 5 | 잘못된 field | `field=email&value=x` | ✅ 400 `INVALID_REQUEST` |
+| 5 | 잘못된 field | `field=email&value=x` | ✅ 400 `INVALID_REQUEST` ⚠️ |
 | 6 | 빈 value | `field=loginId&value=` | ✅ 400 |
 | 7 | **여분 파라미터** | `...&debug=true` | ✅ 400 |
+
+> ⚠️ **정정(S15P21A503-230): 5·6·7 행의 응답이 바뀌었다.** 이 표는 확인 당시의 기록이다.
+> 지금 같은 요청을 보내면 코드가 `INVALID_REQUEST` 가 아니라 **`VALIDATION_FAILED`** 이고,
+> `details` 에 **필드별 사유**가 실린다.
+>
+> ```json
+> { "success": false,
+>   "error": { "code": "VALIDATION_FAILED",
+>              "message": "입력값이 올바르지 않습니다.",
+>              "details": [{ "field": "field", "reasons": ["field must be one of the following values: loginId, nickname"] }] } }
+> ```
+>
+> HTTP 상태 400 은 그대로다. 아래 §5 ① 참조.
 | 8 | Swagger 문서 | `/api/v1/docs` | ✅ 아래 |
 | 9 | `pnpm lint` · `typecheck` · `depcruise` | — | ✅ 전부 통과 (83 modules) |
 | 10 | `pnpm --filter be test` · `build` | — | ✅ 88건 통과 · 빌드 성공 |
@@ -224,6 +237,11 @@ D14 가 금지한 것은 **응답 스키마**이지 **목록**이 아니다.
 동작은 정상이고 FE 는 `message` 가 아니라 `code` 로 분기하므로 화면에는 영향이 없다.
 **개발 중 디버깅만 불편하다.** 230(HTTP 에러 응답 계약 정비)이 `details` 를 채우면 해소된다.
 
+> ✅ **해소됨 (S15P21A503-230, 머지 완료).** `bootstrap.ts` 의 `ValidationPipe` 에
+> `exceptionFactory` 를 달아 `class-validator` 의 상세를 `details` 에 싣고, 필터가 4xx 도
+> `logger.warn` 으로 남긴다. 이제 **클라이언트와 서버 로그 양쪽에** 어느 필드가 왜 틀렸는지
+> 남는다. 코드도 `INVALID_REQUEST` → `VALIDATION_FAILED` 로 바뀌었다 (위 §3 표의 정정 참조).
+
 **② 레이트 리밋이 없어 아이디 열거가 가능하다**
 
 이 API 는 본질적으로 "이 아이디가 있나" 를 알려주므로, 계속 넣어보면 가입된 아이디 목록을
@@ -236,6 +254,19 @@ D14 가 금지한 것은 **응답 스키마**이지 **목록**이 아니다.
 그래서 이 응답은 참고값이고 최종 판정은 169 의 DB UNIQUE 제약이 한다 — 티켓이 정한 그대로다.
 다만 **169 가 그때 던져야 할 `USER_LOGIN_ID_DUPLICATED`(409)를 지금 체계로는 낼 수 없다.**
 현재 `STATUS_TO_CODE` 에 409 가 없어 `INTERNAL_ERROR` 로 떨어진다 → 230 이 `blocks 169` 로 걸려 있다.
+
+> ✅ **풀림 (S15P21A503-230, 머지 완료).** 코드 결정 방향이 뒤집혔다 — 상태에서 역산하는 대신
+> **던지는 쪽이 `AppException` 에 코드를 실어 던진다.**
+>
+> ```ts
+> throw new AppException('USER_LOGIN_ID_DUPLICATED', HttpStatus.CONFLICT, '이미 사용 중인 아이디입니다.');
+> ```
+>
+> 역산 표는 프레임워크가 던지는 예외(라우터 404 · Guard 401)용 **폴백**으로 남았고, 비어
+> 있던 409·422·429 도 채워졌다. **169 를 막던 것은 이것 하나였고 해소됐다.**
+>
+> 경합 자체는 그대로다 — 확인과 가입 사이의 틈은 없앨 수 없고, 최종 판정은 여전히 169 의
+> DB UNIQUE 제약이 한다. 바뀐 것은 **그 결과를 프론트에 정확히 전달할 수 있게 됐다**는 것뿐이다.
 
 ### 실행하지 못한 검증
 
