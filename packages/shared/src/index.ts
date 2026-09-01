@@ -1,15 +1,20 @@
 // 공개 표면. 여기에 로직을 두지 않는다 — 무엇이 공유 자산인지 한눈에 보이게 하는 목록이다.
+//
+// 상대 경로에 .js 를 붙인다. ESM 산출물(dist/esm)이 표준 ESM 으로 유효하려면 확장자가
+// 있어야 한다 — 없으면 Vite 처럼 확장자를 보정해 주는 번들러에서만 로드된다.
+// TypeScript 는 './x.js' 를 './x.ts' 로 해석하므로 CJS 산출물도 그대로 동작한다.
+// 스펙 파일은 빌드 대상이 아니라(tsconfig.build.json 이 제외) 확장자를 붙이지 않았다.
 
 export {
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
   buildEip712Domain,
   type Eip712Domain,
-} from './eip712';
+} from './eip712.js';
 
-export { computeMetadataHash, type EventMetadata } from './metadata-hash';
+export { computeMetadataHash, type EventMetadata } from './metadata-hash.js';
 
-export { issueNonce } from './nonce';
+export { issueNonce } from './nonce.js';
 
 export {
   REJECT_REASONS,
@@ -17,7 +22,7 @@ export {
   rejectReasonFromNumber,
   type RejectReasonCode,
   type RejectReasonNumber,
-} from './reject-reasons';
+} from './reject-reasons.js';
 
 export {
   BETTING_EVENT_STATUSES,
@@ -37,4 +42,4 @@ export {
   type RaffleEventStatus,
   type TxBatchStatus,
   type WithdrawStatus,
-} from './statuses';
+} from './statuses.js';
