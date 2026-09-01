@@ -278,6 +278,12 @@ describe('requestId (e2e)', () => {
     await app.close();
   });
 
+  // 스파이 복원을 테스트 본문에 두면 **실패한 테스트가 스파이를 남긴다.**
+  // 그러면 다음 테스트가 남의 mock.calls 를 보게 되는데, CI 에서 실제로 그렇게 깨졌다.
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('4xx 응답에 실린다', async () => {
     const res = await request(app.getHttpServer())
       .get('/api/v1/boom/client')
@@ -297,8 +303,6 @@ describe('requestId (e2e)', () => {
     const body = res.body as { error: { message?: string } };
     expect(body.error.message).toBeUndefined();
     expect(requestIdOf(res.body)).toMatch(UUID);
-
-    jest.restoreAllMocks();
   });
 
   it('프레임워크가 던지는 404 에도 실린다', async () => {
@@ -319,33 +323,54 @@ describe('requestId (e2e)', () => {
     expect(requestIdOf(a.body)).not.toBe(requestIdOf(b.body));
   });
 
-  it('동시 20건이 서로 섞이지 않는다', async () => {
-    // id 가 req 객체에 붙으므로 공유 저장소가 없다 — 구조적으로 어긋날 수 없다.
+  it('동시 요청이 서로 섞이지 않는다', async () => {
+    // id 가 catch() 안의 지역 상수라 공유 저장소가 없다 — 구조적으로 어긋날 수 없다.
     // 이 단언은 그 성질이 실제로 지켜지는지 확인한다.
+    //
+    // 5건인 이유 — supertest 는 request() 마다 임시 리스너를 띄운다. 20건을 동시에
+    // 띄웠더니 CI 컨테이너에서 ECONNRESET 이 났다. 공유 상태가 없다는 성질은 동시성이
+    // 1을 넘기만 하면 드러나므로 개수를 줄였다. 규모는 아래 순차 단언이 본다.
     const responses = await Promise.all(
-      Array.from({ length: 20 }, () =>
+      Array.from({ length: 5 }, () =>
         request(app.getHttpServer()).get('/api/v1/boom/client').expect(400),
       ),
     );
 
     const ids = responses.map((r) => requestIdOf(r.body));
 
-    expect(ids).toHaveLength(20);
     for (const id of ids) expect(id).toMatch(UUID);
+    expect(new Set(ids).size).toBe(5);
+  });
+
+  it('20건을 연달아 불러도 값이 겹치지 않는다', async () => {
+    const ids: string[] = [];
+
+    for (let i = 0; i < 20; i += 1) {
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/boom/client')
+        .expect(400);
+      ids.push(requestIdOf(res.body));
+    }
+
     expect(new Set(ids).size).toBe(20);
   });
 
-  it('응답의 값과 로그의 값이 같다 — 이 티켓의 완료 기준', async () => {
+  it('응답의 값이 로그에도 있다 — 이 티켓의 완료 기준', async () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
     const res = await request(app.getHttpServer())
       .get('/api/v1/boom/client')
       .expect(400);
 
-    const logged = warn.mock.calls[0]?.[0] as { requestId?: string };
-    expect(logged.requestId).toBe(requestIdOf(res.body));
+    // calls[0] 을 집지 않는다. 앞선 테스트의 요청이 아직 처리 중이면 그 호출이 0번을
+    // 차지해서 엉뚱한 값과 비교하게 된다 (CI 에서 실제로 그렇게 깨졌다).
+    //
+    // **"로그를 검색해 찾을 수 있다" 가 완료 기준이므로 검색으로 단언하는 것이 맞다.**
+    const loggedIds = warn.mock.calls.map(
+      (call) => (call[0] as { requestId?: string }).requestId,
+    );
 
-    jest.restoreAllMocks();
+    expect(loggedIds).toContain(requestIdOf(res.body));
   });
 
   it('성공 응답은 모양이 바뀌지 않는다', async () => {
