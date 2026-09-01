@@ -60,7 +60,17 @@ export class IndexerService {
   }
 
   // 커서는 주소마다 하나다. 두 컨트랙트의 배포 블록이 다르므로 각자 자기 시작점에서
-  // 출발해야 하고, 나중에 컨트랙트가 늘어도 그 컨트랙트만 처음부터 훑으면 된다.
+  // 출발해야 한다 — 뒤처진 구간에는 그 주소의 이벤트가 없으니 건너뛰는 것도 없다.
+  //
+  // ⚠️ 반대로 **돌고 있는 인덱서에 감시 주소를 추가하면 순서 보존이 깨진다.** 새 커서만
+  // 뒤에서 출발하므로, 그 주소의 옛 블록 이벤트가 **이미 처리된 최신 블록 뒤에** 실행된다.
+  // replay 는 원장을 (blockNumber, logIndex) 로 전역 정렬해 읽으므로 결과가 갈린다.
+  //
+  //   폴러    EventSettled@b1000 → Transfer@b5
+  //   replay  Transfer@b5 → EventSettled@b1000
+  //
+  // 주소를 추가했다면 replay 를 돌려야 한다. 감시 주소는 배포 때 고정되므로 방어 코드는
+  // 두지 않는다. docs/ARCHITECTURE.md 의 "순서 보존" 불변식을 함께 본다.
   private cursorKey(address: string): string {
     return `${this.chainId}:${address.toLowerCase()}`;
   }
