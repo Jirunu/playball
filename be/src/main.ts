@@ -24,6 +24,10 @@ async function bootstrap() {
         '금액·수량·ID 는 정밀도 때문에 문자열로 내려간다 — `Number()` 로 바꾸지 않는다.',
     )
     .setVersion('v1')
+    // 첫 인증 필요 엔드포인트가 로그아웃(S15P21A503-170)이다. 이 등록이 있어야
+    // `@ApiBearerAuth()` 가 가리킬 스키마가 생기고, 문서 화면의 Authorize 로 토큰을 넣어
+    // 직접 호출해 볼 수 있다. 없으면 데코레이터가 없는 스키마를 참조한다.
+    .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' })
     .build();
 
   SwaggerModule.setup(

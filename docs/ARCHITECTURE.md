@@ -173,8 +173,14 @@ be/src/
 | `GET` | `/api/v1/auth/availability` | 아이디·닉네임 사용 가능 여부 (`?field=loginId\|nickname&value=`) |
 | `POST` | `/api/v1/auth/wallet-nonce` | 지갑 소유권 챌린지 발급. 저장소 없는 논스 + 서명할 문구 (만료 5분) |
 | `POST` | `/api/v1/auth/sign-up` | 회원가입. 지갑 서명을 검증하고 계정 생성 + 지갑 바인딩 (201) |
+| `POST` | `/api/v1/auth/log-in` | 로그인. 액세스 토큰을 응답 바디로 발급 (200, 만료 7일) |
+| `POST` | `/api/v1/auth/log-out` | 로그아웃. `users.tokenVersion` 을 올려 **모든 기기**의 토큰을 무효화 (200, Bearer 필요) |
 
 워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152).
+
+**인증은 `Authorization: Bearer <accessToken>` 헤더로만 합니다.** 쿠키를 쓰지 않고 리프레시 토큰도
+두지 않습니다 — 만료되면 다시 로그인합니다 (S15P21A503-170). 전역 인증 가드와 공개 엔드포인트
+예외는 S15P21A503-171 이 붙입니다. 지금 인증을 요구하는 곳은 로그아웃 하나뿐입니다.
 
 **이 표는 "무엇이 있는가" 목록이고, 요청·응답의 상세 모양은 `/api/v1/docs` 가 원본입니다.**
 서버를 띄우지 않고 저장소만 읽는 경우(MR 리뷰·구조 파악)를 위해 목록은 여기 남겨 둡니다.

@@ -95,6 +95,33 @@ export function ApiEnvelope<TModel extends Type<unknown>>(
 }
 
 /**
+ * 돌려줄 것이 없는 성공 응답을 `{ success: true, data: null }` 로 문서화한다.
+ *
+ * **204 No Content 를 쓰지 않는 이유가 이 데코레이터의 존재 이유다.** 프론트의
+ * `apiRequest` 는 모든 응답에 `response.json()` 을 시도하고, 본문이 없으면
+ * `UNEXPECTED_RESPONSE` 로 던진다(`fe/src/app/api/client.ts`). 그래서 빈 응답도
+ * 200 에 봉투를 실어 보내야 하고, `ResponseInterceptor` 가 `undefined` 를 `null` 로 바꾼다.
+ *
+ * 첫 사용처는 로그아웃(S15P21A503-170)이다.
+ *
+ * @example `@ApiEmptyEnvelope('로그아웃 성공')`
+ */
+export function ApiEmptyEnvelope(description: string, status = 200) {
+  return ApiResponse({
+    status,
+    description,
+    schema: {
+      properties: {
+        success: { type: 'boolean', enum: [true] },
+        // OpenAPI 3.1 의 'null' 타입이다. @nestjs/swagger 11 이 3.1 을 낸다.
+        data: { type: 'null' },
+      },
+      required: ['success', 'data'],
+    },
+  });
+}
+
+/**
  * 실패 응답을 문서에 추가한다. 한 엔드포인트에 여러 번 붙일 수 있다.
  *
  * @example `@ApiErrorEnvelope(400, '형식이 올바르지 않다')`
