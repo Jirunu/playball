@@ -11,13 +11,23 @@
  *
  * ## 도메인 코드를 더할 때
  *
- * 접두사는 도메인 대문자 스네이크다 — `USER_` · `BET_` · `WALLET_`.
  * **그 코드를 실제로 던지는 티켓이** 아래 도메인 구획에 자기 코드를 더한다.
  *
  * ```ts
  * // 예: S15P21A503-169 가 회원가입을 만들 때
  * USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
  * ```
+ *
+ * ### 이름 규칙은 정해져 있지 않다 — 다시 만들지 말 것
+ *
+ * 230 이 여기에 접두사 규약(`USER_`·`BET_`·`WALLET_`)을 적었다가 168 에서 지웠다.
+ * **팀 합의를 거친 적이 없는데 규약처럼 보였고**, 프론트가 그보다 먼저 확정해 머지한 이름
+ * (`NONCE_EXPIRED` · `SIGNATURE_INVALID`)과 어긋났다. 그대로 뒀으면 다음 담당자가 그것을
+ * 팀 규약으로 알고 남의 파트 파일을 고치러 갔을 것이다.
+ *
+ * 인증 도메인의 이름은 `fe/src/features/auth/model/types.ts` 의 `AUTH_ERROR_CODES` 가
+ * 이미 정해 두었다. **거기에 맞춘다.** 다른 도메인은 그 도메인의 첫 티켓이 프론트와
+ * 맞춰서 정한다. 규약을 세우고 싶으면 코드보다 팀 합의가 먼저다.
  */
 export const ERROR_CODES = {
   // ── 공통 ── 전 트랙이 공유한다. `fe/src/app/types.ts` 의 CommonErrorCode 와 맞춘다
@@ -31,7 +41,7 @@ export const ERROR_CODES = {
   TOO_MANY_REQUESTS: 'TOO_MANY_REQUESTS',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 
-  // ── 도메인 ── 접두사별로 여기에 더한다. 지금은 던지는 곳이 없어서 비어 있다
+  // ── 도메인 ── 여기에 더한다. 지금은 던지는 곳이 없어서 비어 있다
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

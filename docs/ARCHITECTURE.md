@@ -128,8 +128,9 @@ be/src/
              "details": [{ "field": "value", "reasons": ["value should not be empty"] }] } }
 ```
 
-아래는 **공통 코드**입니다. 도메인 코드는 트랙별 접두사(`USER_` · `BET_` · `WALLET_`)를 붙여
-그 코드를 던지는 기능이 생길 때 `be/src/common/errors/codes.ts` 에 추가됩니다.
+아래는 **공통 코드**입니다. 도메인 코드는 **그 코드를 실제로 던지는 기능이 생길 때**
+`be/src/common/errors/codes.ts` 에 추가됩니다. 이름 규칙은 정해져 있지 않습니다 —
+자세한 사정은 `codes.ts` 주석에 있습니다.
 
 | 코드 | HTTP | 언제 |
 |---|---|---|
@@ -156,6 +157,7 @@ be/src/
 |---|---|---|
 | `GET` | `/api/v1/health` | DB 연결까지 확인 (`{ "db": "ok" }`) |
 | `GET` | `/api/v1/auth/availability` | 아이디·닉네임 사용 가능 여부 (`?field=loginId\|nickname&value=`) |
+| `POST` | `/api/v1/auth/wallet-nonce` | 지갑 소유권 챌린지 발급. 저장소 없는 논스 + 서명할 문구 (만료 5분) |
 
 워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152).
 

@@ -1,11 +1,20 @@
+import type { ConfigService } from '@nestjs/config';
+import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuthService } from './auth.service';
+import { computeChallengeMac } from './wallet-challenge';
 
-// PrismaService 를 통째로 만들지 않고 이 서비스가 쓰는 한 갈래만 목으로 세운다.
+const SECRET = 'test-wallet-challenge-secret-at-least-32-chars';
+
+// PrismaService·ConfigService 를 통째로 만들지 않고 이 서비스가 쓰는 갈래만 목으로 세운다.
 // 실제 DB 를 붙이는 검증은 결과 문서의 수동 호출로 한다.
 function createService(findUnique: jest.Mock): AuthService {
   const prisma = { user: { findUnique } } as unknown as PrismaService;
-  return new AuthService(prisma);
+  const config = {
+    get: jest.fn().mockReturnValue(SECRET),
+  } as unknown as ConfigService<Env, true>;
+
+  return new AuthService(prisma, config);
 }
 
 describe('AuthService.isAvailable', () => {
@@ -52,5 +61,31 @@ describe('AuthService.isAvailable', () => {
       where: { loginId: '  Admin  ' },
       select: { id: true },
     });
+  });
+});
+
+// 논스 형식 자체는 wallet-challenge.spec.ts 가 잠근다.
+// 여기서 보는 것은 **배선** — 어느 시크릿을 읽는지와 DB 를 안 만지는지다.
+describe('AuthService.issueWalletNonce', () => {
+  const ADDRESS = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
+
+  // JWT_SECRET 을 읽으면 두 시크릿을 분리한 의미가 사라진다.
+  // env.schema 가 둘이 달라야 한다고 강제하는 이유이기도 하다.
+  it('WALLET_CHALLENGE_SECRET 으로 논스를 만든다', () => {
+    const findUnique = jest.fn();
+    const service = createService(findUnique);
+
+    const { nonce } = service.issueWalletNonce(ADDRESS);
+    const [random, exp, mac] = nonce.split('.');
+
+    expect(computeChallengeMac(SECRET, ADDRESS, Number(exp), random)).toBe(mac);
+  });
+
+  it('DB 를 만지지 않는다 — 저장소 없는 논스다', () => {
+    const findUnique = jest.fn();
+
+    createService(findUnique).issueWalletNonce(ADDRESS);
+
+    expect(findUnique).not.toHaveBeenCalled();
   });
 });
