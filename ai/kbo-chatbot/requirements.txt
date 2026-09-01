@@ -1,0 +1,9 @@
+lancedb>=0.37,<0.38
+openai>=2,<3
+pydantic-settings>=2.15,<3
+fastapi>=0.141,<0.142
+uvicorn[standard]>=0.52,<0.53
+sentence-transformers>=3,<4
+
+# torch는 CUDA 빌드로 별도 설치 (RTX 4070 등 GPU 가속):
+# pip install torch --index-url https://download.pytorch.org/whl/cu124
