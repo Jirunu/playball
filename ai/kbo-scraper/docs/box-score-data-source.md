@@ -1,8 +1,12 @@
 # 박스스코어 데이터 소스 정리
 
-`GET /api/game-schedule/{gameKey}/boxscore`가 실제로 데이터를 어디서, 어떻게 가져오는지와
-그 방식의 문제점을 정리한 문서. "AI 경기 내용 요약" 기능(이닝별 텍스트를 LLM에 넘겨 요약)의
-데이터 소스 조사 결과이기도 하다.
+박스스코어가 실제로 데이터를 어디서, 어떻게 가져오는지와 그 방식의 문제점을 정리한 문서.
+"AI 경기 내용 요약" 기능(이닝별 텍스트를 LLM에 넘겨 요약)의 데이터 소스 조사 결과이기도 하다.
+
+> 원래 Kotlin `BoxScoreScraper.kt`(`GET /api/game-schedule/{gameKey}/boxscore`)로 구현했었으나,
+> 이후 Kotlin 앱을 삭제하고 `boxscore_service.py`(Playwright 기반, `GET /boxscore` on
+> `schedule_server.py`)로 포팅했다. 아래 내용(gameId 변환 규칙, 네트워크 가로채기 방식,
+> arrHitter/arrPitcher 팀 구분 로직)은 그대로 유효하다 - 코드만 Kotlin → Python으로 옮겨졌다.
 
 ## 1. 어떻게 가져오는가
 

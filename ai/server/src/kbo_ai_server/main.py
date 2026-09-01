@@ -1,9 +1,24 @@
-from fastapi import FastAPI
+from pathlib import Path
 
-from kbo_ai_server.routers import health, qna, summary
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from kbo_ai_server.routers import health, pregame, qna, summary
 
 app = FastAPI(title="kbo-ai-server")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 app.include_router(health.router)
 app.include_router(summary.router)
 app.include_router(qna.router)
+app.include_router(pregame.router)
+
+_STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
+if _STATIC_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(_STATIC_DIR), html=True), name="static")
