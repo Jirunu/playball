@@ -3,7 +3,7 @@ import { Route, Routes } from 'react-router'
 import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
 import { SignupFlow } from '@/features/auth'
-import { AdminEventCreate, AdminEventList } from '@/features/prediction-events'
+import { AdminEventCreate, AdminEventList } from '@/features/betting-events'
 
 export const SIGNUP_PATH = '/signup'
 

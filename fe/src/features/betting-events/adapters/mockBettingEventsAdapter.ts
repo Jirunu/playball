@@ -1,0 +1,149 @@
+import { ApiError } from '@/app/api/client'
+import { parseCreateResult } from '@/features/betting-events/api/adminBettingEventsApi'
+import type { BettingEventsAdapter } from '@/features/betting-events/adapters/bettingEventsAdapter'
+import type {
+  CreateBettingEventRequest,
+  CreateBettingEventResponse,
+  BettingEvent,
+  BettingEventListQuery,
+  BettingEventPage,
+} from '@/features/betting-events/model/types'
+
+// 실제 응답 모양을 그대로 흉내 낸다.
+//
+//   · id 와 금액은 문자열 (체인 값이 number 범위를 넘는다)
+//   · 선택지 식별자는 optionIndex 이고 0부터
+//   · 상태는 @app/shared 의 4종. SCHEDULED 는 백엔드에 없다
+//   · displayClosesAt < closesAt < startsAt
+//
+// 취소된 이벤트를 반드시 하나 둔다 — 그 한 건이 목록 전체를 무너뜨리던 버그를
+// 목업으로 재현할 수 있어야 한다.
+const MOCK_EVENTS: BettingEvent[] = [
+  {
+    id: '57',
+    title: '두산 베어스 vs LG 트윈스',
+    description: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '두산 베어스 승' },
+      { optionIndex: 1, label: 'LG 트윈스 승' },
+    ],
+    status: 'OPEN',
+    displayClosesAt: '2026-09-30T17:59:00+09:00',
+    closesAt: '2026-09-30T18:00:00+09:00',
+    startsAt: '2026-09-30T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-25T08:30:00+09:00',
+  },
+  {
+    id: '56',
+    title: '삼성 라이온즈 vs KIA 타이거즈',
+    description: '우천 시 순연되며 순연되면 이벤트가 취소됩니다.',
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '삼성 라이온즈 승' },
+      { optionIndex: 1, label: 'KIA 타이거즈 승' },
+    ],
+    status: 'OPEN',
+    displayClosesAt: '2026-09-28T18:29:00+09:00',
+    closesAt: '2026-09-28T18:30:00+09:00',
+    startsAt: '2026-09-28T19:00:00+09:00',
+    minBet: '500',
+    maxBet: '50000',
+    createdAt: '2026-08-24T14:00:00+09:00',
+  },
+  {
+    id: '55',
+    title: '롯데 자이언츠 vs 한화 이글스',
+    description: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '롯데 자이언츠 승' },
+      { optionIndex: 1, label: '한화 이글스 승' },
+    ],
+    status: 'CLOSED',
+    displayClosesAt: '2026-08-20T17:59:00+09:00',
+    closesAt: '2026-08-20T18:00:00+09:00',
+    startsAt: '2026-08-20T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-07-30T10:00:00+09:00',
+  },
+  {
+    id: '54',
+    title: 'NC 다이노스 vs KT 위즈',
+    description: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: 'NC 다이노스 승' },
+      { optionIndex: 1, label: 'KT 위즈 승' },
+    ],
+    status: 'SETTLED',
+    displayClosesAt: '2026-08-14T17:59:00+09:00',
+    closesAt: '2026-08-14T18:00:00+09:00',
+    startsAt: '2026-08-14T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-09T11:00:00+09:00',
+  },
+  {
+    // ⚠️ 이 한 건이 목록 전체를 무너뜨리던 것이다 (CANCELED vs CANCELLED).
+    id: '53',
+    title: '키움 히어로즈 vs SSG 랜더스',
+    description: '우천으로 순연되어 취소되었습니다.',
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '키움 히어로즈 승' },
+      { optionIndex: 1, label: 'SSG 랜더스 승' },
+    ],
+    status: 'CANCELLED',
+    displayClosesAt: '2026-08-31T17:59:00+09:00',
+    closesAt: '2026-08-31T18:00:00+09:00',
+    startsAt: '2026-08-31T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-08T13:00:00+09:00',
+  },
+]
+
+export class MockBettingEventsAdapter implements BettingEventsAdapter {
+  private createdCount = 0
+
+  async getAll(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
+    await Promise.resolve()
+    if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+    const filtered = query.status
+      ? MOCK_EVENTS.filter((event) => event.status === query.status)
+      : MOCK_EVENTS
+    const start = (query.page - 1) * query.size
+
+    return {
+      items: filtered.slice(start, start + query.size),
+      page: query.page,
+      size: query.size,
+      totalElements: filtered.length,
+      totalPages: Math.ceil(filtered.length / query.size),
+    }
+  }
+
+  async create(request: CreateBettingEventRequest): Promise<CreateBettingEventResponse> {
+    await Promise.resolve()
+
+    // ⚠️ 연동 시점에 지울 임시 코드. 실패 경로를 눈으로 확인하려고 둔다.
+    if (request.title.startsWith('ERROR')) {
+      throw new ApiError('INVALID_REQUEST', 400, '이벤트를 생성하지 못했습니다.')
+    }
+
+    this.createdCount += 1
+    const sequence = String(this.createdCount).padStart(4, '0')
+
+    // 실제 서버도 목록 번호가 아니라 트랜잭션 정보를 준다. 같은 파서를 거친다.
+    return parseCreateResult({
+      chainId: 31337,
+      txHash: `0x${sequence.repeat(16)}`,
+      nonce: String(1000 + this.createdCount),
+    })
+  }
+}

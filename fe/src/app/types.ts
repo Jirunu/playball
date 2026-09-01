@@ -28,14 +28,10 @@ export type ClientErrorCode = 'NETWORK_ERROR' | 'UNEXPECTED_RESPONSE'
 
 export type ApiErrorCode = CommonErrorCode | AuthErrorCode | ClientErrorCode
 
-/** 목록 응답에만 붙는다. page 는 1부터 시작한다. */
-export type PaginationMeta = {
-  page: number
-  pageSize: number
-  total: number
-}
-
-export type ApiSuccess<T> = { success: true; data: T; meta?: PaginationMeta }
+// 페이지 정보를 봉투의 형제로 두지 않는다. 인터셉터가 { success, data } 를 전역으로
+// 씌우는 구조라 백엔드가 meta 를 형제로 내려줄 수 없고, 앞으로도 안 내려준다.
+// 목록의 page·size·totalElements·totalPages 는 data 안에 들어온다 (S15P21A503-233).
+export type ApiSuccess<T> = { success: true; data: T }
 
 /**
  * code 를 ApiErrorCode 로 좁히지 않는다. 트랙별 접두사(BET_*, WALLET_* 등)가

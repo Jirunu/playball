@@ -1,16 +1,16 @@
 import { apiRequest } from '@/app/api/client'
 import {
-  PREDICTION_EVENT_STATUSES,
-  type CreatePredictionEventRequest,
-  type CreatePredictionEventResponse,
-  type PredictionEvent,
-  type PredictionEventForm,
-  type PredictionEventListQuery,
-  type PredictionEventPage,
-  type PredictionEventStatus,
-} from '@/features/prediction-events/model/types'
+  BETTING_EVENT_STATUSES,
+  type CreateBettingEventRequest,
+  type CreateBettingEventResponse,
+  type BettingEvent,
+  type BettingEventForm,
+  type BettingEventListQuery,
+  type BettingEventPage,
+  type BettingEventStatus,
+} from '@/features/betting-events/model/types'
 
-const ADMIN_PREDICTION_EVENTS = '/api/v1/admin/prediction-events'
+const ADMIN_BETTING_EVENTS = '/api/v1/admin/betting-events'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -33,7 +33,7 @@ function toOffsetIso(date: string, time: string): string {
  * teamA·teamB 가 여기서 떨어져 나간다. 선택지 자동 채움용 입력이라 백엔드에 컬럼이 없고,
  * 정의되지 않은 필드를 보내면 무시되는 게 아니라 400 으로 거절된다.
  */
-export function toCreateRequest(form: PredictionEventForm): CreatePredictionEventRequest {
+export function toCreateRequest(form: BettingEventForm): CreateBettingEventRequest {
   return {
     title: form.title.trim(),
     category: form.category,
@@ -46,7 +46,7 @@ export function toCreateRequest(form: PredictionEventForm): CreatePredictionEven
 }
 
 // 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
-export function parseCreateResult(value: unknown): CreatePredictionEventResponse {
+export function parseCreateResult(value: unknown): CreateBettingEventResponse {
   if (
     !isRecord(value) ||
     typeof value.chainId !== 'number' ||
@@ -63,38 +63,50 @@ export function parseCreateResult(value: unknown): CreatePredictionEventResponse
  * AbortSignal 을 받지 않는다. POST 를 중간에 끊어도 서버 생성이 취소되지 않아,
  * 실제로 만들어진 이벤트를 사용자에게 못 알려주는 상태가 된다.
  */
-export async function createPredictionEvent(
-  request: CreatePredictionEventRequest,
-): Promise<CreatePredictionEventResponse> {
-  const response = await apiRequest<unknown>(ADMIN_PREDICTION_EVENTS, {
+export async function createBettingEvent(
+  request: CreateBettingEventRequest,
+): Promise<CreateBettingEventResponse> {
+  const response = await apiRequest<unknown>(ADMIN_BETTING_EVENTS, {
     method: 'POST',
     body: request,
   })
   return parseCreateResult(response)
 }
 
-function isStatus(value: unknown): value is PredictionEventStatus {
-  return typeof value === 'string' && PREDICTION_EVENT_STATUSES.some((status) => status === value)
+function isStatus(value: unknown): value is BettingEventStatus {
+  return typeof value === 'string' && BETTING_EVENT_STATUSES.some((status) => status === value)
 }
 
-function parsePredictionEvent(value: unknown): PredictionEvent {
+function parseBettingEvent(value: unknown): BettingEvent {
   if (!isRecord(value) || !Array.isArray(value.options)) {
     throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
   }
 
+  // 식별자는 optionIndex 이고 0부터다. 체인에 기록되는 값이라 여기서 어긋나면
+  // 베팅이 한 칸 밀린 선택지로 들어간다.
   const options = value.options.map((option) => {
-    if (!isRecord(option) || typeof option.id !== 'number' || typeof option.label !== 'string') {
+    if (
+      !isRecord(option) ||
+      typeof option.optionIndex !== 'number' ||
+      typeof option.label !== 'string'
+    ) {
       throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
     }
-    return { id: option.id, label: option.label }
+    return { optionIndex: option.optionIndex, label: option.label }
   })
 
+  // ID 와 금액은 문자열이다. 체인 값이 number 범위를 넘어 백엔드가 전부 문자열로 내보낸다.
   if (
-    typeof value.id !== 'number' ||
+    typeof value.id !== 'string' ||
     typeof value.title !== 'string' ||
+    !(typeof value.description === 'string' || value.description === null) ||
+    typeof value.category !== 'string' ||
     !isStatus(value.status) ||
-    !(typeof value.openTime === 'string' || value.openTime === null) ||
-    typeof value.closeTime !== 'string' ||
+    typeof value.startsAt !== 'string' ||
+    typeof value.closesAt !== 'string' ||
+    typeof value.displayClosesAt !== 'string' ||
+    typeof value.minBet !== 'string' ||
+    typeof value.maxBet !== 'string' ||
     typeof value.createdAt !== 'string'
   ) {
     throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
@@ -103,15 +115,20 @@ function parsePredictionEvent(value: unknown): PredictionEvent {
   return {
     id: value.id,
     title: value.title,
+    description: value.description,
+    category: value.category,
     options,
     status: value.status,
-    openTime: value.openTime,
-    closeTime: value.closeTime,
+    startsAt: value.startsAt,
+    closesAt: value.closesAt,
+    displayClosesAt: value.displayClosesAt,
+    minBet: value.minBet,
+    maxBet: value.maxBet,
     createdAt: value.createdAt,
   }
 }
 
-function parsePredictionEventPage(value: unknown): PredictionEventPage {
+function parseBettingEventPage(value: unknown): BettingEventPage {
   if (
     !isRecord(value) ||
     !Array.isArray(value.items) ||
@@ -124,7 +141,7 @@ function parsePredictionEventPage(value: unknown): PredictionEventPage {
   }
 
   return {
-    items: value.items.map(parsePredictionEvent),
+    items: value.items.map(parseBettingEvent),
     page: value.page,
     size: value.size,
     totalElements: value.totalElements,
@@ -132,13 +149,13 @@ function parsePredictionEventPage(value: unknown): PredictionEventPage {
   }
 }
 
-export async function getAdminPredictionEvents(
-  query: PredictionEventListQuery,
+export async function getAdminBettingEvents(
+  query: BettingEventListQuery,
   signal?: AbortSignal,
-): Promise<PredictionEventPage> {
+): Promise<BettingEventPage> {
   const search = new URLSearchParams({ page: String(query.page), size: String(query.size) })
   if (query.status) search.set('status', query.status)
 
-  const response = await apiRequest<unknown>(`${ADMIN_PREDICTION_EVENTS}?${search}`, { signal })
-  return parsePredictionEventPage(response)
+  const response = await apiRequest<unknown>(`${ADMIN_BETTING_EVENTS}?${search}`, { signal })
+  return parseBettingEventPage(response)
 }
