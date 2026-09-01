@@ -60,6 +60,12 @@ model User {
   id             BigInt @id @default(autoincrement())
   loginId        String @unique @db.VarChar(50)
   passwordHash   String @db.VarChar(255)
+  // 발급된 액세스 토큰을 무효화하는 유일한 수단 (S15P21A503-170).
+  // 로그아웃이 이 값을 1 올리고, 인증 가드가 토큰 클레임과 대조해 다르면 거부한다.
+  // 스테이트리스 JWT 는 서버가 이미 발급한 토큰을 회수할 방법이 없어서 이것이 필요하다 —
+  // 클라이언트가 토큰을 지워도 복사해 둔 사람은 만료(7일)까지 계속 호출할 수 있다.
+  // ⚠️ 무효화 범위는 계정 전체다. 한 번 올리면 그 계정의 모든 기기가 함께 끊긴다.
+  tokenVersion   Int    @default(0)
   nickname       String @unique @db.VarChar(50)
   role           String @default("USER") @db.VarChar(20)
   // 가입 = 지갑 바인딩. UPDATE 금지는 애플리케이션에서 강제한다.
