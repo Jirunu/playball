@@ -117,15 +117,38 @@ be/src/
 { "success": false, "error": { "code": "NOT_FOUND", "message": "..." } }
 ```
 
-| 코드 | HTTP |
-|---|---|
-| `INVALID_REQUEST` | 400 |
-| `UNAUTHORIZED` | 401 |
-| `FORBIDDEN` | 403 |
-| `NOT_FOUND` | 404 |
-| `INTERNAL_ERROR` | 5xx |
+**화면 분기는 HTTP 상태가 아니라 `code` 로 합니다.** 상태 400 하나에 여러 사유가 섞이기 때문입니다.
+
+검증 실패에는 `details` 가 함께 옵니다.
+
+```json
+{ "success": false,
+  "error": { "code": "VALIDATION_FAILED",
+             "message": "입력값이 올바르지 않습니다.",
+             "details": [{ "field": "value", "reasons": ["value should not be empty"] }] } }
+```
+
+아래는 **공통 코드**입니다. 도메인 코드는 트랙별 접두사(`USER_` · `BET_` · `WALLET_`)를 붙여
+그 코드를 던지는 기능이 생길 때 `be/src/common/errors/codes.ts` 에 추가됩니다.
+
+| 코드 | HTTP | 언제 |
+|---|---|---|
+| `INVALID_REQUEST` | 400 | 요청이 잘못됐지만 필드 단위로 특정되지 않을 때 |
+| `VALIDATION_FAILED` | 400 | DTO 검증 실패. `details` 에 필드별 사유가 있다 |
+| `UNAUTHORIZED` | 401 | |
+| `FORBIDDEN` | 403 | |
+| `NOT_FOUND` | 404 | |
+| `CONFLICT` | 409 | |
+| `UNPROCESSABLE_ENTITY` | 422 | |
+| `TOO_MANY_REQUESTS` | 429 | |
+| `INTERNAL_ERROR` | 5xx | |
 
 > `5xx` 는 내부 메시지를 클라이언트로 흘리지 않습니다. `message` 가 비어 있는 것이 정상입니다.
+>
+> 위 표의 HTTP 열은 **던진 쪽이 코드를 명시하지 않았을 때의 폴백**입니다. 도메인 예외는
+> `AppException` 으로 코드를 직접 실어 던지므로 이 표를 거치지 않습니다.
+>
+> `error.requestId` 는 아직 없습니다 — S15P21A503-232 에서 붙습니다.
 
 ### 현재 열려 있는 엔드포인트
 

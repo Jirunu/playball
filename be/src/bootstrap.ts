@@ -1,7 +1,9 @@
-import { ValidationPipe } from '@nestjs/common';
+import { HttpStatus, ValidationPipe } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Env } from './common/config/env.schema';
+import { AppException } from './common/errors/app.exception';
+import { ERROR_CODES } from './common/errors/codes';
 
 /**
  * `main.ts` 와 e2e 가 공유하는 **요청 경계 설정**.
@@ -34,11 +36,28 @@ export function configureApp(
   //   whitelist          — DTO 에 없는 필드는 버린다
   //   forbidNonWhitelisted — 버리는 대신 400 으로 알린다. 오타를 조용히 삼키지 않는다
   //   transform          — 쿼리스트링은 전부 문자열이라 DTO 타입으로 변환이 필요하다
+  //   exceptionFactory   — 아래 참조
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
       forbidNonWhitelisted: true,
       transform: true,
+
+      // 기본 동작은 class-validator 가 만든 상세를 버리고 'Bad Request Exception'
+      // 한 줄만 남긴다. 그래서 어느 필드가 왜 틀렸는지 클라이언트도 서버 로그도 몰랐다
+      // (S15P21A503-167 이 실물로 확인). 상세를 details 에 실어 보낸다.
+      //
+      // 중첩 DTO 의 children 은 펼치지 않는다 — 지금 중첩 DTO 가 없다. 생기면 그때 편다.
+      exceptionFactory: (errors) =>
+        new AppException(
+          ERROR_CODES.VALIDATION_FAILED,
+          HttpStatus.BAD_REQUEST,
+          '입력값이 올바르지 않습니다.',
+          errors.map((e) => ({
+            field: e.property,
+            reasons: Object.values(e.constraints ?? {}),
+          })),
+        ),
     }),
   );
 
