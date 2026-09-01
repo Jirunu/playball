@@ -43,7 +43,11 @@ type LogInBody = {
   success: true;
   data: { user: Record<string, unknown>; accessToken: string };
 };
-type ErrorBody = { success: false; error: { code: string; message?: string } };
+type ErrorBody = {
+  success: false;
+  // requestId 는 모든 에러 응답에 실린다(S15P21A503-232).
+  error: { code: string; message?: string; requestId: string };
+};
 
 function asLogIn(response: request.Response): LogInBody {
   return response.body as LogInBody;
@@ -137,7 +141,20 @@ describe('로그인·로그아웃 (e2e)', () => {
 
     expect(missing.status).toBe(401);
     expect(wrong.status).toBe(401);
-    expect(missing.body).toEqual(wrong.body);
+
+    // requestId 는 요청마다 다른 것이 정상이라(S15P21A503-232) 봉투를 통째로 비교할 수
+    // 없다. **그것만 빼고 전부 같아야 한다** — 이 테스트가 지키는 것은 "응답만 보고
+    // 아이디 존재 여부를 알 수 없다" 이고, 매 요청 달라지는 값은 그 단서가 되지 않는다.
+    const distinguishable = (response: request.Response) => {
+      const { code, message } = asError(response).error;
+      return { code, message };
+    };
+
+    expect(distinguishable(missing)).toEqual(distinguishable(wrong));
+    // 두 id 가 실제로 서로 다른지도 확인한다 — 같으면 재사용되고 있다는 뜻이다.
+    expect(asError(missing).error.requestId).not.toBe(
+      asError(wrong).error.requestId,
+    );
     expect(asError(missing).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
   });
 

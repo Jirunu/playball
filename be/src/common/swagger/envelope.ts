@@ -17,9 +17,7 @@ import { ERROR_CODES } from '../errors/codes';
  * 에러 응답 본문.
  *
  * 팀 API 컨벤션이 요구하는 것은 `{ code, message, details?, requestId }` 다.
- * `requestId` 는 아직 없다 — 요청 단위 식별자 생성과 로그 연동은 S15P21A503-232 가 맡는다.
- * 프론트(`fe/src/app/types.ts`)가 그 필드를 optional 로 두고 기다리는 중이라 없어도 깨지지 않는다.
- * 232 가 여기에 한 줄을 더하면 문서가 함께 따라온다.
+ * 넷 다 채워졌다 — `requestId` 는 S15P21A503-232 가 넣었다.
  */
 export class ApiErrorBody {
   @ApiProperty({
@@ -45,6 +43,15 @@ export class ApiErrorBody {
     example: [{ field: 'value', reasons: ['value should not be empty'] }],
   })
   details?: unknown;
+
+  @ApiProperty({
+    description:
+      '이 요청의 식별자. **문의가 들어오면 이 값으로 서버 로그를 찾는다.** ' +
+      '같은 값이 서버 로그에도 남으므로 화면과 로그를 잇는 끈이다. ' +
+      '요청마다 새로 만들어지고 성공 응답에는 실리지 않는다.',
+    example: '3f2b8c1e-5a7d-4e91-b0c6-8d2f4a1e9b73',
+  })
+  requestId!: string;
 }
 
 export class ApiErrorResponse {
