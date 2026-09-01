@@ -7,9 +7,11 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { envSchema } from './common/config/env.schema';
 import { HealthController } from './common/health/health.controller';
 import { PrismaModule } from './common/prisma/prisma.module';
+import { AuthModule } from './modules/auth/auth.module';
 
 @Module({
   imports: [
+    AuthModule,
     IndexerModule,
     PrismaModule,
     ConfigModule.forRoot({
