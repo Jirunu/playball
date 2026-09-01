@@ -1,0 +1,30 @@
+name: pred-block-infra
+
+services:
+  jenkins:
+    build:
+      context: ../..
+      dockerfile: infra/jenkins/Dockerfile
+    image: pred-block-jenkins:lts
+    restart: unless-stopped
+    user: "jenkins"
+    group_add:
+      - "${DOCKER_GID:?Set DOCKER_GID to the host docker group GID}"
+    environment:
+      JENKINS_OPTS: "--httpPort=8080"
+      DEPLOY_LOCK_DIR: /var/jenkins_home/deploy-locks
+    ports:
+      - "127.0.0.1:${JENKINS_HOST_PORT:-8080}:8080"
+    volumes:
+      - jenkins-home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/pred-block:/etc/pred-block:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/login >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+
+volumes:
+  jenkins-home:
