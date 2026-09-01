@@ -16,10 +16,10 @@ import { ERROR_CODES } from '../errors/codes';
 /**
  * 에러 응답 본문.
  *
- * 팀 API 컨벤션은 `details` 와 `requestId` 도 요구하지만 백엔드에 아직 없다.
- * 프론트(`fe/src/app/types.ts`)도 그 둘을 optional 로 두고 기다리는 중이다.
- * 에러 체계 정비(코드 카탈로그·상태코드 역산 제거·409/422·requestId)는 별도 티켓이며,
- * 그때 이 클래스에 필드를 더하면 문서가 함께 따라온다.
+ * 팀 API 컨벤션이 요구하는 것은 `{ code, message, details?, requestId }` 다.
+ * `requestId` 는 아직 없다 — 요청 단위 식별자 생성과 로그 연동은 S15P21A503-232 가 맡는다.
+ * 프론트(`fe/src/app/types.ts`)가 그 필드를 optional 로 두고 기다리는 중이라 없어도 깨지지 않는다.
+ * 232 가 여기에 한 줄을 더하면 문서가 함께 따라온다.
  */
 export class ApiErrorBody {
   @ApiProperty({
@@ -36,6 +36,15 @@ export class ApiErrorBody {
     example: '요청한 리소스를 찾을 수 없습니다.',
   })
   message?: string;
+
+  @ApiProperty({
+    description:
+      '필드 단위 상세. VALIDATION_FAILED 에서 어느 필드가 왜 틀렸는지 알린다. ' +
+      '그 외의 에러에는 대개 없다.',
+    required: false,
+    example: [{ field: 'value', reasons: ['value should not be empty'] }],
+  })
+  details?: unknown;
 }
 
 export class ApiErrorResponse {
