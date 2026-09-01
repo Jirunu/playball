@@ -1,0 +1,10 @@
+pipeline {
+  agent any
+  options { disableConcurrentBuilds(); timestamps(); timeout(time: 30, unit: 'MINUTES') }
+  environment { PART = 'be'; DOCKERFILE = 'be/Dockerfile'; BUILD_CONTEXT = '.'; PART_CHANGED = 'true' }
+  stages {
+    stage('Check Changes') { steps { script { if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) { env.DIFF_BASE = env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: 'HEAD^'; env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh be "$DIFF_BASE"', returnStatus: true) == 0 ? 'true' : 'false' } } } }
+    stage('Select Environment') { when { expression { env.PART_CHANGED == 'true' } }; steps { script { if (env.BRANCH_NAME == 'develop') env.DEPLOY_ENV = 'dev'; else if (env.BRANCH_NAME == 'main') env.DEPLOY_ENV = 'prod'; else env.PART_CHANGED = 'false' } } }
+    stage('Build and Local Deploy') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-local-cd.sh' } }
+  }
+}

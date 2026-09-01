@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+: "${PART:?}" "${DEPLOY_ENV:?}" "${DOCKERFILE:?}" "${BUILD_CONTEXT:?}" "${GIT_COMMIT:?}"
+[[ "$PART" == fe || "$PART" == be ]]
+[[ "$DEPLOY_ENV" == dev || "$DEPLOY_ENV" == prod ]]
+
+test -f "$DOCKERFILE"
+image="pred-block-${PART}:${GIT_COMMIT}"
+docker build -f "$DOCKERFILE" --target runtime -t "$image" "$BUILD_CONTEXT"
+
+migration_image=""
+if [[ "$PART" == be ]]; then
+  migration_image="pred-block-be-migration:${GIT_COMMIT}"
+  docker build -f "$DOCKERFILE" --target migration -t "$migration_image" "$BUILD_CONTEXT"
+fi
+
+lock_dir="${DEPLOY_LOCK_DIR:-/tmp/pred-block-deploy-locks}"
+mkdir -p "$lock_dir"
+(
+  flock -x 9
+  DEPLOY_ROOT="$(pwd)/infra" bash infra/deploy/deploy-compose.sh "$PART" "$DEPLOY_ENV" "$image" "$migration_image"
+) 9>"$lock_dir/$DEPLOY_ENV.lock"

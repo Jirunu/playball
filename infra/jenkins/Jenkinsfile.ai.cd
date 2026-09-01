@@ -1,0 +1,14 @@
+pipeline {
+  agent any
+  options { disableConcurrentBuilds(); timestamps(); timeout(time: 30, unit: 'MINUTES') }
+  environment { PART = 'ai'; DOCKERFILE = 'ai/server/Dockerfile'; BUILD_CONTEXT = 'ai/server'; PART_CHANGED = 'true' }
+  stages {
+    stage('Check Changes') { steps { script { if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) { env.DIFF_BASE = env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: 'HEAD^'; env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh ai "$DIFF_BASE"', returnStatus: true) == 0 ? 'true' : 'false' } } } }
+    stage('Select Environment') { when { expression { env.PART_CHANGED == 'true' } }; steps { script { if (env.BRANCH_NAME == 'develop') env.DEPLOY_ENV = 'dev'; else if (env.BRANCH_NAME == 'main') env.DEPLOY_ENV = 'prod'; else env.PART_CHANGED = 'false' } } }
+    stage('Build, Push, Deploy') { when { expression { env.PART_CHANGED == 'true' } }; steps {
+      withCredentials([usernamePassword(credentialsId: 'gitlab-registry', usernameVariable: 'REGISTRY_USER', passwordVariable: 'REGISTRY_PASSWORD'), string(credentialsId: 'gitlab-registry-host', variable: 'REGISTRY_HOST'), string(credentialsId: 'gitlab-registry-namespace', variable: 'REGISTRY_NAMESPACE'), string(credentialsId: 'pred-block-gpu-host', variable: 'DEPLOY_HOST')]) {
+        sshagent(credentials: ['pred-block-gpu-ssh']) { sh 'bash infra/jenkins/run-cd.sh' }
+      }
+    } }
+  }
+}
