@@ -1,5 +1,6 @@
 import json
 import time
+from pathlib import Path
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -20,7 +21,9 @@ BASE_URL = (
 
 SEASON = 2026
 
-OUTPUT_FILE = f"kbo_{SEASON}_pitcher.json"
+DATASET_DIR = Path(__file__).resolve().parent.parent / "dataset"
+DATASET_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_FILE = str(DATASET_DIR / f"kbo_{SEASON}_pitcher.json")
 
 # KBO 10개 구단
 TEAMS = [
