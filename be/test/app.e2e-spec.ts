@@ -272,6 +272,24 @@ describe('requestId (e2e)', () => {
     app = moduleRef.createNestApplication<NestExpressApplication>();
     configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
     await app.init();
+
+    // **동시 요청 테스트 때문에 여기서 한 번 열어 둔다.** 없으면 CI 에서 ECONNRESET 이
+    // 난다 (동시 요청을 20 → 5 로 줄여도 났다).
+    //
+    // supertest 소스(`lib/test.js`)에 이유가 있다.
+    //
+    //     if (!addr) this._server = app.listen(0);          // serverAddress()
+    //     if (server && server._handle) server.close(...)   // end()
+    //
+    // **자기가 연 서버는 응답을 받고 나서 닫는다.** 순차 요청이면 무해하다 — 다음
+    // 요청이 다시 연다. 그런데 동시에 띄우면 먼저 끝난 하나가 **나머지가 아직 쓰고 있는
+    // 같은 서버**를 닫아 버린다. 느린 CI 컨테이너에서만 드러난 이유가 이것이다.
+    //
+    // 미리 열어 두면 `addr` 이 있으므로 supertest 가 `_server` 를 잡지 않고, 따라서
+    // 닫지도 않는다. 종료는 afterAll 의 `app.close()` 가 맡는다.
+    await new Promise<void>((resolve) => {
+      app.getHttpServer().listen(0, resolve);
+    });
   });
 
   afterAll(async () => {
@@ -327,9 +345,9 @@ describe('requestId (e2e)', () => {
     // id 가 catch() 안의 지역 상수라 공유 저장소가 없다 — 구조적으로 어긋날 수 없다.
     // 이 단언은 그 성질이 실제로 지켜지는지 확인한다.
     //
-    // 5건인 이유 — supertest 는 request() 마다 임시 리스너를 띄운다. 20건을 동시에
-    // 띄웠더니 CI 컨테이너에서 ECONNRESET 이 났다. 공유 상태가 없다는 성질은 동시성이
-    // 1을 넘기만 하면 드러나므로 개수를 줄였다. 규모는 아래 순차 단언이 본다.
+    // 이 테스트만 beforeAll 의 listen 을 필요로 한다 (이유는 그쪽 주석).
+    // 개수가 5인 것은 공유 상태가 없다는 성질이 동시성 2 이상이면 드러나기 때문이다.
+    // 규모는 아래 순차 단언이 본다.
     const responses = await Promise.all(
       Array.from({ length: 5 }, () =>
         request(app.getHttpServer()).get('/api/v1/boom/client').expect(400),

@@ -165,8 +165,9 @@ expect(asError(missing).error.requestId).not.toBe(asError(wrong).error.requestId
 | 4xx 응답에 실린다 | UUID 모양 |
 | **5xx 응답에도 실린다** | 메시지를 가리므로 단서가 이것뿐이다 |
 | 프레임워크 404 에도 실린다 | `AppException` 이 아닌 폴백 경로 |
-| 요청마다 새로 생긴다 | 동시 2건이 서로 다름 |
-| **동시 20건이 섞이지 않는다** | 20개 전부 UUID, 중복 0 |
+| 요청마다 새로 생긴다 | 2건이 서로 다름 |
+| **동시 5건이 섞이지 않는다** | 전부 UUID, 중복 0 |
+| **순차 20건이 겹치지 않는다** | 규모를 보는 쪽 (§3-5) |
 | **응답과 로그의 값이 같다** | 완료 기준 그 자체 |
 | 성공 응답 모양 불변 | 봉투를 넓히지 않았음 |
 
@@ -174,7 +175,7 @@ expect(asError(missing).error.requestId).not.toBe(asError(wrong).error.requestId
 
 ```powershell
 pnpm --filter be test        # 185 passed (10 suites)
-pnpm --filter be test:e2e    # 81 passed · 8 todo (5 suites)
+pnpm --filter be test:e2e    # 82 passed · 8 todo (5 suites) · 로컬 3회 연속 동일
 pnpm --filter @app/shared test  # 50 passed
 pnpm depcruise               # no violations (109 modules / 297 deps)
 pnpm lint · pnpm typecheck   # 통과
@@ -183,13 +184,62 @@ pnpm lint · pnpm typecheck   # 통과
 작업 전에 팀 요청으로 **DB 마이그레이션을 적용했다** — `pnpm migrate` → `pnpm generate`,
 그리고 테스트 DB(5443)에 `migrate deploy`. 테스트 DB 는 `erd_v43` 까지 두 개 밀려 있었다.
 
+
+### 3-5. 로컬은 통과하는데 CI 에서만 깨졌다 — supertest 가 서버를 닫고 있었다
+
+MR 을 올린 뒤 CI 에서 두 건이 깨졌다. **둘 다 내 테스트의 결함이었고, 운영 코드는
+아니었다.** 하나씩 원인이 달랐다.
+
+**(1) 로그 단언이 남의 요청을 집고 있었다.**
+
+```ts
+const logged = warn.mock.calls[0][0];   // ← 앞 테스트의 요청이 아직 처리 중이면 그것을 집는다
+```
+
+느린 CI 컨테이너에서는 앞 테스트의 응답이 끝난 뒤에도 필터의 로그가 남을 수 있다.
+`calls[0]` 을 집는 대신 **전체 호출에서 찾는 방식**으로 바꿨다.
+
+```ts
+const loggedIds = warn.mock.calls.map((call) => (call[0] as { requestId?: string }).requestId);
+expect(loggedIds).toContain(requestIdOf(res.body));
+```
+
+같은 이유로 스파이 복원을 테스트 본문에서 `afterEach` 로 옮겼다 — 본문에 두면
+**실패한 테스트가 스파이를 남겨** 다음 테스트를 오염시킨다.
+
+**(2) 동시 요청에서 `ECONNRESET` 이 났다.**
+
+동시 개수를 20 → 5 로 줄여도 계속 났다. 개수 문제가 아니었다. supertest 소스에 답이 있었다.
+
+```js
+if (!addr) this._server = app.listen(0);          // serverAddress()
+if (server && server._handle) server.close(...)   // end()
+```
+
+**supertest 는 서버가 안 열려 있으면 자기가 열고, 응답을 받으면 닫는다.** 순차 요청이면
+무해하다 — 다음 요청이 다시 연다. 그런데 동시에 띄우면 **먼저 끝난 하나가, 나머지가 아직
+쓰고 있는 같은 서버를 닫아 버린다.** 로컬(윈도우)에서는 60건을 동시에 띄워도 전부 먼저
+끝나 버려서 드러나지 않았고, 느린 CI 컨테이너에서만 났다.
+
+`beforeAll` 에서 서버를 한 번 열어 두는 것으로 고쳤다. `addr` 이 있으면 supertest 가
+`_server` 를 잡지 않으므로 닫지도 않는다.
+
+```ts
+await new Promise<void>((resolve) => {
+  app.getHttpServer().listen(0, resolve);
+});
+```
+
+> **로컬에서 재현하지 못했다.** 60건 동시로 올려 봐도 로컬은 통과한다. 그래서 이 진단은
+> 재현이 아니라 **supertest 소스를 읽어서** 확정했다. 확정 근거는 위 두 줄이다.
+
 ---
 
 ## §4. 아직 안 끝난 것 · 남은 위험
 
 ### 4-1. "동시 요청" 단언이 증명하는 것과 못 하는 것
 
-20개가 전부 다르면 **id 가 공유되지 않는다**는 것은 증명된다. "각 응답이 자기 요청의 id 를
+동시 5건 · 순차 20건이 전부 다르면 **id 가 공유되지 않는다**는 것은 증명된다. "각 응답이 자기 요청의 id 를
 받았다" 는 것까지는 직접 증명하지 못한다.
 
 다만 채택한 구조에서는 **구조적으로 어긋날 수 없다** — `randomUUID()` 가 `catch()` 안의
@@ -210,6 +260,9 @@ pnpm lint · pnpm typecheck   # 통과
 방식이라, 콘솔에 실제로 출력된 문자열에서 `grep` 이 되는지는 확인하지 않았다. Nest 기본
 `ConsoleLogger` 가 객체를 JSON 으로 직렬화해 출력하므로 문제없다고 보지만, 확인한 것은
 아니다.
+
+**CI 에서만 나던 `ECONNRESET` 을 로컬에서 재현하지 못했다**(§3-5). 고친 근거는 재현이
+아니라 supertest 소스이며, **CI 가 초록불이 되는 것으로만 확인된다.**
 
 ### 4-4. SP 를 3 에서 1 로 내렸다
 
