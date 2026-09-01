@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1
+
+# Build context must be the repository root:
+#   docker build -f fe/Dockerfile -t pred-block-fe .
+FROM node:22-alpine AS build
+
+RUN corepack enable
+WORKDIR /repo
+
+# pnpm validates every workspace importer against the frozen lockfile, even when
+# installation is filtered to the frontend. Copy manifests before source files
+# so dependency installation remains cacheable.
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY be/package.json be/
+COPY contracts/package.json contracts/
+COPY fe/package.json fe/
+COPY packages/shared/package.json packages/shared/
+
+RUN pnpm install --frozen-lockfile --filter fe...
+
+COPY fe/ fe/
+
+# Vite replaces these values at build time. Never pass secrets through them.
+ARG VITE_API_BASE_URL=/api/v1
+ARG VITE_PREDICTION_EVENTS_ADAPTER=http
+ARG VITE_AUTH_ADAPTER=http
+ARG VITE_CHAIN_ID=31337
+ARG VITE_CHAIN_RPC_URL=
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
+    VITE_PREDICTION_EVENTS_ADAPTER=${VITE_PREDICTION_EVENTS_ADAPTER} \
+    VITE_AUTH_ADAPTER=${VITE_AUTH_ADAPTER} \
+    VITE_CHAIN_ID=${VITE_CHAIN_ID} \
+    VITE_CHAIN_RPC_URL=${VITE_CHAIN_RPC_URL}
+
+RUN pnpm --filter fe build
+
+FROM nginx:1.28-alpine AS runtime
+
+# Allow nginx's unprivileged account to bind the deployment contract's port 80.
+# All writable nginx paths are redirected to /tmp in nginx.conf.
+RUN apk add --no-cache libcap \
+    && setcap 'cap_net_bind_service=+ep' /usr/sbin/nginx \
+    && rm -rf /usr/share/nginx/html/*
+
+COPY fe/nginx.conf /etc/nginx/nginx.conf
+COPY --from=build /repo/fe/dist/ /usr/share/nginx/html/
+
+USER nginx
+EXPOSE 80
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=6 \
+  CMD wget -q --spider http://127.0.0.1/ || exit 1
+
+CMD ["nginx", "-g", "daemon off;"]
