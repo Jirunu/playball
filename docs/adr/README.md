@@ -15,6 +15,8 @@
 | [0001](./0001-architecture.md) | 모듈러 모놀리스와 인덱서·프로젝션 구조 | 승인 |
 | [0002](./0002-indexer-single-writer.md) | 온체인 데이터의 단일 기록자는 인덱서 | 승인 |
 | [0003](./0003-public-testnet.md) | 퍼블릭 테스트넷은 Sepolia | 승인 |
+| [0004](./0004-request-validation.md) | HTTP 경계는 DTO 클래스와 봉투 데코레이터로 표현한다 | 승인 |
+| [0005](./0005-closed-point-token.md) | 클로즈드 포인트 토큰은 표준 ERC20 을 세 곳에서 비튼다 | 승인 |
 
 ## 쓰는 법
 
