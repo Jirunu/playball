@@ -17,7 +17,13 @@ export const WATCHED_EVENTS = [
 
 // Json 컬럼도 PostgreSQL BIGINT 도 uint256 을 담지 못한다.
 // 여기서 string 으로 바꾸는 것이 chain.port.ts 가 약속한 정규화다.
-function toJsonSafeArgs(parsed: LogDescription): Record<string, unknown> {
+//
+// export 하는 이유: 목 어댑터 픽스처가 **같은 함수**로 왕복 검증한다(S15P21A503-158).
+// 정규화 로직을 테스트가 따로 구현하면 "픽스처가 진짜와 같다" 는 증명이 무의미해진다 —
+// 두 벌이 나란히 틀릴 수 있기 때문이다. 로직을 옮기지 않고 노출만 한다.
+export function toJsonSafeArgs(
+  parsed: LogDescription,
+): Record<string, unknown> {
   const args: Record<string, unknown> = {};
 
   parsed.fragment.inputs.forEach((input, i) => {
