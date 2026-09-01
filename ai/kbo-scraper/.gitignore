@@ -4,3 +4,15 @@ __pycache__/
 
 ### VS Code ###
 .vscode/
+
+### Gradle · Eclipse — Kotlin 시절 잔재 ###
+# S15P21A503-218 이 Kotlin 을 Python 으로 옮겼지만, 그 전에 만들어진 빌드 산출물이
+# 로컬에 남는다. IDE(Gradle·Java 확장)가 프로젝트를 열면 다시 생기기도 한다.
+#
+# 무시하지 않으면 `git add .` 한 번에 Gradle 캐시가 통째로 커밋된다.
+# build/ 는 루트 .gitignore 가 이미 잡고 있고, 아래 둘은 어디에도 없어서 추가했다.
+#
+#   .gradle/  Gradle 캐시 (체크섬·파일해시·실행이력). 항상 재생성된다
+#   bin/      Eclipse 출력 폴더. 소스 사본이 들어 있지만 원본은 위 커밋 이력에 있다
+.gradle/
+bin/
