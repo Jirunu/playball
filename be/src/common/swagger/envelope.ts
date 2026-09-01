@@ -1,0 +1,97 @@
+import { applyDecorators, Type } from '@nestjs/common';
+import { ApiExtraModels, ApiResponse, getSchemaPath } from '@nestjs/swagger';
+import { ApiProperty } from '@nestjs/swagger';
+import { ERROR_CODES } from '../errors/codes';
+
+// 이 파일이 존재하는 이유.
+//
+// 컨트롤러는 `{ db: 'ok' }` 를 반환하지만 실제로 나가는 응답은
+// `{ success: true, data: { db: 'ok' } }` 다 — ResponseInterceptor 가 전역으로 감싸기 때문이다.
+// Swagger 는 컨트롤러의 반환 타입만 보므로, 아무것도 하지 않으면 문서에 `{ db: 'ok' }` 라고 적힌다.
+// **틀린 문서는 없는 문서보다 나쁘다** — 프론트가 그걸 믿고 `response.db` 를 읽으면 undefined 다.
+//
+// 엔드포인트마다 스키마를 손으로 쓰면 30개에 같은 코드를 30번 쓰게 되고 봉투가 바뀌면 30군데를
+// 고쳐야 한다. 그래서 봉투를 여기 한 곳에 두고 데코레이터로 붙인다.
+
+/**
+ * 에러 응답 본문.
+ *
+ * 팀 API 컨벤션은 `details` 와 `requestId` 도 요구하지만 백엔드에 아직 없다.
+ * 프론트(`fe/src/app/types.ts`)도 그 둘을 optional 로 두고 기다리는 중이다.
+ * 에러 체계 정비(코드 카탈로그·상태코드 역산 제거·409/422·requestId)는 별도 티켓이며,
+ * 그때 이 클래스에 필드를 더하면 문서가 함께 따라온다.
+ */
+export class ApiErrorBody {
+  @ApiProperty({
+    description: '에러 코드. 화면 분기는 message 가 아니라 이 값으로 한다.',
+    enum: Object.values(ERROR_CODES),
+    example: ERROR_CODES.NOT_FOUND,
+  })
+  code!: string;
+
+  @ApiProperty({
+    description:
+      '사람이 읽는 설명. 5xx 는 내부 정보를 흘리지 않으려고 비워서 보낸다.',
+    required: false,
+    example: '요청한 리소스를 찾을 수 없습니다.',
+  })
+  message?: string;
+}
+
+export class ApiErrorResponse {
+  @ApiProperty({ example: false })
+  success!: false;
+
+  @ApiProperty({ type: ApiErrorBody })
+  error!: ApiErrorBody;
+}
+
+/**
+ * 성공 응답을 `{ success: true, data: <model> }` 로 문서화한다.
+ *
+ * @example
+ * ```ts
+ * @Get()
+ * @ApiEnvelope(HealthResponseDto, { description: 'DB 연결까지 확인한다' })
+ * check(): Promise<HealthResponseDto> { ... }
+ * ```
+ */
+export function ApiEnvelope<TModel extends Type<unknown>>(
+  model: TModel,
+  options?: { status?: number; description?: string },
+) {
+  return applyDecorators(
+    // getSchemaPath 로 참조하려면 모델이 문서에 등록돼 있어야 한다.
+    // 컨트롤러가 이 타입을 직접 반환하지 않으므로(인터셉터가 감싼다) 자동 수집이 안 된다.
+    ApiExtraModels(model),
+    ApiResponse({
+      status: options?.status ?? 200,
+      description: options?.description,
+      schema: {
+        allOf: [
+          {
+            properties: {
+              success: { type: 'boolean', enum: [true] },
+            },
+            required: ['success'],
+          },
+          {
+            properties: { data: { $ref: getSchemaPath(model) } },
+            required: ['data'],
+          },
+        ],
+      },
+    }),
+  );
+}
+
+/**
+ * 실패 응답을 문서에 추가한다. 한 엔드포인트에 여러 번 붙일 수 있다.
+ *
+ * @example `@ApiErrorEnvelope(400, '형식이 올바르지 않다')`
+ */
+export function ApiErrorEnvelope(status: number, description: string) {
+  return applyDecorators(
+    ApiResponse({ status, description, type: ApiErrorResponse }),
+  );
+}
