@@ -35,6 +35,18 @@ export default function SignupFlow() {
     setInformation((current) => updateSignupInformation(current, field, value))
   }
 
+  /**
+   * 지갑 주소가 바뀌면 서명을 버린다.
+   *
+   * 서명은 특정 주소에 묶인 값이다. 2단계로 돌아가 다른 계정을 연결하고도 예전 서명을
+   * 들고 제출하면, 서버가 서명에서 복구한 주소와 요청의 주소가 달라 거절한다.
+   * 그 실패는 가입 제출에서야 드러나고 원인이 화면에 남아 있지 않다.
+   */
+  const handleWalletConnected = (address: string | null) => {
+    if (address !== walletAddress) setSignature(null)
+    setWalletAddress(address)
+  }
+
   return (
     <section className="mx-auto w-full max-w-xl space-y-8" aria-labelledby="signup-heading">
       <header className="space-y-3">
@@ -80,7 +92,7 @@ export default function SignupFlow() {
         {currentStep === 'wallet' ? (
           <SignupWalletStep
             onBack={() => setCurrentStep('information')}
-            onConnected={setWalletAddress}
+            onConnected={handleWalletConnected}
             onContinue={() => setCurrentStep('signature')}
             walletAddress={walletAddress}
           />
