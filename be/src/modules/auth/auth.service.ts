@@ -1,10 +1,17 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { AvailabilityField } from './dto/availability.query.dto';
+import { issueWalletChallenge, type WalletChallenge } from './wallet-challenge';
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // ConfigModule 이 isGlobal 이라 auth.module.ts 에 import 를 더할 필요가 없다.
+    private readonly config: ConfigService<Env, true>,
+  ) {}
 
   /**
    * 해당 값으로 가입한 사람이 이미 있는지 본다.
@@ -31,5 +38,22 @@ export class AuthService {
           });
 
     return found === null;
+  }
+
+  /**
+   * 지갑 소유권 챌린지를 발급한다 (Slice 0.1.3).
+   *
+   * **DB 를 만지지 않는다.** 저장소 없는 stateless 논스라 발급 기록을 남기지 않는다 —
+   * 논스 자체가 HMAC 으로 발급 근거를 들고 다닌다. 자세한 설계는 `wallet-challenge.ts` 에 있다.
+   *
+   * 이 주소로 이미 가입한 사람이 있는지 **여기서 보지 않는다.** 소유권 증명과 중복 판정은
+   * 다른 문제이고, 발급 단계에서 "이미 가입된 지갑" 을 알려주면 지갑 주소로 가입 여부를
+   * 캐낼 수 있다. 그 판정은 가입(169)이 DB UNIQUE 로 한다.
+   */
+  issueWalletNonce(walletAddress: string): WalletChallenge {
+    return issueWalletChallenge(
+      this.config.get('WALLET_CHALLENGE_SECRET', { infer: true }),
+      walletAddress,
+    );
   }
 }
