@@ -479,7 +479,7 @@ CI 의 `before_script` 순서(`pnpm i` → `pnpm generate` → `pnpm build`)를 
 | 8 | `pnpm --filter be test` (단위) | **84 passing / 6 suites** |
 | 9 | `pnpm --filter @app/shared test` | **35 passing / 3 suites** |
 | 10 | `pnpm depcruise` | **위반 0** (73 modules, 190 dependencies) |
-| 11 | `pnpm --filter be test:e2e` | ⚠️ **실행하지 못함** — §3-4 |
+| 11 | `pnpm --filter be test:e2e` | **12 passed / 8 todo, 실패 0** — §3-4 |
 
 5번의 첫 케이스가 "`abi/*.json` 이 컴파일 산출물과 같다" 이다. `clean` 후 재컴파일한
 산출물과 커밋 대기분을 deep-equal 로 비교하며 통과했으므로, **커밋할 ABI 는 CI 가 빌드할
@@ -505,38 +505,29 @@ solc `0.8.28` + optimizer runs 200 이다.)
 추정이 맞은 이유는 우연이 아니다. `-153` 은 `-176`·`-190` 티켓 설명문에서 인자 구성을 읽었고,
 이 티켓은 같은 티켓 + ERD v4.3 에서 타입 폭을 읽었다. 같은 출처를 봤다.
 
-### 3-4. ⚠️ e2e 를 실행하지 못했다 — 로컬 Docker 가 내려가 있다
+### 3-4. e2e — 통과
 
-**이것이 이 작업에서 실행하지 못한 유일한 검증이다.**
+e2e 스위트 셋(`app.e2e-spec.ts` · `indexer.integration-spec.ts` · `replay.integration-spec.ts`)이
+PostgreSQL 을 요구한다. CI 와 같은 순서로 준비하고 돌렸다.
 
 ```
-ECONNREFUSED   localhost:5443 (db-test) · localhost:5442 (db)
-docker ps → failed to connect to the docker API ... daemon is running?
+pnpm infra:up                                        (db 5442 · db-test 5443)
+DATABASE_URL=…@localhost:5443/app_test prisma migrate deploy
+pnpm --filter be test:e2e
+  → Test Suites: 3 passed, 3 total
+  → Tests: 8 todo, 12 passed, 20 total   (실패 0)
 ```
 
-e2e 스위트 셋 중 `app.e2e-spec.ts` 와 `indexer.integration-spec.ts` 가 PostgreSQL 을 요구하는데,
-작업 중 Docker Desktop 이 종료돼 `pnpm infra:up` 으로 띄운 컨테이너가 사라졌다.
-Docker 데몬 자체가 죽어 있어 다시 띄우지 못했다.
+**`CHAIN_TESTS=off` 는 더 이상 필요 없다.** 로컬 체인을 요구하던
+`be/test/rpc-chain.integration-spec.ts` 가 develop 에서 사라졌다(`-226` 인덱서 통합 테스트 복구).
+플래그 없이 돌려도 결과가 같다.
 
-네 번째 스위트 `rpc-chain.integration-spec.ts` 는 **로컬 체인**을 따로 요구하고, 없으면
-의도적으로 실패한다.
+`infra/docker-compose.yml` 의 `chain` 서비스는 `profiles: [chain]` 이라 기본 `pnpm infra:up`
+으로는 뜨지 않는다. 지금 8545 를 물고 있는 컨테이너는 포트가 호스트로 열려 있지 않지만,
+**요구하는 테스트가 없으므로 이번 검증에 영향이 없다.**
 
-> 이 스위트는 실제 노드를 요구한다. 체인이 없으면 기본적으로 실패한다 —
-> 조용히 건너뛰면 초록으로 보이고, 그러면 아무도 안 돌리는 테스트가 된다.
-> 노드를 띄울 수 없는 환경(CI)은 `CHAIN_TESTS=off` 로 명시적으로 꺼야 한다.
-
-**내 변경이 e2e 경로에 닿지 않는다는 근거** — 이번에 만진 백엔드 파일은
-`rpc-admin-tx.adapter.spec.ts` · `rpc-chain.adapter.spec.ts` 둘뿐이고 **모두 `be/src/` 안의
-단위 테스트**다. e2e 설정(`test/jest-e2e.json`)이 도는 범위는 `be/test/` 이고, 그 안의
-파일은 하나도 건드리지 않았다. 실패한 케이스도 전부 DB 연결 오류다.
-
-참고로 Docker 가 살아 있던 작업 초반(rebase 전)에는 `CHAIN_TESTS=off` 로 e2e 가 통과했다
-(3 passed / 1 skipped, 실패 0). 다만 그때는 rebase 이전 코드였으므로 **지금 상태에 대한
-근거로 쓰지 않는다.**
-
-**CI 가 이 공백을 메운다.** `.gitlab-ci.yml` 이 `db-test` 서비스를 띄우고
-`prisma migrate deploy` 까지 한 뒤 e2e 를 돌린다. MR 본문에 이 사실을 적어 리뷰어가
-CI 결과를 확인하도록 했다.
+> 작업 도중 한 번은 Docker 가 내려가 있어 이 절을 "실행하지 못함" 으로 적었다가,
+> 컨테이너를 다시 띄운 뒤 실제로 돌려 통과를 확인하고 고쳤다.
 
 ### 3-5. 그 외 확인
 
@@ -620,8 +611,14 @@ export const ADMIN_FUNCTIONS = [
   각 컨트랙트의 `_stub()` 주석에 "본문을 채우면 이 함수는 사라진다" 고 적어 뒀다.
 - **실체인 검증을 하지 않았다.** 배포해서 실제로 트랜잭션을 보내 본 적이 없다.
   모든 함수가 되돌리므로 지금 할 수 있는 것도 없다. `-159`·`-160` 의 몫이다.
-- **`RejectReason` 뒤 4종은 티켓 근거가 없다.** 서명 검증이 배치 안에서 실패할 수 있다는
-  판단으로 넣었고 사용자 확인을 받았다. `-184` 구현 시 불필요하면 줄여도 된다
+- **`RejectReason` 의 숫자 코드는 아직 확정이 아니다.** 이름 4종은 `packages/shared` 의
+  `REJECT_REASONS` 와 맞췄지만, 공유 패키지 주석이 "그 번호는 `-184` 가 정한다" 고 못 박았다.
+  지금 선언 순서는 그 결정의 **입력이지 확정이 아니다.** 이벤트 인자가 `uint8` 이라
+  순서가 바뀌어도 ABI 는 그대로다 — 다만 이미 쌓인 로그가 있으면 의미가 변하므로,
+  실제 방출이 시작된 뒤에는 **뒤에만 추가**해야 한다
+- **서명 검증 실패의 사유 코드가 없다.** 배치 안에서 서명·논스·만료 검증이 실패하는 경우를
+  `RejectReason` 에 넣지 않았다(가이드가 4종만 정했다). `-184` 가 그 항목들을 어떻게 알릴지
+  — 코드를 늘릴지, 아예 배치에서 제외할지 — 정해야 한다
   (**뒤에서만** 줄여야 한다 — 순서가 바뀌면 쌓인 로그의 의미가 변한다).
 - **`abi/` 갱신을 잊는 사고는 막았다.** `.sol` 만 고치고 `export-abi` 를 잊으면
   컨트랙트 테스트의 "ABI 가 컴파일 산출물과 같다" 가 잡는다.
