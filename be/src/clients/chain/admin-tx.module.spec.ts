@@ -17,7 +17,7 @@ const HARDHAT_ADDRESS = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
 const BASE = {
   DATABASE_URL: 'postgresql://test:test@localhost:5443/app_test',
   AI_ADAPTER: 'fallback',
-  BETTING_CLOSE_BUFFER_MS: '15000',
+  CLOSE_MARGIN_SECONDS: '15',
   WALLET_CHALLENGE_SECRET: 'test-only-wallet-challenge-secret-not-a-real-value',
   JWT_SECRET: 'test-only-jwt-secret-not-a-real-value-do-not-reuse',
 };
