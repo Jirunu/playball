@@ -14,7 +14,7 @@
 //    시드 이벤트에 대응하는 온체인 이벤트가 존재하지 않는다.
 //    185 구현 후 시드 이벤트에 실제 베팅을 걸면 릴레이어 제출이 revert 한다.
 import 'dotenv/config';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { scryptSync, timingSafeEqual } from 'node:crypto';
 
 import { PrismaPg } from '@prisma/adapter-pg';
 import {
@@ -25,6 +25,7 @@ import {
 import { HDNodeWallet, Mnemonic } from 'ethers';
 
 import { PrismaClient } from '../src/generated/prisma/client';
+import { hashPassword } from '../src/modules/auth/password';
 
 // ─────────────────────────────────────────────────────────────
 // 상수
@@ -46,9 +47,6 @@ const USER_COUNT = 5;
 /** 로컬 개발 전용 공통 비밀번호. 시드 계정 전부 이 값으로 로그인한다. */
 const COMMON_PASSWORD = 'password1234!';
 
-/** scrypt 파라미터. N=16384 는 Node 기본 maxmem(32MB) 안에 들어가는 값이다. */
-const SCRYPT = { N: 16384, r: 8, p: 1, keyLength: 64 } as const;
-
 const LOCAL_CHAIN_ID = 31337;
 
 const MINUTE = 60_000;
@@ -59,30 +57,16 @@ const DAY = 24 * HOUR;
 // 유틸
 // ─────────────────────────────────────────────────────────────
 
+// 해시 함수는 `src/modules/auth/password.ts` 것을 그대로 쓴다 (S15P21A503-169).
+// 예전에는 여기 복사본이 있었는데, **포맷이 어긋나도 에러가 나지 않는다** — 가입은 성공하고
+// 로그인만 안 되므로 원인을 찾기 어렵다. 한 함수를 공유하면 어긋날 수가 없다.
+
 /**
- * scrypt 해시. 포맷은 `scrypt$N$r$p$salt$hash` 로 파라미터를 함께 저장한다 —
- * 나중에 강도를 올려도 기존 해시를 검증할 수 있어야 하기 때문이다.
- * 169(회원가입)·170(로그인)이 같은 포맷을 쓴다.
+ * 저장된 해시로 평문을 검증한다. 비교는 반드시 timingSafeEqual 로 한다.
+ *
+ * 아래 자체 점검(`main`)에서만 쓰는 로컬 구현이다. 서버 쪽 검증은 로그인(170)이
+ * `password.ts` 에 자기 것으로 더한다 — 지금 거기 두면 호출자가 없다.
  */
-function hashPassword(plain: string): string {
-  const salt = randomBytes(16);
-  const derived = scryptSync(plain, salt, SCRYPT.keyLength, {
-    N: SCRYPT.N,
-    r: SCRYPT.r,
-    p: SCRYPT.p,
-  });
-
-  return [
-    'scrypt',
-    SCRYPT.N,
-    SCRYPT.r,
-    SCRYPT.p,
-    salt.toString('base64'),
-    derived.toString('base64'),
-  ].join('$');
-}
-
-/** 저장된 해시로 평문을 검증한다. 비교는 반드시 timingSafeEqual 로 한다. */
 function verifyPassword(plain: string, stored: string): boolean {
   const [scheme, n, r, p, salt, hash] = stored.split('$');
   if (scheme !== 'scrypt') return false;
