@@ -34,9 +34,9 @@
 
 * **ChainEvents (원장):** 절대 수정되거나 지워지지 않는 영구적인 원본 기록입니다.
 * **IndexerCursor (책갈피):** 어디까지 읽었는지 기억합니다.
-* **DemoItems (프로젝션):** 고객이 보기 편하게 미리 계산해 둔 '통계/결과' 테이블입니다.
+* **프로젝션:** 고객이 보기 편하게 미리 계산해 둔 '통계/결과' 테이블입니다. 체인에서 유래한 값은 인덱서만 씁니다 — `betting_events` · `betting_options`, 그리고 `bets` · `point_transactions` 의 이행 결과 컬럼이 여기 해당합니다.
 
-### 3. API 영역 (Demo Module)
+### 3. API 영역 (modules/)
 
 * **역할:** 고객(프론트엔드)이 데이터를 달라고 하면 꺼내서 보여주는 '매장 직원'입니다.
 * **특징:** 오직 DB(프로젝션)를 **읽기(Read)** 만 할 수 있습니다. 절대로 이 영역에서 DB의 데이터를 직접 수정해서는 안 됩니다. (아키텍처 규칙)
@@ -58,9 +58,15 @@
 | **멱등성** | 같은 이벤트를 두 번 흘려도 결과가 같다 | 서버가 재시작할 때마다 카운트가 부풀어 오른다 |
 | **순서 보존** | 같은 블록 안에서는 `logIndex` 오름차순 | 재계산(Replay) 결과가 원래와 달라진다 |
 | **확정 블록** | 체인 머리보다 `CHAIN_CONFIRMATIONS` 만큼 뒤에서 따라간다 | 되돌려진 블록(리오그)의 이벤트를 진짜로 착각한다 |
+| **커서는 주소별, 트랜잭션은 하나** | 감시 주소마다 커서가 하나씩 있고, 한 틱이 그 커서 전부를 같은 트랜잭션에서 전진시킨다 | 커서를 따로 커밋하면 정산(마켓)과 잔액(토큰)이 다른 시점에 반영되어 화면이 서로 어긋난다 |
 
 멱등성은 DB 제약으로 강제됩니다.  
 — `ChainEvents` 에 `(chainId, txHash, logIndex)` 유니크 제약이 걸려 있어, 같은 로그는 두 번 들어갈 수 없습니다.
+
+**순서 보존에는 전제가 있습니다.**  
+— 폴러는 **한 틱에서 읽어 온 이벤트끼리만** `(blockNumber, logIndex)` 로 정렬합니다. 블록 *사이* 순서까지 원장과 같으려면 **감시 주소들의 커서가 나란히 전진해야** 합니다.
+— 배포 블록이 달라서 커서가 다른 것은 **안전합니다.** 뒤처진 구간에는 그 주소의 이벤트가 없기 때문입니다.
+— 하지만 **돌고 있는 인덱서에 감시 주소를 추가하면 깨집니다.** 새 주소의 옛 블록 이벤트가 이미 처리된 최신 블록 뒤에 실행되는데, Replay 는 원장을 전역 정렬해 읽으므로 두 결과가 갈립니다. **주소를 추가했다면 Replay 를 돌려야 합니다.**
 
 ---
 
@@ -69,7 +75,9 @@
 ```
 be/src/
 ├── clients/chain/          체인과 말하는 유일한 통로
-│   ├── chain.port.ts         인터페이스 (인덱서는 이것만 안다)
+│   ├── chain.port.ts         읽기 인터페이스 + 감시 주소 토큰
+│   ├── admin-tx.port.ts      쓰기 인터페이스 (관리자 직접 전송)
+│   ├── watched-events.ts     읽는 이벤트 이름과 ABI 조각
 │   └── adapters/             구현체 — mock / rpc
 ├── indexer/                온체인 데이터를 쓰는 유일한 곳
 │   ├── indexer.service.ts    폴러 본체 (tick)
@@ -77,7 +85,7 @@ be/src/
 │   ├── handlers/             이벤트별 통계 갱신 규칙
 │   └── replay/               재계산 CLI
 ├── modules/                기능 슬라이스 (읽기 전용)
-│   └── demo/                 controller → service → prisma
+│   └── <슬라이스>/            controller → service → prisma
 └── common/                 공통 배선
     ├── config/               환경변수 검증 (zod)
     ├── interceptors/         응답 봉투
@@ -93,6 +101,10 @@ be/src/
 
 전역 프리픽스는 `/api/v1` 입니다. **모든 응답은 같은 봉투에 담깁니다.**
 
+> 📘 **API 문서는 서버를 띄우면 [`/api/v1/docs`](http://localhost:3000/api/v1/docs) 에서 볼 수 있습니다.**
+> 엔드포인트 목록·요청·응답 모양이 코드에서 자동으로 생성되고, 브라우저에서 바로 호출해 볼 수 있습니다.
+> 아래 표는 사람이 관리하므로 어긋날 수 있습니다 — **다르면 `/docs` 쪽이 맞습니다.**
+
 ### 성공
 
 ```json
@@ -105,33 +117,62 @@ be/src/
 { "success": false, "error": { "code": "NOT_FOUND", "message": "..." } }
 ```
 
-| 코드 | HTTP |
-|---|---|
-| `INVALID_REQUEST` | 400 |
-| `UNAUTHORIZED` | 401 |
-| `FORBIDDEN` | 403 |
-| `NOT_FOUND` | 404 |
-| `INTERNAL_ERROR` | 5xx |
+**화면 분기는 HTTP 상태가 아니라 `code` 로 합니다.** 상태 400 하나에 여러 사유가 섞이기 때문입니다.
+
+검증 실패에는 `details` 가 함께 옵니다.
+
+```json
+{ "success": false,
+  "error": { "code": "VALIDATION_FAILED",
+             "message": "입력값이 올바르지 않습니다.",
+             "details": [{ "field": "value", "reasons": ["value should not be empty"] }] } }
+```
+
+아래는 **공통 코드**입니다. 도메인 코드는 **그 코드를 실제로 던지는 기능이 생길 때**
+`be/src/common/errors/codes.ts` 에 추가됩니다. 이름 규칙은 정해져 있지 않습니다 —
+자세한 사정은 `codes.ts` 주석에 있습니다.
+
+| 코드 | HTTP | 언제 |
+|---|---|---|
+| `INVALID_REQUEST` | 400 | 요청이 잘못됐지만 필드 단위로 특정되지 않을 때 |
+| `VALIDATION_FAILED` | 400 | DTO 검증 실패. `details` 에 필드별 사유가 있다 |
+| `UNAUTHORIZED` | 401 | |
+| `FORBIDDEN` | 403 | |
+| `NOT_FOUND` | 404 | |
+| `CONFLICT` | 409 | |
+| `UNPROCESSABLE_ENTITY` | 422 | |
+| `TOO_MANY_REQUESTS` | 429 | |
+| `INTERNAL_ERROR` | 5xx | |
 
 > `5xx` 는 내부 메시지를 클라이언트로 흘리지 않습니다. `message` 가 비어 있는 것이 정상입니다.
+>
+> 위 표의 HTTP 열은 **던진 쪽이 코드를 명시하지 않았을 때의 폴백**입니다. 도메인 예외는
+> `AppException` 으로 코드를 직접 실어 던지므로 이 표를 거치지 않습니다.
+>
+> `error.requestId` 는 아직 없습니다 — S15P21A503-232 에서 붙습니다.
 
 ### 현재 열려 있는 엔드포인트
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | `GET` | `/api/v1/health` | DB 연결까지 확인 (`{ "db": "ok" }`) |
-| `GET` | `/api/v1/demo/items` | 프로젝션 조회 — 워킹 스켈레톤 검증용 |
+| `GET` | `/api/v1/auth/availability` | 아이디·닉네임 사용 가능 여부 (`?field=loginId\|nickname&value=`) |
+| `POST` | `/api/v1/auth/wallet-nonce` | 지갑 소유권 챌린지 발급. 저장소 없는 논스 + 서명할 문구 (만료 5분) |
+
+워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152).
+
+**이 표는 "무엇이 있는가" 목록이고, 요청·응답의 상세 모양은 `/api/v1/docs` 가 원본입니다.**
+서버를 띄우지 않고 저장소만 읽는 경우(MR 리뷰·구조 파악)를 위해 목록은 여기 남겨 둡니다.
+엔드포인트당 한 줄이라 유지비가 거의 없습니다. 응답 봉투 형태는 아래와 같습니다.
 
 ```jsonc
-// GET /api/v1/demo/items
 {
   "success": true,
   "data": [
     {
-      "id": "0x6974656d2d310000…",   // bytes32 를 hex 그대로
-      "committedCount": 3,
-      "lastBlock": "13",              // 숫자가 아니라 문자열
-      "updatedAt": "2026-08-27T03:50:17.327Z"
+      "id": "42",                     // ID 도 문자열로 통일
+      "amount": "1000",               // 금액은 최소 단위 문자열
+      "closesAt": "2026-08-27T03:50:17.327Z"
     }
   ]
 }
@@ -183,14 +224,23 @@ Number("9007199254740993")  // → 9007199254740992   ← 틀렸는데 에러가
 | `CHAIN_ADAPTER` | — | **필수** · `mock` \| `rpc` |
 | `CHAIN_ID` | `31337` | 로컬 hardhat |
 | `CHAIN_RPC_URL` | — | `rpc` 일 때 필수 |
-| `CHAIN_CONTRACT_ADDRESS` | — | `rpc` 일 때 필수 |
+| `CHAIN_MARKET_ADDRESS` | — | `rpc` 일 때 필수 · PredictionMarket. 인덱서가 읽고 관리자가 쓴다 |
+| `CHAIN_POINT_TOKEN_ADDRESS` | — | `rpc` 일 때 필수 · PointToken. **마켓 주소와 달라야 한다** |
+| `CHAIN_ADMIN_PRIVATE_KEY` | — | `rpc` 일 때 필수 · `createEvent`·`settle`·`cancel`·민팅 |
+| `CHAIN_RELAYER_PRIVATE_KEY` | — | `rpc` 일 때 필수 · 배치 제출. **관리자 키와 달라야 한다** |
 | `CHAIN_CONFIRMATIONS` | `5` | **로컬은 0** — 아래 참고 |
 | `INDEXER_POLL_MS` | `3000` | 폴링 주기 (최소 500) |
 | `INDEXER_BATCH_BLOCKS` | `500` | 한 번에 읽는 블록 수 |
+| `CLOSE_MARGIN_SECONDS` | — | **필수 · 기본값 없음** · 초 단위. 로컬 15 / Sepolia 60 — 아래 참고 |
+| `WALLET_CHALLENGE_SECRET` | — | **필수** · 32자 이상. `JWT_SECRET` 과 달라야 한다 |
+| `JWT_SECRET` | — | **필수** · 32자 이상 |
 | `AI_ADAPTER` | — | **필수** · `http` \| `fallback` |
 | `AI_BASE_URL` | — | `http` 일 때 필요 |
 | `AI_TIMEOUT_MS` | `3000` | |
 | `NOTI_ADAPTER` | `console` | |
+
+> 개인키·시크릿은 `.env` 에만 둡니다. `.env` 는 gitignore 되고, `.env.example` 과 `.env.test` 는
+> 커밋되므로 **실값을 적지 않습니다.** 시크릿 생성은 `openssl rand -hex 32`.
 
 앱이 읽지 않고 **도구가 읽는** 값도 둘 있습니다. 표에 없다고 빼먹지 마세요.
 
@@ -210,6 +260,26 @@ hardhat 로컬 노드는 **트랜잭션이 있을 때만 블록을 만듭니다.
 ```
 
 이벤트가 쌓여 있어도 한 건도 처리되지 않고, **에러도 나지 않습니다.** 로컬 체인은 리오그가 없으니 뒤에서 따라갈 이유 자체가 없습니다.
+
+### ⚠️ `CLOSE_MARGIN_SECONDS` — 기본값이 없는 이유
+
+**화면 마감 = `closesAt` − 이 값** 입니다. 베팅 접수는 화면 마감까지만 받고, 그 시점에 남은 대기 건을 편성 조건 무시하고 즉시 강제 제출합니다.
+
+왜 이런 구조인가 — 베팅은 서명을 모아 배치로 보냅니다. 마감 직전에 접수된 건은 배치가 편성돼 체인에 도착하는 사이에 온체인 마감이 지나버릴 수 있고, 그러면 **컨트랙트가 그 건들을 전부 거절합니다.** 여유를 두고 미리 접수를 닫으면 배치가 도착할 때 아직 `closesAt` 이전이라 정상 수용됩니다.
+
+> 대안 — 컨트랙트가 "백엔드가 마감 전에 접수했다"는 주장을 믿게 하는 방식 — 은 채택하지 않았습니다. 백엔드가 마감 후 베팅을 끼워넣을 수 있게 되어 온체인 신뢰성이 무너집니다.
+
+`CHAIN_CONFIRMATIONS` 와 **같은 종류의 함정**이라 기본값을 두지 않았습니다. 환경마다 맞는 값이 다르고, 틀려도 아무 에러 없이 조용히 오작동합니다.
+
+| 값 | 증상 |
+|---|---|
+| 너무 작다 | 마감 직전 베팅이 거절된다. **강제 제출 경로가 한 번도 안 밟혀** 시연 당일 처음 실행된다 |
+| 너무 크다 | "화면은 마감인데 체인은 한참 열려 있는" 구간이 길어진다 |
+
+```
+로컬(hardhat, 즉시 채굴)          15
+Sepolia(블록 12초 + 재전송 여지)   60
+```
 
 ---
 
@@ -258,15 +328,28 @@ pnpm chain:deploy:demo
 
 지금 코드에는 **워킹 스켈레톤 검증용 임시 산출물**이 섞여 있습니다. 실제 슬라이스(참여·정산) 개발이 시작되면 정리 대상입니다.
 
-| 대상 | 무엇 |
-|---|---|
-| `be/src/modules/demo/` | 데모 API |
-| `be/src/indexer/handlers/demo-committed.handler.ts` | 데모 핸들러 |
-| `DemoItem` 모델 | 데모 프로젝션 테이블 |
-| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 |
-| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 |
-
 이것들은 기능이 아니라 **아키텍처가 실제로 동작하는지 확인하는 리트머스지**입니다. "체인 이벤트 하나가 API 응답까지 도달한다" 를 증명하고 나면 역할이 끝납니다.
+
+| 대상 | 무엇 | 상태 |
+|---|---|---|
+| `be/src/modules/demo/` | 데모 API | ✅ 제거 (S15P21A503-152) |
+| `be/src/indexer/handlers/demo-committed.handler.ts` | 데모 핸들러 | ✅ 제거 (S15P21A503-152) |
+| `DemoItem` 모델 | 데모 프로젝션 테이블 | ✅ 제거 (S15P21A503-152) |
+| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 | 남음 — 실제 컨트랙트 작업 때 |
+| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 | 남음 — 실제 컨트랙트 작업 때 |
+
+### 보류된 통합 테스트
+
+데모 프로젝션이 사라지면서 **검증 대상을 잃은 통합 테스트 두 개**가 있습니다. 지우지 않고 `it.todo` + 원본 주석 형태로 남겨 뒀습니다.
+
+| 파일 | 무엇을 지키던 것인가 |
+|---|---|
+| `be/test/indexer.integration-spec.ts` | 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션에서 함께 일어남 |
+| `be/test/replay.integration-spec.ts` | replay 가 폴러 결과를 재현 · 멱등 · 망가진 프로젝션 복구 · 커서 불변 · 블록 순서 정렬 |
+
+**첫 실제 프로젝션 핸들러(`EventCreated`)를 만드는 사람이 되살립니다.** 목 어댑터 배선, `safeHead = latest − CHAIN_CONFIRMATIONS` 산수, 원장을 블록 역순으로 직접 INSERT 해 정렬 로직을 검증하는 트릭이 그대로 들어 있어서, 백지에서 다시 쓰는 것보다 쌉니다. `emit()` 의 `eventName`·`args` 와 프로젝션 단언만 갈아끼우면 됩니다.
+
+> `HANDLERS` 가 비어 있고 `resetProjections` 가 no-op 인 것도 같은 이유입니다. 거짓이 아니라 **지금 프로젝션 핸들러가 정말 0개**라는 사실입니다.
 
 ---
 

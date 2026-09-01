@@ -26,6 +26,11 @@ pnpm generate          # Prisma Client 생성
 pnpm replay            # 프로젝션 재계산
 ```
 
+`pnpm dev` 로 서버를 띄우면 **API 문서가 <http://localhost:3000/api/v1/docs> 에서 열립니다.**
+엔드포인트 목록과 요청·응답 모양이 코드에서 자동 생성되고, "Try it out" 으로 바로 호출해 볼 수 있습니다.
+문서를 손으로 쓰지 않는 대신 **컨트롤러에 데코레이터를 답니다** — 예시는 `common/health/health.controller.ts`,
+봉투 데코레이터는 `common/swagger/envelope.ts` 에 있습니다.
+
 ## 폴더
 
 ```

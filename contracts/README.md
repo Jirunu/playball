@@ -74,8 +74,139 @@ pnpm --filter contracts compile     # 컴파일 + TypeChain 타입 생성
 pnpm --filter contracts test        # 테스트 (매번 새 인메모리 체인에서 실행)
 pnpm --filter contracts typecheck   # 컴파일 후 tsc --noEmit
 pnpm --filter contracts deploy:demo # DemoEmitter 를 로컬 노드(8545)에 배포
+pnpm --filter contracts deploy:local # 도메인 컨트랙트 2개를 로컬 노드(8545)에 배포
+pnpm --filter contracts export-abi  # abi/*.json 갱신 (노드 불필요)
 pnpm --filter contracts clean       # artifacts/ cache/ 정리
 ```
+
+## 도메인 컨트랙트 (스텁)
+
+`PointToken` 과 `PredictionMarket` 이 도메인 컨트랙트입니다.
+**지금은 스텁입니다** — 표면(ABI)만 확정하고 쓰기 함수 본문은 `NotImplemented` 로 되돌립니다
+([S15P21A503-151](https://ssafy.atlassian.net/browse/S15P21A503-151)).
+
+백엔드가 이 표면을 기다리느라 막혀 있어서 계약을 먼저 확정했습니다. 본문은 슬라이스별로 채웁니다.
+
+| 대상 | 티켓 |
+|---|---|
+| `PointToken` 전체 | `-173` (설계 근거 ADR은 `-166`) |
+| `createEvent` | `-176` |
+| `isNonceUsed` (비트맵 논스) | `-183` |
+| `placeBetBatch` | `-184` |
+| `settle` · `cancel` | `-190` |
+| `claimFor` | `-195` |
+| `withdrawFor` | `-198` |
+
+### `abi/` 와 `deployments/` 는 다른 것입니다
+
+| 경로 | 담는 것 | 노드 필요 | 만드는 명령 |
+|---|---|---|---|
+| `abi/<Contract>.json` | **계약 정의.** 주소 없음 | 불필요 | `export-abi` |
+| `deployments/<chainId>.json` | **배포 결과.** 주소·배포블록·배포txHash 포함 | 필요 | `deploy:demo` · `deploy:local` |
+
+백엔드는 둘 다 테스트에서만 읽습니다 (런타임에는 자기 ABI 조각만 들고 돕니다).
+
+- `be/.../rpc-admin-tx.adapter.spec.ts` → `abi/PredictionMarket.json`
+- `be/.../rpc-chain.adapter.spec.ts` → `deployments/31337.json` (DemoEmitter)
+
+**`.sol` 을 고쳤으면 `export-abi` 를 다시 돌려야 합니다.** 잊으면
+`test/PointToken.ts` · `test/PredictionMarket.ts` 의 "ABI 가 컴파일 산출물과 같다" 가 잡습니다.
+
+### 스텁의 테스트가 기능을 보지 않는 이유
+
+확인할 기능이 없습니다. `test/PredictionMarket.ts` 는 **계약**을 지킵니다 —
+관리자 함수 셀렉터 3개, 도메인 이벤트 8종의 `topic0`, `indexed` 배치,
+`stateMutability`, 커스텀 에러 셀렉터를 리터럴로 못 박습니다.
+
+`stateMutability` 를 고정하는 것이 특히 중요합니다. 그것은 JSON ABI 의 일부이고,
+ethers 는 `view`/`pure` 로 선언된 함수를 트랜잭션이 아니라 `eth_call` 로 보냅니다.
+셀렉터가 맞아도 mutability 가 틀리면 전송이 조용히 실패합니다.
+스텁 본문이 전부 `revert` 라서 컴파일러가 `pure` 로 좁히라고 권하는데, 따르면 안 되는 이유입니다
+(`PredictionMarket.sol` 의 `_stub()` 주석 참조).
+
+## 로컬 배포 (도메인 컨트랙트)
+
+[S15P21A503-159](https://ssafy.atlassian.net/browse/S15P21A503-159).
+`PointToken` · `PredictionMarket` 을 로컬 노드에 올려 백엔드가 `CHAIN_ADAPTER=rpc` 로
+전환할 수 있게 합니다.
+
+```powershell
+# 터미널 A — 노드를 띄워 둔 채로
+pnpm chain:node
+
+# 터미널 B — 배포
+pnpm chain:deploy:local
+```
+
+`--network localhost` 가 아니면 스크립트가 **거부합니다.** `hardhat run` 은 네트워크를
+주지 않으면 인메모리 체인에 배포하는데, chainId 가 똑같이 31337 이라 검사로 못 걸러집니다.
+그대로 두면 스크립트가 끝나는 순간 사라지는 체인의 주소를 `deployments/31337.json` 에
+적게 됩니다.
+
+배포가 끝나면 출력된 값을 `be/.env` 에 넣습니다.
+
+```dotenv
+CHAIN_ADAPTER=rpc
+CHAIN_RPC_URL=http://127.0.0.1:8545
+CHAIN_ID=31337
+CHAIN_POINT_TOKEN_ADDRESS=0x...   # 출력에서 복사
+CHAIN_MARKET_ADDRESS=0x...        # 출력에서 복사
+CHAIN_ADMIN_PRIVATE_KEY=0x...     # Account #0 의 키
+CHAIN_RELAYER_PRIVATE_KEY=0x...   # Account #1 의 키
+```
+
+개인키는 **스크립트가 출력하지 않습니다.** `pnpm chain:node` 가 시작할 때 20개 계정의
+주소와 개인키를 순서대로 찍으므로 그쪽에서 복사합니다. 배포 스크립트까지 키를 찍으면
+그 값을 테스트넷에 그대로 붙이는 사고가 쉬워집니다 — 로컬 하드햇 키는 **전 세계가 아는
+고정값**입니다.
+
+`env.schema.ts` 가 admin 과 relayer 를 **서로 다른 계정**으로 요구하므로 #0·#1 을 각각 씁니다.
+
+### 노드를 리셋했으면 백엔드 DB 도 리셋하세요
+
+로컬 체인은 메모리에만 있어서 노드를 끄면 블록·상태가 전부 사라지고 계정 nonce 도
+0 으로 돌아갑니다. **주소는 배포 순서로만 정해지므로 같은 순서로 다시 배포하면
+같은 주소가 재현됩니다** — 그래서 `.env` 를 매번 고칠 필요는 없습니다.
+
+문제는 반대쪽입니다. **인덱서의 진행 위치는 Postgres 에 남습니다**
+(`indexer_cursors.lastProcessedBlock`). 체인만 0 으로 돌아가면 인덱서는
+"501 부터 읽으면 된다" 고 믿는데 새 체인은 블록 3 입니다. 그 사이 블록을 영영 못 읽습니다.
+배포 txHash 까지 재현되므로 `chain_events` 의 유일 제약과도 충돌합니다.
+
+```powershell
+docker compose -f infra/docker-compose.yml down -v   # -v 로 DB 볼륨까지 지운다
+pnpm infra:up
+pnpm migrate
+```
+
+근거와 근본 해결 후보는
+[`docs/result/blockchain/S15P21A503-159-local-deploy-script.md`](../docs/result/blockchain/S15P21A503-159-local-deploy-script.md) §5-4 에 있습니다.
+
+### ⚠️ 권한은 아직 연결되지 않습니다
+
+스크립트가 배포 후 `market()` · `minter()` 를 읽어서 출력하는데, 둘 다 `0x000…0` 입니다.
+
+```text
+PointToken.market()  = 0x0000000000000000000000000000000000000000
+PointToken.minter()  = 0x0000000000000000000000000000000000000000
+```
+
+값을 넣을 **constructor 도 setter 도 없기 때문**입니다. 두 컨트랙트는 스텁이고(`-151`),
+권한을 담을 저장 공간은 쓰기 함수 본문과 함께 `-173` 에 묶여 있습니다.
+`PredictionMarket` 에는 `admin` · `relayer` · `token` 변수 자체가 없습니다.
+
+그래서 rpc 어댑터로 전환한 뒤 검증할 수 있는 것은 여기까지입니다.
+
+| 검증할 수 있다 | 검증할 수 없다 |
+|---|---|
+| 노드 연결 · chainId 일치 | 쓰기 함수의 성공 경로 |
+| 배포 주소에 코드가 있는가 | 권한 검사 (`onlyAdmin` 등) |
+| 셀렉터가 배포 코드와 맞는가 | 이벤트 방출 |
+| `mapEthersError` 가 실제 예외를 어떻게 접는가 | 정산·배당 산식 |
+
+모든 쓰기 함수는 `NotImplemented()` 로 되돌립니다. `-173` 이 본문을 채우면
+권한 설정 경로가 생기고, 그때 이 스크립트도 같이 갱신해야 합니다
+(0 이 아닌 값을 읽으면 스크립트가 그 사실을 출력으로 알립니다).
 
 ## 더미 컨트랙트 배포 (백엔드 인덱서 검증용)
 
@@ -144,6 +275,7 @@ event DemoCommitted(bytes32 indexed itemId, uint256 amount);
 | `contracts/` | `.sol` 소스 | 커밋 |
 | `test/` | 테스트 | 커밋 |
 | `scripts/` | 배포·운영 스크립트 | 커밋 |
+| `abi/` | 도메인 컨트랙트의 ABI (백엔드 테스트가 대조) | **커밋** |
 | `deployments/` | 배포된 주소·ABI·배포 블록 (백엔드가 읽음) | **커밋** |
 | `hardhat.config.ts` | Hardhat 설정 | 커밋 |
 | `artifacts/` | 컴파일 산출물(ABI·bytecode) | 무시 |
@@ -162,5 +294,15 @@ event DemoCommitted(bytes32 indexed itemId, uint256 amount);
 `contracts/Ping.sol` 과 `test/Ping.ts` 는 **툴체인이 도는지 확인하는 스모크 테스트**입니다.
 비즈니스 로직이 아니므로, 실제 컨트랙트 작업이 시작되면 삭제해도 됩니다.
 
-`contracts/DemoEmitter.sol` · `test/DemoEmitter.ts` · `scripts/deploy-demo.ts` · `deployments/` 도
+`contracts/DemoEmitter.sol` · `test/DemoEmitter.ts` · `scripts/deploy-demo.ts` 는
 **백엔드 인덱서 검증용 임시 산출물**입니다. 실제 슬라이스 컨트랙트가 들어오면 함께 정리합니다.
+
+> `deployments/` 는 여기서 빠집니다. `-159` 부터 도메인 컨트랙트 주소가 같은 파일에
+> 들어가므로 더 이상 임시 산출물이 아닙니다. `DemoEmitter` **항목**만 `-178` 이 지웁니다.
+>
+> 도메인 컨트랙트 스텁이 들어왔지만(`-151`) **아직 지우지 않았습니다.**
+> `docs/ARCHITECTURE.md` 는 "첫 실제 프로젝션 핸들러(`EventCreated`)를 만드는 사람이
+> 되살린다" 고 하고, 인덱서는 아직 `DemoCommitted` 를 봅니다
+> (`be/.../rpc-chain.adapter.ts` 의 `WATCHED_EVENTS`).
+> 지금 지우면 실체인 위에서 인덱서를 검증할 수단이 사라집니다.
+> 정리 시점은 `-178`(이벤트 생성 인덱서 핸들러)입니다.

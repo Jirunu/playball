@@ -1,10 +1,36 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
-import { CHAIN_PORT } from '../src/clients/chain/chain.port';
+import {
+  CHAIN_PORT,
+  WATCHED_ADDRESSES,
+  type WatchedAddress,
+} from '../src/clients/chain/chain.port';
 import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
+import {
+  MARKET_EVENTS,
+  TOKEN_EVENTS,
+} from '../src/clients/chain/watched-events';
+
+// 인덱서 파이프라인 통합 테스트.
+//
+// 프로젝션 핸들러가 아직 0개다(S15P21A503-152 가 데모 프로젝션을 제거). 그래서 여기서
+// 검증하는 것은 **원장·커서·멱등**까지다 — 그것이 S15P21A503-157 의 체크리스트다.
+// 프로젝션 갱신 단정은 첫 핸들러 티켓이 되살린다 (아래 todo).
+
+const CHAIN_ID = 31337;
+const MARKET = '0xmarket';
+const TOKEN = '0xtoken';
+
+const WATCHED: readonly WatchedAddress[] = [
+  { label: 'market', address: MARKET },
+  { label: 'token', address: TOKEN },
+];
+
+// 커서 키 규칙은 indexer.service 가 소문자로 정규화한다.
+const cursorId = (address: string) => `${CHAIN_ID}:${address.toLowerCase()}`;
 
 describe('IndexerService (통합)', () => {
   let indexer: IndexerService;
@@ -25,81 +51,204 @@ describe('IndexerService (통합)', () => {
         IndexerService,
         PrismaService,
         { provide: CHAIN_PORT, useValue: chain },
+        { provide: WATCHED_ADDRESSES, useValue: WATCHED },
       ],
     }).compile();
 
     indexer = moduleRef.get(IndexerService);
     prisma = moduleRef.get(PrismaService);
 
-    await prisma.demoItem.deleteMany({});
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
+
+    // 목 어댑터는 emit 시점의 높이에 이벤트를 기록한다. 커서가 0 이면 첫 조회 범위가
+    // from = 1 이므로 **블록 0 에 심은 이벤트는 영원히 읽히지 않는다.**
+    // 한 칸 전진시켜 두면 이후 emit 이 모두 블록 1 에 들어간다.
+    chain.advanceBlocks(1);
   });
 
   afterEach(async () => {
     await prisma.$disconnect();
   });
 
-  function emit(txHash: string, itemId: string, logIndex = 0) {
+  function emit(
+    address: string,
+    eventName: string,
+    txHash: string,
+    logIndex = 0,
+  ) {
     chain.emit({
-      chainId: 31337,
+      chainId: CHAIN_ID,
       blockHash: '0xb',
       txHash,
       logIndex,
-      address: 'mock',
-      eventName: 'DemoCommitted',
-      args: { itemId },
+      address,
+      eventName,
+      args: { sample: '1' },
     });
   }
 
-  it('원장 적재 · 프로젝션 갱신 · 커서 전진이 함께 일어난다', async () => {
-    chain.advanceBlocks(10);
-    emit('0xtx1', 'item-1');
-    emit('0xtx2', 'item-1', 1);
-    emit('0xtx3', 'item-2');
-    chain.advanceBlocks(10); // safeHead = 20 - 5 = 15
+  // .env.test 는 CHAIN_CONFIRMATIONS 를 정하지 않아 기본값 5 다.
+  // 심어 둔 블록이 safeHead 안쪽으로 들어오도록 충분히 전진시킨 뒤 틱한다.
+  async function advanceAndTick(blocks = 10) {
+    chain.advanceBlocks(blocks);
+    await indexer.tick();
+  }
+
+  it('원장 적재와 커서 전진이 함께 일어난다', async () => {
+    emit(MARKET, 'EventCreated', '0xtx-a');
+    await advanceAndTick();
+
+    await expect(prisma.chainEvent.count()).resolves.toBe(1);
+
+    const cursor = await prisma.indexerCursor.findUnique({
+      where: { id: cursorId(MARKET) },
+    });
+    expect(cursor?.lastProcessedBlock).toBeGreaterThan(0n);
+  });
+
+  it('커서가 주소마다 하나씩 생긴다', async () => {
+    emit(MARKET, 'EventCreated', '0xtx-m');
+    emit(TOKEN, 'Transfer', '0xtx-t');
+    await advanceAndTick();
+
+    const cursors = await prisma.indexerCursor.findMany({
+      orderBy: { id: 'asc' },
+    });
+
+    expect(cursors.map((c) => c.id).sort()).toEqual(
+      [cursorId(MARKET), cursorId(TOKEN)].sort(),
+    );
+  });
+
+  it('두 주소의 커서가 독립적으로 전진한다', async () => {
+    emit(MARKET, 'EventCreated', '0xtx-m');
+    emit(TOKEN, 'Transfer', '0xtx-t');
+    await advanceAndTick();
+
+    // market 커서만 0 으로 되돌려 재처리를 강제한다.
+    await prisma.indexerCursor.update({
+      where: { id: cursorId(MARKET) },
+      data: { lastProcessedBlock: 0n },
+    });
+    const tokenBefore = await prisma.indexerCursor.findUnique({
+      where: { id: cursorId(TOKEN) },
+    });
 
     await indexer.tick();
 
-    await expect(prisma.chainEvent.count()).resolves.toBe(3);
-    await expect(
-      prisma.demoItem.findUnique({ where: { id: 'item-1' } }),
-    ).resolves.toMatchObject({ committedCount: 2 });
-    await expect(
-      prisma.demoItem.findUnique({ where: { id: 'item-2' } }),
-    ).resolves.toMatchObject({ committedCount: 1 });
+    const marketAfter = await prisma.indexerCursor.findUnique({
+      where: { id: cursorId(MARKET) },
+    });
+    const tokenAfter = await prisma.indexerCursor.findUnique({
+      where: { id: cursorId(TOKEN) },
+    });
 
-    const cursor = await prisma.indexerCursor.findFirst();
-    expect(cursor?.lastProcessedBlock).toBe(15n);
+    // 되돌린 쪽은 다시 전진했고, 건드리지 않은 쪽은 그대로다.
+    expect(marketAfter?.lastProcessedBlock).toBeGreaterThan(0n);
+    expect(tokenAfter?.lastProcessedBlock).toBe(
+      tokenBefore?.lastProcessedBlock,
+    );
   });
 
   it('확정 블록 수만큼 뒤에서 따라간다', async () => {
-    chain.advanceBlocks(3); // latest 3, safeHead = -2
-    emit('0xtx1', 'item-1');
-
+    // 블록 높이가 CHAIN_CONFIRMATIONS(5) 이하면 safeHead 가 0 이하라 아무것도 처리하지 않는다.
+    // beforeEach 가 1 칸 전진시켰으므로 여기서 3 칸 더 해도 높이는 4 다.
+    emit(MARKET, 'EventCreated', '0xtx-early');
+    chain.advanceBlocks(3);
     await indexer.tick();
 
     await expect(prisma.chainEvent.count()).resolves.toBe(0);
     await expect(prisma.indexerCursor.count()).resolves.toBe(0);
+
+    // 머리가 충분히 자라면 같은 이벤트가 들어온다.
+    await advanceAndTick(10);
+    await expect(prisma.chainEvent.count()).resolves.toBe(1);
   });
 
-  it('같은 이벤트를 두 번 흘려도 프로젝션이 변하지 않는다', async () => {
-    chain.advanceBlocks(10);
-    emit('0xtx1', 'item-1');
-    chain.advanceBlocks(10);
+  it('원장은 append-only — 재처리해도 건수가 늘지 않는다', async () => {
+    emit(MARKET, 'EventCreated', '0xtx-a');
+    emit(MARKET, 'BetPlaced', '0xtx-a', 1); // 같은 트랜잭션의 두 번째 로그
+    await advanceAndTick();
 
-    await indexer.tick();
-    const after1 = await prisma.demoItem.findUnique({
-      where: { id: 'item-1' },
-    });
+    const before = await prisma.chainEvent.count();
+    expect(before).toBe(2);
 
-    // 커서를 되돌려 같은 구간을 다시 처리하게 만든다
+    // 두 커서를 모두 되돌려 전 구간을 다시 흘린다.
     await prisma.indexerCursor.updateMany({ data: { lastProcessedBlock: 0n } });
     await indexer.tick();
 
-    await expect(prisma.chainEvent.count()).resolves.toBe(1);
-    await expect(
-      prisma.demoItem.findUnique({ where: { id: 'item-1' } }),
-    ).resolves.toMatchObject({ committedCount: after1?.committedCount ?? 0 });
+    // @@unique([chainId, txHash, logIndex]) + skipDuplicates 가 중복을 막는다.
+    await expect(prisma.chainEvent.count()).resolves.toBe(before);
   });
+
+  it('같은 블록 안에서는 logIndex 오름차순으로 적재된다', async () => {
+    // 순서가 뒤바뀌면 replay 결과가 폴러 결과와 달라진다.
+    emit(MARKET, 'EventSettled', '0xtx-order', 2);
+    emit(MARKET, 'BetPlaced', '0xtx-order', 0);
+    emit(MARKET, 'BetRejected', '0xtx-order', 1);
+    await advanceAndTick();
+
+    const rows = await prisma.chainEvent.findMany({
+      orderBy: [{ blockNumber: 'asc' }, { logIndex: 'asc' }],
+    });
+
+    expect(rows.map((r) => r.logIndex)).toEqual([0, 1, 2]);
+    expect(rows.map((r) => r.eventName)).toEqual([
+      'BetPlaced',
+      'BetRejected',
+      'EventSettled',
+    ]);
+  });
+
+  it('이벤트 전 종류가 원장에 적재된다', async () => {
+    // S15P21A503-157 의 완료 기준.
+    // 시나리오(정상·거절·취소 조합)는 S15P21A503-158 의 몫이고,
+    // 여기서는 종류별 한 건씩으로 "전 종류가 통과한다" 만 본다.
+    MARKET_EVENTS.forEach((name, i) => {
+      emit(MARKET, name, `0xtx-market-${i}`);
+    });
+    TOKEN_EVENTS.forEach((name, i) => {
+      emit(TOKEN, name, `0xtx-token-${i}`);
+    });
+
+    await advanceAndTick();
+
+    const rows = await prisma.chainEvent.findMany();
+    const names = new Set(rows.map((r) => r.eventName));
+
+    for (const name of [...MARKET_EVENTS, ...TOKEN_EVENTS]) {
+      expect(names).toContain(name);
+    }
+    expect(rows).toHaveLength(MARKET_EVENTS.length + TOKEN_EVENTS.length);
+
+    // 주소도 함께 보존돼야 어느 컨트랙트의 로그인지 되짚을 수 있다.
+    expect(rows.filter((r) => r.address === MARKET)).toHaveLength(
+      MARKET_EVENTS.length,
+    );
+    expect(rows.filter((r) => r.address === TOKEN)).toHaveLength(
+      TOKEN_EVENTS.length,
+    );
+  });
+
+  it('이벤트가 없어도 커서는 전진하고, 할 일이 없으면 그대로다', async () => {
+    // 폴러는 이벤트가 없는 구간도 지나가며 전진한다 — 그래서 커서 > 원장 마지막 블록이 정상이다.
+    await advanceAndTick(10);
+
+    const cursors = await prisma.indexerCursor.findMany();
+    expect(cursors).toHaveLength(2);
+
+    // 같은 높이에서 다시 틱하면 할 일이 없다. 커서가 그대로여야 한다.
+    const before = cursors.map((c) => c.lastProcessedBlock);
+    await indexer.tick();
+    const after = (
+      await prisma.indexerCursor.findMany({ orderBy: { id: 'asc' } })
+    ).map((c) => c.lastProcessedBlock);
+
+    expect(after).toEqual(before.sort());
+  });
+
+  // 프로젝션 핸들러가 들어오면 되살린다 (첫 핸들러 티켓의 몫).
+  it.todo('원장 적재와 프로젝션 갱신이 같은 트랜잭션에서 커밋된다');
+  it.todo('같은 이벤트를 두 번 흘려도 프로젝션이 변하지 않는다');
 });

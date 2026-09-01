@@ -1,0 +1,17 @@
+{
+  // ESM 산출물. fe(Vite)가 이쪽을 쓴다 — package.json 의 exports 맵이 "import" 조건으로 가른다.
+  //
+  // 왜 CJS 하나로 안 되나 (S15P21A503-231):
+  //   vite build  는 CJS 를 변환해 준다
+  //   vite dev    는 **안 해 준다** — 링크된 워크스페이스 의존성은 사전 번들 대상이 아니라
+  //               CJS 원본이 그대로 브라우저로 가고 링크 단계에서 실패한다
+  // CI 는 fe:build 만 부르므로 이 차이를 못 잡는다. 그래서 패키지가 ESM 을 직접 낸다.
+  //
+  // 여기서 바꾸는 것은 **출력 형식과 위치뿐**이다. 타입 엄격도 등 나머지는 CJS 와 같아야
+  // 하므로 tsconfig.build.json 을 그대로 물려받는다.
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "module": "es2022",
+    "outDir": "./dist/esm"
+  }
+}

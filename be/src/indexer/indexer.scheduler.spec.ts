@@ -21,7 +21,7 @@ describe('IndexerScheduler', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
-  it('INDEXER_POLL_MS 마다 tick 을 부른다', () => {
+  it('INDEXER_POLL_MS 마다 tick 을 부른다', async () => {
     const { scheduler, tick } = build();
 
     scheduler.onModuleInit();
@@ -30,17 +30,17 @@ describe('IndexerScheduler', () => {
     jest.advanceTimersByTime(POLL_MS * 3);
     expect(tick).toHaveBeenCalledTimes(3);
 
-    scheduler.onModuleDestroy();
+    await scheduler.onModuleDestroy();
   });
 
-  it('onModuleDestroy 이후에는 멈춘다', () => {
+  it('onModuleDestroy 이후에는 멈춘다', async () => {
     const { scheduler, tick } = build();
 
     scheduler.onModuleInit();
     jest.advanceTimersByTime(POLL_MS);
     expect(tick).toHaveBeenCalledTimes(1);
 
-    scheduler.onModuleDestroy();
+    await scheduler.onModuleDestroy();
     jest.advanceTimersByTime(POLL_MS * 5);
     expect(tick).toHaveBeenCalledTimes(1);
   });
@@ -59,7 +59,37 @@ describe('IndexerScheduler', () => {
     jest.advanceTimersByTime(POLL_MS);
 
     expect(tick).toHaveBeenCalledTimes(2);
-    scheduler.onModuleDestroy();
+    await scheduler.onModuleDestroy();
+  });
+
+  it('종료할 때 진행 중인 틱이 끝나기를 기다린다', async () => {
+    const { scheduler, tick } = build();
+
+    // 아직 끝나지 않은 틱을 만든다
+    let finish!: () => void;
+    tick.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+
+    scheduler.onModuleInit();
+    jest.advanceTimersByTime(POLL_MS);
+    expect(tick).toHaveBeenCalledTimes(1);
+
+    let done = false;
+    const closing = scheduler.onModuleDestroy().then(() => {
+      done = true;
+    });
+
+    // 틱이 끝나기 전에는 종료가 완료되면 안 된다.
+    // 이걸 기다리지 않으면 PrismaService 가 먼저 연결을 끊는다.
+    await Promise.resolve();
+    expect(done).toBe(false);
+
+    finish();
+    await closing;
+    expect(done).toBe(true);
   });
 
   it('NODE_ENV=test 이면 아예 시작하지 않는다', () => {

@@ -1,0 +1,95 @@
+# @app/shared
+
+FE·BE·컨트랙트가 **같은 값을 써야 하는 것**만 모아 둔다.
+
+세 파트가 각자 상수를 적어두면 어긋난다. 어긋나도 컴파일은 통과하고 런타임에 조용히 틀어진다.
+그 여지를 없애는 것이 이 패키지의 전부다.
+
+## 들어 있는 것
+
+| 파일 | 무엇 | 왜 공유해야 하나 |
+|---|---|---|
+| `statuses.ts` | 상태값 5종 + 포인트 방향 | ERD 가 `VarChar` 로 저장하고 CHECK 제약이 없다. 오타를 막을 곳이 타입뿐이다 |
+| `metadata-hash.ts` | `computeMetadataHash()` | **생성(-177)과 인덱서 재계산(-178)이 같은 값을 내야 한다.** 구현이 둘이면 대조가 성립하지 않는다 |
+| `eip712.ts` | 도메인 `name`·`version` | 컨트랙트의 `EIP712Domain` 과 글자 하나까지 같아야 서명 검증이 통과한다 |
+| `nonce.ts` | `issueNonce()` | 논스 폭·형식이 DB 컬럼과 컨트랙트 양쪽에 걸려 있다 |
+| `reject-reasons.ts` | 사유 번호(1~9) + 코드 + 화면 문구 | **A·B·C 셋이 같은 표를 본다** (가이드 §4-5) |
+
+## 들어 있지 않은 것 (의도)
+
+- **EIP-712 타입 구조체** (`PlaceBet`·`Claim`·`Withdraw`) — 구조는 각 컨트랙트 티켓
+  (`-184`·`-195`·`-198`)이 정한다. 여기서 만들면 추측이 된다.
+- **여유 상수** — `-155`가 env 로 관리하고 `-179`가 화면 마감을 계산해 응답에 실어 내려준다.
+  FE 가 상수를 알 필요가 없다.
+- **API DTO 전체** — 이 패키지는 "값이 어긋나면 조용히 깨지는 것" 만 담는다. 응답 형태는
+  `docs/ARCHITECTURE.md` 의 API 규약을 따른다.
+
+기준은 하나다 — **한쪽만 바꿨을 때 조용히 틀어지는 값인가.** 아니면 넣지 않는다.
+
+## 쓰는 법
+
+```jsonc
+// 소비자의 package.json
+"dependencies": { "@app/shared": "workspace:*" }
+```
+
+```ts
+import { computeMetadataHash, BET_STATUSES } from '@app/shared';
+```
+
+`ethers` 는 `peerDependencies` 다. 세 소비자 모두 이미 갖고 있으므로 새로 깔리지 않는다.
+
+## 빌드가 필요하다
+
+```powershell
+pnpm --filter @app/shared build   # dist/index.js + dist/index.d.ts
+pnpm --filter @app/shared test
+```
+
+원본 `.ts` 를 그대로 import 하게 두지 않은 이유:
+
+- `be` 는 `composite: true` 라 `include` 밖의 `.ts` 를 끌어오면 "not listed within file list" 로
+  실패한다.
+- `fe` 는 `tsc -b`(빌드 모드)라 참조 프로젝트나 `.d.ts` 를 요구한다.
+
+산출물은 **CJS + `.d.ts`** 다. `be`·`contracts` 가 `moduleResolution: node` 이므로 ESM 만 내면
+`require` 하지 못하고, `fe`(Vite)는 번들러가 CJS 를 interop 해 준다. 셋을 다 만족하는 조합이
+이것뿐이다.
+
+## 거절 사유는 번호가 온체인 값이다
+
+컨트랙트가 `uint8` 로 방출하는 번호(1~9)가 기준이고, 코드·문구는 거기 붙는다.
+
+```ts
+rejectReasonFromNumber(7)  // → 'INSUFFICIENT_BALANCE'
+REJECT_REASON_MESSAGES.INSUFFICIENT_BALANCE  // → '포인트가 부족합니다'
+```
+
+- **`bets.failReason` 에는 코드 문자열을 저장한다** — 번호가 아니다. 번호는 컨트랙트 구현이
+  바뀌면 재배치될 수 있지만 코드는 뜻을 담고 있어 그대로다.
+- 베팅 전용이 아니다 — **1~3 은 서명 공통, 4~7 은 베팅, 8~9 는 수령**이다.
+  배치 베팅은 `BetRejected` 로그로, 개별 전송(`claimFor`·`withdrawFor`)은 revert 로 온다.
+- `rejectReasonFromNumber` 는 모르는 번호에 **던지지 않는다.** 컨트랙트가 먼저 사유를 늘리는
+  것이 정상 순서이고, 그때 인덱서가 멈추면 원장 적재가 통째로 막힌다.
+
+## metadataHash 의 바이트열 규칙
+
+**합의 가이드 D7 이 정한 형태다.** 바꾸면 `-177`(생성)과 `-178`(대조)이 어긋난다.
+
+```
+keccak256(utf8(JSON.stringify({ t, d, l, s })))
+```
+
+| 키 | 값 |
+|---|---|
+| `t` | title |
+| `d` | description — `null` 은 `''` 로 정규화 |
+| `l` | labels 배열 (optionIndex 순서) |
+| `s` | startsAt — 유닉스 **초** 정수 |
+
+**키 이름이 한 글자인 것도, 이 순서인 것도 규칙의 일부다.** JSON 은 키 순서·공백·이스케이프에
+따라 바이트가 달라지는데, 키 이름과 순서를 고정하고 이 함수 하나를 양쪽이 import 하는 것으로
+그 여지를 닫았다.
+
+버전 필드는 없다. 포맷을 바꿔야 할 일이 생기면 그때 넣고, 기존 이벤트는 상태머신 규칙 6대로
+**cancel 후 재생성**한다 — 온체인 커밋 후 메타데이터 수정은 어차피 금지다.

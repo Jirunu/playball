@@ -1,0 +1,158 @@
+import { ApiError, apiRequest } from '@/app/api/client'
+import {
+  USER_ROLES,
+  type AuthUser,
+  type AvailabilityField,
+  type LogInRequest,
+  type LogInResult,
+  type MyProfile,
+  type SignUpRequest,
+  type UserRole,
+  type WalletNonce,
+} from '@/features/auth/model/types'
+
+// 경로는 백엔드 확정 대기.
+// 컨벤션이 동사 URL 을 금지하는데 인증은 본질적으로 행위라 예외 규칙이 아직 없다.
+// 확정되면 이 두 상수만 고치면 된다.
+const AUTH = '/api/v1/auth'
+const ME = '/api/v1/me'
+
+/* ── 응답 검증 ── */
+// 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isRole(value: unknown): value is UserRole {
+  return typeof value === 'string' && USER_ROLES.some((role) => role === value)
+}
+
+export function parseAuthUser(value: unknown): AuthUser {
+  if (
+    !isRecord(value) ||
+    typeof value.userId !== 'string' ||
+    typeof value.nickname !== 'string' ||
+    typeof value.walletAddress !== 'string' ||
+    !isRole(value.role)
+  ) {
+    throw new TypeError('사용자 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    userId: value.userId,
+    nickname: value.nickname,
+    // 주소 표기는 소문자로 통일한다. 대조가 조용히 실패하는 걸 막는다.
+    // null 은 받지 않는다 — users.walletAddress 가 NOT NULL 이라 서버가 줄 일이 없다.
+    walletAddress: value.walletAddress.toLowerCase(),
+    role: value.role,
+  }
+}
+
+export function parseMyProfile(value: unknown): MyProfile {
+  const user = parseAuthUser(value)
+
+  if (
+    !isRecord(value) ||
+    typeof value.address !== 'string' ||
+    typeof value.email !== 'string' ||
+    typeof value.phone !== 'string' ||
+    typeof value.pointBalance !== 'string' ||
+    typeof value.mileageBalance !== 'string'
+  ) {
+    throw new TypeError('내 정보 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    ...user,
+    address: value.address,
+    email: value.email,
+    phone: value.phone,
+    pointBalance: value.pointBalance,
+    mileageBalance: value.mileageBalance,
+  }
+}
+
+export function parseLogInResult(value: unknown): LogInResult {
+  if (!isRecord(value) || typeof value.accessToken !== 'string') {
+    throw new TypeError('로그인 응답 형식이 올바르지 않습니다.')
+  }
+
+  return { user: parseAuthUser(value.user), accessToken: value.accessToken }
+}
+
+export function parseWalletNonce(value: unknown): WalletNonce {
+  if (
+    !isRecord(value) ||
+    typeof value.nonce !== 'string' ||
+    typeof value.message !== 'string' ||
+    typeof value.expiresAt !== 'string'
+  ) {
+    throw new TypeError('논스 응답 형식이 올바르지 않습니다.')
+  }
+
+  return { nonce: value.nonce, message: value.message, expiresAt: value.expiresAt }
+}
+
+export function parseAvailability(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.available !== 'boolean') {
+    throw new TypeError('중복 확인 응답 형식이 올바르지 않습니다.')
+  }
+  return value.available
+}
+
+/* ── HTTP 호출 ── */
+
+export async function checkAvailability(
+  field: AvailabilityField,
+  value: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const search = new URLSearchParams({ field, value })
+  const response = await apiRequest<unknown>(`${AUTH}/availability?${search}`, { signal })
+  return parseAvailability(response)
+}
+
+export async function requestWalletNonce(walletAddress: string): Promise<WalletNonce> {
+  const response = await apiRequest<unknown>(`${AUTH}/wallet-nonce`, {
+    method: 'POST',
+    body: { walletAddress: walletAddress.toLowerCase() },
+  })
+  return parseWalletNonce(response)
+}
+
+export async function signUp(request: SignUpRequest): Promise<AuthUser> {
+  const response = await apiRequest<unknown>(`${AUTH}/sign-up`, {
+    method: 'POST',
+    body: { ...request, walletAddress: request.walletAddress.toLowerCase() },
+  })
+  return parseAuthUser(response)
+}
+
+export async function logIn(request: LogInRequest): Promise<LogInResult> {
+  const response = await apiRequest<unknown>(`${AUTH}/log-in`, { method: 'POST', body: request })
+  return parseLogInResult(response)
+}
+
+export async function logOut(): Promise<void> {
+  await apiRequest<unknown>(`${AUTH}/log-out`, { method: 'POST' })
+}
+
+/**
+ * 비로그인은 오류가 아니라 정상 상태다. 401 은 null 로 바꿔 돌려준다.
+ * 목록·상세는 비로그인에서도 열려야 하므로 여기서 전역 리다이렉트를 하지 않는다.
+ */
+export async function getSession(signal?: AbortSignal): Promise<AuthUser | null> {
+  try {
+    const response = await apiRequest<unknown>(`${AUTH}/session`, { signal })
+    return parseAuthUser(response)
+  } catch (cause) {
+    if (cause instanceof ApiError && cause.status === 401) return null
+    throw cause
+  }
+}
+
+export async function getMyProfile(signal?: AbortSignal): Promise<MyProfile> {
+  const response = await apiRequest<unknown>(ME, { signal })
+  return parseMyProfile(response)
+}

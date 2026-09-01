@@ -1,9 +1,17 @@
 stages: [verify]
 
 backend-verify:
+  # 정상일 때 1분이 안 걸린다. 기본값 1시간이면 막혔을 때 그만큼 서 있다가 죽는다.
+  timeout: 10m
   services:
     - name: postgres:16-alpine
       alias: db-test
+      # 매번 원격에서 받으면 레지스트리가 막힐 때 잡이 통째로 멈춘다.
+      # 실제로 이미지 pull 중 1시간 타임아웃으로 실패한 적이 있다.
+      #
+      # 러너의 allowed_pull_policies 에 if-not-present 가 열려 있어야 한다.
+      # 저장소 밖 설정이므로 새 러너를 등록하면 함께 맞춰야 한다 (SETUP.md 참고).
+      pull_policy: if-not-present
   variables:
     POSTGRES_USER: test
     POSTGRES_PASSWORD: test
@@ -14,7 +22,9 @@ backend-verify:
     CHAIN_TESTS: "off"
     
   stage: verify
-  image: node:22
+  image:
+    name: node:22
+    pull_policy: if-not-present
   rules:
   - changes:
       - "be/**/*"
@@ -27,6 +37,9 @@ backend-verify:
   before_script:
     - corepack enable && pnpm i --frozen-lockfile
     - pnpm generate
+    # @app/shared 는 dist/ 를 진입점으로 삼는데 dist 는 생성물이라 저장소에 없다.
+    # 빌드하지 않으면 이 패키지를 import 하는 코드에서 typecheck 가 깨진다.
+    - pnpm build
     - apt-get update -qq && apt-get install -y -qq postgresql-client
     - PGPASSWORD=test psql -h db-test -U test -d app_test -c "CREATE DATABASE prisma_shadow;"
     - pnpm --filter be exec prisma migrate deploy
