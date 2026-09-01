@@ -147,7 +147,27 @@ POST /api/v4/projects/.../ci/lint    →   valid: True   errors: []   warnings: 
 결과 문서를 커밋해 push 하는 것이 **MR 이 열린 상태에서의 두 번째 push** 다. 검증을 위해
 빈 커밋을 만들 필요가 없었다.
 
-<!-- PUSH2 -->
+`9d78ff7` 을 push 한 직후 이 브랜치의 파이프라인 전체를 API 로 다시 세었다.
+
+```
+누적: 3 개
+  176819  running  merge_request_event  9d78ff7   08:52:42   ← 이번 push
+  176818  success  merge_request_event  6f96b29   08:51:20   ← MR 생성
+  176816  success  push                 6f96b29   08:49:46   ← MR 열기 전 push
+```
+
+**이번 push 에서 늘어난 것은 1개다.** `source: push` 인 파이프라인이 생기지 않았다 —
+규칙 2 의 `when: never` 가 실제로 걸렸다.
+
+`-232` 의 MR `!116` 에서 같은 상황이 어떻게 보였는지와 비교하면 차이가 분명하다.
+
+```
+이전 (!116, workflow 블록 없음)        이후 (!117, 이 변경)
+──────────────────────────────       ──────────────────────────────
+176807  merge_request_event  08:43:07   176819  merge_request_event  08:52:42
+176806  push                 08:43:06
+       ^ 1초 차이로 2개                        ^ 1개
+```
 
 ### 3-4. 실행하지 않은 것 — 린트·타입체크
 
