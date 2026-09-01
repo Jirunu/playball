@@ -1,14 +1,19 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { randomBytes } from 'node:crypto';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { parseAccessTokenClaims, type AccessTokenClaims } from './access-token';
 import type { AvailabilityField } from './dto/availability.query.dto';
+import type { LogInRequestDto } from './dto/log-in.request.dto';
+import type { LogInResponseDto } from './dto/log-in.response.dto';
 import type { SignUpRequestDto } from './dto/sign-up.request.dto';
 import type { SignUpResponseDto } from './dto/sign-up.response.dto';
-import { hashPassword } from './password';
+import { hashPassword, verifyPassword } from './password';
 import {
   issueWalletChallenge,
   verifyWalletChallenge,
@@ -79,12 +84,37 @@ const CHALLENGE_ERRORS = {
   ],
 } as const;
 
+/**
+ * 아이디가 없을 때도 **같은 시간을 쓰기 위한** 더미 해시 (S15P21A503-170).
+ *
+ * 비밀번호 검증은 일부러 느리다(scrypt N=16384, 수십 ms). 유저를 못 찾았다고 그냥 던지면
+ * 응답이 눈에 띄게 빨라지고, **에러 문구가 같아도 응답 시간이 "이 아이디는 존재한다" 를
+ * 알려 준다.** 그러면 실존 계정만 골라 무차별 대입할 수 있다.
+ *
+ * 평문을 무작위로 뽑는다 — 상수 문자열이면 그 값으로 로그인을 시도했을 때만 결과가
+ * 달라지는 이상한 경로가 생긴다. 어차피 결과는 버리므로 무엇인지 알 필요가 없다.
+ *
+ * 모듈 로드 시 한 번만 계산한다. 요청마다 만들면 그 비용이 다시 시간 차이가 된다.
+ */
+const DUMMY_PASSWORD_HASH = hashPassword(randomBytes(32).toString('base64'));
+
+/**
+ * 로그인 실패 안내.
+ *
+ * **아이디가 없는 경우와 비밀번호가 틀린 경우가 글자 하나까지 같아야 한다.** 다르면
+ * 위의 타이밍 방어가 무의미해진다. 프론트 목업(`mockAuthAdapter.ts`)도 같은 문구다.
+ */
+const INVALID_CREDENTIALS = '아이디 또는 비밀번호를 확인해 주세요.';
+
 @Injectable()
 export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     // ConfigModule 이 isGlobal 이라 auth.module.ts 에 import 를 더할 필요가 없다.
     private readonly config: ConfigService<Env, true>,
+    // 시크릿과 만료는 auth.module.ts 의 JwtModule.registerAsync 가 이미 넣어 두었다.
+    // 여기서 다시 읽지 않는다 — 두 곳에서 읽으면 한쪽만 바뀐다.
+    private readonly jwt: JwtService,
   ) {}
 
   /**
@@ -221,5 +251,166 @@ export class AuthService {
 
     const [code, message] = DUPLICATE_ERRORS[field];
     return new AppException(code, HttpStatus.CONFLICT, message);
+  }
+
+  /**
+   * 아이디·비밀번호로 인증하고 액세스 토큰을 발급한다 (Slice 0.1.5).
+   *
+   * ## 실패는 한 가지로만 답한다
+   *
+   * ```
+   * 아이디가 없다      → 더미 해시로 verifyPassword 를 한 번 돌리고 → UNAUTHORIZED
+   * 비밀번호가 틀리다  →                                            → UNAUTHORIZED
+   * ```
+   *
+   * **코드·메시지·상태가 완전히 같아야 하고, 걸리는 시간도 같아야 한다.**
+   * 둘 중 하나라도 다르면 아이디 존재 여부가 새어 나간다 ({@link DUMMY_PASSWORD_HASH}).
+   *
+   * > 완전한 방어는 아니다 — 167 의 `availability` 가 이미 같은 정보를 공개로 알려 준다.
+   * > 그래도 로그인 창구가 한 번 더 새게 둘 이유는 없다.
+   *
+   * ## 토큰에 `tokenVersion` 을 싣는다
+   *
+   * 로그아웃({@link logOut})이 DB 의 값을 올리면 이 토큰의 값과 달라진다. 그 대조로
+   * 발급된 토큰을 무효화한다 — 스테이트리스 JWT 에 회수 수단을 만드는 유일한 방법이다.
+   * **대조 자체는 인증 가드(S15P21A503-171)가 한다.**
+   */
+  async logIn(request: LogInRequestDto): Promise<LogInResponseDto> {
+    const user = await this.prisma.user.findUnique({
+      where: { loginId: request.loginId },
+      select: {
+        id: true,
+        passwordHash: true,
+        tokenVersion: true,
+        nickname: true,
+        walletAddress: true,
+        role: true,
+      },
+    });
+
+    if (user === null) {
+      // 결과를 쓰지 않는다. 시간을 쓰는 것이 목적이다.
+      verifyPassword(request.password, DUMMY_PASSWORD_HASH);
+      throw this.invalidCredentials();
+    }
+
+    if (!verifyPassword(request.password, user.passwordHash)) {
+      throw this.invalidCredentials();
+    }
+
+    const claims: AccessTokenClaims = {
+      sub: user.id.toString(),
+      tokenVersion: user.tokenVersion,
+    };
+
+    return {
+      // 펼치지 않고 하나씩 옮긴다. `...user` 로 쓰면 passwordHash 가 응답에 섞인다.
+      user: {
+        userId: user.id.toString(),
+        nickname: user.nickname,
+        walletAddress: user.walletAddress,
+        role: user.role,
+      },
+      accessToken: await this.jwt.signAsync(claims),
+    };
+  }
+
+  /**
+   * 로그아웃 — `users.tokenVersion` 을 1 올린다 (Slice 0.1.7).
+   *
+   * **이 계정으로 발급된 토큰이 전부 무효가 된다.** 기기 단위로 끊을 수 없다는 뜻이고,
+   * 프론트가 "모든 기기에서 로그아웃됩니다" 를 안내한다(S15P21A503-111).
+   *
+   * ## 이미 무효가 된 토큰으로는 로그아웃되지 않는다
+   *
+   * `where` 에 `tokenVersion` 을 함께 넣어, **토큰의 값이 DB 의 현재 값과 같을 때만** 올린다.
+   * 죽은 토큰이면 맞는 행이 없어 `P2025` 가 나고 401 이 된다.
+   *
+   * 이게 없으면 죽은 토큰으로 **정상 사용자를 계속 튕겨낼 수 있다.**
+   *
+   * ```
+   * 1. 유저 로그인 → 토큰 v0. 유출됨
+   * 2. 유저 로그아웃 → DB v1. 유출된 v0 은 죽음
+   * 3. 유저 재로그인 → 토큰 v1
+   * 4. 공격자가 죽은 v0 으로 로그아웃 → DB v2 → 유저의 v1 이 죽는다   ← 강제 로그아웃
+   * 5. 만료(7일)까지 4를 반복할 수 있다
+   * ```
+   *
+   * **무효화 수단을 죽은 토큰이 발동시킬 수 있으면 안 된다.** 조건을 `where` 에 실어
+   * 한 문장으로 처리하므로 추가 조회가 없고, 읽고-쓰기 사이에 끼어들 틈도 없다.
+   *
+   * > 171 의 가드가 붙으면 죽은 토큰은 여기 도달하기 전에 걸린다. 그래도 이 조건을 두는 것은
+   * > 무효화의 정확성이 **가드가 있는지에 달려 있지 않게** 하기 위해서다.
+   *
+   * @param claims 토큰에서 꺼낸 것. **요청 바디로 받지 않는다** — 받으면 아무나
+   *   남의 계정을 로그아웃시킬 수 있다
+   */
+  async logOut(claims: AccessTokenClaims): Promise<void> {
+    try {
+      await this.prisma.user.update({
+        where: { id: BigInt(claims.sub), tokenVersion: claims.tokenVersion },
+        data: { tokenVersion: { increment: 1 } },
+      });
+    } catch (cause) {
+      // 맞는 행이 없다 = 유저가 사라졌거나(관리자 삭제) 이미 무효가 된 토큰이다.
+      // 둘을 구분해 알려 주지 않는다 — 어느 쪽이든 "이 토큰으로는 안 된다" 가 답이다.
+      if (
+        cause instanceof Prisma.PrismaClientKnownRequestError &&
+        cause.code === 'P2025'
+      ) {
+        throw this.unauthenticated();
+      }
+      throw cause;
+    }
+  }
+
+  /**
+   * 액세스 토큰의 서명·만료·모양을 확인하고 클레임을 돌려준다.
+   *
+   * ## ⚠️ `tokenVersion` 을 DB 와 대조하지 **않는다**
+   *
+   * 여기서 하는 것은 "우리가 발급했고 아직 안 만료됐다" 까지다. 로그아웃으로 무효가 된
+   * 토큰도 이 함수는 통과시킨다. **대조는 인증 가드(S15P21A503-171)의 몫**이고,
+   * 그때 유저 행을 읽어 클레임의 값과 비교한다.
+   *
+   * 로그아웃은 그 대조가 없어도 안전하다 — 무효한 토큰으로 하는 로그아웃은
+   * 자기 자신을 한 번 더 무효화하는 것뿐이다.
+   *
+   * 실패 사유(서명 불일치 · 만료 · 모양 불일치)를 나누지 않는다. 나눠 알려 주면
+   * 공격자에게 어디까지 맞았는지 알려주는 셈이다 — `wallet-challenge.ts` 와 같은 판단이다.
+   * `TOKEN_EXPIRED` 를 따로 두지 않은 것도 같은 이유이며, 필요해지면 171 이 더한다.
+   */
+  async verifyAccessToken(token: string): Promise<AccessTokenClaims> {
+    let payload: unknown;
+    try {
+      // 제네릭은 object 로 제약돼 있어 unknown 을 못 넣는다. 가장 느슨한 object 로 받고
+      // 실제 모양 판정은 parseAccessTokenClaims 에 맡긴다.
+      payload = await this.jwt.verifyAsync<Record<string, unknown>>(token);
+    } catch {
+      throw this.unauthenticated();
+    }
+
+    const claims = parseAccessTokenClaims(payload);
+    if (claims === null) throw this.unauthenticated();
+
+    return claims;
+  }
+
+  /** 로그인 실패. 사유를 가리지 않는 것이 요점이다 ({@link INVALID_CREDENTIALS}). */
+  private invalidCredentials(): AppException {
+    return new AppException(
+      ERROR_CODES.UNAUTHORIZED,
+      HttpStatus.UNAUTHORIZED,
+      INVALID_CREDENTIALS,
+    );
+  }
+
+  /** 토큰이 없거나 믿을 수 없다. 로그인 실패와 달리 "다시 로그인해라" 를 안내한다. */
+  private unauthenticated(): AppException {
+    return new AppException(
+      ERROR_CODES.UNAUTHORIZED,
+      HttpStatus.UNAUTHORIZED,
+      '로그인이 필요합니다.',
+    );
   }
 }
