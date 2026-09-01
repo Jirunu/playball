@@ -1,5 +1,9 @@
+import { ApiError } from '@/app/api/client'
+import { parseCreateResult } from '@/features/prediction-events/api/adminPredictionEventsApi'
 import type { PredictionEventsAdapter } from '@/features/prediction-events/adapters/predictionEventsAdapter'
 import type {
+  CreatePredictionEventRequest,
+  CreatePredictionEventResponse,
   PredictionEvent,
   PredictionEventListQuery,
   PredictionEventPage,
@@ -69,6 +73,8 @@ const MOCK_EVENTS: PredictionEvent[] = [
 ]
 
 export class MockPredictionEventsAdapter implements PredictionEventsAdapter {
+  private createdCount = 0
+
   async getAll(
     query: PredictionEventListQuery,
     signal?: AbortSignal,
@@ -88,5 +94,24 @@ export class MockPredictionEventsAdapter implements PredictionEventsAdapter {
       totalElements: filtered.length,
       totalPages: Math.ceil(filtered.length / query.size),
     }
+  }
+
+  async create(request: CreatePredictionEventRequest): Promise<CreatePredictionEventResponse> {
+    await Promise.resolve()
+
+    // ⚠️ 연동 시점에 지울 임시 코드. 실패 경로를 눈으로 확인하려고 둔다.
+    if (request.title.startsWith('ERROR')) {
+      throw new ApiError('INVALID_REQUEST', 400, '이벤트를 생성하지 못했습니다.')
+    }
+
+    this.createdCount += 1
+    const sequence = String(this.createdCount).padStart(4, '0')
+
+    // 실제 서버도 목록 번호가 아니라 트랜잭션 정보를 준다. 같은 파서를 거친다.
+    return parseCreateResult({
+      chainId: 31337,
+      txHash: `0x${sequence.repeat(16)}`,
+      nonce: String(1000 + this.createdCount),
+    })
   }
 }
