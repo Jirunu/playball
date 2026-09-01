@@ -1,3 +1,36 @@
+# 파이프라인을 언제 만들 것인가. **이 블록이 없으면 GitLab 은 브랜치 파이프라인과
+# MR 파이프라인을 둘 다 만든다** — MR 이 열린 브랜치에 push 하면 같은 커밋에 파이프라인이
+# 2개 생긴다는 뜻이다.
+#
+# 러너가 local-docker 하나뿐이라 그 둘이 같은 러너를 두고 경합한다. 뒤로 밀린 잡은
+# 시작도 못 하고 timeout(10m)에 걸려 죽는다 — 테스트는 멀쩡한데 CI 만 빨간불이 된다
+# (S15P21A503-232 의 MR !116 에서 실물로 발생, 잡 475322 job_execution_timeout /
+# 475323 stuck_or_timeout_failure).
+#
+# 위에서부터 **처음 맞는 규칙 하나만** 적용된다. 하나도 안 맞으면 파이프라인이 안 생긴다.
+workflow:
+  rules:
+    # MR 파이프라인은 항상 만든다.
+    #
+    # 반대로(=MR 쪽을 끄고 브랜치 쪽을 살리는 쪽) 하지 않은 이유가 있다. 아래 잡의
+    # changes: 는 **평가 기준이 파이프라인 종류마다 다르다.**
+    #   - MR 파이프라인   : 타깃 브랜치(develop) 전체 대비
+    #   - 브랜치 push     : 직전 커밋 대비
+    # 브랜치 쪽만 남기면, 문서 커밋으로 끝나는 MR 에서 백엔드 검사를 통째로 건너뛴다.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+    # MR 이 열려 있는 브랜치의 push 파이프라인은 만들지 않는다. 바로 위 규칙이 이미
+    # 같은 커밋을 검사하고 있다. **중복이 사라지는 지점이 여기다.**
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+
+    # 그 외 브랜치 push 는 만든다 — develop·master 직접 push, MR 을 열기 전 push.
+    #
+    # develop → master 릴리스 MR 이 열려 있는 동안 develop 에 push 하면 위 규칙에 걸려
+    # 여기까지 오지 않는다. 그래도 검사 공백은 없다 — $CI_OPEN_MERGE_REQUESTS 는 그
+    # 브랜치가 **소스**인 MR 을 가리키므로, 그 커밋은 릴리스 MR 파이프라인이 검사한다.
+    - if: $CI_COMMIT_BRANCH
+
 stages: [verify]
 
 backend-verify:
