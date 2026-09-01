@@ -1,0 +1,15 @@
+pipeline {
+  agent { docker { image 'node:22-bookworm'; args '-u root:root'; reuseNode true } }
+  options { disableConcurrentBuilds(abortPrevious: true); timestamps(); timeout(time: 20, unit: 'MINUTES') }
+  environment { PART_CHANGED = 'true' }
+  stages {
+    stage('Check Changes') { steps { script {
+      if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
+        env.DIFF_BASE = env.CHANGE_TARGET ? "origin/${env.CHANGE_TARGET}" : (env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: 'HEAD^')
+        if (env.CHANGE_TARGET) sh 'git fetch origin "$CHANGE_TARGET" --prune'
+        env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh fe "$DIFF_BASE"', returnStatus: true) == 0 ? 'true' : 'false'
+      }
+    } } }
+    stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-ci.sh fe' } }
+  }
+}
