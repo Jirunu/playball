@@ -22,6 +22,11 @@ pnpm --filter fe dev
 pnpm 을 쓴다. 락파일은 저장소 루트의 `pnpm-lock.yaml` 하나뿐이고, `fe/` 는 자체 락파일을 갖지 않는다.
 `npm` / `yarn` 으로 설치하지 않는다.
 
+## Jenkins CI/CD
+
+파트별 CI/CD와 Docker Compose 운영 절차는 저장소 루트의
+[`infra/CI-CD.md`](../infra/CI-CD.md)를 참고한다.
+
 ## 개발 규칙
 
 1. 저장 시 Prettier 자동 포맷. 포맷만 바뀐 diff 는 별도 커밋으로 분리한다.

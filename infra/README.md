@@ -1,8 +1,12 @@
 # infra
 
-로컬 개발용 컨테이너. `docker-compose.yml` 하나로 관리합니다.
+로컬 개발용 DB와 체인은 `docker-compose.yml` 하나로 관리합니다.
 
-**로컬 전용입니다.** 배포용 구성이 아닙니다.
+배포용 Docker Compose 및 파트별 Jenkins 운영 절차는 [`CI-CD.md`](./CI-CD.md)를 참고합니다.
+`compose/` 아래 파일은 EC2/GPU 배포용이며 기존 로컬 `docker-compose.yml`을 대체하지 않습니다.
+EC2 Jenkins는 `compose/compose.infra.yml`의 별도 `pred-block-infra` project로 실행합니다.
+
+아래 기동 및 서비스 설명은 **로컬 `docker-compose.yml` 전용**입니다.
 
 ## 기동
 
