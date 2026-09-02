@@ -174,6 +174,7 @@ describe('로그인·로그아웃 (e2e)', () => {
     expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
   });
 
+  // 위조는 만료와 달리 사유를 알려 주지 않는다 — UNAUTHORIZED 그대로다.
   it('위조된 토큰으로 로그아웃하면 401 이다', async () => {
     const issued = asLogIn(await logIn(PASSWORD)).data.accessToken;
 
@@ -229,7 +230,9 @@ describe('로그인·로그아웃 (e2e)', () => {
 
     const second = await logOut();
     expect(second.status).toBe(401);
-    expect(asError(second).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    // 171 이 전역 가드를 붙이면서 코드가 바뀌었다 — 가드가 tokenVersion 대조에서 먼저
+    // 걸러 내고, "이미 끝난 세션" 이므로 UNAUTHORIZED 가 아니라 TOKEN_EXPIRED 다.
+    expect(asError(second).error.code).toBe(ERROR_CODES.TOKEN_EXPIRED);
 
     const versionAfterSecond = await prisma.user.findUnique({
       where: { loginId: LOGIN_ID },
