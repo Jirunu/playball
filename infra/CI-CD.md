@@ -1,0 +1,330 @@
+# Jenkins CI/CD 운영 가이드
+
+Jenkins는 FE/BE가 실행되는 EC2에 컨테이너로 배치한다. Jenkins와 서비스는 같은 Docker
+daemon을 사용하지만 Compose project와 영속 볼륨은 분리한다. 이 문서는 Jenkins를 처음
+기동하고 파트별 CI와 dev CD를 수동 검증하는 데 필요한 절차를 설명한다.
+
+## 1. 배치 구조와 책임
+
+| Compose project | 실행 위치 | 서비스 | 배포 기준 |
+|---|---|---|---|
+| `pred-block-infra` | EC2 | Jenkins | 공용 CI/CD 인프라 |
+| `pred-block-dev` | EC2 | FE, BE, PostgreSQL | `develop` |
+| `pred-block-prod` | EC2 | FE, BE, PostgreSQL | `master` |
+| `pred-block-ai` | GPU 서버 | AI | 전달 방식 결정 대기 |
+
+- `infra/compose/compose.infra.yml`은 Jenkins만 관리한다.
+- `infra/compose/compose.yml`과 환경별 override는 FE/BE/PostgreSQL을 관리한다.
+- infra Compose를 재시작해도 dev/prod Compose에는 직접 영향을 주지 않는다.
+- Contracts는 CI만 수행하며 자동 CD 대상이 아니다.
+
+저장소의 `.gitlab-ci.yml`과 Jenkins는 별개다. GitLab CI는 현재 백엔드 검증을 담당하고,
+Jenkins는 파트별 검증과 배포를 담당한다. 따라서 BE 변경은 두 시스템에서 각각 검증될 수
+있다. `S15P21A503-248`의 중복 제거는 GitLab의 브랜치/MR 파이프라인 중복을 제거한 것이며,
+GitLab CI와 Jenkins 사이의 중복 실행을 제거한 것은 아니다.
+
+## 2. EC2 사전 준비
+
+다음을 먼저 준비한다.
+
+- Docker Engine과 Docker Compose plugin
+- `/srv/pred-block/repository`에 checkout한 이 저장소
+- GitLab webhook 연결 전에 준비할 Jenkins 도메인, Host Nginx와 TLS 인증서
+- `/etc/pred-block/dev.env`, `/etc/pred-block/prod.env`
+
+환경 파일 디렉터리와 권한은 Docker socket 그룹을 기준으로 설정한다. 비밀값을 명령행에
+직접 출력하지 않는다.
+
+```bash
+DOCKER_GROUP="$(stat -c '%G' /var/run/docker.sock)"
+sudo install -d -o root -g "$DOCKER_GROUP" -m 0750 /etc/pred-block
+sudo chown root:"$DOCKER_GROUP" \
+  /etc/pred-block/dev.env /etc/pred-block/prod.env
+sudo chmod 0640 /etc/pred-block/dev.env /etc/pred-block/prod.env
+```
+
+dev/prod 파일은 적어도 다음 원칙을 지킨다.
+
+- 서로 다른 `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`를 사용한다.
+- `DATABASE_URL`의 호스트와 포트는 `postgres:5432`로 설정한다.
+- 배포 환경에는 `SHADOW_DATABASE_URL`을 설정하지 않는다.
+- 브라우저에 공개할 수 있는 FE 값만 `VITE_` 접두사를 사용한다.
+- `APP_ENV_FILE`, `FE_IMAGE`, `BE_IMAGE`는 배포 스크립트가 주입하므로 파일에 넣지 않는다.
+
+FE/BE 서비스는 loopback에만 노출하고 Host Nginx가 외부 요청을 전달한다.
+
+| 환경 | 외부 Nginx | FE 호스트 바인딩 | BE 호스트 바인딩 |
+|---|---:|---:|---:|
+| dev | 8001 | 14001 | 13001 |
+| prod | 8000 | 14000 | 13000 |
+
+Host Nginx는 각 환경의 `/`를 FE로, `/api/v1/`를 BE로 전달한다. PostgreSQL은 호스트에
+공개하지 않는다. dev/prod는 서로 다른 Compose project, network와 PostgreSQL named volume을
+사용하므로 데이터도 논리적으로 분리된다.
+
+Jenkins만 초기 설정을 위해 EC2의 `0.0.0.0:8080`에 직접 노출한다. EC2 보안 그룹의 8080
+인바운드는 반드시 관리자 공인 IP의 `/32`로 제한한다. FE/BE/PostgreSQL 포트는 계속 loopback
+또는 Compose 내부 network에만 둔다.
+
+## 3. Jenkins 최초 기동
+
+전용 Jenkins 이미지에는 Node.js 22, pnpm 10.34.5, Python 3.12, uv 0.8.22, Docker CLI와
+Docker Compose plugin이 포함된다. EC2 Docker socket의 숫자 그룹 ID를 Compose에 전달한다.
+
+```bash
+cd /srv/pred-block/repository
+git fetch origin
+git switch develop
+git pull --ff-only origin develop
+
+export DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
+docker compose -p pred-block-infra \
+  -f infra/compose/compose.infra.yml config --quiet
+docker compose -p pred-block-infra \
+  -f infra/compose/compose.infra.yml up -d --build
+docker compose -p pred-block-infra \
+  -f infra/compose/compose.infra.yml ps
+```
+
+컨테이너가 `healthy`가 될 때까지 로그를 확인한다.
+
+```bash
+docker compose -p pred-block-infra \
+  -f infra/compose/compose.infra.yml logs --tail=200 jenkins
+```
+
+초기 관리자 비밀번호는 다음 명령으로 확인한다.
+
+```bash
+docker compose -p pred-block-infra \
+  -f infra/compose/compose.infra.yml exec jenkins \
+  cat /var/jenkins_home/secrets/initialAdminPassword
+```
+
+Jenkins는 EC2의 모든 IPv4 interface에 `8080`으로 바인딩되므로 보안 그룹에서 허용한 관리자
+IP는 `http://<EC2_PUBLIC_IP>:8080`으로 초기 설정 화면에 접근할 수 있다. Setup Wizard에서
+관리자 계정을 만든 뒤 Pipeline, Git, GitLab plugin이 설치되어 있는지 확인한다. AI CD 초안을
+시험할 때만 SSH Agent plugin과 AI용 credential이 추가로 필요하다.
+
+직접 HTTP 접근은 초기 설정용이다. GitLab webhook을 연결하기 전에는 Host Nginx에서 별도
+Jenkins 도메인으로 reverse proxy하고 TLS를 적용하는 것을 권장한다. 8080을 인터넷 전체에
+개방하거나 GitLab webhook URL에 관리용 HTTP 주소를 그대로 사용하지 않는다.
+
+`jenkins-home` named volume이 설정과 빌드 기록을 보존한다. Jenkins를 갱신할 때는 `up -d
+--build`를 사용하고, `docker compose down -v`는 이 볼륨을 삭제하므로 실행하지 않는다.
+
+## 4. Jenkins 실행 환경 검증
+
+Jenkins Job을 만들기 전에 컨테이너 내부 런타임과 호스트 Docker 접근을 확인한다.
+
+```bash
+cd /srv/pred-block/repository
+export DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
+
+docker compose -p pred-block-infra \
+  -f infra/compose/compose.infra.yml exec jenkins bash -lc '
+    set -e
+    node --version
+    corepack --version
+    pnpm --version
+    python3 --version
+    uv --version
+    docker --version
+    docker compose version
+  '
+
+docker compose -p pred-block-infra \
+  -f infra/compose/compose.infra.yml exec jenkins \
+  docker version
+```
+
+기대 결과는 Node.js `v22.x`, pnpm `10.34.5`, Python `3.12.x`, uv `0.8.22`이며 마지막
+`docker version`에 Client와 Server가 모두 표시되어야 한다. `permission denied`가 나오면
+`DOCKER_GID`가 socket의 GID와 같은지 확인한 뒤 Jenkins 컨테이너를 다시 생성한다.
+
+```bash
+stat -c 'socket gid=%g group=%G' /var/run/docker.sock
+docker compose -p pred-block-infra \
+  -f infra/compose/compose.infra.yml exec jenkins id
+```
+
+> `/var/run/docker.sock` 접근자는 호스트의 컨테이너와 파일시스템을 제어할 수 있어 사실상
+> root에 준하는 권한을 갖는다. 교육/MVP의 단순화를 위한 선택이다. Jenkins 계정을 최소
+> 권한으로 운영하고 외부 접근을 제한한다. 운영 확장 시 Jenkins 서버 분리와 Registry 도입을
+> 우선 검토한다.
+
+## 5. 파트별 CI
+
+| 파트 | 실행 내용 |
+|---|---|
+| FE | frozen install → shared build → lint → typecheck → build |
+| BE | frozen install → Prisma generate → shared build → lint → typecheck → depcruise → build |
+| AI | locked dependency sync → Ruff → pytest |
+| Contracts | frozen install → compile → test → typecheck |
+
+AI도 별도 Python agent/container를 만들지 않고 전용 Jenkins 컨테이너의 Python과 uv를 사용한다.
+실제 명령의 기준은 `infra/jenkins/run-ci.sh`이다.
+
+모든 CI Job은 일반 Pipeline으로 만들며 Multibranch Pipeline을 사용하지 않는다. 각 Job에서
+다음을 공통 설정한다.
+
+1. **New Item → Pipeline**을 선택한다.
+2. **Pipeline → Definition**은 `Pipeline script from SCM`을 선택한다.
+3. **SCM**은 Git, Repository URL은 이 저장소, Credentials는 읽기 권한이 있는 GitLab
+   credential을 선택한다.
+4. **Branches to build**는 `*/develop`으로 둔다. 이는 Jenkinsfile을 읽는 기준이다. Webhook
+   실행에서는 Jenkinsfile이 `gitlabSourceBranch` 또는 `gitlabBranch`를 사용해 실제 소스
+   브랜치를 명시적으로 다시 checkout한다.
+5. 아래 표의 Script Path를 입력한다.
+
+| 권장 Job 이름 | Script Path | GitLab webhook |
+|---|---|---|
+| `pred-block-fe-ci` | `infra/jenkins/Jenkinsfile.fe.ci` | 사용 |
+| `pred-block-be-ci` | `infra/jenkins/Jenkinsfile.be.ci` | 사용 |
+| `pred-block-ai-ci` | `infra/jenkins/Jenkinsfile.ai.ci` | 사용 |
+| `pred-block-contracts-ci` | `infra/jenkins/Jenkinsfile.contracts.ci` | 사용 |
+
+`gitlabSourceBranch`, `gitlabBranch`, `gitlabTargetBranch`, `gitlabBefore`와 같은 이름을 Job
+parameter로 만들지 않는다. 일반 Pipeline에서는 같은 이름의 parameter가 webhook 값을
+덮어써 변경 감지와 checkout을 잘못 만들 수 있다.
+
+### 변경 경로 감지
+
+GitLab webhook이 네 CI Job을 모두 시작한 뒤 `infra/jenkins/has-changes.sh`가 담당 경로를
+판정한다. 변경이 없으면 해당 Job의 Verify stage만 skip한다.
+
+- MR: `origin/${gitlabTargetBranch}`와 현재 HEAD의 전체 차이
+- push: 유효한 `gitlabBefore`와 현재 HEAD의 차이
+- 그 외 자동 실행: `GIT_PREVIOUS_SUCCESSFUL_COMMIT`, 없으면 `HEAD^`
+- 기준 commit을 찾지 못함: 누락 방지를 위해 실행
+- Jenkins UI의 **Build Now**: 변경 감지를 생략하고 해당 파트 검증 전체 실행
+
+공용 CI 파일인 `infra/jenkins/Dockerfile`, `has-changes.sh`, `run-ci.sh`가 바뀌면 네 파트를
+모두 실행한다. `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` 변경은 적용되는
+Node 파트를 모두 실행한다.
+
+## 6. GitLab webhook 연결
+
+각 CI Job의 **Build Triggers**에서 **Build when a change is pushed to GitLab**을 선택한다.
+
+- Push Events와 Created Merge Request Events를 활성화한다.
+- 열린 MR의 소스 브랜치 push도 다시 검사하도록 Rebuild open Merge Requests를 설정한다.
+- Accepted/Closed Merge Request Events와 Tag Push Events는 활성화하지 않는다.
+- Advanced에서 Job 전용 Secret Token을 생성한다.
+- 저장 후 각 Job을 한 번 수동 실행해 Pipeline과 trigger 설정을 초기화한다.
+
+GitLab 프로젝트의 **Settings → Webhooks**에 CI Job마다 다음 형태의 URL과 Job 전용 Secret
+Token을 등록한다.
+
+```text
+https://<jenkins-domain>/project/pred-block-fe-ci
+https://<jenkins-domain>/project/pred-block-be-ci
+https://<jenkins-domain>/project/pred-block-ai-ci
+https://<jenkins-domain>/project/pred-block-contracts-ci
+```
+
+`/job/<name>/build`나 `/buildWithParameters` URL은 GitLab plugin을 우회하므로 사용하지 않는다.
+GitLab의 webhook Test를 실행한 뒤 Jenkins Console Output에서 `gitlabSourceBranch` checkout과
+`Change detection base`를 확인한다. 한 파트만 바꾼 MR에서도 네 Job은 시작되며, 관련 없는
+세 Job은 성공 상태로 Verify stage를 skip해야 한다.
+
+## 7. FE/BE 수동 CD
+
+FE/BE CD는 Registry나 EC2 SSH를 사용하지 않는다. Jenkins가 commit SHA 태그의 로컬 이미지를
+빌드하고 같은 Docker daemon의 Compose에서 사용한다.
+
+```text
+pred-block-fe:<git-commit-sha>
+pred-block-be:<git-commit-sha>
+pred-block-be-migration:<git-commit-sha>
+```
+
+| 권장 Job 이름 | Script Path | 현재 사용 범위 |
+|---|---|---|
+| `pred-block-fe-cd` | `infra/jenkins/Jenkinsfile.fe.cd` | 수동 dev 검증 |
+| `pred-block-be-cd` | `infra/jenkins/Jenkinsfile.be.cd` | 수동 dev 검증 |
+| `pred-block-ai-cd` | `infra/jenkins/Jenkinsfile.ai.cd` | 자동 연결 금지 |
+
+FE/BE CD Job도 일반 Pipeline과 `Pipeline script from SCM`으로 만든다. 현재 코드에서 dev를
+수동 검증하려면 Job에 Choice Parameter `BRANCH_NAME`을 만들고 값은 `develop`만 허용한 뒤,
+**Branches to build**를 `*/${BRANCH_NAME}`으로 설정한다. GitLab webhook은 CD Job에 연결하지
+않는다. **Build with Parameters → develop**으로 실행한다.
+
+CD는 다음 순서로 동작한다.
+
+1. commit SHA 태그로 runtime 이미지를 빌드한다.
+2. BE는 migration 이미지를 추가로 빌드한다.
+3. PostgreSQL을 기동하고 healthcheck를 기다린다.
+4. BE migration을 일회성 컨테이너로 실행한다.
+5. 대상 서비스만 `--no-deps`로 교체한다.
+6. 최대 150초 동안 healthcheck를 확인한다.
+7. 실패하면 직전 이미지로 서비스 rollback을 시도하고 Job을 실패 처리한다.
+
+FE와 BE 이미지 빌드는 병렬 실행될 수 있지만, 같은 환경의 migration과 Compose 갱신은
+`jenkins-home/deploy-locks`의 환경별 잠금으로 직렬화한다. DB migration 자체는 자동
+rollback하지 않는다. destructive schema 변경은 expand/contract 방식으로 배포해야 한다.
+
+### 자동 CI → CD 연결 전 차단 조건
+
+현재 `Jenkinsfile.fe.cd`와 `Jenkinsfile.be.cd`에는 다음 두 문제가 남아 있다.
+
+1. 일반 Pipeline에 자동 제공되지 않는 `BRANCH_NAME`으로 환경을 선택한다.
+2. 운영 브랜치를 저장소 규칙의 `master`가 아니라 존재하지 않는 `main`으로 판정한다.
+
+또한 단순한 upstream trigger는 CI webhook의 소스 branch와 commit SHA를 CD에 전달하지 않는다.
+이 상태에서 자동 trigger를 켜면 MR 성공 뒤 dev 배포를 시도하거나, `master` 배포가 skip되거나,
+원한 commit이 아닌 SCM 기본 branch를 배포할 수 있다. 따라서 다음을 별도 구현·검증하기 전에는
+CI 성공 후 CD 자동 trigger와 prod CD를 활성화하지 않는다.
+
+- CI가 검증한 source branch와 commit SHA를 CD에 명시적으로 전달
+- CD가 전달받은 SHA를 checkout하고 동일 SHA를 이미지 태그로 사용
+- `develop → dev`, `master → prod`, 그 외 branch/MR → 배포 금지
+- CI가 skip된 경우 CD를 시작하지 않음
+
+## 8. 배포 상태와 rollback 확인
+
+dev 수동 CD 후 EC2에서 Compose project와 health endpoint를 확인한다.
+
+```bash
+docker ps --filter label=com.docker.compose.project=pred-block-dev \
+  --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+curl -fsS http://127.0.0.1:14001/
+curl -fsS http://127.0.0.1:13001/api/v1/health
+```
+
+실패 검증은 prod가 아닌 dev에서만 수행한다. 기존 이미지 태그를 기록하고 healthcheck가 실패하는
+후보 이미지를 배포했을 때 다음을 확인한다.
+
+- Jenkins Job은 실패한다.
+- Console Output에 `Deployment health check failed; rollback requested.`가 남는다.
+- 대상 컨테이너의 최종 이미지는 기록한 기존 이미지로 돌아온다.
+- endpoint가 다시 정상 응답한다.
+- BE migration을 실행한 경우 DB schema는 자동 복구되지 않는다.
+
+## 9. AI CD
+
+AI CI는 EC2 Jenkins 컨테이너에서 직접 실행한다. AI는 별도 GPU 서버에 있으므로 FE/BE의 로컬
+이미지 배포 방식을 사용할 수 없다. Registry 전달, SSH 기반 `docker save | docker load`, GPU
+서버 직접 빌드 중 하나를 GPU 서버의 Docker/NVIDIA runtime, 네트워크와 저장공간을 확인한 뒤
+결정한다.
+
+현재 `Jenkinsfile.ai.cd`와 `run-cd.sh`는 Registry/SSH 방식의 초안일 뿐이다. 자동 trigger를
+연결하거나 운영 credential을 등록하지 않는다.
+
+## 10. 도입 검증 체크리스트
+
+1. `pred-block-infra` Jenkins가 healthy이고 재생성 후에도 설정이 남는다.
+2. Jenkins 컨테이너에서 Node, pnpm, Python, uv, Docker CLI/Compose 버전이 확인된다.
+3. 컨테이너의 `docker version`에 Client와 Server가 모두 표시된다.
+4. FE/BE/AI/Contracts CI를 한 번씩 수동 실행한다.
+5. FE 전용 변경과 공용 CI 변경으로 실행/skip 조합을 확인한다.
+6. MR과 push webhook의 `Change detection base`가 의도한 ref인지 확인한다.
+7. FE/BE CD를 `develop` parameter로 각각 수동 실행한다.
+8. `pred-block-dev` 세 서비스와 내부 health endpoint를 확인한다.
+9. dev에서 서비스 rollback을 검증하고 DB migration 비가역성을 확인한다.
+10. 자동 CI→CD와 prod 배포는 7절의 차단 조건을 해결한 뒤 별도로 검증한다.
+
+저장소 수준에서는 최신 `develop` 기준 FE, BE, AI, Contracts의 `run-ci.sh` 검증과 변경 경로
+실행/skip 검증이 통과했다. 과거에 보고된 `be/prisma/seed.ts` lint 오류는 최신 검증에서
+재현되지 않았고 소스 수정 없이 BE lint가 통과했다. 남은 필수 검증은 이 절차를 EC2의 실제
+Jenkins 이미지와 Docker daemon에서 수행하는 것이다.
