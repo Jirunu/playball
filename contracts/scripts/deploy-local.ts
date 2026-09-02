@@ -326,8 +326,9 @@ async function main(): Promise<void> {
 
   console.log('');
   console.log('[deploy-local] PointToken 은 동작합니다 (mint·transfer·burnFrom, S15P21A503-173).');
-  console.log('[deploy-local] PredictionMarket 의 쓰기 함수는 아직 NotImplemented() 로 되돌립니다 —');
-  console.log('[deploy-local] 주소만 저장돼 있고 onlyAdmin·onlyRelayer 검사는 후속 티켓입니다.');
+  console.log('[deploy-local] PredictionMarket 은 createEvent 만 동작합니다 (관리자 전용, S15P21A503-176).');
+  console.log('[deploy-local] 나머지 쓰기 함수는 아직 NotImplemented() 로 되돌리고,');
+  console.log('[deploy-local] onlyRelayer 검사와 토큰 호출은 후속 티켓입니다.');
 }
 
 // hardhat run 은 스크립트가 던진 예외를 조용히 삼키지 않지만,
