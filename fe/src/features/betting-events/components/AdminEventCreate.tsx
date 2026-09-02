@@ -1,6 +1,7 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
@@ -157,7 +158,7 @@ export default function AdminEventCreate() {
   const today = nowLocalMinute().slice(0, 10)
   const [form, setForm] = useState<BettingEventForm>(EMPTY_FORM)
   const [errors, setErrors] = useState<FormErrors>({})
-  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState<ErrorView | null>(null)
   const [created, setCreated] = useState<CreateBettingEventResponse | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const submitLockRef = useRef(false)
@@ -242,7 +243,7 @@ export default function AdminEventCreate() {
       setCreated(result)
     } catch (cause) {
       // 입력값은 그대로 둔다. 다시 채우게 하면 안 된다.
-      setSubmitError(cause instanceof Error ? cause.message : '이벤트를 생성하지 못했습니다.')
+      setSubmitError(toErrorView(cause, '이벤트를 생성하지 못했습니다.'))
     } finally {
       submitLockRef.current = false
       setIsSubmitting(false)
@@ -518,9 +519,15 @@ export default function AdminEventCreate() {
         </fieldset>
 
         {submitError ? (
-          <p className="text-sm break-words text-red-700" role="alert">
-            {submitError}
-          </p>
+          <div role="alert">
+            <p className="text-sm break-words text-red-700">{submitError.message}</p>
+            {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
+            {submitError.requestId === undefined ? null : (
+              <p className="mt-1 text-xs break-all text-red-600">
+                오류 번호: {submitError.requestId}
+              </p>
+            )}
+          </div>
         ) : null}
 
         <button className={PRIMARY_BUTTON} disabled={isSubmitting} type="submit">

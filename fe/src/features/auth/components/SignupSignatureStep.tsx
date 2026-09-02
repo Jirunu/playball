@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import {
   recoverSigner,
@@ -53,7 +54,7 @@ export default function SignupSignatureStep({
   onSigned,
   onBack,
 }: SignupSignatureStepProps) {
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ErrorView | null>(null)
   const [isSigning, setIsSigning] = useState(false)
   const signLockRef = useRef(false)
 
@@ -109,7 +110,8 @@ export default function SignupSignatureStep({
       if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.SIGNATURE_REJECTED) {
         return
       }
-      setError(cause instanceof Error ? cause.message : '서명을 받지 못했습니다.')
+      // 지갑 오류(WalletError)에는 오류 번호가 없다. 논스 발급 실패 같은 서버 오류에만 붙는다.
+      setError(toErrorView(cause, '서명을 받지 못했습니다.'))
     } finally {
       signLockRef.current = false
       setIsSigning(false)
@@ -155,9 +157,13 @@ export default function SignupSignatureStep({
             </p>
           )}
           {error === null ? null : (
-            <p className="text-sm break-words text-red-700" role="alert">
-              {error}
-            </p>
+            <div role="alert">
+              <p className="text-sm break-words text-red-700">{error.message}</p>
+              {/* 서버가 낸 오류에만 붙는다. 지갑 오류에는 없다. */}
+              {error.requestId === undefined ? null : (
+                <p className="mt-1 text-xs break-all text-red-600">오류 번호: {error.requestId}</p>
+              )}
+            </div>
           )}
           <button
             className={PRIMARY_BUTTON}

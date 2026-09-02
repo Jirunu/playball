@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
@@ -24,7 +25,7 @@ export default function AdminEventList() {
   const [status, setStatus] = useState<BettingEventStatus | ''>('')
   const [page, setPage] = useState(1)
   const [result, setResult] = useState<BettingEventPage | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ErrorView | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
@@ -35,7 +36,7 @@ export default function AdminEventList() {
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(cause instanceof Error ? cause.message : '이벤트 목록을 불러오지 못했습니다.')
+        setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
       })
     return () => controller.abort()
   }, [page, retryCount, status])
@@ -88,7 +89,11 @@ export default function AdminEventList() {
         )}
         {error && (
           <div className="rounded-lg border border-red-200 bg-red-50 p-6 text-center">
-            <p className="text-sm text-red-700">{error}</p>
+            <p className="text-sm text-red-700">{error.message}</p>
+            {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
+            {error.requestId === undefined ? null : (
+              <p className="mt-1 text-xs break-all text-red-600">오류 번호: {error.requestId}</p>
+            )}
             <button
               type="button"
               onClick={() => {
