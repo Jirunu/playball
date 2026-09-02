@@ -1,3 +1,4 @@
+import { getAccessToken } from '@/app/api/authToken'
 import { ApiError } from '@/app/api/client'
 import {
   parseAuthUser,
@@ -113,9 +114,31 @@ function findByField(field: AvailabilityField, value: string): MockUser | undefi
   return MOCK_USERS.find((user) => user[field] === value)
 }
 
-export class MockAuthAdapter implements AuthAdapter {
-  private currentUserId: string | null = null
+/** 목업 토큰 형식. 실제 서버는 JWT 를 주지만 뒤에서 사용자를 찾는다는 점은 같다. */
+const TOKEN_PREFIX = 'mock-access-token'
 
+function toAccessToken(user: MockUser): string {
+  return `${TOKEN_PREFIX}.${user.userId}`
+}
+
+/**
+ * 토큰으로 사용자를 찾는다.
+ *
+ * 예전에는 로그인할 때 인메모리 필드에 적어 두고 그것만 봤다. 그러면 새로고침에 모듈이
+ * 다시 만들어져 **토큰이 멀쩡해도 세션이 항상 끊겼다.** 실제 서버는 Authorization 헤더의
+ * 토큰을 읽어 사용자를 찾으므로, 목업도 같은 경로를 흉내 낸다.
+ */
+function findByAccessToken(): MockUser | undefined {
+  const token = getAccessToken()
+  if (token === null) return undefined
+
+  const [prefix, userId] = token.split('.')
+  if (prefix !== TOKEN_PREFIX || userId === undefined) return undefined
+
+  return MOCK_USERS.find((user) => user.userId === userId)
+}
+
+export class MockAuthAdapter implements AuthAdapter {
   async checkAvailability(
     field: AvailabilityField,
     value: string,
@@ -224,23 +247,28 @@ export class MockAuthAdapter implements AuthAdapter {
       throw new ApiError('UNAUTHORIZED', 401, '아이디 또는 비밀번호를 확인해 주세요.')
     }
 
-    this.currentUserId = user.userId
-    return parseLogInResult({
-      user: toWireUser(user),
-      accessToken: `mock-access-token.${user.userId}`,
-    })
+    // 토큰만 돌려준다. 보관은 호출자(AuthProvider)의 몫이고, 이후 판정은 그 토큰으로 한다.
+    return parseLogInResult({ user: toWireUser(user), accessToken: toAccessToken(user) })
   }
 
+  /**
+   * 실제 서버는 Bearer 토큰이 없거나 올바르지 않으면 401 을 준다 (S15P21A503-170).
+   * 목업이 조용히 성공하면 "로그아웃이 실패해도 로컬은 지운다" 경로를 개발 중에 못 만난다.
+   *
+   * 서버 쪽 무효화(users.tokenVersion 증가)는 흉내 내지 않는다. 목업에 저장소가 없다.
+   */
   async logOut(): Promise<void> {
     await Promise.resolve()
-    this.currentUserId = null
+    if (findByAccessToken() === undefined) {
+      throw new ApiError('UNAUTHORIZED', 401, '로그인이 필요합니다.')
+    }
   }
 
   async getSession(signal?: AbortSignal): Promise<AuthUser | null> {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    const user = MOCK_USERS.find((candidate) => candidate.userId === this.currentUserId)
+    const user = findByAccessToken()
     return user ? parseAuthUser(toWireUser(user)) : null
   }
 
@@ -248,7 +276,7 @@ export class MockAuthAdapter implements AuthAdapter {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    const user = MOCK_USERS.find((candidate) => candidate.userId === this.currentUserId)
+    const user = findByAccessToken()
     if (!user) throw new ApiError('UNAUTHORIZED', 401)
 
     return parseMyProfile(toWireProfile(user))
