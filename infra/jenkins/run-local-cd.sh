@@ -4,6 +4,8 @@ set -Eeuo pipefail
 : "${PART:?}" "${DEPLOY_ENV:?}" "${DOCKERFILE:?}" "${BUILD_CONTEXT:?}" "${GIT_COMMIT:?}"
 [[ "$PART" == fe || "$PART" == be ]]
 [[ "$DEPLOY_ENV" == dev || "$DEPLOY_ENV" == prod ]]
+[[ "$GIT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+[[ "$(git rev-parse HEAD)" == "$GIT_COMMIT" ]]
 
 test -f "$DOCKERFILE"
 image="pred-block-${PART}:${GIT_COMMIT}"
