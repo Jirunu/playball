@@ -19,20 +19,22 @@ COPY packages/shared/package.json packages/shared/
 RUN pnpm install --frozen-lockfile --filter fe...
 
 COPY fe/ fe/
+COPY packages/shared/ packages/shared/
 
 # Vite replaces these values at build time. Never pass secrets through them.
 ARG VITE_API_BASE_URL=/api/v1
-ARG VITE_PREDICTION_EVENTS_ADAPTER=http
+ARG VITE_BETTING_EVENTS_ADAPTER=http
 ARG VITE_AUTH_ADAPTER=http
 ARG VITE_CHAIN_ID=31337
 ARG VITE_CHAIN_RPC_URL=
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
-    VITE_PREDICTION_EVENTS_ADAPTER=${VITE_PREDICTION_EVENTS_ADAPTER} \
+    VITE_BETTING_EVENTS_ADAPTER=${VITE_BETTING_EVENTS_ADAPTER} \
     VITE_AUTH_ADAPTER=${VITE_AUTH_ADAPTER} \
     VITE_CHAIN_ID=${VITE_CHAIN_ID} \
     VITE_CHAIN_RPC_URL=${VITE_CHAIN_RPC_URL}
 
-RUN pnpm --filter fe build
+RUN pnpm --filter @app/shared build \
+    && pnpm --filter fe build
 
 FROM nginx:1.28-alpine AS runtime
 
