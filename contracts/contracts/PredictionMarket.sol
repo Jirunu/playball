@@ -4,21 +4,23 @@ pragma solidity 0.8.28;
 /// @title PredictionMarket
 /// @notice 예측 이벤트의 생성·참여·확정·정산을 담는 컨트랙트.
 ///
-/// @dev **이 파일은 스텁입니다 (S15P21A503-151).**
-///      이 티켓의 산출물은 구현이 아니라 **계약(ABI)** 입니다. 백엔드가 이 표면을 기다리느라
-///      막혀 있어(`-177`·`-191`) 선언을 먼저 확정합니다. 쓰기 함수 본문은 후속 티켓이 채웁니다.
+/// @dev **표면(ABI)은 S15P21A503-151 이 확정했고, 본문은 티켓별로 채워집니다.**
+///      백엔드가 이 표면을 기다리느라 막혀 있어(`-177`·`-191`) 선언을 먼저 확정했습니다.
 ///
-///        createEvent            → S15P21A503-176
-///        isNonceUsed (비트맵)    → S15P21A503-183
+///        createEvent            → S15P21A503-176   ✅ 구현됨
+///        isNonceUsed (비트맵)    → S15P21A503-183   ✅ 조회는 `-151` 이 이미 구현
 ///        placeBetBatch          → S15P21A503-184
 ///        settle · cancel        → S15P21A503-190
 ///        claimFor               → S15P21A503-195
 ///        withdrawFor            → S15P21A503-198
 ///
-///      **예외 하나 — 권한·의존 주소는 S15P21A503-173 이 채웠습니다.**
+///      아직 스텁인 함수는 `_stub()` 을 불러 `NotImplemented()` 로 되돌립니다.
+///
+///      **권한·의존 주소는 S15P21A503-173 이 채웠습니다.**
 ///      `token` · `admin` · `relayer` 를 담을 변수가 없어서 `-159`(로컬 배포)가 권한 연결을
-///      못 했고, 그 항목이 `-173` 으로 이관됐습니다. 그래서 constructor 와 조회 3개만
-///      먼저 들어왔습니다 — **검사(`onlyAdmin`·`onlyRelayer`)와 토큰 호출은 여전히 없습니다.**
+///      못 했고, 그 항목이 `-173` 으로 이관됐습니다. 그때는 저장만 했고,
+///      **`_admin` 으로 실제 판정하는 첫 함수가 `createEvent`(`-176`)입니다.**
+///      `onlyRelayer` 와 토큰 호출은 여전히 없습니다 — `-184`·`-195`·`-198` 의 몫입니다.
 ///
 ///      ---
 ///      **두 개의 호출 경로**
@@ -217,6 +219,21 @@ contract PredictionMarket {
     /// @dev winningOption·optionIndex 가 optionCount 범위를 벗어났습니다.
     error InvalidOption();
 
+    // ── 생성 인자 검증 (S15P21A503-176) ──
+    //
+    // 셋 다 **로그를 되돌릴 수 없다**는 사실에서 나옵니다. 잘못된 값으로 한 번 발행되면
+    // 인덱서가 그것으로 프로젝션을 만들고, 이 컨트랙트에는 수정 함수가 없습니다(ADR-0002).
+    // 그래서 "이 값이면 그 이벤트는 영영 쓸모없다" 는 것만 골라 막습니다.
+
+    /// @dev 마감이 이미 지났습니다. 태어날 때부터 아무도 베팅할 수 없는 이벤트가 됩니다.
+    error InvalidClosesAt();
+    /// @dev 선택지가 2개 미만입니다. 인덱서가 `betting_options` 를 그 개수만큼 만들므로
+    ///      화면이 고를 것 없는 목록을 받습니다.
+    error InvalidOptionCount();
+    /// @dev `minAmount == 0` 이거나 `maxAmount < minAmount` 입니다.
+    ///      후자면 `-184` 가 모든 항목을 `AMOUNT_OUT_OF_RANGE` 로 거절합니다.
+    error InvalidBetRange();
+
     /// @dev 수령할 금액이 없습니다 (미적중 또는 정산 전).
     error NothingToClaim();
     /// @dev 중복 수령 차단 (`-195`).
@@ -229,10 +246,7 @@ contract PredictionMarket {
     error InsufficientBalance();
 
     // ─────────────────────────────────────────────────────────────
-    // 상태 — 스텁이 유지해야 하는 최소 집합.
-    //
-    // 비트맵 논스만 둡니다. 이벤트·베팅 저장 구조는 후속 티켓이 정합니다 —
-    // 여기서 미리 정하면 그쪽 설계를 제약합니다.
+    // 상태
     // ─────────────────────────────────────────────────────────────
 
     /// @dev account → (논스 상위 248비트) → 256비트 워드.
@@ -241,12 +255,44 @@ contract PredictionMarket {
     mapping(address => mapping(uint256 => uint256)) private _nonceBitmap;
 
     // ─────────────────────────────────────────────────────────────
+    // 이벤트 장부 — S15P21A503-176 이 정합니다.
+    //
+    // **`createEvent` 가 쓰는 값만 담습니다.** 정산 결과(`settled`·`winningOptionIndex`)와
+    // 풀 집계는 넣지 않았습니다 — 여기서 쓰지 않는 필드이고, 그 값의 모양은 그것을
+    // 구현하는 티켓이 정하는 편이 낫습니다(`-184`·`-190`). 구조체에 필드를 더하는 것은
+    // 재배포뿐이라 나중에 넣어도 비용이 없습니다.
+    //
+    // **조회 함수를 노출하지 않습니다.** `contracts/test/PredictionMarket.ts` 의
+    // "external 함수는 계획한 10개뿐이다" 가 초과를 실패시킵니다. `public` 상태 변수도
+    // getter 를 만들므로 쓰지 않습니다. 노출하지 않아도 되는 이유는 인덱서가 조회를 하지 않고
+    // **로그만** 보기 때문입니다(ADR-0002). 같은 컨트랙트 안의 후속 함수는 직접 읽습니다.
+    // ─────────────────────────────────────────────────────────────
+
+    struct Event {
+        bytes32 metadataHash;
+        uint64 closesAt;
+        uint8 optionCount;
+        uint256 minBet;
+        uint256 maxBet;
+    }
+
+    /// @dev eventId → 이벤트. id 는 1부터이므로 0번 자리는 비어 있습니다.
+    mapping(uint256 => Event) private _events;
+
+    /// @dev 지금까지 만들어진 개수이자 마지막 id. **id 는 1부터 시작합니다.**
+    ///      0 을 유효한 id 로 쓰면 `uint256` 의 기본값과 겹쳐 "없는 이벤트" 와
+    ///      "0번 이벤트" 가 구분되지 않습니다. `betting_events` 의 BIGSERIAL 도 1부터입니다.
+    ///      존재 판정은 `id != 0 && id <= _eventCount` 입니다 (`-184`·`-190` 이 씁니다).
+    uint256 private _eventCount;
+
+    // ─────────────────────────────────────────────────────────────
     // 권한·의존 주소 — S15P21A503-173 이 **저장까지만** 했습니다.
     //
     // `-159` 가 "릴레이어와 관리자 계정 설정" 을 채우지 못한 이유가 이 세 변수의 부재였고,
     // 그 항목이 `-173`(포인트 토큰 구현)으로 이관됐습니다. 그래서 저장 공간과 조회만
-    // 여기서 만듭니다 — **권한 검사(`onlyAdmin`·`onlyRelayer`)와 토큰 호출은 넣지 않았습니다.**
-    // 그것들은 각 쓰기 함수를 구현하는 티켓(`-176`·`-184`·`-190`·`-195`·`-198`)의 몫입니다.
+    // 여기서 만들었고, **판정은 각 쓰기 함수를 구현하는 티켓이 넣습니다.**
+    // `createEvent` 가 `_admin` 을 처음 썼고(`-176`), `_relayer` 와 `_token` 은 아직
+    // 아무도 쓰지 않습니다 — `-184`·`-190`·`-195`·`-198` 의 몫입니다.
     //
     // 셋 모두 immutable 입니다. 배포 시점에 대상이 전부 존재하기 때문입니다 —
     // `PointToken` 이 먼저 배포되고, 관리자·릴레이어는 사람이 들고 있는 지갑입니다.
@@ -287,14 +333,24 @@ contract PredictionMarket {
     // 1. 관리자 직접 전송 — 셀렉터가 `-153` 과 일치해야 합니다.
     // ─────────────────────────────────────────────────────────────
 
-    /// @notice 예측 이벤트를 생성합니다.
-    /// @dev 셀렉터 `0xb1dadca5`. 관리자만 호출할 수 있습니다 (`-176`).
+    /// @notice 예측 이벤트를 생성합니다. **관리자만 호출할 수 있습니다** (`-176` 완료 기준).
+    /// @dev 셀렉터 `0xb1dadca5`.
+    ///
+    ///      **표시 문자열은 올라오지 않습니다** (`-176` 완료 기준). 인자가 `metadataHash`
+    ///      하나뿐인 것이 그 사실을 강제합니다 — 제목·설명·라벨은 백엔드 대기소
+    ///      (`pending_event_metadata`)에 남고, 인덱서가 그것으로 해시를 재계산해 대조합니다
+    ///      (`-178`). 즉 이 컨트랙트는 사람이 읽는 값을 **가질 수 없습니다.**
+    ///
+    ///      `block.timestamp` 로 마감을 판정합니다. 채굴자가 초 단위로 밀 수 있지만
+    ///      마감이 분·시간 단위라 영향이 없습니다.
+    ///
     /// @param metadataHash 제목·설명·라벨 배열·startsAt 을 직렬화한 해시. 표시 문자열은 올리지 않습니다.
     /// @param closesAt 온체인 마감 시각(유닉스 초). 화면 마감은 여기서 전역 여유 상수를 뺀 값입니다.
     /// @param optionCount 선택지 개수. 생성 로그에 실려 인덱서가 그만큼 행을 만듭니다.
     /// @param minAmount 최소 베팅액 (decimals 0 이므로 값이 곧 포인트 수).
     /// @param maxAmount 최대 베팅액.
-    /// @return eventId 생성된 이벤트 식별자.
+    /// @return eventId 생성된 이벤트 식별자. 1부터 1씩 늘어납니다.
+    ///         백엔드가 이 값을 `betting_events.chainEventId` 로 받습니다.
     function createEvent(
         bytes32 metadataHash,
         uint64 closesAt,
@@ -302,15 +358,32 @@ contract PredictionMarket {
         uint256 minAmount,
         uint256 maxAmount
     ) external returns (uint256 eventId) {
-        metadataHash;
-        closesAt;
-        optionCount;
-        minAmount;
-        maxAmount;
-        // 반환값 이름은 ABI 의 outputs[0].name 으로 나가므로 유지한다.
-        // 이름만 두고 쓰지 않으면 경고가 나므로 한 번 참조한다.
-        eventId;
-        _stub();
+        if (msg.sender != _admin) revert NotAdmin();
+
+        if (closesAt <= block.timestamp) revert InvalidClosesAt();
+        if (optionCount < 2) revert InvalidOptionCount();
+        if (minAmount == 0 || maxAmount < minAmount) revert InvalidBetRange();
+
+        eventId = ++_eventCount;
+
+        _events[eventId] = Event({
+            metadataHash: metadataHash,
+            closesAt: closesAt,
+            optionCount: optionCount,
+            minBet: minAmount,
+            maxBet: maxAmount
+        });
+
+        // 저장한 값과 로그의 값이 같아야 합니다. 인덱서는 로그만 보고(ADR-0002),
+        // 베팅 판정은 저장분을 보므로 둘이 어긋나면 화면과 체인이 다른 규칙을 씁니다.
+        emit EventCreated(
+            eventId,
+            metadataHash,
+            closesAt,
+            optionCount,
+            minAmount,
+            maxAmount
+        );
     }
 
     /// @notice 결과를 확정합니다.
@@ -410,7 +483,8 @@ contract PredictionMarket {
     }
 
     /// @notice 관리자 경로(`createEvent`·`settle`·`cancel`)의 허용 주소.
-    /// @dev **아직 검사에 쓰이지 않습니다.** `onlyAdmin` 은 `-176`·`-190` 이 넣습니다.
+    /// @dev `createEvent` 가 이 값으로 판정합니다 (`-176`).
+    ///      `settle`·`cancel` 은 아직 스텁이라 검사가 없습니다 — `-190` 이 넣습니다.
     function admin() external view returns (address) {
         return _admin;
     }
