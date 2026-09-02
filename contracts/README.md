@@ -79,17 +79,20 @@ pnpm --filter contracts export-abi  # abi/*.json 갱신 (노드 불필요)
 pnpm --filter contracts clean       # artifacts/ cache/ 정리
 ```
 
-## 도메인 컨트랙트 (스텁)
+## 도메인 컨트랙트
 
-`PointToken` 과 `PredictionMarket` 이 도메인 컨트랙트입니다.
-**지금은 스텁입니다** — 표면(ABI)만 확정하고 쓰기 함수 본문은 `NotImplemented` 로 되돌립니다
-([S15P21A503-151](https://ssafy.atlassian.net/browse/S15P21A503-151)).
+`PointToken` 과 `PredictionMarket` 이 도메인 컨트랙트입니다. 표면(ABI)은
+[S15P21A503-151](https://ssafy.atlassian.net/browse/S15P21A503-151) 이 먼저 확정했고
+— 백엔드가 그것을 기다리느라 막혀 있었습니다 — 본문은 슬라이스별로 채웁니다.
 
-백엔드가 이 표면을 기다리느라 막혀 있어서 계약을 먼저 확정했습니다. 본문은 슬라이스별로 채웁니다.
+| 대상 | 상태 |
+|---|---|
+| **`PointToken` 전체** | ✅ **구현 완료** (`-173`, 설계 근거 ADR-0005 = `-166`) |
+| `PredictionMarket` 의 권한·의존 주소 (`token`·`admin`·`relayer`) | ✅ 저장까지 완료 (`-173`). 검사는 아래 티켓들 |
+| `PredictionMarket` 의 쓰기 함수 | ⬜ 아래 티켓별 스텁 — `NotImplemented` 로 되돌립니다 |
 
 | 대상 | 티켓 |
 |---|---|
-| `PointToken` 전체 | `-173` (설계 근거 ADR은 `-166`) |
 | `createEvent` | `-176` |
 | `isNonceUsed` (비트맵 논스) | `-183` |
 | `placeBetBatch` | `-184` |
@@ -112,17 +115,24 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 **`.sol` 을 고쳤으면 `export-abi` 를 다시 돌려야 합니다.** 잊으면
 `test/PointToken.ts` · `test/PredictionMarket.ts` 의 "ABI 가 컴파일 산출물과 같다" 가 잡습니다.
 
-### 스텁의 테스트가 기능을 보지 않는 이유
+### 테스트가 두 층으로 나뉘는 이유
 
-확인할 기능이 없습니다. `test/PredictionMarket.ts` 는 **계약**을 지킵니다 —
-관리자 함수 셀렉터 3개, 도메인 이벤트 8종의 `topic0`, `indexed` 배치,
-`stateMutability`, 커스텀 에러 셀렉터를 리터럴로 못 박습니다.
+`test/PredictionMarket.ts` 는 **계약(ABI)** 을 지킵니다 — 관리자 함수 셀렉터 3개,
+도메인 이벤트 8종의 `topic0`, `indexed` 배치, `stateMutability`, 커스텀 에러 셀렉터를
+리터럴로 못 박습니다. 쓰기 함수가 아직 스텁이라 확인할 기능이 없기 때문입니다.
+
+`test/PointToken.ts` 는 그 계약 층에 **동작 층**을 더합니다 (`-173`) —
+권한 저장·발행·전송·소각과, 마켓이 `approve` 없이 잔액을 옮기는 경로까지 봅니다.
+계약 층을 그대로 남겨 둔 이유는 아래와 같습니다.
 
 `stateMutability` 를 고정하는 것이 특히 중요합니다. 그것은 JSON ABI 의 일부이고,
 ethers 는 `view`/`pure` 로 선언된 함수를 트랜잭션이 아니라 `eth_call` 로 보냅니다.
 셀렉터가 맞아도 mutability 가 틀리면 전송이 조용히 실패합니다.
-스텁 본문이 전부 `revert` 라서 컴파일러가 `pure` 로 좁히라고 권하는데, 따르면 안 되는 이유입니다
-(`PredictionMarket.sol` 의 `_stub()` 주석 참조).
+컴파일러가 `pure` 로 좁히라고 권하는 자리마다 따르지 않은 이유가 이것입니다 —
+`PredictionMarket` 은 스텁 본문이 전부 `revert` 라서(`_stub()` 주석),
+`PointToken` 은 `name`·`symbol`·`decimals` 가 사실상 상수를 돌려주기 때문입니다.
+앞의 둘은 저장된 문자열을 읽고(OpenZeppelin ERC20 과 같은 모양), `decimals` 는
+`virtual` 로 경고만 억제했습니다. `virtual` 은 ABI 에 나타나지 않습니다.
 
 ## 로컬 배포 (도메인 컨트랙트)
 
@@ -182,31 +192,67 @@ pnpm migrate
 근거와 근본 해결 후보는
 [`docs/result/blockchain/S15P21A503-159-local-deploy-script.md`](../docs/result/blockchain/S15P21A503-159-local-deploy-script.md) §5-4 에 있습니다.
 
-### ⚠️ 권한은 아직 연결되지 않습니다
+### 권한 연결 — 배포 순서가 정해져 있습니다
 
-스크립트가 배포 후 `market()` · `minter()` 를 읽어서 출력하는데, 둘 다 `0x000…0` 입니다.
+[S15P21A503-173](https://ssafy.atlassian.net/browse/S15P21A503-173) 이 채웠습니다.
+스크립트가 세 단계를 순서대로 실행합니다.
 
 ```text
-PointToken.market()  = 0x0000000000000000000000000000000000000000
-PointToken.minter()  = 0x0000000000000000000000000000000000000000
+① PointToken 배포            constructor(minter)                  민터 = 관리자 계정
+② PredictionMarket 배포       constructor(token, admin, relayer)
+③ token.setMarket(마켓주소)    민터만 · 1회만 — 이후 되돌릴 수 없습니다
 ```
 
-값을 넣을 **constructor 도 setter 도 없기 때문**입니다. 두 컨트랙트는 스텁이고(`-151`),
-권한을 담을 저장 공간은 쓰기 함수 본문과 함께 `-173` 에 묶여 있습니다.
-`PredictionMarket` 에는 `admin` · `relayer` · `token` 변수 자체가 없습니다.
+**왜 ③ 이 따로 필요한가.** 두 컨트랙트는 서로의 주소를 알아야 하는데, 토큰을 배포하는
+시점에 마켓이 아직 존재하지 않습니다. 반대 방향(마켓 → 토큰)은 ② 시점에 토큰이 이미
+있으므로 `constructor` + `immutable` 로 끝납니다. 그래서 **방향은 둘인데 setter 는 하나**입니다.
+`setMarket` 은 `_market` 이 비어 있을 때만 통과하므로(`MarketAlreadySet`) 한 번 정하면
+바뀌지 않습니다. 근거는 [ADR-0005](../docs/adr/0005-closed-point-token.md).
 
-그래서 rpc 어댑터로 전환한 뒤 검증할 수 있는 것은 여기까지입니다.
+연결이 끝나면 스크립트가 다섯 값을 **실제로 읽어 기대값과 대조**하고, 하나라도 다르면
+배포를 실패시킵니다 (`decimals !== 0` 을 실패로 치는 것과 같은 판단입니다).
 
-| 검증할 수 있다 | 검증할 수 없다 |
-|---|---|
-| 노드 연결 · chainId 일치 | 쓰기 함수의 성공 경로 |
-| 배포 주소에 코드가 있는가 | 권한 검사 (`onlyAdmin` 등) |
-| 셀렉터가 배포 코드와 맞는가 | 이벤트 방출 |
-| `mapEthersError` 가 실제 예외를 어떻게 접는가 | 정산·배당 산식 |
+```text
+[deploy-local] ── 온체인 권한 (읽어서 대조 완료) ──
+[deploy-local]   PointToken.market()        = 0xe7f1…0512   ← 마켓 주소
+[deploy-local]   PointToken.minter()        = 0xf39F…2266   ← Account #0 (관리자)
+[deploy-local]   PredictionMarket.token()   = 0x5FbD…0aa3
+[deploy-local]   PredictionMarket.admin()   = 0xf39F…2266
+[deploy-local]   PredictionMarket.relayer() = 0x70997…79C8   ← Account #1
+```
 
-모든 쓰기 함수는 `NotImplemented()` 로 되돌립니다. `-173` 이 본문을 채우면
-권한 설정 경로가 생기고, 그때 이 스크립트도 같이 갱신해야 합니다
-(0 이 아닌 값을 읽으면 스크립트가 그 사실을 출력으로 알립니다).
+**민터 전용 계정은 없습니다.** `mint` 는 관리자 키로 보냅니다 (ADR-0005 §근거 4).
+`env.schema.ts` 가 요구하는 키도 관리자·릴레이어 둘뿐입니다.
+
+### 사용자 간 포인트 전송은 막혀 있습니다
+
+포인트를 옮길 수 있는 주소는 **마켓뿐**입니다. `transfer` · `transferFrom` 은
+마켓이 아닌 호출자를 `NotMarket` 으로 거부하고, `approve` 는 항상 `TransfersDisabled` 입니다.
+
+| 흐름 | 부르는 주소 | 함수 |
+|---|---|---|
+| 충전 | 관리자(= 민터) | `mint` |
+| 베팅 예치 | 마켓 | `transferFrom` |
+| 배당·환불 | 마켓 | `transfer` |
+| 인출 | 마켓 | `burnFrom` |
+| **사용자 간 송금** | — | **없습니다** |
+
+세 함수를 함께 막은 이유는 우회로입니다 — `transfer` 만 막아도
+`approve` → 제3자 `transferFrom` 으로 같은 이전이 성립합니다. 그리고 **차단은 컨트랙트에서만
+가능합니다.** 사용자는 자기 지갑으로 노드에 직접 트랜잭션을 보낼 수 있어서, 백엔드나 화면에서
+막는 것은 효과가 없습니다.
+
+표면(`approve`·`allowance`)은 그대로 남깁니다 — 지갑·탐색기가 이 토큰을 ERC20 으로
+인식해야 합니다. `allowance()` 는 항상 0 이고, 이제 실제로도 0 입니다.
+
+rpc 어댑터로 전환한 뒤 무엇을 검증할 수 있는지가 컨트랙트별로 갈립니다.
+
+| | `PointToken` | `PredictionMarket` |
+|---|---|---|
+| 쓰기 함수 | **동작합니다** — `mint`(민터) · `transfer`·`transferFrom`·`burnFrom`(마켓) | `NotImplemented()` 로 되돌립니다 |
+| 권한 검사 | **동작합니다** — `NotMinter` · `NotMarket` · `TransfersDisabled` | 주소만 저장돼 있고 `onlyAdmin`·`onlyRelayer` 는 후속 티켓 |
+| 이벤트 | **방출합니다** — `Transfer`(발행은 `from=0x0`, 소각은 `to=0x0`) | 아직 없습니다 |
+| 정산·배당 산식 | 해당 없음 | `-190`·`-195` |
 
 ## 더미 컨트랙트 배포 (백엔드 인덱서 검증용)
 

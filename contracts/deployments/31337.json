@@ -1,12 +1,12 @@
 {
   "chainId": 31337,
   "network": "localhost",
-  "deployedAt": "2026-09-01T01:33:44.819Z",
+  "deployedAt": "2026-09-02T01:56:22.335Z",
   "contracts": {
     "DemoEmitter": {
-      "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-      "deploymentBlock": 1,
-      "deploymentTxHash": "0x64811657ac3fc6d07911af9c0f6cc2319b45ec0ef6bdeb225c7942b92b6e499c",
+      "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "deploymentBlock": 4,
+      "deploymentTxHash": "0x88fdb394cdd26f5ad9be328f8586d64a979daed160175588d53e6d2e2cc85084",
       "abi": [
         {
           "anonymous": false,
@@ -66,14 +66,20 @@
       ]
     },
     "PointToken": {
-      "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-      "deploymentBlock": 2,
-      "deploymentTxHash": "0x4040c2329dda160bf484be52fab5c73336b602f86ec29cdf92e464bdfc48729d",
+      "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "deploymentBlock": 1,
+      "deploymentTxHash": "0xaeb7414d7e0355c7054c9c6886619a63a3b4d73db043bae5edd107ace9a22a95",
       "abi": [
         {
-          "inputs": [],
-          "name": "InsufficientAllowance",
-          "type": "error"
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "minter_",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "nonpayable",
+          "type": "constructor"
         },
         {
           "inputs": [],
@@ -82,7 +88,7 @@
         },
         {
           "inputs": [],
-          "name": "NotImplemented",
+          "name": "MarketAlreadySet",
           "type": "error"
         },
         {
@@ -93,6 +99,11 @@
         {
           "inputs": [],
           "name": "NotMinter",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "TransfersDisabled",
           "type": "error"
         },
         {
@@ -306,6 +317,19 @@
           "type": "function"
         },
         {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "market_",
+              "type": "address"
+            }
+          ],
+          "name": "setMarket",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
           "inputs": [],
           "name": "symbol",
           "outputs": [
@@ -387,10 +411,31 @@
       ]
     },
     "PredictionMarket": {
-      "address": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
-      "deploymentBlock": 3,
-      "deploymentTxHash": "0xc5e75a67b3e742657fb2bdaddd38270b3a2f2a38411115e1f1efa51224c50b4a",
+      "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+      "deploymentBlock": 2,
+      "deploymentTxHash": "0x356bed0aef21140cab8882c44370ae011dd77e4f9ba82e897bbf6580303716e1",
       "abi": [
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "token_",
+              "type": "address"
+            },
+            {
+              "internalType": "address",
+              "name": "admin_",
+              "type": "address"
+            },
+            {
+              "internalType": "address",
+              "name": "relayer_",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "nonpayable",
+          "type": "constructor"
+        },
         {
           "inputs": [],
           "name": "AlreadyCancelled",
@@ -464,6 +509,11 @@
         {
           "inputs": [],
           "name": "SignatureExpired",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "ZeroAddress",
           "type": "error"
         },
         {
@@ -697,6 +747,19 @@
           "type": "event"
         },
         {
+          "inputs": [],
+          "name": "admin",
+          "outputs": [
+            {
+              "internalType": "address",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint256",
@@ -856,6 +919,19 @@
           "type": "function"
         },
         {
+          "inputs": [],
+          "name": "relayer",
+          "outputs": [
+            {
+              "internalType": "address",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint256",
@@ -871,6 +947,19 @@
           "name": "settle",
           "outputs": [],
           "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [],
+          "name": "token",
+          "outputs": [
+            {
+              "internalType": "address",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
           "type": "function"
         },
         {

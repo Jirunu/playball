@@ -9,21 +9,24 @@
  * `CHAIN_ADAPTER=rpc` 로 전환한다.
  *
  * ─────────────────────────────────────────────────────────────
- * ⚠️ 이 스크립트는 **권한을 연결하지 않는다.**
+ * 권한 연결 — S15P21A503-173 이 채웠다.
  *
- * 티켓 체크리스트는 "Market 에 소각 권한 부여 · 고정 operator 지정 ·
- * 릴레이어와 관리자 계정 설정" 을 요구하지만, 지금 컨트랙트로는 할 수 없다.
+ * `-159`(이 스크립트를 만든 티켓)는 권한을 연결할 수 없었다. 두 컨트랙트에
+ * constructor 도 setter 도 없어서 값을 넣을 경로가 존재하지 않았다.
+ * `-173` 이 그 경로를 만들었으므로 여기서 순서대로 연결한다.
  *
- *   PointToken._market / ._minter  → private 인데 constructor 도 setter 도 없다
- *   PredictionMarket                → admin·relayer·token 변수 자체가 없다
+ *   ① PointToken 배포            constructor(minter)                    민터 = 관리자
+ *   ② PredictionMarket 배포       constructor(token, admin, relayer)
+ *   ③ token.setMarket(마켓주소)    민터만 · 1회만 (이후 되돌릴 수 없다)
  *
- * 두 컨트랙트는 스텁이고(S15P21A503-151), 권한을 담을 저장 공간은 쓰기 함수
- * 본문과 함께 `-173` 에 묶여 있다. 여기서 임시로 정하면 `-173` 이 그것을 다시
- * 뒤집게 되고, 그 사이에 백엔드가 커밋된 ABI 를 신뢰하게 된다.
+ * ③ 이 필요한 이유는 순환 참조다 — 토큰을 배포하는 시점에 마켓이 아직 없다.
+ * 반대 방향(마켓 → 토큰)은 ② 시점에 토큰이 이미 있으므로 constructor 로 끝난다.
+ * 자세한 근거는 PointToken.sol 상단 주석과 ADR-0005.
  *
- * 그래서 이 스크립트가 하는 것은 **배포와 계정 배정 안내까지**다.
- * 배포 직후 `market()` · `minter()` 를 실제로 읽어서 그 사실을 눈에 보이게 남긴다.
- * 자세한 근거는 docs/plan/blockchain/S15P21A503-159-local-deploy-script.md §3·§7.
+ * 연결 후 다섯 값(`market`·`minter`·`token`·`admin`·`relayer`)을 **실제로 읽어**
+ * 기대값과 비교하고, 하나라도 다르면 배포를 실패시킨다. `decimals !== 0` 을
+ * 실패로 치는 것과 같은 판단이다 — 어긋난 배포를 성공으로 보고하면 그 주소를
+ * 백엔드가 `.env` 에 넣는다.
  * ─────────────────────────────────────────────────────────────
  *
  * `deploy-demo.ts` 는 건드리지 않았다. 그쪽은 `DemoEmitter` 전용이고
@@ -33,11 +36,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { ZeroAddress } from 'ethers';
 import { artifacts, ethers, network } from 'hardhat';
-
-/** 배포할 컨트랙트. artifact 이름과 같아야 한다. 순서가 곧 배포 순서다. */
-const CONTRACT_NAMES = ['PointToken', 'PredictionMarket'] as const;
 
 /** 산출물이 쌓이는 폴더. `contracts/deployments/` (커밋 대상) */
 const DEPLOYMENTS_DIR = join(__dirname, '..', 'deployments');
@@ -76,6 +75,23 @@ interface PointTokenView {
 
 interface PredictionMarketView {
   isNonceUsed(account: string, nonce: bigint): Promise<boolean>;
+  token(): Promise<string>;
+  admin(): Promise<string>;
+  relayer(): Promise<string>;
+}
+
+/**
+ * 읽은 값이 기대값과 같은지 본다. 다르면 배포를 실패시킨다.
+ *
+ * 주소 비교라 대소문자를 눌러서 본다 — ethers 는 체크섬 대문자를 섞어 돌려주지만
+ * 인자로 들어온 쪽이 다른 표기일 수 있다.
+ */
+function assertAddress(label: string, actual: string, expected: string): void {
+  if (actual.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error(
+      `[deploy-local] ${label} 가 ${actual} 입니다. ${expected} 여야 합니다.`,
+    );
+  }
 }
 
 /**
@@ -96,9 +112,17 @@ function readExisting(
   }
 }
 
-/** 컨트랙트 하나를 배포하고 산출물 항목을 만든다. */
-async function deployOne(name: string): Promise<DeployedContract> {
-  const contract = await ethers.deployContract(name);
+/**
+ * 컨트랙트 하나를 배포하고 산출물 항목을 만든다.
+ *
+ * @param args constructor 인자. S15P21A503-173 이 두 컨트랙트에 constructor 를
+ *             추가하면서 필요해졌다 (그전에는 둘 다 인자가 없었다).
+ */
+async function deployOne(
+  name: string,
+  args: unknown[],
+): Promise<DeployedContract> {
+  const contract = await ethers.deployContract(name, args);
   await contract.waitForDeployment();
 
   // deploymentTransaction() 은 아직 채굴 전 정보라 blockNumber 가 null 일 수 있다.
@@ -144,30 +168,37 @@ async function main(): Promise<void> {
   );
 
   // ── 계정 배정 ──────────────────────────────────────────────
-  // `env.schema.ts` 가 admin 과 relayer 를 서로 다른 계정으로 요구한다.
-  // 온체인에 저장하지는 못하지만(위 주석), 역할 배정은 여기서 확정해 둔다.
+  // `env.schema.ts` 가 admin 과 relayer 를 서로 다른 계정으로 요구한다. 키는 그 둘뿐이고,
+  // **민터는 관리자와 같은 계정**이다 (ADR-0005 §근거 4). 그래서 계정 2개면 충분하다.
+  // (`-159` 는 Account #2 를 "minter 예정" 으로 예약했는데, ADR이 민터 = 관리자로
+  //  확정했으므로 `-173` 이 그 줄을 지웠다.)
   const signers = await ethers.getSigners();
-  const [admin, relayer, minter] = signers;
-  if (admin === undefined || relayer === undefined || minter === undefined) {
+  const [admin, relayer] = signers;
+  if (admin === undefined || relayer === undefined) {
     throw new Error(
-      '[deploy-local] 계정이 3개 미만입니다. `pnpm chain:node` 로 띄운 노드인지 확인하세요.',
+      '[deploy-local] 계정이 2개 미만입니다. `pnpm chain:node` 로 띄운 노드인지 확인하세요.',
     );
   }
 
   // ── 배포 ───────────────────────────────────────────────────
-  const deployed: Record<string, DeployedContract> = {};
-  for (const name of CONTRACT_NAMES) {
-    const entry = await deployOne(name);
-    deployed[name] = entry;
+  // 순서가 중요하다. 마켓이 토큰 주소를 constructor 로 받으므로 토큰이 먼저다.
+  // 반대 방향은 배포 후 setMarket 으로 잇는다 (파일 상단 주석 ①②③).
+  const token = await deployOne('PointToken', [admin.address]);
+  const market = await deployOne('PredictionMarket', [
+    token.address,
+    admin.address,
+    relayer.address,
+  ]);
+
+  const deployed: Record<string, DeployedContract> = {
+    PointToken: token,
+    PredictionMarket: market,
+  };
+
+  for (const [name, entry] of Object.entries(deployed)) {
     console.log(
       `[deploy-local] ${name.padEnd(16)} ${entry.address}  (block ${entry.deploymentBlock})`,
     );
-  }
-
-  const token = deployed.PointToken;
-  const market = deployed.PredictionMarket;
-  if (token === undefined || market === undefined) {
-    throw new Error('[deploy-local] 배포 결과가 비어 있습니다.');
   }
 
   // ── 배포된 바이트코드를 실제로 읽어 확인한다 ────────────────
@@ -191,8 +222,32 @@ async function main(): Promise<void> {
     );
   }
 
+  // ── 권한 연결 ③ — 고정 operator 지정 ───────────────────────
+  // 민터(= 관리자)만 부를 수 있고 한 번만 통과한다. 두 번째 호출은 MarketAlreadySet 이다.
+  // 노드를 리셋하지 않고 이 스크립트를 다시 돌리면 토큰도 새로 배포되므로 충돌하지 않는다.
+  const tokenAsMinter = await ethers.getContractAt(
+    'PointToken',
+    token.address,
+    admin,
+  );
+  const setMarketTx = await tokenAsMinter.setMarket(market.address);
+  await setMarketTx.wait();
+  console.log(`[deploy-local] setMarket 완료 (tx ${setMarketTx.hash})`);
+
   const marketOperator = await tokenView.market();
   const tokenMinter = await tokenView.minter();
+
+  // 연결 결과를 실제로 읽어 대조한다. 하나라도 다르면 배포를 실패로 본다 —
+  // 어긋난 주소를 성공으로 보고하면 백엔드가 그것을 `.env` 에 넣는다.
+  assertAddress('PointToken.market()', marketOperator, market.address);
+  assertAddress('PointToken.minter()', tokenMinter, admin.address);
+  assertAddress('PredictionMarket.token()', await marketView.token(), token.address);
+  assertAddress('PredictionMarket.admin()', await marketView.admin(), admin.address);
+  assertAddress(
+    'PredictionMarket.relayer()',
+    await marketView.relayer(),
+    relayer.address,
+  );
 
   // 논스 비트맵 조회. 배포 직후이므로 반드시 false 여야 한다.
   const nonceUsed = await marketView.isNonceUsed(admin.address, 0n);
@@ -256,22 +311,23 @@ async function main(): Promise<void> {
   console.log('');
   console.log(`[deploy-local]   CHAIN_ADMIN_PRIVATE_KEY    ← Account #0  ${admin.address}`);
   console.log(`[deploy-local]   CHAIN_RELAYER_PRIVATE_KEY  ← Account #1  ${relayer.address}`);
-  console.log(`[deploy-local]   (minter 예정 — 아직 쓰이지 않음)  Account #2  ${minter.address}`);
+  console.log('[deploy-local]   민터는 별도 계정이 아니다 — 관리자 키로 mint 를 보낸다 (ADR-0005).');
 
-  // ── 권한이 비어 있다는 사실을 눈에 보이게 남긴다 ────────────
+  // ── 연결된 권한을 눈에 보이게 남긴다 ───────────────────────
   console.log('');
-  console.log('[deploy-local] ⚠️  권한은 연결되지 않았습니다 (S15P21A503-173 이 합니다).');
-  console.log(`[deploy-local]   PointToken.market()  = ${marketOperator}`);
-  console.log(`[deploy-local]   PointToken.minter()  = ${tokenMinter}`);
-  if (marketOperator === ZeroAddress && tokenMinter === ZeroAddress) {
-    console.log('[deploy-local]   → 값을 넣을 constructor·setter 가 아직 없어 0 입니다. 예상된 상태입니다.');
-  } else {
-    // -173 이 권한 설정 경로를 만들면 여기로 온다. 그때 이 스크립트도 갱신해야 한다.
-    console.log('[deploy-local]   → 0 이 아닙니다. 권한 설정 경로가 생겼다면 이 스크립트를 갱신하세요.');
-  }
+  console.log('[deploy-local] ── 온체인 권한 (읽어서 대조 완료) ──');
+  console.log(`[deploy-local]   PointToken.market()        = ${marketOperator}`);
+  console.log(`[deploy-local]   PointToken.minter()        = ${tokenMinter}`);
+  console.log(`[deploy-local]   PredictionMarket.token()   = ${token.address}`);
+  console.log(`[deploy-local]   PredictionMarket.admin()   = ${admin.address}`);
+  console.log(`[deploy-local]   PredictionMarket.relayer() = ${relayer.address}`);
+  console.log('[deploy-local]   → 잔액을 옮기고 소각할 수 있는 것은 market 뿐이고, 다시 바꿀 수 없습니다.');
+  console.log('[deploy-local]   → 사용자 간 전송은 막혀 있습니다 (transfer·transferFrom·approve).');
+
   console.log('');
-  console.log('[deploy-local] 모든 쓰기 함수는 NotImplemented() 로 되돌립니다.');
-  console.log('[deploy-local] rpc 어댑터 전환 후 검증할 수 있는 것은 연결·셀렉터·에러 접힘까지입니다.');
+  console.log('[deploy-local] PointToken 은 동작합니다 (mint·transfer·burnFrom, S15P21A503-173).');
+  console.log('[deploy-local] PredictionMarket 의 쓰기 함수는 아직 NotImplemented() 로 되돌립니다 —');
+  console.log('[deploy-local] 주소만 저장돼 있고 onlyAdmin·onlyRelayer 검사는 후속 티켓입니다.');
 }
 
 // hardhat run 은 스크립트가 던진 예외를 조용히 삼키지 않지만,
