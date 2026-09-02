@@ -1,0 +1,310 @@
+# API 컨벤션
+
+이 문서가 **정본**이다. 예전에는 노션에만 있었고 저장소는 그것을 조항 번호로 인용만 했다
+(`envelope.ts`, `docs/adr/0004`, `-167`, `-221`, `-230`). 저장소만 읽는 사람이 근거를 볼 수
+없어서 옮겨 왔다 (S15P21A503-249).
+
+**조항 번호 §1~§9 는 원문 그대로 유지한다.** 저장소 곳곳이 번호로 인용하고 있어서 번호가
+밀리면 그 인용이 전부 거짓이 된다.
+
+> ### 이 문서를 읽는 법
+>
+> **본문은 지금 코드가 하는 것**이다. 그대로 따르면 된다.
+>
+> 옮기면서 원문과 달라진 곳에는 아래 블록을 달았다. 원문 문장이 무엇이었고 무엇이
+> 대체했는지, 근거가 어디 있는지를 적는다.
+>
+> > **⟲ 원문 정정** — 원문은 …라고 했다. 지금은 … 이다. 근거: …
+>
+> 원문을 본문에 남기지 않는 이유가 있다. 합의되지 않은 규약이 본문처럼 보이면 다음
+> 사람이 그것을 따라간다 — `codes.ts` 에서 실제로 그 일이 났고 `-168` 이 지워야 했다.
+
+---
+
+## 1. URL 규칙
+
+**Base**: `api/v1` — 경로 방식 버저닝. breaking change 전까지 v1 고정.
+(`be/src/bootstrap.ts` 의 `setGlobalPrefix('api/v1')`)
+
+> **⟲ 원문 정정** — 원문은 *"health check만 prefix 제외"* 라고 했다. **예외를 두지 않았다.**
+> health 도 `GET /api/v1/health` 다. `setGlobalPrefix` 에 `exclude` 를 걸지 않았다.
+> 근거: `be/test/app.e2e-spec.ts` 가 `/api/v1/health` 로 호출한다.
+
+**리소스명**: 복수형 명사 + kebab-case
+
+- `/betting-events`, `/raffle-events`, `/users`, `/point-transactions`, `/mileage-transactions`
+
+**행위는 하위 리소스로 명사화** (동사 URL 금지)
+
+| 유저 플로우 | 엔드포인트 |
+|---|---|
+| 1.0 충전 | `POST /point-transactions/charges` |
+| 1.2 목록 | `GET /betting-events` |
+| 1.3 상세 | `GET /betting-events/{id}` |
+| 1.4 베팅 | `POST /betting-events/{id}/bets` |
+| 1.5 확정 | `POST /betting-events/{id}/settlement` |
+| 1.5 취소 | `POST /betting-events/{id}/cancellation` |
+| 1.7 수령 | `POST /betting-events/{id}/claims` |
+| 1.8 인출 | `POST /point-transactions/withdrawals` |
+| 2.3 응모 | `POST /raffle-events/{id}/entries` |
+| 2.4 추첨 | `POST /raffle-events/{id}/draw` |
+| 2.5 결과 | `GET /raffle-events/{id}/draw-result` |
+| 3.1 내 정보 | `GET /me`, `GET /me/bets`, `GET /me/entries` |
+
+**이 표는 이름 설계이지 구현 현황이 아니다.** 지금 열려 있는 엔드포인트 목록은
+[`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 에 있고, 응답 스키마는 서버를 띄운 뒤
+`/docs`(Swagger)가 보여준다.
+
+> **⚠️ 이 컨벤션이 다루지 않는 것 — 인증 엔드포인트**
+>
+> 실제로 열려 있는 `POST /auth/log-in` · `/auth/sign-up` · `/auth/log-out` ·
+> `/auth/wallet-nonce` 는 위 "동사 URL 금지" 와 형태가 다르다. **원문에 인증 관련 조항이
+> 아예 없어서**, 이것이 예외인지 위반인지 정할 근거가 없다. 공백이라는 사실만 적어 둔다.
+> 정하려면 팀 합의가 먼저다.
+
+**관리자 API**: `/admin` 세그먼트로 분리 (`POST /admin/betting-events`).
+권한 경계가 URL 에서 바로 보이고, 가드도 경로 단위로 걸린다.
+
+**필터·정렬·페이징은 쿼리스트링에만.** 경로에 상태를 넣지 않는다.
+(`/betting-events?status=OPEN` ⭕ / `/betting-events/open` ❌)
+
+**"내 것" 조회는 `/me` 하위로 통일.** `/users/{id}/bets` 처럼 만들면 남의 자원 접근 검증이
+매번 필요해진다.
+
+## 2. HTTP 메서드·상태 코드
+
+| 코드 | 사용처 |
+|---|---|
+| 200 | 조회 성공, 상태 변경 성공 |
+| 201 | 리소스 생성 (베팅, 응모, 이벤트 생성) |
+| 400 | 형식·타입 오류 (DTO 검증 실패) |
+| 401 | 미인증 / 토큰 만료 |
+| 403 | 권한 없음 (일반 유저의 admin 접근) |
+| 404 | 존재하지 않는 리소스 |
+| 409 | **상태 충돌** — 마감 후 베팅, 중복 베팅, 중복 claim, 이미 추첨됨 |
+| 422 | 형식은 맞지만 비즈니스 규칙 위반 — 잔액 부족, 최소/최대 범위 밖, 엔트리 단위 불일치 |
+| 429 | 요청이 너무 잦음 |
+
+**409 와 422 의 구분** — 리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422.
+
+이 표는 `be/src/common/filters/all-exceptions.filter.ts` 의 `STATUS_FALLBACK_CODE` 와
+같은 목록이다. 다만 그 표는 **폴백**이다 — 코드는 던지는 쪽이 싣는다(§4).
+
+## 3. 응답 봉투
+
+```
+성공: { success: true, data }
+실패: { success: false, error: { code, message?, details?, requestId } }
+```
+
+- `success` 는 항상 존재하는 판별 필드. **프론트는 이것으로만 분기한다.**
+- `message` 는 사람이 읽는 용도. **프론트가 `message` 문자열로 분기하는 것 금지.**
+  5xx 에서는 내부 메시지가 새지 않도록 `undefined` 로 나간다.
+- `details` 는 필드 단위 검증 오류 등 부가 정보. `AppException` 이 실어 온 것만 나간다.
+- `requestId` 는 **모든 에러 응답에** 있다. 사용자가 알려 준 값으로 서버 로그를 찾는다.
+
+> **⟲ 원문 정정** — 원문은 성공 봉투를 `{ success, data, meta? }` 로 두고 *"meta는 목록
+> 응답 전용(page, pageSize, total)"* 이라고 했다. **`meta` 는 없다. 만들 수도 없다.**
+>
+> `ResponseInterceptor` 가 핸들러 반환값을 통째로 `data` 에 넣어 `{ success, data }` 를
+> 전역으로 씌우는 구조라, 백엔드가 `data` 의 형제를 내려줄 방법이 없다.
+> **목록의 페이지 정보는 `data` 안에 들어간다**(§7).
+> 근거: `be/src/common/interceptors/response.interceptor.ts` · `fe/src/app/types.ts` ·
+> S15P21A503-233 확정본.
+
+`bigint` 는 인터셉터가 문자열로 직렬화한다. `number` 로 바꾸지 않는다 — uint256 이 조용히
+정밀도를 잃는다.
+
+## 4. 에러 코드
+
+**HTTP 상태에서 역산하지 않고, 예외를 던지는 쪽이 직접 명시한다.** 400 이 전부
+`INVALID_REQUEST` 가 되면 프론트가 사유를 구분할 수 없다.
+
+**공통 코드** — 전 트랙이 공유한다.
+
+```
+INVALID_REQUEST  VALIDATION_FAILED  UNAUTHORIZED  FORBIDDEN  NOT_FOUND
+CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
+```
+
+`be/src/common/errors/codes.ts` 의 `ERROR_CODES` 와 `fe/src/app/types.ts` 의
+`CommonErrorCode` 가 같은 목록이다. **양쪽을 함께 고친다**(§9).
+
+**작명**: `SCREAMING_SNAKE_CASE`. 한번 배포한 코드는 의미 변경·재사용 금지.
+
+> **⟲ 원문 정정** — 원문은 *"트랙별 도메인 접두사"* 규약(A: `WALLET_*` `SIGNATURE_*`
+> `NONCE_*` `POINT_*` …, B: `BET_*` `EVENT_*` …, C: `RAFFLE_*` …)을 두고 *"각 트랙은 자기
+> 접두사 안에서만 코드를 추가한다"* 고 했다. **이 규약은 폐기됐다. 다시 넣지 않는다.**
+>
+> 프론트가 먼저 확정해 머지한 이름이 규약과 어긋난다 —
+> `USER_LOGIN_ID_DUPLICATED`·`WALLET_ALREADY_BOUND` 는 접두사가 있지만
+> `SIGNATURE_INVALID`·`NONCE_EXPIRED` 는 없다. 일관된 접두사 규약이 성립하지 않는다.
+> 근거: `be/src/common/errors/codes.ts` 파일 주석 · S15P21A503-168 · S15P21A503-230.
+
+**도메인 코드는 이렇게 정한다.**
+
+- 인증 도메인의 이름은 `fe/src/features/auth/model/types.ts` 의 `AUTH_ERROR_CODES` 가
+  원본이다. **백엔드가 거기에 맞춘다.**
+- 다른 도메인은 **그 도메인의 첫 티켓이 프론트와 맞춰서** 정한다.
+- 규약을 세우고 싶으면 코드보다 팀 합의가 먼저다.
+
+**아무도 던지지 않는 코드를 미리 넣지 않는다.** `ApiErrorBody` 가 `ERROR_CODES` 로 Swagger
+`enum` 을 만들고 전 엔드포인트가 그것을 공유하므로, 오지 않을 코드에 프론트가 분기를
+만들게 된다.
+
+**5xx 는 코드·메시지를 고정값으로 마스킹**하고 상세는 서버 로그로만 남긴다.
+
+## 5. 필드 네이밍·타입
+
+| 항목 | 규칙 |
+|---|---|
+| 필드명 | camelCase |
+| 시간 | ISO 8601 UTC (`2026-08-31T09:00:00Z`) |
+| 시간 필드명 | `~At` 접미사 (`closesAt`, `settledAt`, `createdAt`) |
+| 불리언 | `is~` / `has~` 접미사 (`isWinner`, `hasClaimed`) |
+| 금액·수량·tx hash | **항상 문자열** (bigint 정밀도) |
+| 상태값 | 대문자 상수 (`OPEN` `CLOSED` `SETTLED` `CANCELLED`) |
+| ID | **문자열.** 접두사 없음 |
+
+> **⟲ 원문 정정** — 원문은 ID 에 *"접두사 권장 (`evt_`, `bet_`)"* 이라고 했다.
+> **채택하지 않았다.** ID 는 DB 의 `BIGINT` 이고 응답에서 문자열로 직렬화된다.
+> 저장소 어디에도 `evt_`·`bet_` 접두사가 없다.
+> 근거: `be/prisma/schema.prisma` · `be/test/auth-login.e2e-spec.ts` 가
+> `typeof userId === 'string'` 을 단언한다.
+
+**단위를 필드명에 드러낸다**: `betAmount` 처럼 모호하게 두지 말고 `betAmountPoint`,
+`mileageAmount` 처럼 재화 종류를 명시한다. 포인트와 마일리지가 섞이는 것이 이 서비스에서
+가장 헷갈리는 지점이다.
+
+## 6. 상태 표현 규칙 (우리 도메인 핵심)
+
+> **⟲ 원문 정정 — 이 절은 통째로 다시 썼다.**
+>
+> 원문은 *"DB 확정과 온체인 반영이 분리되는 모든 응답은 `status`(`CONFIRMED`/`INVALIDATED`)
+> 와 `onChainStatus`(`PENDING`/`CONFIRMED`/`FAILED`) **필드 2개를 항상 같이** 내려준다"*,
+> 그리고 잔액을 `balance` 와 `availableBalance` **2종**으로 두라고 했다.
+>
+> **셋 다 다른 설계로 확정됐다.** 상태는 대상마다 단일 필드이고, 잔액은 하나다.
+> 근거: `packages/shared/src/statuses.ts` (합의 가이드 §9 · D3 · D5) ·
+> ERD v4.3 · S15P21A503-154.
+
+상태값은 **`@app/shared` 가 단일 정본**이다(§9). ERD v4.3 이 이 값들을 `VarChar` 로
+저장하고 Prisma enum 도 CHECK 제약도 걸지 않으므로, 오타를 막는 곳이 그 파일뿐이다.
+
+| 대상 | 상수 | 값 |
+|---|---|---|
+| 베팅 이벤트 | `BETTING_EVENT_STATUSES` | `OPEN` `CLOSED` `SETTLED` `CANCELLED` |
+| **베팅 한 건** | `BET_STATUSES` | `QUEUED` `CONFIRMED` `REJECTED` — **3종뿐** |
+| 포인트 원장 방향 | `POINT_DIRECTIONS` | `CHARGE` `WITHDRAW` |
+| 충전 | `CHARGE_STATUSES` | `REQUESTED` `PAID` `COMPLETED` `FAILED` |
+| 인출 | `WITHDRAW_STATUSES` | `REQUESTED` `BURNED` `COMPLETED` `FAILED` |
+| 배치 운송 | `TX_BATCH_STATUSES` | `BUILDING` `SUBMITTED` `MINED` `CONFIRMED` `FAILED` |
+| 응모 이벤트 | `RAFFLE_EVENT_STATUSES` | `OPEN` `CLOSED` `DRAWN` |
+
+### 6-1. 베팅 상태가 3종인 이유
+
+합의 가이드 §9 가 **"FE 는 3종만 안다"** 로 못 박았다. 운송 중간 상태(편성·제출·채굴)는
+응답에 없다 — `batchId` 로 `tx_batches` 를 조인해 파생한다.
+
+**만료도 `REJECTED` 다.** 별도 상태를 두지 않는다(가이드 D5).
+
+```
+deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
+온체인 BetRejected   → 인덱서가 REJECTED + failReason
+```
+
+근거는 다르지만 사용자에게는 똑같이 "안 들어갔다" 이고, 구분이 필요하면 `failReason` 이
+한다. 화면에 상태를 하나 더 노출할 이유가 없다.
+
+### 6-2. 배치 운송 상태는 응답에 나가지 않는다
+
+`TX_BATCH_STATUSES` 는 릴레이어 내부 상태다. API 응답에 싣지 않는다.
+
+### 6-3. 방향에 종속된 상태는 타입으로 묶는다
+
+`PAID` 는 `CHARGE` 에만, `BURNED` 는 `WITHDRAW` 에만 나온다. 둘을 함께 다룰 때는 목록
+두 개를 각자 검사하지 말고 `PointTransactionState` 를 쓴다 — `CHARGE` + `BURNED` 처럼
+있을 수 없는 조합을 타입이 막는다.
+
+### 6-4. 잔액은 하나다
+
+`pointBalance` 하나만 내려준다. **베팅 접수 즉시 차감(선반영)하므로 인출 가능액이
+`pointBalance` 와 같다.** 마일리지는 `mileageBalance` 로 별개다.
+근거: 합의 가이드 D3 · `be/prisma/schema.prisma`.
+
+## 7. 페이지네이션
+
+**요청**: `page`(1부터), `size`
+
+> **⟲ 원문 정정** — 원문의 파라미터 이름은 `pageSize` 였다. **`size` 다.**
+> 프론트가 이미 `?page=&size=` 로 구현해 머지했다.
+> 근거: `fe/src/features/betting-events/api/adminBettingEventsApi.ts` · S15P21A503-233.
+
+**응답**: 페이지 정보는 `data` **안에** 들어간다. 봉투의 형제가 아니다(§3).
+
+```json
+{ "success": true,
+  "data": { "items": [], "page": 1, "size": 20,
+            "totalElements": 137, "totalPages": 7 } }
+```
+
+> **⟲ 원문 정정** — 원문은 *"응답의 `meta` 에 `page`, `pageSize`, `total` 포함"* 이었다.
+> 위치도 이름도 다르다. `total` 하나가 아니라 `totalElements` + `totalPages` 두 개다.
+> 근거: S15P21A503-233 확정본.
+
+- 기본 `size` 20
+- 정렬은 최신순 고정이므로 `sort` 파라미터 없음
+
+> **📌 아직 구현되지 않았다** — 원문의 *"최대 100, 초과 시 400"* 은 백엔드에 목록 DTO 가
+> 생길 때(S15P21A503-179) 들어간다. 위반이 아니라 미구현이다.
+
+## 8. 요청 헤더
+
+| 헤더 | 규칙 |
+|---|---|
+| `Authorization` | `Bearer {token}` |
+
+> **⟲ 원문 정정 — 나머지 두 헤더는 쓰지 않는다.**
+>
+> **`Idempotency-Key`** — 원문은 *"재화 변동 POST 는 필수(충전·베팅·claim·인출·응모)"*
+> 라고 했다. **도입하지 않았다.** 이중 차감은 **DB UNIQUE 제약 + EIP-712 논스**가 막는다.
+> 근거: S15P21A503-210 · `fe/src/app/api/client.ts`.
+>
+> **`X-Request-Id`** — 원문은 *"선택, 미제공 시 서버 생성"* 이라고 했다. **요청 헤더를
+> 읽지 않는다.** `AllExceptionsFilter` 가 에러가 날 때 항상 새로 만든다(§3 의
+> `error.requestId`). 읽을 클라이언트 코드가 없어서 넣지 않았다.
+> 근거: S15P21A503-232.
+
+## 9. 타입 공유
+
+**도메인 상태 enum 은 `@app/shared`(`packages/shared`)가 단일 정본이다.** 컨벤션이 문서가
+아니라 컴파일러로 강제되게 하는 것이 목적이다. 프론트·백엔드·컨트랙트가 같은 패키지를
+가져다 쓴다.
+
+지금 공유되는 것:
+
+```
+statuses.ts       BETTING_EVENT_STATUSES · BET_STATUSES · CHARGE_STATUSES ·
+                  POINT_DIRECTIONS · POINT_TRANSACTION_STATUSES ·
+                  RAFFLE_EVENT_STATUSES · TX_BATCH_STATUSES · WITHDRAW_STATUSES
+eip712.ts         EIP712_DOMAIN_NAME · EIP712_DOMAIN_VERSION · buildEip712Domain
+metadata-hash.ts  computeMetadataHash
+nonce.ts          issueNonce
+reject-reasons.ts REJECT_REASONS · REJECT_REASON_MESSAGES · rejectReasonFromNumber
+```
+
+> **⟲ 원문 정정 — 절반만 지켜지고 있다.**
+>
+> 원문은 *"`ApiResponse<T>`, `ErrorCode`, 도메인 상태 enum 은 공유 패키지로 분리"* 라고
+> 했다. **도메인 상태 enum 만 공유된다.** 나머지 둘은 양쪽에 따로 있다.
+>
+> | 타입 | 백엔드 | 프론트 |
+> |---|---|---|
+> | 응답 봉투 | `be/src/common/swagger/envelope.ts` (Swagger 클래스) | `fe/src/app/types.ts` `ApiResponse<T>` |
+> | 에러 코드 | `be/src/common/errors/codes.ts` `ERROR_CODES` | `fe/src/app/types.ts` `CommonErrorCode` |
+>
+> **의도된 중복이 아니다 — 아직 안 옮긴 것이다.** 봉투 쪽은 백엔드가 Swagger 데코레이터를
+> 붙인 클래스를 쓰고 프론트는 순수 타입이 필요해서 모양이 다르지만, 공통 에러 코드 목록은
+> 나눌 이유가 없다. 옮기려면 별도 티켓이 필요하다.
+>
+> **그때까지는 §4 의 공통 코드 목록을 고칠 때 양쪽을 함께 고친다.**
