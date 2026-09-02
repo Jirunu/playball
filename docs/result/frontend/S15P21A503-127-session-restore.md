@@ -96,6 +96,8 @@ main.tsx  →  AuthProvider  →  authAdapter.getSession(토큰)
 ### 3-1. `app/api/authToken.ts` — 세 함수의 실패 처리가 다르다
 
 ```ts
+const STORAGE_KEY = 'playball:accessToken'
+
 export function getAccessToken(): string | null {
   try { return window.localStorage.getItem(STORAGE_KEY) } catch { return null }
 }
@@ -121,6 +123,22 @@ export function clearAccessToken(): void {
 
 메모리 캐시를 함께 두지 않았다. 같은 값을 두 곳에 두면 어긋날 수 있고, `localStorage` 읽기가
 느려서 문제가 되는 상황이 아니다.
+
+**키 이름에 `playball:` 접두사를 붙였다.** 검증 중에 Local Storage 에서 옛 프로젝트가 남긴
+`gitden:*` 키들이 발견되어 알게 된 것이다. `localStorage` 는 **origin(프로토콜+호스트+포트)
+단위**라 Vite 기본 포트 5173 에서 돌았던 모든 프로젝트가 **같은 저장 공간을 공유한다.**
+
+`accessToken` 이라는 일반적인 이름을 그대로 두면, 5173 을 쓰는 다른 프로젝트가 같은 키에
+자기 토큰을 넣었을 때 이런 일이 생긴다.
+
+```
+그 프로젝트가 accessToken 에 자기 토큰 저장
+   → 우리 앱을 켠다 → 그 토큰을 "내 토큰" 으로 읽는다
+   → 세션 조회 결과 null → 우리 앱이 남의 토큰을 지운다
+```
+
+반대도 성립한다. 배포 도메인에서는 안 일어나지만 **개발 중에는 "로그인이 자꾸 풀리는데
+코드는 멀쩡" 이라는 증상으로 나타나 원인 찾기가 아주 어렵다.**
 
 ### 3-2. `features/auth/model/authContext.ts` — 상태가 왜 세 개인가
 

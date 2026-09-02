@@ -122,7 +122,7 @@ GET  /auth/session           ❌ 아직 없음  ← S15P21A503-171 (조은진, �
 ### 3-1. `app/api/authToken.ts` — 메모리 → localStorage
 
 ```ts
-const STORAGE_KEY = 'accessToken'
+const STORAGE_KEY = 'playball:accessToken'   // 접두사로 다른 로컬 프로젝트와 충돌 방지
 
 export function getAccessToken(): string | null {
   try {

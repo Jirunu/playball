@@ -4,7 +4,11 @@
 // 메모리에 두면 새로고침마다 로그아웃된다. XSS 로 토큰이 새는 것을 막지는 못하지만,
 // 갱신 수단이 없는 이상 다른 선택지가 없다.
 
-const STORAGE_KEY = 'accessToken'
+// 접두사를 붙인다. localStorage 는 origin(프로토콜+호스트+포트) 단위라 localhost:5173 에서
+// 돌았던 다른 프로젝트와 저장 공간을 공유한다. 'accessToken' 같은 일반적인 이름을 쓰면
+// 서로의 값을 읽고 지운다 -- 우리 앱은 모르는 토큰을 지우게 되어 있어서 더 그렇다.
+// 배포 도메인에서는 안 일어나지만, 개발 중에 원인 찾기가 아주 어려운 종류의 문제다.
+const STORAGE_KEY = 'playball:accessToken'
 
 export function getAccessToken(): string | null {
   // 사파리 프라이빗 모드나 "사이트 데이터 차단" 설정에서는 접근 자체가 던진다.
