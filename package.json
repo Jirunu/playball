@@ -17,7 +17,7 @@
     "typecheck": "pnpm -r typecheck",
     "replay": "pnpm --filter be replay",
     "depcruise": "pnpm --filter be depcruise",
-    "test": "pnpm --filter @app/shared test && pnpm --filter be test && pnpm --filter be test:e2e",
+    "test": "pnpm --filter @app/shared test && pnpm --filter contracts test && pnpm --filter be test && pnpm --filter be test:e2e",
     "fe:dev": "pnpm build && pnpm --filter fe dev",
     "fe:build": "pnpm build && pnpm --filter fe build",
     "chain:node": "pnpm --filter contracts chain:node",
