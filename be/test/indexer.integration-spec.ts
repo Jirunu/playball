@@ -8,6 +8,7 @@ import {
 } from '../src/clients/chain/chain.port';
 import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
+import { HANDLERS } from '../src/indexer/handlers';
 import { IndexerService } from '../src/indexer/indexer.service';
 import {
   MARKET_EVENTS,
@@ -256,7 +257,53 @@ describe('IndexerService (통합)', () => {
   // `event-created.integration-spec.ts` 의 `같은 로그를 두 번 흘려도 행이 늘지 않는다`
   // 로 갔다.
   //
-  // 아래 하나는 남는다. 핸들러가 설계상 던지지 않으므로(event-created.ts) 롤백을
-  // 일으킬 지점이 커서 upsert 쪽뿐이고, 그것을 실패시키는 방법이 아직 없다.
-  it.todo('원장 적재와 프로젝션 갱신이 같은 트랜잭션에서 커밋된다');
+  // 배치 상한·재진입 가드는 `indexer-invariants.integration-spec.ts` 로 갔다 —
+  // 환경변수를 바꿔야 도달하는 것들이라 셋업이 다르다 (S15P21A503-258).
+
+  /**
+   * 원장 적재 · 프로젝션 갱신 · 커서 전진이 **한 트랜잭션**임을 본다.
+   *
+   * ## 이 테스트는 "쓸 수 없다" 고 적혀 있었다
+   *
+   * S15P21A503-178 이 이 자리에 `it.todo` 를 남기며 *"핸들러가 설계상 던지지 않으므로
+   * 롤백을 일으킬 지점이 커서 upsert 쪽뿐이고, 그것을 실패시키는 방법이 아직 없다"* 고
+   * 적었다. **운영 핸들러만 생각한 판단이었다.**
+   *
+   * `HANDLERS` 는 `const` 바인딩이지만 **객체 내용은 변경 가능**하고, `tick()` 은
+   * `try/finally` 뿐 `catch` 가 없어 예외가 밖으로 나간다 — `indexer.scheduler.spec.ts` 의
+   * *"한 틱이 실패해도 폴러가 죽지 않는다"* 가 그 증거다. 그래서 던지는 핸들러를 끼우면
+   * 롤백 지점이 생긴다.
+   *
+   * ## 왜 롤백이 중요한가
+   *
+   * 원장만 남고 커서가 안 움직이면 다음 틱이 같은 구간을 다시 읽는다 — 원장의 UNIQUE 가
+   * 중복을 막으므로 무해하다. 반대로 **커서만 전진하고 원장이 비면 그 구간은 영영
+   * 유실된다.** 둘이 함께 커밋되는 것이 그것을 막는다.
+   */
+  it('핸들러가 던지면 원장 적재와 커서 전진이 함께 롤백된다', async () => {
+    // 레지스트리는 모듈 전역이다. finally 로 반드시 되돌린다 —
+    // 남기면 다른 스펙이 이 핸들러를 물고 돈다.
+    HANDLERS['BoomEvent'] = () => Promise.reject(new Error('boom'));
+
+    try {
+      emit(MARKET, 'BoomEvent', '0xtx-boom');
+
+      await expect(advanceAndTick()).rejects.toThrow('boom');
+
+      await expect(prisma.chainEvent.count()).resolves.toBe(0);
+      await expect(prisma.indexerCursor.count()).resolves.toBe(0);
+    } finally {
+      delete HANDLERS['BoomEvent'];
+    }
+  });
+
+  // 위 테스트가 레지스트리를 되돌렸는지 확인한다. 안 되돌렸으면 이 이벤트에서 또 던진다.
+  it('던지는 핸들러를 걷어낸 뒤에는 정상으로 돌아온다', async () => {
+    emit(MARKET, 'BoomEvent', '0xtx-after-boom');
+
+    await advanceAndTick();
+
+    // 핸들러가 없는 이벤트는 원장에만 쌓이고 건너뛰어진다 — 그것이 정상 동작이다.
+    await expect(prisma.chainEvent.count()).resolves.toBe(1);
+  });
 });
