@@ -10,6 +10,7 @@ pipeline {
         checkout scm
       }
     } } }
+    stage('Report Running') { steps { updateGitlabCommitStatus name: 'ai-ci', state: 'running' } }
     stage('Check Changes') { steps { script {
       env.PART_CHANGED = 'true'
       if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
@@ -18,5 +19,11 @@ pipeline {
       echo "PART_CHANGED=${env.PART_CHANGED}"
     } } }
     stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-ci.sh ai' } }
+  }
+  post {
+    success { updateGitlabCommitStatus name: 'ai-ci', state: 'success' }
+    failure { updateGitlabCommitStatus name: 'ai-ci', state: 'failed' }
+    unstable { updateGitlabCommitStatus name: 'ai-ci', state: 'failed' }
+    aborted { updateGitlabCommitStatus name: 'ai-ci', state: 'canceled' }
   }
 }

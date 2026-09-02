@@ -228,6 +228,27 @@ GitLab의 webhook Test를 실행한 뒤 Jenkins Console Output에서 `gitlabSour
 `Change detection base`를 확인한다. 한 파트만 바꾼 MR에서도 네 Job은 시작되며, 관련 없는
 세 Job은 성공 상태로 Verify stage를 skip해야 한다.
 
+### Jenkins 결과를 GitLab MR에 표시
+
+Webhook Secret은 GitLab이 Jenkins Job을 시작할 때 사용한다. 반대 방향인 Jenkins → GitLab
+상태 보고에는 GitLab `api` scope token으로 설정한 **GitLab connection**이 별도로 필요하다.
+저장소 clone credential도 이 둘과 용도가 다르다. 각 Pipeline Job에서 올바른 GitLab
+connection을 선택하고 **Test Connection**이 성공하는지 먼저 확인한다.
+
+파트별 CI Jenkinsfile은 checkout 후 다음 이름으로 `running`을 보고하고, Pipeline의 최종
+결과를 GitLab Commit Status로 갱신한다.
+
+| Job | GitLab status name | 성공 | 실패·unstable | 중단 |
+|---|---|---|---|---|
+| FE CI | `fe-ci` | `success` | `failed` | `canceled` |
+| BE CI | `be-ci` | `success` | `failed` | `canceled` |
+| AI CI | `ai-ci` | `success` | `failed` | `canceled` |
+| Contracts CI | `contracts-ci` | `success` | `failed` | `canceled` |
+
+담당 경로 변경이 없어 `Verify`가 skip된 Job도 Pipeline은 정상 성공이므로 `success`를 보낸다.
+MR에서는 네 status가 모두 표시되는지 확인한다. Jenkinsfile 자체는 일반 Pipeline Job의
+`*/develop`에서 먼저 읽으므로 이 상태 보고 기능은 `develop` 머지 후 첫 Webhook부터 적용된다.
+
 ## 7. FE/BE 수동 CD
 
 FE/BE CD는 Registry나 EC2 SSH를 사용하지 않는다. Jenkins가 commit SHA 태그의 로컬 이미지를
