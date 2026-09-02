@@ -51,9 +51,7 @@ backend-verify:
     POSTGRES_DB: app_test
     DATABASE_URL: "postgresql://test:test@db-test:5432/app_test"
     SHADOW_DATABASE_URL: "postgresql://test:test@db-test:5432/prisma_shadow"
-    # 러너에 hardhat 노드가 없다. 조용히 건너뛰지 않고 명시적으로 끈다.
-    CHAIN_TESTS: "off"
-    
+
   stage: verify
   image:
     name: node:22
@@ -66,7 +64,17 @@ backend-verify:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - ".gitlab-ci.yml"
-      - "contracts/**"
+      # `contracts/**` 이 아니다. GitLab 은 Ruby File.fnmatch 를 FNM_PATHNAME 으로
+      # 쓰는데, 그 규칙에서 `**` 는 `**/` 형태일 때만 디렉터리를 건너뛴다. 그래서
+      # `contracts/**` 는 **직속 자식만** 매칭한다 — contracts/package.json 은 걸리지만
+      # contracts/contracts/PredictionMarket.sol 은 안 걸린다.
+      #
+      # 유일한 잡이라 rules 가 안 맞으면 잡이 0개가 되고, 잡이 0개인 파이프라인은
+      # GitLab 이 아예 만들지 않는다. 즉 **컨트랙트만 바꾼 push 는 CI 가 없었다**
+      # (실측: -176 의 0e1b689, -261 의 a4f54cd 둘 다 파이프라인 미생성).
+      #
+      # 위 be·packages 가 `/*` 로 끝나는 것과 형태를 맞춘다 (S15P21A503-261).
+      - "contracts/**/*"
   before_script:
     - corepack enable && pnpm i --frozen-lockfile
     - pnpm generate
@@ -84,4 +92,15 @@ backend-verify:
       --from-migrations prisma/migrations
       --to-schema prisma/schema.prisma
       --exit-code
+    # @app/shared → contracts → be(단위) → be(e2e) 를 순서대로 돈다.
+    #
+    # 컨트랙트 테스트를 **별도 job 으로 빼지 않는다.** 러너가 local-docker 하나뿐이라
+    # 병렬 job 이 같은 러너를 두고 경합하고, 뒤로 밀린 잡은 시작도 못 하고 timeout 에
+    # 걸려 죽는다 (위 workflow: 블록의 주석과 같은 사고, 잡 475322·475323).
+    #
+    # 컨트랙트 테스트는 인메모리 hardhat 네트워크를 쓰므로 postgres·체인 노드를
+    # 요구하지 않고, solc 는 바로 위 pnpm typecheck 의 hardhat compile 이 이미 받아 뒀다.
+    #
+    # 대가: 컨트랙트 테스트가 깨지면 백엔드만 고친 MR 도 막힌다. ABI·이벤트 topic0 이
+    # 깨지면 인덱서가 실제로 고장 나므로 의도한 동작이다 (S15P21A503-261).
     - pnpm test
