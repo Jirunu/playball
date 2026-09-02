@@ -1,13 +1,17 @@
 import { type FormEvent, useState } from 'react'
 import { Link } from 'react-router'
 
-import { setAccessToken } from '@/app/api/authToken'
-import { authAdapter } from '@/features/auth/adapters/authAdapter'
+import { ROUTE_PATHS } from '@/app/routePaths'
+import { useAuth } from '@/features/auth/model/authContext'
 import type { AuthUser } from '@/features/auth/model/types'
 
 const LOGIN_FAILURE_MESSAGE = '아이디 또는 비밀번호를 확인해 주세요.'
 
 export default function LoginPage() {
+  // 어댑터를 직접 부르지 않는다. AuthProvider 의 logIn 이 어댑터 호출 · 토큰 저장 ·
+  // 전역 상태 갱신을 한 묶음으로 처리한다. 우회하면 토큰만 저장되고 status 가
+  // anonymous 로 남아, 라우트 가드가 로그인한 사람을 되돌려 보낸다.
+  const { logIn } = useAuth()
   const [loginId, setLoginId] = useState('')
   const [password, setPassword] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -22,9 +26,8 @@ export default function LoginPage() {
     setErrorMessage(null)
 
     try {
-      const result = await authAdapter.logIn({ loginId, password })
-      setAccessToken(result.accessToken)
-      setAuthenticatedUser(result.user)
+      const user = await logIn({ loginId, password })
+      setAuthenticatedUser(user)
       setPassword('')
     } catch {
       // 아이디 존재 여부나 서버의 상세 인증 실패 사유를 화면에 전달하지 않는다.
@@ -117,7 +120,7 @@ export default function LoginPage() {
         아직 계정이 없나요?{' '}
         <Link
           className="font-medium text-slate-900 underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2"
-          to="/signup"
+          to={ROUTE_PATHS.signup}
         >
           회원가입
         </Link>
