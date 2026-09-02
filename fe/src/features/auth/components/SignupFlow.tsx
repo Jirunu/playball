@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 
+import { ROUTE_PATHS } from '@/app/routePaths'
 import SignupInformationStep from '@/features/auth/components/SignupInformationStep'
 import SignupSignatureStep, {
   type SignupSignature,
@@ -113,7 +114,7 @@ export default function SignupFlow() {
         이미 계정이 있나요?{' '}
         <Link
           className="font-medium text-slate-900 underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2"
-          to="/login"
+          to={ROUTE_PATHS.login}
         >
           로그인
         </Link>
