@@ -161,6 +161,37 @@ export function parseEventCreated(
   }));
 }
 
+/**
+ * 표준 ERC20 `Transfer(address indexed from, address indexed to, uint256 value)`.
+ *
+ * **민팅과 소각이 이 하나로 표현된다** — 클로즈드 포인트 토큰이라 별도 Mint/Burn
+ * 이벤트를 두지 않았다(S15P21A503-173).
+ *
+ *   `from = 0x0` → 민팅 (충전 확정)   `to = 0x0` → 소각 (인출 확정)
+ *
+ * 두 주소를 **소문자로 낮추는 것이 이 파서의 핵심 역할**이다. 체인은 체크섬 표기
+ * (`0xDDdD…`)로 주는데 `users.walletAddress` 는 소문자로 저장된다
+ * (`auth.service.ts` 가 `toLowerCase()` 한다). 안 맞추면 조회가 0건이 되는데
+ * **에러는 안 난다** — 충전이 조용히 반영되지 않는다.
+ */
+export interface TransferArgs {
+  /** 소문자. 민팅이면 `ZERO_ADDRESS` */
+  from: string;
+  /** 소문자. 소각이면 `ZERO_ADDRESS` */
+  to: string;
+  value: bigint;
+}
+
+export function parseTransfer(
+  args: Record<string, unknown>,
+): ParseResult<TransferArgs> {
+  return attempt(() => ({
+    from: address(args, 'from'),
+    to: address(args, 'to'),
+    value: decimal(args, 'value'),
+  }));
+}
+
 // 아래 파서들은 각 핸들러 티켓이 자기 이벤트를 맡을 때 더한다.
 // 위 원시 함수(decimal · smallInt · address · bytes32 · opaqueId · secondsToDate)를
 // 재사용하면 흡수 규칙이 한 벌로 유지된다.
@@ -170,6 +201,5 @@ export function parseEventCreated(
 //   EventCancelled S15P21A503-190
 //   Claimed        S15P21A503-196
 //   Refunded       S15P21A503-196
-//   Withdrawn      S15P21A503-173 계열
-//   Transfer       S15P21A503-175
+//   Withdrawn      S15P21A503-199 계열
 export { address, bytes32, decimal, opaqueId, secondsToDate, smallInt };
