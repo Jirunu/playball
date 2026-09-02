@@ -230,6 +230,28 @@ def get_recent_schedule(days: int = 3):
     return {"days": days, "count": len(result), "games": result}
 
 
+@app.get("/recent-games")
+def get_recent_games(team: str, count: int = 5):
+    """지정한 팀의 최근 완료 경기를 최대 count개(기본 5개), 날짜 역순으로 반환한다.
+    시즌 초반이라 count개가 안 쌓였으면 있는 만큼만 반환한다(에러 아님)."""
+    collected: list[dict] = []
+    d = date.today()
+
+    for _ in range(6):  # 최대 6개월 거슬러 올라감 (시즌 중이면 충분)
+        games = _get_month_games(d.year, d.month)
+        collected.extend(
+            g for g in games
+            if g["status"] == "완료" and team in (g["awayTeam"], g["homeTeam"])
+        )
+        if len(collected) >= count:
+            break
+        d = d.replace(day=1) - timedelta(days=1)
+
+    collected.sort(key=lambda g: (g["date"], g["time"]), reverse=True)
+    top = collected[:count]
+    return {"team": team, "count": len(top), "games": top}
+
+
 from pathlib import Path as _Path
 
 from fastapi.staticfiles import StaticFiles as _StaticFiles

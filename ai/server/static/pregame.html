@@ -60,7 +60,7 @@
 </head>
 <body>
   <h1>사전 요약 정보 (개발용)</h1>
-  <div class="sub">팀 순위 + 관련 뉴스 - recent_form/head_to_head는 아직 미구현 (ADR-0003 다음 단계)</div>
+  <div class="sub">팀 순위·최근 5경기·뉴스·팀간 상대전적 - 부상자(key_absence)·특이사항은 아직 미구현 (S15P21A503-260)</div>
 
   <div class="row">
     <select id="team-a"></select>
@@ -80,7 +80,7 @@ function populateSelect(sel, defaultIndex) {
 populateSelect(document.getElementById("team-a"), 0);
 populateSelect(document.getElementById("team-b"), 1);
 
-function renderTeam(label, team, news) {
+function renderTeam(label, team, news, recentForm) {
   const statLine = team.rank
     ? `${team.rank}위 · ${team.w}승 ${team.l}패 ${team.d}무 · 승률 ${team.wpct} · 게임차 ${team.gb}`
     : "순위 정보 없음";
@@ -99,6 +99,7 @@ function renderTeam(label, team, news) {
     <div class="team-card">
       <h2>${team.team}</h2>
       <div class="stat-line">${statLine}</div>
+      <div class="stat-line">${recentForm}</div>
       ${newsHtml}
     </div>
   `;
@@ -122,13 +123,14 @@ async function fetchBrief() {
     const data = await res.json();
 
     resultEl.innerHTML = `
+      <div class="stat-line">상대전적: ${data.head_to_head}</div>
       <div class="teams">
-        ${renderTeam("A", data.team_a, data.news_a)}
-        ${renderTeam("B", data.team_b, data.news_b)}
+        ${renderTeam("A", data.team_a, data.news_a, data.recent_form_a)}
+        ${renderTeam("B", data.team_b, data.news_b, data.recent_form_b)}
       </div>
       <div class="note">
-        지금은 팀 순위 + 뉴스 스니펫만 보여줌. 실제 key_absence 추출(뉴스에서 부상자 판단)과
-        notable_facts 생성(GMS)은 아직 안 붙였음 - ADR-0003 참고.
+        key_absence 추출(뉴스에서 부상자 판단)과 notable_facts 생성(GMS)은 아직 안 붙였음
+        - S15P21A503-260 참고.
       </div>
     `;
   } catch (e) {
