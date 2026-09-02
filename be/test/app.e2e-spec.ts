@@ -14,6 +14,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
+import { Public } from '../src/common/auth/public.decorator';
 import { AppException } from '../src/common/errors/app.exception';
 
 class EchoQueryDto {
@@ -23,6 +24,10 @@ class EchoQueryDto {
 
 // 5xx 에서 내부 메시지를 지우는지 확인하려면 실제로 던지는 경로가 필요하다.
 // 운영 코드에 그런 라우트를 두지 않고 테스트에서만 붙인다.
+// S15P21A503-171 이 전역 인증 가드를 붙이면서 **기본이 잠금**이 됐다.
+// 이 컨트롤러는 응답 계약을 보려고 테스트에서만 붙이는 것이라 인증과 무관하다 —
+// 열어 두지 않으면 아래 검사들이 전부 401 을 받는다.
+@Public()
 @Controller('boom')
 class BoomController {
   @Get('server')
