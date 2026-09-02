@@ -2,7 +2,7 @@
 
 ## Status
 
-Tailwind CSS 4 사용은 확정되었다. 색상, 타이포그래피, spacing scale, breakpoint, 아이콘, motion과 공용 UI 컴포넌트 규격은 아직 결정되지 않았다.
+Tailwind CSS 4 사용은 확정되었다. 컬러, 타이포그래피, spacing, radius, elevation, breakpoint는 확정되었고 [`design-system.md`](./design-system.md)를 따른다. 공용 UI 컴포넌트 규격, animation, 아이콘 세트는 아직 결정되지 않았다.
 
 이 문서의 **스타일 소켓**은 라이브러리나 특정 컴포넌트를 뜻하지 않는다. 기능의 의미와 동작은 안정적으로 구현하되, 미확정 시각 표현을 좁은 교체 지점에 격리하는 임시 개발 계약이다. 디자인이 확정되면 이 문서를 새 규칙으로 갱신하고 필요한 경우 ADR에 결정 근거를 기록한다.
 
@@ -29,13 +29,13 @@ Tailwind CSS 4 사용은 확정되었다. 색상, 타이포그래피, spacing sc
 
 다음 항목은 합의 전까지 확정하거나 공용화하지 않는다.
 
-- 브랜드 및 semantic color palette
-- font family, type scale과 font weight 체계
-- spacing, radius, shadow, container width와 breakpoint 체계
 - Button, Input, Card, Modal 등의 공용 variant API
-- dark mode, animation 및 icon set
+- animation
+- icon set
 
-미확정 값을 `src/index.css`의 전역 token, Tailwind theme 또는 범용 컴포넌트로 등록하지 않는다. 단일 사용처의 임시 utility 조합을 디자인 표준이라고 설명하지 않는다.
+확정된 토큰은 [`design-system.md`](./design-system.md)를 따른다. 그 문서에 없는 색·크기·간격 값을 임의로 만들지 않는다. 단일 사용처의 임시 utility 조합을 디자인 표준이라고 설명하지 않는다.
+
+> dark mode는 **만들지 않는 것으로 확정**되었다. 미확정 항목이 아니다 — [`design-system.md`](./design-system.md) 참고.
 
 ## Review Checklist
 
@@ -44,6 +44,8 @@ Tailwind CSS 4 사용은 확정되었다. 색상, 타이포그래피, spacing sc
 - 공용화한 스타일은 실제 반복 사용 또는 명확한 의미 계약이 있는가?
 - `className`이나 selector가 불필요하게 컴포넌트 내부 구조를 노출하지 않는가?
 - 작은 화면, 긴 텍스트, 확대, focus, disabled 및 비동기 상태를 확인했는가?
+- spacing을 8단계 안에서 골랐는가? (Tailwind가 임의 배수를 생성하므로 **설정으로 막히지 않는다**)
+- 새로 쓴 색·크기·간격 값이 [`design-system.md`](./design-system.md)에 있는가?
 - 이번 변경이 새로운 디자인 결정을 만들었다면 합의와 문서 갱신이 함께 이루어졌는가?
 
 ## When Design Is Decided
