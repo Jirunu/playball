@@ -7,6 +7,7 @@ import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { parseAccessTokenClaims, type AccessTokenClaims } from './access-token';
 import type { AvailabilityField } from './dto/availability.query.dto';
 import type { LogInRequestDto } from './dto/log-in.request.dto';
@@ -376,9 +377,14 @@ export class AuthService {
    * 로그아웃은 그 대조가 없어도 안전하다 — 무효한 토큰으로 하는 로그아웃은
    * 자기 자신을 한 번 더 무효화하는 것뿐이다.
    *
-   * 실패 사유(서명 불일치 · 만료 · 모양 불일치)를 나누지 않는다. 나눠 알려 주면
-   * 공격자에게 어디까지 맞았는지 알려주는 셈이다 — `wallet-challenge.ts` 와 같은 판단이다.
-   * `TOKEN_EXPIRED` 를 따로 두지 않은 것도 같은 이유이며, 필요해지면 171 이 더한다.
+   * ## 만료만 사유를 나눈다 (S15P21A503-171)
+   *
+   * 서명 불일치·모양 불일치는 `UNAUTHORIZED` 하나로 뭉뚱그린다 — 나눠 알려 주면
+   * 공격자에게 어디까지 맞았는지 알려주는 셈이다(`wallet-challenge.ts` 와 같은 판단).
+   *
+   * **만료는 예외다.** `exp` 는 토큰 페이로드에 평문으로 들어 있어 **토큰을 가진 사람이
+   * 이미 읽을 수 있는 값**이라, 알려 준다고 새로 새는 정보가 없다. 그리고 프론트가
+   * "로그인이 만료되었습니다" 와 "로그인이 필요합니다" 를 나눠 안내한다.
    */
   async verifyAccessToken(token: string): Promise<AccessTokenClaims> {
     let payload: unknown;
@@ -386,7 +392,12 @@ export class AuthService {
       // 제네릭은 object 로 제약돼 있어 unknown 을 못 넣는다. 가장 느슨한 object 로 받고
       // 실제 모양 판정은 parseAccessTokenClaims 에 맡긴다.
       payload = await this.jwt.verifyAsync<Record<string, unknown>>(token);
-    } catch {
+    } catch (cause) {
+      // jsonwebtoken 의 TokenExpiredError 다. **클래스를 import 하지 않고 이름으로 본다** —
+      // jsonwebtoken 은 @nestjs/jwt 의 전이 의존성이라 be 가 직접 import 할 대상이 아니다.
+      if (cause instanceof Error && cause.name === 'TokenExpiredError') {
+        throw this.sessionExpired();
+      }
       throw this.unauthenticated();
     }
 
@@ -394,6 +405,56 @@ export class AuthService {
     if (claims === null) throw this.unauthenticated();
 
     return claims;
+  }
+
+  /**
+   * 토큰 하나로 **요청에 실을 사용자**를 만든다 (S15P21A503-171).
+   *
+   * 전역 인증 가드(`JwtAuthGuard`)가 요청마다 이것을 부른다.
+   *
+   * ```
+   * 1. verifyAccessToken        서명 · 만료 · 모양
+   * 2. users 조회               ← 요청당 DB 1회
+   * 3. tokenVersion 대조        어긋나면 세션이 끝난 것이다
+   * 4. 컨텍스트 4필드 + tokenVersion 반환
+   * ```
+   *
+   * **3번이 170 의 무효화가 실제로 작동하는 지점이다.** 로그아웃이 DB 값을 올려 두면
+   * 그 전에 발급된 토큰은 전부 여기서 걸린다.
+   *
+   * ## 컨텍스트를 토큰이 아니라 DB 에서 만드는 이유
+   *
+   * 어차피 3번 때문에 유저 행을 읽는다. **같은 조회에서 닉네임·지갑·역할을 함께 꺼내면
+   * 비용이 같으면서 항상 최신값**이다. 토큰에 박아 두면 닉네임을 바꿔도 만료(7일)까지
+   * 옛 값이 따라다닌다.
+   */
+  async authenticate(token: string): Promise<AuthenticatedUser> {
+    const claims = await this.verifyAccessToken(token);
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: BigInt(claims.sub) },
+      select: {
+        id: true,
+        nickname: true,
+        walletAddress: true,
+        role: true,
+        tokenVersion: true,
+      },
+    });
+
+    // 토큰은 멀쩡한데 유저가 사라졌다(관리자 삭제 등). 만료가 아니므로 UNAUTHORIZED 다.
+    if (user === null) throw this.unauthenticated();
+
+    // 로그아웃 이후에 발급된 토큰이 아니다 = 이미 끝난 세션이다.
+    if (user.tokenVersion !== claims.tokenVersion) throw this.sessionExpired();
+
+    return {
+      userId: user.id.toString(),
+      nickname: user.nickname,
+      walletAddress: user.walletAddress,
+      role: user.role,
+      tokenVersion: user.tokenVersion,
+    };
   }
 
   /** 로그인 실패. 사유를 가리지 않는 것이 요점이다 ({@link INVALID_CREDENTIALS}). */
@@ -411,6 +472,21 @@ export class AuthService {
       ERROR_CODES.UNAUTHORIZED,
       HttpStatus.UNAUTHORIZED,
       '로그인이 필요합니다.',
+    );
+  }
+
+  /**
+   * **세션이 끝났다** — 만료됐거나 로그아웃으로 무효가 됐다 (S15P21A503-171).
+   *
+   * 상태는 위와 똑같은 401 이고 코드만 다르다. 유저에게는 둘 다 "다시 로그인해야 한다" 로
+   * 같은 사건이지만, **한 번 로그인했던 사람**과 **애초에 토큰이 없던 사람**은
+   * 안내 문구가 달라야 한다.
+   */
+  private sessionExpired(): AppException {
+    return new AppException(
+      ERROR_CODES.TOKEN_EXPIRED,
+      HttpStatus.UNAUTHORIZED,
+      '로그인이 만료되었습니다. 다시 로그인해 주세요.',
     );
   }
 }

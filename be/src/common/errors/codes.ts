@@ -53,6 +53,16 @@ export const ERROR_CODES = {
   // 어디까지 맞았는지 알려주는 셈이 된다 (wallet-challenge.ts 참고).
   NONCE_EXPIRED: 'NONCE_EXPIRED',
   SIGNATURE_INVALID: 'SIGNATURE_INVALID',
+  // 인증 가드(S15P21A503-171)가 던진다. HTTP 상태는 UNAUTHORIZED 와 똑같이 401 이고
+  // (api_convention §2 가 "401 = 미인증 / 토큰 만료" 로 묶었다) 구분은 이 코드로 한다.
+  //
+  // **세션이 끝난 두 경우가 이것이다** — 만료됐거나, 로그아웃으로 무효가 됐거나.
+  // 토큰이 아예 없거나 위조된 경우는 UNAUTHORIZED 로 남긴다. 만료는 토큰 안에 평문으로
+  // 적혀 있어 알려 줘도 새로 새는 정보가 없지만, 위조는 사유를 나누는 순간
+  // "어디까지 맞았는지" 를 알려주는 셈이 된다.
+  //
+  // 프론트가 먼저 확정한 이름이다 — `fe/src/app/types.ts` 의 AuthErrorCode.
+  TOKEN_EXPIRED: 'TOKEN_EXPIRED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
