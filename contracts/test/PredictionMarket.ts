@@ -29,6 +29,23 @@ describe('PredictionMarket 스텁 — ABI 계약', () => {
     );
   }
 
+  /**
+   * 배포 헬퍼. constructor 인자 3개가 S15P21A503-173 에서 생겼다.
+   *
+   * 토큰 주소 자리에 임의 주소를 넣는다 — 이 컨트랙트는 아직 토큰을 **호출하지 않는다**
+   * (저장만 한다). 실제 토큰과 이어지는 것은 `scripts/deploy-local.ts` 이고,
+   * 호출은 `-184`·`-195`·`-198` 이 구현한다.
+   */
+  async function deployMarket() {
+    const [admin, relayer, token] = await ethers.getSigners();
+
+    return ethers.deployContract('PredictionMarket', [
+      token!.address,
+      admin!.address,
+      relayer!.address,
+    ]);
+  }
+
   // ───────────────────────────────────────────────────────────
   // 1. 커밋된 ABI 가 최신인가
   //
@@ -91,9 +108,14 @@ describe('PredictionMarket 스텁 — ABI 계약', () => {
     'claimFor(uint256,address,uint256,uint64,bytes)': 'nonpayable',
     'withdrawFor(address,uint256,uint256,uint64,bytes)': 'nonpayable',
     'isNonceUsed(address,uint256)': 'view',
+    // 권한·의존 주소 조회 — S15P21A503-173 이 추가했다 (`-159` 에서 이관된 항목).
+    // 배포 스크립트가 권한 연결을 검증하려면 읽을 수단이 있어야 한다.
+    'token()': 'view',
+    'admin()': 'view',
+    'relayer()': 'view',
   };
 
-  it('external 함수는 계획한 7개뿐이다', () => {
+  it('external 함수는 계획한 10개뿐이다', () => {
     const found: string[] = [];
     committedInterface().forEachFunction((f) => found.push(f.format('sighash')));
 
@@ -289,7 +311,7 @@ describe('PredictionMarket 스텁 — ABI 계약', () => {
   // ───────────────────────────────────────────────────────────
 
   it('쓰기 함수는 NotImplemented 로 되돌린다', async () => {
-    const market = await ethers.deployContract('PredictionMarket');
+    const market = await deployMarket();
 
     await expect(market.cancel(1n)).to.be.revertedWithCustomError(
       market,
@@ -298,7 +320,7 @@ describe('PredictionMarket 스텁 — ABI 계약', () => {
   });
 
   it('isNonceUsed 는 스텁에서도 답한다 — 쓰인 논스가 없으므로 전부 false', async () => {
-    const market = await ethers.deployContract('PredictionMarket');
+    const market = await deployMarket();
     const [signer] = await ethers.getSigners();
 
     // 비트맵은 순서를 요구하지 않는다. 큰 값·작은 값 모두 조회만은 성립해야 한다.
@@ -307,5 +329,38 @@ describe('PredictionMarket 스텁 — ABI 계약', () => {
     expect(await market.isNonceUsed(signer!.address, 2n ** 255n)).to.equal(
       false,
     );
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 9. 권한·의존 주소 — S15P21A503-173 (`-159` 에서 이관된 항목 3)
+  //
+  // 저장만 확인한다. 이 주소들로 **판정하는** 코드는 아직 없다 —
+  // `onlyAdmin`·`onlyRelayer` 와 토큰 호출은 후속 티켓의 몫이다.
+  // ───────────────────────────────────────────────────────────
+
+  it('constructor 가 token·admin·relayer 를 저장한다', async () => {
+    const [admin, relayer, token] = await ethers.getSigners();
+    const market = await deployMarket();
+
+    expect(await market.token()).to.equal(token!.address);
+    expect(await market.admin()).to.equal(admin!.address);
+    expect(await market.relayer()).to.equal(relayer!.address);
+  });
+
+  it('세 인자 중 하나라도 0 주소면 배포를 거부한다', async () => {
+    const [admin, relayer, token] = await ethers.getSigners();
+    const factory = await ethers.getContractFactory('PredictionMarket');
+
+    // 0 주소가 들어가면 그 경로는 영구히 죽는다 — immutable 이라 고칠 수 없고,
+    // 컨트랙트를 다시 배포해야 한다. 그래서 배포 시점에 막는다.
+    for (const args of [
+      [ethers.ZeroAddress, admin!.address, relayer!.address],
+      [token!.address, ethers.ZeroAddress, relayer!.address],
+      [token!.address, admin!.address, ethers.ZeroAddress],
+    ]) {
+      await expect(
+        factory.deploy(args[0]!, args[1]!, args[2]!),
+      ).to.be.revertedWithCustomError(factory, 'ZeroAddress');
+    }
   });
 });

@@ -15,6 +15,11 @@ pragma solidity 0.8.28;
 ///        claimFor               → S15P21A503-195
 ///        withdrawFor            → S15P21A503-198
 ///
+///      **예외 하나 — 권한·의존 주소는 S15P21A503-173 이 채웠습니다.**
+///      `token` · `admin` · `relayer` 를 담을 변수가 없어서 `-159`(로컬 배포)가 권한 연결을
+///      못 했고, 그 항목이 `-173` 으로 이관됐습니다. 그래서 constructor 와 조회 3개만
+///      먼저 들어왔습니다 — **검사(`onlyAdmin`·`onlyRelayer`)와 토큰 호출은 여전히 없습니다.**
+///
 ///      ---
 ///      **두 개의 호출 경로**
 ///
@@ -236,6 +241,49 @@ contract PredictionMarket {
     mapping(address => mapping(uint256 => uint256)) private _nonceBitmap;
 
     // ─────────────────────────────────────────────────────────────
+    // 권한·의존 주소 — S15P21A503-173 이 **저장까지만** 했습니다.
+    //
+    // `-159` 가 "릴레이어와 관리자 계정 설정" 을 채우지 못한 이유가 이 세 변수의 부재였고,
+    // 그 항목이 `-173`(포인트 토큰 구현)으로 이관됐습니다. 그래서 저장 공간과 조회만
+    // 여기서 만듭니다 — **권한 검사(`onlyAdmin`·`onlyRelayer`)와 토큰 호출은 넣지 않았습니다.**
+    // 그것들은 각 쓰기 함수를 구현하는 티켓(`-176`·`-184`·`-190`·`-195`·`-198`)의 몫입니다.
+    //
+    // 셋 모두 immutable 입니다. 배포 시점에 대상이 전부 존재하기 때문입니다 —
+    // `PointToken` 이 먼저 배포되고, 관리자·릴레이어는 사람이 들고 있는 지갑입니다.
+    // 반대 방향(토큰이 이 컨트랙트의 주소를 아는 것)만 배포 순서상 뒤여서
+    // `PointToken.setMarket` 이 필요합니다 (`PointToken.sol` 상단 주석).
+    //
+    //     ① PointToken 배포            constructor(minter)
+    //     ② PredictionMarket 배포       constructor(token, admin, relayer)   ← 여기
+    //     ③ token.setMarket(마켓주소)    민터만 · 1회만
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev 포인트 원장. 예치·배당·소각을 이 주소에 요청합니다.
+    address private immutable _token;
+
+    /// @dev 관리자 직접 전송 경로(`createEvent`·`settle`·`cancel`)의 허용 주소.
+    address private immutable _admin;
+
+    /// @dev 릴레이어 대납 경로(`placeBetBatch`·`claimFor`·`withdrawFor`)의 허용 주소.
+    address private immutable _relayer;
+
+    /// @dev 0 주소를 권한·의존 대상으로 지정. 배포 인자 검증 전용입니다.
+    error ZeroAddress();
+
+    /// @param token_ `PointToken` 주소. 이 컨트랙트보다 먼저 배포됩니다.
+    /// @param admin_ 관리자 지갑 (`CHAIN_ADMIN_PRIVATE_KEY`). 민터와 같은 계정입니다.
+    /// @param relayer_ 릴레이어 지갑 (`CHAIN_RELAYER_PRIVATE_KEY`).
+    constructor(address token_, address admin_, address relayer_) {
+        if (token_ == address(0) || admin_ == address(0) || relayer_ == address(0)) {
+            revert ZeroAddress();
+        }
+
+        _token = token_;
+        _admin = admin_;
+        _relayer = relayer_;
+    }
+
+    // ─────────────────────────────────────────────────────────────
     // 1. 관리자 직접 전송 — 셀렉터가 `-153` 과 일치해야 합니다.
     // ─────────────────────────────────────────────────────────────
 
@@ -352,6 +400,25 @@ contract PredictionMarket {
         uint256 word = _nonceBitmap[account][nonce >> 8];
         uint256 bit = 1 << (nonce & 0xff);
         return word & bit != 0;
+    }
+
+    /// @notice 포인트 원장(`PointToken`) 주소.
+    /// @dev 조회를 노출하는 이유는 **배포 스크립트가 권한 연결을 검증해야** 하기 때문입니다.
+    ///      `-159` 가 세 값이 비어 있다는 사실을 출력으로만 남길 수 있었던 것을 대체합니다.
+    function token() external view returns (address) {
+        return _token;
+    }
+
+    /// @notice 관리자 경로(`createEvent`·`settle`·`cancel`)의 허용 주소.
+    /// @dev **아직 검사에 쓰이지 않습니다.** `onlyAdmin` 은 `-176`·`-190` 이 넣습니다.
+    function admin() external view returns (address) {
+        return _admin;
+    }
+
+    /// @notice 릴레이어 경로(`placeBetBatch`·`claimFor`·`withdrawFor`)의 허용 주소.
+    /// @dev **아직 검사에 쓰이지 않습니다.** `onlyRelayer` 는 `-184`·`-195`·`-198` 이 넣습니다.
+    function relayer() external view returns (address) {
+        return _relayer;
     }
 
     // ─────────────────────────────────────────────────────────────

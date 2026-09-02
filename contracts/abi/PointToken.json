@@ -1,8 +1,14 @@
 [
   {
-    "inputs": [],
-    "name": "InsufficientAllowance",
-    "type": "error"
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "minter_",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "constructor"
   },
   {
     "inputs": [],
@@ -11,7 +17,7 @@
   },
   {
     "inputs": [],
-    "name": "NotImplemented",
+    "name": "MarketAlreadySet",
     "type": "error"
   },
   {
@@ -22,6 +28,11 @@
   {
     "inputs": [],
     "name": "NotMinter",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "TransfersDisabled",
     "type": "error"
   },
   {
@@ -232,6 +243,19 @@
       }
     ],
     "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "market_",
+        "type": "address"
+      }
+    ],
+    "name": "setMarket",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   },
   {
