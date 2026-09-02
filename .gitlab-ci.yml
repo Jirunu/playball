@@ -64,7 +64,17 @@ backend-verify:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - ".gitlab-ci.yml"
-      - "contracts/**"
+      # `contracts/**` 이 아니다. GitLab 은 Ruby File.fnmatch 를 FNM_PATHNAME 으로
+      # 쓰는데, 그 규칙에서 `**` 는 `**/` 형태일 때만 디렉터리를 건너뛴다. 그래서
+      # `contracts/**` 는 **직속 자식만** 매칭한다 — contracts/package.json 은 걸리지만
+      # contracts/contracts/PredictionMarket.sol 은 안 걸린다.
+      #
+      # 유일한 잡이라 rules 가 안 맞으면 잡이 0개가 되고, 잡이 0개인 파이프라인은
+      # GitLab 이 아예 만들지 않는다. 즉 **컨트랙트만 바꾼 push 는 CI 가 없었다**
+      # (실측: -176 의 0e1b689, -261 의 a4f54cd 둘 다 파이프라인 미생성).
+      #
+      # 위 be·packages 가 `/*` 로 끝나는 것과 형태를 맞춘다 (S15P21A503-261).
+      - "contracts/**/*"
   before_script:
     - corepack enable && pnpm i --frozen-lockfile
     - pnpm generate
