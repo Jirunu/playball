@@ -1,6 +1,13 @@
-import { eventCreated } from '../../../test/fixtures/chain-events';
+import {
+  BETTOR_A,
+  BETTOR_B,
+  betPlaced,
+  betRejected,
+  eventCreated,
+  reasonNumber,
+} from '../../../test/fixtures/chain-events';
 import { normalScenario } from '../../../test/fixtures/scenarios';
-import { parseEventCreated } from './args';
+import { parseBetPlaced, parseBetRejected, parseEventCreated } from './args';
 
 // 파서가 **픽스처를 통과하는지**가 이 스펙의 핵심이다.
 //
@@ -142,5 +149,153 @@ describe('parseEventCreated — 잘못된 입력은 던지지 않고 실패를 �
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toContain('maxBet');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 베팅 확정·거절 (S15P21A503-189)
+// ─────────────────────────────────────────────────────────────
+//
+// **논스 정규화에 스펙을 따로 두는 이유.** 다른 필드는 어긋나면 파싱이 실패하거나
+// 타입이 잡지만, 논스는 **표기가 달라도 파싱은 성공하고 조회만 0건이 된다.** 에러가
+// 안 나므로 테스트가 유일한 방어다. `-185` 에 코멘트로 알린 규약이 이것이다.
+
+describe('parseBetPlaced', () => {
+  const fixture = betPlaced({
+    eventId: 42,
+    bettor: BETTOR_A,
+    optionIndex: 1,
+    amount: 300,
+    nonce: 1001,
+  });
+
+  it('픽스처를 통과시킨다', () => {
+    expect(parseBetPlaced(fixture.args).ok).toBe(true);
+  });
+
+  it('bettor 를 소문자로 낮춘다 — users.walletAddress 가 소문자다', () => {
+    const result = parseBetPlaced(fixture.args);
+
+    if (!result.ok) throw new Error(result.reason);
+    // 픽스처는 체크섬 표기로 준다. 그대로 조회하면 0건이 되는데 에러는 안 난다.
+    expect(fixture.args.bettor).not.toBe(result.value.bettor);
+    expect(result.value.bettor).toBe(BETTOR_A.toLowerCase());
+  });
+
+  it('nonce 를 문자열로 돌려준다 — bets.nonce 가 VarChar 다', () => {
+    const result = parseBetPlaced(fixture.args);
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.nonce).toBe('1001');
+    expect(typeof result.value.nonce).toBe('string');
+  });
+
+  it('nonce 의 앞자리 0 을 지운다 — DB 표기와 맞추는 정규형이다', () => {
+    const result = parseBetPlaced({ ...fixture.args, nonce: '0001001' });
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.nonce).toBe('1001');
+  });
+
+  it('uint256 최대값을 정밀도 손실 없이 옮긴다 — 78자리가 VarChar(78) 의 근거다', () => {
+    const max = (2n ** 256n - 1n).toString();
+    expect(max).toHaveLength(78);
+
+    const result = parseBetPlaced({ ...fixture.args, nonce: max });
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.nonce).toBe(max);
+  });
+
+  it('16진 표기 nonce 를 거부한다 — 0x3e9 를 조용히 넘기면 조회가 0건이 된다', () => {
+    const result = parseBetPlaced({ ...fixture.args, nonce: '0x3e9' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain('nonce');
+  });
+
+  it('amount 는 bigint 다', () => {
+    const result = parseBetPlaced(fixture.args);
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.amount).toBe(300n);
+  });
+
+  it('optionIndex 는 number 다 — Prisma Int 컬럼에 들어간다', () => {
+    const result = parseBetPlaced(fixture.args);
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.optionIndex).toBe(1);
+    expect(typeof result.value.optionIndex).toBe('number');
+  });
+
+  it('optionIndex 0 을 통과시킨다 — 선택지는 0부터다', () => {
+    const result = parseBetPlaced({ ...fixture.args, optionIndex: '0' });
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.optionIndex).toBe(0);
+  });
+
+  it('시나리오의 BetPlaced 도 통과한다', () => {
+    const placed = normalScenario().filter((f) => f.eventName === 'BetPlaced');
+    expect(placed).toHaveLength(2);
+
+    for (const f of placed) {
+      expect(parseBetPlaced(f.args).ok).toBe(true);
+    }
+  });
+});
+
+describe('parseBetRejected', () => {
+  const fixture = betRejected({
+    bettor: BETTOR_B,
+    nonce: 2002,
+    reason: 'INSUFFICIENT_BALANCE',
+  });
+
+  it('픽스처를 통과시킨다', () => {
+    expect(parseBetRejected(fixture.args).ok).toBe(true);
+  });
+
+  it('reason 을 번호 그대로 돌려준다 — 코드 변환은 핸들러가 한다', () => {
+    const result = parseBetRejected(fixture.args);
+
+    if (!result.ok) throw new Error(result.reason);
+    // 표(§4-5)에서 찾은 번호와 같아야 한다. 손으로 7 을 적지 않는다.
+    expect(result.value.reason).toBe(reasonNumber('INSUFFICIENT_BALANCE'));
+  });
+
+  it('eventId 를 요구하지 않는다 — 거절 로그에 그 필드가 없다', () => {
+    expect('eventId' in fixture.args).toBe(false);
+    expect(parseBetRejected(fixture.args).ok).toBe(true);
+  });
+
+  it('bettor 를 소문자로 낮춘다', () => {
+    const result = parseBetRejected(fixture.args);
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.bettor).toBe(BETTOR_B.toLowerCase());
+  });
+
+  it('nonce 정규화가 확정 쪽과 같다 — 열쇠가 하나여야 한다', () => {
+    const result = parseBetRejected({ ...fixture.args, nonce: '0002002' });
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.nonce).toBe('2002');
+  });
+
+  it('reason 이 uint8 상한을 넘으면 거부한다', () => {
+    const result = parseBetRejected({ ...fixture.args, reason: '256' });
+
+    expect(result.ok).toBe(false);
+  });
+
+  it('필드가 없으면 던지지 않고 실패를 돌려준다', () => {
+    const result = parseBetRejected({ ...fixture.args, nonce: undefined });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain('nonce');
   });
 });
