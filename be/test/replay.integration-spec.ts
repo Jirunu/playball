@@ -116,7 +116,7 @@ describe('ReplayService (통합)', () => {
 
     const result = await replay.run();
 
-    expect(result).toEqual({ total: 4, applied: 4, skipped: 0 });
+    expect(result).toEqual({ total: 4, applied: 4, skipped: 0, kept: 0 });
     await expect(snapshot()).resolves.toEqual(before);
   });
 
@@ -202,7 +202,7 @@ describe('ReplayService (통합)', () => {
 
     const result = await replay.run();
 
-    expect(result).toEqual({ total: 2, applied: 1, skipped: 1 });
+    expect(result).toEqual({ total: 2, applied: 1, skipped: 1, kept: 0 });
     await expect(snapshot()).resolves.toEqual([
       { id: 'item-1', committedCount: 1, lastBlock: '10' },
     ]);
