@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from kbo_ai_server.config import settings
 from kbo_ai_server.models.pregame import NewsSnippet, PregameBriefResponse, TeamRankInfo
 from kbo_ai_server.services.naver_news_service import search_news
+from kbo_ai_server.services.news_extraction_service import extract_team_info
 
 router = APIRouter()
 
@@ -91,32 +92,54 @@ def _recent_form(team_name: str) -> str:
     return f"최근 {len(games)}경기 " + " ".join(parts)
 
 
-def _head_to_head(h2h: dict[str, dict], team_a: str, team_b: str) -> str:
-    row = h2h.get(team_a)
-    record = row["vs"].get(team_b) if row else None
+def _head_to_head_line(h2h: dict[str, dict], team_name: str, opponent: str) -> str:
+    """team_name 시점의 opponent 상대전적. 승-무-패 순서로 표기한다."""
+    row = h2h.get(team_name)
+    record = row["vs"].get(opponent) if row else None
     if not record:
         return "정보 없음"
 
     w, l, d = record.split("-")
-    parts = [f"{team_a} {w}승 {l}패"]
-    if int(d):
-        parts.append(f"{d}무")
-    return " ".join(parts)
+    return f"{w}승 {d}무 {l}패"
+
+
+def _rank_line(team_row: TeamRankInfo) -> str:
+    if not team_row.rank:
+        return "순위 정보 없음"
+    return f"{team_row.rank}위 · {team_row.w}승 {team_row.l}패 {team_row.d}무 · 승률 {team_row.wpct} · 게임차 {team_row.gb}"
 
 
 @router.get("/api/pregame", response_model=PregameBriefResponse)
 def get_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
-    """사전 정보 - 팀 순위·최근 5경기·팀간 상대전적 + 관련 뉴스.
-    부상자 등 결장 정보(key_absence) 추출·검증은 S15P21A503-260에서 다룬다."""
+    """사전 정보 - 팀 순위·최근 5경기·팀간 상대전적·뉴스 요약·부상자 정보·특이사항(양 팀 각각)."""
     teams = _load_teamrank()
     h2h = _load_head_to_head()
 
+    team_a_rank = _team_rank_info(teams, team_a)
+    team_b_rank = _team_rank_info(teams, team_b)
+    recent_form_a = _recent_form(team_a)
+    recent_form_b = _recent_form(team_b)
+    head_to_head_a = _head_to_head_line(h2h, team_a, team_b)
+    head_to_head_b = _head_to_head_line(h2h, team_b, team_a)
+
+    news_summary_a, key_absence_a, notable_facts_a = extract_team_info(
+        team_a, recent_form_a, _rank_line(team_a_rank), _team_news(team_a)
+    )
+    news_summary_b, key_absence_b, notable_facts_b = extract_team_info(
+        team_b, recent_form_b, _rank_line(team_b_rank), _team_news(team_b)
+    )
+
     return PregameBriefResponse(
-        team_a=_team_rank_info(teams, team_a),
-        team_b=_team_rank_info(teams, team_b),
-        news_a=_team_news(team_a),
-        news_b=_team_news(team_b),
-        recent_form_a=_recent_form(team_a),
-        recent_form_b=_recent_form(team_b),
-        head_to_head=_head_to_head(h2h, team_a, team_b),
+        team_a=team_a_rank,
+        team_b=team_b_rank,
+        news_summary_a=news_summary_a,
+        news_summary_b=news_summary_b,
+        key_absence_a=key_absence_a,
+        key_absence_b=key_absence_b,
+        recent_form_a=recent_form_a,
+        recent_form_b=recent_form_b,
+        head_to_head_a=head_to_head_a,
+        head_to_head_b=head_to_head_b,
+        notable_facts_a=notable_facts_a,
+        notable_facts_b=notable_facts_b,
     )

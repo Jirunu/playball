@@ -19,12 +19,15 @@ class TeamRankInfo(BaseModel):
 
 
 class PregameBriefResponse(BaseModel):
-    """부상자 등 결장 정보(key_absence)는 아직 미구현 - S15P21A503-260 참고."""
-
     team_a: TeamRankInfo
     team_b: TeamRankInfo
-    news_a: list[NewsSnippet]
-    news_b: list[NewsSnippet]
+    news_summary_a: str
+    news_summary_b: str
+    key_absence_a: str | None
+    key_absence_b: str | None
     recent_form_a: str
     recent_form_b: str
-    head_to_head: str
+    head_to_head_a: str
+    head_to_head_b: str
+    notable_facts_a: list[str]
+    notable_facts_b: list[str]
