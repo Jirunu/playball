@@ -17,6 +17,7 @@
 | [0003](./0003-public-testnet.md) | 퍼블릭 테스트넷은 Sepolia | 승인 |
 | [0004](./0004-request-validation.md) | HTTP 경계는 DTO 클래스와 봉투 데코레이터로 표현한다 | 승인 |
 | [0005](./0005-closed-point-token.md) | 클로즈드 포인트 토큰은 표준 ERC20 을 세 곳에서 비튼다 | 승인 |
+| [0006](./0006-design-tokens.md) | 디자인 토큰을 확정하고 라이트 모드 · 데스크톱 단일 타깃으로 간다 | 승인 |
 
 ## 쓰는 법
 
