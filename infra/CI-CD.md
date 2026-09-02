@@ -249,7 +249,7 @@ connection을 선택하고 **Test Connection**이 성공하는지 먼저 확인�
 MR에서는 네 status가 모두 표시되는지 확인한다. Jenkinsfile 자체는 일반 Pipeline Job의
 `*/develop`에서 먼저 읽으므로 이 상태 보고 기능은 `develop` 머지 후 첫 Webhook부터 적용된다.
 
-## 7. FE/BE 수동 CD
+## 7. FE/BE CD
 
 FE/BE CD는 Registry나 EC2 SSH를 사용하지 않는다. Jenkins가 commit SHA 태그의 로컬 이미지를
 빌드하고 같은 Docker daemon의 Compose에서 사용한다.
@@ -260,10 +260,10 @@ pred-block-be:<git-commit-sha>
 pred-block-be-migration:<git-commit-sha>
 ```
 
-| 권장 Job 이름 | Script Path | 현재 사용 범위 |
+| Job 이름 | Script Path | 현재 사용 범위 |
 |---|---|---|
-| `pred-block-fe-cd` | `infra/jenkins/Jenkinsfile.fe.cd` | 수동 dev 검증 |
-| `pred-block-be-cd` | `infra/jenkins/Jenkinsfile.be.cd` | 수동 dev 검증 |
+| `A503-fe-cd` | `infra/jenkins/Jenkinsfile.fe.cd` | 수동 실행 + develop CI 자동 호출 |
+| `A503-be-cd` | `infra/jenkins/Jenkinsfile.be.cd` | 수동 실행 + develop CI 자동 호출 |
 | `pred-block-ai-cd` | `infra/jenkins/Jenkinsfile.ai.cd` | 자동 연결 금지 |
 
 FE/BE CD Job도 일반 Pipeline과 `Pipeline script from SCM`으로 만든다. **Branches to build**는
@@ -271,7 +271,7 @@ FE/BE CD Job도 일반 Pipeline과 `Pipeline script from SCM`으로 만든다. *
 아래 두 parameter를 검증한 뒤 명시적으로 checkout한다. GitLab webhook은 CD Job에 연결하지
 않는다.
 
-| Parameter | 수동 dev 검증 값 | 설명 |
+| Parameter | dev 배포 값 | 설명 |
 |---|---|---|
 | `DEPLOY_BRANCH` | `develop` | `develop → dev`, `master → prod`만 허용한다. |
 | `GIT_COMMIT` | `git rev-parse origin/develop` 결과 | 배포할 branch 이력에 포함된 40자리 SHA만 허용한다. |
@@ -301,16 +301,27 @@ FE와 BE 이미지 빌드는 병렬 실행될 수 있지만, 같은 환경의 mi
 `jenkins-home/deploy-locks`의 환경별 잠금으로 직렬화한다. DB migration 자체는 자동
 rollback하지 않는다. destructive schema 변경은 expand/contract 방식으로 배포해야 한다.
 
-### 자동 CI → CD 연결 전 남은 조건
+### 자동 CI → dev CD 연결
 
-CD의 명시적 `DEPLOY_BRANCH`·`GIT_COMMIT` 검증, 정확한 SHA checkout과
-`develop → dev`·`master → prod` 매핑은 구현되어 있다. 아직 CI Job에서 CD Job을 자동 호출하지
-않으므로 다음을 별도로 구현·검증하기 전에는 자동 trigger와 실제 prod 배포를 활성화하지 않는다.
+FE·BE CI는 다음 조건을 모두 만족할 때만 해당 dev CD Job을 비동기로 예약한다.
 
-- CI가 검증한 source branch와 `git rev-parse HEAD` 결과를 CD parameter로 전달
-- MR pipeline이나 feature branch에서는 CD를 호출하지 않음
-- 변경 경로 감지 결과 CI가 skip된 경우 CD를 호출하지 않음
-- dev 수동 배포, healthcheck와 rollback이 모두 통과한 뒤 자동 호출 활성화
+- Jenkins 사용자가 누른 수동 CI가 아닌 GitLab Webhook 실행
+- MR pipeline이 아닌 push 실행
+- source branch가 정확히 `develop`
+- 변경 경로 감지 결과 `PART_CHANGED=true`
+- Verify stage 성공
+
+CI는 `git rev-parse HEAD`로 실제 검증한 commit을 구하고 40자리 hexadecimal SHA인지 확인한 뒤
+`DEPLOY_BRANCH=develop`, `GIT_COMMIT=<검증한 SHA>`를 전달한다. FE CI는 `A503-fe-cd`, BE CI는
+`A503-be-cd`만 호출한다. 공용 파일 변경으로 두 파트가 모두 검증되면 두 CD가 각각 예약되며,
+Compose 갱신은 기존 환경별 deploy lock이 직렬화한다.
+
+호출은 `wait: false`이므로 `fe-ci`·`be-ci` GitLab status는 코드 검증 결과만 나타낸다. 이미지
+빌드, migration, healthcheck와 rollback 결과는 downstream CD Job에서 확인한다. Job 예약 자체가
+실패하면 Trigger stage와 CI가 실패한다.
+
+`master → prod`는 자동 호출하지 않는다. 기존 CD Job의 수동 parameter 입력과 production 승인
+단계를 유지한다.
 
 ## 8. 배포 상태와 rollback 확인
 
@@ -353,9 +364,10 @@ AI CI는 EC2 Jenkins 컨테이너에서 직접 실행한다. AI는 별도 GPU �
 7. FE/BE CD에 `DEPLOY_BRANCH=develop`과 최신 develop의 40자리 `GIT_COMMIT`을 전달해 각각 수동 실행한다.
 8. `pred-block-dev` 세 서비스와 내부 health endpoint를 확인한다.
 9. dev에서 서비스 rollback을 검증하고 DB migration 비가역성을 확인한다.
-10. 자동 CI→CD와 prod 배포는 7절의 남은 조건을 해결한 뒤 별도로 검증한다.
+10. develop push에서 대상 FE/BE CI 성공 후 해당 CD만 예약되고, 전달한 SHA로 dev 배포되는지 확인한다.
+11. MR·기능 브랜치·수동 CI·비대상 경로에서는 CD가 예약되지 않는지 확인한다.
+12. prod 배포는 자동화하지 않고 기존 수동 승인 절차를 검증한다.
 
-저장소 수준에서는 최신 `develop` 기준 FE, BE, AI, Contracts의 `run-ci.sh` 검증과 변경 경로
-실행/skip 검증이 통과했다. 과거에 보고된 `be/prisma/seed.ts` lint 오류는 최신 검증에서
-재현되지 않았고 소스 수정 없이 BE lint가 통과했다. 남은 필수 검증은 이 절차를 EC2의 실제
-Jenkins 이미지와 Docker daemon에서 수행하는 것이다.
+EC2 Jenkins runtime, 파트별 CI 실행/skip, GitLab Commit Status, FE·BE 수동 dev 배포와
+rollback은 검증되었다. 자동 CI → dev CD 연결 변경은 `develop`에 머지된 뒤 다음 push에서 실제
+downstream Job 예약, 전달 SHA와 최종 healthcheck를 확인한다.
