@@ -1,9 +1,7 @@
-"""질문을 임베딩해 LanceDB에서 유사 청크를 검색한다."""
+"""질문을 임베딩해 pgvector에서 유사 청크를 검색한다."""
 
+import vector_store
 from embeddings import embed_batch
-from vector_store import get_table
-
-_METADATA_FIELDS = ["category", "year", "team", "teamCode", "player"]
 
 # "역대 2017년 타자 타율 1위: 김현수(LG) - ... 타율 0.362" 처럼 역대 기록 청크 문구가
 # "2026시즌 TOP5 타자 타율 순위"와 임베딩상 거의 구분이 안 될 만큼 비슷한데, 역대 기록
@@ -20,21 +18,22 @@ def where_for_question(question: str) -> str | None:
 
 
 def retrieve(question: str, k: int = 5, where: str | None = None) -> list[dict]:
-    """where는 LanceDB의 SQL 술어 문자열 (예: "category = 'hitter' AND year = 2025")."""
-    table = get_table()
-    if table is None:
-        return []
-
+    """where는 SQL WHERE절 술어 문자열. where_for_question()이 만든 고정 문자열만
+    전달된다는 전제 — 사용자 입력을 직접 넣지 말 것 (vector_store.search 참고)."""
     query_vec = embed_batch([question])[0]
-    search = table.search(query_vec).limit(k)
-    if where:
-        search = search.where(where)
+    rows = vector_store.search(query_vec, k=k, where=where)
 
     return [
         {
             "text": row["text"],
-            "distance": row["_distance"],
-            "metadata": {field: row[field] for field in _METADATA_FIELDS},
+            "distance": row["distance"],
+            "metadata": {
+                "category": row["category"],
+                "year": row["year"],
+                "team": row["team"],
+                "teamCode": row["teamCode"],
+                "player": row["player"],
+            },
         }
-        for row in search.to_list()
+        for row in rows
     ]

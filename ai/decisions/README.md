@@ -13,6 +13,7 @@
 |---|---|---|
 | [0002](./0002-kbo-chatbot-local-embedding.md) | kbo-chatbot 임베딩을 로컬 KURE-v1로 전환 | 승인 |
 | [0003](./0003-summary-data-sources.md) | `/summary` 필드별 데이터 소스 확정 (뉴스는 정형 필드에 안 씀) | 승인 |
+| [0004](./0004-pgvector-migration.md) | kbo-chatbot 벡터 스토어를 LanceDB에서 pgvector로 전환 | 승인 |
 
 ## 쓰는 법
 

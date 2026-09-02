@@ -4,7 +4,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent
 DATASET_DIR = BASE_DIR.parent / "dataset"
-VECTOR_DB_DIR = BASE_DIR / ".lancedb"
 
 
 class Settings(BaseSettings):
@@ -15,6 +14,10 @@ class Settings(BaseSettings):
     gms_api_key: str | None = None
     gms_base_url: str = "https://gms.ssafy.io/gmsapi/api.openai.com/v1"
     gms_chat_model: str = "gpt-4.1-mini"
+
+    # 벡터 스토어 (pgvector). 기본값은 ai/docker-compose.yml의 로컬 컨테이너를 가리킨다 —
+    # 값을 안 채워도 그대로 붙는다. 운영 환경 위치가 정해지면 ai/.env의 PGVECTOR_URL로 교체.
+    pgvector_url: str = "postgresql://ai:ai@localhost:5444/kbo_chatbot"
 
 
 settings = Settings()
