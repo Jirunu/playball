@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
+import { formatExpiry, msUntilExpiry } from '@/features/auth/lib/nonceExpiry'
 import {
   recoverSigner,
   signMessage,
@@ -22,30 +23,12 @@ export type SignupSignature = {
   expiresAt: string
 }
 
-/**
- * 서명 문구 안의 만료 시각은 서버가 UTC 로 넣어 보낸다. 그 문구는 글자 하나도 바꿀 수 없어
- * MetaMask 창에는 UTC 가 그대로 뜬다. 대신 응답의 expiresAt 은 화면 안내용이라 이렇게
- * 사람이 읽는 형식으로 바꿔도 된다.
- *
- * 브라우저 시간대를 그대로 쓴다 — 사용자가 실제로 사는 시간대가 기준이어야 한다.
- */
-function formatExpiry(expiresAt: string): string | null {
-  const time = new Date(expiresAt)
-  if (Number.isNaN(time.getTime())) return null
-  return new Intl.DateTimeFormat('ko-KR', { timeStyle: 'short' }).format(time)
-}
-
-/** 만료까지 남은 밀리초. 읽을 수 없는 값이면 만료로 본다 — 못 쓰는 서명이기는 마찬가지다. */
-function msUntilExpiry(expiresAt: string): number {
-  const time = new Date(expiresAt).getTime()
-  return Number.isNaN(time) ? 0 : time - Date.now()
-}
-
 type SignupSignatureStepProps = {
   walletAddress: string | null
   signature: SignupSignature | null
   onSigned: (signature: SignupSignature) => void
   onBack: () => void
+  onContinue: () => void
 }
 
 export default function SignupSignatureStep({
@@ -53,6 +36,7 @@ export default function SignupSignatureStep({
   signature,
   onSigned,
   onBack,
+  onContinue,
 }: SignupSignatureStepProps) {
   const [error, setError] = useState<ErrorView | null>(null)
   const [isSigning, setIsSigning] = useState(false)
@@ -199,6 +183,10 @@ export default function SignupSignatureStep({
               까지 유효합니다. 그 전에 가입을 완료해 주세요.
             </p>
           )}
+          {/* 다음 단계로 가는 버튼. 이게 없어서 서명 후 가입이 끝나지 않았다 (S15P21A503-124). */}
+          <button className={PRIMARY_BUTTON} onClick={onContinue} type="button">
+            가입 완료로
+          </button>
         </div>
       )}
 
