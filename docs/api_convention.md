@@ -303,8 +303,60 @@ reject-reasons.ts REJECT_REASONS · REJECT_REASON_MESSAGES · rejectReasonFromNu
 > | 응답 봉투 | `be/src/common/swagger/envelope.ts` (Swagger 클래스) | `fe/src/app/types.ts` `ApiResponse<T>` |
 > | 에러 코드 | `be/src/common/errors/codes.ts` `ERROR_CODES` | `fe/src/app/types.ts` `CommonErrorCode` |
 >
-> **의도된 중복이 아니다 — 아직 안 옮긴 것이다.** 봉투 쪽은 백엔드가 Swagger 데코레이터를
-> 붙인 클래스를 쓰고 프론트는 순수 타입이 필요해서 모양이 다르지만, 공통 에러 코드 목록은
-> 나눌 이유가 없다. 옮기려면 별도 티켓이 필요하다.
->
-> **그때까지는 §4 의 공통 코드 목록을 고칠 때 양쪽을 함께 고친다.**
+> **에러 코드는 합치지 않기로 결정했다** (S15P21A503-256). 봉투 쪽은 백엔드가 Swagger
+> 데코레이터를 붙인 클래스를 쓰고 프론트는 순수 타입이 필요해서 모양 자체가 다르다.
+
+### 9-1. 에러 코드를 공유 패키지로 올리지 않는 이유
+
+**한 번 검토하고 접었다.** 다시 꺼낼 때 같은 논의를 반복하지 않도록 근거를 남긴다.
+
+**① 인증 도메인 코드의 정본은 프론트다.** `codes.ts` 주석이 소유권을 정해 두었다 —
+*"인증 도메인의 이름은 `fe/.../auth/model/types.ts` 의 `AUTH_ERROR_CODES` 가 원본이다.
+거기에 맞춘다"*. 공유 패키지로 올리는 것은 그 결정을 뒤집는 일이고, **프론트 담당자
+합의가 먼저**다.
+
+**② Swagger `enum` 이 목록을 그대로 쓴다.** `envelope.ts` 의 `ApiErrorBody` 가
+`enum: Object.values(ERROR_CODES)` 로 만든다. 공유 목록에 프론트 전용 코드
+(`NETWORK_ERROR` · `UNEXPECTED_RESPONSE` · `TOKEN_EXPIRED`)가 섞이면 **문서가 "이 API 가
+`NETWORK_ERROR` 를 낼 수 있다" 고 거짓말한다.** `codes.ts` 가 이미 경고한 사고 유형이다 —
+*"아무도 던지지 않는 코드를 미리 넣지 않는다"*.
+
+**③ 공통 코드만 옮기면 얻는 것이 선언 중복 제거뿐이다.** 프론트에서 `CommonErrorCode` ·
+`ApiErrorCode` 를 **소비하는 코드가 없다.** 선언만 있고, 그것도 의도된 것이다.
+
+```ts
+// fe/src/app/types.ts — code 를 ApiErrorCode 로 좁히지 않는다.
+// 트랙별 접두사가 계속 늘어나므로 수신 타입은 열어두고 분기할 때만 좁힌다.
+error: { code: string; ... }
+```
+
+사용자 메시지 매핑도 `Record<string, string>` + 폴백이다. **백엔드가 코드를 추가해도
+프론트는 조용히 폴백 문구를 보여준다** — 사고가 아니라 열화다. 옮겨도 컴파일러가 강제할
+대상이 없다.
+
+### 9-2. 그래서 공통 코드를 고칠 때는 양쪽을 함께 고친다
+
+§4 의 공통 코드 목록을 바꾸면 **두 곳을 손으로 맞춘다.**
+
+```
+be/src/common/errors/codes.ts   ERROR_CODES
+fe/src/app/types.ts             CommonErrorCode
+fe/src/app/api/client.ts        ERROR_MESSAGES  (사용자에게 보일 문구)
+```
+
+실제로 그렇게 해 왔다 — `-230` 이 `CONFLICT` · `UNPROCESSABLE_ENTITY` ·
+`TOO_MANY_REQUESTS` 를 백엔드에 넣은 뒤 `-234` 가 프론트에 같은 셋을 옮겨 적었다.
+
+> **강제 장치를 원하면 프론트가 먼저 움직여야 한다.** `ERROR_MESSAGES` 를
+> `Record<string, string>` 에서 좁힌 타입으로 바꾸면, 백엔드가 코드를 추가할 때 프론트
+> 컴파일이 깨져 문구를 강제한다. 그때는 공유 패키지로 올리는 것이 값을 갖는다.
+> **지금은 그 결정이 없으므로 하지 않는다.**
+
+### 9-3. 알려진 불일치 — `TOKEN_EXPIRED`
+
+프론트는 문구(`client.ts`)와 라우팅 분기(`-128`)를 갖고 있는데 **백엔드는 이 코드를 보내지
+않는다.** 지금은 프론트에 죽은 분기다.
+
+의도된 상태다 — `be/.../auth.service.ts` 주석이 *"`TOKEN_EXPIRED` 를 따로 두지 않은 것도
+같은 이유이며, 필요해지면 `-171` 이 더한다"* 로 계획을 남겼다. `-171` 이 그 코드를 더하면
+프론트 분기가 살아난다.
