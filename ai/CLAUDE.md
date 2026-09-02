@@ -143,7 +143,9 @@ RAG 검색 쿼리에는 직전 질문(들)을 같이 넣어서 지시어가 뭘 
   - 임베딩: 로컬 **KURE-v1**(GMS API 아님) — `ai/decisions/0002-kbo-chatbot-local-embedding.md`
     참고. 이 결정은 아래 "GPU 서버 자체 서빙 안 함" 원칙과 배치되는 예외이므로,
     `ai/server`로 편입 시 재검토 필요.
-  - 벡터 DB: LanceDB (로컬, `.lancedb/`)
+  - 벡터 DB: pgvector (로컬은 `ai/docker-compose.yml` 컨테이너, `PGVECTOR_URL`로 교체 가능 —
+    원래 LanceDB였으나 GPU 서버 임베딩·EC2 서빙의 cross-machine 구조 때문에 전환,
+    `ADR-0004` 참고)
   - 아직 `ai/server`에 정식 편입 전 — 독립 프로토타입 상태
 - (원래 계획, 아직 미채택) `choosunsick/KBO_data`(GitHub, 2010~2018 CSV) — 라이선스 불명확
   리스크가 있어 실행 단계에서 자체 크롤링으로 대체됨
