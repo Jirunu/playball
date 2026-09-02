@@ -558,7 +558,7 @@ describe('AuthService.verifyAccessToken', () => {
     });
   });
 
-  // 아래 넷은 전부 같은 401 이다. 사유를 나누면 어디까지 맞았는지 알려주는 셈이 된다.
+  // 만료를 제외한 나머지는 사유를 나누지 않는다 — 나누면 어디까지 맞았는지 알려주는 셈이다.
   it.each([
     ['형식이 아님', 'not-a-token'],
     [
@@ -570,21 +570,134 @@ describe('AuthService.verifyAccessToken', () => {
         },
       ),
     ],
-    [
-      '만료됨',
-      jwtForTests.sign({ sub: '7', tokenVersion: 0 }, { expiresIn: '-1s' }),
-    ],
     ['tokenVersion 이 없음', jwtForTests.sign({ sub: '7' })],
     [
       'sub 가 숫자 문자열이 아님',
       jwtForTests.sign({ sub: 'abc', tokenVersion: 0 }),
     ],
-  ])('%s 이면 401 이다', async (_label, token) => {
+  ])('%s 이면 UNAUTHORIZED 401 이다', async (_label, token) => {
     await expect(
       createService(jest.fn()).verifyAccessToken(token),
     ).rejects.toMatchObject({
       code: ERROR_CODES.UNAUTHORIZED,
       status: HttpStatus.UNAUTHORIZED,
     });
+  });
+
+  /**
+   * 만료만 사유를 나눈다 (S15P21A503-171).
+   *
+   * `exp` 는 토큰 페이로드에 평문으로 들어 있어 **토큰을 가진 사람이 이미 읽을 수 있다.**
+   * 알려 줘도 새로 새는 정보가 없고, 프론트가 안내 문구를 나눠 쓴다.
+   */
+  it('만료된 토큰은 TOKEN_EXPIRED 다 — 상태는 똑같이 401', async () => {
+    const expired = jwtForTests.sign(
+      { sub: '7', tokenVersion: 0 },
+      { expiresIn: '-1s' },
+    );
+
+    await expect(
+      createService(jest.fn()).verifyAccessToken(expired),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.TOKEN_EXPIRED,
+      status: HttpStatus.UNAUTHORIZED,
+    });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 인증 컨텍스트 (S15P21A503-171)
+// ─────────────────────────────────────────────────────────────
+
+describe('AuthService.authenticate', () => {
+  /** 가드가 쓰는 조회가 돌려주는 모양. logIn 의 select 와 컬럼이 다르다. */
+  function authRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 7n,
+      nickname: '유저07',
+      walletAddress: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
+      role: 'USER',
+      tokenVersion: 0,
+      ...overrides,
+    };
+  }
+
+  function tokenFor(tokenVersion: number, sub = '7'): string {
+    return jwtForTests.sign({ sub, tokenVersion });
+  }
+
+  it('유효한 토큰이면 컨텍스트를 돌려준다', async () => {
+    const findUnique = jest.fn().mockResolvedValue(authRow());
+
+    await expect(
+      createService(findUnique).authenticate(tokenFor(0)),
+    ).resolves.toEqual({
+      userId: '7',
+      nickname: '유저07',
+      walletAddress: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
+      role: 'USER',
+      tokenVersion: 0,
+    });
+  });
+
+  // 토큰에 담지 않고 DB 에서 꺼내는 것이 요점이다 —
+  // 담아 두면 닉네임을 바꿔도 만료(7일)까지 옛 값이 따라다닌다.
+  it('컨텍스트를 토큰이 아니라 DB 에서 만든다', async () => {
+    const findUnique = jest
+      .fn()
+      .mockResolvedValue(authRow({ nickname: '바뀐닉' }));
+
+    const user = await createService(findUnique).authenticate(tokenFor(0));
+
+    expect(user.nickname).toBe('바뀐닉');
+    expect(findUnique).toHaveBeenCalledWith({
+      where: { id: 7n },
+      select: {
+        id: true,
+        nickname: true,
+        walletAddress: true,
+        role: true,
+        tokenVersion: true,
+      },
+    });
+  });
+
+  /**
+   * **170 의 무효화가 실제로 작동하는 지점이다.**
+   * 이 검사가 빠지면 로그아웃해도 옛 토큰이 계속 통과한다.
+   */
+  it('로그아웃으로 tokenVersion 이 어긋나면 TOKEN_EXPIRED 다', async () => {
+    const findUnique = jest
+      .fn()
+      .mockResolvedValue(authRow({ tokenVersion: 1 }));
+
+    await expect(
+      createService(findUnique).authenticate(tokenFor(0)),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.TOKEN_EXPIRED,
+      status: HttpStatus.UNAUTHORIZED,
+    });
+  });
+
+  // 만료가 아니라 "이 토큰의 주인이 없다" 이므로 TOKEN_EXPIRED 가 아니다.
+  it('유저가 사라졌으면 UNAUTHORIZED 다', async () => {
+    const findUnique = jest.fn().mockResolvedValue(null);
+
+    await expect(
+      createService(findUnique).authenticate(tokenFor(0)),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.UNAUTHORIZED,
+      status: HttpStatus.UNAUTHORIZED,
+    });
+  });
+
+  // 토큰이 이미 틀렸으면 DB 를 볼 이유가 없다. 위조 토큰으로 조회를 유발할 수 없어야 한다.
+  it('토큰이 유효하지 않으면 DB 를 조회하지 않는다', async () => {
+    const findUnique = jest.fn();
+
+    await expect(
+      createService(findUnique).authenticate('not-a-token'),
+    ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
+    expect(findUnique).not.toHaveBeenCalled();
   });
 });

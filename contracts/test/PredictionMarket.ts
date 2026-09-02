@@ -6,20 +6,23 @@ import { artifacts, ethers } from 'hardhat';
 import { Interface, type InterfaceAbi } from 'ethers';
 
 /**
- * PredictionMarket 스텁 검증 (S15P21A503-151).
+ * PredictionMarket 검증.
  *
- * **이 테스트는 기능을 확인하지 않는다.** 확인할 기능이 없다 — 모든 쓰기 함수가
- * `NotImplemented` 로 되돌린다. 이 파일이 지키는 것은 **계약(ABI)** 이다.
+ * 두 층으로 나뉜다 (`PointToken.ts` 와 같은 구성).
  *
- * 왜 그것이 지킬 값어치가 있나: 백엔드는 전체 ABI 를 런타임에 들고 오지 않고
- * 필요한 조각만 문자열로 선언한다(`be/.../rpc-admin-tx.adapter.ts` 의 `ADMIN_FUNCTIONS`,
- * `rpc-chain.adapter.ts` 의 `WATCHED_EVENTS`). 백엔드 이미지에 `contracts/` 가 없기
- * 때문이다. 그 대가로 "컨트랙트가 바뀌었는데 백엔드는 모르는" 상태가 가능해진다.
- * 여기서 값을 리터럴로 못 박아 그 틈을 막는다.
+ *   1. **계약(ABI)** — §1~9. S15P21A503-151 이 확정한 표면을 지킨다.
+ *   2. **동작** — §10. S15P21A503-176 이 채운 `createEvent` 본문.
+ *      나머지 쓰기 함수는 아직 `NotImplemented` 로 되돌린다(§8).
+ *
+ * ABI 를 리터럴로 못 박는 것이 왜 값어치가 있나: 백엔드는 전체 ABI 를 런타임에 들고 오지
+ * 않고 필요한 조각만 문자열로 선언한다(`be/.../rpc-admin-tx.adapter.ts` 의
+ * `ADMIN_FUNCTIONS`, `rpc-chain.adapter.ts` 의 `WATCHED_EVENTS`). 백엔드 이미지에
+ * `contracts/` 가 없기 때문이다. 그 대가로 "컨트랙트가 바뀌었는데 백엔드는 모르는" 상태가
+ * 가능해진다. 여기서 값을 못 박아 그 틈을 막는다.
  *
  * 매번 새 인메모리 체인에서 돌기 때문에 `pnpm chain:node` 가 떠 있지 않아도 된다.
  */
-describe('PredictionMarket 스텁 — ABI 계약', () => {
+describe('PredictionMarket', () => {
   const ABI_PATH = join(__dirname, '..', 'abi', 'PredictionMarket.json');
 
   /** 커밋된 ABI 파일. 백엔드가 대조하는 바로 그 파일이다. */
@@ -362,5 +365,192 @@ describe('PredictionMarket 스텁 — ABI 계약', () => {
         factory.deploy(args[0]!, args[1]!, args[2]!),
       ).to.be.revertedWithCustomError(factory, 'ZeroAddress');
     }
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 10. createEvent 동작 — S15P21A503-176
+  //
+  // 여기부터는 계약이 아니라 **본문**을 본다. 티켓 완료 기준 셋을 그대로 따라간다.
+  //
+  //   ① 표시 문자열을 올리지 않고 해시만 커밋한다  → 10-1
+  //   ② 관리자만 호출할 수 있다                   → 10-3
+  //   ③ 생성 로그에 선택지 개수가 포함된다         → 10-2
+  // ───────────────────────────────────────────────────────────
+
+  describe('createEvent (S15P21A503-176)', () => {
+    const META = ethers.id('두산 베어스 vs LG 트윈스');
+    const OPTIONS = 2;
+    const MIN = 1_000n;
+    const MAX = 10_000n;
+
+    /**
+     * 마감은 미래여야 한다. 지금 블록 시각에서 1시간 뒤로 잡는다.
+     *
+     * 리터럴(`1800000000`)을 쓰지 않는 이유는 그 값이 언젠가 과거가 되어
+     * 테스트가 **날짜 때문에** 깨지기 때문이다.
+     */
+    async function futureClosesAt(): Promise<bigint> {
+      const block = await ethers.provider.getBlock('latest');
+
+      return BigInt(block!.timestamp) + 3_600n;
+    }
+
+    // ── 10-1. 완료 기준 ① — 표시 문자열이 올라갈 자리가 없다 ──
+    //
+    // 동작이 아니라 표면으로 지킨다. 나중에 누가 "제목도 같이 올리자" 며 인자를
+    // 더하면 여기서 깨진다. 그 순간 metadataHash 설계 전체가 무의미해지므로
+    // 조용히 지나가면 안 된다.
+
+    it('createEvent 인자와 EventCreated 로그에 문자열 타입이 없다', () => {
+      const iface = committedInterface();
+
+      const inputTypes = [
+        ...iface.getFunction('createEvent')!.inputs,
+        ...iface.getEvent('EventCreated')!.inputs,
+      ].map((input) => input.type);
+
+      expect(inputTypes).to.not.include('string');
+      // 가변 길이 bytes 도 문자열을 실어 나를 수 있다. bytes32 는 해시라 통과한다.
+      expect(inputTypes).to.not.include('bytes');
+    });
+
+    // ── 10-2. 완료 기준 ③ — 로그에 선택지 개수가 실린다 ──
+
+    it('관리자가 부르면 EventCreated 를 인자 그대로 발행한다', async () => {
+      const market = await deployMarket();
+      const closesAt = await futureClosesAt();
+
+      // optionCount 를 포함해 6개 값을 전부 대조한다. 인덱서는 이 로그만 보고
+      // betting_events 한 줄과 betting_options 를 optionCount 만큼 만든다.
+      await expect(market.createEvent(META, closesAt, OPTIONS, MIN, MAX))
+        .to.emit(market, 'EventCreated')
+        .withArgs(1n, META, closesAt, OPTIONS, MIN, MAX);
+    });
+
+    it('반환값이 로그의 eventId 와 같다', async () => {
+      const market = await deployMarket();
+      const closesAt = await futureClosesAt();
+
+      // 반환값은 **트랜잭션으로 부르면 호출자에게 오지 않는다** — 영수증에는 로그만 남는다.
+      // 읽을 수 있는 것은 다른 컨트랙트와 `eth_call`(= staticCall) 뿐이다.
+      // 그래서 이 테스트가 지키는 것은 "미리 떠본 값과 실제 로그가 같다" 는 성질이고,
+      // 백엔드가 eventId 를 얻는 경로는 어디까지나 로그다 (결과 문서 §4-3-1).
+      const returned = await market.createEvent.staticCall(
+        META,
+        closesAt,
+        OPTIONS,
+        MIN,
+        MAX,
+      );
+
+      await expect(market.createEvent(META, closesAt, OPTIONS, MIN, MAX))
+        .to.emit(market, 'EventCreated')
+        .withArgs(returned, META, closesAt, OPTIONS, MIN, MAX);
+    });
+
+    it('eventId 는 1부터 1씩 늘어난다', async () => {
+      const market = await deployMarket();
+      const closesAt = await futureClosesAt();
+
+      // 0 을 쓰지 않는다 — uint256 의 기본값과 겹치면 "없는 이벤트" 와
+      // "0번 이벤트" 가 구분되지 않는다.
+      for (const expected of [1n, 2n, 3n]) {
+        await expect(market.createEvent(META, closesAt, OPTIONS, MIN, MAX))
+          .to.emit(market, 'EventCreated')
+          .withArgs(expected, META, closesAt, OPTIONS, MIN, MAX);
+      }
+    });
+
+    // ── 10-3. 완료 기준 ② — 관리자만 ──
+
+    it('관리자가 아니면 NotAdmin 으로 되돌린다', async () => {
+      const market = await deployMarket();
+      const closesAt = await futureClosesAt();
+      const [, relayer, , outsider] = await ethers.getSigners();
+
+      // 릴레이어도 막힌다. 대납 경로와 관리자 경로는 다른 권한이다.
+      for (const signer of [relayer!, outsider!]) {
+        await expect(
+          market
+            .connect(signer)
+            .createEvent(META, closesAt, OPTIONS, MIN, MAX),
+        ).to.be.revertedWithCustomError(market, 'NotAdmin');
+      }
+    });
+
+    it('권한 실패는 이벤트를 만들지 않는다', async () => {
+      const market = await deployMarket();
+      const closesAt = await futureClosesAt();
+      const [, relayer] = await ethers.getSigners();
+
+      await expect(
+        market.connect(relayer!).createEvent(META, closesAt, OPTIONS, MIN, MAX),
+      ).to.be.revertedWithCustomError(market, 'NotAdmin');
+
+      // 되돌렸으므로 카운터가 늘지 않았어야 한다 — 다음 이벤트가 1번이다.
+      await expect(market.createEvent(META, closesAt, OPTIONS, MIN, MAX))
+        .to.emit(market, 'EventCreated')
+        .withArgs(1n, META, closesAt, OPTIONS, MIN, MAX);
+    });
+
+    // ── 10-4. 입력 검증 ──
+    //
+    // 전부 "이 값으로 만들어지면 그 이벤트는 영영 쓸모없다" 는 경우다.
+    // 로그는 되돌릴 수 없고 컨트랙트에 수정 함수가 없다(ADR-0002).
+
+    it('마감이 과거면 InvalidClosesAt 으로 되돌린다', async () => {
+      const market = await deployMarket();
+      const block = await ethers.provider.getBlock('latest');
+      const now = BigInt(block!.timestamp);
+
+      // 같은 초도 거부한다 — 트랜잭션이 실릴 블록은 반드시 그보다 뒤다.
+      for (const closesAt of [0n, now - 1n, now]) {
+        await expect(
+          market.createEvent(META, closesAt, OPTIONS, MIN, MAX),
+        ).to.be.revertedWithCustomError(market, 'InvalidClosesAt');
+      }
+    });
+
+    it('선택지가 2개 미만이면 InvalidOptionCount 로 되돌린다', async () => {
+      const market = await deployMarket();
+      const closesAt = await futureClosesAt();
+
+      for (const optionCount of [0, 1]) {
+        await expect(
+          market.createEvent(META, closesAt, optionCount, MIN, MAX),
+        ).to.be.revertedWithCustomError(market, 'InvalidOptionCount');
+      }
+
+      // 2 는 통과한다. 상한은 두지 않았다 — uint8 의 255 가 자연 상한이고
+      // 그보다 좁히는 정책이 기획에 없다.
+      await expect(market.createEvent(META, closesAt, 2, MIN, MAX)).to.emit(
+        market,
+        'EventCreated',
+      );
+      await expect(market.createEvent(META, closesAt, 255, MIN, MAX)).to.emit(
+        market,
+        'EventCreated',
+      );
+    });
+
+    it('베팅 범위가 성립하지 않으면 InvalidBetRange 로 되돌린다', async () => {
+      const market = await deployMarket();
+      const closesAt = await futureClosesAt();
+
+      for (const [min, max] of [
+        [0n, MAX], // 0 포인트 베팅이 허용된다
+        [0n, 0n],
+        [MAX, MIN], // 어떤 금액도 범위를 통과할 수 없다
+      ] as const) {
+        await expect(
+          market.createEvent(META, closesAt, OPTIONS, min, max),
+        ).to.be.revertedWithCustomError(market, 'InvalidBetRange');
+      }
+
+      // 최소 = 최대(정액 베팅)는 성립한다. 막을 이유가 없다.
+      await expect(
+        market.createEvent(META, closesAt, OPTIONS, MIN, MIN),
+      ).to.emit(market, 'EventCreated');
+    });
   });
 });

@@ -8,7 +8,7 @@
 | 상위 에픽 | [S15P21A503-251](https://ssafy.atlassian.net/browse/S15P21A503-251) [DESIGN] 서비스 UI 디자인 |
 
 **한 줄 결과** — 세 티켓의 결정을 [`fe/docs/conventions/design-system.md`](../../../fe/docs/conventions/design-system.md) 한 문서로 합치고,
-`styling.md` 의 미확정 목록을 실제 상태에 맞췄다. 결정 전체를 [ADR-0006](../../adr/0006-design-tokens.md) 으로 남겼다.
+`styling.md` 의 미확정 목록을 실제 상태에 맞췄다. 결정 전체를 [ADR-0007](../../adr/0007-design-tokens.md) 으로 남겼다.
 작업 중 **radius 값을 키우는 결정 변경**이 있었다.
 
 ---
@@ -19,8 +19,8 @@
 |---|---|---|
 | [`fe/docs/conventions/design-system.md`](../../../fe/docs/conventions/design-system.md) | **신규** | **값과 사용 규칙.** 화면 만들 때 여는 유일한 문서 |
 | [`fe/docs/conventions/styling.md`](../../../fe/docs/conventions/styling.md) | 수정 | 임시 계약 → 확정 상태 반영 |
-| [`docs/adr/0006-design-tokens.md`](../../adr/0006-design-tokens.md) | **신규** | 결정 하나로서의 기록 + 남는 제약 |
-| [`docs/adr/README.md`](../../adr/README.md) | 수정 | ADR 목록에 0006 추가 |
+| [`docs/adr/0007-design-tokens.md`](../../adr/0007-design-tokens.md) | **신규** | 결정 하나로서의 기록 + 남는 제약 |
+| [`docs/adr/README.md`](../../adr/README.md) | 수정 | ADR 목록에 0007 추가 |
 
 ### 문서 세 종류의 역할 분담
 
@@ -30,7 +30,7 @@
 |---|---|---|
 | `design-system.md` | **"값이 뭔가"** | 토큰 |
 | `docs/result/frontend/S15P21A503-25*.md` | "왜 그 값인가" | 티켓 |
-| `docs/adr/0006` | "이 결정이 어떤 제약을 남기나" | 결정 |
+| `docs/adr/0007` | "이 결정이 어떤 제약을 남기나" | 결정 |
 
 `design-system.md` 는 근거를 복제하지 않고 **머리말에서 결과 문서 3개를 링크**한다.
 
@@ -129,7 +129,7 @@ radius 만 가져온 이유는 그 주장이 **우리 팔레트와 독립적으�
 
 **면적·비율 판단은 화면 시안 단계로 넘겼다** — 네이비 면을 화면의 어디까지 덮을지, 라임 5~8% 를 화면별로 어떻게 배분할지, 미학적 리스크를 어디에 쓸지. 화면 없이 정하면 근거 없이 정하는 것이고 어차피 뒤집힌다.
 
-## 6. ADR-0006
+## 6. ADR-0007
 
 `styling.md` 의 `When Design Is Decided` **2단계가 요구**한다.
 
@@ -172,7 +172,7 @@ design-system.md 의 색 32개 → 전부 결과 문서에 근거 있음 (누락
 
 ### 7-2. 링크
 
-`design-system.md` 머리말의 상대경로 4개, ADR-0006 의 상대경로 6개를 저장소 구조와 대조했다.
+`design-system.md` 머리말의 상대경로 4개, ADR-0007 의 상대경로 6개를 저장소 구조와 대조했다.
 `fe/docs/conventions/` → `docs/result/frontend/` 는 `../../../`, `docs/adr/` → `fe/docs/conventions/` 는 `../../` 다.
 
 ### 7-3. 완료 기준 2 — `styling.md` 정합성

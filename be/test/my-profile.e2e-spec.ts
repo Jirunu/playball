@@ -1,0 +1,293 @@
+import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { Wallet } from 'ethers';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import type { Env } from '../src/common/config/env.schema';
+import { ERROR_CODES } from '../src/common/errors/codes';
+import { PrismaService } from '../src/common/prisma/prisma.service';
+import { hashPassword } from '../src/modules/auth/password';
+
+/**
+ * 내 정보 조회 (S15P21A503-172, Slice 0.1.8).
+ *
+ * ## 유닛으로는 확인할 수 없는 것
+ *
+ * `users.service.spec.ts` 는 Prisma 를 목으로 세운다. 그래서 못 보는 것이 셋이다.
+ *
+ * 1. **전역 가드가 이 라우트를 실제로 막는가** — `@Public()` 을 안 붙였다는 사실만으로
+ *    잠기는 구조라, 등록이 잘못되면 유닛은 통과하는데 엔드포인트가 열린다
+ * 2. **응답이 봉투에 담겨 프론트가 아는 모양으로 나가는가** — 인터셉터는 목 밖에 있다
+ * 3. **가입이 지갑 주소를 소문자로 저장하는가** — 목은 저장 자체를 하지 않는다
+ *
+ * ## 유저 둘을 다르게 만든다 — 일부러다
+ *
+ * | | 만드는 법 | 무엇을 보려고 |
+ * |---|---|---|
+ * | **A** | `POST /auth/sign-up` 을 실제로 태운다 | **신규 회원의 잔액이 `"0"`**, 대문자 섞인 주소가 소문자로 저장되는지 |
+ * | **B** | Prisma 로 직접 시드 | 잔액이 0 이 아닐 때의 직렬화, **A 의 토큰으로 B 가 보이지 않는지** |
+ *
+ * A 를 가입 API 로 만드는 것이 요점이다. 시드로 넣으면 "소문자로 저장된 값을 소문자로
+ * 돌려준다" 를 확인하는 셈이라 아무것도 증명하지 못한다.
+ *
+ * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
+ *
+ * ```powershell
+ * $env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
+ * pnpm --filter be exec prisma migrate deploy
+ * ```
+ */
+
+const PASSWORD = 'password1234!';
+
+/** 가입 API 로 만드는 계정. 지갑은 매 실행마다 새로 뽑아 UNIQUE 충돌을 피한다. */
+const A = {
+  loginId: 'e2e-me-signup',
+  nickname: 'e2e내정보가입',
+  address: '서울특별시 강남구 테헤란로 212',
+  email: 'e2e-me-signup@example.com',
+  phone: '010-0000-0003',
+};
+
+/** 시드로 만드는 계정. 잔액이 0 이 아닌 경우를 맡는다. */
+const B = {
+  loginId: 'e2e-me-seeded',
+  nickname: 'e2e내정보시드',
+  walletAddress: '0x00000000000000000000000000000000000e2e04',
+  address: '부산광역시 해운대구 센텀중앙로 90',
+  email: 'e2e-me-seeded@example.com',
+  phone: '010-0000-0004',
+};
+
+/**
+ * `Number.MAX_SAFE_INTEGER + 2`.
+ *
+ * number 를 거치면 9007199254740992 로 내려앉는 값이다. 잔액을 문자열로 내보내는 것이
+ * 형식 취향이 아니라는 것을 이 값 하나가 증명한다.
+ */
+const HUGE_POINT = 9007199254740993n;
+
+type MeBody = { success: true; data: Record<string, unknown> };
+type ErrorBody = {
+  success: false;
+  error: { code: string; message?: string; requestId: string };
+};
+
+function asMe(response: request.Response): MeBody {
+  return response.body as MeBody;
+}
+function asError(response: request.Response): ErrorBody {
+  return response.body as ErrorBody;
+}
+
+describe('내 정보 조회 (e2e)', () => {
+  let app: NestExpressApplication;
+  let prisma: PrismaService;
+
+  /** 매 실행 새로 뽑는다. `.address` 는 EIP-55 체크섬 표기라 대소문자가 섞여 있다. */
+  const walletA = Wallet.createRandom();
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    // main.ts 와 같은 함수로 설정한다. 손으로 복제하면 운영과 다른 앱을 검사하게 된다.
+    configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
+    await app.init();
+
+    prisma = app.get(PrismaService);
+    await cleanUp();
+
+    await signUpA();
+
+    await prisma.user.create({
+      data: {
+        loginId: B.loginId,
+        passwordHash: hashPassword(PASSWORD),
+        nickname: B.nickname,
+        walletAddress: B.walletAddress,
+        address: B.address,
+        email: B.email,
+        phone: B.phone,
+        pointBalance: HUGE_POINT,
+        mileageBalance: 1200n,
+      },
+    });
+  });
+
+  afterAll(async () => {
+    await cleanUp();
+    await app.close();
+  });
+
+  async function cleanUp(): Promise<void> {
+    await prisma.user.deleteMany({
+      where: { loginId: { in: [A.loginId, B.loginId] } },
+    });
+  }
+
+  /**
+   * 가입 API 를 그대로 태운다 — 논스 발급 → 서명 → 가입.
+   *
+   * **대문자가 섞인 체크섬 주소를 보낸다.** 서버가 소문자로 맞춰 저장하는지가
+   * 이 티켓 완료 기준의 절반이고, 시드로 넣으면 그 경로를 지나지 않는다.
+   */
+  async function signUpA(): Promise<void> {
+    const nonceResponse = await request(app.getHttpServer())
+      .post('/api/v1/auth/wallet-nonce')
+      .send({ walletAddress: walletA.address })
+      .expect(200);
+
+    const { nonce, message } = (
+      nonceResponse.body as { data: { nonce: string; message: string } }
+    ).data;
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/sign-up')
+      .send({
+        ...A,
+        password: PASSWORD,
+        walletAddress: walletA.address,
+        nonce,
+        walletSignature: await walletA.signMessage(message),
+      })
+      .expect(201);
+  }
+
+  async function issueToken(loginId: string): Promise<string> {
+    const response = await request(app.getHttpServer())
+      .post('/api/v1/auth/log-in')
+      .send({ loginId, password: PASSWORD })
+      .expect(200);
+
+    return (response.body as { data: { accessToken: string } }).data
+      .accessToken;
+  }
+
+  function getMe(token?: string) {
+    const call = request(app.getHttpServer()).get('/api/v1/me');
+    return token === undefined
+      ? call
+      : call.set('Authorization', `Bearer ${token}`);
+  }
+
+  describe('인증이 필요하다', () => {
+    // @Public() 을 붙이지 않은 것만으로 잠긴다. 등록이 잘못되면 여기서 200 이 나온다.
+    it('토큰이 없으면 401 UNAUTHORIZED 다', async () => {
+      const response = await getMe().expect(401);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    });
+
+    it('위조된 토큰은 401 이다', async () => {
+      const response = await getMe((await issueToken(B.loginId)) + 'x').expect(
+        401,
+      );
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    });
+
+    // 로그아웃이 tokenVersion 을 올려 이 토큰을 죽인다. 만료와 같은 코드로 답한다.
+    it('로그아웃한 토큰으로는 조회할 수 없다', async () => {
+      const token = await issueToken(B.loginId);
+
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/log-out')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+
+      const response = await getMe(token).expect(401);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.TOKEN_EXPIRED);
+    });
+  });
+
+  describe('가입 직후 계정 (A)', () => {
+    // 원본 스토리 S15P21A503-112 의 완료 조건이다 —
+    // "신규 회원의 포인트와 마일리지는 모두 0으로 표시된다".
+    it('포인트와 마일리지가 문자열 "0" 이다', async () => {
+      const response = await getMe(await issueToken(A.loginId)).expect(200);
+
+      expect(asMe(response).data).toMatchObject({
+        pointBalance: '0',
+        mileageBalance: '0',
+      });
+    });
+
+    // 대문자가 섞인 주소로 가입했는데 소문자로 나와야 한다. 섞인 채로 저장되면
+    // 같은 지갑이 UNIQUE 를 두 번 통과해 두 계정이 같은 지갑을 갖는다.
+    it('지갑 주소가 소문자로 나온다 — 가입 때 보낸 것은 체크섬 표기였다', async () => {
+      const response = await getMe(await issueToken(A.loginId)).expect(200);
+
+      expect(walletA.address).not.toBe(walletA.address.toLowerCase());
+      expect(asMe(response).data.walletAddress).toBe(
+        walletA.address.toLowerCase(),
+      );
+    });
+
+    // 프론트 parseMyProfile 이 검사하는 아홉 필드다. 하나라도 빠지면 마이페이지가
+    // TypeError 로 통째로 뜨지 않는다.
+    it('프론트가 요구하는 아홉 필드가 모두 문자열로 온다', async () => {
+      const response = await getMe(await issueToken(A.loginId)).expect(200);
+      const { data } = asMe(response);
+
+      for (const field of [
+        'userId',
+        'nickname',
+        'walletAddress',
+        'role',
+        'address',
+        'email',
+        'phone',
+        'pointBalance',
+        'mileageBalance',
+      ]) {
+        expect(typeof data[field]).toBe('string');
+      }
+      expect(data).toMatchObject({
+        nickname: A.nickname,
+        role: 'USER',
+        address: A.address,
+        email: A.email,
+        phone: A.phone,
+      });
+    });
+
+    it('비밀번호 해시와 내부 필드가 새지 않는다', async () => {
+      const response = await getMe(await issueToken(A.loginId)).expect(200);
+      const { data } = asMe(response);
+
+      expect(data).not.toHaveProperty('passwordHash');
+      expect(data).not.toHaveProperty('tokenVersion');
+      expect(data).not.toHaveProperty('id');
+      expect(JSON.stringify(data)).not.toContain(PASSWORD);
+    });
+  });
+
+  describe('시드 계정 (B)', () => {
+    // number 로 직렬화하면 마지막 자리가 조용히 바뀐다.
+    it('안전 정수를 넘는 잔액도 정확한 문자열로 온다', async () => {
+      const response = await getMe(await issueToken(B.loginId)).expect(200);
+
+      expect(asMe(response).data.pointBalance).toBe('9007199254740993');
+    });
+  });
+
+  // 원본 스토리 S15P21A503-112 의 완료 조건이다 — "본인의 정보만 조회할 수 있다".
+  //
+  // 경로에도 쿼리에도 id 가 없어서 **B 를 요청할 문법 자체가 없다.** 그래서 확인할 수 있는
+  // 것은 "A 의 토큰으로는 A 만 나온다" 뿐이고, 그것이 이 설계에서 볼 수 있는 전부다.
+  it('토큰 주인의 정보만 나온다 — 다른 계정을 지정할 방법이 없다', async () => {
+    const response = await getMe(await issueToken(A.loginId)).expect(200);
+    const { data } = asMe(response);
+
+    expect(data.email).toBe(A.email);
+    expect(data.nickname).toBe(A.nickname);
+    expect(data.email).not.toBe(B.email);
+    expect(data.walletAddress).not.toBe(B.walletAddress);
+  });
+});

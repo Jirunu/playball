@@ -165,30 +165,23 @@ pnpm --filter be exec prisma migrate deploy
 pnpm test
 ```
 
-### 8. 체인이 필요한 테스트
+### 8. 컨트랙트 테스트
 
-`pnpm test` 안에는 **실제 Hardhat 노드를 요구하는 테스트**가 있습니다. 노드가 없으면 이렇게 실패합니다.
+`pnpm test` 는 컨트랙트 테스트도 함께 돌립니다.
 
 ```
-http://127.0.0.1:8545 에 체인이 없습니다.
-  docker compose -f infra/docker-compose.yml --profile chain up -d
-  pnpm chain:deploy:demo
+@app/shared  →  contracts  →  be (단위)  →  be (e2e)
 ```
 
-**일부러 이렇게 만들었습니다.** 체인이 없을 때 조용히 건너뛰면 초록으로 보여서, 아무 데서도 안 도는 테스트가 됩니다.
+**노드를 띄울 필요가 없습니다.** `hardhat test` 가 매번 인메모리 체인을 새로 띄우기 때문입니다. 3-1 의 `chain` 컨테이너나 `pnpm chain:node` 는 배포 스크립트(`pnpm chain:deploy:*`)를 돌릴 때만 필요합니다.
+
+컨트랙트만 확인하고 싶으면 이렇게 씁니다.
 
 ```powershell
-# A. 체인을 띄운다 (위 3-1 참고)
-docker compose -f infra/docker-compose.yml --profile chain up -d
-pnpm chain:deploy:demo
-pnpm test
-
-# B. 체인 테스트만 끈다
-$env:CHAIN_TESTS="off"
-pnpm test
+pnpm --filter contracts test
 ```
 
-체인 쪽을 만지지 않는 작업이라면 **B로 충분합니다.** CI도 러너에 노드가 없어 B를 씁니다.
+CI 도 같은 `pnpm test` 를 부릅니다. 그래서 **컨트랙트 테스트가 깨지면 백엔드만 고친 MR 도 막힙니다.** ABI 나 이벤트 `topic0` 이 바뀌면 인덱서가 실제로 고장 나므로 의도한 동작입니다.
 
 ---
 

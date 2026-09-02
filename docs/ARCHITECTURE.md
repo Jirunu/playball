@@ -144,16 +144,21 @@ be/src/
 | `TOO_MANY_REQUESTS` | 429 | |
 | `INTERNAL_ERROR` | 5xx | |
 
-**인증 도메인 코드**입니다. 전부 회원가입(`POST /auth/sign-up`)이 던집니다.
-이름의 원본은 프론트의 `fe/src/features/auth/model/types.ts` 입니다.
+**인증 도메인 코드**입니다. 이름의 원본은 프론트의
+`fe/src/features/auth/model/types.ts` · `fe/src/app/types.ts` 입니다.
 
-| 코드 | HTTP | 언제 |
-|---|---|---|
-| `USER_LOGIN_ID_DUPLICATED` | 409 | 같은 아이디로 가입한 사람이 이미 있다 |
-| `USER_NICKNAME_DUPLICATED` | 409 | 같은 닉네임이 이미 있다 |
-| `WALLET_ALREADY_BOUND` | 409 | 그 지갑이 이미 다른 계정에 묶여 있다 |
-| `NONCE_EXPIRED` | 400 | 논스가 만료됐거나, 형식이 깨졌거나, 위조됐다 |
-| `SIGNATURE_INVALID` | 400 | 서명을 복구할 수 없거나 서명자가 요청한 주소와 다르다 |
+| 코드 | HTTP | 언제 | 던지는 곳 |
+|---|---|---|---|
+| `USER_LOGIN_ID_DUPLICATED` | 409 | 같은 아이디로 가입한 사람이 이미 있다 | `sign-up` |
+| `USER_NICKNAME_DUPLICATED` | 409 | 같은 닉네임이 이미 있다 | `sign-up` |
+| `WALLET_ALREADY_BOUND` | 409 | 그 지갑이 이미 다른 계정에 묶여 있다 | `sign-up` |
+| `NONCE_EXPIRED` | 400 | 논스가 만료됐거나, 형식이 깨졌거나, 위조됐다 | `sign-up` |
+| `SIGNATURE_INVALID` | 400 | 서명을 복구할 수 없거나 서명자가 요청한 주소와 다르다 | `sign-up` |
+| `TOKEN_EXPIRED` | 401 | **세션이 끝났다** — 토큰이 만료됐거나 로그아웃으로 무효가 됐다 | 인증 가드 |
+
+> `UNAUTHORIZED` 와 `TOKEN_EXPIRED` 는 **HTTP 상태가 똑같이 401** 입니다. 구분은 코드로 합니다.
+> 만료는 토큰 안에 평문으로 적혀 있어 알려 줘도 새로 새는 정보가 없지만, 토큰이 없거나
+> 위조된 경우는 사유를 나누는 순간 "어디까지 맞았는지" 를 알려주는 셈이 됩니다.
 
 > 논스 관련 실패를 사유별로 나누지 않는 것은 의도적입니다 — 어디까지 맞았는지 알려주는 셈이
 > 됩니다. 자세한 것은 `be/src/modules/auth/wallet-challenge.ts` 주석에 있습니다.
@@ -167,20 +172,47 @@ be/src/
 
 ### 현재 열려 있는 엔드포인트
 
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| `GET` | `/api/v1/health` | DB 연결까지 확인 (`{ "db": "ok" }`) |
-| `GET` | `/api/v1/auth/availability` | 아이디·닉네임 사용 가능 여부 (`?field=loginId\|nickname&value=`) |
-| `POST` | `/api/v1/auth/wallet-nonce` | 지갑 소유권 챌린지 발급. 저장소 없는 논스 + 서명할 문구 (만료 5분) |
-| `POST` | `/api/v1/auth/sign-up` | 회원가입. 지갑 서명을 검증하고 계정 생성 + 지갑 바인딩 (201) |
-| `POST` | `/api/v1/auth/log-in` | 로그인. 액세스 토큰을 응답 바디로 발급 (200, 만료 7일) |
-| `POST` | `/api/v1/auth/log-out` | 로그아웃. `users.tokenVersion` 을 올려 **모든 기기**의 토큰을 무효화 (200, Bearer 필요) |
+| 메서드 | 경로 | 인증 | 설명 |
+|---|---|---|---|
+| `GET` | `/api/v1/health` | 공개 | DB 연결까지 확인 (`{ "db": "ok" }`) |
+| `GET` | `/api/v1/auth/availability` | 공개 | 아이디·닉네임 사용 가능 여부 (`?field=loginId\|nickname&value=`) |
+| `POST` | `/api/v1/auth/wallet-nonce` | 공개 | 지갑 소유권 챌린지 발급. 저장소 없는 논스 + 서명할 문구 (만료 5분) |
+| `POST` | `/api/v1/auth/sign-up` | 공개 | 회원가입. 지갑 서명을 검증하고 계정 생성 + 지갑 바인딩 (201) |
+| `POST` | `/api/v1/auth/log-in` | 공개 | 로그인. 액세스 토큰을 응답 바디로 발급 (200, 만료 7일) |
+| `POST` | `/api/v1/auth/log-out` | **필요** | 로그아웃. `users.tokenVersion` 을 올려 **모든 기기**의 토큰을 무효화 (200) |
+| `GET` | `/api/v1/auth/session` | **필요** | 세션 조회. 로그인한 사용자 4필드. **비로그인은 401** — 프론트가 그것을 "로그인 안 됨" 으로 읽는다 |
+| `GET` | `/api/v1/me` | **필요** | 내 정보 조회. 회원정보·바인딩 지갑·잔액 2종 9필드. **잔액은 문자열, 지갑은 소문자** (S15P21A503-172) |
 
 워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152).
 
 **인증은 `Authorization: Bearer <accessToken>` 헤더로만 합니다.** 쿠키를 쓰지 않고 리프레시 토큰도
-두지 않습니다 — 만료되면 다시 로그인합니다 (S15P21A503-170). 전역 인증 가드와 공개 엔드포인트
-예외는 S15P21A503-171 이 붙입니다. 지금 인증을 요구하는 곳은 로그아웃 하나뿐입니다.
+두지 않습니다 — 만료되면 다시 로그인합니다 (S15P21A503-170).
+
+### ⚠️ 인증은 기본값이 "필요함" 입니다 (S15P21A503-171)
+
+전역 가드(`JwtAuthGuard`)가 모든 라우트 앞에 서 있습니다. **새로 만드는 엔드포인트는 아무것도
+하지 않으면 인증이 필요합니다.** 비로그인도 볼 수 있어야 하면 `@Public()` 을 붙입니다.
+
+```ts
+import { Public } from '../../common/auth/public.decorator';
+
+@Public()
+@Get()
+list() { ... }   // 비로그인도 조회 가능
+```
+
+방향이 이쪽인 이유는 **깜빡했을 때 어느 쪽으로 실패하느냐** 때문입니다. 반대로 두면 인증을
+빠뜨린 엔드포인트가 조용히 열린 채 배포되고, 지금 방향이면 401 로 막혀서 바로 드러납니다.
+
+> 이벤트 목록·상세(S15P21A503-179 · 181)와 응모 이벤트(201)가 **이것을 붙여야 하는 예정
+> 엔드포인트**입니다. 179 의 완료 기준 *"비로그인도 조회할 수 있다"* 를 만족시키는 것이
+> 그 데코레이터입니다.
+
+인증을 통과한 요청은 `@CurrentUser()` 로 사용자(`userId`·`nickname`·`walletAddress`·`role`)를
+받습니다. 컨트롤러는 헤더도 토큰도 직접 보지 않습니다.
+
+**401 의 코드는 두 가지입니다.** 만료됐거나 로그아웃된 토큰은 `TOKEN_EXPIRED`,
+토큰이 없거나 위조된 경우는 `UNAUTHORIZED` 입니다 (`docs/api_convention.md` §2 · §4).
 
 **이 표는 "무엇이 있는가" 목록이고, 요청·응답의 상세 모양은 `/api/v1/docs` 가 원본입니다.**
 서버를 띄우지 않고 저장소만 읽는 경우(MR 리뷰·구조 파악)를 위해 목록은 여기 남겨 둡니다.
@@ -263,12 +295,11 @@ Number("9007199254740993")  // → 9007199254740992   ← 틀렸는데 에러가
 > 개인키·시크릿은 `.env` 에만 둡니다. `.env` 는 gitignore 되고, `.env.example` 과 `.env.test` 는
 > 커밋되므로 **실값을 적지 않습니다.** 시크릿 생성은 `openssl rand -hex 32`.
 
-앱이 읽지 않고 **도구가 읽는** 값도 둘 있습니다. 표에 없다고 빼먹지 마세요.
+앱이 읽지 않고 **도구가 읽는** 값도 있습니다. 표에 없다고 빼먹지 마세요.
 
 | 변수 | 누가 읽나 | 설명 |
 |---|---|---|
 | `SHADOW_DATABASE_URL` | `prisma.config.ts` | 마이그레이션·스키마 검사용. **DB 가 미리 만들어져 있어야** 합니다 |
-| `CHAIN_TESTS` | 테스트 | `off` 면 실제 체인 테스트를 건너뜁니다. CI 에서만 씁니다 |
 
 ### ⚠️ 로컬에서는 `CHAIN_CONFIRMATIONS=0`
 
@@ -341,7 +372,9 @@ pnpm chain:deploy:demo
 
 통합·e2e 는 `db-test` 하나를 공유하므로 **직렬로 실행됩니다**(`maxWorkers: 1`). 병렬로 돌리면 서로의 데이터를 지웁니다.
 
-실제 체인이 필요한 테스트는 **노드가 없으면 실패합니다.** 조용히 건너뛰면 초록으로 보여서 아무도 안 돌리는 테스트가 되기 때문입니다. 노드를 띄울 수 없는 환경(CI)은 `CHAIN_TESTS=off` 로 명시적으로 끕니다.
+여기에 컨트랙트 층이 하나 더 붙습니다. `contracts/test/*.ts` 는 `hardhat test` 가 매번 새로 띄우는 **인메모리 체인**에서 돌기 때문에 DB 도 실행 중인 노드도 요구하지 않습니다. 그래서 `pnpm test` 와 CI 가 그대로 함께 돌립니다 — 백엔드가 의존하는 ABI·이벤트 `topic0`·에러 셀렉터의 고정값이 여기서 지켜집니다.
+
+실행 중인 노드(`pnpm chain:node`)가 필요한 것은 테스트가 아니라 `pnpm chain:deploy:*` 같은 배포 스크립트입니다.
 
 ---
 

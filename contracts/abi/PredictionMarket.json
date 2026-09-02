@@ -57,7 +57,22 @@
   },
   {
     "inputs": [],
+    "name": "InvalidBetRange",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidClosesAt",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "InvalidOption",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidOptionCount",
     "type": "error"
   },
   {

@@ -2,21 +2,22 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Post,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { AppException } from '../../common/errors/app.exception';
-import { ERROR_CODES } from '../../common/errors/codes';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import { CurrentUser } from '../../common/auth/current-user.decorator';
+import { Public } from '../../common/auth/public.decorator';
 import {
   ApiEmptyEnvelope,
   ApiEnvelope,
   ApiErrorEnvelope,
 } from '../../common/swagger/envelope';
 import { AuthService } from './auth.service';
+import { AuthUserDto } from './dto/auth-user.dto';
 import { AvailabilityQueryDto } from './dto/availability.query.dto';
 import { AvailabilityResponseDto } from './dto/availability.response.dto';
 import { LogInRequestDto } from './dto/log-in.request.dto';
@@ -25,9 +26,6 @@ import { SignUpRequestDto } from './dto/sign-up.request.dto';
 import { SignUpResponseDto } from './dto/sign-up.response.dto';
 import { WalletNonceRequestDto } from './dto/wallet-nonce.request.dto';
 import { WalletNonceResponseDto } from './dto/wallet-nonce.response.dto';
-
-/** `Authorization: Bearer <token>` 의 접두사. 대소문자를 구분한다 — RFC 6750 표기다. */
-const BEARER_PREFIX = 'Bearer ';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -42,6 +40,7 @@ export class AuthController {
    *
    * 인자 검증은 전역 ValidationPipe 가 한다(ADR-0004). 여기서 다시 검사하지 않는다.
    */
+  @Public()
   @Get('availability')
   @ApiOperation({
     summary: '아이디·닉네임 사용 가능 여부 확인',
@@ -74,6 +73,7 @@ export class AuthController {
    * 발급한 논스를 저장하지 않는다 — 논스 자체가 HMAC 으로 발급 근거를 들고 다닌다.
    * 서명 검증은 가입(169)이 한다.
    */
+  @Public()
   @Post('wallet-nonce')
   // 아무것도 만들지 않으므로 201 이 아니다. 저장소를 쓰지 않는 것이 이 설계의 요점이라
   // "리소스가 생성됐다" 는 거짓말이 된다.
@@ -105,6 +105,7 @@ export class AuthController {
    *
    * 응답에 토큰이 없다. 가입과 로그인은 다른 단계이고 토큰 발급은 로그인(170)이 한다.
    */
+  @Public()
   @Post('sign-up')
   // 여기는 @HttpCode 를 붙이지 않는다. 실제로 유저를 만들므로 Nest 의 POST 기본값 201 이 맞다.
   // 아무것도 만들지 않는 wallet-nonce 가 200 으로 낮춘 것과 대비된다.
@@ -140,6 +141,7 @@ export class AuthController {
    *
    * 실패는 아이디가 없든 비밀번호가 틀리든 **똑같은 401** 이다 (`auth.service.ts` 참고).
    */
+  @Public()
   @Post('log-in')
   // 토큰을 "발급" 하지만 저장되는 리소스가 생기지 않는다. wallet-nonce 와 같은 판단이다.
   @HttpCode(HttpStatus.OK)
@@ -173,12 +175,10 @@ export class AuthController {
    * 서버가 발급한 토큰을 회수할 다른 방법이 없다 — 클라이언트가 지우는 것만으로는
    * 복사해 둔 토큰을 막지 못한다.
    *
-   * ## ⚠️ 헤더를 직접 읽는 것은 임시다 — S15P21A503-171 이 지운다
+   * **`@Public()` 이 없으므로 인증이 필요하다.** 헤더 파싱·토큰 검증·`tokenVersion` 대조는
+   * 전역 가드(`JwtAuthGuard`)가 이미 끝냈고, 여기서는 그 결과만 받는다.
    *
-   * 원래 이 일은 전역 인증 가드가 요청마다 해 두고 컨트롤러는 결과만 쓴다. 그 가드가
-   * 171 소관이라 아직 없어서, **여기만** 헤더를 직접 본다. 가드가 붙으면 아래
-   * 토큰 추출 세 줄이 사라지고 가드가 채운 인증 컨텍스트에서 userId 를 읽게 된다.
-   * 토큰 검증 자체는 지금도 `AuthService.verifyAccessToken` 한 곳이라 두 벌이 아니다.
+   * > 170 은 그 가드가 없어서 이 자리에서 헤더를 직접 읽었다. 171 이 그 임시 코드를 지웠다.
    */
   @Post('log-out')
   @HttpCode(HttpStatus.OK)
@@ -192,28 +192,61 @@ export class AuthController {
   @ApiEmptyEnvelope('로그아웃 성공. `data` 는 `null` 이다 — 돌려줄 것이 없다')
   @ApiErrorEnvelope(
     401,
-    'Bearer 토큰이 없거나, 서명·만료·모양이 올바르지 않다 (UNAUTHORIZED). ' +
-      '사유를 구분해 알려 주지 않는다',
+    'Bearer 토큰이 없거나 위조됐다(UNAUTHORIZED). ' +
+      '만료됐거나 이미 로그아웃된 토큰이면 TOKEN_EXPIRED 다',
   )
-  async logOut(
-    @Headers('authorization') authorization?: string,
-  ): Promise<void> {
-    // ↓ 171 이 전역 가드를 붙이면 이 블록이 사라진다
-    if (
-      authorization === undefined ||
-      !authorization.startsWith(BEARER_PREFIX)
-    ) {
-      throw new AppException(
-        ERROR_CODES.UNAUTHORIZED,
-        HttpStatus.UNAUTHORIZED,
-        '로그인이 필요합니다.',
-      );
-    }
-    const claims = await this.authService.verifyAccessToken(
-      authorization.slice(BEARER_PREFIX.length),
-    );
-    // ↑ 여기까지
+  async logOut(@CurrentUser() user: AuthenticatedUser): Promise<void> {
+    await this.authService.logOut({
+      sub: user.userId,
+      tokenVersion: user.tokenVersion,
+    });
+  }
 
-    await this.authService.logOut(claims);
+  /**
+   * 세션 조회 — "내 토큰이 아직 유효한가" (Slice 0.1.6).
+   *
+   * 프론트가 **앱을 켤 때마다** 부른다. `localStorage` 에 남아 있는 토큰으로 이것을 호출해
+   * 전역 인증 상태를 만든다(`fe/.../AuthProvider.tsx`, S15P21A503-127).
+   *
+   * ## 비로그인은 200 이 아니라 401 이다
+   *
+   * 프론트가 **401 을 오류가 아니라 "비로그인" 으로 해석하고**, 저장된 토큰을 지운다
+   * (`authApi.getSession`). 200 에 `null` 을 내려주면 그 흐름이 성립하지 않는다.
+   *
+   * ## DB 를 만지지 않는다
+   *
+   * 가드가 이미 유저 행을 읽어 컨텍스트를 채웠다. 여기서 다시 조회하면 **같은 요청에서
+   * DB 를 두 번 읽는다.** 그대로 옮겨 담기만 한다.
+   *
+   * ## `/me` 가 아닌 이유
+   *
+   * API 컨벤션은 *"내 것 조회는 `/me` 하위로 통일"* 이라고 하지만, 같은 문서가
+   * **인증 엔드포인트는 원문에 조항이 없어 정할 근거가 없다**고 명시한다
+   * (`docs/api_convention.md` §1). 프론트가 이미 이 경로로 확정했고,
+   * `/me` 는 잔액·연락처를 주는 Slice 0.1.8 의 것이다 — 성격이 다르다.
+   */
+  @Get('session')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '세션 조회',
+    description:
+      '토큰이 유효하면 현재 로그인한 사용자를 돌려준다. **비로그인은 401 이다** — ' +
+      '프론트가 그것을 "로그인 안 됨" 정상 상태로 해석한다.',
+  })
+  @ApiEnvelope(AuthUserDto, {
+    description: '토큰이 유효하다. 가입·로그인 응답과 같은 네 필드다',
+  })
+  @ApiErrorEnvelope(
+    401,
+    '토큰이 없거나 위조됐다(UNAUTHORIZED). 만료됐거나 로그아웃된 토큰이면 TOKEN_EXPIRED 다',
+  )
+  session(@CurrentUser() user: AuthenticatedUser): AuthUserDto {
+    // 펼치지 않고 하나씩 옮긴다. `...user` 로 쓰면 DTO 에 없는 tokenVersion 이 응답에 샌다.
+    return {
+      userId: user.userId,
+      nickname: user.nickname,
+      walletAddress: user.walletAddress,
+      role: user.role,
+    };
   }
 }

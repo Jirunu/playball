@@ -114,7 +114,7 @@
 | `docs/plan/frontend/S15P21A503-255-design-system-doc.md` | 신규 — 이 문서 |
 | **`fe/docs/conventions/design-system.md`** | **신규 — 이 티켓의 핵심 산출물** |
 | **`fe/docs/conventions/styling.md`** | **수정** |
-| `docs/adr/0006-*.md` | 신규 (Q1 결정 후) |
+| `docs/adr/0007-*.md` | 신규 (Q1 결정 후) |
 | `docs/result/frontend/S15P21A503-255-design-system-doc.md` | 신규 |
 
 ## 4. 검증
@@ -160,7 +160,7 @@
 값은 `design-system.md`, 근거는 `docs/result/` 로 링크한다. 제목 초안:
 
 ```
-ADR-0006. 디자인 토큰을 확정하고 라이트 모드 단일 테마로 간다
+ADR-0007. 디자인 토큰을 확정하고 라이트 모드 단일 테마로 간다
 ```
 
 ### Q2. MR 을 이 티켓에서 낼 것인가 🟡

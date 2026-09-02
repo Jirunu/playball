@@ -19,10 +19,15 @@ class TeamRankInfo(BaseModel):
 
 
 class PregameBriefResponse(BaseModel):
-    """개발용 최소 버전 - recent_form/head_to_head는 kbo-scraper DB 연동 후 채울 예정
-    (ADR-0003 참고). 지금은 순위 + 관련 뉴스만 제공한다."""
-
     team_a: TeamRankInfo
     team_b: TeamRankInfo
-    news_a: list[NewsSnippet]
-    news_b: list[NewsSnippet]
+    news_summary_a: str
+    news_summary_b: str
+    key_absence_a: str | None
+    key_absence_b: str | None
+    recent_form_a: str
+    recent_form_b: str
+    head_to_head_a: str
+    head_to_head_b: str
+    notable_facts_a: list[str]
+    notable_facts_b: list[str]
