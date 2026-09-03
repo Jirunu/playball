@@ -9,17 +9,30 @@ describe('RelayerScheduler', () => {
   function build(nodeEnv: Env['NODE_ENV'] = 'development') {
     const processBatches = jest.fn().mockResolvedValue({
       expiredCount: 0,
+      closedEventCount: 0,
+      forcedBatchCount: 0,
+      forcedItemCount: 0,
+      recoveredBuildingCount: 0,
+      recoveredSubmittedCount: 0,
       submittedBatchId: null,
       submittedItemCount: 0,
       failedBatchId: null,
     });
-    const relayer = { processBatches } as unknown as RelayerService;
+    const recoverBuildingBatchesOnBoot = jest.fn().mockResolvedValue(0);
+    const relayer = {
+      processBatches,
+      recoverBuildingBatchesOnBoot,
+    } as unknown as RelayerService;
 
     const config = {
       get: (key: string) => (key === 'NODE_ENV' ? nodeEnv : POLL_MS),
     } as unknown as ConfigService<Env, true>;
 
-    return { scheduler: new RelayerScheduler(relayer, config), processBatches };
+    return {
+      scheduler: new RelayerScheduler(relayer, config),
+      processBatches,
+      recoverBuildingBatchesOnBoot,
+    };
   }
 
   beforeEach(() => {
@@ -30,19 +43,24 @@ describe('RelayerScheduler', () => {
     jest.useRealTimers();
   });
 
-  it('NODE_ENV=test 일 때는 타이머를 시작하지 않는다', () => {
-    const { scheduler, processBatches } = build('test');
+  it('NODE_ENV=test 일 때는 타이머를 시작하지 않고 부팅 복구도 호출하지 않는다', async () => {
+    const { scheduler, processBatches, recoverBuildingBatchesOnBoot } =
+      build('test');
 
-    scheduler.onModuleInit();
+    await scheduler.onModuleInit();
     jest.advanceTimersByTime(10000);
 
     expect(processBatches).not.toHaveBeenCalled();
+    expect(recoverBuildingBatchesOnBoot).not.toHaveBeenCalled();
   });
 
-  it('NODE_ENV!=test 일 때 주기적으로 processBatches 를 호출한다', () => {
-    const { scheduler, processBatches } = build('development');
+  it('NODE_ENV!=test 일 때 부팅 복구를 1회 호출하고 주기적으로 processBatches 를 호출한다', async () => {
+    const { scheduler, processBatches, recoverBuildingBatchesOnBoot } =
+      build('development');
 
-    scheduler.onModuleInit();
+    await scheduler.onModuleInit();
+
+    expect(recoverBuildingBatchesOnBoot).toHaveBeenCalledTimes(1);
 
     jest.advanceTimersByTime(POLL_MS);
     expect(processBatches).toHaveBeenCalledTimes(1);
@@ -54,7 +72,7 @@ describe('RelayerScheduler', () => {
   it('onModuleDestroy 호출 시 타이머가 정지된다', async () => {
     const { scheduler, processBatches } = build('development');
 
-    scheduler.onModuleInit();
+    await scheduler.onModuleInit();
     await scheduler.onModuleDestroy();
 
     jest.advanceTimersByTime(10000);

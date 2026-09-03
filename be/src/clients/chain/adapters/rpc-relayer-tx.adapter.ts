@@ -8,6 +8,7 @@ import {
 import type { SentTx } from '../admin-tx.port';
 import {
   RelayerTxError,
+  type ChainTxReceipt,
   type PlaceBetParam,
   type RelayerTxPort,
 } from '../relayer-tx.port';
@@ -65,6 +66,7 @@ export function mapEthersError(error: unknown): RelayerTxError {
 
 export class RpcRelayerTxAdapter implements RelayerTxPort {
   readonly relayerAddress: string;
+  private readonly provider: JsonRpcProvider;
   private readonly contract: PredictionMarketRelayer;
   private readonly signer: NonceManager;
 
@@ -74,11 +76,11 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
     privateKey: string,
     readonly chainId: number = 31337,
   ) {
-    const provider = new JsonRpcProvider(rpcUrl, chainId, {
+    this.provider = new JsonRpcProvider(rpcUrl, chainId, {
       staticNetwork: true,
       cacheTimeout: -1,
     });
-    const wallet = new Wallet(privateKey, provider);
+    const wallet = new Wallet(privateKey, this.provider);
     this.relayerAddress = wallet.address;
     this.signer = new NonceManager(wallet);
     this.contract = new Contract(
@@ -115,6 +117,20 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
         chainId: this.chainId,
         txHash: tx.hash,
         nonce: tx.nonce,
+      };
+    } catch (error) {
+      throw mapEthersError(error);
+    }
+  }
+
+  async getTransactionReceipt(txHash: string): Promise<ChainTxReceipt | null> {
+    try {
+      const receipt = await this.provider.getTransactionReceipt(txHash);
+      if (!receipt) return null;
+
+      return {
+        blockNumber: BigInt(receipt.blockNumber),
+        status: receipt.status ?? 0,
       };
     } catch (error) {
       throw mapEthersError(error);

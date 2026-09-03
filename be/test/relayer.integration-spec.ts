@@ -437,4 +437,101 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     expect(batch?.status).toBe('SUBMITTED');
     expect(batch?.itemCount).toBe(1);
   });
+
+  it('서버 부팅 시 BUILDING 상태로 멈춘 배치를 해체하고 베팅을 대기열로 복구한다', async () => {
+    const buildingBatch = await prisma.txBatch.create({
+      data: {
+        status: 'BUILDING',
+        chainId: 31337,
+        itemCount: 1,
+      },
+    });
+
+    const bet = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 300n,
+        status: 'QUEUED',
+        signature: '0xsig-boot-recovery',
+        nonce: '80001',
+        deadline: new Date('2026-09-03T12:10:00.000Z'),
+        batchId: buildingBatch.id,
+      },
+    });
+
+    const recoveredCount = await relayerService.recoverBuildingBatchesOnBoot();
+    expect(recoveredCount).toBeGreaterThanOrEqual(1);
+
+    const updatedBatch = await prisma.txBatch.findUnique({
+      where: { id: buildingBatch.id },
+    });
+    expect(updatedBatch?.status).toBe('FAILED');
+    expect(updatedBatch?.failReason).toBe('SERVER_REBOOT_RECOVERED');
+
+    const updatedBet = await prisma.bet.findUnique({
+      where: { id: bet.id },
+    });
+    expect(updatedBet?.status).toBe('QUEUED');
+    expect(updatedBet?.batchId).toBeNull();
+  });
+
+  it('3분 이상 지난 SUBMITTED 배치의 멤풀 유실(null 영수증)을 감지하여 복구한다', async () => {
+    const now = new Date('2026-09-03T12:10:00.000Z');
+    const staleTxHash = '0x' + '99'.repeat(32);
+
+    const staleBatch = await prisma.txBatch.create({
+      data: {
+        status: 'SUBMITTED',
+        chainId: 31337,
+        txHash: staleTxHash,
+        itemCount: 1,
+        submittedAt: new Date(now.getTime() - 200_000), // 200초 전
+      },
+    });
+
+    const bet = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 400n,
+        status: 'QUEUED',
+        signature: '0xsig-mempool-drop',
+        nonce: '80002',
+        deadline: new Date('2026-09-03T12:20:00.000Z'),
+        batchId: staleBatch.id,
+      },
+    });
+
+    // mockRelayerTx 에 null 영수증 설정 (멤풀 유실)
+    mockRelayerTx.setReceipt(staleTxHash, null);
+
+    // 1. 단일 복구 루틴 직접 검증
+    const recoveredCount = await relayerService.recoverStaleSubmittedBatches(
+      now,
+      180_000,
+    );
+    expect(recoveredCount).toBeGreaterThanOrEqual(1);
+
+    const updatedBatch = await prisma.txBatch.findUnique({
+      where: { id: staleBatch.id },
+    });
+    expect(updatedBatch?.status).toBe('FAILED');
+    expect(updatedBatch?.failReason).toBe('TX_DROPPED_FROM_MEMPOOL');
+
+    const updatedBet = await prisma.bet.findUnique({
+      where: { id: bet.id },
+    });
+    expect(updatedBet?.status).toBe('QUEUED');
+    expect(updatedBet?.batchId).toBeNull();
+
+    // 2. 이후 파이프라인에서 대기열 복구 건이 새 배치로 자동 재편성·전송되는지 검증
+    const res = await relayerService.processBatches(now);
+    expect(res.submittedBatchId).not.toBeNull();
+    expect(res.submittedBatchId).not.toEqual(staleBatch.id);
+  });
 });
