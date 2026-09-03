@@ -4,7 +4,7 @@
 |---|---|
 | 티켓 | [S15P21A503-235](https://ssafy.atlassian.net/browse/S15P21A503-235) `[FE] 반영 대기 중인 이벤트 확인 화면` |
 | 상위 에픽 | [S15P21A503-5](https://ssafy.atlassian.net/browse/S15P21A503-5) `[DEV] 1.1 관리자가 예측 주제를 생성할 수 있다` |
-| 브랜치 | `feature/S15P21A503-235-pending-events-view` (`develop` `46da060` 기준) |
+| 브랜치 | `feature/S15P21A503-235-pending-events-view` (`develop` `a57b0ea` 기준) |
 | 담당 | 임지영 (FE) |
 | 포인트 | 3 · Medium |
 
@@ -102,15 +102,18 @@ app/routePaths.ts                  adminEvents · adminEventCreate 만
 
 | 키 | 상태 | 건드리는 파일 | 이 티켓과 |
 |---|---|---|---|
-| `-276` | **진행 중** | **`AdminEventList.tsx`(50줄)** · `AdminEventCreate.tsx` · `BettingEventCard.tsx` | 🔴 겹친다 |
+| `-276` | ✅ **머지됨** (`a57b0ea`) | `AdminEventList.tsx` · `AdminEventCreate.tsx` · `BettingEventCard.tsx` | 해소됨 |
 | `-280` `-281` `-283` | 해야 할 일 | `AdminEventCreate.tsx` | 무관 |
 | `-282` | 해야 할 일 | `AdminEventCreate.tsx` · `model/types.ts`(`EVENT_CATEGORIES`) | 🟡 아래 참조 |
 | `-284` | 해야 할 일 | 문서 | 🟡 아래 참조 |
 
-`origin/feature/S15P21A503-276-admin-event-design-tokens`(커밋 `5bbe5a4`)가 `AdminEventList.tsx`
-를 50줄 고치는 중이고 아직 `develop` 에 없다. **그래서 이 티켓은 그 파일을 건드리지 않는다.**
-`.claude/CLAUDE.md` 의 "같은 파일을 두 사람이 동시에 건드리지 않는다" 를 지키고, 리베이스
-충돌도 피한다.
+계획서를 처음 쓴 시점에는 `-276` 이 진행 중이라 `AdminEventList.tsx` 를 피하도록 설계했다.
+그 브랜치가 `a57b0ea` 로 머지되어 **제약이 사라졌다.** 진입 링크를 원래 의도한 자리
+(목록 화면 상단)에 둘 수 있다 — §7 열린 질문 1번 참조.
+
+`AdminEventList.tsx` 에서 건드리는 것은 **링크 한 줄뿐**이다. `-276` 이 방금 적용한 토큰을
+그대로 따르고 그 외 줄은 손대지 않는다. 남은 `-280`~`-283` 은 모두 `AdminEventCreate.tsx`
+전용이라 이 한 줄과 겹치지 않는다.
 
 `-282`(종목 야구 고정)와 어긋나지 않도록 **pending 화면에 `category` 를 표시하지 않는다.**
 KBO 한 종목뿐이라 정보량이 0이고, `-282` 가 표기를 바꿀 때 두 화면이 어긋날 자리를 만들지 않는다.
@@ -160,7 +163,7 @@ export function pendingSeverity(minutes: number): 'waiting' | 'suspect'
 export function formatElapsed(minutes: number): string   // "3분" · "1시간 20분" · "2일 3시간"
 ```
 
-**고치는 것** — 전부 `-276` 이 건드리지 않는 파일이다.
+**고치는 것**
 
 | 파일 | 변경 |
 |---|---|
@@ -172,6 +175,7 @@ export function formatElapsed(minutes: number): string   // "3분" · "1시간 2
 | `index.ts` | `AdminPendingEventList` · `StalePendingEvent` export |
 | `app/routePaths.ts` | `adminEventsPending: '/admin/events/pending'` |
 | `app/routes.tsx` | 라우트 한 줄 |
+| `components/AdminEventList.tsx` | **진입 링크 한 줄.** `-276` 이 적용한 토큰을 따르고 그 외는 손대지 않는다 |
 
 ### 3-3. 응답 타입
 
@@ -292,7 +296,7 @@ docs: [S15P21A503-235] 계획서·결과 문서 추가
 
 ## 6. 하지 않을 것
 
-- **`AdminEventList.tsx` 수정** — `-276` 진행 중. 진입 링크는 §7 열린 질문 1번
+- **`AdminEventList.tsx` 의 링크 한 줄을 넘는 수정** — 목록 화면의 동작·레이아웃은 이 티켓 범위가 아니다
 - `category` 표시 — `-282` 와 어긋날 자리를 만들지 않는다
 - 자동 폴링 · SSE · WebSocket — 비어 있는 게 정상인 화면이라 주기 조회가 아깝다. 수동 새로고침으로 시작한다
 - `staleMinutes` 를 화면에서 조절하는 입력 — 등급을 화면이 나누므로 필요 없다. 요청받지 않은 설정 옵션을 만들지 않는다
@@ -306,16 +310,15 @@ docs: [S15P21A503-235] 계획서·결과 문서 추가
 
 ## 7. 열린 질문
 
-**1. 이 화면에 어떻게 들어가는가** — 결정 필요
+**1. 이 화면에 어떻게 들어가는가** — ✅ **해결됨 (2026-09-03)**
 
-`AdminEventList.tsx` 를 못 건드리므로 진입 링크 자리가 없다. URL 직접 입력만으로는 완료 기준의
-"관리자가 볼 수 있다" 를 채웠다고 보기 어렵다.
+`-276` 이 `a57b0ea` 로 머지되어 원래 의도한 자리를 쓸 수 있게 됐다. 세 안 중 (b)를 택한다.
 
-| 안 | 내용 | 트레이드오프 |
-|---|---|---|
-| **(a) `Admin.tsx` 에 관리자 내비게이션** ← 권고 | 지금 `<Outlet/>` 만 있는 파일. `-276` 범위 밖 | 관리자 화면이 2개→3개라 탭이 자연스럽다. 목록 화면의 "이벤트 생성" 링크와 내비가 겹쳐 보일 수 있다 |
-| (b) `-276` 머지를 기다려 목록 화면에 한 줄 | 원래 의도한 자리 | 머지 시점에 이 티켓이 묶인다 |
-| (c) 링크는 후속 티켓 | 이 브랜치가 가장 작아진다 | 링크 없는 화면이 며칠 방치된다 |
+- **`AdminEventList.tsx` 상단 헤더에 링크 한 줄**을 둔다 — 기존 "이벤트 생성" 버튼 옆
+- `Admin.tsx` 에 관리자 내비게이션을 새로 도입하지 않는다. 화면 3개를 위해 내비 계층을
+  만드는 것은 지금 필요한 것보다 크고, 목록 화면의 "이벤트 생성" 버튼과 역할이 겹친다
+- 링크는 **보조 스타일**로 둔다. 주 동작은 이벤트 생성이고, 이 화면은 이상 상황을 보러
+  가는 곳이다. 평상시 비어 있는 화면으로 시선을 끌 이유가 없다
 
 **2. "실패 가능" 등급 임계 10분을 그대로 쓸 것인가**
 
