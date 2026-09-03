@@ -19,7 +19,7 @@ export default function AdminRouteGuard({ children }: { children: ReactNode }) {
         이미 로그인한 사람에게 다시 로그인하라고 하면 무한 반복처럼 보인다.
       */}
       {user?.role !== 'ADMIN' ? (
-        <p className="text-sm text-slate-500">관리자만 접근할 수 있습니다.</p>
+        <p className="text-body text-n-400">관리자만 접근할 수 있습니다.</p>
       ) : (
         children
       )}

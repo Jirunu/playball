@@ -10,11 +10,7 @@ import {
   WALLET_ERROR_CODES,
   WalletError,
 } from '@/features/wallet'
-
-const PRIMARY_BUTTON =
-  'w-full rounded-md bg-slate-900 px-4 py-2.5 font-medium text-white outline-none hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
-const SECONDARY_BUTTON =
-  'w-full rounded-md border border-slate-300 bg-white px-4 py-2.5 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
+import { ACCENT_BUTTON, SECONDARY_BUTTON } from '@/features/auth/components/buttonStyles'
 
 export type SignupSignature = {
   nonce: string
@@ -112,24 +108,26 @@ export default function SignupSignatureStep({
   if (walletAddress === null) {
     return (
       <section className="space-y-4" aria-live="polite">
-        <h2 className="text-lg font-semibold">서명</h2>
-        <p className="break-words text-slate-600">
+        <h2 className="text-h3">서명</h2>
+        <p className="break-words text-n-400">
           연결된 지갑이 없습니다. 지갑 연결 단계로 돌아가 주세요.
         </p>
-        <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
-          지갑 연결로 돌아가기
-        </button>
+        <div className="flex">
+          <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
+            <span aria-hidden="true">←</span> 지갑 연결
+          </button>
+        </div>
       </section>
     )
   }
 
   return (
     <section className="space-y-4" aria-live="polite">
-      <h2 className="text-lg font-semibold break-words">본인의 지갑에 서명해주세요.</h2>
+      <h2 className="text-h3 break-words">본인의 지갑에 서명해주세요.</h2>
 
       <div className="space-y-1">
-        <p className="text-sm font-medium">연결된 지갑 주소</p>
-        <p className="rounded-md bg-slate-50 px-3 py-2 font-mono text-sm break-all">
+        <p className="text-body-sm font-medium">연결된 지갑 주소</p>
+        <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
           {toChecksumAddress(walletAddress)}
         </p>
       </div>
@@ -138,35 +136,29 @@ export default function SignupSignatureStep({
         <div className="space-y-3">
           {isExpired ? (
             // 만료된 서명값은 보여주지 않는다. 이미 못 쓰는 값이라 남겨 두면 헷갈린다.
-            <p className="break-words text-red-700" role="alert">
+            <p className="break-words text-failed" role="alert">
               서명이 만료되었습니다. 서명은 5분간만 유효합니다. 다시 서명해 주세요.
             </p>
           ) : (
             // 사용자가 겁내는 것은 "기록" 이 아니라 "돈" 이다. 서명 팝업이 송금 팝업과
             // 비슷하게 생겨서 나오는 걱정이라, 무료·비기록 같은 용어 대신 무엇이 일어나지
             // 않는지를 직접 말한다.
-            <p className="break-words text-slate-600">
+            <p className="break-words text-n-400">
               이 지갑이 본인 것인지 확인합니다. 수수료가 들지 않고, 지갑에서 자산이 빠져나가지
               않습니다.
             </p>
           )}
           {error === null ? null : (
             <div role="alert">
-              <p className="text-sm break-words text-red-700">{error.message}</p>
+              <p className="text-body-sm break-words text-failed">{error.message}</p>
               {/* 서버가 낸 오류에만 붙는다. 지갑 오류에는 없다. */}
               {error.requestId === undefined ? null : (
-                <p className="mt-1 text-xs break-all text-red-600">오류 번호: {error.requestId}</p>
+                <p className="mt-1 text-body-sm break-all text-failed">
+                  오류 번호: {error.requestId}
+                </p>
               )}
             </div>
           )}
-          <button
-            className={PRIMARY_BUTTON}
-            disabled={isSigning}
-            onClick={handleSign}
-            type="button"
-          >
-            {isSigning ? '서명 요청 중…' : isExpired ? '다시 서명하기' : '서명하기'}
-          </button>
         </div>
       ) : (
         <div className="space-y-3">
@@ -179,13 +171,13 @@ export default function SignupSignatureStep({
             서명값 자체는 여기서 보여주지 않는다. 서명에 성공하면 곧바로 넘어가므로 이
             화면은 되돌아왔을 때만 보이고, 요약(4단계)이 실제로 읽히는 화면이다.
           */}
-          <p className="break-words text-slate-600">서명이 완료되었습니다.</p>
+          <p className="break-words text-n-400">서명이 완료되었습니다.</p>
           {/*
             서명해 두고 가입 완료를 늦게 누르면 논스가 만료돼 실패한다. 만료가 언제인지
             먼저 알려 두면 사용자가 그 실패를 안 겪는다.
           */}
           {formatExpiry(signature.expiresAt) === null ? null : (
-            <p className="text-sm break-words text-slate-600">
+            <p className="text-body-sm break-words text-n-400">
               이 서명은 <strong className="font-medium">{formatExpiry(signature.expiresAt)}</strong>{' '}
               까지 유효합니다. 그 전에 가입을 완료해 주세요.
             </p>
@@ -195,15 +187,26 @@ export default function SignupSignatureStep({
             "가입 완료로" 는 누르면 가입이 되는 것처럼 읽혔는데 실제로 하는 일은 입력 내용을
             다시 보여주는 것뿐이라 이름을 바꿨다.
           */}
-          <button className={PRIMARY_BUTTON} onClick={onContinue} type="button">
-            입력 내용 확인하기
-          </button>
         </div>
       )}
 
-      <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
-        지갑 연결로 돌아가기
-      </button>
+      {/* 되돌아가기는 왼쪽 끝, 진행은 오른쪽 끝. 읽는 방향과 진행 방향이 같아진다.
+          화살표는 단계를 옮기는 버튼에만 붙인다 — "서명하기" 는 MetaMask 창을 띄우는
+          동작이지 다음 단계로 가는 것이 아니다. */}
+      <div className="flex justify-between gap-2">
+        <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
+          <span aria-hidden="true">←</span> 지갑 연결
+        </button>
+        {signature === null || isExpired ? (
+          <button className={ACCENT_BUTTON} disabled={isSigning} onClick={handleSign} type="button">
+            {isSigning ? '서명 요청 중…' : isExpired ? '다시 서명하기' : '서명하기'}
+          </button>
+        ) : (
+          <button className={ACCENT_BUTTON} onClick={onContinue} type="button">
+            입력 내용 확인 <span aria-hidden="true">→</span>
+          </button>
+        )}
+      </div>
     </section>
   )
 }

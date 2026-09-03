@@ -11,11 +11,7 @@ import type { SignupStep } from '@/features/auth/components/signupSteps'
 import { formatExpiry, msUntilExpiry } from '@/features/auth/lib/nonceExpiry'
 import { AUTH_ERROR_CODES, type AuthUser } from '@/features/auth/model/types'
 import { toChecksumAddress } from '@/features/wallet'
-
-const PRIMARY_BUTTON =
-  'w-full rounded-md bg-slate-900 px-4 py-2.5 font-medium text-white outline-none hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
-const SECONDARY_BUTTON =
-  'w-full rounded-md border border-slate-300 bg-white px-4 py-2.5 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
+import { ACCENT_BUTTON, SECONDARY_BUTTON } from '@/features/auth/components/buttonStyles'
 
 /**
  * 제출 실패를 어느 단계로 되돌려 보낼지.
@@ -145,22 +141,20 @@ export default function SignupSubmitStep({
   if (created !== null) {
     return (
       <section className="space-y-4" aria-labelledby="signup-done-heading">
-        <h2 className="text-xl font-semibold break-words" id="signup-done-heading">
+        <h2 className="text-h2 break-words" id="signup-done-heading">
           가입이 완료되었습니다
         </h2>
-        <p className="break-words text-slate-600">
-          {created.nickname}님, 이제 로그인할 수 있습니다.
-        </p>
+        <p className="break-words text-n-400">{created.nickname}님, 이제 로그인할 수 있습니다.</p>
 
         <div className="space-y-1">
           <p className="font-medium">연결된 지갑 주소</p>
-          <p className="rounded-md bg-slate-50 px-3 py-2 font-mono text-sm break-all">
+          <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
             {toChecksumAddress(created.walletAddress)}
           </p>
         </div>
 
         {/* 자동 로그인하지 않는다. 토큰은 로그인(Slice 0.1.5)이 발급한다. */}
-        <Link className={PRIMARY_BUTTON + ' inline-block text-center'} to={ROUTE_PATHS.login}>
+        <Link className={ACCENT_BUTTON + ' inline-block text-center'} to={ROUTE_PATHS.login}>
           로그인하러 가기
         </Link>
       </section>
@@ -171,15 +165,17 @@ export default function SignupSubmitStep({
   if (walletAddress === null || signature === null) {
     return (
       <section className="space-y-4" aria-labelledby="signup-submit-heading">
-        <h2 className="text-xl font-semibold break-words" id="signup-submit-heading">
+        <h2 className="text-h2 break-words" id="signup-submit-heading">
           가입 완료
         </h2>
-        <p className="break-words text-red-700" role="alert">
+        <p className="break-words text-failed" role="alert">
           지갑 서명이 필요합니다. 서명 단계로 돌아가 서명을 받아 주세요.
         </p>
-        <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
-          서명으로 돌아가기
-        </button>
+        <div className="flex">
+          <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
+            <span aria-hidden="true">←</span> 서명
+          </button>
+        </div>
       </section>
     )
   }
@@ -192,34 +188,34 @@ export default function SignupSubmitStep({
 
   return (
     <section className="space-y-5" aria-labelledby="signup-submit-heading">
-      <h2 className="text-xl font-semibold break-words" id="signup-submit-heading">
+      <h2 className="text-h2 break-words" id="signup-submit-heading">
         입력한 정보가 맞는지 확인해주세요.
       </h2>
 
       <div className="space-y-3">
         <p className="font-medium">입력한 정보</p>
-        <dl className="space-y-2 text-sm">
+        <dl className="space-y-2 text-body-sm">
           <div className="flex flex-wrap gap-x-2">
-            <dt className="text-slate-500">아이디</dt>
+            <dt className="text-n-400">아이디</dt>
             <dd className="break-all">{information.loginId}</dd>
           </div>
           <div className="flex flex-wrap gap-x-2">
-            <dt className="text-slate-500">닉네임</dt>
+            <dt className="text-n-400">닉네임</dt>
             <dd className="break-all">{information.nickname}</dd>
           </div>
           <div className="flex flex-wrap gap-x-2">
-            <dt className="text-slate-500">이메일</dt>
+            <dt className="text-n-400">이메일</dt>
             <dd className="break-all">{information.email}</dd>
           </div>
           <div>
-            <dt className="text-slate-500">지갑 주소</dt>
+            <dt className="text-n-400">지갑 주소</dt>
             {/* 체크섬 표기로 보여준다. 서버로는 소문자로 보낸다. */}
-            <dd className="mt-1 rounded-md bg-slate-50 px-3 py-2 font-mono break-all">
+            <dd className="mt-1 rounded-md bg-n-50 px-3 py-2 font-mono break-all">
               {toChecksumAddress(walletAddress)}
             </dd>
           </div>
           <div>
-            <dt className="text-slate-500">서명</dt>
+            <dt className="text-n-400">서명</dt>
             {/*
               기본은 접어 둔다. 132자짜리 16진수가 요약을 통째로 밀어내는데, 사용자가
               대조할 대상이 없는 값이다. 바로 위 지갑 주소와 달리 "내 것이 맞나" 를
@@ -227,10 +223,10 @@ export default function SignupSubmitStep({
             */}
             <dd className="mt-1">
               <details>
-                <summary className="cursor-pointer font-medium outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2">
+                <summary className="cursor-pointer font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2">
                   받은 서명 보기
                 </summary>
-                <p className="mt-2 rounded-md bg-slate-50 px-3 py-2 font-mono break-all">
+                <p className="mt-2 rounded-md bg-n-50 px-3 py-2 font-mono break-all">
                   {signature.walletSignature}
                 </p>
               </details>
@@ -240,11 +236,11 @@ export default function SignupSubmitStep({
       </div>
 
       {isExpired ? (
-        <p className="break-words text-red-700" role="alert">
+        <p className="break-words text-failed" role="alert">
           서명이 만료되었습니다. 서명은 5분간만 유효합니다. 서명 단계로 돌아가 다시 서명해 주세요.
         </p>
       ) : formatExpiry(signature.expiresAt) === null ? null : (
-        <p className="text-sm break-words text-slate-600">
+        <p className="text-body-sm break-words text-n-400">
           이 서명은 <strong className="font-medium">{formatExpiry(signature.expiresAt)}</strong>{' '}
           까지 유효합니다.
         </p>
@@ -252,9 +248,11 @@ export default function SignupSubmitStep({
 
       {failure === null ? null : (
         <div role="alert">
-          <p className="text-sm break-words text-red-700">{failure.message}</p>
+          <p className="text-body-sm break-words text-failed">{failure.message}</p>
           {failure.requestId === undefined ? null : (
-            <p className="mt-1 text-xs break-all text-red-600">오류 번호: {failure.requestId}</p>
+            <p className="mt-1 text-body-sm break-all text-failed">
+              오류 번호: {failure.requestId}
+            </p>
           )}
           {retryAt === undefined ? null : (
             <button
@@ -268,17 +266,18 @@ export default function SignupSubmitStep({
         </div>
       )}
 
-      <div className="flex flex-col gap-2 sm:flex-row">
+      {/* 되돌아가기는 왼쪽 끝, 진행은 오른쪽 끝. 읽는 방향과 진행 방향이 같아진다. */}
+      <div className="flex justify-between gap-2">
+        <button className={SECONDARY_BUTTON} disabled={isSubmitting} onClick={onBack} type="button">
+          <span aria-hidden="true">←</span> 서명
+        </button>
         <button
-          className={PRIMARY_BUTTON}
+          className={ACCENT_BUTTON}
           disabled={isSubmitting || isExpired}
           onClick={handleSubmit}
           type="button"
         >
           {isSubmitting ? '가입 처리 중…' : '가입 완료하기'}
-        </button>
-        <button className={SECONDARY_BUTTON} disabled={isSubmitting} onClick={onBack} type="button">
-          서명으로 돌아가기
         </button>
       </div>
     </section>
