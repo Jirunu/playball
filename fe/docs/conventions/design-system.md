@@ -154,7 +154,11 @@ KBO 예측 플랫폼 프론트엔드. **라이트 모드 전용 · 데스크톱 
 | **500** | UI 라벨 · 버튼 · 강조 본문 |
 | **700** | heading · metric |
 
-600 을 두지 않는다. 한글은 라틴보다 굵기 대비가 약해 500 과 600 이 거의 구별되지 않는다. Pretendard 는 연속 굵기이므로 필요해지면 파일 추가 없이 넣을 수 있다.
+600 을 두지 않는다.
+
+⚠️ **원래 근거였던 "한글은 500 과 600 이 거의 구별되지 않는다" 는 실측과 어긋난다** (S15P21A503-274). 같은 문구를 캔버스에 그려 잉크량(칠해진 픽셀)을 재면 400→500 **+18.0%**, 500→600 **+15.8%**, 600→700 **+13.1%** 로 고르게 증가한다. 폭도 굵기마다 약 1.77px 씩 벌어진다. **구별된다.**
+
+결정은 유지한다. 근거가 "구별이 안 돼서" 가 아니라 **"3단계로 충분해서"** 로 바뀐다 — 본문·라벨·제목이면 위계가 다 서고, 단계를 늘리면 어디에 무엇을 쓸지 매번 판단해야 한다. Pretendard 는 연속 굵기이므로 필요해지면 파일 추가 없이 넣을 수 있다.
 
 ### Heading — 5단계, 전부 700
 
@@ -189,7 +193,7 @@ KBO 예측 플랫폼 프론트엔드. **라이트 모드 전용 · 데스크톱 
 | `metric-md` | 1.5 | 24 | 30px | 카드 배당 · 확률 |
 | `metric-sm` | 1.125 | 18 | 24px | 목록 행 숫자 |
 
-⚠️ **`tabular-nums` 지원이 아직 확인되지 않았다.** Pretendard 공식 문서에 `tnum` 명시가 없다. 라틴이 Inter 기반이라 가능성은 높지만 **폰트 적용 시점에 실동작을 확인해야 한다.** 미지원이면 숫자 열을 우측 정렬해 대응한다.
+✅ **`tabular-nums` 동작을 확인했다** (S15P21A503-274). 공식 문서에 `tnum` 명시가 없을 뿐 실제로는 지원한다. 일반 상태에서 `111`·`999`·`000` 이 21.0 / 29.4 / 28.6px 로 제각각이지만, 켜면 셋 다 **29.484px** 로 같아진다. 우측 정렬 대응은 필요 없다.
 
 ### letter-spacing
 
@@ -210,7 +214,7 @@ KBO 예측 플랫폼 프론트엔드. **라이트 모드 전용 · 데스크톱 
 | 토큰 | 값 | 용도 |
 |---|---|---|
 | `container-content` | **1200px** | 화면 콘텐츠 영역. 목록 · 표 · 카드 그리드 |
-| `container-prose` | **720px** | **읽는 글 블록.** 안내문 · 설명 · 약관 |
+| `container-read` | **720px** | **읽는 글 블록.** 안내문 · 설명 · 약관 |
 | 최소 지원 폭 | **1280px** | 그 아래는 가로 스크롤 |
 
 **두 값이 다르다.** 목록과 표는 1200px 를 다 써도 되지만 읽는 글은 좁아야 한다 — 한 줄이 길어지면 눈이 다음 줄 시작점을 잃는다. 720px 에서 16px 본문이 **한글 약 45자**로, 관례 40~50자의 중간에 들어간다.
@@ -353,7 +357,7 @@ KBO 예측 플랫폼 프론트엔드. **라이트 모드 전용 · 데스크톱 
 3. **라임 면 위의 글자는 항상 `navy`** (10.53)
 4. **네이비 면 위에서는 상태색을 `-on` 변형으로 교체한다**
 5. **숫자를 강조할 때는 `metric` 계열을 쓴다**
-6. **읽는 글은 `container-prose`(720), 목록·표는 `container-content`(1200)**
+6. **읽는 글은 `container-read`(720), 목록·표는 `container-content`(1200)**
 7. **surface 와 shadow 를 짝지어 쓴다**
 8. **radius 는 바깥이 클수록 크다.** 자식 ≤ 부모
 9. **`rem` 을 쓴다.** 사용자가 브라우저 글자 크기를 키우면 함께 커져야 한다
@@ -388,13 +392,19 @@ Tailwind 기본 breakpoint 를 덮어쓰지 않는다. `sm:` `md:` `lg:` 접두�
 
 ## 9. Tailwind 4 적용
 
-⚠️ **아직 `fe/src/index.css` 에 적용되지 않았다.** 적용은 `[DEV]` 에픽 하위 별도 티켓이다.
+✅ **`fe/src/index.css` 에 적용되어 있다** (S15P21A503-274). 아래는 그 파일의 내용이다.
+
+🔴 **글꼴 `@import` 가 `tailwindcss` 보다 먼저 와야 한다.** CSS 는 `@import` 를 다른 규칙보다
+앞에 두라고 요구하는데, `@import "tailwindcss"` 가 수천 줄의 규칙으로 펼쳐지면서 **그 뒤의
+`@import` 는 무효가 되어 빌드 결과에서 통째로 사라진다.** 오류도 경고도 나지 않는다 —
+`--font-sans` 에 이름만 남고 글꼴 파일은 받아오지 않는, 눈으로는 알아채기 힘든 상태가 된다
+(한글 시스템 폰트가 Pretendard 와 비슷해 보인다). 순서를 바꾸면 살아난다.
 
 ```css
-@import "tailwindcss";
-
-/* Pretendard Variable — dynamic subset */
+/* Pretendard Variable — dynamic subset. tailwindcss 보다 반드시 먼저. */
 @import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css");
+
+@import "tailwindcss";
 
 :root { color-scheme: light; }   /* 다크 분기 없음 — 반드시 선언 */
 
@@ -461,9 +471,9 @@ Tailwind 기본 breakpoint 를 덮어쓰지 않는다. `sm:` `md:` `lg:` 접두�
   --text-metric-md: 1.5rem;   --text-metric-md--line-height: 1.875rem;
   --text-metric-sm: 1.125rem; --text-metric-sm--line-height: 1.5rem;
 
-  /* 컨테이너 — max-w-content / max-w-prose */
+  /* 컨테이너 — max-w-content / max-w-read */
   --container-content: 1200px;
-  --container-prose: 720px;
+  --container-read: 720px;
 
   /* Radius */
   --radius-sm: 4px;
@@ -526,7 +536,7 @@ Tailwind 기본 breakpoint 를 덮어쓰지 않는다. `sm:` `md:` `lg:` 접두�
 
 > **정산 결과 화면** — 캔버스 `n-25`. 중앙에 받은 포인트를 `metric-lg`(32px/38px, 굵기 700, `tabular-nums`, `navy`).
 > 그 위에 `success-bg` 배경 + `success` 글자 + 체크 아이콘 상태 칩(`rounded-full`, 내부 여백 `*-2` `*-3`).
-> 설명문은 `container-prose`(720px)로 폭을 제한하고 `body`(16px/28px).
+> 설명문은 `container-read`(720px)로 폭을 제한하고 `body`(16px/28px).
 
 > **내 예측 목록** — `sunken` 바탕(`n-25`)에 `default` 카드(`n-0` + `n-100` 테두리)를 쌓는다.
 > 행 간격 `*-3`(12px), 글자 `body-sm`. **적중은 `success` 계열, 미적중은 `n-50`/`n-500` 중립.**
@@ -543,8 +553,13 @@ Tailwind 기본 breakpoint 를 덮어쓰지 않는다. `sm:` `md:` `lg:` 접두�
 
 ### 알려진 공백
 
-- **`tabular-nums` 실동작 미확인** — Pretendard 문서에 `tnum` 명시가 없다. 적용 시점에 확인
-- **Pretendard 실물 렌더 미확인** — 굵기 500/600 구별과 line-height 적정성은 판단 근거이며 실측이 아니다
+- ~~**`tabular-nums` 실동작 미확인**~~ → **확인됨** (S15P21A503-274). `111`/`999`/`000` 이
+  일반 상태에서는 21.0 / 29.4 / 28.6px 로 제각각이고, `tabular-nums` 를 켜면 셋 다 29.484px 로
+  같아진다. Pretendard 문서에 `tnum` 명시가 없을 뿐 실제로는 지원한다
+- ~~**Pretendard 굵기 500/600 구별 미확인**~~ → **확인됨** (S15P21A503-274). 같은 문구를
+  캔버스에 그려 잉크량(칠해진 픽셀)을 재면 400→500 +18.0%, **500→600 +15.8%**,
+  600→700 +13.1% 로 고르게 증가한다. 폭도 굵기마다 약 1.77px 씩 벌어진다. 눈에 보이는 차이다
+- **line-height 적정성 미확인** — 위 실측은 굵기만 다뤘다. 줄간격은 화면 교체 티켓에서 본다
 - **컴포넌트 규격 미확정** — 6절 참고. 컴포넌트 티켓에서 정한다
 - **애니메이션 · 아이콘 세트 미정** — [`styling.md`](./styling.md) 참고
 - **랜딩 디스플레이 폰트 미정** — 슬롯 하나가 비어 있다
