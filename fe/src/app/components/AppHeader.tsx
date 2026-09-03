@@ -68,6 +68,14 @@ export default function AppHeader() {
 
         {status === 'authenticated' && user !== null ? (
           <div className="flex items-center gap-3">
+            {/* S15P21A503-130 이 헤더 충돌을 피해 미뤄 둔 링크다. 지금 진입점이 홈 카드뿐이라
+                관리자 화면에서 내 정보로 가려면 홈을 거쳐야 했다. */}
+            <Link
+              className="text-sm font-medium text-indigo-600 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+              to={ROUTE_PATHS.me}
+            >
+              내 정보
+            </Link>
             <span className="text-sm break-all text-slate-600">{user.nickname}님</span>
             <button
               className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-600"
