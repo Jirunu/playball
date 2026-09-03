@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AdminTxModule } from '../../clients/chain/admin-tx.module';
 import { PrismaModule } from '../../common/prisma/prisma.module';
 import { AdminBettingEventsController } from './admin-betting-events.controller';
+import { BettingEventsController } from './betting-events.controller';
 import { BettingEventsService } from './betting-events.service';
 
 /**
@@ -26,7 +27,9 @@ import { BettingEventsService } from './betting-events.service';
  */
 @Module({
   imports: [PrismaModule, AdminTxModule],
-  controllers: [AdminBettingEventsController],
+  // 컨트롤러가 둘이고 도메인은 하나다. 인가 여부로 나뉜다 —
+  // 관리자 전용(`AdminGuard`)과 공개(`@Public()`).
+  controllers: [AdminBettingEventsController, BettingEventsController],
   providers: [BettingEventsService],
 })
 export class BettingEventsModule {}
