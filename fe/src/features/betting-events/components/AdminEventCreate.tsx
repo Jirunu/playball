@@ -12,13 +12,13 @@ import {
   type BettingEventForm,
 } from '@/features/betting-events/model/types'
 
-const LABEL = 'block text-sm font-medium'
+const LABEL = 'block text-body-sm font-medium'
 const FIELD =
-  'w-full rounded-md border border-slate-300 bg-white px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 aria-invalid:border-red-700'
+  'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed'
 const PRIMARY_BUTTON =
-  'w-full rounded-md bg-slate-900 px-4 py-2.5 font-medium text-white outline-none hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
+  'w-auto rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60'
 const SECONDARY_LINK =
-  'inline-block rounded-md border border-slate-300 bg-white px-4 py-2.5 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2'
+  'inline-block rounded-md border border-n-400 bg-n-0 px-4 py-3 font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
 
 /** 필드 하나에 오류 문구 하나. 키는 input 의 id 와 같아서 초점 이동에 그대로 쓴다. */
 type FormErrors = Partial<Record<keyof BettingEventForm | 'labels0' | 'labels1', string>>
@@ -253,22 +253,22 @@ export default function AdminEventCreate() {
   if (created) {
     return (
       <section className="space-y-6" aria-live="polite">
-        <h1 className="text-2xl font-bold">이벤트 생성 요청을 보냈습니다</h1>
+        <h1 className="text-h1">이벤트 생성 요청을 보냈습니다</h1>
 
-        <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-4">
-          <p className="text-sm font-medium">트랜잭션 해시</p>
-          <p className="rounded-md bg-slate-50 px-3 py-2 font-mono text-sm break-all">
+        <div className="space-y-2 rounded-lg border border-n-100 bg-n-0 p-4">
+          <p className="text-body-sm font-medium">트랜잭션 해시</p>
+          <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
             {created.txHash}
           </p>
         </div>
 
         {/* 생성 직후 목록에 없는 것이 정상이다. 실패로 오해하지 않게 먼저 알린다. */}
-        <p className="break-words text-slate-600">
+        <p className="break-words text-n-400">
           이벤트는 블록체인에 기록된 뒤 목록에 나타납니다. 반영까지 시간이 걸리므로 목록에 바로
           보이지 않아도 실패한 것이 아닙니다.
         </p>
 
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-row gap-2">
           <Link className={SECONDARY_LINK} to={ROUTE_PATHS.adminEvents}>
             이벤트 목록으로
           </Link>
@@ -291,12 +291,12 @@ export default function AdminEventCreate() {
     <section className="space-y-6">
       <div>
         <Link
-          className="text-sm font-medium text-indigo-600 hover:text-indigo-700"
+          className="text-body-sm font-medium text-navy-l1 underline underline-offset-4 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
           to={ROUTE_PATHS.adminEvents}
         >
           ← 이벤트 목록
         </Link>
-        <h1 className="mt-4 text-2xl font-bold">이벤트 생성</h1>
+        <h1 className="mt-4 text-h1">이벤트 생성</h1>
       </div>
 
       <form className="space-y-6" noValidate onSubmit={handleSubmit}>
@@ -316,7 +316,7 @@ export default function AdminEventCreate() {
             type="text"
             value={form.title}
           />
-          {errors.title ? <p className="text-sm text-red-700">{errors.title}</p> : null}
+          {errors.title ? <p className="text-body-sm text-failed">{errors.title}</p> : null}
         </div>
 
         <div className="space-y-2">
@@ -341,10 +341,10 @@ export default function AdminEventCreate() {
 
         <fieldset className="space-y-3">
           <legend className={LABEL}>팀 명</legend>
-          <p className="text-sm text-slate-600">
+          <p className="text-body-sm text-n-400">
             입력하면 아래 선택지가 자동으로 채워집니다. 서버에는 보내지 않습니다.
           </p>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-2 gap-3">
             <input
               aria-label="팀 A"
               className={FIELD}
@@ -366,7 +366,7 @@ export default function AdminEventCreate() {
 
         <fieldset className="space-y-3">
           <legend className={LABEL}>선택지</legend>
-          <p className="text-sm text-slate-600">
+          <p className="text-body-sm text-n-400">
             입력 순서가 그대로 블록체인에 기록됩니다. 생성 후에는 바꿀 수 없습니다.
           </p>
           <div className="space-y-2">
@@ -380,7 +380,9 @@ export default function AdminEventCreate() {
               type="text"
               value={form.labels[0]}
             />
-            {errors.labels0 ? <p className="text-sm text-red-700">{errors.labels0}</p> : null}
+            {errors.labels0 ? (
+              <p className="text-body-sm text-failed">{errors.labels0}</p>
+            ) : null}
             <input
               aria-invalid={errors.labels1 ? true : undefined}
               aria-label="두 번째 선택지"
@@ -391,17 +393,19 @@ export default function AdminEventCreate() {
               type="text"
               value={form.labels[1]}
             />
-            {errors.labels1 ? <p className="text-sm text-red-700">{errors.labels1}</p> : null}
+            {errors.labels1 ? (
+              <p className="text-body-sm text-failed">{errors.labels1}</p>
+            ) : null}
           </div>
         </fieldset>
 
         <fieldset className="space-y-3">
           <legend className={LABEL}>경기 시작</legend>
-          <p className="text-sm text-slate-600">
+          <p className="text-body-sm text-n-400">
             지난 시각은 선택할 수 없습니다. 생성 후에는 바꿀 수 없습니다 — 블록체인에 기록되는
             값입니다.
           </p>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-2 gap-3">
             <input
               aria-invalid={errors.startsAtDate ? true : undefined}
               aria-label="경기 시작 날짜"
@@ -428,19 +432,19 @@ export default function AdminEventCreate() {
             />
           </div>
           {errors.startsAtDate ? (
-            <p className="text-sm text-red-700">{errors.startsAtDate}</p>
+            <p className="text-body-sm text-failed">{errors.startsAtDate}</p>
           ) : null}
           {errors.startsAtTime ? (
-            <p className="text-sm text-red-700">{errors.startsAtTime}</p>
+            <p className="text-body-sm text-failed">{errors.startsAtTime}</p>
           ) : null}
         </fieldset>
 
         <fieldset className="space-y-3">
           <legend className={LABEL}>참가 마감</legend>
-          <p className="text-sm text-slate-600">
+          <p className="text-body-sm text-n-400">
             지난 시각은 선택할 수 없습니다. 경기 시작보다 앞이어야 합니다.
           </p>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-2 gap-3">
             <input
               aria-invalid={errors.closesAtDate ? true : undefined}
               aria-label="참가 마감 날짜"
@@ -466,23 +470,23 @@ export default function AdminEventCreate() {
             />
           </div>
           {errors.closesAtDate ? (
-            <p className="text-sm text-red-700">{errors.closesAtDate}</p>
+            <p className="text-body-sm text-failed">{errors.closesAtDate}</p>
           ) : null}
           {errors.closesAtTime ? (
-            <p className="text-sm text-red-700">{errors.closesAtTime}</p>
+            <p className="text-body-sm text-failed">{errors.closesAtTime}</p>
           ) : null}
         </fieldset>
 
         <fieldset className="space-y-3">
           <legend className={LABEL}>베팅 금액</legend>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
-              <label className="text-sm text-slate-600" htmlFor="event-minBet">
+              <label className="text-body-sm text-n-400" htmlFor="event-minBet">
                 최소
               </label>
               <input
                 aria-invalid={errors.minBet ? true : undefined}
-                className={FIELD}
+                className={`${FIELD} text-metric-sm tabular-nums`}
                 id="event-minBet"
                 inputMode="numeric"
                 onChange={(e) => {
@@ -494,15 +498,17 @@ export default function AdminEventCreate() {
                 type="text"
                 value={form.minBet}
               />
-              {errors.minBet ? <p className="text-sm text-red-700">{errors.minBet}</p> : null}
+              {errors.minBet ? (
+                <p className="text-body-sm text-failed">{errors.minBet}</p>
+              ) : null}
             </div>
             <div className="space-y-2">
-              <label className="text-sm text-slate-600" htmlFor="event-maxBet">
+              <label className="text-body-sm text-n-400" htmlFor="event-maxBet">
                 최대
               </label>
               <input
                 aria-invalid={errors.maxBet ? true : undefined}
-                className={FIELD}
+                className={`${FIELD} text-metric-sm tabular-nums`}
                 id="event-maxBet"
                 inputMode="numeric"
                 onChange={(e) => {
@@ -513,17 +519,19 @@ export default function AdminEventCreate() {
                 type="text"
                 value={form.maxBet}
               />
-              {errors.maxBet ? <p className="text-sm text-red-700">{errors.maxBet}</p> : null}
+              {errors.maxBet ? (
+                <p className="text-body-sm text-failed">{errors.maxBet}</p>
+              ) : null}
             </div>
           </div>
         </fieldset>
 
         {submitError ? (
           <div role="alert">
-            <p className="text-sm break-words text-red-700">{submitError.message}</p>
+            <p className="text-body-sm break-words text-failed">{submitError.message}</p>
             {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
             {submitError.requestId === undefined ? null : (
-              <p className="mt-1 text-xs break-all text-red-600">
+              <p className="mt-1 text-body-sm break-all text-failed">
                 오류 번호: {submitError.requestId}
               </p>
             )}

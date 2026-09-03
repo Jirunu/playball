@@ -26,40 +26,40 @@ function formatDate(value: string): string {
 
 export default function BettingEventCard({ event }: BettingEventCardProps) {
   return (
-    <article className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+    <article className="rounded-lg border border-n-100 bg-n-0 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-xs text-slate-500">이벤트 #{event.id}</p>
-          <h2 className="mt-1 font-semibold text-slate-900">{event.title}</h2>
+          <p className="text-body-sm tabular-nums text-n-400">이벤트 #{event.id}</p>
+          <h2 className="mt-1 text-h3">{event.title}</h2>
         </div>
-        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+        <span className="rounded-full bg-n-50 px-3 py-1 text-body-sm font-medium text-n-500">
           {STATUS_LABELS[event.status]}
         </span>
       </div>
-      <p className="mt-3 text-sm text-slate-600">
+      <p className="mt-3 text-body-sm text-n-400">
         선택지: {event.options.map((option) => option.label).join(' · ')}
       </p>
-      <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
+      <dl className="mt-4 grid grid-cols-2 gap-2 text-body-sm">
         <div>
           {/*
             온체인 마감(closesAt)이 아니라 화면 마감을 보여준다. 사용자가 실제로 참가할 수
             있는 시각이 이쪽이고, 그 사이 구간은 대기 중인 베팅을 체인에 밀어 넣는 여유다.
           */}
-          <dt className="inline text-slate-500">참가 마감 </dt>
+          <dt className="inline text-n-400">참가 마감 </dt>
           <dd className="inline font-medium">{formatDate(event.displayClosesAt)}</dd>
         </div>
         <div>
-          <dt className="inline text-slate-500">경기 시작 </dt>
+          <dt className="inline text-n-400">경기 시작 </dt>
           <dd className="inline font-medium">{formatDate(event.startsAt)}</dd>
         </div>
         <div>
-          <dt className="inline text-slate-500">베팅 금액 </dt>
-          <dd className="inline font-medium">
+          <dt className="inline text-n-400">베팅 금액 </dt>
+          <dd className="inline text-metric-sm tabular-nums">
             {event.minBet} ~ {event.maxBet}
           </dd>
         </div>
         <div>
-          <dt className="inline text-slate-500">생성 </dt>
+          <dt className="inline text-n-400">생성 </dt>
           <dd className="inline font-medium">{formatDate(event.createdAt)}</dd>
         </div>
       </dl>
