@@ -8,6 +8,7 @@ import { envSchema } from './common/config/env.schema';
 import { HealthController } from './common/health/health.controller';
 import { PrismaModule } from './common/prisma/prisma.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { BettingEventsModule } from './modules/betting-events/betting-events.module';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { UsersModule } from './modules/users/users.module';
 
@@ -15,6 +16,7 @@ import { UsersModule } from './modules/users/users.module';
   imports: [
     AuthModule,
     UsersModule,
+    BettingEventsModule,
     IndexerModule,
     PrismaModule,
     ConfigModule.forRoot({

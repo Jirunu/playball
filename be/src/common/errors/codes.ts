@@ -63,6 +63,23 @@ export const ERROR_CODES = {
   //
   // 프론트가 먼저 확정한 이름이다 — `fe/src/app/types.ts` 의 AuthErrorCode.
   TOKEN_EXPIRED: 'TOKEN_EXPIRED',
+
+  // ── 베팅 이벤트 도메인 ── 관리자 이벤트 생성(S15P21A503-177)이 던진다.
+  //
+  // 이 도메인의 첫 티켓이라 이름을 여기서 정한다. 프론트에는 아직 대응 상수가 없고
+  // (`fe/src/app/types.ts` 는 공통·인증만 정의한다), 생성 화면은 `message` 를 그대로
+  // 띄우므로 **프론트 변경 없이 붙는다.** 화면이 코드로 분기하게 되면 그때 맞춘다.
+  //
+  // 같은 메타로 두 번 만들려 한 경우다. 해시가 제목+설명+라벨+startsAt 를 덮으므로
+  // "완전히 같은 이벤트" 라는 뜻이고, 409 는 "요청은 올바른데 지금 상태와 충돌한다" 다.
+  EVENT_METADATA_DUPLICATED: 'EVENT_METADATA_DUPLICATED',
+  // 체인이 트랜잭션을 거절했다(revert). 우리 검증이 놓친 입력 오류가 대부분이라
+  // **4xx 다** — 5xx 로 두면 예외 필터가 message 를 지워서(내부 정보 보호) 관리자가
+  // 사유를 못 본다. 완료 기준의 "입력 검증 실패를 관리자 화면에서 확인할 수 있다" 가
+  // 여기에 걸린다.
+  EVENT_CHAIN_REJECTED: 'EVENT_CHAIN_REJECTED',
+  // 거절이 아니라 보내지 못한 경우 — 노드 불통·가스 부족·논스 충돌. 서버 사정이므로 5xx.
+  CHAIN_SEND_FAILED: 'CHAIN_SEND_FAILED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
