@@ -4,10 +4,18 @@ import {
   betPlaced,
   betRejected,
   eventCreated,
+  eventSettled,
+  eventCancelled,
   reasonNumber,
 } from '../../../test/fixtures/chain-events';
 import { normalScenario } from '../../../test/fixtures/scenarios';
-import { parseBetPlaced, parseBetRejected, parseEventCreated } from './args';
+import {
+  parseBetPlaced,
+  parseBetRejected,
+  parseEventCreated,
+  parseEventSettled,
+  parseEventCancelled,
+} from './args';
 
 // 파서가 **픽스처를 통과하는지**가 이 스펙의 핵심이다.
 //
@@ -297,5 +305,59 @@ describe('parseBetRejected', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toContain('nonce');
+  });
+});
+
+describe('parseEventSettled', () => {
+  const fixture = eventSettled({
+    eventId: 100,
+    winningOptionIndex: 1,
+    totalPool: 10_000n,
+    winnerPool: 4_000n,
+    rake: 500n,
+  });
+
+  it('픽스처를 통과시킨다', () => {
+    const result = parseEventSettled(fixture.args);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+
+    expect(result.value.eventId).toBe('100');
+    expect(result.value.winningOptionIndex).toBe(1);
+    expect(result.value.totalPool).toBe(10000n);
+    expect(result.value.winnerPool).toBe(4000n);
+    expect(result.value.rake).toBe(500n);
+  });
+
+  it('winningOptionIndex 가 255를 초과하면 거부한다', () => {
+    const result = parseEventSettled({
+      ...fixture.args,
+      winningOptionIndex: '256',
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it('필드가 없으면 던지지 않고 실패를 돌려준다', () => {
+    const result = parseEventSettled({ ...fixture.args, totalPool: undefined });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain('totalPool');
+  });
+});
+
+describe('parseEventCancelled', () => {
+  const fixture = eventCancelled({ eventId: 101 });
+
+  it('픽스처를 통과시킨다', () => {
+    const result = parseEventCancelled(fixture.args);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+
+    expect(result.value.eventId).toBe('101');
+  });
+
+  it('eventId 가 없으면 던지지 않고 실패를 돌려준다', () => {
+    const result = parseEventCancelled({});
+    expect(result.ok).toBe(false);
   });
 });
