@@ -1,5 +1,7 @@
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
-import { computeMetadataHash } from '@app/shared';
+import { ConfigService } from '@nestjs/config';
+import { BETTING_EVENT_STATUSES, computeMetadataHash } from '@app/shared';
+import type { BettingEventStatus } from '@app/shared';
 import {
   ADMIN_TX_PORT,
   AdminTxError,
@@ -7,14 +9,26 @@ import {
   type AdminTxPort,
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
+import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
+import type {
+  BettingEventItemDto,
+  BettingEventsPageDto,
+} from './dto/betting-events-page.response.dto';
 import type { CreateBettingEventRequestDto } from './dto/create-betting-event.request.dto';
 import type { CreateBettingEventResponseDto } from './dto/create-betting-event.response.dto';
+import {
+  DEFAULT_PAGE,
+  DEFAULT_SIZE,
+  type ListBettingEventsQueryDto,
+} from './dto/list-betting-events.query.dto';
 import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
 import type { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
+
+const [OPEN, CLOSED] = BETTING_EVENT_STATUSES;
 
 /**
  * 전송이 **브로드캐스트 전에** 실패한 것이 확실한 사유들.
@@ -37,10 +51,18 @@ const DISCARD_PENDING_ON: ReadonlySet<AdminTxFailure> = new Set([
 export class BettingEventsService {
   private readonly logger = new Logger(BettingEventsService.name);
 
+  /** 화면 마감 = `closesAt` − 이 값(초). 기본값이 없는 필수 환경변수다. */
+  private readonly closeMarginSeconds: number;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ADMIN_TX_PORT) private readonly adminTx: AdminTxPort,
-  ) {}
+    config: ConfigService<Env, true>,
+  ) {
+    this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
+      infer: true,
+    });
+  }
 
   /**
    * 관리자 이벤트 생성 (Slice 1.1.1 · 1.1.3).
@@ -112,6 +134,120 @@ export class BettingEventsService {
     } catch (cause) {
       throw await this.toSendError(cause, metadataHash);
     }
+  }
+
+  /**
+   * 이벤트 목록 (Slice 1.1.3 · S15P21A503-285).
+   *
+   * ## 상태를 저장값 그대로 내보내지 않는다
+   *
+   * `OPEN → CLOSED` 전이의 주인은 마감 잡(`relayer.service.ts` 의 `closeExpiredEvents`)인데,
+   * 그 잡은 `RELAYER_POLL_MS` 주기로만 돈다. 화면 마감이 지나고 다음 틱까지 DB 는 여전히
+   * `OPEN` 이라, 그 창에 목록을 부르면 **이미 참가할 수 없는 이벤트가 "참가 가능" 으로 보인다.**
+   * 사용자는 베팅을 걸고 그 베팅은 거절된다.
+   *
+   * 읽는 시점에 한 번 더 판정해 그 창을 닫는다. **DB 는 쓰지 않는다** — 잡은 상태 변경 외에
+   * 잔여 베팅 강제 제출까지 하므로 주인 자리를 뺏으면 안 된다. 여기서는 같은 결론을 앞당길 뿐이다.
+   *
+   * ## 필터도 같은 판정으로 건다
+   *
+   * 필터를 저장된 `status` 로만 걸면 `?status=OPEN` 으로 조회했는데 응답 항목이 `CLOSED` 로
+   * 나오는 모순이 생긴다. 하필 마감 직전이 사람이 가장 많이 새로고침하는 구간이다.
+   */
+  async listEvents(
+    query: ListBettingEventsQueryDto,
+  ): Promise<BettingEventsPageDto> {
+    const page = query.page ?? DEFAULT_PAGE;
+    const size = query.size ?? DEFAULT_SIZE;
+
+    // 마감 잡과 **같은 식**으로 임계를 잡는다(`closesAt <= now + margin`). 다르게 쓰면
+    // 두 곳의 판정이 갈려서, 목록은 CLOSED 라는데 잡은 아직 안 닫는 상태가 생긴다.
+    const closingThreshold = new Date(
+      Date.now() + this.closeMarginSeconds * 1000,
+    );
+    const where = buildStatusFilter(query.status, closingThreshold);
+
+    const [totalElements, rows] = await Promise.all([
+      this.prisma.bettingEvent.count({ where }),
+      this.prisma.bettingEvent.findMany({
+        where,
+        // 정렬은 최신순 고정이다(`api_convention.md` §7). `@@index([createdAt])` 가 받친다.
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * size,
+        take: size,
+        select: {
+          id: true,
+          title: true,
+          description: true,
+          category: true,
+          status: true,
+          startsAt: true,
+          closesAt: true,
+          minBet: true,
+          maxBet: true,
+          createdAt: true,
+          options: {
+            select: { optionIndex: true, label: true },
+            orderBy: { optionIndex: 'asc' },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      items: rows.map((row) => this.toItem(row, closingThreshold)),
+      page,
+      size,
+      totalElements,
+      // 0건이면 0이다. 1로 두면 화면이 "1페이지 중 1페이지" 라면서 목록은 비어 있게 된다.
+      totalPages: Math.ceil(totalElements / size),
+    };
+  }
+
+  /**
+   * 목록 행 하나를 응답 항목으로 바꾼다.
+   *
+   * `id` · `minBet` · `maxBet` 을 **여기서** 문자열로 바꾼다. `ResponseInterceptor` 의 bigint
+   * 변환에 기대면 Swagger 문서(DTO 타입)와 실제 응답이 갈라진다 — `createEvent` 의 `nonce` 가
+   * 같은 이유로 이미 그렇게 돼 있다.
+   */
+  private toItem(
+    row: {
+      id: bigint;
+      title: string;
+      description: string | null;
+      category: string;
+      status: string;
+      startsAt: Date;
+      closesAt: Date;
+      minBet: bigint;
+      maxBet: bigint;
+      createdAt: Date;
+      options: { optionIndex: number; label: string }[];
+    },
+    closingThreshold: Date,
+  ): BettingEventItemDto {
+    const displayClosesAt = new Date(
+      row.closesAt.getTime() - this.closeMarginSeconds * 1000,
+    );
+
+    return {
+      id: row.id.toString(),
+      title: row.title,
+      description: row.description,
+      category: row.category,
+      options: row.options.map((option) => ({
+        optionIndex: option.optionIndex,
+        label: option.label,
+      })),
+      status: deriveStatus(row.status, row.closesAt, closingThreshold),
+      startsAt: row.startsAt.toISOString(),
+      closesAt: row.closesAt.toISOString(),
+      displayClosesAt: displayClosesAt.toISOString(),
+      minBet: row.minBet.toString(),
+      maxBet: row.maxBet.toString(),
+      createdAt: row.createdAt.toISOString(),
+    };
   }
 
   /**
@@ -292,6 +428,53 @@ export class BettingEventsService {
       { failure: cause.failure },
     );
   }
+}
+
+/**
+ * 저장된 상태 + 시각 → 표시 상태.
+ *
+ * `SETTLED` · `CANCELLED` 는 손대지 않는다. 그 둘은 시각이 아니라 **체인 로그**가 정하는 값이라
+ * 마감이 아무리 지나도 뒤집히지 않는다. `CLOSED` 도 이미 결론이라 다시 볼 필요가 없다.
+ */
+function deriveStatus(
+  stored: string,
+  closesAt: Date,
+  closingThreshold: Date,
+): BettingEventStatus {
+  if (stored === OPEN && closesAt.getTime() <= closingThreshold.getTime()) {
+    return CLOSED;
+  }
+  // DB 는 VarChar 라 CHECK 제약이 없다. 인덱서와 마감 잡만 이 컬럼을 쓰고 둘 다 공유 상수를
+  // 거치므로, 여기서 다시 검사하지 않고 그대로 통과시킨다.
+  return stored as BettingEventStatus;
+}
+
+/**
+ * 상태 필터를 **파생 기준**으로 만든다.
+ *
+ * 저장된 `status` 로만 걸면 `?status=OPEN` 의 결과에 `CLOSED` 항목이 섞인다 — 화면 마감은
+ * 지났는데 마감 잡이 아직 안 돈 행이다. 표시와 필터가 어긋나면 사용자는 목록을 믿지 못한다.
+ */
+function buildStatusFilter(
+  status: BettingEventStatus | undefined,
+  closingThreshold: Date,
+): Prisma.BettingEventWhereInput {
+  if (status === undefined) return {};
+
+  if (status === OPEN) {
+    return { status: OPEN, closesAt: { gt: closingThreshold } };
+  }
+
+  if (status === CLOSED) {
+    return {
+      OR: [
+        { status: CLOSED },
+        { status: OPEN, closesAt: { lte: closingThreshold } },
+      ],
+    };
+  }
+
+  return { status };
 }
 
 /**

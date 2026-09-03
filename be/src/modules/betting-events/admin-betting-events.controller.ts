@@ -5,8 +5,10 @@ import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { BettingEventsService } from './betting-events.service';
+import { BettingEventsPageDto } from './dto/betting-events-page.response.dto';
 import { CreateBettingEventRequestDto } from './dto/create-betting-event.request.dto';
 import { CreateBettingEventResponseDto } from './dto/create-betting-event.response.dto';
+import { ListBettingEventsQueryDto } from './dto/list-betting-events.query.dto';
 import { StalePendingEventsQueryDto } from './dto/stale-pending-events.query.dto';
 import { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
 
@@ -65,6 +67,42 @@ export class AdminBettingEventsController {
     @Body() request: CreateBettingEventRequestDto,
   ): Promise<CreateBettingEventResponseDto> {
     return this.bettingEventsService.createEvent(user.userId, request);
+  }
+
+  /**
+   * 이벤트 목록 조회 (Slice 1.1.3 · S15P21A503-285).
+   *
+   * 프론트가 이 경로를 이미 부르고 있다(`httpBettingEventsAdapter.ts`). 공개 목록
+   * (`GET /betting-events`, S15P21A503-179)과 **응답이 같고 서비스 메서드도 하나**지만,
+   * 관리자 화면과 사용자 화면을 페이지·API 로 나눈다는 설계가 S15P21A503-57 에서 정해졌다.
+   *
+   * 갈라질 여지는 나중에 생긴다 — 관리자는 운영 메타(`txHash` 등)를, 사용자는 로그인 사용자
+   * 컨텍스트("내가 이미 베팅했는지")를 원하게 된다. 그때 이 라우트의 DTO 만 넓히면 되고,
+   * 프론트 파서는 **모르는 필드를 무시**하므로 넓히는 쪽은 안전하다.
+   */
+  @Get()
+  @ApiOperation({
+    summary: '이벤트 목록 조회',
+    description:
+      '전 상태 이벤트를 최신순으로 돌려준다. **`status` 는 저장값이 아니라 조회 시점의 판정값**이다 — ' +
+      '화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
+      '마감 잡이 폴링 주기만큼 늦게 도는 구간에서 참가할 수 없는 이벤트가 열려 보이는 것을 막는다. ' +
+      '**체인 반영 대기 건은 여기 없다** — `GET /admin/betting-events/pending` 이 따로 있다.',
+  })
+  @ApiEnvelope(BettingEventsPageDto, {
+    description: '조회 성공. 최신순, 페이지 정보는 `data` 안에 있다',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '`page` · `size` · `status` 가 규칙을 벗어났다(VALIDATION_FAILED). ' +
+      '정의되지 않은 파라미터를 보낸 경우도 포함한다 — 오타를 조용히 삼키지 않는다',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(403, '관리자가 아니다(FORBIDDEN)')
+  listEvents(
+    @Query() query: ListBettingEventsQueryDto,
+  ): Promise<BettingEventsPageDto> {
+    return this.bettingEventsService.listEvents(query);
   }
 
   /**

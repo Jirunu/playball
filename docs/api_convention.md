@@ -252,11 +252,15 @@ deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
 > 위치도 이름도 다르다. `total` 하나가 아니라 `totalElements` + `totalPages` 두 개다.
 > 근거: S15P21A503-233 확정본.
 
-- 기본 `size` 20
+- 기본 `size` 20, **최대 100** — 초과 시 400 `VALIDATION_FAILED`
 - 정렬은 최신순 고정이므로 `sort` 파라미터 없음
 
-> **📌 아직 구현되지 않았다** — 원문의 *"최대 100, 초과 시 400"* 은 백엔드에 목록 DTO 가
-> 생길 때(S15P21A503-179) 들어간다. 위반이 아니라 미구현이다.
+> **✅ 구현됐다** — S15P21A503-285 가 `be/src/modules/betting-events/dto/list-betting-events.query.dto.ts`
+> 에 넣었다. 첫 소비처는 `GET /api/v1/admin/betting-events` 다.
+>
+> 정의되지 않은 파라미터(`pageSize` 등)도 400 이다 — 전역 `ValidationPipe` 의
+> `forbidNonWhitelisted: true`(`be/src/bootstrap.ts`). 이름을 잘못 안 클라이언트가 조용히
+> 기본값으로 도는 대신 즉시 드러난다.
 
 ## 8. 요청 헤더
 
