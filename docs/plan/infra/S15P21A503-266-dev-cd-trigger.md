@@ -406,3 +406,28 @@ BE CI가 모두 실행되고, BE 쪽에서는 단위 테스트와 Test DB 기반
   external commit status를 병합 조건으로 인정하는지 MR 화면에서 확인한다.
 
 > **2026-09-03 추가 범위 사용자 확인 완료.** 위 계획에 따라 구현한다.
+
+## 8. 추가 범위 — FE production API base path 정정
+
+### 배경
+
+FE API 함수들은 `/api/v1/auth`, `/api/v1/me`, `/api/v1/admin/betting-events`처럼 이미 version
+prefix가 포함된 절대 경로를 `apiRequest`에 전달한다. `client.ts`는 Docker build-time
+`VITE_API_BASE_URL`을 이 경로 앞에 그대로 붙인다.
+
+현재 `fe/Dockerfile` 기본값 `/api/v1`을 사용하면 `/api/v1/api/v1/...`가 되어 production API가
+404를 반환한다. 사용자가 확인한 Host Nginx의 `proxy_pass`는 끝에 슬래시가 없어 원래
+`/api/v1/...` 경로를 BE에 그대로 전달한다.
+
+### 변경
+
+- `fe/Dockerfile`의 `ARG VITE_API_BASE_URL=/api/v1`을 빈 기본값으로 변경한다.
+- FE API 코드, Host Nginx, compose와 환경 파일은 변경하지 않는다.
+
+### 검증
+
+1. Dockerfile 기본값이 빈 문자열인지 diff로 확인한다.
+2. API 상수와 URL 조합을 대조해 기본 production 요청이 `/api/v1/...`가 되는지 확인한다.
+3. `pnpm --filter fe build`로 production build가 통과하는지 확인한다.
+
+> **2026-09-03 사용자 확인 완료.** 설명한 한 줄 변경을 구현한다.
