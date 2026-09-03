@@ -44,4 +44,25 @@ describe('MockRelayerTxAdapter', () => {
     const result = await adapter.placeBetBatch([sampleRequest]);
     expect(result.nonce).toBe(0);
   });
+
+  it('getTransactionReceipt 로 전송된 트랜잭션의 기본 성공 영수증을 조회한다', async () => {
+    const sent = await adapter.placeBetBatch([sampleRequest]);
+    const receipt = await adapter.getTransactionReceipt(sent.txHash);
+
+    expect(receipt).not.toBeNull();
+    expect(receipt?.status).toBe(1);
+    expect(receipt?.blockNumber).toBeGreaterThanOrEqual(100n);
+  });
+
+  it('setReceipt 로 null 영수증(멤풀 유실) 또는 revert 영수증을 주입할 수 있다', async () => {
+    const txHash = '0x' + '12'.repeat(32);
+    expect(await adapter.getTransactionReceipt(txHash)).toBeNull();
+
+    adapter.setReceipt(txHash, { blockNumber: 150n, status: 0 });
+    const revertReceipt = await adapter.getTransactionReceipt(txHash);
+    expect(revertReceipt?.status).toBe(0);
+
+    adapter.setReceipt(txHash, null);
+    expect(await adapter.getTransactionReceipt(txHash)).toBeNull();
+  });
 });

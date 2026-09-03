@@ -19,6 +19,8 @@ interface FakePrisma {
   txBatch: {
     create: jest.Mock;
     update: jest.Mock;
+    findMany: jest.Mock;
+    updateMany: jest.Mock;
   };
   $transaction: <T>(callback: (tx: FakePrisma) => Promise<T>) => Promise<T>;
 }
@@ -34,6 +36,8 @@ describe('RelayerService', () => {
   const mockUserUpdate = jest.fn();
   const mockTxBatchCreate = jest.fn();
   const mockTxBatchUpdate = jest.fn();
+  const mockTxBatchFindMany = jest.fn();
+  const mockTxBatchUpdateMany = jest.fn();
 
   beforeEach(() => {
     mockTxAdapter = new MockRelayerTxAdapter(31337);
@@ -72,6 +76,8 @@ describe('RelayerService', () => {
       txBatch: {
         create: mockTxBatchCreate,
         update: mockTxBatchUpdate,
+        findMany: mockTxBatchFindMany,
+        updateMany: mockTxBatchUpdateMany,
       },
       $transaction: async <T>(
         callback: (tx: FakePrisma) => Promise<T>,
@@ -80,19 +86,164 @@ describe('RelayerService', () => {
       },
     };
 
-    mockBetFindMany.mockReset();
-    mockBetUpdateMany.mockReset();
-    mockBettingEventFindMany.mockReset();
-    mockBettingEventUpdateMany.mockReset();
-    mockUserUpdate.mockReset();
-    mockTxBatchCreate.mockReset();
-    mockTxBatchUpdate.mockReset();
+    mockBetFindMany.mockReset().mockResolvedValue([]);
+    mockBetUpdateMany.mockReset().mockResolvedValue({ count: 0 });
+    mockBettingEventFindMany.mockReset().mockResolvedValue([]);
+    mockBettingEventUpdateMany.mockReset().mockResolvedValue({ count: 0 });
+    mockUserUpdate.mockReset().mockResolvedValue({});
+    mockTxBatchCreate
+      .mockReset()
+      .mockResolvedValue({ id: 1n, status: 'BUILDING' });
+    mockTxBatchUpdate
+      .mockReset()
+      .mockResolvedValue({ id: 1n, status: 'SUBMITTED' });
+    mockTxBatchFindMany.mockReset().mockResolvedValue([]);
+    mockTxBatchUpdateMany.mockReset().mockResolvedValue({ count: 0 });
 
     service = new RelayerService(
       fakePrisma as unknown as PrismaService,
       mockTxAdapter,
       mockConfig,
     );
+  });
+
+  describe('부팅 시 복구 (recoverBuildingBatchesOnBoot)', () => {
+    it('BUILDING 상태에 멈춘 배치를 FAILED(SERVER_REBOOT_RECOVERED)로 바꾸고 베팅 batchId를 null로 복구한다', async () => {
+      mockTxBatchFindMany.mockResolvedValueOnce([{ id: 101n }, { id: 102n }]);
+      mockTxBatchUpdateMany.mockResolvedValueOnce({ count: 2 });
+      mockBetUpdateMany.mockResolvedValueOnce({ count: 5 });
+
+      const count = await service.recoverBuildingBatchesOnBoot();
+
+      expect(count).toBe(2);
+      expect(mockTxBatchUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: [101n, 102n] },
+          status: 'BUILDING',
+        },
+        data: {
+          status: 'FAILED',
+          failReason: 'SERVER_REBOOT_RECOVERED',
+        },
+      });
+      expect(mockBetUpdateMany).toHaveBeenCalledWith({
+        where: {
+          batchId: { in: [101n, 102n] },
+          status: 'QUEUED',
+        },
+        data: {
+          batchId: null,
+        },
+      });
+    });
+
+    it('BUILDING 상태 배치가 없으면 아무 작업도 하지 않는다', async () => {
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+
+      const count = await service.recoverBuildingBatchesOnBoot();
+
+      expect(count).toBe(0);
+      expect(mockTxBatchUpdateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('장기 SUBMITTED 배치 복구 (recoverStaleSubmittedBatches)', () => {
+    it('영수증이 null(멤풀 유실)인 경우 FAILED(TX_DROPPED_FROM_MEMPOOL) 처리하고 베팅을 복구한다', async () => {
+      const now = new Date('2026-09-03T12:05:00.000Z');
+      const txHash = '0x' + 'aa'.repeat(32);
+      const staleBatch = { id: 70n, txHash };
+
+      mockTxBatchFindMany.mockResolvedValueOnce([staleBatch]);
+      mockTxAdapter.setReceipt(txHash, null);
+
+      const count = await service.recoverStaleSubmittedBatches(now, 180_000);
+
+      expect(count).toBe(1);
+      expect(mockTxBatchUpdate).toHaveBeenCalledWith({
+        where: { id: 70n },
+        data: {
+          status: 'FAILED',
+          failReason: 'TX_DROPPED_FROM_MEMPOOL',
+        },
+      });
+      expect(mockBetUpdateMany).toHaveBeenCalledWith({
+        where: {
+          batchId: 70n,
+          status: 'QUEUED',
+        },
+        data: {
+          batchId: null,
+        },
+      });
+    });
+
+    it('영수증 status가 0(Revert)인 경우 FAILED(ONCHAIN_TX_REVERTED) 처리하고 베팅을 복구한다', async () => {
+      const now = new Date('2026-09-03T12:05:00.000Z');
+      const txHash = '0x' + 'bb'.repeat(32);
+      const staleBatch = { id: 71n, txHash };
+
+      mockTxBatchFindMany.mockResolvedValueOnce([staleBatch]);
+      mockTxAdapter.setReceipt(txHash, { blockNumber: 200n, status: 0 });
+
+      const count = await service.recoverStaleSubmittedBatches(now, 180_000);
+
+      expect(count).toBe(1);
+      expect(mockTxBatchUpdate).toHaveBeenCalledWith({
+        where: { id: 71n },
+        data: {
+          status: 'FAILED',
+          failReason: 'ONCHAIN_TX_REVERTED',
+        },
+      });
+    });
+
+    it('영수증 status가 1(정상 채굴)인 경우 배치를 실패 처리하지 않고 유지한다', async () => {
+      const now = new Date('2026-09-03T12:05:00.000Z');
+      const txHash = '0x' + 'cc'.repeat(32);
+      const staleBatch = { id: 72n, txHash };
+
+      mockTxBatchFindMany.mockResolvedValueOnce([staleBatch]);
+      mockTxAdapter.setReceipt(txHash, { blockNumber: 201n, status: 1 });
+
+      const count = await service.recoverStaleSubmittedBatches(now, 180_000);
+
+      expect(count).toBe(0);
+      expect(mockTxBatchUpdate).not.toHaveBeenCalled();
+    });
+
+    it('영수증 조회 시 RPC 오류가 발생하면 배치를 변경하지 않고 유지한다', async () => {
+      const now = new Date('2026-09-03T12:05:00.000Z');
+      const txHash = '0x' + 'dd'.repeat(32);
+      const staleBatch = { id: 73n, txHash };
+
+      mockTxBatchFindMany.mockResolvedValueOnce([staleBatch]);
+      jest
+        .spyOn(mockTxAdapter, 'getTransactionReceipt')
+        .mockRejectedValueOnce(new Error('RPC_TIMEOUT'));
+
+      const count = await service.recoverStaleSubmittedBatches(now, 180_000);
+
+      expect(count).toBe(0);
+      expect(mockTxBatchUpdate).not.toHaveBeenCalled();
+    });
+
+    it('txHash가 없는 비정상 SUBMITTED 배치는 즉시 FAILED(MISSING_TX_HASH)로 복구한다', async () => {
+      const now = new Date('2026-09-03T12:05:00.000Z');
+      const staleBatch = { id: 74n, txHash: null };
+
+      mockTxBatchFindMany.mockResolvedValueOnce([staleBatch]);
+
+      const count = await service.recoverStaleSubmittedBatches(now, 180_000);
+
+      expect(count).toBe(1);
+      expect(mockTxBatchUpdate).toHaveBeenCalledWith({
+        where: { id: 74n },
+        data: {
+          status: 'FAILED',
+          failReason: 'MISSING_TX_HASH',
+        },
+      });
+    });
   });
 
   describe('만료 처리 (expireStaleBets)', () => {
@@ -113,6 +264,7 @@ describe('RelayerService', () => {
         .mockResolvedValueOnce([]); // for planAndSubmitBatch
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // for closeExpiredEvents
+      mockTxBatchFindMany.mockResolvedValueOnce([]); // for recoverStaleSubmittedBatches
 
       mockBetUpdateMany.mockResolvedValue({ count: 1 });
       mockUserUpdate.mockResolvedValue({ id: 1n, pointBalance: 500n });
@@ -156,6 +308,7 @@ describe('RelayerService', () => {
 
       mockBettingEventFindMany.mockResolvedValueOnce([openEvent]);
       mockBettingEventUpdateMany.mockResolvedValueOnce({ count: 1 });
+      mockTxBatchFindMany.mockResolvedValueOnce([]); // recoverStaleSubmittedBatches
 
       const result = await service.processBatches(now);
 
@@ -197,6 +350,7 @@ describe('RelayerService', () => {
         .mockResolvedValueOnce([]); // planAndSubmitBatch (OPEN 이벤트)
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+      mockTxBatchFindMany.mockResolvedValueOnce([]); // recoverStaleSubmittedBatches
       mockTxBatchCreate.mockResolvedValueOnce({ id: 50n, status: 'BUILDING' });
       mockBetUpdateMany.mockResolvedValueOnce({ count: 1 });
       mockTxBatchUpdate.mockResolvedValueOnce({ id: 50n, status: 'SUBMITTED' });
@@ -243,6 +397,7 @@ describe('RelayerService', () => {
         .mockResolvedValueOnce([]); // planAndSubmitBatch
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+      mockTxBatchFindMany.mockResolvedValueOnce([]); // recoverStaleSubmittedBatches
 
       mockTxBatchCreate
         .mockResolvedValueOnce({ id: 51n, status: 'BUILDING' })
@@ -330,6 +485,7 @@ describe('RelayerService', () => {
         .mockResolvedValueOnce([singleBet]); // planAndSubmitBatch
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+      mockTxBatchFindMany.mockResolvedValueOnce([]); // recoverStaleSubmittedBatches
 
       const result = await service.processBatches(now);
 
@@ -371,6 +527,7 @@ describe('RelayerService', () => {
         .mockResolvedValueOnce(bets); // planAndSubmitBatch
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+      mockTxBatchFindMany.mockResolvedValueOnce([]); // recoverStaleSubmittedBatches
       mockTxBatchCreate.mockResolvedValueOnce({ id: 10n, status: 'BUILDING' });
       mockBetUpdateMany.mockResolvedValueOnce({ count: 2 });
       mockTxBatchUpdate.mockResolvedValueOnce({ id: 10n, status: 'SUBMITTED' });

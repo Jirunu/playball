@@ -13,6 +13,8 @@ export interface ProcessBatchResult {
   closedEventCount: number;
   forcedBatchCount: number;
   forcedItemCount: number;
+  recoveredBuildingCount: number;
+  recoveredSubmittedCount: number;
   submittedBatchId: bigint | null;
   submittedItemCount: number;
   failedBatchId: bigint | null;
@@ -51,7 +53,8 @@ export class RelayerService {
    * 1. 만료 건 거절 및 환불 처리 (expireStaleBets)
    * 2. 화면 마감 도달 이벤트 CLOSED 전이 (closeExpiredEvents)
    * 3. 마감된 이벤트 잔여 건 즉시 연속 강제 플러시 (drainClosedEventsBatches)
-   * 4. 일반 대기 건 편성 조건 검사 및 전송 (planAndSubmitBatch)
+   * 4. 장기 미채굴 SUBMITTED 배치 영수증 점검 및 복구 (recoverStaleSubmittedBatches)
+   * 5. 일반 대기 건 편성 조건 검사 및 전송 (planAndSubmitBatch)
    */
   async processBatches(now: Date = new Date()): Promise<ProcessBatchResult> {
     if (this.isProcessing) {
@@ -60,6 +63,8 @@ export class RelayerService {
         closedEventCount: 0,
         forcedBatchCount: 0,
         forcedItemCount: 0,
+        recoveredBuildingCount: 0,
+        recoveredSubmittedCount: 0,
         submittedBatchId: null,
         submittedItemCount: 0,
         failedBatchId: null,
@@ -71,6 +76,8 @@ export class RelayerService {
       const expiredCount = await this.expireStaleBets(now);
       const closedEventCount = await this.closeExpiredEvents(now);
       const drainResult = await this.drainClosedEventsBatches();
+      const recoveredSubmittedCount =
+        await this.recoverStaleSubmittedBatches(now);
 
       let batchResult = {
         submittedBatchId: null as bigint | null,
@@ -87,6 +94,8 @@ export class RelayerService {
         closedEventCount,
         forcedBatchCount: drainResult.forcedBatchCount,
         forcedItemCount: drainResult.forcedItemCount,
+        recoveredBuildingCount: 0,
+        recoveredSubmittedCount,
         submittedBatchId: batchResult.submittedBatchId,
         submittedItemCount: batchResult.submittedItemCount,
         failedBatchId: drainResult.failedBatchId ?? batchResult.failedBatchId,
@@ -94,6 +103,151 @@ export class RelayerService {
     } finally {
       this.isProcessing = false;
     }
+  }
+
+  /**
+   * 서버 부팅 시 프로세스 크래시 등으로 BUILDING 상태에 멈춘 배치를 해체하고 베팅들을 대기열로 복구한다.
+   */
+  async recoverBuildingBatchesOnBoot(): Promise<number> {
+    const buildingBatches = await this.prisma.txBatch.findMany({
+      where: {
+        status: 'BUILDING',
+      },
+      select: { id: true },
+    });
+
+    if (buildingBatches.length === 0) {
+      return 0;
+    }
+
+    const batchIds = buildingBatches.map((b) => b.id);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.txBatch.updateMany({
+        where: {
+          id: { in: batchIds },
+          status: 'BUILDING',
+        },
+        data: {
+          status: 'FAILED',
+          failReason: 'SERVER_REBOOT_RECOVERED',
+        },
+      });
+
+      await tx.bet.updateMany({
+        where: {
+          batchId: { in: batchIds },
+          status: 'QUEUED',
+        },
+        data: {
+          batchId: null,
+        },
+      });
+    });
+
+    this.logger.warn(
+      `부팅 시 미완료 BUILDING 배치 해체 및 대기열 복구 완료: count=${buildingBatches.length}`,
+    );
+
+    return buildingBatches.length;
+  }
+
+  /**
+   * 영수증 없이 오래 머물러 있는 SUBMITTED 배치를 체인 영수증으로 점검하여 멤풀 드롭/revert 시 복구한다.
+   */
+  async recoverStaleSubmittedBatches(
+    now: Date = new Date(),
+    timeoutMs: number = 180_000,
+  ): Promise<number> {
+    const staleThreshold = new Date(now.getTime() - timeoutMs);
+
+    const staleBatches = await this.prisma.txBatch.findMany({
+      where: {
+        status: 'SUBMITTED',
+        submittedAt: { lte: staleThreshold },
+      },
+      select: {
+        id: true,
+        txHash: true,
+      },
+      take: 20,
+    });
+
+    if (staleBatches.length === 0) {
+      return 0;
+    }
+
+    let recoveredCount = 0;
+
+    for (const batch of staleBatches) {
+      if (!batch.txHash) {
+        // txHash 가 없는 비정상 데이터는 즉시 FAILED 처리 및 복구
+        await this.failBatchAndRestoreBets(batch.id, 'MISSING_TX_HASH');
+        recoveredCount++;
+        continue;
+      }
+
+      try {
+        const receipt = await this.relayerTx.getTransactionReceipt(
+          batch.txHash,
+        );
+
+        if (receipt === null) {
+          // 멤풀에서 유실(Drop)된 경우
+          await this.failBatchAndRestoreBets(
+            batch.id,
+            'TX_DROPPED_FROM_MEMPOOL',
+          );
+          recoveredCount++;
+          this.logger.warn(
+            `멤풀 유실 배치 복구 (대기열 반환): batchId=${batch.id}, txHash=${batch.txHash}`,
+          );
+        } else if (receipt.status === 0) {
+          // 온체인에서 Revert 된 경우
+          await this.failBatchAndRestoreBets(batch.id, 'ONCHAIN_TX_REVERTED');
+          recoveredCount++;
+          this.logger.warn(
+            `온체인 Revert 배치 복구 (대기열 반환): batchId=${batch.id}, txHash=${batch.txHash}`,
+          );
+        }
+        // receipt.status === 1 (정상 채굴)인 경우는 인덱서가 처리하도록 유지
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.logger.error(
+          `장기 SUBMITTED 배치 영수증 조회 실패 (다음 틱에 재시도): batchId=${batch.id}, error=${detail}`,
+        );
+      }
+    }
+
+    return recoveredCount;
+  }
+
+  /**
+   * 배치를 FAILED 로 변경하고 연결된 QUEUED 베팅들의 batchId 를 null 로 복구한다.
+   */
+  private async failBatchAndRestoreBets(
+    batchId: bigint,
+    failReason: string,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.txBatch.update({
+        where: { id: batchId },
+        data: {
+          status: 'FAILED',
+          failReason: failReason.slice(0, 255),
+        },
+      });
+
+      await tx.bet.updateMany({
+        where: {
+          batchId,
+          status: 'QUEUED',
+        },
+        data: {
+          batchId: null,
+        },
+      });
+    });
   }
 
   /**
@@ -397,26 +551,7 @@ export class RelayerService {
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
 
-      await this.prisma.$transaction(async (tx) => {
-        await tx.txBatch.update({
-          where: { id: batch.id },
-          data: {
-            status: 'FAILED',
-            failReason: detail.slice(0, 255),
-          },
-        });
-
-        // 전송 실패 배치의 정상 대기 건들을 다시 대기열(batchId = NULL)로 복구
-        await tx.bet.updateMany({
-          where: {
-            batchId: batch.id,
-            status: 'QUEUED',
-          },
-          data: {
-            batchId: null,
-          },
-        });
-      });
+      await this.failBatchAndRestoreBets(batch.id, detail);
 
       this.logger.error(
         `배치 전송 실패 (재편성 대기열 복귀): batchId=${batch.id}, error=${detail}`,
