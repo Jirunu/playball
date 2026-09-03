@@ -50,9 +50,9 @@ koreanbaseball.com "기록·순위" 탭을 크롤링해 `dataset/`에 JSON으로
 | `/health` | 완료 |
 | `/summary` | 완료 (구조화 JSON 출력, GMS LLM 연동) |
 | `/qna` | 완료 (RAG top-3 → 웹검색 폴백 → 보류 응답, 세션 내 대화 맥락 기억, 가드레일) |
-| `/pregame` | 완료 (팀 순위 + Naver 뉴스 기반 사전 정보) |
+| `/pregame` | 완료 (팀 순위·최근 5경기·팀간 상대전적 + 뉴스 기반 LLM 요약·부상자 추출·특이사항, 팀별 좌우 분리) |
 | `/recap`(kbo-scraper) | 완료 — 단, 박스스코어 확정 사실만 근거로 씀. CLAUDE.md가 설계한 Naver 뉴스 스니펫 결합은 미구현 |
-| kbo-chatbot RAG | 완료 (35,000여 개 청크, 로컬 KURE-v1 임베딩) |
+| kbo-chatbot RAG | 완료 (35,000여 개 청크, 로컬 KURE-v1 임베딩, 저장소는 LanceDB에서 pgvector로 전환 — `ADR-0004`) |
 | 경기 일정/결과/박스스코어 | 완료 (`schedule_server.py`) |
 | 실시간 중계 | 목데이터 프로토타입만 있음 (`kbo-web-prototype`) |
 
@@ -63,14 +63,16 @@ koreanbaseball.com "기록·순위" 탭을 크롤링해 `dataset/`에 JSON으로
   `GMS_MODEL`/`GMS_CHAT_MODEL` 두 변수가 같은 값을 가리키는데 하위 프로젝트마다 변수명이
   달라서 생긴 중복 — 나중에 하나로 통일할 여지 있음
 - **선발 라인업** — 확보 불가 확정, MVP에서 완전히 제외
-- **부상자 정보** — Naver 뉴스 검색으로 채우기로 확정(`ADR-0003`)했으나 실제 추출·검증 로직은
-  미구현, 확정 전까지 목데이터
 - **RAG 데이터 라이선스** — 외부 오픈데이터(`choosunsick/KBO_data`) 대신 직접 크롤링으로
   대체해 이 리스크 자체가 해소됨
 - **API 응답 스키마** — 프론트/백엔드 팀원과 공유 필요. FastAPI가 `/docs`, `/openapi.json`을
   자동 생성하므로 별도 문서 없이 그걸 공유하면 됨
-- **EC2/GPU 배포** — 아직 로컬에서만 실행. kbo-scraper는 EC2에서 매일 크롤링, kbo-chatbot
-  임베딩은 GPU 서버, 챗봇 서빙은 다시 EC2라는 목표 아키텍처는 있으나 미착수
+- **EC2/GPU 배포** — GPU 서버에 매일 특정 시간 크롤링+임베딩 daemon이 이미 돌고 있고
+  GPU↔EC2 SSH 통신도 확인됨(담당자 확인, 이 저장소 밖에서 진행). 다만 **그 daemon이 실제로
+  pgvector(전환 후 저장소)에 쓰는지, 아니면 아직 이전 LanceDB 로컬 파일에 쓰는지는 코드
+  레벨로 미확인** — GPU 서버 쪽 배포 코드가 pgvector 전환(`ADR-0004`) 이후 버전으로
+  최신화됐는지 별도 확인 필요. EC2 Postgres(`infra/docker-compose.yml`, `postgres:16-alpine`)에는
+  아직 pgvector 확장이 없음
 
 ## 하지 않는 것
 
