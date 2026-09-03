@@ -98,13 +98,16 @@ type Mocks = {
   adminTx: FakeAdminTx;
   create: jest.Mock;
   deletePending: jest.Mock;
+  update: jest.Mock;
 };
 
 function createService(): Mocks {
   const create = jest.fn().mockResolvedValue({ id: 1n });
   const deletePending = jest.fn().mockResolvedValue({ id: 1n });
+  // 전송 성공 뒤 해시를 채우는 UPDATE (S15P21A503-271).
+  const update = jest.fn().mockResolvedValue({ id: 1n });
   const prisma = {
-    pendingEventMetadata: { create, delete: deletePending },
+    pendingEventMetadata: { create, delete: deletePending, update },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
 
@@ -113,6 +116,7 @@ function createService(): Mocks {
     adminTx,
     create,
     deletePending,
+    update,
   };
 }
 
@@ -185,6 +189,32 @@ describe('BettingEventsService.createEvent', () => {
     const response = await service.createEvent('7', request());
 
     expect(response.chainId).toBe(31337);
+    expect(response.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(response.nonce).toBe('0');
+  });
+
+  // 응답으로만 내려주면 관리자가 화면을 새로고침하는 순간 사라진다. 결합되지 못한 줄의
+  // 원인을 체인에 물어보려면 서버가 해시를 들고 있어야 한다 (S15P21A503-271).
+  it('전송에 성공하면 해시와 체인을 대기 줄에 기록한다', async () => {
+    const { service, update } = createService();
+
+    const response = await service.createEvent('7', request());
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      where: { metadataHash: expect.any(String) as string },
+      data: { chainId: 31337, txHash: response.txHash },
+    });
+  });
+
+  // 이 시점에 트랜잭션은 이미 체인에 나갔다. 기록 실패로 502 를 주면 **실제로 만들어진
+  // 이벤트를 실패로 보고**하게 되어 관리자가 같은 이벤트를 다시 만든다.
+  it('해시 기록에 실패해도 생성 응답은 정상이다', async () => {
+    const { service, update } = createService();
+    update.mockRejectedValue(new Error('DB 커넥션 끊김'));
+
+    const response = await service.createEvent('7', request());
+
     expect(response.txHash).toMatch(/^0x[0-9a-f]{64}$/);
     expect(response.nonce).toBe('0');
   });
@@ -303,6 +333,8 @@ describe('BettingEventsService.listStalePending', () => {
       category: string;
       startsAt: Date;
       createdAt: Date;
+      chainId: number | null;
+      txHash: string | null;
     }[],
     joinedHashes: string[],
   ) {
@@ -329,6 +361,8 @@ describe('BettingEventsService.listStalePending', () => {
     category: 'KBO',
     startsAt: new Date(STARTS_AT),
     createdAt: new Date('2026-09-01T00:00:00.000Z'),
+    chainId: 31337,
+    txHash: '0x' + 'a'.repeat(64),
   };
 
   it('짝이 없는 줄만 돌려준다', async () => {
@@ -343,9 +377,26 @@ describe('BettingEventsService.listStalePending', () => {
           category: 'KBO',
           startsAt: ROW.startsAt.toISOString(),
           createdAt: ROW.createdAt.toISOString(),
+          chainId: ROW.chainId,
+          txHash: ROW.txHash,
         },
       ],
     });
+  });
+
+  // 대기 줄은 전송보다 먼저 들어간다. 그 사이에 서버가 죽었거나 전송이 실패하면 해시가
+  // 비는데, 그 줄도 목록에 떠야 한다 — 오히려 가장 확인이 필요한 줄이다.
+  // 필드를 생략하지 않고 null 로 내린다: "기록되지 않음" 과 "필드가 없음" 은 다르다.
+  it('해시가 기록되지 않은 줄은 null 로 내려간다', async () => {
+    const { service } = createWith(
+      [{ ...ROW, chainId: null, txHash: null }],
+      [],
+    );
+
+    const { items } = await service.listStalePending();
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ chainId: null, txHash: null });
   });
 
   it('임계보다 오래된 줄만 조회한다', async () => {
