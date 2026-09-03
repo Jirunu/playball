@@ -170,6 +170,18 @@ model PendingEventMetadata {
   startsAt  DateTime @db.Timestamptz(3)
   createdBy BigInt
 
+  // 전송에 **성공한 뒤** 채운다 (S15P21A503-271). 결합되지 못한 대기 줄이 어느 트랜잭션
+  // 이었는지 아는 유일한 단서라, 관리자가 체인에 직접 물어 원인을 가릴 수 있게 한다.
+  //
+  // **nullable 이어야 한다.** 대기 줄은 전송보다 **먼저** 들어간다(S15P21A503-177) — 전송
+  // 직후 서버가 죽어도 제목·라벨이 사라지지 않게 잡은 순서다. 그래서 INSERT 시점에는
+  // 해시가 존재하지 않는다. NOT NULL 로 두면 그 순서를 뒤집어야 하고, 그러면 잃는 것이
+  // 추적 정보가 아니라 제목·라벨이 된다.
+  //
+  // 체인이 갈리면(로컬 31337 · Sepolia 11155111) 물어볼 곳도 갈리므로 chainId 를 함께 둔다.
+  chainId Int?
+  txHash  String? @db.VarChar(66)
+
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 

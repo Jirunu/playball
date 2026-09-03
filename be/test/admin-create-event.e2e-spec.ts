@@ -239,6 +239,18 @@ describe('관리자 이벤트 생성 (e2e)', () => {
         createdBy: adminId,
       });
     });
+
+    // 응답으로만 내려주면 관리자가 화면을 새로고침하는 순간 사라진다. 결합되지 못한 줄의
+    // 원인을 체인에 물어보려면 서버가 해시를 들고 있어야 한다 (S15P21A503-271).
+    it('대기 줄에 전송한 트랜잭션 해시와 체인을 남긴다', async () => {
+      const response = await post(adminToken, body()).expect(201);
+      const data = asSuccess(response).data;
+
+      const pending = await prisma.pendingEventMetadata.findFirstOrThrow();
+
+      expect(pending.txHash).toBe(data.txHash);
+      expect(pending.chainId).toBe(data.chainId);
+    });
   });
 
   describe('입력 검증', () => {
@@ -373,6 +385,12 @@ describe('관리자 이벤트 생성 (e2e)', () => {
 
       expect(items).toHaveLength(1);
       expect(items[0]).toMatchObject({ title: TITLE, category: 'KBO' });
+      // 이 값이 있어야 관리자가 체인에 직접 물어 원인을 가른다 (S15P21A503-271).
+      // 없으면 "안 붙었다" 까지만 알고 그 다음이 없다.
+      expect(items[0]).toMatchObject({
+        chainId: expect.any(Number) as number,
+        txHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) as string,
+      });
     });
 
     // 결합된 건은 정상이므로 빠져야 한다. 안 빠지면 이 화면이 소음이 되어 아무도 안 본다.
