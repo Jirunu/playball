@@ -17,7 +17,7 @@ import { parseEventCreated } from './args';
  * ```
  * EventCreated 로그   eventId · metadataHash · closesAt · optionCount · minBet · maxBet
  * 대기소             title · description · labels · startsAt · category · createdBy
- *                    ↓ chainEventId 로 매칭
+ *                    ↓ metadataHash 로 매칭
  * betting_events + betting_options
  * ```
  *
@@ -84,19 +84,21 @@ export async function handleEventCreated(
   const args = parsed.value;
 
   const pending = await tx.pendingEventMetadata.findUnique({
-    where: { chainEventId: args.eventId },
+    where: { metadataHash: args.metadataHash },
   });
   if (pending === null) {
     // 관리자 API 가 메타를 넣기 전에 로그가 먼저 도착한 경우도 여기로 온다.
     // 영구 실패가 아니므로 원인이 해소된 뒤 replay 로 되살린다.
-    logger.warn(`대기 줄이 없어 건너뜀 — chainEventId=${args.eventId}`);
+    logger.warn(
+      `대기 줄이 없어 건너뜀 — metadataHash=${args.metadataHash} eventId=${args.eventId}`,
+    );
     return;
   }
 
   const labels = parseLabels(pending.labels);
   if (labels === undefined) {
     logger.warn(
-      `대기 줄의 labels 가 JSON 문자열 배열이 아니라 건너뜀 — chainEventId=${args.eventId}`,
+      `대기 줄의 labels 가 JSON 문자열 배열이 아니라 건너뜀 — metadataHash=${args.metadataHash} eventId=${args.eventId}`,
     );
     return;
   }
@@ -112,7 +114,7 @@ export async function handleEventCreated(
   });
   if (recomputed !== args.metadataHash) {
     logger.warn(
-      `메타 해시 불일치로 건너뜀 — chainEventId=${args.eventId} ` +
+      `메타 해시 불일치로 건너뜀 — eventId=${args.eventId} ` +
         `온체인=${args.metadataHash} 재계산=${recomputed}`,
     );
     return;
@@ -122,7 +124,7 @@ export async function handleEventCreated(
   // 해시는 labels 배열을 덮으므로, 대기소가 바뀐 것은 위에서 이미 걸러졌다.
   if (labels.length !== args.optionCount) {
     logger.warn(
-      `선택지 개수 불일치로 건너뜀 — chainEventId=${args.eventId} ` +
+      `선택지 개수 불일치로 건너뜀 — metadataHash=${args.metadataHash} eventId=${args.eventId} ` +
         `온체인=${args.optionCount} 대기소=${labels.length}`,
     );
     return;

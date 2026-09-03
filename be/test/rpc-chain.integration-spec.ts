@@ -228,7 +228,9 @@ maybe('실제 체인 어댑터 (통합)', () => {
       where: { event: { chainEventId } },
     });
     await prisma.bettingEvent.deleteMany({ where: { chainEventId } });
-    await prisma.pendingEventMetadata.deleteMany({ where: { chainEventId } });
+    await prisma.pendingEventMetadata.deleteMany({
+      where: { metadataHash: METADATA_HASH },
+    });
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
     await prisma.user.deleteMany({ where: { loginId: LOGIN_ID } });
@@ -238,7 +240,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
    * 충전 API(`-174`)와 관리자 이벤트 생성 API(`-177`)가 만들 행을 손으로 넣는다.
    * 둘 다 미착수라 이 파일이 그 계약을 표현한다.
    */
-  async function seedDbRows(chainEventId: string): Promise<void> {
+  async function seedDbRows(): Promise<void> {
     const user = await prisma.user.create({
       data: {
         loginId: LOGIN_ID,
@@ -264,7 +266,8 @@ maybe('실제 체인 어댑터 (통합)', () => {
 
     await prisma.pendingEventMetadata.create({
       data: {
-        chainEventId,
+        metadataHash: METADATA_HASH,
+        category: 'KBO',
         title: TITLE,
         description: DESCRIPTION,
         labels: JSON.stringify(LABELS),
@@ -373,7 +376,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
 
       // ── ② DB 원본 행 ─────────────────────────────────────
       await cleanUp(chainEventId);
-      await seedDbRows(chainEventId);
+      await seedDbRows();
 
       // ── ③ 확정 대기를 넘긴 뒤 실제 어댑터로 틱 ────────────
       await mineBlocks(10);
@@ -473,7 +476,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
     // ─────────────────────────────────────────────────────────
     it('같은 시나리오를 목 어댑터로 돌리면 프로젝션이 같다', async () => {
       await cleanUp(chainEventId);
-      await seedDbRows(chainEventId);
+      await seedDbRows();
 
       const chain = new MockChainAdapter();
       const mock = await buildModule(chain, [

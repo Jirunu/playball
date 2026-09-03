@@ -131,20 +131,46 @@ describe('EventCreated 결합 (통합)', () => {
     await prisma.$disconnect();
   });
 
+  function titleOf(key: string): string {
+    return key === '1' ? TITLE : `${TITLE} #${key}`;
+  }
+
+  function hashOf(title: string, labels: string[] = LABELS): string {
+    return computeMetadataHash({
+      title,
+      description: DESCRIPTION,
+      labels,
+      startsAt: STARTS_AT,
+    });
+  }
+
   /** 관리자가 먼저 메타를 넣어 둔 상태를 만든다. */
   async function putPending(
     chainEventId: string,
     overrides: { labels?: string; title?: string } = {},
   ) {
+    const title = overrides.title ?? titleOf(chainEventId);
+    let parsedLabels: string[] = LABELS;
+    if (overrides.labels) {
+      try {
+        const parsed: unknown = JSON.parse(overrides.labels);
+        if (
+          Array.isArray(parsed) &&
+          parsed.every((s) => typeof s === 'string')
+        ) {
+          parsedLabels = parsed;
+        }
+      } catch {
+        // 유효하지 않은 JSON 은 그대로 두고 더미 해시를 쓴다
+      }
+    }
+    const metadataHash = hashOf(title, parsedLabels);
+
     await prisma.pendingEventMetadata.create({
       data: {
-        chainEventId,
-        // 아직 결합 키가 아니다 — 지금 핸들러는 chainEventId 로 찾는다(전환은 -264).
-        // UNIQUE 라 줄마다 달라야 하는데, 본문은 같아야 재계산 해시가 로그와 맞는다.
-        // 그래서 내용과 무관한 자리표시자를 쓴다. -264 가 MATCHING_HASH 로 바꾼다.
-        metadataHash: `0x${chainEventId.padStart(64, '0')}`,
+        metadataHash,
         category: 'KBO',
-        title: overrides.title ?? TITLE,
+        title,
         description: DESCRIPTION,
         labels: overrides.labels ?? JSON.stringify(LABELS),
         startsAt: STARTS_AT,
@@ -168,7 +194,7 @@ describe('EventCreated 결합 (통합)', () => {
       eventCreated(
         {
           eventId,
-          metadataHash: over.metadataHash ?? MATCHING_HASH,
+          metadataHash: over.metadataHash ?? hashOf(titleOf(eventId)),
           closesAt: CLOSES_AT_SECONDS,
           optionCount: over.optionCount ?? LABELS.length,
           minBet: 1000n,
@@ -234,7 +260,7 @@ describe('EventCreated 결합 (통합)', () => {
     // 완료 기준 ③ — 대기소는 DB 원본이다. 지우면 replay 가 결합할 메타를 잃는다.
     it('대기 줄이 그대로 남는다', async () => {
       const pending = await prisma.pendingEventMetadata.findUnique({
-        where: { chainEventId: '1' },
+        where: { metadataHash: MATCHING_HASH },
       });
 
       expect(pending).not.toBeNull();

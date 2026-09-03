@@ -156,14 +156,11 @@ model PendingEventMetadata {
   id BigInt @id @default(autoincrement())
   // 온체인 커밋 해시이자 결합 키. 대상: 제목+설명+라벨 배열+startsAt (합의 가이드 D7).
   // 계산은 packages/shared 의 computeMetadataHash 하나로만 한다.
-  metadataHash String  @unique @db.VarChar(66)
+  metadataHash String   @unique @db.VarChar(66)
   // betting_events.category 의 **유일한 출처**. 로그에도 해시 대상에도 없어서,
   // 관리자가 고른 종목이 인덱서까지 가려면 이 칸을 거쳐야 한다.
-  category     String  @db.VarChar(50)
-  // 옛 결합 키. S15P21A503-264 가 핸들러를 전환한 뒤 제거한다.
-  // 지금 지우면 event-created.ts 가 컴파일되지 않아 두 MR 을 동시에 머지해야 한다.
-  chainEventId String? @unique @db.VarChar(100)
-  title        String  @db.VarChar(200)
+  category     String   @db.VarChar(50)
+  title        String   @db.VarChar(200)
   description  String?
   // 선택지 라벨 배열 (index 순서 = 배열 순서).
   // **JSON 배열 문자열이다** — 읽는 쪽(S15P21A503-178)이 형식을 고정했다.
