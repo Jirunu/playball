@@ -335,7 +335,7 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     expect(grantsReplayed).toHaveLength(3);
   });
 
-  it('적중자 0명(winnerPool === 0n) 정산 시 원금을 전액 환불하고 마일리지는 적립하지 않는다', async () => {
+  it('적중자 0명(winnerPool === 0n) 정산 시 전원 미지급(payoutAmount = 0n) 처리한다', async () => {
     const bet1 = await prisma.bet.create({
       data: {
         eventId: eventRowId,
@@ -357,21 +357,28 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
         winningOptionIndex: 1, // 옵션 1 승리이지만 베팅자는 옵션 0에만 있음
         totalPool: 2000n,
         winnerPool: 0n, // 적중자 0명
-        rake: 0n,
+        rake: 2000n, // rake = totalPool (S15P21A503-190 정책 일치)
       }),
     );
     await advanceAndTick();
 
     const b1 = await prisma.bet.findUniqueOrThrow({ where: { id: bet1.id } });
-    expect(b1.payoutAmount).toBe(2000n); // 원금 전액 환불
+    expect(b1.payoutAmount).toBe(0n); // 전원 미지급
 
     const u1 = await prisma.user.findUniqueOrThrow({ where: { id: user1Id } });
-    expect(u1.mileageBalance).toBe(0n); // 원금 환불이므로 마일리지 미적립
+    expect(u1.mileageBalance).toBe(0n); // 290 기준 미적립 (291에서 적립으로 전환)
 
     const grants = await prisma.mileageGrant.findMany({
       where: { userId: user1Id },
     });
     expect(grants).toHaveLength(0);
+
+    // Replay 멱등성 검증
+    await replay.run();
+    const b1Replayed = await prisma.bet.findUniqueOrThrow({
+      where: { id: bet1.id },
+    });
+    expect(b1Replayed.payoutAmount).toBe(0n);
   });
 
   it('EventCancelled 로그를 처리하여 모든 CONFIRMED 베팅에 원금을 전액 환불하며 마일리지를 적립하지 않는다', async () => {

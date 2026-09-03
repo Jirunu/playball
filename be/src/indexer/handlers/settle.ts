@@ -26,8 +26,8 @@ const CONFIRMED = BET_STATUSES[1]; // 'CONFIRMED'
  *   온체인 claimFor 실제 지급액과 DB 장부의 1:1 일치성을 유지한다.
  * - 잔여 dust 는 스마트컨트랙트 계좌에 안전하게 잔류한다.
  *
- * ## 승자 0명 (winnerPool === 0n) 엣지 케이스
- * - 승리 옵션에 베팅한 사람이 아무도 없는 경우 모든 CONFIRMED 베팅에 원금을 전액 환불(payoutAmount = bet.amount)한다.
+ * ## 승자 0명 (winnerPool === 0n) 엣지 케이스 (S15P21A503-290)
+ * - 승리 옵션에 베팅한 사람이 아무도 없는 경우 모든 CONFIRMED 베팅에 전원 미지급(payoutAmount = 0n) 처리한다.
  */
 export async function handleEventSettled(
   tx: Prisma.TransactionClient,
@@ -72,7 +72,27 @@ export async function handleEventSettled(
     },
   });
 
-  // 2. 미적중(패배 옵션) CONFIRMED 베팅 payoutAmount = 0n 일괄 갱신 (단일 쿼리 최적화)
+  // 2. 적중자 0명 (winnerPool === 0n) 인 경우: 모든 CONFIRMED 베팅 전원 미지급 (payoutAmount = 0n) 일괄 갱신
+  if (winnerPool === 0n) {
+    logger.log(
+      `EventSettled 적중자 0명 (winnerPool=0): 전원 미지급 (payoutAmount=0) 처리 id=${eventRow.id}`,
+    );
+    await tx.bet.updateMany({
+      where: {
+        eventId: eventRow.id,
+        status: CONFIRMED,
+      },
+      data: {
+        payoutAmount: 0n,
+      },
+    });
+
+    // 참여자 전원 마일리지 적립 (winnerPool <= 0n 가드는 mileage.ts 에 위임)
+    await grantMileageForSettledEvent(tx, eventRow.id, winnerPool);
+    return;
+  }
+
+  // 3. 미적중(패배 옵션) CONFIRMED 베팅 payoutAmount = 0n 일괄 갱신 (단일 쿼리 최적화)
   await tx.bet.updateMany({
     where: {
       eventId: eventRow.id,
@@ -83,27 +103,6 @@ export async function handleEventSettled(
       payoutAmount: 0n,
     },
   });
-
-  // 3. 적중자 0명 (winnerPool === 0n) 인 경우: 모든 CONFIRMED 베팅 전액 원금 환불
-  if (winnerPool === 0n) {
-    logger.warn(
-      `EventSettled 적중자 0명 (winnerPool=0): 참여자 전액 환불 처리 id=${eventRow.id}`,
-    );
-    const confirmedBets = await tx.bet.findMany({
-      where: {
-        eventId: eventRow.id,
-        status: CONFIRMED,
-      },
-      select: { id: true, amount: true },
-    });
-    for (const bet of confirmedBets) {
-      await tx.bet.update({
-        where: { id: bet.id },
-        data: { payoutAmount: bet.amount },
-      });
-    }
-    return;
-  }
 
   // 4. 승리 옵션 CONFIRMED 베팅 배당금 산출 및 갱신
   const netPool = totalPool >= rake ? totalPool - rake : 0n;
