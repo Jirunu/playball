@@ -12,10 +12,14 @@ case "${1:?part required}" in
     pnpm install --frozen-lockfile
     pnpm generate
     pnpm --filter @app/shared build
+    pnpm --filter @app/shared lint
+    pnpm --filter @app/shared typecheck
     pnpm --filter be lint
     pnpm --filter be typecheck
     pnpm --filter be depcruise
     pnpm --filter be build
+    pnpm --filter @app/shared test
+    pnpm --filter be test
     ;;
   ai)
     cd ai/server

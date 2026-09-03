@@ -167,3 +167,121 @@ Jenkins CD Job에서 확인해야 한다. GitLab에 별도 `fe-cd`·`be-cd` stat
 
 코드와 저장소 검증은 완료됐지만 실제 자동 dev 배포 확인은 머지 후 남아 있다. Jira 티켓은 MR
 머지와 Jenkins 런타임 검증 전까지 `진행 중`으로 유지한다.
+
+## 8. 추가 구현 — GitLab CI 검증의 Jenkins 이관
+
+MR 병합 전에 다른 파트가 작성한 GitLab CI가 통과하지 않는 문제가 확인되어, 사용자와 BE
+담당자가 확인한 유효 검사를 Jenkins로 이관했다. 최초에는 `.gitlab-ci.yml` 정의를 보존하고
+비활성화했지만, 팀원이 원본 브랜치에서 파일을 삭제했다는 사용자 확인에 따라 이 브랜치에서도
+파일을 제거했다.
+
+```text
+GitLab Webhook
+  ├── FE Jenkins CI
+  ├── BE Jenkins CI
+  │     ├── Shared·BE 정적 검사와 build
+  │     ├── Shared 50 + BE unit 339 = 389 tests
+  │     ├── temporary PostgreSQL 16
+  │     ├── migration deploy + schema drift
+  │     └── BE integration/e2e 181 tests
+  ├── AI Jenkins CI
+  └── Contracts Jenkins CI
+
+.gitlab-ci.yml
+  └── removed after valid checks moved to Jenkins
+```
+
+### 8-1. `run-ci.sh` — BE 단위 테스트
+
+BE 분기에 Shared lint·typecheck와 다음 단위 테스트를 추가했다.
+
+```text
+pnpm --filter @app/shared test  → 50 tests
+pnpm --filter be test           → 339 tests
+```
+
+Prisma Client 생성과 Shared build가 앞에서 실행된 뒤 테스트하므로 `@app/shared`와 생성된 Prisma
+Client를 사용하는 테스트도 Jenkins에서 해석할 수 있다. 테스트 파일과 package script는 수정하지
+않았다.
+
+### 8-2. `has-changes.sh` — ABI 변경 감지
+
+BE 변경 패턴의 `contracts/deployments/`를 `contracts/`로 넓혔다. 컨트랙트 source, ABI 또는
+배포 정보가 바뀌면 Contracts CI와 BE CI가 모두 실행된다. Contracts CI는 컨트랙트 자체를,
+BE CI는 백엔드 호환성을 검증한다.
+
+### 8-3. `Jenkinsfile.be.ci` — 임시 Test DB와 e2e
+
+`PART_CHANGED=true`인 빌드만 빌드 식별자 기반의 고유한 이름으로 `postgres:16-alpine`을
+시작한다. Test DB는 Jenkins 컨테이너의 network namespace를 공유하므로 Jenkins process는
+`localhost:5432`로 연결한다.
+
+```text
+Start Test Database
+  → pg_isready
+  → CREATE DATABASE prisma_shadow
+  → 기존 BE verify + unit 389
+  → prisma migrate deploy
+  → prisma migrate diff --exit-code
+  → pnpm --filter be test:e2e
+  → post always: temporary DB removal
+```
+
+배포용 dev/prod DB와 volume은 사용하지 않는다. 준비 확인과 DB 생성은 PostgreSQL 컨테이너 내부
+도구를 사용하므로 Jenkins image에 PostgreSQL client 의존성도 추가하지 않았다. cleanup 실패는
+경고를 남기되 본래 테스트 결과를 덮지 않는다.
+
+### 8-4. `.gitlab-ci.yml` 제거
+
+기존 PostgreSQL service, backend Job, 검사 명령과 변경 감지 의도를 Jenkins로 이관한 뒤 파일을
+제거했다. 팀원이 원본 브랜치에서 이미 삭제한 상태라는 사용자 확인을 반영한 최종 결정이다.
+
+## 9. 추가 검증 결과와 남은 위험
+
+### 완료한 검증
+
+```text
+Git Bash shell syntax
+  run-ci.sh       → 통과
+  has-changes.sh  → 통과
+
+Shared unit
+  4 suites / 50 tests → 통과
+
+BE unit
+  17 suites / 339 tests → 통과
+
+합계
+  21 suites / 389 tests → 통과
+
+Jenkinsfile brace balance
+  BE 44 / 44
+  FE 32 / 32
+
+git diff --check
+  → 통과
+
+pnpm lint
+  → 통과 (BE, Shared)
+
+pnpm typecheck
+  → 통과 (Shared, Contracts compile/typecheck, BE, FE)
+```
+
+첫 단위 테스트 시도는 Prisma Client 생성과 Shared build를 생략해 module resolution 단계에서
+실패했다. Jenkins의 실제 순서대로 `pnpm generate → Shared build → Shared test → BE test`를
+실행한 재검증에서는 389건이 모두 통과했다. 테스트 파일 변경으로 우회하지 않았다.
+
+### Jenkins에서 남은 검증
+
+현재 로컬 Windows 환경에는 Docker CLI가 없어 다음은 실행하지 못했다.
+
+1. Jenkins 컨테이너의 `$HOSTNAME`을 같은 Docker daemon에서 inspect할 수 있는지 확인
+2. network namespace를 공유한 PostgreSQL에 `localhost:5432`로 연결
+3. migration deploy와 schema drift 검사
+4. integration/e2e 181건 통과
+5. 성공·실패·중단 후 임시 DB 컨테이너 제거
+
+GitLab CI를 제거한 첫 MR에서 Jenkins external status 네 개가 저장소의
+**Pipelines must succeed** 병합 조건으로 인정되는지 확인해야 한다. 위 런타임 검증 전에는 MR을
+머지하거나 Jira 266을 완료 처리하지 않는다.
