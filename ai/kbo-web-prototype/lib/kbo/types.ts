@@ -19,6 +19,8 @@ export interface ScheduleGame {
   stadium?: string | null;
   weatherInfo?: { weather?: string } | null;
   broadChannel?: string | null;
+  homeTeamEmblemUrl?: string | null;
+  awayTeamEmblemUrl?: string | null;
   winner?: "HOME" | "AWAY" | "DRAW" | null;
   homeStarterName?: string | null;
   awayStarterName?: string | null;
@@ -152,14 +154,23 @@ export interface TextRelayData {
 
 export interface BatterStats {
   name: string;
+  pcode: string;
   seasonAvg: string | null;
   todayLine: string | null;
 }
 
 export interface PitcherStats {
   name: string;
+  pcode: string;
   seasonEra: string | null;
   todayLine: string | null;
+}
+
+// 이닝별 중계 — 실제 네이버 중계처럼 "N회초/N회말" 단위로 지금까지의 플레이를 묶어서 보여준다.
+export interface InningPlayGroup {
+  inning: number;
+  topBottom: "top" | "bottom";
+  texts: string[];
 }
 
 export interface NormalizedGame {
@@ -177,6 +188,7 @@ export interface NormalizedGame {
   batterStats: BatterStats | null;
   pitcherStats: PitcherStats | null;
   recentPlays: string[];
+  inningPlays: InningPlayGroup[];
   inningLine: { home: string[]; away: string[] };
   currentAtBatPitches: PitchMark[]; // 현재(최신) 타석의 투구들, num 오름차순
   lineups: { home: LineupSlot[]; away: LineupSlot[] } | null;
@@ -188,6 +200,8 @@ export interface NormalizedGame {
   stadium: string | null;
   weather: string | null;
   broadChannel: string | null;
+  homeTeamEmblemUrl: string | null;
+  awayTeamEmblemUrl: string | null;
   winner: "HOME" | "AWAY" | "DRAW" | null;
   homeStarter: string | null;
   awayStarter: string | null;

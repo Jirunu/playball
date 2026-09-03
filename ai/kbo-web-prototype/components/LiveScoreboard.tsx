@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { filterResultHighlights } from "@/lib/kbo/highlights";
+import { playerPhotoUrl } from "@/lib/kbo/playerPhoto";
 import { teamColor } from "@/lib/kbo/teamColors";
 import type { NormalizedGame } from "@/lib/kbo/types";
 import Boxscore from "./Boxscore";
+import InningPlayByPlay from "./InningPlayByPlay";
 import LineupTable from "./LineupTable";
 import styles from "./LiveScoreboard.module.css";
 import StrikeZoneChart from "./StrikeZoneChart";
@@ -51,6 +53,43 @@ function Diamond({ bases }: { bases: NormalizedGame["bases"] }) {
 
 function timeOf(iso: string): string {
   return iso.slice(11, 16);
+}
+
+// 없는 pcode(목업 데이터, 사진 미제공 선수 등)는 404가 난다 — 그 경우 사진만 숨기고
+// 칸(틀) 자체는 남겨서 레이아웃이 안 흔들리게 한다.
+// referrerPolicy="no-referrer" 필수 — 네이버 CDN이 Referer 헤더로 핫링크를 막아서
+// (실측: Referer 없으면 200, localhost Referer면 403) 이게 없으면 브라우저에서 전부 막힌다.
+function PlayerPhoto({ pcode, alt }: { pcode: string; alt: string }) {
+  return (
+    <div className={styles.playerPhotoSlot}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={playerPhotoUrl(pcode)}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        className={styles.playerPhoto}
+        onError={(e) => {
+          e.currentTarget.style.visibility = "hidden";
+        }}
+      />
+    </div>
+  );
+}
+
+function TeamEmblem({ url, alt }: { url: string | null; alt: string }) {
+  if (!url) return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={url}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      className={styles.teamEmblem}
+      onError={(e) => {
+        e.currentTarget.style.display = "none";
+      }}
+    />
+  );
 }
 
 export default function LiveScoreboard({
@@ -139,7 +178,95 @@ export default function LiveScoreboard({
   const highlights = isResult ? filterResultHighlights(game.recentPlays) : game.recentPlays;
   const stale = Math.floor((Date.now() - game.fetchedAt) / 1000);
 
+  // 9회까지는 항상 칸을 채워서 보여준다 (진행 안 된 이닝은 "-"). 연장이면 실제 회차만큼 늘어난다.
+  const hasInnings = game.inningLine.away.length > 0;
+  const inningCount = Math.max(9, game.inningLine.away.length, game.inningLine.home.length);
+  const awayInnings = Array.from({ length: inningCount }, (_, i) => game.inningLine.away[i] ?? "-");
+  const homeInnings = Array.from({ length: inningCount }, (_, i) => game.inningLine.home[i] ?? "-");
+
+  // 스코어보드는 원정팀을 항상 왼쪽에 둔다. 타자/투수 카드도 그 팀의 로고와 같은 쪽에
+  // 오도록, "지금 어느 팀이 공격 중이냐"(topBottom)에 따라 타자·투수 카드를 좌우로 바꿔 낀다.
+  const awayIsBatting = game.topBottom === "top";
+  const awayPlayer = awayIsBatting ? game.batterStats : game.pitcherStats;
+  const homePlayer = awayIsBatting ? game.pitcherStats : game.batterStats;
+  const awayRole = awayIsBatting ? "타자" : "투수";
+  const homeRole = awayIsBatting ? "투수" : "타자";
+  const awayStatLabel = awayIsBatting ? "AVG" : "ERA";
+  const homeStatLabel = awayIsBatting ? "ERA" : "AVG";
+  const awayStatValue = awayIsBatting ? game.batterStats?.seasonAvg : game.pitcherStats?.seasonEra;
+  const homeStatValue = awayIsBatting ? game.pitcherStats?.seasonEra : game.batterStats?.seasonAvg;
+
+  // 이닝 스코어 + 최근 플레이를 세로로 묶은 블록. 타순이 있으면 그 오른쪽에, 없으면 단독으로.
+  const sideBlock = (hasInnings || highlights.length > 0) && (
+    <div className={styles.sideColumn}>
+      {hasInnings && (
+        <div className={styles.inningTableWrap}>
+          <table className={styles.inningTable}>
+            <thead>
+              <tr>
+                <th />
+                {awayInnings.map((_, i) => (
+                  <th key={i}>{i + 1}</th>
+                ))}
+                {game.awayRheb && game.homeRheb && (
+                  <>
+                    <th className={styles.rhebCol}>R</th>
+                    <th className={styles.rhebCol}>H</th>
+                    <th className={styles.rhebCol}>E</th>
+                    <th className={styles.rhebCol}>B</th>
+                  </>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className={styles.dim}>{game.awayTeamName}</td>
+                {awayInnings.map((v, i) => (
+                  <td key={i}>{v}</td>
+                ))}
+                {game.awayRheb && (
+                  <>
+                    <td className={styles.rhebCol}>{game.awayRheb.r}</td>
+                    <td className={styles.rhebCol}>{game.awayRheb.h}</td>
+                    <td className={styles.rhebCol}>{game.awayRheb.e}</td>
+                    <td className={styles.rhebCol}>{game.awayRheb.b}</td>
+                  </>
+                )}
+              </tr>
+              <tr>
+                <td className={styles.dim}>{game.homeTeamName}</td>
+                {homeInnings.map((v, i) => (
+                  <td key={i}>{v}</td>
+                ))}
+                {game.homeRheb && (
+                  <>
+                    <td className={styles.rhebCol}>{game.homeRheb.r}</td>
+                    <td className={styles.rhebCol}>{game.homeRheb.h}</td>
+                    <td className={styles.rhebCol}>{game.homeRheb.e}</td>
+                    <td className={styles.rhebCol}>{game.homeRheb.b}</td>
+                  </>
+                )}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {highlights.length > 0 && (
+        <div className={styles.recent}>
+          <div className={styles.dim}>{isResult ? "하이라이트" : "최근 플레이"}</div>
+          <ul>
+            {highlights.slice(0, 1).map((p, i) => (
+              <li key={i}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+
   return (
+    <>
     <div className={styles.card}>
       <div className={styles.statusRow}>
         <span className={isLive ? styles.live : styles.statusDim}>
@@ -153,6 +280,7 @@ export default function LiveScoreboard({
       <div className={styles.scoreRow}>
         <div className={styles.team}>
           <span className={styles.teamName} style={{ color: teamColor(game.awayTeamName) }}>
+            <TeamEmblem url={game.awayTeamEmblemUrl} alt={game.awayTeamName} />
             {game.awayTeamName}
             {awayTag && <span className={styles.tag}> {awayTag}</span>}
           </span>
@@ -188,6 +316,7 @@ export default function LiveScoreboard({
           <span className={styles.teamName} style={{ color: teamColor(game.homeTeamName) }}>
             {homeTag && <span className={styles.tag}>{homeTag} </span>}
             {game.homeTeamName}
+            <TeamEmblem url={game.homeTeamEmblemUrl} alt={game.homeTeamName} />
           </span>
           <span className={`${styles.score} ${flashSide === "home" ? styles.flash : ""}`}>
             {game.homeScore}
@@ -206,38 +335,59 @@ export default function LiveScoreboard({
 
       {isLive && (
         <div className={styles.liveBlock}>
-          <Diamond bases={game.bases} />
-          <div className={styles.players}>
-            {game.batterStats && (
-              <div>
-                <span className={styles.dim}>타자</span> {game.batterStats.name}
-                {game.batterStats.seasonAvg && (
-                  <span className={styles.dim}> AVG {game.batterStats.seasonAvg}</span>
-                )}
-              </div>
-            )}
-            {game.pitcherStats && (
-              <div>
-                <span className={styles.dim}>투수</span> {game.pitcherStats.name}
-                {game.pitcherStats.seasonEra && (
-                  <span className={styles.dim}> ERA {game.pitcherStats.seasonEra}</span>
-                )}
-              </div>
+          <div className={styles.playerCard}>
+            {awayPlayer && (
+              <>
+                <div>
+                  <span className={styles.dim}>{awayRole}</span> {awayPlayer.name}
+                  {awayStatValue && (
+                    <span className={styles.dim}>
+                      {" "}
+                      {awayStatLabel} {awayStatValue}
+                    </span>
+                  )}
+                </div>
+                <PlayerPhoto pcode={awayPlayer.pcode} alt={awayPlayer.name} />
+              </>
             )}
           </div>
-          <StrikeZoneChart pitches={game.currentAtBatPitches} />
+
+          <div className={styles.centerColumn}>
+            <Diamond bases={game.bases} />
+            <StrikeZoneChart pitches={game.currentAtBatPitches} />
+          </div>
+
+          <div className={`${styles.playerCard} ${styles.playerCardRight}`}>
+            {homePlayer && (
+              <>
+                <div>
+                  <span className={styles.dim}>{homeRole}</span> {homePlayer.name}
+                  {homeStatValue && (
+                    <span className={styles.dim}>
+                      {" "}
+                      {homeStatLabel} {homeStatValue}
+                    </span>
+                  )}
+                </div>
+                <PlayerPhoto pcode={homePlayer.pcode} alt={homePlayer.name} />
+              </>
+            )}
+          </div>
         </div>
       )}
 
       {isLive && game.lineups && (
-        <div className={styles.lineupBlock}>
+        <div className={styles.lineupSection}>
           <LineupTable
             teamName={game.topBottom === "top" ? game.awayTeamName : game.homeTeamName}
             slots={game.topBottom === "top" ? game.lineups.away : game.lineups.home}
             currentBatterPcode={game.currentBatterPcode}
           />
+          {sideBlock}
         </div>
       )}
+
+      {!(isLive && game.lineups) && sideBlock}
 
       {isResult && game.homeRheb && game.awayRheb && (
         <Boxscore
@@ -284,45 +434,9 @@ export default function LiveScoreboard({
         </div>
       )}
 
-      {game.inningLine.away.length > 0 && (
-        <table className={styles.inningTable}>
-          <thead>
-            <tr>
-              <th />
-              {game.inningLine.away.map((_, i) => (
-                <th key={i}>{i + 1}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td className={styles.dim}>{game.awayTeamName}</td>
-              {game.inningLine.away.map((v, i) => (
-                <td key={i}>{v}</td>
-              ))}
-            </tr>
-            <tr>
-              <td className={styles.dim}>{game.homeTeamName}</td>
-              {game.inningLine.home.map((v, i) => (
-                <td key={i}>{v}</td>
-              ))}
-            </tr>
-          </tbody>
-        </table>
-      )}
-
-      {highlights.length > 0 && (
-        <div className={styles.recent}>
-          <div className={styles.dim}>{isResult ? "하이라이트" : "최근 플레이"}</div>
-          <ul>
-            {highlights.slice(0, 8).map((p, i) => (
-              <li key={i}>{p}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
       {error && <p className={styles.dim}>새로고침 실패 (마지막 데이터 유지): {error}</p>}
     </div>
+    <InningPlayByPlay inningPlays={game.inningPlays} currentInning={game.inning} />
+    </>
   );
 }
