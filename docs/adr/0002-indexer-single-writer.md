@@ -9,6 +9,14 @@
   [ADR-0006](./0006-chain-write-paths.md) 이 나눠 정한다 (S15P21A503-165).
   **이 문서의 결론은 뒤집히지 않았다** — 원장 불가침 · 프로젝션 재구축 · 세 쓰기의 원자성은
   그대로이고 S15P21A503-258 이 테스트로 잠갔다.
+- **제약 — "프로젝션 재구축" 의 범위가 좁혀졌다** (S15P21A503-263).
+  아래 §결과의 *"프로젝션이 망가져도 원장만으로 재구축한다"* 는 **참여·AI 콘텐츠가 붙지
+  않은 행에 대해서만** 성립한다. `bets.eventId` 의 FK 가 `ON DELETE RESTRICT`,
+  `ai_contents.eventId` 가 `ON DELETE SET NULL` 이라 `betting_events` 를 통째로 지울 수
+  없다 — 지우면 재구축 불가한 사용자 데이터(접수 서명·논스, AI 요약의 경기 연결)가
+  사라진다. 그 행들은 **삭제·재생성이 아니라 `upsert` 정합만** 보장되고, 원장에 짝이
+  없는데 못 지운 행은 `ReplayResult.kept` 로 보고된다.
+  근거와 대안 검토는 `be/src/indexer/handlers/index.ts` 의 `resetProjections` 주석에 있다.
 
 ## 맥락
 
