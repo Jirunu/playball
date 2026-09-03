@@ -45,22 +45,24 @@ export default function AdminEventList() {
     <section aria-labelledby="admin-events-title">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-indigo-600">관리자</p>
-          <h1 id="admin-events-title" className="mt-1 text-2xl font-bold">
+          <p className="text-body-sm font-medium text-n-400">관리자</p>
+          <h1 id="admin-events-title" className="mt-1 text-h1">
             이벤트 관리
           </h1>
-          <p className="mt-2 text-sm text-slate-600">생성한 예측 이벤트의 상태를 확인합니다.</p>
+          <p className="mt-2 text-body-sm text-n-400">
+            생성한 예측 이벤트의 상태를 확인합니다.
+          </p>
         </div>
         <Link
           to={ROUTE_PATHS.adminEventCreate}
-          className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          className="rounded-md bg-lime px-4 py-3 text-body-sm font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
         >
           이벤트 생성
         </Link>
       </div>
 
-      <div className="mt-6 flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-4">
-        <label htmlFor="event-status" className="text-sm font-medium">
+      <div className="mt-6 flex items-center gap-3 rounded-lg border border-n-100 bg-n-0 p-4">
+        <label htmlFor="event-status" className="text-body-sm font-medium">
           상태
         </label>
         <select
@@ -72,7 +74,7 @@ export default function AdminEventList() {
             setStatus(event.target.value as BettingEventStatus | '')
             setPage(1)
           }}
-          className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
         >
           <option value="">전체</option>
           {BETTING_EVENT_STATUSES.map((value) => (
@@ -85,14 +87,16 @@ export default function AdminEventList() {
 
       <div className="mt-4" aria-live="polite">
         {!result && !error && (
-          <p className="py-12 text-center text-sm text-slate-500">불러오는 중…</p>
+          <p className="py-12 text-center text-body-sm text-n-400">불러오는 중…</p>
         )}
         {error && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-6 text-center">
-            <p className="text-sm text-red-700">{error.message}</p>
+          <div className="rounded-lg border border-failed bg-failed-bg p-6 text-center">
+            <p className="text-body-sm text-failed">{error.message}</p>
             {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
             {error.requestId === undefined ? null : (
-              <p className="mt-1 text-xs break-all text-red-600">오류 번호: {error.requestId}</p>
+              <p className="mt-1 text-body-sm break-all text-failed">
+                오류 번호: {error.requestId}
+              </p>
             )}
             <button
               type="button"
@@ -101,21 +105,29 @@ export default function AdminEventList() {
                 setError(null)
                 setRetryCount((count) => count + 1)
               }}
-              className="mt-3 rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-100"
+              className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
             >
               다시 시도
             </button>
           </div>
         )}
         {result?.items.length === 0 && (
-          <div className="rounded-lg border border-dashed border-slate-300 bg-white py-12 text-center">
-            <p className="text-sm font-medium text-slate-700">조건에 맞는 이벤트가 없습니다.</p>
-            <p className="mt-1 text-sm text-slate-500">다른 상태를 선택해 보세요.</p>
+          <div className="rounded-lg border border-dashed border-n-400 bg-n-0 py-12 text-center">
+            <p className="text-body-sm font-medium text-n-500">
+              조건에 맞는 이벤트가 없습니다.
+            </p>
+            <p className="mt-1 text-body-sm text-n-400">다른 상태를 선택해 보세요.</p>
           </div>
         )}
         {result && result.items.length > 0 && (
           <>
-            <p className="mb-3 text-sm text-slate-500">총 {result.totalElements}개</p>
+            <p className="mb-3 text-body-sm text-n-400">
+              총{' '}
+              <span className="text-metric-sm tabular-nums text-navy">
+                {result.totalElements}
+              </span>
+              개
+            </p>
             <ul className="space-y-3">
               {result.items.map((event) => (
                 <li key={event.id}>
@@ -134,11 +146,11 @@ export default function AdminEventList() {
                   setResult(null)
                   setPage((value) => Math.max(1, value - 1))
                 }}
-                className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 이전
               </button>
-              <span className="text-sm text-slate-600">
+              <span className="text-metric-sm tabular-nums text-navy">
                 {result.page} / {Math.max(result.totalPages, 1)}
               </span>
               <button
@@ -148,7 +160,7 @@ export default function AdminEventList() {
                   setResult(null)
                   setPage((value) => value + 1)
                 }}
-                className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 다음
               </button>
