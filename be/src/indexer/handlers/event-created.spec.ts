@@ -25,6 +25,10 @@ const PENDING_STARTS_AT = new Date('2026-09-10T09:00:00.000Z');
 function pendingRow(labels = JSON.stringify(PENDING_LABELS)) {
   return {
     id: 1n,
+    // 핸들러는 이 컬럼을 읽지 않는다 — 재계산은 아래 본문 필드로 한다.
+    // 결합 키가 이 값으로 옮겨 가는 것은 S15P21A503-264 다.
+    metadataHash: MATCHING_HASH,
+    category: 'KBO',
     chainEventId: '1',
     title: PENDING_TITLE,
     description: PENDING_DESCRIPTION,

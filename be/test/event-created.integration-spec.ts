@@ -139,6 +139,11 @@ describe('EventCreated 결합 (통합)', () => {
     await prisma.pendingEventMetadata.create({
       data: {
         chainEventId,
+        // 아직 결합 키가 아니다 — 지금 핸들러는 chainEventId 로 찾는다(전환은 -264).
+        // UNIQUE 라 줄마다 달라야 하는데, 본문은 같아야 재계산 해시가 로그와 맞는다.
+        // 그래서 내용과 무관한 자리표시자를 쓴다. -264 가 MATCHING_HASH 로 바꾼다.
+        metadataHash: `0x${chainEventId.padStart(64, '0')}`,
+        category: 'KBO',
         title: overrides.title ?? TITLE,
         description: DESCRIPTION,
         labels: overrides.labels ?? JSON.stringify(LABELS),

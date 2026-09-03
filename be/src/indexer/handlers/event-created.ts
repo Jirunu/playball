@@ -1,10 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { BETTING_EVENT_STATUSES, computeMetadataHash } from '@app/shared';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
-import type {
-  PendingEventMetadata,
-  Prisma,
-} from '../../generated/prisma/client';
+import type { Prisma } from '../../generated/prisma/client';
 import { parseEventCreated } from './args';
 
 /**
@@ -19,7 +16,7 @@ import { parseEventCreated } from './args';
  *
  * ```
  * EventCreated 로그   eventId · metadataHash · closesAt · optionCount · minBet · maxBet
- * 대기소             title · description · labels · startsAt · createdBy
+ * 대기소             title · description · labels · startsAt · category · createdBy
  *                    ↓ chainEventId 로 매칭
  * betting_events + betting_options
  * ```
@@ -43,30 +40,6 @@ import { parseEventCreated } from './args';
  * 부수 이득 — 해시 불일치로 건너뛴 건이 그 화면에 드러난다. 조용히 사라지지 않는다.
  */
 const logger = new Logger('EventCreatedHandler');
-
-/**
- * `betting_events.category` 에 넣을 값. **아직 출처가 없어서 상수다.**
- *
- * 로그에도, 대기소에도, 해시 대상(합의 가이드 D7)에도 `category` 가 없는데 컬럼은
- * NOT NULL 이다. `-177` 에 `pending_event_metadata.category` 추가를 요청했으나 미착수라,
- * 이 티켓의 완료 기준 5개가 전부 `category` 와 무관한 점을 근거로 상수로 진행했다
- * (계획서 §9). `seed.ts` 도 같은 값을 박고 있다.
- *
- * ## 타입이 인계를 강제한다
- *
- * 이 상수의 위험은 **`-177` 이 컬럼을 넣었는데 여기를 안 고치는 것**이다. 그러면 관리자가
- * 고른 종목과 무관하게 전부 `'KBO'` 가 박히는데, **테스트로는 잡히지 않는다** — 실제로
- * `'MLB'` 로 바꿔 봐도 유닛 25건이 전부 통과했다.
- *
- * 그래서 타입에 걸어 뒀다. `PendingEventMetadata` 에 `category` 가 생기는 순간
- * `CategoryFallback` 이 `never` 가 되고 **아래 대입이 타입 에러가 되어 `pnpm typecheck`
- * 가 깨진다.** 그때 할 일은 이 상수를 지우고 `pending.category` 를 쓰는 것이다.
- */
-type CategoryFallback = 'category' extends keyof PendingEventMetadata
-  ? never
-  : string;
-
-const CATEGORY_FALLBACK: CategoryFallback = 'KBO';
 
 /**
  * 대기소 `labels` 는 **JSON 배열 문자열**이다.
@@ -168,8 +141,9 @@ export async function handleEventCreated(
     where: { chainEventId: args.eventId },
     create: {
       chainEventId: args.eventId,
-      // 출처가 없어 상수다. 왜, 그리고 언제 무엇으로 바뀌는지는 위 선언 참조.
-      category: CATEGORY_FALLBACK,
+      // 관리자가 생성 폼에서 고른 종목. 로그에도 해시 대상(합의 가이드 D7)에도 없어서
+      // 대기소가 유일한 출처다 — S15P21A503-177 이 컬럼을 넣기 전까지는 'KBO' 상수였다.
+      category: pending.category,
       title: pending.title,
       description: pending.description,
       startsAt: pending.startsAt,
@@ -185,6 +159,7 @@ export async function handleEventCreated(
     // 같은 로그를 다시 흘렸을 때 결합 결과가 달라지지 않게 덮는다.
     // chainEventId 와 createdBy 는 키·원본이라 손대지 않는다.
     update: {
+      category: pending.category,
       title: pending.title,
       description: pending.description,
       startsAt: pending.startsAt,
