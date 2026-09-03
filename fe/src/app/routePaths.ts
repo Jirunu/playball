@@ -12,4 +12,5 @@ export const ROUTE_PATHS = {
   // routes.tsx 에 남아 경로를 바꿀 때 두 곳을 고쳐야 한다.
   adminEvents: `${ADMIN}/events`,
   adminEventCreate: `${ADMIN}/events/new`,
+  adminEventsPending: `${ADMIN}/events/pending`,
 } as const
