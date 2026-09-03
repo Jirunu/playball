@@ -89,6 +89,13 @@ export default function SignupSignatureStep({
       }
 
       onSigned({ nonce: challenge.nonce, walletSignature, expiresAt: challenge.expiresAt })
+
+      // 곧바로 다음 단계로 넘긴다. MetaMask 승인이 이미 사용자의 의사표시라 한 번 더
+      // 누르게 할 이유가 없고, 논스 5분이 도는 중이라 관문을 줄일수록 만료를 덜 겪는다.
+      //
+      // effect 로 옮기면 안 된다. 서명이 남아 있는 한 4단계에서 "서명으로 돌아가기" 를
+      // 눌러도 즉시 다시 튕겨 나가 되돌아갈 방법이 사라진다.
+      onContinue()
     } catch (cause) {
       // 거부는 오류가 아니라 사용자 선택이다. 방금 스스로 누른 취소를 되돌려주지 않는다.
       if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.SIGNATURE_REJECTED) {
@@ -118,7 +125,7 @@ export default function SignupSignatureStep({
 
   return (
     <section className="space-y-4" aria-live="polite">
-      <h2 className="text-lg font-semibold">서명</h2>
+      <h2 className="text-lg font-semibold break-words">본인의 지갑에 서명해주세요.</h2>
 
       <div className="space-y-1">
         <p className="text-sm font-medium">연결된 지갑 주소</p>
@@ -135,9 +142,12 @@ export default function SignupSignatureStep({
               서명이 만료되었습니다. 서명은 5분간만 유효합니다. 다시 서명해 주세요.
             </p>
           ) : (
+            // 사용자가 겁내는 것은 "기록" 이 아니라 "돈" 이다. 서명 팝업이 송금 팝업과
+            // 비슷하게 생겨서 나오는 걱정이라, 무료·비기록 같은 용어 대신 무엇이 일어나지
+            // 않는지를 직접 말한다.
             <p className="break-words text-slate-600">
-              이 지갑의 주인인지 확인하기 위해 서명이 필요합니다. 서명은 무료이며 블록체인에
-              기록되지 않습니다.
+              이 지갑이 본인 것인지 확인합니다. 수수료가 들지 않고, 지갑에서 자산이 빠져나가지
+              않습니다.
             </p>
           )}
           {error === null ? null : (
@@ -160,19 +170,16 @@ export default function SignupSignatureStep({
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="space-y-1">
-            <p className="text-sm font-medium">받은 서명</p>
-            <p className="rounded-md bg-slate-50 px-3 py-2 font-mono text-sm break-all">
-              {signature.walletSignature}
-            </p>
-          </div>
           {/*
-            "검증되었습니다" 라고 쓰지 않는다. 프론트가 아는 것은 지갑이 서명을 돌려줬다는
-            것뿐이고, 논스 만료나 서명 계정 불일치는 서버만 판단할 수 있다.
+            "서버가 확인합니다" 라고 덧붙이지 않는다. 사용자가 그 사실로 할 수 있는 일이
+            없고 "아직 안 끝났나" 로 읽힌다. 서명자 주소 대조는 바로 위 handleSign 이
+            이미 했다 — 확인되지 않은 상태도 아니다.
           */}
-          <p className="break-words text-slate-600">
-            서명을 받았습니다. 이 지갑의 주인인지는 가입 요청 시 서버가 확인합니다.
-          </p>
+          {/*
+            서명값 자체는 여기서 보여주지 않는다. 서명에 성공하면 곧바로 넘어가므로 이
+            화면은 되돌아왔을 때만 보이고, 요약(4단계)이 실제로 읽히는 화면이다.
+          */}
+          <p className="break-words text-slate-600">서명이 완료되었습니다.</p>
           {/*
             서명해 두고 가입 완료를 늦게 누르면 논스가 만료돼 실패한다. 만료가 언제인지
             먼저 알려 두면 사용자가 그 실패를 안 겪는다.
@@ -183,9 +190,13 @@ export default function SignupSignatureStep({
               까지 유효합니다. 그 전에 가입을 완료해 주세요.
             </p>
           )}
-          {/* 다음 단계로 가는 버튼. 이게 없어서 서명 후 가입이 끝나지 않았다 (S15P21A503-124). */}
+          {/*
+            서명에 성공하면 자동으로 넘어가므로 이 버튼은 4단계에서 되돌아왔을 때만 보인다.
+            "가입 완료로" 는 누르면 가입이 되는 것처럼 읽혔는데 실제로 하는 일은 입력 내용을
+            다시 보여주는 것뿐이라 이름을 바꿨다.
+          */}
           <button className={PRIMARY_BUTTON} onClick={onContinue} type="button">
-            가입 완료로
+            입력 내용 확인하기
           </button>
         </div>
       )}

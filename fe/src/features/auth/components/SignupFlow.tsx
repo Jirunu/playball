@@ -46,13 +46,26 @@ export default function SignupFlow() {
   return (
     <section className="mx-auto w-full max-w-xl space-y-8" aria-labelledby="signup-heading">
       <header className="space-y-3">
-        <p className="text-sm font-medium text-slate-600">회원가입</p>
-        <h1 className="text-2xl font-semibold break-words" id="signup-heading">
-          서비스 이용 정보를 입력해주세요
-        </h1>
-        <p className="break-words text-slate-600">
-          정보 입력 후 지갑 연결과 서명 단계를 차례로 진행합니다.
+        {/*
+          id 를 "회원가입" 으로 옮겼다. 아래 제목은 1단계에서만 렌더되는데 aria-labelledby
+          가 그것을 가리키면 2단계부터 이 영역의 이름이 사라진다.
+        */}
+        <p className="text-sm font-medium text-slate-600" id="signup-heading">
+          회원가입
         </p>
+
+        {/*
+          제목과 부제목은 1단계에서만 보여준다. 2단계부터는 바로 아래 단계 제목이 무엇을
+          해야 하는지 말해 주므로, 같은 화면에서 두 번 안내하는 셈이 된다.
+        */}
+        {currentStep === 'information' ? (
+          <>
+            <h1 className="text-2xl font-semibold break-words">서비스 이용 정보를 입력해주세요</h1>
+            <p className="break-words text-slate-600">
+              정보 입력 후 지갑 연결과 서명 단계를 차례로 진행합니다.
+            </p>
+          </>
+        ) : null}
       </header>
 
       <nav aria-label="회원가입 진행 단계">
