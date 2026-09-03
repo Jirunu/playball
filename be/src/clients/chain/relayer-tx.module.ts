@@ -1,0 +1,50 @@
+import { Logger, Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../../common/config/env.schema';
+import { MockRelayerTxAdapter } from './adapters/mock-relayer-tx.adapter';
+import { RpcRelayerTxAdapter } from './adapters/rpc-relayer-tx.adapter';
+import { RELAYER_TX_PORT, type RelayerTxPort } from './relayer-tx.port';
+
+@Module({
+  providers: [
+    {
+      provide: RELAYER_TX_PORT,
+      useFactory: (config: ConfigService<Env, true>): RelayerTxPort => {
+        const chainId = config.get('CHAIN_ID', { infer: true });
+
+        if (config.get('CHAIN_ADAPTER', { infer: true }) !== 'rpc') {
+          return new MockRelayerTxAdapter(chainId);
+        }
+
+        const rpcUrl = config.get('CHAIN_RPC_URL', { infer: true });
+        const marketAddress = config.get('CHAIN_MARKET_ADDRESS', {
+          infer: true,
+        });
+        const privateKey = config.get('CHAIN_RELAYER_PRIVATE_KEY', {
+          infer: true,
+        });
+        if (!rpcUrl || !marketAddress || !privateKey) {
+          throw new Error(
+            'CHAIN_ADAPTER=rpc 에는 CHAIN_RPC_URL 과 CHAIN_MARKET_ADDRESS, CHAIN_RELAYER_PRIVATE_KEY 가 필요합니다',
+          );
+        }
+
+        const adapter = new RpcRelayerTxAdapter(
+          rpcUrl,
+          marketAddress,
+          privateKey,
+          chainId,
+        );
+
+        new Logger(RelayerTxModule.name).log(
+          `릴레이어 전송 계정 ${adapter.relayerAddress} (chainId ${chainId})`,
+        );
+
+        return adapter;
+      },
+      inject: [ConfigService],
+    },
+  ],
+  exports: [RELAYER_TX_PORT],
+})
+export class RelayerTxModule {}
