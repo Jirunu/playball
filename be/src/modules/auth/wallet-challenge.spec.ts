@@ -122,20 +122,42 @@ describe('주소 정규화', () => {
   });
 });
 
+// 만료 줄의 기대값은 **손으로 박는다.** 응답 필드 expiresAt 을 보간하면 "함수가 만든 값과
+// 함수가 만든 값이 같다" 는 동어반복이 되어, 형식이 조용히 바뀌어도 아무도 안 깨진다.
+// 애초에 문구의 만료(KST)와 expiresAt(ISO)은 **서로 다른 문자열이다** (S15P21A503-239) —
+// 전자는 서명 대상이고 후자는 화면 안내용이라 여기서 둘을 묶어 두면 안 된다.
+//
+// 서버 TZ 무관은 이 안에서 단언하지 않는다. Jest 는 프로세스 시작 시점의 TZ 로 고정되어
+// 테스트에서 process.env.TZ 를 바꿔도 반영되지 않는다. 대신 이 파일 전체를 오프셋이 다른
+// 시간대로 여러 번 돌려 확인한다 (계획서 §4-2).
+//
+//   TZ=UTC / TZ=EST5EDT / TZ=PST8PDT  pnpm --filter be exec jest src/modules/auth/wallet-challenge.spec.ts
+//
+// ⚠️ Windows 에서는 IANA 이름(`America/New_York`)을 주면 Node 가 조용히 무시하고 시스템
+// 시간대를 쓴다. 위처럼 POSIX 형식을 써야 실제로 다른 시간대로 돌아간다.
 describe('buildChallengeMessage', () => {
   it('주소·논스·만료를 4줄로 담는다', () => {
-    const { nonce, message, expiresAt } = issueWalletChallenge(
-      SECRET,
-      ADDRESS,
-      NOW,
-    );
+    const { nonce, message } = issueWalletChallenge(SECRET, ADDRESS, NOW);
 
     expect(message.split('\n')).toEqual([
       '예측 서비스 지갑 소유권 확인',
       `주소: ${ADDRESS}`,
       `논스: ${nonce}`,
-      `만료: ${expiresAt}`,
+      // NOW(2026-01-01T00:00:00Z) + TTL 5분 = 00:05Z → KST 09:05
+      '만료: 2026-01-01 09:05 (KST)',
     ]);
+  });
+
+  // 9시간 시프트에서 유일하게 틀릴 수 있는 지점이다. UTC 로는 1일 22:05,
+  // KST 로는 2일 07:05 라 날짜까지 넘어가야 한다.
+  it('UTC 밤에 발급하면 KST 로 날짜가 넘어간다', () => {
+    const { message } = issueWalletChallenge(
+      SECRET,
+      ADDRESS,
+      new Date('2026-01-01T22:00:00.000Z'),
+    );
+
+    expect(message).toContain('만료: 2026-01-02 07:05 (KST)');
   });
 
   // 169 는 클라이언트가 보낸 주소·논스로 문구를 다시 만들어 서명을 검증한다.

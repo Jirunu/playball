@@ -13,12 +13,13 @@ export class WalletNonceResponseDto {
   @ApiProperty({
     description:
       '지갑에 서명을 요청할 문구. **서버가 완성해 내려준다 — 프론트가 조립하지 않는다.** ' +
-      'MetaMask 창에 이 문자열이 그대로 뜬다.',
+      'MetaMask 창에 이 문자열이 그대로 뜬다. 마지막 줄의 만료는 사람이 읽는 **KST 표기**라 ' +
+      '아래 `expiresAt`(ISO)과 같은 시각을 다른 형식으로 적은 것이다.',
     example:
       '예측 서비스 지갑 소유권 확인\n' +
       '주소: 0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266\n' +
       '논스: Zm9vYmFyYmF6cXV1eA.1767225600.qmY3xk1Hs0Q9c7VJr2bN4tLpWgKdXe8ZaSfMuOiTyRc\n' +
-      '만료: 2026-01-01T00:00:00.000Z',
+      '만료: 2026-01-01 09:00 (KST)',
   })
   message!: string;
 
