@@ -188,6 +188,42 @@ pnpm --filter contracts test
 > 특히 ABI 나 이벤트 `topic0` 이 바뀌면 인덱서가 조용히 고장 나므로, 컨트랙트를 만졌다면
 > 백엔드 테스트를 함께 돌려 주세요.
 
+### 9. 실제 체인 어댑터 전환 및 검증 (선택)
+
+기본 설정은 `CHAIN_ADAPTER=mock` 으로 동작합니다. 로컬 노드에 컨트랙트를 배포하고
+실제 체인과 통신하려면 다음 절차를 따릅니다.
+
+1. **로컬 체인 기동 및 배포**
+   ```powershell
+   # 컨테이너 또는 pnpm chain:node 기동 후
+   pnpm chain:deploy:local
+   ```
+
+2. **`be/.env` 에 배포된 주소 및 키 입력**
+   ```env
+   CHAIN_ADAPTER="rpc"
+   CHAIN_RPC_URL="http://127.0.0.1:8545"
+   CHAIN_CHAIN_ID="31337"
+   CHAIN_MARKET_ADDRESS="0x..."       # deploy:local 출력 주소
+   CHAIN_POINT_TOKEN_ADDRESS="0x..."  # deploy:local 출력 주소
+   CHAIN_ADMIN_PRIVATE_KEY="0x..."    # Hardhat Account #0
+   CHAIN_RELAYER_PRIVATE_KEY="0x..."  # Hardhat Account #1
+   ```
+
+   > 💡 **주소에 컨트랙트 코드가 없으면 인덱서가 즉시 에러를 발생시킵니다.**
+   > 노드가 리셋되어 주소가 달라졌다면 `pnpm chain:deploy:local` 로 다시 배포하고 주소를 갱신하세요.
+
+3. **실제 체인 통합 테스트 실행 (Opt-in)**
+   실제 체인과의 연동을 검증하려면 전용 환경변수를 주고 Jest를 실행합니다.
+   ```powershell
+   $env:CHAIN_E2E_RPC_URL="http://127.0.0.1:8545"
+   $env:CHAIN_E2E_CHAIN_ID="31337"
+   $env:CHAIN_E2E_MARKET_ADDRESS="<배포된 마켓 주소>"
+   $env:CHAIN_E2E_POINT_TOKEN_ADDRESS="<배포된 토큰 주소>"
+   $env:CHAIN_E2E_ADMIN_PRIVATE_KEY="0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+   pnpm --filter be exec jest --config ./test/jest-e2e.json test/rpc-chain
+   ```
+
 ---
 
 ## 다음
