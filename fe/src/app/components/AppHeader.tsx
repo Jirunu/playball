@@ -48,7 +48,8 @@ export default function AppHeader() {
 
   return (
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 px-4 py-3">
+      {/* main 과 같은 폭이어야 로고와 본문 왼쪽 끝이 맞는다. */}
+      <div className="mx-auto flex max-w-content flex-wrap items-center justify-between gap-2 px-4 py-3">
         <Link className="font-semibold" to={ROUTE_PATHS.home}>
           예측 시스템
         </Link>
