@@ -22,7 +22,7 @@ COPY fe/ fe/
 COPY packages/shared/ packages/shared/
 
 # Vite replaces these values at build time. Never pass secrets through them.
-ARG VITE_API_BASE_URL=/api/v1
+ARG VITE_API_BASE_URL=
 ARG VITE_BETTING_EVENTS_ADAPTER=http
 ARG VITE_AUTH_ADAPTER=http
 ARG VITE_CHAIN_ID=31337

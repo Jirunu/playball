@@ -285,3 +285,30 @@ pnpm typecheck
 GitLab CI를 제거한 첫 MR에서 Jenkins external status 네 개가 저장소의
 **Pipelines must succeed** 병합 조건으로 인정되는지 확인해야 한다. 위 런타임 검증 전에는 MR을
 머지하거나 Jira 266을 완료 처리하지 않는다.
+
+## 10. 추가 수정 — FE production API base path
+
+FE API 경로 자체에 이미 `/api/v1`이 포함되어 있는데 Docker image의 기본
+`VITE_API_BASE_URL`도 `/api/v1`이어서 `/api/v1/api/v1/...`가 만들어지는 문제를 수정했다.
+
+```text
+변경 전: /api/v1 + /api/v1/auth/log-in
+         → /api/v1/api/v1/auth/log-in
+
+변경 후: (empty) + /api/v1/auth/log-in
+         → /api/v1/auth/log-in
+```
+
+`fe/Dockerfile`의 build argument 기본값만 빈 문자열로 바꿨다. Host Nginx의 `proxy_pass`에 끝
+슬래시가 없다는 사용자 확인에 따라 요청 경로가 잘리지 않고 BE의 `/api/v1/...`로 전달된다.
+FE API 코드와 Nginx 설정은 변경하지 않았다.
+
+검증 결과:
+
+```text
+pnpm --filter fe build
+  → 통과 (TypeScript build + Vite production build, 268 modules)
+
+git diff --check
+  → 통과
+```
