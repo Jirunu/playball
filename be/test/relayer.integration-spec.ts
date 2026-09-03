@@ -504,6 +504,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         nonce: '80002',
         deadline: new Date('2026-09-03T12:20:00.000Z'),
         batchId: staleBatch.id,
+        createdAt: new Date('2026-09-03T12:00:00.000Z'),
       },
     });
 
