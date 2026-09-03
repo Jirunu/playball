@@ -291,14 +291,25 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
           },
         );
 
+      const betFindMany = jest.fn().mockResolvedValue(
+        scenario.bets.map((b) => ({
+          id: BigInt(b.betId),
+          userId: 10n,
+          amount: BigInt(b.amount),
+        })),
+      );
+
       const mileageGrantFindMany = jest.fn().mockResolvedValue([]);
-      const mileageGrantCreateMany = jest.fn().mockResolvedValue({ count: 0 });
+      const mileageGrantCreateMany = jest
+        .fn()
+        .mockResolvedValue({ count: scenario.bets.length });
       const userUpdate = jest.fn().mockResolvedValue({});
 
       const mockTx = {
         bettingEvent: { findUnique: eventFindUnique, update: eventUpdate },
         bet: {
           updateMany: betUpdateMany,
+          findMany: betFindMany,
         },
         mileageGrant: {
           findMany: mileageGrantFindMany,
@@ -317,6 +328,12 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
       for (const b of scenario.bets) {
         expect(BigInt(b.expectedPayout)).toBe(0n);
       }
+      expect(mileageGrantCreateMany).toHaveBeenCalledWith({
+        data: [
+          { betId: 21n, userId: 10n, amount: 200n },
+          { betId: 22n, userId: 10n, amount: 300n },
+        ],
+      });
     });
 
     it('이미 CANCELLED 된 이벤트에 대해서는 정산으로 덮어쓰지 않는다', async () => {

@@ -13,24 +13,17 @@ const logger = new Logger('MileageHandler');
 /**
  * 정산 확정된 이벤트의 모든 CONFIRMED 베팅에 대해 참여 보상 마일리지를 적립한다.
  *
- * ## 도메인 규칙
- * 1. 적중자 0명(`winnerPool === 0n`): 원금이 전액 환불되므로 마일리지를 적립하지 않는다 (무위험 어뷰징 방지).
- * 2. 정상 정산(`winnerPool > 0n`): CONFIRMED 상태인 베팅액의 10%를 정수 절사(floor)하여 적립한다.
+ * ## 도메인 규칙 (S15P21A503-291)
+ * 1. 정산 확정(`EventSettled`): 적중자 유무(`winnerPool`)와 상관없이 참여자는 포인트를 실제로 지출(소진)하므로,
+ *    CONFIRMED 상태인 베팅액의 10%를 정수 절사(floor)하여 마일리지로 적립한다.
+ * 2. 경기 취소(`EventCancelled`): 원금이 전액 환불되므로 이 함수를 호출하지 않으며 마일리지를 적립하지 않는다.
  * 3. 멱등성: 이미 해당 `betId`로 `mileage_grants`에 존재하는 경우 건너뛴다 (Replay 시 중복 지급 차단).
  * 4. 동일 유저 집계: 복수 베팅을 한 유저는 단일 합산액으로 `users.mileageBalance`를 increment하여 락 경합을 방지한다.
  */
 export async function grantMileageForSettledEvent(
   tx: Prisma.TransactionClient,
   eventId: bigint,
-  winnerPool: bigint,
 ): Promise<GrantMileageResult> {
-  if (winnerPool <= 0n) {
-    logger.log(
-      `이벤트 ${eventId} 는 적중자 0명(전액 환불)이므로 마일리지를 적립하지 않습니다.`,
-    );
-    return { grantedCount: 0, totalGrantedAmount: 0n };
-  }
-
   const confirmedBets = await tx.bet.findMany({
     where: {
       eventId,

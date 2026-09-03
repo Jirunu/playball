@@ -335,7 +335,7 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     expect(grantsReplayed).toHaveLength(3);
   });
 
-  it('적중자 0명(winnerPool === 0n) 정산 시 전원 미지급(payoutAmount = 0n) 처리한다', async () => {
+  it('적중자 0명(winnerPool === 0n) 정산 시 전원 미지급(payoutAmount = 0n) 처리하고 마일리지 10%를 적립한다', async () => {
     const bet1 = await prisma.bet.create({
       data: {
         eventId: eventRowId,
@@ -365,20 +365,32 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     const b1 = await prisma.bet.findUniqueOrThrow({ where: { id: bet1.id } });
     expect(b1.payoutAmount).toBe(0n); // 전원 미지급
 
+    // 291: 적중자 0명이어도 포인트 지출이 발생했으므로 10% 마일리지 적립 (2000n * 10% = 200n)
     const u1 = await prisma.user.findUniqueOrThrow({ where: { id: user1Id } });
-    expect(u1.mileageBalance).toBe(0n); // 290 기준 미적립 (291에서 적립으로 전환)
+    expect(u1.mileageBalance).toBe(200n);
 
     const grants = await prisma.mileageGrant.findMany({
       where: { userId: user1Id },
     });
-    expect(grants).toHaveLength(0);
+    expect(grants).toHaveLength(1);
+    expect(grants[0]?.amount).toBe(200n);
 
-    // Replay 멱등성 검증
+    // Replay 멱등성 검증 (Replay 후에도 마일리지가 중복 적립되지 않고 200n 유지)
     await replay.run();
     const b1Replayed = await prisma.bet.findUniqueOrThrow({
       where: { id: bet1.id },
     });
     expect(b1Replayed.payoutAmount).toBe(0n);
+
+    const u1Replayed = await prisma.user.findUniqueOrThrow({
+      where: { id: user1Id },
+    });
+    expect(u1Replayed.mileageBalance).toBe(200n);
+
+    const grantsReplayed = await prisma.mileageGrant.findMany({
+      where: { userId: user1Id },
+    });
+    expect(grantsReplayed).toHaveLength(1);
   });
 
   it('EventCancelled 로그를 처리하여 모든 CONFIRMED 베팅에 원금을 전액 환불하며 마일리지를 적립하지 않는다', async () => {

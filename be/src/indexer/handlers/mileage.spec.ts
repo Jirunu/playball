@@ -16,11 +16,14 @@ describe('grantMileageForSettledEvent', () => {
     expect(MILEAGE_RATE_PERCENT).toBe(10n);
   });
 
-  it('적중자 0명(winnerPool === 0n, 전액 환불)이면 마일리지를 적립하지 않는다', async () => {
-    const betFindMany = jest.fn();
-    const mileageGrantFindMany = jest.fn();
-    const mileageGrantCreateMany = jest.fn();
-    const userUpdate = jest.fn();
+  it('적중자 0명(winnerPool === 0n) 정산에서도 CONFIRMED 베팅에 10% 마일리지를 정상 적립한다', async () => {
+    const betFindMany = jest.fn().mockResolvedValue([
+      { id: 21n, userId: 10n, amount: 2000n }, // 200 MLG
+      { id: 22n, userId: 20n, amount: 3000n }, // 300 MLG
+    ]);
+    const mileageGrantFindMany = jest.fn().mockResolvedValue([]);
+    const mileageGrantCreateMany = jest.fn().mockResolvedValue({ count: 2 });
+    const userUpdate = jest.fn().mockResolvedValue({});
 
     const mockTx = {
       bet: { findMany: betFindMany },
@@ -31,12 +34,23 @@ describe('grantMileageForSettledEvent', () => {
       user: { update: userUpdate },
     } as unknown as Prisma.TransactionClient;
 
-    const result = await grantMileageForSettledEvent(mockTx, 100n, 0n);
+    const result = await grantMileageForSettledEvent(mockTx, 100n);
 
-    expect(result).toEqual({ grantedCount: 0, totalGrantedAmount: 0n });
-    expect(betFindMany).not.toHaveBeenCalled();
-    expect(mileageGrantCreateMany).not.toHaveBeenCalled();
-    expect(userUpdate).not.toHaveBeenCalled();
+    expect(result).toEqual({ grantedCount: 2, totalGrantedAmount: 500n });
+    expect(mileageGrantCreateMany).toHaveBeenCalledWith({
+      data: [
+        { betId: 21n, userId: 10n, amount: 200n },
+        { betId: 22n, userId: 20n, amount: 300n },
+      ],
+    });
+    expect(userUpdate).toHaveBeenCalledWith({
+      where: { id: 10n },
+      data: { mileageBalance: { increment: 200n } },
+    });
+    expect(userUpdate).toHaveBeenCalledWith({
+      where: { id: 20n },
+      data: { mileageBalance: { increment: 300n } },
+    });
   });
 
   it('정상 정산 시 CONFIRMED 베팅에 10% 정수 절사(floor) 마일리지를 적립하고 동일 유저는 단일 합산 갱신한다', async () => {
@@ -59,7 +73,7 @@ describe('grantMileageForSettledEvent', () => {
       user: { update: userUpdate },
     } as unknown as Prisma.TransactionClient;
 
-    const result = await grantMileageForSettledEvent(mockTx, 100n, 4000n);
+    const result = await grantMileageForSettledEvent(mockTx, 100n);
 
     expect(result).toEqual({ grantedCount: 3, totalGrantedAmount: 705n });
 
@@ -108,7 +122,7 @@ describe('grantMileageForSettledEvent', () => {
       user: { update: userUpdate },
     } as unknown as Prisma.TransactionClient;
 
-    const result = await grantMileageForSettledEvent(mockTx, 100n, 3000n);
+    const result = await grantMileageForSettledEvent(mockTx, 100n);
 
     expect(result).toEqual({ grantedCount: 1, totalGrantedAmount: 200n });
 
@@ -140,7 +154,7 @@ describe('grantMileageForSettledEvent', () => {
       user: { update: userUpdate },
     } as unknown as Prisma.TransactionClient;
 
-    const result = await grantMileageForSettledEvent(mockTx, 100n, 1000n);
+    const result = await grantMileageForSettledEvent(mockTx, 100n);
 
     expect(result).toEqual({ grantedCount: 0, totalGrantedAmount: 0n });
     expect(mileageGrantCreateMany).not.toHaveBeenCalled();
@@ -162,7 +176,7 @@ describe('grantMileageForSettledEvent', () => {
       user: { update: userUpdate },
     } as unknown as Prisma.TransactionClient;
 
-    const result = await grantMileageForSettledEvent(mockTx, 100n, 1000n);
+    const result = await grantMileageForSettledEvent(mockTx, 100n);
 
     expect(result).toEqual({ grantedCount: 0, totalGrantedAmount: 0n });
     expect(mileageGrantFindMany).not.toHaveBeenCalled();

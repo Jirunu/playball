@@ -87,8 +87,8 @@ export async function handleEventSettled(
       },
     });
 
-    // 참여자 전원 마일리지 적립 (winnerPool <= 0n 가드는 mileage.ts 에 위임)
-    await grantMileageForSettledEvent(tx, eventRow.id, winnerPool);
+    // 참여자 전원 마일리지 적립 (적중자 0명이어도 포인트 지출이 발생했으므로 10% 적립)
+    await grantMileageForSettledEvent(tx, eventRow.id);
     return;
   }
 
@@ -125,7 +125,7 @@ export async function handleEventSettled(
   }
 
   // 5. 참여자 전원 마일리지 적립 (Slice 1.7.2)
-  await grantMileageForSettledEvent(tx, eventRow.id, winnerPool);
+  await grantMileageForSettledEvent(tx, eventRow.id);
 
   logger.log(
     `EventSettled 정산 완료: id=${eventRow.id}, winOption=${winningOptionIndex}, winnerBets=${winnerBets.length}, netPool=${netPool}`,
