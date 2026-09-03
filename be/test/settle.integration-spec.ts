@@ -1,50 +1,36 @@
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
-import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
-import {
-  CHAIN_PORT,
-  WATCHED_ADDRESSES,
-  type WatchedAddress,
-} from '../src/clients/chain/chain.port';
+import { ConfigModule } from '@nestjs/config';
 import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
 import { ReplayService } from '../src/indexer/replay/replay.service';
 import {
-  BETTOR_A,
-  BETTOR_B,
-  FIXTURE_CHAIN_ID,
+  CHAIN_PORT,
+  WATCHED_ADDRESSES,
+  type WatchedAddress,
+} from '../src/clients/chain/chain.port';
+import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import {
   MARKET_ADDRESS,
   eventCancelled,
   eventSettled,
 } from './fixtures/chain-events';
 
-/**
- * `EventSettled` · `EventCancelled` 정산 인덱서 핸들러 실 DB 통합 테스트 (S15P21A503-194).
- *
- * ## 확인할 것
- * 1. `EventSettled` 로그 수신 시 이벤트 상태가 SETTLED 로 전이되고 승리 옵션이 기록된다.
- * 2. 승리자 배당금(payoutAmount)이 정수 연산 순서대로 정확히 계산되고, 패배자는 0 으로 기록된다.
- * 3. dust 발생 시 버림(floor) 계산되어 컨트랙트 실제 수령액과 일치한다.
- * 4. `EventCancelled` 로그 수신 시 이벤트 상태가 CANCELLED 로 전이되고 모든 베팅에 원금이 환불된다.
- * 5. Replay 재구축 후에도 정산 상태와 배당금이 결정론적으로 보존된다.
- */
-
 const MARKET: readonly WatchedAddress[] = [
   { label: 'market', address: MARKET_ADDRESS },
 ];
+const FIXTURE_CHAIN_ID = 31337;
+const CHAIN_EVENT_ID = '901';
 
-const LOGIN_ID_1 = 'e2e-settle-user-1';
-const LOGIN_ID_2 = 'e2e-settle-user-2';
-const LOGIN_ID_3 = 'e2e-settle-user-3';
+const LOGIN_ID_1 = 'settle_user_1';
+const LOGIN_ID_2 = 'settle_user_2';
+const LOGIN_ID_3 = 'settle_user_3';
 
-const WALLET_1 = BETTOR_A;
-const WALLET_2 = BETTOR_B;
-const WALLET_3 = '0x3333333333333333333333333333333333333333';
+const WALLET_1 = '0xaaaa111111111111111111111111111111111111';
+const WALLET_2 = '0xbbbb222222222222222222222222222222222222';
+const WALLET_3 = '0xcccc333333333333333333333333333333333333';
 
-const CHAIN_EVENT_ID = '9194';
-
-describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
+describe('Settle Handlers Integration (Real DB: 5443)', () => {
   let indexer: IndexerService;
   let replay: ReplayService;
   let prisma: PrismaService;
@@ -87,6 +73,7 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
         walletAddress: WALLET_1.toLowerCase(),
         nickname: '정산유저1',
         pointBalance: 10000n,
+        mileageBalance: 0n,
         address: '서울시',
         email: 'user1-194@example.com',
         phone: '010-1111-0194',
@@ -102,6 +89,7 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
         walletAddress: WALLET_2.toLowerCase(),
         nickname: '정산유저2',
         pointBalance: 10000n,
+        mileageBalance: 0n,
         address: '서울시',
         email: 'user2-194@example.com',
         phone: '010-2222-0194',
@@ -117,6 +105,7 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
         walletAddress: WALLET_3.toLowerCase(),
         nickname: '정산유저3',
         pointBalance: 10000n,
+        mileageBalance: 0n,
         address: '서울시',
         email: 'user3-194@example.com',
         phone: '010-3333-0194',
@@ -128,19 +117,39 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
     const ev = await prisma.bettingEvent.create({
       data: {
         chainEventId: CHAIN_EVENT_ID,
-        category: 'KBO',
-        title: '정산 통합테스트 경기',
-        startsAt: new Date('2026-09-10T09:00:00.000Z'),
-        metadataHash: `0x${'1'.repeat(64)}`,
-        minBet: 100n,
-        maxBet: 10_000n,
-        closesAt: new Date('2026-09-10T08:00:00.000Z'),
+        category: 'BASEBALL',
+        title: '정산 통합 테스트 경기',
         status: 'OPEN',
+        startsAt: new Date('2026-09-10T09:00:00.000Z'),
+        closesAt: new Date('2026-09-10T08:50:00.000Z'),
+        options: {
+          create: [
+            {
+              optionIndex: 0,
+              label: '팀 A',
+              chainId: FIXTURE_CHAIN_ID,
+              txHash: `0x${'9'.repeat(64)}`,
+              logIndex: 0,
+              blockNumber: 1n,
+            },
+            {
+              optionIndex: 1,
+              label: '팀 B',
+              chainId: FIXTURE_CHAIN_ID,
+              txHash: `0x${'9'.repeat(64)}`,
+              logIndex: 1,
+              blockNumber: 1n,
+            },
+          ],
+        },
         createdBy: user1Id,
         chainId: FIXTURE_CHAIN_ID,
         txHash: `0x${'9'.repeat(64)}`,
         logIndex: 0,
         blockNumber: 1n,
+        metadataHash: `0x${'8'.repeat(64)}`,
+        minBet: 100n,
+        maxBet: 10000n,
       },
       select: { id: true },
     });
@@ -155,6 +164,13 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
   });
 
   async function cleanUp() {
+    await prisma.mileageGrant.deleteMany({
+      where: {
+        user: {
+          loginId: { in: [LOGIN_ID_1, LOGIN_ID_2, LOGIN_ID_3] },
+        },
+      },
+    });
     await prisma.bet.deleteMany({
       where: {
         user: {
@@ -182,8 +198,8 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
     await indexer.tick();
   }
 
-  it('EventSettled 로그를 처리하여 승리자 배당금을 산출하고 미적중자를 0 으로 확정한다', async () => {
-    // 1. 베팅 세팅: 유저 1은 옵션 0에 1,000, 유저 2는 옵션 0에 3,000, 유저 3은 옵션 1에 6,000
+  it('EventSettled 로그를 처리하여 배당금을 산출하고 마일리지를 적립하며, Replay 후에도 멱등성을 유지한다', async () => {
+    // 1. 유저 베팅 준비
     const bet1 = await prisma.bet.create({
       data: {
         eventId: eventRowId,
@@ -258,7 +274,31 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
     expect(b2.payoutAmount).toBe(7125n);
     expect(b3.payoutAmount).toBe(0n);
 
-    // 5. Replay 재구축 검증: run() 후에도 동일한 상태가 유지되는가
+    // 5. 검증: 마일리지 적립 (Slice 1.7.2)
+    // 참여자 전원에게 베팅액의 10% 적립
+    const u1 = await prisma.user.findUniqueOrThrow({ where: { id: user1Id } });
+    const u2 = await prisma.user.findUniqueOrThrow({ where: { id: user2Id } });
+    const u3 = await prisma.user.findUniqueOrThrow({ where: { id: user3Id } });
+
+    expect(u1.mileageBalance).toBe(100n); // 1000n * 10%
+    expect(u2.mileageBalance).toBe(300n); // 3000n * 10%
+    expect(u3.mileageBalance).toBe(600n); // 6000n * 10%
+
+    const grants = await prisma.mileageGrant.findMany({
+      where: {
+        userId: { in: [user1Id, user2Id, user3Id] },
+      },
+      orderBy: { id: 'asc' },
+    });
+    expect(grants).toHaveLength(3);
+    const g1 = grants.find((g) => g.userId === user1Id);
+    const g2 = grants.find((g) => g.userId === user2Id);
+    const g3 = grants.find((g) => g.userId === user3Id);
+    expect(g1?.amount).toBe(100n);
+    expect(g2?.amount).toBe(300n);
+    expect(g3?.amount).toBe(600n);
+
+    // 6. Replay 재구축 검증: run() 후에도 동일한 상태 및 마일리지 멱등성 유지
     await replay.run();
 
     const evReplayed = await prisma.bettingEvent.findUniqueOrThrow({
@@ -271,9 +311,70 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
       where: { id: bet1.id },
     });
     expect(b1Replayed.payoutAmount).toBe(2375n);
+
+    // Replay 후에도 마일리지가 중복 적립되지 않아야 함!
+    const u1Replayed = await prisma.user.findUniqueOrThrow({
+      where: { id: user1Id },
+    });
+    const u2Replayed = await prisma.user.findUniqueOrThrow({
+      where: { id: user2Id },
+    });
+    const u3Replayed = await prisma.user.findUniqueOrThrow({
+      where: { id: user3Id },
+    });
+
+    expect(u1Replayed.mileageBalance).toBe(100n);
+    expect(u2Replayed.mileageBalance).toBe(300n);
+    expect(u3Replayed.mileageBalance).toBe(600n);
+
+    const grantsReplayed = await prisma.mileageGrant.findMany({
+      where: {
+        userId: { in: [user1Id, user2Id, user3Id] },
+      },
+    });
+    expect(grantsReplayed).toHaveLength(3);
   });
 
-  it('EventCancelled 로그를 처리하여 모든 CONFIRMED 베팅에 원금을 전액 환불한다', async () => {
+  it('적중자 0명(winnerPool === 0n) 정산 시 원금을 전액 환불하고 마일리지는 적립하지 않는다', async () => {
+    const bet1 = await prisma.bet.create({
+      data: {
+        eventId: eventRowId,
+        userId: user1Id,
+        walletAddress: WALLET_1.toLowerCase(),
+        optionIndex: 0,
+        amount: 2000n,
+        nonce: '9301',
+        deadline: new Date('2026-09-10T08:00:00.000Z'),
+        signature: '0xnot-used',
+        status: 'CONFIRMED',
+      },
+      select: { id: true },
+    });
+
+    chain.emit(
+      eventSettled({
+        eventId: CHAIN_EVENT_ID,
+        winningOptionIndex: 1, // 옵션 1 승리이지만 베팅자는 옵션 0에만 있음
+        totalPool: 2000n,
+        winnerPool: 0n, // 적중자 0명
+        rake: 0n,
+      }),
+    );
+    await advanceAndTick();
+
+    const b1 = await prisma.bet.findUniqueOrThrow({ where: { id: bet1.id } });
+    expect(b1.payoutAmount).toBe(2000n); // 원금 전액 환불
+
+    const u1 = await prisma.user.findUniqueOrThrow({ where: { id: user1Id } });
+    expect(u1.mileageBalance).toBe(0n); // 원금 환불이므로 마일리지 미적립
+
+    const grants = await prisma.mileageGrant.findMany({
+      where: { userId: user1Id },
+    });
+    expect(grants).toHaveLength(0);
+  });
+
+  it('EventCancelled 로그를 처리하여 모든 CONFIRMED 베팅에 원금을 전액 환불하며 마일리지를 적립하지 않는다', async () => {
     const bet1 = await prisma.bet.create({
       data: {
         eventId: eventRowId,
@@ -318,5 +419,16 @@ describe('정산 및 배당금 산출 인덱서 핸들러 (통합)', () => {
 
     expect(b1.payoutAmount).toBe(2500n);
     expect(b2.payoutAmount).toBe(7500n);
+
+    // 취소 이벤트는 마일리지 미적립
+    const u1 = await prisma.user.findUniqueOrThrow({ where: { id: user1Id } });
+    const u2 = await prisma.user.findUniqueOrThrow({ where: { id: user2Id } });
+    expect(u1.mileageBalance).toBe(0n);
+    expect(u2.mileageBalance).toBe(0n);
+
+    const grants = await prisma.mileageGrant.findMany({
+      where: { userId: { in: [user1Id, user2Id] } },
+    });
+    expect(grants).toHaveLength(0);
   });
 });
