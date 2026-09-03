@@ -7,7 +7,6 @@ import { ROUTE_PATHS } from '@/app/routePaths'
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import { toCreateRequest } from '@/features/betting-events/api/adminBettingEventsApi'
 import {
-  EVENT_CATEGORIES,
   type CreateBettingEventResponse,
   type BettingEventForm,
 } from '@/features/betting-events/model/types'
@@ -26,7 +25,6 @@ type FormErrors = Partial<Record<keyof BettingEventForm | 'labels0' | 'labels1',
 /** 오류를 이 순서로 훑어 첫 번째 필드에 초점을 준다. 화면 배치 순서와 같다. */
 const FIELD_ORDER = [
   'title',
-  'category',
   'labels0',
   'labels1',
   'startsAtDate',
@@ -319,25 +317,10 @@ export default function AdminEventCreate() {
           {errors.title ? <p className="text-body-sm text-failed">{errors.title}</p> : null}
         </div>
 
-        <div className="space-y-2">
-          <label className={LABEL} htmlFor="event-category">
-            카테고리
-          </label>
-          <select
-            className={FIELD}
-            id="event-category"
-            onChange={(e) =>
-              update('category', e.currentTarget.value as BettingEventForm['category'])
-            }
-            value={form.category}
-          >
-            {EVENT_CATEGORIES.map((category) => (
-              <option key={category.value} value={category.value}>
-                {category.label}
-              </option>
-            ))}
-          </select>
-        </div>
+        <dl className="space-y-2">
+          <dt className={LABEL}>종목</dt>
+          <dd className="text-body text-navy">야구</dd>
+        </dl>
 
         <fieldset className="space-y-3">
           <legend className={LABEL}>팀 명</legend>
