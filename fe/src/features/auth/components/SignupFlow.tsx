@@ -44,42 +44,34 @@ export default function SignupFlow() {
   }
 
   return (
-    // 폼과 안내문이 섞인 화면이라 읽는 폭(720)을 쓴다 (design-system.md §4).
-    // max-w-xl(576) 은 문서보다도 좁아 단계 표시 4칸이 눌려 있었다.
-    <section className="mx-auto w-full max-w-read space-y-8" aria-labelledby="signup-heading">
-      <header className="space-y-3">
+    /*
+      단계 표시를 왼쪽 기둥으로 세우고 폼을 읽는 폭(720)에 둔다.
+      가로 4칸을 폼 위에 얹어 두면 스크롤과 함께 사라지고, 720px 안에서 눌린다.
+      옆에 세우면 콘텐츠 영역(1200)의 남는 가로를 쓰면서 진행 상황이 계속 보인다.
+      가운데 정렬하지 않는다 — 단계 기둥이 콘텐츠 영역 왼쪽 끝에 붙어야 폼과 함께
+      한 덩어리로 읽히고, 남는 가로는 오른쪽 여백으로 몰린다.
+    */
+    <section className="flex w-full items-start gap-8" aria-labelledby="signup-heading">
+      <nav aria-label="회원가입 진행 단계" className="sticky top-6 w-52 shrink-0 space-y-4">
         {/*
           id 를 "회원가입" 으로 옮겼다. 아래 제목은 1단계에서만 렌더되는데 aria-labelledby
           가 그것을 가리키면 2단계부터 이 영역의 이름이 사라진다.
         */}
-        <p className="text-sm font-medium text-slate-600" id="signup-heading">
+        <p className="text-body-sm font-medium text-n-400" id="signup-heading">
           회원가입
         </p>
 
-        {/*
-          제목과 부제목은 1단계에서만 보여준다. 2단계부터는 바로 아래 단계 제목이 무엇을
-          해야 하는지 말해 주므로, 같은 화면에서 두 번 안내하는 셈이 된다.
-        */}
-        {currentStep === 'information' ? (
-          <>
-            <h1 className="text-2xl font-semibold break-words">서비스 이용 정보를 입력해주세요</h1>
-            <p className="break-words text-slate-600">
-              정보 입력 후 지갑 연결과 서명 단계를 차례로 진행합니다.
-            </p>
-          </>
-        ) : null}
-      </header>
-
-      <nav aria-label="회원가입 진행 단계">
-        <ol className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        <ol className="space-y-1">
           {SIGNUP_STEPS.map((step, index) => (
             <li
               aria-current={currentStep === step ? 'step' : undefined}
-              // 색만으로 구분하지 않는다. 배경·테두리와 함께 굵기를 바꿔 색각 이상에서도 읽힌다.
-              className={`rounded-md border px-3 py-2 break-words ${
-                currentStep === step
-                  ? 'border-slate-900 bg-slate-900 font-medium text-white'
-                  : 'border-slate-200 bg-white'
+              // 색만으로 구분하지 않는다. 면과 굵기를 함께 바꿔 색각 이상에서도 읽힌다.
+              //
+              // 현재 단계를 라임이 아니라 navy 로 칠한다. 라임은 "다음에 무엇을 하면
+              // 되나" 라는 신호이고 단계 표시는 "지금 어디에 있나" 라는 구조 정보다 (§1).
+              // 둘 다 라임이면 화면에 라임 면이 둘이 되어 §7 을 어긴다.
+              className={`rounded-md px-3 py-2 text-body-sm break-words ${
+                currentStep === step ? 'bg-navy font-medium text-n-0' : 'text-n-400'
               }`}
               key={step}
             >
@@ -90,55 +82,70 @@ export default function SignupFlow() {
         </ol>
       </nav>
 
-      <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6">
+      <div className="w-read space-y-6">
+        {/*
+          제목과 부제목은 1단계에서만 보여준다. 2단계부터는 단계 제목이 무엇을 해야
+          하는지 말해 주므로, 같은 화면에서 두 번 안내하는 셈이 된다.
+        */}
         {currentStep === 'information' ? (
-          <SignupInformationStep
-            fields={SIGNUP_INFORMATION_FIELDS}
-            onChange={handleInformationChange}
-            onContinue={() => setCurrentStep('wallet')}
-            values={information}
-          />
+          <header className="space-y-2">
+            <h1 className="text-h1 break-words">서비스 이용 정보를 입력해주세요</h1>
+            <p className="break-words text-n-400">
+              정보 입력 후 지갑 연결과 서명 단계를 차례로 진행합니다.
+            </p>
+          </header>
         ) : null}
 
-        {currentStep === 'wallet' ? (
-          <SignupWalletStep
-            onBack={() => setCurrentStep('information')}
-            onConnected={handleWalletConnected}
-            onContinue={() => setCurrentStep('signature')}
-            walletAddress={walletAddress}
-          />
-        ) : null}
+        <div className="rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised">
+          {currentStep === 'information' ? (
+            <SignupInformationStep
+              fields={SIGNUP_INFORMATION_FIELDS}
+              onChange={handleInformationChange}
+              onContinue={() => setCurrentStep('wallet')}
+              values={information}
+            />
+          ) : null}
 
-        {currentStep === 'signature' ? (
-          <SignupSignatureStep
-            onBack={() => setCurrentStep('wallet')}
-            onContinue={() => setCurrentStep('submit')}
-            onSigned={setSignature}
-            signature={signature}
-            walletAddress={walletAddress}
-          />
-        ) : null}
+          {currentStep === 'wallet' ? (
+            <SignupWalletStep
+              onBack={() => setCurrentStep('information')}
+              onConnected={handleWalletConnected}
+              onContinue={() => setCurrentStep('signature')}
+              walletAddress={walletAddress}
+            />
+          ) : null}
 
-        {currentStep === 'submit' ? (
-          <SignupSubmitStep
-            information={information}
-            onBack={() => setCurrentStep('signature')}
-            onGoToStep={setCurrentStep}
-            signature={signature}
-            walletAddress={walletAddress}
-          />
-        ) : null}
+          {currentStep === 'signature' ? (
+            <SignupSignatureStep
+              onBack={() => setCurrentStep('wallet')}
+              onContinue={() => setCurrentStep('submit')}
+              onSigned={setSignature}
+              signature={signature}
+              walletAddress={walletAddress}
+            />
+          ) : null}
+
+          {currentStep === 'submit' ? (
+            <SignupSubmitStep
+              information={information}
+              onBack={() => setCurrentStep('signature')}
+              onGoToStep={setCurrentStep}
+              signature={signature}
+              walletAddress={walletAddress}
+            />
+          ) : null}
+        </div>
+
+        <p className="text-center text-body-sm text-n-400">
+          이미 계정이 있나요?{' '}
+          <Link
+            className="font-medium text-navy-l1 underline underline-offset-4 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+            to={ROUTE_PATHS.login}
+          >
+            로그인
+          </Link>
+        </p>
       </div>
-
-      <p className="text-center text-sm text-slate-600">
-        이미 계정이 있나요?{' '}
-        <Link
-          className="font-medium text-slate-900 underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2"
-          to={ROUTE_PATHS.login}
-        >
-          로그인
-        </Link>
-      </p>
     </section>
   )
 }

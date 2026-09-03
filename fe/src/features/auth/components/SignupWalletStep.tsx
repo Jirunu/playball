@@ -12,13 +12,9 @@ import {
   toChecksumAddress,
   type WalletStatus,
 } from '@/features/wallet'
+import { ACCENT_BUTTON, SECONDARY_BUTTON } from '@/features/auth/components/buttonStyles'
 
 const METAMASK_DOWNLOAD_URL = 'https://metamask.io/download/'
-
-const PRIMARY_BUTTON =
-  'w-full rounded-md bg-slate-900 px-4 py-2.5 font-medium text-white outline-none hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
-const SECONDARY_BUTTON =
-  'w-full rounded-md border border-slate-300 bg-white px-4 py-2.5 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
 
 type SignupWalletStepProps = {
   walletAddress: string | null
@@ -117,24 +113,59 @@ export default function SignupWalletStep({
 
   const errorMessage =
     error === null ? null : (
-      <p className="text-sm break-words text-red-700" role="alert">
+      <p className="text-body-sm break-words text-failed" role="alert">
         {error}
       </p>
     )
 
+  const isWrongNetwork =
+    status?.kind === 'CONNECTED' && chainId !== null && !isSupportedChain(chainId)
+
+  /*
+   * 상태마다 주 액션이 다르지만 화면에는 하나만 둔다 (§6: 화면당 accent 1개).
+   * 버튼을 상태 블록 안에 흩어 두면 되돌아가기와 같은 줄에 세울 수 없어, 여기서 하나로 고른다.
+   *
+   * 화살표는 **단계를 옮기는 버튼에만** 붙인다. "지갑 연결"·"네트워크 전환" 은 MetaMask
+   * 창을 띄우는 동작이지 다음 단계로 가는 것이 아니다 — 화살표를 붙이면 거짓말이 된다.
+   */
+  const primaryAction =
+    status?.kind === 'DISCONNECTED' ? (
+      <button className={ACCENT_BUTTON} disabled={isBusy} onClick={handleConnect} type="button">
+        {isBusy ? '연결하는 중…' : '지갑 연결'}
+      </button>
+    ) : isWrongNetwork ? (
+      <button
+        className={ACCENT_BUTTON}
+        disabled={isBusy}
+        onClick={handleSwitchNetwork}
+        type="button"
+      >
+        {isBusy ? '전환하는 중…' : `${targetChain.name} 으로 전환`}
+      </button>
+    ) : status?.kind === 'CONNECTED' ? (
+      <button
+        className={ACCENT_BUTTON}
+        disabled={isBusy || walletAddress === null}
+        onClick={onContinue}
+        type="button"
+      >
+        서명 <span aria-hidden="true">→</span>
+      </button>
+    ) : null
+
   return (
     <section className="space-y-4" aria-live="polite">
-      <h2 className="text-lg font-semibold break-words">MetaMask 지갑을 연결해주세요.</h2>
+      <h2 className="text-h3 break-words">MetaMask 지갑을 연결해주세요.</h2>
 
-      {status === null ? <p className="text-slate-600">지갑 상태를 확인하는 중입니다…</p> : null}
+      {status === null ? <p className="text-n-400">지갑 상태를 확인하는 중입니다…</p> : null}
 
       {status?.kind === 'NOT_INSTALLED' ? (
         <div className="space-y-3">
-          <p className="break-words text-slate-600">
+          <p className="break-words text-n-400">
             MetaMask 가 설치되어 있지 않습니다. 설치한 뒤 이 화면을 새로 고쳐 주세요.
           </p>
           <a
-            className="inline-block font-medium text-indigo-600 underline outline-none hover:text-indigo-700 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2"
+            className="inline-block font-medium text-navy-l1 underline outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
             href={METAMASK_DOWNLOAD_URL}
             rel="noreferrer noopener"
             target="_blank"
@@ -145,70 +176,41 @@ export default function SignupWalletStep({
       ) : null}
 
       {status?.kind === 'DISCONNECTED' ? (
-        <div className="space-y-3">
-          <p className="break-words text-slate-600">
-            가입에는 지갑 주소가 필요합니다. MetaMask 에서 사용할 계정을 선택해 주세요.
-          </p>
-          {errorMessage}
-          <button
-            className={PRIMARY_BUTTON}
-            disabled={isBusy}
-            onClick={handleConnect}
-            type="button"
-          >
-            {isBusy ? '연결하는 중…' : '지갑 연결'}
-          </button>
-        </div>
+        <p className="break-words text-n-400">
+          가입에는 지갑 주소가 필요합니다. MetaMask 에서 사용할 계정을 선택해 주세요.
+        </p>
       ) : null}
 
       {status?.kind === 'CONNECTED' ? (
         <div className="space-y-4">
           <div className="space-y-1">
-            <p className="text-sm font-medium">연결된 지갑 주소</p>
+            <p className="text-body-sm font-medium">연결된 지갑 주소</p>
             {/* 축약하지 않는다. 사용자가 자기 지갑이 맞는지 대조하는 화면이다. */}
-            <p className="rounded-md bg-slate-50 px-3 py-2 font-mono text-sm break-all">
+            <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
               {toChecksumAddress(status.address)}
             </p>
           </div>
 
-          {chainId !== null && !isSupportedChain(chainId) ? (
-            <div className="space-y-3">
-              <p className="break-words text-red-700">
-                지원하지 않는 네트워크에 연결되어 있습니다. {targetChain.name} 으로 전환해야 다음
-                단계로 갈 수 있습니다.
-              </p>
-              {errorMessage}
-              <button
-                className={PRIMARY_BUTTON}
-                disabled={isBusy}
-                onClick={handleSwitchNetwork}
-                type="button"
-              >
-                {isBusy ? '전환하는 중…' : `${targetChain.name} 으로 전환`}
-              </button>
-            </div>
+          {isWrongNetwork ? (
+            <p className="break-words text-failed">
+              지원하지 않는 네트워크에 연결되어 있습니다. {targetChain.name} 으로 전환해야 다음
+              단계로 갈 수 있습니다.
+            </p>
           ) : (
-            <div className="space-y-3">
-              <p className="break-words text-slate-600">
-                다음 서명 단계에서 지갑의 소유권을 인증합니다.
-              </p>
-              {errorMessage}
-              <button
-                className={PRIMARY_BUTTON}
-                disabled={isBusy || walletAddress === null}
-                onClick={onContinue}
-                type="button"
-              >
-                서명 단계로
-              </button>
-            </div>
+            <p className="break-words text-n-400">다음 서명 단계에서 지갑의 소유권을 인증합니다.</p>
           )}
         </div>
       ) : null}
 
-      <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
-        정보 입력으로 돌아가기
-      </button>
+      {errorMessage}
+
+      {/* 되돌아가기는 왼쪽 끝, 진행은 오른쪽 끝. 읽는 방향과 진행 방향이 같아진다. */}
+      <div className="flex justify-between gap-2">
+        <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
+          <span aria-hidden="true">←</span> 정보 입력
+        </button>
+        {primaryAction}
+      </div>
     </section>
   )
 }
