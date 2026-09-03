@@ -4,7 +4,7 @@
 
 | 도구 | 버전 | 확인 |
 |---|---|---|
-| Node.js | **22.x** | `node -v` |
+| Node.js | **22.18 이상의 22.x** | `node -v` |
 | pnpm | 10.x | `pnpm -v` |
 | Docker Desktop | WSL2 백엔드 | `docker -v` |
 | Git | — | `git -v` |
@@ -12,6 +12,11 @@
 ### Node 22 설치 (Windows)
 
 fnm(Fast Node Manager)을 권장합니다. `.nvmrc`를 읽어 폴더 진입 시 자동으로 버전을 전환해줍니다.
+
+> ⚠️ **22.18 이상**이어야 합니다. 기동 훅이 쓰는 `be/prisma/db-sync.mts`는 Node가 TypeScript를
+> 직접 실행하는 기능(22.18부터 기본 활성화)에 의존합니다. 더 낮은 22.x에서는 `pnpm dev`가
+> `SyntaxError: Unexpected token ':'`로 멈춥니다. `fnm install 22`는 최신 22.x를 설치하므로
+> 새로 세팅한다면 신경 쓸 것이 없습니다.
 
 ```powershell
 winget install Schniz.fnm
@@ -141,29 +146,49 @@ Error: You must set `datasource.shadowDatabaseUrl` in your `prisma.config.ts`
        if you want to diff a migrations directory.
 ```
 
-### 6. 마이그레이션 및 기동
+### 6. 기동
 
 ```powershell
-pnpm --filter be exec prisma migrate dev
 pnpm dev
 ```
 
-마이그레이션에서 `Datasource "db": PostgreSQL database "app" ... at "localhost:5442"`가 보이면 연결 성공입니다.
+마이그레이션을 따로 돌릴 필요가 없습니다. `pnpm dev`는 서버를 띄우기 전에 **미적용 마이그레이션 적용
+(`prisma migrate deploy`)과 Prisma Client 생성(`prisma generate`)을 먼저 수행합니다** (S15P21A503-272).
+`Datasource "db": PostgreSQL database "app" ... at "localhost:5442"`가 보이면 연결 성공입니다.
 
-### 7. 테스트 DB 준비 (최초 1회)
+DB 컨테이너가 꺼져 있으면 서버가 뜨기 전에 이렇게 멈춥니다. 3번으로 돌아가세요.
 
-통합 테스트는 `db-test`(**5443**)에 실제로 붙습니다. 테이블이 없으면 `The table public.demo_items does not exist`로 떨어집니다.
+```
+✖ DB 에 연결할 수 없다 — localhost:5442 (be/.env 의 DATABASE_URL)
+  컨테이너가 꺼져 있을 가능성이 높다. 먼저 실행:
 
-```powershell
-$env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
-pnpm --filter be exec prisma migrate deploy
+      pnpm infra:up
 ```
 
-이후 테스트는 `be/.env.test`가 알아서 5443을 가리킵니다.
+> **스키마를 직접 바꿀 때만** `migrate dev`를 씁니다. 새 마이그레이션 파일을 만드는 명령이라
+> 기동 훅에는 들어 있지 않습니다.
+>
+> ```powershell
+> pnpm migrate
+> ```
+
+### 7. 테스트
+
+통합·e2e 테스트는 `db-test`(**5443**)에 실제로 붙습니다. 이쪽도 `test:e2e` 앞에서 자동으로 맞춰지므로
+`$env:DATABASE_URL`을 손으로 넣을 필요가 없습니다.
 
 ```powershell
 pnpm test
 ```
+
+e2e만 돌릴 때도 마찬가지입니다.
+
+```powershell
+pnpm --filter be test:e2e
+```
+
+> `db-test`에는 볼륨이 없습니다. `pnpm infra:down`을 하면 테스트 DB의 테이블이 전부 사라지는데,
+> 다음 `test:e2e`가 알아서 다시 만듭니다.
 
 ### 8. 컨트랙트 테스트
 
