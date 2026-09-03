@@ -182,6 +182,8 @@ be/src/
 | `POST` | `/api/v1/auth/log-out` | **필요** | 로그아웃. `users.tokenVersion` 을 올려 **모든 기기**의 토큰을 무효화 (200) |
 | `GET` | `/api/v1/auth/session` | **필요** | 세션 조회. 로그인한 사용자 4필드. **비로그인은 401** — 프론트가 그것을 "로그인 안 됨" 으로 읽는다 |
 | `GET` | `/api/v1/me` | **필요** | 내 정보 조회. 회원정보·바인딩 지갑·잔액 2종 9필드. **잔액은 문자열, 지갑은 소문자** (S15P21A503-172) |
+| `GET` | `/api/v1/betting-events` | 공개 | 이벤트 목록. 전 상태를 최신순으로 (`?page=1&size=20&status=OPEN`). **`status` 는 저장값이 아니라 조회 시점의 판정값** — 화면 마감이 지난 `OPEN` 은 `CLOSED` 로 나온다. 화면 마감(`displayClosesAt`)을 함께 내려준다 (S15P21A503-179) |
+| `GET` | `/api/v1/admin/betting-events` | **관리자** | 위와 **응답이 완전히 같다.** 같은 서비스 메서드를 인가만 걸어 노출한다 — 관리자 화면과 사용자 화면을 별도 페이지·API 로 나눈 설계(S15P21A503-57)를 따른 것이고, 갈라질 때 이쪽 DTO 만 넓힌다 (S15P21A503-285) |
 | `POST` | `/api/v1/admin/betting-events` | **관리자** | 이벤트 생성. 대기소에 메타를 남기고 온체인 생성을 요청한 뒤 **즉시 응답**(201). 응답은 `chainId`·`txHash`·`nonce` 뿐 — **이벤트 번호는 채굴돼야 정해진다** (S15P21A503-177) |
 | `GET` | `/api/v1/admin/betting-events/pending` | **관리자** | 장기 잔류 대기 건. 대기소에 있는데 `betting_events` 에 짝이 없는 줄. **정상이면 비어 있다** (`?staleMinutes=10`) |
 
