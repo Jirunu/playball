@@ -1,4 +1,5 @@
 import { HttpStatus } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
 import { computeMetadataHash } from '@app/shared';
 import {
   AdminTxError,
@@ -7,6 +8,7 @@ import {
   type CreateEventParams,
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
+import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -93,12 +95,27 @@ class FakeAdminTx implements AdminTxPort {
   }
 }
 
+/** 로컬 기본값과 같은 여유 구간. `.env.example` 이 로컬 15 / Sepolia 60 이다. */
+const CLOSE_MARGIN_SECONDS = 15;
+
+/**
+ * `CLOSE_MARGIN_SECONDS` 하나만 답하는 설정 더블.
+ *
+ * 실제 `ConfigService` 를 세우려면 스키마 전체를 만족하는 env 를 짜야 하는데, 이 스펙이
+ * 보려는 것은 그 값 하나가 계산에 어떻게 쓰이는가다.
+ */
+const fakeConfig = {
+  get: () => CLOSE_MARGIN_SECONDS,
+} as unknown as ConfigService<Env, true>;
+
 type Mocks = {
   service: BettingEventsService;
   adminTx: FakeAdminTx;
   create: jest.Mock;
   deletePending: jest.Mock;
   update: jest.Mock;
+  findMany: jest.Mock;
+  count: jest.Mock;
 };
 
 function createService(): Mocks {
@@ -106,17 +123,22 @@ function createService(): Mocks {
   const deletePending = jest.fn().mockResolvedValue({ id: 1n });
   // 전송 성공 뒤 해시를 채우는 UPDATE (S15P21A503-271).
   const update = jest.fn().mockResolvedValue({ id: 1n });
+  const findMany = jest.fn().mockResolvedValue([]);
+  const count = jest.fn().mockResolvedValue(0);
   const prisma = {
     pendingEventMetadata: { create, delete: deletePending, update },
+    bettingEvent: { findMany, count },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
 
   return {
-    service: new BettingEventsService(prisma, adminTx),
+    service: new BettingEventsService(prisma, adminTx, fakeConfig),
     adminTx,
     create,
     deletePending,
     update,
+    findMany,
+    count,
   };
 }
 
@@ -350,7 +372,7 @@ describe('BettingEventsService.listStalePending', () => {
     } as unknown as PrismaService;
 
     return {
-      service: new BettingEventsService(prisma, new FakeAdminTx()),
+      service: new BettingEventsService(prisma, new FakeAdminTx(), fakeConfig),
       findManyPending,
     };
   }
@@ -411,5 +433,242 @@ describe('BettingEventsService.listStalePending', () => {
       }),
     );
     jest.useRealTimers();
+  });
+});
+
+/**
+ * 이벤트 목록 (S15P21A503-285).
+ *
+ * Prisma 는 여기서도 목이다. 확인하려는 것은 **어떤 조건으로 물었고 받은 행을 어떻게
+ * 바꿔 내보내는가**이고 그 둘 다 DB 없이 보인다. 실제 컬럼·가드·봉투는
+ * `be/test/admin-betting-events-list.e2e-spec.ts` 가 본다.
+ */
+
+const NOW = new Date('2026-09-05T00:00:00.000Z');
+
+type EventRow = {
+  id: bigint;
+  title: string;
+  description: string | null;
+  category: string;
+  status: string;
+  startsAt: Date;
+  closesAt: Date;
+  minBet: bigint;
+  maxBet: bigint;
+  createdAt: Date;
+  options: { optionIndex: number; label: string }[];
+};
+
+function eventRow(overrides: Partial<EventRow> = {}): EventRow {
+  return {
+    id: 12n,
+    title: TITLE,
+    description: null,
+    category: 'KBO',
+    status: 'OPEN',
+    startsAt: new Date('2026-09-05T09:30:00.000Z'),
+    closesAt: new Date('2026-09-05T09:00:00.000Z'),
+    minBet: 1000n,
+    maxBet: 100000n,
+    createdAt: new Date('2026-09-03T05:12:00.000Z'),
+    options: [
+      { optionIndex: 0, label: '두산 베어스' },
+      { optionIndex: 1, label: 'LG 트윈스' },
+    ],
+    ...overrides,
+  };
+}
+
+describe('BettingEventsService.listEvents', () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('화면 마감이 지난 OPEN 을 CLOSED 로 내려준다', async () => {
+    const { service, findMany, count } = createService();
+    // 화면 마감 = closesAt − 15초. 그 1초 뒤가 지금이 되도록 마감을 잡는다.
+    const closesAt = new Date(
+      NOW.getTime() + (CLOSE_MARGIN_SECONDS - 1) * 1000,
+    );
+    findMany.mockResolvedValue([eventRow({ status: 'OPEN', closesAt })]);
+    count.mockResolvedValue(1);
+
+    const page = await service.listEvents({});
+
+    expect(page.items[0]?.status).toBe('CLOSED');
+  });
+
+  it('화면 마감 전이면 OPEN 그대로다', async () => {
+    const { service, findMany, count } = createService();
+    const closesAt = new Date(
+      NOW.getTime() + (CLOSE_MARGIN_SECONDS + 1) * 1000,
+    );
+    findMany.mockResolvedValue([eventRow({ status: 'OPEN', closesAt })]);
+    count.mockResolvedValue(1);
+
+    const page = await service.listEvents({});
+
+    expect(page.items[0]?.status).toBe('OPEN');
+  });
+
+  // 이 둘은 시각이 아니라 체인 로그가 정한 결론이다. 마감이 아무리 지나도 뒤집히지 않는다.
+  it.each(['SETTLED', 'CANCELLED'])(
+    '마감이 지나도 %s 는 그대로 둔다',
+    async (status) => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        eventRow({ status, closesAt: new Date('2020-01-01T00:00:00.000Z') }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents({});
+
+      expect(page.items[0]?.status).toBe(status);
+    },
+  );
+
+  it('displayClosesAt 이 closesAt − CLOSE_MARGIN_SECONDS 다', async () => {
+    const { service, findMany, count } = createService();
+    const closesAt = new Date('2026-09-05T09:00:00.000Z');
+    findMany.mockResolvedValue([eventRow({ closesAt })]);
+    count.mockResolvedValue(1);
+
+    const page = await service.listEvents({});
+
+    expect(page.items[0]?.displayClosesAt).toBe('2026-09-05T08:59:45.000Z');
+  });
+
+  // 체인 값이 number 범위를 넘는다. 프론트 파서도 문자열로 검사한다.
+  it('id 와 금액을 문자열로 내보낸다', async () => {
+    const { service, findMany, count } = createService();
+    findMany.mockResolvedValue([
+      eventRow({ id: 9007199254740993n, minBet: 1000n, maxBet: 100000n }),
+    ]);
+    count.mockResolvedValue(1);
+
+    const page = await service.listEvents({});
+
+    expect(page.items[0]).toEqual(
+      expect.objectContaining({
+        id: '9007199254740993',
+        minBet: '1000',
+        maxBet: '100000',
+      }),
+    );
+  });
+
+  it('최신순으로 정렬하고 page 를 skip 으로 바꾼다', async () => {
+    const { service, findMany } = createService();
+
+    await service.listEvents({ page: 3, size: 20 });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: { createdAt: 'desc' },
+        skip: 40,
+        take: 20,
+      }),
+    );
+  });
+
+  it('기본값은 page 1 · size 20 이다', async () => {
+    const { service, findMany } = createService();
+
+    const page = await service.listEvents({});
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 0, take: 20 }),
+    );
+    expect(page).toEqual(expect.objectContaining({ page: 1, size: 20 }));
+  });
+
+  it('totalPages 를 올림으로 계산한다', async () => {
+    const { service, count } = createService();
+    count.mockResolvedValue(137);
+
+    const page = await service.listEvents({ size: 20 });
+
+    expect(page.totalElements).toBe(137);
+    expect(page.totalPages).toBe(7);
+  });
+
+  // 1로 두면 화면이 "1페이지 중 1페이지" 라면서 목록은 비어 있는 상태가 된다.
+  it('0건이면 totalPages 가 0 이다', async () => {
+    const { service, count } = createService();
+    count.mockResolvedValue(0);
+
+    const page = await service.listEvents({});
+
+    expect(page.totalPages).toBe(0);
+  });
+
+  it('status 를 안 주면 조건 없이 전 상태를 센다', async () => {
+    const { service, findMany, count } = createService();
+
+    await service.listEvents({});
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: {} }),
+    );
+    expect(count).toHaveBeenCalledWith({ where: {} });
+  });
+
+  // 필터가 저장값 기준이면 ?status=OPEN 결과에 CLOSED 항목이 섞인다.
+  it('status=OPEN 은 화면 마감 전인 것만 고른다', async () => {
+    const { service, findMany, count } = createService();
+    const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+
+    await service.listEvents({ status: 'OPEN' });
+
+    const where = { status: 'OPEN', closesAt: { gt: threshold } };
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(count).toHaveBeenCalledWith({ where });
+  });
+
+  it('status=CLOSED 는 마감 잡이 아직 안 닫은 행까지 포함한다', async () => {
+    const { service, findMany } = createService();
+    const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+
+    await service.listEvents({ status: 'CLOSED' });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: [
+            { status: 'CLOSED' },
+            { status: 'OPEN', closesAt: { lte: threshold } },
+          ],
+        },
+      }),
+    );
+  });
+
+  it.each(['SETTLED', 'CANCELLED'] as const)(
+    'status=%s 는 저장값 그대로 건다',
+    async (status) => {
+      const { service, findMany } = createService();
+
+      await service.listEvents({ status });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { status } }),
+      );
+    },
+  );
+
+  it('선택지를 번호 오름차순으로 요청한다', async () => {
+    const { service, findMany } = createService();
+
+    await service.listEvents({});
+
+    const [args] = findMany.mock.calls[0] as [
+      { select: { options: { orderBy: unknown } } },
+    ];
+    expect(args.select.options.orderBy).toEqual({ optionIndex: 'asc' });
   });
 });
