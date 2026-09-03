@@ -115,7 +115,9 @@ describe('mapEthersError', () => {
 // 왜 이 파일이 contracts/ 를 읽나 — 런타임이 아니라 **테스트 시점**이다.
 // 백엔드 이미지에는 contracts/ 가 없고 어댑터는 여전히 ADMIN_FUNCTIONS 만 들고 돈다.
 // rpc-chain.adapter.spec.ts 가 deployments/31337.json 을 읽는 것과 같은 방식이다.
-// .gitlab-ci.yml 의 changes: 에 contracts/** 가 있어 컨트랙트만 바뀌어도 이 잡이 돈다.
+//
+// ⚠️ 컨트랙트만 바뀐 커밋에서는 이 검사가 CI 에서 돌지 않는다 —
+// rpc-chain.adapter.spec.ts 의 같은 경고 참고 (S15P21A503-267).
 //
 // 읽는 파일이 abi/ 인 이유 (deployments/ 가 아닌 이유):
 //   abi/<Contract>.json        계약 정의.  주소 없음. hardhat compile 만으로 생성된다

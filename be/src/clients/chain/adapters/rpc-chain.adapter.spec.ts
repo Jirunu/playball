@@ -140,8 +140,13 @@ describe('감시 이벤트 선언', () => {
 // **에러 없이** 한 건도 못 받는 상태가 된다. 여기서 그 틈을 막는다.
 //
 // 런타임이 아니라 테스트 시점 import 다. 어댑터는 여전히 조각만 들고 돌고,
-// 백엔드 이미지에 contracts/ 는 없다. .gitlab-ci.yml 의 changes: 에 contracts/** 가
-// 있어 컨트랙트만 바뀌어도 이 잡이 돈다.
+// 백엔드 이미지에 contracts/ 는 없다.
+//
+// ⚠️ **컨트랙트만 바뀐 커밋에서는 이 검사가 CI 에서 돌지 않는다** (S15P21A503-267).
+// GitLab CI 시절에는 `.gitlab-ci.yml` 의 changes: 에 contracts/**/* 가 있어 돌았지만
+// (S15P21A503-261), Jenkins 로 이관하면서 infra/jenkins/has-changes.sh 의 be 패턴에
+// contracts/ 가 없어 be-ci 가 깨어나지 않는다. 그 커밋은 contracts-ci 만 돈다.
+// 인계: S15P21A503-245 코멘트의 구멍 E.
 describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () => {
   function committed(name: 'PredictionMarket' | 'PointToken'): Interface {
     const path = join(__dirname, `../../../../../contracts/abi/${name}.json`);
