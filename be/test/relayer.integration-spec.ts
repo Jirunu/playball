@@ -32,6 +32,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
               RELAYER_BATCH_SIZE: '2',
               RELAYER_MAX_WAIT_MS: '5000',
               RELAYER_EXPIRY_MARGIN_SECONDS: '10',
+              CLOSE_MARGIN_SECONDS: '15',
             }),
         }),
         PrismaModule,
@@ -99,7 +100,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
               label: '팀 B',
               chainId: 31337,
               txHash: '0xeventcreate001',
-              logIndex: 1,
+              logIndex: 0,
               blockNumber: 100n,
             },
           ],
@@ -114,98 +115,72 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     await prisma.$disconnect();
   });
 
-  beforeEach(async () => {
-    await prisma.bet.deleteMany({
-      where: {
-        OR: [
-          {
-            walletAddress: {
-              in: [TEST_WALLET, '0x2222222222222222222222222222222222222222'],
-            },
-          },
-          { user: { loginId: { startsWith: TEST_USER_LOGIN } } },
-        ],
-      },
-    });
-    await prisma.txBatch.deleteMany({});
-    await prisma.user.deleteMany({
-      where: {
-        loginId: { not: TEST_USER_LOGIN, startsWith: TEST_USER_LOGIN },
-      },
-    });
-    mockRelayerTx.calls.length = 0;
-  });
-
   async function cleanUp() {
     await prisma.bet.deleteMany({
       where: {
         OR: [
+          { walletAddress: TEST_WALLET },
+          { user: { loginId: { in: [TEST_USER_LOGIN, 'relayer-user-2'] } } },
+          {
+            event: {
+              chainEventId: { in: [TEST_CHAIN_EVENT_ID, '999902', '999903'] },
+            },
+          },
+        ],
+      },
+    });
+    await prisma.txBatch.deleteMany({
+      where: { chainId: 31337 },
+    });
+    await prisma.bettingOption.deleteMany({
+      where: {
+        event: {
+          chainEventId: { in: [TEST_CHAIN_EVENT_ID, '999902', '999903'] },
+        },
+      },
+    });
+    await prisma.bettingEvent.deleteMany({
+      where: {
+        chainEventId: { in: [TEST_CHAIN_EVENT_ID, '999902', '999903'] },
+      },
+    });
+    await prisma.user.deleteMany({
+      where: {
+        OR: [
+          { loginId: { in: [TEST_USER_LOGIN, 'relayer-user-2'] } },
           {
             walletAddress: {
               in: [TEST_WALLET, '0x2222222222222222222222222222222222222222'],
             },
           },
-          { user: { loginId: { startsWith: TEST_USER_LOGIN } } },
+          { email: { in: ['relayer@example.com', 'user2@example.com'] } },
+          { nickname: { in: ['RelayerTester', 'UserTwo'] } },
         ],
       },
     });
-    await prisma.txBatch.deleteMany({});
-    await prisma.bettingOption.deleteMany({
-      where: { event: { chainEventId: TEST_CHAIN_EVENT_ID } },
-    });
-    await prisma.bettingEvent.deleteMany({
-      where: { chainEventId: TEST_CHAIN_EVENT_ID },
-    });
-    await prisma.user.deleteMany({
-      where: { loginId: { startsWith: TEST_USER_LOGIN } },
-    });
   }
 
-  it('만료 임박(10초 이내) 베팅은 REJECTED 처리하고 포인트를 복구한다', async () => {
-    const now = new Date('2026-09-03T12:00:00.000Z');
-
-    // 유저 초기 잔액 10000
-    await prisma.user.update({
-      where: { id: testUserId },
-      data: { pointBalance: 10000n },
+  beforeEach(async () => {
+    // 각 테스트 전 잔여 베팅 및 배치 청소
+    await prisma.bet.deleteMany({
+      where: { eventId: testEventId },
     });
-
-    // 5초 뒤 만료되는 베팅 생성 (10초 마진 내)
-    const bet = await prisma.bet.create({
-      data: {
-        eventId: testEventId,
-        walletAddress: TEST_WALLET,
-        userId: testUserId,
-        optionIndex: 0,
-        amount: 3000n,
-        status: 'QUEUED',
-        signature: '0xdeadlinesig',
-        nonce: '70001',
-        deadline: new Date('2026-09-03T12:00:05.000Z'),
-      },
+    await prisma.txBatch.deleteMany({
+      where: { chainId: 31337 },
     });
-
-    const res = await relayerService.processBatches(now);
-
-    expect(res.expiredCount).toBe(1);
-
-    const updatedBet = await prisma.bet.findUnique({
-      where: { id: bet.id },
-    });
-    expect(updatedBet?.status).toBe('REJECTED');
-    expect(updatedBet?.failReason).toBe('DEADLINE_EXPIRED');
-
-    const updatedUser = await prisma.user.findUnique({
-      where: { id: testUserId },
-    });
-    expect(updatedUser?.pointBalance).toBe(13000n); // 10000 + 3000 복구
   });
 
-  it('건수 조건(2건) 충족 시 즉시 배치를 생성하고 SUBMITTED 로 전이한다', async () => {
-    const now = new Date('2026-09-03T12:00:01.000Z');
+  it('만료 임박(10초 이내) 대기 건을 거절(REJECTED)하고 포인트를 복구한다', async () => {
+    const now = new Date('2026-09-03T12:00:00.000Z');
+    const initialBalance = 10000n;
 
-    // 2건 생성 (시간은 1초 전 생성으로 maxWaitMs 5초 미달이지만 건수 도달)
-    await prisma.bet.create({
+    // 포인트 1000 차감 상태 (선반영)
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: { pointBalance: initialBalance - 1000n },
+    });
+
+    const bet = await prisma.bet.create({
       data: {
         eventId: testEventId,
         walletAddress: TEST_WALLET,
@@ -215,39 +190,73 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         status: 'QUEUED',
         signature: '0xsig1',
         nonce: '80001',
-        deadline: new Date('2026-09-03T13:00:00.000Z'),
-        createdAt: new Date('2026-09-03T12:00:00.000Z'),
+        deadline: new Date('2026-09-03T12:00:05.000Z'), // now + 5s (10s margin 이내)
+        createdAt: new Date('2026-09-03T11:59:50.000Z'),
       },
     });
 
-    // 다른 지갑 바인딩 임시 유저
+    const res = await relayerService.processBatches(now);
+
+    expect(res.expiredCount).toBe(1);
+
+    // 베팅 행 검증
+    const updatedBet = await prisma.bet.findUnique({
+      where: { id: bet.id },
+    });
+    expect(updatedBet?.status).toBe('REJECTED');
+    expect(updatedBet?.failReason).toBe('DEADLINE_EXPIRED');
+
+    // 유저 잔액 복구 검증
+    const updatedUser = await prisma.user.findUnique({
+      where: { id: testUserId },
+    });
+    expect(updatedUser?.pointBalance).toBe(initialBalance);
+  });
+
+  it('건수 조건(2건) 도달 시 즉시 배치를 편성하고 SUBMITTED로 갱신한다', async () => {
+    const now = new Date('2026-09-03T12:00:00.000Z');
+
     const user2 = await prisma.user.create({
       data: {
-        loginId: `${TEST_USER_LOGIN}-2`,
+        loginId: 'relayer-user-2',
         passwordHash: 'dummy',
-        nickname: 'RelayerTester2',
+        nickname: 'UserTwo',
         role: 'USER',
         walletAddress: '0x2222222222222222222222222222222222222222',
         pointBalance: 5000n,
         address: '서울시 서초구',
         email: 'user2@example.com',
-        phone: '01022223333',
+        phone: '01087654321',
       },
     });
 
-    await prisma.bet.create({
-      data: {
-        eventId: testEventId,
-        walletAddress: user2.walletAddress,
-        userId: user2.id,
-        optionIndex: 1,
-        amount: 2000n,
-        status: 'QUEUED',
-        signature: '0xsig2',
-        nonce: '80002',
-        deadline: new Date('2026-09-03T13:00:00.000Z'),
-        createdAt: new Date('2026-09-03T12:00:00.000Z'),
-      },
+    await prisma.bet.createMany({
+      data: [
+        {
+          eventId: testEventId,
+          walletAddress: TEST_WALLET,
+          userId: testUserId,
+          optionIndex: 0,
+          amount: 500n,
+          status: 'QUEUED',
+          signature: '0xsig1',
+          nonce: '90001',
+          deadline: new Date('2026-09-03T13:00:00.000Z'),
+          createdAt: now,
+        },
+        {
+          eventId: testEventId,
+          walletAddress: user2.walletAddress,
+          userId: user2.id,
+          optionIndex: 1,
+          amount: 500n,
+          status: 'QUEUED',
+          signature: '0xsig2',
+          nonce: '90002',
+          deadline: new Date('2026-09-03T13:00:00.000Z'),
+          createdAt: now,
+        },
+      ],
     });
 
     const res = await relayerService.processBatches(now);
@@ -339,5 +348,93 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     });
     expect(restoredBet?.status).toBe('QUEUED');
     expect(restoredBet?.batchId).toBeNull();
+  });
+
+  it('화면 마감 시각(closesAt - 15s)에 도달한 OPEN 이벤트를 CLOSED로 전이한다', async () => {
+    const now = new Date('2026-09-03T12:00:00.000Z');
+
+    const closingEvent = await prisma.bettingEvent.create({
+      data: {
+        chainEventId: '999902',
+        metadataHash: '0x' + 'cd'.repeat(32),
+        title: '마감 임박 경기',
+        category: 'KBO',
+        status: 'OPEN',
+        startsAt: new Date('2026-09-03T11:00:00.000Z'),
+        closesAt: new Date('2026-09-03T12:00:10.000Z'), // now + 10s (마진 15s 이내 도달)
+        minBet: 100n,
+        maxBet: 10000n,
+        createdBy: testUserId,
+        chainId: 31337,
+        txHash: '0xeventcreate002',
+        logIndex: 0,
+        blockNumber: 101n,
+      },
+    });
+
+    const res = await relayerService.processBatches(now);
+
+    expect(res.closedEventCount).toBeGreaterThanOrEqual(1);
+
+    const updatedEvent = await prisma.bettingEvent.findUnique({
+      where: { id: closingEvent.id },
+    });
+    expect(updatedEvent?.status).toBe('CLOSED');
+  });
+
+  it('마감된 이벤트(CLOSED)의 대기 건은 조건(시간/건수)을 무시하고 즉시 강제 제출된다', async () => {
+    const now = new Date('2026-09-03T12:00:00.000Z');
+
+    // 이미 CLOSED 상태인 이벤트
+    const closedEvent = await prisma.bettingEvent.create({
+      data: {
+        chainEventId: '999903',
+        metadataHash: '0x' + 'ef'.repeat(32),
+        title: '이미 마감된 경기',
+        category: 'KBO',
+        status: 'CLOSED',
+        startsAt: new Date('2026-09-03T11:00:00.000Z'),
+        closesAt: new Date('2026-09-03T12:00:05.000Z'),
+        minBet: 100n,
+        maxBet: 10000n,
+        createdBy: testUserId,
+        chainId: 31337,
+        txHash: '0xeventcreate003',
+        logIndex: 0,
+        blockNumber: 102n,
+      },
+    });
+
+    // 방금 막 생성된 단 1건의 베팅 (대기시간 0초)
+    const bet = await prisma.bet.create({
+      data: {
+        eventId: closedEvent.id,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 500n,
+        status: 'QUEUED',
+        signature: '0xsig-flush-1',
+        nonce: '70001',
+        deadline: new Date('2026-09-03T12:05:00.000Z'),
+        createdAt: now,
+      },
+    });
+
+    const res = await relayerService.processBatches(now);
+
+    expect(res.forcedBatchCount).toBe(1);
+    expect(res.forcedItemCount).toBe(1);
+
+    const updatedBet = await prisma.bet.findUnique({
+      where: { id: bet.id },
+    });
+    expect(updatedBet?.batchId).toBeDefined();
+
+    const batch = await prisma.txBatch.findUnique({
+      where: { id: updatedBet!.batchId! },
+    });
+    expect(batch?.status).toBe('SUBMITTED');
+    expect(batch?.itemCount).toBe(1);
   });
 });

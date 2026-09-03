@@ -10,6 +10,9 @@ import {
 
 export interface ProcessBatchResult {
   expiredCount: number;
+  closedEventCount: number;
+  forcedBatchCount: number;
+  forcedItemCount: number;
   submittedBatchId: bigint | null;
   submittedItemCount: number;
   failedBatchId: bigint | null;
@@ -23,6 +26,7 @@ export class RelayerService {
   private readonly batchSize: number;
   private readonly maxWaitMs: number;
   private readonly expiryMarginSeconds: number;
+  private readonly closeMarginSeconds: number;
   private readonly chainId: number;
 
   constructor(
@@ -36,19 +40,26 @@ export class RelayerService {
       'RELAYER_EXPIRY_MARGIN_SECONDS',
       { infer: true },
     );
+    this.closeMarginSeconds = this.config.get('CLOSE_MARGIN_SECONDS', {
+      infer: true,
+    });
     this.chainId = this.config.get('CHAIN_ID', { infer: true });
   }
 
   /**
    * 릴레이어 1회 수행 단위.
-   * 1. 만료 건 거절 및 환불 처리
-   * 2. 대기 건 편성 조건 검사 (건수 or 경과시간)
-   * 3. 배치 생성 및 트랜잭션 전송 (실패 시 재편성 롤백)
+   * 1. 만료 건 거절 및 환불 처리 (expireStaleBets)
+   * 2. 화면 마감 도달 이벤트 CLOSED 전이 (closeExpiredEvents)
+   * 3. 마감된 이벤트 잔여 건 즉시 연속 강제 플러시 (drainClosedEventsBatches)
+   * 4. 일반 대기 건 편성 조건 검사 및 전송 (planAndSubmitBatch)
    */
   async processBatches(now: Date = new Date()): Promise<ProcessBatchResult> {
     if (this.isProcessing) {
       return {
         expiredCount: 0,
+        closedEventCount: 0,
+        forcedBatchCount: 0,
+        forcedItemCount: 0,
         submittedBatchId: null,
         submittedItemCount: 0,
         failedBatchId: null,
@@ -58,11 +69,27 @@ export class RelayerService {
     this.isProcessing = true;
     try {
       const expiredCount = await this.expireStaleBets(now);
-      const batchResult = await this.planAndSubmitBatch(now);
+      const closedEventCount = await this.closeExpiredEvents(now);
+      const drainResult = await this.drainClosedEventsBatches();
+
+      let batchResult = {
+        submittedBatchId: null as bigint | null,
+        submittedItemCount: 0,
+        failedBatchId: null as bigint | null,
+      };
+
+      if (!drainResult.failedBatchId) {
+        batchResult = await this.planAndSubmitBatch(now);
+      }
 
       return {
         expiredCount,
-        ...batchResult,
+        closedEventCount,
+        forcedBatchCount: drainResult.forcedBatchCount,
+        forcedItemCount: drainResult.forcedItemCount,
+        submittedBatchId: batchResult.submittedBatchId,
+        submittedItemCount: batchResult.submittedItemCount,
+        failedBatchId: drainResult.failedBatchId ?? batchResult.failedBatchId,
       };
     } finally {
       this.isProcessing = false;
@@ -121,7 +148,113 @@ export class RelayerService {
   }
 
   /**
-   * 대기 중인 베팅을 조회하여 조건에 맞으면 배치를 생성하고 온체인으로 전송한다.
+   * 화면 마감 시각(closesAt - CLOSE_MARGIN_SECONDS)에 도달한 OPEN 이벤트를 CLOSED 상태로 전이한다.
+   */
+  private async closeExpiredEvents(now: Date): Promise<number> {
+    const closingThreshold = new Date(
+      now.getTime() + this.closeMarginSeconds * 1000,
+    );
+
+    const openEventsToClose = await this.prisma.bettingEvent.findMany({
+      where: {
+        status: 'OPEN',
+        closesAt: { lte: closingThreshold },
+      },
+      select: {
+        id: true,
+        chainEventId: true,
+        title: true,
+      },
+    });
+
+    if (openEventsToClose.length === 0) {
+      return 0;
+    }
+
+    const eventIds = openEventsToClose.map((e) => e.id);
+    const updateRes = await this.prisma.bettingEvent.updateMany({
+      where: {
+        id: { in: eventIds },
+        status: 'OPEN',
+      },
+      data: {
+        status: 'CLOSED',
+      },
+    });
+
+    for (const event of openEventsToClose) {
+      this.logger.log(
+        `베팅 이벤트 화면 마감 전이: eventId=${event.id}, chainEventId=${event.chainEventId}, title="${event.title}"`,
+      );
+    }
+
+    return updateRes.count;
+  }
+
+  /**
+   * 마감된 이벤트(CLOSED)에 속한 대기 베팅을 조건(건수/시간) 무시하고 0건이 될 때까지 즉시 연속 제출한다 (Drain).
+   */
+  private async drainClosedEventsBatches(): Promise<{
+    forcedBatchCount: number;
+    forcedItemCount: number;
+    failedBatchId: bigint | null;
+  }> {
+    let forcedBatchCount = 0;
+    let forcedItemCount = 0;
+    let failedBatchId: bigint | null = null;
+
+    const MAX_DRAIN_ITERATIONS = 50;
+    let iterations = 0;
+
+    while (iterations < MAX_DRAIN_ITERATIONS) {
+      iterations++;
+
+      const closedEventBets = await this.prisma.bet.findMany({
+        where: {
+          status: 'QUEUED',
+          batchId: null,
+          event: {
+            status: 'CLOSED',
+          },
+        },
+        include: {
+          event: {
+            select: {
+              chainEventId: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: this.batchSize,
+      });
+
+      if (closedEventBets.length === 0) {
+        break;
+      }
+
+      this.logger.log(
+        `마감 이벤트 잔여 베팅 강제 제출 (Force Flush): count=${closedEventBets.length}`,
+      );
+
+      const submitRes = await this.buildAndSubmitBatch(closedEventBets);
+      if (submitRes.success) {
+        forcedBatchCount++;
+        forcedItemCount += submitRes.itemCount;
+      } else {
+        failedBatchId = submitRes.batchId;
+        break; // 실패 시 무한 루프 방지를 위해 드레인 중단 후 다음 틱에 재시도
+      }
+    }
+
+    return {
+      forcedBatchCount,
+      forcedItemCount,
+      failedBatchId,
+    };
+  }
+
+  /**
+   * 열려 있는 이벤트(OPEN)의 대기 베팅을 조회하여 조건에 맞으면 배치를 생성하고 온체인으로 전송한다.
    */
   private async planAndSubmitBatch(now: Date): Promise<{
     submittedBatchId: bigint | null;
@@ -132,6 +265,9 @@ export class RelayerService {
       where: {
         status: 'QUEUED',
         batchId: null,
+        event: {
+          status: 'OPEN',
+        },
       },
       include: {
         event: {
@@ -165,7 +301,42 @@ export class RelayerService {
       };
     }
 
-    const betIds = queuedBets.map((b) => b.id);
+    const submitRes = await this.buildAndSubmitBatch(queuedBets);
+    if (submitRes.success) {
+      return {
+        submittedBatchId: submitRes.batchId,
+        submittedItemCount: submitRes.itemCount,
+        failedBatchId: null,
+      };
+    } else {
+      return {
+        submittedBatchId: null,
+        submittedItemCount: 0,
+        failedBatchId: submitRes.batchId,
+      };
+    }
+  }
+
+  /**
+   * 베팅 목록으로부터 TxBatch 생성 및 트랜잭션 전송 (실패 시 FAILED 및 롤백)
+   */
+  private async buildAndSubmitBatch(
+    bets: Array<{
+      id: bigint;
+      walletAddress: string;
+      optionIndex: number;
+      amount: bigint;
+      nonce: string;
+      deadline: Date;
+      signature: string;
+      event: { chainEventId: string };
+    }>,
+  ): Promise<{
+    batchId: bigint;
+    success: boolean;
+    itemCount: number;
+  }> {
+    const betIds = bets.map((b) => b.id);
 
     // 1단계: TxBatch 생성 및 대상 베팅에 batchId 바인딩
     const batch = await this.prisma.$transaction(async (tx) => {
@@ -173,7 +344,7 @@ export class RelayerService {
         data: {
           status: 'BUILDING',
           chainId: this.chainId,
-          itemCount: queuedBets.length,
+          itemCount: bets.length,
         },
       });
 
@@ -191,7 +362,7 @@ export class RelayerService {
       return createdBatch;
     });
 
-    const requests: PlaceBetParam[] = queuedBets.map((b) => ({
+    const requests: PlaceBetParam[] = bets.map((b) => ({
       eventId: BigInt(b.event.chainEventId),
       bettor: b.walletAddress,
       optionIndex: b.optionIndex,
@@ -215,13 +386,13 @@ export class RelayerService {
       });
 
       this.logger.log(
-        `배치 전송 성공: batchId=${batch.id}, txHash=${sent.txHash}, itemCount=${queuedBets.length}`,
+        `배치 전송 성공: batchId=${batch.id}, txHash=${sent.txHash}, itemCount=${bets.length}`,
       );
 
       return {
-        submittedBatchId: batch.id,
-        submittedItemCount: queuedBets.length,
-        failedBatchId: null,
+        batchId: batch.id,
+        success: true,
+        itemCount: bets.length,
       };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -252,9 +423,9 @@ export class RelayerService {
       );
 
       return {
-        submittedBatchId: null,
-        submittedItemCount: 0,
-        failedBatchId: batch.id,
+        batchId: batch.id,
+        success: false,
+        itemCount: 0,
       };
     }
   }
