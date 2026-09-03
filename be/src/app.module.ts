@@ -11,6 +11,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { BettingEventsModule } from './modules/betting-events/betting-events.module';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { UsersModule } from './modules/users/users.module';
+import { RelayerModule } from './relayer/relayer.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { UsersModule } from './modules/users/users.module';
     UsersModule,
     BettingEventsModule,
     IndexerModule,
+    RelayerModule,
     PrismaModule,
     ConfigModule.forRoot({
       isGlobal: true,

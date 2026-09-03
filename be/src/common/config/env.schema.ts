@@ -37,6 +37,10 @@ export const envSchema = z
     CHAIN_CONFIRMATIONS: z.coerce.number().int().min(0).default(5),
     INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
     INDEXER_BATCH_BLOCKS: z.coerce.number().int().min(1).default(500),
+    RELAYER_POLL_MS: z.coerce.number().int().min(500).default(3000),
+    RELAYER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
+    RELAYER_MAX_WAIT_MS: z.coerce.number().int().min(500).default(5000),
+    RELAYER_EXPIRY_MARGIN_SECONDS: z.coerce.number().int().min(0).default(10),
     // 화면 마감 = closesAt − 이 값(초). 접수는 화면 마감까지만 받고, 그 시점에 남은 대기 건을
     // 강제 제출한다. 배치가 체인에 도착할 때 아직 closesAt 이전이므로 정상 수용된다.
     //
