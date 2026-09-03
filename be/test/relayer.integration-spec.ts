@@ -26,18 +26,9 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
       imports: [
         ConfigModule.forRoot({
           isGlobal: true,
-          ignoreEnvFile: true,
-          validate: () =>
+          validate: (c) =>
             envSchema.parse({
-              NODE_ENV: 'test',
-              DATABASE_URL: 'postgresql://test:test@localhost:5443/app_test',
-              CHAIN_ADAPTER: 'mock',
-              CHAIN_ID: '31337',
-              CLOSE_MARGIN_SECONDS: '15',
-              WALLET_CHALLENGE_SECRET:
-                'test-only-wallet-challenge-secret-not-a-real-value',
-              JWT_SECRET: 'test-only-jwt-secret-not-a-real-value-do-not-reuse',
-              AI_ADAPTER: 'fallback',
+              ...c,
               RELAYER_BATCH_SIZE: '2',
               RELAYER_MAX_WAIT_MS: '5000',
               RELAYER_EXPIRY_MARGIN_SECONDS: '10',
