@@ -8,10 +8,7 @@ import {
 } from '../src/clients/chain/chain.port';
 import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
-import {
-  handleBetPlaced,
-  handleBetRejected,
-} from '../src/indexer/handlers/bet';
+import { handleBetRejected } from '../src/indexer/handlers/bet';
 import { IndexerService } from '../src/indexer/indexer.service';
 import { ReplayService } from '../src/indexer/replay/replay.service';
 import {
@@ -62,6 +59,13 @@ const AMOUNT = 300n;
 const NONCE = '1001';
 /** 접수 때 이미 깎인 뒤의 잔액. 거절되면 여기에 AMOUNT 가 돌아온다. */
 const BALANCE_AFTER_DEDUCTION = 700n;
+/**
+ * AI 콘텐츠 정리용 전용 타입.
+ *
+ * `ai_contents.eventId` 는 `ON DELETE SET NULL` 이라 연결이 끊긴 뒤에는 `event` 관계로
+ * 찾을 수 없다. 시드와 겹치지 않는 타입을 열쇠로 둬야 정리가 확실하다.
+ */
+const AI_TYPE = 'E2E263_SUMMARY';
 
 describe('베팅 확정·거절 (통합)', () => {
   let indexer: IndexerService;
@@ -143,6 +147,7 @@ describe('베팅 확정·거절 (통합)', () => {
   });
 
   async function cleanUp() {
+    await prisma.aiContent.deleteMany({ where: { type: AI_TYPE } });
     await prisma.bet.deleteMany({ where: { user: { loginId: LOGIN_ID } } });
     await prisma.bettingOption.deleteMany({
       where: { event: { chainEventId: CHAIN_EVENT_ID } },
@@ -294,12 +299,13 @@ describe('베팅 확정·거절 (통합)', () => {
   // 🔴 멱등 — increment 는 목으로 확인할 수 없다
   // ─────────────────────────────────────────────────────────────
   //
-  // **replay 로 확인하려 했지만 쓸 수 없다.** `resetProjections()` 가 bets 행 때문에
-  // FK 에 걸려 던진다(아래 실측 블록). 그래서 핸들러를 직접 두 번 부른다 — 재처리
-  // 경로가 실제로 통과하는 코드가 같으므로 게이트 검증으로는 오히려 더 좁다.
+  // **replay 로 본다** (S15P21A503-263). 처음에는 `resetProjections()` 가 bets 행 때문에
+  // FK 에 걸려 던져서 핸들러를 직접 두 번 부르는 우회를 썼는데, `-263` 이 그 결함을
+  // 고쳐서 되돌렸다. replay 는 **경로 전체**를 보고, 직접 호출은 **게이트만** 좁게 본다 —
+  // 잡는 것이 달라서 직접 호출도 한 건 남긴다.
   //
-  // 재적재로 확인할 수 없는 이유가 하나 더 있다. 원장의 `@@unique` 가 같은 로그의
-  // 두 번째 적재를 막으므로 `tick()` 을 다시 불러도 핸들러가 호출되지 않는다.
+  // `tick()` 재호출로는 확인할 수 없다. 원장의 `@@unique` 가 같은 로그의 두 번째 적재를
+  // 막으므로 핸들러가 아예 호출되지 않는다.
 
   /** 픽스처에 `blockNumber` 를 붙여 핸들러가 받는 모양으로 만든다. */
   const asChainEvent = (fixture: ReturnType<typeof placed>) => ({
@@ -314,34 +320,40 @@ describe('베팅 확정·거절 (통합)', () => {
       await advanceAndTick();
     });
 
-    it('같은 로그를 다시 처리해도 잔액이 그대로다', async () => {
+    it('replay 를 돌려도 잔액이 그대로다', async () => {
       const once = await balanceOf();
       expect(once).toBe(BALANCE_AFTER_DEDUCTION + AMOUNT);
 
-      await prisma.$transaction((tx) =>
-        handleBetRejected(tx, asChainEvent(rejected())),
-      );
+      await replay.run();
 
-      // status 게이트가 막는다. 게이트가 없으면 여기서 잔액이 두 배 복구된다.
+      // replay 는 bets 를 비우지 않으므로(handlers/index.ts 주석) 상태가 REJECTED 로
+      // 남아 status 게이트에 걸린다. 게이트가 없으면 여기서 잔액이 두 배 복구된다.
       expect(await balanceOf()).toBe(once);
     });
 
-    it('상태와 사유도 그대로다', async () => {
-      await prisma.$transaction((tx) =>
-        handleBetRejected(tx, asChainEvent(rejected())),
-      );
+    it('replay 후에도 상태와 사유가 그대로다', async () => {
+      await replay.run();
 
       const row = await betRow();
       expect(row.status).toBe('REJECTED');
       expect(row.failReason).toBe('INSUFFICIENT_BALANCE');
     });
 
-    it('세 번째도 마찬가지다 — 게이트가 상태에 걸려 있어 횟수와 무관하다', async () => {
-      for (let i = 0; i < 2; i += 1) {
-        await prisma.$transaction((tx) =>
-          handleBetRejected(tx, asChainEvent(rejected())),
-        );
-      }
+    it('replay 를 두 번 돌려도 마찬가지다', async () => {
+      await replay.run();
+      await replay.run();
+
+      expect(await balanceOf()).toBe(BALANCE_AFTER_DEDUCTION + AMOUNT);
+    });
+
+    /**
+     * 게이트 단독 검증. replay 는 원장 순서·트랜잭션·재구축을 함께 통과하므로 어디서
+     * 막혔는지 좁혀 주지 않는다. 이 한 건이 **게이트가 막았다**는 것만 본다.
+     */
+    it('핸들러를 직접 다시 불러도 잔액이 그대로다 — 게이트 단독', async () => {
+      await prisma.$transaction((tx) =>
+        handleBetRejected(tx, asChainEvent(rejected())),
+      );
 
       expect(await balanceOf()).toBe(BALANCE_AFTER_DEDUCTION + AMOUNT);
     });
@@ -354,12 +366,10 @@ describe('베팅 확정·거절 (통합)', () => {
       await advanceAndTick();
     });
 
-    it('좌표가 그대로다', async () => {
+    it('replay 후에도 좌표가 그대로다', async () => {
       const before = await betRow();
 
-      await prisma.$transaction((tx) =>
-        handleBetPlaced(tx, asChainEvent(placed())),
-      );
+      await replay.run();
 
       const after = await betRow();
       expect(after.status).toBe('CONFIRMED');
@@ -367,10 +377,8 @@ describe('베팅 확정·거절 (통합)', () => {
       expect(after.logIndex).toBe(before.logIndex);
     });
 
-    it('잔액을 건드리지 않는다', async () => {
-      await prisma.$transaction((tx) =>
-        handleBetPlaced(tx, asChainEvent(placed())),
-      );
+    it('replay 후에도 잔액을 건드리지 않는다', async () => {
+      await replay.run();
 
       expect(await balanceOf()).toBe(BALANCE_AFTER_DEDUCTION);
     });
@@ -579,29 +587,131 @@ describe('베팅 확정·거절 (통합)', () => {
   });
 
   // ─────────────────────────────────────────────────────────────
-  // 🔴 실측 — replay 가 bets 때문에 깨지는가 (계획서 §6-3, C-1)
+  // replay 와 bets 의 FK 관계 (S15P21A503-263)
   // ─────────────────────────────────────────────────────────────
   describe('replay 와 bets 의 FK 관계', () => {
     /**
-     * `resetProjections()` 는 `betting_events` 를 통째로 지운다. `bets.eventId` 의 FK 가
-     * `ON DELETE RESTRICT` 라서, bets 행이 있으면 그 삭제가 막힐 것으로 예상했다.
+     * **이 블록은 결함을 고정하려고 생겼다.**
      *
-     * **추정으로 남기지 않고 여기서 확인한다.** 결과는 결과 문서와 후속 티켓에 적는다.
+     * `-189` 착수 중에는 `resetProjections()` 가 `betting_events` 를 통째로 지웠고,
+     * `bets.eventId` 의 `ON DELETE RESTRICT` 때문에 여기서 던졌다. 그 사실을
+     * `rejects.toThrow()` 로 고정해 두고 `-263` 으로 분리했다.
+     *
+     * `-263` 이 고친 뒤 단정을 뒤집었다. **참여가 붙은 행은 지우지 않는다.**
      */
-    it('bets 행이 있는 상태에서 replay 를 부른다', async () => {
+    beforeEach(async () => {
       await putQueuedBet();
       chain.emit(placed());
       await advanceAndTick();
-
-      // 던지든 통과하든 이 단정이 사실을 고정한다. 동작이 바뀌면 여기서 드러난다.
-      await expect(replay.run()).rejects.toThrow();
     });
 
-    it('bets 가 없으면 replay 가 정상 동작한다 — 원인이 FK 임을 좁힌다', async () => {
+    it('bets 행이 있어도 replay 가 완료된다', async () => {
+      await expect(replay.run()).resolves.toEqual(
+        expect.objectContaining({ kept: 1 }),
+      );
+    });
+
+    it('접수 원본 다섯 컬럼이 그대로다', async () => {
+      const before = await betRow();
+
+      await replay.run();
+
+      const after = await betRow();
+      expect(after.signature).toBe(before.signature);
+      expect(after.nonce).toBe(before.nonce);
+      expect(after.deadline).toEqual(before.deadline);
+      expect(after.amount).toBe(before.amount);
+      expect(after.optionIndex).toBe(before.optionIndex);
+    });
+
+    it('참여가 붙은 이벤트 행이 남는다 — id 가 바뀌면 bets 가 끊긴다', async () => {
+      await replay.run();
+
+      const event = await prisma.bettingEvent.findUniqueOrThrow({
+        where: { chainEventId: CHAIN_EVENT_ID },
+        select: { id: true },
+      });
+      expect(event.id).toBe(eventRowId);
+    });
+
+    it('선택지는 다시 만들어진다 — 그쪽은 참조가 없어 통째로 비운다', async () => {
+      await replay.run();
+
+      // 이 시나리오의 원장에는 EventCreated 가 없어 옵션이 복구되지 않는다.
+      // 그 자체가 "옵션은 원장에서만 온다" 는 성질이다.
+      expect(
+        await prisma.bettingOption.count({
+          where: { event: { chainEventId: CHAIN_EVENT_ID } },
+        }),
+      ).toBe(0);
+    });
+
+    it('참여가 없으면 kept 가 0 이다 — 지울 수 있는 것은 지운다', async () => {
+      await prisma.bet.deleteMany({ where: { user: { loginId: LOGIN_ID } } });
+
+      await expect(replay.run()).resolves.toEqual(
+        expect.objectContaining({ kept: 0 }),
+      );
+      expect(
+        await prisma.bettingEvent.findUnique({
+          where: { chainEventId: CHAIN_EVENT_ID },
+        }),
+      ).toBeNull();
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────────
+  // 🔴 두 번째 결함 — ai_contents 는 조용히 끊겼다 (S15P21A503-263)
+  // ─────────────────────────────────────────────────────────────
+  describe('replay 가 AI 콘텐츠의 이벤트 연결을 끊지 않는다', () => {
+    /**
+     * `ai_contents.eventId` 의 FK 는 `ON DELETE SET NULL` 이다. **던지지 않는다.**
+     * 예전 코드로 replay 를 돌리면 AI 요약이 어느 경기의 것인지가 조용히 사라졌고,
+     * 파생 컬럼 `eventKey`(= `eventId ?? 0`)는 갱신되지 않아 두 값이 어긋난 행이 남았다.
+     *
+     * `bets` 가 없는 상태로 둔다 — **참여가 없어도 AI 콘텐츠만으로 행이 남아야 한다.**
+     */
+    beforeEach(async () => {
+      await prisma.aiContent.create({
+        data: {
+          type: AI_TYPE,
+          eventId: eventRowId,
+          eventKey: eventRowId,
+          content: '두산이 최근 5경기에서 3승 2패를 기록했다',
+        },
+      });
       chain.emit(placed());
       await advanceAndTick();
+    });
 
-      await expect(replay.run()).resolves.not.toThrow();
+    afterEach(async () => {
+      await prisma.aiContent.deleteMany({ where: { type: AI_TYPE } });
+    });
+
+    it('eventId 가 NULL 이 되지 않는다', async () => {
+      await replay.run();
+
+      const row = await prisma.aiContent.findFirstOrThrow({
+        where: { type: AI_TYPE },
+        select: { eventId: true },
+      });
+      expect(row.eventId).toBe(eventRowId);
+    });
+
+    it('eventId 와 파생 eventKey 가 어긋나지 않는다', async () => {
+      await replay.run();
+
+      const row = await prisma.aiContent.findFirstOrThrow({
+        where: { type: AI_TYPE },
+        select: { eventId: true, eventKey: true },
+      });
+      expect(row.eventId).toBe(row.eventKey);
+    });
+
+    it('AI 콘텐츠만 붙어 있어도 kept 로 잡힌다', async () => {
+      await expect(replay.run()).resolves.toEqual(
+        expect.objectContaining({ kept: 1 }),
+      );
     });
   });
 });

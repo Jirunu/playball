@@ -8,6 +8,14 @@ export interface ReplayResult {
   total: number;
   applied: number;
   skipped: number;
+  /**
+   * 재구축 전에 **지우지 못한** 프로젝션 행 수 (S15P21A503-263).
+   *
+   * 참여·AI 콘텐츠가 붙은 `betting_events` 행은 지울 수 없다 — 지우면 재구축 불가한
+   * 사용자 데이터가 사라진다(`resetProjections` 주석). 그 행들은 upsert 로만 맞춰지므로
+   * **이 값이 0 이 아니면 그 replay 는 "완전 재구축" 이 아니다.**
+   */
+  kept: number;
 }
 
 // 원장 행을 폴러가 넘기는 것과 똑같은 모양으로 되돌린다.
@@ -44,12 +52,21 @@ export class ReplayService {
     const total = await this.prisma.chainEvent.count();
     let applied = 0;
     let skipped = 0;
+    let kept = 0;
 
     // 전체가 한 트랜잭션이다. 중간에 죽으면 프로젝션이 통째로 되돌아간다.
     // 반쯤 재구축된 프로젝션은 "틀렸다" 는 사실조차 알 수 없어 더 위험하다.
     await this.prisma.$transaction(
       async (tx) => {
-        await resetProjections(tx);
+        const { keptEventIds } = await resetProjections(tx);
+        kept = keptEventIds.length;
+        if (kept > 0) {
+          // 조용히 넘기지 않는다 — 이 replay 는 그 행들에 대해 완전 재구축이 아니다.
+          this.logger.warn(
+            `참여·AI 콘텐츠가 붙어 지우지 못한 프로젝션 행 ${kept}건 — ` +
+              `upsert 로만 맞춘다: ${keptEventIds.join(', ')}`,
+          );
+        }
 
         for (let offset = 0; offset < total; offset += batchSize) {
           const batch = await tx.chainEvent.findMany({
@@ -77,8 +94,9 @@ export class ReplayService {
     );
 
     this.logger.log(
-      `replay 완료 — 원장 ${total}건 중 ${applied}건 적용, ${skipped}건 건너뜀`,
+      `replay 완료 — 원장 ${total}건 중 ${applied}건 적용, ${skipped}건 건너뜀` +
+        (kept > 0 ? `, 프로젝션 ${kept}건 유지` : ''),
     );
-    return { total, applied, skipped };
+    return { total, applied, skipped, kept };
   }
 }
