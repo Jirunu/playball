@@ -192,11 +192,82 @@ export function parseTransfer(
   }));
 }
 
+/**
+ * 논스. **10진 문자열로 돌려준다** — `bets.nonce` 가 `String @db.VarChar(78)` 이고
+ * **78 은 `2^256 − 1` 의 10진 자릿수**다. 즉 스키마가 이미 이 표기를 뜻한다.
+ *
+ * `decimal()` 로 검증(10진수만 통과)한 뒤 다시 문자열로 만드는 것이 핵심이다. 그
+ * 왕복이 **정규형**을 만든다 — 앞자리 0 도 `0x` 도 남지 않는다. 체인이 `"0001001"` 을
+ * 줘도 DB 의 `"1001"` 과 맞는다.
+ *
+ * ⚠️ 반대쪽(`-185` 접수 API)이 같은 정규형으로 저장해야 조회가 성립한다. 어긋나면
+ * **조회가 0건이 되는데 에러는 안 난다.** 그 티켓에 코멘트로 알렸다.
+ */
+function nonce(args: Record<string, unknown>, key: string): string {
+  return decimal(args, key).toString();
+}
+
+/**
+ * `BetPlaced(uint256 eventId, address bettor, uint8 optionIndex,
+ *            uint256 amount, uint256 nonce)`
+ */
+export interface BetPlacedArgs {
+  /** 로그의 온체인 이벤트 id. `betting_events.chainEventId` 와 대조한다 */
+  eventId: string;
+  /** 소문자 */
+  bettor: string;
+  optionIndex: number;
+  amount: bigint;
+  /** 정규형 10진 문자열. `bets` 조회 열쇠의 절반 */
+  nonce: string;
+}
+
+export function parseBetPlaced(
+  args: Record<string, unknown>,
+): ParseResult<BetPlacedArgs> {
+  return attempt(() => ({
+    eventId: opaqueId(args, 'eventId'),
+    bettor: address(args, 'bettor'),
+    optionIndex: smallInt(args, 'optionIndex', 255),
+    amount: decimal(args, 'amount'),
+    nonce: nonce(args, 'nonce'),
+  }));
+}
+
+/**
+ * `BetRejected(address bettor, uint256 nonce, uint8 reason)`
+ *
+ * **`eventId` 가 없다.** 거절은 이벤트 단위가 아니라 요청 단위이기 때문이다 — 배치는
+ * 한 건이 실패해도 되돌리지 않고 로그를 남긴 뒤 다음 항목으로 넘어간다(합의 가이드
+ * §4-5). 그래서 `(bettor, nonce)` 가 접수 건을 되짚는 유일한 열쇠다.
+ */
+export interface BetRejectedArgs {
+  /** 소문자 */
+  bettor: string;
+  /** 정규형 10진 문자열 */
+  nonce: string;
+  /**
+   * 온체인 사유 번호. **코드 문자열로의 변환은 여기서 하지 않는다** —
+   * `@app/shared` 의 `rejectReasonFromNumber` 가 모르는 번호에 `undefined` 를
+   * 돌려주므로, 그 폴백을 어떻게 적을지는 핸들러가 정한다.
+   */
+  reason: number;
+}
+
+export function parseBetRejected(
+  args: Record<string, unknown>,
+): ParseResult<BetRejectedArgs> {
+  return attempt(() => ({
+    bettor: address(args, 'bettor'),
+    nonce: nonce(args, 'nonce'),
+    // uint8 이므로 255 가 상한이다. 표(§4-5)는 지금 9개지만 상한은 ABI 가 정한다.
+    reason: smallInt(args, 'reason', 255),
+  }));
+}
+
 // 아래 파서들은 각 핸들러 티켓이 자기 이벤트를 맡을 때 더한다.
 // 위 원시 함수(decimal · smallInt · address · bytes32 · opaqueId · secondsToDate)를
 // 재사용하면 흡수 규칙이 한 벌로 유지된다.
-//   BetPlaced      S15P21A503-189
-//   BetRejected    S15P21A503-189
 //   EventSettled   S15P21A503-194
 //   EventCancelled S15P21A503-190
 //   Claimed        S15P21A503-196

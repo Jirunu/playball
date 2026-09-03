@@ -1,7 +1,6 @@
 pipeline {
   agent any
   options { skipDefaultCheckout(true); disableConcurrentBuilds(abortPrevious: true); timestamps(); timeout(time: 20, unit: 'MINUTES') }
-  environment { PART_CHANGED = 'true' }
   stages {
     stage('Checkout Source') { steps { deleteDir(); script {
       def sourceBranch = env.gitlabSourceBranch ?: env.gitlabBranch
@@ -11,11 +10,20 @@ pipeline {
         checkout scm
       }
     } } }
+    stage('Report Running') { steps { updateGitlabCommitStatus name: 'contracts-ci', state: 'running' } }
     stage('Check Changes') { steps { script {
+      env.PART_CHANGED = 'true'
       if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
         env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh contracts', returnStatus: true) == 0 ? 'true' : 'false'
       }
+      echo "PART_CHANGED=${env.PART_CHANGED}"
     } } }
     stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-ci.sh contracts' } }
+  }
+  post {
+    success { updateGitlabCommitStatus name: 'contracts-ci', state: 'success' }
+    failure { updateGitlabCommitStatus name: 'contracts-ci', state: 'failed' }
+    unstable { updateGitlabCommitStatus name: 'contracts-ci', state: 'failed' }
+    aborted { updateGitlabCommitStatus name: 'contracts-ci', state: 'canceled' }
   }
 }

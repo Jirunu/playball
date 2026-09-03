@@ -268,6 +268,9 @@ describe('EventCreated 결합 (통합)', () => {
       const result = await replay.run();
 
       expect(result.applied).toBe(2);
+      // 참여도 AI 콘텐츠도 없으므로 **완전 재구축**이다 (S15P21A503-263).
+      // kept 가 0 이 아니면 그 replay 는 upsert 정합만 보장한다.
+      expect(result.kept).toBe(0);
       expect(await snapshot()).toEqual(before);
     });
 

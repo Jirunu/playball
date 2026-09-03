@@ -6,7 +6,9 @@ import SignupInformationStep from '@/features/auth/components/SignupInformationS
 import SignupSignatureStep, {
   type SignupSignature,
 } from '@/features/auth/components/SignupSignatureStep'
+import SignupSubmitStep from '@/features/auth/components/SignupSubmitStep'
 import SignupWalletStep from '@/features/auth/components/SignupWalletStep'
+import { SIGNUP_STEPS, STEP_LABELS, type SignupStep } from '@/features/auth/components/signupSteps'
 import {
   createEmptySignupInformation,
   SIGNUP_INFORMATION_FIELDS,
@@ -14,14 +16,6 @@ import {
   type SignupInformationDraft,
   type SignupInformationKey,
 } from '@/features/auth/components/signupInformationFields'
-
-export type SignupStep = 'information' | 'wallet' | 'signature'
-
-const STEP_LABELS: Record<SignupStep, string> = {
-  information: '정보 입력',
-  wallet: '지갑 연결',
-  signature: '서명',
-}
 
 export default function SignupFlow() {
   const [currentStep, setCurrentStep] = useState<SignupStep>('information')
@@ -62,8 +56,8 @@ export default function SignupFlow() {
       </header>
 
       <nav aria-label="회원가입 진행 단계">
-        <ol className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
-          {(Object.keys(STEP_LABELS) as SignupStep[]).map((step, index) => (
+        <ol className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          {SIGNUP_STEPS.map((step, index) => (
             <li
               aria-current={currentStep === step ? 'step' : undefined}
               // 색만으로 구분하지 않는다. 배경·테두리와 함께 굵기를 바꿔 색각 이상에서도 읽힌다.
@@ -103,7 +97,18 @@ export default function SignupFlow() {
         {currentStep === 'signature' ? (
           <SignupSignatureStep
             onBack={() => setCurrentStep('wallet')}
+            onContinue={() => setCurrentStep('submit')}
             onSigned={setSignature}
+            signature={signature}
+            walletAddress={walletAddress}
+          />
+        ) : null}
+
+        {currentStep === 'submit' ? (
+          <SignupSubmitStep
+            information={information}
+            onBack={() => setCurrentStep('signature')}
+            onGoToStep={setCurrentStep}
             signature={signature}
             walletAddress={walletAddress}
           />

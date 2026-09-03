@@ -1,0 +1,84 @@
+import { useEffect, useRef } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
+
+import { ROUTE_PATHS } from '@/app/routePaths'
+import { useAuth } from '@/features/auth'
+
+export default function AppHeader() {
+  const { status, user, logOut } = useAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
+
+  // 홈으로 이동하는 중인지. 렌더에 쓰지 않으므로 state 가 아니라 ref 다.
+  const leavingRef = useRef(false)
+
+  /**
+   * 홈에 도착한 뒤에 세션을 지운다.
+   *
+   * 보호된 화면(/admin/*)에 선 채로 세션을 지우면 AdminRouteGuard 가 anonymous 를 보고
+   * /login 으로 튕겨 낸다. 로그아웃했더니 로그인 화면이 뜨는 흐름이 된다.
+   *
+   * 헤더에서 먼저 navigate 하고 곧바로 세션을 지우는 방법을 시도했으나, 라우터 상태가
+   * 커밋되기 전에 세션이 지워져 가드의 replace 가 이동을 덮었다. flushSync 로도 잡히지
+   * 않았다 — 라우터의 상태 갱신이 그 안에서 커밋되지 않는다.
+   *
+   * 그래서 순서 경쟁을 포기하고 **도착을 확인한 뒤** 지운다. 홈에는 가드가 없다.
+   */
+  useEffect(() => {
+    if (!leavingRef.current || location.pathname !== ROUTE_PATHS.home) return
+
+    leavingRef.current = false
+    // logOut 은 던지지 않는다. 서버 호출이 실패해도 로컬 토큰과 상태는 지워진다
+    // (S15P21A503-127). 그래서 오류 표시가 필요 없다.
+    void logOut()
+  }, [location.pathname, logOut])
+
+  const handleLogOut = () => {
+    if (leavingRef.current) return
+
+    // 이미 홈이면 이동이 없어 위 effect 가 다시 돌지 않는다. 여기서 바로 지운다.
+    if (location.pathname === ROUTE_PATHS.home) {
+      void logOut()
+      return
+    }
+
+    leavingRef.current = true
+    void navigate(ROUTE_PATHS.home)
+  }
+
+  return (
+    <header className="border-b border-slate-200 bg-white">
+      <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <Link className="font-semibold" to={ROUTE_PATHS.home}>
+          예측 시스템
+        </Link>
+
+        {/*
+          loading 에는 아무것도 그리지 않는다. 세션 복원 중에 "로그인" 을 보여주면
+          로그인한 사용자가 새로고침할 때마다 헤더가 "로그인" → "닉네임님" 으로 깜빡인다.
+        */}
+        {status === 'anonymous' ? (
+          <Link
+            className="text-sm font-medium text-indigo-600 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            to={ROUTE_PATHS.login}
+          >
+            로그인
+          </Link>
+        ) : null}
+
+        {status === 'authenticated' && user !== null ? (
+          <div className="flex items-center gap-3">
+            <span className="text-sm break-all text-slate-600">{user.nickname}님</span>
+            <button
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-600"
+              onClick={handleLogOut}
+              type="button"
+            >
+              로그아웃
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </header>
+  )
+}

@@ -1,7 +1,6 @@
 pipeline {
   agent any
   options { skipDefaultCheckout(true); disableConcurrentBuilds(abortPrevious: true); timestamps(); timeout(time: 20, unit: 'MINUTES') }
-  environment { PART_CHANGED = 'true' }
   stages {
     stage('Checkout Source') { steps { deleteDir(); script {
       def sourceBranch = env.gitlabSourceBranch ?: env.gitlabBranch
@@ -11,11 +10,38 @@ pipeline {
         checkout scm
       }
     } } }
+    stage('Report Running') { steps { updateGitlabCommitStatus name: 'fe-ci', state: 'running' } }
     stage('Check Changes') { steps { script {
+      env.PART_CHANGED = 'true'
       if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
         env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh fe', returnStatus: true) == 0 ? 'true' : 'false'
       }
+      echo "PART_CHANGED=${env.PART_CHANGED}"
     } } }
     stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-ci.sh fe' } }
+    stage('Trigger Dev CD') {
+      when { expression {
+        def sourceBranch = env.gitlabSourceBranch ?: env.gitlabBranch
+        def isManualBuild = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
+        def mergeRequestIid = env.gitlabMergeRequestIid?.trim()
+        !isManualBuild && !mergeRequestIid && sourceBranch == 'develop' && env.PART_CHANGED == 'true'
+      } }
+      steps { script {
+        def verifiedCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim().toLowerCase()
+        if (!(verifiedCommit ==~ /[0-9a-f]{40}/)) {
+          error('Verified commit must be a full 40-character commit SHA.')
+        }
+        build job: 'A503-fe-cd', parameters: [
+          string(name: 'DEPLOY_BRANCH', value: 'develop'),
+          string(name: 'GIT_COMMIT', value: verifiedCommit),
+        ], wait: false
+      } }
+    }
+  }
+  post {
+    success { updateGitlabCommitStatus name: 'fe-ci', state: 'success' }
+    failure { updateGitlabCommitStatus name: 'fe-ci', state: 'failed' }
+    unstable { updateGitlabCommitStatus name: 'fe-ci', state: 'failed' }
+    aborted { updateGitlabCommitStatus name: 'fe-ci', state: 'canceled' }
   }
 }

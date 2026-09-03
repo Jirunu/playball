@@ -1,0 +1,21 @@
+# AI 파트 로컬 개발용 pgvector 컨테이너. 저장소 루트의 infra/docker-compose.yml
+# (BE/컨트랙트 공용)과는 별개다 — AI 파트는 독립 FastAPI 서버라 인프라도 분리해 둔다
+# (ai/CLAUDE.md "AI 기능은 독립 FastAPI 서버로 분리" 참고).
+#
+# 기동: docker compose -f ai/docker-compose.yml up -d
+# 종료: docker compose -f ai/docker-compose.yml down   (볼륨은 남음)
+#       -v 를 붙이면 데이터까지 삭제됨
+#
+# 접속 문자열은 ai/kbo-chatbot/config.py의 pgvector_url 기본값과 동일하게 맞춰뒀다.
+# ai/.env 에 PGVECTOR_URL 을 따로 채우지 않아도 이 컨테이너에 바로 붙는다.
+services:
+  pgvector:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ai
+      POSTGRES_PASSWORD: ai
+      POSTGRES_DB: kbo_chatbot
+    ports: [ "5444:5432" ]
+    volumes: [ pgvectordata:/var/lib/postgresql/data ]
+volumes:
+  pgvectordata:

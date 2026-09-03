@@ -10,7 +10,7 @@
 |---|---|---|
 | [`server/`](./server/) | AI 기능 본체 (`/summary`, `/qna`, `/pregame`) | Python (FastAPI) |
 | [`kbo-scraper/`](./kbo-scraper/) | koreanbaseball.com 크롤링 + 일정/박스스코어/복기 API | Python (Selenium/Playwright + FastAPI) |
-| [`kbo-chatbot/`](./kbo-chatbot/) | 과거 시즌 데이터 RAG 챗봇 (로컬 임베딩 + LanceDB) | Python (FastAPI) |
+| [`kbo-chatbot/`](./kbo-chatbot/) | 과거 시즌 데이터 RAG 챗봇 (로컬 임베딩 + pgvector) | Python (FastAPI) |
 | [`kbo-web-prototype/`](./kbo-web-prototype/) | 실시간 스코어보드 웹 프로토타입 (현재 목데이터, AI 기능 아님) | TypeScript (Next.js) |
 | [`dataset/`](./dataset/) | 크롤링 결과 JSON (2000~2026 시즌 통산 기록 + 2026 시즌 데이터) | - |
 | [`decisions/`](./decisions/) | AI 파트 ADR 로그 | - |

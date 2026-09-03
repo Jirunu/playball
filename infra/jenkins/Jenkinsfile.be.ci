@@ -1,7 +1,13 @@
 pipeline {
   agent any
   options { skipDefaultCheckout(true); disableConcurrentBuilds(abortPrevious: true); timestamps(); timeout(time: 30, unit: 'MINUTES') }
-  environment { PART_CHANGED = 'true' }
+  environment {
+    POSTGRES_USER = 'test'
+    POSTGRES_PASSWORD = 'test'
+    POSTGRES_DB = 'app_test'
+    DATABASE_URL = 'postgresql://test:test@localhost:5432/app_test'
+    SHADOW_DATABASE_URL = 'postgresql://test:test@localhost:5432/prisma_shadow'
+  }
   stages {
     stage('Checkout Source') { steps { deleteDir(); script {
       def sourceBranch = env.gitlabSourceBranch ?: env.gitlabBranch
@@ -11,11 +17,90 @@ pipeline {
         checkout scm
       }
     } } }
+    stage('Report Running') { steps { updateGitlabCommitStatus name: 'be-ci', state: 'running' } }
     stage('Check Changes') { steps { script {
+      env.PART_CHANGED = 'true'
       if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
         env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh be', returnStatus: true) == 0 ? 'true' : 'false'
       }
+      echo "PART_CHANGED=${env.PART_CHANGED}"
     } } }
-    stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-ci.sh be' } }
+    stage('Start Test Database') {
+      when { expression { env.PART_CHANGED == 'true' } }
+      steps { script {
+        env.TEST_DB_CONTAINER = "pred-block-be-ci-db-${env.BUILD_TAG}".replaceAll('[^A-Za-z0-9_.-]', '-').toLowerCase()
+        sh '''
+          set -eu
+          docker inspect "$HOSTNAME" >/dev/null
+          docker run -d --name "$TEST_DB_CONTAINER" \
+            --network "container:$HOSTNAME" \
+            -e POSTGRES_USER="$POSTGRES_USER" \
+            -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+            -e POSTGRES_DB="$POSTGRES_DB" \
+            postgres:16-alpine
+
+          ready=false
+          for attempt in $(seq 1 30); do
+            if docker exec "$TEST_DB_CONTAINER" \
+              pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            docker logs "$TEST_DB_CONTAINER"
+            exit 1
+          fi
+          docker exec "$TEST_DB_CONTAINER" \
+            psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+            -c 'CREATE DATABASE prisma_shadow;'
+        '''
+      } }
+    }
+    stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh '''
+      bash infra/jenkins/run-ci.sh be
+      pnpm --filter be exec prisma migrate deploy
+      pnpm --filter be exec prisma migrate diff \
+        --from-migrations prisma/migrations \
+        --to-schema prisma/schema.prisma \
+        --exit-code
+      pnpm --filter be test:e2e
+    ''' } }
+    stage('Trigger Dev CD') {
+      when { expression {
+        def sourceBranch = env.gitlabSourceBranch ?: env.gitlabBranch
+        def isManualBuild = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
+        def mergeRequestIid = env.gitlabMergeRequestIid?.trim()
+        !isManualBuild && !mergeRequestIid && sourceBranch == 'develop' && env.PART_CHANGED == 'true'
+      } }
+      steps { script {
+        def verifiedCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim().toLowerCase()
+        if (!(verifiedCommit ==~ /[0-9a-f]{40}/)) {
+          error('Verified commit must be a full 40-character commit SHA.')
+        }
+        build job: 'A503-be-cd', parameters: [
+          string(name: 'DEPLOY_BRANCH', value: 'develop'),
+          string(name: 'GIT_COMMIT', value: verifiedCommit),
+        ], wait: false
+      } }
+    }
+  }
+  post {
+    always { script {
+      if (env.TEST_DB_CONTAINER?.trim()) {
+        def cleanupStatus = sh(
+          script: 'docker rm -f "$TEST_DB_CONTAINER"',
+          returnStatus: true
+        )
+        if (cleanupStatus != 0) {
+          echo "WARNING: failed to remove test database container ${env.TEST_DB_CONTAINER}"
+        }
+      }
+    } }
+    success { updateGitlabCommitStatus name: 'be-ci', state: 'success' }
+    failure { updateGitlabCommitStatus name: 'be-ci', state: 'failed' }
+    unstable { updateGitlabCommitStatus name: 'be-ci', state: 'failed' }
+    aborted { updateGitlabCommitStatus name: 'be-ci', state: 'canceled' }
   }
 }
