@@ -181,43 +181,12 @@ pnpm test
 pnpm --filter contracts test
 ```
 
-CI 도 같은 `pnpm test` 를 부릅니다. 그래서 **컨트랙트 테스트가 깨지면 백엔드만 고친 MR 도 막힙니다.** ABI 나 이벤트 `topic0` 이 바뀌면 인덱서가 실제로 고장 나므로 의도한 동작입니다.
-
----
-
-## 부록. GitLab 러너를 새로 등록한다면
-
-CI 파이프라인이 `pull_policy: if-not-present` 를 씁니다. 러너가 이 정책을 허용하지 않으면 잡이 이렇게 실패합니다.
-
-```
-ERROR: Job failed: invalid pull policy for image "postgres:16-alpine":
-  pull_policy ([if-not-present]) defined in GitLab pipeline config is not
-  one of the allowed_pull_policies ([always])
-```
-
-**러너 설정은 저장소에 없습니다.** 러너를 새로 등록했다면 `config.toml` 의 `[runners.docker]` 에 아래 한 줄을 넣으세요.
-
-```toml
-[runners.docker]
-  allowed_pull_policies = ["always", "if-not-present"]
-```
-
-편집은 **파일을 꺼내서 편집기로** 하세요. 셸에서 `sed` 로 넣으면 PowerShell 이 큰따옴표를 벗겨 TOML 이 깨지고, 러너가 부팅에 실패해 재시작 루프에 빠집니다.
-
-```powershell
-docker cp gitlab-runner:/etc/gitlab-runner/config.toml .\config.toml
-notepad .\config.toml
-docker cp .\config.toml gitlab-runner:/etc/gitlab-runner/config.toml
-docker restart gitlab-runner
-```
-
-넣은 뒤 반드시 확인하세요. `FATAL` 이 보이면 설정이 깨진 것입니다.
-
-```powershell
-docker logs gitlab-runner --tail 20
-```
-
-> ⚠️ `config.toml` 에는 러너 토큰이 평문으로 들어 있습니다. 저장소나 MR 본문에 붙이지 마세요.
+> ⚠️ **CI 는 이 `pnpm test` 를 부르지 않습니다.** Jenkins `be-ci` 가 돌리는 것은
+> lint · typecheck · depcruise · build 까지이고 테스트는 없습니다
+> (S15P21A503-267 이 GitLab CI 를 걷어내면서 확인한 사실, 인계는 S15P21A503-245 코멘트).
+> 그래서 **로컬에서 `pnpm test` 를 돌리는 것이 지금은 유일한 방어**입니다.
+> 특히 ABI 나 이벤트 `topic0` 이 바뀌면 인덱서가 조용히 고장 나므로, 컨트랙트를 만졌다면
+> 백엔드 테스트를 함께 돌려 주세요.
 
 ---
 

@@ -18,10 +18,15 @@ daemon을 사용하지만 Compose project와 영속 볼륨은 분리한다. 이 
 - infra Compose를 재시작해도 dev/prod Compose에는 직접 영향을 주지 않는다.
 - Contracts는 CI만 수행하며 자동 CD 대상이 아니다.
 
-저장소의 `.gitlab-ci.yml`과 Jenkins는 별개다. GitLab CI는 현재 백엔드 검증을 담당하고,
-Jenkins는 파트별 검증과 배포를 담당한다. 따라서 BE 변경은 두 시스템에서 각각 검증될 수
-있다. `S15P21A503-248`의 중복 제거는 GitLab의 브랜치/MR 파이프라인 중복을 제거한 것이며,
-GitLab CI와 Jenkins 사이의 중복 실행을 제거한 것은 아니다.
+**CI는 Jenkins 하나다.** `S15P21A503-267`이 `.gitlab-ci.yml`을 제거해 GitLab CI를
+걷어냈다. 그전까지는 GitLab CI의 `backend-verify`와 Jenkins `be-ci`가 백엔드 검증을
+나눠 갖고 있었고, `S15P21A503-248`의 중복 제거는 GitLab 내부(브랜치/MR 파이프라인)
+중복만 없앤 것이라 두 시스템 사이의 중복은 남아 있었다.
+
+⚠️ **이관으로 검증 5개가 비었다.** Jenkins `be-ci`에 백엔드 테스트(단위 339 + e2e 181),
+Postgres 서비스, `prisma migrate diff`(스키마 드리프트), `@app/shared` 검증(50건)이 없고,
+contracts 변경이 `be-ci`를 깨우지 않는다. 대조 결과와 제안 diff는 `S15P21A503-245`
+코멘트에 있다.
 
 ## 2. EC2 사전 준비
 
