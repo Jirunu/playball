@@ -159,7 +159,7 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 | 항목 | 규칙 |
 |---|---|
 | 필드명 | camelCase |
-| 시간 | ISO 8601 UTC (`2026-08-31T09:00:00Z`) |
+| 시간 | 응답은 ISO 8601 UTC (`2026-08-31T09:00:00Z`). **요청은 UTC 오프셋이 필수** — `Z` 또는 `±HH:MM` (`2026-09-05T18:00:00+09:00`). 오프셋이 없으면 서버가 자기 시간대로 해석해 값이 흔들린다 (S15P21A503-278) |
 | 시간 필드명 | `~At` 접미사 (`closesAt`, `settledAt`, `createdAt`) |
 | 불리언 | `is~` / `has~` 접미사 (`isWinner`, `hasClaimed`) |
 | 금액·수량·tx hash | **항상 문자열** (bigint 정밀도) |
