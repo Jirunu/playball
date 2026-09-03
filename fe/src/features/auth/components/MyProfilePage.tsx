@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
+import WalletBindingStatus from '@/features/auth/components/WalletBindingStatus'
 import type { MyProfile } from '@/features/auth/model/types'
 import { toChecksumAddress } from '@/features/wallet'
 
@@ -135,11 +136,13 @@ export default function MyProfilePage() {
           가리면 사용자가 자기 지갑을 대조할 수 없다. 가입 흐름의 다른 화면들과도 맞춘다.
         */}
         <dl className="mt-2">
-          <Field label="연결된 지갑 주소">
+          <Field label="등록된 지갑 주소">
             <span className="font-mono text-sm">{toChecksumAddress(profile.walletAddress)}</span>
           </Field>
         </dl>
-        <p className="mt-2 text-sm text-slate-500">
+        {/* 등록된 지갑(서버)과 지금 연결된 지갑(브라우저)은 다른 것이다 (S15P21A503-126). */}
+        <WalletBindingStatus boundAddress={profile.walletAddress} />
+        <p className="mt-3 text-sm text-slate-500">
           지갑 주소는 가입할 때 확인된 값이며 변경할 수 없습니다.
         </p>
       </div>
