@@ -44,14 +44,16 @@ model/types.ts
 |---|---|---|
 | `git diff --check` | 통과 | 공백 오류 없음 |
 | 정적 검색 | 통과 | 생성 컴포넌트에 `event-category`, `<select>`, `EVENT_CATEGORIES` 사용이 없고 `category: 'KBO'` 초기값이 남음 |
-| `pnpm --filter fe lint` | 실행 실패 | `node_modules`가 없어 `oxlint` 실행 파일을 찾지 못함 |
-| `pnpm --filter fe typecheck` | 실행 실패 | `node_modules`가 없어 `tsc` 실행 파일을 찾지 못함 |
-| `pnpm --filter fe dev` | 실행 실패 | 같은 이유로 `vite` 실행 파일을 찾지 못함 |
+| `pnpm --filter fe lint` | 통과 | 기존 lockfile 기준 의존성 설치 후 `oxlint` 정상 종료 |
+| `pnpm --filter fe typecheck` | 통과 | `pnpm build`로 `@app/shared` 산출물을 만든 뒤 `tsc -b` 정상 종료 |
+| `pnpm fe:dev` 및 브라우저 | 환경 설정으로 중단 | 개발 서버는 실행됐으나, 로컬 `.env`의 `VITE_CHAIN_ID`가 없어 앱 초기화가 중단됨 |
 
-각 lint와 typecheck는 규칙에 따라 한 번씩만 실행했다. 새 의존성 설치는 승인 없이 수행하지 않았다.
+의존성 미설치 상태에서의 선행 시도 뒤, 사용자 요청으로 lockfile을 바꾸지 않는
+`pnpm install --frozen-lockfile`과 `pnpm build`를 실행했다. 이후 lint와 typecheck를 각각 한 번 더
+실행해 통과를 확인했다. 새 패키지는 추가하지 않았다.
 
 ## 5. 남은 위험과 후속 확인
 
-- 의존성 설치 후 `/admin/events/new`에서 `종목 / 야구`가 보이고 select/combobox가 없으며, Tab 키가 종목 표시를 건너뛰는지 확인해야 한다.
+- `.env.example`을 바탕으로 로컬 `.env`를 준비한 뒤 `/admin/events/new`에서 `종목 / 야구`가 보이고 select/combobox가 없으며, Tab 키가 종목 표시를 건너뛰는지 확인해야 한다.
 - mock 생성 요청에서 category가 `KBO`인지 네트워크 요청으로 확인해야 한다. 현재 코드 경로상 `EMPTY_FORM`과 `toCreateRequest()`가 이 값을 그대로 유지하지만, 실행 환경에서는 아직 검증하지 못했다.
-- 브라우저 확인, lint, typecheck가 끝나기 전에는 MR 생성 조건을 충족했다고 볼 수 없다.
+- lint와 typecheck는 통과했지만 브라우저 확인이 끝나기 전에는 MR 병합 조건을 충족했다고 볼 수 없다.
