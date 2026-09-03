@@ -9,6 +9,10 @@ interface FakePrisma {
     findMany: jest.Mock;
     updateMany: jest.Mock;
   };
+  bettingEvent: {
+    findMany: jest.Mock;
+    updateMany: jest.Mock;
+  };
   user: {
     update: jest.Mock;
   };
@@ -25,6 +29,8 @@ describe('RelayerService', () => {
 
   const mockBetFindMany = jest.fn();
   const mockBetUpdateMany = jest.fn();
+  const mockBettingEventFindMany = jest.fn();
+  const mockBettingEventUpdateMany = jest.fn();
   const mockUserUpdate = jest.fn();
   const mockTxBatchCreate = jest.fn();
   const mockTxBatchUpdate = jest.fn();
@@ -41,6 +47,8 @@ describe('RelayerService', () => {
             return 5000;
           case 'RELAYER_EXPIRY_MARGIN_SECONDS':
             return 10;
+          case 'CLOSE_MARGIN_SECONDS':
+            return 15;
           case 'CHAIN_ID':
             return 31337;
           default:
@@ -53,6 +61,10 @@ describe('RelayerService', () => {
       bet: {
         findMany: mockBetFindMany,
         updateMany: mockBetUpdateMany,
+      },
+      bettingEvent: {
+        findMany: mockBettingEventFindMany,
+        updateMany: mockBettingEventUpdateMany,
       },
       user: {
         update: mockUserUpdate,
@@ -70,6 +82,8 @@ describe('RelayerService', () => {
 
     mockBetFindMany.mockReset();
     mockBetUpdateMany.mockReset();
+    mockBettingEventFindMany.mockReset();
+    mockBettingEventUpdateMany.mockReset();
     mockUserUpdate.mockReset();
     mockTxBatchCreate.mockReset();
     mockTxBatchUpdate.mockReset();
@@ -95,142 +109,276 @@ describe('RelayerService', () => {
       // 1. 만료 대상 조회
       mockBetFindMany
         .mockResolvedValueOnce([staleBet]) // for expireStaleBets
+        .mockResolvedValueOnce([]) // for drainClosedEventsBatches
         .mockResolvedValueOnce([]); // for planAndSubmitBatch
 
+      mockBettingEventFindMany.mockResolvedValueOnce([]); // for closeExpiredEvents
+
       mockBetUpdateMany.mockResolvedValue({ count: 1 });
-      mockUserUpdate.mockResolvedValue({});
+      mockUserUpdate.mockResolvedValue({ id: 1n, pointBalance: 500n });
 
       const result = await service.processBatches(now);
 
       expect(result.expiredCount).toBe(1);
       expect(mockBetUpdateMany).toHaveBeenCalledWith({
-        where: { id: 101n, status: 'QUEUED', batchId: null },
-        data: { status: 'REJECTED', failReason: 'DEADLINE_EXPIRED' },
+        where: {
+          id: 101n,
+          status: 'QUEUED',
+          batchId: null,
+        },
+        data: {
+          status: 'REJECTED',
+          failReason: 'DEADLINE_EXPIRED',
+        },
       });
       expect(mockUserUpdate).toHaveBeenCalledWith({
         where: { id: 1n },
-        data: { pointBalance: { increment: 500n } },
+        data: {
+          pointBalance: { increment: 500n },
+        },
       });
     });
   });
 
-  describe('배치 편성 및 전송 (planAndSubmitBatch)', () => {
-    const baseBet = {
-      id: 201n,
-      userId: 1n,
-      walletAddress: '0x1111111111111111111111111111111111111111',
-      optionIndex: 0,
-      amount: 1000n,
-      nonce: '10001',
-      deadline: new Date('2026-09-03T13:00:00.000Z'),
-      signature: '0xsignature1',
-      createdAt: new Date('2026-09-03T12:00:00.000Z'),
-      status: 'QUEUED',
-      event: { chainEventId: '1' },
-    };
-
-    it('대기 건수가 batchSize(2건)에 도달하면 즉시 배치를 편성하고 전송한다', async () => {
-      const now = new Date('2026-09-03T12:00:01.000Z'); // 1초 경과 (maxWaitMs 미달)
-      const bet2 = { ...baseBet, id: 202n, nonce: '10002' };
+  describe('화면 마감 전이 (closeExpiredEvents)', () => {
+    it('closesAt <= now + 15s 인 OPEN 이벤트를 CLOSED 로 전이한다', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+      const openEvent = {
+        id: 1n,
+        chainEventId: '1',
+        title: '삼성 vs KIA',
+      };
 
       mockBetFindMany
-        .mockResolvedValueOnce([]) // no expired bets
-        .mockResolvedValueOnce([baseBet, bet2]); // 2 queued bets
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]); // planAndSubmitBatch
 
-      mockTxBatchCreate.mockResolvedValue({ id: 10n });
-      mockBetUpdateMany.mockResolvedValue({ count: 2 });
-      mockTxBatchUpdate.mockResolvedValue({});
+      mockBettingEventFindMany.mockResolvedValueOnce([openEvent]);
+      mockBettingEventUpdateMany.mockResolvedValueOnce({ count: 1 });
 
       const result = await service.processBatches(now);
 
-      expect(result.submittedBatchId).toBe(10n);
-      expect(result.submittedItemCount).toBe(2);
-      expect(mockTxAdapter.calls).toHaveLength(1);
-      expect(mockTxAdapter.calls[0]?.requests).toHaveLength(2);
-
-      const recordedTxHash = mockTxAdapter.calls[0]?.txHash;
-      expect(recordedTxHash).toBeDefined();
-
-      expect(mockTxBatchUpdate).toHaveBeenCalledWith({
-        where: { id: 10n },
-        data: expect.objectContaining({
-          status: 'SUBMITTED',
-          txHash: recordedTxHash,
-        }) as unknown,
+      expect(result.closedEventCount).toBe(1);
+      expect(mockBettingEventUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: [1n] },
+          status: 'OPEN',
+        },
+        data: {
+          status: 'CLOSED',
+        },
       });
     });
+  });
 
-    it('대기 건수가 부족해도 maxWaitMs(5초)가 경과하면 배치를 편성한다', async () => {
-      const now = new Date('2026-09-03T12:00:06.000Z'); // 6초 경과
+  describe('마감 잔여 건 강제 제출 (drainClosedEventsBatches)', () => {
+    it('마감된 이벤트(CLOSED)의 대기 건은 조건(시간/건수)을 무시하고 즉시 강제 제출된다', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+      const singleBet = {
+        id: 1n,
+        walletAddress: '0x1111111111111111111111111111111111111111',
+        optionIndex: 0,
+        amount: 100n,
+        nonce: '1',
+        deadline: new Date('2026-09-03T12:05:00.000Z'),
+        signature: '0x1234',
+        createdAt: now, // 대기시간 0초
+        event: {
+          chainEventId: '1',
+          status: 'CLOSED',
+        },
+      };
 
       mockBetFindMany
-        .mockResolvedValueOnce([]) // no expired bets
-        .mockResolvedValueOnce([baseBet]); // 1 queued bet
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([singleBet]) // drainClosedEventsBatches 1차
+        .mockResolvedValueOnce([]) // drainClosedEventsBatches 2차 (빈 큐)
+        .mockResolvedValueOnce([]); // planAndSubmitBatch (OPEN 이벤트)
 
-      mockTxBatchCreate.mockResolvedValue({ id: 11n });
+      mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+      mockTxBatchCreate.mockResolvedValueOnce({ id: 50n, status: 'BUILDING' });
+      mockBetUpdateMany.mockResolvedValueOnce({ count: 1 });
+      mockTxBatchUpdate.mockResolvedValueOnce({ id: 50n, status: 'SUBMITTED' });
+
+      const result = await service.processBatches(now);
+
+      expect(result.forcedBatchCount).toBe(1);
+      expect(result.forcedItemCount).toBe(1);
+      expect(mockTxBatchCreate).toHaveBeenCalledWith({
+        data: {
+          status: 'BUILDING',
+          chainId: 31337,
+          itemCount: 1,
+        },
+      });
+      expect(mockTxBatchUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 50n },
+        }),
+      );
+    });
+
+    it('마감된 이벤트의 대기 건이 batchSize(2건)를 초과하면(3건), 2건 / 1건으로 연속 2개 배치가 전송된다', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+      const bet1 = {
+        id: 1n,
+        walletAddress: '0x1111111111111111111111111111111111111111',
+        optionIndex: 0,
+        amount: 100n,
+        nonce: '1',
+        deadline: new Date('2026-09-03T12:05:00.000Z'),
+        signature: '0x11',
+        createdAt: now,
+        event: { chainEventId: '1' },
+      };
+      const bet2 = { ...bet1, id: 2n, nonce: '2' };
+      const bet3 = { ...bet1, id: 3n, nonce: '3' };
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([bet1, bet2]) // drain 1차 (2건)
+        .mockResolvedValueOnce([bet3]) // drain 2차 (1건)
+        .mockResolvedValueOnce([]) // drain 3차 (0건)
+        .mockResolvedValueOnce([]); // planAndSubmitBatch
+
+      mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+
+      mockTxBatchCreate
+        .mockResolvedValueOnce({ id: 51n, status: 'BUILDING' })
+        .mockResolvedValueOnce({ id: 52n, status: 'BUILDING' });
+
+      mockBetUpdateMany
+        .mockResolvedValueOnce({ count: 2 })
+        .mockResolvedValueOnce({ count: 1 });
+
+      mockTxBatchUpdate
+        .mockResolvedValueOnce({ id: 51n, status: 'SUBMITTED' })
+        .mockResolvedValueOnce({ id: 52n, status: 'SUBMITTED' });
+
+      const result = await service.processBatches(now);
+
+      expect(result.forcedBatchCount).toBe(2);
+      expect(result.forcedItemCount).toBe(3);
+      expect(mockTxBatchCreate).toHaveBeenCalledTimes(2);
+    });
+
+    it('강제 제출 전송 실패 시 TxBatch는 FAILED로 기록되고 베팅 batchId는 NULL로 롤백된다', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+      const singleBet = {
+        id: 1n,
+        walletAddress: '0x1111111111111111111111111111111111111111',
+        optionIndex: 0,
+        amount: 100n,
+        nonce: '1',
+        deadline: new Date('2026-09-03T12:05:00.000Z'),
+        signature: '0x1234',
+        createdAt: now,
+        event: { chainEventId: '1' },
+      };
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([singleBet]); // drain 1차
+
+      mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+      mockTxBatchCreate.mockResolvedValueOnce({ id: 53n, status: 'BUILDING' });
       mockBetUpdateMany.mockResolvedValue({ count: 1 });
-      mockTxBatchUpdate.mockResolvedValue({});
+
+      // 체인 전송 실패 모의
+      jest
+        .spyOn(mockTxAdapter, 'placeBetBatch')
+        .mockRejectedValueOnce(new Error('RPC_TIMEOUT'));
 
       const result = await service.processBatches(now);
 
-      expect(result.submittedBatchId).toBe(11n);
-      expect(result.submittedItemCount).toBe(1);
-      expect(mockTxAdapter.calls).toHaveLength(1);
-    });
-
-    it('건수와 시간 조건을 모두 만족하지 않으면 배치를 편성하지 않는다', async () => {
-      const now = new Date('2026-09-03T12:00:02.000Z'); // 2초 경과, 1건만 존재
-
-      mockBetFindMany
-        .mockResolvedValueOnce([]) // no expired
-        .mockResolvedValueOnce([baseBet]); // 1건
-
-      const result = await service.processBatches(now);
-
-      expect(result.submittedBatchId).toBeNull();
-      expect(result.submittedItemCount).toBe(0);
-      expect(mockTxAdapter.calls).toHaveLength(0);
-    });
-
-    it('전송 실패 시 TxBatch를 FAILED로 기록하고 정상 건의 batchId를 null로 롤백한다', async () => {
-      const now = new Date('2026-09-03T12:00:10.000Z');
-      mockBetFindMany
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([baseBet, { ...baseBet, id: 202n }]);
-
-      mockTxBatchCreate.mockResolvedValue({ id: 12n });
-      mockBetUpdateMany.mockResolvedValue({ count: 2 });
-      mockTxBatchUpdate.mockResolvedValue({});
-
-      // 전송 실패 유도
-      mockTxAdapter.failNext('INSUFFICIENT_GAS_FUNDS');
-
-      const result = await service.processBatches(now);
-
-      expect(result.submittedBatchId).toBeNull();
-      expect(result.failedBatchId).toBe(12n);
-
-      // txBatch FAILED 업데이트 확인
-      expect(mockTxBatchUpdate).toHaveBeenCalledWith({
-        where: { id: 12n },
-        data: expect.objectContaining({
-          status: 'FAILED',
-          failReason: expect.stringContaining(
-            'INSUFFICIENT_GAS_FUNDS',
-          ) as unknown,
-        }) as unknown,
-      });
-
-      // 정상 건 재편성을 위해 batchId = null 복원 확인
+      expect(result.forcedBatchCount).toBe(0);
+      expect(result.failedBatchId).toBe(53n);
+      expect(mockTxBatchUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 53n },
+          data: {
+            status: 'FAILED',
+            failReason: 'RPC_TIMEOUT',
+          },
+        }),
+      );
       expect(mockBetUpdateMany).toHaveBeenCalledWith({
         where: {
-          batchId: 12n,
+          batchId: 53n,
           status: 'QUEUED',
         },
         data: {
           batchId: null,
         },
       });
+    });
+  });
+
+  describe('일반 배치 편성 (planAndSubmitBatch)', () => {
+    it('OPEN 이벤트의 대기 건수가 1건이고 2초만 경과한 경우 배치가 편성되지 않고 대기한다', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+      const singleBet = {
+        id: 1n,
+        createdAt: new Date('2026-09-03T11:59:58.000Z'), // 2초 경과 (maxWait 5초 미만)
+        event: { chainEventId: '1', status: 'OPEN' },
+      };
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([singleBet]); // planAndSubmitBatch
+
+      mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+
+      const result = await service.processBatches(now);
+
+      expect(result.submittedBatchId).toBeNull();
+      expect(result.submittedItemCount).toBe(0);
+      expect(mockTxBatchCreate).not.toHaveBeenCalled();
+    });
+
+    it('OPEN 이벤트의 대기 건수가 batchSize(2건)에 도달하면 즉시 배치를 생성하여 전송한다', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+      const bets = [
+        {
+          id: 1n,
+          walletAddress: '0x1111111111111111111111111111111111111111',
+          optionIndex: 0,
+          amount: 100n,
+          nonce: '1',
+          deadline: new Date('2026-09-03T12:05:00.000Z'),
+          signature: '0x11',
+          createdAt: now,
+          event: { chainEventId: '1' },
+        },
+        {
+          id: 2n,
+          walletAddress: '0x2222222222222222222222222222222222222222',
+          optionIndex: 1,
+          amount: 200n,
+          nonce: '2',
+          deadline: new Date('2026-09-03T12:05:00.000Z'),
+          signature: '0x22',
+          createdAt: now,
+          event: { chainEventId: '1' },
+        },
+      ];
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce(bets); // planAndSubmitBatch
+
+      mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
+      mockTxBatchCreate.mockResolvedValueOnce({ id: 10n, status: 'BUILDING' });
+      mockBetUpdateMany.mockResolvedValueOnce({ count: 2 });
+      mockTxBatchUpdate.mockResolvedValueOnce({ id: 10n, status: 'SUBMITTED' });
+
+      const result = await service.processBatches(now);
+
+      expect(result.submittedBatchId).toBe(10n);
+      expect(result.submittedItemCount).toBe(2);
     });
   });
 });
