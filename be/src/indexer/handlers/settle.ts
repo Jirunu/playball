@@ -3,6 +3,7 @@ import { BETTING_EVENT_STATUSES, BET_STATUSES } from '@app/shared';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseEventCancelled, parseEventSettled } from './args';
+import { grantMileageForSettledEvent } from './mileage';
 
 const logger = new Logger('SettleHandler');
 
@@ -123,6 +124,9 @@ export async function handleEventSettled(
       data: { payoutAmount },
     });
   }
+
+  // 5. 참여자 전원 마일리지 적립 (Slice 1.7.2)
+  await grantMileageForSettledEvent(tx, eventRow.id, winnerPool);
 
   logger.log(
     `EventSettled 정산 완료: id=${eventRow.id}, winOption=${winningOptionIndex}, winnerBets=${winnerBets.length}, netPool=${netPool}`,
