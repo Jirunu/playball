@@ -98,7 +98,10 @@ fe/src/
 │  ├─ routes.tsx                       /charge → AuthRouteGuard + ChargePage
 │  └─ components/Home.tsx              충전 카드 1개 추가 (authenticated 에만)
 └─ features/
-   ├─ auth/index.ts                    WalletBindingStatus 를 배럴에 export
+   ├─ auth/
+   │  ├─ index.ts                      WalletBindingStatus · useWalletBinding export
+   │  ├─ hooks/useWalletBinding.ts     지갑 대조 상태 (§4-4 에서 추가됨)
+   │  └─ components/WalletBindingStatus.tsx  그 훅을 쓰도록 정리
    └─ point-charge/                    ← 새 feature
       ├─ index.ts                      공개 API (ChargePage)
       ├─ model/types.ts                CHARGE_AMOUNT_PRESETS, 하한·상한
@@ -137,6 +140,18 @@ fe/src/
 
 **`-287` 이 그 화면을 만들기 전까지 이 이동은 404 다.** 두 티켓이 같은 담당이고 연달아
 진행하므로 그 창을 감수한다 (2026-09-03 사용자 결정).
+
+### 4-4. 결제 버튼 위 지급 지갑 안내 (계획 추가, 2026-09-03)
+
+1차 구현을 사용자가 확인한 뒤 추가됐다. 지급 지갑 사실이 화면 아래 카드에만 있어서 버튼과
+떨어져 있고, 사용자가 그것을 안 보고 결제할 수 있다는 지적이다.
+
+- 결제 버튼 바로 위에 한 줄을 둔다. 평상시 회색 안내, 불일치면 빨간 경고
+- **여전히 결제를 막지 않는다** (§3 유지)
+- 그러려면 `ChargePage` 가 불일치 여부를 알아야 한다 → `WalletBindingStatus` 안의 상태
+  로직을 `features/auth/hooks/useWalletBinding.ts` 로 뺀다. 동작은 그대로다
+- 함께 검토했다가 접은 안: 지갑 카드를 오른쪽에 배치(720 → 1200 2단 개편이 필요),
+  MetaMask 팝업 유도(충전은 서명이 없어 창을 띄울 방법이 없다)
 
 ---
 
