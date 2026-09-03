@@ -5,6 +5,7 @@ import {
   AdminTxError,
   type AdminTxFailure,
   type AdminTxPort,
+  type SentTx,
 } from '../../clients/chain/admin-tx.port';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
@@ -97,6 +98,10 @@ export class BettingEventsService {
         maxAmount: maxBet,
       });
 
+      // 전송이 성공한 시점에 이벤트 생성은 이미 성사됐다. 해시 기록은 그 뒤에 붙는
+      // 추적 정보라 응답을 막지 않는다 — {@link recordSentTx} 가 실패를 삼킨다.
+      await this.recordSentTx(metadataHash, sent);
+
       return {
         chainId: sent.chainId,
         txHash: sent.txHash,
@@ -139,6 +144,8 @@ export class BettingEventsService {
         category: true,
         startsAt: true,
         createdAt: true,
+        chainId: true,
+        txHash: true,
       },
     });
 
@@ -158,6 +165,10 @@ export class BettingEventsService {
           category: row.category,
           startsAt: row.startsAt.toISOString(),
           createdAt: row.createdAt.toISOString(),
+          // null 을 생략하지 않는다 — "기록되지 않음" 과 "필드가 없음" 은 화면에서
+          // 다르게 보여야 한다.
+          chainId: row.chainId,
+          txHash: row.txHash,
         })),
     };
   }
@@ -205,6 +216,41 @@ export class BettingEventsService {
       }
       throw cause;
     }
+  }
+
+  /**
+   * 전송한 트랜잭션의 해시를 대기 줄에 남긴다 (S15P21A503-271).
+   *
+   * 결합되지 못한 대기 줄을 보고 **원인을 가르려면** 체인에 물어봐야 하는데, 그러려면
+   * 해시가 있어야 한다. 응답으로만 내려주면 관리자가 화면을 새로고침하는 순간 사라진다.
+   *
+   * ## 실패를 삼킨다
+   *
+   * 이것은 DB 쿼리이고, 여기서 실패한다는 것은 커넥션·타임아웃 같은 **DB 사정**이라는
+   * 뜻이다(체인과 무관하다). 그런데 이 시점에 트랜잭션은 **이미 체인에 나갔다.**
+   *
+   * - 에러로 응답하면 **실제로 만들어진 이벤트를 실패로 보고**하게 되어 관리자가 다시 만든다
+   * - 트랜잭션으로 묶어 되돌리면 되돌아가는 것은 DB 뿐이라 대기 줄까지 사라진다. 체인에는
+   *   이벤트가 있는데 DB 에 흔적이 없는 상태가 가장 나쁘다(S15P21A503-177 의 "크래시 창")
+   *
+   * 삼켰을 때 남는 것은 **해시가 빈 대기 줄 한 줄**이고, 그것은 이 티켓 이전과 같은 상태다.
+   * 기능에는 영향이 없다 — 인덱서는 `metadataHash` 로 결합하고, 제목·라벨은 이미 저장돼 있다.
+   */
+  private async recordSentTx(
+    metadataHash: string,
+    sent: SentTx,
+  ): Promise<void> {
+    await this.prisma.pendingEventMetadata
+      .update({
+        where: { metadataHash },
+        data: { chainId: sent.chainId, txHash: sent.txHash },
+      })
+      .catch((error: unknown) => {
+        this.logger.warn(
+          `트랜잭션 해시 기록 실패 — metadataHash=${metadataHash} ` +
+            `txHash=${sent.txHash} ${String(error)}`,
+        );
+      });
   }
 
   /**

@@ -41,6 +41,27 @@ export class StalePendingEventDto {
     example: '2026-09-02T08:41:12.482Z',
   })
   createdAt!: string;
+
+  @ApiProperty({
+    description:
+      '전송한 체인 (S15P21A503-271). 해시만으로는 **어디에 물어봐야 할지 모른다** — ' +
+      '로컬(31337)은 익스플로러가 없어 노드에 직접 조회하고, Sepolia(11155111)는 ' +
+      'sepolia.etherscan.io 다. 개발 중 두 체인을 오가면 대기 줄이 섞인다.',
+    example: 11155111,
+    nullable: true,
+  })
+  chainId!: number | null;
+
+  @ApiProperty({
+    description:
+      '생성 트랜잭션 해시 (S15P21A503-271). 이 값으로 체인에 직접 물어 **왜 안 붙었는지**를 ' +
+      '가른다 — 아직 채굴 중인지, 체인에서 실패했는지, 인덱서가 멈춘 것인지. ' +
+      '**`null` 일 수 있다**: 대기 줄은 전송보다 먼저 들어가므로(S15P21A503-177) 그 사이에 ' +
+      '서버가 죽었거나, 전송이 실패해 해시를 받지 못한 경우다.',
+    example: '0x' + 'a'.repeat(64),
+    nullable: true,
+  })
+  txHash!: string | null;
 }
 
 export class StalePendingEventsResponseDto {
