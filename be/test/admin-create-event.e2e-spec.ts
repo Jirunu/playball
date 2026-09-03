@@ -62,6 +62,16 @@ function futureIso(hoursFromNow: number): string {
 const CLOSES_AT = futureIso(24);
 const STARTS_AT = futureIso(25);
 
+/**
+ * 같은 시각을 유지한 채 오프셋 표기만 바꾼다 (S15P21A503-278).
+ *
+ * 시각까지 바꾸면 "마감이 경기 시작보다 앞" 같은 **다른 규칙**에 먼저 걸려, 오프셋 검증이
+ * 도는지 확인할 수 없다. `futureIso()` 가 `toISOString()` 이라 항상 `Z` 로 끝난다.
+ */
+function reoffset(iso: string, suffix: string): string {
+  return iso.replace(/Z$/, suffix);
+}
+
 function body(overrides: Record<string, unknown> = {}) {
   return {
     title: TITLE,
@@ -248,6 +258,45 @@ describe('관리자 이벤트 생성 (e2e)', () => {
       ],
       ['마감이 과거', { closesAt: '2020-01-01T00:00:00+09:00' }, 'closesAt'],
       ['경기 시작이 마감보다 앞', { startsAt: futureIso(23) }, 'startsAt'],
+      // 오프셋이 없으면 new Date() 가 **서버의 로컬 시간대**로 해석한다. 개발자 PC
+      // (Asia/Seoul)와 배포 컨테이너(UTC)가 같은 요청을 9시간 다른 시각으로 저장하고,
+      // 아무 에러도 나지 않는다. startsAt 은 온체인 해시 재료라 되돌릴 수도 없다.
+      [
+        '마감에 오프셋이 없음',
+        { closesAt: reoffset(CLOSES_AT, '') },
+        'closesAt',
+      ],
+      [
+        '경기 시작에 오프셋이 없음',
+        { startsAt: reoffset(STARTS_AT, '') },
+        'startsAt',
+      ],
+      // ES 명세가 규정한 오프셋은 `Z` 와 `±HH:MM` 뿐이다. 아래 셋은 명세 밖이라
+      // 엔진이 받아 줄지 말지가 구현에 달려 있다.
+      //   +09   → V8 이 Invalid Date 를 만든다. NaN 은 어떤 비교에도 false 를 주므로
+      //           assertConsistent 의 검사를 전부 소리 없이 통과하고, 목 어댑터는
+      //           metadataHash 형식만 보므로 **201 이 나갔다.** 실체인이면 그때서야
+      //           BigInt(NaN) 이 RangeError 를 던진다
+      //   +0900 → V8 은 받아 주지만 다른 런타임이 받는다는 보장이 없다
+      //   z     → 마찬가지로 V8 만의 관용이다
+      [
+        '오프셋이 시간만 있음',
+        { closesAt: reoffset(CLOSES_AT, '+09') },
+        'closesAt',
+      ],
+      [
+        '오프셋에 콜론이 없음',
+        { closesAt: reoffset(CLOSES_AT, '+0900') },
+        'closesAt',
+      ],
+      [
+        '오프셋 Z 가 소문자',
+        { closesAt: reoffset(CLOSES_AT, 'z') },
+        'closesAt',
+      ],
+      // 시각이 아예 없다. new Date() 는 이걸 UTC 자정으로 읽는다 — 관리자가 의도한
+      // 마감일 리 없다.
+      ['날짜만 보냄', { closesAt: CLOSES_AT.slice(0, 10) }, 'closesAt'],
       ['최대가 최소보다 작음', { maxBet: '999' }, 'maxBet'],
       ['금액이 숫자 문자열이 아님', { minBet: '1000원' }, 'minBet'],
     ])(

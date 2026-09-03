@@ -29,6 +29,38 @@ import {
  * 서버가 오래 떠 있으면 과거 시각을 미래로 판정한다. 관계 규칙을 한 곳에 모아 두는 편이
  * 낫기도 하다 — `betting-events.service.ts` 의 `assertConsistent` 참고.
  */
+/**
+ * 시각 문자열이 **UTC 오프셋으로 끝나는지** 본다 (S15P21A503-278).
+ *
+ * ## 왜 필요한가
+ *
+ * 서비스가 이 값을 `new Date()` 로 파싱하는데, 오프셋이 없으면 JS 명세가
+ * **"실행 중인 컴퓨터의 시간대로 채우라"** 고 정해 두었다. 개발자 PC(Asia/Seoul)와
+ * 배포 컨테이너(UTC)가 같은 요청을 9시간 다른 시각으로 저장하고, **아무 에러도 나지 않는다.**
+ * `startsAt` 은 온체인 메타데이터 해시 재료라 잘못 들어가면 되돌릴 수 없다.
+ *
+ * ## `Z` 와 `±HH:MM` 만 받는다
+ *
+ * ECMAScript 명세가 파싱을 보장하는 두 형태다. 나머지는 명세 밖이라 엔진이 받아 줄지가
+ * 구현에 달려 있고, 실제로 갈린다.
+ *
+ * | 입력 | V8 | 받는가 |
+ * |---|---|---|
+ * | `...+09:00` · `...Z` | 규정대로 | ✅ |
+ * | `...+0900` (콜론 없음) | 받아 준다 | ❌ 다른 런타임 보장 없음 |
+ * | `...z` (소문자) | 받아 준다 | ❌ 같은 이유 |
+ * | `...+09` (시간만) | **`Invalid Date`** | ❌ 아래 참고 |
+ * | `2026-09-05` (날짜만) | UTC 자정 | ❌ 관리자가 의도한 마감일 리 없다 |
+ *
+ * `+09` 가 특히 위험하다. `Invalid Date` 의 `getTime()` 은 `NaN` 이고 **`NaN` 은 어떤
+ * 비교에도 `false` 를 주므로**, `assertConsistent` 의 "마감이 과거인가"·"시작보다 뒤인가"
+ * 를 전부 소리 없이 통과한다. 목 체인 어댑터도 `metadataHash` 형식만 보기 때문에
+ * **201 Created 가 나갔다.** 실체인에서야 `BigInt(NaN)` 이 던진다.
+ *
+ * 끝부분만 보므로 형식 전체 검증은 `@IsISO8601()` 이 계속 맡는다. 둘이 짝이다.
+ */
+const UTC_OFFSET_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/;
+
 export class CreateBettingEventRequestDto {
   @ApiProperty({
     description:
@@ -73,19 +105,27 @@ export class CreateBettingEventRequestDto {
 
   @ApiProperty({
     description:
-      '경기 시작 시각. ISO 8601. **해시에 들어가 생성 후 변경할 수 없고, 마감보다 뒤다.**',
+      '경기 시작 시각. ISO 8601이며 **UTC 오프셋(`Z` 또는 `±HH:MM`)이 필수다** — 없으면 400. ' +
+      '**해시에 들어가 생성 후 변경할 수 없고, 마감보다 뒤다.**',
     example: '2026-09-05T18:30:00+09:00',
   })
   @IsISO8601()
+  @Matches(UTC_OFFSET_SUFFIX, {
+    message: 'startsAt must end with a UTC offset (Z or ±HH:MM)',
+  })
   startsAt!: string;
 
   @ApiProperty({
     description:
-      '온체인 참가 마감 시각. ISO 8601. 컨트랙트가 이 값으로 베팅을 거절하며 **현재보다 뒤여야 한다.** ' +
+      '온체인 참가 마감 시각. ISO 8601이며 **UTC 오프셋(`Z` 또는 `±HH:MM`)이 필수다** — 없으면 400. ' +
+      '컨트랙트가 이 값으로 베팅을 거절하며 **현재보다 뒤여야 한다.** ' +
       '화면에 보여줄 마감은 이보다 앞이고(여유 구간) 목록 API 가 계산해 내려준다.',
     example: '2026-09-05T18:00:00+09:00',
   })
   @IsISO8601()
+  @Matches(UTC_OFFSET_SUFFIX, {
+    message: 'closesAt must end with a UTC offset (Z or ±HH:MM)',
+  })
   closesAt!: string;
 
   @ApiProperty({
