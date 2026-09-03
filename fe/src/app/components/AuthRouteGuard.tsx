@@ -16,7 +16,7 @@ export default function AuthRouteGuard({ children }: { children: ReactNode }) {
   // 조회 중과 비로그인을 반드시 구분한다. 뭉치면 로그인한 사용자가 새로고침할 때마다
   // 세션 조회가 끝나기도 전에 로그인 화면으로 튕겨 나간다.
   if (status === 'loading') {
-    return <p className="text-sm text-slate-500">로그인 상태를 확인하는 중입니다…</p>
+    return <p className="text-body text-n-400">로그인 상태를 확인하는 중입니다…</p>
   }
 
   // replace 를 쓴다. 안 쓰면 히스토리에 보호된 경로가 남아 뒤로가기가 다시 가드로

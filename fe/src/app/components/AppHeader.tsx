@@ -47,10 +47,14 @@ export default function AppHeader() {
   }
 
   return (
-    <header className="border-b border-slate-200 bg-white">
+    // 헤더는 카드가 아니라 캔버스 위에 얹힌 띠라 그림자를 주지 않는다. 구분선 하나로 족하다.
+    <header className="border-b border-n-100 bg-n-0">
       {/* main 과 같은 폭이어야 로고와 본문 왼쪽 끝이 맞는다. */}
       <div className="mx-auto flex max-w-content flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <Link className="font-semibold" to={ROUTE_PATHS.home}>
+        <Link
+          className="text-body font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          to={ROUTE_PATHS.home}
+        >
           예측 시스템
         </Link>
 
@@ -60,7 +64,7 @@ export default function AppHeader() {
         */}
         {status === 'anonymous' ? (
           <Link
-            className="text-sm font-medium text-indigo-600 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            className="text-body-sm font-medium text-navy-l1 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
             to={ROUTE_PATHS.login}
           >
             로그인
@@ -72,14 +76,14 @@ export default function AppHeader() {
             {/* S15P21A503-130 이 헤더 충돌을 피해 미뤄 둔 링크다. 지금 진입점이 홈 카드뿐이라
                 관리자 화면에서 내 정보로 가려면 홈을 거쳐야 했다. */}
             <Link
-              className="text-sm font-medium text-indigo-600 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+              className="text-body-sm font-medium text-navy-l1 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
               to={ROUTE_PATHS.me}
             >
               내 정보
             </Link>
-            <span className="text-sm break-all text-slate-600">{user.nickname}님</span>
+            <span className="text-body-sm break-all text-n-400">{user.nickname}님</span>
             <button
-              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-600"
+              className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
               onClick={handleLogOut}
               type="button"
             >
