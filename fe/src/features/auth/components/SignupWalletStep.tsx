@@ -124,7 +124,7 @@ export default function SignupWalletStep({
 
   return (
     <section className="space-y-4" aria-live="polite">
-      <h2 className="text-lg font-semibold">지갑 연결</h2>
+      <h2 className="text-lg font-semibold break-words">MetaMask 지갑을 연결해주세요.</h2>
 
       {status === null ? <p className="text-slate-600">지갑 상태를 확인하는 중입니다…</p> : null}
 
@@ -190,8 +190,7 @@ export default function SignupWalletStep({
           ) : (
             <div className="space-y-3">
               <p className="break-words text-slate-600">
-                아직 이 지갑이 본인 것인지 확인되지 않았습니다. 다음 단계에서 서명으로 소유권을
-                확인합니다.
+                다음 서명 단계에서 지갑의 소유권을 인증합니다.
               </p>
               {errorMessage}
               <button

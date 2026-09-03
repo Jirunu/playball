@@ -193,7 +193,7 @@ export default function SignupSubmitStep({
   return (
     <section className="space-y-5" aria-labelledby="signup-submit-heading">
       <h2 className="text-xl font-semibold break-words" id="signup-submit-heading">
-        가입 완료
+        입력한 정보가 맞는지 확인해주세요.
       </h2>
 
       <div className="space-y-3">
@@ -216,6 +216,24 @@ export default function SignupSubmitStep({
             {/* 체크섬 표기로 보여준다. 서버로는 소문자로 보낸다. */}
             <dd className="mt-1 rounded-md bg-slate-50 px-3 py-2 font-mono break-all">
               {toChecksumAddress(walletAddress)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-500">서명</dt>
+            {/*
+              기본은 접어 둔다. 132자짜리 16진수가 요약을 통째로 밀어내는데, 사용자가
+              대조할 대상이 없는 값이다. 바로 위 지갑 주소와 달리 "내 것이 맞나" 를
+              판단할 수가 없다. details/summary 라 키보드 조작과 펼침 표시를 브라우저가 한다.
+            */}
+            <dd className="mt-1">
+              <details>
+                <summary className="cursor-pointer font-medium outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2">
+                  받은 서명 보기
+                </summary>
+                <p className="mt-2 rounded-md bg-slate-50 px-3 py-2 font-mono break-all">
+                  {signature.walletSignature}
+                </p>
+              </details>
             </dd>
           </div>
         </dl>
