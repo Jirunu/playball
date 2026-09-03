@@ -265,11 +265,47 @@ export function parseBetRejected(
   }));
 }
 
+/**
+ * `EventSettled(uint256 eventId, uint8 winningOptionIndex, uint256 totalPool, uint256 winnerPool, uint256 rake)`
+ */
+export interface EventSettledArgs {
+  eventId: string;
+  winningOptionIndex: number;
+  totalPool: bigint;
+  winnerPool: bigint;
+  rake: bigint;
+}
+
+export function parseEventSettled(
+  args: Record<string, unknown>,
+): ParseResult<EventSettledArgs> {
+  return attempt(() => ({
+    eventId: opaqueId(args, 'eventId'),
+    winningOptionIndex: smallInt(args, 'winningOptionIndex', 255),
+    totalPool: decimal(args, 'totalPool'),
+    winnerPool: decimal(args, 'winnerPool'),
+    rake: decimal(args, 'rake'),
+  }));
+}
+
+/**
+ * `EventCancelled(uint256 eventId)`
+ */
+export interface EventCancelledArgs {
+  eventId: string;
+}
+
+export function parseEventCancelled(
+  args: Record<string, unknown>,
+): ParseResult<EventCancelledArgs> {
+  return attempt(() => ({
+    eventId: opaqueId(args, 'eventId'),
+  }));
+}
+
 // 아래 파서들은 각 핸들러 티켓이 자기 이벤트를 맡을 때 더한다.
 // 위 원시 함수(decimal · smallInt · address · bytes32 · opaqueId · secondsToDate)를
 // 재사용하면 흡수 규칙이 한 벌로 유지된다.
-//   EventSettled   S15P21A503-194
-//   EventCancelled S15P21A503-190
 //   Claimed        S15P21A503-196
 //   Refunded       S15P21A503-196
 //   Withdrawn      S15P21A503-199 계열

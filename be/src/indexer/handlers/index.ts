@@ -1,6 +1,7 @@
 import type { Prisma } from '../../generated/prisma/client';
 import { handleBetPlaced, handleBetRejected } from './bet';
 import { handleEventCreated } from './event-created';
+import { handleEventCancelled, handleEventSettled } from './settle';
 import { handleTransfer } from './transfer';
 import type { ProjectionHandler } from './handler.type';
 
@@ -8,8 +9,7 @@ import type { ProjectionHandler } from './handler.type';
 // 폴러와 replay 가 이 레지스트리를 공유하는 것이 유일하게 중요한 성질이다.
 //
 // 핸들러가 없는 이벤트는 원장에만 쌓이고 건너뛰어진다 — 버그가 아니라 정상이다.
-// 나머지 5종(EventSettled · EventCancelled · Claimed · Refunded · Withdrawn)은
-// 각자의 티켓이 여기에 한 줄씩 더한다.
+// 나머지 3종(Claimed · Refunded · Withdrawn)은 각자의 티켓이 여기에 한 줄씩 더한다.
 //
 // ⚠️ Transfer 는 **슬롯 하나를 두 티켓이 나눠 쓴다.** 표준 ERC20 이라 민팅(from=0x0)과
 // 소각(to=0x0)이 같은 이벤트이기 때문이다. 민팅은 S15P21A503-175 가 구현했고 소각은
@@ -19,6 +19,8 @@ export const HANDLERS: Record<string, ProjectionHandler | undefined> = {
   EventCreated: handleEventCreated,
   BetPlaced: handleBetPlaced,
   BetRejected: handleBetRejected,
+  EventSettled: handleEventSettled,
+  EventCancelled: handleEventCancelled,
   Transfer: handleTransfer,
 };
 

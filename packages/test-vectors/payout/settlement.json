@@ -1,0 +1,63 @@
+{
+  "description": "정산 및 배당금 산출 공용 테스트 벡터 (컨트랙트 및 백엔드 인덱서 검증용)",
+  "scenarios": [
+    {
+      "name": "정수 나누어떨어지는 일반 정산",
+      "totalPool": "10000",
+      "winnerPool": "4000",
+      "rake": "500",
+      "netPool": "9500",
+      "winningOptionIndex": 0,
+      "bets": [
+        { "betId": "1", "optionIndex": 0, "amount": "1000", "expectedPayout": "2375" },
+        { "betId": "2", "optionIndex": 0, "amount": "3000", "expectedPayout": "7125" },
+        { "betId": "3", "optionIndex": 1, "amount": "6000", "expectedPayout": "0" }
+      ],
+      "totalDistributed": "9500",
+      "dust": "0"
+    },
+    {
+      "name": "절사 먼지(dust)가 발생하는 버림(floor) 정산",
+      "totalPool": "10000",
+      "winnerPool": "3000",
+      "rake": "500",
+      "netPool": "9500",
+      "winningOptionIndex": 1,
+      "bets": [
+        { "betId": "11", "optionIndex": 1, "amount": "1000", "expectedPayout": "3166" },
+        { "betId": "12", "optionIndex": 1, "amount": "2000", "expectedPayout": "6333" },
+        { "betId": "13", "optionIndex": 0, "amount": "7000", "expectedPayout": "0" }
+      ],
+      "totalDistributed": "9499",
+      "dust": "1"
+    },
+    {
+      "name": "적중자 0명 (winnerPool = 0) 시 전액 원금 환불",
+      "totalPool": "5000",
+      "winnerPool": "0",
+      "rake": "250",
+      "netPool": "4750",
+      "winningOptionIndex": 0,
+      "bets": [
+        { "betId": "21", "optionIndex": 1, "amount": "2000", "expectedPayout": "2000" },
+        { "betId": "22", "optionIndex": 2, "amount": "3000", "expectedPayout": "3000" }
+      ],
+      "totalDistributed": "5000",
+      "dust": "0"
+    },
+    {
+      "name": "경기 취소 (EventCancelled) 전액 원금 환불",
+      "totalPool": "8000",
+      "winnerPool": "0",
+      "rake": "0",
+      "netPool": "8000",
+      "isCancelled": true,
+      "bets": [
+        { "betId": "31", "optionIndex": 0, "amount": "3000", "expectedPayout": "3000" },
+        { "betId": "32", "optionIndex": 1, "amount": "5000", "expectedPayout": "5000" }
+      ],
+      "totalDistributed": "8000",
+      "dust": "0"
+    }
+  ]
+}
