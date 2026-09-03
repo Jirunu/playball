@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { useAuth, WalletBindingStatus } from '@/features/auth'
+import { useAuth, useWalletBinding, WalletBindingStatus } from '@/features/auth'
 import {
   CHARGE_AMOUNT_MAX,
   CHARGE_AMOUNT_MIN,
@@ -71,6 +71,15 @@ function checkAmount(raw: string): AmountCheck {
 
 export default function ChargePage() {
   const { user } = useAuth()
+
+  // AuthRouteGuard 가 authenticated 만 통과시키므로 user 는 항상 있다. 아래 화면이 훅을
+  // 여러 개 쓰는데 훅은 조건부로 부를 수 없어서, 지갑 주소가 확정된 뒤를 분리했다.
+  if (user === null) return null
+
+  return <ChargeForm boundAddress={user.walletAddress} />
+}
+
+function ChargeForm({ boundAddress }: { boundAddress: string }) {
   const navigate = useNavigate()
   const inputId = useId()
   const errorId = useId()
@@ -80,12 +89,13 @@ export default function ChargePage() {
   // 빨갛게 떠 있으면 사용자가 뭔가 잘못한 것처럼 보인다.
   const [isDirty, setIsDirty] = useState(false)
 
+  // 아래 지갑 카드(WalletBindingStatus)와 같은 훅을 쓴다. 인스턴스는 둘이지만 같은
+  // accountsChanged 이벤트에서 파생되므로 두 표시가 갈라지지 않는다.
+  const { binding } = useWalletBinding(boundAddress)
+
   const check = checkAmount(input)
   const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
-
-  // AuthRouteGuard 가 authenticated 만 통과시키므로 여기서 user 는 항상 있다.
-  // 타입을 좁히기 위한 한 줄이고, 화면 문구를 두지 않는다.
-  if (user === null) return null
+  const boundLabel = toChecksumAddress(boundAddress)
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
@@ -166,6 +176,31 @@ export default function ChargePage() {
           )}
         </div>
 
+        {/*
+          지급 지갑을 누르기 직전에 알린다. 아래 지갑 카드에도 같은 사실이 있지만, 버튼과
+          떨어져 있어 사용자가 안 보고 결제할 수 있다.
+
+          불일치여도 버튼을 막지 않는다 — 민팅은 서버가 등록 지갑으로 보내므로 브라우저
+          연결 상태와 무관하다. 막으면 "연결을 끊으면 통과되는" 앞뒤 안 맞는 규칙이 된다
+          (계획서 §3).
+        */}
+        {binding?.kind === 'MISMATCHED' ? (
+          <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
+            <p className="text-body-sm font-medium break-words text-failed">
+              지금 연결된 지갑이 아니라 등록 지갑으로 지급됩니다.
+            </p>
+            <p className="mt-1 font-mono text-body-sm break-all text-failed">{boundLabel}</p>
+            <p className="mt-2 text-body-sm break-words text-failed">
+              충전은 그대로 진행됩니다. 다만 지급된 포인트는 위 등록 지갑에서 확인해야 합니다.
+            </p>
+          </div>
+        ) : (
+          <p className="mt-4 text-body-sm break-words text-n-400">
+            포인트는 등록 지갑으로 지급됩니다.{' '}
+            <span className="font-mono break-all">{boundLabel}</span>
+          </p>
+        )}
+
         <button className={`${START_BUTTON} mt-4`} disabled={check.kind !== 'VALID'} type="submit">
           {check.kind === 'VALID'
             ? `${formatAmount(check.amount)} P 결제 시작하기`
@@ -175,17 +210,12 @@ export default function ChargePage() {
 
       <div className={CARD}>
         <h2 className="text-h4">지급받을 지갑</h2>
-        {/*
-          충전은 백엔드가 등록된 지갑으로 민팅한다. 그래서 브라우저 지갑 연결 여부는
-          충전 성공과 무관하고, 아래 안내로 결제를 막지 않는다 (계획서 §3).
-        */}
-        <p className="mt-2 font-mono text-body-sm break-all">
-          {toChecksumAddress(user.walletAddress)}
-        </p>
-        <WalletBindingStatus boundAddress={user.walletAddress} />
+        <p className="mt-2 font-mono text-body-sm break-all">{boundLabel}</p>
+        <WalletBindingStatus boundAddress={boundAddress} />
+        {/* 지급 지갑 안내는 결제 버튼 위에 있다. 여기서는 연결에 관한 사실만 말한다. */}
         <p className="mt-3 text-body-sm text-n-400">
-          포인트는 가입할 때 등록한 위 지갑으로 지급됩니다. 지금 브라우저에 지갑을 연결하지 않아도
-          충전은 진행됩니다.
+          지갑 주소는 가입할 때 확인된 값이며 변경할 수 없습니다. 지금 브라우저에 지갑을 연결하지
+          않아도 충전은 진행됩니다.
         </p>
       </div>
     </section>
