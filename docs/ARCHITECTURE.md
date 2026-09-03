@@ -182,11 +182,18 @@ be/src/
 | `POST` | `/api/v1/auth/log-out` | **필요** | 로그아웃. `users.tokenVersion` 을 올려 **모든 기기**의 토큰을 무효화 (200) |
 | `GET` | `/api/v1/auth/session` | **필요** | 세션 조회. 로그인한 사용자 4필드. **비로그인은 401** — 프론트가 그것을 "로그인 안 됨" 으로 읽는다 |
 | `GET` | `/api/v1/me` | **필요** | 내 정보 조회. 회원정보·바인딩 지갑·잔액 2종 9필드. **잔액은 문자열, 지갑은 소문자** (S15P21A503-172) |
+| `POST` | `/api/v1/admin/betting-events` | **관리자** | 이벤트 생성. 대기소에 메타를 남기고 온체인 생성을 요청한 뒤 **즉시 응답**(201). 응답은 `chainId`·`txHash`·`nonce` 뿐 — **이벤트 번호는 채굴돼야 정해진다** (S15P21A503-177) |
+| `GET` | `/api/v1/admin/betting-events/pending` | **관리자** | 장기 잔류 대기 건. 대기소에 있는데 `betting_events` 에 짝이 없는 줄. **정상이면 비어 있다** (`?staleMinutes=10`) |
 
 워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152).
 
 **인증은 `Authorization: Bearer <accessToken>` 헤더로만 합니다.** 쿠키를 쓰지 않고 리프레시 토큰도
 두지 않습니다 — 만료되면 다시 로그인합니다 (S15P21A503-170).
+
+표의 **관리자** 는 인증에 더해 `users.role === 'ADMIN'` 이어야 한다는 뜻입니다. 판정은
+`common/auth/admin.guard.ts` 가 하고, 관리자 컨트롤러에만 `@UseGuards(AdminGuard)` 로 붙습니다 —
+인증과 달리 인가는 라우트마다 다르므로 전역으로 걸지 않습니다 (S15P21A503-177).
+가입 API 는 `role` 을 받지 않으므로 관리자 계정은 시드로만 만들어집니다.
 
 ### ⚠️ 인증은 기본값이 "필요함" 입니다 (S15P21A503-171)
 
