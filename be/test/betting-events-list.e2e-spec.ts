@@ -1,0 +1,323 @@
+import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import type { Env } from '../src/common/config/env.schema';
+import { ERROR_CODES } from '../src/common/errors/codes';
+import { PrismaService } from '../src/common/prisma/prisma.service';
+import { hashPassword } from '../src/modules/auth/password';
+
+/**
+ * 공개 이벤트 목록 조회 (S15P21A503-179, Slice 1.2.1 · 1.2.2).
+ *
+ * ## 이 스펙만 볼 수 있는 것 — "문"
+ *
+ * 목록 자체의 동작(상태 파생 · 필터 · 페이지 계산)은 S15P21A503-285 가 이미 덮었다
+ * (`betting-events.service.spec.ts` 16개 + `admin-betting-events-list.e2e-spec.ts` 19개).
+ * **같은 서비스 메서드라 여기서 다시 확인하지 않는다.**
+ *
+ * 이 티켓이 새로 만든 것은 `@Public()` 이 걸린 컨트롤러 하나이고, 확인할 것은 셋이다.
+ *
+ * 1. **전역 `JwtAuthGuard` 를 실제로 건너뛰는가** — 데코레이터를 붙였는데 가드가 안 읽으면
+ *    비로그인 사용자는 401 을 받는다. 유닛으로는 가드가 목 밖이라 안 보인다
+ * 2. **깨진 토큰이 딸려 와도 통과하는가** — 프론트는 토큰이 있으면 모든 요청에 자동으로
+ *    싣는다. 여기서 토큰을 검사하면 만료된 토큰을 가진 사람이 목록조차 못 본다
+ * 3. **응답이 관리자 목록과 같은가** — 두 경로가 같은 메서드를 부르는 것이 지금 설계다.
+ *    나중에 누가 한쪽만 고치면 조용히 갈라지고, 그때 이 스펙이 깨진다
+ *
+ * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
+ *
+ * ```powershell
+ * $env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
+ * pnpm --filter be exec prisma migrate deploy
+ * ```
+ */
+
+const PASSWORD = 'password1234!';
+const PATH = '/api/v1/betting-events';
+const ADMIN_PATH = '/api/v1/admin/betting-events';
+
+/** `.env.test` 의 값. 화면 마감 = `closesAt` − 이 값(초). */
+const CLOSE_MARGIN_SECONDS = 15;
+
+const ADMIN = {
+  loginId: 'e2e-public-list-admin',
+  nickname: 'e2e공개목록관리자',
+  walletAddress: '0x00000000000000000000000000000000000e2e79',
+  role: 'ADMIN',
+};
+
+const MEMBER = {
+  loginId: 'e2e-public-list-user',
+  nickname: 'e2e공개목록일반',
+  walletAddress: '0x00000000000000000000000000000000000e2e78',
+  role: 'USER',
+};
+
+type SuccessBody = { success: true; data: Record<string, unknown> };
+type ErrorBody = { success: false; error: { code: string; requestId: string } };
+
+function asSuccess(response: request.Response): SuccessBody {
+  return response.body as SuccessBody;
+}
+function asError(response: request.Response): ErrorBody {
+  return response.body as ErrorBody;
+}
+
+type PageData = {
+  items: Record<string, unknown>[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+};
+
+function asPage(response: request.Response): PageData {
+  return asSuccess(response).data as unknown as PageData;
+}
+
+describe('공개 이벤트 목록 조회 (e2e)', () => {
+  let app: NestExpressApplication;
+  let prisma: PrismaService;
+  let adminToken: string;
+  let memberToken: string;
+  let adminId: bigint;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    // main.ts 와 같은 함수로 설정한다. 손으로 복제하면 운영과 다른 앱을 검사하게 된다.
+    configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
+    await app.init();
+
+    prisma = app.get(PrismaService);
+    await cleanUp();
+
+    const admin = await seedUser(ADMIN);
+    adminId = admin.id;
+    await seedUser(MEMBER);
+
+    adminToken = await issueToken(ADMIN.loginId);
+    memberToken = await issueToken(MEMBER.loginId);
+  });
+
+  afterAll(async () => {
+    await cleanUp();
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await clearEvents();
+  });
+
+  async function seedUser(user: typeof ADMIN) {
+    return prisma.user.create({
+      data: {
+        loginId: user.loginId,
+        passwordHash: hashPassword(PASSWORD),
+        nickname: user.nickname,
+        role: user.role,
+        walletAddress: user.walletAddress,
+        address: '서울특별시 강남구 테헤란로 1',
+        email: `${user.loginId}@example.com`,
+        phone: '010-0000-0179',
+      },
+      select: { id: true },
+    });
+  }
+
+  /** FK 순서대로 지운다. */
+  async function clearEvents(): Promise<void> {
+    await prisma.bettingOption.deleteMany({});
+    await prisma.bettingEvent.deleteMany({});
+  }
+
+  async function cleanUp(): Promise<void> {
+    await clearEvents();
+    await prisma.user.deleteMany({
+      where: { loginId: { in: [ADMIN.loginId, MEMBER.loginId] } },
+    });
+  }
+
+  async function issueToken(loginId: string): Promise<string> {
+    const response = await request(app.getHttpServer())
+      .post('/api/v1/auth/log-in')
+      .send({ loginId, password: PASSWORD })
+      .expect(200);
+
+    return (response.body as { data: { accessToken: string } }).data
+      .accessToken;
+  }
+
+  /** 인덱서를 거치지 않고 프로젝션 행을 직접 만든다 — 이 스펙이 보려는 것은 읽는 쪽이다. */
+  async function seedEvent(overrides: {
+    key: string;
+    status: string;
+    closesAt: Date;
+  }): Promise<void> {
+    const projection = {
+      chainId: 31337,
+      txHash: `0x${overrides.key.padStart(64, '0')}`,
+      logIndex: 0,
+      blockNumber: 1n,
+    };
+
+    const event = await prisma.bettingEvent.create({
+      data: {
+        chainEventId: `e2e-179-${overrides.key}`,
+        category: 'KBO',
+        title: `9/5 두산 vs LG (${overrides.key})`,
+        description: null,
+        startsAt: new Date(overrides.closesAt.getTime() + 1_800_000),
+        metadataHash: `0x${overrides.key.padStart(64, 'f')}`,
+        minBet: 1000n,
+        maxBet: 100000n,
+        closesAt: overrides.closesAt,
+        status: overrides.status,
+        createdBy: adminId,
+        ...projection,
+      },
+      select: { id: true },
+    });
+
+    await prisma.bettingOption.createMany({
+      data: [
+        {
+          eventId: event.id,
+          optionIndex: 0,
+          label: '두산 베어스',
+          ...projection,
+        },
+        {
+          eventId: event.id,
+          optionIndex: 1,
+          label: 'LG 트윈스',
+          ...projection,
+        },
+      ],
+    });
+  }
+
+  /** 지금부터 초 단위로 떨어진 시각. 고정 시각을 쓰면 시간이 지나 과거가 된다. */
+  function secondsFromNow(seconds: number): Date {
+    return new Date(Date.now() + seconds * 1000);
+  }
+
+  function get(token: string | undefined, query = '') {
+    const call = request(app.getHttpServer()).get(`${PATH}${query}`);
+    return token === undefined
+      ? call
+      : call.set('Authorization', `Bearer ${token}`);
+  }
+
+  describe('로그인 없이 조회된다', () => {
+    // 이 티켓의 완료 기준이다. `@Public()` 을 빠뜨리면 전역 가드가 401 로 막는다.
+    it('토큰이 없어도 200 이다', async () => {
+      await seedEvent({
+        key: '1',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const response = await get(undefined).expect(200);
+
+      expect(asPage(response).totalElements).toBe(1);
+    });
+
+    // 프론트는 토큰이 있으면 모든 요청에 자동으로 싣는다(`fe/src/app/api/client.ts`).
+    // 여기서 토큰을 검사하면 **만료된 토큰을 가진 사람이 목록조차 못 본다.**
+    // `@Public()` 의 뜻은 "인증과 무관하다" 이므로 가드는 헤더를 아예 읽지 않는다.
+    it('깨진 토큰이 딸려 와도 200 이다', async () => {
+      const response = await request(app.getHttpServer())
+        .get(PATH)
+        .set('Authorization', 'Bearer this.is.not.a.jwt')
+        .expect(200);
+
+      expect(asSuccess(response).success).toBe(true);
+    });
+
+    // 관리자 경로와 달리 403 이 아니다. 인가를 걸지 않은 것이 의도임을 못 박는다.
+    it('일반 회원도 200 이다', async () => {
+      const response = await get(memberToken).expect(200);
+
+      expect(asSuccess(response).success).toBe(true);
+    });
+  });
+
+  describe('응답이 관리자 목록과 동일하다', () => {
+    /**
+     * 두 경로가 같은 서비스 메서드를 부르는 것이 지금 설계다(285 계획서 §3-6).
+     * 나중에 누가 한쪽만 고치면 **조용히 갈라진다** — 그때 이 테스트가 깨진다.
+     */
+    it('같은 데이터에 두 경로의 본문이 같다', async () => {
+      await seedEvent({
+        key: '2',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedEvent({
+        key: '3',
+        status: 'SETTLED',
+        closesAt: secondsFromNow(-3600),
+      });
+
+      const publicResponse = await get(undefined).expect(200);
+      const adminResponse = await request(app.getHttpServer())
+        .get(ADMIN_PATH)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+
+      expect(publicResponse.body).toEqual(adminResponse.body);
+    });
+  });
+
+  /**
+   * 목록 동작 자체는 285 가 덮는다. 여기서는 **이 경로에서도 같은 코드가 도는지**만 본다 —
+   * 컨트롤러를 잘못 배선해 다른 메서드를 부르면 여기서 걸린다.
+   */
+  describe('목록 동작이 이 경로에서도 그대로다', () => {
+    it('화면 마감이 지난 OPEN 은 CLOSED 로 나온다', async () => {
+      await seedEvent({
+        key: '4',
+        status: 'OPEN',
+        // 온체인 마감은 아직 안 지났지만 화면 마감은 지났다.
+        closesAt: secondsFromNow(CLOSE_MARGIN_SECONDS - 5),
+      });
+
+      const response = await get(undefined).expect(200);
+
+      expect(asPage(response).items[0]?.status).toBe('CLOSED');
+    });
+
+    // Slice 1.2.2 "참가 가능한 이벤트를 조회한다" 가 쓰는 경로다.
+    it('?status=OPEN 이 참가 가능한 것만 돌려준다', async () => {
+      await seedEvent({
+        key: '5',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedEvent({
+        key: '6',
+        status: 'OPEN',
+        closesAt: secondsFromNow(CLOSE_MARGIN_SECONDS - 5),
+      });
+
+      const response = await get(undefined, '?status=OPEN').expect(200);
+      const page = asPage(response);
+
+      expect(page.totalElements).toBe(1);
+      expect(page.items[0]?.title).toBe('9/5 두산 vs LG (5)');
+    });
+
+    it('size 상한을 넘기면 400 이다', async () => {
+      const response = await get(undefined, '?size=101').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+});
