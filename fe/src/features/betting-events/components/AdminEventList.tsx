@@ -53,12 +53,24 @@ export default function AdminEventList() {
             생성한 예측 이벤트의 상태를 확인합니다.
           </p>
         </div>
-        <Link
-          to={ROUTE_PATHS.adminEventCreate}
-          className="rounded-md bg-lime px-4 py-3 text-body-sm font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-        >
-          이벤트 생성
-        </Link>
+        <div className="flex items-center gap-3">
+          {/*
+            보조 스타일로 둔다. 주 동작은 이벤트 생성이고, 저쪽은 평상시 비어 있는 화면이라
+            시선을 끌 이유가 없다. 생성한 건이 목록에 안 보일 때 찾아가는 자리다.
+          */}
+          <Link
+            to={ROUTE_PATHS.adminEventsPending}
+            className="rounded-md border border-n-400 bg-n-0 px-4 py-3 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          >
+            반영 대기 확인
+          </Link>
+          <Link
+            to={ROUTE_PATHS.adminEventCreate}
+            className="rounded-md bg-lime px-4 py-3 text-body-sm font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          >
+            이벤트 생성
+          </Link>
+        </div>
       </div>
 
       <div className="mt-6 flex items-center gap-3 rounded-lg border border-n-100 bg-n-0 p-4">
