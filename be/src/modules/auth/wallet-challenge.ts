@@ -78,11 +78,41 @@ export function computeChallengeMac(
     .digest('base64url');
 }
 
+/** 한국은 서머타임이 없어 오프셋이 영구히 +09:00 이다. */
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/**
+ * 만료 시각을 `2026-01-01 09:05 (KST)` 로 적는다 (S15P21A503-239).
+ *
+ * ## `Intl` 도 `toLocaleString` 도 쓰지 않는다
+ *
+ * 이 문자열은 화면 표시물이 아니라 **서명 대상 바이트**다. 발급한 프로세스와 검증하는
+ * 프로세스가 **바이트 단위로 같은 문자열**을 만들어야 하고, 하나만 달라도 정상 서명이
+ * 거부된다.
+ *
+ * - `toLocaleString()` 은 실행 환경의 기본 로케일·`TZ` 를 따라간다. 내 PC 와 CI 컨테이너가
+ *   다른 문자열을 만든다.
+ * - `Intl.DateTimeFormat` 은 로케일·시간대를 고정할 수 있지만, 실제로 뱉는 글자는 Node 에
+ *   번들된 **ICU 데이터**가 정한다. ICU 72 가 AM/PM 앞 공백을 U+0020 에서 U+202F 로 바꾼
+ *   전례가 있다 — 눈으로 같고 바이트가 다르다. 인스턴스가 둘이 되는 순간 간헐적 가입 실패다.
+ *
+ * 그래서 9시간을 더한 뒤 `toISOString()` 으로 읽는다. 명세가 글자를 못박은 함수라
+ * 로케일·`TZ`·ICU 가 개입할 자리가 없다.
+ *
+ * 초는 버린다. 발급·검증이 같은 `exp` 로 같은 함수를 부르므로 잘려도 양쪽이 일치하고,
+ * 만료 판정은 표기가 아니라 논스 안의 `exp` 로 한다.
+ */
+function formatKstExpiry(expiresAt: Date): string {
+  // 9시간 민 시각을 UTC 로 읽으면 그 자체가 KST 벽시계다.
+  const shifted = new Date(expiresAt.getTime() + KST_OFFSET_MS);
+  return `${shifted.toISOString().slice(0, 16).replace('T', ' ')} (KST)`;
+}
+
 /**
  * 지갑에 서명을 요청할 문구를 만든다.
  *
  * **이 문자열이 MetaMask 창에 그대로 뜬다.** 유저가 무엇에 동의하는지 읽고 누르는 화면이라
- * 만료 시각까지 보여준다.
+ * 만료 시각까지 KST 로 보여준다 (S15P21A503-239).
  *
  * 169 가 서명을 검증할 때 이 함수를 **그대로** 불러 같은 문자열을 다시 만든다.
  * 한 글자라도 다르면 서명 검증이 실패한다.
@@ -100,7 +130,7 @@ export function buildChallengeMessage(
     '예측 서비스 지갑 소유권 확인',
     `주소: ${walletAddress}`,
     `논스: ${nonce}`,
-    `만료: ${expiresAt.toISOString()}`,
+    `만료: ${formatKstExpiry(expiresAt)}`,
   ].join('\n');
 }
 
