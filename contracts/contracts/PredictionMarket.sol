@@ -8,13 +8,20 @@ pragma solidity 0.8.28;
 ///      백엔드가 이 표면을 기다리느라 막혀 있어(`-177`·`-191`) 선언을 먼저 확정했습니다.
 ///
 ///        createEvent            → S15P21A503-176   ✅ 구현됨
-///        isNonceUsed (비트맵)    → S15P21A503-183   ✅ 조회는 `-151` 이 이미 구현
+///        비트맵 논스             → S15P21A503-183   ✅ 구현됨 (조회 `isNonceUsed` + 소비 `_tryUseNonce`)
 ///        placeBetBatch          → S15P21A503-184
 ///        settle · cancel        → S15P21A503-190
 ///        claimFor               → S15P21A503-195
 ///        withdrawFor            → S15P21A503-198
 ///
 ///      아직 스텁인 함수는 `_stub()` 을 불러 `NotImplemented()` 로 되돌립니다.
+///
+///      ⚠️ **`-184` 에게: `_tryUseNonce` 는 아직 테스트가 없습니다.**
+///      부르는 external 함수가 없어서 `-183` 이 동작을 검증하지 못한 채 넘겼습니다
+///      (테스트 전용 컨트랙트를 소스 트리에 두지 않기로 한 결정입니다).
+///      `placeBetBatch` 를 구현할 때 `contracts/test/PredictionMarket.ts` 에 논스 테스트를
+///      함께 넣어 주십시오. 목록은 `docs/plan/blockchain/S15P21A503-183-bitmap-nonce.md` §3-3
+///      에 일곱 가지로 적어 두었습니다. 비트 인덱싱 실수는 **조용히** 서명 재사용을 뚫습니다.
 ///
 ///      **권한·의존 주소는 S15P21A503-173 이 채웠습니다.**
 ///      `token` · `admin` · `relayer` 를 담을 변수가 없어서 `-159`(로컬 배포)가 권한 연결을
@@ -493,6 +500,41 @@ contract PredictionMarket {
     /// @dev **아직 검사에 쓰이지 않습니다.** `onlyRelayer` 는 `-184`·`-195`·`-198` 이 넣습니다.
     function relayer() external view returns (address) {
         return _relayer;
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 4. 내부 — 서명 재사용 방지 (S15P21A503-183)
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev 논스를 소비합니다. 처음 쓰는 값이면 비트를 세우고 `true`,
+    ///      이미 쓴 값이면 아무것도 바꾸지 않고 `false` 를 돌려줍니다.
+    ///
+    ///      **되돌리지 않는 이유**: 배치(`-184`)는 한 건이 실패해도 나머지를 살려야 합니다.
+    ///      되돌려야 하는 호출자(`-195`·`-198`)가 결과가 `false` 일 때 직접 revert 합니다 —
+    ///      `if (!_tryUseNonce(a, n)) revert NonceAlreadyUsed();` 한 줄입니다.
+    ///      여기서 revert 하는 판을 따로 두면 같은 비트 연산이 두 벌이 됩니다.
+    ///
+    ///      **검사와 기록이 한 함수인 이유**: 워드를 한 번만 읽고 한 번만 씁니다.
+    ///      나누면 호출자가 검사를 잊거나 같은 슬롯을 두 번 읽습니다.
+    ///
+    ///      비트 위치 계산(`>> 8`·`& 0xff`)은 `isNonceUsed` 와 **같은 식이어야 합니다.**
+    ///      갈라지면 "썼다고 기록했는데 조회는 안 썼다고 답하는" 상태가 되고,
+    ///      그것은 곧 서명 재사용이 뚫린 상태입니다.
+    /// @param account 서명자 주소. `msg.sender`(릴레이어)가 아닙니다.
+    /// @param nonce 임의 고유값. 상위 248비트가 워드 위치, 하위 8비트가 워드 안 비트 위치입니다.
+    function _tryUseNonce(address account, uint256 nonce) private returns (bool) {
+        uint256 word = nonce >> 8;
+        uint256 bit = 1 << (nonce & 0xff);
+        uint256 bits = _nonceBitmap[account][word];
+
+        if (bits & bit != 0) {
+            return false;
+        }
+
+        // 슬롯을 통째로 덮어쓰므로 원래 값에 얹습니다. `= bit` 로 쓰면
+        // 같은 워드에 있던 논스 255개의 기록이 함께 지워집니다.
+        _nonceBitmap[account][word] = bits | bit;
+        return true;
     }
 
     // ─────────────────────────────────────────────────────────────
