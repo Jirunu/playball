@@ -66,10 +66,10 @@ src/features/<domain>/
 
 ## Styling
 
-- Tailwind CSS 4 사용 외의 세부 디자인은 미확정 상태다. 디자인 확정 전 구현 범위와 스타일 격리 방법은 [`styling.md`](./styling.md)의 스타일 소켓 계약을 따른다.
+- 컬러·타이포그래피·spacing·radius·elevation·breakpoint는 확정되었고 [`design-system.md`](./design-system.md)의 토큰을 따른다. 아직 확정되지 않은 범위(공용 컴포넌트 규격·animation·아이콘)는 [`styling.md`](./styling.md)의 스타일 소켓 계약을 따른다.
 - 컴포넌트의 상태와 variant는 색상이나 class 이름이 아니라 제품 의미로 모델링한다.
 - 단일 화면을 위해 별도의 CSS-in-JS 또는 UI 라이브러리를 추가하지 않는다.
-- 반응형 화면, 긴 텍스트, 확대, 로딩 및 오류 상태에서 레이아웃을 확인한다.
+- 데스크톱 웹 전용이다. 긴 텍스트, 확대, 로딩 및 오류 상태에서 레이아웃을 확인한다.
 - 반복이 실제로 확인되기 전에는 class 조합이나 컴포넌트를 성급하게 추상화하지 않는다.
 
 ## Package Management
