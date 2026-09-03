@@ -8,9 +8,19 @@ import {
   type BettingEventListQuery,
   type BettingEventPage,
   type BettingEventStatus,
+  type StalePendingEvent,
 } from '@/features/betting-events/model/types'
 
 const ADMIN_BETTING_EVENTS = '/api/v1/admin/betting-events'
+
+/**
+ * 대기 줄 조회의 하한값.
+ *
+ * 서버는 이 분(minute) 수보다 오래된 건만 준다. 기본값 10 으로 요청하면 방금 만든 건이
+ * 10분간 어느 화면에도 안 보인다 — 목록에도 없고(아직 결합 전) 이 목록에도 없다.
+ * 그래서 하한인 1 로 넓게 받고, 실패 의심 여부는 화면이 경과 시간으로 가른다.
+ */
+const STALE_MINUTES = 1
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -158,4 +168,55 @@ export async function getAdminBettingEvents(
 
   const response = await apiRequest<unknown>(`${ADMIN_BETTING_EVENTS}?${search}`, { signal })
   return parseBettingEventPage(response)
+}
+
+function parseStalePendingEvent(value: unknown): StalePendingEvent {
+  // chainId 만 number 다. metadataHash·txHash 는 해시 문자열이고 시각은 ISO 문자열이다.
+  if (
+    !isRecord(value) ||
+    typeof value.metadataHash !== 'string' ||
+    typeof value.title !== 'string' ||
+    typeof value.startsAt !== 'string' ||
+    typeof value.createdAt !== 'string' ||
+    !(typeof value.chainId === 'number' || value.chainId === null) ||
+    !(typeof value.txHash === 'string' || value.txHash === null)
+  ) {
+    throw new TypeError('반영 대기 이벤트 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    metadataHash: value.metadataHash,
+    title: value.title,
+    startsAt: value.startsAt,
+    createdAt: value.createdAt,
+    chainId: value.chainId,
+    txHash: value.txHash,
+  }
+}
+
+// 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
+export function parseStalePendingEvents(value: unknown): StalePendingEvent[] {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new TypeError('반영 대기 이벤트 목록 응답 형식이 올바르지 않습니다.')
+  }
+
+  return value.items.map(parseStalePendingEvent)
+}
+
+/**
+ * 짝 없이 남은 대기 줄 조회.
+ *
+ * page·size 를 보내지 않는다. 백엔드가 이 목록에 페이지네이션을 두지 않았다 — 정상 운영이면
+ * 비어 있어야 하는 목록이라 길어지는 것 자체가 이상 신호라는 판단이다.
+ */
+export async function getStalePendingBettingEvents(
+  signal?: AbortSignal,
+): Promise<StalePendingEvent[]> {
+  const search = new URLSearchParams({ staleMinutes: String(STALE_MINUTES) })
+
+  const response = await apiRequest<unknown>(
+    `${ADMIN_BETTING_EVENTS}/pending?${search}`,
+    { signal },
+  )
+  return parseStalePendingEvents(response)
 }

@@ -10,7 +10,7 @@ type NativeCurrency = {
   decimals: number
 }
 
-type ChainMeta = {
+export type ChainMeta = {
   name: string
   nativeCurrency: NativeCurrency
   /** 로컬 체인에는 익스플로러가 없다. */
@@ -62,4 +62,15 @@ export const targetChain: TargetChain = resolveTargetChain()
 
 export function isSupportedChain(chainId: number): boolean {
   return chainId === targetChain.chainId
+}
+
+/**
+ * 임의의 chainId 를 사람이 읽는 정보로 바꾼다. 모르는 체인이면 null.
+ *
+ * `targetChain` 과 용도가 다르다. 그쪽은 "지금 연결해야 하는 체인" 이고 이쪽은 "기록에 남은
+ * 체인" 이다 — 개발 중 두 체인을 오가면 지난 기록에 다른 chainId 가 섞이는데, 그것도
+ * 읽을 수 있어야 한다.
+ */
+export function describeChain(chainId: number): ChainMeta | null {
+  return KNOWN_CHAINS[chainId] ?? null
 }
