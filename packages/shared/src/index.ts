@@ -6,9 +6,11 @@
 // 스펙 파일은 빌드 대상이 아니라(tsconfig.build.json 이 제외) 확장자를 붙이지 않았다.
 
 export {
+  BET_EIP712_TYPES,
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
   buildEip712Domain,
+  type BetSignaturePayload,
   type Eip712Domain,
 } from './eip712.js';
 

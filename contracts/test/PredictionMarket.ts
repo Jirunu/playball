@@ -1,9 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { time } from '@nomicfoundation/hardhat-network-helpers';
 import { expect } from 'chai';
 import { artifacts, ethers } from 'hardhat';
-import { Interface, type InterfaceAbi } from 'ethers';
+import { Interface, type InterfaceAbi, type Signer } from 'ethers';
+
+// 헬퍼가 받는 컨트랙트 타입. `ethers.deployContract` 가 typechain 타입을 돌려주므로
+// 범용 `Contract` 로 받으면 인덱스 시그니처가 없다는 이유로 타입체크가 깨진다.
+import type { PredictionMarket } from '../typechain-types';
 
 /**
  * PredictionMarket 검증.
@@ -551,6 +556,805 @@ describe('PredictionMarket', () => {
       await expect(
         market.createEvent(META, closesAt, OPTIONS, MIN, MIN),
       ).to.emit(market, 'EventCreated');
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 11. placeBetBatch 동작 — S15P21A503-184
+  //
+  // 여기부터는 **토큰이 실제로 움직인다.** 위쪽 `deployMarket()` 은 토큰 자리에 임의
+  // 주소를 넣으므로 예치를 확인할 수 없다. 그래서 `PointToken` 을 함께 배포하고
+  // `setMarket` 으로 이어 주는 헬퍼를 따로 둔다 (`deployWired`).
+  //
+  // 티켓 완료 기준을 그대로 따라간다.
+  //
+  //   ① 서명 묶음을 받아 항목별로 검증한다        → 11-4 · 11-5
+  //   ② 통과분만 예치한다                        → 11-2
+  //   ③ 한 건이 실패해도 되돌리지 않는다          → 11-3
+  //   ④ 마감·금액 범위·중복 참가·잔액 부족을
+  //      각각 사유 코드로 구분한다                → 11-4
+  //
+  // 여기에 ADR-0006 §결과 3 이 요구한 만료 거부(11-5)가 더해진다.
+  // ───────────────────────────────────────────────────────────
+
+  describe('placeBetBatch (S15P21A503-184)', () => {
+    // ── EIP-712 ──
+    //
+    // 리터럴로 못 박는 이유는 이 파일의 셀렉터·topic0 과 같다. 값의 원천은
+    // `packages/shared/src/eip712.ts` 이고 컨트랙트의 `_BET_TYPEHASH` 가 같은 값을 쓴다.
+    // 셋 중 하나만 어긋나도 **서명은 만들어지고 컨트랙트만 거부하는** 실패가 난다 —
+    // 에러 메시지가 "서명이 틀렸다" 뿐이라 원인을 찾기 어려운 종류다.
+    const DOMAIN_NAME = 'PredictionMarket';
+    const DOMAIN_VERSION = '1';
+
+    const BET_TYPES = {
+      Bet: [
+        { name: 'eventId', type: 'uint256' },
+        { name: 'bettor', type: 'address' },
+        { name: 'optionIndex', type: 'uint8' },
+        { name: 'amount', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'deadline', type: 'uint64' },
+      ],
+    };
+
+    // ── 거절 사유 번호 ──
+    //
+    // `packages/shared/src/reject-reasons.ts` 의 REJECT_REASONS 와 같은 값이다.
+    // 컨트랙트를 그 표에 맞춘 것이 `-184` 의 결정이고(`RejectReason` enum 주석),
+    // 인덱서가 `rejectReasonFromNumber` 로 이 번호를 조회한다.
+    // contracts 워크스페이스는 `@app/shared` 에 의존하지 않으므로 여기서도 리터럴이다.
+    const REASON = {
+      SIGNATURE_INVALID: 1,
+      DEADLINE_EXPIRED: 2,
+      NONCE_ALREADY_USED: 3,
+      EVENT_NOT_OPEN: 4,
+      ALREADY_PARTICIPATED: 5,
+      AMOUNT_OUT_OF_RANGE: 6,
+      INSUFFICIENT_BALANCE: 7,
+    } as const;
+
+    const META = ethers.id('두산 베어스 vs LG 트윈스');
+    const OPTIONS = 2;
+    const MIN = 1_000n;
+    const MAX = 10_000n;
+    /** 넉넉히 발행해 둔다. 잔액 부족은 `poor` 계정으로 따로 만든다. */
+    const MINTED = 100_000n;
+    /** 잔액 부족 계정. MIN 보다 적게 갖는다 — 금액 범위는 통과하고 잔액에서 걸린다. */
+    const POOR_BALANCE = 500n;
+
+    /** 서명 대상. `BET_TYPES` 와 필드가 일대일로 맞는다 (signature 는 서명 대상이 아니다). */
+    type BetFields = {
+      eventId: bigint;
+      bettor: string;
+      optionIndex: number;
+      amount: bigint;
+      nonce: bigint;
+      deadline: bigint;
+    };
+
+    /**
+     * 배포 + 권한 연결 + 발행까지 끝낸 상태를 만든다.
+     *
+     * 계정 배정은 `scripts/deploy-local.ts` · `PointToken.ts` 와 같다 —
+     * #0 관리자(= 민터), #1 릴레이어, #2 이후 일반 사용자.
+     *
+     * `setMarket` 을 부르지 않으면 `transferFrom` 이 `NotMarket` 으로 되돌고
+     * **배치 전체가 무효가 된다.** 실제 배포 순서(①②③)를 그대로 따른다.
+     */
+    async function deployWired() {
+      const [admin, relayer, alice, bob, poor] = await ethers.getSigners();
+
+      const token = await ethers.deployContract('PointToken', [admin!.address]);
+      const market = await ethers.deployContract('PredictionMarket', [
+        await token.getAddress(),
+        admin!.address,
+        relayer!.address,
+      ]);
+
+      await token.setMarket(await market.getAddress());
+      await token.mint(alice!.address, MINTED);
+      await token.mint(bob!.address, MINTED);
+      await token.mint(poor!.address, POOR_BALANCE);
+
+      return {
+        token,
+        market,
+        admin: admin!,
+        relayer: relayer!,
+        alice: alice!,
+        bob: bob!,
+        poor: poor!,
+      };
+    }
+
+    /** 지금 블록 시각. 마감·만료를 상대값으로 잡기 위한 기준이다. */
+    async function now(): Promise<bigint> {
+      const block = await ethers.provider.getBlock('latest');
+
+      return BigInt(block!.timestamp);
+    }
+
+    /**
+     * 이벤트를 `count` 개 만들고 id 목록을 돌려준다.
+     *
+     * **여러 개가 필요한 이유가 논스 테스트에 있다.** 한 사람은 한 이벤트에 한 번만 걸 수
+     * 있으므로(ALREADY_PARTICIPATED), 같은 계정으로 논스를 여러 개 쓰려면 이벤트가 그만큼
+     * 있어야 한다. 하나뿐이면 두 번째 항목이 논스에 닿기 전에 중복 참가에서 걸린다.
+     */
+    async function createEvents(
+      market: PredictionMarket,
+      count: number,
+    ): Promise<bigint[]> {
+      const closesAt = (await now()) + 3_600n;
+      const ids: bigint[] = [];
+
+      for (let i = 0; i < count; i++) {
+        await market.createEvent(META, closesAt, OPTIONS, MIN, MAX);
+        ids.push(BigInt(i + 1));
+      }
+
+      return ids;
+    }
+
+    /** 서명해서 `BetRequest` 한 건을 만든다. */
+    async function signBet(
+      market: PredictionMarket,
+      signer: Signer,
+      bet: BetFields,
+    ): Promise<BetFields & { signature: string }> {
+      const { chainId } = await ethers.provider.getNetwork();
+
+      const signature = await signer.signTypedData(
+        {
+          name: DOMAIN_NAME,
+          version: DOMAIN_VERSION,
+          chainId,
+          verifyingContract: await market.getAddress(),
+        },
+        BET_TYPES,
+        bet,
+      );
+
+      return { ...bet, signature };
+    }
+
+    /**
+     * 기본값이 채워진 정상 요청 한 건.
+     *
+     * 테스트마다 "무엇이 다른지" 만 적게 하려는 헬퍼다. 기본값은 전부 통과하는 값이라
+     * 하나를 어긋나게 하면 그 사유가 나온다.
+     */
+    async function validBet(
+      market: PredictionMarket,
+      signer: Signer,
+      overrides: Partial<BetFields> = {},
+    ) {
+      const bettor = await signer.getAddress();
+
+      return signBet(market, signer, {
+        eventId: 1n,
+        bettor,
+        optionIndex: 0,
+        amount: MIN,
+        nonce: 1n,
+        deadline: (await now()) + 3_600n,
+        ...overrides,
+      });
+    }
+
+    // ── 11-1. 릴레이어만 부를 수 있다 ──
+    //
+    // 이 함수의 **유일한 revert** 다. 항목 실패는 전부 로그로 처리하므로,
+    // 여기서 되돌지 않으면 권한 없는 호출이 조용히 성공한 것처럼 보인다.
+
+    it('릴레이어가 아니면 NotRelayer 로 되돌린다', async () => {
+      const { market, admin, alice } = await deployWired();
+
+      // 관리자도 막힌다. 대납 경로와 관리자 경로는 다른 권한이다 (`-173` 주석).
+      for (const signer of [admin, alice]) {
+        await expect(
+          market.connect(signer).placeBetBatch([]),
+        ).to.be.revertedWithCustomError(market, 'NotRelayer');
+      }
+    });
+
+    it('빈 배열은 되돌지 않는다 — 아무 일도 일어나지 않는다', async () => {
+      const { market, relayer } = await deployWired();
+
+      // 릴레이어가 편성한 묶음이 비는 상황은 정상이다(만료 임박분을 전부 제외한 경우).
+      // 여기서 되돌면 릴레이어가 그것을 실패로 기록한다.
+      await expect(market.connect(relayer).placeBetBatch([])).to.not.be.reverted;
+    });
+
+    // ── 11-2. 완료 기준 ② — 통과분을 예치한다 ──
+
+    it('통과한 항목을 예치하고 BetPlaced 를 남긴다', async () => {
+      const { token, market, relayer, alice } = await deployWired();
+      await createEvents(market, 1);
+
+      const bet = await validBet(market, alice, { amount: 2_000n, nonce: 77n });
+
+      await expect(market.connect(relayer).placeBetBatch([bet]))
+        .to.emit(market, 'BetPlaced')
+        .withArgs(1n, alice.address, 0, 2_000n, 77n);
+
+      // **포인트가 실제로 옮겨졌는지**가 이 테스트의 본체다. 로그만 맞고 예치가 안 되면
+      // 인덱서는 체결로 기록하는데 풀에는 돈이 없다.
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED - 2_000n);
+      expect(await token.balanceOf(await market.getAddress())).to.equal(2_000n);
+
+      // 논스가 소비됐다 — 같은 서명을 다시 쓸 수 없다.
+      expect(await market.isNonceUsed(alice.address, 77n)).to.equal(true);
+    });
+
+    it('거절된 항목은 예치하지 않는다', async () => {
+      const { token, market, relayer, alice } = await deployWired();
+      await createEvents(market, 1);
+
+      const bet = await validBet(market, alice, { amount: MAX + 1n });
+
+      await expect(market.connect(relayer).placeBetBatch([bet])).to.not.emit(
+        market,
+        'BetPlaced',
+      );
+
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED);
+      expect(await token.balanceOf(await market.getAddress())).to.equal(0n);
+    });
+
+    // ── 11-3. 완료 기준 ③ — 한 건이 실패해도 되돌리지 않는다 ──
+    //
+    // 이 티켓에서 가장 중요한 성질이다. 배치가 통째로 되돌아가면 **접수 때 이미 깎인
+    // 포인트를 되돌려 줄 로그가 하나도 나오지 않는다** (`be/src/indexer/handlers/bet.ts`).
+
+    it('한 건이 실패해도 나머지 항목을 그대로 처리한다', async () => {
+      const { token, market, relayer, alice, bob, poor } = await deployWired();
+      await createEvents(market, 1);
+
+      const batch = [
+        await validBet(market, alice, { nonce: 1n }),
+        // 가운데가 실패한다. 앞뒤 항목이 둘 다 살아남아야 한다.
+        await validBet(market, poor, { nonce: 2n }),
+        await validBet(market, bob, { nonce: 3n }),
+      ];
+
+      const tx = await market.connect(relayer).placeBetBatch(batch);
+
+      await expect(tx).to.emit(market, 'BetPlaced').withArgs(1n, alice.address, 0, MIN, 1n);
+      await expect(tx).to.emit(market, 'BetPlaced').withArgs(1n, bob.address, 0, MIN, 3n);
+      await expect(tx)
+        .to.emit(market, 'BetRejected')
+        .withArgs(poor.address, 2n, REASON.INSUFFICIENT_BALANCE);
+
+      // 통과 2건의 돈만 풀에 들어왔다.
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED - MIN);
+      expect(await token.balanceOf(bob.address)).to.equal(MINTED - MIN);
+      expect(await token.balanceOf(poor.address)).to.equal(POOR_BALANCE);
+      expect(await token.balanceOf(await market.getAddress())).to.equal(MIN * 2n);
+    });
+
+    it('로그 개수가 항목 수와 같다 — 조용히 사라지는 항목이 없다', async () => {
+      const { market, relayer, alice, bob, poor } = await deployWired();
+      await createEvents(market, 1);
+
+      // 서명이 깨진 항목도 로그를 남긴다. 남기지 않으면 그 접수 건은 만료될 때까지
+      // 대기 상태로 방치된다 — 완료 기준의 "거절 로그를 남긴 뒤" 가 그것을 막는다.
+      const broken = { ...(await validBet(market, alice, { nonce: 9n })), signature: '0x00' };
+
+      const batch = [
+        broken,
+        await validBet(market, bob, { nonce: 10n }),
+        await validBet(market, poor, { nonce: 11n }),
+      ];
+
+      const receipt = await (
+        await market.connect(relayer).placeBetBatch(batch)
+      ).wait();
+
+      // BetPlaced 1 + BetRejected 2 + PointToken.Transfer 1 = 4.
+      // 마켓 로그만 세면 3이고, 그것이 항목 수와 같다.
+      const marketAddress = (await market.getAddress()).toLowerCase();
+      const marketLogs = receipt!.logs.filter(
+        (log) => log.address.toLowerCase() === marketAddress,
+      );
+
+      expect(marketLogs.length).to.equal(batch.length);
+    });
+
+    // ── 11-4. 완료 기준 ④ — 사유 코드 구분 ──
+    //
+    // 티켓이 열거한 네 가지(마감·금액 범위·중복 참가·잔액 부족)에 서명·만료·논스가 더해져
+    // 일곱이다. 번호는 `packages/shared` 의 표를 따른다.
+
+    it('서명이 맞지 않으면 SIGNATURE_INVALID(1) 로 거절한다', async () => {
+      const { market, relayer, alice, bob } = await deployWired();
+      await createEvents(market, 1);
+
+      // ① 다른 사람이 서명했다 — 릴레이어가 남의 이름으로 걸 수 없다.
+      const impersonated = {
+        ...(await validBet(market, bob, { nonce: 1n })),
+        bettor: alice.address,
+      };
+
+      // ② 서명 뒤에 금액을 바꿨다 — **릴레이어가 금액을 고쳐 제출할 수 없다.**
+      //    `-151` 이 `withdrawFor` 주석에 적어 둔 그 위험이다.
+      const tampered = {
+        ...(await validBet(market, alice, { nonce: 2n, amount: MIN })),
+        amount: MAX,
+      };
+
+      // ③ 서명 형식 자체가 깨졌다 — 65바이트가 아니다.
+      const malformed = {
+        ...(await validBet(market, alice, { nonce: 3n })),
+        signature: '0xdead',
+      };
+
+      for (const [bet, nonce] of [
+        [impersonated, 1n],
+        [tampered, 2n],
+        [malformed, 3n],
+      ] as const) {
+        await expect(market.connect(relayer).placeBetBatch([bet]))
+          .to.emit(market, 'BetRejected')
+          .withArgs(bet.bettor, nonce, REASON.SIGNATURE_INVALID);
+      }
+    });
+
+    // ── 11-4-1. 손으로 구현한 서명 검사 ──
+    //
+    // 아래 두 테스트는 **정상 입력으로는 절대 깨지지 않는 코드**를 겨냥한다.
+    // ethers 는 항상 규격에 맞는 서명(아래쪽 절반 `s`, `v ∈ {27,28}`)을 만들기 때문에,
+    // `_recoverBetSigner` 의 가변성 검사를 **지워도 위쪽 테스트 전부가 통과한다.**
+    // 그래서 **비정상 서명을 손으로 만들어** 넣는다.
+    //
+    // 라이브러리(OpenZeppelin `ECDSA`) 대신 직접 구현한 대가가 정확히 여기다.
+    // digest 조립부는 ethers 가 만든 서명을 받아들이는 것으로 이미 교차검증된다 —
+    // 접두사·패딩·타입 문자열·필드 순서 중 하나만 틀리면 **모든** 서명이 거부되므로
+    // 위쪽 테스트가 전부 빨개진다. 검증이 비어 있던 곳은 이 아래뿐이었다.
+    //
+    // ⚠️ 이 테스트를 추가할 때 컨트랙트에서 검사를 지워 보고 **실제로 빨개지는지** 확인했다.
+    //    가변성 검사는 빨개졌고, 함께 있던 `v != 27 && v != 28` 검사는 지워도 초록이었다 —
+    //    `ecrecover` 가 이미 같은 일을 하기 때문이다. 그래서 그 줄은 컨트랙트에서 지웠다.
+    //    아래 `v` 테스트는 남겨 둔다. 검사하는 주체가 우리 코드가 아니라 `ecrecover` 로
+    //    바뀐 것이고, 누군가 `v` 를 보정하는 코드(예: `v += 27`)를 넣으면 여기서 깨진다.
+
+    /** secp256k1 위수. `s` 를 뒤집을 때 쓴다. */
+    const CURVE_ORDER =
+      0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
+    /** 65바이트 서명을 r·s·v 로 쪼갠다. ethers 헬퍼를 쓰지 않는다 — 그쪽이 규격 밖 값을 거부한다. */
+    function splitSignature(signature: string) {
+      return {
+        r: signature.slice(2, 66),
+        s: BigInt(`0x${signature.slice(66, 130)}`),
+        v: Number.parseInt(signature.slice(130, 132), 16),
+      };
+    }
+
+    it('s 를 뒤집은 서명(가변성)을 거부한다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await createEvents(market, 1);
+
+      const bet = await validBet(market, alice, { nonce: 1n });
+      const { r, s, v } = splitSignature(bet.signature);
+
+      // `(r, s)` 가 유효하면 `(r, n-s)` 도 **같은 주소로 복원되는 유효한 서명**이다.
+      // 즉 서명 하나에 65바이트 표현이 둘 존재한다. 위쪽 절반을 거부해 하나로 고정한다.
+      const flipped = {
+        ...bet,
+        signature: `0x${r}${(CURVE_ORDER - s).toString(16).padStart(64, '0')}${(
+          v === 27 ? 28 : 27
+        )
+          .toString(16)
+          .padStart(2, '0')}`,
+      };
+
+      // **가변성 검사를 지우면 이 테스트가 BetPlaced 로 통과한다** — `ecrecover` 가 alice 를
+      // 그대로 돌려주기 때문이다. 그래서 이 한 줄이 그 검사의 유일한 방어선이다.
+      await expect(market.connect(relayer).placeBetBatch([flipped]))
+        .to.emit(market, 'BetRejected')
+        .withArgs(alice.address, 1n, REASON.SIGNATURE_INVALID);
+
+      // 원본은 통과한다 — 거부된 것이 "s 가 위쪽 절반" 이라는 사실 때문임을 못 박는다.
+      await expect(market.connect(relayer).placeBetBatch([bet])).to.emit(
+        market,
+        'BetPlaced',
+      );
+    });
+
+    it('v 가 27·28 이 아니거나 길이가 65바이트가 아니면 거부한다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await createEvents(market, 1);
+
+      const bet = await validBet(market, alice, { nonce: 1n });
+      const { r, s, v } = splitSignature(bet.signature);
+      const sHex = s.toString(16).padStart(64, '0');
+
+      // `v` 는 복원할 두 후보 중 하나를 고르는 값이라 27·28 뿐이다.
+      // (0·1 표기를 쓰는 라이브러리도 있지만 `ecrecover` 는 27·28 만 받고
+      //  그 밖의 값에는 `address(0)` 을 돌려준다 — 그래서 컨트랙트에 별도 검사가 없다)
+      const badV = { ...bet, signature: `0x${r}${sHex}1d` }; // 0x1d = 29
+
+      // 64바이트 압축 서명(EIP-2098)은 **지원하지 않는다.** ethers·MetaMask 가 65바이트를
+      // 만들므로 필요가 없고, 받아들이면 분해 코드가 두 벌이 된다.
+      const compact = { ...bet, signature: `0x${r}${sHex}` };
+
+      // v 를 뒤집기만 한 것 — 형식은 옳지만 다른 주소로 복원된다.
+      const wrongV = {
+        ...bet,
+        signature: `0x${r}${sHex}${(v === 27 ? 28 : 27).toString(16)}`,
+      };
+
+      for (const forged of [badV, compact, wrongV]) {
+        await expect(market.connect(relayer).placeBetBatch([forged]))
+          .to.emit(market, 'BetRejected')
+          .withArgs(alice.address, 1n, REASON.SIGNATURE_INVALID);
+      }
+    });
+
+    it('서명 실패는 논스를 소비하지 않는다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await createEvents(market, 1);
+
+      const tampered = {
+        ...(await validBet(market, alice, { nonce: 5n })),
+        amount: MAX,
+      };
+      await market.connect(relayer).placeBetBatch([tampered]);
+
+      // 서명자를 확인하지 못한 요청으로 남의 논스를 태울 수 있으면 그 자체가 공격이다.
+      expect(await market.isNonceUsed(alice.address, 5n)).to.equal(false);
+    });
+
+    it('만료된 요청은 DEADLINE_EXPIRED(2) 로 거절하고 예치하지 않는다', async () => {
+      const { token, market, relayer, alice } = await deployWired();
+      await createEvents(market, 1);
+
+      // ADR-0006 §결과 3 이 요구한 검사다. 받아들이면 릴레이어가 이미 만료 처리해
+      // 잔액을 복구한 건에 온체인 차감이 겹쳐 **포인트가 새로 생겨난다.**
+      const expired = await validBet(market, alice, {
+        nonce: 4n,
+        deadline: (await now()) - 1n,
+      });
+
+      await expect(market.connect(relayer).placeBetBatch([expired]))
+        .to.emit(market, 'BetRejected')
+        .withArgs(alice.address, 4n, REASON.DEADLINE_EXPIRED);
+
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED);
+      // 만료 서명은 논스를 태우지 않는다 — 어차피 다시 쓸 수 없는 서명이다.
+      expect(await market.isNonceUsed(alice.address, 4n)).to.equal(false);
+    });
+
+    it('없는 이벤트·마감된 이벤트·범위 밖 선택지를 EVENT_NOT_OPEN(4) 로 거절한다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      const closesAt = (await now()) + 3_600n;
+      await market.createEvent(META, closesAt, OPTIONS, MIN, MAX);
+
+      // 0번은 존재할 수 없다 — id 는 1부터다.
+      const zero = await validBet(market, alice, { eventId: 0n, nonce: 1n });
+      const missing = await validBet(market, alice, { eventId: 99n, nonce: 2n });
+      // 선택지가 2개면 유효한 인덱스는 0·1 이다. 표에 INVALID_OPTION 이 없어
+      // "열려 있지 않다" 로 묶었다 (`_checkBet` 주석).
+      const badOption = await validBet(market, alice, { optionIndex: 2, nonce: 3n });
+
+      for (const [bet, nonce] of [
+        [zero, 1n],
+        [missing, 2n],
+        [badOption, 3n],
+      ] as const) {
+        await expect(market.connect(relayer).placeBetBatch([bet]))
+          .to.emit(market, 'BetRejected')
+          .withArgs(alice.address, nonce, REASON.EVENT_NOT_OPEN);
+      }
+
+      // 마감 이후 — 서명은 아직 유효하지만 이벤트가 닫혔다.
+      const afterClose = await validBet(market, alice, {
+        nonce: 4n,
+        deadline: closesAt + 3_600n,
+      });
+      await time.increaseTo(closesAt);
+
+      await expect(market.connect(relayer).placeBetBatch([afterClose]))
+        .to.emit(market, 'BetRejected')
+        .withArgs(alice.address, 4n, REASON.EVENT_NOT_OPEN);
+    });
+
+    it('같은 이벤트에 두 번 걸면 ALREADY_PARTICIPATED(5) 로 거절한다', async () => {
+      const { token, market, relayer, alice } = await deployWired();
+      await createEvents(market, 1);
+
+      await market
+        .connect(relayer)
+        .placeBetBatch([await validBet(market, alice, { nonce: 1n })]);
+
+      // 논스가 다르므로 논스 검사는 통과한다 — 중복 참가에서 걸려야 한다.
+      // `bets` 의 `@@unique([eventId, walletAddress])` 와 짝을 이루는 이중 방어다.
+      await expect(
+        market
+          .connect(relayer)
+          .placeBetBatch([await validBet(market, alice, { nonce: 2n })]),
+      )
+        .to.emit(market, 'BetRejected')
+        .withArgs(alice.address, 2n, REASON.ALREADY_PARTICIPATED);
+
+      // 한 번만 걷혔다.
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED - MIN);
+    });
+
+    it('한 배치 안의 중복도 잡는다', async () => {
+      const { token, market, relayer, alice } = await deployWired();
+      await createEvents(market, 1);
+
+      // 앞 항목이 상태를 쓰고 뒤 항목이 그것을 본다. 루프 안에서 기록이 즉시 반영되지
+      // 않으면(예: 마지막에 몰아서 쓰면) 여기서 깨진다.
+      const tx = await market.connect(relayer).placeBetBatch([
+        await validBet(market, alice, { nonce: 1n }),
+        await validBet(market, alice, { nonce: 2n }),
+      ]);
+
+      await expect(tx).to.emit(market, 'BetPlaced').withArgs(1n, alice.address, 0, MIN, 1n);
+      await expect(tx)
+        .to.emit(market, 'BetRejected')
+        .withArgs(alice.address, 2n, REASON.ALREADY_PARTICIPATED);
+
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED - MIN);
+    });
+
+    it('금액이 범위 밖이면 AMOUNT_OUT_OF_RANGE(6) 로 거절한다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await createEvents(market, 2);
+
+      for (const [amount, nonce, eventId] of [
+        [MIN - 1n, 1n, 1n],
+        [MAX + 1n, 2n, 2n],
+      ] as const) {
+        await expect(
+          market
+            .connect(relayer)
+            .placeBetBatch([await validBet(market, alice, { amount, nonce, eventId })]),
+        )
+          .to.emit(market, 'BetRejected')
+          .withArgs(alice.address, nonce, REASON.AMOUNT_OUT_OF_RANGE);
+      }
+
+      // 경계값은 통과한다.
+      await expect(
+        market
+          .connect(relayer)
+          .placeBetBatch([await validBet(market, alice, { amount: MAX, nonce: 3n })]),
+      ).to.emit(market, 'BetPlaced');
+    });
+
+    it('잔액이 모자라면 INSUFFICIENT_BALANCE(7) 로 거절한다 — 배치는 살아남는다', async () => {
+      const { market, relayer, poor } = await deployWired();
+      await createEvents(market, 1);
+
+      // 이 검사를 컨트랙트가 먼저 하지 않으면 `PointToken._transfer` 가 되돌아
+      // **배치 전체가 무효가 된다.** 그래서 "거절되고 트랜잭션은 성공" 이 핵심이다.
+      await expect(
+        market
+          .connect(relayer)
+          .placeBetBatch([await validBet(market, poor, { nonce: 1n })]),
+      )
+        .to.emit(market, 'BetRejected')
+        .withArgs(poor.address, 1n, REASON.INSUFFICIENT_BALANCE);
+    });
+
+    it('거절돼도 논스는 소비된다 — 같은 서명이 두 번 판정되지 않는다', async () => {
+      const { market, relayer, poor } = await deployWired();
+      await createEvents(market, 1);
+
+      const bet = await validBet(market, poor, { nonce: 8n });
+      await market.connect(relayer).placeBetBatch([bet]);
+
+      // 서명이 진짜이고 만료도 아니면 그 요청은 그 자리에서 결론이 난다.
+      // 소비하지 않으면 같은 서명이 다시 판정돼 `BetRejected` 가 두 번 나오고,
+      // 인덱서가 같은 접수 건을 두 번 본다.
+      expect(await market.isNonceUsed(poor.address, 8n)).to.equal(true);
+
+      await expect(market.connect(relayer).placeBetBatch([bet]))
+        .to.emit(market, 'BetRejected')
+        .withArgs(poor.address, 8n, REASON.NONCE_ALREADY_USED);
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 12. 비트맵 논스 동작 — S15P21A503-183 에서 이관받은 검증
+  //
+  // `_tryUseNonce` 는 `private` 이라 부를 external 함수가 없어 `-183` 이 **테스트 없이**
+  // 넘겼다. 그 결정의 조건이 "`-184` 가 함께 검증한다" 였다
+  // (`docs/plan/blockchain/S15P21A503-183-bitmap-nonce.md` §3-2·§3-3).
+  //
+  // 목록 일곱 가지를 그대로 옮긴다. `placeBetBatch` 는 되돌리지 않고 로그를 남기므로
+  // 논스 거절을 관찰할 수 있다.
+  //
+  // ⚠️ **왜 이것을 테스트하는가.** 비트 인덱싱이 틀려도 — `>> 8` 을 `>> 9` 로 썼다면 —
+  // 컴파일도 되고 되돌지도 않는다. 그냥 **서명 재사용이 조용히 뚫린다.**
+  //
+  // 한 사람은 한 이벤트에 한 번만 걸 수 있으므로, 같은 계정으로 논스를 여러 개 쓰는
+  // 테스트는 이벤트를 그만큼 만들어 나눠 건다.
+  // ───────────────────────────────────────────────────────────
+
+  describe('비트맵 논스 (S15P21A503-183 이관)', () => {
+    const META = ethers.id('논스 검증용 이벤트');
+    const OPTIONS = 2;
+    const MIN = 1_000n;
+    const MAX = 10_000n;
+    const MINTED = 1_000_000n;
+
+    const BET_TYPES = {
+      Bet: [
+        { name: 'eventId', type: 'uint256' },
+        { name: 'bettor', type: 'address' },
+        { name: 'optionIndex', type: 'uint8' },
+        { name: 'amount', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'deadline', type: 'uint64' },
+      ],
+    };
+
+    const NONCE_ALREADY_USED = 3;
+
+    /** 이벤트 `count` 개까지 만들어 둔 상태. 논스마다 다른 이벤트에 걸기 위해서다. */
+    async function deployWithEvents(count: number) {
+      const [admin, relayer, alice, bob] = await ethers.getSigners();
+
+      const token = await ethers.deployContract('PointToken', [admin!.address]);
+      const market = await ethers.deployContract('PredictionMarket', [
+        await token.getAddress(),
+        admin!.address,
+        relayer!.address,
+      ]);
+      await token.setMarket(await market.getAddress());
+      await token.mint(alice!.address, MINTED);
+      await token.mint(bob!.address, MINTED);
+
+      const block = await ethers.provider.getBlock('latest');
+      const closesAt = BigInt(block!.timestamp) + 3_600n;
+      for (let i = 0; i < count; i++) {
+        await market.createEvent(META, closesAt, OPTIONS, MIN, MAX);
+      }
+
+      return { market, relayer: relayer!, alice: alice!, bob: bob!, closesAt };
+    }
+
+    /** 논스와 이벤트만 지정해 정상 요청 한 건을 만든다. */
+    async function bet(market: PredictionMarket, signer: Signer, nonce: bigint, eventId: bigint) {
+      const { chainId } = await ethers.provider.getNetwork();
+      const block = await ethers.provider.getBlock('latest');
+
+      const fields = {
+        eventId,
+        bettor: await signer.getAddress(),
+        optionIndex: 0,
+        amount: MIN,
+        nonce,
+        deadline: BigInt(block!.timestamp) + 3_600n,
+      };
+
+      const signature = await signer.signTypedData(
+        {
+          name: 'PredictionMarket',
+          version: '1',
+          chainId,
+          verifyingContract: await market.getAddress(),
+        },
+        BET_TYPES,
+        fields,
+      );
+
+      return { ...fields, signature };
+    }
+
+    // ── 1 ──
+    it('처음 쓰는 논스는 통과하고 그 뒤 isNonceUsed 가 true 가 된다', async () => {
+      const { market, relayer, alice } = await deployWithEvents(1);
+
+      expect(await market.isNonceUsed(alice.address, 42n)).to.equal(false);
+
+      await expect(
+        market.connect(relayer).placeBetBatch([await bet(market, alice, 42n, 1n)]),
+      ).to.emit(market, 'BetPlaced');
+
+      expect(await market.isNonceUsed(alice.address, 42n)).to.equal(true);
+    });
+
+    // ── 2 ──
+    it('같은 논스를 다시 쓰면 거절된다 — 조회는 여전히 true', async () => {
+      const { market, relayer, alice } = await deployWithEvents(2);
+
+      await market.connect(relayer).placeBetBatch([await bet(market, alice, 42n, 1n)]);
+
+      // 이벤트를 바꿔 중복 참가를 피한다. 그래야 논스에서 걸리는 것이 확인된다.
+      await expect(
+        market.connect(relayer).placeBetBatch([await bet(market, alice, 42n, 2n)]),
+      )
+        .to.emit(market, 'BetRejected')
+        .withArgs(alice.address, 42n, NONCE_ALREADY_USED);
+
+      expect(await market.isNonceUsed(alice.address, 42n)).to.equal(true);
+    });
+
+    // ── 3. 이 티켓(-183)의 존재 이유 ──
+    it('큰 값을 먼저 쓴 뒤 작은 값을 써도 통과한다', async () => {
+      const { market, relayer, alice } = await deployWithEvents(2);
+
+      // 순차 논스라면 여기서 실패한다. 비트맵은 순서를 요구하지 않는다.
+      // 만료로 버려진 큰 값이 다음 요청을 막지 않는다는 것이 완료 기준 ③ 이다.
+      await expect(
+        market.connect(relayer).placeBetBatch([await bet(market, alice, 500n, 1n)]),
+      ).to.emit(market, 'BetPlaced');
+
+      await expect(
+        market.connect(relayer).placeBetBatch([await bet(market, alice, 3n, 2n)]),
+      ).to.emit(market, 'BetPlaced');
+
+      expect(await market.isNonceUsed(alice.address, 500n)).to.equal(true);
+      expect(await market.isNonceUsed(alice.address, 3n)).to.equal(true);
+    });
+
+    // ── 4 ──
+    it('쓰지 않고 건너뛴 값은 계속 미사용이다', async () => {
+      const { market, relayer, alice } = await deployWithEvents(2);
+
+      await market.connect(relayer).placeBetBatch([await bet(market, alice, 500n, 1n)]);
+      await market.connect(relayer).placeBetBatch([await bet(market, alice, 3n, 2n)]);
+
+      for (const unused of [0n, 7n, 2n ** 255n]) {
+        expect(await market.isNonceUsed(alice.address, unused)).to.equal(false);
+      }
+    });
+
+    // ── 5 ──
+    it('워드 경계를 넘어도 서로 간섭하지 않는다', async () => {
+      const { market, relayer, alice } = await deployWithEvents(4);
+
+      // 255 와 256 은 다른 워드(255 >> 8 = 0, 256 >> 8 = 1)의 같은 비트 위치다.
+      // `>> 8` 과 `& 0xff` 중 하나만 어긋나도 여기서 겹친다.
+      const nonces = [255n, 256n, 511n, 512n];
+
+      for (const [index, nonce] of nonces.entries()) {
+        await expect(
+          market
+            .connect(relayer)
+            .placeBetBatch([await bet(market, alice, nonce, BigInt(index + 1))]),
+        ).to.emit(market, 'BetPlaced');
+      }
+
+      for (const nonce of nonces) {
+        expect(await market.isNonceUsed(alice.address, nonce)).to.equal(true);
+      }
+    });
+
+    // ── 6 ──
+    it('계정이 다르면 같은 논스 값을 각자 쓸 수 있다', async () => {
+      const { market, relayer, alice, bob } = await deployWithEvents(1);
+
+      const tx = await market
+        .connect(relayer)
+        .placeBetBatch([
+          await bet(market, alice, 42n, 1n),
+          await bet(market, bob, 42n, 1n),
+        ]);
+
+      // 비트맵의 첫 키가 계정이다. 계정을 빼먹으면 두 번째가 거절된다.
+      await expect(tx).to.emit(market, 'BetPlaced').withArgs(1n, alice.address, 0, MIN, 42n);
+      await expect(tx).to.emit(market, 'BetPlaced').withArgs(1n, bob.address, 0, MIN, 42n);
+    });
+
+    // ── 7 ──
+    it('같은 워드의 다른 비트를 세워도 앞서 세운 비트가 남는다', async () => {
+      const { market, relayer, alice } = await deployWithEvents(2);
+
+      // 1 과 2 는 같은 워드(0)의 다른 비트다. `bits | bit` 의 `bits |` 를 빠뜨려
+      // 슬롯을 통째로 덮어쓰면 앞 비트가 지워지고 이 테스트가 깨진다.
+      await market.connect(relayer).placeBetBatch([await bet(market, alice, 1n, 1n)]);
+      await market.connect(relayer).placeBetBatch([await bet(market, alice, 2n, 2n)]);
+
+      expect(await market.isNonceUsed(alice.address, 1n)).to.equal(true);
+      expect(await market.isNonceUsed(alice.address, 2n)).to.equal(true);
     });
   });
 });

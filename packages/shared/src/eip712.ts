@@ -43,3 +43,50 @@ export function buildEip712Domain(
     verifyingContract,
   };
 }
+
+// ─────────────────────────────────────────────────────────────
+// 베팅 서명 타입 — S15P21A503-184 가 확정했다
+// ─────────────────────────────────────────────────────────────
+//
+// 도메인과 같은 이유로 여기 둔다. **컨트랙트의 _BET_TYPEHASH 와 필드 이름·타입·순서가
+// 한 글자도 달라선 안 된다.** typehash 는 이 문자열의 keccak256 이라, 순서만 바뀌어도
+// 다른 해시가 나오고 컨트랙트가 모든 서명을 SIGNATURE_INVALID 로 거절한다.
+// 서명은 정상적으로 만들어지고 체인만 거부하므로 프론트에서는 원인이 보이지 않는다.
+//
+//   contracts/contracts/PredictionMarket.sol
+//     Bet(uint256 eventId,address bettor,uint8 optionIndex,uint256 amount,uint256 nonce,uint64 deadline)
+//
+// signature 는 없다 — 서명 대상에 서명을 담을 수 없다. 나머지 여섯 필드는 전부 들어간다.
+// 하나라도 빼면 릴레이어가 그 값을 바꿔 제출할 수 있다(금액을 빼면 금액을 고쳐 걸 수 있다).
+//
+// 수령(claimFor)·인출(withdrawFor)의 타입은 여기 없다. 그 서명 구조는 S15P21A503-195·-198 이
+// 정한다 — 도메인만 셋이 공유한다.
+
+/** ethers `signTypedData` 의 types 인자. primaryType 은 유일한 키인 `Bet` 로 추론된다. */
+export const BET_EIP712_TYPES = {
+  Bet: [
+    { name: 'eventId', type: 'uint256' },
+    { name: 'bettor', type: 'address' },
+    { name: 'optionIndex', type: 'uint8' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint64' },
+  ],
+} as const;
+
+/**
+ * 서명할 값. 필드 이름이 `BET_EIP712_TYPES` 와 일대일로 맞는다.
+ *
+ * uint256 세 개를 `string` 으로 받는 이유는 `nonce.ts` 와 같다 — uint256 은 10진수 78자리라
+ * number 로 표현할 수 없고, `bets.nonce` 도 `VarChar(78)` 이다. `bigint` 도 되지만 DB·API 를
+ * 오갈 때 직렬화가 필요해 문자열로 통일한다. ethers 는 둘 다 받는다.
+ */
+export interface BetSignaturePayload {
+  eventId: string;
+  bettor: string;
+  optionIndex: number;
+  amount: string;
+  nonce: string;
+  /** 유닉스 초. `bets.deadline` (Timestamptz)을 초로 환산한 값이다. */
+  deadline: number;
+}
