@@ -116,12 +116,27 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
           losingUpdatedAmount = args.data.payoutAmount;
           return Promise.resolve({ count: 1 });
         });
-      const betFindMany = jest.fn().mockImplementation(() => {
-        const winnerBets = scenario.bets
-          .filter((b) => b.optionIndex === winOpt)
-          .map((b) => ({ id: BigInt(b.betId), amount: BigInt(b.amount) }));
-        return Promise.resolve(winnerBets);
-      });
+      const betFindMany = jest
+        .fn()
+        .mockImplementation((args?: { where?: { optionIndex?: number } }) => {
+          if (args?.where?.optionIndex !== undefined) {
+            const winnerBets = scenario.bets
+              .filter((b) => b.optionIndex === winOpt)
+              .map((b) => ({
+                id: BigInt(b.betId),
+                userId: 1n,
+                amount: BigInt(b.amount),
+              }));
+            return Promise.resolve(winnerBets);
+          }
+          return Promise.resolve(
+            scenario.bets.map((b) => ({
+              id: BigInt(b.betId),
+              userId: 1n,
+              amount: BigInt(b.amount),
+            })),
+          );
+        });
       const betUpdate = jest
         .fn()
         .mockImplementation(
@@ -131,6 +146,10 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
           },
         );
 
+      const mileageGrantFindMany = jest.fn().mockResolvedValue([]);
+      const mileageGrantCreateMany = jest.fn().mockResolvedValue({ count: 2 });
+      const userUpdate = jest.fn().mockResolvedValue({});
+
       const mockTx = {
         bettingEvent: { findUnique: eventFindUnique, update: eventUpdate },
         bet: {
@@ -138,6 +157,11 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
           findMany: betFindMany,
           update: betUpdate,
         },
+        mileageGrant: {
+          findMany: mileageGrantFindMany,
+          createMany: mileageGrantCreateMany,
+        },
+        user: { update: userUpdate },
       } as unknown as Prisma.TransactionClient;
 
       await handleEventSettled(mockTx, chainEvent(fixture));
@@ -177,16 +201,28 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
       });
       const eventUpdate = jest.fn().mockResolvedValue({ id: EVENT_DB_ID });
       const betUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
-      const betFindMany = jest.fn().mockImplementation(() => {
-        return Promise.resolve(
-          scenario.bets
-            .filter((b) => b.optionIndex === winOpt)
-            .map((b) => ({
+      const betFindMany = jest
+        .fn()
+        .mockImplementation((args?: { where?: { optionIndex?: number } }) => {
+          if (args?.where?.optionIndex !== undefined) {
+            return Promise.resolve(
+              scenario.bets
+                .filter((b) => b.optionIndex === winOpt)
+                .map((b) => ({
+                  id: BigInt(b.betId),
+                  userId: 1n,
+                  amount: BigInt(b.amount),
+                })),
+            );
+          }
+          return Promise.resolve(
+            scenario.bets.map((b) => ({
               id: BigInt(b.betId),
+              userId: 1n,
               amount: BigInt(b.amount),
             })),
-        );
-      });
+          );
+        });
       const betUpdate = jest
         .fn()
         .mockImplementation(
@@ -196,6 +232,10 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
           },
         );
 
+      const mileageGrantFindMany = jest.fn().mockResolvedValue([]);
+      const mileageGrantCreateMany = jest.fn().mockResolvedValue({ count: 2 });
+      const userUpdate = jest.fn().mockResolvedValue({});
+
       const mockTx = {
         bettingEvent: { findUnique: eventFindUnique, update: eventUpdate },
         bet: {
@@ -203,6 +243,11 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
           findMany: betFindMany,
           update: betUpdate,
         },
+        mileageGrant: {
+          findMany: mileageGrantFindMany,
+          createMany: mileageGrantCreateMany,
+        },
+        user: { update: userUpdate },
       } as unknown as Prisma.TransactionClient;
 
       await handleEventSettled(mockTx, chainEvent(fixture));
