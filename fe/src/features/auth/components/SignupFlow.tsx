@@ -44,7 +44,9 @@ export default function SignupFlow() {
   }
 
   return (
-    <section className="mx-auto w-full max-w-xl space-y-8" aria-labelledby="signup-heading">
+    // 폼과 안내문이 섞인 화면이라 읽는 폭(720)을 쓴다 (design-system.md §4).
+    // max-w-xl(576) 은 문서보다도 좁아 단계 표시 4칸이 눌려 있었다.
+    <section className="mx-auto w-full max-w-read space-y-8" aria-labelledby="signup-heading">
       <header className="space-y-3">
         {/*
           id 를 "회원가입" 으로 옮겼다. 아래 제목은 1단계에서만 렌더되는데 aria-labelledby
