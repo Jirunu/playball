@@ -1,5 +1,23 @@
 # 관리자 예측 이벤트 목록 API 계약 (티켓 57)
 
+> **⟲ 대체 안내 (Superseded Notice)**
+>
+> 이 문서는 프론트엔드 워킹 스켈레톤 착수 시점(티켓 `S15P21A503-57`)의 **초안(Draft)**이며, 이후 실제 구현과 백엔드 인터페이스 합의를 거치며 **최신 정본으로 전면 대체**되었습니다.
+> 현재 화면 구현 및 개발 가이드는 [`fe/docs/admin-betting-events-work-guide.md`](../admin-betting-events-work-guide.md) 및 [`docs/design_priority.md`](../../../docs/design_priority.md)를 따릅니다.
+>
+> | 구분 | 구 초안 (본 문서) | 최신 정본 (현재 코드베이스) | 근거 티켓 / 문서 |
+> |---|---|---|---|
+> | **엔드포인트 경로** | `/api/v1/admin/prediction-events` | `/api/v1/admin/betting-events` | [`docs/api_convention.md`](../../../docs/api_convention.md) §1 · S15P21A503-233, -285 |
+> | **상태 열거값** | `SCHEDULED`, `OPEN`, `CLOSED`, `SETTLED`, `CANCELED` (L 하나) | `OPEN`, `CLOSED`, `SETTLED`, `CANCELLED` (L 둘, `SCHEDULED` 없음) | [`packages/shared/src/statuses.ts`](../../../packages/shared/src/statuses.ts) · S15P21A503-233 |
+> | **이벤트 식별자** | `id: number` (숫자) | `id: string` (UUID / 문자열) | [`fe/docs/admin-betting-events-work-guide.md`](../admin-betting-events-work-guide.md) §3 |
+> | **시각 속성명** | `openTime`, `closeTime` | `startsAt`, `closesAt` (`ISO8601`, `@db.Timestamptz(3)`) | [`be/prisma/schema.prisma`](../../../be/prisma/schema.prisma) · S15P21A503-278 |
+> | **프론트 기능 폴더** | `src/features/prediction-events/` | `src/features/betting-events/` | [`fe/src/features/betting-events/`](../../src/features/betting-events/) · S15P21A503-233 |
+> | **어댑터 환경변수** | `VITE_PREDICTION_EVENTS_ADAPTER` | `VITE_BETTING_EVENTS_ADAPTER` | [`fe/.env.example`](../../.env.example) · S15P21A503-276 |
+>
+> *아래 본문은 티켓 57 당시의 초안 기록으로 보존합니다.*
+
+---
+
 ## 결정 사항
 
 - 관리자 목록 화면은 `/admin/events`, 생성 화면은 `/admin/events/new`를 사용한다.

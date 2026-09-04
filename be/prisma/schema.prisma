@@ -1,5 +1,8 @@
 // ERD v4.3 — 13테이블 + 기구축 원장 2테이블
 //
+// 설계 정본: ERD v4.3 및 상태머신 규칙 최우선 (docs/design_priority.md 참조)
+// 세대 간 설계 상충 시 본 스키마와 @app/shared 정의가 최우선 단일 진실 공급원(SSOT)이다.
+//
 // 타입 규칙 (S15P21A503-54 에서 확인된 사실)
 //   - 금액(포인트·마일리지)은 BIGINT = int64 범위 내 정수.
 //     "uint256 정밀도" 가 아니다. PointToken 은 decimals 0 이고 프로토타입 금액은
@@ -203,6 +206,8 @@ model BettingEvent {
   // DB 전용·표시용. 컨트랙트는 closesAt 만 쓴다.
   startsAt           DateTime  @db.Timestamptz(3)
   // 온체인 커밋 해시 미러. 대상: 제목+설명+라벨 배열+startsAt
+  // ⚠️ 온체인 커밋 후 메타데이터 수정 절대 불가 (오타 수정 불가, 취소 후 재생성 원칙).
+  // 수정 시 온체인 해시와 불일치 발생하므로 DB UPDATE 금지 (상태머신 규칙 6).
   metadataHash       String    @db.VarChar(66)
   minBet             BigInt
   maxBet             BigInt
@@ -247,6 +252,7 @@ model BettingOption {
   // 체인 유래. 줄 생성 권한은 체인 — 확정된 개수만큼만.
   optionIndex Int
   // 자유 입력 팀명. DB 전용, pending 메타에서 결합.
+  // ⚠️ 온체인 커밋 후 라벨 수정 불가 (오타 수정 불가, 취소 후 재생성 원칙).
   // 바꿔치기는 metadataHash 검증에서 검출된다.
   label       String @db.VarChar(100)
 
@@ -336,6 +342,14 @@ model PointTransaction {
   amount    BigInt
   status    String @db.VarChar(30)
 
+  // 모킹 PG 의 결제 요청 식별자. **중복 충전을 막는 유일한 장치다** (S15P21A503-174).
+  // 인출은 유저 서명의 nonce 로 중복을 막지만 충전에는 서명이 없어서(위 주석) 그 자리를
+  // 이 컬럼이 대신한다. api_convention §8 이 Idempotency-Key 를 도입하지 않았으므로
+  // 헤더가 아니라 본문 필드로 받는다.
+  //
+  // **CHARGE 전용이라 nullable 이다.** WITHDRAW 줄에는 결제가 없다. PostgreSQL 은 NULL 을
+  // 서로 다른 값으로 취급하므로 인출 줄이 아무리 많아도 이 UNIQUE 에 걸리지 않는다.
+  paymentId  String?   @unique @db.VarChar(64)
   signature  String?
   nonce      String?   @db.VarChar(78)
   deadline   DateTime? @db.Timestamptz(3)

@@ -1,33 +1,25 @@
+/**
+ * @file admin.guard.ts
+ * @description 관리자 권한(ADMIN) 인가 가드.
+ * JwtAuthGuard로 인증된 사용자의 role이 ADMIN인지 검증한다.
+ */
+
 import { HttpStatus, Injectable, type CanActivate } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import { AppException } from '../errors/app.exception';
 import { ERROR_CODES } from '../errors/codes';
 import type { AuthenticatedUser } from './authenticated-user';
 
-/** `users.role` 이 이 값일 때만 관리자다. 스키마 기본값은 `USER` 다. */
+/** `users.role` 관리자 권한 값 */
 const ADMIN_ROLE = 'ADMIN';
 
 /**
- * 관리자 전용 라우트 가드 (S15P21A503-177).
+ * 관리자 권한 인가 가드 (Admin Authorization Guard).
  *
- * ## 인증이 아니라 **인가**다
+ * 전역 JwtAuthGuard를 통과한 인증 사용자(`request.user`)의 역할이 `ADMIN`인지 검증한다.
+ * 관리자 전용 엔드포인트에 `@UseGuards(AdminGuard)`로 지정하여 적용한다.
  *
- * 토큰 검증은 전역 `JwtAuthGuard` 가 이미 끝냈다(S15P21A503-171). 전역 가드가 먼저 돌고
- * 컨트롤러 가드가 뒤에 돌므로, 여기 도착했을 때 `request.user` 는 채워져 있다.
- * 이 가드가 하는 일은 그 값의 `role` 을 보는 것뿐이다.
- *
- * ## 왜 전역이 아닌가
- *
- * 인증은 "기본이 잠금" 이 맞지만(빠뜨리면 401 로 드러난다), 인가는 라우트마다 다르다.
- * 전역으로 걸면 일반 사용자 API 마다 예외 데코레이터를 붙여야 하고, 그건 붙이는 것을
- * 잊었을 때 **막히는 게 아니라 열리는** 방향이 아니라 반대로 전부 막히는 방향이라
- * 개발이 멈춘다. 관리자 컨트롤러에만 `@UseGuards(AdminGuard)` 로 붙인다.
- *
- * ## 왜 `common/auth/` 인가
- *
- * `-191`(확정·취소)도 같은 판정이 필요한데 모듈 간 직접 import 는 금지다
- * (`.dependency-cruiser.cjs` 의 `no-cross-module-import`). `-171` 이 `AuthenticatedUser` 를
- * 여기 둔 것과 같은 이유다 — 아무것도 의존하지 않는 판정이라 `common/` 이 제자리다.
+ * @throws {AppException} FORBIDDEN 사용자의 role이 ADMIN이 아닐 때
  */
 @Injectable()
 export class AdminGuard implements CanActivate {

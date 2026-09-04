@@ -1,15 +1,15 @@
+/**
+ * @file log-in.response.dto.ts
+ * @description 사용자 로그인 응답 DTO.
+ * 로그인 성공 시 사용자 기본 정보와 JWT 액세스 토큰을 반환한다.
+ */
+
 import { ApiProperty } from '@nestjs/swagger';
 import { AuthUserDto } from './auth-user.dto';
 
 /**
- * 로그인 결과 (Slice 0.1.5).
- *
- * 프론트의 `parseLogInResult` 가 요구하는 모양 그대로다 —
- * `{ user: AuthUser, accessToken: string }` (`fe/src/features/auth/api/authApi.ts`).
- *
- * **토큰을 쿠키가 아니라 응답 바디로 내려준다.** 리프레시 토큰을 두지 않기로 확정되어
- * httpOnly 쿠키가 필요 없어졌고, 프론트는 이 값을 저장했다가 `Authorization: Bearer` 로
- * 다시 보낸다(`fe/src/app/api/client.ts`).
+ * 로그인 성공 응답 DTO.
+ * JWT 액세스 토큰은 응답 바디로 전달되며, 클라이언트는 Authorization Bearer 헤더로 전달한다.
  */
 export class LogInResponseDto {
   @ApiProperty({

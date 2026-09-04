@@ -1,61 +1,21 @@
+/**
+ * @file event-created
+ * @description EventCreated 온체인 로그와 오프체인 대기소(PendingEventMetadata) 메타데이터를 결합하여 BettingEvent 및 BettingOption을 프로젝션하는 핸들러
+ */
+
 import { Logger } from '@nestjs/common';
 import { BETTING_EVENT_STATUSES, computeMetadataHash } from '@app/shared';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseEventCreated } from './args';
 
-/**
- * `EventCreated` → `betting_events` + `betting_options`.
- *
- * **저장소의 첫 실제 프로젝션 핸들러다**(S15P21A503-178). 나머지 5개가 이 모양을 따른다.
- *
- * ## 이 핸들러가 하는 일 — 두 출처를 결합한다
- *
- * 체인 로그 하나만으로는 화면에 보여줄 것이 없다. 로그는 숫자만 싣고, 사람이 읽는 메타는
- * 관리자가 대기소(`pending_event_metadata`)에 따로 넣어 둔다.
- *
- * ```
- * EventCreated 로그   eventId · metadataHash · closesAt · optionCount · minBet · maxBet
- * 대기소             title · description · labels · startsAt · category · createdBy
- *                    ↓ metadataHash 로 매칭
- * betting_events + betting_options
- * ```
- *
- * ## 던지지 않는다 — 이 파일에서 가장 중요한 성질
- *
- * 핸들러가 던지면 **인덱서 트랜잭션이 롤백되고 커서가 안 움직인다.** 그러면 같은 구간을
- * 영영 통과하지 못하고 매 틱 실패만 반복한다. 이벤트 하나가 인덱서 전체를 세운다.
- *
- * 그래서 이상 상황은 전부 `warn` 을 남기고 **그 이벤트만 건너뛴다.** 원장에는 이미
- * 들어가 있으므로 원인을 고친 뒤 replay 로 되살릴 수 있다.
- *
- * ## 대기 줄을 지우지 않는다
- *
- * `pending_event_metadata` 는 **DB 원본**이다(`schema.prisma` 머리말의 소유권 분류).
- * 인덱서가 DB 원본을 지우는 것은 소유권 위반이고, 더 실질적으로는 **지우면 replay 가
- * 프로젝션을 복구할 수 없다** — 결합할 메타가 사라지기 때문이다.
- *
- * 지우지 않아도 `-177` 의 "장기 잔류 대기 건" 은 파생으로 나온다.
- * *대기 줄은 있는데 `betting_events` 에 짝이 없다* (LEFT JOIN + `createdAt` 임계).
- * 부수 이득 — 해시 불일치로 건너뛴 건이 그 화면에 드러난다. 조용히 사라지지 않는다.
- */
 const logger = new Logger('EventCreatedHandler');
 
 /**
- * 대기소 `labels` 는 **JSON 배열 문자열**이다.
+ * 대기소에 저장된 JSON 배열 문자열 형태의 선택지 라벨들을 파싱합니다.
  *
- * `PendingEventMetadata.labels` 가 `String` 한 칸이고(배열 타입이 아니다), 쓰는 쪽인
- * `-177` 이 미착수라 **형식이 정해진 적이 없다.** 읽는 쪽인 이 티켓이 먼저 정하고 테스트로
- * 고정한다 — `-153`(함수 시그니처)·`-154`(EIP-712 도메인)가 같은 순서로 진행했다.
- *
- * ```
- * labels = '["두산 베어스","LG 트윈스"]'
- * ```
- *
- * 구분자 방식(`'A|B'`)을 쓰지 않는 이유는 **라벨에 그 문자가 들어가면 깨지기** 때문이다.
- * 팀명에 특수문자가 없다고 단정할 수 없다.
- *
- * `computeMetadataHash` 가 `labels: string[]` 을 받으므로 파싱한 것을 그대로 넘긴다.
+ * @param raw - JSON 직렬화된 라벨 문자열
+ * @returns 유효한 문자열 배열 또는 파싱 실패 시 undefined
  */
 function parseLabels(raw: string): string[] | undefined {
   let parsed: unknown;
@@ -70,6 +30,17 @@ function parseLabels(raw: string): string[] | undefined {
   return parsed;
 }
 
+/**
+ * EventCreated 온체인 이벤트를 데이터베이스에 프로젝션합니다.
+ *
+ * 불변식 및 처리 원칙:
+ * 1. 온체인 로그와 pending_event_metadata를 metadataHash로 매칭하고, 해시 재계산 및 선택지 개수를 엄격히 대조합니다.
+ * 2. 매칭 실패나 메타데이터 누락 시 예외를 던지지 않고 경고 로그 후 건너뜁니다 (인덱서 파이프라인 중단 방지).
+ * 3. 리플레이 및 재처리의 멱등성을 보장하기 위해 bettingEvent와 bettingOption에 upsert를 적용합니다.
+ *
+ * @param tx - 활성 Prisma 트랜잭션 클라이언트
+ * @param event - EventCreated 정규화 온체인 이벤트
+ */
 export async function handleEventCreated(
   tx: Prisma.TransactionClient,
   event: NormalizedChainEvent,
@@ -137,14 +108,11 @@ export async function handleEventCreated(
     blockNumber: event.blockNumber,
   };
 
-  // upsert 인 이유 — replay 가 성립하려면 재실행해도 같은 결과여야 한다
-  // (handler.type.ts 규칙 2). create 로 두면 두 번째 replay 에서 UNIQUE 로 터진다.
+  // 멱등성 보장을 위해 upsert 적용 (리플레이 및 재처리 시 동일 결과 보장)
   const created = await tx.bettingEvent.upsert({
     where: { chainEventId: args.eventId },
     create: {
       chainEventId: args.eventId,
-      // 관리자가 생성 폼에서 고른 종목. 로그에도 해시 대상(합의 가이드 D7)에도 없어서
-      // 대기소가 유일한 출처다 — S15P21A503-177 이 컬럼을 넣기 전까지는 'KBO' 상수였다.
       category: pending.category,
       title: pending.title,
       description: pending.description,
@@ -153,13 +121,10 @@ export async function handleEventCreated(
       minBet: args.minBet,
       maxBet: args.maxBet,
       closesAt: args.closesAt,
-      // 갓 생성된 이벤트는 열려 있다. 이후 전이는 마감 잡과 다른 핸들러가 맡는다.
       status: BETTING_EVENT_STATUSES[0],
       createdBy: pending.createdBy,
       ...projection,
     },
-    // 같은 로그를 다시 흘렸을 때 결합 결과가 달라지지 않게 덮는다.
-    // chainEventId 와 createdBy 는 키·원본이라 손대지 않는다.
     update: {
       category: pending.category,
       title: pending.title,
@@ -174,9 +139,7 @@ export async function handleEventCreated(
     select: { id: true },
   });
 
-  // **로그가 확정한 개수만큼만 만든다.** 바로 위에서 개수가 같음을 확인했으므로
-  // labels 를 순회하는 것이 optionCount 를 순회하는 것과 같다. 이렇게 쓰면
-  // noUncheckedIndexedAccess 아래에서 label 이 string 으로 좁혀진다.
+  // 온체인 로그로 확정된 개수만큼 선택지 upsert
   for (const [optionIndex, label] of labels.entries()) {
     await tx.bettingOption.upsert({
       where: {

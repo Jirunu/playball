@@ -1,3 +1,8 @@
+/**
+ * @file IndexerService
+ * @description 온체인 이벤트 로그를 폴링하여 불변 원장(ChainEvent)에 기록하고 도메인 프로젝션을 갱신하는 코어 인덱서 서비스
+ */
+
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '../generated/prisma/client';
@@ -16,9 +21,9 @@ function bigintMin(a: bigint, b: bigint): bigint {
   return a < b ? a : b;
 }
 
-// 같은 블록 안에서는 logIndex 오름차순 — 이벤트 순서를 보존해야 replay 가 성립한다.
-// 주소를 나눠 조회한 결과를 여기서 병합하므로, 이 정렬이 "두 컨트랙트의 이벤트가
-// 실제로 일어난 순서" 를 복원한다.
+/**
+ * 수집된 이벤트를 블록 번호 및 logIndex 오름차순으로 정렬하여 온체인 발생 순서를 보존합니다.
+ */
 function sortByBlockAndLogIndex(
   events: readonly NormalizedChainEvent[],
 ): NormalizedChainEvent[] {
@@ -30,7 +35,7 @@ function sortByBlockAndLogIndex(
   });
 }
 
-/** 한 주소에 대해 이번 틱이 처리할 구간. `to === null` 이면 처리할 것이 없다. */
+/** 단일 감시 주소에 대한 인덱싱 배치 계획 */
 interface AddressPlan {
   watched: WatchedAddress;
   cursorKey: string;
@@ -38,6 +43,12 @@ interface AddressPlan {
   to: bigint | null;
 }
 
+/**
+ * 온체인 이벤트 인덱서 코어 서비스.
+ *
+ * 주소별 커서를 기반으로 블록 로그를 배치 수집하고, 단일 트랜잭션 내에서
+ * 원장 적재(`ChainEvent`), 프로젝션 반영(`HANDLERS`), 커서 갱신(`IndexerCursor`)을 원자적으로 수행합니다.
+ */
 @Injectable()
 export class IndexerService {
   private readonly logger = new Logger(IndexerService.name);
@@ -59,30 +70,24 @@ export class IndexerService {
     this.chainId = config.get('CHAIN_ID', { infer: true });
   }
 
-  // 커서는 주소마다 하나다. 두 컨트랙트의 배포 블록이 다르므로 각자 자기 시작점에서
-  // 출발해야 한다 — 뒤처진 구간에는 그 주소의 이벤트가 없으니 건너뛰는 것도 없다.
-  //
-  // ⚠️ 반대로 **돌고 있는 인덱서에 감시 주소를 추가하면 순서 보존이 깨진다.** 새 커서만
-  // 뒤에서 출발하므로, 그 주소의 옛 블록 이벤트가 **이미 처리된 최신 블록 뒤에** 실행된다.
-  // replay 는 원장을 (blockNumber, logIndex) 로 전역 정렬해 읽으므로 결과가 갈린다.
-  //
-  //   폴러    EventSettled@b1000 → Transfer@b5
-  //   replay  Transfer@b5 → EventSettled@b1000
-  //
-  // 주소를 추가했다면 replay 를 돌려야 한다. 감시 주소는 배포 때 고정되므로 방어 코드는
-  // 두지 않는다. docs/ARCHITECTURE.md 의 "순서 보존" 불변식을 함께 본다.
+  /** 체인 ID와 주소를 결합한 커서 고유 식별자 생성 */
   private cursorKey(address: string): string {
     return `${this.chainId}:${address.toLowerCase()}`;
   }
 
+  /**
+   * 단일 인덱싱 틱을 실행합니다.
+   *
+   * 최신 확정 블록(safeHead)을 기준으로 미처리 블록 로그를 조회하고 도메인 프로젝션에 반영합니다.
+   */
   async tick(): Promise<void> {
-    // 재진입 방지: 느린 RPC 에서 tick 이 겹치면 커서가 경합한다
+    // 재진입 방지 (이전 틱 실행 중 중복 호출 차단)
     if (this.running) return;
     this.running = true;
 
     try {
       const latest = await this.chain.getLatestBlockNumber();
-      // 확정 블록 수만큼 뒤에서 따라간다 — 리오그 롤백 로직을 만들지 않는 대가
+      // 블록 재구성(Reorg) 방어를 위해 confirmations 마진을 둔 안전 블록 계산
       const safeHead = latest - BigInt(this.confirmations);
       if (safeHead <= 0n) return;
 
@@ -92,8 +97,7 @@ export class IndexerService {
       );
       if (pending.length === 0) return;
 
-      // 주소마다 범위가 다르므로 조회도 따로 한다. 커서가 서로 다른 블록에 있을 때
-      // 한 번의 호출로 두 범위를 요청할 수 없기 때문이다.
+      // 주소별 독립 블록 범위 이벤트 조회
       const fetched = await Promise.all(
         pending.map((p) =>
           this.chain.getEvents(p.from, p.to, [p.watched.address]),
@@ -101,9 +105,7 @@ export class IndexerService {
       );
       const events = sortByBlockAndLogIndex(fetched.flat());
 
-      // 원장 적재 · 프로젝션 갱신 · **두 커서 전진**이 한 트랜잭션.
-      // 커서를 따로 커밋하면 정산(market)과 잔액(token)이 다른 시점에 반영되어
-      // 화면이 서로 어긋난 상태를 보게 된다. 커서는 나누되 트랜잭션은 하나다.
+      // 원장 적재, 도메인 프로젝션 실행, 커서 갱신을 단일 DB 트랜잭션으로 원자적 커밋
       await this.prisma.$transaction(
         async (tx) => {
           for (const event of events) {
@@ -122,10 +124,6 @@ export class IndexerService {
             });
           }
         },
-        // Prisma 대화형 트랜잭션 기본 타임아웃은 5초다.
-        // INDEXER_BATCH_BLOCKS 만큼의 구간에 이벤트가 몰리면 그 안에 못 끝낼 수 있다.
-        // 넘기면 트랜잭션이 롤백되고 커서도 그대로라 데이터는 안 깨지지만,
-        // 같은 구간을 영영 통과하지 못하고 매 틱 실패만 반복하게 된다.
         { timeout: 60 * 1000, maxWait: 10 * 1000 },
       );
 
@@ -140,8 +138,12 @@ export class IndexerService {
     }
   }
 
-  // 주소별로 "어디까지 읽었나" 를 읽어 이번 틱의 구간을 정한다.
-  // 커서가 이미 safeHead 에 닿아 있으면 to = null — 그 주소는 이번 틱에서 건너뛴다.
+  /**
+   * 감시 대상 주소별 마지막 처리 커서를 확인하여 이번 틱에서 처리할 블록 범위를 산출합니다.
+   *
+   * @param safeHead - 현재 확정 안전 블록 번호
+   * @returns 주소별 인덱싱 실행 계획 목록
+   */
   private async planAddresses(safeHead: bigint): Promise<AddressPlan[]> {
     const keys = this.watched.map((w) => this.cursorKey(w.address));
     const rows = await this.prisma.indexerCursor.findMany({
@@ -150,7 +152,6 @@ export class IndexerService {
     const byKey = new Map(rows.map((r) => [r.id, r.lastProcessedBlock]));
 
     return this.watched.map((watched, i) => {
-      // keys 는 watched 와 같은 순서로 만들었으므로 인덱스가 대응한다.
       const cursorKey = keys[i] ?? this.cursorKey(watched.address);
       const cursor = byKey.get(cursorKey) ?? 0n;
 
@@ -166,8 +167,15 @@ export class IndexerService {
     });
   }
 
-  // unique 제약을 피하는 게 아니라 쓴다.
-  // count 0 이면 이미 있던 이벤트이므로 핸들러를 다시 부르지 않는다.
+  /**
+   * 온체인 이벤트를 원장(ChainEvent) 테이블에 중복 없이 삽입합니다.
+   *
+   * 복합 고유 인덱스(`chainId, txHash, logIndex`)를 활용하여 이미 적재된 이벤트는 무시하고, 신규 삽입 성공 여부를 반환합니다.
+   *
+   * @param tx - 활성 Prisma 트랜잭션 클라이언트
+   * @param event - 정규화된 온체인 이벤트 로그
+   * @returns 신규 삽입 여부 (true: 신규 적재, false: 기 적재됨)
+   */
   private async insertIfAbsent(
     tx: Prisma.TransactionClient,
     event: NormalizedChainEvent,

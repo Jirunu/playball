@@ -1,85 +1,60 @@
 /**
- * 에러 코드 카탈로그.
- *
- * **화면 분기는 HTTP 상태가 아니라 이 코드로 한다.** 상태 코드 400 하나가 수십 가지
- * 사유를 뭉뚱그리므로, 상태에서 사유를 역산할 수 없다 (S15P21A503-230).
- *
- * `envelope.ts` 의 `ApiErrorBody` 가 여기 값들로 Swagger `enum` 을 만든다.
- * **그래서 아무도 던지지 않는 코드를 미리 넣지 않는다** — 문서가 "이 API 는 이 코드를
- * 낼 수 있다" 고 말하게 되고, `ApiErrorBody` 는 전 엔드포인트가 공유하므로 `/health`
- * 에러 문서에까지 뜬다. 프론트가 오지 않을 코드에 분기를 만들 수 있다.
- *
- * ## 도메인 코드를 더할 때
- *
- * **그 코드를 실제로 던지는 티켓이** 아래 도메인 구획에 자기 코드를 더한다.
- *
- * ```ts
- * // 예: S15P21A503-169 가 회원가입을 만들 때
- * USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
- * ```
- *
- * ### 이름 규칙은 정해져 있지 않다 — 다시 만들지 말 것
- *
- * 230 이 여기에 접두사 규약(`USER_`·`BET_`·`WALLET_`)을 적었다가 168 에서 지웠다.
- * **팀 합의를 거친 적이 없는데 규약처럼 보였고**, 프론트가 그보다 먼저 확정해 머지한 이름
- * (`NONCE_EXPIRED` · `SIGNATURE_INVALID`)과 어긋났다. 그대로 뒀으면 다음 담당자가 그것을
- * 팀 규약으로 알고 남의 파트 파일을 고치러 갔을 것이다.
- *
- * 인증 도메인의 이름은 `fe/src/features/auth/model/types.ts` 의 `AUTH_ERROR_CODES` 가
- * 이미 정해 두었다. **거기에 맞춘다.** 다른 도메인은 그 도메인의 첫 티켓이 프론트와
- * 맞춰서 정한다. 규약을 세우고 싶으면 코드보다 팀 합의가 먼저다.
+ * @file 에러 코드 카탈로그 (Error Codes Catalog)
+ * @description 시스템 전역 및 각 비즈니스 도메인에서 사용하는 표준 에러 코드를 정의한다.
+ * 클라이언트는 HTTP 상태 코드 외에 본 에러 코드를 기준으로 UI 분기 처리를 수행하며,
+ * 본 상수는 API 응답 봉투 및 Swagger 스펙의 기준이 된다.
  */
 export const ERROR_CODES = {
-  // ── 공통 ── 전 트랙이 공유한다. `fe/src/app/types.ts` 의 CommonErrorCode 와 맞춘다
+  // ── 공통 에러 ──
+  /** 잘못된 형식의 요청 (파라미터 누락, 변환 실패 등) */
   INVALID_REQUEST: 'INVALID_REQUEST',
+  /** DTO 유효성 검증 실패 (class-validator 위반) */
   VALIDATION_FAILED: 'VALIDATION_FAILED',
+  /** 미인증 접근 또는 유효하지 않은 인증 토큰 */
   UNAUTHORIZED: 'UNAUTHORIZED',
+  /** 리소스 접근 권한 부족 (관리자 전용 기능 일반 유저 접근 등) */
   FORBIDDEN: 'FORBIDDEN',
+  /** 요청한 리소스를 찾을 수 없음 */
   NOT_FOUND: 'NOT_FOUND',
+  /** 현재 리소스 상태와의 충돌 (중복 생성, 동시성 충돌 등) */
   CONFLICT: 'CONFLICT',
+  /** 비즈니스 도메인 규칙 위반 (잔액 부족, 허용 범위 초과 등) */
   UNPROCESSABLE_ENTITY: 'UNPROCESSABLE_ENTITY',
+  /** 허용 요청 빈도 초과 */
   TOO_MANY_REQUESTS: 'TOO_MANY_REQUESTS',
+  /** 서버 내부 예기치 않은 오류 */
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 
-  // ── 인증 도메인 ── 전부 회원가입(S15P21A503-169)이 던진다.
-  // 이름은 `fe/src/features/auth/model/types.ts` 의 AUTH_ERROR_CODES 가 원본이다.
-  //
-  // 중복 셋이 409 인 것은 "요청은 올바른데 지금 상태와 충돌한다" 이기 때문이다.
-  // 논스·서명 둘은 400 이다 — 값 자체가 유효하지 않다.
+  // ── 인증 도메인 ──
+  /** 이미 사용 중인 로그인 아이디 */
   USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
+  /** 이미 사용 중인 닉네임 */
   USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
+  /** 이미 다른 계정에 바인딩된 지갑 주소 */
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',
-  // 만료뿐 아니라 형식이 깨졌거나 위조된 논스도 이 코드다. 사유를 나눠 알려 주면
-  // 어디까지 맞았는지 알려주는 셈이 된다 (wallet-challenge.ts 참고).
+  /** 만료되었거나 형식이 올바르지 않은 지갑 챌린지 논스 */
   NONCE_EXPIRED: 'NONCE_EXPIRED',
+  /** EIP-712 지갑 전자서명 검증 실패 */
   SIGNATURE_INVALID: 'SIGNATURE_INVALID',
-  // 인증 가드(S15P21A503-171)가 던진다. HTTP 상태는 UNAUTHORIZED 와 똑같이 401 이고
-  // (api_convention §2 가 "401 = 미인증 / 토큰 만료" 로 묶었다) 구분은 이 코드로 한다.
-  //
-  // **세션이 끝난 두 경우가 이것이다** — 만료됐거나, 로그아웃으로 무효가 됐거나.
-  // 토큰이 아예 없거나 위조된 경우는 UNAUTHORIZED 로 남긴다. 만료는 토큰 안에 평문으로
-  // 적혀 있어 알려 줘도 새로 새는 정보가 없지만, 위조는 사유를 나누는 순간
-  // "어디까지 맞았는지" 를 알려주는 셈이 된다.
-  //
-  // 프론트가 먼저 확정한 이름이다 — `fe/src/app/types.ts` 의 AuthErrorCode.
+  /** 세션 만료 또는 로그아웃으로 무효화된 액세스 토큰 */
   TOKEN_EXPIRED: 'TOKEN_EXPIRED',
 
-  // ── 베팅 이벤트 도메인 ── 관리자 이벤트 생성(S15P21A503-177)이 던진다.
-  //
-  // 이 도메인의 첫 티켓이라 이름을 여기서 정한다. 프론트에는 아직 대응 상수가 없고
-  // (`fe/src/app/types.ts` 는 공통·인증만 정의한다), 생성 화면은 `message` 를 그대로
-  // 띄우므로 **프론트 변경 없이 붙는다.** 화면이 코드로 분기하게 되면 그때 맞춘다.
-  //
-  // 같은 메타로 두 번 만들려 한 경우다. 해시가 제목+설명+라벨+startsAt 를 덮으므로
-  // "완전히 같은 이벤트" 라는 뜻이고, 409 는 "요청은 올바른데 지금 상태와 충돌한다" 다.
+  // ── 베팅 이벤트 도메인 ──
+  /** 동일한 메타데이터 해시를 가진 이벤트가 이미 존재함 */
   EVENT_METADATA_DUPLICATED: 'EVENT_METADATA_DUPLICATED',
-  // 체인이 트랜잭션을 거절했다(revert). 우리 검증이 놓친 입력 오류가 대부분이라
-  // **4xx 다** — 5xx 로 두면 예외 필터가 message 를 지워서(내부 정보 보호) 관리자가
-  // 사유를 못 본다. 완료 기준의 "입력 검증 실패를 관리자 화면에서 확인할 수 있다" 가
-  // 여기에 걸린다.
+  /** 스마트 컨트랙트 실행 조건 위반으로 트랜잭션이 revert됨 (4xx) */
   EVENT_CHAIN_REJECTED: 'EVENT_CHAIN_REJECTED',
-  // 거절이 아니라 보내지 못한 경우 — 노드 불통·가스 부족·논스 충돌. 서버 사정이므로 5xx.
+  /**
+   * RPC 노드 통신 장애, 가스비 부족 등으로 체인 전송 실패 (5xx).
+   * 도메인 접두사를 두지 않는다 — 포인트 충전(S15P21A503-174)도 같은 코드를 재사용한다.
+   */
   CHAIN_SEND_FAILED: 'CHAIN_SEND_FAILED',
+
+  // ── 포인트 충전 도메인 ──
+  /** 동일한 결제 요청 식별자로 이미 처리된 충전 (409). 판정은 point_transactions.paymentId UNIQUE 가 한다 */
+  CHARGE_PAYMENT_DUPLICATED: 'CHARGE_PAYMENT_DUPLICATED',
+  /** 민팅 트랜잭션이 체인에서 revert 됨 (4xx). 브로드캐스트 전에 걸리므로 원장 줄은 FAILED 로 확정된다 */
+  CHARGE_CHAIN_REJECTED: 'CHARGE_CHAIN_REJECTED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

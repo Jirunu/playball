@@ -83,22 +83,21 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 
 `PointToken` 과 `PredictionMarket` 이 도메인 컨트랙트입니다. 표면(ABI)은
 [S15P21A503-151](https://ssafy.atlassian.net/browse/S15P21A503-151) 이 먼저 확정했고
-— 백엔드가 그것을 기다리느라 막혀 있었습니다 — 본문은 슬라이스별로 채웁니다.
+— 백엔드가 그것을 기다리느라 막혀 있었습니다 — 본문은 슬라이스별로 채웠습니다.
+
+**`-198` 로 두 컨트랙트의 본문이 전부 채워졌습니다.** 스텁이 남아 있지 않으므로
+`error NotImplemented()` 와 `_stub()` 도 제거됐습니다.
 
 | 대상 | 상태 |
 |---|---|
 | **`PointToken` 전체** | ✅ **구현 완료** (`-173`, 설계 근거 ADR-0005 = `-166`) |
-| `PredictionMarket` 의 권한·의존 주소 (`token`·`admin`·`relayer`) | ✅ 저장까지 완료 (`-173`). 검사는 아래 티켓들 |
-| `PredictionMarket` 의 쓰기 함수 | ⬜ 아래 티켓별 스텁 — `NotImplemented` 로 되돌립니다 |
-
-| 대상 | 티켓 |
-|---|---|
-| `createEvent` | `-176` |
-| `isNonceUsed` (비트맵 논스) | `-183` |
-| `placeBetBatch` | `-184` |
-| `settle` · `cancel` | `-190` |
-| `claimFor` | `-195` |
-| `withdrawFor` | `-198` |
+| `PredictionMarket` 권한·의존 주소 (`token`·`admin`·`relayer`) | ✅ 구현 완료 (`-173`, `-184`) |
+| `PredictionMarket.createEvent` | ✅ **구현 완료** (`-176`) |
+| `PredictionMarket.isNonceUsed` (비트맵 논스) | ✅ **구현 완료** (`-183`) |
+| `PredictionMarket.placeBetBatch` | ✅ **구현 완료** (`-184`) |
+| `PredictionMarket.settle` · `cancel` | ✅ **구현 완료** (`-190`) |
+| `PredictionMarket.claimFor` | ✅ **구현 완료** (`-195`) |
+| `PredictionMarket.withdrawFor` | ✅ **구현 완료** (`-198`) |
 
 ### `abi/` 와 `deployments/` 는 다른 것입니다
 
@@ -245,14 +244,15 @@ pnpm migrate
 표면(`approve`·`allowance`)은 그대로 남깁니다 — 지갑·탐색기가 이 토큰을 ERC20 으로
 인식해야 합니다. `allowance()` 는 항상 0 이고, 이제 실제로도 0 입니다.
 
-rpc 어댑터로 전환한 뒤 무엇을 검증할 수 있는지가 컨트랙트별로 갈립니다.
+rpc 어댑터로 전환한 뒤 두 컨트랙트에서 무엇을 검증할 수 있는지입니다.
+`-198` 로 양쪽 다 실제 노드 위에서 끝까지 돌려 볼 수 있게 됐습니다.
 
 | | `PointToken` | `PredictionMarket` |
 |---|---|---|
-| 쓰기 함수 | **동작합니다** — `mint`(민터) · `transfer`·`transferFrom`·`burnFrom`(마켓) | `NotImplemented()` 로 되돌립니다 |
-| 권한 검사 | **동작합니다** — `NotMinter` · `NotMarket` · `TransfersDisabled` | 주소만 저장돼 있고 `onlyAdmin`·`onlyRelayer` 는 후속 티켓 |
-| 이벤트 | **방출합니다** — `Transfer`(발행은 `from=0x0`, 소각은 `to=0x0`) | 아직 없습니다 |
-| 정산·배당 산식 | 해당 없음 | `-190`·`-195` |
+| 쓰기 함수 | **동작합니다** — `mint`(민터) · `transfer`·`transferFrom`·`burnFrom`(마켓) | **동작합니다** — 관리자 3개(`createEvent`·`settle`·`cancel`) · 릴레이어 3개(`placeBetBatch`·`claimFor`·`withdrawFor`) |
+| 권한 검사 | **동작합니다** — `NotMinter` · `NotMarket` · `TransfersDisabled` | **동작합니다** — `NotAdmin` · `NotRelayer`, 그리고 릴레이어 경로는 항목별 EIP-712 서명까지 봅니다 |
+| 이벤트 | **방출합니다** — `Transfer`(발행은 `from=0x0`, 소각은 `to=0x0`) | **방출합니다** — 8종 전부 |
+| 정산·배당 산식 | 해당 없음 | `-190`(집계·수수료) · `-195`(지급) |
 
 ## 더미 컨트랙트 배포 (백엔드 인덱서 검증용)
 

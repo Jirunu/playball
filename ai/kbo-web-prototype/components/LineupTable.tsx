@@ -20,7 +20,7 @@ export default function LineupTable({
           {slots.map((s) => {
             const isCurrent = currentBatterPcode != null && s.pcode === currentBatterPcode;
             return (
-              <tr key={s.pcode} className={isCurrent ? styles.current : undefined}>
+              <tr key={s.batOrder} className={isCurrent ? styles.current : undefined}>
                 <td className={styles.marker}>{isCurrent ? "▸" : ""}</td>
                 <td className={styles.order}>{s.batOrder}</td>
                 <td className={styles.pos}>{s.pos}</td>

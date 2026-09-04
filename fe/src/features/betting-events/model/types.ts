@@ -72,6 +72,8 @@ export type BettingEvent = {
   id: string
   title: string
   description: string | null
+  /** 정산 완료 이벤트에만 제공되는 사실 기반 경기 결과 요약. */
+  aiSummary: string | null
   category: string
   options: BettingEventOption[]
   status: BettingEventStatus

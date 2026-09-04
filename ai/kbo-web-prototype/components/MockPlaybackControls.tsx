@@ -59,7 +59,12 @@ export default function MockPlaybackControls({
         type="button"
         onClick={() => onChange(null)}
         disabled={isAuto}
-        style={{ ...btnStyle, color: isAuto ? "var(--accent)" : "var(--text)" }}
+        style={{
+          ...btnStyle,
+          color: isAuto ? "var(--accent)" : "var(--text)",
+          minWidth: 110,
+          textAlign: "center",
+        }}
       >
         {isAuto ? "● 자동재생 중" : "자동재생"}
       </button>

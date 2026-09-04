@@ -1,13 +1,12 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
-import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { isRetryableError, toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import { toCreateRequest } from '@/features/betting-events/api/adminBettingEventsApi'
 import {
-  EVENT_CATEGORIES,
   type CreateBettingEventResponse,
   type BettingEventForm,
 } from '@/features/betting-events/model/types'
@@ -23,10 +22,11 @@ const SECONDARY_LINK =
 /** 필드 하나에 오류 문구 하나. 키는 input 의 id 와 같아서 초점 이동에 그대로 쓴다. */
 type FormErrors = Partial<Record<keyof BettingEventForm | 'labels0' | 'labels1', string>>
 
+type SubmitError = ErrorView & { canRetry: boolean }
+
 /** 오류를 이 순서로 훑어 첫 번째 필드에 초점을 준다. 화면 배치 순서와 같다. */
 const FIELD_ORDER = [
   'title',
-  'category',
   'teamB',
   'labels0',
   'labels1',
@@ -169,7 +169,7 @@ export default function AdminEventCreate() {
   const today = nowLocalMinute().slice(0, 10)
   const [form, setForm] = useState<BettingEventForm>(EMPTY_FORM)
   const [errors, setErrors] = useState<FormErrors>({})
-  const [submitError, setSubmitError] = useState<ErrorView | null>(null)
+  const [submitError, setSubmitError] = useState<SubmitError | null>(null)
   const [created, setCreated] = useState<CreateBettingEventResponse | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const submitLockRef = useRef(false)
@@ -255,7 +255,10 @@ export default function AdminEventCreate() {
       setCreated(result)
     } catch (cause) {
       // 입력값은 그대로 둔다. 다시 채우게 하면 안 된다.
-      setSubmitError(toErrorView(cause, '이벤트를 생성하지 못했습니다.'))
+      setSubmitError({
+        ...toErrorView(cause, '이벤트를 생성하지 못했습니다.'),
+        canRetry: isRetryableError(cause),
+      })
     } finally {
       submitLockRef.current = false
       setIsSubmitting(false)
@@ -267,6 +270,48 @@ export default function AdminEventCreate() {
       <section className="space-y-6" aria-live="polite">
         <h1 className="text-h1">이벤트 생성 요청을 보냈습니다</h1>
 
+        <div className="rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised">
+          <h2 className="text-h3">입력 내용</h2>
+          <dl className="mt-4 grid grid-cols-2 gap-4">
+            <div className="col-span-2 space-y-1">
+              <dt className="text-body-sm text-n-400">제목</dt>
+              <dd className="text-body-lg break-words font-medium">{form.title}</dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">선택지 1</dt>
+              <dd className="break-words">{form.labels[0]}</dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">선택지 2</dt>
+              <dd className="break-words">{form.labels[1]}</dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">경기 시작</dt>
+              <dd className="tabular-nums">
+                {form.startsAtDate} {form.startsAtTime}
+              </dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">참가 마감</dt>
+              <dd className="tabular-nums">
+                {form.closesAtDate} {form.closesAtTime}
+              </dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">최소 포인트</dt>
+              <dd>
+                <span className="text-metric-sm tabular-nums">{form.minBet}</span> 포인트
+              </dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">최대 포인트</dt>
+              <dd>
+                <span className="text-metric-sm tabular-nums">{form.maxBet}</span> 포인트
+              </dd>
+            </div>
+          </dl>
+        </div>
+
         <div className="space-y-2 rounded-lg border border-n-100 bg-n-0 p-4">
           <p className="text-body-sm font-medium">트랜잭션 해시</p>
           <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
@@ -276,8 +321,9 @@ export default function AdminEventCreate() {
 
         {/* 생성 직후 목록에 없는 것이 정상이다. 실패로 오해하지 않게 먼저 알린다. */}
         <p className="break-words text-n-400">
-          이벤트는 블록체인에 기록된 뒤 목록에 나타납니다. 반영까지 시간이 걸리므로 목록에 바로
-          보이지 않아도 실패한 것이 아닙니다.
+          생성 응답에는 이벤트 번호가 포함되지 않습니다. 이벤트 번호는 블록체인 기록과 인덱서 반영이
+          끝난 뒤 목록에서 확인할 수 있습니다. 반영까지 시간이 걸리므로 목록에 바로 보이지 않아도
+          실패한 것이 아닙니다.
         </p>
 
         <div className="flex flex-row gap-2">
@@ -331,25 +377,10 @@ export default function AdminEventCreate() {
           {errors.title ? <p className="text-body-sm text-failed">{errors.title}</p> : null}
         </div>
 
-        <div className="space-y-2">
-          <label className={LABEL} htmlFor="event-category">
-            카테고리
-          </label>
-          <select
-            className={FIELD}
-            id="event-category"
-            onChange={(e) =>
-              update('category', e.currentTarget.value as BettingEventForm['category'])
-            }
-            value={form.category}
-          >
-            {EVENT_CATEGORIES.map((category) => (
-              <option key={category.value} value={category.value}>
-                {category.label}
-              </option>
-            ))}
-          </select>
-        </div>
+        <dl className="space-y-2">
+          <dt className={LABEL}>종목</dt>
+          <dd className="text-body text-navy">야구</dd>
+        </dl>
 
         <fieldset className="space-y-3">
           <legend className={LABEL}>팀 명</legend>
@@ -548,7 +579,10 @@ export default function AdminEventCreate() {
         </fieldset>
 
         {submitError ? (
-          <div role="alert">
+          <div
+            className="rounded-lg border border-failed bg-failed-bg p-6 text-center"
+            role="alert"
+          >
             <p className="text-body-sm break-words text-failed">{submitError.message}</p>
             {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
             {submitError.requestId === undefined ? null : (
@@ -556,6 +590,15 @@ export default function AdminEventCreate() {
                 오류 번호: {submitError.requestId}
               </p>
             )}
+            {submitError.canRetry ? (
+              <button
+                className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+                disabled={isSubmitting}
+                type="submit"
+              >
+                다시 시도
+              </button>
+            ) : null}
           </div>
         ) : null}
 

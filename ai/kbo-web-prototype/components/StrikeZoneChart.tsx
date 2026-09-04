@@ -70,9 +70,9 @@ export default function StrikeZoneChart({ pitches }: { pitches: PitchMark[] }) {
             </g>
           ))}
         </svg>
-        {pitches.length > 0 && (
-          <ul className={styles.list}>
-            {pitches.map((p) => (
+        <ul className={styles.list}>
+          {pitches.length > 0 ? (
+            pitches.map((p) => (
               <li key={p.num}>
                 <span
                   className={styles.pitchNum}
@@ -84,9 +84,11 @@ export default function StrikeZoneChart({ pitches }: { pitches: PitchMark[] }) {
                 {p.speedKmh != null ? ` ${p.speedKmh}km/h` : ""} ·{" "}
                 {RESULT_LABEL[p.result] ?? p.resultText}
               </li>
-            ))}
-          </ul>
-        )}
+            ))
+          ) : (
+            <li className={styles.empty}>투구 대기 중</li>
+          )}
+        </ul>
       </div>
     </div>
   );
