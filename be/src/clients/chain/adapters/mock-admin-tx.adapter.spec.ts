@@ -2,6 +2,8 @@ import { AdminTxError, type CreateEventParams } from '../admin-tx.port';
 import { MockAdminTxAdapter } from './mock-admin-tx.adapter';
 
 const HASH = `0x${'ab'.repeat(32)}`;
+// 소문자 주소 — users.walletAddress 규칙과 같다.
+const WALLET = `0x${'1c'.repeat(20)}`;
 
 function params(overrides: Partial<CreateEventParams> = {}): CreateEventParams {
   return {
@@ -97,6 +99,39 @@ describe('MockAdminTxAdapter', () => {
     await expect(adapter.cancel(1n)).rejects.toMatchObject({
       failure: 'CHAIN_UNREACHABLE',
     });
+  });
+
+  it('mint 도 인자까지 기록한다', async () => {
+    const sent = await adapter.mint(WALLET, 10_000n);
+
+    expect(adapter.calls).toEqual([
+      { method: 'mint', to: WALLET, amount: 10_000n, txHash: sent.txHash },
+    ]);
+  });
+
+  it('mint 는 관리자 함수들과 같은 논스 공간을 쓴다', async () => {
+    // 실체인에서 관리자 지갑 하나가 넷을 다 보내므로 논스가 이어진다.
+    // 목이 따로 세면 "논스가 어디까지 나갔나" 를 목으로 확인할 수 없다.
+    const a = await adapter.cancel(1n);
+    const b = await adapter.mint(WALLET, 1n);
+
+    expect([a.nonce, b.nonce]).toEqual([0, 1]);
+  });
+
+  it('mint 의 to 가 주소 모양이 아니면 거절한다', async () => {
+    await expect(adapter.mint('0xdeadbeef', 1n)).rejects.toThrow(TypeError);
+    // 앞의 0x 가 없는 40자
+    await expect(adapter.mint('ab'.repeat(20), 1n)).rejects.toThrow(TypeError);
+
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  it('mint 의 to 가 영주소면 거절한다 — 컨트랙트의 ZeroAddress 와 같은 규칙', async () => {
+    await expect(adapter.mint(`0x${'0'.repeat(40)}`, 1n)).rejects.toThrow(
+      TypeError,
+    );
+
+    expect(adapter.calls).toHaveLength(0);
   });
 
   it('metadataHash 모양이 틀리면 거절한다 — 목도 체인만큼 엄격해야 한다', async () => {

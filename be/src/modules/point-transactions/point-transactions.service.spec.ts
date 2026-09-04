@@ -1,0 +1,370 @@
+import { HttpStatus } from '@nestjs/common';
+import {
+  AdminTxError,
+  type AdminTxFailure,
+  type AdminTxPort,
+  type SentTx,
+} from '../../clients/chain/admin-tx.port';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import { AppException } from '../../common/errors/app.exception';
+import { ERROR_CODES } from '../../common/errors/codes';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { Prisma } from '../../generated/prisma/client';
+import type { CreateChargeRequestDto } from './dto/create-charge.request.dto';
+import { PointTransactionsService } from './point-transactions.service';
+
+/**
+ * 포인트 충전 서비스 (S15P21A503-174).
+ *
+ * Prisma 는 목이다. 여기서 보려는 것은 **무엇을 어떤 순서로 하는가**이고 그것은 DB 없이
+ * 확인된다 — 특히 *원장 줄을 민팅보다 먼저 넣는가*는 호출 순서라서 실 DB 로는 오히려
+ * 보기 어렵다. 실제 컬럼·UNIQUE·봉투까지는 `be/test/point-charge.e2e-spec.ts` 가 본다.
+ */
+
+const WALLET = `0x${'1c'.repeat(20)}`;
+const TX_HASH = `0x${'a'.repeat(64)}`;
+
+const USER: AuthenticatedUser = {
+  userId: '7',
+  nickname: '충전러',
+  walletAddress: WALLET,
+  role: 'USER',
+  tokenVersion: 0,
+};
+
+function request(
+  overrides: Partial<CreateChargeRequestDto> = {},
+): CreateChargeRequestDto {
+  return {
+    paymentId: 'mock-pay-1',
+    amount: '10000',
+    paymentResult: 'SUCCESS',
+    ...overrides,
+  };
+}
+
+/**
+ * 전송 포트의 테스트 더블.
+ *
+ * `MockAdminTxAdapter` 를 가져다 쓰지 않는다 — `.dependency-cruiser.cjs` 의
+ * `ports-only-no-adapter-import` 가 `modules/` 에서 어댑터 구현체를 import 하는 것을 막는다.
+ * 여기서 필요한 것은 **무엇을 어떤 인자로 불렀나**와 **실패했을 때 어떻게 되나** 둘뿐이다.
+ */
+class FakeAdminTx implements AdminTxPort {
+  readonly calls: { to: string; amount: bigint }[] = [];
+
+  private nextFailure: AdminTxFailure | null = null;
+  private nextDetail: string | undefined = undefined;
+
+  failNext(failure: AdminTxFailure, detail?: string): void {
+    this.nextFailure = failure;
+    this.nextDetail = detail;
+  }
+
+  mint(to: string, amount: bigint): Promise<SentTx> {
+    const failure = this.nextFailure;
+    const detail = this.nextDetail;
+    this.nextFailure = null;
+    this.nextDetail = undefined;
+    if (failure !== null) {
+      return Promise.reject(new AdminTxError(failure, detail));
+    }
+
+    this.calls.push({ to, amount });
+    return Promise.resolve({ chainId: 31337, txHash: TX_HASH, nonce: 0 });
+  }
+
+  createEvent(): Promise<SentTx> {
+    throw new Error('이 스펙은 부르지 않는다');
+  }
+
+  settle(): Promise<SentTx> {
+    throw new Error('이 스펙은 부르지 않는다');
+  }
+
+  cancel(): Promise<SentTx> {
+    throw new Error('이 스펙은 부르지 않는다');
+  }
+}
+
+type Mocks = {
+  service: PointTransactionsService;
+  adminTx: FakeAdminTx;
+  create: jest.Mock;
+  update: jest.Mock;
+};
+
+function createService(): Mocks {
+  const create = jest.fn(
+    (args: { data: { status: string; failReason: string | null } }) =>
+      Promise.resolve({
+        id: 1n,
+        status: args.data.status,
+        failReason: args.data.failReason,
+      }),
+  );
+  const update = jest.fn().mockResolvedValue({ id: 1n });
+  const prisma = {
+    pointTransaction: { create, update },
+  } as unknown as PrismaService;
+  const adminTx = new FakeAdminTx();
+
+  return {
+    service: new PointTransactionsService(prisma, adminTx),
+    adminTx,
+    create,
+    update,
+  };
+}
+
+/**
+ * 목이 받은 **첫 호출의 첫 인자**. `jest.Mock.mock.calls` 는 `any[][]` 라 그대로 파고들면
+ * lint 의 `no-unsafe-member-access` 에 걸린다. 여기 한 번만 좁혀 둔다.
+ */
+function firstArg(mock: jest.Mock): { data: Record<string, string> } {
+  const calls = mock.mock.calls as [{ data: Record<string, string> }][];
+  const first = calls[0];
+  if (first === undefined) throw new Error('목이 한 번도 불리지 않았다');
+  return first[0];
+}
+
+/** P2002 를 진짜 Prisma 오류 모양으로 만든다. `instanceof` 로 거르므로 흉내로는 안 된다. */
+function uniqueViolation(): Prisma.PrismaClientKnownRequestError {
+  return new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+    code: 'P2002',
+    clientVersion: 'test',
+    meta: { target: ['paymentId'] },
+  });
+}
+
+describe('PointTransactionsService.createCharge — 결제 성공', () => {
+  it('줄을 PAID 로 만들고 direction 을 CHARGE 로 넣는다', async () => {
+    const { service, create } = createService();
+
+    await service.createCharge(USER, request());
+
+    expect(create).toHaveBeenCalledWith({
+      data: {
+        userId: 7n,
+        direction: 'CHARGE',
+        amount: 10000n,
+        // REQUESTED 로 두면 확정 핸들러가 예외 없이 조용히 건너뛰고 잔액이 영영 안 는다.
+        status: 'PAID',
+        paymentId: 'mock-pay-1',
+        failReason: null,
+      },
+      select: { id: true, status: true, failReason: true },
+    });
+  });
+
+  it('바인딩 지갑으로, 요청 금액 그대로 민팅을 보낸다', async () => {
+    const { service, adminTx } = createService();
+
+    await service.createCharge(USER, request({ amount: '25000' }));
+
+    // 확정 핸들러가 (userId, CHARGE, PAID, amount) 로 짝을 찾는다.
+    // 수수료·반올림으로 1이라도 달라지면 그 줄에 민팅이 붙지 않는다.
+    expect(adminTx.calls).toEqual([{ to: WALLET, amount: 25000n }]);
+  });
+
+  // 이 순서가 이 티켓의 설계다. 반대면 이미 나간 민팅을 되돌릴 수 없는 상태에서
+  // UNIQUE 에 걸리는 경우가 생긴다.
+  it('원장 줄을 민팅보다 먼저 넣는다', async () => {
+    const { service, adminTx, create } = createService();
+    const order: string[] = [];
+
+    create.mockImplementation(() => {
+      order.push('insert');
+      return Promise.resolve({ id: 1n, status: 'PAID', failReason: null });
+    });
+    jest.spyOn(adminTx, 'mint').mockImplementation(() => {
+      order.push('mint');
+      return Promise.resolve({ chainId: 31337, txHash: TX_HASH, nonce: 0 });
+    });
+
+    await service.createCharge(USER, request());
+
+    expect(order).toEqual(['insert', 'mint']);
+  });
+
+  it('전송한 트랜잭션 해시를 원장에 남긴다 — 완료 기준', async () => {
+    const { service, update } = createService();
+
+    await service.createCharge(USER, request());
+
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 1n },
+      data: { chainId: 31337, txHash: TX_HASH },
+    });
+  });
+
+  it('체인 좌표 중 logIndex·blockNumber 는 채우지 않는다 — 인덱서 영역이다', async () => {
+    const { service, create, update } = createService();
+
+    await service.createCharge(USER, request());
+
+    // 그 좌표를 적는 행위가 확정 핸들러의 "이미 반영했다" 표시라서, API 가 미리 채우면
+    // 멱등 가드가 오작동한다.
+    expect(Object.keys(firstArg(create).data)).not.toContain('logIndex');
+    expect(Object.keys(firstArg(create).data)).not.toContain('blockNumber');
+
+    expect(Object.keys(firstArg(update).data)).toEqual(['chainId', 'txHash']);
+  });
+
+  it('응답에 잔액이 없고 status 가 PAID 다', async () => {
+    const { service } = createService();
+
+    const response = await service.createCharge(USER, request());
+
+    // 잔액은 민팅 확정 로그가 도착해야 는다(S15P21A503-175).
+    expect(response).toEqual({
+      id: '1',
+      status: 'PAID',
+      amount: '10000',
+      chainId: 31337,
+      txHash: TX_HASH,
+      failReason: null,
+    });
+  });
+
+  it('해시 기록에 실패해도 성공으로 응답한다', async () => {
+    const { service, update } = createService();
+    update.mockRejectedValue(new Error('DB 커넥션 끊김'));
+
+    // 이 시점에 민팅은 이미 나갔다. 에러로 응답하면 사용자가 다시 결제한다.
+    const response = await service.createCharge(USER, request());
+
+    expect(response.status).toBe('PAID');
+    expect(response.txHash).toBe(TX_HASH);
+  });
+});
+
+describe('PointTransactionsService.createCharge — 결제 거절', () => {
+  it('줄을 FAILED 로 남기고 민팅을 보내지 않는다 — 완료 기준', async () => {
+    const { service, adminTx, create } = createService();
+
+    const response = await service.createCharge(
+      USER,
+      request({ paymentResult: 'REJECTED', failReason: '카드 한도 초과' }),
+    );
+
+    expect(adminTx.calls).toHaveLength(0);
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'FAILED',
+          failReason: '카드 한도 초과',
+        }) as object,
+      }),
+    );
+    expect(response).toMatchObject({
+      status: 'FAILED',
+      failReason: '카드 한도 초과',
+      chainId: null,
+      txHash: null,
+    });
+  });
+
+  it('사유를 안 보내면 기본 문구를 넣는다', async () => {
+    const { service } = createService();
+
+    const response = await service.createCharge(
+      USER,
+      request({ paymentResult: 'REJECTED' }),
+    );
+
+    // 빈 칸으로 두면 "왜 실패했나" 가 아무 데도 안 남는다.
+    expect(response.failReason).toBe('모킹 결제가 거절되었습니다.');
+  });
+});
+
+describe('PointTransactionsService.createCharge — 중복 결제', () => {
+  it('같은 paymentId 면 409 이고 민팅을 보내지 않는다 — 완료 기준', async () => {
+    const { service, adminTx, create } = createService();
+    create.mockRejectedValue(uniqueViolation());
+
+    await expect(service.createCharge(USER, request())).rejects.toMatchObject({
+      code: ERROR_CODES.CHARGE_PAYMENT_DUPLICATED,
+      status: HttpStatus.CONFLICT,
+    });
+
+    expect(adminTx.calls).toHaveLength(0);
+  });
+
+  it('P2002 가 아닌 DB 오류는 그대로 올린다', async () => {
+    const { service, create } = createService();
+    create.mockRejectedValue(new Error('연결 실패'));
+
+    const error = await service
+      .createCharge(USER, request())
+      .catch((cause: unknown) => cause);
+
+    // 무엇이든 409 로 뭉개면 진짜 장애가 "중복 결제" 로 보고된다.
+    expect(error).not.toBeInstanceOf(AppException);
+    expect(error).toMatchObject({ message: '연결 실패' });
+  });
+});
+
+describe('PointTransactionsService.createCharge — 민팅 전송 실패', () => {
+  it.each<AdminTxFailure>(['REVERTED', 'INSUFFICIENT_GAS_FUNDS'])(
+    '%s 는 브로드캐스트 전이라 줄을 FAILED 로 확정하고 422 다',
+    async (failure) => {
+      const { service, adminTx, update } = createService();
+      adminTx.failNext(failure, '민터가 아닙니다');
+
+      await expect(service.createCharge(USER, request())).rejects.toMatchObject(
+        {
+          code: ERROR_CODES.CHARGE_CHAIN_REJECTED,
+          status: HttpStatus.UNPROCESSABLE_ENTITY,
+        },
+      );
+
+      expect(update).toHaveBeenCalledWith({
+        where: { id: 1n },
+        data: { status: 'FAILED', failReason: '민터가 아닙니다' },
+      });
+    },
+  );
+
+  it.each<AdminTxFailure>(['CHAIN_UNREACHABLE', 'NONCE_CONFLICT'])(
+    '%s 는 갔는지 모르므로 줄을 PAID 로 남기고 502 다',
+    async (failure) => {
+      const { service, adminTx, update } = createService();
+      adminTx.failNext(failure);
+
+      await expect(service.createCharge(USER, request())).rejects.toMatchObject(
+        {
+          code: ERROR_CODES.CHAIN_SEND_FAILED,
+          status: HttpStatus.BAD_GATEWAY,
+        },
+      );
+
+      // FAILED 로 바꿨는데 실제로 민팅이 성사되면 확정 핸들러가 짝을 못 찾아
+      // 결제는 됐는데 포인트가 없는 상태가 조용히 남는다.
+      expect(update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('긴 revert 사유를 255자로 자른다', async () => {
+    const { service, adminTx, update } = createService();
+    adminTx.failNext('REVERTED', 'x'.repeat(400));
+
+    await expect(service.createCharge(USER, request())).rejects.toBeInstanceOf(
+      AppException,
+    );
+
+    // 자르지 않으면 컬럼 폭 초과로 UPDATE 가 던지고, 원래 알리려던 전송 실패가 5xx 로 덮인다.
+    expect(firstArg(update).data.failReason).toHaveLength(255);
+  });
+
+  it('실패 처리 UPDATE 가 실패해도 원래 오류를 그대로 던진다', async () => {
+    const { service, adminTx, update } = createService();
+    adminTx.failNext('REVERTED');
+    update.mockRejectedValue(new Error('DB 커넥션 끊김'));
+
+    // 갱신 실패가 원래 오류를 덮으면 사용자는 엉뚱한 사유를 본다.
+    await expect(service.createCharge(USER, request())).rejects.toMatchObject({
+      code: ERROR_CODES.CHARGE_CHAIN_REJECTED,
+    });
+  });
+});

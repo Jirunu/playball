@@ -1,0 +1,343 @@
+import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import type { Env } from '../src/common/config/env.schema';
+import { ERROR_CODES } from '../src/common/errors/codes';
+import { PrismaService } from '../src/common/prisma/prisma.service';
+import { handleTransfer } from '../src/indexer/handlers/transfer';
+import { hashPassword } from '../src/modules/auth/password';
+import { minted } from './fixtures/chain-events';
+
+/**
+ * 포인트 충전 (S15P21A503-174, Slice 1.0.1 ~ 1.0.4).
+ *
+ * ## 유닛으로는 확인할 수 없는 것
+ *
+ * `point-transactions.service.spec.ts` 는 Prisma 를 목으로 세운다. 그래서 못 보는 것이 넷이다.
+ *
+ * 1. **전역 인증 가드가 실제로 막는가** — 등록이 잘못되면 유닛은 통과하는데 엔드포인트가
+ *    열리고, 남의 지갑으로 포인트가 생긴다
+ * 2. **`ValidationPipe` 가 요청을 실제로 거르는가** — 특히 정의되지 않은 필드(400)
+ * 3. **중복 판정을 DB UNIQUE 가 하는가** — 목은 제약을 모른다. **완료 기준 ②가 이것이다**
+ * 4. **민팅 확정 핸들러가 이 API 가 만든 줄을 실제로 찾아가는가** — 아래 마지막 describe
+ *
+ * 4번이 이 파일의 핵심이다. S15P21A503-175 는 `(userId, CHARGE, PAID, amount)` 로 짝을
+ * 찾는데 **그 조건 어디에도 외래 키가 없다.** 어긋나도 예외가 아니라 `warn` 한 줄만 남고
+ * 잔액이 조용히 안 는다. 두 티켓의 계약을 실제 행으로 맞대 보는 곳이 여기뿐이다.
+ *
+ * 체인은 `CHAIN_ADAPTER=mock`(`.env.test`)이라 실제로 나가지 않는다.
+ *
+ * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
+ *
+ * ```powershell
+ * $env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
+ * pnpm --filter be exec prisma migrate deploy
+ * ```
+ */
+
+const PASSWORD = 'password1234!';
+const PATH = '/api/v1/point-transactions/charges';
+
+const MEMBER = {
+  loginId: 'e2e-charge-user',
+  nickname: 'e2e충전일반',
+  // 니블에 a~f 가 있어야 체크섬 표기와 소문자가 달라진다 — 픽스처가 그 조건을 요구한다.
+  walletAddress: '0x00000000000000000000000000000000000e2e74',
+};
+
+const AMOUNT = 10_000n;
+
+type SuccessBody = { success: true; data: Record<string, unknown> };
+type ErrorBody = { success: false; error: { code: string; requestId: string } };
+
+function asSuccess(response: request.Response): SuccessBody {
+  return response.body as SuccessBody;
+}
+function asError(response: request.Response): ErrorBody {
+  return response.body as ErrorBody;
+}
+
+describe('포인트 충전 (e2e)', () => {
+  let app: NestExpressApplication;
+  let prisma: PrismaService;
+  let token: string;
+  let userId: bigint;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    // main.ts 와 같은 함수로 설정한다. 손으로 복제하면 운영과 다른 앱을 검사하게 된다.
+    configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
+    await app.init();
+
+    prisma = app.get(PrismaService);
+    await cleanUp();
+
+    const member = await prisma.user.create({
+      data: {
+        loginId: MEMBER.loginId,
+        passwordHash: hashPassword(PASSWORD),
+        nickname: MEMBER.nickname,
+        walletAddress: MEMBER.walletAddress,
+        address: '서울특별시 강남구 테헤란로 1',
+        email: `${MEMBER.loginId}@example.com`,
+        phone: '010-0000-0174',
+      },
+      select: { id: true },
+    });
+    userId = member.id;
+
+    const logIn = await request(app.getHttpServer())
+      .post('/api/v1/auth/log-in')
+      .send({ loginId: MEMBER.loginId, password: PASSWORD })
+      .expect(200);
+    token = (logIn.body as { data: { accessToken: string } }).data.accessToken;
+  });
+
+  afterAll(async () => {
+    await cleanUp();
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await prisma.pointTransaction.deleteMany({
+      where: { user: { loginId: MEMBER.loginId } },
+    });
+    // 잔액도 되돌린다 — 마지막 describe 가 실제로 올린다.
+    await prisma.user.updateMany({
+      where: { loginId: MEMBER.loginId },
+      data: { pointBalance: 0n },
+    });
+  });
+
+  async function cleanUp(): Promise<void> {
+    await prisma.pointTransaction.deleteMany({
+      where: { user: { loginId: MEMBER.loginId } },
+    });
+    await prisma.user.deleteMany({ where: { loginId: MEMBER.loginId } });
+  }
+
+  function post(auth: string | undefined, payload: Record<string, unknown>) {
+    const call = request(app.getHttpServer()).post(PATH).send(payload);
+    return auth === undefined
+      ? call
+      : call.set('Authorization', `Bearer ${auth}`);
+  }
+
+  function body(overrides: Record<string, unknown> = {}) {
+    return {
+      paymentId: `mock-pay-${Math.random().toString(36).slice(2, 12)}`,
+      amount: AMOUNT.toString(),
+      paymentResult: 'SUCCESS',
+      ...overrides,
+    };
+  }
+
+  async function balanceOf(): Promise<bigint> {
+    const user = await prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { pointBalance: true },
+    });
+    return user.pointBalance;
+  }
+
+  describe('로그인한 사용자만 부를 수 있다', () => {
+    it('토큰이 없으면 401 이다', async () => {
+      // `@Public()` 을 안 붙인 것이 인증이다. 열려 있으면 남의 지갑으로 민팅이 가능해진다.
+      const response = await post(undefined, body()).expect(401);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    });
+  });
+
+  describe('요청 검증', () => {
+    it.each([
+      ['금액이 0', { amount: '0' }],
+      ['금액이 음수', { amount: '-1' }],
+      ['금액이 소수', { amount: '1.5' }],
+      ['결제 결과가 목록 밖', { paymentResult: 'PENDING' }],
+      ['결제 식별자가 빈 문자열', { paymentId: '' }],
+    ])('%s 이면 400 이다', async (_label, overrides) => {
+      const response = await post(token, body(overrides)).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    it('정의되지 않은 필드를 보내면 400 이다', async () => {
+      // 지갑 주소를 실어 보내는 시도가 여기서 막힌다 — 대상은 토큰 주인의 지갑뿐이다.
+      const response = await post(
+        token,
+        body({ walletAddress: `0x${'9'.repeat(40)}` }),
+      ).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  describe('결제 성공', () => {
+    it('201 로 PAID 를 돌려주고 트랜잭션 해시를 원장에 남긴다 — 완료 기준 ③', async () => {
+      const response = await post(token, body()).expect(201);
+      const data = asSuccess(response).data;
+
+      expect(data).toMatchObject({
+        status: 'PAID',
+        amount: AMOUNT.toString(),
+        chainId: 31337,
+        failReason: null,
+      });
+      expect(data.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+      // ID 는 문자열이다(api_convention §5). number 로 나가면 BIGINT 정밀도를 잃는다.
+      expect(typeof data.id).toBe('string');
+
+      // **응답만 맞고 DB 가 비어 있으면 완료 기준을 못 채운 것이다.** 화면을 새로고침하면
+      // 해시가 사라지고, 확정이 안 왔을 때 무엇을 물어볼지 알 수 없게 된다.
+      const row = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: BigInt(data.id as string) },
+      });
+      expect(row.txHash).toBe(data.txHash);
+      expect(row.chainId).toBe(31337);
+      expect(row.direction).toBe('CHARGE');
+    });
+
+    it('체인 좌표 중 logIndex·blockNumber 는 비워 둔다 — 인덱서 영역이다', async () => {
+      const response = await post(token, body()).expect(201);
+      const row = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: BigInt(asSuccess(response).data.id as string) },
+      });
+
+      // 그 좌표가 곧 "이 민팅 로그를 이미 반영했다" 는 표시다. 미리 채우면 확정 핸들러의
+      // 멱등 가드가 오작동한다.
+      expect(row.logIndex).toBeNull();
+      expect(row.blockNumber).toBeNull();
+    });
+
+    it('결제 성공만으로는 잔액이 늘지 않는다', async () => {
+      await post(token, body()).expect(201);
+
+      // 늘리면 민팅 실패 시 DB 잔액이 체인보다 앞서 나간다 — 쓸 수 없는 포인트가 보인다.
+      expect(await balanceOf()).toBe(0n);
+    });
+  });
+
+  describe('결제 거절 — 완료 기준 ①', () => {
+    it('201 로 FAILED 를 돌려주고 사유를 남긴다', async () => {
+      const response = await post(
+        token,
+        body({ paymentResult: 'REJECTED', failReason: '카드 한도 초과' }),
+      ).expect(201);
+
+      expect(asSuccess(response).data).toMatchObject({
+        status: 'FAILED',
+        failReason: '카드 한도 초과',
+        chainId: null,
+        txHash: null,
+      });
+    });
+
+    it('포인트가 지급되지 않고 PAID 줄도 생기지 않는다', async () => {
+      await post(token, body({ paymentResult: 'REJECTED' })).expect(201);
+
+      expect(await balanceOf()).toBe(0n);
+      // PAID 줄이 남으면 확정 핸들러가 엉뚱한 민팅을 여기에 붙일 수 있다.
+      expect(
+        await prisma.pointTransaction.count({
+          where: { userId, status: 'PAID' },
+        }),
+      ).toBe(0);
+    });
+  });
+
+  describe('중복 결제 — 완료 기준 ②', () => {
+    it('같은 paymentId 로 두 번 보내면 두 번째가 409 이고 줄은 하나뿐이다', async () => {
+      const payload = body();
+
+      await post(token, payload).expect(201);
+      const second = await post(token, payload).expect(409);
+
+      expect(asError(second).error.code).toBe(
+        ERROR_CODES.CHARGE_PAYMENT_DUPLICATED,
+      );
+      // 판정은 애플리케이션이 아니라 DB UNIQUE 가 한다. 줄이 둘이면 민팅도 둘이다.
+      expect(await prisma.pointTransaction.count({ where: { userId } })).toBe(
+        1,
+      );
+    });
+
+    it('결제 식별자가 다르면 두 건 다 받는다', async () => {
+      await post(token, body()).expect(201);
+      await post(token, body()).expect(201);
+
+      // 같은 금액을 연달아 충전하는 것은 정상 사용이다. 막으면 안 된다.
+      expect(await prisma.pointTransaction.count({ where: { userId } })).toBe(
+        2,
+      );
+    });
+  });
+
+  // 이 파일이 있는 이유. 두 티켓의 계약이 실제 행에서 맞는지 본다.
+  describe('민팅 확정 핸들러(S15P21A503-175)와 결합된다', () => {
+    it('충전 줄이 COMPLETED 가 되고 그때 잔액이 는다', async () => {
+      const created = await post(token, body()).expect(201);
+      const id = BigInt(asSuccess(created).data.id as string);
+
+      // 체인이 뱉을 로그. 지갑도 금액도 API 가 보낸 그대로다.
+      const event = {
+        ...minted({ to: MEMBER.walletAddress, value: AMOUNT }),
+        blockNumber: 1n,
+      };
+      await prisma.$transaction((tx) => handleTransfer(tx, event));
+
+      const row = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id },
+      });
+      expect(row.status).toBe('COMPLETED');
+      // 인덱서가 실제 로그 좌표로 덮는다 — API 가 넣었던 제출 해시가 아니다.
+      expect(row.txHash).toBe(event.txHash);
+      expect(row.logIndex).toBe(0);
+
+      expect(await balanceOf()).toBe(AMOUNT);
+    });
+
+    it('금액이 다르면 붙지 않는다 — 잔액도 안 는다', async () => {
+      await post(token, body()).expect(201);
+
+      const event = {
+        // 1 만 달라도 짝이 아니다. 수수료·반올림을 넣으면 이렇게 된다.
+        ...minted({ to: MEMBER.walletAddress, value: AMOUNT + 1n }),
+        blockNumber: 1n,
+      };
+      await prisma.$transaction((tx) => handleTransfer(tx, event));
+
+      expect(await balanceOf()).toBe(0n);
+      expect(
+        await prisma.pointTransaction.count({
+          where: { userId, status: 'PAID' },
+        }),
+      ).toBe(1);
+    });
+
+    it('거절된 줄에는 민팅이 붙지 않는다', async () => {
+      await post(token, body({ paymentResult: 'REJECTED' })).expect(201);
+
+      const event = {
+        ...minted({ to: MEMBER.walletAddress, value: AMOUNT }),
+        blockNumber: 1n,
+      };
+      await prisma.$transaction((tx) => handleTransfer(tx, event));
+
+      // 결제가 거절됐는데 민팅 로그가 온 것은 사고다. 조용히 완료 처리하면 그 사고가 묻힌다.
+      expect(await balanceOf()).toBe(0n);
+      expect(
+        await prisma.pointTransaction.count({
+          where: { userId, status: 'COMPLETED' },
+        }),
+      ).toBe(0);
+    });
+  });
+});
