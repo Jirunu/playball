@@ -32,6 +32,16 @@ const REJECTED = MOCK_PAYMENT_RESULTS[1];
 /** `point_transactions.failReason` 이 VarChar(255) 다. */
 const FAIL_REASON_MAX = 255;
 
+/**
+ * `BIGINT` 의 최댓값. **자릿수 검사만으로는 막지 못하는 구멍을 막는다.**
+ *
+ * `charge-id.param.dto.ts` 의 정규식은 *형식*(앞자리 0 없는 양의 정수)만 본다.
+ * `99999999999999999999` 는 형식이 멀쩡해서 통과하고 `BigInt` 변환도 성공하는데,
+ * 그대로 조회에 넣으면 **PostgreSQL `BIGINT` 범위를 벗어나 드라이버가 던지고 500 이
+ * 나간다.** 잘못된 입력이 5xx 가 되면 화면은 서버 장애로 읽고 재시도한다.
+ */
+const MAX_BIGINT_ID = 9223372036854775807n;
+
 /** 프론트가 사유를 안 보낸 경우. 빈 칸으로 두면 "왜 실패했나" 가 아무 데도 안 남는다. */
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.';
 
@@ -192,6 +202,17 @@ export class PointTransactionsService {
     user: AuthenticatedUser,
     id: bigint,
   ): Promise<ChargeDetailResponseDto> {
+    // 범위를 넘은 id 는 **가리킬 수 있는 줄이 아예 없다** — 형식은 정수지만 컬럼에 담기지
+    // 않는 값이라 400(형식 오류)이 아니라 404 로 답한다. 아래 조회와 같은 결론이므로
+    // 응답도 같아야 한다.
+    if (id > MAX_BIGINT_ID) {
+      throw new AppException(
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        '충전 건을 찾을 수 없습니다.',
+      );
+    }
+
     const row = await this.prisma.pointTransaction.findFirst({
       where: { id, userId: BigInt(user.userId), direction: CHARGE },
       select: {

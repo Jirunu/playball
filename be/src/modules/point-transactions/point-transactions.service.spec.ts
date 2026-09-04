@@ -481,3 +481,30 @@ describe('PointTransactionsService.getCharge', () => {
     });
   });
 });
+
+describe('PointTransactionsService.getCharge — id 범위', () => {
+  it('int64 를 넘는 id 는 조회 없이 404 다', async () => {
+    const { service, findFirst } = createService();
+
+    await expect(
+      service.getCharge(USER, 99999999999999999999n),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.NOT_FOUND,
+      status: HttpStatus.NOT_FOUND,
+    });
+
+    // DB 까지 가면 BIGINT 범위 초과로 드라이버가 던지고 500 이 나간다.
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  it('경계값(int64 최댓값)은 정상 조회한다', async () => {
+    const { service, findFirst } = createService();
+
+    // 경계에서 한 칸 어긋나면 실재할 수 있는 줄이 영영 404 가 된다.
+    await expect(
+      service.getCharge(USER, 9223372036854775807n),
+    ).rejects.toMatchObject({ code: ERROR_CODES.NOT_FOUND });
+
+    expect(findFirst).toHaveBeenCalled();
+  });
+});

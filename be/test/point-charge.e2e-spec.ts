@@ -448,6 +448,15 @@ describe('포인트 충전 (e2e)', () => {
       expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
     });
 
+    it('🔴 int64 를 넘는 id 도 404 다 — 500 이 아니다', async () => {
+      // 형식은 멀쩡한 정수라 @Matches 를 통과하고 BigInt 변환도 성공한다. 그대로
+      // 넘기면 Postgres BIGINT 범위를 벗어나 드라이버가 던지고 **500 으로 나간다.**
+      // 잘못된 입력이 5xx 가 되면 화면은 서버 장애로 읽고 재시도한다.
+      const response = await get(token, '99999999999999999999').expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
     it('남의 충전 건도 404 다 — 403 이 아니다', async () => {
       const others = await prisma.pointTransaction.create({
         data: {
