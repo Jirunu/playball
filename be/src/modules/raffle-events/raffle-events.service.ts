@@ -1,21 +1,30 @@
 /**
  * @file 응모 이벤트 서비스
- * @description 관리자 응모 이벤트 등록 비즈니스 로직.
- * 시각 정합성을 검증하고 이벤트와 상품을 한 트랜잭션으로 생성한다.
+ * @description 응모 이벤트 등록·조회 비즈니스 로직.
+ * 마감 상태를 조회 시점에 파생하고 엔트리 합계를 집계한다.
  */
 
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { RAFFLE_EVENT_STATUSES } from '@app/shared';
+import { RAFFLE_EVENT_STATUSES, type RaffleEventStatus } from '@app/shared';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { Prisma } from '../../generated/prisma/client';
 import type {
   CreateRaffleEventResponseDto,
   RafflePrizeResponseDto,
 } from './dto/create-raffle-event.response.dto';
 import type { CreateRaffleEventRequestDto } from './dto/create-raffle-event.request.dto';
+import {
+  DEFAULT_PAGE,
+  DEFAULT_SIZE,
+  type ListRaffleEventsQueryDto,
+} from './dto/list-raffle-events.query.dto';
+import type { RaffleEventDetailDto } from './dto/raffle-event-detail.response.dto';
+import type { RaffleEventsPageDto } from './dto/raffle-events-page.response.dto';
 
-const [OPEN] = RAFFLE_EVENT_STATUSES;
+const [OPEN, CLOSED] = RAFFLE_EVENT_STATUSES;
 
 /**
  * 상품 등급. 프로토타입은 이벤트당 한 줄만 두고 `quantity` 로 당첨 인원을 표현한다.
@@ -82,6 +91,225 @@ export class RaffleEventsService {
       createdAt: created.createdAt.toISOString(),
     };
   }
+
+  /**
+   * 응모 이벤트 목록을 페이지네이션·상태 필터링하여 조회한다.
+   *
+   * @param user 조회자. 비로그인이면 null 이고 개인 필드가 채워지지 않는다
+   * @param query 페이지네이션 및 필터 조건
+   * @returns 이벤트 목록과 페이지 메타데이터, 조회자의 마일리지 잔액
+   */
+  async listEvents(
+    user: AuthenticatedUser | null,
+    query: ListRaffleEventsQueryDto,
+  ): Promise<RaffleEventsPageDto> {
+    const page = query.page ?? DEFAULT_PAGE;
+    const size = query.size ?? DEFAULT_SIZE;
+
+    // 시각을 한 번만 읽어 필터와 매핑에 같은 값을 넘긴다. 각자 읽으면 수 ms 차이로
+    // 경계에 걸친 이벤트가 필터에는 OPEN 인데 응답에는 CLOSED 로 나갈 수 있다.
+    const now = new Date();
+    const where = buildStatusFilter(query.status, now);
+
+    const [totalElements, rows] = await Promise.all([
+      this.prisma.raffleEvent.count({ where }),
+      this.prisma.raffleEvent.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * size,
+        take: size,
+        include: { prizes: true },
+      }),
+    ]);
+
+    const eventIds = rows.map((row) => row.id);
+    const [totalEntries, myEntries, myMileageBalance] = await Promise.all([
+      this.sumEntries(eventIds),
+      user === null ? null : this.sumEntries(eventIds, user.userId),
+      user === null ? null : this.findMileageBalance(user.userId),
+    ]);
+
+    return {
+      items: rows.map((row) =>
+        toItem(row, now, {
+          total: totalEntries.get(row.id.toString()) ?? 0,
+          // 로그인했는데 안 넣은 경우가 0 이고, 비로그인은 null 이다.
+          mine:
+            myEntries === null ? null : (myEntries.get(row.id.toString()) ?? 0),
+        }),
+      ),
+      page,
+      size,
+      totalElements,
+      totalPages: totalElements === 0 ? 0 : Math.ceil(totalElements / size),
+      myMileageBalance,
+    };
+  }
+
+  /**
+   * 응모 이벤트 단건을 조회한다.
+   *
+   * @param user 조회자. 비로그인이면 null
+   * @param id 이벤트 ID
+   * @returns 이벤트 상세
+   * @throws {AppException} 404 NOT_FOUND 해당 이벤트가 없을 때
+   */
+  async getEvent(
+    user: AuthenticatedUser | null,
+    id: bigint,
+  ): Promise<RaffleEventDetailDto> {
+    const now = new Date();
+
+    const row = await this.prisma.raffleEvent.findUnique({
+      where: { id },
+      include: { prizes: true },
+    });
+
+    if (row === null) {
+      throw new AppException(
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        '이벤트를 찾을 수 없습니다.',
+      );
+    }
+
+    const [totalEntries, myEntries] = await Promise.all([
+      this.sumEntries([id]),
+      user === null ? null : this.sumEntries([id], user.userId),
+    ]);
+
+    return toItem(row, now, {
+      total: totalEntries.get(id.toString()) ?? 0,
+      mine: myEntries === null ? null : (myEntries.get(id.toString()) ?? 0),
+    });
+  }
+
+  /**
+   * 이벤트별 엔트리 합계를 구한다.
+   *
+   * 줄 수가 아니라 `quantity` 의 합이다 — 한 줄이 여러 엔트리를 담고 같은 사람이 여러 번
+   * 투입할 수 있어서 `count` 를 쓰면 틀린 숫자가 나간다.
+   *
+   * @param eventIds 집계할 이벤트 ID 목록. 현재 페이지로 범위를 좁힌다
+   * @param userId 주면 그 사용자의 엔트리만 센다
+   * @returns 이벤트 ID 문자열 → 엔트리 합계
+   */
+  private async sumEntries(
+    eventIds: bigint[],
+    userId?: string,
+  ): Promise<Map<string, number>> {
+    if (eventIds.length === 0) return new Map();
+
+    const grouped = await this.prisma.raffleEntry.groupBy({
+      by: ['raffleEventId'],
+      where: {
+        raffleEventId: { in: eventIds },
+        ...(userId === undefined ? {} : { userId: BigInt(userId) }),
+      },
+      _sum: { quantity: true },
+    });
+
+    // 키를 문자열로 바꾼다. BigInt 를 그대로 Map 키로 쓰면 조회가 늘 빗나간다.
+    return new Map(
+      grouped.map((row) => [
+        row.raffleEventId.toString(),
+        row._sum.quantity ?? 0,
+      ]),
+    );
+  }
+
+  /**
+   * 조회자의 마일리지 잔액을 문자열로 읽는다.
+   *
+   * @param userId 사용자 ID (BigInt 문자열)
+   * @returns 마일리지 잔액 문자열
+   */
+  private async findMileageBalance(userId: string): Promise<string> {
+    const found = await this.prisma.user.findUniqueOrThrow({
+      where: { id: BigInt(userId) },
+      select: { mileageBalance: true },
+    });
+
+    return found.mileageBalance.toString();
+  }
+}
+
+/**
+ * DB 조회 행을 이벤트 표현으로 변환한다.
+ *
+ * @param row 이벤트 레코드와 상품
+ * @param now 상태 판정 기준 시각
+ * @param entries 집계된 엔트리 합계. `mine` 이 null 이면 비로그인이다
+ * @returns 변환된 이벤트 DTO
+ */
+function toItem(
+  row: {
+    id: bigint;
+    title: string;
+    status: string;
+    opensAt: Date;
+    closesAt: Date;
+    entryPrice: bigint;
+    createdAt: Date;
+    prizes: {
+      id: bigint;
+      rank: number;
+      name: string;
+      quantity: number;
+      description: string | null;
+      imageUrl: string | null;
+    }[];
+  },
+  now: Date,
+  entries: { total: number; mine: number | null },
+): RaffleEventDetailDto {
+  return {
+    id: row.id.toString(),
+    title: row.title,
+    status: deriveStatus(row.status, row.closesAt, now),
+    opensAt: row.opensAt.toISOString(),
+    closesAt: row.closesAt.toISOString(),
+    entryPrice: row.entryPrice.toString(),
+    prize: toPrize(row.prizes[0]),
+    totalEntries: entries.total,
+    myEntries: entries.mine,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+/**
+ * 저장된 상태와 마감 시각을 비교해 노출용 파생 상태를 계산한다.
+ *
+ * @param stored DB 에 저장된 상태 문자열
+ * @param closesAt 응모 마감 시각
+ * @param now 판정 기준 시각
+ * @returns 최종 결정된 상태
+ */
+function deriveStatus(stored: string, closesAt: Date, now: Date): string {
+  if (stored === OPEN && closesAt.getTime() <= now.getTime()) return CLOSED;
+  return stored;
+}
+
+/**
+ * 파생 상태 기준에 부합하도록 Prisma Where 조건을 구성한다.
+ *
+ * 베팅 이벤트와 달리 `CLOSED` 분기에 OR 이 없다 — 저장되는 값이 `OPEN` 과 `DRAWN` 뿐이라
+ * 마감은 오직 조회 시점에만 판정된다.
+ *
+ * @param status 필터링할 상태
+ * @param now 판정 기준 시각
+ * @returns Prisma Where 조건
+ */
+function buildStatusFilter(
+  status: RaffleEventStatus | undefined,
+  now: Date,
+): Prisma.RaffleEventWhereInput {
+  if (status === undefined) return {};
+
+  if (status === OPEN) return { status: OPEN, closesAt: { gt: now } };
+  if (status === CLOSED) return { status: OPEN, closesAt: { lte: now } };
+
+  return { status };
 }
 
 /**

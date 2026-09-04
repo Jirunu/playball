@@ -1,3 +1,4 @@
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -67,6 +68,78 @@ type CreateArgs = {
 function createArgs(create: jest.Mock): CreateArgs {
   const calls = create.mock.calls as CreateArgs[][];
   return calls[0][0];
+}
+
+/* ── 조회 ── */
+
+const VIEWER: AuthenticatedUser = {
+  userId: '7',
+  nickname: '유저07',
+  walletAddress: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
+  role: 'USER',
+  tokenVersion: 0,
+};
+
+/** 마감이 지나지 않은 OPEN 행. 저장값은 OPEN 이고 파생도 OPEN 이다. */
+const OPEN_ROW = { ...CREATED_ROW, id: 12n, closesAt: new Date(CLOSES_AT) };
+
+/** 마감이 지난 OPEN 행. 저장값은 OPEN 인데 파생은 CLOSED 여야 한다. */
+const STALE_ROW = {
+  ...CREATED_ROW,
+  id: 13n,
+  status: 'OPEN',
+  closesAt: new Date('2026-08-01T00:00:00+09:00'),
+};
+
+type ListMocks = {
+  service: RaffleEventsService;
+  findMany: jest.Mock;
+  count: jest.Mock;
+  groupBy: jest.Mock;
+  findUniqueOrThrow: jest.Mock;
+  findUnique: jest.Mock;
+};
+
+function createListService(rows: unknown[] = [OPEN_ROW]): ListMocks {
+  const findMany = jest.fn().mockResolvedValue(rows);
+  const count = jest.fn().mockResolvedValue(rows.length);
+  const groupBy = jest.fn().mockResolvedValue([]);
+  const findUniqueOrThrow = jest
+    .fn()
+    .mockResolvedValue({ mileageBalance: 1200n });
+  const findUnique = jest.fn().mockResolvedValue(rows[0] ?? null);
+
+  const prisma = {
+    raffleEvent: { findMany, count, findUnique },
+    raffleEntry: { groupBy },
+    user: { findUniqueOrThrow },
+  } as unknown as PrismaService;
+
+  return {
+    service: new RaffleEventsService(prisma),
+    findMany,
+    count,
+    groupBy,
+    findUniqueOrThrow,
+    findUnique,
+  };
+}
+
+/** groupBy 에 넘어간 where 조건. */
+function groupByWhere(groupBy: jest.Mock): Record<string, unknown> {
+  const calls = groupBy.mock.calls as { where: Record<string, unknown> }[][];
+  return calls[0][0].where;
+}
+
+type WhereArg = {
+  status?: string;
+  closesAt?: { gt?: Date; lte?: Date };
+};
+
+/** findMany 에 넘어간 where 조건. */
+function findManyWhere(findMany: jest.Mock): WhereArg {
+  const calls = findMany.mock.calls as { where: WhereArg }[][];
+  return calls[0][0].where;
 }
 
 describe('RaffleEventsService.createEvent', () => {
@@ -244,5 +317,222 @@ describe('RaffleEventsService.createEvent', () => {
         ],
       });
     });
+  });
+});
+
+describe('RaffleEventsService.listEvents', () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-01T00:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  describe('상태를 조회 시점에 판정한다', () => {
+    it('마감이 지난 OPEN 행은 CLOSED 로 내보낸다', async () => {
+      const { service } = createListService([STALE_ROW]);
+
+      const result = await service.listEvents(null, {});
+
+      // 저장값은 OPEN 이다. 마감 잡이 없어 DB 는 영영 OPEN 으로 남는다.
+      expect(STALE_ROW.status).toBe('OPEN');
+      expect(result.items[0].status).toBe('CLOSED');
+    });
+
+    it('마감 전이면 저장값 그대로다', async () => {
+      const { service } = createListService([OPEN_ROW]);
+
+      const result = await service.listEvents(null, {});
+
+      expect(result.items[0].status).toBe('OPEN');
+    });
+  });
+
+  describe('상태 필터도 파생 기준으로 건다', () => {
+    it('OPEN 은 마감이 남은 것만 고른다', async () => {
+      const { service, findMany } = createListService();
+
+      await service.listEvents(null, { status: 'OPEN' });
+
+      const where = findManyWhere(findMany);
+      expect(where.status).toBe('OPEN');
+      expect(where.closesAt?.gt).toBeInstanceOf(Date);
+      expect(where.closesAt?.lte).toBeUndefined();
+    });
+
+    it('CLOSED 는 저장값이 아니라 마감이 지난 OPEN 을 고른다', async () => {
+      const { service, findMany } = createListService();
+
+      await service.listEvents(null, { status: 'CLOSED' });
+
+      // 저장값에 CLOSED 가 없으므로 OR 이 필요 없다. status 는 여전히 OPEN 을 찾는다.
+      const where = findManyWhere(findMany);
+      expect(where.status).toBe('OPEN');
+      expect(where.closesAt?.lte).toBeInstanceOf(Date);
+      expect(where.closesAt?.gt).toBeUndefined();
+    });
+
+    it('생략하면 전 상태를 돌려준다', async () => {
+      const { service, findMany } = createListService();
+
+      await service.listEvents(null, {});
+
+      expect(findManyWhere(findMany)).toEqual({});
+    });
+  });
+
+  describe('엔트리는 줄 수가 아니라 quantity 의 합이다', () => {
+    it('groupBy 합계를 항목에 채운다', async () => {
+      const { service, groupBy } = createListService([OPEN_ROW]);
+      groupBy.mockResolvedValue([
+        { raffleEventId: 12n, _sum: { quantity: 7 } },
+      ]);
+
+      const result = await service.listEvents(null, {});
+
+      expect(result.items[0].totalEntries).toBe(7);
+    });
+
+    it('엔트리가 없는 이벤트는 0 으로 채운다', async () => {
+      const { service } = createListService([OPEN_ROW]);
+
+      const result = await service.listEvents(null, {});
+
+      // groupBy 결과에 안 나오는 이벤트다. undefined 가 새어 나가면 안 된다.
+      expect(result.items[0].totalEntries).toBe(0);
+    });
+
+    it('현재 페이지의 이벤트로만 집계 범위를 좁힌다', async () => {
+      const { service, groupBy } = createListService([OPEN_ROW]);
+
+      await service.listEvents(null, {});
+
+      expect(groupByWhere(groupBy)).toMatchObject({
+        raffleEventId: { in: [12n] },
+      });
+    });
+  });
+
+  describe('개인 필드는 로그인했을 때만 채운다', () => {
+    it('비로그인이면 myEntries 와 myMileageBalance 가 null 이다', async () => {
+      const { service, findUniqueOrThrow } = createListService();
+
+      const result = await service.listEvents(null, {});
+
+      // 0 이 아니라 null 이다 — 0 은 "로그인했고 안 넣음" 이라는 다른 뜻이다.
+      expect(result.items[0].myEntries).toBeNull();
+      expect(result.myMileageBalance).toBeNull();
+      expect(findUniqueOrThrow).not.toHaveBeenCalled();
+    });
+
+    it('로그인했고 안 넣었으면 myEntries 가 0 이다', async () => {
+      const { service } = createListService();
+
+      const result = await service.listEvents(VIEWER, {});
+
+      expect(result.items[0].myEntries).toBe(0);
+    });
+
+    it('로그인하면 마일리지 잔액을 문자열로 동봉한다', async () => {
+      const { service } = createListService();
+
+      const result = await service.listEvents(VIEWER, {});
+
+      expect(result.myMileageBalance).toBe('1200');
+    });
+
+    it('내 엔트리 집계는 userId 로 좁힌다', async () => {
+      const { service, groupBy } = createListService();
+
+      await service.listEvents(VIEWER, {});
+
+      // 전체 집계와 내 집계 두 번 부른다. 두 번째가 userId 로 좁힌 쪽이다.
+      expect(groupBy).toHaveBeenCalledTimes(2);
+      const calls = groupBy.mock.calls as {
+        where: Record<string, unknown>;
+      }[][];
+      expect(calls[1][0].where).toMatchObject({ userId: 7n });
+    });
+  });
+
+  describe('페이지 정보', () => {
+    it('0건이면 totalPages 가 0 이다', async () => {
+      const { service } = createListService([]);
+
+      const result = await service.listEvents(null, {});
+
+      // 1 로 두면 화면이 "1페이지 중 1페이지" 라면서 목록은 비어 있는 상태가 된다.
+      expect(result.totalPages).toBe(0);
+      expect(result.items).toEqual([]);
+    });
+
+    it('조회 결과가 없으면 집계를 아예 돌리지 않는다', async () => {
+      const { service, groupBy } = createListService([]);
+
+      await service.listEvents(null, {});
+
+      expect(groupBy).not.toHaveBeenCalled();
+    });
+
+    it('기본 페이지와 크기를 적용한다', async () => {
+      const { service, findMany } = createListService();
+
+      const result = await service.listEvents(null, {});
+
+      const args = (
+        findMany.mock.calls as { skip: number; take: number }[][]
+      )[0][0];
+      expect(args).toMatchObject({ skip: 0, take: 20 });
+      expect(result.page).toBe(1);
+      expect(result.size).toBe(20);
+    });
+  });
+});
+
+describe('RaffleEventsService.getEvent', () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-01T00:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('없는 이벤트면 404 NOT_FOUND 다', async () => {
+    const { service, findUnique } = createListService();
+    findUnique.mockResolvedValue(null);
+
+    const attempt = service.getEvent(null, 99n);
+
+    await expect(attempt).rejects.toBeInstanceOf(AppException);
+    await expect(attempt).rejects.toMatchObject({
+      code: ERROR_CODES.NOT_FOUND,
+    });
+  });
+
+  it('목록 항목과 같은 모양을 돌려준다', async () => {
+    const { service } = createListService([OPEN_ROW]);
+
+    const result = await service.getEvent(VIEWER, 12n);
+
+    expect(result).toMatchObject({
+      id: '12',
+      status: 'OPEN',
+      entryPrice: '100',
+      totalEntries: 0,
+      myEntries: 0,
+    });
+    expect(result.prize).toMatchObject({ rank: 1, quantity: 3 });
+  });
+
+  it('상세도 마감이 지나면 CLOSED 로 판정한다', async () => {
+    const { service, findUnique } = createListService();
+    findUnique.mockResolvedValue(STALE_ROW);
+
+    const result = await service.getEvent(null, 13n);
+
+    expect(result.status).toBe('CLOSED');
+    expect(result.myEntries).toBeNull();
   });
 });
