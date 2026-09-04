@@ -181,12 +181,13 @@ id!: string;
 
 정규식은 **형식**만 본다. `99999999999999999999`(20자리)는 형식이 멀쩡해서 통과하고
 `BigInt` 변환도 성공하는데, 그대로 조회에 넣으면 **PostgreSQL `BIGINT` 범위를 벗어나
-드라이버가 던지고 500 이 나간다.** 잘못된 입력이 5xx 가 되면 화면은 서버 장애로 읽고
-재시도한다.
+드라이버가 던지고 500 이 나간다.** 잘못된 입력에 5xx 를 주면 화면이 무엇을 고쳐야 할지 알
+수 없고(`fe/src/app/api/client.ts` 는 `INTERNAL_ERROR` 를 공용 문구로 바꾼다), 로그에는
+원인이 적히지 않은 `INTERNAL_ERROR` 만 남는다.
 
 ```ts
-const MAX_BIGINT_ID = 9223372036854775807n;
-if (id > MAX_BIGINT_ID) throw new AppException(ERROR_CODES.NOT_FOUND, 404, …);
+const MAX_BIGINT = 9223372036854775807n;
+if (id > MAX_BIGINT) throw new AppException(ERROR_CODES.NOT_FOUND, 404, …);
 ```
 
 **400 이 아니라 404 다.** 형식은 정수라 "잘못 썼다" 가 아니고, 컬럼에 담기지 않는 값이라
@@ -253,19 +254,38 @@ pnpm typecheck  # Done (be · fe · contracts · shared 전부)
 
 ## 4. 아직 안 끝난 것 · 남은 위험
 
-### 4-1. ⚠️ 전체 테스트에서 2건이 실패한다 — 이 티켓 이전부터
+### 4-1. ℹ️ 전체 테스트의 인덱서 2건 실패는 **로컬 환경 문제였다**
+
+`pnpm test` 를 돌리면 인덱서 통합 스펙 2건이 실패한다.
 
 ```
-FAIL test/indexer.integration-spec.ts
-  ● 재구성으로 머리가 짧아지면 그 구간을 버린다
-FAIL test/indexer-invariants.integration-spec.ts
-  ● 확정 머리를 넘지 않는다 — 마지막 틱은 safeHead 에서 멈춘다
+FAIL test/indexer.integration-spec.ts        ● 확정 블록 수만큼 뒤에서 따라간다
+FAIL test/indexer-invariants.integration-spec.ts  ● 확정 머리를 넘지 않는다
 ```
 
-**내 변경을 `git stash` 로 치우고 develop 상태에서 같은 두 파일을 돌려 동일하게 2건이
-실패하는 것을 확인했다.** 둘 다 인덱서 커서·재구성 관련이고 이 티켓이 만든 코드를 import
-하지 않는다. 174 결과 문서 §4-1 이 *"e2e 하나가 깨져 있다 — 이 티켓 이전부터"* 라고 적어
-둔 것과 같은 계열이고, 그 사이 하나가 더 늘었다. **별도 티켓으로 다뤄야 한다.**
+처음에는 선행 결함으로 보고 별도 티켓이 필요하다고 적었으나, **원인을 규명해 보니 저장소
+결함이 아니었다.** 커밋되지 않는 로컬 `be/.env` 의 `CHAIN_CONFIRMATIONS=0` 이 e2e 실행에
+섞여 들어간 것이다.
+
+인덱서는 재구성 방어로 `safeHead = latest − CHAIN_CONFIRMATIONS` 만큼 뒤에서 따라가는데
+(`indexer.service.ts:91`), 이 값이 `0` 이면 마진이 사라진다. 두 스펙이 정확히 그 마진을
+검사하는 것들이라 함께 깨진다.
+
+| 스펙이 기대한 것 | `CONFIRMATIONS=0` 일 때 |
+|---|---|
+| 커서가 `safeHead`(=21−5=16)에서 멈춘다 | 최신 블록 `21` 까지 간다 |
+| 높이 4(<5)면 아무것도 처리하지 않는다 | `safeHead=4` 라 처리해 버린다 |
+
+```powershell
+$env:CHAIN_CONFIRMATIONS="5"; pnpm --filter be test:e2e -- --runTestsByPath `
+  test/indexer.integration-spec.ts test/indexer-invariants.integration-spec.ts
+# Tests: 18 passed, 18 total
+```
+
+**소스는 정상이고 CI 에는 로컬 `.env` 가 없으므로 영향이 없다.** 다만 `.env.test` 가
+`CHAIN_CONFIRMATIONS` 를 명시하지 않아 **개발자 각자의 로컬 설정에 따라 테스트 결과가
+달라진다** — 내 기계에서는 빨갛고 CI 에서는 초록인 상태가 이렇게 생긴다. 테스트 설정
+영역이라 이 티켓에서 건드리지 않았고, 별도 티켓도 만들지 않기로 했다(담당자 판단).
 
 ### 4-2. 🔴 ETH 교환으로 전환되면 **조회 키가 바뀐다**
 

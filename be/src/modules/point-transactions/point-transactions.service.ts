@@ -35,12 +35,21 @@ const FAIL_REASON_MAX = 255;
 /**
  * `BIGINT` 의 최댓값. **자릿수 검사만으로는 막지 못하는 구멍을 막는다.**
  *
- * `charge-id.param.dto.ts` 의 정규식은 *형식*(앞자리 0 없는 양의 정수)만 본다.
- * `99999999999999999999` 는 형식이 멀쩡해서 통과하고 `BigInt` 변환도 성공하는데,
- * 그대로 조회에 넣으면 **PostgreSQL `BIGINT` 범위를 벗어나 드라이버가 던지고 500 이
- * 나간다.** 잘못된 입력이 5xx 가 되면 화면은 서버 장애로 읽고 재시도한다.
+ * 이 모듈의 정규식들은 *형식*(앞자리 0 없는 양의 정수)만 본다.
+ * `99999999999999999999` 는 형식이 멀쩡해서 통과하고 `BigInt` 변환도 성공하는데
+ * (JS `BigInt` 는 자릿수 제한이 없다), 그대로 쿼리에 넣으면 **PostgreSQL `BIGINT` 범위를
+ * 벗어나 드라이버가 던지고 500 이 나간다.** 잘못된 입력에 5xx 를 주면 화면이 무엇을 고쳐야
+ * 할지 알 수 없고(`client.ts` 는 `INTERNAL_ERROR` 를 공용 문구로 바꾼다), 로그에는 원인이
+ * 적히지 않은 `INTERNAL_ERROR` 가 남는다.
+ *
+ * **자릿수로는 정확히 막을 수 없다.** 20자리를 걸러도 19자리
+ * `9999999999999999999` 가 남는다 — 자릿수와 범위는 다르다. `class-validator` 에 이
+ * 비교를 해 주는 규칙이 없어서 값 비교를 여기서 한다.
+ *
+ * 두 곳이 쓴다 — `id`(S15P21A503-277) · `amount`(S15P21A503-306).
+ * **응답 코드는 서로 다르다.** 자세한 이유는 각 사용처 주석에 있다.
  */
-const MAX_BIGINT_ID = 9223372036854775807n;
+const MAX_BIGINT = 9223372036854775807n;
 
 /** 프론트가 사유를 안 보낸 경우. 빈 칸으로 두면 "왜 실패했나" 가 아무 데도 안 남는다. */
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.';
@@ -133,6 +142,27 @@ export class PointTransactionsService {
     // 조용히 안 는다. 받은 wei 를 남기려면 별도 컬럼이 필요하다.
     const amount = BigInt(request.amount);
 
+    // **원장 줄을 만들기 전에 막는다** (S15P21A503-306). `point_transactions.amount` 가
+    // BIGINT 라 범위를 넘으면 INSERT 가 던지고 500 이 나갔다 — 사용자는 "금액이 너무 크다"
+    // 대신 공용 오류 문구를 보고, 로그에는 원인이 적히지 않은 `INTERNAL_ERROR` 만 남는다.
+    //
+    // `id` 가드(-277)와 달리 **400 이다.** 저쪽은 "그런 줄이 존재할 수 없다"(조회 실패와
+    // 같은 결론)라서 404 지만, 이쪽은 담을 수 없는 값을 보낸 **입력 오류**다.
+    // `details` 모양을 전역 `ValidationPipe` 의 오류와 맞춰 화면이 한 가지만 다루게 한다.
+    if (amount > MAX_BIGINT) {
+      throw new AppException(
+        ERROR_CODES.VALIDATION_FAILED,
+        HttpStatus.BAD_REQUEST,
+        '입력값이 올바르지 않습니다.',
+        [
+          {
+            field: 'amount',
+            reasons: ['amount 가 처리 가능한 범위를 넘었습니다.'],
+          },
+        ],
+      );
+    }
+
     // 거절은 여기서 끝난다. **민팅을 보내지 않는 것이 완료 기준 자체다** —
     // *"거절 케이스에서 실패 사유가 남고 포인트가 지급되지 않는다"*.
     if (request.paymentResult === REJECTED) {
@@ -204,8 +234,9 @@ export class PointTransactionsService {
   ): Promise<ChargeDetailResponseDto> {
     // 범위를 넘은 id 는 **가리킬 수 있는 줄이 아예 없다** — 형식은 정수지만 컬럼에 담기지
     // 않는 값이라 400(형식 오류)이 아니라 404 로 답한다. 아래 조회와 같은 결론이므로
-    // 응답도 같아야 한다.
-    if (id > MAX_BIGINT_ID) {
+    // 응답도 같아야 한다. (충전 금액 쪽은 400 이다 — 그쪽은 "입력이 잘못됐다" 이고
+    // 이쪽은 "그런 것이 없다" 라서 결론이 다르다.)
+    if (id > MAX_BIGINT) {
       throw new AppException(
         ERROR_CODES.NOT_FOUND,
         HttpStatus.NOT_FOUND,

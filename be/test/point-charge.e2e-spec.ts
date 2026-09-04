@@ -185,6 +185,9 @@ describe('포인트 충전 (e2e)', () => {
       ['금액이 0', { amount: '0' }],
       ['금액이 음수', { amount: '-1' }],
       ['금액이 소수', { amount: '1.5' }],
+      // 형식은 멀쩡한 정수라 정규식을 통과하고 BigInt 변환도 성공한다. 그대로 INSERT 하면
+      // point_transactions.amount 의 BIGINT 범위를 벗어나 500 이 난다 (S15P21A503-306).
+      ['금액이 BIGINT 범위 초과', { amount: '99999999999999999999' }],
       ['결제 결과가 목록 밖', { paymentResult: 'PENDING' }],
       ['결제 식별자가 빈 문자열', { paymentId: '' }],
     ])('%s 이면 400 이다', async (_label, overrides) => {
