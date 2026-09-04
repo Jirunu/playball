@@ -1,16 +1,5 @@
-import { useEffect, useState } from 'react'
-
-import { toErrorView, type ErrorView } from '@/app/api/errorView'
-import { resolveWalletBinding, type WalletBindingState } from '@/features/auth/lib/walletBinding'
-import {
-  connectWallet,
-  getWalletStatus,
-  subscribeToAccountChange,
-  toChecksumAddress,
-  WALLET_ERROR_CODES,
-  WalletError,
-  type WalletStatus,
-} from '@/features/wallet'
+import { useWalletBinding } from '@/features/auth/hooks/useWalletBinding'
+import { toChecksumAddress } from '@/features/wallet'
 
 const CONNECT_BUTTON =
   'mt-2 rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60'
@@ -21,49 +10,8 @@ type WalletBindingStatusProps = {
 }
 
 export default function WalletBindingStatus({ boundAddress }: WalletBindingStatusProps) {
-  const [status, setStatus] = useState<WalletStatus | null>(null)
-  const [error, setError] = useState<ErrorView | null>(null)
-  const [isConnecting, setIsConnecting] = useState(false)
-
-  useEffect(() => {
-    let alive = true
-
-    // 창을 띄우지 않는 조회다. 화면 진입 시 불러도 사용자를 붙잡지 않는다.
-    void getWalletStatus()
-      .then((value) => {
-        if (alive) setStatus(value)
-      })
-      .catch((cause: unknown) => {
-        if (alive) setError(toErrorView(cause, '지갑 상태를 확인하지 못했습니다.'))
-      })
-
-    // MetaMask 에서 계정을 바꾸면 화면을 다시 열지 않아도 반영된다.
-    const unsubscribe = subscribeToAccountChange((address) => {
-      if (!alive) return
-      setStatus(address === null ? { kind: 'DISCONNECTED' } : { kind: 'CONNECTED', address })
-    })
-
-    return () => {
-      alive = false
-      unsubscribe()
-    }
-  }, [])
-
-  const handleConnect = async () => {
-    if (isConnecting) return
-    setIsConnecting(true)
-    setError(null)
-    try {
-      const address = await connectWallet()
-      setStatus({ kind: 'CONNECTED', address })
-    } catch (cause) {
-      // 거부는 오류가 아니라 사용자 선택이다. 방금 스스로 누른 취소를 되돌려주지 않는다.
-      if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.USER_REJECTED) return
-      setError(toErrorView(cause, '지갑을 연결하지 못했습니다.'))
-    } finally {
-      setIsConnecting(false)
-    }
-  }
+  // 상태 조회·구독·연결은 useWalletBinding 이 한다. 같은 판정을 충전 화면도 쓰기 때문이다.
+  const { binding, error, connect, isConnecting } = useWalletBinding(boundAddress)
 
   if (error !== null) {
     return (
@@ -78,9 +26,7 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
 
   // 조회 중에는 아무것도 그리지 않는다. "연결 안 됨" 을 먼저 보여줬다가 바뀌면
   // 사용자가 없는 문제를 걱정하게 된다.
-  if (status === null) return null
-
-  const binding: WalletBindingState = resolveWalletBinding(boundAddress, status)
+  if (binding === null) return null
 
   if (binding.kind === 'MATCHED') {
     return <p className="mt-3 text-body-sm text-n-400">이 브라우저에 연결되어 있습니다.</p>
@@ -118,7 +64,9 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
         <button
           className={CONNECT_BUTTON}
           disabled={isConnecting}
-          onClick={handleConnect}
+          onClick={() => {
+            void connect()
+          }}
           type="button"
         >
           {isConnecting ? '연결 요청 중…' : '지갑 연결하기'}

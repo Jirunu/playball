@@ -50,6 +50,16 @@ export default function Home() {
           </Link>
         ) : null}
 
+        {/* 충전은 로그인·지갑 바인딩이 끝난 사용자만 쓸 수 있어 anonymous 에는 두지 않는다. */}
+        {status === 'authenticated' ? (
+          <Link className={CARD} to={ROUTE_PATHS.charge}>
+            <span className="text-h4">포인트 충전</span>
+            <span className="mt-1 block text-body-sm text-n-400">
+              결제한 금액만큼 포인트를 지급받습니다.
+            </span>
+          </Link>
+        ) : null}
+
         {status === 'anonymous' ? (
           <Link className={CARD} to={ROUTE_PATHS.signup}>
             <span className="text-h4">회원가입</span>
