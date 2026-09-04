@@ -27,6 +27,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '57',
     title: '두산 베어스 vs LG 트윈스',
     description: null,
+    aiSummary: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '두산 베어스 승' },
@@ -44,6 +45,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '56',
     title: '삼성 라이온즈 vs KIA 타이거즈',
     description: '우천 시 순연되며 순연되면 이벤트가 취소됩니다.',
+    aiSummary: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '삼성 라이온즈 승' },
@@ -61,6 +63,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '55',
     title: '롯데 자이언츠 vs 한화 이글스',
     description: null,
+    aiSummary: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '롯데 자이언츠 승' },
@@ -78,6 +81,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '54',
     title: 'NC 다이노스 vs KT 위즈',
     description: null,
+    aiSummary: 'NC 다이노스와 KT 위즈의 경기에서 NC 다이노스가 5대 3으로 승리했습니다.',
     category: 'KBO',
     options: [
       { optionIndex: 0, label: 'NC 다이노스 승' },
@@ -96,6 +100,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '53',
     title: '키움 히어로즈 vs SSG 랜더스',
     description: '우천으로 순연되어 취소되었습니다.',
+    aiSummary: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '키움 히어로즈 승' },

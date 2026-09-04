@@ -126,6 +126,7 @@ function parseBettingEvent(value: unknown): BettingEvent {
     id: value.id,
     title: value.title,
     description: value.description,
+    aiSummary: typeof value.aiSummary === 'string' ? value.aiSummary : null,
     category: value.category,
     options,
     status: value.status,
