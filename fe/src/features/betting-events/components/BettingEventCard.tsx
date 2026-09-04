@@ -60,6 +60,9 @@ export default function BettingEventCard({ event }: BettingEventCardProps) {
       <p className="mt-3 text-body-sm text-n-400">
         선택지: {event.options.map((option) => option.label).join(' · ')}
       </p>
+      {event.status === 'SETTLED' && event.aiSummary ? (
+        <p className="mt-3 text-body-sm">경기 요약: {event.aiSummary}</p>
+      ) : null}
       <dl className="mt-4 grid grid-cols-2 gap-2 text-body-sm">
         <div>
           {/*
