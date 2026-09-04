@@ -50,7 +50,7 @@ export default function Page() {
           borderRadius: 6,
         }}
       >
-        <option value={MOCK_GAME_ID}>🎭 데모: 목업 라이브 경기 (삼성 vs KT)</option>
+        <option value={MOCK_GAME_ID}>🎭 데모: 목업 라이브 경기 (삼성 vs KIA)</option>
         <option value={MOCK_RESULT_ID}>🎭 데모: 목업 경기 종료</option>
         <option value={MOCK_BEFORE_ID}>🎭 데모: 목업 경기 전</option>
         {games.map((g) => (
