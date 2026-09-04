@@ -318,16 +318,15 @@ describe('PredictionMarket', () => {
   // 8. 스텁이라는 사실
   // ───────────────────────────────────────────────────────────
 
-  // `cancel` 을 부르던 자리다. `-190` 이 그것을 구현했으므로 남은 스텁으로 옮겼다 —
-  // `claimFor`(`-195`) · `withdrawFor`(`-198`). 둘 중 하나라도 남아 있는 동안
+  // `cancel`·`claimFor` 를 부르던 자리다. `-190`·`-195` 가 그것들을 구현했으므로
+  // **남은 스텁은 `withdrawFor`(`-198`) 하나뿐이다.** 그것이 남아 있는 동안
   // `_stub()` 과 `NotImplemented` 가 살아 있어야 한다.
+  //
+  // 이 테스트가 하나로 줄었다는 사실 자체가 진척의 지표다. `-198` 이 머지되면
+  // `_stub()`·`NotImplemented`·이 테스트가 함께 사라진다.
   it('아직 구현되지 않은 쓰기 함수는 NotImplemented 로 되돌린다', async () => {
     const market = await deployMarket();
     const [signer] = await ethers.getSigners();
-
-    await expect(
-      market.claimFor(1n, signer!.address, 1n, 0n, '0x'),
-    ).to.be.revertedWithCustomError(market, 'NotImplemented');
 
     await expect(
       market.withdrawFor(signer!.address, 1n, 1n, 0n, '0x'),
@@ -1876,6 +1875,800 @@ describe('PredictionMarket', () => {
       )
         .to.emit(market, 'BetRejected')
         .withArgs(bob.address, 201n, REASON_AMOUNT_OUT_OF_RANGE);
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 14. claimFor — S15P21A503-195
+  //
+  // 이 함수가 **컨트랙트에서 돈이 나가는 유일한 출구**다. `-184` 가 예치하고 `-190` 이
+  // 풀을 확정했지만 둘 다 지급하지 않는다.
+  //
+  // `placeBetBatch` 와 정반대로 **실패는 전부 revert 다.** 거절 로그가 없다. 그래서
+  // 이 절의 검증은 "무슨 로그가 났는가" 가 아니라 "무엇으로 되돌았는가" 와
+  // **"되돌았을 때 아무것도 바뀌지 않았는가"** 두 가지다.
+  //
+  // 기대 지급액의 출처는 `packages/test-vectors/payout/settlement.json` 이다.
+  // 값을 import 하지 않고 시나리오 번호를 주석으로 가리키는 것은 `-190` 과 같은 방식이다 —
+  // contracts 워크스페이스는 `@app/test-vectors` 에 의존하지 않는다.
+  // ───────────────────────────────────────────────────────────
+
+  describe('claimFor (S15P21A503-195)', () => {
+    const META = ethers.id('수령 검증용 이벤트');
+    /** 3개인 이유는 `-190` 과 같다 — 아무도 걸지 않은 선택지를 남겨 "적중자 0명" 을 만든다. */
+    const OPTIONS = 3;
+    const MIN = 1_000n;
+    const MAX = 10_000n;
+    const MINTED = 1_000_000n;
+
+    const BET_TYPES = {
+      Bet: [
+        { name: 'eventId', type: 'uint256' },
+        { name: 'bettor', type: 'address' },
+        { name: 'optionIndex', type: 'uint8' },
+        { name: 'amount', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'deadline', type: 'uint64' },
+      ],
+    };
+
+    // 컨트랙트의 `_CLAIM_TYPEHASH` · `packages/shared` 의 `CLAIM_EIP712_TYPES` 와
+    // **필드 이름·타입·순서가 한 글자도 달라선 안 된다.** 셋 중 하나만 바뀌면 서명은
+    // 정상적으로 만들어지고 체인만 거부한다 — 화면에는 원인이 보이지 않는다.
+    const CLAIM_TYPES = {
+      Claim: [
+        { name: 'eventId', type: 'uint256' },
+        { name: 'bettor', type: 'address' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'deadline', type: 'uint64' },
+      ],
+    };
+
+    /** secp256k1 위수. `s` 를 뒤집을 때 쓴다 (§11 과 같은 값). */
+    const CURVE_ORDER =
+      0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
+    type Entry = { signer: Signer; optionIndex: number; amount: bigint };
+
+    async function deployWired() {
+      const [admin, relayer, alice, bob, carol] = await ethers.getSigners();
+
+      const token = await ethers.deployContract('PointToken', [admin!.address]);
+      const market = await ethers.deployContract('PredictionMarket', [
+        await token.getAddress(),
+        admin!.address,
+        relayer!.address,
+      ]);
+
+      await token.setMarket(await market.getAddress());
+      for (const user of [alice, bob, carol]) {
+        await token.mint(user!.address, MINTED);
+      }
+
+      return {
+        token,
+        market,
+        admin: admin!,
+        relayer: relayer!,
+        alice: alice!,
+        bob: bob!,
+        carol: carol!,
+      };
+    }
+
+    async function now(): Promise<bigint> {
+      const block = await ethers.provider.getBlock('latest');
+
+      return BigInt(block!.timestamp);
+    }
+
+    async function openEvent(market: PredictionMarket, closesAt: bigint) {
+      await market.createEvent(META, closesAt, OPTIONS, MIN, MAX);
+    }
+
+    async function signBet(
+      market: PredictionMarket,
+      signer: Signer,
+      eventId: bigint,
+      entry: Entry,
+      nonce: bigint,
+    ) {
+      const { chainId } = await ethers.provider.getNetwork();
+
+      const fields = {
+        eventId,
+        bettor: await signer.getAddress(),
+        optionIndex: entry.optionIndex,
+        amount: entry.amount,
+        nonce,
+        deadline: (await now()) + 7_200n,
+      };
+
+      const signature = await signer.signTypedData(
+        {
+          name: 'PredictionMarket',
+          version: '1',
+          chainId,
+          verifyingContract: await market.getAddress(),
+        },
+        BET_TYPES,
+        fields,
+      );
+
+      return { ...fields, signature };
+    }
+
+    /** 베팅 논스는 `eventId * 100 + 순번`. 수령 논스(`eventId * 1000 + n`)와 겹치지 않는다. */
+    async function place(
+      market: PredictionMarket,
+      relayer: Signer,
+      eventId: bigint,
+      entries: readonly Entry[],
+    ) {
+      const requests = [];
+
+      for (const [index, entry] of entries.entries()) {
+        requests.push(
+          await signBet(
+            market,
+            entry.signer,
+            eventId,
+            entry,
+            eventId * 100n + BigInt(index + 1),
+          ),
+        );
+      }
+
+      return market.connect(relayer).placeBetBatch(requests);
+    }
+
+    async function signClaim(
+      market: PredictionMarket,
+      signer: Signer,
+      eventId: bigint,
+      overrides: { nonce?: bigint; deadline?: bigint } = {},
+    ) {
+      const { chainId } = await ethers.provider.getNetwork();
+
+      const fields = {
+        eventId,
+        bettor: await signer.getAddress(),
+        nonce: overrides.nonce ?? eventId * 1_000n + 1n,
+        deadline: overrides.deadline ?? (await now()) + 7_200n,
+      };
+
+      const signature = await signer.signTypedData(
+        {
+          name: 'PredictionMarket',
+          version: '1',
+          chainId,
+          verifyingContract: await market.getAddress(),
+        },
+        CLAIM_TYPES,
+        fields,
+      );
+
+      return { ...fields, signature };
+    }
+
+    type SignedClaim = Awaited<ReturnType<typeof signClaim>>;
+
+    function send(
+      market: PredictionMarket,
+      relayer: Signer,
+      claim: SignedClaim & { bettor?: string },
+    ) {
+      return market
+        .connect(relayer)
+        .claimFor(
+          claim.eventId,
+          claim.bettor,
+          claim.nonce,
+          claim.deadline,
+          claim.signature,
+        );
+    }
+
+    /**
+     * 이벤트 하나를 열고 걸고 마감까지 보낸 뒤, 필요하면 확정하거나 취소한다.
+     *
+     * 네 시나리오가 전부 "베팅 → 마감 → 종결" 이라 여기 묶는다. `settle` 은 마감 이후에만
+     * 되므로 `time.increaseTo` 가 반드시 그 사이에 들어가야 한다.
+     */
+    async function runEvent(
+      market: PredictionMarket,
+      relayer: Signer,
+      eventId: bigint,
+      entries: readonly Entry[],
+      finish: { settle: number } | { cancel: true } | null,
+    ) {
+      const closesAt = (await now()) + 3_600n;
+      await openEvent(market, closesAt);
+      await place(market, relayer, eventId, entries);
+      await time.increaseTo(closesAt);
+
+      if (finish === null) return;
+      if ('cancel' in finish) await market.cancel(eventId);
+      else await market.settle(eventId, finish.settle);
+    }
+
+    // ── 14-1. 권한과 대상 ──
+
+    it('릴레이어가 아니면 NotRelayer 로 되돌린다', async () => {
+      const { market, admin, relayer, alice } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      const claim = await signClaim(market, alice, 1n);
+
+      // 관리자도 안 된다. 수령은 릴레이어 경로다.
+      for (const caller of [admin, alice]) {
+        await expect(
+          send(market, caller, claim),
+        ).to.be.revertedWithCustomError(market, 'NotRelayer');
+      }
+    });
+
+    it('없는 이벤트는 EventNotFound 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      // 0번과 2번. id 는 1부터이므로 0 은 영원히 없는 이벤트다.
+      for (const eventId of [0n, 2n]) {
+        await expect(
+          send(market, relayer, await signClaim(market, alice, eventId)),
+        ).to.be.revertedWithCustomError(market, 'EventNotFound');
+      }
+    });
+
+    // ── 14-2. 서명 · 만료 · 논스 ──
+
+    it('서명자가 bettor 와 다르면 InvalidSignature 로 되돌린다', async () => {
+      const { market, relayer, alice, bob } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      // bob 이 서명하고 alice 의 수령을 주장한다 — 릴레이어가 bettor 를 적어 넣는 구조라
+      // 이것을 막지 않으면 남의 배당을 자기 주소로 빼돌리는 것이 아니라(수취인은 bettor 다)
+      // **남의 논스를 태우고 남의 수령을 강제 실행**할 수 있게 된다.
+      const forged = { ...(await signClaim(market, bob, 1n)), bettor: alice.address };
+
+      await expect(send(market, relayer, forged)).to.be.revertedWithCustomError(
+        market,
+        'InvalidSignature',
+      );
+    });
+
+    it('서명된 eventId 를 바꿔치기하면 InvalidSignature 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+      await runEvent(
+        market,
+        relayer,
+        2n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      // 1번 이벤트에 서명해 놓고 2번으로 제출한다. eventId 가 서명 payload 에 있어야
+      // 릴레이어가 대상 이벤트를 고를 수 없다.
+      const claim = await signClaim(market, alice, 1n);
+
+      await expect(
+        send(market, relayer, { ...claim, eventId: 2n }),
+      ).to.be.revertedWithCustomError(market, 'InvalidSignature');
+    });
+
+    it('bettor 가 0 주소면 InvalidSignature 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      // `ecrecover` 는 복원 실패에도 `address(0)` 을 돌려준다. 0 주소 검사가 없으면
+      // "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과한다.
+      const claim = await signClaim(market, alice, 1n);
+
+      await expect(
+        send(market, relayer, {
+          ...claim,
+          bettor: ethers.ZeroAddress,
+          signature: '0x',
+        }),
+      ).to.be.revertedWithCustomError(market, 'InvalidSignature');
+    });
+
+    it('길이·s·v 가 규격 밖이면 InvalidSignature 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      const claim = await signClaim(market, alice, 1n);
+      const r = claim.signature.slice(2, 66);
+      const s = BigInt(`0x${claim.signature.slice(66, 130)}`);
+      const v = Number.parseInt(claim.signature.slice(130, 132), 16);
+      const sHex = s.toString(16).padStart(64, '0');
+      const flippedV = (v === 27 ? 28 : 27).toString(16).padStart(2, '0');
+
+      const forged = {
+        // `(r, s)` 가 유효하면 `(r, n-s)` 도 같은 주소로 복원된다 — 서명 하나에 65바이트
+        // 표현이 둘 존재한다. 위쪽 절반을 거부해 하나로 고정한다.
+        malleable: `0x${r}${(CURVE_ORDER - s).toString(16).padStart(64, '0')}${flippedV}`,
+        // 64바이트 압축 서명(EIP-2098)은 지원하지 않는다.
+        compact: `0x${r}${sHex}`,
+        // 0x1d = 29. `ecrecover` 가 27·28 밖의 값에 `address(0)` 을 돌려준다.
+        badV: `0x${r}${sHex}1d`,
+      };
+
+      for (const signature of Object.values(forged)) {
+        await expect(
+          send(market, relayer, { ...claim, signature }),
+        ).to.be.revertedWithCustomError(market, 'InvalidSignature');
+      }
+
+      // 원본은 통과한다 — 위의 거부가 서명 형식 때문임을 못 박는다.
+      await expect(send(market, relayer, claim)).to.emit(market, 'Claimed');
+    });
+
+    it('만료된 서명은 SignatureExpired 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      const expired = await signClaim(market, alice, 1n, {
+        deadline: (await now()) - 1n,
+      });
+
+      await expect(
+        send(market, relayer, expired),
+      ).to.be.revertedWithCustomError(market, 'SignatureExpired');
+
+      // 경계는 `deadline` 그 초까지 유효하다 — `placeBetBatch` 와 같은 부등호(`>`)다.
+      const edge = await signClaim(market, alice, 1n, {
+        deadline: (await now()) + 1n,
+      });
+
+      await expect(send(market, relayer, edge)).to.emit(market, 'Claimed');
+    });
+
+    it('같은 논스를 다시 쓰면 NonceAlreadyUsed 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+      await runEvent(
+        market,
+        relayer,
+        2n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      // 1번을 수령하며 논스 777 을 태운다.
+      await send(market, relayer, await signClaim(market, alice, 1n, { nonce: 777n }));
+      expect(await market.isNonceUsed(alice.address, 777n)).to.equal(true);
+
+      // 2번은 아직 수령하지 않았지만 논스가 이미 쓰였다 — `AlreadyClaimed` 가 아니라
+      // `NonceAlreadyUsed` 여야 한다. 두 방어는 서로 다른 것을 본다(서명 / 사람).
+      await expect(
+        send(market, relayer, await signClaim(market, alice, 2n, { nonce: 777n })),
+      ).to.be.revertedWithCustomError(market, 'NonceAlreadyUsed');
+
+      // 논스를 바꾸면 통과한다.
+      await expect(
+        send(market, relayer, await signClaim(market, alice, 2n, { nonce: 778n })),
+      ).to.emit(market, 'Claimed');
+    });
+
+    // ── 14-3. 적중 배당 ──
+
+    it('적중자에게 배당을 지급하고 Claimed 를 남긴다 — 공용 벡터 시나리오 1', async () => {
+      const { market, token, relayer, alice, bob, carol } = await deployWired();
+
+      // settlement.json 시나리오 1 "정수 나누어떨어지는 일반 정산"
+      //   totalPool 10000 · winnerPool 4000 · rake 500 · netPool 9500
+      //   1000 → 2375 · 3000 → 7125 · (미적중) 6000 → 0
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [
+          { signer: alice, optionIndex: 0, amount: 1_000n },
+          { signer: bob, optionIndex: 0, amount: 3_000n },
+          { signer: carol, optionIndex: 1, amount: 6_000n },
+        ],
+        { settle: 0 },
+      );
+
+      const before = await token.balanceOf(alice.address);
+
+      await expect(send(market, relayer, await signClaim(market, alice, 1n)))
+        .to.emit(market, 'Claimed')
+        .withArgs(1n, alice.address, 2_375n);
+
+      // 로그의 값과 실제로 들어온 값이 같아야 한다. 로그만 보면 둘이 갈라져도 모른다.
+      expect(await token.balanceOf(alice.address)).to.equal(before + 2_375n);
+
+      await expect(
+        send(market, relayer, await signClaim(market, bob, 1n, { nonce: 1_002n })),
+      )
+        .to.emit(market, 'Claimed')
+        .withArgs(1n, bob.address, 7_125n);
+    });
+
+    it('절사 먼지가 남는다 — 공용 벡터 시나리오 2', async () => {
+      const { market, token, relayer, alice, bob, carol } = await deployWired();
+
+      // settlement.json 시나리오 2 "절사 먼지(dust)가 발생하는 버림(floor) 정산"
+      //   totalPool 10000 · winnerPool 3000 · netPool 9500 · winningOptionIndex 1
+      //   1000 → 3166 · 2000 → 6333 · 합계 9499 · dust 1
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [
+          { signer: alice, optionIndex: 1, amount: 1_000n },
+          { signer: bob, optionIndex: 1, amount: 2_000n },
+          { signer: carol, optionIndex: 0, amount: 7_000n },
+        ],
+        { settle: 1 },
+      );
+
+      const marketAddress = await market.getAddress();
+      expect(await token.balanceOf(marketAddress)).to.equal(10_000n);
+
+      await expect(send(market, relayer, await signClaim(market, alice, 1n)))
+        .to.emit(market, 'Claimed')
+        .withArgs(1n, alice.address, 3_166n);
+
+      await expect(
+        send(market, relayer, await signClaim(market, bob, 1n, { nonce: 1_002n })),
+      )
+        .to.emit(market, 'Claimed')
+        .withArgs(1n, bob.address, 6_333n);
+
+      // 10000 - 9499 = 501 (수수료 500 + 먼지 1). 먼지를 회수하는 함수는 없다.
+      expect(await token.balanceOf(marketAddress)).to.equal(501n);
+    });
+
+    it('미적중자는 NothingToClaim 으로 되돌린다', async () => {
+      const { market, relayer, alice, carol } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [
+          { signer: alice, optionIndex: 0, amount: 1_000n },
+          { signer: carol, optionIndex: 1, amount: 6_000n },
+        ],
+        { settle: 0 },
+      );
+
+      await expect(
+        send(market, relayer, await signClaim(market, carol, 1n)),
+      ).to.be.revertedWithCustomError(market, 'NothingToClaim');
+    });
+
+    it('참가하지 않은 계정은 NothingToClaim 으로 되돌린다', async () => {
+      const { market, relayer, alice, bob } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      // bob 은 이 이벤트에 건 적이 없다. `_bets` 의 `amount` 가 0 이다.
+      await expect(
+        send(market, relayer, await signClaim(market, bob, 1n)),
+      ).to.be.revertedWithCustomError(market, 'NothingToClaim');
+    });
+
+    it('정산 전에는 NothingToClaim 으로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      // 종결시키지 않는다 — 마감만 지난 OPEN 상태다.
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        null,
+      );
+
+      const claim = await signClaim(market, alice, 1n);
+
+      await expect(send(market, relayer, claim)).to.be.revertedWithCustomError(
+        market,
+        'NothingToClaim',
+      );
+
+      // **되돌았으므로 논스도 함께 풀린다.** 정산 뒤에 같은 서명이 그대로 통해야 한다 —
+      // `-196` 의 재시도가 이 성질에 기댄다.
+      expect(await market.isNonceUsed(alice.address, claim.nonce)).to.equal(false);
+
+      await market.settle(1n, 0);
+      await expect(send(market, relayer, claim)).to.emit(market, 'Claimed');
+    });
+
+    it('적중자가 0명이면 참가자 전원이 NothingToClaim 이다 — 공용 벡터 시나리오 3', async () => {
+      const { market, token, relayer, alice, bob } = await deployWired();
+
+      // settlement.json 시나리오 3 "적중자 0명 (winnerPool = 0) 시 전원 미지급"
+      //   totalPool 5000 · winnerPool 0 · rake 5000 · netPool 0
+      // 0번 선택지에 아무도 걸지 않은 채 0번으로 확정한다.
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [
+          { signer: alice, optionIndex: 1, amount: 2_000n },
+          { signer: bob, optionIndex: 2, amount: 3_000n },
+        ],
+        { settle: 0 },
+      );
+
+      // 둘 다 "미적중" 줄에 걸린다. 그래서 `winnerPool` 이 0 인 나눗셈에 닿지 않는다 —
+      // 이 테스트가 0 나눗셈이 불가능하다는 사실의 증거다.
+      for (const user of [alice, bob]) {
+        await expect(
+          send(market, relayer, await signClaim(market, user, 1n)),
+        ).to.be.revertedWithCustomError(market, 'NothingToClaim');
+      }
+
+      // 풀 전체가 마켓에 남는다 (`settle` 이 `rake = totalPool` 로 둔 것과 일치).
+      expect(await token.balanceOf(await market.getAddress())).to.equal(5_000n);
+    });
+
+    // ── 14-4. 취소 환불 ──
+
+    it('취소된 이벤트는 원금을 전액 환불하고 Refunded 를 남긴다 — 공용 벡터 시나리오 4', async () => {
+      const { market, token, relayer, alice, bob } = await deployWired();
+
+      // settlement.json 시나리오 4 "경기 취소 (EventCancelled) 전액 원금 환불"
+      //   totalPool 8000 · 3000 → 3000 · 5000 → 5000 · 수수료 없음
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [
+          { signer: alice, optionIndex: 0, amount: 3_000n },
+          { signer: bob, optionIndex: 1, amount: 5_000n },
+        ],
+        { cancel: true },
+      );
+
+      const before = await token.balanceOf(alice.address);
+
+      await expect(send(market, relayer, await signClaim(market, alice, 1n)))
+        .to.emit(market, 'Refunded')
+        .withArgs(1n, alice.address, 3_000n);
+
+      expect(await token.balanceOf(alice.address)).to.equal(before + 3_000n);
+
+      await expect(
+        send(market, relayer, await signClaim(market, bob, 1n, { nonce: 1_002n })),
+      )
+        .to.emit(market, 'Refunded')
+        .withArgs(1n, bob.address, 5_000n);
+
+      // 수수료를 떼지 않는다 — 마켓에 한 푼도 남지 않아야 한다.
+      expect(await token.balanceOf(await market.getAddress())).to.equal(0n);
+    });
+
+    it('로그가 상태에 따라 갈린다 — 정산은 Claimed 만, 취소는 Refunded 만', async () => {
+      const { market, relayer, alice, bob } = await deployWired();
+
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+      await runEvent(
+        market,
+        relayer,
+        2n,
+        [{ signer: bob, optionIndex: 0, amount: MIN }],
+        { cancel: true },
+      );
+
+      // 인덱서가 배당과 환불을 구분해 기록한다. 한쪽이 다른 쪽 로그를 내면
+      // 사용자 화면의 내역 종류가 틀린다.
+      const settled = send(market, relayer, await signClaim(market, alice, 1n));
+      await expect(settled).to.emit(market, 'Claimed');
+      await expect(settled).to.not.emit(market, 'Refunded');
+
+      const cancelled = send(market, relayer, await signClaim(market, bob, 2n));
+      await expect(cancelled).to.emit(market, 'Refunded');
+      await expect(cancelled).to.not.emit(market, 'Claimed');
+    });
+
+    it('취소는 적중 여부를 보지 않는다 — 진 쪽도 원금을 받는다', async () => {
+      const { market, relayer, alice, bob } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [
+          { signer: alice, optionIndex: 0, amount: 3_000n },
+          { signer: bob, optionIndex: 1, amount: 5_000n },
+        ],
+        { cancel: true },
+      );
+
+      // 취소에는 결과가 없으므로 적중도 없다. 두 선택지 모두 원금 그대로다.
+      await expect(send(market, relayer, await signClaim(market, bob, 1n)))
+        .to.emit(market, 'Refunded')
+        .withArgs(1n, bob.address, 5_000n);
+    });
+
+    // ── 14-5. 중복 수령 ──
+
+    it('두 번째 수령은 AlreadyClaimed 로 되돌린다 — 배당·환불 양쪽', async () => {
+      const { market, token, relayer, alice, bob } = await deployWired();
+
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+      await runEvent(
+        market,
+        relayer,
+        2n,
+        [{ signer: bob, optionIndex: 0, amount: MIN }],
+        { cancel: true },
+      );
+
+      await send(market, relayer, await signClaim(market, alice, 1n));
+      await send(market, relayer, await signClaim(market, bob, 2n));
+
+      const afterFirst = {
+        alice: await token.balanceOf(alice.address),
+        bob: await token.balanceOf(bob.address),
+      };
+
+      // **논스를 바꾼 새 서명이다.** 논스만으로는 이것을 막지 못한다 — `_claimed` 가
+      // 없으면 여기서 두 번째 지급이 나간다.
+      await expect(
+        send(market, relayer, await signClaim(market, alice, 1n, { nonce: 9_001n })),
+      ).to.be.revertedWithCustomError(market, 'AlreadyClaimed');
+
+      await expect(
+        send(market, relayer, await signClaim(market, bob, 2n, { nonce: 9_002n })),
+      ).to.be.revertedWithCustomError(market, 'AlreadyClaimed');
+
+      expect(await token.balanceOf(alice.address)).to.equal(afterFirst.alice);
+      expect(await token.balanceOf(bob.address)).to.equal(afterFirst.bob);
+    });
+
+    it('수령 기록은 이벤트별로 따로다 — 1번을 받아도 2번은 받을 수 있다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+      await runEvent(
+        market,
+        relayer,
+        2n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      await send(market, relayer, await signClaim(market, alice, 1n));
+
+      await expect(
+        send(market, relayer, await signClaim(market, alice, 2n)),
+      ).to.emit(market, 'Claimed');
+    });
+
+    // ── 14-6. 실패는 되돌린다 ──
+
+    it('실패한 수령은 아무것도 바꾸지 않는다 — 잔액도 논스도', async () => {
+      const { market, token, relayer, alice, carol } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [
+          { signer: alice, optionIndex: 0, amount: 1_000n },
+          { signer: carol, optionIndex: 1, amount: 6_000n },
+        ],
+        { settle: 0 },
+      );
+
+      const marketAddress = await market.getAddress();
+      const before = {
+        carol: await token.balanceOf(carol.address),
+        market: await token.balanceOf(marketAddress),
+      };
+
+      // 미적중자의 수령 시도. `placeBetBatch` 라면 로그를 남기고 넘어갔겠지만
+      // 여기서는 트랜잭션 전체가 되돌아간다.
+      const claim = await signClaim(market, carol, 1n);
+      await expect(send(market, relayer, claim)).to.be.revertedWithCustomError(
+        market,
+        'NothingToClaim',
+      );
+
+      expect(await token.balanceOf(carol.address)).to.equal(before.carol);
+      expect(await token.balanceOf(marketAddress)).to.equal(before.market);
+      expect(await market.isNonceUsed(carol.address, claim.nonce)).to.equal(false);
+    });
+
+    it('성공한 수령만 논스를 소비한다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      await runEvent(
+        market,
+        relayer,
+        1n,
+        [{ signer: alice, optionIndex: 0, amount: MIN }],
+        { settle: 0 },
+      );
+
+      const claim = await signClaim(market, alice, 1n);
+      expect(await market.isNonceUsed(alice.address, claim.nonce)).to.equal(false);
+
+      await send(market, relayer, claim);
+
+      // 성공했으므로 이제 소비됐다. 같은 서명을 다시 내면 `_claimed` 이전에 논스가 막는다.
+      expect(await market.isNonceUsed(alice.address, claim.nonce)).to.equal(true);
+      await expect(send(market, relayer, claim)).to.be.revertedWithCustomError(
+        market,
+        'NonceAlreadyUsed',
+      );
     });
   });
 });

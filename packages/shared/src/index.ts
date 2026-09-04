@@ -7,10 +7,12 @@
 
 export {
   BET_EIP712_TYPES,
+  CLAIM_EIP712_TYPES,
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
   buildEip712Domain,
   type BetSignaturePayload,
+  type ClaimSignaturePayload,
   type Eip712Domain,
 } from './eip712.js';
 
