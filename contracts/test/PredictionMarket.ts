@@ -315,25 +315,16 @@ describe('PredictionMarket', () => {
   });
 
   // ───────────────────────────────────────────────────────────
-  // 8. 스텁이라는 사실
+  // 8. 스텁은 더 이상 없다
+  //
+  // `cancel`·`claimFor`·`withdrawFor` 를 `NotImplemented` 로 부르던 자리다.
+  // `-190`·`-195`·`-198` 이 셋을 차례로 구현하면서 **마지막 스텁이 사라졌고**,
+  // 그와 함께 `_stub()`·`error NotImplemented()` 도 컨트랙트에서 제거됐다.
+  // 그 사실은 §1(ABI 대조)과 §3(함수 10개 고정)이 지킨다 — 없는 에러를 쓰는 코드가
+  // 남아 있으면 컴파일이 안 되고, 표면이 바뀌면 §1 이 먼저 깨진다.
   // ───────────────────────────────────────────────────────────
 
-  // `cancel`·`claimFor` 를 부르던 자리다. `-190`·`-195` 가 그것들을 구현했으므로
-  // **남은 스텁은 `withdrawFor`(`-198`) 하나뿐이다.** 그것이 남아 있는 동안
-  // `_stub()` 과 `NotImplemented` 가 살아 있어야 한다.
-  //
-  // 이 테스트가 하나로 줄었다는 사실 자체가 진척의 지표다. `-198` 이 머지되면
-  // `_stub()`·`NotImplemented`·이 테스트가 함께 사라진다.
-  it('아직 구현되지 않은 쓰기 함수는 NotImplemented 로 되돌린다', async () => {
-    const market = await deployMarket();
-    const [signer] = await ethers.getSigners();
-
-    await expect(
-      market.withdrawFor(signer!.address, 1n, 1n, 0n, '0x'),
-    ).to.be.revertedWithCustomError(market, 'NotImplemented');
-  });
-
-  it('isNonceUsed 는 스텁에서도 답한다 — 쓰인 논스가 없으므로 전부 false', async () => {
+  it('isNonceUsed 는 아무것도 쓰이지 않은 컨트랙트에서 전부 false 다', async () => {
     const market = await deployMarket();
     const [signer] = await ethers.getSigners();
 
@@ -2668,6 +2659,398 @@ describe('PredictionMarket', () => {
       await expect(send(market, relayer, claim)).to.be.revertedWithCustomError(
         market,
         'NonceAlreadyUsed',
+      );
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 15. withdrawFor — S15P21A503-198
+  //
+  // `claimFor` 와 구성이 같지만 **이벤트가 없다.** 인출은 예측 이벤트와 무관해서
+  // `createEvent`·`placeBetBatch`·`settle` 없이 "민팅 → 서명 → 호출" 셋이면 끝난다.
+  //
+  // 이 블록이 지키는 것 셋:
+  //   ① 금액이 서명 안에 있다 — 릴레이어가 금액을 고쳐 남의 잔액을 태울 수 없다
+  //   ② 소각이 실제로 일어난다 — 잔액과 총발행량이 같은 만큼 준다
+  //   ③ 같은 계정이 여러 번 인출할 수 있다 — `claimFor` 와 갈리는 지점
+  // ───────────────────────────────────────────────────────────
+
+  describe('withdrawFor (S15P21A503-198)', () => {
+    const MINTED = 100_000n;
+    const AMOUNT = 1_000n;
+
+    // 컨트랙트의 `_WITHDRAW_TYPEHASH` · `packages/shared` 의 `WITHDRAW_EIP712_TYPES` 와
+    // **필드 이름·타입·순서가 한 글자도 달라선 안 된다.** 셋 중 하나만 바뀌면 서명은
+    // 정상적으로 만들어지고 체인만 거부한다 — 화면에는 원인이 보이지 않는다.
+    const WITHDRAW_TYPES = {
+      Withdraw: [
+        { name: 'account', type: 'address' },
+        { name: 'amount', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'deadline', type: 'uint64' },
+      ],
+    };
+
+    /** secp256k1 위수. `s` 를 뒤집을 때 쓴다 (§11·§14 와 같은 값). */
+    const CURVE_ORDER =
+      0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
+    async function deployWired() {
+      const [admin, relayer, alice, bob] = await ethers.getSigners();
+
+      const token = await ethers.deployContract('PointToken', [admin!.address]);
+      const market = await ethers.deployContract('PredictionMarket', [
+        await token.getAddress(),
+        admin!.address,
+        relayer!.address,
+      ]);
+
+      // 소각 권한은 마켓 컨트랙트의 **코드**가 갖는다 (ADR-0005). 이 한 줄이 없으면
+      // `burnFrom` 이 `NotMarket` 으로 되돌아 이 블록 전체가 실패한다.
+      await token.setMarket(await market.getAddress());
+      for (const user of [alice, bob]) {
+        await token.mint(user!.address, MINTED);
+      }
+
+      return {
+        token,
+        market,
+        admin: admin!,
+        relayer: relayer!,
+        alice: alice!,
+        bob: bob!,
+      };
+    }
+
+    async function now(): Promise<bigint> {
+      const block = await ethers.provider.getBlock('latest');
+
+      return BigInt(block!.timestamp);
+    }
+
+    /**
+     * `signer` 가 서명한다. `account` 를 덮어쓰면 "다른 사람 이름으로 서명한" 요청이 된다.
+     *
+     * 논스 기본값이 1 이라 같은 테스트에서 두 번 부르려면 `nonce` 를 명시해야 한다.
+     */
+    async function signWithdraw(
+      market: PredictionMarket,
+      signer: Signer,
+      overrides: {
+        account?: string;
+        amount?: bigint;
+        nonce?: bigint;
+        deadline?: bigint;
+      } = {},
+    ) {
+      const { chainId } = await ethers.provider.getNetwork();
+
+      const fields = {
+        account: overrides.account ?? (await signer.getAddress()),
+        amount: overrides.amount ?? AMOUNT,
+        nonce: overrides.nonce ?? 1n,
+        deadline: overrides.deadline ?? (await now()) + 7_200n,
+      };
+
+      const signature = await signer.signTypedData(
+        {
+          name: 'PredictionMarket',
+          version: '1',
+          chainId,
+          verifyingContract: await market.getAddress(),
+        },
+        WITHDRAW_TYPES,
+        fields,
+      );
+
+      return { ...fields, signature };
+    }
+
+    type SignedWithdraw = Awaited<ReturnType<typeof signWithdraw>>;
+
+    function send(
+      market: PredictionMarket,
+      relayer: Signer,
+      request: SignedWithdraw,
+    ) {
+      return market
+        .connect(relayer)
+        .withdrawFor(
+          request.account,
+          request.amount,
+          request.nonce,
+          request.deadline,
+          request.signature,
+        );
+    }
+
+    // ── 15-1. 권한 ──
+
+    it('릴레이어가 아니면 NotRelayer 로 되돌린다', async () => {
+      const { market, admin, relayer, alice } = await deployWired();
+      const request = await signWithdraw(market, alice);
+
+      // 관리자도, 본인도 부를 수 없다. 대납 경로는 릴레이어 하나뿐이다.
+      for (const caller of [admin, alice]) {
+        await expect(
+          send(market, caller, request),
+        ).to.be.revertedWithCustomError(market, 'NotRelayer');
+      }
+
+      await expect(send(market, relayer, request)).to.emit(market, 'Withdrawn');
+    });
+
+    // ── 15-2. 서명 ──
+
+    it('서명자가 account 와 다르면 InvalidSignature 로 되돌린다', async () => {
+      const { market, relayer, alice, bob } = await deployWired();
+
+      // 밥이 서명하고 앨리스 주소를 적어 넣는다. 복원 결과가 밥이므로 대조에서 걸린다.
+      const forged = await signWithdraw(market, bob, {
+        account: alice.address,
+      });
+
+      await expect(send(market, relayer, forged)).to.be.revertedWithCustomError(
+        market,
+        'InvalidSignature',
+      );
+    });
+
+    it('서명된 amount 를 바꿔치기하면 InvalidSignature 로 되돌린다', async () => {
+      const { market, token, relayer, alice } = await deployWired();
+
+      // **이 티켓의 핵심 방어다.** 금액이 서명 payload 에 없었다면 릴레이어가 여기서
+      // 잔액 전액을 적어 넣어 남의 포인트를 통째로 태울 수 있다.
+      const request = await signWithdraw(market, alice, { amount: AMOUNT });
+
+      await expect(
+        send(market, relayer, { ...request, amount: MINTED }),
+      ).to.be.revertedWithCustomError(market, 'InvalidSignature');
+
+      // 한 포인트도 타지 않았다.
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED);
+    });
+
+    it('서명된 nonce·deadline 을 바꿔치기해도 InvalidSignature 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      const request = await signWithdraw(market, alice);
+
+      // 논스를 바꾸면 "아직 안 쓴 논스" 가 되지만 서명이 먼저 걸린다.
+      // 만료를 늘리면 유효기간을 연장하는 셈인데, 그것도 서명 안에 있다.
+      const swapped = [
+        { ...request, nonce: request.nonce + 1n },
+        { ...request, deadline: request.deadline + 3_600n },
+      ];
+
+      for (const forged of swapped) {
+        await expect(
+          send(market, relayer, forged),
+        ).to.be.revertedWithCustomError(market, 'InvalidSignature');
+      }
+    });
+
+    it('account 가 0 주소면 InvalidSignature 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      // `ecrecover` 는 복원 실패에도 `address(0)` 을 돌려준다. 0 주소 검사가 없으면
+      // "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과한다.
+      const request = await signWithdraw(market, alice);
+
+      await expect(
+        send(market, relayer, {
+          ...request,
+          account: ethers.ZeroAddress,
+          signature: '0x',
+        }),
+      ).to.be.revertedWithCustomError(market, 'InvalidSignature');
+    });
+
+    it('길이·s·v 가 규격 밖이면 InvalidSignature 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      const request = await signWithdraw(market, alice);
+      const r = request.signature.slice(2, 66);
+      const s = BigInt(`0x${request.signature.slice(66, 130)}`);
+      const v = Number.parseInt(request.signature.slice(130, 132), 16);
+      const sHex = s.toString(16).padStart(64, '0');
+      const flippedV = (v === 27 ? 28 : 27).toString(16).padStart(2, '0');
+
+      const forged = {
+        // `(r, s)` 가 유효하면 `(r, n-s)` 도 같은 주소로 복원된다 — 서명 하나에 65바이트
+        // 표현이 둘 존재한다. 위쪽 절반을 거부해 하나로 고정한다.
+        malleable: `0x${r}${(CURVE_ORDER - s).toString(16).padStart(64, '0')}${flippedV}`,
+        // 64바이트 압축 서명(EIP-2098)은 지원하지 않는다.
+        compact: `0x${r}${sHex}`,
+        // 0x1d = 29. `ecrecover` 가 27·28 밖의 값에 `address(0)` 을 돌려준다.
+        badV: `0x${r}${sHex}1d`,
+      };
+
+      for (const signature of Object.values(forged)) {
+        await expect(
+          send(market, relayer, { ...request, signature }),
+        ).to.be.revertedWithCustomError(market, 'InvalidSignature');
+      }
+
+      // 원본은 통과한다 — 위의 거부가 서명 형식 때문임을 못 박는다.
+      await expect(send(market, relayer, request)).to.emit(market, 'Withdrawn');
+    });
+
+    // ── 15-3. 만료 ──
+
+    it('만료된 서명은 SignatureExpired 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      const expired = await signWithdraw(market, alice, {
+        deadline: (await now()) - 1n,
+      });
+
+      await expect(send(market, relayer, expired)).to.be.revertedWithCustomError(
+        market,
+        'SignatureExpired',
+      );
+    });
+
+    it('deadline 과 같은 초까지는 유효하다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      // 다음 블록의 timestamp 를 deadline 과 정확히 같게 맞춘다.
+      // 조건이 `>` 라서 이 경계는 통과해야 한다.
+      const deadline = (await now()) + 60n;
+      const request = await signWithdraw(market, alice, { deadline });
+      await time.setNextBlockTimestamp(deadline);
+
+      await expect(send(market, relayer, request)).to.emit(market, 'Withdrawn');
+    });
+
+    // ── 15-4. 논스 ──
+
+    it('같은 논스를 다시 쓰면 NonceAlreadyUsed 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      const request = await signWithdraw(market, alice);
+
+      await send(market, relayer, request);
+
+      expect(await market.isNonceUsed(alice.address, request.nonce)).to.equal(
+        true,
+      );
+      await expect(send(market, relayer, request)).to.be.revertedWithCustomError(
+        market,
+        'NonceAlreadyUsed',
+      );
+    });
+
+    it('논스만 다르면 같은 계정이 여러 번 인출한다 — claimFor 와 갈리는 지점', async () => {
+      const { market, token, relayer, alice } = await deployWired();
+
+      // 수령은 이벤트당 한 번이라 `_claimed` 표식이 두 번째를 막는다.
+      // 인출에는 그 상한이 없다 — 잔액이 남아 있으면 몇 번이든 뺄 수 있어야 한다.
+      for (const nonce of [1n, 2n, 3n]) {
+        await send(market, relayer, await signWithdraw(market, alice, { nonce }));
+      }
+
+      expect(await token.balanceOf(alice.address)).to.equal(
+        MINTED - AMOUNT * 3n,
+      );
+    });
+
+    // ── 15-5. 금액과 잔액 ──
+
+    it('금액이 0 이면 InvalidAmount 로 되돌린다', async () => {
+      const { market, relayer, alice } = await deployWired();
+
+      // 통과시키면 `Withdrawn(alice, 0, nonce)` 가 남아 `-199` 가 0 포인트짜리
+      // 인출 내역을 만든다. 온체인 로그는 되돌릴 수 없다.
+      const zero = await signWithdraw(market, alice, { amount: 0n });
+
+      await expect(send(market, relayer, zero)).to.be.revertedWithCustomError(
+        market,
+        'InvalidAmount',
+      );
+    });
+
+    it('잔액보다 많이 인출하면 InsufficientBalance 로 되돌린다', async () => {
+      const { market, token, relayer, alice } = await deployWired();
+
+      const tooMuch = await signWithdraw(market, alice, {
+        amount: MINTED + 1n,
+      });
+
+      await expect(send(market, relayer, tooMuch)).to.be.revertedWithCustomError(
+        market,
+        'InsufficientBalance',
+      );
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED);
+    });
+
+    it('잔액 전액은 인출된다 — 경계', async () => {
+      const { market, token, relayer, alice } = await deployWired();
+
+      await send(market, relayer, await signWithdraw(market, alice, {
+        amount: MINTED,
+      }));
+
+      expect(await token.balanceOf(alice.address)).to.equal(0n);
+    });
+
+    // ── 15-6. 소각과 로그 ──
+
+    it('포인트를 소각한다 — 잔액과 총발행량이 같은 만큼 준다', async () => {
+      const { market, token, relayer, alice } = await deployWired();
+      const supplyBefore = await token.totalSupply();
+
+      await send(market, relayer, await signWithdraw(market, alice));
+
+      // 인출은 돈이 어디론가 옮겨 가는 것이 아니라 **사라지는** 것이다.
+      // 마켓 잔액이 늘지 않는다는 사실이 `claimFor`(transfer) 와의 차이다.
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED - AMOUNT);
+      expect(await token.totalSupply()).to.equal(supplyBefore - AMOUNT);
+      expect(await token.balanceOf(await market.getAddress())).to.equal(0n);
+    });
+
+    it('Withdrawn 을 인자 그대로 발행한다', async () => {
+      const { market, relayer, alice } = await deployWired();
+      const request = await signWithdraw(market, alice, {
+        amount: 7_777n,
+        nonce: 42n,
+      });
+
+      // 인덱서(`-199`)가 이 세 값으로 인출 내역을 확정한다.
+      await expect(send(market, relayer, request))
+        .to.emit(market, 'Withdrawn')
+        .withArgs(alice.address, 7_777n, 42n);
+    });
+
+    it('PointToken 의 소각 로그가 같은 트랜잭션에 함께 뜬다', async () => {
+      const { market, token, relayer, alice } = await deployWired();
+
+      // `Withdrawn` 과 `Transfer(to = 0x0)` 는 짝이다 — 컨트랙트 주석이 그렇게 적어 두었고,
+      // 지갑·탐색기는 후자만 보고 잔액 변화를 읽는다.
+      await expect(send(market, relayer, await signWithdraw(market, alice)))
+        .to.emit(token, 'Transfer')
+        .withArgs(alice.address, ethers.ZeroAddress, AMOUNT);
+    });
+
+    // ── 15-7. 실패는 되돌린다 ──
+
+    it('실패한 인출은 아무것도 바꾸지 않는다 — 잔액도 총발행량도 논스도', async () => {
+      const { market, token, relayer, alice } = await deployWired();
+      const supplyBefore = await token.totalSupply();
+
+      // `placeBetBatch` 라면 로그를 남기고 넘어갔겠지만 여기서는 전체가 되돌아간다.
+      const tooMuch = await signWithdraw(market, alice, {
+        amount: MINTED + 1n,
+      });
+      await expect(send(market, relayer, tooMuch)).to.be.revertedWithCustomError(
+        market,
+        'InsufficientBalance',
+      );
+
+      expect(await token.balanceOf(alice.address)).to.equal(MINTED);
+      expect(await token.totalSupply()).to.equal(supplyBefore);
+
+      // 논스도 풀려 있다 — 잔액을 채운 뒤 **같은 서명으로** 재시도할 수 있다.
+      expect(await market.isNonceUsed(alice.address, tooMuch.nonce)).to.equal(
+        false,
       );
     });
   });
