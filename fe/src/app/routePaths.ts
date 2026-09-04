@@ -8,8 +8,7 @@ export const ROUTE_PATHS = {
   signup: '/signup',
   me: '/me',
   charge: '/charge',
-  // 화면은 S15P21A503-287 이 만든다. 그 전까지 이 경로는 404 다.
-  chargePayment: '/charge/payment',
+  chargeConfirm: '/charge/confirm',
   events: '/events',
   admin: ADMIN,
   // 중첩 라우트에도 절대경로를 쓴다. 상대경로("events")를 쓰면 상수에 없는 조각이
