@@ -40,7 +40,7 @@ function checkAmount(raw: string): AmountCheck {
   const trimmed = raw.trim()
 
   if (trimmed === '') {
-    return { kind: 'INVALID', reason: '충전 금액을 입력해 주세요.' }
+    return { kind: 'INVALID', reason: '전환할 금액을 입력해 주세요.' }
   }
 
   // 숫자만 받는다. 음수 기호·소수점·쉼표를 여기서 함께 걸러낸다. 정규식을 통과한 뒤에만
@@ -117,13 +117,20 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
         <h1 className="text-h1" id="charge-heading">
           포인트 충전
         </h1>
-        <p className="mt-2 text-body text-n-400">
-          결제한 금액만큼 1코인 = 1P 비율로 포인트가 지급됩니다.
+        {/*
+          제품 개념은 **코인을 서비스 포인트로 전환하는 것**이다. 다만 지금 단계에서는
+          컨트랙트에 `deposit()` 이 없어 지갑에서 코인이 빠져나가지 않는다 — 백엔드가
+          등록 지갑으로 발행(mint)한다. 각주가 그 차이를 덮지 않고 드러낸다.
+          각주를 빼면 시연에서 사용자가 오지 않을 지갑 팝업을 기다린다.
+        */}
+        <p className="mt-2 text-body text-n-400">코인을 포인트로 전환합니다. 1코인 = 1P</p>
+        <p className="mt-1 text-body-sm text-n-400">
+          ※ 지금은 시연용으로, 실제 코인 차감 없이 지급됩니다.
         </p>
       </div>
 
       <form className={CARD} onSubmit={handleSubmit}>
-        <h2 className="text-h4">충전 금액</h2>
+        <h2 className="text-h4">전환할 금액</h2>
 
         {/* 프리셋은 입력창을 채운다. 값을 두 곳에 따로 담으면 어느 쪽이 결제되는지 모호해진다. */}
         <div className="mt-3 flex flex-wrap gap-2">
@@ -202,9 +209,7 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
         )}
 
         <button className={`${START_BUTTON} mt-4`} disabled={check.kind !== 'VALID'} type="submit">
-          {check.kind === 'VALID'
-            ? `${formatAmount(check.amount)} P 결제 시작하기`
-            : '결제 시작하기'}
+          {check.kind === 'VALID' ? `${formatAmount(check.amount)} P 전환하기` : '전환하기'}
         </button>
       </form>
 
