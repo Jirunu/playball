@@ -326,9 +326,10 @@ async function main(): Promise<void> {
 
   console.log('');
   console.log('[deploy-local] PointToken 은 동작합니다 (mint·transfer·burnFrom, S15P21A503-173).');
-  console.log('[deploy-local] PredictionMarket 은 createEvent(관리자, S15P21A503-176) 와');
-  console.log('[deploy-local] placeBetBatch(릴레이어, S15P21A503-184) 가 동작합니다.');
-  console.log('[deploy-local] settle·cancel·claimFor·withdrawFor 는 아직 NotImplemented() 로 되돌립니다.');
+  console.log('[deploy-local] PredictionMarket 의 쓰기 함수 6개가 모두 동작합니다 —');
+  console.log('[deploy-local]   관리자: createEvent(-176) · settle·cancel(-190)');
+  console.log('[deploy-local]   릴레이어: placeBetBatch(-184) · claimFor(-195) · withdrawFor(-198)');
+  console.log('[deploy-local] 스텁은 남아 있지 않습니다 (NotImplemented() 제거, S15P21A503-198).');
 }
 
 // hardhat run 은 스크립트가 던진 예외를 조용히 삼키지 않지만,

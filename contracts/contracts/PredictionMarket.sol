@@ -7,9 +7,13 @@ pragma solidity 0.8.28;
 /// @dev **파일을 새로 만들지 않고 여기 둡니다.** 쓰는 곳이 `PredictionMarket` 뿐이고,
 ///      배포 대상이 아니라 호출 규약일 뿐입니다.
 ///
-///      **필요해지는 시점에 하나씩 늘립니다.** `transfer`(배당·환불 지급)를 `-195` 가 넣었고,
-///      `burnFrom`(소각)은 `-198` 이 넣습니다. 지금 다 적어 두면 "누가 무엇을 쓰는지" 가
+///      **필요해지는 시점에 하나씩 늘렸습니다.** `transfer`(배당·환불 지급)를 `-195` 가,
+///      `burnFrom`(소각)을 `-198` 이 넣었습니다. 지금 다 적어 두면 "누가 무엇을 쓰는지" 가
 ///      흐려지고, 아직 아무도 부르지 않는 선언이 검증 없이 남습니다.
+///
+///      ✅ **`-198` 로 이 인터페이스는 완성됐습니다.** `PredictionMarket` 이 토큰에게 시키는
+///      일이 더 없습니다 — 넣기(`transferFrom`) · 주기(`transfer`) · 없애기(`burnFrom`) ·
+///      묻기(`balanceOf`) 넷이 전부입니다.
 ///
 ///      실제 구현은 `PointToken.sol` 이고, 세 함수 모두 **마켓만** 부를 수 있습니다.
 ///      연결(`setMarket`)은 배포 스크립트가 합니다 — `scripts/deploy-local.ts`.
@@ -21,6 +25,11 @@ interface IPointToken {
     /// @dev 마켓 **자신의** 잔액에서 나갑니다. 예치금이 마켓 이름으로 들어와 있으므로
     ///      배당·환불 지급이 이 함수입니다 (`-195`).
     function transfer(address to, uint256 value) external returns (bool);
+
+    /// @dev 사용자 잔액에서 **없앱니다.** 인출은 돈이 어디론가 옮겨 가는 것이 아니라
+    ///      사라지는 것입니다 — 실제 지급은 오프체인이고 백엔드가 합니다 (`-199`).
+    ///      그래서 `transfer` 가 아니라 이 함수입니다 (`-198`).
+    function burnFrom(address from, uint256 amount) external;
 }
 
 /// @title PredictionMarket
@@ -34,9 +43,12 @@ interface IPointToken {
 ///        placeBetBatch          → S15P21A503-184   ✅ 구현됨 (EIP-712 검증 + 예치)
 ///        settle · cancel        → S15P21A503-190   ✅ 구현됨 (종결 상태 + 풀 집계)
 ///        claimFor               → S15P21A503-195   ✅ 구현됨 (배당 지급 · 취소 환불)
-///        withdrawFor            → S15P21A503-198
+///        withdrawFor            → S15P21A503-198   ✅ 구현됨 (서명 검증 + 소각)
 ///
-///      아직 스텁인 함수는 `_stub()` 을 불러 `NotImplemented()` 로 되돌립니다.
+///      ✅ **`-198` 로 스텁이 전부 사라졌습니다.** 쓰기 함수 6개가 모두 동작하므로
+///      `_stub()` 과 `error NotImplemented()` 를 제거했습니다. 그것은 **ABI 변경**이라
+///      `abi/PredictionMarket.json` 을 함께 다시 뽑았습니다 — 에러 목록에서 한 항목이 빠집니다.
+///      함수·이벤트 표면은 `-151` 이 확정한 그대로입니다.
 ///
 ///      ✅ **`-183` 이 넘긴 논스 검증을 `-184` 가 닫았습니다.** `_tryUseNonce` 는 부르는
 ///      external 함수가 없어 테스트 없이 머지됐었습니다. `placeBetBatch` 가 첫 호출자가
@@ -56,7 +68,8 @@ interface IPointToken {
 ///      `token` · `admin` · `relayer` 를 담을 변수가 없어서 `-159`(로컬 배포)가 권한 연결을
 ///      못 했고, 그 항목이 `-173` 으로 이관됐습니다. 그때는 저장만 했고,
 ///      **`_admin` 으로 실제 판정하는 첫 함수가 `createEvent`(`-176`)입니다.**
-///      `onlyRelayer` 와 토큰 호출은 여전히 없습니다 — `-184`·`-195`·`-198` 의 몫입니다.
+///      `onlyRelayer` 와 토큰 호출은 `-184`(예치) · `-195`(지급) · `-198`(소각) 이 채웠고,
+///      이제 세 주소 모두 실제 판정에 쓰입니다.
 ///
 ///      ---
 ///      **두 개의 호출 경로**
@@ -253,9 +266,6 @@ contract PredictionMarket {
     //    `'error NotAdmin()'` 조각을 추가해야 합니다. 그 변경은 이 티켓 범위 밖입니다.
     // ─────────────────────────────────────────────────────────────
 
-    /// @dev 스텁 전용. 후속 티켓이 본문을 채울 때 제거됩니다.
-    error NotImplemented();
-
     /// @dev 관리자 경로(createEvent·settle·cancel). `-153` 이 요청한 NOT_ADMIN 분기 대상입니다.
     error NotAdmin();
 
@@ -297,6 +307,17 @@ contract PredictionMarket {
     error NonceAlreadyUsed();
     error SignatureExpired();
     error InsufficientBalance();
+
+    /// @dev 인출 금액이 0 입니다 (`-198`).
+    ///
+    ///      **0 을 통과시키면 되돌릴 수 없는 로그가 남습니다.** `burnFrom(account, 0)` 은
+    ///      성공하고 `Withdrawn(account, 0, nonce)` 가 발행돼, `-199` 가 0 포인트짜리 인출
+    ///      내역을 만들고 논스도 하나 소비됩니다. `claimFor` 가 `payout == 0` 을
+    ///      `NothingToClaim` 으로 되돌리는 것과 같은 판단입니다.
+    ///
+    ///      릴레이어가 만들어 낼 수 있는 값은 아닙니다 — `amount` 는 서명 안에 있습니다.
+    ///      막는 대상은 **0 이 서명 흐름까지 들어온 프론트·백엔드의 실수**입니다.
+    error InvalidAmount();
 
     // ─────────────────────────────────────────────────────────────
     // 상태
@@ -887,6 +908,38 @@ contract PredictionMarket {
     ///
     ///      `amount` 를 인자로 받으므로 **서명 payload 에 amount 가 포함되어야** 합니다 —
     ///      아니면 릴레이어가 금액을 바꿔 제출할 수 있습니다. 서명 구조는 `-154`·`-198`.
+    ///
+    ///      ---
+    ///      **검사 순서** — `claimFor` 와 같은 규칙입니다.
+    ///
+    ///        ① 권한   → NotRelayer
+    ///        ② 서명   → InvalidSignature
+    ///        ③ 만료   → SignatureExpired
+    ///        ④ 논스   → NonceAlreadyUsed
+    ///        ⑤ 금액   → InvalidAmount
+    ///        ⑥ 잔액   → InsufficientBalance
+    ///
+    ///      **② 가 ③④ 보다 앞인 이유는 `claimFor` 와 같습니다.** 서명으로 확인되기 전의
+    ///      `account` 는 릴레이어가 적어 넣은 값일 뿐입니다. ④ 를 먼저 두면 **아무나 남의
+    ///      주소로 논스를 소비시킬 수 있습니다** — 그 계정의 진짜 서명이 나중에 거부됩니다.
+    ///
+    ///      **이벤트 존재 검사가 없습니다.** 인출에는 `eventId` 가 없습니다. 이 함수가 보는
+    ///      것은 계정과 잔액뿐이고, 그래서 `_events`·`_bets` 를 한 번도 읽지 않습니다.
+    ///
+    ///      ---
+    ///      **재사용 방어가 논스 한 겹뿐입니다.** `claimFor` 는 논스 + `_claimed` 두 겹이었는데,
+    ///      그것은 수령이 **이벤트당 한 번**이기 때문입니다. 인출에는 그 상한이 없습니다 —
+    ///      잔액이 남아 있으면 몇 번이든 빼는 것이 정상입니다. 따라서 같은 서명의 재제출을
+    ///      막는 것은 논스뿐이고, **`-199` 는 인출마다 새 논스를 발급해야 합니다**
+    ///      (`packages/shared/src/nonce.ts`).
+    ///
+    ///      논스는 성공할 때만 남습니다. 아래 어느 검사가 실패해도 트랜잭션 전체가 되돌아가
+    ///      비트도 함께 풀리므로, 일시적 실패는 같은 서명으로 재시도할 수 있습니다.
+    /// @param account 서명자. msg.sender 는 릴레이어입니다.
+    /// @param amount 소각할 포인트. **사용자가 정하는 값이라 서명 안에 들어 있습니다.**
+    /// @param nonce 순서 없는 비트맵 논스. 베팅·수령과 같은 비트맵을 씁니다 — 계정별로 하나입니다.
+    /// @param deadline 유닉스 초. 이 시각을 지난 서명은 거부합니다.
+    /// @param signature EIP-712 `Withdraw` 서명. `packages/shared` 의 `WITHDRAW_EIP712_TYPES`.
     function withdrawFor(
         address account,
         uint256 amount,
@@ -894,12 +947,56 @@ contract PredictionMarket {
         uint64 deadline,
         bytes calldata signature
     ) external {
-        account;
-        amount;
-        nonce;
-        deadline;
-        signature;
-        _stub();
+        // ── ① 권한 ──
+        if (msg.sender != _relayer) revert NotRelayer();
+
+        // ── ② 서명 ──
+        //
+        // 0 주소를 함께 봅니다. `ecrecover` 도 실패하면 `address(0)` 을 돌려주므로,
+        // 그 검사가 없으면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
+        if (
+            account == address(0) ||
+            _recoverSigner(
+                _domainSeparator(),
+                keccak256(abi.encode(_WITHDRAW_TYPEHASH, account, amount, nonce, deadline)),
+                signature
+            ) !=
+            account
+        ) revert InvalidSignature();
+
+        // ── ③ 만료 ── 경계는 `placeBetBatch`·`claimFor` 와 같습니다 (그 초까지 유효).
+        if (block.timestamp > deadline) revert SignatureExpired();
+
+        // ── ④ 논스 ──
+        if (!_tryUseNonce(account, nonce)) revert NonceAlreadyUsed();
+
+        // ── ⑤ 금액 ── 0 을 통과시키면 남는 것이 되돌릴 수 없는 로그입니다 (`InvalidAmount` 주석).
+        if (amount == 0) revert InvalidAmount();
+
+        // ── ⑥ 잔액 ──
+        //
+        // ⚠️ **이 검사는 의도적인 중복입니다.** `PointToken.burnFrom` 도 잔액이 모자라면
+        //    자기 `InsufficientBalance()` 로 되돌리고, 커스텀 에러는 셀렉터로만 구분되므로
+        //    두 revert 는 호출자 입장에서 **완전히 같은 값**입니다. 즉 이 줄을 지워도
+        //    어떤 테스트도 깨지지 않습니다.
+        //
+        //    그럼에도 두는 이유는 둘입니다. 티켓(`-198`) 완료 기준이 "서명·만료·논스·잔액을
+        //    검증한 뒤" 라고 네 검사를 나열하고, 이 함수를 읽는 사람이 그 넷을 한자리에서
+        //    봐야 합니다. 그리고 `PointToken` 이 에러 이름을 바꾸면 이 컨트랙트가 선언한
+        //    `InsufficientBalance` 가 아무도 던지지 않는 선언이 됩니다.
+        //
+        //    `-184` 가 같은 검사를 넣은 이유는 달랐습니다 — 배치 전체가 되돌아가는 것을
+        //    막기 위해서였고, 거기서는 지우면 완료 기준이 실제로 깨집니다.
+        if (IPointToken(_token).balanceOf(account) < amount) revert InsufficientBalance();
+
+        // 상태를 먼저 쓰고 외부 호출을 나중에 합니다(checks-effects-interactions).
+        // 이 함수가 쓰는 상태는 논스뿐이고 ④ 에서 이미 썼습니다.
+        //
+        // **`emit` 은 `burnFrom` 뒤입니다.** 소각이 되돌면 로그도 함께 사라져야 합니다 —
+        // 인덱서가 근거로 삼는 것이 이 로그이고, `-199` 는 이것을 "소각 확정" 으로 읽습니다.
+        IPointToken(_token).burnFrom(account, amount);
+
+        emit Withdrawn(account, amount, nonce);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -1015,6 +1112,23 @@ contract PredictionMarket {
     ///      릴레이어가 바꿀 수 있는 값은 `eventId` 뿐이고 그것은 서명에 들어 있습니다.
     bytes32 private constant _CLAIM_TYPEHASH =
         keccak256("Claim(uint256 eventId,address bettor,uint256 nonce,uint64 deadline)");
+
+    /// @dev 인출 서명 구조 — S15P21A503-198 이 정합니다.
+    ///      `packages/shared` 의 `WITHDRAW_EIP712_TYPES` 와 같아야 합니다.
+    ///
+    ///      **`withdrawFor` 의 인자에서 `signature` 만 뺀 전부입니다** — 앞의 둘과 같은 규칙.
+    ///
+    ///      **`amount` 가 있습니다.** `Claim` 에 없었던 것은 지급액을 컨트랙트가 풀에서
+    ///      계산하기 때문이었습니다. 인출액은 **사용자가 정하는 값**이라 `Bet` 쪽에 가깝습니다 —
+    ///      빼면 릴레이어가 금액을 고쳐 제출해 남의 잔액을 통째로 태울 수 있습니다.
+    ///
+    ///      **`eventId` 가 없습니다.** 인출은 이벤트와 무관합니다.
+    ///
+    ///      필드 이름이 `bettor` 가 아니라 `account` 인 것은 `withdrawFor` 의 파라미터
+    ///      이름이 그것이기 때문입니다. 서명 대상은 그 함수의 인자이고, 이름이 달라지면
+    ///      타입 문자열이 달라져 서명이 전부 거부됩니다.
+    bytes32 private constant _WITHDRAW_TYPEHASH =
+        keccak256("Withdraw(address account,uint256 amount,uint256 nonce,uint64 deadline)");
 
     /// @dev secp256k1 위수의 절반. 서명 가변성(malleability) 차단에 씁니다.
     bytes32 private constant _HALF_CURVE_ORDER =
@@ -1183,23 +1297,5 @@ contract PredictionMarket {
     ///      `totalPool == 0`(참가 0건)도 같은 식으로 0 이 되어 특수 분기가 필요 없습니다.
     function _rake(uint256 totalPool, uint256 winnerPool) private pure returns (uint256) {
         return winnerPool == 0 ? totalPool : totalPool - ((totalPool * 95) / 100);
-    }
-
-    // ─────────────────────────────────────────────────────────────
-
-    /// @dev 미구현 표시. 상태를 한 번 쓰고 즉시 revert 합니다.
-    ///
-    ///      **상태를 쓰는 이유가 ABI 정확성입니다.** 본문이 `revert` 뿐이면 컴파일러가
-    ///      "view/pure 로 좁힐 수 있다"(경고 2018) 고 알립니다. 그 말을 따르면
-    ///      `stateMutability` 가 바뀌고, 그것은 **JSON ABI 의 일부**입니다.
-    ///      `pure`·`view` 로 선언된 함수를 ethers 는 트랜잭션이 아니라 `eth_call` 로 보냅니다 —
-    ///      즉 이 티켓이 커밋한 ABI 로 만든 목 어댑터가 틀리게 동작합니다.
-    ///      쓰기 함수는 `nonpayable` 이어야 하므로 상태를 건드려 그 사실을 지킵니다.
-    ///
-    ///      후속 티켓이 본문을 채우면 이 함수는 사라집니다.
-    function _stub() private {
-        // 값이 바뀌지 않는 자기 대입. 새 슬롯을 만들지 않고 "쓰기" 로만 셉니다.
-        _nonceBitmap[address(0)][0] = _nonceBitmap[address(0)][0];
-        revert NotImplemented();
     }
 }
