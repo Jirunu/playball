@@ -25,18 +25,23 @@ import { ADMIN_TX_PORT, type AdminTxPort } from './admin-tx.port';
         const marketAddress = config.get('CHAIN_MARKET_ADDRESS', {
           infer: true,
         });
+        // 포인트 민팅(S15P21A503-174)의 대상 주소. 지금까지는 인덱서만 쓰던 값이다.
+        const pointTokenAddress = config.get('CHAIN_POINT_TOKEN_ADDRESS', {
+          infer: true,
+        });
         const privateKey = config.get('CHAIN_ADMIN_PRIVATE_KEY', {
           infer: true,
         });
-        if (!rpcUrl || !marketAddress || !privateKey) {
+        if (!rpcUrl || !marketAddress || !pointTokenAddress || !privateKey) {
           throw new Error(
-            'CHAIN_ADAPTER=rpc 에는 CHAIN_RPC_URL 과 CHAIN_MARKET_ADDRESS, CHAIN_ADMIN_PRIVATE_KEY 가 필요합니다',
+            'CHAIN_ADAPTER=rpc 에는 CHAIN_RPC_URL 과 CHAIN_MARKET_ADDRESS, CHAIN_POINT_TOKEN_ADDRESS, CHAIN_ADMIN_PRIVATE_KEY 가 필요합니다',
           );
         }
 
         const adapter = new RpcAdminTxAdapter(
           rpcUrl,
           marketAddress,
+          pointTokenAddress,
           privateKey,
           chainId,
         );

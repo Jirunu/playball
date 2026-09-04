@@ -79,7 +79,28 @@ export const ERROR_CODES = {
   // 여기에 걸린다.
   EVENT_CHAIN_REJECTED: 'EVENT_CHAIN_REJECTED',
   // 거절이 아니라 보내지 못한 경우 — 노드 불통·가스 부족·논스 충돌. 서버 사정이므로 5xx.
+  //
+  // **도메인 접두사가 없는 것이 의도다.** 충전(S15P21A503-174)도 같은 코드를 쓴다 —
+  // "체인에 못 보냈다" 는 도메인과 무관한 사실이고, 도메인마다 코드를 만들면 프론트가
+  // 같은 뜻의 코드 여러 개에 같은 분기를 반복하게 된다.
   CHAIN_SEND_FAILED: 'CHAIN_SEND_FAILED',
+
+  // ── 포인트 충전 도메인 ── 충전 API(S15P21A503-174)가 던진다.
+  //
+  // 이 도메인의 첫 티켓이라 이름을 여기서 정한다. 프론트에는 아직 대응 상수가 없고
+  // 충전 화면(S15P21A503-287)이 착수 전이라, 이름이 갈릴 여지가 있으면 그쪽과 맞춘다.
+  //
+  // 같은 결제 요청 식별자로 두 번 왔다. **완료 기준 "동일 결제 요청이 두 번 처리되지
+  // 않는다" 를 지키는 지점**이고, 판정은 애플리케이션이 아니라 `point_transactions`
+  // 의 `paymentId` UNIQUE 가 한다. 409 는 "요청은 올바른데 지금 상태와 충돌한다" 다.
+  CHARGE_PAYMENT_DUPLICATED: 'CHARGE_PAYMENT_DUPLICATED',
+  // 체인이 민팅을 거절했다(revert · 가스비 부족). 이벤트 생성의 EVENT_CHAIN_REJECTED 와
+  // 같은 성질이라 마찬가지로 4xx 다 — 5xx 면 예외 필터가 message 를 지워서(내부 정보
+  // 보호) 사용자가 사유를 못 본다.
+  //
+  // 이 경우 원장 줄은 FAILED 로 남는다. ethers 가 브로드캐스트 **전에** 던지므로
+  // 체인에 아무것도 나가지 않은 것이 확실하기 때문이다(point-transactions.service.ts).
+  CHARGE_CHAIN_REJECTED: 'CHARGE_CHAIN_REJECTED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

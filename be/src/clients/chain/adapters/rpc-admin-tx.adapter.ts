@@ -26,6 +26,18 @@ export const ADMIN_FUNCTIONS = [
   'function cancel(uint256 eventId)',
 ] as const;
 
+/**
+ * `PointToken` 쪽 조각 (S15P21A503-174). **위 목록과 합치지 않는다** — 주소가 다르므로
+ * `Contract` 인스턴스가 따로여야 하고, 한 배열로 두면 어느 조각이 어느 주소의 것인지가
+ * 코드에서 사라진다.
+ *
+ * 여기는 추정이 아니다. `contracts/contracts/PointToken.sol` 의 `mint(address,uint256)` 가
+ * 이미 머지·배포됐다 (S15P21A503-173).
+ */
+export const TOKEN_FUNCTIONS = [
+  'function mint(address to, uint256 amount)',
+] as const;
+
 // ethers 의 Contract 는 동적 ABI 라 메서드가 any 로 온다.
 // TypeChain 을 백엔드까지 끌어오는 대신 쓰는 함수만 여기서 좁힌다.
 interface PredictionMarketAdmin {
@@ -41,6 +53,10 @@ interface PredictionMarketAdmin {
     winningOption: number,
   ): Promise<ContractTransactionResponse>;
   cancel(eventId: bigint): Promise<ContractTransactionResponse>;
+}
+
+interface PointTokenMinter {
+  mint(to: string, amount: bigint): Promise<ContractTransactionResponse>;
 }
 
 function pick(error: unknown, key: string): string | undefined {
@@ -89,10 +105,12 @@ export class RpcAdminTxAdapter implements AdminTxPort {
 
   private readonly signer: NonceManager;
   private readonly market: PredictionMarketAdmin;
+  private readonly token: PointTokenMinter;
 
   constructor(
     rpcUrl: string,
     marketAddress: string,
+    pointTokenAddress: string,
     privateKey: string,
     private readonly chainId: number,
   ) {
@@ -115,6 +133,14 @@ export class RpcAdminTxAdapter implements AdminTxPort {
       ADMIN_FUNCTIONS,
       this.signer,
     ) as unknown as PredictionMarketAdmin;
+
+    // **같은 signer 를 넘긴다.** 새로 만들면 NonceManager 가 둘이 되어 같은 계정의
+    // 논스를 각자 배정한다 (admin-tx.port.ts 의 `mint` 주석).
+    this.token = new Contract(
+      pointTokenAddress,
+      TOKEN_FUNCTIONS,
+      this.signer,
+    ) as unknown as PointTokenMinter;
   }
 
   createEvent(params: CreateEventParams): Promise<SentTx> {
@@ -136,6 +162,10 @@ export class RpcAdminTxAdapter implements AdminTxPort {
 
   cancel(eventId: bigint): Promise<SentTx> {
     return this.send(() => this.market.cancel(eventId));
+  }
+
+  mint(to: string, amount: bigint): Promise<SentTx> {
+    return this.send(() => this.token.mint(to, amount));
   }
 
   private async send(

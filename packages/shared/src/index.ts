@@ -16,6 +16,11 @@ export {
 
 export { computeMetadataHash, type EventMetadata } from './metadata-hash.js';
 
+export {
+  MOCK_PAYMENT_RESULTS,
+  type MockPaymentResult,
+} from './mock-payment.js';
+
 export { issueNonce } from './nonce.js';
 
 export {
