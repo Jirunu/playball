@@ -1,23 +1,10 @@
-// 인덱서가 읽는 이벤트 목록. 컨트랙트별로 나눠 둔 이유는 커서가 주소마다 따로이기 때문이다 —
-// 어느 주소에서 어떤 이벤트가 나오는지가 곧 커서 하나가 담당하는 범위다.
-//
-// **출처: Phase 0 합의 가이드 D1** (컨트랙트 인터페이스 확정분).
-// 이름·타입·indexed 여부가 그 문서와 한 글자도 다르면 안 된다 — 다르면 topic0 이 어긋나
-// 로그를 조용히 건너뛴다. 아래 rpc-chain.adapter.spec.ts 가 topic0 을 고정값으로 잠근다.
-//
-// 이 목록이 바뀌면 함께 바뀌는 것:
-//   · 목 어댑터 픽스처 (S15P21A503-158)
-//   · HANDLERS 레지스트리 키 (핸들러 티켓들)
-//
-// 이 파일에는 **이름과 조각만** 둔다. 어느 주소를 볼지는 env 가 정하고(chain.module.ts),
-// 무엇을 할지는 핸들러가 정한다.
+/**
+ * @file watched-events
+ * @description 인덱서가 감시 및 디코딩하는 스마트 컨트랙트 이벤트 명칭 및 ABI 시그니처 정의
+ */
 
 /**
- * PredictionMarket 의 이벤트 8종.
- *
- * 베팅 한 건의 생애가 이 목록에 그대로 나타난다 —
- * 생성(EventCreated) → 참가/거절(BetPlaced·BetRejected) → 정산/취소(EventSettled·EventCancelled)
- * → 수령/환불(Claimed·Refunded). Withdrawn 은 포인트 인출(소각)이다.
+ * PredictionMarket 컨트랙트 감시 이벤트 8종
  */
 export const MARKET_EVENTS = [
   'EventCreated',
@@ -29,39 +16,28 @@ export const MARKET_EVENTS = [
   'Refunded',
   'Withdrawn',
 ] as const;
+
+/** PredictionMarket 감시 이벤트 유니온 타입 */
 export type MarketEventName = (typeof MARKET_EVENTS)[number];
 
 /**
- * PointToken 의 이벤트.
- *
- * 표준 ERC20 `Transfer` 하나뿐이다 — 민팅은 `from = 0x0`, 소각은 `to = 0x0` 으로 표현된다.
- * 별도 Mint/Burn 이벤트를 두지 않는 것이 클로즈드 포인트 토큰의 설계다(S15P21A503-173).
+ * PointToken 컨트랙트 감시 이벤트 (ERC-20 표준 Transfer)
  */
 export const TOKEN_EVENTS = ['Transfer'] as const;
+
+/** PointToken 감시 이벤트 유니온 타입 */
 export type TokenEventName = (typeof TOKEN_EVENTS)[number];
 
+/** 인덱서 감시 대상 전체 이벤트 명칭 목록 */
 export const WATCHED_EVENT_NAMES = [...MARKET_EVENTS, ...TOKEN_EVENTS] as const;
+
+/** 인덱서 감시 대상 전체 이벤트 유니온 타입 */
 export type WatchedEventName = (typeof WATCHED_EVENT_NAMES)[number];
 
-// ─────────────────────────────────────────────────────────────
-// ABI 조각 — rpc 어댑터가 로그를 디코딩하는 데 쓴다
-// ─────────────────────────────────────────────────────────────
-//
-// **이름만으로는 로그를 파싱할 수 없다.** 파라미터 타입과 indexed 여부까지 맞아야
-// topic0(= keccak256(시그니처))이 일치하고, 어긋난 조각은 로그를 **조용히 건너뛴다.**
-// 그래서 이름(위)과 조각(아래)을 따로 둔다.
-
 /**
- * PredictionMarket 이벤트 조각 — 합의 가이드 D1 그대로.
+ * PredictionMarket 이벤트 디코딩을 위한 ethers 호환 ABI 시그니처 조각.
  *
- * `indexed` 를 옮겨 적을 때 특히 조심해야 한다. indexed 필드는 로그의 `topics` 로 올라가고
- * 나머지는 `data` 에 들어가는데, 이 배치가 틀리면 **topic0 은 맞는데 디코딩 값이 어긋난다** —
- * 조각이 아예 없는 것보다 찾기 어려운 종류의 실패다.
- *
- * 인자 의미(가이드 D1·D8):
- *   BetRejected.reason  — §4-5 거절 사유 코드. bets.failReason 으로 옮겨 적는다
- *   EventSettled.rake   — 수수료 5%. totalPool×95/100 을 나눗셈 마지막에 한 번만 한다
- *   Withdrawn           — 포인트 소각(인출). PointToken 의 Transfer(to=0x0)와 짝이다
+ * indexed 파라미터와 데이터 타입 구성은 컨트랙트 바이트코드의 topic0 및 로그 데이터 레이아웃과 일치해야 합니다.
  */
 export const MARKET_EVENT_FRAGMENTS = [
   'event EventCreated(uint256 indexed eventId, bytes32 metadataHash, uint64 closesAt, uint8 optionCount, uint256 minBet, uint256 maxBet)',
@@ -75,8 +51,7 @@ export const MARKET_EVENT_FRAGMENTS = [
 ] as const;
 
 /**
- * PointToken 은 **표준 ERC20 `Transfer`** 만 쓴다(S15P21A503-173).
- * 표준이라 컨트랙트 구현과 무관하게 시그니처를 단정할 수 있다.
+ * PointToken(ERC-20) 이벤트 디코딩을 위한 ABI 시그니처 조각.
  */
 export const TOKEN_EVENT_FRAGMENTS = [
   'event Transfer(address indexed from, address indexed to, uint256 value)',

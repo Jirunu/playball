@@ -1,3 +1,9 @@
+/**
+ * @file all-exceptions.filter.ts
+ * @description 전역 예외 처리 필터.
+ * 발생한 모든 예외를 포획하여 일관된 에러 응답 봉투(Envelope) 포맷으로 변환하고 5xx 서버 에러를 마스킹한다.
+ */
+
 import {
   ArgumentsHost,
   Catch,
@@ -11,14 +17,10 @@ import type { Response } from 'express';
 import { AppException } from '../errors/app.exception';
 import { ERROR_CODES } from '../errors/codes';
 
-// **역산용 표가 아니다 — 폴백이다.**
-//
-// 코드는 `AppException` 이 실어 온다. 하지만 우리가 던지지 않는 예외가 있다:
-// 없는 경로(라우터의 404) · Guard 의 401 · 라이브러리가 던지는 것. 이것들은 코드를
-// 실을 수 없으므로 상태 코드로 이름을 붙여 줄 수밖에 없다.
-//
-// 이 표가 1순위였을 때가 문제였다. 표에 없는 4xx 가 전부 INTERNAL_ERROR 로 떨어져
-// 프론트가 서버 장애로 오해했다 (S15P21A503-230).
+/**
+ * 프레임워크 또는 서드파티가 발생시킨 HTTP 예외에 대한 에러 코드 폴백 매핑.
+ * AppException이 던져지지 않은 일반 HttpException(404, 가드 401 등)에 기본 코드를 부여한다.
+ */
 const STATUS_FALLBACK_CODE: Record<number, string> = {
   400: ERROR_CODES.INVALID_REQUEST,
   401: ERROR_CODES.UNAUTHORIZED,
@@ -29,6 +31,10 @@ const STATUS_FALLBACK_CODE: Record<number, string> = {
   429: ERROR_CODES.TOO_MANY_REQUESTS,
 };
 
+/**
+ * 전역 예외 처리 필터 (Global Exception Filter).
+ * 모든 처리되지 않은 예외를 포착하여 표준 에러 응답 봉투 형식으로 변환하고 고유 requestId를 발급한다.
+ */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
@@ -36,19 +42,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const res = host.switchToHttp().getResponse<Response>();
 
-    // 이 요청의 식별자(S15P21A503-232). 아래에서 **응답과 로그에 같은 값**을 쓴다 —
-    // 사용자가 알려 준 id 로 서버 로그를 찾는 것이 이 값의 유일한 용도다.
-    //
-    // **왜 미들웨어가 아니라 여기서 만드나.** 처음에는 미들웨어가 req 에 붙이고 필터가
-    // 읽는 구조로 만들었다. 그런데 그 등록을 지워 봐도 **테스트가 하나도 깨지지 않았다** —
-    // 요청 경로에서 이 값을 쓰는 곳이 여기뿐이라, 필터가 직접 만들어도 완료 기준이 그대로
-    // 성립했다. 쓰는 곳이 하나면 만드는 곳도 하나여야 한다(CLAUDE.md 2-2).
-    //
-    // 부수 이득이 하나 더 있다 — 미들웨어 방식은 Nest 내장 body-parser 가 먼저 던지는
-    // 경우(깨진 JSON)에 id 가 없어서 폴백이 필요했는데, 여기서 만들면 그 구멍이 없다.
-    //
-    // **두 번째 소비자가 생기면 그때 미들웨어로 올린다** — 서비스가 로그를 남기거나
-    // AsyncLocalStorage 를 도입할 때다. 이 한 줄이 그 자리로 옮겨갈 뿐 나머지는 안 바뀐다.
+    // 요청 추적용 고유 식별자 발급 (응답 봉투 및 서버 에러 로그에 동시 기록)
     const requestId = randomUUID();
 
     const status =
@@ -73,13 +67,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const details =
       exception instanceof AppException ? exception.details : undefined;
 
-    // 4xx 도 남긴다. 예전에는 5xx 만 남겨서, 400 이 왜 났는지 클라이언트에도
-    // 서버 로그에도 아무 데도 안 남았다 (S15P21A503-167 이 실물로 확인).
-    //
-    // requestId 가 응답과 같은 값이라 사용자가 알려 준 id 로 이 줄을 찾을 수 있다.
+    // 서버 5xx 에러는 스택 추적을 포함해 ERROR 레벨로 로깅하고, 4xx 클라이언트 오류는 WARN 레벨로 기록한다.
     if (status >= 500) {
-      // 스택은 2번째 인자로 넘긴다 — 그래야 requestId 를 담은 메시지와 스택이
-      // **한 항목**으로 남는다. exception 을 메시지로 넘기면 id 를 실을 자리가 없다.
       this.logger.error(
         { requestId, status, code },
         exception instanceof Error ? exception.stack : undefined,

@@ -1,3 +1,8 @@
+/**
+ * @file MockAdminTxAdapter
+ * @description 테스트 및 로컬 개발용 AdminTxPort 목 어댑터. 관리자 트랜잭션 전송 호출 기록 및 모의 실패 주입 지원.
+ */
+
 import { keccak256, toUtf8Bytes } from 'ethers';
 import {
   AdminTxError,
@@ -7,26 +12,30 @@ import {
   type SentTx,
 } from '../admin-tx.port';
 
-/** 목이 받은 호출 한 건. 테스트가 "무엇을 어떤 인자로 보냈나" 를 단정하는 데 쓴다. */
+/** 모의 어댑터 호출 기록 정보 */
 type AdminCall =
   | { method: 'createEvent'; params: CreateEventParams }
   | { method: 'settle'; eventId: bigint; winningOption: number }
   | { method: 'cancel'; eventId: bigint };
 
+/** 트랜잭션 해시가 부여된 기록된 관리자 호출 객체 */
 export type RecordedAdminCall = AdminCall & { txHash: string };
 
 const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
 
-// bigint 는 JSON.stringify 가 던진다. 해시 시드를 만들 뿐이므로 10진 문자열로 눌러 둔다.
+/** BigInt 직렬화를 지원하는 JSON 문자열 변환 유틸리티 */
 function stringify(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) =>
     typeof v === 'bigint' ? v.toString() : v,
   );
 }
 
-// "결정적 호출 기록기" 이상이 되면 안 된다.
-// eventId 를 배정하지 않고 이벤트도 방출하지 않는다 — 목이 체인처럼 굴면
-// 목에서 통과한 코드가 실제 체인에서 깨진다. 인덱서용 이벤트 픽스처는 S15P21A503-158.
+/**
+ * 인메모리 관리자 트랜잭션 전송 목 어댑터.
+ *
+ * 관리자 작업 호출을 기록하고 결정론적인 트랜잭션 해시를 생성하며,
+ * `failNext()`를 통해 예외 발생 시나리오를 테스트할 수 있습니다.
+ */
 export class MockAdminTxAdapter implements AdminTxPort {
   readonly calls: RecordedAdminCall[] = [];
 
@@ -35,11 +44,21 @@ export class MockAdminTxAdapter implements AdminTxPort {
 
   constructor(private readonly chainId: number = 31337) {}
 
-  /** 다음 한 번의 전송만 실패시킨다. 호출자의 에러 경로를 시험하는 자리다. */
+  /**
+   * 다음 트랜잭션 전송 호출 1회에 대해 인위적인 실패를 발생시키도록 설정합니다.
+   *
+   * @param failure - 발생시킬 실패 유형
+   */
   failNext(failure: AdminTxFailure): void {
     this.nextFailure = failure;
   }
 
+  /**
+   * 베팅 이벤트 생성 호출을 모의 처리하고 기록합니다.
+   *
+   * @param params - 이벤트 생성 매개변수
+   * @returns 모의 브로드캐스트 결과
+   */
   createEvent(params: CreateEventParams): Promise<SentTx> {
     if (!BYTES32.test(params.metadataHash)) {
       // 실제 체인은 ABI 인코딩 단계에서 거절한다. 목이 받아주면 잘못된 해시로
@@ -54,10 +73,23 @@ export class MockAdminTxAdapter implements AdminTxPort {
     return this.record({ method: 'createEvent', params });
   }
 
+  /**
+   * 베팅 이벤트 정산 호출을 모의 처리하고 기록합니다.
+   *
+   * @param eventId - 온체인 이벤트 ID
+   * @param winningOption - 승리 선택지 번호
+   * @returns 모의 브로드캐스트 결과
+   */
   settle(eventId: bigint, winningOption: number): Promise<SentTx> {
     return this.record({ method: 'settle', eventId, winningOption });
   }
 
+  /**
+   * 베팅 이벤트 취소 호출을 모의 처리하고 기록합니다.
+   *
+   * @param eventId - 온체인 이벤트 ID
+   * @returns 모의 브로드캐스트 결과
+   */
   cancel(eventId: bigint): Promise<SentTx> {
     return this.record({ method: 'cancel', eventId });
   }
@@ -68,8 +100,7 @@ export class MockAdminTxAdapter implements AdminTxPort {
     if (failure !== null) return Promise.reject(new AdminTxError(failure));
 
     const nonce = this.seq++;
-    // 결정적이면서 호출마다 다른 값. 단순 카운터(0x00…01)로 하면 0 에 가까운 값을
-    // 센티널로 다루는 코드를 우연히 통과한다.
+    // 결정적이면서 호출마다 고유한 모의 트랜잭션 해시 생성
     const txHash = keccak256(
       toUtf8Bytes(`${this.chainId}:${nonce}:${stringify(call)}`),
     );

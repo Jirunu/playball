@@ -1,15 +1,14 @@
+/**
+ * @file create-betting-event.response.dto.ts
+ * @description 관리자 베팅 이벤트 생성 응답 DTO.
+ * 온체인 트랜잭션 제출 결과(체인 ID, 트랜잭션 해시, 트랜잭션 논스)를 반환한다.
+ */
+
 import { ApiProperty } from '@nestjs/swagger';
 
 /**
- * 관리자 이벤트 생성 응답.
- *
- * **이벤트 번호가 없다.** 백엔드가 체인에 트랜잭션만 던지고 결과를 기다리지 않기 때문이다
- * (S15P21A503-153). 번호는 채굴 시점에 정해지고(`eventId = ++_eventCount`), 상태를 바꾸는
- * 함수의 반환값은 애초에 호출자에게 도달하지 않는다. 목록 반영은 인덱서가 로그를 읽어
- * 대기소와 결합한 뒤에 일어난다.
- *
- * 프론트가 이 세 필드를 그대로 검증한다 — `parseCreateResult`
- * (`fe/src/features/betting-events/api/adminBettingEventsApi.ts`).
+ * 이벤트 생성 트랜잭션 제출 응답 DTO.
+ * 백엔드가 비동기 트랜잭션 제출 후 즉시 반환하므로 온체인 이벤트 ID 대신 트랜잭션 접수증 정보를 제공한다.
  */
 export class CreateBettingEventResponseDto {
   @ApiProperty({

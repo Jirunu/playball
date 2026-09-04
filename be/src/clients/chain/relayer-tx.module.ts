@@ -1,3 +1,8 @@
+/**
+ * @file RelayerTxModule
+ * @description 릴레이어 온체인 트랜잭션 전송 모듈. RPC 또는 Mock 어댑터를 바인딩하여 RELAYER_TX_PORT 제공.
+ */
+
 import { Logger, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../common/config/env.schema';
@@ -5,6 +10,9 @@ import { MockRelayerTxAdapter } from './adapters/mock-relayer-tx.adapter';
 import { RpcRelayerTxAdapter } from './adapters/rpc-relayer-tx.adapter';
 import { RELAYER_TX_PORT, type RelayerTxPort } from './relayer-tx.port';
 
+/**
+ * 릴레이어 트랜잭션 포트(RELAYER_TX_PORT) 제공 모듈
+ */
 @Module({
   providers: [
     {
