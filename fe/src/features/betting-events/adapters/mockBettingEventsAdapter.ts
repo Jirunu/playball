@@ -1,5 +1,8 @@
 import { ApiError } from '@/app/api/client'
-import { parseCreateResult } from '@/features/betting-events/api/adminBettingEventsApi'
+import {
+  parseCreateResult,
+  parseStalePendingEvents,
+} from '@/features/betting-events/api/adminBettingEventsApi'
 import type { BettingEventsAdapter } from '@/features/betting-events/adapters/bettingEventsAdapter'
 import type {
   CreateBettingEventRequest,
@@ -7,6 +10,7 @@ import type {
   BettingEvent,
   BettingEventListQuery,
   BettingEventPage,
+  StalePendingEvent,
 } from '@/features/betting-events/model/types'
 
 // 실제 응답 모양을 그대로 흉내 낸다.
@@ -107,6 +111,66 @@ const MOCK_EVENTS: BettingEvent[] = [
   },
 ]
 
+/**
+ * 짝 없이 남은 대기 줄 목업.
+ *
+ * createdAt 을 고정 문자열로 두지 않는다 — 며칠 뒤에는 전부 "실패 가능" 으로 굳어서
+ * "반영 대기" 등급을 눈으로 확인할 수 없다. 호출 시점 기준 상대값으로 만든다.
+ *
+ * 네 경우를 다 둔다. 화면 분기가 이만큼이다.
+ *
+ *   경과 10분 미만                → 반영 대기
+ *   경과 10분 이상 + txHash 있음  → 실패 가능 + 익스플로러 링크
+ *   chainId · txHash 가 null      → 실패 가능 + 사유 문장 (물어볼 대상이 없다)
+ *   chainId 31337 (로컬)          → 실패 가능 + 링크 없이 텍스트
+ */
+function mockStalePendingItems(): unknown {
+  const minutesAgo = (minutes: number) =>
+    new Date(Date.now() - minutes * 60_000).toISOString()
+
+  // 서버는 오래된 순으로 준다.
+  return {
+    items: [
+      {
+        metadataHash: `0x${'9f3c'.repeat(16)}`,
+        title: '두산 베어스 vs LG 트윈스',
+        category: 'KBO',
+        startsAt: '2026-09-05T18:30:00+09:00',
+        createdAt: minutesAgo(3_060),
+        chainId: 11155111,
+        txHash: `0x${'a12b'.repeat(16)}`,
+      },
+      {
+        metadataHash: `0x${'4d81'.repeat(16)}`,
+        title: '롯데 자이언츠 vs 한화 이글스',
+        category: 'KBO',
+        startsAt: '2026-09-07T18:30:00+09:00',
+        createdAt: minutesAgo(72),
+        chainId: null,
+        txHash: null,
+      },
+      {
+        metadataHash: `0x${'7a1b'.repeat(16)}`,
+        title: 'NC 다이노스 vs KT 위즈',
+        category: 'KBO',
+        startsAt: '2026-09-08T18:30:00+09:00',
+        createdAt: minutesAgo(25),
+        chainId: 31337,
+        txHash: `0x${'04ce'.repeat(16)}`,
+      },
+      {
+        metadataHash: `0x${'c50e'.repeat(16)}`,
+        title: '삼성 라이온즈 vs KIA 타이거즈',
+        category: 'KBO',
+        startsAt: '2026-09-06T18:30:00+09:00',
+        createdAt: minutesAgo(4),
+        chainId: 11155111,
+        txHash: `0x${'6f27'.repeat(16)}`,
+      },
+    ],
+  }
+}
+
 export class MockBettingEventsAdapter implements BettingEventsAdapter {
   private createdCount = 0
 
@@ -145,5 +209,12 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
       txHash: `0x${sequence.repeat(16)}`,
       nonce: String(1000 + this.createdCount),
     })
+  }
+
+  async getStalePending(signal?: AbortSignal): Promise<StalePendingEvent[]> {
+    await Promise.resolve()
+    if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+    return parseStalePendingEvents(mockStalePendingItems())
   }
 }

@@ -28,7 +28,7 @@ interface IPointToken {
 ///        createEvent            → S15P21A503-176   ✅ 구현됨
 ///        비트맵 논스             → S15P21A503-183   ✅ 구현됨 (조회 `isNonceUsed` + 소비 `_tryUseNonce`)
 ///        placeBetBatch          → S15P21A503-184   ✅ 구현됨 (EIP-712 검증 + 예치)
-///        settle · cancel        → S15P21A503-190
+///        settle · cancel        → S15P21A503-190   ✅ 구현됨 (종결 상태 + 풀 집계)
 ///        claimFor               → S15P21A503-195
 ///        withdrawFor            → S15P21A503-198
 ///
@@ -39,14 +39,14 @@ interface IPointToken {
 ///      되면서 `contracts/test/PredictionMarket.ts` §12 가
 ///      `docs/plan/blockchain/S15P21A503-183-bitmap-nonce.md` §3-3 의 일곱 가지를 전부 돕니다.
 ///
-///      ⚠️ **`-190` 에게: 풀 집계는 아직 없습니다.**
+///      ✅ **`-184` 가 넘긴 풀 집계를 `-190` 이 닫았습니다.**
 ///      `EventSettled(…, totalPool, winnerPool, rake)` 의 세 값은 **베팅을 받는 자리에서
-///      누적하지 않으면 나중에 계산할 수 없습니다** — 컨트랙트는 로그를 읽지 못합니다.
-///      `placeBetBatch` 의 통과 분기(`_bets` 기록 지점)에 이벤트별 합계와 선택지별 합계를
-///      더해 주십시오. `-184` 가 넣지 않은 이유는 **검증할 수단이 없었기 때문입니다** —
-///      조회 함수를 늘릴 수 없고(테스트 "external 함수는 계획한 10개뿐이다") 읽는 함수도
-///      아직 없어서, 넣었다면 `-183` 이 겪은 미검증 머지가 반복됐을 것입니다.
-///      `-190` 은 넣는 즉시 `EventSettled` 로 검증할 수 있습니다.
+///      누적하지 않으면 나중에 계산할 수 없습니다** — 컨트랙트는 로그를 읽지 못하고,
+///      참가자를 순회할 배열도 없습니다. `placeBetBatch` 의 통과 분기가 `_events[].totalPool`
+///      과 `_optionPool` 을 함께 올리고, `settle` 이 그 두 값을 로그에 싣습니다.
+///      `-184` 가 미룬 이유는 **검증할 수단이 없었기 때문입니다**(조회 함수를 늘릴 수 없고
+///      읽는 함수도 없었습니다). `settle` 이 첫 독자가 되면서 `contracts/test/PredictionMarket.ts`
+///      §13 이 집계를 `EventSettled` 로 직접 확인합니다.
 ///
 ///      **권한·의존 주소는 S15P21A503-173 이 채웠습니다.**
 ///      `token` · `admin` · `relayer` 를 담을 변수가 없어서 `-159`(로컬 배포)가 권한 연결을
@@ -304,12 +304,47 @@ contract PredictionMarket {
     mapping(address => mapping(uint256 => uint256)) private _nonceBitmap;
 
     // ─────────────────────────────────────────────────────────────
-    // 이벤트 장부 — S15P21A503-176 이 정합니다.
+    // 이벤트의 생애 상태 — S15P21A503-190
     //
-    // **`createEvent` 가 쓰는 값만 담습니다.** 정산 결과(`settled`·`winningOptionIndex`)와
-    // 풀 집계는 넣지 않았습니다 — 여기서 쓰지 않는 필드이고, 그 값의 모양은 그것을
-    // 구현하는 티켓이 정하는 편이 낫습니다(`-184`·`-190`). 구조체에 필드를 더하는 것은
-    // 재배포뿐이라 나중에 넣어도 비용이 없습니다.
+    // **한 축입니다.** `bool settled` · `bool cancelled` 두 개로 두면
+    // `settled && cancelled` 라는 조합이 **타입 안에 존재하고**, 그것을 막는 것은 각 함수에
+    // 넣은 검사뿐입니다. 즉 "확정과 취소는 상호 배타" 라는 불변식이 타입이 아니라 코드
+    // 규율에 얹힙니다 — 나중에 상태를 세우는 세 번째 경로가 생기면 한쪽만 세워도 컴파일됩니다.
+    // enum 이면 그 조합을 **표현할 수조차 없습니다.**
+    //
+    // 그리고 검사도 하나 줄어듭니다 — `_checkBet` 이 `state != OPEN` 한 줄로 끝납니다.
+    // bool 두 개였다면 "왜 `cancelled` 만 보고 `settled` 는 안 보는가" 를 설명해야 했습니다.
+    //
+    // **`CLOSED` 를 넣지 않습니다.** DB 의 `BETTING_EVENT_STATUSES` 는 4종이지만
+    // `packages/shared/src/statuses.ts` 가 적어 둔 대로 `CLOSED` 는 **체인 로그가 없는 유일한
+    // 상태**입니다 — `closesAt` 과 `block.timestamp` 의 비교로 파생되므로, 컨트랙트가
+    // 저장하면 누군가 이벤트마다 전이 함수를 불러 줘야 합니다.
+    // 이 enum 은 DB 상태 목록의 **부분집합이고 1:1 대응이 아닙니다.**
+    //
+    // `OPEN` 이 0 이어야 합니다. 구조체의 기본값이 0 이므로 `createEvent` 가 무엇을 넣든
+    // 새 이벤트는 열린 상태로 태어납니다.
+    // ─────────────────────────────────────────────────────────────
+    enum EventState {
+        OPEN,
+        SETTLED,
+        CANCELLED
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 이벤트 장부 — S15P21A503-176 이 정하고 `-190` 이 늘렸습니다.
+    //
+    // `-176` 은 **`createEvent` 가 쓰는 값만** 담았습니다. 정산 결과와 풀 집계를 미룬 이유는
+    // "그 값의 모양은 그것을 구현하는 티켓이 정하는 편이 낫다(`-184`·`-190`)" 였습니다.
+    // `-190` 이 세 개를 더했고, **셋 다 그 시점에 기록하지 않으면 영영 복원할 수 없는 값**입니다
+    // (컨트랙트는 로그를 읽지 못합니다).
+    //
+    //   winningOptionIndex  settle 이 기록. `-195` 가 적중을 판정할 유일한 근거
+    //   state               종결 상태. "이벤트당 한 번" 과 상호 배타의 근거
+    //   totalPool           placeBetBatch 가 누적. EventSettled 에 실립니다
+    //
+    // `winningOptionIndex`·`state` 를 `optionCount` 옆에 둔 것은 **슬롯을 늘리지 않기**
+    // 위해서입니다 — `closesAt`(64) + `optionCount`(8) + `winningOptionIndex`(8) +
+    // `state`(8, enum 은 uint8 로 저장) 가 한 슬롯(256)에 들어갑니다.
     //
     // **조회 함수를 노출하지 않습니다.** `contracts/test/PredictionMarket.ts` 의
     // "external 함수는 계획한 10개뿐이다" 가 초과를 실패시킵니다. `public` 상태 변수도
@@ -321,12 +356,22 @@ contract PredictionMarket {
         bytes32 metadataHash;
         uint64 closesAt;
         uint8 optionCount;
+        uint8 winningOptionIndex;
+        EventState state;
         uint256 minBet;
         uint256 maxBet;
+        uint256 totalPool;
     }
 
     /// @dev eventId → 이벤트. id 는 1부터이므로 0번 자리는 비어 있습니다.
     mapping(uint256 => Event) private _events;
+
+    /// @dev eventId → optionIndex → 그 선택지에 걸린 합계. `winnerPool` 의 원천입니다 (`-190`).
+    ///
+    ///      **`totalPool` 을 이 표에서 순회해 더하지 않는 이유**: `optionCount` 는 최대 255
+    ///      이고, 그러면 `settle` 의 가스가 선택지 개수에 비례합니다. 베팅 한 건당 저장소
+    ///      쓰기를 하나 더 쓰는 편이 정산 쪽 상한을 예측 가능하게 만듭니다.
+    mapping(uint256 => mapping(uint8 => uint256)) private _optionPool;
 
     // ─────────────────────────────────────────────────────────────
     // 참가 기록 — S15P21A503-184
@@ -440,12 +485,17 @@ contract PredictionMarket {
 
         eventId = ++_eventCount;
 
+        // 뒤 세 필드는 기본값이지만 이름 있는 생성은 전부 적어야 합니다.
+        // `-190` 이 더한 값들이고, 각각 `settle`(둘)과 `placeBetBatch`(하나)가 채웁니다.
         _events[eventId] = Event({
             metadataHash: metadataHash,
             closesAt: closesAt,
             optionCount: optionCount,
             minBet: minAmount,
-            maxBet: maxAmount
+            maxBet: maxAmount,
+            winningOptionIndex: 0,
+            state: EventState.OPEN,
+            totalPool: 0
         });
 
         // 저장한 값과 로그의 값이 같아야 합니다. 인덱서는 로그만 보고(ADR-0002),
@@ -460,21 +510,107 @@ contract PredictionMarket {
         );
     }
 
-    /// @notice 결과를 확정합니다.
+    /// @notice 결과를 확정합니다. **관리자만 호출할 수 있습니다.**
     /// @dev 셀렉터 `0xf0d82e27`. 마감 이후 이벤트당 한 번만 가능하고
     ///      **되돌리는 함수는 존재하지 않습니다** (`-190` 완료 기준).
+    ///      `state` 를 `SETTLED` 에서 다른 값으로 바꾸는 대입이 이 컨트랙트에 없습니다.
+    ///
+    ///      **검사 순서에는 근거가 있습니다.**
+    ///
+    ///        ① 권한   → NotAdmin
+    ///        ② 존재   → EventNotFound
+    ///        ③ 취소됨 → AlreadyCancelled
+    ///        ④ 확정됨 → AlreadySettled
+    ///        ⑤ 마감 전 → EventNotClosed
+    ///        ⑥ 범위   → InvalidOption
+    ///
+    ///      **③④ 가 ⑤ 보다 앞입니다.** 종결된 이벤트에 대한 답은 마감 여부와 무관하게 같아야
+    ///      합니다 — 이미 확정된 이벤트에 `EventNotClosed` 가 나오면 호출자는 "기다리면 되는
+    ///      상황" 으로 오해합니다.
+    ///
+    ///      **⑥ 이 마지막인 이유**는 그것만이 인자 자체의 문제이고, ①~⑤ 를 통과한 뒤에야
+    ///      `optionCount` 를 신뢰할 수 있기 때문입니다(없는 이벤트의 `optionCount` 는 0 입니다).
+    ///
+    ///      **마감 경계는 같은 초부터 열립니다.** `_checkBet` 이 `block.timestamp >= closesAt`
+    ///      을 "닫힘" 으로 보므로 그 경계를 그대로 뒤집었습니다. 두 함수가 다른 경계를 쓰면
+    ///      아무도 걸 수 없고 확정도 안 되는 1초가 생깁니다.
+    ///
+    /// @param eventId 대상 이벤트. 1부터입니다.
+    /// @param winningOption 적중 선택지. `optionCount` 범위 안이어야 합니다.
     function settle(uint256 eventId, uint8 winningOption) external {
-        eventId;
-        winningOption;
-        _stub();
+        if (msg.sender != _admin) revert NotAdmin();
+        if (eventId == 0 || eventId > _eventCount) revert EventNotFound();
+
+        Event storage betEvent = _events[eventId];
+
+        if (betEvent.state == EventState.CANCELLED) revert AlreadyCancelled();
+        if (betEvent.state == EventState.SETTLED) revert AlreadySettled();
+        if (block.timestamp < betEvent.closesAt) revert EventNotClosed();
+        if (winningOption >= betEvent.optionCount) revert InvalidOption();
+
+        betEvent.state = EventState.SETTLED;
+        betEvent.winningOptionIndex = winningOption;
+
+        uint256 totalPool = betEvent.totalPool;
+        uint256 winnerPool = _optionPool[eventId][winningOption];
+
+        // ── 수수료 ──
+        //
+        // **나눗셈은 마지막에 한 번만** 합니다 (ADR-0005 §6: 반올림은 항상 내림).
+        // `totalPool * 5 / 100` 으로 구하지 않는 이유: 배당분과 수수료를 각각 내림하면
+        // 둘의 합이 `totalPool` 보다 작아지는 조합이 생기고(10001 → 9500 + 500 = 10000),
+        // 그 1 포인트는 어느 장부에도 없는 돈이 됩니다. 인덱서는
+        // `netPool = totalPool - rake` 로 되짚으므로(`be/src/indexer/handlers/settle.ts`)
+        // **뺄셈으로 만든 값만이 양쪽을 일치시킵니다.**
+        //
+        // **적중자가 0명이면 풀 전체가 수수료입니다.** 아무도 맞추지 못했으므로 참가자
+        // 전원이 잃고, 나눠줄 대상이 없어 풀이 그대로 마켓에 남습니다. `rake = totalPool`
+        // 이면 인덱서가 되짚는 `netPool` 이 0 이 되어 **"나눠줄 돈이 없다" 가 산식으로
+        // 표현됩니다.** 5% 만 실으면 남은 95% 가 로그상 지급 대상인데 실제로는 아무도 받지
+        // 못하는, 설명해야만 이해되는 상태가 됩니다.
+        //
+        // ⚠️ **DB 쪽은 아직 전액 환불입니다** — 그 전환은 `-290`(정산)·`-291`(마일리지)입니다.
+        //    두 티켓이 머지되기 전까지 적중자 0명 정산에서 체인과 DB 가 다른 값을 말합니다.
+        //
+        // `totalPool == 0`(참가 0건)도 같은 식으로 0 이 되어 특수 분기가 필요 없습니다.
+        uint256 rake = winnerPool == 0
+            ? totalPool
+            : totalPool - ((totalPool * 95) / 100);
+
+        emit EventSettled(eventId, winningOption, totalPool, winnerPool, rake);
     }
 
-    /// @notice 이벤트를 취소합니다.
+    /// @notice 이벤트를 취소합니다. **관리자만 호출할 수 있습니다.**
     /// @dev 셀렉터 `0x40e58ee5`. 확정 이전에만 가능하고, 수수료 없이 전액 환불
     ///      대상으로 만듭니다 (`-190` 완료 기준).
+    ///
+    ///      **마감 여부를 보지 않습니다.** 완료 기준에 시각 조건이 없고, KBO 의 취소는
+    ///      마감 전후 양쪽에서 옵니다.
+    ///
+    ///        경기 시작 전 우천 취소                     → 마감 **전**
+    ///        강우 노게임 (5이닝 이내 강우 취소)           → 마감 **후** (경기 진행 중 결정)
+    ///
+    ///      어느 한쪽으로 좁히면 실제로 일어나는 경우를 담지 못합니다. `EventNotClosed` 는
+    ///      `settle` 에만 쓰입니다. `packages/shared/src/statuses.ts` 의 전이 표기
+    ///      (`OPEN → CANCELLED` 가 따로 있는 것)도 같은 사실을 적어 두었습니다.
+    ///
+    ///      **수수료를 계산하지 않습니다.** 이 함수에 수수료가 등장하지 않는다는 것이
+    ///      "수수료 없이 전액 환불 대상" 의 구현입니다. 예치금은 그대로 컨트랙트에 남고
+    ///      실제 환불 지급은 `-195`(`claimFor` → `Refunded`)입니다.
+    ///
+    /// @param eventId 대상 이벤트. 1부터입니다.
     function cancel(uint256 eventId) external {
-        eventId;
-        _stub();
+        if (msg.sender != _admin) revert NotAdmin();
+        if (eventId == 0 || eventId > _eventCount) revert EventNotFound();
+
+        Event storage betEvent = _events[eventId];
+
+        if (betEvent.state == EventState.SETTLED) revert AlreadySettled();
+        if (betEvent.state == EventState.CANCELLED) revert AlreadyCancelled();
+
+        betEvent.state = EventState.CANCELLED;
+
+        emit EventCancelled(eventId);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -519,7 +655,7 @@ contract PredictionMarket {
     ///      완료 기준("한 건이 실패해도 되돌리지 않는다")이 깨집니다. 먼저 확인해야 그 revert
     ///      가 발생할 수 없습니다.
     ///
-    ///      ⚠️ **`-190` 에게: 이 함수의 통과 분기가 풀 집계를 누적할 자리입니다.** 헤더 주석 참조.
+    ///      ✅ **통과 분기가 풀 집계를 누적합니다** (`-190`). `settle` 이 그 값을 읽습니다.
     function placeBetBatch(BetRequest[] calldata requests) external {
         // 이 함수의 유일한 revert 입니다. 권한이 없으면 배치가 성립할 수 없으므로
         // 항목별 거절로 다룰 수 없습니다.
@@ -576,6 +712,13 @@ contract PredictionMarket {
                 optionIndex: request.optionIndex,
                 amount: request.amount
             });
+
+            // 풀 집계 (`-190`). **거절 분기에는 없습니다** — 예치되지 않은 금액이 풀에 들어가면
+            // 지급 총액이 컨트랙트 잔액을 넘어섭니다. `_bets` 를 쓰는 자리와 정확히 같은
+            // 지점에 두어 예치와 집계가 갈라질 수 없게 합니다.
+            // 오버플로는 Solidity 0.8 의 기본 checked 연산이 막습니다.
+            _events[request.eventId].totalPool += request.amount;
+            _optionPool[request.eventId][request.optionIndex] += request.amount;
 
             // 되돌 수 있는 두 경우(잔액 부족·0 주소 수신)를 위에서 이미 막았으므로
             // 이 호출은 배치를 되돌리지 않습니다. 반환값은 항상 true 이거나 revert 입니다.
@@ -657,14 +800,14 @@ contract PredictionMarket {
     }
 
     /// @notice 관리자 경로(`createEvent`·`settle`·`cancel`)의 허용 주소.
-    /// @dev `createEvent` 가 이 값으로 판정합니다 (`-176`).
-    ///      `settle`·`cancel` 은 아직 스텁이라 검사가 없습니다 — `-190` 이 넣습니다.
+    /// @dev 세 함수 모두 이 값으로 판정합니다 — `createEvent`(`-176`) · `settle`·`cancel`(`-190`).
     function admin() external view returns (address) {
         return _admin;
     }
 
     /// @notice 릴레이어 경로(`placeBetBatch`·`claimFor`·`withdrawFor`)의 허용 주소.
-    /// @dev **아직 검사에 쓰이지 않습니다.** `onlyRelayer` 는 `-184`·`-195`·`-198` 이 넣습니다.
+    /// @dev `placeBetBatch` 가 이 값으로 판정합니다 (`-184`).
+    ///      `claimFor`·`withdrawFor` 는 후속 티켓(`-195`·`-198`)이 넣습니다.
     function relayer() external view returns (address) {
         return _relayer;
     }
@@ -817,6 +960,18 @@ contract PredictionMarket {
         }
 
         Event storage betEvent = _events[request.eventId];
+
+        // 종결된 이벤트는 새 참가를 받지 않습니다 (`-190`).
+        //
+        // **`CANCELLED` 때문에 필요한 검사입니다.** `cancel` 은 마감과 무관하게 되므로
+        // 취소된 이벤트가 아직 마감 전일 수 있습니다. 그 이벤트가 베팅을 계속 받으면,
+        // 인덱서의 환불 산출은 `EventCancelled` 가 도착한 시점에 **한 번만** 돌기 때문에
+        // (`be/src/indexer/handlers/settle.ts`) 그 뒤에 확정된 베팅은 `payoutAmount` 가
+        // 영영 비어 있습니다 — 사용자 화면에 환불액이 뜨지 않습니다.
+        //
+        // `SETTLED` 도 같은 줄에 걸립니다. 확정은 마감 이후에만, 베팅은 마감 전에만 되므로
+        // 도달 경로 자체가 없지만, 상태가 한 축이라 그 경우를 따로 빼지 않는 편이 짧습니다.
+        if (betEvent.state != EventState.OPEN) return uint8(RejectReason.EVENT_NOT_OPEN);
 
         // 마감 시각과 같은 초도 닫힌 것으로 봅니다 — `createEvent` 가 `closesAt <= now` 를
         // 거부하는 것과 같은 경계입니다.

@@ -7,7 +7,11 @@ import Home from '@/app/components/Home'
 import NotFound from '@/app/components/NotFound'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { LoginPage, MyProfilePage, SignupFlow } from '@/features/auth'
-import { AdminEventCreate, AdminEventList } from '@/features/betting-events'
+import {
+  AdminEventCreate,
+  AdminEventList,
+  AdminPendingEventList,
+} from '@/features/betting-events'
 
 export default function AppRoutes() {
   return (
@@ -35,6 +39,7 @@ export default function AppRoutes() {
         <Route index element={<Navigate replace to={ROUTE_PATHS.adminEvents} />} />
         <Route path={ROUTE_PATHS.adminEvents} element={<AdminEventList />} />
         <Route path={ROUTE_PATHS.adminEventCreate} element={<AdminEventCreate />} />
+        <Route path={ROUTE_PATHS.adminEventsPending} element={<AdminPendingEventList />} />
       </Route>
       {/* 없는 경로는 빈 화면이 아니라 404 로 알린다. */}
       <Route path="*" element={<NotFound />} />

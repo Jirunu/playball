@@ -1,5 +1,14 @@
+/**
+ * @file wallet-nonce.response.dto.ts
+ * @description 지갑 소유권 증명용 논스 발급 응답 DTO.
+ * HMAC 서명된 논스, 서명 대상 안내 메시지 및 만료 시각을 반환한다.
+ */
+
 import { ApiProperty } from '@nestjs/swagger';
 
+/**
+ * 지갑 논스 발급 응답 DTO.
+ */
 export class WalletNonceResponseDto {
   @ApiProperty({
     description:

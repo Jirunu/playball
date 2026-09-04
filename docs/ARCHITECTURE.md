@@ -168,7 +168,7 @@ be/src/
 > 위 표의 HTTP 열은 **던진 쪽이 코드를 명시하지 않았을 때의 폴백**입니다. 도메인 예외는
 > `AppException` 으로 코드를 직접 실어 던지므로 이 표를 거치지 않습니다.
 >
-> `error.requestId` 는 아직 없습니다 — S15P21A503-232 에서 붙습니다.
+> `error.requestId` 는 S15P21A503-232 에서 구현되어 모든 실패 응답 및 로깅에 포함됩니다.
 
 ### 현재 열려 있는 엔드포인트
 
@@ -411,9 +411,9 @@ pnpm chain:deploy:demo
 | `be/test/indexer.integration-spec.ts` | 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션에서 함께 일어남 |
 | `be/test/replay.integration-spec.ts` | replay 가 폴러 결과를 재현 · 멱등 · 망가진 프로젝션 복구 · 커서 불변 · 블록 순서 정렬 |
 
-**첫 실제 프로젝션 핸들러(`EventCreated`)를 만드는 사람이 되살립니다.** 목 어댑터 배선, `safeHead = latest − CHAIN_CONFIRMATIONS` 산수, 원장을 블록 역순으로 직접 INSERT 해 정렬 로직을 검증하는 트릭이 그대로 들어 있어서, 백지에서 다시 쓰는 것보다 쌉니다. `emit()` 의 `eventName`·`args` 와 프로젝션 단언만 갈아끼우면 됩니다.
+**프로젝션 핸들러 6종(`EventCreated`, `BetPlaced`, `BetRejected`, `EventSettled`, `EventCancelled`, `Transfer`)이 구현되어 동작 중입니다** (S15P21A503-177, -189, -190, -175). 핸들러 레지스트리는 `be/src/indexer/handlers/index.ts` 에 정의되어 있으며, 폴러와 replay CLI 가 이 레지스트리를 공유합니다.
 
-> `HANDLERS` 가 비어 있고 `resetProjections` 가 no-op 인 것도 같은 이유입니다. 거짓이 아니라 **지금 프로젝션 핸들러가 정말 0개**라는 사실입니다.
+> 각 도메인 이벤트 처리 및 프로젝션 갱신 검증은 `be/src/indexer/handlers/*.spec.ts` 단위 테스트와 슬라이스별 테스트가 담당합니다.
 
 ---
 
@@ -422,6 +422,8 @@ pnpm chain:deploy:demo
 | 문서 | 내용 |
 |---|---|
 | [SETUP.md](./SETUP.md) | 개발 환경 세팅 (처음이라면 여기부터) |
+| [design_priority.md](./design_priority.md) | 설계 문서 우선순위와 대체 조항 (정본 SSOT) |
+| [api_convention.md](./api_convention.md) | API 규약 정본 (URL, 상태 코드, 봉투) |
 | [ADR-0000](./adr/0000-tech-stack.md) | 기술 스택을 왜 이걸로 골랐나 |
 | [ADR-0001](./adr/0001-architecture.md) | 모듈러 모놀리스와 인덱서·프로젝션 구조 |
 | [ADR-0002](./adr/0002-indexer-single-writer.md) | 왜 인덱서만 쓰기를 담당하나 |

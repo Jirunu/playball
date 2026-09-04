@@ -1,3 +1,9 @@
+/**
+ * @file auth.service.ts
+ * @description 사용자 인증, 회원가입, 세션 관리 및 보안 토큰 처리를 담당하는 핵심 서비스.
+ * scrypt 비밀번호 해싱, 지갑 서명 검증, 타이밍 공격 방지, JWT 발급/검증 및 토큰 버전 기반 무효화를 수행한다.
+ */
+
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -22,30 +28,11 @@ import {
 } from './wallet-challenge';
 
 /**
- * UNIQUE 위반이 어느 컬럼에서 났는지 가려낸다.
+ * Prisma P2002 에러 메타데이터에서 중복이 발생한 UNIQUE 컬럼을 식별한다.
+ * 드라이버 어댑터 환경에 따른 메타데이터 구조 변동에 견고하도록 문자열 매칭 방식을 사용한다.
  *
- * **`meta.target` 을 읽지 않는다.** 그 필드는 이 조합에 존재하지 않는다 — 드라이버 어댑터
- * (`@prisma/adapter-pg`)를 쓰면 Prisma 가 Postgres 오류를 그대로 감싸서 넘긴다.
- * 실제로 확인한 모양은 이렇다.
- *
- * ```jsonc
- * { "modelName": "User",
- *   "driverAdapterError": { "cause": {
- *     "originalCode": "23505",
- *     "originalMessage": "duplicate key value violates unique constraint \"users_loginId_key\"",
- *     "constraint": { "fields": ["\"loginId\""] } } } }   // 따옴표가 값 안에 들어 있다
- * ```
- *
- * 구조를 경로로 파고들면 어댑터를 바꾸거나 Prisma 를 올릴 때 조용히 null 이 되고, 그러면
- * 중복 안내가 전부 뭉뚱그린 CONFLICT 로 퇴화한다 — **에러 경로라 아무도 눈치채지 못한다.**
- * 그래서 meta 전체를 문자열로 눌러 컬럼 이름이 들어 있는지만 본다. `target` 이 있는 형태
- * (`['loginId']` · `'users_loginId_key'`)도 같은 방법으로 걸린다.
- *
- * 세 이름이 서로의 부분 문자열이 아니고 `modelName` 같은 다른 값과도 겹치지 않아
- * 오탐이 나지 않는다.
- *
- * 순서는 프론트 목업의 분기 순서(아이디 → 닉네임 → 지갑)와 같다. 한 요청이 두 제약을 동시에
- * 어겨도 유저에게는 한 번에 하나씩 안내하는 편이 낫다.
+ * @param meta Prisma 에러 메타데이터 객체
+ * @returns 중복된 필드명 ('loginId' | 'nickname' | 'walletAddress') 또는 식별 실패 시 null
  */
 function duplicatedField(
   meta: Record<string, unknown> | undefined,
@@ -86,51 +73,35 @@ const CHALLENGE_ERRORS = {
 } as const;
 
 /**
- * 아이디가 없을 때도 **같은 시간을 쓰기 위한** 더미 해시 (S15P21A503-170).
- *
- * 비밀번호 검증은 일부러 느리다(scrypt N=16384, 수십 ms). 유저를 못 찾았다고 그냥 던지면
- * 응답이 눈에 띄게 빨라지고, **에러 문구가 같아도 응답 시간이 "이 아이디는 존재한다" 를
- * 알려 준다.** 그러면 실존 계정만 골라 무차별 대입할 수 있다.
- *
- * 평문을 무작위로 뽑는다 — 상수 문자열이면 그 값으로 로그인을 시도했을 때만 결과가
- * 달라지는 이상한 경로가 생긴다. 어차피 결과는 버리므로 무엇인지 알 필요가 없다.
- *
- * 모듈 로드 시 한 번만 계산한다. 요청마다 만들면 그 비용이 다시 시간 차이가 된다.
+ * 존재하지 않는 아이디로 로그인 시도시 타이밍 공격(Timing Attack)을 방어하기 위한 더미 비밀번호 해시.
+ * 계정 유무에 따른 응답 지연 시간 차이를 제거하여 계정 열거(Enumeration)를 방지한다.
  */
 const DUMMY_PASSWORD_HASH = hashPassword(randomBytes(32).toString('base64'));
 
 /**
- * 로그인 실패 안내.
- *
- * **아이디가 없는 경우와 비밀번호가 틀린 경우가 글자 하나까지 같아야 한다.** 다르면
- * 위의 타이밍 방어가 무의미해진다. 프론트 목업(`mockAuthAdapter.ts`)도 같은 문구다.
+ * 로그인 실패 표준 안내 문구. 계정 존재 여부를 노출하지 않기 위해 동일한 문구를 사용한다.
  */
 const INVALID_CREDENTIALS = '아이디 또는 비밀번호를 확인해 주세요.';
 
+/**
+ * 사용자 인증 비즈니스 로직 서비스.
+ */
 @Injectable()
 export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
-    // ConfigModule 이 isGlobal 이라 auth.module.ts 에 import 를 더할 필요가 없다.
     private readonly config: ConfigService<Env, true>,
-    // 시크릿과 만료는 auth.module.ts 의 JwtModule.registerAsync 가 이미 넣어 두었다.
-    // 여기서 다시 읽지 않는다 — 두 곳에서 읽으면 한쪽만 바뀐다.
     private readonly jwt: JwtService,
   ) {}
 
   /**
-   * 해당 값으로 가입한 사람이 이미 있는지 본다.
+   * 아이디 또는 닉네임의 사용 가능 여부(중복 여부)를 확인한다.
    *
-   * **값을 정규화하지 않는다.** 소문자로 바꾸거나 공백을 다듬으면 가입 시 DB UNIQUE 판정과
-   * 기준이 달라진다 — "이미 사용 중" 이라고 답했는데 가입은 성공하는 불일치가 생긴다.
-   * Postgres 의 UNIQUE 는 대소문자를 구분하므로 여기서도 그대로 비교한다.
-   *
-   * 확인과 가입 사이에 다른 사람이 같은 값으로 가입할 수 있다. 그래서 이 응답은 **참고값**이고
-   * 최종 판정은 가입(169)의 DB UNIQUE 제약이 한다.
+   * @param field 확인할 대상 필드 ('loginId' | 'nickname')
+   * @param value 확인할 값 (대소문자 보존)
+   * @returns 사용 가능(미중복) 여부
    */
   async isAvailable(field: AvailabilityField, value: string): Promise<boolean> {
-    // findFirst 에 where 를 동적으로 넘기지 않고 분기한다.
-    // { [field]: value } 로 만들면 Prisma 가 타입을 좁히지 못해 any 가 섞인다.
     const found =
       field === 'loginId'
         ? await this.prisma.user.findUnique({
@@ -146,14 +117,11 @@ export class AuthService {
   }
 
   /**
-   * 지갑 소유권 챌린지를 발급한다 (Slice 0.1.3).
+   * 지갑 소유권 증명을 위한 챌린지 논스를 생성하여 발급한다.
+   * Stateless HMAC 서명 기반으로 동작하며 DB 조회를 수반하지 않는다.
    *
-   * **DB 를 만지지 않는다.** 저장소 없는 stateless 논스라 발급 기록을 남기지 않는다 —
-   * 논스 자체가 HMAC 으로 발급 근거를 들고 다닌다. 자세한 설계는 `wallet-challenge.ts` 에 있다.
-   *
-   * 이 주소로 이미 가입한 사람이 있는지 **여기서 보지 않는다.** 소유권 증명과 중복 판정은
-   * 다른 문제이고, 발급 단계에서 "이미 가입된 지갑" 을 알려주면 지갑 주소로 가입 여부를
-   * 캐낼 수 있다. 그 판정은 가입(169)이 DB UNIQUE 로 한다.
+   * @param walletAddress 대상 지갑 주소
+   * @returns 챌린지 논스 및 서명 대상 메시지
    */
   issueWalletNonce(walletAddress: string): WalletChallenge {
     return issueWalletChallenge(
@@ -163,19 +131,13 @@ export class AuthService {
   }
 
   /**
-   * 계정을 만들고 지갑을 바인딩한다 (Slice 0.1.4).
+   * 회원가입을 처리하고 계정을 생성한다.
+   * 지갑 서명 유효성을 선검증한 후 원자적으로 사용자를 생성한다.
    *
-   * **검증이 먼저고 생성이 나중이다.** 서명이 틀리면 DB 를 한 번도 만지지 않는다 —
-   * "검증 실패 시 계정이 생성되지 않는다" 가 티켓의 완료 기준이다.
-   *
-   * **트랜잭션을 쓰지 않는다.** 쓰기가 `user.create` 한 번뿐이고 단일 statement 는 그
-   * 자체로 원자적이다. 감쌀 두 번째 쓰기가 생기면 그때 넣는다.
-   *
-   * 지갑 주소는 소문자로 저장한다. EIP-55 대소문자는 체크섬일 뿐이고, 섞인 채로 저장하면
-   * 같은 주소가 UNIQUE 를 두 번 통과해 **두 계정이 같은 지갑을 갖게 된다.**
-   *
-   * 여기서 만든 계정의 `walletAddress` 를 바꾸는 경로는 없다. ERD 가 요구한 "교체 금지" 를
-   * UPDATE 를 노출하지 않는 것으로 지킨다.
+   * @param request 회원가입 요청 DTO
+   * @returns 생성된 사용자 기본 정보
+   * @throws {AppException} 400 논스 만료 또는 서명 불일치
+   * @throws {AppException} 409 아이디/닉네임/지갑 주소 중복
    */
   async signUp(request: SignUpRequestDto): Promise<SignUpResponseDto> {
     const verdict = verifyWalletChallenge(
@@ -194,15 +156,12 @@ export class AuthService {
       const user = await this.prisma.user.create({
         data: {
           loginId: request.loginId,
-          // 평문은 여기서 끝난다. 저장·로그·응답 어디에도 남기지 않는다.
           passwordHash: hashPassword(request.password),
           nickname: request.nickname,
           walletAddress: request.walletAddress.toLowerCase(),
           address: request.address,
           email: request.email,
           phone: request.phone,
-          // role · pointBalance · mileageBalance 는 스키마 기본값(USER · 0 · 0)에 맡긴다.
-          // 요청에서 받지 않으므로 아무나 ADMIN 으로 가입할 수 없다.
         },
         select: {
           id: true,
@@ -212,8 +171,6 @@ export class AuthService {
         },
       });
 
-      // 펼치지 않고 하나씩 옮긴다. `...user` 로 쓰면 DTO 에 없는 `id` 가 응답에 섞여
-      // 문서에 없는 필드가 나간다 (BigInt 라 인터셉터가 문자열로 바꿔 조용히 통과한다).
       return {
         userId: user.id.toString(),
         nickname: user.nickname,
@@ -226,10 +183,10 @@ export class AuthService {
   }
 
   /**
-   * 중복 판정은 **DB UNIQUE 가 한다.** 167 의 `availability` 로 미리 물어봤더라도 그 사이에
-   * 다른 사람이 같은 값으로 가입할 수 있어, 미리 조회하는 것으로는 경합을 막지 못한다.
+   * 회원가입 도중 발생한 예외를 분석하여 비즈니스 예외(409 Conflict)로 변환한다.
    *
-   * 그래서 조회 없이 넣어 보고 걸리면 사유를 가른다 — 정상 가입 경로에 추가 쿼리가 없다.
+   * @param cause 원본 발생 예외
+   * @returns 정제된 AppException 또는 원본 예외
    */
   private toSignUpError(cause: unknown): unknown {
     if (
@@ -241,8 +198,6 @@ export class AuthService {
 
     const field = duplicatedField(cause.meta);
     if (field === null) {
-      // 아직 없는 UNIQUE 제약이 늘어났을 때를 위한 자리다. 무엇인지 못 가려도
-      // 500 보다는 409 가 사실에 가깝다.
       return new AppException(
         ERROR_CODES.CONFLICT,
         HttpStatus.CONFLICT,
@@ -255,26 +210,12 @@ export class AuthService {
   }
 
   /**
-   * 아이디·비밀번호로 인증하고 액세스 토큰을 발급한다 (Slice 0.1.5).
+   * 아이디 및 비밀번호를 검증하고 JWT 액세스 토큰을 발급한다.
+   * 계정 부존재 시에도 더미 해시 검증을 수행하여 일관된 응답 시간을 유지한다.
    *
-   * ## 실패는 한 가지로만 답한다
-   *
-   * ```
-   * 아이디가 없다      → 더미 해시로 verifyPassword 를 한 번 돌리고 → UNAUTHORIZED
-   * 비밀번호가 틀리다  →                                            → UNAUTHORIZED
-   * ```
-   *
-   * **코드·메시지·상태가 완전히 같아야 하고, 걸리는 시간도 같아야 한다.**
-   * 둘 중 하나라도 다르면 아이디 존재 여부가 새어 나간다 ({@link DUMMY_PASSWORD_HASH}).
-   *
-   * > 완전한 방어는 아니다 — 167 의 `availability` 가 이미 같은 정보를 공개로 알려 준다.
-   * > 그래도 로그인 창구가 한 번 더 새게 둘 이유는 없다.
-   *
-   * ## 토큰에 `tokenVersion` 을 싣는다
-   *
-   * 로그아웃({@link logOut})이 DB 의 값을 올리면 이 토큰의 값과 달라진다. 그 대조로
-   * 발급된 토큰을 무효화한다 — 스테이트리스 JWT 에 회수 수단을 만드는 유일한 방법이다.
-   * **대조 자체는 인증 가드(S15P21A503-171)가 한다.**
+   * @param request 로그인 요청 DTO
+   * @returns 인증된 사용자 정보 및 JWT 토큰
+   * @throws {AppException} 401 아이디 부존재 또는 비밀번호 불일치
    */
   async logIn(request: LogInRequestDto): Promise<LogInResponseDto> {
     const user = await this.prisma.user.findUnique({
@@ -290,7 +231,6 @@ export class AuthService {
     });
 
     if (user === null) {
-      // 결과를 쓰지 않는다. 시간을 쓰는 것이 목적이다.
       verifyPassword(request.password, DUMMY_PASSWORD_HASH);
       throw this.invalidCredentials();
     }
@@ -305,7 +245,6 @@ export class AuthService {
     };
 
     return {
-      // 펼치지 않고 하나씩 옮긴다. `...user` 로 쓰면 passwordHash 가 응답에 섞인다.
       user: {
         userId: user.id.toString(),
         nickname: user.nickname,
@@ -317,34 +256,11 @@ export class AuthService {
   }
 
   /**
-   * 로그아웃 — `users.tokenVersion` 을 1 올린다 (Slice 0.1.7).
+   * 사용자의 tokenVersion을 증가시켜 발급된 모든 액세스 토큰을 무효화한다.
+   * 토큰에 기록된 tokenVersion과 DB의 현재 값이 일치하는 경우에만 증가시켜 만료 토큰의 악용을 방지한다.
    *
-   * **이 계정으로 발급된 토큰이 전부 무효가 된다.** 기기 단위로 끊을 수 없다는 뜻이고,
-   * 프론트가 "모든 기기에서 로그아웃됩니다" 를 안내한다(S15P21A503-111).
-   *
-   * ## 이미 무효가 된 토큰으로는 로그아웃되지 않는다
-   *
-   * `where` 에 `tokenVersion` 을 함께 넣어, **토큰의 값이 DB 의 현재 값과 같을 때만** 올린다.
-   * 죽은 토큰이면 맞는 행이 없어 `P2025` 가 나고 401 이 된다.
-   *
-   * 이게 없으면 죽은 토큰으로 **정상 사용자를 계속 튕겨낼 수 있다.**
-   *
-   * ```
-   * 1. 유저 로그인 → 토큰 v0. 유출됨
-   * 2. 유저 로그아웃 → DB v1. 유출된 v0 은 죽음
-   * 3. 유저 재로그인 → 토큰 v1
-   * 4. 공격자가 죽은 v0 으로 로그아웃 → DB v2 → 유저의 v1 이 죽는다   ← 강제 로그아웃
-   * 5. 만료(7일)까지 4를 반복할 수 있다
-   * ```
-   *
-   * **무효화 수단을 죽은 토큰이 발동시킬 수 있으면 안 된다.** 조건을 `where` 에 실어
-   * 한 문장으로 처리하므로 추가 조회가 없고, 읽고-쓰기 사이에 끼어들 틈도 없다.
-   *
-   * > 171 의 가드가 붙으면 죽은 토큰은 여기 도달하기 전에 걸린다. 그래도 이 조건을 두는 것은
-   * > 무효화의 정확성이 **가드가 있는지에 달려 있지 않게** 하기 위해서다.
-   *
-   * @param claims 토큰에서 꺼낸 것. **요청 바디로 받지 않는다** — 받으면 아무나
-   *   남의 계정을 로그아웃시킬 수 있다
+   * @param claims 검증된 액세스 토큰의 클레임 객체
+   * @throws {AppException} 401 유효하지 않은 사용자이거나 이미 무효화된 토큰인 경우
    */
   async logOut(claims: AccessTokenClaims): Promise<void> {
     try {
@@ -353,8 +269,6 @@ export class AuthService {
         data: { tokenVersion: { increment: 1 } },
       });
     } catch (cause) {
-      // 맞는 행이 없다 = 유저가 사라졌거나(관리자 삭제) 이미 무효가 된 토큰이다.
-      // 둘을 구분해 알려 주지 않는다 — 어느 쪽이든 "이 토큰으로는 안 된다" 가 답이다.
       if (
         cause instanceof Prisma.PrismaClientKnownRequestError &&
         cause.code === 'P2025'
@@ -366,35 +280,17 @@ export class AuthService {
   }
 
   /**
-   * 액세스 토큰의 서명·만료·모양을 확인하고 클레임을 돌려준다.
+   * 액세스 토큰의 서명, 만료 여부 및 페이로드 규격을 검증한다.
    *
-   * ## ⚠️ `tokenVersion` 을 DB 와 대조하지 **않는다**
-   *
-   * 여기서 하는 것은 "우리가 발급했고 아직 안 만료됐다" 까지다. 로그아웃으로 무효가 된
-   * 토큰도 이 함수는 통과시킨다. **대조는 인증 가드(S15P21A503-171)의 몫**이고,
-   * 그때 유저 행을 읽어 클레임의 값과 비교한다.
-   *
-   * 로그아웃은 그 대조가 없어도 안전하다 — 무효한 토큰으로 하는 로그아웃은
-   * 자기 자신을 한 번 더 무효화하는 것뿐이다.
-   *
-   * ## 만료만 사유를 나눈다 (S15P21A503-171)
-   *
-   * 서명 불일치·모양 불일치는 `UNAUTHORIZED` 하나로 뭉뚱그린다 — 나눠 알려 주면
-   * 공격자에게 어디까지 맞았는지 알려주는 셈이다(`wallet-challenge.ts` 와 같은 판단).
-   *
-   * **만료는 예외다.** `exp` 는 토큰 페이로드에 평문으로 들어 있어 **토큰을 가진 사람이
-   * 이미 읽을 수 있는 값**이라, 알려 준다고 새로 새는 정보가 없다. 그리고 프론트가
-   * "로그인이 만료되었습니다" 와 "로그인이 필요합니다" 를 나눠 안내한다.
+   * @param token JWT 액세스 토큰 문자열
+   * @returns 파싱된 토큰 클레임
+   * @throws {AppException} 401 만료되었거나 서명이 유효하지 않은 토큰
    */
   async verifyAccessToken(token: string): Promise<AccessTokenClaims> {
     let payload: unknown;
     try {
-      // 제네릭은 object 로 제약돼 있어 unknown 을 못 넣는다. 가장 느슨한 object 로 받고
-      // 실제 모양 판정은 parseAccessTokenClaims 에 맡긴다.
       payload = await this.jwt.verifyAsync<Record<string, unknown>>(token);
     } catch (cause) {
-      // jsonwebtoken 의 TokenExpiredError 다. **클래스를 import 하지 않고 이름으로 본다** —
-      // jsonwebtoken 은 @nestjs/jwt 의 전이 의존성이라 be 가 직접 import 할 대상이 아니다.
       if (cause instanceof Error && cause.name === 'TokenExpiredError') {
         throw this.sessionExpired();
       }
@@ -408,25 +304,11 @@ export class AuthService {
   }
 
   /**
-   * 토큰 하나로 **요청에 실을 사용자**를 만든다 (S15P21A503-171).
+   * 토큰을 검증하고 DB의 최신 사용자 상태 및 tokenVersion 일치 여부를 대조하여 인증 사용자를 반환한다.
    *
-   * 전역 인증 가드(`JwtAuthGuard`)가 요청마다 이것을 부른다.
-   *
-   * ```
-   * 1. verifyAccessToken        서명 · 만료 · 모양
-   * 2. users 조회               ← 요청당 DB 1회
-   * 3. tokenVersion 대조        어긋나면 세션이 끝난 것이다
-   * 4. 컨텍스트 4필드 + tokenVersion 반환
-   * ```
-   *
-   * **3번이 170 의 무효화가 실제로 작동하는 지점이다.** 로그아웃이 DB 값을 올려 두면
-   * 그 전에 발급된 토큰은 전부 여기서 걸린다.
-   *
-   * ## 컨텍스트를 토큰이 아니라 DB 에서 만드는 이유
-   *
-   * 어차피 3번 때문에 유저 행을 읽는다. **같은 조회에서 닉네임·지갑·역할을 함께 꺼내면
-   * 비용이 같으면서 항상 최신값**이다. 토큰에 박아 두면 닉네임을 바꿔도 만료(7일)까지
-   * 옛 값이 따라다닌다.
+   * @param token JWT 액세스 토큰 문자열
+   * @returns 인증된 사용자 컨텍스트
+   * @throws {AppException} 401 토큰 무효, 사용자 부존재, 또는 로그아웃으로 인한 무효화
    */
   async authenticate(token: string): Promise<AuthenticatedUser> {
     const claims = await this.verifyAccessToken(token);
@@ -442,10 +324,8 @@ export class AuthService {
       },
     });
 
-    // 토큰은 멀쩡한데 유저가 사라졌다(관리자 삭제 등). 만료가 아니므로 UNAUTHORIZED 다.
     if (user === null) throw this.unauthenticated();
 
-    // 로그아웃 이후에 발급된 토큰이 아니다 = 이미 끝난 세션이다.
     if (user.tokenVersion !== claims.tokenVersion) throw this.sessionExpired();
 
     return {
@@ -457,7 +337,9 @@ export class AuthService {
     };
   }
 
-  /** 로그인 실패. 사유를 가리지 않는 것이 요점이다 ({@link INVALID_CREDENTIALS}). */
+  /**
+   * 로그인 실패 예외를 생성한다.
+   */
   private invalidCredentials(): AppException {
     return new AppException(
       ERROR_CODES.UNAUTHORIZED,
@@ -466,7 +348,9 @@ export class AuthService {
     );
   }
 
-  /** 토큰이 없거나 믿을 수 없다. 로그인 실패와 달리 "다시 로그인해라" 를 안내한다. */
+  /**
+   * 미인증 예외를 생성한다.
+   */
   private unauthenticated(): AppException {
     return new AppException(
       ERROR_CODES.UNAUTHORIZED,
@@ -476,11 +360,7 @@ export class AuthService {
   }
 
   /**
-   * **세션이 끝났다** — 만료됐거나 로그아웃으로 무효가 됐다 (S15P21A503-171).
-   *
-   * 상태는 위와 똑같은 401 이고 코드만 다르다. 유저에게는 둘 다 "다시 로그인해야 한다" 로
-   * 같은 사건이지만, **한 번 로그인했던 사람**과 **애초에 토큰이 없던 사람**은
-   * 안내 문구가 달라야 한다.
+   * 세션 만료 예외를 생성한다.
    */
   private sessionExpired(): AppException {
     return new AppException(

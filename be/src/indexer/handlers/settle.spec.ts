@@ -256,7 +256,7 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
       expect(updatedBets.get(12n)).toBe(6333n);
     });
 
-    it('적중자 0명 (winnerPool === 0n) 인 경우 모든 참여자에게 원금을 전액 환불한다', async () => {
+    it('적중자 0명 (winnerPool === 0n) 인 경우 모든 참여자에게 payoutAmount = 0n 을 기록한다 (전원 미지급)', async () => {
       const scenario = vectors.scenarios[2];
       if (!scenario || scenario.winningOptionIndex === undefined) {
         throw new Error('시나리오 3 누락');
@@ -270,43 +270,70 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
         rake: scenario.rake,
       });
 
-      const refundedBets = new Map<bigint, bigint>();
+      let updatedPayoutAmount: bigint | undefined;
+      let updateManyFilter: Record<string, unknown> | undefined;
 
       const eventFindUnique = jest.fn().mockResolvedValue({
         id: EVENT_DB_ID,
         status: OPEN,
       });
       const eventUpdate = jest.fn().mockResolvedValue({ id: EVENT_DB_ID });
-      const betUpdateMany = jest.fn().mockResolvedValue({ count: 2 });
+      const betUpdateMany = jest
+        .fn()
+        .mockImplementation(
+          (args: {
+            where: Record<string, unknown>;
+            data: { payoutAmount: bigint };
+          }) => {
+            updateManyFilter = args.where;
+            updatedPayoutAmount = args.data.payoutAmount;
+            return Promise.resolve({ count: scenario.bets.length });
+          },
+        );
+
       const betFindMany = jest.fn().mockResolvedValue(
         scenario.bets.map((b) => ({
           id: BigInt(b.betId),
+          userId: 10n,
           amount: BigInt(b.amount),
         })),
       );
-      const betUpdate = jest
+
+      const mileageGrantFindMany = jest.fn().mockResolvedValue([]);
+      const mileageGrantCreateMany = jest
         .fn()
-        .mockImplementation(
-          (args: { where: { id: bigint }; data: { payoutAmount: bigint } }) => {
-            refundedBets.set(args.where.id, args.data.payoutAmount);
-            return Promise.resolve({ id: args.where.id, ...args.data });
-          },
-        );
+        .mockResolvedValue({ count: scenario.bets.length });
+      const userUpdate = jest.fn().mockResolvedValue({});
 
       const mockTx = {
         bettingEvent: { findUnique: eventFindUnique, update: eventUpdate },
         bet: {
           updateMany: betUpdateMany,
           findMany: betFindMany,
-          update: betUpdate,
         },
+        mileageGrant: {
+          findMany: mileageGrantFindMany,
+          createMany: mileageGrantCreateMany,
+        },
+        user: { update: userUpdate },
       } as unknown as Prisma.TransactionClient;
 
       await handleEventSettled(mockTx, chainEvent(fixture));
 
+      expect(updateManyFilter).toEqual({
+        eventId: EVENT_DB_ID,
+        status: 'CONFIRMED',
+      });
+      expect(updatedPayoutAmount).toBe(0n);
       for (const b of scenario.bets) {
-        expect(refundedBets.get(BigInt(b.betId))).toBe(BigInt(b.amount));
+        expect(BigInt(b.expectedPayout)).toBe(0n);
       }
+      expect(mileageGrantCreateMany).toHaveBeenCalledWith({
+        data: [
+          { betId: 21n, userId: 10n, amount: 200n },
+          { betId: 22n, userId: 10n, amount: 300n },
+        ],
+      });
     });
 
     it('이미 CANCELLED 된 이벤트에 대해서는 정산으로 덮어쓰지 않는다', async () => {

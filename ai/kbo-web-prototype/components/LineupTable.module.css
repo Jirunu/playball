@@ -1,5 +1,5 @@
 .wrap {
-  font-size: 13px;
+  font-size: 15px;
 }
 
 .title {
@@ -9,7 +9,8 @@
 
 .table {
   border-collapse: collapse;
-  width: 100%;
+  width: auto;
+  max-width: 260px;
 }
 
 .table td {

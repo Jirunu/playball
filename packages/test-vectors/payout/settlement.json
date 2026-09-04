@@ -32,17 +32,17 @@
       "dust": "1"
     },
     {
-      "name": "적중자 0명 (winnerPool = 0) 시 전액 원금 환불",
+      "name": "적중자 0명 (winnerPool = 0) 시 전원 미지급",
       "totalPool": "5000",
       "winnerPool": "0",
-      "rake": "250",
-      "netPool": "4750",
+      "rake": "5000",
+      "netPool": "0",
       "winningOptionIndex": 0,
       "bets": [
-        { "betId": "21", "optionIndex": 1, "amount": "2000", "expectedPayout": "2000" },
-        { "betId": "22", "optionIndex": 2, "amount": "3000", "expectedPayout": "3000" }
+        { "betId": "21", "optionIndex": 1, "amount": "2000", "expectedPayout": "0" },
+        { "betId": "22", "optionIndex": 2, "amount": "3000", "expectedPayout": "0" }
       ],
-      "totalDistributed": "5000",
+      "totalDistributed": "0",
       "dust": "0"
     },
     {

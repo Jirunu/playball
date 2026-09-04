@@ -1,3 +1,9 @@
+/**
+ * @file sign-up.request.dto.ts
+ * @description 사용자 회원가입 요청 DTO.
+ * 기본 회원 정보 및 지갑 소유권 서명 검증 입력을 정의한다.
+ */
+
 import { ApiProperty } from '@nestjs/swagger';
 import {
   IsEmail,
@@ -11,17 +17,8 @@ import {
 } from 'class-validator';
 
 /**
- * 회원가입 요청 (Slice 0.1.4).
- *
- * 필드 이름과 개수는 프론트가 이미 확정했다 — `fe/src/features/auth/model/types.ts` 의
- * `SignUpRequest` 그대로다. 여기 없는 필드는 전역 `ValidationPipe` 의
- * `forbidNonWhitelisted` 가 400 으로 막는다.
- *
- * **`role` 을 받지 않는 것이 그 규칙의 첫 수혜다.** 받았다면 아무나 `ADMIN` 으로 가입한다.
- * `pointBalance`·`mileageBalance` 도 마찬가지로 받지 않는다 — 스키마 기본값 0 이다.
- *
- * 길이 제한은 **화면이 아니라 DB 컬럼**을 기준으로 잡았다. 프론트 검증을 믿고 생략하면
- * 컬럼을 넘는 값이 들어와 Prisma 가 던지고, 그건 유저에게 500 으로 보인다.
+ * 회원가입 요청 DTO.
+ * 권한(`role`) 및 잔액 필드는 임의 조작 방지를 위해 요청 바디에서 제외되며 스키마 기본값이 적용된다.
  */
 export class SignUpRequestDto {
   @ApiProperty({

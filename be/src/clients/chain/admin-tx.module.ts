@@ -1,3 +1,8 @@
+/**
+ * @file AdminTxModule
+ * @description 관리자 권한 온체인 트랜잭션 전송 모듈. RPC 또는 Mock 어댑터를 바인딩하여 ADMIN_TX_PORT 제공.
+ */
+
 import { Logger, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../common/config/env.schema';
@@ -5,9 +10,9 @@ import { MockAdminTxAdapter } from './adapters/mock-admin-tx.adapter';
 import { RpcAdminTxAdapter } from './adapters/rpc-admin-tx.adapter';
 import { ADMIN_TX_PORT, type AdminTxPort } from './admin-tx.port';
 
-// 어댑터 스위치는 CHAIN_ADAPTER 하나를 ChainModule 과 공유한다.
-// 전용 ADMIN_TX_ADAPTER 를 두지 않는 이유: 스위치가 둘이면 "목으로 읽고 실체인에 쓴다" 는
-// 말이 안 되는 조합이 설정만으로 만들어진다. 읽기와 쓰기는 같은 체인을 봐야 한다.
+/**
+ * 관리자 트랜잭션 포트(ADMIN_TX_PORT) 제공 모듈
+ */
 @Module({
   providers: [
     {

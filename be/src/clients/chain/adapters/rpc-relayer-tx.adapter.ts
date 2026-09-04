@@ -1,3 +1,8 @@
+/**
+ * @file RpcRelayerTxAdapter
+ * @description JSON-RPC 및 ethers NonceManager를 사용하여 릴레이어 배치 베팅 트랜잭션을 전송하고 채굴 영수증을 조회하는 어댑터
+ */
+
 import {
   Contract,
   JsonRpcProvider,
@@ -13,10 +18,12 @@ import {
   type RelayerTxPort,
 } from '../relayer-tx.port';
 
+/** PredictionMarket 릴레이어 배치 베팅 메서드 ABI 시그니처 조각 */
 export const RELAYER_FUNCTIONS = [
   'function placeBetBatch((uint256 eventId, address bettor, uint8 optionIndex, uint256 amount, uint256 nonce, uint64 deadline, bytes signature)[] requests)',
 ] as const;
 
+/** ethers 릴레이어 컨트랙트 메서드 타입 바인딩 */
 interface PredictionMarketRelayer {
   placeBetBatch(
     requests: Array<
@@ -39,6 +46,12 @@ function pick(error: unknown, key: string): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+/**
+ * ethers 예외 객체를 표준 RelayerTxError 도메인 오류로 매핑합니다.
+ *
+ * @param error - 포착된 예외 객체
+ * @returns 도메인 표준 RelayerTxError 객체
+ */
 export function mapEthersError(error: unknown): RelayerTxError {
   const detail =
     pick(error, 'reason') ??
@@ -64,7 +77,11 @@ export function mapEthersError(error: unknown): RelayerTxError {
   }
 }
 
+/**
+ * 릴레이어 권한 트랜잭션 전송 RPC 어댑터.
+ */
 export class RpcRelayerTxAdapter implements RelayerTxPort {
+  /** 릴레이어 서명 계정 파생 지갑 주소 */
   readonly relayerAddress: string;
   private readonly provider: JsonRpcProvider;
   private readonly contract: PredictionMarketRelayer;
@@ -90,6 +107,12 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
     ) as unknown as PredictionMarketRelayer;
   }
 
+  /**
+   * 사용자 베팅 요청들을 튜플 배열로 변환하여 온체인 배치 베팅 함수로 전송합니다.
+   *
+   * @param requests - 일괄 처리할 베팅 요청 목록
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
   async placeBetBatch(requests: PlaceBetParam[]): Promise<SentTx> {
     const tuples: Array<
       [
@@ -123,6 +146,12 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
     }
   }
 
+  /**
+   * 전송된 트랜잭션 해시의 온체인 채굴 영수증을 조회합니다.
+   *
+   * @param txHash - 조회할 트랜잭션 해시
+   * @returns 채굴 완료 시 영수증 객체, 대기 중인 경우 null
+   */
   async getTransactionReceipt(txHash: string): Promise<ChainTxReceipt | null> {
     try {
       const receipt = await this.provider.getTransactionReceipt(txHash);

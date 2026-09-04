@@ -1,5 +1,13 @@
+/**
+ * @file availability.response.dto.ts
+ * @description 가입 필드 중복 확인 응답 DTO.
+ */
+
 import { ApiProperty } from '@nestjs/swagger';
 
+/**
+ * 가입 필드 중복 확인 응답 DTO.
+ */
 export class AvailabilityResponseDto {
   @ApiProperty({
     description:

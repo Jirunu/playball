@@ -1,3 +1,8 @@
+/**
+ * @file AppModule
+ * @description 애플리케이션 루트 모듈. 전역 설정, 인터셉터, 예외 필터, 전역 인증 가드 및 도메인 모듈 등록.
+ */
+
 import { Module } from '@nestjs/common';
 import { IndexerModule } from './indexer/indexer.module';
 import { ConfigModule } from '@nestjs/config';
@@ -33,13 +38,8 @@ import { RelayerModule } from './relayer/relayer.module';
   providers: [
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
-    // 인증은 **기본값이 "필요함"** 이다 (S15P21A503-171). 공개 엔드포인트는
-    // `@Public()` 로 명시해서 연다 — `common/auth/public.decorator.ts`.
-    //
-    // 여기에 등록하는 것이 요점이다. 컨트롤러마다 `@UseGuards` 를 붙이는 방식이면
-    // **붙이는 것을 잊은 엔드포인트가 조용히 열린다.** 전역이라 잊으면 401 로 막힌다.
-    //
-    // 가드가 AuthService 를 주입받으므로 AuthModule 이 그것을 export 해야 한다.
+    // 기본 비공개(Secure by Default) 정책:
+    // 모든 엔드포인트에 인증이 기본 적용되며, 미인증 접근 허용 시 @Public() 데코레이터를 명시합니다.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
   ],
 })
