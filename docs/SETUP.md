@@ -113,7 +113,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8545 -Method Post -ContentType applicati
 다시 띄운 뒤에는 배포를 한 번 더 하세요. 배포 스크립트는 터미널 방식과 동일합니다.
 
 ```powershell
-pnpm chain:deploy:demo
+pnpm chain:deploy:local
 ```
 
 컨트랙트 자체에 대한 설명은 `contracts/README.md` 를 보세요.

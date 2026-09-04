@@ -123,7 +123,7 @@ Claude Code가 이 저장소에서 작업할 때 따르는 규칙이다. 저장�
 | `pnpm lint` / `pnpm typecheck` | 린트 · 타입체크 |
 | `pnpm test` | 백엔드 단위 + e2e 테스트 |
 | `pnpm depcruise` | 모듈 경계 검사 |
-| `pnpm chain:node` / `pnpm chain:deploy:demo` | 로컬 체인 / 데모 배포 |
+| `pnpm chain:node` / `pnpm chain:deploy:local` | 로컬 체인 / 도메인 컨트랙트 배포 |
 | `pnpm infra:up` / `pnpm infra:down` | 로컬 컨테이너 |
 
 - 린트·타입체크는 **MR 작성 직전에 한 번**만 실행한다. 작업 중 반복 실행하지 않는다.
