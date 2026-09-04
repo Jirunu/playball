@@ -157,7 +157,12 @@ describe('응답 계약 (e2e)', () => {
       expect(body.error.code).toBe('NOT_FOUND');
     });
 
-    it('4xx 는 메시지를 그대로 전달한다', async () => {
+    it('프레임워크가 던진 4xx 는 문구를 내보내지 않는다', async () => {
+      // /boom/client 는 AppException 이 아니라 순수 HttpException 을 던진다.
+      // 문구를 달고 던져도 나가지 않는다 — 판정 기준이 상태 코드가 아니라 예외 종류다.
+      // 프레임워크가 만드는 문구는 영문("Cannot GET ...")이라 그대로 내보내면 화면에
+      // 영문이 뜬다. 비워 두면 프론트가 code 로 자기 문구를 고른다.
+      // 의도적으로 실은 문구는 아래 '던진 코드가 그대로 나간다' describe 가 본다.
       const res = await request(app.getHttpServer())
         .get('/api/v1/boom/client')
         .expect(400);
@@ -166,10 +171,10 @@ describe('응답 계약 (e2e)', () => {
       // (값 자체는 아래 requestId describe 가 검증한다).
       expect(res.body).toMatchObject({
         success: false,
-        error: { code: 'INVALID_REQUEST', message: '제목은 필수입니다' },
+        error: { code: 'INVALID_REQUEST' },
       });
       expect(Object.keys((res.body as { error: object }).error).sort()).toEqual(
-        ['code', 'message', 'requestId'],
+        ['code', 'requestId'],
       );
     });
 
