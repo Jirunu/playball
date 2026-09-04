@@ -15,6 +15,7 @@ import { PrismaModule } from './common/prisma/prisma.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BettingEventsModule } from './modules/betting-events/betting-events.module';
 import { PointTransactionsModule } from './modules/point-transactions/point-transactions.module';
+import { RaffleEventsModule } from './modules/raffle-events/raffle-events.module';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { UsersModule } from './modules/users/users.module';
 import { RelayerModule } from './relayer/relayer.module';
@@ -25,6 +26,7 @@ import { RelayerModule } from './relayer/relayer.module';
     UsersModule,
     BettingEventsModule,
     PointTransactionsModule,
+    RaffleEventsModule,
     IndexerModule,
     RelayerModule,
     PrismaModule,
