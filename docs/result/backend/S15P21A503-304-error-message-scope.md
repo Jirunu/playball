@@ -7,6 +7,7 @@
 | **관련 티켓** | `relates to` [S15P21A503-230](https://ssafy.atlassian.net/browse/S15P21A503-230) `[BE] HTTP 에러 응답 계약 정비` |
 | **브랜치** | `bugfix/S15P21A503-304-error-message-scope` |
 | **계획서** | [S15P21A503-304-error-message-scope.md](../../plan/backend/S15P21A503-304-error-message-scope.md) |
+| **MR** | [!198](https://lab.ssafy.com/s15-blockchain-pred-sub1/S15P21A503/-/merge_requests/198) → `develop` |
 | **결과** | 에러 응답의 `message` 판정 기준을 **상태 코드 → 예외 종류**로 바꿨다. 프레임워크 영문 문구가 사용자 화면에 새지 않고, 프론트의 한국어 폴백 표가 살아났다. |
 
 ---
