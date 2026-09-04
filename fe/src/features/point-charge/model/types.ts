@@ -7,6 +7,8 @@
  * 때문이다. 비교는 `BigInt` 로 한다.
  */
 
+import type { ChargeStatus, MockPaymentResult } from '@app/shared'
+
 /** 화면에 버튼으로 놓는 금액. 오름차순으로 둔다 — 렌더 순서가 이 순서다. */
 export const CHARGE_AMOUNT_PRESETS = ['1000', '5000', '10000', '50000'] as const
 
@@ -19,3 +21,43 @@ export const CHARGE_AMOUNT_PRESETS = ['1000', '5000', '10000', '50000'] as const
  */
 export const CHARGE_AMOUNT_MIN = '1000'
 export const CHARGE_AMOUNT_MAX = '1000000'
+
+/**
+ * 충전 요청. **신청과 결제 결과를 한 번에 보낸다** — 모킹 PG 는 서버가 기다릴 대상이 없어서
+ * 프론트가 결과를 정해 실어 보낸다(S15P21A503-174).
+ *
+ * `failReason` 은 싣지 않는다. 서버가 기본 문구를 넣고, 시연에서 사유를 고를 이유가 없다.
+ */
+export type ChargeRequest = {
+  /** 모킹 PG 의 결제 요청 식별자. 프론트가 만든다. 같은 값으로 두 번 오면 409 다. */
+  paymentId: string
+  /** 정수 문자열. 앞자리 0 은 서버가 400 으로 막는다. */
+  amount: string
+  paymentResult: MockPaymentResult
+}
+
+/**
+ * 충전 한 건의 상태.
+ *
+ * 신청 응답(`POST charges`)과 조회 응답(`GET charges/:id`)이 **같은 모양**이다 — 조회에만
+ * `createdAt` 이 더 붙는다. 백엔드가 "화면은 둘을 같은 렌더러로 처리한다" 를 의도로 적어
+ * 두었으므로 타입도 하나로 둔다. `-288` 이 조회를 붙일 때 `createdAt` 을 optional 로 더한다.
+ */
+export type ChargeResult = {
+  /** 원장 줄 ID. **문자열이다** — BIGINT 라 number 로 다루면 정밀도를 잃는다. */
+  id: string
+  /**
+   * `PAID` 는 **처리 중**이다(결제는 끝났고 민팅 확정 대기). `COMPLETED` 는 확정,
+   * `FAILED` 는 거절이거나 체인이 민팅을 거부한 것이다.
+   * **`REQUESTED` 는 모킹 PG 흐름에 나타나지 않는다.**
+   */
+  status: ChargeStatus
+  amount: string
+  chainId: number | null
+  /**
+   * ⚠️ `null` 은 "안 보냈다" 가 아니라 **"보냈는지 모른다"** 다. 전송은 나갔는데 해시 기록이
+   * 실패했을 수 있다(백엔드 DTO). 이 값이 없다고 실패로 읽으면 정상 충전을 실패로 보여준다.
+   */
+  txHash: string | null
+  failReason: string | null
+}

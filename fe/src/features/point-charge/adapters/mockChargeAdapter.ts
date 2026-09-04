@@ -1,0 +1,88 @@
+import { MOCK_PAYMENT_RESULTS } from '@app/shared'
+
+import { ApiError } from '@/app/api/client'
+import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
+import { parseChargeResult } from '@/features/point-charge/api/chargeApi'
+import type { ChargeRequest, ChargeResult } from '@/features/point-charge/model/types'
+
+const REJECTED = MOCK_PAYMENT_RESULTS[1]
+
+/** 백엔드 기본 문구와 같게 둔다. 화면이 목업에서만 다른 문구를 보면 검증이 헛돈다. */
+const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.'
+
+/** 서버 왕복처럼 보이게 하는 지연. 제출 중 버튼 잠금을 눈으로 확인하려면 필요하다. */
+const LATENCY_MS = 400
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * 목업 충전 어댑터.
+ *
+ * **`paymentId` 중복을 실제로 막는다.** 백엔드가 UNIQUE 제약으로 409 를 내는 것이 중복 지급을
+ * 막는 유일한 장치인데, 목업이 그걸 흉내내지 않으면 화면의 409 경로를 한 번도 안 태워 본 채로
+ * 연동하게 된다.
+ *
+ * 모듈 수준 Set 이라 **새로고침하면 비워진다.** 목업의 한계이고, 그래서 결과 문서에
+ * "새로고침 후에는 같은 paymentId 도 통과한다" 를 적는다.
+ */
+const usedPaymentIds = new Set<string>()
+
+let sequence = 0
+
+/**
+ * 금액으로 고르는 실패 시나리오.
+ *
+ * **화면의 오류 갈래를 목업만으로 태우려면 이것이 필요하다.** 결과가 나오면 폼이 결과 화면으로
+ * 바뀌므로, 같은 `paymentId` 로 다시 보내는 상황은 **오류가 먼저 나야** 생긴다. 즉 409 경로는
+ * "실패 후 재시도" 를 만들어내지 않으면 한 번도 못 밟아 본 채로 연동하게 된다.
+ *
+ * | 금액 | 첫 호출 | 재시도(같은 paymentId) |
+ * |---|---|---|
+ * | 5,000 | **줄을 만든 뒤** 네트워크 오류 | 409 — "이미 처리된 요청" |
+ * | 50,000 | 502 `CHAIN_SEND_FAILED` | (재시도 버튼을 주지 않는다) |
+ * | 그 밖 | 정상 | — |
+ *
+ * 5,000 이 "줄을 만든 뒤" 실패하는 것이 핵심이다. 서버는 처리했는데 응답만 못 받은 상황을
+ * 흉내낸다 — 실제 백엔드에서 가장 조심해야 하는 경우와 같다.
+ */
+const NETWORK_FAIL_AFTER_INSERT = '5000'
+const CHAIN_SEND_FAIL = '50000'
+
+export class MockChargeAdapter implements ChargeAdapter {
+  async charge(request: ChargeRequest): Promise<ChargeResult> {
+    await delay(LATENCY_MS)
+
+    if (usedPaymentIds.has(request.paymentId)) {
+      throw new ApiError('CONFLICT', 409, '이미 처리된 결제 요청입니다.')
+    }
+
+    if (request.amount === CHAIN_SEND_FAIL) {
+      // 백엔드는 이 경우 원장 줄을 PAID 로 남긴다 — 민팅이 나갔는지 모르기 때문이다.
+      // 그래서 목업도 id 를 기록해 둔다. 재시도하면 409 가 되는 것이 실제 동작과 같다.
+      usedPaymentIds.add(request.paymentId)
+      throw new ApiError('CHAIN_SEND_FAILED', 502, '체인에 민팅 요청을 보내지 못했습니다.')
+    }
+
+    usedPaymentIds.add(request.paymentId)
+
+    if (request.amount === NETWORK_FAIL_AFTER_INSERT) {
+      throw new ApiError('NETWORK_ERROR', 0, '서버에 연결할 수 없습니다.')
+    }
+
+    sequence += 1
+    const rejected = request.paymentResult === REJECTED
+
+    // 목업도 파서를 거친다. 우회하면 형식이 어긋난 채로 화면에 들어간다.
+    return parseChargeResult({
+      id: String(sequence),
+      // 거절은 민팅을 보내지 않는다 — 체인 값이 전부 null 이다.
+      status: rejected ? 'FAILED' : 'PAID',
+      amount: request.amount,
+      chainId: rejected ? null : 31337,
+      txHash: rejected ? null : `0x${sequence.toString(16).padStart(64, '0')}`,
+      failReason: rejected ? DEFAULT_REJECT_REASON : null,
+    })
+  }
+}

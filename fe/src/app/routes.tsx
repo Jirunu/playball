@@ -13,7 +13,7 @@ import {
   AdminPendingEventList,
   PublicEventList,
 } from '@/features/betting-events'
-import { ChargePage } from '@/features/point-charge'
+import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 
 export default function AppRoutes() {
   return (
@@ -35,6 +35,14 @@ export default function AppRoutes() {
         element={
           <AuthRouteGuard>
             <ChargePage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.chargeConfirm}
+        element={
+          <AuthRouteGuard>
+            <ChargeConfirmPage />
           </AuthRouteGuard>
         }
       />
