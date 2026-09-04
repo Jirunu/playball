@@ -17,6 +17,7 @@ import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
+import type { ChargeDetailResponseDto } from './dto/charge-detail.response.dto';
 import type { CreateChargeRequestDto } from './dto/create-charge.request.dto';
 import type { CreateChargeResponseDto } from './dto/create-charge.response.dto';
 
@@ -113,6 +114,13 @@ export class PointTransactionsService {
     user: AuthenticatedUser,
     request: CreateChargeRequestDto,
   ): Promise<CreateChargeResponseDto> {
+    // **환율이 생기면 여기가 갈린다.** 이 값은 원장에도 민팅 value 에도 그대로 들어가는데,
+    // 확정 핸들러가 둘을 대조해 짝을 찾는다(amount == Transfer 로그의 value). 즉
+    // `point_transactions.amount` 는 **언제나 포인트 수**여야 한다.
+    //
+    // 지금은 모킹이라 1:1 이지만 실제 재화는 ETH 이고(ADR-0005 부록 §1 이 1 PNT = 10^12 wei
+    // 를 제안값으로 둔다), 그때 받은 wei 를 여기 적으면 **예외 없이 짝이 깨져** 잔액이
+    // 조용히 안 는다. 받은 wei 를 남기려면 별도 컬럼이 필요하다.
     const amount = BigInt(request.amount);
 
     // 거절은 여기서 끝난다. **민팅을 보내지 않는 것이 완료 기준 자체다** —
@@ -154,6 +162,70 @@ export class PointTransactionsService {
     } catch (cause) {
       throw await this.toSendError(cause, charge.id);
     }
+  }
+
+  /**
+   * 충전 건 하나의 현재 상태를 읽는다 (S15P21A503-277).
+   *
+   * ## 화면이 결말을 알아내는 유일한 수단이다
+   *
+   * {@link createCharge} 는 민팅이 확정되기 전에 응답하므로 `status` 가 늘 `PAID`(처리 중)
+   * 다. 확정은 인덱서가 `Transfer(from=0x0)` 를 읽을 때 일어나고(S15P21A503-175) API 는 그
+   * 시점을 모른다. **그 뒤를 알려면 같은 줄을 다시 읽는 수밖에 없다** — 같은 `paymentId` 로
+   * 재요청하면 UNIQUE 에 걸려 409 다.
+   *
+   * ## 소유자가 아니면 403 이 아니라 404 다
+   *
+   * `id` 는 연속된 정수라 남의 번호를 찍어 보기 쉽다. 403 은 *"그 번호의 결제가 존재한다"*
+   * 를 알려주는 셈이라, 남의 결제 존재 여부와 대략의 결제량을 훑을 수 있다. 그래서 없는
+   * 줄과 남의 줄이 **구분되지 않게** 같은 404 를 준다 — 조건을 분기하지 않고 `where` 에
+   * 함께 넣는 것으로 그 구분이 애초에 생기지 않게 했다.
+   *
+   * `direction` 도 같은 자리에서 좁힌다. 인출 줄(-199)은 상태 집합이 달라
+   * (`BURNED` 가 있고 `PAID` 가 없다) 충전 응답으로 내보내면 화면이 모르는 값을 받는다.
+   *
+   * @param user 현재 인증된 사용자
+   * @param id 충전 원장 줄의 ID
+   * @returns 그 줄의 현재 상태
+   */
+  async getCharge(
+    user: AuthenticatedUser,
+    id: bigint,
+  ): Promise<ChargeDetailResponseDto> {
+    const row = await this.prisma.pointTransaction.findFirst({
+      where: { id, userId: BigInt(user.userId), direction: CHARGE },
+      select: {
+        id: true,
+        status: true,
+        amount: true,
+        createdAt: true,
+        chainId: true,
+        txHash: true,
+        failReason: true,
+      },
+    });
+
+    if (row === null) {
+      throw new AppException(
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        '충전 건을 찾을 수 없습니다.',
+      );
+    }
+
+    return {
+      id: row.id.toString(),
+      // 저장값을 그대로 준다. 조회 시점 판정을 하지 않는 것이 이 API 의 계약이다 —
+      // 화면이 보는 상태와 원장이 가진 상태가 갈라지면 안 된다(S15P21A503-289).
+      status: row.status as ChargeStatus,
+      amount: row.amount.toString(),
+      createdAt: row.createdAt.toISOString(),
+      chainId: row.chainId,
+      // `null` 을 숨기거나 빈 문자열로 바꾸지 않는다. **NULL 은 "보냈는지 모른다" 라는
+      // 정보이고**, 그것을 지우면 복구가 필요한 줄과 정상 대기 줄을 구분할 수 없게 된다.
+      txHash: row.txHash,
+      failReason: row.failReason,
+    };
   }
 
   /**
