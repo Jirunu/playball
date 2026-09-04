@@ -1,6 +1,7 @@
 export { default as AdminEventCreate } from './components/AdminEventCreate'
 export { default as AdminEventList } from './components/AdminEventList'
 export { default as AdminPendingEventList } from './components/AdminPendingEventList'
+export { default as PublicEventList } from './components/PublicEventList'
 export { default as AdminBettingEventCard } from './components/AdminBettingEventCard'
 export { default as BettingEventCard } from './components/BettingEventCard'
 export { EVENT_CATEGORIES } from './model/types'
