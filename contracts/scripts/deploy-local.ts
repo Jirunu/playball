@@ -28,10 +28,6 @@
  * 실패로 치는 것과 같은 판단이다 — 어긋난 배포를 성공으로 보고하면 그 주소를
  * 백엔드가 `.env` 에 넣는다.
  * ─────────────────────────────────────────────────────────────
- *
- * `deploy-demo.ts` 는 건드리지 않았다. 그쪽은 `DemoEmitter` 전용이고
- * `-178` 이 삭제할 예정이라(S15P21A503-151 결과 문서 §4-4) 얹으면 지울 수 없게 된다.
- * 산출물 형식(`DeploymentFile`)과 병합 동작만 같은 모양으로 맞춘다.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -42,8 +38,8 @@ import { artifacts, ethers, network } from 'hardhat';
 const DEPLOYMENTS_DIR = join(__dirname, '..', 'deployments');
 
 /**
- * 배포 산출물 파일 한 개의 모양. `deploy-demo.ts` 와 같은 형식이다 —
- * 같은 파일에 키를 더하므로 어긋나면 안 된다.
+ * 배포 산출물 파일 한 개의 모양. 한 파일에 컨트랙트 여러 개가 키로 들어가므로
+ * 항목끼리 모양이 어긋나면 안 된다.
  */
 interface DeploymentFile {
   chainId: number;
@@ -97,7 +93,8 @@ function assertAddress(label: string, actual: string, expected: string): void {
 /**
  * 기존 산출물을 읽는다. 없거나 깨졌으면 빈 골격을 돌려준다.
  *
- * 왜 읽고 시작하나: `DemoEmitter` 가 이미 같은 파일에 들어 있다. 새로 쓰면 날아간다.
+ * 왜 읽고 시작하나: 이 스크립트가 배포하지 않는 항목이 같은 파일에 들어 있을 수 있다.
+ * 새로 쓰면 날아간다.
  */
 function readExisting(
   path: string,
@@ -126,7 +123,7 @@ async function deployOne(
   await contract.waitForDeployment();
 
   // deploymentTransaction() 은 아직 채굴 전 정보라 blockNumber 가 null 일 수 있다.
-  // 영수증까지 기다려서 확정된 값을 쓴다. (deploy-demo.ts 와 같은 처리)
+  // 영수증까지 기다려서 확정된 값을 쓴다.
   const deployTx = contract.deploymentTransaction();
   if (deployTx === null) {
     throw new Error(`[deploy-local] ${name} 배포 트랜잭션을 찾을 수 없습니다.`);
@@ -276,8 +273,9 @@ async function main(): Promise<void> {
 
   // 로컬 체인은 노드를 다시 띄우면 초기화되고, 주소는 배포 순서로만 정해진다.
   // 그래서 **다른 노드 세션에서 기록된 항목은 주소가 겹칠 수 있다** —
-  // 예컨대 이전 세션의 첫 배포가 DemoEmitter 였고 이번 세션의 첫 배포가 PointToken 이면
-  // 둘이 같은 주소를 들고 있게 된다. 한 주소에 두 컨트랙트가 있을 수는 없으므로
+  // 예컨대 지금은 배포하지 않는 컨트랙트가 이전 세션에서 첫 번째로 배포됐다면,
+  // 이번 세션의 첫 배포인 PointToken 과 같은 주소를 들고 있게 된다.
+  // 한 주소에 두 컨트랙트가 있을 수는 없으므로
   // 그중 하나는 거짓이다. 조용히 두면 그 파일을 읽는 쪽이 잘못된 주소를 믿는다.
   const justDeployed = new Set(Object.keys(deployed));
   const collisions = Object.entries(file.contracts).filter(
@@ -292,8 +290,8 @@ async function main(): Promise<void> {
     for (const [name, entry] of collisions) {
       console.log(`[deploy-local]   ${name} = ${entry.address}  (다른 노드 세션의 기록)`);
     }
-    console.log('[deploy-local]   같은 노드에서 `pnpm chain:deploy:demo` 도 돌리면 정리됩니다.');
-    console.log('[deploy-local]   지우지는 않습니다 — 다른 스크립트의 기록이라 판단을 사람에게 남깁니다.');
+    console.log('[deploy-local]   이 스크립트가 배포하지 않는 컨트랙트의 기록입니다 — 직접 지우세요.');
+    console.log('[deploy-local]   자동으로 지우지는 않습니다. 판단을 사람에게 남깁니다.');
   }
 
   // ── 백엔드 연결 안내 ───────────────────────────────────────
@@ -333,7 +331,7 @@ async function main(): Promise<void> {
 }
 
 // hardhat run 은 스크립트가 던진 예외를 조용히 삼키지 않지만,
-// 종료 코드를 확실히 1로 만들기 위해 직접 잡아 준다. (deploy-demo.ts 와 같은 처리)
+// 종료 코드를 확실히 1로 만들기 위해 직접 잡아 준다.
 main().catch((error: unknown) => {
   console.error(error);
   process.exitCode = 1;
