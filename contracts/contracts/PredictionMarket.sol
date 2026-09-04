@@ -664,7 +664,8 @@ contract PredictionMarket {
     }
 
     /// @notice 릴레이어 경로(`placeBetBatch`·`claimFor`·`withdrawFor`)의 허용 주소.
-    /// @dev **아직 검사에 쓰이지 않습니다.** `onlyRelayer` 는 `-184`·`-195`·`-198` 이 넣습니다.
+    /// @dev `placeBetBatch` 가 이 값으로 판정합니다 (`-184`).
+    ///      `claimFor`·`withdrawFor` 는 후속 티켓(`-195`·`-198`)이 넣습니다.
     function relayer() external view returns (address) {
         return _relayer;
     }

@@ -88,17 +88,13 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 | 대상 | 상태 |
 |---|---|
 | **`PointToken` 전체** | ✅ **구현 완료** (`-173`, 설계 근거 ADR-0005 = `-166`) |
-| `PredictionMarket` 의 권한·의존 주소 (`token`·`admin`·`relayer`) | ✅ 저장까지 완료 (`-173`). 검사는 아래 티켓들 |
-| `PredictionMarket` 의 쓰기 함수 | ⬜ 아래 티켓별 스텁 — `NotImplemented` 로 되돌립니다 |
-
-| 대상 | 티켓 |
-|---|---|
-| `createEvent` | `-176` |
-| `isNonceUsed` (비트맵 논스) | `-183` |
-| `placeBetBatch` | `-184` |
-| `settle` · `cancel` | `-190` |
-| `claimFor` | `-195` |
-| `withdrawFor` | `-198` |
+| `PredictionMarket` 권한·의존 주소 (`token`·`admin`·`relayer`) | ✅ 구현 완료 (`-173`, `-184`) |
+| `PredictionMarket.createEvent` | ✅ **구현 완료** (`-176`) |
+| `PredictionMarket.isNonceUsed` (비트맵 논스) | ✅ **구현 완료** (`-183`) |
+| `PredictionMarket.placeBetBatch` | ✅ **구현 완료** (`-184`) |
+| `PredictionMarket.settle` · `cancel` | ⬜ 스텁 — `NotImplemented` (`-190`) |
+| `PredictionMarket.claimFor` | ⬜ 스텁 — `NotImplemented` (`-195`) |
+| `PredictionMarket.withdrawFor` | ⬜ 스텁 — `NotImplemented` (`-198`) |
 
 ### `abi/` 와 `deployments/` 는 다른 것입니다
 
