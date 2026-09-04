@@ -48,6 +48,15 @@ const MEMBER = {
   walletAddress: '0x00000000000000000000000000000000000e2e74',
 };
 
+/** 단건 조회가 **남의 줄을 못 읽는지** 보려면 남이 필요하다 (S15P21A503-277). */
+const OUTSIDER = {
+  loginId: 'e2e-charge-outsider',
+  nickname: 'e2e충전타인',
+  walletAddress: '0x00000000000000000000000000000000000e2e77',
+};
+
+const LOGIN_IDS = [MEMBER.loginId, OUTSIDER.loginId];
+
 const AMOUNT = 10_000n;
 
 type SuccessBody = { success: true; data: Record<string, unknown> };
@@ -65,6 +74,7 @@ describe('포인트 충전 (e2e)', () => {
   let prisma: PrismaService;
   let token: string;
   let userId: bigint;
+  let outsiderId: bigint;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -93,6 +103,20 @@ describe('포인트 충전 (e2e)', () => {
     });
     userId = member.id;
 
+    const outsider = await prisma.user.create({
+      data: {
+        loginId: OUTSIDER.loginId,
+        passwordHash: hashPassword(PASSWORD),
+        nickname: OUTSIDER.nickname,
+        walletAddress: OUTSIDER.walletAddress,
+        address: '서울특별시 강남구 테헤란로 2',
+        email: `${OUTSIDER.loginId}@example.com`,
+        phone: '010-0000-0277',
+      },
+      select: { id: true },
+    });
+    outsiderId = outsider.id;
+
     const logIn = await request(app.getHttpServer())
       .post('/api/v1/auth/log-in')
       .send({ loginId: MEMBER.loginId, password: PASSWORD })
@@ -107,20 +131,20 @@ describe('포인트 충전 (e2e)', () => {
 
   beforeEach(async () => {
     await prisma.pointTransaction.deleteMany({
-      where: { user: { loginId: MEMBER.loginId } },
+      where: { user: { loginId: { in: LOGIN_IDS } } },
     });
     // 잔액도 되돌린다 — 마지막 describe 가 실제로 올린다.
     await prisma.user.updateMany({
-      where: { loginId: MEMBER.loginId },
+      where: { loginId: { in: LOGIN_IDS } },
       data: { pointBalance: 0n },
     });
   });
 
   async function cleanUp(): Promise<void> {
     await prisma.pointTransaction.deleteMany({
-      where: { user: { loginId: MEMBER.loginId } },
+      where: { user: { loginId: { in: LOGIN_IDS } } },
     });
-    await prisma.user.deleteMany({ where: { loginId: MEMBER.loginId } });
+    await prisma.user.deleteMany({ where: { loginId: { in: LOGIN_IDS } } });
   }
 
   function post(auth: string | undefined, payload: Record<string, unknown>) {
@@ -338,6 +362,145 @@ describe('포인트 충전 (e2e)', () => {
           where: { userId, status: 'COMPLETED' },
         }),
       ).toBe(0);
+    });
+  });
+
+  /**
+   * 충전 건 단건 조회 (S15P21A503-277).
+   *
+   * **화면이 "충전 완료" 를 말할 수 있는 근거가 이 응답 하나다.** 유닛이 못 보는 것은
+   * 셋이다 — 경로 파라미터를 `ValidationPipe` 가 실제로 거르는가, 남의 줄이 정말 안
+   * 읽히는가, 그리고 **인덱서가 `COMPLETED` 로 바꾼 것이 이 응답에 실제로 나타나는가.**
+   */
+  describe('충전 건 단건 조회', () => {
+    function get(auth: string | undefined, id: string) {
+      const call = request(app.getHttpServer()).get(`${PATH}/${id}`);
+      return auth === undefined
+        ? call
+        : call.set('Authorization', `Bearer ${auth}`);
+    }
+
+    /** 충전을 하나 만들고 그 `id` 를 준다. */
+    async function createCharge(): Promise<string> {
+      const response = await post(token, body()).expect(201);
+      return asSuccess(response).data.id as string;
+    }
+
+    it('토큰이 없으면 401 이다', async () => {
+      const id = await createCharge();
+
+      const response = await get(undefined, id).expect(401);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    });
+
+    it.each([['abc'], ['0'], ['-1'], ['007'], ['1.5']])(
+      'id 가 %s 이면 400 이다',
+      async (id) => {
+        // BigInt('abc') 는 SyntaxError 를 던진다. 파이프가 막지 않으면 500 으로 나간다.
+        const response = await get(token, id).expect(400);
+
+        expect(asError(response).error.code).toBe(
+          ERROR_CODES.VALIDATION_FAILED,
+        );
+      },
+    );
+
+    it('신청 응답과 같은 값을 돌려준다', async () => {
+      const created = await post(token, body()).expect(201);
+      const posted = asSuccess(created).data;
+
+      const response = await get(token, posted.id as string).expect(200);
+      const fetched = asSuccess(response).data;
+
+      // 화면이 두 응답을 같은 렌더러로 처리한다. 필드가 갈라지면 변환 코드가 한 벌 더 생긴다.
+      expect(fetched).toMatchObject({
+        id: posted.id,
+        status: 'PAID',
+        amount: AMOUNT.toString(),
+        txHash: posted.txHash,
+        failReason: null,
+      });
+      expect(typeof fetched.createdAt).toBe('string');
+    });
+
+    it('거절 건은 FAILED 와 사유를 돌려준다', async () => {
+      const created = await post(
+        token,
+        body({ paymentResult: 'REJECTED', failReason: '카드 한도 초과' }),
+      ).expect(201);
+
+      const response = await get(
+        token,
+        asSuccess(created).data.id as string,
+      ).expect(200);
+
+      expect(asSuccess(response).data).toMatchObject({
+        status: 'FAILED',
+        failReason: '카드 한도 초과',
+        txHash: null,
+      });
+    });
+
+    it('없는 id 는 404 다', async () => {
+      const response = await get(token, '99999999').expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('남의 충전 건도 404 다 — 403 이 아니다', async () => {
+      const others = await prisma.pointTransaction.create({
+        data: {
+          userId: outsiderId,
+          direction: 'CHARGE',
+          amount: AMOUNT,
+          status: 'PAID',
+          paymentId: `mock-pay-outsider-${Date.now()}`,
+        },
+        select: { id: true },
+      });
+
+      const response = await get(token, others.id.toString()).expect(404);
+
+      // 403 이면 "그 번호의 결제가 존재한다" 가 새어 나간다. 없는 줄과 구분되면 안 된다.
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('인출 줄은 충전 경로로 읽히지 않는다', async () => {
+      const withdrawal = await prisma.pointTransaction.create({
+        data: {
+          userId,
+          direction: 'WITHDRAW',
+          amount: AMOUNT,
+          // 인출은 상태 집합이 다르다 — BURNED 가 있고 PAID 가 없다.
+          status: 'BURNED',
+        },
+        select: { id: true },
+      });
+
+      const response = await get(token, withdrawal.id.toString()).expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('🔴 민팅 확정이 이 응답에 나타난다 — 화면이 완료를 말하는 근거', async () => {
+      const id = await createCharge();
+
+      const before = await get(token, id).expect(200);
+      expect(asSuccess(before).data.status).toBe('PAID');
+
+      const event = {
+        ...minted({ to: MEMBER.walletAddress, value: AMOUNT }),
+        blockNumber: 1n,
+      };
+      await prisma.$transaction((tx) => handleTransfer(tx, event));
+
+      const after = await get(token, id).expect(200);
+      expect(asSuccess(after).data.status).toBe('COMPLETED');
+
+      // 잔액은 이 응답이 아니라 GET /me 가 말한다. 두 곳이 말하면 어긋난다.
+      expect(asSuccess(after).data.pointBalance).toBeUndefined();
+      expect(await balanceOf()).toBe(AMOUNT);
     });
   });
 });
