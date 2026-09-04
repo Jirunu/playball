@@ -135,11 +135,11 @@ Codex가 이 저장소에서 작업할 때 따르는 규칙이다. 저장소 전
 
 | 범위 | 문서 |
 |---|---|
-| 저장소 공통 | [`README.md`](./README.md) |
-| 컨벤션 | [`docs/git_convention.md`](./docs/git_convention.md) · [`docs/jira_convention.md`](./docs/jira_convention.md) |
+| 저장소 공통 | [`README.md`](./README.md) · [`docs/design_priority.md`](./docs/design_priority.md) (정본 SSOT) |
+| 컨벤션 | [`docs/git_convention.md`](./docs/git_convention.md) · [`docs/jira_convention.md`](./docs/jira_convention.md) · [`docs/api_convention.md`](./docs/api_convention.md) |
 | 백엔드 | [`docs/SETUP.md`](./docs/SETUP.md) · [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) · [`be/README.md`](./be/README.md) |
 | 프론트엔드 | [`fe/AGENTS.md`](./fe/AGENTS.md) ← **FE 작업 시 필독** · [`fe/docs/conventions/`](./fe/docs/conventions/) |
-| AI | [`ai/AGENTS.md`](./ai/AGENTS.md) ← **AI 작업 시 필독** · [`ai/decisions/`](./ai/decisions/) |
+| AI | [`ai/CLAUDE.md`](./ai/CLAUDE.md) ← **AI 작업 시 필독** · [`ai/decisions/`](./ai/decisions/) |
 | 블록체인 | [`contracts/README.md`](./contracts/README.md) |
 | 인프라 | [`infra/README.md`](./infra/README.md) |
 | 되돌리기 어려운 결정 | [`docs/adr/`](./docs/adr/) |
@@ -156,7 +156,7 @@ Codex가 이 저장소에서 작업할 때 따르는 규칙이다. 저장소 전
 - TypeScript strict, `noUncheckedIndexedAccess`를 우회하지 않는다. `any`·검사 억제 주석은 마지막 수단이고 이유를 남긴다.
 - 개발 서버는 5173 포트 고정. 충돌 시 포트를 바꾸지 말고 원인을 해결한다 (백엔드 CORS와 불일치 방지).
 
-**AI** — 상세: `ai/AGENTS.md`
+**AI** — 상세: `ai/CLAUDE.md`
 - **승패 예측·확률 단정·추천 표현을 절대 생성하지 않는다.** 사실 정보만 제공한다.
 - 양 팀에 동일한 카테고리로 균형 있게 정보를 제공한다 (선별 편향 금지).
 - 근거 자료 범위 밖의 내용을 서술하지 않는다. 근거가 빈약하면 폴백으로 축소한다.
