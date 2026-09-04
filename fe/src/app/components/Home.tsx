@@ -29,6 +29,12 @@ export default function Home() {
         내용이 두 줄뿐인 카드가 590px 가 되어 허전해진다. 카드가 늘어나면 그때 넓힌다.
       */}
       <nav className="grid max-w-read grid-cols-2 gap-4">
+        <Link className={CARD} to={ROUTE_PATHS.events}>
+          <span className="text-h4">이벤트 목록</span>
+          <span className="mt-1 block text-body-sm text-n-400">
+            공개된 예측 이벤트를 확인합니다.
+          </span>
+        </Link>
         {/*
           로그인했으면 회원가입 대신 내 정보를 보여준다. 이미 계정이 있는 사람에게
           회원가입 카드를 첫 화면에 두면 갈 곳을 잘못 안내하는 셈이다.
