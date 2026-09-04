@@ -1,15 +1,18 @@
+/**
+ * @file stale-pending-events.query.dto.ts
+ * @description 장기 미채굴 생성 대기 이벤트 조회 쿼리 DTO.
+ * 채굴 지연 판단 기준 시간(staleMinutes)을 검증한다.
+ */
+
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, Max, Min } from 'class-validator';
 
-/** 기본 임계. 인덱서 폴링 주기와 확정 블록 대기(기본 5블록)를 넉넉히 넘긴 값이다. */
+/** 기본 지연 판단 임계 시간 (분 단위). */
 export const DEFAULT_STALE_MINUTES = 10;
 
 /**
- * 장기 잔류 대기 건 조회 조건.
- *
- * `@Type(() => Number)` 이 필요한 이유 — 쿼리스트링은 전부 문자열로 도착한다.
- * 전역 `ValidationPipe` 의 `transform: true` 가 이 데코레이터를 보고 숫자로 바꾼다.
+ * 장기 미체결 대기 이벤트 조회 쿼리 DTO.
  */
 export class StalePendingEventsQueryDto {
   @ApiPropertyOptional({

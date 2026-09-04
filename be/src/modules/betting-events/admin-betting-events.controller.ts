@@ -1,3 +1,9 @@
+/**
+ * @file admin-betting-events.controller.ts
+ * @description 관리자 전용 베팅 이벤트 관리 API 컨트롤러.
+ * 이벤트 온체인 등록 생성, 이벤트 목록 조회 및 장기 미체결 대기 이벤트 조회를 제공한다.
+ */
+
 import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AdminGuard } from '../../common/auth/admin.guard';
@@ -12,22 +18,24 @@ import { ListBettingEventsQueryDto } from './dto/list-betting-events.query.dto';
 import { StalePendingEventsQueryDto } from './dto/stale-pending-events.query.dto';
 import { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
 
+/**
+ * 관리자 베팅 이벤트 컨트롤러.
+ * 모든 엔드포인트는 AdminGuard 인가를 필요로 한다.
+ */
 @ApiTags('admin-betting-events')
-// 전역 프리픽스와 합쳐져 `/api/v1/admin/betting-events` 가 된다.
-// 관리자 API 를 `/admin` 세그먼트로 분리하는 것은 API 컨벤션 §1 이 정했고,
-// 프론트도 같은 경로 상수를 쓴다(`adminBettingEventsApi.ts`).
 @Controller('admin/betting-events')
-// 인증은 전역 가드가, **인가는 여기서** 한다. 이 컨트롤러의 모든 라우트가 관리자 전용이다.
 @UseGuards(AdminGuard)
 @ApiBearerAuth()
 export class AdminBettingEventsController {
   constructor(private readonly bettingEventsService: BettingEventsService) {}
 
   /**
-   * 이벤트 생성 (Slice 1.1.1 · 1.1.3).
+   * 베팅 이벤트 생성.
+   * 메타데이터를 대기소(Pending Event)에 선저장하고 온체인 생성 트랜잭션을 전송한다.
    *
-   * 표시용 메타를 대기소에 저장하고 온체인 생성을 요청한 뒤 **즉시 응답한다.**
-   * 목록 반영은 인덱서가 로그를 읽어 결합하는 시점이다.
+   * @param user 현재 인증된 관리자 사용자
+   * @param request 이벤트 생성 요청 DTO
+   * @returns 온체인 트랜잭션 전송 결과
    */
   @Post()
   @ApiOperation({
@@ -70,15 +78,10 @@ export class AdminBettingEventsController {
   }
 
   /**
-   * 이벤트 목록 조회 (Slice 1.1.3 · S15P21A503-285).
+   * 관리자용 이벤트 목록 페이지네이션 조회.
    *
-   * 프론트가 이 경로를 이미 부르고 있다(`httpBettingEventsAdapter.ts`). 공개 목록
-   * (`GET /betting-events`, S15P21A503-179)과 **응답이 같고 서비스 메서드도 하나**지만,
-   * 관리자 화면과 사용자 화면을 페이지·API 로 나눈다는 설계가 S15P21A503-57 에서 정해졌다.
-   *
-   * 갈라질 여지는 나중에 생긴다 — 관리자는 운영 메타(`txHash` 등)를, 사용자는 로그인 사용자
-   * 컨텍스트("내가 이미 베팅했는지")를 원하게 된다. 그때 이 라우트의 DTO 만 넓히면 되고,
-   * 프론트 파서는 **모르는 필드를 무시**하므로 넓히는 쪽은 안전하다.
+   * @param query 페이지, 크기 및 상태 필터 조건
+   * @returns 이벤트 페이지네이션 응답 객체
    */
   @Get()
   @ApiOperation({
@@ -106,11 +109,10 @@ export class AdminBettingEventsController {
   }
 
   /**
-   * 장기 잔류 대기 건 조회.
+   * 온체인 로그와 결합되지 않고 장기 잔류 중인 대기 이벤트 목록 조회.
    *
-   * 인덱서는 이상 상황에 **예외를 던지지 않는다** — 던지면 이벤트 하나가 인덱서 전체를
-   * 세우기 때문이다(S15P21A503-178). 그래서 실패가 서버 로그의 `warn` 한 줄로만 남는데,
-   * 공통적으로 대기 줄이 짝 없이 남는다. 이 목록이 그것을 드러낸다.
+   * @param query 장기 지연 기준 시간 조건
+   * @returns 대기 이벤트 목록
    */
   @Get('pending')
   @ApiOperation({

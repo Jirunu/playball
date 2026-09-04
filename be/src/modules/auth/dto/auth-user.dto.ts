@@ -1,19 +1,14 @@
+/**
+ * @file auth-user.dto.ts
+ * @description 인증된 사용자 기본 정보 DTO.
+ * 회원가입 및 로그인 응답에서 공통으로 사용되는 사용자 프로필 기본 정보를 정의한다.
+ */
+
 import { ApiProperty } from '@nestjs/swagger';
 
 /**
- * 프론트가 "로그인한 사용자" 로 아는 네 필드.
- *
- * 원본은 `fe/src/features/auth/model/types.ts` 의 `AuthUser` 이고, 실제로 응답을 검사하는
- * 것은 `fe/src/features/auth/api/authApi.ts` 의 `parseAuthUser` 다. **넷 중 하나라도
- * 빠지거나 타입이 다르면 프론트가 `TypeError` 로 던진다.**
- *
- * ## 왜 클래스로 뽑았나 (S15P21A503-170)
- *
- * 가입 응답과 로그인 응답이 **같은 네 필드**를 돌려준다. 프론트도 같은 파서 하나로 읽는다.
- * 두 벌로 두면 한쪽만 고쳐졌을 때 파서가 한쪽에서만 깨지고, 그 사실은 그 화면을 열어 봐야 안다.
- *
- * 로그인(170)이 두 번째 사용처가 되면서 뽑았다. 가입 응답(`SignUpResponseDto`)이 이것을
- * 상속한다 — 필드는 그대로이고 이름과 문서만 자기 것을 갖는다.
+ * 인증 성공 시 반환되는 사용자 기본 정보 DTO.
+ * 프론트엔드 인증 파서(`parseAuthUser`)와 필드 구성 및 타입이 엄격히 일치해야 한다.
  */
 export class AuthUserDto {
   @ApiProperty({

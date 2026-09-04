@@ -1,24 +1,35 @@
+/**
+ * @file mileage
+ * @description 이벤트 정산 완료 시 참여자 대상 마일리지 지급 처리 핸들러 유틸리티
+ */
+
 import { Logger } from '@nestjs/common';
 import type { Prisma } from '../../generated/prisma/client';
 
+/** 베팅 금액 대비 마일리지 지급 비율 (10%) */
 export const MILEAGE_RATE_PERCENT = 10n;
 
+/** 마일리지 지급 처리 결과 */
 export interface GrantMileageResult {
+  /** 지급된 베팅 건수 */
   grantedCount: number;
+  /** 총 지급된 마일리지 수량 */
   totalGrantedAmount: bigint;
 }
 
 const logger = new Logger('MileageHandler');
 
 /**
- * 정산 확정된 이벤트의 모든 CONFIRMED 베팅에 대해 참여 보상 마일리지를 적립한다.
+ * 정산 확정된 이벤트의 모든 CONFIRMED 베팅에 대해 참여 보상 마일리지를 적립합니다.
  *
- * ## 도메인 규칙 (S15P21A503-291)
- * 1. 정산 확정(`EventSettled`): 적중자 유무(`winnerPool`)와 상관없이 참여자는 포인트를 실제로 지출(소진)하므로,
- *    CONFIRMED 상태인 베팅액의 10%를 정수 절사(floor)하여 마일리지로 적립한다.
- * 2. 경기 취소(`EventCancelled`): 원금이 전액 환불되므로 이 함수를 호출하지 않으며 마일리지를 적립하지 않는다.
- * 3. 멱등성: 이미 해당 `betId`로 `mileage_grants`에 존재하는 경우 건너뛴다 (Replay 시 중복 지급 차단).
- * 4. 동일 유저 집계: 복수 베팅을 한 유저는 단일 합산액으로 `users.mileageBalance`를 increment하여 락 경합을 방지한다.
+ * 도메인 규칙:
+ * 1. 정산 확정(EventSettled): 적중 여부와 무관하게 실제 포인트가 소진된 베팅에 대해 베팅액의 10%를 절사(floor) 적립합니다.
+ * 2. 멱등성: 이미 해당 betId로 mileageGrant 이력이 존재하는 경우 중복 지급을 방지합니다.
+ * 3. 동일 유저 집계: 한 유저가 여러 건 베팅한 경우 단일 합산액으로 mileageBalance를 increment합니다.
+ *
+ * @param tx - 활성 Prisma 트랜잭션 클라이언트
+ * @param eventId - 내부 데이터베이스 이벤트 ID
+ * @returns 마일리지 지급 요약 결과
  */
 export async function grantMileageForSettledEvent(
   tx: Prisma.TransactionClient,

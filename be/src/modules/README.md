@@ -1,5 +1,50 @@
 # modules
 
-기능별 모듈. 내부는 controller → service → prisma 로만 흐른다.
+비즈니스 도메인 기능 슬라이스 모듈입니다.
 
-모듈 간 직접 import 는 금지하고 ID 로 참조한다.
+각 모듈은 독립적인 도메인 책임을 가지며, HTTP 컨트롤러, 비즈니스 서비스, DTO, 가드로 구성됩니다.
+내부 데이터 흐름은 **Controller → Service → Prisma / Clients** 단방향으로만 흐릅니다.
+
+---
+
+## 구현된 모듈 목록
+
+### 1. `auth` (인증 및 계정 관리)
+- **책임**: 회원가입, 로그인/로그아웃, 지갑 소유권 증명, JWT 세션 쿠키 발급 및 인가 가드 제공.
+- **주요 엔드포인트** (`/api/v1/auth`):
+  - `POST /check-duplicate`: 로그인 ID 및 닉네임 중복 확인
+  - `POST /wallet-challenge`: 지갑 서명 검증용 일회성 난수 챌린지 발급
+  - `POST /wallet-challenge/verify`: 서명 검증 및 임시 토큰 발급
+  - `POST /signup`: 일반 회원가입 (비밀번호 scrypt 해싱)
+  - `POST /login`: 로그인 및 HTTP-only JWT 쿠키 발급
+  - `POST /logout`: 쿠키 만료를 통한 로그아웃
+  - `GET /me`: 현재 로그인된 사용자 기본 세션 정보 확인
+
+### 2. `betting-events` (예측 이벤트 관리)
+- **책임**: 예측 경기 이벤트의 공개 조회 및 관리자 오프체인 이벤트 생성/체인 제출.
+- **주요 엔드포인트**:
+  - `GET /api/v1/betting-events`: 공개 이벤트 목록 조회 (상태 필터링, 정렬, 페이징)
+  - `GET /api/v1/betting-events/:id`: 이벤트 상세 조회 (선택지별 누적 금액, 실시간 배당률 프로젝션)
+  - `POST /api/v1/admin/betting-events`: 관리자 신규 예측 이벤트 생성 (메타데이터 해시 검증 및 `admin-tx` 체인 전송)
+  - `GET /api/v1/admin/betting-events/pending`: 온체인 트랜잭션 제출 후 인덱서 수신 대기 중인 PENDING 이벤트 목록 조회
+
+### 3. `users` (사용자 프로필)
+- **책임**: 로그인한 사용자의 상세 프로필 및 포인트 잔액 조회.
+- **주요 엔드포인트** (`/api/v1/users`):
+  - `GET /me`: 사용자 프로필, 지갑 주소, 현재 보유 포인트 잔액 조회
+
+---
+
+## 아키텍처 불변식 및 개발 규칙
+
+1. **`no-cross-module-import` (모듈 간 직접 import 금지)**
+   - `modules/auth`에서 `modules/users`를 직접 import하거나 반대로 참조하는 것은 금지됩니다.
+   - 모듈 간 결합을 방지하기 위해 이 규칙은 CI의 `pnpm depcruise`에 의해 엄격히 강제됩니다.
+   - 공통으로 필요한 유틸리티나 엔티티는 `common/` 또는 `@app/shared`를 통하고, 다른 모듈의 데이터를 식별할 때는 오직 **ID**로만 참조합니다.
+
+2. **온체인 원장 쓰기 분리**
+   - 모듈 내부 서비스는 자체 비즈니스 데이터(사용자 계정, 세션, 오프체인 이벤트 메타데이터 등)를 DB에 저장할 수 있습니다.
+   - 그러나 온체인 베팅 결과, 체인 이벤트 프로젝션, 블록체인 거래 원장 등 **체인 유래 데이터는 절대 모듈에서 직접 쓰지 않으며, 오직 `indexer/`만이 DB에 기록합니다.**
+
+3. **응답 봉투 표준 준수**
+   - 모든 컨트롤러는 `common/response/response.envelope.ts` 규약에 맞는 통일된 응답 구조(`{ success: true, data: ... }`)를 반환합니다.

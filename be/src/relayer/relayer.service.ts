@@ -1,3 +1,9 @@
+/**
+ * @file relayer.service.ts
+ * @description 사용자 오프체인 서명 베팅을 배치(TxBatch)로 취합하여 블록체인에 대리 제출하는 릴레이어 서비스.
+ * 만료 처리, 마감 이벤트 강제 플러시, 장기 미채굴 배치 복구 및 배치 편성/제출을 담당한다.
+ */
+
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../common/config/env.schema';
@@ -8,6 +14,9 @@ import {
   type RelayerTxPort,
 } from '../clients/chain/relayer-tx.port';
 
+/**
+ * 릴레이어 1회 틱 처리 결과 통계.
+ */
 export interface ProcessBatchResult {
   expiredCount: number;
   closedEventCount: number;
@@ -20,6 +29,9 @@ export interface ProcessBatchResult {
   failedBatchId: bigint | null;
 }
 
+/**
+ * 릴레이어 핵심 비즈니스 로직 서비스.
+ */
 @Injectable()
 export class RelayerService {
   private readonly logger = new Logger(RelayerService.name);
@@ -55,6 +67,9 @@ export class RelayerService {
    * 3. 마감된 이벤트 잔여 건 즉시 연속 강제 플러시 (drainClosedEventsBatches)
    * 4. 장기 미채굴 SUBMITTED 배치 영수증 점검 및 복구 (recoverStaleSubmittedBatches)
    * 5. 일반 대기 건 편성 조건 검사 및 전송 (planAndSubmitBatch)
+   *
+   * @param now 기준 시각 (기본값: 현재 시각)
+   * @returns 배치 처리 결과 통계 객체
    */
   async processBatches(now: Date = new Date()): Promise<ProcessBatchResult> {
     if (this.isProcessing) {
@@ -106,7 +121,9 @@ export class RelayerService {
   }
 
   /**
-   * 서버 부팅 시 프로세스 크래시 등으로 BUILDING 상태에 멈춘 배치를 해체하고 베팅들을 대기열로 복구한다.
+   * 서버 부팅 시 프로세스 비정상 종료 등으로 BUILDING 상태에 멈춘 배치를 해체하고 베팅들을 대기열로 복구한다.
+   *
+   * @returns 복구된 배치 수
    */
   async recoverBuildingBatchesOnBoot(): Promise<number> {
     const buildingBatches = await this.prisma.txBatch.findMany({
@@ -153,7 +170,11 @@ export class RelayerService {
   }
 
   /**
-   * 영수증 없이 오래 머물러 있는 SUBMITTED 배치를 체인 영수증으로 점검하여 멤풀 드롭/revert 시 복구한다.
+   * 영수증 없이 장기 체류 중인 SUBMITTED 배치를 체인 영수증으로 점검하여 멤풀 드롭/revert 시 복구한다.
+   *
+   * @param now 기준 시각 (기본값: 현재 시각)
+   * @param timeoutMs 장기 미채굴 판단 임계치 (기본값: 180초)
+   * @returns 복구 처리된 배치 수
    */
   async recoverStaleSubmittedBatches(
     now: Date = new Date(),
@@ -224,6 +245,9 @@ export class RelayerService {
 
   /**
    * 배치를 FAILED 로 변경하고 연결된 QUEUED 베팅들의 batchId 를 null 로 복구한다.
+   *
+   * @param batchId 대상 배치 ID
+   * @param failReason 실패 사유
    */
   private async failBatchAndRestoreBets(
     batchId: bigint,
@@ -252,6 +276,9 @@ export class RelayerService {
 
   /**
    * 만료 임박(deadline <= now + margin) 대기 건을 거절(REJECTED)하고 선반영 차감 잔액을 복구한다.
+   *
+   * @param now 기준 시각
+   * @returns 만료 거절된 베팅 건수
    */
   private async expireStaleBets(now: Date): Promise<number> {
     const expiryThreshold = new Date(
@@ -303,6 +330,9 @@ export class RelayerService {
 
   /**
    * 화면 마감 시각(closesAt - CLOSE_MARGIN_SECONDS)에 도달한 OPEN 이벤트를 CLOSED 상태로 전이한다.
+   *
+   * @param now 기준 시각
+   * @returns 전이된 이벤트 건수
    */
   private async closeExpiredEvents(now: Date): Promise<number> {
     const closingThreshold = new Date(
@@ -347,6 +377,8 @@ export class RelayerService {
 
   /**
    * 마감된 이벤트(CLOSED)에 속한 대기 베팅을 조건(건수/시간) 무시하고 0건이 될 때까지 즉시 연속 제출한다 (Drain).
+   *
+   * @returns 강제 배치 제출 결과 통계
    */
   private async drainClosedEventsBatches(): Promise<{
     forcedBatchCount: number;
@@ -409,6 +441,9 @@ export class RelayerService {
 
   /**
    * 열려 있는 이벤트(OPEN)의 대기 베팅을 조회하여 조건에 맞으면 배치를 생성하고 온체인으로 전송한다.
+   *
+   * @param now 기준 시각
+   * @returns 배치 제출 결과 (성공 배치 ID 또는 실패 배치 ID)
    */
   private async planAndSubmitBatch(now: Date): Promise<{
     submittedBatchId: bigint | null;
@@ -473,6 +508,9 @@ export class RelayerService {
 
   /**
    * 베팅 목록으로부터 TxBatch 생성 및 트랜잭션 전송 (실패 시 FAILED 및 롤백)
+   *
+   * @param bets 배치로 묶을 베팅 레코드 목록
+   * @returns 배치 전송 결과
    */
   private async buildAndSubmitBatch(
     bets: Array<{
