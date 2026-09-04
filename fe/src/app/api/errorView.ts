@@ -13,6 +13,12 @@ import { ApiError } from '@/app/api/client'
  */
 export type ErrorView = { message: string; requestId?: string }
 
+/** 같은 입력으로 다시 요청해 볼 수 있는 일시적 오류인지 판별한다. */
+export function isRetryableError(cause: unknown): boolean {
+  if (!(cause instanceof ApiError)) return false
+  return cause.code === 'NETWORK_ERROR' || (cause.status >= 500 && cause.status < 600)
+}
+
 /**
  * `instanceof ApiError` 판별을 한 곳에 모은다.
  *

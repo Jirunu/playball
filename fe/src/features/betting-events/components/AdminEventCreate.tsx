@@ -1,7 +1,7 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
-import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { isRetryableError, toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
@@ -22,6 +22,8 @@ const SECONDARY_LINK =
 
 /** 필드 하나에 오류 문구 하나. 키는 input 의 id 와 같아서 초점 이동에 그대로 쓴다. */
 type FormErrors = Partial<Record<keyof BettingEventForm | 'labels0' | 'labels1', string>>
+
+type SubmitError = ErrorView & { canRetry: boolean }
 
 /** 오류를 이 순서로 훑어 첫 번째 필드에 초점을 준다. 화면 배치 순서와 같다. */
 const FIELD_ORDER = [
@@ -158,7 +160,7 @@ export default function AdminEventCreate() {
   const today = nowLocalMinute().slice(0, 10)
   const [form, setForm] = useState<BettingEventForm>(EMPTY_FORM)
   const [errors, setErrors] = useState<FormErrors>({})
-  const [submitError, setSubmitError] = useState<ErrorView | null>(null)
+  const [submitError, setSubmitError] = useState<SubmitError | null>(null)
   const [created, setCreated] = useState<CreateBettingEventResponse | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const submitLockRef = useRef(false)
@@ -243,7 +245,10 @@ export default function AdminEventCreate() {
       setCreated(result)
     } catch (cause) {
       // 입력값은 그대로 둔다. 다시 채우게 하면 안 된다.
-      setSubmitError(toErrorView(cause, '이벤트를 생성하지 못했습니다.'))
+      setSubmitError({
+        ...toErrorView(cause, '이벤트를 생성하지 못했습니다.'),
+        canRetry: isRetryableError(cause),
+      })
     } finally {
       submitLockRef.current = false
       setIsSubmitting(false)
@@ -570,7 +575,10 @@ export default function AdminEventCreate() {
         </fieldset>
 
         {submitError ? (
-          <div role="alert">
+          <div
+            className="rounded-lg border border-failed bg-failed-bg p-6 text-center"
+            role="alert"
+          >
             <p className="text-body-sm break-words text-failed">{submitError.message}</p>
             {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
             {submitError.requestId === undefined ? null : (
@@ -578,6 +586,15 @@ export default function AdminEventCreate() {
                 오류 번호: {submitError.requestId}
               </p>
             )}
+            {submitError.canRetry ? (
+              <button
+                className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+                disabled={isSubmitting}
+                type="submit"
+              >
+                다시 시도
+              </button>
+            ) : null}
           </div>
         ) : null}
 
