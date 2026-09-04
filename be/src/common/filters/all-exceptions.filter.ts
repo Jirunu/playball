@@ -57,10 +57,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
         ? exception.code
         : (STATUS_FALLBACK_CODE[status] ?? ERROR_CODES.INTERNAL_ERROR);
 
-    // 문구는 AppException 이 실은 것만 내보낸다 — 상태가 아니라 예외 종류로 가른다.
-    // 프레임워크가 만든 예외(라우터 404 의 "Cannot GET ...")는 영문이라 그대로 내보내면
-    // 사용자 화면에 영문이 뜬다. 비워 두면 프론트가 code 로 자기 문구를 고른다.
-    // 일반 Error 도 여기서 함께 걸러져 5xx 내부 메시지가 새지 않는다.
+    // 프레임워크가 만드는 문구는 영문("Cannot GET ...")이라 그대로 내보내면 사용자 화면에
+    // 영문이 뜬다. 비워 두면 클라이언트가 code 로 자기 언어의 문구를 고른다.
     const message =
       exception instanceof AppException ? exception.message : undefined;
 
