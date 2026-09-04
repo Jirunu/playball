@@ -255,6 +255,48 @@ export default function AdminEventCreate() {
       <section className="space-y-6" aria-live="polite">
         <h1 className="text-h1">이벤트 생성 요청을 보냈습니다</h1>
 
+        <div className="rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised">
+          <h2 className="text-h3">입력 내용</h2>
+          <dl className="mt-4 grid grid-cols-2 gap-4">
+            <div className="col-span-2 space-y-1">
+              <dt className="text-body-sm text-n-400">제목</dt>
+              <dd className="text-body-lg break-words font-medium">{form.title}</dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">선택지 1</dt>
+              <dd className="break-words">{form.labels[0]}</dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">선택지 2</dt>
+              <dd className="break-words">{form.labels[1]}</dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">경기 시작</dt>
+              <dd className="tabular-nums">
+                {form.startsAtDate} {form.startsAtTime}
+              </dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">참가 마감</dt>
+              <dd className="tabular-nums">
+                {form.closesAtDate} {form.closesAtTime}
+              </dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">최소 포인트</dt>
+              <dd>
+                <span className="text-metric-sm tabular-nums">{form.minBet}</span> 포인트
+              </dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-body-sm text-n-400">최대 포인트</dt>
+              <dd>
+                <span className="text-metric-sm tabular-nums">{form.maxBet}</span> 포인트
+              </dd>
+            </div>
+          </dl>
+        </div>
+
         <div className="space-y-2 rounded-lg border border-n-100 bg-n-0 p-4">
           <p className="text-body-sm font-medium">트랜잭션 해시</p>
           <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
@@ -264,8 +306,9 @@ export default function AdminEventCreate() {
 
         {/* 생성 직후 목록에 없는 것이 정상이다. 실패로 오해하지 않게 먼저 알린다. */}
         <p className="break-words text-n-400">
-          이벤트는 블록체인에 기록된 뒤 목록에 나타납니다. 반영까지 시간이 걸리므로 목록에 바로
-          보이지 않아도 실패한 것이 아닙니다.
+          생성 응답에는 이벤트 번호가 포함되지 않습니다. 이벤트 번호는 블록체인 기록과 인덱서 반영이
+          끝난 뒤 목록에서 확인할 수 있습니다. 반영까지 시간이 걸리므로 목록에 바로 보이지 않아도
+          실패한 것이 아닙니다.
         </p>
 
         <div className="flex flex-row gap-2">
