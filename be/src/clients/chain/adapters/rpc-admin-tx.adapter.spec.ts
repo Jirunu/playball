@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Interface, type InterfaceAbi } from 'ethers';
-import { ADMIN_FUNCTIONS, mapEthersError } from './rpc-admin-tx.adapter';
+import {
+  ADMIN_FUNCTIONS,
+  TOKEN_FUNCTIONS,
+  mapEthersError,
+} from './rpc-admin-tx.adapter';
 
 // 어댑터는 전체 ABI 를 들고 오지 않고 필요한 함수만 문자열로 선언한다.
 // 그 대가로 "컨트랙트가 바뀌었는데 백엔드는 모르는" 상태가 가능해진다.
@@ -187,5 +191,60 @@ describe('ADMIN_FUNCTIONS 가 커밋된 컨트랙트 ABI 와 일치한다', () =
     //
     // 이 테스트는 그때까지 셀렉터가 살아 있는지만 지킨다.
     expect(committed.getError('NotAdmin()')?.selector).toBe('0x7bfa4b9f');
+  });
+});
+
+// 민팅은 **다른 컨트랙트**다 (S15P21A503-174). 그래서 조각도 대조 대상 ABI 도 위와 다르다.
+// 같은 어댑터가 두 주소를 물고 있으므로, 어느 조각이 어느 컨트랙트의 것인지가 흐려지면
+// 엉뚱한 주소로 트랜잭션을 보내게 된다.
+describe('TOKEN_FUNCTIONS 가 커밋된 PointToken ABI 와 일치한다', () => {
+  const abiPath = join(
+    __dirname,
+    '../../../../../contracts/abi/PointToken.json',
+  );
+
+  const committed = new Interface(
+    JSON.parse(readFileSync(abiPath, 'utf8')) as InterfaceAbi,
+  );
+  const declared = new Interface(TOKEN_FUNCTIONS);
+
+  it('mint 의 셀렉터가 고정값과 같다', () => {
+    // ERC20 확장의 관용 시그니처라 값이 알려져 있다. 인자 타입이 하나만 달라도 바뀐다.
+    expect(declared.getFunction('mint')?.selector).toBe('0x40c10f19');
+    expect(declared.getFunction('mint')?.format('sighash')).toBe(
+      'mint(address,uint256)',
+    );
+  });
+
+  it('mint 의 셀렉터·시그니처·stateMutability 가 컨트랙트와 같다', () => {
+    const declaredFragment = declared.getFunction('mint');
+    const committedFragment = committed.getFunction('mint');
+
+    expect(committedFragment).not.toBeNull();
+    expect(declaredFragment?.selector).toBe(committedFragment?.selector);
+    expect(declaredFragment?.format('sighash')).toBe(
+      committedFragment?.format('sighash'),
+    );
+    // view/pure 로 선언된 함수를 ethers 는 eth_call 로 보낸다 — 셀렉터가 맞아도 전송이 안 된다.
+    expect(declaredFragment?.stateMutability).toBe(
+      committedFragment?.stateMutability,
+    );
+  });
+
+  it('토큰 선언에 mint 하나만 있다', () => {
+    const names: string[] = [];
+    declared.forEachFunction((f) => names.push(f.name));
+
+    // burnFrom 은 onlyMarket 이라 백엔드가 부를 수 없고(컨트랙트가 NotMarket 으로 되돌린다),
+    // 전송·승인은 애초에 백엔드 경로가 아니다. 여기 섞이면 부를 수 없는 함수를 부르게 된다.
+    expect(names).toEqual(['mint']);
+  });
+
+  it('관리자 선언과 토큰 선언이 섞이지 않았다', () => {
+    // 주소가 다르므로 섞이면 엉뚱한 컨트랙트로 트랜잭션이 나간다.
+    const adminDeclared = new Interface(ADMIN_FUNCTIONS);
+
+    expect(adminDeclared.getFunction('mint')).toBeNull();
+    expect(declared.getFunction('createEvent')).toBeNull();
   });
 });

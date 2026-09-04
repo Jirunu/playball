@@ -93,6 +93,11 @@ class FakeAdminTx implements AdminTxPort {
   cancel(): Promise<SentTx> {
     throw new Error('이 스펙은 부르지 않는다');
   }
+
+  // 포인트 민팅(S15P21A503-174)은 같은 포트에 있지만 이벤트 생성 경로와 무관하다.
+  mint(): Promise<SentTx> {
+    throw new Error('이 스펙은 부르지 않는다');
+  }
 }
 
 /** 로컬 기본값과 같은 여유 구간. `.env.example` 이 로컬 15 / Sepolia 60 이다. */

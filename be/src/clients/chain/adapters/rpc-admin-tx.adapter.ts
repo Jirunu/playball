@@ -24,6 +24,15 @@ export const ADMIN_FUNCTIONS = [
   'function cancel(uint256 eventId)',
 ] as const;
 
+/**
+ * PointToken 민터 메서드 ABI 인터페이스 조각 (S15P21A503-174).
+ * ADMIN_FUNCTIONS 와 합치지 않는다 — 컨트랙트 주소가 달라 Contract 인스턴스가 따로여야 하고,
+ * 한 배열로 두면 어느 조각이 어느 주소의 것인지가 코드에서 사라진다.
+ */
+export const TOKEN_FUNCTIONS = [
+  'function mint(address to, uint256 amount)',
+] as const;
+
 /** ethers 컨트랙트 관리자 메서드 타입 바인딩 */
 interface PredictionMarketAdmin {
   createEvent(
@@ -38,6 +47,11 @@ interface PredictionMarketAdmin {
     winningOption: number,
   ): Promise<ContractTransactionResponse>;
   cancel(eventId: bigint): Promise<ContractTransactionResponse>;
+}
+
+/** ethers 컨트랙트 민터 메서드 타입 바인딩 */
+interface PointTokenMinter {
+  mint(to: string, amount: bigint): Promise<ContractTransactionResponse>;
 }
 
 function pick(error: unknown, key: string): string | undefined {
@@ -88,10 +102,12 @@ export class RpcAdminTxAdapter implements AdminTxPort {
 
   private readonly signer: NonceManager;
   private readonly market: PredictionMarketAdmin;
+  private readonly token: PointTokenMinter;
 
   constructor(
     rpcUrl: string,
     marketAddress: string,
+    pointTokenAddress: string,
     privateKey: string,
     private readonly chainId: number,
   ) {
@@ -108,6 +124,14 @@ export class RpcAdminTxAdapter implements AdminTxPort {
       ADMIN_FUNCTIONS,
       this.signer,
     ) as unknown as PredictionMarketAdmin;
+
+    // **같은 signer 를 넘긴다.** 새로 만들면 NonceManager 가 둘이 되어 같은 계정의
+    // 논스를 각자 배정한다 (admin-tx.port.ts 의 `mint` 주석).
+    this.token = new Contract(
+      pointTokenAddress,
+      TOKEN_FUNCTIONS,
+      this.signer,
+    ) as unknown as PointTokenMinter;
   }
 
   /**
@@ -147,6 +171,20 @@ export class RpcAdminTxAdapter implements AdminTxPort {
    */
   cancel(eventId: bigint): Promise<SentTx> {
     return this.send(() => this.market.cancel(eventId));
+  }
+
+  /**
+   * 포인트 발행 트랜잭션을 온체인에 브로드캐스트합니다.
+   *
+   * 대상 컨트랙트는 PointToken 이지만 호출 계정이 관리자 지갑으로 같아 이 어댑터가 함께 맡는다 —
+   * 분리하면 NonceManager 가 둘이 되어 같은 계정의 논스를 다툰다.
+   *
+   * @param to - 발행 대상 지갑 주소 (소문자)
+   * @param amount - 발행량. decimals 0 이라 값이 곧 포인트 수다
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
+  mint(to: string, amount: bigint): Promise<SentTx> {
+    return this.send(() => this.token.mint(to, amount));
   }
 
   /**

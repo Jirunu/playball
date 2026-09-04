@@ -16,12 +16,15 @@ import {
 type AdminCall =
   | { method: 'createEvent'; params: CreateEventParams }
   | { method: 'settle'; eventId: bigint; winningOption: number }
-  | { method: 'cancel'; eventId: bigint };
+  | { method: 'cancel'; eventId: bigint }
+  | { method: 'mint'; to: string; amount: bigint };
 
 /** 트랜잭션 해시가 부여된 기록된 관리자 호출 객체 */
 export type RecordedAdminCall = AdminCall & { txHash: string };
 
 const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
 
 /** BigInt 직렬화를 지원하는 JSON 문자열 변환 유틸리티 */
 function stringify(value: unknown): string {
@@ -92,6 +95,23 @@ export class MockAdminTxAdapter implements AdminTxPort {
    */
   cancel(eventId: bigint): Promise<SentTx> {
     return this.record({ method: 'cancel', eventId });
+  }
+
+  mint(to: string, amount: bigint): Promise<SentTx> {
+    if (!ADDRESS.test(to)) {
+      // 실제 체인은 ABI 인코딩에서 거절한다. 목이 받아주면 잘못된 주소로 초록불이 뜬다
+      // (createEvent 의 metadataHash 검사와 같은 이유).
+      return Promise.reject(
+        new TypeError(`to 는 0x + 40자 hex 여야 합니다: ${to}`),
+      );
+    }
+
+    // 컨트랙트의 `if (to == address(0)) revert ZeroAddress()` 와 같은 규칙이다.
+    if (to.toLowerCase() === ZERO_ADDRESS) {
+      return Promise.reject(new TypeError('to 는 영주소일 수 없습니다'));
+    }
+
+    return this.record({ method: 'mint', to, amount });
   }
 
   private record(call: AdminCall): Promise<SentTx> {

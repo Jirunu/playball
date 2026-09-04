@@ -59,6 +59,25 @@ export interface AdminTxPort {
    * @returns 트랜잭션 브로드캐스트 결과
    */
   cancel(eventId: bigint): Promise<SentTx>;
+
+  /**
+   * 포인트 발행 (S15P21A503-174). 오프체인 결제가 확인된 뒤에만 부른다.
+   *
+   * ## 대상 컨트랙트가 다른데 왜 같은 포트인가
+   *
+   * 위 셋은 `PredictionMarket`, 이것은 `PointToken` 이다. 그래도 나누지 않는 이유는
+   * **부르는 계정이 같기 때문이다** — `PointToken._minter` 는 관리자 주소이고
+   * (`env.schema.ts` 의 `CHAIN_ADMIN_PRIVATE_KEY` 주석), rpc 어댑터는 그 지갑을
+   * `NonceManager` 로 감싸 논스를 순차 배정한다.
+   *
+   * 포트를 새로 만들면 그 `NonceManager` 가 **인스턴스 둘**이 되어 같은 계정의 pending
+   * 논스를 각자 조회하게 된다. 한쪽이 다른 쪽을 대체하는(replacement transaction
+   * underpriced) 사고가 나는데, 그것이 `NonceManager` 를 쓴 이유 자체다.
+   *
+   * @param to 받을 지갑. **소문자 주소**를 넘긴다 (`users.walletAddress` 규칙).
+   * @param amount 발행량. `decimals = 0` 이라 값이 곧 포인트 수다 (1:1 고정 환율).
+   */
+  mint(to: string, amount: bigint): Promise<SentTx>;
 }
 
 /**

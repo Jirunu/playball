@@ -14,6 +14,7 @@ import { HealthController } from './common/health/health.controller';
 import { PrismaModule } from './common/prisma/prisma.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BettingEventsModule } from './modules/betting-events/betting-events.module';
+import { PointTransactionsModule } from './modules/point-transactions/point-transactions.module';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { UsersModule } from './modules/users/users.module';
 import { RelayerModule } from './relayer/relayer.module';
@@ -23,6 +24,7 @@ import { RelayerModule } from './relayer/relayer.module';
     AuthModule,
     UsersModule,
     BettingEventsModule,
+    PointTransactionsModule,
     IndexerModule,
     RelayerModule,
     PrismaModule,

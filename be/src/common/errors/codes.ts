@@ -44,8 +44,17 @@ export const ERROR_CODES = {
   EVENT_METADATA_DUPLICATED: 'EVENT_METADATA_DUPLICATED',
   /** 스마트 컨트랙트 실행 조건 위반으로 트랜잭션이 revert됨 (4xx) */
   EVENT_CHAIN_REJECTED: 'EVENT_CHAIN_REJECTED',
-  /** RPC 노드 통신 장애, 가스비 부족 등으로 체인 전송 실패 (5xx) */
+  /**
+   * RPC 노드 통신 장애, 가스비 부족 등으로 체인 전송 실패 (5xx).
+   * 도메인 접두사를 두지 않는다 — 포인트 충전(S15P21A503-174)도 같은 코드를 재사용한다.
+   */
   CHAIN_SEND_FAILED: 'CHAIN_SEND_FAILED',
+
+  // ── 포인트 충전 도메인 ──
+  /** 동일한 결제 요청 식별자로 이미 처리된 충전 (409). 판정은 point_transactions.paymentId UNIQUE 가 한다 */
+  CHARGE_PAYMENT_DUPLICATED: 'CHARGE_PAYMENT_DUPLICATED',
+  /** 민팅 트랜잭션이 체인에서 revert 됨 (4xx). 브로드캐스트 전에 걸리므로 원장 줄은 FAILED 로 확정된다 */
+  CHARGE_CHAIN_REJECTED: 'CHARGE_CHAIN_REJECTED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

@@ -1,0 +1,81 @@
+import { Body, Controller, Post } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import { CurrentUser } from '../../common/auth/current-user.decorator';
+import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
+import { CreateChargeRequestDto } from './dto/create-charge.request.dto';
+import { CreateChargeResponseDto } from './dto/create-charge.response.dto';
+import { PointTransactionsService } from './point-transactions.service';
+
+@ApiTags('point-transactions')
+// 전역 프리픽스와 합쳐져 `/api/v1/point-transactions` 가 된다.
+// 행위를 하위 리소스로 명사화하는 것은 API 컨벤션 §1 이 정했고(`/charges`, 동사 URL 금지),
+// 프론트도 이 경로를 전제로 만들고 있다(S15P21A503-287).
+//
+// 인출(`POST /point-transactions/withdrawals`, S15P21A503-198)이 이 컨트롤러에 얹힌다.
+@Controller('point-transactions')
+export class PointTransactionsController {
+  constructor(
+    private readonly pointTransactionsService: PointTransactionsService,
+  ) {}
+
+  /**
+   * 포인트 충전 (Slice 1.0.1 ~ 1.0.4).
+   *
+   * 결제 결과를 원장에 남기고, 성공이면 바인딩 지갑으로 민팅을 요청한 뒤 **즉시 응답한다.**
+   * 잔액 반영은 인덱서가 민팅 로그를 읽는 시점이다(S15P21A503-175).
+   *
+   * ## `@Public()` 을 붙이지 않는 것이 인증이다
+   *
+   * 전역 가드(`JwtAuthGuard`)가 모든 라우트 앞에 서 있어서, 아무것도 안 하면 인증이
+   * 걸린다(S15P21A503-171). 슬라이스 1.0.1 의 *"로그인한 사용자만 충전할 수 있다"* 가
+   * 검사가 아니라 구조로 지켜진다.
+   *
+   * ## 남의 지갑으로 민팅할 수 없다
+   *
+   * 요청 본문에 지갑 주소가 없다. 대상은 `@CurrentUser()` 가 준 토큰 주인의 바인딩
+   * 지갑뿐이라, 주소를 받았다면 매번 필요했을 소유권 검사가 아예 없어진다.
+   */
+  @Post('charges')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '포인트 충전',
+    description:
+      '모킹 결제 결과를 원장에 기록하고, 성공이면 바인딩 지갑으로 민팅을 요청한다. ' +
+      '**거절도 201 이다** — 요청은 정상 처리됐고 원장 줄이 만들어지며, 성공/거절은 `status` 로 구분한다. ' +
+      '**응답에 잔액이 없다** — 결제 성공으로는 잔액이 늘지 않고, 민팅 확정 로그가 도착해야 는다. ' +
+      '갱신된 잔액은 `GET /api/v1/me` 를 다시 읽는다.',
+  })
+  @ApiEnvelope(CreateChargeResponseDto, {
+    status: 201,
+    description:
+      '기록 완료. `status` 가 `PAID` 면 민팅을 보낸 것이고 `FAILED` 면 결제가 거절된 것이다. ' +
+      '**체결 여부는 이 응답이 보장하지 않는다**',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '입력값이 올바르지 않다(VALIDATION_FAILED). 금액이 양의 정수 문자열이 아니거나, ' +
+      '`paymentResult` 가 `SUCCESS`·`REJECTED` 가 아니거나, 정의되지 않은 파라미터를 보낸 경우다',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    409,
+    '같은 `paymentId` 로 이미 처리된 결제다(CHARGE_PAYMENT_DUPLICATED). ' +
+      '**앞선 요청의 결과가 그대로 유지되며 포인트가 두 번 지급되지 않는다**',
+  )
+  @ApiErrorEnvelope(
+    422,
+    '체인이 민팅을 거절했다(CHARGE_CHAIN_REJECTED). 전송 전에 걸린 것이라 원장 줄은 `FAILED` 로 남는다',
+  )
+  @ApiErrorEnvelope(
+    502,
+    '체인에 보내지 못했다(CHAIN_SEND_FAILED). **갔는지 알 수 없어 원장 줄은 `PAID` 로 남는다** — ' +
+      '실제로 갔다면 인덱서가 결합하고, 아니면 확정되지 않은 충전 건 조회에 나타난다',
+  )
+  createCharge(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() request: CreateChargeRequestDto,
+  ): Promise<CreateChargeResponseDto> {
+    return this.pointTransactionsService.createCharge(user, request);
+  }
+}
