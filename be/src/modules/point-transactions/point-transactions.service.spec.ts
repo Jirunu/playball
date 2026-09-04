@@ -92,6 +92,7 @@ type Mocks = {
   adminTx: FakeAdminTx;
   create: jest.Mock;
   update: jest.Mock;
+  findFirst: jest.Mock;
 };
 
 function createService(): Mocks {
@@ -104,8 +105,10 @@ function createService(): Mocks {
       }),
   );
   const update = jest.fn().mockResolvedValue({ id: 1n });
+  // 기본값은 "그런 줄 없음". 찾아야 하는 테스트가 각자 채운다.
+  const findFirst = jest.fn().mockResolvedValue(null);
   const prisma = {
-    pointTransaction: { create, update },
+    pointTransaction: { create, update, findFirst },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
 
@@ -114,6 +117,7 @@ function createService(): Mocks {
     adminTx,
     create,
     update,
+    findFirst,
   };
 }
 
@@ -366,5 +370,141 @@ describe('PointTransactionsService.createCharge — 민팅 전송 실패', () =>
     await expect(service.createCharge(USER, request())).rejects.toMatchObject({
       code: ERROR_CODES.CHARGE_CHAIN_REJECTED,
     });
+  });
+});
+
+/**
+ * 충전 건 단건 조회 (S15P21A503-277).
+ *
+ * 화면이 "충전 완료" 를 말할 수 있는 근거가 이 응답 하나다. 그래서 여기서 보는 것은
+ * **원장에 있는 것을 그대로 옮기는가**와 **남의 줄을 못 읽게 막는가** 둘이다.
+ */
+describe('PointTransactionsService.getCharge', () => {
+  const CREATED_AT = new Date('2026-09-04T08:41:12.482Z');
+
+  function row(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 42n,
+      status: 'PAID',
+      amount: 10000n,
+      createdAt: CREATED_AT,
+      chainId: 31337,
+      txHash: TX_HASH,
+      failReason: null,
+      ...overrides,
+    };
+  }
+
+  it('소유자·방향까지 where 로 좁혀서 한 번에 찾는다', async () => {
+    const { service, findFirst } = createService();
+    findFirst.mockResolvedValue(row());
+
+    await service.getCharge(USER, 42n);
+
+    // 소유자 검사를 조회 뒤 분기로 하면 "없는 줄" 과 "남의 줄" 이 갈라져 404/403 이
+    // 나뉘고, 그 차이가 남의 결제 존재 여부를 알려준다. where 에 함께 넣어 구분이
+    // 애초에 생기지 않게 한다.
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 42n, userId: 7n, direction: 'CHARGE' },
+      }),
+    );
+  });
+
+  it.each(['PAID', 'COMPLETED', 'FAILED'])(
+    '%s 를 저장값 그대로 돌려준다',
+    async (status) => {
+      const { service, findFirst } = createService();
+      findFirst.mockResolvedValue(row({ status }));
+
+      // 조회 시점 판정을 하지 않는 것이 이 API 의 계약이다 — 화면이 보는 상태와
+      // 원장이 가진 상태가 갈라지면 안 된다(S15P21A503-289).
+      await expect(service.getCharge(USER, 42n)).resolves.toMatchObject({
+        status,
+      });
+    },
+  );
+
+  it('BigInt 를 문자열로, 시각을 ISO 8601 로 옮긴다', async () => {
+    const { service, findFirst } = createService();
+    findFirst.mockResolvedValue(row());
+
+    await expect(service.getCharge(USER, 42n)).resolves.toEqual({
+      id: '42',
+      status: 'PAID',
+      amount: '10000',
+      createdAt: '2026-09-04T08:41:12.482Z',
+      chainId: 31337,
+      txHash: TX_HASH,
+      failReason: null,
+    });
+  });
+
+  it('🔴 txHash 가 NULL 인 줄도 그대로 돌려준다', async () => {
+    const { service, findFirst } = createService();
+    findFirst.mockResolvedValue(row({ chainId: null, txHash: null }));
+
+    // NULL 은 "안 보냈다" 가 아니라 "보냈는지 모른다" 다. 숨기거나 빈 문자열로 바꾸면
+    // 복구가 필요한 줄과 정상 대기 줄을 구분할 수 없게 된다(S15P21A503-174).
+    await expect(service.getCharge(USER, 42n)).resolves.toMatchObject({
+      status: 'PAID',
+      chainId: null,
+      txHash: null,
+    });
+  });
+
+  it('FAILED 줄은 사유를 함께 돌려준다', async () => {
+    const { service, findFirst } = createService();
+    findFirst.mockResolvedValue(
+      row({
+        status: 'FAILED',
+        chainId: null,
+        txHash: null,
+        failReason: '카드 한도 초과',
+      }),
+    );
+
+    await expect(service.getCharge(USER, 42n)).resolves.toMatchObject({
+      status: 'FAILED',
+      failReason: '카드 한도 초과',
+    });
+  });
+
+  it('짝이 없으면 404 다 — 남의 줄도 없는 줄도 똑같이', async () => {
+    const { service } = createService();
+
+    // findFirst 기본값이 null 이다. where 가 소유자·방향을 이미 걸렀으므로 서비스는
+    // "왜 없는지" 를 알지 못하고, 그래서 응답이 갈라질 수 없다.
+    await expect(service.getCharge(USER, 999n)).rejects.toMatchObject({
+      code: ERROR_CODES.NOT_FOUND,
+      status: HttpStatus.NOT_FOUND,
+    });
+  });
+});
+
+describe('PointTransactionsService.getCharge — id 범위', () => {
+  it('int64 를 넘는 id 는 조회 없이 404 다', async () => {
+    const { service, findFirst } = createService();
+
+    await expect(
+      service.getCharge(USER, 99999999999999999999n),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.NOT_FOUND,
+      status: HttpStatus.NOT_FOUND,
+    });
+
+    // DB 까지 가면 BIGINT 범위 초과로 드라이버가 던지고 500 이 나간다.
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  it('경계값(int64 최댓값)은 정상 조회한다', async () => {
+    const { service, findFirst } = createService();
+
+    // 경계에서 한 칸 어긋나면 실재할 수 있는 줄이 영영 404 가 된다.
+    await expect(
+      service.getCharge(USER, 9223372036854775807n),
+    ).rejects.toMatchObject({ code: ERROR_CODES.NOT_FOUND });
+
+    expect(findFirst).toHaveBeenCalled();
   });
 });

@@ -1,8 +1,10 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
+import { ChargeDetailResponseDto } from './dto/charge-detail.response.dto';
+import { ChargeIdParamDto } from './dto/charge-id.param.dto';
 import { CreateChargeRequestDto } from './dto/create-charge.request.dto';
 import { CreateChargeResponseDto } from './dto/create-charge.response.dto';
 import { PointTransactionsService } from './point-transactions.service';
@@ -77,5 +79,48 @@ export class PointTransactionsController {
     @Body() request: CreateChargeRequestDto,
   ): Promise<CreateChargeResponseDto> {
     return this.pointTransactionsService.createCharge(user, request);
+  }
+
+  /**
+   * 충전 건 단건 조회 (S15P21A503-277).
+   *
+   * `POST charges` 가 돌려준 `id` 로 그 줄의 현재 상태를 다시 읽는다. **충전 신청과 민팅
+   * 확정 사이를 화면이 알아내는 유일한 수단이다.**
+   *
+   * 목록이 아니라 단건인 이유: 미확정 목록에는 `COMPLETED` 도 `FAILED` 도 들어가지 않아
+   * **완료와 실패가 똑같이 "사라짐" 으로 보인다.** 그러면 민팅이 실패한 결제에도 완료
+   * 화면이 뜬다.
+   */
+  @Get('charges/:id')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '충전 건 조회',
+    description:
+      '충전 원장 줄 하나의 현재 상태를 돌려준다. **`POST charges` 이후 확정 여부를 확인하는 경로다.** ' +
+      '`PAID` 는 처리 중, `COMPLETED` 는 민팅 확정(이때 `GET /api/v1/me` 로 잔액을 다시 읽는다), ' +
+      '`FAILED` 는 실패다. **응답에 잔액이 없다** — 잔액의 정본은 `GET /api/v1/me` 다.\n\n' +
+      '**폴링 안내.** 확정 반영은 인덱서 주기(`INDEXER_POLL_MS`, 기본 3000ms)에 묶여 있어 ' +
+      '그보다 빨리 물어봐도 더 일찍 알 수 없다 — **2~3초 간격을 권한다.** 민팅 전송이 실제로 ' +
+      '나가지 않은 경우 `PAID` 가 풀리지 않으므로 **호출 상한을 두어야 한다.** 상한에 닿아도 ' +
+      '실패로 단정하지 말고 "처리 지연" 으로 표시한다 — 복구 루틴이 나중에 살려낼 수 있는 건이다.',
+  })
+  @ApiEnvelope(ChargeDetailResponseDto, {
+    description: '조회 성공. `status` 는 원장 저장값 그대로다',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '`id` 가 앞자리 0 없는 양의 정수가 아니다(VALIDATION_FAILED)',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    404,
+    '그런 충전 건이 없다(NOT_FOUND). **남의 건을 요청한 경우도 같은 404 다** — ' +
+      '403 으로 구분하면 남의 결제가 존재한다는 사실이 새어 나간다',
+  )
+  getCharge(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param() params: ChargeIdParamDto,
+  ): Promise<ChargeDetailResponseDto> {
+    return this.pointTransactionsService.getCharge(user, BigInt(params.id));
   }
 }
