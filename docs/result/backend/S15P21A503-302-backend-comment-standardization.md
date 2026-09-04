@@ -9,7 +9,7 @@
 | **담당 파트** | 백엔드 (BE) |
 | **완료일** | 2026-09-04 |
 | **브랜치** | `refactor/S15P21A503-302-backend-comment-standardization` |
-| **MR** | 생성 예정 |
+| **MR** | [!196](https://lab.ssafy.com/s15-blockchain-pred-sub1/S15P21A503/-/merge_requests/196) |
 
 ---
 
