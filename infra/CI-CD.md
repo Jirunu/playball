@@ -178,8 +178,7 @@ schema drift 검사, integration/e2e 테스트를 실행하며 Pipeline 결과�
 3. **SCM**은 Git, Repository URL은 이 저장소, Credentials는 읽기 권한이 있는 GitLab
    credential을 선택한다.
 4. **Branches to build**는 `*/develop`으로 둔다. 이는 Jenkinsfile을 읽는 기준이다. Webhook
-   실행에서는 Jenkinsfile이 `gitlabSourceBranch` 또는 `gitlabBranch`를 사용해 실제 소스
-   브랜치를 명시적으로 다시 checkout한다.
+   실행에서는 Jenkinsfile이 GitLab 이벤트의 정확한 SHA로 소스를 다시 checkout한다.
 5. 아래 표의 Script Path를 입력한다.
 
 | 권장 Job 이름 | Script Path | GitLab webhook |
@@ -193,6 +192,35 @@ schema drift 검사, integration/e2e 테스트를 실행하며 Pipeline 결과�
 parameter로 만들지 않는다. 일반 Pipeline에서는 같은 이름의 parameter가 webhook 값을
 덮어써 변경 감지와 checkout을 잘못 만들 수 있다.
 
+### 순차 실행과 커밋 고정
+
+네 파트 CI는 `disableConcurrentBuilds()`로 같은 Job의 기존 실행이 끝날 때까지 대기한다.
+다른 파트 Job은 병렬 실행할 수 있다. 이전 실행을 취소하는 `abortPrevious`는 사용하지 않는다.
+단, Jenkins의 큐 이벤트 병합이나 webhook 전달 자체까지 보장하는 설정은 아니다.
+
+`Resolve Commit`은 `currentBuild.getBuildCauses`의 GitLab 원본 이벤트 데이터를 사용한다.
+환경변수나 수동 파라미터로 webhook SHA를 덮어쓰지 않는다.
+
+| 실행 | SHA 출처 | 자동 dev CD |
+|---|---|---|
+| Push | GitLab cause `data.after` (`gitlabAfter`에 해당) | develop의 FE/BE 검증 성공·변경 감지 시 |
+| MR | GitLab cause `data.lastCommit` (`gitlabMergeRequestLastCommit`에 해당) | 없음 |
+| 수동 | `CI_COMMIT_SHA` 파라미터 | 없음 |
+
+이 Job의 checkout 저장소와 상태 보고 대상은 GitLab 프로젝트 `1444105`로 제한한다.
+다른 프로젝트의 fork MR, tag 이벤트, 원인을 알 수 없는 자동 실행은 거부한다.
+SHA가 없거나 40자리 hexadecimal이 아니거나 전부 0이면 검증 전에 실패한다.
+커밋을 가져올 수 없거나 checkout HEAD가 요청 SHA와 다르더라도 실패하며,
+브랜치 최신 HEAD로 대체하지 않는다. 대기 중 브랜치가 갱신돼도 최초 요청 SHA를 유지한다.
+
+수동 실행은 **Build with Parameters → CI_COMMIT_SHA**에 검증할 40자리 SHA를 입력한다.
+파라미터가 아직 없으면 **Build Now**로 한 번 로드한다. 최초 빈 SHA 실행은 의도적으로
+실패할 수 있다. 수동 실행도 해당 SHA에 CI 상태를 기록하므로 승인된 저장소 커밋만 입력한다.
+
+이 변경은 수정된 Jenkinsfile이 Job에 로드된 이후 적용된다. 배포 시 기존 실행이 끝난 뒤
+새 설정을 로드하고, `Superseded by` 대신 큐 대기가 발생하는지 확인한다.
+SHA 고정은 소스 커밋 검증이며 최신 develop과 합쳐질 결과의 사전 검증은 아니다.
+
 ### 변경 경로 감지
 
 GitLab webhook이 네 CI Job을 모두 시작한 뒤 `infra/jenkins/has-changes.sh`가 담당 경로를
@@ -202,7 +230,7 @@ GitLab webhook이 네 CI Job을 모두 시작한 뒤 `infra/jenkins/has-changes.
 - push: 유효한 `gitlabBefore`와 현재 HEAD의 차이
 - 그 외 자동 실행: `GIT_PREVIOUS_SUCCESSFUL_COMMIT`, 없으면 `HEAD^`
 - 기준 commit을 찾지 못함: 누락 방지를 위해 실행
-- Jenkins UI의 **Build Now**: 변경 감지를 생략하고 해당 파트 검증 전체 실행
+- Jenkins UI의 **Build with Parameters**: SHA 입력 후 변경 감지를 생략하고 해당 파트 검증 전체 실행
 
 공용 CI 파일인 `infra/jenkins/Dockerfile`, `has-changes.sh`, `run-ci.sh`가 바뀌면 네 파트를
 모두 실행한다. `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` 변경은 적용되는
@@ -233,7 +261,7 @@ https://<jenkins-domain>/project/pred-block-contracts-ci
 ```
 
 `/job/<name>/build`나 `/buildWithParameters` URL은 GitLab plugin을 우회하므로 사용하지 않는다.
-GitLab의 webhook Test를 실행한 뒤 Jenkins Console Output에서 `gitlabSourceBranch` checkout과
+GitLab의 webhook Test를 실행한 뒤 Jenkins Console Output에서 `Requested CI commit`, `Verified checkout`과
 `Change detection base`를 확인한다. 한 파트만 바꾼 MR에서도 네 Job은 시작되며, 관련 없는
 세 Job은 성공 상태로 Verify stage를 skip해야 한다.
 
@@ -244,8 +272,10 @@ Webhook Secret은 GitLab이 Jenkins Job을 시작할 때 사용한다. 반대 �
 저장소 clone credential도 이 둘과 용도가 다르다. 각 Pipeline Job에서 올바른 GitLab
 connection을 선택하고 **Test Connection**이 성공하는지 먼저 확인한다.
 
-파트별 CI Jenkinsfile은 checkout 후 다음 이름으로 `running`을 보고하고, Pipeline의 최종
-결과를 GitLab Commit Status로 갱신한다.
+파트별 CI는 `Run CI`를 `gitlabCommitStatus`로 감싸 프로젝트 ID와 요청 SHA를 명시한다.
+checkout 전에 해당 SHA에 `running`을 보고하고, checkout·검증·CD 예약의 성공/예외 결과를
+같은 SHA에 기록한다. SHA 확인 이전 실패는 이전 workspace의 커밋에 상태를 기록하지 않는다.
+기존 `updateGitlabCommitStatus` 자동 대상 추론과 중복 보고는 제거했다.
 
 | Job | GitLab status name | 성공 | 실패·unstable | 중단 |
 |---|---|---|---|---|
@@ -257,6 +287,19 @@ connection을 선택하고 **Test Connection**이 성공하는지 먼저 확인�
 담당 경로 변경이 없어 `Verify`가 skip된 Job도 Pipeline은 정상 성공이므로 `success`를 보낸다.
 MR에서는 네 status가 모두 표시되는지 확인한다. Jenkinsfile 자체는 일반 Pipeline Job의
 `*/develop`에서 먼저 읽으므로 이 상태 보고 기능은 `develop` 머지 후 첫 Webhook부터 적용된다.
+
+플러그인의 상태 API 오류는 Jenkins Console에만 기록되고 빌드가 계속될 수 있으므로,
+Jenkins 성공 표시만으로 GitLab 상태 보고 성공까지 판단하지 않는다. 기존 HTTP 400 문제의
+해결 여부는 실제 SHA의 external status를 조회해 별도 확인한다.
+
+로컬 정책 회귀 검사: `groovy infra/jenkins/test-ci-policy.groovy` (Groovy 4).
+실제 Jenkinsfile의 SHA 선택·검증·checkout·CD 조건 코드를 실행하며, Jenkins 플러그인과
+큐 스케줄러는 모의 검사 범위에 포함되지 않는다. 운영에서는 플러그인 버전과 Pipeline
+Syntax에서 `gitlabCommitStatus.builds.projectId/revisionHash` 지원을 확인하고,
+서로 다른 브랜치의 연속 push와 동일 브랜치 A/B push로 SHA 일치·순차 대기를 검증한다.
+
+구현 근거: [GitLab Pipeline steps](https://www.jenkins.io/doc/pipeline/steps/gitlab-plugin/),
+[GitLab cause 데이터](https://github.com/jenkinsci/gitlab-plugin/blob/master/src/main/java/com/dabsquared/gitlabjenkins/cause/CauseData.java).
 
 GitLab CI pipeline은 생성되지 않으므로 MR의 병합 조건은 Jenkins가 보고하는 `fe-ci`, `be-ci`,
 `ai-ci`, `contracts-ci` external status를 기준으로 확인한다. 저장소의 **Pipelines must succeed**

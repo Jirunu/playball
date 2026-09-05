@@ -1,16 +1,62 @@
 pipeline {
   agent any
-  options { skipDefaultCheckout(true); disableConcurrentBuilds(abortPrevious: true); timestamps(); timeout(time: 20, unit: 'MINUTES') }
+  options { skipDefaultCheckout(true); disableConcurrentBuilds(); timestamps(); timeout(time: 20, unit: 'MINUTES') }
+  parameters {
+    string(name: 'CI_COMMIT_SHA', defaultValue: '', trim: true, description: '수동 CI에서 검증할 40자리 commit SHA (Webhook은 이벤트 SHA 사용)')
+  }
   stages {
-    stage('Checkout Source') { steps { deleteDir(); script {
-      def sourceBranch = env.gitlabSourceBranch ?: env.gitlabBranch
-      if (sourceBranch) {
-        checkout([$class: 'GitSCM', branches: [[name: "*/${sourceBranch}"]], userRemoteConfigs: scm.userRemoteConfigs])
+    stage('Resolve Commit') { steps { script {
+      def hooks = currentBuild.getBuildCauses('com.dabsquared.gitlabjenkins.cause.GitLabWebHookCause')
+      def manual = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
+      def requestedCommit
+      env.CI_IS_PUSH = 'false'
+      env.CI_SOURCE_BRANCH = ''
+      if (hooks.size() == 1) {
+        def event = hooks[0].data
+        // 이 Job의 SCM과 상태 보고 대상은 동일 프로젝트로 제한한다. Fork MR은 지원하지 않는다.
+        if (event.sourceProjectId?.toString() != '1444105') {
+          error('CI only accepts events from GitLab project 1444105.')
+        }
+        if (event.actionType == 'PUSH') {
+          requestedCommit = event.after
+          env.CI_IS_PUSH = 'true'
+        } else if (event.actionType == 'MERGE') {
+          requestedCommit = event.lastCommit
+        } else {
+          error('Unsupported GitLab event. Only push and merge request events are allowed.')
+        }
+        env.CI_SOURCE_BRANCH = event.sourceBranch ?: event.branch ?: ''
+      } else if (hooks.isEmpty() && manual) {
+        requestedCommit = params.CI_COMMIT_SHA
       } else {
-        checkout scm
+        error('CI requires one GitLab webhook event or a manual build with CI_COMMIT_SHA.')
       }
+      def commit = requestedCommit?.trim()?.toLowerCase()
+      if (!(commit ==~ /[0-9a-f]{40}/) || commit == '0000000000000000000000000000000000000000') {
+        error('CI requires a non-zero 40-character commit SHA; branch HEAD fallback is disabled.')
+      }
+      env.CI_COMMIT = commit
+      echo "Requested CI commit: ${env.CI_COMMIT}"
     } } }
-    stage('Report Running') { steps { updateGitlabCommitStatus name: 'fe-ci', state: 'running' } }
+    stage('Run CI') {
+      options {
+        gitlabCommitStatus(name: 'fe-ci', builds: [[projectId: '1444105', revisionHash: env.CI_COMMIT]])
+      }
+      stages {
+    stage('Checkout Source') { steps { deleteDir(); script {
+      checkout([
+        $class: 'GitSCM',
+        branches: [[name: env.CI_COMMIT]],
+        extensions: [[$class: 'CloneOption', shallow: false, noTags: false]],
+        userRemoteConfigs: scm.userRemoteConfigs,
+      ])
+      def actualCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim().toLowerCase()
+      if (actualCommit != env.CI_COMMIT) {
+        error('Checkout SHA does not match the requested CI commit.')
+      }
+      env.GIT_COMMIT = actualCommit
+      echo "Verified checkout: ${actualCommit}"
+    } } }
     stage('Check Changes') { steps { script {
       env.PART_CHANGED = 'true'
       if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
@@ -21,15 +67,14 @@ pipeline {
     stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-ci.sh fe' } }
     stage('Trigger Dev CD') {
       when { expression {
-        def sourceBranch = env.gitlabSourceBranch ?: env.gitlabBranch
         def isManualBuild = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
         def mergeRequestIid = env.gitlabMergeRequestIid?.trim()
-        !isManualBuild && !mergeRequestIid && sourceBranch == 'develop' && env.PART_CHANGED == 'true'
+        !isManualBuild && !mergeRequestIid && env.CI_IS_PUSH == 'true' && env.CI_SOURCE_BRANCH == 'develop' && env.PART_CHANGED == 'true'
       } }
       steps { script {
         def verifiedCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim().toLowerCase()
-        if (!(verifiedCommit ==~ /[0-9a-f]{40}/)) {
-          error('Verified commit must be a full 40-character commit SHA.')
+        if (verifiedCommit != env.CI_COMMIT) {
+          error('CD commit must match the requested CI commit.')
         }
         build job: 'A503-fe-cd', parameters: [
           string(name: 'DEPLOY_BRANCH', value: 'develop'),
@@ -37,11 +82,10 @@ pipeline {
         ], wait: false
       } }
     }
-  }
-  post {
-    success { updateGitlabCommitStatus name: 'fe-ci', state: 'success' }
-    failure { updateGitlabCommitStatus name: 'fe-ci', state: 'failed' }
-    unstable { updateGitlabCommitStatus name: 'fe-ci', state: 'failed' }
-    aborted { updateGitlabCommitStatus name: 'fe-ci', state: 'canceled' }
+      }
+      post {
+        unstable { error('CI verification is unstable; reporting failure for the requested commit.') }
+      }
+    }
   }
 }
