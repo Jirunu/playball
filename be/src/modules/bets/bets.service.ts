@@ -1,0 +1,574 @@
+/**
+ * @file 베팅 접수 서비스
+ * @description 서명할 문서를 발급하고, 서명된 요청을 받아 포인트를 선반영 차감하며 대기열에 넣는다.
+ * 차감과 접수를 한 트랜잭션으로 확정하고, 접수 시점에 1인 1이벤트·금액 범위를 검증한다.
+ */
+
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  BET_STATUSES,
+  BETTING_EVENT_STATUSES,
+  issueNonce,
+  type BetSignaturePayload,
+  type Eip712Domain,
+} from '@app/shared';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import { MAX_BIGINT } from '../../common/bigint-range';
+import type { Env } from '../../common/config/env.schema';
+import { AppException } from '../../common/errors/app.exception';
+import { ERROR_CODES } from '../../common/errors/codes';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { Prisma } from '../../generated/prisma/client';
+import {
+  buildBetDomain,
+  buildSigningPayload,
+  recoverBetSigner,
+} from './bet-signature';
+import type { CreateBetIntentRequestDto } from './dto/create-bet-intent.request.dto';
+import type { CreateBetIntentResponseDto } from './dto/create-bet-intent.response.dto';
+import type { CreateBetRequestDto } from './dto/create-bet.request.dto';
+import type { CreateBetResponseDto } from './dto/create-bet.response.dto';
+
+const QUEUED = BET_STATUSES[0];
+const OPEN = BETTING_EVENT_STATUSES[0];
+
+/**
+ * 발급하는 서명의 유효 기간(초).
+ *
+ * **상한이 필요한 이유는 잔액이 묶이기 때문이다.** 접수는 포인트를 먼저 깎는다. 배치가
+ * 계속 실패하면 그 건은 `QUEUED` 로 남는데, 릴레이어가 되돌려 주는 시점은 `deadline` 이
+ * 임박했을 때다(`relayer.service.ts` 의 `expireStaleBets`). 만료가 멀수록 **깎인 포인트가
+ * 오래 묶인다.**
+ *
+ * 환경변수로 빼지 않는다 — 환경마다 달라야 할 이유가 없고, 요청받지 않은 설정 옵션을
+ * 만들지 않는다(CLAUDE.md §2-2). 배치는 정상적으로는 수 초 안에 나간다
+ * (`RELAYER_MAX_WAIT_MS` 기본 5000ms).
+ */
+const SIGNATURE_TTL_SECONDS = 600;
+
+/** 베팅 가능 여부를 판정하는 데 필요한 이벤트 정보. */
+type BetEventRow = {
+  id: bigint;
+  chainEventId: string;
+  status: string;
+  closesAt: Date;
+  minBet: bigint;
+  maxBet: bigint;
+  options: { optionIndex: number }[];
+};
+
+/**
+ * 베팅 접수 서비스.
+ */
+@Injectable()
+export class BetsService {
+  /** 화면 마감 여유(초). 화면 마감 = `closesAt` − 이 값. */
+  private readonly closeMarginSeconds: number;
+
+  /** 릴레이어가 만료로 판정하는 여유(초). 이보다 임박한 서명은 받아도 곧 거절된다. */
+  private readonly expiryMarginSeconds: number;
+
+  /** 서명 도메인. 배포마다 바뀌지 않으므로 기동 시 한 번 만든다. */
+  private readonly domain: Eip712Domain;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    config: ConfigService<Env, true>,
+  ) {
+    this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
+      infer: true,
+    });
+    this.expiryMarginSeconds = config.get('RELAYER_EXPIRY_MARGIN_SECONDS', {
+      infer: true,
+    });
+    this.domain = buildBetDomain(
+      config.get('CHAIN_ID', { infer: true }),
+      config.get('CHAIN_MARKET_ADDRESS', { infer: true }),
+    );
+  }
+
+  /**
+   * 서명할 문서를 발급한다 (Slice 1.4.1).
+   *
+   * **DB 에 아무것도 쓰지 않는다.** 논스가 영속화되는 지점은 {@link createBet} 의 트랜잭션
+   * 하나뿐이다. 발급용 저장소를 두면 쓰이지 않은 논스를 청소해야 하고, 차감과 논스 저장이
+   * 서로 다른 트랜잭션으로 갈라진다 — 완료 기준 ②가 금지하는 상태다.
+   *
+   * 여기서 도는 검사는 **헛서명을 막기 위한 빠른 실패**다. 사용자가 지갑 창을 띄우고 승인한
+   * 뒤에 400 을 받는 것보다, 그 전에 막는 편이 낫다. 진짜 판정은 접수와 체인이 한다.
+   *
+   * @param user 베팅하는 사용자
+   * @param request 대상 이벤트·선택지·금액
+   * @returns 지갑에 그대로 넘길 수 있는 EIP-712 서명 문서
+   * @throws {AppException} 404 NOT_FOUND 그런 이벤트가 없을 때
+   * @throws {AppException} 409 BET_EVENT_CLOSED 마감됐거나 OPEN 이 아닐 때
+   * @throws {AppException} 409 BET_ALREADY_PLACED 이미 그 이벤트에 참여했을 때
+   * @throws {AppException} 422 BET_AMOUNT_OUT_OF_RANGE 금액이 범위 밖일 때
+   * @throws {AppException} 422 BET_INSUFFICIENT_BALANCE 포인트가 모자랄 때
+   */
+  async createIntent(
+    user: AuthenticatedUser,
+    request: CreateBetIntentRequestDto,
+  ): Promise<CreateBetIntentResponseDto> {
+    const now = new Date();
+    const amount = BigInt(request.amount);
+    const event = await this.loadBettableEvent(
+      request.eventId,
+      request.optionIndex,
+      amount,
+      now,
+    );
+
+    await this.assertNotPlaced(event.id, user.walletAddress);
+    await this.assertBalance(BigInt(user.userId), amount);
+
+    return buildSigningPayload(this.domain, {
+      // 서명에 들어가는 것은 **온체인 번호**다. 요청의 eventId(DB 기본키)가 아니다 —
+      // 컨트랙트는 우리 DB 를 모른다.
+      eventId: event.chainEventId,
+      // 남의 지갑으로 발급할 수 없다. 요청 본문에 주소가 없는 것이 그 보장이다.
+      bettor: user.walletAddress,
+      optionIndex: request.optionIndex,
+      amount: amount.toString(),
+      // 임의 uint64. 컨트랙트가 비트맵으로 사용 여부만 보므로 순차일 필요가 없다(-183).
+      nonce: issueNonce(),
+      deadline: this.resolveDeadline(event.closesAt, now),
+    });
+  }
+
+  /**
+   * 베팅을 접수하고 포인트를 선반영 차감한다 (Slice 1.4.1 ~ 1.4.3).
+   *
+   * ## 검사 순서가 곧 안전장치다
+   *
+   * ```
+   * ① eventId 범위 가드   ← DB 조회 전에 막는다 (BIGINT 초과가 500 이 되는 것을 막음)
+   * ② 이벤트·선택지 조회
+   * ③ 상태 · 화면 마감
+   * ④ 선택지 실재
+   * ⑤ 금액 범위          ← 여기서 amount 가 BIGINT 안에 들어옴이 보장된다
+   * ⑥ deadline 범위
+   * ⑦ 서명 검증
+   * ⑧ 단일 트랜잭션: 조건부 차감 → 접수 행
+   * ```
+   *
+   * 🔴 **⑤가 ⑧보다 앞이어야 한다.** `amount` 가 DB 로 가는 유일한 지점이 ⑧이고, 그때는
+   * 이미 `maxBet` 이하임이 보장돼 있다(`maxBet` 자체가 BIGINT 컬럼값이다). 순서를 바꾸면
+   * 20자리 금액이 드라이버까지 내려가 **500 이 조용히 돌아온다.**
+   *
+   * @param user 베팅하는 사용자
+   * @param request 서명 재료 발급 응답을 그대로 실은 접수 요청
+   * @returns 접수된 베팅과 차감 직후 잔액
+   * @throws {AppException} 400 VALIDATION_FAILED 선택지가 없거나 deadline 이 범위 밖일 때
+   * @throws {AppException} 400 SIGNATURE_INVALID 서명자가 바인딩 지갑과 다를 때
+   * @throws {AppException} 404 NOT_FOUND 그런 이벤트가 없을 때
+   * @throws {AppException} 409 BET_EVENT_CLOSED · BET_ALREADY_PLACED · BET_NONCE_DUPLICATED
+   * @throws {AppException} 422 BET_AMOUNT_OUT_OF_RANGE · BET_INSUFFICIENT_BALANCE
+   */
+  async createBet(
+    user: AuthenticatedUser,
+    request: CreateBetRequestDto,
+  ): Promise<CreateBetResponseDto> {
+    const now = new Date();
+    const amount = BigInt(request.amount);
+    const event = await this.loadBettableEvent(
+      request.eventId,
+      request.optionIndex,
+      amount,
+      now,
+    );
+
+    this.assertDeadline(request.deadline, event.closesAt, now);
+
+    const message: BetSignaturePayload = {
+      eventId: event.chainEventId,
+      bettor: user.walletAddress,
+      optionIndex: request.optionIndex,
+      amount: amount.toString(),
+      nonce: request.nonce,
+      deadline: request.deadline,
+    };
+
+    // 컨트랙트가 할 계산을 미리 한다. 여기서 걸러내지 않으면 접수는 성공하고
+    // 수십 초 뒤 온체인에서 SIGNATURE_INVALID 로 거절된다 — 그동안 잔액이 묶인다.
+    if (
+      recoverBetSigner(this.domain, message, request.signature) !==
+      user.walletAddress
+    ) {
+      throw new AppException(
+        ERROR_CODES.SIGNATURE_INVALID,
+        HttpStatus.BAD_REQUEST,
+        '서명을 확인할 수 없습니다.',
+      );
+    }
+
+    const userId = BigInt(user.userId);
+    let created;
+    try {
+      created = await this.placeBet(
+        userId,
+        user.walletAddress,
+        event.id,
+        request,
+        amount,
+      );
+    } catch (cause) {
+      // UNIQUE 위반을 여기서 가른다. **되감긴 트랜잭션 밖이어야** 어느 제약이 걸렸는지
+      // 다시 물어볼 수 있다.
+      throw await this.toInsertError(cause, event.id, user.walletAddress);
+    }
+
+    return {
+      id: created.bet.id.toString(),
+      // 방금 이 서비스가 공유 상수로 넣은 값이라 다시 검사하지 않는다.
+      status: QUEUED,
+      eventId: created.bet.eventId.toString(),
+      optionIndex: created.bet.optionIndex,
+      amount: created.bet.amount.toString(),
+      nonce: created.bet.nonce,
+      deadlineAt: created.bet.deadline.toISOString(),
+      pointBalance: created.pointBalance.toString(),
+    };
+  }
+
+  /**
+   * 차감과 접수를 한 트랜잭션으로 확정한다 (완료 기준 ①·②).
+   *
+   * @param userId 사용자
+   * @param walletAddress 바인딩 지갑(소문자)
+   * @param eventId 대상 이벤트
+   * @param request 접수 요청
+   * @param amount 베팅 금액
+   * @returns 만들어진 접수 행과 차감 직후 잔액
+   */
+  private async placeBet(
+    userId: bigint,
+    walletAddress: string,
+    eventId: bigint,
+    request: CreateBetRequestDto,
+    amount: bigint,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      // 잔액 판정과 차감이 한 문장이라 DB 가 직렬화한다. 읽고 비교한 뒤 쓰면
+      // 동시 요청 둘이 같은 잔액을 읽어 **둘 다 통과한다** (완료 기준 ①).
+      const deducted = await tx.user.updateMany({
+        where: { id: userId, pointBalance: { gte: amount } },
+        data: { pointBalance: { decrement: amount } },
+      });
+
+      if (deducted.count === 0) {
+        throw new AppException(
+          ERROR_CODES.BET_INSUFFICIENT_BALANCE,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          '포인트가 부족합니다.',
+        );
+      }
+
+      // 차감과 같은 트랜잭션이다 (완료 기준 ②). 되감기면 잔액도 행도 남지 않는다.
+      //
+      // 체인 컬럼 4종과 failReason 은 **비워 둔다** — 인덱서가 소유한다. 미리 채우면
+      // 확정 핸들러의 좌표 유니크와 다툰다(-189 담당자 확인 사항).
+      const bet = await tx.bet.create({
+        data: {
+          eventId,
+          userId,
+          walletAddress,
+          optionIndex: request.optionIndex,
+          amount,
+          status: QUEUED,
+          signature: request.signature,
+          // 받은 문자열을 그대로 넣지 않는다. 인덱서는 체인 로그의 논스를
+          // BigInt(...).toString() 으로 정규화해 대조하므로, 저장값도 같은 정규형이어야
+          // 한다. DTO 정규식이 앞자리 0 을 막지만 정규형을 **만드는** 것은 이 왕복이다.
+          nonce: BigInt(request.nonce).toString(),
+          deadline: new Date(request.deadline * 1000),
+        },
+        select: {
+          id: true,
+          eventId: true,
+          optionIndex: true,
+          amount: true,
+          nonce: true,
+          deadline: true,
+        },
+      });
+
+      // 같은 트랜잭션 안에서 읽어야 방금 깎은 값이 나온다. 밖에서 읽으면 그 사이
+      // 다른 요청이 끼어들어 응답과 실제가 어긋날 수 있다.
+      const after = await tx.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: { pointBalance: true },
+      });
+
+      return { bet, pointBalance: after.pointBalance };
+    });
+  }
+
+  /**
+   * 접수 INSERT 가 UNIQUE 에 걸렸을 때 어느 제약인지 가려 응답을 나눈다.
+   *
+   * 둘의 **사용자 행동이 다르다** — 중복 참가는 다시 시도해도 소용없지만, 논스 중복은
+   * 서명 재료부터 다시 받으면 된다. 하나로 묶으면 화면이 그 안내를 나눌 수 없다.
+   *
+   * **오류에 실린 제약 이름을 믿지 않는다.** Prisma 7 은 드라이버에 따라 `meta.target` 을
+   * 비워 보내고, 그러면 두 경우가 한 응답으로 뭉개진다. 대신 **DB 에 직접 물어본다** —
+   * 같은 (이벤트, 지갑) 행이 있으면 중복 참가, 없으면 남은 후보는 논스뿐이다.
+   * 세 번째 UNIQUE(`chainId, txHash, logIndex`)는 걸릴 수 없다 — 셋 다 NULL 로 들어가고
+   * PostgreSQL 은 NULL 을 서로 다른 값으로 본다.
+   *
+   * @param cause 트랜잭션이 던진 오류
+   * @param eventId 대상 이벤트
+   * @param walletAddress 베팅한 지갑
+   * @returns 옮겨 담은 예외. UNIQUE 위반이 아니면 원래 오류를 그대로 돌려준다
+   */
+  private async toInsertError(
+    cause: unknown,
+    eventId: bigint,
+    walletAddress: string,
+  ): Promise<unknown> {
+    if (
+      !(cause instanceof Prisma.PrismaClientKnownRequestError) ||
+      cause.code !== 'P2002'
+    ) {
+      return cause;
+    }
+
+    const placed = await this.prisma.bet.findUnique({
+      where: { eventId_walletAddress: { eventId, walletAddress } },
+      select: { id: true },
+    });
+
+    return placed !== null
+      ? alreadyPlaced()
+      : new AppException(
+          ERROR_CODES.BET_NONCE_DUPLICATED,
+          HttpStatus.CONFLICT,
+          '이미 사용된 서명입니다. 서명 재료를 다시 받아 주세요.',
+        );
+  }
+
+  /**
+   * 베팅할 수 있는 이벤트인지 확인하고 필요한 정보를 읽어 온다.
+   *
+   * 발급과 접수가 **같은 검사를 공유한다.** 갈라지면 발급은 통과하는데 접수가 막히는
+   * 조합이 생기고, 사용자는 서명까지 하고 나서 거절당한다.
+   *
+   * @param rawEventId 요청의 이벤트 ID(DB 기본키 문자열)
+   * @param optionIndex 요청의 선택지 번호
+   * @param amount 요청 금액
+   * @param now 판정 기준 시각
+   * @returns 베팅 가능한 이벤트
+   */
+  private async loadBettableEvent(
+    rawEventId: string,
+    optionIndex: number,
+    amount: bigint,
+    now: Date,
+  ): Promise<BetEventRow> {
+    const eventId = BigInt(rawEventId);
+
+    // 컬럼이 담을 수 없는 값은 **가리킬 수 있는 경기가 아예 없다.** 조회에 그대로 넣으면
+    // 드라이버가 던져 500 이 된다(-277 이 충전 건 조회에서 겪은 자리와 같다).
+    // 형식은 정수라 400 이 아니라, 조회 실패와 같은 결론인 404 로 답한다.
+    if (eventId > MAX_BIGINT) {
+      throw notFound();
+    }
+
+    const event = await this.prisma.bettingEvent.findUnique({
+      where: { id: eventId },
+      select: {
+        id: true,
+        chainEventId: true,
+        status: true,
+        closesAt: true,
+        minBet: true,
+        maxBet: true,
+        options: { select: { optionIndex: true } },
+      },
+    });
+
+    if (event === null) {
+      throw notFound();
+    }
+
+    this.assertOpen(event, now);
+
+    // 컨트랙트가 이 검사를 우리에게 맡겼다 — `_checkBet` 주석이
+    // *"접수 API(-185)가 betting_options 로 이미 막으므로"* 라고 적고 있다.
+    if (!event.options.some((option) => option.optionIndex === optionIndex)) {
+      throw new AppException(
+        ERROR_CODES.VALIDATION_FAILED,
+        HttpStatus.BAD_REQUEST,
+        '입력값이 올바르지 않습니다.',
+        [{ field: 'optionIndex', reasons: ['존재하지 않는 선택지입니다.'] }],
+      );
+    }
+
+    if (amount < event.minBet || amount > event.maxBet) {
+      throw new AppException(
+        ERROR_CODES.BET_AMOUNT_OUT_OF_RANGE,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        '베팅 금액이 허용 범위를 벗어났습니다.',
+        {
+          minBet: event.minBet.toString(),
+          maxBet: event.maxBet.toString(),
+        },
+      );
+    }
+
+    return event;
+  }
+
+  /**
+   * 아직 베팅을 받는 이벤트인지 본다.
+   *
+   * **저장된 상태만으로는 부족하다.** 마감 잡은 폴링 주기만큼 늦게 돌아서, 화면 마감이
+   * 지났는데 `status` 가 아직 `OPEN` 인 구간이 있다. 목록 조회(-179)가 같은 식으로 조회
+   * 시점에 판정한다.
+   *
+   * **화면 마감으로 끊는 이유**는 배치가 체인에 도착할 때까지 걸리는 시간 때문이다.
+   * 온체인 마감까지 받으면 막판 접수가 배치 도착 전에 마감을 넘겨 **전부 거절된다.**
+   *
+   * @param event 대상 이벤트
+   * @param now 판정 기준 시각
+   * @throws {AppException} 409 BET_EVENT_CLOSED
+   */
+  private assertOpen(
+    event: Pick<BetEventRow, 'status' | 'closesAt'>,
+    now: Date,
+  ): void {
+    const displayClosesAt =
+      event.closesAt.getTime() - this.closeMarginSeconds * 1000;
+
+    if (event.status !== OPEN || now.getTime() >= displayClosesAt) {
+      throw new AppException(
+        ERROR_CODES.BET_EVENT_CLOSED,
+        HttpStatus.CONFLICT,
+        '베팅이 마감된 경기입니다.',
+      );
+    }
+  }
+
+  /**
+   * 이미 그 이벤트에 참여했는지 본다. **발급 단계 전용의 빠른 실패다** —
+   * 접수의 최종 판정은 `bets` 의 UNIQUE 가 한다.
+   *
+   * ⚠️ 거절(`REJECTED`)된 건도 이 검사에 걸린다. UNIQUE 가 상태를 보지 않기 때문이고,
+   * **온체인보다 엄격하다**(체인은 성사된 베팅만 참가로 친다). 이번 티켓의 의도적 선택이며
+   * 결과 문서의 "남은 위험"에 적는다.
+   *
+   * @param eventId 대상 이벤트
+   * @param walletAddress 베팅하는 지갑(소문자)
+   * @throws {AppException} 409 BET_ALREADY_PLACED
+   */
+  private async assertNotPlaced(
+    eventId: bigint,
+    walletAddress: string,
+  ): Promise<void> {
+    const placed = await this.prisma.bet.findUnique({
+      where: { eventId_walletAddress: { eventId, walletAddress } },
+      select: { id: true },
+    });
+
+    if (placed !== null) {
+      throw alreadyPlaced();
+    }
+  }
+
+  /**
+   * 포인트가 충분한지 본다. **발급 단계 전용의 빠른 실패다** — 진짜 판정은 접수의 조건부
+   * 갱신이 한다. 여기서 통과해도 그 사이 다른 요청이 잔액을 쓰면 접수에서 막힌다.
+   *
+   * @param userId 사용자
+   * @param amount 베팅 금액
+   * @throws {AppException} 422 BET_INSUFFICIENT_BALANCE
+   */
+  private async assertBalance(userId: bigint, amount: bigint): Promise<void> {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { pointBalance: true },
+    });
+
+    if (user.pointBalance < amount) {
+      throw new AppException(
+        ERROR_CODES.BET_INSUFFICIENT_BALANCE,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        '포인트가 부족합니다.',
+      );
+    }
+  }
+
+  /**
+   * 발급할 서명의 만료 시각을 정한다.
+   *
+   * `min(지금 + TTL, 온체인 마감)` 이다. **상한을 `closesAt` 으로 두는 이유**: 그 뒤에는
+   * 컨트랙트가 어차피 `EVENT_NOT_OPEN` 으로 거절한다. 새 상수를 만들지 않고 도메인 값에서
+   * 끌어온다.
+   *
+   * @param closesAt 온체인 마감
+   * @param now 기준 시각
+   * @returns 유닉스 초
+   */
+  private resolveDeadline(closesAt: Date, now: Date): number {
+    const closesAtSeconds = Math.floor(closesAt.getTime() / 1000);
+    const ttlSeconds = Math.floor(now.getTime() / 1000) + SIGNATURE_TTL_SECONDS;
+
+    return Math.min(ttlSeconds, closesAtSeconds);
+  }
+
+  /**
+   * 접수 요청의 `deadline` 이 쓸 만한 값인지 본다.
+   *
+   * **하한** — 릴레이어는 `deadline` 이 임박한 건을 배치에 싣지 않고 만료 처리한다
+   * (`expireStaleBets`). 그보다 임박한 서명을 받으면 **접수되자마자 거절될 건에 잔액을
+   * 묶는 셈**이다.
+   *
+   * **상한** — 온체인 마감을 넘는 만료는 의미가 없다. 컨트랙트가 마감 이후 요청을 거절하므로
+   * 그 구간은 잔액만 오래 묶는다.
+   *
+   * @param deadline 요청의 만료(유닉스 초)
+   * @param closesAt 온체인 마감
+   * @param now 기준 시각
+   * @throws {AppException} 400 VALIDATION_FAILED
+   */
+  private assertDeadline(deadline: number, closesAt: Date, now: Date): void {
+    const nowSeconds = Math.floor(now.getTime() / 1000);
+    const closesAtSeconds = Math.floor(closesAt.getTime() / 1000);
+    const tooSoon = deadline <= nowSeconds + this.expiryMarginSeconds;
+
+    if (tooSoon || deadline > closesAtSeconds) {
+      throw new AppException(
+        ERROR_CODES.VALIDATION_FAILED,
+        HttpStatus.BAD_REQUEST,
+        '입력값이 올바르지 않습니다.',
+        [
+          {
+            field: 'deadline',
+            reasons: [
+              '서명 만료가 너무 임박했거나 경기 마감을 넘었습니다. 서명 재료를 다시 받아 주세요.',
+            ],
+          },
+        ],
+      );
+    }
+  }
+}
+
+/** 없는 경기와 가리킬 수 없는 번호를 같은 결론으로 묶는다. */
+function notFound(): AppException {
+  return new AppException(
+    ERROR_CODES.NOT_FOUND,
+    HttpStatus.NOT_FOUND,
+    '경기를 찾을 수 없습니다.',
+  );
+}
+
+/** 1인 1이벤트 위반. 발급 단계의 선조회와 접수의 UNIQUE 가 같은 응답을 준다. */
+function alreadyPlaced(): AppException {
+  return new AppException(
+    ERROR_CODES.BET_ALREADY_PLACED,
+    HttpStatus.CONFLICT,
+    '이미 참여한 경기입니다.',
+  );
+}

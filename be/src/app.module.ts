@@ -13,6 +13,7 @@ import { envSchema } from './common/config/env.schema';
 import { HealthController } from './common/health/health.controller';
 import { PrismaModule } from './common/prisma/prisma.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { BetsModule } from './modules/bets/bets.module';
 import { BettingEventsModule } from './modules/betting-events/betting-events.module';
 import { PointTransactionsModule } from './modules/point-transactions/point-transactions.module';
 import { RaffleEventsModule } from './modules/raffle-events/raffle-events.module';
@@ -25,6 +26,7 @@ import { RelayerModule } from './relayer/relayer.module';
     AuthModule,
     UsersModule,
     BettingEventsModule,
+    BetsModule,
     PointTransactionsModule,
     RaffleEventsModule,
     IndexerModule,
