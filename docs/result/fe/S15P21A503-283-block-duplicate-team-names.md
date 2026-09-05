@@ -1,5 +1,13 @@
 # S15P21A503-283 — 같은 팀명 입력 차단 결과
 
+## CI 통합 오류 보완 (2026-09-05)
+
+develop 병합 후 공개 목록 파서가 필수 `BettingEvent.aiSummary` 필드를 반환하지 않아 TS2322가 발생했다. 사용자 승인으로 `publicBettingEventsApi.ts`의 반환 객체에 문자열이면 원문, 그 외에는 null을 전달하는 매핑을 추가했다. 기존 관리자 API 파서와 동일한 처리다.
+
+- 수정 후 `pnpm --filter fe lint`: 통과 (exit 0).
+- 수정 후 `pnpm --filter fe typecheck`: 통과 (exit 0).
+- 아래 초기 검증 기록과 달리 현재 FE 정적 검사는 통과했다. 브라우저 수동 검증은 추가로 실행하지 않았다.
+
 ## 1. 작업 정보
 
 - 티켓: [S15P21A503-283](https://ssafy.atlassian.net/browse/S15P21A503-283) — [FE] 같은 팀명 입력 차단
