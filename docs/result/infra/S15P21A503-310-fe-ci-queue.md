@@ -77,3 +77,38 @@ develop push, 변경 감지 성공, 검증 성공 조건과 비동기 CD 호출�
 - 설정을 운영 Job에 로드하기 전에는 기존 취소 정책이 남는다. 대기열이 길어질 수 있으며 모든 push가 개별 실행으로 보존된다고 보장하지 않는다.
 - 수정 버전은 아직 미지정이다. 적용 릴리스를 확인해 지정해야 한다.
 - Jira는 진행 중으로 유지한다. 커밋·푸시·MR·배포는 아직 수행하지 않았다.
+
+## 6. 추가 결과 — develop 반영 및 AI CI 데이터 준비 (2026-09-06)
+
+위 4~5절은 최초 작업 당시 기록이다. 아래는 사용자 승인 후 추가 검증 결과다.
+
+### 구조와 변경
+
+- `origin/develop`의 `34f5d65`를 충돌 없이 통합했다. 현재 병합 커밋 생성 전 상태다. FE `97fece8`의 aiSummary 매핑을 포함하며, FE 코드를 별도로 재작성하지 않았다.
+- `infra/jenkins/fixtures/teamrank.json`: 테스트 전용 합성 순위/상대전적 데이터.
+- `infra/jenkins/run-ai-tests.py`: 파일이 없을 때만 배타적으로 생성하고 기존 pytest 전체를 실행한다. 이번 실행이 만든 파일은 finally에서 정리하고 기존 파일은 보존한다. SIGTERM은 종료 예외로 변환해 정리를 수행한다.
+- `infra/jenkins/test-ai-dataset.py`: 성공·예외 종료 정리 및 기존 데이터 보존 검사 3개(하위 사례 포함).
+- `infra/jenkins/run-ci.sh`: 기존 uv sync/Ruff 이후 데이터 관리 검사와 AI 테스트 실행기를 호출한다.
+- `infra/CI-CD.md`: 테스트 데이터의 성격, 기존 파일 보호와 강제 종료 한계를 설명한다.
+- 원본 AI 소스/테스트는 수정하지 않았다. develop 통합에 따른 BE/FE 파일 변경은 팀원의 기존 커밋이며 이번에 직접 수정한 내용이 아니다.
+- 314 변경은 stash `c6f5cddd7159bd32af10269376a3eecd9558d556`에 별도 보존했다.
+
+### 검증 결과
+
+- `pnpm generate`, `pnpm --filter @app/shared build`: 성공. DB 마이그레이션은 수행하지 않았다.
+- `pnpm lint`: 성공(Shared/BE). `pnpm typecheck`: 성공(Shared/Contracts/BE/FE). 이번 추가 작업에서 각각 한 번 실행했다.
+- `bash -n infra/jenkins/run-ci.sh`: 성공.
+- `bash infra/jenkins/run-ci.sh ai`: 성공. locked uv sync, AI Ruff, 데이터 관리 검사 3개, 원본 AI 테스트 40개 통과.
+- 신규 인프라 Python 파일 Ruff 검사: 초기 import/with 형식 문제를 수정한 뒤 성공.
+- 테스트 후 `ai/dataset/kbo_2026_teamrank.json`이 남지 않음을 확인했다.
+- staged/unstaged `git diff --check`: 성공.
+- 최초 uv 실행은 캐시 접근 권한 제한으로 시작하지 못했고 승인된 권한으로 재실행했다.
+
+### 남은 위험과 미실행 검증
+
+- 로컬은 Windows/Python 3.13.15다. 제공된 Jenkins 로그의 Linux/Python 3.12.11 환경에서 재실행해야 한다.
+- Starlette/httpx 폐기 예정 경고 1건은 그대로이며 실패 원인은 아니다.
+- SIGTERM 정리의 종료 예외 경로는 검사했지만 실제 Jenkins 중단 통합 검증은 하지 않았다. SIGKILL/호스트 종료 시 정리를 보장하지 않는다.
+- 기존 데이터가 있으면 보존하여 사용하므로 해당 데이터 내용에 따른 테스트 차이는 가능하다. 테스트 중 다른 프로세스가 동일 파일을 변경하지 않아야 한다.
+- 운영 데이터 공급/파일 누락 대응, AI CD, BE DB 격리는 이 추가 수정 범위 밖이다.
+- 커밋·푸시는 수행하지 않았다. develop 병합 결과가 index에 있고 신규 인프라 변경은 별도로 커밋 승인 대기 중이다.

@@ -430,3 +430,18 @@ AI CI는 EC2 Jenkins 컨테이너에서 직접 실행한다. AI는 별도 GPU �
 EC2 Jenkins runtime, 파트별 CI 실행/skip, GitLab Commit Status, FE·BE 수동 dev 배포와
 rollback은 검증되었다. 자동 CI → dev CD 연결 변경은 `develop`에 머지된 뒤 다음 push에서 실제
 downstream Job 예약, 전달 SHA와 최종 healthcheck를 확인한다.
+# AI CI 테스트 데이터 (S15P21A503-310 추가)
+
+`run-ci.sh ai`는 기존 AI 테스트를 수정하거나 제외하지 않고 실행한다.
+Git에서 제외된 `ai/dataset/kbo_2026_teamrank.json`이 없으면
+`infra/jenkins/run-ai-tests.py`가 `fixtures/teamrank.json`의 합성 데이터를 임시로 준비한다.
+이 데이터는 실제 시즌 기록이 아니며 운영 배포/크롤링에 사용하지 않는다.
+
+기존 파일은 배타적 생성 모드로 보호하며 덮어쓰거나 삭제하지 않는다.
+이번 실행이 만든 파일은 테스트 성공/실패 및 정상적인 SIGTERM 처리 후 제거한다.
+SIGKILL, 전원 종료처럼 정리 코드를 실행할 수 없는 중단은 보장하지 않는다.
+이 경우 Jenkins workspace의 해당 파일이 CI fixture인지 확인한 후 정리해야 한다.
+테스트 실행 중 같은 workspace의 데이터 파일을 외부에서 교체하지 않는다.
+
+`test-ai-dataset.py`는 데이터 준비·보존·예외 정리를 검사한 뒤 기존 AI 전체 테스트를 실행하도록 CI에 연결했다.
+CI 통과는 운영 서버의 데이터 공급이나 파일 누락 대응이 해결됐음을 뜻하지 않는다.
