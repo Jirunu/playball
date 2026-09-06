@@ -5,6 +5,26 @@ pipeline {
     string(name: 'CI_COMMIT_SHA', defaultValue: '', trim: true, description: '수동 CI에서 검증할 40자리 commit SHA (Webhook은 이벤트 SHA 사용)')
   }
   stages {
+    stage('Diagnose GitLab Event') { steps { script {
+      // Temporary diagnostics: never print full causes, descriptions, URLs or environment values.
+      def causes = currentBuild.getBuildCauses()
+      echo "Event diagnostic: cause count=${causes.size()}"
+      causes.eachWithIndex { cause, index ->
+        echo "cause[${index}] class=${cause._class} keys=${cause.keySet()}"
+      }
+      def action = env.gitlabActionType
+      echo "gitlabActionType=${action in ['PUSH', 'MERGE'] ? action : (action ? '<other>' : '<missing>')}"
+      ['gitlabAfter', 'gitlabMergeRequestLastCommit'].each { name ->
+        def value = env[name]?.trim()
+        def valid = value && (value ==~ /[0-9a-fA-F]{40}/) && value != '0000000000000000000000000000000000000000'
+        echo "${name}: present=${value ? 'yes' : 'no'}, validSha=${valid ? 'yes' : 'no'}"
+      }
+      ['gitlabSourceBranch', 'gitlabSourceRepoURL', 'gitlabSourceRepoHttpUrl',
+       'gitlabSourceNamespace', 'gitlabSourceRepoName', 'gitlabMergeRequestIid',
+       'gitlabMergeRequestTargetProjectId'].each { name ->
+        echo "${name}: present=${env[name]?.trim() ? 'yes' : 'no'}"
+      }
+    } } }
     stage('Resolve Commit') { steps { script {
       def hooks = currentBuild.getBuildCauses('com.dabsquared.gitlabjenkins.cause.GitLabWebHookCause')
       def manual = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
