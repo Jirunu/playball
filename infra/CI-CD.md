@@ -165,10 +165,42 @@ AI도 별도 Python agent/container를 만들지 않고 전용 Jenkins 컨테이
 
 BE CI의 `run-ci.sh`는 Test DB가 필요 없는 Shared·BE 단위 테스트까지 수행한다. Jenkinsfile은
 `PART_CHANGED=true`일 때 `postgres:16-alpine`을 빌드별 임시 컨테이너로 시작하고 Jenkins
-컨테이너의 network namespace를 공유한다. 따라서 `DATABASE_URL`과 `SHADOW_DATABASE_URL`은
-`localhost:5432`를 사용한다. `pg_isready` 확인과 `prisma_shadow` 생성 후 migration 적용,
-schema drift 검사, integration/e2e 테스트를 실행하며 Pipeline 결과와 관계없이 임시 컨테이너를
-제거한다. dev/prod PostgreSQL과 volume은 사용하지 않는다.
+컨테이너를 빌드별 internal bridge 네트워크에 추가 연결한다. UUID 기반 DB 이름을
+`DATABASE_URL`과 `SHADOW_DATABASE_URL`의 호스트로 사용하며 호스트 포트는 공개하지 않는다.
+DB 내부 TCP 인증 쿼리와 `prisma_shadow` 생성, Jenkins에서 Prisma `SELECT 1` 확인 후
+migration·drift·integration/e2e 검사를 수행한다. 기존 단위 테스트 명령은 유지한다.
+종료 시 해당 실행의 소유 label로 DB와 익명 볼륨을 제거하고 Jenkins 연결과 네트워크를 정리한다.
+정리가 실패하면 Job 실패로 보고한다. dev/prod PostgreSQL과 volume은 사용하지 않는다.
+
+### BE 테스트 DB 격리 검증과 잔존 자원 복구
+
+리소스에는 `pred-block.ci=be`, `pred-block.owner=<UUID>`, `pred-block.build=<BUILD_TAG>`가 붙는다.
+Jenkins 강제 종료 시 post가 실행되지 않을 수 있다. 다음 명령으로 잔존 자원을 확인한다.
+
+```bash
+docker ps -a --filter label=pred-block.ci=be --format 'table {{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Labels}}'
+docker network ls --filter label=pred-block.ci=be
+```
+
+해당 빌드가 종료됐는지 Jenkins에서 확인하고, 선택한 DB·네트워크의 `pred-block.owner`가
+같은지 inspect로 대조한다. 실행 중인 빌드 자원은 정리하지 않는다. 정확한 ID로 다음 순서를 따른다.
+
+```bash
+docker inspect <DB_ID> --format '{{json .Config.Labels}}'
+docker network inspect <NETWORK_ID> --format '{{json .Labels}} {{json .Containers}}'
+docker rm -fv <확인한_DB_ID>
+docker network disconnect <확인한_NETWORK_ID> <연결된_JENKINS_ID>
+docker network rm <확인한_NETWORK_ID>
+```
+
+이미 없어진 자원의 단계는 생략한다. `prune`이나 dev/prod 볼륨 삭제를 사용하지 않는다.
+새 빌드는 UUID가 달라 잔존 DB와 5432를 공유하지 않지만 자원 누적은 별도로 정리해야 한다.
+
+운영 검증은 격리된 두 테스트 DB를 동시에 띄워 각 DNS 이름으로 접속하고, 한쪽 데이터가
+다른 쪽에 나타나지 않는지 확인한다. 한 DB가 남은 상태의 새 실행, 테스트 실패·취소·생성
+중간 실패 후 정리, 정리를 두 번 실행하는 경우를 확인한다. Jenkins의 기존 GitLab/외부
+네트워크 연결과 기본 경로가 유지되는지도 확인한다. Docker를 사용할 수 없는 로컬의
+구문 검사만으로 이 검증을 대신하지 않는다.
 
 모든 CI Job은 일반 Pipeline으로 만들며 Multibranch Pipeline을 사용하지 않는다. 각 Job에서
 다음을 공통 설정한다.

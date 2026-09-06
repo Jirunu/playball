@@ -5,8 +5,6 @@ pipeline {
     POSTGRES_USER = 'test'
     POSTGRES_PASSWORD = 'test'
     POSTGRES_DB = 'app_test'
-    DATABASE_URL = 'postgresql://test:test@localhost:5432/app_test'
-    SHADOW_DATABASE_URL = 'postgresql://test:test@localhost:5432/prisma_shadow'
   }
   parameters {
     string(name: 'CI_COMMIT_SHA', defaultValue: '', trim: true, description: '수동 CI에서 검증할 40자리 commit SHA (Webhook은 이벤트 SHA 사용)')
@@ -74,12 +72,22 @@ pipeline {
     stage('Start Test Database') {
       when { expression { env.PART_CHANGED == 'true' } }
       steps { script {
-        env.TEST_DB_CONTAINER = "pred-block-be-ci-db-${env.BUILD_TAG}".replaceAll('[^A-Za-z0-9_.-]', '-').toLowerCase()
+        env.TEST_DB_OWNER = sh(script: 'cat /proc/sys/kernel/random/uuid', returnStdout: true).trim()
+        env.TEST_DB_CONTAINER = "pred-block-be-ci-db-${env.TEST_DB_OWNER}"
+        env.TEST_DB_NETWORK = "pred-block-be-ci-net-${env.TEST_DB_OWNER}"
+        env.TEST_DB_JENKINS = sh(script: 'docker inspect --format "{{.Id}}" "$HOSTNAME"', returnStdout: true).trim()
+        env.DATABASE_URL = "postgresql://test:test@${env.TEST_DB_CONTAINER}:5432/app_test"
+        env.SHADOW_DATABASE_URL = "postgresql://test:test@${env.TEST_DB_CONTAINER}:5432/prisma_shadow"
         sh '''
           set -eu
-          docker inspect "$HOSTNAME" >/dev/null
+          docker network create --internal --driver bridge \
+            --label pred-block.ci=be --label "pred-block.owner=$TEST_DB_OWNER" \
+            --label "pred-block.build=$BUILD_TAG" "$TEST_DB_NETWORK"
+          docker network connect "$TEST_DB_NETWORK" "$TEST_DB_JENKINS"
           docker run -d --name "$TEST_DB_CONTAINER" \
-            --network "container:$HOSTNAME" \
+            --network "$TEST_DB_NETWORK" \
+            --label pred-block.ci=be --label "pred-block.owner=$TEST_DB_OWNER" \
+            --label "pred-block.build=$BUILD_TAG" \
             -e POSTGRES_USER="$POSTGRES_USER" \
             -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
             -e POSTGRES_DB="$POSTGRES_DB" \
@@ -88,7 +96,7 @@ pipeline {
           ready=false
           for attempt in $(seq 1 30); do
             if docker exec "$TEST_DB_CONTAINER" \
-              pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
+              sh -ec 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "SELECT 1"' >/dev/null 2>&1; then
               ready=true
               break
             fi
@@ -106,6 +114,7 @@ pipeline {
     }
     stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh '''
       bash infra/jenkins/run-ci.sh be
+      printf 'SELECT 1;\\n' | pnpm --filter be exec prisma db execute --stdin
       pnpm --filter be exec prisma migrate deploy
       pnpm --filter be exec prisma migrate diff \
         --from-migrations prisma/migrations \
@@ -138,13 +147,32 @@ pipeline {
   }
   post {
     always { script {
-      if (env.TEST_DB_CONTAINER?.trim()) {
+      if (env.TEST_DB_JENKINS?.trim()) {
         def cleanupStatus = sh(
-          script: 'docker rm -f "$TEST_DB_CONTAINER"',
+          script: '''
+            set -eu
+            # List by ownership instead of treating every inspect failure as "not found".
+            dbs=$(docker ps -aq --filter "label=pred-block.owner=$TEST_DB_OWNER" --filter label=pred-block.ci=be)
+            nets=$(docker network ls -q --filter "label=pred-block.owner=$TEST_DB_OWNER" --filter label=pred-block.ci=be)
+            failed=0
+            for db in $dbs; do
+              docker rm -fv "$db" || failed=1
+            done
+            for net in $nets; do
+              members=$(docker network inspect --format '{{range $id, $value := .Containers}}{{$id}} {{end}}' "$net") || { failed=1; continue; }
+              for member in $members; do
+                if [ "$member" = "$TEST_DB_JENKINS" ]; then
+                  docker network disconnect "$net" "$TEST_DB_JENKINS" || failed=1
+                fi
+              done
+              docker network rm "$net" || failed=1
+            done
+            exit "$failed"
+          ''',
           returnStatus: true
         )
         if (cleanupStatus != 0) {
-          echo "WARNING: failed to remove test database container ${env.TEST_DB_CONTAINER}"
+          error("Failed to clean up BE CI resources owned by ${env.TEST_DB_OWNER}; inspect Docker labels.")
         }
       }
     } }
