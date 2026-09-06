@@ -58,6 +58,7 @@ function parseBettingEventPage(value: unknown): BettingEventPage {
       id: item.id,
       title: item.title,
       description: item.description,
+      aiSummary: typeof item.aiSummary === 'string' ? item.aiSummary : null,
       category: item.category,
       options,
       status: item.status,

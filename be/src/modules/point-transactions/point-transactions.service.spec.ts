@@ -508,3 +508,36 @@ describe('PointTransactionsService.getCharge — id 범위', () => {
     expect(findFirst).toHaveBeenCalled();
   });
 });
+
+describe('PointTransactionsService.createCharge — amount 범위', () => {
+  it('BIGINT 를 넘는 금액은 400 이고 원장 줄을 만들지 않는다', async () => {
+    const { service, create, adminTx } = createService();
+
+    await expect(
+      service.createCharge(USER, request({ amount: '99999999999999999999' })),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.VALIDATION_FAILED,
+      status: HttpStatus.BAD_REQUEST,
+    });
+
+    // INSERT 까지 가면 컬럼 범위 초과로 드라이버가 던지고 500 이 나간다.
+    expect(create).not.toHaveBeenCalled();
+    // 원장 줄이 없으니 민팅도 없어야 한다 — 순서상 당연하지만 뒤집히면 담보 없는 포인트가 된다.
+    expect(adminTx.calls).toHaveLength(0);
+  });
+
+  it('경계값(BIGINT 최댓값)은 정상 처리한다', async () => {
+    const { service, adminTx } = createService();
+
+    // 경계에서 한 칸 어긋나면 실재 가능한 금액이 영영 거절된다.
+    const response = await service.createCharge(
+      USER,
+      request({ amount: '9223372036854775807' }),
+    );
+
+    expect(response.status).toBe('PAID');
+    expect(adminTx.calls).toEqual([
+      { to: WALLET, amount: 9223372036854775807n },
+    ]);
+  });
+});

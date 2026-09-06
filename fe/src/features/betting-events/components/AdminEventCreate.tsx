@@ -27,6 +27,7 @@ type SubmitError = ErrorView & { canRetry: boolean }
 /** 오류를 이 순서로 훑어 첫 번째 필드에 초점을 준다. 화면 배치 순서와 같다. */
 const FIELD_ORDER = [
   'title',
+  'teamB',
   'labels0',
   'labels1',
   'startsAtDate',
@@ -54,6 +55,11 @@ const EMPTY_FORM: BettingEventForm = {
 /** 표시 단위 정수 문자열. number 로 바꾸지 않는다 — 큰 수에서 조용히 값이 틀어진다. */
 function isPositiveIntegerString(value: string): boolean {
   return /^\d+$/.test(value) && value !== '0'.repeat(value.length)
+}
+
+/** 팀명 비교용 공백 정규화. 입력값 자체는 바꾸지 않는다. */
+function normalizeTeamName(value: string): string {
+  return value.trim().replace(/\s+/g, ' ')
 }
 
 /**
@@ -97,6 +103,11 @@ function validate(form: BettingEventForm, now: string): FormErrors {
   if (!form.labels[1].trim()) errors.labels1 = '두 번째 선택지를 입력하세요.'
   if (form.labels[0].trim() && form.labels[0].trim() === form.labels[1].trim()) {
     errors.labels1 = '두 선택지를 다르게 입력하세요.'
+  }
+  const teamA = normalizeTeamName(form.teamA)
+  const teamB = normalizeTeamName(form.teamB)
+  if (teamA && teamA === teamB) {
+    errors.teamB = '두 팀명을 다르게 입력하세요.'
   }
 
   if (!form.startsAtDate) errors.startsAtDate = '경기 시작 날짜를 입력하세요.'
@@ -191,6 +202,7 @@ export default function AdminEventCreate() {
       return { ...current, [side]: value, labels }
     })
     clearError(index === 0 ? 'labels0' : 'labels1')
+    clearError('teamB')
   }
 
   /**
@@ -379,20 +391,29 @@ export default function AdminEventCreate() {
             <input
               aria-label="팀 A"
               className={FIELD}
+              id="event-teamA"
               onChange={(e) => updateTeam('teamA', e.currentTarget.value)}
               placeholder="두산 베어스"
               type="text"
               value={form.teamA}
             />
             <input
+              aria-describedby={errors.teamB ? 'event-teamB-error' : undefined}
+              aria-invalid={errors.teamB ? true : undefined}
               aria-label="팀 B"
               className={FIELD}
+              id="event-teamB"
               onChange={(e) => updateTeam('teamB', e.currentTarget.value)}
               placeholder="LG 트윈스"
               type="text"
               value={form.teamB}
             />
           </div>
+          {errors.teamB ? (
+            <p className="text-body-sm text-failed" id="event-teamB-error" role="alert">
+              {errors.teamB}
+            </p>
+          ) : null}
         </fieldset>
 
         <fieldset className="space-y-3">

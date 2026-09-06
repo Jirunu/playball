@@ -7,6 +7,9 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../../common/prisma/prisma.module';
 import { AdminRaffleEventsController } from './admin-raffle-events.controller';
+import { RaffleEntriesController } from './raffle-entries.controller';
+import { RaffleEntriesService } from './raffle-entries.service';
+import { RaffleEventsController } from './raffle-events.controller';
 import { RaffleEventsService } from './raffle-events.service';
 
 /**
@@ -14,7 +17,13 @@ import { RaffleEventsService } from './raffle-events.service';
  */
 @Module({
   imports: [PrismaModule],
-  controllers: [AdminRaffleEventsController],
-  providers: [RaffleEventsService],
+  // 컨트롤러가 셋이고 도메인은 하나다. 인가 요구가 서로 다르다 —
+  // 관리자 전용(`AdminGuard`) · 선택적 인증(`@OptionalAuth()`) · 인증 필수(기본값).
+  controllers: [
+    AdminRaffleEventsController,
+    RaffleEventsController,
+    RaffleEntriesController,
+  ],
+  providers: [RaffleEventsService, RaffleEntriesService],
 })
 export class RaffleEventsModule {}

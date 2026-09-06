@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { AuthenticatedUser } from '../../../common/auth/authenticated-user';
+import { IS_OPTIONAL_AUTH_KEY } from '../../../common/auth/optional-auth.decorator';
 import { IS_PUBLIC_KEY } from '../../../common/auth/public.decorator';
 import { AppException } from '../../../common/errors/app.exception';
 import { ERROR_CODES } from '../../../common/errors/codes';
@@ -54,7 +55,19 @@ export class JwtAuthGuard implements CanActivate {
     }>();
 
     const header = request.headers.authorization;
-    if (typeof header !== 'string' || !header.startsWith(BEARER_PREFIX)) {
+    const hasBearer =
+      typeof header === 'string' && header.startsWith(BEARER_PREFIX);
+
+    if (!hasBearer) {
+      // 선택적 인증 라우트는 토큰이 **없을 때만** 익명으로 통과한다.
+      // 잘못된 토큰까지 익명으로 떨어뜨리지 않는 이유 — 만료된 세션을 가진 사용자가
+      // 개인 필드만 빈 화면을 보게 되어 "내 기록이 사라졌다" 로 읽힌다.
+      const isOptional = this.reflector.getAllAndOverride<boolean | undefined>(
+        IS_OPTIONAL_AUTH_KEY,
+        [context.getHandler(), context.getClass()],
+      );
+      if (isOptional === true) return true;
+
       throw new AppException(
         ERROR_CODES.UNAUTHORIZED,
         HttpStatus.UNAUTHORIZED,
