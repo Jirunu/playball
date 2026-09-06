@@ -318,6 +318,20 @@ model Bet {
 
   // 1인 1이벤트 1회 — 접수 시점에 걸린다 (컨트랙트 체크와 이중 방어)
   @@unique([eventId, walletAddress])
+  // 계정당 논스 1회 — 인덱서의 **유일한 조회 열쇠**를 유일하게 유지한다 (S15P21A503-185).
+  //
+  // 체인 로그에는 우리 행 번호가 없어서, 확정·거절 핸들러는 (walletAddress, nonce) 로만
+  // 접수 건을 되짚는다(`indexer/handlers/bet.ts` 의 findBet). 같은 열쇠를 가진 행이 둘이면
+  // 그 핸들러는 어느 쪽에 써야 할지 알 수 없어 **둘 다 건너뛴다** — 확정도 거절도 되지
+  // 않고 접수 때 깎은 포인트가 복구되지 않는다. 예외가 나지 않아 로그를 보기 전엔 모른다.
+  //
+  // 위의 [eventId, walletAddress] 는 **같은 경기** 재사용만 막는다. 다른 경기에 같은 논스를
+  // 쓰는 경우가 남고, 그것이 정확히 위 상황을 만든다.
+  //
+  // 온체인 규칙과 같은 제약이다 — PredictionMarket 의 비트맵 논스는 계정당 한 번만 쓰이고
+  // (`isNonceUsed`), 두 번째는 NONCE_ALREADY_USED 로 거절된다. DB 가 체인과 다른 말을
+  // 하지 않게 맞춘다. -189 가 탐지(take: 2)만 하고 예방을 이 티켓에 넘겼다.
+  @@unique([walletAddress, nonce])
   @@unique([chainId, txHash, logIndex])
   // 대기열 조회: eventId + status=QUEUED + batchId IS NULL
   @@index([eventId, status, batchId])

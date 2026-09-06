@@ -13,6 +13,7 @@ import {
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import { MAX_BIGINT } from '../../common/bigint-range';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -31,25 +32,6 @@ const REJECTED = MOCK_PAYMENT_RESULTS[1];
 
 /** `point_transactions.failReason` 이 VarChar(255) 다. */
 const FAIL_REASON_MAX = 255;
-
-/**
- * `BIGINT` 의 최댓값. **자릿수 검사만으로는 막지 못하는 구멍을 막는다.**
- *
- * 이 모듈의 정규식들은 *형식*(앞자리 0 없는 양의 정수)만 본다.
- * `99999999999999999999` 는 형식이 멀쩡해서 통과하고 `BigInt` 변환도 성공하는데
- * (JS `BigInt` 는 자릿수 제한이 없다), 그대로 쿼리에 넣으면 **PostgreSQL `BIGINT` 범위를
- * 벗어나 드라이버가 던지고 500 이 나간다.** 잘못된 입력에 5xx 를 주면 화면이 무엇을 고쳐야
- * 할지 알 수 없고(`client.ts` 는 `INTERNAL_ERROR` 를 공용 문구로 바꾼다), 로그에는 원인이
- * 적히지 않은 `INTERNAL_ERROR` 가 남는다.
- *
- * **자릿수로는 정확히 막을 수 없다.** 20자리를 걸러도 19자리
- * `9999999999999999999` 가 남는다 — 자릿수와 범위는 다르다. `class-validator` 에 이
- * 비교를 해 주는 규칙이 없어서 값 비교를 여기서 한다.
- *
- * 두 곳이 쓴다 — `id`(S15P21A503-277) · `amount`(S15P21A503-306).
- * **응답 코드는 서로 다르다.** 자세한 이유는 각 사용처 주석에 있다.
- */
-const MAX_BIGINT = 9223372036854775807n;
 
 /** 프론트가 사유를 안 보낸 경우. 빈 칸으로 두면 "왜 실패했나" 가 아무 데도 안 남는다. */
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.';

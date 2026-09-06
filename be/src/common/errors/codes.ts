@@ -55,6 +55,25 @@ export const ERROR_CODES = {
   CHARGE_PAYMENT_DUPLICATED: 'CHARGE_PAYMENT_DUPLICATED',
   /** 민팅 트랜잭션이 체인에서 revert 됨 (4xx). 브로드캐스트 전에 걸리므로 원장 줄은 FAILED 로 확정된다 */
   CHARGE_CHAIN_REJECTED: 'CHARGE_CHAIN_REJECTED',
+
+  // ── 베팅 접수 도메인 (S15P21A503-185) ──
+  //
+  // api_convention §4 가 *"다른 도메인은 그 도메인의 첫 티켓이 프론트와 맞춰서 정한다"* 로
+  // 정했고, 베팅 도메인의 첫 티켓이 -185 다. 트랙별 접두사 규약은 폐기됐으므로 접두사는
+  // 강제가 아니다 — 도메인이 드러나게만 지었다.
+  //
+  // 409 와 422 의 구분은 같은 문서 §2 를 따랐다 —
+  // **리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422.**
+  /** 마감됐거나 OPEN 이 아닌 이벤트에 베팅 (409). 판정 기준은 화면 마감(closesAt − CLOSE_MARGIN_SECONDS) 이다 */
+  BET_EVENT_CLOSED: 'BET_EVENT_CLOSED',
+  /** 같은 이벤트에 이미 참여함 (409). 판정은 bets 의 UNIQUE(eventId, walletAddress) 가 한다 */
+  BET_ALREADY_PLACED: 'BET_ALREADY_PLACED',
+  /** 이미 쓴 논스로 접수 시도 (409). 판정은 bets 의 UNIQUE(walletAddress, nonce) 가 한다 — 재시도하려면 서명 재료부터 다시 받아야 한다 */
+  BET_NONCE_DUPLICATED: 'BET_NONCE_DUPLICATED',
+  /** 이벤트가 정한 minBet·maxBet 밖의 금액 (422) */
+  BET_AMOUNT_OUT_OF_RANGE: 'BET_AMOUNT_OUT_OF_RANGE',
+  /** 선반영 차감에 실패할 만큼 포인트가 모자람 (422). 판정은 조건부 갱신이 한다 */
+  BET_INSUFFICIENT_BALANCE: 'BET_INSUFFICIENT_BALANCE',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
