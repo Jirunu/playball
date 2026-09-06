@@ -25,7 +25,8 @@ case "${1:?part required}" in
     cd ai/server
     uv sync --locked --dev
     uv run ruff check .
-    uv run pytest
+    uv run python ../../infra/jenkins/test-ai-dataset.py
+    uv run python ../../infra/jenkins/run-ai-tests.py
     ;;
   contracts)
     pnpm install --frozen-lockfile
