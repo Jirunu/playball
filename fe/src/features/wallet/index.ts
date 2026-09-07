@@ -4,6 +4,7 @@ export { getCurrentChainId, requestNetworkSwitch, subscribeToChainChange } from 
 export {
   connectWallet,
   getWalletStatus,
+  requestAccountSelection,
   subscribeToAccountChange,
   toChecksumAddress,
 } from './lib/walletConnection'

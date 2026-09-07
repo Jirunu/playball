@@ -5,6 +5,7 @@ import { resolveWalletBinding, type WalletBindingState } from '@/features/auth/l
 import {
   connectWallet,
   getWalletStatus,
+  requestAccountSelection,
   subscribeToAccountChange,
   WALLET_ERROR_CODES,
   WalletError,
@@ -33,6 +34,14 @@ export type WalletBindingView = {
   error: ErrorView | null
   /** 연결 요청. 창을 띄우므로 사용자 조작에서만 부른다. */
   connect(): Promise<void>
+  /**
+   * 계정 전환 요청. 선택 창을 띄우므로 사용자 조작에서만 부른다.
+   *
+   * 이미 연결된 지갑에는 `connect` 가 듣지 않는다 — 창 없이 지금 계정을 그대로 돌려준다.
+   * 불일치를 푸는 버튼은 이쪽이다.
+   */
+  switchAccount(): Promise<void>
+  /** 연결·전환 요청이 열려 있는 동안 참. 둘은 같이 뜨지 않으므로 한 값으로 둔다. */
   isConnecting: boolean
 }
 
@@ -65,17 +74,17 @@ export function useWalletBinding(boundAddress: string): WalletBindingView {
     }
   }, [])
 
-  const connect = async () => {
+  // 연결과 전환은 부르는 provider 메서드와 실패 문구만 다르다. 창 대기·거부 처리는 같다.
+  const openWallet = async (request: () => Promise<string>, fallback: string) => {
     if (isConnecting) return
     setIsConnecting(true)
     setError(null)
     try {
-      const address = await connectWallet()
-      setStatus({ kind: 'CONNECTED', address })
+      setStatus({ kind: 'CONNECTED', address: await request() })
     } catch (cause) {
       // 거부는 오류가 아니라 사용자 선택이다. 방금 스스로 누른 취소를 되돌려주지 않는다.
       if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.USER_REJECTED) return
-      setError(toErrorView(cause, '지갑을 연결하지 못했습니다.'))
+      setError(toErrorView(cause, fallback))
     } finally {
       setIsConnecting(false)
     }
@@ -84,7 +93,8 @@ export function useWalletBinding(boundAddress: string): WalletBindingView {
   return {
     binding: status === null ? null : resolveWalletBinding(boundAddress, status),
     error,
-    connect,
+    connect: () => openWallet(connectWallet, '지갑을 연결하지 못했습니다.'),
+    switchAccount: () => openWallet(requestAccountSelection, '계정을 전환하지 못했습니다.'),
     isConnecting,
   }
 }
