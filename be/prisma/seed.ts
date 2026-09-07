@@ -140,10 +140,10 @@ const BETTING_EVENTS = [
 ];
 
 /**
- * 응모 이벤트 2종. 실행 가이드가 OPEN / DRAWN 으로 지정했다.
+ * 응모 이벤트 3종 (OPEN / CLOSED / DRAWN).
  *
- * ⚠️ CLOSED(마감·추첨 전) 이벤트가 없다. 203(추첨 실행)을 개발할 때는
- *    OPEN 이벤트를 먼저 마감시킨 뒤 돌려야 한다.
+ * ⚠️ CLOSED(마감·추첨 전) 이벤트는 저장은 OPEN 이되 closesAt 이 과거인 이벤트다.
+ *    203(추첨 실행)의 관리자 추첨 테스트 및 시연 대상으로 쓰인다.
  */
 const RAFFLE_EVENTS = [
   {
@@ -159,6 +159,18 @@ const RAFFLE_EVENTS = [
     prize: { name: 'KBO 구단 굿즈 세트', quantity: 3 },
   },
   {
+    key: 'closed',
+    status: RAFFLE_EVENT_STATUSES[0], // OPEN (closesAt <= now 라 파생 상태 CLOSED)
+    title: '7월 올스타전 유니폼 응모',
+    opensAt: new Date(now - 15 * DAY),
+    closesAt: new Date(now - 2 * DAY),
+    entryPrice: 150n,
+    randomValue: null,
+    formula: null,
+    drawnAt: null,
+    prize: { name: '올스타전 사인 유니폼', quantity: 2 },
+  },
+  {
     key: 'drawn',
     status: RAFFLE_EVENT_STATUSES[2], // DRAWN
     title: '8월 잠실 시즌권 응모',
@@ -167,7 +179,7 @@ const RAFFLE_EVENTS = [
     entryPrice: 200n,
     randomValue: `0x${'a1'.repeat(32)}`,
     formula:
-      '가중 추첨: 누적 엔트리 구간 이분 탐색, 기당첨자의 잔여 엔트리 제외',
+      '가중 추첨: SHA-256(seed:round) mod W(잔여 엔트리 합), 후보 userId 오름차순 구간 탐색, 1인 1당첨(당첨자 제외)',
     drawnAt: new Date(now - 9 * DAY),
     prize: { name: '잠실 야구장 시즌권', quantity: 2 },
   },
