@@ -172,6 +172,14 @@ function BetForm({
   const [isDirty, setIsDirty] = useState(false)
   const [submit, setSubmit] = useState<SubmitState>({ kind: 'idle' })
   /*
+    잔액은 진입 시점 값에 머물지 않는다. 접수 응답이 **차감 후 잔액**을 주므로 그것으로
+    갈아탄다 — 차감과 접수가 한 트랜잭션이라 이미 확정된 값이다.
+
+    정본은 여전히 `GET /api/v1/me` 다(이 베팅이 거절되면 환불로 다시 늘어난다). 화면을
+    떠났다 돌아오면 다시 읽으므로 여기서는 갱신만 한다.
+  */
+  const [balance, setBalance] = useState(pointBalance)
+  /*
     연속 클릭 래치. **state 로는 막을 수 없다** — 같은 tick 에 들어온 두 번째 클릭은 아직
     갱신되지 않은 렌더의 값을 보고 통과한다(실제로 세 번 눌러 서명 요청이 세 번 나갔다).
     ref 는 즉시 쓰이므로 그 틈이 없다.
@@ -192,7 +200,7 @@ function BetForm({
   const check = checkBetAmount(input, {
     minBet: event.minBet,
     maxBet: event.maxBet,
-    pointBalance,
+    pointBalance: balance,
   })
   const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
 
@@ -291,6 +299,8 @@ function BetForm({
       setSubmit({ kind: 'placing' })
       const receipt = await betsAdapter.placeBet(toSubmitRequest(request, document, signature))
       setSubmit({ kind: 'placed', receipt })
+      // 응답의 잔액이 곧 차감 후 확정값이다. 다시 조회하지 않는다.
+      setBalance(receipt.pointBalance)
     } catch (cause) {
       // 서명 취소는 오류가 아니라 선택이다. 빨간 문구 없이 원래 자리로 되돌린다.
       if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.SIGNATURE_REJECTED) {
@@ -394,7 +404,7 @@ function BetForm({
           {reason === null ? (
             <p className="mt-1 text-body-sm text-n-400">
               {formatPoint(event.minBet)} ~ {formatPoint(event.maxBet)} P · 보유{' '}
-              {formatPoint(pointBalance)} P
+              {formatPoint(balance)} P
             </p>
           ) : (
             <p className="mt-1 text-body-sm break-words text-failed" id={errorId} role="alert">
@@ -460,17 +470,48 @@ function BetForm({
         ) : null}
 
         {/*
-          접수됨 표시는 여기서 한 줄로 끝낸다. 배지·잔액 갱신·"온체인 확정 대기" 안내는
-          S15P21A503-334 다 — 두 티켓이 같은 자리를 두 번 고치지 않게 나눴다.
+          접수됨 카드 (S15P21A503-334).
+
+          🔴 **success 톤을 쓰지 않는다.** 접수는 끝이 아니라 대기의 시작이고, 초록 배지를
+          달면 사용자가 온체인 확정으로 읽는다. pending 토큰(황토)은 상태 칩이 CANCELLED 에
+          쓰는 것과 같은 계열이라 저장소 안에서 뜻이 어긋나지 않는다.
         */}
         {submit.kind === 'placed' ? (
-          <div className="rounded-md border border-navy bg-n-50 p-4" role="status">
-            <p className="text-body font-medium">
-              {formatPoint(submit.receipt.amount)} P 베팅이 접수되었습니다.
+          <div className="rounded-md border border-pending bg-pending-bg p-4" role="status">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium text-pending">
+                접수됨
+              </span>
+              <p className="text-body font-medium">
+                {formatPoint(submit.receipt.amount)} P 베팅이 접수되었습니다.
+              </p>
+            </div>
+
+            {/*
+              두 금액을 나란히 둔다. 차감은 이미 확정됐고(접수와 한 트랜잭션) 결말은 아직인
+              중간 상태라, 하나만 보여주면 어느 쪽이든 오해를 만든다.
+            */}
+            <dl className="mt-3 space-y-1 text-body-sm">
+              <div className="flex justify-between gap-2">
+                <dt className="text-n-500">확정 잔액</dt>
+                <dd className="font-medium tabular-nums">
+                  {formatPoint(submit.receipt.pointBalance)} P
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-n-500">확정 대기 금액</dt>
+                <dd className="font-medium tabular-nums">
+                  {formatPoint(submit.receipt.amount)} P
+                </dd>
+              </div>
+            </dl>
+
+            <p className="mt-3 text-body-sm break-words text-n-500">
+              온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면{' '}
+              {formatPoint(submit.receipt.amount)} P 가 잔액으로 되돌아옵니다.
             </p>
-            <p className="mt-1 text-body-sm text-n-400">
-              온체인 확정은 아직입니다. 반영에 실패하면 포인트가 되돌아옵니다.
-            </p>
+            {/* 확정·거절 조회가 붙기 전까지 사용자가 이 베팅을 가리킬 수 있는 유일한 값이다. */}
+            <p className="mt-1 text-body-sm text-n-400">접수 번호 {submit.receipt.id}</p>
           </div>
         ) : null}
 
