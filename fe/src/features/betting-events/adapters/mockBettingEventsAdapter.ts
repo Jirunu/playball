@@ -11,6 +11,8 @@ import type {
   BettingEventListQuery,
   BettingEventPage,
   StalePendingEvent,
+  SettleBettingEventRequest,
+  SettleBettingEventResponse,
 } from '@/features/betting-events/model/types'
 
 // 실제 응답 모양을 그대로 흉내 낸다.
@@ -177,6 +179,7 @@ function mockStalePendingItems(): unknown {
 
 export class MockBettingEventsAdapter implements BettingEventsAdapter {
   private createdCount = 0
+  private readonly settlementRequests = new Set<string>()
 
   async getAll(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
     await Promise.resolve()
@@ -220,5 +223,31 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
     return parseStalePendingEvents(mockStalePendingItems())
+  }
+
+  async settle(request: SettleBettingEventRequest): Promise<SettleBettingEventResponse> {
+    await Promise.resolve()
+
+    const event = MOCK_EVENTS.find((item) => item.id === request.eventId)
+    if (event === undefined) {
+      throw new ApiError('NOT_FOUND', 404, '확정할 이벤트를 찾을 수 없습니다.')
+    }
+    if (event.status !== 'CLOSED') {
+      throw new ApiError('INVALID_REQUEST', 400, '마감된 이벤트만 확정할 수 있습니다.')
+    }
+    if (!event.options.some((option) => option.optionIndex === request.optionIndex)) {
+      throw new ApiError('INVALID_REQUEST', 400, '이벤트에 속한 선택지를 골라 주세요.')
+    }
+    if (this.settlementRequests.has(request.eventId)) {
+      throw new ApiError('CONFLICT', 409, '이 이벤트의 확정 요청은 이미 접수되었습니다.')
+    }
+
+    this.settlementRequests.add(request.eventId)
+    return {
+      eventId: request.eventId,
+      optionIndex: request.optionIndex,
+      requestId: `settlement-${request.eventId}`,
+      status: 'REQUESTED',
+    }
   }
 }
