@@ -22,4 +22,6 @@ export type {
   BettingEventPage,
   BettingEventStatus,
   StalePendingEvent,
+  SettleBettingEventRequest,
+  SettleBettingEventResponse,
 } from './model/types'

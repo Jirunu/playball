@@ -74,6 +74,12 @@ VITE_PREDICTION_EVENTS_ADAPTER=mock
 API 경로나 응답 구조가 변경되면 `adminPredictionEventsApi.ts`와 HTTP 어댑터에서 흡수하고,
 화면은 `PredictionEventsAdapter` 및 `PredictionEventPage` 계약을 유지한다.
 
+## 결과 확정 목업 (S15P21A503-326)
+
+마감(`CLOSED`) 이벤트 카드에서 승자 하나를 고른 뒤 최종 확인을 거쳐 확정 요청을 보낸다. 목업 어댑터는 이벤트 상태와 선택지 소속을 확인하고 이벤트별 중복 요청을 막는다. 요청이 접수되면 인덱서 반영을 기다리도록 안내하며, 화면에서 곧바로 `SETTLED`로 바꾸지 않는다.
+
+실제 확정 API의 경로·요청 본문이 백엔드에서 확정되지 않았으므로 HTTP 어댑터는 추측 요청을 보내지 않고 준비되지 않았다는 오류를 반환한다. 실제 연동에서도 서버 관리자 지갑이 서명하고, 브라우저 관리자의 ethers 호출은 사용하지 않는다.
+
 ## Follow-up: 팀 협의 필요
 
 1. `Admin` 컴포넌트는 관리자 공통 레이아웃과 `<Outlet />` 조립만 담당한다.

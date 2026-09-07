@@ -43,6 +43,18 @@ export type CreateBettingEventResponse = {
   nonce: string
 }
 
+export type SettleBettingEventRequest = {
+  eventId: string
+  optionIndex: number
+}
+
+export type SettleBettingEventResponse = {
+  eventId: string
+  optionIndex: number
+  requestId: string
+  status: 'REQUESTED'
+}
+
 /**
  * 선택지.
  *
