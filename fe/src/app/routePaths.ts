@@ -7,6 +7,7 @@ export const ROUTE_PATHS = {
   login: '/login',
   signup: '/signup',
   me: '/me',
+  myBets: '/me/bets',
   charge: '/charge',
   chargeConfirm: '/charge/confirm',
   events: '/events',

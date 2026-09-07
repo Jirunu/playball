@@ -1,0 +1,223 @@
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router'
+
+import { REJECT_REASON_MESSAGES, type BetStatus } from '@app/shared'
+
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
+import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
+import { formatPoint } from '@/features/bets/lib/betAmount'
+import type { MyBet, MyBetsPage as MyBetsPageData } from '@/features/bets/model/types'
+import { describeChain, targetChain } from '@/features/wallet'
+
+const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+
+const BACK_LINK =
+  'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
+
+const PAGE_BUTTON =
+  'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
+
+const PAGE_SIZE = 20
+
+const CREATED_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Seoul',
+})
+
+/**
+ * 상태 배지.
+ *
+ * `BettingEventStatusChip` 을 재사용하지 않는다 — 그쪽은 **이벤트 상태**(OPEN/CLOSED/…)라
+ * 축이 다르다. 색 규칙만 같게 둔다: 대기는 pending(황토), 확정은 success, 거절은 failed.
+ * **접수됨에 success 를 쓰지 않는 것이 요점**이다(S15P21A503-334 와 같은 판단).
+ */
+const STATUS_LABELS: Record<BetStatus, string> = {
+  QUEUED: '접수됨',
+  CONFIRMED: '확정',
+  REJECTED: '거절',
+}
+
+const STATUS_STYLES: Record<BetStatus, string> = {
+  QUEUED: 'bg-pending-bg text-pending',
+  CONFIRMED: 'bg-success-bg text-success',
+  REJECTED: 'bg-failed-bg text-failed',
+}
+
+type ListState =
+  | { kind: 'loading' }
+  | { kind: 'error'; error: ErrorView }
+  | { kind: 'ready'; page: MyBetsPageData }
+
+/**
+ * 거절 사유 코드를 문구로 옮긴다.
+ *
+ * `@app/shared` 의 맵을 쓰고, **모르는 코드는 일반 문구로 떨어진다** — 컨트랙트가 사유를
+ * 먼저 늘리고 백엔드·프론트가 나중에 따라가는 것이 정상 순서라, 모르는 값에 화면이 깨지면
+ * 그 순서를 지킬 수 없다.
+ */
+function describeRejectReason(code: string | null): string {
+  const known = (REJECT_REASON_MESSAGES as Record<string, string | undefined>)[code ?? '']
+  const reason = known ?? '온체인 반영에 실패했습니다'
+  return `${reason}. 포인트는 차감되지 않았습니다.`
+}
+
+export default function MyBetsPage() {
+  const [page, setPage] = useState(1)
+  const [state, setState] = useState<ListState>({ kind: 'loading' })
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    // 상태 필터를 보내지 않는다 — 전체를 받아 한 화면에서 보여준다(필터는 이 티켓 범위가 아니다).
+    void betsAdapter.getMyBets({ page, size: PAGE_SIZE }, controller.signal).then(
+      (result) => {
+        if (!controller.signal.aborted) setState({ kind: 'ready', page: result })
+      },
+      (cause: unknown) => {
+        if (controller.signal.aborted) return
+        setState({ kind: 'error', error: toErrorView(cause, '참가 내역을 불러오지 못했습니다.') })
+      },
+    )
+
+    return () => controller.abort()
+  }, [page])
+
+  const totalPages = state.kind === 'ready' ? state.page.totalPages : 0
+
+  return (
+    <section aria-labelledby="my-bets-heading" className="max-w-content space-y-6">
+      <div>
+        <Link className={BACK_LINK} to={ROUTE_PATHS.events}>
+          이벤트 목록으로
+        </Link>
+        <h1 className="mt-4 text-h1" id="my-bets-heading">
+          내 참가 내역
+        </h1>
+        {/*
+          취소·변경 수단을 두지 않는다(Slice 1.4.7 완료 조건). 규칙을 화면에 적어 두는 것이
+          버튼을 찾다 포기하게 두는 것보다 낫다.
+        */}
+        <p className="mt-2 text-body text-n-400">
+          한 경기에 한 번만 걸 수 있고, 접수된 베팅은 취소하거나 바꿀 수 없습니다.
+        </p>
+      </div>
+
+      {state.kind === 'loading' ? <p className="text-body text-n-400">불러오는 중입니다…</p> : null}
+
+      {state.kind === 'error' ? (
+        <div className={CARD} role="alert">
+          <p className="text-body break-words text-failed">{state.error.message}</p>
+          {state.error.requestId === undefined ? null : (
+            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
+          )}
+        </div>
+      ) : null}
+
+      {state.kind === 'ready' && state.page.items.length === 0 ? (
+        <div className={CARD}>
+          <p className="text-body text-n-400">아직 참가한 경기가 없습니다.</p>
+          <Link className={`${BACK_LINK} mt-2 inline-block`} to={ROUTE_PATHS.events}>
+            참가할 경기 보기
+          </Link>
+        </div>
+      ) : null}
+
+      {state.kind === 'ready' && state.page.items.length > 0 ? (
+        <>
+          <ul className="space-y-3">
+            {/* 한 사람이 한 경기에 한 번만 걸 수 있어 eventId 가 유일 키다(응답에 베팅 id 가 없다). */}
+            {state.page.items.map((bet) => (
+              <li className={CARD} key={bet.eventId}>
+                <MyBetRow bet={bet} />
+              </li>
+            ))}
+          </ul>
+
+          <div className="flex items-center justify-center gap-3">
+            <button
+              className={PAGE_BUTTON}
+              disabled={page <= 1}
+              onClick={() => setPage((current) => current - 1)}
+              type="button"
+            >
+              이전
+            </button>
+            <p className="text-body-sm tabular-nums text-n-500">
+              {page} / {totalPages} 쪽
+            </p>
+            <button
+              className={PAGE_BUTTON}
+              disabled={page >= totalPages}
+              onClick={() => setPage((current) => current + 1)}
+              type="button"
+            >
+              다음
+            </button>
+          </div>
+        </>
+      ) : null}
+    </section>
+  )
+}
+
+function MyBetRow({ bet }: { bet: MyBet }) {
+  // 링크를 만들 체인 정보가 응답에 없다. 설정된 체인으로 가정한다 — 로컬처럼 탐색기가
+  // 없는 체인이면 링크 없이 해시만 보여준다(충전 내역과 같은 판단).
+  const explorerUrl = describeChain(targetChain.chainId)?.explorerUrl ?? null
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`rounded-full px-3 py-1 text-body-sm font-medium ${STATUS_STYLES[bet.betStatus]}`}
+          >
+            {STATUS_LABELS[bet.betStatus]}
+          </span>
+          <Link className={BACK_LINK} to={eventDetailPath(bet.eventId)}>
+            {bet.eventTitle}
+          </Link>
+        </div>
+        <p className="text-body font-medium tabular-nums">{formatPoint(bet.amount)} P</p>
+      </div>
+
+      <p className="text-body-sm break-words text-n-500">
+        {bet.optionLabel} · {CREATED_FORMATTER.format(new Date(bet.createdAt))}
+      </p>
+
+      {bet.betStatus === 'QUEUED' ? (
+        <p className="text-body-sm text-n-400">온체인 확정을 기다리는 중입니다.</p>
+      ) : null}
+
+      {bet.betStatus === 'REJECTED' ? (
+        <p className="text-body-sm break-words text-failed">
+          {describeRejectReason(bet.rejectReason)}
+        </p>
+      ) : null}
+
+      {/*
+        확정 건의 기록. 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 —
+        로컬 체인에는 열어 볼 곳이 없다.
+      */}
+      {bet.betTxHash === null ? null : (
+        <p className="text-body-sm break-all text-n-400">
+          기록{' '}
+          {explorerUrl === null ? (
+            <span className="tabular-nums">{bet.betTxHash}</span>
+          ) : (
+            <a
+              className={BACK_LINK}
+              href={`${explorerUrl}/tx/${bet.betTxHash}`}
+              rel="noreferrer"
+              target="_blank"
+            >
+              {bet.betTxHash}
+            </a>
+          )}
+        </p>
+      )}
+    </div>
+  )
+}
