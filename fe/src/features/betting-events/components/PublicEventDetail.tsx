@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
-import { ApiError } from '@/app/api/client'
-import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
+import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
 import BettingEventStatusChip from './BettingEventStatusChip'
 import EventOddsPanel from './EventOddsPanel'
@@ -14,7 +13,7 @@ type DetailState =
   // 풀과 배당률은 조회 시점의 값이고 자동으로 갱신되지 않는다. 언제 기준 숫자인지
   // 보여주기 위해 응답을 받은 시각을 함께 담는다.
   | { kind: 'success'; event: BettingEventDetail; fetchedAt: Date }
-  | { kind: 'error'; error: ErrorView; retryable: boolean }
+  | { kind: 'error'; error: DetailError }
 
 const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium',
@@ -47,11 +46,7 @@ function EventDetailContent({ id }: { id: string }) {
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return
-        const status = cause instanceof ApiError ? cause.status : undefined
-        const error = toErrorView(cause, '이벤트 상세를 불러오지 못했습니다.')
-        if (status === 400) error.message = '이벤트 주소가 올바르지 않습니다.'
-        if (status === 404) error.message = '이벤트를 찾을 수 없습니다.'
-        setState({ kind: 'error', error, retryable: status !== 400 && status !== 404 })
+        setState({ kind: 'error', error: toDetailError(cause) })
       },
     )
     return () => controller.abort()
@@ -78,7 +73,7 @@ function EventDetailContent({ id }: { id: string }) {
                 오류 번호: {state.error.requestId}
               </p>
             )}
-            {state.retryable && (
+            {state.error.retryable && (
               <button
                 type="button"
                 onClick={() => {
