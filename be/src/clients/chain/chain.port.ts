@@ -56,6 +56,33 @@ export interface ChainPort {
     toBlock: bigint,
     addresses: readonly string[],
   ): Promise<NormalizedChainEvent[]>;
+
+  /**
+   * EIP-712 비트맵 논스가 이미 소비됐는지 조회합니다 (S15P21A503-199).
+   *
+   * ## 왜 조회가 필요한가
+   *
+   * 인출 전송이 `CHAIN_UNREACHABLE` 처럼 **성패를 알 수 없는 사유**로 실패하면, 원장 줄이
+   * `REQUESTED` + 표시 잔액 차감 상태로 남는다. 그 줄을 되돌려도 되는지는 *"소각이 실제로
+   * 일어났는가"* 에 달려 있고, **그 답을 아는 곳은 체인뿐이다.**
+   *
+   * 논스는 `withdrawFor` 가 성공했을 때만 소비된다(실패하면 트랜잭션 전체가 되돌아가
+   * 비트도 함께 풀린다). 그래서 이 조회 하나로 판정이 끝난다 — 충전 복구가 *"얼마나 오래
+   * 기다렸나"* 로 추측할 수밖에 없었던 것과 다르다(S15P21A503-303).
+   *
+   * ⚠️ **컨트랙트 주소를 인자로 받는다.** 이 포트는 특정 컨트랙트에 묶이지 않은 조회
+   * 계층이고(`getEvents` 도 주소를 받는다), 어댑터가 마켓 주소를 알 이유가 없다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param account - 서명자 지갑 주소
+   * @param nonce - 10진수 문자열 uint256 논스
+   * @returns 이미 쓰인 논스면 true
+   */
+  isNonceUsed(
+    marketAddress: string,
+    account: string,
+    nonce: string,
+  ): Promise<boolean>;
 }
 
 /** ChainPort DI 토큰 */
