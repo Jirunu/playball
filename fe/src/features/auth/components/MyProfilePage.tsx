@@ -203,16 +203,26 @@ function PlayBallWallet({ profile }: { profile: MyProfile }) {
       </dl>
 
       {/*
-        충전은 포인트만이다. 마일리지는 베팅 보상으로 적립되고 응모에 쓰는 화폐라 직접
-        충전하는 경로가 없다. 인출은 컨트랙트(S15P21A503-198)만 있고 API·화면이 없어
-        버튼을 두지 않는다 — 누를 데가 없는 버튼은 사용자를 속인다.
+        충전·인출은 포인트만이다. 마일리지는 베팅 보상으로 적립되고 응모에 쓰는 화폐라
+        직접 충전하거나 인출하는 경로가 없다.
+
+        인출 진입점은 여기 하나다. 첫 화면에는 두지 않았다 — 잔액을 보고 결정하는 일이라
+        내 정보에서 들어가는 것이 자연스럽다.
       */}
-      <Link
-        className="mt-5 inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-        to={ROUTE_PATHS.charge}
-      >
-        포인트 충전하기
-      </Link>
+      <div className="mt-5 flex flex-wrap gap-3">
+        <Link
+          className="inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          to={ROUTE_PATHS.charge}
+        >
+          포인트 충전하기
+        </Link>
+        <Link
+          className="inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          to={ROUTE_PATHS.withdraw}
+        >
+          포인트 인출하기
+        </Link>
+      </div>
 
       <p className="mt-5 text-body-sm text-n-400">지갑 주소</p>
       <p className="mt-1 font-mono text-body-sm break-all">

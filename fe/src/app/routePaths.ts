@@ -10,6 +10,9 @@ export const ROUTE_PATHS = {
   myBets: '/me/bets',
   charge: '/charge',
   chargeConfirm: '/charge/confirm',
+  withdraw: '/withdraw',
+  // 확인 화면은 S15P21A503-349 가 만든다. 신청 화면의 제출 대상이라 경로만 먼저 둔다.
+  withdrawConfirm: '/withdraw/confirm',
   events: '/events',
   eventDetail: '/events/:id',
   eventBet: '/events/:id/bet',
