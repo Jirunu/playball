@@ -14,7 +14,7 @@ import {
   PublicEventList,
   PublicEventDetail,
 } from '@/features/betting-events'
-import { PlaceBetPage } from '@/features/bets'
+import { MyBetsPage, PlaceBetPage } from '@/features/bets'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 
 export default function AppRoutes() {
@@ -39,6 +39,14 @@ export default function AppRoutes() {
         element={
           <AuthRouteGuard>
             <MyProfilePage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.myBets}
+        element={
+          <AuthRouteGuard>
+            <MyBetsPage />
           </AuthRouteGuard>
         }
       />

@@ -512,6 +512,10 @@ function BetForm({
             </p>
             {/* 확정·거절 조회가 붙기 전까지 사용자가 이 베팅을 가리킬 수 있는 유일한 값이다. */}
             <p className="mt-1 text-body-sm text-n-400">접수 번호 {submit.receipt.id}</p>
+            {/* 지금은 이 링크가 참가 내역으로 가는 유일한 경로다(내비게이션 추가는 별도 결정). */}
+            <Link className={`${BACK_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
+              내 참가 내역 보기
+            </Link>
           </div>
         ) : null}
 

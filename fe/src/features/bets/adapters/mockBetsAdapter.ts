@@ -2,12 +2,18 @@ import { BET_EIP712_TYPES, EIP712_DOMAIN_NAME, EIP712_DOMAIN_VERSION, issueNonce
 
 import { ApiError } from '@/app/api/client'
 import type { BetsAdapter } from '@/features/bets/adapters/betsAdapterPort'
-import { parseBetReceipt, parseBetSigningDocument } from '@/features/bets/api/betsApi'
+import {
+  parseBetReceipt,
+  parseBetSigningDocument,
+  parseMyBetsPage,
+} from '@/features/bets/api/betsApi'
 import type {
   BetIntentRequest,
   BetReceipt,
   BetSigningDocument,
   BetSubmitRequest,
+  MyBetsPage,
+  MyBetsQuery,
 } from '@/features/bets/model/types'
 import { getWalletStatus, targetChain } from '@/features/wallet'
 
@@ -39,6 +45,86 @@ const SIGNATURE_TTL_SECONDS = 600
 
 /** 목업 잔액. ⚠️ 인증 목업(`mockAuthAdapter`)의 잔액과 이어져 있지 않다. */
 const MOCK_POINT_BALANCE = 50_000n
+
+/**
+ * 내 참가 내역 목업.
+ *
+ * **세 상태를 모두 둔다.** 하나라도 빠지면 그 배지·문구는 연동 전까지 한 번도 눌러보지
+ * 못한다. 첫 줄을 이벤트 57(목록 목업의 첫 경기)의 `QUEUED` 로 둔 것은 의도다 — 시연에서
+ * 그 경기에 걸고 이 화면에 오면 대기 중인 자기 베팅이 보인다.
+ *
+ * 21건이라 20건씩 두 쪽이 된다(페이징 확인용). 시각은 호출 시점 기준 상대값이다 —
+ * 고정 문자열로 두면 며칠 뒤에는 전부 옛날 기록으로 굳는다.
+ */
+function mockMyBetRows(): unknown[] {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+  const hash = (seed: string) => `0x${seed.repeat(16)}`
+
+  const rows: unknown[] = [
+    {
+      eventId: '57',
+      eventTitle: '두산 베어스 vs LG 트윈스',
+      optionIndex: 0,
+      optionLabel: '두산 베어스 승',
+      amount: '3000',
+      betStatus: 'QUEUED',
+      createdAt: minutesAgo(1),
+      betTxHash: null,
+      rejectReason: null,
+    },
+    {
+      eventId: '56',
+      eventTitle: '삼성 라이온즈 vs KIA 타이거즈',
+      optionIndex: 1,
+      optionLabel: 'KIA 타이거즈 승',
+      amount: '1000',
+      betStatus: 'CONFIRMED',
+      createdAt: minutesAgo(45),
+      betTxHash: hash('a12b'),
+      rejectReason: null,
+    },
+    {
+      eventId: '55',
+      eventTitle: '롯데 자이언츠 vs 한화 이글스',
+      optionIndex: 1,
+      optionLabel: '한화 이글스 승',
+      amount: '500',
+      betStatus: 'REJECTED',
+      createdAt: minutesAgo(120),
+      betTxHash: null,
+      // @app/shared 의 REJECT_REASONS 코드다. 화면이 그 문구 맵으로 옮긴다.
+      rejectReason: 'EVENT_NOT_OPEN',
+    },
+    {
+      eventId: '54',
+      eventTitle: 'NC 다이노스 vs KT 위즈',
+      optionIndex: 0,
+      optionLabel: 'NC 다이노스 승',
+      amount: '2000',
+      betStatus: 'REJECTED',
+      createdAt: minutesAgo(200),
+      betTxHash: null,
+      // 서버가 모르는 코드를 줄 수도 있다. 화면이 일반 문구로 떨어지는지 확인하려고 둔다.
+      rejectReason: 'SOMETHING_NEW',
+    },
+  ]
+
+  for (let index = 0; index < 17; index += 1) {
+    rows.push({
+      eventId: String(40 - index),
+      eventTitle: `지난 경기 #${40 - index}`,
+      optionIndex: index % 2,
+      optionLabel: index % 2 === 0 ? '홈 팀 승' : '원정 팀 승',
+      amount: String(100 * (index + 1)),
+      betStatus: 'CONFIRMED',
+      createdAt: minutesAgo(300 + index * 60),
+      betTxHash: hash(String(1000 + index)),
+      rejectReason: null,
+    })
+  }
+
+  return rows
+}
 
 /**
  * 베팅 목업.
@@ -132,6 +218,28 @@ export class MockBetsAdapter implements BetsAdapter {
       nonce: request.nonce,
       deadlineAt: new Date(request.deadline * 1000).toISOString(),
       pointBalance: this.balance.toString(),
+    })
+  }
+
+  async getMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
+    await Promise.resolve()
+    if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+    const all = mockMyBetRows()
+    // 상태 필터는 서버가 할 일이지만, 목업도 같은 계약을 만족해야 화면이 그대로 돈다.
+    const filtered =
+      query.status === undefined
+        ? all
+        : all.filter((row) => (row as { betStatus: string }).betStatus === query.status)
+    const start = (query.page - 1) * query.size
+
+    // 목업도 같은 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
+    return parseMyBetsPage({
+      items: filtered.slice(start, start + query.size),
+      page: query.page,
+      size: query.size,
+      totalElements: filtered.length,
+      totalPages: Math.ceil(filtered.length / query.size),
     })
   }
 }

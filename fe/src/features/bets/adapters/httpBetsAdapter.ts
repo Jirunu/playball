@@ -1,10 +1,12 @@
 import type { BetsAdapter } from '@/features/bets/adapters/betsAdapterPort'
-import { requestBetIntent, submitBet } from '@/features/bets/api/betsApi'
+import { fetchMyBets, requestBetIntent, submitBet } from '@/features/bets/api/betsApi'
 import type {
   BetIntentRequest,
   BetReceipt,
   BetSigningDocument,
   BetSubmitRequest,
+  MyBetsPage,
+  MyBetsQuery,
 } from '@/features/bets/model/types'
 
 export class HttpBetsAdapter implements BetsAdapter {
@@ -14,5 +16,9 @@ export class HttpBetsAdapter implements BetsAdapter {
 
   placeBet(request: BetSubmitRequest): Promise<BetReceipt> {
     return submitBet(request)
+  }
+
+  getMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
+    return fetchMyBets(query, signal)
   }
 }

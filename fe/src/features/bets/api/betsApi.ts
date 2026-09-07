@@ -7,6 +7,9 @@ import type {
   BetSigningDocument,
   BetSubmitRequest,
   Eip712Field,
+  MyBet,
+  MyBetsPage,
+  MyBetsQuery,
 } from '@/features/bets/model/types'
 
 const BETS = '/api/v1/bets'
@@ -154,4 +157,85 @@ export async function requestBetIntent(request: BetIntentRequest): Promise<BetSi
 export async function submitBet(request: BetSubmitRequest): Promise<BetReceipt> {
   const data = await apiRequest<unknown>(BETS, { method: 'POST', body: request })
   return parseBetReceipt(data)
+}
+
+/* ── 내 참가 내역 (Slice 1.4.7) ── */
+
+/**
+ * ⚠️ **아직 없는 엔드포인트다.** `me/claims` 가 `CONFIRMED` 만 조회해서(BE `claims.service`)
+ * 대기·거절 베팅을 볼 수 없고, 필터를 열어 달라고 요청해 둔 상태다
+ * (`fe/docs/api/my-bets.md`). 경로·필드 이름이 확정되면 이 파일만 고친다.
+ */
+const MY_BETS = '/api/v1/me/claims'
+
+/** `null` 이거나 문자열인 칸. 서버가 안 주면 `null` 로 맞춘다. */
+function optionalString(value: unknown): string | null {
+  if (typeof value === 'string' && value !== '') return value
+  return null
+}
+
+/**
+ * 내 베팅 한 줄.
+ *
+ * **수령 관련 필드(`payoutAmount`·`claimStatus`·`claimedAt`·`claimTxHash`)는 검증하지
+ * 않는다.** Slice 1.7 이 쓸 값이고, 지금 화면이 쓰지 않는 필드를 검증하면 서버가 그 필드를
+ * 빼거나 이름을 바꾸는 날 목록이 통째로 안 뜬다.
+ */
+export function parseMyBet(value: unknown): MyBet {
+  if (
+    !isRecord(value) ||
+    (typeof value.eventId !== 'string' && typeof value.eventId !== 'number') ||
+    typeof value.eventTitle !== 'string' ||
+    typeof value.optionIndex !== 'number' ||
+    typeof value.optionLabel !== 'string' ||
+    typeof value.amount !== 'string' ||
+    !isBetStatus(value.betStatus) ||
+    typeof value.createdAt !== 'string'
+  ) {
+    throw new TypeError('내 참가 내역 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    eventId: String(value.eventId),
+    eventTitle: value.eventTitle,
+    optionIndex: value.optionIndex,
+    optionLabel: value.optionLabel,
+    amount: value.amount,
+    betStatus: value.betStatus,
+    createdAt: value.createdAt,
+    betTxHash: optionalString(value.betTxHash),
+    rejectReason: optionalString(value.rejectReason),
+  }
+}
+
+export function parseMyBetsPage(value: unknown): MyBetsPage {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.items) ||
+    typeof value.page !== 'number' ||
+    typeof value.size !== 'number' ||
+    typeof value.totalElements !== 'number' ||
+    typeof value.totalPages !== 'number'
+  ) {
+    throw new TypeError('내 참가 내역 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    // 요소도 같은 파서를 거친다. 목록만 검증을 건너뛰면 거기서만 형식이 어긋난 채로 들어온다.
+    items: value.items.map(parseMyBet),
+    page: value.page,
+    size: value.size,
+    totalElements: value.totalElements,
+    totalPages: value.totalPages,
+  }
+}
+
+/** 조회라서 `AbortSignal` 을 받는다 — 쪽을 빠르게 넘기면 이전 요청을 끊어야 한다. */
+export async function fetchMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
+  const params = new URLSearchParams({ page: String(query.page), size: String(query.size) })
+  // 조건이 없으면 아예 보내지 않는다. "전체" 를 값으로 만드는 것보다 계약이 단순하다.
+  if (query.status !== undefined) params.set('status', query.status)
+
+  const data = await apiRequest<unknown>(`${MY_BETS}?${params.toString()}`, { signal })
+  return parseMyBetsPage(data)
 }

@@ -3,6 +3,8 @@ import type {
   BetReceipt,
   BetSigningDocument,
   BetSubmitRequest,
+  MyBetsPage,
+  MyBetsQuery,
 } from '@/features/bets/model/types'
 
 /**
@@ -20,4 +22,10 @@ export interface BetsAdapter {
   createIntent(request: BetIntentRequest): Promise<BetSigningDocument>
   /** ③ 서명을 실어 접수한다. 포인트가 즉시 차감된다. */
   placeBet(request: BetSubmitRequest): Promise<BetReceipt>
+  /**
+   * 내 참가 내역. **조회라서 `AbortSignal` 을 받는다** — 위 둘과 반대다.
+   *
+   * ⚠️ 붙일 엔드포인트가 아직 없다(`fe/docs/api/my-bets.md`). 목업만 실제 데이터를 낸다.
+   */
+  getMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage>
 }
