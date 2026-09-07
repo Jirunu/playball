@@ -44,6 +44,12 @@ interface IPointToken {
 ///        settle · cancel        → S15P21A503-190   ✅ 구현됨 (종결 상태 + 풀 집계)
 ///        claimFor               → S15P21A503-195   ✅ 구현됨 (배당 지급 · 취소 환불)
 ///        withdrawFor            → S15P21A503-198   ✅ 구현됨 (서명 검증 + 소각)
+///        previewOdds            → S15P21A503-316   ✅ 구현됨 (예상 배당 조회)
+///
+///      ⚠️ **`-316` 이 `-151` 이 확정한 표면을 처음으로 늘렸습니다.** 함수가 10개에서 11개가
+///      되었고, `contracts/test/PredictionMarket.ts` §3 의 개수 고정을 함께 올렸습니다.
+///      그 잠금은 *"조회용 헬퍼가 슬쩍 늘면 백엔드가 그것에 기대기 시작한다"* 를 막으려고
+///      있었는데, 이번에는 **백엔드가 기대는 것이 목적**입니다 — `-317` 이 이 값을 내려줍니다.
 ///
 ///      ✅ **`-198` 로 스텁이 전부 사라졌습니다.** 쓰기 함수 6개가 모두 동작하므로
 ///      `_stub()` 과 `error NotImplemented()` 를 제거했습니다. 그것은 **ABI 변경**이라
@@ -371,10 +377,13 @@ contract PredictionMarket {
     // 위해서입니다 — `closesAt`(64) + `optionCount`(8) + `winningOptionIndex`(8) +
     // `state`(8, enum 은 uint8 로 저장) 가 한 슬롯(256)에 들어갑니다.
     //
-    // **조회 함수를 노출하지 않습니다.** `contracts/test/PredictionMarket.ts` 의
-    // "external 함수는 계획한 10개뿐이다" 가 초과를 실패시킵니다. `public` 상태 변수도
+    // **구조체를 통째로 내보내는 조회 함수는 없습니다.** `contracts/test/PredictionMarket.ts` 의
+    // "external 함수는 계획한 11개뿐이다" 가 초과를 실패시킵니다. `public` 상태 변수도
     // getter 를 만들므로 쓰지 않습니다. 노출하지 않아도 되는 이유는 인덱서가 조회를 하지 않고
     // **로그만** 보기 때문입니다(ADR-0002). 같은 컨트랙트 안의 후속 함수는 직접 읽습니다.
+    //
+    // `-316`의 previewOdds는 배당률에 필요한 순풀과 선택지 풀만 공개합니다.
+    // 이벤트 구조체 전체를 반환하지 않으며, 서버의 표시용 배당률 계산에 사용합니다.
     // ─────────────────────────────────────────────────────────────
 
     struct Event {
@@ -1034,6 +1043,44 @@ contract PredictionMarket {
     ///      `claimFor`·`withdrawFor` 는 후속 티켓(`-195`·`-198`)이 넣습니다.
     function relayer() external view returns (address) {
         return _relayer;
+    }
+
+    /// @notice 현재 풀 기준 선택지별 예상 배당률의 분자와 분모를 조회합니다.
+    /// @dev 사용자 베팅 여부와 금액에 독립적인 조회입니다 (S15P21A503-316).
+    ///      서버는 floor(netPool * 10000 / optionPool)로 표시용 oddsBp를 계산합니다.
+    ///      기존 _rake를 재사용하며 추가 베팅 금액을 풀에 가정하지 않습니다.
+    ///      없는 이벤트·선택지, 취소, 정산 후 패배 선택지, 빈 풀·순풀 0은
+    ///      revert 없이 (false, 0, 0)을 반환합니다. 이 값으로 사유를 구분할 수 없습니다.
+    ///      available은 배당률 산정 가능 여부이며 개인 수령 가능 여부가 아닙니다.
+    /// @param eventId 대상 온체인 이벤트 ID.
+    /// @param optionIndex 적중을 가정할 선택지.
+    /// @return available 산정 가능 여부. false이면 두 숫자는 사용하지 않습니다.
+    /// @return netPool 수수료 차감 후 순풀. 원금 포함 배당률의 분자입니다.
+    /// @return optionPool 선택지에 걸린 합계. 배당률의 분모입니다.
+    function previewOdds(
+        uint256 eventId,
+        uint8 optionIndex
+    ) external view returns (bool available, uint256 netPool, uint256 optionPool) {
+        if (eventId == 0 || eventId > _eventCount) return (false, 0, 0);
+
+        Event storage betEvent = _events[eventId];
+        if (optionIndex >= betEvent.optionCount) return (false, 0, 0);
+        if (betEvent.state == EventState.CANCELLED) return (false, 0, 0);
+        if (
+            betEvent.state == EventState.SETTLED &&
+            optionIndex != betEvent.winningOptionIndex
+        ) {
+            return (false, 0, 0);
+        }
+
+        uint256 pool = _optionPool[eventId][optionIndex];
+        if (pool == 0) return (false, 0, 0);
+
+        uint256 total = betEvent.totalPool;
+        uint256 net = total - _rake(total, pool);
+        if (net == 0) return (false, 0, 0);
+
+        return (true, net, pool);
     }
 
     // ─────────────────────────────────────────────────────────────
