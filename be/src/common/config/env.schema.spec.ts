@@ -39,6 +39,7 @@ const BASE = {
   DATABASE_URL: 'postgresql://test:test@localhost:5443/app_test',
   AI_ADAPTER: 'fallback',
   CLOSE_MARGIN_SECONDS: '15',
+  CHARGE_REMINT_AFTER_MINUTES: '30',
   WALLET_CHALLENGE_SECRET: 'test-only-wallet-challenge-secret-not-a-real-value',
   JWT_SECRET: 'test-only-jwt-secret-not-a-real-value-do-not-reuse',
 };
@@ -227,6 +228,47 @@ describe('envSchema', () => {
       expect(
         envSchema.parse({ ...MOCK, CLOSE_MARGIN_SECONDS: '0' }),
       ).toMatchObject({ CLOSE_MARGIN_SECONDS: 0 });
+    });
+  });
+
+  /**
+   * `CHARGE_REMINT_AFTER_MINUTES` 도 같은 이유로 기본값이 없다. 짧으면 아직 채굴 중인
+   * 트랜잭션을 재전송해 **이중 지급**이 나고, 길면 사용자가 그만큼 포인트 없이 기다린다.
+   * 기본값이 생기면 그 판단이 조용히 넘어가므로 여기서 잠근다.
+   */
+  describe('CHARGE_REMINT_AFTER_MINUTES — 기본값을 두지 않은 결정', () => {
+    it('없으면 거부하고, 무엇을 넣어야 하는지 알려준다', () => {
+      expect(() =>
+        envSchema.parse(without(MOCK, 'CHARGE_REMINT_AFTER_MINUTES')),
+      ).toThrow(/CHARGE_REMINT_AFTER_MINUTES 는 필수입니다/);
+    });
+
+    // 0 이면 임계값이 사라져 방금 실패한 줄까지 즉시 재전송한다 — 이 티켓이 막으려는 것이다.
+    it.each([['0'], ['-1'], ['1.5']])('%s 는 거부한다', (bad) => {
+      expect(() =>
+        envSchema.parse({ ...MOCK, CHARGE_REMINT_AFTER_MINUTES: bad }),
+      ).toThrow();
+    });
+
+    it('분 단위 정수로 강제 변환한다', () => {
+      expect(
+        envSchema.parse({ ...MOCK, CHARGE_REMINT_AFTER_MINUTES: '30' }),
+      ).toMatchObject({ CHARGE_REMINT_AFTER_MINUTES: 30 });
+    });
+  });
+
+  describe('CHARGE_RECOVERY_POLL_MS', () => {
+    it('생략하면 60초다', () => {
+      expect(envSchema.parse(MOCK)).toMatchObject({
+        CHARGE_RECOVERY_POLL_MS: 60000,
+      });
+    });
+
+    // 1초 미만이면 한 틱이 끝나기 전에 다음 틱이 밀려든다.
+    it('1000 미만은 거부한다', () => {
+      expect(() =>
+        envSchema.parse({ ...MOCK, CHARGE_RECOVERY_POLL_MS: '999' }),
+      ).toThrow();
     });
   });
 });
