@@ -28,13 +28,29 @@
   - `POST /api/v1/admin/betting-events`: 관리자 신규 예측 이벤트 생성 (메타데이터 해시 검증 및 `admin-tx` 체인 전송). **202** — 응답에 이벤트 번호가 없다
   - `GET /api/v1/admin/betting-events/pending`: 온체인 트랜잭션 제출 후 인덱서 수신 대기 중인 PENDING 이벤트 목록 조회
   - `POST /api/v1/admin/betting-events/:id/settlement`: 관리자 결과 확정 요청. **202** — 접수증만 돌려주고 `SETTLED` 전이·배당 산출은 인덱서가 한다. 마감 판정은 **온체인 마감(`closesAt`)** 기준이라 화면 마감과 다르다
-  - `POST /api/v1/admin/betting-events/:id/cancellation`: 관리자 경기 취소 요청. **202** — 마감 전에도 취소된다. 확정된 베팅의 원금 환불은 수령 경로(Slice 1.7)이고 아직 없다
+  - `POST /api/v1/admin/betting-events/:id/cancellation`: 관리자 경기 취소 요청. **202** — 마감 전에도 취소된다. 확정된 베팅의 원금 환불은 수령 경로(`claims` 모듈)가 `Refunded` 로 처리한다
 
 > **왜 생성·확정·취소만 202 인가**: 세 API 다 응답 시점에 클라이언트가 가리킬 리소스가 없다 —
 > 돌려줄 수 있는 것이 `txHash` 뿐이고 체인이 되돌릴 수도 있다. 충전·베팅·래플 생성은 `id` 를
 > 돌려주는 진짜 생성이라 201 그대로다 (S15P21A503-191).
 
-### 3. `users` (사용자 프로필)
+### 3. `claims` (정산 수령)
+- **책임**: 적중 배당·취소 환불의 수령 서명 발급과 온체인 **개별** 전송, 그리고 내 정산·수령 현황 조회.
+- **주요 엔드포인트**:
+  - `POST /api/v1/claims/intents`: 지갑이 서명할 EIP-712 `Claim` 문서 발급. **DB 에 아무것도 쓰지 않는다** (200). 논스도 남기지 않는다
+  - `POST /api/v1/claims`: 서명 검증 후 릴레이어가 `claimFor` 를 **단건** 전송. **202** — 접수증만 돌려준다. **배치를 거치지 않는다**
+  - `GET /api/v1/me/claims`: 체결된 내 베팅 전부를 `claimStatus` 5종과 함께 조회. 화면 진입 시 1회
+  - `GET /api/v1/me/claims/:eventId`: 같은 항목의 단건. **확정 폴링 전용**(3초 간격 / 60초 상한)
+- **불변식**: 이 모듈이 DB 에 쓰는 것은 `bets.claimTxHash` **하나뿐**이다. `claimedAt` 과
+  `users.pointBalance` 는 인덱서가 온체인 `Claimed` / `Refunded` 로그를 보고 쓴다(불변식 2).
+  `claimTxHash` 가 예외인 것은 **체인이 준 값이 아니라 우리가 보낸 값**이기 때문이고,
+  `pending_event_metadata.txHash`(S15P21A503-271)와 같은 판단이다.
+- **모듈 경계**: `bets` 와 나누어 둔 이유는 `bets.module.ts` 가 *"체인 포트 모듈을 import 하지
+  않는다"* 를 불변식으로 갖고 있기 때문이다. 수령은 접수한 자리에서 직접 전송하므로
+  `RelayerTxModule` 이 필요한데, Nest 의 DI 는 모듈 단위 스코프라 그것을 `bets` 에 넣으면
+  `BetsService` 도 릴레이어를 주입받을 수 있게 되어 그 경계가 무너진다.
+
+### 4. `users` (사용자 프로필)
 - **책임**: 로그인한 사용자의 상세 프로필 및 포인트 잔액 조회.
 - **주요 엔드포인트** (`/api/v1/users`):
   - `GET /me`: 사용자 프로필, 지갑 주소, 현재 보유 포인트 잔액 조회
