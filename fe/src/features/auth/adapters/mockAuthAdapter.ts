@@ -74,6 +74,30 @@ const MOCK_USERS: MockUser[] = [
     pointBalance: '0',
     mileageBalance: '0',
   },
+  /*
+    실제 MetaMask 로 "일치" 를 볼 수 있는 유일한 계정.
+
+    위 계정들의 주소는 자릿수를 채운 가짜라 브라우저에 어떤 지갑을 열어도 늘 불일치가 된다.
+    그래서 지갑이 맞았을 때의 화면(카드 흰 면 · 주소 표시 · 충전 버튼 활성)을 확인할 방법이
+    없었다.
+
+    ⚠️ **주소는 각자 자기 것으로 바꿔서 쓴다.** 여기 박힌 값은 다른 사람 지갑이라 그 사람
+    말고는 여전히 불일치로 뜬다. 목업 전용이고 서버·체인 어디에도 나가지 않는다.
+  */
+  {
+    userId: 'user_003',
+    loginId: 'wallet',
+    password: MOCK_PASSWORD,
+    nickname: '지갑연결테스트',
+    // 소문자로 둔다. 서버가 소문자로 저장하고 MetaMask 는 체크섬 표기로 준다.
+    walletAddress: '0x8c5536fed2981732808d91554c7ff09a1f159d0c',
+    role: 'USER',
+    address: '서울특별시 강남구 테헤란로 212',
+    email: 'wallet@example.com',
+    phone: '010-3333-3333',
+    pointBalance: '50000',
+    mileageBalance: '3000',
+  },
   {
     userId: 'admin_001',
     loginId: 'admin',
