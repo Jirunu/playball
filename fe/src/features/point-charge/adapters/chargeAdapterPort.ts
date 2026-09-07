@@ -12,4 +12,6 @@ import type { ChargeRequest, ChargeResult } from '@/features/point-charge/model/
  */
 export interface ChargeAdapter {
   charge(request: ChargeRequest): Promise<ChargeResult>
+  /** 확정 여부 확인. 조회라서 AbortSignal 을 받는다 (S15P21A503-288). */
+  getCharge(id: string, signal?: AbortSignal): Promise<ChargeResult>
 }

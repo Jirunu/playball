@@ -41,7 +41,7 @@ export type ChargeRequest = {
  *
  * 신청 응답(`POST charges`)과 조회 응답(`GET charges/:id`)이 **같은 모양**이다 — 조회에만
  * `createdAt` 이 더 붙는다. 백엔드가 "화면은 둘을 같은 렌더러로 처리한다" 를 의도로 적어
- * 두었으므로 타입도 하나로 둔다. `-288` 이 조회를 붙일 때 `createdAt` 을 optional 로 더한다.
+ * 두었으므로 타입도 하나로 둔다 — `createdAt` 만 optional 이다.
  */
 export type ChargeResult = {
   /** 원장 줄 ID. **문자열이다** — BIGINT 라 number 로 다루면 정밀도를 잃는다. */
@@ -53,6 +53,8 @@ export type ChargeResult = {
    */
   status: ChargeStatus
   amount: string
+  /** 조회 응답에만 있다(ISO 8601). 신청 응답에는 없어서 optional 이다. */
+  createdAt?: string
   chainId: number | null
   /**
    * ⚠️ `null` 은 "안 보냈다" 가 아니라 **"보냈는지 모른다"** 다. 전송은 나갔는데 해시 기록이
