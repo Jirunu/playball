@@ -1,12 +1,12 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
-import WalletBindingStatus from '@/features/auth/components/WalletBindingStatus'
+import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
 import type { MyProfile } from '@/features/auth/model/types'
-import { ChargeHistory } from '@/features/point-charge'
+import { WalletHistory } from '@/features/point-charge'
 import { toChecksumAddress } from '@/features/wallet'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
@@ -128,7 +128,7 @@ export default function MyProfilePage() {
   }
 
   return (
-    <section className="max-w-read space-y-6" aria-labelledby="my-profile-heading">
+    <section className="space-y-6" aria-labelledby="my-profile-heading">
       <h1 className="text-h1" id="my-profile-heading">
         내 정보
       </h1>
@@ -136,15 +136,29 @@ export default function MyProfilePage() {
       {/*
         화면을 두 축으로 나눈다 (S15P21A503-289).
 
-          나의 PlayBall 지갑   서비스 안에 있는 내 자산. 잔액·내역·충전
-          연결된 MetaMask 지갑  지금 이 브라우저가 열어 둔 계정
+          나의 PlayBall 지갑    서비스 안에 있는 내 자산. 포인트·마일리지 잔액
+          연결된 MetaMask 지갑  지금 이 브라우저가 열어 둔 지갑
 
         전에는 "지갑" 카드 하나에 둘이 섞여 있어서, 사용자가 "내 자산이 어디 있나" 와
-        "지금 뭘 연결했나" 를 구분하지 못했다.
-      */}
-      <PlayBallWallet profile={profile} />
+        "지금 뭘 연결했나" 를 구분하지 못했다. 나란히 두어 대비시킨다.
 
-      <ConnectedWallet boundAddress={profile.walletAddress} />
+        MetaMask 를 오른쪽에 둔다 — 확장 팝업이 브라우저 오른쪽에서 열리므로, 화면의 카드와
+        실제로 열리는 창의 자리가 맞는다. 그러면 코인의 흐름은 오른쪽에서 왼쪽이 된다.
+      */}
+      <div className="grid grid-cols-2 gap-6">
+        <PlayBallWallet profile={profile} />
+        <ConnectedWalletCard boundAddress={profile.walletAddress} />
+      </div>
+
+      <div className={CARD}>
+        <h2 className="text-h4">내역</h2>
+        <p className="mt-1 text-body-sm text-n-400">
+          충전·사용 기록을 조건으로 찾아볼 수 있습니다.
+        </p>
+        <div className="mt-4">
+          <WalletHistory />
+        </div>
+      </div>
 
       <div className={CARD}>
         <h2 className="text-h4">계정</h2>
@@ -160,104 +174,49 @@ export default function MyProfilePage() {
   )
 }
 
+/**
+ * 나의 PlayBall 지갑 — 서비스 안에 있는 내 자산.
+ *
+ * **두 잔액을 한 번에 보여준다.** 탭으로 갈랐더니 한쪽을 보려면 다른 쪽이 사라져서, "지금
+ * 얼마씩 갖고 있나" 를 한눈에 볼 수 없었다. 내역은 조건이 많아 아래 카드로 내렸다.
+ */
 function PlayBallWallet({ profile }: { profile: MyProfile }) {
-  const [currency, setCurrency] = useState<Currency>('POINT')
-  const tabsId = useId()
-
-  const balance = currency === 'POINT' ? profile.pointBalance : profile.mileageBalance
-
   return (
     <div className={CARD}>
       <h2 className="text-h4">나의 PlayBall 지갑</h2>
 
-      <div className="mt-3 flex gap-2" role="tablist" aria-label="자산 종류">
-        {CURRENCIES.map((value) => {
-          const selected = value === currency
-          return (
-            <button
-              aria-controls={`${tabsId}-panel`}
-              aria-selected={selected}
-              className={`rounded-md px-3 py-2 text-body-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 ${
-                selected ? 'bg-navy text-n-0' : 'border border-n-400 bg-n-0 hover:bg-n-50'
-              }`}
-              id={`${tabsId}-tab-${value}`}
-              key={value}
-              onClick={() => {
-                setCurrency(value)
-              }}
-              role="tab"
-              type="button"
-            >
-              {CURRENCY_LABELS[value]}
-            </button>
-          )
-        })}
-      </div>
+      <dl className="mt-4 grid grid-cols-2 gap-4">
+        {CURRENCIES.map((currency) => (
+          <div key={currency}>
+            <dt className="text-body-sm text-n-400">{CURRENCY_LABELS[currency]}</dt>
+            <dd className="mt-1">
+              {/* 자릿수가 세로로 맞도록 tabular-nums 를 쓴다 (design-system.md §7-15). */}
+              <span className="text-metric-md tabular-nums">
+                {formatBalance(
+                  currency === 'POINT' ? profile.pointBalance : profile.mileageBalance,
+                )}
+              </span>{' '}
+              {CURRENCY_UNITS[currency]}
+            </dd>
+          </div>
+        ))}
+      </dl>
 
-      <div
-        aria-labelledby={`${tabsId}-tab-${currency}`}
-        className="mt-4"
-        id={`${tabsId}-panel`}
-        role="tabpanel"
-      >
-        <p className="text-body-sm text-n-400">{CURRENCY_LABELS[currency]} 잔액</p>
-        <p className="mt-1">
-          <span className="text-metric-lg tabular-nums">{formatBalance(balance)}</span>{' '}
-          {CURRENCY_UNITS[currency]}
-        </p>
-
-        {/*
-          충전은 포인트만이다. 마일리지는 베팅 보상으로 적립되고 응모에 쓰는 화폐라 직접
-          충전하는 경로가 없다. 인출은 컨트랙트(S15P21A503-198)만 있고 API·화면이 없어
-          버튼을 두지 않는다 — 누를 데가 없는 버튼은 사용자를 속인다.
-        */}
-        {currency === 'POINT' ? (
-          <Link
-            className="mt-4 inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-            to={ROUTE_PATHS.charge}
-          >
-            충전하기
-          </Link>
-        ) : null}
-
-        <p className="mt-4 text-body-sm text-n-400">지갑 주소</p>
-        <p className="mt-1 font-mono text-body-sm break-all">
-          {toChecksumAddress(profile.walletAddress)}
-        </p>
-
-        <h3 className="mt-6 text-h5">내역</h3>
-        <div className="mt-2">
-          {currency === 'POINT' ? (
-            <ChargeHistory />
-          ) : (
-            /*
-              마일리지 내역은 백엔드에 데이터 구조가 없다. ADR-0008 이 차감 원장을 두지
-              않기로 확정했고, 사용 내역은 raffle_entries × entryPrice 로 역산해야 한다.
-              목업으로 만들면 백엔드가 만들 수 없는 응답을 프론트가 그려 놓는 상태가 된다.
-            */
-            <p className="py-8 text-center text-body-sm text-n-400">
-              마일리지 내역은 준비 중입니다. 잔액만 먼저 보여드립니다.
-            </p>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function ConnectedWallet({ boundAddress }: { boundAddress: string }) {
-  return (
-    <div className={CARD}>
-      <h2 className="text-h4">연결된 MetaMask 지갑</h2>
       {/*
-        위 PlayBall 지갑과 다른 것이다. 이쪽은 브라우저가 지금 열어 둔 계정이고, 포인트가
-        들어 있는 곳이 아니다. WalletBindingStatus 가 등록 지갑과 대조해 알려준다
-        (S15P21A503-126).
+        충전은 포인트만이다. 마일리지는 베팅 보상으로 적립되고 응모에 쓰는 화폐라 직접
+        충전하는 경로가 없다. 인출은 컨트랙트(S15P21A503-198)만 있고 API·화면이 없어
+        버튼을 두지 않는다 — 누를 데가 없는 버튼은 사용자를 속인다.
       */}
-      <WalletBindingStatus boundAddress={boundAddress} />
-      <p className="mt-3 text-body-sm text-n-400">
-        가입할 때 등록한 지갑은 바꿀 수 없습니다. 브라우저에 다른 계정을 열어 두어도 포인트는 위
-        PlayBall 지갑에 그대로 있습니다.
+      <Link
+        className="mt-5 inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+        to={ROUTE_PATHS.charge}
+      >
+        포인트 충전하기
+      </Link>
+
+      <p className="mt-5 text-body-sm text-n-400">지갑 주소</p>
+      <p className="mt-1 font-mono text-body-sm break-all">
+        {toChecksumAddress(profile.walletAddress)}
       </p>
     </div>
   )

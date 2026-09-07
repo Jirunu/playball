@@ -18,7 +18,7 @@ const [, PAID, COMPLETED, FAILED] = CHARGE_STATUSES
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
 const BASE_BUTTON =
-  'rounded-md px-4 py-3 font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60'
+  'rounded-md px-4 py-3 font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 const ACCENT_BUTTON = `${BASE_BUTTON} bg-lime text-navy hover:bg-lime-d1`
 const SECONDARY_BUTTON = `${BASE_BUTTON} border border-n-400 bg-n-0 hover:bg-n-50`
 
@@ -69,10 +69,10 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
    * 이 화면은 **"이 지갑에서 코인이 나간다"** 고 말한다. 그래서 등록 지갑이 연결돼 있어야
    * 문장이 성립하고, 아니면 진행을 막는다.
    *
-   * `-286` 충전 화면에서는 반대로 막지 않았다 — 거기서는 지갑이 "받는 주소" 였고 브라우저
-   * 연결과 무관했기 때문이다. 개념을 코인 전환으로 확정하면서(2026-09-07) 전제가 바뀌었다.
+   * 금액 화면도 같은 규칙이다 — 거기서는 불일치만 막고 미연결은 통과시킨다. 지갑을 안 연
+   * 사람과 남의 지갑을 연 사람이 다르기 때문이고, 미연결의 최종 차단은 이 화면이 한다.
    */
-  const { binding, connect, isConnecting } = useWalletBinding(boundAddress)
+  const { binding, connect, switchAccount, isConnecting } = useWalletBinding(boundAddress)
 
   // 화면 진입 시 한 번만 만든다. 재시도는 **같은 값**으로 보낸다 — 서버에 이미 들어갔다면
   // 409 로 막히므로 중복 지급이 없다. 새 값은 사용자가 화면을 다시 열 때만 생긴다.
@@ -123,7 +123,9 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
 
   const connectedAddress = walletReady ? toChecksumAddress(boundAddress) : null
   // 우회 중에는 안내를 감춘다. 막지 않으면서 경고만 띄우면 무슨 상태인지 헷갈린다.
-  const walletBlock = skipWalletCheck ? null : renderWalletBlock(binding, connect, isConnecting)
+  const walletBlock = skipWalletCheck
+    ? null
+    : renderWalletBlock(binding, connect, switchAccount, isConnecting)
 
   return (
     <section className="max-w-read space-y-6" aria-labelledby="charge-confirm-heading">
@@ -241,6 +243,7 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
 function renderWalletBlock(
   binding: WalletBindingState | null,
   connect: () => Promise<void>,
+  switchAccount: () => Promise<void>,
   isConnecting: boolean,
 ) {
   // 조회 중에는 아무것도 그리지 않는다. "연결 안 됨" 을 먼저 보여줬다가 바뀌면 사용자가
@@ -250,16 +253,31 @@ function renderWalletBlock(
   if (binding.kind === 'MISMATCHED') {
     return (
       <div className="rounded-md border border-failed bg-failed-bg p-4" role="alert">
-        <p className="text-body-sm font-medium text-failed">등록된 지갑과 다른 지갑입니다.</p>
+        <p className="text-body-sm font-medium text-failed">
+          등록한 지갑과 다른 지갑이 연결되어 있습니다.
+        </p>
         <p className="mt-1 font-mono text-body-sm break-all text-failed">
-          연결된 주소: {toChecksumAddress(binding.connectedAddress)}
+          지금 연결된 지갑: {toChecksumAddress(binding.connectedAddress)}
         </p>
         {/*
-          연결 버튼을 두지 않는다. eth_requestAccounts 는 이미 연결된 상태에서 계정을 바꿔
-          주지 않는다 (S15P21A503-126 에서 실측).
+          connect 를 부르지 않는다. eth_requestAccounts 는 이미 연결된 상태에서 창도 없이
+          지금 지갑을 그대로 돌려준다 (S15P21A503-126 에서 실측). 선택 창을 여는 것은
+          switchAccount 다.
         */}
-        <p className="mt-2 text-body-sm text-failed">
-          MetaMask 에서 가입할 때 등록한 지갑으로 계정을 전환해 주세요.
+        {/* 불일치인 동안 충전 버튼이 잠기므로, 눌러야 할 단 하나가 이것이다. */}
+        <button
+          className={`${ACCENT_BUTTON} mt-2`}
+          disabled={isConnecting}
+          onClick={() => {
+            void switchAccount()
+          }}
+          type="button"
+        >
+          {isConnecting ? 'MetaMask 여는 중…' : 'MetaMask 지갑 열기'}
+        </button>
+        <p className="mt-2 flex gap-1 text-body-sm text-failed">
+          <span aria-hidden="true">*</span>
+          <span>MetaMask 에서 가입시 등록한 지갑으로 재연결해 주세요.</span>
         </p>
       </div>
     )
