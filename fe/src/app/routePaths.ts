@@ -11,6 +11,7 @@ export const ROUTE_PATHS = {
   chargeConfirm: '/charge/confirm',
   events: '/events',
   eventDetail: '/events/:id',
+  eventBet: '/events/:id/bet',
   admin: ADMIN,
   // 중첩 라우트에도 절대경로를 쓴다. 상대경로("events")를 쓰면 상수에 없는 조각이
   // routes.tsx 에 남아 경로를 바꿀 때 두 곳을 고쳐야 한다.
@@ -21,4 +22,8 @@ export const ROUTE_PATHS = {
 
 export function eventDetailPath(id: string): string {
   return ROUTE_PATHS.eventDetail.replace(':id', encodeURIComponent(id))
+}
+
+export function eventBetPath(id: string): string {
+  return ROUTE_PATHS.eventBet.replace(':id', encodeURIComponent(id))
 }

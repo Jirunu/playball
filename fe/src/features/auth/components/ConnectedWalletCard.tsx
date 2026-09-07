@@ -62,6 +62,12 @@ type ConnectedWalletCardProps = {
    * 버튼이 따로 있어 둘이 겹친다. 그래서 화면이 정한다.
    */
   switchAsAccent?: boolean
+  /**
+   * 별표 각주 문구. 화면마다 이 지갑이 하는 일이 달라서 기본값을 그대로 쓰면 틀린 말이 된다
+   * — 베팅 화면에서 "충전할 코인이 나갑니다" 는 사실이 아니다(포인트를 쓰고, 지갑은 서명만 한다).
+   * 불일치일 때는 위 안내가 이미 재연결을 요구하므로 어느 문구도 그리지 않는다.
+   */
+  note?: string
 }
 
 /**
@@ -81,6 +87,7 @@ type ConnectedWalletCardProps = {
 export default function ConnectedWalletCard({
   boundAddress,
   switchAsAccent = false,
+  note = '충전할 코인은 이 지갑에서 나갑니다. 가입시 등록한 지갑은 바꿀 수 없습니다.',
 }: ConnectedWalletCardProps) {
   const { binding, connect, switchAccount, isConnecting } = useWalletBinding(boundAddress)
   const isMismatched = binding?.kind === 'MISMATCHED'
@@ -114,9 +121,7 @@ export default function ConnectedWalletCard({
       {isMismatched ? null : (
         <p className="mt-3 flex gap-1 text-body-sm text-n-400">
           <span aria-hidden="true">*</span>
-          <span className="break-words">
-            충전할 코인은 이 지갑에서 나갑니다. 가입시 등록한 지갑은 바꿀 수 없습니다.
-          </span>
+          <span className="break-words">{note}</span>
         </p>
       )}
 
