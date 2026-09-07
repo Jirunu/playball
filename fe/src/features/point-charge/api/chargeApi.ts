@@ -1,0 +1,55 @@
+import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared'
+
+import { apiRequest } from '@/app/api/client'
+import type { ChargeRequest, ChargeResult } from '@/features/point-charge/model/types'
+
+const CHARGES = '/api/v1/point-transactions/charges'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isChargeStatus(value: unknown): value is ChargeStatus {
+  return typeof value === 'string' && (CHARGE_STATUSES as readonly string[]).includes(value)
+}
+
+/** `null` 이거나 문자열인 칸. 서버가 안 준 경우도 `null` 로 맞춘다. */
+function optionalString(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  return typeof value === 'string' ? value : null
+}
+
+/**
+ * 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
+ *
+ * `id` 를 `String()` 으로 정규화한다 — BIGINT 라 서버는 문자열로 주지만, 목업이 실수로
+ * number 를 넣어도 화면까지 흘러가지 않게 여기서 막는다.
+ */
+export function parseChargeResult(value: unknown): ChargeResult {
+  if (
+    !isRecord(value) ||
+    (typeof value.id !== 'string' && typeof value.id !== 'number') ||
+    !isChargeStatus(value.status) ||
+    typeof value.amount !== 'string'
+  ) {
+    throw new TypeError('충전 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    id: String(value.id),
+    status: value.status,
+    amount: value.amount,
+    chainId: typeof value.chainId === 'number' ? value.chainId : null,
+    txHash: optionalString(value.txHash),
+    failReason: optionalString(value.failReason),
+  }
+}
+
+/**
+ * 충전을 신청한다. **`AbortSignal` 을 받지 않는다** — 끊어도 서버 처리가 취소되지 않아,
+ * 실제로 만들어진 원장 줄을 사용자에게 못 알려주는 상태가 된다.
+ */
+export async function requestCharge(request: ChargeRequest): Promise<ChargeResult> {
+  const data = await apiRequest<unknown>(CHARGES, { method: 'POST', body: request })
+  return parseChargeResult(data)
+}
