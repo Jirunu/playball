@@ -14,13 +14,15 @@ import type { SentTx } from '../admin-tx.port';
 import {
   RelayerTxError,
   type ChainTxReceipt,
+  type ClaimParam,
   type PlaceBetParam,
   type RelayerTxPort,
 } from '../relayer-tx.port';
 
-/** PredictionMarket 릴레이어 배치 베팅 메서드 ABI 시그니처 조각 */
+/** PredictionMarket 릴레이어 권한 메서드 ABI 시그니처 조각 */
 export const RELAYER_FUNCTIONS = [
   'function placeBetBatch((uint256 eventId, address bettor, uint8 optionIndex, uint256 amount, uint256 nonce, uint64 deadline, bytes signature)[] requests)',
+  'function claimFor(uint256 eventId, address bettor, uint256 nonce, uint64 deadline, bytes signature)',
 ] as const;
 
 /** ethers 릴레이어 컨트랙트 메서드 타입 바인딩 */
@@ -38,6 +40,19 @@ interface PredictionMarketRelayer {
       ]
     >,
   ): Promise<ContractTransactionResponse>;
+
+  claimFor(
+    eventId: bigint,
+    bettor: string,
+    nonce: bigint,
+    deadline: bigint,
+    signature: string,
+  ): Promise<ContractTransactionResponse>;
+}
+
+/** Date 를 컨트랙트가 받는 unix 초 uint64 로 환산 */
+function toUnixSeconds(value: Date): bigint {
+  return BigInt(Math.floor(value.getTime() / 1000));
 }
 
 function pick(error: unknown, key: string): string | undefined {
@@ -130,12 +145,42 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
       r.optionIndex,
       r.amount,
       BigInt(r.nonce),
-      BigInt(Math.floor(r.deadline.getTime() / 1000)),
+      toUnixSeconds(r.deadline),
       r.signature,
     ]);
 
     try {
       const tx = await this.contract.placeBetBatch(tuples);
+      return {
+        chainId: this.chainId,
+        txHash: tx.hash,
+        nonce: tx.nonce,
+      };
+    } catch (error) {
+      throw mapEthersError(error);
+    }
+  }
+
+  /**
+   * 수령 서명 한 건을 온체인 `claimFor` 로 개별 전송합니다.
+   *
+   * 실패 분류는 배치와 같은 `mapEthersError` 를 쓴다 — 컨트랙트의 `NothingToClaim` ·
+   * `AlreadyClaimed` 같은 revert 는 전부 `REVERTED` 로 모인다. 어느 쪽이었는지는 호출부가
+   * 알 필요가 없다. **접수 전 판정에서 이미 걸러졌어야 할 것들**이고, 그래도 도달했다면
+   * 사용자가 할 일은 목록 새로고침 하나다.
+   *
+   * @param request - 수령 전송 매개변수
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
+  async claimFor(request: ClaimParam): Promise<SentTx> {
+    try {
+      const tx = await this.contract.claimFor(
+        request.eventId,
+        request.bettor,
+        BigInt(request.nonce),
+        toUnixSeconds(request.deadline),
+        request.signature,
+      );
       return {
         chainId: this.chainId,
         txHash: tx.hash,
