@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { HttpStatus } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { computeMetadataHash } from '@app/shared';
@@ -8,12 +10,17 @@ import {
   type CreateEventParams,
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
+import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import { BettingEventsService } from './betting-events.service';
+import {
+  ODDS_UNAVAILABLE,
+  type BettingEventDetailDto,
+} from './dto/betting-event-detail.response.dto';
 import type { CreateBettingEventRequestDto } from './dto/create-betting-event.request.dto';
 
 /**
@@ -121,6 +128,8 @@ type Mocks = {
   update: jest.Mock;
   findMany: jest.Mock;
   count: jest.Mock;
+  findUnique: jest.Mock;
+  groupBy: jest.Mock;
 };
 
 function createService(): Mocks {
@@ -130,9 +139,13 @@ function createService(): Mocks {
   const update = jest.fn().mockResolvedValue({ id: 1n });
   const findMany = jest.fn().mockResolvedValue([]);
   const count = jest.fn().mockResolvedValue(0);
+  // 상세 조회 (S15P21A503-181). 기본은 "이벤트 있음 · 베팅 없음" 이다.
+  const findUnique = jest.fn().mockResolvedValue(null);
+  const groupBy = jest.fn().mockResolvedValue([]);
   const prisma = {
     pendingEventMetadata: { create, delete: deletePending, update },
-    bettingEvent: { findMany, count },
+    bettingEvent: { findMany, count, findUnique },
+    bet: { groupBy },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
 
@@ -144,6 +157,8 @@ function createService(): Mocks {
     update,
     findMany,
     count,
+    findUnique,
+    groupBy,
   };
 }
 
@@ -672,6 +687,201 @@ describe('BettingEventsService.listEvents', () => {
     await service.listEvents({});
 
     const [args] = findMany.mock.calls[0] as [
+      { select: { options: { orderBy: unknown } } },
+    ];
+    expect(args.select.options.orderBy).toEqual({ optionIndex: 'asc' });
+  });
+});
+
+/**
+ * 이벤트 상세와 배당률 파생 (S15P21A503-181).
+ *
+ * Prisma 는 여기서도 목이다. 확인하려는 것은 **어떤 조건으로 물었고 그 합을 어떻게
+ * 배당률로 바꾸는가**이고 그 둘 다 DB 없이 보인다. 실제 컬럼·가드·봉투는
+ * `be/test/betting-event-detail.e2e-spec.ts` 가 본다.
+ *
+ * ## 수수료율은 이 파일이 정하지 않는다
+ *
+ * `netPool = floor(totalPool × 95/100)` 의 `95` 를 여기에 다시 적으면, 컨트랙트가 바뀔 때
+ * **테스트까지 같이 틀린 채로 통과한다.** 그래서 기대값을 공용 벡터
+ * (`packages/test-vectors/payout/settlement.json`)의 `netPool` 에서 가져온다 —
+ * `be/src/indexer/handlers/settle.spec.ts` 가 같은 파일을 읽는다.
+ */
+
+interface SettlementScenario {
+  name: string;
+  totalPool: string;
+  winnerPool: string;
+  netPool: string;
+  isCancelled?: boolean;
+}
+
+const settlementVectors = JSON.parse(
+  readFileSync(
+    resolve(
+      __dirname,
+      '../../../../packages/test-vectors/payout/settlement.json',
+    ),
+    'utf8',
+  ),
+) as { scenarios: SettlementScenario[] };
+
+/**
+ * 프로젝션에 쓸 수 있는 시나리오만 남긴다.
+ *
+ * 적중자 0명(`winnerPool = 0`)과 취소는 **정산에서만 성립하는 분기**다. 전자는 풀 전체가
+ * 수수료가 되고 후자는 수수료가 없다. 상세 조회는 그 두 결말을 아직 모르므로 대상이 아니다.
+ */
+const PROJECTABLE = settlementVectors.scenarios.filter(
+  (scenario) =>
+    scenario.isCancelled !== true && BigInt(scenario.winnerPool) > 0n,
+);
+
+/** 선택지 2개에 각각 얼마가 걸린 상태로 상세를 조회한다. */
+async function getDetail(
+  pools: [bigint, bigint],
+  overrides: Partial<EventRow> = {},
+): Promise<BettingEventDetailDto> {
+  const { service, findUnique, groupBy } = createService();
+  findUnique.mockResolvedValue(eventRow(overrides));
+  groupBy.mockResolvedValue([
+    { optionIndex: 0, _sum: { amount: pools[0] } },
+    { optionIndex: 1, _sum: { amount: pools[1] } },
+  ]);
+  return service.getEvent('12');
+}
+
+describe('BettingEventsService.getEvent', () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  // 확정만 세야 온체인 풀과 같아진다. 접수(QUEUED)를 더하면 아직 체인에 없는 돈이 섞여
+  // 예상 수령액(-317)과 어긋난다.
+  it('확정만 세고 접수·거절은 세지 않는다', async () => {
+    const { service, findUnique, groupBy } = createService();
+    findUnique.mockResolvedValue(eventRow());
+
+    await service.getEvent('12');
+
+    expect(groupBy).toHaveBeenCalledWith({
+      by: ['optionIndex'],
+      where: { eventId: 12n, status: { in: ['CONFIRMED'] } },
+      _sum: { amount: true },
+    });
+  });
+
+  it('선택지별 풀과 그 합을 문자열로 내려준다', async () => {
+    const detail = await getDetail([20000n, 10000n]);
+
+    expect(detail.totalPool).toBe('30000');
+    expect(detail.options.map((option) => option.pool)).toEqual([
+      '20000',
+      '10000',
+    ]);
+  });
+
+  // 비율은 내림이라 합이 10000 이 안 될 수 있다(6666 + 3333 = 9999). 그것이 정상이다 —
+  // 한쪽을 올려 맞추면 화면 숫자와 실제 지분이 어긋난다.
+  it('풀 비율을 기준점 정수로 내림해서 내려준다', async () => {
+    const detail = await getDetail([20000n, 10000n]);
+
+    expect(detail.options.map((option) => option.poolShareBp)).toEqual([
+      6666, 3333,
+    ]);
+  });
+
+  it.each(PROJECTABLE)(
+    '공용 벡터 "$name" 의 netPool 과 같은 배당률을 낸다',
+    async (scenario) => {
+      const winnerPool = BigInt(scenario.winnerPool);
+      const loserPool = BigInt(scenario.totalPool) - winnerPool;
+
+      const detail = await getDetail([winnerPool, loserPool]);
+
+      // 기대값의 출처는 벡터의 netPool 이다. 서비스는 자기 상수로 같은 값을 만들어야 한다.
+      const expected = (BigInt(scenario.netPool) * 10000n) / winnerPool;
+      expect(detail.options[0]?.oddsBp).toBe(expected.toString());
+      expect(detail.totalPool).toBe(scenario.totalPool);
+    },
+  );
+
+  // 수수료를 빼먹으면 배당이 10000(= 원금 그대로)으로 나온다. 그 값과 다른지를 본다.
+  it('한 선택지에 전부 몰리면 수수료만큼 손해인 9500 이 된다', async () => {
+    const detail = await getDetail([10000n, 0n]);
+
+    expect(detail.options[0]?.oddsBp).toBe('9500');
+  });
+
+  // 프론트가 이 값으로 "아직 배당 없음" 을 분기한다. 바꾸면 화면이 0배로 읽는다.
+  it('아무도 걸지 않은 선택지의 배당률은 센티널 "0" 이다', async () => {
+    const detail = await getDetail([10000n, 0n]);
+
+    expect(ODDS_UNAVAILABLE).toBe('0');
+    expect(detail.options[1]?.oddsBp).toBe(ODDS_UNAVAILABLE);
+  });
+
+  it('베팅이 하나도 없으면 풀은 0, 비율은 0, 배당률은 전부 센티널이다', async () => {
+    const { service, findUnique, groupBy } = createService();
+    findUnique.mockResolvedValue(eventRow());
+    groupBy.mockResolvedValue([]);
+
+    const detail = await service.getEvent('12');
+
+    expect(detail.totalPool).toBe('0');
+    expect(detail.options.map((option) => option.poolShareBp)).toEqual([0, 0]);
+    expect(detail.options.map((option) => option.oddsBp)).toEqual([
+      ODDS_UNAVAILABLE,
+      ODDS_UNAVAILABLE,
+    ]);
+  });
+
+  // 상세와 목록이 다른 상태를 말하면 목록에서 "참가 가능" 을 보고 들어온 사람이 혼란스럽다.
+  it('상태를 목록과 같은 기준으로 판정한다 — 화면 마감이 지난 OPEN 은 CLOSED 다', async () => {
+    // 화면 마감 = closesAt − 15초. 그 1초 뒤가 지금이 되도록 마감을 잡는다.
+    const closesAt = new Date(
+      NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000 - 1000,
+    );
+
+    const detail = await getDetail([0n, 0n], { status: 'OPEN', closesAt });
+
+    expect(detail.status).toBe('CLOSED');
+    expect(detail.displayClosesAt).toBe(
+      new Date(closesAt.getTime() - CLOSE_MARGIN_SECONDS * 1000).toISOString(),
+    );
+  });
+
+  it('없는 이벤트는 404 NOT_FOUND 다', async () => {
+    const { service, findUnique } = createService();
+    findUnique.mockResolvedValue(null);
+
+    await expect(service.getEvent('12')).rejects.toMatchObject({
+      code: ERROR_CODES.NOT_FOUND,
+      status: HttpStatus.NOT_FOUND,
+    });
+  });
+
+  // 조회에 그대로 넣으면 드라이버가 던져 500 이 된다(-277 과 같은 자리).
+  it('BIGINT 범위를 넘는 id 는 조회하지 않고 404 로 답한다', async () => {
+    const { service, findUnique } = createService();
+
+    await expect(
+      service.getEvent((MAX_BIGINT + 1n).toString()),
+    ).rejects.toMatchObject({ code: ERROR_CODES.NOT_FOUND });
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it('선택지를 번호 오름차순으로 요청한다', async () => {
+    const { service, findUnique } = createService();
+    findUnique.mockResolvedValue(eventRow());
+
+    await service.getEvent('12');
+
+    const [args] = findUnique.mock.calls[0] as [
       { select: { options: { orderBy: unknown } } },
     ];
     expect(args.select.options.orderBy).toEqual({ optionIndex: 'asc' });

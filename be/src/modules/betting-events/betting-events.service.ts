@@ -6,7 +6,11 @@
 
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BETTING_EVENT_STATUSES, computeMetadataHash } from '@app/shared';
+import {
+  BET_STATUSES,
+  BETTING_EVENT_STATUSES,
+  computeMetadataHash,
+} from '@app/shared';
 import type { BettingEventStatus } from '@app/shared';
 import {
   ADMIN_TX_PORT,
@@ -15,11 +19,18 @@ import {
   type AdminTxPort,
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
+import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
+import {
+  BASIS_POINT_SCALE,
+  ODDS_UNAVAILABLE,
+  type BettingEventDetailDto,
+  type BettingEventDetailOptionDto,
+} from './dto/betting-event-detail.response.dto';
 import type {
   BettingEventItemDto,
   BettingEventsPageDto,
@@ -35,6 +46,39 @@ import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
 import type { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
 
 const [OPEN, CLOSED] = BETTING_EVENT_STATUSES;
+const [, CONFIRMED] = BET_STATUSES;
+
+/**
+ * 풀에 세는 베팅 상태 — **확정(`CONFIRMED`)만** (S15P21A503-181).
+ *
+ * ## 접수(`QUEUED`)를 왜 빼는가
+ *
+ * 티켓 원문은 *"접수와 확정 상태 베팅의 합"* 이었다. **구현 중에 확정만으로 좁혔다.**
+ *
+ * `CONFIRMED` 합은 인덱서가 온체인 로그로 유지하는 값이라 **체인의 풀과 같다.** 반면
+ * `QUEUED` 를 더하면 아직 체인에 없는 돈이 섞여 **온체인 풀과 반드시 달라진다.** 같은 화면에
+ * 온체인 기준 예상 수령액(S15P21A503-317)이 함께 뜨면 사용자가 `내 금액 × oddsBp` 를 계산해
+ * 대조할 수 있고, 그때 두 숫자가 어긋난다. 같은 개념에 정본이 둘이 되는 것이 더 나쁘다.
+ *
+ * 대가는 신선도다. 릴레이어 배치와 블록 시간만큼 풀 반영이 늦다(로컬은 거의 즉시, Sepolia 는
+ * 십수 초~1분). 그러나 **그것이 체인의 실제 상태**이고, 이 배당률은 애초에 약속이 아니라
+ * 마감 시점 풀로 정해지므로(§`oddsBp` 설명) 몇 초 빠른 추정보다 다른 화면과 일치하는 편이 낫다.
+ */
+const POOLED_BET_STATUSES = [CONFIRMED];
+
+/**
+ * 수수료를 뗀 뒤 배당에 쓰이는 몫 — `netPool = floor(totalPool × 95 / 100)`.
+ *
+ * **컨트랙트의 `PredictionMarket._rake()` 와 같은 값이어야 한다.** 정산이 끝난 뒤에는 인덱서가
+ * 이 비율을 몰라도 된다(`EventSettled` 로그가 `rake` 를 실어 준다). 그러나 상세 조회는 정산
+ * 전의 **예상** 배당이라 그 로그가 없어서, 여기서만 비율을 안다.
+ *
+ * 값이 갈라지면 화면에 뜬 배당과 지갑에 들어오는 금액이 어긋난다. 그래서 숫자를 여기서 새로
+ * 정하지 않고 공용 벡터(`packages/test-vectors/payout/settlement.json`)와 대조한다 —
+ * `betting-events.service.spec.ts` 가 그 파일을 읽어 이 계산을 검증한다.
+ */
+const NET_POOL_NUMERATOR = 95n;
+const NET_POOL_DENOMINATOR = 100n;
 
 /**
  * 트랜잭션이 블록체인 노드 브로드캐스트 전에 로컬에서 확실히 실패하여 대기 행(Pending)을 안전하게 삭제해야 하는 사유 목록.
@@ -167,6 +211,89 @@ export class BettingEventsService {
       size,
       totalElements,
       totalPages: Math.ceil(totalElements / size),
+    };
+  }
+
+  /**
+   * 이벤트 상세를 선택지별 풀·풀 비율·예상 배당률과 함께 조회한다 (S15P21A503-181).
+   *
+   * 상태 판정은 목록과 같다 — 화면 마감이 지난 `OPEN` 은 `CLOSED` 로 나온다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @returns 이벤트 상세 및 선택지별 풀 파생값
+   * @throws {AppException} 404 그 ID 의 이벤트가 없음
+   */
+  async getEvent(rawId: string): Promise<BettingEventDetailDto> {
+    const id = BigInt(rawId);
+
+    // 컬럼이 담을 수 없는 값은 **가리킬 수 있는 경기가 아예 없다.** 조회에 그대로 넣으면
+    // 드라이버가 던져 500 이 된다(-277 이 충전 건 조회에서 겪은 자리와 같다).
+    // 형식은 정수라 400 이 아니라, 조회 실패와 같은 결론인 404 로 답한다.
+    if (id > MAX_BIGINT) throw eventNotFound();
+
+    const row = await this.prisma.bettingEvent.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        category: true,
+        status: true,
+        startsAt: true,
+        closesAt: true,
+        minBet: true,
+        maxBet: true,
+        createdAt: true,
+        options: {
+          select: { optionIndex: true, label: true },
+          orderBy: { optionIndex: 'asc' },
+        },
+      },
+    });
+
+    if (row === null) throw eventNotFound();
+
+    const sums = await this.prisma.bet.groupBy({
+      by: ['optionIndex'],
+      where: { eventId: id, status: { in: POOLED_BET_STATUSES } },
+      _sum: { amount: true },
+    });
+    const poolByOption = new Map(
+      sums.map((sum) => [sum.optionIndex, sum._sum.amount ?? 0n]),
+    );
+
+    // **이벤트에 선언된 선택지만 더한다.** 그래야 `totalPool` 이 화면에 보이는 `pool` 들의
+    // 합과 같다. 집계 결과를 통째로 더하면 둘이 어긋날 여지가 생긴다.
+    const options = row.options.map((option) => ({
+      ...option,
+      pool: poolByOption.get(option.optionIndex) ?? 0n,
+    }));
+    const totalPool = options.reduce((sum, option) => sum + option.pool, 0n);
+    const netPool = (totalPool * NET_POOL_NUMERATOR) / NET_POOL_DENOMINATOR;
+
+    const closingThreshold = new Date(
+      Date.now() + this.closeMarginSeconds * 1000,
+    );
+    const displayClosesAt = new Date(
+      row.closesAt.getTime() - this.closeMarginSeconds * 1000,
+    );
+
+    return {
+      id: row.id.toString(),
+      title: row.title,
+      description: row.description,
+      category: row.category,
+      options: options.map((option) =>
+        toDetailOption(option, totalPool, netPool),
+      ),
+      status: deriveStatus(row.status, row.closesAt, closingThreshold),
+      startsAt: row.startsAt.toISOString(),
+      closesAt: row.closesAt.toISOString(),
+      displayClosesAt: displayClosesAt.toISOString(),
+      minBet: row.minBet.toString(),
+      maxBet: row.maxBet.toString(),
+      totalPool: totalPool.toString(),
+      createdAt: row.createdAt.toISOString(),
     };
   }
 
@@ -385,6 +512,60 @@ function deriveStatus(
     return CLOSED;
   }
   return stored as BettingEventStatus;
+}
+
+/**
+ * 선택지 하나의 풀 파생값(금액·비율·예상 배당률)을 계산한다 (S15P21A503-181).
+ *
+ * @param option 선택지와 그 선택지에 걸린 금액
+ * @param totalPool 이벤트 전체 풀
+ * @param netPool 수수료를 뗀 뒤 배당에 쓰이는 몫
+ * @returns 상세 응답의 선택지 항목
+ */
+function toDetailOption(
+  option: { optionIndex: number; label: string; pool: bigint },
+  totalPool: bigint,
+  netPool: bigint,
+): BettingEventDetailOptionDto {
+  return {
+    optionIndex: option.optionIndex,
+    label: option.label,
+    pool: option.pool.toString(),
+    poolShareBp:
+      totalPool === 0n
+        ? 0
+        : Number((option.pool * BASIS_POINT_SCALE) / totalPool),
+    oddsBp: deriveOddsBp(option.pool, netPool),
+  };
+}
+
+/**
+ * 예상 배당률을 기준점 정수로 계산한다. 산정할 수 없으면 센티널을 돌려준다.
+ *
+ * **곱셈을 먼저 하고 나눗셈은 마지막 한 번만 한다.** 컨트랙트의 배당 산식과 같은 규칙이다 —
+ * 비율을 먼저 내리면 대부분의 배분에서 0 이 된다.
+ *
+ * @param pool 그 선택지에 걸린 금액
+ * @param netPool 수수료를 뗀 뒤 배당에 쓰이는 몫
+ * @returns 기준점 정수 문자열, 또는 산정 불가를 뜻하는 `ODDS_UNAVAILABLE`
+ */
+function deriveOddsBp(pool: bigint, netPool: bigint): string {
+  // 두 경우 모두 "지금 걸었을 때 산정할 배당이 없다" 로 같은 답이다.
+  // ① 아무도 이 선택지에 걸지 않았다 — 나눌 수가 없다
+  // ② 풀이 너무 작아 수수료를 떼고 나면 나눠줄 것이 남지 않는다
+  //    (컨트랙트도 이 경우를 `NothingToClaim` 으로 되돌린다)
+  if (pool === 0n || netPool === 0n) return ODDS_UNAVAILABLE;
+
+  return ((netPool * BASIS_POINT_SCALE) / pool).toString();
+}
+
+/** 그 ID 의 이벤트가 없다. 범위를 넘은 ID 도 같은 결론이라 같은 응답을 준다. */
+function eventNotFound(): AppException {
+  return new AppException(
+    ERROR_CODES.NOT_FOUND,
+    HttpStatus.NOT_FOUND,
+    '경기를 찾을 수 없습니다.',
+  );
 }
 
 /**
