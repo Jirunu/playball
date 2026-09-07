@@ -446,7 +446,8 @@ model RaffleEvent {
   title       String    @db.VarChar(200)
   opensAt     DateTime  @db.Timestamptz(3)
   closesAt    DateTime  @db.Timestamptz(3)
-  // 1엔트리당 차감 마일리지 — 이벤트별 관리자 입력
+  // 1엔트리당 차감 마일리지 — 이벤트별 관리자 입력.
+  // **불변값(Immutable)**: 과거 투입액 역산(quantity × entryPrice) 무결성 보장을 위해 생성 후 수정 금지 (ADR-0008).
   entryPrice  BigInt
   status      String    @db.VarChar(20)
   // 추첨 감사 로그. NULL = 추첨 전.
