@@ -7,10 +7,13 @@ import { ROUTE_PATHS } from '@/app/routePaths'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
 import BettingEventStatusChip from './BettingEventStatusChip'
+import EventOddsPanel from './EventOddsPanel'
 
 type DetailState =
   | { kind: 'loading' }
-  | { kind: 'success'; event: BettingEventDetail }
+  // 풀과 배당률은 조회 시점의 값이고 자동으로 갱신되지 않는다. 언제 기준 숫자인지
+  // 보여주기 위해 응답을 받은 시각을 함께 담는다.
+  | { kind: 'success'; event: BettingEventDetail; fetchedAt: Date }
   | { kind: 'error'; error: ErrorView; retryable: boolean }
 
 const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
@@ -18,6 +21,12 @@ const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   timeStyle: 'short',
   timeZone: 'Asia/Seoul',
 })
+
+/** 목록 카드와 같은 폴백. 잘못된 시각 하나로 화면이 백지가 되지 않게 한다. */
+function formatDate(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
+}
 
 export default function PublicEventDetail() {
   const { id = '' } = useParams()
@@ -34,7 +43,7 @@ function EventDetailContent({ id }: { id: string }) {
     void retryCount
     void publicBettingEventsAdapter.getById(id, controller.signal).then(
       (event) => {
-        if (!controller.signal.aborted) setState({ kind: 'success', event })
+        if (!controller.signal.aborted) setState({ kind: 'success', event, fetchedAt: new Date() })
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return
@@ -86,25 +95,25 @@ function EventDetailContent({ id }: { id: string }) {
         {state.kind === 'success' && (
           <div className="rounded-lg border border-n-100 bg-n-0 p-6">
             <BettingEventStatusChip status={state.event.status} />
-            <h2 className="mt-6 text-h3">선택지</h2>
-            <ul className="mt-3 grid grid-cols-2 gap-4">
-              {state.event.options.map((option) => (
-                <li
-                  key={option.optionIndex}
-                  className="min-w-0 break-words rounded-md border border-n-100 p-4 text-body"
-                >
-                  {option.label}
-                </li>
-              ))}
-            </ul>
+            {/*
+              선택지 목록과 참여 현황을 한 칸으로 합쳐 둔다. 따로 두면 같은 팀 이름이 한
+              화면에 두 번 나오고, 사용자가 두 목록을 눈으로 대조해야 한다.
+            */}
+            <EventOddsPanel options={state.event.options} totalPool={state.event.totalPool} />
             <dl className="mt-6 text-body-sm">
               <dt className="text-n-400">참가 마감 (한국 시간)</dt>
               <dd className="mt-1 font-medium">
                 <time dateTime={state.event.displayClosesAt}>
-                  {DATE_FORMATTER.format(new Date(state.event.displayClosesAt))}
+                  {formatDate(state.event.displayClosesAt)}
                 </time>
               </dd>
             </dl>
+            <p className="mt-4 text-body-sm text-n-400">
+              <time dateTime={state.fetchedAt.toISOString()}>
+                {DATE_FORMATTER.format(state.fetchedAt)}
+              </time>{' '}
+              기준
+            </p>
           </div>
         )}
       </div>
