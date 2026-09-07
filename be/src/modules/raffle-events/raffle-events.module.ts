@@ -11,6 +11,7 @@ import { RaffleEntriesController } from './raffle-entries.controller';
 import { RaffleEntriesService } from './raffle-entries.service';
 import { RaffleEventsController } from './raffle-events.controller';
 import { RaffleEventsService } from './raffle-events.service';
+import { RaffleDrawService } from './raffle-draw.service';
 
 /**
  * 응모 이벤트 루트 모듈.
@@ -24,6 +25,7 @@ import { RaffleEventsService } from './raffle-events.service';
     RaffleEventsController,
     RaffleEntriesController,
   ],
-  providers: [RaffleEventsService, RaffleEntriesService],
+  providers: [RaffleEventsService, RaffleEntriesService, RaffleDrawService],
+  exports: [RaffleEventsService, RaffleEntriesService, RaffleDrawService],
 })
 export class RaffleEventsModule {}
