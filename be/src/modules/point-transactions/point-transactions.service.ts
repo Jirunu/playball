@@ -1,4 +1,5 @@
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   CHARGE_STATUSES,
   MOCK_PAYMENT_RESULTS,
@@ -13,6 +14,7 @@ import {
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import type { Env } from '../../common/config/env.schema';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
@@ -50,31 +52,40 @@ const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.';
  *
  * 이벤트 생성(`betting-events.service.ts` 의 `DISCARD_PENDING_ON`)과 같은 판단이다.
  *
- * ## ⚠️ 남는 위험 — 전송이 정말 안 나간 경우에는 복구 경로가 없다
+ * ## `PAID` 잔류를 누가 걷어 가는가
  *
  * 같은 `PAID` 잔류라도 실제 결말이 갈린다.
  *
  * | 실제로는 | 무슨 일이 일어나나 |
  * |---|---|
- * | 나갔다 | 인덱서가 `(userId, CHARGE, PAID, amount)` 로 짝을 찾아 `COMPLETED` — **자가 복구된다** |
- * | 안 나갔다 | 로그가 생기지 않아 아무도 손대지 않는다. **`PAID` + `txHash` NULL 로 영구히 남는다** |
+ * | 나갔다 | 인덱서가 `(userId, CHARGE, PAID, amount)` 로 짝을 찾아 `COMPLETED` — 자가 복구된다 |
+ * | 안 나갔다 | 로그가 생기지 않으므로 아무도 손대지 않는다 |
  *
- * 두 번째가 문제다. 같은 `paymentId` 로 재시도하면 UNIQUE 에 걸려 409 로 막히고, 다른
- * `paymentId` 로 보내면 첫 민팅이 실제로 성사됐을 때 이중 지급이 된다. **어느 쪽인지
- * 판별하려면 "얼마나 오래 `PAID` 였나" 라는 시간 기준이 필요하고, 그것은
- * S15P21A503-277 의 몫이다.** 이 티켓은 판별 가능한 상태를 남기는 데까지만 한다.
+ * 두 번째는 사용자가 스스로 풀 수 없다. 같은 `paymentId` 로 재시도하면 UNIQUE 에 걸려
+ * 409 이고, 다른 `paymentId` 로 보내면 첫 민팅이 실제로 성사됐을 때 이중 지급이 된다.
+ * **어느 쪽인지 판별하려면 "얼마나 오래 `PAID` 였나" 라는 시간 기준이 필요하다.**
  *
- * 🔴 **-277 은 `txHash IS NOT NULL` 로 좁히면 안 된다.** 전송 자체가 실패한 줄은 `txHash`
- * 가 NULL 인데 **그게 가장 위험한 줄**이다 — 필터로 거르면 영영 안 보인다. 판정은
- * `status = PAID` + 경과 시간으로 해야 한다.
- *
- * 재민팅 복구 루틴은 여기서 만들지 않는다. 베팅 배치의
- * `recoverBuildingBatchesOnBoot`(S15P21A503-188)와 같은 문제라 그쪽 담당자에게 인계한다.
+ * 그 판별과 재전송은 {@link PointTransactionsService.recoverUnsentCharges} 가 한다 —
+ * `CHARGE_REMINT_AFTER_MINUTES` 만큼 지나도 `txHash` 가 비어 있으면 안 나간 것으로 본다.
+ * 이 경로는 판별 가능한 상태(`PAID` + `txHash` NULL)를 남기는 데까지만 한다.
  */
 const FAIL_LEDGER_ON: ReadonlySet<AdminTxFailure> = new Set([
   'REVERTED',
   'INSUFFICIENT_GAS_FUNDS',
 ]);
+
+/** 복구 루틴이 한 틱에 훑는 상한. 릴레이어의 장기 SUBMITTED 복구와 같은 값이다. */
+const RECOVER_BATCH_SIZE = 20;
+
+/** {@link PointTransactionsService.recoverUnsentCharges} 의 한 틱 결과. */
+export interface ChargeRecoveryResult {
+  /** 임계값을 넘겨 훑은 건수 */
+  scanned: number;
+  /** 재전송에 성공해 해시를 남긴 건수 */
+  recovered: number;
+  /** 확실한 실패로 `FAILED` 확정한 건수 */
+  failed: number;
+}
 
 @Injectable()
 export class PointTransactionsService {
@@ -83,6 +94,7 @@ export class PointTransactionsService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ADMIN_TX_PORT) private readonly adminTx: AdminTxPort,
+    private readonly config: ConfigService<Env, true>,
   ) {}
 
   /**
@@ -368,7 +380,7 @@ export class PointTransactionsService {
       })
       .catch((error: unknown) => {
         // 못 바꿔도 `PAID` 로 잔류할 뿐이다. 전송은 실제로 안 나갔으므로
-        // `txHash` 가 NULL 이고, S15P21A503-277 이 경과 시간으로 걸러낸다.
+        // `txHash` 가 NULL 이고, 복구 루틴이 경과 시간으로 걸러내 재전송한다.
         // 갱신 실패가 원래 오류를 덮지 않게 한다.
         this.logger.warn(
           `충전 줄 실패 처리 실패 — pointTransactionId=${id.toString()} ${String(error)}`,
@@ -405,6 +417,119 @@ export class PointTransactionsService {
       txHash: sent?.txHash ?? null,
       failReason: row.failReason,
     };
+  }
+
+  /**
+   * 전송 결과가 불명인 채로 오래 남은 충전 건에 민팅을 재전송한다.
+   *
+   * ## 무엇을 후보로 보는가
+   *
+   * `PAID` + **`txHash` NULL** + `updatedAt` 이 임계값보다 오래된 줄이다.
+   * `txHash` 가 있는 줄은 전송이 성공했고 채굴을 기다리는 중이라 **절대 건드리지 않는다** —
+   * 그것이 이중 지급을 막는 1차 방어다.
+   *
+   * ## 왜 `createdAt` 이 아니라 `updatedAt` 인가
+   *
+   * `createdAt` 은 고정값이라 한 번 임계를 넘으면 매 틱 영원히 후보가 된다. 체인이 계속
+   * 죽어 있으면 폴링 주기마다 민팅을 시도하는 폭주가 된다. 실패한 시도마다 `failReason` 을
+   * 갱신하면 `@updatedAt` 이 함께 밀려 **그 자체가 백오프**가 되고, 마지막 실패 사유도 남는다.
+   *
+   * @param now 기준 시각 (테스트 주입점)
+   * @returns 훑은 건수와 재전송·확정 실패 건수
+   */
+  async recoverUnsentCharges(
+    now: Date = new Date(),
+  ): Promise<ChargeRecoveryResult> {
+    const minutes = this.config.get('CHARGE_REMINT_AFTER_MINUTES', {
+      infer: true,
+    });
+    const threshold = new Date(now.getTime() - minutes * 60_000);
+
+    const stale = await this.prisma.pointTransaction.findMany({
+      where: {
+        direction: CHARGE,
+        status: PAID,
+        txHash: null,
+        updatedAt: { lte: threshold },
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: RECOVER_BATCH_SIZE,
+      select: {
+        id: true,
+        amount: true,
+        // 원장에 지갑 컬럼이 없다. 가입 때 바인딩되고 변경 API 가 없어 그 시점 주소가 곧 현재 주소다.
+        user: { select: { walletAddress: true } },
+      },
+    });
+
+    let recovered = 0;
+    let failed = 0;
+
+    for (const row of stale) {
+      // 건별로 감싼다. 한 건의 체인 오류가 나머지 후보를 막지 않게 한다.
+      try {
+        const sent = await this.adminTx.mint(
+          row.user.walletAddress,
+          row.amount,
+        );
+
+        // 해시 기록은 {@link recordSentTx} 가 실패를 삼킨다. 이 시점에 민팅은 이미
+        // 나갔으므로 **전송 실패로 기록하면 안 된다** — `failReason` 을 쓰는 순간
+        // 이 줄은 "재전송에 실패한 줄" 로 남고, 다음 틱에도 여전히 후보다.
+        await this.recordSentTx(row.id, sent);
+        recovered += 1;
+        this.logger.warn(
+          `미전송 충전 재민팅 — pointTransactionId=${row.id.toString()} txHash=${sent.txHash}`,
+        );
+      } catch (cause) {
+        if (await this.markRemintFailure(row.id, cause)) failed += 1;
+      }
+    }
+
+    return { scanned: stale.length, recovered, failed };
+  }
+
+  /**
+   * 재전송 실패를 원장에 남긴다.
+   *
+   * 브로드캐스트 전에 확실히 실패한 사유({@link FAIL_LEDGER_ON})만 `FAILED` 로 확정한다.
+   * 나머지는 여전히 갔는지 알 수 없으므로 `PAID` 로 두고 사유만 갱신한다 — 그 갱신이
+   * `updatedAt` 을 밀어 다음 임계값까지 재시도를 미룬다.
+   *
+   * @param id 대상 원장 줄
+   * @param cause 전송에서 올라온 오류
+   * @returns `FAILED` 로 확정했으면 true
+   */
+  private async markRemintFailure(
+    id: bigint,
+    cause: unknown,
+  ): Promise<boolean> {
+    const failure = cause instanceof AdminTxError ? cause.failure : null;
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    const confirmed = failure !== null && FAIL_LEDGER_ON.has(failure);
+
+    await this.prisma.pointTransaction
+      .update({
+        where: { id },
+        data: {
+          ...(confirmed ? { status: FAILED } : {}),
+          failReason: truncate(`REMINT_FAILED: ${detail}`),
+        },
+      })
+      .catch((error: unknown) => {
+        // 갱신에 실패하면 `updatedAt` 이 안 밀려 다음 틱에 또 집힌다. 다시 시도할 뿐이라
+        // 이중 지급으로는 이어지지 않는다 — 전송이 실패했으므로 체인에 아무것도 없다.
+        this.logger.warn(
+          `재민팅 실패 기록 실패 — pointTransactionId=${id.toString()} ${String(error)}`,
+        );
+      });
+
+    this.logger.warn(
+      `미전송 충전 재민팅 실패 — pointTransactionId=${id.toString()} ` +
+        `failure=${failure ?? 'UNKNOWN'} confirmed=${confirmed}`,
+    );
+
+    return confirmed;
   }
 }
 
