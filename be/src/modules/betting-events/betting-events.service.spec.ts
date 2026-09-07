@@ -1055,14 +1055,17 @@ describe('BettingEventsService 확정·취소', () => {
       expect(findUnique).not.toHaveBeenCalled();
     });
 
-    it('체인이 되돌리면 422 EVENT_CHAIN_REJECTED 다', async () => {
+    // 409 다 — 값 검사(EVENT_INVALID_OPTION)를 먼저 하므로 여기까지 오는 되돌림은
+    // 리소스 상태뿐이고, 관리자가 할 일은 목록 새로고침이다 (S15P21A503-196 에서 422 → 409).
+    // 생성 경로는 여전히 422 다: 그쪽 되돌림은 우리가 못 걸러낸 입력 오류다.
+    it('체인이 되돌리면 409 EVENT_CHAIN_REJECTED 다', async () => {
       const { service, adminTx, findUnique } = createService();
       findUnique.mockResolvedValue(finalizableRow());
       adminTx.failNext('REVERTED');
 
       await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
         code: ERROR_CODES.EVENT_CHAIN_REJECTED,
-        status: HttpStatus.UNPROCESSABLE_ENTITY,
+        status: HttpStatus.CONFLICT,
       });
     });
 

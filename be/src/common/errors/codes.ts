@@ -42,7 +42,14 @@ export const ERROR_CODES = {
   // ── 베팅 이벤트 도메인 ──
   /** 동일한 메타데이터 해시를 가진 이벤트가 이미 존재함 */
   EVENT_METADATA_DUPLICATED: 'EVENT_METADATA_DUPLICATED',
-  /** 스마트 컨트랙트 실행 조건 위반으로 트랜잭션이 revert됨 (4xx) */
+  /**
+   * 스마트 컨트랙트 실행 조건 위반으로 트랜잭션이 revert 됨.
+   *
+   * **상태 코드가 경로마다 다르다** (S15P21A503-196 에서 정정) —
+   * 생성은 **422**(마감 시각·베팅 범위 같은 입력 오류라 고쳐서 재시도한다),
+   * 확정·취소는 **409**(이미 종결됨 등 리소스 상태라 목록을 새로고침하면 된다).
+   * 근거는 `betting-events.service.ts` 의 `toChainError` 주석에 있다.
+   */
   EVENT_CHAIN_REJECTED: 'EVENT_CHAIN_REJECTED',
   /**
    * RPC 노드 통신 장애, 가스비 부족 등으로 체인 전송 실패 (5xx).

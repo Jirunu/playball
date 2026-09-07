@@ -199,7 +199,7 @@ POST /api/v1/admin/betting-events/:id/cancellation  AdminGuard   202
 | `chainEventId` 가 십진수가 아님 (시드가 넣은 줄) | — | 409 `EVENT_NOT_ON_CHAIN` (§7-7) |
 | **확정**인데 온체인 마감 전 (`now < closesAt`) | `EventNotClosed` | 409 `EVENT_NOT_CLOSED` |
 | `winningOptionIndex` ≥ 선택지 개수 | `InvalidOption` | 422 `EVENT_INVALID_OPTION` |
-| 체인이 거절 (그 밖의 revert) | — | 422 `EVENT_CHAIN_REJECTED` (기존 코드) |
+| 체인이 거절 (그 밖의 revert) | — | 409 `EVENT_CHAIN_REJECTED` (기존 코드) — **착수 시에는 422 였고 S15P21A503-196 이 409 로 정정했다** |
 | 체인에 보내지 못함 | — | 502 `CHAIN_SEND_FAILED` (기존 코드) |
 | 관리자 아님 / 토큰 없음 | `NotAdmin` | 403 `FORBIDDEN` / 401 (`AdminGuard`) |
 

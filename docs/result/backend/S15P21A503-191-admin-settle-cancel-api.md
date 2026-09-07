@@ -112,7 +112,7 @@ POST /api/v1/admin/betting-events/:id/cancellation   AdminGuard   202
 | `chainEventId` 가 온체인 번호가 아님 (시드가 넣은 줄) | 409 `EVENT_NOT_ON_CHAIN` |
 | 확정인데 온체인 마감 전 | 409 `EVENT_NOT_CLOSED` |
 | 그 이벤트에 없는 선택지 번호 | 422 `EVENT_INVALID_OPTION` |
-| 체인이 되돌림 | 422 `EVENT_CHAIN_REJECTED` (기존 코드) |
+| 체인이 되돌림 | 409 `EVENT_CHAIN_REJECTED` (기존 코드) — **이 티켓은 422 로 냈고 S15P21A503-196 이 409 로 정정했다.** 값 검사(`EVENT_INVALID_OPTION`)를 먼저 하므로 여기까지 오는 되돌림은 리소스 상태뿐이고, `api_convention` §2 가 그 경우를 409 로 정한다. **생성 경로는 여전히 422 다** — 그쪽 되돌림은 우리가 못 걸러낸 입력 오류다 |
 | 체인에 못 보냄 | 502 `CHAIN_SEND_FAILED` (기존 코드) |
 | 관리자 아님 / 토큰 없음 | 403 `FORBIDDEN` / 401 |
 
