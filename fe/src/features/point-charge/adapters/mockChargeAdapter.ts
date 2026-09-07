@@ -1,4 +1,4 @@
-import { MOCK_PAYMENT_RESULTS } from '@app/shared'
+import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
 import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
@@ -6,6 +6,8 @@ import { parseChargeResult } from '@/features/point-charge/api/chargeApi'
 import type { ChargeRequest, ChargeResult } from '@/features/point-charge/model/types'
 
 const REJECTED = MOCK_PAYMENT_RESULTS[1]
+const PAID = CHARGE_STATUSES[1]
+const COMPLETED = CHARGE_STATUSES[2]
 
 /** 백엔드 기본 문구와 같게 둔다. 화면이 목업에서만 다른 문구를 보면 검증이 헛돈다. */
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.'
@@ -50,6 +52,26 @@ let sequence = 0
 const NETWORK_FAIL_AFTER_INSERT = '5000'
 const CHAIN_SEND_FAIL = '50000'
 
+/**
+ * 폴링 시나리오 (S15P21A503-288).
+ *
+ * 목업이 첫 조회에 바로 `COMPLETED` 를 주면 **"처리 중" 화면을 눈으로 볼 수 없다.** 실제로는
+ * 인덱서가 로그를 읽어 갈 때까지 걸린다.
+ *
+ * | 금액 | 조회 결과 |
+ * |---|---|
+ * | `1000` | 계속 `PAID` — **상한 도달("처리 지연") 경로** |
+ * | 그 밖 | 3회째에 `COMPLETED` |
+ *
+ * 잔액은 흉내내지 않는다 — 잔액을 올리는 것은 인덱서의 일이고, 목업 프로필은 고정값을 준다.
+ */
+const NEVER_CONFIRMS = '1000'
+const CONFIRM_AFTER = 3
+
+/** 원장 줄을 흉내낸 저장소. 조회가 신청 결과를 되돌려주려면 필요하다. */
+type MockRow = { result: ChargeResult; polls: number }
+const rows = new Map<string, MockRow>()
+
 export class MockChargeAdapter implements ChargeAdapter {
   async charge(request: ChargeRequest): Promise<ChargeResult> {
     await delay(LATENCY_MS)
@@ -75,14 +97,41 @@ export class MockChargeAdapter implements ChargeAdapter {
     const rejected = request.paymentResult === REJECTED
 
     // 목업도 파서를 거친다. 우회하면 형식이 어긋난 채로 화면에 들어간다.
-    return parseChargeResult({
+    const result = parseChargeResult({
       id: String(sequence),
       // 거절은 민팅을 보내지 않는다 — 체인 값이 전부 null 이다.
       status: rejected ? 'FAILED' : 'PAID',
       amount: request.amount,
+      createdAt: new Date().toISOString(),
       chainId: rejected ? null : 31337,
       txHash: rejected ? null : `0x${sequence.toString(16).padStart(64, '0')}`,
       failReason: rejected ? DEFAULT_REJECT_REASON : null,
     })
+
+    rows.set(result.id, { result, polls: 0 })
+    return result
+  }
+
+  async getCharge(id: string, signal?: AbortSignal): Promise<ChargeResult> {
+    await delay(LATENCY_MS)
+    signal?.throwIfAborted()
+
+    const row = rows.get(id)
+    if (row === undefined) {
+      // 남의 건도 404 다 — 남의 결제가 존재한다는 사실이 새지 않게 백엔드가 그렇게 정했다.
+      throw new ApiError('NOT_FOUND', 404, '충전 건을 찾을 수 없습니다.')
+    }
+
+    // 확정된 뒤에는 더 세지 않는다. 되돌아가는 상태 전이는 없다.
+    if (row.result.status !== PAID) return row.result
+
+    row.polls += 1
+    if (row.result.amount === NEVER_CONFIRMS || row.polls < CONFIRM_AFTER) {
+      return row.result
+    }
+
+    const confirmed = parseChargeResult({ ...row.result, status: COMPLETED })
+    rows.set(id, { ...row, result: confirmed })
+    return confirmed
   }
 }

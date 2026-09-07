@@ -1,16 +1,19 @@
-import { useState } from 'react'
-import { Navigate, useNavigate, useSearchParams } from 'react-router'
-import { MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
+import { useEffect, useState } from 'react'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router'
+import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { useAuth } from '@/features/auth'
+import { authAdapter, useAuth, useWalletBinding, type WalletBindingState } from '@/features/auth'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { checkAmount, formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import type { ChargeResult } from '@/features/point-charge/model/types'
 import { toChecksumAddress } from '@/features/wallet'
 
 const [SUCCESS, REJECTED] = MOCK_PAYMENT_RESULTS
+// CHARGE_STATUSES = ['REQUESTED', 'PAID', 'COMPLETED', 'FAILED'].
+// REQUESTED 는 모킹 PG 흐름에 나타나지 않아 쓰지 않는다.
+const [, PAID, COMPLETED, FAILED] = CHARGE_STATUSES
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
@@ -62,6 +65,15 @@ export default function ChargeConfirmPage() {
 function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddress: string }) {
   const navigate = useNavigate()
 
+  /**
+   * 이 화면은 **"이 지갑에서 코인이 나간다"** 고 말한다. 그래서 등록 지갑이 연결돼 있어야
+   * 문장이 성립하고, 아니면 진행을 막는다.
+   *
+   * `-286` 충전 화면에서는 반대로 막지 않았다 — 거기서는 지갑이 "받는 주소" 였고 브라우저
+   * 연결과 무관했기 때문이다. 개념을 코인 전환으로 확정하면서(2026-09-07) 전제가 바뀌었다.
+   */
+  const { binding, connect, isConnecting } = useWalletBinding(boundAddress)
+
   // 화면 진입 시 한 번만 만든다. 재시도는 **같은 값**으로 보낸다 — 서버에 이미 들어갔다면
   // 409 로 막히므로 중복 지급이 없다. 새 값은 사용자가 화면을 다시 열 때만 생긴다.
   const [paymentId] = useState(() => crypto.randomUUID())
@@ -69,6 +81,18 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [result, setResult] = useState<ChargeResult | null>(null)
   const [error, setError] = useState<SubmitError | null>(null)
+
+  /**
+   * 개발 전용 — 지갑 검사 우회.
+   *
+   * **목업 계정의 지갑 주소는 실제 MetaMask 에 존재할 수 없다**(`mockAuthAdapter` 의
+   * `0x9999…9999`). 그래서 우회 수단이 없으면 FE 개발자가 목업으로 이 화면을 통과하지
+   * 못한다. 프로덕션 번들에는 이 상태와 토글이 **코드째 들어가지 않는다**.
+   *
+   * `VITE_POINT_CHARGE_ADAPTER === 'mock'` 을 조건으로 쓰지 않는다 — 백엔드 없이 목업으로
+   * 시연할 수도 있어서, 그때 검사가 통째로 사라진다. 판단 기준은 빌드 모드다.
+   */
+  const [skipWalletCheck, setSkipWalletCheck] = useState(false)
 
   const submit = async (paymentResult: MockPaymentResult) => {
     // 버튼 disabled 만으로는 부족하다. state 갱신 전에 두 번 눌릴 수 있다.
@@ -91,7 +115,15 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
 
   // 결과를 모르는 실패에서는 다시 보낼 수단을 주지 않는다. 같은 paymentId 라 409 로 막히긴
   // 하지만 "다시 눌러도 된다" 는 신호 자체가 틀렸다 — 민팅이 이미 나갔을 수 있다.
-  const canSubmit = error === null || error.kind === 'RETRYABLE'
+  const errorAllowsSubmit = error === null || error.kind === 'RETRYABLE'
+
+  // 등록 지갑이 연결돼 있을 때만 문장이 성립한다 (§ 위 주석).
+  const walletReady = binding?.kind === 'MATCHED'
+  const canSubmit = errorAllowsSubmit && (walletReady || (import.meta.env.DEV && skipWalletCheck))
+
+  const connectedAddress = walletReady ? toChecksumAddress(boundAddress) : null
+  // 우회 중에는 안내를 감춘다. 막지 않으면서 경고만 띄우면 무슨 상태인지 헷갈린다.
+  const walletBlock = skipWalletCheck ? null : renderWalletBlock(binding, connect, isConnecting)
 
   return (
     <section className="max-w-read space-y-6" aria-labelledby="charge-confirm-heading">
@@ -99,21 +131,33 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
         <h1 className="text-h1" id="charge-confirm-heading">
           충전 확인
         </h1>
-        <p className="mt-2 text-body text-n-400">
-          <span className="text-metric-sm tabular-nums">{formatAmount(amount)}</span> P 를
-          충전합니다.
-        </p>
         {/*
-          사용자에게 알려야 할 사실이라 항상 보인다. 아래 개발 전용 블록과는 성격이 다르다 —
-          그쪽은 실서비스에 없어야 할 도구이고, 이 문장은 실제로 돈이 안 나간다는 고지다.
+          제품 개념(코인 → 포인트 전환)을 기준으로 쓴 문구다. 사용자가 확인해야 하는 것은
+          **어느 지갑에서 얼마가 나가는가** 이고, 그래서 연결된 MetaMask 주소를 함께 보여준다.
+          등록 지갑(PlayBall 지갑) 주소는 늘 같은 값이라 여기서 반복하지 않는다.
+
+          ⚠️ 지금 단계에서는 코인이 실제로 빠져나가지 않는다 — 백엔드가 등록 지갑으로
+          발행(mint)한다. 각주가 그 사실을 덮지 않는다.
         */}
-        <p className="mt-1 text-body-sm text-n-400">※ 가상 결제입니다. 실제로 청구되지 않습니다.</p>
+        {connectedAddress === null ? (
+          <p className="mt-2 text-body text-n-400">
+            <span className="text-metric-sm tabular-nums">{formatAmount(amount)}</span> 코인을
+            PlayBall 포인트로 전환합니다.
+          </p>
+        ) : (
+          <p className="mt-2 text-body text-n-400">
+            MetaMask 지갑 <span className="font-mono break-all">{connectedAddress}</span> 에서{' '}
+            <span className="text-metric-sm tabular-nums">{formatAmount(amount)}</span> 코인을
+            PlayBall 포인트 <span className="tabular-nums">{formatAmount(amount)}</span> P 로
+            전환합니다. 지갑 주소와 금액을 확인해 주세요.
+          </p>
+        )}
+        <p className="mt-1 text-body-sm text-n-400">
+          ※ 목업 단계입니다. 실제 코인은 차감되지 않습니다.
+        </p>
       </div>
 
-      <div className={CARD}>
-        <h2 className="text-h4">지급받을 지갑</h2>
-        <p className="mt-2 font-mono text-body-sm break-all">{toChecksumAddress(boundAddress)}</p>
-      </div>
+      {walletBlock === null ? null : walletBlock}
 
       {error === null ? null : <SubmitErrorView error={error} />}
 
@@ -149,21 +193,108 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
         <div className="rounded-md border border-dashed border-n-400 p-4">
           <p className="text-body-sm font-medium text-n-400">개발 전용</p>
           <p className="mt-1 text-body-sm text-n-400">
-            거절 흐름을 확인하는 도구입니다. 프로덕션 빌드에는 포함되지 않습니다.
+            거절 흐름과 지갑 검사를 확인하는 도구입니다. 프로덕션 빌드에는 포함되지 않습니다.
           </p>
-          <button
-            className={`${SECONDARY_BUTTON} mt-2`}
-            disabled={isSubmitting || !canSubmit}
-            onClick={() => {
-              void submit(REJECTED)
-            }}
-            type="button"
-          >
-            거절 응답 만들기
-          </button>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              className={SECONDARY_BUTTON}
+              disabled={isSubmitting || !canSubmit}
+              onClick={() => {
+                void submit(REJECTED)
+              }}
+              type="button"
+            >
+              거절 응답 만들기
+            </button>
+            {/*
+              목업 계정의 지갑 주소(0x9999…9999)는 실제 MetaMask 에 없다. 우회가 없으면
+              목업으로 이 화면을 통과할 수 없다.
+            */}
+            <button
+              aria-pressed={skipWalletCheck}
+              className={SECONDARY_BUTTON}
+              onClick={() => {
+                setSkipWalletCheck((value) => !value)
+              }}
+              type="button"
+            >
+              {skipWalletCheck ? '지갑 검사 다시 켜기' : '지갑 검사 건너뛰기'}
+            </button>
+          </div>
+          {skipWalletCheck ? (
+            <p className="mt-2 text-body-sm text-pending">
+              지갑 검사를 건너뛰는 중입니다. 실제 사용자에게는 이 상태가 존재하지 않습니다.
+            </p>
+          ) : null}
         </div>
       ) : null}
     </section>
+  )
+}
+
+/**
+ * 지갑 상태별 안내. **`MATCHED` 가 아니면 충전을 진행할 수 없다.**
+ *
+ * 문구가 "이 지갑에서 코인이 나간다" 라고 말하므로, 연결이 없거나 다른 계정이면 그 문장이
+ * 거짓이 된다. 그래서 안내만 하지 않고 버튼까지 잠근다.
+ */
+function renderWalletBlock(
+  binding: WalletBindingState | null,
+  connect: () => Promise<void>,
+  isConnecting: boolean,
+) {
+  // 조회 중에는 아무것도 그리지 않는다. "연결 안 됨" 을 먼저 보여줬다가 바뀌면 사용자가
+  // 없는 문제를 걱정한다 (S15P21A503-126 과 같은 판단).
+  if (binding === null || binding.kind === 'MATCHED') return null
+
+  if (binding.kind === 'MISMATCHED') {
+    return (
+      <div className="rounded-md border border-failed bg-failed-bg p-4" role="alert">
+        <p className="text-body-sm font-medium text-failed">등록된 지갑과 다른 지갑입니다.</p>
+        <p className="mt-1 font-mono text-body-sm break-all text-failed">
+          연결된 주소: {toChecksumAddress(binding.connectedAddress)}
+        </p>
+        {/*
+          연결 버튼을 두지 않는다. eth_requestAccounts 는 이미 연결된 상태에서 계정을 바꿔
+          주지 않는다 (S15P21A503-126 에서 실측).
+        */}
+        <p className="mt-2 text-body-sm text-failed">
+          MetaMask 에서 가입할 때 등록한 지갑으로 계정을 전환해 주세요.
+        </p>
+      </div>
+    )
+  }
+
+  if (binding.kind === 'DISCONNECTED') {
+    return (
+      <div className="rounded-md border border-pending bg-pending-bg p-4" role="alert">
+        <p className="text-body-sm font-medium text-pending">지갑이 연결되어 있지 않습니다.</p>
+        <p className="mt-1 text-body-sm text-pending">
+          코인을 포인트로 전환하려면 등록한 MetaMask 지갑을 연결해 주세요.
+        </p>
+        <button
+          className={`${SECONDARY_BUTTON} mt-2`}
+          disabled={isConnecting}
+          onClick={() => {
+            void connect()
+          }}
+          type="button"
+        >
+          {isConnecting ? '연결 요청 중…' : '지갑 연결하기'}
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="rounded-md border border-pending bg-pending-bg p-4" role="alert">
+      <p className="text-body-sm font-medium text-pending">
+        이 브라우저에 MetaMask 가 설치되어 있지 않습니다.
+      </p>
+      <p className="mt-1 text-body-sm text-pending">
+        설치한 뒤 가입할 때 등록한 지갑을 연결하면 충전할 수 있습니다.
+      </p>
+    </div>
   )
 }
 
@@ -206,13 +337,108 @@ function SubmitErrorView({ error }: { error: SubmitError }) {
   )
 }
 
-function ChargeResultView({ result }: { result: ChargeResult }) {
-  const failed = result.status === 'FAILED'
+/**
+ * 확정 폴링 (S15P21A503-288).
+ *
+ * 간격·상한은 백엔드가 정해준 값이다. 확정 반영이 인덱서 주기(`INDEXER_POLL_MS`, 기본
+ * 3000ms)에 묶여 있어 더 빨리 물어봐도 일찍 알 수 없다.
+ *
+ * **상한이 필요한 이유**는 민팅 전송이 실제로 나가지 않은 경우 `PAID` 가 영영 풀리지 않기
+ * 때문이다. 상한에 닿아도 **실패로 단정하지 않는다** — 복구 루틴이 나중에 살려낼 수 있다.
+ */
+const POLL_INTERVAL_MS = 3000
+
+/**
+ * 상한을 **횟수가 아니라 경과 시간**으로 잰다.
+ *
+ * 브라우저는 숨겨진 탭의 타이머를 조인다 — 실측으로 12초에 1회까지 느려졌다(3초 간격이
+ * 정상). 횟수로 세면 사용자가 다른 탭을 보는 동안 "20회" 가 60초가 아니라 20분이 되고,
+ * 돌아왔을 때 여전히 "처리 중" 이 떠 있다. 시간으로 재면 조여진 만큼 덜 물어보되 판정
+ * 시점은 의도한 대로 유지된다.
+ */
+const POLL_TIMEOUT_MS = 60_000
+
+function ChargeResultView({ result: initial }: { result: ChargeResult }) {
+  const [result, setResult] = useState(initial)
+  const [isDelayed, setIsDelayed] = useState(false)
+  const [balance, setBalance] = useState<string | null>(null)
+
+  const isPending = result.status === PAID
+
+  useEffect(() => {
+    // 거절이나 확정으로 끝난 건은 물어볼 것이 없다.
+    if (!isPending || isDelayed) return
+
+    const controller = new AbortController()
+    const startedAt = Date.now()
+
+    const poll = () => {
+      if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
+        setIsDelayed(true)
+        return
+      }
+
+      void chargeAdapter
+        .getCharge(result.id, controller.signal)
+        .then((value) => {
+          if (controller.signal.aborted) return
+          setResult(value)
+        })
+        .catch(() => {
+          // 조회 실패는 조용히 넘긴다. 다음 주기가 다시 묻고, 상한이 결국 막는다.
+          // 여기서 오류를 띄우면 잠깐의 네트워크 끊김이 "충전 실패" 처럼 보인다.
+        })
+    }
+
+    const timer = setInterval(poll, POLL_INTERVAL_MS)
+
+    /**
+     * 탭으로 돌아오면 다음 주기를 기다리지 않고 바로 확인한다.
+     *
+     * 숨겨진 탭에서는 타이머가 조여져 실측 12초에 1회까지 느려졌다. 그대로 두면 사용자가
+     * 돌아왔을 때 이미 확정된 충전이 한동안 "처리 중" 으로 남아 있는다.
+     */
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') poll()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [isPending, isDelayed, result.id])
+
+  // 확정된 뒤에만 잔액을 읽는다. 그 전에는 아직 늘지 않아서, 읽어봐야 옛 값이다.
+  useEffect(() => {
+    if (result.status !== COMPLETED) return
+
+    const controller = new AbortController()
+    void authAdapter
+      .getMyProfile(controller.signal)
+      .then((profile) => {
+        if (controller.signal.aborted) return
+        setBalance(profile.pointBalance)
+      })
+      .catch(() => {
+        // 잔액을 못 읽어도 충전은 성공했다. 잔액 줄만 감춘다.
+      })
+
+    return () => controller.abort()
+  }, [result.status])
+
+  const failed = result.status === FAILED
+  const completed = result.status === COMPLETED
 
   return (
     <section className="max-w-read space-y-6" aria-labelledby="charge-result-heading">
       <h1 className="text-h1" id="charge-result-heading">
-        {failed ? '충전이 거절되었습니다' : '충전을 접수했습니다'}
+        {failed
+          ? '충전이 거절되었습니다'
+          : completed
+            ? '충전이 완료되었습니다'
+            : '충전을 처리하고 있습니다'}
       </h1>
 
       <div className={CARD} role="status">
@@ -223,7 +449,7 @@ function ChargeResultView({ result }: { result: ChargeResult }) {
               <span className="text-metric-md tabular-nums">{formatAmount(result.amount)}</span> P
             </dd>
           </div>
-          <div className="py-3">
+          <div className={balance === null ? 'py-3' : 'border-b border-n-100 py-3'}>
             <dt className="text-body-sm text-n-400">상태</dt>
             <dd className="mt-1 text-body-sm">
               {/*
@@ -234,11 +460,29 @@ function ChargeResultView({ result }: { result: ChargeResult }) {
                 <span className="text-failed">
                   실패 — {result.failReason ?? '사유가 전달되지 않았습니다.'}
                 </span>
+              ) : completed ? (
+                <span className="text-success">완료 — 지갑에 반영되었습니다.</span>
+              ) : isDelayed ? (
+                // 실패가 아니다. 상한은 "우리가 그만 물어본다" 는 뜻일 뿐이다.
+                <span className="text-pending">
+                  블록체인 반영이 예상보다 오래 걸리고 있습니다. 충전은 취소되지 않았으니 잠시 후 내
+                  정보에서 확인해 주세요.
+                </span>
               ) : (
-                <span className="text-pending">처리 중 — 지갑에 반영되기까지 잠시 걸립니다.</span>
+                <span className="text-pending">
+                  블록체인에 기록되는 중입니다. 보통 몇 초면 끝납니다.
+                </span>
               )}
             </dd>
           </div>
+          {balance === null ? null : (
+            <div className="py-3">
+              <dt className="text-body-sm text-n-400">현재 잔액</dt>
+              <dd className="mt-1">
+                <span className="text-metric-md tabular-nums">{formatAmount(balance)}</span> P
+              </dd>
+            </div>
+          )}
         </dl>
 
         {/*
@@ -250,6 +494,15 @@ function ChargeResultView({ result }: { result: ChargeResult }) {
             트랜잭션 {result.txHash}
           </p>
         )}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.me}>
+          내 정보로
+        </Link>
+        <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.charge}>
+          계속 충전하기
+        </Link>
       </div>
     </section>
   )

@@ -39,6 +39,7 @@ export function parseChargeResult(value: unknown): ChargeResult {
     id: String(value.id),
     status: value.status,
     amount: value.amount,
+    createdAt: typeof value.createdAt === 'string' ? value.createdAt : undefined,
     chainId: typeof value.chainId === 'number' ? value.chainId : null,
     txHash: optionalString(value.txHash),
     failReason: optionalString(value.failReason),
@@ -51,5 +52,18 @@ export function parseChargeResult(value: unknown): ChargeResult {
  */
 export async function requestCharge(request: ChargeRequest): Promise<ChargeResult> {
   const data = await apiRequest<unknown>(CHARGES, { method: 'POST', body: request })
+  return parseChargeResult(data)
+}
+
+/**
+ * 충전 한 건의 현재 상태.
+ *
+ * **조회라서 `AbortSignal` 을 받는다** — 화면을 떠나면 폴링이 멈춰야 한다. 신청(POST)이
+ * 받지 않는 것과 반대다.
+ *
+ * 응답이 신청 응답과 같은 모양이라 파서를 공유한다 (`createdAt` 만 더 온다).
+ */
+export async function fetchCharge(id: string, signal?: AbortSignal): Promise<ChargeResult> {
+  const data = await apiRequest<unknown>(`${CHARGES}/${id}`, { signal })
   return parseChargeResult(data)
 }
