@@ -39,16 +39,44 @@ const FAIL_REASON_MAX = 255;
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.';
 
 /**
- * 민팅 전송이 **브로드캐스트 전에** 실패한 것이 확실한 사유들.
+ * 원장 줄을 `FAILED` 로 확정해도 되는 전송 실패 사유들.
  *
- * ethers 는 보내기 전에 `eth_estimateGas` 를 부르고, revert 할 트랜잭션이면 거기서 던진다
- * (`rpc-admin-tx.adapter.ts`). 가스비 부족도 서명 전에 걸린다. **체인에 아무것도 남지
- * 않았으므로 원장 줄을 `FAILED` 로 확정해도 안전하다.**
+ * ## 기준은 "갔는가" 가 아니라 **"재전송할 가치가 있는가"** 다
  *
- * 나머지 둘(`NONCE_CONFLICT` · `CHAIN_UNREACHABLE`)은 **갔는지 알 수 없다.** `FAILED` 로
- * 바꿨는데 실제로 민팅이 성사되면, 확정 핸들러가 짝이 되는 `PAID` 줄을 찾지 못해
- * **결제는 됐는데 포인트가 없는 상태가 조용히 남는다**(그 핸들러는 유령 포인트를 막으려고
- * 줄을 새로 만들지 않는다). 그래서 `PAID` 로 남긴다.
+ * ethers 의 전송은 `populate`(논스·수수료·가스 추정) → `sign`(로컬) → `broadcast` 순이고,
+ * **`txHash` 는 서명 이후에야 존재한다.** 네 사유가 각각 다른 자리에서 터진다
+ * (`rpc-admin-tx.adapter.ts` 의 `mapEthersError`).
+ *
+ * | 사유 | 터지는 자리 | 체인에 갔나 | 다시 보내면 |
+ * |---|---|---|---|
+ * | `REVERTED` | `estimateGas` — 서명 전 | 안 갔다 | 또 revert 한다 → **확정** |
+ * | `INSUFFICIENT_GAS_FUNDS` | 대개 `estimateGas` — 서명 전 | 안 갔다 | 가스가 없는 동안 또 실패 → **확정** |
+ * | `NONCE_CONFLICT` | broadcast — 노드가 거절 | **안 갔다** | 논스를 다시 읽어 성공한다 → 유지 |
+ * | `CHAIN_UNREACHABLE` | populate 또는 broadcast | **모른다** | 성공할 수 있다 → 유지 |
+ *
+ * 앞의 둘만 이 집합에 든다. 뒤의 둘은 `PAID` 로 남겨
+ * {@link PointTransactionsService.recoverUnsentCharges} 가 재전송하게 한다 — `FAILED` 로
+ * 확정해 버리면 그 루틴이 집지 않아 **결제는 됐는데 포인트가 없는 상태로 굳는다.**
+ *
+ * ## `NONCE_CONFLICT` 은 "안 갔다" 가 확정인데도 `PAID` 로 둔다
+ *
+ * `NONCE_EXPIRED`(*nonce too low*)와 `REPLACEMENT_UNDERPRICED` 는 `eth_sendRawTransaction`
+ * 에 대한 **노드의 에러 응답**이다. 응답을 받았다는 것은 통신이 성공했고 노드가 명시적으로
+ * 거절했다는 뜻이라, 그 트랜잭션은 멤풀에 들어가지 않았다. 즉 재전송에 이중 지급 위험이 없다.
+ *
+ * 그래도 `FAILED` 로 바꾸지 않는 이유가 위 표의 마지막 열이다 — **다시 보내면 성공하므로
+ * 사용자에게 실패로 알리는 것보다 재전송이 맞다.** `send()` 가 실패마다 `signer.reset()` 을
+ * 부르므로 다음 시도는 논스를 체인에서 다시 읽는다.
+ *
+ * ## `CHAIN_UNREACHABLE` 만 결말이 불명이다
+ *
+ * populate 단계에서 끊겼으면 서명 전이라 안 간 것이고, broadcast 단계에서 응답을 못 받았으면
+ * 노드가 받았을 수도 있다. ethers 의 오류 코드로는 그 둘이 구분되지 않는다. **이 사유가
+ * 재민팅의 잔여 이중 지급 위험을 혼자 떠맡는다.**
+ *
+ * `txHash` 를 미리 확보해 조회로 판정하는 방법은 쓰지 않는다 — `getTransactionReceipt` 는
+ * "안 보냈다" 와 "보냈는데 pending" 에 똑같이 `null` 을 주고, `eth_getTransactionByHash` 는
+ * 로드밸런싱된 공개 RPC 에서 그 트랜잭션을 본 적 없는 노드로 갈 수 있다.
  *
  * 이벤트 생성(`betting-events.service.ts` 의 `DISCARD_PENDING_ON`)과 같은 판단이다.
  *
@@ -63,7 +91,8 @@ const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.';
  *
  * 두 번째는 사용자가 스스로 풀 수 없다. 같은 `paymentId` 로 재시도하면 UNIQUE 에 걸려
  * 409 이고, 다른 `paymentId` 로 보내면 첫 민팅이 실제로 성사됐을 때 이중 지급이 된다.
- * **어느 쪽인지 판별하려면 "얼마나 오래 `PAID` 였나" 라는 시간 기준이 필요하다.**
+ * **`CHAIN_UNREACHABLE` 은 어느 쪽인지 알 수 없으므로 "얼마나 오래 `PAID` 였나" 라는
+ * 시간 기준으로 가른다.**
  *
  * 그 판별과 재전송은 {@link PointTransactionsService.recoverUnsentCharges} 가 한다 —
  * `CHARGE_REMINT_AFTER_MINUTES` 만큼 지나도 `txHash` 가 비어 있으면 안 나간 것으로 본다.
