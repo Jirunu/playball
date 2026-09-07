@@ -68,6 +68,28 @@ export class WalletError extends Error {
   }
 }
 
+/** EIP-712 타입 정의 한 줄. */
+export type TypedDataField = { name: string; type: string }
+
+/**
+ * 지갑에 넘길 EIP-712 서명 문서.
+ *
+ * **도메인을 모르는 최소 모양이다.** `features/bets` 의 `BetSigningDocument` 를 여기서
+ * import 하지 않는다 — wallet 은 베팅을 모르는 아래층이고, 수령·인출 서명(`@app/shared` 에
+ * 타입이 이미 있다)도 같은 함수를 쓸 것이다.
+ *
+ * `message` 를 `Record<string, unknown>` 이 아니라 `object` 로 둔다. `@app/shared` 의
+ * `BetSignaturePayload` 가 **interface** 라 인덱스 시그니처가 없어 `Record` 에 대입되지
+ * 않는다.
+ */
+export type TypedDataDocument<TMessage extends object = object> = {
+  primaryType: string
+  domain: { name: string; version: string; chainId: number; verifyingContract: string }
+  /** `EIP712Domain` 항목을 포함한다. 지갑이 요구한다. */
+  types: Record<string, TypedDataField[]>
+  message: TMessage
+}
+
 /**
  * 지갑 연결 상태. 화면이 그려야 하는 세 가지가 그대로 타입이 된다.
  * "미설치"와 "설치했지만 미연결"을 구분해야 설치 안내와 연결 버튼을 나눠 보여줄 수 있다.
