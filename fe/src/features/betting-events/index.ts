@@ -2,6 +2,7 @@ export { default as AdminEventCreate } from './components/AdminEventCreate'
 export { default as AdminEventList } from './components/AdminEventList'
 export { default as AdminPendingEventList } from './components/AdminPendingEventList'
 export { default as PublicEventList } from './components/PublicEventList'
+export { default as PublicEventDetail } from './components/PublicEventDetail'
 export { default as AdminBettingEventCard } from './components/AdminBettingEventCard'
 export { default as BettingEventCard } from './components/BettingEventCard'
 // 상세 조회는 베팅 화면(S15P21A503-332)이 쓴다. 다른 feature 가 부르는 유일한 경계다.

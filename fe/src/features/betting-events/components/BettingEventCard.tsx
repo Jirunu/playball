@@ -1,24 +1,10 @@
-import type {
-  BettingEvent,
-  BettingEventStatus,
-} from '@/features/betting-events/model/types'
+import { Link } from 'react-router'
+import { eventDetailPath } from '@/app/routePaths'
+import BettingEventStatusChip from './BettingEventStatusChip'
+import type { BettingEvent } from '@/features/betting-events/model/types'
 
 type BettingEventCardProps = {
   event: BettingEvent
-}
-
-const STATUS_LABELS: Record<BettingEventStatus, string> = {
-  OPEN: '진행 중',
-  CLOSED: '마감',
-  SETTLED: '정산 완료',
-  CANCELLED: '취소',
-}
-
-const STATUS_STYLES: Record<BettingEventStatus, string> = {
-  OPEN: 'bg-info-bg text-info',
-  CLOSED: 'bg-n-50 text-n-500',
-  SETTLED: 'bg-success-bg text-success',
-  CANCELLED: 'bg-pending-bg text-pending',
 }
 
 const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
@@ -44,14 +30,17 @@ export default function BettingEventCard({ event }: BettingEventCardProps) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-body-sm tabular-nums text-n-400">이벤트 #{event.id}</p>
-          <h2 className="mt-1 text-h3">{event.title}</h2>
+          <h2 className="mt-1 text-h3">
+            <Link
+              to={eventDetailPath(event.id)}
+              className="break-words rounded-md outline-none hover:underline focus-visible:ring-3 focus-visible:ring-navy"
+            >
+              {event.title}
+            </Link>
+          </h2>
         </div>
         <div className="flex flex-col items-end gap-1">
-          <span
-            className={`rounded-full px-3 py-1 text-body-sm font-medium ${STATUS_STYLES[event.status]}`}
-          >
-            {STATUS_LABELS[event.status]}
-          </span>
+          <BettingEventStatusChip status={event.status} />
           {isJoinable(event) && (
             <span className="text-body-sm font-medium text-info">참가 가능</span>
           )}

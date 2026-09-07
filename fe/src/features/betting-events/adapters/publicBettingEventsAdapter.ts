@@ -3,6 +3,7 @@ import {
   getPublicBettingEvent,
   getPublicBettingEvents,
   parseBettingEventDetail,
+  validateBettingEventId,
 } from '@/features/betting-events/api/publicBettingEventsApi'
 import { MockBettingEventsAdapter } from '@/features/betting-events/adapters/mockBettingEventsAdapter'
 import type {
@@ -22,8 +23,11 @@ if (adapterName !== 'mock' && adapterName !== 'http') {
 
 export interface PublicBettingEventsAdapter {
   getFirstPage(signal?: AbortSignal): Promise<BettingEventPage>
-  /** 이벤트 한 건. 베팅 화면(S15P21A503-332)이 선택지·금액 범위·마감을 여기서 읽는다. */
-  getOne(id: string, signal?: AbortSignal): Promise<BettingEventDetail>
+  /**
+   * 이벤트 한 건. 상세 화면(S15P21A503-320)과 베팅 화면(S15P21A503-332)이 함께 쓴다.
+   * 베팅 쪽은 여기서 선택지·금액 범위·마감을 읽는다.
+   */
+  getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail>
 }
 
 class HttpPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
@@ -31,7 +35,7 @@ class HttpPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
     return getPublicBettingEvents(signal)
   }
 
-  getOne(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
+  getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
     return getPublicBettingEvent(id, signal)
   }
 }
@@ -61,7 +65,11 @@ class MockPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
     return this.adapter.getAll({ page: 1, size: 20 }, signal)
   }
 
-  async getOne(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
+  async getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
+    // http 경로는 getPublicBettingEvent 가 형식을 먼저 본다. 목업만 통과시키면
+    // 주소창에 잘못된 id 를 넣었을 때 두 모드가 다르게 굴러간다.
+    validateBettingEventId(id)
+
     // 목록 목업을 원본으로 삼는다. 상세용 목록을 따로 두면 두 화면이 다른 이벤트를 보여준다.
     const page = await this.adapter.getAll({ page: 1, size: 100 }, signal)
     const event = page.items.find((item) => item.id === id)

@@ -1,4 +1,4 @@
-import { apiRequest } from '@/app/api/client'
+import { ApiError, apiRequest } from '@/app/api/client'
 import {
   BETTING_EVENT_STATUSES,
   type BettingEvent,
@@ -12,6 +12,12 @@ import {
 const PUBLIC_BETTING_EVENTS = '/api/v1/betting-events'
 const FIRST_PAGE = 1
 const PAGE_SIZE = 20
+
+export function validateBettingEventId(id: string): void {
+  if (!/^[1-9]\d*$/.test(id)) {
+    throw new ApiError('VALIDATION_FAILED', 400, '이벤트 주소가 올바르지 않습니다.')
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -151,6 +157,10 @@ export async function getPublicBettingEvent(
   id: string,
   signal?: AbortSignal,
 ): Promise<BettingEventDetail> {
+  // 주소창에서 바로 들어오는 값이라 형식부터 본다. `/events/abc` 로 서버를 부르면
+  // 어차피 404 인데, 왕복 한 번을 버리고 화면이 같은 오류 화면을 그린다.
+  validateBettingEventId(id)
+
   const response = await apiRequest<unknown>(
     `${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`,
     { signal },

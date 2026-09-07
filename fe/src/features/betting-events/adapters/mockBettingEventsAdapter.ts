@@ -130,8 +130,7 @@ const MOCK_EVENTS: BettingEvent[] = [
  *   chainId 31337 (로컬)          → 실패 가능 + 링크 없이 텍스트
  */
 function mockStalePendingItems(): unknown {
-  const minutesAgo = (minutes: number) =>
-    new Date(Date.now() - minutes * 60_000).toISOString()
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 
   // 서버는 오래된 순으로 준다.
   return {

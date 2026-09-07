@@ -12,6 +12,7 @@ import {
   AdminEventList,
   AdminPendingEventList,
   PublicEventList,
+  PublicEventDetail,
 } from '@/features/betting-events'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 
@@ -22,6 +23,7 @@ export default function AppRoutes() {
       <Route path={ROUTE_PATHS.login} element={<LoginPage />} />
       <Route path={ROUTE_PATHS.signup} element={<SignupFlow />} />
       <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
+      <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
       <Route
         path={ROUTE_PATHS.me}
         element={
