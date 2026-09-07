@@ -41,15 +41,28 @@
 | 1.0 충전 | `POST /point-transactions/charges` |
 | 1.2 목록 | `GET /betting-events` |
 | 1.3 상세 | `GET /betting-events/{id}` |
-| 1.4 베팅 | `POST /betting-events/{id}/bets` |
+| 1.4 베팅 | `POST /bets/intents` · `POST /bets` |
 | 1.5 확정 | `POST /betting-events/{id}/settlement` |
 | 1.5 취소 | `POST /betting-events/{id}/cancellation` |
-| 1.7 수령 | `POST /betting-events/{id}/claims` |
+| 1.7 수령 | `POST /claims/intents` · `POST /claims` |
 | 1.8 인출 | `POST /point-transactions/withdrawals` |
 | 2.3 응모 | `POST /raffle-events/{id}/entries` |
 | 2.4 추첨 | `POST /raffle-events/{id}/draw` |
 | 2.5 결과 | `GET /raffle-events/{id}/draw-result` |
-| 3.1 내 정보 | `GET /me`, `GET /me/bets`, `GET /me/entries` |
+| 3.1 내 정보 | `GET /me`, `GET /me/bets`, `GET /me/claims`, `GET /me/entries` |
+
+> **⟲ 원문 정정** — 원문은 베팅을 `POST /betting-events/{id}/bets`, 수령을
+> `POST /betting-events/{id}/claims` 로 적었다. **둘 다 하위 리소스가 아니라 최상위
+> 리소스다.**
+>
+> 두 흐름은 **서명 문서 발급 → 지갑 서명 → 접수** 2단계이고, 발급 단계가 `{id}` 하위로
+> 들어가면 `/betting-events/{id}/bets/intents` 처럼 한 단계 더 깊어진다. 대상은 본문의
+> `eventId` 가 지정한다. 베팅이 S15P21A503-185 에서 먼저 이 모양으로 나갔고
+> (이 문서가 옮겨진 `-249` 보다 3일 뒤라 그때는 알 수 없었다), 수령(`-196`)이 짝을 맞췄다.
+>
+> `GET /me/claims` 는 원문에 없던 항목이다 — `-196` 이 추가했다. 정산·수령 현황 전용이며,
+> 참여 이력 전체(`GET /me/bets`, 거절된 베팅 포함)는 S15P21A503-205 의 몫이다.
+> 응답 필드가 서로 달라 하나로 합치지 않았다.
 
 **이 표는 이름 설계이지 구현 현황이 아니다.** 지금 열려 있는 엔드포인트 목록은
 [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 에 있고, 응답 스키마는 서버를 띄운 뒤

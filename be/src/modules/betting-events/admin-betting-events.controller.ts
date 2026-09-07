@@ -183,12 +183,10 @@ export class AdminBettingEventsController {
   @ApiErrorEnvelope(404, '그런 경기가 없다(NOT_FOUND)')
   @ApiErrorEnvelope(
     409,
-    '이미 정산·취소된 경기다(EVENT_ALREADY_FINALIZED) · 아직 온체인 마감 전이다(EVENT_NOT_CLOSED)',
+    '이미 정산·취소된 경기다(EVENT_ALREADY_FINALIZED) · 아직 온체인 마감 전이다(EVENT_NOT_CLOSED) · ' +
+      '**체인이 거절했다**(EVENT_CHAIN_REJECTED) — 어느 쪽이든 목록을 새로고침하면 된다',
   )
-  @ApiErrorEnvelope(
-    422,
-    '그 경기에 없는 선택지다(EVENT_INVALID_OPTION) · 체인이 거절했다(EVENT_CHAIN_REJECTED)',
-  )
+  @ApiErrorEnvelope(422, '그 경기에 없는 선택지다(EVENT_INVALID_OPTION)')
   @ApiErrorEnvelope(
     502,
     '체인에 보내지 못했다(CHAIN_SEND_FAILED). 갔는지 알 수 없으므로 목록으로 결과를 확인한다',
@@ -230,8 +228,11 @@ export class AdminBettingEventsController {
   @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
   @ApiErrorEnvelope(403, '관리자가 아니다(FORBIDDEN)')
   @ApiErrorEnvelope(404, '그런 경기가 없다(NOT_FOUND)')
-  @ApiErrorEnvelope(409, '이미 정산·취소된 경기다(EVENT_ALREADY_FINALIZED)')
-  @ApiErrorEnvelope(422, '체인이 거절했다(EVENT_CHAIN_REJECTED)')
+  @ApiErrorEnvelope(
+    409,
+    '이미 정산·취소된 경기다(EVENT_ALREADY_FINALIZED) · ' +
+      '**체인이 거절했다**(EVENT_CHAIN_REJECTED) — 어느 쪽이든 목록을 새로고침하면 된다',
+  )
   @ApiErrorEnvelope(
     502,
     '체인에 보내지 못했다(CHAIN_SEND_FAILED). 갔는지 알 수 없으므로 목록으로 결과를 확인한다',

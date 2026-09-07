@@ -316,7 +316,7 @@ export class BettingEventsService {
    * @throws {AppException} 409 EVENT_ALREADY_FINALIZED 이미 정산·취소됨
    * @throws {AppException} 409 EVENT_NOT_CLOSED 온체인 마감 전
    * @throws {AppException} 422 EVENT_INVALID_OPTION 그 이벤트에 없는 선택지 번호
-   * @throws {AppException} 422 EVENT_CHAIN_REJECTED 체인이 거절
+   * @throws {AppException} 409 EVENT_CHAIN_REJECTED 체인이 거절 (S15P21A503-196 에서 422 → 409)
    * @throws {AppException} 502 CHAIN_SEND_FAILED 체인에 보내지 못함
    */
   async settleEvent(
@@ -368,7 +368,7 @@ export class BettingEventsService {
    * @returns 온체인 트랜잭션 접수증
    * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
    * @throws {AppException} 409 EVENT_ALREADY_FINALIZED 이미 정산·취소됨
-   * @throws {AppException} 422 EVENT_CHAIN_REJECTED 체인이 거절
+   * @throws {AppException} 409 EVENT_CHAIN_REJECTED 체인이 거절 (S15P21A503-196 에서 422 → 409)
    * @throws {AppException} 502 CHAIN_SEND_FAILED 체인에 보내지 못함
    */
   async cancelEvent(rawId: string): Promise<ChainTxReceiptDto> {
@@ -466,7 +466,9 @@ export class BettingEventsService {
         nonce: sent.nonce.toString(),
       };
     } catch (cause) {
-      throw toChainError(cause, rejectedMessage);
+      // 확정·취소는 409 다 — 값 검사를 먼저 하므로 여기까지 오는 되돌림은 리소스 상태
+      // (이미 종결됨·마감 전)뿐이고, 관리자가 할 일은 목록 새로고침 하나다.
+      throw toChainError(cause, rejectedMessage, HttpStatus.CONFLICT);
     }
   }
 
@@ -654,9 +656,12 @@ export class BettingEventsService {
         });
     }
 
+    // 생성만 422 다 — 되돌림의 원인이 우리가 검증하지 못한 **입력 오류**이고,
+    // 관리자가 마감 시각·베팅 범위를 고쳐 다시 시도할 수 있다 (S15P21A503-177).
     return toChainError(
       cause,
       '체인이 생성 요청을 거절했습니다. 마감 시각과 베팅 범위를 확인해 주세요.',
+      HttpStatus.UNPROCESSABLE_ENTITY,
     );
   }
 }
@@ -667,17 +672,36 @@ export class BettingEventsService {
  * **되돌림(`REVERTED`)만 4xx 다.** 체인이 요청을 읽고 거절했으므로 고쳐서 다시 시도할 수 있다.
  * 나머지(노드 불통·가스 부족·논스 충돌)는 갔는지조차 알 수 없어 5xx 로 답한다.
  *
+ * ## 되돌림의 상태 코드가 경로마다 다르다 (S15P21A503-196 에서 정정)
+ *
+ * `api_convention` §2 는 **리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422** 로
+ * 나눈다. 세 경로의 되돌림은 성격이 다르다.
+ *
+ * | 경로 | 되돌리는 이유 | 코드 |
+ * |---|---|---|
+ * | 생성 | 마감 시각·선택지 개수·베팅 범위 등 **입력 오류**. ethers 가 `eth_estimateGas` 에서 던진다 | 422 |
+ * | 확정·취소 | 이미 종결됨·마감 전 등 **리소스 상태**. 값 검사(`EVENT_INVALID_OPTION`)는 서버가 먼저 한다 | 409 |
+ *
+ * 원래 셋 다 422 였다. 확정·취소에서 되돌아오는 것은 관리자가 고칠 값이 없고 **목록을
+ * 새로고침하면 되는 경우**뿐이라, 422 는 *"보낸 값을 고쳐라"* 는 틀린 신호를 준다.
+ * 수령(S15P21A503-196)이 같은 성격의 `CLAIM_CHAIN_REJECTED` 를 409 로 두면서 드러났다.
+ *
  * @param cause 원본 발생 에러. `AdminTxError` 가 아니면 그대로 돌려준다
  * @param rejectedMessage 되돌림일 때 보일 문구. 경로마다 다르다
+ * @param rejectedStatus 되돌림일 때의 상태 코드. 위 표를 따른다
  * @returns 변환된 AppException 또는 원본 에러
  */
-function toChainError(cause: unknown, rejectedMessage: string): unknown {
+function toChainError(
+  cause: unknown,
+  rejectedMessage: string,
+  rejectedStatus: HttpStatus,
+): unknown {
   if (!(cause instanceof AdminTxError)) return cause;
 
   if (cause.failure === 'REVERTED') {
     return new AppException(
       ERROR_CODES.EVENT_CHAIN_REJECTED,
-      HttpStatus.UNPROCESSABLE_ENTITY,
+      rejectedStatus,
       rejectedMessage,
       { failure: cause.failure, detail: cause.detail },
     );

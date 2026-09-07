@@ -264,4 +264,41 @@ export function parseEventCancelled(
   }));
 }
 
+/**
+ * Claimed / Refunded 이벤트 인자 정의 (S15P21A503-196).
+ *
+ * **두 로그의 모양이 같다.** 컨트랙트가 이벤트 상태에 따라 이름만 나눴을 뿐이고
+ * (`PredictionMarket.claimFor`), 백엔드가 할 일은 양쪽이 동일하다 — 수령 표시 + 잔액 증액.
+ */
+export interface ClaimedArgs {
+  /** 온체인 이벤트 ID */
+  eventId: string;
+  /** 수령자 지갑 주소 (소문자 hex) */
+  user: string;
+  /** 실제로 지급된 금액. **우리가 계산한 payoutAmount 가 아니라 체인이 보낸 값이다** */
+  amount: bigint;
+}
+
+/**
+ * Claimed 이벤트 로그 인자를 파싱합니다.
+ */
+export function parseClaimed(
+  args: Record<string, unknown>,
+): ParseResult<ClaimedArgs> {
+  return attempt(() => ({
+    eventId: opaqueId(args, 'eventId'),
+    user: address(args, 'user'),
+    amount: decimal(args, 'amount'),
+  }));
+}
+
+/**
+ * Refunded 이벤트 로그 인자를 파싱합니다. 인자 구성이 `Claimed` 와 같습니다.
+ */
+export function parseRefunded(
+  args: Record<string, unknown>,
+): ParseResult<ClaimedArgs> {
+  return parseClaimed(args);
+}
+
 export { address, bytes32, decimal, opaqueId, secondsToDate, smallInt };

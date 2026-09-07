@@ -5,6 +5,7 @@
 
 import type { Prisma } from '../../generated/prisma/client';
 import { handleBetPlaced, handleBetRejected } from './bet';
+import { handleClaimed, handleRefunded } from './claim';
 import { handleEventCreated } from './event-created';
 import { handleEventCancelled, handleEventSettled } from './settle';
 import { handleTransfer } from './transfer';
@@ -22,6 +23,8 @@ export const HANDLERS: Record<string, ProjectionHandler | undefined> = {
   BetRejected: handleBetRejected,
   EventSettled: handleEventSettled,
   EventCancelled: handleEventCancelled,
+  Claimed: handleClaimed,
+  Refunded: handleRefunded,
   Transfer: handleTransfer,
 };
 
