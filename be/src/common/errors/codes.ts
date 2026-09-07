@@ -108,6 +108,38 @@ export const ERROR_CODES = {
   BET_AMOUNT_OUT_OF_RANGE: 'BET_AMOUNT_OUT_OF_RANGE',
   /** 선반영 차감에 실패할 만큼 포인트가 모자람 (422). 판정은 조건부 갱신이 한다 */
   BET_INSUFFICIENT_BALANCE: 'BET_INSUFFICIENT_BALANCE',
+
+  // ── 정산 수령 도메인 (S15P21A503-196) ──
+  //
+  // 넷 다 컨트랙트가 어차피 revert 로 막는 것을 미리 걸러 준 자리다. 체인까지 갔다 오면
+  // 릴레이어 가스를 태우고 사용자에게는 뭉뚱그린 답만 남는다.
+  //
+  // 409 와 422 의 구분은 `api_convention` §2 를 따랐다 —
+  // **리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422.**
+  /**
+   * 아직 정산(`SETTLED`)도 취소(`CANCELLED`)도 되지 않아 수령할 것이 정해지지 않음 (409).
+   *
+   * 판정 근거는 `bets.payoutAmount IS NULL` 이다. 그 값을 쓰는 주체는 인덱서 하나뿐이라
+   * (`indexer/handlers/settle.ts`), 비어 있다는 것은 곧 정산 로그가 아직 안 왔다는 뜻이다.
+   */
+  CLAIM_NOT_SETTLED: 'CLAIM_NOT_SETTLED',
+  /**
+   * 받을 금액이 0 이라 수령할 것이 없음 (422). 미적중이거나 적중자 0명 정산이다.
+   *
+   * 컨트랙트의 `NothingToClaim` 을 미리 거른 자리다. **새로고침해도 달라지지 않는다** —
+   * 이미 종결된 판정이라 화면은 재시도 버튼을 띄우지 않는다.
+   */
+  CLAIM_NOTHING_TO_CLAIM: 'CLAIM_NOTHING_TO_CLAIM',
+  /** 이미 수령이 확정된 건 (409). 판정은 `bets.claimedAt` 이고, 온체인 `_claimed` 표식과 짝이다 */
+  CLAIM_ALREADY_CLAIMED: 'CLAIM_ALREADY_CLAIMED',
+  /**
+   * 컨트랙트가 수령 트랜잭션을 되돌림 (409).
+   *
+   * 접수 전 판정을 통과하고도 체인이 거절한 경우다 — 정산 로그와 우리 프로젝션 사이의
+   * 짧은 시차, 또는 같은 건을 두 번 눌러 `AlreadyClaimed` 에 걸린 경우가 여기 온다.
+   * **잔액은 움직이지 않았다** — 수령은 실패 시 트랜잭션 전체가 되돌아간다.
+   */
+  CLAIM_CHAIN_REJECTED: 'CLAIM_CHAIN_REJECTED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
