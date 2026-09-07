@@ -192,7 +192,7 @@ describe('PredictionMarket', () => {
   //
   // indexed 는 topicHash 에 반영되지 않는다. 그런데 틀리면 디코딩이 조용히 어긋난다 —
   // 값이 topics 로 갈지 data 로 갈지가 달라지기 때문이다.
-  // (`rpc-chain.adapter.spec.ts` 가 DemoCommitted 에 대해 같은 이유로 같은 검사를 한다)
+  // (`rpc-chain.adapter.spec.ts` 가 커밋된 ABI 와 대조하며 같은 이유로 같은 검사를 한다)
   // ───────────────────────────────────────────────────────────
 
   const INDEXED: Record<string, string[]> = {

@@ -19,8 +19,6 @@
  *
  * 스텁 단계(S15P21A503-151)에서는 특히 그렇다 — 모든 함수가 revert 하므로
  * 배포해 봐야 얻는 것이 없다. 실제 배포는 S15P21A503-159·-160 이 한다.
- *
- * `deploy-demo.ts` 는 건드리지 않았다. 그쪽은 지금도 자기 ABI 를 함께 기록한다.
  * ─────────────────────────────────────────────────────────────
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -31,9 +29,7 @@ import { artifacts } from 'hardhat';
 /**
  * 내보낼 컨트랙트. artifact 이름과 같아야 한다.
  *
- * 여기에 없는 컨트랙트는 내보내지 않는다. `DemoEmitter`·`Ping` 을 넣지 않은 이유는
- * 백엔드가 대조할 대상이 아니기 때문이다 (DemoEmitter 는 이미
- * `deployments/31337.json` 을 통해 대조되고 있다).
+ * 여기에 없는 컨트랙트는 내보내지 않는다. 백엔드가 대조하는 대상만 넣는다.
  */
 const CONTRACTS = ['PointToken', 'PredictionMarket'] as const;
 
@@ -63,7 +59,7 @@ async function main(): Promise<void> {
 }
 
 // hardhat run 은 스크립트가 던진 예외를 조용히 삼키지 않지만,
-// 종료 코드를 확실히 1로 만들기 위해 직접 잡아 준다. (deploy-demo.ts 와 같은 처리)
+// 종료 코드를 확실히 1로 만들기 위해 직접 잡아 준다.
 main().catch((error: unknown) => {
   console.error(error);
   process.exitCode = 1;

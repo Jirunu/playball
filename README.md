@@ -43,7 +43,6 @@ Node 는 **22.x** 로 고정합니다(`.nvmrc` + `engines`). pnpm 은 `packageMa
 | | `pnpm fe:build` | 프론트엔드 프로덕션 빌드 |
 | **블록체인** | `pnpm chain:node` | 로컬 Hardhat 노드 기동 (chainId 31337) |
 | | `pnpm chain:deploy:local` | 도메인 컨트랙트(`PointToken`, `PredictionMarket`) 로컬 배포 |
-| | `pnpm chain:deploy:demo` | 백엔드 인덱서 검증용 더미 컨트랙트 배포 |
 | **DB / 백엔드** | `pnpm migrate` | Prisma 마이그레이션 적용 |
 | | `pnpm generate` | Prisma Client 코드 생성 |
 | | `pnpm seed` | 데이터베이스 기본 시드 데이터 적재 |

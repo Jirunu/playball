@@ -364,7 +364,7 @@ pnpm replay            # 프로젝션 재계산
 
 ```powershell
 docker compose -f infra/docker-compose.yml --profile chain up -d
-pnpm chain:deploy:demo
+pnpm chain:deploy:local
 ```
 
 > `chain` 은 profile 로 묶여 있어 그냥 `up -d` 하면 뜨지 않습니다.
@@ -399,12 +399,12 @@ pnpm chain:deploy:demo
 | `be/src/modules/demo/` | 데모 API | ✅ 제거 (S15P21A503-152) |
 | `be/src/indexer/handlers/demo-committed.handler.ts` | 데모 핸들러 | ✅ 제거 (S15P21A503-152) |
 | `DemoItem` 모델 | 데모 프로젝션 테이블 | ✅ 제거 (S15P21A503-152) |
-| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 | 남음 — 실제 컨트랙트 작업 때 |
-| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 | 남음 — 실제 컨트랙트 작업 때 |
+| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 | ✅ 제거 (S15P21A503-307) |
+| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 | ✅ 제거 (S15P21A503-307) |
 
 ### 보류된 통합 테스트
 
-데모 프로젝션이 사라지면서 **검증 대상을 잃은 통합 테스트 두 개**가 있습니다. 지우지 않고 `it.todo` + 원본 주석 형태로 남겨 뒀습니다.
+데모 프로젝션이 사라지면서 **검증 대상을 잃은 통합 테스트 두 개**가 있습니다. `it.todo` 형태로 항목만 남겨 뒀습니다. `replay.integration-spec.ts` 에 함께 달려 있던 `DemoCommitted` 기준 원본 주석은 S15P21A503-307 이 `DemoEmitter` 를 지우면서 되살릴 기준이 없어져 제거했습니다 (원본은 git 이력에 있습니다).
 
 | 파일 | 무엇을 지키던 것인가 |
 |---|---|
