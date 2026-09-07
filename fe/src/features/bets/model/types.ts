@@ -124,3 +124,55 @@ export type BetReceipt = {
    */
   pointBalance: string
 }
+
+/* ── 내 참가 내역 (Slice 1.4.7) ── */
+
+/**
+ * 내 베팅 한 건.
+ *
+ * ⚠️ **계약이 아직 가정이다.** BE 에 내 베팅 목록 조회가 없어(`bets` 컨트롤러는 POST 둘뿐)
+ * `GET /api/v1/me/claims` 의 `CONFIRMED` 고정 필터를 열어 달라고 요청해 둔 상태다
+ * (`fe/docs/api/my-bets.md`). 확정되면 **파서만** 고친다.
+ *
+ * **베팅 줄 id 가 없다.** 가정한 응답에 그 값이 없고, 한 사람이 한 경기에 한 번만 걸 수
+ * 있으므로 `eventId` 가 사실상 유일 키다.
+ */
+export type MyBet = {
+  /** 이벤트 DB 기본키. 목록의 key 로도 쓴다. */
+  eventId: string
+  eventTitle: string
+  optionIndex: number
+  optionLabel: string
+  /** 정수 문자열. */
+  amount: string
+  /** 처리 상태. 이벤트 상태(OPEN/CLOSED/…)와 다른 축이다. */
+  betStatus: BetStatus
+  /** 참가 시각. ISO 8601. */
+  createdAt: string
+  /**
+   * 베팅이 기록된 트랜잭션. **수령(claim) 트랜잭션이 아니다.**
+   * 확정 전이거나 거절된 건은 `null`.
+   */
+  betTxHash: string | null
+  /**
+   * 거절 사유 코드. `@app/shared` 의 `REJECT_REASON_MESSAGES` 로 문구를 만든다.
+   * 모르는 코드나 `null` 이면 화면이 일반 문구로 떨어진다.
+   */
+  rejectReason: string | null
+}
+
+/** `page` 는 1부터. `status` 를 생략하면 전체다. */
+export type MyBetsQuery = {
+  page: number
+  size: number
+  status?: BetStatus
+}
+
+/** 모양을 `BettingEventPage`·`ChargeHistoryPage` 와 맞춘다. 화면의 페이지 처리 코드가 같아진다. */
+export type MyBetsPage = {
+  items: MyBet[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+}
