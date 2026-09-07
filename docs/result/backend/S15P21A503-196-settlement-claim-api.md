@@ -195,6 +195,20 @@ export interface RelayerTxPort {
 두었으므로(`refactor: [S15P21A503-196] 확정·취소 체인 거절을 409 로 정정`) 리뷰에서 분리
 요구가 나오면 그 커밋만 떼면 된다.
 
+**FE 영향은 없다.** 상태 코드를 바꾸는 변경이라 소비처를 확인했다.
+
+1. **확정·취소를 부르는 화면이 아직 없다** — `settlement` · `cancellation` ·
+   `EVENT_CHAIN_REJECTED` · `EVENT_ALREADY_FINALIZED` · `EVENT_NOT_CLOSED` 를 `fe/src` 에서
+   찾으면 결과가 비어 있다. `features/betting-events/` 에는 목록·생성·대기 목록만 있다
+2. **FE 전체에서 HTTP 상태 숫자로 분기하는 곳은 4곳뿐이고 전부 무관하다** —
+   `errorView.ts`(`>= 500`, 422·409 둘 다 해당 없음) · `authApi.ts`(401) ·
+   `ChargeConfirmPage.tsx`(409·502, 충전 도메인 전용)
+3. **`client.ts` 가 문구를 `code` 로 고른다** — `status` 는 `ApiError` 에 실어만 두고 메시지
+   선택에 쓰지 않는다. 그 파일 주석이 *"프론트가 `message` 문자열로 분기하는 것 금지"* 와
+   *"상태 코드가 아니라 예외 종류로 가른다"* 를 이미 정해 두었다
+
+e2e 도 이 상태 코드를 검사하지 않아, 고친 테스트는 서비스 스펙 1건뿐이다.
+
 #### `deadline` 상한을 두지 않았다
 
 베팅은 `min(now + 10분, 온체인 마감)` 을 썼다. 수령은 **이미 마감·정산된 경기**에서만
