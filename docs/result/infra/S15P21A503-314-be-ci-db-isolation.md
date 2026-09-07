@@ -80,3 +80,16 @@ FE 진단의 env[name]도 sandbox에서 거부됐다. 두 문제는 기존 공�
 - FE 진단을 변수 누락/정상 사례로 실행하고 실제 SHA·URL이 출력되지 않는지 확인했다. 이는 운영 sandbox 검증을 대체하지 않는다.
 - 이번 복구 작업의 pnpm lint/typecheck 각각 1회 및 git diff --check가 통과했다.
 - 운영 Jenkins sandbox/플러그인과 실제 MR·Push 재실행은 미검증이다. 제공된 로그에서 SHA·URL 변수는 출력 전에 중단됐으므로 환경변수 공급까지 운영에서 확인해야 한다.
+
+### 상태 보고 호출 시점 수정
+
+후속 Push 로그에서 진단 및 SHA 해석은 성공했다. 다만 gitlabCommitStatus 진입 시
+PathParam null로 실패했다. null 인자 자체는 로그에 표시되지 않아 단정하지 않으며,
+동적 SHA를 options에서 평가하는 경로를 제거했다.
+
+- 네 Run CI를 steps/script 내부의 gitlabCommitStatus 호출로 변경했다. 로컬 statusCommit을 재검증하고 전달한다.
+- 내부 단계를 scripted stage/if로 바꾸고 변경 감지·CD 조건을 유지했다. UNSTABLE은 wrapper 내부에서 실패로 바꾸며 CD 호출 전에 중단한다.
+- BE 셸 블록 3개는 HEAD와 문자열 비교로 동일함을 확인했다. 최상위 post DB 정리는 유지했다.
+- Groovy 정책 검사와 네 파일 구문 파싱 통과. 실제 Run CI 코드를 모의 실행해 SHA 전달·호출 순서·누락/영 SHA 거부·checkout 실패 전파·변경 없음 처리를 검사했다.
+- git diff --check 통과. 애플리케이션 소스는 변경하지 않았으며 lint/typecheck는 직전 CI 복구 때의 통과 결과를 재사용했다.
+- 실제 Jenkins CPS/sandbox 및 GitLab API 호출 검증은 남아 있다. 운영 성공으로 보고하지 않는다.

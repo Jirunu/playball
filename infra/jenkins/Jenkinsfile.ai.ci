@@ -43,11 +43,16 @@ pipeline {
       echo "Requested CI commit: ${env.CI_COMMIT}"
     } } }
     stage('Run CI') {
-      options {
-        gitlabCommitStatus(name: 'ai-ci', builds: [[projectId: '1444105', revisionHash: env.CI_COMMIT]])
-      }
-      stages {
-    stage('Checkout Source') { steps { deleteDir(); script {
+      steps { script {
+        def statusCommit = env.CI_COMMIT?.trim()
+        if (!(statusCommit ==~ /[0-9a-f]{40}/) || statusCommit == '0000000000000000000000000000000000000000') {
+          error('Cannot report CI status without a valid resolved commit SHA.')
+        }
+        echo "Reporting ai-ci status for commit: ${statusCommit}"
+        gitlabCommitStatus(name: 'ai-ci', builds: [[projectId: '1444105', revisionHash: statusCommit]]) {
+    stage('Checkout Source') {
+      deleteDir()
+
       checkout([
         $class: 'GitSCM',
         branches: [[name: env.CI_COMMIT]],
@@ -60,19 +65,22 @@ pipeline {
       }
       env.GIT_COMMIT = actualCommit
       echo "Verified checkout: ${actualCommit}"
-    } } }
-    stage('Check Changes') { steps { script {
+    }
+    stage('Check Changes') {
       env.PART_CHANGED = 'true'
       if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
         env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh ai', returnStatus: true) == 0 ? 'true' : 'false'
       }
       echo "PART_CHANGED=${env.PART_CHANGED}"
-    } } }
-    stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh 'bash infra/jenkins/run-ci.sh ai' } }
-      }
-      post {
-        unstable { error('CI verification is unstable; reporting failure for the requested commit.') }
-      }
+    }
+    if (env.PART_CHANGED == 'true') {
+      stage('Verify') { sh 'bash infra/jenkins/run-ci.sh ai' }
+    }
+    if (currentBuild.currentResult == 'UNSTABLE') {
+      error('CI verification is unstable; reporting failure for the requested commit.')
+    }
+        }
+      } }
     }
   }
 }

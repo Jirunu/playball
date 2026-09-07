@@ -24,11 +24,12 @@ parts.each { part ->
   assert source.contains('disableConcurrentBuilds()')
   assert !source.contains('abortPrevious: true')
   assert !source.contains('updateGitlabCommitStatus')
-  assert source.contains("gitlabCommitStatus(name: '${part}-ci', builds: [[projectId: '1444105', revisionHash: env.CI_COMMIT]])")
+  assert source.contains("gitlabCommitStatus(name: '${part}-ci', builds: [[projectId: '1444105', revisionHash: statusCommit]])")
+  assert source.contains("stage('Run CI') {\n      steps { script {")
   def resolve = section(source, "stage('Resolve Commit') { steps { script {", '\n    } } }')
   if (referenceResolve != null) assert resolve == referenceResolve
   referenceResolve = resolve
-  def checkoutCode = section(source, "stage('Checkout Source') { steps { deleteDir(); script {", '\n    } } }')
+  def checkoutCode = section(source, "stage('Checkout Source') {\n      deleteDir()", "\n    }\n    stage('Check Changes')")
   def run = { List hooks, boolean manual, String parameter ->
     def environment = hooks ? new LinkedHashMap(hooks[0].variables) : [:]
     def binding = new Binding([
@@ -113,8 +114,41 @@ parts.each { part ->
   assert checkoutTest(shaA, false).GIT_COMMIT == shaA
   expectFailure { checkoutTest(shaB, false) }
   expectFailure { checkoutTest(shaA, true) }
+  def runtimeCode = section(source, "stage('Run CI') {\n      steps { script {", '\n      } }\n    }')
+  def runtime = { String requested, boolean failCheckout ->
+    def calls = []
+    def environment = [CI_COMMIT: requested, CI_IS_PUSH: 'false', CI_SOURCE_BRANCH: 'feature/test']
+    new GroovyShell(new Binding([
+      env: environment,
+      scm: [userRemoteConfigs: [[url: 'configured-repository']]],
+      currentBuild: [currentResult: 'SUCCESS', getBuildCauses: { ignored -> [] }],
+      echo: { ignored -> },
+      error: { String message -> throw new IllegalStateException(message) },
+      gitlabCommitStatus: { Map config, Closure body ->
+        assert config.builds[0].revisionHash == shaA
+        assert config.builds[0].projectId == '1444105'
+        calls << 'status'
+        body()
+      },
+      stage: { String name, Closure body -> calls << name; body() },
+      deleteDir: { -> },
+      checkout: { config ->
+        assert calls[0] == 'status'
+        if (failCheckout) throw new IllegalStateException('checkout failed')
+      },
+      sh: { command ->
+        assert command instanceof Map // No verification shell runs when unchanged.
+        command.script == 'git rev-parse HEAD' ? shaA : 1
+      }
+    ])).evaluate(runtimeCode)
+    assert calls == ['status', 'Checkout Source', 'Check Changes']
+  }
+  runtime(shaA, false)
+  expectFailure { runtime(null, false) }
+  expectFailure { runtime('0' * 40, false) }
+  expectFailure { runtime(shaA, true) }
   if (part in ['fe', 'be']) {
-    def gate = section(source, "stage('Trigger Dev CD') {\n      when { expression {", '\n      } }')
+    def gate = section(source, "def shouldDeploy = {", '\n    }')
     def allowed = { boolean manual, String iid, String branch, String pushEvent, String changed ->
       new GroovyShell(new Binding([
         env: [gitlabMergeRequestIid: iid, CI_SOURCE_BRANCH: branch, CI_IS_PUSH: pushEvent, PART_CHANGED: changed],
