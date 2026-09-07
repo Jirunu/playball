@@ -103,6 +103,11 @@ class FakeRelayer implements RelayerTxPort {
     return Promise.resolve({ chainId: CHAIN_ID, txHash: TX_HASH, nonce: 9 });
   }
 
+  // 이 서비스는 인출을 부르지 않는다. 포트 계약을 채우려고만 둔다 (S15P21A503-199).
+  withdrawFor(): Promise<SentTx> {
+    return Promise.reject(new Error('수령 테스트가 인출을 부를 일이 없다'));
+  }
+
   getTransactionReceipt(): Promise<ChainTxReceipt | null> {
     return Promise.resolve(null);
   }
