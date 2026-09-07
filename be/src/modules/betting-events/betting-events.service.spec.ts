@@ -72,6 +72,10 @@ const EXPECTED_HASH = computeMetadataHash({
  */
 class FakeAdminTx implements AdminTxPort {
   readonly calls: CreateEventParams[] = [];
+  /** 확정 전송 기록 (S15P21A503-191). 인자가 **온체인 ID** 인지 보는 것이 요점이다 */
+  readonly settleCalls: { eventId: bigint; winningOption: number }[] = [];
+  /** 취소 전송 기록 (S15P21A503-191) */
+  readonly cancelCalls: { eventId: bigint }[] = [];
 
   private nonce = 0;
   private nextFailure: AdminTxFailure | null = null;
@@ -86,6 +90,10 @@ class FakeAdminTx implements AdminTxPort {
     if (failure !== null) return Promise.reject(new AdminTxError(failure));
 
     this.calls.push(params);
+    return this.sent();
+  }
+
+  private sent(): Promise<SentTx> {
     return Promise.resolve({
       chainId: 31337,
       txHash: `0x${'a'.repeat(64)}`,
@@ -93,12 +101,22 @@ class FakeAdminTx implements AdminTxPort {
     });
   }
 
-  settle(): Promise<SentTx> {
-    throw new Error('이 스펙은 부르지 않는다');
+  settle(eventId: bigint, winningOption: number): Promise<SentTx> {
+    const failure = this.nextFailure;
+    this.nextFailure = null;
+    if (failure !== null) return Promise.reject(new AdminTxError(failure));
+
+    this.settleCalls.push({ eventId, winningOption });
+    return this.sent();
   }
 
-  cancel(): Promise<SentTx> {
-    throw new Error('이 스펙은 부르지 않는다');
+  cancel(eventId: bigint): Promise<SentTx> {
+    const failure = this.nextFailure;
+    this.nextFailure = null;
+    if (failure !== null) return Promise.reject(new AdminTxError(failure));
+
+    this.cancelCalls.push({ eventId });
+    return this.sent();
   }
 
   // 포인트 민팅(S15P21A503-174)은 같은 포트에 있지만 이벤트 생성 경로와 무관하다.
@@ -130,6 +148,7 @@ type Mocks = {
   count: jest.Mock;
   findUnique: jest.Mock;
   groupBy: jest.Mock;
+  eventUpdate: jest.Mock;
 };
 
 function createService(): Mocks {
@@ -142,9 +161,11 @@ function createService(): Mocks {
   // 상세 조회 (S15P21A503-181). 기본은 "이벤트 있음 · 베팅 없음" 이다.
   const findUnique = jest.fn().mockResolvedValue(null);
   const groupBy = jest.fn().mockResolvedValue([]);
+  // 확정·취소가 이벤트 행을 건드리지 않는다는 것을 단언하기 위해서만 있다 (S15P21A503-191).
+  const eventUpdate = jest.fn().mockResolvedValue({ id: 1n });
   const prisma = {
     pendingEventMetadata: { create, delete: deletePending, update },
-    bettingEvent: { findMany, count, findUnique },
+    bettingEvent: { findMany, count, findUnique, update: eventUpdate },
     bet: { groupBy },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
@@ -159,6 +180,7 @@ function createService(): Mocks {
     count,
     findUnique,
     groupBy,
+    eventUpdate,
   };
 }
 
@@ -885,5 +907,274 @@ describe('BettingEventsService.getEvent', () => {
       { select: { options: { orderBy: unknown } } },
     ];
     expect(args.select.options.orderBy).toEqual({ optionIndex: 'asc' });
+  });
+});
+
+/**
+ * 관리자 결과 확정·취소 (S15P21A503-191).
+ *
+ * 여기서 보려는 것은 셋이다.
+ *
+ * 1. **DB 의 `id` 가 온체인 ID 로 바뀌어 나가는가** — 화면은 `betting_events.id` 를 알고
+ *    컨트랙트는 `chainEventId` 를 안다. 이 변환을 빼먹으면 **엉뚱한 경기가 정산된다**
+ * 2. **DB 를 쓰지 않는가** — 티켓 완료 기준 그 자체다. 상태 전이는 인덱서만 한다
+ * 3. **사전 검사가 체인에 보내기 전에 막는가** — 막지 못하면 가스를 태우고 오류가
+ *    `EVENT_CHAIN_REJECTED` 로 뭉뚱그려진다
+ */
+describe('BettingEventsService 확정·취소', () => {
+  /** 고정 현재 시각. 마감 전/후를 이 값 기준으로 만든다. */
+  const NOW = new Date('2026-09-07T00:00:00.000Z');
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  /** 기본은 "마감이 지난 OPEN 이벤트, 선택지 2개, 온체인 번호 42". */
+  function finalizableRow(
+    overrides: Partial<{
+      chainEventId: string;
+      status: string;
+      closesAt: Date;
+      options: { optionIndex: number }[];
+    }> = {},
+  ) {
+    return {
+      chainEventId: '42',
+      status: 'OPEN',
+      closesAt: new Date(NOW.getTime() - 60_000),
+      options: [{ optionIndex: 0 }, { optionIndex: 1 }],
+      ...overrides,
+    };
+  }
+
+  describe('settleEvent', () => {
+    it('DB 의 id 가 아니라 온체인 ID 로 전송한다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+
+      await service.settleEvent('5', 1);
+
+      expect(adminTx.settleCalls).toEqual([{ eventId: 42n, winningOption: 1 }]);
+    });
+
+    // 티켓 완료 기준: "DB 상태 전이는 인덱서 로그 확인 후에만 일어난다".
+    it('이벤트 행을 쓰지 않는다', async () => {
+      const { service, findUnique, eventUpdate } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+
+      await service.settleEvent('5', 0);
+
+      expect(eventUpdate).not.toHaveBeenCalled();
+    });
+
+    it('접수증의 nonce 는 문자열이다', async () => {
+      const { service, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+
+      const receipt = await service.settleEvent('5', 0);
+
+      expect(receipt).toEqual({
+        chainId: 31337,
+        txHash: `0x${'a'.repeat(64)}`,
+        nonce: '0',
+      });
+    });
+
+    it.each(['SETTLED', 'CANCELLED'])(
+      '이미 %s 면 409 EVENT_ALREADY_FINALIZED 이고 체인에 보내지 않는다',
+      async (status) => {
+        const { service, adminTx, findUnique } = createService();
+        findUnique.mockResolvedValue(finalizableRow({ status }));
+
+        await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+          code: ERROR_CODES.EVENT_ALREADY_FINALIZED,
+          status: HttpStatus.CONFLICT,
+        });
+        expect(adminTx.settleCalls).toHaveLength(0);
+      },
+    );
+
+    it('온체인 마감 전이면 409 EVENT_NOT_CLOSED 이고 체인에 보내지 않는다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        finalizableRow({ closesAt: new Date(NOW.getTime() + 60_000) }),
+      );
+
+      await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+        code: ERROR_CODES.EVENT_NOT_CLOSED,
+        status: HttpStatus.CONFLICT,
+      });
+      expect(adminTx.settleCalls).toHaveLength(0);
+    });
+
+    // 목록·상세는 이 구간을 이미 `CLOSED` 로 보여준다. 그래도 컨트랙트는 아직 안 받는다 —
+    // 화면 마감으로 판정하면 여기를 통과시키고 체인이 되돌리는 구간이 생긴다.
+    it('화면 마감은 지났지만 온체인 마감 전이면 여전히 409 다', async () => {
+      const { service, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        // 여유 구간(15초)보다 가까운 미래 = 화면상 CLOSED, 온체인은 아직 OPEN
+        finalizableRow({ closesAt: new Date(NOW.getTime() + 10_000) }),
+      );
+
+      await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+        code: ERROR_CODES.EVENT_NOT_CLOSED,
+      });
+    });
+
+    it('선언되지 않은 선택지 번호는 422 EVENT_INVALID_OPTION 이다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+
+      await expect(service.settleEvent('5', 2)).rejects.toMatchObject({
+        code: ERROR_CODES.EVENT_INVALID_OPTION,
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+      });
+      expect(adminTx.settleCalls).toHaveLength(0);
+    });
+
+    it('없는 이벤트는 404 NOT_FOUND 다', async () => {
+      const { service, findUnique } = createService();
+      findUnique.mockResolvedValue(null);
+
+      await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+        code: ERROR_CODES.NOT_FOUND,
+        status: HttpStatus.NOT_FOUND,
+      });
+    });
+
+    it('BIGINT 범위를 넘는 id 는 조회하지 않고 404 로 답한다', async () => {
+      const { service, findUnique } = createService();
+
+      await expect(
+        service.settleEvent((MAX_BIGINT + 1n).toString(), 0),
+      ).rejects.toMatchObject({ code: ERROR_CODES.NOT_FOUND });
+      expect(findUnique).not.toHaveBeenCalled();
+    });
+
+    it('체인이 되돌리면 422 EVENT_CHAIN_REJECTED 다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+      adminTx.failNext('REVERTED');
+
+      await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+        code: ERROR_CODES.EVENT_CHAIN_REJECTED,
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+      });
+    });
+
+    it('체인에 닿지 못하면 502 CHAIN_SEND_FAILED 다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+      adminTx.failNext('CHAIN_UNREACHABLE');
+
+      await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+        code: ERROR_CODES.CHAIN_SEND_FAILED,
+        status: HttpStatus.BAD_GATEWAY,
+      });
+    });
+
+    // 실제로 500 이 났던 자리다 (수동 확인). 시드가 `seed-1` 을 직접 넣는데
+    // `BigInt('seed-1')` 이 던진다. 검사가 없으면 스택이 그대로 500 으로 나간다.
+    it('chainEventId 가 십진수가 아니면 409 EVENT_NOT_ON_CHAIN 이고 체인에 보내지 않는다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow({ chainEventId: 'seed-1' }));
+
+      await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+        code: ERROR_CODES.EVENT_NOT_ON_CHAIN,
+        status: HttpStatus.CONFLICT,
+      });
+      expect(adminTx.settleCalls).toHaveLength(0);
+    });
+
+    // 정산에는 지울 대기 줄이 없다. 생성 경로의 정리 로직이 딸려 오면 남의 줄을 지운다.
+    it('전송이 실패해도 대기 줄을 지우지 않는다', async () => {
+      const { service, adminTx, findUnique, deletePending } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+      adminTx.failNext('REVERTED');
+
+      await expect(service.settleEvent('5', 0)).rejects.toBeDefined();
+      expect(deletePending).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('cancelEvent', () => {
+    it('온체인 ID 로 전송한다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+
+      await service.cancelEvent('5');
+
+      expect(adminTx.cancelCalls).toEqual([{ eventId: 42n }]);
+    });
+
+    // 경기 연기·우천 취소는 마감 전에 결정된다. 컨트랙트의 `cancel` 도 마감을 보지 않는다.
+    it('온체인 마감 전이어도 취소된다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        finalizableRow({ closesAt: new Date(NOW.getTime() + 3_600_000) }),
+      );
+
+      await service.cancelEvent('5');
+
+      expect(adminTx.cancelCalls).toEqual([{ eventId: 42n }]);
+    });
+
+    it('이벤트 행을 쓰지 않는다', async () => {
+      const { service, findUnique, eventUpdate } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+
+      await service.cancelEvent('5');
+
+      expect(eventUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each(['SETTLED', 'CANCELLED'])(
+      '이미 %s 면 409 EVENT_ALREADY_FINALIZED 이고 체인에 보내지 않는다',
+      async (status) => {
+        const { service, adminTx, findUnique } = createService();
+        findUnique.mockResolvedValue(finalizableRow({ status }));
+
+        await expect(service.cancelEvent('5')).rejects.toMatchObject({
+          code: ERROR_CODES.EVENT_ALREADY_FINALIZED,
+          status: HttpStatus.CONFLICT,
+        });
+        expect(adminTx.cancelCalls).toHaveLength(0);
+      },
+    );
+
+    it('없는 이벤트는 404 NOT_FOUND 다', async () => {
+      const { service, findUnique } = createService();
+      findUnique.mockResolvedValue(null);
+
+      await expect(service.cancelEvent('5')).rejects.toMatchObject({
+        code: ERROR_CODES.NOT_FOUND,
+      });
+    });
+
+    it('chainEventId 가 십진수가 아니면 409 EVENT_NOT_ON_CHAIN 이다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow({ chainEventId: 'seed-1' }));
+
+      await expect(service.cancelEvent('5')).rejects.toMatchObject({
+        code: ERROR_CODES.EVENT_NOT_ON_CHAIN,
+        status: HttpStatus.CONFLICT,
+      });
+      expect(adminTx.cancelCalls).toHaveLength(0);
+    });
+
+    it('체인에 닿지 못하면 502 CHAIN_SEND_FAILED 다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(finalizableRow());
+      adminTx.failNext('CHAIN_UNREACHABLE');
+
+      await expect(service.cancelEvent('5')).rejects.toMatchObject({
+        code: ERROR_CODES.CHAIN_SEND_FAILED,
+        status: HttpStatus.BAD_GATEWAY,
+      });
+    });
   });
 });
