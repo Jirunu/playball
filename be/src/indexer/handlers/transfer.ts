@@ -45,7 +45,17 @@ export async function handleTransfer(
   }
 
   if (args.to === ZERO_ADDRESS) {
-    // 소각(인출 확정) 처리 진입점
+    // 🔴 **소각은 여기서 처리하지 않는다** (S15P21A503-199).
+    //
+    // 같은 트랜잭션이 `PredictionMarket` 의 `Withdrawn(user, amount, nonce)` 도 남기고,
+    // 인출 확정은 그쪽이 맡는다. 양쪽에서 처리하면 같은 인출이 두 번 반영된다.
+    //
+    // 왜 그쪽인가: 이 로그에는 **요청 식별자가 없다.** 같은 금액의 인출이 둘 떠 있으면 어느
+    // 원장 줄의 소각인지 구분할 수 없어, 아래 민팅 확정처럼 금액 FIFO 추측을 해야 한다.
+    // `Withdrawn` 에는 `nonce` 가 실려 있어 줄 하나를 정확히 짚는다.
+    //
+    // 민팅(`from === ZERO_ADDRESS`)만 이 핸들러가 갖는 이유도 같다 — `PointToken.mint` 는
+    // 백엔드가 토큰 컨트랙트를 직접 부르는 경로라 짝이 되는 도메인 이벤트가 아예 없다.
     return;
   }
 

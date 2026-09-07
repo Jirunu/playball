@@ -1,0 +1,223 @@
+import { Logger } from '@nestjs/common';
+import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
+import type { Prisma } from '../../generated/prisma/client';
+import {
+  transfer,
+  withdrawn,
+  ZERO_ADDRESS,
+} from '../../../test/fixtures/chain-events';
+import { handleTransfer } from './transfer';
+import { handleWithdrawn } from './withdraw';
+
+/**
+ * 인출 소각 확정 핸들러 (S15P21A503-199).
+ *
+ * 여기서 지키려는 불변식은 둘이다.
+ *
+ * 1. **잔액을 건드리지 않는다** — 접수 시점에 이미 깎았다. 여기서 또 깎으면 두 번 깎인다
+ * 2. **같은 로그가 두 번 와도 한 번만 반영된다** — 인덱서 재시작·리플레이는 설계된 동작이다
+ */
+
+const CHAIN_ID = 31337;
+const TX_HASH = `0x${'a'.repeat(64)}`;
+const USER_DB_ID = 7n;
+const WALLET = '0xabcdef0123456789abcdef0123456789abcdef01';
+const NONCE = '17320508075688772935';
+
+function chainEvent(
+  fixture: { eventName: string; args: Record<string, unknown> },
+  over: Partial<NormalizedChainEvent> = {},
+): NormalizedChainEvent {
+  return {
+    chainId: CHAIN_ID,
+    blockNumber: 20n,
+    blockHash: '0xb',
+    txHash: TX_HASH,
+    logIndex: 3,
+    address: '0xmarket',
+    eventName: fixture.eventName,
+    args: fixture.args,
+    ...over,
+  };
+}
+
+/**
+ * 핸들러가 쓰는 트랜잭션 클라이언트를 만든다.
+ *
+ * @param over.userFound - 인출자 계정이 DB 에 있는지
+ * @param over.markedCount - `updateMany` 가 바꿨다고 답할 행 수 (0 = 이미 처리됨)
+ * @param over.ledgerAmount - 접수 때 적어 둔 금액. 로그 금액과 다르면 불일치 경고 대상
+ */
+function makeTx(
+  over: {
+    userFound?: boolean;
+    markedCount?: number;
+    ledgerAmount?: bigint;
+  } = {},
+) {
+  const { userFound = true, markedCount = 1, ledgerAmount = 5000n } = over;
+
+  const ptUpdateMany = jest.fn().mockResolvedValue({ count: markedCount });
+  const ptFindFirst = jest
+    .fn()
+    .mockResolvedValue({ id: 42n, amount: ledgerAmount });
+  const userUpdate = jest.fn().mockResolvedValue({});
+  const userUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+
+  const tx = {
+    user: {
+      findUnique: jest
+        .fn()
+        .mockResolvedValue(userFound ? { id: USER_DB_ID } : null),
+      update: userUpdate,
+      updateMany: userUpdateMany,
+    },
+    pointTransaction: {
+      updateMany: ptUpdateMany,
+      findFirst: ptFindFirst,
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+    },
+  };
+
+  return {
+    tx: tx as unknown as Prisma.TransactionClient,
+    ptUpdateMany,
+    ptFindFirst,
+    userUpdate,
+    userUpdateMany,
+  };
+}
+
+describe('handleWithdrawn (S15P21A503-199)', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('논스로 원장 줄을 찾아 COMPLETED 로 넘기고 좌표를 적는다', async () => {
+    const { tx, ptUpdateMany } = makeTx();
+
+    await handleWithdrawn(
+      tx,
+      chainEvent(withdrawn({ user: WALLET, amount: 5000n, nonce: NONCE })),
+    );
+
+    expect(ptUpdateMany).toHaveBeenCalledWith({
+      // `status: REQUESTED` 가 멱등 자물쇠다 — 판단과 쓰기가 한 문장이어야 한다.
+      where: {
+        userId: USER_DB_ID,
+        direction: 'WITHDRAW',
+        nonce: NONCE,
+        status: 'REQUESTED',
+      },
+      data: {
+        status: 'COMPLETED',
+        chainId: CHAIN_ID,
+        txHash: TX_HASH,
+        logIndex: 3,
+        blockNumber: 20n,
+      },
+    });
+  });
+
+  it('🔴 표시 잔액을 건드리지 않는다 — 차감은 접수에서 이미 끝났다', async () => {
+    const { tx, userUpdate, userUpdateMany } = makeTx();
+
+    await handleWithdrawn(
+      tx,
+      chainEvent(withdrawn({ user: WALLET, amount: 5000n, nonce: NONCE })),
+    );
+
+    expect(userUpdate).not.toHaveBeenCalled();
+    expect(userUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('같은 로그가 두 번 와도 두 번째는 아무것도 바꾸지 않는다', async () => {
+    // 두 번째 처리에서는 조건에 걸리는 행이 없다(이미 COMPLETED).
+    const { tx, ptUpdateMany, ptFindFirst, userUpdate } = makeTx({
+      markedCount: 0,
+    });
+
+    await handleWithdrawn(
+      tx,
+      chainEvent(withdrawn({ user: WALLET, amount: 5000n, nonce: NONCE })),
+    );
+
+    expect(ptUpdateMany).toHaveBeenCalledTimes(1);
+    // 0건이면 뒤 작업으로 넘어가지 않는다.
+    expect(ptFindFirst).not.toHaveBeenCalled();
+    expect(userUpdate).not.toHaveBeenCalled();
+  });
+
+  it('계정을 찾지 못하면 던지지 않고 건너뛴다', async () => {
+    const { tx, ptUpdateMany } = makeTx({ userFound: false });
+
+    await expect(
+      handleWithdrawn(
+        tx,
+        chainEvent(withdrawn({ user: WALLET, amount: 5000n, nonce: NONCE })),
+      ),
+    ).resolves.toBeUndefined();
+
+    // 여기서 예외가 나가면 인덱서가 멈춰 뒤따르는 정상 로그까지 처리되지 않는다.
+    expect(ptUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('인자를 파싱하지 못하면 건너뛴다', async () => {
+    const { tx, ptUpdateMany } = makeTx();
+
+    await expect(
+      handleWithdrawn(
+        tx,
+        chainEvent({
+          eventName: 'Withdrawn',
+          args: { user: 'not-an-address' },
+        }),
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(ptUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('접수 금액과 소각 금액이 다르면 경고만 남기고 반영은 유지한다', async () => {
+    const error = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    const { tx } = makeTx({ ledgerAmount: 4999n });
+
+    await handleWithdrawn(
+      tx,
+      chainEvent(withdrawn({ user: WALLET, amount: 5000n, nonce: NONCE })),
+    );
+
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('금액 불일치'));
+  });
+});
+
+describe('handleTransfer — 소각 분기 (S15P21A503-199)', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('소각 Transfer 는 아무것도 반영하지 않는다 — Withdrawn 과 이중 반영을 막는다', async () => {
+    const { tx, ptUpdateMany, userUpdate } = makeTx();
+
+    await handleTransfer(
+      tx,
+      chainEvent(transfer({ from: WALLET, to: ZERO_ADDRESS, value: 5000n })),
+    );
+
+    expect(ptUpdateMany).not.toHaveBeenCalled();
+    expect(userUpdate).not.toHaveBeenCalled();
+  });
+});

@@ -4,13 +4,28 @@
  */
 
 import { Logger } from '@nestjs/common';
-import { Interface, JsonRpcProvider, type LogDescription } from 'ethers';
+import {
+  Contract,
+  Interface,
+  JsonRpcProvider,
+  type LogDescription,
+} from 'ethers';
 import { ChainPort, NormalizedChainEvent } from '../chain.port';
 import {
   MARKET_EVENT_FRAGMENTS,
   TOKEN_EVENT_FRAGMENTS,
   WATCHED_EVENT_NAMES,
 } from '../watched-events';
+
+/**
+ * 논스 조회에만 쓰는 최소 ABI (S15P21A503-199).
+ *
+ * 이벤트 조각(`WATCHED_EVENTS`)과 섞지 않는다 — 저쪽은 로그 디코딩용 `Interface` 이고
+ * 이쪽은 `eth_call` 용이라 쓰임이 다르다.
+ */
+const NONCE_VIEW_ABI = [
+  'function isNonceUsed(address account, uint256 nonce) external view returns (bool)',
+] as const;
 
 /** 감시 대상 컨트랙트 ABI 조각 목록 */
 export const WATCHED_EVENTS = [
@@ -87,6 +102,34 @@ export class RpcChainAdapter implements ChainPort {
    */
   async getLatestBlockNumber(): Promise<bigint> {
     return BigInt(await this.provider.getBlockNumber());
+  }
+
+  /**
+   * 컨트랙트에 논스 소비 여부를 직접 물어봅니다 (S15P21A503-199).
+   *
+   * 상태를 바꾸지 않는 `view` 호출이라 가스가 들지 않고 릴레이어 지갑도 필요 없다.
+   * 매번 `Contract` 를 만드는 이유는 이 어댑터가 마켓 주소를 들고 있지 않기 때문이고,
+   * 호출 빈도가 복구 루틴의 한 틱당 최대 20건이라 캐시할 이유가 없다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param account - 서명자 지갑 주소
+   * @param nonce - 10진수 문자열 uint256 논스
+   * @returns 이미 쓰인 논스면 true
+   */
+  async isNonceUsed(
+    marketAddress: string,
+    account: string,
+    nonce: string,
+  ): Promise<boolean> {
+    const market = new Contract(
+      marketAddress,
+      NONCE_VIEW_ABI,
+      this.provider,
+    ) as unknown as {
+      isNonceUsed(account: string, nonce: bigint): Promise<boolean>;
+    };
+
+    return market.isNonceUsed(account, BigInt(nonce));
   }
 
   /**

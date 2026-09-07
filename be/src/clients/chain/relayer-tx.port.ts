@@ -47,6 +47,39 @@ export interface ClaimParam {
 }
 
 /**
+ * 포인트 인출(소각) 개별 전송 매개변수 (S15P21A503-199)
+ */
+export interface WithdrawParam {
+  /**
+   * 인출하는 지갑 주소 (0x 접두사 40자리 hex).
+   *
+   * **`bettor` 가 아니라 `account` 다.** 컨트랙트 `withdrawFor` 의 파라미터 이름이 그것이고,
+   * 서명 타입 문자열에도 그 이름이 들어간다 — 다르게 쓰면 서명이 전부 거부된다.
+   */
+  account: string;
+  /**
+   * 소각할 포인트.
+   *
+   * 🔴 **서명 안에 들어 있는 값이라 릴레이어가 고칠 수 없다.** 여기에 다른 값을 실으면
+   * 컨트랙트의 서명 검증이 깨져 `InvalidSignature` 로 되돌아온다. 그 방어가 없으면
+   * 릴레이어(= 우리 백엔드)가 금액을 바꿔 남의 잔액을 통째로 태울 수 있다.
+   */
+  amount: bigint;
+  /**
+   * 순서 없는 EIP-712 비트맵 논스 (10진수 문자열 uint256).
+   *
+   * ⚠️ **인출마다 새 값이어야 한다.** 수령은 이벤트당 한 번이라 컨트랙트가 `_claimed`
+   * 표식을 따로 들고 있지만, 인출에는 그런 상한이 없다 — 잔액이 남으면 몇 번이든 빼는 것이
+   * 정상이다. 재사용을 막는 것이 이 논스 하나뿐이다.
+   */
+  nonce: string;
+  /** 서명 만료 일시 (어댑터에서 unix 초 단위로 변환) */
+  deadline: Date;
+  /** 사용자가 서명한 EIP-712 `Withdraw` 서명 값 */
+  signature: string;
+}
+
+/**
  * 온체인 트랜잭션 채굴 영수증 요약 정보
  */
 export interface ChainTxReceipt {
@@ -89,6 +122,25 @@ export interface RelayerTxPort {
    * @returns 트랜잭션 브로드캐스트 결과
    */
   claimFor(request: ClaimParam): Promise<SentTx>;
+
+  /**
+   * 사용자의 인출 서명 한 건을 온체인에 **개별** 트랜잭션으로 전송합니다 (S15P21A503-199).
+   *
+   * ## 수령과 같은 포트, 다른 성질
+   *
+   * 배치를 안 쓰는 이유와 이 포트에 두는 이유는 {@link claimFor} 와 같다 — `withdrawFor` 도
+   * `msg.sender != _relayer` 를 `NotRelayer` 로 되돌리고, 릴레이어 계정의 `NonceManager` 는
+   * 하나여야 한다.
+   *
+   * 🔴 **다른 점은 실패의 무게다.** 수령은 실패하면 아무 일도 없었던 것이 정확한 결과지만,
+   * 인출은 **접수 시점에 이미 표시 잔액을 깎아 두었다.** 그래서 호출부는 실패 분류를 보고
+   * *"체인에 안 갔음이 확실한가"* 를 판정해 차감을 되돌릴지 정해야 한다
+   * (`withdrawals.service.ts` 의 `RESTORE_ON`). 되돌릴지 말지를 이 포트가 정하지 않는다.
+   *
+   * @param request - 인출 전송 매개변수
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
+  withdrawFor(request: WithdrawParam): Promise<SentTx>;
 
   /**
    * 전송된 트랜잭션의 채굴 영수증을 조회합니다.

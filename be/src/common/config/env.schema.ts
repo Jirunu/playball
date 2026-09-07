@@ -71,6 +71,19 @@ export const envSchema = z
       .min(1),
     /** 미전송 충전 복구 루틴 폴링 주기 (ms) */
     CHARGE_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    /**
+     * 인출 접수 후 이 시간만큼 지나도 `REQUESTED` + `txHash` 가 비어 있으면
+     * 전송이 안 나간 것으로 보고 판별에 들어간다 (S15P21A503-199).
+     *
+     * **`CHARGE_REMINT_AFTER_MINUTES` 와 달리 기본값을 둔다.** 충전은 이 값이 유일한
+     * 판단 근거라 틀리면 곧장 이중 지급이 나지만, 인출은 컨트랙트에 논스 소비 여부를
+     * 직접 물어보고(`ChainPort.isNonceUsed`) **그 답이 판정을 확정한다.** 이 값은
+     * *브로드캐스트 직후 아직 채굴 전인 건을 건드리지 않기 위한 여유*일 뿐이라,
+     * 틀려도 조용한 오작동으로 이어지지 않는다.
+     */
+    WITHDRAW_RECOVER_AFTER_MINUTES: z.coerce.number().int().min(1).default(30),
+    /** 미전송 인출 복구 루틴 폴링 주기 (ms) */
+    WITHDRAW_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
     /** 화면 마감 여유 마진 (초). 화면 마감 = closesAt - CLOSE_MARGIN_SECONDS */
     CLOSE_MARGIN_SECONDS: z.coerce
       .number({

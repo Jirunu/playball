@@ -147,6 +147,42 @@ export const ERROR_CODES = {
    * **잔액은 움직이지 않았다** — 수령은 실패 시 트랜잭션 전체가 되돌아간다.
    */
   CLAIM_CHAIN_REJECTED: 'CLAIM_CHAIN_REJECTED',
+
+  // ── 포인트 인출 도메인 (S15P21A503-199) ──
+  //
+  // **충전(`CHARGE_*`)과 코드를 공유하지 않는다.** 같은 원장 테이블을 쓰지만 화면 문구가
+  // 다르다 — "결제가 거절됐다" 와 "인출이 거절됐다" 를 한 코드로 묶으면 프론트가 방향을
+  // 따로 들고 다니며 분기해야 한다.
+  /**
+   * 조건부 차감에 실패할 만큼 포인트가 모자람 (422).
+   *
+   * 판정은 조건부 갱신(`updateMany` + `pointBalance >= amount`)이 한다. 미리 읽고 비교하면
+   * 동시 요청 둘이 같은 잔액을 읽어 **둘 다 통과한다.** 발급(`intents`)에도 같은 검사가
+   * 있지만 그쪽은 헛서명을 막는 빠른 실패일 뿐이고, **진짜 판정은 접수의 이 조건부 갱신이다.**
+   *
+   * `BET_INSUFFICIENT_BALANCE` 를 재사용하지 않는 이유는 화면 문구다 — 인출하다 막힌
+   * 사용자에게 베팅 관련 안내가 나가면 안 된다.
+   */
+  WITHDRAW_INSUFFICIENT_BALANCE: 'WITHDRAW_INSUFFICIENT_BALANCE',
+  /**
+   * 인출 금액이 0 이거나 담을 수 있는 범위를 넘음 (422).
+   *
+   * 컨트랙트의 `InvalidAmount`(`amount == 0`)를 미리 거른 자리다. 0 을 통과시키면 체인에
+   * 남는 것이 **되돌릴 수 없는 빈 로그**뿐이다. 상한은 `point_transactions.amount` 가
+   * BIGINT 라는 데서 온다(S15P21A503-306).
+   */
+  WITHDRAW_AMOUNT_INVALID: 'WITHDRAW_AMOUNT_INVALID',
+  /**
+   * 컨트랙트가 인출 트랜잭션을 되돌림 (409).
+   *
+   * 서명·만료·잔액을 앞에서 검증하고도 체인이 거절한 경우다 — 같은 서명을 두 번 보내
+   * `NonceAlreadyUsed` 에 걸렸거나, 표시 잔액과 온체인 `balanceOf` 가 잠깐 어긋난 경우가
+   * 여기 온다.
+   *
+   * **이 응답을 받았다면 차감은 이미 되돌아가 있다.** revert 는 브로드캐스트 전에 확정되는
+   * 실패라 체인에 아무것도 남지 않는다(`withdrawals.service.ts` 의 `RESTORE_ON`).
+   */
+  WITHDRAW_CHAIN_REJECTED: 'WITHDRAW_CHAIN_REJECTED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

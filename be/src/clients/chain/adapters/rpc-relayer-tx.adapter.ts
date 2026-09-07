@@ -17,12 +17,14 @@ import {
   type ClaimParam,
   type PlaceBetParam,
   type RelayerTxPort,
+  type WithdrawParam,
 } from '../relayer-tx.port';
 
 /** PredictionMarket 릴레이어 권한 메서드 ABI 시그니처 조각 */
 export const RELAYER_FUNCTIONS = [
   'function placeBetBatch((uint256 eventId, address bettor, uint8 optionIndex, uint256 amount, uint256 nonce, uint64 deadline, bytes signature)[] requests)',
   'function claimFor(uint256 eventId, address bettor, uint256 nonce, uint64 deadline, bytes signature)',
+  'function withdrawFor(address account, uint256 amount, uint256 nonce, uint64 deadline, bytes signature)',
 ] as const;
 
 /** ethers 릴레이어 컨트랙트 메서드 타입 바인딩 */
@@ -44,6 +46,14 @@ interface PredictionMarketRelayer {
   claimFor(
     eventId: bigint,
     bettor: string,
+    nonce: bigint,
+    deadline: bigint,
+    signature: string,
+  ): Promise<ContractTransactionResponse>;
+
+  withdrawFor(
+    account: string,
+    amount: bigint,
     nonce: bigint,
     deadline: bigint,
     signature: string,
@@ -168,6 +178,32 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
       this.contract.claimFor(
         request.eventId,
         request.bettor,
+        BigInt(request.nonce),
+        toUnixSeconds(request.deadline),
+        request.signature,
+      ),
+    );
+  }
+
+  /**
+   * 인출 서명 한 건을 온체인 `withdrawFor` 로 개별 전송합니다 (S15P21A503-199).
+   *
+   * 인자 순서가 **서명한 순서와 같아야 한다** — `Withdraw(account, amount, nonce, deadline)`.
+   * `amount` 를 다른 값으로 바꿔 보내면 컨트랙트가 복원한 서명자가 달라져
+   * `InvalidSignature` 로 되돌아온다. 그것이 릴레이어가 금액을 조작하지 못하게 막는 장치다.
+   *
+   * 실패 분류는 배치·수령과 같은 `mapEthersError` 를 쓴다. 다만 **호출부의 처리는 다르다** —
+   * 인출은 접수 때 이미 표시 잔액을 깎았으므로, `REVERTED` 처럼 *체인에 안 갔음이 확실한*
+   * 경우에만 그 차감을 되돌린다(`withdrawals.service.ts`).
+   *
+   * @param request - 인출 전송 매개변수
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
+  async withdrawFor(request: WithdrawParam): Promise<SentTx> {
+    return this.send(() =>
+      this.contract.withdrawFor(
+        request.account,
+        request.amount,
         BigInt(request.nonce),
         toUnixSeconds(request.deadline),
         request.signature,

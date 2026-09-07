@@ -13,6 +13,18 @@ import { ChainPort, NormalizedChainEvent } from '../chain.port';
 export class MockChainAdapter implements ChainPort {
   private height = 0n;
   private readonly events: NormalizedChainEvent[] = [];
+  /** 소비된 것으로 간주할 논스 (`account:nonce`). 테스트가 직접 채운다. */
+  private readonly usedNonces = new Set<string>();
+
+  /**
+   * 테스트용: 논스를 소비된 것으로 표시합니다 (S15P21A503-199).
+   *
+   * @param account - 서명자 지갑 주소
+   * @param nonce - 10진수 문자열 논스
+   */
+  markNonceUsed(account: string, nonce: string): void {
+    this.usedNonces.add(`${account.toLowerCase()}:${nonce}`);
+  }
 
   /**
    * 테스트용: 현재 블록 번호를 지정된 수만큼 전진시킵니다.
@@ -49,6 +61,27 @@ export class MockChainAdapter implements ChainPort {
    * @param addresses - 감시 대상 주소 목록 (소문자 정규화 비교)
    * @returns 필터링된 이벤트 목록
    */
+  /**
+   * 표시해 둔 논스만 소비된 것으로 답합니다.
+   *
+   * **기본이 `false` 인 것이 mock 에서 옳다.** 실제 체인이 없으므로 소각이 일어났을 수
+   * 없고, 그래서 미전송 인출 복구가 표시 잔액을 되돌리는 것이 정확한 결과다.
+   *
+   * @param _marketAddress - 사용하지 않는다. mock 에는 컨트랙트가 하나뿐이다
+   * @param account - 서명자 지갑 주소
+   * @param nonce - 10진수 문자열 논스
+   * @returns {@link markNonceUsed} 로 표시한 논스면 true
+   */
+  isNonceUsed(
+    _marketAddress: string,
+    account: string,
+    nonce: string,
+  ): Promise<boolean> {
+    return Promise.resolve(
+      this.usedNonces.has(`${account.toLowerCase()}:${nonce}`),
+    );
+  }
+
   getEvents(
     fromBlock: bigint,
     toBlock: bigint,

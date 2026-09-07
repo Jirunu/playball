@@ -12,18 +12,20 @@ import {
   type PlaceBetParam,
   type RelayerTxFailure,
   type RelayerTxPort,
+  type WithdrawParam,
 } from '../relayer-tx.port';
 
 /**
  * 릴레이어 호출 페이로드 (해시 배정 전).
  *
- * `requests` 가 양쪽 다 배열인 것은 배치와 단건을 한 모양으로 담기 위해서다 — 수령은 항상
- * 길이 1 이고, 그 사실 자체가 *"배치를 거치지 않는다"* 를 검증하는 값이 된다
- * (S15P21A503-196 완료 기준 ②).
+ * `requests` 가 어느 쪽이든 배열인 것은 배치와 단건을 한 모양으로 담기 위해서다 — 수령과
+ * 인출은 항상 길이 1 이고, 그 사실 자체가 *"배치를 거치지 않는다"* 를 검증하는 값이 된다
+ * (S15P21A503-196 완료 기준 ② · S15P21A503-199 완료 기준 ③).
  */
 export type RelayerCallPayload =
   | { method: 'placeBetBatch'; requests: PlaceBetParam[] }
-  | { method: 'claimFor'; requests: [ClaimParam] };
+  | { method: 'claimFor'; requests: [ClaimParam] }
+  | { method: 'withdrawFor'; requests: [WithdrawParam] };
 
 /** 기록된 릴레이어 호출 정보 */
 export type RecordedRelayerCall = RelayerCallPayload & { txHash: string };
@@ -85,6 +87,16 @@ export class MockRelayerTxAdapter implements RelayerTxPort {
    */
   claimFor(request: ClaimParam): Promise<SentTx> {
     return this.send({ method: 'claimFor', requests: [request] });
+  }
+
+  /**
+   * 개별 인출 호출을 모의 처리하고 기록합니다 (S15P21A503-199).
+   *
+   * @param request - 인출 전송 매개변수
+   * @returns 모의 브로드캐스트 결과
+   */
+  withdrawFor(request: WithdrawParam): Promise<SentTx> {
+    return this.send({ method: 'withdrawFor', requests: [request] });
   }
 
   /**
