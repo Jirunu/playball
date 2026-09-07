@@ -9,6 +9,7 @@ import { handleClaimed, handleRefunded } from './claim';
 import { handleEventCreated } from './event-created';
 import { handleEventCancelled, handleEventSettled } from './settle';
 import { handleTransfer } from './transfer';
+import { handleWithdrawn } from './withdraw';
 import type { ProjectionHandler } from './handler.type';
 
 /**
@@ -25,6 +26,7 @@ export const HANDLERS: Record<string, ProjectionHandler | undefined> = {
   EventCancelled: handleEventCancelled,
   Claimed: handleClaimed,
   Refunded: handleRefunded,
+  Withdrawn: handleWithdrawn,
   Transfer: handleTransfer,
 };
 

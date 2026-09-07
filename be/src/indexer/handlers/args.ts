@@ -301,4 +301,33 @@ export function parseRefunded(
   return parseClaimed(args);
 }
 
+/**
+ * Withdrawn 이벤트 인자 정의 (S15P21A503-199).
+ *
+ * **`nonce` 가 이 로그의 존재 이유다.** 같은 트랜잭션이 `Transfer(user → 0x0)` 도 함께
+ * 남기지만 그쪽에는 요청 식별자가 없어, 같은 금액의 인출이 둘 떠 있으면 어느 줄의 소각인지
+ * 구분할 수 없다. 이 값이 `point_transactions.nonce` 와 정확히 맞물린다.
+ */
+export interface WithdrawnArgs {
+  /** 인출한 지갑 주소 (소문자 hex) */
+  user: string;
+  /** 실제로 소각된 금액. 체인이 보낸 값이다 */
+  amount: bigint;
+  /** 정규형 10진수 논스 문자열 — 원장 줄을 찾는 열쇠 */
+  nonce: string;
+}
+
+/**
+ * Withdrawn 이벤트 로그 인자를 파싱합니다.
+ */
+export function parseWithdrawn(
+  args: Record<string, unknown>,
+): ParseResult<WithdrawnArgs> {
+  return attempt(() => ({
+    user: address(args, 'user'),
+    amount: decimal(args, 'amount'),
+    nonce: nonce(args, 'nonce'),
+  }));
+}
+
 export { address, bytes32, decimal, opaqueId, secondsToDate, smallInt };
