@@ -13,6 +13,7 @@ import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ListRaffleEventsQueryDto } from './dto/list-raffle-events.query.dto';
 import { RaffleEventDetailDto } from './dto/raffle-event-detail.response.dto';
 import { RaffleEventIdParamDto } from './dto/raffle-event-id.param.dto';
+import { RaffleEventResultResponseDto } from './dto/raffle-event-result.response.dto';
 import { RaffleEventsPageDto } from './dto/raffle-events-page.response.dto';
 import { RaffleEventsService } from './raffle-events.service';
 
@@ -88,5 +89,40 @@ export class RaffleEventsController {
     @Param() params: RaffleEventIdParamDto,
   ): Promise<RaffleEventDetailDto> {
     return this.raffleEventsService.getEvent(user, BigInt(params.id));
+  }
+
+  /**
+   * 종료된 응모 이벤트의 추첨 결과를 조회한다.
+   *
+   * @param user 조회자. 비로그인이면 null
+   * @param params 이벤트 ID 경로 파라미터
+   * @returns 추첨 결과와 당첨자 명단, 감사 로그, 개인 당첨 결과
+   */
+  @Get(':id/result')
+  @ApiOperation({
+    summary: '응모 이벤트 추첨 결과 조회',
+    description:
+      '**로그인 없이 부를 수 있다.** 종료된 이벤트의 공개 당첨자 명단(닉네임)과 ' +
+      '사후 재현 검증을 위한 감사 로그(`randomValue`, `formula`, `drawnAt`)를 돌려준다.\n\n' +
+      '- **추첨 전에는 결과를 제공하지 않는다**: `status !== DRAWN` 이면 409 CONFLICT 를 던진다.\n' +
+      '- **내 당첨 결과(`myResult`)**: 로그인한 경우 본인의 참여 여부(`isEntered`), ' +
+      '투입 수량(`myEntries`), 당첨 여부(`isWinner`)가 실리며, 당첨자에게만 당첨 확정 상품 정보(`prize`)가 노출된다. ' +
+      '낙첨자와 미참여자에게는 `prize` 가 `null` 이며, 비로그인은 `myResult` 자체가 `null` 이다.',
+  })
+  @ApiEnvelope(RaffleEventResultResponseDto, {
+    description: '추첨 결과 조회 성공',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '`id` 가 앞자리 0 없는 양의 정수가 아니다(VALIDATION_FAILED)',
+  )
+  @ApiErrorEnvelope(401, '토큰을 실어 보냈는데 만료됐거나 위조됐다')
+  @ApiErrorEnvelope(404, '그런 이벤트가 없다(NOT_FOUND)')
+  @ApiErrorEnvelope(409, '아직 추첨이 진행되지 않은 이벤트다(CONFLICT)')
+  getEventResult(
+    @MaybeCurrentUser() user: AuthenticatedUser | null,
+    @Param() params: RaffleEventIdParamDto,
+  ): Promise<RaffleEventResultResponseDto> {
+    return this.raffleEventsService.getEventResult(user, BigInt(params.id));
   }
 }

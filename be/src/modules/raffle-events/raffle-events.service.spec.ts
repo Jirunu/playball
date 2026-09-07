@@ -536,3 +536,164 @@ describe('RaffleEventsService.getEvent', () => {
     expect(result.myEntries).toBeNull();
   });
 });
+
+const DRAWN_ROW = {
+  id: 12n,
+  title: '8월 잠실 시즌권 응모',
+  status: 'DRAWN',
+  opensAt: new Date('2026-08-01T00:00:00.000Z'),
+  closesAt: new Date('2026-08-20T00:00:00.000Z'),
+  drawnAt: new Date('2026-08-21T09:00:00.000Z'),
+  randomValue:
+    '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
+  formula:
+    '가중 추첨: SHA-256(seed:round) mod W(잔여 엔트리 합), 후보 userId 오름차순 구간 탐색, 1인 1당첨(당첨자 제외)',
+  entryPrice: 100n,
+  createdAt: new Date('2026-08-01T00:00:00.000Z'),
+  prizes: [
+    {
+      id: 4n,
+      rank: 1,
+      name: '잠실 야구장 시즌권',
+      quantity: 2,
+      description: null,
+      imageUrl: null,
+    },
+  ],
+};
+
+type ResultMocks = {
+  service: RaffleEventsService;
+  findEvent: jest.Mock;
+  findWinners: jest.Mock;
+  aggregateEntries: jest.Mock;
+  findMyWinner: jest.Mock;
+};
+
+function createResultService(eventRow: unknown = DRAWN_ROW): ResultMocks {
+  const findEvent = jest.fn().mockResolvedValue(eventRow);
+  const findWinners = jest.fn().mockResolvedValue([]);
+  const aggregateEntries = jest
+    .fn()
+    .mockResolvedValue({ _sum: { quantity: 0 } });
+  const findMyWinner = jest.fn().mockResolvedValue(null);
+
+  const prisma = {
+    raffleEvent: { findUnique: findEvent },
+    raffleWinner: { findMany: findWinners, findUnique: findMyWinner },
+    raffleEntry: { aggregate: aggregateEntries },
+  } as unknown as PrismaService;
+
+  return {
+    service: new RaffleEventsService(prisma),
+    findEvent,
+    findWinners,
+    aggregateEntries,
+    findMyWinner,
+  };
+}
+
+describe('RaffleEventsService.getEventResult', () => {
+  it('없는 이벤트면 404 NOT_FOUND 다', async () => {
+    const { service, findEvent } = createResultService();
+    findEvent.mockResolvedValue(null);
+
+    const attempt = service.getEventResult(null, 99n);
+
+    await expect(attempt).rejects.toBeInstanceOf(AppException);
+    await expect(attempt).rejects.toMatchObject({
+      code: ERROR_CODES.NOT_FOUND,
+    });
+  });
+
+  it('추첨 전인(OPEN 등) 이벤트면 409 CONFLICT 다', async () => {
+    const { service, findEvent } = createResultService();
+    findEvent.mockResolvedValue(OPEN_ROW); // status: 'OPEN'
+
+    const attempt = service.getEventResult(null, 12n);
+
+    await expect(attempt).rejects.toBeInstanceOf(AppException);
+    await expect(attempt).rejects.toMatchObject({
+      code: ERROR_CODES.CONFLICT,
+    });
+  });
+
+  it('비로그인 조회는 당첨자 명단을 돌려주고 myResult 는 null 이다', async () => {
+    const { service, findWinners, aggregateEntries } = createResultService();
+    findWinners.mockResolvedValue([
+      { rank: 1, user: { nickname: '유저1' } },
+      { rank: 1, user: { nickname: '유저2' } },
+    ]);
+    aggregateEntries.mockResolvedValue({ _sum: { quantity: 45 } });
+
+    const result = await service.getEventResult(null, 12n);
+
+    expect(result.id).toBe('12');
+    expect(result.status).toBe('DRAWN');
+    expect(result.totalEntries).toBe(45);
+    expect(result.totalWinners).toBe(2);
+    expect(result.winners).toEqual([
+      { rank: 1, nickname: '유저1' },
+      { rank: 1, nickname: '유저2' },
+    ]);
+    expect(result.myResult).toBeNull();
+    expect(result.randomValue).toBe(DRAWN_ROW.randomValue);
+    expect(result.formula).toBe(DRAWN_ROW.formula);
+  });
+
+  it('미참여 로그인 유저는 isEntered false, isWinner false 이고 prize 는 null 이다', async () => {
+    const { service, aggregateEntries, findMyWinner } = createResultService();
+    aggregateEntries.mockResolvedValueOnce({ _sum: { quantity: 10 } }); // 전체
+    aggregateEntries.mockResolvedValueOnce({ _sum: { quantity: 0 } }); // 내 엔트리
+    findMyWinner.mockResolvedValue(null);
+
+    const result = await service.getEventResult(VIEWER, 12n);
+
+    expect(result.myResult).toEqual({
+      isEntered: false,
+      myEntries: 0,
+      isWinner: false,
+      prize: null,
+    });
+  });
+
+  it('낙첨된 로그인 유저는 isEntered true, isWinner false 이고 prize 는 null 이다', async () => {
+    const { service, aggregateEntries, findMyWinner } = createResultService();
+    aggregateEntries.mockResolvedValueOnce({ _sum: { quantity: 50 } }); // 전체
+    aggregateEntries.mockResolvedValueOnce({ _sum: { quantity: 5 } }); // 내 엔트리
+    findMyWinner.mockResolvedValue(null);
+
+    const result = await service.getEventResult(VIEWER, 12n);
+
+    expect(result.myResult).toEqual({
+      isEntered: true,
+      myEntries: 5,
+      isWinner: false,
+      prize: null,
+    });
+  });
+
+  it('당첨된 로그인 유저는 isWinner true 이고 prize 에 상품 정보가 실린다', async () => {
+    const { service, aggregateEntries, findMyWinner } = createResultService();
+    aggregateEntries.mockResolvedValueOnce({ _sum: { quantity: 50 } }); // 전체
+    aggregateEntries.mockResolvedValueOnce({ _sum: { quantity: 10 } }); // 내 엔트리
+    findMyWinner.mockResolvedValue({
+      id: 1n,
+      raffleEventId: 12n,
+      userId: 7n,
+      rank: 1,
+    });
+
+    const result = await service.getEventResult(VIEWER, 12n);
+
+    expect(result.myResult).toEqual({
+      isEntered: true,
+      myEntries: 10,
+      isWinner: true,
+      prize: {
+        rank: 1,
+        name: '잠실 야구장 시즌권',
+      },
+    });
+  });
+});
