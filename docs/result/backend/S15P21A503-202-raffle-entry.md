@@ -183,11 +183,9 @@ api_convention §4 의 *"아무도 던지지 않는 코드를 미리 넣지 않�
 
 ## 4. 아직 안 끝난 것 / 남은 위험
 
-### 4-1. 🔴 마일리지 차감 내역이 아무 데도 안 남는다 → [S15P21A503-312](https://ssafy.atlassian.net/browse/S15P21A503-312)
+### 4-1. 🟢 [해결됨] 마일리지 차감 내역 원장 부재 → [S15P21A503-312](https://ssafy.atlassian.net/browse/S15P21A503-312) · [ADR-0008](../../adr/0008-raffle-mileage-deduction.md)
 
-`users.mileageBalance` 가 줄어들 뿐 **"언제 얼마를 왜 썼는지" 기록이 없다.** `mileage_grants` 는 적립 전용이고 `point_transactions` 는 포인트 전용이다.
-
-엔트리 줄로 역산은 된다(`quantity × 그 시점 entryPrice`). 다만 **`entryPrice` 가 바뀌면 역산이 틀어진다.** 지금은 이벤트 수정 API 가 없어 안전하지만 구조적으로 취약하다. 마일리지 원장이 필요해지면 별도 티켓이다.
+별도 차감 원장이나 스냅샷 컬럼을 신설하지 않고, **`raffle_events.entryPrice` 를 생성 후 절대 수정 불가(Immutable)한 불변값으로 확정**하여 역산(`quantity × entryPrice`) 무결성을 영구 보장하기로 결정했다([ADR-0008](../../adr/0008-raffle-mileage-deduction.md)). 향후 이벤트 수정 API 가 추가되더라도 `entryPrice` 는 수정 대상에서 원천 배제된다.
 
 ### 4-2. 투입 취소·환불 경로가 없다 → [S15P21A503-313](https://ssafy.atlassian.net/browse/S15P21A503-313)
 
