@@ -21,6 +21,17 @@ const ERROR_MESSAGES: Record<string, string> = {
   UNPROCESSABLE_ENTITY: '요청 내용을 처리할 수 없습니다.',
   TOO_MANY_REQUESTS: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.',
   INTERNAL_ERROR: FALLBACK_MESSAGE,
+
+  // 베팅 접수 전용 코드(S15P21A503-185). 서버가 문구를 실어 주면 그것이 쓰이고,
+  // 이 줄들은 문구가 없을 때와 목업을 위한 폴백이다.
+  //
+  // BET_NONCE_DUPLICATED 만 다시 시도가 의미 있다 — 서명 재료 발급부터 다시 받으면 풀린다.
+  // 나머지 넷은 같은 요청을 반복해도 결과가 같아 '다시 시도' 를 권하지 않는다.
+  BET_EVENT_CLOSED: '베팅이 마감된 경기입니다.',
+  BET_ALREADY_PLACED: '이미 참여한 경기입니다. 한 경기에 한 번만 걸 수 있습니다.',
+  BET_NONCE_DUPLICATED: '서명이 이미 사용되었습니다. 다시 시도해 주세요.',
+  BET_AMOUNT_OUT_OF_RANGE: '베팅 금액이 허용 범위를 벗어났습니다.',
+  BET_INSUFFICIENT_BALANCE: '포인트가 부족합니다.',
 }
 
 export class ApiError extends Error {
