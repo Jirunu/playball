@@ -22,14 +22,21 @@ COPY fe/ fe/
 COPY packages/shared/ packages/shared/
 
 # Vite replaces these values at build time. Never pass secrets through them.
+#
+# Keep this list in sync with fe/.env.example. The adapter selectors throw on an
+# unknown value, so a missing ARG here does not degrade gracefully: the variable
+# is inlined as `undefined` and the deployed bundle fails while loading, leaving
+# a blank page. Runtime environment variables cannot fix it after the build.
 ARG VITE_API_BASE_URL=
 ARG VITE_BETTING_EVENTS_ADAPTER=http
 ARG VITE_AUTH_ADAPTER=http
+ARG VITE_POINT_CHARGE_ADAPTER=http
 ARG VITE_CHAIN_ID=31337
 ARG VITE_CHAIN_RPC_URL=
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
     VITE_BETTING_EVENTS_ADAPTER=${VITE_BETTING_EVENTS_ADAPTER} \
     VITE_AUTH_ADAPTER=${VITE_AUTH_ADAPTER} \
+    VITE_POINT_CHARGE_ADAPTER=${VITE_POINT_CHARGE_ADAPTER} \
     VITE_CHAIN_ID=${VITE_CHAIN_ID} \
     VITE_CHAIN_RPC_URL=${VITE_CHAIN_RPC_URL}
 
