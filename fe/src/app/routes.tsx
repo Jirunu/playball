@@ -14,6 +14,7 @@ import {
   PublicEventList,
   PublicEventDetail,
 } from '@/features/betting-events'
+import { PlaceBetPage } from '@/features/bets'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 
 export default function AppRoutes() {
@@ -24,6 +25,15 @@ export default function AppRoutes() {
       <Route path={ROUTE_PATHS.signup} element={<SignupFlow />} />
       <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
       <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
+      {/* 베팅은 로그인과 바인딩 지갑이 필요하다. 조회(목록·상세)와 달리 가드를 씌운다. */}
+      <Route
+        path={ROUTE_PATHS.eventBet}
+        element={
+          <AuthRouteGuard>
+            <PlaceBetPage />
+          </AuthRouteGuard>
+        }
+      />
       <Route
         path={ROUTE_PATHS.me}
         element={
