@@ -149,16 +149,7 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
       r.signature,
     ]);
 
-    try {
-      const tx = await this.contract.placeBetBatch(tuples);
-      return {
-        chainId: this.chainId,
-        txHash: tx.hash,
-        nonce: tx.nonce,
-      };
-    } catch (error) {
-      throw mapEthersError(error);
-    }
+    return this.send(() => this.contract.placeBetBatch(tuples));
   }
 
   /**
@@ -173,20 +164,47 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
    * @returns 트랜잭션 브로드캐스트 결과
    */
   async claimFor(request: ClaimParam): Promise<SentTx> {
-    try {
-      const tx = await this.contract.claimFor(
+    return this.send(() =>
+      this.contract.claimFor(
         request.eventId,
         request.bettor,
         BigInt(request.nonce),
         toUnixSeconds(request.deadline),
         request.signature,
-      );
-      return {
-        chainId: this.chainId,
-        txHash: tx.hash,
-        nonce: tx.nonce,
-      };
+      ),
+    );
+  }
+
+  /**
+   * 트랜잭션을 보내고, **실패하면 논스 매니저를 리셋한다.**
+   *
+   * ## 리셋이 없으면 계정 논스가 영구히 어긋난다
+   *
+   * `NonceManager.sendTransaction` 은 로컬 카운터를 **먼저 올린 뒤** 가스를 추정한다.
+   * 추정 단계에서 되돌아가면 트랜잭션은 나가지 않았는데 카운터만 1 올라간 채로 남고,
+   * 그 뒤의 모든 전송이 체인이 기대하는 번호보다 큰 값을 달고 나간다 — 하드햇은 즉시
+   * 거절하고, 실제 노드에서는 **빈 번호가 채워질 때까지 대기열에 갇힌다.**
+   * ethers 소스에도 이 한계가 `@TODO` 로 적혀 있다(`signer-noncemanager.js`).
+   *
+   * 🔴 **수령에서는 되돌림이 정상 결과다.** 두 번 누르면 `AlreadyClaimed`, 미적중이면
+   * `NothingToClaim` 이다(S15P21A503-196). 베팅 배치는 개별 건을 `BetRejected` 로그로
+   * 흘려보내 revert 가 드물었지만, 수령은 그렇지 않다. 리셋이 없으면 **한 사람의 실패한
+   * 수령이 그 뒤의 모든 베팅 배치까지 멈춘다.**
+   *
+   * 관리자 어댑터(`rpc-admin-tx.adapter.ts`)는 처음부터 이렇게 하고 있었다. 릴레이어
+   * 어댑터에만 빠져 있던 것을 맞춘다.
+   *
+   * @param call - 실행할 컨트랙트 호출
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
+  private async send(
+    call: () => Promise<ContractTransactionResponse>,
+  ): Promise<SentTx> {
+    try {
+      const tx = await call();
+      return { chainId: this.chainId, txHash: tx.hash, nonce: tx.nonce };
     } catch (error) {
+      this.signer.reset();
       throw mapEthersError(error);
     }
   }

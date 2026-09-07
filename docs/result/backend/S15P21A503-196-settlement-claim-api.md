@@ -372,6 +372,65 @@ pnpm test       ✔ 26 passed, 1 skipped / 442 passed, 13 skipped, 6 todo (461)
 `pnpm test` 로그에 `ERROR` 두 줄이 보이는 것은 **의도된 것**이다 — 5xx 마스킹 테스트와 릴레이어
 전송 실패 테스트가 일부러 만드는 상황이다.
 
+### 3-3. 실 체인 검증 — 로컬 하드햇으로 6 케이스
+
+`be/test/rpc-claim.integration-spec.ts` 를 새로 만들어 **배포된 컨트랙트에 직접** 돌렸다.
+`rpc-chain.integration-spec.ts` 와 같은 opt-in 규약이라 `CHAIN_E2E_*` 환경변수가 없으면
+`describe.skip` 으로 넘어간다 — 체인이 없는 사람의 `pnpm test` 를 깨뜨리지 않는다.
+
+목 어댑터로는 확인할 수 없던 넷을 본다.
+
+| # | 확인한 것 | 결과 |
+|---|---|---|
+| 1 | `claimFor` 의 **ABI 인코딩**이 실제 컨트랙트와 맞는가 | ✅ |
+| 2 | 컨트랙트 지급액이 **인덱서 산식과 1포인트도 다르지 않은가** | ✅ |
+| 3 | revert 가 `RelayerTxError('REVERTED')` 로 분류되는가 | ✅ (`AlreadyClaimed` · `NothingToClaim` · 만료) |
+| 4 | 실제 로그를 정규화한 결과를 `parseClaimed`·`parseRefunded` 가 읽는가 | ✅ |
+
+②를 위해 **핸들러를 부르지 않고 산식을 스펙에 다시 적었다.** 같은 코드를 돌려 비교하면
+틀린 식이 양쪽에서 똑같이 틀려도 통과한다.
+
+```
+Test Suites: 1 passed, 1 total
+Tests:       6 passed, 6 total
+```
+
+### 3-4. 🔴 실 체인 검증이 잡아낸 결함 — 릴레이어 논스 드리프트
+
+**목으로는 절대 드러나지 않는 버그를 찾았다.** 계정 논스라는 개념이 목에 없기 때문이다.
+
+`NonceManager.sendTransaction` 은 로컬 카운터를 **먼저 올린 뒤** 가스를 추정한다.
+
+```js
+const noncePromise = this.getNonce("pending");
+this.increment();                                  // ← 먼저 올린다
+tx = await this.signer.populateTransaction(tx);    // ← estimateGas 가 여기서 던지면
+// @TODO: Maybe handle interesting/recoverable errors?
+// Like don't increment if the tx was certainly not sent   ← ethers 도 알고 있다
+```
+
+추정 단계에서 되돌아가면 **트랜잭션은 나가지 않았는데 카운터만 1 올라간 채로 남는다.**
+최소 재현으로 확인했다.
+
+```
+revert 전:  체인이 아는 다음 논스 26  /  NonceManager 가 줄 논스 26   ✅
+revert 후:  체인이 아는 다음 논스 26  /  NonceManager 가 줄 논스 27   ❌
+```
+
+그 뒤의 모든 릴레이어 전송이 체인이 기대하는 번호보다 큰 값을 달고 나간다 — 하드햇은 즉시
+거절하고, 실제 노드에서는 **빈 번호가 채워질 때까지 대기열에 갇힌다.**
+
+**이 티켓이 노출을 만들었다.** 베팅 배치는 개별 건을 `BetRejected` 로그로 흘려보내 revert 가
+드물었지만, **수령은 되돌림이 정상 결과다** — 두 번 누르면 `AlreadyClaimed`, 미적중이면
+`NothingToClaim`. 리셋이 없으면 **한 사람의 실패한 수령이 그 뒤의 모든 베팅 배치까지 멈춘다.**
+
+**고침**: 관리자 어댑터(`rpc-admin-tx.adapter.ts`)가 **처음부터 하고 있던 것**을 릴레이어
+어댑터에 맞췄다 — 전송 실패 시 `this.signer.reset()`. 새 설계가 아니라 한쪽에만 빠져 있던
+것을 채운 것이다. 두 전송 경로(`placeBetBatch` · `claimFor`)를 공통 `send` 로 묶었다.
+
+회귀 테스트 *"되돌아간 전송 뒤에도 다음 전송이 정상 동작한다"* 가 이 자리를 잠근다.
+**리셋을 지우면 그 테스트가 깨진다** (지우고 확인했다 — 실제로 그 순서에서 실패한다).
+
 ### 3-3. 실행 중 발견한 것 — `packages/shared/dist` 가 낡아 있었다
 
 `be` 는 `@app/shared` 를 소스가 아니라 **빌드 산출물(`dist/`)로** 참조한다
@@ -407,7 +466,6 @@ pnpm test       ✔ 26 passed, 1 skipped / 442 passed, 13 skipped, 6 todo (461)
 | **수령 가스가 적중자 수에 비례한다** | 배치가 금지돼 1인 1트랜잭션이고, 트랜잭션마다 기본 21,000 gas 가 따로 붙는다. 수령은 정산 후 며칠에 걸쳐 띄엄띄엄 오므로 묶을 수도 없다([ADR-0006](../../adr/0006-chain-write-paths.md)이 배치를 만든 이유가 정확히 이 비용이다). 릴레이어 지갑이 마르면 502 로 실패한다 — **다만 배치보다 낫다.** 배치는 스케줄러가 뒤에서 돌아 조용히 멈추지만, 수령은 사용자가 방금 눌러서 즉시 드러난다 |
 | **정산 확정 알림이 없다** | `PENDING_SETTLEMENT` → `CLAIMABLE` 전이를 사용자가 알 방법은 목록을 다시 여는 것뿐이다. 푸시·웹소켓은 범위 밖 |
 | **`claimStatus` 를 공유 패키지에 올리지 않았다** | 저장되는 값이 아니라 파생값이라 `@app/shared` 의 "도메인 enum" 규칙에 맞지 않는다고 판단했다. **프론트가 이 5종 문자열을 직접 적게 된다** — 어긋나도 타입이 못 잡는다. FE 붙일 때 재검토 대상 |
-| **실 체인 검증을 하지 않았다** | 전부 `CHAIN_ADAPTER=mock` 이다. `claimFor` 의 ABI 인코딩과 컨트랙트의 실제 revert 매핑은 로컬 하드햇으로 한 번 확인하는 것이 좋다(S15P21A503-268 이 배치에 대해 한 것과 같은 종류) |
 
 ## §6 계획서와 달라진 것
 
@@ -415,6 +473,7 @@ pnpm test       ✔ 26 passed, 1 skipped / 442 passed, 13 skipped, 6 todo (461)
 |---|---|---|
 | `claim.integration-spec.ts` 를 따로 | **e2e 하나로 합침** | `bet-placement.e2e-spec.ts` 가 확정 핸들러를 직접 부르는 선례가 있고, 파일을 나누면 같은 픽스처가 두 벌이 된다 |
 | — | `claim-status.ts` 를 별도 파일로 분리 | 목록·단건 양쪽이 같은 판정을 써야 해서. 순수 함수라 테스트도 독립적이다 |
+| — | **실 체인 통합 스펙 신설** (`rpc-claim.integration-spec.ts`) | 계획서는 실 체인 검증을 §5 "하지 않을 것" 에 두지 않았지만 §7 위험으로만 적어 두었다. 검토 중 실제로 돌려 보기로 했고, 그 과정에서 §3-4 의 논스 드리프트를 찾았다 |
 | — | `MOCK_VERIFYING_CONTRACT` 를 claims 전용으로 새로 둠 (`0x…0196`) | 베팅 쪽 상수를 가져오면 모듈 경계를 넘고, 값을 맞출 이유도 없다(두 흐름은 각자 서명하고 각자 검증한다). 185 규약대로 티켓 번호를 박아 가짜임이 드러나게 했다 |
 
 ## §7 후속 과제
