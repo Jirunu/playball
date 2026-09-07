@@ -1,0 +1,194 @@
+/**
+ * @file betting-event-detail.response.dto.ts
+ * @description 베팅 이벤트 상세 조회 응답 DTO.
+ * 목록 항목의 필드에 선택지별 풀·풀 비율·예상 배당률을 더한다.
+ *
+ * ## 목록의 `BettingEventOptionDto` 를 재사용하지 않는 이유
+ *
+ * 그 클래스에 풀 필드를 더하면 **목록 응답까지 같이 바뀐다.** 목록은 페이지당 최대 100건이라
+ * 건마다 선택지별 집계를 돌리면 조회 비용이 뛴다. 상세 전용 타입을 따로 둔다.
+ *
+ * ## `oddsBp` 는 "내가 받을 배율" 이 아니다
+ *
+ * **현재 풀 기준**이다. 내가 걸면 그 금액이 풀에 들어가 배당이 내려간다.
+ *
+ *     현재    두산 20000 · LG 10000    →  LG 의 oddsBp = 28500 (2.85배)
+ *     LG 에 10000 을 걸면              →  실제 수령은 19000 (1.9배)
+ *
+ * 이 응답은 금액을 모르므로 그 값을 낼 수 없다. 베팅 창이 쓸 견적은 별도 API 가 낸다.
+ * 여기 있는 값의 뜻은 **"지금 판이 어떻게 갈렸나"** 다.
+ *
+ * ## 값이 없을 때 필드를 빼지 않고 센티널을 쓴다 (S15P21A503-181)
+ *
+ * 배당률은 `netPool ÷ 그 선택지에 걸린 돈` 이라 **아무도 걸지 않은 선택지에서는 분모가 0** 이
+ * 되어 계산할 수 없다. 이벤트가 막 만들어져 베팅이 하나도 없을 때가 그 경우다.
+ *
+ * 이때 필드를 빼면 프론트는 "값이 없음" 과 "서버가 이상함" 을 구분하지 못하고, 아무 값이나
+ * 넣으면 진짜 배당률로 읽힌다. 그래서 **정상값과 절대 겹치지 않는 값 하나를 약속으로 정해**
+ * 그 자리에 넣는다 — 그것이 센티널이다.
+ *
+ * `"0"` 을 쓴다. 배당률은 원금을 포함하고 수수료 5% 만 빠지므로 **정상값의 하한은 `9500`**
+ * (그 선택지가 풀을 독차지한 경우)이고, 0 이 나올 방법이 없다. `null` 을 쓰지 않은 것은
+ * 티켓이 센티널을 지정했기 때문이고, 타입이 `string` 하나로 유지되어 프론트 파서가
+ * 단순해지는 이점도 있다.
+ */
+
+import { ApiProperty } from '@nestjs/swagger';
+import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared';
+
+/**
+ * 배당률을 낼 수 없을 때 `oddsBp` 에 싣는 센티널.
+ *
+ * **이 값을 바꾸지 않는다.** 프론트가 이 값으로 "아직 배당 없음" 을 분기하고,
+ * `betting-events.service.spec.ts` 가 값 자체를 단언한다.
+ */
+export const ODDS_UNAVAILABLE = '0';
+
+/** 기준점(basis point) 배율. 10000 = 1.00배 = 100%. */
+export const BASIS_POINT_SCALE = 10_000n;
+
+/**
+ * 상세 응답의 선택지 항목.
+ * 목록의 `BettingEventOptionDto` 에 풀 3종을 더한 모양이다.
+ */
+export class BettingEventDetailOptionDto {
+  @ApiProperty({ description: '0부터 시작하는 온체인 선택지 번호', example: 0 })
+  optionIndex!: number;
+
+  @ApiProperty({ description: '표시용 라벨', example: '두산 베어스' })
+  label!: string;
+
+  @ApiProperty({
+    description:
+      '이 선택지에 걸린 금액. 표시 단위 정수 **문자열**. ' +
+      '**확정(`CONFIRMED`) 베팅만** 센다 — 접수(`QUEUED`)는 아직 체인에 없는 돈이라 ' +
+      '더하면 온체인 풀과 어긋난다.',
+    example: '20000',
+  })
+  pool!: string;
+
+  @ApiProperty({
+    description:
+      '전체 풀에서 이 선택지가 차지하는 비율. **기준점(basis point) 정수**로 ' +
+      '`10000` 이 100% 다(6666 = 66.66%). 전체 풀이 0이면 `0`.\n\n' +
+      '⚠️ **"승리 확률" 로 표시하지 않는다.** 이것은 돈이 어느 쪽에 몰렸는지를 나타내는 ' +
+      '**풀 지분**이지, 예측 시장의 가격처럼 확률을 뜻하는 값이 아니다. 참여자가 적을 때 ' +
+      '특히 어긋난다 — 한 사람이 크게 걸면 지분이 90% 가 되지만 그 팀이 이길 확률은 아니다.',
+    minimum: 0,
+    maximum: 10000,
+    example: 6666,
+  })
+  poolShareBp!: number;
+
+  @ApiProperty({
+    description:
+      '**현재 풀 기준** 배당률. 원금을 포함한 값이고, 기준점 정수 **문자열**로 ' +
+      '`10000` 이 1.00배다(14250 = 1.425배). 화면은 `Number(oddsBp) / 10000` 으로 쓴다.\n\n' +
+      '⚠️ **내 베팅은 반영돼 있지 않다.** 걸면 그 금액이 풀에 들어가 배당이 내려간다 ' +
+      '— 풀이 작을수록 크게 내려간다. 이 값은 "지금 판이 어떻게 갈렸나" 이지 ' +
+      '"내가 받을 배율" 이 아니다. 금액을 넣었을 때의 예상 수령액은 별도로 구해야 한다.\n\n' +
+      '온체인 수수료를 뗀 뒤의 값이다(`netPool = floor(전체 풀 × 95 / 100)`). ' +
+      '**수수료를 빼면 이 값은 `poolShareBp` 의 역수일 뿐이라 정보가 없다** — ' +
+      '5% 공제가 이 필드에 담기는 유일한 새 정보다(패리뮤추얼 배당의 표시 관례와 같다). ' +
+      '그래서 **한 선택지에 전부 몰리면 `9500`**(원금의 95%)까지 내려간다.\n\n' +
+      `**\`"${ODDS_UNAVAILABLE}"\` 은 센티널이다** — 배당률이 0배라는 뜻이 **아니라** ` +
+      '"산정할 배당이 없다" 는 뜻이다. 두 경우에 나온다. ' +
+      '① 이 선택지에 아무도 걸지 않아 나눌 수가 없다 ' +
+      '② 풀이 너무 작아 수수료를 떼면 나눠줄 것이 남지 않는다(컨트랙트도 이때 되돌린다). ' +
+      `어느 쪽이든 화면 처리는 같다 — \`oddsBp === '${ODDS_UNAVAILABLE}'\` 로 분기해 ` +
+      '"—" 처럼 표시한다.\n\n' +
+      '**문자열인 이유**는 한쪽에 최소 베팅만 있고 반대쪽에 큰돈이 몰리면 ' +
+      'JSON number 의 안전 범위를 넘을 수 있어서다.',
+    example: '14250',
+  })
+  oddsBp!: string;
+}
+
+/**
+ * 베팅 이벤트 상세 응답.
+ *
+ * 목록 항목(`BettingEventItemDto`)의 필드를 그대로 유지하고 `totalPool` 과 선택지별 풀만
+ * 더했다 — 프론트가 목록에서 만든 파서를 상세에서 다시 쓸 수 있게 하기 위해서다.
+ */
+export class BettingEventDetailDto {
+  @ApiProperty({
+    description:
+      'DB 기본키. **문자열이다** — BigInt 라 자바스크립트 number 범위를 넘을 수 있다. ' +
+      '온체인 이벤트 번호(`chainEventId`)가 아니라 이 값이 API 의 식별자다.',
+    example: '12',
+  })
+  id!: string;
+
+  @ApiProperty({ description: '이벤트 제목', example: '9/5 두산 vs LG' })
+  title!: string;
+
+  @ApiProperty({
+    description:
+      '설명. **당분간 항상 `null` 이다** — 관리자 생성 폼에 입력칸이 없다.',
+    nullable: true,
+    example: null,
+  })
+  description!: string | null;
+
+  @ApiProperty({ description: '종목 대분류', example: 'KBO' })
+  category!: string;
+
+  @ApiProperty({
+    type: [BettingEventDetailOptionDto],
+    description: '선택지. 번호 오름차순',
+  })
+  options!: BettingEventDetailOptionDto[];
+
+  @ApiProperty({
+    description:
+      '**저장된 값이 아니라 조회 시점에 판정한 값이다.** 목록과 같은 판정을 쓴다 — ' +
+      '화면 마감이 지난 `OPEN` 행은 `CLOSED` 로 나온다.',
+    enum: BETTING_EVENT_STATUSES,
+    example: 'OPEN',
+  })
+  status!: BettingEventStatus;
+
+  @ApiProperty({
+    description: '경기 시작 시각 (ISO 8601). 마감보다 뒤다.',
+    example: '2026-09-05T09:30:00.000Z',
+  })
+  startsAt!: string;
+
+  @ApiProperty({
+    description: '온체인 마감. 컨트랙트가 이 시각으로 판단한다.',
+    example: '2026-09-05T09:00:00.000Z',
+  })
+  closesAt!: string;
+
+  @ApiProperty({
+    description:
+      '화면에 보여줄 마감 = `closesAt − CLOSE_MARGIN_SECONDS`. **프론트가 계산하지 않는다** — ' +
+      '여유 값이 환경마다 다르다(로컬 15초 / Sepolia 60초).',
+    example: '2026-09-05T08:59:45.000Z',
+  })
+  displayClosesAt!: string;
+
+  @ApiProperty({
+    description: '최소 베팅액. 표시 단위 정수 **문자열**',
+    example: '1000',
+  })
+  minBet!: string;
+
+  @ApiProperty({ description: '최대 베팅액. 문자열', example: '100000' })
+  maxBet!: string;
+
+  @ApiProperty({
+    description:
+      '전체 풀. 선택지별 `pool` 의 합이며 표시 단위 정수 **문자열**이다.\n\n' +
+      '**확정치가 아니라 추정치다** — 아직 체인에 가지 않은 접수(`QUEUED`) 베팅을 포함하므로, ' +
+      '그중 일부가 거절되면 줄어든다. 온체인 `totalPool` 은 확정분만 센다.',
+    example: '30000',
+  })
+  totalPool!: string;
+
+  @ApiProperty({
+    description: '생성 시각 (ISO 8601). 목록 정렬 기준이다',
+    example: '2026-09-03T05:12:00.000Z',
+  })
+  createdAt!: string;
+}

@@ -24,7 +24,7 @@
 - **책임**: 예측 경기 이벤트의 공개 조회 및 관리자 오프체인 이벤트 생성/체인 제출.
 - **주요 엔드포인트**:
   - `GET /api/v1/betting-events`: 공개 이벤트 목록 조회 (상태 필터링, 정렬, 페이징)
-  - `GET /api/v1/betting-events/:id`: 이벤트 상세 조회 (선택지별 누적 금액, 실시간 배당률 프로젝션)
+  - `GET /api/v1/betting-events/:id`: 이벤트 상세 조회 (선택지별 누적 금액, 실시간 배당률 프로젝션). 풀은 확정(`CONFIRMED`) 베팅만 세어 온체인 풀과 일치하며, 배당률은 기준점 정수 문자열(`10000` = 1.00배)이고 **산정할 수 없을 때는 센티널 `"0"`** 이다
   - `POST /api/v1/admin/betting-events`: 관리자 신규 예측 이벤트 생성 (메타데이터 해시 검증 및 `admin-tx` 체인 전송)
   - `GET /api/v1/admin/betting-events/pending`: 온체인 트랜잭션 제출 후 인덱서 수신 대기 중인 PENDING 이벤트 목록 조회
 
