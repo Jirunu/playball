@@ -16,6 +16,7 @@ import {
 } from '@/features/betting-events'
 import { MyBetsPage, PlaceBetPage } from '@/features/bets'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
+import { WithdrawPage } from '@/features/point-withdrawal'
 
 export default function AppRoutes() {
   return (
@@ -63,6 +64,14 @@ export default function AppRoutes() {
         element={
           <AuthRouteGuard>
             <ChargeConfirmPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.withdraw}
+        element={
+          <AuthRouteGuard>
+            <WithdrawPage />
           </AuthRouteGuard>
         }
       />
