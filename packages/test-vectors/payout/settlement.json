@@ -58,6 +58,63 @@
       ],
       "totalDistributed": "8000",
       "dust": "0"
+    },
+    {
+      "name": "독식 — 적중자 1명이 netPool 전부를 가져간다",
+      "totalPool": "10000",
+      "winnerPool": "1000",
+      "rake": "500",
+      "netPool": "9500",
+      "winningOptionIndex": 0,
+      "bets": [
+        { "betId": "41", "optionIndex": 0, "amount": "1000", "expectedPayout": "9500" },
+        { "betId": "42", "optionIndex": 1, "amount": "4000", "expectedPayout": "0" },
+        { "betId": "43", "optionIndex": 2, "amount": "5000", "expectedPayout": "0" }
+      ],
+      "totalDistributed": "9500",
+      "dust": "0"
+    },
+    {
+      "name": "한쪽 쏠림 — 전원이 적중 선택지에 걸어도 수수료는 빠진다",
+      "totalPool": "10000",
+      "winnerPool": "10000",
+      "rake": "500",
+      "netPool": "9500",
+      "winningOptionIndex": 1,
+      "bets": [
+        { "betId": "51", "optionIndex": 1, "amount": "2000", "expectedPayout": "1900" },
+        { "betId": "52", "optionIndex": 1, "amount": "3000", "expectedPayout": "2850" },
+        { "betId": "53", "optionIndex": 1, "amount": "5000", "expectedPayout": "4750" }
+      ],
+      "totalDistributed": "9500",
+      "dust": "0"
+    },
+    {
+      "name": "참가 0건 — 빈 풀 정산",
+      "totalPool": "0",
+      "winnerPool": "0",
+      "rake": "0",
+      "netPool": "0",
+      "winningOptionIndex": 0,
+      "bets": [],
+      "totalDistributed": "0",
+      "dust": "0"
+    },
+    {
+      "name": "먼지 누적 — 승자가 늘면 절사도 쌓인다 (시나리오 2와 같은 풀, 승자만 3명)",
+      "totalPool": "10000",
+      "winnerPool": "3000",
+      "rake": "500",
+      "netPool": "9500",
+      "winningOptionIndex": 1,
+      "bets": [
+        { "betId": "61", "optionIndex": 1, "amount": "1000", "expectedPayout": "3166" },
+        { "betId": "62", "optionIndex": 1, "amount": "1000", "expectedPayout": "3166" },
+        { "betId": "63", "optionIndex": 1, "amount": "1000", "expectedPayout": "3166" },
+        { "betId": "64", "optionIndex": 0, "amount": "7000", "expectedPayout": "0" }
+      ],
+      "totalDistributed": "9498",
+      "dust": "2"
     }
   ]
 }
