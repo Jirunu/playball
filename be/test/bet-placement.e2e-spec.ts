@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -61,13 +63,86 @@ const MEMBER = {
 };
 
 const LOGIN_IDS = [MEMBER.loginId];
-/** 이 파일이 만드는 이벤트만 지운다 — 다른 e2e 파일과 DB 를 공유한다. */
-const CHAIN_EVENT_IDS = ['918501', '918502', '918503'];
 
 const MIN_BET = 1_000n;
 const MAX_BET = 100_000n;
 const BALANCE = 10_000n;
 const AMOUNT = 8_000n;
+
+// ───────────────────────────────────────────────────────────
+// 공용 수락 경계 벡터 — S15P21A503-192
+//
+// **컨트랙트(`contracts/test/PredictionMarket.ts`)가 같은 파일을 읽는다.**
+// 금액 범위는 양쪽 판정식이 글자 그대로 같고, 마감은 **의도적으로 다르다** —
+// 컨트랙트는 온체인 마감(`closesAt`), 백엔드는 화면 마감
+// (`closesAt − CLOSE_MARGIN_SECONDS`)을 본다. 벡터가 두 열을 나란히 들고 있고
+// 이 파일은 `backendOpen` 열만, 컨트랙트는 `chainOpen` 열만 책임진다.
+// ───────────────────────────────────────────────────────────
+
+interface AmountCase {
+  name: string;
+  amount: string;
+  accepted: boolean;
+  rejectReasonCode: string | null;
+}
+
+interface ClosingCase {
+  name: string;
+  offsetFromClosesAt: number;
+  chainOpen: boolean;
+  backendOpen: boolean;
+  chainRejectReasonCode: string | null;
+}
+
+interface AcceptanceVectors {
+  description: string;
+  amountRange: {
+    note: string;
+    minBet: string;
+    maxBet: string;
+    cases: AmountCase[];
+  };
+  closing: {
+    note: string;
+    chainRule: string;
+    backendRule: string;
+    closeMarginSeconds: number;
+    closeMarginNote: string;
+    cases: ClosingCase[];
+  };
+}
+
+const ACCEPTANCE = JSON.parse(
+  readFileSync(
+    resolve(__dirname, '../../packages/test-vectors/betting/acceptance.json'),
+    'utf8',
+  ),
+) as AcceptanceVectors;
+
+/**
+ * 경계 케이스마다 새 이벤트를 만든다 — 1인 1이벤트 제약과 얽히지 않게.
+ * 벡터에 케이스를 더하면 여기서도 자동으로 늘어난다.
+ */
+const AMOUNT_CASE_EVENT_IDS = ACCEPTANCE.amountRange.cases.map(
+  (_, index) => `9210${index}`,
+);
+const CLOSING_CASE_EVENT_IDS = ACCEPTANCE.closing.cases.map(
+  (_, index) => `9220${index}`,
+);
+
+/**
+ * 이 파일이 만드는 이벤트만 지운다 — 다른 e2e 파일과 DB 를 공유한다.
+ *
+ * ⚠️ **새 이벤트를 만들면 반드시 여기 등록한다.** 빠지면 공용 테스트 DB 에 남아
+ *    다른 파일의 조회 결과를 오염시킨다.
+ */
+const CHAIN_EVENT_IDS = [
+  '918501',
+  '918502',
+  '918503',
+  ...AMOUNT_CASE_EVENT_IDS,
+  ...CLOSING_CASE_EVENT_IDS,
+];
 
 type SigningPayload = {
   domain: Record<string, unknown>;
@@ -169,7 +244,12 @@ describe('베팅 접수 (e2e)', () => {
    */
   async function createEvent(
     chainEventId: string,
-    overrides: { closesAt?: Date; status?: string } = {},
+    overrides: {
+      closesAt?: Date;
+      status?: string;
+      minBet?: bigint;
+      maxBet?: bigint;
+    } = {},
   ): Promise<bigint> {
     const suffix = chainEventId.slice(-4);
     const event = await prisma.bettingEvent.create({
@@ -179,8 +259,9 @@ describe('베팅 접수 (e2e)', () => {
         title: `e2e 베팅 ${chainEventId}`,
         startsAt: new Date(Date.now() + 3_600_000),
         metadataHash: `0x${suffix.padStart(64, '1')}`,
-        minBet: MIN_BET,
-        maxBet: MAX_BET,
+        // 공용 벡터 기반 경계 테스트(`-192`)가 이벤트별 상·하한을 바꿔 쓴다.
+        minBet: overrides.minBet ?? MIN_BET,
+        maxBet: overrides.maxBet ?? MAX_BET,
         // 화면 마감 = closesAt − CLOSE_MARGIN_SECONDS(15). 넉넉히 한 시간 뒤로 둔다.
         closesAt: overrides.closesAt ?? new Date(Date.now() + 3_600_000),
         status: overrides.status ?? 'OPEN',
@@ -517,6 +598,120 @@ describe('베팅 접수 (e2e)', () => {
       }).expect(409);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.BET_EVENT_CLOSED);
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 공용 수락 경계 벡터 — S15P21A503-192
+  //
+  // 위 두 describe 가 이미 경계를 보지만 값이 이 파일 안에만 있다. 컨트랙트가 같은
+  // 경계를 각자의 리터럴로 검증하면 **한쪽이 부등호를 뒤집어도 양쪽 테스트가 모두
+  // 통과한다.** 하나의 벡터를 양쪽이 읽는 것이 그것을 막는다.
+  // ───────────────────────────────────────────────────────────
+  describe('공용 수락 경계 벡터 (S15P21A503-192)', () => {
+    // 케이스별로 테스트를 나눈다 — 하나가 깨졌을 때 어느 경계인지 이름으로 보인다.
+    const amountCases = ACCEPTANCE.amountRange.cases.map((testCase, index) => ({
+      ...testCase,
+      index,
+    }));
+    const closingCases = ACCEPTANCE.closing.cases.map((testCase, index) => ({
+      ...testCase,
+      index,
+    }));
+
+    it.each(amountCases)(
+      '금액 범위 — $name',
+      async ({ index, amount, accepted, rejectReasonCode }) => {
+        const minBet = BigInt(ACCEPTANCE.amountRange.minBet);
+        const maxBet = BigInt(ACCEPTANCE.amountRange.maxBet);
+
+        // 최대 경계값까지 걸 수 있도록 넉넉히 채운다. 여기서 보려는 것은 금액 범위이지
+        // 잔액이 아니다 — 모자라면 BET_INSUFFICIENT_BALANCE 로 새어 나간다.
+        await prisma.user.update({
+          where: { id: userId },
+          data: { pointBalance: maxBet * 2n },
+        });
+
+        const caseEventId = await createEvent(AMOUNT_CASE_EVENT_IDS[index], {
+          minBet,
+          maxBet,
+        });
+
+        const response = await post(INTENTS_PATH, token, {
+          eventId: caseEventId.toString(),
+          optionIndex: 0,
+          amount,
+        });
+
+        if (accepted) {
+          // 양 끝은 포함이다 — `amount < min || amount > max` 라 경계 자체는 통과한다.
+          expect(response.status).toBe(200);
+          return;
+        }
+
+        expect(rejectReasonCode).toBe('AMOUNT_OUT_OF_RANGE');
+        expect(response.status).toBe(422);
+        expect(asError(response).error.code).toBe(
+          ERROR_CODES.BET_AMOUNT_OUT_OF_RANGE,
+        );
+      },
+    );
+
+    it('벡터의 여유 값이 이 환경(.env.test)과 같다', () => {
+      // 이것이 어긋나면 아래 마감 케이스의 기대가 통째로 무의미해진다.
+      const margin = Number(
+        app
+          .get<ConfigService<Env, true>>(ConfigService)
+          .get('CLOSE_MARGIN_SECONDS'),
+      );
+
+      expect(margin).toBe(ACCEPTANCE.closing.closeMarginSeconds);
+    });
+
+    it.each(closingCases)(
+      '마감 경계 — $name',
+      async ({ index, offsetFromClosesAt, backendOpen }) => {
+        // 시계를 옮길 수 없으므로 `closesAt` 을 옮겨 "지금" 이 원하는 지점에 오게 한다.
+        //   closesAt = now − offset  →  now = closesAt + offset
+        //
+        // ⚠️ 열려 있어야 하는 케이스에는 SLACK 을 더한다. 벡터의 `-16` 은 화면 마감
+        //    **1초 전**이라 요청이 1초만 늦어도 닫힌 쪽으로 넘어가 테스트가 흔들린다.
+        //    닫힌 케이스는 시간이 흐를수록 더 닫히므로 slack 이 필요 없다.
+        //    그래서 이 테스트가 고정하는 것은 "정확히 그 1초" 가 아니라 **여유가
+        //    적용된다는 사실**이다 — 정확한 ±1초 경계는
+        //    `betting-events.service.spec.ts` 의 단위 테스트가 본다.
+        const SLACK_MS = 3_000;
+        const slack = backendOpen ? SLACK_MS : 0;
+
+        const caseEventId = await createEvent(CLOSING_CASE_EVENT_IDS[index], {
+          closesAt: new Date(Date.now() - offsetFromClosesAt * 1_000 + slack),
+        });
+
+        const response = await post(INTENTS_PATH, token, {
+          eventId: caseEventId.toString(),
+          optionIndex: 0,
+          amount: AMOUNT.toString(),
+        });
+
+        if (backendOpen) {
+          expect(response.status).toBe(200);
+          return;
+        }
+
+        expect(response.status).toBe(409);
+        expect(asError(response).error.code).toBe(ERROR_CODES.BET_EVENT_CLOSED);
+      },
+    );
+
+    it('온체인 마감 직전은 체인만 열려 있다 — 두 경계가 다르다는 사실', () => {
+      // 벡터에서 `chainOpen && !backendOpen` 인 시점이 존재해야 한다. 그것이
+      // 여유(CLOSE_MARGIN_SECONDS)를 두는 이유 자체다 — 화면에서 먼저 닫아야
+      // 릴레이어가 묶음을 체인에 올릴 시간이 남는다.
+      const gap = ACCEPTANCE.closing.cases.filter(
+        (c) => c.chainOpen && !c.backendOpen,
+      );
+
+      expect(gap.length).toBeGreaterThan(0);
     });
   });
 

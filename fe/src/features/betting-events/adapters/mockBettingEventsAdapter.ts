@@ -1,9 +1,5 @@
 import { ApiError } from '@/app/api/client'
 import {
-  parseBettingEventDetail,
-  validateBettingEventId,
-} from '@/features/betting-events/api/publicBettingEventsApi'
-import {
   parseCreateResult,
   parseStalePendingEvents,
 } from '@/features/betting-events/api/adminBettingEventsApi'
@@ -12,7 +8,6 @@ import type {
   CreateBettingEventRequest,
   CreateBettingEventResponse,
   BettingEvent,
-  BettingEventDetail,
   BettingEventListQuery,
   BettingEventPage,
   StalePendingEvent,
@@ -182,15 +177,6 @@ function mockStalePendingItems(): unknown {
 
 export class MockBettingEventsAdapter implements BettingEventsAdapter {
   private createdCount = 0
-
-  async getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
-    await Promise.resolve()
-    signal?.throwIfAborted()
-    validateBettingEventId(id)
-    const event = MOCK_EVENTS.find((item) => item.id === id)
-    if (!event) throw new ApiError('NOT_FOUND', 404, '이벤트를 찾을 수 없습니다.')
-    return parseBettingEventDetail(event)
-  }
 
   async getAll(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
     await Promise.resolve()

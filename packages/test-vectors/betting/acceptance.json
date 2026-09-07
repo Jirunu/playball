@@ -1,0 +1,78 @@
+{
+  "description": "베팅 수락 경계 공용 테스트 벡터 (컨트랙트 _checkBet 및 백엔드 접수 API 검증용). 정산 산식이 아니라 '이 요청을 받는가'의 경계다 — 답이 금액이 아니라 수락/거절이라 payout/settlement.json 과 파일을 나눈다.",
+  "amountRange": {
+    "note": "판정식이 양쪽 글자 그대로 같다 — amount < minBet || amount > maxBet. 양 끝은 포함이다. 경계 4점을 못 박아 어느 한쪽이 부등호를 뒤집으면 즉시 깨지게 한다.",
+    "minBet": "1000",
+    "maxBet": "10000",
+    "cases": [
+      {
+        "name": "최소 미만 — 거절",
+        "amount": "999",
+        "accepted": false,
+        "rejectReasonCode": "AMOUNT_OUT_OF_RANGE"
+      },
+      {
+        "name": "최소 정확히 — 수락 (경계 포함)",
+        "amount": "1000",
+        "accepted": true,
+        "rejectReasonCode": null
+      },
+      {
+        "name": "최대 정확히 — 수락 (경계 포함)",
+        "amount": "10000",
+        "accepted": true,
+        "rejectReasonCode": null
+      },
+      {
+        "name": "최대 초과 — 거절",
+        "amount": "10001",
+        "accepted": false,
+        "rejectReasonCode": "AMOUNT_OUT_OF_RANGE"
+      }
+    ]
+  },
+  "closing": {
+    "note": "⚠️ 양쪽 경계가 다르다. 그것이 이 벡터의 핵심이다. 컨트랙트는 온체인 마감(closesAt)을, 백엔드는 화면 마감(closesAt - closeMarginSeconds)을 본다. 의도된 차이다 — 화면에서 먼저 닫아야 릴레이어가 묶음을 제출할 시간이 남는다. 두 값을 같게 강요하지 않고 두 열로 나란히 적어, 어느 시점에 어느 쪽이 열려 있는지를 고정한다.",
+    "chainRule": "block.timestamp >= closesAt 이면 닫힘 (같은 초부터 닫힘)",
+    "backendRule": "now >= closesAt - closeMarginSeconds 이면 닫힘 (같은 초부터 닫힘)",
+    "closeMarginSeconds": 15,
+    "closeMarginNote": "백엔드는 이 값을 CLOSE_MARGIN_SECONDS 환경변수로 받는다 (기본값 없음, 로컬 15 / Sepolia 60). 이 벡터는 테스트에서 쓰는 값 15 를 고정한다. 컨트랙트에는 이 개념 자체가 없다.",
+    "cases": [
+      {
+        "name": "화면 마감 1초 전 — 양쪽 열림",
+        "offsetFromClosesAt": -16,
+        "chainOpen": true,
+        "backendOpen": true,
+        "chainRejectReasonCode": null
+      },
+      {
+        "name": "화면 마감 그 초 — 백엔드만 닫힘",
+        "offsetFromClosesAt": -15,
+        "chainOpen": true,
+        "backendOpen": false,
+        "chainRejectReasonCode": null
+      },
+      {
+        "name": "온체인 마감 1초 전 — 백엔드만 닫힘 (여유 구간 안)",
+        "offsetFromClosesAt": -1,
+        "chainOpen": true,
+        "backendOpen": false,
+        "chainRejectReasonCode": null
+      },
+      {
+        "name": "온체인 마감 그 초 — 양쪽 닫힘",
+        "offsetFromClosesAt": 0,
+        "chainOpen": false,
+        "backendOpen": false,
+        "chainRejectReasonCode": "EVENT_NOT_OPEN"
+      },
+      {
+        "name": "온체인 마감 1초 후 — 양쪽 닫힘",
+        "offsetFromClosesAt": 1,
+        "chainOpen": false,
+        "backendOpen": false,
+        "chainRejectReasonCode": "EVENT_NOT_OPEN"
+      }
+    ]
+  }
+}

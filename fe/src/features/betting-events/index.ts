@@ -5,12 +5,18 @@ export { default as PublicEventList } from './components/PublicEventList'
 export { default as PublicEventDetail } from './components/PublicEventDetail'
 export { default as AdminBettingEventCard } from './components/AdminBettingEventCard'
 export { default as BettingEventCard } from './components/BettingEventCard'
-export { EVENT_CATEGORIES } from './model/types'
+// 상세 조회는 베팅 화면(S15P21A503-332)이 쓴다. 다른 feature 가 부르는 유일한 경계다.
+export { publicBettingEventsAdapter } from './adapters/publicBettingEventsAdapter'
+export { EVENT_CATEGORIES, ODDS_UNAVAILABLE } from './model/types'
+export type { PublicBettingEventsAdapter } from './adapters/publicBettingEventsAdapter'
 export type {
   CreateBettingEventRequest,
   CreateBettingEventResponse,
   EventCategory,
   BettingEvent,
+  BettingEventDetail,
+  BettingEventDetailOption,
+  BettingEventOption,
   BettingEventForm,
   BettingEventListQuery,
   BettingEventPage,

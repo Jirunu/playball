@@ -1,8 +1,11 @@
 import { ApiError, apiRequest } from '@/app/api/client'
 import {
   BETTING_EVENT_STATUSES,
-  type BettingEventPage,
+  type BettingEvent,
   type BettingEventDetail,
+  type BettingEventDetailOption,
+  type BettingEventOption,
+  type BettingEventPage,
   type BettingEventStatus,
 } from '@/features/betting-events/model/types'
 
@@ -16,46 +19,6 @@ export function validateBettingEventId(id: string): void {
   }
 }
 
-/** HTTP와 목업 모두 상세 화면이 사용하는 필드를 이 경계에서 검증한다. */
-export function parseBettingEventDetail(value: unknown): BettingEventDetail {
-  if (
-    !isRecord(value) ||
-    typeof value.id !== 'string' ||
-    !/^[1-9]\d*$/.test(value.id) ||
-    typeof value.title !== 'string' ||
-    !isStatus(value.status) ||
-    typeof value.displayClosesAt !== 'string' ||
-    !Number.isFinite(Date.parse(value.displayClosesAt)) ||
-    !Array.isArray(value.options) ||
-    value.options.length !== 2
-  ) {
-    throw new TypeError('이벤트 상세 응답 형식이 올바르지 않습니다.')
-  }
-  const options = value.options.map((option, index) => {
-    if (!isRecord(option) || option.optionIndex !== index || typeof option.label !== 'string') {
-      throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
-    }
-    return { optionIndex: index, label: option.label }
-  })
-  return {
-    id: value.id,
-    title: value.title,
-    status: value.status,
-    displayClosesAt: value.displayClosesAt,
-    options,
-  }
-}
-
-export async function getPublicBettingEvent(
-  id: string,
-  signal?: AbortSignal,
-): Promise<BettingEventDetail> {
-  validateBettingEventId(id)
-  return parseBettingEventDetail(
-    await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`, { signal }),
-  )
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
@@ -64,59 +27,67 @@ function isStatus(value: unknown): value is BettingEventStatus {
   return typeof value === 'string' && BETTING_EVENT_STATUSES.some((status) => status === value)
 }
 
+function parseOption(value: unknown): BettingEventOption {
+  if (
+    !isRecord(value) ||
+    typeof value.optionIndex !== 'number' ||
+    typeof value.label !== 'string'
+  ) {
+    throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
+  }
+  return { optionIndex: value.optionIndex, label: value.label }
+}
+
+/**
+ * 이벤트 한 건. **목록과 상세가 이 파서를 공유한다** — 갈라지면 한쪽만 필드 검증이 빠진다.
+ * 상세에만 있는 풀 관련 필드는 {@link parseBettingEventDetail} 이 덧붙인다.
+ */
+function parseBettingEvent(value: unknown): BettingEvent {
+  if (!isRecord(value) || !Array.isArray(value.options) || value.options.length !== 2) {
+    throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
+  }
+
+  const options = value.options.map(parseOption)
+
+  if (
+    typeof value.id !== 'string' ||
+    typeof value.title !== 'string' ||
+    !(typeof value.description === 'string' || value.description === null) ||
+    typeof value.category !== 'string' ||
+    !isStatus(value.status) ||
+    typeof value.startsAt !== 'string' ||
+    typeof value.closesAt !== 'string' ||
+    typeof value.displayClosesAt !== 'string' ||
+    typeof value.minBet !== 'string' ||
+    typeof value.maxBet !== 'string' ||
+    typeof value.createdAt !== 'string'
+  ) {
+    throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    id: value.id,
+    title: value.title,
+    description: value.description,
+    aiSummary: typeof value.aiSummary === 'string' ? value.aiSummary : null,
+    category: value.category,
+    options,
+    status: value.status,
+    startsAt: value.startsAt,
+    closesAt: value.closesAt,
+    displayClosesAt: value.displayClosesAt,
+    minBet: value.minBet,
+    maxBet: value.maxBet,
+    createdAt: value.createdAt,
+  }
+}
+
 function parseBettingEventPage(value: unknown): BettingEventPage {
   if (!isRecord(value) || !Array.isArray(value.items)) {
     throw new TypeError('이벤트 목록 응답 형식이 올바르지 않습니다.')
   }
 
-  const items = value.items.map((item) => {
-    if (!isRecord(item) || !Array.isArray(item.options) || item.options.length !== 2) {
-      throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
-    }
-
-    const options = item.options.map((option) => {
-      if (
-        !isRecord(option) ||
-        typeof option.optionIndex !== 'number' ||
-        typeof option.label !== 'string'
-      ) {
-        throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
-      }
-      return { optionIndex: option.optionIndex, label: option.label }
-    })
-
-    if (
-      typeof item.id !== 'string' ||
-      typeof item.title !== 'string' ||
-      !(typeof item.description === 'string' || item.description === null) ||
-      typeof item.category !== 'string' ||
-      !isStatus(item.status) ||
-      typeof item.startsAt !== 'string' ||
-      typeof item.closesAt !== 'string' ||
-      typeof item.displayClosesAt !== 'string' ||
-      typeof item.minBet !== 'string' ||
-      typeof item.maxBet !== 'string' ||
-      typeof item.createdAt !== 'string'
-    ) {
-      throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
-    }
-
-    return {
-      id: item.id,
-      title: item.title,
-      description: item.description,
-      aiSummary: typeof item.aiSummary === 'string' ? item.aiSummary : null,
-      category: item.category,
-      options,
-      status: item.status,
-      startsAt: item.startsAt,
-      closesAt: item.closesAt,
-      displayClosesAt: item.displayClosesAt,
-      minBet: item.minBet,
-      maxBet: item.maxBet,
-      createdAt: item.createdAt,
-    }
-  })
+  const items = value.items.map(parseBettingEvent)
 
   if (
     typeof value.page !== 'number' ||
@@ -136,8 +107,63 @@ function parseBettingEventPage(value: unknown): BettingEventPage {
   }
 }
 
+function parseDetailOption(base: BettingEventOption, raw: unknown): BettingEventDetailOption {
+  if (
+    !isRecord(raw) ||
+    typeof raw.pool !== 'string' ||
+    typeof raw.poolShareBp !== 'number' ||
+    // 배당률이 없을 때도 문자열('0')로 온다. 필드가 빠지지 않는 것이 백엔드와의 약속이다.
+    typeof raw.oddsBp !== 'string'
+  ) {
+    throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
+  }
+
+  return { ...base, pool: raw.pool, poolShareBp: raw.poolShareBp, oddsBp: raw.oddsBp }
+}
+
+/**
+ * 상세 응답. 목록 항목의 검증을 그대로 거친 뒤 풀 관련 필드를 덧붙인다.
+ *
+ * 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
+ */
+export function parseBettingEventDetail(value: unknown): BettingEventDetail {
+  const base = parseBettingEvent(value)
+
+  if (!isRecord(value) || !Array.isArray(value.options) || typeof value.totalPool !== 'string') {
+    throw new TypeError('이벤트 상세 응답 형식이 올바르지 않습니다.')
+  }
+
+  const rawOptions = value.options
+  const options = base.options.map((option, index) => parseDetailOption(option, rawOptions[index]))
+
+  return { ...base, options, totalPool: value.totalPool }
+}
+
 export async function getPublicBettingEvents(signal?: AbortSignal): Promise<BettingEventPage> {
   const search = new URLSearchParams({ page: String(FIRST_PAGE), size: String(PAGE_SIZE) })
   const response = await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}?${search}`, { signal })
   return parseBettingEventPage(response)
+}
+
+/**
+ * 이벤트 한 건의 상세.
+ *
+ * `id` 는 **DB 기본키**다. 베팅 API 도 이 값을 받는다 — 서명 안의 온체인 번호와 다른 값이며,
+ * 프론트는 온체인 번호를 알 필요가 없다.
+ *
+ * 조회라서 `AbortSignal` 을 받는다. 로그인 없이도 200 이다.
+ */
+export async function getPublicBettingEvent(
+  id: string,
+  signal?: AbortSignal,
+): Promise<BettingEventDetail> {
+  // 주소창에서 바로 들어오는 값이라 형식부터 본다. `/events/abc` 로 서버를 부르면
+  // 어차피 404 인데, 왕복 한 번을 버리고 화면이 같은 오류 화면을 그린다.
+  validateBettingEventId(id)
+
+  const response = await apiRequest<unknown>(
+    `${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`,
+    { signal },
+  )
+  return parseBettingEventDetail(response)
 }

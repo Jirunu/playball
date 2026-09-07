@@ -44,6 +44,26 @@ export async function connectWallet(): Promise<string> {
 }
 
 /**
+ * 계정 선택 창을 띄운다. 이미 연결된 지갑에서 **계정을 바꾸게** 하는 유일한 방법이다.
+ *
+ * `eth_requestAccounts` 로는 안 된다 — 연결이 이미 있으면 창 없이 지금 계정을 그대로
+ * 돌려준다. 등록 지갑과 다른 계정이 물려 있는 상황에서 필요한 것은 "연결" 이 아니라
+ * "전환" 이라, 권한을 다시 요청해 선택 창을 강제한다.
+ *
+ * 사용자가 창에서 **같은 계정을 그대로 고를 수 있다.** 그때는 반환 주소가 그대로라 화면의
+ * 불일치 경고도 그대로 남는다 — 해결됐다고 말하지 않는 것이 맞다.
+ */
+export async function requestAccountSelection(): Promise<string> {
+  await requestFromWallet('wallet_requestPermissions', [{ eth_accounts: {} }])
+
+  // 권한 요청 응답에도 계정이 들어 있지만 형식이 지갑마다 다르다. 조회로 한 번 더 읽는다.
+  const address = firstAddressOrNull(await requestFromWallet('eth_accounts'))
+  if (address === null) throw new WalletError(WALLET_ERROR_CODES.LOCKED)
+
+  return address
+}
+
+/**
  * 현재 연결 상태를 조회한다. 창을 띄우지 않으므로 화면 진입 시 호출해도 된다.
  * 미설치와 미연결을 구분해서 돌려준다 — 설치 안내와 연결 버튼이 다른 화면이라서다.
  */

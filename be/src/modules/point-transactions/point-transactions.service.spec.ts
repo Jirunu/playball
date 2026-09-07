@@ -1,4 +1,5 @@
 import { HttpStatus } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
 import {
   AdminTxError,
   type AdminTxFailure,
@@ -6,6 +7,7 @@ import {
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -93,9 +95,17 @@ type Mocks = {
   create: jest.Mock;
   update: jest.Mock;
   findFirst: jest.Mock;
+  findMany: jest.Mock;
 };
 
-function createService(): Mocks {
+/** 이 서비스가 읽는 설정 키는 하나뿐이라 스키마 전체를 흉내 내지 않는다. */
+function fakeConfig(remintAfterMinutes: number): ConfigService<Env, true> {
+  return {
+    get: () => remintAfterMinutes,
+  } as unknown as ConfigService<Env, true>;
+}
+
+function createService(remintAfterMinutes = 30): Mocks {
   const create = jest.fn(
     (args: { data: { status: string; failReason: string | null } }) =>
       Promise.resolve({
@@ -107,17 +117,23 @@ function createService(): Mocks {
   const update = jest.fn().mockResolvedValue({ id: 1n });
   // 기본값은 "그런 줄 없음". 찾아야 하는 테스트가 각자 채운다.
   const findFirst = jest.fn().mockResolvedValue(null);
+  const findMany = jest.fn().mockResolvedValue([]);
   const prisma = {
-    pointTransaction: { create, update, findFirst },
+    pointTransaction: { create, update, findFirst, findMany },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
 
   return {
-    service: new PointTransactionsService(prisma, adminTx),
+    service: new PointTransactionsService(
+      prisma,
+      adminTx,
+      fakeConfig(remintAfterMinutes),
+    ),
     adminTx,
     create,
     update,
     findFirst,
+    findMany,
   };
 }
 
@@ -539,5 +555,155 @@ describe('PointTransactionsService.createCharge — amount 범위', () => {
     expect(adminTx.calls).toEqual([
       { to: WALLET, amount: 9223372036854775807n },
     ]);
+  });
+});
+
+/**
+ * 미전송 충전 재민팅 복구.
+ *
+ * 보는 것은 **누구를 후보로 집는가**와 **실패를 어떻게 남기는가** 둘이다. 후보 조건이 한
+ * 칸이라도 넓어지면 아직 채굴 중인 트랜잭션에 민팅을 겹쳐 보내 이중 지급이 난다.
+ */
+describe('PointTransactionsService.recoverUnsentCharges', () => {
+  const NOW = new Date('2026-09-07T12:00:00.000Z');
+
+  function staleRow(id = 11n, amount = 10000n) {
+    return { id, amount, user: { walletAddress: WALLET } };
+  }
+
+  it('PAID · txHash NULL · 임계 경과 셋을 모두 만족하는 줄만 후보다', async () => {
+    const { service, findMany } = createService(30);
+
+    await service.recoverUnsentCharges(NOW);
+
+    // `txHash` 가 있는 PAID 줄은 전송이 성공하고 채굴을 기다리는 중이다.
+    // 그 조건이 빠지면 정상 대기 건에 민팅을 한 번 더 보낸다.
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        direction: 'CHARGE',
+        status: 'PAID',
+        txHash: null,
+        updatedAt: { lte: new Date('2026-09-07T11:30:00.000Z') },
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: 20,
+      select: {
+        id: true,
+        amount: true,
+        // 원장에 지갑 컬럼이 없어 조인해야 `mint(to, …)` 를 부를 수 있다.
+        user: { select: { walletAddress: true } },
+      },
+    });
+  });
+
+  it('임계값을 분 단위로 읽는다', async () => {
+    const { service, findMany } = createService(5);
+
+    // ms 로 오해하면 임계값이 사실상 0 이 되어 방금 실패한 줄까지 즉시 재전송한다.
+    await service.recoverUnsentCharges(NOW);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          updatedAt: { lte: new Date('2026-09-07T11:55:00.000Z') },
+        }) as object,
+      }),
+    );
+  });
+
+  it('후보가 없으면 체인을 부르지 않는다', async () => {
+    const { service, adminTx } = createService();
+
+    await expect(service.recoverUnsentCharges(NOW)).resolves.toEqual({
+      scanned: 0,
+      recovered: 0,
+      failed: 0,
+    });
+    expect(adminTx.calls).toHaveLength(0);
+  });
+
+  it('원장의 지갑·금액 그대로 재민팅하고 해시를 남긴다', async () => {
+    const { service, adminTx, update, findMany } = createService();
+    findMany.mockResolvedValue([staleRow()]);
+
+    const result = await service.recoverUnsentCharges(NOW);
+
+    expect(adminTx.calls).toEqual([{ to: WALLET, amount: 10000n }]);
+    // 해시가 생기는 순간 이 줄은 다음 틱의 `txHash: null` 조건에서 빠진다 —
+    // 재전송이 한 번으로 끝나는 근거가 이것이다.
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 11n },
+      data: { chainId: 31337, txHash: TX_HASH },
+    });
+    expect(result).toEqual({ scanned: 1, recovered: 1, failed: 0 });
+  });
+
+  it.each<AdminTxFailure>(['REVERTED', 'INSUFFICIENT_GAS_FUNDS'])(
+    '%s 는 브로드캐스트 전이라 줄을 FAILED 로 확정한다',
+    async (failure) => {
+      const { service, adminTx, update, findMany } = createService();
+      findMany.mockResolvedValue([staleRow()]);
+      adminTx.failNext(failure, '민터가 아닙니다');
+
+      const result = await service.recoverUnsentCharges(NOW);
+
+      expect(firstArg(update).data).toMatchObject({ status: 'FAILED' });
+      expect(result).toEqual({ scanned: 1, recovered: 0, failed: 1 });
+    },
+  );
+
+  it.each<AdminTxFailure>(['CHAIN_UNREACHABLE', 'NONCE_CONFLICT'])(
+    '%s 는 갔는지 몰라 PAID 로 두고 사유만 갱신한다 — 그 갱신이 백오프다',
+    async (failure) => {
+      const { service, adminTx, update, findMany } = createService();
+      findMany.mockResolvedValue([staleRow()]);
+      adminTx.failNext(failure);
+
+      const result = await service.recoverUnsentCharges(NOW);
+
+      // `status` 를 함께 쓰면 실제로 성사된 민팅이 FAILED 로 남아 확정 핸들러가
+      // 짝을 못 찾는다. `failReason` 만 써서 `@updatedAt` 을 미는 것이 목적이다.
+      expect(Object.keys(firstArg(update).data)).toEqual(['failReason']);
+      expect(firstArg(update).data.failReason).toContain('REMINT_FAILED');
+      expect(result).toEqual({ scanned: 1, recovered: 0, failed: 0 });
+    },
+  );
+
+  it('긴 실패 사유를 255자로 자른다', async () => {
+    const { service, adminTx, update, findMany } = createService();
+    findMany.mockResolvedValue([staleRow()]);
+    adminTx.failNext('REVERTED', 'x'.repeat(400));
+
+    await service.recoverUnsentCharges(NOW);
+
+    // 자르지 않으면 컬럼 폭 초과로 UPDATE 가 던지고 실패 사유가 아무 데도 안 남는다.
+    expect(firstArg(update).data.failReason).toHaveLength(255);
+  });
+
+  it('한 건이 던져도 나머지 후보를 계속 처리한다', async () => {
+    const { service, adminTx, findMany } = createService();
+    findMany.mockResolvedValue([staleRow(11n), staleRow(12n, 500n)]);
+    jest
+      .spyOn(adminTx, 'mint')
+      .mockRejectedValueOnce(new AdminTxError('CHAIN_UNREACHABLE'))
+      .mockResolvedValueOnce({ chainId: 31337, txHash: TX_HASH, nonce: 1 });
+
+    const result = await service.recoverUnsentCharges(NOW);
+
+    // 앞 건에서 멈추면 체인이 잠깐 흔들릴 때 뒤 건이 임계값만큼 더 기다린다.
+    expect(result).toEqual({ scanned: 2, recovered: 1, failed: 0 });
+  });
+
+  it('🔴 해시 기록이 실패해도 재전송 실패로 적지 않는다', async () => {
+    const { service, update, findMany } = createService();
+    findMany.mockResolvedValue([staleRow()]);
+    update.mockRejectedValue(new Error('DB 커넥션 끊김'));
+
+    const result = await service.recoverUnsentCharges(NOW);
+
+    // 이 시점에 민팅은 이미 나갔다. `failReason` 을 쓰면 그 줄이 "재전송 실패" 로
+    // 남으면서도 여전히 후보라, 다음 틱에 같은 금액을 또 민팅한다.
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ scanned: 1, recovered: 1, failed: 0 });
   });
 });

@@ -50,6 +50,40 @@ export const ERROR_CODES = {
    */
   CHAIN_SEND_FAILED: 'CHAIN_SEND_FAILED',
 
+  // ── 결과 확정·취소 도메인 (S15P21A503-191) ──
+  //
+  // 셋 다 컨트랙트가 어차피 revert 로 막는 것을 미리 걸러 준 자리다. 체인까지 갔다 오면
+  // 가스를 태우고 관리자에게는 EVENT_CHAIN_REJECTED 라는 뭉뚱그린 답만 남는다.
+  /**
+   * 이미 정산(`SETTLED`)되었거나 취소(`CANCELLED`)된 이벤트에 확정·취소 요청 (409).
+   *
+   * 컨트랙트는 `AlreadySettled` 와 `AlreadyCancelled` 를 나누지만 여기서는 합친다 —
+   * API 로서는 *"이미 종결돼 더 손댈 수 없다"* 하나이고, 화면이 할 일도 목록 새로고침
+   * 하나다. 어느 쪽이었는지는 목록의 `status` 가 말해 준다.
+   */
+  EVENT_ALREADY_FINALIZED: 'EVENT_ALREADY_FINALIZED',
+  /**
+   * 온체인 마감(`closesAt`) 전이라 아직 확정할 수 없음 (409).
+   *
+   * ⚠️ **화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 아니라 온체인 마감이 기준이다.**
+   * 그 사이 구간에서는 목록에 `CLOSED` 로 보이는 이벤트가 아직 정산되지 않는다.
+   * 취소에는 이 제약이 없다 — 컨트랙트도 마감과 무관하게 취소를 허용한다.
+   */
+  EVENT_NOT_CLOSED: 'EVENT_NOT_CLOSED',
+  /** 그 이벤트에 없는 선택지 번호로 확정 요청 (422). 상한은 이벤트마다 달라 DTO 가 아니라 서비스가 본다 */
+  EVENT_INVALID_OPTION: 'EVENT_INVALID_OPTION',
+  /**
+   * `chainEventId` 가 온체인 번호가 아니어서 확정·취소를 보낼 수 없음 (409).
+   *
+   * 인덱서가 만든 줄은 항상 십진수다. 그러나 **`betting_events` 에 직접 넣은 줄은 아니다** —
+   * 로컬 시드(`be/prisma/seed.ts`)가 `seed-1` 같은 값을 쓴다. 그 줄을 확정하면
+   * `BigInt('seed-1')` 이 던져 **500 이 나갔다**(S15P21A503-191 수동 확인에서 발견).
+   *
+   * 요청은 멀쩡하고 그 줄의 상태가 문제라 409 다. 새로고침해도 달라지지 않는다 —
+   * 체인에 대응하는 경기가 아예 없다는 뜻이다.
+   */
+  EVENT_NOT_ON_CHAIN: 'EVENT_NOT_ON_CHAIN',
+
   // ── 포인트 충전 도메인 ──
   /** 동일한 결제 요청 식별자로 이미 처리된 충전 (409). 판정은 point_transactions.paymentId UNIQUE 가 한다 */
   CHARGE_PAYMENT_DUPLICATED: 'CHARGE_PAYMENT_DUPLICATED',

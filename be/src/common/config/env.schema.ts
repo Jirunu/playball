@@ -49,6 +49,28 @@ export const envSchema = z
     RELAYER_MAX_WAIT_MS: z.coerce.number().int().min(500).default(5000),
     /** 베팅 서명 만료 임박 제외 마진 (초) */
     RELAYER_EXPIRY_MARGIN_SECONDS: z.coerce.number().int().min(0).default(10),
+    /**
+     * 미전송 충전 건 재민팅 판단 임계 시간 (분).
+     *
+     * 민팅 전송이 `CHAIN_UNREACHABLE`·`NONCE_CONFLICT` 로 실패하면 원장 줄이
+     * `PAID` + `txHash` NULL 로 남는데, **실제로 나갔는지 알 수 없다.**
+     * 이 시간만큼 지나도 확정되지 않으면 안 나간 것으로 보고 재전송한다.
+     *
+     * 기본값을 두지 않는다. 짧으면 채굴 중인 트랜잭션을 재전송해 **이중 지급**이 나고,
+     * 길면 사용자가 그만큼 포인트 없이 기다린다. 환경마다 맞는 값이 다른데 틀려도
+     * 아무 에러 없이 조용히 오작동한다 — `CLOSE_MARGIN_SECONDS` 가 같은 함정이었다.
+     *
+     *   로컬(즉시 채굴) / Sepolia(블록 12초 × 확정 5) 모두 30 을 쓴다.
+     */
+    CHARGE_REMINT_AFTER_MINUTES: z.coerce
+      .number({
+        error:
+          'CHARGE_REMINT_AFTER_MINUTES 는 필수입니다 (기본값 없음). 예: 30',
+      })
+      .int()
+      .min(1),
+    /** 미전송 충전 복구 루틴 폴링 주기 (ms) */
+    CHARGE_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
     /** 화면 마감 여유 마진 (초). 화면 마감 = closesAt - CLOSE_MARGIN_SECONDS */
     CLOSE_MARGIN_SECONDS: z.coerce
       .number({

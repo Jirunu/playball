@@ -54,15 +54,6 @@ export type BettingEventOption = {
   label: string
 }
 
-/** 상세 화면에서 소비하는 공개 정보. ID는 정밀도 손실 없이 문자열로 유지한다. */
-export type BettingEventDetail = {
-  id: string
-  title: string
-  options: BettingEventOption[]
-  status: BettingEventStatus
-  displayClosesAt: string
-}
-
 /**
  * 이벤트 한 건.
  *
@@ -101,6 +92,38 @@ export type BettingEvent = {
   minBet: string
   maxBet: string
   createdAt: string
+}
+
+/**
+ * 배당률을 낼 수 없을 때 `oddsBp` 에 실려 오는 센티널. **오류가 아니라 "아직 배당 없음"** 이다.
+ *
+ * 배당률은 `netPool ÷ 그 선택지에 걸린 돈` 이라 아무도 걸지 않은 선택지에서는 분모가 0 이 된다.
+ * 정상값의 하한이 `9500`(수수료 5% 만 빠진 독차지) 이라 `'0'` 과 겹치지 않는다.
+ * 값을 바꾸지 않는다 — 백엔드가 정하고 스펙 테스트가 값 자체를 단언한다.
+ */
+export const ODDS_UNAVAILABLE = '0'
+
+/**
+ * 상세 응답의 선택지. 목록의 선택지에 풀 3종이 더 붙는다.
+ *
+ * ⚠️ `oddsBp` 는 **"내가 받을 배율" 이 아니다.** 현재 풀 기준이라, 내가 걸면 그 금액이 풀에
+ * 들어가 배당이 내려간다. 뜻은 "지금 판이 어떻게 갈렸나" 다. 금액별 예상 수령액은 별도
+ * 견적 API(S15P21A503-319)가 낸다.
+ */
+export type BettingEventDetailOption = BettingEventOption & {
+  /** 그 선택지에 걸린 총액. 정수 문자열. */
+  pool: string
+  /** 전체 풀에서 차지하는 비율. 10000 = 100%. */
+  poolShareBp: number
+  /** 기준점 배율. 10000 = 1.00배. `ODDS_UNAVAILABLE` 이면 아직 배당이 없다. */
+  oddsBp: string
+}
+
+/** 이벤트 상세. 목록 항목에 선택지별 풀과 전체 풀이 더 붙는다. */
+export type BettingEventDetail = Omit<BettingEvent, 'options'> & {
+  options: BettingEventDetailOption[]
+  /** 이벤트에 걸린 전체 금액. 정수 문자열. */
+  totalPool: string
 }
 
 export type BettingEventListQuery = {

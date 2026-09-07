@@ -23,8 +23,12 @@ import {
 } from './dto/list-raffle-events.query.dto';
 import type { RaffleEventDetailDto } from './dto/raffle-event-detail.response.dto';
 import type { RaffleEventsPageDto } from './dto/raffle-events-page.response.dto';
+import type {
+  MyRaffleResultDto,
+  RaffleEventResultResponseDto,
+} from './dto/raffle-event-result.response.dto';
 
-const [OPEN, CLOSED] = RAFFLE_EVENT_STATUSES;
+const [OPEN, CLOSED, DRAWN] = RAFFLE_EVENT_STATUSES;
 
 /**
  * 상품 등급. 프로토타입은 이벤트당 한 줄만 두고 `quantity` 로 당첨 인원을 표현한다.
@@ -182,6 +186,120 @@ export class RaffleEventsService {
       total: totalEntries.get(id.toString()) ?? 0,
       mine: myEntries === null ? null : (myEntries.get(id.toString()) ?? 0),
     });
+  }
+
+  /**
+   * 종료된 응모 이벤트의 추첨 결과(공개 당첨자 명단, 감사 로그, 개인 당첨 결과)를 조회한다.
+   *
+   * @param user 조회자. 비로그인이면 null 이며 개인 필드는 null 로 나간다
+   * @param id 이벤트 ID
+   * @returns 추첨 결과 DTO
+   * @throws {AppException} 404 NOT_FOUND 이벤트가 없을 때
+   * @throws {AppException} 409 CONFLICT 아직 추첨이 진행되지 않았을 때
+   */
+  async getEventResult(
+    user: AuthenticatedUser | null,
+    id: bigint,
+  ): Promise<RaffleEventResultResponseDto> {
+    const row = await this.prisma.raffleEvent.findUnique({
+      where: { id },
+      include: { prizes: true },
+    });
+
+    if (row === null) {
+      throw new AppException(
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        '이벤트를 찾을 수 없습니다.',
+      );
+    }
+
+    if (row.status !== DRAWN) {
+      throw new AppException(
+        ERROR_CODES.CONFLICT,
+        HttpStatus.CONFLICT,
+        '아직 추첨이 진행되지 않은 이벤트입니다.',
+      );
+    }
+
+    const userId = user === null ? null : BigInt(user.userId);
+
+    const [winners, totalSum, myEntrySum, myWinner] = await Promise.all([
+      this.prisma.raffleWinner.findMany({
+        where: { raffleEventId: id },
+        include: {
+          user: {
+            select: { nickname: true },
+          },
+        },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.raffleEntry.aggregate({
+        where: { raffleEventId: id },
+        _sum: { quantity: true },
+      }),
+      userId === null
+        ? null
+        : this.prisma.raffleEntry.aggregate({
+            where: { raffleEventId: id, userId },
+            _sum: { quantity: true },
+          }),
+      userId === null
+        ? null
+        : this.prisma.raffleWinner.findUnique({
+            where: {
+              raffleEventId_userId: {
+                raffleEventId: id,
+                userId,
+              },
+            },
+          }),
+    ]);
+
+    const prizeRow = row.prizes[0];
+    const prize =
+      prizeRow !== undefined
+        ? toPrize(prizeRow)
+        : {
+            id: '',
+            rank: 1,
+            name: '',
+            quantity: 0,
+            description: null,
+            imageUrl: null,
+          };
+
+    const myEntries = myEntrySum?._sum.quantity ?? 0;
+    const isWinner = myWinner !== null;
+
+    const myResult: MyRaffleResultDto | null =
+      user === null
+        ? null
+        : {
+            isEntered: myEntries > 0,
+            myEntries,
+            isWinner,
+            prize: isWinner ? { rank: myWinner.rank, name: prize.name } : null,
+          };
+
+    return {
+      id: row.id.toString(),
+      title: row.title,
+      status: 'DRAWN',
+      opensAt: row.opensAt.toISOString(),
+      closesAt: row.closesAt.toISOString(),
+      drawnAt: row.drawnAt?.toISOString() ?? '',
+      randomValue: row.randomValue ?? '',
+      formula: row.formula ?? '',
+      prize,
+      totalEntries: totalSum._sum.quantity ?? 0,
+      totalWinners: winners.length,
+      winners: winners.map((w) => ({
+        rank: w.rank,
+        nickname: w.user.nickname,
+      })),
+      myResult,
+    };
   }
 
   /**
