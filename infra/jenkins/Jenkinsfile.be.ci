@@ -48,11 +48,16 @@ pipeline {
       echo "Requested CI commit: ${env.CI_COMMIT}"
     } } }
     stage('Run CI') {
-      options {
-        gitlabCommitStatus(name: 'be-ci', builds: [[projectId: '1444105', revisionHash: env.CI_COMMIT]])
-      }
-      stages {
-    stage('Checkout Source') { steps { deleteDir(); script {
+      steps { script {
+        def statusCommit = env.CI_COMMIT?.trim()
+        if (!(statusCommit ==~ /[0-9a-f]{40}/) || statusCommit == '0000000000000000000000000000000000000000') {
+          error('Cannot report CI status without a valid resolved commit SHA.')
+        }
+        echo "Reporting be-ci status for commit: ${statusCommit}"
+        gitlabCommitStatus(name: 'be-ci', builds: [[projectId: '1444105', revisionHash: statusCommit]]) {
+    stage('Checkout Source') {
+      deleteDir()
+
       checkout([
         $class: 'GitSCM',
         branches: [[name: env.CI_COMMIT]],
@@ -65,17 +70,16 @@ pipeline {
       }
       env.GIT_COMMIT = actualCommit
       echo "Verified checkout: ${actualCommit}"
-    } } }
-    stage('Check Changes') { steps { script {
+    }
+    stage('Check Changes') {
       env.PART_CHANGED = 'true'
       if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
         env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh be', returnStatus: true) == 0 ? 'true' : 'false'
       }
       echo "PART_CHANGED=${env.PART_CHANGED}"
-    } } }
-    stage('Start Test Database') {
-      when { expression { env.PART_CHANGED == 'true' } }
-      steps { script {
+    }
+    if (env.PART_CHANGED == 'true') {
+      stage('Start Test Database') {
         env.TEST_DB_OWNER = sh(script: 'cat /proc/sys/kernel/random/uuid', returnStdout: true).trim()
         env.TEST_DB_CONTAINER = "pred-block-be-ci-db-${env.TEST_DB_OWNER}"
         env.TEST_DB_NETWORK = "pred-block-be-ci-net-${env.TEST_DB_OWNER}"
@@ -114,9 +118,8 @@ pipeline {
             psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
             -c 'CREATE DATABASE prisma_shadow;'
         '''
-      } }
-    }
-    stage('Verify') { when { expression { env.PART_CHANGED == 'true' } }; steps { sh '''
+      }
+      stage('Verify') { sh '''
       bash infra/jenkins/run-ci.sh be
       printf 'SELECT 1;\\n' | pnpm --filter be exec prisma db execute --stdin
       pnpm --filter be exec prisma migrate deploy
@@ -125,14 +128,18 @@ pipeline {
         --to-schema prisma/schema.prisma \
         --exit-code
       pnpm --filter be test:e2e
-    ''' } }
-    stage('Trigger Dev CD') {
-      when { expression {
+    ''' }
+    }
+    if (currentBuild.currentResult == 'UNSTABLE') {
+      error('CI verification is unstable; reporting failure for the requested commit.')
+    }
+    def shouldDeploy = {
         def isManualBuild = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
         def mergeRequestIid = env.gitlabMergeRequestIid?.trim()
         !isManualBuild && !mergeRequestIid && env.CI_IS_PUSH == 'true' && env.CI_SOURCE_BRANCH == 'develop' && env.PART_CHANGED == 'true'
-      } }
-      steps { script {
+    }
+    if (shouldDeploy()) {
+      stage('Trigger Dev CD') {
         def verifiedCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim().toLowerCase()
         if (verifiedCommit != env.CI_COMMIT) {
           error('CD commit must match the requested CI commit.')
@@ -141,12 +148,10 @@ pipeline {
           string(name: 'DEPLOY_BRANCH', value: 'develop'),
           string(name: 'GIT_COMMIT', value: verifiedCommit),
         ], wait: false
-      } }
+      }
     }
-      }
-      post {
-        unstable { error('CI verification is unstable; reporting failure for the requested commit.') }
-      }
+        }
+      } }
     }
   }
   post {

@@ -308,6 +308,8 @@ Webhook Secret은 GitLab이 Jenkins Job을 시작할 때 사용한다. 반대 �
 connection을 선택하고 **Test Connection**이 성공하는지 먼저 확인한다.
 
 파트별 CI는 `Run CI`를 `gitlabCommitStatus`로 감싸 프로젝트 ID와 요청 SHA를 명시한다.
+동적 SHA가 선언적 options에서 미리 평가되지 않도록 steps/script 안에서 SHA를 재검증한 뒤
+wrapper를 호출한다. 내부 단계는 scripted stage/if로 실행하며 UNSTABLE이면 CD 전에 실패 처리한다.
 checkout 전에 해당 SHA에 `running`을 보고하고, checkout·검증·CD 예약의 성공/예외 결과를
 같은 SHA에 기록한다. SHA 확인 이전 실패는 이전 workspace의 커밋에 상태를 기록하지 않는다.
 기존 `updateGitlabCommitStatus` 자동 대상 추론과 중복 보고는 제거했다.

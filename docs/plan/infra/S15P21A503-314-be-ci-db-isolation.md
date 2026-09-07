@@ -38,3 +38,7 @@ Docker가 없는 로컬에서는 실제 네트워크/DB/e2e 검증을 미실행�
 의존을 제거하고 명시적 플러그인 환경변수로 SHA를 선택한다. 출처 URL 허용 목록과
 SHA 형식/checkout/CD 일치 검증은 유지한다. FE 진단의 동적 env 접근도 제거한다.
 실제 Cause 형태 기반 정책 회귀 검사와 운영 문서를 갱신하며, 실제 Jenkins 성공은 별도 확인한다.
+
+추가 운영 로그에서 SHA 해석 성공 후 상태 보고 PathParam null 오류가 확인됐다.
+사용자 승인에 따라 상태 wrapper를 stage options에서 Run CI의 steps/script로 이동한다.
+SHA를 호출 직전에 검증하고 내부 단계를 scripted stage/if로 옮기되 기존 조건과 셸 명령은 유지한다.
