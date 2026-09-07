@@ -31,6 +31,7 @@ import {
   type BettingEventDetailDto,
   type BettingEventDetailOptionDto,
 } from './dto/betting-event-detail.response.dto';
+import type { ChainTxReceiptDto } from './dto/chain-tx-receipt.response.dto';
 import type {
   BettingEventItemDto,
   BettingEventsPageDto,
@@ -45,7 +46,7 @@ import {
 import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
 import type { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
 
-const [OPEN, CLOSED] = BETTING_EVENT_STATUSES;
+const [OPEN, CLOSED, SETTLED, CANCELLED] = BETTING_EVENT_STATUSES;
 const [, CONFIRMED] = BET_STATUSES;
 
 /**
@@ -87,6 +88,9 @@ const DISCARD_PENDING_ON: ReadonlySet<AdminTxFailure> = new Set([
   'REVERTED',
   'INSUFFICIENT_GAS_FUNDS',
 ]);
+
+/** 온체인 이벤트 번호의 형식. `chainEventId` 를 `BigInt` 로 되돌리기 전에 본다 (S15P21A503-191). */
+const DECIMAL = /^\d+$/;
 
 /**
  * 베팅 이벤트 관리 서비스.
@@ -298,6 +302,175 @@ export class BettingEventsService {
   }
 
   /**
+   * 이벤트 결과를 승리 선택지로 확정 요청한다 (S15P21A503-191).
+   *
+   * **DB 를 바꾸지 않는다.** 여기서 하는 일은 온체인 트랜잭션을 보내고 접수증을 돌려주는
+   * 것까지다. `status` 를 `SETTLED` 로 바꾸고 배당을 산출하는 것은 `EventSettled` 로그를
+   * 받은 인덱서(`be/src/indexer/handlers/settle.ts`)뿐이다 — 여기서 같이 하면 같은 사실에
+   * 정본이 둘이 된다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @param winningOptionIndex 승리 선택지 번호
+   * @returns 온체인 트랜잭션 접수증
+   * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
+   * @throws {AppException} 409 EVENT_ALREADY_FINALIZED 이미 정산·취소됨
+   * @throws {AppException} 409 EVENT_NOT_CLOSED 온체인 마감 전
+   * @throws {AppException} 422 EVENT_INVALID_OPTION 그 이벤트에 없는 선택지 번호
+   * @throws {AppException} 422 EVENT_CHAIN_REJECTED 체인이 거절
+   * @throws {AppException} 502 CHAIN_SEND_FAILED 체인에 보내지 못함
+   */
+  async settleEvent(
+    rawId: string,
+    winningOptionIndex: number,
+  ): Promise<ChainTxReceiptDto> {
+    const event = await this.loadFinalizable(rawId);
+
+    // **화면 마감이 아니라 온체인 마감이 기준이다.** 컨트랙트가 보는 값이 `closesAt` 이라
+    // (`PredictionMarket.settle` 의 `EventNotClosed`), 여유 구간을 뺀 값으로 판정하면
+    // 여기는 통과시키고 체인이 되돌리는 구간이 생긴다.
+    if (event.closesAt.getTime() > Date.now()) {
+      throw new AppException(
+        ERROR_CODES.EVENT_NOT_CLOSED,
+        HttpStatus.CONFLICT,
+        '아직 마감되지 않은 경기입니다.',
+      );
+    }
+
+    // 상한은 이벤트마다 달라 DTO 가 볼 수 없다. 선언된 선택지에 그 번호가 실제로 있는지 본다.
+    const declared = event.options.some(
+      (option) => option.optionIndex === winningOptionIndex,
+    );
+    if (!declared) {
+      throw new AppException(
+        ERROR_CODES.EVENT_INVALID_OPTION,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        '그 경기에 없는 선택지입니다.',
+      );
+    }
+
+    return this.sendFinalization(
+      () => this.adminTx.settle(BigInt(event.chainEventId), winningOptionIndex),
+      '체인이 확정 요청을 거절했습니다.',
+    );
+  }
+
+  /**
+   * 이벤트를 취소 요청한다 (S15P21A503-191).
+   *
+   * **마감 여부를 보지 않는다.** 컨트랙트의 `cancel` 도 보지 않는다 — 경기 연기·우천 취소는
+   * 마감 전에 결정되는 일이라, 마감 후로 제한하면 정작 그 상황에서 할 수 있는 일이 없어진다.
+   *
+   * 아직 체인에 못 간 `QUEUED` 베팅은 릴레이어가 그대로 보내고 컨트랙트가
+   * `EVENT_NOT_OPEN` 으로 거절하며, 그 `BetRejected` 로그를 받은 인덱서가 선반영 차감을
+   * 되돌린다. 확정된 베팅의 원금 환불은 수령(`claimFor`) 경로이고 아직 열려 있지 않다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @returns 온체인 트랜잭션 접수증
+   * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
+   * @throws {AppException} 409 EVENT_ALREADY_FINALIZED 이미 정산·취소됨
+   * @throws {AppException} 422 EVENT_CHAIN_REJECTED 체인이 거절
+   * @throws {AppException} 502 CHAIN_SEND_FAILED 체인에 보내지 못함
+   */
+  async cancelEvent(rawId: string): Promise<ChainTxReceiptDto> {
+    const event = await this.loadFinalizable(rawId);
+
+    return this.sendFinalization(
+      () => this.adminTx.cancel(BigInt(event.chainEventId)),
+      '체인이 취소 요청을 거절했습니다.',
+    );
+  }
+
+  /**
+   * 확정·취소 대상 이벤트를 읽고 두 경로가 공유하는 사전 검사를 수행한다 (S15P21A503-191).
+   *
+   * 사전 검사는 컨트랙트가 어차피 되돌릴 것을 미리 걸러 주는 것이지 판정 주체를 옮기는 것이
+   * 아니다. 체인까지 갔다 오면 가스를 태우고, 관리자에게 남는 답은 어느 경우든
+   * `EVENT_CHAIN_REJECTED` 하나로 뭉뚱그려진다.
+   *
+   * ## `chainEventId` 가 십진수인지 왜 검사하나
+   *
+   * 컨트랙트 호출에는 `bigint` 가 필요해서 이 값을 되돌려야 한다. **인덱서가 만든 줄은
+   * 항상 십진수다** — RPC 어댑터가 로그 인자를 정규화할 때 `uint256` 을
+   * `bigint.toString()` 으로 넣는다(`rpc-chain.adapter.ts`).
+   *
+   * 그런데 이 표는 인덱서만 쓰는 것이 아니다. **로컬 시드가 `seed-1` 같은 값을 직접
+   * 넣는다**(`be/prisma/seed.ts`). 컬럼도 `opaqueId` 도 형식을 강제하지 않아서, 검사가
+   * 없으면 `BigInt('seed-1')` 이 던져 **500 으로 나간다** — 실제로 그렇게 났고
+   * (S15P21A503-191 수동 확인) 이 검사가 그 자리를 막는다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열
+   * @returns 온체인 ID · 마감 시각 · 선언된 선택지 번호들
+   * @throws {AppException} 404 NOT_FOUND · 409 EVENT_ALREADY_FINALIZED · 409 EVENT_NOT_ON_CHAIN
+   */
+  private async loadFinalizable(rawId: string): Promise<{
+    chainEventId: string;
+    closesAt: Date;
+    options: { optionIndex: number }[];
+  }> {
+    const id = BigInt(rawId);
+
+    // 컬럼이 담을 수 없는 값은 가리킬 수 있는 경기가 아예 없다. 상세 조회와 같은 판단이다.
+    if (id > MAX_BIGINT) throw eventNotFound();
+
+    const row = await this.prisma.bettingEvent.findUnique({
+      where: { id },
+      select: {
+        chainEventId: true,
+        status: true,
+        closesAt: true,
+        options: { select: { optionIndex: true } },
+      },
+    });
+
+    if (row === null) throw eventNotFound();
+
+    if (row.status === SETTLED || row.status === CANCELLED) {
+      throw new AppException(
+        ERROR_CODES.EVENT_ALREADY_FINALIZED,
+        HttpStatus.CONFLICT,
+        '이미 종결된 경기입니다.',
+      );
+    }
+
+    if (!DECIMAL.test(row.chainEventId)) {
+      throw new AppException(
+        ERROR_CODES.EVENT_NOT_ON_CHAIN,
+        HttpStatus.CONFLICT,
+        '체인에 등록되지 않은 경기입니다.',
+        { chainEventId: row.chainEventId },
+      );
+    }
+
+    return row;
+  }
+
+  /**
+   * 확정·취소 트랜잭션을 보내고 접수증으로 옮긴다 (S15P21A503-191).
+   *
+   * **이 함수에 DB 쓰기가 없다는 것이 이 티켓의 설계다.** 생성 경로가 대기 줄을 만드는 것은
+   * 제목·라벨을 체인이 들고 가지 않아서인데, 확정·취소는 로그가 필요한 값을 전부 싣고 온다.
+   *
+   * @param send 실제 전송을 수행하는 포트 호출
+   * @param rejectedMessage 체인이 되돌렸을 때 관리자에게 보일 문구
+   * @returns 온체인 트랜잭션 접수증
+   */
+  private async sendFinalization(
+    send: () => Promise<SentTx>,
+    rejectedMessage: string,
+  ): Promise<ChainTxReceiptDto> {
+    try {
+      const sent = await send();
+      return {
+        chainId: sent.chainId,
+        txHash: sent.txHash,
+        nonce: sent.nonce.toString(),
+      };
+    } catch (cause) {
+      throw toChainError(cause, rejectedMessage);
+    }
+  }
+
+  /**
    * DB 조회 행 객체를 API 응답 DTO 규격으로 변환한다.
    *
    * @param row DB 이벤트 레코드
@@ -455,7 +628,10 @@ export class BettingEventsService {
   }
 
   /**
-   * 트랜잭션 전송 에러를 분석하여 적절한 비즈니스 예외로 변환한다.
+   * 생성 트랜잭션 전송 에러를 처리한다 — 대기 줄을 정리하고 비즈니스 예외로 옮긴다.
+   *
+   * 대기 줄 정리는 **생성 경로에만 있다.** 확정·취소는 대기 줄을 만들지 않으므로
+   * 매핑 규칙만 `toChainError` 로 공유한다 (S15P21A503-191).
    *
    * @param cause 원본 발생 에러
    * @param metadataHash 대상 이벤트의 메타데이터 해시
@@ -465,9 +641,10 @@ export class BettingEventsService {
     cause: unknown,
     metadataHash: string,
   ): Promise<unknown> {
-    if (!(cause instanceof AdminTxError)) return cause;
-
-    if (DISCARD_PENDING_ON.has(cause.failure)) {
+    if (
+      cause instanceof AdminTxError &&
+      DISCARD_PENDING_ON.has(cause.failure)
+    ) {
       await this.prisma.pendingEventMetadata
         .delete({ where: { metadataHash } })
         .catch((error: unknown) => {
@@ -477,22 +654,41 @@ export class BettingEventsService {
         });
     }
 
-    if (cause.failure === 'REVERTED') {
-      return new AppException(
-        ERROR_CODES.EVENT_CHAIN_REJECTED,
-        HttpStatus.UNPROCESSABLE_ENTITY,
-        '체인이 생성 요청을 거절했습니다. 마감 시각과 베팅 범위를 확인해 주세요.',
-        { failure: cause.failure, detail: cause.detail },
-      );
-    }
-
-    return new AppException(
-      ERROR_CODES.CHAIN_SEND_FAILED,
-      HttpStatus.BAD_GATEWAY,
-      '체인에 요청을 보내지 못했습니다.',
-      { failure: cause.failure },
+    return toChainError(
+      cause,
+      '체인이 생성 요청을 거절했습니다. 마감 시각과 베팅 범위를 확인해 주세요.',
     );
   }
+}
+
+/**
+ * 관리자 트랜잭션 실패를 HTTP 응답으로 옮긴다. 생성·확정·취소가 공유하는 규칙이다.
+ *
+ * **되돌림(`REVERTED`)만 4xx 다.** 체인이 요청을 읽고 거절했으므로 고쳐서 다시 시도할 수 있다.
+ * 나머지(노드 불통·가스 부족·논스 충돌)는 갔는지조차 알 수 없어 5xx 로 답한다.
+ *
+ * @param cause 원본 발생 에러. `AdminTxError` 가 아니면 그대로 돌려준다
+ * @param rejectedMessage 되돌림일 때 보일 문구. 경로마다 다르다
+ * @returns 변환된 AppException 또는 원본 에러
+ */
+function toChainError(cause: unknown, rejectedMessage: string): unknown {
+  if (!(cause instanceof AdminTxError)) return cause;
+
+  if (cause.failure === 'REVERTED') {
+    return new AppException(
+      ERROR_CODES.EVENT_CHAIN_REJECTED,
+      HttpStatus.UNPROCESSABLE_ENTITY,
+      rejectedMessage,
+      { failure: cause.failure, detail: cause.detail },
+    );
+  }
+
+  return new AppException(
+    ERROR_CODES.CHAIN_SEND_FAILED,
+    HttpStatus.BAD_GATEWAY,
+    '체인에 요청을 보내지 못했습니다.',
+    { failure: cause.failure },
+  );
 }
 
 /**
