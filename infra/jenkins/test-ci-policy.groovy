@@ -30,12 +30,12 @@ parts.each { part ->
   referenceResolve = resolve
   def checkoutCode = section(source, "stage('Checkout Source') { steps { deleteDir(); script {", '\n    } } }')
   def run = { List hooks, boolean manual, String parameter ->
-    def environment = [:]
+    def environment = hooks ? new LinkedHashMap(hooks[0].variables) : [:]
     def binding = new Binding([
       env: environment,
       params: [CI_COMMIT_SHA: parameter],
       currentBuild: [getBuildCauses: { String kind ->
-        kind.endsWith('GitLabWebHookCause') ? hooks : (manual ? [[userId: 'test']] : [])
+        kind.endsWith('GitLabWebHookCause') ? hooks.collect { it.cause } : (manual ? [[userId: 'test']] : [])
       }],
       echo: { ignored -> },
       error: { String message -> throw new IllegalStateException(message) }
@@ -44,8 +44,10 @@ parts.each { part ->
     environment
   }
   def hook = { String action, String after, String lastCommit ->
-    [[data: [sourceProjectId: 1444105, actionType: action, after: after,
-             lastCommit: lastCommit, sourceBranch: 'develop']]]
+    [[cause: [_class: 'com.dabsquared.gitlabjenkins.cause.GitLabWebHookCause', shortDescription: 'event'],
+      variables: [gitlabSourceRepoHttpUrl: 'https://lab.ssafy.com/s15-blockchain-pred-sub1/S15P21A503.git',
+                  gitlabActionType: action, gitlabAfter: after,
+                  gitlabMergeRequestLastCommit: lastCommit, gitlabSourceBranch: 'develop']]]
   }
   def push = run(hook('PUSH', shaA, shaB), false, shaB)
   assert push.CI_COMMIT == shaA // Parameter and branch advancement cannot override event SHA.
@@ -64,8 +66,33 @@ parts.each { part ->
   expectFailure { run(hook('TAG_PUSH', shaA, shaA), false, null) }
   expectFailure { run(hook('PUSH', shaA, shaA) * 2, false, null) }
   def foreign = hook('PUSH', shaA, shaA)
-  foreign[0].data.sourceProjectId = 999
+  foreign[0].variables.gitlabSourceRepoHttpUrl = 'https://lab.ssafy.com/foreign/S15P21A503.git'
   expectFailure { run(foreign, false, null) }
+  ['gitlabSourceRepoHttpUrl', 'gitlabActionType', 'gitlabAfter'].each { key ->
+    def missing = hook('PUSH', shaA, shaB)
+    missing[0].variables.remove(key)
+    expectFailure { run(missing, false, shaB) }
+  }
+  def fallbackUrl = hook('PUSH', shaA, shaB)
+  fallbackUrl[0].variables.remove('gitlabSourceRepoHttpUrl')
+  fallbackUrl[0].variables.gitlabSourceRepoURL = 'git@lab.ssafy.com:s15-blockchain-pred-sub1/S15P21A503.git'
+  assert run(fallbackUrl, false, null).CI_COMMIT == shaA
+  assert !source.contains('hooks[0].data')
+  assert !source.contains('env[name]')
+  if (part == 'fe') {
+    def diagnostic = section(source, "stage('Diagnose GitLab Event') { steps { script {", '\n    } } }')
+    [[:], hook('PUSH', shaA, shaB)[0].variables].each { variables ->
+      def messages = []
+      new GroovyShell(new Binding([
+        env: variables,
+        currentBuild: [getBuildCauses: { -> [hook('PUSH', shaA, shaB)[0].cause] }],
+        echo: { message -> messages << message.toString() }
+      ])).evaluate(diagnostic)
+      assert messages.any { it.contains('cause count=1') }
+      assert !messages.join('\n').contains(shaA)
+      assert !messages.join('\n').contains('https://')
+    }
+  }
   def checkoutTest = { String actual, boolean unavailable ->
     def environment = [CI_COMMIT: shaA]
     def binding = new Binding([

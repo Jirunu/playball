@@ -66,3 +66,17 @@ Jira 상태는 진행 중이며 수정 버전은 추후 확정한다. 커밋·�
 - 재개한 최신 코드에서 `pnpm lint`와 `pnpm typecheck`를 각각 한 번 실행해 모두 통과했다. 앞선 기록의 BE 생성물 불일치와 FE aiSummary 오류는 이번 검사에서 발생하지 않았다.
 - Docker CLI가 없어 실제 DB 접속/격리/정리와 Jenkins 실행 검증은 여전히 미실행이다. 운영 성공으로 간주하지 않는다.
 - Jira에서 314의 완료 기준과 진행 중 상태를 재확인했다. 병합 완료된 310은 완료로 전환했다.
+
+## 2026-09-07 공통 CI 이벤트 해석 복구
+
+운영 Cause JSON에는 _class와 shortDescription만 있으며 data가 없었다.
+FE 진단의 env[name]도 sandbox에서 거부됐다. 두 문제는 기존 공통 CI/진단 코드의 결함이다.
+
+- 네 Jenkinsfile에서 실행 원인만 Cause로 확인하고 gitlabAfter(Push), gitlabMergeRequestLastCommit(MR)을 명시적으로 읽도록 변경했다.
+- 출처 URL을 고정 저장소 허용 목록으로 검증한다. 누락/외부 저장소는 거부하며 브랜치 HEAD fallback은 없다.
+- FE 진단은 명시적으로 읽은 값의 존재/형식만 출력한다. 원본 테스트, BE DB 격리와 CD 조건은 유지했다.
+- 정책 테스트를 data 없는 실제 Cause 형태와 별도 환경변수로 변경했다. 필수 변수 누락, 외부 저장소, URL 대체 경로, SHA 선택/검증, checkout/CD 정책을 검사했다.
+- Groovy 4.0.26으로 네 Jenkinsfile 구문 파싱과 정책 테스트가 모두 통과했다. 프로젝트 의존성을 추가하지 않고 임시 jar를 사용했다.
+- FE 진단을 변수 누락/정상 사례로 실행하고 실제 SHA·URL이 출력되지 않는지 확인했다. 이는 운영 sandbox 검증을 대체하지 않는다.
+- 이번 복구 작업의 pnpm lint/typecheck 각각 1회 및 git diff --check가 통과했다.
+- 운영 Jenkins sandbox/플러그인과 실제 MR·Push 재실행은 미검증이다. 제공된 로그에서 SHA·URL 변수는 출력 전에 중단됐으므로 환경변수 공급까지 운영에서 확인해야 한다.
