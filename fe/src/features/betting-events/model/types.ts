@@ -54,6 +54,15 @@ export type BettingEventOption = {
   label: string
 }
 
+/** 상세 화면에서 소비하는 공개 정보. ID는 정밀도 손실 없이 문자열로 유지한다. */
+export type BettingEventDetail = {
+  id: string
+  title: string
+  options: BettingEventOption[]
+  status: BettingEventStatus
+  displayClosesAt: string
+}
+
 /**
  * 이벤트 한 건.
  *

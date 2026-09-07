@@ -1,5 +1,9 @@
 import { ApiError } from '@/app/api/client'
 import {
+  parseBettingEventDetail,
+  validateBettingEventId,
+} from '@/features/betting-events/api/publicBettingEventsApi'
+import {
   parseCreateResult,
   parseStalePendingEvents,
 } from '@/features/betting-events/api/adminBettingEventsApi'
@@ -8,6 +12,7 @@ import type {
   CreateBettingEventRequest,
   CreateBettingEventResponse,
   BettingEvent,
+  BettingEventDetail,
   BettingEventListQuery,
   BettingEventPage,
   StalePendingEvent,
@@ -130,8 +135,7 @@ const MOCK_EVENTS: BettingEvent[] = [
  *   chainId 31337 (로컬)          → 실패 가능 + 링크 없이 텍스트
  */
 function mockStalePendingItems(): unknown {
-  const minutesAgo = (minutes: number) =>
-    new Date(Date.now() - minutes * 60_000).toISOString()
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 
   // 서버는 오래된 순으로 준다.
   return {
@@ -178,6 +182,15 @@ function mockStalePendingItems(): unknown {
 
 export class MockBettingEventsAdapter implements BettingEventsAdapter {
   private createdCount = 0
+
+  async getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
+    await Promise.resolve()
+    signal?.throwIfAborted()
+    validateBettingEventId(id)
+    const event = MOCK_EVENTS.find((item) => item.id === id)
+    if (!event) throw new ApiError('NOT_FOUND', 404, '이벤트를 찾을 수 없습니다.')
+    return parseBettingEventDetail(event)
+  }
 
   async getAll(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
     await Promise.resolve()

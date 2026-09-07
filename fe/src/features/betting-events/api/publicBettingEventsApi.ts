@@ -1,13 +1,60 @@
-import { apiRequest } from '@/app/api/client'
+import { ApiError, apiRequest } from '@/app/api/client'
 import {
   BETTING_EVENT_STATUSES,
   type BettingEventPage,
+  type BettingEventDetail,
   type BettingEventStatus,
 } from '@/features/betting-events/model/types'
 
 const PUBLIC_BETTING_EVENTS = '/api/v1/betting-events'
 const FIRST_PAGE = 1
 const PAGE_SIZE = 20
+
+export function validateBettingEventId(id: string): void {
+  if (!/^[1-9]\d*$/.test(id)) {
+    throw new ApiError('VALIDATION_FAILED', 400, '이벤트 주소가 올바르지 않습니다.')
+  }
+}
+
+/** HTTP와 목업 모두 상세 화면이 사용하는 필드를 이 경계에서 검증한다. */
+export function parseBettingEventDetail(value: unknown): BettingEventDetail {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    !/^[1-9]\d*$/.test(value.id) ||
+    typeof value.title !== 'string' ||
+    !isStatus(value.status) ||
+    typeof value.displayClosesAt !== 'string' ||
+    !Number.isFinite(Date.parse(value.displayClosesAt)) ||
+    !Array.isArray(value.options) ||
+    value.options.length !== 2
+  ) {
+    throw new TypeError('이벤트 상세 응답 형식이 올바르지 않습니다.')
+  }
+  const options = value.options.map((option, index) => {
+    if (!isRecord(option) || option.optionIndex !== index || typeof option.label !== 'string') {
+      throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
+    }
+    return { optionIndex: index, label: option.label }
+  })
+  return {
+    id: value.id,
+    title: value.title,
+    status: value.status,
+    displayClosesAt: value.displayClosesAt,
+    options,
+  }
+}
+
+export async function getPublicBettingEvent(
+  id: string,
+  signal?: AbortSignal,
+): Promise<BettingEventDetail> {
+  validateBettingEventId(id)
+  return parseBettingEventDetail(
+    await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`, { signal }),
+  )
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null

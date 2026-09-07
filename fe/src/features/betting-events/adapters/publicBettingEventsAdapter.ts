@@ -1,6 +1,9 @@
-import { getPublicBettingEvents } from '@/features/betting-events/api/publicBettingEventsApi'
+import {
+  getPublicBettingEvent,
+  getPublicBettingEvents,
+} from '@/features/betting-events/api/publicBettingEventsApi'
 import { MockBettingEventsAdapter } from '@/features/betting-events/adapters/mockBettingEventsAdapter'
-import type { BettingEventPage } from '@/features/betting-events/model/types'
+import type { BettingEventDetail, BettingEventPage } from '@/features/betting-events/model/types'
 
 const adapterName: unknown = import.meta.env.VITE_BETTING_EVENTS_ADAPTER
 
@@ -12,10 +15,14 @@ if (adapterName !== 'mock' && adapterName !== 'http') {
 }
 
 export interface PublicBettingEventsAdapter {
+  getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail>
   getFirstPage(signal?: AbortSignal): Promise<BettingEventPage>
 }
 
 class HttpPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
+  getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
+    return getPublicBettingEvent(id, signal)
+  }
   getFirstPage(signal?: AbortSignal): Promise<BettingEventPage> {
     return getPublicBettingEvents(signal)
   }
@@ -23,6 +30,10 @@ class HttpPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
 
 class MockPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
   private readonly adapter = new MockBettingEventsAdapter()
+
+  getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
+    return this.adapter.getById(id, signal)
+  }
 
   getFirstPage(signal?: AbortSignal): Promise<BettingEventPage> {
     return this.adapter.getAll({ page: 1, size: 20 }, signal)
