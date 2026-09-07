@@ -1,0 +1,126 @@
+/**
+ * 베팅 접수 도메인 타입.
+ *
+ * 베팅은 **두 번 왕복**한다. 한 번에 끝나지 않는 이유는 서명 대상에 프론트가 알 수 없는 값이
+ * 둘 들어가기 때문이다 — 온체인 이벤트 번호(목록·상세는 DB 기본키만 준다)와 마켓 컨트랙트
+ * 주소(`fe/.env` 의 자리는 비어 있다).
+ *
+ *   ① POST /bets/intents  →  서버가 서명할 문서를 통째로 만들어 준다
+ *   ② 지갑이 그 문서에 서명
+ *   ③ POST /bets          →  서명을 실어 접수. 포인트가 즉시 차감된다
+ *
+ * ⚠️ **틀린 값으로도 서명은 정상적으로 만들어진다.** 지갑은 불평하지 않고, 접수도 성공하고,
+ * 실패는 수십 초 뒤 온체인 거절로만 드러난다. 그래서 이 계층의 규율은 하나다 —
+ * **발급 응답을 손대지 않고 그대로 나른다.**
+ */
+
+import {
+  BET_STATUSES,
+  type BetSignaturePayload,
+  type BetStatus,
+  type Eip712Domain,
+} from '@app/shared'
+
+// 상태·서명 페이로드 모양은 @app/shared 가 원본이다. 여기서 다시 적지 않는다 —
+// 컨트랙트·백엔드·프론트가 같은 정의를 봐야 서명이 성립한다.
+export { BET_STATUSES }
+export type { BetStatus, Eip712Domain }
+
+/* ── 오류 코드 ── */
+
+/**
+ * 베팅 전용 오류 코드. 공통 코드(`NOT_FOUND` 등)는 `app/types.ts` 에 있다.
+ *
+ * `BET_NONCE_DUPLICATED` 만 **서명 재료 발급부터 다시** 받아야 하는 경우다. 나머지는 다시
+ * 서명해도 결과가 같다. 화면 문구는 S15P21A503-333 이 붙인다.
+ */
+export const BET_ERROR_CODES = [
+  'BET_EVENT_CLOSED',
+  'BET_ALREADY_PLACED',
+  'BET_NONCE_DUPLICATED',
+  'BET_AMOUNT_OUT_OF_RANGE',
+  'BET_INSUFFICIENT_BALANCE',
+] as const
+
+export type BetErrorCode = (typeof BET_ERROR_CODES)[number]
+
+/* ── 발급 (①) ── */
+
+/** 서명 재료 발급 요청. 지갑 주소를 보내지 않는다 — 서버가 바인딩 지갑으로 채운다. */
+export type BetIntentRequest = {
+  /**
+   * 이벤트의 **DB 기본키**. 목록·상세 응답의 `id` 를 그대로 쓴다.
+   * **온체인 이벤트 번호가 아니다** — 그 값은 서버가 채워 `message.eventId` 에 넣는다.
+   */
+  eventId: string
+  /** 0부터. 이벤트의 `options[].optionIndex` 중 하나. */
+  optionIndex: number
+  /** 표시 단위 정수 문자열. number 로 다루지 않는다. */
+  amount: string
+}
+
+/** EIP-712 타입 정의 한 줄. */
+export type Eip712Field = { name: string; type: string }
+
+/**
+ * 지갑에 **그대로** 넘길 서명 문서. `eth_signTypedData_v4` 의 인자 규격이다.
+ *
+ * `types` 에 `EIP712Domain` 이 들어 있고 **빼지 않는다** — 지갑이 요구한다.
+ * (그 항목을 빼야 하는 것은 ethers 의 `signTypedData` 를 쓸 때뿐이다.)
+ */
+export type BetSigningDocument = {
+  primaryType: 'Bet'
+  domain: Eip712Domain
+  types: Record<string, Eip712Field[]>
+  message: BetSignaturePayload
+}
+
+/* ── 접수 (③) ── */
+
+/**
+ * 접수 요청.
+ *
+ * `nonce`·`deadline` 은 발급 응답의 값을 **그대로** 싣는다. 한 글자만 달라도 서명이 깨지고,
+ * 그 실패는 접수 성공 뒤 온체인에서야 드러난다. 조립은 `toSubmitRequest` 가 한다.
+ */
+export type BetSubmitRequest = {
+  /** DB 기본키. ⚠️ 서명 문서의 `message.eventId`(온체인 번호)가 아니다. */
+  eventId: string
+  optionIndex: number
+  amount: string
+  /** 발급받은 값 그대로. 앞자리 0 도 `0x` 표기도 안 된다. */
+  nonce: string
+  /** **유닉스 초 정수.** ISO 문자열이 아니다. */
+  deadline: number
+  /** `0x` + 130자 hex. */
+  signature: string
+}
+
+/**
+ * 접수 결과.
+ *
+ * `status` 는 **항상 `QUEUED`** 다. 확정(`CONFIRMED`)·거절(`REJECTED`)은 배치가 체인에 오른 뒤
+ * 인덱서가 바꾼다 — **이 응답은 체결을 보장하지 않는다.**
+ */
+export type BetReceipt = {
+  /** 베팅 줄 ID. BIGINT 라 문자열이다. */
+  id: string
+  status: BetStatus
+  eventId: string
+  optionIndex: number
+  amount: string
+  /** 저장된 논스. 확정·거절이 이 값으로 이 줄을 찾는다. */
+  nonce: string
+  /**
+   * 서명 만료 시각. **여기는 ISO 8601 이다** — 요청의 `deadline`(유닉스 초)과 이름이 다른 것은
+   * 의도적이다. 같은 이름이면 서명에 이 값을 넣는 실수가 난다.
+   */
+  deadlineAt: string
+  /**
+   * 차감 직후 잔액. 접수와 차감이 한 트랜잭션이라 이미 확정된 값이다.
+   *
+   * ⚠️ **접수 시점의 값이다.** 이 베팅이 거절되면 환불되어 다시 늘어난다.
+   * 잔액의 정본은 `GET /api/v1/me` 다.
+   */
+  pointBalance: string
+}
