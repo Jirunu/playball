@@ -1,17 +1,20 @@
 import { useWalletBinding } from '@/features/auth/hooks/useWalletBinding'
 import { toChecksumAddress } from '@/features/wallet'
 
-const CONNECT_BUTTON =
-  'mt-2 rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60'
-
 type WalletBindingStatusProps = {
   /** 서버에 등록된 지갑 주소 (소문자). */
   boundAddress: string
 }
 
+/**
+ * 등록 지갑과 연결 지갑의 대조 결과를 글로 말한다.
+ *
+ * **MetaMask 를 여는 버튼은 여기 없다.** 그 버튼은 문제가 없을 때도 있어야 해서 카드 바닥에
+ * 고정된 자리를 갖는다 — `ConnectedWalletCard` 가 그린다.
+ */
 export default function WalletBindingStatus({ boundAddress }: WalletBindingStatusProps) {
   // 상태 조회·구독·연결은 useWalletBinding 이 한다. 같은 판정을 충전 화면도 쓰기 때문이다.
-  const { binding, error, connect, isConnecting } = useWalletBinding(boundAddress)
+  const { binding, error } = useWalletBinding(boundAddress)
 
   if (error !== null) {
     return (
@@ -29,27 +32,51 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
   if (binding === null) return null
 
   if (binding.kind === 'MATCHED') {
-    return <p className="mt-3 text-body-sm text-n-400">이 브라우저에 연결되어 있습니다.</p>
+    return (
+      <div className="mt-3">
+        <p className="text-body-sm text-n-400">가입시 등록한 지갑이 연결되어 있습니다.</p>
+        {/*
+          맞을 때도 주소를 보여준다. 이 카드가 하는 일이 "지금 무슨 지갑이 물려 있나" 를
+          확인시키는 것이라, 확인해야 할 값을 빼면 문장만 남는다.
+
+          MATCHED 는 연결 주소를 따로 싣지 않는다 — 등록 주소와 같다는 것이 이 상태의
+          정의라서다. 그래서 boundAddress 를 그대로 쓴다.
+        */}
+        <p className="mt-1 font-mono text-body-sm break-all">{toChecksumAddress(boundAddress)}</p>
+      </div>
+    )
   }
 
   if (binding.kind === 'MISMATCHED') {
     return (
       // 나머지 상태는 "아직 안 했다" 지만 이건 **잘못된 지갑으로 무언가를 할 수 있는**
       // 상태다. 지금 화면은 읽기 전용이라 피해가 없지만 베팅에서 드러난다.
-      <div className="mt-3 rounded-md border border-failed bg-failed-bg p-3" role="alert">
-        <p className="text-body-sm font-medium break-words text-failed">
-          등록된 지갑과 다른 지갑이 연결되어 있습니다.
+      <div className="mt-3" role="alert">
+        <p className="font-medium break-words text-failed">
+          등록한 지갑과 다른 지갑이 연결되어 있습니다.
         </p>
-        <p className="mt-1 text-body-sm break-all text-failed">
-          연결된 주소:{' '}
-          <span className="font-mono">{toChecksumAddress(binding.connectedAddress)}</span>
-        </p>
+
         {/*
-          연결 버튼을 두지 않는다. eth_requestAccounts 는 이미 연결된 상태에서 계정을
-          바꿔 주지 않는다. 눌러도 아무 일이 없는 버튼은 사용자를 속이는 셈이다.
+          두 주소를 나란히 놓는다. 전에는 연결된 주소만 빨간 글씨로 있어서, 사용자가 "그래서
+          내 지갑은 뭔데" 를 알려면 옆 카드까지 눈을 옮겨야 했다. 흰 면에 올리는 것도 같은
+          이유다 — 40자리 hex 를 연분홍 위 빨간 글씨로 읽게 하면 대조가 안 된다.
         */}
-        <p className="mt-2 text-body-sm break-words text-failed">
-          MetaMask 에서 등록된 지갑으로 계정을 전환해 주세요.
+        <dl className="mt-3 rounded-md border border-failed bg-n-0 p-3 text-body-sm">
+          <dt className="text-n-400">가입시 등록한 지갑</dt>
+          <dd className="mt-1 font-mono break-all">{toChecksumAddress(boundAddress)}</dd>
+          <dt className="mt-3 text-n-400">지금 연결된 지갑</dt>
+          <dd className="mt-1 font-mono break-all text-failed">
+            {toChecksumAddress(binding.connectedAddress)}
+          </dd>
+        </dl>
+
+        {/*
+          별표를 글자와 같은 흐름에 두면 두 번째 줄이 별표 아래로 파고든다. 두 칸으로 나눠
+          붙임표처럼 걸어 둔다 — 줄이 넘어가도 본문끼리 왼쪽이 맞는다.
+        */}
+        <p className="mt-2 flex gap-1 text-body-sm text-n-400">
+          <span aria-hidden="true">*</span>
+          <span className="break-words">MetaMask 에서 가입시 등록한 지갑으로 재연결해 주세요.</span>
         </p>
       </div>
     )
@@ -59,18 +86,8 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
     return (
       <div className="mt-3">
         <p className="text-body-sm break-words text-n-400">
-          이 브라우저에 연결되어 있지 않습니다. 지갑이 필요한 기능을 쓸 때 연결하면 됩니다.
+          이 브라우저에 연결되어 있지 않습니다. 아래에서 MetaMask 를 열어 연결해 주세요.
         </p>
-        <button
-          className={CONNECT_BUTTON}
-          disabled={isConnecting}
-          onClick={() => {
-            void connect()
-          }}
-          type="button"
-        >
-          {isConnecting ? '연결 요청 중…' : '지갑 연결하기'}
-        </button>
       </div>
     )
   }

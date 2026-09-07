@@ -63,3 +63,56 @@ export type ChargeResult = {
   txHash: string | null
   failReason: string | null
 }
+
+/**
+ * 내역 한 줄이 어느 축에 속하는지.
+ *
+ * ⚠️ **지금 채울 수 있는 것은 `CHARGE` + `POINT` 조합뿐이다.** 사용(베팅·응모) 내역은 조회
+ * API 가 없고, 마일리지는 ADR-0008 이 차감 원장을 두지 않기로 해서 데이터 구조 자체가 없다.
+ * 화면은 축을 미리 갖추고, 나머지 조합에는 "준비 중" 을 보여준다.
+ */
+export const HISTORY_DIRECTIONS = ['CHARGE', 'SPEND'] as const
+export type HistoryDirection = (typeof HISTORY_DIRECTIONS)[number]
+
+export const HISTORY_ASSETS = ['POINT', 'MILEAGE'] as const
+export type HistoryAsset = (typeof HISTORY_ASSETS)[number]
+
+/** 내역 한 줄. 충전 결과에 "무엇이 어느 자산에서" 를 더한 모양이다. */
+export type WalletHistoryRow = ChargeResult & {
+  direction: HistoryDirection
+  asset: HistoryAsset
+}
+
+/**
+ * 내 내역 조회 조건. `page` 는 1부터.
+ *
+ * `ALL` 은 화면 전용 값이라 요청에서는 빼고 보낸다 — 서버에 "전체" 라는 필터를 보내는 것보다
+ * 조건을 생략하는 편이 계약이 단순하다.
+ */
+export type ChargeHistoryQuery = {
+  page: number
+  size: number
+  direction?: HistoryDirection
+  asset?: HistoryAsset
+  status?: ChargeStatus
+  /** 트랜잭션 해시·금액 부분 일치. 빈 문자열이면 보내지 않는다. */
+  keyword?: string
+}
+
+/**
+ * 충전 내역 한 쪽.
+ *
+ * 모양을 `BettingEventPage` 와 맞춘다 — 같은 저장소 안에서 목록 응답이 두 형태로 갈리면
+ * 화면마다 페이지 처리 코드가 달라진다. 요소는 `ChargeResult` 그대로다(백엔드가 신청·조회
+ * 응답을 같은 모양으로 맞춰 두었으므로 목록도 같은 요소를 담는 것이 자연스럽다).
+ *
+ * ⚠️ **아직 백엔드에 이 엔드포인트가 없다.** FE 가 제안하는 계약이고, `-205` 담당자와
+ * 맞춰야 한다 (S15P21A503-289 계획서 §4-1).
+ */
+export type ChargeHistoryPage = {
+  items: WalletHistoryRow[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+}

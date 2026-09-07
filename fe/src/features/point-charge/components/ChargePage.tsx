@@ -2,14 +2,13 @@ import { useId, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { useAuth, useWalletBinding, WalletBindingStatus } from '@/features/auth'
+import { ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
 import { checkAmount, formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import {
   CHARGE_AMOUNT_MAX,
   CHARGE_AMOUNT_MIN,
   CHARGE_AMOUNT_PRESETS,
 } from '@/features/point-charge/model/types'
-import { toChecksumAddress } from '@/features/wallet'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
@@ -19,7 +18,7 @@ const PRESET_SELECTED = `${PRESET_BUTTON} border-navy bg-navy text-n-0`
 const PRESET_IDLE = `${PRESET_BUTTON} border-n-400 bg-n-0 hover:bg-n-50`
 
 const START_BUTTON =
-  'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60'
+  'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
 
 const AMOUNT_INPUT =
   'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed'
@@ -44,20 +43,28 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
   // 빨갛게 떠 있으면 사용자가 뭔가 잘못한 것처럼 보인다.
   const [isDirty, setIsDirty] = useState(false)
 
-  // 아래 지갑 카드(WalletBindingStatus)와 같은 훅을 쓴다. 인스턴스는 둘이지만 같은
+  // 옆 지갑 카드(ConnectedWalletCard)와 같은 훅을 쓴다. 인스턴스는 여럿이지만 같은
   // accountsChanged 이벤트에서 파생되므로 두 표시가 갈라지지 않는다.
   const { binding } = useWalletBinding(boundAddress)
 
   const check = checkAmount(input)
   const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
-  const boundLabel = toChecksumAddress(boundAddress)
+
+  /*
+    다른 지갑이 물려 있으면 진행시키지 않는다. 남의 지갑 코인으로 내 포인트를 채우는 것을
+    막는 것이 이 확인의 목적이라, 경고만 띄우고 통과시키면 확인하는 시늉만 하는 셈이다.
+
+    연결이 아예 없는 상태(DISCONNECTED)는 막지 않는다 — 지갑을 안 연 사람과 남의 지갑을 연
+    사람은 다르다. 확인 화면이 제출 직전에 MATCHED 를 한 번 더 요구한다.
+  */
+  const isMismatched = binding?.kind === 'MISMATCHED'
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
     setIsDirty(true)
 
     // 버튼이 disabled 라도 Enter 로 submit 될 수 있어 여기서 한 번 더 본다.
-    if (check.kind !== 'VALID') return
+    if (check.kind !== 'VALID' || isMismatched) return
 
     // 금액을 쿼리로 넘긴다. 라우터 state 는 새로고침에서 사라져 확인 화면이 금액을
     // 모르는 상태가 된다. 금액은 비밀이 아니고, 확인 화면과 서버가 다시 검증한다.
@@ -66,7 +73,8 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
   }
 
   return (
-    <section className="max-w-read space-y-6" aria-labelledby="charge-heading">
+    // 읽는 글 폭(720)이 아니라 콘텐츠 폭(1200)이다 — 카드 두 장을 나란히 놓는다.
+    <section className="max-w-content space-y-6" aria-labelledby="charge-heading">
       <div>
         <h1 className="text-h1" id="charge-heading">
           포인트 충전
@@ -81,99 +89,88 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
         <p className="mt-1 text-body-sm text-n-400">※ 가상 결제입니다. 실제로 청구되지 않습니다.</p>
       </div>
 
-      <form className={CARD} onSubmit={handleSubmit}>
-        <h2 className="text-h4">충전 금액</h2>
+      {/*
+        금액이 주 작업이라 넓은 쪽(2칸)에 두고, 지갑 확인은 옆(1칸)에 붙인다. 아래에 있으면
+        충전 버튼을 누르는 동안 시야에서 벗어난다 — 확인해야 할 값이 확인할 시점에 안 보인다.
+      */}
+      <div className="grid grid-cols-3 gap-6">
+        <form className={`${CARD} col-span-2`} onSubmit={handleSubmit}>
+          <h2 className="text-h4">충전 금액</h2>
 
-        {/* 프리셋은 입력창을 채운다. 값을 두 곳에 따로 담으면 어느 쪽이 충전되는지 모호해진다. */}
-        <div className="mt-3 flex flex-wrap gap-2">
-          {CHARGE_AMOUNT_PRESETS.map((preset) => (
-            <button
-              aria-pressed={input.trim() === preset}
-              className={input.trim() === preset ? PRESET_SELECTED : PRESET_IDLE}
-              key={preset}
-              onClick={() => {
-                setInput(preset)
-                setIsDirty(true)
-              }}
-              type="button"
-            >
-              {formatAmount(preset)} P
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-4">
-          <label className="block text-body-sm font-medium" htmlFor={inputId}>
-            직접 입력 (P)
-          </label>
-          <div className="mt-1">
-            <input
-              aria-describedby={reason === null ? undefined : errorId}
-              aria-invalid={reason === null ? undefined : true}
-              className={AMOUNT_INPUT}
-              id={inputId}
-              // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
-              // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
-              inputMode="numeric"
-              onChange={(event) => {
-                setInput(event.target.value)
-                setIsDirty(true)
-              }}
-              type="text"
-              value={input}
-            />
+          {/* 프리셋은 입력창을 채운다. 값을 두 곳에 따로 담으면 어느 쪽이 충전되는지 모호해진다. */}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {CHARGE_AMOUNT_PRESETS.map((preset) => (
+              <button
+                aria-pressed={input.trim() === preset}
+                className={input.trim() === preset ? PRESET_SELECTED : PRESET_IDLE}
+                key={preset}
+                onClick={() => {
+                  setInput(preset)
+                  setIsDirty(true)
+                }}
+                type="button"
+              >
+                {formatAmount(preset)} P
+              </button>
+            ))}
           </div>
-          {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
-          {reason === null ? (
-            <p className="mt-1 text-body-sm text-n-400">
-              {formatAmount(CHARGE_AMOUNT_MIN)} ~ {formatAmount(CHARGE_AMOUNT_MAX)} P
-            </p>
-          ) : (
-            <p className="mt-1 text-body-sm break-words text-failed" id={errorId} role="alert">
-              {reason}
-            </p>
-          )}
-        </div>
 
-        {/*
-          지급 지갑을 누르기 직전에 알린다. 아래 지갑 카드에도 같은 사실이 있지만, 버튼과
-          떨어져 있어 사용자가 안 보고 충전할 수 있다.
-
-          불일치여도 버튼을 막지 않는다 — 민팅은 서버가 등록 지갑으로 보내므로 브라우저
-          연결 상태와 무관하다. 막으면 "연결을 끊으면 통과되는" 앞뒤 안 맞는 규칙이 된다
-          (계획서 §3).
-        */}
-        {binding?.kind === 'MISMATCHED' ? (
-          <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
-            <p className="text-body-sm font-medium break-words text-failed">
-              지금 연결된 지갑이 아니라 등록 지갑으로 지급됩니다.
-            </p>
-            <p className="mt-1 font-mono text-body-sm break-all text-failed">{boundLabel}</p>
-            <p className="mt-2 text-body-sm break-words text-failed">
-              충전은 그대로 진행됩니다. 다만 지급된 포인트는 위 등록 지갑에서 확인해야 합니다.
-            </p>
+          <div className="mt-4">
+            <label className="block text-body-sm font-medium" htmlFor={inputId}>
+              직접 입력 (P)
+            </label>
+            <div className="mt-1">
+              <input
+                aria-describedby={reason === null ? undefined : errorId}
+                aria-invalid={reason === null ? undefined : true}
+                className={AMOUNT_INPUT}
+                id={inputId}
+                // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
+                // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
+                inputMode="numeric"
+                onChange={(event) => {
+                  setInput(event.target.value)
+                  setIsDirty(true)
+                }}
+                type="text"
+                value={input}
+              />
+            </div>
+            {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
+            {reason === null ? (
+              <p className="mt-1 text-body-sm text-n-400">
+                {formatAmount(CHARGE_AMOUNT_MIN)} ~ {formatAmount(CHARGE_AMOUNT_MAX)} P
+              </p>
+            ) : (
+              <p className="mt-1 text-body-sm break-words text-failed" id={errorId} role="alert">
+                {reason}
+              </p>
+            )}
           </div>
-        ) : (
-          <p className="mt-4 text-body-sm break-words text-n-400">
-            포인트는 등록 지갑으로 지급됩니다.{' '}
-            <span className="font-mono break-all">{boundLabel}</span>
-          </p>
-        )}
 
-        <button className={`${START_BUTTON} mt-4`} disabled={check.kind !== 'VALID'} type="submit">
-          {check.kind === 'VALID' ? `${formatAmount(check.amount)} P 충전하기` : '충전하기'}
-        </button>
-      </form>
+          {/*
+            버튼을 누르기 직전에 알린다. 옆 카드에도 같은 사실이 있지만, 금액을 채우고 나면
+            시선이 버튼에 가 있다.
+          */}
+          {isMismatched ? (
+            <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
+              <p className="text-body-sm font-medium break-words text-failed">
+                등록한 지갑과 다른 지갑이 연결되어 있어 충전할 수 없습니다.
+              </p>
+            </div>
+          ) : null}
 
-      <div className={CARD}>
-        <h2 className="text-h4">지급받을 지갑</h2>
-        <p className="mt-2 font-mono text-body-sm break-all">{boundLabel}</p>
-        <WalletBindingStatus boundAddress={boundAddress} />
-        {/* 지급 지갑 안내는 충전 버튼 위에 있다. 여기서는 연결에 관한 사실만 말한다. */}
-        <p className="mt-3 text-body-sm text-n-400">
-          지갑 주소는 가입할 때 확인된 값이며 변경할 수 없습니다. 지금 브라우저에 지갑을 연결하지
-          않아도 충전은 진행됩니다.
-        </p>
+          <button
+            className={`${START_BUTTON} mt-4`}
+            disabled={check.kind !== 'VALID' || isMismatched}
+            type="submit"
+          >
+            {check.kind === 'VALID' ? `${formatAmount(check.amount)} P 충전하기` : '충전하기'}
+          </button>
+        </form>
+
+        {/* 내 정보 화면과 같은 카드다. 두 화면이 확인시키는 것이 똑같다. */}
+        <ConnectedWalletCard boundAddress={boundAddress} switchAsAccent />
       </div>
     </section>
   )

@@ -2,12 +2,23 @@ import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
 import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
-import { parseChargeResult } from '@/features/point-charge/api/chargeApi'
-import type { ChargeRequest, ChargeResult } from '@/features/point-charge/model/types'
+import {
+  parseChargeHistoryPage,
+  parseChargeResult,
+  parseWalletHistoryRow,
+} from '@/features/point-charge/api/chargeApi'
+import type {
+  ChargeHistoryPage,
+  ChargeHistoryQuery,
+  ChargeRequest,
+  ChargeResult,
+  WalletHistoryRow,
+} from '@/features/point-charge/model/types'
 
 const REJECTED = MOCK_PAYMENT_RESULTS[1]
 const PAID = CHARGE_STATUSES[1]
 const COMPLETED = CHARGE_STATUSES[2]
+const FAILED = CHARGE_STATUSES[3]
 
 /** 백엔드 기본 문구와 같게 둔다. 화면이 목업에서만 다른 문구를 보면 검증이 헛돈다. */
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.'
@@ -72,6 +83,91 @@ const CONFIRM_AFTER = 3
 type MockRow = { result: ChargeResult; polls: number }
 const rows = new Map<string, MockRow>()
 
+/**
+ * 내역 화면 검증용 고정 데이터. 상태 세 가지가 한 화면에 보이게 둔다.
+ *
+ * 목업 저장소는 새로고침하면 비어서, 이것이 없으면 내 정보에 처음 들어온 사람에게 빈 목록만
+ * 보인다. 그러면 상태별 표시를 확인할 수 없다.
+ */
+const SEEDED_HISTORY: WalletHistoryRow[] = [
+  {
+    id: '9003',
+    direction: 'CHARGE',
+    asset: 'POINT',
+    status: COMPLETED,
+    amount: '50000',
+    createdAt: '2026-09-06T05:12:44.000Z',
+    chainId: 31337,
+    txHash: `0x${'c'.repeat(64)}`,
+    failReason: null,
+  },
+  {
+    id: '9002',
+    direction: 'CHARGE',
+    asset: 'POINT',
+    status: PAID,
+    amount: '10000',
+    createdAt: '2026-09-05T23:40:10.000Z',
+    chainId: 31337,
+    // 전송했는지 모르는 줄. 화면이 이것을 실패로 읽으면 안 된다.
+    txHash: null,
+    failReason: null,
+  },
+  {
+    id: '9001',
+    direction: 'CHARGE',
+    asset: 'POINT',
+    status: FAILED,
+    amount: '5000',
+    createdAt: '2026-09-05T11:02:03.000Z',
+    chainId: null,
+    txHash: null,
+    failReason: '모킹 결제가 거절되었습니다.',
+  },
+]
+
+const FILLER_BASE = Date.parse('2026-09-04T09:00:00.000Z')
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * 쪽 넘김을 눈으로 볼 수 있을 만큼의 평범한 줄.
+ *
+ * 위 세 줄은 각각 확인해야 할 경우(전송 여부 모름 · 거절)를 담고 있어 손으로 적었다. 이쪽은
+ * **개수만** 필요하다 — 세 줄뿐이면 한 쪽에 다 들어가서 5·10·20 개씩 보기가 서로 구분되지
+ * 않는다.
+ */
+const FILLER_HISTORY: WalletHistoryRow[] = Array.from({ length: 9 }, (_, index) => ({
+  id: String(8999 - index),
+  direction: 'CHARGE',
+  asset: 'POINT',
+  status: COMPLETED,
+  amount: String((index + 1) * 1000),
+  createdAt: new Date(FILLER_BASE - index * DAY_MS).toISOString(),
+  chainId: 31337,
+  txHash: `0x${String(index).repeat(64)}`,
+  failReason: null,
+}))
+
+/**
+ * 목업이 필터를 실제로 적용한다.
+ *
+ * 화면에서 조건을 골랐는데 목록이 그대로면 필터가 도는지 확인할 수 없다. 서버가 할 일을
+ * 흉내내되, **조건에 맞는 데이터가 없으면 빈 목록**이 되는 것도 그대로 재현한다 — 사용
+ * 내역과 마일리지가 지금 그 상태다.
+ */
+function matches(row: WalletHistoryRow, query: ChargeHistoryQuery): boolean {
+  if (query.direction !== undefined && row.direction !== query.direction) return false
+  if (query.asset !== undefined && row.asset !== query.asset) return false
+  if (query.status !== undefined && row.status !== query.status) return false
+
+  if (query.keyword !== undefined && query.keyword !== '') {
+    const haystack = `${row.amount} ${row.txHash ?? ''}`.toLowerCase()
+    if (!haystack.includes(query.keyword.toLowerCase())) return false
+  }
+
+  return true
+}
+
 export class MockChargeAdapter implements ChargeAdapter {
   async charge(request: ChargeRequest): Promise<ChargeResult> {
     await delay(LATENCY_MS)
@@ -110,6 +206,34 @@ export class MockChargeAdapter implements ChargeAdapter {
 
     rows.set(result.id, { result, polls: 0 })
     return result
+  }
+
+  /**
+   * 내 충전 내역.
+   *
+   * **이 세션에서 만든 줄에 미리 심은 예시를 앞에 붙인다.** 목업 저장소는 새로고침하면
+   * 비므로, 그것만 보여주면 처음 들어온 사람에게는 빈 목록이 된다. 상태 세 가지가 어떻게
+   * 보이는지 확인할 수 없어서 화면을 검증할 수 없다.
+   */
+  async getCharges(query: ChargeHistoryQuery, signal?: AbortSignal): Promise<ChargeHistoryPage> {
+    await delay(LATENCY_MS)
+    signal?.throwIfAborted()
+
+    const created = [...rows.values()].map((row) => parseWalletHistoryRow(row.result)).reverse()
+    const all = [...created, ...SEEDED_HISTORY, ...FILLER_HISTORY].filter((row) =>
+      matches(row, query),
+    )
+
+    const start = (query.page - 1) * query.size
+    const items = all.slice(start, start + query.size)
+
+    return parseChargeHistoryPage({
+      items,
+      page: query.page,
+      size: query.size,
+      totalElements: all.length,
+      totalPages: Math.max(1, Math.ceil(all.length / query.size)),
+    })
   }
 
   async getCharge(id: string, signal?: AbortSignal): Promise<ChargeResult> {

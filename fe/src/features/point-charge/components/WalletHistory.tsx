@@ -1,0 +1,525 @@
+import { Fragment, useEffect, useState } from 'react'
+import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared'
+
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
+import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
+import type {
+  ChargeHistoryQuery,
+  HistoryAsset,
+  HistoryDirection,
+  WalletHistoryRow,
+} from '@/features/point-charge/model/types'
+
+const FAILED = CHARGE_STATUSES[3]
+
+/** 한 쪽에 보여줄 줄 수. 첫 값이 기본이다. */
+const PAGE_SIZES = [5, 10, 20] as const
+
+/** 쪽 번호 버튼은 현재 쪽 둘레로 이만큼만 그린다. 쪽이 늘어도 줄이 넘치지 않는다. */
+const MAX_PAGE_BUTTONS = 5
+
+/** 화면 전용 "전체". 요청에서는 조건을 아예 빼고 보낸다. */
+const ALL = 'ALL'
+type Or<T extends string> = T | typeof ALL
+
+const DIRECTION_LABELS: Record<HistoryDirection, string> = {
+  CHARGE: '충전',
+  SPEND: '사용',
+}
+
+const ASSET_LABELS: Record<HistoryAsset, string> = {
+  POINT: '포인트',
+  MILEAGE: '마일리지',
+}
+
+const ASSET_UNITS: Record<HistoryAsset, string> = {
+  POINT: 'P',
+  MILEAGE: 'M',
+}
+
+/**
+ * 상태 표시.
+ *
+ * **`PAID` 는 "처리 중" 이다.** 결제는 끝났고 민팅 확정을 기다리는 상태이며 잔액은 아직 늘지
+ * 않았다. 여기서 "완료" 라고 쓰면 사용자가 지갑에 없는 포인트를 있다고 읽는다.
+ */
+const STATUS_LABELS: Record<ChargeStatus, string> = {
+  REQUESTED: '접수됨',
+  PAID: '처리 중',
+  COMPLETED: '완료',
+  FAILED: '실패',
+}
+
+const STATUS_TONES: Record<ChargeStatus, string> = {
+  REQUESTED: 'text-n-400',
+  PAID: 'text-pending',
+  COMPLETED: 'text-success',
+  FAILED: 'text-failed',
+}
+
+const SELECT =
+  'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/**
+ * 표 한 행 — **높이를 값으로 고정한다.**
+ *
+ * 여백(`py-*`)으로 띄우면 내용에 따라 키가 흔들린다. 더보기 버튼이 있는 행은 버튼 여백만큼
+ * 커지고 트랜잭션이 없는 행은 그대로라, 실제로 79px 과 71px 이 섞여 나왔다. 눈이 세로로
+ * 훑는 표에서 이 8px 이 줄을 어긋나 보이게 한다.
+ */
+const ROW = 'h-20 border-b border-n-100 last:border-b-0'
+
+/** 펼친 줄. 아래 해시 줄이 경계를 이어받으므로 여기서는 긋지 않는다. */
+const ROW_OPEN = 'h-20'
+
+/**
+ * 표 한 칸.
+ *
+ * **모든 칸이 한 줄이다.** 줄바꿈이 생기면 고정 높이를 넘겨 행이 다시 늘어난다. 열 너비를
+ * 넘기는 글자는 말줄임으로 자른다 (`truncate`).
+ */
+const CELL = 'truncate'
+
+/** 트랜잭션 해시를 접었을 때 남길 길이. `0x` + 앞 네 자리. */
+const TX_HEAD = 6
+
+/** 쪽 이동 버튼. 현재 쪽만 primary(navy 면)로 뒤집는다. */
+const PAGE_BUTTON =
+  'min-w-8 rounded-md border px-3 py-2 text-body-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
+
+const PAGE_BUTTON_IDLE = 'border-n-400 bg-n-0 text-navy hover:bg-n-50'
+
+const PAGE_BUTTON_CURRENT = 'border-navy bg-navy text-n-0'
+
+/**
+ * 서버가 준 ISO 문자열을 표시용으로 바꾼다.
+ *
+ * `Intl` 로만 다룬다 — 날짜 라이브러리를 팀 합의 없이 들이지 않는다. 값이 이상하면 원본을
+ * 보여준다. 시각을 못 읽었다고 내역 전체를 죽이는 것보다 낫다.
+ */
+function formatMoment(value: string | undefined): string {
+  if (value === undefined) return '-'
+
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) return value
+
+  return new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }).format(
+    parsed,
+  )
+}
+
+/**
+ * 현재 쪽 둘레의 쪽 번호.
+ *
+ * 끝쪽에서도 버튼 수가 줄지 않게 시작점을 당긴다 — 마지막 쪽에 가면 번호가 하나만 남는
+ * 모양이 되지 않는다.
+ */
+function visiblePages(current: number, total: number): number[] {
+  const start = Math.max(1, Math.min(current - 2, total - MAX_PAGE_BUTTONS + 1))
+  const end = Math.min(total, start + MAX_PAGE_BUTTONS - 1)
+
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index)
+}
+
+export default function WalletHistory() {
+  const [direction, setDirection] = useState<Or<HistoryDirection>>(ALL)
+  const [asset, setAsset] = useState<Or<HistoryAsset>>(ALL)
+  const [status, setStatus] = useState<Or<ChargeStatus>>(ALL)
+  const [keyword, setKeyword] = useState('')
+  /** 입력할 때마다 조회하지 않는다. 검색 버튼(또는 Enter)이 이 값을 올린다. */
+  const [appliedKeyword, setAppliedKeyword] = useState('')
+
+  const [rows, setRows] = useState<WalletHistoryRow[] | null>(null)
+  const [totalPages, setTotalPages] = useState(1)
+  const [pageNumber, setPageNumber] = useState(1)
+  const [pageSize, setPageSize] = useState<number>(PAGE_SIZES[0])
+  const [error, setError] = useState<ErrorView | null>(null)
+  // 재시도 트리거. 같은 값으로 setState 하면 effect 가 다시 돌지 않는다.
+  const [retryCount, setRetryCount] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void retryCount
+
+    const query: ChargeHistoryQuery = {
+      page: pageNumber,
+      size: pageSize,
+      ...(direction === ALL ? {} : { direction }),
+      ...(asset === ALL ? {} : { asset }),
+      ...(status === ALL ? {} : { status }),
+      ...(appliedKeyword === '' ? {} : { keyword: appliedKeyword }),
+    }
+
+    void chargeAdapter
+      .getCharges(query, controller.signal)
+      .then((value) => {
+        if (controller.signal.aborted) return
+        setRows(value.items)
+        setTotalPages(value.totalPages)
+        setError(null)
+      })
+      .catch((cause: unknown) => {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return
+        setError(toErrorView(cause, '내역을 불러오지 못했습니다.'))
+      })
+
+    return () => controller.abort()
+  }, [pageNumber, pageSize, direction, asset, status, appliedKeyword, retryCount])
+
+  // 조건이 바뀌면 1쪽부터 다시 본다. 3쪽을 보다 조건을 좁히면 빈 쪽에 남는다.
+  // 개수 변경도 같다 — 5개씩 3쪽을 보다 20개씩으로 바꾸면 3쪽이 비어 있다.
+  const changeFilter = (apply: () => void) => {
+    apply()
+    setPageNumber(1)
+  }
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="text-body-sm">
+          <span className="block text-n-400">구분</span>
+          <select
+            className={`${SELECT} mt-1`}
+            onChange={(event) => {
+              changeFilter(() => {
+                setDirection(event.target.value as Or<HistoryDirection>)
+              })
+            }}
+            value={direction}
+          >
+            <option value={ALL}>전체</option>
+            <option value="CHARGE">충전</option>
+            <option value="SPEND">사용</option>
+          </select>
+        </label>
+
+        <label className="text-body-sm">
+          <span className="block text-n-400">P/M</span>
+          <select
+            className={`${SELECT} mt-1`}
+            onChange={(event) => {
+              changeFilter(() => {
+                setAsset(event.target.value as Or<HistoryAsset>)
+              })
+            }}
+            value={asset}
+          >
+            <option value={ALL}>전체</option>
+            <option value="POINT">포인트</option>
+            <option value="MILEAGE">마일리지</option>
+          </select>
+        </label>
+
+        <label className="text-body-sm">
+          <span className="block text-n-400">상태</span>
+          <select
+            className={`${SELECT} mt-1`}
+            onChange={(event) => {
+              changeFilter(() => {
+                setStatus(event.target.value as Or<ChargeStatus>)
+              })
+            }}
+            value={status}
+          >
+            <option value={ALL}>전체</option>
+            {CHARGE_STATUSES.map((value) => (
+              <option key={value} value={value}>
+                {STATUS_LABELS[value]}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="text-body-sm">
+          <span className="block text-n-400">검색 (금액·트랜잭션)</span>
+          <input
+            className={`${SELECT} mt-1`}
+            onChange={(event) => {
+              setKeyword(event.target.value)
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return
+              changeFilter(() => {
+                setAppliedKeyword(keyword.trim())
+              })
+            }}
+            placeholder="10000 또는 0xabc"
+            type="search"
+            value={keyword}
+          />
+        </label>
+
+        <button
+          className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium hover:bg-n-50"
+          onClick={() => {
+            changeFilter(() => {
+              setAppliedKeyword(keyword.trim())
+            })
+          }}
+          type="button"
+        >
+          검색
+        </button>
+      </div>
+
+      <div className="mt-4">
+        <HistoryBody
+          asset={asset}
+          /*
+            쪽이 하나뿐이면 비교 대상이 없다. 세 줄짜리 결과를 다섯 줄로 부풀리면 없는
+            데이터가 있는 것처럼 보이기만 한다.
+          */
+          blankRows={totalPages > 1 && rows !== null ? pageSize - rows.length : 0}
+          direction={direction}
+          error={error}
+          onRetry={() => {
+            setError(null)
+            setRetryCount((value) => value + 1)
+          }}
+          rows={rows}
+        />
+      </div>
+
+      {/*
+        쪽이 하나뿐이어도 이 줄은 남긴다. 개수 선택이 여기 있어서, 5개만 보이는 화면에서
+        20개씩으로 넓힐 방법이 사라지면 안 된다.
+      */}
+      <div className="mt-4 flex items-center gap-3">
+        {/* 양옆을 같은 비율로 늘려 가운데 쪽 번호를 표 한가운데에 둔다. */}
+        <div className="flex-1" />
+
+        <nav aria-label="쪽 이동" className="flex items-center gap-1">
+          <button
+            aria-label="이전 쪽"
+            className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
+            disabled={pageNumber <= 1}
+            onClick={() => {
+              setPageNumber((value) => value - 1)
+            }}
+            type="button"
+          >
+            ‹
+          </button>
+
+          {visiblePages(pageNumber, totalPages).map((page) => (
+            <button
+              // 스크린리더는 색을 못 읽는다. 현재 쪽을 aria 로도 말한다.
+              aria-current={page === pageNumber ? 'page' : undefined}
+              className={`${PAGE_BUTTON} tabular-nums ${
+                page === pageNumber ? PAGE_BUTTON_CURRENT : PAGE_BUTTON_IDLE
+              }`}
+              key={page}
+              onClick={() => {
+                setPageNumber(page)
+              }}
+              type="button"
+            >
+              {page}
+            </button>
+          ))}
+
+          <button
+            aria-label="다음 쪽"
+            className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
+            disabled={pageNumber >= totalPages}
+            onClick={() => {
+              setPageNumber((value) => value + 1)
+            }}
+            type="button"
+          >
+            ›
+          </button>
+        </nav>
+
+        <div className="flex-1 text-right">
+          <label>
+            <span className="sr-only">한 쪽에 보여줄 개수</span>
+            <select
+              className="rounded-md border border-n-400 bg-n-0 px-2 py-1 text-body-sm text-n-400 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              onChange={(event) => {
+                changeFilter(() => {
+                  setPageSize(Number(event.target.value))
+                })
+              }}
+              value={pageSize}
+            >
+              {PAGE_SIZES.map((size) => (
+                <option key={size} value={size}>
+                  {size}개씩 보기
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+type HistoryBodyProps = {
+  rows: WalletHistoryRow[] | null
+  error: ErrorView | null
+  onRetry: () => void
+  direction: Or<HistoryDirection>
+  asset: Or<HistoryAsset>
+  /** 마지막 쪽을 앞쪽과 같은 키로 맞추기 위해 덧댈 빈 줄 수. */
+  blankRows: number
+}
+
+function HistoryBody({ rows, error, onRetry, direction, asset, blankRows }: HistoryBodyProps) {
+  /*
+    펼친 줄은 하나만 둔다. 여럿이 동시에 열리면 표가 얼마나 길어질지 예측이 안 된다.
+    쪽을 넘기면 이 id 를 가진 줄이 사라지므로 따로 닫지 않아도 닫힌다.
+  */
+  const [openId, setOpenId] = useState<string | null>(null)
+
+  if (error !== null) {
+    return (
+      <div className="rounded-md border border-failed bg-failed-bg p-4" role="alert">
+        <p className="text-body-sm break-words text-failed">{error.message}</p>
+        {error.requestId === undefined ? null : (
+          <p className="mt-1 text-body-sm break-all text-failed">오류 번호: {error.requestId}</p>
+        )}
+        <button
+          className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed hover:bg-n-50"
+          onClick={onRetry}
+          type="button"
+        >
+          다시 시도
+        </button>
+      </div>
+    )
+  }
+
+  if (rows === null) {
+    return <p className="py-8 text-center text-body-sm text-n-400">불러오는 중…</p>
+  }
+
+  if (rows.length === 0) {
+    /*
+      빈 결과의 이유가 두 가지다. 아직 해당 내역이 없는 것과, 그 축을 백엔드가 아예 만들지
+      못하는 것. 뒤쪽은 기다려도 채워지지 않으므로 구분해서 알린다 — 사용 내역은 조회 API 가
+      없고, 마일리지는 ADR-0008 이 차감 원장을 두지 않기로 했다.
+    */
+    const notReady = direction === 'SPEND' || asset === 'MILEAGE'
+
+    return (
+      <p className="py-8 text-center text-body-sm text-n-400">
+        {notReady
+          ? '사용 내역과 마일리지 내역은 준비 중입니다. 지금은 포인트 충전 내역만 볼 수 있습니다.'
+          : '조건에 맞는 내역이 없습니다.'}
+      </p>
+    )
+  }
+
+  return (
+    // 표가 좁은 화면에서 잘리지 않게 가로 스크롤을 이 안에 가둔다.
+    <div className="overflow-x-auto">
+      {/*
+        table-fixed 다. 기본값(auto)은 **그 쪽에 실린 내용으로** 열 너비를 다시 잰다 — 실패
+        사유가 있는 쪽에서 상태 열이 215px 이었다가 없는 쪽에서 70px 이 되는 식으로, 쪽을
+        넘길 때마다 표가 통째로 흔들렸다. 너비를 아래 colgroup 이 정하면 어느 쪽이든 같다.
+      */}
+      <table className="w-full table-fixed text-body-sm">
+        <colgroup>
+          <col className="w-1/12" />
+          <col className="w-3/12" />
+          <col className="w-1/12" />
+          <col className="w-2/12" />
+          <col className="w-3/12" />
+          <col className="w-2/12" />
+        </colgroup>
+        <thead>
+          <tr className="border-b border-n-100 text-left text-n-400">
+            <th className="py-3 font-medium whitespace-nowrap">구분</th>
+            <th className="py-3 font-medium whitespace-nowrap">일시</th>
+            <th className="py-3 font-medium whitespace-nowrap">P/M</th>
+            <th className="py-3 font-medium whitespace-nowrap">금액</th>
+            <th className="py-3 font-medium whitespace-nowrap">상태</th>
+            <th className="py-3 font-medium whitespace-nowrap">트랜잭션</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const isOpen = openId === row.id
+
+            return (
+              <Fragment key={row.id}>
+                <tr className={isOpen ? ROW_OPEN : ROW}>
+                  <td className={CELL}>{DIRECTION_LABELS[row.direction]}</td>
+                  <td className={CELL}>{formatMoment(row.createdAt)}</td>
+                  <td className={CELL}>{ASSET_LABELS[row.asset]}</td>
+                  <td className={`${CELL} tabular-nums`}>
+                    {formatAmount(row.amount)} {ASSET_UNITS[row.asset]}
+                  </td>
+                  <td className={`${CELL} ${STATUS_TONES[row.status]}`}>
+                    {/* 색만으로 상태를 전달하지 않는다 — 문구가 상태를 말한다. */}
+                    {STATUS_LABELS[row.status]}
+                    {/*
+                      사유를 아랫줄에 깔면 실패한 줄만 키가 커진다. 같은 줄에 이어 붙이고,
+                      열 너비를 넘기면 말줄임으로 잘라 행 높이를 지킨다.
+                    */}
+                    {row.status === FAILED && row.failReason !== null ? (
+                      <span className="text-n-400"> · {row.failReason}</span>
+                    ) : null}
+                  </td>
+                  <td className={CELL}>
+                    {/*
+                      txHash 가 없다고 실패로 읽지 않는다 — "안 보냈다" 가 아니라 "보냈는지
+                      모른다" 다(백엔드 DTO). 그래서 빈 칸으로만 둔다.
+                    */}
+                    {row.txHash === null ? (
+                      <span className="text-n-400">-</span>
+                    ) : (
+                      <button
+                        aria-expanded={isOpen}
+                        // 한 쪽에 여러 개다. "더보기" 만으로는 무엇을 펴는지 읽히지 않는다.
+                        aria-label={isOpen ? '트랜잭션 해시 접기' : '트랜잭션 해시 전체 보기'}
+                        className="inline-flex items-center gap-2 rounded-md px-2 py-1 text-body-sm outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+                        onClick={() => {
+                          setOpenId(isOpen ? null : row.id)
+                        }}
+                        type="button"
+                      >
+                        <span className="font-mono">{row.txHash.slice(0, TX_HEAD)}…</span>
+                        <span className="font-medium text-navy underline">
+                          {isOpen ? '접기' : '더보기'}
+                        </span>
+                      </button>
+                    )}
+                  </td>
+                </tr>
+
+                {/*
+                  펼친 내용은 **아래 줄**에 담는다. 같은 칸에서 늘리면 그 줄만 키가 커져
+                  고정 높이가 깨지고, 66자가 좁은 열에 들어가 우겨넣어진다.
+                */}
+                {isOpen && row.txHash !== null ? (
+                  <tr className="border-b border-n-100">
+                    <td className="pb-6 text-n-400" colSpan={2}>
+                      트랜잭션 해시
+                    </td>
+                    <td className="pb-6 font-mono break-all" colSpan={4}>
+                      {row.txHash}
+                    </td>
+                  </tr>
+                ) : null}
+              </Fragment>
+            )
+          })}
+
+          {/*
+            마지막 쪽은 줄이 모자라 표가 짧아진다 — 447px 이던 카드가 207px 이 되면서 아래
+            쪽 버튼이 위로 튀어 올랐다. 빈 줄로 자리를 채워 어느 쪽이든 키가 같게 한다.
+          */}
+          {Array.from({ length: blankRows }, (_, index) => (
+            <tr aria-hidden="true" className={ROW} key={`blank-${String(index)}`}>
+              <td colSpan={6} />
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
