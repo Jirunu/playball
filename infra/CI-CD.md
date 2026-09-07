@@ -230,16 +230,19 @@ parameter로 만들지 않는다. 일반 Pipeline에서는 같은 이름의 para
 다른 파트 Job은 병렬 실행할 수 있다. 이전 실행을 취소하는 `abortPrevious`는 사용하지 않는다.
 단, Jenkins의 큐 이벤트 병합이나 webhook 전달 자체까지 보장하는 설정은 아니다.
 
-`Resolve Commit`은 `currentBuild.getBuildCauses`의 GitLab 원본 이벤트 데이터를 사용한다.
-환경변수나 수동 파라미터로 webhook SHA를 덮어쓰지 않는다.
+`Resolve Commit`은 `currentBuild.getBuildCauses`로 실행 원인만 확인하고 플러그인이 제공한
+환경변수를 명시적으로 읽는다. Cause JSON의 `data` 존재를 가정하지 않는다.
+Job 파라미터/전역 환경변수에 `gitlab*` 값을 수동으로 주입하지 않는다. 수동 SHA 파라미터는 webhook을 덮어쓰지 않는다.
 
 | 실행 | SHA 출처 | 자동 dev CD |
 |---|---|---|
-| Push | GitLab cause `data.after` (`gitlabAfter`에 해당) | develop의 FE/BE 검증 성공·변경 감지 시 |
-| MR | GitLab cause `data.lastCommit` (`gitlabMergeRequestLastCommit`에 해당) | 없음 |
+| Push | `env.gitlabAfter` | develop의 FE/BE 검증 성공·변경 감지 시 |
+| MR | `env.gitlabMergeRequestLastCommit` | 없음 |
 | 수동 | `CI_COMMIT_SHA` 파라미터 | 없음 |
 
 이 Job의 checkout 저장소와 상태 보고 대상은 GitLab 프로젝트 `1444105`로 제한한다.
+이벤트 출처는 `gitlabSourceRepoHttpUrl`(없으면 `gitlabSourceRepoURL`)을 저장소의 명시적 허용 URL과 비교한다.
+값이 없거나 다른 저장소이면 실패한다. 전체 URL/환경변수는 로그에 출력하지 않는다.
 다른 프로젝트의 fork MR, tag 이벤트, 원인을 알 수 없는 자동 실행은 거부한다.
 SHA가 없거나 40자리 hexadecimal이 아니거나 전부 0이면 검증 전에 실패한다.
 커밋을 가져올 수 없거나 checkout HEAD가 요청 SHA와 다르더라도 실패하며,

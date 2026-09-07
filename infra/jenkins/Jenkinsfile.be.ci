@@ -17,20 +17,24 @@ pipeline {
       env.CI_IS_PUSH = 'false'
       env.CI_SOURCE_BRANCH = ''
       if (hooks.size() == 1) {
-        def event = hooks[0].data
-        // 이 Job의 SCM과 상태 보고 대상은 동일 프로젝트로 제한한다. Fork MR은 지원하지 않는다.
-        if (event.sourceProjectId?.toString() != '1444105') {
-          error('CI only accepts events from GitLab project 1444105.')
+        // Cause JSON may contain only _class and shortDescription. Read plugin variables explicitly.
+        def sourceUrl = env.gitlabSourceRepoHttpUrl?.trim() ?: env.gitlabSourceRepoURL?.trim()
+        if (!(sourceUrl in [
+          'https://lab.ssafy.com/s15-blockchain-pred-sub1/S15P21A503.git',
+          'https://lab.ssafy.com/s15-blockchain-pred-sub1/S15P21A503',
+          'git@lab.ssafy.com:s15-blockchain-pred-sub1/S15P21A503.git',
+        ])) {
+          error('Missing or unsupported GitLab source repository; fork events are not accepted.')
         }
-        if (event.actionType == 'PUSH') {
-          requestedCommit = event.after
+        if (env.gitlabActionType == 'PUSH') {
+          requestedCommit = env.gitlabAfter
           env.CI_IS_PUSH = 'true'
-        } else if (event.actionType == 'MERGE') {
-          requestedCommit = event.lastCommit
+        } else if (env.gitlabActionType == 'MERGE') {
+          requestedCommit = env.gitlabMergeRequestLastCommit
         } else {
-          error('Unsupported GitLab event. Only push and merge request events are allowed.')
+          error('Missing or unsupported GitLab event. Only push and merge request events are allowed.')
         }
-        env.CI_SOURCE_BRANCH = event.sourceBranch ?: event.branch ?: ''
+        env.CI_SOURCE_BRANCH = env.gitlabSourceBranch ?: env.gitlabBranch ?: ''
       } else if (hooks.isEmpty() && manual) {
         requestedCommit = params.CI_COMMIT_SHA
       } else {
