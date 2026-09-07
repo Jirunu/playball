@@ -2,12 +2,18 @@ import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
 import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
-import { parseChargeResult } from '@/features/point-charge/api/chargeApi'
-import type { ChargeRequest, ChargeResult } from '@/features/point-charge/model/types'
+import { parseChargeHistoryPage, parseChargeResult } from '@/features/point-charge/api/chargeApi'
+import type {
+  ChargeHistoryPage,
+  ChargeHistoryQuery,
+  ChargeRequest,
+  ChargeResult,
+} from '@/features/point-charge/model/types'
 
 const REJECTED = MOCK_PAYMENT_RESULTS[1]
 const PAID = CHARGE_STATUSES[1]
 const COMPLETED = CHARGE_STATUSES[2]
+const FAILED = CHARGE_STATUSES[3]
 
 /** 백엔드 기본 문구와 같게 둔다. 화면이 목업에서만 다른 문구를 보면 검증이 헛돈다. */
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.'
@@ -72,6 +78,43 @@ const CONFIRM_AFTER = 3
 type MockRow = { result: ChargeResult; polls: number }
 const rows = new Map<string, MockRow>()
 
+/**
+ * 내역 화면 검증용 고정 데이터. 상태 세 가지가 한 화면에 보이게 둔다.
+ *
+ * 목업 저장소는 새로고침하면 비어서, 이것이 없으면 내 정보에 처음 들어온 사람에게 빈 목록만
+ * 보인다. 그러면 상태별 표시를 확인할 수 없다.
+ */
+const SEEDED_HISTORY: ChargeResult[] = [
+  {
+    id: '9003',
+    status: COMPLETED,
+    amount: '50000',
+    createdAt: '2026-09-06T05:12:44.000Z',
+    chainId: 31337,
+    txHash: `0x${'c'.repeat(64)}`,
+    failReason: null,
+  },
+  {
+    id: '9002',
+    status: PAID,
+    amount: '10000',
+    createdAt: '2026-09-05T23:40:10.000Z',
+    chainId: 31337,
+    // 전송했는지 모르는 줄. 화면이 이것을 실패로 읽으면 안 된다.
+    txHash: null,
+    failReason: null,
+  },
+  {
+    id: '9001',
+    status: FAILED,
+    amount: '5000',
+    createdAt: '2026-09-05T11:02:03.000Z',
+    chainId: null,
+    txHash: null,
+    failReason: '모킹 결제가 거절되었습니다.',
+  },
+]
+
 export class MockChargeAdapter implements ChargeAdapter {
   async charge(request: ChargeRequest): Promise<ChargeResult> {
     await delay(LATENCY_MS)
@@ -110,6 +153,32 @@ export class MockChargeAdapter implements ChargeAdapter {
 
     rows.set(result.id, { result, polls: 0 })
     return result
+  }
+
+  /**
+   * 내 충전 내역.
+   *
+   * **이 세션에서 만든 줄에 미리 심은 예시를 앞에 붙인다.** 목업 저장소는 새로고침하면
+   * 비므로, 그것만 보여주면 처음 들어온 사람에게는 빈 목록이 된다. 상태 세 가지가 어떻게
+   * 보이는지 확인할 수 없어서 화면을 검증할 수 없다.
+   */
+  async getCharges(query: ChargeHistoryQuery, signal?: AbortSignal): Promise<ChargeHistoryPage> {
+    await delay(LATENCY_MS)
+    signal?.throwIfAborted()
+
+    const created = [...rows.values()].map((row) => row.result).reverse()
+    const all = [...created, ...SEEDED_HISTORY]
+
+    const start = (query.page - 1) * query.size
+    const items = all.slice(start, start + query.size)
+
+    return parseChargeHistoryPage({
+      items,
+      page: query.page,
+      size: query.size,
+      totalElements: all.length,
+      totalPages: Math.max(1, Math.ceil(all.length / query.size)),
+    })
   }
 
   async getCharge(id: string, signal?: AbortSignal): Promise<ChargeResult> {

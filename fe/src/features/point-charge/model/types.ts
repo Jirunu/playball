@@ -63,3 +63,27 @@ export type ChargeResult = {
   txHash: string | null
   failReason: string | null
 }
+
+/** 내 충전 내역 조회 조건. `page` 는 1부터. */
+export type ChargeHistoryQuery = {
+  page: number
+  size: number
+}
+
+/**
+ * 충전 내역 한 쪽.
+ *
+ * 모양을 `BettingEventPage` 와 맞춘다 — 같은 저장소 안에서 목록 응답이 두 형태로 갈리면
+ * 화면마다 페이지 처리 코드가 달라진다. 요소는 `ChargeResult` 그대로다(백엔드가 신청·조회
+ * 응답을 같은 모양으로 맞춰 두었으므로 목록도 같은 요소를 담는 것이 자연스럽다).
+ *
+ * ⚠️ **아직 백엔드에 이 엔드포인트가 없다.** FE 가 제안하는 계약이고, `-205` 담당자와
+ * 맞춰야 한다 (S15P21A503-289 계획서 §4-1).
+ */
+export type ChargeHistoryPage = {
+  items: ChargeResult[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+}

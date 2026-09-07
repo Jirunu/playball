@@ -1,4 +1,9 @@
-import type { ChargeRequest, ChargeResult } from '@/features/point-charge/model/types'
+import type {
+  ChargeHistoryPage,
+  ChargeHistoryQuery,
+  ChargeRequest,
+  ChargeResult,
+} from '@/features/point-charge/model/types'
 
 /**
  * 화면이 호출하는 유일한 충전 경계.
@@ -14,4 +19,6 @@ export interface ChargeAdapter {
   charge(request: ChargeRequest): Promise<ChargeResult>
   /** 확정 여부 확인. 조회라서 AbortSignal 을 받는다 (S15P21A503-288). */
   getCharge(id: string, signal?: AbortSignal): Promise<ChargeResult>
+  /** 내 충전 내역. 조회라서 AbortSignal 을 받는다 (S15P21A503-289). */
+  getCharges(query: ChargeHistoryQuery, signal?: AbortSignal): Promise<ChargeHistoryPage>
 }
