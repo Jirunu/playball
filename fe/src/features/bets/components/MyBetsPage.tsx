@@ -352,6 +352,19 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
           <dt className="text-n-400">내 베팅액</dt>
           <dd className="mt-1 tabular-nums">{formatPoint(bet.amount)} P</dd>
         </div>
+        {/*
+          적립 마일리지 (S15P21A503-338).
+
+          **`null` 이면 칸을 그리지 않는다.** 적중자 0명·경기 취소는 원금이 전액 환불되어
+          적립 자체가 없다(S15P21A503-291). `0 M` 로 쓰면 "적립됐는데 0" 으로 읽힌다.
+          미적중(`NO_PAYOUT`)에는 값이 있다 — 그게 이 칸이 있는 이유다.
+        */}
+        {bet.mileageAmount === null ? null : (
+          <div>
+            <dt className="text-n-400">적립 마일리지</dt>
+            <dd className="mt-1 tabular-nums">{formatPoint(bet.mileageAmount)} M</dd>
+          </div>
+        )}
       </dl>
 
       <p className="mt-4 text-body-sm text-n-500">{settlementMessage(bet.settlementType)}</p>
