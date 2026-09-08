@@ -317,6 +317,13 @@ model Bet {
   mileageGrant MileageGrant?
 
   // 1인 1이벤트 1회 — 접수 시점에 걸린다 (컨트랙트 체크와 이중 방어)
+  //
+  // 이 제약은 **상태를 보지 않는다.** 그래서 거절(REJECTED)·환불된 건도 자리를 차지하는데,
+  // 체인은 성사된 베팅만 참가로 치므로 그대로 두면 DB 가 온체인보다 엄격해진다.
+  // 접수 경로가 그 행을 **제자리에서 재활용**해 메운다 — 논스·서명·만료·금액·선택지를
+  // 새 값으로 덮고 QUEUED 로 되돌린다(`modules/bets/bets.service.ts` 의
+  // insertOrRecycleBet, S15P21A503-315). 조건부 유니크("거절된 건 제외")를 Prisma 가
+  // 표현하지 못해 선택한 길이고, 제약 자체는 그대로다.
   @@unique([eventId, walletAddress])
   // 계정당 논스 1회 — 인덱서의 **유일한 조회 열쇠**를 유일하게 유지한다 (S15P21A503-185).
   //
@@ -331,6 +338,11 @@ model Bet {
   // 온체인 규칙과 같은 제약이다 — PredictionMarket 의 비트맵 논스는 계정당 한 번만 쓰이고
   // (`isNonceUsed`), 두 번째는 NONCE_ALREADY_USED 로 거절된다. DB 가 체인과 다른 말을
   // 하지 않게 맞춘다. -189 가 탐지(take: 2)만 하고 예방을 이 티켓에 넘겼다.
+  //
+  // ⚠️ 거절 건 재활용(-315)은 이 쌍을 덮어써서 **옛 논스를 풀어 준다.** 제약이 지키려는
+  // 것(같은 열쇠의 행이 동시에 둘일 수 없다)은 그대로지만, "과거에 쓴 값" 의 기록은
+  // 아니게 됐다. 만료 거절은 논스를 소비하지 않으므로(컨트랙트가 논스 검사 앞에서
+  // 거절한다) 풀린 값이 체인에서 이미 소비된 경우는 온체인 레이스에서만 생긴다.
   @@unique([walletAddress, nonce])
   @@unique([chainId, txHash, logIndex])
   // 대기열 조회: eventId + status=QUEUED + batchId IS NULL

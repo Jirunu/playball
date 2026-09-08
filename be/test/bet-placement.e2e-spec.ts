@@ -10,9 +10,12 @@ import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
 import { ERROR_CODES } from '../src/common/errors/codes';
 import { PrismaService } from '../src/common/prisma/prisma.service';
-import { handleBetPlaced } from '../src/indexer/handlers/bet';
+import {
+  handleBetPlaced,
+  handleBetRejected,
+} from '../src/indexer/handlers/bet';
 import { hashPassword } from '../src/modules/auth/password';
-import { betPlaced } from './fixtures/chain-events';
+import { betPlaced, betRejected } from './fixtures/chain-events';
 
 /**
  * 베팅 접수와 잔액 선반영 차감 (S15P21A503-185, Slice 1.4.1 ~ 1.4.3).
@@ -63,6 +66,9 @@ const MEMBER = {
 };
 
 const LOGIN_IDS = [MEMBER.loginId];
+
+/** 재활용 테스트(-315)가 만든 배치를 정리할 때 쓰는 표식. */
+const E2E_BATCH_MARK = 'E2E_315_ONCHAIN_REJECTED';
 
 const MIN_BET = 1_000n;
 const MAX_BET = 100_000n;
@@ -223,6 +229,8 @@ describe('베팅 접수 (e2e)', () => {
    */
   async function removeEvents(): Promise<void> {
     await prisma.bet.deleteMany({ where: { walletAddress: MEMBER_ADDRESS } });
+    // 재활용 테스트(-315)가 만든 배치. 베팅을 먼저 지워야 FK 에 걸리지 않는다.
+    await prisma.txBatch.deleteMany({ where: { failReason: E2E_BATCH_MARK } });
     await prisma.bettingOption.deleteMany({
       where: { event: { chainEventId: { in: CHAIN_EVENT_IDS } } },
     });
@@ -935,6 +943,260 @@ describe('베팅 접수 (e2e)', () => {
 
       // 확정은 잔액을 건드리지 않는다. 이미 접수 때 깎였다.
       expect(await balanceOf()).toBe(BALANCE - AMOUNT);
+    });
+  });
+
+  /**
+   * 거절된 행을 제자리에서 재활용한다 (S15P21A503-315).
+   *
+   * `[eventId, walletAddress]` UNIQUE 가 상태를 보지 않아, 거절·환불된 사용자가 같은
+   * 경기에 다시 걸 수 없었다. **온체인보다 엄격한 상태**였고(체인은 성사된 베팅만 참가로
+   * 친다) 실제로 물리는 경로는 체인·릴레이어 장애로 만료 거절이 난 뒤 하나다.
+   *
+   * 목으로는 확인할 수 없다 — 재활용의 본체가 **DB 의 UNIQUE 와 조건부 UPDATE** 이기
+   * 때문이다.
+   */
+  describe('거절된 뒤 재참여 (S15P21A503-315)', () => {
+    /** 한 건 접수한 뒤 온체인 거절 로그로 `REJECTED` + 환불 상태를 만든다. */
+    async function placeAndReject(): Promise<{
+      id: bigint;
+      nonce: string;
+      createdAt: Date;
+    }> {
+      const body = await signedBody();
+      const created = await post(BETS_PATH, token, body).expect(201);
+      const id = BigInt(asSuccess(created).data.id as string);
+      const nonce = body.nonce as string;
+
+      await prisma.$transaction((tx) =>
+        handleBetRejected(tx, {
+          ...betRejected({
+            bettor: MEMBER_ADDRESS,
+            nonce,
+            reason: 'DEADLINE_EXPIRED',
+          }),
+          blockNumber: 2n,
+        }),
+      );
+
+      const row = await prisma.bet.findUniqueOrThrow({
+        where: { id },
+        select: { status: true, createdAt: true },
+      });
+      // 여기가 무너지면 아래 단언들이 다른 것을 재는 셈이 된다.
+      expect(row.status).toBe('REJECTED');
+      expect(await balanceOf()).toBe(BALANCE);
+
+      return { id, nonce, createdAt: row.createdAt };
+    }
+
+    it('🔴 거절된 뒤 같은 경기에 다시 걸 수 있다 — 행이 재활용된다', async () => {
+      const first = await placeAndReject();
+
+      const second = await signedBody();
+      const response = await post(BETS_PATH, token, second).expect(201);
+      const data = asSuccess(response).data;
+
+      // **새 행이 아니라 그 행이다.** 유니크를 그대로 두고 자리를 다시 쓰는 것이 이 티켓의
+      // 방식이다.
+      expect(BigInt(data.id as string)).toBe(first.id);
+      expect(data.status).toBe('QUEUED');
+      // 환불된 뒤 다시 한 번만 깎인다.
+      expect(await balanceOf()).toBe(BALANCE - AMOUNT);
+
+      const row = await prisma.bet.findUniqueOrThrow({
+        where: { id: first.id },
+      });
+      expect(row.status).toBe('QUEUED');
+      expect(row.nonce).toBe(second.nonce);
+      expect(row.nonce).not.toBe(first.nonce);
+      // 거절 흔적이 남아 있으면 릴레이어·화면이 옛 실패를 계속 말한다.
+      expect(row.failReason).toBeNull();
+    });
+
+    it('서명 재료 발급도 통과한다 — 여기서 막히면 재활용에 도달하지 못한다', async () => {
+      await placeAndReject();
+
+      await post(INTENTS_PATH, token, {
+        eventId: eventId.toString(),
+        optionIndex: 0,
+        amount: AMOUNT.toString(),
+      }).expect(200);
+    });
+
+    it('재활용된 행의 createdAt 이 갱신된다 — 마이페이지 이력은 최신순이다', async () => {
+      const first = await placeAndReject();
+
+      await post(BETS_PATH, token, await signedBody()).expect(201);
+
+      const row = await prisma.bet.findUniqueOrThrow({
+        where: { id: first.id },
+        select: { createdAt: true },
+      });
+      expect(row.createdAt.getTime()).toBeGreaterThan(
+        first.createdAt.getTime(),
+      );
+    });
+
+    it('🔴 온체인 거절로 batchId 가 남은 행도 재활용 뒤 대기열로 돌아간다', async () => {
+      const body = await signedBody();
+      const created = await post(BETS_PATH, token, body).expect(201);
+      const id = BigInt(asSuccess(created).data.id as string);
+
+      // 체인까지 갔다가 거절된 건의 모양. `handleBetRejected` 는 batchId 를 비우지 않는다.
+      const batch = await prisma.txBatch.create({
+        data: { status: 'FAILED', chainId: 31337, failReason: E2E_BATCH_MARK },
+        select: { id: true },
+      });
+      await prisma.bet.update({
+        where: { id },
+        data: { batchId: batch.id },
+      });
+      await prisma.$transaction((tx) =>
+        handleBetRejected(tx, {
+          ...betRejected({
+            bettor: MEMBER_ADDRESS,
+            nonce: body.nonce as string,
+            reason: 'INSUFFICIENT_BALANCE',
+          }),
+          blockNumber: 2n,
+        }),
+      );
+
+      await post(BETS_PATH, token, await signedBody()).expect(201);
+
+      const row = await prisma.bet.findUniqueOrThrow({ where: { id } });
+      // 안 비우면 대기열 조회(status=QUEUED AND batchId IS NULL)에 걸리지 않아,
+      // 접수는 됐는데 배치에 영영 실리지 않고 만료 처리도 되지 않는다.
+      expect(row.batchId).toBeNull();
+      expect(row.status).toBe('QUEUED');
+    });
+
+    it('확정된 건은 여전히 막힌다 — 완료 기준 ②', async () => {
+      // 발급은 DB 에 아무것도 쓰지 않으므로 둘을 미리 받아 둘 수 있다. 확정된 **뒤**에는
+      // 발급 자체가 409 라 두 번째 서명을 만들 방법이 없다.
+      //
+      // 금액을 최소로 거는 이유: 두 건을 잇달아 보내야 하는데 `AMOUNT` 로는 두 번째가
+      // 잔액에서 먼저 걸려 **이 테스트가 보려는 경로에 닿지 못한다.**
+      const amount = MIN_BET.toString();
+      const first = await signedBody({}, { amount });
+      const second = await signedBody({}, { amount });
+
+      await post(BETS_PATH, token, first).expect(201);
+      await prisma.$transaction((tx) =>
+        handleBetPlaced(tx, {
+          ...betPlaced({
+            eventId: CHAIN_EVENT_IDS[0],
+            bettor: MEMBER_ADDRESS,
+            optionIndex: 0,
+            amount: MIN_BET,
+            nonce: first.nonce as string,
+          }),
+          blockNumber: 3n,
+        }),
+      );
+
+      await post(INTENTS_PATH, token, {
+        eventId: eventId.toString(),
+        optionIndex: 0,
+        amount,
+      }).expect(409);
+
+      const response = await post(BETS_PATH, token, second).expect(409);
+      expect(asError(response).error.code).toBe(ERROR_CODES.BET_ALREADY_PLACED);
+      // 두 번째는 차감되지 않는다.
+      expect(await balanceOf()).toBe(BALANCE - MIN_BET);
+    });
+
+    it('🔴 옛 논스의 확정 로그가 재활용된 행을 건드리지 않는다 — 완료 기준 ③', async () => {
+      const first = await placeAndReject();
+      const second = await signedBody();
+      await post(BETS_PATH, token, second).expect(201);
+
+      // 뒤늦게 도착한 옛 논스의 로그. 재활용된 행은 이미 다른 베팅을 담고 있다.
+      await prisma.$transaction((tx) =>
+        handleBetPlaced(tx, {
+          ...betPlaced({
+            eventId: CHAIN_EVENT_IDS[0],
+            bettor: MEMBER_ADDRESS,
+            optionIndex: 0,
+            amount: AMOUNT,
+            nonce: first.nonce,
+          }),
+          blockNumber: 4n,
+        }),
+      );
+
+      const row = await prisma.bet.findUniqueOrThrow({
+        where: { id: first.id },
+      });
+      // 확정됐다면 **다른 베팅의 결과를 이 베팅에 덮어쓴 것**이다.
+      expect(row.status).toBe('QUEUED');
+      expect(row.txHash).toBeNull();
+      expect(await balanceOf()).toBe(BALANCE - AMOUNT);
+    });
+
+    it('새 논스의 확정 로그는 재활용된 행을 CONFIRMED 로 만든다 — 완료 기준 ③', async () => {
+      const first = await placeAndReject();
+      const second = await signedBody();
+      await post(BETS_PATH, token, second).expect(201);
+
+      const event = {
+        ...betPlaced({
+          eventId: CHAIN_EVENT_IDS[0],
+          bettor: MEMBER_ADDRESS,
+          optionIndex: 0,
+          amount: AMOUNT,
+          nonce: second.nonce as string,
+        }),
+        blockNumber: 5n,
+      };
+      await prisma.$transaction((tx) => handleBetPlaced(tx, event));
+
+      const row = await prisma.bet.findUniqueOrThrow({
+        where: { id: first.id },
+      });
+      expect(row.status).toBe('CONFIRMED');
+      expect(row.txHash).toBe(event.txHash);
+    });
+
+    it('🔴 재활용 경로에서 이미 쓴 논스는 409 BET_NONCE_DUPLICATED 다', async () => {
+      const first = await placeAndReject();
+
+      // 다른 경기에 논스를 하나 묶어 둔다. 금액은 잔액이 먼저 걸리지 않게 최소로 건다.
+      const secondEventId = await createEvent(CHAIN_EVENT_IDS[1]);
+      const other = await signedBody(
+        {},
+        { eventId: secondEventId.toString(), amount: MIN_BET.toString() },
+      );
+      await post(BETS_PATH, token, other).expect(201);
+
+      // 그 논스로 첫 경기의 거절 행을 재활용하려 한다.
+      const payload = await intent();
+      const reused: SigningPayload = {
+        ...payload,
+        message: { ...payload.message, nonce: other.nonce },
+      };
+      const response = await post(BETS_PATH, token, {
+        eventId: eventId.toString(),
+        optionIndex: reused.message.optionIndex,
+        amount: reused.message.amount,
+        nonce: reused.message.nonce,
+        deadline: reused.message.deadline,
+        signature: await sign(reused),
+      }).expect(409);
+
+      // 중복 참가로 답하면 사용자가 할 수 있는 행동이 정반대가 된다 — 거절된 자리는
+      // 비어 있고, 다시 받아야 하는 것은 서명 재료다.
+      expect(asError(response).error.code).toBe(
+        ERROR_CODES.BET_NONCE_DUPLICATED,
+      );
+
+      const row = await prisma.bet.findUniqueOrThrow({
+        where: { id: first.id },
+      });
+      expect(row.status).toBe('REJECTED');
+      expect(await balanceOf()).toBe(BALANCE - MIN_BET);
     });
   });
 });

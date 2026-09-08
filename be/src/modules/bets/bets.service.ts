@@ -4,7 +4,7 @@
  * 차감과 접수를 한 트랜잭션으로 확정하고, 접수 시점에 1인 1이벤트·금액 범위를 검증한다.
  */
 
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   BET_STATUSES,
@@ -31,6 +31,7 @@ import type { CreateBetRequestDto } from './dto/create-bet.request.dto';
 import type { CreateBetResponseDto } from './dto/create-bet.response.dto';
 
 const QUEUED = BET_STATUSES[0];
+const REJECTED = BET_STATUSES[2];
 const OPEN = BETTING_EVENT_STATUSES[0];
 
 /**
@@ -46,6 +47,21 @@ const OPEN = BETTING_EVENT_STATUSES[0];
  * (`RELAYER_MAX_WAIT_MS` 기본 5000ms).
  */
 const SIGNATURE_TTL_SECONDS = 600;
+
+/**
+ * 접수 응답이 필요로 하는 열.
+ *
+ * 신규 INSERT 와 거절 건 재활용이 **같은 모양을 돌려줘야** 응답을 만드는 자리가 둘로
+ * 갈라지지 않는다.
+ */
+type PlacedBetRow = {
+  id: bigint;
+  eventId: bigint;
+  optionIndex: number;
+  amount: bigint;
+  nonce: string;
+  deadline: Date;
+};
 
 /** 베팅 가능 여부를 판정하는 데 필요한 이벤트 정보. */
 type BetEventRow = {
@@ -63,6 +79,8 @@ type BetEventRow = {
  */
 @Injectable()
 export class BetsService {
+  private readonly logger = new Logger(BetsService.name);
+
   /** 화면 마감 여유(초). 화면 마감 = `closesAt` − 이 값. */
   private readonly closeMarginSeconds: number;
 
@@ -266,33 +284,14 @@ export class BetsService {
       }
 
       // 차감과 같은 트랜잭션이다 (완료 기준 ②). 되감기면 잔액도 행도 남지 않는다.
-      //
-      // 체인 컬럼 4종과 failReason 은 **비워 둔다** — 인덱서가 소유한다. 미리 채우면
-      // 확정 핸들러의 좌표 유니크와 다툰다(-189 담당자 확인 사항).
-      const bet = await tx.bet.create({
-        data: {
-          eventId,
-          userId,
-          walletAddress,
-          optionIndex: request.optionIndex,
-          amount,
-          status: QUEUED,
-          signature: request.signature,
-          // 받은 문자열을 그대로 넣지 않는다. 인덱서는 체인 로그의 논스를
-          // BigInt(...).toString() 으로 정규화해 대조하므로, 저장값도 같은 정규형이어야
-          // 한다. DTO 정규식이 앞자리 0 을 막지만 정규형을 **만드는** 것은 이 왕복이다.
-          nonce: BigInt(request.nonce).toString(),
-          deadline: new Date(request.deadline * 1000),
-        },
-        select: {
-          id: true,
-          eventId: true,
-          optionIndex: true,
-          amount: true,
-          nonce: true,
-          deadline: true,
-        },
-      });
+      const bet = await this.insertOrRecycleBet(
+        tx,
+        userId,
+        walletAddress,
+        eventId,
+        request,
+        amount,
+      );
 
       // 같은 트랜잭션 안에서 읽어야 방금 깎은 값이 나온다. 밖에서 읽으면 그 사이
       // 다른 요청이 끼어들어 응답과 실제가 어긋날 수 있다.
@@ -306,6 +305,123 @@ export class BetsService {
   }
 
   /**
+   * 접수 행을 만든다. **거절된 행이 있으면 그 자리에 덮어쓴다** (S15P21A503-315).
+   *
+   * ## 왜 재활용인가
+   *
+   * `@@unique([eventId, walletAddress])` 는 상태를 보지 않아, 거절·환불된 사용자가 같은
+   * 경기에 다시 걸 수 없었다. 컨트랙트는 **성사된 베팅만** 참가로 치므로 DB 가 온체인보다
+   * 엄격한 상태였다. 유니크를 빼면 1인 1이벤트가 무너지고 "거절된 건 제외" 같은 조건부
+   * 유니크는 Prisma 가 표현하지 못해, 스키마를 건드리지 않는 길은 제자리 재활용뿐이다.
+   *
+   * ## 조건부 UPDATE 가 동시성 방어다
+   *
+   * 선조회(`existing`)는 **분기를 고르는 데만** 쓴다. `SELECT` 는 락을 잡지 않아, 동시 요청
+   * 둘이 같은 거절 행을 보고 둘 다 덮으면 **차감은 두 번, 남는 행은 하나**가 된다.
+   * 그래서 실제 쓰기는 `status: REJECTED` 를 조건으로 달아 DB 가 직렬화하게 한다 — 잔액
+   * 차감(`updateMany` + `pointBalance: { gte }`)이 쓰는 것과 같은 관용구다. 진 쪽은 0건을
+   * 받고 409 가 된다.
+   *
+   * 순서를 뒤집어 **INSERT 를 먼저 하고 P2002 에서 재활용으로 넘어갈 수는 없다.**
+   * PostgreSQL 은 트랜잭션 안에서 에러가 나면 트랜잭션 전체를 abort 시켜 이후 쿼리를 받지
+   * 않는다. 이미 깎아 둔 잔액을 되살릴 방법이 없다.
+   *
+   * @param tx 활성 트랜잭션 클라이언트 (차감과 같은 트랜잭션이어야 한다)
+   * @param userId 사용자
+   * @param walletAddress 바인딩 지갑(소문자)
+   * @param eventId 대상 이벤트
+   * @param request 접수 요청
+   * @param amount 베팅 금액
+   * @returns 만들어졌거나 재활용된 접수 행
+   * @throws {AppException} 409 BET_ALREADY_PLACED 재활용 직전에 다른 요청이 자리를 가져갔을 때
+   */
+  private async insertOrRecycleBet(
+    tx: Prisma.TransactionClient,
+    userId: bigint,
+    walletAddress: string,
+    eventId: bigint,
+    request: CreateBetRequestDto,
+    amount: bigint,
+  ): Promise<PlacedBetRow> {
+    // 받은 문자열을 그대로 넣지 않는다. 인덱서는 체인 로그의 논스를 BigInt(...).toString()
+    // 으로 정규화해 대조하므로, 저장값도 같은 정규형이어야 한다. DTO 정규식이 앞자리 0 을
+    // 막지만 정규형을 **만드는** 것은 이 왕복이다.
+    const nonce = BigInt(request.nonce).toString();
+    const deadline = new Date(request.deadline * 1000);
+
+    const existing = await tx.bet.findUnique({
+      where: { eventId_walletAddress: { eventId, walletAddress } },
+      select: { id: true, status: true, nonce: true },
+    });
+
+    if (existing?.status !== REJECTED) {
+      // 행이 없으면 신규 접수다. 있는데 거절 상태가 아니면 UNIQUE 가 막고,
+      // 어느 제약이었는지는 `toInsertError` 가 트랜잭션 밖에서 가른다.
+      //
+      // 체인 컬럼 4종과 failReason 은 **비워 둔다** — 인덱서가 소유한다. 미리 채우면
+      // 확정 핸들러의 좌표 유니크와 다툰다(-189 담당자 확인 사항).
+      return tx.bet.create({
+        data: {
+          eventId,
+          userId,
+          walletAddress,
+          optionIndex: request.optionIndex,
+          amount,
+          status: QUEUED,
+          signature: request.signature,
+          nonce,
+          deadline,
+        },
+        select: {
+          id: true,
+          eventId: true,
+          optionIndex: true,
+          amount: true,
+          nonce: true,
+          deadline: true,
+        },
+      });
+    }
+
+    const [recycled] = await tx.bet.updateManyAndReturn({
+      where: { id: existing.id, status: REJECTED },
+      data: {
+        optionIndex: request.optionIndex,
+        amount,
+        status: QUEUED,
+        signature: request.signature,
+        nonce,
+        deadline,
+        // 거절 흔적을 지운다.
+        failReason: null,
+        // 🔴 온체인 거절(`handleBetRejected`)은 batchId 를 비우지 않는다. 그대로 두면
+        // 대기열 조회(`status=QUEUED AND batchId IS NULL`)에 걸리지 않아, 접수는 됐는데
+        // 배치에 영영 실리지 않고 만료 처리도 되지 않는다 — 잔액만 묶인다.
+        batchId: null,
+        // 사용자에게는 방금 건 베팅이다. 두지 않으면 마이페이지 이력(-205)의 최신순
+        // 정렬이 **거절됐던 옛 시각**을 말한다.
+        createdAt: new Date(),
+      },
+    });
+
+    if (recycled === undefined) {
+      // 읽고 나서 쓰기 전에 다른 요청이 같은 자리를 재활용해 갔다.
+      throw alreadyPlaced();
+    }
+
+    // 재활용은 정상 경로라 warn 이 아니다. 이 줄이 필요한 이유는 **옛 논스가 여기서
+    // 사라지기 때문**이다 — 뒤늦게 도착한 그 논스의 체인 로그는 인덱서에서
+    // "접수 건을 찾을 수 없어 건너뜀" 으로만 남고, 이 로그가 없으면 어느 행이었는지
+    // 되짚을 수 없다.
+    this.logger.log(
+      `거절 건 재활용 — betId=${recycled.id} eventId=${eventId} ` +
+        `wallet=${walletAddress} 옛 논스=${existing.nonce} → 새 논스=${nonce}`,
+    );
+
+    return recycled;
+  }
+
+  /**
    * 접수 INSERT 가 UNIQUE 에 걸렸을 때 어느 제약인지 가려 응답을 나눈다.
    *
    * 둘의 **사용자 행동이 다르다** — 중복 참가는 다시 시도해도 소용없지만, 논스 중복은
@@ -313,9 +429,16 @@ export class BetsService {
    *
    * **오류에 실린 제약 이름을 믿지 않는다.** Prisma 7 은 드라이버에 따라 `meta.target` 을
    * 비워 보내고, 그러면 두 경우가 한 응답으로 뭉개진다. 대신 **DB 에 직접 물어본다** —
-   * 같은 (이벤트, 지갑) 행이 있으면 중복 참가, 없으면 남은 후보는 논스뿐이다.
+   * 같은 (이벤트, 지갑) 행이 **거절 상태가 아닌 채로** 있으면 중복 참가, 아니면 남은
+   * 후보는 논스뿐이다.
    * 세 번째 UNIQUE(`chainId, txHash, logIndex`)는 걸릴 수 없다 — 셋 다 NULL 로 들어가고
    * PostgreSQL 은 NULL 을 서로 다른 값으로 본다.
+   *
+   * ⚠️ **거절 상태를 빼는 것이 -315 의 요구다.** 거절된 행은 재활용 대상이라 그 자리에
+   * 남아 있어도 중복 참가가 아니다. 그때 P2002 가 났다면 걸린 것은 논스 쪽이다
+   * (`insertOrRecycleBet` 의 UPDATE 가 `(walletAddress, nonce)` 에 부딪힌 경우).
+   * 상태를 안 보면 "서명 재료를 다시 받으라" 고 해야 할 자리에 "이미 참여한 경기" 를
+   * 돌려주게 된다 — 사용자가 할 수 있는 행동이 정반대다.
    *
    * @param cause 트랜잭션이 던진 오류
    * @param eventId 대상 이벤트
@@ -336,10 +459,10 @@ export class BetsService {
 
     const placed = await this.prisma.bet.findUnique({
       where: { eventId_walletAddress: { eventId, walletAddress } },
-      select: { id: true },
+      select: { status: true },
     });
 
-    return placed !== null
+    return placed !== null && placed.status !== REJECTED
       ? alreadyPlaced()
       : new AppException(
           ERROR_CODES.BET_NONCE_DUPLICATED,
@@ -454,9 +577,9 @@ export class BetsService {
    * 이미 그 이벤트에 참여했는지 본다. **발급 단계 전용의 빠른 실패다** —
    * 접수의 최종 판정은 `bets` 의 UNIQUE 가 한다.
    *
-   * ⚠️ 거절(`REJECTED`)된 건도 이 검사에 걸린다. UNIQUE 가 상태를 보지 않기 때문이고,
-   * **온체인보다 엄격하다**(체인은 성사된 베팅만 참가로 친다). 이번 티켓의 의도적 선택이며
-   * 결과 문서의 "남은 위험"에 적는다.
+   * **거절(`REJECTED`)된 건은 통과시킨다** (S15P21A503-315). 그 행은 접수 때 재활용되므로
+   * 여기서 막으면 사용자는 서명 창까지 가 보지도 못한다 — 이 검사는 `createIntent` 에서만
+   * 도는데, 그 앞에서 409 를 받으면 재활용 경로 자체에 도달하지 못한다.
    *
    * @param eventId 대상 이벤트
    * @param walletAddress 베팅하는 지갑(소문자)
@@ -468,10 +591,10 @@ export class BetsService {
   ): Promise<void> {
     const placed = await this.prisma.bet.findUnique({
       where: { eventId_walletAddress: { eventId, walletAddress } },
-      select: { id: true },
+      select: { status: true },
     });
 
-    if (placed !== null) {
+    if (placed !== null && placed.status !== REJECTED) {
       throw alreadyPlaced();
     }
   }
