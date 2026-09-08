@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router'
 import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
 import AuthRouteGuard from '@/app/components/AuthRouteGuard'
+import ComingSoon from '@/app/components/ComingSoon'
 import Home from '@/app/components/Home'
 import NotFound from '@/app/components/NotFound'
 import { ROUTE_PATHS } from '@/app/routePaths'
@@ -27,6 +28,11 @@ export default function AppRoutes() {
       <Route path={ROUTE_PATHS.signup} element={<SignupFlow />} />
       <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
       <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
+      {/*
+        응모 목록은 S15P21A503-375 가 만든다. 헤더가 먼저 가리키므로 자리만 잡아 둔다.
+        가드를 씌우지 않는다 — 그 티켓의 조건이 "비로그인도 200" 이다.
+      */}
+      <Route path={ROUTE_PATHS.raffles} element={<ComingSoon title="응모 이벤트" />} />
       {/* 베팅은 로그인과 바인딩 지갑이 필요하다. 조회(목록·상세)와 달리 가드를 씌운다. */}
       <Route
         path={ROUTE_PATHS.eventBet}
@@ -106,6 +112,8 @@ export default function AppRoutes() {
         <Route path={ROUTE_PATHS.adminEvents} element={<AdminEventList />} />
         <Route path={ROUTE_PATHS.adminEventCreate} element={<AdminEventCreate />} />
         <Route path={ROUTE_PATHS.adminEventsPending} element={<AdminPendingEventList />} />
+        {/* 응모 관리는 S15P21A503-383 이 만든다. 등록 화면(/admin/raffles/new)은 그때 함께 붙는다. */}
+        <Route path={ROUTE_PATHS.adminRaffles} element={<ComingSoon title="응모 이벤트 관리" />} />
       </Route>
       {/* 없는 경로는 빈 화면이 아니라 404 로 알린다. */}
       <Route path="*" element={<NotFound />} />
