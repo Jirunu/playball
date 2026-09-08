@@ -12,7 +12,7 @@ AI GitLab push (develop)
   └─ ai-ci
       ├─ 이벤트 SHA checkout 및 AI 변경 감지
       ├─ AI Verify 성공
-      └─ pred-block-ai-cd(비동기, 동일 SHA)
+      └─ A503-ai-cd(비동기, 동일 SHA)
           ├─ DEPLOY_BRANCH/GIT_COMMIT 검증
           ├─ 대상 브랜치 이력 및 detached checkout
           └─ Registry push → GPU 서버 SSH 배포 → healthcheck
@@ -23,7 +23,7 @@ AI GitLab push (develop)
 | 파일 | 변경 내용 |
 |---|---|
 | `infra/jenkins/Jenkinsfile.ai.cd` | FE/BE CD와 동일한 파라미터·SHA 검증·checkout·prod 승인 흐름 적용 |
-| `infra/jenkins/Jenkinsfile.ai.ci` | AI 변경 develop push의 Verify 성공 후 `pred-block-ai-cd` 예약 |
+| `infra/jenkins/Jenkinsfile.ai.ci` | AI 변경 develop push의 Verify 성공 후 `A503-ai-cd` 예약 |
 | `infra/jenkins/test-ci-policy.groovy` | AI CD 예약 조건과 Job 호출 검증 추가 |
 | `infra/CI-CD.md` | AI CD Job, credential, 자동 연결 및 운영 검증 절차 갱신 |
 
@@ -43,7 +43,7 @@ AI GitLab push (develop)
 - 수동 실행, MR, AI 비대상 변경은 CD를 예약하지 않는다.
 - GitLab push이면서 source branch가 `develop`이고 `PART_CHANGED=true`인 경우에만 예약한다.
 - checkout 후 `git rev-parse HEAD`와 `CI_COMMIT`이 같은지 확인한다.
-- `pred-block-ai-cd`에 `DEPLOY_BRANCH=develop`과 동일한 `GIT_COMMIT`을 전달한다.
+- `A503-ai-cd`에 `DEPLOY_BRANCH=develop`과 동일한 `GIT_COMMIT`을 전달한다.
 - downstream 결과를 기다리지 않는 `wait: false` 방식으로 기존 FE/BE CI와 동작을 맞췄다.
 
 ## 검증 결과
@@ -56,6 +56,6 @@ AI GitLab push (develop)
 
 ## 남은 위험
 
-- Jenkins에 `pred-block-ai-cd` Job과 Registry/GPU credential이 등록되어 있어야 한다.
+- Jenkins에 `A503-ai-cd` Job과 Registry/GPU credential이 등록되어 있어야 한다.
 - GPU 서버의 Docker/NVIDIA runtime 및 `/etc/pred-block/ai.env`가 준비되어야 한다.
 - 실제 downstream 예약과 동일 SHA 배포 성공 여부는 develop push 후 Jenkins에서 확인해야 한다.
