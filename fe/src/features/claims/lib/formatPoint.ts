@@ -1,0 +1,11 @@
+/**
+ * 표시용 천 단위 구분. 정수 문자열만 들어온다.
+ *
+ * `features/bets`·`features/point-withdrawal` 에 같은 두 줄이 있다. 가져다 쓰지 않는 것은
+ * 도메인 feature 끼리 서로를 import 하기 시작하면 경계가 사라지기 때문이고, 인출 feature 가
+ * 앞서 같은 판단을 했다. 공용으로 뺄 자리(`app/` 또는 `utils/`)는 세 번째가 생긴 지금이
+ * 후보지만, 이 브랜치의 범위가 아니라 옮기지 않는다.
+ */
+export function formatPoint(value: string): string {
+  return BigInt(value).toLocaleString('ko-KR')
+}

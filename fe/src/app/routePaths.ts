@@ -8,6 +8,8 @@ export const ROUTE_PATHS = {
   signup: '/signup',
   me: '/me',
   myBets: '/me/bets',
+  // 수령은 참가 내역 하위다. 내 참가 내역에서 눌러 들어온다 (S15P21A503-337·-339).
+  claim: '/me/bets/:eventId/claim',
   charge: '/charge',
   chargeConfirm: '/charge/confirm',
   withdraw: '/withdraw',
@@ -30,4 +32,8 @@ export function eventDetailPath(id: string): string {
 
 export function eventBetPath(id: string): string {
   return ROUTE_PATHS.eventBet.replace(':id', encodeURIComponent(id))
+}
+
+export function claimPath(eventId: string): string {
+  return ROUTE_PATHS.claim.replace(':eventId', encodeURIComponent(eventId))
 }

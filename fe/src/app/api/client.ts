@@ -41,6 +41,14 @@ const ERROR_MESSAGES: Record<string, string> = {
   WITHDRAW_INSUFFICIENT_BALANCE: '인출 가능한 포인트가 부족합니다.',
   WITHDRAW_AMOUNT_INVALID: '인출 금액이 허용 범위를 벗어났습니다.',
   WITHDRAW_CHAIN_REJECTED: '체인이 인출 요청을 거절했습니다. 포인트는 차감되지 않았습니다.',
+
+  // 수령 전용 코드(S15P21A503-196). 넷 중 CLAIM_CHAIN_REJECTED 만 다시 시도가 의미 있다 —
+  // 되돌아간 트랜잭션이라 잃은 것이 없고, 정산 로그와 프로젝션의 짧은 시차였을 수 있다.
+  // 나머지 셋은 상태가 바뀌기 전에는 몇 번을 눌러도 같은 답이 온다.
+  CLAIM_NOT_SETTLED: '아직 결과가 확정되지 않았습니다.',
+  CLAIM_NOTHING_TO_CLAIM: '이 경기에서 받을 금액이 없습니다.',
+  CLAIM_ALREADY_CLAIMED: '이미 수령한 건입니다.',
+  CLAIM_CHAIN_REJECTED: '체인이 수령 요청을 되돌렸습니다. 잔액은 그대로입니다.',
 }
 
 export class ApiError extends Error {
