@@ -11,6 +11,8 @@ import {
   type StalePendingEvent,
   type SettleBettingEventRequest,
   type SettleBettingEventResponse,
+  type CancelBettingEventRequest,
+  type CancelBettingEventResponse,
 } from '@/features/betting-events/model/types'
 
 const ADMIN_BETTING_EVENTS = '/api/v1/admin/betting-events'
@@ -110,6 +112,30 @@ export async function settleBettingEvent(
     },
   )
   return parseSettleResult(response)
+}
+
+/** 취소 요청은 체인 전송 접수만 반환하며, CANCELLED 전이는 인덱서가 담당한다. */
+export function parseCancelResult(value: unknown): CancelBettingEventResponse {
+  if (
+    !isRecord(value) ||
+    typeof value.chainId !== 'number' ||
+    typeof value.txHash !== 'string' ||
+    typeof value.nonce !== 'string'
+  ) {
+    throw new TypeError('이벤트 취소 응답 형식이 올바르지 않습니다.')
+  }
+
+  return { chainId: value.chainId, txHash: value.txHash, nonce: value.nonce }
+}
+
+export async function cancelBettingEvent(
+  request: CancelBettingEventRequest,
+): Promise<CancelBettingEventResponse> {
+  const response = await apiRequest<unknown>(
+    `${ADMIN_BETTING_EVENTS}/${encodeURIComponent(request.eventId)}/cancellation`,
+    { method: 'POST' },
+  )
+  return parseCancelResult(response)
 }
 
 function isStatus(value: unknown): value is BettingEventStatus {

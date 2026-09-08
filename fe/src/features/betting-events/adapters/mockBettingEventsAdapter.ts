@@ -1,5 +1,6 @@
 import { ApiError } from '@/app/api/client'
 import {
+  parseCancelResult,
   parseCreateResult,
   parseStalePendingEvents,
 } from '@/features/betting-events/api/adminBettingEventsApi'
@@ -13,9 +14,13 @@ import type {
   StalePendingEvent,
   SettleBettingEventRequest,
   SettleBettingEventResponse,
+  CancelBettingEventRequest,
+  CancelBettingEventResponse,
 } from '@/features/betting-events/model/types'
 import {
+  canCancelBettingEvent,
   canSettleBettingEvent,
+  CANCELLATION_BLOCKED_MESSAGE,
   SETTLEMENT_BLOCKED_MESSAGE,
 } from '@/features/betting-events/model/types'
 
@@ -184,6 +189,7 @@ function mockStalePendingItems(): unknown {
 export class MockBettingEventsAdapter implements BettingEventsAdapter {
   private createdCount = 0
   private readonly settlementRequests = new Set<string>()
+  private readonly cancellationRequests = new Set<string>()
 
   async getAll(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
     await Promise.resolve()
@@ -252,5 +258,27 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
       txHash: `0x${request.eventId.replace(/[^a-f0-9]/gi, '').padStart(64, '0').slice(-64)}`,
       nonce: String(2000 + this.settlementRequests.size),
     }
+  }
+
+  async cancel(request: CancelBettingEventRequest): Promise<CancelBettingEventResponse> {
+    await Promise.resolve()
+
+    const event = MOCK_EVENTS.find((item) => item.id === request.eventId)
+    if (event === undefined) {
+      throw new ApiError('NOT_FOUND', 404, '취소할 이벤트를 찾을 수 없습니다.')
+    }
+    if (!canCancelBettingEvent(event)) {
+      throw new ApiError('EVENT_ALREADY_FINALIZED', 409, CANCELLATION_BLOCKED_MESSAGE)
+    }
+    if (this.cancellationRequests.has(request.eventId)) {
+      throw new ApiError('CONFLICT', 409, '이 이벤트의 취소 요청은 이미 접수되었습니다.')
+    }
+
+    this.cancellationRequests.add(request.eventId)
+    return parseCancelResult({
+      chainId: 31337,
+      txHash: `0x${request.eventId.replace(/[^a-f0-9]/gi, '').padStart(64, '0').slice(-64)}`,
+      nonce: String(3000 + this.cancellationRequests.size),
+    })
   }
 }
