@@ -79,10 +79,24 @@ function formatSettlementAmount(value: string | null): string {
   return value === null ? '확인할 수 없음' : `${formatPoint(value)} P`
 }
 
+function settlementAmountLabel(bet: MyBet): string {
+  const amount = formatSettlementAmount(bet.payoutAmount)
+
+  if (bet.settlementType === 'CANCELLED_REFUND') {
+    return bet.payoutAmount === null ? '환불 금액을 확인할 수 없음' : `원금 ${amount} 전액 환불`
+  }
+
+  if (bet.settlementType === 'NO_WINNER' || bet.settlementType === 'NO_PAYOUT') {
+    return `수령액 ${amount}`
+  }
+
+  return `수령 가능액 ${amount}`
+}
+
 function settlementMessage(type: SettlementType): string {
   if (type === 'PAYOUT') return '수수료 5%가 반영된 서버 정산 결과입니다.'
-  if (type === 'NO_WINNER') return '적중자가 없어 수령 가능 포인트가 0P입니다.'
-  if (type === 'NO_PAYOUT') return '미적중으로 수령 가능 포인트가 0P입니다.'
+  if (type === 'NO_WINNER') return '수령액 0 P · 적중자가 없어 전원 미지급됩니다.'
+  if (type === 'NO_PAYOUT') return '수령액 0 P · 미적중으로 지급되지 않습니다.'
   return '이벤트가 취소되어 베팅액이 수수료 없이 전액 환불됩니다.'
 }
 
@@ -254,9 +268,11 @@ function MyBetRow({ bet }: { bet: MyBet }) {
 }
 
 function SettlementBreakdown({ bet }: { bet: MyBet }) {
+  if (bet.betStatus !== 'CONFIRMED') return null
+
   if (bet.settlementType === 'UNSETTLED') {
     return (
-      <p className="text-body-sm text-n-400">
+      <p className="text-body-sm text-n-400" role="status">
         정산 전입니다. 결과가 확정되면 수령 가능 포인트와 산정 근거가 표시됩니다.
       </p>
     )
@@ -269,9 +285,7 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
           <h3 className="text-h5">정산 결과</h3>
           <p className="mt-1 text-body-sm text-n-400">{SETTLEMENT_LABELS[bet.settlementType]}</p>
         </div>
-        <p className="text-metric-sm tabular-nums">
-          {formatSettlementAmount(bet.payoutAmount)}
-        </p>
+        <p className="text-metric-sm text-right tabular-nums">{settlementAmountLabel(bet)}</p>
       </div>
 
       <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-body-sm">
