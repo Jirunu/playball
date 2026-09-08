@@ -6,6 +6,54 @@
 `compose/` 아래 파일은 EC2/GPU 배포용이며 기존 로컬 `docker-compose.yml`을 대체하지 않습니다.
 EC2 Jenkins는 `compose/compose.infra.yml`의 별도 `pred-block-infra` project로 실행합니다.
 
+## EC2 AI 전용 pgvector
+
+GPU 서버에서 생성한 임베딩을 저장할 pgvector는 BE PostgreSQL과 분리된
+`pred-block-ai-data` Compose project로 실행합니다. DB 포트는 EC2 loopback에만 바인딩되며
+공인망에 직접 노출하지 않습니다.
+
+EC2에 환경 파일을 만들고 저장소의 예시 값을 실제 값으로 교체합니다. 실제 환경 파일과
+비밀번호는 저장소에 커밋하지 않습니다.
+
+```bash
+DOCKER_SOCKET_GROUP="$(stat -c '%G' /var/run/docker.sock)"
+sudo install -d -o root -g "$DOCKER_SOCKET_GROUP" -m 0750 /etc/pred-block
+sudo install -o root -g "$DOCKER_SOCKET_GROUP" -m 0640 \
+  infra/compose/ai-data.env.example /etc/pred-block/ai-data.env
+sudoedit /etc/pred-block/ai-data.env
+```
+
+호스트의 `127.0.0.1:5432`가 이미 사용 중이면 `AI_PGVECTOR_HOST_PORT`만 빈 포트로 바꿉니다.
+컨테이너 내부 포트는 항상 `5432`입니다.
+
+설정 검증과 최초 기동:
+
+```bash
+docker compose --env-file /etc/pred-block/ai-data.env \
+  -f infra/compose/compose.ai-data.yml config --quiet
+docker compose --env-file /etc/pred-block/ai-data.env \
+  -f infra/compose/compose.ai-data.yml up -d
+docker compose --env-file /etc/pred-block/ai-data.env \
+  -f infra/compose/compose.ai-data.yml ps
+```
+
+확장·테이블·인덱스 확인:
+
+```bash
+docker compose --env-file /etc/pred-block/ai-data.env \
+  -f infra/compose/compose.ai-data.yml exec pgvector \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+  "SELECT extversion FROM pg_extension WHERE extname = '\''vector'\'';"'
+
+docker compose --env-file /etc/pred-block/ai-data.env \
+  -f infra/compose/compose.ai-data.yml exec pgvector \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\\d+ kbo_stats"'
+```
+
+`init-ai-pgvector.sql`은 named volume이 비어 있는 최초 초기화에서만 자동 실행됩니다. 컨테이너를
+재생성해도 `ai-pgvector-data` volume은 유지해야 하며, 운영 중 `docker compose down -v` 또는
+volume 삭제 명령을 실행하지 않습니다.
+
 아래 기동 및 서비스 설명은 **로컬 `docker-compose.yml` 전용**입니다.
 
 ## 기동
