@@ -18,6 +18,8 @@ import type {
 import { readPointBalance, spendPoints } from '@/features/auth'
 // 목업들이 공유하는 지난 경기 씨앗 (S15P21A503-384).
 import { mockEventTitle, mockOptionLabel } from '@/features/betting-events'
+// 수령 목업이 들고 있는 현재 상태. 목록이 수령 결과를 반영하려면 필요하다.
+import { readMockClaimState } from '@/features/claims'
 import { getWalletStatus, targetChain } from '@/features/wallet'
 
 /**
@@ -308,6 +310,29 @@ function mockMyBetRows(): unknown[] {
  * ⚠️ **화면은 이 계산을 하지 않는다.** 실서버에서는 서버가 준 값을 그대로 쓴다. 여기서
  * 계산하는 것은 목업이 서버 대신 값을 만들어야 해서다.
  */
+/**
+ * 수령 목업이 들고 있는 현재 상태를 덮어씌운다 (S15P21A503-384).
+ *
+ * 참가 내역 씨앗은 호출할 때마다 새로 만들어지므로 **수령한 사실을 모른다.** 그래서 수령을
+ * 끝내고 목록으로 돌아가면 여전히 `수령 가능` 과 `배당 수령하기` 가 떠 있었다.
+ *
+ * 실서버에서는 목록도 수령 화면도 같은 `GET /me/claims` 를 보므로 이런 어긋남이 없다.
+ * 목업이 두 곳으로 나뉘어 있어서 생긴 일이고, 여기서 하나로 되돌린다.
+ */
+function withClaimState(row: unknown): unknown {
+  const bet = row as { eventId: string }
+  const claim = readMockClaimState(bet.eventId)
+  if (claim === null) return row
+
+  return {
+    ...(row as Record<string, unknown>),
+    claimStatus: claim.status,
+    claimedAt: claim.claimedAt,
+    claimTxHash: claim.claimTxHash,
+    payoutAmount: claim.payoutAmount,
+  }
+}
+
 function withMileage(row: unknown): unknown {
   const bet = row as {
     amount: string
@@ -431,7 +456,8 @@ export class MockBetsAdapter implements BetsAdapter {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    const all = mockMyBetRows()
+    // 수령을 마친 건은 목록도 그 결과를 말해야 한다 (S15P21A503-384).
+    const all = mockMyBetRows().map(withClaimState)
     // 상태 필터는 서버가 할 일이지만, 목업도 같은 계약을 만족해야 화면이 그대로 돈다.
     const filtered =
       query.status === undefined
