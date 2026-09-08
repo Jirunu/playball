@@ -364,6 +364,11 @@ describe('BettingEventsService.createEvent', () => {
         'startsAt',
       ],
       ['최대가 최소보다 작음', { maxBet: '999' }, 'maxBet'],
+      [
+        '최대가 BIGINT 상한 초과',
+        { maxBet: (MAX_BIGINT + 1n).toString() },
+        'maxBet',
+      ],
     ])(
       '%s 이면 400 이고 어느 필드인지 알린다',
       async (_label, patch, field) => {
@@ -385,6 +390,38 @@ describe('BettingEventsService.createEvent', () => {
         expect(adminTx.calls).toHaveLength(0);
       },
     );
+
+    // 두 필드를 각각 보는 이유가 이것이다 (S15P21A503-311). maxBet 만 검사해도 논리적으로는
+    // 막히지만, 그러면 minBet 을 고칠 차례가 한 번 더 돌아온다.
+    it('두 금액이 모두 BIGINT 상한을 넘으면 둘 다 알린다', async () => {
+      const over = (MAX_BIGINT + 1n).toString();
+      const { service, create, adminTx } = createService();
+
+      const error = await service
+        .createEvent('7', request({ minBet: over, maxBet: over }))
+        .catch((cause: unknown) => cause);
+
+      expect((error as AppException).details).toEqual([
+        { field: 'minBet', reasons: [expect.any(String) as unknown as string] },
+        { field: 'maxBet', reasons: [expect.any(String) as unknown as string] },
+      ]);
+      expect(create).not.toHaveBeenCalled();
+      expect(adminTx.calls).toHaveLength(0);
+    });
+
+    // 경계는 통과해야 한다. 이 값이 막히면 인덱서가 쓸 수 있는 최댓값을 서버가 거부하는
+    // 셈이라 가드가 한 칸 어긋난 것이다.
+    it('상한값 자체는 통과해 체인까지 간다', async () => {
+      const { service, adminTx } = createService();
+
+      await service.createEvent(
+        '7',
+        request({ maxBet: MAX_BIGINT.toString() }),
+      );
+
+      expect(adminTx.calls).toHaveLength(1);
+      expect(adminTx.calls[0]?.maxAmount).toBe(MAX_BIGINT);
+    });
   });
 });
 

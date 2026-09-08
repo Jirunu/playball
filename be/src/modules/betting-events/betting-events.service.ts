@@ -852,6 +852,23 @@ function assertConsistent(values: {
     });
   }
 
+  // **여기서 막지 않으면 API 가 아니라 인덱서에서 터진다** (S15P21A503-311).
+  // minBet/maxBet 은 pendingEventMetadata 에 컬럼 자체가 없어서 이 시점에는 DB 에 닿지
+  // 않는다. 값이 BIGINT 컬럼(betting_events)에 처음 쓰이는 곳은 EventCreated 를 받은
+  // 인덱서이고, 그때는 이미 202 를 돌려준 뒤다. 인덱서는 적재·핸들러·커서 갱신이 한
+  // 트랜잭션이라 거기서 실패하면 커서가 전진하지 못하고 조용히 멈춘다.
+  //
+  // maxBet >= minBet 이 위에서 검사되므로 maxBet 만 봐도 논리적으로는 막히지만, 20자리
+  // minBet 을 보냈을 때 minBet 을 지적해야 관리자가 고칠 칸을 안다. 두 필드를 각각 본다.
+  for (const field of ['minBet', 'maxBet'] as const) {
+    if (values[field] > MAX_BIGINT) {
+      details.push({
+        field,
+        reasons: [`${field} must not exceed ${MAX_BIGINT.toString()}`],
+      });
+    }
+  }
+
   if (details.length > 0) {
     throw new AppException(
       ERROR_CODES.VALIDATION_FAILED,
