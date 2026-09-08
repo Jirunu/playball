@@ -97,6 +97,7 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 | `PredictionMarket.settle` · `cancel` | ✅ **구현 완료** (`-190`) |
 | `PredictionMarket.claimFor` | ✅ **구현 완료** (`-195`) |
 | `PredictionMarket.withdrawFor` | ✅ **구현 완료** (`-198`) |
+| `PredictionMarket.previewOdds` (현재 풀 기준 팀별 배당률 조회) | ✅ **구현 완료** (`-316`) |
 
 ### `abi/` 와 `deployments/` 는 다른 것입니다
 

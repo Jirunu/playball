@@ -106,6 +106,68 @@ describe('PredictionMarket', () => {
     return BigInt(bet.expectedPayout);
   }
 
+  // ── 예상 배당 벡터 — S15P21A503-316 ──
+  //
+  // 팀별 배당률 벡터. 정산 산식 대조는 settlement.json의 시나리오 번호를 참조한다.
+
+  interface PreviewOption {
+    optionIndex: number;
+    optionPool: string;
+    available: boolean;
+    rake: string;
+    netPool: string;
+    expectedOddsBp: string;
+  }
+
+  interface PreviewSnapshot {
+    name: string;
+    minBet: string;
+    maxBet: string;
+    optionCount: number;
+    bets: { betId: string; optionIndex: number; amount: string }[];
+    totalPool: string;
+    wrongRakeIfFloored?: string;
+    options: PreviewOption[];
+  }
+
+  const PREVIEW_VECTORS = loadVector<{
+    returns: { order: string[] };
+    snapshots: PreviewSnapshot[];
+    terminalStates: {
+      cases: {
+        name: string;
+        snapshot: string;
+        state: string;
+        winningOptionIndex?: number;
+        options: { optionIndex: number; available: boolean }[];
+      }[];
+    };
+    unavailableInputs: {
+      cases: { name: string; eventId: string; optionIndex: number }[];
+    };
+    settlementConsistency: { settlementScenarioNumbers: number[] };
+  }>('payout', 'preview.json');
+
+  /** 스냅샷을 이름 첫 글자(`A`·`B`·`C`)로 집는다. 벡터 파일의 `name` 이 그 글자로 시작한다. */
+  function snapshot(key: string): PreviewSnapshot {
+    const found = PREVIEW_VECTORS.snapshots.find((s) =>
+      s.name.startsWith(`${key} `),
+    );
+    if (!found) throw new Error(`예상 배당 스냅샷 ${key} 누락`);
+
+    return found;
+  }
+
+  /** 스냅샷의 선택지를 인덱스로 집는다. */
+  function snapshotOption(key: string, optionIndex: number): PreviewOption {
+    const found = snapshot(key).options.find(
+      (o) => o.optionIndex === optionIndex,
+    );
+    if (!found) throw new Error(`스냅샷 ${key} 의 선택지 ${optionIndex} 누락`);
+
+    return found;
+  }
+
   /** 금액 범위 경계 한 점. 양 끝은 포함이라 `accepted` 가 참인 점이 둘 있다. */
   interface AmountCase {
     name: string;
@@ -229,9 +291,13 @@ describe('PredictionMarket', () => {
     'token()': 'view',
     'admin()': 'view',
     'relayer()': 'view',
+    // 예상 배당 조회 — S15P21A503-316. `-151` 이 확정한 표면을 **처음으로 늘린 항목**이다.
+    // 아래 개수 고정이 10 → 11 이 된 이유이고, 그 잠금이 노린 것(조회 헬퍼가 슬쩍 늘어나는
+    // 것)과 이번 추가는 다르다 — **백엔드가 기대는 것이 목적**이다 (`-317` 이 이 값을 내려준다).
+    'previewOdds(uint256,uint8)': 'view',
   };
 
-  it('external 함수는 계획한 10개뿐이다', () => {
+  it('external 함수는 계획한 11개뿐이다', () => {
     const found: string[] = [];
     committedInterface().forEachFunction((f) => found.push(f.format('sighash')));
 
@@ -3384,5 +3450,308 @@ describe('PredictionMarket', () => {
         false,
       );
     });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 16. previewOdds — 현재 풀 기준 팀별 배당률 (S15P21A503-316)
+  describe('previewOdds (S15P21A503-316)', () => {
+    const META = ethers.id('예상 배당 조회 검증용 이벤트');
+    const MINTED = 1_000_000n;
+
+    const BET_TYPES = {
+      Bet: [
+        { name: 'eventId', type: 'uint256' },
+        { name: 'bettor', type: 'address' },
+        { name: 'optionIndex', type: 'uint8' },
+        { name: 'amount', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'deadline', type: 'uint64' },
+      ],
+    };
+
+    const CLAIM_TYPES = {
+      Claim: [
+        { name: 'eventId', type: 'uint256' },
+        { name: 'bettor', type: 'address' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'deadline', type: 'uint64' },
+      ],
+    };
+
+    type Entry = { signer: Signer; optionIndex: number; amount: bigint };
+
+    /**
+     * 계정 5개를 민팅한다 — 스냅샷 A 가 베팅 5건이고, 한 계정은 한 이벤트에 한 번만 걸 수
+     * 있어서(ALREADY_PARTICIPATED) 건수만큼 계정이 필요하다.
+     */
+    async function deployWired() {
+      const [admin, relayer, ...bettors] = await ethers.getSigners();
+      const accounts = bettors.slice(0, 5);
+
+      const token = await ethers.deployContract('PointToken', [admin!.address]);
+      const market = await ethers.deployContract('PredictionMarket', [
+        await token.getAddress(),
+        admin!.address,
+        relayer!.address,
+      ]);
+
+      await token.setMarket(await market.getAddress());
+      for (const user of accounts) await token.mint(user.address, MINTED);
+
+      return { token, market, admin: admin!, relayer: relayer!, accounts };
+    }
+
+    async function now(): Promise<bigint> {
+      const block = await ethers.provider.getBlock('latest');
+
+      return BigInt(block!.timestamp);
+    }
+
+    async function place(
+      market: PredictionMarket,
+      relayer: Signer,
+      eventId: bigint,
+      entries: readonly Entry[],
+    ) {
+      const { chainId } = await ethers.provider.getNetwork();
+      const domain = {
+        name: 'PredictionMarket',
+        version: '1',
+        chainId,
+        verifyingContract: await market.getAddress(),
+      };
+      const deadline = (await now()) + 7_200n;
+      const requests = [];
+
+      for (const [index, entry] of entries.entries()) {
+        const fields = {
+          eventId,
+          bettor: await entry.signer.getAddress(),
+          optionIndex: entry.optionIndex,
+          amount: entry.amount,
+          nonce: eventId * 100n + BigInt(index + 1),
+          deadline,
+        };
+
+        requests.push({
+          ...fields,
+          signature: await entry.signer.signTypedData(
+            domain,
+            BET_TYPES,
+            fields,
+          ),
+        });
+      }
+
+      return market.connect(relayer).placeBetBatch(requests);
+    }
+
+    async function claim(
+      market: PredictionMarket,
+      relayer: Signer,
+      signer: Signer,
+      eventId: bigint,
+      nonce: bigint,
+    ) {
+      const { chainId } = await ethers.provider.getNetwork();
+      const fields = {
+        eventId,
+        bettor: await signer.getAddress(),
+        nonce,
+        deadline: (await now()) + 7_200n,
+      };
+
+      const signature = await signer.signTypedData(
+        {
+          name: 'PredictionMarket',
+          version: '1',
+          chainId,
+          verifyingContract: await market.getAddress(),
+        },
+        CLAIM_TYPES,
+        fields,
+      );
+
+      return market
+        .connect(relayer)
+        .claimFor(eventId, fields.bettor, nonce, fields.deadline, signature);
+    }
+
+    async function preview(market: PredictionMarket, eventId: bigint, optionIndex: number) {
+      const [available, netPool, optionPool] = await market.previewOdds(eventId, optionIndex);
+      return { available, netPool, optionPool };
+    }
+
+    function expectUnavailable(result: Awaited<ReturnType<typeof preview>>, label: string) {
+      expect(result, label).to.deep.equal({ available: false, netPool: 0n, optionPool: 0n });
+    }
+
+    /** 스냅샷 하나를 체인에 그대로 세운다. 풀 집계가 벡터와 같은지 먼저 확인한다. */
+    async function buildSnapshot(key: string) {
+      const vector = snapshot(key);
+      const wired = await deployWired();
+      const { market, token, relayer, accounts } = wired;
+
+      if (vector.bets.length > accounts.length) {
+        throw new Error(
+          `스냅샷 ${key}: 베팅 ${vector.bets.length}건에 계정이 모자란다`,
+        );
+      }
+
+      const closesAt = (await now()) + 3_600n;
+      await market.createEvent(
+        META,
+        closesAt,
+        vector.optionCount,
+        BigInt(vector.minBet),
+        BigInt(vector.maxBet),
+      );
+
+      await place(
+        market,
+        relayer,
+        1n,
+        vector.bets.map((bet, index) => ({
+          signer: accounts[index]!,
+          optionIndex: bet.optionIndex,
+          amount: BigInt(bet.amount),
+        })),
+      );
+
+      // 여기가 어긋나면 아래 배당률은 볼 필요가 없다 — 다른 풀을 보고 있다는 뜻이다.
+      expect(
+        await token.balanceOf(await market.getAddress()),
+        `스냅샷 ${key} 의 totalPool`,
+      ).to.equal(BigInt(vector.totalPool));
+
+      return { ...wired, vector, closesAt };
+    }
+
+    for (const key of ['A', 'B', 'C', 'D']) {
+      it('스냅샷 ' + key + ' — 개인 금액 없이 팀별 배당률을 산정한다', async () => {
+        const { market, vector } = await buildSnapshot(key);
+        for (const option of vector.options) {
+          const result = await preview(market, 1n, option.optionIndex);
+          if (!option.available) {
+            expectUnavailable(result, vector.name);
+            continue;
+          }
+          expect(result).to.deep.equal({
+            available: true,
+            netPool: BigInt(option.netPool),
+            optionPool: BigInt(option.optionPool),
+          });
+          expect(result.netPool * 10_000n / result.optionPool).to.equal(BigInt(option.expectedOddsBp));
+          expect(BigInt(vector.totalPool) - result.netPool).to.equal(BigInt(option.rake));
+        }
+      });
+    }
+
+    it('ABI는 금액 입력 없이 available·netPool·optionPool 순서다', async () => {
+      const { market } = await deployWired();
+      const fn = market.interface.getFunction('previewOdds')!;
+      expect(fn.inputs.map((input) => input.name)).to.deep.equal(['eventId', 'optionIndex']);
+      expect(fn.outputs.map((output) => output.name)).to.deep.equal(PREVIEW_VECTORS.returns.order);
+    });
+
+    it('베팅하지 않은 계정도 양 팀의 동일한 배당률을 조회한다', async () => {
+      const { market } = await buildSnapshot('A');
+      const outsider = (await ethers.getSigners())[9]!;
+      for (const index of [0, 1]) {
+        expect(await market.connect(outsider).previewOdds(1n, index)).to.deep.equal(
+          await market.previewOdds(1n, index),
+        );
+      }
+    });
+
+    it('추가 베팅이 체결되면 양 팀의 배당률이 바뀐다', async () => {
+      const { market, relayer, accounts } = await deployWired();
+      await market.createEvent(META, (await now()) + 3_600n, 2, 1_000n, 10_000n);
+      await place(market, relayer, 1n, [
+        { signer: accounts[0]!, optionIndex: 0, amount: 1_000n },
+        { signer: accounts[1]!, optionIndex: 1, amount: 1_000n },
+      ]);
+      for (const index of [0, 1]) {
+        const before = await preview(market, 1n, index);
+        expect(before.netPool * 10_000n / before.optionPool).to.equal(19_000n);
+      }
+      await place(market, relayer, 1n, [{ signer: accounts[2]!, optionIndex: 0, amount: 2_000n }]);
+      const first = await preview(market, 1n, 0);
+      const second = await preview(market, 1n, 1);
+      expect(first.netPool * 10_000n / first.optionPool).to.equal(12_666n);
+      expect(second.netPool * 10_000n / second.optionPool).to.equal(38_000n);
+    });
+
+    it('스냅샷 B — 수수료를 5%로 따로 내리는 오류를 잡는다', async () => {
+      const { market, vector } = await buildSnapshot('B');
+      const result = await preview(market, 1n, 0);
+      expect(result.netPool).to.not.equal(BigInt(vector.totalPool) - BigInt(vector.wrongRakeIfFloored!));
+    });
+
+    for (const terminal of PREVIEW_VECTORS.terminalStates.cases) {
+      it('종결 상태 — ' + terminal.name, async () => {
+        const { market, closesAt } = await buildSnapshot(terminal.snapshot);
+        if (terminal.state === 'CANCELLED') await market.cancel(1n);
+        else {
+          await time.increaseTo(closesAt);
+          await market.settle(1n, terminal.winningOptionIndex!);
+        }
+        for (const option of terminal.options) {
+          const result = await preview(market, 1n, option.optionIndex);
+          if (!option.available) expectUnavailable(result, terminal.name);
+          else {
+            const expected = snapshotOption(terminal.snapshot, option.optionIndex);
+            expect(result).to.deep.equal({ available: true, netPool: BigInt(expected.netPool), optionPool: BigInt(expected.optionPool) });
+          }
+        }
+      });
+    }
+
+    it('없는 이벤트·선택지와 빈 풀은 false 및 숫자 0을 반환한다', async () => {
+      const { market } = await buildSnapshot('A');
+      for (const bad of PREVIEW_VECTORS.unavailableInputs.cases) {
+        expectUnavailable(await preview(market, BigInt(bad.eventId), bad.optionIndex), bad.name);
+      }
+      await market.createEvent(META, (await now()) + 3_600n, 2, 1_000n, 10_000n);
+      for (const index of [0, 1]) expectUnavailable(await preview(market, 2n, index), '참가 0건');
+    });
+
+    it('마감 후 정산 전에도 조회되며 잔액·논스·풀을 변경하지 않는다', async () => {
+      const { market, token, accounts, closesAt } = await buildSnapshot('A');
+      const balance = await token.balanceOf(await market.getAddress());
+      const before = await preview(market, 1n, 0);
+      await time.increaseTo(closesAt);
+      expect(await preview(market, 1n, 0)).to.deep.equal(before);
+      await preview(market, 0n, 0);
+      await preview(market, 1n, 2);
+      expect(await token.balanceOf(await market.getAddress())).to.equal(balance);
+      expect(await market.isNonceUsed(accounts[0]!.address, 1_001n)).to.equal(false);
+    });
+
+    for (const number of PREVIEW_VECTORS.settlementConsistency.settlementScenarioNumbers) {
+      it('정산 산식 일치 — 공용 벡터 시나리오 ' + number, async () => {
+        const s = scenario(number);
+        const winOpt = s.winningOptionIndex!;
+        const { market, relayer, accounts } = await deployWired();
+        const closesAt = (await now()) + 3_600n;
+        await market.createEvent(META, closesAt, 3, 1_000n, 10_000n);
+        await place(market, relayer, 1n, s.bets.map((bet, index) => ({
+          signer: accounts[index]!, optionIndex: bet.optionIndex, amount: BigInt(bet.amount),
+        })));
+        const before = await preview(market, 1n, winOpt);
+        await time.increaseTo(closesAt);
+        await market.settle(1n, winOpt);
+        expect(await preview(market, 1n, winOpt)).to.deep.equal(before);
+        expect(before.available).to.equal(true);
+        for (const [index, bet] of s.bets.entries()) {
+          if (bet.optionIndex !== winOpt) continue;
+          // 표시용 oddsBp는 내림된 값이므로 정산 대조에는 원래 분자·분모를 쓴다.
+          const payout = BigInt(bet.amount) * before.netPool / before.optionPool;
+          expect(payout).to.equal(BigInt(bet.expectedPayout));
+          await expect(claim(market, relayer, accounts[index]!, 1n, 1_000n + BigInt(index + 1)))
+            .to.emit(market, 'Claimed').withArgs(1n, accounts[index]!.address, payout);
+        }
+      });
+    }
   });
 });
