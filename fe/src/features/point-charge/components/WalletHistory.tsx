@@ -2,8 +2,8 @@ import { Fragment, useEffect, useState } from 'react'
 import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
-import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
+import { fetchHistoryPage } from '@/features/point-charge/lib/historySource'
 import type {
   ChargeHistoryQuery,
   HistoryAsset,
@@ -25,7 +25,7 @@ type Or<T extends string> = T | typeof ALL
 
 const DIRECTION_LABELS: Record<HistoryDirection, string> = {
   CHARGE: '충전',
-  SPEND: '사용',
+  WITHDRAW: '인출',
 }
 
 const ASSET_LABELS: Record<HistoryAsset, string> = {
@@ -151,8 +151,9 @@ export default function WalletHistory() {
       ...(appliedKeyword === '' ? {} : { keyword: appliedKeyword }),
     }
 
-    void chargeAdapter
-      .getCharges(query, controller.signal)
+    // 충전·인출 두 소스를 합쳐서 준다 (S15P21A503-350). 어댑터를 직접 부르지 않는 이유는
+    // `lib/historySource.ts` 주석에 있다 — 원장 목록 API 가 없어 프론트가 합치고 있다.
+    void fetchHistoryPage(query, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return
         setRows(value.items)
@@ -190,7 +191,7 @@ export default function WalletHistory() {
           >
             <option value={ALL}>전체</option>
             <option value="CHARGE">충전</option>
-            <option value="SPEND">사용</option>
+            <option value="WITHDRAW">인출</option>
           </select>
         </label>
 
@@ -271,7 +272,6 @@ export default function WalletHistory() {
             데이터가 있는 것처럼 보이기만 한다.
           */
           blankRows={totalPages > 1 && rows !== null ? pageSize - rows.length : 0}
-          direction={direction}
           error={error}
           onRetry={() => {
             setError(null)
@@ -361,13 +361,12 @@ type HistoryBodyProps = {
   rows: WalletHistoryRow[] | null
   error: ErrorView | null
   onRetry: () => void
-  direction: Or<HistoryDirection>
   asset: Or<HistoryAsset>
   /** 마지막 쪽을 앞쪽과 같은 키로 맞추기 위해 덧댈 빈 줄 수. */
   blankRows: number
 }
 
-function HistoryBody({ rows, error, onRetry, direction, asset, blankRows }: HistoryBodyProps) {
+function HistoryBody({ rows, error, onRetry, asset, blankRows }: HistoryBodyProps) {
   /*
     펼친 줄은 하나만 둔다. 여럿이 동시에 열리면 표가 얼마나 길어질지 예측이 안 된다.
     쪽을 넘기면 이 id 를 가진 줄이 사라지므로 따로 닫지 않아도 닫힌다.
@@ -398,16 +397,19 @@ function HistoryBody({ rows, error, onRetry, direction, asset, blankRows }: Hist
 
   if (rows.length === 0) {
     /*
-      빈 결과의 이유가 두 가지다. 아직 해당 내역이 없는 것과, 그 축을 백엔드가 아예 만들지
-      못하는 것. 뒤쪽은 기다려도 채워지지 않으므로 구분해서 알린다 — 사용 내역은 조회 API 가
-      없고, 마일리지는 ADR-0008 이 차감 원장을 두지 않기로 했다.
+      빈 결과의 이유가 두 가지다. 아직 해당 내역이 없는 것과, **API 가 아직 없는 축**인 것.
+      뒤쪽은 기다려도 채워지지 않으므로 구분해서 알린다 — 마일리지는 ADR-0008 이 차감 원장을
+      두지 않기로 해서 데이터 구조가 없다.
+
+      포인트 사용(베팅) 내역은 이 표의 축이 아니다. 원장이 아니라 `bets` 테이블이고,
+      헤더의 **내 베팅**(`/me/bets`)에서 본다.
     */
-    const notReady = direction === 'SPEND' || asset === 'MILEAGE'
+    const notReady = asset === 'MILEAGE'
 
     return (
       <p className="py-8 text-center text-body-sm text-n-400">
         {notReady
-          ? '사용 내역과 마일리지 내역은 준비 중입니다. 지금은 포인트 충전 내역만 볼 수 있습니다.'
+          ? '마일리지 내역은 준비 중입니다. 지금은 포인트 충전·인출 내역만 볼 수 있습니다.'
           : '조건에 맞는 내역이 없습니다.'}
       </p>
     )
@@ -442,10 +444,16 @@ function HistoryBody({ rows, error, onRetry, direction, asset, blankRows }: Hist
         </thead>
         <tbody>
           {rows.map((row) => {
-            const isOpen = openId === row.id
+            /*
+              축을 열쇠에 넣는다. 충전과 인출이 **같은 `id` 를 가질 수 있어서**다 — 실서버는
+              원장 테이블 하나라 겹치지 않지만, 목업은 두 어댑터가 각자 번호를 매긴다.
+              겹치면 React 가 두 줄을 같은 것으로 보고 더보기가 엉뚱한 줄에서 열린다.
+            */
+            const rowKey = `${row.direction}-${row.id}`
+            const isOpen = openId === rowKey
 
             return (
-              <Fragment key={row.id}>
+              <Fragment key={rowKey}>
                 <tr className={isOpen ? ROW_OPEN : ROW}>
                   <td className={CELL}>{DIRECTION_LABELS[row.direction]}</td>
                   <td className={CELL}>{formatMoment(row.createdAt)}</td>
@@ -478,7 +486,7 @@ function HistoryBody({ rows, error, onRetry, direction, asset, blankRows }: Hist
                         aria-label={isOpen ? '트랜잭션 해시 접기' : '트랜잭션 해시 전체 보기'}
                         className="inline-flex items-center gap-2 rounded-md px-2 py-1 text-body-sm outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
                         onClick={() => {
-                          setOpenId(isOpen ? null : row.id)
+                          setOpenId(isOpen ? null : rowKey)
                         }}
                         type="button"
                       >

@@ -67,11 +67,18 @@ export type ChargeResult = {
 /**
  * 내역 한 줄이 어느 축에 속하는지.
  *
- * ⚠️ **지금 채울 수 있는 것은 `CHARGE` + `POINT` 조합뿐이다.** 사용(베팅·응모) 내역은 조회
- * API 가 없고, 마일리지는 ADR-0008 이 차감 원장을 두지 않기로 해서 데이터 구조 자체가 없다.
- * 화면은 축을 미리 갖추고, 나머지 조합에는 "준비 중" 을 보여준다.
+ * **원장(`point_transactions`)의 `direction` 과 같은 값이다** — `@app/shared` 의
+ * `POINT_DIRECTIONS` 가 원본이고, 이 표는 그 원장만 보여준다.
+ *
+ * 예전에 있던 `SPEND`(사용)는 지웠다(담당자 결정, 2026-09-08). 베팅은 `bets`, 응모는
+ * `raffle_entries` 라 **이 원장에 들어오지 않는 값**이었고, 포인트를 어디에 썼는지는
+ * 헤더의 **내 베팅**(`/me/bets`, `-335`)에서 본다. 축을 남겨 두면 눌러도 늘 비어 있는
+ * 필터가 되고, 사용자는 그 화면이 있다는 것을 모른 채 여기서 찾는다.
+ *
+ * ⚠️ 마일리지는 ADR-0008 이 차감 원장을 두지 않기로 해서 데이터 구조가 없다. 그 축은
+ * 화면에 남겨 두고 "준비 중" 을 보여준다.
  */
-export const HISTORY_DIRECTIONS = ['CHARGE', 'SPEND'] as const
+export const HISTORY_DIRECTIONS = ['CHARGE', 'WITHDRAW'] as const
 export type HistoryDirection = (typeof HISTORY_DIRECTIONS)[number]
 
 export const HISTORY_ASSETS = ['POINT', 'MILEAGE'] as const
