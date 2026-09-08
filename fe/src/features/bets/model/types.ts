@@ -22,6 +22,8 @@ import {
   type Eip712Domain,
 } from '@app/shared'
 
+import { CLAIM_STATUSES, type ClaimStatus } from '@/features/claims'
+
 // 상태·서명 페이로드 모양은 @app/shared 가 원본이다. 여기서 다시 적지 않는다 —
 // 컨트랙트·백엔드·프론트가 같은 정의를 봐야 서명이 성립한다.
 export { BET_STATUSES }
@@ -128,16 +130,16 @@ export type BetReceipt = {
 
 /* ── 내 참가 내역 (Slice 1.4.7) ── */
 
-/** BE가 응답 시점에 계산하는 수령 상태. DB에 저장하는 상태가 아니다. */
-export const CLAIM_STATUSES = [
-  'PENDING_SETTLEMENT',
-  'CLAIMABLE',
-  'CLAIMING',
-  'CLAIMED',
-  'NOTHING_TO_CLAIM',
-] as const
-
-export type ClaimStatus = (typeof CLAIM_STATUSES)[number]
+/**
+ * BE가 응답 시점에 계산하는 수령 상태. DB에 저장하는 상태가 아니다.
+ *
+ * **정의는 `features/claims` 에 있고 여기서는 다시 적지 않는다** (S15P21A503-337 에서 합침).
+ * 같은 5종을 두 파일이 각자 들고 있으면 한쪽만 고쳐지는 날 조용히 어긋난다 —
+ * `CANCELED`/`CANCELLED` 로 목록이 통째로 죽었던 것과 같은 종류의 사고다.
+ * 판정 규칙도 문구도 수령 도메인 소유라 그쪽을 정본으로 둔다.
+ */
+export { CLAIM_STATUSES }
+export type { ClaimStatus }
 
 /** 화면이 정산 결과를 구분할 때 쓰는 파생 상태. */
 export const SETTLEMENT_TYPES = [

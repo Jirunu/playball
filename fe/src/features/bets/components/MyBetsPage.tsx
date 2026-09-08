@@ -4,9 +4,10 @@ import { Link } from 'react-router'
 import { REJECT_REASON_MESSAGES, type BetStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
-import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
+import { claimPath, eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
 import { formatPoint } from '@/features/bets/lib/betAmount'
+// ClaimStatus 의 정의는 features/claims 에 있고, model/types 가 재수출한다.
 import type {
   ClaimStatus,
   MyBet,
@@ -222,10 +223,23 @@ export default function MyBetsPage() {
   )
 }
 
+/**
+ * 수령 화면으로 보내는 링크 문구. **여기 없는 상태에는 링크를 걸지 않는다.**
+ *
+ * `PENDING_SETTLEMENT` 는 결과가 안 나와 들어가도 할 일이 없고, `NOTHING_TO_CLAIM` 은
+ * 종결된 판정이라 들어가게 하면 받을 것이 있다는 기대를 준다. `null`(확정 안 된 베팅)도 같다.
+ */
+const CLAIM_LINK_LABELS: Partial<Record<ClaimStatus | 'NONE', string>> = {
+  CLAIMABLE: '배당 수령하기',
+  CLAIMING: '수령 처리 확인',
+  CLAIMED: '수령 내역 보기',
+}
+
 function MyBetRow({ bet }: { bet: MyBet }) {
   // 링크를 만들 체인 정보가 응답에 없다. 설정된 체인으로 가정한다 — 로컬처럼 탐색기가
   // 없는 체인이면 링크 없이 해시만 보여준다(충전 내역과 같은 판단).
   const explorerUrl = describeChain(targetChain.chainId)?.explorerUrl ?? null
+  const claimLabel = CLAIM_LINK_LABELS[bet.claimStatus ?? 'NONE']
 
   return (
     <div className="space-y-2">
@@ -259,6 +273,20 @@ function MyBetRow({ bet }: { bet: MyBet }) {
 
       <SettlementBreakdown bet={bet} />
       {bet.claimStatus === null ? null : <ClaimStatusSummary bet={bet} />}
+
+      {/*
+        수령 진입 (S15P21A503-337·-339).
+
+        **금액도 배지도 여기서 만들지 않는다** — 그것은 S15P21A503-343~-347 이 이 행에 붙인다.
+        여기 있는 것은 링크 한 줄뿐이고, 판단 근거인 `claimStatus` 도 서버가 준 값을 그대로
+        읽는다. 정산 전(`PENDING_SETTLEMENT`)·미적중(`NOTHING_TO_CLAIM`)에는 들어갈 이유가
+        없어 링크를 걸지 않는다.
+      */}
+      {claimLabel === undefined ? null : (
+        <Link className={`${BACK_LINK} block`} to={claimPath(bet.eventId)}>
+          {claimLabel}
+        </Link>
+      )}
 
       {/*
         확정 건의 기록. 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 —
