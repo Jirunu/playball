@@ -127,10 +127,16 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
     });
   }
 
-  /** FK 순서대로 지운다. */
+  /**
+   * FK 순서대로 지운다.
+   *
+   * 확정·취소 요청은 FK 가 없어(S15P21A503-325) 이벤트를 지워도 남는다. `chainEventId` 가
+   * UNIQUE 라 남겨 두면 다음 테스트의 seed 가 P2002 로 터진다.
+   */
   async function clearEvents(): Promise<void> {
     await prisma.bettingOption.deleteMany({});
     await prisma.bettingEvent.deleteMany({});
+    await prisma.eventFinalizationRequest.deleteMany({});
   }
 
   async function cleanUp(): Promise<void> {
@@ -415,6 +421,101 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
       const response = await get(adminToken, query).expect(400);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /**
+   * 체인 반영을 기다리는 확정·취소 요청 (S15P21A503-325).
+   *
+   * 관리자가 화면을 새로고침해도 자기가 요청을 보냈다는 사실이 남아 있어야 한다.
+   */
+  describe('반영 대기 중인 확정·취소 요청', () => {
+    const TX_HASH = `0x${'a'.repeat(64)}`;
+
+    /** 인덱서를 거치지 않고 요청 행을 직접 만든다. 결합 키는 `chainEventId` 다. */
+    async function seedRequest(key: string, kind: 'SETTLE' | 'CANCEL') {
+      await prisma.eventFinalizationRequest.create({
+        data: {
+          chainEventId: `e2e-285-${key}`,
+          kind,
+          winningOptionIndex: kind === 'SETTLE' ? 1 : null,
+          chainId: 31337,
+          txHash: TX_HASH,
+          nonce: 7,
+        },
+      });
+    }
+
+    it('요청이 있으면 항목에 실려 온다 — nonce 는 문자열이다', async () => {
+      await seedEvent({
+        key: '1',
+        status: 'OPEN',
+        closesAt: secondsFromNow(-60),
+      });
+      await seedRequest('1', 'SETTLE');
+
+      const response = await get(adminToken).expect(200);
+
+      const pending = asPage(response).items[0]?.pendingFinalization as {
+        requestedAt: unknown;
+      };
+
+      expect(pending).toMatchObject({
+        kind: 'SETTLE',
+        winningOptionIndex: 1,
+        chainId: 31337,
+        txHash: TX_HASH,
+        // 접수증과 같은 규칙으로 문자열이다.
+        nonce: '7',
+      });
+      expect(typeof pending.requestedAt).toBe('string');
+    });
+
+    // 완료 기준: "인덱서가 반영하면 그 표시가 사라진다".
+    it.each(['SETTLED', 'CANCELLED'])(
+      '%s 로 반영되면 행이 남아 있어도 null 이 된다',
+      async (status) => {
+        await seedEvent({ key: '2', status, closesAt: secondsFromNow(-60) });
+        await seedRequest('2', 'SETTLE');
+
+        const response = await get(adminToken).expect(200);
+
+        expect(asPage(response).items[0]?.pendingFinalization).toBeNull();
+      },
+    );
+
+    it('요청이 없으면 null 이다 — 필드를 생략하지 않는다', async () => {
+      await seedEvent({
+        key: '3',
+        status: 'OPEN',
+        closesAt: secondsFromNow(-60),
+      });
+
+      const response = await get(adminToken).expect(200);
+
+      expect(asPage(response).items[0]).toHaveProperty(
+        'pendingFinalization',
+        null,
+      );
+    });
+
+    // 취소는 마감 전에도 가능하다. 체인에 박히지도 않은 관리자의 의도가 공개 목록에 실리면
+    // 확정되지 않은 사실로 일반 사용자의 판단이 바뀐다.
+    it('공개 목록에는 그 칸이 아예 없다', async () => {
+      await seedEvent({
+        key: '4',
+        status: 'OPEN',
+        closesAt: secondsFromNow(-60),
+      });
+      await seedRequest('4', 'CANCEL');
+
+      const response = await request(app.getHttpServer())
+        .get('/api/v1/betting-events')
+        .expect(200);
+
+      expect(asPage(response).items[0]).not.toHaveProperty(
+        'pendingFinalization',
+      );
     });
   });
 });

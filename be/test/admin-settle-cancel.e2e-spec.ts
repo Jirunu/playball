@@ -120,10 +120,17 @@ describe('관리자 결과 확정·취소 (e2e)', () => {
     });
   }
 
-  /** FK 순서대로 지운다. */
+  /**
+   * FK 순서대로 지운다.
+   *
+   * 확정·취소 요청은 FK 가 없어(S15P21A503-325) 이벤트를 지워도 남는다. `chainEventId` 가
+   * UNIQUE 라 지우지 않으면 **다음 테스트의 기록이 조용히 건너뛰어진다** — 두 번째 요청을
+   * 덮지 않는 설계라 예외도 나지 않는다.
+   */
   async function clearEvents(): Promise<void> {
     await prisma.bettingOption.deleteMany({});
     await prisma.bettingEvent.deleteMany({});
+    await prisma.eventFinalizationRequest.deleteMany({});
   }
 
   async function cleanUp(): Promise<void> {
@@ -301,6 +308,65 @@ describe('관리자 결과 확정·취소 (e2e)', () => {
       eventId = await seedEvent({ closesAt: secondsFromNow(3600) });
 
       await cancel(adminToken).expect(202);
+    });
+  });
+
+  /**
+   * 요청 사실 기록 (S15P21A503-325).
+   *
+   * 유닛은 "무엇을 인자로 불렀나" 까지만 본다. **UNIQUE 제약이 실제로 두 번째 요청을
+   * 막는가**는 실 DB 라야 확인된다.
+   */
+  describe('전송한 요청을 남긴다', () => {
+    /** 대상 이벤트의 요청 행. 없으면 `null`. */
+    async function storedRequest() {
+      return prisma.eventFinalizationRequest.findUnique({
+        where: { chainEventId: '42' },
+      });
+    }
+
+    it('확정 요청은 접수증과 같은 해시·논스로 남는다', async () => {
+      const response = await settle(adminToken, eventId, {
+        winningOptionIndex: 1,
+      }).expect(202);
+      const receipt = asSuccess(response).data;
+
+      expect(await storedRequest()).toMatchObject({
+        chainEventId: '42',
+        kind: 'SETTLE',
+        winningOptionIndex: 1,
+        chainId: receipt.chainId,
+        txHash: receipt.txHash,
+        nonce: Number(receipt.nonce),
+      });
+    });
+
+    it('취소 요청은 winningOptionIndex 가 null 이다', async () => {
+      await cancel(adminToken).expect(202);
+
+      expect(await storedRequest()).toMatchObject({
+        kind: 'CANCEL',
+        winningOptionIndex: null,
+      });
+    });
+
+    // 관리자 지갑은 논스를 순차 배정하므로 결과를 정하는 것은 언제나 첫 트랜잭션이다.
+    // 마지막 해시로 덮으면 체인에 물어볼 대상을 틀리게 알려주게 된다.
+    it('두 번 보내도 첫 요청이 그대로 남고 접수증은 두 번째 것이 나간다', async () => {
+      const first = asSuccess(await settle(adminToken).expect(202)).data;
+      const second = asSuccess(await settle(adminToken).expect(202)).data;
+
+      expect(second.nonce).not.toBe(first.nonce);
+      expect(await storedRequest()).toMatchObject({
+        nonce: Number(first.nonce),
+      });
+    });
+
+    // 전송이 안 됐는데 기록이 남으면 관리자가 보낸 적 없는 해시를 체인에 묻게 된다.
+    it('전송 전에 걸러진 요청은 남기지 않는다', async () => {
+      await settle(adminToken, eventId, { winningOptionIndex: 9 }).expect(422);
+
+      expect(await storedRequest()).toBeNull();
     });
   });
 
