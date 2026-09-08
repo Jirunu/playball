@@ -15,6 +15,9 @@ import type {
   MyBetsPage,
   MyBetsQuery,
 } from '@/features/bets/model/types'
+import { readPointBalance, spendPoints } from '@/features/auth'
+// 목업들이 공유하는 지난 경기 씨앗 (S15P21A503-384).
+import { mockEventTitle, mockOptionLabel } from '@/features/betting-events'
 import { getWalletStatus, targetChain } from '@/features/wallet'
 
 /**
@@ -42,9 +45,6 @@ const EIP712_DOMAIN_FIELDS = [
 
 /** 발급하는 서명의 유효 기간(초). 백엔드 `SIGNATURE_TTL_SECONDS` 와 같다. */
 const SIGNATURE_TTL_SECONDS = 600
-
-/** 목업 잔액. ⚠️ 인증 목업(`mockAuthAdapter`)의 잔액과 이어져 있지 않다. */
-const MOCK_POINT_BALANCE = 50_000n
 
 /**
  * 내 참가 내역 목업.
@@ -209,6 +209,9 @@ function mockMyBetRows(): unknown[] {
       // @app/shared 의 REJECT_REASONS 코드다. 화면이 그 문구 맵으로 옮긴다.
       rejectReason: 'EVENT_NOT_OPEN',
       ...settlementFields('unsettled', minutesAgo(120)),
+      // 거절된 베팅은 체인에 예치된 금액이 없다 — 수령 상태를 말할 자리가 아니다.
+      // spread 뒤에 둔다. 앞에 두면 settlementFields 의 PENDING_SETTLEMENT 가 덮는다.
+      claimStatus: null,
     },
     {
       eventId: '54',
@@ -222,6 +225,7 @@ function mockMyBetRows(): unknown[] {
       // 서버가 모르는 코드를 줄 수도 있다. 화면이 일반 문구로 떨어지는지 확인하려고 둔다.
       rejectReason: 'SOMETHING_NEW',
       ...settlementFields('unsettled', minutesAgo(200)),
+      claimStatus: null,
     },
     {
       eventId: '53',
@@ -249,25 +253,46 @@ function mockMyBetRows(): unknown[] {
     },
   ]
 
-  for (let index = 0; index < 15; index += 1) {
+  /*
+    지난 경기 (S15P21A503-384).
+
+    **경기 하나가 확인할 경우 하나다.** 전에는 똑같은 일반 배당 15행을 채워 두었는데, 그 번호가
+    이벤트 목업에 없어서 제목을 누르면 전부 404 였다. 이제 51~42 는 `mockBettingEventsAdapter`
+    에 실재하고, 각 행이 서로 다른 것을 재현한다.
+
+    수령 실패 분기(48~43)는 목록에서는 전부 `수령 가능` 으로 같아 보인다 — 갈리는 것은 수령
+    화면에 들어간 뒤이고, 어느 번호가 무엇인지는 `mockClaimsAdapter` 의 표에 있다.
+  */
+  const pastBets: [string, 'claimed' | 'claiming' | 'no-payout' | 'payout' | 'unsettled'][] = [
+    ['51', 'no-payout'], // 0 P 인데 마일리지는 적립 (S15P21A503-338)
+    ['50', 'claimed'],
+    ['49', 'claiming'],
+    ['48', 'payout'], // 접수 409 이미 수령
+    ['47', 'payout'], // 접수 409 체인 되돌림
+    ['46', 'payout'], // 접수 502 결과 불명
+    ['45', 'payout'], // 폴링 상한
+    ['44', 'payout'], // 발급 409 미정산
+    ['43', 'payout'], // 발급 422 받을 것 없음
+    ['42', 'unsettled'], // 정산 전 — 수령 화면이 폴링하지 않는 자리
+  ]
+
+  pastBets.forEach(([eventId, kind], index) => {
+    const optionIndex = index % 2
+
     rows.push({
-      eventId: String(40 - index),
-      eventTitle: `지난 경기 #${40 - index}`,
-      optionIndex: index % 2,
-      optionLabel: index % 2 === 0 ? '홈 팀 승' : '원정 팀 승',
-      amount: String(100 * (index + 1)),
+      eventId,
+      // 제목·선택지는 이벤트 목업과 같은 씨앗에서 온다 — 두 화면이 다른 이름을 말하지 않는다.
+      eventTitle: mockEventTitle(eventId) ?? `지난 경기 #${eventId}`,
+      optionIndex,
+      optionLabel: mockOptionLabel(eventId, optionIndex) ?? '홈 팀 승',
+      amount: String(1000 + index * 100),
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(300 + index * 60),
       betTxHash: hash(String(1000 + index)),
       rejectReason: null,
-      ...settlementFields(
-        // 경기 32 하나를 미적중으로 둔다 — 그 라벨과 마일리지 칸을 볼 유일한 자리다.
-        index === 0 ? 'claimed' : index === 1 ? 'claiming' : index === 8 ? 'no-payout' : 'payout',
-        minutesAgo(330 + index * 60),
-        index % 2,
-      ),
+      ...settlementFields(kind, minutesAgo(330 + index * 60), optionIndex),
     })
-  }
+  })
 
   // 적립 규칙은 한 곳에서만 흉내 낸다 (S15P21A503-338).
   return rows.map(withMileage)
@@ -319,7 +344,6 @@ function withMileage(row: unknown): unknown {
  * 그 둘은 폼 검증(S15P21A503-332)이 먼저 막는 값이다.
  */
 export class MockBetsAdapter implements BetsAdapter {
-  private balance = MOCK_POINT_BALANCE
   private nextId = 31
   private readonly placedEventIds = new Set<string>()
   private readonly usedNonces = new Set<string>()
@@ -328,7 +352,7 @@ export class MockBetsAdapter implements BetsAdapter {
     if (this.placedEventIds.has(request.eventId)) {
       throw new ApiError('BET_ALREADY_PLACED', 409, '이미 참여한 경기입니다.')
     }
-    if (BigInt(request.amount) > this.balance) {
+    if (BigInt(request.amount) > BigInt(readPointBalance() ?? '0')) {
       throw new ApiError('BET_INSUFFICIENT_BALANCE', 422, '포인트가 부족합니다.')
     }
 
@@ -375,13 +399,17 @@ export class MockBetsAdapter implements BetsAdapter {
     }
 
     const amount = BigInt(request.amount)
-    if (amount > this.balance) {
+
+    /*
+      실제 서버도 차감과 접수를 한 트랜잭션으로 확정한다. 목업도 순서를 같게 둔다 —
+      거절 경로에서 잔액이 깎이지 않아야 한다.
+
+      잔액의 정본은 인증 목업의 프로필이다(S15P21A503-384). 전에는 이 어댑터가 자기 카운터를
+      들고 있어서 **베팅해도 내 정보 잔액이 그대로**였다.
+    */
+    if (!spendPoints(amount)) {
       throw new ApiError('BET_INSUFFICIENT_BALANCE', 422, '포인트가 부족합니다.')
     }
-
-    // 실제 서버도 차감과 접수를 한 트랜잭션으로 확정한다. 목업도 순서를 같게 둔다 —
-    // 거절 경로에서 잔액이 깎이지 않아야 한다.
-    this.balance -= amount
     this.usedNonces.add(request.nonce)
     this.placedEventIds.add(request.eventId)
     this.nextId += 1
@@ -394,7 +422,8 @@ export class MockBetsAdapter implements BetsAdapter {
       amount: request.amount,
       nonce: request.nonce,
       deadlineAt: new Date(request.deadline * 1000).toISOString(),
-      pointBalance: this.balance.toString(),
+      // 차감 직후 잔액. 원장이 정본이라 여기서 다시 계산하지 않는다.
+      pointBalance: readPointBalance() ?? '0',
     })
   }
 

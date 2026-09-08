@@ -6,6 +6,7 @@ import {
 } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
+import { earnPoints } from '@/features/auth'
 import type { ClaimsAdapter } from '@/features/claims/adapters/claimsAdapterPort'
 import {
   parseClaimSigningDocument,
@@ -293,6 +294,12 @@ export class MockClaimsAdapter implements ClaimsAdapter {
       if (row.pollsLeft === 0) {
         row.status = 'CLAIMED'
         row.claimedAt = new Date().toISOString()
+        /*
+          지급 확정 = 잔액이 느는 순간이다 (S15P21A503-384). 실서버에서는 인덱서가 온체인
+          `Claimed`/`Refunded` 로그를 받고 하는 일이고, 목업은 여기서 흉내 낸다 — 전에는
+          수령해도 내 정보의 포인트가 그대로여서 "받았는데 안 늘었다" 로 보였다.
+        */
+        if (row.payoutAmount !== null) earnPoints(BigInt(row.payoutAmount))
       }
     }
 
