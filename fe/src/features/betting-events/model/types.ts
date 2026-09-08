@@ -55,6 +55,13 @@ export type SettleBettingEventResponse = {
   status: 'REQUESTED'
 }
 
+/** 서버 status가 CLOSED일 때만 결과 확정 요청을 허용한다. closeTime으로 재계산하지 않는다. */
+export function canSettleBettingEvent(event: Pick<BettingEvent, 'status'>): boolean {
+  return event.status === 'CLOSED'
+}
+
+export const SETTLEMENT_BLOCKED_MESSAGE = '마감된 이벤트만 결과를 확정할 수 있습니다.'
+
 /**
  * 선택지.
  *
