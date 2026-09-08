@@ -31,7 +31,7 @@ else
 fi
 
 old_image="$("${compose[@]}" ps -q "$service" | xargs -r docker inspect --format '{{.Config.Image}}')"
-if [[ "$part" == ai ]]; then
+if [[ "$part" == ai && "${DEPLOY_PULL_IMAGE:-true}" == true ]]; then
   "${compose[@]}" pull "$service"
 fi
 "${compose[@]}" up -d --no-deps "$service"
