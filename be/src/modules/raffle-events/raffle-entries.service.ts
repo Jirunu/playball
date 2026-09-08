@@ -13,6 +13,12 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import type { CreateRaffleEntryRequestDto } from './dto/create-raffle-entry.request.dto';
 import type { CreateRaffleEntryResponseDto } from './dto/create-raffle-entry.response.dto';
+import { DEFAULT_PAGE, DEFAULT_SIZE } from './dto/list-raffle-events.query.dto';
+import type { ListMyRaffleEntriesQueryDto } from './dto/list-my-entries.query.dto';
+import type {
+  MyRaffleEntriesPageDto,
+  MyRaffleEntryItemDto,
+} from './dto/my-entries.response.dto';
 
 const [, , DRAWN] = RAFFLE_EVENT_STATUSES;
 
@@ -41,6 +47,97 @@ type EntryRow = {
 @Injectable()
 export class RaffleEntriesService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * 내 응모 이력을 돌려준다 (S15P21A503-205, 완료 기준 ⑥).
+   *
+   * ## 여기가 마일리지의 **나간 쪽**이다
+   *
+   * `mileageSpent` 는 저장된 값이 아니라 `quantity × entryPrice` 역산이다. 차감 원장을 두지
+   * 않기로 했고(ADR-0008), 그 역산이 성립하는 것은 **`entryPrice` 가 불변**이기 때문이다 —
+   * 응모 이벤트가 만들어진 뒤 단가를 고치는 경로가 없다. 🔴 그 불변성이 깨지면 지난 줄의
+   * 금액이 조용히 달라진다.
+   *
+   * ## 당첨은 3값이다
+   *
+   * 추첨 전(`OPEN`·`CLOSED`)에는 `false` 가 아니라 `null` 이다. `false` 는 "떨어졌다" 이고,
+   * 둘을 같은 값으로 만들면 화면이 추첨 전 응모를 낙첨으로 그린다.
+   *
+   * 당첨 여부는 `raffle_winners` 조인 한 번으로 끝난다 — 한 이벤트에서 1인 1당첨이다.
+   *
+   * @param user 조회하는 사용자
+   * @param query 페이지 조건
+   * @returns 응모 이력 페이지 (최신순)
+   */
+  async listMyEntries(
+    user: AuthenticatedUser,
+    query: ListMyRaffleEntriesQueryDto,
+  ): Promise<MyRaffleEntriesPageDto> {
+    const page = query.page ?? DEFAULT_PAGE;
+    const size = query.size ?? DEFAULT_SIZE;
+    const userId = BigInt(user.userId);
+    const where = { userId };
+
+    const [rows, totalElements] = await Promise.all([
+      this.prisma.raffleEntry.findMany({
+        where,
+        select: {
+          id: true,
+          raffleEventId: true,
+          quantity: true,
+          createdAt: true,
+          raffleEvent: {
+            select: {
+              title: true,
+              status: true,
+              // 역산의 근거. 불변이라 지난 줄에도 그대로 쓸 수 있다.
+              entryPrice: true,
+              // 내 당첨 줄만 뽑는다. 없으면 빈 배열이고, 있으면 1개다(1인 1당첨).
+              winners: { where: { userId }, select: { rank: true } },
+              prizes: { select: { rank: true, name: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * size,
+        take: size,
+      }),
+      this.prisma.raffleEntry.count({ where }),
+    ]);
+
+    return {
+      items: rows.map((row) => {
+        const drawn = row.raffleEvent.status === DRAWN;
+        const winner = row.raffleEvent.winners[0];
+
+        return {
+          id: row.id.toString(),
+          raffleEventId: row.raffleEventId.toString(),
+          raffleEventTitle: row.raffleEvent.title,
+          quantity: row.quantity,
+          mileageSpent: (
+            BigInt(row.quantity) * row.raffleEvent.entryPrice
+          ).toString(),
+          raffleStatus: row.raffleEvent
+            .status as MyRaffleEntryItemDto['raffleStatus'],
+          // 추첨 전에는 false 가 아니라 null 이다.
+          isWinner: drawn ? winner !== undefined : null,
+          prizeName:
+            winner === undefined
+              ? null
+              : (row.raffleEvent.prizes.find(
+                  (prize) => prize.rank === winner.rank,
+                )?.name ?? null),
+          createdAt: row.createdAt.toISOString(),
+        };
+      }),
+      page,
+      size,
+      totalElements,
+      // 0건이면 0이다. 1로 두면 화면이 "1페이지 중 1페이지" 라면서 목록은 비게 된다.
+      totalPages: Math.ceil(totalElements / size),
+    };
+  }
 
   /**
    * 마일리지를 차감하고 응모 엔트리를 적립한다.
