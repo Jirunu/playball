@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import LiveScoreboard from "@/components/LiveScoreboard";
-import MockPlaybackControls from "@/components/MockPlaybackControls";
-import { MOCK_BEFORE_ID, MOCK_GAME_ID, MOCK_RESULT_ID } from "@/lib/kbo/mock";
+import MockPlaybackControls from "@/demo/MockPlaybackControls";
+import { MOCK_BEFORE_ID, MOCK_GAME_ID, MOCK_RESULT_ID } from "@/demo/mock";
 import type { ScheduleGame } from "@/lib/kbo/types";
 
 export default function Page() {

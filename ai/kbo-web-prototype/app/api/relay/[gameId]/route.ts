@@ -7,7 +7,7 @@ import {
   mockBeforeGame,
   mockNormalizedGame,
   mockResultGame,
-} from "@/lib/kbo/mock";
+} from "@/demo/mock";
 
 export async function GET(
   req: Request,
