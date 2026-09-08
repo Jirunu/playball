@@ -1,12 +1,54 @@
 pipeline {
   agent any
-  options { disableConcurrentBuilds(); timestamps(); timeout(time: 30, unit: 'MINUTES') }
-  environment { PART = 'ai'; DOCKERFILE = 'ai/server/Dockerfile'; BUILD_CONTEXT = 'ai/server'; PART_CHANGED = 'true' }
+  options { skipDefaultCheckout(true); disableConcurrentBuilds(); timestamps(); timeout(time: 30, unit: 'MINUTES') }
+  parameters {
+    choice(name: 'DEPLOY_BRANCH', choices: ['develop', 'master'], description: 'develop은 dev, master는 prod에 배포합니다.')
+    string(name: 'GIT_COMMIT', defaultValue: '', trim: true, description: 'CI가 검증한 40자리 commit SHA')
+  }
+  environment { PART = 'ai'; DOCKERFILE = 'ai/server/Dockerfile'; BUILD_CONTEXT = 'ai/server' }
   stages {
-    stage('Check Changes') { steps { script { if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) { env.DIFF_BASE = env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: 'HEAD^'; env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh ai "$DIFF_BASE"', returnStatus: true) == 0 ? 'true' : 'false' } } } }
-    stage('Select Environment') { when { expression { env.PART_CHANGED == 'true' } }; steps { script { if (env.BRANCH_NAME == 'develop') env.DEPLOY_ENV = 'dev'; else if (env.BRANCH_NAME == 'main') env.DEPLOY_ENV = 'prod'; else env.PART_CHANGED = 'false' } } }
-    stage('Build, Push, Deploy') { when { expression { env.PART_CHANGED == 'true' } }; steps {
-      withCredentials([usernamePassword(credentialsId: 'gitlab-registry', usernameVariable: 'REGISTRY_USER', passwordVariable: 'REGISTRY_PASSWORD'), string(credentialsId: 'gitlab-registry-host', variable: 'REGISTRY_HOST'), string(credentialsId: 'gitlab-registry-namespace', variable: 'REGISTRY_NAMESPACE'), string(credentialsId: 'pred-block-gpu-host', variable: 'DEPLOY_HOST')]) {
+    stage('Validate Deployment') { steps { script {
+      def branch = params.DEPLOY_BRANCH?.trim()
+      def commit = params.GIT_COMMIT?.trim()?.toLowerCase()
+      if (!(branch in ['develop', 'master'])) {
+        error("Deployment is not allowed for branch: ${branch}")
+      }
+      if (!(commit ==~ /[0-9a-f]{40}/)) {
+        error('GIT_COMMIT must be a full 40-character commit SHA.')
+      }
+      env.DEPLOY_BRANCH = branch
+      env.DEPLOY_ENV = branch == 'develop' ? 'dev' : 'prod'
+      env.DEPLOY_COMMIT = commit
+    } } }
+    stage('Checkout Verified Commit') { steps { deleteDir(); script {
+      checkout([
+        $class: 'GitSCM',
+        branches: [[name: "*/${env.DEPLOY_BRANCH}"]],
+        extensions: [[$class: 'CloneOption', noTags: false, shallow: false]],
+        userRemoteConfigs: scm.userRemoteConfigs,
+      ])
+      sh '''
+        git cat-file -e "${DEPLOY_COMMIT}^{commit}"
+        if ! git merge-base --is-ancestor "$DEPLOY_COMMIT" "origin/$DEPLOY_BRANCH"; then
+          echo "$DEPLOY_COMMIT is not contained in origin/$DEPLOY_BRANCH" >&2
+          exit 1
+        fi
+        git checkout --detach "$DEPLOY_COMMIT"
+        test "$(git rev-parse HEAD)" = "$DEPLOY_COMMIT"
+      '''
+      env.GIT_COMMIT = env.DEPLOY_COMMIT
+    } } }
+    stage('Approve Production') {
+      when { expression { env.DEPLOY_ENV == 'prod' } }
+      steps { input message: "Deploy ${env.GIT_COMMIT} to production?", ok: 'Deploy' }
+    }
+    stage('Build, Push, Deploy') { steps {
+      withCredentials([
+        usernamePassword(credentialsId: 'gitlab-registry', usernameVariable: 'REGISTRY_USER', passwordVariable: 'REGISTRY_PASSWORD'),
+        string(credentialsId: 'gitlab-registry-host', variable: 'REGISTRY_HOST'),
+        string(credentialsId: 'gitlab-registry-namespace', variable: 'REGISTRY_NAMESPACE'),
+        string(credentialsId: 'pred-block-gpu-host', variable: 'DEPLOY_HOST'),
+      ]) {
         sshagent(credentials: ['pred-block-gpu-ssh']) { sh 'bash infra/jenkins/run-cd.sh' }
       }
     } }

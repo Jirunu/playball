@@ -147,7 +147,7 @@ parts.each { part ->
   expectFailure { runtime(null, false) }
   expectFailure { runtime('0' * 40, false) }
   expectFailure { runtime(shaA, true) }
-  if (part in ['fe', 'be']) {
+  if (part in ['fe', 'be', 'ai']) {
     def gate = section(source, "def shouldDeploy = {", '\n    }')
     def allowed = { boolean manual, String iid, String branch, String pushEvent, String changed ->
       new GroovyShell(new Binding([
@@ -164,6 +164,7 @@ parts.each { part ->
     assert source.contains('if (verifiedCommit != env.CI_COMMIT)')
     assert source.contains("string(name: 'GIT_COMMIT', value: verifiedCommit)")
     assert source.contains('wait: false')
+    if (part == 'ai') assert source.contains("build job: 'pred-block-ai-cd'")
   }
   checks++
   println "PASS: ${part} CI event selection, validation, checkout and CD policy"

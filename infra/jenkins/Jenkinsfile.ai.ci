@@ -76,6 +76,23 @@ pipeline {
     if (env.PART_CHANGED == 'true') {
       stage('Verify') { sh 'bash infra/jenkins/run-ci.sh ai' }
     }
+    def shouldDeploy = {
+        def isManualBuild = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
+        def mergeRequestIid = env.gitlabMergeRequestIid?.trim()
+        !isManualBuild && !mergeRequestIid && env.CI_IS_PUSH == 'true' && env.CI_SOURCE_BRANCH == 'develop' && env.PART_CHANGED == 'true'
+    }
+    if (shouldDeploy()) {
+      stage('Trigger Dev CD') {
+        def verifiedCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim().toLowerCase()
+        if (verifiedCommit != env.CI_COMMIT) {
+          error('CD commit must match the requested CI commit.')
+        }
+        build job: 'pred-block-ai-cd', parameters: [
+          string(name: 'DEPLOY_BRANCH', value: 'develop'),
+          string(name: 'GIT_COMMIT', value: verifiedCommit),
+        ], wait: false
+      }
+    }
     if (currentBuild.currentResult == 'UNSTABLE') {
       error('CI verification is unstable; reporting failure for the requested commit.')
     }
