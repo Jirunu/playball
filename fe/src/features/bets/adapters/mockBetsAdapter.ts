@@ -61,7 +61,7 @@ function mockMyBetRows(): unknown[] {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
   const hash = (seed: string) => `0x${seed.repeat(16)}`
   const settlementFields = (
-    kind: 'unsettled' | 'payout' | 'no-winner' | 'cancelled-refund',
+    kind: 'unsettled' | 'payout' | 'no-winner' | 'cancelled-refund' | 'claiming' | 'claimed',
     settledAt: string,
     winningOptionIndex = 1,
   ) => {
@@ -105,6 +105,28 @@ function mockMyBetRows(): unknown[] {
         claimStatus: 'NOTHING_TO_CLAIM',
         claimedAt: null,
         claimTxHash: null,
+      } as const
+    }
+    if (kind === 'claiming') {
+      return {
+        eventStatus: 'SETTLED',
+        winningOptionIndex,
+        settledAt,
+        payoutAmount: '2375',
+        claimStatus: 'CLAIMING',
+        claimedAt: null,
+        claimTxHash: hash('c1a2'),
+      } as const
+    }
+    if (kind === 'claimed') {
+      return {
+        eventStatus: 'SETTLED',
+        winningOptionIndex,
+        settledAt,
+        payoutAmount: '2375',
+        claimStatus: 'CLAIMED',
+        claimedAt: settledAt,
+        claimTxHash: hash('e78f'),
       } as const
     }
     return {
@@ -209,7 +231,11 @@ function mockMyBetRows(): unknown[] {
       createdAt: minutesAgo(300 + index * 60),
       betTxHash: hash(String(1000 + index)),
       rejectReason: null,
-      ...settlementFields('payout', minutesAgo(330 + index * 60), index % 2),
+      ...settlementFields(
+        index === 0 ? 'claimed' : index === 1 ? 'claiming' : 'payout',
+        minutesAgo(330 + index * 60),
+        index % 2,
+      ),
     })
   }
 
