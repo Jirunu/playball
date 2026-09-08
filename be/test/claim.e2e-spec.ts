@@ -236,6 +236,10 @@ describe('정산 수령 (e2e)', () => {
       eventStatus?: string;
       payoutAmount?: bigint | null;
       winningOptionIndex?: number | null;
+      // 참여 축 (S15P21A503-205). 베팅이 기록된 해시는 수령 해시와 다른 값이다.
+      txHash?: string | null;
+      chainId?: number | null;
+      failReason?: string | null;
     } = {},
   ): Promise<bigint> {
     const eventId = eventIds.get(chainEventId)!;
@@ -244,6 +248,9 @@ describe('정산 수령 (e2e)', () => {
       eventStatus = 'SETTLED',
       payoutAmount = PAYOUT,
       winningOptionIndex = 0,
+      txHash = null,
+      chainId = null,
+      failReason = null,
     } = over;
 
     await prisma.bettingEvent.update({
@@ -268,6 +275,11 @@ describe('정산 수령 (e2e)', () => {
         nonce: `${chainEventId.replace(/\D/g, '')}1`,
         deadline: new Date(Date.now() - 1_000),
         payoutAmount,
+        txHash,
+        chainId,
+        failReason,
+        // 체인 4종은 함께 채워야 UNIQUE(chainId, txHash, logIndex)가 성립한다.
+        ...(txHash === null ? {} : { logIndex: 0, blockNumber: 1n }),
       },
     });
 
@@ -645,17 +657,191 @@ describe('정산 수령 (e2e)', () => {
       );
     });
 
-    it('체결되지 않은 베팅은 목록에 없다', async () => {
-      await placeSettledBet(SETTLED_EVENT, {
+    // S15P21A503-196 이 보던 범위다. 필터를 열었어도 이 값 하나로 그대로 재현된다 —
+    // 그것이 `-205` 가 새 경로를 내지 않고 필터를 연 근거다.
+    it('?status=CONFIRMED 면 체결된 것만 온다', async () => {
+      await placeSettledBet(SETTLED_EVENT);
+      await placeSettledBet(LOST_EVENT, {
         status: 'REJECTED',
         payoutAmount: null,
       });
 
+      const response = await get(`${MY_CLAIMS_PATH}?status=CONFIRMED`).expect(
+        200,
+      );
+
+      const { items } = asSuccess(response).data as unknown as {
+        items: { betStatus: string }[];
+      };
+      expect(items).toHaveLength(1);
+      expect(items[0]?.betStatus).toBe('CONFIRMED');
+    });
+
+    // 이것이 없으면 사용자는 **포인트가 빠진 채 기록이 없는 구간**을 만난다 (완료 기준 ④).
+    it('status 를 안 주면 거절된 베팅도 온다', async () => {
+      await placeSettledBet(SETTLED_EVENT, {
+        status: 'REJECTED',
+        payoutAmount: null,
+        failReason: 'DEADLINE_EXPIRED',
+      });
+
       const response = await get(MY_CLAIMS_PATH).expect(200);
 
-      expect(
-        (asSuccess(response).data as unknown as { items: unknown[] }).items,
-      ).toHaveLength(0);
+      const { items } = asSuccess(response).data as unknown as {
+        items: {
+          betStatus: string;
+          claimStatus: string | null;
+          isHit: boolean | null;
+          rejectReason: string | null;
+        }[];
+      };
+      expect(items).toHaveLength(1);
+      expect(items[0]?.betStatus).toBe('REJECTED');
+      // 거절된 건에는 정산될 것이 없다. PENDING_SETTLEMENT 로 보이면 안 된다.
+      expect(items[0]?.claimStatus).toBeNull();
+      expect(items[0]?.isHit).toBeNull();
+      // 만료와 온체인 거절이 같은 REJECTED 라, 둘을 구분하는 것은 이 값뿐이다.
+      expect(items[0]?.rejectReason).toBe('DEADLINE_EXPIRED');
+    });
+
+    it('QUEUED 로도 좁힐 수 있다', async () => {
+      await placeSettledBet(SETTLED_EVENT, {
+        status: 'QUEUED',
+        payoutAmount: null,
+      });
+      await placeSettledBet(LOST_EVENT);
+
+      const response = await get(`${MY_CLAIMS_PATH}?status=QUEUED`).expect(200);
+
+      const { items } = asSuccess(response).data as unknown as {
+        items: { betStatus: string }[];
+      };
+      expect(items).toHaveLength(1);
+      expect(items[0]?.betStatus).toBe('QUEUED');
+    });
+
+    it('집합 밖의 status 는 400 이다', async () => {
+      const response = await get(`${MY_CLAIMS_PATH}?status=FOO`).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    // 완료 기준 ④ 가 요구하는 "트랜잭션 식별자" 는 **베팅이 기록된** 해시다.
+    it('betTxHash 는 claimTxHash 와 다른 값이다', async () => {
+      const betTx = `0x${'c'.repeat(64)}`;
+      await placeSettledBet(SETTLED_EVENT, { txHash: betTx, chainId: 31337 });
+
+      const response = await get(MY_CLAIMS_PATH).expect(200);
+
+      const { items } = asSuccess(response).data as unknown as {
+        items: {
+          betTxHash: string | null;
+          claimTxHash: string | null;
+          chainId: number | null;
+          createdAt: string;
+        }[];
+      };
+      expect(items[0]?.betTxHash).toBe(betTx);
+      expect(items[0]?.claimTxHash).toBeNull();
+      expect(items[0]?.chainId).toBe(31337);
+      expect(typeof items[0]?.createdAt).toBe('string');
+    });
+
+    // ───────────────────────────────────────────────────────
+    // 적중률 — 완료 기준 ⑤
+    // ───────────────────────────────────────────────────────
+
+    describe('적중률', () => {
+      it('분모에서 취소·미정산·미체결을 뺀다', async () => {
+        // 적중 1
+        await placeSettledBet(SETTLED_EVENT);
+        // 미적중 1 — 승리 선택지가 1인데 0에 걸었다
+        await placeSettledBet(LOST_EVENT, {
+          payoutAmount: 0n,
+          winningOptionIndex: 1,
+        });
+        // 취소 — 없던 일이 됐으므로 맞고 틀리고가 없다
+        await placeSettledBet(CANCELLED_EVENT, {
+          eventStatus: 'CANCELLED',
+          payoutAmount: BET_AMOUNT,
+          winningOptionIndex: null,
+        });
+        // 미정산 — 아직 판정할 것이 없다
+        await placeSettledBet(PENDING_EVENT, {
+          eventStatus: 'CLOSED',
+          payoutAmount: null,
+          winningOptionIndex: null,
+        });
+
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const page = asSuccess(response).data as unknown as {
+          hitRate: number | null;
+          settledBets: number;
+          hitBets: number;
+          items: { isHit: boolean | null; eventId: string }[];
+        };
+        expect(page.settledBets).toBe(2);
+        expect(page.hitBets).toBe(1);
+        expect(page.hitRate).toBe(0.5);
+
+        // 행 단위 판정도 같은 규칙이다 — 취소·미정산은 false 가 아니라 null 이다.
+        const byEventId = new Map(
+          page.items.map((item) => [item.eventId, item.isHit]),
+        );
+        expect(byEventId.get(eventIds.get(SETTLED_EVENT)!.toString())).toBe(
+          true,
+        );
+        expect(byEventId.get(eventIds.get(LOST_EVENT)!.toString())).toBe(false);
+        expect(
+          byEventId.get(eventIds.get(CANCELLED_EVENT)!.toString()),
+        ).toBeNull();
+        expect(
+          byEventId.get(eventIds.get(PENDING_EVENT)!.toString()),
+        ).toBeNull();
+      });
+
+      // 0 은 "다 틀렸다" 이고 null 은 "아직 판정할 것이 없다" 다. 신규 회원에게 0% 를
+      // 보여주면 안 된다.
+      it('판정할 것이 없으면 0 이 아니라 null 이다', async () => {
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const page = asSuccess(response).data as unknown as {
+          hitRate: number | null;
+          settledBets: number;
+        };
+        expect(page.settledBets).toBe(0);
+        expect(page.hitRate).toBeNull();
+      });
+
+      // 한 쪽만의 적중률은 의미가 없다. 필터를 타면 화면이 걸 때마다 다른 전적을 본다.
+      it('필터를 걸어도 집계는 전체 기준이다', async () => {
+        await placeSettledBet(SETTLED_EVENT);
+        await placeSettledBet(LOST_EVENT, {
+          payoutAmount: 0n,
+          winningOptionIndex: 1,
+        });
+        await placeSettledBet(PENDING_EVENT, {
+          status: 'QUEUED',
+          eventStatus: 'CLOSED',
+          payoutAmount: null,
+          winningOptionIndex: null,
+        });
+
+        const response = await get(`${MY_CLAIMS_PATH}?status=QUEUED`).expect(
+          200,
+        );
+
+        const page = asSuccess(response).data as unknown as {
+          items: unknown[];
+          hitRate: number | null;
+          settledBets: number;
+        };
+        expect(page.items).toHaveLength(1);
+        // 목록은 1건인데 집계는 체결·정산된 2건 기준이다.
+        expect(page.settledBets).toBe(2);
+        expect(page.hitRate).toBe(0.5);
+      });
     });
 
     it('잔액을 싣지 않는다 — 정본은 GET /me 다', async () => {

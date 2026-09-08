@@ -4,11 +4,13 @@
  * 현재 인증된 사용자의 마이페이지 프로필 상세 정보를 조회하는 /me 엔드포인트를 제공한다.
  */
 
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
+import { ListMyMileageGrantsQueryDto } from './dto/list-my-mileage-grants.query.dto';
+import { MyMileageGrantsPageDto } from './dto/my-mileage-grants.response.dto';
 import { MyProfileResponseDto } from './dto/my-profile.response.dto';
 import { UsersService } from './users.service';
 
@@ -47,5 +49,37 @@ export class UsersController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<MyProfileResponseDto> {
     return this.usersService.getMyProfile(user.userId);
+  }
+
+  /**
+   * 내 마일리지 적립 내역을 조회한다 (S15P21A503-205, 완료 기준 ③).
+   *
+   * @param user 현재 인증된 사용자 컨텍스트
+   * @param query 페이지 조건
+   * @returns 적립 내역 페이지
+   */
+  @Get('mileage-grants')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '내 마일리지 적립 내역',
+    description:
+      '마일리지가 **쌓인** 기록을 적립 최신순으로 돌려준다. 베팅 한 건에 한 줄이고 ' +
+      '(`betId` UNIQUE) 되돌리는 경로가 없어 취소·정정 줄이 없다.\n\n' +
+      '**금액은 적립 시점 스냅샷이다** — 적립률이 바뀌어도 지난 줄은 따라 변하지 않는다.\n\n' +
+      '⚠️ **차감 내역은 여기 없다.** 마일리지 차감 원장을 두지 않기로 했다(ADR-0008). ' +
+      '그래서 **이 목록의 합은 잔액과 같지 않다** — 응모로 나간 만큼이 빠져 있다. 나간 쪽은 ' +
+      '`GET /me/entries` 가 수량과 단가로 보여준다.\n\n' +
+      '**잔액이 응답에 없다.** 정본은 `GET /me` 의 `mileageBalance` 다.',
+  })
+  @ApiEnvelope(MyMileageGrantsPageDto, {
+    description: '적립 최신순. 0건이면 `totalPages` 도 0 이다',
+  })
+  @ApiErrorEnvelope(400, '`page` 나 `size` 가 범위 밖이다(VALIDATION_FAILED)')
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  listMyMileageGrants(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: ListMyMileageGrantsQueryDto,
+  ): Promise<MyMileageGrantsPageDto> {
+    return this.usersService.listMyMileageGrants(user.userId, query);
   }
 }
