@@ -40,8 +40,13 @@ export const MAX_KEYWORD_LENGTH = 66;
  * ## `asset` 과 `q` 가 여기 있는 이유
  *
  * 이 티켓의 완료 기준은 방향·상태까지다. 그런데 **안 받으면 무시되는 것이 아니라 400 이 된다** —
- * `bootstrap.ts` 의 전역 `ValidationPipe` 가 `forbidNonWhitelisted: true` 라서, 화면에서 자산
- * 필터를 고르거나 검색어를 넣는 순간 `VALIDATION_FAILED` 가 나간다. 받는 쪽이 화면을 살린다.
+ * `bootstrap.ts` 의 전역 `ValidationPipe` 가 `forbidNonWhitelisted: true` 라서, 화면이 그 둘을
+ * 실어 보내는 순간 `VALIDATION_FAILED` 가 나간다.
+ *
+ * ⚠️ **그 시점은 지금이 아니다.** 프론트가 두 소스를 합치는 임시 코드(`historySource.ts`)를
+ * 쓰는 동안에는 이 경로를 `page`·`size`·`direction` 으로만 부르고 나머지 축은 로컬에서
+ * 거른다. 400 은 **그 파일을 지우고 어댑터를 직접 부르는 순간**의 문제다 — 미리 받아 두어야
+ * 그 전환이 서버 수정 없이 끝난다.
  *
  * 페이지 상수는 {@link ListMyWithdrawalsQueryDto} 것을 그대로 쓴다. 같은 원장을 같은 모양으로
  * 페이지 나누는 자리라 값이 갈라지면 안 된다.
