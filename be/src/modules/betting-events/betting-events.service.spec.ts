@@ -231,6 +231,8 @@ type Mocks = {
   findUnique: jest.Mock;
   groupBy: jest.Mock;
   eventUpdate: jest.Mock;
+  finalizationCreate: jest.Mock;
+  finalizationFindMany: jest.Mock;
 };
 
 function createService(): Mocks {
@@ -245,10 +247,17 @@ function createService(): Mocks {
   const groupBy = jest.fn().mockResolvedValue([]);
   // 확정·취소가 이벤트 행을 건드리지 않는다는 것을 단언하기 위해서만 있다 (S15P21A503-191).
   const eventUpdate = jest.fn().mockResolvedValue({ id: 1n });
+  // 전송 성공 뒤 확정·취소 요청을 남기는 INSERT (S15P21A503-325).
+  const finalizationCreate = jest.fn().mockResolvedValue({ id: 1n });
+  const finalizationFindMany = jest.fn().mockResolvedValue([]);
   const prisma = {
     pendingEventMetadata: { create, delete: deletePending, update },
     bettingEvent: { findMany, count, findUnique, update: eventUpdate },
     bet: { groupBy },
+    eventFinalizationRequest: {
+      create: finalizationCreate,
+      findMany: finalizationFindMany,
+    },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
   const chain = new FakeChain();
@@ -271,6 +280,8 @@ function createService(): Mocks {
     findUnique,
     groupBy,
     eventUpdate,
+    finalizationCreate,
+    finalizationFindMany,
   };
 }
 
@@ -1497,5 +1508,244 @@ describe('BettingEventsService 확정·취소', () => {
         status: HttpStatus.BAD_GATEWAY,
       });
     });
+  });
+});
+
+/**
+ * 확정·취소 요청 기록 (S15P21A503-325).
+ *
+ * 보려는 것은 **언제 무엇을 쓰는가**다 — 전송보다 뒤인지, 실패하면 안 쓰는지, 두 번째
+ * 요청이 첫 행을 덮지 않는지. 실제 UNIQUE 제약과 목록 노출은
+ * `be/test/admin-settle-cancel.e2e-spec.ts` 와 `be/test/admin-betting-events-list.e2e-spec.ts`
+ * 가 본다.
+ */
+describe('BettingEventsService 확정·취소 요청 기록', () => {
+  const NOW = new Date('2026-09-07T00:00:00.000Z');
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function finalizableRow(overrides: Partial<{ status: string }> = {}) {
+    return {
+      chainEventId: '42',
+      status: 'OPEN',
+      closesAt: new Date(NOW.getTime() - 60_000),
+      options: [{ optionIndex: 0 }, { optionIndex: 1 }],
+      ...overrides,
+    };
+  }
+
+  it('확정 요청을 전송한 트랜잭션 정보와 함께 남긴다', async () => {
+    const { service, findUnique, finalizationCreate } = createService();
+    findUnique.mockResolvedValue(finalizableRow());
+
+    await service.settleEvent('5', 1);
+
+    expect(finalizationCreate).toHaveBeenCalledWith({
+      data: {
+        chainEventId: '42',
+        kind: 'SETTLE',
+        winningOptionIndex: 1,
+        chainId: 31337,
+        txHash: `0x${'a'.repeat(64)}`,
+        nonce: 0,
+      },
+    });
+  });
+
+  it('취소 요청은 winningOptionIndex 가 null 이다', async () => {
+    const { service, findUnique, finalizationCreate } = createService();
+    findUnique.mockResolvedValue(finalizableRow());
+
+    await service.cancelEvent('5');
+
+    expect(finalizationCreate).toHaveBeenCalledWith({
+      data: {
+        chainEventId: '42',
+        kind: 'CANCEL',
+        winningOptionIndex: null,
+        chainId: 31337,
+        txHash: `0x${'a'.repeat(64)}`,
+        nonce: 0,
+      },
+    });
+  });
+
+  // 순서가 반대면 보내지도 않은 요청이 기록에 남는다.
+  it('전송이 실패하면 아무것도 쓰지 않는다', async () => {
+    const { service, adminTx, findUnique, finalizationCreate } =
+      createService();
+    findUnique.mockResolvedValue(finalizableRow());
+    adminTx.failNext('CHAIN_UNREACHABLE');
+
+    await expect(service.settleEvent('5', 0)).rejects.toBeInstanceOf(
+      AppException,
+    );
+    expect(finalizationCreate).not.toHaveBeenCalled();
+  });
+
+  // 전송은 이미 끝났다. 여기서 502 를 돌려주면 관리자가 "안 갔구나" 로 읽고 다시 누른다 —
+  // 막으려던 일이 그대로 일어난다.
+  it('기록에 실패해도 접수증은 정상으로 나간다', async () => {
+    const { service, findUnique, finalizationCreate } = createService();
+    findUnique.mockResolvedValue(finalizableRow());
+    finalizationCreate.mockRejectedValue(new Error('DB 끊김'));
+
+    const receipt = await service.settleEvent('5', 0);
+
+    expect(receipt).toEqual({
+      chainId: 31337,
+      txHash: `0x${'a'.repeat(64)}`,
+      nonce: '0',
+    });
+  });
+
+  // 관리자 지갑은 논스를 순차 배정하므로 결과를 정하는 것은 언제나 첫 트랜잭션이다.
+  // 마지막 해시로 덮으면 체인에 물어볼 대상을 틀리게 알려주게 된다.
+  it('두 번째 요청의 UNIQUE 위반은 정상 경로다 — 덮지 않고 접수증만 돌려준다', async () => {
+    const { service, findUnique, finalizationCreate } = createService();
+    findUnique.mockResolvedValue(finalizableRow());
+    finalizationCreate.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('중복', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
+    );
+
+    const receipt = await service.settleEvent('5', 0);
+
+    expect(receipt.txHash).toBe(`0x${'a'.repeat(64)}`);
+  });
+});
+
+/**
+ * 관리자 목록의 확정·취소 요청 노출 (S15P21A503-325).
+ */
+describe('BettingEventsService.listEventsForAdmin', () => {
+  const NOW = new Date('2026-09-07T00:00:00.000Z');
+  const REQUESTED_AT = new Date('2026-09-07T00:00:00.000Z');
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  /** 목록 한 행. 기본은 마감이 지난 OPEN(= 화면상 CLOSED). */
+  function listRow(overrides: Partial<{ status: string }> = {}) {
+    return {
+      id: 5n,
+      chainEventId: '42',
+      title: TITLE,
+      description: null,
+      category: 'KBO',
+      status: 'OPEN',
+      startsAt: new Date(NOW.getTime() + 3_600_000),
+      closesAt: new Date(NOW.getTime() - 60_000),
+      minBet: 1000n,
+      maxBet: 100000n,
+      createdAt: NOW,
+      options: [{ optionIndex: 0, label: LABELS[0] }],
+      ...overrides,
+    };
+  }
+
+  /** 저장된 요청 한 줄. */
+  const storedRequest = {
+    chainEventId: '42',
+    kind: 'SETTLE',
+    winningOptionIndex: 1,
+    chainId: 31337,
+    txHash: `0x${'a'.repeat(64)}`,
+    nonce: 7,
+    requestedAt: REQUESTED_AT,
+  };
+
+  it('반영 전이면 요청을 실어 내려준다', async () => {
+    const { service, findMany, count, finalizationFindMany } = createService();
+    findMany.mockResolvedValue([listRow()]);
+    count.mockResolvedValue(1);
+    finalizationFindMany.mockResolvedValue([storedRequest]);
+
+    const page = await service.listEventsForAdmin({});
+
+    expect(page.items[0]?.pendingFinalization).toEqual({
+      kind: 'SETTLE',
+      winningOptionIndex: 1,
+      chainId: 31337,
+      txHash: `0x${'a'.repeat(64)}`,
+      nonce: '7',
+      requestedAt: REQUESTED_AT.toISOString(),
+    });
+  });
+
+  // 완료 기준: "인덱서가 반영하면 그 표시가 사라진다". 행을 지워서가 아니라 판정으로 한다.
+  it.each(['SETTLED', 'CANCELLED'])(
+    '저장 상태가 %s 면 행이 남아 있어도 null 이다',
+    async (status) => {
+      const { service, findMany, count, finalizationFindMany } =
+        createService();
+      findMany.mockResolvedValue([listRow({ status })]);
+      count.mockResolvedValue(1);
+      finalizationFindMany.mockResolvedValue([storedRequest]);
+
+      const page = await service.listEventsForAdmin({});
+
+      expect(page.items[0]?.pendingFinalization).toBeNull();
+    },
+  );
+
+  it('요청이 없으면 null 이다 — 필드를 생략하지 않는다', async () => {
+    const { service, findMany, count } = createService();
+    findMany.mockResolvedValue([listRow()]);
+    count.mockResolvedValue(1);
+
+    const page = await service.listEventsForAdmin({});
+
+    expect(page.items[0]).toHaveProperty('pendingFinalization', null);
+  });
+
+  // FK 가 아니라 chainEventId 결합이라는 것 — replay 가 betting_events 행을 지우므로
+  // FK 를 걸 수 없다 (S15P21A503-263).
+  it('이번 페이지의 chainEventId 로만 요청을 읽는다', async () => {
+    const { service, findMany, count, finalizationFindMany } = createService();
+    findMany.mockResolvedValue([listRow(), listRow({ status: 'OPEN' })]);
+    count.mockResolvedValue(2);
+
+    await service.listEventsForAdmin({});
+
+    expect(finalizationFindMany).toHaveBeenCalledWith({
+      where: { chainEventId: { in: ['42', '42'] } },
+    });
+  });
+
+  it('행이 없으면 요청 조회를 아예 하지 않는다', async () => {
+    const { service, findMany, count, finalizationFindMany } = createService();
+    findMany.mockResolvedValue([]);
+    count.mockResolvedValue(0);
+
+    await service.listEventsForAdmin({});
+
+    expect(finalizationFindMany).not.toHaveBeenCalled();
+  });
+
+  // 공개 목록에 관리자 운영 의도가 실리면 안 된다 — 취소는 마감 전에도 가능하다.
+  it('공개 목록에는 그 칸이 없다', async () => {
+    const { service, findMany, count, finalizationFindMany } = createService();
+    findMany.mockResolvedValue([listRow()]);
+    count.mockResolvedValue(1);
+    finalizationFindMany.mockResolvedValue([storedRequest]);
+
+    const page = await service.listEvents({});
+
+    expect(page.items[0]).not.toHaveProperty('pendingFinalization');
+    expect(finalizationFindMany).not.toHaveBeenCalled();
   });
 });
