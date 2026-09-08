@@ -4,6 +4,8 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import { CHAIN_PORT } from '../src/clients/chain/chain.port';
 import type { Env } from '../src/common/config/env.schema';
 import { ERROR_CODES } from '../src/common/errors/codes';
 import { PrismaService } from '../src/common/prisma/prisma.service';
@@ -72,6 +74,7 @@ type PageData = {
   size: number;
   totalElements: number;
   totalPages: number;
+  oddsBlockNumber: string | null;
 };
 
 function asPage(response: request.Response): PageData {
@@ -81,6 +84,7 @@ function asPage(response: request.Response): PageData {
 describe('공개 이벤트 목록 조회 (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
+  let chain: MockChainAdapter;
   let adminToken: string;
   let memberToken: string;
   let adminId: bigint;
@@ -96,6 +100,8 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     await app.init();
 
     prisma = app.get(PrismaService);
+    // `.env.test` 이 CHAIN_ADAPTER=mock 이라 목이 온다. 배당은 심어야 나온다.
+    chain = app.get<MockChainAdapter>(CHAIN_PORT);
     await cleanUp();
 
     const admin = await seedUser(ADMIN);
@@ -169,7 +175,8 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
 
     const event = await prisma.bettingEvent.create({
       data: {
-        chainEventId: `e2e-179-${overrides.key}`,
+        // 인덱서가 채우는 값과 같은 모양이어야 배당 조회가 실제 경로를 탄다.
+        chainEventId: overrides.key,
         category: 'KBO',
         title: `9/5 두산 vs LG (${overrides.key})`,
         description: null,
@@ -246,6 +253,34 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
       const response = await get(memberToken).expect(200);
 
       expect(asSuccess(response).success).toBe(true);
+    });
+
+    // 배당률은 참가 여부·로그인 여부와 무관한 값이다. 걸지 않은 사람도 판을 봐야 고른다.
+    it('토큰이 없어도 팀별 배당률과 조회 기준 블록을 받는다', async () => {
+      await seedEvent({
+        key: '9',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      chain.setPreviewOdds(9n, 0, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 20000n,
+      });
+      chain.setPreviewOdds(9n, 1, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 10000n,
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+      const options = page.items[0]?.options as { oddsBp: string }[];
+
+      expect(options.map((option) => option.oddsBp)).toEqual([
+        '14250',
+        '28500',
+      ]);
+      expect(page.oddsBlockNumber).toBe('0');
     });
   });
 

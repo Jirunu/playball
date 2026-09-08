@@ -82,4 +82,36 @@ describe('MockChainAdapter', () => {
       ).resolves.toHaveLength(1);
     });
   });
+
+  describe('배당률 조회', () => {
+    // 심지 않은 조합에 그럴듯한 값을 지어내면 로컬 화면에 가짜 배당이 뜬다.
+    it('심어 두지 않으면 산정 불가로 답한다', async () => {
+      await expect(chain.previewOdds(MARKET, 1n, 0)).resolves.toEqual({
+        available: false,
+        netPool: 0n,
+        optionPool: 0n,
+      });
+    });
+
+    it('이벤트와 선택지 조합별로 따로 답한다', async () => {
+      chain.setPreviewOdds(1n, 0, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 20000n,
+      });
+
+      await expect(chain.previewOdds(MARKET, 1n, 0)).resolves.toEqual({
+        available: true,
+        netPool: 28500n,
+        optionPool: 20000n,
+      });
+      // 같은 이벤트의 다른 선택지까지 같이 답하면 두 팀 조회가 검증되지 않는다.
+      await expect(chain.previewOdds(MARKET, 1n, 1)).resolves.toMatchObject({
+        available: false,
+      });
+      await expect(chain.previewOdds(MARKET, 2n, 0)).resolves.toMatchObject({
+        available: false,
+      });
+    });
+  });
 });

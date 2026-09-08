@@ -33,6 +33,21 @@ export interface NormalizedChainEvent {
 }
 
 /**
+ * 한 선택지의 배당률을 이루는 분자와 분모.
+ *
+ * 배당률 자체가 아니라 그 재료를 그대로 옮긴다. 나눗셈을 조회 계층에서 끝내면 표시용 내림이
+ * 섞여, 정산 금액을 파생할 때 필요한 원래 분수를 되살릴 수 없다.
+ */
+export interface PreviewOdds {
+  /** 산정 가능 여부. `false` 면 아래 두 값은 의미가 없다. */
+  available: boolean;
+  /** 수수료를 뺀 순풀. 원금을 포함한 배당률의 분자. */
+  netPool: bigint;
+  /** 그 선택지에 걸린 합계. 배당률의 분모다. */
+  optionPool: bigint;
+}
+
+/**
  * 온체인 데이터 조회를 위한 포트 인터페이스
  */
 export interface ChainPort {
@@ -83,6 +98,31 @@ export interface ChainPort {
     account: string,
     nonce: string,
   ): Promise<boolean>;
+
+  /**
+   * 현재 온체인 풀을 기준으로 한 선택지의 배당률 재료를 조회합니다.
+   *
+   * ## `blockTag` 를 기본값 없이 받는 이유
+   *
+   * 한 이벤트의 배당률을 보여주려면 **선택지마다 한 번씩** 호출해야 한다. 호출 사이에 베팅이
+   * 체결되면 분자는 새 풀, 분모는 옛 풀이 되어 *어느 시점에도 존재한 적 없는 배당률*이 나온다.
+   * 기본값을 두면 호출자가 빠뜨려도 아무 신호가 없으므로 인자로 강제한다.
+   *
+   * ⚠️ **`available === false` 의 사유는 알 수 없다.** 컨트랙트는 없는 이벤트·선택지, 취소,
+   * 정산 후 패배 선택지, 빈 풀, 순풀 0 을 모두 같은 값으로 답한다. 되돌림도 아니다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param eventId - 온체인 이벤트 번호
+   * @param optionIndex - 0부터 시작하는 선택지 번호
+   * @param blockTag - 조회 기준 블록. 한 응답의 모든 호출이 같은 값을 써야 한다
+   * @returns 산정 가능 여부와 배당률의 분자·분모
+   */
+  previewOdds(
+    marketAddress: string,
+    eventId: bigint,
+    optionIndex: number,
+    blockTag: bigint,
+  ): Promise<PreviewOdds>;
 }
 
 /** ChainPort DI 토큰 */

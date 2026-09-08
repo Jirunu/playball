@@ -29,7 +29,7 @@
 `payout/settlement.json` 의 시나리오는 **인덱스로 참조된다.** 순서를 바꾸거나 중간에 끼워 넣지 말고
 뒤에 이어 붙인다.
 
-**`preview.json`은 팀별 순풀·선택지 풀과 표시용 배당률의 정답표다.** 개인 수령액은 반환하지 않는다. 정산 산식 일치는 `settlementConsistency`의 시나리오 번호로 기존 `settlement.json`을 참조한다. 현재 이 파일의 소비자는 컨트랙트 테스트이며 백엔드 연동은 후속 작업이다.
+**`preview.json`은 팀별 순풀·선택지 풀과 표시용 배당률의 정답표다.** 개인 수령액은 반환하지 않는다. 정산 산식 일치는 `settlementConsistency`의 시나리오 번호로 기존 `settlement.json`을 참조한다. 소비자는 컨트랙트 테스트와 백엔드의 `betting-events.service.spec.ts` 둘이다 — 백엔드는 `snapshots[].options` 의 세 반환값을 목에 심고 `expectedOddsBp` 와 대조한다.
 
 ## 읽는 방법
 

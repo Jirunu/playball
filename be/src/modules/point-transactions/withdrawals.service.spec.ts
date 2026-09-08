@@ -14,6 +14,7 @@ import type { SentTx } from '../../clients/chain/admin-tx.port';
 import type {
   ChainPort,
   NormalizedChainEvent,
+  PreviewOdds,
 } from '../../clients/chain/chain.port';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import type { Env } from '../../common/config/env.schema';
@@ -159,6 +160,15 @@ class FakeChain implements ChainPort {
 
   getEvents(): Promise<NormalizedChainEvent[]> {
     return Promise.resolve([]);
+  }
+
+  /** 인출은 배당률을 보지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
+  previewOdds(): Promise<PreviewOdds> {
+    return Promise.resolve({
+      available: false,
+      netPool: 0n,
+      optionPool: 0n,
+    });
   }
 }
 

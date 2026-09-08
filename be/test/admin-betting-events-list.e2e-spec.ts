@@ -245,6 +245,8 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
         totalElements: 0,
         // 0건이면 0이다. 1이면 화면이 "1페이지 중 1페이지" 라면서 목록은 비어 있게 된다.
         totalPages: 0,
+        // 빈 페이지에도 조회 기준 블록은 온다. null 은 "못 물어봤다" 라는 다른 뜻이다.
+        oddsBlockNumber: '0',
       });
     });
 
@@ -271,9 +273,10 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
       expect(typeof item.maxBet).toBe('string');
       expect(typeof item.createdAt).toBe('string');
       // 선택지 번호만 number 다. 문자열로 바꾸면 파서가 던진다.
+      // 목 체인에는 온체인 풀이 없어 배당률은 센티널이 온다.
       expect(item.options).toEqual([
-        { optionIndex: 0, label: '두산 베어스' },
-        { optionIndex: 1, label: 'LG 트윈스' },
+        { optionIndex: 0, label: '두산 베어스', oddsBp: '0' },
+        { optionIndex: 1, label: 'LG 트윈스', oddsBp: '0' },
       ]);
     });
 

@@ -10,7 +10,7 @@ import {
   JsonRpcProvider,
   type LogDescription,
 } from 'ethers';
-import { ChainPort, NormalizedChainEvent } from '../chain.port';
+import { ChainPort, NormalizedChainEvent, PreviewOdds } from '../chain.port';
 import {
   MARKET_EVENT_FRAGMENTS,
   TOKEN_EVENT_FRAGMENTS,
@@ -25,6 +25,16 @@ import {
  */
 const NONCE_VIEW_ABI = [
   'function isNonceUsed(address account, uint256 nonce) external view returns (bool)',
+] as const;
+
+/**
+ * 배당률 조회에만 쓰는 최소 ABI.
+ *
+ * **반환 이름과 순서가 계약이다.** `netPool` 과 `optionPool` 이 뒤바뀌어도 컴파일도 테스트도
+ * 통과하고 그럴듯한 숫자가 나온다 — 실제 노드에 걸어 보는 통합 스펙만 그것을 잡는다.
+ */
+const PREVIEW_ODDS_ABI = [
+  'function previewOdds(uint256 eventId, uint8 optionIndex) external view returns (bool available, uint256 netPool, uint256 optionPool)',
 ] as const;
 
 /** 감시 대상 컨트랙트 ABI 조각 목록 */
@@ -130,6 +140,45 @@ export class RpcChainAdapter implements ChainPort {
     };
 
     return market.isNonceUsed(account, BigInt(nonce));
+  }
+
+  /**
+   * 지정한 블록의 온체인 풀로 한 선택지의 배당률 재료를 읽습니다.
+   *
+   * `blockTag` 를 그대로 넘겨 **한 응답의 모든 선택지가 같은 블록**을 보게 한다.
+   * 수수료율은 컨트랙트 안에만 있고, 여기에는 이미 차감된 `netPool` 이 온다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param eventId - 온체인 이벤트 번호
+   * @param optionIndex - 0부터 시작하는 선택지 번호
+   * @param blockTag - 조회 기준 블록 번호
+   * @returns 산정 가능 여부와 배당률의 분자·분모
+   */
+  async previewOdds(
+    marketAddress: string,
+    eventId: bigint,
+    optionIndex: number,
+    blockTag: bigint,
+  ): Promise<PreviewOdds> {
+    const market = new Contract(
+      marketAddress,
+      PREVIEW_ODDS_ABI,
+      this.provider,
+    ) as unknown as {
+      previewOdds(
+        eventId: bigint,
+        optionIndex: number,
+        overrides: { blockTag: number },
+      ): Promise<[boolean, bigint, bigint]>;
+    };
+
+    const [available, netPool, optionPool] = await market.previewOdds(
+      eventId,
+      optionIndex,
+      { blockTag: Number(blockTag) },
+    );
+
+    return { available, netPool, optionPool };
   }
 
   /**
