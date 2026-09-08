@@ -41,7 +41,7 @@ export default function AdminBettingEventCard({ event }: AdminBettingEventCardPr
     try {
       const response = await adminBettingEventsAdapter.settle({
         eventId: event.id,
-        optionIndex: selectedOptionIndex,
+        winningOptionIndex: selectedOptionIndex,
       })
       setResult(response)
       setIsConfirming(false)
@@ -58,10 +58,26 @@ export default function AdminBettingEventCard({ event }: AdminBettingEventCardPr
       <BettingEventCard event={event} />
       <div className="mt-2 rounded-lg border border-n-100 bg-n-0 p-4">
         {result ? (
-          <p className="text-body-sm" role="status">
-            <span className="font-medium">{selectedOption?.label}</span> 승자 확정 요청을 접수했습니다.
-            인덱서가 결과를 반영하면 정산 완료 상태로 바뀝니다.
-          </p>
+          <div className="space-y-3 text-body-sm" role="status">
+            <p>
+              <span className="font-medium">{selectedOption?.label}</span> 승자 확정 요청을
+              접수했습니다. 인덱서가 결과를 반영하면 정산 완료 상태로 바뀝니다.
+            </p>
+            <dl className="space-y-1 rounded-md bg-n-25 p-3">
+              <div>
+                <dt className="inline text-n-400">트랜잭션 해시 </dt>
+                <dd className="break-all font-mono">{result.txHash}</dd>
+              </div>
+              <div>
+                <dt className="inline text-n-400">체인 </dt>
+                <dd className="inline tabular-nums">{result.chainId}</dd>
+              </div>
+            </dl>
+            <p className="text-n-400">
+              현재 이벤트는 아직 마감 상태로 보입니다. 목록이 `SETTLED`로 바뀌기 전까지
+              확정 요청이 반영 대기 중입니다.
+            </p>
+          </div>
         ) : (
           <>
             <button
@@ -116,6 +132,11 @@ export default function AdminBettingEventCard({ event }: AdminBettingEventCardPr
                 role="alertdialog"
                 aria-labelledby={`settlement-confirm-${event.id}`}
               >
+                {isSubmitting ? (
+                  <p className="text-body-sm" role="status">
+                    결과 확정 요청을 보내는 중입니다. 잠시만 기다려 주세요.
+                  </p>
+                ) : null}
                 <div>
                   <h3 id={`settlement-confirm-${event.id}`} className="text-body-sm font-medium">
                     확정 내용을 확인하세요

@@ -2,8 +2,8 @@ import {
   createBettingEvent,
   getAdminBettingEvents,
   getStalePendingBettingEvents,
+  settleBettingEvent,
 } from '@/features/betting-events/api/adminBettingEventsApi'
-import { ApiError } from '@/app/api/client'
 import type { BettingEventsAdapter } from '@/features/betting-events/adapters/bettingEventsAdapter'
 import type {
   CreateBettingEventRequest,
@@ -28,13 +28,7 @@ export class HttpBettingEventsAdapter implements BettingEventsAdapter {
     return getStalePendingBettingEvents(signal)
   }
 
-  settle(_request: SettleBettingEventRequest): Promise<SettleBettingEventResponse> {
-    return Promise.reject(
-      new ApiError(
-        'NOT_IMPLEMENTED',
-        501,
-        '결과 확정 API가 준비되지 않아 목업 모드에서만 사용할 수 있습니다.',
-      ),
-    )
+  settle(request: SettleBettingEventRequest): Promise<SettleBettingEventResponse> {
+    return settleBettingEvent(request)
   }
 }

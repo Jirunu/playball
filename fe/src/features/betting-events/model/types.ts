@@ -45,14 +45,13 @@ export type CreateBettingEventResponse = {
 
 export type SettleBettingEventRequest = {
   eventId: string
-  optionIndex: number
+  winningOptionIndex: number
 }
 
 export type SettleBettingEventResponse = {
-  eventId: string
-  optionIndex: number
-  requestId: string
-  status: 'REQUESTED'
+  chainId: number
+  txHash: string
+  nonce: string
 }
 
 /** 서버 status가 CLOSED일 때만 결과 확정 요청을 허용한다. closeTime으로 재계산하지 않는다. */
