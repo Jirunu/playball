@@ -41,6 +41,13 @@ export const envSchema = z
     INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
     /** 인덱서 1회 조회 최대 블록 범위 */
     INDEXER_BATCH_BLOCKS: z.coerce.number().int().min(1).default(500),
+    /**
+     * 민팅 최종 확정 판정 폴링 주기 (ms).
+     *
+     * 충전 완료가 이 주기만큼 더 걸리므로 복구 루틴(분 단위)보다 짧게 둔다.
+     * 충전 API 응답 시간은 이 값과 무관하다 — 선반영은 체인을 기다리지 않는다.
+     */
+    MINT_FINALITY_POLL_MS: z.coerce.number().int().min(500).default(3000),
     /** 릴레이어 배치 폴링 주기 (ms) */
     RELAYER_POLL_MS: z.coerce.number().int().min(500).default(3000),
     /** 릴레이어 단일 배치 최대 베팅 건수 */

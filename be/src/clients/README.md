@@ -12,6 +12,7 @@
 | `chain` | `chain/chain.port.ts` | 읽기 | `mock` · `rpc` | 블록 헤더, 로그 조회, 논스 사용 여부 |
 | `admin-tx` | `chain/admin-tx.port.ts` | **쓰기** | `mock` · `rpc` | 관리자 단건 트랜잭션 (이벤트 생성, 정산, 취소) |
 | `relayer-tx` | `chain/relayer-tx.port.ts` | **쓰기** | `mock` · `rpc` | 사용자 배치 베팅 대리 전송 및 영수증 조회 |
+| `finality` | `chain/finality.port.ts` | 읽기 | `mock` · `rpc` | 관측한 블록의 최종 확정 판정 (확인 수 + 해시 대조) |
 | `ai` | 없음 | — | — | 부를 쪽이 생기면 만든다 |
 | `noti` | 없음 | — | — | 같음 |
 
