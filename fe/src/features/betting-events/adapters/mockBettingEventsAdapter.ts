@@ -235,7 +235,7 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     if (event.status !== 'CLOSED') {
       throw new ApiError('INVALID_REQUEST', 400, '마감된 이벤트만 확정할 수 있습니다.')
     }
-    if (!event.options.some((option) => option.optionIndex === request.optionIndex)) {
+    if (!event.options.some((option) => option.optionIndex === request.winningOptionIndex)) {
       throw new ApiError('INVALID_REQUEST', 400, '이벤트에 속한 선택지를 골라 주세요.')
     }
     if (this.settlementRequests.has(request.eventId)) {
@@ -244,10 +244,9 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
 
     this.settlementRequests.add(request.eventId)
     return {
-      eventId: request.eventId,
-      optionIndex: request.optionIndex,
-      requestId: `settlement-${request.eventId}`,
-      status: 'REQUESTED',
+      chainId: 31337,
+      txHash: `0x${request.eventId.replace(/[^a-f0-9]/gi, '').padStart(64, '0').slice(-64)}`,
+      nonce: String(2000 + this.settlementRequests.size),
     }
   }
 }

@@ -45,14 +45,13 @@ export type CreateBettingEventResponse = {
 
 export type SettleBettingEventRequest = {
   eventId: string
-  optionIndex: number
+  winningOptionIndex: number
 }
 
 export type SettleBettingEventResponse = {
-  eventId: string
-  optionIndex: number
-  requestId: string
-  status: 'REQUESTED'
+  chainId: number
+  txHash: string
+  nonce: string
 }
 
 /**
