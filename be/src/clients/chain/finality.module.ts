@@ -1,0 +1,45 @@
+/**
+ * @file FinalityModule
+ * @description 최종 확정 판정 포트 제공 모듈. 환경 설정에 따라 RPC 또는 Mock 판정 어댑터를 동적으로 바인딩한다.
+ */
+
+import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../../common/config/env.schema';
+import { MockFinalityAdapter } from './adapters/mock-finality.adapter';
+import { RpcFinalityAdapter } from './adapters/rpc-finality.adapter';
+import { FINALITY_PORT, type FinalityPort } from './finality.port';
+
+/**
+ * 최종 확정 판정 포트(FinalityPort) 제공 모듈.
+ *
+ * `ChainModule` 과 분리해 둔다 — 조회 계층(`ChainPort`)은 인덱서·릴레이어·인출이 함께 쓰는
+ * 공용 포트이고, 이쪽은 충전 확정만 쓴다. 한 모듈에 얹으면 확정 판정이 필요 없는 소비자까지
+ * 판정 어댑터를 함께 받는다.
+ */
+@Module({
+  providers: [
+    {
+      provide: FINALITY_PORT,
+      useFactory: (config: ConfigService<Env, true>): FinalityPort => {
+        const adapter = config.get('CHAIN_ADAPTER', { infer: true });
+        if (adapter !== 'rpc') return new MockFinalityAdapter();
+
+        // envSchema 의 refine 이 rpc 일 때 이 값의 존재를 이미 보장한다.
+        const rpcUrl = config.get('CHAIN_RPC_URL', { infer: true });
+        if (!rpcUrl) {
+          throw new Error('CHAIN_ADAPTER=rpc 에는 CHAIN_RPC_URL 이 필요합니다');
+        }
+
+        return new RpcFinalityAdapter(
+          rpcUrl,
+          config.get('CHAIN_ID', { infer: true }),
+          config.get('CHAIN_CONFIRMATIONS', { infer: true }),
+        );
+      },
+      inject: [ConfigService],
+    },
+  ],
+  exports: [FINALITY_PORT],
+})
+export class FinalityModule {}

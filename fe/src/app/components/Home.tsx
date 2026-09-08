@@ -68,12 +68,11 @@ export default function Home() {
             </span>
           </Link>
         ) : null}
-        <Link className={CARD} to={ROUTE_PATHS.adminEvents}>
-          <span className="text-h4">관리자</span>
-          <span className="mt-1 block text-body-sm text-n-400">
-            예측 이벤트를 만들고 관리합니다.
-          </span>
-        </Link>
+        {/*
+          관리자 카드를 없앴다 (S15P21A503-396). 모두에게 보여 놓고 가드로 막는 모양이었고,
+          정작 관리자는 헤더에서 갈 길이 없었다. 이제 헤더가 `예측 관리`·`응모 관리` 를
+          관리자에게만 보여준다.
+        */}
       </nav>
     </section>
   )

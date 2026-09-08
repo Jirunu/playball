@@ -150,6 +150,7 @@ describe('미전송 충전 재민팅 복구 (통합)', () => {
       direction?: string;
       txHash?: string | null;
       chainId?: number | null;
+      logIndex?: number | null;
       amount?: bigint;
     } = {},
   ): Promise<bigint> {
@@ -162,6 +163,7 @@ describe('미전송 충전 재민팅 복구 (통합)', () => {
         amount: overrides.amount ?? AMOUNT,
         txHash: overrides.txHash ?? null,
         chainId: overrides.chainId ?? null,
+        logIndex: overrides.logIndex ?? null,
         createdAt: at,
         updatedAt: at,
       },
@@ -213,6 +215,27 @@ describe('미전송 충전 재민팅 복구 (통합)', () => {
       const result = await service.recoverUnsentCharges();
 
       // 해시가 있다는 것은 전송이 성공했다는 뜻이다. 재전송하면 같은 금액이 두 번 나간다.
+      expect(result.scanned).toBe(0);
+      expect(adminTx.calls).toHaveLength(0);
+    });
+
+    /**
+     * 🔴 **확정 판정을 기다리는 줄은 `PAID` 로 오래 남는다** (S15P21A503-358). 민팅 로그는
+     * 이미 그 줄에 연결됐고 최종 확정만 남은 상태다.
+     *
+     * 이 루틴과 확정 판정이 겹치지 않는 근거는 **후보 조건이 `txHash: null` 이라는 것
+     * 하나뿐이다.** 조건을 상태 기준으로 넓히면 이미 체인에 나간 민팅을 다시 보내 같은
+     * 금액이 두 번 민팅된다.
+     */
+    it('🔴 확정 판정 대기 줄(좌표 기록됨)은 후보가 아니다', async () => {
+      await putCharge(thresholdMinutes * 10, {
+        txHash: TX_HASH,
+        chainId: CHAIN_ID,
+        logIndex: 0,
+      });
+
+      const result = await service.recoverUnsentCharges();
+
       expect(result.scanned).toBe(0);
       expect(adminTx.calls).toHaveLength(0);
     });

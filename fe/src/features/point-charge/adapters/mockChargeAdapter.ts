@@ -1,6 +1,7 @@
 import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
+import { earnPoints } from '@/features/auth'
 import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
 import {
   parseChargeHistoryPage,
@@ -253,6 +254,13 @@ export class MockChargeAdapter implements ChargeAdapter {
     if (row.result.amount === NEVER_CONFIRMS || row.polls < CONFIRM_AFTER) {
       return row.result
     }
+
+    /*
+      확정된 그 순간에 잔액이 는다 (S15P21A503-384). 실서버에서는 인덱서가 하는 일이고,
+      목업은 여기서 흉내 낸다 — 전에는 잔액을 아예 건드리지 않아서 충전해도 내 정보 숫자가
+      그대로였다.
+    */
+    earnPoints(BigInt(row.result.amount))
 
     const confirmed = parseChargeResult({ ...row.result, status: COMPLETED })
     rows.set(id, { ...row, result: confirmed })

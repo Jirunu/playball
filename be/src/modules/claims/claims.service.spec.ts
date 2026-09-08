@@ -478,6 +478,12 @@ describe('ClaimsService (S15P21A503-196)', () => {
       payoutAmount: 2375n,
       claimedAt: null,
       claimTxHash: null,
+      // 참여 축 (S15P21A503-205). `txHash` 는 **베팅이 기록된** 해시라 `claimTxHash` 와 다르다.
+      status: 'CONFIRMED',
+      createdAt: new Date('2026-09-05T11:00:00.000Z'),
+      txHash: null,
+      chainId: null,
+      failReason: null,
       event: {
         title: '9/5 두산 vs LG',
         status: 'SETTLED',

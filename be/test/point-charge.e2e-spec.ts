@@ -8,7 +8,10 @@ import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
 import { ERROR_CODES } from '../src/common/errors/codes';
 import { PrismaService } from '../src/common/prisma/prisma.service';
+import type { NormalizedChainEvent } from '../src/clients/chain/chain.port';
+import type { Prisma } from '../src/generated/prisma/client';
 import { handleTransfer } from '../src/indexer/handlers/transfer';
+import { MintFinalityService } from '../src/indexer/mint-finality.service';
 import { hashPassword } from '../src/modules/auth/password';
 import { minted } from './fixtures/chain-events';
 
@@ -172,6 +175,37 @@ describe('포인트 충전 (e2e)', () => {
     return availableForBet(user);
   }
 
+  /**
+   * 인덱서 틱 한 번을 흉내낸다 — 원장(`chain_events`) 적재와 핸들러 실행을 한 트랜잭션에서.
+   *
+   * **원장 적재를 빼면 확정 판정이 재조직 기준선(블록 해시)을 찾을 수 없다** (S15P21A503-358).
+   * 실제 인덱서는 언제나 둘을 함께 하므로(`IndexerService.tick`), 여기서도 함께 해야 같은
+   * 상황이 된다. 재실행에서도 걸리지 않도록 적재는 인덱서와 같은 `skipDuplicates` 를 쓴다.
+   */
+  async function indexMint(event: NormalizedChainEvent): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      await tx.chainEvent.createMany({
+        data: [
+          {
+            chainId: event.chainId,
+            blockNumber: event.blockNumber,
+            blockHash: event.blockHash,
+            txHash: event.txHash,
+            logIndex: event.logIndex,
+            address: event.address,
+            eventName: event.eventName,
+            args: event.args as Prisma.InputJsonObject,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      await handleTransfer(tx, event);
+    });
+  }
+
+  /** 민팅 최종 확정 판정 틱. 목 판정 어댑터의 기본값이 `FINAL` 이다. */
+  const judgeFinality = () => app.get(MintFinalityService).tick();
+
   describe('로그인한 사용자만 부를 수 있다', () => {
     it('토큰이 없으면 401 이다', async () => {
       // `@Public()` 을 안 붙인 것이 인증이다. 열려 있으면 남의 지갑으로 민팅이 가능해진다.
@@ -310,7 +344,11 @@ describe('포인트 충전 (e2e)', () => {
 
   // 이 파일이 있는 이유. 두 티켓의 계약이 실제 행에서 맞는지 본다.
   describe('민팅 확정 핸들러(S15P21A503-175)와 결합된다', () => {
-    it('충전 줄이 COMPLETED 가 되고 그때 잔액이 는다', async () => {
+    /**
+     * 확정은 두 단계다 (S15P21A503-358) — 핸들러가 로그를 이 API 가 만든 줄에 **연결**하고,
+     * 최종 확정 판정이 통과한 뒤에야 완료 처리와 잔액 반영이 일어난다.
+     */
+    it('충전 줄에 민팅이 연결되고, 확정 판정을 통과할 때 잔액이 는다', async () => {
       const created = await post(token, body()).expect(201);
       const id = BigInt(asSuccess(created).data.id as string);
 
@@ -319,16 +357,24 @@ describe('포인트 충전 (e2e)', () => {
         ...minted({ to: MEMBER.walletAddress, value: AMOUNT }),
         blockNumber: 1n,
       };
-      await prisma.$transaction((tx) => handleTransfer(tx, event));
+      await indexMint(event);
 
-      const row = await prisma.pointTransaction.findUniqueOrThrow({
+      const linked = await prisma.pointTransaction.findUniqueOrThrow({
         where: { id },
       });
-      expect(row.status).toBe('COMPLETED');
       // 인덱서가 실제 로그 좌표로 덮는다 — API 가 넣었던 제출 해시가 아니다.
-      expect(row.txHash).toBe(event.txHash);
-      expect(row.logIndex).toBe(0);
+      expect(linked.txHash).toBe(event.txHash);
+      expect(linked.logIndex).toBe(0);
+      // 아직 확정이 아니다. 여기서 잔액이 늘면 재조직을 되돌릴 방법이 없다.
+      expect(linked.status).toBe('PAID');
+      expect(await balanceOf()).toBe(0n);
 
+      await judgeFinality();
+
+      const confirmed = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id },
+      });
+      expect(confirmed.status).toBe('COMPLETED');
       expect(await balanceOf()).toBe(AMOUNT);
     });
 
@@ -340,7 +386,8 @@ describe('포인트 충전 (e2e)', () => {
         ...minted({ to: MEMBER.walletAddress, value: AMOUNT + 1n }),
         blockNumber: 1n,
       };
-      await prisma.$transaction((tx) => handleTransfer(tx, event));
+      await indexMint(event);
+      await judgeFinality();
 
       expect(await balanceOf()).toBe(0n);
       expect(
@@ -357,7 +404,8 @@ describe('포인트 충전 (e2e)', () => {
         ...minted({ to: MEMBER.walletAddress, value: AMOUNT }),
         blockNumber: 1n,
       };
-      await prisma.$transaction((tx) => handleTransfer(tx, event));
+      await indexMint(event);
+      await judgeFinality();
 
       // 결제가 거절됐는데 민팅 로그가 온 것은 사고다. 조용히 완료 처리하면 그 사고가 묻힌다.
       expect(await balanceOf()).toBe(0n);
@@ -506,7 +554,8 @@ describe('포인트 충전 (e2e)', () => {
         ...minted({ to: MEMBER.walletAddress, value: AMOUNT }),
         blockNumber: 1n,
       };
-      await prisma.$transaction((tx) => handleTransfer(tx, event));
+      await indexMint(event);
+      await judgeFinality();
 
       const after = await get(token, id).expect(200);
       expect(asSuccess(after).data.status).toBe('COMPLETED');

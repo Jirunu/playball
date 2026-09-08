@@ -6,6 +6,7 @@ import {
 } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
+import { spendPoints } from '@/features/auth'
 import type { WithdrawalAdapter } from '@/features/point-withdrawal/adapters/withdrawalAdapterPort'
 import {
   parseMyWithdrawalsPage,
@@ -209,6 +210,11 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
         throw new ApiError('CHAIN_SEND_FAILED', 502, '체인에 요청을 보내지 못했습니다.')
       default:
         break
+    }
+
+    // 접수 성공 = 차감 확정 (S15P21A503-384). 위 오류 분기를 통과한 뒤에만 깎는다.
+    if (!spendPoints(BigInt(request.amount))) {
+      throw new ApiError('WITHDRAW_INSUFFICIENT_BALANCE', 422, '포인트가 부족합니다.')
     }
 
     const id = String(this.nextId)

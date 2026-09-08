@@ -49,7 +49,7 @@
 | 2.3 응모 | `POST /raffle-events/{id}/entries` |
 | 2.4 추첨 | `POST /raffle-events/{id}/draw` |
 | 2.5 결과 | `GET /raffle-events/{id}/draw-result` |
-| 3.1 내 정보 | `GET /me`, `GET /me/bets`, `GET /me/claims`, `GET /me/entries` |
+| 3.1 내 정보 | `GET /me`, `GET /me/point-transactions`, `GET /me/claims`, `GET /me/entries` |
 
 > **⟲ 원문 정정** — 원문은 베팅을 `POST /betting-events/{id}/bets`, 수령을
 > `POST /betting-events/{id}/claims` 로 적었다. **둘 다 하위 리소스가 아니라 최상위
@@ -60,9 +60,24 @@
 > `eventId` 가 지정한다. 베팅이 S15P21A503-185 에서 먼저 이 모양으로 나갔고
 > (이 문서가 옮겨진 `-249` 보다 3일 뒤라 그때는 알 수 없었다), 수령(`-196`)이 짝을 맞췄다.
 >
-> `GET /me/claims` 는 원문에 없던 항목이다 — `-196` 이 추가했다. 정산·수령 현황 전용이며,
-> 참여 이력 전체(`GET /me/bets`, 거절된 베팅 포함)는 S15P21A503-205 의 몫이다.
-> 응답 필드가 서로 달라 하나로 합치지 않았다.
+> `GET /me/claims` 는 원문에 없던 항목이다 — `-196` 이 추가했다.
+>
+> **`GET /me/bets` 는 만들지 않았다.** 원문은 참여 이력을 그 이름으로 적었고 `-205` 의
+> 몫으로 두었는데, `-205` 가 **`GET /me/claims` 의 상태 필터를 여는 쪽**으로 갔다. 두 축이
+> 값 하나로 갈린다.
+>
+> | | |
+> |---|---|
+> | `GET /me/claims` | 참가 축 — `QUEUED`·`CONFIRMED`·`REJECTED` 전부 |
+> | `GET /me/claims?status=CONFIRMED` | 수령 축 — `-196` 이 주던 범위 그대로 |
+>
+> 경로를 새로 내면 `resolveClaimStatus`(수령 판정)를 `bets` 모듈로 가져와야 하는데
+> `no-cross-module-import` 가 막고, 프론트도 이미 이 경로를 부르고 있어 고칠 것이 생긴다.
+> **하나로 합친 것이 아니라 한 경로가 두 축을 겸한다** — 수령 전용 뷰는 값으로 남는다.
+>
+> 충전·인출 원장 목록은 `GET /me/point-transactions` 다(`-205` 1단계). 인출 전용
+> `GET /me/withdrawals`(`-199`)와 같은 줄을 돌려주는데, 응답 DTO 가 달라 소비 화면이
+> 갈린다 — 의도된 중복이다.
 
 **이 표는 이름 설계이지 구현 현황이 아니다.** 지금 열려 있는 엔드포인트 목록은
 [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 에 있고, 응답 스키마는 서버를 띄운 뒤

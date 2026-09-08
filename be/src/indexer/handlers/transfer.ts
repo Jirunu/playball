@@ -1,11 +1,10 @@
 /**
  * @file transfer
- * @description PointToken Transfer 이벤트 로그를 수신하여 포인트 충전(민팅) 및 인출(소각) 확정을 프로젝션하는 핸들러
+ * @description PointToken Transfer 이벤트 로그를 수신하여 관측된 민팅을 충전 원장 줄에 연결하는 핸들러
  */
 
 import { Logger } from '@nestjs/common';
 import { CHARGE_STATUSES, POINT_DIRECTIONS } from '@app/shared';
-import { confirmToHard } from '../../balance/ledger';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseTransfer, type TransferArgs } from './args';
@@ -17,12 +16,11 @@ const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
 
 const CHARGE = POINT_DIRECTIONS[0];
 const PAID = CHARGE_STATUSES[1];
-const COMPLETED = CHARGE_STATUSES[2];
 
 /**
  * Transfer 온체인 이벤트 로그를 분기 처리합니다.
  *
- * - `from === ZERO_ADDRESS`: 포인트 충전 확정 (민팅)
+ * - `from === ZERO_ADDRESS`: 포인트 충전 민팅 관측 → 충전 원장 줄에 연결 (확정은 별도 판정이 맡는다)
  * - `to === ZERO_ADDRESS`: 포인트 인출 확정 (소각)
  * - 기타 (마켓 ↔ 사용자 간 토큰 전송): 베팅 예치 및 상금 지급 등 정상 계약 흐름이므로 핸들러에서 별도 처리 없이 건너뜁니다.
  *
@@ -41,7 +39,7 @@ export async function handleTransfer(
   const args = parsed.value;
 
   if (args.from === ZERO_ADDRESS) {
-    await confirmMint(tx, event, args);
+    await linkMint(tx, event, args);
     return;
   }
 
@@ -52,8 +50,8 @@ export async function handleTransfer(
     // 인출 확정은 그쪽이 맡는다. 양쪽에서 처리하면 같은 인출이 두 번 반영된다.
     //
     // 왜 그쪽인가: 이 로그에는 **요청 식별자가 없다.** 같은 금액의 인출이 둘 떠 있으면 어느
-    // 원장 줄의 소각인지 구분할 수 없어, 아래 민팅 확정처럼 금액 FIFO 추측을 해야 한다.
-    // `Withdrawn` 에는 `nonce` 가 실려 있어 줄 하나를 정확히 짚는다.
+    // 원장 줄의 소각인지 구분할 수 없어, 아래 민팅 연결의 FIFO 폴백처럼 금액 추측을 해야
+    // 한다. `Withdrawn` 에는 `nonce` 가 실려 있어 줄 하나를 정확히 짚는다.
     //
     // 민팅(`from === ZERO_ADDRESS`)만 이 핸들러가 갖는 이유도 같다 — `PointToken.mint` 는
     // 백엔드가 토큰 컨트랙트를 직접 부르는 경로라 짝이 되는 도메인 이벤트가 아예 없다.
@@ -64,16 +62,29 @@ export async function handleTransfer(
 }
 
 /**
- * 포인트 충전 민팅을 확정하고 표시 잔액을 안전하게 증액합니다.
+ * 관측된 민팅을 짝이 되는 충전 원장 줄에 연결합니다.
  *
- * 멱등성 보장:
- * `point_transactions`의 온체인 좌표(`chainId`, `txHash`, `logIndex`) 유니크 인덱스를 자물쇠로 사용하여 중복 처리를 방지합니다.
+ * ## 🔴 여기서 확정하지 않는다 — 잔액도 건드리지 않는다
+ *
+ * 로그를 봤다는 것과 그 블록이 최종 확정됐다는 것은 다르다. 재조직으로 블록이 사라지면
+ * 확정 근거가 없어지는데, 잔액을 이미 올려 두었다면 되돌릴 방법이 없다. 그래서 이 함수는
+ * 줄을 `PAID` 로 남긴 채 **온체인 좌표만 채우고**, 확정 판정과 잔액 반영은
+ * `MintFinalityService` 가 맡는다. 그 대기 상태가 *"판정을 기다리는 줄"* 의 표현이다.
+ *
+ * 판정을 이 자리에서 못 하는 이유는 핸들러가 **외부 네트워크 호출이 금지된** 순수 프로젝션
+ * 함수이기 때문이다. 그리고 여기서 보류를 고르면 같은 이벤트가 다시 오지 않아 그 충전이
+ * 영원히 재검사되지 않는다.
+ *
+ * ## 멱등성
+ *
+ * `point_transactions` 의 온체인 좌표(`chainId`, `txHash`, `logIndex`) 유니크 인덱스가
+ * 자물쇠다. 좌표가 이미 어느 줄에 박혀 있으면 그 민팅은 연결이 끝난 것이다.
  *
  * @param tx - 활성 Prisma 트랜잭션 클라이언트
  * @param event - Transfer 정규화 온체인 이벤트
  * @param args - 파싱된 Transfer 인자
  */
-async function confirmMint(
+async function linkMint(
   tx: Prisma.TransactionClient,
   event: NormalizedChainEvent,
   args: TransferArgs,
@@ -84,12 +95,12 @@ async function confirmMint(
     logIndex: event.logIndex,
   };
 
-  // 멱등성 검사: 동일 온체인 좌표(chainId, txHash, logIndex)로 이미 처리된 경우 스킵
-  const alreadyApplied = await tx.pointTransaction.findUnique({
+  // 멱등성 검사: 동일 온체인 좌표(chainId, txHash, logIndex)로 이미 연결된 경우 스킵
+  const alreadyLinked = await tx.pointTransaction.findUnique({
     where: { chainId_txHash_logIndex: coordinates },
     select: { id: true },
   });
-  if (alreadyApplied !== null) return;
+  if (alreadyLinked !== null) return;
 
   const user = await tx.user.findUnique({
     where: { walletAddress: args.to },
@@ -100,41 +111,99 @@ async function confirmMint(
     return;
   }
 
-  // 결제 완료(PAID) 상태인 선행 충전 신청 건과 FIFO 매칭
-  const charge = await tx.pointTransaction.findFirst({
+  const charge = await findCharge(tx, user.id, event, args);
+  if (charge === null) return;
+
+  // 좌표만 채운다. `status` 는 `PAID` 로 남는다 — 확정은 판정을 통과한 뒤다.
+  await tx.pointTransaction.update({
+    where: { id: charge.id },
+    data: { ...coordinates, blockNumber: event.blockNumber },
+  });
+}
+
+/**
+ * 관측된 민팅에 짝이 되는 `PAID` 충전 줄을 찾습니다.
+ *
+ * ## `txHash` 를 먼저 본다
+ *
+ * 전송 직후 충전 줄에 `chainId` 와 `txHash` 가 기록되므로, 그 값으로 짚으면 줄 하나가
+ * 정확히 특정된다. **금액 FIFO 로는 같은 금액의 충전이 둘 떠 있을 때 어느 줄인지 가릴 수
+ * 없다.** 해시로 짚으면 그 모호함이 사라진다.
+ *
+ * 해시로 찾은 줄의 금액이 로그와 다르면 **연결하지 않는다.** 금액 대조는 민팅이 신청대로
+ * 나갔음을 확인하는 유일한 지점이고, 여기서 FIFO 로 물러서면 값이 어긋난 민팅을 엉뚱한 줄에
+ * 붙인다. 그 판단은 충전 복구가 원장 상태로 처리한다.
+ *
+ * ⚠️ **FIFO 폴백을 지우지 않는다.** 해시 기록이 실패한 줄과 이 경로가 생기기 전에 만들어진
+ * 줄에는 `txHash` 가 없다.
+ *
+ * ## 폴백은 `txHash`·`chainId` 로 좁히지 않는다 — 의도적이다
+ *
+ * *"해시가 없는 줄만"* 으로 좁히는 것이 더 정확해 보이지만, 그러면 **해시가 어긋난 민팅이
+ * 영원히 연결되지 않는다.** 첫 전송의 해시 기록이 실패한 뒤 복구가 재전송해 새 해시를 적어
+ * 두었고 그 사이 첫 민팅이 채굴된 경우가 그렇다 — 체인에는 토큰이 있는데 원장에는 그것을
+ * 받을 줄이 없어, `hardBalance = balanceOf(지갑)`(정책 I7)이 영구히 깨진다.
+ *
+ * 금액이 같은 줄에 붙는 쪽이 낫다. **온체인 민팅 한 건이 원장 한 줄에 정확히 한 번 반영되는
+ * 성질은 유지되고**(좌표 유니크 + 미연결 조건), 어느 줄에 붙었는지만 달라진다. 이중 민팅
+ * 자체의 탐지는 충전 복구의 몫이다.
+ *
+ * @param tx - 활성 Prisma 트랜잭션 클라이언트
+ * @param userId - 민팅 대상 사용자 ID
+ * @param event - Transfer 정규화 온체인 이벤트
+ * @param args - 파싱된 Transfer 인자
+ * @returns 짝이 되는 충전 줄, 없으면 null
+ */
+async function findCharge(
+  tx: Prisma.TransactionClient,
+  userId: bigint,
+  event: NormalizedChainEvent,
+  args: TransferArgs,
+): Promise<{ id: bigint } | null> {
+  // 아직 연결되지 않은 줄만 본다 — `logIndex` 가 이미 박힌 줄은 다른 로그가 가져간 것이다.
+  const byTxHash = await tx.pointTransaction.findFirst({
     where: {
-      userId: user.id,
+      userId,
+      direction: CHARGE,
+      status: PAID,
+      chainId: event.chainId,
+      txHash: event.txHash,
+      logIndex: null,
+    },
+    select: { id: true, amount: true },
+  });
+
+  if (byTxHash !== null) {
+    if (byTxHash.amount !== args.value) {
+      logger.warn(
+        `민팅 금액이 충전 신청과 달라 연결하지 않음 — ` +
+          `pointTransactionId=${byTxHash.id.toString()} ` +
+          `charged=${byTxHash.amount.toString()} minted=${args.value.toString()}`,
+      );
+      return null;
+    }
+    return { id: byTxHash.id };
+  }
+
+  // 🔴 폴백에도 `logIndex: null` 이 필요하다. 확정이 판정 뒤로 밀리면서 연결된 줄도 한동안
+  // `PAID` 로 남기 때문이다. 이 조건이 없으면 같은 금액의 두 충전에서 **이미 연결된 줄의
+  // 좌표를 뒤 로그가 덮어써**, 앞 민팅이 원장에서 떨어지고 뒤 충전은 영원히 연결되지 않는다.
+  const byAmount = await tx.pointTransaction.findFirst({
+    where: {
+      userId,
       direction: CHARGE,
       status: PAID,
       amount: args.value,
+      logIndex: null,
     },
     orderBy: { createdAt: 'asc' },
     select: { id: true },
   });
-  if (charge === null) {
+  if (byAmount === null) {
     logger.warn(
       `짝이 되는 PAID 충전 줄이 없어 건너뜀 — to=${args.to} value=${args.value.toString()}`,
     );
-    return;
   }
 
-  // 충전 원장 완료 처리 및 Soft→Hard 전환 (단일 트랜잭션 원자적 실행)
-  await tx.pointTransaction.update({
-    where: { id: charge.id },
-    data: {
-      status: COMPLETED,
-      ...coordinates,
-      blockNumber: event.blockNumber,
-    },
-  });
-
-  // 지급이 아니라 **이동**이다 — `softBalance + hardBalance` 가 변하지 않는다.
-  // 이관 이전 줄처럼 `softGranted` 가 0 이면 `hard += value` 만 남아 옛 동작과 같다.
-  //
-  // 🔴 **최종 확정(finality) 게이트는 아직 없다.** 지금은 로그를 읽는 즉시 전환하는데,
-  // 그것은 이 변경 이전과 **같은 동작**이다(옛 코드도 즉시 증액했다). 확인 수·블록 해시를
-  // 보고 보류·되돌림까지 하는 것은 S15P21A503-358 이 `FinalityPort` 로 붙인다.
-  //
-  // 이 함수는 멱등이 아니지만 위 좌표 중복 검사가 재처리를 먼저 막는다.
-  await confirmToHard(tx, user.id, charge.id, args.value);
+  return byAmount;
 }

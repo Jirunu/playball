@@ -4,6 +4,10 @@ import { Link, useLocation, useNavigate } from 'react-router'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { useAuth } from '@/features/auth'
 
+/** 헤더 링크의 공통 모양. 같은 문자열을 여섯 곳에 늘어놓지 않는다. */
+const NAV_LINK =
+  'text-body-sm font-medium text-navy-l1 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
 export default function AppHeader() {
   const { status, user, logOut } = useAuth()
   const navigate = useNavigate()
@@ -51,12 +55,46 @@ export default function AppHeader() {
     <header className="border-b border-n-100 bg-n-0">
       {/* main 과 같은 폭이어야 로고와 본문 왼쪽 끝이 맞는다. */}
       <div className="mx-auto flex max-w-content flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <Link
-          className="text-body font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-          to={ROUTE_PATHS.home}
-        >
-          예측 시스템
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            className="text-body font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+            to={ROUTE_PATHS.home}
+          >
+            예측 시스템
+          </Link>
+
+          {/*
+            **`이벤트` 라고 쓰지 않는다.** 2.x 가 붙으면 그 말이 예측과 응모 둘을 가리켜
+            어느 쪽인지 알 수 없다 (S15P21A503-396).
+
+            응모 화면은 아직 없고 자리표시로 이어진다. 링크를 먼저 올려 두는 것은, 없으면
+            2.x 작업자가 자기 화면으로 가는 길을 새로 만들어야 하기 때문이다.
+          */}
+          <Link className={NAV_LINK} to={ROUTE_PATHS.events}>
+            예측
+          </Link>
+          <Link className={NAV_LINK} to={ROUTE_PATHS.raffles}>
+            응모
+          </Link>
+
+          {/*
+            관리 진입은 관리자에게만 보인다. 전에는 홈 카드에 있어 모두에게 보였고,
+            정작 관리자는 헤더에서 갈 길이 없었다.
+
+            **`생성` 이 아니라 `관리` 를 가리킨다.** 관리자는 확정·취소·반영 대기 확인에
+            시간을 쓰고 생성은 가끔이다. 생성 진입은 관리 화면 안에 이미 있다.
+          */}
+          {user?.role === 'ADMIN' ? (
+            <>
+              <Link className={NAV_LINK} to={ROUTE_PATHS.adminEvents}>
+                예측 관리
+              </Link>
+              <Link className={NAV_LINK} to={ROUTE_PATHS.adminRaffles}>
+                응모 관리
+              </Link>
+            </>
+          ) : null}
+        </div>
 
         {/*
           loading 에는 아무것도 그리지 않는다. 세션 복원 중에 "로그인" 을 보여주면
@@ -64,7 +102,7 @@ export default function AppHeader() {
         */}
         {status === 'anonymous' ? (
           <Link
-            className="text-body-sm font-medium text-navy-l1 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+            className={NAV_LINK}
             to={ROUTE_PATHS.login}
           >
             로그인
@@ -79,7 +117,7 @@ export default function AppHeader() {
               내 정보 왼쪽에 둔다 — 베팅이 이 서비스의 주 행동이고, 내 정보는 그 뒤다.
             */}
             <Link
-              className="text-body-sm font-medium text-navy-l1 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              className={NAV_LINK}
               to={ROUTE_PATHS.myBets}
             >
               내 베팅
@@ -87,7 +125,7 @@ export default function AppHeader() {
             {/* S15P21A503-130 이 헤더 충돌을 피해 미뤄 둔 링크다. 지금 진입점이 홈 카드뿐이라
                 관리자 화면에서 내 정보로 가려면 홈을 거쳐야 했다. */}
             <Link
-              className="text-body-sm font-medium text-navy-l1 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              className={NAV_LINK}
               to={ROUTE_PATHS.me}
             >
               내 정보

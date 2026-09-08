@@ -392,3 +392,15 @@ ERROR:  이관 검증 실패: hardReserved 가 예약 합과 다른 사용자 2�
 
 셋 다 정책의 **의도**(한 문장 판정 · 모듈 하나로 격리)는 그대로 지켰다. 354 문서를 고칠
 필요가 있는지는 두 담당자가 확인할 사항이다.
+
+
+## MR 충돌 해결 결과 (2026-09-08)
+
+최신 develop(a376ed5)을 병합하여 transfer.ts·transfer.spec.ts 충돌을 해결했다. Transfer는 민팅 좌표 연결만 수행하고, MintFinalityService가 FINAL 판정 및 PAID 조건부 상태 전이를 통과한 뒤 같은 DB 트랜잭션에서 confirmToHard를 호출한다. 기존 선지급 없는 충전도 Hard 증가로 처리한다. 앞의 Draft 충돌 기록은 해결 전 이력이다.
+
+- 단위 테스트: transfer·mint-finality 36건 통과. 미확정·중복 처리에서 원장 호출이 없는지 검증했다.
+- 실 DB 통합 테스트: mint-confirm·balance-ledger 41건 통과. 선지급 Soft의 확정 전 유지, 확정 후 Hard 전환, 재실행 중복 방지 케이스를 추가했다.
+- pnpm depcruise 통과. 생성 클라이언트를 pnpm generate로 최신 스키마에 맞춘 뒤 BE typecheck 통과.
+- 루트 lint는 생성 클라이언트가 낡아 develop에서 추가된 모델을 인식하지 못해 실패했다. 재생성 후 충돌 해결 파일과 오류가 발생했던 3개 파일의 ESLint 검사는 통과했다. 루트 lint는 반복하지 않았다.
+- 루트 typecheck는 기존 contracts의 dotenv 타입 해석 오류로 실패했다. Node v24.18.0과 요구 버전 22.x 불일치도 남아 있다.
+- 실제 RPC 체인 테스트와 전체 e2e는 이번 충돌 해결에서 실행하지 않았다.

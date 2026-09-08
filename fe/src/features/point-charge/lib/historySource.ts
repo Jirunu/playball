@@ -62,12 +62,25 @@ function toHistoryRow(receipt: WithdrawalReceipt): WalletHistoryRow {
   }
 }
 
-/** 조건 없이 상한까지 받는다. 필터는 합친 뒤에 건다. */
+/**
+ * 충전 줄만 상한까지 받는다. 나머지 필터는 합친 뒤에 건다.
+ *
+ * ⚠️ **`direction` 을 반드시 실어 보낸다** (S15P21A503-205). 원장 목록 API 는 방향을 안 주면
+ * **충전과 인출을 다 준다.** 그런데 `fetchHistoryPage` 가 "전체" 일 때 이 함수와
+ * `fetchAllWithdrawals` 를 둘 다 부르고 중복을 제거하지 않아서, 조건을 빼면 **인출 한 건이
+ * 두 줄로 보인다** — `id` 까지 같아 React key 도 겹친다.
+ *
+ * 🔴 이 파일이 사라지면 이 조건도 함께 사라진다. 그때는 서버 목록 하나만 부르므로
+ * "미지정 = 전체" 가 맞는 동작이다.
+ */
 async function fetchAllCharges(signal?: AbortSignal): Promise<WalletHistoryRow[]> {
   const rows: WalletHistoryRow[] = []
 
   for (let page = 1; page <= MAX_FETCH_PAGES; page += 1) {
-    const result = await chargeAdapter.getCharges({ page, size: FETCH_SIZE }, signal)
+    const result = await chargeAdapter.getCharges(
+      { page, size: FETCH_SIZE, direction: 'CHARGE' },
+      signal,
+    )
     rows.push(...result.items)
     if (page >= result.totalPages) break
   }
