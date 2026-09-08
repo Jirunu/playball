@@ -8,6 +8,7 @@ import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 import type {
+  ClaimStatus,
   MyBet,
   MyBetsPage as MyBetsPageData,
   SettlementType,
@@ -29,6 +30,22 @@ const CREATED_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   timeStyle: 'short',
   timeZone: 'Asia/Seoul',
 })
+
+const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
+  PENDING_SETTLEMENT: '결과 대기 중',
+  CLAIMABLE: '수령 가능',
+  CLAIMING: '수령 처리 중',
+  CLAIMED: '수령 완료',
+  NOTHING_TO_CLAIM: '수령할 금액 없음',
+}
+
+const CLAIM_STATUS_STYLES: Record<ClaimStatus, string> = {
+  PENDING_SETTLEMENT: 'bg-pending-bg text-pending',
+  CLAIMABLE: 'bg-info-bg text-info',
+  CLAIMING: 'bg-pending-bg text-pending',
+  CLAIMED: 'bg-success-bg text-success',
+  NOTHING_TO_CLAIM: 'bg-n-50 text-n-500',
+}
 
 /**
  * 상태 배지.
@@ -227,6 +244,7 @@ function MyBetRow({ bet }: { bet: MyBet }) {
       ) : null}
 
       <SettlementBreakdown bet={bet} />
+      {bet.claimStatus === null ? null : <ClaimStatusSummary bet={bet} />}
 
       {/*
         확정 건의 기록. 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 —
@@ -298,5 +316,53 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
         정수 나눗셈으로 생긴 잔여분은 분배되지 않습니다.
       </p>
     </section>
+  )
+}
+
+function ClaimStatusSummary({ bet }: { bet: MyBet }) {
+  if (bet.claimStatus === null) return null
+
+  return (
+    <div className="space-y-2" aria-label="수령 상태">
+      <span
+        className={`inline-flex rounded-full px-3 py-1 text-body-sm font-medium ${CLAIM_STATUS_STYLES[bet.claimStatus]}`}
+      >
+        {CLAIM_STATUS_LABELS[bet.claimStatus]}
+      </span>
+
+      {bet.claimStatus === 'PENDING_SETTLEMENT' ? (
+        <p className="text-body-sm text-n-400">경기 결과가 확정되면 수령 가능 금액이 정해집니다.</p>
+      ) : null}
+
+      {bet.claimStatus === 'CLAIMABLE' && bet.payoutAmount !== null ? (
+        <p className="text-body-sm tabular-nums text-info">
+          수령 가능액 {formatPoint(bet.payoutAmount)} P
+        </p>
+      ) : null}
+
+      {bet.claimStatus === 'CLAIMING' ? (
+        <p className="text-body-sm text-pending">
+          수령 요청을 처리하고 있습니다. 온체인 반영을 기다려 주세요.
+        </p>
+      ) : null}
+
+      {bet.claimStatus === 'CLAIMED' ? (
+        <div className="space-y-1 text-body-sm text-success">
+          <p>
+            수령 시각{' '}
+            {bet.claimedAt === null
+              ? '확인할 수 없습니다'
+              : CREATED_FORMATTER.format(new Date(bet.claimedAt))}
+          </p>
+          {bet.payoutAmount === null ? null : (
+            <p className="tabular-nums">수령 완료액 {formatPoint(bet.payoutAmount)} P</p>
+          )}
+        </div>
+      ) : null}
+
+      {bet.claimStatus === 'NOTHING_TO_CLAIM' ? (
+        <p className="text-body-sm text-n-500">미적중 또는 받을 금액이 없는 정산입니다.</p>
+      ) : null}
+    </div>
   )
 }
