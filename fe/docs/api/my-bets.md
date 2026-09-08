@@ -102,6 +102,9 @@ FE 가 가정하는 모양 (§2 그대로):
       "winningOptionIndex": null,
       "settledAt": null,
       "payoutAmount": null,
+      "totalPool": null,
+      "winnerPool": null,
+      "rake": null,
       "claimStatus": "PENDING_SETTLEMENT",
       "claimedAt": null,
       "claimTxHash": null
@@ -135,6 +138,12 @@ FE는 응답의 `payoutAmount`를 정수 문자열로 유지하고, `claimStatus
 
 목업은 일반 배당·적중자 0명 미지급·취소 환불·미정산을 각각 한 건 이상 제공한다. 배당
 공식이나 환불액을 프론트에서 계산하지 않는다.
+
+## 4-2. 정산 산정 근거 표시 (S15P21A503-344)
+
+정산이 끝난 응답에는 컨트랙트 정산 로그의 `totalPool`·`winnerPool`·`rake`를 정수 문자열로
+실을 수 있다. 세 필드가 없는 기존 응답은 `null`로 매핑하며, FE가 `payoutAmount`에서 역산하지
+않는다. 화면은 `rake`를 `수수료 (5%)`로 표시하고, 실제 금액은 서버가 내려준 값만 사용한다.
 
 ## 5. 우선순위 · 급한 정도
 

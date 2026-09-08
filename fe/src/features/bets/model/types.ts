@@ -165,6 +165,12 @@ export type MyBetResponse = {
   winningOptionIndex: number | null
   settledAt: string | null
   payoutAmount: string | null
+  /** 정산 확정 로그에서 받은 전체 풀. 아직 정산되지 않았거나 응답에 없으면 `null`. */
+  totalPool: string | null
+  /** 정산 확정 로그에서 받은 승자 측 풀. 아직 정산되지 않았거나 응답에 없으면 `null`. */
+  winnerPool: string | null
+  /** 정산 확정 로그에서 받은 수수료 금액. 프론트에서 계산하지 않는다. */
+  rake: string | null
   claimStatus: ClaimStatus | null
   claimedAt: string | null
   claimTxHash: string | null
@@ -215,6 +221,12 @@ export type MyBet = {
   settlementType: SettlementType
   /** 정산 결과. 미정산이면 `null`. 정수 문자열을 유지한다. */
   payoutAmount: string | null
+  /** 서버가 내려준 정산 전체 풀. 정수 문자열을 유지한다. */
+  totalPool: string | null
+  /** 서버가 내려준 승자 측 풀. 정수 문자열을 유지한다. */
+  winnerPool: string | null
+  /** 서버가 내려준 수수료 금액. 정수 문자열을 유지한다. */
+  rake: string | null
   /** BE가 계산한 수령 상태. 대기·거절 행에는 없을 수 있다. */
   claimStatus: ClaimStatus | null
   /** 수령 확정 시각. */
