@@ -4,6 +4,8 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import { CHAIN_PORT } from '../src/clients/chain/chain.port';
 import { MAX_BIGINT } from '../src/common/bigint-range';
 import type { Env } from '../src/common/config/env.schema';
 import { ERROR_CODES } from '../src/common/errors/codes';
@@ -70,6 +72,7 @@ type Detail = {
   status: string;
   totalPool: string;
   options: DetailOption[];
+  oddsBlockNumber: string | null;
 };
 
 function asDetail(response: request.Response): Detail {
@@ -83,6 +86,7 @@ function asError(response: request.Response): ErrorBody {
 describe('이벤트 상세 조회 (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
+  let chain: MockChainAdapter;
   let memberToken: string;
   let adminId: bigint;
   let bettorId: bigint;
@@ -98,6 +102,8 @@ describe('이벤트 상세 조회 (e2e)', () => {
     await app.init();
 
     prisma = app.get(PrismaService);
+    // `.env.test` 이 CHAIN_ADAPTER=mock 이라 목이 온다. 배당은 심어야 나온다.
+    chain = app.get<MockChainAdapter>(CHAIN_PORT);
     await cleanUp();
 
     const admin = await seedUser(ADMIN);
@@ -160,7 +166,11 @@ describe('이벤트 상세 조회 (e2e)', () => {
   /** 인덱서를 거치지 않고 프로젝션 행을 직접 만든다 — 이 스펙이 보려는 것은 읽는 쪽이다. */
   async function seedEvent(
     key = '1',
-    overrides: { status?: string; closesAt?: Date } = {},
+    overrides: {
+      status?: string;
+      closesAt?: Date;
+      chainEventId?: string;
+    } = {},
   ): Promise<bigint> {
     const projection = {
       chainId: 31337,
@@ -172,7 +182,8 @@ describe('이벤트 상세 조회 (e2e)', () => {
 
     const event = await prisma.bettingEvent.create({
       data: {
-        chainEventId: `e2e-181-${key}`,
+        // 인덱서가 채우는 값과 같은 모양이어야 배당 조회가 실제 경로를 탄다.
+        chainEventId: overrides.chainEventId ?? key,
         category: 'KBO',
         title: `9/5 두산 vs LG (${key})`,
         description: null,
@@ -294,14 +305,24 @@ describe('이벤트 상세 조회 (e2e)', () => {
       ]);
     });
 
-    it('선택지별 비율과 배당률을 함께 내려준다', async () => {
-      const id = await seedEvent();
+    it('선택지별 비율은 DB 풀에서, 배당률은 온체인 조회값에서 낸다', async () => {
+      const id = await seedEvent('7');
       await seedBet(id, 0, 20000n, 'CONFIRMED', 5);
       await seedBet(id, 1, 10000n, 'CONFIRMED', 6);
+      // 컨트랙트가 돌려줄 값. 순풀은 서버가 계산하지 않는다.
+      chain.setPreviewOdds(7n, 0, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 20000n,
+      });
+      chain.setPreviewOdds(7n, 1, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 10000n,
+      });
 
       const detail = asDetail(await get(id.toString()).expect(200));
 
-      // netPool = floor(30000 × 95/100) = 28500
       expect(detail.options[0]).toMatchObject({
         poolShareBp: 6666,
         oddsBp: '14250', // 28500 × 10000 / 20000
@@ -310,6 +331,7 @@ describe('이벤트 상세 조회 (e2e)', () => {
         poolShareBp: 3333,
         oddsBp: '28500', // 28500 × 10000 / 10000
       });
+      expect(detail.oddsBlockNumber).toBe('0');
     });
 
     it('베팅이 없으면 풀은 0 이고 배당률은 센티널 "0" 이다', async () => {
@@ -319,6 +341,17 @@ describe('이벤트 상세 조회 (e2e)', () => {
 
       expect(detail.totalPool).toBe('0');
       expect(detail.options.map((option) => option.oddsBp)).toEqual(['0', '0']);
+    });
+
+    // `BigInt('seed-1')` 이 서비스까지 흘러가면 500 이 된다. 물어볼 대상이 아니다.
+    it('온체인 번호가 아닌 이벤트도 500 이 아니라 센티널로 답한다', async () => {
+      const id = await seedEvent('3', { chainEventId: 'seed-1' });
+
+      const detail = asDetail(await get(id.toString()).expect(200));
+
+      expect(detail.options.map((option) => option.oddsBp)).toEqual(['0', '0']);
+      // 조회 실패가 아니므로 블록 번호는 남는다.
+      expect(detail.oddsBlockNumber).toBe('0');
     });
   });
 

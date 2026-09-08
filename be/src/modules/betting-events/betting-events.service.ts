@@ -19,6 +19,13 @@ import {
   type AdminTxPort,
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
+import {
+  CHAIN_PORT,
+  WATCHED_ADDRESSES,
+  type ChainPort,
+  type PreviewOdds,
+  type WatchedAddress,
+} from '../../clients/chain/chain.port';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
@@ -68,20 +75,6 @@ const [, CONFIRMED] = BET_STATUSES;
 const POOLED_BET_STATUSES = [CONFIRMED];
 
 /**
- * 수수료를 뗀 뒤 배당에 쓰이는 몫 — `netPool = floor(totalPool × 95 / 100)`.
- *
- * **컨트랙트의 `PredictionMarket._rake()` 와 같은 값이어야 한다.** 정산이 끝난 뒤에는 인덱서가
- * 이 비율을 몰라도 된다(`EventSettled` 로그가 `rake` 를 실어 준다). 그러나 상세 조회는 정산
- * 전의 **예상** 배당이라 그 로그가 없어서, 여기서만 비율을 안다.
- *
- * 값이 갈라지면 화면에 뜬 배당과 지갑에 들어오는 금액이 어긋난다. 그래서 숫자를 여기서 새로
- * 정하지 않고 공용 벡터(`packages/test-vectors/payout/settlement.json`)와 대조한다 —
- * `betting-events.service.spec.ts` 가 그 파일을 읽어 이 계산을 검증한다.
- */
-const NET_POOL_NUMERATOR = 95n;
-const NET_POOL_DENOMINATOR = 100n;
-
-/**
  * 트랜잭션이 블록체인 노드 브로드캐스트 전에 로컬에서 확실히 실패하여 대기 행(Pending)을 안전하게 삭제해야 하는 사유 목록.
  */
 const DISCARD_PENDING_ON: ReadonlySet<AdminTxFailure> = new Set([
@@ -93,6 +86,25 @@ const DISCARD_PENDING_ON: ReadonlySet<AdminTxFailure> = new Set([
 const DECIMAL = /^\d+$/;
 
 /**
+ * 한 응답에 실을 배당률 묶음.
+ *
+ * **블록 번호를 값과 함께 들고 다닌다.** 선택지마다 따로 읽으면 그 사이 체결로 분자와 분모가
+ * 어긋나므로, 한 응답의 모든 선택지가 같은 블록에서 나왔다는 사실 자체가 계약이다.
+ */
+interface OddsSnapshot {
+  /** 조회 기준 블록. `null` 이면 체인에 물어보지 못했다 */
+  blockNumber: string | null;
+  /** `이벤트ID:선택지번호` → 기준점 정수 문자열 */
+  byOption: ReadonlyMap<string, string>;
+}
+
+/** 체인에 물어보지 못했을 때의 묶음. 모든 조회가 센티널로 떨어진다. */
+const ODDS_UNREACHABLE: OddsSnapshot = {
+  blockNumber: null,
+  byOption: new Map(),
+};
+
+/**
  * 베팅 이벤트 관리 서비스.
  */
 @Injectable()
@@ -102,14 +114,85 @@ export class BettingEventsService {
   /** 화면 마감 임계 여유 시간 (초 단위: closesAt - closeMarginSeconds). */
   private readonly closeMarginSeconds: number;
 
+  /** 배당률을 물어볼 마켓 주소. mock 모드에서는 자리표시자다. */
+  private readonly marketAddress: string;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ADMIN_TX_PORT) private readonly adminTx: AdminTxPort,
+    @Inject(CHAIN_PORT) private readonly chain: ChainPort,
+    @Inject(WATCHED_ADDRESSES) watched: readonly WatchedAddress[],
     config: ConfigService<Env, true>,
   ) {
     this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
       infer: true,
     });
+
+    // 주소를 설정에서 새로 읽지 않는다. 인덱서가 보는 주소와 갈라지면 배당은 A 컨트랙트에
+    // 묻고 로그는 B 에서 받는 셈이 된다.
+    const market = watched.find((address) => address.label === 'market');
+    if (market === undefined) {
+      throw new Error('감시 주소 목록에 market 이 없습니다');
+    }
+    this.marketAddress = market.address;
+  }
+
+  /**
+   * 여러 이벤트의 선택지별 배당률을 **같은 블록에서** 읽어 온다.
+   *
+   * ## 한 건이라도 실패하면 전부 버린다
+   *
+   * 일부만 살리면 그 칸의 센티널이 *"배당이 없다"* 인지 *"못 물어봤다"* 인지 구분되지 않는다.
+   * 묶음 단위로 `blockNumber` 를 비워, 두 사실이 응답에서 갈라지도록 한다.
+   *
+   * 온체인 번호가 아닌 이벤트(시드 데이터 등)는 **묻지 않는다.** 조회 실패가 아니라 물어볼
+   * 대상이 아니므로, `blockNumber` 는 그대로 두고 그 선택지만 센티널이 된다.
+   *
+   * @param rows 조회할 이벤트와 그 선택지 번호
+   * @returns 조회 기준 블록과 선택지별 기준점 정수 문자열
+   */
+  private async fetchOdds(
+    rows: readonly {
+      id: bigint;
+      chainEventId: string;
+      options: readonly { optionIndex: number }[];
+    }[],
+  ): Promise<OddsSnapshot> {
+    try {
+      const blockNumber = await this.chain.getLatestBlockNumber();
+
+      const entries = await Promise.all(
+        rows.flatMap((row) =>
+          DECIMAL.test(row.chainEventId)
+            ? row.options.map(async (option) => {
+                const preview = await this.chain.previewOdds(
+                  this.marketAddress,
+                  BigInt(row.chainEventId),
+                  option.optionIndex,
+                  blockNumber,
+                );
+
+                return [
+                  oddsKey(row.id, option.optionIndex),
+                  toOddsBp(preview),
+                ] as const;
+              })
+            : [],
+        ),
+      );
+
+      return {
+        blockNumber: blockNumber.toString(),
+        byOption: new Map(entries),
+      };
+    } catch (cause) {
+      this.logger.warn(
+        `배당률 조회 실패 — 배당 없이 응답한다: ${String(cause)}`,
+        cause instanceof Error ? cause.stack : undefined,
+      );
+
+      return ODDS_UNREACHABLE;
+    }
   }
 
   /**
@@ -192,6 +275,7 @@ export class BettingEventsService {
         take: size,
         select: {
           id: true,
+          chainEventId: true,
           title: true,
           description: true,
           category: true,
@@ -209,12 +293,15 @@ export class BettingEventsService {
       }),
     ]);
 
+    const odds = await this.fetchOdds(rows);
+
     return {
-      items: rows.map((row) => this.toItem(row, closingThreshold)),
+      items: rows.map((row) => this.toItem(row, closingThreshold, odds)),
       page,
       size,
       totalElements,
       totalPages: Math.ceil(totalElements / size),
+      oddsBlockNumber: odds.blockNumber,
     };
   }
 
@@ -239,6 +326,7 @@ export class BettingEventsService {
       where: { id },
       select: {
         id: true,
+        chainEventId: true,
         title: true,
         description: true,
         category: true,
@@ -273,7 +361,8 @@ export class BettingEventsService {
       pool: poolByOption.get(option.optionIndex) ?? 0n,
     }));
     const totalPool = options.reduce((sum, option) => sum + option.pool, 0n);
-    const netPool = (totalPool * NET_POOL_NUMERATOR) / NET_POOL_DENOMINATOR;
+
+    const odds = await this.fetchOdds([row]);
 
     const closingThreshold = new Date(
       Date.now() + this.closeMarginSeconds * 1000,
@@ -288,7 +377,11 @@ export class BettingEventsService {
       description: row.description,
       category: row.category,
       options: options.map((option) =>
-        toDetailOption(option, totalPool, netPool),
+        toDetailOption(
+          option,
+          totalPool,
+          odds.byOption.get(oddsKey(row.id, option.optionIndex)),
+        ),
       ),
       status: deriveStatus(row.status, row.closesAt, closingThreshold),
       startsAt: row.startsAt.toISOString(),
@@ -298,6 +391,7 @@ export class BettingEventsService {
       maxBet: row.maxBet.toString(),
       totalPool: totalPool.toString(),
       createdAt: row.createdAt.toISOString(),
+      oddsBlockNumber: odds.blockNumber,
     };
   }
 
@@ -477,6 +571,7 @@ export class BettingEventsService {
    *
    * @param row DB 이벤트 레코드
    * @param closingThreshold 마감 판정 기준 시각
+   * @param odds 같은 블록에서 읽은 선택지별 배당률. 없는 선택지는 센티널이 된다
    * @returns 변환된 단일 이벤트 항목 DTO
    */
   private toItem(
@@ -494,6 +589,7 @@ export class BettingEventsService {
       options: { optionIndex: number; label: string }[];
     },
     closingThreshold: Date,
+    odds: OddsSnapshot,
   ): BettingEventItemDto {
     const displayClosesAt = new Date(
       row.closesAt.getTime() - this.closeMarginSeconds * 1000,
@@ -507,6 +603,9 @@ export class BettingEventsService {
       options: row.options.map((option) => ({
         optionIndex: option.optionIndex,
         label: option.label,
+        oddsBp:
+          odds.byOption.get(oddsKey(row.id, option.optionIndex)) ??
+          ODDS_UNAVAILABLE,
       })),
       status: deriveStatus(row.status, row.closesAt, closingThreshold),
       startsAt: row.startsAt.toISOString(),
@@ -735,17 +834,21 @@ function deriveStatus(
 }
 
 /**
- * 선택지 하나의 풀 파생값(금액·비율·예상 배당률)을 계산한다 (S15P21A503-181).
+ * 선택지 하나의 상세 응답 항목을 만든다.
+ *
+ * ⚠️ **`pool` 과 `oddsBp` 는 출처가 다르다.** 앞은 DB 의 확정 베팅 집계이고 뒤는 체인이 센
+ * 풀이라, 인덱서가 밀린 구간에서 잠시 어긋날 수 있다. 온체인 값으로 `pool` 을 대신 채우지
+ * 않는 이유는 조회 함수가 전체 풀을 돌려주지 않아 `poolShareBp` 를 만들 수 없기 때문이다.
  *
  * @param option 선택지와 그 선택지에 걸린 금액
  * @param totalPool 이벤트 전체 풀
- * @param netPool 수수료를 뗀 뒤 배당에 쓰이는 몫
+ * @param oddsBp 온체인에서 읽은 기준점 정수 문자열. 없으면 산정 불가로 답한다
  * @returns 상세 응답의 선택지 항목
  */
 function toDetailOption(
   option: { optionIndex: number; label: string; pool: bigint },
   totalPool: bigint,
-  netPool: bigint,
+  oddsBp: string | undefined,
 ): BettingEventDetailOptionDto {
   return {
     optionIndex: option.optionIndex,
@@ -755,28 +858,32 @@ function toDetailOption(
       totalPool === 0n
         ? 0
         : Number((option.pool * BASIS_POINT_SCALE) / totalPool),
-    oddsBp: deriveOddsBp(option.pool, netPool),
+    oddsBp: oddsBp ?? ODDS_UNAVAILABLE,
   };
 }
 
+/** 배당률 묶음의 열쇠. DB 이벤트 ID 와 선택지 번호를 함께 쓴다. */
+function oddsKey(eventId: bigint, optionIndex: number): string {
+  return `${eventId}:${optionIndex}`;
+}
+
 /**
- * 예상 배당률을 기준점 정수로 계산한다. 산정할 수 없으면 센티널을 돌려준다.
+ * 온체인 반환값을 표시용 배당률로 바꾼다.
  *
- * **곱셈을 먼저 하고 나눗셈은 마지막 한 번만 한다.** 컨트랙트의 배당 산식과 같은 규칙이다 —
- * 비율을 먼저 내리면 대부분의 배분에서 0 이 된다.
+ * **곱셈을 먼저 하고 나눗셈은 마지막 한 번만 한다.** 비율을 먼저 내리면 대부분의 배분에서
+ * 0 이 된다. 수수료는 컨트랙트가 이미 뗐으므로 여기서 다시 계산하지 않는다.
  *
- * @param pool 그 선택지에 걸린 금액
- * @param netPool 수수료를 뗀 뒤 배당에 쓰이는 몫
+ * @param preview 컨트랙트가 돌려준 산정 가능 여부와 분자·분모
  * @returns 기준점 정수 문자열, 또는 산정 불가를 뜻하는 `ODDS_UNAVAILABLE`
  */
-function deriveOddsBp(pool: bigint, netPool: bigint): string {
-  // 두 경우 모두 "지금 걸었을 때 산정할 배당이 없다" 로 같은 답이다.
-  // ① 아무도 이 선택지에 걸지 않았다 — 나눌 수가 없다
-  // ② 풀이 너무 작아 수수료를 떼고 나면 나눠줄 것이 남지 않는다
-  //    (컨트랙트도 이 경우를 `NothingToClaim` 으로 되돌린다)
-  if (pool === 0n || netPool === 0n) return ODDS_UNAVAILABLE;
+function toOddsBp(preview: PreviewOdds): string {
+  // 산정 불가일 때 숫자 두 개는 의미가 없다. 사유도 알 수 없으므로 추정하지 않는다.
+  if (!preview.available) return ODDS_UNAVAILABLE;
 
-  return ((netPool * BASIS_POINT_SCALE) / pool).toString();
+  return (
+    (preview.netPool * BASIS_POINT_SCALE) /
+    preview.optionPool
+  ).toString();
 }
 
 /** 그 ID 의 이벤트가 없다. 범위를 넘은 ID 도 같은 결론이라 같은 응답을 준다. */

@@ -10,6 +10,12 @@ import {
   type CreateEventParams,
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
+import type {
+  ChainPort,
+  NormalizedChainEvent,
+  PreviewOdds,
+  WatchedAddress,
+} from '../../clients/chain/chain.port';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
@@ -125,6 +131,81 @@ class FakeAdminTx implements AdminTxPort {
   }
 }
 
+/** DB 의 `id` 와 다른 값이어야 둘을 바꿔 넣는 실수가 드러난다. */
+const CHAIN_EVENT_ID = 7n;
+
+/** `fetchOdds` 가 읽었다고 답할 블록. 응답의 `oddsBlockNumber` 가 이 값이어야 한다. */
+const ODDS_BLOCK = 1042n;
+
+/** 산정 불가 반환값. 컨트랙트가 사유를 구분하지 않으므로 모든 불가 조건이 이 값이다. */
+const UNAVAILABLE: PreviewOdds = {
+  available: false,
+  netPool: 0n,
+  optionPool: 0n,
+};
+
+/** `ChainModule` 이 mock 모드에 내려 주는 것과 같은 주소 목록. */
+const WATCHED: readonly WatchedAddress[] = [
+  { label: 'market', address: 'mock-market' },
+  { label: 'token', address: 'mock-token' },
+];
+
+/**
+ * 체인 조회 포트 테스트 더블.
+ *
+ * 어댑터 구현체를 import 할 수 없어(`ports-only-no-adapter-import`) 직접 만든다.
+ * **수수료 산식을 재현하지 않는다** — 돌려줄 세 값을 그대로 심고, 그 값의 출처는 공용 벡터다.
+ */
+class FakeChain implements ChainPort {
+  /** 조회 자체가 실패하는 상황(체인 장애) */
+  failing = false;
+  /** 받은 인자 기록. 모든 선택지가 같은 블록을 썼는지 여기서 본다 */
+  readonly previewCalls: {
+    marketAddress: string;
+    eventId: bigint;
+    optionIndex: number;
+    blockTag: bigint;
+  }[] = [];
+
+  private readonly results = new Map<string, PreviewOdds>();
+  private blockCalls = 0;
+
+  /** 조회 기준 블록을 몇 번 물었는가. 응답당 1회여야 한다 */
+  get blockNumberCallCount(): number {
+    return this.blockCalls;
+  }
+
+  seed(optionIndex: number, result: PreviewOdds): void {
+    this.results.set(`${CHAIN_EVENT_ID}:${optionIndex}`, result);
+  }
+
+  getLatestBlockNumber(): Promise<bigint> {
+    this.blockCalls += 1;
+    if (this.failing) return Promise.reject(new Error('RPC 끊김'));
+    return Promise.resolve(ODDS_BLOCK);
+  }
+
+  previewOdds(
+    marketAddress: string,
+    eventId: bigint,
+    optionIndex: number,
+    blockTag: bigint,
+  ): Promise<PreviewOdds> {
+    this.previewCalls.push({ marketAddress, eventId, optionIndex, blockTag });
+    return Promise.resolve(
+      this.results.get(`${eventId}:${optionIndex}`) ?? UNAVAILABLE,
+    );
+  }
+
+  getEvents(): Promise<NormalizedChainEvent[]> {
+    return Promise.resolve([]);
+  }
+
+  isNonceUsed(): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+}
+
 /** 로컬 기본값과 같은 여유 구간. `.env.example` 이 로컬 15 / Sepolia 60 이다. */
 const CLOSE_MARGIN_SECONDS = 15;
 
@@ -141,6 +222,7 @@ const fakeConfig = {
 type Mocks = {
   service: BettingEventsService;
   adminTx: FakeAdminTx;
+  chain: FakeChain;
   create: jest.Mock;
   deletePending: jest.Mock;
   update: jest.Mock;
@@ -169,10 +251,18 @@ function createService(): Mocks {
     bet: { groupBy },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
+  const chain = new FakeChain();
 
   return {
-    service: new BettingEventsService(prisma, adminTx, fakeConfig),
+    service: new BettingEventsService(
+      prisma,
+      adminTx,
+      chain,
+      WATCHED,
+      fakeConfig,
+    ),
     adminTx,
+    chain,
     create,
     deletePending,
     update,
@@ -451,7 +541,13 @@ describe('BettingEventsService.listStalePending', () => {
     } as unknown as PrismaService;
 
     return {
-      service: new BettingEventsService(prisma, new FakeAdminTx(), fakeConfig),
+      service: new BettingEventsService(
+        prisma,
+        new FakeAdminTx(),
+        new FakeChain(),
+        WATCHED,
+        fakeConfig,
+      ),
       findManyPending,
     };
   }
@@ -527,6 +623,7 @@ const NOW = new Date('2026-09-05T00:00:00.000Z');
 
 type EventRow = {
   id: bigint;
+  chainEventId: string;
   title: string;
   description: string | null;
   category: string;
@@ -542,6 +639,7 @@ type EventRow = {
 function eventRow(overrides: Partial<EventRow> = {}): EventRow {
   return {
     id: 12n,
+    chainEventId: CHAIN_EVENT_ID.toString(),
     title: TITLE,
     description: null,
     category: 'KBO',
@@ -580,6 +678,54 @@ describe('BettingEventsService.listEvents', () => {
     const page = await service.listEvents({});
 
     expect(page.items[0]?.status).toBe('CLOSED');
+  });
+
+  // 목록에서 어느 경기를 열지 고르려면 판이 어떻게 갈렸는지가 카드에 있어야 한다.
+  it('선택지마다 배당률을 싣고 조회 기준 블록을 함께 내려준다', async () => {
+    const { service, findMany, count, chain } = createService();
+    findMany.mockResolvedValue([eventRow()]);
+    count.mockResolvedValue(1);
+    chain.seed(0, { available: true, netPool: 28_500n, optionPool: 20_000n });
+    chain.seed(1, { available: true, netPool: 28_500n, optionPool: 10_000n });
+
+    const page = await service.listEvents({});
+
+    expect(page.items[0]?.options.map((option) => option.oddsBp)).toEqual([
+      '14250',
+      '28500',
+    ]);
+    expect(page.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
+  });
+
+  // 여러 건을 한 블록으로 묶지 않으면 카드마다 다른 시점의 판을 보여주게 된다.
+  it('한 페이지의 모든 이벤트를 같은 블록에서 한 번의 블록 조회로 읽는다', async () => {
+    const { service, findMany, count, chain } = createService();
+    findMany.mockResolvedValue([eventRow(), eventRow({ id: 13n })]);
+    count.mockResolvedValue(2);
+
+    await service.listEvents({});
+
+    expect(chain.blockNumberCallCount).toBe(1);
+    expect(chain.previewCalls).toHaveLength(4);
+    expect(
+      chain.previewCalls.every((call) => call.blockTag === ODDS_BLOCK),
+    ).toBe(true);
+  });
+
+  it('체인 조회가 실패하면 blockNumber 를 비우고 목록은 그대로 내려준다', async () => {
+    const { service, findMany, count, chain } = createService();
+    findMany.mockResolvedValue([eventRow()]);
+    count.mockResolvedValue(1);
+    chain.failing = true;
+
+    const page = await service.listEvents({});
+
+    expect(page.oddsBlockNumber).toBeNull();
+    expect(page.items[0]?.options.map((option) => option.oddsBp)).toEqual([
+      ODDS_UNAVAILABLE,
+      ODDS_UNAVAILABLE,
+    ]);
+    expect(page.items[0]?.title).toBe(TITLE);
   });
 
   it('화면 마감 전이면 OPEN 그대로다', async () => {
@@ -759,54 +905,77 @@ describe('BettingEventsService.listEvents', () => {
  * 배당률로 바꾸는가**이고 그 둘 다 DB 없이 보인다. 실제 컬럼·가드·봉투는
  * `be/test/betting-event-detail.e2e-spec.ts` 가 본다.
  *
- * ## 수수료율은 이 파일이 정하지 않는다
+ * ## 수수료율은 이 파일도 서비스도 정하지 않는다
  *
- * `netPool = floor(totalPool × 95/100)` 의 `95` 를 여기에 다시 적으면, 컨트랙트가 바뀔 때
- * **테스트까지 같이 틀린 채로 통과한다.** 그래서 기대값을 공용 벡터
- * (`packages/test-vectors/payout/settlement.json`)의 `netPool` 에서 가져온다 —
- * `be/src/indexer/handlers/settle.spec.ts` 가 같은 파일을 읽는다.
+ * 순풀은 컨트랙트가 계산해 돌려준다. 여기서 확인할 것은 **그 반환값을 표시용 배당률로
+ * 옳게 바꾸는가**뿐이다. 기대값을 직접 적으면 컨트랙트가 바뀔 때 테스트까지 같이 틀린 채로
+ * 통과하므로, 공용 벡터(`packages/test-vectors/payout/preview.json`)에서 가져온다 —
+ * `contracts/test/PredictionMarket.ts` 가 같은 파일을 읽는다.
  */
 
-interface SettlementScenario {
-  name: string;
-  totalPool: string;
-  winnerPool: string;
+interface PreviewVectorOption {
+  optionIndex: number;
+  optionPool: string;
+  available: boolean;
   netPool: string;
-  isCancelled?: boolean;
+  expectedOddsBp: string;
 }
 
-const settlementVectors = JSON.parse(
+interface PreviewSnapshot {
+  name: string;
+  options: PreviewVectorOption[];
+}
+
+interface TerminalCase {
+  name: string;
+  options: { optionIndex: number; available: boolean }[];
+}
+
+const previewVectors = JSON.parse(
   readFileSync(
-    resolve(
-      __dirname,
-      '../../../../packages/test-vectors/payout/settlement.json',
-    ),
+    resolve(__dirname, '../../../../packages/test-vectors/payout/preview.json'),
     'utf8',
   ),
-) as { scenarios: SettlementScenario[] };
+) as {
+  snapshots: PreviewSnapshot[];
+  terminalStates: { cases: TerminalCase[] };
+};
 
-/**
- * 프로젝션에 쓸 수 있는 시나리오만 남긴다.
- *
- * 적중자 0명(`winnerPool = 0`)과 취소는 **정산에서만 성립하는 분기**다. 전자는 풀 전체가
- * 수수료가 되고 후자는 수수료가 없다. 상세 조회는 그 두 결말을 아직 모르므로 대상이 아니다.
- */
-const PROJECTABLE = settlementVectors.scenarios.filter(
-  (scenario) =>
-    scenario.isCancelled !== true && BigInt(scenario.winnerPool) > 0n,
-);
+/** 벡터의 한 선택지를 컨트랙트가 실제로 돌려줄 모양으로 바꾼다. */
+function toReturnValue(option: PreviewVectorOption): PreviewOdds {
+  // 산정 불가는 숫자를 싣지 않는다. 벡터의 netPool·optionPool 은 설명용 기록이다.
+  if (!option.available) return UNAVAILABLE;
+
+  return {
+    available: true,
+    netPool: BigInt(option.netPool),
+    optionPool: BigInt(option.optionPool),
+  };
+}
+
+/** 벡터 스냅샷의 선택지 수에 맞춘 이벤트 행. 라벨은 검증 대상이 아니다. */
+function rowForSnapshot(options: { optionIndex: number }[]): EventRow {
+  return eventRow({
+    options: options.map((option) => ({
+      optionIndex: option.optionIndex,
+      label: `선택지 ${option.optionIndex}`,
+    })),
+  });
+}
 
 /** 선택지 2개에 각각 얼마가 걸린 상태로 상세를 조회한다. */
 async function getDetail(
   pools: [bigint, bigint],
   overrides: Partial<EventRow> = {},
+  seed: (chain: FakeChain) => void = () => undefined,
 ): Promise<BettingEventDetailDto> {
-  const { service, findUnique, groupBy } = createService();
+  const { service, findUnique, groupBy, chain } = createService();
   findUnique.mockResolvedValue(eventRow(overrides));
   groupBy.mockResolvedValue([
     { optionIndex: 0, _sum: { amount: pools[0] } },
     { optionIndex: 1, _sum: { amount: pools[1] } },
   ]);
+  seed(chain);
   return service.getEvent('12');
 }
 
@@ -854,34 +1023,146 @@ describe('BettingEventsService.getEvent', () => {
     ]);
   });
 
-  it.each(PROJECTABLE)(
-    '공용 벡터 "$name" 의 netPool 과 같은 배당률을 낸다',
-    async (scenario) => {
-      const winnerPool = BigInt(scenario.winnerPool);
-      const loserPool = BigInt(scenario.totalPool) - winnerPool;
+  it.each(previewVectors.snapshots)(
+    '공용 벡터 "$name" 의 반환값을 그대로 표시용 배당률로 바꾼다',
+    async (snapshot) => {
+      const { service, findUnique, groupBy, chain } = createService();
+      findUnique.mockResolvedValue(rowForSnapshot(snapshot.options));
+      groupBy.mockResolvedValue([]);
+      for (const option of snapshot.options) {
+        chain.seed(option.optionIndex, toReturnValue(option));
+      }
 
-      const detail = await getDetail([winnerPool, loserPool]);
+      const detail = await service.getEvent('12');
 
-      // 기대값의 출처는 벡터의 netPool 이다. 서비스는 자기 상수로 같은 값을 만들어야 한다.
-      const expected = (BigInt(scenario.netPool) * 10000n) / winnerPool;
-      expect(detail.options[0]?.oddsBp).toBe(expected.toString());
-      expect(detail.totalPool).toBe(scenario.totalPool);
+      // 기대값의 출처는 벡터다. 서비스가 수수료를 다시 계산하면 여기서 갈라진다.
+      expect(detail.options.map((option) => option.oddsBp)).toEqual(
+        snapshot.options.map((option) => option.expectedOddsBp),
+      );
     },
   );
 
-  // 수수료를 빼먹으면 배당이 10000(= 원금 그대로)으로 나온다. 그 값과 다른지를 본다.
-  it('한 선택지에 전부 몰리면 수수료만큼 손해인 9500 이 된다', async () => {
-    const detail = await getDetail([10000n, 0n]);
+  // 컨트랙트는 취소·정산 후 패배 선택지도 같은 산정 불가로 답한다.
+  it.each(previewVectors.terminalStates.cases)(
+    '종결 상태 벡터 "$name" 에서 산정 불가인 선택지는 센티널이다',
+    async (terminal) => {
+      const { service, findUnique, groupBy, chain } = createService();
+      findUnique.mockResolvedValue(rowForSnapshot(terminal.options));
+      groupBy.mockResolvedValue([]);
+      for (const option of terminal.options) {
+        if (option.available) continue;
+        chain.seed(option.optionIndex, UNAVAILABLE);
+      }
 
-    expect(detail.options[0]?.oddsBp).toBe('9500');
+      const detail = await service.getEvent('12');
+
+      const unavailable = terminal.options
+        .filter((option) => !option.available)
+        .map((option) => option.optionIndex);
+      for (const optionIndex of unavailable) {
+        expect(detail.options[optionIndex]?.oddsBp).toBe(ODDS_UNAVAILABLE);
+      }
+    },
+  );
+
+  // 산정 불가일 때 컨트랙트는 숫자를 싣지 않기로 했다. 서버가 그 자리를 읽으면 안 된다.
+  it('산정 불가면 함께 온 숫자를 쓰지 않고 센티널로 답한다', async () => {
+    const detail = await getDetail([10000n, 10000n], {}, (chain) => {
+      chain.seed(0, {
+        available: false,
+        netPool: 19_000n,
+        optionPool: 10_000n,
+      });
+    });
+
+    expect(detail.options[0]?.oddsBp).toBe(ODDS_UNAVAILABLE);
   });
 
   // 프론트가 이 값으로 "아직 배당 없음" 을 분기한다. 바꾸면 화면이 0배로 읽는다.
   it('아무도 걸지 않은 선택지의 배당률은 센티널 "0" 이다', async () => {
-    const detail = await getDetail([10000n, 0n]);
+    const detail = await getDetail([10000n, 0n], {}, (chain) => {
+      chain.seed(0, { available: true, netPool: 9_500n, optionPool: 10_000n });
+    });
 
     expect(ODDS_UNAVAILABLE).toBe('0');
+    expect(detail.options[0]?.oddsBp).toBe('9500');
     expect(detail.options[1]?.oddsBp).toBe(ODDS_UNAVAILABLE);
+  });
+
+  it('모든 선택지를 같은 블록에서 한 번의 블록 조회로 읽는다', async () => {
+    const { service, findUnique, groupBy, chain } = createService();
+    findUnique.mockResolvedValue(eventRow());
+    groupBy.mockResolvedValue([]);
+
+    const detail = await service.getEvent('12');
+
+    expect(detail.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
+    expect(chain.blockNumberCallCount).toBe(1);
+    expect(chain.previewCalls).toEqual([
+      {
+        marketAddress: 'mock-market',
+        eventId: CHAIN_EVENT_ID,
+        optionIndex: 0,
+        blockTag: ODDS_BLOCK,
+      },
+      {
+        marketAddress: 'mock-market',
+        eventId: CHAIN_EVENT_ID,
+        optionIndex: 1,
+        blockTag: ODDS_BLOCK,
+      },
+    ]);
+  });
+
+  // 값을 붙잡아 두면 체결이 반영되지 않는다. 서버에 캐시가 없다는 것을 고정한다.
+  it('반환값이 바뀌면 다시 조회했을 때 배당률도 바뀐다', async () => {
+    const before = await getDetail([1000n, 1000n], {}, (chain) => {
+      chain.seed(0, { available: true, netPool: 1_900n, optionPool: 1_000n });
+    });
+    const after = await getDetail([3000n, 1000n], {}, (chain) => {
+      chain.seed(0, { available: true, netPool: 3_800n, optionPool: 3_000n });
+    });
+
+    expect(before.options[0]?.oddsBp).toBe('19000');
+    expect(after.options[0]?.oddsBp).toBe('12666');
+  });
+
+  // 배당 한 칸을 못 채운 것 때문에 상세 전체를 막지 않는다.
+  it('체인 조회가 실패하면 blockNumber 를 비우고 나머지는 그대로 응답한다', async () => {
+    const { service, findUnique, groupBy, chain } = createService();
+    findUnique.mockResolvedValue(eventRow());
+    groupBy.mockResolvedValue([
+      { optionIndex: 0, _sum: { amount: 20000n } },
+      { optionIndex: 1, _sum: { amount: 10000n } },
+    ]);
+    chain.failing = true;
+
+    const detail = await service.getEvent('12');
+
+    expect(detail.oddsBlockNumber).toBeNull();
+    expect(detail.options.map((option) => option.oddsBp)).toEqual([
+      ODDS_UNAVAILABLE,
+      ODDS_UNAVAILABLE,
+    ]);
+    expect(detail.totalPool).toBe('30000');
+    expect(detail.options[0]?.pool).toBe('20000');
+  });
+
+  // 시드 데이터의 `seed-1` 을 BigInt 로 바꾸면 던진다. 물어볼 대상이 아니다.
+  it('온체인 번호가 아닌 이벤트는 조회하지 않고 센티널로 답한다', async () => {
+    const { service, findUnique, groupBy, chain } = createService();
+    findUnique.mockResolvedValue(eventRow({ chainEventId: 'seed-1' }));
+    groupBy.mockResolvedValue([]);
+
+    const detail = await service.getEvent('12');
+
+    expect(chain.previewCalls).toEqual([]);
+    // 조회 실패가 아니므로 블록 번호는 남는다.
+    expect(detail.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
+    expect(detail.options.map((option) => option.oddsBp)).toEqual([
+      ODDS_UNAVAILABLE,
+      ODDS_UNAVAILABLE,
+    ]);
   });
 
   it('베팅이 하나도 없으면 풀은 0, 비율은 0, 배당률은 전부 센티널이다', async () => {

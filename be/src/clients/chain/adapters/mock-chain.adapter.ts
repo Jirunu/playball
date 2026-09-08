@@ -3,7 +3,14 @@
  * @description 테스트 및 로컬 개발용 인메모리 체인 포트 어댑터. 결정적 블록 전진 및 이벤트 방출 지원.
  */
 
-import { ChainPort, NormalizedChainEvent } from '../chain.port';
+import { ChainPort, NormalizedChainEvent, PreviewOdds } from '../chain.port';
+
+/** 산정 불가 응답. 컨트랙트가 사유를 구분하지 않으므로 모든 불가 조건이 이 값이다. */
+const UNAVAILABLE: PreviewOdds = {
+  available: false,
+  netPool: 0n,
+  optionPool: 0n,
+};
 
 /**
  * 인메모리 이벤트 배열 기반 ChainPort 목 어댑터.
@@ -15,6 +22,8 @@ export class MockChainAdapter implements ChainPort {
   private readonly events: NormalizedChainEvent[] = [];
   /** 소비된 것으로 간주할 논스 (`account:nonce`). 테스트가 직접 채운다. */
   private readonly usedNonces = new Set<string>();
+  /** 배당률 조회에 돌려줄 값 (`eventId:optionIndex`). 테스트가 직접 채운다. */
+  private readonly previewOddsResults = new Map<string, PreviewOdds>();
 
   /**
    * 테스트용: 논스를 소비된 것으로 표시합니다 (S15P21A503-199).
@@ -24,6 +33,25 @@ export class MockChainAdapter implements ChainPort {
    */
   markNonceUsed(account: string, nonce: string): void {
     this.usedNonces.add(`${account.toLowerCase()}:${nonce}`);
+  }
+
+  /**
+   * 테스트용: 한 선택지의 배당률 조회 결과를 심습니다.
+   *
+   * **수수료 산식을 여기서 재현하지 않는다.** 반환할 세 값을 그대로 받는다 — 정답은
+   * `packages/test-vectors/payout/preview.json` 한 곳에만 있어야 하고, 목이 자기 산식을
+   * 가지면 컨트랙트가 바뀌어도 목 위의 테스트는 계속 통과한다.
+   *
+   * @param eventId - 온체인 이벤트 번호
+   * @param optionIndex - 0부터 시작하는 선택지 번호
+   * @param result - 그 조합에 돌려줄 값
+   */
+  setPreviewOdds(
+    eventId: bigint,
+    optionIndex: number,
+    result: PreviewOdds,
+  ): void {
+    this.previewOddsResults.set(`${eventId}:${optionIndex}`, result);
   }
 
   /**
@@ -79,6 +107,31 @@ export class MockChainAdapter implements ChainPort {
   ): Promise<boolean> {
     return Promise.resolve(
       this.usedNonces.has(`${account.toLowerCase()}:${nonce}`),
+    );
+  }
+
+  /**
+   * 심어 둔 배당률만 돌려줍니다.
+   *
+   * **기본이 산정 불가인 것이 mock 에서 옳다.** 온체인 풀이 없으므로 배당을 나눌 근거도 없고,
+   * 심지 않은 조합에 그럴듯한 값을 지어내면 화면에 가짜 배당이 뜬다.
+   *
+   * **`blockTag` 인자는 받지 않는다.** mock 은 블록별 과거 상태를 보관하지 않아 답이 같고,
+   * 쓰지 않는 인자를 선언하면 "블록을 지켰다" 는 인상만 남는다. 같은 블록을 썼는지는
+   * 서비스 스펙이 호출 인자를 직접 검사한다.
+   *
+   * @param _marketAddress - 사용하지 않는다. mock 에는 컨트랙트가 하나뿐이다
+   * @param eventId - 온체인 이벤트 번호
+   * @param optionIndex - 0부터 시작하는 선택지 번호
+   * @returns {@link setPreviewOdds} 로 심은 값, 없으면 산정 불가
+   */
+  previewOdds(
+    _marketAddress: string,
+    eventId: bigint,
+    optionIndex: number,
+  ): Promise<PreviewOdds> {
+    return Promise.resolve(
+      this.previewOddsResults.get(`${eventId}:${optionIndex}`) ?? UNAVAILABLE,
     );
   }
 

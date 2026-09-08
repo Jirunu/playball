@@ -920,6 +920,70 @@ maybe('실제 체인 어댑터 (통합)', () => {
       expect(userB.pointBalance).toBe(700n);
     });
 
+    /**
+     * 배당률 조회의 호출 계약 (S15P21A503-317).
+     *
+     * ## 목으로는 볼 수 없는 것
+     *
+     * 목은 우리가 정한 순서대로 답하므로 **반환 순서가 뒤바뀌어도 통과한다.** 여기서는
+     * 통과 건 300 이 걸린 선택지를 물어, `optionPool` 자리에 300 이 오는지를 본다 —
+     * 두 값이 서로 바뀌면 `netPool` 285 가 그 자리에 와서 실패한다.
+     *
+     * 거절된 700 이 풀에 없다는 것도 같은 값이 증명한다. 섞였다면 순풀이 950 이 된다.
+     */
+    it('실제 컨트랙트의 previewOdds 가 확정분만으로 분자·분모를 돌려준다', async () => {
+      const adapter = new RpcChainAdapter(RPC_URL, CHAIN_ID);
+      const eventId = BigInt(batchEventId);
+
+      try {
+        const blockNumber = await adapter.getLatestBlockNumber();
+
+        // 통과 건 300 만 풀에 있다. 수수료 15 를 뗀 285 가 순풀이다.
+        await expect(
+          adapter.previewOdds(MARKET_ADDRESS, eventId, 0, blockNumber),
+        ).resolves.toEqual({
+          available: true,
+          netPool: 285n,
+          optionPool: AMOUNT_A,
+        });
+
+        // 거절된 700 이 걸렸어야 할 선택지. 빈 풀이라 산정할 수 없다.
+        await expect(
+          adapter.previewOdds(MARKET_ADDRESS, eventId, 1, blockNumber),
+        ).resolves.toEqual({
+          available: false,
+          netPool: 0n,
+          optionPool: 0n,
+        });
+
+        // 없는 선택지는 되돌리지 않고 같은 산정 불가로 답한다.
+        await expect(
+          adapter.previewOdds(
+            MARKET_ADDRESS,
+            eventId,
+            LABELS.length,
+            blockNumber,
+          ),
+        ).resolves.toMatchObject({ available: false });
+      } finally {
+        adapter.close();
+      }
+    }, 60_000);
+
+    it('없는 이벤트도 되돌리지 않고 산정 불가로 답한다', async () => {
+      const adapter = new RpcChainAdapter(RPC_URL, CHAIN_ID);
+
+      try {
+        const blockNumber = await adapter.getLatestBlockNumber();
+
+        await expect(
+          adapter.previewOdds(MARKET_ADDRESS, 0n, 0, blockNumber),
+        ).resolves.toMatchObject({ available: false });
+      } finally {
+        adapter.close();
+      }
+    }, 60_000);
+
     it('동일 시나리오를 목 어댑터(MockChainAdapter)로 돌리면 비즈니스 프로젝션이 일치한다 (완료 기준 ⑤)', async () => {
       await cleanUp(batchEventId);
 

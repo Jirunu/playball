@@ -6,6 +6,7 @@
 
 import { ApiProperty } from '@nestjs/swagger';
 import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared';
+import { ODDS_UNAVAILABLE } from './betting-event-detail.response.dto';
 
 /**
  * 베팅 이벤트 선택지 항목 DTO.
@@ -17,6 +18,18 @@ export class BettingEventOptionDto {
 
   @ApiProperty({ description: '표시용 라벨', example: '두산 베어스' })
   label!: string;
+
+  @ApiProperty({
+    description:
+      '**현재 온체인 풀 기준** 배당률. 원금을 포함한 값이고, 기준점 정수 **문자열**로 ' +
+      '`10000` 이 1.00배다(14250 = 1.425배). 화면은 `Number(oddsBp) / 10000` 으로 쓴다. ' +
+      '상세 응답의 같은 이름 필드와 뜻·계산이 같으므로 파서를 공유할 수 있다.\n\n' +
+      `**\`"${ODDS_UNAVAILABLE}"\` 은 센티널이다** — 0배가 아니라 "산정할 배당이 없다" 는 뜻이며, ` +
+      '`oddsBlockNumber` 가 `null` 인 응답에서는 **조회 자체를 못 한 것**이다. ' +
+      '두 경우 모두 화면은 "—" 로 표시한다.',
+    example: '14250',
+  })
+  oddsBp!: string;
 }
 
 /**
@@ -124,4 +137,18 @@ export class BettingEventsPageDto {
     example: 7,
   })
   totalPages!: number;
+
+  @ApiProperty({
+    description:
+      '이 페이지의 `oddsBp` 를 읽은 온체인 블록 번호. 정수 **문자열**이다.\n\n' +
+      '**한 페이지의 모든 선택지를 같은 블록에서 읽는다.** 선택지마다 다른 블록을 쓰면 ' +
+      '그 사이 체결로 분자와 분모가 어긋나 어느 시점에도 존재한 적 없는 배당률이 나온다.\n\n' +
+      '**`null` 은 체인에 물어보지 못했다는 뜻이다**(노드 장애 등). 이때 모든 `oddsBp` 가 ' +
+      `\`"${ODDS_UNAVAILABLE}"\` 이지만 그것은 "배당이 없다" 가 아니라 "모른다" 다. ` +
+      '나머지 필드는 DB 값이므로 정상이며, 배당 한 칸 때문에 목록 전체를 막지 않는다.',
+    type: String,
+    nullable: true,
+    example: '1042',
+  })
+  oddsBlockNumber!: string | null;
 }
