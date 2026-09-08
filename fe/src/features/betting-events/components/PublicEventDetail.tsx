@@ -94,7 +94,11 @@ function EventDetailContent({ id }: { id: string }) {
               선택지 목록과 참여 현황을 한 칸으로 합쳐 둔다. 따로 두면 같은 팀 이름이 한
               화면에 두 번 나오고, 사용자가 두 목록을 눈으로 대조해야 한다.
             */}
-            <EventOddsPanel options={state.event.options} totalPool={state.event.totalPool} />
+            <EventOddsPanel
+              options={state.event.options}
+              totalPool={state.event.totalPool}
+              status={state.event.status}
+            />
             <dl className="mt-6 text-body-sm">
               <dt className="text-n-400">참가 마감 (한국 시간)</dt>
               <dd className="mt-1 font-medium">
