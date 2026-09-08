@@ -47,7 +47,8 @@ export default function AdminEventList() {
         <div>
           <p className="text-body-sm font-medium text-n-400">관리자</p>
           <h1 id="admin-events-title" className="mt-1 text-h1">
-            이벤트 관리
+            {/* 응모 이벤트가 붙으면 "이벤트" 만으로는 어느 쪽인지 알 수 없다 (S15P21A503-396). */}
+            예측 이벤트 관리
           </h1>
           <p className="mt-2 text-body-sm text-n-400">
             생성한 예측 이벤트의 상태를 확인합니다.
