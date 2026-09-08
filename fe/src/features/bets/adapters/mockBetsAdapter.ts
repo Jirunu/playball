@@ -49,16 +49,65 @@ const MOCK_POINT_BALANCE = 50_000n
 /**
  * 내 참가 내역 목업.
  *
- * **세 상태를 모두 둔다.** 하나라도 빠지면 그 배지·문구는 연동 전까지 한 번도 눌러보지
+ * **세 참가 상태를 모두 둔다.** 하나라도 빠지면 그 배지·문구는 연동 전까지 한 번도 눌러보지
  * 못한다. 첫 줄을 이벤트 57(목록 목업의 첫 경기)의 `QUEUED` 로 둔 것은 의도다 — 시연에서
  * 그 경기에 걸고 이 화면에 오면 대기 중인 자기 베팅이 보인다.
  *
- * 21건이라 20건씩 두 쪽이 된다(페이징 확인용). 시각은 호출 시점 기준 상대값이다 —
+ * 정산 결과 네 가지(일반 배당·적중자 0명·취소 환불·미정산)도 각각 둔다. 21건이라
+ * 20건씩 두 쪽이 된다(페이징 확인용). 시각은 호출 시점 기준 상대값이다 —
  * 고정 문자열로 두면 며칠 뒤에는 전부 옛날 기록으로 굳는다.
  */
 function mockMyBetRows(): unknown[] {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
   const hash = (seed: string) => `0x${seed.repeat(16)}`
+  const settlementFields = (
+    kind: 'unsettled' | 'payout' | 'no-winner' | 'cancelled-refund',
+    settledAt: string,
+    winningOptionIndex = 1,
+  ) => {
+    if (kind === 'unsettled') {
+      return {
+        eventStatus: 'OPEN',
+        winningOptionIndex: null,
+        settledAt: null,
+        payoutAmount: null,
+        claimStatus: 'PENDING_SETTLEMENT',
+        claimedAt: null,
+        claimTxHash: null,
+      } as const
+    }
+    if (kind === 'payout') {
+      return {
+        eventStatus: 'SETTLED',
+        winningOptionIndex,
+        settledAt,
+        payoutAmount: '2375',
+        claimStatus: 'CLAIMABLE',
+        claimedAt: null,
+        claimTxHash: null,
+      } as const
+    }
+    if (kind === 'no-winner') {
+      return {
+        eventStatus: 'SETTLED',
+        winningOptionIndex: null,
+        settledAt,
+        payoutAmount: '0',
+        claimStatus: 'NOTHING_TO_CLAIM',
+        claimedAt: null,
+        claimTxHash: null,
+      } as const
+    }
+    return {
+      eventStatus: 'CANCELLED',
+      winningOptionIndex: null,
+      settledAt: null,
+      payoutAmount: '2000',
+      claimStatus: 'CLAIMABLE',
+      claimedAt: null,
+      claimTxHash: null,
+    } as const
+  }
 
   const rows: unknown[] = [
     {
@@ -71,6 +120,7 @@ function mockMyBetRows(): unknown[] {
       createdAt: minutesAgo(1),
       betTxHash: null,
       rejectReason: null,
+      ...settlementFields('unsettled', minutesAgo(1)),
     },
     {
       eventId: '56',
@@ -82,6 +132,7 @@ function mockMyBetRows(): unknown[] {
       createdAt: minutesAgo(45),
       betTxHash: hash('a12b'),
       rejectReason: null,
+      ...settlementFields('payout', minutesAgo(50)),
     },
     {
       eventId: '55',
@@ -94,6 +145,7 @@ function mockMyBetRows(): unknown[] {
       betTxHash: null,
       // @app/shared 의 REJECT_REASONS 코드다. 화면이 그 문구 맵으로 옮긴다.
       rejectReason: 'EVENT_NOT_OPEN',
+      ...settlementFields('unsettled', minutesAgo(120)),
     },
     {
       eventId: '54',
@@ -106,10 +158,35 @@ function mockMyBetRows(): unknown[] {
       betTxHash: null,
       // 서버가 모르는 코드를 줄 수도 있다. 화면이 일반 문구로 떨어지는지 확인하려고 둔다.
       rejectReason: 'SOMETHING_NEW',
+      ...settlementFields('unsettled', minutesAgo(200)),
+    },
+    {
+      eventId: '53',
+      eventTitle: '키움 히어로즈 vs SSG 랜더스',
+      optionIndex: 0,
+      optionLabel: '키움 히어로즈 승',
+      amount: '1500',
+      betStatus: 'CONFIRMED',
+      createdAt: minutesAgo(240),
+      betTxHash: hash('b34c'),
+      rejectReason: null,
+      ...settlementFields('no-winner', minutesAgo(180)),
+    },
+    {
+      eventId: '52',
+      eventTitle: '한화 이글스 vs 두산 베어스',
+      optionIndex: 1,
+      optionLabel: '두산 베어스 승',
+      amount: '2000',
+      betStatus: 'CONFIRMED',
+      createdAt: minutesAgo(300),
+      betTxHash: hash('d56e'),
+      rejectReason: null,
+      ...settlementFields('cancelled-refund', minutesAgo(260)),
     },
   ]
 
-  for (let index = 0; index < 17; index += 1) {
+  for (let index = 0; index < 15; index += 1) {
     rows.push({
       eventId: String(40 - index),
       eventTitle: `지난 경기 #${40 - index}`,
@@ -120,6 +197,7 @@ function mockMyBetRows(): unknown[] {
       createdAt: minutesAgo(300 + index * 60),
       betTxHash: hash(String(1000 + index)),
       rejectReason: null,
+      ...settlementFields('payout', minutesAgo(330 + index * 60), index % 2),
     })
   }
 
