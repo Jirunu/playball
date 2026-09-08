@@ -1,14 +1,23 @@
-import { BET_STATUSES, type BetStatus } from '@app/shared'
+import {
+  BET_STATUSES,
+  BETTING_EVENT_STATUSES,
+  type BetStatus,
+  type BettingEventStatus,
+} from '@app/shared'
 
 import { apiRequest } from '@/app/api/client'
+import { CLAIM_STATUSES } from '@/features/bets/model/types'
 import type {
   BetIntentRequest,
   BetReceipt,
   BetSigningDocument,
   BetSubmitRequest,
+  ClaimStatus,
   Eip712Field,
   MyBet,
+  MyBetResponse,
   MyBetsPage,
+  MyBetsPageResponse,
   MyBetsQuery,
 } from '@/features/bets/model/types'
 
@@ -21,6 +30,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isBetStatus(value: unknown): value is BetStatus {
   return typeof value === 'string' && (BET_STATUSES as readonly string[]).includes(value)
+}
+
+function isBettingEventStatus(value: unknown): value is BettingEventStatus {
+  return (
+    typeof value === 'string' &&
+    (BETTING_EVENT_STATUSES as readonly string[]).includes(value)
+  )
+}
+
+function isClaimStatus(value: unknown): value is ClaimStatus {
+  return typeof value === 'string' && (CLAIM_STATUSES as readonly string[]).includes(value)
 }
 
 /** EIP-712 타입 정의 한 묶음. 항목을 고르거나 버리지 않는다 — 지갑에 그대로 넘길 것이다. */
@@ -174,14 +194,30 @@ function optionalString(value: unknown): string | null {
   return null
 }
 
+function nullableString(value: unknown, message: string): string | null {
+  if (value === null) return null
+  if (typeof value === 'string') return value
+  throw new TypeError(message)
+}
+
+function nullableNumber(value: unknown, message: string): number | null {
+  if (value === null) return null
+  if (typeof value === 'number') return value
+  throw new TypeError(message)
+}
+
+function nullableClaimStatus(value: unknown): ClaimStatus | null {
+  if (value === null) return null
+  if (isClaimStatus(value)) return value
+  throw new TypeError('내 참가 내역의 수령 상태 형식이 올바르지 않습니다.')
+}
+
 /**
- * 내 베팅 한 줄.
+ * 내 베팅 한 줄 API 응답.
  *
- * **수령 관련 필드(`payoutAmount`·`claimStatus`·`claimedAt`·`claimTxHash`)는 검증하지
- * 않는다.** Slice 1.7 이 쓸 값이고, 지금 화면이 쓰지 않는 필드를 검증하면 서버가 그 필드를
- * 빼거나 이름을 바꾸는 날 목록이 통째로 안 뜬다.
+ * 외부 응답은 여기서만 검증한다. 화면이 사용할 정산 종류는 `mapMyBet`에서 파생한다.
  */
-export function parseMyBet(value: unknown): MyBet {
+export function parseMyBetResponse(value: unknown): MyBetResponse {
   if (
     !isRecord(value) ||
     (typeof value.eventId !== 'string' && typeof value.eventId !== 'number') ||
@@ -190,13 +226,20 @@ export function parseMyBet(value: unknown): MyBet {
     typeof value.optionLabel !== 'string' ||
     typeof value.amount !== 'string' ||
     !isBetStatus(value.betStatus) ||
-    typeof value.createdAt !== 'string'
+    typeof value.createdAt !== 'string' ||
+    !isBettingEventStatus(value.eventStatus) ||
+    (typeof value.winningOptionIndex !== 'number' && value.winningOptionIndex !== null) ||
+    (typeof value.payoutAmount !== 'string' && value.payoutAmount !== null) ||
+    (typeof value.claimStatus !== 'string' && value.claimStatus !== null) ||
+    (typeof value.settledAt !== 'string' && value.settledAt !== null) ||
+    (typeof value.claimedAt !== 'string' && value.claimedAt !== null) ||
+    (typeof value.claimTxHash !== 'string' && value.claimTxHash !== null)
   ) {
     throw new TypeError('내 참가 내역 응답 형식이 올바르지 않습니다.')
   }
 
   return {
-    eventId: String(value.eventId),
+    eventId: value.eventId,
     eventTitle: value.eventTitle,
     optionIndex: value.optionIndex,
     optionLabel: value.optionLabel,
@@ -205,10 +248,66 @@ export function parseMyBet(value: unknown): MyBet {
     createdAt: value.createdAt,
     betTxHash: optionalString(value.betTxHash),
     rejectReason: optionalString(value.rejectReason),
+    eventStatus: value.eventStatus,
+    winningOptionIndex: nullableNumber(
+      value.winningOptionIndex,
+      '내 참가 내역의 승리 선택지 형식이 올바르지 않습니다.',
+    ),
+    settledAt: nullableString(
+      value.settledAt,
+      '내 참가 내역의 정산 시각 형식이 올바르지 않습니다.',
+    ),
+    payoutAmount: nullableString(
+      value.payoutAmount,
+      '내 참가 내역의 수령 가능 포인트 형식이 올바르지 않습니다.',
+    ),
+    claimStatus: nullableClaimStatus(value.claimStatus),
+    claimedAt: nullableString(
+      value.claimedAt,
+      '내 참가 내역의 수령 시각 형식이 올바르지 않습니다.',
+    ),
+    claimTxHash: nullableString(
+      value.claimTxHash,
+      '내 참가 내역의 수령 트랜잭션 형식이 올바르지 않습니다.',
+    ),
   }
 }
 
-export function parseMyBetsPage(value: unknown): MyBetsPage {
+function settlementTypeOf(value: MyBetResponse): MyBet['settlementType'] {
+  if (value.payoutAmount === null || value.claimStatus === 'PENDING_SETTLEMENT') {
+    return 'UNSETTLED'
+  }
+  if (value.eventStatus === 'CANCELLED') return 'CANCELLED_REFUND'
+  if (value.eventStatus === 'SETTLED' && value.winningOptionIndex === null) return 'NO_WINNER'
+  if (value.payoutAmount === '0') return 'NO_PAYOUT'
+  return 'PAYOUT'
+}
+
+/** 외부 응답을 화면 모델로 옮기는 유일한 매퍼. */
+export function mapMyBet(value: MyBetResponse): MyBet {
+  return {
+    eventId: String(value.eventId),
+    eventTitle: value.eventTitle,
+    optionIndex: value.optionIndex,
+    optionLabel: value.optionLabel,
+    amount: value.amount,
+    betStatus: value.betStatus,
+    createdAt: value.createdAt,
+    betTxHash: value.betTxHash,
+    rejectReason: value.rejectReason,
+    settlementType: settlementTypeOf(value),
+    payoutAmount: value.payoutAmount,
+    claimStatus: value.claimStatus,
+    claimedAt: value.claimedAt,
+    claimTxHash: value.claimTxHash,
+  }
+}
+
+export function parseMyBet(value: unknown): MyBet {
+  return mapMyBet(parseMyBetResponse(value))
+}
+
+function parseMyBetsPageResponse(value: unknown): MyBetsPageResponse {
   if (
     !isRecord(value) ||
     !Array.isArray(value.items) ||
@@ -221,13 +320,17 @@ export function parseMyBetsPage(value: unknown): MyBetsPage {
   }
 
   return {
-    // 요소도 같은 파서를 거친다. 목록만 검증을 건너뛰면 거기서만 형식이 어긋난 채로 들어온다.
-    items: value.items.map(parseMyBet),
+    items: value.items.map(parseMyBetResponse),
     page: value.page,
     size: value.size,
     totalElements: value.totalElements,
     totalPages: value.totalPages,
   }
+}
+
+export function parseMyBetsPage(value: unknown): MyBetsPage {
+  const response = parseMyBetsPageResponse(value)
+  return { ...response, items: response.items.map(mapMyBet) }
 }
 
 /** 조회라서 `AbortSignal` 을 받는다 — 쪽을 빠르게 넘기면 이전 요청을 끊어야 한다. */

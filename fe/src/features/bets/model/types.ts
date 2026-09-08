@@ -18,13 +18,14 @@ import {
   BET_STATUSES,
   type BetSignaturePayload,
   type BetStatus,
+  type BettingEventStatus,
   type Eip712Domain,
 } from '@app/shared'
 
 // 상태·서명 페이로드 모양은 @app/shared 가 원본이다. 여기서 다시 적지 않는다 —
 // 컨트랙트·백엔드·프론트가 같은 정의를 봐야 서명이 성립한다.
 export { BET_STATUSES }
-export type { BetStatus, Eip712Domain }
+export type { BetStatus, BettingEventStatus, Eip712Domain }
 
 /* ── 오류 코드 ── */
 
@@ -127,6 +128,57 @@ export type BetReceipt = {
 
 /* ── 내 참가 내역 (Slice 1.4.7) ── */
 
+/** BE가 응답 시점에 계산하는 수령 상태. DB에 저장하는 상태가 아니다. */
+export const CLAIM_STATUSES = [
+  'PENDING_SETTLEMENT',
+  'CLAIMABLE',
+  'CLAIMING',
+  'CLAIMED',
+  'NOTHING_TO_CLAIM',
+] as const
+
+export type ClaimStatus = (typeof CLAIM_STATUSES)[number]
+
+/** 화면이 정산 결과를 구분할 때 쓰는 파생 상태. */
+export const SETTLEMENT_TYPES = [
+  'UNSETTLED',
+  'PAYOUT',
+  'NO_WINNER',
+  'NO_PAYOUT',
+  'CANCELLED_REFUND',
+] as const
+
+export type SettlementType = (typeof SETTLEMENT_TYPES)[number]
+
+/** 내 베팅 목록 API의 한 항목. 외부 응답 모양을 그대로 보존한다. */
+export type MyBetResponse = {
+  eventId: string | number
+  eventTitle: string
+  optionIndex: number
+  optionLabel: string
+  amount: string
+  betStatus: BetStatus
+  createdAt: string
+  betTxHash: string | null
+  rejectReason: string | null
+  eventStatus: BettingEventStatus
+  winningOptionIndex: number | null
+  settledAt: string | null
+  payoutAmount: string | null
+  claimStatus: ClaimStatus | null
+  claimedAt: string | null
+  claimTxHash: string | null
+}
+
+/** 내 베팅 목록 API의 페이지 응답. 항목은 파싱된 API 응답 타입이다. */
+export type MyBetsPageResponse = {
+  items: MyBetResponse[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+}
+
 /**
  * 내 베팅 한 건.
  *
@@ -159,6 +211,16 @@ export type MyBet = {
    * 모르는 코드나 `null` 이면 화면이 일반 문구로 떨어진다.
    */
   rejectReason: string | null
+  /** API 정산 필드에서 매퍼가 파생한 정산 종류. */
+  settlementType: SettlementType
+  /** 정산 결과. 미정산이면 `null`. 정수 문자열을 유지한다. */
+  payoutAmount: string | null
+  /** BE가 계산한 수령 상태. 대기·거절 행에는 없을 수 있다. */
+  claimStatus: ClaimStatus | null
+  /** 수령 확정 시각. */
+  claimedAt: string | null
+  /** 수령 트랜잭션 해시. */
+  claimTxHash: string | null
 }
 
 /** `page` 는 1부터. `status` 를 생략하면 전체다. */

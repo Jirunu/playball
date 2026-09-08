@@ -99,8 +99,10 @@ FE 가 가정하는 모양 (§2 그대로):
       "betTxHash": null,               // ← 요청 필드
       "rejectReason": null,            // ← 있으면
       "chainId": null,                // ← 있으면
+      "winningOptionIndex": null,
+      "settledAt": null,
       "payoutAmount": null,
-      "claimStatus": "UNAVAILABLE",
+      "claimStatus": "PENDING_SETTLEMENT",
       "claimedAt": null,
       "claimTxHash": null
     }
@@ -111,10 +113,28 @@ FE 가 가정하는 모양 (§2 그대로):
 
 - **필드 이름이 다르면 그대로 알려주세요** — 파서 한 곳만 고칩니다. 이름 협의로 시간을
   쓰기보다 BE 가 정한 이름을 따르겠습니다.
-- `claimStatus` 의 값 집합은 BE DTO 를 그대로 쓰겠습니다(제 목업이 `UNAVAILABLE` 로 적은
-  것은 추측입니다 — 실제 값 집합을 알려주시면 맞추겠습니다).
+- `claimStatus` 는 BE DTO 의 `PENDING_SETTLEMENT` · `CLAIMABLE` · `CLAIMING` · `CLAIMED` ·
+  `NOTHING_TO_CLAIM` 값을 그대로 씁니다. 정산 API가 적용되기 전까지 참가 대기·거절 행에는
+  `null` 을 허용합니다.
 - 목업으로 만든 화면은 `VITE_BETS_ADAPTER=mock` 에서만 돕니다. `http` 로 전환하는 시점은
   이 API 가 나온 뒤입니다.
+
+## 4-1. 정산 어댑터 확장 (S15P21A503-343)
+
+FE는 응답의 `payoutAmount`를 정수 문자열로 유지하고, `claimStatus`를
+`payoutAmount`와 다시 계산하지 않습니다. 응답 타입에서 화면 타입으로 옮길 때만 다음
+`settlementType`을 파생합니다.
+
+| 화면 정산 종류 | 판단 근거 |
+|---|---|
+| `UNSETTLED` | `payoutAmount === null` 또는 `claimStatus === PENDING_SETTLEMENT` |
+| `PAYOUT` | 정산 완료이고 수령액이 양수 |
+| `NO_WINNER` | `SETTLED` 이벤트에서 `winningOptionIndex === null` |
+| `NO_PAYOUT` | 정산 완료했지만 수령액이 `"0"`인 일반 미적중 |
+| `CANCELLED_REFUND` | 이벤트 상태가 `CANCELLED`이고 원금 환불액이 내려옴 |
+
+목업은 일반 배당·적중자 0명 미지급·취소 환불·미정산을 각각 한 건 이상 제공한다. 배당
+공식이나 환불액을 프론트에서 계산하지 않는다.
 
 ## 5. 우선순위 · 급한 정도
 
