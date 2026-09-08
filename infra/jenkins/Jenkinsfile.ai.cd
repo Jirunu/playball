@@ -42,15 +42,6 @@ pipeline {
       when { expression { env.DEPLOY_ENV == 'prod' } }
       steps { input message: "Deploy ${env.GIT_COMMIT} to production?", ok: 'Deploy' }
     }
-    stage('Build, Push, Deploy') { steps {
-      withCredentials([
-        usernamePassword(credentialsId: 'gitlab-registry', usernameVariable: 'REGISTRY_USER', passwordVariable: 'REGISTRY_PASSWORD'),
-        string(credentialsId: 'gitlab-registry-host', variable: 'REGISTRY_HOST'),
-        string(credentialsId: 'gitlab-registry-namespace', variable: 'REGISTRY_NAMESPACE'),
-        string(credentialsId: 'pred-block-gpu-host', variable: 'DEPLOY_HOST'),
-      ]) {
-        sshagent(credentials: ['pred-block-gpu-ssh']) { sh 'bash infra/jenkins/run-cd.sh' }
-      }
-    } }
+    stage('Build and Local Deploy') { steps { sh 'bash infra/jenkins/run-local-cd.sh' } }
   }
 }

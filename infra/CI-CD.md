@@ -11,7 +11,7 @@ daemon을 사용하지만 Compose project와 영속 볼륨은 분리한다. 이 
 | `pred-block-infra` | EC2 | Jenkins | 공용 CI/CD 인프라 |
 | `pred-block-dev` | EC2 | FE, BE, PostgreSQL | `develop` |
 | `pred-block-prod` | EC2 | FE, BE, PostgreSQL | `master` |
-| `pred-block-ai` | GPU 서버 | AI | 전달 방식 결정 대기 |
+| `pred-block-ai` | EC2 | AI | `develop` / `master` |
 
 - `infra/compose/compose.infra.yml`은 Jenkins만 관리한다.
 - `infra/compose/compose.yml`과 환경별 override는 FE/BE/PostgreSQL을 관리한다.
@@ -28,7 +28,7 @@ CI Job을 시작하고 Jenkins가 Commit Status를 GitLab MR에 보고한다.
 - Docker Engine과 Docker Compose plugin
 - `/srv/pred-block/repository`에 checkout한 이 저장소
 - GitLab webhook 연결 전에 준비할 Jenkins 도메인, Host Nginx와 TLS 인증서
-- `/etc/pred-block/dev.env`, `/etc/pred-block/prod.env`
+- `/etc/pred-block/dev.env`, `/etc/pred-block/prod.env`, `/etc/pred-block/ai.env`
 
 환경 파일 디렉터리와 권한은 Docker socket 그룹을 기준으로 설정한다. 비밀값을 명령행에
 직접 출력하지 않는다.
@@ -37,8 +37,9 @@ CI Job을 시작하고 Jenkins가 Commit Status를 GitLab MR에 보고한다.
 DOCKER_GROUP="$(stat -c '%G' /var/run/docker.sock)"
 sudo install -d -o root -g "$DOCKER_GROUP" -m 0750 /etc/pred-block
 sudo chown root:"$DOCKER_GROUP" \
-  /etc/pred-block/dev.env /etc/pred-block/prod.env
+  /etc/pred-block/dev.env /etc/pred-block/prod.env /etc/pred-block/ai.env
 sudo chmod 0640 /etc/pred-block/dev.env /etc/pred-block/prod.env
+sudo chmod 0640 /etc/pred-block/ai.env
 ```
 
 dev/prod 파일은 적어도 다음 원칙을 지킨다.
@@ -101,8 +102,7 @@ docker compose -p pred-block-infra \
 
 Jenkins는 EC2의 모든 IPv4 interface에 `8080`으로 바인딩되므로 보안 그룹에서 허용한 관리자
 IP는 `http://<EC2_PUBLIC_IP>:8080`으로 초기 설정 화면에 접근할 수 있다. Setup Wizard에서
-관리자 계정을 만든 뒤 Pipeline, Git, GitLab plugin이 설치되어 있는지 확인한다. AI CD 초안을
-시험할 때만 SSH Agent plugin과 AI용 credential이 추가로 필요하다.
+관리자 계정을 만든 뒤 Pipeline, Git, GitLab plugin이 설치되어 있는지 확인한다.
 
 직접 HTTP 접근은 초기 설정용이다. GitLab webhook을 연결하기 전에는 Host Nginx에서 별도
 Jenkins 도메인으로 reverse proxy하고 TLS를 적용하는 것을 권장한다. 8080을 인터넷 전체에
@@ -439,8 +439,8 @@ curl -fsS http://127.0.0.1:13001/api/v1/health
 
 ## 9. AI CD
 
-AI CI는 EC2 Jenkins 컨테이너에서 실행하고, AI CD는 Registry와 SSH를 통해 별도 GPU 서버에
-배포한다. `A503-ai-cd`는 일반 Pipeline Job으로 구성하며 Script Path는
+AI CI와 AI CD는 FE/BE와 동일한 EC2에서 실행한다. `A503-ai-cd`는 일반 Pipeline Job으로
+구성하며 Script Path는
 `infra/jenkins/Jenkinsfile.ai.cd`, Branches to build는 `*/develop`으로 둔다. CD Job 자체에는
 GitLab webhook을 연결하지 않는다.
 
@@ -449,14 +449,10 @@ AI CD는 FE/BE CD와 동일하게 `DEPLOY_BRANCH`와 `GIT_COMMIT`을 검증하�
 prod 배포는 별도 승인 입력을 거친다. AI CI의 develop push 성공 시에만 `GIT_COMMIT`을 전달해
 CD를 비동기로 예약한다. MR·수동 CI·AI 비대상 변경에서는 자동 CD를 예약하지 않는다.
 
-다음 credential이 Jenkins에 등록되어 있어야 한다.
-
-- `gitlab-registry`, `gitlab-registry-host`, `gitlab-registry-namespace`
-- `pred-block-gpu-host`, `pred-block-gpu-ssh`
-
-GPU 서버에는 Docker/NVIDIA runtime과 `/etc/pred-block/ai.env`가 준비되어 있어야 하며, 원격
-Compose healthcheck가 성공해야 배포가 완료된다. Registry·SSH·GPU 서버 자체의 장애는 Jenkins
-로그에서 별도로 확인한다.
+AI CD도 FE/BE CD와 동일하게 Jenkins가 실행되는 EC2의 Docker daemon을 사용한다. AI 이미지에는
+`pred-block-ai:<commit-sha>` 태그를 붙이고, `/etc/pred-block/ai.env`를 주입한
+`compose.ai.yml`에서 컨테이너를 교체한다. Registry·SSH credential은 필요하지 않다.
+컨테이너 healthcheck가 성공해야 배포가 완료되며, 실패하면 기존 AI 이미지로 rollback을 시도한다.
 
 ## 10. 도입 검증 체크리스트
 

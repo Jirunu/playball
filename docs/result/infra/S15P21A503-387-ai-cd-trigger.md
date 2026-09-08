@@ -15,15 +15,17 @@ AI GitLab push (develop)
       └─ A503-ai-cd(비동기, 동일 SHA)
           ├─ DEPLOY_BRANCH/GIT_COMMIT 검증
           ├─ 대상 브랜치 이력 및 detached checkout
-          └─ Registry push → GPU 서버 SSH 배포 → healthcheck
+          └─ EC2 로컬 Docker Compose 배포 → healthcheck
 ```
 
 변경 파일은 다음과 같다.
 
 | 파일 | 변경 내용 |
 |---|---|
-| `infra/jenkins/Jenkinsfile.ai.cd` | FE/BE CD와 동일한 파라미터·SHA 검증·checkout·prod 승인 흐름 적용 |
+| `infra/jenkins/Jenkinsfile.ai.cd` | FE/BE CD와 동일한 파라미터·SHA 검증·checkout·prod 승인·로컬 배포 흐름 적용 |
 | `infra/jenkins/Jenkinsfile.ai.ci` | AI 변경 develop push의 Verify 성공 후 `A503-ai-cd` 예약 |
+| `infra/jenkins/run-local-cd.sh` | AI 로컬 이미지 빌드와 Compose 배포 허용 |
+| `infra/deploy/deploy-compose.sh` | 로컬 AI 이미지 배포 시 Registry pull 생략 |
 | `infra/jenkins/test-ci-policy.groovy` | AI CD 예약 조건과 Job 호출 검증 추가 |
 | `infra/CI-CD.md` | AI CD Job, credential, 자동 연결 및 운영 검증 절차 갱신 |
 
@@ -36,7 +38,8 @@ AI GitLab push (develop)
 - `origin/$DEPLOY_BRANCH`에 SHA가 포함되는지 확인한다.
 - 검증한 SHA를 detached HEAD로 checkout하고 `GIT_COMMIT`에 설정한다.
 - `develop → dev`, `master → prod` 매핑과 production 승인 단계를 적용한다.
-- 기존 Registry·SSH·GPU credential과 `run-cd.sh` 배포 방식은 유지한다.
+- FE/BE와 동일하게 Jenkins EC2의 Docker daemon과 `run-local-cd.sh`를 사용한다.
+- AI 로컬 이미지는 Registry pull 없이 `compose.ai.yml`에서 직접 실행한다.
 
 ### `Jenkinsfile.ai.ci`
 
@@ -52,10 +55,10 @@ AI GitLab push (develop)
 - `groovy infra/jenkins/test-ci-policy.groovy`: 실행 불가 — Windows 작업 환경에 Groovy 실행기가 없음
 - `pnpm lint`: Jenkinsfile·Markdown 변경만 포함되어 MR 직전 실행 예정
 - `pnpm typecheck`: Jenkinsfile·Markdown 변경만 포함되어 MR 직전 실행 예정
-- 실제 Jenkins Registry·SSH·GPU healthcheck: Jenkins credential과 GPU 서버 상태가 필요한 운영 검증으로 아직 실행하지 않음
+- 실제 EC2 AI healthcheck: Jenkins Docker daemon과 `/etc/pred-block/ai.env`가 필요한 운영 검증으로 아직 실행하지 않음
 
 ## 남은 위험
 
-- Jenkins에 `A503-ai-cd` Job과 Registry/GPU credential이 등록되어 있어야 한다.
-- GPU 서버의 Docker/NVIDIA runtime 및 `/etc/pred-block/ai.env`가 준비되어야 한다.
+- Jenkins에 `A503-ai-cd` Job과 저장소 checkout credential이 등록되어 있어야 한다.
+- 배포 EC2의 Docker daemon과 `/etc/pred-block/ai.env`가 준비되어야 한다.
 - 실제 downstream 예약과 동일 SHA 배포 성공 여부는 develop push 후 Jenkins에서 확인해야 한다.
