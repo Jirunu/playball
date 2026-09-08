@@ -32,6 +32,15 @@ const ERROR_MESSAGES: Record<string, string> = {
   BET_NONCE_DUPLICATED: '서명이 이미 사용되었습니다. 다시 시도해 주세요.',
   BET_AMOUNT_OUT_OF_RANGE: '베팅 금액이 허용 범위를 벗어났습니다.',
   BET_INSUFFICIENT_BALANCE: '포인트가 부족합니다.',
+
+  // 인출 전용 코드(S15P21A503-199). 베팅 코드를 재사용하지 않는 이유는 화면 문구다 —
+  // 인출하다 막힌 사용자에게 베팅 안내가 나가면 안 된다(백엔드도 같은 이유로 나눴다).
+  //
+  // CHAIN_SEND_FAILED(502)는 여기 두지 않는다. 그 실패는 **차감 여부를 알 수 없어서**
+  // 문구 하나로 덮을 수 없고, 인출 화면이 별도 분기로 안내한다.
+  WITHDRAW_INSUFFICIENT_BALANCE: '인출 가능한 포인트가 부족합니다.',
+  WITHDRAW_AMOUNT_INVALID: '인출 금액이 허용 범위를 벗어났습니다.',
+  WITHDRAW_CHAIN_REJECTED: '체인이 인출 요청을 거절했습니다. 포인트는 차감되지 않았습니다.',
 }
 
 export class ApiError extends Error {

@@ -99,9 +99,13 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
         </div>
       ) : null}
 
+      {/*
+        좁은 화면에서는 한 칸으로 떨어뜨린다 (베팅 화면과 같은 규칙). 3열을 유지하면
+        375px 에서 옆 카드의 글자가 한 글자씩 끊긴다.
+      */}
       {state.kind === 'ready' ? (
-        <div className="grid grid-cols-3 gap-6">
-          <div className={`${CARD} col-span-2`}>
+        <div className="grid gap-6 md:grid-cols-3">
+          <div className={`${CARD} md:col-span-2`}>
             <AvailableBalance pointBalance={state.pointBalance} />
             {canWithdrawAtAll(state.pointBalance) ? (
               <WithdrawForm available={state.pointBalance} boundAddress={boundAddress} />

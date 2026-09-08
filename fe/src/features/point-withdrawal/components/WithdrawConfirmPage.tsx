@@ -1,0 +1,540 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link, Navigate, useSearchParams } from 'react-router'
+
+import { ApiError } from '@/app/api/client'
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { ROUTE_PATHS } from '@/app/routePaths'
+import { authAdapter, ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
+import { withdrawalAdapter } from '@/features/point-withdrawal/adapters/withdrawalAdapter'
+import { toSubmitRequest } from '@/features/point-withdrawal/lib/toSubmitRequest'
+import { checkWithdrawAmount, formatPoint } from '@/features/point-withdrawal/lib/withdrawAmount'
+import type { WithdrawalReceipt } from '@/features/point-withdrawal/model/types'
+import {
+  recoverTypedDataSigner,
+  signTypedData,
+  WALLET_ERROR_CODES,
+  WALLET_ERROR_MESSAGES,
+  WalletError,
+} from '@/features/wallet'
+
+const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+
+const PRIMARY_BUTTON =
+  'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
+
+const SECONDARY_BUTTON =
+  'inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+const DEV_BUTTON =
+  'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy'
+
+/** 다시 눌러도 결과가 같은 코드. 버튼을 잠그고 금액 화면으로 되돌린다. */
+const TERMINAL_CODES = ['WITHDRAW_INSUFFICIENT_BALANCE', 'WITHDRAW_AMOUNT_INVALID']
+
+type Submit =
+  | { kind: 'idle' }
+  | { kind: 'issuing' }
+  | { kind: 'signing' }
+  | { kind: 'requesting' }
+  | { kind: 'failed'; failure: SubmitFailure }
+  | { kind: 'accepted'; receipt: WithdrawalReceipt }
+
+/**
+ * 실패의 성격.
+ *
+ * 🔴 **`deductionUnknown` 이 이 화면의 핵심이다.** 완료 기준은 *"실패 시 포인트 미차감으로
+ * 안내"* 이지만, 502(전송 성패 불명)에서는 **차감이 유지될 수 있다**. 거기서 "차감되지
+ * 않았습니다" 라고 쓰면 사용자가 없는 사실을 믿고 다시 인출을 시도한다.
+ *
+ * 백엔드 분류(S15P21A503-199 결과 문서 §2-3):
+ *
+ * | 실패 | 차감 |
+ * |---|---|
+ * | 서명 거부·서명자 불일치 (요청을 보내지 않음) | 없음 |
+ * | 400 서명 무효·만료 (검증이 차감보다 먼저) | 없음 |
+ * | 422 잔액 부족·금액 오류 (조건부 갱신 0건 → 롤백) | 없음 |
+ * | 409 체인 거절 (revert 는 전송 전에 확정) | 되돌아감 |
+ * | **502 전송 실패** | **모른다** |
+ */
+type SubmitFailure = {
+  message: string
+  requestId?: string
+  /** 같은 흐름을 다시 시도할 만한가. 발급부터 새로 시작하므로 논스도 새로 받는다. */
+  canRetry: boolean
+  /** 참이면 "차감되지 않았다" 고 말하지 않는다. */
+  deductionUnknown: boolean
+}
+
+function toSubmitFailure(cause: unknown): SubmitFailure {
+  const view = toErrorView(cause, '인출을 접수하지 못했습니다.')
+  const code = cause instanceof ApiError ? cause.code : undefined
+  const status = cause instanceof ApiError ? cause.status : undefined
+
+  const failure: SubmitFailure = {
+    message: view.message,
+    canRetry: code === undefined ? true : !TERMINAL_CODES.includes(code),
+    deductionUnknown: status === 502 || code === 'CHAIN_SEND_FAILED',
+  }
+  if (view.requestId !== undefined) failure.requestId = view.requestId
+
+  // 결과를 모르는 실패에서는 다시 보낼 수단을 주지 않는다. 소각이 이미 나갔을 수 있어서,
+  // "다시 눌러도 된다" 는 신호 자체가 틀렸다 (충전 화면과 같은 판단).
+  if (failure.deductionUnknown) failure.canRetry = false
+
+  return failure
+}
+
+type LoadState =
+  | { kind: 'loading' }
+  | { kind: 'error'; error: ErrorView }
+  | { kind: 'ready'; pointBalance: string }
+
+export default function WithdrawConfirmPage() {
+  const { user } = useAuth()
+  const [params] = useSearchParams()
+  const amount = params.get('amount') ?? ''
+
+  // AuthRouteGuard 가 authenticated 만 통과시키므로 user 는 항상 있다.
+  if (user === null) return null
+
+  return <WithdrawConfirmLoader amount={amount} boundAddress={user.walletAddress} />
+}
+
+/**
+ * 잔액을 읽어 쿼리 금액을 다시 검증한다.
+ *
+ * 금액 화면에서 이미 검증했지만 **쿼리는 사용자가 고칠 수 있고**(`?amount=999999`), 그 사이
+ * 베팅으로 잔액이 줄었을 수도 있다. 잘못된 값으로 발급을 요청해 422 를 받는 것보다 보내기
+ * 전에 되돌린다.
+ */
+function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; boundAddress: string }) {
+  const [state, setState] = useState<LoadState>({ kind: 'loading' })
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    void authAdapter.getMyProfile(controller.signal).then(
+      (profile) => {
+        if (!controller.signal.aborted) {
+          setState({ kind: 'ready', pointBalance: profile.pointBalance })
+        }
+      },
+      (cause: unknown) => {
+        if (controller.signal.aborted) return
+        setState({ kind: 'error', error: toErrorView(cause, '잔액을 불러오지 못했습니다.') })
+      },
+    )
+
+    return () => controller.abort()
+  }, [])
+
+  if (state.kind === 'loading') {
+    return <p className="text-body text-n-400">불러오는 중입니다…</p>
+  }
+
+  if (state.kind === 'error') {
+    return (
+      <section className="max-w-read space-y-4">
+        <div className={CARD} role="alert">
+          <p className="text-body break-words text-failed">{state.error.message}</p>
+          {state.error.requestId === undefined ? null : (
+            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
+          )}
+        </div>
+        <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.withdraw}>
+          금액 다시 정하기
+        </Link>
+      </section>
+    )
+  }
+
+  const check = checkWithdrawAmount(amount, state.pointBalance)
+  // replace 라 뒤로가기가 이 화면으로 되돌아오지 않는다.
+  if (check.kind !== 'VALID') return <Navigate replace to={ROUTE_PATHS.withdraw} />
+
+  return (
+    <WithdrawConfirmForm
+      amount={check.amount}
+      boundAddress={boundAddress}
+      pointBalance={state.pointBalance}
+    />
+  )
+}
+
+function WithdrawConfirmForm({
+  amount,
+  boundAddress,
+  pointBalance,
+}: {
+  amount: string
+  boundAddress: string
+  pointBalance: string
+}) {
+  const { binding } = useWalletBinding(boundAddress)
+  const [submit, setSubmit] = useState<Submit>({ kind: 'idle' })
+  const inFlight = useRef(false)
+
+  /**
+   * 개발 전용 — 지갑 서명 건너뛰기.
+   *
+   * **목업 계정의 지갑 주소는 실제 MetaMask 에 존재할 수 없다**(`mockAuthAdapter` 의
+   * `0x1111…1111`). 그래서 우회 수단이 없으면 목업 어댑터가 재현하는 실패 분기(422·409·502·
+   * 폴링 상한)를 개발자가 한 번도 눌러볼 수 없다 — 그 분기의 문구가 틀리면 사용자가 없는
+   * 사실을 믿는 흐름이라 검증을 포기할 자리가 아니다.
+   *
+   * `import.meta.env.DEV` 는 Vite 가 빌드 시점에 상수로 치환하므로 **프로덕션 번들에는 이
+   * 상태와 버튼이 코드째 들어가지 않는다.** 실서버(`http`)에 이 서명을 보내면 400 으로
+   * 거절되므로 우회로도 쓰이지 않는다.
+   */
+  const [skipSigning, setSkipSigning] = useState(false)
+  const canSkipSigning = import.meta.env.DEV && skipSigning
+
+  const walletReady = binding?.kind === 'MATCHED' || canSkipSigning
+  const isBusy =
+    submit.kind === 'issuing' || submit.kind === 'signing' || submit.kind === 'requesting'
+
+  const handleSubmit = async () => {
+    /*
+      진입 시 상태를 한 번 더 확인한다(코드 규칙 8). 버튼 disabled 만으로는 부족하다 —
+      React state 갱신 전에 두 번째 클릭이 들어오면 발급·접수가 두 번 나가고, 논스가 달라
+      **두 건이 접수된다.** 돈이 두 번 빠지는 종류의 사고다.
+    */
+    if (inFlight.current || isBusy || submit.kind === 'accepted' || !walletReady) return
+    inFlight.current = true
+
+    setSubmit({ kind: 'issuing' })
+    try {
+      // ① 서명할 문서를 받는다. 아무것도 저장되지 않고 잔액도 그대로다.
+      //    **재시도할 때마다 여기부터 다시 시작한다** — 논스를 재사용하면 컨트랙트가
+      //    NonceAlreadyUsed 로 되돌린다.
+      const document = await withdrawalAdapter.createIntent({ amount })
+
+      // ② 지갑 서명. MATCHED 라 연결 주소가 바인딩 주소와 같다.
+      setSubmit({ kind: 'signing' })
+      const signature = canSkipSigning
+        ? `0x${'0'.repeat(130)}`
+        : await signTypedData(boundAddress, document)
+
+      /*
+        서명 창이 열려 있는 사이 MetaMask 에서 계정을 바꿀 수 있다(클릭 두 번이다).
+        그 서명은 서버가 400 SIGNATURE_INVALID 로 막으므로 **접수를 보내지 않는다** —
+        차감이 일어나지 않는 경로로 남긴다.
+      */
+      if (
+        !canSkipSigning &&
+        recoverTypedDataSigner(document, signature) !== boundAddress.toLowerCase()
+      ) {
+        setSubmit({
+          kind: 'failed',
+          failure: {
+            message: WALLET_ERROR_MESSAGES.SIGNATURE_ADDRESS_MISMATCH,
+            canRetry: true,
+            deductionUnknown: false,
+          },
+        })
+        return
+      }
+
+      // ③ 접수. 이 호출이 성공하면 포인트가 이미 차감돼 있다.
+      setSubmit({ kind: 'requesting' })
+      const receipt = await withdrawalAdapter.requestWithdrawal(
+        toSubmitRequest(document, signature),
+      )
+      setSubmit({ kind: 'accepted', receipt })
+    } catch (cause) {
+      // 서명 취소는 오류가 아니라 선택이다. 빨간 문구 없이 원래 자리로 되돌린다.
+      if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.SIGNATURE_REJECTED) {
+        setSubmit({ kind: 'idle' })
+        return
+      }
+      setSubmit({ kind: 'failed', failure: toSubmitFailure(cause) })
+    } finally {
+      // 성공했어도 푼다. 그 뒤는 submit.kind === 'accepted' 가 막는다.
+      inFlight.current = false
+    }
+  }
+
+  if (submit.kind === 'accepted') {
+    return <WithdrawResultView receipt={submit.receipt} />
+  }
+
+  const failure = submit.kind === 'failed' ? submit.failure : null
+  const remaining = (BigInt(pointBalance) - BigInt(amount)).toString()
+
+  const busyLabel =
+    submit.kind === 'issuing'
+      ? '서명 준비 중…'
+      : submit.kind === 'signing'
+        ? '지갑에서 서명해 주세요…'
+        : '접수 중…'
+
+  return (
+    <section aria-labelledby="withdraw-confirm-heading" className="max-w-content space-y-6">
+      <div>
+        <h1 className="text-h1" id="withdraw-confirm-heading">
+          인출 확인
+        </h1>
+        <p className="mt-2 text-body text-n-400">아래 금액만큼 포인트를 소각합니다. 1P = 1코인</p>
+        <p className="mt-1 text-body-sm text-n-400">
+          ※ 소각은 실제로 일어나고, 코인 지급은 모킹 처리됩니다.
+        </p>
+      </div>
+
+      {/* 좁은 화면에서는 한 칸으로 떨어뜨린다 (베팅 화면과 같은 규칙). */}
+      <div className="grid gap-6 md:grid-cols-3">
+        <div className={`${CARD} md:col-span-2`}>
+          <dl>
+            <div className="border-b border-n-100 py-3">
+              <dt className="text-body-sm text-n-400">인출 금액</dt>
+              <dd className="mt-1">
+                <span className="text-metric-md tabular-nums">{formatPoint(amount)}</span> P
+              </dd>
+            </div>
+            <div className="border-b border-n-100 py-3">
+              <dt className="text-body-sm text-n-400">인출 후 남는 포인트</dt>
+              <dd className="mt-1 tabular-nums">{formatPoint(remaining)} P</dd>
+            </div>
+            <div className="py-3">
+              <dt className="text-body-sm text-n-400">받는 코인</dt>
+              <dd className="mt-1 tabular-nums">{formatPoint(amount)} 코인 (모킹)</dd>
+            </div>
+          </dl>
+
+          {/* 서명이 필요한 흐름이라 등록 지갑이 연결돼 있어야 문장이 성립한다. */}
+          {walletReady ? null : (
+            <div className="mt-4 rounded-md border border-n-400 bg-n-50 p-3">
+              <p className="text-body-sm break-words">
+                인출은 등록한 지갑의 서명이 필요합니다. 옆 카드에서 지갑을 연결해 주세요.
+              </p>
+            </div>
+          )}
+
+          {failure === null ? null : (
+            <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
+              <p className="text-body-sm font-medium break-words text-failed">{failure.message}</p>
+              {failure.requestId === undefined ? null : (
+                <p className="mt-1 text-body-sm text-n-400">오류 번호 {failure.requestId}</p>
+              )}
+              <p className="mt-1 text-body-sm break-words text-n-400">
+                {failure.deductionUnknown
+                  ? '처리 결과를 확인하지 못했습니다. 내 정보에서 잔액과 인출 내역을 확인해 주세요.'
+                  : '포인트는 차감되지 않았습니다.'}
+              </p>
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button
+              className={PRIMARY_BUTTON}
+              disabled={!walletReady || isBusy || (failure !== null && !failure.canRetry)}
+              onClick={() => void handleSubmit()}
+              type="button"
+            >
+              {isBusy
+                ? busyLabel
+                : failure === null
+                  ? `${formatPoint(amount)} P 인출하기`
+                  : '다시 시도'}
+            </button>
+            <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.withdraw}>
+              금액 다시 정하기
+            </Link>
+          </div>
+
+          {/*
+            개발 전용. import.meta.env.DEV 는 Vite 가 빌드 시점에 상수로 치환하므로
+            프로덕션 번들에는 이 블록이 들어가지 않는다.
+          */}
+          {import.meta.env.DEV ? (
+            <div className="mt-6 border-t border-n-100 pt-4">
+              <p className="text-body-sm font-medium text-n-400">개발 전용</p>
+              <button
+                aria-pressed={skipSigning}
+                className={`${DEV_BUTTON} mt-2`}
+                onClick={() => setSkipSigning((value) => !value)}
+                type="button"
+              >
+                {skipSigning ? '지갑 서명 다시 켜기' : '지갑 서명 건너뛰기'}
+              </button>
+              {skipSigning ? (
+                <p className="mt-2 text-body-sm break-words text-n-400">
+                  가짜 서명으로 접수합니다. 목업 어댑터에서만 통과하며, 실서버는 400 으로
+                  거절합니다.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        <ConnectedWalletCard
+          boundAddress={boundAddress}
+          note="인출은 이 지갑으로 서명합니다. 가입시 등록한 지갑은 바꿀 수 없습니다."
+          switchAsAccent
+        />
+      </div>
+    </section>
+  )
+}
+
+/**
+ * 소각 확정 폴링.
+ *
+ * 간격·상한은 백엔드가 정해준 값이다(`-199` 결과 문서 §4). 확정 반영이 인덱서 주기에
+ * 묶여 있어 더 빨리 물어봐도 일찍 알 수 없다.
+ *
+ * **상한이 필요한 이유**는 전송 성패가 불명한 건의 `REQUESTED` 가 영영 풀리지 않기
+ * 때문이다. 상한에 닿아도 **실패로 단정하지 않는다** — 백엔드 복구 루틴이 나중에
+ * `FAILED` 로 정리하거나, 인덱서가 밀렸던 것이면 확정된다.
+ */
+const POLL_INTERVAL_MS = 3000
+
+/**
+ * 상한을 **횟수가 아니라 경과 시간**으로 잰다. 브라우저가 숨겨진 탭의 타이머를 조여서,
+ * 횟수로 세면 다른 탭을 보는 동안 상한이 몇 배로 늘어난다 (충전 화면과 같은 판단).
+ */
+const POLL_TIMEOUT_MS = 60_000
+
+function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }) {
+  const [receipt, setReceipt] = useState(initial)
+  const [isDelayed, setIsDelayed] = useState(false)
+  const [balance, setBalance] = useState<string | null>(null)
+
+  const isPending = receipt.status === 'REQUESTED'
+
+  useEffect(() => {
+    if (!isPending || isDelayed) return
+
+    const controller = new AbortController()
+    const startedAt = Date.now()
+
+    const poll = () => {
+      if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
+        setIsDelayed(true)
+        return
+      }
+
+      void withdrawalAdapter
+        .getWithdrawal(receipt.id, controller.signal)
+        .then((value) => {
+          if (controller.signal.aborted) return
+          setReceipt(value)
+        })
+        .catch(() => {
+          // 조회 실패는 조용히 넘긴다. 다음 주기가 다시 묻고, 상한이 결국 막는다.
+          // 여기서 오류를 띄우면 잠깐의 네트워크 끊김이 "인출 실패" 처럼 보인다.
+        })
+    }
+
+    const timer = setInterval(poll, POLL_INTERVAL_MS)
+
+    // 탭으로 돌아오면 다음 주기를 기다리지 않고 바로 확인한다.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') poll()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [isPending, isDelayed, receipt.id])
+
+  /**
+   * 확정된 뒤에 잔액을 다시 읽는다.
+   *
+   * **접수 시점에 이미 차감돼 있지만** 정본은 `GET /me` 하나라 여기서 읽는다 — 응답에
+   * 잔액이 없는 것도 그 때문이다(두 곳이 말하면 어긋난 값이 나간다).
+   */
+  useEffect(() => {
+    if (receipt.status !== 'COMPLETED') return
+
+    const controller = new AbortController()
+    void authAdapter
+      .getMyProfile(controller.signal)
+      .then((profile) => {
+        if (controller.signal.aborted) return
+        setBalance(profile.pointBalance)
+      })
+      .catch(() => {
+        // 잔액을 못 읽어도 인출은 성공했다. 잔액 줄만 감춘다.
+      })
+
+    return () => controller.abort()
+  }, [receipt.status])
+
+  const failed = receipt.status === 'FAILED'
+  const completed = receipt.status === 'COMPLETED'
+
+  return (
+    <section aria-labelledby="withdraw-result-heading" className="max-w-read space-y-6">
+      <h1 className="text-h1" id="withdraw-result-heading">
+        {failed
+          ? '인출이 실패했습니다'
+          : completed
+            ? '인출이 완료되었습니다'
+            : '인출을 처리하고 있습니다'}
+      </h1>
+
+      <div className={CARD} role="status">
+        <dl>
+          <div className="border-b border-n-100 py-3">
+            <dt className="text-body-sm text-n-400">인출 금액</dt>
+            <dd className="mt-1">
+              <span className="text-metric-md tabular-nums">{formatPoint(receipt.amount)}</span> P
+            </dd>
+          </div>
+          {balance === null ? null : (
+            <div className="border-b border-n-100 py-3">
+              <dt className="text-body-sm text-n-400">남은 포인트</dt>
+              <dd className="mt-1 tabular-nums">{formatPoint(balance)} P</dd>
+            </div>
+          )}
+          {receipt.txHash === null ? null : (
+            <div className="py-3">
+              <dt className="text-body-sm text-n-400">소각 트랜잭션</dt>
+              <dd className="mt-1 font-mono text-body-sm break-all">{receipt.txHash}</dd>
+            </div>
+          )}
+        </dl>
+
+        {completed ? (
+          <p className="mt-4 text-body break-words">
+            포인트를 소각했습니다. 코인 지급은 모킹 처리되어 실제 송금은 일어나지 않습니다.
+          </p>
+        ) : null}
+
+        {failed ? (
+          <p className="mt-4 text-body break-words text-failed">
+            {receipt.failReason ?? '인출이 처리되지 않았습니다.'} 포인트는 차감되지 않았습니다.
+          </p>
+        ) : null}
+
+        {isPending && !isDelayed ? (
+          <p className="mt-4 text-body break-words text-n-400">
+            소각이 확정되면 이 화면이 바뀝니다. 포인트는 이미 차감되었습니다.
+          </p>
+        ) : null}
+
+        {/* 상한에 닿았다. 실패로 단정하지 않는다 — 나중에 확정되거나 복구된다. */}
+        {isPending && isDelayed ? (
+          <p className="mt-4 text-body break-words text-n-400">
+            처리가 지연되고 있습니다. 실패한 것은 아니며, 결과는 내 정보의 인출 내역에서 확인할 수
+            있습니다.
+          </p>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap gap-3">
+        <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.me}>
+          내 정보로
+        </Link>
+        {failed ? (
+          <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.withdraw}>
+            다시 인출하기
+          </Link>
+        ) : null}
+      </div>
+    </section>
+  )
+}
