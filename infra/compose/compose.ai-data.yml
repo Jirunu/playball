@@ -1,0 +1,25 @@
+name: pred-block-ai-data
+
+services:
+  pgvector:
+    image: pgvector/pgvector:0.8.6-pg16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AI_POSTGRES_DB:?required}
+      POSTGRES_USER: ${AI_POSTGRES_USER:?required}
+      POSTGRES_PASSWORD: ${AI_POSTGRES_PASSWORD:?required}
+    ports:
+      - "127.0.0.1:${AI_PGVECTOR_HOST_PORT:-5432}:5432"
+    volumes:
+      - ai-pgvector-data:/var/lib/postgresql/data
+      - ./init-ai-pgvector.sql:/docker-entrypoint-initdb.d/10-init-ai-pgvector.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  ai-pgvector-data:
+
