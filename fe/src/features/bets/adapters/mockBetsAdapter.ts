@@ -61,7 +61,14 @@ function mockMyBetRows(): unknown[] {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
   const hash = (seed: string) => `0x${seed.repeat(16)}`
   const settlementFields = (
-    kind: 'unsettled' | 'payout' | 'no-winner' | 'cancelled-refund' | 'claiming' | 'claimed',
+    kind:
+      | 'unsettled'
+      | 'payout'
+      | 'no-payout'
+      | 'no-winner'
+      | 'cancelled-refund'
+      | 'claiming'
+      | 'claimed',
     settledAt: string,
     winningOptionIndex = 1,
   ) => {
@@ -89,6 +96,28 @@ function mockMyBetRows(): unknown[] {
         winnerPool: '4000',
         rake: '500',
         claimStatus: 'CLAIMABLE',
+        claimedAt: null,
+        claimTxHash: null,
+      } as const
+    }
+    if (kind === 'no-payout') {
+      /*
+        미적중 — 적중자는 있는데 내가 틀린 경우다. `no-winner`(적중자 0명)와 payoutAmount 는
+        똑같이 '0' 이고, `winningOptionIndex` 가 있느냐로 갈린다(`settlementTypeOf`).
+
+        **마일리지가 붙는 유일한 0원 경우다** (S15P21A503-338). 적중자 0명·취소는 원금이
+        환불되어 적립이 없지만, 미적중은 실제로 돈을 잃었으므로 10% 가 적립된다.
+      */
+      return {
+        eventStatus: 'SETTLED',
+        // 내가 고른 것과 다른 선택지가 이겼다.
+        winningOptionIndex: winningOptionIndex === 0 ? 1 : 0,
+        settledAt,
+        payoutAmount: '0',
+        totalPool: '10000',
+        winnerPool: '6000',
+        rake: '500',
+        claimStatus: 'NOTHING_TO_CLAIM',
         claimedAt: null,
         claimTxHash: null,
       } as const
@@ -232,14 +261,46 @@ function mockMyBetRows(): unknown[] {
       betTxHash: hash(String(1000 + index)),
       rejectReason: null,
       ...settlementFields(
-        index === 0 ? 'claimed' : index === 1 ? 'claiming' : 'payout',
+        // 경기 32 하나를 미적중으로 둔다 — 그 라벨과 마일리지 칸을 볼 유일한 자리다.
+        index === 0 ? 'claimed' : index === 1 ? 'claiming' : index === 8 ? 'no-payout' : 'payout',
         minutesAgo(330 + index * 60),
         index % 2,
       ),
     })
   }
 
-  return rows
+  // 적립 규칙은 한 곳에서만 흉내 낸다 (S15P21A503-338).
+  return rows.map(withMileage)
+}
+
+/**
+ * 적립 마일리지를 붙인다. **BE 규칙을 그대로 옮긴 것이다** (S15P21A503-197·-291 결과 문서).
+ *
+ *   정산 확정(`EventSettled`) 시 그 경기의 CONFIRMED 베팅 전원에게 `floor(amount × 10 / 100)`
+ *   단, **적중자 0명과 경기 취소는 적립하지 않는다** — 원금이 전액 환불되어 실제 지출이 0이고,
+ *   주면 무위험 마일리지 채굴이 된다
+ *
+ * ⚠️ **화면은 이 계산을 하지 않는다.** 실서버에서는 서버가 준 값을 그대로 쓴다. 여기서
+ * 계산하는 것은 목업이 서버 대신 값을 만들어야 해서다.
+ */
+function withMileage(row: unknown): unknown {
+  const bet = row as {
+    amount: string
+    betStatus: string
+    eventStatus: string
+    payoutAmount: string | null
+    winningOptionIndex: number | null
+  }
+
+  const settled = bet.payoutAmount !== null
+  const noWinner = bet.eventStatus === 'SETTLED' && bet.winningOptionIndex === null
+  const cancelled = bet.eventStatus === 'CANCELLED'
+  const granted = bet.betStatus === 'CONFIRMED' && settled && !noWinner && !cancelled
+
+  return {
+    ...(row as Record<string, unknown>),
+    mileageAmount: granted ? ((BigInt(bet.amount) * 10n) / 100n).toString() : null,
+  }
 }
 
 /**
