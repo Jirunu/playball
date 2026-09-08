@@ -1,14 +1,14 @@
-# [S15P21A503-205] 마이페이지 잔액·이력 조회 API — 결과 (1단계)
+# [S15P21A503-205] 마이페이지 잔액·이력 조회 API — 결과 (1·2단계)
 
 | | |
 |---|---|
 | **티켓** | [S15P21A503-205](https://ssafy.atlassian.net/browse/S15P21A503-205) — `[BE] 마이페이지 잔액·이력 조회 API 구현` |
 | **브랜치** | `feature/S15P21A503-205-my-page-history-api` (`develop` 기준) |
 | **계획서** | [`docs/plan/backend/S15P21A503-205-my-page-history-api.md`](../../plan/backend/S15P21A503-205-my-page-history-api.md) |
-| **결과** | **`GET /api/v1/me/point-transactions` 하나를 냈다.** 충전과 인출을 방향 구분을 실어 한 목록으로 준다 |
+| **결과** | **1단계** `GET /api/v1/me/point-transactions` 신설 · **2단계** `GET /api/v1/me/claims` 의 상태 필터 개방 + 참여 축 필드·적중률 추가 |
 
-> ⚠️ **이 티켓은 세 단계로 나눠 진행한다. 이 문서는 1단계까지다.**
-> 완료 기준 ②(충전·인출 내역)만 채웠고 ③④⑤⑥은 2·3단계 몫이다. 자세한 것은 §5.
+> ⚠️ **이 티켓은 세 단계로 나눠 진행한다. 이 문서는 2단계까지다.**
+> 완료 기준 ②④⑤ 를 채웠고 ③⑥ 은 3단계(응모 슬라이스) 몫이다. 자세한 것은 §5.
 
 ---
 
@@ -50,6 +50,19 @@ be/src/modules/point-transactions/
 
 be/test/
 └─ my-point-transactions.e2e-spec.ts              ★ 신규  20개
+```
+
+**2단계** — 새 파일이 없다. 있는 것을 넓혔다.
+
+```
+be/src/modules/claims/
+├─ dto/list-my-claims.query.dto.ts                ○ 수정  status 축을 연다
+├─ dto/my-claims.response.dto.ts                  ○ 수정  항목 6칸 + 봉투 3칸, claimStatus 를 null 허용으로
+├─ claims.service.ts                              ○ 수정  필터 개방 · computeHitStats · resolveIsHit
+└─ my-claims.controller.ts                        ○ 수정  Swagger
+
+be/src/modules/claims/claims.service.spec.ts      ○ 수정  목 픽스처에 새 칸
+be/test/claim.e2e-spec.ts                         ○ 수정  8개 추가, 1개 교체
 ```
 
 **새 모듈도 새 서비스도 만들지 않았다.** 원장은 이미 `point-transactions` 모듈의 도메인이고, `MyWithdrawalsController` 가 `/me/withdrawals` 로 같은 배치를 하고 있어 컨트롤러 하나를 옆에 얹는 모양이 되었다.
@@ -167,6 +180,73 @@ Swagger 설명에 **조용히 틀리기 쉬운 것 넷**을 적어 두었다.
 
 ---
 
+## §3-B 2단계 코드 — `GET /me/claims` 를 참여 축까지 넓혔다
+
+### 3-B-1. 왜 새 경로(`/me/bets`)를 내지 않았나
+
+`api_convention` §1 의 표는 참여 이력을 `GET /me/bets` 로 적어 두었고, 계획서도 한때 그쪽으로 정했다가 **되돌렸다.** 판단이 뒤집힌 이유는 둘이다.
+
+| | (a) 필터를 연다 ← 채택 | (b) `/me/bets` 신설 |
+|---|---|---|
+| FE 수정 | **0 줄** | 두 줄 (경로 상수 + `claimStatus` 필수 검사) |
+| `-196` 의 수령 전용 뷰 | `?status=CONFIRMED` 로 유지 | 경로로 유지 |
+| 모듈 경계 | 문제 없음 — `claims` 모듈 안 | `resolveClaimStatus` 를 `bets` 모듈로 못 가져온다 |
+| `api_convention` §1 | 표의 `/me/bets` 줄을 정정해야 한다 | 표 그대로 |
+
+`-196` 이 이 경로를 **수령할 수 있는 것만 따로 조회하려고** 만든 것은 맞다. 그런데 그 의도는 `?status=CONFIRMED` 라는 값 하나로 그대로 남고, 경로를 바꾸면 프론트가 고칠 것이 생긴다. 참여 내역 화면은 이미 이 경로를 부르고 있다.
+
+> `api_convention` §1 표와 그 아래 정정 블록을 **`GET /me/claims` 가 두 축을 겸한다** 로 함께 고쳤다 (§5-1-B).
+
+### 3-B-2. `status` 는 **베팅 상태**이지 수령 상태가 아니다
+
+```
+GET /me/claims                    QUEUED · CONFIRMED · REJECTED 전부  ← 참여 축
+GET /me/claims?status=CONFIRMED   -196 이 주던 범위 그대로            ← 수령 축
+```
+
+`claimStatus` 로는 거를 수 없게 두었다. 그것은 저장값이 아니라 응답 시점 파생값이고, `?claimStatus=CLAIMING` 같은 폴링을 허용하면 **확정되는 순간 그 행이 응답에서 사라져** 프론트가 "사라졌으니 성공" 이라고 추측해야 한다. `-196` 이 상태 필터를 아예 두지 않은 이유가 그것이었고, **그 경고는 살렸다.**
+
+### 3-B-3. 체결되지 않은 건은 수령 판정을 하지 않는다
+
+```ts
+claimStatus: row.status === CONFIRMED ? resolveClaimStatus(row) : null,
+```
+
+`resolveClaimStatus` 는 `payoutAmount === null` 을 "정산 전" 으로 읽는다. 그대로 두면 **거절된 베팅이 `PENDING_SETTLEMENT` 로 보인다** — 정산될 것이 없는 건인데 기다리는 것처럼 그려진다. 프론트도 *"참가 대기·거절 행에는 `null` 을 허용한다"* 고 적었다.
+
+`rejectReason` 도 같은 규칙이다. `REJECTED` 일 때만 채운다 — `@app/shared` 의 `REJECT_REASONS` 코드값(`DEADLINE_EXPIRED` 등)이라 화면이 `REJECT_REASON_MESSAGES` 로 문구를 만든다. **만료와 온체인 거절이 같은 `REJECTED` 라, 둘을 구분하는 것은 이 값뿐이다.**
+
+### 3-B-4. 적중률 — 세 값이 봉투에 실린다 (완료 기준 ⑤)
+
+```
+hitRate      number|null   소수 4자리. 분모가 0이면 null
+settledBets  number        분모
+hitBets      number        분자
+```
+
+**판정식**
+
+```
+분모 = status='CONFIRMED' AND event.status='SETTLED' AND winningOptionIndex IS NOT NULL
+분자 = 그중 bet.optionIndex = event.winningOptionIndex
+```
+
+- **`payoutAmount > 0` 으로 판정하지 않는다.** 취소된 경기는 원금이 환불되어 수령액이 양수인데 적중이 아니다
+- **취소·미정산·미체결은 분모에서 빠진다.** 취소는 없던 일이 됐고, `QUEUED`·`REJECTED` 는 체인에 들어가지 않았다
+- **분모가 0이면 `0` 이 아니라 `null` 이다.** `0` 은 "다 틀렸다" 이고 `null` 은 "아직 판정할 것이 없다" 다 — 신규 회원에게 0% 를 보여주면 안 된다
+
+**⚠️ 필터·페이지를 타지 않는다.** `?status=QUEUED` 로 걸러도 이 값은 내 전적 전체다. 한 쪽만의 적중률은 의미가 없다. 그래서 페이지 조회와 **별개의 질의**를 한 번 더 한다.
+
+**세는 것을 JS 로 옮겼다.** 적중 판정이 `bet.optionIndex = event.winningOptionIndex` 라는 **두 표의 컬럼 비교**인데 Prisma 의 `where` 가 그것을 표현하지 못한다. 남는 길은 raw SQL 인데, 1단계의 `q` 와 같은 이유로 들이지 않았다 — 이 모듈의 조회가 전부 Prisma 위에 있다. 대신 판정에 필요한 **두 칸만** 뽑는다. 한 사람이 정산까지 끝낸 베팅 수라 시연 규모에서는 수십 건이다.
+
+행 단위 `isHit` 도 같은 규칙이고 **`null` 이 세 번째 값이다.** `false` 는 "틀렸다" 이지 "아직 모른다" 가 아니다 — 둘을 같은 값으로 만들면 화면이 대기 중인 베팅을 미적중으로 그린다.
+
+### 3-B-5. 단건 조회는 그대로 뒀다
+
+`GET /me/claims/{eventId}` 는 여전히 `CONFIRMED` 가 아니면 404 다. **수령 확정 폴링 자리**라 범위를 넓힐 이유가 없다. 응답 DTO 는 목록과 같은 것을 쓰므로 새 칸이 함께 실리지만, 그 경로에서는 `betStatus` 가 늘 `CONFIRMED` 다.
+
+---
+
 ## §4 검증 결과
 
 ### 4-1. e2e 20개 — 실제 DB 로 돌렸다
@@ -193,39 +273,72 @@ pnpm --filter be test:e2e -- my-point-transactions
 
 > `asset` 두 개와 `q` 검증은 **회귀 방지가 목적**이다. DTO 에서 칸이 빠지면 유닛·타입체크는 통과하는데 화면에서 필터를 고르는 순간 400 이 나간다.
 
+### 4-1-B. 2단계 — 기존 스펙 1개 교체, 8개 추가
+
+```
+pnpm --filter be test:e2e -- claim
+→ Tests: 34 passed, 6 skipped, 40 total
+```
+
+**먼저 깨뜨려서 확인했다.** 필터를 연 직후 기존 스펙 `"체결되지 않은 베팅은 목록에 없다"` 하나가 실패했다 — 그것이 정확히 이 변경이 뒤집은 계약이다. 나머지 26개는 손대지 않고 통과했다.
+
+| 무엇 | 어떻게 |
+|---|---|
+| **`-196` 범위 보존** | `?status=CONFIRMED` → 체결된 것만. 필터를 열었어도 값 하나로 재현된다 |
+| **거절 건이 보인다** | 미지정 → `REJECTED` 행이 오고 `betStatus`·`rejectReason` 이 실림 |
+| 체결 안 된 건의 수령 판정 | 그 행의 `claimStatus` 가 **`null`**(`PENDING_SETTLEMENT` 아님), `isHit` 도 `null` |
+| `QUEUED` 필터 | `?status=QUEUED` → 그것만 |
+| 집합 밖 값 | `?status=FOO` → 400 |
+| **완료 기준 ④** | `betTxHash` 가 `claimTxHash` 와 **다른 값**이고 `chainId`·`createdAt` 이 실림 |
+| **완료 기준 ⑤** | 적중 1·미적중 1·취소 1·미정산 1 → `settledBets=2`, `hitBets=1`, `hitRate=0.5`. 행 단위 `isHit` 도 `true`/`false`/`null`/`null` |
+| 신규 회원 | 베팅 0건 → `settledBets=0`, `hitRate` 가 **`null`**(0 아님) |
+| **집계가 필터를 안 탄다** | `?status=QUEUED` 로 목록은 1건인데 집계는 체결·정산 2건 기준 |
+
+유닛 스펙(`claims.service.spec.ts`)은 목 픽스처에 새 칸(`status`·`createdAt`·`txHash`·`chainId`·`failReason`)을 더하는 것으로 끝났다. 판정 로직을 목으로 확인할 수 없어 **적중률·`isHit` 검증은 전부 e2e 에 뒀다.**
+
 ### 4-2. 회귀·경계·품질
 
 ```
-pnpm --filter be test:e2e -- withdrawal
-→ Tests: 22 passed, 8 skipped, 30 total    (-199 의 /me/withdrawals 스펙 그대로 통과)
+pnpm --filter be test          → Tests: 703 passed, 703 total   (유닛 전체)
+pnpm --filter be test:e2e      → Tests: 525 passed, 29 skipped, 6 todo, 560 total
+                                  Suites: 30 passed, 3 skipped
 
-pnpm depcruise
-→ ✔ no dependency violations found (242 modules, 976 dependencies cruised)
-
+pnpm depcruise   → ✔ no dependency violations found (242 modules, 979 dependencies cruised)
 pnpm typecheck   → be · fe · contracts · packages/shared 전부 Done
 pnpm lint        → Done
 ```
 
-- **인출 API 의 동작을 바꾸지 않았다.** `-199` 스펙이 손대지 않고 통과한다
-- skip 8건은 실제 체인이 필요한 `rpc-withdrawal.integration-spec.ts` 다. 이 변경과 무관하다
-- lint 는 처음에 새 스펙의 포맷 2줄이 걸려 `--fix` 로 정리한 뒤 통과했다
+- **인출 API 의 동작을 바꾸지 않았다.** `-199` 의 `/me/withdrawals` 스펙이 손대지 않고 통과한다
+- **새 모듈 간 import 가 생기지 않았다.** 2단계가 `claims` 모듈 안에서 끝나 경계가 그대로다
+- skip 은 실제 체인이 필요한 `rpc-*.integration-spec.ts` 들이다. 이 변경과 무관하다
+- lint 는 두 번 다 포맷만 걸려 `--fix` 로 정리한 뒤 통과했다
 
 ---
 
 ## §5 아직 안 끝난 것 · 남은 위험
 
-### 5-1. 완료 기준 여섯 중 둘만 끝났다
+### 5-1. 완료 기준 여섯 중 넷이 끝났다
 
 | 완료 기준 | 상태 |
 |---|---|
 | ① 잔액 2종 | ✅ 이미 있었다 (`GET /me`, S15P21A503-172). 손대지 않았다 |
-| ② 충전·인출 내역 | ✅ **이 문서** |
-| ④ 배팅 이력 + 트랜잭션 식별자 | ⬜ **2단계** — `GET /me/claims` 의 상태 필터 개방 + 필드 추가 |
-| ⑤ 적중률 | ⬜ **2단계** — 행 `isHit` + 봉투 `hitRate`·`settledBets`·`hitBets` |
+| ② 충전·인출 내역 | ✅ **1단계** — `GET /me/point-transactions` |
+| ④ 배팅 이력 + 트랜잭션 식별자 | ✅ **2단계** — `GET /me/claims` 상태 필터 개방 + `betTxHash`·`chainId`·`createdAt` |
+| ⑤ 적중률 | ✅ **2단계** — 행 `isHit` + 봉투 `hitRate`·`settledBets`·`hitBets` |
 | ③ 마일리지 적립 내역 | ⬜ **3단계** — `GET /me/mileage-grants` |
 | ⑥ 응모 이력·당첨 | ⬜ **3단계** — `GET /me/entries` |
 
-계약은 계획서 §4-4 에 고정해 두었다. **티켓은 하나로 가고 단계별로 커밋만 나눈다.**
+3단계 계약은 계획서 §4-4 에 고정해 두었다. **티켓은 하나로 가고 단계별로 커밋만 나눈다.** 응모 슬라이스(3.x)가 진행되는 시점에 맞춰 붙인다.
+
+### 5-1-B. `api_convention` §1 표를 함께 고쳤다
+
+2단계가 `GET /me/bets` 를 내지 않고 `GET /me/claims` 의 필터를 열었으므로(§3-B-1), 그 표의 `GET /me/bets` 줄과 아래 정정 블록(*"참여 이력 전체는 205 의 몫"*)이 실제와 어긋나게 됐다. [`docs/api_convention.md`](../../api_convention.md) 를 이렇게 맞췄다.
+
+- 표의 `GET /me/bets` → **`GET /me/point-transactions`**(1단계가 낸 것)
+- 정정 블록에 **"`GET /me/bets` 는 만들지 않았다"** 와 두 축이 값 하나로 갈리는 표를 넣었다
+- `GET /me/withdrawals` 와의 의도된 중복도 같은 자리에 적었다
+
+> **컨벤션 문서 수정은 팀 합의 사항이다.** 이 MR 리뷰에서 확인받는다 — 반대가 있으면 경로를 `GET /me/bets` 로 새로 내는 쪽으로 되돌릴 수 있고, 그때 드는 비용은 §3-B-1 표에 적어 두었다.
 
 ### 5-2. 🔴 **서버만 먼저 배포하면 인출 줄이 두 번 보인다** — FE 수정과 함께 나가야 한다
 
@@ -272,7 +385,13 @@ if (query.direction !== 'CHARGE') sources.push(fetchAllWithdrawals(signal))  // 
 
 Swagger 에 적어 두었지만 **프론트 담당자에게 직접 알리는 편이 안전하다.** 시연에서 문제가 되면 raw SQL 로 부분 일치를 구현하는 것이 후속 선택지다.
 
-### 5-4. 실행하지 못한 검증
+### 5-4. 2단계가 프론트에 요구하는 것 — **없다**
 
-- **실제 화면 연동을 확인하지 못했다.** FE 가 아직 이 경로를 부르지 않아 브라우저에서 본 것이 없다. e2e 가 계약을 고정하고 있지만, 프론트 파서가 실제 응답을 통과시키는지는 §5-2 가 닫혀야 확인된다
-- `pnpm test`(전체 스위트)를 돌리지 않았다. 변경 범위가 `point-transactions` 모듈 안이라 관련 e2e 두 개와 `depcruise`·`typecheck`·`lint` 로 갈음했다
+경로도 응답 필드 이름도 프론트가 요청한 그대로다. 파서가 필수로 검사하는 칸(`claimStatus` 포함)을 전부 유지했고, 더한 칸은 무시된다. 즉 **FE 를 한 줄도 고치지 않은 채 참여 내역 화면이 낫는다.**
+
+다만 프론트가 아직 요청 문서에 적어 둔 `totalPool`·`winnerPool`·`rake`(정산 산정 근거, S15P21A503-344)는 **이 티켓 범위가 아니다.** 프론트가 optional 로 파싱하므로 없어도 깨지지 않는다.
+
+### 5-5. 실행하지 못한 검증
+
+- **실제 화면 연동을 확인하지 못했다.** 브라우저에서 본 것이 없다. e2e 가 계약을 고정하고 있지만, 프론트 파서가 실제 응답을 통과시키는지는 화면을 띄워야 확인된다 — 3단계까지 끝낸 뒤 한 번에 보기로 했다
+- **적중률의 성능을 실측하지 않았다.** 정산된 베팅을 다 뽑아 JS 로 세는 구조라(§3-B-4) 건수가 늘면 비용이 는다. 시연 규모에서는 수십 건이라 문제가 없지만, **목록이 커지면 집계를 따로 떼야 한다**
