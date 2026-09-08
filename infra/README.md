@@ -95,7 +95,7 @@ docker compose -f infra/docker-compose.yml --profile chain up -d
 | `db-test` | 날아갑니다 — 테스트가 매번 비우므로 볼륨을 두지 않았습니다 |
 | `chain` | **날아갑니다** — Hardhat 은 메모리 기반입니다 |
 
-**체인을 재시작하면 배포한 컨트랙트가 사라집니다.** `pnpm chain:deploy:demo` 를 다시 실행하세요.
+**체인을 재시작하면 배포한 컨트랙트가 사라집니다.** `pnpm chain:deploy:local` 을 다시 실행하세요.
 
 > ⚠️ 체인을 갈아끼웠는데 백엔드 DB를 그대로 두면, 인덱서 커서가 새 체인보다 앞서 있어
 > **앞부분 이벤트를 조용히 건너뜁니다.** 체인을 초기화했으면 `indexer_cursors` 도 비우세요.

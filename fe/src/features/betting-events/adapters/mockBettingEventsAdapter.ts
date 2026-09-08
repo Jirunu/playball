@@ -11,6 +11,12 @@ import type {
   BettingEventListQuery,
   BettingEventPage,
   StalePendingEvent,
+  SettleBettingEventRequest,
+  SettleBettingEventResponse,
+} from '@/features/betting-events/model/types'
+import {
+  canSettleBettingEvent,
+  SETTLEMENT_BLOCKED_MESSAGE,
 } from '@/features/betting-events/model/types'
 
 // 실제 응답 모양을 그대로 흉내 낸다.
@@ -27,6 +33,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '57',
     title: '두산 베어스 vs LG 트윈스',
     description: null,
+    aiSummary: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '두산 베어스 승' },
@@ -44,6 +51,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '56',
     title: '삼성 라이온즈 vs KIA 타이거즈',
     description: '우천 시 순연되며 순연되면 이벤트가 취소됩니다.',
+    aiSummary: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '삼성 라이온즈 승' },
@@ -61,6 +69,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '55',
     title: '롯데 자이언츠 vs 한화 이글스',
     description: null,
+    aiSummary: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '롯데 자이언츠 승' },
@@ -78,6 +87,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '54',
     title: 'NC 다이노스 vs KT 위즈',
     description: null,
+    aiSummary: 'NC 다이노스와 KT 위즈의 경기에서 NC 다이노스가 5대 3으로 승리했습니다.',
     category: 'KBO',
     options: [
       { optionIndex: 0, label: 'NC 다이노스 승' },
@@ -96,6 +106,7 @@ const MOCK_EVENTS: BettingEvent[] = [
     id: '53',
     title: '키움 히어로즈 vs SSG 랜더스',
     description: '우천으로 순연되어 취소되었습니다.',
+    aiSummary: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '키움 히어로즈 승' },
@@ -125,8 +136,7 @@ const MOCK_EVENTS: BettingEvent[] = [
  *   chainId 31337 (로컬)          → 실패 가능 + 링크 없이 텍스트
  */
 function mockStalePendingItems(): unknown {
-  const minutesAgo = (minutes: number) =>
-    new Date(Date.now() - minutes * 60_000).toISOString()
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 
   // 서버는 오래된 순으로 준다.
   return {
@@ -173,6 +183,7 @@ function mockStalePendingItems(): unknown {
 
 export class MockBettingEventsAdapter implements BettingEventsAdapter {
   private createdCount = 0
+  private readonly settlementRequests = new Set<string>()
 
   async getAll(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
     await Promise.resolve()
@@ -216,5 +227,30 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
     return parseStalePendingEvents(mockStalePendingItems())
+  }
+
+  async settle(request: SettleBettingEventRequest): Promise<SettleBettingEventResponse> {
+    await Promise.resolve()
+
+    const event = MOCK_EVENTS.find((item) => item.id === request.eventId)
+    if (event === undefined) {
+      throw new ApiError('NOT_FOUND', 404, '확정할 이벤트를 찾을 수 없습니다.')
+    }
+    if (!canSettleBettingEvent(event)) {
+      throw new ApiError('INVALID_REQUEST', 400, SETTLEMENT_BLOCKED_MESSAGE)
+    }
+    if (!event.options.some((option) => option.optionIndex === request.winningOptionIndex)) {
+      throw new ApiError('INVALID_REQUEST', 400, '이벤트에 속한 선택지를 골라 주세요.')
+    }
+    if (this.settlementRequests.has(request.eventId)) {
+      throw new ApiError('CONFLICT', 409, '이 이벤트의 확정 요청은 이미 접수되었습니다.')
+    }
+
+    this.settlementRequests.add(request.eventId)
+    return {
+      chainId: 31337,
+      txHash: `0x${request.eventId.replace(/[^a-f0-9]/gi, '').padStart(64, '0').slice(-64)}`,
+      nonce: String(2000 + this.settlementRequests.size),
+    }
   }
 }

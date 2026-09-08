@@ -1,42 +1,35 @@
-import { Controller, Get, Query } from '@nestjs/common';
+/**
+ * @file betting-events.controller.ts
+ * @description 일반 사용자용 공개 베팅 이벤트 조회 API 컨트롤러.
+ * 인증 없이 전체 이벤트 목록 조회 및 상태별 필터링을 제공한다.
+ */
+
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/auth/public.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { BettingEventsService } from './betting-events.service';
+import { BettingEventDetailDto } from './dto/betting-event-detail.response.dto';
+import { BettingEventIdParamDto } from './dto/betting-event-id.param.dto';
 import { BettingEventsPageDto } from './dto/betting-events-page.response.dto';
 import { ListBettingEventsQueryDto } from './dto/list-betting-events.query.dto';
 
 /**
- * 공개 이벤트 조회 (S15P21A503-179, Slice 1.2.1 · 1.2.2).
- *
- * ## 관리자 컨트롤러와 파일을 나눈 이유
- *
- * 한 파일에 두면 `@UseGuards(AdminGuard)` 가 걸린 클래스와 `@Public()` 이 걸린 클래스가
- * 섞여서 **어느 라우트가 열려 있는지 읽기 어려워진다.** 관리자 API 는 잘못 열리면 바로
- * 사고라서, 파일 이름만 보고도 갈리는 편이 낫다.
- *
- * ## 서비스 메서드는 관리자 목록과 **같은 것**을 쓴다
- *
- * 지금 두 화면이 요구하는 데이터가 같다. 응답을 미리 나누면 쓰는 곳 없는 필드가 생긴다.
- * 갈라질 지점은 나중에 온다 — 관리자는 운영 메타(`txHash` · `createdBy`)를, 사용자는
- * 로그인 사용자 컨텍스트("내가 이미 베팅했는지")를 원하게 된다. 그때 한쪽만 넓힌다.
+ * 일반 사용자용 공개 베팅 이벤트 컨트롤러.
+ * 클래스 단위 @Public() 데코레이터가 적용되어 비인증 또는 만료 토큰 사용자도 정상 조회가 가능하다.
  */
 @ApiTags('betting-events')
-// 전역 프리픽스와 합쳐져 `/api/v1/betting-events` 가 된다. `api_convention.md` §1 이
-// 목록 엔드포인트 이름을 이렇게 정해 뒀다.
 @Controller('betting-events')
-/**
- * **클래스에** 붙인다. 메서드마다 붙이면 라우트를 더할 때 빠뜨릴 수 있는데, 이 컨트롤러는
- * 처음부터 공개 조회 전용이라 클래스 단위가 의도를 정확히 적는다.
- *
- * 붙이면 가드가 `Authorization` 헤더를 **아예 읽지 않는다.** 프론트는 토큰이 있으면 모든
- * 요청에 자동으로 싣기 때문에(`fe/src/app/api/client.ts`) 공개 엔드포인트에도 만료된 토큰이
- * 딸려 올 수 있는데, 거기서 토큰을 검사하면 **만료된 토큰을 가진 사람이 목록조차 못 본다.**
- */
 @Public()
 export class BettingEventsController {
   constructor(private readonly bettingEventsService: BettingEventsService) {}
 
+  /**
+   * 공개 베팅 이벤트 목록 페이지네이션 조회.
+   *
+   * @param query 페이지, 크기 및 상태 필터 조건
+   * @returns 이벤트 페이지네이션 응답 객체
+   */
   @Get()
   @ApiOperation({
     summary: '이벤트 목록 조회 (공개)',
@@ -45,7 +38,7 @@ export class BettingEventsController {
       '`GET /api/v1/admin/betting-events` 와 완전히 같다. ' +
       '`status` 는 저장값이 아니라 조회 시점의 판정값이다 — 화면 마감(`closesAt − ' +
       'CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
-      '참가 가능한 것만 보려면 `?status=OPEN` 을 쓴다(Slice 1.2.2).',
+      '참가 가능한 것만 보려면 `?status=OPEN` 을 쓴다.',
   })
   @ApiEnvelope(BettingEventsPageDto, {
     description: '조회 성공. 최신순, 페이지 정보는 `data` 안에 있다',
@@ -59,5 +52,42 @@ export class BettingEventsController {
     @Query() query: ListBettingEventsQueryDto,
   ): Promise<BettingEventsPageDto> {
     return this.bettingEventsService.listEvents(query);
+  }
+
+  /**
+   * 공개 베팅 이벤트 상세 조회.
+   *
+   * 라우트 순서상 목록(`@Get()`) 뒤에 둔다 — 앞에 두면 `:id` 가 다른 경로까지 삼킨다.
+   *
+   * @param params 이벤트 ID 경로 파라미터
+   * @returns 이벤트 상세 및 선택지별 풀 파생값
+   */
+  @Get(':id')
+  @ApiOperation({
+    summary: '이벤트 상세 조회 (공개)',
+    description:
+      '**로그인 없이 부를 수 있다.** 목록 항목의 필드에 **선택지별 풀 · 풀 비율 · ' +
+      '현재 풀 기준 배당률**을 더해서 돌려준다.\n\n' +
+      '풀은 접수(`QUEUED`)와 확정(`CONFIRMED`) 베팅의 합이라 **확정치가 아니라 추정치**다 — ' +
+      '접수 건 중 일부가 체인에서 거절되면 줄어든다.\n\n' +
+      '⚠️ `oddsBp` 에는 **요청자의 베팅이 반영돼 있지 않다.** 걸면 그 금액이 풀에 들어가 ' +
+      '배당이 내려간다. **금액을 넣었을 때의 예상 수령액은 이 응답으로 계산할 수 없다** — ' +
+      '베팅 창이 쓸 견적은 별도 API 로 낸다.\n\n' +
+      '`status` 는 목록과 같은 조회 시점 판정값이다.',
+  })
+  @ApiEnvelope(BettingEventDetailDto, { description: '조회 성공' })
+  @ApiErrorEnvelope(
+    400,
+    '`id` 가 앞자리 0 이 없는 양의 정수 문자열이 아니다(VALIDATION_FAILED).',
+  )
+  @ApiErrorEnvelope(
+    404,
+    '그 `id` 의 이벤트가 없다(NOT_FOUND). `BIGINT` 범위를 넘는 `id` 도 같은 응답이다 — ' +
+      '가리킬 수 있는 경기가 아예 없다는 결론이 같다.',
+  )
+  getEvent(
+    @Param() params: BettingEventIdParamDto,
+  ): Promise<BettingEventDetailDto> {
+    return this.bettingEventsService.getEvent(params.id);
   }
 }

@@ -1,9 +1,17 @@
+/**
+ * @file replay.cli.ts
+ * @description 인덱서 원장(Raw Log) 기반 프로젝션 재구축 CLI 진입점.
+ * HTTP 서버 없이 독립형 NestJS ApplicationContext로 구동된다.
+ */
+
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ReplayModule } from './replay.module';
 import { ReplayService } from './replay.service';
 
-// HTTP 서버를 띄우지 않는다. createApplicationContext 는 DI 컨테이너만 만든다.
+/**
+ * 인덱서 프로젝션 재생 스크립트 부트스트랩 함수.
+ */
 async function bootstrap(): Promise<void> {
   const logger = new Logger('replay');
   const app = await NestFactory.createApplicationContext(ReplayModule, {

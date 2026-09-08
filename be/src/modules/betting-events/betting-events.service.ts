@@ -1,6 +1,16 @@
+/**
+ * @file betting-events.service.ts
+ * @description 베팅 이벤트 생성 및 조회 비즈니스 로직 서비스.
+ * 메타데이터 해시 생성, Pending 저장소 선반영 후 온체인 트랜잭션 발행, 동적 상태 파생 목록 조회 및 장기 잔류 감지를 수행한다.
+ */
+
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BETTING_EVENT_STATUSES, computeMetadataHash } from '@app/shared';
+import {
+  BET_STATUSES,
+  BETTING_EVENT_STATUSES,
+  computeMetadataHash,
+} from '@app/shared';
 import type { BettingEventStatus } from '@app/shared';
 import {
   ADMIN_TX_PORT,
@@ -9,11 +19,19 @@ import {
   type AdminTxPort,
   type SentTx,
 } from '../../clients/chain/admin-tx.port';
+import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
+import {
+  BASIS_POINT_SCALE,
+  ODDS_UNAVAILABLE,
+  type BettingEventDetailDto,
+  type BettingEventDetailOptionDto,
+} from './dto/betting-event-detail.response.dto';
+import type { ChainTxReceiptDto } from './dto/chain-tx-receipt.response.dto';
 import type {
   BettingEventItemDto,
   BettingEventsPageDto,
@@ -28,30 +46,60 @@ import {
 import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
 import type { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
 
-const [OPEN, CLOSED] = BETTING_EVENT_STATUSES;
+const [OPEN, CLOSED, SETTLED, CANCELLED] = BETTING_EVENT_STATUSES;
+const [, CONFIRMED] = BET_STATUSES;
 
 /**
- * 전송이 **브로드캐스트 전에** 실패한 것이 확실한 사유들.
+ * 풀에 세는 베팅 상태 — **확정(`CONFIRMED`)만** (S15P21A503-181).
  *
- * ethers 는 보내기 전에 `eth_estimateGas` 를 부르고, revert 할 트랜잭션이면 거기서 던진다
- * (`rpc-admin-tx.adapter.ts`). 가스비 부족도 마찬가지로 서명 전에 걸린다.
- * 이 둘은 체인에 아무것도 남지 않았으므로 **대기 줄을 지워야 한다** — 안 지우면 관리자가
- * 같은 내용으로 다시 시도할 때 UNIQUE 에 걸려 409 로 막힌다.
+ * ## 접수(`QUEUED`)를 왜 빼는가
  *
- * 나머지 둘(`NONCE_CONFLICT` · `CHAIN_UNREACHABLE`)은 **갔는지 알 수 없다.** 노드에 닿지
- * 못한 경우 트랜잭션이 이미 전파됐을 수 있어서, 지웠는데 실제로 갔으면 제목·라벨이
- * 영영 사라진다. 그래서 남긴다 — 짝 없는 대기 줄은 장기 잔류 목록에 드러난다.
+ * 티켓 원문은 *"접수와 확정 상태 베팅의 합"* 이었다. **구현 중에 확정만으로 좁혔다.**
+ *
+ * `CONFIRMED` 합은 인덱서가 온체인 로그로 유지하는 값이라 **체인의 풀과 같다.** 반면
+ * `QUEUED` 를 더하면 아직 체인에 없는 돈이 섞여 **온체인 풀과 반드시 달라진다.** 같은 화면에
+ * 온체인 기준 예상 수령액(S15P21A503-317)이 함께 뜨면 사용자가 `내 금액 × oddsBp` 를 계산해
+ * 대조할 수 있고, 그때 두 숫자가 어긋난다. 같은 개념에 정본이 둘이 되는 것이 더 나쁘다.
+ *
+ * 대가는 신선도다. 릴레이어 배치와 블록 시간만큼 풀 반영이 늦다(로컬은 거의 즉시, Sepolia 는
+ * 십수 초~1분). 그러나 **그것이 체인의 실제 상태**이고, 이 배당률은 애초에 약속이 아니라
+ * 마감 시점 풀로 정해지므로(§`oddsBp` 설명) 몇 초 빠른 추정보다 다른 화면과 일치하는 편이 낫다.
+ */
+const POOLED_BET_STATUSES = [CONFIRMED];
+
+/**
+ * 수수료를 뗀 뒤 배당에 쓰이는 몫 — `netPool = floor(totalPool × 95 / 100)`.
+ *
+ * **컨트랙트의 `PredictionMarket._rake()` 와 같은 값이어야 한다.** 정산이 끝난 뒤에는 인덱서가
+ * 이 비율을 몰라도 된다(`EventSettled` 로그가 `rake` 를 실어 준다). 그러나 상세 조회는 정산
+ * 전의 **예상** 배당이라 그 로그가 없어서, 여기서만 비율을 안다.
+ *
+ * 값이 갈라지면 화면에 뜬 배당과 지갑에 들어오는 금액이 어긋난다. 그래서 숫자를 여기서 새로
+ * 정하지 않고 공용 벡터(`packages/test-vectors/payout/settlement.json`)와 대조한다 —
+ * `betting-events.service.spec.ts` 가 그 파일을 읽어 이 계산을 검증한다.
+ */
+const NET_POOL_NUMERATOR = 95n;
+const NET_POOL_DENOMINATOR = 100n;
+
+/**
+ * 트랜잭션이 블록체인 노드 브로드캐스트 전에 로컬에서 확실히 실패하여 대기 행(Pending)을 안전하게 삭제해야 하는 사유 목록.
  */
 const DISCARD_PENDING_ON: ReadonlySet<AdminTxFailure> = new Set([
   'REVERTED',
   'INSUFFICIENT_GAS_FUNDS',
 ]);
 
+/** 온체인 이벤트 번호의 형식. `chainEventId` 를 `BigInt` 로 되돌리기 전에 본다 (S15P21A503-191). */
+const DECIMAL = /^\d+$/;
+
+/**
+ * 베팅 이벤트 관리 서비스.
+ */
 @Injectable()
 export class BettingEventsService {
   private readonly logger = new Logger(BettingEventsService.name);
 
-  /** 화면 마감 = `closesAt` − 이 값(초). 기본값이 없는 필수 환경변수다. */
+  /** 화면 마감 임계 여유 시간 (초 단위: closesAt - closeMarginSeconds). */
   private readonly closeMarginSeconds: number;
 
   constructor(
@@ -65,26 +113,16 @@ export class BettingEventsService {
   }
 
   /**
-   * 관리자 이벤트 생성 (Slice 1.1.1 · 1.1.3).
+   * 관리자 베팅 이벤트를 생성한다.
+   * 메타데이터를 pendingEventMetadata에 먼저 기록한 후 관리자 트랜잭션을 전송한다.
    *
-   * ## 순서가 설계다 — 대기 줄이 **전송보다 먼저**다
-   *
-   * ```
-   * ① 해시 계산 → ② 대기 줄 INSERT → ③ 트랜잭션 전송 → ④ 즉시 응답
-   *                                     ⋯ 채굴 ⋯
-   *                        ⑤ 인덱서가 로그의 metadataHash 로 ②를 찾아 결합
-   * ```
-   *
-   * 반대 순서(전송 후 INSERT)면 **전송 성공 직후 서버가 죽었을 때 제목·라벨이 사라진다** —
-   * 그 시점에 메모리에만 있기 때문이다. 체인에는 이벤트가 남는데 DB 에는 흔적이 없어서
-   * 장기 잔류 목록에조차 안 뜨고, 해시가 맞아야 결합되므로 손으로 복구하기도 어렵다.
-   *
-   * 지금 순서면 최악이 "짝 없는 대기 줄 한 줄" 이고, 그것은 화면에 드러난다.
-   *
-   * ## 응답에 이벤트 번호가 없다
-   *
-   * 번호는 채굴 시점에 정해지고(`eventId = ++_eventCount`) 전송 클라이언트는 `tx.wait()` 를
-   * 부르지 않는다(S15P21A503-153). 기다리면 관리자가 그만큼 멈춰 있게 된다.
+   * @param userId 생성 요청한 관리자 사용자 ID
+   * @param request 이벤트 생성 요청 DTO
+   * @returns 온체인 트랜잭션 전송 결과 (체인 ID, 트랜잭션 해시, 논스)
+   * @throws {AppException} 400 입력값 불일치 (시각/베팅액 제약 위반)
+   * @throws {AppException} 409 동일 메타데이터 해시 중복
+   * @throws {AppException} 422 온체인 Revert 거절
+   * @throws {AppException} 502 체인 전송 실패
    */
   async createEvent(
     userId: string,
@@ -97,11 +135,8 @@ export class BettingEventsService {
 
     assertConsistent({ startsAt, closesAt, minBet, maxBet });
 
-    // 해시는 **공유 패키지 하나로만** 계산한다. 인덱서가 같은 함수로 재계산해 온체인
-    // 커밋값과 대조하므로(S15P21A503-178), 구현이 둘이 되면 그 대조가 성립하지 않는다.
     const metadataHash = computeMetadataHash({
       title: request.title,
-      // 생성 폼에 입력칸이 없다. 해시 함수가 null 을 빈 문자열로 정규화한다.
       description: null,
       labels: request.labels,
       startsAt,
@@ -113,22 +148,16 @@ export class BettingEventsService {
       const sent = await this.adminTx.createEvent({
         metadataHash,
         closesAt,
-        // 로그에 실려 인덱서가 betting_options 를 그만큼 만든다. 대기 줄의 라벨 개수와
-        // 같아야 하며, 다르면 인덱서가 그 이벤트를 건너뛴다.
         optionCount: request.labels.length,
         minAmount: minBet,
         maxAmount: maxBet,
       });
 
-      // 전송이 성공한 시점에 이벤트 생성은 이미 성사됐다. 해시 기록은 그 뒤에 붙는
-      // 추적 정보라 응답을 막지 않는다 — {@link recordSentTx} 가 실패를 삼킨다.
       await this.recordSentTx(metadataHash, sent);
 
       return {
         chainId: sent.chainId,
         txHash: sent.txHash,
-        // 프론트 파서가 문자열로 검증한다. 인터셉터에 기대지 않고 여기서 바꾼다 —
-        // 기대면 Swagger 문서(DTO 타입)와 실제 응답이 갈라진다.
         nonce: sent.nonce.toString(),
       };
     } catch (cause) {
@@ -137,22 +166,11 @@ export class BettingEventsService {
   }
 
   /**
-   * 이벤트 목록 (Slice 1.1.3 · S15P21A503-285).
+   * 이벤트 목록을 페이지네이션 및 상태 필터링하여 조회한다.
+   * 마감 임계 시각(closesAt - closeMarginSeconds)을 기준으로 조회 시점에 OPEN/CLOSED 상태를 동적 파생한다.
    *
-   * ## 상태를 저장값 그대로 내보내지 않는다
-   *
-   * `OPEN → CLOSED` 전이의 주인은 마감 잡(`relayer.service.ts` 의 `closeExpiredEvents`)인데,
-   * 그 잡은 `RELAYER_POLL_MS` 주기로만 돈다. 화면 마감이 지나고 다음 틱까지 DB 는 여전히
-   * `OPEN` 이라, 그 창에 목록을 부르면 **이미 참가할 수 없는 이벤트가 "참가 가능" 으로 보인다.**
-   * 사용자는 베팅을 걸고 그 베팅은 거절된다.
-   *
-   * 읽는 시점에 한 번 더 판정해 그 창을 닫는다. **DB 는 쓰지 않는다** — 잡은 상태 변경 외에
-   * 잔여 베팅 강제 제출까지 하므로 주인 자리를 뺏으면 안 된다. 여기서는 같은 결론을 앞당길 뿐이다.
-   *
-   * ## 필터도 같은 판정으로 건다
-   *
-   * 필터를 저장된 `status` 로만 걸면 `?status=OPEN` 으로 조회했는데 응답 항목이 `CLOSED` 로
-   * 나오는 모순이 생긴다. 하필 마감 직전이 사람이 가장 많이 새로고침하는 구간이다.
+   * @param query 페이지네이션 및 필터 조건 DTO
+   * @returns 이벤트 목록 및 페이지 메타데이터
    */
   async listEvents(
     query: ListBettingEventsQueryDto,
@@ -160,8 +178,6 @@ export class BettingEventsService {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
 
-    // 마감 잡과 **같은 식**으로 임계를 잡는다(`closesAt <= now + margin`). 다르게 쓰면
-    // 두 곳의 판정이 갈려서, 목록은 CLOSED 라는데 잡은 아직 안 닫는 상태가 생긴다.
     const closingThreshold = new Date(
       Date.now() + this.closeMarginSeconds * 1000,
     );
@@ -171,7 +187,6 @@ export class BettingEventsService {
       this.prisma.bettingEvent.count({ where }),
       this.prisma.bettingEvent.findMany({
         where,
-        // 정렬은 최신순 고정이다(`api_convention.md` §7). `@@index([createdAt])` 가 받친다.
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * size,
         take: size,
@@ -199,17 +214,270 @@ export class BettingEventsService {
       page,
       size,
       totalElements,
-      // 0건이면 0이다. 1로 두면 화면이 "1페이지 중 1페이지" 라면서 목록은 비어 있게 된다.
       totalPages: Math.ceil(totalElements / size),
     };
   }
 
   /**
-   * 목록 행 하나를 응답 항목으로 바꾼다.
+   * 이벤트 상세를 선택지별 풀·풀 비율·예상 배당률과 함께 조회한다 (S15P21A503-181).
    *
-   * `id` · `minBet` · `maxBet` 을 **여기서** 문자열로 바꾼다. `ResponseInterceptor` 의 bigint
-   * 변환에 기대면 Swagger 문서(DTO 타입)와 실제 응답이 갈라진다 — `createEvent` 의 `nonce` 가
-   * 같은 이유로 이미 그렇게 돼 있다.
+   * 상태 판정은 목록과 같다 — 화면 마감이 지난 `OPEN` 은 `CLOSED` 로 나온다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @returns 이벤트 상세 및 선택지별 풀 파생값
+   * @throws {AppException} 404 그 ID 의 이벤트가 없음
+   */
+  async getEvent(rawId: string): Promise<BettingEventDetailDto> {
+    const id = BigInt(rawId);
+
+    // 컬럼이 담을 수 없는 값은 **가리킬 수 있는 경기가 아예 없다.** 조회에 그대로 넣으면
+    // 드라이버가 던져 500 이 된다(-277 이 충전 건 조회에서 겪은 자리와 같다).
+    // 형식은 정수라 400 이 아니라, 조회 실패와 같은 결론인 404 로 답한다.
+    if (id > MAX_BIGINT) throw eventNotFound();
+
+    const row = await this.prisma.bettingEvent.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        category: true,
+        status: true,
+        startsAt: true,
+        closesAt: true,
+        minBet: true,
+        maxBet: true,
+        createdAt: true,
+        options: {
+          select: { optionIndex: true, label: true },
+          orderBy: { optionIndex: 'asc' },
+        },
+      },
+    });
+
+    if (row === null) throw eventNotFound();
+
+    const sums = await this.prisma.bet.groupBy({
+      by: ['optionIndex'],
+      where: { eventId: id, status: { in: POOLED_BET_STATUSES } },
+      _sum: { amount: true },
+    });
+    const poolByOption = new Map(
+      sums.map((sum) => [sum.optionIndex, sum._sum.amount ?? 0n]),
+    );
+
+    // **이벤트에 선언된 선택지만 더한다.** 그래야 `totalPool` 이 화면에 보이는 `pool` 들의
+    // 합과 같다. 집계 결과를 통째로 더하면 둘이 어긋날 여지가 생긴다.
+    const options = row.options.map((option) => ({
+      ...option,
+      pool: poolByOption.get(option.optionIndex) ?? 0n,
+    }));
+    const totalPool = options.reduce((sum, option) => sum + option.pool, 0n);
+    const netPool = (totalPool * NET_POOL_NUMERATOR) / NET_POOL_DENOMINATOR;
+
+    const closingThreshold = new Date(
+      Date.now() + this.closeMarginSeconds * 1000,
+    );
+    const displayClosesAt = new Date(
+      row.closesAt.getTime() - this.closeMarginSeconds * 1000,
+    );
+
+    return {
+      id: row.id.toString(),
+      title: row.title,
+      description: row.description,
+      category: row.category,
+      options: options.map((option) =>
+        toDetailOption(option, totalPool, netPool),
+      ),
+      status: deriveStatus(row.status, row.closesAt, closingThreshold),
+      startsAt: row.startsAt.toISOString(),
+      closesAt: row.closesAt.toISOString(),
+      displayClosesAt: displayClosesAt.toISOString(),
+      minBet: row.minBet.toString(),
+      maxBet: row.maxBet.toString(),
+      totalPool: totalPool.toString(),
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  /**
+   * 이벤트 결과를 승리 선택지로 확정 요청한다 (S15P21A503-191).
+   *
+   * **DB 를 바꾸지 않는다.** 여기서 하는 일은 온체인 트랜잭션을 보내고 접수증을 돌려주는
+   * 것까지다. `status` 를 `SETTLED` 로 바꾸고 배당을 산출하는 것은 `EventSettled` 로그를
+   * 받은 인덱서(`be/src/indexer/handlers/settle.ts`)뿐이다 — 여기서 같이 하면 같은 사실에
+   * 정본이 둘이 된다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @param winningOptionIndex 승리 선택지 번호
+   * @returns 온체인 트랜잭션 접수증
+   * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
+   * @throws {AppException} 409 EVENT_ALREADY_FINALIZED 이미 정산·취소됨
+   * @throws {AppException} 409 EVENT_NOT_CLOSED 온체인 마감 전
+   * @throws {AppException} 422 EVENT_INVALID_OPTION 그 이벤트에 없는 선택지 번호
+   * @throws {AppException} 409 EVENT_CHAIN_REJECTED 체인이 거절 (S15P21A503-196 에서 422 → 409)
+   * @throws {AppException} 502 CHAIN_SEND_FAILED 체인에 보내지 못함
+   */
+  async settleEvent(
+    rawId: string,
+    winningOptionIndex: number,
+  ): Promise<ChainTxReceiptDto> {
+    const event = await this.loadFinalizable(rawId);
+
+    // **화면 마감이 아니라 온체인 마감이 기준이다.** 컨트랙트가 보는 값이 `closesAt` 이라
+    // (`PredictionMarket.settle` 의 `EventNotClosed`), 여유 구간을 뺀 값으로 판정하면
+    // 여기는 통과시키고 체인이 되돌리는 구간이 생긴다.
+    if (event.closesAt.getTime() > Date.now()) {
+      throw new AppException(
+        ERROR_CODES.EVENT_NOT_CLOSED,
+        HttpStatus.CONFLICT,
+        '아직 마감되지 않은 경기입니다.',
+      );
+    }
+
+    // 상한은 이벤트마다 달라 DTO 가 볼 수 없다. 선언된 선택지에 그 번호가 실제로 있는지 본다.
+    const declared = event.options.some(
+      (option) => option.optionIndex === winningOptionIndex,
+    );
+    if (!declared) {
+      throw new AppException(
+        ERROR_CODES.EVENT_INVALID_OPTION,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        '그 경기에 없는 선택지입니다.',
+      );
+    }
+
+    return this.sendFinalization(
+      () => this.adminTx.settle(BigInt(event.chainEventId), winningOptionIndex),
+      '체인이 확정 요청을 거절했습니다.',
+    );
+  }
+
+  /**
+   * 이벤트를 취소 요청한다 (S15P21A503-191).
+   *
+   * **마감 여부를 보지 않는다.** 컨트랙트의 `cancel` 도 보지 않는다 — 경기 연기·우천 취소는
+   * 마감 전에 결정되는 일이라, 마감 후로 제한하면 정작 그 상황에서 할 수 있는 일이 없어진다.
+   *
+   * 아직 체인에 못 간 `QUEUED` 베팅은 릴레이어가 그대로 보내고 컨트랙트가
+   * `EVENT_NOT_OPEN` 으로 거절하며, 그 `BetRejected` 로그를 받은 인덱서가 선반영 차감을
+   * 되돌린다. 확정된 베팅의 원금 환불은 수령(`claimFor`) 경로이고 아직 열려 있지 않다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @returns 온체인 트랜잭션 접수증
+   * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
+   * @throws {AppException} 409 EVENT_ALREADY_FINALIZED 이미 정산·취소됨
+   * @throws {AppException} 409 EVENT_CHAIN_REJECTED 체인이 거절 (S15P21A503-196 에서 422 → 409)
+   * @throws {AppException} 502 CHAIN_SEND_FAILED 체인에 보내지 못함
+   */
+  async cancelEvent(rawId: string): Promise<ChainTxReceiptDto> {
+    const event = await this.loadFinalizable(rawId);
+
+    return this.sendFinalization(
+      () => this.adminTx.cancel(BigInt(event.chainEventId)),
+      '체인이 취소 요청을 거절했습니다.',
+    );
+  }
+
+  /**
+   * 확정·취소 대상 이벤트를 읽고 두 경로가 공유하는 사전 검사를 수행한다 (S15P21A503-191).
+   *
+   * 사전 검사는 컨트랙트가 어차피 되돌릴 것을 미리 걸러 주는 것이지 판정 주체를 옮기는 것이
+   * 아니다. 체인까지 갔다 오면 가스를 태우고, 관리자에게 남는 답은 어느 경우든
+   * `EVENT_CHAIN_REJECTED` 하나로 뭉뚱그려진다.
+   *
+   * ## `chainEventId` 가 십진수인지 왜 검사하나
+   *
+   * 컨트랙트 호출에는 `bigint` 가 필요해서 이 값을 되돌려야 한다. **인덱서가 만든 줄은
+   * 항상 십진수다** — RPC 어댑터가 로그 인자를 정규화할 때 `uint256` 을
+   * `bigint.toString()` 으로 넣는다(`rpc-chain.adapter.ts`).
+   *
+   * 그런데 이 표는 인덱서만 쓰는 것이 아니다. **로컬 시드가 `seed-1` 같은 값을 직접
+   * 넣는다**(`be/prisma/seed.ts`). 컬럼도 `opaqueId` 도 형식을 강제하지 않아서, 검사가
+   * 없으면 `BigInt('seed-1')` 이 던져 **500 으로 나간다** — 실제로 그렇게 났고
+   * (S15P21A503-191 수동 확인) 이 검사가 그 자리를 막는다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열
+   * @returns 온체인 ID · 마감 시각 · 선언된 선택지 번호들
+   * @throws {AppException} 404 NOT_FOUND · 409 EVENT_ALREADY_FINALIZED · 409 EVENT_NOT_ON_CHAIN
+   */
+  private async loadFinalizable(rawId: string): Promise<{
+    chainEventId: string;
+    closesAt: Date;
+    options: { optionIndex: number }[];
+  }> {
+    const id = BigInt(rawId);
+
+    // 컬럼이 담을 수 없는 값은 가리킬 수 있는 경기가 아예 없다. 상세 조회와 같은 판단이다.
+    if (id > MAX_BIGINT) throw eventNotFound();
+
+    const row = await this.prisma.bettingEvent.findUnique({
+      where: { id },
+      select: {
+        chainEventId: true,
+        status: true,
+        closesAt: true,
+        options: { select: { optionIndex: true } },
+      },
+    });
+
+    if (row === null) throw eventNotFound();
+
+    if (row.status === SETTLED || row.status === CANCELLED) {
+      throw new AppException(
+        ERROR_CODES.EVENT_ALREADY_FINALIZED,
+        HttpStatus.CONFLICT,
+        '이미 종결된 경기입니다.',
+      );
+    }
+
+    if (!DECIMAL.test(row.chainEventId)) {
+      throw new AppException(
+        ERROR_CODES.EVENT_NOT_ON_CHAIN,
+        HttpStatus.CONFLICT,
+        '체인에 등록되지 않은 경기입니다.',
+        { chainEventId: row.chainEventId },
+      );
+    }
+
+    return row;
+  }
+
+  /**
+   * 확정·취소 트랜잭션을 보내고 접수증으로 옮긴다 (S15P21A503-191).
+   *
+   * **이 함수에 DB 쓰기가 없다는 것이 이 티켓의 설계다.** 생성 경로가 대기 줄을 만드는 것은
+   * 제목·라벨을 체인이 들고 가지 않아서인데, 확정·취소는 로그가 필요한 값을 전부 싣고 온다.
+   *
+   * @param send 실제 전송을 수행하는 포트 호출
+   * @param rejectedMessage 체인이 되돌렸을 때 관리자에게 보일 문구
+   * @returns 온체인 트랜잭션 접수증
+   */
+  private async sendFinalization(
+    send: () => Promise<SentTx>,
+    rejectedMessage: string,
+  ): Promise<ChainTxReceiptDto> {
+    try {
+      const sent = await send();
+      return {
+        chainId: sent.chainId,
+        txHash: sent.txHash,
+        nonce: sent.nonce.toString(),
+      };
+    } catch (cause) {
+      // 확정·취소는 409 다 — 값 검사를 먼저 하므로 여기까지 오는 되돌림은 리소스 상태
+      // (이미 종결됨·마감 전)뿐이고, 관리자가 할 일은 목록 새로고침 하나다.
+      throw toChainError(cause, rejectedMessage, HttpStatus.CONFLICT);
+    }
+  }
+
+  /**
+   * DB 조회 행 객체를 API 응답 DTO 규격으로 변환한다.
+   *
+   * @param row DB 이벤트 레코드
+   * @param closingThreshold 마감 판정 기준 시각
+   * @returns 변환된 단일 이벤트 항목 DTO
    */
   private toItem(
     row: {
@@ -251,20 +519,10 @@ export class BettingEventsService {
   }
 
   /**
-   * 장기 잔류 대기 건 — 결합되지 못한 대기 줄.
+   * 온체인 인덱서와 결합되지 못한 채 장기 잔류 중인 대기 이벤트 목록을 조회한다.
    *
-   * ```
-   * 장기 잔류 = 대기 줄은 있는데 betting_events 에 짝이 없다  (+ createdAt 임계)
-   * ```
-   *
-   * `consumedAt` 같은 컬럼이 필요 없다. 인덱서가 **결합 후에도 대기 줄을 지우지 않기**
-   * 때문에 이 판정이 파생으로 나온다(S15P21A503-178).
-   *
-   * ## 왜 조인이 아니라 쿼리 두 번인가
-   *
-   * `pending_event_metadata` 와 `betting_events` 사이에 FK 관계가 없어서 Prisma 의
-   * `none:` 필터를 쓸 수 없다. raw SQL 로 LEFT JOIN 을 쓰면 타입이 사라지고, 이 목록은
-   * **정상 운영이면 비어 있어야 하는 목록**이라 규모를 걱정할 자리가 아니다.
+   * @param staleMinutes 지연 판단 기준 시간 (분)
+   * @returns 미체결 잔류 대기 이벤트 목록
    */
   async listStalePending(
     staleMinutes: number = DEFAULT_STALE_MINUTES,
@@ -285,7 +543,6 @@ export class BettingEventsService {
       },
     });
 
-    // 빈 배열이면 `in: []` 가 빈 결과를 내므로 분기가 필요 없다.
     const joined = await this.prisma.bettingEvent.findMany({
       where: { metadataHash: { in: pendings.map((row) => row.metadataHash) } },
       select: { metadataHash: true },
@@ -301,8 +558,6 @@ export class BettingEventsService {
           category: row.category,
           startsAt: row.startsAt.toISOString(),
           createdAt: row.createdAt.toISOString(),
-          // null 을 생략하지 않는다 — "기록되지 않음" 과 "필드가 없음" 은 화면에서
-          // 다르게 보여야 한다.
           chainId: row.chainId,
           txHash: row.txHash,
         })),
@@ -310,11 +565,12 @@ export class BettingEventsService {
   }
 
   /**
-   * 대기 줄을 넣는다. 중복 판정은 **DB UNIQUE 가 한다** — 미리 조회하면 그 사이에 같은
-   * 요청이 또 들어올 수 있어 경합을 막지 못하고, 정상 경로에 쿼리만 하나 는다.
+   * 메타데이터를 pendingEventMetadata 테이블에 사전 저장한다.
    *
-   * `chainEventId` 를 채우지 않는다. 이 시점에 온체인 번호를 알 방법이 없어서 결합 키를
-   * `metadataHash` 로 옮겼고, 그 컬럼은 S15P21A503-264 가 지울 때까지만 남아 있다.
+   * @param userId 생성자 사용자 ID
+   * @param request 이벤트 생성 요청 DTO
+   * @param metadataHash 계산된 메타데이터 해시
+   * @param startsAt 경기 시작 일시
    */
   private async savePending(
     userId: string,
@@ -329,9 +585,6 @@ export class BettingEventsService {
           category: request.category,
           title: request.title,
           description: null,
-          // **JSON 배열 문자열**로 저장한다. 읽는 쪽이 이 형식을 고정했다
-          // (S15P21A503-178). 다른 형식이면 예외가 아니라 조용히 결합이 안 되고,
-          // 대기 줄이 장기 잔류로 남는 것이 유일한 신호다.
           labels: JSON.stringify(request.labels),
           startsAt,
           createdBy: BigInt(userId),
@@ -342,8 +595,6 @@ export class BettingEventsService {
         cause instanceof Prisma.PrismaClientKnownRequestError &&
         cause.code === 'P2002'
       ) {
-        // 해시가 제목+설명+라벨+startsAt 를 덮으므로 "완전히 같은 이벤트" 라는 뜻이다.
-        // 이미 만들어졌거나, 앞선 시도가 결합되지 못한 채 남아 있다(장기 잔류 목록).
         throw new AppException(
           ERROR_CODES.EVENT_METADATA_DUPLICATED,
           HttpStatus.CONFLICT,
@@ -355,22 +606,11 @@ export class BettingEventsService {
   }
 
   /**
-   * 전송한 트랜잭션의 해시를 대기 줄에 남긴다 (S15P21A503-271).
+   * 전송된 트랜잭션 정보(chainId, txHash)를 대기 행에 기록한다.
+   * 전송 자체는 이미 완료된 상태이므로 DB 기록 실패는 예외를 던지지 않고 경고 로그만 남긴다.
    *
-   * 결합되지 못한 대기 줄을 보고 **원인을 가르려면** 체인에 물어봐야 하는데, 그러려면
-   * 해시가 있어야 한다. 응답으로만 내려주면 관리자가 화면을 새로고침하는 순간 사라진다.
-   *
-   * ## 실패를 삼킨다
-   *
-   * 이것은 DB 쿼리이고, 여기서 실패한다는 것은 커넥션·타임아웃 같은 **DB 사정**이라는
-   * 뜻이다(체인과 무관하다). 그런데 이 시점에 트랜잭션은 **이미 체인에 나갔다.**
-   *
-   * - 에러로 응답하면 **실제로 만들어진 이벤트를 실패로 보고**하게 되어 관리자가 다시 만든다
-   * - 트랜잭션으로 묶어 되돌리면 되돌아가는 것은 DB 뿐이라 대기 줄까지 사라진다. 체인에는
-   *   이벤트가 있는데 DB 에 흔적이 없는 상태가 가장 나쁘다(S15P21A503-177 의 "크래시 창")
-   *
-   * 삼켰을 때 남는 것은 **해시가 빈 대기 줄 한 줄**이고, 그것은 이 티켓 이전과 같은 상태다.
-   * 기능에는 영향이 없다 — 인덱서는 `metadataHash` 로 결합하고, 제목·라벨은 이미 저장돼 있다.
+   * @param metadataHash 대상 이벤트의 메타데이터 해시
+   * @param sent 전송 완료된 트랜잭션 정보
    */
   private async recordSentTx(
     metadataHash: string,
@@ -390,17 +630,23 @@ export class BettingEventsService {
   }
 
   /**
-   * 전송 실패를 응답으로 옮긴다. 사유에 따라 대기 줄을 지울지도 여기서 정한다
-   * ({@link DISCARD_PENDING_ON}).
+   * 생성 트랜잭션 전송 에러를 처리한다 — 대기 줄을 정리하고 비즈니스 예외로 옮긴다.
+   *
+   * 대기 줄 정리는 **생성 경로에만 있다.** 확정·취소는 대기 줄을 만들지 않으므로
+   * 매핑 규칙만 `toChainError` 로 공유한다 (S15P21A503-191).
+   *
+   * @param cause 원본 발생 에러
+   * @param metadataHash 대상 이벤트의 메타데이터 해시
+   * @returns 변환된 AppException 또는 원본 에러
    */
   private async toSendError(
     cause: unknown,
     metadataHash: string,
   ): Promise<unknown> {
-    if (!(cause instanceof AdminTxError)) return cause;
-
-    if (DISCARD_PENDING_ON.has(cause.failure)) {
-      // 삭제 실패가 원래 오류를 덮지 않게 한다. 못 지워도 장기 잔류로 드러날 뿐이다.
+    if (
+      cause instanceof AdminTxError &&
+      DISCARD_PENDING_ON.has(cause.failure)
+    ) {
       await this.prisma.pendingEventMetadata
         .delete({ where: { metadataHash } })
         .catch((error: unknown) => {
@@ -410,31 +656,72 @@ export class BettingEventsService {
         });
     }
 
-    // revert 는 대부분 우리 검증이 놓친 입력 오류다. 4xx 로 내려야 예외 필터가 message 를
-    // 지우지 않아(5xx 는 내부 정보 보호로 마스킹한다) 관리자가 사유를 볼 수 있다.
-    if (cause.failure === 'REVERTED') {
-      return new AppException(
-        ERROR_CODES.EVENT_CHAIN_REJECTED,
-        HttpStatus.UNPROCESSABLE_ENTITY,
-        '체인이 생성 요청을 거절했습니다. 마감 시각과 베팅 범위를 확인해 주세요.',
-        { failure: cause.failure, detail: cause.detail },
-      );
-    }
-
-    return new AppException(
-      ERROR_CODES.CHAIN_SEND_FAILED,
-      HttpStatus.BAD_GATEWAY,
-      '체인에 요청을 보내지 못했습니다.',
-      { failure: cause.failure },
+    // 생성만 422 다 — 되돌림의 원인이 우리가 검증하지 못한 **입력 오류**이고,
+    // 관리자가 마감 시각·베팅 범위를 고쳐 다시 시도할 수 있다 (S15P21A503-177).
+    return toChainError(
+      cause,
+      '체인이 생성 요청을 거절했습니다. 마감 시각과 베팅 범위를 확인해 주세요.',
+      HttpStatus.UNPROCESSABLE_ENTITY,
     );
   }
 }
 
 /**
- * 저장된 상태 + 시각 → 표시 상태.
+ * 관리자 트랜잭션 실패를 HTTP 응답으로 옮긴다. 생성·확정·취소가 공유하는 규칙이다.
  *
- * `SETTLED` · `CANCELLED` 는 손대지 않는다. 그 둘은 시각이 아니라 **체인 로그**가 정하는 값이라
- * 마감이 아무리 지나도 뒤집히지 않는다. `CLOSED` 도 이미 결론이라 다시 볼 필요가 없다.
+ * **되돌림(`REVERTED`)만 4xx 다.** 체인이 요청을 읽고 거절했으므로 고쳐서 다시 시도할 수 있다.
+ * 나머지(노드 불통·가스 부족·논스 충돌)는 갔는지조차 알 수 없어 5xx 로 답한다.
+ *
+ * ## 되돌림의 상태 코드가 경로마다 다르다 (S15P21A503-196 에서 정정)
+ *
+ * `api_convention` §2 는 **리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422** 로
+ * 나눈다. 세 경로의 되돌림은 성격이 다르다.
+ *
+ * | 경로 | 되돌리는 이유 | 코드 |
+ * |---|---|---|
+ * | 생성 | 마감 시각·선택지 개수·베팅 범위 등 **입력 오류**. ethers 가 `eth_estimateGas` 에서 던진다 | 422 |
+ * | 확정·취소 | 이미 종결됨·마감 전 등 **리소스 상태**. 값 검사(`EVENT_INVALID_OPTION`)는 서버가 먼저 한다 | 409 |
+ *
+ * 원래 셋 다 422 였다. 확정·취소에서 되돌아오는 것은 관리자가 고칠 값이 없고 **목록을
+ * 새로고침하면 되는 경우**뿐이라, 422 는 *"보낸 값을 고쳐라"* 는 틀린 신호를 준다.
+ * 수령(S15P21A503-196)이 같은 성격의 `CLAIM_CHAIN_REJECTED` 를 409 로 두면서 드러났다.
+ *
+ * @param cause 원본 발생 에러. `AdminTxError` 가 아니면 그대로 돌려준다
+ * @param rejectedMessage 되돌림일 때 보일 문구. 경로마다 다르다
+ * @param rejectedStatus 되돌림일 때의 상태 코드. 위 표를 따른다
+ * @returns 변환된 AppException 또는 원본 에러
+ */
+function toChainError(
+  cause: unknown,
+  rejectedMessage: string,
+  rejectedStatus: HttpStatus,
+): unknown {
+  if (!(cause instanceof AdminTxError)) return cause;
+
+  if (cause.failure === 'REVERTED') {
+    return new AppException(
+      ERROR_CODES.EVENT_CHAIN_REJECTED,
+      rejectedStatus,
+      rejectedMessage,
+      { failure: cause.failure, detail: cause.detail },
+    );
+  }
+
+  return new AppException(
+    ERROR_CODES.CHAIN_SEND_FAILED,
+    HttpStatus.BAD_GATEWAY,
+    '체인에 요청을 보내지 못했습니다.',
+    { failure: cause.failure },
+  );
+}
+
+/**
+ * 저장된 상태와 마감 시각을 비교하여 노출용 파생 상태를 계산한다.
+ *
+ * @param stored DB에 저장된 상태 문자열
+ * @param closesAt 온체인 마감 일시
+ * @param closingThreshold 마감 임계 기준 일시
+ * @returns 최종 결정된 베팅 이벤트 상태
  */
 function deriveStatus(
   stored: string,
@@ -444,16 +731,69 @@ function deriveStatus(
   if (stored === OPEN && closesAt.getTime() <= closingThreshold.getTime()) {
     return CLOSED;
   }
-  // DB 는 VarChar 라 CHECK 제약이 없다. 인덱서와 마감 잡만 이 컬럼을 쓰고 둘 다 공유 상수를
-  // 거치므로, 여기서 다시 검사하지 않고 그대로 통과시킨다.
   return stored as BettingEventStatus;
 }
 
 /**
- * 상태 필터를 **파생 기준**으로 만든다.
+ * 선택지 하나의 풀 파생값(금액·비율·예상 배당률)을 계산한다 (S15P21A503-181).
  *
- * 저장된 `status` 로만 걸면 `?status=OPEN` 의 결과에 `CLOSED` 항목이 섞인다 — 화면 마감은
- * 지났는데 마감 잡이 아직 안 돈 행이다. 표시와 필터가 어긋나면 사용자는 목록을 믿지 못한다.
+ * @param option 선택지와 그 선택지에 걸린 금액
+ * @param totalPool 이벤트 전체 풀
+ * @param netPool 수수료를 뗀 뒤 배당에 쓰이는 몫
+ * @returns 상세 응답의 선택지 항목
+ */
+function toDetailOption(
+  option: { optionIndex: number; label: string; pool: bigint },
+  totalPool: bigint,
+  netPool: bigint,
+): BettingEventDetailOptionDto {
+  return {
+    optionIndex: option.optionIndex,
+    label: option.label,
+    pool: option.pool.toString(),
+    poolShareBp:
+      totalPool === 0n
+        ? 0
+        : Number((option.pool * BASIS_POINT_SCALE) / totalPool),
+    oddsBp: deriveOddsBp(option.pool, netPool),
+  };
+}
+
+/**
+ * 예상 배당률을 기준점 정수로 계산한다. 산정할 수 없으면 센티널을 돌려준다.
+ *
+ * **곱셈을 먼저 하고 나눗셈은 마지막 한 번만 한다.** 컨트랙트의 배당 산식과 같은 규칙이다 —
+ * 비율을 먼저 내리면 대부분의 배분에서 0 이 된다.
+ *
+ * @param pool 그 선택지에 걸린 금액
+ * @param netPool 수수료를 뗀 뒤 배당에 쓰이는 몫
+ * @returns 기준점 정수 문자열, 또는 산정 불가를 뜻하는 `ODDS_UNAVAILABLE`
+ */
+function deriveOddsBp(pool: bigint, netPool: bigint): string {
+  // 두 경우 모두 "지금 걸었을 때 산정할 배당이 없다" 로 같은 답이다.
+  // ① 아무도 이 선택지에 걸지 않았다 — 나눌 수가 없다
+  // ② 풀이 너무 작아 수수료를 떼고 나면 나눠줄 것이 남지 않는다
+  //    (컨트랙트도 이 경우를 `NothingToClaim` 으로 되돌린다)
+  if (pool === 0n || netPool === 0n) return ODDS_UNAVAILABLE;
+
+  return ((netPool * BASIS_POINT_SCALE) / pool).toString();
+}
+
+/** 그 ID 의 이벤트가 없다. 범위를 넘은 ID 도 같은 결론이라 같은 응답을 준다. */
+function eventNotFound(): AppException {
+  return new AppException(
+    ERROR_CODES.NOT_FOUND,
+    HttpStatus.NOT_FOUND,
+    '경기를 찾을 수 없습니다.',
+  );
+}
+
+/**
+ * 동적 상태 파생 기준에 부합하도록 Prisma Where 조건을 구성한다.
+ *
+ * @param status 필터링할 이벤트 상태
+ * @param closingThreshold 마감 임계 기준 일시
+ * @returns Prisma BettingEventWhereInput 필터 객체
  */
 function buildStatusFilter(
   status: BettingEventStatus | undefined,
@@ -478,11 +818,10 @@ function buildStatusFilter(
 }
 
 /**
- * 필드 **사이의** 규칙. DTO 가 아니라 여기 있는 이유는 `create-betting-event.request.dto.ts`
- * 머리말에 적었다 — 날짜 비교 데코레이터는 기준 시각이 클래스 로드 시점에 굳는다.
+ * 이벤트 생성 입력값 간의 시간 및 금액 정합성을 검증한다.
  *
- * 실패 모양을 `ValidationPipe` 와 맞춘다(`bootstrap.ts` 의 `exceptionFactory`). 클라이언트가
- * 두 종류의 검증 실패를 다르게 다룰 이유가 없다.
+ * @param values 검증할 시각 및 베팅 금액 객체
+ * @throws {AppException} 400 정합성 검증 실패 시 상세 오류 내역 포함
  */
 function assertConsistent(values: {
   startsAt: Date;
@@ -492,8 +831,6 @@ function assertConsistent(values: {
 }): void {
   const details: { field: string; reasons: string[] }[] = [];
 
-  // 컨트랙트가 `closesAt <= block.timestamp` 를 revert 한다. 여기서 막으면 가스를 쓰지
-  // 않고, 관리자가 사유를 필드 단위로 본다.
   if (values.closesAt.getTime() <= Date.now()) {
     details.push({
       field: 'closesAt',
@@ -501,9 +838,6 @@ function assertConsistent(values: {
     });
   }
 
-  // 마감이 경기 시작보다 **앞**이어야 한다. 반대로 넣으면 경기가 시작된 뒤에도 베팅이
-  // 열려 있는데, 컨트랙트는 startsAt 을 모르고 DB 도 두 timestamp 로만 보므로
-  // **아무 데서도 에러가 나지 않는다.** 게다가 startsAt 은 해시에 들어가 나중에 못 고친다.
   if (values.closesAt.getTime() >= values.startsAt.getTime()) {
     details.push({
       field: 'startsAt',
@@ -511,12 +845,28 @@ function assertConsistent(values: {
     });
   }
 
-  // 컨트랙트의 `maxAmount < minAmount` revert 와 같은 규칙이다.
   if (values.maxBet < values.minBet) {
     details.push({
       field: 'maxBet',
       reasons: ['maxBet must be greater than or equal to minBet'],
     });
+  }
+
+  // **여기서 막지 않으면 API 가 아니라 인덱서에서 터진다** (S15P21A503-311).
+  // minBet/maxBet 은 pendingEventMetadata 에 컬럼 자체가 없어서 이 시점에는 DB 에 닿지
+  // 않는다. 값이 BIGINT 컬럼(betting_events)에 처음 쓰이는 곳은 EventCreated 를 받은
+  // 인덱서이고, 그때는 이미 202 를 돌려준 뒤다. 인덱서는 적재·핸들러·커서 갱신이 한
+  // 트랜잭션이라 거기서 실패하면 커서가 전진하지 못하고 조용히 멈춘다.
+  //
+  // maxBet >= minBet 이 위에서 검사되므로 maxBet 만 봐도 논리적으로는 막히지만, 20자리
+  // minBet 을 보냈을 때 minBet 을 지적해야 관리자가 고칠 칸을 안다. 두 필드를 각각 본다.
+  for (const field of ['minBet', 'maxBet'] as const) {
+    if (values[field] > MAX_BIGINT) {
+      details.push({
+        field,
+        reasons: [`${field} must not exceed ${MAX_BIGINT.toString()}`],
+      });
+    }
   }
 
   if (details.length > 0) {

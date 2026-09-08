@@ -1,48 +1,168 @@
-// 릴레이어가 체인에 트랜잭션을 보내고 상태를 조회하는 유일한 통로.
-// 관리자 전송은 admin-tx.port.ts 가, 읽기는 chain.port.ts 가 따로 맡는다.
-//
-// ADR-0006(체인에 쓰는 주체는 둘, DB 의 단일 기록자는 행의 생애 구간당 하나):
-// - 릴레이어는 CHAIN_RELAYER_PRIVATE_KEY 로 placeBetBatch 트랜잭션을 전송한다.
-// - 이 포트는 DB 를 건드리지 않고 체인에 트랜잭션을 전송하여 SentTx(txHash, nonce)를 반환한다.
-// - 체결 여부는 인덱서가 BetPlaced / BetRejected 로그를 보고 확정한다.
-// - 장기 미채굴/유실 점검을 위해 getTransactionReceipt 로 온체인 채굴 영수증을 조회한다.
+/**
+ * @file RelayerTxPort
+ * @description 릴레이어 온체인 트랜잭션(사용자 가스 대납 베팅 일괄 전송) 및 채굴 영수증 조회 포트 인터페이스
+ */
 
 import type { SentTx } from './admin-tx.port';
 
+/**
+ * 릴레이어 일괄 베팅 트랜잭션 단건 매개변수
+ */
 export interface PlaceBetParam {
-  /** 온체인 uint256 eventId. (BettingEvent.chainEventId 를 숫자로 변환) */
+  /** 온체인 이벤트 ID */
   eventId: bigint;
-  /** 서명자 지갑 주소. (0x40자 hex) */
+  /** 베팅 참여자 지갑 주소 (0x 접두사 40자리 hex) */
   bettor: string;
   /** 선택지 인덱스 (0-based) */
   optionIndex: number;
   /** 베팅 금액 (PointToken 단위) */
   amount: bigint;
-  /** 순서 없는 비트맵 논스 (10진수 문자열 uint256) */
+  /** 순서 없는 EIP-712 비트맵 논스 (10진수 문자열 uint256) */
   nonce: string;
-  /** 만료 시각 (Date -> 어댑터가 온체인 uint64 unix seconds 로 변환) */
+  /** 서명 만료 일시 (어댑터에서 unix 초 단위로 변환) */
   deadline: Date;
-  /** EIP-712 서명 (0xhex) */
+  /** 사용자가 서명한 EIP-712 서명 값 */
   signature: string;
 }
 
+/**
+ * 정산 수령(배당·환불) 개별 전송 매개변수 (S15P21A503-196)
+ */
+export interface ClaimParam {
+  /** 온체인 이벤트 ID */
+  eventId: bigint;
+  /** 수령자 지갑 주소 (0x 접두사 40자리 hex) */
+  bettor: string;
+  /**
+   * 순서 없는 EIP-712 비트맵 논스 (10진수 문자열 uint256).
+   *
+   * ⚠️ 트랜잭션 순번을 뜻하는 **계정 논스(`SentTx.nonce`)와 다른 것이다.** 이쪽은 서명
+   * 재사용을 막는 값이고 순서가 없다. 계정 논스는 어댑터의 `NonceManager` 가 관리한다.
+   */
+  nonce: string;
+  /** 서명 만료 일시 (어댑터에서 unix 초 단위로 변환) */
+  deadline: Date;
+  /** 사용자가 서명한 EIP-712 `Claim` 서명 값 */
+  signature: string;
+}
+
+/**
+ * 포인트 인출(소각) 개별 전송 매개변수 (S15P21A503-199)
+ */
+export interface WithdrawParam {
+  /**
+   * 인출하는 지갑 주소 (0x 접두사 40자리 hex).
+   *
+   * **`bettor` 가 아니라 `account` 다.** 컨트랙트 `withdrawFor` 의 파라미터 이름이 그것이고,
+   * 서명 타입 문자열에도 그 이름이 들어간다 — 다르게 쓰면 서명이 전부 거부된다.
+   */
+  account: string;
+  /**
+   * 소각할 포인트.
+   *
+   * 🔴 **서명 안에 들어 있는 값이라 릴레이어가 고칠 수 없다.** 여기에 다른 값을 실으면
+   * 컨트랙트의 서명 검증이 깨져 `InvalidSignature` 로 되돌아온다. 그 방어가 없으면
+   * 릴레이어(= 우리 백엔드)가 금액을 바꿔 남의 잔액을 통째로 태울 수 있다.
+   */
+  amount: bigint;
+  /**
+   * 순서 없는 EIP-712 비트맵 논스 (10진수 문자열 uint256).
+   *
+   * ⚠️ **인출마다 새 값이어야 한다.** 수령은 이벤트당 한 번이라 컨트랙트가 `_claimed`
+   * 표식을 따로 들고 있지만, 인출에는 그런 상한이 없다 — 잔액이 남으면 몇 번이든 빼는 것이
+   * 정상이다. 재사용을 막는 것이 이 논스 하나뿐이다.
+   */
+  nonce: string;
+  /** 서명 만료 일시 (어댑터에서 unix 초 단위로 변환) */
+  deadline: Date;
+  /** 사용자가 서명한 EIP-712 `Withdraw` 서명 값 */
+  signature: string;
+}
+
+/**
+ * 온체인 트랜잭션 채굴 영수증 요약 정보
+ */
 export interface ChainTxReceipt {
+  /** 채굴된 블록 번호 */
   blockNumber: bigint;
-  /** 1: 성공 채굴, 0: Revert */
+  /** 실행 상태 (1: 성공, 0: Revert) */
   status: number;
 }
 
+/**
+ * 릴레이어 트랜잭션 전송 및 영수증 조회 포트
+ */
 export interface RelayerTxPort {
+  /**
+   * 사용자들의 베팅 서명들을 묶어 온체인에 배치 트랜잭션으로 전송합니다.
+   *
+   * @param requests - 일괄 처리할 베팅 요청 매개변수 목록
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
   placeBetBatch(requests: PlaceBetParam[]): Promise<SentTx>;
+
+  /**
+   * 사용자의 수령 서명 한 건을 온체인에 **개별** 트랜잭션으로 전송합니다 (S15P21A503-196).
+   *
+   * ## 왜 배치가 아닌가
+   *
+   * 베팅은 접수 시점에 이미 포인트를 깎아서, 한 건이 실패해도 배치 전체를 되돌릴 수 없었다
+   * (되돌리면 거절 로그가 안 남아 환불할 자리가 사라진다). 수령에는 그 선지급이 없다 —
+   * **실패하면 아무 일도 없었던 것이 정확한 결과**이고 같은 서명으로 다시 부르면 된다.
+   * 그리고 수령은 정산 후 며칠에 걸쳐 띄엄띄엄 오므로 묶을 배치가 애초에 차지 않는다.
+   *
+   * ## 왜 이 포트인가
+   *
+   * 컨트랙트의 `claimFor` 가 `msg.sender != _relayer` 를 `NotRelayer` 로 되돌린다. 관리자
+   * 지갑으로는 보낼 수 없다. 그리고 릴레이어 계정의 `NonceManager` 는 **하나여야 한다** —
+   * 포트를 새로 만들면 인스턴스가 둘이 되어 같은 계정 논스를 각자 배정하고, 한 트랜잭션이
+   * 다른 것을 밀어낸다 (`AdminTxPort.mint` 주석과 같은 판단).
+   *
+   * @param request - 수령 전송 매개변수
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
+  claimFor(request: ClaimParam): Promise<SentTx>;
+
+  /**
+   * 사용자의 인출 서명 한 건을 온체인에 **개별** 트랜잭션으로 전송합니다 (S15P21A503-199).
+   *
+   * ## 수령과 같은 포트, 다른 성질
+   *
+   * 배치를 안 쓰는 이유와 이 포트에 두는 이유는 {@link claimFor} 와 같다 — `withdrawFor` 도
+   * `msg.sender != _relayer` 를 `NotRelayer` 로 되돌리고, 릴레이어 계정의 `NonceManager` 는
+   * 하나여야 한다.
+   *
+   * 🔴 **다른 점은 실패의 무게다.** 수령은 실패하면 아무 일도 없었던 것이 정확한 결과지만,
+   * 인출은 **접수 시점에 이미 표시 잔액을 깎아 두었다.** 그래서 호출부는 실패 분류를 보고
+   * *"체인에 안 갔음이 확실한가"* 를 판정해 차감을 되돌릴지 정해야 한다
+   * (`withdrawals.service.ts` 의 `RESTORE_ON`). 되돌릴지 말지를 이 포트가 정하지 않는다.
+   *
+   * @param request - 인출 전송 매개변수
+   * @returns 트랜잭션 브로드캐스트 결과
+   */
+  withdrawFor(request: WithdrawParam): Promise<SentTx>;
+
+  /**
+   * 전송된 트랜잭션의 채굴 영수증을 조회합니다.
+   *
+   * @param txHash - 조회할 트랜잭션 해시
+   * @returns 채굴 완료 시 영수증 객체, 아직 채굴되지 않았거나 대기 중인 경우 null
+   */
   getTransactionReceipt(txHash: string): Promise<ChainTxReceipt | null>;
 }
 
+/**
+ * 릴레이어 트랜잭션 실패 사유 분류
+ */
 export type RelayerTxFailure =
   | 'REVERTED'
   | 'INSUFFICIENT_GAS_FUNDS'
   | 'CHAIN_UNREACHABLE'
   | 'NONCE_CONFLICT';
 
+/**
+ * 릴레이어 온체인 트랜잭션 오류 예외
+ */
 export class RelayerTxError extends Error {
   constructor(
     readonly failure: RelayerTxFailure,
@@ -53,4 +173,5 @@ export class RelayerTxError extends Error {
   }
 }
 
+/** RelayerTxPort DI 토큰 */
 export const RELAYER_TX_PORT = Symbol('RELAYER_TX_PORT');

@@ -1,14 +1,15 @@
+/**
+ * @file betting-events-page.response.dto.ts
+ * @description 베팅 이벤트 목록 페이지네이션 응답 DTO.
+ * 이벤트 항목 및 선택지 정보와 페이지 메타데이터를 정의한다.
+ */
+
 import { ApiProperty } from '@nestjs/swagger';
 import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared';
 
 /**
- * 선택지 하나.
- *
- * 식별자가 `id` 가 아니라 `optionIndex` 이고 **0부터**다. 체인에 기록되는 값이 이것이라
- * 베팅 API 가 이 번호로 선택지를 가리킨다. 1부터로 잘못 알면 한 칸 밀린 곳에 베팅된다.
- *
- * **`number` 로 내보낸다.** 프론트 파서가 `typeof option.optionIndex !== 'number'` 로
- * 검사한다(`adminBettingEventsApi.ts`). 다른 값들과 달리 문자열로 바꾸면 목록이 통째로 죽는다.
+ * 베팅 이벤트 선택지 항목 DTO.
+ * 온체인 컨트랙트 매핑용으로 0부터 시작하는 0-indexed number 타입의 optionIndex를 가진다.
  */
 export class BettingEventOptionDto {
   @ApiProperty({ description: '0부터 시작하는 온체인 선택지 번호', example: 0 })
@@ -19,22 +20,8 @@ export class BettingEventOptionDto {
 }
 
 /**
- * 목록 항목 하나.
- *
- * ## 이 DTO 의 필드 이름과 타입은 프론트 파서와 1:1 이다
- *
- * `fe/src/features/betting-events/api/adminBettingEventsApi.ts` 의 `parseBettingEvent` 가
- * 필드를 하나씩 검사하고, **하나라도 어긋나면 `TypeError` 를 던져 목록 전체가 안 뜬다.**
- * 부분 실패가 아니라 전체 실패다. 서버는 200 을 냈으므로 서버 로그에도 아무것도 안 남는다.
- *
- * 필드를 **더하는 것은 안전하다** — 파서는 자기가 아는 키만 읽는다. 위험한 것은 이름 변경과 제거다.
- *
- * ## 시각이 세 개다
- *
- * ```
- * 이벤트 생성 ─── displayClosesAt ─── closesAt ─── startsAt
- *                  (화면 마감)       (온체인 마감)   (경기 시작)
- * ```
+ * 베팅 이벤트 단일 항목 DTO.
+ * 프론트엔드 파서와 엄격히 일치해야 하며, 화면 마감(displayClosesAt)과 온체인 마감(closesAt)을 구분하여 제공한다.
  */
 export class BettingEventItemDto {
   @ApiProperty({
@@ -114,11 +101,8 @@ export class BettingEventItemDto {
 }
 
 /**
- * 페이지 한 장.
- *
- * 페이지 정보를 봉투의 형제 `meta` 로 두지 않고 `data` 안에 넣는다(`api_convention.md` §7).
- * `ResponseInterceptor` 가 `{ success, data }` 만 만들기 때문에 형제로 두려면 인터셉터를
- * 고쳐야 하는데, 안쪽에 두면 그럴 필요가 없다.
+ * 베팅 이벤트 페이지네이션 응답 DTO.
+ * 공통 응답 봉투 규격에 맞추어 `data` 내부에 항목 목록과 페이지 메타데이터를 포함한다.
  */
 export class BettingEventsPageDto {
   @ApiProperty({ type: [BettingEventItemDto], description: '최신순' })

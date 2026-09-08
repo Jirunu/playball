@@ -6,9 +6,16 @@ import {
   Wallet,
   type ContractTransactionReceipt,
   type ContractTransactionResponse,
+  type HDNodeWallet,
   type Log,
+  type TypedDataField,
 } from 'ethers';
-import { computeMetadataHash } from '@app/shared';
+import {
+  BET_EIP712_TYPES,
+  buildEip712Domain,
+  computeMetadataHash,
+  rejectReasonFromNumber,
+} from '@app/shared';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import { RpcChainAdapter } from '../src/clients/chain/adapters/rpc-chain.adapter';
 import {
@@ -20,7 +27,12 @@ import {
 import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
-import { eventCreated, minted } from './fixtures/chain-events';
+import {
+  betPlaced,
+  betRejected,
+  eventCreated,
+  minted,
+} from './fixtures/chain-events';
 
 interface TypedTokenContract {
   mint(to: string, amount: bigint): Promise<ContractTransactionResponse>;
@@ -33,6 +45,17 @@ interface TypedMarketContract {
     optionCount: number,
     minBet: bigint,
     maxBet: bigint,
+  ): Promise<ContractTransactionResponse>;
+  placeBetBatch(
+    requests: Array<{
+      eventId: bigint;
+      bettor: string;
+      optionIndex: number;
+      amount: bigint;
+      nonce: bigint;
+      deadline: bigint;
+      signature: string;
+    }>,
   ): Promise<ContractTransactionResponse>;
   interface: Contract['interface'];
 }
@@ -88,6 +111,7 @@ const RPC_URL = process.env.CHAIN_E2E_RPC_URL ?? '';
 const MARKET_ADDRESS = process.env.CHAIN_E2E_MARKET_ADDRESS ?? '';
 const TOKEN_ADDRESS = process.env.CHAIN_E2E_POINT_TOKEN_ADDRESS ?? '';
 const ADMIN_KEY = process.env.CHAIN_E2E_ADMIN_PRIVATE_KEY ?? '';
+const RELAYER_KEY = process.env.CHAIN_E2E_RELAYER_PRIVATE_KEY ?? '';
 const CHAIN_ID = Number(process.env.CHAIN_E2E_CHAIN_ID ?? '31337');
 
 const READY =
@@ -96,15 +120,22 @@ const READY =
   TOKEN_ADDRESS !== '' &&
   ADMIN_KEY !== '';
 
+const READY_BATCH = READY && RELAYER_KEY !== '';
+
 /** 최소 ABI 만 들고 온다 — `contracts/` 산출물에 이 스펙을 묶지 않는다. */
 const TOKEN_ABI = ['function mint(address to, uint256 amount) external'];
 const MARKET_ABI = [
   'function createEvent(bytes32 metadataHash, uint64 closesAt, uint8 optionCount, uint256 minAmount, uint256 maxAmount) external returns (uint256)',
+  'function placeBetBatch(tuple(uint256 eventId, address bettor, uint8 optionIndex, uint256 amount, uint256 nonce, uint64 deadline, bytes signature)[] requests) external',
   'event EventCreated(uint256 indexed eventId, bytes32 metadataHash, uint64 closesAt, uint8 optionCount, uint256 minBet, uint256 maxBet)',
+  'event BetPlaced(uint256 indexed eventId, address indexed bettor, uint8 optionIndex, uint256 amount, uint256 nonce)',
+  'event BetRejected(address indexed bettor, uint256 nonce, uint8 reason)',
 ];
 
 /** 이 파일이 만들고 이 파일이 지우는 전용 계정. */
 const LOGIN_ID = 'e2e-rpc-chain-user';
+const LOGIN_ID_BETTOR_A = 'e2e-rpc-bettor-a';
+const LOGIN_ID_BETTOR_B = 'e2e-rpc-bettor-b';
 
 const TITLE = '두산 vs LG';
 const DESCRIPTION = '잠실 홈경기';
@@ -221,19 +252,67 @@ maybe('실제 체인 어댑터 (통합)', () => {
 
   async function cleanUp(chainEventId: string): Promise<void> {
     if (!prismaReady) return;
+    await prisma.mileageGrant.deleteMany({
+      where: {
+        user: {
+          loginId: { in: [LOGIN_ID, LOGIN_ID_BETTOR_A, LOGIN_ID_BETTOR_B] },
+        },
+      },
+    });
+    await prisma.bet.deleteMany({
+      where: {
+        user: {
+          loginId: { in: [LOGIN_ID, LOGIN_ID_BETTOR_A, LOGIN_ID_BETTOR_B] },
+        },
+      },
+    });
     await prisma.pointTransaction.deleteMany({
-      where: { user: { loginId: LOGIN_ID } },
+      where: {
+        user: {
+          loginId: { in: [LOGIN_ID, LOGIN_ID_BETTOR_A, LOGIN_ID_BETTOR_B] },
+        },
+      },
     });
     await prisma.bettingOption.deleteMany({
-      where: { event: { chainEventId } },
+      where: {
+        event: {
+          OR: [
+            { chainEventId },
+            {
+              creator: {
+                loginId: {
+                  in: [LOGIN_ID, LOGIN_ID_BETTOR_A, LOGIN_ID_BETTOR_B],
+                },
+              },
+            },
+          ],
+        },
+      },
     });
-    await prisma.bettingEvent.deleteMany({ where: { chainEventId } });
+    await prisma.bettingEvent.deleteMany({
+      where: {
+        OR: [
+          { chainEventId },
+          {
+            creator: {
+              loginId: {
+                in: [LOGIN_ID, LOGIN_ID_BETTOR_A, LOGIN_ID_BETTOR_B],
+              },
+            },
+          },
+        ],
+      },
+    });
     await prisma.pendingEventMetadata.deleteMany({
       where: { metadataHash: METADATA_HASH },
     });
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
-    await prisma.user.deleteMany({ where: { loginId: LOGIN_ID } });
+    await prisma.user.deleteMany({
+      where: {
+        loginId: { in: [LOGIN_ID, LOGIN_ID_BETTOR_A, LOGIN_ID_BETTOR_B] },
+      },
+    });
   }
 
   /**
@@ -510,6 +589,493 @@ maybe('실제 체인 어댑터 (통합)', () => {
   });
 
   // ─────────────────────────────────────────────────────────────
+  // 5. 배치 베팅 제출·거절 실체인 검증 — S15P21A503-268
+  // ─────────────────────────────────────────────────────────────
+  const maybeBatch = READY_BATCH ? describe : describe.skip;
+
+  maybeBatch('배치 베팅 제출·거절 실체인 검증 (S15P21A503-268)', () => {
+    let relayer: Wallet;
+    let tokenAsAdmin: TypedTokenContract;
+    let marketAsRelayer: TypedMarketContract;
+    let batchEventId: string;
+    let batchEventRowId: bigint;
+
+    let userAWallet: HDNodeWallet;
+    let userBWallet: HDNodeWallet;
+    let userAId: bigint;
+    let userBId: bigint;
+
+    const NONCE_A = '2001';
+    const NONCE_B = '2002';
+    const AMOUNT_A = 300n;
+    const AMOUNT_B = 700n;
+
+    // 목과 비교할 스냅샷 구조
+    type BatchSnapshot = {
+      betA: { status: string; optionIndex: number; amount: string };
+      betB: {
+        status: string;
+        optionIndex: number;
+        amount: string;
+        failReason: string | null;
+      };
+      userBBalance: string;
+    };
+
+    let realBatchSnapshot: BatchSnapshot;
+
+    beforeAll(async () => {
+      relayer = new Wallet(RELAYER_KEY, provider);
+      tokenAsAdmin = new Contract(
+        TOKEN_ADDRESS,
+        TOKEN_ABI,
+        admin,
+      ) as unknown as TypedTokenContract;
+      marketAsRelayer = new Contract(
+        MARKET_ADDRESS,
+        MARKET_ABI,
+        relayer,
+      ) as unknown as TypedMarketContract;
+
+      userAWallet = Wallet.createRandom().connect(provider);
+      userBWallet = Wallet.createRandom().connect(provider);
+
+      // 온체인 이벤트 생성: 마감 1시간 뒤
+      const block = await provider.getBlock('latest');
+      const now = BigInt(block?.timestamp ?? Math.floor(Date.now() / 1000));
+      const closesAt = Number(now + 3600n);
+
+      const marketAsAdmin = new Contract(
+        MARKET_ADDRESS,
+        MARKET_ABI,
+        admin,
+      ) as unknown as TypedMarketContract;
+
+      const tx = await marketAsAdmin.createEvent(
+        METADATA_HASH,
+        closesAt,
+        LABELS.length,
+        MIN_BET,
+        MAX_BET,
+      );
+      const receipt = await tx.wait();
+      if (!receipt) throw new Error('이벤트 생성 영수증 없음');
+
+      const rawEvLog = (receipt.logs as readonly Log[]).find((l) => {
+        if (l.address.toLowerCase() !== MARKET_ADDRESS.toLowerCase()) {
+          return false;
+        }
+        const parsed = marketAsAdmin.interface.parseLog({
+          topics: [...l.topics],
+          data: l.data,
+        });
+        return parsed?.name === 'EventCreated';
+      });
+      if (!rawEvLog) throw new Error('EventCreated 로그를 찾을 수 없음');
+      const evLog = marketAsAdmin.interface.parseLog({
+        topics: [...rawEvLog.topics],
+        data: rawEvLog.data,
+      });
+      if (!evLog) throw new Error('EventCreated 로그 파싱 실패');
+      batchEventId = (evLog.args[0] as bigint).toString();
+      const eventLogIndex = rawEvLog.index;
+
+      // DB 및 온체인 초기 상태 구성
+      await cleanUp(batchEventId);
+
+      // User A 온체인 토큰 민팅 (10,000 PNT) — User B는 민팅하지 않음 (잔액 0)
+      const mintTx = await tokenAsAdmin.mint(userAWallet.address, 10_000n);
+      await mintTx.wait();
+
+      // DB 유저 생성: User A(잔액 9,700), User B(잔액 0) — 접수 시점에 300, 700이 이미 차감된 상태 표현
+      const uA = await prisma.user.create({
+        data: {
+          loginId: LOGIN_ID_BETTOR_A,
+          passwordHash: 'dummy',
+          walletAddress: userAWallet.address.toLowerCase(),
+          nickname: '배치베터A',
+          pointBalance: 9700n,
+          address: '서울시 강남구',
+          email: 'bettor-a@example.com',
+          phone: '010-1111-2001',
+        },
+        select: { id: true },
+      });
+      userAId = uA.id;
+
+      const uB = await prisma.user.create({
+        data: {
+          loginId: LOGIN_ID_BETTOR_B,
+          passwordHash: 'dummy',
+          walletAddress: userBWallet.address.toLowerCase(),
+          nickname: '배치베터B',
+          pointBalance: 0n,
+          address: '서울시 서초구',
+          email: 'bettor-b@example.com',
+          phone: '010-2222-2002',
+        },
+        select: { id: true },
+      });
+      userBId = uB.id;
+
+      // DB 이벤트 생성
+      const evRow = await prisma.bettingEvent.create({
+        data: {
+          chainEventId: batchEventId,
+          category: 'KBO',
+          title: '배치 실체인 검증 경기',
+          startsAt: STARTS_AT,
+          closesAt: new Date(closesAt * 1000),
+          metadataHash: METADATA_HASH,
+          minBet: MIN_BET,
+          maxBet: MAX_BET,
+          status: 'OPEN',
+          createdBy: userAId,
+          chainId: CHAIN_ID,
+          txHash: receipt.hash,
+          logIndex: eventLogIndex,
+          blockNumber: BigInt(receipt.blockNumber),
+          options: {
+            create: LABELS.map((label, idx) => ({
+              optionIndex: idx,
+              label,
+              chainId: CHAIN_ID,
+              txHash: receipt.hash,
+              logIndex: idx,
+              blockNumber: BigInt(receipt.blockNumber),
+            })),
+          },
+        },
+        select: { id: true },
+      });
+      batchEventRowId = evRow.id;
+
+      // 접수 API가 만든 QUEUED 상태의 베팅 2건 생성
+      const deadline = now + 1800n;
+
+      // EIP-712 서명 생성
+      const domain = buildEip712Domain(CHAIN_ID, MARKET_ADDRESS);
+      const eip712Types = BET_EIP712_TYPES as unknown as Record<
+        string,
+        TypedDataField[]
+      >;
+      const sigA = await userAWallet.signTypedData(domain, eip712Types, {
+        eventId: batchEventId,
+        bettor: userAWallet.address,
+        optionIndex: 0,
+        amount: AMOUNT_A.toString(),
+        nonce: NONCE_A,
+        deadline: Number(deadline),
+      });
+
+      const sigB = await userBWallet.signTypedData(domain, eip712Types, {
+        eventId: batchEventId,
+        bettor: userBWallet.address,
+        optionIndex: 1,
+        amount: AMOUNT_B.toString(),
+        nonce: NONCE_B,
+        deadline: Number(deadline),
+      });
+
+      await prisma.bet.create({
+        data: {
+          eventId: batchEventRowId,
+          userId: userAId,
+          walletAddress: userAWallet.address.toLowerCase(),
+          optionIndex: 0,
+          amount: AMOUNT_A,
+          nonce: NONCE_A,
+          deadline: new Date(Number(deadline) * 1000),
+          signature: sigA,
+          status: 'QUEUED',
+        },
+      });
+
+      await prisma.bet.create({
+        data: {
+          eventId: batchEventRowId,
+          userId: userBId,
+          walletAddress: userBWallet.address.toLowerCase(),
+          optionIndex: 1,
+          amount: AMOUNT_B,
+          nonce: NONCE_B,
+          deadline: new Date(Number(deadline) * 1000),
+          signature: sigB,
+          status: 'QUEUED',
+        },
+      });
+
+      // ── 실제 체인에 릴레이어가 placeBetBatch 전송 ──
+      const batchTx = await marketAsRelayer.placeBetBatch([
+        {
+          eventId: BigInt(batchEventId),
+          bettor: userAWallet.address,
+          optionIndex: 0,
+          amount: AMOUNT_A,
+          nonce: BigInt(NONCE_A),
+          deadline,
+          signature: sigA,
+        },
+        {
+          eventId: BigInt(batchEventId),
+          bettor: userBWallet.address,
+          optionIndex: 1,
+          amount: AMOUNT_B,
+          nonce: BigInt(NONCE_B),
+          deadline,
+          signature: sigB,
+        },
+      ]);
+      const batchReceipt = await batchTx.wait();
+      if (!batchReceipt) throw new Error('배치 영수증 없음');
+
+      // 온체인 이벤트 방출 검증: 동일 트랜잭션 내 BetPlaced 및 BetRejected 방출 확인
+      const marketInterface = marketAsRelayer.interface;
+      const batchParsedLogs = (batchReceipt.logs as readonly Log[])
+        .filter((l) => l.address.toLowerCase() === MARKET_ADDRESS.toLowerCase())
+        .map((l) =>
+          marketInterface.parseLog({
+            topics: [...l.topics],
+            data: l.data,
+          }),
+        )
+        .filter((p): p is NonNullable<typeof p> => p !== null);
+
+      const placedLog = batchParsedLogs.find((p) => p.name === 'BetPlaced');
+      const rejectedLog = batchParsedLogs.find((p) => p.name === 'BetRejected');
+
+      expect(placedLog).toBeDefined();
+      expect(rejectedLog).toBeDefined();
+
+      // 거절 사유 번호 대조: uint8 = 7 -> INSUFFICIENT_BALANCE
+      const rejectedReason = Number(rejectedLog?.args[2] as bigint);
+      expect(rejectedReason).toBe(7);
+      expect(rejectReasonFromNumber(7)).toBe('INSUFFICIENT_BALANCE');
+
+      // 확정 대기 블록 채굴 후 인덱서 tick 실행
+      await mineBlocks(10);
+
+      const rpcAdapter = new RpcChainAdapter(RPC_URL, CHAIN_ID);
+      const { indexer } = await buildModule(rpcAdapter, [
+        { label: 'market', address: MARKET_ADDRESS },
+        { label: 'token', address: TOKEN_ADDRESS },
+      ]);
+      await indexer.tick();
+      rpcAdapter.close();
+
+      // 스냅샷 캡처
+      const betA = await prisma.bet.findFirstOrThrow({
+        where: { userId: userAId, nonce: NONCE_A },
+      });
+      const betB = await prisma.bet.findFirstOrThrow({
+        where: { userId: userBId, nonce: NONCE_B },
+      });
+      const userB = await prisma.user.findUniqueOrThrow({
+        where: { id: userBId },
+      });
+
+      realBatchSnapshot = {
+        betA: {
+          status: betA.status,
+          optionIndex: betA.optionIndex,
+          amount: betA.amount.toString(),
+        },
+        betB: {
+          status: betB.status,
+          optionIndex: betB.optionIndex,
+          amount: betB.amount.toString(),
+          failReason: betB.failReason,
+        },
+        userBBalance: userB.pointBalance.toString(),
+      };
+    }, 120_000);
+
+    afterAll(async () => {
+      await cleanUp(batchEventId);
+    });
+
+    it('실제 체인에서 통과 건은 CONFIRMED + 좌표가 채워진다 (완료 기준 ①)', async () => {
+      const betA = await prisma.bet.findFirstOrThrow({
+        where: { userId: userAId, nonce: NONCE_A },
+      });
+
+      expect(betA.status).toBe('CONFIRMED');
+      expect(betA.chainId).toBe(CHAIN_ID);
+      expect(betA.txHash).toMatch(/^0x[0-9a-fA-F]{64}$/);
+      expect(betA.logIndex).toBeGreaterThanOrEqual(0);
+      expect(betA.blockNumber).toBeGreaterThan(0n);
+    });
+
+    it('실제 체인에서 거절 건은 REJECTED + failReason 이 채워지고 잔액이 복구된다 (완료 기준 ②)', async () => {
+      const betB = await prisma.bet.findFirstOrThrow({
+        where: { userId: userBId, nonce: NONCE_B },
+      });
+      const userB = await prisma.user.findUniqueOrThrow({
+        where: { id: userBId },
+      });
+
+      expect(betB.status).toBe('REJECTED');
+      expect(betB.failReason).toBe('INSUFFICIENT_BALANCE');
+      // 접수 시 0으로 차감되었던 잔액이 700으로 복구
+      expect(userB.pointBalance).toBe(700n);
+    });
+
+    it('동일 시나리오를 목 어댑터(MockChainAdapter)로 돌리면 비즈니스 프로젝션이 일치한다 (완료 기준 ⑤)', async () => {
+      await cleanUp(batchEventId);
+
+      // 동일한 DB 상태 재시딩
+      const uA = await prisma.user.create({
+        data: {
+          loginId: LOGIN_ID_BETTOR_A,
+          passwordHash: 'dummy',
+          walletAddress: userAWallet.address.toLowerCase(),
+          nickname: '배치베터A',
+          pointBalance: 9700n,
+          address: '서울시 강남구',
+          email: 'bettor-a@example.com',
+          phone: '010-1111-2001',
+        },
+        select: { id: true },
+      });
+      const uB = await prisma.user.create({
+        data: {
+          loginId: LOGIN_ID_BETTOR_B,
+          passwordHash: 'dummy',
+          walletAddress: userBWallet.address.toLowerCase(),
+          nickname: '배치베터B',
+          pointBalance: 0n,
+          address: '서울시 서초구',
+          email: 'bettor-b@example.com',
+          phone: '010-2222-2002',
+        },
+        select: { id: true },
+      });
+
+      const evRow = await prisma.bettingEvent.create({
+        data: {
+          chainEventId: batchEventId,
+          category: 'KBO',
+          title: '배치 실체인 검증 경기',
+          startsAt: STARTS_AT,
+          closesAt: new Date(Date.now() + 3600_000),
+          metadataHash: METADATA_HASH,
+          minBet: MIN_BET,
+          maxBet: MAX_BET,
+          status: 'OPEN',
+          createdBy: uA.id,
+          chainId: CHAIN_ID,
+          txHash: `0x${'7'.repeat(64)}`,
+          logIndex: 0,
+          blockNumber: 1n,
+          options: {
+            create: LABELS.map((label, idx) => ({
+              optionIndex: idx,
+              label,
+              chainId: CHAIN_ID,
+              txHash: `0x${'7'.repeat(64)}`,
+              logIndex: idx,
+              blockNumber: 1n,
+            })),
+          },
+        },
+        select: { id: true },
+      });
+
+      await prisma.bet.create({
+        data: {
+          eventId: evRow.id,
+          userId: uA.id,
+          walletAddress: userAWallet.address.toLowerCase(),
+          optionIndex: 0,
+          amount: AMOUNT_A,
+          nonce: NONCE_A,
+          deadline: new Date(Date.now() + 1800_000),
+          signature: '0xdummy',
+          status: 'QUEUED',
+        },
+      });
+
+      await prisma.bet.create({
+        data: {
+          eventId: evRow.id,
+          userId: uB.id,
+          walletAddress: userBWallet.address.toLowerCase(),
+          optionIndex: 1,
+          amount: AMOUNT_B,
+          nonce: NONCE_B,
+          deadline: new Date(Date.now() + 1800_000),
+          signature: '0xdummy',
+          status: 'QUEUED',
+        },
+      });
+
+      // 목 어댑터 설정
+      const mockChain = new MockChainAdapter();
+      const mockModule = await buildModule(mockChain, [
+        { label: 'market', address: MARKET_ADDRESS },
+        { label: 'token', address: TOKEN_ADDRESS },
+      ]);
+
+      const mockBatchTxHash = `0x${'b'.repeat(64)}`;
+      mockChain.advanceBlocks(1);
+      mockChain.emit({
+        ...betPlaced(
+          {
+            eventId: BigInt(batchEventId),
+            bettor: userAWallet.address,
+            optionIndex: 0,
+            amount: AMOUNT_A,
+            nonce: Number(NONCE_A),
+          },
+          { txHash: mockBatchTxHash, logIndex: 0 },
+        ),
+        address: MARKET_ADDRESS,
+      });
+      mockChain.emit({
+        ...betRejected(
+          {
+            bettor: userBWallet.address,
+            nonce: Number(NONCE_B),
+            reason: 'INSUFFICIENT_BALANCE',
+          },
+          { txHash: mockBatchTxHash, logIndex: 1 },
+        ),
+        address: MARKET_ADDRESS,
+      });
+
+      mockChain.advanceBlocks(10);
+      await mockModule.indexer.tick();
+
+      const mockBetA = await prisma.bet.findFirstOrThrow({
+        where: { userId: uA.id, nonce: NONCE_A },
+      });
+      const mockBetB = await prisma.bet.findFirstOrThrow({
+        where: { userId: uB.id, nonce: NONCE_B },
+      });
+      const mockUserB = await prisma.user.findUniqueOrThrow({
+        where: { id: uB.id },
+      });
+
+      const mockSnapshot: BatchSnapshot = {
+        betA: {
+          status: mockBetA.status,
+          optionIndex: mockBetA.optionIndex,
+          amount: mockBetA.amount.toString(),
+        },
+        betB: {
+          status: mockBetB.status,
+          optionIndex: mockBetB.optionIndex,
+          amount: mockBetB.amount.toString(),
+          failReason: mockBetB.failReason,
+        },
+        userBBalance: mockUserB.pointBalance.toString(),
+      };
+
+      expect(mockSnapshot).toEqual(realBatchSnapshot);
+    }, 120_000);
+  });
+
+  // ─────────────────────────────────────────────────────────────
   // 🔴 코드 없는 주소 — 조용히 넘어가지 않는다
   // ─────────────────────────────────────────────────────────────
   describe('감시 주소에 컨트랙트가 없으면 던진다', () => {
@@ -561,5 +1127,9 @@ if (!READY) {
   console.log(
     '[rpc-chain] CHAIN_E2E_* 환경변수가 없어 실제 체인 검증을 건너뜁니다 ' +
       '(파일 머리말의 실행 방법 참고).',
+  );
+} else if (!READY_BATCH) {
+  console.log(
+    '[rpc-chain] CHAIN_E2E_RELAYER_PRIVATE_KEY 환경변수가 없어 배치 베팅 실체인 검증 블록을 건너뜁니다.',
   );
 }

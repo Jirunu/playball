@@ -1,0 +1,668 @@
+import { HttpStatus } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+import { Wallet, type HDNodeWallet } from 'ethers';
+import { buildEip712Domain } from '@app/shared';
+import {
+  RelayerTxError,
+  type ChainTxReceipt,
+  type PlaceBetParam,
+  type RelayerTxFailure,
+  type RelayerTxPort,
+  type WithdrawParam,
+} from '../../clients/chain/relayer-tx.port';
+import type { SentTx } from '../../clients/chain/admin-tx.port';
+import type {
+  ChainPort,
+  NormalizedChainEvent,
+} from '../../clients/chain/chain.port';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import type { Env } from '../../common/config/env.schema';
+import { AppException } from '../../common/errors/app.exception';
+import { ERROR_CODES } from '../../common/errors/codes';
+import type { PrismaService } from '../../common/prisma/prisma.service';
+import {
+  MOCK_VERIFYING_CONTRACT,
+  WITHDRAW_SIGNING_TYPES,
+} from './withdraw-signature';
+import { WithdrawalsService } from './withdrawals.service';
+
+/**
+ * 포인트 인출 서비스 (S15P21A503-199).
+ *
+ * Prisma 는 목이다. 여기서 보려는 것은 **차감·복구의 순서와 체인으로 무엇을 보내는가**이고,
+ * 그것은 DB 없이 확인된다. 실제 컬럼·봉투·가드는 `be/test/withdrawal.e2e-spec.ts` 가 본다.
+ *
+ * 서명은 **진짜로 만든다** — `ethers.Wallet` 로 서명하고 서비스가 되뽑게 한다. 서명 검증을
+ * 목으로 덮으면 이 서비스에서 가장 중요한 검사(금액 위조 방지)가 테스트에서 사라진다.
+ */
+
+const CHAIN_ID = 31337;
+const WITHDRAWAL_ID = 42n;
+const USER_ID = 3n;
+const TX_HASH = `0x${'a'.repeat(64)}`;
+const AMOUNT = '5000';
+const RECOVER_AFTER_MINUTES = 30;
+
+const wallet = Wallet.createRandom();
+const WALLET_ADDRESS = wallet.address.toLowerCase();
+
+const domain = buildEip712Domain(CHAIN_ID, MOCK_VERIFYING_CONTRACT);
+
+const user: AuthenticatedUser = {
+  userId: USER_ID.toString(),
+  nickname: '테스터',
+  walletAddress: WALLET_ADDRESS,
+  role: 'USER',
+  tokenVersion: 0,
+};
+
+/** 지금부터 10분 뒤 (발급이 주는 값과 같은 규칙). */
+function futureDeadline(): number {
+  return Math.floor(Date.now() / 1000) + 600;
+}
+
+/**
+ * 진짜 EIP-712 `Withdraw` 서명을 만든다.
+ *
+ * @param over.amount - 서명에 넣을 금액
+ * @param over.nonce - 서명에 넣을 논스
+ * @param over.deadline - 서명에 넣을 만료(유닉스 초)
+ * @param over.signer - 서명자. 기본은 바인딩 지갑
+ */
+async function sign(
+  over: {
+    amount?: string;
+    nonce?: string;
+    deadline?: number;
+    signer?: HDNodeWallet;
+  } = {},
+): Promise<{
+  amount: string;
+  nonce: string;
+  deadline: number;
+  signature: string;
+}> {
+  const amount = over.amount ?? AMOUNT;
+  const nonce = over.nonce ?? '17320508075688772935';
+  const deadline = over.deadline ?? futureDeadline();
+  const signer = over.signer ?? wallet;
+
+  const signature = await signer.signTypedData(domain, WITHDRAW_SIGNING_TYPES, {
+    account: WALLET_ADDRESS,
+    amount,
+    nonce,
+    deadline,
+  });
+
+  return { amount, nonce, deadline, signature };
+}
+
+/** 릴레이어 포트 테스트 더블. 어댑터 구현체를 import 할 수 없어(`ports-only-no-adapter-import`) 직접 만든다. */
+class FakeRelayer implements RelayerTxPort {
+  readonly withdrawals: WithdrawParam[] = [];
+  readonly batches: PlaceBetParam[][] = [];
+  private failure: RelayerTxFailure | null = null;
+
+  failNext(failure: RelayerTxFailure): void {
+    this.failure = failure;
+  }
+
+  placeBetBatch(requests: PlaceBetParam[]): Promise<SentTx> {
+    this.batches.push(requests);
+    return Promise.resolve({ chainId: CHAIN_ID, txHash: TX_HASH, nonce: 0 });
+  }
+
+  claimFor(): Promise<SentTx> {
+    return Promise.reject(new Error('인출 테스트가 수령을 부를 일이 없다'));
+  }
+
+  withdrawFor(request: WithdrawParam): Promise<SentTx> {
+    const failure = this.failure;
+    this.failure = null;
+    if (failure !== null) return Promise.reject(new RelayerTxError(failure));
+
+    this.withdrawals.push(request);
+    return Promise.resolve({ chainId: CHAIN_ID, txHash: TX_HASH, nonce: 9 });
+  }
+
+  getTransactionReceipt(): Promise<ChainTxReceipt | null> {
+    return Promise.resolve(null);
+  }
+}
+
+/**
+ * 체인 조회 포트 테스트 더블. 논스 소비 여부만 답한다.
+ *
+ * 어댑터 구현체를 import 할 수 없어(`ports-only-no-adapter-import`) 직접 만든다.
+ */
+class FakeChain implements ChainPort {
+  private used = new Set<string>();
+  /** 조회 자체가 실패하는 상황(체인 장애) */
+  failing = false;
+
+  markUsed(account: string, nonce: string): void {
+    this.used.add(`${account.toLowerCase()}:${nonce}`);
+  }
+
+  isNonceUsed(
+    _marketAddress: string,
+    account: string,
+    nonce: string,
+  ): Promise<boolean> {
+    if (this.failing) return Promise.reject(new Error('RPC 끊김'));
+    return Promise.resolve(this.used.has(`${account.toLowerCase()}:${nonce}`));
+  }
+
+  getLatestBlockNumber(): Promise<bigint> {
+    return Promise.resolve(0n);
+  }
+
+  getEvents(): Promise<NormalizedChainEvent[]> {
+    return Promise.resolve([]);
+  }
+}
+
+/**
+ * Prisma 목을 만든다.
+ *
+ * `$transaction(callback)` 은 콜백을 그대로 실행한다 — 트랜잭션 경계 자체는 e2e 가 보고,
+ * 여기서는 **어떤 문장이 어떤 순서로 나가는지**를 본다.
+ *
+ * @param over.balance - 사용자의 표시 잔액
+ * @param over.row - 단건 조회 결과
+ */
+function makePrisma(
+  over: {
+    balance?: bigint;
+    row?: Record<string, unknown> | null;
+    stale?: Record<string, unknown>[];
+  } = {},
+) {
+  const { balance = 10000n, row = null, stale = [] } = over;
+
+  // 조건부 갱신을 흉내 낸다. `where.pointBalance.gte` 를 실제로 비교해야
+  // "잔액과 정확히 같은 금액은 통과, 1 큰 금액은 0건" 이 검증된다.
+  const userUpdateMany = jest.fn(
+    (args: { where: { pointBalance?: { gte: bigint } } }) => {
+      const required = args.where.pointBalance?.gte ?? 0n;
+      return Promise.resolve({ count: balance >= required ? 1 : 0 });
+    },
+  );
+
+  const ptCreate = jest
+    .fn()
+    .mockResolvedValue({ id: WITHDRAWAL_ID, status: 'REQUESTED' });
+  const ptUpdate = jest.fn().mockResolvedValue({ userId: USER_ID });
+  const userUpdate = jest.fn().mockResolvedValue({});
+
+  const client = {
+    user: {
+      findUniqueOrThrow: jest.fn().mockResolvedValue({ pointBalance: balance }),
+      updateMany: userUpdateMany,
+      update: userUpdate,
+    },
+    pointTransaction: {
+      create: ptCreate,
+      update: ptUpdate,
+      findFirst: jest.fn().mockResolvedValue(row),
+      findMany: jest.fn().mockResolvedValue(stale),
+      count: jest.fn().mockResolvedValue(0),
+    },
+  };
+
+  const prisma = {
+    ...client,
+    $transaction: (run: (tx: unknown) => Promise<unknown>) => run(client),
+  };
+
+  return {
+    prisma: prisma as unknown as PrismaService,
+    userUpdateMany,
+    userUpdate,
+    ptCreate,
+    ptUpdate,
+    ptFindFirst: client.pointTransaction.findFirst,
+    ptFindMany: client.pointTransaction.findMany,
+    ptCount: client.pointTransaction.count,
+  };
+}
+
+const config = {
+  get: (key: string) => {
+    if (key === 'CHAIN_ID') return CHAIN_ID;
+    if (key === 'WITHDRAW_RECOVER_AFTER_MINUTES') return RECOVER_AFTER_MINUTES;
+    return undefined as unknown;
+  },
+} as unknown as ConfigService<Env, true>;
+
+function makeService(
+  prisma: PrismaService,
+  relayer: RelayerTxPort,
+  chain: ChainPort = new FakeChain(),
+) {
+  return new WithdrawalsService(prisma, relayer, chain, config);
+}
+
+/** 던져진 AppException 의 코드·상태를 확인한다. */
+async function expectAppError(
+  run: Promise<unknown>,
+  code: string,
+  status: HttpStatus,
+): Promise<void> {
+  await expect(run).rejects.toBeInstanceOf(AppException);
+  await run.catch((error: AppException) => {
+    expect(error.code).toBe(code);
+    expect(error.getStatus()).toBe(status);
+  });
+}
+
+describe('WithdrawalsService (S15P21A503-199)', () => {
+  describe('createIntent', () => {
+    it('지갑에 그대로 넘길 수 있는 Withdraw 문서를 만든다', async () => {
+      const { prisma } = makePrisma();
+      const service = makeService(prisma, new FakeRelayer());
+
+      const payload = await service.createIntent(user, { amount: AMOUNT });
+
+      expect(payload.primaryType).toBe('Withdraw');
+      // 서명 대상에 금액이 들어간다 — 수령(Claim)과 갈리는 지점이다.
+      expect(payload.message.amount).toBe(AMOUNT);
+      expect(payload.message.account).toBe(WALLET_ADDRESS);
+      expect(payload.domain.verifyingContract).toBe(MOCK_VERIFYING_CONTRACT);
+      // eth_signTypedData_v4 규격 — 이 항목이 없으면 지갑이 서명 창을 띄우지 않는다.
+      expect(payload.types).toHaveProperty('EIP712Domain');
+      expect(payload.message.deadline).toBeGreaterThan(
+        Math.floor(Date.now() / 1000),
+      );
+    });
+
+    it('발급 단계에서는 잔액을 건드리지 않는다', async () => {
+      const { prisma, userUpdateMany, ptCreate } = makePrisma();
+      const service = makeService(prisma, new FakeRelayer());
+
+      await service.createIntent(user, { amount: AMOUNT });
+
+      expect(userUpdateMany).not.toHaveBeenCalled();
+      expect(ptCreate).not.toHaveBeenCalled();
+    });
+
+    it('잔액이 모자라면 서명 문서를 주지 않는다', async () => {
+      const { prisma } = makePrisma({ balance: 4999n });
+      const service = makeService(prisma, new FakeRelayer());
+
+      await expectAppError(
+        service.createIntent(user, { amount: AMOUNT }),
+        ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    });
+
+    it('BIGINT 범위를 넘는 금액은 422 다', async () => {
+      const { prisma } = makePrisma();
+      const service = makeService(prisma, new FakeRelayer());
+
+      await expectAppError(
+        service.createIntent(user, { amount: '9223372036854775808' }),
+        ERROR_CODES.WITHDRAW_AMOUNT_INVALID,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    });
+  });
+
+  describe('createWithdrawal — 접수와 차감', () => {
+    it('차감하고 원장 줄을 만든 뒤 개별 전송한다', async () => {
+      const { prisma, userUpdateMany, ptCreate } = makePrisma();
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+      const signed = await sign();
+
+      const response = await service.createWithdrawal(user, signed);
+
+      // 판정과 차감이 한 문장이다 — 완료 기준 ②
+      expect(userUpdateMany).toHaveBeenCalledWith({
+        where: { id: USER_ID, pointBalance: { gte: 5000n } },
+        data: { pointBalance: { decrement: 5000n } },
+      });
+      // 인출 줄의 모양을 통째로 고정한다. 체인 좌표 넷은 **비워 두는 것이 계약이다** —
+      // API 가 미리 채우면 확정 핸들러의 멱등 가드가 오작동한다.
+      expect(ptCreate).toHaveBeenCalledWith({
+        data: {
+          userId: USER_ID,
+          direction: 'WITHDRAW',
+          amount: 5000n,
+          status: 'REQUESTED',
+          signature: signed.signature,
+          nonce: signed.nonce,
+          deadline: new Date(signed.deadline * 1000),
+        },
+        select: { id: true, status: true },
+      });
+      // 배치가 아니라 단건이다 — 완료 기준 ③
+      expect(relayer.withdrawals).toHaveLength(1);
+      expect(relayer.batches).toHaveLength(0);
+      expect(response.id).toBe(WITHDRAWAL_ID.toString());
+      expect(response.status).toBe('REQUESTED');
+      expect(response.txHash).toBe(TX_HASH);
+    });
+
+    it('서명한 금액 그대로 체인에 보낸다', async () => {
+      const { prisma } = makePrisma();
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+      const signed = await sign();
+
+      await service.createWithdrawal(user, signed);
+
+      expect(relayer.withdrawals[0]?.amount).toBe(5000n);
+      expect(relayer.withdrawals[0]?.account).toBe(WALLET_ADDRESS);
+      expect(relayer.withdrawals[0]?.signature).toBe(signed.signature);
+    });
+
+    it('잔액과 정확히 같은 금액은 통과한다', async () => {
+      const { prisma } = makePrisma({ balance: 5000n });
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+
+      await service.createWithdrawal(user, await sign());
+
+      expect(relayer.withdrawals).toHaveLength(1);
+    });
+
+    it('1 이라도 모자라면 422 이고 전송하지 않는다', async () => {
+      const { prisma, ptCreate } = makePrisma({ balance: 4999n });
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+
+      await expectAppError(
+        service.createWithdrawal(user, await sign()),
+        ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+
+      // 원장 줄도 만들어지지 않는다 — 같은 트랜잭션이라 함께 되감긴다.
+      expect(ptCreate).not.toHaveBeenCalled();
+      expect(relayer.withdrawals).toHaveLength(0);
+    });
+
+    it('금액을 고쳐 보내면 서명자가 달라져 400 이다', async () => {
+      const { prisma, userUpdateMany } = makePrisma();
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+      const signed = await sign();
+
+      await expectAppError(
+        // 서명은 5000 에 했는데 9999 로 바꿔 보낸다 — 릴레이어 금액 조작에 해당한다.
+        service.createWithdrawal(user, { ...signed, amount: '9999' }),
+        ERROR_CODES.SIGNATURE_INVALID,
+        HttpStatus.BAD_REQUEST,
+      );
+
+      // 🔴 서명 검증이 차감보다 먼저다. 잔액을 헛되이 건드리지 않는다.
+      expect(userUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('다른 지갑이 서명하면 400 이다', async () => {
+      const { prisma } = makePrisma();
+      const service = makeService(prisma, new FakeRelayer());
+      const signed = await sign({ signer: Wallet.createRandom() });
+
+      await expectAppError(
+        service.createWithdrawal(user, signed),
+        ERROR_CODES.SIGNATURE_INVALID,
+        HttpStatus.BAD_REQUEST,
+      );
+    });
+
+    it('만료된 서명은 전송 전에 막는다', async () => {
+      const { prisma, userUpdateMany } = makePrisma();
+      const service = makeService(prisma, new FakeRelayer());
+      const signed = await sign({
+        deadline: Math.floor(Date.now() / 1000) - 1,
+      });
+
+      await expectAppError(
+        service.createWithdrawal(user, signed),
+        ERROR_CODES.VALIDATION_FAILED,
+        HttpStatus.BAD_REQUEST,
+      );
+
+      expect(userUpdateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createWithdrawal — 전송 실패와 차감 복구 (완료 기준 ⑤)', () => {
+    it.each<[RelayerTxFailure, string, HttpStatus]>([
+      ['REVERTED', ERROR_CODES.WITHDRAW_CHAIN_REJECTED, HttpStatus.CONFLICT],
+      [
+        'INSUFFICIENT_GAS_FUNDS',
+        ERROR_CODES.CHAIN_SEND_FAILED,
+        HttpStatus.BAD_GATEWAY,
+      ],
+    ])(
+      '%s — 체인에 안 갔음이 확실하므로 차감을 되돌린다',
+      async (failure, code, status) => {
+        const { prisma, userUpdate, ptUpdate } = makePrisma();
+        const relayer = new FakeRelayer();
+        const service = makeService(prisma, relayer);
+        relayer.failNext(failure);
+
+        await expectAppError(
+          service.createWithdrawal(user, await sign()),
+          code,
+          status,
+        );
+
+        expect(userUpdate).toHaveBeenCalledWith({
+          where: { id: USER_ID },
+          data: { pointBalance: { increment: 5000n } },
+        });
+        expect(ptUpdate).toHaveBeenCalledWith({
+          where: { id: WITHDRAWAL_ID },
+          data: {
+            status: 'FAILED',
+            failReason: '체인이 인출 요청을 거절했습니다.',
+          },
+          select: { userId: true },
+        });
+      },
+    );
+
+    it.each<RelayerTxFailure>(['NONCE_CONFLICT', 'CHAIN_UNREACHABLE'])(
+      '%s — 갔는지 모르므로 차감을 유지하고 REQUESTED 로 남긴다',
+      async (failure) => {
+        const { prisma, userUpdate, ptUpdate } = makePrisma();
+        const relayer = new FakeRelayer();
+        const service = makeService(prisma, relayer);
+        relayer.failNext(failure);
+
+        await expectAppError(
+          service.createWithdrawal(user, await sign()),
+          ERROR_CODES.CHAIN_SEND_FAILED,
+          HttpStatus.BAD_GATEWAY,
+        );
+
+        // 🔴 여기서 되돌리면 실제로 소각됐을 때 체인에 없는 포인트가 되살아난다.
+        expect(userUpdate).not.toHaveBeenCalled();
+        expect(ptUpdate).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('조회', () => {
+    it('목록은 인출 방향만 좁혀 읽고 0건이면 totalPages 가 0 이다', async () => {
+      const { prisma, ptFindMany, ptCount } = makePrisma();
+      const service = makeService(prisma, new FakeRelayer());
+
+      const page = await service.listMyWithdrawals(user, {});
+
+      expect(ptFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId: USER_ID, direction: 'WITHDRAW' },
+          orderBy: { createdAt: 'desc' },
+        }),
+      );
+      expect(ptCount).toHaveBeenCalled();
+      expect(page.totalPages).toBe(0);
+      expect(page.items).toEqual([]);
+    });
+
+    it('단건은 저장된 상태를 그대로 돌려준다', async () => {
+      const createdAt = new Date('2026-09-07T08:41:12.482Z');
+      const { prisma, ptFindFirst } = makePrisma({
+        row: {
+          id: WITHDRAWAL_ID,
+          status: 'COMPLETED',
+          amount: 5000n,
+          createdAt,
+          chainId: CHAIN_ID,
+          txHash: TX_HASH,
+          failReason: null,
+        },
+      });
+      const service = makeService(prisma, new FakeRelayer());
+
+      const item = await service.getMyWithdrawal(user, '42');
+
+      // 소유자·방향 조건을 분기하지 않고 where 에 함께 넣는다 — 남의 줄과 없는 줄이
+      // 구분되지 않아야 한다.
+      expect(ptFindFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: WITHDRAWAL_ID,
+            userId: USER_ID,
+            direction: 'WITHDRAW',
+          },
+        }),
+      );
+      expect(item.status).toBe('COMPLETED');
+      expect(item.amount).toBe('5000');
+      expect(item.createdAt).toBe(createdAt.toISOString());
+    });
+
+    it('남의 줄·없는 줄·충전 줄은 모두 같은 404 다', async () => {
+      const { prisma } = makePrisma({ row: null });
+      const service = makeService(prisma, new FakeRelayer());
+
+      await expectAppError(
+        service.getMyWithdrawal(user, '42'),
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+      );
+    });
+
+    it('BIGINT 범위를 넘는 id 는 조회하지 않고 404 다', async () => {
+      const { prisma, ptFindFirst } = makePrisma();
+      const service = makeService(prisma, new FakeRelayer());
+
+      await expectAppError(
+        service.getMyWithdrawal(user, '9223372036854775808'),
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+      );
+
+      // 드라이버까지 내려가면 500 이 된다.
+      expect(ptFindFirst).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('recoverStrandedWithdrawals — 미전송 판별과 복구', () => {
+    /** 임계값을 넘긴 후보 한 건. */
+    function staleRow(nonce = '17320508075688772935') {
+      return {
+        id: WITHDRAWAL_ID,
+        amount: 5000n,
+        nonce,
+        user: { walletAddress: WALLET_ADDRESS },
+      };
+    }
+
+    it('후보는 REQUESTED + txHash NULL + 임계값 경과다', async () => {
+      const { prisma, ptFindMany } = makePrisma();
+      const service = makeService(prisma, new FakeRelayer());
+      const now = new Date('2026-09-07T12:00:00.000Z');
+
+      await service.recoverStrandedWithdrawals(now);
+
+      expect(ptFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            direction: 'WITHDRAW',
+            status: 'REQUESTED',
+            // 🔴 txHash 가 있는 줄은 전송이 성공한 것이다. 건드리면 이미 태운 포인트를
+            // 되살리게 된다 — 그쪽은 인덱서 리플레이로 푼다.
+            txHash: null,
+            updatedAt: {
+              lte: new Date(now.getTime() - RECOVER_AFTER_MINUTES * 60_000),
+            },
+          },
+          orderBy: { updatedAt: 'asc' },
+          take: 20,
+        }),
+      );
+    });
+
+    it('논스가 안 쓰였으면 차감을 되돌리고 FAILED 로 확정한다', async () => {
+      const { prisma, userUpdate, ptUpdate } = makePrisma({
+        stale: [staleRow()],
+      });
+      const service = makeService(prisma, new FakeRelayer(), new FakeChain());
+
+      const result = await service.recoverStrandedWithdrawals();
+
+      expect(result).toEqual({ scanned: 1, restored: 1, pendingOnChain: 0 });
+      expect(userUpdate).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { pointBalance: { increment: 5000n } },
+      });
+      expect(ptUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: WITHDRAWAL_ID } }),
+      );
+    });
+
+    it('🔴 논스가 이미 쓰였으면 손대지 않는다 — 소각이 성사된 건이다', async () => {
+      const chain = new FakeChain();
+      chain.markUsed(WALLET_ADDRESS, '17320508075688772935');
+      const { prisma, userUpdate, ptUpdate } = makePrisma({
+        stale: [staleRow()],
+      });
+      const service = makeService(prisma, new FakeRelayer(), chain);
+
+      const result = await service.recoverStrandedWithdrawals();
+
+      // 여기서 되돌리면 체인에 없는 포인트가 되살아난다. 인덱서가 밀렸을 뿐이다.
+      expect(result).toEqual({ scanned: 1, restored: 0, pendingOnChain: 1 });
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(ptUpdate).not.toHaveBeenCalled();
+    });
+
+    it('논스 조회가 실패하면 아무것도 바꾸지 않는다', async () => {
+      const chain = new FakeChain();
+      chain.failing = true;
+      const { prisma, userUpdate, ptUpdate } = makePrisma({
+        stale: [staleRow()],
+      });
+      const service = makeService(prisma, new FakeRelayer(), chain);
+
+      const result = await service.recoverStrandedWithdrawals();
+
+      // **판별하지 못한 줄을 복구하면 안 된다.** 다음 틱에 다시 본다.
+      expect(result).toEqual({ scanned: 1, restored: 0, pendingOnChain: 0 });
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(ptUpdate).not.toHaveBeenCalled();
+    });
+
+    it('한 건이 실패해도 나머지 후보를 계속 처리한다', async () => {
+      const chain = new FakeChain();
+      chain.markUsed(WALLET_ADDRESS, 'A-nonce');
+      const { prisma, userUpdate } = makePrisma({
+        stale: [staleRow('A-nonce'), staleRow('B-nonce')],
+      });
+      const service = makeService(prisma, new FakeRelayer(), chain);
+
+      const result = await service.recoverStrandedWithdrawals();
+
+      expect(result).toEqual({ scanned: 2, restored: 1, pendingOnChain: 1 });
+      expect(userUpdate).toHaveBeenCalledTimes(1);
+    });
+  });
+});

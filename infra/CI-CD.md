@@ -165,10 +165,42 @@ AI도 별도 Python agent/container를 만들지 않고 전용 Jenkins 컨테이
 
 BE CI의 `run-ci.sh`는 Test DB가 필요 없는 Shared·BE 단위 테스트까지 수행한다. Jenkinsfile은
 `PART_CHANGED=true`일 때 `postgres:16-alpine`을 빌드별 임시 컨테이너로 시작하고 Jenkins
-컨테이너의 network namespace를 공유한다. 따라서 `DATABASE_URL`과 `SHADOW_DATABASE_URL`은
-`localhost:5432`를 사용한다. `pg_isready` 확인과 `prisma_shadow` 생성 후 migration 적용,
-schema drift 검사, integration/e2e 테스트를 실행하며 Pipeline 결과와 관계없이 임시 컨테이너를
-제거한다. dev/prod PostgreSQL과 volume은 사용하지 않는다.
+컨테이너를 빌드별 internal bridge 네트워크에 추가 연결한다. UUID 기반 DB 이름을
+`DATABASE_URL`과 `SHADOW_DATABASE_URL`의 호스트로 사용하며 호스트 포트는 공개하지 않는다.
+DB 내부 TCP 인증 쿼리와 `prisma_shadow` 생성, Jenkins에서 Prisma `SELECT 1` 확인 후
+migration·drift·integration/e2e 검사를 수행한다. 기존 단위 테스트 명령은 유지한다.
+종료 시 해당 실행의 소유 label로 DB와 익명 볼륨을 제거하고 Jenkins 연결과 네트워크를 정리한다.
+정리가 실패하면 Job 실패로 보고한다. dev/prod PostgreSQL과 volume은 사용하지 않는다.
+
+### BE 테스트 DB 격리 검증과 잔존 자원 복구
+
+리소스에는 `pred-block.ci=be`, `pred-block.owner=<UUID>`, `pred-block.build=<BUILD_TAG>`가 붙는다.
+Jenkins 강제 종료 시 post가 실행되지 않을 수 있다. 다음 명령으로 잔존 자원을 확인한다.
+
+```bash
+docker ps -a --filter label=pred-block.ci=be --format 'table {{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Labels}}'
+docker network ls --filter label=pred-block.ci=be
+```
+
+해당 빌드가 종료됐는지 Jenkins에서 확인하고, 선택한 DB·네트워크의 `pred-block.owner`가
+같은지 inspect로 대조한다. 실행 중인 빌드 자원은 정리하지 않는다. 정확한 ID로 다음 순서를 따른다.
+
+```bash
+docker inspect <DB_ID> --format '{{json .Config.Labels}}'
+docker network inspect <NETWORK_ID> --format '{{json .Labels}} {{json .Containers}}'
+docker rm -fv <확인한_DB_ID>
+docker network disconnect <확인한_NETWORK_ID> <연결된_JENKINS_ID>
+docker network rm <확인한_NETWORK_ID>
+```
+
+이미 없어진 자원의 단계는 생략한다. `prune`이나 dev/prod 볼륨 삭제를 사용하지 않는다.
+새 빌드는 UUID가 달라 잔존 DB와 5432를 공유하지 않지만 자원 누적은 별도로 정리해야 한다.
+
+운영 검증은 격리된 두 테스트 DB를 동시에 띄워 각 DNS 이름으로 접속하고, 한쪽 데이터가
+다른 쪽에 나타나지 않는지 확인한다. 한 DB가 남은 상태의 새 실행, 테스트 실패·취소·생성
+중간 실패 후 정리, 정리를 두 번 실행하는 경우를 확인한다. Jenkins의 기존 GitLab/외부
+네트워크 연결과 기본 경로가 유지되는지도 확인한다. Docker를 사용할 수 없는 로컬의
+구문 검사만으로 이 검증을 대신하지 않는다.
 
 모든 CI Job은 일반 Pipeline으로 만들며 Multibranch Pipeline을 사용하지 않는다. 각 Job에서
 다음을 공통 설정한다.
@@ -178,8 +210,7 @@ schema drift 검사, integration/e2e 테스트를 실행하며 Pipeline 결과�
 3. **SCM**은 Git, Repository URL은 이 저장소, Credentials는 읽기 권한이 있는 GitLab
    credential을 선택한다.
 4. **Branches to build**는 `*/develop`으로 둔다. 이는 Jenkinsfile을 읽는 기준이다. Webhook
-   실행에서는 Jenkinsfile이 `gitlabSourceBranch` 또는 `gitlabBranch`를 사용해 실제 소스
-   브랜치를 명시적으로 다시 checkout한다.
+   실행에서는 Jenkinsfile이 GitLab 이벤트의 정확한 SHA로 소스를 다시 checkout한다.
 5. 아래 표의 Script Path를 입력한다.
 
 | 권장 Job 이름 | Script Path | GitLab webhook |
@@ -193,6 +224,38 @@ schema drift 검사, integration/e2e 테스트를 실행하며 Pipeline 결과�
 parameter로 만들지 않는다. 일반 Pipeline에서는 같은 이름의 parameter가 webhook 값을
 덮어써 변경 감지와 checkout을 잘못 만들 수 있다.
 
+### 순차 실행과 커밋 고정
+
+네 파트 CI는 `disableConcurrentBuilds()`로 같은 Job의 기존 실행이 끝날 때까지 대기한다.
+다른 파트 Job은 병렬 실행할 수 있다. 이전 실행을 취소하는 `abortPrevious`는 사용하지 않는다.
+단, Jenkins의 큐 이벤트 병합이나 webhook 전달 자체까지 보장하는 설정은 아니다.
+
+`Resolve Commit`은 `currentBuild.getBuildCauses`로 실행 원인만 확인하고 플러그인이 제공한
+환경변수를 명시적으로 읽는다. Cause JSON의 `data` 존재를 가정하지 않는다.
+Job 파라미터/전역 환경변수에 `gitlab*` 값을 수동으로 주입하지 않는다. 수동 SHA 파라미터는 webhook을 덮어쓰지 않는다.
+
+| 실행 | SHA 출처 | 자동 dev CD |
+|---|---|---|
+| Push | `env.gitlabAfter` | develop의 FE/BE 검증 성공·변경 감지 시 |
+| MR | `env.gitlabMergeRequestLastCommit` | 없음 |
+| 수동 | `CI_COMMIT_SHA` 파라미터 | 없음 |
+
+이 Job의 checkout 저장소와 상태 보고 대상은 GitLab 프로젝트 `1444105`로 제한한다.
+이벤트 출처는 `gitlabSourceRepoHttpUrl`(없으면 `gitlabSourceRepoURL`)을 저장소의 명시적 허용 URL과 비교한다.
+값이 없거나 다른 저장소이면 실패한다. 전체 URL/환경변수는 로그에 출력하지 않는다.
+다른 프로젝트의 fork MR, tag 이벤트, 원인을 알 수 없는 자동 실행은 거부한다.
+SHA가 없거나 40자리 hexadecimal이 아니거나 전부 0이면 검증 전에 실패한다.
+커밋을 가져올 수 없거나 checkout HEAD가 요청 SHA와 다르더라도 실패하며,
+브랜치 최신 HEAD로 대체하지 않는다. 대기 중 브랜치가 갱신돼도 최초 요청 SHA를 유지한다.
+
+수동 실행은 **Build with Parameters → CI_COMMIT_SHA**에 검증할 40자리 SHA를 입력한다.
+파라미터가 아직 없으면 **Build Now**로 한 번 로드한다. 최초 빈 SHA 실행은 의도적으로
+실패할 수 있다. 수동 실행도 해당 SHA에 CI 상태를 기록하므로 승인된 저장소 커밋만 입력한다.
+
+이 변경은 수정된 Jenkinsfile이 Job에 로드된 이후 적용된다. 배포 시 기존 실행이 끝난 뒤
+새 설정을 로드하고, `Superseded by` 대신 큐 대기가 발생하는지 확인한다.
+SHA 고정은 소스 커밋 검증이며 최신 develop과 합쳐질 결과의 사전 검증은 아니다.
+
 ### 변경 경로 감지
 
 GitLab webhook이 네 CI Job을 모두 시작한 뒤 `infra/jenkins/has-changes.sh`가 담당 경로를
@@ -202,7 +265,7 @@ GitLab webhook이 네 CI Job을 모두 시작한 뒤 `infra/jenkins/has-changes.
 - push: 유효한 `gitlabBefore`와 현재 HEAD의 차이
 - 그 외 자동 실행: `GIT_PREVIOUS_SUCCESSFUL_COMMIT`, 없으면 `HEAD^`
 - 기준 commit을 찾지 못함: 누락 방지를 위해 실행
-- Jenkins UI의 **Build Now**: 변경 감지를 생략하고 해당 파트 검증 전체 실행
+- Jenkins UI의 **Build with Parameters**: SHA 입력 후 변경 감지를 생략하고 해당 파트 검증 전체 실행
 
 공용 CI 파일인 `infra/jenkins/Dockerfile`, `has-changes.sh`, `run-ci.sh`가 바뀌면 네 파트를
 모두 실행한다. `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` 변경은 적용되는
@@ -233,7 +296,7 @@ https://<jenkins-domain>/project/pred-block-contracts-ci
 ```
 
 `/job/<name>/build`나 `/buildWithParameters` URL은 GitLab plugin을 우회하므로 사용하지 않는다.
-GitLab의 webhook Test를 실행한 뒤 Jenkins Console Output에서 `gitlabSourceBranch` checkout과
+GitLab의 webhook Test를 실행한 뒤 Jenkins Console Output에서 `Requested CI commit`, `Verified checkout`과
 `Change detection base`를 확인한다. 한 파트만 바꾼 MR에서도 네 Job은 시작되며, 관련 없는
 세 Job은 성공 상태로 Verify stage를 skip해야 한다.
 
@@ -244,8 +307,12 @@ Webhook Secret은 GitLab이 Jenkins Job을 시작할 때 사용한다. 반대 �
 저장소 clone credential도 이 둘과 용도가 다르다. 각 Pipeline Job에서 올바른 GitLab
 connection을 선택하고 **Test Connection**이 성공하는지 먼저 확인한다.
 
-파트별 CI Jenkinsfile은 checkout 후 다음 이름으로 `running`을 보고하고, Pipeline의 최종
-결과를 GitLab Commit Status로 갱신한다.
+파트별 CI는 `Run CI`를 `gitlabCommitStatus`로 감싸 프로젝트 ID와 요청 SHA를 명시한다.
+동적 SHA가 선언적 options에서 미리 평가되지 않도록 steps/script 안에서 SHA를 재검증한 뒤
+wrapper를 호출한다. 내부 단계는 scripted stage/if로 실행하며 UNSTABLE이면 CD 전에 실패 처리한다.
+checkout 전에 해당 SHA에 `running`을 보고하고, checkout·검증·CD 예약의 성공/예외 결과를
+같은 SHA에 기록한다. SHA 확인 이전 실패는 이전 workspace의 커밋에 상태를 기록하지 않는다.
+기존 `updateGitlabCommitStatus` 자동 대상 추론과 중복 보고는 제거했다.
 
 | Job | GitLab status name | 성공 | 실패·unstable | 중단 |
 |---|---|---|---|---|
@@ -257,6 +324,19 @@ connection을 선택하고 **Test Connection**이 성공하는지 먼저 확인�
 담당 경로 변경이 없어 `Verify`가 skip된 Job도 Pipeline은 정상 성공이므로 `success`를 보낸다.
 MR에서는 네 status가 모두 표시되는지 확인한다. Jenkinsfile 자체는 일반 Pipeline Job의
 `*/develop`에서 먼저 읽으므로 이 상태 보고 기능은 `develop` 머지 후 첫 Webhook부터 적용된다.
+
+플러그인의 상태 API 오류는 Jenkins Console에만 기록되고 빌드가 계속될 수 있으므로,
+Jenkins 성공 표시만으로 GitLab 상태 보고 성공까지 판단하지 않는다. 기존 HTTP 400 문제의
+해결 여부는 실제 SHA의 external status를 조회해 별도 확인한다.
+
+로컬 정책 회귀 검사: `groovy infra/jenkins/test-ci-policy.groovy` (Groovy 4).
+실제 Jenkinsfile의 SHA 선택·검증·checkout·CD 조건 코드를 실행하며, Jenkins 플러그인과
+큐 스케줄러는 모의 검사 범위에 포함되지 않는다. 운영에서는 플러그인 버전과 Pipeline
+Syntax에서 `gitlabCommitStatus.builds.projectId/revisionHash` 지원을 확인하고,
+서로 다른 브랜치의 연속 push와 동일 브랜치 A/B push로 SHA 일치·순차 대기를 검증한다.
+
+구현 근거: [GitLab Pipeline steps](https://www.jenkins.io/doc/pipeline/steps/gitlab-plugin/),
+[GitLab cause 데이터](https://github.com/jenkinsci/gitlab-plugin/blob/master/src/main/java/com/dabsquared/gitlabjenkins/cause/CauseData.java).
 
 GitLab CI pipeline은 생성되지 않으므로 MR의 병합 조건은 Jenkins가 보고하는 `fe-ci`, `be-ci`,
 `ai-ci`, `contracts-ci` external status를 기준으로 확인한다. 저장소의 **Pipelines must succeed**
@@ -387,3 +467,18 @@ AI CI는 EC2 Jenkins 컨테이너에서 직접 실행한다. AI는 별도 GPU �
 EC2 Jenkins runtime, 파트별 CI 실행/skip, GitLab Commit Status, FE·BE 수동 dev 배포와
 rollback은 검증되었다. 자동 CI → dev CD 연결 변경은 `develop`에 머지된 뒤 다음 push에서 실제
 downstream Job 예약, 전달 SHA와 최종 healthcheck를 확인한다.
+# AI CI 테스트 데이터 (S15P21A503-310 추가)
+
+`run-ci.sh ai`는 기존 AI 테스트를 수정하거나 제외하지 않고 실행한다.
+Git에서 제외된 `ai/dataset/kbo_2026_teamrank.json`이 없으면
+`infra/jenkins/run-ai-tests.py`가 `fixtures/teamrank.json`의 합성 데이터를 임시로 준비한다.
+이 데이터는 실제 시즌 기록이 아니며 운영 배포/크롤링에 사용하지 않는다.
+
+기존 파일은 배타적 생성 모드로 보호하며 덮어쓰거나 삭제하지 않는다.
+이번 실행이 만든 파일은 테스트 성공/실패 및 정상적인 SIGTERM 처리 후 제거한다.
+SIGKILL, 전원 종료처럼 정리 코드를 실행할 수 없는 중단은 보장하지 않는다.
+이 경우 Jenkins workspace의 해당 파일이 CI fixture인지 확인한 후 정리해야 한다.
+테스트 실행 중 같은 workspace의 데이터 파일을 외부에서 교체하지 않는다.
+
+`test-ai-dataset.py`는 데이터 준비·보존·예외 정리를 검사한 뒤 기존 AI 전체 테스트를 실행하도록 CI에 연결했다.
+CI 통과는 운영 서버의 데이터 공급이나 파일 누락 대응이 해결됐음을 뜻하지 않는다.

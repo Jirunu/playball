@@ -16,6 +16,7 @@ const BASE = {
   DATABASE_URL: 'postgresql://test:test@localhost:5443/app_test',
   AI_ADAPTER: 'fallback',
   CLOSE_MARGIN_SECONDS: '15',
+  CHARGE_REMINT_AFTER_MINUTES: '30',
   WALLET_CHALLENGE_SECRET: 'test-only-wallet-challenge-secret-not-a-real-value',
   JWT_SECRET: 'test-only-jwt-secret-not-a-real-value-do-not-reuse',
 };

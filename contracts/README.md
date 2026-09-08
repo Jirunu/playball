@@ -51,14 +51,14 @@ docker compose -f infra/docker-compose.yml --profile chain ps    # Up (healthy) 
 배포 스크립트도 그대로 붙습니다.
 
 ```powershell
-pnpm chain:deploy:demo
+pnpm chain:deploy:local
 ```
 
 몇 가지 알아둘 점:
 
 - **둘 중 하나만 쓰세요.** `pnpm chain:node` 와 컨테이너는 같은 호스트 8545를 잡습니다.
 - 컨테이너를 내리면(`down`) **체인이 초기화됩니다.** 상태를 볼륨에 남기지 않습니다.
-  다시 띄웠다면 `pnpm chain:deploy:demo` 를 다시 실행하세요.
+  다시 띄웠다면 `pnpm chain:deploy:local` 을 다시 실행하세요.
 - 이미지의 `HEALTHCHECK` 가 10초마다 `eth_chainId` 를 쏴서 `0x7a69` 인지 확인합니다.
   `ps` 에 `healthy` 로 보이면 RPC가 실제로 응답하고 있다는 뜻입니다.
 - 의존성은 저장소 루트의 `pnpm-lock.yaml` 로 고정해 설치합니다. 그래서 빌드 컨텍스트가
@@ -73,7 +73,6 @@ pnpm chain:deploy:demo
 pnpm --filter contracts compile     # 컴파일 + TypeChain 타입 생성
 pnpm --filter contracts test        # 테스트 (매번 새 인메모리 체인에서 실행)
 pnpm --filter contracts typecheck   # 컴파일 후 tsc --noEmit
-pnpm --filter contracts deploy:demo # DemoEmitter 를 로컬 노드(8545)에 배포
 pnpm --filter contracts deploy:local # 도메인 컨트랙트 2개를 로컬 노드(8545)에 배포
 pnpm --filter contracts export-abi  # abi/*.json 갱신 (노드 불필요)
 pnpm --filter contracts clean       # artifacts/ cache/ 정리
@@ -83,34 +82,34 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 
 `PointToken` 과 `PredictionMarket` 이 도메인 컨트랙트입니다. 표면(ABI)은
 [S15P21A503-151](https://ssafy.atlassian.net/browse/S15P21A503-151) 이 먼저 확정했고
-— 백엔드가 그것을 기다리느라 막혀 있었습니다 — 본문은 슬라이스별로 채웁니다.
+— 백엔드가 그것을 기다리느라 막혀 있었습니다 — 본문은 슬라이스별로 채웠습니다.
+
+**`-198` 로 두 컨트랙트의 본문이 전부 채워졌습니다.** 스텁이 남아 있지 않으므로
+`error NotImplemented()` 와 `_stub()` 도 제거됐습니다.
 
 | 대상 | 상태 |
 |---|---|
 | **`PointToken` 전체** | ✅ **구현 완료** (`-173`, 설계 근거 ADR-0005 = `-166`) |
-| `PredictionMarket` 의 권한·의존 주소 (`token`·`admin`·`relayer`) | ✅ 저장까지 완료 (`-173`). 검사는 아래 티켓들 |
-| `PredictionMarket` 의 쓰기 함수 | ⬜ 아래 티켓별 스텁 — `NotImplemented` 로 되돌립니다 |
-
-| 대상 | 티켓 |
-|---|---|
-| `createEvent` | `-176` |
-| `isNonceUsed` (비트맵 논스) | `-183` |
-| `placeBetBatch` | `-184` |
-| `settle` · `cancel` | `-190` |
-| `claimFor` | `-195` |
-| `withdrawFor` | `-198` |
+| `PredictionMarket` 권한·의존 주소 (`token`·`admin`·`relayer`) | ✅ 구현 완료 (`-173`, `-184`) |
+| `PredictionMarket.createEvent` | ✅ **구현 완료** (`-176`) |
+| `PredictionMarket.isNonceUsed` (비트맵 논스) | ✅ **구현 완료** (`-183`) |
+| `PredictionMarket.placeBetBatch` | ✅ **구현 완료** (`-184`) |
+| `PredictionMarket.settle` · `cancel` | ✅ **구현 완료** (`-190`) |
+| `PredictionMarket.claimFor` | ✅ **구현 완료** (`-195`) |
+| `PredictionMarket.withdrawFor` | ✅ **구현 완료** (`-198`) |
+| `PredictionMarket.previewOdds` (현재 풀 기준 팀별 배당률 조회) | ✅ **구현 완료** (`-316`) |
 
 ### `abi/` 와 `deployments/` 는 다른 것입니다
 
 | 경로 | 담는 것 | 노드 필요 | 만드는 명령 |
 |---|---|---|---|
 | `abi/<Contract>.json` | **계약 정의.** 주소 없음 | 불필요 | `export-abi` |
-| `deployments/<chainId>.json` | **배포 결과.** 주소·배포블록·배포txHash 포함 | 필요 | `deploy:demo` · `deploy:local` |
+| `deployments/<chainId>.json` | **배포 결과.** 주소·배포블록·배포txHash 포함 | 필요 | `deploy:local` |
 
 백엔드는 둘 다 테스트에서만 읽습니다 (런타임에는 자기 ABI 조각만 들고 돕니다).
 
 - `be/.../rpc-admin-tx.adapter.spec.ts` → `abi/PredictionMarket.json`
-- `be/.../rpc-chain.adapter.spec.ts` → `deployments/31337.json` (DemoEmitter)
+- `be/.../rpc-chain.adapter.spec.ts` → `abi/PredictionMarket.json` · `abi/PointToken.json`
 
 **`.sol` 을 고쳤으면 `export-abi` 를 다시 돌려야 합니다.** 잊으면
 `test/PointToken.ts` · `test/PredictionMarket.ts` 의 "ABI 가 컴파일 산출물과 같다" 가 잡습니다.
@@ -245,44 +244,35 @@ pnpm migrate
 표면(`approve`·`allowance`)은 그대로 남깁니다 — 지갑·탐색기가 이 토큰을 ERC20 으로
 인식해야 합니다. `allowance()` 는 항상 0 이고, 이제 실제로도 0 입니다.
 
-rpc 어댑터로 전환한 뒤 무엇을 검증할 수 있는지가 컨트랙트별로 갈립니다.
+rpc 어댑터로 전환한 뒤 두 컨트랙트에서 무엇을 검증할 수 있는지입니다.
+`-198` 로 양쪽 다 실제 노드 위에서 끝까지 돌려 볼 수 있게 됐습니다.
 
 | | `PointToken` | `PredictionMarket` |
 |---|---|---|
-| 쓰기 함수 | **동작합니다** — `mint`(민터) · `transfer`·`transferFrom`·`burnFrom`(마켓) | `NotImplemented()` 로 되돌립니다 |
-| 권한 검사 | **동작합니다** — `NotMinter` · `NotMarket` · `TransfersDisabled` | 주소만 저장돼 있고 `onlyAdmin`·`onlyRelayer` 는 후속 티켓 |
-| 이벤트 | **방출합니다** — `Transfer`(발행은 `from=0x0`, 소각은 `to=0x0`) | 아직 없습니다 |
-| 정산·배당 산식 | 해당 없음 | `-190`·`-195` |
+| 쓰기 함수 | **동작합니다** — `mint`(민터) · `transfer`·`transferFrom`·`burnFrom`(마켓) | **동작합니다** — 관리자 3개(`createEvent`·`settle`·`cancel`) · 릴레이어 3개(`placeBetBatch`·`claimFor`·`withdrawFor`) |
+| 권한 검사 | **동작합니다** — `NotMinter` · `NotMarket` · `TransfersDisabled` | **동작합니다** — `NotAdmin` · `NotRelayer`, 그리고 릴레이어 경로는 항목별 EIP-712 서명까지 봅니다 |
+| 이벤트 | **방출합니다** — `Transfer`(발행은 `from=0x0`, 소각은 `to=0x0`) | **방출합니다** — 8종 전부 |
+| 정산·배당 산식 | 해당 없음 | `-190`(집계·수수료) · `-195`(지급) |
 
-## 더미 컨트랙트 배포 (백엔드 인덱서 검증용)
+## 배포 산출물 (`deployments/<chainId>.json`)
 
-`DemoEmitter` 는 **이벤트 하나만 뱉는 더미 컨트랙트**입니다.
-백엔드가 실제 노드 위에서 인덱서를 검증할 수 있게 하려고 둔 것이며,
-실제 슬라이스 컨트랙트 작업이 시작되면 삭제 대상입니다.
-
-```powershell
-# 터미널 A — 노드를 띄워 둔 채로
-pnpm chain:node
-
-# 터미널 B — 배포
-pnpm chain:deploy:demo
-```
-
-배포가 끝나면 `contracts/deployments/31337.json` 이 생기거나 갱신됩니다.
-**이 파일은 커밋합니다.** 백엔드가 여기서 주소·ABI·스캔 시작 블록을 읽기 때문입니다.
+`pnpm chain:deploy:local` 이 끝나면 `contracts/deployments/31337.json` 이 생기거나
+갱신됩니다. **이 파일은 커밋합니다.** 백엔드 테스트가 여기서 주소·ABI·스캔 시작 블록을
+읽기 때문입니다.
 
 ```jsonc
 {
   "chainId": 31337,
   "network": "localhost",
-  "deployedAt": "2026-08-26T07:37:39.310Z",
+  "deployedAt": "2026-09-02T01:56:22.335Z",
   "contracts": {
-    "DemoEmitter": {
+    "PointToken": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
       "deploymentBlock": 1,          // 인덱서는 이 블록부터 스캔하면 된다
-      "deploymentTxHash": "0x6481…",
+      "deploymentTxHash": "0xaeb7…",
       "abi": [ /* … */ ]
-    }
+    },
+    "PredictionMarket": { /* … */ }
   }
 }
 ```
@@ -291,28 +281,7 @@ pnpm chain:deploy:demo
 > 나중에 테스트넷에 올리면 `11155111.json` 처럼 따로 생기므로 로컬 주소를 덮어쓰지 않습니다.
 
 `hardhat node` 를 껐다 켜면 체인이 초기화되어 **주소는 같아도 배포는 사라집니다.**
-노드를 다시 띄웠다면 `pnpm chain:deploy:demo` 를 다시 실행하세요.
-
-### 이벤트 명세 (백엔드 인덱서용)
-
-```solidity
-event DemoCommitted(bytes32 indexed itemId, uint256 amount);
-```
-
-| 필드 | 타입 | indexed | 로그에서의 위치 |
-|---|---|---|---|
-| (시그니처) | — | — | `topics[0]` = `keccak256("DemoCommitted(bytes32,uint256)")` = `0xfe44014ee6eb631e3490d2c7fbe8e607d62278bfcf07681a7be07afac6a21401` |
-| `itemId` | `bytes32` | **O** | `topics[1]` — 값으로 필터링 가능 |
-| `amount` | `uint256` | X | `data` (32바이트 ABI 인코딩) — 필터링 불가, 디코딩해야 읽힘 |
-
-이벤트를 발생시키는 함수는 둘입니다.
-
-| 함수 | 로그 수 | 용도 |
-|---|---|---|
-| `commit(bytes32 itemId, uint256 amount)` | 1 | 기본 케이스 |
-| `commitMany(bytes32[] itemIds, uint256[] amounts)` | 배열 길이만큼 | **한 트랜잭션에 로그 여러 개** — `logIndex` 처리와 중복 삽입 방지를 검증하는 용도 |
-
-`commitMany` 는 두 배열의 길이가 다르면 `DemoEmitter: length mismatch` 로 revert 합니다.
+노드를 다시 띄웠다면 `pnpm chain:deploy:local` 을 다시 실행하세요.
 
 ## 디렉터리
 
@@ -337,18 +306,8 @@ event DemoCommitted(bytes32 indexed itemId, uint256 amount);
 
 ## 참고
 
-`contracts/Ping.sol` 과 `test/Ping.ts` 는 **툴체인이 도는지 확인하는 스모크 테스트**입니다.
-비즈니스 로직이 아니므로, 실제 컨트랙트 작업이 시작되면 삭제해도 됩니다.
-
-`contracts/DemoEmitter.sol` · `test/DemoEmitter.ts` · `scripts/deploy-demo.ts` 는
-**백엔드 인덱서 검증용 임시 산출물**입니다. 실제 슬라이스 컨트랙트가 들어오면 함께 정리합니다.
-
-> `deployments/` 는 여기서 빠집니다. `-159` 부터 도메인 컨트랙트 주소가 같은 파일에
-> 들어가므로 더 이상 임시 산출물이 아닙니다. `DemoEmitter` **항목**만 `-178` 이 지웁니다.
->
-> 도메인 컨트랙트 스텁이 들어왔지만(`-151`) **아직 지우지 않았습니다.**
-> `docs/ARCHITECTURE.md` 는 "첫 실제 프로젝션 핸들러(`EventCreated`)를 만드는 사람이
-> 되살린다" 고 하고, 인덱서는 아직 `DemoCommitted` 를 봅니다
-> (`be/.../rpc-chain.adapter.ts` 의 `WATCHED_EVENTS`).
-> 지금 지우면 실체인 위에서 인덱서를 검증할 수단이 사라집니다.
-> 정리 시점은 `-178`(이벤트 생성 인덱서 핸들러)입니다.
+`contracts/` 에는 **비즈니스 로직이 도는 컨트랙트만** 둡니다. 툴체인 확인용 `Ping` 과
+백엔드 인덱서 검증용 `DemoEmitter` 는
+[S15P21A503-307](https://ssafy.atlassian.net/browse/S15P21A503-307) 에서 제거했습니다.
+도메인 컨트랙트 본문이 전부 채워지고(`-198`) 인덱서가 실제 도메인 이벤트를 보게 되면서
+역할이 끝났기 때문입니다.

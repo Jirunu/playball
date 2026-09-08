@@ -9,6 +9,8 @@ import {
   type BettingEventPage,
   type BettingEventStatus,
   type StalePendingEvent,
+  type SettleBettingEventRequest,
+  type SettleBettingEventResponse,
 } from '@/features/betting-events/model/types'
 
 const ADMIN_BETTING_EVENTS = '/api/v1/admin/betting-events'
@@ -83,6 +85,33 @@ export async function createBettingEvent(
   return parseCreateResult(response)
 }
 
+/** 확정 요청은 체인 전송 접수만 반환하며, SETTLED 전이는 인덱서가 담당한다. */
+export function parseSettleResult(value: unknown): SettleBettingEventResponse {
+  if (
+    !isRecord(value) ||
+    typeof value.chainId !== 'number' ||
+    typeof value.txHash !== 'string' ||
+    typeof value.nonce !== 'string'
+  ) {
+    throw new TypeError('결과 확정 응답 형식이 올바르지 않습니다.')
+  }
+
+  return { chainId: value.chainId, txHash: value.txHash, nonce: value.nonce }
+}
+
+export async function settleBettingEvent(
+  request: SettleBettingEventRequest,
+): Promise<SettleBettingEventResponse> {
+  const response = await apiRequest<unknown>(
+    `${ADMIN_BETTING_EVENTS}/${encodeURIComponent(request.eventId)}/settlement`,
+    {
+      method: 'POST',
+      body: { winningOptionIndex: request.winningOptionIndex },
+    },
+  )
+  return parseSettleResult(response)
+}
+
 function isStatus(value: unknown): value is BettingEventStatus {
   return typeof value === 'string' && BETTING_EVENT_STATUSES.some((status) => status === value)
 }
@@ -126,6 +155,7 @@ function parseBettingEvent(value: unknown): BettingEvent {
     id: value.id,
     title: value.title,
     description: value.description,
+    aiSummary: typeof value.aiSummary === 'string' ? value.aiSummary : null,
     category: value.category,
     options,
     status: value.status,

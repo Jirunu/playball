@@ -157,7 +157,9 @@ describe('응답 계약 (e2e)', () => {
       expect(body.error.code).toBe('NOT_FOUND');
     });
 
-    it('4xx 는 메시지를 그대로 전달한다', async () => {
+    it('프레임워크가 던진 4xx 는 문구를 내보내지 않는다', async () => {
+      // /boom/client 는 문구를 실은 순수 HttpException 을 던진다. AppException 이 아니므로
+      // 그 문구는 응답에 실리지 않는다 — message 키 자체가 없어야 한다.
       const res = await request(app.getHttpServer())
         .get('/api/v1/boom/client')
         .expect(400);
@@ -166,10 +168,10 @@ describe('응답 계약 (e2e)', () => {
       // (값 자체는 아래 requestId describe 가 검증한다).
       expect(res.body).toMatchObject({
         success: false,
-        error: { code: 'INVALID_REQUEST', message: '제목은 필수입니다' },
+        error: { code: 'INVALID_REQUEST' },
       });
       expect(Object.keys((res.body as { error: object }).error).sort()).toEqual(
-        ['code', 'message', 'requestId'],
+        ['code', 'requestId'],
       );
     });
 

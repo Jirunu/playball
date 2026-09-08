@@ -1,5 +1,8 @@
 // ERD v4.3 — 13테이블 + 기구축 원장 2테이블
 //
+// 설계 정본: ERD v4.3 및 상태머신 규칙 최우선 (docs/design_priority.md 참조)
+// 세대 간 설계 상충 시 본 스키마와 @app/shared 정의가 최우선 단일 진실 공급원(SSOT)이다.
+//
 // 타입 규칙 (S15P21A503-54 에서 확인된 사실)
 //   - 금액(포인트·마일리지)은 BIGINT = int64 범위 내 정수.
 //     "uint256 정밀도" 가 아니다. PointToken 은 decimals 0 이고 프로토타입 금액은
@@ -203,6 +206,8 @@ model BettingEvent {
   // DB 전용·표시용. 컨트랙트는 closesAt 만 쓴다.
   startsAt           DateTime  @db.Timestamptz(3)
   // 온체인 커밋 해시 미러. 대상: 제목+설명+라벨 배열+startsAt
+  // ⚠️ 온체인 커밋 후 메타데이터 수정 절대 불가 (오타 수정 불가, 취소 후 재생성 원칙).
+  // 수정 시 온체인 해시와 불일치 발생하므로 DB UPDATE 금지 (상태머신 규칙 6).
   metadataHash       String    @db.VarChar(66)
   minBet             BigInt
   maxBet             BigInt
@@ -247,6 +252,7 @@ model BettingOption {
   // 체인 유래. 줄 생성 권한은 체인 — 확정된 개수만큼만.
   optionIndex Int
   // 자유 입력 팀명. DB 전용, pending 메타에서 결합.
+  // ⚠️ 온체인 커밋 후 라벨 수정 불가 (오타 수정 불가, 취소 후 재생성 원칙).
   // 바꿔치기는 metadataHash 검증에서 검출된다.
   label       String @db.VarChar(100)
 
@@ -312,6 +318,20 @@ model Bet {
 
   // 1인 1이벤트 1회 — 접수 시점에 걸린다 (컨트랙트 체크와 이중 방어)
   @@unique([eventId, walletAddress])
+  // 계정당 논스 1회 — 인덱서의 **유일한 조회 열쇠**를 유일하게 유지한다 (S15P21A503-185).
+  //
+  // 체인 로그에는 우리 행 번호가 없어서, 확정·거절 핸들러는 (walletAddress, nonce) 로만
+  // 접수 건을 되짚는다(`indexer/handlers/bet.ts` 의 findBet). 같은 열쇠를 가진 행이 둘이면
+  // 그 핸들러는 어느 쪽에 써야 할지 알 수 없어 **둘 다 건너뛴다** — 확정도 거절도 되지
+  // 않고 접수 때 깎은 포인트가 복구되지 않는다. 예외가 나지 않아 로그를 보기 전엔 모른다.
+  //
+  // 위의 [eventId, walletAddress] 는 **같은 경기** 재사용만 막는다. 다른 경기에 같은 논스를
+  // 쓰는 경우가 남고, 그것이 정확히 위 상황을 만든다.
+  //
+  // 온체인 규칙과 같은 제약이다 — PredictionMarket 의 비트맵 논스는 계정당 한 번만 쓰이고
+  // (`isNonceUsed`), 두 번째는 NONCE_ALREADY_USED 로 거절된다. DB 가 체인과 다른 말을
+  // 하지 않게 맞춘다. -189 가 탐지(take: 2)만 하고 예방을 이 티켓에 넘겼다.
+  @@unique([walletAddress, nonce])
   @@unique([chainId, txHash, logIndex])
   // 대기열 조회: eventId + status=QUEUED + batchId IS NULL
   @@index([eventId, status, batchId])
@@ -336,6 +356,14 @@ model PointTransaction {
   amount    BigInt
   status    String @db.VarChar(30)
 
+  // 모킹 PG 의 결제 요청 식별자. **중복 충전을 막는 유일한 장치다** (S15P21A503-174).
+  // 인출은 유저 서명의 nonce 로 중복을 막지만 충전에는 서명이 없어서(위 주석) 그 자리를
+  // 이 컬럼이 대신한다. api_convention §8 이 Idempotency-Key 를 도입하지 않았으므로
+  // 헤더가 아니라 본문 필드로 받는다.
+  //
+  // **CHARGE 전용이라 nullable 이다.** WITHDRAW 줄에는 결제가 없다. PostgreSQL 은 NULL 을
+  // 서로 다른 값으로 취급하므로 인출 줄이 아무리 많아도 이 UNIQUE 에 걸리지 않는다.
+  paymentId  String?   @unique @db.VarChar(64)
   signature  String?
   nonce      String?   @db.VarChar(78)
   deadline   DateTime? @db.Timestamptz(3)
@@ -418,7 +446,8 @@ model RaffleEvent {
   title       String    @db.VarChar(200)
   opensAt     DateTime  @db.Timestamptz(3)
   closesAt    DateTime  @db.Timestamptz(3)
-  // 1엔트리당 차감 마일리지 — 이벤트별 관리자 입력
+  // 1엔트리당 차감 마일리지 — 이벤트별 관리자 입력.
+  // **불변값(Immutable)**: 과거 투입액 역산(quantity × entryPrice) 무결성 보장을 위해 생성 후 수정 금지 (ADR-0008).
   entryPrice  BigInt
   status      String    @db.VarChar(20)
   // 추첨 감사 로그. NULL = 추첨 전.

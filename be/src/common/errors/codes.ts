@@ -1,85 +1,188 @@
 /**
- * 에러 코드 카탈로그.
- *
- * **화면 분기는 HTTP 상태가 아니라 이 코드로 한다.** 상태 코드 400 하나가 수십 가지
- * 사유를 뭉뚱그리므로, 상태에서 사유를 역산할 수 없다 (S15P21A503-230).
- *
- * `envelope.ts` 의 `ApiErrorBody` 가 여기 값들로 Swagger `enum` 을 만든다.
- * **그래서 아무도 던지지 않는 코드를 미리 넣지 않는다** — 문서가 "이 API 는 이 코드를
- * 낼 수 있다" 고 말하게 되고, `ApiErrorBody` 는 전 엔드포인트가 공유하므로 `/health`
- * 에러 문서에까지 뜬다. 프론트가 오지 않을 코드에 분기를 만들 수 있다.
- *
- * ## 도메인 코드를 더할 때
- *
- * **그 코드를 실제로 던지는 티켓이** 아래 도메인 구획에 자기 코드를 더한다.
- *
- * ```ts
- * // 예: S15P21A503-169 가 회원가입을 만들 때
- * USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
- * ```
- *
- * ### 이름 규칙은 정해져 있지 않다 — 다시 만들지 말 것
- *
- * 230 이 여기에 접두사 규약(`USER_`·`BET_`·`WALLET_`)을 적었다가 168 에서 지웠다.
- * **팀 합의를 거친 적이 없는데 규약처럼 보였고**, 프론트가 그보다 먼저 확정해 머지한 이름
- * (`NONCE_EXPIRED` · `SIGNATURE_INVALID`)과 어긋났다. 그대로 뒀으면 다음 담당자가 그것을
- * 팀 규약으로 알고 남의 파트 파일을 고치러 갔을 것이다.
- *
- * 인증 도메인의 이름은 `fe/src/features/auth/model/types.ts` 의 `AUTH_ERROR_CODES` 가
- * 이미 정해 두었다. **거기에 맞춘다.** 다른 도메인은 그 도메인의 첫 티켓이 프론트와
- * 맞춰서 정한다. 규약을 세우고 싶으면 코드보다 팀 합의가 먼저다.
+ * @file 에러 코드 카탈로그 (Error Codes Catalog)
+ * @description 시스템 전역 및 각 비즈니스 도메인에서 사용하는 표준 에러 코드를 정의한다.
+ * 클라이언트는 HTTP 상태 코드 외에 본 에러 코드를 기준으로 UI 분기 처리를 수행하며,
+ * 본 상수는 API 응답 봉투 및 Swagger 스펙의 기준이 된다.
  */
 export const ERROR_CODES = {
-  // ── 공통 ── 전 트랙이 공유한다. `fe/src/app/types.ts` 의 CommonErrorCode 와 맞춘다
+  // ── 공통 에러 ──
+  /** 잘못된 형식의 요청 (파라미터 누락, 변환 실패 등) */
   INVALID_REQUEST: 'INVALID_REQUEST',
+  /** DTO 유효성 검증 실패 (class-validator 위반) */
   VALIDATION_FAILED: 'VALIDATION_FAILED',
+  /** 미인증 접근 또는 유효하지 않은 인증 토큰 */
   UNAUTHORIZED: 'UNAUTHORIZED',
+  /** 리소스 접근 권한 부족 (관리자 전용 기능 일반 유저 접근 등) */
   FORBIDDEN: 'FORBIDDEN',
+  /** 요청한 리소스를 찾을 수 없음 */
   NOT_FOUND: 'NOT_FOUND',
+  /** 현재 리소스 상태와의 충돌 (중복 생성, 동시성 충돌 등) */
   CONFLICT: 'CONFLICT',
+  /** 비즈니스 도메인 규칙 위반 (잔액 부족, 허용 범위 초과 등) */
   UNPROCESSABLE_ENTITY: 'UNPROCESSABLE_ENTITY',
+  /** 허용 요청 빈도 초과 */
   TOO_MANY_REQUESTS: 'TOO_MANY_REQUESTS',
+  /** 서버 내부 예기치 않은 오류 */
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 
-  // ── 인증 도메인 ── 전부 회원가입(S15P21A503-169)이 던진다.
-  // 이름은 `fe/src/features/auth/model/types.ts` 의 AUTH_ERROR_CODES 가 원본이다.
-  //
-  // 중복 셋이 409 인 것은 "요청은 올바른데 지금 상태와 충돌한다" 이기 때문이다.
-  // 논스·서명 둘은 400 이다 — 값 자체가 유효하지 않다.
+  // ── 인증 도메인 ──
+  /** 이미 사용 중인 로그인 아이디 */
   USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
+  /** 이미 사용 중인 닉네임 */
   USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
+  /** 이미 다른 계정에 바인딩된 지갑 주소 */
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',
-  // 만료뿐 아니라 형식이 깨졌거나 위조된 논스도 이 코드다. 사유를 나눠 알려 주면
-  // 어디까지 맞았는지 알려주는 셈이 된다 (wallet-challenge.ts 참고).
+  /** 만료되었거나 형식이 올바르지 않은 지갑 챌린지 논스 */
   NONCE_EXPIRED: 'NONCE_EXPIRED',
+  /** EIP-712 지갑 전자서명 검증 실패 */
   SIGNATURE_INVALID: 'SIGNATURE_INVALID',
-  // 인증 가드(S15P21A503-171)가 던진다. HTTP 상태는 UNAUTHORIZED 와 똑같이 401 이고
-  // (api_convention §2 가 "401 = 미인증 / 토큰 만료" 로 묶었다) 구분은 이 코드로 한다.
-  //
-  // **세션이 끝난 두 경우가 이것이다** — 만료됐거나, 로그아웃으로 무효가 됐거나.
-  // 토큰이 아예 없거나 위조된 경우는 UNAUTHORIZED 로 남긴다. 만료는 토큰 안에 평문으로
-  // 적혀 있어 알려 줘도 새로 새는 정보가 없지만, 위조는 사유를 나누는 순간
-  // "어디까지 맞았는지" 를 알려주는 셈이 된다.
-  //
-  // 프론트가 먼저 확정한 이름이다 — `fe/src/app/types.ts` 의 AuthErrorCode.
+  /** 세션 만료 또는 로그아웃으로 무효화된 액세스 토큰 */
   TOKEN_EXPIRED: 'TOKEN_EXPIRED',
 
-  // ── 베팅 이벤트 도메인 ── 관리자 이벤트 생성(S15P21A503-177)이 던진다.
-  //
-  // 이 도메인의 첫 티켓이라 이름을 여기서 정한다. 프론트에는 아직 대응 상수가 없고
-  // (`fe/src/app/types.ts` 는 공통·인증만 정의한다), 생성 화면은 `message` 를 그대로
-  // 띄우므로 **프론트 변경 없이 붙는다.** 화면이 코드로 분기하게 되면 그때 맞춘다.
-  //
-  // 같은 메타로 두 번 만들려 한 경우다. 해시가 제목+설명+라벨+startsAt 를 덮으므로
-  // "완전히 같은 이벤트" 라는 뜻이고, 409 는 "요청은 올바른데 지금 상태와 충돌한다" 다.
+  // ── 베팅 이벤트 도메인 ──
+  /** 동일한 메타데이터 해시를 가진 이벤트가 이미 존재함 */
   EVENT_METADATA_DUPLICATED: 'EVENT_METADATA_DUPLICATED',
-  // 체인이 트랜잭션을 거절했다(revert). 우리 검증이 놓친 입력 오류가 대부분이라
-  // **4xx 다** — 5xx 로 두면 예외 필터가 message 를 지워서(내부 정보 보호) 관리자가
-  // 사유를 못 본다. 완료 기준의 "입력 검증 실패를 관리자 화면에서 확인할 수 있다" 가
-  // 여기에 걸린다.
+  /**
+   * 스마트 컨트랙트 실행 조건 위반으로 트랜잭션이 revert 됨.
+   *
+   * **상태 코드가 경로마다 다르다** (S15P21A503-196 에서 정정) —
+   * 생성은 **422**(마감 시각·베팅 범위 같은 입력 오류라 고쳐서 재시도한다),
+   * 확정·취소는 **409**(이미 종결됨 등 리소스 상태라 목록을 새로고침하면 된다).
+   * 근거는 `betting-events.service.ts` 의 `toChainError` 주석에 있다.
+   */
   EVENT_CHAIN_REJECTED: 'EVENT_CHAIN_REJECTED',
-  // 거절이 아니라 보내지 못한 경우 — 노드 불통·가스 부족·논스 충돌. 서버 사정이므로 5xx.
+  /**
+   * RPC 노드 통신 장애, 가스비 부족 등으로 체인 전송 실패 (5xx).
+   * 도메인 접두사를 두지 않는다 — 포인트 충전(S15P21A503-174)도 같은 코드를 재사용한다.
+   */
   CHAIN_SEND_FAILED: 'CHAIN_SEND_FAILED',
+
+  // ── 결과 확정·취소 도메인 (S15P21A503-191) ──
+  //
+  // 셋 다 컨트랙트가 어차피 revert 로 막는 것을 미리 걸러 준 자리다. 체인까지 갔다 오면
+  // 가스를 태우고 관리자에게는 EVENT_CHAIN_REJECTED 라는 뭉뚱그린 답만 남는다.
+  /**
+   * 이미 정산(`SETTLED`)되었거나 취소(`CANCELLED`)된 이벤트에 확정·취소 요청 (409).
+   *
+   * 컨트랙트는 `AlreadySettled` 와 `AlreadyCancelled` 를 나누지만 여기서는 합친다 —
+   * API 로서는 *"이미 종결돼 더 손댈 수 없다"* 하나이고, 화면이 할 일도 목록 새로고침
+   * 하나다. 어느 쪽이었는지는 목록의 `status` 가 말해 준다.
+   */
+  EVENT_ALREADY_FINALIZED: 'EVENT_ALREADY_FINALIZED',
+  /**
+   * 온체인 마감(`closesAt`) 전이라 아직 확정할 수 없음 (409).
+   *
+   * ⚠️ **화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 아니라 온체인 마감이 기준이다.**
+   * 그 사이 구간에서는 목록에 `CLOSED` 로 보이는 이벤트가 아직 정산되지 않는다.
+   * 취소에는 이 제약이 없다 — 컨트랙트도 마감과 무관하게 취소를 허용한다.
+   */
+  EVENT_NOT_CLOSED: 'EVENT_NOT_CLOSED',
+  /** 그 이벤트에 없는 선택지 번호로 확정 요청 (422). 상한은 이벤트마다 달라 DTO 가 아니라 서비스가 본다 */
+  EVENT_INVALID_OPTION: 'EVENT_INVALID_OPTION',
+  /**
+   * `chainEventId` 가 온체인 번호가 아니어서 확정·취소를 보낼 수 없음 (409).
+   *
+   * 인덱서가 만든 줄은 항상 십진수다. 그러나 **`betting_events` 에 직접 넣은 줄은 아니다** —
+   * 로컬 시드(`be/prisma/seed.ts`)가 `seed-1` 같은 값을 쓴다. 그 줄을 확정하면
+   * `BigInt('seed-1')` 이 던져 **500 이 나갔다**(S15P21A503-191 수동 확인에서 발견).
+   *
+   * 요청은 멀쩡하고 그 줄의 상태가 문제라 409 다. 새로고침해도 달라지지 않는다 —
+   * 체인에 대응하는 경기가 아예 없다는 뜻이다.
+   */
+  EVENT_NOT_ON_CHAIN: 'EVENT_NOT_ON_CHAIN',
+
+  // ── 포인트 충전 도메인 ──
+  /** 동일한 결제 요청 식별자로 이미 처리된 충전 (409). 판정은 point_transactions.paymentId UNIQUE 가 한다 */
+  CHARGE_PAYMENT_DUPLICATED: 'CHARGE_PAYMENT_DUPLICATED',
+  /** 민팅 트랜잭션이 체인에서 revert 됨 (4xx). 브로드캐스트 전에 걸리므로 원장 줄은 FAILED 로 확정된다 */
+  CHARGE_CHAIN_REJECTED: 'CHARGE_CHAIN_REJECTED',
+
+  // ── 베팅 접수 도메인 (S15P21A503-185) ──
+  //
+  // api_convention §4 가 *"다른 도메인은 그 도메인의 첫 티켓이 프론트와 맞춰서 정한다"* 로
+  // 정했고, 베팅 도메인의 첫 티켓이 -185 다. 트랙별 접두사 규약은 폐기됐으므로 접두사는
+  // 강제가 아니다 — 도메인이 드러나게만 지었다.
+  //
+  // 409 와 422 의 구분은 같은 문서 §2 를 따랐다 —
+  // **리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422.**
+  /** 마감됐거나 OPEN 이 아닌 이벤트에 베팅 (409). 판정 기준은 화면 마감(closesAt − CLOSE_MARGIN_SECONDS) 이다 */
+  BET_EVENT_CLOSED: 'BET_EVENT_CLOSED',
+  /** 같은 이벤트에 이미 참여함 (409). 판정은 bets 의 UNIQUE(eventId, walletAddress) 가 한다 */
+  BET_ALREADY_PLACED: 'BET_ALREADY_PLACED',
+  /** 이미 쓴 논스로 접수 시도 (409). 판정은 bets 의 UNIQUE(walletAddress, nonce) 가 한다 — 재시도하려면 서명 재료부터 다시 받아야 한다 */
+  BET_NONCE_DUPLICATED: 'BET_NONCE_DUPLICATED',
+  /** 이벤트가 정한 minBet·maxBet 밖의 금액 (422) */
+  BET_AMOUNT_OUT_OF_RANGE: 'BET_AMOUNT_OUT_OF_RANGE',
+  /** 선반영 차감에 실패할 만큼 포인트가 모자람 (422). 판정은 조건부 갱신이 한다 */
+  BET_INSUFFICIENT_BALANCE: 'BET_INSUFFICIENT_BALANCE',
+
+  // ── 정산 수령 도메인 (S15P21A503-196) ──
+  //
+  // 넷 다 컨트랙트가 어차피 revert 로 막는 것을 미리 걸러 준 자리다. 체인까지 갔다 오면
+  // 릴레이어 가스를 태우고 사용자에게는 뭉뚱그린 답만 남는다.
+  //
+  // 409 와 422 의 구분은 `api_convention` §2 를 따랐다 —
+  // **리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422.**
+  /**
+   * 아직 정산(`SETTLED`)도 취소(`CANCELLED`)도 되지 않아 수령할 것이 정해지지 않음 (409).
+   *
+   * 판정 근거는 `bets.payoutAmount IS NULL` 이다. 그 값을 쓰는 주체는 인덱서 하나뿐이라
+   * (`indexer/handlers/settle.ts`), 비어 있다는 것은 곧 정산 로그가 아직 안 왔다는 뜻이다.
+   */
+  CLAIM_NOT_SETTLED: 'CLAIM_NOT_SETTLED',
+  /**
+   * 받을 금액이 0 이라 수령할 것이 없음 (422). 미적중이거나 적중자 0명 정산이다.
+   *
+   * 컨트랙트의 `NothingToClaim` 을 미리 거른 자리다. **새로고침해도 달라지지 않는다** —
+   * 이미 종결된 판정이라 화면은 재시도 버튼을 띄우지 않는다.
+   */
+  CLAIM_NOTHING_TO_CLAIM: 'CLAIM_NOTHING_TO_CLAIM',
+  /** 이미 수령이 확정된 건 (409). 판정은 `bets.claimedAt` 이고, 온체인 `_claimed` 표식과 짝이다 */
+  CLAIM_ALREADY_CLAIMED: 'CLAIM_ALREADY_CLAIMED',
+  /**
+   * 컨트랙트가 수령 트랜잭션을 되돌림 (409).
+   *
+   * 접수 전 판정을 통과하고도 체인이 거절한 경우다 — 정산 로그와 우리 프로젝션 사이의
+   * 짧은 시차, 또는 같은 건을 두 번 눌러 `AlreadyClaimed` 에 걸린 경우가 여기 온다.
+   * **잔액은 움직이지 않았다** — 수령은 실패 시 트랜잭션 전체가 되돌아간다.
+   */
+  CLAIM_CHAIN_REJECTED: 'CLAIM_CHAIN_REJECTED',
+
+  // ── 포인트 인출 도메인 (S15P21A503-199) ──
+  //
+  // **충전(`CHARGE_*`)과 코드를 공유하지 않는다.** 같은 원장 테이블을 쓰지만 화면 문구가
+  // 다르다 — "결제가 거절됐다" 와 "인출이 거절됐다" 를 한 코드로 묶으면 프론트가 방향을
+  // 따로 들고 다니며 분기해야 한다.
+  /**
+   * 조건부 차감에 실패할 만큼 포인트가 모자람 (422).
+   *
+   * 판정은 조건부 갱신(`updateMany` + `pointBalance >= amount`)이 한다. 미리 읽고 비교하면
+   * 동시 요청 둘이 같은 잔액을 읽어 **둘 다 통과한다.** 발급(`intents`)에도 같은 검사가
+   * 있지만 그쪽은 헛서명을 막는 빠른 실패일 뿐이고, **진짜 판정은 접수의 이 조건부 갱신이다.**
+   *
+   * `BET_INSUFFICIENT_BALANCE` 를 재사용하지 않는 이유는 화면 문구다 — 인출하다 막힌
+   * 사용자에게 베팅 관련 안내가 나가면 안 된다.
+   */
+  WITHDRAW_INSUFFICIENT_BALANCE: 'WITHDRAW_INSUFFICIENT_BALANCE',
+  /**
+   * 인출 금액이 0 이거나 담을 수 있는 범위를 넘음 (422).
+   *
+   * 컨트랙트의 `InvalidAmount`(`amount == 0`)를 미리 거른 자리다. 0 을 통과시키면 체인에
+   * 남는 것이 **되돌릴 수 없는 빈 로그**뿐이다. 상한은 `point_transactions.amount` 가
+   * BIGINT 라는 데서 온다(S15P21A503-306).
+   */
+  WITHDRAW_AMOUNT_INVALID: 'WITHDRAW_AMOUNT_INVALID',
+  /**
+   * 컨트랙트가 인출 트랜잭션을 되돌림 (409).
+   *
+   * 서명·만료·잔액을 앞에서 검증하고도 체인이 거절한 경우다 — 같은 서명을 두 번 보내
+   * `NonceAlreadyUsed` 에 걸렸거나, 표시 잔액과 온체인 `balanceOf` 가 잠깐 어긋난 경우가
+   * 여기 온다.
+   *
+   * **이 응답을 받았다면 차감은 이미 되돌아가 있다.** revert 는 브로드캐스트 전에 확정되는
+   * 실패라 체인에 아무것도 남지 않는다(`withdrawals.service.ts` 의 `RESTORE_ON`).
+   */
+  WITHDRAW_CHAIN_REJECTED: 'WITHDRAW_CHAIN_REJECTED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

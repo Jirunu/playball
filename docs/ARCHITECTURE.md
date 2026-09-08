@@ -168,7 +168,7 @@ be/src/
 > 위 표의 HTTP 열은 **던진 쪽이 코드를 명시하지 않았을 때의 폴백**입니다. 도메인 예외는
 > `AppException` 으로 코드를 직접 실어 던지므로 이 표를 거치지 않습니다.
 >
-> `error.requestId` 는 아직 없습니다 — S15P21A503-232 에서 붙습니다.
+> `error.requestId` 는 S15P21A503-232 에서 구현되어 모든 실패 응답 및 로깅에 포함됩니다.
 
 ### 현재 열려 있는 엔드포인트
 
@@ -186,6 +186,7 @@ be/src/
 | `GET` | `/api/v1/admin/betting-events` | **관리자** | 위와 **응답이 완전히 같다.** 같은 서비스 메서드를 인가만 걸어 노출한다 — 관리자 화면과 사용자 화면을 별도 페이지·API 로 나눈 설계(S15P21A503-57)를 따른 것이고, 갈라질 때 이쪽 DTO 만 넓힌다 (S15P21A503-285) |
 | `POST` | `/api/v1/admin/betting-events` | **관리자** | 이벤트 생성. 대기소에 메타를 남기고 온체인 생성을 요청한 뒤 **즉시 응답**(201). 응답은 `chainId`·`txHash`·`nonce` 뿐 — **이벤트 번호는 채굴돼야 정해진다** (S15P21A503-177) |
 | `GET` | `/api/v1/admin/betting-events/pending` | **관리자** | 장기 잔류 대기 건. 대기소에 있는데 `betting_events` 에 짝이 없는 줄. **정상이면 비어 있다** (`?staleMinutes=10`) |
+| `POST` | `/api/v1/point-transactions/charges` | **필요** | 포인트 충전(모킹 PG). 결제 결과를 원장에 남기고 성공이면 바인딩 지갑으로 민팅을 요청한 뒤 **즉시 응답**(201). **거절도 201 이다** — 원장 줄이 `FAILED` 로 만들어지고 구분은 `status` 가 한다. **응답에 잔액이 없다** — 잔액은 민팅 확정 로그가 도착해야 는다(S15P21A503-175). 같은 `paymentId` 재요청은 409 (S15P21A503-174) |
 
 워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152).
 
@@ -363,7 +364,7 @@ pnpm replay            # 프로젝션 재계산
 
 ```powershell
 docker compose -f infra/docker-compose.yml --profile chain up -d
-pnpm chain:deploy:demo
+pnpm chain:deploy:local
 ```
 
 > `chain` 은 profile 로 묶여 있어 그냥 `up -d` 하면 뜨지 않습니다.
@@ -398,21 +399,21 @@ pnpm chain:deploy:demo
 | `be/src/modules/demo/` | 데모 API | ✅ 제거 (S15P21A503-152) |
 | `be/src/indexer/handlers/demo-committed.handler.ts` | 데모 핸들러 | ✅ 제거 (S15P21A503-152) |
 | `DemoItem` 모델 | 데모 프로젝션 테이블 | ✅ 제거 (S15P21A503-152) |
-| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 | 남음 — 실제 컨트랙트 작업 때 |
-| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 | 남음 — 실제 컨트랙트 작업 때 |
+| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 | ✅ 제거 (S15P21A503-307) |
+| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 | ✅ 제거 (S15P21A503-307) |
 
 ### 보류된 통합 테스트
 
-데모 프로젝션이 사라지면서 **검증 대상을 잃은 통합 테스트 두 개**가 있습니다. 지우지 않고 `it.todo` + 원본 주석 형태로 남겨 뒀습니다.
+데모 프로젝션이 사라지면서 **검증 대상을 잃은 통합 테스트 두 개**가 있습니다. `it.todo` 형태로 항목만 남겨 뒀습니다. `replay.integration-spec.ts` 에 함께 달려 있던 `DemoCommitted` 기준 원본 주석은 S15P21A503-307 이 `DemoEmitter` 를 지우면서 되살릴 기준이 없어져 제거했습니다 (원본은 git 이력에 있습니다).
 
 | 파일 | 무엇을 지키던 것인가 |
 |---|---|
 | `be/test/indexer.integration-spec.ts` | 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션에서 함께 일어남 |
 | `be/test/replay.integration-spec.ts` | replay 가 폴러 결과를 재현 · 멱등 · 망가진 프로젝션 복구 · 커서 불변 · 블록 순서 정렬 |
 
-**첫 실제 프로젝션 핸들러(`EventCreated`)를 만드는 사람이 되살립니다.** 목 어댑터 배선, `safeHead = latest − CHAIN_CONFIRMATIONS` 산수, 원장을 블록 역순으로 직접 INSERT 해 정렬 로직을 검증하는 트릭이 그대로 들어 있어서, 백지에서 다시 쓰는 것보다 쌉니다. `emit()` 의 `eventName`·`args` 와 프로젝션 단언만 갈아끼우면 됩니다.
+**프로젝션 핸들러 6종(`EventCreated`, `BetPlaced`, `BetRejected`, `EventSettled`, `EventCancelled`, `Transfer`)이 구현되어 동작 중입니다** (S15P21A503-177, -189, -190, -175). 핸들러 레지스트리는 `be/src/indexer/handlers/index.ts` 에 정의되어 있으며, 폴러와 replay CLI 가 이 레지스트리를 공유합니다.
 
-> `HANDLERS` 가 비어 있고 `resetProjections` 가 no-op 인 것도 같은 이유입니다. 거짓이 아니라 **지금 프로젝션 핸들러가 정말 0개**라는 사실입니다.
+> 각 도메인 이벤트 처리 및 프로젝션 갱신 검증은 `be/src/indexer/handlers/*.spec.ts` 단위 테스트와 슬라이스별 테스트가 담당합니다.
 
 ---
 
@@ -421,6 +422,8 @@ pnpm chain:deploy:demo
 | 문서 | 내용 |
 |---|---|
 | [SETUP.md](./SETUP.md) | 개발 환경 세팅 (처음이라면 여기부터) |
+| [design_priority.md](./design_priority.md) | 설계 문서 우선순위와 대체 조항 (정본 SSOT) |
+| [api_convention.md](./api_convention.md) | API 규약 정본 (URL, 상태 코드, 봉투) |
 | [ADR-0000](./adr/0000-tech-stack.md) | 기술 스택을 왜 이걸로 골랐나 |
 | [ADR-0001](./adr/0001-architecture.md) | 모듈러 모놀리스와 인덱서·프로젝션 구조 |
 | [ADR-0002](./adr/0002-indexer-single-writer.md) | 왜 인덱서만 쓰기를 담당하나 |

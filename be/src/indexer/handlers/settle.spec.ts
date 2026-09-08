@@ -70,6 +70,90 @@ function chainEvent(
   };
 }
 
+/**
+ * 정산 시나리오 하나를 실제 핸들러에 통과시키고 결과를 돌려준다 (S15P21A503-192).
+ *
+ * 앞의 네 테스트는 목(mock) 조립을 각자 펼쳐 쓴다 — 그쪽은 시나리오마다 확인하는 것이
+ * 달라서(updateMany 필터·마일리지 인자·상태 전이) 펼친 편이 읽힌다. 확장 시나리오 넷은
+ * 확인 대상이 payoutAmount 하나뿐이라 여기로 묶는다.
+ *
+ * @returns payouts - betId → 개별 update 로 기록된 배당금
+ * @returns bulkPayout - updateMany 로 일괄 기록된 금액 (미적중·전원 미지급)
+ */
+async function runPayoutScenario(scenario: SettlementScenario): Promise<{
+  payouts: Map<bigint, bigint>;
+  bulkPayout: bigint | undefined;
+}> {
+  const winOpt = scenario.winningOptionIndex;
+  if (winOpt === undefined) {
+    throw new Error(`${scenario.name}: winningOptionIndex 누락`);
+  }
+
+  const payouts = new Map<bigint, bigint>();
+  let bulkPayout: bigint | undefined;
+
+  const toRow = (b: SettlementBetVector) => ({
+    id: BigInt(b.betId),
+    userId: 1n,
+    amount: BigInt(b.amount),
+  });
+
+  const mockTx = {
+    bettingEvent: {
+      findUnique: jest
+        .fn()
+        .mockResolvedValue({ id: EVENT_DB_ID, status: OPEN }),
+      update: jest.fn().mockResolvedValue({ id: EVENT_DB_ID }),
+    },
+    bet: {
+      updateMany: jest
+        .fn()
+        .mockImplementation((args: { data: { payoutAmount: bigint } }) => {
+          bulkPayout = args.data.payoutAmount;
+          return Promise.resolve({ count: 0 });
+        }),
+      findMany: jest
+        .fn()
+        .mockImplementation((args?: { where?: { optionIndex?: number } }) => {
+          const optionIndex = args?.where?.optionIndex;
+          const picked =
+            optionIndex === undefined
+              ? scenario.bets
+              : scenario.bets.filter((b) => b.optionIndex === optionIndex);
+          return Promise.resolve(picked.map(toRow));
+        }),
+      update: jest
+        .fn()
+        .mockImplementation(
+          (args: { where: { id: bigint }; data: { payoutAmount: bigint } }) => {
+            payouts.set(args.where.id, args.data.payoutAmount);
+            return Promise.resolve({ id: args.where.id });
+          },
+        ),
+    },
+    mileageGrant: {
+      findMany: jest.fn().mockResolvedValue([]),
+      createMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+    user: { update: jest.fn().mockResolvedValue({}) },
+  } as unknown as Prisma.TransactionClient;
+
+  await handleEventSettled(
+    mockTx,
+    chainEvent(
+      eventSettled({
+        eventId: CHAIN_EVENT_ID,
+        winningOptionIndex: winOpt,
+        totalPool: scenario.totalPool,
+        winnerPool: scenario.winnerPool,
+        rake: scenario.rake,
+      }),
+    ),
+  );
+
+  return { payouts, bulkPayout };
+}
+
 describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation();
@@ -333,6 +417,71 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
           { betId: 21n, userId: 10n, amount: 200n },
           { betId: 22n, userId: 10n, amount: 300n },
         ],
+      });
+    });
+
+    // ───────────────────────────────────────────────────────────
+    // 확장 시나리오 5~8 — S15P21A503-192
+    //
+    // 같은 벡터 파일을 `contracts/test/PredictionMarket.ts` 도 읽는다. 그쪽은 실제
+    // 체인에 `claimFor` 를 걸어 지급액을 받고, 여기는 인덱서가 로그만 보고 계산한다.
+    // **두 구현이 같은 정답표에 맞춰지는 것이 이 테스트의 목적이다.**
+    // ───────────────────────────────────────────────────────────
+    describe('공유 테스트 벡터 확장 시나리오 (S15P21A503-192)', () => {
+      const payoutCases = [
+        {
+          index: 4,
+          label: '시나리오 5 독식 — 적중자 1명이 netPool 전부를 가져간다',
+        },
+        {
+          index: 5,
+          label: '시나리오 6 한쪽 쏠림 — 전원 적중이어도 수수료 5% 는 빠진다',
+        },
+        {
+          index: 7,
+          label: '시나리오 8 먼지 누적 — 승자가 3명이면 절사도 3번 쌓인다',
+        },
+      ];
+
+      it.each(payoutCases)('$label', async ({ index }) => {
+        const scenario = vectors.scenarios[index];
+        if (!scenario) throw new Error(`시나리오 ${index + 1} 누락`);
+
+        const { payouts } = await runPayoutScenario(scenario);
+
+        for (const b of scenario.bets) {
+          const expected = BigInt(b.expectedPayout);
+
+          if (b.optionIndex === scenario.winningOptionIndex) {
+            expect(payouts.get(BigInt(b.betId))).toBe(expected);
+            continue;
+          }
+
+          // 미적중은 updateMany 로 한 번에 0 이 되므로 개별 update 가 없다.
+          expect(payouts.has(BigInt(b.betId))).toBe(false);
+          expect(expected).toBe(0n);
+        }
+
+        // 벡터의 장부(totalDistributed·dust)가 실제 산출과 맞는지 되짚는다.
+        // 절사로 남은 먼지는 재분배하지 않고 컨트랙트에 남는다 (ADR-0005 §6).
+        const distributed = [...payouts.values()].reduce((a, b) => a + b, 0n);
+        expect(distributed).toBe(BigInt(scenario.totalDistributed));
+        expect(BigInt(scenario.netPool) - distributed).toBe(
+          BigInt(scenario.dust),
+        );
+      });
+
+      it('시나리오 7 참가 0건 — 빈 풀에서도 0 나눗셈 없이 통과한다', async () => {
+        const scenario = vectors.scenarios[6];
+        if (!scenario) throw new Error('시나리오 7 누락');
+        expect(scenario.bets).toHaveLength(0);
+
+        const { payouts, bulkPayout } = await runPayoutScenario(scenario);
+
+        // winnerPool === 0 분기로 들어가 전원 미지급 일괄 갱신만 하고 끝난다.
+        // 나눗셈에 닿는 경로가 없으므로 특수 분기도 필요 없다.
+        expect(bulkPayout).toBe(0n);
+        expect(payouts.size).toBe(0);
       });
     });
 

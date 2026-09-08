@@ -7,14 +7,23 @@
 
 export {
   BET_EIP712_TYPES,
+  CLAIM_EIP712_TYPES,
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
+  WITHDRAW_EIP712_TYPES,
   buildEip712Domain,
   type BetSignaturePayload,
+  type ClaimSignaturePayload,
   type Eip712Domain,
+  type WithdrawSignaturePayload,
 } from './eip712.js';
 
 export { computeMetadataHash, type EventMetadata } from './metadata-hash.js';
+
+export {
+  MOCK_PAYMENT_RESULTS,
+  type MockPaymentResult,
+} from './mock-payment.js';
 
 export { issueNonce } from './nonce.js';
 

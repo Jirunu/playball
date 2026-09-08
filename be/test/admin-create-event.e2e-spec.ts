@@ -206,8 +206,8 @@ describe('관리자 이벤트 생성 (e2e)', () => {
   });
 
   describe('생성에 성공하면', () => {
-    it('201 로 chainId·txHash·nonce 를 돌려준다 — nonce 는 문자열이다', async () => {
-      const response = await post(adminToken, body()).expect(201);
+    it('202 로 chainId·txHash·nonce 를 돌려준다 — nonce 는 문자열이다', async () => {
+      const response = await post(adminToken, body()).expect(202);
       const data = asSuccess(response).data;
 
       // 프론트 parseCreateResult 와 같은 조건이다. 하나라도 어긋나면 화면이 던진다.
@@ -220,7 +220,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
     });
 
     it('대기 줄에 해시·종목·JSON 라벨을 남긴다', async () => {
-      await post(adminToken, body()).expect(201);
+      await post(adminToken, body()).expect(202);
 
       const pending = await prisma.pendingEventMetadata.findFirst();
 
@@ -243,7 +243,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
     // 응답으로만 내려주면 관리자가 화면을 새로고침하는 순간 사라진다. 결합되지 못한 줄의
     // 원인을 체인에 물어보려면 서버가 해시를 들고 있어야 한다 (S15P21A503-271).
     it('대기 줄에 전송한 트랜잭션 해시와 체인을 남긴다', async () => {
-      const response = await post(adminToken, body()).expect(201);
+      const response = await post(adminToken, body()).expect(202);
       const data = asSuccess(response).data;
 
       const pending = await prisma.pendingEventMetadata.findFirstOrThrow();
@@ -311,6 +311,9 @@ describe('관리자 이벤트 생성 (e2e)', () => {
       ['날짜만 보냄', { closesAt: CLOSES_AT.slice(0, 10) }, 'closesAt'],
       ['최대가 최소보다 작음', { maxBet: '999' }, 'maxBet'],
       ['금액이 숫자 문자열이 아님', { minBet: '1000원' }, 'minBet'],
+      // 형식은 멀쩡하다 — 정규식이 통과시킨다. 여기서 안 막으면 API 는 202 를 주고
+      // 인덱서가 BIGINT 컬럼에 쓰다 멈춘다 (S15P21A503-311).
+      ['금액이 BIGINT 상한 초과', { maxBet: '99999999999999999999' }, 'maxBet'],
     ])(
       '%s 이면 400 이고 details 에 필드가 실린다',
       async (_l, patch, field) => {
@@ -339,7 +342,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
 
   // 해시가 제목·설명·라벨·경기 시작 시각을 덮으므로 "완전히 같은 이벤트" 라는 뜻이다.
   it('같은 내용으로 두 번 만들면 두 번째는 409 다', async () => {
-    await post(adminToken, body()).expect(201);
+    await post(adminToken, body()).expect(202);
 
     const response = await post(adminToken, body()).expect(409);
 
@@ -369,7 +372,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
     });
 
     it('방금 만든 건은 아직 나오지 않는다', async () => {
-      await post(adminToken, body()).expect(201);
+      await post(adminToken, body()).expect(202);
 
       const response = await getPending(adminToken).expect(200);
 
@@ -377,7 +380,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
     });
 
     it('임계를 넘겼는데 짝이 없으면 나온다', async () => {
-      await post(adminToken, body()).expect(201);
+      await post(adminToken, body()).expect(202);
       await ageAll();
 
       const response = await getPending(adminToken).expect(200);
@@ -395,7 +398,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
 
     // 결합된 건은 정상이므로 빠져야 한다. 안 빠지면 이 화면이 소음이 되어 아무도 안 본다.
     it('betting_events 에 짝이 생기면 빠진다', async () => {
-      await post(adminToken, body()).expect(201);
+      await post(adminToken, body()).expect(202);
       await ageAll();
       const pending = await prisma.pendingEventMetadata.findFirstOrThrow();
 

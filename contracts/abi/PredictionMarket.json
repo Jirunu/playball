@@ -57,6 +57,11 @@
   },
   {
     "inputs": [],
+    "name": "InvalidAmount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "InvalidBetRange",
     "type": "error"
   },
@@ -88,11 +93,6 @@
   {
     "inputs": [],
     "name": "NotAdmin",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "NotImplemented",
     "type": "error"
   },
   {
@@ -515,6 +515,40 @@
     "name": "placeBetBatch",
     "outputs": [],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "eventId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint8",
+        "name": "optionIndex",
+        "type": "uint8"
+      }
+    ],
+    "name": "previewOdds",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "available",
+        "type": "bool"
+      },
+      {
+        "internalType": "uint256",
+        "name": "netPool",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "optionPool",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {

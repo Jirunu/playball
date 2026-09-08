@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
-import WalletBindingStatus from '@/features/auth/components/WalletBindingStatus'
+import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
 import type { MyProfile } from '@/features/auth/model/types'
+import { WalletHistory } from '@/features/point-charge'
 import { toChecksumAddress } from '@/features/wallet'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
@@ -28,6 +31,25 @@ function formatBalance(value: string): string {
   } catch {
     return value
   }
+}
+
+/**
+ * PlayBall 지갑 안의 두 화폐.
+ *
+ * 탭이 잔액과 내역을 함께 바꾼다 — 포인트 탭이면 포인트 잔액과 포인트 내역, 마일리지 탭이면
+ * 마일리지 쪽이다.
+ */
+const CURRENCIES = ['POINT', 'MILEAGE'] as const
+type Currency = (typeof CURRENCIES)[number]
+
+const CURRENCY_LABELS: Record<Currency, string> = {
+  POINT: '포인트',
+  MILEAGE: '마일리지',
+}
+
+const CURRENCY_UNITS: Record<Currency, string> = {
+  POINT: 'P',
+  MILEAGE: 'M',
 }
 
 type FieldProps = {
@@ -112,71 +134,100 @@ export default function MyProfilePage() {
       </h1>
 
       {/*
-        계정과 잔액을 나란히 둔다. 둘 다 짧아서 한 줄씩 쌓으면 세로만 길어지고
-        콘텐츠 영역(1200)의 가로가 빈다. 연락처·지갑은 값이 길어 아래에 폭을 다 쓴다.
+        화면을 두 축으로 나눈다 (S15P21A503-289).
+
+          나의 PlayBall 지갑    서비스 안에 있는 내 자산. 포인트·마일리지 잔액
+          연결된 MetaMask 지갑  지금 이 브라우저가 열어 둔 지갑
+
+        전에는 "지갑" 카드 하나에 둘이 섞여 있어서, 사용자가 "내 자산이 어디 있나" 와
+        "지금 뭘 연결했나" 를 구분하지 못했다. 나란히 두어 대비시킨다.
+
+        MetaMask 를 오른쪽에 둔다 — 확장 팝업이 브라우저 오른쪽에서 열리므로, 화면의 카드와
+        실제로 열리는 창의 자리가 맞는다. 그러면 코인의 흐름은 오른쪽에서 왼쪽이 된다.
       */}
       <div className="grid grid-cols-2 gap-6">
-        <div className={CARD}>
-          <h2 className="text-h4">계정</h2>
-          <dl className="mt-2">
-            <Field label="닉네임">{profile.nickname}</Field>
-            <Field label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</Field>
-          </dl>
-        </div>
+        <PlayBallWallet profile={profile} />
+        <ConnectedWalletCard boundAddress={profile.walletAddress} />
+      </div>
 
-        <div className={CARD}>
-          <h2 className="text-h4">잔액</h2>
-          {/*
-            숫자를 heading 으로 키우지 않는다 (§7-15). metric 은 크기·굵기에 더해
-            tabular-nums 를 전제로 하는 별도 계열이고, 그래야 포인트와 마일리지의
-            자릿수가 세로로 맞는다. 등폭 글꼴은 필요 없다 — 숫자 폭만 고정하면 된다.
-          */}
-          <dl className="mt-2">
-            <Field label="포인트">
-              <span className="text-metric-md tabular-nums">
-                {formatBalance(profile.pointBalance)}
-              </span>
-            </Field>
-            <Field label="마일리지">
-              <span className="text-metric-md tabular-nums">
-                {formatBalance(profile.mileageBalance)}
-              </span>
-            </Field>
-          </dl>
+      <div className={CARD}>
+        <h2 className="text-h4">내역</h2>
+        <p className="mt-1 text-body-sm text-n-400">
+          충전·사용 기록을 조건으로 찾아볼 수 있습니다.
+        </p>
+        <div className="mt-4">
+          <WalletHistory />
         </div>
       </div>
 
       <div className={CARD}>
-        <h2 className="text-h4">연락처</h2>
+        <h2 className="text-h4">계정</h2>
         <dl className="mt-2">
+          <Field label="닉네임">{profile.nickname}</Field>
+          <Field label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</Field>
           <Field label="이메일">{profile.email}</Field>
           <Field label="전화번호">{profile.phone}</Field>
           <Field label="주소">{profile.address}</Field>
         </dl>
       </div>
-
-      <div className={CARD}>
-        <h2 className="text-h4">지갑</h2>
-        {/*
-          읽기 전용이다. 변경 UI 를 두지 않는다 -- 지갑은 가입 때 한 번 바인딩되고
-          users.walletAddress 가 NOT NULL UNIQUE 라 바꾸는 개념이 없다.
-
-          마스킹하지 않는다. 지갑 주소는 비밀이 아니라 체인에 공개된 식별자이고,
-          가리면 사용자가 자기 지갑을 대조할 수 없다. 가입 흐름의 다른 화면들과도 맞춘다.
-        */}
-        <dl className="mt-2">
-          <Field label="등록된 지갑 주소">
-            <span className="font-mono text-body-sm">
-              {toChecksumAddress(profile.walletAddress)}
-            </span>
-          </Field>
-        </dl>
-        {/* 등록된 지갑(서버)과 지금 연결된 지갑(브라우저)은 다른 것이다 (S15P21A503-126). */}
-        <WalletBindingStatus boundAddress={profile.walletAddress} />
-        <p className="mt-3 text-body-sm text-n-400">
-          지갑 주소는 가입할 때 확인된 값이며 변경할 수 없습니다.
-        </p>
-      </div>
     </section>
+  )
+}
+
+/**
+ * 나의 PlayBall 지갑 — 서비스 안에 있는 내 자산.
+ *
+ * **두 잔액을 한 번에 보여준다.** 탭으로 갈랐더니 한쪽을 보려면 다른 쪽이 사라져서, "지금
+ * 얼마씩 갖고 있나" 를 한눈에 볼 수 없었다. 내역은 조건이 많아 아래 카드로 내렸다.
+ */
+function PlayBallWallet({ profile }: { profile: MyProfile }) {
+  return (
+    <div className={CARD}>
+      <h2 className="text-h4">나의 PlayBall 지갑</h2>
+
+      <dl className="mt-4 grid grid-cols-2 gap-4">
+        {CURRENCIES.map((currency) => (
+          <div key={currency}>
+            <dt className="text-body-sm text-n-400">{CURRENCY_LABELS[currency]}</dt>
+            <dd className="mt-1">
+              {/* 자릿수가 세로로 맞도록 tabular-nums 를 쓴다 (design-system.md §7-15). */}
+              <span className="text-metric-md tabular-nums">
+                {formatBalance(
+                  currency === 'POINT' ? profile.pointBalance : profile.mileageBalance,
+                )}
+              </span>{' '}
+              {CURRENCY_UNITS[currency]}
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      {/*
+        충전·인출은 포인트만이다. 마일리지는 베팅 보상으로 적립되고 응모에 쓰는 화폐라
+        직접 충전하거나 인출하는 경로가 없다.
+
+        인출 진입점은 여기 하나다. 첫 화면에는 두지 않았다 — 잔액을 보고 결정하는 일이라
+        내 정보에서 들어가는 것이 자연스럽다.
+      */}
+      <div className="mt-5 flex flex-wrap gap-3">
+        <Link
+          className="inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          to={ROUTE_PATHS.charge}
+        >
+          포인트 충전하기
+        </Link>
+        <Link
+          className="inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          to={ROUTE_PATHS.withdraw}
+        >
+          포인트 인출하기
+        </Link>
+      </div>
+
+      <p className="mt-5 text-body-sm text-n-400">지갑 주소</p>
+      <p className="mt-1 font-mono text-body-sm break-all">
+        {toChecksumAddress(profile.walletAddress)}
+      </p>
+    </div>
   )
 }

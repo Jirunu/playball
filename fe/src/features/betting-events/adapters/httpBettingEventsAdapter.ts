@@ -2,6 +2,7 @@ import {
   createBettingEvent,
   getAdminBettingEvents,
   getStalePendingBettingEvents,
+  settleBettingEvent,
 } from '@/features/betting-events/api/adminBettingEventsApi'
 import type { BettingEventsAdapter } from '@/features/betting-events/adapters/bettingEventsAdapter'
 import type {
@@ -10,6 +11,8 @@ import type {
   BettingEventListQuery,
   BettingEventPage,
   StalePendingEvent,
+  SettleBettingEventRequest,
+  SettleBettingEventResponse,
 } from '@/features/betting-events/model/types'
 
 export class HttpBettingEventsAdapter implements BettingEventsAdapter {
@@ -23,5 +26,9 @@ export class HttpBettingEventsAdapter implements BettingEventsAdapter {
 
   getStalePending(signal?: AbortSignal): Promise<StalePendingEvent[]> {
     return getStalePendingBettingEvents(signal)
+  }
+
+  settle(request: SettleBettingEventRequest): Promise<SettleBettingEventResponse> {
+    return settleBettingEvent(request)
   }
 }

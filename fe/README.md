@@ -14,8 +14,8 @@ pnpm --filter fe dev
 
 `http://localhost:5173/admin/events`
 
-관리자 이벤트 목록 API 초안과 목업 전환 방법은
-[`docs/api/admin-prediction-events.md`](./docs/api/admin-prediction-events.md)를 참고한다.
+관리자 이벤트 화면 작업 가이드는
+[`docs/admin-betting-events-work-guide.md`](./docs/admin-betting-events-work-guide.md)를 참고한다 (구 초안은 [`docs/api/admin-prediction-events.md`](./docs/api/admin-prediction-events.md)의 대체 안내 참조).
 
 ## 패키지 매니저
 
@@ -36,12 +36,8 @@ pnpm 을 쓴다. 락파일은 저장소 루트의 `pnpm-lock.yaml` 하나뿐이�
 
 ## 스타일 개발 상태
 
-Tailwind CSS 4 사용은 확정되었지만 색상, 타이포그래피, 간격, breakpoint와 공용 UI 규격은 아직 결정되지 않았다. 세부 디자인이 정해질 때까지 기능 개발은 [스타일 소켓 계약](./docs/conventions/styling.md)에 따라 진행한다.
-
-- 의미 있는 HTML, 접근성, 화면 상태와 최소 레이아웃은 구현한다.
-- 임시 시각값을 전역 토큰이나 제품 디자인 규칙으로 확정하지 않는다.
-- 업무 로직과 Tailwind class를 분리해 이후 스타일 교체가 기능 변경으로 번지지 않게 한다.
-- 디자인이 확정되면 이 계약과 `src/index.css`를 함께 갱신한다.
+디자인 시스템 토큰(색상·타이포그래피·레이아웃)이 확정되었다 ([ADR-0007](../docs/adr/0007-design-tokens.md), [`docs/conventions/design-system.md`](./docs/conventions/design-system.md), `src/index.css`).
+공용 컴포넌트 규격과 애니메이션 등 아직 확정되지 않은 범위는 [스타일 소켓 계약](./docs/conventions/styling.md)을 따른다.
 
 ## 폴더
 
@@ -56,12 +52,13 @@ src/
 │  ├─ api/           도메인을 모르는 HTTP client
 │  └─ components/    공통 레이아웃 + route guard
 └─ features/
-   └─ prediction-events/
-      ├─ components/ 관리자 이벤트 화면
-      ├─ api/        관리자 API 요청 + 응답 검증
-      ├─ adapters/   port + mock/http 구현
-      ├─ model/      이벤트 도메인 타입
-      └─ index.ts    외부 공개 진입점
+   ├─ auth/           인증 및 세션
+   ├─ betting-events/ 관리자/사용자 배팅 이벤트 화면
+   │  ├─ components/  화면 컴포넌트
+   │  ├─ api/         API 클라이언트 및 응답 검증
+   │  ├─ adapters/    port + mock/http 구현
+   │  └─ model/       도메인·폼 타입
+   └─ wallet/         지갑 연동
 ```
 
 도메인 기능은 `features/<domain>/`으로 묶고, 세부 계층은 실제 파일이 필요할 때 만든다.

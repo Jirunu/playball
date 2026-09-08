@@ -3,68 +3,6 @@
   "network": "localhost",
   "deployedAt": "2026-09-02T01:56:22.335Z",
   "contracts": {
-    "DemoEmitter": {
-      "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-      "deploymentBlock": 4,
-      "deploymentTxHash": "0x88fdb394cdd26f5ad9be328f8586d64a979daed160175588d53e6d2e2cc85084",
-      "abi": [
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
-              "internalType": "bytes32",
-              "name": "itemId",
-              "type": "bytes32"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint256",
-              "name": "amount",
-              "type": "uint256"
-            }
-          ],
-          "name": "DemoCommitted",
-          "type": "event"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "bytes32",
-              "name": "itemId",
-              "type": "bytes32"
-            },
-            {
-              "internalType": "uint256",
-              "name": "amount",
-              "type": "uint256"
-            }
-          ],
-          "name": "commit",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "bytes32[]",
-              "name": "itemIds",
-              "type": "bytes32[]"
-            },
-            {
-              "internalType": "uint256[]",
-              "name": "amounts",
-              "type": "uint256[]"
-            }
-          ],
-          "name": "commitMany",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        }
-      ]
-    },
     "PointToken": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
       "deploymentBlock": 1,

@@ -1,0 +1,734 @@
+import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { Wallet } from 'ethers';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import type { Env } from '../src/common/config/env.schema';
+import { ERROR_CODES } from '../src/common/errors/codes';
+import { PrismaService } from '../src/common/prisma/prisma.service';
+import { handleClaimed, handleRefunded } from '../src/indexer/handlers/claim';
+import { hashPassword } from '../src/modules/auth/password';
+import { claimed, refunded } from './fixtures/chain-events';
+
+/**
+ * 정산 수령 (S15P21A503-196, Slice 1.7.1).
+ *
+ * ## 유닛으로는 확인할 수 없는 것
+ *
+ * 1. **수령 확정이 진짜로 잔액을 올리는가** — 완료 기준 ⑤. 목 Prisma 는 `increment` 를
+ *    실행하지 않는다. 실제 컬럼이 늘어나는지는 DB 가 있어야 보인다
+ * 2. **표시와 잔액이 한 트랜잭션인가 · 두 번 처리해도 한 번만 오르는가** — 완료 기준 ⑥.
+ *    멱등성의 자물쇠가 `claimedAt IS NULL` 조건부 갱신인데, 목은 그 조건을 평가하지 않는다
+ * 3. **접수 → 확정 사이의 상태 전이가 화면에 보이는가** — 완료 기준 ③.
+ *    `CLAIMABLE` → `CLAIMING` → `CLAIMED` 가 실제 컬럼 조합에서 나오는지
+ *
+ * 2번이 이 파일의 핵심이다. 같은 로그가 두 번 들어오는 것은 예외가 아니라 **설계된
+ * 동작**이고(인덱서 재시작·replay), 여기서 새면 사용자 잔액이 두 배가 된다.
+ *
+ * 체인은 `CHAIN_ADAPTER=mock`(`.env.test`)이라 실제로 나가지 않는다. 서명은 진짜다 —
+ * 서버가 내려준 도메인으로 테스트 지갑이 직접 서명한다.
+ *
+ * **인덱서 핸들러를 직접 부른다.** 폴러를 돌리지 않고 로그를 손으로 밀어 넣는 방식은
+ * `bet-placement.e2e-spec.ts` 가 확정 핸들러에 쓴 것과 같다 — 이 파일이 보려는 것은
+ * "로그가 도착했을 때 무슨 일이 일어나는가" 이지 폴링 자체가 아니다.
+ *
+ * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
+ *
+ * ```powershell
+ * $env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
+ * pnpm --filter be exec prisma migrate deploy
+ * ```
+ */
+
+const PASSWORD = 'password1234!';
+const INTENTS_PATH = '/api/v1/claims/intents';
+const CLAIMS_PATH = '/api/v1/claims';
+const MY_CLAIMS_PATH = '/api/v1/me/claims';
+
+/** 하드햇 2번 계정 키. 공개된 테스트 키이며 로컬 체인 밖에서는 아무 의미가 없다. */
+const MEMBER_KEY =
+  '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a';
+/** 남의 서명이 거절되는지 보려면 다른 키가 필요하다. 하드햇 3번 계정. */
+const OUTSIDER_KEY =
+  '0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6';
+
+const memberWallet = new Wallet(MEMBER_KEY);
+const outsiderWallet = new Wallet(OUTSIDER_KEY);
+const MEMBER_ADDRESS = memberWallet.address.toLowerCase();
+
+const MEMBER = {
+  loginId: 'e2e-claim-user',
+  nickname: 'e2e수령일반',
+  walletAddress: MEMBER_ADDRESS,
+};
+
+const LOGIN_IDS = [MEMBER.loginId];
+
+const BALANCE = 5_000n;
+const BET_AMOUNT = 1_000n;
+const PAYOUT = 2_375n;
+
+/**
+ * 이 파일이 만드는 이벤트만 지운다 — 다른 e2e 파일과 DB 를 공유한다.
+ *
+ * ⚠️ **새 이벤트를 만들면 반드시 여기 등록한다.**
+ */
+const SETTLED_EVENT = '919601';
+const PENDING_EVENT = '919602';
+const LOST_EVENT = '919603';
+const CANCELLED_EVENT = '919604';
+const SEED_EVENT = 'seed-19605';
+const CHAIN_EVENT_IDS = [
+  SETTLED_EVENT,
+  PENDING_EVENT,
+  LOST_EVENT,
+  CANCELLED_EVENT,
+  SEED_EVENT,
+];
+
+const CHAIN_ID = 31337;
+
+type SigningPayload = {
+  domain: Record<string, unknown>;
+  types: Record<string, Array<{ name: string; type: string }>>;
+  message: { nonce: string; deadline: number; [key: string]: unknown };
+};
+type SuccessBody = { success: true; data: Record<string, unknown> };
+type ErrorBody = { success: false; error: { code: string } };
+
+function asSuccess(response: request.Response): SuccessBody {
+  return response.body as SuccessBody;
+}
+function asError(response: request.Response): ErrorBody {
+  return response.body as ErrorBody;
+}
+
+/** ethers 는 `EIP712Domain` 이 들어 있으면 주 타입 추론이 모호해져 던진다. */
+function withoutDomainType(
+  types: SigningPayload['types'],
+): SigningPayload['types'] {
+  return Object.fromEntries(
+    Object.entries(types).filter(([name]) => name !== 'EIP712Domain'),
+  );
+}
+
+describe('정산 수령 (e2e)', () => {
+  let app: NestExpressApplication;
+  let prisma: PrismaService;
+  let token: string;
+  let userId: bigint;
+  /** chainEventId → DB 기본키 */
+  let eventIds: Map<string, bigint>;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
+    await app.init();
+
+    prisma = app.get(PrismaService);
+    await cleanUp();
+
+    const member = await prisma.user.create({
+      data: {
+        loginId: MEMBER.loginId,
+        passwordHash: hashPassword(PASSWORD),
+        nickname: MEMBER.nickname,
+        walletAddress: MEMBER.walletAddress,
+        address: '서울특별시 강남구 테헤란로 1',
+        email: `${MEMBER.loginId}@example.com`,
+        phone: '010-0000-0196',
+      },
+      select: { id: true },
+    });
+    userId = member.id;
+
+    const logIn = await request(app.getHttpServer())
+      .post('/api/v1/auth/log-in')
+      .send({ loginId: MEMBER.loginId, password: PASSWORD })
+      .expect(200);
+    token = (logIn.body as { data: { accessToken: string } }).data.accessToken;
+  });
+
+  afterAll(async () => {
+    await cleanUp();
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await removeEvents();
+    await prisma.user.update({
+      where: { id: userId },
+      data: { pointBalance: BALANCE },
+    });
+
+    eventIds = new Map();
+    for (const chainEventId of CHAIN_EVENT_IDS) {
+      eventIds.set(chainEventId, await createEvent(chainEventId));
+    }
+  });
+
+  /**
+   * 이 파일이 만든 베팅·이벤트를 지운다.
+   *
+   * **순서가 있다.** `bets` 의 외래 키가 `ON DELETE RESTRICT` 라 이벤트를 먼저 지울 수 없다.
+   */
+  async function removeEvents(): Promise<void> {
+    await prisma.bet.deleteMany({ where: { walletAddress: MEMBER_ADDRESS } });
+    await prisma.bettingOption.deleteMany({
+      where: { event: { chainEventId: { in: CHAIN_EVENT_IDS } } },
+    });
+    await prisma.bettingEvent.deleteMany({
+      where: { chainEventId: { in: CHAIN_EVENT_IDS } },
+    });
+  }
+
+  async function cleanUp(): Promise<void> {
+    await removeEvents();
+    await prisma.user.deleteMany({ where: { loginId: { in: LOGIN_IDS } } });
+  }
+
+  /** 정산이 끝난(또는 아직 안 끝난) 이벤트 하나를 만든다. */
+  async function createEvent(chainEventId: string): Promise<bigint> {
+    const suffix = chainEventId.replace(/\D/g, '').slice(-4);
+    const event = await prisma.bettingEvent.create({
+      data: {
+        chainEventId,
+        category: 'KBO',
+        title: `e2e 수령 ${chainEventId}`,
+        startsAt: new Date(Date.now() - 7_200_000),
+        metadataHash: `0x${suffix.padStart(64, '1')}`,
+        minBet: 1_000n,
+        maxBet: 100_000n,
+        closesAt: new Date(Date.now() - 3_600_000),
+        status: 'OPEN',
+        createdBy: userId,
+        chainId: CHAIN_ID,
+        txHash: `0x${suffix.padStart(64, '3')}`,
+        logIndex: 0,
+        blockNumber: 1n,
+        options: {
+          create: [0, 1].map((optionIndex) => ({
+            optionIndex,
+            label: optionIndex === 0 ? '두산 베어스' : 'LG 트윈스',
+            chainId: CHAIN_ID,
+            txHash: `0x${suffix.padStart(64, '3')}`,
+            logIndex: 0,
+            blockNumber: 1n,
+          })),
+        },
+      },
+      select: { id: true },
+    });
+    return event.id;
+  }
+
+  /** 정산 결과를 프로젝션에 심는다. 정산 핸들러(-194)가 남겼을 상태를 그대로 만든다. */
+  async function placeSettledBet(
+    chainEventId: string,
+    over: {
+      status?: string;
+      eventStatus?: string;
+      payoutAmount?: bigint | null;
+      winningOptionIndex?: number | null;
+    } = {},
+  ): Promise<bigint> {
+    const eventId = eventIds.get(chainEventId)!;
+    const {
+      status = 'CONFIRMED',
+      eventStatus = 'SETTLED',
+      payoutAmount = PAYOUT,
+      winningOptionIndex = 0,
+    } = over;
+
+    await prisma.bettingEvent.update({
+      where: { id: eventId },
+      data: {
+        status: eventStatus,
+        winningOptionIndex,
+        settledAt: eventStatus === 'SETTLED' ? new Date() : null,
+        cancelledAt: eventStatus === 'CANCELLED' ? new Date() : null,
+      },
+    });
+
+    await prisma.bet.create({
+      data: {
+        eventId,
+        userId,
+        walletAddress: MEMBER_ADDRESS,
+        optionIndex: 0,
+        amount: BET_AMOUNT,
+        status,
+        signature: `0x${'b'.repeat(130)}`,
+        nonce: `${chainEventId.replace(/\D/g, '')}1`,
+        deadline: new Date(Date.now() - 1_000),
+        payoutAmount,
+      },
+    });
+
+    return eventId;
+  }
+
+  function post(path: string, body: Record<string, unknown>) {
+    return request(app.getHttpServer())
+      .post(path)
+      .set('Authorization', `Bearer ${token}`)
+      .send(body);
+  }
+
+  function get(path: string) {
+    return request(app.getHttpServer())
+      .get(path)
+      .set('Authorization', `Bearer ${token}`);
+  }
+
+  /** 발급 → 서명까지 한 번에. 접수 요청 본문을 돌려준다. */
+  async function signIntent(
+    dbEventId: bigint,
+    signer: Wallet = memberWallet,
+  ): Promise<Record<string, unknown>> {
+    const issued = await post(INTENTS_PATH, {
+      eventId: dbEventId.toString(),
+    }).expect(200);
+    const payload = asSuccess(issued).data as unknown as SigningPayload;
+
+    const signature = await signer.signTypedData(
+      payload.domain,
+      withoutDomainType(payload.types),
+      payload.message,
+    );
+
+    return {
+      eventId: dbEventId.toString(),
+      nonce: payload.message.nonce,
+      deadline: payload.message.deadline,
+      signature,
+    };
+  }
+
+  /** 온체인 로그가 도착한 상황을 만든다. 인덱서가 열어 주는 트랜잭션까지 흉내낸다. */
+  async function deliverClaimLog(
+    chainEventId: string,
+    kind: 'Claimed' | 'Refunded',
+    amount: bigint,
+    txHash = `0x${'c'.repeat(64)}`,
+  ): Promise<void> {
+    const fixture = (kind === 'Claimed' ? claimed : refunded)({
+      eventId: chainEventId,
+      user: MEMBER_ADDRESS,
+      amount,
+    });
+
+    await prisma.$transaction(async (tx) => {
+      const handler = kind === 'Claimed' ? handleClaimed : handleRefunded;
+      await handler(tx, {
+        chainId: CHAIN_ID,
+        blockNumber: 30n,
+        blockHash: '0xb',
+        txHash,
+        logIndex: 0,
+        address: '0xmarket',
+        eventName: fixture.eventName,
+        args: fixture.args,
+      });
+    });
+  }
+
+  async function readBalance(): Promise<bigint> {
+    const row = await prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { pointBalance: true },
+    });
+    return row.pointBalance;
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // 서명 재료 발급
+  // ─────────────────────────────────────────────────────────
+
+  describe('POST /claims/intents', () => {
+    it('지갑에 그대로 넘길 수 있는 Claim 문서를 200 으로 준다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+
+      const response = await post(INTENTS_PATH, {
+        eventId: eventId.toString(),
+      }).expect(200);
+
+      const payload = asSuccess(response).data as unknown as SigningPayload;
+      expect(payload).toMatchObject({ primaryType: 'Claim' });
+      // 서명에 들어가는 것은 온체인 번호다. 요청에 넣은 DB 기본키가 아니다.
+      expect(payload.message).toMatchObject({
+        eventId: SETTLED_EVENT,
+        bettor: MEMBER_ADDRESS,
+      });
+      expect(payload.types).toHaveProperty('EIP712Domain');
+    });
+
+    it('아무것도 저장하지 않는다 — 논스도 남지 않는다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const before = await prisma.bet.findUniqueOrThrow({
+        where: {
+          eventId_walletAddress: { eventId, walletAddress: MEMBER_ADDRESS },
+        },
+        select: { nonce: true, claimTxHash: true, claimedAt: true },
+      });
+
+      await post(INTENTS_PATH, { eventId: eventId.toString() }).expect(200);
+
+      const after = await prisma.bet.findUniqueOrThrow({
+        where: {
+          eventId_walletAddress: { eventId, walletAddress: MEMBER_ADDRESS },
+        },
+        select: { nonce: true, claimTxHash: true, claimedAt: true },
+      });
+      expect(after).toEqual(before);
+    });
+
+    it('아직 정산되지 않았으면 409 CLAIM_NOT_SETTLED 다', async () => {
+      const eventId = await placeSettledBet(PENDING_EVENT, {
+        eventStatus: 'CLOSED',
+        payoutAmount: null,
+        winningOptionIndex: null,
+      });
+
+      const response = await post(INTENTS_PATH, {
+        eventId: eventId.toString(),
+      }).expect(409);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.CLAIM_NOT_SETTLED);
+    });
+
+    it('미적중이면 422 CLAIM_NOTHING_TO_CLAIM 이다', async () => {
+      const eventId = await placeSettledBet(LOST_EVENT, {
+        payoutAmount: 0n,
+        winningOptionIndex: 1,
+      });
+
+      const response = await post(INTENTS_PATH, {
+        eventId: eventId.toString(),
+      }).expect(422);
+
+      expect(asError(response).error.code).toBe(
+        ERROR_CODES.CLAIM_NOTHING_TO_CLAIM,
+      );
+    });
+
+    it('참여하지 않은 경기는 404 다', async () => {
+      const eventId = eventIds.get(SETTLED_EVENT)!;
+
+      const response = await post(INTENTS_PATH, {
+        eventId: eventId.toString(),
+      }).expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('체결되지 않은 베팅(QUEUED)은 404 다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT, {
+        status: 'QUEUED',
+        payoutAmount: null,
+      });
+
+      await post(INTENTS_PATH, { eventId: eventId.toString() }).expect(404);
+    });
+
+    // 로컬 시드가 넣은 `seed-*` 는 온체인 번호가 아니다. BigInt 로 바꾸면 500 이 된다.
+    it('온체인 번호가 아닌 경기는 409 EVENT_NOT_ON_CHAIN 이다', async () => {
+      const eventId = await placeSettledBet(SEED_EVENT);
+
+      const response = await post(INTENTS_PATH, {
+        eventId: eventId.toString(),
+      }).expect(409);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.EVENT_NOT_ON_CHAIN);
+    });
+
+    it('BIGINT 를 넘는 eventId 는 404 다 (500 이 아니다)', async () => {
+      await post(INTENTS_PATH, { eventId: '99999999999999999999' }).expect(404);
+    });
+
+    it('토큰이 없으면 401 이다', async () => {
+      await request(app.getHttpServer())
+        .post(INTENTS_PATH)
+        .send({ eventId: '1' })
+        .expect(401);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────
+  // 수령 접수
+  // ─────────────────────────────────────────────────────────
+
+  describe('POST /claims', () => {
+    it('202 접수증을 주고 claimTxHash 만 기록한다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const body = await signIntent(eventId);
+
+      const response = await post(CLAIMS_PATH, body).expect(202);
+
+      const receipt = asSuccess(response).data;
+      expect(receipt).toMatchObject({ chainId: CHAIN_ID });
+      expect(receipt.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(typeof receipt.nonce).toBe('string');
+
+      const bet = await prisma.bet.findUniqueOrThrow({
+        where: {
+          eventId_walletAddress: { eventId, walletAddress: MEMBER_ADDRESS },
+        },
+        select: { claimTxHash: true, claimedAt: true },
+      });
+      expect(bet.claimTxHash).toBe(receipt.txHash);
+      // 확정은 인덱서 몫이다. 접수만으로 찍히면 안 된다.
+      expect(bet.claimedAt).toBeNull();
+    });
+
+    it('접수해도 잔액은 그대로다 — 확정 전이다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const body = await signIntent(eventId);
+
+      await post(CLAIMS_PATH, body).expect(202);
+
+      expect(await readBalance()).toBe(BALANCE);
+    });
+
+    it('남의 서명은 400 SIGNATURE_INVALID 다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const body = await signIntent(eventId, outsiderWallet);
+
+      const response = await post(CLAIMS_PATH, body).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.SIGNATURE_INVALID);
+    });
+
+    it('발급값을 고쳐 보내면 400 이다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const body = await signIntent(eventId);
+
+      const response = await post(CLAIMS_PATH, {
+        ...body,
+        nonce: '12345678901234567890',
+      }).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.SIGNATURE_INVALID);
+    });
+
+    it('본문에 없는 필드를 보내면 400 이다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const body = await signIntent(eventId);
+
+      await post(CLAIMS_PATH, { ...body, amount: '2375' }).expect(400);
+    });
+
+    it('이미 확정된 건은 409 CLAIM_ALREADY_CLAIMED 다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const body = await signIntent(eventId);
+      await deliverClaimLog(SETTLED_EVENT, 'Claimed', PAYOUT);
+
+      const response = await post(CLAIMS_PATH, body).expect(409);
+
+      expect(asError(response).error.code).toBe(
+        ERROR_CODES.CLAIM_ALREADY_CLAIMED,
+      );
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────
+  // 수령 확정 — 온체인 로그가 근거다
+  // ─────────────────────────────────────────────────────────
+
+  describe('Claimed / Refunded 로그 처리', () => {
+    it('잔액이 로그 금액만큼 늘고 수령 시각이 찍힌다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+
+      await deliverClaimLog(SETTLED_EVENT, 'Claimed', PAYOUT);
+
+      expect(await readBalance()).toBe(BALANCE + PAYOUT);
+      const bet = await prisma.bet.findUniqueOrThrow({
+        where: {
+          eventId_walletAddress: { eventId, walletAddress: MEMBER_ADDRESS },
+        },
+        select: { claimedAt: true, claimTxHash: true },
+      });
+      expect(bet.claimedAt).not.toBeNull();
+      expect(bet.claimTxHash).toBe(`0x${'c'.repeat(64)}`);
+    });
+
+    it('같은 로그를 두 번 처리해도 잔액은 한 번만 오른다 (멱등성)', async () => {
+      await placeSettledBet(SETTLED_EVENT);
+
+      await deliverClaimLog(SETTLED_EVENT, 'Claimed', PAYOUT);
+      await deliverClaimLog(SETTLED_EVENT, 'Claimed', PAYOUT);
+
+      expect(await readBalance()).toBe(BALANCE + PAYOUT);
+    });
+
+    it('취소 이벤트는 Refunded 로 원금이 들어온다', async () => {
+      await placeSettledBet(CANCELLED_EVENT, {
+        eventStatus: 'CANCELLED',
+        payoutAmount: BET_AMOUNT,
+        winningOptionIndex: null,
+      });
+
+      await deliverClaimLog(CANCELLED_EVENT, 'Refunded', BET_AMOUNT);
+
+      expect(await readBalance()).toBe(BALANCE + BET_AMOUNT);
+    });
+
+    it('확정이 접수 해시를 덮어쓴다 — 실제로 성사된 트랜잭션이 남는다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const body = await signIntent(eventId);
+      const accepted = await post(CLAIMS_PATH, body).expect(202);
+      const acceptedHash = asSuccess(accepted).data.txHash as string;
+
+      const minedHash = `0x${'d'.repeat(64)}`;
+      await deliverClaimLog(SETTLED_EVENT, 'Claimed', PAYOUT, minedHash);
+
+      const bet = await prisma.bet.findUniqueOrThrow({
+        where: {
+          eventId_walletAddress: { eventId, walletAddress: MEMBER_ADDRESS },
+        },
+        select: { claimTxHash: true },
+      });
+      expect(bet.claimTxHash).toBe(minedHash);
+      expect(bet.claimTxHash).not.toBe(acceptedHash);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────
+  // 조회 — 완료 기준 ③
+  // ─────────────────────────────────────────────────────────
+
+  describe('GET /me/claims', () => {
+    it('상태 4종을 각각 구분해 내려준다', async () => {
+      await placeSettledBet(SETTLED_EVENT);
+      await placeSettledBet(PENDING_EVENT, {
+        eventStatus: 'CLOSED',
+        payoutAmount: null,
+        winningOptionIndex: null,
+      });
+      await placeSettledBet(LOST_EVENT, {
+        payoutAmount: 0n,
+        winningOptionIndex: 1,
+      });
+      await placeSettledBet(CANCELLED_EVENT, {
+        eventStatus: 'CANCELLED',
+        payoutAmount: BET_AMOUNT,
+        winningOptionIndex: null,
+      });
+      await deliverClaimLog(CANCELLED_EVENT, 'Refunded', BET_AMOUNT);
+
+      const response = await get(MY_CLAIMS_PATH).expect(200);
+
+      const page = asSuccess(response).data as unknown as {
+        items: { eventId: string; claimStatus: string }[];
+        totalElements: number;
+      };
+      const byEventId = new Map(
+        page.items.map((item) => [item.eventId, item.claimStatus]),
+      );
+      expect(byEventId.get(eventIds.get(SETTLED_EVENT)!.toString())).toBe(
+        'CLAIMABLE',
+      );
+      expect(byEventId.get(eventIds.get(PENDING_EVENT)!.toString())).toBe(
+        'PENDING_SETTLEMENT',
+      );
+      expect(byEventId.get(eventIds.get(LOST_EVENT)!.toString())).toBe(
+        'NOTHING_TO_CLAIM',
+      );
+      expect(byEventId.get(eventIds.get(CANCELLED_EVENT)!.toString())).toBe(
+        'CLAIMED',
+      );
+    });
+
+    it('체결되지 않은 베팅은 목록에 없다', async () => {
+      await placeSettledBet(SETTLED_EVENT, {
+        status: 'REJECTED',
+        payoutAmount: null,
+      });
+
+      const response = await get(MY_CLAIMS_PATH).expect(200);
+
+      expect(
+        (asSuccess(response).data as unknown as { items: unknown[] }).items,
+      ).toHaveLength(0);
+    });
+
+    it('잔액을 싣지 않는다 — 정본은 GET /me 다', async () => {
+      await placeSettledBet(SETTLED_EVENT);
+
+      const response = await get(MY_CLAIMS_PATH).expect(200);
+
+      expect(asSuccess(response).data).not.toHaveProperty('pointBalance');
+    });
+
+    it('page·size 가 범위 밖이면 400 이다', async () => {
+      await get(`${MY_CLAIMS_PATH}?page=0`).expect(400);
+      await get(`${MY_CLAIMS_PATH}?size=101`).expect(400);
+    });
+  });
+
+  describe('GET /me/claims/:eventId (확정 폴링)', () => {
+    it('접수 전후로 CLAIMABLE → CLAIMING → CLAIMED 로 바뀐다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      const path = `${MY_CLAIMS_PATH}/${eventId.toString()}`;
+
+      const before = await get(path).expect(200);
+      expect(asSuccess(before).data).toMatchObject({
+        claimStatus: 'CLAIMABLE',
+        payoutAmount: PAYOUT.toString(),
+        optionLabel: '두산 베어스',
+      });
+
+      await post(CLAIMS_PATH, await signIntent(eventId)).expect(202);
+
+      const claiming = await get(path).expect(200);
+      expect(asSuccess(claiming).data).toMatchObject({
+        claimStatus: 'CLAIMING',
+        claimedAt: null,
+      });
+
+      await deliverClaimLog(SETTLED_EVENT, 'Claimed', PAYOUT);
+
+      const done = await get(path).expect(200);
+      expect(asSuccess(done).data).toMatchObject({ claimStatus: 'CLAIMED' });
+      expect(asSuccess(done).data.claimedAt).not.toBeNull();
+    });
+
+    it('목록 항목과 필드가 같다 — 화면이 같은 렌더러를 쓴다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+
+      const listed = await get(MY_CLAIMS_PATH).expect(200);
+      const single = await get(
+        `${MY_CLAIMS_PATH}/${eventId.toString()}`,
+      ).expect(200);
+
+      const item = (
+        asSuccess(listed).data as unknown as {
+          items: Record<string, unknown>[];
+        }
+      ).items[0];
+      expect(Object.keys(asSuccess(single).data).sort()).toEqual(
+        Object.keys(item).sort(),
+      );
+    });
+
+    it('참여하지 않은 경기는 404 다', async () => {
+      const eventId = eventIds.get(SETTLED_EVENT)!;
+
+      const response = await get(
+        `${MY_CLAIMS_PATH}/${eventId.toString()}`,
+      ).expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('형식이 틀린 eventId 는 400 이다', async () => {
+      await get(`${MY_CLAIMS_PATH}/abc`).expect(400);
+    });
+  });
+});

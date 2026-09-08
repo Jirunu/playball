@@ -1,52 +1,102 @@
-// 인덱서가 체인에 대해 아는 것은 이 인터페이스뿐이다.
-// 여기에 ethers 타입이 새어 나오면 "어댑터만 교체" 가 성립하지 않는다.
+/**
+ * @file ChainPort
+ * @description 블록체인 노드와의 상호작용(최신 블록 조회, 이벤트 로그 수집)을 추상화하는 포트 인터페이스
+ */
 
+/**
+ * 인덱서가 소비하는 표준화된 온체인 이벤트 로그 구조체.
+ *
+ * 이더리움 원시 로그 타입을 추상화하여, 라이브러리(ethers 등) 의존성을 숨기고 일관된 포맷을 제공합니다.
+ */
 export interface NormalizedChainEvent {
+  /** 체인 ID */
   chainId: number;
+  /** 이벤트가 발생한 블록 번호 */
   blockNumber: bigint;
+  /** 블록 해시 */
   blockHash: string;
+  /** 트랜잭션 해시 */
   txHash: string;
+  /** 트랜잭션 내 로그 인덱스 */
   logIndex: number;
+  /** 이벤트를 발생시킨 컨트랙트 주소 (소문자 hex) */
   address: string;
+  /** ABI 상의 이벤트 이름 */
   eventName: string;
-  // 값의 모양은 어댑터가 맞춘다. 인덱서와 핸들러는 이 규약만 믿는다.
-  //   uint*/int*  -> 10진수 string  (Prisma Json 도 PostgreSQL BIGINT 도 uint256 을 못 담는다)
-  //   bytes32     -> 0x + 64자 hex  (임의의 32바이트가 항상 유효한 utf8 은 아니므로 디코딩하지 않는다)
-  //   address     -> 0x + 40자 hex
-  // 목 어댑터는 테스트 가독성을 위해 더 짧은 값을 쓰기도 한다.
-  // 그래서 핸들러는 id 의 "모양" 에 의존하면 안 된다 — 불투명한 문자열로만 다룬다.
+  /**
+   * 정규화된 이벤트 인자 맵
+   * - uint* / int*: 10진수 문자열
+   * - bytes32: 0x 접두사 64자리 hex 문자열
+   * - address: 0x 접두사 40자리 hex 문자열
+   */
   args: Record<string, unknown>;
 }
 
+/**
+ * 온체인 데이터 조회를 위한 포트 인터페이스
+ */
 export interface ChainPort {
-  getLatestBlockNumber(): Promise<bigint>;
   /**
-   * 주소를 인자로 받는 이유: 커서가 주소마다 따로다(S15P21A503-157).
-   * 두 커서가 서로 다른 블록에 있으면 한 번의 호출로 두 범위를 요청할 수 없으므로,
-   * 어댑터가 주소를 내부에 갖고 있으면 표현이 안 된다.
+   * 현재 온체인의 최신 확정 블록 번호를 조회합니다.
    *
-   * `addresses` 가 비면 빈 배열을 돌려준다 — 어댑터가 "전체 조회" 로 넓히지 않는다.
+   * @returns 최신 블록 번호
+   */
+  getLatestBlockNumber(): Promise<bigint>;
+
+  /**
+   * 지정된 블록 범위 및 컨트랙트 주소 목록에 해당하는 이벤트 로그를 수집하여 정규화된 형태로 반환합니다.
+   *
+   * @param fromBlock - 조회 시작 블록 번호 (포함)
+   * @param toBlock - 조회 종료 블록 번호 (포함)
+   * @param addresses - 감시 대상 컨트랙트 주소 목록 (빈 배열인 경우 빈 배열 반환)
+   * @returns 정규화된 이벤트 목록 (블록 번호 및 로그 인덱스 순 정렬)
    */
   getEvents(
     fromBlock: bigint,
     toBlock: bigint,
     addresses: readonly string[],
   ): Promise<NormalizedChainEvent[]>;
+
+  /**
+   * EIP-712 비트맵 논스가 이미 소비됐는지 조회합니다 (S15P21A503-199).
+   *
+   * ## 왜 조회가 필요한가
+   *
+   * 인출 전송이 `CHAIN_UNREACHABLE` 처럼 **성패를 알 수 없는 사유**로 실패하면, 원장 줄이
+   * `REQUESTED` + 표시 잔액 차감 상태로 남는다. 그 줄을 되돌려도 되는지는 *"소각이 실제로
+   * 일어났는가"* 에 달려 있고, **그 답을 아는 곳은 체인뿐이다.**
+   *
+   * 논스는 `withdrawFor` 가 성공했을 때만 소비된다(실패하면 트랜잭션 전체가 되돌아가
+   * 비트도 함께 풀린다). 그래서 이 조회 하나로 판정이 끝난다 — 충전 복구가 *"얼마나 오래
+   * 기다렸나"* 로 추측할 수밖에 없었던 것과 다르다(S15P21A503-303).
+   *
+   * ⚠️ **컨트랙트 주소를 인자로 받는다.** 이 포트는 특정 컨트랙트에 묶이지 않은 조회
+   * 계층이고(`getEvents` 도 주소를 받는다), 어댑터가 마켓 주소를 알 이유가 없다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param account - 서명자 지갑 주소
+   * @param nonce - 10진수 문자열 uint256 논스
+   * @returns 이미 쓰인 논스면 true
+   */
+  isNonceUsed(
+    marketAddress: string,
+    account: string,
+    nonce: string,
+  ): Promise<boolean>;
 }
 
+/** ChainPort DI 토큰 */
 export const CHAIN_PORT = Symbol('CHAIN_PORT');
 
 /**
- * 인덱서가 읽는 주소 하나. **주소마다 커서가 하나씩 생긴다**(S15P21A503-157).
- *
- * 어댑터가 아니라 별도 토큰으로 내보내는 이유: 어댑터는 "주어진 주소의 로그를 가져오는 것" 만
- * 알고, **어느 주소를 볼지는 설정이 정한다.** 어댑터 안에 주소를 넣으면 커서를 주소별로
- * 나눌 수 없다 — 두 커서가 서로 다른 블록에 있을 때 범위를 따로 요청해야 하기 때문이다.
+ * 인덱서 감시 대상 컨트랙트 주소 정의
  */
 export interface WatchedAddress {
-  /** 커서 id 와 로그에 쓰인다. 사람이 알아볼 수 있게 짧은 이름을 둔다. */
+  /** 커서 식별 및 로깅에 사용되는 레이블 ('market' | 'token') */
   label: 'market' | 'token';
+  /** 컨트랙트 주소 */
   address: string;
 }
 
+/** WatchedAddress 목록 DI 토큰 */
 export const WATCHED_ADDRESSES = Symbol('WATCHED_ADDRESSES');

@@ -1,3 +1,9 @@
+/**
+ * @file relayer.scheduler.ts
+ * @description 릴레이어 주기 실행 스케줄러.
+ * 서버 부팅 시 미완료 배치를 선복구하고, 설정된 주기(RELAYER_POLL_MS)마다 배치 편성을 실행한다.
+ */
+
 import {
   Injectable,
   Logger,
@@ -8,6 +14,9 @@ import { ConfigService } from '@nestjs/config';
 import type { Env } from '../common/config/env.schema';
 import { RelayerService } from './relayer.service';
 
+/**
+ * 릴레이어 폴링 스케줄러 서비스.
+ */
 @Injectable()
 export class RelayerScheduler implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RelayerScheduler.name);

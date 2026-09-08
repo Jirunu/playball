@@ -1,25 +1,22 @@
+/**
+ * @file current-user.decorator.ts
+ * @description 현재 인증된 사용자 컨텍스트를 주입하는 파라미터 데코레이터.
+ */
+
 import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
 import type { AuthenticatedUser } from './authenticated-user';
 
 /**
- * 인증을 통과한 사용자를 컨트롤러 인자로 받는다 (S15P21A503-171).
+ * 인증 사용자 주입 파라미터 데코레이터.
  *
+ * JwtAuthGuard가 `request.user`에 설정한 `AuthenticatedUser` 객체를 컨트롤러 핸들러 파라미터로 주입한다.
+ * 인증되지 않았거나 `@Public()` 라우트에서 호출 시 개발 실수로 간주하여 에러를 던진다.
+ *
+ * @example
  * ```ts
- * @Get('session')
- * session(@CurrentUser() user: AuthenticatedUser): AuthUserDto { ... }
+ * @Get('me')
+ * getMyProfile(@CurrentUser() user: AuthenticatedUser) { ... }
  * ```
- *
- * `JwtAuthGuard` 가 `request.user` 에 넣어 둔 값을 꺼내 줄 뿐이다.
- * **컨트롤러는 헤더도 토큰도 보지 않는다.**
- *
- * ## `@Public()` 과 함께 쓰면 던진다
- *
- * 공개 엔드포인트에는 가드가 사용자를 채우지 않으므로 여기서 꺼낼 것이 없다.
- * 그때 `undefined` 를 그대로 넘기면 컨트롤러가 `user.userId` 에서 터지고,
- * **에러 메시지가 원인을 가리키지 않는다.**
- *
- * 그래서 `AppException` 이 아니라 평범한 `Error` 를 던진다 — 이것은 클라이언트의
- * 잘못이 아니라 **코드를 잘못 조합한 것**이고, 401 이 아니라 500 으로 드러나야 맞다.
  */
 export const CurrentUser = createParamDecorator(
   (_data: unknown, context: ExecutionContext): AuthenticatedUser => {

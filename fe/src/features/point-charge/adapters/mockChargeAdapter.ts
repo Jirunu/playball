@@ -1,0 +1,261 @@
+import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS } from '@app/shared'
+
+import { ApiError } from '@/app/api/client'
+import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
+import {
+  parseChargeHistoryPage,
+  parseChargeResult,
+  parseWalletHistoryRow,
+} from '@/features/point-charge/api/chargeApi'
+import type {
+  ChargeHistoryPage,
+  ChargeHistoryQuery,
+  ChargeRequest,
+  ChargeResult,
+  WalletHistoryRow,
+} from '@/features/point-charge/model/types'
+
+const REJECTED = MOCK_PAYMENT_RESULTS[1]
+const PAID = CHARGE_STATUSES[1]
+const COMPLETED = CHARGE_STATUSES[2]
+const FAILED = CHARGE_STATUSES[3]
+
+/** 백엔드 기본 문구와 같게 둔다. 화면이 목업에서만 다른 문구를 보면 검증이 헛돈다. */
+const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.'
+
+/** 서버 왕복처럼 보이게 하는 지연. 제출 중 버튼 잠금을 눈으로 확인하려면 필요하다. */
+const LATENCY_MS = 400
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * 목업 충전 어댑터.
+ *
+ * **`paymentId` 중복을 실제로 막는다.** 백엔드가 UNIQUE 제약으로 409 를 내는 것이 중복 지급을
+ * 막는 유일한 장치인데, 목업이 그걸 흉내내지 않으면 화면의 409 경로를 한 번도 안 태워 본 채로
+ * 연동하게 된다.
+ *
+ * 모듈 수준 Set 이라 **새로고침하면 비워진다.** 목업의 한계이고, 그래서 결과 문서에
+ * "새로고침 후에는 같은 paymentId 도 통과한다" 를 적는다.
+ */
+const usedPaymentIds = new Set<string>()
+
+let sequence = 0
+
+/**
+ * 금액으로 고르는 실패 시나리오.
+ *
+ * **화면의 오류 갈래를 목업만으로 태우려면 이것이 필요하다.** 결과가 나오면 폼이 결과 화면으로
+ * 바뀌므로, 같은 `paymentId` 로 다시 보내는 상황은 **오류가 먼저 나야** 생긴다. 즉 409 경로는
+ * "실패 후 재시도" 를 만들어내지 않으면 한 번도 못 밟아 본 채로 연동하게 된다.
+ *
+ * | 금액 | 첫 호출 | 재시도(같은 paymentId) |
+ * |---|---|---|
+ * | 5,000 | **줄을 만든 뒤** 네트워크 오류 | 409 — "이미 처리된 요청" |
+ * | 50,000 | 502 `CHAIN_SEND_FAILED` | (재시도 버튼을 주지 않는다) |
+ * | 그 밖 | 정상 | — |
+ *
+ * 5,000 이 "줄을 만든 뒤" 실패하는 것이 핵심이다. 서버는 처리했는데 응답만 못 받은 상황을
+ * 흉내낸다 — 실제 백엔드에서 가장 조심해야 하는 경우와 같다.
+ */
+const NETWORK_FAIL_AFTER_INSERT = '5000'
+const CHAIN_SEND_FAIL = '50000'
+
+/**
+ * 폴링 시나리오 (S15P21A503-288).
+ *
+ * 목업이 첫 조회에 바로 `COMPLETED` 를 주면 **"처리 중" 화면을 눈으로 볼 수 없다.** 실제로는
+ * 인덱서가 로그를 읽어 갈 때까지 걸린다.
+ *
+ * | 금액 | 조회 결과 |
+ * |---|---|
+ * | `1000` | 계속 `PAID` — **상한 도달("처리 지연") 경로** |
+ * | 그 밖 | 3회째에 `COMPLETED` |
+ *
+ * 잔액은 흉내내지 않는다 — 잔액을 올리는 것은 인덱서의 일이고, 목업 프로필은 고정값을 준다.
+ */
+const NEVER_CONFIRMS = '1000'
+const CONFIRM_AFTER = 3
+
+/** 원장 줄을 흉내낸 저장소. 조회가 신청 결과를 되돌려주려면 필요하다. */
+type MockRow = { result: ChargeResult; polls: number }
+const rows = new Map<string, MockRow>()
+
+/**
+ * 내역 화면 검증용 고정 데이터. 상태 세 가지가 한 화면에 보이게 둔다.
+ *
+ * 목업 저장소는 새로고침하면 비어서, 이것이 없으면 내 정보에 처음 들어온 사람에게 빈 목록만
+ * 보인다. 그러면 상태별 표시를 확인할 수 없다.
+ */
+const SEEDED_HISTORY: WalletHistoryRow[] = [
+  {
+    id: '9003',
+    direction: 'CHARGE',
+    asset: 'POINT',
+    status: COMPLETED,
+    amount: '50000',
+    createdAt: '2026-09-06T05:12:44.000Z',
+    chainId: 31337,
+    txHash: `0x${'c'.repeat(64)}`,
+    failReason: null,
+  },
+  {
+    id: '9002',
+    direction: 'CHARGE',
+    asset: 'POINT',
+    status: PAID,
+    amount: '10000',
+    createdAt: '2026-09-05T23:40:10.000Z',
+    chainId: 31337,
+    // 전송했는지 모르는 줄. 화면이 이것을 실패로 읽으면 안 된다.
+    txHash: null,
+    failReason: null,
+  },
+  {
+    id: '9001',
+    direction: 'CHARGE',
+    asset: 'POINT',
+    status: FAILED,
+    amount: '5000',
+    createdAt: '2026-09-05T11:02:03.000Z',
+    chainId: null,
+    txHash: null,
+    failReason: '모킹 결제가 거절되었습니다.',
+  },
+]
+
+const FILLER_BASE = Date.parse('2026-09-04T09:00:00.000Z')
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * 쪽 넘김을 눈으로 볼 수 있을 만큼의 평범한 줄.
+ *
+ * 위 세 줄은 각각 확인해야 할 경우(전송 여부 모름 · 거절)를 담고 있어 손으로 적었다. 이쪽은
+ * **개수만** 필요하다 — 세 줄뿐이면 한 쪽에 다 들어가서 5·10·20 개씩 보기가 서로 구분되지
+ * 않는다.
+ */
+const FILLER_HISTORY: WalletHistoryRow[] = Array.from({ length: 9 }, (_, index) => ({
+  id: String(8999 - index),
+  direction: 'CHARGE',
+  asset: 'POINT',
+  status: COMPLETED,
+  amount: String((index + 1) * 1000),
+  createdAt: new Date(FILLER_BASE - index * DAY_MS).toISOString(),
+  chainId: 31337,
+  txHash: `0x${String(index).repeat(64)}`,
+  failReason: null,
+}))
+
+/**
+ * 목업이 필터를 실제로 적용한다.
+ *
+ * 화면에서 조건을 골랐는데 목록이 그대로면 필터가 도는지 확인할 수 없다. 서버가 할 일을
+ * 흉내내되, **조건에 맞는 데이터가 없으면 빈 목록**이 되는 것도 그대로 재현한다 — 사용
+ * 내역과 마일리지가 지금 그 상태다.
+ */
+function matches(row: WalletHistoryRow, query: ChargeHistoryQuery): boolean {
+  if (query.direction !== undefined && row.direction !== query.direction) return false
+  if (query.asset !== undefined && row.asset !== query.asset) return false
+  if (query.status !== undefined && row.status !== query.status) return false
+
+  if (query.keyword !== undefined && query.keyword !== '') {
+    const haystack = `${row.amount} ${row.txHash ?? ''}`.toLowerCase()
+    if (!haystack.includes(query.keyword.toLowerCase())) return false
+  }
+
+  return true
+}
+
+export class MockChargeAdapter implements ChargeAdapter {
+  async charge(request: ChargeRequest): Promise<ChargeResult> {
+    await delay(LATENCY_MS)
+
+    if (usedPaymentIds.has(request.paymentId)) {
+      throw new ApiError('CONFLICT', 409, '이미 처리된 결제 요청입니다.')
+    }
+
+    if (request.amount === CHAIN_SEND_FAIL) {
+      // 백엔드는 이 경우 원장 줄을 PAID 로 남긴다 — 민팅이 나갔는지 모르기 때문이다.
+      // 그래서 목업도 id 를 기록해 둔다. 재시도하면 409 가 되는 것이 실제 동작과 같다.
+      usedPaymentIds.add(request.paymentId)
+      throw new ApiError('CHAIN_SEND_FAILED', 502, '체인에 민팅 요청을 보내지 못했습니다.')
+    }
+
+    usedPaymentIds.add(request.paymentId)
+
+    if (request.amount === NETWORK_FAIL_AFTER_INSERT) {
+      throw new ApiError('NETWORK_ERROR', 0, '서버에 연결할 수 없습니다.')
+    }
+
+    sequence += 1
+    const rejected = request.paymentResult === REJECTED
+
+    // 목업도 파서를 거친다. 우회하면 형식이 어긋난 채로 화면에 들어간다.
+    const result = parseChargeResult({
+      id: String(sequence),
+      // 거절은 민팅을 보내지 않는다 — 체인 값이 전부 null 이다.
+      status: rejected ? 'FAILED' : 'PAID',
+      amount: request.amount,
+      createdAt: new Date().toISOString(),
+      chainId: rejected ? null : 31337,
+      txHash: rejected ? null : `0x${sequence.toString(16).padStart(64, '0')}`,
+      failReason: rejected ? DEFAULT_REJECT_REASON : null,
+    })
+
+    rows.set(result.id, { result, polls: 0 })
+    return result
+  }
+
+  /**
+   * 내 충전 내역.
+   *
+   * **이 세션에서 만든 줄에 미리 심은 예시를 앞에 붙인다.** 목업 저장소는 새로고침하면
+   * 비므로, 그것만 보여주면 처음 들어온 사람에게는 빈 목록이 된다. 상태 세 가지가 어떻게
+   * 보이는지 확인할 수 없어서 화면을 검증할 수 없다.
+   */
+  async getCharges(query: ChargeHistoryQuery, signal?: AbortSignal): Promise<ChargeHistoryPage> {
+    await delay(LATENCY_MS)
+    signal?.throwIfAborted()
+
+    const created = [...rows.values()].map((row) => parseWalletHistoryRow(row.result)).reverse()
+    const all = [...created, ...SEEDED_HISTORY, ...FILLER_HISTORY].filter((row) =>
+      matches(row, query),
+    )
+
+    const start = (query.page - 1) * query.size
+    const items = all.slice(start, start + query.size)
+
+    return parseChargeHistoryPage({
+      items,
+      page: query.page,
+      size: query.size,
+      totalElements: all.length,
+      totalPages: Math.max(1, Math.ceil(all.length / query.size)),
+    })
+  }
+
+  async getCharge(id: string, signal?: AbortSignal): Promise<ChargeResult> {
+    await delay(LATENCY_MS)
+    signal?.throwIfAborted()
+
+    const row = rows.get(id)
+    if (row === undefined) {
+      // 남의 건도 404 다 — 남의 결제가 존재한다는 사실이 새지 않게 백엔드가 그렇게 정했다.
+      throw new ApiError('NOT_FOUND', 404, '충전 건을 찾을 수 없습니다.')
+    }
+
+    // 확정된 뒤에는 더 세지 않는다. 되돌아가는 상태 전이는 없다.
+    if (row.result.status !== PAID) return row.result
+
+    row.polls += 1
+    if (row.result.amount === NEVER_CONFIRMS || row.polls < CONFIRM_AFTER) {
+      return row.result
+    }
+
+    const confirmed = parseChargeResult({ ...row.result, status: COMPLETED })
+    rows.set(id, { ...row, result: confirmed })
+    return confirmed
+  }
+}

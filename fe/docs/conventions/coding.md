@@ -6,7 +6,7 @@
 - `src/app/App.tsx`는 공통 레이아웃과 최상위 화면 조립을 담당한다.
 - `src/app/routes.tsx`는 라우트 선언, route guard 연결 및 화면 조립만 담당한다.
 - `src/app/`에는 애플리케이션 진입 조립, 라우팅, 공통 레이아웃, route guard와 범용 HTTP transport를 둔다. 특정 도메인의 조회·생성 로직을 두지 않는다.
-- 독립적인 화면, 상태, API 또는 타입을 소유하는 기능은 `src/features/<domain>/`로 묶는다. 기능 폴더는 화면 역할(`admin`)이 아니라 제품 도메인(`prediction-events`)으로 이름 짓는다.
+- 독립적인 화면, 상태, API 또는 타입을 소유하는 기능은 `src/features/<domain>/`로 묶는다. 기능 폴더는 화면 역할(`admin`)이 아니라 제품 도메인(`betting-events`)으로 이름 짓는다.
 - 여러 기능이 공유하는 범용 HTTP transport만 `src/app/api/client.ts`에 둔다. 이 파일은 특정 endpoint나 도메인 규칙을 알지 못해야 한다.
 - 브라우저에서 실행되면 안 되는 비밀값이나 서버 전용 로직을 프런트엔드에 두지 않는다. Vite 애플리케이션에 포함된 코드는 모두 사용자에게 전달될 수 있다고 간주한다.
 - API 응답 타입, 도메인 모델, 화면 표시 모델과 폼 입력 타입은 의미가 달라질 때 분리한다.
@@ -40,7 +40,7 @@ src/features/<domain>/
 - 상수: `UPPER_SNAKE_CASE`
 - custom hook: `use` 접두사
 - 기능 폴더: 제품의 도메인 용어를 소문자 `kebab-case`로 사용한다.
-- API 함수는 동작과 대상을 드러내는 이름을 사용한다. 예: `createPredictionEvent`.
+- API 함수는 동작과 대상을 드러내는 이름을 사용한다. 예: `createBettingEvent`.
 
 ## TypeScript
 

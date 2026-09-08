@@ -1,17 +1,10 @@
-import type {
-  BettingEvent,
-  BettingEventStatus,
-} from '@/features/betting-events/model/types'
+import { Link } from 'react-router'
+import { eventDetailPath } from '@/app/routePaths'
+import BettingEventStatusChip from './BettingEventStatusChip'
+import type { BettingEvent } from '@/features/betting-events/model/types'
 
 type BettingEventCardProps = {
   event: BettingEvent
-}
-
-const STATUS_LABELS: Record<BettingEventStatus, string> = {
-  OPEN: '진행 중',
-  CLOSED: '마감',
-  SETTLED: '정산 완료',
-  CANCELLED: '취소',
 }
 
 const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
@@ -24,21 +17,41 @@ function formatDate(value: string): string {
   return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
 }
 
+function isJoinable(event: BettingEvent): boolean {
+  if (event.status !== 'OPEN') return false
+
+  const displayClosesAt = new Date(event.displayClosesAt).getTime()
+  return !Number.isNaN(displayClosesAt) && displayClosesAt > Date.now()
+}
+
 export default function BettingEventCard({ event }: BettingEventCardProps) {
   return (
     <article className="rounded-lg border border-n-100 bg-n-0 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-body-sm tabular-nums text-n-400">이벤트 #{event.id}</p>
-          <h2 className="mt-1 text-h3">{event.title}</h2>
+          <h2 className="mt-1 text-h3">
+            <Link
+              to={eventDetailPath(event.id)}
+              className="break-words rounded-md outline-none hover:underline focus-visible:ring-3 focus-visible:ring-navy"
+            >
+              {event.title}
+            </Link>
+          </h2>
         </div>
-        <span className="rounded-full bg-n-50 px-3 py-1 text-body-sm font-medium text-n-500">
-          {STATUS_LABELS[event.status]}
-        </span>
+        <div className="flex flex-col items-end gap-1">
+          <BettingEventStatusChip status={event.status} />
+          {isJoinable(event) && (
+            <span className="text-body-sm font-medium text-info">참가 가능</span>
+          )}
+        </div>
       </div>
       <p className="mt-3 text-body-sm text-n-400">
         선택지: {event.options.map((option) => option.label).join(' · ')}
       </p>
+      {event.status === 'SETTLED' && event.aiSummary ? (
+        <p className="mt-3 text-body-sm">경기 요약: {event.aiSummary}</p>
+      ) : null}
       <dl className="mt-4 grid grid-cols-2 gap-2 text-body-sm">
         <div>
           {/*

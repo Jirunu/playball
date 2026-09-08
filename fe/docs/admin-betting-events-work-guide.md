@@ -158,6 +158,10 @@ fe/src/features/betting-events/
 **값을 바꾸면 dev 서버를 재시작해야 한다** — Vite 가 빌드 시점에 인라인한다.
 성공 · 검증 실패 · 네트워크 실패 · 권한 없음 4개 경로를 훑고 `docs/result/frontend/` 에 남긴다.
 
+### 관리자 결과 확정 목업 (S15P21A503-326)
+
+`CLOSED` 이벤트 카드에서 승자 하나를 선택하고 최종 확인을 거쳐 `adminBettingEventsAdapter.settle`을 호출한다. 목업은 문자열 이벤트 ID와 0부터 시작하는 `winningOptionIndex`를 검증하고 이벤트별 중복 요청을 막는다. 요청 중에는 재클릭을 막고 접수 성공 뒤에는 `chainId`·`txHash`·`nonce`를 보여준다. 요청 접수 후에는 인덱서 반영을 기다리며 화면에서 곧바로 `SETTLED`로 바꾸지 않는다. HTTP 어댑터는 `/api/v1/admin/betting-events/:id/settlement`을 호출한다.
+
 ## 6. 검증
 
 저장소 루트에서 실행한다. **작업 중 반복하지 말고 MR 직전에 각각 한 번씩.**

@@ -1,0 +1,663 @@
+import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { Wallet } from 'ethers';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import type { Env } from '../src/common/config/env.schema';
+import { ERROR_CODES } from '../src/common/errors/codes';
+import { CHAIN_PORT } from '../src/clients/chain/chain.port';
+import type { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import { PrismaService } from '../src/common/prisma/prisma.service';
+import { WithdrawalsService } from '../src/modules/point-transactions/withdrawals.service';
+import { handleTransfer } from '../src/indexer/handlers/transfer';
+import { handleWithdrawn } from '../src/indexer/handlers/withdraw';
+import { hashPassword } from '../src/modules/auth/password';
+import { transfer, withdrawn, ZERO_ADDRESS } from './fixtures/chain-events';
+
+/**
+ * 포인트 인출 (S15P21A503-199, Slice 1.8.1).
+ *
+ * ## 유닛으로는 확인할 수 없는 것
+ *
+ * 1. **조건부 차감이 진짜로 잔액을 깎는가** — 완료 기준 ②. 목 Prisma 는 `decrement` 를
+ *    실행하지 않는다. 실제 컬럼이 줄어드는지는 DB 가 있어야 보인다
+ * 2. 🔴 **소각 확정이 잔액을 두 번 깎지 않는가** — 완료 기준 ④. 이 티켓에서 가장 넣기 쉬운
+ *    버그이고, 목으로는 "호출하지 않았다" 까지만 볼 수 있다
+ * 3. **같은 로그가 두 번 와도 한 번만 반영되는가** — 인덱서 재시작·replay 는 설계된 동작이다
+ * 4. **소각 `Transfer` 와 `Withdrawn` 이 이중 반영되지 않는가** — 두 로그가 한 트랜잭션에서
+ *    함께 나온다
+ * 5. **실패 복구가 잔액을 제자리로 돌리는가** — 완료 기준 ⑤
+ *
+ * 체인은 `CHAIN_ADAPTER=mock`(`.env.test`)이라 실제로 나가지 않는다. 서명은 진짜다 —
+ * 서버가 내려준 도메인으로 테스트 지갑이 직접 서명한다.
+ *
+ * **인덱서 핸들러를 직접 부른다.** 폴러를 돌리지 않고 로그를 손으로 밀어 넣는 방식은
+ * `claim.e2e-spec.ts` 와 같다 — 보려는 것은 "로그가 도착했을 때 무슨 일이 일어나는가" 다.
+ *
+ * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
+ *
+ * ```powershell
+ * $env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
+ * pnpm --filter be exec prisma migrate deploy
+ * ```
+ */
+
+const PASSWORD = 'password1234!';
+const INTENTS_PATH = '/api/v1/point-transactions/withdrawals/intents';
+const WITHDRAWALS_PATH = '/api/v1/point-transactions/withdrawals';
+const MY_WITHDRAWALS_PATH = '/api/v1/me/withdrawals';
+
+/** 하드햇 4·5번 계정 키. 공개된 테스트 키이며 로컬 체인 밖에서는 아무 의미가 없다. */
+const MEMBER_KEY =
+  '0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a';
+const OTHER_KEY =
+  '0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba';
+
+const memberWallet = new Wallet(MEMBER_KEY);
+const otherWallet = new Wallet(OTHER_KEY);
+const MEMBER_ADDRESS = memberWallet.address.toLowerCase();
+const OTHER_ADDRESS = otherWallet.address.toLowerCase();
+
+const MEMBER = { loginId: 'e2e-withdraw-user', nickname: 'e2e인출일반' };
+const OTHER = { loginId: 'e2e-withdraw-other', nickname: 'e2e인출타인' };
+const LOGIN_IDS = [MEMBER.loginId, OTHER.loginId];
+
+const CHAIN_ID = 31337;
+const BALANCE = 10_000n;
+const AMOUNT = 5_000n;
+
+type SigningPayload = {
+  domain: Record<string, unknown>;
+  types: Record<string, Array<{ name: string; type: string }>>;
+  message: {
+    account: string;
+    amount: string;
+    nonce: string;
+    deadline: number;
+  };
+};
+type SuccessBody = { success: true; data: Record<string, unknown> };
+type ErrorBody = { success: false; error: { code: string } };
+
+function asSuccess(response: request.Response): SuccessBody {
+  return response.body as SuccessBody;
+}
+function asError(response: request.Response): ErrorBody {
+  return response.body as ErrorBody;
+}
+
+/** ethers 는 `EIP712Domain` 이 들어 있으면 주 타입 추론이 모호해져 던진다. */
+function withoutDomainType(
+  types: SigningPayload['types'],
+): SigningPayload['types'] {
+  return Object.fromEntries(
+    Object.entries(types).filter(([name]) => name !== 'EIP712Domain'),
+  );
+}
+
+describe('포인트 인출 (e2e)', () => {
+  let app: NestExpressApplication;
+  let prisma: PrismaService;
+  let token: string;
+  let otherToken: string;
+  let userId: bigint;
+  let otherUserId: bigint;
+  let withdrawals: WithdrawalsService;
+  /** `.env.test` 가 `CHAIN_ADAPTER=mock` 이라 목 어댑터가 주입된다. */
+  let chain: MockChainAdapter;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
+    await app.init();
+
+    prisma = app.get(PrismaService);
+    withdrawals = app.get(WithdrawalsService);
+    chain = app.get<MockChainAdapter>(CHAIN_PORT);
+    await cleanUp();
+
+    userId = await createUser(MEMBER, MEMBER_ADDRESS, '010-0000-0199');
+    otherUserId = await createUser(OTHER, OTHER_ADDRESS, '010-0000-0200');
+
+    token = await logIn(MEMBER.loginId);
+    otherToken = await logIn(OTHER.loginId);
+  });
+
+  afterAll(async () => {
+    await cleanUp();
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await prisma.pointTransaction.deleteMany({
+      where: { userId: { in: [userId, otherUserId] } },
+    });
+    await prisma.user.updateMany({
+      where: { id: { in: [userId, otherUserId] } },
+      data: { pointBalance: BALANCE },
+    });
+  });
+
+  async function createUser(
+    who: { loginId: string; nickname: string },
+    walletAddress: string,
+    phone: string,
+  ): Promise<bigint> {
+    const row = await prisma.user.create({
+      data: {
+        loginId: who.loginId,
+        passwordHash: hashPassword(PASSWORD),
+        nickname: who.nickname,
+        walletAddress,
+        address: '서울특별시 강남구 테헤란로 1',
+        email: `${who.loginId}@example.com`,
+        phone,
+      },
+      select: { id: true },
+    });
+    return row.id;
+  }
+
+  async function logIn(loginId: string): Promise<string> {
+    const response = await request(app.getHttpServer())
+      .post('/api/v1/auth/log-in')
+      .send({ loginId, password: PASSWORD })
+      .expect(200);
+    return (response.body as { data: { accessToken: string } }).data
+      .accessToken;
+  }
+
+  async function cleanUp(): Promise<void> {
+    const users = await prisma.user.findMany({
+      where: { loginId: { in: LOGIN_IDS } },
+      select: { id: true },
+    });
+    await prisma.pointTransaction.deleteMany({
+      where: { userId: { in: users.map((u) => u.id) } },
+    });
+    await prisma.user.deleteMany({ where: { loginId: { in: LOGIN_IDS } } });
+  }
+
+  /** 서명 재료를 받아 진짜로 서명한다. 서버가 준 값을 한 글자도 고치지 않는다. */
+  async function signWithdrawal(amount: bigint = AMOUNT): Promise<{
+    amount: string;
+    nonce: string;
+    deadline: number;
+    signature: string;
+  }> {
+    const response = await request(app.getHttpServer())
+      .post(INTENTS_PATH)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: amount.toString() })
+      .expect(200);
+
+    const payload = asSuccess(response).data as unknown as SigningPayload;
+    const signature = await memberWallet.signTypedData(
+      payload.domain,
+      withoutDomainType(payload.types),
+      payload.message,
+    );
+
+    return {
+      amount: payload.message.amount,
+      nonce: payload.message.nonce,
+      deadline: payload.message.deadline,
+      signature,
+    };
+  }
+
+  /** 접수까지 마치고 원장 줄 ID 와 논스를 돌려준다. */
+  async function requestWithdrawal(
+    amount: bigint = AMOUNT,
+  ): Promise<{ id: string; nonce: string }> {
+    const signed = await signWithdrawal(amount);
+    const response = await request(app.getHttpServer())
+      .post(WITHDRAWALS_PATH)
+      .set('Authorization', `Bearer ${token}`)
+      .send(signed)
+      .expect(201);
+
+    return {
+      id: asSuccess(response).data.id as string,
+      nonce: signed.nonce,
+    };
+  }
+
+  /** 온체인 로그가 도착한 상황을 만든다. 인덱서가 열어 주는 트랜잭션까지 흉내낸다. */
+  async function deliverWithdrawnLog(
+    nonce: string,
+    amount: bigint = AMOUNT,
+    txHash = `0x${'c'.repeat(64)}`,
+  ): Promise<void> {
+    const fixture = withdrawn({ user: MEMBER_ADDRESS, amount, nonce });
+
+    await prisma.$transaction(async (tx) => {
+      await handleWithdrawn(tx, {
+        chainId: CHAIN_ID,
+        blockNumber: 30n,
+        blockHash: '0xb',
+        txHash,
+        logIndex: 1,
+        address: '0xmarket',
+        eventName: fixture.eventName,
+        args: fixture.args,
+      });
+    });
+  }
+
+  /** 같은 트랜잭션이 함께 남기는 소각 `Transfer` 다. */
+  async function deliverBurnTransferLog(
+    amount: bigint = AMOUNT,
+    txHash = `0x${'c'.repeat(64)}`,
+  ): Promise<void> {
+    const fixture = transfer({
+      from: MEMBER_ADDRESS,
+      to: ZERO_ADDRESS,
+      value: amount,
+    });
+
+    await prisma.$transaction(async (tx) => {
+      await handleTransfer(tx, {
+        chainId: CHAIN_ID,
+        blockNumber: 30n,
+        blockHash: '0xb',
+        txHash,
+        logIndex: 0,
+        address: '0xtoken',
+        eventName: fixture.eventName,
+        args: fixture.args,
+      });
+    });
+  }
+
+  async function readBalance(id: bigint = userId): Promise<bigint> {
+    const row = await prisma.user.findUniqueOrThrow({
+      where: { id },
+      select: { pointBalance: true },
+    });
+    return row.pointBalance;
+  }
+
+  async function readLedger(id: string) {
+    return prisma.pointTransaction.findUniqueOrThrow({
+      where: { id: BigInt(id) },
+      select: {
+        status: true,
+        direction: true,
+        amount: true,
+        nonce: true,
+        txHash: true,
+        blockNumber: true,
+      },
+    });
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // 발급
+  // ─────────────────────────────────────────────────────────
+
+  describe('POST /point-transactions/withdrawals/intents', () => {
+    it('지갑이 그대로 서명할 수 있는 문서를 주고, 잔액은 그대로다', async () => {
+      const response = await request(app.getHttpServer())
+        .post(INTENTS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ amount: AMOUNT.toString() })
+        .expect(200);
+
+      const payload = asSuccess(response).data as unknown as SigningPayload;
+      expect(payload.message.account).toBe(MEMBER_ADDRESS);
+      expect(payload.message.amount).toBe(AMOUNT.toString());
+      expect(payload.types).toHaveProperty('EIP712Domain');
+
+      // 발급은 아무것도 확정하지 않는다.
+      expect(await readBalance()).toBe(BALANCE);
+      expect(await prisma.pointTransaction.count({ where: { userId } })).toBe(
+        0,
+      );
+    });
+
+    it('잔액보다 많이 인출하려 하면 422 다', async () => {
+      const response = await request(app.getHttpServer())
+        .post(INTENTS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ amount: (BALANCE + 1n).toString() })
+        .expect(422);
+
+      expect(asError(response).error.code).toBe(
+        ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+      );
+    });
+
+    it('토큰이 없으면 401 이다', async () => {
+      await request(app.getHttpServer())
+        .post(INTENTS_PATH)
+        .send({ amount: AMOUNT.toString() })
+        .expect(401);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────
+  // 접수 — 완료 기준 ②③
+  // ─────────────────────────────────────────────────────────
+
+  describe('POST /point-transactions/withdrawals', () => {
+    it('신청 즉시 잔액을 깎고 REQUESTED 줄을 남긴다', async () => {
+      const { id, nonce } = await requestWithdrawal();
+
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+
+      const row = await readLedger(id);
+      expect(row.direction).toBe('WITHDRAW');
+      expect(row.status).toBe('REQUESTED');
+      expect(row.amount).toBe(AMOUNT);
+      expect(row.nonce).toBe(nonce);
+      // 전송 직후에는 우리가 보낸 해시가 들어간다. 확정 좌표는 아직 없다.
+      expect(row.txHash).not.toBeNull();
+      expect(row.blockNumber).toBeNull();
+    });
+
+    it('잔액을 넘는 금액은 422 이고 잔액도 원장도 그대로다', async () => {
+      // 발급은 잔액이 있을 때 받아 두고, 그 사이 잔액이 빠진 상황을 만든다.
+      const signed = await signWithdrawal();
+      await prisma.user.update({
+        where: { id: userId },
+        data: { pointBalance: AMOUNT - 1n },
+      });
+
+      const response = await request(app.getHttpServer())
+        .post(WITHDRAWALS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send(signed)
+        .expect(422);
+
+      expect(asError(response).error.code).toBe(
+        ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+      );
+      // 차감과 INSERT 가 한 트랜잭션이라 둘 다 남지 않는다.
+      expect(await readBalance()).toBe(AMOUNT - 1n);
+      expect(await prisma.pointTransaction.count({ where: { userId } })).toBe(
+        0,
+      );
+    });
+
+    it('금액을 고쳐 보내면 400 이고 잔액이 그대로다', async () => {
+      const signed = await signWithdrawal();
+
+      const response = await request(app.getHttpServer())
+        .post(WITHDRAWALS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ ...signed, amount: '9999' })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.SIGNATURE_INVALID);
+      expect(await readBalance()).toBe(BALANCE);
+    });
+
+    it('만료된 서명은 400 이다', async () => {
+      const signed = await signWithdrawal();
+
+      const response = await request(app.getHttpServer())
+        .post(WITHDRAWALS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ ...signed, deadline: Math.floor(Date.now() / 1000) - 1 })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+      expect(await readBalance()).toBe(BALANCE);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────
+  // 소각 확정 — 완료 기준 ④. 이 파일의 핵심
+  // ─────────────────────────────────────────────────────────
+
+  describe('Withdrawn 로그 반영', () => {
+    it('COMPLETED 로 넘기고 온체인 좌표를 적는다', async () => {
+      const { id, nonce } = await requestWithdrawal();
+
+      await deliverWithdrawnLog(nonce);
+
+      const row = await readLedger(id);
+      expect(row.status).toBe('COMPLETED');
+      expect(row.txHash).toBe(`0x${'c'.repeat(64)}`);
+      expect(row.blockNumber).toBe(30n);
+    });
+
+    it('🔴 잔액을 두 번 깎지 않는다', async () => {
+      const { nonce } = await requestWithdrawal();
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+
+      await deliverWithdrawnLog(nonce);
+
+      // 확정은 상태만 넘긴다. 여기서 또 깎으면 이 값이 BALANCE - 2*AMOUNT 가 된다.
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+    });
+
+    it('같은 로그가 두 번 와도 한 번만 반영된다', async () => {
+      const { id, nonce } = await requestWithdrawal();
+
+      await deliverWithdrawnLog(nonce);
+      await deliverWithdrawnLog(nonce);
+
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+      expect((await readLedger(id)).status).toBe('COMPLETED');
+    });
+
+    it('짝이 되는 소각 Transfer 가 함께 와도 이중 반영되지 않는다', async () => {
+      const { id, nonce } = await requestWithdrawal();
+
+      // 실제 트랜잭션에서는 Transfer 가 먼저(logIndex 0), Withdrawn 이 뒤(1)다.
+      await deliverBurnTransferLog();
+      await deliverWithdrawnLog(nonce);
+      await deliverBurnTransferLog();
+
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+      expect((await readLedger(id)).status).toBe('COMPLETED');
+    });
+
+    it('접수 기록이 없는 논스는 아무것도 바꾸지 않는다', async () => {
+      await requestWithdrawal();
+      const before = await readBalance();
+
+      await deliverWithdrawnLog('99999999999999999999');
+
+      expect(await readBalance()).toBe(before);
+      expect(
+        await prisma.pointTransaction.count({
+          where: { userId, status: 'COMPLETED' },
+        }),
+      ).toBe(0);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────
+  // 미전송 복구 — 완료 기준 ⑤의 나머지 절반
+  // ─────────────────────────────────────────────────────────
+
+  describe('recoverStrandedWithdrawals', () => {
+    /**
+     * 전송 성패가 불명인 채 남은 줄을 만든다.
+     *
+     * 실제로는 `CHAIN_UNREACHABLE` 로 던져서 생기는 모양이다 — 차감은 됐고 원장 줄은
+     * `REQUESTED` 인데 `txHash` 가 비어 있다. 목 릴레이어에 실패를 주입하는 경로가
+     * 앱 인스턴스 밖이라, 같은 결과 상태를 직접 만든다.
+     */
+    async function strandedRow(nonce: string): Promise<bigint> {
+      const row = await prisma.pointTransaction.create({
+        data: {
+          userId,
+          direction: 'WITHDRAW',
+          amount: AMOUNT,
+          status: 'REQUESTED',
+          signature: `0x${'b'.repeat(130)}`,
+          nonce,
+          deadline: new Date(Date.now() + 600_000),
+        },
+        select: { id: true },
+      });
+
+      await prisma.user.update({
+        where: { id: userId },
+        data: { pointBalance: { decrement: AMOUNT } },
+      });
+
+      return row.id;
+    }
+
+    /** 임계값을 확실히 넘긴 시각. `updatedAt` 을 조작하는 대신 기준 시각을 민다. */
+    function wayLater(): Date {
+      return new Date(Date.now() + 24 * 60 * 60 * 1000);
+    }
+
+    it('논스가 안 쓰인 건은 차감을 되돌리고 FAILED 로 확정한다', async () => {
+      const id = await strandedRow('88880000000000000001');
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+
+      const result = await withdrawals.recoverStrandedWithdrawals(wayLater());
+
+      expect(result.restored).toBe(1);
+      // 실제 컬럼이 제자리로 돌아왔다.
+      expect(await readBalance()).toBe(BALANCE);
+      expect((await readLedger(id.toString())).status).toBe('FAILED');
+    });
+
+    it('🔴 논스가 이미 쓰인 건은 손대지 않는다 — 소각이 성사된 건이다', async () => {
+      const nonce = '88880000000000000002';
+      const id = await strandedRow(nonce);
+      chain.markNonceUsed(MEMBER_ADDRESS, nonce);
+
+      const result = await withdrawals.recoverStrandedWithdrawals(wayLater());
+
+      expect(result.pendingOnChain).toBe(1);
+      expect(result.restored).toBe(0);
+      // 되돌리면 체인에 없는 포인트가 되살아난다.
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+      expect((await readLedger(id.toString())).status).toBe('REQUESTED');
+    });
+
+    it('🔴 txHash 가 있는 줄은 후보가 아니다 — 전송은 성공했다', async () => {
+      const { id } = await requestWithdrawal();
+
+      const result = await withdrawals.recoverStrandedWithdrawals(wayLater());
+
+      expect(result.scanned).toBe(0);
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+      expect((await readLedger(id)).status).toBe('REQUESTED');
+    });
+
+    it('임계값을 넘지 않은 건은 건드리지 않는다', async () => {
+      await strandedRow('88880000000000000003');
+
+      const result = await withdrawals.recoverStrandedWithdrawals(new Date());
+
+      expect(result.scanned).toBe(0);
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────
+  // 조회 — 완료 기준 ⑥
+  // ─────────────────────────────────────────────────────────
+
+  describe('GET /me/withdrawals', () => {
+    it('내 인출만 최신순으로 돌려주고 충전 줄은 섞이지 않는다', async () => {
+      await requestWithdrawal(1_000n);
+      await requestWithdrawal(2_000n);
+      await prisma.pointTransaction.create({
+        data: {
+          userId,
+          direction: 'CHARGE',
+          amount: 7_000n,
+          status: 'PAID',
+          paymentId: 'e2e-withdraw-charge-1',
+        },
+      });
+
+      const response = await request(app.getHttpServer())
+        .get(MY_WITHDRAWALS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+
+      const page = asSuccess(response).data as unknown as {
+        items: { amount: string }[];
+        totalElements: number;
+        totalPages: number;
+      };
+
+      expect(page.totalElements).toBe(2);
+      expect(page.totalPages).toBe(1);
+      expect(page.items.map((item) => item.amount)).toEqual(['2000', '1000']);
+      // 잔액은 여기서 말하지 않는다 — 정본은 GET /me 다.
+      expect(asSuccess(response).data).not.toHaveProperty('pointBalance');
+    });
+
+    it('size 가 범위 밖이면 400 이다', async () => {
+      await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}?size=101`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(400);
+    });
+  });
+
+  describe('GET /me/withdrawals/{id}', () => {
+    it('접수 → 확정 전이를 폴링으로 볼 수 있다', async () => {
+      const { id, nonce } = await requestWithdrawal();
+
+      const pending = await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(asSuccess(pending).data.status).toBe('REQUESTED');
+
+      await deliverWithdrawnLog(nonce);
+
+      const done = await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(asSuccess(done).data.status).toBe('COMPLETED');
+    });
+
+    it('남의 줄은 403 이 아니라 404 다', async () => {
+      const { id } = await requestWithdrawal();
+
+      const response = await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .set('Authorization', `Bearer ${otherToken}`)
+        .expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('충전 줄의 id 를 넣어도 404 다', async () => {
+      const charge = await prisma.pointTransaction.create({
+        data: {
+          userId,
+          direction: 'CHARGE',
+          amount: 7_000n,
+          status: 'PAID',
+          paymentId: 'e2e-withdraw-charge-2',
+        },
+        select: { id: true },
+      });
+
+      await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${charge.id.toString()}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(404);
+    });
+
+    it('BIGINT 범위를 넘는 id 는 500 이 아니라 404 다', async () => {
+      await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/9223372036854775808`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(404);
+    });
+  });
+});

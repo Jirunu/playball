@@ -1,35 +1,61 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+/**
+ * @file admin-betting-events.controller.ts
+ * @description 관리자 전용 베팅 이벤트 관리 API 컨트롤러.
+ * 이벤트 온체인 등록 생성, 이벤트 목록 조회 및 장기 미체결 대기 이벤트 조회를 제공한다.
+ */
+
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AdminGuard } from '../../common/auth/admin.guard';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { BettingEventsService } from './betting-events.service';
+import { BettingEventIdParamDto } from './dto/betting-event-id.param.dto';
 import { BettingEventsPageDto } from './dto/betting-events-page.response.dto';
+import { ChainTxReceiptDto } from './dto/chain-tx-receipt.response.dto';
 import { CreateBettingEventRequestDto } from './dto/create-betting-event.request.dto';
 import { CreateBettingEventResponseDto } from './dto/create-betting-event.response.dto';
 import { ListBettingEventsQueryDto } from './dto/list-betting-events.query.dto';
+import { SettleBettingEventRequestDto } from './dto/settle-betting-event.request.dto';
 import { StalePendingEventsQueryDto } from './dto/stale-pending-events.query.dto';
 import { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
 
+/**
+ * 관리자 베팅 이벤트 컨트롤러.
+ * 모든 엔드포인트는 AdminGuard 인가를 필요로 한다.
+ */
 @ApiTags('admin-betting-events')
-// 전역 프리픽스와 합쳐져 `/api/v1/admin/betting-events` 가 된다.
-// 관리자 API 를 `/admin` 세그먼트로 분리하는 것은 API 컨벤션 §1 이 정했고,
-// 프론트도 같은 경로 상수를 쓴다(`adminBettingEventsApi.ts`).
 @Controller('admin/betting-events')
-// 인증은 전역 가드가, **인가는 여기서** 한다. 이 컨트롤러의 모든 라우트가 관리자 전용이다.
 @UseGuards(AdminGuard)
 @ApiBearerAuth()
 export class AdminBettingEventsController {
   constructor(private readonly bettingEventsService: BettingEventsService) {}
 
   /**
-   * 이벤트 생성 (Slice 1.1.1 · 1.1.3).
+   * 베팅 이벤트 생성.
+   * 메타데이터를 대기소(Pending Event)에 선저장하고 온체인 생성 트랜잭션을 전송한다.
    *
-   * 표시용 메타를 대기소에 저장하고 온체인 생성을 요청한 뒤 **즉시 응답한다.**
-   * 목록 반영은 인덱서가 로그를 읽어 결합하는 시점이다.
+   * @param user 현재 인증된 관리자 사용자
+   * @param request 이벤트 생성 요청 DTO
+   * @returns 온체인 트랜잭션 전송 결과
    */
   @Post()
+  // **202 다.** 이 API 는 아무 리소스도 만들지 않는다 — 이벤트 번호는 채굴 시점에 체인이
+  // 정하고, 인덱서가 `metadataHash` 로 결합해야 비로소 `betting_events` 행이 생긴다.
+  // 응답 시점에 클라이언트가 가리킬 것이 없으므로 201(Created)이 아니라 202(Accepted)다
+  // (S15P21A503-191 에서 정정. 확정·취소와 성질이 같은데 코드가 갈라지는 것을 막는다).
+  @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: '이벤트 생성',
     description:
@@ -38,7 +64,7 @@ export class AdminBettingEventsController {
       '화면은 `txHash` 를 보여주고, 목록 반영은 인덱서가 결합한 뒤에 일어난다.',
   })
   @ApiEnvelope(CreateBettingEventResponseDto, {
-    status: 201,
+    status: 202,
     description: '전송 접수. 체결 여부는 이 응답이 보장하지 않는다',
   })
   @ApiErrorEnvelope(
@@ -70,15 +96,10 @@ export class AdminBettingEventsController {
   }
 
   /**
-   * 이벤트 목록 조회 (Slice 1.1.3 · S15P21A503-285).
+   * 관리자용 이벤트 목록 페이지네이션 조회.
    *
-   * 프론트가 이 경로를 이미 부르고 있다(`httpBettingEventsAdapter.ts`). 공개 목록
-   * (`GET /betting-events`, S15P21A503-179)과 **응답이 같고 서비스 메서드도 하나**지만,
-   * 관리자 화면과 사용자 화면을 페이지·API 로 나눈다는 설계가 S15P21A503-57 에서 정해졌다.
-   *
-   * 갈라질 여지는 나중에 생긴다 — 관리자는 운영 메타(`txHash` 등)를, 사용자는 로그인 사용자
-   * 컨텍스트("내가 이미 베팅했는지")를 원하게 된다. 그때 이 라우트의 DTO 만 넓히면 되고,
-   * 프론트 파서는 **모르는 필드를 무시**하므로 넓히는 쪽은 안전하다.
+   * @param query 페이지, 크기 및 상태 필터 조건
+   * @returns 이벤트 페이지네이션 응답 객체
    */
   @Get()
   @ApiOperation({
@@ -106,11 +127,10 @@ export class AdminBettingEventsController {
   }
 
   /**
-   * 장기 잔류 대기 건 조회.
+   * 온체인 로그와 결합되지 않고 장기 잔류 중인 대기 이벤트 목록 조회.
    *
-   * 인덱서는 이상 상황에 **예외를 던지지 않는다** — 던지면 이벤트 하나가 인덱서 전체를
-   * 세우기 때문이다(S15P21A503-178). 그래서 실패가 서버 로그의 `warn` 한 줄로만 남는데,
-   * 공통적으로 대기 줄이 짝 없이 남는다. 이 목록이 그것을 드러낸다.
+   * @param query 장기 지연 기준 시간 조건
+   * @returns 대기 이벤트 목록
    */
   @Get('pending')
   @ApiOperation({
@@ -130,5 +150,96 @@ export class AdminBettingEventsController {
     @Query() query: StalePendingEventsQueryDto,
   ): Promise<StalePendingEventsResponseDto> {
     return this.bettingEventsService.listStalePending(query.staleMinutes);
+  }
+
+  /**
+   * 경기 결과 확정 요청 (S15P21A503-191).
+   *
+   * @param params 대상 이벤트 ID
+   * @param request 승리 선택지 번호
+   * @returns 온체인 트랜잭션 접수증
+   */
+  @Post(':id/settlement')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: '결과 확정',
+    description:
+      '승리 선택지를 온체인에 확정 요청한다. **응답은 접수증이고 이 시점에 DB 는 바뀌지 않는다** — ' +
+      '`SETTLED` 전이와 배당 산출은 인덱서가 `EventSettled` 로그를 받은 뒤에 한다.\n\n' +
+      '**마감 기준은 온체인 마감(`closesAt`)이다.** 목록·상세가 보여주는 화면 마감' +
+      '(`closesAt − CLOSE_MARGIN_SECONDS`)이 아니다 — 그 사이 구간에서는 화면에 `CLOSED` 로 ' +
+      '보여도 아직 확정할 수 없다.',
+  })
+  @ApiEnvelope(ChainTxReceiptDto, {
+    status: 202,
+    description: '전송 접수. 체결 여부는 이 응답이 보장하지 않는다',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '`id` 형식이 틀렸거나 `winningOptionIndex` 가 0 이상의 정수가 아니다(VALIDATION_FAILED)',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(403, '관리자가 아니다(FORBIDDEN)')
+  @ApiErrorEnvelope(404, '그런 경기가 없다(NOT_FOUND)')
+  @ApiErrorEnvelope(
+    409,
+    '이미 정산·취소된 경기다(EVENT_ALREADY_FINALIZED) · 아직 온체인 마감 전이다(EVENT_NOT_CLOSED) · ' +
+      '**체인이 거절했다**(EVENT_CHAIN_REJECTED) — 어느 쪽이든 목록을 새로고침하면 된다',
+  )
+  @ApiErrorEnvelope(422, '그 경기에 없는 선택지다(EVENT_INVALID_OPTION)')
+  @ApiErrorEnvelope(
+    502,
+    '체인에 보내지 못했다(CHAIN_SEND_FAILED). 갔는지 알 수 없으므로 목록으로 결과를 확인한다',
+  )
+  settleEvent(
+    @Param() params: BettingEventIdParamDto,
+    @Body() request: SettleBettingEventRequestDto,
+  ): Promise<ChainTxReceiptDto> {
+    return this.bettingEventsService.settleEvent(
+      params.id,
+      request.winningOptionIndex,
+    );
+  }
+
+  /**
+   * 경기 취소 요청 (S15P21A503-191).
+   *
+   * @param params 대상 이벤트 ID
+   * @returns 온체인 트랜잭션 접수증
+   */
+  @Post(':id/cancellation')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: '경기 취소',
+    description:
+      '경기를 온체인에 취소 요청한다. **응답은 접수증이고 이 시점에 DB 는 바뀌지 않는다** — ' +
+      '`CANCELLED` 전이와 환불액 산출은 인덱서가 `EventCancelled` 로그를 받은 뒤에 한다.\n\n' +
+      '**마감 전에도 취소할 수 있다.** 경기 연기·우천 취소는 마감 전에 결정되는 일이라 ' +
+      '컨트랙트도 이 경우를 허용한다. 아직 체인에 못 간 대기 베팅은 체인이 거절하고 ' +
+      '인덱서가 차감을 되돌린다.\n\n' +
+      '**확정된 베팅의 원금 환불은 이 API 가 하지 않는다** — 수령 경로(Slice 1.7)이고 ' +
+      '아직 열려 있지 않다.',
+  })
+  @ApiEnvelope(ChainTxReceiptDto, {
+    status: 202,
+    description: '전송 접수. 체결 여부는 이 응답이 보장하지 않는다',
+  })
+  @ApiErrorEnvelope(400, '`id` 형식이 틀렸다(VALIDATION_FAILED)')
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(403, '관리자가 아니다(FORBIDDEN)')
+  @ApiErrorEnvelope(404, '그런 경기가 없다(NOT_FOUND)')
+  @ApiErrorEnvelope(
+    409,
+    '이미 정산·취소된 경기다(EVENT_ALREADY_FINALIZED) · ' +
+      '**체인이 거절했다**(EVENT_CHAIN_REJECTED) — 어느 쪽이든 목록을 새로고침하면 된다',
+  )
+  @ApiErrorEnvelope(
+    502,
+    '체인에 보내지 못했다(CHAIN_SEND_FAILED). 갔는지 알 수 없으므로 목록으로 결과를 확인한다',
+  )
+  cancelEvent(
+    @Param() params: BettingEventIdParamDto,
+  ): Promise<ChainTxReceiptDto> {
+    return this.bettingEventsService.cancelEvent(params.id);
   }
 }

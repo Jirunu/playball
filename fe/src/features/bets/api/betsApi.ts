@@ -1,0 +1,241 @@
+import { BET_STATUSES, type BetStatus } from '@app/shared'
+
+import { apiRequest } from '@/app/api/client'
+import type {
+  BetIntentRequest,
+  BetReceipt,
+  BetSigningDocument,
+  BetSubmitRequest,
+  Eip712Field,
+  MyBet,
+  MyBetsPage,
+  MyBetsQuery,
+} from '@/features/bets/model/types'
+
+const BETS = '/api/v1/bets'
+const BET_INTENTS = `${BETS}/intents`
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isBetStatus(value: unknown): value is BetStatus {
+  return typeof value === 'string' && (BET_STATUSES as readonly string[]).includes(value)
+}
+
+/** EIP-712 타입 정의 한 묶음. 항목을 고르거나 버리지 않는다 — 지갑에 그대로 넘길 것이다. */
+function parseTypes(value: unknown): Record<string, Eip712Field[]> {
+  if (!isRecord(value)) throw new TypeError('서명 문서 형식이 올바르지 않습니다.')
+
+  const types: Record<string, Eip712Field[]> = {}
+  for (const [typeName, fields] of Object.entries(value)) {
+    if (!Array.isArray(fields)) throw new TypeError('서명 문서 형식이 올바르지 않습니다.')
+
+    types[typeName] = fields.map((field) => {
+      if (!isRecord(field) || typeof field.name !== 'string' || typeof field.type !== 'string') {
+        throw new TypeError('서명 문서 형식이 올바르지 않습니다.')
+      }
+      return { name: field.name, type: field.type }
+    })
+  }
+
+  // 주 타입이 없으면 지갑이 서명할 대상이 없다. EIP712Domain 은 반대로 있어야 하지만,
+  // 없다고 여기서 막지는 않는다 — 그 판단은 서명 함수(S15P21A503-331)의 몫이다.
+  if (types.Bet === undefined) throw new TypeError('서명 문서에 Bet 타입이 없습니다.')
+
+  return types
+}
+
+/**
+ * 서명 문서 파서.
+ *
+ * **값을 다듬지 않는다.** `nonce` 를 정규화하거나 `deadline` 을 Date 로 바꾸는 순간 서명이
+ * 깨진다. 여기서 하는 일은 "받은 그대로 써도 되는 모양인가" 를 확인하는 것뿐이다.
+ *
+ * 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
+ */
+export function parseBetSigningDocument(value: unknown): BetSigningDocument {
+  if (!isRecord(value) || value.primaryType !== 'Bet' || !isRecord(value.domain)) {
+    throw new TypeError('서명 문서 형식이 올바르지 않습니다.')
+  }
+
+  const { domain, message } = value
+  if (
+    typeof domain.name !== 'string' ||
+    typeof domain.version !== 'string' ||
+    typeof domain.chainId !== 'number' ||
+    typeof domain.verifyingContract !== 'string'
+  ) {
+    throw new TypeError('서명 도메인 형식이 올바르지 않습니다.')
+  }
+
+  if (
+    !isRecord(message) ||
+    typeof message.eventId !== 'string' ||
+    typeof message.bettor !== 'string' ||
+    typeof message.optionIndex !== 'number' ||
+    typeof message.amount !== 'string' ||
+    typeof message.nonce !== 'string' ||
+    // 유닉스 초 정수다. 문자열로 오면 서명 인코딩이 달라지므로 여기서 막는다.
+    typeof message.deadline !== 'number'
+  ) {
+    throw new TypeError('서명 대상 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    primaryType: 'Bet',
+    domain: {
+      name: domain.name,
+      version: domain.version,
+      chainId: domain.chainId,
+      verifyingContract: domain.verifyingContract,
+    },
+    types: parseTypes(value.types),
+    message: {
+      eventId: message.eventId,
+      bettor: message.bettor,
+      optionIndex: message.optionIndex,
+      amount: message.amount,
+      nonce: message.nonce,
+      deadline: message.deadline,
+    },
+  }
+}
+
+/**
+ * 접수 결과 파서.
+ *
+ * `id` 를 `String()` 으로 정규화한다 — BIGINT 라 서버는 문자열로 주지만, 목업이 실수로
+ * number 를 넣어도 화면까지 흘러가지 않게 여기서 막는다.
+ */
+export function parseBetReceipt(value: unknown): BetReceipt {
+  if (
+    !isRecord(value) ||
+    (typeof value.id !== 'string' && typeof value.id !== 'number') ||
+    !isBetStatus(value.status) ||
+    (typeof value.eventId !== 'string' && typeof value.eventId !== 'number') ||
+    typeof value.optionIndex !== 'number' ||
+    typeof value.amount !== 'string' ||
+    typeof value.nonce !== 'string' ||
+    typeof value.deadlineAt !== 'string' ||
+    typeof value.pointBalance !== 'string'
+  ) {
+    throw new TypeError('베팅 접수 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    id: String(value.id),
+    status: value.status,
+    eventId: String(value.eventId),
+    optionIndex: value.optionIndex,
+    amount: value.amount,
+    nonce: value.nonce,
+    deadlineAt: value.deadlineAt,
+    pointBalance: value.pointBalance,
+  }
+}
+
+/**
+ * 서명할 문서를 발급받는다. **서버에 아무것도 저장되지 않는다** — 받아 두고 서명하지 않아도
+ * 남는 것이 없고, 논스는 접수 시점에 처음 기록된다.
+ *
+ * **`AbortSignal` 을 받지 않는다.** POST 라서가 아니다(이 호출은 저장하지 않으므로 규칙상
+ * 조회에 가깝다). 발급과 접수를 한 동작으로 다루는 화면에는 중간을 끊을 자리가 없고,
+ * 지금 이 인자를 쓸 소비자도 없다.
+ */
+export async function requestBetIntent(request: BetIntentRequest): Promise<BetSigningDocument> {
+  const data = await apiRequest<unknown>(BET_INTENTS, { method: 'POST', body: request })
+  return parseBetSigningDocument(data)
+}
+
+/**
+ * 서명을 실어 접수한다. **포인트가 즉시 차감된다.**
+ *
+ * `AbortSignal` 을 받지 않는다 — 끊어도 서버 접수가 취소되지 않아, 실제로 만들어진 베팅을
+ * 사용자에게 못 알려주는 상태가 된다.
+ */
+export async function submitBet(request: BetSubmitRequest): Promise<BetReceipt> {
+  const data = await apiRequest<unknown>(BETS, { method: 'POST', body: request })
+  return parseBetReceipt(data)
+}
+
+/* ── 내 참가 내역 (Slice 1.4.7) ── */
+
+/**
+ * ⚠️ **아직 없는 엔드포인트다.** `me/claims` 가 `CONFIRMED` 만 조회해서(BE `claims.service`)
+ * 대기·거절 베팅을 볼 수 없고, 필터를 열어 달라고 요청해 둔 상태다
+ * (`fe/docs/api/my-bets.md`). 경로·필드 이름이 확정되면 이 파일만 고친다.
+ */
+const MY_BETS = '/api/v1/me/claims'
+
+/** `null` 이거나 문자열인 칸. 서버가 안 주면 `null` 로 맞춘다. */
+function optionalString(value: unknown): string | null {
+  if (typeof value === 'string' && value !== '') return value
+  return null
+}
+
+/**
+ * 내 베팅 한 줄.
+ *
+ * **수령 관련 필드(`payoutAmount`·`claimStatus`·`claimedAt`·`claimTxHash`)는 검증하지
+ * 않는다.** Slice 1.7 이 쓸 값이고, 지금 화면이 쓰지 않는 필드를 검증하면 서버가 그 필드를
+ * 빼거나 이름을 바꾸는 날 목록이 통째로 안 뜬다.
+ */
+export function parseMyBet(value: unknown): MyBet {
+  if (
+    !isRecord(value) ||
+    (typeof value.eventId !== 'string' && typeof value.eventId !== 'number') ||
+    typeof value.eventTitle !== 'string' ||
+    typeof value.optionIndex !== 'number' ||
+    typeof value.optionLabel !== 'string' ||
+    typeof value.amount !== 'string' ||
+    !isBetStatus(value.betStatus) ||
+    typeof value.createdAt !== 'string'
+  ) {
+    throw new TypeError('내 참가 내역 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    eventId: String(value.eventId),
+    eventTitle: value.eventTitle,
+    optionIndex: value.optionIndex,
+    optionLabel: value.optionLabel,
+    amount: value.amount,
+    betStatus: value.betStatus,
+    createdAt: value.createdAt,
+    betTxHash: optionalString(value.betTxHash),
+    rejectReason: optionalString(value.rejectReason),
+  }
+}
+
+export function parseMyBetsPage(value: unknown): MyBetsPage {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.items) ||
+    typeof value.page !== 'number' ||
+    typeof value.size !== 'number' ||
+    typeof value.totalElements !== 'number' ||
+    typeof value.totalPages !== 'number'
+  ) {
+    throw new TypeError('내 참가 내역 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    // 요소도 같은 파서를 거친다. 목록만 검증을 건너뛰면 거기서만 형식이 어긋난 채로 들어온다.
+    items: value.items.map(parseMyBet),
+    page: value.page,
+    size: value.size,
+    totalElements: value.totalElements,
+    totalPages: value.totalPages,
+  }
+}
+
+/** 조회라서 `AbortSignal` 을 받는다 — 쪽을 빠르게 넘기면 이전 요청을 끊어야 한다. */
+export async function fetchMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
+  const params = new URLSearchParams({ page: String(query.page), size: String(query.size) })
+  // 조건이 없으면 아예 보내지 않는다. "전체" 를 값으로 만드는 것보다 계약이 단순하다.
+  if (query.status !== undefined) params.set('status', query.status)
+
+  const data = await apiRequest<unknown>(`${MY_BETS}?${params.toString()}`, { signal })
+  return parseMyBetsPage(data)
+}

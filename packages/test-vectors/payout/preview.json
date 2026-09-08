@@ -1,0 +1,292 @@
+{
+  "description": "현재 온체인 풀 기준 팀별 배당률 공용 벡터 (S15P21A503-316). 현재 소비자는 컨트랙트 테스트이며 서버 연동 시 같은 파일을 사용한다.",
+  "returns": {
+    "signature": "previewOdds(uint256 eventId, uint8 optionIndex)",
+    "order": [
+      "available",
+      "netPool",
+      "optionPool"
+    ],
+    "unavailableResult": {
+      "available": false,
+      "netPool": "0",
+      "optionPool": "0"
+    },
+    "note": "false는 사유를 구분하지 않는다. 숫자 필드는 사용하지 않는다."
+  },
+  "formula": {
+    "rake": "optionPool == 0 ? totalPool : totalPool - floor(totalPool * 95 / 100)",
+    "netPool": "totalPool - rake",
+    "expectedOddsBp": "floor(netPool * 10000 / optionPool)",
+    "note": "amount 입력은 없다. 서버는 BigInt로 표시용 배당률을 계산하고 문자열로 응답한다. 10000은 원금 포함 1배이며 1배 미만도 가능하다. 산정 불가 센티널은 \"0\"이다."
+  },
+  "snapshots": [
+    {
+      "name": "A 나누어떨어지는 3선택지 스냅샷 — 정상 경로와 빈 선택지를 한 번에 덮는다",
+      "note": "현재 체결된 베팅으로 풀을 구성한다. 조회는 개인 금액 없이 선택지별로 수행한다.",
+      "minBet": "1000",
+      "maxBet": "10000",
+      "optionCount": 3,
+      "bets": [
+        {
+          "betId": "A1",
+          "optionIndex": 0,
+          "amount": "8000"
+        },
+        {
+          "betId": "A2",
+          "optionIndex": 0,
+          "amount": "7000"
+        },
+        {
+          "betId": "A3",
+          "optionIndex": 0,
+          "amount": "5000"
+        },
+        {
+          "betId": "A4",
+          "optionIndex": 1,
+          "amount": "6000"
+        },
+        {
+          "betId": "A5",
+          "optionIndex": 1,
+          "amount": "4000"
+        }
+      ],
+      "totalPool": "30000",
+      "options": [
+        {
+          "optionIndex": 0,
+          "optionPool": "20000",
+          "available": true,
+          "rake": "1500",
+          "netPool": "28500",
+          "expectedOddsBp": "14250"
+        },
+        {
+          "optionIndex": 1,
+          "optionPool": "10000",
+          "available": true,
+          "rake": "1500",
+          "netPool": "28500",
+          "expectedOddsBp": "28500"
+        },
+        {
+          "optionIndex": 2,
+          "optionPool": "0",
+          "available": false,
+          "reasonCode": "EMPTY_OPTION_POOL",
+          "rake": "30000",
+          "netPool": "0",
+          "expectedOddsBp": "0"
+        }
+      ]
+    },
+    {
+      "name": "B rake 가 501 인 스냅샷 — 5% 를 따로 내리는 구현이 여기서만 깨진다",
+      "note": "현재 체결된 베팅으로 풀을 구성한다. 조회는 개인 금액 없이 선택지별로 수행한다.",
+      "minBet": "1000",
+      "maxBet": "10000",
+      "optionCount": 2,
+      "bets": [
+        {
+          "betId": "B1",
+          "optionIndex": 0,
+          "amount": "1000"
+        },
+        {
+          "betId": "B2",
+          "optionIndex": 0,
+          "amount": "2000"
+        },
+        {
+          "betId": "B3",
+          "optionIndex": 1,
+          "amount": "7001"
+        }
+      ],
+      "totalPool": "10001",
+      "wrongRakeIfFloored": "500",
+      "options": [
+        {
+          "optionIndex": 0,
+          "optionPool": "3000",
+          "available": true,
+          "rake": "501",
+          "netPool": "9500",
+          "expectedOddsBp": "31666"
+        },
+        {
+          "optionIndex": 1,
+          "optionPool": "7001",
+          "available": true,
+          "rake": "501",
+          "netPool": "9500",
+          "expectedOddsBp": "13569"
+        }
+      ]
+    },
+    {
+      "name": "C 순풀이 0이면 산정 불가",
+      "note": "현재 체결된 베팅으로 풀을 구성한다. 조회는 개인 금액 없이 선택지별로 수행한다.",
+      "minBet": "1",
+      "maxBet": "10000",
+      "optionCount": 2,
+      "bets": [
+        {
+          "betId": "C1",
+          "optionIndex": 0,
+          "amount": "1"
+        }
+      ],
+      "totalPool": "1",
+      "options": [
+        {
+          "optionIndex": 0,
+          "optionPool": "1",
+          "available": false,
+          "reasonCode": "ZERO_NET_POOL",
+          "rake": "1",
+          "netPool": "0",
+          "expectedOddsBp": "0"
+        }
+      ]
+    },
+    {
+      "name": "D 한 팀에만 베팅 — 개인 1포인트 수령액이 0이어도 배당률은 산정 가능",
+      "note": "순풀 1 / 선택지 풀 2 = 0.5배. 개인 payout 내림 조건을 다시 넣으면 실패한다.",
+      "minBet": "1",
+      "maxBet": "10000",
+      "optionCount": 2,
+      "bets": [
+        {
+          "betId": "D1",
+          "optionIndex": 0,
+          "amount": "1"
+        },
+        {
+          "betId": "D2",
+          "optionIndex": 0,
+          "amount": "1"
+        }
+      ],
+      "totalPool": "2",
+      "options": [
+        {
+          "optionIndex": 0,
+          "optionPool": "2",
+          "available": true,
+          "rake": "1",
+          "netPool": "1",
+          "expectedOddsBp": "5000"
+        },
+        {
+          "optionIndex": 1,
+          "optionPool": "0",
+          "available": false,
+          "reasonCode": "EMPTY_OPTION_POOL",
+          "rake": "2",
+          "netPool": "0",
+          "expectedOddsBp": "0"
+        }
+      ]
+    }
+  ],
+  "terminalStates": {
+    "note": "기존 종결 상태 정책 유지. available은 개인 수령 가능 여부가 아니다.",
+    "cases": [
+      {
+        "name": "취소 — 모든 선택지가 산정 불가다",
+        "snapshot": "A",
+        "state": "CANCELLED",
+        "options": [
+          {
+            "optionIndex": 0,
+            "available": false,
+            "reasonCode": "EVENT_CANCELLED"
+          },
+          {
+            "optionIndex": 1,
+            "available": false,
+            "reasonCode": "EVENT_CANCELLED"
+          },
+          {
+            "optionIndex": 2,
+            "available": false,
+            "reasonCode": "EVENT_CANCELLED"
+          }
+        ]
+      },
+      {
+        "name": "정산 — 적중 선택지만 산정 가능하다",
+        "snapshot": "A",
+        "state": "SETTLED",
+        "winningOptionIndex": 0,
+        "options": [
+          {
+            "optionIndex": 0,
+            "available": true,
+            "netPool": "28500",
+            "optionPool": "20000"
+          },
+          {
+            "optionIndex": 1,
+            "available": false,
+            "reasonCode": "OPTION_LOST"
+          },
+          {
+            "optionIndex": 2,
+            "available": false,
+            "reasonCode": "EMPTY_OPTION_POOL"
+          }
+        ]
+      }
+    ]
+  },
+  "unavailableInputs": {
+    "note": "스냅샷 A에서 검사. reasonCode는 테스트 설명용이며 온체인 반환값이 아니다.",
+    "cases": [
+      {
+        "name": "eventId 가 0 — id 는 1부터다",
+        "eventId": "0",
+        "optionIndex": 0,
+        "reasonCode": "EVENT_NOT_FOUND"
+      },
+      {
+        "name": "eventId 가 생성 개수를 넘는다",
+        "eventId": "9999",
+        "optionIndex": 0,
+        "reasonCode": "EVENT_NOT_FOUND"
+      },
+      {
+        "name": "optionIndex 가 optionCount 와 같다 — 경계",
+        "eventId": "1",
+        "optionIndex": 3,
+        "reasonCode": "OPTION_NOT_FOUND"
+      },
+      {
+        "name": "optionIndex 가 optionCount 를 크게 넘는다",
+        "eventId": "1",
+        "optionIndex": 255,
+        "reasonCode": "OPTION_NOT_FOUND"
+      },
+      {
+        "name": "아무도 걸지 않은 선택지",
+        "eventId": "1",
+        "optionIndex": 2,
+        "reasonCode": "EMPTY_OPTION_POOL"
+      }
+    ]
+  },
+  "settlementConsistency": {
+    "settlementScenarioNumbers": [
+      1,
+      2,
+      5,
+      6,
+      8
+    ],
+    "note": "settlement.json을 시나리오 번호로 참조한다. 적중 선택지의 netPool/optionPool에서 floor(staked * netPool / optionPool)로 파생한 값과 실제 Claimed 금액을 비교한다. 개인 payout은 조회 반환값이 아니다."
+  }
+}

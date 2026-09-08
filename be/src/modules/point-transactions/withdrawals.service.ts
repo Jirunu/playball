@@ -1,0 +1,753 @@
+/**
+ * @file 포인트 인출 서비스
+ * @description 인출 서명 문서를 발급하고, 서명된 요청을 조건부 차감과 함께 접수해 릴레이어로 개별 전송하며, 내 인출 내역을 조회한다.
+ * 소각 확정(`COMPLETED`)은 이 서비스가 하지 않는다 — 인덱서가 온체인 `Withdrawn` 로그를 보고 한다.
+ */
+
+import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  POINT_DIRECTIONS,
+  WITHDRAW_STATUSES,
+  issueNonce,
+  type Eip712Domain,
+  type WithdrawSignaturePayload,
+  type WithdrawStatus,
+} from '@app/shared';
+import { CHAIN_PORT, type ChainPort } from '../../clients/chain/chain.port';
+import {
+  RELAYER_TX_PORT,
+  RelayerTxError,
+  type RelayerTxFailure,
+  type RelayerTxPort,
+} from '../../clients/chain/relayer-tx.port';
+import type { SentTx } from '../../clients/chain/admin-tx.port';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import { MAX_BIGINT } from '../../common/bigint-range';
+import type { Env } from '../../common/config/env.schema';
+import { AppException } from '../../common/errors/app.exception';
+import { ERROR_CODES } from '../../common/errors/codes';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import type { CreateWithdrawalIntentRequestDto } from './dto/create-withdrawal-intent.request.dto';
+import type { CreateWithdrawalIntentResponseDto } from './dto/create-withdrawal-intent.response.dto';
+import type { CreateWithdrawalRequestDto } from './dto/create-withdrawal.request.dto';
+import type { CreateWithdrawalResponseDto } from './dto/create-withdrawal.response.dto';
+import {
+  DEFAULT_PAGE,
+  DEFAULT_SIZE,
+  type ListMyWithdrawalsQueryDto,
+} from './dto/list-my-withdrawals.query.dto';
+import type {
+  MyWithdrawalItemDto,
+  MyWithdrawalsPageDto,
+} from './dto/my-withdrawals.response.dto';
+import {
+  buildWithdrawDomain,
+  buildWithdrawSigningPayload,
+  recoverWithdrawSigner,
+} from './withdraw-signature';
+
+// 문자열 리터럴을 직접 쓰지 않는다 — `@app/shared` 가 상태값의 단일 정본이다
+// (`point-transactions.service.ts` 와 같은 방식).
+const WITHDRAW = POINT_DIRECTIONS[1];
+const REQUESTED = WITHDRAW_STATUSES[0];
+const FAILED = WITHDRAW_STATUSES[3];
+
+/** `point_transactions.failReason` 이 VarChar(255) 다. */
+const FAIL_REASON_MAX = 255;
+
+/**
+ * 발급하는 인출 서명의 유효 기간(초).
+ *
+ * 수령(-196)과 같은 값이다. 서명 → 전송이 한 화면에서 수 초 안에 끝나므로 10분이면 넉넉하다.
+ * 환경변수로 빼지 않는다 — 환경마다 달라야 할 이유가 없다(CLAUDE.md §2-2).
+ */
+const SIGNATURE_TTL_SECONDS = 600;
+
+/**
+ * 전송이 **브로드캐스트 전에** 실패한 것이 확실한 사유들. **이 경우에만 차감을 되돌린다.**
+ *
+ * ethers 는 보내기 전에 `eth_estimateGas` 를 부르고, revert 할 트랜잭션이면 거기서 던진다.
+ * 가스비 부족도 서명 전에 걸린다. **체인에 아무것도 남지 않았으므로** 깎아 둔 표시 잔액을
+ * 되돌려 주는 것이 정확한 결과다.
+ *
+ * 🔴 **나머지 둘(`NONCE_CONFLICT` · `CHAIN_UNREACHABLE`)에서 되돌리면 안 된다.** 갔는지
+ * 알 수 없는데 잔액을 살려 주면, 실제로 소각이 성사됐을 때 **체인에는 없는 포인트가 DB 에
+ * 되살아난다.** 그 포인트로 베팅하면 컨트랙트가 거절하고, 그때는 이미 원인을 추적할 수 없다.
+ * 그래서 차감을 유지한 채 `REQUESTED` 로 남긴다 —
+ *
+ * | 실제로는 | 무슨 일이 일어나나 |
+ * |---|---|
+ * | 나갔다 | 인덱서가 `Withdrawn` 의 논스로 그 줄을 찾아 `COMPLETED` — **자가 복구된다** |
+ * | 안 나갔다 | 로그가 오지 않아 `REQUESTED` + `txHash` NULL 로 잔류한다 |
+ *
+ * 두 번째는 사용자가 스스로 풀 수 없다. **그 줄을 걷어 가는 것이
+ * {@link WithdrawalsService.recoverStrandedWithdrawals} 다** — 컨트랙트에 논스 소비 여부를
+ * 직접 물어 판별한다.
+ *
+ * 충전의 `FAIL_LEDGER_ON` 과 같은 분류다(`point-transactions.service.ts`).
+ */
+const RESTORE_ON: ReadonlySet<RelayerTxFailure> = new Set([
+  'REVERTED',
+  'INSUFFICIENT_GAS_FUNDS',
+]);
+
+/** 복구 루틴이 한 틱에 훑는 상한. 충전 복구(S15P21A503-303)와 같은 값이다. */
+const RECOVER_BATCH_SIZE = 20;
+
+/** {@link WithdrawalsService.recoverStrandedWithdrawals} 의 한 틱 결과. */
+export interface WithdrawalRecoveryResult {
+  /** 임계값을 넘겨 훑은 건수 */
+  scanned: number;
+  /** 안 나간 것이 확인되어 차감을 되돌린 건수 */
+  restored: number;
+  /** 실제로는 소각이 성사돼 있어 손대지 않은 건수 — **인덱서가 밀렸다는 신호다** */
+  pendingOnChain: number;
+}
+
+/** 목록·단건이 공유하는 조회 모양. 두 응답이 같은 DTO 를 쓰므로 select 도 하나다. */
+const WITHDRAWAL_SELECT = {
+  id: true,
+  status: true,
+  amount: true,
+  createdAt: true,
+  chainId: true,
+  txHash: true,
+  failReason: true,
+} as const;
+
+/**
+ * 포인트 인출 서비스.
+ */
+@Injectable()
+export class WithdrawalsService {
+  private readonly logger = new Logger(WithdrawalsService.name);
+
+  /** 서명 도메인. 배포마다 바뀌지 않으므로 기동 시 한 번 만든다. */
+  private readonly domain: Eip712Domain;
+
+  /** 논스 조회에 쓸 마켓 주소. mock 모드에서는 자리표시자다. */
+  private readonly marketAddress: string;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(RELAYER_TX_PORT) private readonly relayerTx: RelayerTxPort,
+    @Inject(CHAIN_PORT) private readonly chain: ChainPort,
+    private readonly config: ConfigService<Env, true>,
+  ) {
+    this.domain = buildWithdrawDomain(
+      config.get('CHAIN_ID', { infer: true }),
+      config.get('CHAIN_MARKET_ADDRESS', { infer: true }),
+    );
+    // 서명 도메인과 같은 주소를 쓴다. 갈라지면 서명은 A 컨트랙트로 만들고 논스는 B 에
+    // 물어보는 셈이 된다.
+    this.marketAddress = this.domain.verifyingContract;
+  }
+
+  /**
+   * 인출 서명 문서를 발급한다 (Slice 1.8.1, 완료 기준 ①).
+   *
+   * **DB 에 아무것도 쓰지 않는다. 잔액도 아직 그대로다.** 논스도 저장하지 않는다 — 발급만
+   * 받고 서명하지 않으면 남는 것이 없어야 한다. 차감은 접수({@link createWithdrawal})가 한다.
+   *
+   * 여기서 도는 잔액 검사는 **헛서명을 막기 위한 빠른 실패**다. 지갑 창을 띄우고 승인한 뒤에
+   * 422 를 받는 것보다 그 전에 막는 편이 낫다. 진짜 판정은 접수의 조건부 갱신이다.
+   *
+   * @param user 인출하는 사용자
+   * @param request 인출 금액
+   * @returns 지갑에 그대로 넘길 수 있는 EIP-712 서명 문서
+   * @throws {AppException} 422 WITHDRAW_AMOUNT_INVALID 금액이 담을 수 있는 범위를 넘을 때
+   * @throws {AppException} 422 WITHDRAW_INSUFFICIENT_BALANCE 포인트가 모자랄 때
+   */
+  async createIntent(
+    user: AuthenticatedUser,
+    request: CreateWithdrawalIntentRequestDto,
+  ): Promise<CreateWithdrawalIntentResponseDto> {
+    const amount = this.toAmount(request.amount);
+
+    await this.assertBalance(BigInt(user.userId), amount);
+
+    return buildWithdrawSigningPayload(this.domain, {
+      // 남의 지갑으로 발급할 수 없다. 요청 본문에 주소가 없는 것이 그 보장이다.
+      account: user.walletAddress,
+      // 받은 문자열이 아니라 정규화한 값을 싣는다. 접수 때 이 값으로 서명자를 복원하므로
+      // 발급·접수·체인 셋이 같은 표기를 봐야 한다.
+      amount: amount.toString(),
+      // 임의 uint256. 컨트랙트가 비트맵으로 사용 여부만 본다(-183).
+      // **인출마다 새 값이어야 한다** — 재사용을 막는 것이 이 논스 하나뿐이다.
+      nonce: issueNonce(),
+      deadline: Math.floor(Date.now() / 1000) + SIGNATURE_TTL_SECONDS,
+    });
+  }
+
+  /**
+   * 서명된 인출을 접수하고 릴레이어로 **개별** 전송한다 (완료 기준 ②③⑤).
+   *
+   * ## 순서가 설계다
+   *
+   * ```
+   * ① 서명 검증                       ← 헛되이 잔액을 건드리지 않는다
+   * ② [한 트랜잭션] 조건부 차감 + 원장 줄 INSERT(REQUESTED)
+   * ③ relayerTx.withdrawFor(...)
+   * ④ UPDATE chainId · txHash
+   * ⑤ 즉시 응답
+   *        ⋯ 채굴 ⋯
+   * ⑥ 인덱서가 Withdrawn 을 보고 그 줄을 COMPLETED (잔액은 건드리지 않는다)
+   * ```
+   *
+   * **②가 ③보다 먼저다.** 반대로 하면 이미 나간 소각을 되돌릴 수 없는 상태에서 차감이
+   * 실패할 수 있다 — 체인에서는 사라졌는데 표시 잔액은 그대로인 포인트가 남는다.
+   * 충전이 원장 줄을 민팅보다 먼저 넣은 것과 같은 판단이다.
+   *
+   * **차감과 INSERT 가 한 트랜잭션이다.** 갈라지면 *"잔액은 줄었는데 인출 기록이 없는"* 줄이
+   * 남고, 그건 사용자 입장에서 돈이 증발한 것이다.
+   *
+   * @param user 인출하는 사용자
+   * @param request 서명 재료 발급 응답을 그대로 실은 접수 요청
+   * @returns 접수된 인출 원장 줄과 전송 결과
+   * @throws {AppException} 400 VALIDATION_FAILED 만료된 `deadline` 일 때
+   * @throws {AppException} 400 SIGNATURE_INVALID 서명자가 바인딩 지갑과 다를 때
+   * @throws {AppException} 422 WITHDRAW_AMOUNT_INVALID · WITHDRAW_INSUFFICIENT_BALANCE
+   * @throws {AppException} 409 WITHDRAW_CHAIN_REJECTED · 502 CHAIN_SEND_FAILED
+   */
+  async createWithdrawal(
+    user: AuthenticatedUser,
+    request: CreateWithdrawalRequestDto,
+  ): Promise<CreateWithdrawalResponseDto> {
+    const amount = this.toAmount(request.amount);
+
+    this.assertNotExpired(request.deadline);
+
+    const message: WithdrawSignaturePayload = {
+      account: user.walletAddress,
+      // 🔴 **요청이 보낸 금액 그대로 복원한다.** 여기서 다른 값을 쓰면 검증이 통과해도
+      // 체인에 보내는 값과 갈라진다. 아래 전송도 같은 `amount` 를 쓴다.
+      amount: amount.toString(),
+      nonce: request.nonce,
+      deadline: request.deadline,
+    };
+
+    // 컨트랙트가 할 계산을 미리 한다(`withdrawFor` ②서명 검사). 여기서 걸러내지 않으면
+    // 릴레이어 가스를 태우고 되돌아온다.
+    if (
+      recoverWithdrawSigner(this.domain, message, request.signature) !==
+      user.walletAddress
+    ) {
+      throw new AppException(
+        ERROR_CODES.SIGNATURE_INVALID,
+        HttpStatus.BAD_REQUEST,
+        '서명을 확인할 수 없습니다.',
+      );
+    }
+
+    const withdrawal = await this.deductAndInsert(
+      BigInt(user.userId),
+      amount,
+      request,
+    );
+
+    let sent: SentTx;
+    try {
+      sent = await this.relayerTx.withdrawFor({
+        // 지갑은 가드가 DB 에서 읽어 실어 준 값이라 항상 소문자다.
+        account: user.walletAddress,
+        amount,
+        nonce: request.nonce,
+        deadline: new Date(request.deadline * 1000),
+        signature: request.signature,
+      });
+    } catch (cause) {
+      throw await this.toSendError(cause, withdrawal.id, amount);
+    }
+
+    // 전송이 성공한 시점에 소각 요청은 이미 나갔다. 해시 기록은 그 뒤에 붙는 추적 정보라
+    // 응답을 막지 않는다 — {@link recordSentTx} 가 실패를 삼킨다.
+    await this.recordSentTx(withdrawal.id, sent);
+
+    return {
+      id: withdrawal.id.toString(),
+      // 방금 이 서비스가 공유 상수로 넣은 값이라 다시 검사하지 않는다.
+      status: withdrawal.status as WithdrawStatus,
+      amount: amount.toString(),
+      chainId: sent.chainId,
+      txHash: sent.txHash,
+    };
+  }
+
+  /**
+   * 내 인출 내역 목록을 돌려준다 (완료 기준 ⑥).
+   *
+   * @param user 조회하는 사용자
+   * @param query 페이지 조건
+   * @returns 인출 내역 페이지
+   */
+  async listMyWithdrawals(
+    user: AuthenticatedUser,
+    query: ListMyWithdrawalsQueryDto,
+  ): Promise<MyWithdrawalsPageDto> {
+    const page = query.page ?? DEFAULT_PAGE;
+    const size = query.size ?? DEFAULT_SIZE;
+    // `direction` 으로 좁힌다 — 같은 테이블의 충전 줄은 상태 집합이 달라(`PAID` 가 있고
+    // `BURNED` 가 없다) 인출 응답으로 내보내면 화면이 모르는 값을 받는다.
+    const where = { userId: BigInt(user.userId), direction: WITHDRAW };
+
+    const [rows, totalElements] = await Promise.all([
+      this.prisma.pointTransaction.findMany({
+        where,
+        select: WITHDRAWAL_SELECT,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * size,
+        take: size,
+      }),
+      this.prisma.pointTransaction.count({ where }),
+    ]);
+
+    return {
+      items: rows.map(toWithdrawalItem),
+      page,
+      size,
+      totalElements,
+      // 0건이면 0이다. 1로 두면 화면이 "1페이지 중 1페이지" 라면서 목록은 비게 된다.
+      totalPages: Math.ceil(totalElements / size),
+    };
+  }
+
+  /**
+   * 내 인출 건 하나를 돌려준다. **화면의 확정 폴링이 부르는 자리다.**
+   *
+   * {@link createWithdrawal} 은 소각이 확정되기 전에 응답하므로 `status` 가 늘 `REQUESTED`
+   * 다. 확정은 인덱서가 `Withdrawn` 을 읽을 때 일어나고 API 는 그 시점을 모른다 — 그 뒤를
+   * 알려면 같은 줄을 다시 읽는 수밖에 없다.
+   *
+   * ## 소유자가 아니면 403 이 아니라 404 다
+   *
+   * `id` 는 연속된 정수라 남의 번호를 찍어 보기 쉽다. 403 은 *"그 번호의 인출이 존재한다"* 를
+   * 알려주는 셈이라, 남의 인출 유무와 대략의 인출량을 훑을 수 있다. 그래서 없는 줄과 남의
+   * 줄이 **구분되지 않게** 같은 404 를 준다 — 조건을 분기하지 않고 `where` 에 함께 넣는
+   * 것으로 그 구분이 애초에 생기지 않게 했다(충전 단건과 같은 규칙).
+   *
+   * @param user 조회하는 사용자
+   * @param rawId 인출 원장 줄의 ID
+   * @returns 인출 내역 한 건
+   * @throws {AppException} 404 NOT_FOUND 없는 줄이거나 내 줄이 아닐 때
+   */
+  async getMyWithdrawal(
+    user: AuthenticatedUser,
+    rawId: string,
+  ): Promise<MyWithdrawalItemDto> {
+    const id = BigInt(rawId);
+
+    // 컬럼이 담을 수 없는 값은 가리킬 수 있는 줄이 아예 없다. 조회에 그대로 넣으면
+    // 드라이버가 던져 500 이 된다.
+    if (id > MAX_BIGINT) throw notFound();
+
+    const row = await this.prisma.pointTransaction.findFirst({
+      where: { id, userId: BigInt(user.userId), direction: WITHDRAW },
+      select: WITHDRAWAL_SELECT,
+    });
+
+    if (row === null) throw notFound();
+
+    return toWithdrawalItem(row);
+  }
+
+  /**
+   * 전송 결과가 불명인 채로 오래 남은 인출 건을 판별해 차감을 되돌린다 (완료 기준 ⑤).
+   *
+   * ## 충전 복구와 방법이 다르다
+   *
+   * 충전(`recoverUnsentCharges`, S15P21A503-303)은 **민팅을 재전송**해서 푼다 — 백엔드가
+   * 직접 서명하므로 언제든 다시 보낼 수 있다. **인출은 재전송할 수 없다.** 사용자 서명의
+   * `deadline` 이 10분이라, 임계값을 넘길 무렵엔 이미 만료돼 있다. 다시 하려면 사용자가
+   * 새로 서명해야 한다.
+   *
+   * 대신 **판별이 훨씬 확실하다.** 논스는 `withdrawFor` 가 성공했을 때만 소비되므로
+   * (실패하면 트랜잭션 전체가 되돌아가 비트도 풀린다), 컨트랙트에 한 번 물어보면 끝난다.
+   * 충전이 *"얼마나 오래 기다렸나"* 로 추측할 수밖에 없었던 자리를 이쪽은 사실로 답한다.
+   *
+   * ## 무엇을 후보로 보는가
+   *
+   * `REQUESTED` + **`txHash` NULL** + `updatedAt` 이 임계값보다 오래된 줄이다.
+   *
+   * 🔴 **`txHash` 가 있는 줄은 건드리지 않는다.** 전송이 성공했다는 뜻이고, 그 줄이 아직
+   * `REQUESTED` 인 것은 **인덱서가 밀린 문제**다. 잔액을 되돌리면 이미 태운 포인트를
+   * 되살리는 셈이 된다. 그쪽은 인덱서 리플레이로 푼다.
+   *
+   * `createdAt` 이 아니라 `updatedAt` 을 보는 이유도 충전과 같다 — 고정값이면 한 번 임계를
+   * 넘긴 줄이 매 틱 영원히 후보가 된다.
+   *
+   * @param now 기준 시각 (테스트 주입점)
+   * @returns 훑은 건수와 복구·보류 건수
+   */
+  async recoverStrandedWithdrawals(
+    now: Date = new Date(),
+  ): Promise<WithdrawalRecoveryResult> {
+    const minutes = this.config.get('WITHDRAW_RECOVER_AFTER_MINUTES', {
+      infer: true,
+    });
+    const threshold = new Date(now.getTime() - minutes * 60_000);
+
+    const stale = await this.prisma.pointTransaction.findMany({
+      where: {
+        direction: WITHDRAW,
+        status: REQUESTED,
+        txHash: null,
+        updatedAt: { lte: threshold },
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: RECOVER_BATCH_SIZE,
+      select: {
+        id: true,
+        amount: true,
+        nonce: true,
+        // 원장에 지갑 컬럼이 없다. 가입 때 바인딩되고 변경 API 가 없어 그 시점 주소가 곧 현재 주소다.
+        user: { select: { walletAddress: true } },
+      },
+    });
+
+    let restored = 0;
+    let pendingOnChain = 0;
+
+    for (const row of stale) {
+      // 논스가 없는 줄은 있을 수 없다(접수가 항상 채운다). 그래도 조회를 건너뛴다 —
+      // 빈 문자열로 물어보면 `BigInt('')` 가 던져 나머지 후보까지 막힌다.
+      if (row.nonce === null) continue;
+
+      // 건별로 감싼다. 한 건의 체인 오류가 나머지 후보를 막지 않게 한다.
+      try {
+        const used = await this.chain.isNonceUsed(
+          this.marketAddress,
+          row.user.walletAddress,
+          row.nonce,
+        );
+
+        if (used) {
+          // 소각은 성사됐다. 원장이 `REQUESTED` 인 것은 인덱서가 밀렸다는 뜻이라
+          // **여기서 손대면 안 된다** — 로그가 도착하면 그쪽이 `COMPLETED` 로 넘긴다.
+          pendingOnChain += 1;
+          continue;
+        }
+
+        await this.restore(
+          row.id,
+          row.amount,
+          '전송되지 않아 인출을 취소했습니다.',
+        );
+        restored += 1;
+        this.logger.warn(
+          `미전송 인출 복구 — pointTransactionId=${row.id.toString()} ` +
+            `amount=${row.amount.toString()} nonce=${row.nonce}`,
+        );
+      } catch (error: unknown) {
+        // 조회 실패는 체인 사정이다. 아무것도 바꾸지 않고 다음 틱에 다시 본다 —
+        // **판별하지 못한 줄을 복구하면 안 된다.**
+        this.logger.error(
+          `인출 논스 조회 실패 — pointTransactionId=${row.id.toString()} ${String(error)}`,
+        );
+      }
+    }
+
+    return { scanned: stale.length, restored, pendingOnChain };
+  }
+
+  /**
+   * 표시 잔액을 깎고 원장 줄을 만든다. **완료 기준 ②가 이것이다.**
+   *
+   * 🔴 **판정과 차감이 한 문장이어야 한다.** 읽고 비교한 뒤 쓰면 동시 요청 둘이 같은 잔액을
+   * 읽어 **둘 다 통과한다.** 베팅 접수(S15P21A503-185)가 같은 장치를 쓴다.
+   *
+   * 체인 컬럼 넷 중 `logIndex` · `blockNumber` 는 **끝까지 비워 둔다.** 그 좌표를 적는 행위가
+   * 확정 핸들러에게 *"이 소각 로그를 이미 반영했다"* 는 표시이고, API 가 미리 채우면 그 멱등
+   * 가드가 오작동한다.
+   *
+   * @param userId 인출하는 사용자
+   * @param amount 인출 금액
+   * @param request 접수 요청
+   * @returns 만들어진 원장 줄
+   * @throws {AppException} 422 WITHDRAW_INSUFFICIENT_BALANCE
+   */
+  private async deductAndInsert(
+    userId: bigint,
+    amount: bigint,
+    request: CreateWithdrawalRequestDto,
+  ): Promise<{ id: bigint; status: string }> {
+    return this.prisma.$transaction(async (tx) => {
+      const deducted = await tx.user.updateMany({
+        where: { id: userId, pointBalance: { gte: amount } },
+        data: { pointBalance: { decrement: amount } },
+      });
+
+      if (deducted.count === 0) {
+        throw new AppException(
+          ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          '포인트가 부족합니다.',
+        );
+      }
+
+      // 차감과 같은 트랜잭션이다. 되감기면 잔액도 줄도 남지 않는다.
+      return tx.pointTransaction.create({
+        data: {
+          userId,
+          direction: WITHDRAW,
+          amount,
+          status: REQUESTED,
+          signature: request.signature,
+          // 받은 문자열을 그대로 넣지 않는다. 확정 핸들러는 체인 로그의 논스를
+          // `BigInt(...).toString()` 으로 정규화해 대조하므로 저장값도 같은 정규형이어야
+          // 한다(베팅 접수와 같은 판단).
+          nonce: BigInt(request.nonce).toString(),
+          deadline: new Date(request.deadline * 1000),
+        },
+        select: { id: true, status: true },
+      });
+    });
+  }
+
+  /**
+   * 전송한 소각 트랜잭션의 해시를 원장에 남긴다.
+   *
+   * ## 실패를 삼킨다
+   *
+   * 이것은 DB 쿼리이고, 여기서 실패한다는 것은 커넥션·타임아웃 같은 **DB 사정**이라는 뜻이다.
+   * 그런데 이 시점에 소각은 **이미 체인에 나갔다.** 에러로 응답하면 실제로 성사된 인출을
+   * 실패로 보고하게 되고, 사용자는 잔액이 줄어든 채 실패 안내를 본다.
+   *
+   * 삼켰을 때 남는 것은 **해시가 빈 `REQUESTED` 줄 한 줄**이고, 소각 확정에는 아무 영향이
+   * 없다 — 확정 핸들러는 논스로 짝을 찾지 해시로 찾지 않는다.
+   *
+   * @param id 원장 줄 ID
+   * @param sent 전송 결과
+   */
+  private async recordSentTx(id: bigint, sent: SentTx): Promise<void> {
+    await this.prisma.pointTransaction
+      .update({
+        where: { id },
+        data: { chainId: sent.chainId, txHash: sent.txHash },
+      })
+      .catch((error: unknown) => {
+        this.logger.warn(
+          `소각 트랜잭션 해시 기록 실패 — pointTransactionId=${id.toString()} ` +
+            `txHash=${sent.txHash} ${String(error)}`,
+        );
+      });
+  }
+
+  /**
+   * 전송 실패를 응답으로 옮긴다. **차감을 되돌릴지도 여기서 정한다** ({@link RESTORE_ON}).
+   *
+   * @param cause 릴레이어가 던진 오류
+   * @param id 원장 줄 ID
+   * @param amount 되돌릴 금액
+   * @returns 옮겨 담은 예외. 릴레이어 오류가 아니면 원래 오류를 그대로 돌려준다
+   */
+  private async toSendError(
+    cause: unknown,
+    id: bigint,
+    amount: bigint,
+  ): Promise<unknown> {
+    if (!(cause instanceof RelayerTxError)) return cause;
+
+    if (!RESTORE_ON.has(cause.failure)) {
+      // 갔는지 모르므로 차감을 유지하고 `REQUESTED` 로 남긴다 ({@link RESTORE_ON} 의 표).
+      return new AppException(
+        ERROR_CODES.CHAIN_SEND_FAILED,
+        HttpStatus.BAD_GATEWAY,
+        '체인에 인출 요청을 보내지 못했습니다.',
+        { failure: cause.failure },
+      );
+    }
+
+    await this.restore(
+      id,
+      amount,
+      cause.detail ?? '체인이 인출 요청을 거절했습니다.',
+    );
+
+    if (cause.failure === 'REVERTED') {
+      // 리소스 상태 때문에 되돌아온 것이다(같은 논스 재사용, 온체인 잔액과의 짧은 시차).
+      // `api_convention` §2 의 *"리소스 상태 때문이면 409"* 를 따른다.
+      return new AppException(
+        ERROR_CODES.WITHDRAW_CHAIN_REJECTED,
+        HttpStatus.CONFLICT,
+        '체인이 인출 요청을 거절했습니다.',
+        { failure: cause.failure, detail: cause.detail },
+      );
+    }
+
+    // 가스가 마른 것은 서비스 사정이지 사용자 잘못이 아니다.
+    return new AppException(
+      ERROR_CODES.CHAIN_SEND_FAILED,
+      HttpStatus.BAD_GATEWAY,
+      '체인에 인출 요청을 보내지 못했습니다.',
+      { failure: cause.failure },
+    );
+  }
+
+  /**
+   * 깎아 둔 표시 잔액을 되돌리고 원장 줄을 `FAILED` 로 확정한다 (완료 기준 ⑤).
+   *
+   * **둘이 한 트랜잭션이다.** 갈라지면 *"잔액은 돌아왔는데 줄은 `REQUESTED`"* 이거나 그 반대가
+   * 되어, 나중에 어느 쪽이 사실인지 판별할 수 없다.
+   *
+   * 실패해도 던지지 않는다 — 원래 알리려던 전송 실패를 복구 실패가 덮으면 사용자는 원인을
+   * 알 수 없게 된다. 남는 것은 차감된 채 `REQUESTED` 인 줄이고, 그건 전송 성패 불명인 줄과
+   * 같은 모양이라 후속 복구 루틴이 같은 방법으로 걷어 간다.
+   *
+   * @param id 원장 줄 ID
+   * @param amount 되돌릴 금액
+   * @param detail 실패 사유 원문
+   */
+  private async restore(
+    id: bigint,
+    amount: bigint,
+    detail: string,
+  ): Promise<void> {
+    await this.prisma
+      .$transaction(async (tx) => {
+        const row = await tx.pointTransaction.update({
+          where: { id },
+          data: {
+            status: FAILED,
+            failReason: truncate(detail),
+          },
+          select: { userId: true },
+        });
+
+        await tx.user.update({
+          where: { id: row.userId },
+          data: { pointBalance: { increment: amount } },
+        });
+      })
+      .catch((error: unknown) => {
+        this.logger.error(
+          `인출 차감 복구 실패 — pointTransactionId=${id.toString()} ` +
+            `amount=${amount.toString()} ${String(error)}`,
+        );
+      });
+  }
+
+  /**
+   * 금액 문자열을 확인해 `bigint` 로 바꾼다.
+   *
+   * 형식(양의 정수)은 DTO 가 이미 걸렀다. 여기서 보는 것은 **컬럼이 담을 수 있는가**뿐이고,
+   * 넘으면 INSERT 가 던져 500 이 나간다(S15P21A503-306).
+   *
+   * 충전은 같은 자리에서 400 을 쓰지만 **이쪽은 422 다.** 저쪽은 `details` 로 필드 오류를
+   * 돌려주는 형식 검증에 가깝고, 이쪽은 인출 도메인 전용 코드가 있어 화면이 그 문구를 바로
+   * 쓴다.
+   *
+   * @param raw 요청의 금액 문자열
+   * @returns 인출 금액
+   * @throws {AppException} 422 WITHDRAW_AMOUNT_INVALID
+   */
+  private toAmount(raw: string): bigint {
+    const amount = BigInt(raw);
+
+    if (amount > MAX_BIGINT) {
+      throw new AppException(
+        ERROR_CODES.WITHDRAW_AMOUNT_INVALID,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        '인출 금액이 처리 가능한 범위를 넘었습니다.',
+      );
+    }
+
+    return amount;
+  }
+
+  /**
+   * 포인트가 충분한지 본다. **발급 단계 전용의 빠른 실패다** — 진짜 판정은 접수의 조건부
+   * 갱신이 한다. 여기서 통과해도 그 사이 다른 요청이 잔액을 쓰면 접수에서 막힌다.
+   *
+   * @param userId 사용자
+   * @param amount 인출 금액
+   * @throws {AppException} 422 WITHDRAW_INSUFFICIENT_BALANCE
+   */
+  private async assertBalance(userId: bigint, amount: bigint): Promise<void> {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { pointBalance: true },
+    });
+
+    if (user.pointBalance < amount) {
+      throw new AppException(
+        ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        '포인트가 부족합니다.',
+      );
+    }
+  }
+
+  /**
+   * 접수 요청의 `deadline` 이 아직 살아 있는지 본다.
+   *
+   * 컨트랙트가 `block.timestamp > deadline` 을 `SignatureExpired` 로 되돌린다. 미리 걸러
+   * 릴레이어 가스를 아끼고, **잔액을 헛되이 깎았다 되돌리는 일도 없앤다.**
+   *
+   * **상한은 두지 않는다** — 사용자가 서명한 값이고, 길다고 해서 잔액이 묶이지 않는다
+   * (차감은 접수 시점에 일어나지 서명 시점이 아니다).
+   *
+   * @param deadline 요청의 만료(유닉스 초)
+   * @throws {AppException} 400 VALIDATION_FAILED
+   */
+  private assertNotExpired(deadline: number): void {
+    if (deadline > Math.floor(Date.now() / 1000)) return;
+
+    throw new AppException(
+      ERROR_CODES.VALIDATION_FAILED,
+      HttpStatus.BAD_REQUEST,
+      '입력값이 올바르지 않습니다.',
+      [
+        {
+          field: 'deadline',
+          reasons: ['서명이 만료됐습니다. 서명 재료를 다시 받아 주세요.'],
+        },
+      ],
+    );
+  }
+}
+
+/** 조회 행을 응답 항목으로 옮긴다. 목록과 단건이 같은 함수를 쓴다. */
+function toWithdrawalItem(row: {
+  id: bigint;
+  status: string;
+  amount: bigint;
+  createdAt: Date;
+  chainId: number | null;
+  txHash: string | null;
+  failReason: string | null;
+}): MyWithdrawalItemDto {
+  return {
+    id: row.id.toString(),
+    // 저장값을 그대로 준다. 조회 시점 판정을 하지 않는 것이 이 API 의 계약이다 —
+    // 화면이 보는 상태와 원장이 가진 상태가 갈라지면 안 된다(S15P21A503-289).
+    status: row.status as WithdrawStatus,
+    amount: row.amount.toString(),
+    createdAt: row.createdAt.toISOString(),
+    chainId: row.chainId,
+    // `null` 을 숨기거나 빈 문자열로 바꾸지 않는다. **NULL 은 "보냈는지 모른다" 라는
+    // 정보이고**, 그것을 지우면 복구가 필요한 줄과 정상 대기 줄을 구분할 수 없게 된다.
+    txHash: row.txHash,
+    failReason: row.failReason,
+  };
+}
+
+/** 없는 줄과 남의 줄을 같은 결론으로 묶는다. */
+function notFound(): AppException {
+  return new AppException(
+    ERROR_CODES.NOT_FOUND,
+    HttpStatus.NOT_FOUND,
+    '인출 건을 찾을 수 없습니다.',
+  );
+}
+
+/**
+ * `failReason` 컬럼 폭에 맞춘다. ethers 의 `shortMessage` 는 짧지만 `message` 는 트랜잭션
+ * 전체를 붙여 수백 자가 되기도 한다 — 자르지 않으면 **컬럼 폭 초과로 UPDATE 가 던지고**,
+ * 그러면 차감 복구까지 함께 되감긴다.
+ */
+function truncate(detail: string): string {
+  return detail.length <= FAIL_REASON_MAX
+    ? detail
+    : detail.slice(0, FAIL_REASON_MAX);
+}

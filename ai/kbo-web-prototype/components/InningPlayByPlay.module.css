@@ -1,0 +1,74 @@
+.wrap {
+  font-size: 15px;
+}
+
+.title {
+  color: var(--dim);
+  margin-bottom: 8px;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.tab {
+  padding: 6px 12px;
+  background: var(--panel);
+  color: var(--dim);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tabActive {
+  background: var(--accent);
+  color: #0b0d12;
+  border-color: var(--accent);
+}
+
+.halves {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.half {
+  flex: 1;
+  min-width: 200px;
+}
+
+.halfLabel {
+  color: var(--dim);
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.half ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.half li {
+  padding-left: 12px;
+  position: relative;
+}
+
+.half li::before {
+  content: "▸";
+  position: absolute;
+  left: 0;
+  color: var(--dim);
+}
