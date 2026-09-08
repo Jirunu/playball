@@ -284,7 +284,8 @@ function MyBetRow({ bet }: { bet: MyBet }) {
       */}
       {claimLabel === undefined ? null : (
         <Link className={`${BACK_LINK} block`} to={claimPath(bet.eventId)}>
-          {claimLabel}
+          {/* 취소 환불에 "배당" 이라고 쓰지 않는다. 받는 것이 원금이라 뜻이 다르다. */}
+          {bet.settlementType === 'CANCELLED_REFUND' ? claimLabel.replace('배당', '환불') : claimLabel}
         </Link>
       )}
 
