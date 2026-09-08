@@ -200,6 +200,13 @@ function nullableString(value: unknown, message: string): string | null {
   throw new TypeError(message)
 }
 
+/** 아직 정산 근거를 내려주지 않는 응답과도 호환한다. 값이 오면 문자열만 보존한다. */
+function optionalNullableString(value: unknown, message: string): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value === 'string') return value
+  throw new TypeError(message)
+}
+
 function nullableNumber(value: unknown, message: string): number | null {
   if (value === null) return null
   if (typeof value === 'number') return value
@@ -261,6 +268,15 @@ export function parseMyBetResponse(value: unknown): MyBetResponse {
       value.payoutAmount,
       '내 참가 내역의 수령 가능 포인트 형식이 올바르지 않습니다.',
     ),
+    totalPool: optionalNullableString(
+      value.totalPool,
+      '내 참가 내역의 총 풀 형식이 올바르지 않습니다.',
+    ),
+    winnerPool: optionalNullableString(
+      value.winnerPool,
+      '내 참가 내역의 승자 측 풀 형식이 올바르지 않습니다.',
+    ),
+    rake: optionalNullableString(value.rake, '내 참가 내역의 수수료 형식이 올바르지 않습니다.'),
     claimStatus: nullableClaimStatus(value.claimStatus),
     claimedAt: nullableString(
       value.claimedAt,
@@ -297,6 +313,9 @@ export function mapMyBet(value: MyBetResponse): MyBet {
     rejectReason: value.rejectReason,
     settlementType: settlementTypeOf(value),
     payoutAmount: value.payoutAmount,
+    totalPool: value.totalPool,
+    winnerPool: value.winnerPool,
+    rake: value.rake,
     claimStatus: value.claimStatus,
     claimedAt: value.claimedAt,
     claimTxHash: value.claimTxHash,

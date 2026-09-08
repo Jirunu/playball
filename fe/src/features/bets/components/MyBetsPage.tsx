@@ -7,7 +7,11 @@ import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
 import { formatPoint } from '@/features/bets/lib/betAmount'
-import type { MyBet, MyBetsPage as MyBetsPageData } from '@/features/bets/model/types'
+import type {
+  MyBet,
+  MyBetsPage as MyBetsPageData,
+  SettlementType,
+} from '@/features/bets/model/types'
 import { describeChain, targetChain } from '@/features/wallet'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
@@ -45,6 +49,14 @@ const STATUS_STYLES: Record<BetStatus, string> = {
   REJECTED: 'bg-failed-bg text-failed',
 }
 
+const SETTLEMENT_LABELS: Record<SettlementType, string> = {
+  UNSETTLED: '미정산',
+  PAYOUT: '일반 배당',
+  NO_WINNER: '적중자 0명 · 미지급',
+  NO_PAYOUT: '미적중 · 미지급',
+  CANCELLED_REFUND: '이벤트 취소 · 전액 환불',
+}
+
 type ListState =
   | { kind: 'loading' }
   | { kind: 'error'; error: ErrorView }
@@ -63,55 +75,35 @@ function describeRejectReason(code: string | null): string {
   return `${reason}. 포인트는 차감되지 않았습니다.`
 }
 
-const SETTLEMENT_PANEL = 'rounded-md bg-n-25 p-3 text-body-sm'
+function formatSettlementAmount(value: string | null): string {
+  return value === null ? '확인할 수 없음' : `${formatPoint(value)} P`
+}
 
-function SettlementSummary({ bet }: { bet: MyBet }) {
-  if (bet.betStatus !== 'CONFIRMED') return null
+function settlementAmountLabel(bet: MyBet): string {
+  const amount = formatSettlementAmount(bet.payoutAmount)
 
-  switch (bet.settlementType) {
-    case 'UNSETTLED':
-      return (
-        <div className={SETTLEMENT_PANEL} role="status">
-          <p className="font-medium text-n-500">미정산</p>
-          <p className="mt-1 text-n-400">아직 정산되지 않았습니다.</p>
-        </div>
-      )
-    case 'PAYOUT':
-      return (
-        <div className={SETTLEMENT_PANEL} role="status">
-          <p className="font-medium text-success">일반 적중 배당</p>
-          <p className="mt-1 text-n-500">
-            수령 가능액{' '}
-            {bet.payoutAmount === null ? '확인 중' : `${formatPoint(bet.payoutAmount)} P`}
-          </p>
-        </div>
-      )
-    case 'NO_WINNER':
-      return (
-        <div className={SETTLEMENT_PANEL} role="status">
-          <p className="font-medium text-n-500">적중자 0명 · 전원 미지급</p>
-          <p className="mt-1 text-n-500">수령액 0 P · 적중자가 없어 전원 미지급됩니다.</p>
-        </div>
-      )
-    case 'NO_PAYOUT':
-      return (
-        <div className={SETTLEMENT_PANEL} role="status">
-          <p className="font-medium text-n-500">미적중</p>
-          <p className="mt-1 text-n-500">수령액 0 P</p>
-        </div>
-      )
-    case 'CANCELLED_REFUND':
-      return (
-        <div className={SETTLEMENT_PANEL} role="status">
-          <p className="font-medium text-n-500">이벤트 취소 환불</p>
-          <p className="mt-1 text-n-500">
-            {bet.payoutAmount === null
-              ? '환불 금액을 확인할 수 없습니다.'
-              : `원금 ${formatPoint(bet.payoutAmount)} P 전액 환불`}
-          </p>
-        </div>
-      )
+  if (bet.settlementType === 'CANCELLED_REFUND') {
+    return bet.payoutAmount === null ? '환불 금액을 확인할 수 없음' : `원금 ${amount} 전액 환불`
   }
+
+  if (bet.settlementType === 'NO_WINNER' || bet.settlementType === 'NO_PAYOUT') {
+    return `수령액 ${amount}`
+  }
+
+  return `수령 가능액 ${amount}`
+}
+
+function settlementMessage(type: SettlementType): string {
+  if (type === 'PAYOUT') return '수수료 5%가 반영된 서버 정산 결과입니다.'
+  if (type === 'NO_WINNER') return '수령액 0 P · 적중자가 없어 전원 미지급됩니다.'
+  if (type === 'NO_PAYOUT') return '수령액 0 P · 미적중으로 지급되지 않습니다.'
+  return '이벤트가 취소되어 베팅액이 수수료 없이 전액 환불됩니다.'
+}
+
+function settlementFeeLabel(type: SettlementType): string {
+  if (type === 'NO_WINNER') return '수수료 (적중자 0명)'
+  if (type === 'CANCELLED_REFUND') return '수수료'
+  return '수수료 (5%)'
 }
 
 export default function MyBetsPage() {
@@ -248,7 +240,7 @@ function MyBetRow({ bet }: { bet: MyBet }) {
         </p>
       ) : null}
 
-      <SettlementSummary bet={bet} />
+      <SettlementBreakdown bet={bet} />
 
       {/*
         확정 건의 기록. 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 —
@@ -272,5 +264,53 @@ function MyBetRow({ bet }: { bet: MyBet }) {
         </p>
       )}
     </div>
+  )
+}
+
+function SettlementBreakdown({ bet }: { bet: MyBet }) {
+  if (bet.betStatus !== 'CONFIRMED') return null
+
+  if (bet.settlementType === 'UNSETTLED') {
+    return (
+      <p className="text-body-sm text-n-400" role="status">
+        정산 전입니다. 결과가 확정되면 수령 가능 포인트와 산정 근거가 표시됩니다.
+      </p>
+    )
+  }
+
+  return (
+    <section aria-label="정산 정보" className="rounded-md bg-n-25 p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h3 className="text-h5">정산 결과</h3>
+          <p className="mt-1 text-body-sm text-n-400">{SETTLEMENT_LABELS[bet.settlementType]}</p>
+        </div>
+        <p className="text-metric-sm text-right tabular-nums">{settlementAmountLabel(bet)}</p>
+      </div>
+
+      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-body-sm">
+        <div>
+          <dt className="text-n-400">총 풀</dt>
+          <dd className="mt-1 tabular-nums">{formatSettlementAmount(bet.totalPool)}</dd>
+        </div>
+        <div>
+          <dt className="text-n-400">승자 측 풀</dt>
+          <dd className="mt-1 tabular-nums">{formatSettlementAmount(bet.winnerPool)}</dd>
+        </div>
+        <div>
+          <dt className="text-n-400">{settlementFeeLabel(bet.settlementType)}</dt>
+          <dd className="mt-1 tabular-nums">{formatSettlementAmount(bet.rake)}</dd>
+        </div>
+        <div>
+          <dt className="text-n-400">내 베팅액</dt>
+          <dd className="mt-1 tabular-nums">{formatPoint(bet.amount)} P</dd>
+        </div>
+      </dl>
+
+      <p className="mt-4 text-body-sm text-n-500">{settlementMessage(bet.settlementType)}</p>
+      <p className="mt-1 text-body-sm text-n-400">
+        정수 나눗셈으로 생긴 잔여분은 분배되지 않습니다.
+      </p>
+    </section>
   )
 }
