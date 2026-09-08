@@ -4,7 +4,7 @@
  * 차감과 접수를 한 트랜잭션으로 확정하고, 접수 시점에 1인 1이벤트·금액 범위를 검증한다.
  */
 
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   BET_STATUSES,
@@ -13,6 +13,12 @@ import {
   type BetSignaturePayload,
   type Eip712Domain,
 } from '@app/shared';
+import {
+  CHAIN_PORT,
+  WATCHED_ADDRESSES,
+  type ChainPort,
+  type WatchedAddress,
+} from '../../clients/chain/chain.port';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
@@ -29,10 +35,17 @@ import type { CreateBetIntentRequestDto } from './dto/create-bet-intent.request.
 import type { CreateBetIntentResponseDto } from './dto/create-bet-intent.response.dto';
 import type { CreateBetRequestDto } from './dto/create-bet.request.dto';
 import type { CreateBetResponseDto } from './dto/create-bet.response.dto';
+import type { PayoutQuoteQueryDto } from './dto/payout-quote.query.dto';
+import type { PayoutQuoteDto } from './dto/payout-quote.response.dto';
+import { overpromisesAgainstChain, quotePayout } from './payout-quote';
 
 const QUEUED = BET_STATUSES[0];
+const CONFIRMED = BET_STATUSES[1];
 const REJECTED = BET_STATUSES[2];
 const OPEN = BETTING_EVENT_STATUSES[0];
+
+/** 온체인 이벤트 번호의 형식. `chainEventId` 를 `BigInt` 로 되돌리기 전에 본다 (S15P21A503-191). */
+const DECIMAL = /^\d+$/;
 
 /**
  * 발급하는 서명의 유효 기간(초).
@@ -90,8 +103,13 @@ export class BetsService {
   /** 서명 도메인. 배포마다 바뀌지 않으므로 기동 시 한 번 만든다. */
   private readonly domain: Eip712Domain;
 
+  /** 풀을 물어볼 마켓 주소. mock 모드에서는 자리표시자다. */
+  private readonly marketAddress: string;
+
   constructor(
     private readonly prisma: PrismaService,
+    @Inject(CHAIN_PORT) private readonly chain: ChainPort,
+    @Inject(WATCHED_ADDRESSES) watched: readonly WatchedAddress[],
     config: ConfigService<Env, true>,
   ) {
     this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
@@ -103,6 +121,156 @@ export class BetsService {
     this.domain = buildBetDomain(
       config.get('CHAIN_ID', { infer: true }),
       config.get('CHAIN_MARKET_ADDRESS', { infer: true }),
+    );
+
+    // 조회용 주소는 설정에서 새로 읽지 않는다. 인덱서가 보는 주소와 갈라지면 풀은 A
+    // 컨트랙트에 묻고 로그는 B 에서 받는 셈이 된다 (S15P21A503-317 과 같은 판단).
+    const market = watched.find((address) => address.label === 'market');
+    if (market === undefined) {
+      throw new Error('감시 주소 목록에 market 이 없습니다');
+    }
+    this.marketAddress = market.address;
+  }
+
+  /**
+   * 입력한 금액을 걸었을 때의 예상 수령액을 낸다 (Slice 1.4.1, S15P21A503-319).
+   *
+   * ## 상세 조회의 배당률로는 이 값을 못 만든다
+   *
+   * `GET /betting-events/{id}` 의 `oddsBp`(S15P21A503-317)는 **요청자의 베팅이 반영되기 전**
+   * 값이다. 내가 걸면 그 금액이 분모(내 선택지 풀)와 분자(전체 순풀)에 함께 들어가 배당이
+   * 내려간다. 현재 값으로 곱하면 **항상 실제보다 후한 숫자**가 나온다.
+   *
+   * ## 판정은 접수와 같다
+   *
+   * {@link createIntent} · {@link createBet} 과 같은 `loadBettableEvent` 를 쓴다. 견적은 바로
+   * 다음에 이어질 접수의 예고편이라, **"견적은 나오는데 접수는 거절되는"** 조합이 생기면
+   * 안 된다. 다만 잔액·중복 참여는 보지 않는다 — 견적은 *"걸 수 있는가"* 가 아니라
+   * *"걸면 얼마인가"* 를 답하고, 잔액이 모자란 사람도 금액을 가늠해 볼 수 있어야 한다.
+   *
+   * ## 풀은 두 곳에서 온다
+   *
+   * 선택지 풀은 체인이 답한 값(`previewOdds`)을 쓰고, 전체 풀은 DB 의 확정 베팅 합을 쓴다.
+   * 컨트랙트에 전체 풀 게터가 없고, `netPool` 에서 역산하는 것은 내림 때문에 불가능하다.
+   * 대신 그 `netPool` 로 **서버 산식이 체인보다 후해지지 않았는지** 대조한다
+   * (`overpromisesAgainstChain`).
+   *
+   * @param query 대상 이벤트·선택지·금액
+   * @returns 원금을 포함한 예상 수령액과 그때의 배당률
+   * @throws {AppException} 400 VALIDATION_FAILED 그 이벤트에 없는 선택지일 때
+   * @throws {AppException} 404 NOT_FOUND 그런 이벤트가 없을 때
+   * @throws {AppException} 409 BET_EVENT_CLOSED 마감됐거나 OPEN 이 아닐 때
+   * @throws {AppException} 422 BET_AMOUNT_OUT_OF_RANGE 금액이 범위 밖일 때
+   */
+  async getPayoutQuote(query: PayoutQuoteQueryDto): Promise<PayoutQuoteDto> {
+    const amount = BigInt(query.amount);
+    const event = await this.loadBettableEvent(
+      query.eventId,
+      query.optionIndex,
+      amount,
+      new Date(),
+    );
+
+    const echo = {
+      eventId: query.eventId,
+      optionIndex: query.optionIndex,
+      amount: query.amount,
+    };
+
+    // 온체인 번호가 아닌 행(시드 데이터)은 물어볼 대상이 아니다. 조회 실패가 아니므로
+    // 체인을 부르지 않고 바로 답한다.
+    if (!DECIMAL.test(event.chainEventId)) return unavailableQuote(echo);
+
+    try {
+      const blockNumber = await this.chain.getLatestBlockNumber();
+      const preview = await this.chain.previewOdds(
+        this.marketAddress,
+        BigInt(event.chainEventId),
+        query.optionIndex,
+        blockNumber,
+      );
+
+      const pools = await this.sumConfirmedPools(event.id, query.optionIndex);
+      const totalPool = pools.total;
+
+      if (preview.available) {
+        if (overpromisesAgainstChain(totalPool, preview.netPool)) {
+          this.logger.error(
+            `견적 산식이 체인보다 후하다 — 견적을 내지 않는다: ` +
+              `eventId=${event.id} totalPool=${totalPool} netPool=${preview.netPool}`,
+          );
+          return unavailableQuote(echo);
+        }
+      } else if (pools.option !== 0n) {
+        // 체인은 그 선택지에 아무것도 없다는데 DB 에는 확정 베팅이 있다. **DB 가 체인보다
+        // 앞설 수 없으므로** 이 조합은 성립하지 않는다 — 체인이 우리가 아는 그 판을 보고
+        // 있지 않다는 뜻이다(`CHAIN_ADAPTER=mock` 인 로컬 개발이 여기 걸린다).
+        // 없는 풀로 계산하면 분모만 작아져 **터무니없이 후한 숫자**가 나온다.
+        this.logger.warn(
+          `체인이 모르는 풀이 DB 에 있다 — 견적을 내지 않는다: ` +
+            `eventId=${event.id} optionIndex=${query.optionIndex} dbPool=${pools.option}`,
+        );
+        return unavailableQuote(echo);
+      }
+
+      // 여기까지 온 `available === false` 는 산정 불가가 아니다. 마감·취소·정산은 위에서
+      // 이미 걸러졌고 DB 도 0 이므로, 남는 뜻은 "그 선택지에 아직 아무도 걸지 않았다" 뿐이다.
+      // 내 금액을 더하면 분모가 생겨 견적은 그대로 나온다.
+      const optionPool = preview.available ? preview.optionPool : 0n;
+
+      const quote = quotePayout(totalPool, optionPool, amount);
+
+      return {
+        ...echo,
+        available: true,
+        expectedPayout: quote.expectedPayout.toString(),
+        oddsBp: quote.oddsBp.toString(),
+        oddsBlockNumber: blockNumber.toString(),
+      };
+    } catch (cause) {
+      // 견적 한 칸 때문에 베팅 창을 통째로 막지 않는다 (S15P21A503-317 과 같은 정책).
+      this.logger.warn(
+        `견적 조회 실패 — 금액 없이 응답한다: ${String(cause)}`,
+        cause instanceof Error ? cause.stack : undefined,
+      );
+
+      return unavailableQuote(echo);
+    }
+  }
+
+  /**
+   * 이벤트의 전체 풀과 한 선택지의 풀을 DB 에서 합친다.
+   *
+   * **확정(`CONFIRMED`)만 센다.** 접수 대기 중인 돈은 아직 체인에 없어서, 더하면 같은 요청
+   * 안에서 비교하는 온체인 `netPool` 과 반드시 어긋난다(S15P21A503-181 의 판단과 같다).
+   *
+   * 선택지별로 나눠 받는 이유는 **체인이 그 선택지를 모른다고 답했을 때** 그 말이 맞는지
+   * 보기 위해서다. 전체 합만으로는 "빈 선택지" 와 "체인이 다른 판을 보고 있음" 이 구분되지
+   * 않는다.
+   *
+   * @param eventId 대상 이벤트의 DB 기본키
+   * @param optionIndex 따로 떼어 볼 선택지 번호
+   * @returns 전체 합과 그 선택지의 합. 한 건도 없으면 각각 0
+   */
+  private async sumConfirmedPools(
+    eventId: bigint,
+    optionIndex: number,
+  ): Promise<{ total: bigint; option: bigint }> {
+    const sums = await this.prisma.bet.groupBy({
+      by: ['optionIndex'],
+      where: { eventId, status: CONFIRMED },
+      _sum: { amount: true },
+    });
+
+    return sums.reduce(
+      (pools, sum) => ({
+        total: pools.total + (sum._sum.amount ?? 0n),
+        option:
+          sum.optionIndex === optionIndex
+            ? pools.option + (sum._sum.amount ?? 0n)
+            : pools.option,
+      }),
+      { total: 0n, option: 0n },
     );
   }
 
@@ -694,4 +862,28 @@ function alreadyPlaced(): AppException {
     HttpStatus.CONFLICT,
     '이미 참여한 경기입니다.',
   );
+}
+
+/**
+ * 견적을 내지 못했을 때의 응답 (S15P21A503-319).
+ *
+ * **사유를 담지 않는다.** 체인이 `available=false` 의 사유를 구분하지 않으므로, 서버가
+ * 지어내면 화면에 근거 없는 문구가 뜬다. 경기 상태 때문이 아니라는 것은 **200 으로 답했다는
+ * 사실 자체**가 말해 준다 — 마감·정산·취소는 409 다.
+ *
+ * @param echo 되울릴 요청값
+ * @returns 세 값이 비어 있는 견적 응답
+ */
+function unavailableQuote(echo: {
+  eventId: string;
+  optionIndex: number;
+  amount: string;
+}): PayoutQuoteDto {
+  return {
+    ...echo,
+    available: false,
+    expectedPayout: null,
+    oddsBp: null,
+    oddsBlockNumber: null,
+  };
 }
