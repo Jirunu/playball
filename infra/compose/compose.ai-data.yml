@@ -10,6 +10,7 @@ services:
       POSTGRES_PASSWORD: ${AI_POSTGRES_PASSWORD:?required}
     ports:
       - "127.0.0.1:${AI_PGVECTOR_HOST_PORT:-5432}:5432"
+    networks: [ai]
     volumes:
       - ai-pgvector-data:/var/lib/postgresql/data
       - ./init-ai-pgvector.sql:/docker-entrypoint-initdb.d/10-init-ai-pgvector.sql:ro
@@ -23,3 +24,7 @@ services:
 volumes:
   ai-pgvector-data:
 
+networks:
+  ai:
+    name: ${AI_NETWORK_NAME:-pred-block-ai-network}
+    external: true

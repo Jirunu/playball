@@ -5,10 +5,35 @@ services:
     init: true
     restart: unless-stopped
     env_file: ["${AI_ENV_FILE:?required}"]
+    environment:
+      KBO_CHATBOT_BASE_URL: ${KBO_CHATBOT_BASE_URL:-http://chatbot:8010}
     ports: ["127.0.0.1:${AI_HOST_PORT:-8000}:8000"]
+    networks: [ai]
+    depends_on:
+      chatbot: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 10s
       timeout: 5s
       retries: 6
       start_period: 15s
+
+  chatbot:
+    image: ${CHATBOT_IMAGE:?required}
+    init: true
+    restart: unless-stopped
+    env_file: ["${AI_ENV_FILE:?required}"]
+    environment:
+      PGVECTOR_URL: ${PGVECTOR_URL:?required}
+    networks: [ai]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+networks:
+  ai:
+    name: ${AI_NETWORK_NAME:-pred-block-ai-network}
+    external: true
