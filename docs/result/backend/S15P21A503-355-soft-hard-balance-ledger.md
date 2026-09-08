@@ -323,6 +323,13 @@ ERROR:  이관 검증 실패: hardReserved 가 예약 합과 다른 사용자 2�
 
 ## §4 아직 안 끝난 것 · 남은 위험
 
+### MR 생성 전 확인 (2026-09-08)
+
+- 기존 검증 기록을 유지하며 lint·typecheck는 반복 실행하지 않았다. 이번에는 `git diff --cached --check`로 공백 오류가 없음을 확인했다.
+- 로컬 RPC `127.0.0.1:8545`는 연결 거부 상태였다. 아래 RPC 테스트 미실행 기록은 그대로 남긴다.
+- 최신 `develop`(`a376ed5`)에는 358번 최종 확정 처리가 먼저 반영됐다. `git merge-tree --write-tree HEAD origin/develop`으로 확인한 충돌 파일은 `be/src/indexer/handlers/transfer.ts`와 `transfer.spec.ts`다.
+- Draft MR로 제출한다. 머지 전 358번의 확정 처리 경로와 이 원장의 잔액 갱신을 통합하고 검증해야 한다. 이 문서의 후속 작업 설명은 355번 구현 당시 기준이다.
+
 ### 4-1. 실행하지 못한 검증
 
 | 항목 | 왜 |
