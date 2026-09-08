@@ -13,7 +13,8 @@ GPU 서버에서 생성한 임베딩을 저장할 pgvector는 BE PostgreSQL과 �
 공인망에 직접 노출하지 않습니다.
 
 EC2에 환경 파일을 만들고 저장소의 예시 값을 실제 값으로 교체합니다. 실제 환경 파일과
-비밀번호는 저장소에 커밋하지 않습니다.
+비밀번호는 저장소에 커밋하지 않습니다. AI 애플리케이션과 pgvector가 통신할 공유 네트워크를
+먼저 한 번 생성합니다.
 
 ```bash
 DOCKER_SOCKET_GROUP="$(stat -c '%G' /var/run/docker.sock)"
@@ -21,6 +22,8 @@ sudo install -d -o root -g "$DOCKER_SOCKET_GROUP" -m 0750 /etc/pred-block
 sudo install -o root -g "$DOCKER_SOCKET_GROUP" -m 0640 \
   infra/compose/ai-data.env.example /etc/pred-block/ai-data.env
 sudoedit /etc/pred-block/ai-data.env
+docker network inspect pred-block-ai-network >/dev/null 2>&1 || \
+  docker network create --driver bridge pred-block-ai-network
 ```
 
 호스트의 `127.0.0.1:5432`가 이미 사용 중이면 `AI_PGVECTOR_HOST_PORT`만 빈 포트로 바꿉니다.
@@ -53,6 +56,10 @@ docker compose --env-file /etc/pred-block/ai-data.env \
 `init-ai-pgvector.sql`은 named volume이 비어 있는 최초 초기화에서만 자동 실행됩니다. 컨테이너를
 재생성해도 `ai-pgvector-data` volume은 유지해야 하며, 운영 중 `docker compose down -v` 또는
 volume 삭제 명령을 실행하지 않습니다.
+
+`pred-block-ai`의 `chatbot` 서비스가 pgvector에 연결하려면 `/etc/pred-block/ai.env`에
+`PGVECTOR_URL=postgresql://<user>:<password>@pgvector:5432/<db>`를 설정합니다. 같은 파일의
+`KBO_CHATBOT_BASE_URL`은 기본값 `http://chatbot:8010`을 사용하므로 별도 지정하지 않아도 됩니다.
 
 아래 기동 및 서비스 설명은 **로컬 `docker-compose.yml` 전용**입니다.
 

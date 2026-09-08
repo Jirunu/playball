@@ -11,11 +11,13 @@ daemon을 사용하지만 Compose project와 영속 볼륨은 분리한다. 이 
 | `pred-block-infra` | EC2 | Jenkins | 공용 CI/CD 인프라 |
 | `pred-block-dev` | EC2 | FE, BE, PostgreSQL | `develop` |
 | `pred-block-prod` | EC2 | FE, BE, PostgreSQL | `master` |
-| `pred-block-ai` | EC2 | AI | `develop` / `master` |
+| `pred-block-ai` | EC2 | AI, kbo-chatbot | `develop` / `master` |
+| `pred-block-ai-data` | EC2 | pgvector | 수동 기동 / 영속 데이터 |
 
 - `infra/compose/compose.infra.yml`은 Jenkins만 관리한다.
 - `infra/compose/compose.yml`과 환경별 override는 FE/BE/PostgreSQL을 관리한다.
 - infra Compose를 재시작해도 dev/prod Compose에는 직접 영향을 주지 않는다.
+- `pred-block-ai`와 `pred-block-ai-data`는 `pred-block-ai-network` 외부 네트워크를 공유한다.
 - Contracts는 CI만 수행하며 자동 CD 대상이 아니다.
 
 CI 검증은 Jenkins가 담당하며 `.gitlab-ci.yml`은 제거했다. GitLab Webhook은 계속 네 Jenkins
@@ -29,6 +31,7 @@ CI Job을 시작하고 Jenkins가 Commit Status를 GitLab MR에 보고한다.
 - `/srv/pred-block/repository`에 checkout한 이 저장소
 - GitLab webhook 연결 전에 준비할 Jenkins 도메인, Host Nginx와 TLS 인증서
 - `/etc/pred-block/dev.env`, `/etc/pred-block/prod.env`, `/etc/pred-block/ai.env`
+- `pred-block-ai-network` 외부 Docker 네트워크
 
 환경 파일 디렉터리와 권한은 Docker socket 그룹을 기준으로 설정한다. 비밀값을 명령행에
 직접 출력하지 않는다.
@@ -451,8 +454,23 @@ CD를 비동기로 예약한다. MR·수동 CI·AI 비대상 변경에서는 자
 
 AI CD도 FE/BE CD와 동일하게 Jenkins가 실행되는 EC2의 Docker daemon을 사용한다. AI 이미지에는
 `pred-block-ai:<commit-sha>` 태그를 붙이고, `/etc/pred-block/ai.env`를 주입한
-`compose.ai.yml`에서 컨테이너를 교체한다. Registry·SSH credential은 필요하지 않다.
-컨테이너 healthcheck가 성공해야 배포가 완료되며, 실패하면 기존 AI 이미지로 rollback을 시도한다.
+`compose.ai.yml`에서 `ai`와 `chatbot` 컨테이너를 함께 교체한다. 챗봇 이미지는
+`pred-block-ai-chatbot:<commit-sha>`로 태그하며, Registry·SSH credential은 필요하지 않다.
+AI CD 실행 전에 `pred-block-ai-data`의 pgvector가 공유 네트워크에 연결되어 있어야 한다.
+두 애플리케이션 컨테이너의 healthcheck가 모두 성공해야 배포가 완료되며, 실패하면 기존
+AI·챗봇 이미지를 함께 rollback한다.
+
+최초 AI 데이터 기동은 다음 순서로 수행한다.
+
+```bash
+docker network inspect pred-block-ai-network >/dev/null 2>&1 || \
+  docker network create --driver bridge pred-block-ai-network
+docker compose --env-file /etc/pred-block/ai-data.env \
+  -f infra/compose/compose.ai-data.yml up -d
+```
+
+`/etc/pred-block/ai.env`에는 pgvector 서비스명을 사용한 `PGVECTOR_URL`과
+`KBO_CHATBOT_BASE_URL=http://chatbot:8010`(기본값)을 설정한다.
 
 ## 10. 도입 검증 체크리스트
 
