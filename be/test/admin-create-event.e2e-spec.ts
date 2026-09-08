@@ -311,6 +311,9 @@ describe('관리자 이벤트 생성 (e2e)', () => {
       ['날짜만 보냄', { closesAt: CLOSES_AT.slice(0, 10) }, 'closesAt'],
       ['최대가 최소보다 작음', { maxBet: '999' }, 'maxBet'],
       ['금액이 숫자 문자열이 아님', { minBet: '1000원' }, 'minBet'],
+      // 형식은 멀쩡하다 — 정규식이 통과시킨다. 여기서 안 막으면 API 는 202 를 주고
+      // 인덱서가 BIGINT 컬럼에 쓰다 멈춘다 (S15P21A503-311).
+      ['금액이 BIGINT 상한 초과', { maxBet: '99999999999999999999' }, 'maxBet'],
     ])(
       '%s 이면 400 이고 details 에 필드가 실린다',
       async (_l, patch, field) => {

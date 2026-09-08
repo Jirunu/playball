@@ -82,7 +82,9 @@ export class CreateBettingEventRequestDto {
   closesAt!: string;
 
   @ApiProperty({
-    description: '최소 베팅액. 포인트 정밀도 보존을 위한 양의 정수 문자열이다.',
+    description:
+      '최소 베팅액. 포인트 정밀도 보존을 위한 양의 정수 문자열이다. ' +
+      '다만 인덱서가 쓰는 컬럼이 `BIGINT` 라 `9223372036854775807` 을 넘으면 400 이다(S15P21A503-311).',
     example: '1000',
   })
   @Matches(/^[1-9][0-9]*$/, {
@@ -91,7 +93,9 @@ export class CreateBettingEventRequestDto {
   minBet!: string;
 
   @ApiProperty({
-    description: '최대 베팅액. minBet 이상의 양의 정수 문자열이다.',
+    description:
+      '최대 베팅액. minBet 이상의 양의 정수 문자열이다. ' +
+      '다만 인덱서가 쓰는 컬럼이 `BIGINT` 라 `9223372036854775807` 을 넘으면 400 이다(S15P21A503-311).',
     example: '100000',
   })
   @Matches(/^[1-9][0-9]*$/, {
