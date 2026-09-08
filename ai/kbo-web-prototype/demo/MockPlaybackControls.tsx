@@ -1,7 +1,7 @@
 "use client";
 
 import { type CSSProperties, useEffect, useState } from "react";
-import { FRAME_MS, MOCK_FRAME_COUNT } from "@/lib/kbo/mock";
+import { FRAME_MS, MOCK_FRAME_COUNT } from "@/demo/mock";
 
 function currentAutoIndex(): number {
   return Math.floor(Date.now() / FRAME_MS) % MOCK_FRAME_COUNT;

@@ -1,7 +1,7 @@
 // 데모/시연용 목업 — 실제 라이브 경기가 없을 때도 진행되는 화면을 보여주기 위해
 // 시간 기반(Date.now())으로 프레임을 순환시킨다. 서버 상태를 따로 들고 있지 않아
 // 여러 탭/새로고침에서도 같은 시점엔 같은 프레임을 본다.
-import type { InningPlayGroup, LineupSlot, NormalizedGame, PitchMark } from "./types";
+import type { InningPlayGroup, LineupSlot, NormalizedGame, PitchMark } from "@/lib/kbo/types";
 
 export const MOCK_GAME_ID = "MOCK-LIVE";
 export const MOCK_RESULT_ID = "MOCK-RESULT";
