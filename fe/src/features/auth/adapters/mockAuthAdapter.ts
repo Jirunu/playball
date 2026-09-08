@@ -152,7 +152,13 @@ function toAccessToken(user: MockUser): string {
  * 다시 만들어져 **토큰이 멀쩡해도 세션이 항상 끊겼다.** 실제 서버는 Authorization 헤더의
  * 토큰을 읽어 사용자를 찾으므로, 목업도 같은 경로를 흉내 낸다.
  */
-function findByAccessToken(): MockUser | undefined {
+/**
+ * 현재 토큰이 가리키는 유저.
+ *
+ * **잔액 원장(`mockPointLedger`)이 이 함수로 대상을 찾는다** — 목업 포인트 잔액의 정본이
+ * `MOCK_USERS[].pointBalance` 하나이기 때문이다 (S15P21A503-384).
+ */
+export function findMockUserByAccessToken(): MockUser | undefined {
   const token = getAccessToken()
   if (token === null) return undefined
 
@@ -283,7 +289,7 @@ export class MockAuthAdapter implements AuthAdapter {
    */
   async logOut(): Promise<void> {
     await Promise.resolve()
-    if (findByAccessToken() === undefined) {
+    if (findMockUserByAccessToken() === undefined) {
       throw new ApiError('UNAUTHORIZED', 401, '로그인이 필요합니다.')
     }
   }
@@ -292,7 +298,7 @@ export class MockAuthAdapter implements AuthAdapter {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    const user = findByAccessToken()
+    const user = findMockUserByAccessToken()
     return user ? parseAuthUser(toWireUser(user)) : null
   }
 
@@ -300,7 +306,7 @@ export class MockAuthAdapter implements AuthAdapter {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    const user = findByAccessToken()
+    const user = findMockUserByAccessToken()
     if (!user) throw new ApiError('UNAUTHORIZED', 401)
 
     return parseMyProfile(toWireProfile(user))
