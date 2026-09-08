@@ -7,6 +7,7 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  BETTING_EVENT_STATUSES,
   BET_STATUSES,
   issueNonce,
   type ClaimSignaturePayload,
@@ -44,6 +45,11 @@ import type {
 } from './dto/my-claims.response.dto';
 
 const CONFIRMED = BET_STATUSES[1];
+/** 정산이 끝난 경기. 적중 판정이 성립하는 유일한 상태다. */
+const SETTLED = BETTING_EVENT_STATUSES[2];
+
+/** 적중률 소수 자릿수. 화면이 백분율 한 자리까지 그리므로 그보다 두 자리 여유를 둔다. */
+const HIT_RATE_DIGITS = 4;
 
 /** 온체인 이벤트 번호는 항상 10진수다. 시드가 넣은 `seed-1` 같은 값을 걸러낸다. */
 const DECIMAL = /^\d+$/;
@@ -73,6 +79,12 @@ const CLAIM_SELECT = {
   payoutAmount: true,
   claimedAt: true,
   claimTxHash: true,
+  // 참여 축 (S15P21A503-205). `txHash` 는 **베팅이 기록된** 해시라 `claimTxHash` 와 다르다.
+  status: true,
+  createdAt: true,
+  txHash: true,
+  chainId: true,
+  failReason: true,
   event: {
     select: {
       title: true,
@@ -244,9 +256,15 @@ export class ClaimsService {
   ): Promise<MyClaimsPageDto> {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
-    const where = { userId: BigInt(user.userId), status: CONFIRMED };
+    const userId = BigInt(user.userId);
+    // 상태를 안 주면 세 상태가 다 온다 (S15P21A503-205). `-196` 이 보던 범위는
+    // `?status=CONFIRMED` 로 그대로 얻어진다.
+    const where = {
+      userId,
+      ...(query.status === undefined ? {} : { status: query.status }),
+    };
 
-    const [rows, totalElements] = await Promise.all([
+    const [rows, totalElements, hitStats] = await Promise.all([
       this.prisma.bet.findMany({
         where,
         select: CLAIM_SELECT,
@@ -255,6 +273,7 @@ export class ClaimsService {
         take: size,
       }),
       this.prisma.bet.count({ where }),
+      this.computeHitStats(userId),
     ]);
 
     return {
@@ -264,6 +283,63 @@ export class ClaimsService {
       totalElements,
       // 0건이면 0이다. 1로 두면 화면이 "1페이지 중 1페이지" 라면서 목록은 비게 된다.
       totalPages: Math.ceil(totalElements / size),
+      ...hitStats,
+    };
+  }
+
+  /**
+   * 적중률을 센다 (S15P21A503-205, 완료 기준 ⑤).
+   *
+   * ## 필터·페이지를 타지 않는다
+   *
+   * 목록이 `?status=QUEUED` 로 좁혀져 있어도 이 값은 **내 전적 전체**다. 한 쪽만의 적중률은
+   * 의미가 없다. 그래서 페이지 조회와 별개의 질의를 한 번 더 한다.
+   *
+   * ## 세는 것을 JS 로 옮긴 이유
+   *
+   * 적중 판정은 `bet.optionIndex = event.winningOptionIndex` 라는 **두 표의 컬럼 비교**인데,
+   * Prisma 의 `where` 는 그것을 표현하지 못한다. 남는 길은 raw SQL 인데 이 모듈의 조회가
+   * 전부 Prisma 위에 있어 그 한 조건 때문에 패턴을 바꾸지 않았다.
+   *
+   * 대신 판정에 필요한 두 칸만 뽑는다. 한 사람이 정산까지 끝낸 베팅 수라 시연 규모에서는
+   * 수십 건이다. **목록이 커져 이것이 보이면 그때 집계를 따로 뗀다.**
+   *
+   * @param userId 조회하는 사용자
+   * @returns 분모·분자와 비율. 분모가 0이면 비율은 `null`
+   */
+  private async computeHitStats(userId: bigint): Promise<{
+    hitRate: number | null;
+    settledBets: number;
+    hitBets: number;
+  }> {
+    const rows = await this.prisma.bet.findMany({
+      // 취소된 경기는 분모에서 빠진다 — 없던 일이 됐으므로 맞고 틀리고가 없다.
+      // `QUEUED`·`REJECTED` 도 빠진다 — 체인에 들어가지 않았다.
+      where: {
+        userId,
+        status: CONFIRMED,
+        event: { status: SETTLED, winningOptionIndex: { not: null } },
+      },
+      select: {
+        optionIndex: true,
+        event: { select: { winningOptionIndex: true } },
+      },
+    });
+
+    const settledBets = rows.length;
+    const hitBets = rows.filter(
+      (row) => row.optionIndex === row.event.winningOptionIndex,
+    ).length;
+
+    return {
+      settledBets,
+      hitBets,
+      // 0 은 "다 틀렸다" 이고 null 은 "아직 판정할 것이 없다" 다. 신규 회원에게 0% 를
+      // 보여주면 안 된다.
+      hitRate:
+        settledBets === 0
+          ? null
+          : Number((hitBets / settledBets).toFixed(HIT_RATE_DIGITS)),
     };
   }
 
@@ -414,6 +490,11 @@ function toClaimItem(row: {
   payoutAmount: bigint | null;
   claimedAt: Date | null;
   claimTxHash: string | null;
+  status: string;
+  createdAt: Date;
+  txHash: string | null;
+  chainId: number | null;
+  failReason: string | null;
   event: {
     title: string;
     status: string;
@@ -440,10 +521,40 @@ function toClaimItem(row: {
     winningOptionIndex: row.event.winningOptionIndex,
     settledAt: row.event.settledAt?.toISOString() ?? null,
     payoutAmount: row.payoutAmount?.toString() ?? null,
-    claimStatus: resolveClaimStatus(row),
+    // 체결되지 않은 건은 수령 판정을 하지 않는다 (S15P21A503-205). `resolveClaimStatus` 는
+    // `payoutAmount === null` 을 "정산 전" 으로 읽는데, 거절된 건에는 정산될 것이 없다.
+    claimStatus: row.status === CONFIRMED ? resolveClaimStatus(row) : null,
     claimedAt: row.claimedAt?.toISOString() ?? null,
     claimTxHash: row.claimTxHash,
+    betStatus: row.status as MyClaimItemDto['betStatus'],
+    createdAt: row.createdAt.toISOString(),
+    betTxHash: row.txHash,
+    chainId: row.chainId,
+    // 만료와 온체인 거절이 같은 REJECTED 라, 둘을 구분하는 것은 이 값뿐이다.
+    rejectReason: row.status === CONFIRMED ? null : row.failReason,
+    isHit: resolveIsHit(row),
   };
+}
+
+/**
+ * 이 베팅이 적중했는지 판정한다 (S15P21A503-205, 완료 기준 ⑤).
+ *
+ * **`null` 이 세 번째 값이다.** `false` 는 "틀렸다" 이지 "아직 모른다" 가 아니다 — 둘을 같은
+ * 값으로 만들면 화면이 대기 중인 베팅을 미적중으로 그린다.
+ *
+ * `payoutAmount > 0` 으로 판정하지 않는 이유는 **취소 환불** 때문이다. 취소된 경기는 원금이
+ * 돌아와 수령액이 양수인데 적중이 아니다. 그래서 승리 선택지와 직접 대조한다.
+ */
+function resolveIsHit(row: {
+  status: string;
+  optionIndex: number;
+  event: { status: string; winningOptionIndex: number | null };
+}): boolean | null {
+  if (row.status !== CONFIRMED) return null;
+  if (row.event.status !== SETTLED) return null;
+  if (row.event.winningOptionIndex === null) return null;
+
+  return row.optionIndex === row.event.winningOptionIndex;
 }
 
 /** 없는 경기·남의 건·참여하지 않은 경기를 같은 결론으로 묶는다. */

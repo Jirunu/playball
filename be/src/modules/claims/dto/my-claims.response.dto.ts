@@ -1,4 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { BET_STATUSES } from '@app/shared';
+import type { BetStatus } from '@app/shared';
 import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared';
 import { CLAIM_STATUSES, type ClaimStatus } from '../claim-status';
 
@@ -92,7 +94,7 @@ export class MyClaimItemDto {
     enum: CLAIM_STATUSES,
     example: 'CLAIMABLE',
   })
-  claimStatus!: ClaimStatus;
+  claimStatus!: ClaimStatus | null;
 
   @ApiProperty({
     description:
@@ -110,6 +112,66 @@ export class MyClaimItemDto {
     nullable: true,
   })
   claimTxHash!: string | null;
+
+  @ApiProperty({
+    description:
+      '베팅의 처리 상태 (S15P21A503-205). **`eventStatus` 와 다른 축이다** — 이쪽은 내 베팅이 ' +
+      '체인에 들어갔는지, 저쪽은 경기가 어느 단계인지를 말한다.\n\n' +
+      '`QUEUED` 는 **포인트가 이미 깎인 상태**다. 접수 즉시 차감하고 체인의 결말을 기다린다.',
+    enum: BET_STATUSES,
+    example: 'CONFIRMED',
+  })
+  betStatus!: BetStatus;
+
+  @ApiProperty({
+    description:
+      '참가한 시각 (ISO 8601, S15P21A503-205). 목록은 이 값의 내림차순이다.',
+    example: '2026-09-08T01:41:12.482Z',
+  })
+  createdAt!: string;
+
+  @ApiProperty({
+    description:
+      '**베팅이 기록된** 트랜잭션 해시 (S15P21A503-205). ⚠️ `claimTxHash`(수령 트랜잭션)와 ' +
+      '다른 값이다.\n\n' +
+      '`null` 은 실패가 아니다 — 아직 체인에 안 실렸거나(`QUEUED`), 안 실릴 것(`REJECTED`)이다.',
+    example:
+      '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    nullable: true,
+  })
+  betTxHash!: string | null;
+
+  @ApiProperty({
+    description:
+      '베팅이 기록된 체인 ID (S15P21A503-205). **줄마다 내려준다** — 화면이 환경변수 하나로 ' +
+      '가정하면 개발 중 체인을 오간 기록이 섞였을 때 탐색기 링크가 틀린 체인을 가리킨다.',
+    example: 31337,
+    nullable: true,
+  })
+  chainId!: number | null;
+
+  @ApiProperty({
+    description:
+      '거절 사유 코드 (S15P21A503-205). `betStatus` 가 `REJECTED` 일 때만 채워진다.\n\n' +
+      '`@app/shared` 의 `REJECT_REASONS` 코드값(`DEADLINE_EXPIRED` 등)이다 — 화면 문구는 ' +
+      '`REJECT_REASON_MESSAGES` 로 만든다. **만료와 온체인 거절이 같은 `REJECTED` 라, ' +
+      '둘을 구분하는 것은 이 값뿐이다.**',
+    example: 'DEADLINE_EXPIRED',
+    nullable: true,
+  })
+  rejectReason!: string | null;
+
+  @ApiProperty({
+    description:
+      '이 베팅이 적중했나 (S15P21A503-205, 완료 기준 ⑤). **`null` 이 세 번째 값이다.**\n\n' +
+      '- `true` / `false` — 정산이 끝났고 판정이 났다\n' +
+      '- `null` — 아직 판정할 것이 없다. 정산 전 · 취소된 경기 · `QUEUED`/`REJECTED`\n\n' +
+      '`false` 는 "틀렸다" 이지 "아직 모른다" 가 아니다. 둘을 같은 값으로 만들면 화면이 ' +
+      '대기 중인 베팅을 미적중으로 그린다.',
+    example: true,
+    nullable: true,
+  })
+  isHit!: boolean | null;
 }
 
 /**
@@ -142,4 +204,32 @@ export class MyClaimsPageDto {
     example: 1,
   })
   totalPages!: number;
+
+  @ApiProperty({
+    description:
+      '적중률 (S15P21A503-205, 완료 기준 ⑤). 소수 4자리. **분모가 0이면 `null` 이다.**\n\n' +
+      '`0` 은 "다 틀렸다" 이고 `null` 은 "아직 판정할 것이 없다" 다 — 신규 회원에게 0% 를 ' +
+      '보여주면 안 된다.\n\n' +
+      '⚠️ **필터·페이지와 무관한 전체 집계다.** `?status=QUEUED` 로 걸러도 이 값은 내 전적 ' +
+      '전체를 가리킨다 — 한 쪽만의 적중률은 의미가 없다.',
+    example: 0.5,
+    nullable: true,
+  })
+  hitRate!: number | null;
+
+  @ApiProperty({
+    description:
+      '적중률의 분모 (S15P21A503-205). 체결됐고 정산까지 끝난 내 베팅 수.\n\n' +
+      '**취소된 경기와 `QUEUED`·`REJECTED` 는 빠진다** — 취소는 없던 일이 됐으므로 맞고 ' +
+      '틀리고가 없고, 나머지 둘은 체인에 들어가지 않았다.',
+    example: 2,
+  })
+  settledBets!: number;
+
+  @ApiProperty({
+    description:
+      '적중률의 분자 (S15P21A503-205). 분모 중 승리 선택지를 고른 건 수.',
+    example: 1,
+  })
+  hitBets!: number;
 }
