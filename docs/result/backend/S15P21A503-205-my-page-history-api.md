@@ -1,14 +1,21 @@
-# [S15P21A503-205] 마이페이지 잔액·이력 조회 API — 결과 (1·2단계)
+# [S15P21A503-205] 마이페이지 잔액·이력 조회 API — 결과
 
 | | |
 |---|---|
 | **티켓** | [S15P21A503-205](https://ssafy.atlassian.net/browse/S15P21A503-205) — `[BE] 마이페이지 잔액·이력 조회 API 구현` |
 | **브랜치** | `feature/S15P21A503-205-my-page-history-api` (`develop` 기준) |
 | **계획서** | [`docs/plan/backend/S15P21A503-205-my-page-history-api.md`](../../plan/backend/S15P21A503-205-my-page-history-api.md) |
-| **결과** | **1단계** `GET /api/v1/me/point-transactions` 신설 · **2단계** `GET /api/v1/me/claims` 의 상태 필터 개방 + 참여 축 필드·적중률 추가 |
+| **결과** | 완료 기준 여섯을 세 단계로 나눠 채웠다. **엔드포인트 3개 신설 + 1개 확장**, 스키마 변경 없음 |
 
-> ⚠️ **이 티켓은 세 단계로 나눠 진행한다. 이 문서는 2단계까지다.**
-> 완료 기준 ②④⑤ 를 채웠고 ③⑥ 은 3단계(응모 슬라이스) 몫이다. 자세한 것은 §5.
+> **세 단계로 나눠 진행했고 커밋도 그렇게 갈랐다.**
+>
+> | 단계 | 완료 기준 | 낸 것 |
+> |---|---|---|
+> | 1 | ② | `GET /me/point-transactions` **신설** |
+> | 2 | ④⑤ | `GET /me/claims` **확장** — 상태 필터 개방 + 참여 축 필드·적중률 |
+> | 3 | ③⑥ | `GET /me/mileage-grants` · `GET /me/entries` **신설** |
+>
+> ① 잔액 2종은 이미 있던 `GET /me`(S15P21A503-172)가 낸다. 손대지 않았다. 남은 위험은 §5.
 
 ---
 
@@ -63,6 +70,26 @@ be/src/modules/claims/
 
 be/src/modules/claims/claims.service.spec.ts      ○ 수정  목 픽스처에 새 칸
 be/test/claim.e2e-spec.ts                         ○ 수정  8개 추가, 1개 교체
+```
+
+**3단계** — 새 모듈 없이 있는 모듈 둘에 하나씩 얹었다.
+
+```
+be/src/modules/users/                             ← ③ 마일리지 적립
+├─ dto/list-my-mileage-grants.query.dto.ts        ★ 신규
+├─ dto/my-mileage-grants.response.dto.ts          ★ 신규
+├─ users.controller.ts                            ○ 수정  GET /me/mileage-grants
+└─ users.service.ts                               ○ 수정  listMyMileageGrants
+
+be/src/modules/raffle-events/                     ← ⑥ 응모 이력
+├─ dto/list-my-entries.query.dto.ts               ★ 신규
+├─ dto/my-entries.response.dto.ts                 ★ 신규
+├─ my-raffle-entries.controller.ts                ★ 신규  GET /me/entries
+├─ raffle-entries.service.ts                      ○ 수정  listMyEntries
+└─ raffle-events.module.ts                        ○ 수정  컨트롤러 등록
+
+be/test/
+└─ my-page-history.e2e-spec.ts                    ★ 신규  12개
 ```
 
 **새 모듈도 새 서비스도 만들지 않았다.** 원장은 이미 `point-transactions` 모듈의 도메인이고, `MyWithdrawalsController` 가 `/me/withdrawals` 로 같은 배치를 하고 있어 컨트롤러 하나를 옆에 얹는 모양이 되었다.
@@ -247,6 +274,52 @@ hitBets      number        분자
 
 ---
 
+## §3-C 3단계 코드 — 마일리지 적립과 응모 이력
+
+### 3-C-1. 새 모듈을 만들지 않았다
+
+계획 초안은 `mileage` 모듈 신설이었다. 실제로는 **있는 모듈 둘에 하나씩 얹었다.**
+
+| 완료 기준 | 어디에 | 왜 |
+|---|---|---|
+| ③ 마일리지 적립 | `users` 모듈 | **`GET /me` 가 내려주는 `mileageBalance` 의 내역**이다. 잔액을 주는 곳과 그 잔액이 어떻게 쌓였는지를 주는 곳이 같으면 화면이 한 자리만 본다 |
+| ⑥ 응모 이력 | `raffle-events` 모듈 | `raffle_entries` 의 주인이다. 투입(`POST /raffle-events/{id}/entries`)이 이미 그 모듈에 있다 |
+
+`mileage_grants` 는 인덱서(`indexer/handlers/mileage.ts`)만 쓰던 표라 HTTP 주인이 없었다. 컨트롤러 하나·조회 하나짜리 모듈을 새로 세우는 것은 이 저장소 규모에서 과하다고 봤다.
+
+> 대신 치르는 값이 있다 — `users` 모듈이 `users` 말고 `mileage_grants` 도 읽게 된다. `depcruise` 의 `no-cross-module-import` 는 **코드 import 만** 막고 테이블 조회는 막지 않아 규칙 위반은 아니다(`claims` 모듈이 자기 테이블 없이 `bets`·`betting_events` 를 읽는 것과 같다).
+
+응모 조회는 컨트롤러를 새로 냈다. 투입 컨트롤러가 `@Controller('raffle-events')` 라 `/me/entries` 를 담을 수 없다 — **투입은 대상 이벤트가 주어, 조회는 내가 주어**라 접두사가 갈린다.
+
+### 3-C-2. 마일리지는 **반쪽만 저장돼 있다**
+
+[ADR-0008](../../adr/0008-mileage-ledger-decision.md)이 차감 원장을 두지 않기로 확정했다. 그래서 두 API 가 각자 한쪽을 맡는다.
+
+| | 저장 형태 | 어느 API |
+|---|---|---|
+| 적립 `+` | `mileage_grants` 에 **금액 스냅샷** (`betId` UNIQUE) | `GET /me/mileage-grants` |
+| 차감 `−` | **원장이 없다** | `GET /me/entries` 가 `quantity × entryPrice` 로 역산 |
+
+**`GET /me/mileage-grants` 의 합은 잔액과 같지 않다.** 쓴 만큼이 빠져 있기 때문이다. 그 사실을 Swagger 설명에 적었다 — 안 적으면 화면이 "합계 = 잔액" 을 가정하고 어긋난 값을 그린다.
+
+🔴 **역산은 `entryPrice` 불변성에 기댄다.** 응모 이벤트가 만들어진 뒤 단가를 고치는 경로가 지금은 없다. 그 경로가 생기면 **지난 응모 줄의 금액이 조용히 달라진다** — 코드가 아니라 데이터가 변하는 종류라 테스트로는 안 잡힌다.
+
+### 3-C-3. 당첨은 3값이다
+
+```
+raffleStatus 가 DRAWN 이 아니다   → isWinner: null   (추첨 전)
+DRAWN + 내 winners 줄 있음        → true
+DRAWN + 없음                      → false
+```
+
+`false` 는 "떨어졌다" 이지 "아직 모른다" 가 아니다 — 둘을 같은 값으로 만들면 화면이 추첨 전 응모를 낙첨으로 그린다. 2단계의 `isHit` 와 같은 규칙이다.
+
+당첨 조인은 **내 줄만** 본다(`winners: { where: { userId } }`). 한 이벤트에서 1인 1당첨이라(`raffle_winners` UNIQUE) 결과는 0개 아니면 1개다. `prizeName` 은 그 등수로 `raffle_prizes` 에서 찾는다.
+
+> **한 이벤트에 응모 줄이 여러 개일 수 있다.** 나눠 넣으면 그때마다 줄이 생긴다. 당첨은 이벤트당 한 번이라 **같은 이벤트의 여러 줄이 같은 `isWinner` 를 갖는다** — 화면이 그것을 중복 당첨으로 읽지 않게 Swagger 에 적었다.
+
+---
+
 ## §4 검증 결과
 
 ### 4-1. e2e 20개 — 실제 DB 로 돌렸다
@@ -296,14 +369,35 @@ pnpm --filter be test:e2e -- claim
 
 유닛 스펙(`claims.service.spec.ts`)은 목 픽스처에 새 칸(`status`·`createdAt`·`txHash`·`chainId`·`failReason`)을 더하는 것으로 끝났다. 판정 로직을 목으로 확인할 수 없어 **적중률·`isHit` 검증은 전부 e2e 에 뒀다.**
 
+### 4-1-C. 3단계 — e2e 12개
+
+```
+pnpm --filter be test:e2e -- my-page-history
+→ Tests: 12 passed, 12 total
+```
+
+| 무엇 | 어떻게 |
+|---|---|
+| 인증 | 두 경로 모두 토큰 없이 → 401 |
+| 소유권 | **남의 적립·응모를 같은 이벤트에 넣고** 내 것만 오는지 |
+| ③ 적립 목록 | 최신순 + `eventTitle` 이 베팅→경기 조인으로 붙는지 |
+| ⑥ **역산** | `quantity=3`, `entryPrice=100` → `mileageSpent: "300"` |
+| ⑥ 당첨 | `DRAWN` + 내 1등 → `isWinner: true`, `prizeName: '두산 베어스 유니폼'`(rank 2 를 집으면 걸린다) |
+| ⑥ **추첨 전** | `OPEN` → `isWinner` 가 **`null`**(`false` 아님), `prizeName` 도 `null` |
+| ⑥ 낙첨 | 당첨 줄을 지우고 → `false` + `prizeName: null`. **당첨 조인이 내 줄만 보는지**가 여기서 갈린다 |
+| 페이지 경계 | 양쪽 다 `size=1` 분할, `size=101`·`page=0` → 400 |
+| **두 목록의 관계** | 적립 합 − 응모로 나간 합 을 두 API 응답으로 계산해 확인 |
+
+마지막 항목이 3단계의 요점이다. 마일리지 차감 원장이 없어서(§3-C-2) **그 관계를 코드가 아니라 두 API 의 응답으로** 확인한다.
+
 ### 4-2. 회귀·경계·품질
 
 ```
 pnpm --filter be test          → Tests: 703 passed, 703 total   (유닛 전체)
-pnpm --filter be test:e2e      → Tests: 525 passed, 29 skipped, 6 todo, 560 total
-                                  Suites: 30 passed, 3 skipped
+pnpm --filter be test:e2e      → Tests: 537 passed, 29 skipped, 6 todo, 572 total
+                                  Suites: 31 passed, 3 skipped
 
-pnpm depcruise   → ✔ no dependency violations found (242 modules, 979 dependencies cruised)
+pnpm depcruise   → ✔ no dependency violations found (247 modules, 1007 dependencies cruised)
 pnpm typecheck   → be · fe · contracts · packages/shared 전부 Done
 pnpm lint        → Done
 ```
@@ -317,18 +411,20 @@ pnpm lint        → Done
 
 ## §5 아직 안 끝난 것 · 남은 위험
 
-### 5-1. 완료 기준 여섯 중 넷이 끝났다
+### 5-1. 완료 기준 여섯을 다 채웠다
 
 | 완료 기준 | 상태 |
 |---|---|
 | ① 잔액 2종 | ✅ 이미 있었다 (`GET /me`, S15P21A503-172). 손대지 않았다 |
 | ② 충전·인출 내역 | ✅ **1단계** — `GET /me/point-transactions` |
-| ④ 배팅 이력 + 트랜잭션 식별자 | ✅ **2단계** — `GET /me/claims` 상태 필터 개방 + `betTxHash`·`chainId`·`createdAt` |
+| ④ 배팅 이력 + 트랜잭션 식별자 | ✅ **2단계** — 상태 필터 개방 + `betTxHash`·`chainId`·`createdAt` |
 | ⑤ 적중률 | ✅ **2단계** — 행 `isHit` + 봉투 `hitRate`·`settledBets`·`hitBets` |
-| ③ 마일리지 적립 내역 | ⬜ **3단계** — `GET /me/mileage-grants` |
-| ⑥ 응모 이력·당첨 | ⬜ **3단계** — `GET /me/entries` |
+| ③ 마일리지 적립 내역 | ✅ **3단계** — `GET /me/mileage-grants` |
+| ⑥ 응모 이력·당첨 | ✅ **3단계** — `GET /me/entries` |
 
-3단계 계약은 계획서 §4-4 에 고정해 두었다. **티켓은 하나로 가고 단계별로 커밋만 나눈다.** 응모 슬라이스(3.x)가 진행되는 시점에 맞춰 붙인다.
+완료 기준의 *"트랜잭션 식별자를 포함하고 적중률은 집계로 파생하며, 응모 이력 조회 경로를 함께 제공한다"* 를 그대로 따랐다 — 적중률은 컬럼으로 저장하지 않고 물어볼 때마다 센다.
+
+**스키마를 바꾸지 않았다. 마이그레이션이 없다.** 네 응답이 전부 기존 컬럼과 조인으로 나온다.
 
 ### 5-1-B. `api_convention` §1 표를 함께 고쳤다
 
@@ -340,7 +436,7 @@ pnpm lint        → Done
 
 > **컨벤션 문서 수정은 팀 합의 사항이다.** 이 MR 리뷰에서 확인받는다 — 반대가 있으면 경로를 `GET /me/bets` 로 새로 내는 쪽으로 되돌릴 수 있고, 그때 드는 비용은 §3-B-1 표에 적어 두었다.
 
-### 5-2. 🔴 **서버만 먼저 배포하면 인출 줄이 두 번 보인다** — FE 수정과 함께 나가야 한다
+### 5-2. 서버만 배포하면 인출 줄이 두 번 보였다 — **이 티켓에서 함께 고쳤다**
 
 프론트의 `MY_POINT_TRANSACTIONS` 상수가 이미 이 경로다. 그래서 **404 는 서버 배포만으로
 사라진다.** 문제는 그다음이다.
@@ -371,13 +467,34 @@ if (query.direction !== 'CHARGE') sources.push(fetchAllWithdrawals(signal))  // 
 **404 하나가 사라지고 중복 하나가 생긴다.** 오류 카드보다 나쁠 수 있다 — 틀린 것을 조용히
 보여주기 때문이다.
 
-**서버 쪽에서 막을 방법이 없다.** "미지정 = 전체" 는 프론트 요청 문서가 정한 계약이고,
-아래 2번을 하고 나면 반드시 필요한 동작이다. 해결은 FE 쪽이고 둘 다 작다.
+**서버 쪽에서 막을 방법이 없었다.** 두 경우가 **바이트 단위로 같은 요청**이기 때문이다 —
+`WalletHistory` 는 사용자의 `direction` 선택을 서버로 넘기지 않고, `fetchHistoryPage` 가
+소스를 고르고 `matches()` 가 로컬에서 거른다. 그래서 `fetchAllCharges` 는 "전체" 든 "충전" 이든
+`{ page, size }` 만 보낸다. 서버가 구분할 근거가 요청에 없다.
 
-1. `fetchAllCharges` 에 `direction: 'CHARGE'` 한 칸 추가 — 임시 병합 코드를 둔 채 중복만 막는다
-2. `historySource.ts` 를 지우고 `chargeAdapter.getCharges` 한 번으로 되돌린다 — 원래 예정된 작업
+기본값을 `CHARGE` 로 뒤집는 것이 유일한 서버 쪽 수단인데 **해결이 아니라 미루기**다.
 
-> **FE 담당자에게 알리고 배포 순서를 맞춰야 한다.** 이 티켓은 FE 를 고치지 않는다.
+| 시점 | 미지정 = 전체 (채택) | 미지정 = CHARGE |
+|---|---|---|
+| 지금 (`historySource.ts` 있음) | 인출 중복 | 정상 |
+| 나중 (그 파일 삭제 후) | 정상 | 🔴 **전체 필터에서 인출이 사라진다** |
+
+나중 쪽이 더 나쁘다 — 중복은 눈에 보이지만 **누락은 안 보인다.** 그리고 프론트 요청 문서가
+*"`direction` — 미지정이면 전체"* 라고 명시했다.
+
+#### 그래서 프론트 한 줄을 이 티켓에서 함께 고쳤다
+
+```ts
+// fe/src/features/point-charge/lib/historySource.ts — fetchAllCharges
+chargeAdapter.getCharges({ page, size: FETCH_SIZE, direction: 'CHARGE' }, signal)
+```
+
+**FE 담당자(임지영)의 허락을 받고 고쳤다.** 다른 파트 영역이라 범위를 이 한 줄로 한정했다 —
+`historySource.ts` 를 지우는 원래 작업(300건 상한·N+1 요청·서버 페이지네이션 복구)은
+**여전히 FE 몫이고 이 티켓에서 하지 않는다.** 그 파일이 사라질 때 이 조건도 함께 사라진다.
+
+> 왜 그 조건이 필요한지를 함수 주석에 적어 두었다. 안 적으면 나중에 "미지정 = 전체인데 왜
+> 방향을 굳이 주지" 하고 지우게 된다.
 
 ### 5-3. 검색 동작이 미묘하게 달라진다
 
@@ -385,13 +502,20 @@ if (query.direction !== 'CHARGE') sources.push(fetchAllWithdrawals(signal))  // 
 
 Swagger 에 적어 두었지만 **프론트 담당자에게 직접 알리는 편이 안전하다.** 시연에서 문제가 되면 raw SQL 로 부분 일치를 구현하는 것이 후속 선택지다.
 
-### 5-4. 2단계가 프론트에 요구하는 것 — **없다**
+### 5-4. 2·3단계가 프론트에 요구하는 것 — **없다**
 
 경로도 응답 필드 이름도 프론트가 요청한 그대로다. 파서가 필수로 검사하는 칸(`claimStatus` 포함)을 전부 유지했고, 더한 칸은 무시된다. 즉 **FE 를 한 줄도 고치지 않은 채 참여 내역 화면이 낫는다.**
 
 다만 프론트가 아직 요청 문서에 적어 둔 `totalPool`·`winnerPool`·`rake`(정산 산정 근거, S15P21A503-344)는 **이 티켓 범위가 아니다.** 프론트가 optional 로 파싱하므로 없어도 깨지지 않는다.
 
-### 5-5. 실행하지 못한 검증
+### 5-5. 🔴 `entryPrice` 불변성에 기댄 값이 하나 있다
 
-- **실제 화면 연동을 확인하지 못했다.** 브라우저에서 본 것이 없다. e2e 가 계약을 고정하고 있지만, 프론트 파서가 실제 응답을 통과시키는지는 화면을 띄워야 확인된다 — 3단계까지 끝낸 뒤 한 번에 보기로 했다
+`GET /me/entries` 의 `mileageSpent` 는 저장된 값이 아니라 `quantity × entryPrice` 역산이다(§3-C-2). 지금은 응모 이벤트가 만들어진 뒤 단가를 고치는 경로가 없어 성립한다.
+
+**그 경로가 생기면 지난 응모 줄의 금액이 조용히 달라진다.** 코드가 아니라 데이터가 변하는 종류라 테스트로는 안 잡힌다. 단가 수정 기능을 논의하게 되면 ADR-0008 과 이 문단을 함께 봐야 한다.
+
+### 5-6. 실행하지 못한 검증
+
+- **실제 화면 연동을 확인하지 못했다.** 브라우저에서 본 것이 없다. e2e 가 계약을 고정하고 있지만, 프론트 파서가 실제 응답을 통과시키는지는 화면을 띄워야 확인된다. **§5-2 의 배포 순서 조율과 함께 FE 담당자와 한 번에 볼 일이다**
+- **3단계 두 경로에는 아직 소비 화면이 없다.** `GET /me/mileage-grants` 와 `GET /me/entries` 는 응모 슬라이스(3.x)가 진행되면서 붙는다. 화면의 `마일리지` 축은 지금 "준비 중" 을 띄운다
 - **적중률의 성능을 실측하지 않았다.** 정산된 베팅을 다 뽑아 JS 로 세는 구조라(§3-B-4) 건수가 늘면 비용이 는다. 시연 규모에서는 수십 건이라 문제가 없지만, **목록이 커지면 집계를 따로 떼야 한다**
