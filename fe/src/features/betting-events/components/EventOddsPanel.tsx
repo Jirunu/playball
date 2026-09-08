@@ -5,11 +5,15 @@ import {
   hasAnyPool,
   type OddsDisplay,
 } from '@/features/betting-events/lib/odds'
-import type { BettingEventDetailOption } from '@/features/betting-events/model/types'
+import type {
+  BettingEventDetailOption,
+  BettingEventStatus,
+} from '@/features/betting-events/model/types'
 
 type EventOddsPanelProps = {
   options: BettingEventDetailOption[]
   totalPool: string
+  status: BettingEventStatus
 }
 
 /** 값을 읽을 수 없을 때. 목록 카드가 잘못된 시각에 쓰는 문구와 같다. */
@@ -23,6 +27,22 @@ function oddsText(odds: OddsDisplay): string {
   return odds.kind === 'unavailable' ? UNAVAILABLE : UNREADABLE
 }
 
+function oddsPresentation(status: BettingEventStatus) {
+  if (status === 'SETTLED') {
+    return {
+      label: '확정 배당',
+      description: '정산 결과가 반영된 확정 배당입니다.',
+      className: 'bg-success-bg text-success',
+    }
+  }
+
+  return {
+    label: '예상 배당',
+    description: '현재 참여 현황 기준 예상값이며 정산 전까지 변동될 수 있습니다.',
+    className: 'bg-info-bg text-info',
+  }
+}
+
 /**
  * 상세 화면의 선택지 칸. 선택지마다 풀·풀 지분·현재 풀 기준 배당률을 함께 그린다.
  *
@@ -34,14 +54,22 @@ function oddsText(odds: OddsDisplay): string {
  * 빠져서 최대치가 `0.95배` 이고, `1.0배` 는 "건 만큼은 돌려받는다" 로 읽히는 거짓 정보다.
  * 지분도 실제로는 "0 대 0" 이지 "반반" 이 아니다. 빈 막대로 어느 쪽도 유리해 보이지 않게 한다.
  */
-export default function EventOddsPanel({ options, totalPool }: EventOddsPanelProps) {
+export default function EventOddsPanel({ options, totalPool, status }: EventOddsPanelProps) {
   const empty = !hasAnyPool(totalPool)
+  const presentation = oddsPresentation(status)
 
   return (
     <section aria-labelledby="event-options-heading" className="mt-6">
       <h2 id="event-options-heading" className="text-h3">
         선택지
       </h2>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <span className={`rounded-full px-3 py-1 text-body-sm font-medium ${presentation.className}`}>
+          {presentation.label}
+        </span>
+        <p className="text-body-sm text-n-400">{presentation.description}</p>
+      </div>
 
       {empty && (
         <p className="mt-3 text-body-sm text-n-400">
