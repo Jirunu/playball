@@ -286,6 +286,12 @@ export function parseMyBetResponse(value: unknown): MyBetResponse {
       value.claimTxHash,
       '내 참가 내역의 수령 트랜잭션 형식이 올바르지 않습니다.',
     ),
+    /*
+      🔴 **여기만 던지지 않는다.** 서버가 아직 주지 않는 필드라(S15P21A503-338 요청 중)
+      다른 칸처럼 엄격하게 보면 목록이 통째로 안 뜬다. 값이 없거나 모양이 다르면 `null` 로
+      떨어뜨려 그 칸만 사라지게 한다. 필드가 나오면 다른 칸과 같은 검사로 올린다.
+    */
+    mileageAmount: typeof value.mileageAmount === 'string' ? value.mileageAmount : null,
   }
 }
 
@@ -319,6 +325,7 @@ export function mapMyBet(value: MyBetResponse): MyBet {
     claimStatus: value.claimStatus,
     claimedAt: value.claimedAt,
     claimTxHash: value.claimTxHash,
+    mileageAmount: value.mileageAmount,
   }
 }
 

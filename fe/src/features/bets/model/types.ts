@@ -176,6 +176,13 @@ export type MyBetResponse = {
   claimStatus: ClaimStatus | null
   claimedAt: string | null
   claimTxHash: string | null
+  /**
+   * 이 베팅으로 적립된 마일리지 (S15P21A503-338).
+   *
+   * ⚠️ **아직 서버가 주지 않는 필드다.** `GET /me/claims` 항목에 추가를 요청해 둔 상태이고
+   * (`fe/docs/api/my-bets-mileage.md`), 목업만 값을 낸다. 없으면 `null` 이다.
+   */
+  mileageAmount: string | null
 }
 
 /** 내 베팅 목록 API의 페이지 응답. 항목은 파싱된 API 응답 타입이다. */
@@ -235,6 +242,14 @@ export type MyBet = {
   claimedAt: string | null
   /** 수령 트랜잭션 해시. */
   claimTxHash: string | null
+  /**
+   * 이 베팅으로 적립된 마일리지. 정수 문자열을 유지한다.
+   *
+   * **`null` 은 적립이 없었다는 뜻이다** — 적중자 0명이거나 경기가 취소된 경우다
+   * (S15P21A503-291: 원금이 전액 환불되어 실제 지출이 0이라 적립하지 않는다).
+   * 화면은 `null` 일 때 칸을 그리지 않는다. `0 M` 로 쓰면 "적립됐는데 0" 으로 읽힌다.
+   */
+  mileageAmount: string | null
 }
 
 /** `page` 는 1부터. `status` 를 생략하면 전체다. */

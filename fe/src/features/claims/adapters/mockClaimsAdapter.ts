@@ -81,6 +81,8 @@ const MOCK_TX_HASH = `0x${'c'.repeat(64)}`
  */
 const REFUND_EVENT_ID = '52'
 const NOTHING_EVENT_ID = '53'
+/** 미적중(적중자는 있는데 내가 틀림). 목록 목업이 경기 32 를 그렇게 둔다 — 상태를 맞춘다. */
+const NO_PAYOUT_EVENT_ID = '32'
 const CLAIMED_EVENT_ID = '40'
 const CLAIMING_EVENT_ID = '39'
 const STUCK_EVENT_ID = '35'
@@ -141,7 +143,7 @@ function seedRow(eventId: string): MockRow {
     pollsLeft: 0,
   }
 
-  if (eventId === NOTHING_EVENT_ID) {
+  if (eventId === NOTHING_EVENT_ID || eventId === NO_PAYOUT_EVENT_ID) {
     // 🔴 "0" 이다. null 이 아니다 — 정산은 끝났고 받을 것이 없다는 뜻이다.
     return { ...base, payoutAmount: '0', status: 'NOTHING_TO_CLAIM', claimedAt: null, claimTxHash: null }
   }
