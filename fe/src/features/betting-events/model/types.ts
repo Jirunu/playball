@@ -54,12 +54,29 @@ export type SettleBettingEventResponse = {
   nonce: string
 }
 
+export type CancelBettingEventRequest = {
+  eventId: string
+}
+
+export type CancelBettingEventResponse = {
+  chainId: number
+  txHash: string
+  nonce: string
+}
+
 /** 서버 status가 CLOSED일 때만 결과 확정 요청을 허용한다. closeTime으로 재계산하지 않는다. */
 export function canSettleBettingEvent(event: Pick<BettingEvent, 'status'>): boolean {
   return event.status === 'CLOSED'
 }
 
 export const SETTLEMENT_BLOCKED_MESSAGE = '마감된 이벤트만 결과를 확정할 수 있습니다.'
+
+/** 서버 status가 OPEN 또는 CLOSED일 때 취소 요청을 허용한다. */
+export function canCancelBettingEvent(event: Pick<BettingEvent, 'status'>): boolean {
+  return event.status === 'OPEN' || event.status === 'CLOSED'
+}
+
+export const CANCELLATION_BLOCKED_MESSAGE = '이미 종료된 이벤트는 취소할 수 없습니다.'
 
 /**
  * 선택지.

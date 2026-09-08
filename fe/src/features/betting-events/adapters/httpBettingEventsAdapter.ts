@@ -1,4 +1,5 @@
 import {
+  cancelBettingEvent,
   createBettingEvent,
   getAdminBettingEvents,
   getStalePendingBettingEvents,
@@ -13,6 +14,8 @@ import type {
   StalePendingEvent,
   SettleBettingEventRequest,
   SettleBettingEventResponse,
+  CancelBettingEventRequest,
+  CancelBettingEventResponse,
 } from '@/features/betting-events/model/types'
 
 export class HttpBettingEventsAdapter implements BettingEventsAdapter {
@@ -30,5 +33,9 @@ export class HttpBettingEventsAdapter implements BettingEventsAdapter {
 
   settle(request: SettleBettingEventRequest): Promise<SettleBettingEventResponse> {
     return settleBettingEvent(request)
+  }
+
+  cancel(request: CancelBettingEventRequest): Promise<CancelBettingEventResponse> {
+    return cancelBettingEvent(request)
   }
 }
