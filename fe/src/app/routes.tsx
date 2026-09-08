@@ -15,6 +15,7 @@ import {
   PublicEventDetail,
 } from '@/features/betting-events'
 import { MyBetsPage, PlaceBetPage } from '@/features/bets'
+import { ClaimPage } from '@/features/claims'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
 
@@ -48,6 +49,15 @@ export default function AppRoutes() {
         element={
           <AuthRouteGuard>
             <MyBetsPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/* 수령도 서명이 필요하다. 베팅과 같은 가드를 씌운다. */}
+      <Route
+        path={ROUTE_PATHS.claim}
+        element={
+          <AuthRouteGuard>
+            <ClaimPage />
           </AuthRouteGuard>
         }
       />
