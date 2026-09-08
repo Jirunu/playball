@@ -14,6 +14,10 @@ import type {
   SettleBettingEventRequest,
   SettleBettingEventResponse,
 } from '@/features/betting-events/model/types'
+import {
+  canSettleBettingEvent,
+  SETTLEMENT_BLOCKED_MESSAGE,
+} from '@/features/betting-events/model/types'
 
 // 실제 응답 모양을 그대로 흉내 낸다.
 //
@@ -232,8 +236,8 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     if (event === undefined) {
       throw new ApiError('NOT_FOUND', 404, '확정할 이벤트를 찾을 수 없습니다.')
     }
-    if (event.status !== 'CLOSED') {
-      throw new ApiError('INVALID_REQUEST', 400, '마감된 이벤트만 확정할 수 있습니다.')
+    if (!canSettleBettingEvent(event)) {
+      throw new ApiError('INVALID_REQUEST', 400, SETTLEMENT_BLOCKED_MESSAGE)
     }
     if (!event.options.some((option) => option.optionIndex === request.optionIndex)) {
       throw new ApiError('INVALID_REQUEST', 400, '이벤트에 속한 선택지를 골라 주세요.')

@@ -2,7 +2,12 @@ import { useRef, useState } from 'react'
 
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
-import type { BettingEvent, SettleBettingEventResponse } from '@/features/betting-events/model/types'
+import {
+  canSettleBettingEvent,
+  SETTLEMENT_BLOCKED_MESSAGE,
+  type BettingEvent,
+  type SettleBettingEventResponse,
+} from '@/features/betting-events/model/types'
 
 type AdminBettingEventCardProps = {
   event: BettingEvent
@@ -17,7 +22,7 @@ export default function AdminBettingEventCard({ event }: AdminBettingEventCardPr
   const [error, setError] = useState<string | null>(null)
   const submitLockRef = useRef(false)
 
-  if (event.status !== 'CLOSED') return <BettingEventCard event={event} />
+  if (!canSettleBettingEvent(event)) return <BettingEventCard event={event} />
 
   const selectedOption = event.options.find(
     (option) => option.optionIndex === selectedOptionIndex,
@@ -25,6 +30,10 @@ export default function AdminBettingEventCard({ event }: AdminBettingEventCardPr
 
   const handleConfirm = async () => {
     if (selectedOptionIndex === null || submitLockRef.current) return
+    if (!canSettleBettingEvent(event)) {
+      setError(SETTLEMENT_BLOCKED_MESSAGE)
+      return
+    }
 
     submitLockRef.current = true
     setIsSubmitting(true)
