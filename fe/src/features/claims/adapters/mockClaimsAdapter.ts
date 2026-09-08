@@ -58,28 +58,36 @@ const MOCK_TX_HASH = `0x${'c'.repeat(64)}`
  * 오지 않았는데 왔다고 말하면 안 되는** 흐름이라, 그 분기들이 한 번도 확인되지 않은 채
  * 배포되는 것이 더 위험하다 (인출 목업이 금액 끝자리로 같은 일을 한다).
  *
- * 아래 `eventId` 는 `mockBetsAdapter` 의 내 참가 내역 씨앗과 짝을 이룬다 — 목록에서 눌러
- * 들어올 수 있어야 재현이 의미가 있다.
+ * 아래 `eventId` 는 `mockBetsAdapter` 의 내 참가 내역 씨앗(S15P21A503-343 이 확장했다)과 짝을
+ * 이룬다 — 목록의 배지와 들어간 화면이 어긋나면 목업으로 확인하는 의미가 없다.
  *
- * | eventId | 무엇이 일어나나 |
- * |---|---|
- * | `56` | 정상. 수령 → 두 번째 조회에서 `CLAIMED` |
- * | `40` | 이미 `CLAIMED` (버튼 없음) |
- * | `39` | `NOTHING_TO_CLAIM` — 미적중 |
- * | `38` | 이미 `CLAIMING` — 들어가자마자 폴링 |
- * | `37` | 접수 409 `CLAIM_ALREADY_CLAIMED` |
- * | `36` | 접수 409 `CLAIM_CHAIN_REJECTED` (되돌아갔다 — 재시도 가능) |
- * | `35` | 접수 502 `CHAIN_SEND_FAILED` — **결과를 알 수 없는 경로** |
- * | `34` | 접수 성공 후 `CLAIMING` 에서 안 변함 → 폴링 상한(60초) 확인 |
- * | `33` | 발급 409 `CLAIM_NOT_SETTLED` — 목록은 수령 가능이라 했는데 서버가 아니라는 경우 |
- * | `32` | 발급 422 `CLAIM_NOTHING_TO_CLAIM` |
- * | 그 밖 | `PENDING_SETTLEMENT` (정산 전) |
+ * | eventId | 목록 | 무엇이 일어나나 |
+ * |---|---|---|
+ * | `56` | 수령 가능 | 정상. 수령 → 두 번째 조회에서 `CLAIMED` |
+ * | `52` | 수령 가능 | **취소 환불** — 원금이 그대로 돌아온다 |
+ * | `53` | 받을 것 없음 | `NOTHING_TO_CLAIM` — 적중자 0명 |
+ * | `40` | 수령 가능 | 접수 409 `CLAIM_ALREADY_CLAIMED` |
+ * | `39` | 수령 가능 | 접수 409 `CLAIM_CHAIN_REJECTED` (되돌아갔다 — 재시도 가능) |
+ * | `38` | 수령 가능 | 접수 502 `CHAIN_SEND_FAILED` — **결과를 알 수 없는 경로** |
+ * | `37` | 수령 가능 | 접수 성공 후 `CLAIMING` 에서 안 변함 → 폴링 상한(60초) 확인 |
+ * | `36` | 수령 가능 | 발급 409 `CLAIM_NOT_SETTLED` — 목록과 서버 판단이 어긋난 경우 |
+ * | `35` | 수령 가능 | 발급 422 `CLAIM_NOTHING_TO_CLAIM` |
+ * | `34` | 수령 가능 | 들어가 보니 이미 `CLAIMED` (다른 탭에서 받은 경우) |
+ * | `33` | 수령 가능 | 들어가 보니 이미 `CLAIMING` — 곧바로 폴링 |
+ * | `32`~`26` | 수령 가능 | 정상 |
+ * | 그 밖 | — | `PENDING_SETTLEMENT` (정산 전). URL 로 직접 들어가야 볼 수 있다 |
  */
-const CLAIMABLE_EVENT_IDS = ['56', '37', '36', '35', '34', '33', '32'] as const
-const CLAIMED_EVENT_ID = '40'
-const NOTHING_EVENT_ID = '39'
-const CLAIMING_EVENT_ID = '38'
-const STUCK_EVENT_ID = '34'
+const REFUND_EVENT_ID = '52'
+const NOTHING_EVENT_ID = '53'
+const CLAIMED_EVENT_ID = '34'
+const CLAIMING_EVENT_ID = '33'
+const STUCK_EVENT_ID = '37'
+
+/** 목록이 `CLAIMABLE` 로 표시하는 번호. 그 밖은 정산 전으로 둔다. */
+function isClaimableId(eventId: string): boolean {
+  const asNumber = Number(eventId)
+  return eventId === '56' || (Number.isInteger(asNumber) && asNumber >= 26 && asNumber <= 40)
+}
 
 /** 확정된 베팅이 없어 수령 자체가 성립하지 않는 경기. 서버도 404 를 준다. */
 const NOT_CLAIMABLE_EVENT_IDS = ['57', '55', '54']
@@ -97,18 +105,31 @@ type MockRow = {
   pollsLeft: number
 }
 
-function titleOf(eventId: string): string {
-  if (eventId === '56') return '삼성 라이온즈 vs KIA 타이거즈'
-  return `지난 경기 #${eventId}`
+/** 목록 목업(`mockBetsAdapter`)이 쓰는 제목·선택지와 맞춘다. */
+function describeEvent(eventId: string): { eventTitle: string; optionLabel: string } {
+  if (eventId === '56') {
+    return { eventTitle: '삼성 라이온즈 vs KIA 타이거즈', optionLabel: 'KIA 타이거즈 승' }
+  }
+  if (eventId === NOTHING_EVENT_ID) {
+    return { eventTitle: '키움 히어로즈 vs SSG 랜더스', optionLabel: '키움 히어로즈 승' }
+  }
+  if (eventId === REFUND_EVENT_ID) {
+    return { eventTitle: '한화 이글스 vs 두산 베어스', optionLabel: '두산 베어스 승' }
+  }
+  return { eventTitle: `지난 경기 #${eventId}`, optionLabel: '홈 팀 승' }
 }
 
 function seedRow(eventId: string): MockRow {
-  const base = {
-    eventTitle: titleOf(eventId),
-    optionIndex: 1,
-    optionLabel: eventId === '56' ? 'KIA 타이거즈 승' : '홈 팀 승',
-    amount: '1000',
-    pollsLeft: 0,
+  const base = { ...describeEvent(eventId), optionIndex: 1, amount: '1000', pollsLeft: 0 }
+
+  if (eventId === NOTHING_EVENT_ID) {
+    // 🔴 "0" 이다. null 이 아니다 — 정산은 끝났고 받을 것이 없다는 뜻이다.
+    return { ...base, payoutAmount: '0', status: 'NOTHING_TO_CLAIM', claimedAt: null, claimTxHash: null }
+  }
+
+  if (eventId === REFUND_EVENT_ID) {
+    // 취소 환불. 배당이 아니라 **원금**이라 목록 목업과 같은 2000 을 쓴다.
+    return { ...base, payoutAmount: '2000', status: 'CLAIMABLE', claimedAt: null, claimTxHash: null }
   }
 
   if (eventId === CLAIMED_EVENT_ID) {
@@ -121,15 +142,10 @@ function seedRow(eventId: string): MockRow {
     }
   }
 
-  if (eventId === NOTHING_EVENT_ID) {
-    // 🔴 "0" 이다. null 이 아니다 — 정산은 끝났고 받을 것이 없다는 뜻이다.
-    return { ...base, payoutAmount: '0', status: 'NOTHING_TO_CLAIM', claimedAt: null, claimTxHash: null }
-  }
-
   if (eventId === CLAIMING_EVENT_ID) {
     return {
       ...base,
-      payoutAmount: '1800',
+      payoutAmount: '2375',
       status: 'CLAIMING',
       claimedAt: null,
       claimTxHash: MOCK_TX_HASH,
@@ -137,7 +153,7 @@ function seedRow(eventId: string): MockRow {
     }
   }
 
-  if ((CLAIMABLE_EVENT_IDS as readonly string[]).includes(eventId)) {
+  if (isClaimableId(eventId)) {
     return { ...base, payoutAmount: '2375', status: 'CLAIMABLE', claimedAt: null, claimTxHash: null }
   }
 
@@ -166,10 +182,10 @@ export class MockClaimsAdapter implements ClaimsAdapter {
     const row = this.rowOf(request.eventId)
 
     // 발급 단계의 검사는 실서버에도 있다 — 헛서명을 막는 빠른 실패다.
-    if (request.eventId === '33' || row.status === 'PENDING_SETTLEMENT') {
+    if (request.eventId === '36' || row.status === 'PENDING_SETTLEMENT') {
       throw new ApiError('CLAIM_NOT_SETTLED', 409, '아직 결과가 확정되지 않았습니다.')
     }
-    if (request.eventId === '32' || row.status === 'NOTHING_TO_CLAIM') {
+    if (request.eventId === '35' || row.status === 'NOTHING_TO_CLAIM') {
       throw new ApiError('CLAIM_NOTHING_TO_CLAIM', 422, '수령할 금액이 없습니다.')
     }
     if (row.status === 'CLAIMED') {
@@ -216,11 +232,11 @@ export class MockClaimsAdapter implements ClaimsAdapter {
     const row = this.rowOf(request.eventId)
 
     switch (request.eventId) {
-      case '37':
+      case '40':
         throw new ApiError('CLAIM_ALREADY_CLAIMED', 409, '이미 수령한 건입니다.')
-      case '36':
+      case '39':
         throw new ApiError('CLAIM_CHAIN_REJECTED', 409, '체인이 수령 요청을 되돌렸습니다.')
-      case '35':
+      case '38':
         throw new ApiError('CHAIN_SEND_FAILED', 502, '체인에 요청을 보내지 못했습니다.')
       default:
         break
@@ -255,7 +271,13 @@ export class MockClaimsAdapter implements ClaimsAdapter {
       eventId,
       eventTitle: row.eventTitle,
       // 수령은 정산·취소된 경기에서만 성립한다. 목업도 그 상태로 둔다.
-      eventStatus: row.status === 'PENDING_SETTLEMENT' ? 'CLOSED' : 'SETTLED',
+      // 환불 건만 CANCELLED 다 — 화면이 "배당" 과 "환불 원금" 을 이 값으로 가른다.
+      eventStatus:
+        eventId === REFUND_EVENT_ID
+          ? 'CANCELLED'
+          : row.status === 'PENDING_SETTLEMENT'
+            ? 'CLOSED'
+            : 'SETTLED',
       optionIndex: row.optionIndex,
       optionLabel: row.optionLabel,
       amount: row.amount,
