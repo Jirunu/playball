@@ -5,6 +5,10 @@ import {
   parseStalePendingEvents,
 } from '@/features/betting-events/api/adminBettingEventsApi'
 import type { BettingEventsAdapter } from '@/features/betting-events/adapters/bettingEventsAdapter'
+import {
+  MOCK_CANCELLED_EVENT_ID,
+  MOCK_PAST_EVENTS,
+} from '@/features/betting-events/adapters/mockEventSeeds'
 import type {
   CreateBettingEventRequest,
   CreateBettingEventResponse,
@@ -125,7 +129,45 @@ const MOCK_EVENTS: BettingEvent[] = [
     maxBet: '10000',
     createdAt: '2026-08-08T13:00:00+09:00',
   },
+  ...pastEvents(),
 ]
+
+/**
+ * 지난 경기 (S15P21A503-384).
+ *
+ * **내 참가 내역 목업이 참조하는 경기를 여기서 실재하게 만든다.** 전에는 참가 내역이 목록에
+ * 없는 번호를 쓰고 있어서, 그 행의 제목을 누르면 `이벤트를 찾을 수 없습니다` 가 떴다
+ * (21행 중 16행). 목업 두 개가 서로 다른 세계를 들고 있었던 것이다.
+ *
+ * **경기 하나가 확인할 경우 하나**다. 같은 것을 두 번 보여주는 줄은 두지 않는다 —
+ * 어느 번호가 무엇을 재현하는지는 `mockBetsAdapter`·`mockClaimsAdapter` 의 표에 있다.
+ * 여기서는 전부 종료된 경기라 참가 버튼이 없고, 목록 아래쪽에 쌓인다.
+ */
+function pastEvents(): BettingEvent[] {
+  // 씨앗은 mockEventSeeds 하나뿐이다 — 참가 내역·수령 목업이 같은 표를 본다.
+  return MOCK_PAST_EVENTS.map(({ id, home, away }, index) => {
+    const day = 20 - index
+
+    return {
+      id,
+      title: `${home} vs ${away}`,
+      description: null,
+      aiSummary: null,
+      category: 'KBO',
+      options: [
+        { optionIndex: 0, label: `${home} 승` },
+        { optionIndex: 1, label: `${away} 승` },
+      ],
+      status: id === MOCK_CANCELLED_EVENT_ID ? 'CANCELLED' : 'SETTLED',
+      displayClosesAt: `2026-08-${String(day).padStart(2, '0')}T17:59:00+09:00`,
+      closesAt: `2026-08-${String(day).padStart(2, '0')}T18:00:00+09:00`,
+      startsAt: `2026-08-${String(day).padStart(2, '0')}T18:30:00+09:00`,
+      minBet: '100',
+      maxBet: '10000',
+      createdAt: `2026-08-${String(day - 5).padStart(2, '0')}T10:00:00+09:00`,
+    }
+  })
+}
 
 /**
  * 짝 없이 남은 대기 줄 목업.

@@ -7,6 +7,8 @@ export { default as AdminBettingEventCard } from './components/AdminBettingEvent
 export { default as BettingEventCard } from './components/BettingEventCard'
 // 상세 조회는 베팅 화면(S15P21A503-332)이 쓴다. 다른 feature 가 부르는 유일한 경계다.
 export { publicBettingEventsAdapter } from './adapters/publicBettingEventsAdapter'
+// 목업들이 공유하는 지난 경기 씨앗 (S15P21A503-384). 목업 밖에서는 쓰지 않는다.
+export { mockEventTitle, mockOptionLabel } from './adapters/mockEventSeeds'
 export {
   canCancelBettingEvent,
   canSettleBettingEvent,
