@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Wallet } from 'ethers';
 import request from 'supertest';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
@@ -164,7 +165,7 @@ describe('정산 수령 (e2e)', () => {
     await removeEvents();
     await prisma.user.update({
       where: { id: userId },
-      data: { pointBalance: BALANCE },
+      data: { hardBalance: BALANCE },
     });
 
     eventIds = new Map();
@@ -342,9 +343,9 @@ describe('정산 수령 (e2e)', () => {
   async function readBalance(): Promise<bigint> {
     const row = await prisma.user.findUniqueOrThrow({
       where: { id: userId },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
-    return row.pointBalance;
+    return availableForBet(row);
   }
 
   // ─────────────────────────────────────────────────────────

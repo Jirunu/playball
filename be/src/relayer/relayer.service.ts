@@ -6,6 +6,7 @@
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { releaseReservation } from '../balance/ledger';
 import type { Env } from '../common/config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
 import {
@@ -311,15 +312,15 @@ export class RelayerService {
         });
 
         if (res.count > 0) {
-          await tx.user.update({
-            where: { id: bet.userId },
-            data: {
-              pointBalance: { increment: bet.amount },
-            },
-          });
+          // 증액이 아니라 **해제**다. 전송된 적이 없으므로 토큰이 나간 적도 없다.
+          // 해제가 두 번 실행돼도 예약이 이미 0 이면 아무 일도 일어나지 않는다.
+          //
+          // 내부에서 재배정까지 한다 — 이 해제로 가용 Hard 가 늘어, Soft 에 걸려 전송되지
+          // 못하던 **다른** 베팅이 곧바로 전송 가능해질 수 있다.
+          await releaseReservation(tx, 'BET', bet.id);
           expiredCount++;
           this.logger.warn(
-            `만료 베팅 거절 및 포인트 복구: betId=${bet.id}, userId=${bet.userId}, amount=${bet.amount}`,
+            `만료 베팅 거절 및 예약 해제: betId=${bet.id}, userId=${bet.userId}, amount=${bet.amount}`,
           );
         }
       });
@@ -399,6 +400,9 @@ export class RelayerService {
         where: {
           status: 'QUEUED',
           batchId: null,
+          // 대기열 조회와 같은 이유로 제외한다. 마감된 경기라도 체인에 없는 포인트로는
+          // 전송할 수 없다 — 이 건은 만료 판정(`expireStaleBets`)이 거두어 간다.
+          reservedSoft: 0,
           event: {
             status: 'CLOSED',
           },
@@ -454,6 +458,17 @@ export class RelayerService {
       where: {
         status: 'QUEUED',
         batchId: null,
+        // 🔴 Soft 에 걸친 베팅은 싣지 않는다 (S15P21A503-355).
+        //
+        // Soft 는 체인에 아직 없는 포인트라, 실으면 `_checkBet` 의 잔액 검사에서
+        // `INSUFFICIENT_BALANCE` 로 **항목별 거절**된다. 배치가 통째로 죽지는 않지만
+        // (컨트랙트가 `revert` 대신 `emit BetRejected` + `continue` 한다) 거절될 것이
+        // 뻔한 항목에 가스를 쓴다. **이 조건은 컨트랙트 방어를 대체하는 것이 아니라
+        // 가스를 아끼는 최적화다** — `hardBalance` 는 DB 투영이라 체인과 어긋날 수 있고,
+        // 그때도 최후 방어선은 여전히 컨트랙트다.
+        //
+        // 배치 편성·제출·재편성 로직은 이 한 줄 말고 아무것도 바뀌지 않는다.
+        reservedSoft: 0,
         event: {
           status: 'OPEN',
         },

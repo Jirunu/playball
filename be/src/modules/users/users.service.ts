@@ -5,6 +5,7 @@
  */
 
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { BALANCE_SELECT, availableForBet } from '../../balance/ledger';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -36,7 +37,7 @@ export class UsersService {
         address: true,
         email: true,
         phone: true,
-        pointBalance: true,
+        ...BALANCE_SELECT,
         mileageBalance: true,
       },
     });
@@ -57,7 +58,10 @@ export class UsersService {
       address: user.address,
       email: user.email,
       phone: user.phone,
-      pointBalance: user.pointBalance.toString(),
+      // 필드명은 그대로 두고 정의만 "가용 베팅액" 으로 못 박는다. 옛 모델에서도 이 값은
+      // 접수에서 차감된 뒤의 잔액, 곧 지금 걸 수 있는 금액이었다 — 의미가 바뀌지 않는다.
+      // 잔액 전용 엔드포인트(`GET /me/balance`)는 S15P21A503-356 이 붙인다.
+      pointBalance: availableForBet(user).toString(),
       mileageBalance: user.mileageBalance.toString(),
     };
   }

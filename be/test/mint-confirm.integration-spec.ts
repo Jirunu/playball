@@ -1,5 +1,6 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import {
   CHAIN_PORT,
@@ -133,12 +134,12 @@ describe('민팅 확정 (통합)', () => {
   }
 
   const balanceOf = async () =>
-    (
+    availableForBet(
       await prisma.user.findUniqueOrThrow({
         where: { id: userId },
-        select: { pointBalance: true },
-      })
-    ).pointBalance;
+        select: BALANCE_SELECT,
+      }),
+    );
 
   describe('정상 확정', () => {
     beforeEach(async () => {

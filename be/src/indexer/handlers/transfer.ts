@@ -5,6 +5,7 @@
 
 import { Logger } from '@nestjs/common';
 import { CHARGE_STATUSES, POINT_DIRECTIONS } from '@app/shared';
+import { confirmToHard } from '../../balance/ledger';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseTransfer, type TransferArgs } from './args';
@@ -117,7 +118,7 @@ async function confirmMint(
     return;
   }
 
-  // 충전 원장 완료 처리 및 사용자 포인트 잔액 증액 (단일 트랜잭션 원자적 실행)
+  // 충전 원장 완료 처리 및 Soft→Hard 전환 (단일 트랜잭션 원자적 실행)
   await tx.pointTransaction.update({
     where: { id: charge.id },
     data: {
@@ -127,8 +128,13 @@ async function confirmMint(
     },
   });
 
-  await tx.user.update({
-    where: { id: user.id },
-    data: { pointBalance: { increment: args.value } },
-  });
+  // 지급이 아니라 **이동**이다 — `softBalance + hardBalance` 가 변하지 않는다.
+  // 이관 이전 줄처럼 `softGranted` 가 0 이면 `hard += value` 만 남아 옛 동작과 같다.
+  //
+  // 🔴 **최종 확정(finality) 게이트는 아직 없다.** 지금은 로그를 읽는 즉시 전환하는데,
+  // 그것은 이 변경 이전과 **같은 동작**이다(옛 코드도 즉시 증액했다). 확인 수·블록 해시를
+  // 보고 보류·되돌림까지 하는 것은 S15P21A503-358 이 `FinalityPort` 로 붙인다.
+  //
+  // 이 함수는 멱등이 아니지만 위 좌표 중복 검사가 재처리를 먼저 막는다.
+  await confirmToHard(tx, user.id, charge.id, args.value);
 }

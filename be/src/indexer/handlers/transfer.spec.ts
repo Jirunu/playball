@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { getAddress } from 'ethers';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
+import { rawParams } from '../../../test/fixtures/raw-params';
 import { handleTransfer } from './transfer';
 
 /**
@@ -52,14 +53,20 @@ type Mocks = {
   ptUpdate: jest.Mock;
   userFindUnique: jest.Mock;
   userUpdate: jest.Mock;
+  execRaw: jest.Mock;
 };
 
 /**
- * 핸들러가 부르는 다섯 메서드만 세운다.
+ * 핸들러가 부르는 메서드만 세운다.
  *
  * `alreadyApplied` — 멱등 가드가 찾는 줄이 있는지
  * `charge`         — 짝이 되는 PAID 줄 (null 이면 없음)
  * `user`           — 지갑 주소로 찾은 사용자 (null 이면 없음)
+ *
+ * Soft→Hard 전환은 `balance/ledger` 의 `confirmToHard` 가 **한 문장의 raw SQL** 로 한다
+ * (Prisma 의 `where` 가 컬럼끼리 비교하지 못해서다). 그래서 여기서는 `user.update` 가 아니라
+ * `$executeRaw` 에 실린 값을 본다. **문장 자체가 맞는지는 이 스펙이 볼 수 없다** —
+ * 그것은 실 DB 를 쓰는 `test/balance-ledger.integration-spec.ts` 의 몫이다.
  */
 function setUp(
   found: {
@@ -81,14 +88,25 @@ function setUp(
     .fn()
     .mockResolvedValue(found.user === undefined ? { id: USER_ID } : found.user);
   const userUpdate = jest.fn().mockResolvedValue({});
+  const execRaw = jest.fn().mockResolvedValue(1);
 
   const tx = {
+    $executeRaw: execRaw,
     pointTransaction: {
       findUnique: ptFindUnique,
       findFirst: ptFindFirst,
       update: ptUpdate,
     },
-    user: { findUnique: userFindUnique, update: userUpdate },
+    user: {
+      findUnique: userFindUnique,
+      update: userUpdate,
+      // 전환 뒤에 부르는 재배정이 읽는다. 셋이 0 이면 옮길 것이 없어 즉시 돌아온다.
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        softReserved: 0n,
+        hardBalance: 0n,
+        hardReserved: 0n,
+      }),
+    },
   } as unknown as Prisma.TransactionClient;
 
   return {
@@ -98,6 +116,7 @@ function setUp(
     ptUpdate,
     userFindUnique,
     userUpdate,
+    execRaw,
   };
 }
 
@@ -111,7 +130,7 @@ describe('handleTransfer', () => {
   });
 
   describe('민팅 확정 (from = 0x0)', () => {
-    it('원장을 COMPLETED 로 바꾸고 그만큼 잔액을 늘린다', async () => {
+    it('원장을 COMPLETED 로 바꾸고 그만큼 Hard 로 옮긴다', async () => {
       const m = setUp();
 
       await handleTransfer(m.tx, chainEvent(mintArgs()));
@@ -126,9 +145,13 @@ describe('handleTransfer', () => {
           blockNumber: 10n,
         },
       });
-      expect(m.userUpdate).toHaveBeenCalledWith({
-        where: { id: USER_ID },
-        data: { pointBalance: { increment: VALUE } },
+      // 전환은 이동이라 잔액 증감이 한 문장에 함께 실린다 — 그 문장에 로그 금액과
+      // 대상(충전 줄·사용자)이 정확히 실렸는지를 본다.
+      expect(rawParams(m.execRaw)).toEqual([VALUE, CHARGE_ID, USER_ID]);
+      // 옮기고 나면 그 충전 줄의 Soft 몫은 0 이다 (같은 돈을 두 번 옮기지 않는다).
+      expect(m.ptUpdate).toHaveBeenCalledWith({
+        where: { id: CHARGE_ID },
+        data: { softGranted: 0n },
       });
     });
 
@@ -174,10 +197,7 @@ describe('handleTransfer', () => {
         chainEvent(mintArgs({ value: huge.toString() })),
       );
 
-      expect(m.userUpdate).toHaveBeenCalledWith({
-        where: { id: USER_ID },
-        data: { pointBalance: { increment: huge } },
-      });
+      expect(rawParams(m.execRaw)).toEqual([huge, CHARGE_ID, USER_ID]);
     });
   });
 

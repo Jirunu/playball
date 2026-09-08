@@ -69,6 +69,14 @@ function makeTx(
         .fn()
         .mockResolvedValue(userFound ? { id: USER_DB_ID } : null),
       update: userUpdate,
+      // 증액 뒤에 부르는 `rebalanceReservations` 가 읽는다. 셋이 모두 0 이면 옮길 것이
+      // 없어 즉시 돌아오므로, 이 스펙이 보려는 "얼마를 올렸나" 에 영향을 주지 않는다.
+      // 재배정 자체의 동작은 통합 스펙(`test/balance-ledger.integration-spec.ts`)이 본다.
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        softReserved: 0n,
+        hardBalance: 0n,
+        hardReserved: 0n,
+      }),
     },
   };
 
@@ -115,7 +123,7 @@ describe('claim 핸들러 (S15P21A503-196)', () => {
       // 잔액: 로그가 실어 온 금액 그대로.
       expect(userUpdate).toHaveBeenCalledWith({
         where: { id: USER_DB_ID },
-        data: { pointBalance: { increment: 2375n } },
+        data: { hardBalance: { increment: 2375n } },
       });
     });
 
@@ -151,6 +159,12 @@ describe('claim 핸들러 (S15P21A503-196)', () => {
         user: {
           findUnique: jest.fn().mockResolvedValue({ id: USER_DB_ID }),
           update: userUpdate,
+          // 재배정이 읽는다. 옮길 것이 없는 상태라 즉시 돌아온다 (makeTx 와 같은 이유).
+          findUniqueOrThrow: jest.fn().mockResolvedValue({
+            softReserved: 0n,
+            hardBalance: 0n,
+            hardReserved: 0n,
+          }),
         },
       } as unknown as Prisma.TransactionClient;
 
@@ -209,7 +223,7 @@ describe('claim 핸들러 (S15P21A503-196)', () => {
       );
       expect(userUpdate).toHaveBeenCalledWith({
         where: { id: USER_DB_ID },
-        data: { pointBalance: { increment: 9999n } },
+        data: { hardBalance: { increment: 9999n } },
       });
     });
 
@@ -256,7 +270,7 @@ describe('claim 핸들러 (S15P21A503-196)', () => {
       expect(betUpdateMany).toHaveBeenCalledTimes(1);
       expect(userUpdate).toHaveBeenCalledWith({
         where: { id: USER_DB_ID },
-        data: { pointBalance: { increment: 1000n } },
+        data: { hardBalance: { increment: 1000n } },
       });
     });
 

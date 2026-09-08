@@ -7,6 +7,7 @@ import {
   type AdminTxPort,
   type SentTx,
 } from '../src/clients/chain/admin-tx.port';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { envSchema, type Env } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { PointTransactionsService } from '../src/modules/point-transactions/point-transactions.service';
@@ -267,9 +268,9 @@ describe('미전송 충전 재민팅 복구 (통합)', () => {
       // 실제로 도착하지 않았을 때 담보 없는 포인트가 된다.
       const user = await prisma.user.findUniqueOrThrow({
         where: { id: userId },
-        select: { pointBalance: true },
+        select: BALANCE_SELECT,
       });
-      expect(user.pointBalance).toBe(0n);
+      expect(availableForBet(user)).toBe(0n);
     });
   });
 

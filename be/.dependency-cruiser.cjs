@@ -17,6 +17,17 @@ module.exports = {
             to: { path: '^src/indexer/' },
         },
         {
+            // 잔액 네 칸을 쓰는 코드는 src/balance 하나뿐이어야 하는데, modules·indexer·relayer
+            // 가 전부 그것을 부른다. 반대 방향 import 가 하나라도 생기면 그 위치가 도메인에
+            // 묶여 어느 한쪽에서 못 부르게 된다 — 그래서 leaf 로 못 박는다.
+            // (컬럼 사용 자체는 import 가 아니라서 여기서 못 본다. 전수 검색으로 확인한다.)
+            name: 'balance-must-stay-leaf',
+            comment: '잔액 모듈은 도메인 코드를 import 하지 않는다',
+            severity: 'error',
+            from: { path: '^src/balance/' },
+            to: { path: '^src/(modules|indexer|relayer|clients)/' },
+        },
+        {
             name: 'ports-only-no-adapter-import',
             comment: '어댑터 구현체 직접 import 금지 — DI 토큰으로만 주입',
             severity: 'error',

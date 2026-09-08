@@ -113,7 +113,7 @@ describe('내 정보 조회 (e2e)', () => {
         address: B.address,
         email: B.email,
         phone: B.phone,
-        pointBalance: HUGE_POINT,
+        hardBalance: HUGE_POINT,
         mileageBalance: 1200n,
       },
     });

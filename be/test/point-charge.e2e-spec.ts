@@ -2,6 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
@@ -136,7 +137,7 @@ describe('포인트 충전 (e2e)', () => {
     // 잔액도 되돌린다 — 마지막 describe 가 실제로 올린다.
     await prisma.user.updateMany({
       where: { loginId: { in: LOGIN_IDS } },
-      data: { pointBalance: 0n },
+      data: { hardBalance: 0n },
     });
   });
 
@@ -166,9 +167,9 @@ describe('포인트 충전 (e2e)', () => {
   async function balanceOf(): Promise<bigint> {
     const user = await prisma.user.findUniqueOrThrow({
       where: { id: userId },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
-    return user.pointBalance;
+    return availableForBet(user);
   }
 
   describe('로그인한 사용자만 부를 수 있다', () => {
