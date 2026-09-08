@@ -5,7 +5,11 @@ import {
   MOCK_PAYMENT_RESULTS,
   POINT_DIRECTIONS,
 } from '@app/shared';
-import type { ChargeStatus } from '@app/shared';
+import type {
+  ChargeStatus,
+  PointDirection,
+  PointTransactionStatus,
+} from '@app/shared';
 import {
   ADMIN_TX_PORT,
   AdminTxError,
@@ -23,6 +27,16 @@ import { Prisma } from '../../generated/prisma/client';
 import type { ChargeDetailResponseDto } from './dto/charge-detail.response.dto';
 import type { CreateChargeRequestDto } from './dto/create-charge.request.dto';
 import type { CreateChargeResponseDto } from './dto/create-charge.response.dto';
+import { ASSETS } from './dto/list-my-point-transactions.query.dto';
+import type { ListMyPointTransactionsQueryDto } from './dto/list-my-point-transactions.query.dto';
+import {
+  DEFAULT_PAGE,
+  DEFAULT_SIZE,
+} from './dto/list-my-withdrawals.query.dto';
+import type {
+  MyPointTransactionItemDto,
+  MyPointTransactionsPageDto,
+} from './dto/my-point-transactions.response.dto';
 
 // 문자열 리터럴을 직접 쓰지 않는다 — `@app/shared` 가 상태값의 단일 정본이고, ERD v4.3 이
 // 이 값들을 VarChar 로 저장하며 CHECK 제약도 걸지 않으므로 오타를 막는 곳이 그 파일뿐이다.
@@ -34,6 +48,26 @@ const REJECTED = MOCK_PAYMENT_RESULTS[1];
 
 /** `point_transactions.failReason` 이 VarChar(255) 다. */
 const FAIL_REASON_MAX = 255;
+
+/** 화면의 자산 축 중 원장이 답할 수 없는 쪽. 마일리지는 이 표에 줄이 없다(ADR-0008). */
+const MILEAGE = ASSETS[1];
+
+/**
+ * 내 원장 목록이 읽는 칸.
+ *
+ * `MyPointTransactionItemDto` 와 1:1 이다. `signature`·`nonce`·`deadline` 처럼 운송에만
+ * 쓰이는 칸은 넣지 않는다 — 화면이 쓰지 않고, 서명은 밖으로 내보낼 값이 아니다.
+ */
+const LEDGER_SELECT = {
+  id: true,
+  direction: true,
+  status: true,
+  amount: true,
+  createdAt: true,
+  chainId: true,
+  txHash: true,
+  failReason: true,
+} as const;
 
 /** 프론트가 사유를 안 보낸 경우. 빈 칸으로 두면 "왜 실패했나" 가 아무 데도 안 남는다. */
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.';
@@ -560,6 +594,65 @@ export class PointTransactionsService {
 
     return confirmed;
   }
+
+  /**
+   * 내 포인트 원장 목록을 돌려준다 (완료 기준 ②).
+   *
+   * **충전과 인출을 한 목록에 담는다.** 화면의 "내역" 표가 두 방향을 한 표로 그리는데
+   * (S15P21A503-289), 지금까지 목록 API 는 인출 전용(`GET /me/withdrawals`)뿐이라 프론트가
+   * 두 소스를 상한까지 받아 로컬에서 합치고 있었다. 그 임시 코드를 걷어내는 것이 이 API 다.
+   *
+   * ## 축이 넷이고 빠진 축은 "전체" 다
+   *
+   * `direction`·`status`·`asset`·`q` 가 전부 선택이다. **겹칠 수 없는 조합은 400 이 아니라
+   * 빈 목록이다** — `?status=PAID&direction=WITHDRAW` 처럼. 필터 축의 교집합이 비는 것은
+   * 오류가 아니고, 한쪽만 400 을 내면 규칙이 둘이 된다.
+   *
+   * @param user 조회하는 사용자
+   * @param query 페이지·필터 조건
+   * @returns 원장 페이지 (최신순)
+   */
+  async listMyPointTransactions(
+    user: AuthenticatedUser,
+    query: ListMyPointTransactionsQueryDto,
+  ): Promise<MyPointTransactionsPageDto> {
+    const page = query.page ?? DEFAULT_PAGE;
+    const size = query.size ?? DEFAULT_SIZE;
+
+    // 마일리지는 이 표에 줄이 없다 — 원장을 두지 않기로 했고(ADR-0008) 적립은
+    // `mileage_grants` 라는 다른 표에 있다. 0건이 오답이 아니라 사실이라 조회하지 않는다.
+    // 400 을 주면 화면의 "준비 중" 자리에 오류 카드가 뜬다.
+    if (query.asset === MILEAGE) {
+      return { items: [], page, size, totalElements: 0, totalPages: 0 };
+    }
+
+    const where: Prisma.PointTransactionWhereInput = {
+      userId: BigInt(user.userId),
+      ...(query.direction === undefined ? {} : { direction: query.direction }),
+      ...(query.status === undefined ? {} : { status: query.status }),
+      ...buildKeywordFilter(query.q),
+    };
+
+    const [rows, totalElements] = await Promise.all([
+      this.prisma.pointTransaction.findMany({
+        where,
+        select: LEDGER_SELECT,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * size,
+        take: size,
+      }),
+      this.prisma.pointTransaction.count({ where }),
+    ]);
+
+    return {
+      items: rows.map(toLedgerItem),
+      page,
+      size,
+      totalElements,
+      // 0건이면 0이다. 1로 두면 화면이 "1페이지 중 1페이지" 라면서 목록은 비게 된다.
+      totalPages: Math.ceil(totalElements / size),
+    };
+  }
 }
 
 /**
@@ -571,4 +664,80 @@ function truncate(detail: string): string {
   return detail.length <= FAIL_REASON_MAX
     ? detail
     : detail.slice(0, FAIL_REASON_MAX);
+}
+
+/**
+ * 검색어를 `where` 조각으로 바꾼다. 빈 검색어면 아무 조건도 만들지 않는다.
+ *
+ * ## 금액은 **완전 일치**다 — 프론트의 로컬 검색과 다른 점
+ *
+ * 프론트는 `` `${amount} ${txHash}` `` 문자열에 부분 일치를 걸고 있었다. 같은 판정을 DB 에서
+ * 하려면 `CAST(amount AS TEXT) LIKE …` 가 필요한데 `amount` 는 BIGINT 컬럼이고, 그 조건
+ * 하나 때문에 이 목록의 조회·집계·페이지네이션을 raw SQL 로 내릴 이유가 없다.
+ *
+ * 그래서 `100` 으로 `10000` 을 찾는 동작은 사라진다. 검색창 placeholder 가 `10000 또는 0xabc`
+ * 라 두 용법은 그대로 덮이고, 금액 부분 일치는 자릿수가 겹치는 줄을 광범위하게 물어 온다.
+ *
+ * @param raw 검색어. 앞뒤 공백은 여기서 턴다
+ * @returns `where` 에 펼칠 조각. 조건이 없으면 빈 객체
+ */
+function buildKeywordFilter(
+  raw: string | undefined,
+): Prisma.PointTransactionWhereInput {
+  const keyword = raw?.trim();
+  if (keyword === undefined || keyword === '') return {};
+
+  // 해시는 대소문자를 섞어 붙여넣는 일이 흔하다. 저장값은 소문자지만 입력을 그대로 믿지 않는다.
+  const OR: Prisma.PointTransactionWhereInput[] = [
+    { txHash: { contains: keyword, mode: 'insensitive' } },
+  ];
+
+  const amount = toAmount(keyword);
+  if (amount !== null) OR.push({ amount });
+
+  return { OR };
+}
+
+/**
+ * 검색어가 금액으로 읽히면 그 값을, 아니면 `null` 을 준다.
+ *
+ * **범위를 넘으면 조건을 붙이지 않는다.** 자릿수만 보면 통과하는 `99999999999999999999` 를
+ * 그대로 넣으면 PostgreSQL `BIGINT` 범위를 벗어나 드라이버가 던지고 **500 이 나간다**
+ * (`common/bigint-range.ts`). 검색어는 사용자가 아무거나 치는 칸이라 이 경로가 열려 있다.
+ * 조건을 빼면 해시 부분 일치만 남고, 결과는 빈 목록이 된다 — 그것이 사실이다.
+ */
+function toAmount(keyword: string): bigint | null {
+  if (!/^[0-9]+$/.test(keyword)) return null;
+  const value = BigInt(keyword);
+  return value > MAX_BIGINT ? null : value;
+}
+
+/**
+ * 원장 줄을 응답 항목으로 옮긴다.
+ *
+ * `direction` 과 `status` 는 **저장값을 그대로 준다.** 조회 시점 판정을 하지 않는 것이 이
+ * API 의 계약이다 — 화면이 보는 상태와 원장이 가진 상태가 갈라지면 안 된다.
+ */
+function toLedgerItem(row: {
+  id: bigint;
+  direction: string;
+  status: string;
+  amount: bigint;
+  createdAt: Date;
+  chainId: number | null;
+  txHash: string | null;
+  failReason: string | null;
+}): MyPointTransactionItemDto {
+  return {
+    id: row.id.toString(),
+    direction: row.direction as PointDirection,
+    status: row.status as PointTransactionStatus,
+    amount: row.amount.toString(),
+    createdAt: row.createdAt.toISOString(),
+    chainId: row.chainId,
+    // `null` 을 숨기거나 빈 문자열로 바꾸지 않는다. **NULL 은 "보냈는지 모른다" 라는
+    // 정보이고**, 그것을 지우면 복구가 필요한 줄과 정상 대기 줄을 구분할 수 없게 된다.
+    txHash: row.txHash,
+    failReason: row.failReason,
+  };
 }
