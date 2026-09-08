@@ -7,6 +7,8 @@ import {
 
 import { ApiError } from '@/app/api/client'
 import { earnPoints } from '@/features/auth'
+// 목업들이 공유하는 지난 경기 씨앗 (S15P21A503-384).
+import { mockEventTitle, mockOptionLabel } from '@/features/betting-events'
 import type { ClaimsAdapter } from '@/features/claims/adapters/claimsAdapterPort'
 import {
   parseClaimSigningDocument,
@@ -65,33 +67,35 @@ const MOCK_TX_HASH = `0x${'c'.repeat(64)}`
  * | eventId | 목록 배지 | 무엇이 일어나나 |
  * |---|---|---|
  * | `56` | 수령 가능 | 정상. 수령 → 두 번째 조회에서 `CLAIMED` |
+ * | `53` | 수령할 금액 없음 | 적중자 0명. 마일리지도 없다 |
  * | `52` | 수령 가능 | **취소 환불** — 원금이 그대로 돌아온다 |
- * | `53` | 수령할 금액 없음 | `NOTHING_TO_CLAIM` — 적중자 0명 |
- * | `40` | 수령 완료 | 이미 `CLAIMED`. 버튼이 없다 |
- * | `39` | 수령 처리 중 | 이미 `CLAIMING`. 들어가자마자 폴링 |
- * | `38` | 수령 가능 | 접수 409 `CLAIM_ALREADY_CLAIMED` |
- * | `37` | 수령 가능 | 접수 409 `CLAIM_CHAIN_REJECTED` (되돌아갔다 — 재시도 가능) |
- * | `36` | 수령 가능 | 접수 502 `CHAIN_SEND_FAILED` — **결과를 알 수 없는 경로** |
- * | `35` | 수령 가능 | 접수 성공 후 `CLAIMING` 에서 안 변함 → 폴링 상한(60초) 확인 |
- * | `34` | 수령 가능 | 발급 409 `CLAIM_NOT_SETTLED` — 목록과 서버 판단이 어긋난 경우 |
- * | `33` | 수령 가능 | 발급 422 `CLAIM_NOTHING_TO_CLAIM` |
- * | `32`~`26` | 수령 가능 | 정상 |
- * | 그 밖 | — | `PENDING_SETTLEMENT` (정산 전). URL 로 직접 들어가야 볼 수 있다 |
+ * | `51` | 수령할 금액 없음 | **미적중** — 0 P 인데 마일리지는 적립된다 |
+ * | `50` | 수령 완료 | 이미 `CLAIMED`. 버튼이 없다 |
+ * | `49` | 수령 처리 중 | 이미 `CLAIMING`. 들어가자마자 폴링 |
+ * | `48` | 수령 가능 | 접수 409 `CLAIM_ALREADY_CLAIMED` |
+ * | `47` | 수령 가능 | 접수 409 `CLAIM_CHAIN_REJECTED` (되돌아갔다 — 재시도 가능) |
+ * | `46` | 수령 가능 | 접수 502 `CHAIN_SEND_FAILED` — **결과를 알 수 없는 경로** |
+ * | `45` | 수령 가능 | 접수 성공 후 `CLAIMING` 에서 안 변함 → 폴링 상한(60초) |
+ * | `44` | 수령 가능 | 발급 409 `CLAIM_NOT_SETTLED` — 목록과 서버 판단이 어긋난 경우 |
+ * | `43` | 수령 가능 | 발급 422 `CLAIM_NOTHING_TO_CLAIM` |
+ * | `42` | 결과 대기 중 | 정산 전. 폴링하지 않는다 |
+ * | `57`·`55`·`54` | 링크 없음 | 404 — 확정된 베팅이 없다 |
+ * | 그 밖 | — | `PENDING_SETTLEMENT`. URL 로 직접 들어가야 볼 수 있다 |
  *
- * `40`·`39` 는 목록 씨앗이 정한 상태를 그대로 따른다 (S15P21A503-347 이 넣었다).
+ * 번호는 `mockBetsAdapter` 의 참가 내역 씨앗과 1:1 이다 (S15P21A503-384).
  */
 const REFUND_EVENT_ID = '52'
 const NOTHING_EVENT_ID = '53'
 /** 미적중(적중자는 있는데 내가 틀림). 목록 목업이 경기 32 를 그렇게 둔다 — 상태를 맞춘다. */
-const NO_PAYOUT_EVENT_ID = '32'
-const CLAIMED_EVENT_ID = '40'
-const CLAIMING_EVENT_ID = '39'
-const STUCK_EVENT_ID = '35'
+const NO_PAYOUT_EVENT_ID = '51'
+const CLAIMED_EVENT_ID = '50'
+const CLAIMING_EVENT_ID = '49'
+const STUCK_EVENT_ID = '45'
 
 /** 목록이 `수령 가능` 으로 표시하는 번호. 그 밖은 정산 전으로 둔다. */
 function isClaimableId(eventId: string): boolean {
   const asNumber = Number(eventId)
-  return eventId === '56' || (Number.isInteger(asNumber) && asNumber >= 26 && asNumber <= 38)
+  return eventId === '56' || (Number.isInteger(asNumber) && asNumber >= 42 && asNumber <= 51)
 }
 
 /** 확정된 베팅이 없어 수령 자체가 성립하지 않는 경기. 서버도 404 를 준다. */
@@ -110,28 +114,28 @@ type MockRow = {
   pollsLeft: number
 }
 
-/** 목록 목업(`mockBetsAdapter`)이 쓰는 제목·선택지와 맞춘다. */
+/**
+ * 제목·선택지는 **이벤트 목업과 같은 씨앗**에서 온다 (S15P21A503-384).
+ * 여기에 따로 적어 두면 한쪽만 고쳐지는 날 같은 경기가 화면마다 다른 이름으로 나온다.
+ */
 function describeEvent(eventId: string): { eventTitle: string; optionLabel: string } {
   if (eventId === '56') {
     return { eventTitle: '삼성 라이온즈 vs KIA 타이거즈', optionLabel: 'KIA 타이거즈 승' }
   }
-  if (eventId === NOTHING_EVENT_ID) {
-    return { eventTitle: '키움 히어로즈 vs SSG 랜더스', optionLabel: '키움 히어로즈 승' }
+  return {
+    eventTitle: mockEventTitle(eventId) ?? `지난 경기 #${eventId}`,
+    optionLabel: mockOptionLabel(eventId, 1) ?? '원정 팀 승',
   }
-  if (eventId === REFUND_EVENT_ID) {
-    return { eventTitle: '한화 이글스 vs 두산 베어스', optionLabel: '두산 베어스 승' }
-  }
-  return { eventTitle: `지난 경기 #${eventId}`, optionLabel: '홈 팀 승' }
 }
 
 /**
- * 건 금액. 목록 목업이 `지난 경기 #N` 에 쓰는 식(`100 * (index + 1)`, `eventId = 40 - index`)을
- * 그대로 되돌린다 — 목록과 수령 화면이 다른 금액을 말하면 어느 쪽을 믿어야 할지 알 수 없다.
+ * 건 금액. 참가 내역 목업이 지난 경기에 쓰는 식(`1000 + index * 100`, `eventId = 51 - index`)과
+ * 같은 값을 낸다 — 목록과 수령 화면이 다른 금액을 말하면 어느 쪽을 믿어야 할지 알 수 없다.
  */
 function seedAmount(eventId: string): string {
   const asNumber = Number(eventId)
-  if (Number.isInteger(asNumber) && asNumber >= 26 && asNumber <= 40) {
-    return String(100 * (41 - asNumber))
+  if (Number.isInteger(asNumber) && asNumber >= 42 && asNumber <= 51) {
+    return String(1000 + (51 - asNumber) * 100)
   }
   return '1000'
 }
@@ -191,20 +195,47 @@ function seedRow(eventId: string): MockRow {
   return { ...base, payoutAmount: null, status: 'PENDING_SETTLEMENT', claimedAt: null, claimTxHash: null }
 }
 
-export class MockClaimsAdapter implements ClaimsAdapter {
-  private readonly rows = new Map<string, MockRow>()
+/**
+ * 수령 상태 저장소 — **모듈 수준**이다 (S15P21A503-384).
+ *
+ * 어댑터 인스턴스 안에 두었더니 참가 내역 목록이 이 상태를 볼 수 없었다. 그래서 수령을
+ * 끝낸 뒤 목록으로 돌아가면 **여전히 `수령 가능` 과 `배당 수령하기` 가 떠 있었다** —
+ * 들어가 보면 완료라고 하는데 목록만 옛말을 하는, 목업이 만든 거짓말이었다.
+ *
+ * 실서버에서는 이런 일이 없다. 목록도 수령도 같은 `GET /me/claims` 를 보기 때문이다.
+ */
+const claimRows = new Map<string, MockRow>()
 
+/**
+ * 목록 목업이 읽는 현재 수령 상태. **아직 건드린 적 없는 경기면 `null`** 이고,
+ * 그때는 참가 내역 씨앗의 값이 그대로 쓰인다.
+ */
+export function readMockClaimState(
+  eventId: string,
+): Pick<MockRow, 'status' | 'claimedAt' | 'claimTxHash' | 'payoutAmount'> | null {
+  const row = claimRows.get(eventId)
+  if (row === undefined) return null
+
+  return {
+    status: row.status,
+    claimedAt: row.claimedAt,
+    claimTxHash: row.claimTxHash,
+    payoutAmount: row.payoutAmount,
+  }
+}
+
+export class MockClaimsAdapter implements ClaimsAdapter {
   private rowOf(eventId: string): MockRow {
     if (NOT_CLAIMABLE_EVENT_IDS.includes(eventId)) {
       // 확정(CONFIRMED)되지 않은 베팅은 체인에 예치된 금액이 없다. 서버와 같은 답을 준다.
       throw new ApiError('NOT_FOUND', 404, '수령할 수 있는 베팅이 없습니다.')
     }
 
-    const existing = this.rows.get(eventId)
+    const existing = claimRows.get(eventId)
     if (existing !== undefined) return existing
 
     const row = seedRow(eventId)
-    this.rows.set(eventId, row)
+    claimRows.set(eventId, row)
     return row
   }
 
@@ -212,10 +243,10 @@ export class MockClaimsAdapter implements ClaimsAdapter {
     const row = this.rowOf(request.eventId)
 
     // 발급 단계의 검사는 실서버에도 있다 — 헛서명을 막는 빠른 실패다.
-    if (request.eventId === '34' || row.status === 'PENDING_SETTLEMENT') {
+    if (request.eventId === '44' || row.status === 'PENDING_SETTLEMENT') {
       throw new ApiError('CLAIM_NOT_SETTLED', 409, '아직 결과가 확정되지 않았습니다.')
     }
-    if (request.eventId === '33' || row.status === 'NOTHING_TO_CLAIM') {
+    if (request.eventId === '43' || row.status === 'NOTHING_TO_CLAIM') {
       throw new ApiError('CLAIM_NOTHING_TO_CLAIM', 422, '수령할 금액이 없습니다.')
     }
     if (row.status === 'CLAIMED') {
@@ -262,11 +293,11 @@ export class MockClaimsAdapter implements ClaimsAdapter {
     const row = this.rowOf(request.eventId)
 
     switch (request.eventId) {
-      case '38':
+      case '48':
         throw new ApiError('CLAIM_ALREADY_CLAIMED', 409, '이미 수령한 건입니다.')
-      case '37':
+      case '47':
         throw new ApiError('CLAIM_CHAIN_REJECTED', 409, '체인이 수령 요청을 되돌렸습니다.')
-      case '36':
+      case '46':
         throw new ApiError('CHAIN_SEND_FAILED', 502, '체인에 요청을 보내지 못했습니다.')
       default:
         break
