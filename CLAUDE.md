@@ -135,8 +135,8 @@ Claude Code가 이 저장소에서 작업할 때 따르는 규칙이다. 저장�
 
 | 범위 | 문서 |
 |---|---|
-| 저장소 공통 | [`README.md`](./README.md) |
-| 컨벤션 | [`docs/git_convention.md`](./docs/git_convention.md) · [`docs/jira_convention.md`](./docs/jira_convention.md) · [`docs/api_convention.md`](./docs/api_convention.md) |
+| 저장소 공통 | [`README.md`](./README.md) · [`docs/design_priority.md`](./docs/design_priority.md) (정본 SSOT) |
+| 컨벤션 | [`docs/git_convention.md`](./docs/git_convention.md) · [`docs/jira_convention.md`](./docs/jira_convention.md) · [`docs/api_convention.md`](./docs/api_convention.md) · [`docs/comment_convention.md`](./docs/comment_convention.md) |
 | 백엔드 | [`docs/SETUP.md`](./docs/SETUP.md) · [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) · [`be/README.md`](./be/README.md) |
 | 프론트엔드 | [`fe/AGENTS.md`](./fe/AGENTS.md) ← **FE 작업 시 필독** · [`fe/docs/conventions/`](./fe/docs/conventions/) |
 | AI | [`ai/CLAUDE.md`](./ai/CLAUDE.md) ← **AI 작업 시 필독** · [`ai/decisions/`](./ai/decisions/) |

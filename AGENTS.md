@@ -8,7 +8,7 @@ Codex가 이 저장소에서 작업할 때 따르는 규칙이다. 저장소 전
 
 | 상황 | 로드할 skill | 원본 문서 |
 |---|---|---|
-| **티켓 하나를 착수할 때 (전체 절차)** | `Codex-work-rule` | — (계획서 · 결과 문서 규칙) |
+| **티켓 하나를 착수할 때 (전체 절차)** | `codex-work-rule` | — (계획서 · 결과 문서 규칙) |
 | 브랜치 생성 · 커밋 · MR · 머지 | `git-convention` | [`docs/git_convention.md`](./docs/git_convention.md) |
 | 티켓 생성 · 상태 변경 · 백로그 · 스프린트 · 릴리스 | `jira-convention` | [`docs/jira_convention.md`](./docs/jira_convention.md) |
 
@@ -86,7 +86,7 @@ Codex가 이 저장소에서 작업할 때 따르는 규칙이다. 저장소 전
 ```
 
 성공 기준이 뚜렷하면 혼자 반복해서 진행할 수 있다. "되게 해줘" 수준이면 계속 되물어야 한다.
-티켓 단위 작업에서 계획서·결과 문서를 남기는 절차는 `Codex-work-rule` skill에 있다.
+티켓 단위 작업에서 계획서·결과 문서를 남기는 절차는 `codex-work-rule` skill에 있다.
 
 ## 3. 절대 규칙
 
