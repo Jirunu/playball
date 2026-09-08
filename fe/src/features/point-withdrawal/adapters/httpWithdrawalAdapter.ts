@@ -1,10 +1,13 @@
 import type { WithdrawalAdapter } from '@/features/point-withdrawal/adapters/withdrawalAdapterPort'
 import {
+  fetchMyWithdrawals,
   fetchWithdrawal,
   requestWithdrawIntent,
   submitWithdrawal,
 } from '@/features/point-withdrawal/api/withdrawalApi'
 import type {
+  MyWithdrawalsPage,
+  MyWithdrawalsQuery,
   WithdrawalReceipt,
   WithdrawIntentRequest,
   WithdrawSigningDocument,
@@ -22,5 +25,9 @@ export class HttpWithdrawalAdapter implements WithdrawalAdapter {
 
   getWithdrawal(id: string, signal?: AbortSignal): Promise<WithdrawalReceipt> {
     return fetchWithdrawal(id, signal)
+  }
+
+  getWithdrawals(query: MyWithdrawalsQuery, signal?: AbortSignal): Promise<MyWithdrawalsPage> {
+    return fetchMyWithdrawals(query, signal)
   }
 }

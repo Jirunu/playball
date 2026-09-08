@@ -153,7 +153,7 @@ export default function MyProfilePage() {
       <div className={CARD}>
         <h2 className="text-h4">내역</h2>
         <p className="mt-1 text-body-sm text-n-400">
-          충전·사용 기록을 조건으로 찾아볼 수 있습니다.
+          충전·인출 기록을 조건으로 찾아볼 수 있습니다.
         </p>
         <div className="mt-4">
           <WalletHistory />

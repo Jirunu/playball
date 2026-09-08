@@ -8,10 +8,13 @@ import {
 import { ApiError } from '@/app/api/client'
 import type { WithdrawalAdapter } from '@/features/point-withdrawal/adapters/withdrawalAdapterPort'
 import {
+  parseMyWithdrawalsPage,
   parseWithdrawalReceipt,
   parseWithdrawSigningDocument,
 } from '@/features/point-withdrawal/api/withdrawalApi'
 import type {
+  MyWithdrawalsPage,
+  MyWithdrawalsQuery,
   WithdrawalReceipt,
   WithdrawIntentRequest,
   WithdrawSigningDocument,
@@ -86,6 +89,68 @@ type MockRow = {
   pollsLeft: number
   /** 최종 상태. `REQUESTED` 면 영원히 처리 중이다(폴링 상한 확인용). */
   settled: WithdrawalReceipt['status']
+  /** 접수 시각(ISO). 내역이 최신순으로 세우는 기준이다. */
+  createdAt: string
+}
+
+/**
+ * 내역 씨앗 (S15P21A503-350).
+ *
+ * **세 상태를 모두 둔다.** 하나라도 빠지면 그 배지·문구는 연동 전까지 한 번도 눈에 띄지
+ * 않는다(`mockBetsAdapter` 가 같은 이유로 세 상태를 둔다). 12건이라 10건씩 두 쪽이 되어
+ * 쪽 이동도 확인할 수 있다.
+ *
+ * 시각은 **호출 시점 기준 상대값**이다. 고정 문자열로 두면 며칠 뒤엔 전부 옛 기록으로 굳는다.
+ */
+function seededRows(): unknown[] {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+  const hash = (seed: string) => `0x${seed.repeat(16)}`
+
+  const rows: unknown[] = [
+    {
+      id: '39',
+      status: 'REQUESTED',
+      amount: '10000',
+      createdAt: minutesAgo(2),
+      chainId: targetChain.chainId,
+      txHash: hash('1a2b'),
+      failReason: null,
+    },
+    {
+      id: '38',
+      status: 'COMPLETED',
+      amount: '25000',
+      createdAt: minutesAgo(90),
+      chainId: targetChain.chainId,
+      txHash: hash('c3d4'),
+      failReason: null,
+    },
+    {
+      id: '37',
+      status: 'FAILED',
+      amount: '15000',
+      createdAt: minutesAgo(240),
+      chainId: null,
+      // 실패 사유는 서버가 문구로 준다. 화면은 그대로 보여준다.
+      txHash: null,
+      failReason: '체인이 인출 요청을 거절했습니다.',
+    },
+  ]
+
+  // 쪽 이동을 확인할 만큼 채운다. 완료 건이라 상태 색이 섞이지 않는다.
+  for (let index = 0; index < 9; index += 1) {
+    rows.push({
+      id: String(36 - index),
+      status: 'COMPLETED',
+      amount: String(10000 + index * 1000),
+      createdAt: minutesAgo(360 + index * 60),
+      chainId: targetChain.chainId,
+      txHash: hash(String(index).repeat(4)),
+      failReason: null,
+    })
+  }
+
+  return rows
 }
 
 export class MockWithdrawalAdapter implements WithdrawalAdapter {
@@ -159,6 +224,7 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
           : trigger === TRIGGERS.FAILED
             ? 'FAILED'
             : 'COMPLETED',
+      createdAt: new Date().toISOString(),
     })
 
     // 접수 성공 = 차감 완료 + 소각 전송. 실서버와 같은 모양으로 돌려준다.
@@ -185,10 +251,47 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
       id,
       status,
       amount: row.amount,
-      createdAt: new Date().toISOString(),
+      createdAt: row.createdAt,
       chainId: targetChain.chainId,
       txHash: status === 'FAILED' ? null : MOCK_TX_HASH,
       failReason: status === 'FAILED' ? '체인이 인출 요청을 거절했습니다.' : null,
+    })
+  }
+
+  async getWithdrawals(query: MyWithdrawalsQuery): Promise<MyWithdrawalsPage> {
+    await Promise.resolve()
+
+    /*
+      🔴 **여기서 pollsLeft 를 건드리지 않는다.** `getWithdrawal` 은 조회할 때마다 하나씩
+      까서 확정으로 넘기는데, 목록이 같은 짓을 하면 화면을 열어보기만 해도 처리 중인 건이
+      완료로 바뀐다. 목록은 **현재 상태를 읽기만** 한다.
+    */
+    const accepted = [...this.rows.entries()]
+      .map(([id, row]) => ({
+        id,
+        status: row.pollsLeft === 0 ? row.settled : ('REQUESTED' as const),
+        amount: row.amount,
+        createdAt: row.createdAt,
+        chainId: targetChain.chainId,
+        txHash: row.pollsLeft === 0 && row.settled === 'FAILED' ? null : MOCK_TX_HASH,
+        failReason:
+          row.pollsLeft === 0 && row.settled === 'FAILED'
+            ? '체인이 인출 요청을 거절했습니다.'
+            : null,
+      }))
+      // 접수 순서대로 들어 있으므로 뒤집으면 최신순이다. 서버도 신청 최신순으로 준다.
+      .reverse()
+
+    const all = [...accepted, ...seededRows()].map(parseWithdrawalReceipt)
+    const start = (query.page - 1) * query.size
+
+    return parseMyWithdrawalsPage({
+      items: all.slice(start, start + query.size),
+      page: query.page,
+      size: query.size,
+      totalElements: all.length,
+      // 0건이면 0 이다 — 서버도 그렇게 준다.
+      totalPages: Math.ceil(all.length / query.size),
     })
   }
 }

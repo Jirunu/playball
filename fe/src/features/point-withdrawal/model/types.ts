@@ -115,3 +115,25 @@ export type WithdrawalReceipt = {
   /** `status` 가 `FAILED` 일 때만 채워진다. */
   failReason?: string | null
 }
+
+/* ── 내역 (④) ── */
+
+/** 내 인출 내역 조회 조건. `page` 는 1부터다. */
+export type MyWithdrawalsQuery = {
+  page: number
+  size: number
+}
+
+/**
+ * 인출 내역 한 페이지.
+ *
+ * 페이지 정보는 **`data` 안에** 들어온다 — 봉투의 형제가 아니다(`api_convention` §7).
+ * `totalPages` 는 0건이면 **0** 이다. 1로 두면 화면이 "1쪽 중 1쪽" 이라면서 목록은 빈다.
+ */
+export type MyWithdrawalsPage = {
+  items: WithdrawalReceipt[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+}

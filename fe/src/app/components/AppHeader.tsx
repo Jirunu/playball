@@ -73,6 +73,17 @@ export default function AppHeader() {
 
         {status === 'authenticated' && user !== null ? (
           <div className="flex items-center gap-3">
+            {/*
+              내 참가 내역(`-335`)은 화면이 있는데 진입점이 **베팅 완료 화면 하나뿐**이었다.
+              한 번 그 화면을 떠나면 주소를 직접 치지 않고는 돌아갈 수 없었다.
+              내 정보 왼쪽에 둔다 — 베팅이 이 서비스의 주 행동이고, 내 정보는 그 뒤다.
+            */}
+            <Link
+              className="text-body-sm font-medium text-navy-l1 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              to={ROUTE_PATHS.myBets}
+            >
+              내 베팅
+            </Link>
             {/* S15P21A503-130 이 헤더 충돌을 피해 미뤄 둔 링크다. 지금 진입점이 홈 카드뿐이라
                 관리자 화면에서 내 정보로 가려면 홈을 거쳐야 했다. */}
             <Link
