@@ -5,6 +5,7 @@
 
 import { Logger } from '@nestjs/common';
 import { BET_STATUSES, rejectReasonFromNumber } from '@app/shared';
+import { consumeReservation, releaseReservation } from '../../balance/ledger';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseBetPlaced, parseBetRejected } from './args';
@@ -167,6 +168,16 @@ export async function handleBetPlaced(
       blockNumber: event.blockNumber,
     },
   });
+
+  // 🔴 **여기가 잔액이 실제로 줄어드는 자리다** (S15P21A503-355).
+  //
+  // 옛 모델은 접수가 즉시 차감했고 이 핸들러는 잔액에 손대지 않았다. 새 모델은 접수가
+  // **예약만** 하므로 실제 차감이 이 자리로 옮겨왔다. 빠뜨리면 예약이 영원히 풀리지 않고
+  // 잔액도 줄지 않아 **사용자가 같은 돈을 두 번 쓴다.**
+  //
+  // 위 상태 검사(CONFIRMED 면 return)가 재처리를 막지만, 이 함수 자체도 멱등이다 —
+  // 예약이 이미 0 이면 0 을 뺀다.
+  await consumeReservation(tx, 'BET', bet.id);
 }
 
 /**
@@ -216,7 +227,7 @@ export async function handleBetRejected(
     );
   }
 
-  // 상태 전이 및 포인트 환불을 원자적으로 수행
+  // 상태 전이 및 예약 해제를 원자적으로 수행
   await tx.bet.update({
     where: { id: bet.id },
     data: {
@@ -225,8 +236,11 @@ export async function handleBetRejected(
     },
   });
 
-  await tx.user.update({
-    where: { id: bet.userId },
-    data: { pointBalance: { increment: bet.amount } },
-  });
+  // **증액하지 않는다.** 전송이 거절됐으므로 토큰이 나간 적이 없다 — 돌려줄 것이 없고
+  // 잠금만 푼다. 옛 환불은 두 번 실행되면 잔액이 두 번 늘었지만, 해제는 두 번 실행돼도
+  // 이미 0 이면 아무 일도 일어나지 않는다.
+  //
+  // 내부에서 재배정까지 한다. 이 해제로 가용 Hard 가 늘어 Soft 에 걸려 있던 **다른**
+  // 베팅이 전송 가능해질 수 있다.
+  await releaseReservation(tx, 'BET', bet.id);
 }

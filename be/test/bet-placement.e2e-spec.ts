@@ -5,6 +5,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Wallet } from 'ethers';
 import request from 'supertest';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
@@ -215,7 +216,15 @@ describe('베팅 접수 (e2e)', () => {
     await removeEvents();
     await prisma.user.update({
       where: { id: userId },
-      data: { pointBalance: BALANCE },
+      // 🔴 네 칸을 **모두** 되돌린다. 옛 모델은 `pointBalance` 하나가 상태의 전부라
+      // 그 값만 쓰면 초기화가 끝났지만, 새 모델은 앞 테스트가 남긴 예약이
+      // `hardReserved` 에 남는다 — 그러면 다음 테스트가 잔액 부족(422)으로 시작한다.
+      data: {
+        softBalance: 0n,
+        hardBalance: BALANCE,
+        softReserved: 0n,
+        hardReserved: 0n,
+      },
     });
 
     eventId = await createEvent(CHAIN_EVENT_IDS[0]);
@@ -369,9 +378,11 @@ describe('베팅 접수 (e2e)', () => {
   async function balanceOf(): Promise<bigint> {
     const user = await prisma.user.findUniqueOrThrow({
       where: { id: userId },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
-    return user.pointBalance;
+    // 접수가 차감이 아니라 예약이 됐으므로(S15P21A503-355) 단일 칸을 읽을 수 없다.
+    // 사용자가 실제로 쓸 수 있는 금액은 네 칸에서 파생된다.
+    return availableForBet(user);
   }
 
   describe('로그인한 사용자만 부를 수 있다', () => {
@@ -637,7 +648,7 @@ describe('베팅 접수 (e2e)', () => {
         // 잔액이 아니다 — 모자라면 BET_INSUFFICIENT_BALANCE 로 새어 나간다.
         await prisma.user.update({
           where: { id: userId },
-          data: { pointBalance: maxBet * 2n },
+          data: { hardBalance: maxBet * 2n, hardReserved: 0n },
         });
 
         const caseEventId = await createEvent(AMOUNT_CASE_EVENT_IDS[index], {

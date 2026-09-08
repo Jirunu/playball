@@ -1,4 +1,7 @@
 import { Logger } from '@nestjs/common';
+import { confirmToHard } from '../balance/ledger';
+
+jest.mock('../balance/ledger', () => ({ confirmToHard: jest.fn() }));
 import type { ConfigService } from '@nestjs/config';
 import type { Env } from '../common/config/env.schema';
 import type { PrismaService } from '../common/prisma/prisma.service';
@@ -102,6 +105,7 @@ describe('MintFinalityService', () => {
       .mockReset()
       .mockResolvedValue({ blockNumber: 100n, blockHash: BLOCK_HASH });
     userUpdate.mockReset().mockResolvedValue({});
+    jest.mocked(confirmToHard).mockReset().mockResolvedValue(undefined);
 
     service = new MintFinalityService(
       finality,
@@ -127,10 +131,13 @@ describe('MintFinalityService', () => {
         reorged: 0,
         unknown: 0,
       });
-      expect(userUpdate).toHaveBeenCalledWith({
-        where: { id: USER_ID },
-        data: { pointBalance: { increment: AMOUNT } },
-      });
+      expect(confirmToHard).toHaveBeenCalledTimes(1);
+      expect(confirmToHard).toHaveBeenCalledWith(
+        expect.anything(),
+        USER_ID,
+        CHARGE_ID,
+        AMOUNT,
+      );
     });
 
     /**
@@ -155,6 +162,7 @@ describe('MintFinalityService', () => {
       const result = await service.tick();
 
       expect(userUpdate).not.toHaveBeenCalled();
+      expect(confirmToHard).not.toHaveBeenCalled();
       expect(result.confirmed).toBe(0);
     });
   });
@@ -173,6 +181,7 @@ describe('MintFinalityService', () => {
 
         expect(ptUpdateMany).not.toHaveBeenCalled();
         expect(userUpdate).not.toHaveBeenCalled();
+        expect(confirmToHard).not.toHaveBeenCalled();
         expect(result[key]).toBe(1);
         expect(result.confirmed).toBe(0);
       },
@@ -226,6 +235,7 @@ describe('MintFinalityService', () => {
         unknown: 1,
       });
       expect(userUpdate).not.toHaveBeenCalled();
+      expect(confirmToHard).not.toHaveBeenCalled();
     });
 
     it('후보가 없으면 아무것도 하지 않는다', async () => {
@@ -249,6 +259,6 @@ describe('MintFinalityService', () => {
 
     expect(result.scanned).toBe(2);
     expect(result.confirmed).toBe(2);
-    expect(userUpdate).toHaveBeenCalledTimes(2);
+    expect(confirmToHard).toHaveBeenCalledTimes(2);
   });
 });

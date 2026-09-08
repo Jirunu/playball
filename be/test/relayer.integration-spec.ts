@@ -1,5 +1,6 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { availableForBet } from '../src/balance/ledger';
 import { MockRelayerTxAdapter } from '../src/clients/chain/adapters/mock-relayer-tx.adapter';
 import { RELAYER_TX_PORT } from '../src/clients/chain/relayer-tx.port';
 import { envSchema } from '../src/common/config/env.schema';
@@ -59,7 +60,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         nickname: 'RelayerTester',
         role: 'USER',
         walletAddress: TEST_WALLET,
-        pointBalance: 10000n,
+        hardBalance: 10000n,
         address: '서울시 강남구',
         email: 'relayer@example.com',
         phone: '01012345678',
@@ -170,14 +171,15 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     });
   });
 
-  it('만료 임박(10초 이내) 대기 건을 거절(REJECTED)하고 포인트를 복구한다', async () => {
+  it('만료 임박(10초 이내) 대기 건을 거절(REJECTED)하고 예약을 해제한다', async () => {
     const now = new Date('2026-09-03T12:00:00.000Z');
     const initialBalance = 10000n;
 
-    // 포인트 1000 차감 상태 (선반영)
+    // 포인트 1000 이 **예약된** 상태 (S15P21A503-355 에서 차감 → 예약).
+    // 총액은 그대로 두고 잠금만 잡는다 — 가용액은 9000 이고, 해제되면 10000 으로 돌아온다.
     await prisma.user.update({
       where: { id: testUserId },
-      data: { pointBalance: initialBalance - 1000n },
+      data: { hardBalance: initialBalance, hardReserved: 1000n },
     });
 
     const bet = await prisma.bet.create({
@@ -192,6 +194,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         nonce: '80001',
         deadline: new Date('2026-09-03T12:00:05.000Z'), // now + 5s (10s margin 이내)
         createdAt: new Date('2026-09-03T11:59:50.000Z'),
+        reservedHard: 1000n,
       },
     });
 
@@ -206,11 +209,11 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     expect(updatedBet?.status).toBe('REJECTED');
     expect(updatedBet?.failReason).toBe('DEADLINE_EXPIRED');
 
-    // 유저 잔액 복구 검증
-    const updatedUser = await prisma.user.findUnique({
+    // 예약 해제 검증 — 잔액은 움직이지 않고 잠금만 풀리므로 가용액으로 본다.
+    const updatedUser = await prisma.user.findUniqueOrThrow({
       where: { id: testUserId },
     });
-    expect(updatedUser?.pointBalance).toBe(initialBalance);
+    expect(availableForBet(updatedUser)).toBe(initialBalance);
   });
 
   it('건수 조건(2건) 도달 시 즉시 배치를 편성하고 SUBMITTED로 갱신한다', async () => {
@@ -223,7 +226,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         nickname: 'UserTwo',
         role: 'USER',
         walletAddress: '0x2222222222222222222222222222222222222222',
-        pointBalance: 5000n,
+        hardBalance: 5000n,
         address: '서울시 서초구',
         email: 'user2@example.com',
         phone: '01087654321',

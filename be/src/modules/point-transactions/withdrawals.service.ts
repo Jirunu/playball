@@ -14,6 +14,12 @@ import {
   type WithdrawSignaturePayload,
   type WithdrawStatus,
 } from '@app/shared';
+import {
+  BALANCE_SELECT,
+  availableForWithdraw,
+  releaseReservation,
+  reserveForWithdraw,
+} from '../../balance/ledger';
 import { CHAIN_PORT, type ChainPort } from '../../clients/chain/chain.port';
 import {
   RELAYER_TX_PORT,
@@ -472,21 +478,8 @@ export class WithdrawalsService {
     request: CreateWithdrawalRequestDto,
   ): Promise<{ id: bigint; status: string }> {
     return this.prisma.$transaction(async (tx) => {
-      const deducted = await tx.user.updateMany({
-        where: { id: userId, pointBalance: { gte: amount } },
-        data: { pointBalance: { decrement: amount } },
-      });
-
-      if (deducted.count === 0) {
-        throw new AppException(
-          ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
-          HttpStatus.UNPROCESSABLE_ENTITY,
-          '포인트가 부족합니다.',
-        );
-      }
-
-      // 차감과 같은 트랜잭션이다. 되감기면 잔액도 줄도 남지 않는다.
-      return tx.pointTransaction.create({
+      // 예약과 같은 트랜잭션이다. 되감기면 예약도 줄도 남지 않는다.
+      const row = await tx.pointTransaction.create({
         data: {
           userId,
           direction: WITHDRAW,
@@ -501,6 +494,23 @@ export class WithdrawalsService {
         },
         select: { id: true, status: true },
       });
+
+      // 🔴 **인출은 Hard 만 예약한다** (S15P21A503-355). Soft 는 체인에 아직 없는
+      // 포인트라 소각할 수 없다 — 쓰려 들면 컨트랙트가 되돌린다.
+      //
+      // 접수는 차감하지 않는다. 잔액이 실제로 주는 것은 소각 확정
+      // (`indexer/handlers/withdraw.ts`) 하나뿐이고, 실패는 예약을 해제한다.
+      const reserved = await reserveForWithdraw(tx, userId, row.id, amount);
+
+      if (!reserved.ok) {
+        throw new AppException(
+          ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          '포인트가 부족합니다.',
+        );
+      }
+
+      return row;
     });
   }
 
@@ -605,7 +615,7 @@ export class WithdrawalsService {
   ): Promise<void> {
     await this.prisma
       .$transaction(async (tx) => {
-        const row = await tx.pointTransaction.update({
+        await tx.pointTransaction.update({
           where: { id },
           data: {
             status: FAILED,
@@ -614,10 +624,9 @@ export class WithdrawalsService {
           select: { userId: true },
         });
 
-        await tx.user.update({
-          where: { id: row.userId },
-          data: { pointBalance: { increment: amount } },
-        });
+        // 증액이 아니라 **해제**다. 소각이 나가지 않았으므로 되돌릴 잔액이 없다 —
+        // 잠금만 푼다. 해제는 멱등이라 복구 루틴이 두 번 돌아도 안전하다.
+        await releaseReservation(tx, 'WITHDRAW', id);
       })
       .catch((error: unknown) => {
         this.logger.error(
@@ -666,10 +675,12 @@ export class WithdrawalsService {
   private async assertBalance(userId: bigint, amount: bigint): Promise<void> {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
 
-    if (user.pointBalance < amount) {
+    // 🔴 가용 **인출**액이다 — 베팅과 다른 값을 본다. 인출은 체인에 실재하는 토큰만
+    // 소각할 수 있어 Soft 를 쓸 수 없다. 선지급(356) 이후 두 값이 갈라지기 시작한다.
+    if (availableForWithdraw(user) < amount) {
       throw new AppException(
         ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
         HttpStatus.UNPROCESSABLE_ENTITY,

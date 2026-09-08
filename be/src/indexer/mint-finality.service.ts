@@ -6,6 +6,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CHARGE_STATUSES, POINT_DIRECTIONS } from '@app/shared';
+import { confirmToHard } from '../balance/ledger';
 import {
   FINALITY_PORT,
   type FinalityPort,
@@ -224,12 +225,8 @@ export class MintFinalityService {
       });
       if (count === 0) return false;
 
-      // Soft/Hard 원장이 들어오면 이 증액이 Soft 감소 + Hard 증가 + 예약 재배정으로 바뀐다
-      // (정책 §3-2 · §7-1). 총 지급액은 그때도 늘지 않는다 — 전환은 이동이지 지급이 아니다.
-      await tx.user.update({
-        where: { id: row.userId },
-        data: { pointBalance: { increment: row.amount } },
-      });
+      // 최종 확정과 조건부 상태 전이를 통과한 한 번만 잔액 전환과 예약 재배정을 한다.
+      await confirmToHard(tx, row.userId, row.id, row.amount);
 
       return true;
     });

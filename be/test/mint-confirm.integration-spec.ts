@@ -1,5 +1,6 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import { MockFinalityAdapter } from '../src/clients/chain/adapters/mock-finality.adapter';
 import {
@@ -179,12 +180,45 @@ describe('민팅 확정 (통합)', () => {
     prisma.pointTransaction.findFirstOrThrow({ where: { userId } });
 
   const balanceOf = async () =>
-    (
+    availableForBet(
       await prisma.user.findUniqueOrThrow({
         where: { id: userId },
-        select: { pointBalance: true },
-      })
-    ).pointBalance;
+        select: BALANCE_SELECT,
+      }),
+    );
+
+  it('선지급 Soft는 최종 확정 뒤에만 Hard로 전환하고 재실행해도 중복 지급하지 않는다', async () => {
+    const charge = await putPaidCharge();
+    await prisma.user.update({
+      where: { id: userId },
+      data: { softBalance: AMOUNT },
+    });
+    await prisma.pointTransaction.update({
+      where: { id: charge.id },
+      data: { softGranted: AMOUNT },
+    });
+    chain.emit(minted({ to: WALLET, value: AMOUNT }));
+    finality.setVerdict('PENDING');
+    await advanceAndTick();
+    expect(
+      await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      }),
+    ).toMatchObject({ softBalance: AMOUNT, hardBalance: 0n });
+    expect((await chargeRow()).softGranted).toBe(AMOUNT);
+    finality.setVerdict('FINAL');
+    await mintFinality.tick();
+    await mintFinality.tick();
+    expect(
+      await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      }),
+    ).toMatchObject({ softBalance: 0n, hardBalance: AMOUNT });
+    expect((await chargeRow()).softGranted).toBe(0n);
+    expect((await chargeRow()).status).toBe('COMPLETED');
+  });
 
   describe('정상 확정', () => {
     beforeEach(async () => {

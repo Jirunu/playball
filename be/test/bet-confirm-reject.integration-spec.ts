@@ -1,5 +1,6 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import {
   CHAIN_PORT,
@@ -108,7 +109,7 @@ describe('베팅 확정·거절 (통합)', () => {
         // 파서가 낮추지 않으면 아래 조회가 0건이 된다.
         walletAddress: WALLET.toLowerCase(),
         nickname: 'e2e베팅유저',
-        pointBalance: BALANCE_AFTER_DEDUCTION,
+        hardBalance: BALANCE_AFTER_DEDUCTION,
         address: '서울특별시 강남구 테헤란로 1',
         email: 'e2e-189@example.com',
         phone: '010-0000-0189',
@@ -169,7 +170,7 @@ describe('베팅 확정·거절 (통합)', () => {
    * 체인 컬럼 4종과 `failReason` 은 비운다. 인덱서가 채우는 자리다.
    */
   async function putQueuedBet(over: Record<string, unknown> = {}) {
-    return prisma.bet.create({
+    const row = await prisma.bet.create({
       data: {
         eventId: eventRowId,
         walletAddress: WALLET.toLowerCase(),
@@ -182,7 +183,37 @@ describe('베팅 확정·거절 (통합)', () => {
         deadline: new Date('2026-09-10T07:00:00.000Z'),
         ...over,
       },
-      select: { id: true },
+      select: { id: true, userId: true, amount: true },
+    });
+
+    await reserveHard(row.id, row.userId, row.amount);
+    return row;
+  }
+
+  /**
+   * 접수가 만들었을 예약 상태를 손으로 재현한다 (S15P21A503-355).
+   *
+   * 옛 모델은 접수가 `pointBalance` 를 깎아서, 픽스처가 *"이미 깎인 잔액"* 한 값만 넣으면
+   * 됐다. 새 모델은 **총액과 잠금을 따로** 두므로, 같은 가용액을 만들려면 둘을 같은 금액만큼
+   * 함께 올려야 한다.
+   *
+   * ```text
+   * 가용 = (hardBalance + amount) − (hardReserved + amount) = 예약 전 가용액 그대로
+   * ```
+   *
+   * 그래야 거절이 잠금만 풀었을 때 가용액이 정확히 그 금액만큼 는다.
+   */
+  async function reserveHard(betId: bigint, owner: bigint, amount: bigint) {
+    await prisma.bet.update({
+      where: { id: betId },
+      data: { reservedHard: amount },
+    });
+    await prisma.user.update({
+      where: { id: owner },
+      data: {
+        hardBalance: { increment: amount },
+        hardReserved: { increment: amount },
+      },
     });
   }
 
@@ -198,13 +229,14 @@ describe('베팅 확정·거절 (통합)', () => {
   const betRow = () =>
     prisma.bet.findFirstOrThrow({ where: { userId, nonce: NONCE } });
 
+  // 접수가 차감이 아니라 예약이 됐으므로(S15P21A503-355) 단일 칸을 읽을 수 없다.
   const balanceOf = async () =>
-    (
+    availableForBet(
       await prisma.user.findUniqueOrThrow({
         where: { id: userId },
-        select: { pointBalance: true },
-      })
-    ).pointBalance;
+        select: BALANCE_SELECT,
+      }),
+    );
 
   const placed = () =>
     betPlaced({
@@ -417,7 +449,7 @@ describe('베팅 확정·거절 (통합)', () => {
           passwordHash: 'not-used-here',
           walletAddress: bettorB.toLowerCase(),
           nickname: 'e2e베팅유저B',
-          pointBalance: 0n,
+          hardBalance: 0n,
           address: '서울특별시 강남구 테헤란로 2',
           email: 'e2e-189b@example.com',
           phone: '010-0000-0289',
@@ -447,7 +479,7 @@ describe('베팅 확정·거절 (통합)', () => {
         select: { id: true },
       });
 
-      await prisma.bet.create({
+      const betA = await prisma.bet.create({
         data: {
           eventId: scenarioEvent.id,
           walletAddress: String(placedLog.args.bettor).toLowerCase(),
@@ -459,9 +491,11 @@ describe('베팅 확정·거절 (통합)', () => {
           nonce: String(placedLog.args.nonce),
           deadline: new Date('2026-09-10T07:00:00.000Z'),
         },
+        select: { id: true, userId: true, amount: true },
       });
+      await reserveHard(betA.id, betA.userId, betA.amount);
 
-      await prisma.bet.create({
+      const betB = await prisma.bet.create({
         data: {
           eventId: scenarioEvent.id,
           walletAddress: bettorB.toLowerCase(),
@@ -473,7 +507,9 @@ describe('베팅 확정·거절 (통합)', () => {
           nonce: String(rejectedLog.args.nonce),
           deadline: new Date('2026-09-10T07:00:00.000Z'),
         },
+        select: { id: true, userId: true, amount: true },
       });
+      await reserveHard(betB.id, betB.userId, betB.amount);
 
       chain.emit(placedLog);
       chain.emit(rejectedLog);
@@ -511,10 +547,10 @@ describe('베팅 확정·거절 (통합)', () => {
     it('거절된 쪽만 잔액이 돌아온다', async () => {
       const other = await prisma.user.findUniqueOrThrow({
         where: { id: otherUserId },
-        select: { pointBalance: true },
+        select: BALANCE_SELECT,
       });
 
-      expect(other.pointBalance).toBe(700n);
+      expect(availableForBet(other)).toBe(700n);
       // 통과한 쪽은 그대로다.
       expect(await balanceOf()).toBe(BALANCE_AFTER_DEDUCTION);
     });

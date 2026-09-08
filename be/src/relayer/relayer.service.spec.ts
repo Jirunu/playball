@@ -8,6 +8,8 @@ interface FakePrisma {
   bet: {
     findMany: jest.Mock;
     updateMany: jest.Mock;
+    update: jest.Mock;
+    findUniqueOrThrow: jest.Mock;
   };
   bettingEvent: {
     findMany: jest.Mock;
@@ -15,7 +17,10 @@ interface FakePrisma {
   };
   user: {
     update: jest.Mock;
+    findUniqueOrThrow: jest.Mock;
   };
+  /** 예약 해제가 쓰는 raw 문장. 문장 자체는 통합 스펙이 본다. */
+  $executeRaw: jest.Mock;
   txBatch: {
     create: jest.Mock;
     update: jest.Mock;
@@ -34,6 +39,10 @@ describe('RelayerService', () => {
   const mockBettingEventFindMany = jest.fn();
   const mockBettingEventUpdateMany = jest.fn();
   const mockUserUpdate = jest.fn();
+  const mockBetUpdate = jest.fn();
+  const mockBetFindUniqueOrThrow = jest.fn();
+  const mockUserFindUniqueOrThrow = jest.fn();
+  const mockExecuteRaw = jest.fn();
   const mockTxBatchCreate = jest.fn();
   const mockTxBatchUpdate = jest.fn();
   const mockTxBatchFindMany = jest.fn();
@@ -65,6 +74,8 @@ describe('RelayerService', () => {
       bet: {
         findMany: mockBetFindMany,
         updateMany: mockBetUpdateMany,
+        update: mockBetUpdate,
+        findUniqueOrThrow: mockBetFindUniqueOrThrow,
       },
       bettingEvent: {
         findMany: mockBettingEventFindMany,
@@ -72,7 +83,9 @@ describe('RelayerService', () => {
       },
       user: {
         update: mockUserUpdate,
+        findUniqueOrThrow: mockUserFindUniqueOrThrow,
       },
+      $executeRaw: mockExecuteRaw,
       txBatch: {
         create: mockTxBatchCreate,
         update: mockTxBatchUpdate,
@@ -91,6 +104,15 @@ describe('RelayerService', () => {
     mockBettingEventFindMany.mockReset().mockResolvedValue([]);
     mockBettingEventUpdateMany.mockReset().mockResolvedValue({ count: 0 });
     mockUserUpdate.mockReset().mockResolvedValue({});
+    mockBetUpdate.mockReset().mockResolvedValue({});
+    mockBetFindUniqueOrThrow.mockReset().mockResolvedValue({ userId: 1n });
+    // 해제 뒤의 재배정이 읽는다. 셋이 0 이면 옮길 것이 없어 즉시 돌아온다.
+    mockUserFindUniqueOrThrow.mockReset().mockResolvedValue({
+      softReserved: 0n,
+      hardBalance: 0n,
+      hardReserved: 0n,
+    });
+    mockExecuteRaw.mockReset().mockResolvedValue(1);
     mockTxBatchCreate
       .mockReset()
       .mockResolvedValue({ id: 1n, status: 'BUILDING' });
@@ -247,7 +269,7 @@ describe('RelayerService', () => {
   });
 
   describe('만료 처리 (expireStaleBets)', () => {
-    it('deadline 이 now + 10s 이하인 대기 건을 REJECTED 로 바꾸고 포인트를 복구한다', async () => {
+    it('deadline 이 now + 10s 이하인 대기 건을 REJECTED 로 바꾸고 예약을 해제한다', async () => {
       const now = new Date('2026-09-03T12:00:00.000Z');
       const staleBet = {
         id: 101n,
@@ -267,7 +289,6 @@ describe('RelayerService', () => {
       mockTxBatchFindMany.mockResolvedValueOnce([]); // for recoverStaleSubmittedBatches
 
       mockBetUpdateMany.mockResolvedValue({ count: 1 });
-      mockUserUpdate.mockResolvedValue({ id: 1n, pointBalance: 500n });
 
       const result = await service.processBatches(now);
 
@@ -283,12 +304,14 @@ describe('RelayerService', () => {
           failReason: 'DEADLINE_EXPIRED',
         },
       });
-      expect(mockUserUpdate).toHaveBeenCalledWith({
-        where: { id: 1n },
-        data: {
-          pointBalance: { increment: 500n },
-        },
+      // 증액이 아니라 **해제**다 — 전송된 적이 없으므로 토큰이 나간 적도 없다
+      // (S15P21A503-355). 잔액 칸을 Prisma 로 직접 건드리는 경로는 없어야 한다.
+      expect(mockExecuteRaw).toHaveBeenCalledTimes(1);
+      expect(mockBetUpdate).toHaveBeenCalledWith({
+        where: { id: 101n },
+        data: { reservedSoft: 0n, reservedHard: 0n },
       });
+      expect(mockUserUpdate).not.toHaveBeenCalled();
     });
   });
 
