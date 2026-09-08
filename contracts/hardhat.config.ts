@@ -1,4 +1,8 @@
 import type { HardhatUserConfig } from 'hardhat/config';
+import * as dotenv from 'dotenv';
+
+// dotenv config for contracts (.env)
+dotenv.config();
 
 // hardhat-toolbox 하나로 ethers v6 · chai matchers · TypeChain · network-helpers ·
 // verify · gas-reporter · solidity-coverage · ignition 이 한 번에 등록된다.
@@ -7,6 +11,10 @@ import '@nomicfoundation/hardhat-toolbox';
 /** 로컬 체인 고정값. 여러 곳에서 참조하므로 상수로 뽑아 둔다. */
 const LOCAL_CHAIN_ID = 31337;
 const LOCAL_RPC_URL = 'http://127.0.0.1:8545';
+
+const AMOY_CHAIN_ID = 80002;
+const AMOY_RPC_URL = process.env.AMOY_RPC_URL || '';
+const AMOY_PRIVATE_KEY = process.env.AMOY_PRIVATE_KEY || '';
 
 const config: HardhatUserConfig = {
   solidity: {
@@ -31,6 +39,13 @@ const config: HardhatUserConfig = {
     localhost: {
       url: LOCAL_RPC_URL,
       chainId: LOCAL_CHAIN_ID,
+    },
+    
+    // Polygon Amoy 테스트넷
+    amoy: {
+      url: AMOY_RPC_URL,
+      chainId: AMOY_CHAIN_ID,
+      accounts: AMOY_PRIVATE_KEY ? [AMOY_PRIVATE_KEY] : [],
     },
   },
 
