@@ -11,7 +11,7 @@
 | [`server/`](./server/) | AI 기능 본체 (`/summary`, `/qna`, `/pregame`) | Python (FastAPI) |
 | [`kbo-scraper/`](./kbo-scraper/) | koreanbaseball.com 크롤링 + 일정/박스스코어/복기 API | Python (Selenium/Playwright + FastAPI) |
 | [`kbo-chatbot/`](./kbo-chatbot/) | 과거 시즌 데이터 RAG 챗봇 (로컬 임베딩 + pgvector) | Python (FastAPI) |
-| [`kbo-web-prototype/`](./kbo-web-prototype/) | 실시간 스코어보드 웹 프로토타입 (현재 목데이터, AI 기능 아님) | TypeScript (Next.js) |
+| [`kbo-web-prototype/`](./kbo-web-prototype/) | 실시간 스코어보드 웹 프로토타입 — 네이버 스포츠 API로 실제 라이브 일정·중계를 가져옴 (AI 기능 아님, 목업은 라이브 경기 없을 때 데모용 폴백일 뿐). FE/BE 이식 가이드는 [`INTEGRATION.md`](./kbo-web-prototype/INTEGRATION.md) 참고 | TypeScript (Next.js) |
 | [`dataset/`](./dataset/) | 크롤링 결과 JSON (2000~2026 시즌 통산 기록 + 2026 시즌 데이터) | - |
 | [`decisions/`](./decisions/) | AI 파트 ADR 로그 | - |
 
@@ -54,7 +54,7 @@ koreanbaseball.com "기록·순위" 탭을 크롤링해 `dataset/`에 JSON으로
 | `/recap`(kbo-scraper) | 완료 — 단, 박스스코어 확정 사실만 근거로 씀. CLAUDE.md가 설계한 Naver 뉴스 스니펫 결합은 미구현 |
 | kbo-chatbot RAG | 완료 (35,000여 개 청크, 로컬 KURE-v1 임베딩, 저장소는 LanceDB에서 pgvector로 전환 — `ADR-0004`) |
 | 경기 일정/결과/박스스코어 | 완료 (`schedule_server.py`) |
-| 실시간 중계 | 목데이터 프로토타입만 있음 (`kbo-web-prototype`) |
+| 실시간 중계 | 데이터 소스(네이버 스포츠 API)는 동작 확인됨, `kbo-web-prototype`에 프로토타입으로만 있음 — FE/BE(`fe/`, `be/`) 정식 이식은 아직 안 됨, 절차는 [`kbo-web-prototype/INTEGRATION.md`](./kbo-web-prototype/INTEGRATION.md) |
 
 ## 필요한 정보 / 아직 안 정해진 것
 
@@ -67,12 +67,13 @@ koreanbaseball.com "기록·순위" 탭을 크롤링해 `dataset/`에 JSON으로
   대체해 이 리스크 자체가 해소됨
 - **API 응답 스키마** — 프론트/백엔드 팀원과 공유 필요. FastAPI가 `/docs`, `/openapi.json`을
   자동 생성하므로 별도 문서 없이 그걸 공유하면 됨
-- **EC2/GPU 배포** — GPU 서버에 매일 특정 시간 크롤링+임베딩 daemon이 이미 돌고 있고
-  GPU↔EC2 SSH 통신도 확인됨(담당자 확인, 이 저장소 밖에서 진행). 다만 **그 daemon이 실제로
-  pgvector(전환 후 저장소)에 쓰는지, 아니면 아직 이전 LanceDB 로컬 파일에 쓰는지는 코드
-  레벨로 미확인** — GPU 서버 쪽 배포 코드가 pgvector 전환(`ADR-0004`) 이후 버전으로
-  최신화됐는지 별도 확인 필요. EC2 Postgres(`infra/docker-compose.yml`, `postgres:16-alpine`)에는
-  아직 pgvector 확장이 없음
+- **EC2/GPU 배포** — GPU 서버에 매일 특정 시간 크롤링+임베딩 daemon이 이미 돌고 있음(담당자
+  확인, 이 저장소 밖에서 진행). GPU→EC2 pgvector 연결은 VPC/VPN이 없고 GPU 공인 IP도
+  고정 불가(발급받는 서버)라 **SSH 로컬 포트포워딩(`ssh -L`)**으로 확정(`S15P21A503-297`).
+  다만 **그 daemon이 실제로 pgvector(전환 후 저장소)에 쓰는지, 아니면 아직 이전 LanceDB
+  로컬 파일에 쓰는지는 코드 레벨로 미확인** — GPU 서버 쪽 배포 코드가 pgvector 전환
+  (`ADR-0004`) 이후 버전으로 최신화됐는지 별도 확인 필요. EC2 Postgres
+  (`infra/docker-compose.yml`, `postgres:16-alpine`)에는 아직 pgvector 확장이 없음
 
 ## 하지 않는 것
 
