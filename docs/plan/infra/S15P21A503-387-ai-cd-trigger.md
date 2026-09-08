@@ -24,7 +24,7 @@ AI 서비스가 해당 이미지로 배포·healthcheck 되도록 CI/CD 계약�
    - Registry·SSH·GPU credential 전달 및 `run-cd.sh` 호출 계약을 유지한다.
 2. `Jenkinsfile.ai.ci`에 자동 CD 조건을 추가한다.
    - 수동 실행·MR·AI 비대상 변경에서는 예약하지 않는다.
-   - develop push에서 `PART_CHANGED=true`이고 CI가 성공한 경우에만 `pred-block-ai-cd`를 예약한다.
+   - develop push에서 `PART_CHANGED=true`이고 CI가 성공한 경우에만 `A503-ai-cd`를 예약한다.
    - 현재 checkout의 SHA를 검증한 뒤 `DEPLOY_BRANCH=develop`, `GIT_COMMIT`으로 전달한다.
 3. `has-changes.sh` 호출과 AI CD의 변경 감지 로직을 현재 스크립트 계약에 맞춘다.
    - 사용하지 않는 인자 의존을 제거하고 push/MR 기준 SHA 정책을 유지한다.
@@ -46,7 +46,7 @@ AI 서비스가 해당 이미지로 배포·healthcheck 되도록 CI/CD 계약�
 
 ## 열린 질문과 위험
 
-- Jenkins에 `pred-block-ai-cd` Job과 `gitlab-registry`, `gitlab-registry-host`,
+- Jenkins에 `A503-ai-cd` Job과 `gitlab-registry`, `gitlab-registry-host`,
   `gitlab-registry-namespace`, `pred-block-gpu-host`, `pred-block-gpu-ssh` credential이
   등록되어 있어야 한다.
 - GPU 서버의 Docker/NVIDIA runtime 및 `/etc/pred-block/ai.env`가 준비되지 않으면 코드 변경만으로

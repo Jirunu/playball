@@ -164,7 +164,7 @@ parts.each { part ->
     assert source.contains('if (verifiedCommit != env.CI_COMMIT)')
     assert source.contains("string(name: 'GIT_COMMIT', value: verifiedCommit)")
     assert source.contains('wait: false')
-    if (part == 'ai') assert source.contains("build job: 'pred-block-ai-cd'")
+    if (part == 'ai') assert source.contains("build job: 'A503-ai-cd'")
   }
   checks++
   println "PASS: ${part} CI event selection, validation, checkout and CD policy"

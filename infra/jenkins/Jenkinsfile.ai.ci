@@ -87,7 +87,7 @@ pipeline {
         if (verifiedCommit != env.CI_COMMIT) {
           error('CD commit must match the requested CI commit.')
         }
-        build job: 'pred-block-ai-cd', parameters: [
+        build job: 'A503-ai-cd', parameters: [
           string(name: 'DEPLOY_BRANCH', value: 'develop'),
           string(name: 'GIT_COMMIT', value: verifiedCommit),
         ], wait: false

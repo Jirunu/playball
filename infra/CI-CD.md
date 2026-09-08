@@ -357,7 +357,7 @@ pred-block-be-migration:<git-commit-sha>
 |---|---|---|
 | `A503-fe-cd` | `infra/jenkins/Jenkinsfile.fe.cd` | 수동 실행 + develop CI 자동 호출 |
 | `A503-be-cd` | `infra/jenkins/Jenkinsfile.be.cd` | 수동 실행 + develop CI 자동 호출 |
-| `pred-block-ai-cd` | `infra/jenkins/Jenkinsfile.ai.cd` | 수동 실행 + develop AI CI 자동 호출 |
+| `A503-ai-cd` | `infra/jenkins/Jenkinsfile.ai.cd` | 수동 실행 + develop AI CI 자동 호출 |
 
 FE/BE/AI CD Job도 일반 Pipeline과 `Pipeline script from SCM`으로 만든다. **Branches to build**는
 `*/develop`으로 고정한다. 이는 Jenkinsfile을 읽는 기준일 뿐이며, 실제 배포 소스는 Pipeline이
@@ -406,7 +406,7 @@ FE·BE·AI CI는 다음 조건을 모두 만족할 때만 해당 dev CD Job을 �
 
 CI는 `git rev-parse HEAD`로 실제 검증한 commit을 구하고 40자리 hexadecimal SHA인지 확인한 뒤
 `DEPLOY_BRANCH=develop`, `GIT_COMMIT=<검증한 SHA>`를 전달한다. FE CI는 `A503-fe-cd`, BE CI는
-`A503-be-cd`, AI CI는 `pred-block-ai-cd`를 호출한다. 공용 파일 변경으로 여러 파트가 모두
+`A503-be-cd`, AI CI는 `A503-ai-cd`를 호출한다. 공용 파일 변경으로 여러 파트가 모두
 검증되면 해당 CD가 각각 예약되며,
 Compose 갱신은 기존 환경별 deploy lock이 직렬화한다.
 
@@ -440,7 +440,7 @@ curl -fsS http://127.0.0.1:13001/api/v1/health
 ## 9. AI CD
 
 AI CI는 EC2 Jenkins 컨테이너에서 실행하고, AI CD는 Registry와 SSH를 통해 별도 GPU 서버에
-배포한다. `pred-block-ai-cd`는 일반 Pipeline Job으로 구성하며 Script Path는
+배포한다. `A503-ai-cd`는 일반 Pipeline Job으로 구성하며 Script Path는
 `infra/jenkins/Jenkinsfile.ai.cd`, Branches to build는 `*/develop`으로 둔다. CD Job 자체에는
 GitLab webhook을 연결하지 않는다.
 
