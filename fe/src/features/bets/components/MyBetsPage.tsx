@@ -63,6 +63,57 @@ function describeRejectReason(code: string | null): string {
   return `${reason}. 포인트는 차감되지 않았습니다.`
 }
 
+const SETTLEMENT_PANEL = 'rounded-md bg-n-25 p-3 text-body-sm'
+
+function SettlementSummary({ bet }: { bet: MyBet }) {
+  if (bet.betStatus !== 'CONFIRMED') return null
+
+  switch (bet.settlementType) {
+    case 'UNSETTLED':
+      return (
+        <div className={SETTLEMENT_PANEL} role="status">
+          <p className="font-medium text-n-500">미정산</p>
+          <p className="mt-1 text-n-400">아직 정산되지 않았습니다.</p>
+        </div>
+      )
+    case 'PAYOUT':
+      return (
+        <div className={SETTLEMENT_PANEL} role="status">
+          <p className="font-medium text-success">일반 적중 배당</p>
+          <p className="mt-1 text-n-500">
+            수령 가능액{' '}
+            {bet.payoutAmount === null ? '확인 중' : `${formatPoint(bet.payoutAmount)} P`}
+          </p>
+        </div>
+      )
+    case 'NO_WINNER':
+      return (
+        <div className={SETTLEMENT_PANEL} role="status">
+          <p className="font-medium text-n-500">적중자 0명 · 전원 미지급</p>
+          <p className="mt-1 text-n-500">수령액 0 P · 적중자가 없어 전원 미지급됩니다.</p>
+        </div>
+      )
+    case 'NO_PAYOUT':
+      return (
+        <div className={SETTLEMENT_PANEL} role="status">
+          <p className="font-medium text-n-500">미적중</p>
+          <p className="mt-1 text-n-500">수령액 0 P</p>
+        </div>
+      )
+    case 'CANCELLED_REFUND':
+      return (
+        <div className={SETTLEMENT_PANEL} role="status">
+          <p className="font-medium text-n-500">이벤트 취소 환불</p>
+          <p className="mt-1 text-n-500">
+            {bet.payoutAmount === null
+              ? '환불 금액을 확인할 수 없습니다.'
+              : `원금 ${formatPoint(bet.payoutAmount)} P 전액 환불`}
+          </p>
+        </div>
+      )
+  }
+}
+
 export default function MyBetsPage() {
   const [page, setPage] = useState(1)
   const [state, setState] = useState<ListState>({ kind: 'loading' })
@@ -196,6 +247,8 @@ function MyBetRow({ bet }: { bet: MyBet }) {
           {describeRejectReason(bet.rejectReason)}
         </p>
       ) : null}
+
+      <SettlementSummary bet={bet} />
 
       {/*
         확정 건의 기록. 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 —
