@@ -1,4 +1,6 @@
 import type {
+  MyWithdrawalsPage,
+  MyWithdrawalsQuery,
   WithdrawalReceipt,
   WithdrawIntentRequest,
   WithdrawSigningDocument,
@@ -21,4 +23,6 @@ export interface WithdrawalAdapter {
   requestWithdrawal(request: WithdrawSubmitRequest): Promise<WithdrawalReceipt>
   /** ④ 소각 확정 여부 확인. 조회라서 `AbortSignal` 을 받는다. */
   getWithdrawal(id: string, signal?: AbortSignal): Promise<WithdrawalReceipt>
+  /** 내 인출 내역. 조회라서 `AbortSignal` 을 받는다 (S15P21A503-350). */
+  getWithdrawals(query: MyWithdrawalsQuery, signal?: AbortSignal): Promise<MyWithdrawalsPage>
 }

@@ -3,6 +3,8 @@ import { WITHDRAW_STATUSES, type WithdrawStatus } from '@app/shared'
 import { apiRequest } from '@/app/api/client'
 import type {
   Eip712Field,
+  MyWithdrawalsPage,
+  MyWithdrawalsQuery,
   WithdrawalReceipt,
   WithdrawIntentRequest,
   WithdrawSigningDocument,
@@ -172,4 +174,41 @@ export async function fetchWithdrawal(
 ): Promise<WithdrawalReceipt> {
   const data = await apiRequest<unknown>(`${MY_WITHDRAWALS}/${encodeURIComponent(id)}`, { signal })
   return parseWithdrawalReceipt(data)
+}
+
+/**
+ * 내역 페이지 파서.
+ *
+ * 요소도 **같은 파서를 거친다**(`parseWithdrawalReceipt`). 목록만 검증을 건너뛰면 거기서만
+ * 형식이 어긋난 채로 들어온다.
+ */
+export function parseMyWithdrawalsPage(value: unknown): MyWithdrawalsPage {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.items) ||
+    typeof value.page !== 'number' ||
+    typeof value.size !== 'number' ||
+    typeof value.totalElements !== 'number' ||
+    typeof value.totalPages !== 'number'
+  ) {
+    throw new TypeError('인출 내역 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    items: value.items.map(parseWithdrawalReceipt),
+    page: value.page,
+    size: value.size,
+    totalElements: value.totalElements,
+    totalPages: value.totalPages,
+  }
+}
+
+/** 내 인출 내역. 신청 최신순이다. 조회라서 `AbortSignal` 을 받는다. */
+export async function fetchMyWithdrawals(
+  query: MyWithdrawalsQuery,
+  signal?: AbortSignal,
+): Promise<MyWithdrawalsPage> {
+  const params = new URLSearchParams({ page: String(query.page), size: String(query.size) })
+  const data = await apiRequest<unknown>(`${MY_WITHDRAWALS}?${params.toString()}`, { signal })
+  return parseMyWithdrawalsPage(data)
 }
