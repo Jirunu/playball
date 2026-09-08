@@ -357,9 +357,9 @@ pred-block-be-migration:<git-commit-sha>
 |---|---|---|
 | `A503-fe-cd` | `infra/jenkins/Jenkinsfile.fe.cd` | 수동 실행 + develop CI 자동 호출 |
 | `A503-be-cd` | `infra/jenkins/Jenkinsfile.be.cd` | 수동 실행 + develop CI 자동 호출 |
-| `pred-block-ai-cd` | `infra/jenkins/Jenkinsfile.ai.cd` | 자동 연결 금지 |
+| `pred-block-ai-cd` | `infra/jenkins/Jenkinsfile.ai.cd` | 수동 실행 + develop AI CI 자동 호출 |
 
-FE/BE CD Job도 일반 Pipeline과 `Pipeline script from SCM`으로 만든다. **Branches to build**는
+FE/BE/AI CD Job도 일반 Pipeline과 `Pipeline script from SCM`으로 만든다. **Branches to build**는
 `*/develop`으로 고정한다. 이는 Jenkinsfile을 읽는 기준일 뿐이며, 실제 배포 소스는 Pipeline이
 아래 두 parameter를 검증한 뒤 명시적으로 checkout한다. GitLab webhook은 CD Job에 연결하지
 않는다.
@@ -396,7 +396,7 @@ rollback하지 않는다. destructive schema 변경은 expand/contract 방식으
 
 ### 자동 CI → dev CD 연결
 
-FE·BE CI는 다음 조건을 모두 만족할 때만 해당 dev CD Job을 비동기로 예약한다.
+FE·BE·AI CI는 다음 조건을 모두 만족할 때만 해당 dev CD Job을 비동기로 예약한다.
 
 - Jenkins 사용자가 누른 수동 CI가 아닌 GitLab Webhook 실행
 - MR pipeline이 아닌 push 실행
@@ -406,7 +406,8 @@ FE·BE CI는 다음 조건을 모두 만족할 때만 해당 dev CD Job을 비�
 
 CI는 `git rev-parse HEAD`로 실제 검증한 commit을 구하고 40자리 hexadecimal SHA인지 확인한 뒤
 `DEPLOY_BRANCH=develop`, `GIT_COMMIT=<검증한 SHA>`를 전달한다. FE CI는 `A503-fe-cd`, BE CI는
-`A503-be-cd`만 호출한다. 공용 파일 변경으로 두 파트가 모두 검증되면 두 CD가 각각 예약되며,
+`A503-be-cd`, AI CI는 `pred-block-ai-cd`를 호출한다. 공용 파일 변경으로 여러 파트가 모두
+검증되면 해당 CD가 각각 예약되며,
 Compose 갱신은 기존 환경별 deploy lock이 직렬화한다.
 
 호출은 `wait: false`이므로 `fe-ci`·`be-ci` GitLab status는 코드 검증 결과만 나타낸다. 이미지
@@ -438,13 +439,24 @@ curl -fsS http://127.0.0.1:13001/api/v1/health
 
 ## 9. AI CD
 
-AI CI는 EC2 Jenkins 컨테이너에서 직접 실행한다. AI는 별도 GPU 서버에 있으므로 FE/BE의 로컬
-이미지 배포 방식을 사용할 수 없다. Registry 전달, SSH 기반 `docker save | docker load`, GPU
-서버 직접 빌드 중 하나를 GPU 서버의 Docker/NVIDIA runtime, 네트워크와 저장공간을 확인한 뒤
-결정한다.
+AI CI는 EC2 Jenkins 컨테이너에서 실행하고, AI CD는 Registry와 SSH를 통해 별도 GPU 서버에
+배포한다. `pred-block-ai-cd`는 일반 Pipeline Job으로 구성하며 Script Path는
+`infra/jenkins/Jenkinsfile.ai.cd`, Branches to build는 `*/develop`으로 둔다. CD Job 자체에는
+GitLab webhook을 연결하지 않는다.
 
-현재 `Jenkinsfile.ai.cd`와 `run-cd.sh`는 Registry/SSH 방식의 초안일 뿐이다. 자동 trigger를
-연결하거나 운영 credential을 등록하지 않는다.
+AI CD는 FE/BE CD와 동일하게 `DEPLOY_BRANCH`와 `GIT_COMMIT`을 검증하고, 대상 브랜치 이력에
+포함된 정확한 SHA를 detached checkout한다. `develop`은 `dev`, `master`는 `prod`로 매핑하며,
+prod 배포는 별도 승인 입력을 거친다. AI CI의 develop push 성공 시에만 `GIT_COMMIT`을 전달해
+CD를 비동기로 예약한다. MR·수동 CI·AI 비대상 변경에서는 자동 CD를 예약하지 않는다.
+
+다음 credential이 Jenkins에 등록되어 있어야 한다.
+
+- `gitlab-registry`, `gitlab-registry-host`, `gitlab-registry-namespace`
+- `pred-block-gpu-host`, `pred-block-gpu-ssh`
+
+GPU 서버에는 Docker/NVIDIA runtime과 `/etc/pred-block/ai.env`가 준비되어 있어야 하며, 원격
+Compose healthcheck가 성공해야 배포가 완료된다. Registry·SSH·GPU 서버 자체의 장애는 Jenkins
+로그에서 별도로 확인한다.
 
 ## 10. 도입 검증 체크리스트
 
@@ -457,10 +469,10 @@ AI CI는 EC2 Jenkins 컨테이너에서 직접 실행한다. AI는 별도 GPU �
 7. `contracts/` 변경에서 Contracts CI와 BE CI가 모두 실행되는지 확인한다.
 8. GitLab CI pipeline이 생성되지 않고 Jenkins external status 네 개가 MR 병합 조건으로 인정되는지 확인한다.
 9. MR과 push webhook의 `Change detection base`가 의도한 ref인지 확인한다.
-10. FE/BE CD에 `DEPLOY_BRANCH=develop`과 최신 develop의 40자리 `GIT_COMMIT`을 전달해 각각 수동 실행한다.
+10. FE/BE/AI CD에 `DEPLOY_BRANCH=develop`과 최신 develop의 40자리 `GIT_COMMIT`을 전달해 각각 수동 실행한다.
 11. `pred-block-dev` 세 서비스와 내부 health endpoint를 확인한다.
 12. dev에서 서비스 rollback을 검증하고 DB migration 비가역성을 확인한다.
-13. develop push에서 대상 FE/BE CI 성공 후 해당 CD만 예약되고, 전달한 SHA로 dev 배포되는지 확인한다.
+13. develop push에서 대상 FE/BE/AI CI 성공 후 해당 CD만 예약되고, 전달한 SHA로 dev 배포되는지 확인한다.
 14. MR·기능 브랜치·수동 CI·비대상 경로에서는 CD가 예약되지 않는지 확인한다.
 15. prod 배포는 자동화하지 않고 기존 수동 승인 절차를 검증한다.
 
