@@ -265,6 +265,11 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     expect(ev.winningOptionIndex).toBe(0);
     expect(ev.settledAt).toBeInstanceOf(Date);
 
+    // 3-1. 검증: 정산 근거 3종이 로그 그대로 보존된다 (S15P21A503-408)
+    expect(ev.totalPool).toBe(10000n);
+    expect(ev.winnerPool).toBe(4000n);
+    expect(ev.rake).toBe(500n);
+
     // 4. 검증: payoutAmount (1000 -> 2375, 3000 -> 7125, 6000 -> 0)
     const b1 = await prisma.bet.findUniqueOrThrow({ where: { id: bet1.id } });
     const b2 = await prisma.bet.findUniqueOrThrow({ where: { id: bet2.id } });
@@ -306,6 +311,30 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     });
     expect(evReplayed.status).toBe('SETTLED');
     expect(evReplayed.winningOptionIndex).toBe(0);
+
+    // 6-1. 정산 근거 3종도 replay 후 같은 값이다 (S15P21A503-408)
+    expect(evReplayed.totalPool).toBe(10000n);
+    expect(evReplayed.winnerPool).toBe(4000n);
+    expect(evReplayed.rake).toBe(500n);
+
+    // 6-2. **기존 데이터 보충 경로를 그대로 시험한다** (S15P21A503-408 §6).
+    //
+    // 마이그레이션 직후의 과거 정산 행이 이 모양이다 — 정산은 끝났는데 세 칸만 비어
+    // 있다. 별도 백필 스크립트를 만들지 않고 replay 로 채우기로 했으므로, 그것이
+    // 실제로 되는지 여기서 못박는다. 원장(chain_events)에 로그가 남아 있는 한 채워진다.
+    await prisma.bettingEvent.update({
+      where: { id: eventRowId },
+      data: { totalPool: null, winnerPool: null, rake: null },
+    });
+
+    await replay.run();
+
+    const evBackfilled = await prisma.bettingEvent.findUniqueOrThrow({
+      where: { id: eventRowId },
+    });
+    expect(evBackfilled.totalPool).toBe(10000n);
+    expect(evBackfilled.winnerPool).toBe(4000n);
+    expect(evBackfilled.rake).toBe(500n);
 
     const b1Replayed = await prisma.bet.findUniqueOrThrow({
       where: { id: bet1.id },
@@ -364,6 +393,15 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
 
     const b1 = await prisma.bet.findUniqueOrThrow({ where: { id: bet1.id } });
     expect(b1.payoutAmount).toBe(0n); // 전원 미지급
+
+    // 408: 적중자 0명이어도 근거 3종은 저장된다. winnerPool 0 은 "값이 없다" 가 아니라
+    // "승자 측 풀이 0" 이고, 나눠 줄 상대가 없어 rake 가 totalPool 과 같다.
+    const evZero = await prisma.bettingEvent.findUniqueOrThrow({
+      where: { id: eventRowId },
+    });
+    expect(evZero.totalPool).toBe(2000n);
+    expect(evZero.winnerPool).toBe(0n);
+    expect(evZero.rake).toBe(2000n);
 
     // 291: 적중자 0명이어도 포인트 지출이 발생했으므로 10% 마일리지 적립 (2000n * 10% = 200n)
     const u1 = await prisma.user.findUniqueOrThrow({ where: { id: user1Id } });
@@ -432,6 +470,12 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     });
     expect(ev.status).toBe('CANCELLED');
     expect(ev.cancelledAt).toBeInstanceOf(Date);
+
+    // 408: 취소는 정산이 없었으므로 근거 금액도 없다. 원금이 그대로 환불되어
+    // payoutAmount 는 양수인데도 세 칸은 null 이다.
+    expect(ev.totalPool).toBeNull();
+    expect(ev.winnerPool).toBeNull();
+    expect(ev.rake).toBeNull();
 
     const b1 = await prisma.bet.findUniqueOrThrow({ where: { id: bet1.id } });
     const b2 = await prisma.bet.findUniqueOrThrow({ where: { id: bet2.id } });

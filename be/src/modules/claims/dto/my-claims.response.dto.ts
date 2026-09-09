@@ -84,6 +84,50 @@ export class MyClaimItemDto {
 
   @ApiProperty({
     description:
+      '이 경기의 **전체 참여 풀**. 정수 문자열 (S15P21A503-408).\n\n' +
+      '`payoutAmount` 가 어떻게 나왔는지를 화면이 보여줄 수 있게 하는 값 셋 중 하나다 — ' +
+      '`EventSettled` 온체인 로그가 실어 온 것을 그대로 옮긴다. **서버가 다시 계산하거나 ' +
+      '세 값의 관계를 검산해 보정하지 않는다.**\n\n' +
+      '산식: `netPool = totalPool - rake`, `payoutAmount = floor(amount × netPool / winnerPool)`\n\n' +
+      '- `null` — **정산되지 않았다.** 정산 전 · 취소된 경기\n' +
+      '- `"0"` — 정산됐고 실제로 0이다. `null` 과 다르다 (`payoutAmount` 와 같은 규칙)\n\n' +
+      '⚠️ **경기 단위 값이다.** 같은 경기에 참여한 모두가 같은 값을 본다 — 사용자마다 ' +
+      '다른 것은 `payoutAmount` 뿐이다. 세 필드는 함께 채워지므로 셋 다 `null` 이거나 ' +
+      '셋 다 값이 있다.',
+    type: String,
+    example: '10000',
+    nullable: true,
+  })
+  totalPool!: string | null;
+
+  @ApiProperty({
+    description:
+      '**승리 선택지에 걸린 풀**. 정수 문자열 (S15P21A503-408). 배당 산식의 분모다.\n\n' +
+      '`"0"` 은 **적중자가 0명**이라는 뜻이고, 그때는 모든 참여자의 `payoutAmount` 가 ' +
+      '`"0"` 이 된다. `null`(정산 전·취소)과 구분해야 한다.\n\n' +
+      '나머지 규칙은 `totalPool` 과 같다.',
+    type: String,
+    example: '4000',
+    nullable: true,
+  })
+  winnerPool!: string | null;
+
+  @ApiProperty({
+    description:
+      '**수수료 금액**. 정수 문자열 (S15P21A503-408).\n\n' +
+      '🔴 **비율이 아니라 금액이다.** `5%` 같은 값이 아니라 실제로 떼인 포인트 수다 — ' +
+      '`netPool = totalPool - rake` 가 그 근거다. 화면에 `수수료 500 P` 로 그린다.\n\n' +
+      '⚠️ **적중자가 0명이면 `totalPool` 과 같을 수 있다.** 나눠 줄 상대가 없어 전액이 ' +
+      '수수료로 남는 경우다 — 두 값이 같다고 버그가 아니다.\n\n' +
+      '나머지 규칙은 `totalPool` 과 같다.',
+    type: String,
+    example: '500',
+    nullable: true,
+  })
+  rake!: string | null;
+
+  @ApiProperty({
+    description:
       '실제 적립된 마일리지. 정수 문자열 (S15P21A503-407).\n\n' +
       '**DB 의 적립 기록을 그대로 옮긴 값이다** — 서버가 베팅액으로 다시 계산하지 않는다. ' +
       '화면도 `amount` 의 10% 를 재계산하지 말고 이 값을 쓴다. 적립률이 바뀌면 과거 기록과 ' +

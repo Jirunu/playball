@@ -240,6 +240,30 @@ model BettingEvent {
   winningOptionIndex Int?
   settledAt          DateTime? @db.Timestamptz(3)
   cancelledAt        DateTime? @db.Timestamptz(3)
+
+  // ── 정산 근거 3종 (S15P21A503-408) ──────────────────────────────────
+  //
+  // EventSettled 로그가 싣고 온 값의 **스냅샷**이다. 인덱서가 배당 계산에 쓰고 버리던
+  // 것을 그대로 남긴다 — 화면이 "이 배당금이 어떻게 나왔는지" 를 보여줄 자리가
+  // 여기뿐이다(GET /me/claims). 표시 전용이고 BE 는 저장 후 연산하지 않는다.
+  //
+  //   netPool = totalPool − rake, payout = floor(amount × netPool / winnerPool)
+  //
+  // ⚠️ rake 는 **비율이 아니라 전체 수수료 금액**이다. 적중자 0명이면 winnerPool 이
+  // 0 이고 rake 가 totalPool 과 같을 수 있다.
+  //
+  // NULL = 정산되지 않았다 (정산 전 · 취소). 실제 0 과 구분된다 — payoutAmount 와
+  // 같은 규칙이고 화면도 그렇게 읽는다. 그래서 @default(0) 을 걸지 않는다.
+  //
+  // 셋은 한 update 에서 함께 쓰이므로 전부 NULL 이거나 전부 값이 있다.
+  //
+  // 🔴 온체인 타입은 uint256 이라 BIGINT 를 넘을 수 있다. 그때는 인덱서가 쓰다가
+  // 던져 커서가 멈춘다. 넘기려면 maxBet 이 4.6e18 규모여야 해서 지금은 일어나지
+  // 않지만, 막는다면 자리는 여기가 아니라 **maxBet 입구**(이벤트 생성 검증)다.
+  totalPool          BigInt?
+  winnerPool         BigInt?
+  rake               BigInt?
+
   createdBy          BigInt
 
   // 프로젝션 공통 4종

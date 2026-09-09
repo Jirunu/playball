@@ -489,6 +489,11 @@ describe('ClaimsService (S15P21A503-196)', () => {
         status: 'SETTLED',
         winningOptionIndex: 0,
         settledAt: new Date('2026-09-05T12:00:00.000Z'),
+        // 정산 근거 3종 (S15P21A503-408). 기본값은 정산이 끝난 경기라 셋 다 있다.
+        // payoutAmount 2375 = floor(1000 × (10000 − 500) / 4000) 과 맞아떨어진다.
+        totalPool: 10000n as bigint | null,
+        winnerPool: 4000n as bigint | null,
+        rake: 500n as bigint | null,
         options: [
           { optionIndex: 0, label: '두산 베어스' },
           { optionIndex: 1, label: 'LG 트윈스' },
@@ -680,6 +685,190 @@ describe('ClaimsService (S15P21A503-196)', () => {
         const item = await service.getMyClaim(user, '12');
 
         expect(item.mileageAmount).toBe('0');
+      });
+    });
+
+    /**
+     * 정산 근거 3종 (S15P21A503-408).
+     *
+     * `payoutAmount` 가 어떻게 나왔는지를 화면이 보여주는 유일한 재료다. 서버가 하는 일은
+     * **저장된 값을 문자열로 옮기는 것 하나뿐**이고, 세 값의 관계를 검산하거나 보정하지
+     * 않는다 — 온체인 값이 정본이다.
+     *
+     * `null` 은 *"정산되지 않았다"* 이고 `"0"` 은 *"정산됐고 실제로 0"* 이다.
+     * `payoutAmount` 와 같은 규칙이라 화면도 같은 방식으로 읽는다.
+     */
+    describe('totalPool · winnerPool · rake', () => {
+      it('저장된 값을 그대로 준다 — 재계산하거나 검산하지 않는다', async () => {
+        const { prisma, betFindMany, betCount } = makePrisma();
+        // 산식에 맞지 않는 조합을 일부러 넣는다. 서버가 검산해 보정하면 여기서 갈린다.
+        betFindMany.mockResolvedValue([
+          {
+            ...row,
+            event: {
+              ...row.event,
+              totalPool: 12345n,
+              winnerPool: 6n,
+              rake: 7n,
+            },
+          },
+        ]);
+        betCount.mockResolvedValue(1);
+        const service = makeService(prisma, new FakeRelayer());
+
+        const page = await service.listMyClaims(user, {});
+
+        expect(page.items[0]).toMatchObject({
+          totalPool: '12345',
+          winnerPool: '6',
+          rake: '7',
+        });
+      });
+
+      it('정산 전이면 셋 다 null 이다', async () => {
+        const { prisma, betFindUnique } = makePrisma();
+        betFindUnique.mockResolvedValue({
+          ...row,
+          payoutAmount: null,
+          event: {
+            ...row.event,
+            status: 'OPEN',
+            winningOptionIndex: null,
+            settledAt: null,
+            totalPool: null,
+            winnerPool: null,
+            rake: null,
+          },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyClaim(user, '12');
+
+        expect(item).toMatchObject({
+          totalPool: null,
+          winnerPool: null,
+          rake: null,
+        });
+      });
+
+      it('취소된 경기도 셋 다 null 이다 — 원금은 돌아와도 정산 근거는 없다', async () => {
+        const { prisma, betFindUnique } = makePrisma();
+        betFindUnique.mockResolvedValue({
+          ...row,
+          // 취소는 원금이 그대로 돌아와 수령액이 양수다. 그래도 근거 금액은 없다.
+          payoutAmount: 1000n,
+          event: {
+            ...row.event,
+            status: 'CANCELLED',
+            winningOptionIndex: null,
+            settledAt: null,
+            totalPool: null,
+            winnerPool: null,
+            rake: null,
+          },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyClaim(user, '12');
+
+        expect(item).toMatchObject({
+          payoutAmount: '1000',
+          totalPool: null,
+          winnerPool: null,
+          rake: null,
+        });
+      });
+
+      it('저장된 0 은 "0" 이다 — 정산 전(null)과 구분한다', async () => {
+        const { prisma, betFindUnique } = makePrisma();
+        // 참가 0건으로 정산된 경기. 정산은 됐고 값이 실제로 0이다.
+        betFindUnique.mockResolvedValue({
+          ...row,
+          payoutAmount: 0n,
+          event: {
+            ...row.event,
+            totalPool: 0n,
+            winnerPool: 0n,
+            rake: 0n,
+          },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyClaim(user, '12');
+
+        expect(item).toMatchObject({
+          totalPool: '0',
+          winnerPool: '0',
+          rake: '0',
+        });
+      });
+
+      it('적중자 0명이면 winnerPool 은 "0" 이고 rake 가 totalPool 과 같을 수 있다', async () => {
+        const { prisma, betFindUnique } = makePrisma();
+        // 나눠 줄 상대가 없어 전액이 수수료로 남는다. 두 값이 같은 것은 버그가 아니다.
+        betFindUnique.mockResolvedValue({
+          ...row,
+          payoutAmount: 0n,
+          event: {
+            ...row.event,
+            winningOptionIndex: 1,
+            totalPool: 10000n,
+            winnerPool: 0n,
+            rake: 10000n,
+          },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyClaim(user, '12');
+
+        expect(item).toMatchObject({
+          totalPool: '10000',
+          winnerPool: '0',
+          rake: '10000',
+        });
+      });
+
+      it('안전 정수 범위 밖의 값도 문자열로 보존한다 — 금액 정밀도', async () => {
+        const { prisma, betFindUnique } = makePrisma();
+        // 2^53-1 을 넘는 값과 BIGINT 상한. 중간에 Number 로 새면 끝자리가 뭉갠다.
+        betFindUnique.mockResolvedValue({
+          ...row,
+          event: {
+            ...row.event,
+            totalPool: 9223372036854775807n,
+            winnerPool: 9007199254740993n,
+            rake: 9007199254740993n,
+          },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyClaim(user, '12');
+
+        expect(item).toMatchObject({
+          totalPool: '9223372036854775807',
+          winnerPool: '9007199254740993',
+          rake: '9007199254740993',
+        });
+      });
+
+      it('목록과 단건이 같은 값을 낸다', async () => {
+        const { prisma, betFindMany, betCount, betFindUnique } = makePrisma();
+        betFindMany.mockResolvedValue([row]);
+        betCount.mockResolvedValue(1);
+        betFindUnique.mockResolvedValue(row);
+        const service = makeService(prisma, new FakeRelayer());
+
+        const page = await service.listMyClaims(user, {});
+        const item = await service.getMyClaim(user, '12');
+
+        expect(page.items[0]?.totalPool).toBe(item.totalPool);
+        expect(page.items[0]?.winnerPool).toBe(item.winnerPool);
+        expect(page.items[0]?.rake).toBe(item.rake);
+        expect(item).toMatchObject({
+          totalPool: '10000',
+          winnerPool: '4000',
+          rake: '500',
+        });
       });
     });
 

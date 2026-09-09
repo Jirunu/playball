@@ -5,6 +5,7 @@
 
 import { Logger } from '@nestjs/common';
 import { BETTING_EVENT_STATUSES, BET_STATUSES } from '@app/shared';
+import { MAX_BIGINT } from '../../common/bigint-range';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseEventCancelled, parseEventSettled } from './args';
@@ -61,13 +62,42 @@ export async function handleEventSettled(
     return;
   }
 
-  // 1. 이벤트 상태 전이
+  // 1. 이벤트 상태 전이 + 정산 근거 3종 보존 (S15P21A503-408)
+  //
+  // 세 값은 아래 배당 계산에만 쓰이고 버려졌었다. 화면이 "이 배당금이 어떻게 나왔는지"
+  // 를 보여줄 자리가 GET /me/claims 하나뿐인데 응답에 실을 값이 없었다.
+  // **적중자 0명 분기보다 앞이라 그 경우에도 저장된다** — winnerPool=0 은 값이 없는
+  // 것이 아니라 "승자 측 풀이 0" 이라는 사실이다.
+  //
+  // 🔴 범위를 넘으면 저장을 포기하고 정산은 계속한다.
+  //
+  // 온체인 타입은 uint256 이고 컬럼은 BIGINT 다. 그대로 쓰면 이 update 가 던지고,
+  // 인덱서는 적재·핸들러·커서 갱신이 한 트랜잭션이라 **커서가 전진하지 못하고 조용히
+  // 멈춘다**(S15P21A503-311 이 minBet·maxBet 에서 막은 것과 같은 사고).
+  //
+  // 세 컬럼이 생기기 전에는 승자가 여럿이거나 적중자가 0명이면 배당 금액이 작아 이
+  // 로그가 무사히 지나갔다. 저장을 강행하면 그 경우까지 멈춰 **이 기능이 정산 자체를
+  // 못 하게 만든다.** 표시용 값 때문에 원장 처리를 세우지 않는다.
+  //
+  // 비우면 응답이 null 이 되는데, 그것은 이미 정의된 상태다 — "정산 근거를 알 수 없다".
+  // 셋을 함께 비워 *전부 null 이거나 전부 값* 이라는 계약도 지킨다.
+  const poolsFitColumn =
+    totalPool <= MAX_BIGINT && winnerPool <= MAX_BIGINT && rake <= MAX_BIGINT;
+
+  if (!poolsFitColumn) {
+    logger.error(
+      `EventSettled 정산 근거가 BIGINT 범위를 넘어 저장하지 않는다 (정산은 계속): ` +
+        `id=${eventRow.id}, totalPool=${totalPool}, winnerPool=${winnerPool}, rake=${rake}`,
+    );
+  }
+
   await tx.bettingEvent.update({
     where: { id: eventRow.id },
     data: {
       status: SETTLED,
       winningOptionIndex,
       settledAt: new Date(),
+      ...(poolsFitColumn ? { totalPool, winnerPool, rake } : {}),
     },
   });
 
