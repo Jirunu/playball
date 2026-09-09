@@ -49,14 +49,21 @@ const MESSAGES = {
   REQUEST_ID_REUSED: '이미 사용된 요청 식별자입니다.',
   INSUFFICIENT: '마일리지가 부족합니다.',
   UNAUTHORIZED: '로그인이 필요합니다.',
+  // 관리자 추첨(-374). `raffle-draw.service.ts:278` 문구다.
+  NOT_CLOSED: '아직 응모가 마감되지 않았습니다.',
 } as const
 
 /**
- * 목업 이벤트 한 줄.
+ * 목업 이벤트 한 줄. **이 배열이 목업 세계의 유일한 저장소다.**
  *
- * 시각을 **지금 기준 상대 분**으로 들고 있다가 호출 시점에 ISO 로 바꾼다. 고정 문자열로
- * 두면 며칠 뒤 전부 과거로 굳어 "진행 중" 픽스처가 사라진다(`mockWithdrawalAdapter` 와
- * 같은 이유).
+ * 관리자 목업(`mockAdminRaffleEventsAdapter`)도 같은 배열을 고친다 (S15P21A503-374).
+ * 등록·추첨이 자기 배열을 따로 들면 "등록했는데 목록에 없다" 가 되고, 그게 목업 탓인지
+ * 버그인지 구분할 수 없어진다 (`-384` 가 포인트 잔액에서 겪은 일이다).
+ *
+ * 시각은 **절대 ISO 문자열**이다. 씨앗은 "지금 기준 상대 분" 으로 적고 `seedRows()` 가
+ * 한 번만 절대값으로 바꾼다 — 고정 문자열로 적으면 며칠 뒤 전부 과거로 굳어 "진행 중"
+ * 픽스처가 사라지고, 매 호출 상대 계산을 하면 관리자가 방금 입력한 시각과 목록에 보이는
+ * 시각이 어긋난다.
  *
  * `stored` 에 `CLOSED` 가 없는 것은 오타가 아니다 — 백엔드도 `OPEN` 과 `DRAWN` 만
  * 저장하고 `CLOSED` 는 조회할 때 만든다.
@@ -65,10 +72,9 @@ type MockRow = {
   id: string
   title: string
   stored: 'OPEN' | 'DRAWN'
-  /** 음수면 과거. */
-  opensAtMin: number
-  closesAtMin: number
-  createdAtMin: number
+  opensAt: string
+  closesAt: string
+  createdAt: string
   entryPrice: string
   prize: {
     id: string
@@ -82,12 +88,14 @@ type MockRow = {
   othersEntries: number
   /** 내가 넣은 엔트리 합. 투입할 때마다 늘어난다. */
   myEntries: number
+  /** 고유 참여자 수. 추첨 응답의 `totalParticipants` 가 이 값이다. */
+  participants: number
   /** `stored === 'DRAWN'` 인 줄만 갖는다. */
   draw?: {
-    drawnAtMin: number
+    drawnAt: string
     randomValue: string
     formula: string
-    winners: { rank: number; nickname: string }[]
+    winners: { userId: string; nickname: string; rank: number }[]
     /** 내가 당첨됐는가. 목업은 로그인 사용자가 하나라 줄에 직접 적는다. */
     iWon: boolean
   }
@@ -113,15 +121,17 @@ const FORMULA =
  */
 function seedRows(): MockRow[] {
   const DAY = 60 * 24
+  /** 씨앗을 적을 때만 쓴다. 여기서 한 번 절대값으로 굳는다. */
+  const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
 
   return [
     {
       id: '12',
       title: '9월 KBO 구단 굿즈 세트 응모',
       stored: 'OPEN',
-      opensAtMin: -3 * DAY,
-      closesAtMin: 4 * DAY,
-      createdAtMin: -3 * DAY - 60,
+      opensAt: at(-3 * DAY),
+      closesAt: at(4 * DAY),
+      createdAt: at(-3 * DAY - 60),
       entryPrice: '100',
       prize: {
         id: '4',
@@ -133,15 +143,16 @@ function seedRows(): MockRow[] {
       },
       othersEntries: 27,
       myEntries: 0,
+      participants: 9,
     },
     {
       id: '11',
       title: '10월 잠실 직관 티켓 응모',
       stored: 'OPEN',
       // 아직 열리지 않았다. 그래도 status 는 OPEN 으로 나간다.
-      opensAtMin: 2 * DAY,
-      closesAtMin: 9 * DAY,
-      createdAtMin: -1 * DAY,
+      opensAt: at(2 * DAY),
+      closesAt: at(9 * DAY),
+      createdAt: at(-1 * DAY),
       entryPrice: '250',
       prize: {
         id: '5',
@@ -153,15 +164,16 @@ function seedRows(): MockRow[] {
       },
       othersEntries: 0,
       myEntries: 0,
+      participants: 0,
     },
     {
       id: '10',
       title: '8월 사인볼 응모',
       stored: 'OPEN',
-      opensAtMin: -20 * DAY,
-      // 마감은 지났는데 아직 추첨을 돌리지 않았다.
-      closesAtMin: -2 * DAY,
-      createdAtMin: -21 * DAY,
+      opensAt: at(-20 * DAY),
+      // 마감은 지났는데 아직 추첨을 돌리지 않았다. 관리자 추첨(-374)이 노리는 줄이다.
+      closesAt: at(-2 * DAY),
+      createdAt: at(-21 * DAY),
       entryPrice: '150',
       prize: {
         id: '6',
@@ -173,14 +185,15 @@ function seedRows(): MockRow[] {
       },
       othersEntries: 41,
       myEntries: 4,
+      participants: 12,
     },
     {
       id: '9',
       title: '8월 잠실 시즌권 응모',
       stored: 'DRAWN',
-      opensAtMin: -40 * DAY,
-      closesAtMin: -30 * DAY,
-      createdAtMin: -41 * DAY,
+      opensAt: at(-40 * DAY),
+      closesAt: at(-30 * DAY),
+      createdAt: at(-41 * DAY),
       entryPrice: '500',
       prize: {
         id: '7',
@@ -192,13 +205,14 @@ function seedRows(): MockRow[] {
       },
       othersEntries: 40,
       myEntries: 5,
+      participants: 14,
       draw: {
-        drawnAtMin: -29 * DAY,
+        drawnAt: at(-29 * DAY),
         randomValue: `0x${'a1'.repeat(32)}`,
         formula: FORMULA,
         winners: [
-          { rank: 1, nickname: '잠실홈런왕' },
-          { rank: 1, nickname: '오늘도직관' },
+          { userId: '3', nickname: '잠실홈런왕', rank: 1 },
+          { userId: '7', nickname: '오늘도직관', rank: 1 },
         ],
         // 낙첨으로 둔다. 당첨 화면은 프로필을 바꿔 가며 볼 것이 아니라
         // `-380` 이 확인할 자리다. 여기서는 "참여했지만 안 됐다" 경로를 열어 둔다.
@@ -220,13 +234,16 @@ const receiptsByRequestId = new Map<string, unknown>()
 
 let nextEntryId = 31
 
-function isoFromNow(minutes: number): string {
-  return new Date(Date.now() + minutes * 60_000).toISOString()
+/** 관리자 등록(-374)이 쓰는 다음 이벤트 id. 씨앗이 12까지 썼다. */
+let nextEventId = 12
+
+function hasPassed(iso: string): boolean {
+  return Date.parse(iso) <= Date.now()
 }
 
 /** 백엔드 `deriveStatus` 와 같은 규칙. 저장값이 `OPEN` 인데 마감이 지났으면 `CLOSED`. */
 function deriveStatus(row: MockRow): 'OPEN' | 'CLOSED' | 'DRAWN' {
-  if (row.stored === 'OPEN' && row.closesAtMin <= 0) return 'CLOSED'
+  if (row.stored === 'OPEN' && hasPassed(row.closesAt)) return 'CLOSED'
   return row.stored
 }
 
@@ -241,14 +258,14 @@ function toEventResponse(row: MockRow, loggedIn: boolean): unknown {
     id: row.id,
     title: row.title,
     status: deriveStatus(row),
-    opensAt: isoFromNow(row.opensAtMin),
-    closesAt: isoFromNow(row.closesAtMin),
+    opensAt: row.opensAt,
+    closesAt: row.closesAt,
     entryPrice: row.entryPrice,
     prize: row.prize,
     totalEntries: row.othersEntries + row.myEntries,
     // 비로그인은 0 이 아니라 null 이다. 뭉개면 화면이 "0개 넣었다" 고 말한다.
     myEntries: loggedIn ? row.myEntries : null,
-    createdAt: isoFromNow(row.createdAtMin),
+    createdAt: row.createdAt,
   }
 }
 
@@ -261,12 +278,122 @@ function findRow(id: string): MockRow {
 /** 백엔드 `assertOpen` 과 같은 순서·같은 문구. */
 function assertOpen(row: MockRow): void {
   if (row.stored === 'DRAWN') throw new ApiError('CONFLICT', 409, MESSAGES.ALREADY_DRAWN)
-  if (row.opensAtMin > 0) throw new ApiError('CONFLICT', 409, MESSAGES.NOT_OPENED)
-  if (row.closesAtMin <= 0) throw new ApiError('CONFLICT', 409, MESSAGES.CLOSED)
+  if (!hasPassed(row.opensAt)) throw new ApiError('CONFLICT', 409, MESSAGES.NOT_OPENED)
+  if (hasPassed(row.closesAt)) throw new ApiError('CONFLICT', 409, MESSAGES.CLOSED)
 }
 
 function delay(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, LATENCY_MS))
+}
+
+/* ── 관리자 목업이 쓰는 저장소 조작 (S15P21A503-374) ── */
+
+/**
+ * 새 이벤트를 저장소에 넣는다. 만들어진 줄의 **등록 응답 모양**을 돌려준다.
+ *
+ * `mockAdminRaffleEventsAdapter` 만 부른다. 노출하는 이유는 **저장소가 하나여야** 하기
+ * 때문이다 — 관리자 목업이 자기 배열을 들면 등록해도 공개 목록에 나타나지 않는다.
+ * (`point-withdrawal/index.ts` 가 `readMockWithdrawalRows` 를 같은 이유로 내보낸다.)
+ *
+ * 검증은 하지 않는다. 400 판정은 부르는 쪽이 백엔드 DTO 와 같은 조건으로 먼저 본다.
+ */
+export function addMockRaffleEvent(input: {
+  title: string
+  opensAt: string
+  closesAt: string
+  entryPrice: string
+  prize: { name: string; quantity: number; description?: string; imageUrl?: string }
+}): unknown {
+  nextEventId += 1
+
+  const row: MockRow = {
+    id: String(nextEventId),
+    title: input.title,
+    // 생성 직후는 항상 OPEN 이다. 마감은 저장하지 않는다.
+    stored: 'OPEN',
+    opensAt: input.opensAt,
+    closesAt: input.closesAt,
+    createdAt: new Date().toISOString(),
+    entryPrice: input.entryPrice,
+    prize: {
+      id: String(nextEventId),
+      // rank 는 서버가 1 로 고정한다. 요청에 없는 값이다.
+      rank: 1,
+      name: input.prize.name,
+      quantity: input.prize.quantity,
+      // 안 보낸 선택 필드는 서버가 null 로 돌려준다. undefined 로 두지 않는다.
+      description: input.prize.description ?? null,
+      imageUrl: input.prize.imageUrl ?? null,
+    },
+    othersEntries: 0,
+    myEntries: 0,
+    participants: 0,
+  }
+
+  // 목록이 최신순 고정이라 앞에 꽂는다.
+  rows.unshift(row)
+
+  return {
+    id: row.id,
+    title: row.title,
+    status: 'OPEN',
+    opensAt: row.opensAt,
+    closesAt: row.closesAt,
+    entryPrice: row.entryPrice,
+    prize: row.prize,
+    createdAt: row.createdAt,
+  }
+}
+
+/**
+ * 추첨을 돌려 줄을 `DRAWN` 으로 바꾼다. **추첨 응답 모양**을 돌려준다.
+ *
+ * 404 · 409 를 여기서 던진다 — 판정 근거가 저장소에 있어서 밖으로 빼면 같은 조건을 두 번
+ * 쓰게 된다. 백엔드와 같은 순서다: 없는 이벤트 → 이미 추첨됨 → 마감 전.
+ *
+ * **명단 고정 기준은 `closesAt` 이다.** `CLOSED` 는 저장되지 않는 파생값이라
+ * `status === 'CLOSED'` 로 판정하면 영원히 거짓이 된다.
+ */
+export function markMockRaffleDrawn(id: string): unknown {
+  const row = findRow(id)
+
+  if (row.stored === 'DRAWN') throw new ApiError('CONFLICT', 409, MESSAGES.ALREADY_DRAWN)
+  if (!hasPassed(row.closesAt)) throw new ApiError('CONFLICT', 409, MESSAGES.NOT_CLOSED)
+
+  const totalEntries = row.othersEntries + row.myEntries
+  // 당첨 인원보다 참여자가 적으면 그만큼만 뽑힌다. 백엔드도 실제 선발 수를 돌려준다.
+  const picked = Math.min(row.prize.quantity, row.participants)
+  const winners = Array.from({ length: picked }, (_, index) => ({
+    userId: String(index + 3),
+    nickname: `당첨자${index + 1}`,
+    rank: 1,
+  }))
+
+  row.stored = 'DRAWN'
+  row.draw = {
+    drawnAt: new Date().toISOString(),
+    randomValue: `0x${'b2'.repeat(32)}`,
+    formula: FORMULA,
+    winners,
+    // 목업 사용자는 당첨시키지 않는다. 공개 결과의 낙첨 경로를 유지한다.
+    iWon: false,
+  }
+
+  return {
+    id: row.id,
+    title: row.title,
+    status: 'DRAWN',
+    opensAt: row.opensAt,
+    closesAt: row.closesAt,
+    randomValue: row.draw.randomValue,
+    formula: row.draw.formula,
+    drawnAt: row.draw.drawnAt,
+    prize: row.prize,
+    totalParticipants: row.participants,
+    totalEntries,
+    totalWinners: winners.length,
+    winners,
+  }
 }
 
 export class MockRaffleEventsAdapter implements RaffleEventsAdapter {
@@ -318,15 +445,17 @@ export class MockRaffleEventsAdapter implements RaffleEventsAdapter {
       id: row.id,
       title: row.title,
       status: 'DRAWN',
-      opensAt: isoFromNow(row.opensAtMin),
-      closesAt: isoFromNow(row.closesAtMin),
-      drawnAt: isoFromNow(draw.drawnAtMin),
+      opensAt: row.opensAt,
+      closesAt: row.closesAt,
+      drawnAt: draw.drawnAt,
       randomValue: draw.randomValue,
       formula: draw.formula,
       prize: row.prize,
       totalEntries: row.othersEntries + row.myEntries,
       totalWinners: draw.winners.length,
-      winners: draw.winners,
+      // 공개 응답은 **userId 를 지운다**. 저장소에는 있지만 여기로 내보내지 않는다 —
+      // 관리자 추첨 응답(-374)만 userId 를 준다.
+      winners: draw.winners.map((winner) => ({ rank: winner.rank, nickname: winner.nickname })),
       // 비로그인은 객체 자체가 없다.
       myResult: loggedIn
         ? {
