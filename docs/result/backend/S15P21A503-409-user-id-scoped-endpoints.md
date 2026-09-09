@@ -5,7 +5,7 @@
 - 계획서: [`docs/plan/backend/S15P21A503-409-user-id-scoped-endpoints.md`](../../plan/backend/S15P21A503-409-user-id-scoped-endpoints.md)
 - 상위 에픽: [S15P21A503-104](https://ssafy.atlassian.net/browse/S15P21A503-104) · 구현 스토리: [S15P21A503-149](https://ssafy.atlassian.net/browse/S15P21A503-149)
 
-**한 줄 결과** — `/api/v1/me` 하위 본인 조회 8개 경로를 `/api/v1/users/{userId}` 하위로 옮기고,
+**한 줄 결과** — `/api/v1/me` 하위 본인 조회 9개 경로를 `/api/v1/users/{userId}` 하위로 옮기고,
 경로 `userId` 와 로그인 세션을 대조하는 **공통 가드 한 개**를 세웠다. **응답 본문은 한 바이트도 안 바뀌었다.**
 
 > 🔴 **이 MR 은 단독으로 머지하면 안 된다.** 호환 경로를 남기지 않아서, BE 만 머지되면
@@ -18,7 +18,7 @@
 
 **① 본인 조회 API**
 로그인한 사람이 *자기* 정보를 보는 조회들이다. 프로필·마일리지 적립 내역·수령 현황·포인트 원장·
-인출 내역·응모 이력 여섯 종류이고, 목록과 단건을 합쳐 **경로 8개**다.
+인출 내역·응모 이력·잔액 일곱 종류이고, 목록과 단건을 합쳐 **경로 9개**다.
 
 **② `SelfOnlyGuard`**
 이번에 새로 만든 파일 하나. NestJS 의 **가드**는 컨트롤러 핸들러가 실행되기 **전에** 요청을
@@ -53,11 +53,12 @@ GET /api/v1/users/42/claims?page=1
 
 **②가 ③보다 먼저 도는 것이 이 설계의 전부**라고 해도 된다. 자세한 이유는 §2-1.
 
-### 경로 대응표 — 8개 전부
+### 경로 대응표 — 9개 전부
 
 | 옛 경로 (삭제됨) | 새 경로 |
 |---|---|
 | `GET /api/v1/me` | `GET /api/v1/users/{userId}` |
+| `GET /api/v1/me/balance` | `GET /api/v1/users/{userId}/balance` |
 | `GET /api/v1/me/mileage-grants` | `GET /api/v1/users/{userId}/mileage-grants` |
 | `GET /api/v1/me/claims` | `GET /api/v1/users/{userId}/claims` |
 | `GET /api/v1/me/claims/{eventId}` | `GET /api/v1/users/{userId}/claims/{eventId}` |
@@ -88,7 +89,7 @@ be/src/modules/*/dto/            단건 파라미터 DTO 2개: userId 칸 추가
 └── point-transactions/dto/withdrawal-id.param.dto.ts
 
 be/test/
-├── user-scoped-paths.e2e-spec.ts   ★ 신규 — 인가 매트릭스 58개
+├── user-scoped-paths.e2e-spec.ts   ★ 신규 — 인가 매트릭스 65개
 └── (기존 5개)                        경로 문자열만 교체
 
 docs/
@@ -238,16 +239,16 @@ API 문서라, 두면 존재하지 않는 경로를 부르라고 안내하게 �
 | 대상 | 명령 | 결과 |
 |---|---|---|
 | 가드 단위 | `pnpm --filter be test -- self-only.guard.spec.ts` | **16 passed** |
-| BE 단위 전체 | `pnpm --filter be test -- --runInBand` | **40 suites / 773 passed** |
-| 인가 매트릭스 e2e | `pnpm --filter be test:e2e -- --runInBand user-scoped-paths.e2e-spec.ts` | **58 passed** |
-| e2e 전체 | `pnpm --filter be test:e2e -- --runInBand` | **33 suites / 656 passed** (3 skipped, 6 todo) |
+| BE 단위 전체 | `pnpm --filter be test -- --runInBand` | **40 suites / 784 passed** |
+| 인가 매트릭스 e2e | `pnpm --filter be test:e2e -- --runInBand user-scoped-paths.e2e-spec.ts` | **65 passed** |
+| e2e 전체 | `pnpm --filter be test:e2e -- --runInBand` | **34 suites / 678 passed** (3 skipped, 6 todo) |
 | 린트 | `pnpm lint` | 통과 (MR 직전 1회) |
 | 타입체크 | `pnpm typecheck` | 통과 (MR 직전 1회) |
 | 모듈 경계 | `pnpm depcruise` | 위반 0 (262 modules) |
 
 ### 인가 매트릭스가 무엇을 잠갔는가
 
-경로 8개 × 케이스 6개를 **표 구동**으로 돌린다. 손으로 쓰면 블록이 48개가 되고,
+경로 9개 × 케이스 6개를 **표 구동**으로 돌린다. 손으로 쓰면 블록이 54개가 되고,
 **그중 하나를 빠뜨린 것이 곧 취약점**이라 목록 하나로 강제했다.
 
 | 케이스 | 기대 |
@@ -260,7 +261,7 @@ API 문서라, 두면 존재하지 않는 경로를 부르라고 안내하게 �
 | 관리자 토큰 + 타인 ID | 403 |
 
 여기에 옛 `/me` 경로 6개가 404 인지, 단건 소유권 404 가 살아 있는지, 필터·페이지 400/200 이
-그대로인지를 더해 58개다.
+그대로인지를 더해 65개다.
 
 ### 응답 회귀는 기존 e2e 가 증명한다
 
@@ -275,18 +276,37 @@ API 문서라, 두면 존재하지 않는 경로를 부르라고 안내하게 �
 
 ---
 
+### `develop` 병합 — 작업 중 `GET /me/balance` 가 생겼다
+
+구현을 마친 뒤 [S15P21A503-356](https://ssafy.atlassian.net/browse/S15P21A503-356)(충전 선지급)이
+`develop` 에 머지되면서 **`GET /me/balance` 엔드포인트가 새로 생겼다.** 409 티켓이
+*"착수 시 추가된 balance 등 경로도 전수 확인한다"* 라고 대비해 둔 바로 그 경로다.
+
+`develop` 을 병합하며 함께 옮겨 **경로가 9개**가 됐다. 새 라우트는 이미
+`@Controller('users/:userId')` + `@UseGuards(SelfOnlyGuard)` 안으로 들어와 자동으로 보호되고,
+`@ApiParam`·400·403 문서화와 인가 매트릭스 `TARGETS` 줄을 더했다.
+
+충돌 4건은 전부 **356 이 다시 쓴 문단 안에 내 경로 표기가 들어 있던** 형태였다.
+`develop` 쪽 서술을 취하고 경로 표기만 새 경로로 다시 적용해 해소했다 — 356 의 내용은 그대로 산다.
+
+⚠️ 356 이 새로 넣은 e2e(`charge-soft-grant.e2e-spec.ts`)는 `/api/v1/me/balance` 를 **실제 요청
+경로 상수로** 갖고 있었다. 다른 파일들처럼 문자열만 바꾸면 리터럴 `{userId}` 가 URL 에 들어가
+깨지므로, 사용자 id 로 조립하도록 고쳤다 (기존 e2e 5개와 같은 방식).
+
+---
+
 ## 4. 완료 기준 대조
 
 | 완료 기준 | 상태 |
 |---|---|
 | 로그인 사용자 ID 와 경로 userId 를 **공통** 권한 검사로 대조 | ✅ `SelfOnlyGuard` 한 파일. 경로마다 흩어놓지 않았다 |
-| 비로그인 401 | ✅ 기존 전역 가드. 8경로 전부 e2e |
-| 유효한 타인 ID 403 (존재하지 않는 ID 포함) | ✅ 8경로 전부 e2e |
-| 잘못된 ID 형식 400 | ✅ 8경로 전부 e2e. 가드가 순서를 잡는다 (§2-1) |
-| 관리자도 타인 조회 불가 | ✅ 가드가 역할을 보지 않는다. 8경로 전부 e2e |
+| 비로그인 401 | ✅ 기존 전역 가드. 9경로 전부 e2e |
+| 유효한 타인 ID 403 (존재하지 않는 ID 포함) | ✅ 9경로 전부 e2e |
+| 잘못된 ID 형식 400 | ✅ 9경로 전부 e2e. 가드가 순서를 잡는다 (§2-1) |
+| 관리자도 타인 조회 불가 | ✅ 가드가 역할을 보지 않는다. 9경로 전부 e2e |
 | 단건 하위 자원 소유권 검사 유지 | ✅ 404 그대로. 서비스 판정을 안 건드렸다 |
 | 기존 응답·필터·페이지네이션 유지 | ✅ 서비스·DTO 무변경 + 기존 e2e 5개 통과 |
-| 모든 대상 경로에서 회귀 테스트 | ✅ 8경로 × 6케이스 표 구동 |
+| 모든 대상 경로에서 회귀 테스트 | ✅ 9경로 × 6케이스 표 구동 |
 | `api_convention.md` 규칙 갱신 | ✅ §1 역전 + ⟲ 정정 블록, §2 403 사용처 |
 | Swagger/API 문서 갱신 | ✅ `@ApiParam`·400·403 추가, `ARCHITECTURE.md` |
 
@@ -382,7 +402,7 @@ FE 전환이 이 티켓 밖이라 **실제 화면으로 확인하는 검증을 �
 **이번에는 하나도 만들지 않았다.**
 
 **① 인가 정책 — 가장 싸다.** `SelfOnlyGuard` 의 조건 하나가 `본인만` → `본인 또는 ADMIN` 이 되고
-8개 경로에 한 번에 적용된다. 경로마다 흩어놓지 않은 이유가 여기서 값을 한다.
+9개 경로에 한 번에 적용된다. 경로마다 흩어놓지 않은 이유가 여기서 값을 한다.
 
 **② 서비스 시그니처 — 기계적이지만 파일이 여럿이다.** `AuthenticatedUser` 를 받는 여섯 개를
 `targetUserId: string` 을 받도록 바꾸고, 안의 `BigInt(user.userId)` 를 `BigInt(targetUserId)` 로

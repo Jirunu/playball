@@ -13,6 +13,7 @@ import type { Prisma } from '../src/generated/prisma/client';
 import { handleTransfer } from '../src/indexer/handlers/transfer';
 import { MintFinalityService } from '../src/indexer/mint-finality.service';
 import { hashPassword } from '../src/modules/auth/password';
+import { PointTransactionsService } from '../src/modules/point-transactions/point-transactions.service';
 import { minted } from './fixtures/chain-events';
 
 /**
@@ -137,10 +138,15 @@ describe('포인트 충전 (e2e)', () => {
     await prisma.pointTransaction.deleteMany({
       where: { user: { loginId: { in: LOGIN_IDS } } },
     });
-    // 잔액도 되돌린다 — 마지막 describe 가 실제로 올린다.
+    // 잔액 네 칸을 되돌린다 — 선지급(S15P21A503-356)이 Soft 를, 확정이 Hard 를 올린다.
     await prisma.user.updateMany({
       where: { loginId: { in: LOGIN_IDS } },
-      data: { hardBalance: 0n },
+      data: {
+        softBalance: 0n,
+        hardBalance: 0n,
+        softReserved: 0n,
+        hardReserved: 0n,
+      },
     });
   });
 
@@ -168,12 +174,33 @@ describe('포인트 충전 (e2e)', () => {
   }
 
   async function balanceOf(): Promise<bigint> {
-    const user = await prisma.user.findUniqueOrThrow({
+    return availableForBet(await balances());
+  }
+
+  /**
+   * 잔액 네 칸. 선지급이 들어온 뒤로는 **가용 베팅액만 보면 부족하다** — Soft 와 Hard 가
+   * 갈라지므로, "선지급됐지만 아직 확정 전" 과 "확정됐다" 를 그 값 하나로 구분할 수 없다.
+   */
+  async function balances(): Promise<{
+    softBalance: bigint;
+    hardBalance: bigint;
+    softReserved: bigint;
+    hardReserved: bigint;
+  }> {
+    return prisma.user.findUniqueOrThrow({
       where: { id: userId },
       select: BALANCE_SELECT,
     });
-    return availableForBet(user);
   }
+
+  /**
+   * 응답 뒤에 시작한 민팅 전송이 끝나기를 기다린다 (S15P21A503-356).
+   *
+   * 충전 API 는 체인 응답을 기다리지 않으므로, 해시가 원장에 남는 것은 **응답보다 뒤**다.
+   * 폴링으로 기다리면 간헐 실패가 되므로 서비스가 노출한 대기점을 쓴다.
+   */
+  const settleMint = () =>
+    app.get(PointTransactionsService).whenMintSendsSettled();
 
   /**
    * 인덱서 틱 한 번을 흉내낸다 — 원장(`chain_events`) 적재와 핸들러 실행을 한 트랜잭션에서.
@@ -247,28 +274,33 @@ describe('포인트 충전 (e2e)', () => {
       const response = await post(token, body()).expect(201);
       const data = asSuccess(response).data;
 
+      // 🔴 체인 좌표는 응답에 없다 — 전송을 기다리지 않기 때문이다(S15P21A503-356).
       expect(data).toMatchObject({
         status: 'PAID',
         amount: AMOUNT.toString(),
-        chainId: 31337,
+        chainId: null,
+        txHash: null,
         failReason: null,
       });
-      expect(data.txHash).toMatch(/^0x[0-9a-f]{64}$/);
       // ID 는 문자열이다(api_convention §5). number 로 나가면 BIGINT 정밀도를 잃는다.
       expect(typeof data.id).toBe('string');
 
-      // **응답만 맞고 DB 가 비어 있으면 완료 기준을 못 채운 것이다.** 화면을 새로고침하면
-      // 해시가 사라지고, 확정이 안 왔을 때 무엇을 물어볼지 알 수 없게 된다.
+      await settleMint();
+
+      // **응답에 없어도 DB 에는 남아야 한다.** 남지 않으면 확정이 안 왔을 때 무엇을
+      // 물어볼지 알 수 없고, 복구 루틴이 "안 나갔다" 로 오판해 재전송한다.
       const row = await prisma.pointTransaction.findUniqueOrThrow({
         where: { id: BigInt(data.id as string) },
       });
-      expect(row.txHash).toBe(data.txHash);
+      expect(row.txHash).toMatch(/^0x[0-9a-f]{64}$/);
       expect(row.chainId).toBe(31337);
       expect(row.direction).toBe('CHARGE');
     });
 
     it('체인 좌표 중 logIndex·blockNumber 는 비워 둔다 — 인덱서 영역이다', async () => {
       const response = await post(token, body()).expect(201);
+      await settleMint();
+
       const row = await prisma.pointTransaction.findUniqueOrThrow({
         where: { id: BigInt(asSuccess(response).data.id as string) },
       });
@@ -279,11 +311,32 @@ describe('포인트 충전 (e2e)', () => {
       expect(row.blockNumber).toBeNull();
     });
 
-    it('결제 성공만으로는 잔액이 늘지 않는다', async () => {
+    // 🔴 S15P21A503-356 이 이 단정을 뒤집었다. 예전에는 아무 칸도 늘지 않았다.
+    it('결제 성공으로 Soft 는 늘고 Hard 는 늘지 않는다', async () => {
       await post(token, body()).expect(201);
+      await settleMint();
 
-      // 늘리면 민팅 실패 시 DB 잔액이 체인보다 앞서 나간다 — 쓸 수 없는 포인트가 보인다.
-      expect(await balanceOf()).toBe(0n);
+      const balance = await balances();
+
+      // Hard 를 늘리면 민팅 실패 시 DB 잔액이 체인 `balanceOf` 보다 앞서 나가고,
+      // 사용자가 인출을 요청하면 체인이 거절한다. Soft 는 인출에 쓰이지 않아 안전하다.
+      expect(balance.hardBalance).toBe(0n);
+      expect(balance.softBalance).toBe(AMOUNT);
+      // 선지급된 Soft 로 베팅 접수는 된다 — 그것이 선반영의 목적이다.
+      expect(await balanceOf()).toBe(AMOUNT);
+    });
+
+    it('원장 줄에 선지급 출처(softGranted)가 남는다', async () => {
+      const response = await post(token, body()).expect(201);
+      await settleMint();
+
+      const row = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: BigInt(asSuccess(response).data.id as string) },
+      });
+
+      // 불변식 I3 — `softBalance` 는 미확정 충전들의 `softGranted` 합이다. 이 칸이 비면
+      // 회수·확정이 얼마를 되돌려야 하는지 알 수 없다.
+      expect(row.softGranted).toBe(AMOUNT);
     });
   });
 
@@ -302,10 +355,12 @@ describe('포인트 충전 (e2e)', () => {
       });
     });
 
+    // 🔴 완료 기준 *"검증 거절 시 Soft 를 지급하지 않는다"* (S15P21A503-356).
     it('포인트가 지급되지 않고 PAID 줄도 생기지 않는다', async () => {
       await post(token, body({ paymentResult: 'REJECTED' })).expect(201);
 
       expect(await balanceOf()).toBe(0n);
+      expect((await balances()).softBalance).toBe(0n);
       // PAID 줄이 남으면 확정 핸들러가 엉뚱한 민팅을 여기에 붙일 수 있다.
       expect(
         await prisma.pointTransaction.count({
@@ -348,9 +403,10 @@ describe('포인트 충전 (e2e)', () => {
      * 확정은 두 단계다 (S15P21A503-358) — 핸들러가 로그를 이 API 가 만든 줄에 **연결**하고,
      * 최종 확정 판정이 통과한 뒤에야 완료 처리와 잔액 반영이 일어난다.
      */
-    it('충전 줄에 민팅이 연결되고, 확정 판정을 통과할 때 잔액이 는다', async () => {
+    it('충전 줄에 민팅이 연결되고, 확정 판정을 통과할 때 Soft 가 Hard 로 바뀐다', async () => {
       const created = await post(token, body()).expect(201);
       const id = BigInt(asSuccess(created).data.id as string);
+      await settleMint();
 
       // 체인이 뱉을 로그. 지갑도 금액도 API 가 보낸 그대로다.
       const event = {
@@ -365,9 +421,12 @@ describe('포인트 충전 (e2e)', () => {
       // 인덱서가 실제 로그 좌표로 덮는다 — API 가 넣었던 제출 해시가 아니다.
       expect(linked.txHash).toBe(event.txHash);
       expect(linked.logIndex).toBe(0);
-      // 아직 확정이 아니다. 여기서 잔액이 늘면 재조직을 되돌릴 방법이 없다.
+      // 아직 확정이 아니다. 여기서 Hard 가 늘면 재조직을 되돌릴 방법이 없다.
       expect(linked.status).toBe('PAID');
-      expect(await balanceOf()).toBe(0n);
+      expect(await balances()).toMatchObject({
+        softBalance: AMOUNT,
+        hardBalance: 0n,
+      });
 
       await judgeFinality();
 
@@ -375,11 +434,20 @@ describe('포인트 충전 (e2e)', () => {
         where: { id },
       });
       expect(confirmed.status).toBe('COMPLETED');
+
+      // 🔴 불변식 I6 — 전환은 **이동이지 지급이 아니다.** 총액이 변하면 같은 결제로 두 번
+      // 지급된 것이다. 선지급이 들어온 뒤로 이 단정이 실질을 갖는다.
+      expect(await balances()).toMatchObject({
+        softBalance: 0n,
+        hardBalance: AMOUNT,
+      });
       expect(await balanceOf()).toBe(AMOUNT);
+      expect(confirmed.softGranted).toBe(0n);
     });
 
-    it('금액이 다르면 붙지 않는다 — 잔액도 안 는다', async () => {
+    it('금액이 다르면 붙지 않는다 — Hard 도 안 는다', async () => {
       await post(token, body()).expect(201);
+      await settleMint();
 
       const event = {
         // 1 만 달라도 짝이 아니다. 수수료·반올림을 넣으면 이렇게 된다.
@@ -389,7 +457,11 @@ describe('포인트 충전 (e2e)', () => {
       await indexMint(event);
       await judgeFinality();
 
-      expect(await balanceOf()).toBe(0n);
+      // Soft 는 선지급된 채로 남는다 — 확정을 아직 기다리는 것이 사실이다.
+      expect(await balances()).toMatchObject({
+        softBalance: AMOUNT,
+        hardBalance: 0n,
+      });
       expect(
         await prisma.pointTransaction.count({
           where: { userId, status: 'PAID' },
@@ -458,9 +530,10 @@ describe('포인트 충전 (e2e)', () => {
       },
     );
 
-    it('신청 응답과 같은 값을 돌려준다', async () => {
+    it('신청 응답과 같은 값을 돌려주고, 해시는 여기에서만 보인다', async () => {
       const created = await post(token, body()).expect(201);
       const posted = asSuccess(created).data;
+      await settleMint();
 
       const response = await get(token, posted.id as string).expect(200);
       const fetched = asSuccess(response).data;
@@ -470,10 +543,14 @@ describe('포인트 충전 (e2e)', () => {
         id: posted.id,
         status: 'PAID',
         amount: AMOUNT.toString(),
-        txHash: posted.txHash,
         failReason: null,
       });
       expect(typeof fetched.createdAt).toBe('string');
+
+      // 🔴 **이 조회가 해시를 아는 유일한 경로다** — 신청 응답은 전송을 기다리지 않아
+      // 언제나 `null` 이다(S15P21A503-356).
+      expect(posted.txHash).toBeNull();
+      expect(fetched.txHash).toMatch(/^0x[0-9a-f]{64}$/);
     });
 
     it('거절 건은 FAILED 와 사유를 돌려준다', async () => {
@@ -546,6 +623,7 @@ describe('포인트 충전 (e2e)', () => {
 
     it('🔴 민팅 확정이 이 응답에 나타난다 — 화면이 완료를 말하는 근거', async () => {
       const id = await createCharge();
+      await settleMint();
 
       const before = await get(token, id).expect(200);
       expect(asSuccess(before).data.status).toBe('PAID');
@@ -560,7 +638,7 @@ describe('포인트 충전 (e2e)', () => {
       const after = await get(token, id).expect(200);
       expect(asSuccess(after).data.status).toBe('COMPLETED');
 
-      // 잔액은 이 응답이 아니라 GET /users/{userId} 가 말한다. 두 곳이 말하면 어긋난다.
+      // 잔액은 이 응답이 아니라 `GET /users/{userId}/balance` 가 말한다. 두 곳이 말하면 어긋난다.
       expect(asSuccess(after).data.pointBalance).toBeUndefined();
       expect(await balanceOf()).toBe(AMOUNT);
     });

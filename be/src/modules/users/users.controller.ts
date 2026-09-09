@@ -16,6 +16,7 @@ import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { SelfOnlyGuard } from '../../common/auth/self-only.guard';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ListMyMileageGrantsQueryDto } from './dto/list-my-mileage-grants.query.dto';
+import { MyBalanceResponseDto } from './dto/my-balance.response.dto';
 import { MyMileageGrantsPageDto } from './dto/my-mileage-grants.response.dto';
 import { MyProfileResponseDto } from './dto/my-profile.response.dto';
 import { UsersService } from './users.service';
@@ -80,6 +81,45 @@ export class UsersController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<MyProfileResponseDto> {
     return this.usersService.getMyProfile(user.userId);
+  }
+
+  /**
+   * 잔액만 조회한다 (S15P21A503-356).
+   *
+   * @param user 현재 인증된 사용자 컨텍스트
+   * @returns 잔액 네 칸 · 파생 두 값 · 한도 세 값
+   */
+  @Get('balance')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '내 잔액 조회',
+    description:
+      '**폴링 대상 엔드포인트다.** 충전 확정을 기다리는 동안 잔액만 다시 읽을 수 있게 ' +
+      '`GET /users/{userId}` 와 분리했다 — 그쪽은 이메일·전화번호·주소를 함께 돌려주므로 몇 초마다 ' +
+      '개인정보를 다시 내보내게 된다.\n\n' +
+      '🔴 **`availableForBet` 과 `availableForWithdraw` 는 다른 값일 수 있다.** ' +
+      'Soft(미확정 충전)로는 베팅 접수·예약만 되고 인출은 되지 않는다 — 체인에 없는 토큰은 ' +
+      '소각할 수 없다.\n\n' +
+      '`pointBalance` 는 `availableForBet` 과 같은 값이다. `GET /users/{userId}` 와의 호환을 위해 ' +
+      '두 이름을 함께 준다.\n\n' +
+      '**금액은 전부 문자열, 건수 둘만 숫자다.**',
+  })
+  @ApiEnvelope(MyBalanceResponseDto, {
+    description: '조회 성공. 열 필드가 모두 실린다',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '`userId` 가 앞자리 0 없는 양의 정수 문자열이 아니다(VALIDATION_FAILED)',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 위조·만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). **존재하지 않는 ID 도 같은 403 이다** — 계정 존재 여부를 흘리지 않는다. 관리자도 예외가 없다',
+  )
+  getMyBalance(
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<MyBalanceResponseDto> {
+    return this.usersService.getMyBalance(user.userId);
   }
 
   /**

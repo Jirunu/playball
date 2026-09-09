@@ -14,13 +14,13 @@ import { hashPassword } from '../src/modules/auth/password';
  *
  * ## 왜 경로별로 나눠 쓰지 않고 표로 도는가
  *
- * 대상 경로가 여덟이고 케이스가 여섯이라 손으로 쓰면 블록이 48개가 된다. **그중 하나를
+ * 대상 경로가 아홉이고 케이스가 여섯이라 손으로 쓰면 블록이 54개가 된다. **그중 하나를
  * 빠뜨린 것이 곧 취약점이다** — 인가가 빠진 경로는 조용히 200 을 준다. 목록 하나로 강제해
  * 경로가 늘어날 때 표에 줄을 더하는 것 말고는 방법이 없게 만든다.
  *
  * ## 유닛으로는 확인할 수 없는 것
  *
- * 1. **가드가 여덟 경로에 실제로 걸려 있는가** — `self-only.guard.spec.ts` 는 가드 자체만
+ * 1. **가드가 아홉 경로에 실제로 걸려 있는가** — `self-only.guard.spec.ts` 는 가드 자체만
  *    본다. `@UseGuards` 를 한 컨트롤러에서 빠뜨려도 유닛은 전부 통과한다
  * 2. **가드가 파이프보다 먼저 도는가** — `/users/abc/...` 가 403 이 아니라 400 이어야 한다.
  *    실행 순서는 Nest 런타임이 정하므로 앱을 띄워야 보인다
@@ -68,7 +68,10 @@ const ADMIN = {
 const LOGIN_IDS = [MEMBER.loginId, OTHER.loginId, ADMIN.loginId];
 
 /**
- * 전환 대상 경로 여덟. `{id}` 자리는 본인의 `users.id` 로 채운다.
+ * 전환 대상 경로 아홉. `{id}` 자리는 본인의 `users.id` 로 채운다.
+ *
+ * `/balance` 는 S15P21A503-356 이 나중에 붙인 것이라 계획 시점에는 없었다 —
+ * 409 티켓이 *"착수 시 추가된 balance 등 경로도 전수 확인"* 이라고 대비해 둔 그 경로다.
  *
  * 단건 둘(`claims/{eventId}` · `withdrawals/{id}`)은 **가리키는 자원이 없어도 된다.**
  * 여기서 보는 것은 인가이고, 인가는 자원 조회보다 먼저 끝난다 — 본인 경로로 부르면
@@ -76,6 +79,7 @@ const LOGIN_IDS = [MEMBER.loginId, OTHER.loginId, ADMIN.loginId];
  */
 const TARGETS = [
   { name: '프로필', suffix: '', ownOk: 200 },
+  { name: '잔액', suffix: '/balance', ownOk: 200 },
   { name: '마일리지 적립 내역', suffix: '/mileage-grants', ownOk: 200 },
   { name: '수령 현황 목록', suffix: '/claims', ownOk: 200 },
   { name: '수령 단건', suffix: '/claims/999999', ownOk: 404 },
@@ -88,6 +92,7 @@ const TARGETS = [
 /** 옛 경로. 전환 후에는 하나도 남지 않아야 한다. */
 const REMOVED_PATHS = [
   '/api/v1/me',
+  '/api/v1/me/balance',
   '/api/v1/me/mileage-grants',
   '/api/v1/me/claims',
   '/api/v1/me/point-transactions',

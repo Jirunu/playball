@@ -109,16 +109,19 @@ API 취약점이고(OWASP API Security Top 10 1위 — 남의 객체 ID 를 넣�
 
 ## 3. 현재 상태
 
-### 전환 대상 경로 — 전수 8개
+### 전환 대상 경로 — 전수 9개
 
 `@Controller` 프리픽스가 `me` 로 시작하는 것을 전수 조사했다. **`balance` 경로는 없다** —
 티켓이 *"착수 시 추가된 balance 등 경로도 전수 확인"* 이라고 대비해 둔 것인데, 잔액은 별도 경로 없이
 `GET /me` 응답의 `pointBalance` · `mileageBalance` 필드로만 나간다.
-**착수 시(`9c9bc9e`) 재확인했고 컨트롤러 5개 · 경로 8개 그대로다.**
+**착수 시(`9c9bc9e`) 재확인했을 때는 컨트롤러 5개 · 경로 8개였다.**
+⚠️ **작업 중 `develop` 에 [S15P21A503-356](https://ssafy.atlassian.net/browse/S15P21A503-356) 이 머지되며
+`GET /me/balance` 가 실제로 생겼다** — 티켓이 대비해 둔 그 경로다. 병합하며 함께 옮겨 **경로가 9개가 됐다.**
 
 | # | 현재 | 전환 후 | 파일 |
 |---|---|---|---|
 | 1 | `GET /api/v1/me` | `GET /api/v1/users/{userId}` | `users.controller.ts:32` |
+| 1-b | `GET /api/v1/me/balance` | `.../users/{userId}/balance` | `users.controller.ts` — **356 이 나중에 붙였다** |
 | 2 | `GET /api/v1/me/mileage-grants` | `.../users/{userId}/mileage-grants` | `users.controller.ts:61` |
 | 3 | `GET /api/v1/me/claims` | `.../users/{userId}/claims` | `my-claims.controller.ts:36` |
 | 4 | `GET /api/v1/me/claims/{eventId}` | `.../users/{userId}/claims/{eventId}` | `my-claims.controller.ts:73` |
@@ -140,7 +143,7 @@ API 취약점이고(OWASP API Security Top 10 1위 — 남의 객체 ID 를 넣�
 
 ### 인증·인가 구조 — 이미 다 있다
 
-- **전역 인증**: `app.module.ts:49` 이 `JwtAuthGuard` 를 `APP_GUARD` 로 건다. 8개 경로 전부 이미 401 을 낸다.
+- **전역 인증**: `app.module.ts:49` 이 `JwtAuthGuard` 를 `APP_GUARD` 로 건다. 대상 경로 전부 이미 401 을 낸다.
   **비로그인 401 은 새로 만들 것이 없다.**
 - **인가 가드 선례**: `be/src/common/auth/admin.guard.ts` 가 `CanActivate` 구현 + `AppException(FORBIDDEN, 403)` 형태다.
   **새로 만들 가드가 그대로 따라갈 틀이 있다.**
@@ -243,7 +246,7 @@ Swagger 는 코드에서 생성되므로 **별도 파일 갱신이 없다** — 
 | `be/src/modules/raffle-events/my-raffle-entries.controller.ts` | `@Controller('users/:userId/entries')` |
 | 위 다섯 컨트롤러의 **클래스 주석** | 지금 *"`/me` 하위로 통일 — `/users/{id}/…` 는 접근 검증이 매번 필요"* 를 근거로 인용하고 있다. **그 근거가 뒤집혔다는 것과 대조를 어디서 하는지(가드)** 로 고쳐 쓴다. 안 고치면 코드가 자기 배치를 부정하는 주석을 달고 있게 된다 |
 | 컨트롤러·파일 이름 (`MyClaimsController` 등) | **바꾸지 않는다.** 가드가 본인만 통과시키므로 "내 것 조회" 라는 의미가 여전히 맞다. 이름을 바꾸면 diff 가 파일 이동으로 번져 실제 변경이 안 보인다 |
-| `be/test/user-scoped-paths.e2e-spec.ts` **(신규)** | 8개 경로 × 인가 6케이스를 **표 구동**으로 검증. §7-2 |
+| `be/test/user-scoped-paths.e2e-spec.ts` **(신규)** | 9개 경로 × 인가 6케이스를 **표 구동**으로 검증. §7-2 |
 | `be/test/*.e2e-spec.ts` (기존 5개) | **경로 상수만** 새 경로로 교체. 단언·픽스처는 손대지 않는다 — 그대로 통과하는 것이 회귀 증명이다 (§7-3). ⚠️ 예외 하나는 §7-3 에 적었다 |
 | `docs/api_convention.md` | §1 의 `/me` 통일 규칙을 `/users/{userId}` 로 고치고 **⟲ 원문 정정 블록**에 §2 의 맞교환과 확정 근거를 남긴다. §2 표의 403 사용처에 *"타인 자원 조회"* 추가. 3.1 내 정보 표(`:52`) 갱신 |
 | `docs/ARCHITECTURE.md:184` | `/api/v1/me` 줄을 새 경로로 고친다 |
@@ -407,7 +410,7 @@ Express 경로 매칭은 세그먼트 단위라 `/users/5/claims` 가 `users/:us
 
 2. **경로 인가 매트릭스 e2e** — `be/test/user-scoped-paths.e2e-spec.ts` (db-test 5443)
 
-   8개 경로를 배열로 두고 표 구동으로 돈다. 경로마다 블록을 복사하면 48개가 되고,
+   9개 경로를 배열로 두고 표 구동으로 돈다. 경로마다 블록을 복사하면 54개가 되고,
    그중 하나를 빠뜨린 것이 곧 취약점이라 **목록 하나로 강제한다.**
 
    | 케이스 | 기대 |
@@ -441,9 +444,9 @@ Express 경로 매칭은 세그먼트 단위라 `/users/5/claims` 가 `users/:us
    - 실행: `pnpm --filter be test:e2e --runInBand`
 
 4. **라우트 매핑 확인**
-   - `pnpm dev` 기동 로그에서 8개 매핑이 전부 `users/:userId` 하위인지, `me` 로 시작하는 것이
+   - `pnpm dev` 기동 로그에서 9개 매핑이 전부 `users/:userId` 하위인지, `me` 로 시작하는 것이
      **하나도 없는지** 확인한다
-   - `/api/v1/docs` 에서 8개 경로에 `userId` 파라미터와 400·403 응답이 문서화됐는지 확인
+   - `/api/v1/docs` 에서 9개 경로에 `userId` 파라미터와 400·403 응답이 문서화됐는지 확인
 
 5. **MR 직전 — 정적 검사·diff 검토**
    - 루트에서 `pnpm lint`, `pnpm typecheck` 를 **각각 한 번**
@@ -525,7 +528,7 @@ Express 경로 매칭은 세그먼트 단위라 `/users/5/claims` 가 `users/:us
    | 링크 | 409 와 `relates to` — `blocks` 가 아니다. FE 는 BE 없이도 코드를 쓸 수 있다 |
    | 브랜치 | `feature/S15P21A503-???-user-id-scoped-api-calls` |
 
-   FE 담당에게 전달할 것: ① 새 경로 8개(§3 표) ② `userId` 출처는 `GET /auth/session` 의 `userId`
+   FE 담당에게 전달할 것: ① 새 경로 9개(§3 표) ② `userId` 출처는 `GET /auth/session` 의 `userId`
    ③ **`fe/src/app/routePaths.ts` 는 화면 라우트라 무관 — 바꾸지 말 것**
    ④ **API 모듈이 `userId` 를 얻을 자리가 없다는 것과 가/나 두 방식**
    ⑤ **호환 경로 없음. BE 머지 시점에 옛 경로가 즉시 404**
@@ -535,7 +538,7 @@ Express 경로 매칭은 세그먼트 단위라 `/users/5/claims` 가 `users/:us
    응답·서비스·스키마 변경이 없어 408 보다 작고 407(2점)과 비슷하거나 조금 크다.
    착수 시 `jira-convention` 으로 산정한다.
 
-4. ~~**착수 시 재확인**~~ — **끝났다.** `9c9bc9e` 에서 `/me` 컨트롤러 5개 · 경로 8개가 그대로이고
+4. ~~**착수 시 재확인**~~ — **끝났다.** `9c9bc9e` 에서 `/me` 컨트롤러 5개 · 경로 8개가 그대로였고
    `balance` 등 새 경로는 추가되지 않았다 (§3).
 
 ---
@@ -546,7 +549,7 @@ Express 경로 매칭은 세그먼트 단위라 `/users/5/claims` 가 `users/:us
 **이 티켓에서는 하나도 만들지 않는다** (§8). 그때 이 문단부터 읽으면 된다.
 
 **① 인가 정책 — 가장 싸다.** `SelfOnlyGuard` 조건 하나가 `본인만` → `본인 또는 ADMIN` 이 되고,
-그것이 8개 경로에 한 번에 적용된다. **경로마다 흩어놓지 않은 이유가 여기서 값을 한다.**
+그것이 9개 경로에 한 번에 적용된다. **경로마다 흩어놓지 않은 이유가 여기서 값을 한다.**
 
 **② 서비스 시그니처 — 기계적이지만 파일이 여럿이다.** `AuthenticatedUser` 를 받는 여섯 개를
 `targetUserId: string` 을 받도록 바꾼다. 함수 안의 `BigInt(user.userId)` 한 줄이 `BigInt(targetUserId)` 가
@@ -568,7 +571,7 @@ GitHub 이 `/user` 와 `/users/{username}` 의 응답 모양을 다르게 두는
 ## 11. 계획 단계 결과
 
 - 409 티켓 원문(범위·완료 기준·전환 계획)과 407·408·149·104 관계를 확인했다
-- `/me` 하위 경로를 **전수 8개**로 확정했다. **`balance` 경로는 존재하지 않는다** (착수 시 재확인)
+- `/me` 하위 경로를 **전수 9개**로 확정했다. **`balance` 경로는 존재하지 않는다** (착수 시 재확인)
 - **전환 방식은 협의로 C안(즉시 일괄 전환, 호환 경로 없음)으로 확정됐다.** 초안의 A안(겸용)에서 뒤집혔고,
   기각 논거와 남는 위험을 §5 에 남겼다
 - 인가 배치(§6 가드, 형식 검사 포함)와 *"경로 `userId` 는 인가 전용"* 원칙을 근거와 함께 확정했다

@@ -24,8 +24,9 @@ export class PointTransactionsController {
   /**
    * 포인트 충전 (Slice 1.0.1 ~ 1.0.4).
    *
-   * 결제 결과를 원장에 남기고, 성공이면 바인딩 지갑으로 민팅을 요청한 뒤 **즉시 응답한다.**
-   * 잔액 반영은 인덱서가 민팅 로그를 읽는 시점이다(S15P21A503-175).
+   * 결제 결과를 원장에 남기고, 성공이면 **Soft 를 선지급한 뒤 즉시 응답한다**
+   * (S15P21A503-356). 민팅 전송은 응답 뒤에 시작하고, Soft → Hard 전환은 최종 확정
+   * 판정을 통과한 시점이다(S15P21A503-358).
    *
    * ## `@Public()` 을 붙이지 않는 것이 인증이다
    *
@@ -43,15 +44,23 @@ export class PointTransactionsController {
   @ApiOperation({
     summary: '포인트 충전',
     description:
-      '모킹 결제 결과를 원장에 기록하고, 성공이면 바인딩 지갑으로 민팅을 요청한다. ' +
-      '**거절도 201 이다** — 요청은 정상 처리됐고 원장 줄이 만들어지며, 성공/거절은 `status` 로 구분한다. ' +
-      '**응답에 잔액이 없다** — 결제 성공으로는 잔액이 늘지 않고, 민팅 확정 로그가 도착해야 는다. ' +
-      '갱신된 잔액은 `GET /api/v1/users/{userId}` 를 다시 읽는다.',
+      '모킹 결제 결과를 원장에 기록하고, 성공이면 **그 자리에서 포인트를 선지급**한 뒤 ' +
+      '바인딩 지갑으로 민팅을 요청한다(S15P21A503-356).\n\n' +
+      '🔴 **체인 응답을 기다리지 않는다.** 민팅 전송은 응답 뒤에 시작하므로 ' +
+      '`chainId`·`txHash` 는 **항상 `null`** 이다. 전송·확정 결과는 ' +
+      '`GET /api/v1/point-transactions/charges/{id}` 로 읽는다.\n\n' +
+      '**거절도 201 이다** — 요청은 정상 처리됐고 원장 줄이 만들어지며, 성공/거절은 ' +
+      '`status` 로 구분한다.\n\n' +
+      '**응답에 잔액이 없다.** 선지급된 잔액은 `GET /api/v1/users/{userId}/balance` 가 정본이다 — ' +
+      '두 곳이 잔액을 말하면 갈라진다. 늘어난 것은 **Soft** 이고 베팅 접수·예약에만 쓸 수 ' +
+      '있다(인출은 민팅 확정 뒤).',
   })
   @ApiEnvelope(CreateChargeResponseDto, {
     status: 201,
     description:
-      '기록 완료. `status` 가 `PAID` 면 민팅을 보낸 것이고 `FAILED` 면 결제가 거절된 것이다. ' +
+      '기록 완료. `status` 가 `PAID` 면 선지급됐고 민팅 전송이 시작된 것이다. ' +
+      '`FAILED` 면 결제가 거절됐거나 **선지급 한도를 초과**한 것이고, 그때 `failReason` 이 ' +
+      '`REFUND_REQUIRED:` 로 시작한다 — 결제는 승인됐는데 포인트를 주지 못한 경우다. ' +
       '**체결 여부는 이 응답이 보장하지 않는다**',
   })
   @ApiErrorEnvelope(
@@ -64,15 +73,6 @@ export class PointTransactionsController {
     409,
     '같은 `paymentId` 로 이미 처리된 결제다(CHARGE_PAYMENT_DUPLICATED). ' +
       '**앞선 요청의 결과가 그대로 유지되며 포인트가 두 번 지급되지 않는다**',
-  )
-  @ApiErrorEnvelope(
-    422,
-    '체인이 민팅을 거절했다(CHARGE_CHAIN_REJECTED). 전송 전에 걸린 것이라 원장 줄은 `FAILED` 로 남는다',
-  )
-  @ApiErrorEnvelope(
-    502,
-    '체인에 보내지 못했다(CHAIN_SEND_FAILED). **갔는지 알 수 없어 원장 줄은 `PAID` 로 남는다** — ' +
-      '실제로 갔다면 인덱서가 결합하고, 아니면 확정되지 않은 충전 건 조회에 나타난다',
   )
   createCharge(
     @CurrentUser() user: AuthenticatedUser,

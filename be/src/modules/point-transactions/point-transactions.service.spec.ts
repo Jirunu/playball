@@ -96,12 +96,29 @@ type Mocks = {
   update: jest.Mock;
   findFirst: jest.Mock;
   findMany: jest.Mock;
+  /** `grantSoft` · `clawbackSoft` 의 원시 문장. 갱신 건수를 돌려준다 */
+  executeRaw: jest.Mock;
+  /** 지금 트랜잭션 콜백 안인가. 원장 줄과 선지급이 한 트랜잭션인지 보는 데 쓴다 */
+  inTransaction: { value: boolean };
 };
 
-/** 이 서비스가 읽는 설정 키는 하나뿐이라 스키마 전체를 흉내 내지 않는다. */
+/**
+ * 이 서비스가 읽는 설정 키 셋.
+ *
+ * 한도 둘은 {@link PointTransactionsService} 가 `grantSoft` 에 **넘기기만** 하고 판정은
+ * 원장 모듈이 한다(S15P21A503-356). 그래서 여기서 값을 바꿔도 목의 `$executeRaw` 결과가
+ * 판정을 결정한다 — 한도 판정 자체는 `be/test/balance-ledger.integration-spec.ts` 와
+ * `charge-soft-grant.e2e-spec.ts` 가 실 DB 로 본다.
+ */
 function fakeConfig(remintAfterMinutes: number): ConfigService<Env, true> {
+  const values: Record<string, number> = {
+    CHARGE_REMINT_AFTER_MINUTES: remintAfterMinutes,
+    SOFT_BALANCE_MAX_PER_USER: 100_000,
+    SOFT_PENDING_MAX_COUNT: 5,
+  };
+
   return {
-    get: () => remintAfterMinutes,
+    get: (key: string) => values[key],
   } as unknown as ConfigService<Env, true>;
 }
 
@@ -114,12 +131,43 @@ function createService(remintAfterMinutes = 30): Mocks {
         failReason: args.data.failReason,
       }),
   );
-  const update = jest.fn().mockResolvedValue({ id: 1n });
+  // 갱신 결과를 그대로 되비춘다 — 한도 초과 경로가 `update` 의 반환값을 응답으로 쓴다.
+  const update = jest.fn((args: { data: Record<string, unknown> }) =>
+    Promise.resolve({
+      id: 1n,
+      userId: 7n,
+      status: (args.data.status as string | undefined) ?? 'PAID',
+      failReason: (args.data.failReason as string | undefined) ?? null,
+    }),
+  );
   // 기본값은 "그런 줄 없음". 찾아야 하는 테스트가 각자 채운다.
   const findFirst = jest.fn().mockResolvedValue(null);
   const findMany = jest.fn().mockResolvedValue([]);
+  // 기본값은 선지급 성공(한 줄 갱신). 한도 초과를 보려는 테스트가 0 으로 바꾼다.
+  const executeRaw = jest.fn().mockResolvedValue(1);
+
+  const inTransaction = { value: false };
+
   const prisma = {
     pointTransaction: { create, update, findFirst, findMany },
+    // `clawbackSoft` 가 회수 뒤 초과분을 확인할 때 읽는다. 예약이 없는 상태를 기본으로 둔다.
+    user: {
+      findUniqueOrThrow: jest
+        .fn()
+        .mockResolvedValue({ softBalance: 0n, softReserved: 0n }),
+    },
+    bet: { findFirst: jest.fn().mockResolvedValue(null), update: jest.fn() },
+    $executeRaw: executeRaw,
+    // 실제 트랜잭션 경계는 실 DB 스펙이 본다. 여기서는 **같은 클라이언트로 콜백을 실행**해
+    // 호출 순서와 "그때 트랜잭션 안이었는가" 를 관찰한다.
+    $transaction: async (run: (tx: unknown) => unknown) => {
+      inTransaction.value = true;
+      try {
+        return await run(prisma);
+      } finally {
+        inTransaction.value = false;
+      }
+    },
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
 
@@ -134,7 +182,19 @@ function createService(remintAfterMinutes = 30): Mocks {
     update,
     findFirst,
     findMany,
+    executeRaw,
+    inTransaction,
   };
+}
+
+/**
+ * 응답 뒤에 시작한 민팅 전송이 끝나기를 기다린다.
+ *
+ * {@link PointTransactionsService.createCharge} 가 전송을 기다리지 않으므로
+ * (S15P21A503-356 완료 기준 ①), 전송의 뒷정리를 보려면 이 시점을 잡아야 한다.
+ */
+async function settle(service: PointTransactionsService): Promise<void> {
+  await service.whenMintSendsSettled();
 }
 
 /**
@@ -181,6 +241,7 @@ describe('PointTransactionsService.createCharge — 결제 성공', () => {
     const { service, adminTx } = createService();
 
     await service.createCharge(USER, request({ amount: '25000' }));
+    await settle(service);
 
     // 확정 핸들러가 (userId, CHARGE, PAID, amount) 로 짝을 찾는다.
     // 수수료·반올림으로 1이라도 달라지면 그 줄에 민팅이 붙지 않는다.
@@ -189,13 +250,17 @@ describe('PointTransactionsService.createCharge — 결제 성공', () => {
 
   // 이 순서가 이 티켓의 설계다. 반대면 이미 나간 민팅을 되돌릴 수 없는 상태에서
   // UNIQUE 에 걸리는 경우가 생긴다.
-  it('원장 줄을 민팅보다 먼저 넣는다', async () => {
-    const { service, adminTx, create } = createService();
+  it('원장 줄 · 선지급 · 민팅 순으로 진행한다', async () => {
+    const { service, adminTx, create, executeRaw } = createService();
     const order: string[] = [];
 
     create.mockImplementation(() => {
       order.push('insert');
       return Promise.resolve({ id: 1n, status: 'PAID', failReason: null });
+    });
+    executeRaw.mockImplementation(() => {
+      order.push('grant');
+      return Promise.resolve(1);
     });
     jest.spyOn(adminTx, 'mint').mockImplementation(() => {
       order.push('mint');
@@ -203,14 +268,59 @@ describe('PointTransactionsService.createCharge — 결제 성공', () => {
     });
 
     await service.createCharge(USER, request());
+    await settle(service);
 
-    expect(order).toEqual(['insert', 'mint']);
+    expect(order).toEqual(['insert', 'grant', 'mint']);
+  });
+
+  // 🔴 완료 기준 ① — 이것이 선지급의 존재 이유다. 기다리면 실제 체인에서 사용자가
+  // 블록 시간만큼 빈 화면을 본다.
+  it('민팅 전송을 기다리지 않고 응답한다', async () => {
+    const { service, adminTx } = createService();
+    let released = (): void => {};
+    jest.spyOn(adminTx, 'mint').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          released = () =>
+            resolve({ chainId: 31337, txHash: TX_HASH, nonce: 0 });
+        }),
+    );
+
+    // 전송이 아직 끝나지 않았는데도 응답이 돌아온다.
+    const response = await service.createCharge(USER, request());
+    expect(response.status).toBe('PAID');
+
+    released();
+    await settle(service);
+  });
+
+  // 🔴 완료 기준 ①·불변식 I3 — 원장 줄과 Soft 지급이 한 트랜잭션이어야 한다.
+  it('원장 줄과 선지급이 같은 트랜잭션 안에서 일어난다', async () => {
+    const { service, create, executeRaw, inTransaction } = createService();
+    const seen: boolean[] = [];
+
+    create.mockImplementation(() => {
+      seen.push(inTransaction.value);
+      return Promise.resolve({ id: 1n, status: 'PAID', failReason: null });
+    });
+    executeRaw.mockImplementation(() => {
+      seen.push(inTransaction.value);
+      return Promise.resolve(1);
+    });
+
+    await service.createCharge(USER, request());
+    await settle(service);
+
+    // 갈라지면 원장 줄은 있는데 Soft 가 없거나(사용자 손해), Soft 는 있는데 출처 줄이
+    // 없어(정본 없는 잔액) 불변식 I3 이 깨진다.
+    expect(seen).toEqual([true, true]);
   });
 
   it('전송한 트랜잭션 해시를 원장에 남긴다 — 완료 기준', async () => {
     const { service, update } = createService();
 
     await service.createCharge(USER, request());
+    await settle(service);
 
     expect(update).toHaveBeenCalledWith({
       where: { id: 1n },
@@ -219,43 +329,102 @@ describe('PointTransactionsService.createCharge — 결제 성공', () => {
   });
 
   it('체인 좌표 중 logIndex·blockNumber 는 채우지 않는다 — 인덱서 영역이다', async () => {
-    const { service, create, update } = createService();
+    const { service, create } = createService();
 
     await service.createCharge(USER, request());
+    await settle(service);
 
     // 그 좌표를 적는 행위가 확정 핸들러의 "이미 반영했다" 표시라서, API 가 미리 채우면
     // 멱등 가드가 오작동한다.
     expect(Object.keys(firstArg(create).data)).not.toContain('logIndex');
     expect(Object.keys(firstArg(create).data)).not.toContain('blockNumber');
-
-    expect(Object.keys(firstArg(update).data)).toEqual(['chainId', 'txHash']);
   });
 
-  it('응답에 잔액이 없고 status 가 PAID 다', async () => {
+  it('응답에 잔액이 없고 체인 좌표가 비어 있다', async () => {
     const { service } = createService();
 
     const response = await service.createCharge(USER, request());
+    await settle(service);
 
-    // 잔액은 민팅 확정 로그가 도착해야 는다(S15P21A503-175).
+    // 잔액 정본은 `GET /users/{userId}/balance` 하나다(정책 §7-2). 좌표는 전송을 기다리지 않아
+    // 아직 존재하지 않는다.
     expect(response).toEqual({
       id: '1',
       status: 'PAID',
       amount: '10000',
-      chainId: 31337,
-      txHash: TX_HASH,
+      chainId: null,
+      txHash: null,
       failReason: null,
     });
   });
 
-  it('해시 기록에 실패해도 성공으로 응답한다', async () => {
+  it('해시 기록에 실패해도 응답은 이미 성공으로 나갔다', async () => {
     const { service, update } = createService();
-    update.mockRejectedValue(new Error('DB 커넥션 끊김'));
+    // 해시 기록만 실패시킨다. `update` 는 선지급(`softGranted`)에도 쓰이므로 통째로
+    // 거절하면 트랜잭션이 되감겨 다른 것을 보는 스펙이 된다.
+    update.mockImplementation((args: { data: Record<string, unknown> }) =>
+      args.data.txHash === undefined
+        ? Promise.resolve({ id: 1n })
+        : Promise.reject(new Error('DB 커넥션 끊김')),
+    );
 
-    // 이 시점에 민팅은 이미 나갔다. 에러로 응답하면 사용자가 다시 결제한다.
+    // 이 시점에 민팅은 이미 나갔다. 실패로 알리면 사용자가 다시 결제한다.
     const response = await service.createCharge(USER, request());
+    await settle(service);
 
     expect(response.status).toBe('PAID');
-    expect(response.txHash).toBe(TX_HASH);
+  });
+});
+
+/**
+ * 선지급 한도 (S15P21A503-356, 정책 §5-3).
+ *
+ * 판정은 원장 모듈의 조건부 갱신 한 문장이 한다. 여기서 보는 것은 **거절됐을 때 이 서비스가
+ * 무엇을 하는가** — 롤백하지 않고 `FAILED` 로 남기며 민팅을 보내지 않는가다.
+ */
+describe('PointTransactionsService.createCharge — 선지급 한도 초과', () => {
+  it('줄을 FAILED 로 남기고 민팅을 보내지 않는다', async () => {
+    const { service, adminTx, executeRaw, update } = createService();
+    executeRaw.mockResolvedValue(0); // 조건부 갱신이 아무 줄도 못 바꿨다 = 한도 초과
+
+    const response = await service.createCharge(USER, request());
+    await settle(service);
+
+    // 체인에 토큰을 만들어 놓고 DB 에는 안 준 상태가 되면 그 토큰은 아무 원장 줄도
+    // 가리키지 않는 유령이 된다.
+    expect(adminTx.calls).toHaveLength(0);
+    expect(response.status).toBe('FAILED');
+    expect(firstArg(update).data.status).toBe('FAILED');
+  });
+
+  // 🔴 운영이 환불 대상을 찾는 질의가 `LIKE 'REFUND_REQUIRED:%'` 다(정책 §5-2).
+  // 접두사가 아니면 그 줄은 영원히 발견되지 않는다.
+  it('실패 사유가 REFUND_REQUIRED: 로 시작한다', async () => {
+    const { service, executeRaw } = createService();
+    executeRaw.mockResolvedValue(0);
+
+    const response = await service.createCharge(USER, request());
+    await settle(service);
+
+    expect(response.failReason).toMatch(/^REFUND_REQUIRED: /);
+    // 어느 한도였는지도 남아야 한다 — 총액 초과와 건수 초과의 처방이 다르다.
+    // 목의 Soft 총액이 0 이라 원장 모듈은 건수 쪽으로 진단한다(둘 중 하나를 고르는
+    // 판정은 `balance-ledger.integration-spec.ts` 가 실 DB 로 본다).
+    expect(response.failReason).toContain('SOFT_PENDING_LIMIT_EXCEEDED');
+  });
+
+  // 롤백하면 원장 줄까지 사라져 "결제는 승인됐는데 아무 기록이 없는" 상태가 된다.
+  it('원장 줄을 되감지 않는다 — INSERT 한 줄을 UPDATE 로 바꾼다', async () => {
+    const { service, create, executeRaw, update } = createService();
+    executeRaw.mockResolvedValue(0);
+
+    await service.createCharge(USER, request());
+    await settle(service);
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 1n } }),
+    );
   });
 });
 
@@ -325,43 +494,62 @@ describe('PointTransactionsService.createCharge — 중복 결제', () => {
   });
 });
 
+/**
+ * 민팅 전송 실패 (S15P21A503-356 이후).
+ *
+ * 🔴 **전송 실패는 더 이상 응답으로 나가지 않는다.** 전송을 기다리지 않으므로 실패를
+ * 알게 되는 시점에 응답은 이미 나갔다. 그래서 여기서 보는 것은 전부 **원장에 남는 것**이다.
+ */
 describe('PointTransactionsService.createCharge — 민팅 전송 실패', () => {
   it.each<AdminTxFailure>(['REVERTED', 'INSUFFICIENT_GAS_FUNDS'])(
-    '%s 는 브로드캐스트 전이라 줄을 FAILED 로 확정하고 422 다',
+    '%s 는 브로드캐스트 전이라 줄을 FAILED 로 확정하고 Soft 를 회수한다',
     async (failure) => {
-      const { service, adminTx, update } = createService();
+      const { service, adminTx, update, executeRaw } = createService();
       adminTx.failNext(failure, '민터가 아닙니다');
 
-      await expect(service.createCharge(USER, request())).rejects.toMatchObject(
-        {
-          code: ERROR_CODES.CHARGE_CHAIN_REJECTED,
-          status: HttpStatus.UNPROCESSABLE_ENTITY,
-        },
-      );
+      // 응답은 성공이다 — 선지급은 실제로 됐고, 전송은 그 뒤에 실패했다.
+      const response = await service.createCharge(USER, request());
+      expect(response.status).toBe('PAID');
 
-      expect(update).toHaveBeenCalledWith({
-        where: { id: 1n },
-        data: { status: 'FAILED', failReason: '민터가 아닙니다' },
-      });
+      await settle(service);
+
+      const failing = update.mock.calls.find(
+        (call) =>
+          (call as [{ data: Record<string, unknown> }])[0].data.status ===
+          'FAILED',
+      ) as [{ data: Record<string, string> }] | undefined;
+
+      // 결제는 승인됐는데 포인트를 주지 못한 경우다 — 사람이 환불해야 한다.
+      expect(failing?.[0].data.failReason).toMatch(/^REFUND_REQUIRED: /);
+      expect(failing?.[0].data.failReason).toContain('민터가 아닙니다');
+
+      // 회수하지 않으면 FAILED 인데 Soft 가 남아 불변식 I3 이 깨진다 —
+      // 사용자는 결제도 실패했는데 베팅 가능액이 부풀어 있다.
+      // 첫 문장은 선지급, 그 뒤가 `clawbackSoft` 의 회수다.
+      expect(executeRaw.mock.calls.length).toBeGreaterThan(1);
     },
   );
 
   it.each<AdminTxFailure>(['CHAIN_UNREACHABLE', 'NONCE_CONFLICT'])(
-    '%s 는 갔는지 모르므로 줄을 PAID 로 남기고 502 다',
+    '%s 는 갔는지 모르므로 줄과 Soft 를 그대로 둔다',
     async (failure) => {
-      const { service, adminTx, update } = createService();
+      const { service, adminTx, update, executeRaw } = createService();
       adminTx.failNext(failure);
 
-      await expect(service.createCharge(USER, request())).rejects.toMatchObject(
-        {
-          code: ERROR_CODES.CHAIN_SEND_FAILED,
-          status: HttpStatus.BAD_GATEWAY,
-        },
-      );
+      await service.createCharge(USER, request());
+      await settle(service);
 
       // FAILED 로 바꿨는데 실제로 민팅이 성사되면 확정 핸들러가 짝을 못 찾아
       // 결제는 됐는데 포인트가 없는 상태가 조용히 남는다.
-      expect(update).not.toHaveBeenCalled();
+      const changedStatus = update.mock.calls.some(
+        (call) =>
+          (call as [{ data: Record<string, unknown> }])[0].data.status !==
+          undefined,
+      );
+      expect(changedStatus).toBe(false);
+
+      // Soft 도 걷지 않는다. 걷으면 늦게 성공한 충전이 잔액 없이 확정된다.
+      expect(executeRaw).toHaveBeenCalledTimes(1); // 선지급 한 번뿐
     },
   );
 
@@ -369,23 +557,30 @@ describe('PointTransactionsService.createCharge — 민팅 전송 실패', () =>
     const { service, adminTx, update } = createService();
     adminTx.failNext('REVERTED', 'x'.repeat(400));
 
-    await expect(service.createCharge(USER, request())).rejects.toBeInstanceOf(
-      AppException,
-    );
+    await service.createCharge(USER, request());
+    await settle(service);
 
-    // 자르지 않으면 컬럼 폭 초과로 UPDATE 가 던지고, 원래 알리려던 전송 실패가 5xx 로 덮인다.
-    expect(firstArg(update).data.failReason).toHaveLength(255);
+    const failing = update.mock.calls.find(
+      (call) =>
+        (call as [{ data: Record<string, unknown> }])[0].data.status ===
+        'FAILED',
+    ) as [{ data: Record<string, string> }] | undefined;
+
+    // 자르지 않으면 컬럼 폭 초과로 UPDATE 가 던진다.
+    expect(failing?.[0].data.failReason).toHaveLength(255);
   });
 
-  it('실패 처리 UPDATE 가 실패해도 원래 오류를 그대로 던진다', async () => {
+  it('실패 처리가 실패해도 요청은 이미 성공으로 끝났다', async () => {
     const { service, adminTx, update } = createService();
     adminTx.failNext('REVERTED');
+
+    const response = await service.createCharge(USER, request());
     update.mockRejectedValue(new Error('DB 커넥션 끊김'));
 
-    // 갱신 실패가 원래 오류를 덮으면 사용자는 엉뚱한 사유를 본다.
-    await expect(service.createCharge(USER, request())).rejects.toMatchObject({
-      code: ERROR_CODES.CHARGE_CHAIN_REJECTED,
-    });
+    // 떠 있는 프로미스가 던지면 프로세스가 죽는다. 삼키는 것이 정답이고,
+    // 남는 것은 `PAID` + `txHash` NULL 이라 복구 루틴이 다시 집는다.
+    await expect(settle(service)).resolves.toBeUndefined();
+    expect(response.status).toBe('PAID');
   });
 });
 
