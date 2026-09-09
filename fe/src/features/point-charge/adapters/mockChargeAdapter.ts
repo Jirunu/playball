@@ -86,6 +86,35 @@ type MockRow = { result: ChargeResult; polls: number }
 const rows = new Map<string, MockRow>()
 
 /**
+ * 확정을 한 칸 진행시킨다. **조회하는 쪽이 어디든 같은 판정을 쓴다** (S15P21A503-391).
+ *
+ * 실서버에서 `PAID` 를 `COMPLETED` 로 넘기는 것은 인덱서다. 목업에는 그 배경 작업이 없어서
+ * **조회 횟수로 시간을 흉내 낸다** — 충전 결과 화면과 내역 표가 같은 간격(3초)으로 물어보므로
+ * 조회가 곧 시간 경과다. 두 화면이 각자 판정하면 한쪽이 완료라고 하는 건을 다른 쪽이 처리
+ * 중으로 보여준다.
+ */
+function advance(id: string, row: MockRow): ChargeResult {
+  // 확정된 뒤에는 더 세지 않는다. 되돌아가는 상태 전이는 없다.
+  if (row.result.status !== PAID) return row.result
+
+  row.polls += 1
+  if (row.result.amount === NEVER_CONFIRMS || row.polls < CONFIRM_AFTER) {
+    return row.result
+  }
+
+  /*
+    확정된 그 순간에 잔액이 는다 (S15P21A503-384). 실서버에서는 인덱서가 하는 일이고,
+    목업은 여기서 흉내 낸다 — 전에는 잔액을 아예 건드리지 않아서 충전해도 내 정보 숫자가
+    그대로였다.
+  */
+  earnPoints(BigInt(row.result.amount))
+
+  const confirmed = parseChargeResult({ ...row.result, status: COMPLETED })
+  rows.set(id, { ...row, result: confirmed })
+  return confirmed
+}
+
+/**
  * 내역 화면 검증용 고정 데이터. 상태 세 가지가 한 화면에 보이게 둔다.
  *
  * 목업 저장소는 새로고침하면 비어서, 이것이 없으면 내 정보에 처음 들어온 사람에게 빈 목록만
@@ -259,7 +288,14 @@ export class MockChargeAdapter implements ChargeAdapter {
     await delay(LATENCY_MS)
     signal?.throwIfAborted()
 
-    const created = [...rows.values()].map((row) => parseWalletHistoryRow(row.result)).reverse()
+    /*
+      **목록도 확정을 진행시킨다** (S15P21A503-391). 전에는 `getCharge` 만 폴링을 세서, 확인
+      화면을 떠나면 내역 표의 그 줄이 영원히 `처리 중` 이었다 — 실서버에서는 인덱서가 몇 초
+      뒤 확정하므로 표를 다시 읽으면 완료로 바뀐다.
+    */
+    const created = [...rows.entries()]
+      .map(([id, row]) => parseWalletHistoryRow(advance(id, row)))
+      .reverse()
     const all = [...created, ...SEEDED_HISTORY, ...FILLER_HISTORY, ...withdrawalHistory()]
       .filter((row) => matches(row, query))
       .sort(byNewest)
@@ -286,23 +322,6 @@ export class MockChargeAdapter implements ChargeAdapter {
       throw new ApiError('NOT_FOUND', 404, '충전 건을 찾을 수 없습니다.')
     }
 
-    // 확정된 뒤에는 더 세지 않는다. 되돌아가는 상태 전이는 없다.
-    if (row.result.status !== PAID) return row.result
-
-    row.polls += 1
-    if (row.result.amount === NEVER_CONFIRMS || row.polls < CONFIRM_AFTER) {
-      return row.result
-    }
-
-    /*
-      확정된 그 순간에 잔액이 는다 (S15P21A503-384). 실서버에서는 인덱서가 하는 일이고,
-      목업은 여기서 흉내 낸다 — 전에는 잔액을 아예 건드리지 않아서 충전해도 내 정보 숫자가
-      그대로였다.
-    */
-    earnPoints(BigInt(row.result.amount))
-
-    const confirmed = parseChargeResult({ ...row.result, status: COMPLETED })
-    rows.set(id, { ...row, result: confirmed })
-    return confirmed
+    return advance(id, row)
   }
 }

@@ -128,7 +128,9 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
                 className={PRESET_BUTTON_STYLE}
                 key={preset}
                 onClick={() => {
-                  setInput(addPreset(input, preset))
+                  // 함수형 갱신이어야 한다. `addPreset(input, preset)` 로 쓰면 한 프레임에 두 번
+                  // 누른 클릭이 **같은 `input` 을 보고** 계산해 한 번으로 먹힌다.
+                  setInput((current) => addPreset(current, preset))
                   setIsDirty(true)
                 }}
                 type="button"

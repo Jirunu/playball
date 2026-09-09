@@ -207,8 +207,15 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
   const [refreshCount, setRefreshCount] = useState(0)
   /** 자동 갱신을 멈출 시각. 조건이 바뀌면 비우고 첫 조회에서 다시 잡는다. */
   const pollUntilRef = useRef<number | null>(null)
-  /** 지난 조회의 확정 전 줄 수. 이 값이 줄면 무언가 확정된 것이다. */
-  const pendingCountRef = useRef<number | null>(null)
+  /**
+   * 이번 조회가 자동 갱신으로 시작됐는가.
+   *
+   * **줄 수를 비교하지 않는 이유가 있다.** 처음에는 "확정 전 줄이 줄면 확정된 것" 으로
+   * 봤는데, 영원히 `REQUESTED` 인 줄(목업 씨앗, 실서버의 멈춘 건)이 하나 있으면 개수가
+   * 그대로여서 걸리지 않았다. 첫 조회 중에 확정된 경우도 비교할 이전 값이 없다.
+   * 그래서 **자동 갱신이 돌 때마다** 부모에게 알린다 — 확정을 놓치는 쪽이 더 나쁘다.
+   */
+  const autoRefreshRef = useRef(false)
   /*
     콜백을 ref 로 들고 본다. effect 의존성에 함수를 그대로 넣으면 **부모가 인라인 함수를
     넘기는 순간 무한 조회**가 된다 — 조회가 setRows 로 부모를 다시 그리고, 새 함수 identity
@@ -233,7 +240,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
   */
   useEffect(() => {
     pollUntilRef.current = null
-    pendingCountRef.current = null
+    autoRefreshRef.current = false
   }, [pageNumber, pageSize, direction, asset, status, appliedKeyword, retryCount])
 
   useEffect(() => {
@@ -271,14 +278,15 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
         setError(null)
 
         /*
-          확정 전 줄이 줄었으면 **무언가 결말이 났다** — 그 결말은 잔액도 바꾼다(인출 실패는
-          묶인 금액을 풀고, 충전 완료는 잔액을 올린다). 잔액 카드는 진입 시 한 번만 읽으므로
-          여기서 알려 주지 않으면 *내역은 실패, 잔액은 아직 묶인 값* 인 화면이 된다.
+          진행 중인 줄이 있는 흐름에서는 **잔액도 함께 움직인다** — 충전 확정은 잔액을 올리고,
+          인출 실패는 묶인 금액을 풀어 준다. 잔액 카드는 진입 시 한 번만 읽으므로 여기서
+          알려 주지 않으면 *내역은 완료, 잔액은 옛 숫자* 인 화면이 된다.
         */
         const pending = value.items.filter((row) => PENDING_STATUSES.includes(row.status)).length
-        const previous = pendingCountRef.current
-        pendingCountRef.current = pending
-        if (previous !== null && pending < previous) onSettledRef.current?.()
+        if (autoRefreshRef.current) {
+          autoRefreshRef.current = false
+          onSettledRef.current?.()
+        }
 
         // 결말이 안 난 줄이 없으면 멈춘다. 확정된 표를 계속 다시 읽을 이유가 없다.
         if (pending === 0) {
@@ -289,7 +297,10 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
         pollUntilRef.current ??= Date.now() + POLL_TIMEOUT_MS
         if (Date.now() >= pollUntilRef.current) return
 
-        timer = setTimeout(() => setRefreshCount((count) => count + 1), POLL_INTERVAL_MS)
+        timer = setTimeout(() => {
+          autoRefreshRef.current = true
+          setRefreshCount((count) => count + 1)
+        }, POLL_INTERVAL_MS)
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
