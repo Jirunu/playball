@@ -43,3 +43,40 @@ export function earnPoints(amount: bigint): void {
 
   user.pointBalance = (BigInt(user.pointBalance) + amount).toString()
 }
+
+/* ── 마일리지 (S15P21A503-373) ── */
+
+/**
+ * 마일리지도 여기서 움직인다. **파일 이름이 포인트만 말하지만 두 화폐를 다룬다.**
+ *
+ * 응모 투입 목업이 잔액을 깎아야 하는데, 마일리지 잔액이 `MOCK_USERS[].mileageBalance` 에
+ * 시드로만 박혀 있고 움직일 자리가 없었다. `features/raffle-events` 안에 따로 두면 위에
+ * 적힌 `-384` 의 실수를 화폐만 바꿔 그대로 반복하게 된다 — **응모에 넣어도 내 정보의
+ * 마일리지가 그대로**인 상태.
+ *
+ * 그래서 포인트와 같은 자리에 둔다. 정본은 `GET /me` 가 읽는 `MOCK_USERS[].mileageBalance`
+ * 하나뿐이다.
+ *
+ * ⚠️ **목업 전용이다.** 실서버에서 마일리지를 깎는 것은 백엔드의 투입 트랜잭션이고,
+ * 프론트는 응답에 실려 오는 잔액을 읽기만 한다.
+ */
+export function readMileageBalance(): string | null {
+  return findMockUserByAccessToken()?.mileageBalance ?? null
+}
+
+/**
+ * 마일리지를 쓴다 (응모 투입).
+ *
+ * `spendPoints` 와 같이 모자라면 던지지 않고 `false` 를 준다 — 부르는 쪽이 자기 오류 코드로
+ * 바꾼다. 응모 투입은 400 대가 아니라 **422** 다.
+ */
+export function spendMileage(amount: bigint): boolean {
+  const user = findMockUserByAccessToken()
+  if (user === undefined) return false
+
+  const balance = BigInt(user.mileageBalance)
+  if (amount > balance) return false
+
+  user.mileageBalance = (balance - amount).toString()
+  return true
+}
