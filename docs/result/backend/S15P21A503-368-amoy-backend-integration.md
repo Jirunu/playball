@@ -6,9 +6,9 @@
 | **계획서** | [`docs/plan/backend/S15P21A503-368-amoy-backend-integration.md`](../../plan/backend/S15P21A503-368-amoy-backend-integration.md) |
 | **브랜치** | `feature/S15P21A503-368-amoy-backend-integration` (기준 `e765115`) |
 | **담당** | 이예준 · SP 3 · 레이블 `BE` |
-| **결과** | 78시간 스캔을 막는 `INDEXER_START_BLOCK` 을 구현하고, Amoy 왕복 실행 절차서를 만들었다. **실제 온체인 왕복은 담당자 실행 대기** — 그때까지 티켓은 `진행 중` 이다. |
+| **결과** | 78시간 스캔을 막는 `INDEXER_START_BLOCK` 을 구현하고, **실제 Amoy 에서 온체인 왕복을 완주했다** — 이벤트 생성 · 충전 민팅 · TxBatch 대납이 모두 인덱싱까지 반영됐다(§3-5). 완료 기준 충족. |
 
-> ⚠️ **완료 기준 중 못 채운 것이 있다.** 티켓의 완료 기준은 *"TxBatch 를 성공적으로 전송하여 DB 에 반영"* 이고, 그것은 개인키와 POL 이 필요한 수동 실행이다. §5 의 플레이북을 담당자가 실행한 뒤 결과를 받아 이 문서를 채운다.
+> ✅ **완료 기준을 충족했다.** 2026-09-09 실제 Amoy 에서 왕복을 완주했다 — 증거는 [§3-5](#3-5-실제-amoy-왕복-결과--완료-기준-충족). 다만 검증 중 **`tx_batches` 의 성공 경로 종착 상태가 `SUBMITTED` 라는 것**을 발견했다([§3-6](#3-6--tx_batches-는-mined·confirmed-에-도달하지-않는다)) — 내가 처음 적어 둔 완료 판정 3종 중 하나가 도달 불가능한 조건이었다.
 
 ---
 
@@ -168,6 +168,74 @@ placeBetBatch 5건  →  BetPlaced 0  BetRejected 5  reason=5
 
 **시연·검증에 미치는 영향**: 지갑 하나로는 배치 크기 1 만 검증된다. 완료 기준은 *"TxBatch 를 성공적으로 전송"* 이므로 1건으로 충족되고, 여러 건 집계는 371 인수 검증으로 넘긴다.
 
+### 3-5. 실제 Amoy 왕복 결과 — 완료 기준 충족
+
+2026-09-09, Amoy(80002)에서 전 과정을 완주했다. 검증용 지갑은 스크립트가 즉석 생성했다(`0x8a6f13c9…13cdd`).
+
+#### 첫 관문 — `INDEXER_START_BLOCK` 이 실물에서 동작했다
+
+```
+커서 전진 [market 47108373→47108873, token 47108373→47108873] (이벤트 0건, safeHead 47114581)
+```
+
+**블록 1 이 아니라 배포 블록 직전(47,108,373)부터 시작했다.** 이 티켓의 코드 변경이 실제 체인에서 검증된 지점이다. 배포가 약 3시간 전이라 safeHead 와 5,700 블록 격차가 있었고, 틱당 순증 약 166 블록으로 30여 초 만에 따라잡았다.
+
+#### 온체인 왕복
+
+| 단계 | 블록 | 트랜잭션 | DB 반영 |
+|---|---|---|---|
+| `createEvent` (관리자) | 47,114,924 | `0xd16c6397…0d08b3fb8` | `EventCreated` 인덱싱 → `betting_events` id=1 `OPEN` |
+| 충전 민팅 (관리자) | 47,114,934 | `0x81136b25…02f9a18c` | `Transfer` → `point_transactions` **`COMPLETED`** · `hardBalance` 10,000 |
+| **`placeBetBatch` (릴레이어)** | **47,114,951** | `0xb62d3916…3198f476` | `BetPlaced` → **`bets.status = 'CONFIRMED'`** + `blockNumber` 기록 |
+
+PolygonScan 확인: 배치 트랜잭션은 **Success** 이고 `Transfer`·`BetPlaced` 로그가 함께 나왔다.
+
+#### I7 이 성립한다
+
+온체인 `Transfer` 두 건으로 산술 검증된다.
+
+```
+민팅  +10,000   (블록 47,114,934)
+베팅   −1,000   (블록 47,114,951, 사용자 → 마켓)
+────────────────
+       9,000  =  DB users.hardBalance 9,000   ✅
+```
+
+`softBalance` 는 0 이다 — 선지급된 Soft 가 확정 판정을 거쳐 Hard 로 전부 넘어갔다는 뜻이다. `softReserved`·`hardReserved` 도 0 으로, 베팅 확정 시 예약이 소비됐다.
+
+#### 인덱서 최종 상태
+
+```
+커서       80002:0x06413d…4bc5b → 47,115,127
+           80002:0x86b211…c8438 → 47,115,127     (배치 블록보다 176 블록 앞서 있다 = 따라잡음)
+chain_events  EventCreated 1 · Transfer 2 · BetPlaced 1
+```
+
+### 3-6. 🔴 `tx_batches` 는 `MINED`·`CONFIRMED` 에 도달하지 않는다
+
+검증 중 발견했다. 배치가 온체인에서 성공했고 `bets` 는 `CONFIRMED` 인데 **`tx_batches.status` 는 `SUBMITTED` 에 머물렀고 `blockNumber` 는 NULL 이었다.**
+
+`be/src` 전수 검색 결과 `tx_batches.status` 를 쓰는 곳은 셋뿐이다.
+
+| 위치 | 전이 |
+|---|---|
+| `relayer.service.ts:144` | `BUILDING` → `FAILED` (부팅 시 미완료 배치 해체) |
+| `relayer.service.ts:258` | → `FAILED` (`failBatchAndRestoreBets`) |
+| `relayer.service.ts:586` | → **`SUBMITTED`** (전송 성공) |
+
+`MINED`·`CONFIRMED` 를 쓰는 코드가 **없다.** `recoverStaleSubmittedBatches`(180행)도 영수증이 `null`(멤풀 유실)이거나 `status === 0`(revert)일 때만 개입하고 **성공 영수증에는 아무것도 하지 않는다.**
+
+그런데 `packages/shared/src/statuses.ts` 는 전이를 이렇게 선언한다.
+
+> `BUILDING → SUBMITTED → MINED → CONFIRMED`, 어느 단계에서든 → `FAILED`
+
+**선언과 구현이 어긋나 있다.** 그래서 `MINED`·`CONFIRMED` 는 죽은 값이고 `blockNumber`·`minedAt`·`confirmedAt` 세 컬럼은 영구히 NULL 이다.
+
+**기능 결함은 아니다.** 실제 확정 신호는 인덱서가 `BetPlaced` 를 보고 올리는 `bets.CONFIRMED` 이고 그것은 정상 작동한다. 배치 행은 운송 기록이다. 다만 배치 상태로 성공을 판정하려던 내 완료 판정이 그래서 성립하지 않았다.
+
+**이 티켓에서 고치지 않는다** — 릴레이어 소유 영역이고 동작 변경이다. [S15P21A503-423](https://ssafy.atlassian.net/browse/S15P21A503-423) `[BE] tx_batches 의 도달 불가 상태값 정리` 로 분리했다.
+
+---
 ---
 
 ## §4 배치가 1건이어도 전송된다 — 확인한 근거
@@ -294,8 +362,10 @@ POST /api/v1/bets            → 서명 제출 (bets.status = QUEUED)
 | # | 확인 | 어디서 |
 |---|---|---|
 | 1 | `placeBetBatch` 트랜잭션 성공 + `BetPlaced` 이벤트 | PolygonScan |
-| 2 | `bets.status = 'CONFIRMED'` | DB |
-| 3 | `tx_batches.status = 'CONFIRMED'` | DB |
+| 2 | **`bets.status = 'CONFIRMED'`** + `txHash`·`blockNumber` 기록 | DB — **이것이 확정 신호다** |
+| 3 | `tx_batches` 에 `txHash` 가 있고 `status = 'SUBMITTED'` | DB |
+
+🔴 **3번을 `CONFIRMED` 로 기대하지 않는다.** 소스에 `MINED`·`CONFIRMED` 로 가는 전이가 없어 성공 경로의 종착 상태가 `SUBMITTED` 다([§3-6](#3-6--tx_batches-는-mined·confirmed-에-도달하지-않는다)).
 
 ### [8] 전달할 것
 
@@ -311,13 +381,16 @@ POST /api/v1/bets            → 서명 제출 (bets.status = QUEUED)
 
 | # | 항목 | 상태 |
 |---|---|---|
-| 1 | **실제 온체인 왕복 (완료 기준)** | ❌ **담당자 실행 대기.** 이것이 채워질 때까지 티켓은 `진행 중` |
+| 1 | ~~실제 온체인 왕복 (완료 기준)~~ | ✅ **완주** (§3-5) |
 | 2 | 여러 건 배치 집계 검증 | 지갑 하나로는 불가(§3-4). [371](https://ssafy.atlassian.net/browse/S15P21A503-371) 인수 검증으로 넘김 |
 | 3 | Amoy 용 `CLOSE_MARGIN_SECONDS` · `RELAYER_EXPIRY_MARGIN_SECONDS` | [370](https://ssafy.atlassian.net/browse/S15P21A503-370). 420 이 자리를 비워 뒀고 이 티켓도 채우지 않았다 |
 | 4 | `INDEXER_START_BLOCK` 이 체인별로 하나뿐이다 | 감시 주소가 둘인데 배포 블록이 3 다르다(47,108,374 / 47,108,377). 더 앞선 값을 쓰면 `PredictionMarket` 은 3블록을 헛읽지만 로그가 0건이라 무해하다. 주소별로 나누는 것은 과설계로 판단했다 |
 | 5 | 되돌릴 때 원복해야 할 값이 4개로 늘었다 | 이 티켓이 하나를 추가했다. 372 방침 §3-6 에 반영했지만, **환경변수 짝맞춤을 사람이 기억해야 하는 구조 자체**는 남아 있다 |
+| 6 | **`tx_batches` 가 `MINED`·`CONFIRMED` 에 도달하지 않는다** | §3-6. [423](https://ssafy.atlassian.net/browse/S15P21A503-423) 으로 분리 — 죽은 상태값 2개 + NULL 로 남는 컬럼 3개 + 선언·구현 불일치 |
+| 7 | 여러 건 배치를 실물에서 확인하지 못했다 | 이번 왕복은 지갑 하나였으므로 `itemCount = 1` 이다. 한 사용자는 이벤트당 1회만 베팅할 수 있어(§3-4) 지갑을 늘려야 한다 — [371](https://ssafy.atlassian.net/browse/S15P21A503-371) |
 
 ### 6-1. 실행하지 못한 검증
 
-- **실제 Amoy RPC 에 붙는 검증**을 하지 못했다. 확인 환경에 외부 네트워크가 없어(§5 는 담당자 실행) 로컬 hardhat + mock 어댑터까지만 확인했다.
-- 그래서 `INDEXER_START_BLOCK=47108374` 가 **실제 Amoy 에서** 배포 블록부터 읽는지는 [3]의 로그로 담당자가 확인해야 한다. 로컬에서 확인한 것은 "커서가 없을 때 지정한 블록부터 읽는다" 는 성질 자체다.
+- **온체인 `balanceOf` 를 직접 조회하지 못했다.** PolygonScan 토큰 페이지가 403 을 반환했다. 대신 온체인 `Transfer` 두 건(+10,000 / −1,000)으로 산술 검증했다(§3-5) — 같은 사실을 다른 경로로 확인한 것이다.
+- **여러 건 배치를 실물에서 확인하지 못했다.** §6 의 7번.
+- **되돌리기 절차를 실제로 밟아보지 않았다.** `INDEXER_START_BLOCK` 을 남긴 채 로컬로 되돌렸을 때 경고가 나오는지는 통합 테스트로만 확인했다(실 Amoy → 로컬 전환은 하지 않았다).
