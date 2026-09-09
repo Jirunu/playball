@@ -32,7 +32,7 @@ CI Job을 시작하고 Jenkins가 Commit Status를 GitLab MR에 보고한다.
 다음을 먼저 준비한다.
 
 - Docker Engine과 Docker Compose plugin
-- `/srv/pred-block/repository`에 checkout한 이 저장소
+- `/srv/pred-block/develop`에 checkout한 이 저장소
 - GitLab webhook 연결 전에 준비할 Jenkins 도메인, Host Nginx와 TLS 인증서
 - `/etc/pred-block/dev.env`, `/etc/pred-block/prod.env`, `/etc/pred-block/ai.env`
 - 외부 Docker 네트워크 `pred-block-ai-network`, `pred-block-backend-ai-network`,
@@ -82,7 +82,7 @@ Jenkins만 초기 설정을 위해 EC2의 `0.0.0.0:8080`에 직접 노출한다.
 Docker Compose plugin이 포함된다. EC2 Docker socket의 숫자 그룹 ID를 Compose에 전달한다.
 
 ```bash
-cd /srv/pred-block/repository
+cd /srv/pred-block/develop
 git fetch origin
 git switch develop
 git pull --ff-only origin develop
@@ -127,7 +127,7 @@ Jenkins 도메인으로 reverse proxy하고 TLS를 적용하는 것을 권장한
 Jenkins Job을 만들기 전에 컨테이너 내부 런타임과 호스트 Docker 접근을 확인한다.
 
 ```bash
-cd /srv/pred-block/repository
+cd /srv/pred-block/develop
 export DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
 
 docker compose -p pred-block-infra \
@@ -233,10 +233,10 @@ docker network rm <확인한_NETWORK_ID>
 
 | 권장 Job 이름 | Script Path | GitLab webhook |
 |---|---|---|
-| `pred-block-fe-ci` | `infra/jenkins/Jenkinsfile.fe.ci` | 사용 |
-| `pred-block-be-ci` | `infra/jenkins/Jenkinsfile.be.ci` | 사용 |
-| `pred-block-ai-ci` | `infra/jenkins/Jenkinsfile.ai.ci` | 사용 |
-| `pred-block-contracts-ci` | `infra/jenkins/Jenkinsfile.contracts.ci` | 사용 |
+| `A503-fe-ci` | `infra/jenkins/Jenkinsfile.fe.ci` | 사용 |
+| `A503-be-ci` | `infra/jenkins/Jenkinsfile.be.ci` | 사용 |
+| `A503-ai-ci` | `infra/jenkins/Jenkinsfile.ai.ci` | 사용 |
+| `A503-contracts-ci` | `infra/jenkins/Jenkinsfile.contracts.ci` | 사용 |
 | `A503-infra-ci` | `infra/jenkins/Jenkinsfile.infra.ci` | 사용 |
 
 `gitlabSourceBranch`, `gitlabBranch`, `gitlabTargetBranch`, `gitlabBefore`와 같은 이름을 Job
@@ -308,10 +308,10 @@ GitLab 프로젝트의 **Settings → Webhooks**에 CI Job마다 다음 형태�
 Token을 등록한다.
 
 ```text
-https://<jenkins-domain>/project/pred-block-fe-ci
-https://<jenkins-domain>/project/pred-block-be-ci
-https://<jenkins-domain>/project/pred-block-ai-ci
-https://<jenkins-domain>/project/pred-block-contracts-ci
+https://<jenkins-domain>/project/A503-fe-ci
+https://<jenkins-domain>/project/A503-be-ci
+https://<jenkins-domain>/project/A503-ai-ci
+https://<jenkins-domain>/project/A503-contracts-ci
 https://<jenkins-domain>/project/A503-infra-ci
 ```
 
@@ -379,6 +379,7 @@ pred-block-be-migration:<git-commit-sha>
 | `A503-fe-cd` | `infra/jenkins/Jenkinsfile.fe.cd` | 수동 실행 + develop CI 자동 호출 |
 | `A503-be-cd` | `infra/jenkins/Jenkinsfile.be.cd` | 수동 실행 + develop CI 자동 호출 |
 | `A503-ai-cd` | `infra/jenkins/Jenkinsfile.ai.cd` | 수동 실행 + develop AI CI 자동 호출 |
+| `A503-infra-cd` | `infra/jenkins/Jenkinsfile.infra.cd` | **수동 실행만** (자동 호출 없음) |
 
 FE/BE/AI CD Job도 일반 Pipeline과 `Pipeline script from SCM`으로 만든다. **Branches to build**는
 `*/develop`으로 고정한다. 이는 Jenkinsfile을 읽는 기준일 뿐이며, 실제 배포 소스는 Pipeline이
@@ -444,10 +445,31 @@ Compose 갱신은 기존 환경별 deploy lock이 직렬화한다.
 `infra/compose` 아래만 변경된 경우다. 이때 파트 CD를 돌리면 이미지가 교체되고 BE CD는
 DB 마이그레이션까지 실행하므로 변경 범위와 맞지 않는다.
 
+이 반영은 `A503-infra-cd` Job으로 수행한다. Job은 다음 세 파라미터를 받는다.
+
+| 파라미터 | 값 | 의미 |
+|---|---|---|
+| `DEPLOY_BRANCH` | `develop` \| `master` | 소스 리비전과 대상 환경. develop은 dev, master는 prod |
+| `CONFIG_TARGET` | `app` \| `ai` | `app`은 FE/BE/PostgreSQL project, `ai`는 AI/chatbot project |
+| `GIT_COMMIT` | 40자리 SHA | CI가 검증한 commit. 이 SHA로 detached checkout한다 |
+
+`DEPLOY_BRANCH`와 `CONFIG_TARGET`은 서로 다른 축이다. `dev`/`prod`는 환경이고 `ai`는 환경
+구분이 없는 단일 project이므로, 환경은 브랜치가 결정하고 대상만 따로 지정한다.
+`master`를 고르면 파트 CD와 동일하게 Jenkins 승인 입력을 통과해야 한다.
+
+Job은 `infra/jenkins/run-config-cd.sh`를 호출하고, 그 스크립트는 파트 CD와 **같은 lock 파일**로
+`flock`을 잡아 같은 환경의 배포와 직렬화한다.
+
+**자동 트리거는 없다.** infra CI가 성공해도 이 Job을 호출하지 않는다. `config` 모드에 롤백이
+없고 project 전체를 `up -d`해 다운타임이 발생하므로, 사람이 시점을 정해 실행한다.
+
+Jenkins를 쓸 수 없을 때는 EC2에서 직접 실행할 수 있다. 이 경우 checkout이 최신인지 반드시
+먼저 확인한다. 뒤처진 checkout으로 실행하면 옛 스크립트가 돌아 엉뚱한 오류가 난다.
+
 ```bash
+cd /srv/pred-block/develop
+git fetch origin && git switch develop && git pull --ff-only origin develop
 bash infra/deploy/deploy-compose.sh config dev
-bash infra/deploy/deploy-compose.sh config prod
-bash infra/deploy/deploy-compose.sh config ai
 ```
 
 - 대상 서비스의 **현재 실행 중 이미지를 읽어 그대로 다시 사용한다.** 이미지 태그가 바뀌지
