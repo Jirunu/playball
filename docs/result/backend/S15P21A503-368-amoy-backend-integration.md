@@ -236,6 +236,40 @@ chain_events  EventCreated 1 · Transfer 2 · BetPlaced 1
 **이 티켓에서 고치지 않는다** — 릴레이어 소유 영역이고 동작 변경이다. [S15P21A503-423](https://ssafy.atlassian.net/browse/S15P21A503-423) `[BE] tx_batches 의 도달 불가 상태값 정리` 로 분리했다.
 
 ---
+### 3-7. 🔴 `be/.env` 를 Amoy 로 바꾸면 로컬 통합 테스트가 깨진다
+
+왕복을 끝낸 뒤 새 베이스에서 검증을 다시 돌렸더니 인덱서 통합 스펙이 **14건 중 12건 실패**했다. 리베이스 전에는 14건 모두 통과했고, develop 이 마이그레이션을 추가하지도 않았다.
+
+원인은 **`be/.env` 가 Amoy 를 가리키는 상태**였다.
+
+```ts
+// be/test/indexer.integration-spec.ts
+ConfigModule.forRoot({
+  isGlobal: true,
+  validate: (c) => envSchema.parse(c),
+})          // ← envFilePath 도 ignoreEnvFile 도 없다
+```
+
+`@nestjs/config` 는 그 경우 **프로세스 cwd 의 `.env` 를 읽는다.** `test/setup-env.ts` 가 `.env.test` 를 dotenv 로 넣어 주지만, `ConfigModule` 은 그것과 별개로 `.env` 를 또 읽는다. 그래서 스펙이 이렇게 돌았다.
+
+| 값 | 스펙이 기대한 것 | `.env`(Amoy) 가 준 것 | 결과 |
+|---|---|---|---|
+| `CHAIN_ID` | 31337 | **80002** | 커서 키가 `80002:…` 로 생겨 `31337:…` 조회가 빈다 |
+| `INDEXER_START_BLOCK` | 1 (기본값) | **47108374** | 시작점이 목 체인 머리보다 앞서 아무것도 인덱싱하지 않는다 |
+
+프로세스 환경변수가 `.env` 를 이기므로, 로컬 값을 명시해 다시 돌리니 **14건 전부 통과**했다.
+
+```
+CHAIN_ID=31337 CHAIN_ADAPTER=mock INDEXER_START_BLOCK=1 → Tests: 14 passed, 14 total
+```
+
+**CI 는 영향을 받지 않는다.** `be/.env` 는 커밋되지 않고 Jenkins 가 환경변수를 프로세스에 직접 주입한다(`Jenkinsfile.be.ci`).
+
+**영향**: 372 방침의 되돌리기 절차(§3-6)가 "로컬로 되돌린다" 를 **선택**처럼 읽히는데, 실제로는 **테스트를 돌리려면 반드시 되돌려야 한다.** 372 문서에 그 문장을 추가했다.
+
+**근본 원인은 이 티켓에서 고치지 않는다** — 통합 스펙 다수가 같은 모양이고, `ignoreEnvFile: true` 또는 `envFilePath: '.env.test'` 를 넣는 것은 테스트 인프라 전반의 변경이다. [S15P21A503-424](https://ssafy.atlassian.net/browse/S15P21A503-424) 로 분리했다.
+
+---
 ---
 
 ## §4 배치가 1건이어도 전송된다 — 확인한 근거
@@ -387,6 +421,7 @@ POST /api/v1/bets            → 서명 제출 (bets.status = QUEUED)
 | 4 | `INDEXER_START_BLOCK` 이 체인별로 하나뿐이다 | 감시 주소가 둘인데 배포 블록이 3 다르다(47,108,374 / 47,108,377). 더 앞선 값을 쓰면 `PredictionMarket` 은 3블록을 헛읽지만 로그가 0건이라 무해하다. 주소별로 나누는 것은 과설계로 판단했다 |
 | 5 | 되돌릴 때 원복해야 할 값이 4개로 늘었다 | 이 티켓이 하나를 추가했다. 372 방침 §3-6 에 반영했지만, **환경변수 짝맞춤을 사람이 기억해야 하는 구조 자체**는 남아 있다 |
 | 6 | **`tx_batches` 가 `MINED`·`CONFIRMED` 에 도달하지 않는다** | §3-6. [423](https://ssafy.atlassian.net/browse/S15P21A503-423) 으로 분리 — 죽은 상태값 2개 + NULL 로 남는 컬럼 3개 + 선언·구현 불일치 |
+| 8 | **`be/.env` 가 Amoy 면 로컬 통합 테스트가 깨진다** | §3-7. [424](https://ssafy.atlassian.net/browse/S15P21A503-424) 로 분리 — 통합 스펙의 `ConfigModule` 이 `.env` 를 읽는다 |
 | 7 | 여러 건 배치를 실물에서 확인하지 못했다 | 이번 왕복은 지갑 하나였으므로 `itemCount = 1` 이다. 한 사용자는 이벤트당 1회만 베팅할 수 있어(§3-4) 지갑을 늘려야 한다 — [371](https://ssafy.atlassian.net/browse/S15P21A503-371) |
 
 ### 6-1. 실행하지 못한 검증

@@ -227,6 +227,13 @@ DATABASE_URL=postgresql://dev:dev@localhost:5442/app_amoy   ← Amoy(80002)
 
 로컬 DB 와 로컬 커서(`31337:…`)가 전환 시점 그대로 남아 있으므로 **중단된 지점에서 이어진다.**
 
+> 🔴 **되돌리기는 선택이 아니다.** `be/.env` 가 Amoy 를 가리키는 동안에는 **로컬 통합·e2e 테스트가 깨진다.**
+> 통합 스펙의 `ConfigModule.forRoot()` 이 `envFilePath`·`ignoreEnvFile` 없이 선언돼 있어
+> `@nestjs/config` 가 `be/.env` 를 읽고, 스펙이 기대하는 `CHAIN_ID=31337`·`INDEXER_START_BLOCK=1`
+> 대신 Amoy 값이 주입된다. 증상은 "테스트가 깨졌다" 로만 보여 코드 회귀로 오진하기 쉽다
+> (S15P21A503-368 에서 실제로 겪었다). CI 는 영향이 없다 — `.env` 가 커밋되지 않고 Jenkins 가
+> 환경변수를 직접 주입한다. 근본 원인은 [S15P21A503-424](https://ssafy.atlassian.net/browse/S15P21A503-424) 로 분리했다.
+
 ---
 
 ## §4 Amoy DB 초기화 가이드
