@@ -210,6 +210,12 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 `mileageAmount` 처럼 재화 종류를 명시한다. 포인트와 마일리지가 섞이는 것이 이 서비스에서
 가장 헷갈리는 지점이다.
 
+`mileageAmount` 는 `GET /me/claims` 의 목록 항목과 단건이 실제로 내려주는 필드다
+(S15P21A503-407). **적립 기록(`mileage_grants`)을 그대로 옮긴 값이고 서버가 베팅액으로 다시
+계산하지 않는다** — 적립률이 바뀌면 재계산값과 과거 기록이 어긋난다. `null` 은 **기록이
+없다**는 뜻 하나뿐이다. `isHit` · `payoutAmount` 로 적립 여부를 추측하면 안 된다 — 적립기는
+미적중·적중자 0명 분기에서도 기록을 만든다.
+
 ## 6. 상태 표현 규칙 (우리 도메인 핵심)
 
 > **⟲ 원문 정정 — 이 절은 통째로 다시 썼다.**
