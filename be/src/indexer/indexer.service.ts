@@ -57,6 +57,7 @@ export class IndexerService {
   private readonly confirmations: number;
   private readonly batchBlocks: number;
   private readonly chainId: number;
+  private readonly startBlock: number;
 
   constructor(
     @Inject(CHAIN_PORT) private readonly chain: ChainPort,
@@ -68,6 +69,7 @@ export class IndexerService {
     this.confirmations = config.get('CHAIN_CONFIRMATIONS', { infer: true });
     this.batchBlocks = config.get('INDEXER_BATCH_BLOCKS', { infer: true });
     this.chainId = config.get('CHAIN_ID', { infer: true });
+    this.startBlock = config.get('INDEXER_START_BLOCK', { infer: true });
   }
 
   /** 체인 ID와 주소를 결합한 커서 고유 식별자 생성 */
@@ -153,7 +155,26 @@ export class IndexerService {
 
     return this.watched.map((watched, i) => {
       const cursorKey = keys[i] ?? this.cursorKey(watched.address);
-      const cursor = byKey.get(cursorKey) ?? 0n;
+
+      // 커서 행이 없으면 INDEXER_START_BLOCK 부터 읽는다. `lastProcessedBlock` 의 뜻이
+      // "여기까지 처리했다" 이고 아래에서 from = cursor + 1 을 쓰므로 1 을 뺀다.
+      // 기본값 1 이면 cursor = 0 — 이 설정이 없던 시절과 정확히 같다.
+      const stored = byKey.get(cursorKey);
+      const cursor = stored ?? BigInt(this.startBlock) - 1n;
+
+      // 🔴 시작점이 체인 머리보다 앞서면 아무것도 인덱싱하지 않는다. 큰 값을 넣어 둔 채
+      // 로컬로 되돌렸을 때가 그렇다. 그대로 두면 **에러도 로그도 없이** 멈춰 있으므로
+      // 여기서 원인을 지목한다.
+      //
+      // 커서 행이 이미 있으면 경고하지 않는다 — 정상 운영 중 커서가 머리를 따라잡은
+      // 상태(cursor === safeHead)도 같은 부등식을 만족하기 때문이다.
+      if (stored === undefined && this.startBlock > 1 && cursor >= safeHead) {
+        this.logger.warn(
+          `인덱서 시작 블록(INDEXER_START_BLOCK=${this.startBlock})이 ` +
+            `체인 머리(safeHead ${safeHead})보다 앞서 있어 ${watched.label} 을 읽지 않습니다. ` +
+            `체인을 바꿨다면 이 값을 함께 되돌리세요.`,
+        );
+      }
 
       return {
         watched,

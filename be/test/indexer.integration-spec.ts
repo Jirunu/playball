@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
@@ -305,5 +306,157 @@ describe('IndexerService (통합)', () => {
 
     // 핸들러가 없는 이벤트는 원장에만 쌓이고 건너뛰어진다 — 그것이 정상 동작이다.
     await expect(prisma.chainEvent.count()).resolves.toBe(1);
+  });
+});
+
+/**
+ * INDEXER_START_BLOCK — 커서가 없을 때의 시작점 (S15P21A503-368).
+ *
+ * 이 설정이 없던 동안 커서가 없으면 무조건 블록 1 부터 훑었다. 로컬 hardhat 은 블록이
+ * 몇 개뿐이라 문제가 없었지만, Amoy 배포 블록은 47,108,374 다. 500 블록씩 94,217 틱,
+ * 약 78시간이 걸리고 그 전에 공개 RPC 가 차단한다. **그러면 이벤트를 하나도 잡지 못하는데
+ * 에러도 로그도 나지 않는다.**
+ *
+ * 위 describe 는 이 값을 주지 않으므로 기본값 1 로 돈다 — 즉 **기존 27건이 곧 하위 호환
+ * 회귀 테스트**다. 여기서는 값을 준 경우만 본다.
+ */
+describe('IndexerService — INDEXER_START_BLOCK (통합)', () => {
+  const START_BLOCK = 500;
+
+  let indexer: IndexerService;
+  let prisma: PrismaService;
+  let chain: MockChainAdapter;
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(async () => {
+    process.env['INDEXER_START_BLOCK'] = String(START_BLOCK);
+    chain = new MockChainAdapter();
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          validate: (c) => envSchema.parse(c),
+        }),
+      ],
+      providers: [
+        IndexerService,
+        PrismaService,
+        { provide: CHAIN_PORT, useValue: chain },
+        { provide: WATCHED_ADDRESSES, useValue: WATCHED },
+      ],
+    }).compile();
+
+    indexer = moduleRef.get(IndexerService);
+    prisma = moduleRef.get(PrismaService);
+
+    await prisma.chainEvent.deleteMany({});
+    await prisma.indexerCursor.deleteMany({});
+
+    warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    warnSpy.mockRestore();
+    delete process.env['INDEXER_START_BLOCK'];
+    await prisma.$disconnect();
+  });
+
+  /**
+   * 🔴 이 테스트가 이 티켓의 본질이다.
+   *
+   * "시작 블록부터 읽는다" 만 단정하면 블록 1 부터 읽는 구현도 통과한다(1 부터 읽으면
+   * 시작 블록 이후 이벤트도 당연히 포함되므로). 그래서 **시작 블록 이전 이벤트가
+   * 읽히지 않는 것**을 함께 본다 — 그것이 78시간 스캔을 막는 실제 성질이다.
+   */
+  it('커서가 없으면 시작 블록부터 읽고, 그 이전 이벤트는 건너뛴다', async () => {
+    chain.advanceBlocks(10);
+    chain.emit({
+      chainId: CHAIN_ID,
+      blockHash: '0xb',
+      txHash: '0xtx-before-start',
+      logIndex: 0,
+      address: MARKET,
+      eventName: 'EventCreated',
+      args: { sample: '1' },
+    });
+
+    chain.advanceBlocks(START_BLOCK + 90 - 10);
+    chain.emit({
+      chainId: CHAIN_ID,
+      blockHash: '0xb',
+      txHash: '0xtx-after-start',
+      logIndex: 0,
+      address: MARKET,
+      eventName: 'EventCreated',
+      args: { sample: '1' },
+    });
+
+    chain.advanceBlocks(10);
+    await indexer.tick();
+
+    const rows = await prisma.chainEvent.findMany({ select: { txHash: true } });
+    expect(rows.map((r) => r.txHash)).toEqual(['0xtx-after-start']);
+  });
+
+  it('커서가 이미 있으면 시작 블록을 무시한다', async () => {
+    await prisma.indexerCursor.create({
+      data: { id: cursorId(MARKET), lastProcessedBlock: 5n },
+    });
+
+    chain.advanceBlocks(10);
+    chain.emit({
+      chainId: CHAIN_ID,
+      blockHash: '0xb',
+      txHash: '0xtx-from-cursor',
+      logIndex: 0,
+      address: MARKET,
+      eventName: 'EventCreated',
+      args: { sample: '1' },
+    });
+
+    chain.advanceBlocks(10);
+    await indexer.tick();
+
+    // 저장된 커서(5)가 이겼다면 블록 10 의 이벤트가 읽힌다.
+    // 시작 블록(500)이 이겼다면 읽히지 않는다.
+    const rows = await prisma.chainEvent.findMany({ select: { txHash: true } });
+    expect(rows.map((r) => r.txHash)).toEqual(['0xtx-from-cursor']);
+  });
+
+  /**
+   * 큰 값을 넣어 둔 채 로컬로 되돌렸을 때다. 인덱싱이 멈추는 것 자체는 막을 수 없지만,
+   * **침묵하지 않는 것**이 이 경고의 목적이다 — 420 에서 고친 `CHAIN_CONFIRMATIONS` 가
+   * 정확히 이 성질 때문에 오래 숨어 있었다.
+   */
+  it('시작 블록이 체인 머리보다 앞서면 경고를 남기고 아무것도 읽지 않는다', async () => {
+    chain.advanceBlocks(20); // safeHead = 15 (확정 5) ≪ 시작 블록 500
+
+    await indexer.tick();
+
+    await expect(prisma.chainEvent.count()).resolves.toBe(0);
+    await expect(prisma.indexerCursor.count()).resolves.toBe(0);
+
+    expect(warnSpy).toHaveBeenCalled();
+    const messages = warnSpy.mock.calls
+      .map((call) => String((call as unknown[])[0]))
+      .join('\n');
+    expect(messages).toContain('INDEXER_START_BLOCK=500');
+    expect(messages).toContain('safeHead');
+  });
+
+  it('정상 운영 중 커서가 머리를 따라잡아도 경고하지 않는다', async () => {
+    await prisma.indexerCursor.create({
+      data: { id: cursorId(MARKET), lastProcessedBlock: 5n },
+    });
+    await prisma.indexerCursor.create({
+      data: { id: cursorId(TOKEN), lastProcessedBlock: 5n },
+    });
+
+    chain.advanceBlocks(10); // safeHead = 5 — 커서와 같다(따라잡은 상태)
+
+    await indexer.tick();
+
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 });
