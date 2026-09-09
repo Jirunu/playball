@@ -55,6 +55,8 @@ const LOGIN_ID = 'e2e-bet-confirm-user';
 const WALLET = BETTOR_A;
 
 const CHAIN_EVENT_ID = '4242';
+/** 거절 해제 → 재배정 시나리오 전용 경기 (S15P21A503-360). */
+const REBALANCE_EVENT_ID = '4243';
 const OPTION_INDEX = 1;
 const AMOUNT = 300n;
 const NONCE = '1001';
@@ -151,10 +153,12 @@ describe('베팅 확정·거절 (통합)', () => {
     await prisma.aiContent.deleteMany({ where: { type: AI_TYPE } });
     await prisma.bet.deleteMany({ where: { user: { loginId: LOGIN_ID } } });
     await prisma.bettingOption.deleteMany({
-      where: { event: { chainEventId: CHAIN_EVENT_ID } },
+      where: {
+        event: { chainEventId: { in: [CHAIN_EVENT_ID, REBALANCE_EVENT_ID] } },
+      },
     });
     await prisma.bettingEvent.deleteMany({
-      where: { chainEventId: CHAIN_EVENT_ID },
+      where: { chainEventId: { in: [CHAIN_EVENT_ID, REBALANCE_EVENT_ID] } },
     });
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
@@ -294,6 +298,30 @@ describe('베팅 확정·거절 (통합)', () => {
     it('줄이 늘지 않는다 — 기존 줄을 고치는 것이다', async () => {
       expect(await prisma.bet.count({ where: { userId } })).toBe(1);
     });
+
+    /**
+     * 🔴 **확정은 소비다** (S15P21A503-360, 정책 §2-2 신규 행).
+     *
+     * `hardBalance` 와 `hardReserved` 가 **같은 값만큼 함께** 준다. 그래서 가용 Hard 는
+     * 변하지 않는다 — 위 *"잔액이 그대로다"* 가 말하는 것이 이 성질이고, 여기서는 그것을
+     * 만드는 두 칸을 직접 본다.
+     *
+     * 소비를 빠뜨리면 예약이 영원히 풀리지 않아 사용자가 같은 돈을 두 번 쓴다.
+     */
+    it('hardBalance 와 hardReserved 가 같은 값만큼 함께 준다', async () => {
+      const row = await betRow();
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      });
+
+      // 베팅 쪽 잠금이 사라졌다.
+      expect(row.reservedHard).toBe(0n);
+      expect(row.reservedSoft).toBe(0n);
+      // 사용자 쪽도 함께 — 잔액에서 실제로 나갔다.
+      expect(user.hardReserved).toBe(0n);
+      expect(user.hardBalance).toBe(BALANCE_AFTER_DEDUCTION);
+    });
   });
 
   // ─────────────────────────────────────────────────────────────
@@ -324,6 +352,108 @@ describe('베팅 확정·거절 (통합)', () => {
       expect(row.chainId).toBeNull();
       expect(row.txHash).toBeNull();
       expect(row.logIndex).toBeNull();
+    });
+
+    // 거절은 해제다 — 잔액은 그대로이고 잠금만 풀린다.
+    it('예약 두 칸이 0 이 되고 사용자 잠금도 함께 풀린다', async () => {
+      const row = await betRow();
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      });
+
+      expect(row.reservedHard).toBe(0n);
+      expect(row.reservedSoft).toBe(0n);
+      expect(user.hardReserved).toBe(0n);
+      // 🔴 잔액은 움직이지 않는다. 전송된 적이 없어 토큰이 나간 적도 없다.
+      expect(user.hardBalance).toBe(BALANCE_AFTER_DEDUCTION + AMOUNT);
+    });
+  });
+
+  /**
+   * 🔴 **거절 해제가 다른 베팅을 전송 가능하게 만든다** (정책 §3-2 트리거 표 · §8-2).
+   *
+   * 해제는 `hardReserved` 를 줄여 **가용 Hard 를 늘린다.** 그래서 해제 경로는 반드시
+   * 재배정을 불러야 한다 — 부르지 않으면 Soft 에 걸린 다른 베팅이 살릴 Hard 를 눈앞에
+   * 두고도 전송되지 못한 채 만료된다.
+   *
+   * 위 `거절` 블록은 베팅이 하나뿐이라 이 경로를 볼 수 없다. **대기 베팅이 하나 더 있어야**
+   * 드러난다.
+   */
+  describe('거절 해제가 대기 베팅을 살린다', () => {
+    let waitingBetId: bigint;
+
+    beforeEach(async () => {
+      // 거절될 베팅 — Hard 로 덮여 있다.
+      await putQueuedBet();
+
+      // 같은 사용자의 다른 경기 베팅. Soft 에 걸려 전송되지 못하는 상태다.
+      // (`@@unique([eventId, walletAddress])` 때문에 같은 경기에 두 건을 걸 수 없다)
+      const waitingEvent = await prisma.bettingEvent.create({
+        data: {
+          chainEventId: REBALANCE_EVENT_ID,
+          category: 'KBO',
+          title: '재배정 대기 경기',
+          startsAt: new Date('2026-09-10T09:00:00.000Z'),
+          metadataHash: `0x${'3'.repeat(64)}`,
+          minBet: 100n,
+          maxBet: 1_000n,
+          closesAt: new Date('2026-09-10T08:00:00.000Z'),
+          status: 'OPEN',
+          createdBy: userId,
+          chainId: FIXTURE_CHAIN_ID,
+          txHash: `0x${'7'.repeat(64)}`,
+          logIndex: 0,
+          blockNumber: 1n,
+        },
+        select: { id: true },
+      });
+
+      const waiting = await prisma.bet.create({
+        data: {
+          eventId: waitingEvent.id,
+          walletAddress: WALLET.toLowerCase(),
+          userId,
+          optionIndex: OPTION_INDEX,
+          amount: AMOUNT,
+          status: 'QUEUED',
+          signature: `0x${'e'.repeat(130)}`,
+          nonce: `${NONCE}1`,
+          deadline: new Date('2026-09-10T08:00:00.000Z'),
+          reservedSoft: AMOUNT,
+        },
+        select: { id: true },
+      });
+      waitingBetId = waiting.id;
+
+      await prisma.user.update({
+        where: { id: userId },
+        data: { softBalance: AMOUNT, softReserved: AMOUNT },
+      });
+
+      chain.emit(rejected());
+      await advanceAndTick();
+    });
+
+    it('거절이 놓은 Hard 로 대기 베팅의 Soft 예약이 옮겨진다', async () => {
+      const waiting = await prisma.bet.findUniqueOrThrow({
+        where: { id: waitingBetId },
+      });
+
+      expect(waiting.reservedSoft).toBe(0n);
+      expect(waiting.reservedHard).toBe(AMOUNT);
+    });
+
+    it('사용자 집계도 함께 옮겨진다 — hardBalance 는 변하지 않는다', async () => {
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      });
+
+      expect(user.softReserved).toBe(0n);
+      expect(user.hardReserved).toBe(AMOUNT);
+      expect(user.hardBalance).toBe(BALANCE_AFTER_DEDUCTION + AMOUNT);
+      expect(user.softBalance).toBe(AMOUNT);
     });
   });
 
