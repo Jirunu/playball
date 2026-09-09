@@ -210,12 +210,18 @@ pnpm --filter be test:e2e
 pnpm --filter contracts test
 ```
 
-> ⚠️ **CI 는 이 `pnpm test` 를 부르지 않습니다.** Jenkins `be-ci` 가 돌리는 것은
-> lint · typecheck · depcruise · build 까지이고 테스트는 없습니다
-> (S15P21A503-267 이 GitLab CI 를 걷어내면서 확인한 사실, 인계는 S15P21A503-245 코멘트).
-> 그래서 **로컬에서 `pnpm test` 를 돌리는 것이 지금은 유일한 방어**입니다.
-> 특히 ABI 나 이벤트 `topic0` 이 바뀌면 인덱서가 조용히 고장 나므로, 컨트랙트를 만졌다면
-> 백엔드 테스트를 함께 돌려 주세요.
+> ⚠️ **CI 는 이 `pnpm test` 를 부르지 않습니다.** 루트 스크립트가 아니라 패키지 스크립트를
+> 직접 부르고, **덮는 범위가 다릅니다** (`infra/jenkins/run-ci.sh`).
+>
+> | | CI 가 돌리는가 |
+> |---|---|
+> | `@app/shared` 단위 · `be` 단위 (`be-ci` 잡) | ✅ |
+> | `contracts` (`contracts-ci` 잡) | ✅ |
+> | **`be` 통합 · e2e (`test:e2e`)** | ❌ **없습니다** |
+>
+> 통합·e2e 는 실 DB 가 필요해 CI 에 없습니다. 그래서 **DB 를 쓰는 경로는 로컬에서
+> `pnpm test` 를 돌리는 것이 유일한 방어**입니다. 특히 ABI 나 이벤트 `topic0` 이 바뀌면
+> 인덱서가 조용히 고장 나므로, 컨트랙트를 만졌다면 백엔드 테스트를 함께 돌려 주세요.
 
 ### 9. 실제 체인 어댑터 전환 및 검증 (선택)
 
