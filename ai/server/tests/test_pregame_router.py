@@ -14,6 +14,21 @@ def test_pregame_endpoint_returns_404_for_unknown_team() -> None:
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("두산", "두산"),
+        ("두산 베어스", "두산"),
+        ("OB", "두산"),
+        ("LG", "LG"),
+        ("LG 트윈스", "LG"),
+        ("존재하지않는가상팀", "존재하지않는가상팀"),
+    ],
+)
+def test_normalize_team_name(raw: str, expected: str) -> None:
+    assert pregame_module._normalize_team_name(raw) == expected
+
+
 def test_head_to_head_line_formats_win_draw_loss_in_order() -> None:
     h2h = {"LG": {"team": "LG", "vs": {"한화": "9-3-1"}}}
 
@@ -106,3 +121,33 @@ def test_pregame_endpoint_assembles_response_from_dependencies(monkeypatch: pyte
     assert body["news_summary_b"] == "한화 요약"
     assert body["key_absence_a"] is None
     assert body["notable_facts_a"] == []
+
+
+def test_pregame_endpoint_accepts_full_name_and_kbo_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BE의 BettingOption.label(정식 전체명)이나 KBO 레거시 코드로 호출해도 축약명과
+    동일하게 동작해야 한다 (S15P21A503-422)."""
+    fake_teams = {
+        "두산": {"team": "두산", "rank": "3", "w": "8", "l": "7", "d": "0", "wpct": "0.533", "gb": "2.0"},
+        "LG": {"team": "LG", "rank": "2", "w": "10", "l": "5", "d": "0", "wpct": "0.667", "gb": "0.0"},
+    }
+    fake_h2h = {
+        "두산": {"team": "두산", "vs": {"LG": "5-0-5"}},
+        "LG": {"team": "LG", "vs": {"두산": "5-0-5"}},
+    }
+
+    monkeypatch.setattr(pregame_module, "_load_teamrank", lambda: fake_teams)
+    monkeypatch.setattr(pregame_module, "_load_head_to_head", lambda: fake_h2h)
+    monkeypatch.setattr(pregame_module, "_recent_form", lambda team: f"{team} 최근 폼")
+    monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
+    monkeypatch.setattr(
+        pregame_module,
+        "extract_team_info",
+        lambda team_name, recent_form, rank_line, news: (f"{team_name} 요약", None, []),
+    )
+
+    response = client.get("/api/pregame", params={"team_a": "두산 베어스", "team_b": "LG"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["team_a"]["team"] == "두산"
+    assert body["team_b"]["team"] == "LG"
