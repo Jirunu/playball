@@ -34,5 +34,13 @@ case "${1:?part required}" in
     pnpm --filter contracts test
     pnpm --filter contracts typecheck
     ;;
+  infra)
+    bash infra/jenkins/verify-compose.sh
+    # Jenkins workspace는 named volume이라 호스트 daemon이 같은 경로를 못 본다. stdin으로 넘긴다.
+    for script in infra/deploy/deploy-compose.sh infra/jenkins/*.sh; do
+      echo "shellcheck: $script"
+      docker run --rm -i koalaman/shellcheck:stable - < "$script"
+    done
+    ;;
   *) exit 2 ;;
 esac
