@@ -5,6 +5,30 @@
 
 ---
 
+## ✅ 반영 완료 — 이 문서는 닫혔습니다 (2026-09-08)
+
+[S15P21A503-205](https://ssafy.atlassian.net/browse/S15P21A503-205) 가 **요청을 전부
+반영**했습니다. 프론트는 [S15P21A503-399](https://ssafy.atlassian.net/browse/S15P21A503-399)
+에서 파서를 맞췄습니다.
+
+| 요청한 것 | 결과 |
+|---|---|
+| `status` 필터 개방 | ✅ `QUEUED`·`CONFIRMED`·`REJECTED`, 미지정이면 전체 |
+| `betStatus` | ✅ |
+| `createdAt` | ✅ |
+| `betTxHash` (수령 tx 와 별개) | ✅ |
+| `rejectReason` | ✅ |
+
+요청하지 않았는데 함께 온 것: **`chainId`**(줄마다 다른 체인의 탐색기 링크를 만들 수 있다) ·
+**`isHit`**(프론트가 `payoutAmount === '0'` 으로 유추하던 적중 판정) · 페이지 수준
+`hitRate`·`settledBets`·`hitBets`.
+
+⚠️ **아래 본문은 요청 당시 기록이라 그대로 둡니다.** 지금 열려 있는 요청은 두 건이며 각각
+다른 문서에 있습니다 — 정산 근거 3종은 [`my-bets-settlement-pool.md`](./my-bets-settlement-pool.md),
+마일리지는 [`my-bets-mileage.md`](./my-bets-mileage.md).
+
+---
+
 ## 0. 한 줄 요청
 
 **새 엔드포인트를 만들지 말고, 이미 있는 `GET /api/v1/me/claims` 의 `CONFIRMED` 고정 필터를
