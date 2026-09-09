@@ -1,4 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../../common/config/env.schema';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { UsersService } from './users.service';
@@ -27,12 +29,25 @@ const ROW = {
   mileageBalance: 1200n,
 };
 
-function createService(findUnique: jest.Mock): UsersService {
+/** 한도 두 개만 답하는 목. 다른 키를 물으면 스펙이 잘못된 것이라 던지게 둔다. */
+const LIMITS: Pick<
+  Env,
+  'SOFT_BALANCE_MAX_PER_USER' | 'SOFT_PENDING_MAX_COUNT'
+> = { SOFT_BALANCE_MAX_PER_USER: 100_000, SOFT_PENDING_MAX_COUNT: 5 };
+
+function createConfig(): ConfigService<Env, true> {
+  return {
+    get: (key: keyof typeof LIMITS) => LIMITS[key],
+  } as unknown as ConfigService<Env, true>;
+}
+
+function createService(findUnique: jest.Mock, count?: jest.Mock): UsersService {
   const prisma = {
     user: { findUnique },
+    pointTransaction: { count: count ?? jest.fn().mockResolvedValue(0) },
   } as unknown as PrismaService;
 
-  return new UsersService(prisma);
+  return new UsersService(prisma, createConfig());
 }
 
 describe('UsersService.getMyProfile', () => {
@@ -147,6 +162,109 @@ describe('UsersService.getMyProfile', () => {
 
     await expect(
       createService(findUnique).getMyProfile('7'),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.UNAUTHORIZED,
+      status: HttpStatus.UNAUTHORIZED,
+    });
+  });
+});
+
+/**
+ * 잔액 전용 조회 (S15P21A503-356).
+ *
+ * 여기서 보려는 것은 **네 칸에서 두 파생값이 옳게 나오는가**다. 실제 컬럼·봉투·가드까지는
+ * `be/test/charge-soft-grant.e2e-spec.ts` 가 본다.
+ */
+describe('UsersService.getMyBalance', () => {
+  /** Soft 1000(300 예약) · Hard 1000 — 정책 §7-2 의 예시와 같은 상태다. */
+  const SPLIT = {
+    softBalance: 1000n,
+    hardBalance: 1000n,
+    softReserved: 300n,
+    hardReserved: 0n,
+  };
+
+  it('열 필드를 돌려준다 — 금액은 문자열, 건수는 숫자다', async () => {
+    const findUnique = jest.fn().mockResolvedValue(SPLIT);
+    const count = jest.fn().mockResolvedValue(1);
+
+    await expect(
+      createService(findUnique, count).getMyBalance('7'),
+    ).resolves.toEqual({
+      pointBalance: '1700',
+      softBalance: '1000',
+      hardBalance: '1000',
+      softReserved: '300',
+      hardReserved: '0',
+      availableForBet: '1700',
+      availableForWithdraw: '1000',
+      softLimit: '100000',
+      softPendingCount: 1,
+      softPendingLimit: 5,
+    });
+  });
+
+  // 🔴 이 스펙이 이 설계의 핵심을 지킨다. 두 값이 같아지면 Soft 로 인출이 열렸다는 뜻이다.
+  it('가용 인출액에 Soft 가 포함되지 않는다', async () => {
+    const findUnique = jest.fn().mockResolvedValue({
+      softBalance: 5000n,
+      hardBalance: 0n,
+      softReserved: 0n,
+      hardReserved: 0n,
+    });
+
+    const balance = await createService(findUnique).getMyBalance('7');
+
+    expect(balance.availableForBet).toBe('5000');
+    expect(balance.availableForWithdraw).toBe('0');
+  });
+
+  // 예약은 빼는 값이다. 더하는 값으로 잘못 읽으면 여기서 6000 이 나온다.
+  it('예약은 총액에서 빠진다 — 총액에 더해지지 않는다', async () => {
+    const findUnique = jest.fn().mockResolvedValue({
+      softBalance: 1000n,
+      hardBalance: 5000n,
+      softReserved: 1000n,
+      hardReserved: 2000n,
+    });
+
+    const balance = await createService(findUnique).getMyBalance('7');
+
+    expect(balance.availableForBet).toBe('3000');
+    expect(balance.availableForWithdraw).toBe('3000');
+  });
+
+  // 두 엔드포인트가 같은 수를 말해야 한다. 계산이 둘로 갈라지면 화면이 새로고침마다
+  // 다른 잔액을 본다 — 정책 §7-2 가 "정본이 둘이 되면 안 된다" 고 못 박은 지점이다.
+  it('pointBalance 가 GET /me 의 값과 같다', async () => {
+    const findUnique = jest.fn().mockResolvedValue({ ...ROW, ...SPLIT });
+
+    const service = createService(findUnique);
+    const [profile, balance] = [
+      await service.getMyProfile('7'),
+      await service.getMyBalance('7'),
+    ];
+
+    expect(balance.pointBalance).toBe(profile.pointBalance);
+  });
+
+  it('미확정 충전 건수는 그 사용자의 PAID 충전만 센다', async () => {
+    const findUnique = jest.fn().mockResolvedValue(SPLIT);
+    const count = jest.fn().mockResolvedValue(2);
+
+    await createService(findUnique, count).getMyBalance('7');
+
+    expect(count).toHaveBeenCalledWith({
+      where: { userId: 7n, direction: 'CHARGE', status: 'PAID' },
+    });
+  });
+
+  // 프로필과 같은 판단이다 — 가드를 통과했으니 방금까지는 있던 행이다.
+  it('유저가 사라졌으면 401 이다', async () => {
+    const findUnique = jest.fn().mockResolvedValue(null);
+
+    await expect(
+      createService(findUnique).getMyBalance('7'),
     ).rejects.toMatchObject({
       code: ERROR_CODES.UNAUTHORIZED,
       status: HttpStatus.UNAUTHORIZED,
