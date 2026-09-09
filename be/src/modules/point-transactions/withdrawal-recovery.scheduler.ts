@@ -20,7 +20,7 @@ import { WithdrawalsService } from './withdrawals.service';
  * {@link WithdrawalsService.recoverStrandedWithdrawals} 를 호출하며,
  * 애플리케이션 종료 시 진행 중인 복구가 끝날 때까지 대기한다.
  *
- * 구조는 {@link ChargeRecoveryScheduler} 와 같다 — 두 루틴이 하는 일은 다르지만
+ * 구조는 {@link ChargeMintScheduler} 와 같다 — 두 루틴이 하는 일은 다르지만
  * *"주기 폴링 + 중복 진입 차단 + 안전한 종료"* 라는 요구가 같다.
  */
 @Injectable()

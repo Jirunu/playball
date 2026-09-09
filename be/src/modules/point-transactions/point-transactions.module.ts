@@ -3,7 +3,8 @@ import { AdminTxModule } from '../../clients/chain/admin-tx.module';
 import { ChainModule } from '../../clients/chain/chain.module';
 import { RelayerTxModule } from '../../clients/chain/relayer-tx.module';
 import { PrismaModule } from '../../common/prisma/prisma.module';
-import { ChargeRecoveryScheduler } from './charge-recovery.scheduler';
+import { ChargeMintScheduler } from './charge-mint.scheduler';
+import { ChargeMintWorker } from './charge-mint.worker';
 import { MyPointTransactionsController } from './my-point-transactions.controller';
 import { MyWithdrawalsController } from './my-withdrawals.controller';
 import { PointTransactionsController } from './point-transactions.controller';
@@ -38,7 +39,7 @@ import { WithdrawalsService } from './withdrawals.service';
  * (S15P21A503-199). 쓰기 포트(`RelayerTxPort`)로는 그 조회를 할 수 없다 — 그쪽은 트랜잭션
  * 전송용이고, 논스 조회는 가스가 들지 않는 `view` 호출이다.
  *
- * HTTP 경로 외에 {@link ChargeRecoveryScheduler} 와 {@link WithdrawalRecoveryScheduler} 가
+ * HTTP 경로 외에 {@link ChargeMintScheduler} 와 {@link WithdrawalRecoveryScheduler} 가
  * 이 모듈에 함께 산다. 둘 다 원장을 읽고 쓰는 일이라 도메인이 같고, 인덱서·릴레이어처럼
  * 별도 최상위 모듈로 떼면 원장 서비스를 밖으로 export 해야 한다.
  */
@@ -59,7 +60,8 @@ import { WithdrawalsService } from './withdrawals.service';
   providers: [
     PointTransactionsService,
     WithdrawalsService,
-    ChargeRecoveryScheduler,
+    ChargeMintWorker,
+    ChargeMintScheduler,
     WithdrawalRecoveryScheduler,
   ],
 })
