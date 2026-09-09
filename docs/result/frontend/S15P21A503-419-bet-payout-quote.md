@@ -263,6 +263,13 @@ check.kind === 'VALID'  // minBet~maxBet 안         → 422 회피
 | 3 | 타입체크 (전체) | `pnpm typecheck` | ✅ 통과 (fe · be · contracts · shared) |
 | 4 | 포맷 | `pnpm --filter fe exec prettier --write <새 파일>` | 적용 |
 | 5 | 모듈 변환 | 개발 서버에서 새·수정 모듈 9개 요청 | ✅ 전부 200, 순환·해석 오류 없음 |
+| 6 | **develop 머지** | `git merge origin/develop` (`c574cd3` → `bcc0e3c`) | ✅ **conflict 없음** |
+
+**머지 후 1·2·3 을 다시 돌려 전부 통과했다.** develop 이 8 커밋 앞서 있었고
+`fe/src/app/routes.tsx`·`routePaths.ts` 를 건드렸지만
+([-375](https://ssafy.atlassian.net/browse/S15P21A503-375) 응모 이벤트 목록,
+[-368](https://ssafy.atlassian.net/browse/S15P21A503-368) Amoy 연동), 이 작업이 만진
+`bets`·`betting-events` 와 겹치는 파일이 없었다.
 
 > ⚠️ **`pnpm lint` 는 `fe` 를 돌지 않는다** (`package.json:16` 이
 > `--filter be --filter @app/shared`). FE 변경에서는 2번을 따로 돌려야 한다.
