@@ -3,7 +3,8 @@
 /**
  * 적립 한 줄의 API 응답. 외부 응답 모양을 그대로 보존한다.
  *
- * **`eventId` 가 없다.** 그래서 이 목록을 참가 내역(`GET /me/claims`, `eventId` 만 있다)과
+ * **`eventId` 가 없다.** 그래서 이 목록을 참가 내역(`GET /users/{userId}/claims`,
+ * `eventId` 만 있다)과
  * 줄 단위로 맞출 수 없다 — 두 응답에 공통 키가 없다. 참가 내역 행의 적립액은 조인이 아니라
  * 그쪽 응답이 직접 내려주는 방향으로 요청해 두었다(`fe/docs/api/my-bets-mileage.md`).
  */

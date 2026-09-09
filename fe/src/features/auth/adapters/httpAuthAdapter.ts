@@ -39,7 +39,7 @@ export class HttpAuthAdapter implements AuthAdapter {
     return authApi.getSession(signal)
   }
 
-  getMyProfile(signal?: AbortSignal): Promise<MyProfile> {
-    return authApi.getMyProfile(signal)
+  getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
+    return authApi.getMyProfile(userId, signal)
   }
 }

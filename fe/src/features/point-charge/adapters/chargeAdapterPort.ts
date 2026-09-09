@@ -24,6 +24,7 @@ export interface ChargeAdapter {
    * (S15P21A503-401). 조회라서 `AbortSignal` 을 받는다 (S15P21A503-289).
    */
   getPointTransactions(
+    userId: string,
     query: PointTransactionsQuery,
     signal?: AbortSignal,
   ): Promise<PointTransactionsPage>

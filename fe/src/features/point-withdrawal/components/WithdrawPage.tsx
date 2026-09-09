@@ -3,7 +3,13 @@ import { Link, useNavigate } from 'react-router'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
+import {
+  authAdapter,
+  ConnectedWalletCard,
+  useAuth,
+  useCurrentUserId,
+  useWalletBinding,
+} from '@/features/auth'
 import {
   canWithdrawAtAll,
   checkWithdrawAmount,
@@ -41,14 +47,15 @@ export default function WithdrawPage() {
 }
 
 function WithdrawContent({ boundAddress }: { boundAddress: string }) {
+  const userId = useCurrentUserId()
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
 
   useEffect(() => {
     const controller = new AbortController()
 
-    // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /me 다
+    // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /users/{userId} 다
     // (베팅 화면도 같은 이유로 프로필을 함께 읽는다).
-    void authAdapter.getMyProfile(controller.signal).then(
+    void authAdapter.getMyProfile(userId, controller.signal).then(
       (profile) => {
         if (!controller.signal.aborted) {
           setState({ kind: 'ready', pointBalance: profile.pointBalance })
@@ -65,7 +72,7 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
     )
 
     return () => controller.abort()
-  }, [])
+  }, [userId])
 
   return (
     // 읽는 글 폭(720)이 아니라 콘텐츠 폭(1200)이다 — 카드 두 장을 나란히 놓는다.
@@ -132,7 +139,7 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
 /**
  * 인출 가능액.
  *
- * `GET /me` 의 `pointBalance` 를 그대로 쓴다. 온체인 반영을 기다리는 베팅은 **접수 시점에
+ * `GET /users/{userId}` 의 `pointBalance` 를 그대로 쓴다. 온체인 반영을 기다리는 베팅은 **접수 시점에
  * 이미 이 값에서 빠져 있다**(`be/src/modules/bets/bets.service.ts` 의 조건부 차감).
  * 프론트가 미반영 베팅을 따로 조회해 빼면 같은 금액을 두 번 빼게 된다.
  */

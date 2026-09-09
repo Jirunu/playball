@@ -18,7 +18,7 @@ export class HttpBetsAdapter implements BetsAdapter {
     return submitBet(request)
   }
 
-  getMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
-    return fetchMyBets(query, signal)
+  getMyBets(userId: string, query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
+    return fetchMyBets(userId, query, signal)
   }
 }

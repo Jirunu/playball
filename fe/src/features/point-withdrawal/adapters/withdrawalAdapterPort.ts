@@ -22,7 +22,11 @@ export interface WithdrawalAdapter {
   /** ③ 서명을 실어 접수한다. 포인트가 즉시 차감된다. */
   requestWithdrawal(request: WithdrawSubmitRequest): Promise<WithdrawalReceipt>
   /** ④ 소각 확정 여부 확인. 조회라서 `AbortSignal` 을 받는다. */
-  getWithdrawal(id: string, signal?: AbortSignal): Promise<WithdrawalReceipt>
+  getWithdrawal(userId: string, id: string, signal?: AbortSignal): Promise<WithdrawalReceipt>
   /** 내 인출 내역. 조회라서 `AbortSignal` 을 받는다 (S15P21A503-350). */
-  getWithdrawals(query: MyWithdrawalsQuery, signal?: AbortSignal): Promise<MyWithdrawalsPage>
+  getWithdrawals(
+    userId: string,
+    query: MyWithdrawalsQuery,
+    signal?: AbortSignal,
+  ): Promise<MyWithdrawalsPage>
 }

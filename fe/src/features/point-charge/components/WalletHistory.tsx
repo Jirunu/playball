@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { POINT_TRANSACTION_STATUSES, type PointTransactionStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { useCurrentUserId } from '@/features/auth'
 import { MileageHistory } from '@/features/mileage'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
@@ -165,6 +166,7 @@ function visiblePages(current: number, total: number): number[] {
 }
 
 export default function WalletHistory() {
+  const userId = useCurrentUserId()
   const [direction, setDirection] = useState<Or<HistoryDirection>>(ALL)
   const [asset, setAsset] = useState<Or<HistoryAsset>>(ALL)
   const [status, setStatus] = useState<Or<PointTransactionStatus>>(ALL)
@@ -212,7 +214,7 @@ export default function WalletHistory() {
       합쳤다 — 그보다 오래된 내역은 화면에 아예 없었고, 첫 조회에 요청이 최대 6번 나갔다.
     */
     void chargeAdapter
-      .getPointTransactions(query, controller.signal)
+      .getPointTransactions(userId, query, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return
         setRows(value.items)
@@ -225,7 +227,17 @@ export default function WalletHistory() {
       })
 
     return () => controller.abort()
-  }, [pageNumber, pageSize, direction, isMileage, asset, status, appliedKeyword, retryCount])
+  }, [
+    userId,
+    pageNumber,
+    pageSize,
+    direction,
+    isMileage,
+    asset,
+    status,
+    appliedKeyword,
+    retryCount,
+  ])
 
   // 조건이 바뀌면 1쪽부터 다시 본다. 3쪽을 보다 조건을 좁히면 빈 쪽에 남는다.
   // 개수 변경도 같다 — 5개씩 3쪽을 보다 20개씩으로 바꾸면 3쪽이 비어 있다.
