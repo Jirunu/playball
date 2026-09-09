@@ -414,21 +414,23 @@ function InlineBetForm({
               {formatPoint(submit.receipt.amount)} P 베팅이 접수되었습니다.
             </p>
           </div>
+          {/* 문구는 베팅 화면(`PlaceBetPage`)과 한 글자까지 같게 둔다 — 같은 베팅이 들어온
+              경로에 따라 다른 말을 하면 안 된다 (S15P21A503-417). */}
           <dl className="mt-3 space-y-1 text-body-sm">
             <div className="flex justify-between gap-2">
-              <dt className="text-n-500">확정 잔액</dt>
+              <dt className="text-n-500">지금 쓸 수 있는 잔액</dt>
               <dd className="font-medium tabular-nums">
                 {formatPoint(submit.receipt.pointBalance)} P
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-n-500">확정 대기 금액</dt>
+              <dt className="text-n-500">묶인 금액</dt>
               <dd className="font-medium tabular-nums">{formatPoint(submit.receipt.amount)} P</dd>
             </div>
           </dl>
           <p className="mt-3 break-words text-body-sm text-n-500">
-            온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면{' '}
-            {formatPoint(submit.receipt.amount)} P 가 잔액으로 되돌아옵니다.
+            온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면 묶인{' '}
+            {formatPoint(submit.receipt.amount)} P 가 풀립니다.
           </p>
           <p className="mt-1 text-body-sm text-n-400">접수 번호 {submit.receipt.id}</p>
           {/*

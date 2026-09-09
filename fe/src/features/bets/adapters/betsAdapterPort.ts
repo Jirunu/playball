@@ -20,7 +20,7 @@ import type {
 export interface BetsAdapter {
   /** ① 지갑이 서명할 문서를 받는다. 서버에 저장되는 것이 없다. */
   createIntent(request: BetIntentRequest): Promise<BetSigningDocument>
-  /** ③ 서명을 실어 접수한다. 포인트가 즉시 차감된다. */
+  /** ③ 서명을 실어 접수한다. 금액이 곧바로 묶인다 — 차감이 아니라 예약이다. */
   placeBet(request: BetSubmitRequest): Promise<BetReceipt>
   /**
    * 내 참가 내역. **조회라서 `AbortSignal` 을 받는다** — 위 둘과 반대다.

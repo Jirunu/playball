@@ -327,18 +327,19 @@ function BetForm({
             </div>
 
             {/*
-              두 금액을 나란히 둔다. 차감은 이미 확정됐고(접수와 한 트랜잭션) 결말은 아직인
-              중간 상태라, 하나만 보여주면 어느 쪽이든 오해를 만든다.
+              두 금액을 나란히 둔다. 접수는 차감이 아니라 **예약**이라(S15P21A503-355),
+              금액은 잔액에 남아 있지만 쓸 수 없게 묶여 있다. 하나만 보여주면 "빠져나갔다"
+              거나 "아무 일도 없었다" 거나 어느 쪽이든 오해를 만든다.
             */}
             <dl className="mt-3 space-y-1 text-body-sm">
               <div className="flex justify-between gap-2">
-                <dt className="text-n-500">확정 잔액</dt>
+                <dt className="text-n-500">지금 쓸 수 있는 잔액</dt>
                 <dd className="font-medium tabular-nums">
                   {formatPoint(submit.receipt.pointBalance)} P
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-n-500">확정 대기 금액</dt>
+                <dt className="text-n-500">묶인 금액</dt>
                 <dd className="font-medium tabular-nums">
                   {formatPoint(submit.receipt.amount)} P
                 </dd>
@@ -346,8 +347,8 @@ function BetForm({
             </dl>
 
             <p className="mt-3 text-body-sm break-words text-n-500">
-              온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면{' '}
-              {formatPoint(submit.receipt.amount)} P 가 잔액으로 되돌아옵니다.
+              온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면 묶인{' '}
+              {formatPoint(submit.receipt.amount)} P 가 풀립니다.
             </p>
             {/* 확정·거절 조회가 붙기 전까지 사용자가 이 베팅을 가리킬 수 있는 유일한 값이다. */}
             <p className="mt-1 text-body-sm text-n-400">접수 번호 {submit.receipt.id}</p>

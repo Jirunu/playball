@@ -31,7 +31,7 @@ export type SubmitState =
   | { kind: 'issuing' }
   /** 지갑 창이 열려 있다. 여기서 거절해도 아무 일도 일어나지 않는다. */
   | { kind: 'signing' }
-  /** 접수 중. **이 단계에서 포인트가 차감된다.** */
+  /** 접수 중. **이 단계에서 금액이 묶인다** — 차감이 아니라 예약이다(S15P21A503-355). */
   | { kind: 'placing' }
   | { kind: 'placed'; receipt: BetReceipt }
   /** `canRetry` 는 같은 화면에서 다시 눌러 볼 여지가 있는지다. */
@@ -116,11 +116,12 @@ export function useBetSubmission({
   const [isDirty, setIsDirty] = useState(false)
   const [submit, setSubmit] = useState<SubmitState>({ kind: 'idle' })
   /*
-    잔액은 진입 시점 값에 머물지 않는다. 접수 응답이 **차감 후 잔액**을 주므로 그것으로
-    갈아탄다 — 차감과 접수가 한 트랜잭션이라 이미 확정된 값이다.
+    잔액은 진입 시점 값에 머물지 않는다. 접수 응답이 **예약이 빠진 가용 베팅액**을 주므로
+    그것으로 갈아탄다 — 예약과 접수가 한 트랜잭션이라 이미 확정된 값이다
+    (`be/src/modules/bets/bets.service.ts:481` 의 `availableForBet`).
 
-    정본은 여전히 `GET /api/v1/users/{userId}` 다(이 베팅이 거절되면 환불로 다시 늘어난다).
-    화면을 떠났다 돌아오면 다시 읽으므로 여기서는 갱신만 한다.
+    정본은 여전히 `GET /api/v1/users/{userId}` 다(이 베팅이 거절되면 예약이 풀려 다시
+    늘어난다). 화면을 떠났다 돌아오면 다시 읽으므로 여기서는 갱신만 한다.
   */
   const [balance, setBalance] = useState(pointBalance)
   /*
@@ -212,9 +213,13 @@ export function useBetSubmission({
       const signature = await signTypedData(boundAddress, document)
 
       /*
-        서명 창이 열려 있는 사이 MetaMask 에서 계정을 바꿀 수 있다(클릭 두 번이다).
-        그 서명은 서버가 400 SIGNATURE_INVALID 로 막으므로 **접수를 보내지 않는다** —
-        차감이 일어나지 않는 경로로 남긴다.
+        서명자가 바인딩 지갑과 다르면 서버가 400 SIGNATURE_INVALID 로 막는다. 접수까지 갔다가
+        거절당하는 것보다 여기서 끝내는 편이 낫다 — 예약이 잡히지 않는 경로로 남긴다.
+
+        ⚠️ 전에는 *"서명 창이 열린 사이 계정을 바꾸면 그 계정으로 서명된다"* 고 적어 두었는데
+        **틀린 전제였다** (S15P21A503-391 에서 실제 MetaMask 로 확인). 계정을 바꿔도
+        `eth_signTypedData_v4` 는 `params[0]` 의 주소로 서명한다. 검사를 남기는 이유는
+        `recoverTypedDataSigner` 주석에 있다 — 지갑이 MetaMask 하나가 아니다.
       */
       if (recoverTypedDataSigner(document, signature) !== boundAddress.toLowerCase()) {
         setSubmit({
@@ -225,11 +230,12 @@ export function useBetSubmission({
         return
       }
 
-      // ③ 접수. 이 호출이 성공하면 포인트가 이미 차감돼 있다.
+      // ③ 접수. 이 호출이 성공하면 금액이 묶인다 — 차감이 아니라 **예약**이고, 거절되면
+      //    백엔드가 그 예약을 푼다 (S15P21A503-355).
       setSubmit({ kind: 'placing' })
       const receipt = await betsAdapter.placeBet(toSubmitRequest(request, document, signature))
       setSubmit({ kind: 'placed', receipt })
-      // 응답의 잔액이 곧 차감 후 확정값이다. 다시 조회하지 않는다.
+      // 응답의 잔액이 곧 예약이 빠진 가용 베팅액이다. 다시 조회하지 않는다.
       setBalance(receipt.pointBalance)
     } catch (cause) {
       // 서명 취소는 오류가 아니라 선택이다. 빨간 문구 없이 원래 자리로 되돌린다.
