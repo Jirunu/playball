@@ -12,12 +12,16 @@ daemon을 사용하지만 Compose project와 영속 볼륨은 분리한다. 이 
 | `pred-block-dev` | EC2 | FE, BE, PostgreSQL | `develop` |
 | `pred-block-prod` | EC2 | FE, BE, PostgreSQL | `master` |
 | `pred-block-ai` | EC2 | AI, kbo-chatbot | `develop` / `master` |
+| `pred-block-scraper` | EC2 | kbo-scraper | 수동 (자동 CD 미구성) |
 | `pred-block-ai-data` | EC2 | pgvector | 수동 기동 / 영속 데이터 |
 
 - `infra/compose/compose.infra.yml`은 Jenkins만 관리한다.
 - `infra/compose/compose.yml`과 환경별 override는 FE/BE/PostgreSQL을 관리한다.
 - infra Compose를 재시작해도 dev/prod Compose에는 직접 영향을 주지 않는다.
 - `pred-block-ai`와 `pred-block-ai-data`는 `pred-block-ai-network` 외부 네트워크를 공유한다.
+- backend와 AI는 `pred-block-backend-ai-network`, backend와 kbo-scraper는
+  `pred-block-backend-scraper-network` 외부 네트워크를 각각 공유한다. AI와 scraper는 서로의
+  연동망에 참여하지 않는다.
 - Contracts는 CI만 수행하며 자동 CD 대상이 아니다.
 
 CI 검증은 Jenkins가 담당하며 `.gitlab-ci.yml`은 제거했다. GitLab Webhook은 계속 네 Jenkins

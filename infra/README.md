@@ -6,6 +6,62 @@
 `compose/` 아래 파일은 EC2/GPU 배포용이며 기존 로컬 `docker-compose.yml`을 대체하지 않습니다.
 EC2 Jenkins는 `compose/compose.infra.yml`의 별도 `pred-block-infra` project로 실행합니다.
 
+## Backend–AI–kbo-scraper 내부 통신
+
+운영 컨테이너의 호출 방향은 `backend → ai`와 `backend → kbo-scraper`로 제한합니다.
+AI와 scraper가 서로의 네트워크에 참여하지 않도록 연동망을 두 개로 분리하고, 기존
+AI–chatbot–pgvector 전용 `pred-block-ai-network`는 그대로 유지합니다.
+
+```text
+backend ── pred-block-backend-ai-network ── ai:8000
+   │
+   └── pred-block-backend-scraper-network ── kbo-scraper:8020
+```
+
+EC2에서 최초 한 번 두 external network를 생성합니다. 이것은 공인 포트나 방화벽을 여는
+작업이 아니라 같은 Docker 호스트 안에 전용 bridge network를 만드는 작업입니다.
+
+```bash
+docker network inspect pred-block-backend-ai-network >/dev/null 2>&1 || \
+  docker network create --driver bridge pred-block-backend-ai-network
+docker network inspect pred-block-backend-scraper-network >/dev/null 2>&1 || \
+  docker network create --driver bridge pred-block-backend-scraper-network
+```
+
+`/etc/pred-block/dev.env`와 `/etc/pred-block/prod.env`의 BE 설정에는 다음 내부 주소를 넣습니다.
+BE의 실제 HTTP 클라이언트와 API 조합 로직은 별도 작업에서 구현합니다.
+
+```dotenv
+AI_BASE_URL=http://ai:8000
+KBO_SCRAPER_BASE_URL=http://kbo-scraper:8020
+```
+
+### kbo-scraper 최초 기동
+
+현재 scraper 자동 CD는 없으므로 이미지를 수동으로 빌드하고 Compose로 기동합니다. 실제
+환경 파일은 저장소에 커밋하지 않습니다.
+
+```bash
+DOCKER_SOCKET_GROUP="$(stat -c '%G' /var/run/docker.sock)"
+sudo install -d -o root -g "$DOCKER_SOCKET_GROUP" -m 0750 /etc/pred-block
+sudo install -o root -g "$DOCKER_SOCKET_GROUP" -m 0640 \
+  infra/compose/scraper.env.example /etc/pred-block/scraper.env
+sudoedit /etc/pred-block/scraper.env
+
+docker build -t pred-block-kbo-scraper:local ai/kbo-scraper
+docker compose --env-file /etc/pred-block/scraper.env \
+  -f infra/compose/compose.scraper.yml config --quiet
+docker compose --env-file /etc/pred-block/scraper.env \
+  -f infra/compose/compose.scraper.yml up -d
+docker compose --env-file /etc/pred-block/scraper.env \
+  -f infra/compose/compose.scraper.yml ps
+```
+
+`compose.scraper.yml`에는 host `ports` 매핑이 없습니다. 8020은
+`pred-block-backend-scraper-network`에 참여한 backend에서만 `http://kbo-scraper:8020`으로
+접근합니다. AI는 이 네트워크에 참여하지 않습니다. 새 네트워크를 기존 컨테이너에 반영하려면
+scraper 기동 후 backend와 AI Compose 서비스를 한 번 재생성합니다.
+
 ## EC2 AI 전용 pgvector
 
 GPU 서버에서 생성한 임베딩을 저장할 pgvector는 BE PostgreSQL과 분리된
