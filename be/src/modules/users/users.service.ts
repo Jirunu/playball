@@ -84,7 +84,7 @@ export class UsersService {
       // 접수에서 차감된 뒤의 잔액, 곧 지금 걸 수 있는 금액이었다 — 의미가 바뀌지 않는다.
       //
       // 🔴 **선지급(S15P21A503-356)이 들어온 뒤로는 이 값이 가용 인출액과 다를 수 있다.**
-      // 그 둘을 구별해야 하는 화면은 `GET /me/balance` 를 읽는다. 계산은 두 엔드포인트가
+      // 그 둘을 구별해야 하는 화면은 `GET /users/{userId}/balance` 를 읽는다. 계산은 두 엔드포인트가
       // 같은 함수(`availableForBet`)를 쓰므로 갈라지지 않는다.
       pointBalance: availableForBet(user).toString(),
       mileageBalance: user.mileageBalance.toString(),
@@ -94,7 +94,7 @@ export class UsersService {
   /**
    * 잔액만 돌려준다 (S15P21A503-356, 정책 §7-2).
    *
-   * ## 왜 `GET /me` 와 따로인가 — **폴링**
+   * ## 왜 `GET /users/{userId}` 와 따로인가 — **폴링**
    *
    * 충전 확정을 기다리는 동안 화면은 잔액을 주기적으로 다시 읽는다. 그런데
    * {@link getMyProfile} 은 이메일·전화번호·주소를 함께 돌려주므로 **개인정보를 몇 초마다
@@ -177,7 +177,7 @@ export class UsersService {
    * ## 왜 `users` 모듈인가
    *
    * `mileage_grants` 는 인덱서(`indexer/handlers/mileage.ts`)만 쓰던 표라 HTTP 주인이 없었다.
-   * 여기에 둔 이유는 **`GET /me` 가 내려주는 `mileageBalance` 의 내역이기 때문**이다 — 잔액을
+   * 여기에 둔 이유는 **`GET /users/{userId}` 가 내려주는 `mileageBalance` 의 내역이기 때문**이다 — 잔액을
    * 주는 곳과 그 잔액이 어떻게 쌓였는지를 주는 곳이 같으면 화면이 한 자리만 보면 된다.
    *
    * 모듈을 새로 만들지 않았다. 컨트롤러 하나·조회 하나짜리 모듈은 이 저장소 규모에서 과하다.
@@ -185,7 +185,7 @@ export class UsersService {
    * ## 적립만 있고 차감이 없다
    *
    * ADR-0008 이 마일리지 차감 원장을 두지 않기로 확정했다. 그래서 **이 목록의 합은 잔액과
-   * 같지 않다** — 응모로 나간 만큼이 빠져 있다. 나간 쪽은 `GET /me/entries` 가 수량과 단가로
+   * 같지 않다** — 응모로 나간 만큼이 빠져 있다. 나간 쪽은 `GET /users/{userId}/entries` 가 수량과 단가로
    * 보여준다.
    *
    * @param userId 조회하는 사용자

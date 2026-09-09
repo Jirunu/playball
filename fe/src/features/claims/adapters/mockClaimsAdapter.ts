@@ -202,7 +202,8 @@ function seedRow(eventId: string): MockRow {
  * 끝낸 뒤 목록으로 돌아가면 **여전히 `수령 가능` 과 `배당 수령하기` 가 떠 있었다** —
  * 들어가 보면 완료라고 하는데 목록만 옛말을 하는, 목업이 만든 거짓말이었다.
  *
- * 실서버에서는 이런 일이 없다. 목록도 수령도 같은 `GET /me/claims` 를 보기 때문이다.
+ * 실서버에서는 이런 일이 없다. 목록도 수령도 같은 `GET /users/{userId}/claims` 를
+ * 보기 때문이다.
  */
 const claimRows = new Map<string, MockRow>()
 
@@ -315,7 +316,8 @@ export class MockClaimsAdapter implements ClaimsAdapter {
     })
   }
 
-  async getClaim(eventId: string): Promise<MyClaim> {
+  // `userId` 는 포트가 요구해서 받을 뿐 쓰지 않는다. 목업에는 계정 구분이 없다 (S15P21A503-415).
+  async getClaim(_userId: string, eventId: string): Promise<MyClaim> {
     await Promise.resolve()
 
     const row = this.rowOf(eventId)

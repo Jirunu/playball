@@ -32,10 +32,14 @@ CI Job을 시작하고 Jenkins가 Commit Status를 GitLab MR에 보고한다.
 다음을 먼저 준비한다.
 
 - Docker Engine과 Docker Compose plugin
-- `/srv/pred-block/repository`에 checkout한 이 저장소
+- `/srv/pred-block/develop`에 checkout한 이 저장소
 - GitLab webhook 연결 전에 준비할 Jenkins 도메인, Host Nginx와 TLS 인증서
 - `/etc/pred-block/dev.env`, `/etc/pred-block/prod.env`, `/etc/pred-block/ai.env`
-- `pred-block-ai-network` 외부 Docker 네트워크
+- 외부 Docker 네트워크 `pred-block-ai-network`, `pred-block-backend-ai-network`,
+  `pred-block-backend-scraper-network`. **`infra/deploy/deploy-compose.sh`가 실행 시 없으면
+  멱등하게 생성하므로 수동 준비는 선택 사항이다.** Compose가 `external: true`로 선언하는
+  네트워크는 어떤 project도 자동 생성하지 않으므로, 배포 스크립트를 거치지 않고 직접
+  `docker compose up`을 실행할 때는 먼저 만들어야 한다.
 
 환경 파일 디렉터리와 권한은 Docker socket 그룹을 기준으로 설정한다. 비밀값을 명령행에
 직접 출력하지 않는다.
@@ -78,7 +82,7 @@ Jenkins만 초기 설정을 위해 EC2의 `0.0.0.0:8080`에 직접 노출한다.
 Docker Compose plugin이 포함된다. EC2 Docker socket의 숫자 그룹 ID를 Compose에 전달한다.
 
 ```bash
-cd /srv/pred-block/repository
+cd /srv/pred-block/develop
 git fetch origin
 git switch develop
 git pull --ff-only origin develop
@@ -123,7 +127,7 @@ Jenkins 도메인으로 reverse proxy하고 TLS를 적용하는 것을 권장한
 Jenkins Job을 만들기 전에 컨테이너 내부 런타임과 호스트 Docker 접근을 확인한다.
 
 ```bash
-cd /srv/pred-block/repository
+cd /srv/pred-block/develop
 export DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
 
 docker compose -p pred-block-infra \
@@ -166,9 +170,16 @@ docker compose -p pred-block-infra \
 | BE | frozen install → Prisma generate → shared build → shared/BE lint·typecheck → depcruise → build → shared/BE unit 389건 → 임시 PostgreSQL migration·drift → integration/e2e 181건 |
 | AI | locked dependency sync → Ruff → pytest |
 | Contracts | frozen install → compile → test → typecheck |
+| Infra | Compose config 렌더링 검증 → scraper host ports 부재 검사 → 배포 스크립트 shellcheck |
 
 AI도 별도 Python agent/container를 만들지 않고 전용 Jenkins 컨테이너의 Python과 uv를 사용한다.
 실제 명령의 기준은 `infra/jenkins/run-ci.sh`이다.
+
+Infra CI는 컨테이너를 기동하지 않는 정적 검사만 수행한다. `infra/jenkins/verify-compose.sh`가
+더미 값을 주입해 배포가 실제로 사용하는 Compose 조합을 모두 `config --quiet`로 렌더링하고,
+`compose.scraper.yml`에 host `ports` 매핑이 없다는 불변식을 검사한다. shellcheck는 Jenkins
+workspace가 named volume이라 호스트 daemon이 같은 경로를 볼 수 없으므로, 컨테이너에 stdin으로
+스크립트를 넘겨 실행한다. 이미지 빌드와 컨테이너 기동은 CI 범위가 아니다.
 
 BE CI의 `run-ci.sh`는 Test DB가 필요 없는 Shared·BE 단위 테스트까지 수행한다. Jenkinsfile은
 `PART_CHANGED=true`일 때 `postgres:16-alpine`을 빌드별 임시 컨테이너로 시작하고 Jenkins
@@ -222,10 +233,11 @@ docker network rm <확인한_NETWORK_ID>
 
 | 권장 Job 이름 | Script Path | GitLab webhook |
 |---|---|---|
-| `pred-block-fe-ci` | `infra/jenkins/Jenkinsfile.fe.ci` | 사용 |
-| `pred-block-be-ci` | `infra/jenkins/Jenkinsfile.be.ci` | 사용 |
-| `pred-block-ai-ci` | `infra/jenkins/Jenkinsfile.ai.ci` | 사용 |
-| `pred-block-contracts-ci` | `infra/jenkins/Jenkinsfile.contracts.ci` | 사용 |
+| `A503-fe-ci` | `infra/jenkins/Jenkinsfile.fe.ci` | 사용 |
+| `A503-be-ci` | `infra/jenkins/Jenkinsfile.be.ci` | 사용 |
+| `A503-ai-ci` | `infra/jenkins/Jenkinsfile.ai.ci` | 사용 |
+| `A503-contracts-ci` | `infra/jenkins/Jenkinsfile.contracts.ci` | 사용 |
+| `A503-infra-ci` | `infra/jenkins/Jenkinsfile.infra.ci` | 사용 |
 
 `gitlabSourceBranch`, `gitlabBranch`, `gitlabTargetBranch`, `gitlabBefore`와 같은 이름을 Job
 parameter로 만들지 않는다. 일반 Pipeline에서는 같은 이름의 parameter가 webhook 값을
@@ -296,16 +308,17 @@ GitLab 프로젝트의 **Settings → Webhooks**에 CI Job마다 다음 형태�
 Token을 등록한다.
 
 ```text
-https://<jenkins-domain>/project/pred-block-fe-ci
-https://<jenkins-domain>/project/pred-block-be-ci
-https://<jenkins-domain>/project/pred-block-ai-ci
-https://<jenkins-domain>/project/pred-block-contracts-ci
+https://<jenkins-domain>/project/A503-fe-ci
+https://<jenkins-domain>/project/A503-be-ci
+https://<jenkins-domain>/project/A503-ai-ci
+https://<jenkins-domain>/project/A503-contracts-ci
+https://<jenkins-domain>/project/A503-infra-ci
 ```
 
 `/job/<name>/build`나 `/buildWithParameters` URL은 GitLab plugin을 우회하므로 사용하지 않는다.
 GitLab의 webhook Test를 실행한 뒤 Jenkins Console Output에서 `Requested CI commit`, `Verified checkout`과
-`Change detection base`를 확인한다. 한 파트만 바꾼 MR에서도 네 Job은 시작되며, 관련 없는
-세 Job은 성공 상태로 Verify stage를 skip해야 한다.
+`Change detection base`를 확인한다. 한 파트만 바꾼 MR에서도 다섯 Job은 시작되며, 관련 없는
+네 Job은 성공 상태로 Verify stage를 skip해야 한다.
 
 ### Jenkins 결과를 GitLab MR에 표시
 
@@ -327,9 +340,10 @@ checkout 전에 해당 SHA에 `running`을 보고하고, checkout·검증·CD �
 | BE CI | `be-ci` | `success` | `failed` | `canceled` |
 | AI CI | `ai-ci` | `success` | `failed` | `canceled` |
 | Contracts CI | `contracts-ci` | `success` | `failed` | `canceled` |
+| Infra CI | `infra-ci` | `success` | `failed` | `canceled` |
 
 담당 경로 변경이 없어 `Verify`가 skip된 Job도 Pipeline은 정상 성공이므로 `success`를 보낸다.
-MR에서는 네 status가 모두 표시되는지 확인한다. Jenkinsfile 자체는 일반 Pipeline Job의
+MR에서는 다섯 status가 모두 표시되는지 확인한다. Jenkinsfile 자체는 일반 Pipeline Job의
 `*/develop`에서 먼저 읽으므로 이 상태 보고 기능은 `develop` 머지 후 첫 Webhook부터 적용된다.
 
 플러그인의 상태 API 오류는 Jenkins Console에만 기록되고 빌드가 계속될 수 있으므로,
@@ -346,7 +360,7 @@ Syntax에서 `gitlabCommitStatus.builds.projectId/revisionHash` 지원을 확인
 [GitLab cause 데이터](https://github.com/jenkinsci/gitlab-plugin/blob/master/src/main/java/com/dabsquared/gitlabjenkins/cause/CauseData.java).
 
 GitLab CI pipeline은 생성되지 않으므로 MR의 병합 조건은 Jenkins가 보고하는 `fe-ci`, `be-ci`,
-`ai-ci`, `contracts-ci` external status를 기준으로 확인한다. 저장소의 **Pipelines must succeed**
+`ai-ci`, `contracts-ci`, `infra-ci` external status를 기준으로 확인한다. 저장소의 **Pipelines must succeed**
 설정이 external status를 정상적으로 인정하는지는 파일 제거 후 첫 MR에서 반드시 확인한다.
 
 ## 7. FE/BE CD
@@ -365,6 +379,7 @@ pred-block-be-migration:<git-commit-sha>
 | `A503-fe-cd` | `infra/jenkins/Jenkinsfile.fe.cd` | 수동 실행 + develop CI 자동 호출 |
 | `A503-be-cd` | `infra/jenkins/Jenkinsfile.be.cd` | 수동 실행 + develop CI 자동 호출 |
 | `A503-ai-cd` | `infra/jenkins/Jenkinsfile.ai.cd` | 수동 실행 + develop AI CI 자동 호출 |
+| `A503-infra-cd` | `infra/jenkins/Jenkinsfile.infra.cd` | **수동 실행만** (자동 호출 없음) |
 
 FE/BE/AI CD Job도 일반 Pipeline과 `Pipeline script from SCM`으로 만든다. **Branches to build**는
 `*/develop`으로 고정한다. 이는 Jenkinsfile을 읽는 기준일 뿐이며, 실제 배포 소스는 Pipeline이
@@ -423,6 +438,50 @@ Compose 갱신은 기존 환경별 deploy lock이 직렬화한다.
 
 `master → prod`는 자동 호출하지 않는다. 기존 CD Job의 수동 parameter 입력과 production 승인
 단계를 유지한다.
+
+### Compose 설정만 반영하기
+
+이미지를 바꾸지 않고 Compose 설정만 서버에 적용해야 할 때가 있다. 네트워크 추가처럼
+`infra/compose` 아래만 변경된 경우다. 이때 파트 CD를 돌리면 이미지가 교체되고 BE CD는
+DB 마이그레이션까지 실행하므로 변경 범위와 맞지 않는다.
+
+이 반영은 `A503-infra-cd` Job으로 수행한다. Job은 다음 세 파라미터를 받는다.
+
+| 파라미터 | 값 | 의미 |
+|---|---|---|
+| `DEPLOY_BRANCH` | `develop` \| `master` | 소스 리비전과 대상 환경. develop은 dev, master는 prod |
+| `CONFIG_TARGET` | `app` \| `ai` | `app`은 FE/BE/PostgreSQL project, `ai`는 AI/chatbot project |
+| `GIT_COMMIT` | 40자리 SHA | CI가 검증한 commit. 이 SHA로 detached checkout한다 |
+
+`DEPLOY_BRANCH`와 `CONFIG_TARGET`은 서로 다른 축이다. `dev`/`prod`는 환경이고 `ai`는 환경
+구분이 없는 단일 project이므로, 환경은 브랜치가 결정하고 대상만 따로 지정한다.
+`master`를 고르면 파트 CD와 동일하게 Jenkins 승인 입력을 통과해야 한다.
+
+Job은 `infra/jenkins/run-config-cd.sh`를 호출하고, 그 스크립트는 파트 CD와 **같은 lock 파일**로
+`flock`을 잡아 같은 환경의 배포와 직렬화한다.
+
+**자동 트리거는 없다.** infra CI가 성공해도 이 Job을 호출하지 않는다. `config` 모드에 롤백이
+없고 project 전체를 `up -d`해 다운타임이 발생하므로, 사람이 시점을 정해 실행한다.
+
+Jenkins를 쓸 수 없을 때는 EC2에서 직접 실행할 수 있다. 이 경우 checkout이 최신인지 반드시
+먼저 확인한다. 뒤처진 checkout으로 실행하면 옛 스크립트가 돌아 엉뚱한 오류가 난다.
+
+```bash
+cd /srv/pred-block/develop
+git fetch origin && git switch develop && git pull --ff-only origin develop
+bash infra/deploy/deploy-compose.sh config dev
+```
+
+- 대상 서비스의 **현재 실행 중 이미지를 읽어 그대로 다시 사용한다.** 이미지 태그가 바뀌지
+  않는다.
+- 서비스가 실행 중이 아니면 이미지를 알 수 없으므로 **실패한다.** 최초 기동은 파트 CD가
+  담당한다. 이는 존재하지 않는 placeholder 이미지로 컨테이너가 재생성되는 것을 막기 위한
+  의도된 동작이다.
+- **마이그레이션 컨테이너를 실행하지 않는다.** `build`와 `pull`도 실행하지 않는다.
+- 파트 CD와 달리 `--no-deps` 없이 project 전체를 `up -d`한다. 설정 변경이 여러 서비스에
+  걸칠 수 있기 때문이다.
+- **롤백이 없다.** 실패 원인이 Compose 파일 자체이므로 스크립트가 되돌릴 수 없다. 실패하면
+  저장소에서 설정을 되돌린 뒤 다시 실행한다.
 
 ## 8. 배포 상태와 rollback 확인
 
@@ -485,7 +544,7 @@ docker compose --env-file /etc/pred-block/ai-data.env \
 5. BE CI에서 임시 PostgreSQL 준비, migration·drift, 단위 389건과 integration/e2e 181건, 종료 후 컨테이너 정리를 확인한다.
 6. FE 전용 변경과 공용 CI 변경으로 실행/skip 조합을 확인한다.
 7. `contracts/` 변경에서 Contracts CI와 BE CI가 모두 실행되는지 확인한다.
-8. GitLab CI pipeline이 생성되지 않고 Jenkins external status 네 개가 MR 병합 조건으로 인정되는지 확인한다.
+8. GitLab CI pipeline이 생성되지 않고 Jenkins external status 다섯 개가 MR 병합 조건으로 인정되는지 확인한다.
 9. MR과 push webhook의 `Change detection base`가 의도한 ref인지 확인한다.
 10. FE/BE/AI CD에 `DEPLOY_BRANCH=develop`과 최신 develop의 40자리 `GIT_COMMIT`을 전달해 각각 수동 실행한다.
 11. `pred-block-dev` 세 서비스와 내부 health endpoint를 확인한다.

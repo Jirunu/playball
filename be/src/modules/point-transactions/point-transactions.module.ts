@@ -47,9 +47,9 @@ import { WithdrawalsService } from './withdrawals.service';
   imports: [PrismaModule, AdminTxModule, RelayerTxModule, ChainModule],
   // 컨트롤러가 넷이고 도메인은 하나다. 경로 접두사로 나뉜다 —
   // `/point-transactions/charges` · `/point-transactions/withdrawals` ·
-  // `/me/withdrawals` · `/me/point-transactions`.
+  // `/users/{userId}/withdrawals` · `/users/{userId}/point-transactions`.
   //
-  // 마지막 둘은 같은 원장을 본다. `/me/withdrawals` 는 인출만, `/me/point-transactions` 는
+  // 마지막 둘은 같은 원장을 본다. `/users/{userId}/withdrawals` 는 인출만, `/users/{userId}/point-transactions` 는
   // 방향 구분을 실은 통합 목록이다 — 소비 화면이 달라 응답 DTO 가 갈린다(S15P21A503-205).
   controllers: [
     PointTransactionsController,

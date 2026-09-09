@@ -5,6 +5,7 @@ import { REJECT_REASON_MESSAGES, type BetStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { claimPath, eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
+import { useCurrentUserId } from '@/features/auth'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 // ClaimStatus 의 정의는 features/claims 에 있고, model/types 가 재수출한다.
@@ -90,7 +91,10 @@ type ListState =
 function describeRejectReason(code: string | null): string {
   const known = (REJECT_REASON_MESSAGES as Record<string, string | undefined>)[code ?? '']
   const reason = known ?? '온체인 반영에 실패했습니다'
-  return `${reason}. 포인트는 차감되지 않았습니다.`
+  // 접수는 차감이 아니라 예약이었다(S15P21A503-355). 거절되면 백엔드가 그 예약을 풀므로
+  // "차감되지 않았다" 가 아니라 "묶여 있던 것이 풀렸다" 가 실제로 일어난 일이다. 인출 실패
+  // 화면(`WithdrawConfirmPage`)이 -391 에서 같은 문장으로 정리했다.
+  return `${reason}. 묶여 있던 포인트는 다시 쓸 수 있습니다.`
 }
 
 function formatSettlementAmount(value: string | null): string {
@@ -125,6 +129,7 @@ function settlementFeeLabel(type: SettlementType): string {
 }
 
 export default function MyBetsPage() {
+  const userId = useCurrentUserId()
   const [page, setPage] = useState(1)
   const [state, setState] = useState<ListState>({ kind: 'loading' })
 
@@ -132,7 +137,7 @@ export default function MyBetsPage() {
     const controller = new AbortController()
 
     // 상태 필터를 보내지 않는다 — 전체를 받아 한 화면에서 보여준다(필터는 이 티켓 범위가 아니다).
-    void betsAdapter.getMyBets({ page, size: PAGE_SIZE }, controller.signal).then(
+    void betsAdapter.getMyBets(userId, { page, size: PAGE_SIZE }, controller.signal).then(
       (result) => {
         if (!controller.signal.aborted) setState({ kind: 'ready', page: result })
       },
@@ -143,7 +148,7 @@ export default function MyBetsPage() {
     )
 
     return () => controller.abort()
-  }, [page])
+  }, [userId, page])
 
   const totalPages = state.kind === 'ready' ? state.page.totalPages : 0
 
@@ -263,7 +268,9 @@ function MyBetRow({ bet }: { bet: MyBet }) {
       </p>
 
       {bet.betStatus === 'QUEUED' ? (
-        <p className="text-body-sm text-n-400">온체인 확정을 기다리는 중입니다.</p>
+        <p className="text-body-sm text-n-400">
+          온체인 확정을 기다리는 중입니다. 금액은 그때까지 묶여 있습니다.
+        </p>
       ) : null}
 
       {bet.betStatus === 'REJECTED' ? (

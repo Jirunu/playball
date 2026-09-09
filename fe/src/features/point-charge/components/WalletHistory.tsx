@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { POINT_TRANSACTION_STATUSES, type PointTransactionStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { useCurrentUserId } from '@/features/auth'
 import { MileageHistory } from '@/features/mileage'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
@@ -24,6 +25,24 @@ const FAILED = 'FAILED'
  * **줄을 그리는 쪽은 5종을 전부 안다**(`STATUS_LABELS`) — 오지 않는 것과 못 읽는 것은 다르다.
  */
 const FILTERABLE_STATUSES = POINT_TRANSACTION_STATUSES.filter((value) => value !== 'BURNED')
+
+/**
+ * 아직 결말이 안 난 상태. 이런 줄이 하나라도 있으면 표를 스스로 다시 읽는다.
+ *
+ * 확정은 `COMPLETED`·`FAILED` 둘뿐이고, 그 판정을 하는 것은 **인덱서와 복구 스케줄러**다
+ * (`be/src/indexer/handlers/withdraw.ts` · `withdrawal-recovery.scheduler.ts`). 사용자가
+ * 아무것도 누르지 않아도 몇 초 뒤 값이 바뀌는데, 전에는 이 표가 진입 시 한 번만 읽어서
+ * **새로고침하지 않으면 영원히 `처리 중`** 이었다 (S15P21A503-391).
+ */
+const PENDING_STATUSES: readonly PointTransactionStatus[] = ['REQUESTED', 'PAID', 'BURNED']
+
+/**
+ * 간격은 인덱서 주기(`INDEXER_POLL_MS`, 기본 3000ms)에 맞춘다 — 더 자주 물어도 일찍 알 수
+ * 없다. 상한을 두는 것은 화면을 열어 둔 채 자리를 비운 사람에게 요청을 무한히 보내지 않기
+ * 위해서다. 충전·인출 확인 화면이 쓰는 값과 같다.
+ */
+const POLL_INTERVAL_MS = 3000
+const POLL_TIMEOUT_MS = 60_000
 
 /** 한 쪽에 보여줄 줄 수. 첫 값이 기본이다. */
 const PAGE_SIZES = [5, 10, 20] as const
@@ -164,7 +183,14 @@ function visiblePages(current: number, total: number): number[] {
   return Array.from({ length: end - start + 1 }, (_, index) => start + index)
 }
 
-export default function WalletHistory() {
+/**
+ * 지갑 내역 표.
+ *
+ * @param onSettled 확정 전 줄이 하나라도 결말이 났을 때. 부모가 잔액을 다시 읽는 자리다
+ *   (S15P21A503-391). 없으면 표만 갱신한다.
+ */
+export default function WalletHistory({ onSettled }: { onSettled?: () => void }) {
+  const userId = useCurrentUserId()
   const [direction, setDirection] = useState<Or<HistoryDirection>>(ALL)
   const [asset, setAsset] = useState<Or<HistoryAsset>>(ALL)
   const [status, setStatus] = useState<Or<PointTransactionStatus>>(ALL)
@@ -179,6 +205,28 @@ export default function WalletHistory() {
   const [error, setError] = useState<ErrorView | null>(null)
   // 재시도 트리거. 같은 값으로 setState 하면 effect 가 다시 돌지 않는다.
   const [retryCount, setRetryCount] = useState(0)
+  // 자동 갱신 트리거. 확정 전 줄이 남아 있는 동안만 올라간다.
+  const [refreshCount, setRefreshCount] = useState(0)
+  /** 자동 갱신을 멈출 시각. 조건이 바뀌면 비우고 첫 조회에서 다시 잡는다. */
+  const pollUntilRef = useRef<number | null>(null)
+  /**
+   * 이번 조회가 자동 갱신으로 시작됐는가.
+   *
+   * **줄 수를 비교하지 않는 이유가 있다.** 처음에는 "확정 전 줄이 줄면 확정된 것" 으로
+   * 봤는데, 영원히 `REQUESTED` 인 줄(목업 씨앗, 실서버의 멈춘 건)이 하나 있으면 개수가
+   * 그대로여서 걸리지 않았다. 첫 조회 중에 확정된 경우도 비교할 이전 값이 없다.
+   * 그래서 **자동 갱신이 돌 때마다** 부모에게 알린다 — 확정을 놓치는 쪽이 더 나쁘다.
+   */
+  const autoRefreshRef = useRef(false)
+  /*
+    콜백을 ref 로 들고 본다. effect 의존성에 함수를 그대로 넣으면 **부모가 인라인 함수를
+    넘기는 순간 무한 조회**가 된다 — 조회가 setRows 로 부모를 다시 그리고, 새 함수 identity
+    가 effect 를 또 돌린다. 콜백은 조회 조건이 아니므로 의존성에서 뺀다.
+  */
+  const onSettledRef = useRef(onSettled)
+  useEffect(() => {
+    onSettledRef.current = onSettled
+  }, [onSettled])
 
   /*
     마일리지는 원장이 다르다 (S15P21A503-400). 적립은 `point_transactions` 가 아니라
@@ -186,6 +234,16 @@ export default function WalletHistory() {
     `MileageHistory` 가 그린다. 여기 있는 조건들(구분·상태·검색)은 그쪽에 걸리지 않는다.
   */
   const isMileage = asset === 'MILEAGE'
+
+  /*
+    조건이 바뀌면 갱신 시계를 처음부터 잡는다. 이 effect 를 조회보다 위에 두어야 아래 조회가
+    비워진 값을 보고 새로 잡는다. `refreshCount` 는 여기 넣지 않는다 — 자동 갱신이 자기 상한을
+    계속 미루면 상한이 없는 것과 같다.
+  */
+  useEffect(() => {
+    pollUntilRef.current = null
+    autoRefreshRef.current = false
+  }, [pageNumber, pageSize, direction, asset, status, appliedKeyword, retryCount])
 
   useEffect(() => {
     // 마일리지 축에서는 포인트 원장을 부르지 않는다. 두 소스를 상한까지 받는 조회라
@@ -211,21 +269,65 @@ export default function WalletHistory() {
       전에는 `lib/historySource.ts` 가 충전 API 와 인출 API 를 각각 300건까지 받아 로컬에서
       합쳤다 — 그보다 오래된 내역은 화면에 아예 없었고, 첫 조회에 요청이 최대 6번 나갔다.
     */
+    let timer: ReturnType<typeof setTimeout> | undefined
+
     void chargeAdapter
-      .getPointTransactions(query, controller.signal)
+      .getPointTransactions(userId, query, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return
         setRows(value.items)
         setTotalPages(value.totalPages)
         setError(null)
+
+        /*
+          진행 중인 줄이 있는 흐름에서는 **잔액도 함께 움직인다** — 충전 확정은 잔액을 올리고,
+          인출 실패는 묶인 금액을 풀어 준다. 잔액 카드는 진입 시 한 번만 읽으므로 여기서
+          알려 주지 않으면 *내역은 완료, 잔액은 옛 숫자* 인 화면이 된다.
+        */
+        const pending = value.items.filter((row) => PENDING_STATUSES.includes(row.status)).length
+        if (autoRefreshRef.current) {
+          autoRefreshRef.current = false
+          onSettledRef.current?.()
+        }
+
+        // 결말이 안 난 줄이 없으면 멈춘다. 확정된 표를 계속 다시 읽을 이유가 없다.
+        if (pending === 0) {
+          pollUntilRef.current = null
+          return
+        }
+
+        pollUntilRef.current ??= Date.now() + POLL_TIMEOUT_MS
+        if (Date.now() >= pollUntilRef.current) return
+
+        timer = setTimeout(() => {
+          autoRefreshRef.current = true
+          setRefreshCount((count) => count + 1)
+        }, POLL_INTERVAL_MS)
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
+        // 오류에서는 자동 갱신을 멈춘다. 실패하는 요청을 3초마다 반복하지 않는다 —
+        // 다시 보려면 아래 `다시 시도` 를 누른다.
+        pollUntilRef.current = null
         setError(toErrorView(cause, '내역을 불러오지 못했습니다.'))
       })
 
-    return () => controller.abort()
-  }, [pageNumber, pageSize, direction, isMileage, asset, status, appliedKeyword, retryCount])
+    return () => {
+      controller.abort()
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [
+    userId,
+    pageNumber,
+    pageSize,
+    direction,
+    isMileage,
+    asset,
+    status,
+    appliedKeyword,
+    retryCount,
+    refreshCount,
+  ])
 
   // 조건이 바뀌면 1쪽부터 다시 본다. 3쪽을 보다 조건을 좁히면 빈 쪽에 남는다.
   // 개수 변경도 같다 — 5개씩 3쪽을 보다 20개씩으로 바꾸면 3쪽이 비어 있다.

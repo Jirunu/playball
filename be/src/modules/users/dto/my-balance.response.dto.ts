@@ -7,7 +7,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 
 /**
- * `GET /api/v1/me/balance` 응답.
+ * `GET /api/v1/users/{userId}/balance` 응답.
  *
  * ## 왜 잔액이 열 개인가 — 두 개면 안 되는 이유
  *
@@ -25,14 +25,14 @@ import { ApiProperty } from '@nestjs/swagger';
  * 🔴 **`*Reserved` 는 더하는 값이 아니라 빼는 값이다.** Soft 1000 중 300 을 예약하면
  * 총액은 여전히 1000 이다. 1300 이 아니다.
  *
- * ## 왜 `GET /me` 에 얹지 않고 주소를 따로 두는가 — **폴링**
+ * ## 왜 `GET /users/{userId}` 에 얹지 않고 주소를 따로 두는가 — **폴링**
  *
- * 충전 확정을 기다리는 동안 화면은 잔액을 주기적으로 다시 읽는다. 그런데 `GET /me` 는
+ * 충전 확정을 기다리는 동안 화면은 잔액을 주기적으로 다시 읽는다. 그런데 `GET /users/{userId}` 는
  * 이메일·전화번호·주소를 함께 돌려주므로, **개인정보를 몇 초마다 다시 실어 보내게 된다.**
  * 잔액은 이제 필드가 열 개짜리 독립된 자원이라 자기 주소를 갖는 것이 맞다.
- * `GET /me/bets` · `GET /me/claims` · `GET /me/entries` 가 이미 그 모양이다.
+ * `GET /users/{userId}/bets` · `GET /users/{userId}/claims` · `GET /users/{userId}/entries` 가 이미 그 모양이다.
  *
- * ⚠️ **정본은 하나다.** `GET /me` 의 `pointBalance` 와 이 응답의 값은 **같은 서비스
+ * ⚠️ **정본은 하나다.** `GET /users/{userId}` 의 `pointBalance` 와 이 응답의 값은 **같은 서비스
  * 계산**에서 나온다. 두 곳이 각자 계산하면 갈라진다.
  *
  * ## 금액은 전부 문자열이다
@@ -43,7 +43,7 @@ import { ApiProperty } from '@nestjs/swagger';
 export class MyBalanceResponseDto {
   @ApiProperty({
     description:
-      '가용 베팅액. **`availableForBet` 과 같은 값이다** — `GET /me` 와 베팅 접수 응답이 ' +
+      '가용 베팅액. **`availableForBet` 과 같은 값이다** — `GET /users/{userId}` 와 베팅 접수 응답이 ' +
       '쓰는 기존 필드명을 유지해 프론트 호환을 지킨다. 새 화면은 `availableForBet` 을 쓴다.',
     example: '1700',
   })

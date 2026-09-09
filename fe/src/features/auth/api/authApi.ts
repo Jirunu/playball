@@ -13,9 +13,10 @@ import {
 
 // 경로는 백엔드 확정 대기.
 // 컨벤션이 동사 URL 을 금지하는데 인증은 본질적으로 행위라 예외 규칙이 아직 없다.
-// 확정되면 이 두 상수만 고치면 된다.
+// 확정되면 이 상수만 고치면 된다.
 const AUTH = '/api/v1/auth'
-const ME = '/api/v1/me'
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (S15P21A503-415). */
+const usersBase = (userId: string) => `/api/v1/users/${encodeURIComponent(userId)}`
 
 /* ── 응답 검증 ── */
 // 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
@@ -63,12 +64,24 @@ export function parseMyProfile(value: unknown): MyProfile {
     throw new TypeError('내 정보 응답 형식이 올바르지 않습니다.')
   }
 
+  /*
+    🔴 **`withdrawableBalance` 는 아직 서버가 주지 않는다** (S15P21A503-418, 요청 문서
+    `fe/docs/api/user-withdrawable-balance.md`). 없으면 `pointBalance` 로 채운다.
+
+    필수로 두면 실서버에 붙는 날 **내 정보와 인출 화면이 통째로 죽는다** — 모르는 모양이라고
+    파서가 던지기 때문이다. 반대로 폴백을 두면 서버가 주기 전까지는 지금과 같은 값으로
+    검증한다. Soft 가 0 인 동안은 두 값이 같으므로 그 판정이 맞다.
+  */
+  const withdrawable =
+    typeof value.withdrawableBalance === 'string' ? value.withdrawableBalance : value.pointBalance
+
   return {
     ...user,
     address: value.address,
     email: value.email,
     phone: value.phone,
     pointBalance: value.pointBalance,
+    withdrawableBalance: withdrawable,
     mileageBalance: value.mileageBalance,
   }
 }
@@ -152,7 +165,7 @@ export async function getSession(signal?: AbortSignal): Promise<AuthUser | null>
   }
 }
 
-export async function getMyProfile(signal?: AbortSignal): Promise<MyProfile> {
-  const response = await apiRequest<unknown>(ME, { signal })
+export async function getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
+  const response = await apiRequest<unknown>(usersBase(userId), { signal })
   return parseMyProfile(response)
 }

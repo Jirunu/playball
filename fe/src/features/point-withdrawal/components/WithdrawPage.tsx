@@ -3,7 +3,13 @@ import { Link, useNavigate } from 'react-router'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
+import {
+  authAdapter,
+  ConnectedWalletCard,
+  useAuth,
+  useCurrentUserId,
+  useWalletBinding,
+} from '@/features/auth'
 import {
   canWithdrawAtAll,
   checkWithdrawAmount,
@@ -28,7 +34,7 @@ const AMOUNT_INPUT =
 type LoadState =
   | { kind: 'loading' }
   | { kind: 'error'; error: ErrorView; retryable: boolean }
-  | { kind: 'ready'; pointBalance: string }
+  | { kind: 'ready'; withdrawable: string }
 
 export default function WithdrawPage() {
   const { user } = useAuth()
@@ -41,17 +47,18 @@ export default function WithdrawPage() {
 }
 
 function WithdrawContent({ boundAddress }: { boundAddress: string }) {
+  const userId = useCurrentUserId()
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
 
   useEffect(() => {
     const controller = new AbortController()
 
-    // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /me 다
+    // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /users/{userId} 다
     // (베팅 화면도 같은 이유로 프로필을 함께 읽는다).
-    void authAdapter.getMyProfile(controller.signal).then(
+    void authAdapter.getMyProfile(userId, controller.signal).then(
       (profile) => {
         if (!controller.signal.aborted) {
-          setState({ kind: 'ready', pointBalance: profile.pointBalance })
+          setState({ kind: 'ready', withdrawable: profile.withdrawableBalance })
         }
       },
       (cause: unknown) => {
@@ -65,7 +72,7 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
     )
 
     return () => controller.abort()
-  }, [])
+  }, [userId])
 
   return (
     // 읽는 글 폭(720)이 아니라 콘텐츠 폭(1200)이다 — 카드 두 장을 나란히 놓는다.
@@ -106,9 +113,9 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
       {state.kind === 'ready' ? (
         <div className="grid gap-6 md:grid-cols-3">
           <div className={`${CARD} md:col-span-2`}>
-            <AvailableBalance pointBalance={state.pointBalance} />
-            {canWithdrawAtAll(state.pointBalance) ? (
-              <WithdrawForm available={state.pointBalance} boundAddress={boundAddress} />
+            <AvailableBalance withdrawable={state.withdrawable} />
+            {canWithdrawAtAll(state.withdrawable) ? (
+              <WithdrawForm available={state.withdrawable} boundAddress={boundAddress} />
             ) : (
               <NotEnoughBalance />
             )}
@@ -132,20 +139,26 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
 /**
  * 인출 가능액.
  *
- * `GET /me` 의 `pointBalance` 를 그대로 쓴다. 온체인 반영을 기다리는 베팅은 **접수 시점에
- * 이미 이 값에서 빠져 있다**(`be/src/modules/bets/bets.service.ts` 의 조건부 차감).
- * 프론트가 미반영 베팅을 따로 조회해 빼면 같은 금액을 두 번 빼게 된다.
+ * 🔴 **`pointBalance` 가 아니라 `withdrawableBalance` 를 쓴다** (S15P21A503-418).
+ *
+ * 둘 다 `GET /users/{userId}` 가 주는 값이다(S15P21A503-415). `pointBalance` 는 가용
+ * **베팅**액이고, 서버가 인출을 판정하는 것은 가용 **인출**액(`hardBalance − hardReserved`)
+ * 이다 — 체인에 실재하는 토큰만 소각할 수 있어 Soft 를 쓸 수 없다. 베팅액으로 검증하면
+ * **화면에는 충분해 보이는데 서버가 422 로 거절**한다.
+ *
+ * 진행 중인 베팅·인출로 묶인 금액은 **이 값에서 이미 빠져 있다**(`hardReserved`).
+ * 프론트가 따로 조회해 빼면 같은 금액을 두 번 뺀다.
  */
-function AvailableBalance({ pointBalance }: { pointBalance: string }) {
+function AvailableBalance({ withdrawable }: { withdrawable: string }) {
   return (
     <div>
       <p className="text-body-sm text-n-400">인출 가능액</p>
       <p className="mt-1">
-        <span className="text-h2 tabular-nums">{formatPoint(pointBalance)}</span>{' '}
+        <span className="text-h2 tabular-nums">{formatPoint(withdrawable)}</span>{' '}
         <span className="text-body">P</span>
       </p>
       <p className="mt-1 text-body-sm text-n-400">
-        베팅에 걸어 둔 포인트는 이 금액에서 이미 빠져 있습니다.
+        베팅에 걸어 둔 포인트와 처리 중인 인출은 이 금액에서 이미 빠져 있습니다.
       </p>
     </div>
   )

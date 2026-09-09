@@ -21,9 +21,10 @@ export class HttpChargeAdapter implements ChargeAdapter {
   }
 
   getPointTransactions(
+    userId: string,
     query: PointTransactionsQuery,
     signal?: AbortSignal,
   ): Promise<PointTransactionsPage> {
-    return fetchPointTransactions(query, signal)
+    return fetchPointTransactions(userId, query, signal)
   }
 }

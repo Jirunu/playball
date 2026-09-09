@@ -13,9 +13,12 @@ const LATENCY_MS = 200
  *
  * **같은 매퍼를 거친다** (코드 규칙 3). 목업이 파서를 우회하면 연동 시점에 검증되지 않은
  * 모양으로 붙는다.
+ *
+ * **`userId` 를 받지만 쓰지 않는다.** 포트가 요구해서 받을 뿐, 목업 데이터에는 계정 구분이
+ * 없어 거를 대상이 없다 (S15P21A503-415).
  */
 export class MockMileageAdapter implements MileageAdapter {
-  async getGrants(query: MileageGrantsQuery): Promise<MileageGrantsPage> {
+  async getGrants(_userId: string, query: MileageGrantsQuery): Promise<MileageGrantsPage> {
     await new Promise((resolve) => setTimeout(resolve, LATENCY_MS))
 
     const all = readMockMileageGrants()

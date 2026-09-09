@@ -638,7 +638,7 @@ describe('포인트 충전 (e2e)', () => {
       const after = await get(token, id).expect(200);
       expect(asSuccess(after).data.status).toBe('COMPLETED');
 
-      // 잔액은 이 응답이 아니라 `GET /me/balance` 가 말한다. 두 곳이 말하면 어긋난다.
+      // 잔액은 이 응답이 아니라 `GET /users/{userId}/balance` 가 말한다. 두 곳이 말하면 어긋난다.
       expect(asSuccess(after).data.pointBalance).toBeUndefined();
       expect(await balanceOf()).toBe(AMOUNT);
     });

@@ -155,6 +155,23 @@ async function main(): Promise<void> {
     );
   }
 
+  // ── 환경변수를 프로바이더보다 먼저 본다 ────────────────────
+  // 비어 있으면 hardhat 이 `HH117: Empty string` 스택 트레이스를 뱉는데, **무엇을 하라는
+  // 말이 없다.** `be/prisma/db-sync.mts` 가 DB 포트를 먼저 찔러 보는 것과 같은 이유로
+  // 여기서 한 줄을 위해 먼저 확인한다.
+  const missing = (
+    ['AMOY_RPC_URL', 'AMOY_PRIVATE_KEY', 'AMOY_RELAYER_PRIVATE_KEY'] as const
+  ).filter((key) => !process.env[key]);
+
+  if (missing.length > 0) {
+    throw new Error(
+      `[deploy-amoy] contracts/.env 에 값이 없습니다: ${missing.join(', ')}\n` +
+        '            처음이라면:  Copy-Item contracts\\.env.example contracts\\.env\n' +
+        '            채울 값과 주의사항은 그 예시 파일에 적혀 있습니다.\n' +
+        '            테스트 코인: https://faucet.quicknode.com/polygon/amoy (두 계정 모두)',
+    );
+  }
+
   const { chainId } = await ethers.provider.getNetwork();
   const chainIdNumber = Number(chainId);
 
@@ -162,14 +179,30 @@ async function main(): Promise<void> {
     `[deploy-amoy] network=${network.name} chainId=${chainIdNumber}`,
   );
 
-  // 테스트넷 배포 편의를 위해 단일 계정을 admin과 relayer 겸용으로 사용할 수 있도록 한다.
+  // 🔴 **관리자와 릴레이어는 서로 다른 계정이어야 한다** (S15P21A503-366).
+  //
+  // 편의로 한 계정을 겸하게 두면 배포는 성공하지만 **백엔드가 뜨지 않는다** —
+  // `env.schema.ts` 가 두 키가 달라야 한다고 검증한다. 그 검증이 있는 이유는 논스 경합이다:
+  // `AdminTxPort`(민팅·정산)와 `RelayerTxPort`(배치 베팅)가 서로를 모른 채 각자 보내므로,
+  // 같은 계정이면 둘이 같은 논스를 집어 한쪽이 `NONCE_CONFLICT` 로 떨어진다.
+  //
+  // 그래서 여기서 막는다. 쓸 수 없는 배포를 성공으로 보고하는 것보다 낫다.
   const signers = await ethers.getSigners();
-  const admin = signers[0];
-  const relayer = signers.length > 1 ? signers[1] : signers[0];
-  
-  if (admin === undefined) {
+  const [admin, relayer] = signers;
+
+  if (admin === undefined || relayer === undefined) {
     throw new Error(
-      '[deploy-amoy] 배포 계정이 없습니다. AMOY_PRIVATE_KEY 환경변수를 확인하세요.',
+      '[deploy-amoy] 배포 계정이 둘 필요합니다 (관리자·릴레이어).\n' +
+        `            지금 ${signers.length} 개입니다. contracts/.env 의\n` +
+        '            AMOY_PRIVATE_KEY 와 AMOY_RELAYER_PRIVATE_KEY 를 모두 채우세요.\n' +
+        '            둘 다 faucet 으로 POL 을 받아 두어야 합니다.',
+    );
+  }
+
+  if (admin.address.toLowerCase() === relayer.address.toLowerCase()) {
+    throw new Error(
+      '[deploy-amoy] 관리자와 릴레이어가 같은 계정입니다.\n' +
+        '            서로 다른 지갑을 쓰세요 — 백엔드가 같은 키를 거부합니다.',
     );
   }
 
@@ -298,16 +331,12 @@ async function main(): Promise<void> {
   console.log(`[deploy-amoy]   CHAIN_ID=${chainIdNumber}`);
   console.log(`[deploy-amoy]   CHAIN_POINT_TOKEN_ADDRESS=${token.address}`);
   console.log(`[deploy-amoy]   CHAIN_MARKET_ADDRESS=${market.address}`);
+  console.log(`[deploy-amoy]   CHAIN_ADMIN_PRIVATE_KEY    ← ${admin.address} 의 키`);
+  console.log(
+    `[deploy-amoy]   CHAIN_RELAYER_PRIVATE_KEY  ← ${relayer.address} 의 키`,
+  );
   console.log('');
-  
-  if (admin.address === relayer.address) {
-    console.log('[deploy-amoy] 단일 계정(admin과 relayer 겸용)으로 배포되었습니다.');
-    console.log(`[deploy-amoy]   CHAIN_ADMIN_PRIVATE_KEY    ← ${admin.address}`);
-    console.log(`[deploy-amoy]   CHAIN_RELAYER_PRIVATE_KEY  ← ${admin.address}`);
-  } else {
-    console.log(`[deploy-amoy]   CHAIN_ADMIN_PRIVATE_KEY    ← ${admin.address}`);
-    console.log(`[deploy-amoy]   CHAIN_RELAYER_PRIVATE_KEY  ← ${relayer.address}`);
-  }
+  console.log('[deploy-amoy] ⚠️  두 키를 바꿔 넣으면 권한이 어긋난다 — 주소로 대조하세요.');
 
   // ── 연결된 권한을 눈에 보이게 남긴다 ───────────────────────
   console.log('');

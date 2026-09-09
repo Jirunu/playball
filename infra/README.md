@@ -18,8 +18,10 @@ backend ── pred-block-backend-ai-network ── ai:8000
    └── pred-block-backend-scraper-network ── kbo-scraper:8020
 ```
 
-EC2에서 최초 한 번 두 external network를 생성합니다. 이것은 공인 포트나 방화벽을 여는
-작업이 아니라 같은 Docker 호스트 안에 전용 bridge network를 만드는 작업입니다.
+`infra/deploy/deploy-compose.sh`가 실행 시 없는 network를 멱등하게 생성하므로 CD를 거치는
+경우에는 별도 준비가 필요하지 않습니다. 배포 스크립트를 거치지 않고 직접 `docker compose up`을
+실행할 때만 아래로 먼저 만듭니다. 공인 포트나 방화벽을 여는 작업이 아니라 같은 Docker 호스트
+안에 전용 bridge network를 만드는 작업입니다.
 
 ```bash
 docker network inspect pred-block-backend-ai-network >/dev/null 2>&1 || \

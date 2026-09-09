@@ -8,7 +8,7 @@ import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared';
  *
  * 선지급(S15P21A503-356)이 들어온 뒤로 **결제 검증 직후 Soft 가 늘어난다.** 그래도 이
  * 응답에 잔액을 싣지 않는 이유는 바뀌지 않았다 — **정본이 둘이 되면 갈라진다.** 잔액을
- * 말하는 곳은 `GET /api/v1/me/balance` 하나이고, 그쪽이 Soft·Hard·예약·가용액을 나누어
+ * 말하는 곳은 `GET /api/v1/users/{userId}/balance` 하나이고, 그쪽이 Soft·Hard·예약·가용액을 나누어
  * 말한다.
  *
  * 늘어난 것이 **Soft** 라는 점이 중요하다. 베팅 접수·예약에는 쓸 수 있지만 인출·온체인

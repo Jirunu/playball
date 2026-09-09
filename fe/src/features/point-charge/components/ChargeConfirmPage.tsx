@@ -4,7 +4,13 @@ import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@
 
 import { ApiError } from '@/app/api/client'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, useAuth, useWalletBinding, type WalletBindingState } from '@/features/auth'
+import {
+  authAdapter,
+  useAuth,
+  useCurrentUserId,
+  useWalletBinding,
+  type WalletBindingState,
+} from '@/features/auth'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { checkAmount, formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import type { ChargeResult } from '@/features/point-charge/model/types'
@@ -377,6 +383,7 @@ const POLL_INTERVAL_MS = 3000
 const POLL_TIMEOUT_MS = 60_000
 
 function ChargeResultView({ result: initial }: { result: ChargeResult }) {
+  const userId = useCurrentUserId()
   const [result, setResult] = useState(initial)
   const [isDelayed, setIsDelayed] = useState(false)
   const [balance, setBalance] = useState<string | null>(null)
@@ -434,7 +441,7 @@ function ChargeResultView({ result: initial }: { result: ChargeResult }) {
 
     const controller = new AbortController()
     void authAdapter
-      .getMyProfile(controller.signal)
+      .getMyProfile(userId, controller.signal)
       .then((profile) => {
         if (controller.signal.aborted) return
         setBalance(profile.pointBalance)
@@ -444,7 +451,7 @@ function ChargeResultView({ result: initial }: { result: ChargeResult }) {
       })
 
     return () => controller.abort()
-  }, [result.status])
+  }, [userId, result.status])
 
   const failed = result.status === FAILED
   const completed = result.status === COMPLETED

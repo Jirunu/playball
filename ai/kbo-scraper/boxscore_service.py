@@ -37,7 +37,7 @@ _PLAYER_NAME_RE = re.compile(r"^[가-힣]+")
 _INNING_RE = re.compile(r"(\d+)회")
 _ENTRY_SPLIT_RE = re.compile(r"(?<=\))\s+")
 
-_ENV = {**dotenv_values(Path(__file__).resolve().parent.parent / ".env"), **os.environ}
+_ENV = {**os.environ, **dotenv_values(Path(__file__).resolve().parent.parent / ".env")}
 
 _SYSTEM_PROMPT = """당신은 KBO(한국 프로야구) 경기 결과를 사후에 복기해주는 도우미입니다.
 

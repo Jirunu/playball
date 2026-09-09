@@ -4,7 +4,13 @@ import { Link, useParams } from 'react-router'
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
+import {
+  authAdapter,
+  ConnectedWalletCard,
+  useAuth,
+  useCurrentUserId,
+  useWalletBinding,
+} from '@/features/auth'
 import { claimsAdapter } from '@/features/claims/adapters/claimsAdapter'
 import { formatPoint } from '@/features/claims/lib/formatPoint'
 import { toSubmitRequest } from '@/features/claims/lib/toSubmitRequest'
@@ -109,6 +115,7 @@ export default function ClaimPage() {
 }
 
 function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: string }) {
+  const userId = useCurrentUserId()
   const { binding } = useWalletBinding(boundAddress)
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
   const [submit, setSubmit] = useState<Submit>({ kind: 'idle' })
@@ -132,7 +139,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
 
   const load = useCallback(
     (signal?: AbortSignal) =>
-      claimsAdapter.getClaim(eventId, signal).then(
+      claimsAdapter.getClaim(userId, eventId, signal).then(
         (value) => {
           if (signal?.aborted === true) return
           setState({ kind: 'ready', claim: value })
@@ -142,7 +149,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
           setState({ kind: 'error', error: toErrorView(cause, '수령 정보를 불러오지 못했습니다.') })
         },
       ),
-    [eventId],
+    [userId, eventId],
   )
 
   useEffect(() => {
@@ -170,7 +177,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
       }
 
       void claimsAdapter
-        .getClaim(eventId, controller.signal)
+        .getClaim(userId, eventId, controller.signal)
         .then((value) => {
           if (controller.signal.aborted) return
           setState({ kind: 'ready', claim: value })
@@ -194,20 +201,20 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [eventId, isClaiming, isDelayed])
+  }, [userId, eventId, isClaiming, isDelayed])
 
   /**
    * 확정된 뒤에 잔액을 다시 읽는다.
    *
-   * 수령 응답에 잔액이 없는 것은 의도다 — 정본은 `GET /me` 하나이고, 두 곳이 잔액을 말하면
-   * 인덱서가 표시와 잔액을 한 트랜잭션으로 바꾸는 사이에 어긋난 값이 나간다.
+   * 수령 응답에 잔액이 없는 것은 의도다 — 정본은 `GET /users/{userId}` 하나이고, 두 곳이
+   * 잔액을 말하면 인덱서가 표시와 잔액을 한 트랜잭션으로 바꾸는 사이에 어긋난 값이 나간다.
    */
   useEffect(() => {
     if (claim?.claimStatus !== 'CLAIMED') return
 
     const controller = new AbortController()
     void authAdapter
-      .getMyProfile(controller.signal)
+      .getMyProfile(userId, controller.signal)
       .then((profile) => {
         if (controller.signal.aborted) return
         setBalance(profile.pointBalance)
@@ -217,7 +224,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
       })
 
     return () => controller.abort()
-  }, [claim?.claimStatus])
+  }, [userId, claim?.claimStatus])
 
   const walletReady = binding?.kind === 'MATCHED' || canSkipSigning
   const isBusy =

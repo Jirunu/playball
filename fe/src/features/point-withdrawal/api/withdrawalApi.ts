@@ -13,7 +13,8 @@ import type {
 
 const WITHDRAWALS = '/api/v1/point-transactions/withdrawals'
 const WITHDRAWAL_INTENTS = `${WITHDRAWALS}/intents`
-const MY_WITHDRAWALS = '/api/v1/me/withdrawals'
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (S15P21A503-415). */
+const usersBase = (userId: string) => `/api/v1/users/${encodeURIComponent(userId)}`
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -169,10 +170,14 @@ export async function submitWithdrawal(request: WithdrawSubmitRequest): Promise<
  * 조회라서 `AbortSignal` 을 받는다. 남의 건·없는 건은 서버가 똑같이 404 를 준다.
  */
 export async function fetchWithdrawal(
+  userId: string,
   id: string,
   signal?: AbortSignal,
 ): Promise<WithdrawalReceipt> {
-  const data = await apiRequest<unknown>(`${MY_WITHDRAWALS}/${encodeURIComponent(id)}`, { signal })
+  const data = await apiRequest<unknown>(
+    `${usersBase(userId)}/withdrawals/${encodeURIComponent(id)}`,
+    { signal },
+  )
   return parseWithdrawalReceipt(data)
 }
 
@@ -205,10 +210,13 @@ export function parseMyWithdrawalsPage(value: unknown): MyWithdrawalsPage {
 
 /** 내 인출 내역. 신청 최신순이다. 조회라서 `AbortSignal` 을 받는다. */
 export async function fetchMyWithdrawals(
+  userId: string,
   query: MyWithdrawalsQuery,
   signal?: AbortSignal,
 ): Promise<MyWithdrawalsPage> {
   const params = new URLSearchParams({ page: String(query.page), size: String(query.size) })
-  const data = await apiRequest<unknown>(`${MY_WITHDRAWALS}?${params.toString()}`, { signal })
+  const data = await apiRequest<unknown>(`${usersBase(userId)}/withdrawals?${params.toString()}`, {
+    signal,
+  })
   return parseMyWithdrawalsPage(data)
 }

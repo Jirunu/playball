@@ -92,8 +92,8 @@ export class WithdrawalsController {
       '체인 잔액과 표시 잔액이 갈라진다.\n\n' +
       '**인출 완료를 뜻하지 않는다.** 응답 시점에 채굴은 끝나지 않았다. 원장 줄이 `COMPLETED` 로 ' +
       '바뀌는 것은 인덱서가 온체인 `Withdrawn` 로그를 받은 뒤다.\n\n' +
-      '**화면이 할 일**: 응답의 `id` 로 `GET /api/v1/me/withdrawals/{id}` 를 3초 간격으로 물어 ' +
-      '`COMPLETED` 로 바뀌기를 기다리고(60초 상한), 바뀌면 폴링을 멈추고 `GET /api/v1/me` 로 ' +
+      '**화면이 할 일**: 응답의 `id` 로 `GET /api/v1/users/{userId}/withdrawals/{id}` 를 3초 간격으로 물어 ' +
+      '`COMPLETED` 로 바뀌기를 기다리고(60초 상한), 바뀌면 폴링을 멈추고 `GET /api/v1/users/{userId}` 로 ' +
       '잔액을 다시 읽는다. **상한에 닿아도 실패로 단정하지 않는다** — "처리 지연" 으로 안내한다.',
   })
   @ApiEnvelope(CreateWithdrawalResponseDto, {
