@@ -9,6 +9,7 @@ export { toCreateRaffleEventRequest } from './api/adminRaffleEventsApi'
 export { default as RaffleListPage } from './components/RaffleListPage'
 export { default as RaffleDetailPage } from './components/RaffleDetailPage'
 export { default as AdminRaffleCreate } from './components/AdminRaffleCreate'
+export { default as AdminRaffleList } from './components/AdminRaffleList'
 export { RAFFLE_EVENT_STATUSES } from './model/types'
 export type {
   CreateRaffleEntryRequest,

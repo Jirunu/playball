@@ -19,7 +19,12 @@ import { MyBetsPage, PlaceBetPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
-import { AdminRaffleCreate, RaffleDetailPage, RaffleListPage } from '@/features/raffle-events'
+import {
+  AdminRaffleCreate,
+  AdminRaffleList,
+  RaffleDetailPage,
+  RaffleListPage,
+} from '@/features/raffle-events'
 
 export default function AppRoutes() {
   return (
@@ -120,8 +125,7 @@ export default function AppRoutes() {
         <Route path={ROUTE_PATHS.adminEvents} element={<AdminEventList />} />
         <Route path={ROUTE_PATHS.adminEventCreate} element={<AdminEventCreate />} />
         <Route path={ROUTE_PATHS.adminEventsPending} element={<AdminPendingEventList />} />
-        {/* 응모 관리 목록은 S15P21A503-383 이 만든다. */}
-        <Route path={ROUTE_PATHS.adminRaffles} element={<ComingSoon title="응모 이벤트 관리" />} />
+        <Route path={ROUTE_PATHS.adminRaffles} element={<AdminRaffleList />} />
         <Route path={ROUTE_PATHS.adminRaffleCreate} element={<AdminRaffleCreate />} />
       </Route>
       {/* 없는 경로는 빈 화면이 아니라 404 로 알린다. */}
