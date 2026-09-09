@@ -94,6 +94,9 @@ const CLAIM_SELECT = {
       options: { select: { optionIndex: true, label: true } },
     },
   },
+  // 실제 적립 기록 (S15P21A503-407). 선택적 1:1 이라 없으면 `null` 이 온다 —
+  // 행마다 질의를 더 내지 않도록 이 select 에 함께 싣는다.
+  mileageGrant: { select: { amount: true } },
 } as const;
 
 /**
@@ -502,6 +505,7 @@ function toClaimItem(row: {
     settledAt: Date | null;
     options: { optionIndex: number; label: string }[];
   };
+  mileageGrant: { amount: bigint } | null;
 }): MyClaimItemDto {
   const option = row.event.options.find(
     (candidate) => candidate.optionIndex === row.optionIndex,
@@ -521,6 +525,9 @@ function toClaimItem(row: {
     winningOptionIndex: row.event.winningOptionIndex,
     settledAt: row.event.settledAt?.toISOString() ?? null,
     payoutAmount: row.payoutAmount?.toString() ?? null,
+    // 기록된 금액을 그대로 옮긴다 (S15P21A503-407). 적중 여부·수령액으로 적립을 추측하지
+    // 않는다 — 적립기는 적중자 0명 분기에서도 기록을 만든다.
+    mileageAmount: row.mileageGrant?.amount.toString() ?? null,
     // 체결되지 않은 건은 수령 판정을 하지 않는다 (S15P21A503-205). `resolveClaimStatus` 는
     // `payoutAmount === null` 을 "정산 전" 으로 읽는데, 거절된 건에는 정산될 것이 없다.
     claimStatus: row.status === CONFIRMED ? resolveClaimStatus(row) : null,

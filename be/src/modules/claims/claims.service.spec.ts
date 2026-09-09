@@ -494,6 +494,8 @@ describe('ClaimsService (S15P21A503-196)', () => {
           { optionIndex: 1, label: 'LG 트윈스' },
         ],
       },
+      // 적립 기록 없음이 기본이다 (S15P21A503-407). 있는 경우는 각 테스트가 덮어쓴다.
+      mileageGrant: null as { amount: bigint } | null,
     };
 
     it('상태를 계산해 내려주고 라벨을 붙인다', async () => {
@@ -597,6 +599,88 @@ describe('ClaimsService (S15P21A503-196)', () => {
 
       expect(item.claimStatus).toBe('CLAIMED');
       expect(item.claimedAt).toBe('2026-09-05T12:05:00.000Z');
+    });
+
+    /**
+     * 실제 적립 마일리지 (S15P21A503-407).
+     *
+     * 판정 기준은 **적립 기록의 존재 여부 하나뿐**이다. 적중 여부·수령액으로 추측하지
+     * 않는다 — 적립기(`indexer/handlers/mileage.ts`)는 적중자 0명 분기에서도 기록을
+     * 만들기 때문에, `isHit === false` 를 미적립으로 읽으면 실제로 쌓인 금액이 화면에서
+     * 사라진다.
+     */
+    describe('mileageAmount', () => {
+      it('기록이 있으면 그 금액을 그대로 준다 — 재계산하지 않는다', async () => {
+        const { prisma, betFindMany, betCount } = makePrisma();
+        // 베팅액 1000 의 10% 인 100 이 **아닌** 값을 넣는다. 서버가 다시 계산하면 여기서
+        // 갈린다.
+        betFindMany.mockResolvedValue([
+          { ...row, mileageGrant: { amount: 777n } },
+        ]);
+        betCount.mockResolvedValue(1);
+        const service = makeService(prisma, new FakeRelayer());
+
+        const page = await service.listMyClaims(user, {});
+
+        expect(page.items[0]?.mileageAmount).toBe('777');
+      });
+
+      it('기록이 없으면 null 이다', async () => {
+        const { prisma, betFindMany, betCount } = makePrisma();
+        betFindMany.mockResolvedValue([row]);
+        betCount.mockResolvedValue(1);
+        const service = makeService(prisma, new FakeRelayer());
+
+        const page = await service.listMyClaims(user, {});
+
+        expect(page.items[0]?.mileageAmount).toBeNull();
+      });
+
+      it('미적중이어도 기록이 있으면 금액을 준다', async () => {
+        const { prisma, betFindUnique } = makePrisma();
+        betFindUnique.mockResolvedValue({
+          ...row,
+          payoutAmount: 0n,
+          event: { ...row.event, winningOptionIndex: 1 },
+          mileageGrant: { amount: 100n },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyClaim(user, '12');
+
+        // 수령할 것이 없고 적중도 아니지만, 적립은 실제로 있었다.
+        expect(item).toMatchObject({
+          claimStatus: 'NOTHING_TO_CLAIM',
+          isHit: false,
+          mileageAmount: '100',
+        });
+      });
+
+      it('안전 정수 범위 밖의 값도 문자열로 보존한다', async () => {
+        const { prisma, betFindUnique } = makePrisma();
+        betFindUnique.mockResolvedValue({
+          ...row,
+          mileageGrant: { amount: 9007199254740993n },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyClaim(user, '12');
+
+        expect(item.mileageAmount).toBe('9007199254740993');
+      });
+
+      it('금액 0 인 기록은 "0" 이다 — 기록 부재와 구분한다', async () => {
+        const { prisma, betFindUnique } = makePrisma();
+        betFindUnique.mockResolvedValue({
+          ...row,
+          mileageGrant: { amount: 0n },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyClaim(user, '12');
+
+        expect(item.mileageAmount).toBe('0');
+      });
     });
 
     it('참여하지 않은 경기 단건은 404 다', async () => {
