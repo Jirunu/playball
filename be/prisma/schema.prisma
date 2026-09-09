@@ -448,13 +448,11 @@ model PointTransaction {
   txHash      String? @db.VarChar(66)
   logIndex    Int?
   blockNumber BigInt?
-  /**
-   * 최종 확정 판정 기준. `blockNumber` 만으로는 재조직을 못 본다 — 블록이 더 쌓였어도
-   * 그 블록들이 다른 갈래일 수 있어서, 확인 수와 해시 일치를 **함께** 봐야 한다.
-   *
-   * 기록만 여기서 하고 **판정은 358(FinalityPort)이 붙인다.** 지금은 아무도 읽지 않는다.
-   */
-  blockHash String? @db.VarChar(66)
+
+  // 🔴 **블록 해시 칸을 여기 두지 않는다** (S15P21A503-358). 최종 확정 판정에는 관측
+  // 당시의 해시가 필요하지만, 그 값은 이미 `chain_events` 에 있고 위 좌표 세 칸이 양쪽에서
+  // 같은 유니크 키다 — 조인으로 정확히 한 줄이 짚힌다. 같은 값을 복사해 두면 출처가 둘이
+  // 되어 어긋날 수 있고, 실제로 한동안 아무도 쓰지 않는 컬럼으로 남아 있었다.
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)

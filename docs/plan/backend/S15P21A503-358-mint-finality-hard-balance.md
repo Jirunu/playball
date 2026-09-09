@@ -296,6 +296,51 @@ Q1-A 의 2단계는 `confirmToHard(tx, userId, chargeId, amount)` 가 정책 §7
 
 ---
 
+## 8-B. 2단계 착수 시점의 사실관계 (2026-09-09) — **범위가 바뀌었다**
+
+355 가 병합되면서 상황이 계획과 달라졌다. **코드 변경은 이미 끝나 있고, 남은 것은 검증이다.**
+
+| 계획했던 것 | 실제 |
+|---|---|
+| `complete()` 의 `pointBalance += amount` 를 `confirmToHard(...)` 로 교체 | **이정태가 355 병합 과정에서 이미 교체했다** (`4129625 fix: [S15P21A503-355] develop 병합과 민팅 최종 확정 원장 연결`). 조건부 상태 전이 가드는 그대로 유지됐다 |
+| 355 의 `confirmToHard` 시그니처 확인 | 정책 §7-1 **그대로**다 — `(tx, userId, chargeId, amount)` |
+| 완료 기준 5 의 선행(360 릴레이어 조건) | **355 가 함께 넣었다** — `relayer.service.ts` 에 `reservedSoft: 0`, `bets.service.ts` 에 `reserveForBet`, `withdrawals.service.ts` 에 `reserveForWithdraw` |
+
+### 그래서 2단계에 남은 것은 하나다 — **확정 경로의 종단 검증**
+
+355 의 [`balance-ledger.integration-spec.ts`](../../../be/test/balance-ledger.integration-spec.ts) 는 §8-1 시나리오를 **원장 함수를 직접 불러** 검증한다(`confirmToHard(tx, …)`). 그것으로 원장은 증명되지만, **358 이 소유한 경로는 증명되지 않는다.**
+
+```text
+증명된 것 (355)      confirmToHard(tx, …) 직접 호출 → 예약이 Hard 로 전환된다
+증명 안 된 것 (358)  민팅 로그 → 인덱서 연결 → 확정 판정 → confirmToHard → 재배정
+                     ↑ 이 사슬 어디가 끊겨도 지금은 깨지는 스펙이 없다
+```
+
+[`mint-confirm.integration-spec.ts`](../../../be/test/mint-confirm.integration-spec.ts) 에 예약 관련 단언이 **0건**이다. 즉 *"**확정 판정을 통과했을 때만** 대기 베팅이 전송 가능해진다"* 가 **티켓 완료 기준 5 인데 테스트로 묶여 있지 않다.** 누가 판정 게이트를 우회해도 아무 스펙도 실패하지 않는다.
+
+### 할 일 — 파일 하나
+
+`be/test/mint-confirm.integration-spec.ts` 에 다음을 더한다. **서비스 코드는 건드리지 않는다.**
+
+| # | 단계 | 확인 방법 |
+|---|---|---|
+| 1 | 선지급(Soft) → 베팅 접수 → 민팅 로그 연결까지만 | 베팅의 `reservedSoft > 0` 유지 · 잔액 이동 없음 · `PAID` 유지 |
+| 2 | 확정 판정 `FINAL` 통과 | `reservedSoft = 0` · `reservedHard = amount` 로 전환 · `soft + hard` 총액 불변(I6) |
+| 3 | 판정이 `PENDING` · `UNKNOWN` · `REORGED` | **전환되지 않는다** — Hard 미확보 베팅은 전송 대상이 아니다 (완료 기준 5의 *"~만"*) |
+| 4 | 판정 틱 재실행 | 예약·잔액이 한 번만 움직인다 (완료 기준 4) |
+
+**릴레이어를 이 스펙에 끌어들이지 않는다.** 대기열 조회 조건(`reservedSoft: 0`)은 360·릴레이어 스펙의 소유이고, 여기서 그 쿼리를 복제하면 조건이 바뀔 때 두 곳이 갈라진다. 정책 §1-3(b) 가 *"`reservedSoft > 0` 인 베팅은 릴레이어가 절대 집지 않는다"* 로 못 박았으므로 **`reservedSoft` 값 자체가 계약**이다.
+
+### 하지 않을 것 (2단계)
+
+| | 왜 |
+|---|---|
+| `confirmToHard` · `rebalanceReservations` 구현 손대기 | 355 소유. 이미 병합됐고 동작한다 |
+| `bets.service.ts` · `relayer.service.ts` · `withdrawals.service.ts` | 355 가 이미 넣었다. 재구현하지 않는다 — 360·361 티켓의 남은 범위를 다시 정하는 것은 별도 판단이다 |
+| 355 가 넣은 릴레이어 조건의 재검증 | 그쪽 스펙의 몫 |
+
+---
+
 ## 8-A. 재검토에서 보강한 것 (구현 후)
 
 계획서를 다시 검토해 아래를 추가했다. 결과 문서 §7 에 근거가 있다.
