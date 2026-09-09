@@ -6,7 +6,7 @@ import {
 } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
-import { spendPoints } from '@/features/auth'
+import { earnPoints, spendPoints } from '@/features/auth'
 import type { WithdrawalAdapter } from '@/features/point-withdrawal/adapters/withdrawalAdapterPort'
 import {
   parseMyWithdrawalsPage,
@@ -90,6 +90,8 @@ type MockRow = {
   pollsLeft: number
   /** 최종 상태. `REQUESTED` 면 영원히 처리 중이다(폴링 상한 확인용). */
   settled: WithdrawalReceipt['status']
+  /** 실패로 확정돼 묶어 둔 금액을 이미 되돌렸는가. 두 번 돌려주지 않으려고 둔다. */
+  released?: boolean
   /** 접수 시각(ISO). 내역이 최신순으로 세우는 기준이다. */
   createdAt: string
 }
@@ -304,6 +306,24 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
     if (row.pollsLeft > 0) row.pollsLeft -= 1
     const isSettled = row.pollsLeft === 0
     const status = isSettled ? row.settled : 'REQUESTED'
+
+    /*
+      🔴 **실패로 확정되면 묶어 둔 금액을 되돌린다** (S15P21A503-391).
+
+      전에는 접수에서 `spendPoints` 로 깎기만 하고 여기서 되돌리지 않았다. 그래서 화면은
+      *"묶여 있던 포인트는 다시 쓸 수 있습니다"* 라고 하는데 잔액은 줄어든 채로 남았다 —
+      담당자가 눈으로 잡았다.
+
+      실서버는 `restore()` 가 `FAILED` 로 바꾸면서 같은 트랜잭션에서 예약을 해제한다
+      (`withdrawals.service.ts`). 목업도 같은 자리에서 같은 일을 한다.
+
+      `released` 로 한 번만 돌려준다. 확정된 뒤에도 폴링이 한 번 더 들어올 수 있고, 그때마다
+      돌려주면 없던 포인트가 생긴다.
+    */
+    if (isSettled && status === 'FAILED' && !row.released) {
+      row.released = true
+      earnPoints(BigInt(row.amount))
+    }
 
     return parseWithdrawalReceipt({
       id,

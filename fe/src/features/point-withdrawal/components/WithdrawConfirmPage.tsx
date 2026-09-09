@@ -235,7 +235,8 @@ function WithdrawConfirmForm({
         return
       }
 
-      // ③ 접수. 이 호출이 성공하면 포인트가 이미 차감돼 있다.
+      // ③ 접수. 이 호출이 성공하면 금액이 묶인다 — 차감이 아니라 **예약**이고, 실제로 잔액이
+      //    주는 것은 소각 확정 하나뿐이다 (S15P21A503-355·-391).
       setSubmit({ kind: 'requesting' })
       const receipt = await withdrawalAdapter.requestWithdrawal(
         toSubmitRequest(document, signature),
@@ -441,13 +442,19 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
   }, [isPending, isDelayed, receipt.id])
 
   /**
-   * 확정된 뒤에 잔액을 다시 읽는다.
+   * 결말이 정해진 뒤에 잔액을 다시 읽는다.
    *
-   * **접수 시점에 이미 차감돼 있지만** 정본은 `GET /me` 하나라 여기서 읽는다 — 응답에
-   * 잔액이 없는 것도 그 때문이다(두 곳이 말하면 어긋난 값이 나간다).
+   * 정본은 `GET /me` 하나라 여기서 읽는다 — 접수 응답에 잔액이 없는 것도 그 때문이다
+   * (두 곳이 잔액을 말하면 어긋난 값이 나간다).
+   *
+   * **실패도 읽는다** (S15P21A503-391). 전에는 완료만 읽어서, 실패 화면이 *"묶여 있던
+   * 포인트는 다시 쓸 수 있습니다"* 라고 말하면서 **정작 얼마가 됐는지는 안 보여줬다.**
+   * 되돌아온 것을 그 자리에서 확인시키는 편이 안심시킨다.
+   *
+   * 대기(`REQUESTED`)에는 읽지 않는다 — 아직 결말이 없어 보여줄 숫자가 흔들린다.
    */
   useEffect(() => {
-    if (receipt.status !== 'COMPLETED') return
+    if (receipt.status !== 'COMPLETED' && receipt.status !== 'FAILED') return
 
     const controller = new AbortController()
     void authAdapter
@@ -486,7 +493,8 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
           </div>
           {balance === null ? null : (
             <div className="border-b border-n-100 py-3">
-              <dt className="text-body-sm text-n-400">남은 포인트</dt>
+              {/* 실패에는 "남은" 이라고 쓰지 않는다 — 빠져나간 것이 없다. */}
+              <dt className="text-body-sm text-n-400">{failed ? '현재 포인트' : '남은 포인트'}</dt>
               <dd className="mt-1 tabular-nums">{formatPoint(balance)} P</dd>
             </div>
           )}
