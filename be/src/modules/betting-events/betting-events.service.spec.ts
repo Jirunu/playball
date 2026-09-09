@@ -90,6 +90,15 @@ class FakeAdminTx implements AdminTxPort {
     this.nextFailure = failure;
   }
 
+  // 충전 민팅은 이 서비스의 경로가 아니다 (S15P21A503-357 이 포트를 서명·전송으로 나눴다).
+  signMint(): Promise<never> {
+    throw new Error('이 스펙은 부르지 않는다');
+  }
+
+  broadcast(): Promise<never> {
+    throw new Error('이 스펙은 부르지 않는다');
+  }
+
   createEvent(params: CreateEventParams): Promise<SentTx> {
     const failure = this.nextFailure;
     this.nextFailure = null;

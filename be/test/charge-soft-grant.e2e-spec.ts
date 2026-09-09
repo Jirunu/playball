@@ -9,7 +9,7 @@ import type { Env } from '../src/common/config/env.schema';
 import { ERROR_CODES } from '../src/common/errors/codes';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { hashPassword } from '../src/modules/auth/password';
-import { PointTransactionsService } from '../src/modules/point-transactions/point-transactions.service';
+import { ChargeMintWorker } from '../src/modules/point-transactions/charge-mint.worker';
 
 /**
  * 검증 완료 충전의 포인트 선지급 (S15P21A503-356).
@@ -155,8 +155,14 @@ describe('충전 선지급 (e2e)', () => {
       });
   }
 
-  const settleMint = () =>
-    app.get(PointTransactionsService).whenMintSendsSettled();
+  /**
+   * 민팅 전송 처리기를 한 틱 돌린다 (S15P21A503-357).
+   *
+   * 충전 API 는 **체인을 부르지 않는다.** 전송은 워커가 폴링으로 집어 가고, 테스트 환경에서는
+   * 스케줄러가 뜨지 않으므로(NODE_ENV 가드) 스펙이 직접 한 틱을 돌려야 한다. 폴링을 켜고
+   * 기다리면 간헐 실패가 된다.
+   */
+  const settleMint = () => app.get(ChargeMintWorker).runOnce();
 
   function readBalance() {
     return request(app.getHttpServer())

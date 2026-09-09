@@ -10,6 +10,7 @@ import {
   type AdminTxPort,
   type CreateEventParams,
   type SentTx,
+  type SignedTx,
 } from '../admin-tx.port';
 
 /** 모의 어댑터 호출 기록 정보 */
@@ -17,7 +18,7 @@ type AdminCall =
   | { method: 'createEvent'; params: CreateEventParams }
   | { method: 'settle'; eventId: bigint; winningOption: number }
   | { method: 'cancel'; eventId: bigint }
-  | { method: 'mint'; to: string; amount: bigint };
+  | { method: 'signMint'; to: string; amount: bigint };
 
 /** 트랜잭션 해시가 부여된 기록된 관리자 호출 객체 */
 export type RecordedAdminCall = AdminCall & { txHash: string };
@@ -42,18 +43,53 @@ function stringify(value: unknown): string {
 export class MockAdminTxAdapter implements AdminTxPort {
   readonly calls: RecordedAdminCall[] = [];
 
+  /**
+   * 브로드캐스트된 서명 원본 바이트. **같은 값이 두 번 들어올 수 있다** —
+   * 재브로드캐스트가 정상 동작이라 그것을 스펙이 관찰해야 한다 (S15P21A503-357).
+   */
+  readonly broadcasts: string[] = [];
+
   private seq = 0;
   private nextFailure: AdminTxFailure | null = null;
+  private nextBroadcastFailure: AdminTxFailure | null = null;
+  /** 이미 채굴된 것으로 취급할 서명 원본 바이트 */
+  private readonly mined = new Set<string>();
 
   constructor(private readonly chainId: number = 31337) {}
 
   /**
-   * 다음 트랜잭션 전송 호출 1회에 대해 인위적인 실패를 발생시키도록 설정합니다.
+   * 다음 서명 호출 1회에 대해 인위적인 실패를 발생시키도록 설정합니다.
+   *
+   * ⚠️ **브로드캐스트가 아니라 서명이다.** 실제 어댑터에서 `REVERTED` ·
+   * `INSUFFICIENT_GAS_FUNDS` 는 `estimateGas` 단계에서 터지므로 서명 전에 드러난다.
+   * 브로드캐스트 실패는 {@link failNextBroadcast} 로 따로 건다 — 둘의 결말이 다르기
+   * 때문이다(서명 실패는 체인에 아무것도 안 갔지만, 브로드캐스트 실패는 갔는지 모른다).
    *
    * @param failure - 발생시킬 실패 유형
    */
   failNext(failure: AdminTxFailure): void {
     this.nextFailure = failure;
+  }
+
+  /**
+   * 다음 {@link broadcast} 호출 1회를 실패시킵니다 (S15P21A503-357).
+   *
+   * @param failure - 발생시킬 실패 유형
+   */
+  failNextBroadcast(failure: AdminTxFailure): void {
+    this.nextBroadcastFailure = failure;
+  }
+
+  /**
+   * 해당 서명본이 **이미 채굴된 것으로** 취급되게 합니다 (S15P21A503-357).
+   *
+   * 재브로드캐스트가 그 상황을 성공으로 흡수하는지 보려면 실제 어댑터의
+   * `isAlreadyBroadcast` 에 해당하는 경로가 목에도 있어야 한다.
+   *
+   * @param rawTx - 채굴된 것으로 볼 서명 원본 바이트
+   */
+  markMined(rawTx: string): void {
+    this.mined.add(rawTx);
   }
 
   /**
@@ -97,7 +133,13 @@ export class MockAdminTxAdapter implements AdminTxPort {
     return this.record({ method: 'cancel', eventId });
   }
 
-  mint(to: string, amount: bigint): Promise<SentTx> {
+  /**
+   * 민팅 서명을 모의 처리합니다. **브로드캐스트하지 않는다** (S15P21A503-357).
+   *
+   * 실제 어댑터처럼 **해시와 논스가 서명 시점에 확정**되고 `rawTx` 가 함께 나온다.
+   * 그래야 호출자가 *"보내기 전에 식별자를 저장한다"* 를 스펙으로 확인할 수 있다.
+   */
+  signMint(to: string, amount: bigint): Promise<SignedTx> {
     if (!ADDRESS.test(to)) {
       // 실제 체인은 ABI 인코딩에서 거절한다. 목이 받아주면 잘못된 주소로 초록불이 뜬다
       // (createEvent 의 metadataHash 검사와 같은 이유).
@@ -111,7 +153,32 @@ export class MockAdminTxAdapter implements AdminTxPort {
       return Promise.reject(new TypeError('to 는 영주소일 수 없습니다'));
     }
 
-    return this.record({ method: 'mint', to, amount });
+    return this.record({ method: 'signMint', to, amount }).then((sent) => ({
+      ...sent,
+      // 실제 서명본은 RLP 지만 목은 파싱되지 않는다. 필요한 성질은 두 개뿐이다 —
+      // **호출마다 다르고, 같은 서명에서는 같다.** 해시를 실으면 둘이 함께 만족된다.
+      rawTx: `0x02${sent.txHash.slice(2)}`,
+    }));
+  }
+
+  /**
+   * 브로드캐스트를 모의 처리합니다 (S15P21A503-357).
+   *
+   * {@link markMined} 로 표시된 서명본은 실제 노드의 `nonce too low` 에 해당하므로
+   * **성공으로 흡수**한다 — 실제 어댑터의 `isAlreadyBroadcast` 와 같은 결말이다.
+   * 흡수한 호출도 {@link broadcasts} 에 기록해 두어야 스펙이 *"다시 보내기는 했다"* 를
+   * 관찰할 수 있다.
+   */
+  broadcast(rawTx: string): Promise<void> {
+    this.broadcasts.push(rawTx);
+
+    if (this.mined.has(rawTx)) return Promise.resolve();
+
+    const failure = this.nextBroadcastFailure;
+    this.nextBroadcastFailure = null;
+    if (failure !== null) return Promise.reject(new AdminTxError(failure));
+
+    return Promise.resolve();
   }
 
   private record(call: AdminCall): Promise<SentTx> {

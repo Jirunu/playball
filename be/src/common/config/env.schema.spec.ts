@@ -257,17 +257,19 @@ describe('envSchema', () => {
     });
   });
 
-  describe('CHARGE_RECOVERY_POLL_MS', () => {
-    it('생략하면 60초다', () => {
+  // S15P21A503-357: 이 주기가 선지급과 민팅 전송 사이의 지연이다 — 전송이 요청 경로에서
+  // 워커로 옮겨졌으므로 첫 전송도 이 폴링을 기다린다.
+  describe('CHARGE_MINT_POLL_MS', () => {
+    it('생략하면 3초다', () => {
       expect(envSchema.parse(MOCK)).toMatchObject({
-        CHARGE_RECOVERY_POLL_MS: 60000,
+        CHARGE_MINT_POLL_MS: 3000,
       });
     });
 
     // 1초 미만이면 한 틱이 끝나기 전에 다음 틱이 밀려든다.
     it('1000 미만은 거부한다', () => {
       expect(() =>
-        envSchema.parse({ ...MOCK, CHARGE_RECOVERY_POLL_MS: '999' }),
+        envSchema.parse({ ...MOCK, CHARGE_MINT_POLL_MS: '999' }),
       ).toThrow();
     });
   });

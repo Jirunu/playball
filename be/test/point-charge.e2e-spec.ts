@@ -13,7 +13,7 @@ import type { Prisma } from '../src/generated/prisma/client';
 import { handleTransfer } from '../src/indexer/handlers/transfer';
 import { MintFinalityService } from '../src/indexer/mint-finality.service';
 import { hashPassword } from '../src/modules/auth/password';
-import { PointTransactionsService } from '../src/modules/point-transactions/point-transactions.service';
+import { ChargeMintWorker } from '../src/modules/point-transactions/charge-mint.worker';
 import { minted } from './fixtures/chain-events';
 
 /**
@@ -194,13 +194,13 @@ describe('포인트 충전 (e2e)', () => {
   }
 
   /**
-   * 응답 뒤에 시작한 민팅 전송이 끝나기를 기다린다 (S15P21A503-356).
+   * 민팅 전송 처리기를 한 틱 돌린다 (S15P21A503-357).
    *
-   * 충전 API 는 체인 응답을 기다리지 않으므로, 해시가 원장에 남는 것은 **응답보다 뒤**다.
-   * 폴링으로 기다리면 간헐 실패가 되므로 서비스가 노출한 대기점을 쓴다.
+   * 충전 API 는 **체인을 부르지 않는다.** 전송은 워커가 폴링으로 집어 가고, 테스트 환경에서는
+   * 스케줄러가 뜨지 않으므로(NODE_ENV 가드) 스펙이 직접 한 틱을 돌려야 한다. 폴링을 켜고
+   * 기다리면 간헐 실패가 된다.
    */
-  const settleMint = () =>
-    app.get(PointTransactionsService).whenMintSendsSettled();
+  const settleMint = () => app.get(ChargeMintWorker).runOnce();
 
   /**
    * 인덱서 틱 한 번을 흉내낸다 — 원장(`chain_events`) 적재와 핸들러 실행을 한 트랜잭션에서.
