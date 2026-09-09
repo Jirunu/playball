@@ -216,9 +216,13 @@ function WithdrawConfirmForm({
         : await signTypedData(boundAddress, document)
 
       /*
-        서명 창이 열려 있는 사이 MetaMask 에서 계정을 바꿀 수 있다(클릭 두 번이다).
-        그 서명은 서버가 400 SIGNATURE_INVALID 로 막으므로 **접수를 보내지 않는다** —
-        차감이 일어나지 않는 경로로 남긴다.
+        서명자가 바인딩 지갑과 다르면 서버가 400 SIGNATURE_INVALID 로 막는다. 접수까지 갔다가
+        거절당하는 것보다 여기서 끝내는 편이 낫다 — 예약이 잡히지 않는 경로로 남긴다.
+
+        ⚠️ 전에는 *"서명 창이 열린 사이 계정을 바꾸면 그 계정으로 서명된다"* 고 적어 두었는데
+        **틀린 전제였다** (S15P21A503-391 에서 실제 MetaMask 로 확인). 계정을 바꿔도
+        `eth_signTypedData_v4` 는 `params[0]` 의 주소로 서명한다. 검사를 남기는 이유는
+        `recoverTypedDataSigner` 주석에 있다 — 지갑이 MetaMask 하나가 아니다.
       */
       if (
         !canSkipSigning &&
