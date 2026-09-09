@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { MileageHistory } from '@/features/mileage'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import { fetchHistoryPage } from '@/features/point-charge/lib/historySource'
 import type {
@@ -60,6 +61,10 @@ const STATUS_TONES: Record<ChargeStatus, string> = {
 
 const SELECT =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/** 마일리지 축에서 쓸 수 없는 조건들. 잠겼다는 것이 보여야 눌러 보고 헤매지 않는다. */
+const DISABLED =
+  'disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 
 /**
  * 표 한 행 — **높이를 값으로 고정한다.**
@@ -138,7 +143,18 @@ export default function WalletHistory() {
   // 재시도 트리거. 같은 값으로 setState 하면 effect 가 다시 돌지 않는다.
   const [retryCount, setRetryCount] = useState(0)
 
+  /*
+    마일리지는 원장이 다르다 (S15P21A503-400). 적립은 `point_transactions` 가 아니라
+    `mileage_grants` 에 있고 전용 API 가 따로 있어서, 이 축을 고르면 아래 표 대신
+    `MileageHistory` 가 그린다. 여기 있는 조건들(구분·상태·검색)은 그쪽에 걸리지 않는다.
+  */
+  const isMileage = asset === 'MILEAGE'
+
   useEffect(() => {
+    // 마일리지 축에서는 포인트 원장을 부르지 않는다. 두 소스를 상한까지 받는 조회라
+    // 결과를 쓰지도 않으면서 요청만 여러 번 나간다.
+    if (isMileage) return
+
     const controller = new AbortController()
     void retryCount
 
@@ -166,7 +182,7 @@ export default function WalletHistory() {
       })
 
     return () => controller.abort()
-  }, [pageNumber, pageSize, direction, asset, status, appliedKeyword, retryCount])
+  }, [pageNumber, pageSize, direction, isMileage, asset, status, appliedKeyword, retryCount])
 
   // 조건이 바뀌면 1쪽부터 다시 본다. 3쪽을 보다 조건을 좁히면 빈 쪽에 남는다.
   // 개수 변경도 같다 — 5개씩 3쪽을 보다 20개씩으로 바꾸면 3쪽이 비어 있다.
@@ -181,7 +197,8 @@ export default function WalletHistory() {
         <label className="text-body-sm">
           <span className="block text-n-400">구분</span>
           <select
-            className={`${SELECT} mt-1`}
+            className={`${SELECT} ${DISABLED} mt-1`}
+            disabled={isMileage}
             onChange={(event) => {
               changeFilter(() => {
                 setDirection(event.target.value as Or<HistoryDirection>)
@@ -215,7 +232,8 @@ export default function WalletHistory() {
         <label className="text-body-sm">
           <span className="block text-n-400">상태</span>
           <select
-            className={`${SELECT} mt-1`}
+            className={`${SELECT} ${DISABLED} mt-1`}
+            disabled={isMileage}
             onChange={(event) => {
               changeFilter(() => {
                 setStatus(event.target.value as Or<ChargeStatus>)
@@ -235,7 +253,8 @@ export default function WalletHistory() {
         <label className="text-body-sm">
           <span className="block text-n-400">검색 (금액·트랜잭션)</span>
           <input
-            className={`${SELECT} mt-1`}
+            className={`${SELECT} ${DISABLED} mt-1`}
+            disabled={isMileage}
             onChange={(event) => {
               setKeyword(event.target.value)
             }}
@@ -252,7 +271,8 @@ export default function WalletHistory() {
         </label>
 
         <button
-          className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium hover:bg-n-50"
+          className={`rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium hover:bg-n-50 ${DISABLED}`}
+          disabled={isMileage}
           onClick={() => {
             changeFilter(() => {
               setAppliedKeyword(keyword.trim())
@@ -264,95 +284,115 @@ export default function WalletHistory() {
         </button>
       </div>
 
-      <div className="mt-4">
-        <HistoryBody
-          asset={asset}
-          /*
+      {/*
+        조건이 왜 잠겼는지 말한다. 눌리지 않는 이유를 적지 않으면 고장으로 읽힌다.
+      */}
+      {isMileage && (
+        <p className="mt-2 text-body-sm text-n-400">
+          마일리지 적립에는 구분·상태·트랜잭션이 없어 해당 조건을 쓰지 않습니다.
+        </p>
+      )}
+
+      {/*
+        마일리지는 자기 API·자기 열·자기 쪽 나누기를 갖는다 (S15P21A503-400). 아래 표에
+        끼워 넣지 않는 이유는 `MileageHistory` 주석에 있다 — 상태·트랜잭션 열이 전부 빈다.
+      */}
+      {isMileage ? (
+        <div className="mt-4">
+          <MileageHistory />
+        </div>
+      ) : (
+        <>
+          <div className="mt-4">
+            <HistoryBody
+              /*
             쪽이 하나뿐이면 비교 대상이 없다. 세 줄짜리 결과를 다섯 줄로 부풀리면 없는
             데이터가 있는 것처럼 보이기만 한다.
           */
-          blankRows={totalPages > 1 && rows !== null ? pageSize - rows.length : 0}
-          error={error}
-          onRetry={() => {
-            setError(null)
-            setRetryCount((value) => value + 1)
-          }}
-          rows={rows}
-        />
-      </div>
+              blankRows={totalPages > 1 && rows !== null ? pageSize - rows.length : 0}
+              error={error}
+              onRetry={() => {
+                setError(null)
+                setRetryCount((value) => value + 1)
+              }}
+              rows={rows}
+            />
+          </div>
 
-      {/*
+          {/*
         쪽이 하나뿐이어도 이 줄은 남긴다. 개수 선택이 여기 있어서, 5개만 보이는 화면에서
         20개씩으로 넓힐 방법이 사라지면 안 된다.
       */}
-      <div className="mt-4 flex items-center gap-3">
-        {/* 양옆을 같은 비율로 늘려 가운데 쪽 번호를 표 한가운데에 둔다. */}
-        <div className="flex-1" />
+          <div className="mt-4 flex items-center gap-3">
+            {/* 양옆을 같은 비율로 늘려 가운데 쪽 번호를 표 한가운데에 둔다. */}
+            <div className="flex-1" />
 
-        <nav aria-label="쪽 이동" className="flex items-center gap-1">
-          <button
-            aria-label="이전 쪽"
-            className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
-            disabled={pageNumber <= 1}
-            onClick={() => {
-              setPageNumber((value) => value - 1)
-            }}
-            type="button"
-          >
-            ‹
-          </button>
+            <nav aria-label="쪽 이동" className="flex items-center gap-1">
+              <button
+                aria-label="이전 쪽"
+                className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
+                disabled={pageNumber <= 1}
+                onClick={() => {
+                  setPageNumber((value) => value - 1)
+                }}
+                type="button"
+              >
+                ‹
+              </button>
 
-          {visiblePages(pageNumber, totalPages).map((page) => (
-            <button
-              // 스크린리더는 색을 못 읽는다. 현재 쪽을 aria 로도 말한다.
-              aria-current={page === pageNumber ? 'page' : undefined}
-              className={`${PAGE_BUTTON} tabular-nums ${
-                page === pageNumber ? PAGE_BUTTON_CURRENT : PAGE_BUTTON_IDLE
-              }`}
-              key={page}
-              onClick={() => {
-                setPageNumber(page)
-              }}
-              type="button"
-            >
-              {page}
-            </button>
-          ))}
-
-          <button
-            aria-label="다음 쪽"
-            className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
-            disabled={pageNumber >= totalPages}
-            onClick={() => {
-              setPageNumber((value) => value + 1)
-            }}
-            type="button"
-          >
-            ›
-          </button>
-        </nav>
-
-        <div className="flex-1 text-right">
-          <label>
-            <span className="sr-only">한 쪽에 보여줄 개수</span>
-            <select
-              className="rounded-md border border-n-400 bg-n-0 px-2 py-1 text-body-sm text-n-400 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-              onChange={(event) => {
-                changeFilter(() => {
-                  setPageSize(Number(event.target.value))
-                })
-              }}
-              value={pageSize}
-            >
-              {PAGE_SIZES.map((size) => (
-                <option key={size} value={size}>
-                  {size}개씩 보기
-                </option>
+              {visiblePages(pageNumber, totalPages).map((page) => (
+                <button
+                  // 스크린리더는 색을 못 읽는다. 현재 쪽을 aria 로도 말한다.
+                  aria-current={page === pageNumber ? 'page' : undefined}
+                  className={`${PAGE_BUTTON} tabular-nums ${
+                    page === pageNumber ? PAGE_BUTTON_CURRENT : PAGE_BUTTON_IDLE
+                  }`}
+                  key={page}
+                  onClick={() => {
+                    setPageNumber(page)
+                  }}
+                  type="button"
+                >
+                  {page}
+                </button>
               ))}
-            </select>
-          </label>
-        </div>
-      </div>
+
+              <button
+                aria-label="다음 쪽"
+                className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
+                disabled={pageNumber >= totalPages}
+                onClick={() => {
+                  setPageNumber((value) => value + 1)
+                }}
+                type="button"
+              >
+                ›
+              </button>
+            </nav>
+
+            <div className="flex-1 text-right">
+              <label>
+                <span className="sr-only">한 쪽에 보여줄 개수</span>
+                <select
+                  className="rounded-md border border-n-400 bg-n-0 px-2 py-1 text-body-sm text-n-400 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+                  onChange={(event) => {
+                    changeFilter(() => {
+                      setPageSize(Number(event.target.value))
+                    })
+                  }}
+                  value={pageSize}
+                >
+                  {PAGE_SIZES.map((size) => (
+                    <option key={size} value={size}>
+                      {size}개씩 보기
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -361,12 +401,11 @@ type HistoryBodyProps = {
   rows: WalletHistoryRow[] | null
   error: ErrorView | null
   onRetry: () => void
-  asset: Or<HistoryAsset>
   /** 마지막 쪽을 앞쪽과 같은 키로 맞추기 위해 덧댈 빈 줄 수. */
   blankRows: number
 }
 
-function HistoryBody({ rows, error, onRetry, asset, blankRows }: HistoryBodyProps) {
+function HistoryBody({ rows, error, onRetry, blankRows }: HistoryBodyProps) {
   /*
     펼친 줄은 하나만 둔다. 여럿이 동시에 열리면 표가 얼마나 길어질지 예측이 안 된다.
     쪽을 넘기면 이 id 를 가진 줄이 사라지므로 따로 닫지 않아도 닫힌다.
@@ -397,22 +436,13 @@ function HistoryBody({ rows, error, onRetry, asset, blankRows }: HistoryBodyProp
 
   if (rows.length === 0) {
     /*
-      빈 결과의 이유가 두 가지다. 아직 해당 내역이 없는 것과, **API 가 아직 없는 축**인 것.
-      뒤쪽은 기다려도 채워지지 않으므로 구분해서 알린다 — 마일리지는 ADR-0008 이 차감 원장을
-      두지 않기로 해서 데이터 구조가 없다.
+      전에는 여기서 마일리지를 갈라 `준비 중` 이라고 알렸다. 이제 그 축은 이 표에 오지 않고
+      `MileageHistory` 가 자기 빈 상태를 그린다 (S15P21A503-400).
 
       포인트 사용(베팅) 내역은 이 표의 축이 아니다. 원장이 아니라 `bets` 테이블이고,
       헤더의 **내 베팅**(`/me/bets`)에서 본다.
     */
-    const notReady = asset === 'MILEAGE'
-
-    return (
-      <p className="py-8 text-center text-body-sm text-n-400">
-        {notReady
-          ? '마일리지 내역은 준비 중입니다. 지금은 포인트 충전·인출 내역만 볼 수 있습니다.'
-          : '조건에 맞는 내역이 없습니다.'}
-      </p>
-    )
+    return <p className="py-8 text-center text-body-sm text-n-400">조건에 맞는 내역이 없습니다.</p>
   }
 
   return (
