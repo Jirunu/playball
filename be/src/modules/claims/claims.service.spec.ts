@@ -524,7 +524,7 @@ describe('ClaimsService (S15P21A503-196)', () => {
       expect(page.items[0].settledAt).toBe('2026-09-05T12:00:00.000Z');
     });
 
-    it('잔액을 싣지 않는다 — 정본은 GET /me 다', async () => {
+    it('잔액을 싣지 않는다 — 정본은 GET /users/{userId} 다', async () => {
       const { prisma, betFindMany, betCount } = makePrisma();
       betFindMany.mockResolvedValue([row]);
       betCount.mockResolvedValue(1);

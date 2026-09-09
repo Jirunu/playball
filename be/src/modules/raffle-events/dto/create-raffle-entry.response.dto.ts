@@ -31,7 +31,7 @@ export class CreateRaffleEntryResponseDto {
   @ApiProperty({
     description:
       '차감 직후의 마일리지 잔액. 정수 **문자열**. ' +
-      '**투입은 즉시 확정이라 이 값이 곧 최신 잔액이다** — 화면이 `GET /me` 를 다시 부를 필요가 없다.',
+      '**투입은 즉시 확정이라 이 값이 곧 최신 잔액이다** — 화면이 `GET /users/{userId}` 를 다시 부를 필요가 없다.',
     example: '900',
   })
   myMileageBalance!: string;

@@ -52,8 +52,8 @@ export class MyMileageGrantItemDto {
  *
  * 페이지 정보는 `data` 안에 들어간다 — 봉투의 형제가 아니다(`api_convention` §7).
  *
- * **잔액이 없다.** 정본은 `GET /api/v1/me` 의 `mileageBalance` 다. 그리고 이 목록의 합이
- * 잔액과 같지 않다 — **쓴 만큼이 빠져 있기 때문이다.** 나간 쪽은 `GET /me/entries` 가 본다.
+ * **잔액이 없다.** 정본은 `GET /api/v1/users/{userId}` 의 `mileageBalance` 다. 그리고 이 목록의 합이
+ * 잔액과 같지 않다 — **쓴 만큼이 빠져 있기 때문이다.** 나간 쪽은 `GET /users/{userId}/entries` 가 본다.
  */
 export class MyMileageGrantsPageDto {
   @ApiProperty({ type: [MyMileageGrantItemDto], description: '적립 최신순' })

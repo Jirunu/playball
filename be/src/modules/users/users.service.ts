@@ -66,7 +66,7 @@ export class UsersService {
       phone: user.phone,
       // 필드명은 그대로 두고 정의만 "가용 베팅액" 으로 못 박는다. 옛 모델에서도 이 값은
       // 접수에서 차감된 뒤의 잔액, 곧 지금 걸 수 있는 금액이었다 — 의미가 바뀌지 않는다.
-      // 잔액 전용 엔드포인트(`GET /me/balance`)는 S15P21A503-356 이 붙인다.
+      // 잔액 전용 엔드포인트(`GET /users/{userId}/balance`)는 S15P21A503-356 이 붙인다.
       pointBalance: availableForBet(user).toString(),
       mileageBalance: user.mileageBalance.toString(),
     };
@@ -78,7 +78,7 @@ export class UsersService {
    * ## 왜 `users` 모듈인가
    *
    * `mileage_grants` 는 인덱서(`indexer/handlers/mileage.ts`)만 쓰던 표라 HTTP 주인이 없었다.
-   * 여기에 둔 이유는 **`GET /me` 가 내려주는 `mileageBalance` 의 내역이기 때문**이다 — 잔액을
+   * 여기에 둔 이유는 **`GET /users/{userId}` 가 내려주는 `mileageBalance` 의 내역이기 때문**이다 — 잔액을
    * 주는 곳과 그 잔액이 어떻게 쌓였는지를 주는 곳이 같으면 화면이 한 자리만 보면 된다.
    *
    * 모듈을 새로 만들지 않았다. 컨트롤러 하나·조회 하나짜리 모듈은 이 저장소 규모에서 과하다.
@@ -86,7 +86,7 @@ export class UsersService {
    * ## 적립만 있고 차감이 없다
    *
    * ADR-0008 이 마일리지 차감 원장을 두지 않기로 확정했다. 그래서 **이 목록의 합은 잔액과
-   * 같지 않다** — 응모로 나간 만큼이 빠져 있다. 나간 쪽은 `GET /me/entries` 가 수량과 단가로
+   * 같지 않다** — 응모로 나간 만큼이 빠져 있다. 나간 쪽은 `GET /users/{userId}/entries` 가 수량과 단가로
    * 보여준다.
    *
    * @param userId 조회하는 사용자

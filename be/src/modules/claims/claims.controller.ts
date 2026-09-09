@@ -52,7 +52,7 @@ export class ClaimsController {
       '**이 호출은 아무것도 확정하지 않는다.** DB 에 저장되는 것이 없고 논스도 남기지 않는다 — ' +
       '되돌아간 수령은 온체인 논스 비트까지 함께 풀리므로 재시도는 문서를 다시 받으면 된다.\n\n' +
       '**금액이 응답에 없다.** 지급액은 컨트랙트가 풀에서 계산하므로 서명 대상이 아니다. ' +
-      '화면에 보여줄 예상 수령액은 `GET /me/claims` 의 `payoutAmount` 를 쓴다.',
+      '화면에 보여줄 예상 수령액은 `GET /users/{userId}/claims` 의 `payoutAmount` 를 쓴다.',
   })
   @ApiEnvelope(CreateClaimIntentResponseDto, {
     description: '발급 성공. 아무것도 저장되지 않았다',
@@ -105,8 +105,8 @@ export class ClaimsController {
       '`bets.claimedAt` 이 찍히고 잔액이 느는 것은 인덱서가 온체인 `Claimed` / `Refunded` 로그를 ' +
       '받은 뒤다.\n\n' +
       '**화면이 할 일**: 이 응답을 받으면 그 건이 `CLAIMING` 이 된다. ' +
-      '`GET /me/claims/{eventId}` 를 3초 간격으로 물어 `CLAIMED` 로 바뀌기를 기다리고(60초 상한), ' +
-      '바뀌면 폴링을 멈추고 `GET /me` 로 잔액을 다시 읽는다. ' +
+      '`GET /users/{userId}/claims/{eventId}` 를 3초 간격으로 물어 `CLAIMED` 로 바뀌기를 기다리고(60초 상한), ' +
+      '바뀌면 폴링을 멈추고 `GET /users/{userId}` 로 잔액을 다시 읽는다. ' +
       '**상한에 닿아도 실패로 단정하지 않는다** — "처리 지연" 으로 안내하고 재시도를 연다.',
   })
   @ApiEnvelope(ClaimTxReceiptDto, {

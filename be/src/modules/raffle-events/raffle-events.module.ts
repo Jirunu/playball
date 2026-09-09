@@ -25,7 +25,7 @@ import { RaffleDrawService } from './raffle-draw.service';
     AdminRaffleEventsController,
     RaffleEventsController,
     RaffleEntriesController,
-    // 투입은 대상 이벤트 하위에, 조회는 /me 하위에 둔다 (S15P21A503-205).
+    // 투입은 대상 이벤트 하위에, 조회는 /users/{userId} 하위에 둔다 (S15P21A503-205).
     MyRaffleEntriesController,
   ],
   providers: [RaffleEventsService, RaffleEntriesService, RaffleDrawService],

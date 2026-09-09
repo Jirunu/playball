@@ -11,7 +11,7 @@ import { ApiProperty } from '@nestjs/swagger';
  * `Claimed` / `Refunded` 로그를 받은 뒤다.
  *
  * 화면은 이 응답을 받으면 그 건이 `CLAIMING` 이 된 것으로 보고,
- * `GET /me/claims/{eventId}` 를 3초 간격으로 물어 `CLAIMED` 로 바뀌기를 기다린다
+ * `GET /users/{userId}/claims/{eventId}` 를 3초 간격으로 물어 `CLAIMED` 로 바뀌기를 기다린다
  * (60초 상한. 상한에 닿아도 **실패로 단정하지 않는다**).
  *
  * ## 관리자 확정 응답과 필드가 같은데 왜 따로 두나

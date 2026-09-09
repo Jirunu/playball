@@ -46,7 +46,7 @@ export class PointTransactionsController {
       '모킹 결제 결과를 원장에 기록하고, 성공이면 바인딩 지갑으로 민팅을 요청한다. ' +
       '**거절도 201 이다** — 요청은 정상 처리됐고 원장 줄이 만들어지며, 성공/거절은 `status` 로 구분한다. ' +
       '**응답에 잔액이 없다** — 결제 성공으로는 잔액이 늘지 않고, 민팅 확정 로그가 도착해야 는다. ' +
-      '갱신된 잔액은 `GET /api/v1/me` 를 다시 읽는다.',
+      '갱신된 잔액은 `GET /api/v1/users/{userId}` 를 다시 읽는다.',
   })
   @ApiEnvelope(CreateChargeResponseDto, {
     status: 201,
@@ -97,8 +97,8 @@ export class PointTransactionsController {
     summary: '충전 건 조회',
     description:
       '충전 원장 줄 하나의 현재 상태를 돌려준다. **`POST charges` 이후 확정 여부를 확인하는 경로다.** ' +
-      '`PAID` 는 처리 중, `COMPLETED` 는 민팅 확정(이때 `GET /api/v1/me` 로 잔액을 다시 읽는다), ' +
-      '`FAILED` 는 실패다. **응답에 잔액이 없다** — 잔액의 정본은 `GET /api/v1/me` 다.\n\n' +
+      '`PAID` 는 처리 중, `COMPLETED` 는 민팅 확정(이때 `GET /api/v1/users/{userId}` 로 잔액을 다시 읽는다), ' +
+      '`FAILED` 는 실패다. **응답에 잔액이 없다** — 잔액의 정본은 `GET /api/v1/users/{userId}` 다.\n\n' +
       '**폴링 안내.** 확정 반영은 인덱서 주기(`INDEXER_POLL_MS`, 기본 3000ms)에 묶여 있어 ' +
       '그보다 빨리 물어봐도 더 일찍 알 수 없다 — **2~3초 간격을 권한다.** 민팅 전송이 실제로 ' +
       '나가지 않은 경우 `PAID` 가 풀리지 않으므로 **호출 상한을 두어야 한다.** 상한에 닿아도 ' +
