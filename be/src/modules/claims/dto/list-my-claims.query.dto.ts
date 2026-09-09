@@ -24,7 +24,7 @@ export const MAX_SIZE = 100;
  * ⚠️ **수령 상태(`claimStatus`)로는 거를 수 없다.** 그것은 저장값이 아니라 응답 시점 파생값이고,
  * `?claimStatus=CLAIMING` 같은 폴링을 허용하면 **확정되는 순간 그 행이 응답에서 사라져**
  * 프론트가 "사라졌으니 성공" 이라고 추측해야 한다. 폴링은 단건 조회
- * (`GET /me/claims/{eventId}`)가 맡는다.
+ * (`GET /users/{userId}/claims/{eventId}`)가 맡는다.
  *
  * 정렬은 베팅 최신순 고정이다.
  */

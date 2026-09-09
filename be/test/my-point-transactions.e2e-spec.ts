@@ -37,7 +37,6 @@ import { hashPassword } from '../src/modules/auth/password';
  * ```
  */
 
-const PATH = '/api/v1/me/point-transactions';
 const PASSWORD = 'password1234!';
 
 const MEMBER = {
@@ -100,6 +99,11 @@ describe('내 포인트 원장 목록 (e2e)', () => {
   let token: string;
   let memberId: bigint;
   let otherId: bigint;
+  /**
+   * 내 포인트 원장 경로 (S15P21A503-409).
+   * 경로에 `userId` 가 들어가서 사용자를 만든 뒤에야 정해진다 — 그래서 상수가 아니다.
+   */
+  let PATH: string;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -116,6 +120,7 @@ describe('내 포인트 원장 목록 (e2e)', () => {
 
     memberId = (await createUser(MEMBER)).id;
     otherId = (await createUser(OTHER)).id;
+    PATH = `/api/v1/users/${memberId}/point-transactions`;
     await seedLedger();
 
     token = await issueToken(MEMBER.loginId);

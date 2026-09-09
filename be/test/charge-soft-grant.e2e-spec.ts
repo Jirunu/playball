@@ -17,7 +17,7 @@ import { PointTransactionsService } from '../src/modules/point-transactions/poin
  * ## 이 파일이 보는 것
  *
  * `point-charge.e2e-spec.ts` 는 충전 API 전체를 본다. 이 파일은 **선지급이 만든 것**만
- * 본다 — 한도, 동시 요청, 그리고 `GET /me/balance` 가 두 가용액을 갈라 말하는지.
+ * 본다 — 한도, 동시 요청, 그리고 `GET /users/{userId}/balance` 가 두 가용액을 갈라 말하는지.
  *
  * 목으로는 확인할 수 없는 것이 셋이다.
  *
@@ -41,7 +41,6 @@ import { PointTransactionsService } from '../src/modules/point-transactions/poin
 
 const PASSWORD = 'password1234!';
 const CHARGE_PATH = '/api/v1/point-transactions/charges';
-const BALANCE_PATH = '/api/v1/me/balance';
 
 const MEMBER = {
   loginId: 'e2e-soft-grant-user',
@@ -68,6 +67,13 @@ describe('충전 선지급 (e2e)', () => {
   let prisma: PrismaService;
   let token: string;
   let userId: bigint;
+  /**
+   * 잔액 조회 경로 (S15P21A503-409).
+   * 경로에 `userId` 가 들어가서 사용자를 만든 뒤에야 정해진다 — 그래서 상수가 아니다.
+   */
+  let BALANCE_PATH: string;
+  /** 프로필 조회 경로. 같은 이유로 상수가 아니다. */
+  let PROFILE_PATH: string;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -94,6 +100,8 @@ describe('충전 선지급 (e2e)', () => {
       select: { id: true },
     });
     userId = member.id;
+    PROFILE_PATH = `/api/v1/users/${userId}`;
+    BALANCE_PATH = `${PROFILE_PATH}/balance`;
 
     const logIn = await request(app.getHttpServer())
       .post('/api/v1/auth/log-in')
@@ -288,10 +296,10 @@ describe('충전 선지급 (e2e)', () => {
   /**
    * 잔액 전용 조회 (정책 §7-2).
    *
-   * 폴링 대상이라 `GET /me` 와 분리했다 — 그쪽은 이메일·전화번호·주소를 함께 돌려주므로
+   * 폴링 대상이라 `GET /users/{userId}` 와 분리했다 — 그쪽은 이메일·전화번호·주소를 함께 돌려주므로
    * 몇 초마다 개인정보를 다시 내보내게 된다.
    */
-  describe('GET /me/balance', () => {
+  describe('GET /users/{userId}/balance', () => {
     it('토큰이 없으면 401 이다', async () => {
       const response = await request(app.getHttpServer())
         .get(BALANCE_PATH)
@@ -332,13 +340,13 @@ describe('충전 선지급 (e2e)', () => {
       expect(data.availableForWithdraw).toBe('0');
     });
 
-    it('GET /me 의 pointBalance 와 같은 수를 말한다', async () => {
+    it('GET /users/{userId} 의 pointBalance 와 같은 수를 말한다', async () => {
       await charge(1234n).expect(201);
       await settleMint();
 
       const profile = asSuccess(
         await request(app.getHttpServer())
-          .get('/api/v1/me')
+          .get(PROFILE_PATH)
           .set('Authorization', `Bearer ${token}`)
           .expect(200),
       ).data;

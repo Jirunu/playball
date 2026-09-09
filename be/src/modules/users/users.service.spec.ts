@@ -236,7 +236,7 @@ describe('UsersService.getMyBalance', () => {
 
   // 두 엔드포인트가 같은 수를 말해야 한다. 계산이 둘로 갈라지면 화면이 새로고침마다
   // 다른 잔액을 본다 — 정책 §7-2 가 "정본이 둘이 되면 안 된다" 고 못 박은 지점이다.
-  it('pointBalance 가 GET /me 의 값과 같다', async () => {
+  it('pointBalance 가 GET /users/{userId} 의 값과 같다', async () => {
     const findUnique = jest.fn().mockResolvedValue({ ...ROW, ...SPLIT });
 
     const service = createService(findUnique);

@@ -546,7 +546,7 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
    * 정산 근거 3종 보존 (S15P21A503-408).
    *
    * 세 값은 배당 계산에만 쓰이고 버려졌었다. 화면이 *"이 배당금이 어떻게 나왔는지"* 를
-   * 보여줄 자리가 `GET /me/claims` 하나뿐인데 응답에 실을 값이 없었다.
+   * 보여줄 자리가 `GET /users/{userId}/claims` 하나뿐인데 응답에 실을 값이 없었다.
    *
    * 확인하는 것은 **상태 전이 update 하나에 함께 실린다**는 것이다. 쿼리를 새로 만들면
    * 정산 트랜잭션에 왕복이 하나 늘고, 적중자 0명 분기의 조기 `return` 뒤에 두면 그 경우에

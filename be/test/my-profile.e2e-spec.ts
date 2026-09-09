@@ -85,6 +85,12 @@ function asError(response: request.Response): ErrorBody {
 describe('내 정보 조회 (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
+  /**
+   * 두 계정의 `users.id` (S15P21A503-409).
+   * 경로가 `/users/{userId}` 라 계정을 만든 뒤에야 정해진다.
+   */
+  let idA: bigint;
+  let idB: bigint;
 
   /** 매 실행 새로 뽑는다. `.address` 는 EIP-55 체크섬 표기라 대소문자가 섞여 있다. */
   const walletA = Wallet.createRandom();
@@ -117,7 +123,18 @@ describe('내 정보 조회 (e2e)', () => {
         mileageBalance: 1200n,
       },
     });
+
+    idA = await readId(A.loginId);
+    idB = await readId(B.loginId);
   });
+
+  async function readId(loginId: string): Promise<bigint> {
+    const user = await prisma.user.findUniqueOrThrow({
+      where: { loginId },
+      select: { id: true },
+    });
+    return user.id;
+  }
 
   afterAll(async () => {
     await cleanUp();
@@ -168,8 +185,17 @@ describe('내 정보 조회 (e2e)', () => {
       .accessToken;
   }
 
-  function getMe(token?: string) {
-    const call = request(app.getHttpServer()).get('/api/v1/me');
+  /**
+   * 본인 정보 조회를 부른다.
+   *
+   * 경로에 `userId` 가 들어가고(S15P21A503-409) `SelfOnlyGuard` 가 세션과 대조하므로,
+   * **토큰의 주인과 `userId` 가 맞아야 200 이다.** 기본값이 A 인 것은 대부분의 검사가
+   * A 로 돌기 때문이고, B 로 부르는 곳은 `idB` 를 명시한다.
+   *
+   * 401 을 보는 검사들은 전역 인증 가드에서 먼저 막혀 이 값에 닿지 않는다.
+   */
+  function getMe(token?: string, userId: bigint = idA) {
+    const call = request(app.getHttpServer()).get(`/api/v1/users/${userId}`);
     return token === undefined
       ? call
       : call.set('Authorization', `Bearer ${token}`);
@@ -271,7 +297,9 @@ describe('내 정보 조회 (e2e)', () => {
   describe('시드 계정 (B)', () => {
     // number 로 직렬화하면 마지막 자리가 조용히 바뀐다.
     it('안전 정수를 넘는 잔액도 정확한 문자열로 온다', async () => {
-      const response = await getMe(await issueToken(B.loginId)).expect(200);
+      const response = await getMe(await issueToken(B.loginId), idB).expect(
+        200,
+      );
 
       expect(asMe(response).data.pointBalance).toBe('9007199254740993');
     });

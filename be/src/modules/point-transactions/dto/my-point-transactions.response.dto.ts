@@ -11,7 +11,7 @@ import type { PointDirection, PointTransactionStatus } from '@app/shared';
  *
  * ## 잔액이 없다
  *
- * 인출·수령·충전 단건이 전부 같은 판단을 적어 두었다. 잔액의 정본은 `GET /api/v1/me` 이고,
+ * 인출·수령·충전 단건이 전부 같은 판단을 적어 두었다. 잔액의 정본은 `GET /api/v1/users/{userId}` 이고,
  * 여기에 실으면 인덱서가 원장 줄과 잔액을 한 트랜잭션으로 바꾸는 사이에 읽었을 때 서로
  * 어긋난 값이 나간다.
  */
@@ -28,7 +28,7 @@ export class MyPointTransactionItemDto {
   @ApiProperty({
     description:
       '원장의 방향. 화면의 "충전"/"인출" 구분 열이 이 값을 그린다.\n\n' +
-      '`GET /me/withdrawals` 는 `WITHDRAW` 로 고정된 목록이라 같은 줄을 두 경로에서 볼 수 ' +
+      '`GET /users/{userId}/withdrawals` 는 `WITHDRAW` 로 고정된 목록이라 같은 줄을 두 경로에서 볼 수 ' +
       '있다. 의도된 중복이다.',
     enum: POINT_DIRECTIONS,
     example: 'WITHDRAW',

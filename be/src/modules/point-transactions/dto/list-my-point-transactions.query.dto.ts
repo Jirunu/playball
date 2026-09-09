@@ -79,7 +79,7 @@ export class ListMyPointTransactionsQueryDto {
   @ApiPropertyOptional({
     description:
       '원장의 방향. **빠지면 충전·인출이 함께 온다.**\n\n' +
-      '`GET /me/withdrawals` 는 `WITHDRAW` 로 고정된 목록이라 같은 줄을 두 경로에서 볼 수 ' +
+      '`GET /users/{userId}/withdrawals` 는 `WITHDRAW` 로 고정된 목록이라 같은 줄을 두 경로에서 볼 수 ' +
       '있다. 의도된 중복이다 — 인출 화면은 인출만 보고, 지갑 내역 표는 통합을 본다.',
     enum: POINT_DIRECTIONS,
   })

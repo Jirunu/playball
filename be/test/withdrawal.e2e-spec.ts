@@ -48,7 +48,6 @@ import { transfer, withdrawn, ZERO_ADDRESS } from './fixtures/chain-events';
 const PASSWORD = 'password1234!';
 const INTENTS_PATH = '/api/v1/point-transactions/withdrawals/intents';
 const WITHDRAWALS_PATH = '/api/v1/point-transactions/withdrawals';
-const MY_WITHDRAWALS_PATH = '/api/v1/me/withdrawals';
 
 /** 하드햇 4·5번 계정 키. 공개된 테스트 키이며 로컬 체인 밖에서는 아무 의미가 없다. */
 const MEMBER_KEY =
@@ -105,6 +104,11 @@ describe('포인트 인출 (e2e)', () => {
   let otherToken: string;
   let userId: bigint;
   let otherUserId: bigint;
+  /**
+   * 내 인출 내역 경로 (S15P21A503-409).
+   * 경로에 `userId` 가 들어가서 사용자를 만든 뒤에야 정해진다 — 그래서 상수가 아니다.
+   */
+  let MY_WITHDRAWALS_PATH: string;
   let withdrawals: WithdrawalsService;
   /** `.env.test` 가 `CHAIN_ADAPTER=mock` 이라 목 어댑터가 주입된다. */
   let chain: MockChainAdapter;
@@ -125,6 +129,7 @@ describe('포인트 인출 (e2e)', () => {
 
     userId = await createUser(MEMBER, MEMBER_ADDRESS, '010-0000-0199');
     otherUserId = await createUser(OTHER, OTHER_ADDRESS, '010-0000-0200');
+    MY_WITHDRAWALS_PATH = `/api/v1/users/${userId}/withdrawals`;
 
     token = await logIn(MEMBER.loginId);
     otherToken = await logIn(OTHER.loginId);
@@ -664,7 +669,7 @@ describe('포인트 인출 (e2e)', () => {
   // 조회 — 완료 기준 ⑥
   // ─────────────────────────────────────────────────────────
 
-  describe('GET /me/withdrawals', () => {
+  describe('GET /users/{userId}/withdrawals', () => {
     it('내 인출만 최신순으로 돌려주고 충전 줄은 섞이지 않는다', async () => {
       await requestWithdrawal(1_000n);
       await requestWithdrawal(2_000n);
@@ -692,7 +697,7 @@ describe('포인트 인출 (e2e)', () => {
       expect(page.totalElements).toBe(2);
       expect(page.totalPages).toBe(1);
       expect(page.items.map((item) => item.amount)).toEqual(['2000', '1000']);
-      // 잔액은 여기서 말하지 않는다 — 정본은 GET /me 다.
+      // 잔액은 여기서 말하지 않는다 — 정본은 GET /users/{userId} 다.
       expect(asSuccess(response).data).not.toHaveProperty('pointBalance');
     });
 
@@ -704,7 +709,7 @@ describe('포인트 인출 (e2e)', () => {
     });
   });
 
-  describe('GET /me/withdrawals/{id}', () => {
+  describe('GET /users/{userId}/withdrawals/{id}', () => {
     it('접수 → 확정 전이를 폴링으로 볼 수 있다', async () => {
       const { id, nonce } = await requestWithdrawal();
 
@@ -726,12 +731,33 @@ describe('포인트 인출 (e2e)', () => {
     it('남의 줄은 403 이 아니라 404 다', async () => {
       const { id } = await requestWithdrawal();
 
+      // 경로가 `/users/{userId}/withdrawals/{id}` 로 바뀌면서(S15P21A503-409) 이 상황을
+      // 표현하는 방법이 달라졌다. 예전에는 `/me/withdrawals/{id}` 를 **남의 토큰으로**
+      // 불렀는데, 지금 그렇게 하면 `SelfOnlyGuard` 가 경로 주인이 아니라며 403 을 낸다 —
+      // 그건 이 검사가 보려던 것이 아니다.
+      //
+      // 보려는 것은 **자기 경로에서 남의 줄 번호를 가리켰을 때 존재가 새지 않는가** 이고,
+      // 그 답이 404 다. `id` 가 연속된 정수라 403 을 주면 그 번호의 인출이 있다는 사실이
+      // 드러난다.
       const response = await request(app.getHttpServer())
-        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .get(`/api/v1/users/${otherUserId}/withdrawals/${id}`)
         .set('Authorization', `Bearer ${otherToken}`)
         .expect(404);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('남의 경로로 부르면 그 앞단에서 403 이다', async () => {
+      // 위 검사와 짝이다. 소유권 판정(404)과 경로 인가(403)가 서로 다른 층에 있고,
+      // 인가가 먼저라는 것을 고정한다.
+      const { id } = await requestWithdrawal();
+
+      const response = await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .set('Authorization', `Bearer ${otherToken}`)
+        .expect(403);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.FORBIDDEN);
     });
 
     it('충전 줄의 id 를 넣어도 404 다', async () => {

@@ -46,7 +46,6 @@ import { claimed, refunded } from './fixtures/chain-events';
 const PASSWORD = 'password1234!';
 const INTENTS_PATH = '/api/v1/claims/intents';
 const CLAIMS_PATH = '/api/v1/claims';
-const MY_CLAIMS_PATH = '/api/v1/me/claims';
 
 /** 하드햇 2번 계정 키. 공개된 테스트 키이며 로컬 체인 밖에서는 아무 의미가 없다. */
 const MEMBER_KEY =
@@ -120,6 +119,11 @@ describe('정산 수령 (e2e)', () => {
   let prisma: PrismaService;
   let token: string;
   let userId: bigint;
+  /**
+   * 내 수령 현황 경로 (S15P21A503-409).
+   * 경로에 `userId` 가 들어가서 사용자를 만든 뒤에야 정해진다 — 그래서 상수가 아니다.
+   */
+  let MY_CLAIMS_PATH: string;
   /** chainEventId → DB 기본키 */
   let eventIds: Map<string, bigint>;
 
@@ -148,6 +152,7 @@ describe('정산 수령 (e2e)', () => {
       select: { id: true },
     });
     userId = member.id;
+    MY_CLAIMS_PATH = `/api/v1/users/${userId}/claims`;
 
     const logIn = await request(app.getHttpServer())
       .post('/api/v1/auth/log-in')
@@ -646,7 +651,7 @@ describe('정산 수령 (e2e)', () => {
   // 조회 — 완료 기준 ③
   // ─────────────────────────────────────────────────────────
 
-  describe('GET /me/claims', () => {
+  describe('GET /users/{userId}/claims', () => {
     it('상태 4종을 각각 구분해 내려준다', async () => {
       await placeSettledBet(SETTLED_EVENT);
       await placeSettledBet(PENDING_EVENT, {
@@ -1094,7 +1099,7 @@ describe('정산 수령 (e2e)', () => {
       });
     });
 
-    it('잔액을 싣지 않는다 — 정본은 GET /me 다', async () => {
+    it('잔액을 싣지 않는다 — 정본은 GET /users/{userId} 다', async () => {
       await placeSettledBet(SETTLED_EVENT);
 
       const response = await get(MY_CLAIMS_PATH).expect(200);
@@ -1108,7 +1113,7 @@ describe('정산 수령 (e2e)', () => {
     });
   });
 
-  describe('GET /me/claims/:eventId (확정 폴링)', () => {
+  describe('GET /users/{userId}/claims/:eventId (확정 폴링)', () => {
     it('접수 전후로 CLAIMABLE → CLAIMING → CLAIMED 로 바뀐다', async () => {
       const eventId = await placeSettledBet(SETTLED_EVENT);
       const path = `${MY_CLAIMS_PATH}/${eventId.toString()}`;
