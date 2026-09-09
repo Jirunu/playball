@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
-import { ROUTE_PATHS } from '@/app/routePaths'
+import { eventBetPath, ROUTE_PATHS } from '@/app/routePaths'
+/*
+  베팅 화면과 같은 판정을 쓴다. `@/features/bets`(index)가 아니라 파일을 직접 가리키는 이유는
+  index 를 거치면 순환이 생기기 때문이다 — `PlaceBetPage` 가 이 feature 의 index 를 부른다.
+  `betAmount` 는 아무것도 import 하지 않는 순수 모듈이라 직접 가리켜도 순환이 없다.
+*/
+import { resolveBetGate } from '@/features/bets/lib/betAmount'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
@@ -14,6 +20,10 @@ type DetailState =
   // 보여주기 위해 응답을 받은 시각을 함께 담는다.
   | { kind: 'success'; event: BettingEventDetail; fetchedAt: Date }
   | { kind: 'error'; error: DetailError }
+
+/** 이 화면의 유일한 accent 버튼. 값은 베팅·충전·수령 화면이 쓰는 것과 같다. */
+const BET_CTA =
+  'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
 
 const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium',
@@ -99,6 +109,11 @@ function EventDetailContent({ id }: { id: string }) {
               totalPool={state.event.totalPool}
               status={state.event.status}
             />
+            {/*
+              선택지·배당을 본 직후가 결정하는 순간이다. 마감 시각과 조회 기준 시각은 결정한
+              다음에 확인하는 보조 정보라 아래에 둔다.
+            */}
+            <BetEntry event={state.event} fetchedAt={state.fetchedAt} />
             <dl className="mt-6 text-body-sm">
               <dt className="text-n-400">참가 마감 (한국 시간)</dt>
               <dd className="mt-1 font-medium">
@@ -117,5 +132,41 @@ function EventDetailContent({ id }: { id: string }) {
         )}
       </div>
     </section>
+  )
+}
+
+/**
+ * 베팅 화면으로 가는 진입점.
+ *
+ * **걸 수 있는지와 막힌 이유를 여기서 정하지 않는다** — 베팅 화면이 쓰는 `resolveBetGate` 를
+ * 그대로 부른다. 문구를 따로 쓰면 버튼 옆에서 본 이유와 눌러서 들어간 뒤 보는 이유가 갈린다.
+ *
+ * 로그인 여부도 보지 않는다. `eventBet` 라우트의 `AuthRouteGuard` 가 보낸다 — 두 곳이
+ * 판단하면 규칙이 어긋난다.
+ *
+ * 판정 시각은 조회 시각(`fetchedAt`)이다. 렌더 중에 `Date.now()` 를 부르면 매 렌더마다 값이
+ * 달라져 판정이 스스로 뒤집힌다.
+ */
+function BetEntry({ event, fetchedAt }: { event: BettingEventDetail; fetchedAt: Date }) {
+  const gate = resolveBetGate(event, fetchedAt.getTime())
+
+  if (gate.kind === 'OPEN') {
+    // 이동이므로 링크다. 새 탭·가운데 클릭·주소 복사가 그대로 동작해야 한다.
+    // 글자는 목적지 화면의 제목과 같은 말로 둔다.
+    return (
+      <Link to={eventBetPath(event.id)} className={`mt-6 inline-block ${BET_CTA}`}>
+        베팅하기
+      </Link>
+    )
+  }
+
+  return (
+    <div className="mt-6">
+      <button type="button" disabled className={BET_CTA}>
+        베팅하기
+      </button>
+      {/* 바깥 컨테이너가 이미 aria-live 라 여기에 live region 을 겹치지 않는다. */}
+      <p className="mt-2 text-body-sm text-n-400">{gate.reason}</p>
+    </div>
   )
 }
