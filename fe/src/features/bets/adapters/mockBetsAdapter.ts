@@ -384,6 +384,39 @@ function withMileage(row: unknown): unknown {
 }
 
 /**
+ * 마일리지 목업이 읽어 가는 적립 줄 (S15P21A503-400).
+ *
+ * **적립 규칙을 두 목업이 각자 계산하지 않게 한다.** 내 정보의 마일리지 탭과 참가 내역 행이
+ * 다른 금액을 말하면, 실서버에서는 있을 수 없는 어긋남을 목업이 만들어 낸다 —
+ * S15P21A503-384 가 수령 상태에서 겪은 것과 같은 종류다.
+ *
+ * 실서버에서는 두 화면이 각자 자기 API 를 보고, 그 값을 만드는 곳은 인덱서 하나다.
+ * 여기서 참가 내역 씨앗을 정본으로 삼는 것이 그 구조에 가장 가깝다.
+ *
+ * `betId` 는 목업에 없다 — 참가 내역이 베팅 줄 id 를 갖지 않기 때문이다(응답에 없다).
+ * 목록 화면이 쓰지 않는 값이라 `eventId` 를 그대로 채운다.
+ */
+export function readMockMileageGrants(): {
+  id: string
+  amount: string
+  betId: string
+  eventTitle: string
+  createdAt: string
+}[] {
+  return mockMyBetRows()
+    .map((row) => row as Record<string, unknown>)
+    .filter((row) => typeof row.mileageAmount === 'string')
+    .map((row) => ({
+      id: String(row.eventId),
+      amount: String(row.mileageAmount),
+      betId: String(row.eventId),
+      eventTitle: String(row.eventTitle),
+      // 적립은 정산 확정 시점에 생긴다. 참가 시각이 아니다.
+      createdAt: typeof row.settledAt === 'string' ? row.settledAt : String(row.createdAt),
+    }))
+}
+
+/**
  * 베팅 목업.
  *
  * **서명은 진짜로 받는다.** 자리표시자 주소로나마 지갑 창이 뜨므로, 서명 거절 경로를
