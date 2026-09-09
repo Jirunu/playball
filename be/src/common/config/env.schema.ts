@@ -79,6 +79,29 @@ export const envSchema = z
     /** 미전송 충전 복구 루틴 폴링 주기 (ms) */
     CHARGE_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
     /**
+     * 사용자 한 명의 Soft 총액 상한 (S15P21A503-356, 정책 §5-3).
+     *
+     * **상한은 장애 시 손실의 상한이다.** 체인이 죽어 있는 동안 선지급된 Soft 는 계속
+     * 쌓이는데, 상한이 없으면 확정 실패 시 회수할 금액이 무한이고 그 사이 그 Soft 로
+     * 접수된 베팅이 전부 죽는다.
+     *
+     * `BIGINT` 컬럼과 비교되는 값이라 읽는 쪽이 `bigint` 로 변환해 쓴다
+     * (`point-transactions.service.ts` 의 `softGrantLimits`).
+     *
+     * **기본값을 둔다.** 틀려도 조용한 오작동이 아니라 명시적 거절(`FAILED` +
+     * `REFUND_REQUIRED:` 사유)로 드러난다. `CHARGE_REMINT_AFTER_MINUTES` 가 기본값을
+     * 두지 않은 이유는 그쪽이 이중 지급으로 이어지기 때문이고, 이 값은 그렇지 않다.
+     */
+    SOFT_BALANCE_MAX_PER_USER: z.coerce.number().int().min(1).default(100_000),
+    /**
+     * 사용자 한 명의 미확정(`PAID`) 충전 건수 상한 (S15P21A503-356, 정책 §5-3).
+     *
+     * 정책 §5-4 의 *"장기 지연 시 신규 선지급 중단"* 을 이 값이 겸한다 — 확정이 안 되면
+     * 미확정 건수가 쌓이고, 상한에 닿으면 그 사용자는 더 선지급받지 못한다.
+     * 전역 스위치를 따로 두지 않는다.
+     */
+    SOFT_PENDING_MAX_COUNT: z.coerce.number().int().min(1).default(5),
+    /**
      * 인출 접수 후 이 시간만큼 지나도 `REQUESTED` + `txHash` 가 비어 있으면
      * 전송이 안 나간 것으로 보고 판별에 들어간다 (S15P21A503-199).
      *

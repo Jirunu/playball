@@ -130,12 +130,19 @@ interface AmountTextRow {
  * 실패 시 회수할 금액이 무한이고, 그 사이 그 Soft 로 접수된 베팅이 전부 죽는다.
  * **상한은 장애 시 손실의 상한이다.**
  *
- * ⚠️ **호출자가 없는 상태로 먼저 들어온다** — 선지급 경로는 S15P21A503-356 이다.
- * 지금은 통합 스펙이 유일한 호출자다.
+ * ## 건수는 **자기 줄을 빼고** 센다 (S15P21A503-356)
+ *
+ * 호출자는 원장 줄을 `PAID` 로 넣은 **다음** 같은 트랜잭션에서 이 함수를 부른다
+ * (`softGranted` 를 적을 `chargeId` 가 필요하다). 그래서 자기 자신이 세어지는데, 그대로면
+ * `pendingMax = 5` 의 실제 허용치가 **4건**이 된다.
+ *
+ * `id <> chargeId` 로 제외하면 판정이 *"나 말고 미확정이 상한보다 적은가"* 가 되어,
+ * 이 건이 `PAID` 가 된 뒤의 총 미확정 건수가 정확히 상한 이하다. **호출 순서와 무관해지는
+ * 것이 이 방식을 고른 이유다** — 줄을 아직 `PAID` 로 넣지 않은 호출자에게도 같은 뜻이다.
  *
  * @param tx 호출자의 트랜잭션
  * @param userId 사용자
- * @param chargeId 충전 원장 줄
+ * @param chargeId 충전 원장 줄. **건수 집계에서 제외되는 줄이기도 하다**
  * @param amount 지급액
  * @param limits 한도 (값의 출처는 호출자)
  */
@@ -154,7 +161,8 @@ export async function grantSoft(
        AND (SELECT COUNT(*) FROM "point_transactions"
              WHERE "userId" = ${userId}
                AND "direction" = ${CHARGE}
-               AND "status" = ${PAID}) < ${limits.pendingMax}
+               AND "status" = ${PAID}
+               AND "id" <> ${chargeId}) < ${limits.pendingMax}
   `;
 
   if (updated === 0) {
