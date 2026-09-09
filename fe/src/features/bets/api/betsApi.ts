@@ -19,10 +19,13 @@ import type {
   MyBetsPage,
   MyBetsPageResponse,
   MyBetsQuery,
+  PayoutQuote,
+  PayoutQuoteQuery,
 } from '@/features/bets/model/types'
 
 const BETS = '/api/v1/bets'
 const BET_INTENTS = `${BETS}/intents`
+const BET_QUOTES = `${BETS}/quotes`
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -153,6 +156,64 @@ export function parseBetReceipt(value: unknown): BetReceipt {
     deadlineAt: value.deadlineAt,
     pointBalance: value.pointBalance,
   }
+}
+
+/**
+ * 견적 응답을 읽는다.
+ *
+ * **`available` 과 나머지 세 칸의 관계를 여기서 강제하지 않는다.** 백엔드는
+ * *"`available=false` 면 금액 필드가 모두 `null`"* 이라고 하지만, 그 조합이 깨져 왔을 때
+ * 던지면 화면이 통째로 실패한다. 표시 쪽(`PayoutQuoteLine`)이 `available` 을 먼저 보고
+ * 갈라서, 어긋난 응답에서도 **숫자를 지어내지 않고** 산정 불가로 떨어진다.
+ */
+export function parsePayoutQuote(value: unknown): PayoutQuote {
+  const nullableString = (v: unknown): v is string | null => typeof v === 'string' || v === null
+
+  if (
+    !isRecord(value) ||
+    (typeof value.eventId !== 'string' && typeof value.eventId !== 'number') ||
+    typeof value.optionIndex !== 'number' ||
+    typeof value.amount !== 'string' ||
+    typeof value.available !== 'boolean' ||
+    !nullableString(value.expectedPayout) ||
+    !nullableString(value.oddsBp) ||
+    !nullableString(value.oddsBlockNumber)
+  ) {
+    throw new TypeError('예상 수령액 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    eventId: String(value.eventId),
+    optionIndex: value.optionIndex,
+    amount: value.amount,
+    available: value.available,
+    expectedPayout: value.expectedPayout,
+    oddsBp: value.oddsBp,
+    oddsBlockNumber: value.oddsBlockNumber,
+  }
+}
+
+/**
+ * 이 금액을 걸었을 때의 예상 수령액을 묻는다.
+ *
+ * **조회라서 `AbortSignal` 을 받는다** — 금액을 고칠 때마다 불리므로 이전 요청을 끊을 자리가
+ * 실제로 있다. 접수·발급과 반대편이다.
+ *
+ * ⚠️ 끊는 것만으로는 **이미 날아오고 있는 응답을 되돌리지 못한다.** 응답이 어느 입력에 대한
+ * 답인지는 되울림 칸(`eventId`·`optionIndex`·`amount`)으로 부르는 쪽이 대조한다.
+ */
+export async function fetchPayoutQuote(
+  query: PayoutQuoteQuery,
+  signal?: AbortSignal,
+): Promise<PayoutQuote> {
+  const params = new URLSearchParams({
+    eventId: query.eventId,
+    optionIndex: String(query.optionIndex),
+    amount: query.amount,
+  })
+
+  const data = await apiRequest<unknown>(`${BET_QUOTES}?${params.toString()}`, { signal })
+  return parsePayoutQuote(data)
 }
 
 /**

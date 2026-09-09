@@ -1,5 +1,10 @@
 import type { BetsAdapter } from '@/features/bets/adapters/betsAdapterPort'
-import { fetchMyBets, requestBetIntent, submitBet } from '@/features/bets/api/betsApi'
+import {
+  fetchMyBets,
+  fetchPayoutQuote,
+  requestBetIntent,
+  submitBet,
+} from '@/features/bets/api/betsApi'
 import type {
   BetIntentRequest,
   BetReceipt,
@@ -7,9 +12,15 @@ import type {
   BetSubmitRequest,
   MyBetsPage,
   MyBetsQuery,
+  PayoutQuote,
+  PayoutQuoteQuery,
 } from '@/features/bets/model/types'
 
 export class HttpBetsAdapter implements BetsAdapter {
+  getPayoutQuote(query: PayoutQuoteQuery, signal?: AbortSignal): Promise<PayoutQuote> {
+    return fetchPayoutQuote(query, signal)
+  }
+
   createIntent(request: BetIntentRequest): Promise<BetSigningDocument> {
     return requestBetIntent(request)
   }
