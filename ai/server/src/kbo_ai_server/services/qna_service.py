@@ -119,15 +119,28 @@ def _web_search_evidence(question: str) -> list[str]:
     return [f"{item.title} - {item.description}" for item in news]
 
 
-def _retrieval_query(question: str, history: list[tuple[str, str]]) -> str:
-    """"그 선수 소속팀이 어디야?" 같은 지시어 위주 후속 질문은 그 문장만으로 임베딩
-    검색을 돌리면 이전에 얘기하던 선수와 무관한 청크가 나온다 (실측 확인됨) - 직전
-    질문(들)을 검색 쿼리에 같이 넣어 이번 질문이 뭘 가리키는지 보정한다. 답변 생성에
-    쓰는 질문 문구 자체는 그대로 두고(자연스러운 답변을 위해), 검색에만 이걸 쓴다."""
-    if not history:
-        return question
+def _context_query(question: str, history: list[tuple[str, str]]) -> str:
+    """직전 질문(들)까지 포함한 검색 쿼리."""
     prior_questions = " ".join(prev_question for prev_question, _ in history[-2:])
     return f"{prior_questions} {question}"
+
+
+def _retrieve_with_context(
+    question: str, history: list[tuple[str, str]], k: int
+) -> list[RagChunk]:
+    """이번 질문 단독 검색과 맥락 포함 검색을 합쳐 거리 기준 상위 k개를 반환한다.
+
+    지시어("그 선수" 등) 없이 주어를 생략하는 후속 질문("안타는?")이 흔해서, 지시어
+    유무로 맥락 반영 여부를 판별할 수 없다. 대신 두 검색을 다 해서 결과를 합친 뒤 거리로
+    다시 정렬한다 - 무관한 새 주제 질문("구자욱은 홈런 몇개야?")은 단독 검색만으로 이미
+    정확해서(실측 거리 0.21) 맥락이 섞여도 밀려나지 않고, 주어 생략 후속 질문은 단독
+    검색으론 막연하지만(거리가 나쁨) 맥락 포함 검색이 올바른 근거를 채워준다 - 어느 쪽이
+    맞는지 미리 판별하지 않고 거리 비교로 자연스럽게 정해지게 한다."""
+    seen: dict[str, RagChunk] = {chunk.text: chunk for chunk in retrieve_chunks(question, k=k)}
+    if history:
+        for chunk in retrieve_chunks(_context_query(question, history), k=k):
+            seen.setdefault(chunk.text, chunk)
+    return sorted(seen.values(), key=lambda c: c.distance)[:k]
 
 
 def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaResponse:
@@ -148,17 +161,17 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
         return QnaResponse(answer=_INSUFFICIENT_RESPONSE)
 
     history = get_history(request.session_id)
-    retrieval_query = _retrieval_query(question, history)
 
     # 1순위: 내부 RAG
-    rag_chunks: list[RagChunk] = retrieve_chunks(retrieval_query, k=_TOP_K)
+    rag_chunks: list[RagChunk] = _retrieve_with_context(question, history, _TOP_K)
     evidence = [chunk.text for chunk in rag_chunks]
     evidence_label = "내부 데이터(RAG)"
     result = _call_llm(active_client, question, evidence, evidence_label, history)
 
     # 2순위: RAG가 없거나 불충분하면 웹 검색으로 한 번 더 시도
     if result is None or not result.get("sufficient") or not result.get("answer"):
-        web_evidence = _web_search_evidence(retrieval_query)
+        web_query = _context_query(question, history) if history else question
+        web_evidence = _web_search_evidence(web_query)
         if web_evidence:
             result = _call_llm(active_client, question, web_evidence, "웹 검색", history)
 
