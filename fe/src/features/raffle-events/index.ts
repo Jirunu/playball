@@ -5,6 +5,8 @@ export { raffleEventsAdapter } from './adapters/raffleEventsAdapter'
 export type { RaffleEventsAdapter } from './adapters/raffleEventsAdapterPort'
 // 폼 원본값 → 요청 바디. 등록 화면(-381)이 제출 직전에 부른다.
 export { toCreateRaffleEventRequest } from './api/adminRaffleEventsApi'
+// 카드·칩은 내지 않는다. 상세·결과 화면은 같은 feature 안이라 직접 import 한다.
+export { default as RaffleListPage } from './components/RaffleListPage'
 export { RAFFLE_EVENT_STATUSES } from './model/types'
 export type {
   CreateRaffleEntryRequest,
