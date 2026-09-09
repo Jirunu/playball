@@ -18,6 +18,9 @@ import { ReplayService } from './replay.service';
     PrismaModule,
     ConfigModule.forRoot({
       isGlobal: true,
+      // 테스트에서는 `.env` 를 읽지 않는다 — 이유는 app.module.ts 의 같은 옵션 참고
+      // (S15P21A503-424).
+      ignoreEnvFile: process.env.NODE_ENV === 'test',
       validate: (config) => envSchema.parse(config),
     }),
   ],
