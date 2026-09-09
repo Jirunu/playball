@@ -14,8 +14,25 @@ const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
 const PRESET_BUTTON =
   'rounded-md border px-3 py-2 text-body-sm font-medium tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
-const PRESET_SELECTED = `${PRESET_BUTTON} border-navy bg-navy text-n-0`
-const PRESET_IDLE = `${PRESET_BUTTON} border-n-400 bg-n-0 hover:bg-n-50`
+const PRESET_BUTTON_STYLE = `${PRESET_BUTTON} border-n-400 bg-n-0 hover:bg-n-50`
+
+/**
+ * 프리셋을 현재 입력값에 더한다.
+ *
+ * 숫자로 읽을 수 없는 입력(빈 값, `abc`)은 0 으로 보고 프리셋 값으로 시작한다 — 어차피
+ * 충전할 수 없는 값이라 지켜 줄 것이 없다.
+ *
+ * **상한에서 멈춘다.** 버튼이 스스로 검증에 걸리는 값을 만들면, 사용자는 안내대로 눌렀는데
+ * 빨간 문구를 보게 된다. 상한은 입력창 아래에 늘 적혀 있다.
+ */
+function addPreset(current: string, preset: string): string {
+  const trimmed = current.trim()
+  const base = /^\d+$/.test(trimmed) ? BigInt(trimmed) : 0n
+  const max = BigInt(CHARGE_AMOUNT_MAX)
+  const next = base + BigInt(preset)
+
+  return (next > max ? max : next).toString()
+}
 
 const START_BUTTON =
   'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
@@ -97,20 +114,28 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
         <form className={`${CARD} col-span-2`} onSubmit={handleSubmit}>
           <h2 className="text-h4">충전 금액</h2>
 
-          {/* 프리셋은 입력창을 채운다. 값을 두 곳에 따로 담으면 어느 쪽이 충전되는지 모호해진다. */}
+          {/*
+            프리셋은 입력창을 채운다. 값을 두 곳에 따로 담으면 어느 쪽이 충전되는지 모호해진다.
+
+            누르면 **현재 값에 더한다** — 같은 버튼을 세 번 누르면 그 단위로 세 번 커진다.
+            골라 놓은 값을 덮어쓰는 것보다 금액을 쌓아 올리는 편이 실제 사용에 맞다.
+            그래서 라벨에 `+` 를 붙이고 선택 표시(`aria-pressed`)를 두지 않는다 — 이제
+            프리셋은 상태가 아니라 동작이다.
+          */}
           <div className="mt-3 flex flex-wrap gap-2">
             {CHARGE_AMOUNT_PRESETS.map((preset) => (
               <button
-                aria-pressed={input.trim() === preset}
-                className={input.trim() === preset ? PRESET_SELECTED : PRESET_IDLE}
+                className={PRESET_BUTTON_STYLE}
                 key={preset}
                 onClick={() => {
-                  setInput(preset)
+                  // 함수형 갱신이어야 한다. `addPreset(input, preset)` 로 쓰면 한 프레임에 두 번
+                  // 누른 클릭이 **같은 `input` 을 보고** 계산해 한 번으로 먹힌다.
+                  setInput((current) => addPreset(current, preset))
                   setIsDirty(true)
                 }}
                 type="button"
               >
-                {formatAmount(preset)} P
+                + {formatAmount(preset)} P
               </button>
             ))}
           </div>

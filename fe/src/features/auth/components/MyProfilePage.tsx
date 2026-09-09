@@ -69,11 +69,11 @@ function Field({ label, children }: FieldProps) {
 export default function MyProfilePage() {
   const [profile, setProfile] = useState<MyProfile | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
-  const [retryCount, setRetryCount] = useState(0)
+  const [reloadCount, setReloadCount] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
-    void retryCount
+    void reloadCount
 
     void authAdapter
       .getMyProfile(controller.signal)
@@ -87,7 +87,7 @@ export default function MyProfilePage() {
       })
 
     return () => controller.abort()
-  }, [retryCount])
+  }, [reloadCount])
 
   if (error !== null) {
     return (
@@ -105,7 +105,7 @@ export default function MyProfilePage() {
             className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed hover:bg-n-50"
             onClick={() => {
               setError(null)
-              setRetryCount((count) => count + 1)
+              setReloadCount((count) => count + 1)
             }}
             type="button"
           >
@@ -156,7 +156,12 @@ export default function MyProfilePage() {
           충전·인출 기록을 조건으로 찾아볼 수 있습니다.
         </p>
         <div className="mt-4">
-          <WalletHistory />
+          {/*
+            확정이 뒤늦게 오는 흐름(충전 민팅·인출 소각)에서 표는 스스로 다시 읽는데,
+            잔액 카드는 진입 시 한 번만 읽었다. 그래서 *내역은 실패, 잔액은 아직 묶인 값*
+            인 화면이 됐다 (S15P21A503-391). 표가 결말을 보면 여기서 잔액을 다시 읽는다.
+          */}
+          <WalletHistory onSettled={() => setReloadCount((count) => count + 1)} />
         </div>
       </div>
 
