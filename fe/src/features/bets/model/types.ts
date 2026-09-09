@@ -162,9 +162,13 @@ export type MyBetResponse = {
   betStatus: BetStatus
   createdAt: string
   betTxHash: string | null
+  /** 베팅이 기록된 체인 ID. 체인에 실리지 않은 건은 `null`. */
+  chainId: number | null
   rejectReason: string | null
   eventStatus: BettingEventStatus
   winningOptionIndex: number | null
+  /** 서버가 내려준 적중 판정. `null` 은 "아직 판정할 것이 없다". */
+  isHit: boolean | null
   settledAt: string | null
   payoutAmount: string | null
   /** 정산 확정 로그에서 받은 전체 풀. 아직 정산되지 않았거나 응답에 없으면 `null`. */
@@ -222,10 +226,24 @@ export type MyBet = {
    */
   betTxHash: string | null
   /**
+   * `betTxHash` 가 기록된 체인 ID (S15P21A503-399).
+   *
+   * **탐색기 링크를 이 값으로 만든다.** 설정된 체인(`targetChain`) 하나로 가정하면, 개발 중
+   * 체인을 오간 기록이 섞였을 때 틀린 탐색기를 가리킨다. `null` 이면 설정된 체인으로 떨어진다.
+   */
+  chainId: number | null
+  /**
    * 거절 사유 코드. `@app/shared` 의 `REJECT_REASON_MESSAGES` 로 문구를 만든다.
    * 모르는 코드나 `null` 이면 화면이 일반 문구로 떨어진다.
    */
   rejectReason: string | null
+  /**
+   * 서버가 내려준 적중 판정 (S15P21A503-399). `settlementType` 을 파생할 때 먼저 본다.
+   *
+   * **`false` 는 "틀렸다" 이지 "아직 모른다" 가 아니다.** `null` 은 판정할 것이 없다는 뜻으로,
+   * 정산 전 · 취소된 경기 · `QUEUED`/`REJECTED` 가 여기 해당한다.
+   */
+  isHit: boolean | null
   /** API 정산 필드에서 매퍼가 파생한 정산 종류. */
   settlementType: SettlementType
   /** 정산 결과. 미정산이면 `null`. 정수 문자열을 유지한다. */

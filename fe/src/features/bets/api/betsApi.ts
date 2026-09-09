@@ -213,6 +213,25 @@ function nullableNumber(value: unknown, message: string): number | null {
   throw new TypeError(message)
 }
 
+/**
+ * `optionalNullableString` 의 숫자·불리언 판. 값이 오면 검사하고, 없으면 `null` 로 둔다.
+ *
+ * 없을 때 던지지 않는 이유는 두 필드가 **화면을 보조하는 값**이기 때문이다 — 탐색기 링크와
+ * 정산 종류는 없으면 이전 방식으로 떨어지면 되는데, 여기서 던지면 목록이 통째로 안 뜬다.
+ * 모양이 틀린 것은 계약 위반이므로 그대로 던진다.
+ */
+function optionalNullableNumber(value: unknown, message: string): number | null {
+  if (value === undefined || value === null) return null
+  if (typeof value === 'number') return value
+  throw new TypeError(message)
+}
+
+function optionalNullableBoolean(value: unknown, message: string): boolean | null {
+  if (value === undefined || value === null) return null
+  if (typeof value === 'boolean') return value
+  throw new TypeError(message)
+}
+
 function nullableClaimStatus(value: unknown): ClaimStatus | null {
   if (value === null) return null
   if (isClaimStatus(value)) return value
@@ -254,11 +273,19 @@ export function parseMyBetResponse(value: unknown): MyBetResponse {
     betStatus: value.betStatus,
     createdAt: value.createdAt,
     betTxHash: optionalString(value.betTxHash),
+    chainId: optionalNullableNumber(
+      value.chainId,
+      '내 참가 내역의 체인 ID 형식이 올바르지 않습니다.',
+    ),
     rejectReason: optionalString(value.rejectReason),
     eventStatus: value.eventStatus,
     winningOptionIndex: nullableNumber(
       value.winningOptionIndex,
       '내 참가 내역의 승리 선택지 형식이 올바르지 않습니다.',
+    ),
+    isHit: optionalNullableBoolean(
+      value.isHit,
+      '내 참가 내역의 적중 여부 형식이 올바르지 않습니다.',
     ),
     settledAt: nullableString(
       value.settledAt,
@@ -295,12 +322,23 @@ export function parseMyBetResponse(value: unknown): MyBetResponse {
   }
 }
 
+/**
+ * 정산 결과를 화면이 쓰는 종류로 옮긴다.
+ *
+ * **적중 여부는 서버 판정(`isHit`)을 먼저 본다** (S15P21A503-399). 예전에는 `payoutAmount`
+ * 가 `'0'` 인지로 유추했는데, 같은 규칙이 서버와 프론트 두 곳에 생기는 모양이었다.
+ * 값이 없는 응답(목업·구버전)에서는 그 유추가 그대로 남아 화면이 깨지지 않는다.
+ *
+ * 취소 환불과 적중자 0명을 `isHit` 보다 먼저 거르는 것은 의도다 — 둘 다 서버가 `null` 로
+ * 주는 경우라, 순서를 바꾸면 유추 쪽으로 떨어져 종류를 잃는다.
+ */
 function settlementTypeOf(value: MyBetResponse): MyBet['settlementType'] {
   if (value.payoutAmount === null || value.claimStatus === 'PENDING_SETTLEMENT') {
     return 'UNSETTLED'
   }
   if (value.eventStatus === 'CANCELLED') return 'CANCELLED_REFUND'
   if (value.eventStatus === 'SETTLED' && value.winningOptionIndex === null) return 'NO_WINNER'
+  if (value.isHit !== null) return value.isHit ? 'PAYOUT' : 'NO_PAYOUT'
   if (value.payoutAmount === '0') return 'NO_PAYOUT'
   return 'PAYOUT'
 }
@@ -316,7 +354,9 @@ export function mapMyBet(value: MyBetResponse): MyBet {
     betStatus: value.betStatus,
     createdAt: value.createdAt,
     betTxHash: value.betTxHash,
+    chainId: value.chainId,
     rejectReason: value.rejectReason,
+    isHit: value.isHit,
     settlementType: settlementTypeOf(value),
     payoutAmount: value.payoutAmount,
     totalPool: value.totalPool,
