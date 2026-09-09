@@ -1,5 +1,5 @@
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import {
@@ -7,7 +7,6 @@ import {
   WATCHED_ADDRESSES,
   type WatchedAddress,
 } from '../src/clients/chain/chain.port';
-import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { handleBetRejected } from '../src/indexer/handlers/bet';
 import { IndexerService } from '../src/indexer/indexer.service';
@@ -82,12 +81,7 @@ describe('베팅 확정·거절 (통합)', () => {
     chain = new MockChainAdapter();
 
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-      ],
+      imports: [testConfigModule()],
       providers: [
         IndexerService,
         ReplayService,
