@@ -23,10 +23,15 @@ export const ROUTE_PATHS = {
     (S15P21A503-396). 이름은 그 티켓들이 이미 적어 둔 것을 그대로 쓴다:
     목록 S15P21A503-375 · 관리 S15P21A503-383.
 
-    상세(`/raffles/:id`, S15P21A503-376)와 등록(`/admin/raffles/new`, S15P21A503-381)은
-    가리키는 링크가 없어 두지 않는다. 쓸 사람이 그때 만든다.
+    등록(`/admin/raffles/new`, S15P21A503-381)은 가리키는 링크가 없어 두지 않는다.
+    쓸 사람이 그때 만든다.
   */
   raffles: '/raffles',
+  /**
+   * 응모 상세. 화면은 S15P21A503-376 이 만들고, 지금은 자리표시가 걸려 있다.
+   * "쓸 사람이 만든다" 는 규칙대로 **링크를 만드는 목록 티켓(S15P21A503-375)이** 상수를 뒀다.
+   */
+  raffleDetail: '/raffles/:id',
   admin: ADMIN,
   // 중첩 라우트에도 절대경로를 쓴다. 상대경로("events")를 쓰면 상수에 없는 조각이
   // routes.tsx 에 남아 경로를 바꿀 때 두 곳을 고쳐야 한다.
@@ -39,6 +44,10 @@ export const ROUTE_PATHS = {
 
 export function eventDetailPath(id: string): string {
   return ROUTE_PATHS.eventDetail.replace(':id', encodeURIComponent(id))
+}
+
+export function raffleDetailPath(id: string): string {
+  return ROUTE_PATHS.raffleDetail.replace(':id', encodeURIComponent(id))
 }
 
 export function eventBetPath(id: string): string {

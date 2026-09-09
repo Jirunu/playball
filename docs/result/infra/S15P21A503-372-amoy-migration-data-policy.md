@@ -149,7 +149,19 @@ return { watched, cursorKey, from: cursor + 1n, … };
 
 `be/.env.example` 은 *"같은 파일의 `deploymentBlock` 이 인덱서 스캔 시작 블록이다"* 라고 안내하지만, **`deploymentBlock` 을 읽는 백엔드 코드는 한 줄도 없다**(전수 검색 확인). 파일이 약속하는 경로가 코드에 없다.
 
-**그래서 전환 절차에 커서를 미리 심는다.**
+**해결은 두 갈래이고, 둘 중 하나만 하면 된다.**
+
+> **① 권장 — `INDEXER_START_BLOCK` (S15P21A503-368 이 추가)**
+>
+> ```env
+> INDEXER_START_BLOCK=47108374
+> ```
+>
+> 커서 행이 없을 때만 쓰이고, 한 번 커서가 생기면 무시된다. 기본값 1 은 이 설정이
+> 없던 시절과 정확히 같아 로컬·CI 에 영향이 없다.
+> ⚠️ **로컬로 되돌릴 때 함께 원복해야 한다** — §3-6 의 3번.
+>
+> **② 대안 — 수동 SQL 시드.** DB 를 직접 만지는 경우(마이그레이션 재실행 등)에 쓴다.
 
 ```sql
 -- contracts/deployments/80002.json 기준. lastProcessedBlock = deploymentBlock − 1
@@ -204,13 +216,23 @@ DATABASE_URL=postgresql://dev:dev@localhost:5442/app_amoy   ← Amoy(80002)
 | 3 | 로컬 기능 검증을 다시 수행해야 함 (363 등) |
 | 4 | 인덱서가 배포 블록 부근으로 전진하지 않음 (§3-5 의 3번 실패) |
 
-**절차 — 세 줄이다.**
+**절차 — 네 줄이다.**
 
 1. 백엔드 프로세스 정지
 2. `be/.env` 에서 `DATABASE_URL` 을 `.../app` 으로, `CHAIN_ID=31337`, `CHAIN_ADAPTER`·`CHAIN_CONFIRMATIONS=0` 을 로컬 값으로 원복
-3. 재기동
+3. 🔴 **`INDEXER_START_BLOCK` 을 지우거나 1 로 원복** — 368 이 추가한 값이다. 남겨 두면
+   커서 시작점이 로컬 체인 머리보다 앞서서 **아무것도 인덱싱하지 않는다.**
+   (368 이 이 경우 경고 로그를 남기도록 했으므로 침묵하지는 않는다)
+4. 재기동
 
 로컬 DB 와 로컬 커서(`31337:…`)가 전환 시점 그대로 남아 있으므로 **중단된 지점에서 이어진다.**
+
+> 🔴 **되돌리기는 선택이 아니다.** `be/.env` 가 Amoy 를 가리키는 동안에는 **로컬 통합·e2e 테스트가 깨진다.**
+> 통합 스펙의 `ConfigModule.forRoot()` 이 `envFilePath`·`ignoreEnvFile` 없이 선언돼 있어
+> `@nestjs/config` 가 `be/.env` 를 읽고, 스펙이 기대하는 `CHAIN_ID=31337`·`INDEXER_START_BLOCK=1`
+> 대신 Amoy 값이 주입된다. 증상은 "테스트가 깨졌다" 로만 보여 코드 회귀로 오진하기 쉽다
+> (S15P21A503-368 에서 실제로 겪었다). CI 는 영향이 없다 — `.env` 가 커밋되지 않고 Jenkins 가
+> 환경변수를 직접 주입한다. 근본 원인은 [S15P21A503-424](https://ssafy.atlassian.net/browse/S15P21A503-424) 로 분리했다.
 
 ---
 
@@ -250,7 +272,7 @@ DATABASE_URL=postgresql://dev:dev@localhost:5442/app_amoy   ← Amoy(80002)
 
 1. `POST /auth/wallet-nonce` 로 챌린지를 받고 실제 지갑으로 서명한다
 2. `POST /auth/sign-up` 으로 가입한다 — **가입이 곧 지갑 바인딩**이다 (`walletAddress` 는 `.toLowerCase()` 로 저장된다, `auth.service.ts:161`)
-3. 관리자로 쓸 계정만 `UPDATE users SET role = 'ADMIN' WHERE login_id = …` 로 승격한다
+3. 관리자로 쓸 계정만 `UPDATE users SET role = 'ADMIN' WHERE "loginId" = …` (컬럼이 camelCase 라 큰따옴표가 필요하다) 로 승격한다
 4. 잔액은 **0 에서 시작해 충전 시연으로 만든다.** 직접 꽂지 않는다
 
 > `/auth/wallet-login` 같은 엔드포인트는 **없다.** 실제 라우트는 `wallet-nonce` · `sign-up` · `log-in` · `log-out` · `session` · `availability` 다 (`be/src/modules/auth/auth.controller.ts`).

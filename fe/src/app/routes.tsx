@@ -19,6 +19,7 @@ import { MyBetsPage, PlaceBetPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
+import { RaffleListPage } from '@/features/raffle-events'
 
 export default function AppRoutes() {
   return (
@@ -28,11 +29,13 @@ export default function AppRoutes() {
       <Route path={ROUTE_PATHS.signup} element={<SignupFlow />} />
       <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
       <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
+      {/* 가드를 씌우지 않는다 — 이 슬라이스의 조건이 "비로그인도 200" 이다. */}
+      <Route path={ROUTE_PATHS.raffles} element={<RaffleListPage />} />
       {/*
-        응모 목록은 S15P21A503-375 가 만든다. 헤더가 먼저 가리키므로 자리만 잡아 둔다.
-        가드를 씌우지 않는다 — 그 티켓의 조건이 "비로그인도 200" 이다.
+        응모 상세는 S15P21A503-376 이 만든다. 목록 카드가 먼저 가리키므로 자리만 잡아 둔다 —
+        목록이 헤더 링크를 먼저 받았을 때와 같은 방법이다. 상세도 조회라 가드가 없다.
       */}
-      <Route path={ROUTE_PATHS.raffles} element={<ComingSoon title="응모 이벤트" />} />
+      <Route path={ROUTE_PATHS.raffleDetail} element={<ComingSoon title="응모 이벤트 상세" />} />
       {/* 베팅은 로그인과 바인딩 지갑이 필요하다. 조회(목록·상세)와 달리 가드를 씌운다. */}
       <Route
         path={ROUTE_PATHS.eventBet}
