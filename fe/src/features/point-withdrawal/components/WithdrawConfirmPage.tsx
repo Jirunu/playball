@@ -59,23 +59,51 @@ type Submit =
 type SubmitFailure = {
   message: string
   requestId?: string
+  /** 원인·행동을 덧붙이는 한 줄. 서버 메시지로 부족한 코드에만 붙는다 (`FAILURE_COPY`). */
+  hint?: string
   /** 같은 흐름을 다시 시도할 만한가. 발급부터 새로 시작하므로 논스도 새로 받는다. */
   canRetry: boolean
   /** 참이면 "차감되지 않았다" 고 말하지 않는다. */
   deductionUnknown: boolean
 }
 
+/**
+ * 코드별 보완 문구. **서버 메시지만으로는 사용자가 다음 행동을 못 고르는 두 코드**에만 둔다.
+ *
+ * - **잔액 부족**: 이 화면이 보여주는 잔액은 가용 **베팅**액(`availableForBet`)이고, 서버가
+ *   인출에서 보는 것은 가용 **인출**액(`hardBalance − hardReserved`)이다. 체인에 실재하는
+ *   토큰만 소각할 수 있어 Soft 를 쓸 수 없다(`be/src/balance/ledger.ts`). 두 값이 다를 수
+ *   있으므로 "부족하다" 만 쓰면 사용자는 자기 화면의 숫자와 모순을 느낀다
+ * - **서명 무효**: 원인이 셋이다 — 서명자가 등록 지갑과 다름 · 발급값(`amount`·`nonce`·
+ *   `deadline`)이 바뀌어 전송됨 · 서명 형식 오류. 사용자가 손댈 수 있는 것은 지갑뿐이라
+ *   **단정하지 않고 확인만 권한다**
+ *
+ * 원인을 하나로 단정하지 않는 것이 이 화면의 규칙이다 (S15P21A503-391).
+ */
+const FAILURE_COPY: Record<string, { headline?: string; hint: string }> = {
+  WITHDRAW_INSUFFICIENT_BALANCE: {
+    headline: '지금 인출할 수 있는 포인트가 부족합니다.',
+    hint: '처리 중인 베팅·인출이 있거나, 충전이 아직 블록체인에 반영되지 않았을 수 있습니다. 잔액을 다시 확인해 주세요.',
+  },
+  SIGNATURE_INVALID: {
+    hint: '연결된 지갑이 등록된 지갑과 같은지 확인한 뒤 다시 시도해 주세요.',
+  },
+}
+
 function toSubmitFailure(cause: unknown): SubmitFailure {
   const view = toErrorView(cause, '인출을 접수하지 못했습니다.')
   const code = cause instanceof ApiError ? cause.code : undefined
   const status = cause instanceof ApiError ? cause.status : undefined
+  const copy = code === undefined ? undefined : FAILURE_COPY[code]
 
   const failure: SubmitFailure = {
-    message: view.message,
+    // 서버 문구를 덮는 것은 위 두 코드뿐이다. 나머지는 서버가 말한 그대로 보여준다.
+    message: copy?.headline ?? view.message,
     canRetry: code === undefined ? true : !TERMINAL_CODES.includes(code),
     deductionUnknown: status === 502 || code === 'CHAIN_SEND_FAILED',
   }
   if (view.requestId !== undefined) failure.requestId = view.requestId
+  if (copy !== undefined) failure.hint = copy.hint
 
   // 결과를 모르는 실패에서는 다시 보낼 수단을 주지 않는다. 소각이 이미 나갔을 수 있어서,
   // "다시 눌러도 된다" 는 신호 자체가 틀렸다 (충전 화면과 같은 판단).
@@ -142,7 +170,7 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
           )}
         </div>
         <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.withdraw}>
-          금액 다시 정하기
+          이전으로 돌아가기
         </Link>
       </section>
     )
@@ -320,6 +348,9 @@ function WithdrawConfirmForm({
               {failure.requestId === undefined ? null : (
                 <p className="mt-1 text-body-sm text-n-400">오류 번호 {failure.requestId}</p>
               )}
+              {failure.hint === undefined ? null : (
+                <p className="mt-1 text-body-sm break-words text-n-400">{failure.hint}</p>
+              )}
               <p className="mt-1 text-body-sm break-words text-n-400">
                 {failure.deductionUnknown
                   ? '처리 결과를 확인하지 못했습니다. 내 정보에서 잔액과 인출 내역을 확인해 주세요.'
@@ -342,7 +373,7 @@ function WithdrawConfirmForm({
                   : '다시 시도'}
             </button>
             <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.withdraw}>
-              금액 다시 정하기
+              이전으로 돌아가기
             </Link>
           </div>
 
