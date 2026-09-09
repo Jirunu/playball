@@ -1,11 +1,12 @@
 /**
  * @file withdraw
  * @description Withdrawn(포인트 인출 소각) 이벤트 프로젝션 핸들러.
- * 원장 줄을 지급 완료로 넘긴다. 표시 잔액은 건드리지 않는다 — 접수 시점에 이미 깎았다.
+ * 원장 줄을 지급 완료로 넘기고, 접수 때 잡아 둔 Hard 예약을 소비한다.
  */
 
 import { Logger } from '@nestjs/common';
 import { POINT_DIRECTIONS, WITHDRAW_STATUSES } from '@app/shared';
+import { consumeReservation } from '../../balance/ledger';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseWithdrawn } from './args';
@@ -19,16 +20,19 @@ const COMPLETED = WITHDRAW_STATUSES[2];
 /**
  * Withdrawn 온체인 로그를 수신하여 포인트 인출 소각을 확정합니다 (S15P21A503-199).
  *
- * ## 🔴 잔액을 건드리지 않는다
+ * ## 🔴 잔액이 실제로 줄어드는 자리다 (S15P21A503-355 에서 바뀌었다)
  *
- * 충전 확정(`confirmMint`)은 이 자리에서 `increment` 한다. 그 구조를 뒤집어 `decrement` 를
- * 넣으면 **차감이 두 번**(접수 + 확정) 일어난다. 인출은 접수 시점에 조건부 갱신으로 이미
- * 깎았다(`withdrawals.service.ts`) — 순서가 반대이기 때문이다.
+ * **옛 모델에서는 이 핸들러가 잔액에 손대지 않았다.** 접수가 이미 `pointBalance` 를 깎았기
+ * 때문이다. 새 모델은 접수가 **Hard 를 예약만** 하므로, 실제 차감이 이 자리로 옮겨왔다.
  *
+ * ```text
+ * 옛:  접수에서 잔액 ↓ → burn(온체인) → 확정은 상태만 넘긴다
+ * 새:  접수에서 예약 ↑ → burn(온체인) → 확정에서 hard ↓ · hardReserved ↓
  * ```
- * 충전:  결제(오프체인) → mint(온체인) → 확정에서 잔액 ↑
- * 인출:  접수에서 잔액 ↓ → burn(온체인) → 확정은 상태만 넘긴다
- * ```
+ *
+ * 여기를 빠뜨리면 예약이 영원히 풀리지 않고 잔액도 줄지 않아 **같은 돈을 두 번 쓴다.**
+ * 잔액과 잠금이 같은 값만큼 함께 줄므로 **가용 Hard 는 변하지 않는다** — 그래서 재배정을
+ * 부르지 않는다.
  *
  * ## 왜 `Transfer(→0x0)` 가 아니라 이 로그인가
  *
@@ -110,7 +114,18 @@ export async function handleWithdrawn(
     return;
   }
 
-  await warnOnAmountMismatch(tx, user.id, args.nonce, args.amount);
+  // 방금 확정한 줄. 예약 소비와 금액 대조가 같은 행을 보므로 한 번만 읽는다.
+  const row = await tx.pointTransaction.findFirst({
+    where: { userId: user.id, direction: WITHDRAW, nonce: args.nonce },
+    select: { id: true, amount: true },
+  });
+
+  if (row !== null) {
+    // 접수 때 잠근 Hard 를 소비한다 — `hardBalance` 와 `hardReserved` 가 함께 준다.
+    // 예약이 이미 0 이면 아무 일도 일어나지 않는다(멱등).
+    await consumeReservation(tx, 'WITHDRAW', row.id);
+    warnOnAmountMismatch(user.id, row, args.amount);
+  }
 
   logger.log(
     `Withdrawn 인출 확정: user=${args.user} nonce=${args.nonce} ` +
@@ -127,27 +142,20 @@ export async function handleWithdrawn(
  * 여기서 처리를 멈추지 않는다. 이미 체인에서 소각이 끝났으므로, 원장 줄을 `REQUESTED` 로
  * 되돌리면 사실과 더 멀어진다.
  *
- * @param tx - 활성 Prisma 트랜잭션 클라이언트
  * @param userId - 인출한 사용자 ID
- * @param nonce - 정규형 논스
+ * @param row - 확정한 인출 원장 줄 (접수 금액)
  * @param burned - 체인이 실제로 태운 금액
  */
-async function warnOnAmountMismatch(
-  tx: Prisma.TransactionClient,
+function warnOnAmountMismatch(
   userId: bigint,
-  nonce: string,
+  row: { id: bigint; amount: bigint },
   burned: bigint,
-): Promise<void> {
-  const row = await tx.pointTransaction.findFirst({
-    where: { userId, direction: WITHDRAW, nonce },
-    select: { id: true, amount: true },
-  });
-
-  if (row !== null && row.amount !== burned) {
+): void {
+  if (row.amount !== burned) {
     logger.error(
       `Withdrawn 금액 불일치 — 접수 ${row.amount.toString()} / 체인 ${burned.toString()} ` +
         `(pointTransactionId=${row.id.toString()} userId=${userId.toString()}). ` +
-        `표시 잔액은 접수 금액으로 이미 깎였다`,
+        `예약은 접수 금액으로 잡혀 있었다`,
     );
   }
 }

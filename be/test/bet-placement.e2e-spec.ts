@@ -5,6 +5,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Wallet } from 'ethers';
 import request from 'supertest';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
@@ -215,7 +216,15 @@ describe('베팅 접수 (e2e)', () => {
     await removeEvents();
     await prisma.user.update({
       where: { id: userId },
-      data: { pointBalance: BALANCE },
+      // 🔴 네 칸을 **모두** 되돌린다. 옛 모델은 `pointBalance` 하나가 상태의 전부라
+      // 그 값만 쓰면 초기화가 끝났지만, 새 모델은 앞 테스트가 남긴 예약이
+      // `hardReserved` 에 남는다 — 그러면 다음 테스트가 잔액 부족(422)으로 시작한다.
+      data: {
+        softBalance: 0n,
+        hardBalance: BALANCE,
+        softReserved: 0n,
+        hardReserved: 0n,
+      },
     });
 
     eventId = await createEvent(CHAIN_EVENT_IDS[0]);
@@ -369,9 +378,11 @@ describe('베팅 접수 (e2e)', () => {
   async function balanceOf(): Promise<bigint> {
     const user = await prisma.user.findUniqueOrThrow({
       where: { id: userId },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
-    return user.pointBalance;
+    // 접수가 차감이 아니라 예약이 됐으므로(S15P21A503-355) 단일 칸을 읽을 수 없다.
+    // 사용자가 실제로 쓸 수 있는 금액은 네 칸에서 파생된다.
+    return availableForBet(user);
   }
 
   describe('로그인한 사용자만 부를 수 있다', () => {
@@ -637,7 +648,7 @@ describe('베팅 접수 (e2e)', () => {
         // 잔액이 아니다 — 모자라면 BET_INSUFFICIENT_BALANCE 로 새어 나간다.
         await prisma.user.update({
           where: { id: userId },
-          data: { pointBalance: maxBet * 2n },
+          data: { hardBalance: maxBet * 2n, hardReserved: 0n },
         });
 
         const caseEventId = await createEvent(AMOUNT_CASE_EVENT_IDS[index], {
@@ -783,6 +794,37 @@ describe('베팅 접수 (e2e)', () => {
 
       // 표기가 어긋나면 에러가 아니라 조회 0건이 된다. 확정도 거절도 조용히 일어나지 않는다.
       expect(BigInt(row.nonce).toString()).toBe(row.nonce);
+    });
+
+    /**
+     * 🔴 **접수는 차감이 아니라 예약이다** (S15P21A503-360, 정책 §3-1).
+     *
+     * 배정은 **Hard 우선, 부족분만 Soft** 다. 확정된 것부터 써야 그 베팅이 즉시 전송된다.
+     * 이 사용자는 Hard 만 갖고 있으므로 전액 Hard 예약이어야 한다 — Soft 로 새면 릴레이어가
+     * 집지 않아 전송되지 못한 채 만료된다.
+     *
+     * 위 *"잔액이 즉시 깎인다"* 는 **가용액**을 본다. 여기서는 그 가용액을 만드는 네 칸이
+     * 실제로 어떻게 움직였는지를 본다 — 총액은 그대로이고 잠금만 는다.
+     */
+    it('🔴 차감이 아니라 Hard 예약이 잡힌다 — 총액은 그대로다', async () => {
+      const response = await post(BETS_PATH, token, await signedBody()).expect(
+        201,
+      );
+      const row = await prisma.bet.findUniqueOrThrow({
+        where: { id: BigInt(asSuccess(response).data.id as string) },
+      });
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      });
+
+      expect(row.reservedHard).toBe(AMOUNT);
+      expect(row.reservedSoft).toBe(0n);
+
+      // 총액은 움직이지 않았다. 실제 차감은 온체인 확정 때다.
+      expect(user.hardBalance).toBe(BALANCE);
+      expect(user.hardReserved).toBe(AMOUNT);
+      expect(user.softReserved).toBe(0n);
     });
   });
 
@@ -1012,6 +1054,34 @@ describe('베팅 접수 (e2e)', () => {
       expect(row.nonce).not.toBe(first.nonce);
       // 거절 흔적이 남아 있으면 릴레이어·화면이 옛 실패를 계속 말한다.
       expect(row.failReason).toBeNull();
+    });
+
+    /**
+     * 🔴 **재활용된 행은 새 예약을 받는다** (S15P21A503-360).
+     *
+     * 거절 시 해제가 예약을 0 으로 만들지만, **해제와 재활용이 경쟁하면 예약이 남은 행을
+     * 덮어쓸 수 있다.** 그래서 재활용이 두 칸을 명시적으로 0 으로 덮고 그 자리에서 다시
+     * 예약한다. 옛 예약이 남으면 그만큼의 Hard 가 영영 묶인다.
+     */
+    it('🔴 재활용된 행의 예약이 옛 값이 아니라 새 값이다', async () => {
+      const first = await placeAndReject();
+
+      await post(BETS_PATH, token, await signedBody()).expect(201);
+
+      const row = await prisma.bet.findUniqueOrThrow({
+        where: { id: first.id },
+      });
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      });
+
+      // Hard 가 넉넉하므로 전액 Hard 예약이어야 한다 — Soft 로 새면 릴레이어가 집지 않는다.
+      expect(row.reservedHard).toBe(AMOUNT);
+      expect(row.reservedSoft).toBe(0n);
+      // 집계도 한 건분만 잠겨 있다. 옛 예약이 남았다면 두 배가 된다.
+      expect(user.hardReserved).toBe(AMOUNT);
+      expect(user.softReserved).toBe(0n);
     });
 
     it('서명 재료 발급도 통과한다 — 여기서 막히면 재활용에 도달하지 못한다', async () => {

@@ -5,6 +5,7 @@
  */
 
 import { Logger } from '@nestjs/common';
+import { rebalanceReservations } from '../../balance/ledger';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseClaimed, parseRefunded, type ClaimedArgs } from './args';
@@ -136,11 +137,16 @@ async function applyClaim(
     return;
   }
 
-  // 표시 잔액 증액. 위 표시와 같은 트랜잭션이라 되감기면 둘 다 없던 일이 된다.
+  // 상금은 **체인에서 지갑으로 실제 들어온 토큰**이므로 Hard 다. Soft 를 거치지 않는다.
+  // 위 표시와 같은 트랜잭션이라 되감기면 둘 다 없던 일이 된다.
   await tx.user.update({
     where: { id: user.id },
-    data: { pointBalance: { increment: args.amount } },
+    data: { hardBalance: { increment: args.amount } },
   });
+
+  // 🔴 가용 Hard 가 늘었으므로 재배정을 부른다. Soft 에 걸려 전송되지 못하던 베팅이
+  // 이 상금으로 덮여 곧바로 전송 가능해질 수 있다 — 부르지 않으면 그대로 만료된다.
+  await rebalanceReservations(tx, user.id);
 
   logger.log(
     `${logName} 수령 확정: eventId=${eventRow.id} user=${args.user} ` +

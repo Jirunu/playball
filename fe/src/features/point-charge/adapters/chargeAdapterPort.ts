@@ -1,6 +1,6 @@
 import type {
-  ChargeHistoryPage,
-  ChargeHistoryQuery,
+  PointTransactionsPage,
+  PointTransactionsQuery,
   ChargeRequest,
   ChargeResult,
 } from '@/features/point-charge/model/types'
@@ -19,6 +19,12 @@ export interface ChargeAdapter {
   charge(request: ChargeRequest): Promise<ChargeResult>
   /** 확정 여부 확인. 조회라서 AbortSignal 을 받는다 (S15P21A503-288). */
   getCharge(id: string, signal?: AbortSignal): Promise<ChargeResult>
-  /** 내 충전 내역. 조회라서 AbortSignal 을 받는다 (S15P21A503-289). */
-  getCharges(query: ChargeHistoryQuery, signal?: AbortSignal): Promise<ChargeHistoryPage>
+  /**
+   * 내 포인트 원장. **충전과 인출이 함께 온다** — 이름이 `getCharges` 가 아닌 이유다
+   * (S15P21A503-401). 조회라서 `AbortSignal` 을 받는다 (S15P21A503-289).
+   */
+  getPointTransactions(
+    query: PointTransactionsQuery,
+    signal?: AbortSignal,
+  ): Promise<PointTransactionsPage>
 }

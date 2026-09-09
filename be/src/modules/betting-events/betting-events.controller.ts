@@ -34,8 +34,11 @@ export class BettingEventsController {
   @ApiOperation({
     summary: '이벤트 목록 조회 (공개)',
     description:
-      '**로그인 없이 부를 수 있다.** 전 상태 이벤트를 최신순으로 돌려주며, 응답은 ' +
-      '`GET /api/v1/admin/betting-events` 와 완전히 같다. ' +
+      '**로그인 없이 부를 수 있다.** 전 상태 이벤트를 최신순으로 돌려준다. ' +
+      '`GET /api/v1/admin/betting-events` 와 필드가 같되 **관리자 응답에만 있는 칸이 하나 ' +
+      '있다** — 아직 반영되지 않은 확정·취소 요청(`pendingFinalization`)이다. 취소는 마감 ' +
+      '전에도 가능해서, 체인에 박히지도 않은 관리자의 의도가 공개 목록에 실리면 확정되지 ' +
+      '않은 사실로 사용자의 판단이 바뀐다. ' +
       '`status` 는 저장값이 아니라 조회 시점의 판정값이다 — 화면 마감(`closesAt − ' +
       'CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
       '참가 가능한 것만 보려면 `?status=OPEN` 을 쓴다.',

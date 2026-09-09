@@ -7,6 +7,7 @@ import {
   ZERO_ADDRESS,
 } from '../../../test/fixtures/chain-events';
 import { handleTransfer } from './transfer';
+import { rawParams } from '../../../test/fixtures/raw-params';
 import { handleWithdrawn } from './withdraw';
 
 /**
@@ -63,8 +64,13 @@ function makeTx(
     .mockResolvedValue({ id: 42n, amount: ledgerAmount });
   const userUpdate = jest.fn().mockResolvedValue({});
   const userUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+  const ptUpdate = jest.fn().mockResolvedValue({});
+  // 예약 소비는 `balance/ledger` 가 raw SQL 한 문장으로 한다. 문장 자체의 정확성은
+  // 실 DB 를 쓰는 `test/balance-ledger.integration-spec.ts` 가 본다.
+  const execRaw = jest.fn().mockResolvedValue(1);
 
   const tx = {
+    $executeRaw: execRaw,
     user: {
       findUnique: jest
         .fn()
@@ -76,7 +82,7 @@ function makeTx(
       updateMany: ptUpdateMany,
       findFirst: ptFindFirst,
       findUnique: jest.fn().mockResolvedValue(null),
-      update: jest.fn().mockResolvedValue({}),
+      update: ptUpdate,
     },
   };
 
@@ -84,8 +90,10 @@ function makeTx(
     tx: tx as unknown as Prisma.TransactionClient,
     ptUpdateMany,
     ptFindFirst,
+    ptUpdate,
     userUpdate,
     userUpdateMany,
+    execRaw,
   };
 }
 
@@ -126,14 +134,25 @@ describe('handleWithdrawn (S15P21A503-199)', () => {
     });
   });
 
-  it('🔴 표시 잔액을 건드리지 않는다 — 차감은 접수에서 이미 끝났다', async () => {
-    const { tx, userUpdate, userUpdateMany } = makeTx();
+  // 🔴 **이 자리의 의미가 뒤집혔다** (S15P21A503-355). 옛 모델은 접수가 이미 차감해서
+  // 이 핸들러가 잔액에 손대지 않았지만, 새 모델은 접수가 **Hard 를 예약만** 하므로 실제
+  // 차감이 여기로 옮겨왔다. 빠뜨리면 예약이 영영 풀리지 않아 같은 돈을 두 번 쓴다.
+  it('🔴 예약을 소비한다 — 잔액이 실제로 줄어드는 자리다', async () => {
+    const { tx, ptUpdate, userUpdate, userUpdateMany, execRaw } = makeTx();
 
     await handleWithdrawn(
       tx,
       chainEvent(withdrawn({ user: WALLET, amount: 5000n, nonce: NONCE })),
     );
 
+    // 잔액과 잠금이 한 문장에서 같은 값만큼 함께 준다 — 대상은 그 인출 원장 줄이다.
+    expect(execRaw).toHaveBeenCalledTimes(1);
+    expect(rawParams(execRaw)).toEqual([42n]);
+    expect(ptUpdate).toHaveBeenCalledWith({
+      where: { id: 42n },
+      data: { reservedHard: 0n },
+    });
+    // 잔액 칸을 Prisma 로 직접 건드리는 경로는 없어야 한다 — 원장 모듈만 쓴다.
     expect(userUpdate).not.toHaveBeenCalled();
     expect(userUpdateMany).not.toHaveBeenCalled();
   });

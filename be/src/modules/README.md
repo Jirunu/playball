@@ -42,7 +42,8 @@
   - `GET /api/v1/me/claims`: 체결된 내 베팅 전부를 `claimStatus` 5종과 함께 조회. 화면 진입 시 1회
   - `GET /api/v1/me/claims/:eventId`: 같은 항목의 단건. **확정 폴링 전용**(3초 간격 / 60초 상한)
 - **불변식**: 이 모듈이 DB 에 쓰는 것은 `bets.claimTxHash` **하나뿐**이다. `claimedAt` 과
-  `users.pointBalance` 는 인덱서가 온체인 `Claimed` / `Refunded` 로그를 보고 쓴다(불변식 2).
+  `users.hardBalance` 는 인덱서가 온체인 `Claimed` / `Refunded` 로그를 보고 쓴다(불변식 2).
+  상금은 체인에서 지갑으로 실제 들어온 토큰이라 Soft 를 거치지 않는다(S15P21A503-355).
   `claimTxHash` 가 예외인 것은 **체인이 준 값이 아니라 우리가 보낸 값**이기 때문이고,
   `pending_event_metadata.txHash`(S15P21A503-271)와 같은 판단이다.
 - **모듈 경계**: `bets` 와 나누어 둔 이유는 `bets.module.ts` 가 *"체인 포트 모듈을 import 하지

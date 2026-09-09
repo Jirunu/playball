@@ -53,7 +53,7 @@ export class MyProfileResponseDto {
   @ApiProperty({
     description:
       '포인트 잔액. **문자열이다** — BIGINT 이고 프론트도 문자열로만 받는다. ' +
-      '표시용 선반영 값이며 원본은 체인의 `balanceOf` 다. 신규 회원은 `"0"` 이다.',
+      '가용 베팅액이다 — 잔액 네 칸에서 파생한다(S15P21A503-355). 신규 회원은 `"0"` 이다.',
     example: '12000',
   })
   pointBalance!: string;

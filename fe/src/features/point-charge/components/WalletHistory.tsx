@@ -1,17 +1,29 @@
 import { Fragment, useEffect, useState } from 'react'
-import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared'
+import { POINT_TRANSACTION_STATUSES, type PointTransactionStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { MileageHistory } from '@/features/mileage'
+import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
-import { fetchHistoryPage } from '@/features/point-charge/lib/historySource'
 import type {
-  ChargeHistoryQuery,
   HistoryAsset,
   HistoryDirection,
+  PointTransactionsQuery,
   WalletHistoryRow,
 } from '@/features/point-charge/model/types'
 
-const FAILED = CHARGE_STATUSES[3]
+const FAILED = 'FAILED'
+
+/**
+ * 상태 필터에 내보낼 값.
+ *
+ * `BURNED` 를 뺀다. **원장에는 있지만 지금 흐름에 나타나지 않아서**다 — 모킹 지급에는 기다릴
+ * 외부 시스템이 없어 소각 확정과 지급 완료가 같은 시점이다(BE S15P21A503-199 결정 3).
+ * 고르면 늘 빈 목록이 되는 필터를 두면 사용자가 자기 내역이 사라졌다고 읽는다.
+ *
+ * **줄을 그리는 쪽은 5종을 전부 안다**(`STATUS_LABELS`) — 오지 않는 것과 못 읽는 것은 다르다.
+ */
+const FILTERABLE_STATUSES = POINT_TRANSACTION_STATUSES.filter((value) => value !== 'BURNED')
 
 /** 한 쪽에 보여줄 줄 수. 첫 값이 기본이다. */
 const PAGE_SIZES = [5, 10, 20] as const
@@ -43,23 +55,53 @@ const ASSET_UNITS: Record<HistoryAsset, string> = {
  *
  * **`PAID` 는 "처리 중" 이다.** 결제는 끝났고 민팅 확정을 기다리는 상태이며 잔액은 아직 늘지
  * 않았다. 여기서 "완료" 라고 쓰면 사용자가 지갑에 없는 포인트를 있다고 읽는다.
+ *
+ * `BURNED` 도 처리 중이다 — 체인은 태웠고 지급이 남았다. 사용자에게는 `PAID` 와 구분할 실익이
+ * 없다. 필터에는 내보내지 않지만(`FILTERABLE_STATUSES`) 값이 오면 읽을 수 있어야 한다.
  */
-const STATUS_LABELS: Record<ChargeStatus, string> = {
+const STATUS_LABELS: Record<PointTransactionStatus, string> = {
   REQUESTED: '접수됨',
   PAID: '처리 중',
+  BURNED: '처리 중',
   COMPLETED: '완료',
   FAILED: '실패',
 }
 
-const STATUS_TONES: Record<ChargeStatus, string> = {
+const STATUS_TONES: Record<PointTransactionStatus, string> = {
   REQUESTED: 'text-n-400',
   PAID: 'text-pending',
+  BURNED: 'text-pending',
   COMPLETED: 'text-success',
   FAILED: 'text-failed',
 }
 
+/**
+ * 🔴 **인출의 `REQUESTED` 는 "접수됨" 이 아니다.**
+ *
+ * 충전의 `REQUESTED` 는 아직 아무 일도 안 일어난 상태지만, 인출은 **차감까지 끝나고 소각
+ * 확정을 기다리는** 상태다 — 돈이 이미 나갔다(BE DTO 가 같은 경고를 적어 두었다).
+ * `접수됨` 으로 보여주면 사용자가 아직 취소할 수 있는 단계로 읽는다.
+ *
+ * 전에는 `historySource.ts` 가 인출 상태를 충전 어휘로 **옮겨 담아** 이 문제를 피했다
+ * (`REQUESTED` → `PAID`). 원장 API 하나로 바뀌면서 그 변환이 사라졌으므로(S15P21A503-401),
+ * **값이 아니라 문구가 방향을 본다.** 값을 손대면 필터·검색이 서버와 어긋난다.
+ */
+function statusLabel(row: WalletHistoryRow): string {
+  if (row.direction === 'WITHDRAW' && row.status === 'REQUESTED') return '처리 중'
+  return STATUS_LABELS[row.status]
+}
+
+function statusTone(row: WalletHistoryRow): string {
+  if (row.direction === 'WITHDRAW' && row.status === 'REQUESTED') return 'text-pending'
+  return STATUS_TONES[row.status]
+}
+
 const SELECT =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/** 마일리지 축에서 쓸 수 없는 조건들. 잠겼다는 것이 보여야 눌러 보고 헤매지 않는다. */
+const DISABLED =
+  'disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 
 /**
  * 표 한 행 — **높이를 값으로 고정한다.**
@@ -125,7 +167,7 @@ function visiblePages(current: number, total: number): number[] {
 export default function WalletHistory() {
   const [direction, setDirection] = useState<Or<HistoryDirection>>(ALL)
   const [asset, setAsset] = useState<Or<HistoryAsset>>(ALL)
-  const [status, setStatus] = useState<Or<ChargeStatus>>(ALL)
+  const [status, setStatus] = useState<Or<PointTransactionStatus>>(ALL)
   const [keyword, setKeyword] = useState('')
   /** 입력할 때마다 조회하지 않는다. 검색 버튼(또는 Enter)이 이 값을 올린다. */
   const [appliedKeyword, setAppliedKeyword] = useState('')
@@ -138,11 +180,22 @@ export default function WalletHistory() {
   // 재시도 트리거. 같은 값으로 setState 하면 effect 가 다시 돌지 않는다.
   const [retryCount, setRetryCount] = useState(0)
 
+  /*
+    마일리지는 원장이 다르다 (S15P21A503-400). 적립은 `point_transactions` 가 아니라
+    `mileage_grants` 에 있고 전용 API 가 따로 있어서, 이 축을 고르면 아래 표 대신
+    `MileageHistory` 가 그린다. 여기 있는 조건들(구분·상태·검색)은 그쪽에 걸리지 않는다.
+  */
+  const isMileage = asset === 'MILEAGE'
+
   useEffect(() => {
+    // 마일리지 축에서는 포인트 원장을 부르지 않는다. 두 소스를 상한까지 받는 조회라
+    // 결과를 쓰지도 않으면서 요청만 여러 번 나간다.
+    if (isMileage) return
+
     const controller = new AbortController()
     void retryCount
 
-    const query: ChargeHistoryQuery = {
+    const query: PointTransactionsQuery = {
       page: pageNumber,
       size: pageSize,
       ...(direction === ALL ? {} : { direction }),
@@ -151,9 +204,15 @@ export default function WalletHistory() {
       ...(appliedKeyword === '' ? {} : { keyword: appliedKeyword }),
     }
 
-    // 충전·인출 두 소스를 합쳐서 준다 (S15P21A503-350). 어댑터를 직접 부르지 않는 이유는
-    // `lib/historySource.ts` 주석에 있다 — 원장 목록 API 가 없어 프론트가 합치고 있다.
-    void fetchHistoryPage(query, controller.signal)
+    /*
+      원장 하나를 한 번 부른다 (S15P21A503-401). 충전과 인출이 같은 목록으로 오고, 필터·정렬·
+      쪽 나누기를 전부 서버가 한다.
+
+      전에는 `lib/historySource.ts` 가 충전 API 와 인출 API 를 각각 300건까지 받아 로컬에서
+      합쳤다 — 그보다 오래된 내역은 화면에 아예 없었고, 첫 조회에 요청이 최대 6번 나갔다.
+    */
+    void chargeAdapter
+      .getPointTransactions(query, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return
         setRows(value.items)
@@ -166,7 +225,7 @@ export default function WalletHistory() {
       })
 
     return () => controller.abort()
-  }, [pageNumber, pageSize, direction, asset, status, appliedKeyword, retryCount])
+  }, [pageNumber, pageSize, direction, isMileage, asset, status, appliedKeyword, retryCount])
 
   // 조건이 바뀌면 1쪽부터 다시 본다. 3쪽을 보다 조건을 좁히면 빈 쪽에 남는다.
   // 개수 변경도 같다 — 5개씩 3쪽을 보다 20개씩으로 바꾸면 3쪽이 비어 있다.
@@ -181,7 +240,8 @@ export default function WalletHistory() {
         <label className="text-body-sm">
           <span className="block text-n-400">구분</span>
           <select
-            className={`${SELECT} mt-1`}
+            className={`${SELECT} ${DISABLED} mt-1`}
+            disabled={isMileage}
             onChange={(event) => {
               changeFilter(() => {
                 setDirection(event.target.value as Or<HistoryDirection>)
@@ -215,16 +275,17 @@ export default function WalletHistory() {
         <label className="text-body-sm">
           <span className="block text-n-400">상태</span>
           <select
-            className={`${SELECT} mt-1`}
+            className={`${SELECT} ${DISABLED} mt-1`}
+            disabled={isMileage}
             onChange={(event) => {
               changeFilter(() => {
-                setStatus(event.target.value as Or<ChargeStatus>)
+                setStatus(event.target.value as Or<PointTransactionStatus>)
               })
             }}
             value={status}
           >
             <option value={ALL}>전체</option>
-            {CHARGE_STATUSES.map((value) => (
+            {FILTERABLE_STATUSES.map((value) => (
               <option key={value} value={value}>
                 {STATUS_LABELS[value]}
               </option>
@@ -233,9 +294,15 @@ export default function WalletHistory() {
         </label>
 
         <label className="text-body-sm">
-          <span className="block text-n-400">검색 (금액·트랜잭션)</span>
+          {/*
+            금액은 **완전 일치**다 — `100` 으로 `10000` 을 찾을 수 없다(서버가 `amount` 를
+            BIGINT 로 두고 캐스팅을 피했다). 라벨에 그 사실을 적어 두지 않으면 사용자는
+            검색이 고장난 것으로 읽는다 (S15P21A503-401).
+          */}
+          <span className="block text-n-400">검색 (금액 전체·트랜잭션)</span>
           <input
-            className={`${SELECT} mt-1`}
+            className={`${SELECT} ${DISABLED} mt-1`}
+            disabled={isMileage}
             onChange={(event) => {
               setKeyword(event.target.value)
             }}
@@ -252,7 +319,8 @@ export default function WalletHistory() {
         </label>
 
         <button
-          className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium hover:bg-n-50"
+          className={`rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium hover:bg-n-50 ${DISABLED}`}
+          disabled={isMileage}
           onClick={() => {
             changeFilter(() => {
               setAppliedKeyword(keyword.trim())
@@ -264,95 +332,115 @@ export default function WalletHistory() {
         </button>
       </div>
 
-      <div className="mt-4">
-        <HistoryBody
-          asset={asset}
-          /*
+      {/*
+        조건이 왜 잠겼는지 말한다. 눌리지 않는 이유를 적지 않으면 고장으로 읽힌다.
+      */}
+      {isMileage && (
+        <p className="mt-2 text-body-sm text-n-400">
+          마일리지 적립에는 구분·상태·트랜잭션이 없어 해당 조건을 쓰지 않습니다.
+        </p>
+      )}
+
+      {/*
+        마일리지는 자기 API·자기 열·자기 쪽 나누기를 갖는다 (S15P21A503-400). 아래 표에
+        끼워 넣지 않는 이유는 `MileageHistory` 주석에 있다 — 상태·트랜잭션 열이 전부 빈다.
+      */}
+      {isMileage ? (
+        <div className="mt-4">
+          <MileageHistory />
+        </div>
+      ) : (
+        <>
+          <div className="mt-4">
+            <HistoryBody
+              /*
             쪽이 하나뿐이면 비교 대상이 없다. 세 줄짜리 결과를 다섯 줄로 부풀리면 없는
             데이터가 있는 것처럼 보이기만 한다.
           */
-          blankRows={totalPages > 1 && rows !== null ? pageSize - rows.length : 0}
-          error={error}
-          onRetry={() => {
-            setError(null)
-            setRetryCount((value) => value + 1)
-          }}
-          rows={rows}
-        />
-      </div>
+              blankRows={totalPages > 1 && rows !== null ? pageSize - rows.length : 0}
+              error={error}
+              onRetry={() => {
+                setError(null)
+                setRetryCount((value) => value + 1)
+              }}
+              rows={rows}
+            />
+          </div>
 
-      {/*
+          {/*
         쪽이 하나뿐이어도 이 줄은 남긴다. 개수 선택이 여기 있어서, 5개만 보이는 화면에서
         20개씩으로 넓힐 방법이 사라지면 안 된다.
       */}
-      <div className="mt-4 flex items-center gap-3">
-        {/* 양옆을 같은 비율로 늘려 가운데 쪽 번호를 표 한가운데에 둔다. */}
-        <div className="flex-1" />
+          <div className="mt-4 flex items-center gap-3">
+            {/* 양옆을 같은 비율로 늘려 가운데 쪽 번호를 표 한가운데에 둔다. */}
+            <div className="flex-1" />
 
-        <nav aria-label="쪽 이동" className="flex items-center gap-1">
-          <button
-            aria-label="이전 쪽"
-            className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
-            disabled={pageNumber <= 1}
-            onClick={() => {
-              setPageNumber((value) => value - 1)
-            }}
-            type="button"
-          >
-            ‹
-          </button>
+            <nav aria-label="쪽 이동" className="flex items-center gap-1">
+              <button
+                aria-label="이전 쪽"
+                className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
+                disabled={pageNumber <= 1}
+                onClick={() => {
+                  setPageNumber((value) => value - 1)
+                }}
+                type="button"
+              >
+                ‹
+              </button>
 
-          {visiblePages(pageNumber, totalPages).map((page) => (
-            <button
-              // 스크린리더는 색을 못 읽는다. 현재 쪽을 aria 로도 말한다.
-              aria-current={page === pageNumber ? 'page' : undefined}
-              className={`${PAGE_BUTTON} tabular-nums ${
-                page === pageNumber ? PAGE_BUTTON_CURRENT : PAGE_BUTTON_IDLE
-              }`}
-              key={page}
-              onClick={() => {
-                setPageNumber(page)
-              }}
-              type="button"
-            >
-              {page}
-            </button>
-          ))}
-
-          <button
-            aria-label="다음 쪽"
-            className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
-            disabled={pageNumber >= totalPages}
-            onClick={() => {
-              setPageNumber((value) => value + 1)
-            }}
-            type="button"
-          >
-            ›
-          </button>
-        </nav>
-
-        <div className="flex-1 text-right">
-          <label>
-            <span className="sr-only">한 쪽에 보여줄 개수</span>
-            <select
-              className="rounded-md border border-n-400 bg-n-0 px-2 py-1 text-body-sm text-n-400 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-              onChange={(event) => {
-                changeFilter(() => {
-                  setPageSize(Number(event.target.value))
-                })
-              }}
-              value={pageSize}
-            >
-              {PAGE_SIZES.map((size) => (
-                <option key={size} value={size}>
-                  {size}개씩 보기
-                </option>
+              {visiblePages(pageNumber, totalPages).map((page) => (
+                <button
+                  // 스크린리더는 색을 못 읽는다. 현재 쪽을 aria 로도 말한다.
+                  aria-current={page === pageNumber ? 'page' : undefined}
+                  className={`${PAGE_BUTTON} tabular-nums ${
+                    page === pageNumber ? PAGE_BUTTON_CURRENT : PAGE_BUTTON_IDLE
+                  }`}
+                  key={page}
+                  onClick={() => {
+                    setPageNumber(page)
+                  }}
+                  type="button"
+                >
+                  {page}
+                </button>
               ))}
-            </select>
-          </label>
-        </div>
-      </div>
+
+              <button
+                aria-label="다음 쪽"
+                className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
+                disabled={pageNumber >= totalPages}
+                onClick={() => {
+                  setPageNumber((value) => value + 1)
+                }}
+                type="button"
+              >
+                ›
+              </button>
+            </nav>
+
+            <div className="flex-1 text-right">
+              <label>
+                <span className="sr-only">한 쪽에 보여줄 개수</span>
+                <select
+                  className="rounded-md border border-n-400 bg-n-0 px-2 py-1 text-body-sm text-n-400 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+                  onChange={(event) => {
+                    changeFilter(() => {
+                      setPageSize(Number(event.target.value))
+                    })
+                  }}
+                  value={pageSize}
+                >
+                  {PAGE_SIZES.map((size) => (
+                    <option key={size} value={size}>
+                      {size}개씩 보기
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -361,12 +449,11 @@ type HistoryBodyProps = {
   rows: WalletHistoryRow[] | null
   error: ErrorView | null
   onRetry: () => void
-  asset: Or<HistoryAsset>
   /** 마지막 쪽을 앞쪽과 같은 키로 맞추기 위해 덧댈 빈 줄 수. */
   blankRows: number
 }
 
-function HistoryBody({ rows, error, onRetry, asset, blankRows }: HistoryBodyProps) {
+function HistoryBody({ rows, error, onRetry, blankRows }: HistoryBodyProps) {
   /*
     펼친 줄은 하나만 둔다. 여럿이 동시에 열리면 표가 얼마나 길어질지 예측이 안 된다.
     쪽을 넘기면 이 id 를 가진 줄이 사라지므로 따로 닫지 않아도 닫힌다.
@@ -397,22 +484,13 @@ function HistoryBody({ rows, error, onRetry, asset, blankRows }: HistoryBodyProp
 
   if (rows.length === 0) {
     /*
-      빈 결과의 이유가 두 가지다. 아직 해당 내역이 없는 것과, **API 가 아직 없는 축**인 것.
-      뒤쪽은 기다려도 채워지지 않으므로 구분해서 알린다 — 마일리지는 ADR-0008 이 차감 원장을
-      두지 않기로 해서 데이터 구조가 없다.
+      전에는 여기서 마일리지를 갈라 `준비 중` 이라고 알렸다. 이제 그 축은 이 표에 오지 않고
+      `MileageHistory` 가 자기 빈 상태를 그린다 (S15P21A503-400).
 
       포인트 사용(베팅) 내역은 이 표의 축이 아니다. 원장이 아니라 `bets` 테이블이고,
       헤더의 **내 베팅**(`/me/bets`)에서 본다.
     */
-    const notReady = asset === 'MILEAGE'
-
-    return (
-      <p className="py-8 text-center text-body-sm text-n-400">
-        {notReady
-          ? '마일리지 내역은 준비 중입니다. 지금은 포인트 충전·인출 내역만 볼 수 있습니다.'
-          : '조건에 맞는 내역이 없습니다.'}
-      </p>
-    )
+    return <p className="py-8 text-center text-body-sm text-n-400">조건에 맞는 내역이 없습니다.</p>
   }
 
   return (
@@ -461,9 +539,9 @@ function HistoryBody({ rows, error, onRetry, asset, blankRows }: HistoryBodyProp
                   <td className={`${CELL} tabular-nums`}>
                     {formatAmount(row.amount)} {ASSET_UNITS[row.asset]}
                   </td>
-                  <td className={`${CELL} ${STATUS_TONES[row.status]}`}>
+                  <td className={`${CELL} ${statusTone(row)}`}>
                     {/* 색만으로 상태를 전달하지 않는다 — 문구가 상태를 말한다. */}
-                    {STATUS_LABELS[row.status]}
+                    {statusLabel(row)}
                     {/*
                       사유를 아랫줄에 깔면 실패한 줄만 키가 커진다. 같은 줄에 이어 붙이고,
                       열 너비를 넘기면 말줄임으로 잘라 행 높이를 지킨다.

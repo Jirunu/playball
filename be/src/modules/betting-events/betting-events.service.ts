@@ -32,6 +32,12 @@ import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
+import type {
+  AdminBettingEventItemDto,
+  AdminBettingEventsPageDto,
+  FinalizationKind,
+  PendingFinalizationDto,
+} from './dto/admin-betting-events-page.response.dto';
 import {
   BASIS_POINT_SCALE,
   ODDS_UNAVAILABLE,
@@ -258,6 +264,50 @@ export class BettingEventsService {
   async listEvents(
     query: ListBettingEventsQueryDto,
   ): Promise<BettingEventsPageDto> {
+    const { rows, closingThreshold, odds, meta } =
+      await this.queryEventPage(query);
+
+    return {
+      ...meta,
+      items: rows.map((row) => this.toItem(row, closingThreshold, odds)),
+    };
+  }
+
+  /**
+   * 관리자용 이벤트 목록을 조회한다 (S15P21A503-325).
+   *
+   * 공개 목록과 같은 페이지를 읽고 **체인 반영을 기다리는 확정·취소 요청 한 칸을 더한다.**
+   *
+   * ## 공개 목록에 이 칸을 넣지 않는 이유
+   *
+   * 취소는 마감 전에도 가능하다. 아직 체인에 박히지도 않은 관리자의 취소 의도가 로그인 없이
+   * 부르는 목록에 실리면, 확정되지 않은 사실로 일반 사용자의 판단이 바뀐다.
+   *
+   * @param query 페이지네이션 및 필터 조건 DTO
+   * @returns 이벤트 목록 및 페이지 메타데이터
+   */
+  async listEventsForAdmin(
+    query: ListBettingEventsQueryDto,
+  ): Promise<AdminBettingEventsPageDto> {
+    const { rows, closingThreshold, odds, meta } =
+      await this.queryEventPage(query);
+    const pending = await this.loadPendingFinalizations(rows);
+
+    return {
+      ...meta,
+      items: rows.map((row) =>
+        this.toAdminItem(row, closingThreshold, odds, pending),
+      ),
+    };
+  }
+
+  /**
+   * 목록 한 페이지를 읽는다 — 공개·관리자 목록이 공유하는 부분.
+   *
+   * @param query 페이지네이션 및 필터 조건 DTO
+   * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 페이지 메타데이터
+   */
+  private async queryEventPage(query: ListBettingEventsQueryDto) {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
 
@@ -296,12 +346,16 @@ export class BettingEventsService {
     const odds = await this.fetchOdds(rows);
 
     return {
-      items: rows.map((row) => this.toItem(row, closingThreshold, odds)),
-      page,
-      size,
-      totalElements,
-      totalPages: Math.ceil(totalElements / size),
-      oddsBlockNumber: odds.blockNumber,
+      rows,
+      closingThreshold,
+      odds,
+      meta: {
+        page,
+        size,
+        totalElements,
+        totalPages: Math.ceil(totalElements / size),
+        oddsBlockNumber: odds.blockNumber,
+      },
     };
   }
 
@@ -445,6 +499,7 @@ export class BettingEventsService {
     return this.sendFinalization(
       () => this.adminTx.settle(BigInt(event.chainEventId), winningOptionIndex),
       '체인이 확정 요청을 거절했습니다.',
+      { chainEventId: event.chainEventId, kind: 'SETTLE', winningOptionIndex },
     );
   }
 
@@ -471,6 +526,11 @@ export class BettingEventsService {
     return this.sendFinalization(
       () => this.adminTx.cancel(BigInt(event.chainEventId)),
       '체인이 취소 요청을 거절했습니다.',
+      {
+        chainEventId: event.chainEventId,
+        kind: 'CANCEL',
+        winningOptionIndex: null,
+      },
     );
   }
 
@@ -541,19 +601,29 @@ export class BettingEventsService {
   /**
    * 확정·취소 트랜잭션을 보내고 접수증으로 옮긴다 (S15P21A503-191).
    *
-   * **이 함수에 DB 쓰기가 없다는 것이 이 티켓의 설계다.** 생성 경로가 대기 줄을 만드는 것은
-   * 제목·라벨을 체인이 들고 가지 않아서인데, 확정·취소는 로그가 필요한 값을 전부 싣고 온다.
+   * **전송에 성공한 뒤 요청 사실을 남긴다** (S15P21A503-325). 생성 경로가 대기 줄을 전송
+   * **전에** 넣는 것은 제목·라벨을 잃으면 복구할 수 없어서인데, 확정·취소는 로그가 필요한
+   * 값을 전부 싣고 오므로 전송 전에 남길 것이 없다. 그래서 순서가 반대다.
    *
    * @param send 실제 전송을 수행하는 포트 호출
    * @param rejectedMessage 체인이 되돌렸을 때 관리자에게 보일 문구
+   * @param request 기록할 요청 내용 (온체인 이벤트 번호 · 종류 · 승리 선택지)
    * @returns 온체인 트랜잭션 접수증
    */
   private async sendFinalization(
     send: () => Promise<SentTx>,
     rejectedMessage: string,
+    request: {
+      chainEventId: string;
+      kind: FinalizationKind;
+      winningOptionIndex: number | null;
+    },
   ): Promise<ChainTxReceiptDto> {
     try {
       const sent = await send();
+
+      await this.recordFinalizationRequest(request, sent);
+
       return {
         chainId: sent.chainId,
         txHash: sent.txHash,
@@ -564,6 +634,93 @@ export class BettingEventsService {
       // (이미 종결됨·마감 전)뿐이고, 관리자가 할 일은 목록 새로고침 하나다.
       throw toChainError(cause, rejectedMessage, HttpStatus.CONFLICT);
     }
+  }
+
+  /**
+   * 전송된 확정·취소 요청을 기록한다 (S15P21A503-325).
+   *
+   * ## 두 번째 요청이 첫 행을 덮지 않는다
+   *
+   * 관리자 지갑은 논스를 순차 배정하므로(`NonceManager`) 계정별 논스는 순서대로만 실행된다.
+   * **결과를 정하는 것은 언제나 첫 트랜잭션**이고 두 번째는 앞의 것이 박힌 뒤 되돌려지거나
+   * 뒤에 밀려 있을 뿐이다. 마지막 해시로 덮으면 관리자에게 체인에 물어볼 대상을 틀리게
+   * 알려주게 된다. 그래서 UNIQUE 위반(P2002)은 정상 경로이고 조용히 넘긴다.
+   *
+   * ## 실패해도 던지지 않는다
+   *
+   * 전송은 이미 끝났다. DB 를 못 썼다고 502 를 돌려주면 관리자는 *"안 갔구나"* 로 읽고 다시
+   * 누른다 — 막으려던 일이 그대로 일어난다. 잃는 것은 추적 정보뿐이다
+   * (생성 경로의 `recordSentTx` 와 같은 판단).
+   *
+   * @param request 기록할 요청 내용
+   * @param sent 전송 완료된 트랜잭션 정보
+   */
+  private async recordFinalizationRequest(
+    request: {
+      chainEventId: string;
+      kind: FinalizationKind;
+      winningOptionIndex: number | null;
+    },
+    sent: SentTx,
+  ): Promise<void> {
+    await this.prisma.eventFinalizationRequest
+      .create({
+        data: {
+          chainEventId: request.chainEventId,
+          kind: request.kind,
+          winningOptionIndex: request.winningOptionIndex,
+          chainId: sent.chainId,
+          txHash: sent.txHash,
+          nonce: sent.nonce,
+        },
+      })
+      .catch((error: unknown) => {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        ) {
+          return;
+        }
+        this.logger.warn(
+          `확정·취소 요청 기록 실패 — chainEventId=${request.chainEventId} ` +
+            `txHash=${sent.txHash} ${String(error)}`,
+        );
+      });
+  }
+
+  /**
+   * 목록에 실을 확정·취소 요청을 이벤트별로 읽는다 (S15P21A503-325).
+   *
+   * **FK 로 조인하지 않고 `chainEventId` 로 결합한다.** replay 의 `resetProjections` 가
+   * `betting_events` 행을 지우므로(S15P21A503-263) FK 를 걸면 replay 가 다시 멈추거나
+   * DB 소유 데이터가 프로젝션과 함께 사라진다. 장기 잔류 조회가 `metadataHash` 로 결합하는
+   * 것과 같은 방식이다.
+   *
+   * @param rows 이번 페이지의 이벤트 행
+   * @returns `chainEventId` → 요청 응답 조각
+   */
+  private async loadPendingFinalizations(
+    rows: readonly { chainEventId: string }[],
+  ): Promise<ReadonlyMap<string, PendingFinalizationDto>> {
+    if (rows.length === 0) return new Map();
+
+    const requests = await this.prisma.eventFinalizationRequest.findMany({
+      where: { chainEventId: { in: rows.map((row) => row.chainEventId) } },
+    });
+
+    return new Map(
+      requests.map((request) => [
+        request.chainEventId,
+        {
+          kind: request.kind as FinalizationKind,
+          winningOptionIndex: request.winningOptionIndex,
+          chainId: request.chainId,
+          txHash: request.txHash,
+          nonce: request.nonce.toString(),
+          requestedAt: request.requestedAt.toISOString(),
+        },
+      ]),
+    );
   }
 
   /**
@@ -614,6 +771,54 @@ export class BettingEventsService {
       minBet: row.minBet.toString(),
       maxBet: row.maxBet.toString(),
       createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  /**
+   * 목록 항목에 체인 반영 대기 중인 확정·취소 요청을 붙인다 (S15P21A503-325).
+   *
+   * ## "반영되면 사라진다" 를 저장값이 아니라 판정으로 만든다
+   *
+   * 요청 행은 아무도 지우지 않는다 — 인덱서가 DB 원본을 지우는 것은 소유권 위반이고
+   * (S15P21A503-178), 지우면 인덱서가 이 표를 알아야 한다. 대신 **저장된 상태가 종결이면
+   * 응답에서 뺀다.** 상태를 조회 시점에 파생하는 것(`deriveStatus`)과 같은 성질이다.
+   *
+   * 파생 상태가 아니라 **저장 상태**로 판단한다. 파생은 `OPEN` 을 `CLOSED` 로 바꿀 뿐
+   * `SETTLED`·`CANCELLED` 를 만들지 않으므로 결과는 같지만, 보려는 사실이 "인덱서가 반영했는가"
+   * 하나라 그 값을 직접 보는 편이 뜻이 분명하다.
+   *
+   * @param row DB 이벤트 레코드
+   * @param closingThreshold 마감 판정 기준 시각
+   * @param odds 같은 블록에서 읽은 선택지별 배당률
+   * @param pending `chainEventId` 로 미리 읽어 둔 요청들
+   * @returns 관리자 목록 항목 DTO
+   */
+  private toAdminItem(
+    row: {
+      id: bigint;
+      chainEventId: string;
+      title: string;
+      description: string | null;
+      category: string;
+      status: string;
+      startsAt: Date;
+      closesAt: Date;
+      minBet: bigint;
+      maxBet: bigint;
+      createdAt: Date;
+      options: { optionIndex: number; label: string }[];
+    },
+    closingThreshold: Date,
+    odds: OddsSnapshot,
+    pending: ReadonlyMap<string, PendingFinalizationDto>,
+  ): AdminBettingEventItemDto {
+    const reflected = row.status === SETTLED || row.status === CANCELLED;
+
+    return {
+      ...this.toItem(row, closingThreshold, odds),
+      pendingFinalization: reflected
+        ? null
+        : (pending.get(row.chainEventId) ?? null),
     };
   }
 

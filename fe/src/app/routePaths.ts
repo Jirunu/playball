@@ -18,12 +18,23 @@ export const ROUTE_PATHS = {
   events: '/events',
   eventDetail: '/events/:id',
   eventBet: '/events/:id/bet',
+  /*
+    응모(래플) — 화면은 2.x 가 만든다. 여기서는 헤더가 가리킬 경로와 자리표시만 둔다
+    (S15P21A503-396). 이름은 그 티켓들이 이미 적어 둔 것을 그대로 쓴다:
+    목록 S15P21A503-375 · 관리 S15P21A503-383.
+
+    상세(`/raffles/:id`, S15P21A503-376)와 등록(`/admin/raffles/new`, S15P21A503-381)은
+    가리키는 링크가 없어 두지 않는다. 쓸 사람이 그때 만든다.
+  */
+  raffles: '/raffles',
   admin: ADMIN,
   // 중첩 라우트에도 절대경로를 쓴다. 상대경로("events")를 쓰면 상수에 없는 조각이
   // routes.tsx 에 남아 경로를 바꿀 때 두 곳을 고쳐야 한다.
   adminEvents: `${ADMIN}/events`,
   adminEventCreate: `${ADMIN}/events/new`,
   adminEventsPending: `${ADMIN}/events/pending`,
+  /** 응모 관리. 화면은 S15P21A503-383 이 만든다 — 그 티켓이 "먼저 붙는 쪽이 라우트만 먼저 둔다" 고 적었다. */
+  adminRaffles: `${ADMIN}/raffles`,
 } as const
 
 export function eventDetailPath(id: string): string {

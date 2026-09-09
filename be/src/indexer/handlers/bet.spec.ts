@@ -8,6 +8,7 @@ import {
   betRejected,
   reasonNumber,
 } from '../../../test/fixtures/chain-events';
+import { rawParams } from '../../../test/fixtures/raw-params';
 import { handleBetPlaced, handleBetRejected } from './bet';
 
 /**
@@ -105,6 +106,7 @@ type Mocks = {
   findMany: jest.Mock;
   betUpdate: jest.Mock;
   userUpdate: jest.Mock;
+  execRaw: jest.Mock;
   warn: jest.SpyInstance;
 };
 
@@ -122,24 +124,43 @@ function firstCall<T>(mock: jest.Mock): T {
 }
 
 /**
- * 핸들러가 부르는 세 메서드만 세운다.
+ * 핸들러가 부르는 메서드만 세운다.
  *
  * `rows` 가 배열인 것이 중요하다 — 핸들러는 `findMany({ take: 2 })` 로 **개수를 본다.**
  * 빈 배열이 "없음", 두 줄이 "논스 중복" 이다.
+ *
+ * 확정·거절 뒤에 부르는 `balance/ledger` 함수들이 예약 두 칸을 **한 문장의 raw SQL** 로
+ * 옮기므로 `$executeRaw` 도 세운다. **그 문장이 맞는지는 이 스펙이 볼 수 없다** —
+ * 실 DB 를 쓰는 `test/balance-ledger.integration-spec.ts` 가 본다. 여기서는 핸들러가
+ * 예약을 소비/해제하러 갔는지만 본다.
  */
 function setUp(rows: ReturnType<typeof betRow>[] = [betRow()]): Mocks {
   const findMany = jest.fn().mockResolvedValue(rows);
   const betUpdate = jest.fn().mockResolvedValue({});
   const userUpdate = jest.fn().mockResolvedValue({});
+  const execRaw = jest.fn().mockResolvedValue(1);
 
   const tx = {
-    bet: { findMany, update: betUpdate },
-    user: { update: userUpdate },
+    $executeRaw: execRaw,
+    bet: {
+      findMany,
+      update: betUpdate,
+      findUniqueOrThrow: jest.fn().mockResolvedValue({ userId: USER_ID }),
+    },
+    user: {
+      update: userUpdate,
+      // 해제 뒤의 재배정이 읽는다. 셋이 0 이면 옮길 것이 없어 즉시 돌아온다.
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        softReserved: 0n,
+        hardBalance: 0n,
+        hardReserved: 0n,
+      }),
+    },
   } as unknown as Prisma.TransactionClient;
 
   const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
-  return { tx, findMany, betUpdate, userUpdate, warn };
+  return { tx, findMany, betUpdate, userUpdate, execRaw, warn };
 }
 
 afterEach(() => {
@@ -164,12 +185,22 @@ describe('handleBetPlaced', () => {
     });
   });
 
-  it('잔액을 건드리지 않는다 — 접수 때 이미 깎였다', async () => {
+  // 🔴 **이 자리의 의미가 뒤집혔다** (S15P21A503-355). 옛 모델은 접수가 이미 차감해서
+  // 확정 핸들러가 잔액에 손대지 않았지만, 새 모델은 접수가 **예약만** 하므로 실제 차감이
+  // 여기로 옮겨왔다. 빠뜨리면 예약이 영영 풀리지 않아 같은 돈을 두 번 쓴다.
+  it('예약을 소비한다 — 잔액이 실제로 줄어드는 자리다', async () => {
     const m = setUp();
 
     await handleBetPlaced(m.tx, placedEvent());
 
-    expect(m.userUpdate).not.toHaveBeenCalled();
+    // 잔액과 잠금이 한 문장에서 같은 값만큼 함께 준다. 대상은 이 베팅 행이다.
+    expect(m.execRaw).toHaveBeenCalledTimes(1);
+    expect(rawParams(m.execRaw)).toEqual([BET_ID]);
+    // 소비한 뒤 그 행의 예약 두 칸은 0 이다 (두 번 불려도 0 을 빼게 되어 멱등하다).
+    expect(m.betUpdate).toHaveBeenCalledWith({
+      where: { id: BET_ID },
+      data: { reservedSoft: 0n, reservedHard: 0n },
+    });
   });
 
   it('체크섬 주소로 와도 소문자로 조회한다', async () => {
@@ -344,15 +375,21 @@ describe('handleBetRejected', () => {
     });
   });
 
-  it('깎인 잔액을 그 금액만큼 복구한다', async () => {
+  // 증액이 아니라 **해제**다 — 전송이 거절됐으므로 토큰이 나간 적이 없다. 이 차이가
+  // 이중 지급을 구조적으로 막는다: 옛 환불은 두 번 실행되면 잔액이 두 번 늘었지만,
+  // 해제는 두 번 실행돼도 예약이 이미 0 이면 아무 일도 일어나지 않는다.
+  it('잔액을 늘리지 않고 예약만 푼다', async () => {
     const m = setUp();
 
     await handleBetRejected(m.tx, rejectedEvent());
 
-    expect(m.userUpdate).toHaveBeenCalledWith({
-      where: { id: USER_ID },
-      data: { pointBalance: { increment: AMOUNT } },
+    expect(rawParams(m.execRaw)).toEqual([BET_ID]);
+    expect(m.betUpdate).toHaveBeenCalledWith({
+      where: { id: BET_ID },
+      data: { reservedSoft: 0n, reservedHard: 0n },
     });
+    // 옛 모델의 `pointBalance += amount` 에 해당하는 증액이 없어야 한다.
+    expect(m.userUpdate).not.toHaveBeenCalled();
   });
 
   it('사유 번호가 아니라 코드 문자열을 저장한다', async () => {
@@ -395,12 +432,12 @@ describe('handleBetRejected', () => {
       expect(data.failReason).toBe('UNKNOWN_REASON_250');
     });
 
-    it('그래도 잔액은 복구한다 — 거절된 것은 사실이다', async () => {
+    it('그래도 예약은 푼다 — 거절된 것은 사실이다', async () => {
       const m = setUp();
 
       await handleBetRejected(m.tx, unknownNumberEvent());
 
-      expect(m.userUpdate).toHaveBeenCalled();
+      expect(m.execRaw).toHaveBeenCalled();
     });
   });
 

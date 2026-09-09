@@ -158,7 +158,7 @@ export class ClaimsService {
    *
    * ## 이 메서드가 DB 에 쓰는 것은 `claimTxHash` 하나뿐이다
    *
-   * `claimedAt` 과 `users.pointBalance` 는 **인덱서가 온체인 지급 로그를 보고** 쓴다
+   * `claimedAt` 과 `users.hardBalance` 는 **인덱서가 온체인 지급 로그를 보고** 쓴다
    * (ADR-0002 · `modules/README.md` 불변식 2). 여기서 낙관적으로 찍으면 체인이 되돌렸을 때
    * *"화면엔 수령 완료인데 지갑엔 돈이 없는"* 상태가 되고 되돌릴 방법이 없다.
    *

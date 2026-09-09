@@ -7,10 +7,14 @@ import { handleTransfer } from './transfer';
 /**
  * `handleTransfer` 의 **분기와 건너뛰는 경로**를 본다 (S15P21A503-175).
  *
- * 원장·잔액이 실제로 움직이는지는 DB 가 있어야 확인되므로
+ * 원장이 실제로 움직이는지는 DB 가 있어야 확인되므로
  * `be/test/mint-confirm.integration-spec.ts` 가 맡는다. 여기서 목을 쓰는 이유는
  * **"쓰지 않았다" 는 호출이 없었다는 사실**이라, 실 DB 로는 "값이 안 바뀌었다" 까지만
  * 알 수 있고 update 를 시도했다가 조건에 안 걸린 것과 구분되지 않기 때문이다.
+ *
+ * 🔴 **이 핸들러는 확정하지 않는다.** 민팅을 충전 줄에 연결하는 데까지만 하고, 상태 전이와
+ * 잔액 반영은 `MintFinalityService` 가 최종 확정 판정을 통과한 뒤에 한다. 그래서 아래
+ * 대부분의 단정이 *"`userUpdate` 가 불리지 않았다"* 다.
  */
 
 const ZERO = `0x${'0'.repeat(40)}`;
@@ -20,14 +24,16 @@ const OTHER = `0x${'e'.repeat(40)}`;
 
 const USER_ID = 7n;
 const CHARGE_ID = 42n;
+const SENT_CHARGE_ID = 99n;
 const VALUE = 10_000n;
+const TX_HASH = `0x${'a'.repeat(64)}`;
 
 function chainEvent(args: Record<string, unknown>): NormalizedChainEvent {
   return {
     chainId: 31337,
     blockNumber: 10n,
     blockHash: '0xb',
-    txHash: `0x${'a'.repeat(64)}`,
+    txHash: TX_HASH,
     logIndex: 3,
     address: '0xtoken',
     eventName: 'Transfer',
@@ -57,25 +63,37 @@ type Mocks = {
 /**
  * 핸들러가 부르는 다섯 메서드만 세운다.
  *
- * `alreadyApplied` — 멱등 가드가 찾는 줄이 있는지
- * `charge`         — 짝이 되는 PAID 줄 (null 이면 없음)
- * `user`           — 지갑 주소로 찾은 사용자 (null 이면 없음)
+ * `alreadyLinked` — 멱등 가드가 찾는 줄이 있는지
+ * `byTxHash`      — 이 트랜잭션 해시가 기록된 미연결 PAID 줄 (기본 없음)
+ * `byAmount`      — 금액 FIFO 폴백이 찾는 줄 (null 이면 없음)
+ * `user`          — 지갑 주소로 찾은 사용자 (null 이면 없음)
+ *
+ * 두 조회가 같은 `findFirst` 를 쓰므로 **호출 순서가 아니라 `where` 로 구분한다.**
+ * 순서에 기대면 조회 순서를 바꾸는 리팩터링에 스펙이 조용히 따라오지 않는다.
  */
 function setUp(
   found: {
-    alreadyApplied?: boolean;
-    charge?: { id: bigint } | null;
+    alreadyLinked?: boolean;
+    byTxHash?: { id: bigint; amount: bigint } | null;
+    byAmount?: { id: bigint } | null;
     user?: { id: bigint } | null;
   } = {},
 ): Mocks {
   const ptFindUnique = jest
     .fn()
-    .mockResolvedValue(found.alreadyApplied === true ? { id: 1n } : null);
+    .mockResolvedValue(found.alreadyLinked === true ? { id: 1n } : null);
+
   const ptFindFirst = jest
     .fn()
-    .mockResolvedValue(
-      found.charge === undefined ? { id: CHARGE_ID } : found.charge,
-    );
+    .mockImplementation((args: { where: Record<string, unknown> }) => {
+      if (args.where.txHash !== undefined) {
+        return Promise.resolve(found.byTxHash ?? null);
+      }
+      return Promise.resolve(
+        found.byAmount === undefined ? { id: CHARGE_ID } : found.byAmount,
+      );
+    });
+
   const ptUpdate = jest.fn().mockResolvedValue({});
   const userFindUnique = jest
     .fn()
@@ -110,8 +128,8 @@ describe('handleTransfer', () => {
     jest.restoreAllMocks();
   });
 
-  describe('민팅 확정 (from = 0x0)', () => {
-    it('원장을 COMPLETED 로 바꾸고 그만큼 잔액을 늘린다', async () => {
+  describe('민팅 관측 (from = 0x0)', () => {
+    it('좌표만 채운다 — 상태를 바꾸지 않고 잔액도 늘리지 않는다', async () => {
       const m = setUp();
 
       await handleTransfer(m.tx, chainEvent(mintArgs()));
@@ -119,17 +137,13 @@ describe('handleTransfer', () => {
       expect(m.ptUpdate).toHaveBeenCalledWith({
         where: { id: CHARGE_ID },
         data: {
-          status: 'COMPLETED',
           chainId: 31337,
-          txHash: `0x${'a'.repeat(64)}`,
+          txHash: TX_HASH,
           logIndex: 3,
           blockNumber: 10n,
         },
       });
-      expect(m.userUpdate).toHaveBeenCalledWith({
-        where: { id: USER_ID },
-        data: { pointBalance: { increment: VALUE } },
-      });
+      expect(m.userUpdate).not.toHaveBeenCalled();
     });
 
     /**
@@ -147,24 +161,6 @@ describe('handleTransfer', () => {
       });
     });
 
-    // 결정 A-1. REQUESTED 줄에 민팅이 붙으면 "결제 없이 충전" 을 정상 처리해 버린다.
-    it('PAID 줄만 찾는다 — 상태와 방향과 금액으로 좁힌다', async () => {
-      const m = setUp();
-
-      await handleTransfer(m.tx, chainEvent(mintArgs()));
-
-      expect(m.ptFindFirst).toHaveBeenCalledWith({
-        where: {
-          userId: USER_ID,
-          direction: 'CHARGE',
-          status: 'PAID',
-          amount: VALUE,
-        },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true },
-      });
-    });
-
     it('금액이 큰 값이어도 정밀도를 잃지 않는다', async () => {
       const huge = 10n ** 30n;
       const m = setUp();
@@ -174,22 +170,106 @@ describe('handleTransfer', () => {
         chainEvent(mintArgs({ value: huge.toString() })),
       );
 
-      expect(m.userUpdate).toHaveBeenCalledWith({
-        where: { id: USER_ID },
-        data: { pointBalance: { increment: huge } },
+      expect(m.ptFindFirst).toHaveBeenLastCalledWith({
+        where: {
+          userId: USER_ID,
+          direction: 'CHARGE',
+          status: 'PAID',
+          amount: huge,
+          logIndex: null,
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
       });
     });
   });
 
   /**
-   * 완료 기준 ④ — 재처리해도 중복 증가하지 않는다.
-   *
-   * 잔액은 누적값이라 본질적으로 멱등하지 않다. 체인 좌표가 이미 기록된 줄이 있으면
-   * 이 로그는 반영된 것이므로 아무것도 하지 않는다.
+   * 같은 금액의 충전이 둘 떠 있으면 금액 FIFO 로는 어느 줄인지 가릴 수 없다.
+   * 전송 직후 기록된 `txHash` 가 그 모호함을 없앤다.
    */
-  describe('이미 반영된 로그', () => {
-    it('잔액도 원장도 건드리지 않는다', async () => {
-      const m = setUp({ alreadyApplied: true });
+  describe('충전 줄 매칭 — txHash 가 우선이다', () => {
+    it('해시가 기록된 줄이 있으면 그 줄에 연결하고 FIFO 를 보지 않는다', async () => {
+      const m = setUp({ byTxHash: { id: SENT_CHARGE_ID, amount: VALUE } });
+
+      await handleTransfer(m.tx, chainEvent(mintArgs()));
+
+      expect(m.ptUpdate).toHaveBeenCalledWith({
+        where: { id: SENT_CHARGE_ID },
+        data: {
+          chainId: 31337,
+          txHash: TX_HASH,
+          logIndex: 3,
+          blockNumber: 10n,
+        },
+      });
+      expect(m.ptFindFirst).toHaveBeenCalledTimes(1);
+    });
+
+    it('아직 연결되지 않은 줄만 해시로 짚는다', async () => {
+      const m = setUp({ byTxHash: { id: SENT_CHARGE_ID, amount: VALUE } });
+
+      await handleTransfer(m.tx, chainEvent(mintArgs()));
+
+      expect(m.ptFindFirst).toHaveBeenCalledWith({
+        where: {
+          userId: USER_ID,
+          direction: 'CHARGE',
+          status: 'PAID',
+          chainId: 31337,
+          txHash: TX_HASH,
+          logIndex: null,
+        },
+        select: { id: true, amount: true },
+      });
+    });
+
+    /**
+     * 🔴 **금액이 어긋나면 FIFO 로 물러서지 않는다.** 물러서면 값이 다른 민팅을 엉뚱한 줄에
+     * 붙여 확정해 버린다. 금액 대조는 민팅이 신청대로 나갔음을 확인하는 유일한 지점이다.
+     */
+    it('해시로 짚은 줄의 금액이 다르면 연결하지 않는다', async () => {
+      const m = setUp({
+        byTxHash: { id: SENT_CHARGE_ID, amount: VALUE + 1n },
+      });
+
+      await handleTransfer(m.tx, chainEvent(mintArgs()));
+
+      expect(m.ptUpdate).not.toHaveBeenCalled();
+      expect(m.ptFindFirst).toHaveBeenCalledTimes(1);
+    });
+
+    /**
+     * 🔴 **폴백도 미연결 줄만 봐야 한다.** 확정이 판정 뒤로 밀려 연결된 줄도 한동안 `PAID`
+     * 로 남는다. 이 조건이 없으면 뒤 로그가 앞 민팅의 좌표를 덮어쓴다.
+     */
+    it('FIFO 폴백은 상태·방향·금액에 미연결 조건을 더해 좁힌다', async () => {
+      const m = setUp();
+
+      await handleTransfer(m.tx, chainEvent(mintArgs()));
+
+      expect(m.ptFindFirst).toHaveBeenLastCalledWith({
+        where: {
+          userId: USER_ID,
+          direction: 'CHARGE',
+          status: 'PAID',
+          amount: VALUE,
+          logIndex: null,
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+    });
+  });
+
+  /**
+   * 완료 기준 ④ — 재처리해도 중복 반영하지 않는다.
+   *
+   * 체인 좌표가 이미 기록된 줄이 있으면 이 로그는 연결이 끝난 것이므로 아무것도 하지 않는다.
+   */
+  describe('이미 연결된 로그', () => {
+    it('원장도 잔액도 건드리지 않는다', async () => {
+      const m = setUp({ alreadyLinked: true });
 
       await handleTransfer(m.tx, chainEvent(mintArgs()));
 
@@ -202,7 +282,7 @@ describe('handleTransfer', () => {
     // replay 는 매번 이 경로로 온다. 경고를 남기면 로그가 의미 없이 쌓인다.
     it('정상 경로이므로 경고를 남기지 않는다', async () => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
-      const m = setUp({ alreadyApplied: true });
+      const m = setUp({ alreadyLinked: true });
 
       await handleTransfer(m.tx, chainEvent(mintArgs()));
 
@@ -211,7 +291,7 @@ describe('handleTransfer', () => {
   });
 
   describe('소각 (to = 0x0)', () => {
-    // 인출 확정은 S15P21A503-199 의 몫이다. 이 티켓은 자리만 비워 뒀다.
+    // 인출 확정은 S15P21A503-199 의 몫이다. 이 핸들러는 자리만 비워 뒀다.
     it('아무것도 하지 않는다', async () => {
       const m = setUp();
 
@@ -253,8 +333,7 @@ describe('handleTransfer', () => {
    * `transfer`(배당 지급, `-195`)가 마켓 전용으로 열려 있다. 베팅 한 건마다, 배당 한
    * 건마다 이 경로로 오므로 **경고를 두면 정상 트래픽에 쏟아진다.**
    *
-   * 잔액도 건드리면 안 된다 — 예치는 접수 시 이미 차감되고, 배당은 `Claimed` 가
-   * 처리하므로 양쪽 다 이중 반영이 된다.
+   * 원장도 건드리면 안 된다 — 예치와 배당은 각자의 핸들러가 처리하므로 이중 반영이 된다.
    */
   describe('마켓 전송 (from · to 둘 다 non-zero)', () => {
     const marketTransfer = () =>
@@ -304,11 +383,20 @@ describe('handleTransfer', () => {
         mintArgs({ to: '0xnot-an-address' }),
       ],
       ['민팅 대상 사용자가 없으면', () => setUp({ user: null }), mintArgs()],
-      ['짝이 되는 PAID 줄이 없으면', () => setUp({ charge: null }), mintArgs()],
+      [
+        '짝이 되는 PAID 줄이 없으면',
+        () => setUp({ byAmount: null }),
+        mintArgs(),
+      ],
+      [
+        '해시로 짚은 줄의 금액이 어긋나면',
+        () => setUp({ byTxHash: { id: SENT_CHARGE_ID, amount: VALUE + 1n } }),
+        mintArgs(),
+      ],
     ];
 
     it.each(cases)(
-      '%s 던지지 않고 잔액을 건드리지 않는다',
+      '%s 던지지 않고 원장을 건드리지 않는다',
       async (_name, build, args) => {
         const m = build();
 

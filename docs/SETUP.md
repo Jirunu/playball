@@ -64,7 +64,11 @@ pnpm generate                  # Prisma Client 생성
 
 `package.json`의 `packageManager` 필드에 적힌 버전이 자동으로 활성화됩니다.
 
-`pnpm generate`를 빼먹으면 `pnpm typecheck`가 `Cannot find module '../../generated/prisma/client'`로 실패합니다. Prisma Client는 생성물이라 저장소에 없고, `pnpm i`가 만들어주지도 않습니다. DB 연결은 필요 없으니 이 시점에 돌려두면 됩니다.
+Prisma Client는 생성물이라 저장소에 없고 `pnpm i`가 만들어주지도 않습니다. DB 연결은 필요 없으니 이 시점에 한 번 돌려두면 IDE가 곧바로 타입을 인식합니다.
+
+빼먹어도 검사 명령은 막히지 않습니다 — `pnpm lint` · `pnpm typecheck` · `pnpm test`가 실행 전에 알아서 생성합니다(S15P21A503-402). **스키마가 바뀐 브랜치를 받았을 때도 마찬가지라, 낡은 클라이언트 때문에 나는 `Cannot find module` · `Unsafe call of a type that could not be resolved` 류의 오류는 신경 쓰지 않아도 됩니다.**
+
+⚠️ **DB 쪽은 다릅니다.** 마이그레이션 적용(`migrate deploy`)은 검사 명령에 붙어 있지 않습니다 — 도커가 꺼져 있어도 린트는 되어야 하기 때문입니다. 그쪽은 `pnpm dev`와 `pnpm --filter be test:e2e`가 기동 시 맞춥니다(S15P21A503-272).
 
 ### 3. 컨테이너 기동
 
@@ -206,12 +210,18 @@ pnpm --filter be test:e2e
 pnpm --filter contracts test
 ```
 
-> ⚠️ **CI 는 이 `pnpm test` 를 부르지 않습니다.** Jenkins `be-ci` 가 돌리는 것은
-> lint · typecheck · depcruise · build 까지이고 테스트는 없습니다
-> (S15P21A503-267 이 GitLab CI 를 걷어내면서 확인한 사실, 인계는 S15P21A503-245 코멘트).
-> 그래서 **로컬에서 `pnpm test` 를 돌리는 것이 지금은 유일한 방어**입니다.
-> 특히 ABI 나 이벤트 `topic0` 이 바뀌면 인덱서가 조용히 고장 나므로, 컨트랙트를 만졌다면
-> 백엔드 테스트를 함께 돌려 주세요.
+> ⚠️ **CI 는 이 `pnpm test` 를 부르지 않습니다.** 루트 스크립트가 아니라 패키지 스크립트를
+> 직접 부르고, **덮는 범위가 다릅니다** (`infra/jenkins/run-ci.sh`).
+>
+> | | CI 가 돌리는가 |
+> |---|---|
+> | `@app/shared` 단위 · `be` 단위 (`be-ci` 잡) | ✅ |
+> | `contracts` (`contracts-ci` 잡) | ✅ |
+> | **`be` 통합 · e2e (`test:e2e`)** | ❌ **없습니다** |
+>
+> 통합·e2e 는 실 DB 가 필요해 CI 에 없습니다. 그래서 **DB 를 쓰는 경로는 로컬에서
+> `pnpm test` 를 돌리는 것이 유일한 방어**입니다. 특히 ABI 나 이벤트 `topic0` 이 바뀌면
+> 인덱서가 조용히 고장 나므로, 컨트랙트를 만졌다면 백엔드 테스트를 함께 돌려 주세요.
 
 ### 9. 실제 체인 어댑터 전환 및 검증 (선택)
 

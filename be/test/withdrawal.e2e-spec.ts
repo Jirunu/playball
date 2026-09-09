@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Wallet } from 'ethers';
 import request from 'supertest';
+import { BALANCE_SELECT, availableForWithdraw } from '../src/balance/ledger';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
@@ -138,9 +139,17 @@ describe('포인트 인출 (e2e)', () => {
     await prisma.pointTransaction.deleteMany({
       where: { userId: { in: [userId, otherUserId] } },
     });
+    // 🔴 네 칸을 **모두** 되돌린다. 옛 모델은 `pointBalance` 하나가 상태의 전부라 그 값만
+    // 쓰면 초기화가 끝났지만, 새 모델은 앞 테스트가 남긴 예약이 `hardReserved` 에 남는다 —
+    // 그러면 다음 테스트가 가용액 0(또는 음수)으로 시작한다.
     await prisma.user.updateMany({
       where: { id: { in: [userId, otherUserId] } },
-      data: { pointBalance: BALANCE },
+      data: {
+        softBalance: 0n,
+        hardBalance: BALANCE,
+        softReserved: 0n,
+        hardReserved: 0n,
+      },
     });
   });
 
@@ -279,9 +288,11 @@ describe('포인트 인출 (e2e)', () => {
   async function readBalance(id: bigint = userId): Promise<bigint> {
     const row = await prisma.user.findUniqueOrThrow({
       where: { id },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
-    return row.pointBalance;
+    // 인출 접수도 차감이 아니라 Hard 예약이 됐다(S15P21A503-355). 인출 가능액이
+    // 이 스펙이 보려는 값이다 — Soft 가 0 인 지금은 가용 베팅액과 같은 수다.
+    return availableForWithdraw(row);
   }
 
   async function readLedger(id: string) {
@@ -362,12 +373,61 @@ describe('포인트 인출 (e2e)', () => {
       expect(row.blockNumber).toBeNull();
     });
 
+    /**
+     * 🔴 **Soft 는 인출할 수 없다** (S15P21A503-361, 정책 §1-3(c)).
+     *
+     * 인출은 체인에 실재하는 토큰을 소각한다. Soft 는 결제만 확인됐을 뿐 체인에 아직 없는
+     * 포인트라, 그것으로 소각을 시도하면 컨트랙트가 되돌린다. 그래서 접수 조건이
+     * `amount <= hardBalance - hardReserved` **하나뿐**이고 Soft 는 아예 보지 않는다.
+     *
+     * 이 스펙의 다른 테스트는 사용자의 Soft 가 항상 0 이라 그 규칙을 볼 수 없었다.
+     * 서비스가 `availableForWithdraw` 대신 `availableForBet` 을 써도 전부 통과한다.
+     */
+    it('🔴 Soft 만 있으면 인출할 수 없다 — 체인에 없는 토큰이다', async () => {
+      await prisma.user.update({
+        where: { id: userId },
+        data: { hardBalance: 0n, softBalance: BALANCE },
+      });
+
+      const response = await request(app.getHttpServer())
+        .post(INTENTS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ amount: AMOUNT.toString() })
+        .expect(422);
+
+      expect(asError(response).error.code).toBe(
+        ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+      );
+    });
+
+    it('🔴 Soft 와 Hard 가 섞여 있으면 Hard 범위까지만 받는다', async () => {
+      // 가용 인출액은 Hard 쪽 3000 뿐이다. 가용 베팅액(3000 + 7000)이 아니다.
+      await prisma.user.update({
+        where: { id: userId },
+        data: { hardBalance: 3_000n, softBalance: 7_000n },
+      });
+
+      // Hard 를 넘어서면 거절된다.
+      await request(app.getHttpServer())
+        .post(INTENTS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ amount: '3001' })
+        .expect(422);
+
+      // Hard 범위 안이면 통과한다.
+      await request(app.getHttpServer())
+        .post(INTENTS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ amount: '3000' })
+        .expect(200);
+    });
+
     it('잔액을 넘는 금액은 422 이고 잔액도 원장도 그대로다', async () => {
       // 발급은 잔액이 있을 때 받아 두고, 그 사이 잔액이 빠진 상황을 만든다.
       const signed = await signWithdrawal();
       await prisma.user.update({
         where: { id: userId },
-        data: { pointBalance: AMOUNT - 1n },
+        data: { hardBalance: AMOUNT - 1n },
       });
 
       const response = await request(app.getHttpServer())
@@ -439,6 +499,42 @@ describe('포인트 인출 (e2e)', () => {
       expect(await readBalance()).toBe(BALANCE - AMOUNT);
     });
 
+    /**
+     * 🔴 **소각 확정은 소비다** (S15P21A503-361, 정책 §2-2 신규 행).
+     *
+     * `hardBalance` 와 `hardReserved` 가 **같은 값만큼 함께** 준다. 접수는 잠그기만 했고,
+     * 잔액이 실제로 나가는 자리는 여기 하나다.
+     *
+     * 위 *"두 번 깎지 않는다"* 는 가용액(`hard - hardReserved`)만 본다 — 소비를 통째로
+     * 빠뜨려도 두 칸이 그대로라 가용액이 맞아 통과한다. 그러면 예약이 영원히 풀리지 않고
+     * 사용자가 같은 Hard 를 다시 쓸 수 있다.
+     */
+    it('🔴 hardBalance 와 hardReserved 가 같은 값만큼 함께 준다', async () => {
+      const { id, nonce } = await requestWithdrawal();
+
+      const before = await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      });
+      expect(before.hardBalance).toBe(BALANCE);
+      expect(before.hardReserved).toBe(AMOUNT);
+
+      await deliverWithdrawnLog(nonce);
+
+      const after = await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      });
+      expect(after.hardBalance).toBe(BALANCE - AMOUNT);
+      expect(after.hardReserved).toBe(0n);
+      // 원장 줄의 잠금도 함께 사라진다 — 집계는 미결 줄들의 합이다(I5).
+      const ledgerRow = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: BigInt(id) },
+        select: { reservedHard: true },
+      });
+      expect(ledgerRow.reservedHard).toBe(0n);
+    });
+
     it('같은 로그가 두 번 와도 한 번만 반영된다', async () => {
       const { id, nonce } = await requestWithdrawal();
 
@@ -498,13 +594,16 @@ describe('포인트 인출 (e2e)', () => {
           signature: `0x${'b'.repeat(130)}`,
           nonce,
           deadline: new Date(Date.now() + 600_000),
+          // 접수는 **차감이 아니라 예약**이다 (S15P21A503-355). 미결 인출 줄은 자기가
+          // 잠근 금액을 들고 있고, 사용자 집계는 그 합이다(I5).
+          reservedHard: AMOUNT,
         },
         select: { id: true },
       });
 
       await prisma.user.update({
         where: { id: userId },
-        data: { pointBalance: { decrement: AMOUNT } },
+        data: { hardReserved: { increment: AMOUNT } },
       });
 
       return row.id;

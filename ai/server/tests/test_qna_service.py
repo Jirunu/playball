@@ -150,12 +150,11 @@ def test_answer_question_replaces_banned_language_with_insufficient_response(
     assert response.guardrail_triggered is True
 
 
-def test_answer_question_folds_prior_question_into_retrieval_query(
+def test_answer_question_searches_standalone_and_context_queries_on_followup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """"그 선수 소속팀이 어디야?" 같은 후속 질문만 단독으로 임베딩 검색하면 이전에
-    얘기하던 선수와 무관한 청크가 나온다(실측 확인된 버그) - 검색 쿼리에는 직전 질문이
-    같이 들어가야 한다."""
+    """후속 질문에서는 이번 질문 단독 검색과 직전 질문을 포함한 맥락 검색을 둘 다
+    한다 - 지시어 유무를 판별하지 않고 두 검색 결과를 합쳐 거리로 정하기 때문."""
     captured_queries: list[str] = []
 
     def _fake_retrieve(question: str, k: int) -> list[RagChunk]:
@@ -176,7 +175,81 @@ def test_answer_question_folds_prior_question_into_retrieval_query(
     )
 
     assert captured_queries[0] == "타율 1위 누구야"
-    assert captured_queries[1] == "타율 1위 누구야 그 선수 소속팀이 어디야?"
+    assert captured_queries[1] == "그 선수 소속팀이 어디야?"
+    assert captured_queries[2] == "타율 1위 누구야 그 선수 소속팀이 어디야?"
+
+
+def test_answer_question_ignores_context_when_standalone_query_is_closer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """무관한 새 주제 질문(예: 다른 선수)은 단독 검색 결과가 더 정확하므로(거리가
+    더 좋으므로), top-k를 좁혀도(k=1) 그 결과가 밀려나지 않아야 한다."""
+    monkeypatch.setattr(qna_service, "_TOP_K", 1)
+
+    def _fake_retrieve(question: str, k: int) -> list[RagChunk]:
+        if question == "구자욱은 홈런 몇개야?":
+            return [RagChunk(text="2026시즌 구자욱 홈런 14개", distance=0.1, metadata={})]
+        return [RagChunk(text="김도영과 섞인 무관한 근거", distance=0.9, metadata={})]
+
+    monkeypatch.setattr(qna_service, "retrieve_chunks", _fake_retrieve)
+    session_id = "topic-switch-session"
+    first_client = _FakeClient([_sufficient("김도영 선수가 홈런 40개입니다.")])
+    answer_question(
+        _sample_request(question="김도영 홈런 몇개야?", session_id=session_id), client=first_client
+    )
+
+    captured: dict = {}
+
+    class _CapturingCompletions(_FakeCompletions):
+        def create(self, **kwargs: object) -> SimpleNamespace:
+            captured["messages"] = kwargs["messages"]
+            return super().create(**kwargs)
+
+    second_client = _FakeClient([_sufficient("구자욱 선수가 홈런 14개입니다.")])
+    second_client.chat.completions = _CapturingCompletions([_sufficient("구자욱 선수가 홈런 14개입니다.")])
+    answer_question(
+        _sample_request(question="구자욱은 홈런 몇개야?", session_id=session_id), client=second_client
+    )
+
+    last_user_message = captured["messages"][-1]["content"]
+    assert "2026시즌 구자욱 홈런 14개" in last_user_message
+    assert "김도영과 섞인 무관한 근거" not in last_user_message
+
+
+def test_answer_question_uses_context_when_question_omits_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"안타는?"처럼 지시어 없이 주어를 생략한 후속 질문은 단독 검색이 막연해서
+    거리가 나쁘고, top-k를 좁혀도(k=1) 맥락 포함 검색이 찾은 올바른 근거가 채택돼야
+    한다."""
+    monkeypatch.setattr(qna_service, "_TOP_K", 1)
+
+    def _fake_retrieve(question: str, k: int) -> list[RagChunk]:
+        if question == "안타는?":
+            return [RagChunk(text="막연하게 잡힌 무관한 근거", distance=0.9, metadata={})]
+        return [RagChunk(text="2026시즌 김도영 안타 137개", distance=0.1, metadata={})]
+
+    monkeypatch.setattr(qna_service, "retrieve_chunks", _fake_retrieve)
+    session_id = "elliptical-session"
+    first_client = _FakeClient([_sufficient("김도영 선수가 홈런 40개입니다.")])
+    answer_question(
+        _sample_request(question="김도영 홈런 몇개야?", session_id=session_id), client=first_client
+    )
+
+    captured: dict = {}
+
+    class _CapturingCompletions(_FakeCompletions):
+        def create(self, **kwargs: object) -> SimpleNamespace:
+            captured["messages"] = kwargs["messages"]
+            return super().create(**kwargs)
+
+    second_client = _FakeClient([_sufficient("김도영 선수가 안타 137개입니다.")])
+    second_client.chat.completions = _CapturingCompletions([_sufficient("김도영 선수가 안타 137개입니다.")])
+    answer_question(_sample_request(question="안타는?", session_id=session_id), client=second_client)
+
+    last_user_message = captured["messages"][-1]["content"]
+    assert "2026시즌 김도영 안타 137개" in last_user_message
+    assert "막연하게 잡힌 무관한 근거" not in last_user_message
 
 
 def test_answer_question_remembers_session_context(monkeypatch: pytest.MonkeyPatch) -> None:

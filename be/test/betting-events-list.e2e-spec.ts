@@ -284,12 +284,16 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     });
   });
 
-  describe('응답이 관리자 목록과 동일하다', () => {
+  describe('관리자 목록과 pendingFinalization 하나만 다르다', () => {
     /**
-     * 두 경로가 같은 서비스 메서드를 부르는 것이 지금 설계다(285 계획서 §3-6).
+     * 두 경로가 같은 페이지 조회를 공유하는 것이 지금 설계다(285 계획서 §3-6).
      * 나중에 누가 한쪽만 고치면 **조용히 갈라진다** — 그때 이 테스트가 깨진다.
+     *
+     * **한 칸은 의도적으로 다르다.** 관리자 응답에만 `pendingFinalization` 이 있다
+     * (S15P21A503-325). 취소는 마감 전에도 가능해서, 체인에 박히지도 않은 관리자의 의도가
+     * 로그인 없는 목록에 실리면 확정되지 않은 사실로 사용자의 판단이 바뀐다.
      */
-    it('같은 데이터에 두 경로의 본문이 같다', async () => {
+    it('그 칸을 빼면 두 경로의 본문이 같다', async () => {
       await seedEvent({
         key: '2',
         status: 'OPEN',
@@ -307,7 +311,46 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(200);
 
-      expect(publicResponse.body).toEqual(adminResponse.body);
+      const adminBody = adminResponse.body as {
+        data: { items: Record<string, unknown>[] };
+      };
+      const stripped = {
+        ...adminBody,
+        data: {
+          ...adminBody.data,
+          items: adminBody.data.items.map((item) => {
+            const stripped = { ...item };
+            delete stripped.pendingFinalization;
+            return stripped;
+          }),
+        },
+      };
+
+      expect(publicResponse.body).toEqual(stripped);
+    });
+
+    it('관리자 응답에만 그 칸이 있다', async () => {
+      await seedEvent({
+        key: '2',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const publicResponse = await get(undefined).expect(200);
+      const adminResponse = await request(app.getHttpServer())
+        .get(ADMIN_PATH)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+
+      const publicItem = (
+        publicResponse.body as { data: { items: Record<string, unknown>[] } }
+      ).data.items[0];
+      const adminItem = (
+        adminResponse.body as { data: { items: Record<string, unknown>[] } }
+      ).data.items[0];
+
+      expect(publicItem).not.toHaveProperty('pendingFinalization');
+      expect(adminItem).toHaveProperty('pendingFinalization', null);
     });
   });
 

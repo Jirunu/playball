@@ -1,8 +1,12 @@
 import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
-import { fetchCharge, fetchCharges, requestCharge } from '@/features/point-charge/api/chargeApi'
+import {
+  fetchCharge,
+  fetchPointTransactions,
+  requestCharge,
+} from '@/features/point-charge/api/chargeApi'
 import type {
-  ChargeHistoryPage,
-  ChargeHistoryQuery,
+  PointTransactionsPage,
+  PointTransactionsQuery,
   ChargeRequest,
   ChargeResult,
 } from '@/features/point-charge/model/types'
@@ -16,7 +20,10 @@ export class HttpChargeAdapter implements ChargeAdapter {
     return fetchCharge(id, signal)
   }
 
-  getCharges(query: ChargeHistoryQuery, signal?: AbortSignal): Promise<ChargeHistoryPage> {
-    return fetchCharges(query, signal)
+  getPointTransactions(
+    query: PointTransactionsQuery,
+    signal?: AbortSignal,
+  ): Promise<PointTransactionsPage> {
+    return fetchPointTransactions(query, signal)
   }
 }

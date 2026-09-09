@@ -20,7 +20,10 @@ const ROW = {
   address: '서울특별시 강남구 테헤란로 212',
   email: 'user06@example.com',
   phone: '010-1234-5678',
-  pointBalance: 12000n,
+  softBalance: 0n,
+  hardBalance: 12000n,
+  softReserved: 0n,
+  hardReserved: 0n,
   mileageBalance: 1200n,
 };
 
@@ -66,7 +69,10 @@ describe('UsersService.getMyProfile', () => {
         address: true,
         email: true,
         phone: true,
-        pointBalance: true,
+        softBalance: true,
+        hardBalance: true,
+        softReserved: true,
+        hardReserved: true,
         mileageBalance: true,
       },
     });
@@ -100,7 +106,7 @@ describe('UsersService.getMyProfile', () => {
     const huge = 9007199254740993n; // Number.MAX_SAFE_INTEGER + 2
     const findUnique = jest
       .fn()
-      .mockResolvedValue({ ...ROW, pointBalance: huge });
+      .mockResolvedValue({ ...ROW, hardBalance: huge });
 
     const profile = await createService(findUnique).getMyProfile('7');
 
@@ -115,7 +121,7 @@ describe('UsersService.getMyProfile', () => {
   it('잔액 0 을 문자열 "0" 으로 내려준다', async () => {
     const findUnique = jest
       .fn()
-      .mockResolvedValue({ ...ROW, pointBalance: 0n, mileageBalance: 0n });
+      .mockResolvedValue({ ...ROW, hardBalance: 0n, mileageBalance: 0n });
 
     const profile = await createService(findUnique).getMyProfile('7');
 
