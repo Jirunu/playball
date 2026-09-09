@@ -1,11 +1,18 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
+import { ApiError } from '@/app/api/client'
 import { isRetryableError, toErrorView, type ErrorView } from '@/app/api/errorView'
 import { raffleDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { adminRaffleEventsAdapter } from '@/features/raffle-events/adapters/adminRaffleEventsAdapter'
 import { toCreateRaffleEventRequest } from '@/features/raffle-events/api/adminRaffleEventsApi'
 import { formatMileage } from '@/features/raffle-events/lib/formatMileage'
+import {
+  firstInvalidField,
+  validateCreateForm,
+  type CreateFormErrors,
+  type CreateFormField,
+} from '@/features/raffle-events/lib/validateCreateForm'
 import {
   CARD,
   PRIMARY_CTA,
@@ -33,10 +40,41 @@ const EMPTY_FORM: RaffleEventForm = {
   prizeImageUrl: '',
 }
 
-type SubmitError = ErrorView & { canRetry: boolean }
+type SubmitError = ErrorView & { canRetry: boolean; isValidation: boolean }
 
 /**
- * 관리자 응모 이벤트 등록 (S15P21A503-381).
+ * 오류가 있는 칸에 붙일 접근성 속성.
+ *
+ * **색만으로 알리지 않는다** — `aria-invalid` 가 `border-failed` 를 켜고,
+ * `aria-describedby` 가 아래 문구를 읽어 준다. 오류가 없으면 두 속성을 아예 안 붙인다
+ * (`undefined` 는 React 가 속성을 생략한다).
+ *
+ * id 는 `useId()` 가 아니라 **필드 이름에서 만든다** — 초점을 옮길 때
+ * `document.getElementById(`raffle-${field}`)` 로 같은 규칙을 써야 하기 때문이다.
+ */
+function invalidProps(field: CreateFormField, errors: CreateFormErrors) {
+  if (errors[field] === undefined) return {}
+  return { 'aria-invalid': true, 'aria-describedby': `raffle-${field}-error` } as const
+}
+
+/** 필드 아래 오류 문구. 없으면 아무것도 그리지 않는다. */
+function FieldError({ field, errors }: { field: CreateFormField; errors: CreateFormErrors }) {
+  const message = errors[field]
+  if (message === undefined) return null
+
+  return (
+    <p
+      className="mt-1 break-words text-body-sm text-failed"
+      id={`raffle-${field}-error`}
+      role="alert"
+    >
+      {message}
+    </p>
+  )
+}
+
+/**
+ * 관리자 응모 이벤트 등록 (S15P21A503-381 · -382).
  *
  * ## 시각을 `Date` 로 옮기지 않는다
  *
@@ -53,13 +91,18 @@ type SubmitError = ErrorView & { canRetry: boolean }
  * `dayjs`·`date-fns` 없이 `Intl` 과 문자열 조합으로 끝난다. 폼 라이브러리(`react-hook-form`)
  * 와 스키마 검증(`zod`)도 쓰지 않는다 — `useState` 와 순수함수로 한다.
  *
- * ## 입력값 검증은 S15P21A503-382 다
+ * ## 입력값 검증 (`-382`)
  *
- * 지금은 **제출을 막지 않는다.** 서버가 400 으로 거절하면 그 사실을 보여준다. 필드 단위
- * 안내와 초점 이동은 `-382` 가 붙인다.
+ * 여섯 항목을 제출 전에 본다(`lib/validateCreateForm.ts`). **첫 오류 필드로 초점을
+ * 옮긴다** — 카드 두 장짜리 폼이라 화면 밖의 칸이 틀렸을 수 있고, 상단 요약만으로는
+ * 어디를 고쳐야 하는지 찾아 헤맨다.
+ *
+ * 🔴 **서버 400 을 폼 전체 오류로 뭉개지 않는다.** 화면 검증을 통과했는데 거절당했다면
+ * **화면이 모르는 규칙**이 있다는 뜻이다. 어느 필드인지 알 수 없으므로 그 사실을 밝힌다.
  */
 export default function AdminRaffleCreate() {
   const [form, setForm] = useState<RaffleEventForm>(EMPTY_FORM)
+  const [errors, setErrors] = useState<CreateFormErrors>({})
   const [created, setCreated] = useState<CreateRaffleEventResult | null>(null)
   const [submitError, setSubmitError] = useState<SubmitError | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -69,11 +112,30 @@ export default function AdminRaffleCreate() {
 
   const set = (key: keyof RaffleEventForm) => (value: string) => {
     setForm((prev) => ({ ...prev, [key]: value }))
+    // 고친 칸의 오류만 지운다. 전부 지우면 아직 안 고친 칸의 안내까지 사라진다.
+    setErrors((prev) => (key in prev ? { ...prev, [key]: undefined } : prev))
   }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (submitLockRef.current) return
+
+    const nextErrors = validateCreateForm(form)
+    setErrors(nextErrors)
+    setSubmitError(null)
+
+    /*
+      첫 오류 필드로 초점을 옮긴다. **상단 요약만 띄우고 끝내지 않는다** — 이 폼은 카드
+      두 장이라 화면 밖의 칸이 틀렸을 수 있다.
+
+      `requestAnimationFrame` 으로 미루는 것은 `setErrors` 가 만든 렌더가 끝난 뒤에
+      `aria-invalid` 가 붙은 요소를 잡기 위해서다.
+    */
+    const firstInvalid = firstInvalidField(nextErrors)
+    if (firstInvalid !== null) {
+      requestAnimationFrame(() => document.getElementById(`raffle-${firstInvalid}`)?.focus())
+      return
+    }
 
     submitLockRef.current = true
     setIsSubmitting(true)
@@ -83,10 +145,17 @@ export default function AdminRaffleCreate() {
       const result = await adminRaffleEventsAdapter.createEvent(toCreateRaffleEventRequest(form))
       setCreated(result)
     } catch (cause) {
-      // 입력값은 그대로 둔다. 다시 채우게 하면 안 된다.
+      /*
+        🔴 **서버 400 을 폼 전체 오류로 뭉개지 않는다.** 화면 검증을 통과했는데 서버가
+        거절했다면 **화면이 모르는 규칙**이 있다는 뜻이다. 어느 필드인지 알 수 없으므로
+        그 사실을 문구로 밝힌다 — 관리자가 자기 입력을 다시 훑어볼 근거가 된다.
+
+        입력값은 그대로 둔다. 다시 채우게 하면 안 된다.
+      */
       setSubmitError({
         ...toErrorView(cause, '응모 이벤트를 만들지 못했습니다.'),
         canRetry: isRetryableError(cause),
+        isValidation: cause instanceof ApiError && cause.status === 400,
       })
     } finally {
       submitLockRef.current = false
@@ -118,7 +187,7 @@ export default function AdminRaffleCreate() {
         <h1 className="mt-4 text-h1">응모 이벤트 등록</h1>
       </div>
 
-      {/* noValidate: 브라우저 기본 말풍선 대신 화면 문구를 쓴다 (-382 가 채운다). */}
+      {/* noValidate: 브라우저 기본 말풍선 대신 화면 문구를 쓴다. 문구를 우리가 정한다. */}
       <form className="space-y-6" noValidate onSubmit={handleSubmit}>
         <div className={`${CARD} space-y-4`}>
           <h2 className="text-h4">기본 정보</h2>
@@ -134,7 +203,9 @@ export default function AdminRaffleCreate() {
               onChange={(e) => set('title')(e.target.value)}
               type="text"
               value={form.title}
+              {...invalidProps('title', errors)}
             />
+            <FieldError field="title" errors={errors} />
           </div>
 
           <fieldset>
@@ -146,6 +217,7 @@ export default function AdminRaffleCreate() {
                 onChange={(e) => set('opensAtDate')(e.target.value)}
                 type="date"
                 value={form.opensAtDate}
+                {...invalidProps('opensAtDate', errors)}
               />
               <input
                 className={FIELD}
@@ -153,8 +225,11 @@ export default function AdminRaffleCreate() {
                 onChange={(e) => set('opensAtTime')(e.target.value)}
                 type="time"
                 value={form.opensAtTime}
+                {...invalidProps('opensAtTime', errors)}
               />
             </div>
+            <FieldError field="opensAtDate" errors={errors} />
+            <FieldError field="opensAtTime" errors={errors} />
           </fieldset>
 
           <fieldset>
@@ -166,6 +241,7 @@ export default function AdminRaffleCreate() {
                 onChange={(e) => set('closesAtDate')(e.target.value)}
                 type="date"
                 value={form.closesAtDate}
+                {...invalidProps('closesAtDate', errors)}
               />
               <input
                 className={FIELD}
@@ -173,8 +249,11 @@ export default function AdminRaffleCreate() {
                 onChange={(e) => set('closesAtTime')(e.target.value)}
                 type="time"
                 value={form.closesAtTime}
+                {...invalidProps('closesAtTime', errors)}
               />
             </div>
+            <FieldError field="closesAtDate" errors={errors} />
+            <FieldError field="closesAtTime" errors={errors} />
             {/* 오프셋을 직접 붙인다는 사실을 관리자에게도 알린다. */}
             <p className="mt-1 text-body-sm text-n-400">한국 시간(KST, +09:00) 기준입니다.</p>
           </fieldset>
@@ -192,7 +271,9 @@ export default function AdminRaffleCreate() {
               // 값을 빈 문자열로 바꿔 관리자가 무엇을 입력했는지 알 수 없다.
               type="text"
               value={form.entryPrice}
+              {...invalidProps('entryPrice', errors)}
             />
+            <FieldError field="entryPrice" errors={errors} />
           </div>
         </div>
 
@@ -209,7 +290,9 @@ export default function AdminRaffleCreate() {
               onChange={(e) => set('prizeName')(e.target.value)}
               type="text"
               value={form.prizeName}
+              {...invalidProps('prizeName', errors)}
             />
+            <FieldError field="prizeName" errors={errors} />
           </div>
 
           <div>
@@ -223,7 +306,9 @@ export default function AdminRaffleCreate() {
               onChange={(e) => set('prizeQuantity')(e.target.value)}
               type="text"
               value={form.prizeQuantity}
+              {...invalidProps('prizeQuantity', errors)}
             />
+            <FieldError field="prizeQuantity" errors={errors} />
             {/* `quantity` 는 상품 개수가 아니라 당첨 인원이다(모델 주석). 헷갈리기 쉬워 적어 둔다. */}
             <p className="mt-1 text-body-sm text-n-400">이 이벤트에서 뽑을 사람 수입니다.</p>
           </div>
@@ -262,6 +347,12 @@ export default function AdminRaffleCreate() {
         {submitError !== null && (
           <div className="rounded-md bg-failed-bg p-4 text-body-sm text-failed" role="alert">
             <p className="break-words font-medium">{submitError.message}</p>
+            {submitError.isValidation && (
+              // 어느 칸인지 서버가 알려주지 않는다. 모르는 것을 아는 척하지 않는다.
+              <p className="mt-1 break-words">
+                어떤 입력이 문제인지는 서버가 알려주지 않았습니다. 위 입력을 다시 확인해 주세요.
+              </p>
+            )}
             {submitError.requestId === undefined ? null : (
               <p className="mt-1 break-all">오류 번호: {submitError.requestId}</p>
             )}
