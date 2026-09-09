@@ -124,7 +124,15 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
           { user: { loginId: { in: [TEST_USER_LOGIN, 'relayer-user-2'] } } },
           {
             event: {
-              chainEventId: { in: [TEST_CHAIN_EVENT_ID, '999902', '999903'] },
+              chainEventId: {
+                in: [
+                  TEST_CHAIN_EVENT_ID,
+                  '999902',
+                  '999903',
+                  '999904',
+                  '999905',
+                ],
+              },
             },
           },
         ],
@@ -136,13 +144,17 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     await prisma.bettingOption.deleteMany({
       where: {
         event: {
-          chainEventId: { in: [TEST_CHAIN_EVENT_ID, '999902', '999903'] },
+          chainEventId: {
+            in: [TEST_CHAIN_EVENT_ID, '999902', '999903', '999904', '999905'],
+          },
         },
       },
     });
     await prisma.bettingEvent.deleteMany({
       where: {
-        chainEventId: { in: [TEST_CHAIN_EVENT_ID, '999902', '999903'] },
+        chainEventId: {
+          in: [TEST_CHAIN_EVENT_ID, '999902', '999903', '999904', '999905'],
+        },
       },
     });
     await prisma.user.deleteMany({
@@ -162,12 +174,27 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
   }
 
   beforeEach(async () => {
-    // 각 테스트 전 잔여 베팅 및 배치 청소
+    // 각 테스트 전 잔여 베팅 및 배치 청소.
+    //
+    // 🔴 **`eventId` 로만 지우면 안 된다** (S15P21A503-360). 다른 경기에 심은 베팅이 다음
+    // 테스트로 새어 나가는데, 재배정(`rebalanceReservations`)은 경기가 아니라 **사용자 단위로**
+    // 대기 베팅을 훑는다. 남은 베팅이 deadline 순에서 앞서면 그쪽이 Hard 를 가져가 버려,
+    // 검사하려던 베팅이 전환되지 않는다.
     await prisma.bet.deleteMany({
-      where: { eventId: testEventId },
+      where: { user: { loginId: { in: [TEST_USER_LOGIN, 'relayer-user-2'] } } },
     });
     await prisma.txBatch.deleteMany({
       where: { chainId: 31337 },
+    });
+    // 잔액도 시드 상태로 되돌린다 — 앞 테스트가 남긴 예약이 다음 판정을 바꾸지 않게.
+    await prisma.user.updateMany({
+      where: { loginId: TEST_USER_LOGIN },
+      data: {
+        hardBalance: 10000n,
+        hardReserved: 0n,
+        softBalance: 0n,
+        softReserved: 0n,
+      },
     });
   });
 
@@ -316,6 +343,12 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
   it('전송 실패 시 TxBatch를 FAILED로 기록하고 정상 건을 대기열(batchId=NULL)로 복구한다', async () => {
     const now = new Date('2026-09-03T12:00:06.000Z');
 
+    // 예약된 상태로 세운다 — 실패 뒤에도 잠금이 남아야 한다는 것이 이 테스트의 절반이다.
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: { hardBalance: 10000n, hardReserved: 1000n },
+    });
+
     const bet = await prisma.bet.create({
       data: {
         eventId: testEventId,
@@ -328,6 +361,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         nonce: '80004',
         deadline: new Date('2026-09-03T13:00:00.000Z'),
         createdAt: new Date('2026-09-03T12:00:00.000Z'),
+        reservedHard: 1000n,
       },
     });
 
@@ -351,6 +385,19 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     });
     expect(restoredBet?.status).toBe('QUEUED');
     expect(restoredBet?.batchId).toBeNull();
+
+    /**
+     * 🔴 **예약은 풀리지 않는다** (S15P21A503-360).
+     *
+     * `CHAIN_UNREACHABLE` 은 **갔는지 안 갔는지 모르는** 사유다. 여기서 예약을 놓아 주면
+     * 그 트랜잭션이 실제로 채굴됐을 때 같은 Hard 를 두 번 쓰게 된다. 재편성 대상으로
+     * 돌리는 것(`batchId = null`)까지만 하고 잠금은 유지해야 한다.
+     */
+    expect(restoredBet?.reservedHard).toBe(1000n);
+    const userAfterFailure = await prisma.user.findUniqueOrThrow({
+      where: { id: testUserId },
+    });
+    expect(userAfterFailure.hardReserved).toBe(1000n);
   });
 
   it('화면 마감 시각(closesAt - 15s)에 도달한 OPEN 이벤트를 CLOSED로 전이한다', async () => {
@@ -537,5 +584,203 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     const res = await relayerService.processBatches(now);
     expect(res.submittedBatchId).not.toBeNull();
     expect(res.submittedBatchId).not.toEqual(staleBatch.id);
+  });
+  /**
+   * 🔴 **Soft 에 걸친 베팅은 배치에 실리지 않는다** (S15P21A503-360, 정책 §1-3(b)).
+   *
+   * Soft 는 체인에 아직 없는 포인트다. 실으면 컨트랙트의 잔액 검사에서 항목별로 거절되고
+   * (배치가 통째로 죽지는 않는다) 거절될 것이 뻔한 항목에 가스를 쓴다. 더 중요한 것은 DB 가
+   * **전송했다고 믿게 된다**는 점이다.
+   *
+   * Soft 베팅을 **더 오래된 것으로** 심는다 — 대기열 조회의 `reservedSoft: 0` 조건이 빠지면
+   * 그것이 먼저 실려 이 테스트가 깨진다.
+   */
+  it('🔴 reservedSoft > 0 인 베팅은 배치에 실리지 않는다', async () => {
+    const now = new Date('2026-09-03T12:00:06.000Z');
+
+    // 가용 Hard 는 0 이고 Soft 1000 이 잠긴 상태. Hard 1000 은 hardBet 이 쓰고 있다.
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: {
+        hardBalance: 1000n,
+        hardReserved: 1000n,
+        softBalance: 1000n,
+        softReserved: 1000n,
+      },
+    });
+
+    const softEvent = await prisma.bettingEvent.create({
+      data: {
+        chainEventId: '999905',
+        metadataHash: '0x' + 'ef'.repeat(32),
+        title: 'Soft 예약 경기',
+        category: 'KBO',
+        status: 'OPEN',
+        startsAt: new Date('2026-09-03T11:00:00.000Z'),
+        closesAt: new Date('2026-09-03T18:00:00.000Z'),
+        minBet: 100n,
+        maxBet: 10000n,
+        createdBy: testUserId,
+        chainId: 31337,
+        txHash: '0xeventcreate005',
+        logIndex: 0,
+        blockNumber: 102n,
+      },
+    });
+
+    const hardBet = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'QUEUED',
+        signature: '0xsig-hard',
+        nonce: '80010',
+        deadline: new Date('2026-09-03T13:00:00.000Z'),
+        createdAt: new Date('2026-09-03T12:00:00.000Z'),
+        reservedHard: 1000n,
+      },
+    });
+
+    const softBet = await prisma.bet.create({
+      data: {
+        eventId: softEvent.id,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'QUEUED',
+        signature: '0xsig-soft',
+        nonce: '80011',
+        deadline: new Date('2026-09-03T13:00:00.000Z'),
+        // hardBet 보다 오래됐다. 조건이 빠지면 이쪽이 먼저 실린다.
+        createdAt: new Date('2026-09-03T11:59:00.000Z'),
+        reservedSoft: 1000n,
+      },
+    });
+
+    const res = await relayerService.processBatches(now);
+
+    expect(res.submittedItemCount).toBe(1);
+
+    const sentHard = await prisma.bet.findUniqueOrThrow({
+      where: { id: hardBet.id },
+    });
+    const keptSoft = await prisma.bet.findUniqueOrThrow({
+      where: { id: softBet.id },
+    });
+
+    expect(sentHard.batchId).toBe(res.submittedBatchId);
+    // 대기 상태 그대로다 — 예약도 건드리지 않는다.
+    expect(keptSoft.batchId).toBeNull();
+    expect(keptSoft.status).toBe('QUEUED');
+    expect(keptSoft.reservedSoft).toBe(1000n);
+  });
+
+  /**
+   * 🔴 **예약 해제가 다른 베팅을 전송 가능하게 만든다** (정책 §8-2).
+   *
+   * 트리거 표에서 가장 놓치기 쉬운 경로다 — **`hardBalance` 는 한 번도 변하지 않는데**
+   * 전환이 일어난다. 만료된 베팅이 놓은 `hardReserved` 가 가용 Hard 를 늘리고, 그 자리에서
+   * 재배정이 대기 베팅의 Soft 예약을 흡수한다.
+   *
+   * 해제 뒤 `rebalance` 호출이 빠지면 B 는 살릴 Hard 가 눈앞에 있는데도 Soft 에 걸린 채
+   * 만료된다. 그 결함을 잡는 것이 이 테스트다.
+   */
+  it('🔴 만료 해제가 대기 베팅을 전송 가능하게 만든다 — hardBalance 는 변하지 않는다', async () => {
+    const now = new Date('2026-09-03T12:00:00.000Z');
+
+    // 정책 §8-2 의 시작 상태: soft 500 · hard 1000
+    //   A(600) = 0/600  ·  B(700) = 300/400  →  softReserved 300 · hardReserved 1000
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: {
+        hardBalance: 1000n,
+        hardReserved: 1000n,
+        softBalance: 500n,
+        softReserved: 300n,
+      },
+    });
+
+    const waitingEvent = await prisma.bettingEvent.create({
+      data: {
+        chainEventId: '999904',
+        metadataHash: '0x' + 'ba'.repeat(32),
+        title: '대기 베팅 경기',
+        category: 'KBO',
+        status: 'OPEN',
+        startsAt: new Date('2026-09-03T11:00:00.000Z'),
+        closesAt: new Date('2026-09-03T18:00:00.000Z'),
+        minBet: 100n,
+        maxBet: 10000n,
+        createdBy: testUserId,
+        chainId: 31337,
+        txHash: '0xeventcreate004',
+        logIndex: 0,
+        blockNumber: 103n,
+      },
+    });
+
+    // A — 만료 임박. Hard 600 을 놓게 된다.
+    const expiring = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 600n,
+        status: 'QUEUED',
+        signature: '0xsig-expiring',
+        nonce: '80020',
+        deadline: new Date('2026-09-03T12:00:05.000Z'), // 마진 10s 이내
+        createdAt: new Date('2026-09-03T11:59:50.000Z'),
+        reservedHard: 600n,
+      },
+    });
+
+    // B — Soft 300 에 걸려 전송되지 못하는 대기 베팅.
+    const waiting = await prisma.bet.create({
+      data: {
+        eventId: waitingEvent.id,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 700n,
+        status: 'QUEUED',
+        signature: '0xsig-waiting',
+        nonce: '80021',
+        deadline: new Date('2026-09-03T17:00:00.000Z'),
+        createdAt: new Date('2026-09-03T11:59:55.000Z'),
+        reservedSoft: 300n,
+        reservedHard: 400n,
+      },
+    });
+
+    await relayerService.processBatches(now);
+
+    const rejected = await prisma.bet.findUniqueOrThrow({
+      where: { id: expiring.id },
+    });
+    expect(rejected.status).toBe('REJECTED');
+    expect(rejected.reservedHard).toBe(0n);
+    expect(rejected.reservedSoft).toBe(0n);
+
+    // 🔴 B 가 전송 가능해졌다 — 재배정이 Soft 예약 300 을 Hard 로 옮겼다.
+    const rescued = await prisma.bet.findUniqueOrThrow({
+      where: { id: waiting.id },
+    });
+    expect(rescued.reservedSoft).toBe(0n);
+    expect(rescued.reservedHard).toBe(700n);
+
+    const after = await prisma.user.findUniqueOrThrow({
+      where: { id: testUserId },
+    });
+    // hardBalance 는 그대로다. 움직인 것은 잠금뿐이다.
+    expect(after.hardBalance).toBe(1000n);
+    expect(after.hardReserved).toBe(700n);
+    expect(after.softBalance).toBe(500n);
+    expect(after.softReserved).toBe(0n);
   });
 });
