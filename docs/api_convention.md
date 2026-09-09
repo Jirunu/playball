@@ -49,7 +49,7 @@
 | 2.3 응모 | `POST /raffle-events/{id}/entries` |
 | 2.4 추첨 | `POST /raffle-events/{id}/draw` |
 | 2.5 결과 | `GET /raffle-events/{id}/draw-result` |
-| 3.1 내 정보 | `GET /me`, `GET /me/point-transactions`, `GET /me/claims`, `GET /me/entries` |
+| 3.1 내 정보 | `GET /users/{userId}`, `GET /users/{userId}/point-transactions`, `GET /users/{userId}/claims`, `GET /users/{userId}/entries` |
 
 > **⟲ 원문 정정** — 원문은 베팅을 `POST /betting-events/{id}/bets`, 수령을
 > `POST /betting-events/{id}/claims` 로 적었다. **둘 다 하위 리소스가 아니라 최상위
@@ -60,23 +60,23 @@
 > `eventId` 가 지정한다. 베팅이 S15P21A503-185 에서 먼저 이 모양으로 나갔고
 > (이 문서가 옮겨진 `-249` 보다 3일 뒤라 그때는 알 수 없었다), 수령(`-196`)이 짝을 맞췄다.
 >
-> `GET /me/claims` 는 원문에 없던 항목이다 — `-196` 이 추가했다.
+> `GET /users/{userId}/claims` 는 원문에 없던 항목이다 — `-196` 이 추가했다.
 >
-> **`GET /me/bets` 는 만들지 않았다.** 원문은 참여 이력을 그 이름으로 적었고 `-205` 의
-> 몫으로 두었는데, `-205` 가 **`GET /me/claims` 의 상태 필터를 여는 쪽**으로 갔다. 두 축이
+> **`GET /users/{userId}/bets` 는 만들지 않았다.** 원문은 참여 이력을 그 이름으로 적었고 `-205` 의
+> 몫으로 두었는데, `-205` 가 **`GET /users/{userId}/claims` 의 상태 필터를 여는 쪽**으로 갔다. 두 축이
 > 값 하나로 갈린다.
 >
 > | | |
 > |---|---|
-> | `GET /me/claims` | 참가 축 — `QUEUED`·`CONFIRMED`·`REJECTED` 전부 |
-> | `GET /me/claims?status=CONFIRMED` | 수령 축 — `-196` 이 주던 범위 그대로 |
+> | `GET /users/{userId}/claims` | 참가 축 — `QUEUED`·`CONFIRMED`·`REJECTED` 전부 |
+> | `GET /users/{userId}/claims?status=CONFIRMED` | 수령 축 — `-196` 이 주던 범위 그대로 |
 >
 > 경로를 새로 내면 `resolveClaimStatus`(수령 판정)를 `bets` 모듈로 가져와야 하는데
 > `no-cross-module-import` 가 막고, 프론트도 이미 이 경로를 부르고 있어 고칠 것이 생긴다.
 > **하나로 합친 것이 아니라 한 경로가 두 축을 겸한다** — 수령 전용 뷰는 값으로 남는다.
 >
-> 충전·인출 원장 목록은 `GET /me/point-transactions` 다(`-205` 1단계). 인출 전용
-> `GET /me/withdrawals`(`-199`)와 같은 줄을 돌려주는데, 응답 DTO 가 달라 소비 화면이
+> 충전·인출 원장 목록은 `GET /users/{userId}/point-transactions` 다(`-205` 1단계). 인출 전용
+> `GET /users/{userId}/withdrawals`(`-199`)와 같은 줄을 돌려주는데, 응답 DTO 가 달라 소비 화면이
 > 갈린다 — 의도된 중복이다.
 
 **이 표는 이름 설계이지 구현 현황이 아니다.** 지금 열려 있는 엔드포인트 목록은
@@ -96,8 +96,32 @@
 **필터·정렬·페이징은 쿼리스트링에만.** 경로에 상태를 넣지 않는다.
 (`/betting-events?status=OPEN` ⭕ / `/betting-events/open` ❌)
 
-**"내 것" 조회는 `/me` 하위로 통일.** `/users/{id}/bets` 처럼 만들면 남의 자원 접근 검증이
-매번 필요해진다.
+**"내 것" 조회는 `/users/{userId}` 하위로 통일.** 대상이 URL 에 있어야 캐시 키·로그·링크가
+성립하고, 나중에 타인·관리자 열람으로 넓힐 자리가 생긴다. **경로 `userId` 는 인가에만 쓰고
+조회 대상은 세션이 정한다** — 서비스가 경로 값을 읽기 시작하면 인가 버그가 곧 데이터 유출이 된다.
+
+> **⟲ 원문 정정** — 원문은 *"내 것 조회는 `/me` 하위로 통일. `/users/{id}/bets` 처럼 만들면
+> 남의 자원 접근 검증이 매번 필요해진다"* 였다. **S15P21A503-409 가 뒤집었다.**
+>
+> **`/me` 가 나쁜 관행이라서가 아니다.** 널리 쓰이는 패턴이고, 원문의 논거도 옳았다 —
+> `/users/{id}` 는 경로마다 소유권 검사가 필요하고, **그것을 빠뜨리는 것이 실무에서 가장 흔한
+> API 취약점이다**(OWASP API Security Top 10 1위). `/me` 는 그 버그를 구조적으로 불가능하게 만든다.
+>
+> 뒤집은 이유는 하나다 — **타인·관리자 열람의 기반이고, 그 확장은 `/me` 로는 표현할 수 없다.**
+> `/me` 를 두고 확장하면 거의 같은 일을 하는 경로가 두 벌이 되어 필터·페이지네이션이 갈라진다.
+> 확장 자체는 아직 만들지 않았다.
+>
+> **잃은 안전은 `SelfOnlyGuard`(`be/src/common/auth/self-only.guard.ts`) 한 파일이 갚는다.**
+> 경로마다 흩어놓지 않는 것이 핵심이다 — 흩어놓으면 하나 빠뜨린 것이 곧 취약점이 된다.
+> 그 가드가 형식 검사(400)까지 하는 이유는 **NestJS 가 가드를 파이프보다 먼저 돌리기 때문**이다.
+> `userId` 를 파라미터 DTO 로 검증하게 두면 `/users/abc/...` 가 파이프에 닿기 전에 403 으로 걸린다.
+>
+> 대가도 적어 둔다. `users.id` 가 연속된 정수라 **요청 URL·액세스 로그·브라우저 히스토리에
+> 사용자 ID 가 남는다.** 존재하지 않는 ID 에도 403 을 주므로 계정 존재 여부는 새지 않지만,
+> 자기 ID 로 가입자 수 규모는 짐작된다. UUID 로 바꾸는 것은 별개 결정이다.
+>
+> **`/me` 하위 경로는 남기지 않았다.** 호환 경로를 두면 가드에 *"userId 가 없으면 통과"* 라는
+> 예외 분기가 생기는데, 그 분기가 곧 인가를 건너뛰는 길이다.
 
 ## 2. HTTP 메서드·상태 코드
 
@@ -107,7 +131,7 @@
 | 201 | 리소스 생성 (베팅, 응모, 이벤트 생성) |
 | 400 | 형식·타입 오류 (DTO 검증 실패) |
 | 401 | 미인증 / 토큰 만료 |
-| 403 | 권한 없음 (일반 유저의 admin 접근) |
+| 403 | 권한 없음 (일반 유저의 admin 접근, **경로 `userId` 가 본인이 아닌 조회**) |
 | 404 | 존재하지 않는 리소스 |
 | 409 | **상태 충돌** — 마감 후 베팅, 중복 베팅, 중복 claim, 이미 추첨됨 |
 | 422 | 형식은 맞지만 비즈니스 규칙 위반 — 잔액 부족, 최소/최대 범위 밖, 엔트리 단위 불일치 |
@@ -210,7 +234,7 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 `mileageAmount` 처럼 재화 종류를 명시한다. 포인트와 마일리지가 섞이는 것이 이 서비스에서
 가장 헷갈리는 지점이다.
 
-`mileageAmount` 는 `GET /me/claims` 의 목록 항목과 단건이 실제로 내려주는 필드다
+`mileageAmount` 는 `GET /users/{userId}/claims` 의 목록 항목과 단건이 실제로 내려주는 필드다
 (S15P21A503-407). **적립 기록(`mileage_grants`)을 그대로 옮긴 값이고 서버가 베팅액으로 다시
 계산하지 않는다** — 적립률이 바뀌면 재계산값과 과거 기록이 어긋난다. `null` 은 **기록이
 없다**는 뜻 하나뿐이다. `isHit` · `payoutAmount` 로 적립 여부를 추측하면 안 된다 — 적립기는
