@@ -316,7 +316,7 @@ pnpm --filter be exec prisma migrate deploy
 DATABASE_URL="postgresql://dev:dev@localhost:5442/app_amoy"
 CHAIN_ADAPTER=rpc
 CHAIN_ID=80002
-CHAIN_RPC_URL=https://rpc-amoy.polygon.technology
+CHAIN_RPC_URL=https://polygon-amoy-bor-rpc.publicnode.com
 CHAIN_CONFIRMATIONS=5
 INDEXER_START_BLOCK=47108374
 CHAIN_POINT_TOKEN_ADDRESS=0x06413d17171006eE42cA2948a62983c111f4bc5B

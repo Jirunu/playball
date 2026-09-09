@@ -327,10 +327,17 @@ async function main(): Promise<void> {
   console.log('');
   console.log('[deploy-amoy] ── 백엔드 be/.env 에 넣을 값 ──');
   console.log('[deploy-amoy]   CHAIN_ADAPTER=rpc');
-  console.log('[deploy-amoy]   CHAIN_RPC_URL=https://rpc-amoy.polygon.technology');
+  // 🔴 호스트를 여기 박아 두지 않는다. 그러면 안내가 실물과 어긋나는 순간이 온다 —
+  // 실제로 그랬다(S15P21A503-425). 이 배포가 방금 통과한 주소를 그대로 찍는다.
+  console.log(`[deploy-amoy]   CHAIN_RPC_URL=${process.env['AMOY_RPC_URL'] ?? ''}`);
   console.log(`[deploy-amoy]   CHAIN_ID=${chainIdNumber}`);
   console.log(`[deploy-amoy]   CHAIN_POINT_TOKEN_ADDRESS=${token.address}`);
   console.log(`[deploy-amoy]   CHAIN_MARKET_ADDRESS=${market.address}`);
+  // 인덱서 시작 블록. 빠뜨리면 블록 1 부터 훑어 약 78시간을 헛돌고 공개 RPC 가
+  // 차단한다 — 그런데 에러도 로그도 안 난다 (S15P21A503-368).
+  console.log(
+    `[deploy-amoy]   INDEXER_START_BLOCK=${Math.min(token.deploymentBlock, market.deploymentBlock)}`,
+  );
   console.log(`[deploy-amoy]   CHAIN_ADMIN_PRIVATE_KEY    ← ${admin.address} 의 키`);
   console.log(
     `[deploy-amoy]   CHAIN_RELAYER_PRIVATE_KEY  ← ${relayer.address} 의 키`,
