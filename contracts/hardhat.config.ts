@@ -14,7 +14,29 @@ const LOCAL_RPC_URL = 'http://127.0.0.1:8545';
 
 const AMOY_CHAIN_ID = 80002;
 const AMOY_RPC_URL = process.env.AMOY_RPC_URL || '';
+
+/**
+ * Amoy 배포 계정 둘 — 관리자와 릴레이어다 (S15P21A503-366).
+ *
+ * 🔴 **한 계정으로 겸할 수 없다.** 백엔드의 `env.schema.ts` 가 두 키가 서로 달라야
+ * 한다고 검증하므로, 같은 계정으로 배포하면 그 주소를 `.env` 에 넣는 순간 부팅이 실패한다.
+ *
+ * 검증이 있는 이유는 **논스 경합**이다. `AdminTxPort`(민팅·정산·취소)와
+ * `RelayerTxPort`(배치 베팅 전송)는 서로를 모른 채 각자 트랜잭션을 보낸다. 같은 계정을
+ * 쓰면 둘이 같은 논스를 집어 한쪽이 `NONCE_CONFLICT` 로 떨어진다.
+ *
+ * 둘 다 가스(POL)가 있어야 한다 — 릴레이어는 사용자 베팅을 대납하므로 오히려 더 자주 쓴다.
+ */
 const AMOY_PRIVATE_KEY = process.env.AMOY_PRIVATE_KEY || '';
+const AMOY_RELAYER_PRIVATE_KEY = process.env.AMOY_RELAYER_PRIVATE_KEY || '';
+
+/**
+ * 채워진 키만 순서대로 넘긴다. 빈 문자열을 그대로 주면 ethers 가 부팅 시점에 던져,
+ * Amoy 를 쓰지 않는 로컬 작업까지 막힌다.
+ */
+const amoyAccounts = [AMOY_PRIVATE_KEY, AMOY_RELAYER_PRIVATE_KEY].filter(
+  (key) => key.length > 0,
+);
 
 const config: HardhatUserConfig = {
   solidity: {
@@ -41,11 +63,12 @@ const config: HardhatUserConfig = {
       chainId: LOCAL_CHAIN_ID,
     },
     
-    // Polygon Amoy 테스트넷
+    // Polygon Amoy 테스트넷.
+    // 계정 순서가 곧 역할이다 — [0] 관리자, [1] 릴레이어. `deploy-amoy.ts` 가 그대로 읽는다.
     amoy: {
       url: AMOY_RPC_URL,
       chainId: AMOY_CHAIN_ID,
-      accounts: AMOY_PRIVATE_KEY ? [AMOY_PRIVATE_KEY] : [],
+      accounts: amoyAccounts,
     },
   },
 

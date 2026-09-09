@@ -6,7 +6,7 @@ import {
 } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
-import { spendPoints } from '@/features/auth'
+import { earnPoints, spendPoints } from '@/features/auth'
 import type { WithdrawalAdapter } from '@/features/point-withdrawal/adapters/withdrawalAdapterPort'
 import {
   parseMyWithdrawalsPage,
@@ -90,6 +90,8 @@ type MockRow = {
   pollsLeft: number
   /** 최종 상태. `REQUESTED` 면 영원히 처리 중이다(폴링 상한 확인용). */
   settled: WithdrawalReceipt['status']
+  /** 실패로 확정돼 묶어 둔 금액을 이미 되돌렸는가. 두 번 돌려주지 않으려고 둔다. */
+  released?: boolean
   /** 접수 시각(ISO). 내역이 최신순으로 세우는 기준이다. */
   createdAt: string
 }
@@ -185,24 +187,52 @@ let nextId = 41
 const acceptedRows = new Map<string, MockRow>()
 
 /**
+ * 확정을 한 칸 진행시킨다. **조회하는 쪽이 어디든 같은 판정을 쓴다.**
+ *
+ * 실서버에서 상태를 바꾸는 것은 인덱서와 복구 스케줄러이지 조회가 아니다. 목업에는 그
+ * 배경 작업이 없어서 **조회 횟수로 시간을 흉내낸다** — 확인 화면과 내역 표가 같은 간격
+ * (3초)으로 물어보므로 조회가 곧 시간 경과다.
+ *
+ * 실패 확정에서 묶인 금액을 되돌리는 것도 여기서 한다 (S15P21A503-391). `released` 로 한
+ * 번만 돌려준다 — 확정된 뒤에도 조회가 더 들어오고, 그때마다 돌려주면 없던 포인트가 생긴다.
+ */
+function advance(row: MockRow): { settled: boolean; status: WithdrawalReceipt['status'] } {
+  if (row.pollsLeft > 0) row.pollsLeft -= 1
+  const settled = row.pollsLeft === 0
+  const status = settled ? row.settled : 'REQUESTED'
+
+  if (settled && status === 'FAILED' && row.released !== true) {
+    row.released = true
+    earnPoints(BigInt(row.amount))
+  }
+
+  return { settled, status }
+}
+
+/**
  * 지갑 내역 목업이 읽어 가는 인출 줄 — 이번 세션에 접수한 것과 씨앗을 합친 최신순이다.
  *
- * **폴링 상태를 여기서 건드리지 않는다.** `getWithdrawal` 은 조회할 때마다 하나씩 까서
- * 확정으로 넘기는데, 목록이 같은 짓을 하면 화면을 열어보기만 해도 처리 중인 건이 완료로
- * 바뀐다. 읽기만 한다.
+ * **이 목록도 확정을 진행시킨다** (S15P21A503-391). 전에는 *"목록이 폴링을 까면 화면을
+ * 열어보기만 해도 처리 중인 건이 완료로 바뀐다"* 는 이유로 읽기만 했는데, 내역 표가
+ * 스스로 3초마다 다시 읽기 시작하면서 그 판단이 뒤집혔다 — **가만히 두면 확정이 영원히
+ * 오지 않아** 실서버(인덱서가 몇 초 뒤 확정하는 것)와 오히려 더 멀어진다.
  */
 export function readMockWithdrawalRows(): unknown[] {
   const accepted = [...acceptedRows.entries()]
-    .map(([id, row]) => ({
-      id,
-      status: row.pollsLeft === 0 ? row.settled : ('REQUESTED' as const),
-      amount: row.amount,
-      createdAt: row.createdAt,
-      chainId: targetChain.chainId,
-      txHash: row.pollsLeft === 0 && row.settled === 'FAILED' ? null : MOCK_TX_HASH,
-      failReason:
-        row.pollsLeft === 0 && row.settled === 'FAILED' ? '체인이 인출 요청을 거절했습니다.' : null,
-    }))
+    .map(([id, row]) => {
+      const { settled, status } = advance(row)
+      const failed = settled && status === 'FAILED'
+
+      return {
+        id,
+        status,
+        amount: row.amount,
+        createdAt: row.createdAt,
+        chainId: targetChain.chainId,
+        txHash: failed ? null : MOCK_TX_HASH,
+        failReason: failed ? '체인이 인출 요청을 거절했습니다.' : null,
+      }
+    })
     // 접수 순서대로 들어 있으므로 뒤집으면 최신순이다. 서버도 신청 최신순으로 준다.
     .reverse()
 
@@ -302,9 +332,12 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
     const row = acceptedRows.get(id)
     if (row === undefined) throw new ApiError('NOT_FOUND', 404, '인출 건을 찾을 수 없습니다.')
 
-    if (row.pollsLeft > 0) row.pollsLeft -= 1
-    const isSettled = row.pollsLeft === 0
-    const status = isSettled ? row.settled : 'REQUESTED'
+    /*
+      확정 판정과 **실패 시 묶인 금액 되돌리기**는 `advance()` 안에 있다
+      (S15P21A503-391). 내역 표도 같은 함수를 쓴다 — 두 화면이 각자 판정하면 한쪽이
+      실패라고 하는 건을 다른 쪽이 처리 중으로 보여준다.
+    */
+    const { status } = advance(row)
 
     return parseWithdrawalReceipt({
       id,
