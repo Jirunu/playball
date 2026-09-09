@@ -489,8 +489,12 @@ export class MockBetsAdapter implements BetsAdapter {
     const amount = BigInt(request.amount)
 
     /*
-      실제 서버도 차감과 접수를 한 트랜잭션으로 확정한다. 목업도 순서를 같게 둔다 —
+      실제 서버도 예약과 접수를 한 트랜잭션으로 확정한다. 목업도 순서를 같게 둔다 —
       거절 경로에서 잔액이 깎이지 않아야 한다.
+
+      목업이 `spendPoints` 로 잔액을 빼는 것이 예약과 어긋나 보이지만, 이 필드는 백엔드의
+      `availableForBet`(예약이 빠진 가용 베팅액)과 같은 값이라 화면에 보이는 결과가 같다.
+      묶인 금액을 따로 들고 있는 원장은 프론트가 볼 수 없다.
 
       잔액의 정본은 인증 목업의 프로필이다(S15P21A503-384). 전에는 이 어댑터가 자기 카운터를
       들고 있어서 **베팅해도 내 정보 잔액이 그대로**였다.
@@ -510,7 +514,7 @@ export class MockBetsAdapter implements BetsAdapter {
       amount: request.amount,
       nonce: request.nonce,
       deadlineAt: new Date(request.deadline * 1000).toISOString(),
-      // 차감 직후 잔액. 원장이 정본이라 여기서 다시 계산하지 않는다.
+      // 예약이 빠진 가용 베팅액. 원장이 정본이라 여기서 다시 계산하지 않는다.
       pointBalance: readPointBalance() ?? '0',
     })
   }

@@ -169,7 +169,7 @@ export async function requestBetIntent(request: BetIntentRequest): Promise<BetSi
 }
 
 /**
- * 서명을 실어 접수한다. **포인트가 즉시 차감된다.**
+ * 서명을 실어 접수한다. **금액이 곧바로 묶인다** — 차감이 아니라 예약이다(S15P21A503-355).
  *
  * `AbortSignal` 을 받지 않는다 — 끊어도 서버 접수가 취소되지 않아, 실제로 만들어진 베팅을
  * 사용자에게 못 알려주는 상태가 된다.
