@@ -22,8 +22,10 @@ else
   [[ "$environment" == dev || "$environment" == prod ]]
   env_file="/etc/pred-block/$environment.env"
   export APP_ENV_FILE="$env_file"
-  export BE_HOST_PORT="$( [[ "$environment" == dev ]] && echo 13001 || echo 13000 )"
-  export FE_HOST_PORT="$( [[ "$environment" == dev ]] && echo 14001 || echo 14000 )"
+  BE_HOST_PORT="$( [[ "$environment" == dev ]] && echo 13001 || echo 13000 )"
+  export BE_HOST_PORT
+  FE_HOST_PORT="$( [[ "$environment" == dev ]] && echo 14001 || echo 14000 )"
+  export FE_HOST_PORT
   export BE_IMAGE="${BE_IMAGE:-registry.invalid/be:unset}" FE_IMAGE="${FE_IMAGE:-registry.invalid/fe:unset}"
   if [[ "$part" == be ]]; then BE_IMAGE="$image"; service=backend; else FE_IMAGE="$image"; service=frontend; fi
   export BE_IMAGE FE_IMAGE
