@@ -8,7 +8,9 @@ import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/f
   이유는 index 를 거치면 순환이 생기기 때문이다 — `PlaceBetPage` 가 이 feature 의 index 를
   부른다. 아래 두 모듈은 그 index 를 거치지 않으므로 직접 가리켜도 고리가 없다.
 */
+import PayoutQuoteLine from '@/features/bets/components/PayoutQuoteLine'
 import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
+import { usePayoutQuote } from '@/features/bets/hooks/usePayoutQuote'
 import { formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
@@ -308,6 +310,7 @@ function InlineBetForm({
     balance,
     check,
     reason,
+    gate,
     binding,
     isMismatched,
     walletReady,
@@ -323,6 +326,18 @@ function InlineBetForm({
     // 화면이 "이 시각 기준" 이라고 적어 둔 값을 그대로 판정에 쓴다. 훅이 자체 시각을 잡으면
     // 화면에 보이는 기준과 마감 판정 기준이 서로 다른 값이 된다.
     now: fetchedAt.getTime(),
+  })
+
+  /*
+    베팅 화면(`PlaceBetPage`)과 같은 조건으로 묻는다. `BettingSection` 이 이미 마감을 걸러
+    이 폼을 그리지만, 조건을 그쪽에 기대지 않고 여기서 다시 본다 — 두 화면의 호출 조건이
+    한 글자도 달라선 안 된다 (S15P21A503-419).
+  */
+  const quote = usePayoutQuote({
+    eventId: event.id,
+    optionIndex: selected,
+    amount: check.kind === 'VALID' ? check.amount : null,
+    isOpen: gate.kind === 'OPEN',
   })
 
   return (
@@ -362,6 +377,11 @@ function InlineBetForm({
             {reason}
           </p>
         )}
+      </div>
+
+      {/* 금액 바로 아래, 누르기 전에 본다. 전용 베팅 화면도 같은 자리에 같은 것을 그린다. */}
+      <div className="mt-4">
+        <PayoutQuoteLine state={quote} />
       </div>
 
       {isMismatched && (
