@@ -1,4 +1,9 @@
-import { BET_EIP712_TYPES, EIP712_DOMAIN_NAME, EIP712_DOMAIN_VERSION, issueNonce } from '@app/shared'
+import {
+  BET_EIP712_TYPES,
+  EIP712_DOMAIN_NAME,
+  EIP712_DOMAIN_VERSION,
+  issueNonce,
+} from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
 import type { BetsAdapter } from '@/features/bets/adapters/betsAdapterPort'
@@ -6,6 +11,7 @@ import {
   parseBetReceipt,
   parseBetSigningDocument,
   parseMyBetsPage,
+  parsePayoutQuote,
 } from '@/features/bets/api/betsApi'
 import type {
   BetIntentRequest,
@@ -14,10 +20,18 @@ import type {
   BetSubmitRequest,
   MyBetsPage,
   MyBetsQuery,
+  PayoutQuote,
+  PayoutQuoteQuery,
 } from '@/features/bets/model/types'
 import { readPointBalance, spendPoints } from '@/features/auth'
-// 목업들이 공유하는 지난 경기 씨앗 (S15P21A503-384).
-import { mockEventTitle, mockOptionLabel } from '@/features/betting-events'
+// 목업들이 공유하는 지난 경기 씨앗 (S15P21A503-384). 풀도 여기서 나온다 — 상세의 배당률과
+// 예상 수령액이 같은 판을 봐야 한다 (S15P21A503-419).
+import {
+  mockEventTitle,
+  mockOptionLabel,
+  MOCK_OFFCHAIN_EVENT_ID,
+  readMockEventPools,
+} from '@/features/betting-events'
 // 수령 목업이 들고 있는 현재 상태. 목록이 수령 결과를 반영하려면 필요하다.
 import { readMockClaimState } from '@/features/claims'
 import { getWalletStatus, targetChain } from '@/features/wallet'
@@ -33,6 +47,58 @@ const MOCK_VERIFYING_CONTRACT = '0x0000000000000000000000000000000000000185'
 
 /** 지갑이 연결돼 있지 않을 때 문서에 넣는 주소. 목업은 서명자를 대조하지 않는다. */
 const MOCK_BETTOR = '0x0000000000000000000000000000000000000000'
+
+/** 배당분으로 남기는 비율. 컨트랙트 `_rake` 의 `95 / 100` 과 같다. */
+const PAYOUT_NUMERATOR = 95n
+const PAYOUT_DENOMINATOR = 100n
+const BASIS_POINT_SCALE = 10_000n
+
+/**
+ * 예상 수령액 산식 — **목업 전용이다. 정본은 백엔드**(`be/src/modules/bets/payout-quote.ts`).
+ *
+ * ## 왜 프론트에 산식이 있는가
+ *
+ * 규칙 1(도메인 규칙을 프론트에서 재구현하지 않는다)이 겨냥하는 것은 **운영 경로**다. 화면과
+ * `httpBetsAdapter` 는 서버가 준 값을 표시만 하고 계산하지 않는다. 여기만 예외인 이유는
+ * 로컬이 어댑터를 전부 `mock` 으로 띄우기 때문이다 — 목업이 숫자를 못 내면 이 기능을
+ * **아무도 볼 수 없다.** 상세의 배당률 목업도 같은 이유로 같은 자리에서 계산한다
+ * (`publicBettingEventsAdapter`). 담당자 확인을 거친 결정이다 (S15P21A503-419 계획서 §7-2).
+ *
+ * ## 백엔드에서 옮길 때 지킨 것
+ *
+ * **내 금액은 두 풀에 동시에 들어간다.** 하나만 더하면 실제로 존재할 수 없는 판이 된다.
+ *
+ * **수수료는 뺄셈으로 만든다.** `totalPool * 5 / 100` 으로 구하지 않는다 — 배당분과 수수료를
+ * 각각 내리면 둘의 합이 `totalPool` 보다 작아지는 조합이 생기고(10001 → 9500 + 500 = 10000),
+ * 그 1 포인트는 어느 장부에도 없는 돈이 된다.
+ *
+ * **곱셈을 먼저, 나눗셈은 마지막 한 번만.** 비율을 먼저 내리면 대부분 0 이 된다.
+ *
+ * @param totalPool 내 금액을 더하기 전 전체 풀
+ * @param optionPool 내 금액을 더하기 전 그 선택지 풀
+ * @param amount 걸려는 금액. 0보다 크다(`checkBetAmount` 를 통과한 값이다)
+ */
+function mockQuotePayout(
+  totalPool: bigint,
+  optionPool: bigint,
+  amount: bigint,
+): { expectedPayout: bigint; oddsBp: bigint } {
+  const newTotalPool = totalPool + amount
+  const newOptionPool = optionPool + amount
+
+  // 적중자 0명 분기는 여기서 탈 수 없다(`amount > 0` 이라 `newOptionPool > 0`). 백엔드·
+  // 컨트랙트와 같은 모양을 유지하려고 남긴다 — 나란히 두고 비교할 수 있어야 한다.
+  const rake =
+    newOptionPool === 0n
+      ? newTotalPool
+      : newTotalPool - (newTotalPool * PAYOUT_NUMERATOR) / PAYOUT_DENOMINATOR
+  const netPool = newTotalPool - rake
+
+  return {
+    expectedPayout: (amount * netPool) / newOptionPool,
+    oddsBp: (netPool * BASIS_POINT_SCALE) / newOptionPool,
+  }
+}
 
 /**
  * `eth_signTypedData_v4` 가 요구하는 도메인 타입 정의.
@@ -435,6 +501,43 @@ export class MockBetsAdapter implements BetsAdapter {
   private nextId = 31
   private readonly placedEventIds = new Set<string>()
   private readonly usedNonces = new Set<string>()
+
+  async getPayoutQuote(query: PayoutQuoteQuery, signal?: AbortSignal): Promise<PayoutQuote> {
+    await Promise.resolve()
+    // 목업도 취소를 지킨다. 지키지 않으면 화면의 취소 처리가 연동 전까지 확인되지 않는다.
+    if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+    const echo = {
+      eventId: query.eventId,
+      optionIndex: query.optionIndex,
+      amount: query.amount,
+    }
+
+    // 온체인 경기가 아니면 체인에 물어볼 것이 없다. 실서버가 시드 데이터에서 하는 답과 같다.
+    if (query.eventId === MOCK_OFFCHAIN_EVENT_ID) {
+      return parsePayoutQuote({
+        ...echo,
+        available: false,
+        expectedPayout: null,
+        oddsBp: null,
+        oddsBlockNumber: null,
+      })
+    }
+
+    const pools = readMockEventPools(query.eventId)
+    const optionPool = pools[query.optionIndex] ?? 0n
+    const quote = mockQuotePayout(pools[0] + pools[1], optionPool, BigInt(query.amount))
+
+    return parsePayoutQuote({
+      ...echo,
+      available: true,
+      expectedPayout: quote.expectedPayout.toString(),
+      oddsBp: quote.oddsBp.toString(),
+      // 목업에는 체인이 없다. 자리를 비우지 않는 것은 화면이 이 칸을 받는 모양을 확인해야
+      // 하기 때문이고, 값 자체에 뜻은 없다.
+      oddsBlockNumber: '1',
+    })
+  }
 
   async createIntent(request: BetIntentRequest): Promise<BetSigningDocument> {
     if (this.placedEventIds.has(request.eventId)) {

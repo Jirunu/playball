@@ -6,7 +6,9 @@ import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
 import { publicBettingEventsAdapter, type BettingEventDetail } from '@/features/betting-events'
+import PayoutQuoteLine from '@/features/bets/components/PayoutQuoteLine'
 import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
+import { usePayoutQuote } from '@/features/bets/hooks/usePayoutQuote'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
@@ -154,6 +156,21 @@ function BetForm({
     handleSubmit,
   } = useBetSubmission({ boundAddress, event, pointBalance })
 
+  /*
+    견적은 접수 절차 밖의 조회다. `useBetSubmission` 에 넣지 않는다 — 그쪽은 돈이 움직이는
+    자리이고 견적은 읽기 전용이라, 섞으면 제출 절차를 읽는 사람이 상관없는 상태까지 따라가야
+    한다 (S15P21A503-419).
+
+    `check` 가 VALID 일 때만 묻는다. 범위 밖 금액은 서버가 422 로 답하는데, 그 판정은 이미
+    화면이 하고 있다 — 같은 답을 받으려고 왕복하지 않는다.
+  */
+  const quote = usePayoutQuote({
+    eventId: event.id,
+    optionIndex: selected,
+    amount: check.kind === 'VALID' ? check.amount : null,
+    isOpen: gate.kind === 'OPEN',
+  })
+
   if (gate.kind === 'BLOCKED') {
     return (
       <div className={CARD}>
@@ -251,6 +268,9 @@ function BetForm({
             </p>
           )}
         </div>
+
+        {/* 금액 바로 아래, 누르기 전에 본다. 상세 인라인 베팅도 같은 자리에 같은 것을 그린다. */}
+        <PayoutQuoteLine state={quote} />
 
         {isMismatched ? (
           <div className="rounded-md border border-failed bg-failed-bg p-3" role="alert">

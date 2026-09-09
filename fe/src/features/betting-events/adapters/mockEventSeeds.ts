@@ -28,6 +28,43 @@ export const MOCK_PAST_EVENTS: MockPastEvent[] = [
 /** 취소된 경기. 참가 내역이 이 경기를 취소 환불로 말한다. */
 export const MOCK_CANCELLED_EVENT_ID = '52'
 
+/**
+ * 진행 중 경기의 목업 풀. **선택지 순서대로** 쓴다 (S15P21A503-419 에서 이리로 옮겼다).
+ *
+ * 상세의 배당률(`publicBettingEventsAdapter`)과 예상 수령액(`mockBetsAdapter`)이 **같은
+ * 풀을 봐야 한다.** 두 곳이 각자 숫자를 들고 있으면 화면에 뜬 배당률로 계산한 값과 견적이
+ * 어긋나고, 그건 실서버에서는 일어날 수 없는 모습이다.
+ *
+ * 번호 하나가 확인할 경우 하나다.
+ *
+ * | 번호 | 재현하는 것 |
+ * |---|---|
+ * | `57` | 양쪽에 베팅이 있는 보통 경기 |
+ * | `56` | 아무도 걸지 않은 판. 배당률이 센티널(`'0'`)로 오고, 견적은 `9500`(원금 미만)이다 |
+ * | `58` | 온체인 경기가 아니다 — 견적을 낼 수 없다(`available: false`) |
+ */
+const MOCK_EVENT_POOLS: Record<string, [bigint, bigint]> = {
+  '57': [20_000n, 10_000n],
+  '56': [0n, 0n],
+  '58': [8_000n, 4_000n],
+}
+
+const DEFAULT_MOCK_POOL: [bigint, bigint] = [5_000n, 5_000n]
+
+/**
+ * 온체인에 없는 경기. **견적을 낼 수 없는 경우를 재현한다.**
+ *
+ * 백엔드의 `available: false` 는 경기 상태 때문이 아니라 *"체인을 읽지 못했거나 온체인
+ * 경기가 아닐 때"* 다. 이 번호가 없으면 화면의 산정 불가 분기를 연동 전까지 한 번도
+ * 눌러보지 못한다.
+ */
+export const MOCK_OFFCHAIN_EVENT_ID = '58'
+
+/** 그 경기의 선택지별 풀. 모르는 번호는 기본값이다 — 목업에 없는 경기도 화면은 살아야 한다. */
+export function readMockEventPools(eventId: string): [bigint, bigint] {
+  return MOCK_EVENT_POOLS[eventId] ?? DEFAULT_MOCK_POOL
+}
+
 const BY_ID = new Map(MOCK_PAST_EVENTS.map((event) => [event.id, event]))
 
 /** 목록·상세와 같은 제목. 모르는 번호면 `null` 이다 — 부르는 쪽이 자기 씨앗을 쓴다. */
