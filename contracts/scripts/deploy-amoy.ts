@@ -168,7 +168,7 @@ async function main(): Promise<void> {
       `[deploy-amoy] contracts/.env 에 값이 없습니다: ${missing.join(', ')}\n` +
         '            처음이라면:  Copy-Item contracts\\.env.example contracts\\.env\n' +
         '            채울 값과 주의사항은 그 예시 파일에 적혀 있습니다.\n' +
-        '            테스트 코인: https://faucet.polygon.technology/ (두 계정 모두)',
+        '            테스트 코인: https://faucet.quicknode.com/polygon/amoy (두 계정 모두)',
     );
   }
 

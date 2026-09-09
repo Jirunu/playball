@@ -238,7 +238,8 @@ pnpm --filter contracts test
    ```env
    CHAIN_ADAPTER="rpc"
    CHAIN_RPC_URL="http://127.0.0.1:8545"
-   CHAIN_CHAIN_ID="31337"
+   CHAIN_ID="31337"
+   CHAIN_CONFIRMATIONS="0"            # 로컬은 0. 빠뜨리면 기본값 5로 인덱서가 멈춘다
    CHAIN_MARKET_ADDRESS="0x..."       # deploy:local 출력 주소
    CHAIN_POINT_TOKEN_ADDRESS="0x..."  # deploy:local 출력 주소
    CHAIN_ADMIN_PRIVATE_KEY="0x..."    # Hardhat Account #0
