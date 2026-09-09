@@ -4,7 +4,13 @@ import { Link, Navigate, useSearchParams } from 'react-router'
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
+import {
+  authAdapter,
+  ConnectedWalletCard,
+  useAuth,
+  useCurrentUserId,
+  useWalletBinding,
+} from '@/features/auth'
 import { withdrawalAdapter } from '@/features/point-withdrawal/adapters/withdrawalAdapter'
 import { toSubmitRequest } from '@/features/point-withdrawal/lib/toSubmitRequest'
 import { checkWithdrawAmount, formatPoint } from '@/features/point-withdrawal/lib/withdrawAmount'
@@ -136,12 +142,13 @@ export default function WithdrawConfirmPage() {
  * 전에 되돌린다.
  */
 function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; boundAddress: string }) {
+  const userId = useCurrentUserId()
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
 
   useEffect(() => {
     const controller = new AbortController()
 
-    void authAdapter.getMyProfile(controller.signal).then(
+    void authAdapter.getMyProfile(userId, controller.signal).then(
       (profile) => {
         if (!controller.signal.aborted) {
           setState({ kind: 'ready', withdrawable: profile.withdrawableBalance })
@@ -154,7 +161,7 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
     )
 
     return () => controller.abort()
-  }, [])
+  }, [userId])
 
   if (state.kind === 'loading') {
     return <p className="text-body text-n-400">불러오는 중입니다…</p>
@@ -434,6 +441,7 @@ const POLL_INTERVAL_MS = 3000
 const POLL_TIMEOUT_MS = 60_000
 
 function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }) {
+  const userId = useCurrentUserId()
   const [receipt, setReceipt] = useState(initial)
   const [isDelayed, setIsDelayed] = useState(false)
   const [balance, setBalance] = useState<string | null>(null)
@@ -453,7 +461,7 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
       }
 
       void withdrawalAdapter
-        .getWithdrawal(receipt.id, controller.signal)
+        .getWithdrawal(userId, receipt.id, controller.signal)
         .then((value) => {
           if (controller.signal.aborted) return
           setReceipt(value)
@@ -477,13 +485,13 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [isPending, isDelayed, receipt.id])
+  }, [userId, isPending, isDelayed, receipt.id])
 
   /**
    * 결말이 정해진 뒤에 잔액을 다시 읽는다.
    *
-   * 정본은 `GET /me` 하나라 여기서 읽는다 — 접수 응답에 잔액이 없는 것도 그 때문이다
-   * (두 곳이 잔액을 말하면 어긋난 값이 나간다).
+   * 정본은 `GET /users/{userId}` 하나라 여기서 읽는다 — 접수 응답에 잔액이 없는 것도
+   * 그 때문이다 (두 곳이 잔액을 말하면 어긋난 값이 나간다).
    *
    * **실패도 읽는다** (S15P21A503-391). 전에는 완료만 읽어서, 실패 화면이 *"묶여 있던
    * 포인트는 다시 쓸 수 있습니다"* 라고 말하면서 **정작 얼마가 됐는지는 안 보여줬다.**
@@ -496,7 +504,7 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
 
     const controller = new AbortController()
     void authAdapter
-      .getMyProfile(controller.signal)
+      .getMyProfile(userId, controller.signal)
       .then((profile) => {
         if (controller.signal.aborted) return
         setBalance(profile.pointBalance)
@@ -506,7 +514,7 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
       })
 
     return () => controller.abort()
-  }, [receipt.status])
+  }, [userId, receipt.status])
 
   const failed = receipt.status === 'FAILED'
   const completed = receipt.status === 'COMPLETED'

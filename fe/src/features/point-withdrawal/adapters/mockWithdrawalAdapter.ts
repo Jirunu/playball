@@ -325,7 +325,8 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
     })
   }
 
-  async getWithdrawal(id: string): Promise<WithdrawalReceipt> {
+  // `userId` 는 포트가 요구해서 받을 뿐 쓰지 않는다. 목업에는 계정 구분이 없다 (S15P21A503-415).
+  async getWithdrawal(_userId: string, id: string): Promise<WithdrawalReceipt> {
     await Promise.resolve()
 
     const row = acceptedRows.get(id)
@@ -349,7 +350,8 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
     })
   }
 
-  async getWithdrawals(query: MyWithdrawalsQuery): Promise<MyWithdrawalsPage> {
+  // 위와 같은 이유로 `userId` 를 쓰지 않는다.
+  async getWithdrawals(_userId: string, query: MyWithdrawalsQuery): Promise<MyWithdrawalsPage> {
     await Promise.resolve()
 
     // 지갑 내역 목업과 **같은 줄**을 본다. 두 곳이 각자 만들면 한쪽만 갱신되는 순간이 생긴다.

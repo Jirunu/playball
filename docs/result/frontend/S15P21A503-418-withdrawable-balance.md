@@ -20,7 +20,7 @@
 | **Soft** | 결제 검증은 끝났지만 체인 최종 확정 전. **베팅 접수·예약에만** 쓸 수 있다 |
 | **Hard** | 체인 최종 확정을 확인함. `balanceOf` 의 DB 투영. 베팅 전송·**인출**에 쓴다 |
 | **예약(reserved)** | 잔액을 깎지 않고 쓰지 못하게 잠근 금액 |
-| **가용 베팅액** | `(soft − softReserved) + (hard − hardReserved)`. `GET /me` 의 `pointBalance` |
+| **가용 베팅액** | `(soft − softReserved) + (hard − hardReserved)`. `GET /users/{userId}` 의 `pointBalance` |
 | **가용 인출액** | `hard − hardReserved`. 서버가 인출을 판정하는 값. **응답에 아직 없다** |
 
 ## 1. 왜 — 화면과 서버가 다른 숫자로 판정했다
@@ -42,7 +42,7 @@
 
 ```
 fe/docs/api/
-└─ me-withdrawable-balance.md         🆕 BE 요청 (이름은 BE 가 정한다)
+└─ user-withdrawable-balance.md         🆕 BE 요청 (이름은 BE 가 정한다)
 
 fe/src/features/auth/
 ├─ model/types.ts                     MyProfile.withdrawableBalance
@@ -95,6 +95,24 @@ const withdrawable =
 `인출 후 남는 포인트` → **`남는 인출 가능액`** 으로 고쳤다. 그 숫자는 이제 지갑 총 잔액이
 아니라 "이 인출 뒤에 더 인출할 수 있는 금액" 이다 — `wallet` 계정에서 20,000 을 인출하면
 지갑에는 30,000 이 남지만 인출 가능액은 10,000 이 된다.
+
+## 4-3. develop 최신화에서 드러난 것 — 경로가 이미 바뀌어 있었다
+
+작업 중에 [S15P21A503-409](https://ssafy.atlassian.net/browse/S15P21A503-409)·[S15P21A503-415](https://ssafy.atlassian.net/browse/S15P21A503-415)
+가 머지됐다. **본인 조회가 `GET /me` 에서 `GET /users/{userId}` 로 바뀌었다.**
+
+| 무엇 | 조치 |
+|---|---|
+| `authApi.ts`·`mockAuthAdapter.ts`·`mockPointLedger.ts` | 자동 병합 — 두 변경이 서로 다른 자리였다 |
+| `WithdrawPage.tsx` | **충돌 하나.** 같은 주석 블록을 양쪽이 고쳤다 → 두 설명을 합쳤다(어느 값을 쓰는가 + 새 경로) |
+| 요청 문서 | 경로를 `GET /users/{userId}` 로 고치고 파일명도 `user-withdrawable-balance.md` 로 바꿨다 |
+| 화면 | `getMyProfile(userId, signal)` 로 바뀐 시그니처를 그대로 받았다 (`useCurrentUserId`) |
+
+**하루만 늦게 최신화했으면 요청 문서를 낡은 경로로 냈다.** BE 가 그 문서를 열었을 때 `GET /me`
+를 찾다 없어서 되묻는 왕복이 생긴다.
+
+병합 후 재확인: 인출 화면이 `useCurrentUserId()` 로 프로필을 읽고 **인출 가능액 30,000 P**
+를 그대로 보여준다. 콘솔 오류 없음.
 
 ## 4. 검증
 

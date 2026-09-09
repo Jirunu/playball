@@ -108,7 +108,8 @@ export async function fetchCharge(id: string, signal?: AbortSignal): Promise<Cha
  * 전에는 프론트가 제안만 해 둔 경로였고, 두 API 를 각각 300건까지 받아 로컬에서 합쳤다
  * (`lib/historySource.ts`, S15P21A503-350). 그 파일은 S15P21A503-401 에서 사라졌다.
  */
-const MY_POINT_TRANSACTIONS = '/api/v1/me/point-transactions'
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (S15P21A503-415). */
+const usersBase = (userId: string) => `/api/v1/users/${encodeURIComponent(userId)}`
 
 function isDirection(value: unknown): value is HistoryDirection {
   return typeof value === 'string' && (HISTORY_DIRECTIONS as readonly string[]).includes(value)
@@ -166,6 +167,7 @@ export function parsePointTransactionsPage(value: unknown): PointTransactionsPag
 }
 
 export async function fetchPointTransactions(
+  userId: string,
   query: PointTransactionsQuery,
   signal?: AbortSignal,
 ): Promise<PointTransactionsPage> {
@@ -176,8 +178,9 @@ export async function fetchPointTransactions(
   if (query.status !== undefined) params.set('status', query.status)
   if (query.keyword !== undefined && query.keyword !== '') params.set('q', query.keyword)
 
-  const data = await apiRequest<unknown>(`${MY_POINT_TRANSACTIONS}?${params.toString()}`, {
-    signal,
-  })
+  const data = await apiRequest<unknown>(
+    `${usersBase(userId)}/point-transactions?${params.toString()}`,
+    { signal },
+  )
   return parsePointTransactionsPage(data)
 }

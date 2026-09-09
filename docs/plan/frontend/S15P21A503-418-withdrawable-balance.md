@@ -21,7 +21,7 @@
 
 | | 보는 값 | 어디 |
 |---|---|---|
-| 인출 폼의 빨간 표시·버튼 비활성 | **가용 베팅액** = (soft − softReserved) + (hard − hardReserved) | `GET /me` 의 `pointBalance` |
+| 인출 폼의 빨간 표시·버튼 비활성 | **가용 베팅액** = (soft − softReserved) + (hard − hardReserved) | `GET /users/{userId}` 의 `pointBalance` |
 | 서버의 인출 판정 | **가용 인출액** = hard − hardReserved | `availableForWithdraw` |
 
 체인에 실재하는 토큰만 소각할 수 있어 Soft 는 인출에 쓸 수 없다. 두 값이 벌어지면 **화면에는
@@ -39,7 +39,7 @@
 **백엔드**
 
 - `be/src/balance/ledger.ts` — `availableForBet`(soft+hard−reserved) · `availableForWithdraw`(hard−hardReserved) 두 함수가 나뉘어 있다
-- `be/src/modules/users/users.service.ts` — `GET /me` 의 `pointBalance` 에 `availableForBet` 을 담는다. 인출 가용액은 **응답에 없다**
+- `be/src/modules/users/users.service.ts` — `GET /users/{userId}` 의 `pointBalance` 에 `availableForBet` 을 담는다. 인출 가용액은 **응답에 없다**
 - `be/src/modules/point-transactions/withdrawals.service.ts` — 발급(빠른 실패)과 접수(조건부 갱신) 두 곳에서 `availableForWithdraw` 로 판정한다
 - `grantSoft` 호출자 없음 (`point-transactions.service.ts` 주석이 `-356` 이 붙일 자리라고 적어 둠)
 
@@ -59,7 +59,7 @@
 
 | 파일 | 무엇 |
 |---|---|
-| `fe/docs/api/me-withdrawable-balance.md` 🆕 | `GET /me` 에 인출 가용액 칸 추가 요청. **이름은 BE 가 정한다** |
+| `fe/docs/api/user-withdrawable-balance.md` 🆕 | `GET /users/{userId}` 에 인출 가용액 칸 추가 요청. **이름은 BE 가 정한다** |
 | `features/auth/model/types.ts` | `MyProfile.withdrawableBalance` 추가 |
 | `features/auth/api/authApi.ts` | 파서 — **없으면 `pointBalance` 로 폴백** |
 | `features/auth/adapters/mockAuthAdapter.ts` | 계정 시드에 값. `wallet` 만 **어긋나게**(50,000 / 30,000) |

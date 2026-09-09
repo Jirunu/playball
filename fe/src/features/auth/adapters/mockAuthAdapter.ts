@@ -321,7 +321,8 @@ export class MockAuthAdapter implements AuthAdapter {
     return user ? parseAuthUser(toWireUser(user)) : null
   }
 
-  async getMyProfile(signal?: AbortSignal): Promise<MyProfile> {
+  // `userId` 는 포트가 요구해서 받을 뿐 쓰지 않는다. 목업에는 계정 구분이 없다 (S15P21A503-415).
+  async getMyProfile(_userId: string, signal?: AbortSignal): Promise<MyProfile> {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 

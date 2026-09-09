@@ -119,8 +119,8 @@ export function useBetSubmission({
     잔액은 진입 시점 값에 머물지 않는다. 접수 응답이 **차감 후 잔액**을 주므로 그것으로
     갈아탄다 — 차감과 접수가 한 트랜잭션이라 이미 확정된 값이다.
 
-    정본은 여전히 `GET /api/v1/me` 다(이 베팅이 거절되면 환불로 다시 늘어난다). 화면을
-    떠났다 돌아오면 다시 읽으므로 여기서는 갱신만 한다.
+    정본은 여전히 `GET /api/v1/users/{userId}` 다(이 베팅이 거절되면 환불로 다시 늘어난다).
+    화면을 떠났다 돌아오면 다시 읽으므로 여기서는 갱신만 한다.
   */
   const [balance, setBalance] = useState(pointBalance)
   /*

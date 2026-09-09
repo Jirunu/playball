@@ -7,7 +7,8 @@ import type {
   MileageGrantsQuery,
 } from '@/features/mileage/model/types'
 
-const MY_MILEAGE_GRANTS = '/api/v1/me/mileage-grants'
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (S15P21A503-415). */
+const usersBase = (userId: string) => `/api/v1/users/${encodeURIComponent(userId)}`
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -80,10 +81,14 @@ export function parseMileageGrantsPage(value: unknown): MileageGrantsPage {
 
 /** 조회라서 `AbortSignal` 을 받는다 (코드 규칙 9). */
 export async function fetchMileageGrants(
+  userId: string,
   query: MileageGrantsQuery,
   signal?: AbortSignal,
 ): Promise<MileageGrantsPage> {
   const params = new URLSearchParams({ page: String(query.page), size: String(query.size) })
-  const data = await apiRequest<unknown>(`${MY_MILEAGE_GRANTS}?${params.toString()}`, { signal })
+  const data = await apiRequest<unknown>(
+    `${usersBase(userId)}/mileage-grants?${params.toString()}`,
+    { signal },
+  )
   return parseMileageGrantsPage(data)
 }

@@ -123,7 +123,7 @@ export type BetReceipt = {
    * 차감 직후 잔액. 접수와 차감이 한 트랜잭션이라 이미 확정된 값이다.
    *
    * ⚠️ **접수 시점의 값이다.** 이 베팅이 거절되면 환불되어 다시 늘어난다.
-   * 잔액의 정본은 `GET /api/v1/me` 다.
+   * 잔액의 정본은 `GET /api/v1/users/{userId}` 다.
    */
   pointBalance: string
 }
@@ -183,7 +183,8 @@ export type MyBetResponse = {
   /**
    * 이 베팅으로 적립된 마일리지 (S15P21A503-338).
    *
-   * ⚠️ **아직 서버가 주지 않는 필드다.** `GET /me/claims` 항목에 추가를 요청해 둔 상태이고
+   * ⚠️ **아직 서버가 주지 않는 필드다.** `GET /users/{userId}/claims` 항목에 추가를 요청해 둔
+   * 상태이고
    * (`fe/docs/api/my-bets-mileage.md`), 목업만 값을 낸다. 없으면 `null` 이다.
    */
   mileageAmount: string | null
@@ -202,7 +203,7 @@ export type MyBetsPageResponse = {
  * 내 베팅 한 건.
  *
  * ⚠️ **계약이 아직 가정이다.** BE 에 내 베팅 목록 조회가 없어(`bets` 컨트롤러는 POST 둘뿐)
- * `GET /api/v1/me/claims` 의 `CONFIRMED` 고정 필터를 열어 달라고 요청해 둔 상태다
+ * `GET /api/v1/users/{userId}/claims` 의 `CONFIRMED` 고정 필터를 열어 달라고 요청해 둔 상태다
  * (`fe/docs/api/my-bets.md`). 확정되면 **파서만** 고친다.
  *
  * **베팅 줄 id 가 없다.** 가정한 응답에 그 값이 없고, 한 사람이 한 경기에 한 번만 걸 수

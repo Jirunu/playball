@@ -24,7 +24,7 @@ import { hashPassword } from '../src/modules/auth/password';
  *
  * ## 두 목록을 합쳐야 잔액이 설명된다
  *
- * 적립 합 − 응모로 나간 합 = `GET /me` 의 `mileageBalance`. 마일리지 차감 원장이 없어서
+ * 적립 합 − 응모로 나간 합 = `GET /users/{userId}` 의 `mileageBalance`. 마일리지 차감 원장이 없어서
  * (ADR-0008) 그 관계를 코드가 아니라 **두 API 의 응답으로** 확인한다.
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
@@ -35,8 +35,6 @@ import { hashPassword } from '../src/modules/auth/password';
  * ```
  */
 
-const GRANTS_PATH = '/api/v1/me/mileage-grants';
-const ENTRIES_PATH = '/api/v1/me/entries';
 const PASSWORD = 'password1234!';
 
 const MEMBER = {
@@ -109,6 +107,12 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
   let token: string;
   let memberId: bigint;
   let otherId: bigint;
+  /**
+   * 두 이력 경로 (S15P21A503-409).
+   * 경로에 `userId` 가 들어가서 사용자를 만든 뒤에야 정해진다 — 그래서 상수가 아니다.
+   */
+  let GRANTS_PATH: string;
+  let ENTRIES_PATH: string;
   let drawnEventId: bigint;
   let openEventId: bigint;
 
@@ -127,6 +131,8 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
 
     memberId = (await createUser(MEMBER)).id;
     otherId = (await createUser(OTHER)).id;
+    GRANTS_PATH = `/api/v1/users/${memberId}/mileage-grants`;
+    ENTRIES_PATH = `/api/v1/users/${memberId}/entries`;
 
     await seedGrants();
     await seedRaffles();
@@ -330,7 +336,7 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
   // 마일리지 적립 — 완료 기준 ③
   // ─────────────────────────────────────────────────────────
 
-  describe('GET /me/mileage-grants', () => {
+  describe('GET /users/{userId}/mileage-grants', () => {
     it('토큰이 없으면 401 이다', async () => {
       const response = await request(app.getHttpServer())
         .get(GRANTS_PATH)
@@ -372,7 +378,7 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
   // 응모 이력 — 완료 기준 ⑥
   // ─────────────────────────────────────────────────────────
 
-  describe('GET /me/entries', () => {
+  describe('GET /users/{userId}/entries', () => {
     it('토큰이 없으면 401 이다', async () => {
       const response = await request(app.getHttpServer())
         .get(ENTRIES_PATH)

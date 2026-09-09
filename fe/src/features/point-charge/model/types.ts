@@ -125,7 +125,8 @@ export type PointTransactionsQuery = {
  * 모양을 `BettingEventPage` 와 맞춘다 — 같은 저장소 안에서 목록 응답이 두 형태로 갈리면
  * 화면마다 페이지 처리 코드가 달라진다.
  *
- * **충전과 인출이 한 목록으로 온다.** 원장 테이블이 하나라서다 (`GET /me/point-transactions`,
+ * **충전과 인출이 한 목록으로 온다.** 원장 테이블이 하나라서다
+ * (`GET /users/{userId}/point-transactions`,
  * S15P21A503-205). 전에는 이 계약이 프론트의 제안이었고 두 API 를 합쳐 흉내 냈다.
  */
 export type PointTransactionsPage = {

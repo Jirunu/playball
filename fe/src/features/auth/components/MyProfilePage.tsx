@@ -5,6 +5,7 @@ import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
+import { useCurrentUserId } from '@/features/auth/hooks/useCurrentUserId'
 import type { MyProfile } from '@/features/auth/model/types'
 import { WalletHistory } from '@/features/point-charge'
 import { toChecksumAddress } from '@/features/wallet'
@@ -67,6 +68,7 @@ function Field({ label, children }: FieldProps) {
 }
 
 export default function MyProfilePage() {
+  const userId = useCurrentUserId()
   const [profile, setProfile] = useState<MyProfile | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
   const [reloadCount, setReloadCount] = useState(0)
@@ -76,7 +78,7 @@ export default function MyProfilePage() {
     void reloadCount
 
     void authAdapter
-      .getMyProfile(controller.signal)
+      .getMyProfile(userId, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return
         setProfile(value)
@@ -87,7 +89,7 @@ export default function MyProfilePage() {
       })
 
     return () => controller.abort()
-  }, [reloadCount])
+  }, [userId, reloadCount])
 
   if (error !== null) {
     return (

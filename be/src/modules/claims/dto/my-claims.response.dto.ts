@@ -9,7 +9,7 @@ import { CLAIM_STATUSES, type ClaimStatus } from '../claim-status';
  *
  * ## 목록과 단건이 같은 클래스를 쓴다
  *
- * `GET /me/claims` 의 항목과 `GET /me/claims/{eventId}` 의 응답이 **완전히 같은 모양**이다.
+ * `GET /users/{userId}/claims` 의 항목과 `GET /users/{userId}/claims/{eventId}` 의 응답이 **완전히 같은 모양**이다.
  * 폴링용 경량 DTO 를 따로 두지 않는다 — 20건이 1건으로 줄어 낭비는 이미 해결됐고, 거기서
  * 필드를 더 깎으면 화면에 렌더러가 두 벌 필요해진다
  * (`ChargeDetailResponseDto` 가 같은 판단을 적어 두었다).
@@ -149,7 +149,7 @@ export class MyClaimItemDto {
       '- `PENDING_SETTLEMENT` 결과 대기 중. **폴링할 필요가 없다** (관리자가 언제 확정할지 모른다)\n' +
       '- `CLAIMABLE` 수령 버튼을 띄운다\n' +
       '- `CLAIMING` 보냈고 확정 대기 중. **이 상태일 때만 폴링한다**\n' +
-      '- `CLAIMED` 수령 완료. 폴링을 멈추고 `GET /me` 로 잔액을 다시 읽는다\n' +
+      '- `CLAIMED` 수령 완료. 폴링을 멈추고 `GET /users/{userId}` 로 잔액을 다시 읽는다\n' +
       '- `NOTHING_TO_CLAIM` 미적중. 새로고침해도 달라지지 않는다',
     enum: CLAIM_STATUSES,
     example: 'CLAIMABLE',
@@ -240,7 +240,7 @@ export class MyClaimItemDto {
  * **범위는 내 `CONFIRMED` 베팅 전부다.** 정산이 끝난 것만 주면 *"내가 건 경기 결과가 아직
  * 안 나왔다"* 를 볼 자리가 없어져, 사용자는 자기 베팅이 사라진 것으로 본다.
  *
- * **잔액을 싣지 않는다.** 정본은 잔액 네 칸에서 파생되고 `GET /me` 가 돌려준다. 두 곳이
+ * **잔액을 싣지 않는다.** 정본은 잔액 네 칸에서 파생되고 `GET /users/{userId}` 가 돌려준다. 두 곳이
  * 잔액을 말하면 인덱서가 표시와 잔액을 한 트랜잭션으로 바꾸는 사이에 어긋난 값이 나간다.
  */
 export class MyClaimsPageDto {

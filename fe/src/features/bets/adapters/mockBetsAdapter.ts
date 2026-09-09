@@ -346,7 +346,7 @@ function mockMyBetRows(): unknown[] {
  * 참가 내역 씨앗은 호출할 때마다 새로 만들어지므로 **수령한 사실을 모른다.** 그래서 수령을
  * 끝내고 목록으로 돌아가면 여전히 `수령 가능` 과 `배당 수령하기` 가 떠 있었다.
  *
- * 실서버에서는 목록도 수령 화면도 같은 `GET /me/claims` 를 보므로 이런 어긋남이 없다.
+ * 실서버에서는 목록도 수령 화면도 같은 `GET /users/{userId}/claims` 를 보므로 이런 어긋남이 없다.
  * 목업이 두 곳으로 나뉘어 있어서 생긴 일이고, 여기서 하나로 되돌린다.
  */
 function withClaimState(row: unknown): unknown {
@@ -515,7 +515,8 @@ export class MockBetsAdapter implements BetsAdapter {
     })
   }
 
-  async getMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
+  // `userId` 는 포트가 요구해서 받을 뿐 쓰지 않는다. 목업에는 계정 구분이 없다 (S15P21A503-415).
+  async getMyBets(_userId: string, query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 

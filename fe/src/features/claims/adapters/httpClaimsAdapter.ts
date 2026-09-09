@@ -17,7 +17,7 @@ export class HttpClaimsAdapter implements ClaimsAdapter {
     return submitClaim(request)
   }
 
-  getClaim(eventId: string, signal?: AbortSignal): Promise<MyClaim> {
-    return fetchClaim(eventId, signal)
+  getClaim(userId: string, eventId: string, signal?: AbortSignal): Promise<MyClaim> {
+    return fetchClaim(userId, eventId, signal)
   }
 }

@@ -10,7 +10,7 @@ import { WITHDRAW_STATUSES, type WithdrawStatus } from '@app/shared';
  * ## 잔액이 없다
  *
  * `status` 가 `COMPLETED` 로 바뀌었다는 것과 **갱신된 잔액이 얼마인지**는 다른 질문이다.
- * 잔액의 정본은 `GET /api/v1/me` 이고, 여기에 실으면 인덱서가 원장 줄과 잔액을 한
+ * 잔액의 정본은 `GET /api/v1/users/{userId}` 이고, 여기에 실으면 인덱서가 원장 줄과 잔액을 한
  * 트랜잭션으로 바꾸는 사이에 읽었을 때 서로 어긋난 값이 나간다.
  */
 export class MyWithdrawalItemDto {

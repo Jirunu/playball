@@ -7,7 +7,7 @@
  *   ① POST .../withdrawals/intents  →  서버가 서명할 문서를 통째로 만들어 준다 (저장 없음)
  *   ② 지갑이 그 문서에 서명
  *   ③ POST .../withdrawals          →  서명을 실어 접수. **포인트가 즉시 차감된다**
- *   ④ GET /me/withdrawals/{id}      →  소각 확정을 지켜본다
+ *   ④ GET /users/{userId}/withdrawals/{id}  →  소각 확정을 지켜본다
  *
  * ⚠️ **틀린 값으로도 서명은 정상적으로 만들어진다.** 지갑은 불평하지 않고, 실패는 컨트랙트
  * 거절로만 드러난다. 그래서 이 계층의 규율은 하나다 — **발급 응답을 손대지 않고 그대로 나른다.**
@@ -88,10 +88,11 @@ export type WithdrawSubmitRequest = {
 /**
  * 인출 한 건.
  *
- * 접수 응답(`POST withdrawals`)과 단건 조회(`GET /me/withdrawals/{id}`)가 거의 같은 모양이라
+ * 접수 응답(`POST withdrawals`)과 단건 조회(`GET /users/{userId}/withdrawals/{id}`)가
+ * 거의 같은 모양이라
  * 타입을 하나로 둔다 — 조회에만 있는 `createdAt`·`failReason` 이 optional 이다.
  *
- * **잔액이 없다.** 정본은 `GET /api/v1/me` 하나다.
+ * **잔액이 없다.** 정본은 `GET /api/v1/users/{userId}` 하나다.
  */
 export type WithdrawalReceipt = {
   /** 원장 줄 ID. **문자열이다** — BIGINT 라 number 로 다루면 정밀도를 잃는다. */

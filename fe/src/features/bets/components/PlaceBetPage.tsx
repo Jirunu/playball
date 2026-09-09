@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router'
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, ConnectedWalletCard, useAuth } from '@/features/auth'
+import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
 import { publicBettingEventsAdapter, type BettingEventDetail } from '@/features/betting-events'
 import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
 import { formatPoint } from '@/features/bets/lib/betAmount'
@@ -50,6 +50,7 @@ export default function PlaceBetPage() {
 }
 
 function PlaceBetContent({ boundAddress, eventId }: { boundAddress: string; eventId: string }) {
+  const userId = useCurrentUserId()
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
 
   useEffect(() => {
@@ -57,8 +58,8 @@ function PlaceBetContent({ boundAddress, eventId }: { boundAddress: string; even
 
     void Promise.all([
       publicBettingEventsAdapter.getById(eventId, controller.signal),
-      // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /me 다.
-      authAdapter.getMyProfile(controller.signal),
+      // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /users/{userId} 다.
+      authAdapter.getMyProfile(userId, controller.signal),
     ]).then(
       ([event, profile]) => {
         if (!controller.signal.aborted) {
@@ -76,7 +77,7 @@ function PlaceBetContent({ boundAddress, eventId }: { boundAddress: string; even
     )
 
     return () => controller.abort()
-  }, [eventId])
+  }, [userId, eventId])
 
   return (
     <section aria-labelledby="place-bet-heading" className="max-w-content space-y-6">

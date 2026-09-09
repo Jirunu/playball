@@ -5,6 +5,7 @@ import { REJECT_REASON_MESSAGES, type BetStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { claimPath, eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
+import { useCurrentUserId } from '@/features/auth'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 // ClaimStatus 의 정의는 features/claims 에 있고, model/types 가 재수출한다.
@@ -125,6 +126,7 @@ function settlementFeeLabel(type: SettlementType): string {
 }
 
 export default function MyBetsPage() {
+  const userId = useCurrentUserId()
   const [page, setPage] = useState(1)
   const [state, setState] = useState<ListState>({ kind: 'loading' })
 
@@ -132,7 +134,7 @@ export default function MyBetsPage() {
     const controller = new AbortController()
 
     // 상태 필터를 보내지 않는다 — 전체를 받아 한 화면에서 보여준다(필터는 이 티켓 범위가 아니다).
-    void betsAdapter.getMyBets({ page, size: PAGE_SIZE }, controller.signal).then(
+    void betsAdapter.getMyBets(userId, { page, size: PAGE_SIZE }, controller.signal).then(
       (result) => {
         if (!controller.signal.aborted) setState({ kind: 'ready', page: result })
       },
@@ -143,7 +145,7 @@ export default function MyBetsPage() {
     )
 
     return () => controller.abort()
-  }, [page])
+  }, [userId, page])
 
   const totalPages = state.kind === 'ready' ? state.page.totalPages : 0
 

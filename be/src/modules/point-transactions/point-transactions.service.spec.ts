@@ -346,7 +346,7 @@ describe('PointTransactionsService.createCharge — 결제 성공', () => {
     const response = await service.createCharge(USER, request());
     await settle(service);
 
-    // 잔액 정본은 `GET /me/balance` 하나다(정책 §7-2). 좌표는 전송을 기다리지 않아
+    // 잔액 정본은 `GET /users/{userId}/balance` 하나다(정책 §7-2). 좌표는 전송을 기다리지 않아
     // 아직 존재하지 않는다.
     expect(response).toEqual({
       id: '1',

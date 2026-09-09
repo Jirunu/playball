@@ -12,7 +12,7 @@ import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared';
  * ## 잔액이 없는 것도 같다
  *
  * `status` 가 `COMPLETED` 로 바뀌었다는 것과 **갱신된 잔액이 얼마인지**는 다른 질문이다.
- * 잔액의 정본은 잔액 네 칸에서 파생된 값이고 그것은 `GET /api/v1/me` 가
+ * 잔액의 정본은 잔액 네 칸에서 파생된 값이고 그것은 `GET /api/v1/users/{userId}` 가
  * 돌려준다. 여기에 실으면 두 곳이 잔액을 말하게 되고, 인덱서가 원장 줄과 잔액을 한
  * 트랜잭션으로 바꾸는 사이에 읽으면 서로 어긋난 값이 나간다.
  */

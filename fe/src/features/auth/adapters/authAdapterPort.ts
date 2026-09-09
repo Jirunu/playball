@@ -37,5 +37,5 @@ export interface AuthAdapter {
   /** 앱 시작 시 세션 복원. 비로그인은 오류가 아니라 null 이다. */
   getSession(signal?: AbortSignal): Promise<AuthUser | null>
 
-  getMyProfile(signal?: AbortSignal): Promise<MyProfile>
+  getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile>
 }

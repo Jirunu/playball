@@ -7,7 +7,7 @@
  *   ① POST /claims/intents      →  서버가 서명할 문서를 통째로 만들어 준다 (저장 없음)
  *   ② 지갑이 그 문서에 서명
  *   ③ POST /claims              →  서명을 실어 접수. **202 다 — 수령 완료가 아니다**
- *   ④ GET /me/claims/{eventId}  →  CLAIMED 로 바뀌기를 지켜본다
+ *   ④ GET /users/{userId}/claims/{eventId}  →  CLAIMED 로 바뀌기를 지켜본다
  *
  * ⚠️ **③ 이 성공해도 돈은 아직 안 왔다.** 응답 시점에 채굴이 끝나지 않았고 체인이 되돌릴 수도
  * 있다. `claimedAt` 이 찍히는 것은 인덱서가 온체인 `Claimed`/`Refunded` 로그를 받은 뒤다.
@@ -137,7 +137,7 @@ export type ClaimTxReceipt = {
 /* ── 단건 조회 (④) ── */
 
 /**
- * 내 수령 건 하나. `GET /me/claims/{eventId}` 응답이고, 목록 항목과 같은 모양이다.
+ * 내 수령 건 하나. `GET /users/{userId}/claims/{eventId}` 응답이고, 목록 항목과 같은 모양이다.
  *
  * 폴링 중 실제로 변하는 것은 `claimStatus`·`claimedAt`·`claimTxHash` 셋뿐이다.
  */

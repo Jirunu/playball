@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { POINT_TRANSACTION_STATUSES, type PointTransactionStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { useCurrentUserId } from '@/features/auth'
 import { MileageHistory } from '@/features/mileage'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
@@ -189,6 +190,7 @@ function visiblePages(current: number, total: number): number[] {
  *   (S15P21A503-391). 없으면 표만 갱신한다.
  */
 export default function WalletHistory({ onSettled }: { onSettled?: () => void }) {
+  const userId = useCurrentUserId()
   const [direction, setDirection] = useState<Or<HistoryDirection>>(ALL)
   const [asset, setAsset] = useState<Or<HistoryAsset>>(ALL)
   const [status, setStatus] = useState<Or<PointTransactionStatus>>(ALL)
@@ -270,7 +272,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
     let timer: ReturnType<typeof setTimeout> | undefined
 
     void chargeAdapter
-      .getPointTransactions(query, controller.signal)
+      .getPointTransactions(userId, query, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return
         setRows(value.items)
@@ -315,6 +317,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [
+    userId,
     pageNumber,
     pageSize,
     direction,

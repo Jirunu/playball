@@ -32,7 +32,7 @@ export type MyProfile = AuthUser & {
   /**
    * 가용 **인출**액 — `hardBalance − hardReserved`.
    *
-   * 🔴 **아직 서버가 주지 않는다** (`fe/docs/api/me-withdrawable-balance.md` 로 요청했다).
+   * 🔴 **아직 서버가 주지 않는다** (`fe/docs/api/user-withdrawable-balance.md` 로 요청했다).
    * 체인에 실재하는 토큰만 소각할 수 있어 Soft 는 인출에 쓸 수 없고, 그래서 베팅액과 **다른
    * 숫자가 된다** — 지금은 Soft 가 0 이라 같지만 선지급(S15P21A503-356)이 들어오면 갈라진다.
    *

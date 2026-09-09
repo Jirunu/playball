@@ -182,11 +182,12 @@ export async function submitBet(request: BetSubmitRequest): Promise<BetReceipt> 
 /* ── 내 참가 내역 (Slice 1.4.7) ── */
 
 /**
- * ⚠️ **아직 없는 엔드포인트다.** `me/claims` 가 `CONFIRMED` 만 조회해서(BE `claims.service`)
- * 대기·거절 베팅을 볼 수 없고, 필터를 열어 달라고 요청해 둔 상태다
+ * ⚠️ **아직 없는 엔드포인트다.** `users/{userId}/claims` 가 `CONFIRMED` 만 조회해서
+ * (BE `claims.service`) 대기·거절 베팅을 볼 수 없고, 필터를 열어 달라고 요청해 둔 상태다
  * (`fe/docs/api/my-bets.md`). 경로·필드 이름이 확정되면 이 파일만 고친다.
  */
-const MY_BETS = '/api/v1/me/claims'
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (S15P21A503-415). */
+const usersBase = (userId: string) => `/api/v1/users/${encodeURIComponent(userId)}`
 
 /** `null` 이거나 문자열인 칸. 서버가 안 주면 `null` 로 맞춘다. */
 function optionalString(value: unknown): string | null {
@@ -400,11 +401,17 @@ export function parseMyBetsPage(value: unknown): MyBetsPage {
 }
 
 /** 조회라서 `AbortSignal` 을 받는다 — 쪽을 빠르게 넘기면 이전 요청을 끊어야 한다. */
-export async function fetchMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage> {
+export async function fetchMyBets(
+  userId: string,
+  query: MyBetsQuery,
+  signal?: AbortSignal,
+): Promise<MyBetsPage> {
   const params = new URLSearchParams({ page: String(query.page), size: String(query.size) })
   // 조건이 없으면 아예 보내지 않는다. "전체" 를 값으로 만드는 것보다 계약이 단순하다.
   if (query.status !== undefined) params.set('status', query.status)
 
-  const data = await apiRequest<unknown>(`${MY_BETS}?${params.toString()}`, { signal })
+  const data = await apiRequest<unknown>(`${usersBase(userId)}/claims?${params.toString()}`, {
+    signal,
+  })
   return parseMyBetsPage(data)
 }

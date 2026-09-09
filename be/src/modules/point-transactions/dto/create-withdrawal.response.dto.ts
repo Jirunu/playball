@@ -13,13 +13,13 @@ import { WITHDRAW_STATUSES, type WithdrawStatus } from '@app/shared';
  *
  * 충전 응답과 다른 점이다. 충전은 민팅이 확정돼야 잔액이 늘지만, 인출은 접수 즉시 조건부
  * 갱신으로 차감한다 — 그러지 않으면 소각이 확정되기 전에 같은 포인트로 베팅이 접수된다.
- * 갱신된 잔액은 `GET /api/v1/me` 를 다시 읽는다(여기에 싣지 않는다).
+ * 갱신된 잔액은 `GET /api/v1/users/{userId}` 를 다시 읽는다(여기에 싣지 않는다).
  */
 export class CreateWithdrawalResponseDto {
   @ApiProperty({
     description:
       '인출 원장 줄의 ID. **문자열이다** — BIGINT 라 number 로 다루면 정밀도를 잃는다. ' +
-      '이 값으로 `GET /api/v1/me/withdrawals/{id}` 를 폴링한다.',
+      '이 값으로 `GET /api/v1/users/{userId}/withdrawals/{id}` 를 폴링한다.',
     example: '42',
   })
   id!: string;

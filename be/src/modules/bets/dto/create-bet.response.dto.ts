@@ -20,7 +20,7 @@ import { BET_STATUSES, type BetStatus } from '@app/shared';
  * 들어와 Soft 가 생기면 가용 인출액이 더 작아진다. 그 문서 갱신은 356 이 함께 한다.
  *
  * ⚠️ **접수 시점의 값이다.** 이 베팅이 나중에 거절되면 예약이 풀려 다시 늘어난다.
- * 잔액의 정본은 `GET /api/v1/me` 이고, 화면은 결말이 정해진 뒤 그쪽을 다시 읽어야 한다.
+ * 잔액의 정본은 `GET /api/v1/users/{userId}` 이고, 화면은 결말이 정해진 뒤 그쪽을 다시 읽어야 한다.
  *
  * ## `status` 는 항상 `QUEUED` 다
  *
@@ -77,7 +77,7 @@ export class CreateBetResponseDto {
   @ApiProperty({
     description:
       '차감 직후 포인트 잔액. **이미 확정된 값이다** — 차감과 접수가 한 트랜잭션이다. ' +
-      '다만 이 베팅이 거절되면 환불로 다시 늘어난다. 정본은 `GET /api/v1/me` 다.',
+      '다만 이 베팅이 거절되면 환불로 다시 늘어난다. 정본은 `GET /api/v1/users/{userId}` 다.',
     example: '40000',
   })
   pointBalance!: string;

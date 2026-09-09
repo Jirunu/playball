@@ -76,7 +76,7 @@ export class ClaimSigningMessageDto {
  * ## 금액이 없는 것에 주의
  *
  * `Claim` 구조체에 금액 필드가 없다 — 지급액은 컨트랙트가 풀에서 계산한다. 화면에 보여줄
- * 예상 수령액은 `GET /me/claims` 의 `payoutAmount` 에서 얻는다.
+ * 예상 수령액은 `GET /users/{userId}/claims` 의 `payoutAmount` 에서 얻는다.
  */
 export class CreateClaimIntentResponseDto {
   @ApiProperty({
