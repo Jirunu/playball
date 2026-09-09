@@ -175,11 +175,16 @@ describe('정산 수령 (e2e)', () => {
   });
 
   /**
-   * 이 파일이 만든 베팅·이벤트를 지운다.
+   * 이 파일이 만든 적립 기록·베팅·이벤트를 지운다.
    *
    * **순서가 있다.** `bets` 의 외래 키가 `ON DELETE RESTRICT` 라 이벤트를 먼저 지울 수 없다.
+   * 적립 기록(S15P21A503-407)도 `bets` 를 참조하므로 베팅보다 먼저 지운다 — 이 파일이
+   * 만든 베팅에 달린 것만 지워 다른 e2e 파일의 데이터를 건드리지 않는다.
    */
   async function removeEvents(): Promise<void> {
+    await prisma.mileageGrant.deleteMany({
+      where: { bet: { walletAddress: MEMBER_ADDRESS } },
+    });
     await prisma.bet.deleteMany({ where: { walletAddress: MEMBER_ADDRESS } });
     await prisma.bettingOption.deleteMany({
       where: { event: { chainEventId: { in: CHAIN_EVENT_IDS } } },
@@ -241,6 +246,8 @@ describe('정산 수령 (e2e)', () => {
       txHash?: string | null;
       chainId?: number | null;
       failReason?: string | null;
+      /** 실제 적립 기록 (S15P21A503-407). 안 주면 기록을 만들지 않는다. */
+      mileage?: bigint;
     } = {},
   ): Promise<bigint> {
     const eventId = eventIds.get(chainEventId)!;
@@ -252,6 +259,7 @@ describe('정산 수령 (e2e)', () => {
       txHash = null,
       chainId = null,
       failReason = null,
+      mileage,
     } = over;
 
     await prisma.bettingEvent.update({
@@ -264,7 +272,7 @@ describe('정산 수령 (e2e)', () => {
       },
     });
 
-    await prisma.bet.create({
+    const bet = await prisma.bet.create({
       data: {
         eventId,
         userId,
@@ -282,7 +290,16 @@ describe('정산 수령 (e2e)', () => {
         // 체인 4종은 함께 채워야 UNIQUE(chainId, txHash, logIndex)가 성립한다.
         ...(txHash === null ? {} : { logIndex: 0, blockNumber: 1n }),
       },
+      select: { id: true },
     });
+
+    // 적립기가 남겼을 기록을 그대로 심는다 (S15P21A503-407). 적립 알고리즘은 여기서
+    // 재현하지 않는다 — 이 API 가 보는 것은 기록의 존재와 금액뿐이다.
+    if (mileage !== undefined) {
+      await prisma.mileageGrant.create({
+        data: { betId: bet.id, userId, amount: mileage },
+      });
+    }
 
     return eventId;
   }
@@ -845,6 +862,85 @@ describe('정산 수령 (e2e)', () => {
       });
     });
 
+    /**
+     * 실제 적립 마일리지 (S15P21A503-407).
+     *
+     * 목으로는 관계 조회 자체가 확인되지 않는다 — `mileageGrant` 를 select 에서 빠뜨려도
+     * 목은 넣어 준 객체를 그대로 돌려주기 때문이다. 실제 테이블에 기록을 심고 읽어 온다.
+     */
+    describe('mileageAmount', () => {
+      it('실제 적립 기록의 금액을 주고, 기록이 없으면 null 이다', async () => {
+        // 베팅액 1000 의 10% 인 100 이 **아닌** 값을 심는다. 서버가 다시 계산하면 갈린다.
+        await placeSettledBet(SETTLED_EVENT, { mileage: 777n });
+        await placeSettledBet(PENDING_EVENT, {
+          eventStatus: 'CLOSED',
+          payoutAmount: null,
+          winningOptionIndex: null,
+        });
+
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const { items } = asSuccess(response).data as unknown as {
+          items: { eventId: string; mileageAmount: string | null }[];
+        };
+        const byEventId = new Map(
+          items.map((item) => [item.eventId, item.mileageAmount]),
+        );
+        expect(byEventId.get(eventIds.get(SETTLED_EVENT)!.toString())).toBe(
+          '777',
+        );
+        // 정산 전이라 적립될 것이 아직 없다.
+        expect(
+          byEventId.get(eventIds.get(PENDING_EVENT)!.toString()),
+        ).toBeNull();
+      });
+
+      // 적립기는 미적중·적중자 0명 분기에서도 기록을 만든다. 적중 여부로 가리면 실제로
+      // 쌓인 금액이 화면에서 사라진다.
+      it('미적중이어도 기록이 있으면 금액을 준다', async () => {
+        await placeSettledBet(LOST_EVENT, {
+          payoutAmount: 0n,
+          winningOptionIndex: 1,
+          mileage: 100n,
+        });
+
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const { items } = asSuccess(response).data as unknown as {
+          items: {
+            claimStatus: string | null;
+            isHit: boolean | null;
+            mileageAmount: string | null;
+          }[];
+        };
+        expect(items[0]).toMatchObject({
+          claimStatus: 'NOTHING_TO_CLAIM',
+          isHit: false,
+          mileageAmount: '100',
+        });
+      });
+
+      it('취소·미체결은 기록이 없어 null 이다', async () => {
+        await placeSettledBet(CANCELLED_EVENT, {
+          eventStatus: 'CANCELLED',
+          payoutAmount: BET_AMOUNT,
+          winningOptionIndex: null,
+        });
+        await placeSettledBet(PENDING_EVENT, {
+          status: 'QUEUED',
+          payoutAmount: null,
+        });
+
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const { items } = asSuccess(response).data as unknown as {
+          items: { mileageAmount: string | null }[];
+        };
+        expect(items).toHaveLength(2);
+        for (const item of items) expect(item.mileageAmount).toBeNull();
+      });
+    });
+
     it('잔액을 싣지 않는다 — 정본은 GET /me 다', async () => {
       await placeSettledBet(SETTLED_EVENT);
 
@@ -902,6 +998,17 @@ describe('정산 수령 (e2e)', () => {
       expect(Object.keys(asSuccess(single).data).sort()).toEqual(
         Object.keys(item).sort(),
       );
+    });
+
+    // 목록과 단건이 같은 select·매퍼를 쓰므로 값도 같아야 한다 (S15P21A503-407).
+    it('적립 금액도 목록과 같은 값이다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT, { mileage: 777n });
+
+      const single = await get(
+        `${MY_CLAIMS_PATH}/${eventId.toString()}`,
+      ).expect(200);
+
+      expect(asSuccess(single).data).toMatchObject({ mileageAmount: '777' });
     });
 
     it('참여하지 않은 경기는 404 다', async () => {

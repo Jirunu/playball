@@ -84,6 +84,22 @@ export class MyClaimItemDto {
 
   @ApiProperty({
     description:
+      '실제 적립된 마일리지. 정수 문자열 (S15P21A503-407).\n\n' +
+      '**DB 의 적립 기록을 그대로 옮긴 값이다** — 서버가 베팅액으로 다시 계산하지 않는다. ' +
+      '화면도 `amount` 의 10% 를 재계산하지 말고 이 값을 쓴다. 적립률이 바뀌면 과거 기록과 ' +
+      '어긋난다.\n\n' +
+      '- 값이 있다 — 그 금액이 실제로 적립됐다. **적중·미적중·적중자 0명을 가리지 않는다**\n' +
+      '- `null` — 적립 기록이 없다. 정산 전 · 취소 · `QUEUED`/`REJECTED` · 정산됐지만 미적립\n\n' +
+      '⚠️ `isHit` · `payoutAmount` 로 적립 여부를 추측하면 안 된다. 판정 기준은 **기록의 ' +
+      '존재 여부 하나뿐**이다.',
+    type: String,
+    example: '100',
+    nullable: true,
+  })
+  mileageAmount!: string | null;
+
+  @ApiProperty({
+    description:
       '수령 상태. **서버가 계산해 내려주는 파생값이다** — 프론트가 세 컬럼 조합으로 판정하면 ' +
       '같은 규칙이 두 곳에 생긴다.\n\n' +
       '- `PENDING_SETTLEMENT` 결과 대기 중. **폴링할 필요가 없다** (관리자가 언제 확정할지 모른다)\n' +
