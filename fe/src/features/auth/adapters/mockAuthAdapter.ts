@@ -33,6 +33,13 @@ type MockUser = {
   email: string
   phone: string
   pointBalance: string
+  /**
+   * 가용 인출액. **서버는 아직 이 칸을 주지 않는다** (S15P21A503-418).
+   *
+   * 목업은 soft/hard 를 나누지 않는다 — 그 모델을 흉내 내는 것이 아니라 **두 숫자가
+   * 어긋난 화면을 눌러볼 수 있게** 시드만 둔다. `wallet` 계정이 그 경우다.
+   */
+  withdrawableBalance: string
   mileageBalance: string
 }
 
@@ -59,6 +66,8 @@ const MOCK_USERS: MockUser[] = [
     email: 'yebin@example.com',
     phone: '010-1111-1111',
     pointBalance: '12000',
+    // 지금 실서버와 같은 상태 — Soft 가 0 이라 두 값이 같다.
+    withdrawableBalance: '12000',
     mileageBalance: '1200',
   },
   {
@@ -72,6 +81,7 @@ const MOCK_USERS: MockUser[] = [
     email: 'dohyun@example.com',
     phone: '010-2222-2222',
     pointBalance: '0',
+    withdrawableBalance: '0',
     mileageBalance: '0',
   },
   /*
@@ -96,6 +106,12 @@ const MOCK_USERS: MockUser[] = [
     email: 'wallet@example.com',
     phone: '010-3333-3333',
     pointBalance: '50000',
+    /*
+      🔴 **일부러 어긋나게 뒀다.** 선지급(S15P21A503-356) 이후의 상태를 미리 보는 계정이다 —
+      베팅에는 50,000 을 쓸 수 있는데 인출은 30,000 까지만 된다. 이 계정으로 인출 폼에
+      40,000 을 넣으면 화면이 막아야 한다.
+    */
+    withdrawableBalance: '30000',
     mileageBalance: '3000',
   },
   {
@@ -109,6 +125,7 @@ const MOCK_USERS: MockUser[] = [
     email: 'admin@example.com',
     phone: '010-9999-9999',
     pointBalance: '0',
+    withdrawableBalance: '0',
     mileageBalance: '0',
   },
 ]
@@ -130,6 +147,7 @@ function toWireProfile(user: MockUser): unknown {
     email: user.email,
     phone: user.phone,
     pointBalance: user.pointBalance,
+    withdrawableBalance: user.withdrawableBalance,
     mileageBalance: user.mileageBalance,
   }
 }
@@ -258,6 +276,7 @@ export class MockAuthAdapter implements AuthAdapter {
       phone: request.phone,
       // 가입 시 재화를 지급하지 않는다.
       pointBalance: '0',
+      withdrawableBalance: '0',
       mileageBalance: '0',
     }
     MOCK_USERS.push(created)

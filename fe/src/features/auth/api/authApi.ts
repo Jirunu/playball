@@ -63,12 +63,24 @@ export function parseMyProfile(value: unknown): MyProfile {
     throw new TypeError('내 정보 응답 형식이 올바르지 않습니다.')
   }
 
+  /*
+    🔴 **`withdrawableBalance` 는 아직 서버가 주지 않는다** (S15P21A503-418, 요청 문서
+    `fe/docs/api/me-withdrawable-balance.md`). 없으면 `pointBalance` 로 채운다.
+
+    필수로 두면 실서버에 붙는 날 **내 정보와 인출 화면이 통째로 죽는다** — 모르는 모양이라고
+    파서가 던지기 때문이다. 반대로 폴백을 두면 서버가 주기 전까지는 지금과 같은 값으로
+    검증한다. Soft 가 0 인 동안은 두 값이 같으므로 그 판정이 맞다.
+  */
+  const withdrawable =
+    typeof value.withdrawableBalance === 'string' ? value.withdrawableBalance : value.pointBalance
+
   return {
     ...user,
     address: value.address,
     email: value.email,
     phone: value.phone,
     pointBalance: value.pointBalance,
+    withdrawableBalance: withdrawable,
     mileageBalance: value.mileageBalance,
   }
 }

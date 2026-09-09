@@ -24,7 +24,21 @@ export type MyProfile = AuthUser & {
   address: string
   email: string
   phone: string
+  /**
+   * 가용 **베팅**액 — `(soft − softReserved) + (hard − hardReserved)`.
+   * 백엔드 `availableForBet` 값이다.
+   */
   pointBalance: string
+  /**
+   * 가용 **인출**액 — `hardBalance − hardReserved`.
+   *
+   * 🔴 **아직 서버가 주지 않는다** (`fe/docs/api/me-withdrawable-balance.md` 로 요청했다).
+   * 체인에 실재하는 토큰만 소각할 수 있어 Soft 는 인출에 쓸 수 없고, 그래서 베팅액과 **다른
+   * 숫자가 된다** — 지금은 Soft 가 0 이라 같지만 선지급(S15P21A503-356)이 들어오면 갈라진다.
+   *
+   * 응답에 없으면 파서가 `pointBalance` 로 채운다. 없는 채로 두면 인출 폼이 상한을 잃는다.
+   */
+  withdrawableBalance: string
   mileageBalance: string
 }
 

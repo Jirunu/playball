@@ -115,7 +115,7 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
 type LoadState =
   | { kind: 'loading' }
   | { kind: 'error'; error: ErrorView }
-  | { kind: 'ready'; pointBalance: string }
+  | { kind: 'ready'; withdrawable: string }
 
 export default function WithdrawConfirmPage() {
   const { user } = useAuth()
@@ -144,7 +144,7 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
     void authAdapter.getMyProfile(controller.signal).then(
       (profile) => {
         if (!controller.signal.aborted) {
-          setState({ kind: 'ready', pointBalance: profile.pointBalance })
+          setState({ kind: 'ready', withdrawable: profile.withdrawableBalance })
         }
       },
       (cause: unknown) => {
@@ -176,7 +176,8 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
     )
   }
 
-  const check = checkWithdrawAmount(amount, state.pointBalance)
+  // 인출 가용액으로 다시 본다 (S15P21A503-418). 신청 화면과 같은 기준이어야 한다.
+  const check = checkWithdrawAmount(amount, state.withdrawable)
   // replace 라 뒤로가기가 이 화면으로 되돌아오지 않는다.
   if (check.kind !== 'VALID') return <Navigate replace to={ROUTE_PATHS.withdraw} />
 
@@ -184,7 +185,7 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
     <WithdrawConfirmForm
       amount={check.amount}
       boundAddress={boundAddress}
-      pointBalance={state.pointBalance}
+      withdrawable={state.withdrawable}
     />
   )
 }
@@ -192,11 +193,12 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
 function WithdrawConfirmForm({
   amount,
   boundAddress,
-  pointBalance,
+  withdrawable,
 }: {
   amount: string
   boundAddress: string
-  pointBalance: string
+  /** 가용 인출액. `pointBalance`(가용 베팅액)가 아니다 — S15P21A503-418. */
+  withdrawable: string
 }) {
   const { binding } = useWalletBinding(boundAddress)
   const [submit, setSubmit] = useState<Submit>({ kind: 'idle' })
@@ -292,7 +294,8 @@ function WithdrawConfirmForm({
   }
 
   const failure = submit.kind === 'failed' ? submit.failure : null
-  const remaining = (BigInt(pointBalance) - BigInt(amount)).toString()
+  // 이 금액을 인출하고 나면 **더 인출할 수 있는 금액**이다. 지갑 총 잔액이 아니다.
+  const remaining = (BigInt(withdrawable) - BigInt(amount)).toString()
 
   const busyLabel =
     submit.kind === 'issuing'
@@ -324,7 +327,7 @@ function WithdrawConfirmForm({
               </dd>
             </div>
             <div className="border-b border-n-100 py-3">
-              <dt className="text-body-sm text-n-400">인출 후 남는 포인트</dt>
+              <dt className="text-body-sm text-n-400">남는 인출 가능액</dt>
               <dd className="mt-1 tabular-nums">{formatPoint(remaining)} P</dd>
             </div>
             <div className="py-3">

@@ -33,6 +33,10 @@ export function spendPoints(amount: bigint): boolean {
   if (amount > balance) return false
 
   user.pointBalance = (balance - amount).toString()
+  // 인출 가용액도 함께 줄인다. 목업은 soft/hard 를 나누지 않으므로 0 에서 멈추게만 한다
+  // (S15P21A503-418). 실서버는 무엇을 썼는지에 따라 두 값이 다르게 움직인다.
+  const withdrawable = BigInt(user.withdrawableBalance) - amount
+  user.withdrawableBalance = (withdrawable < 0n ? 0n : withdrawable).toString()
   return true
 }
 
@@ -42,4 +46,5 @@ export function earnPoints(amount: bigint): void {
   if (user === undefined) return
 
   user.pointBalance = (BigInt(user.pointBalance) + amount).toString()
+  user.withdrawableBalance = (BigInt(user.withdrawableBalance) + amount).toString()
 }
