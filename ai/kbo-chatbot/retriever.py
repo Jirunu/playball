@@ -1,5 +1,7 @@
 """질문을 임베딩해 pgvector에서 유사 청크를 검색한다."""
 
+import re
+
 import vector_store
 from embeddings import embed_batch
 
@@ -10,11 +12,21 @@ from embeddings import embed_batch
 # 카테고리를 검색 대상에서 아예 빼서 현재 시즌 청크가 밀리지 않게 한다.
 _HISTORY_KEYWORDS = ("역대", "통산", "역사상")
 
+# hitter/pitcher 카테고리는 연도별(2000~2026) 기록 문장 구조가 거의 동일해서(선수명·팀·
+# 통계 항목이 같고 숫자만 다름) 임베딩 거리가 서로 붙어있다(실측 0.27~0.30). 질문에
+# 연도가 없으면 2026시즌 기록이 top-k 밖으로 밀릴 수 있어(실측: k=3 기준 6위로 밀림),
+# 질문에 4자리 연도가 없으면 year=2026으로 좁혀서 최신 시즌을 우선한다. 다른 카테고리는
+# chunking.py에서 이미 year=2026으로 고정 생성되므로 이 조건을 추가해도 영향이 없다.
+_YEAR_PATTERN = re.compile(r"(19|20)\d{2}")
+
 
 def where_for_question(question: str) -> str | None:
     if any(kw in question for kw in _HISTORY_KEYWORDS):
         return None
-    return "category NOT LIKE 'history%'"
+    conditions = ["category NOT LIKE 'history%'"]
+    if not _YEAR_PATTERN.search(question):
+        conditions.append("year = 2026")
+    return " AND ".join(conditions)
 
 
 def retrieve(question: str, k: int = 5, where: str | None = None) -> list[dict]:
