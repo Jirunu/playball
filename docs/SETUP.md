@@ -64,7 +64,11 @@ pnpm generate                  # Prisma Client 생성
 
 `package.json`의 `packageManager` 필드에 적힌 버전이 자동으로 활성화됩니다.
 
-`pnpm generate`를 빼먹으면 `pnpm typecheck`가 `Cannot find module '../../generated/prisma/client'`로 실패합니다. Prisma Client는 생성물이라 저장소에 없고, `pnpm i`가 만들어주지도 않습니다. DB 연결은 필요 없으니 이 시점에 돌려두면 됩니다.
+Prisma Client는 생성물이라 저장소에 없고 `pnpm i`가 만들어주지도 않습니다. DB 연결은 필요 없으니 이 시점에 한 번 돌려두면 IDE가 곧바로 타입을 인식합니다.
+
+빼먹어도 검사 명령은 막히지 않습니다 — `pnpm lint` · `pnpm typecheck` · `pnpm test`가 실행 전에 알아서 생성합니다(S15P21A503-402). **스키마가 바뀐 브랜치를 받았을 때도 마찬가지라, 낡은 클라이언트 때문에 나는 `Cannot find module` · `Unsafe call of a type that could not be resolved` 류의 오류는 신경 쓰지 않아도 됩니다.**
+
+⚠️ **DB 쪽은 다릅니다.** 마이그레이션 적용(`migrate deploy`)은 검사 명령에 붙어 있지 않습니다 — 도커가 꺼져 있어도 린트는 되어야 하기 때문입니다. 그쪽은 `pnpm dev`와 `pnpm --filter be test:e2e`가 기동 시 맞춥니다(S15P21A503-272).
 
 ### 3. 컨테이너 기동
 
