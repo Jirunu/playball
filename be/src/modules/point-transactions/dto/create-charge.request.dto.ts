@@ -49,8 +49,9 @@ export class CreateChargeRequestDto {
 
   @ApiProperty({
     description:
-      '모킹 결제 결과. `SUCCESS` 면 원장 줄이 `PAID` 로 생기고 민팅을 전송한다. ' +
-      '`REJECTED` 면 `FAILED` 로 생기고 **민팅을 보내지 않는다** — 포인트는 지급되지 않는다.',
+      '모킹 결제 결과. `SUCCESS` 면 원장 줄이 `PAID` 로 생기고 **포인트가 선지급되며**, ' +
+      '민팅 전송은 응답 뒤에 시작한다(S15P21A503-356). ' +
+      '`REJECTED` 면 `FAILED` 로 생기고 **민팅도 선지급도 하지 않는다.**',
     enum: MOCK_PAYMENT_RESULTS,
     example: 'SUCCESS',
   })

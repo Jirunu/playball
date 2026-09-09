@@ -11,6 +11,11 @@ import type {
   PointTransactionStatus,
 } from '@app/shared';
 import {
+  clawbackSoft,
+  grantSoft,
+  type SoftGrantLimits,
+} from '../../balance/ledger';
+import {
   ADMIN_TX_PORT,
   AdminTxError,
   type AdminTxFailure,
@@ -49,6 +54,23 @@ const REJECTED = MOCK_PAYMENT_RESULTS[1];
 /** `point_transactions.failReason` 이 VarChar(255) 다. */
 const FAIL_REASON_MAX = 255;
 
+/**
+ * 결제 환불이 필요한 실패에 붙이는 접두사 (S15P21A503-356, 정책 §5-2).
+ *
+ * **환불이 필요한 상황은 정확히 하나다 — "돈은 받았는데 포인트가 안 남았다."** 그 줄을
+ * 운영이 찾는 질의가 `fail_reason LIKE 'REFUND_REQUIRED:%'` 라서 **접두사여야 한다.**
+ * 어느 사유였는지는 뒤에 붙인다.
+ *
+ * 상태값을 새로 만들지 않는 것이 정책의 결정이다(§1-3) — `@app/shared` 의 상태 유니온을
+ * 늘리면 FE·인덱서·테스트가 모두 그 값을 알아야 한다. 같은 파일의 `REMINT_FAILED:` 가
+ * 이미 그 관용구다.
+ *
+ * ⚠️ **모킹 PG 에는 환불을 요청할 상대가 없다.** 이 접두사는 *"사람이 처리할 대상"* 표시이고,
+ * 실제 PG 를 붙이면 그 자리에 환불 호출이 들어간다({@link PointTransactionsService.createCharge}
+ * 의 신뢰 범위 절).
+ */
+const REFUND_REQUIRED = 'REFUND_REQUIRED:';
+
 /** 화면의 자산 축 중 원장이 답할 수 없는 쪽. 마일리지는 이 표에 줄이 없다(ADR-0008). */
 const MILEAGE = ASSETS[1];
 
@@ -71,6 +93,25 @@ const LEDGER_SELECT = {
 
 /** 프론트가 사유를 안 보낸 경우. 빈 칸으로 두면 "왜 실패했나" 가 아무 데도 안 남는다. */
 const DEFAULT_REJECT_REASON = '모킹 결제가 거절되었습니다.';
+
+/**
+ * 충전 신청 응답을 만드는 데 필요한 칸.
+ *
+ * 선지급이 들어오면서 줄을 **두 번 쓸 수 있게** 됐다(INSERT → 한도 초과 시 UPDATE). 두
+ * 지점이 같은 모양을 돌려줘야 응답 변환이 하나로 유지되므로 `select` 를 상수로 뺐다.
+ */
+const CHARGE_ROW_SELECT = {
+  id: true,
+  status: true,
+  failReason: true,
+} as const;
+
+/** {@link CHARGE_ROW_SELECT} 로 읽은 줄. */
+interface ChargeRow {
+  id: bigint;
+  status: string;
+  failReason: string | null;
+}
 
 /**
  * 원장 줄을 `FAILED` 로 확정해도 되는 전송 실패 사유들.
@@ -154,6 +195,14 @@ export interface ChargeRecoveryResult {
 export class PointTransactionsService {
   private readonly logger = new Logger(PointTransactionsService.name);
 
+  /**
+   * 진행 중인 민팅 전송. {@link startMint} 가 넣고 끝나면 스스로 빠진다.
+   *
+   * 요청 경로가 전송을 기다리지 않으므로(완료 기준 ①) 이것이 *"아직 안 끝난 전송"* 을
+   * 아는 유일한 수단이다. {@link whenMintSendsSettled} 가 읽는다.
+   */
+  private readonly mintSends = new Set<Promise<void>>();
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ADMIN_TX_PORT) private readonly adminTx: AdminTxPort,
@@ -161,32 +210,74 @@ export class PointTransactionsService {
   ) {}
 
   /**
-   * 포인트 충전 (Slice 1.0.1 ~ 1.0.4).
+   * 포인트 충전 (Slice 1.0.1 ~ 1.0.4 · 선지급 S15P21A503-356).
    *
-   * ## 순서가 설계다 — 원장 줄이 **민팅보다 먼저**다
+   * ## 순서가 설계다 — 원장 줄과 Soft 지급이 **한 트랜잭션**이고, 민팅은 그 밖이다
    *
    * ```
-   * ① INSERT point_transactions   ← paymentId UNIQUE 가 중복을 막는 지점
-   * ② adminTx.mint(지갑, 금액)
-   * ③ UPDATE chainId · txHash
-   * ④ 즉시 응답
-   *        ⋯ 채굴 ⋯
-   * ⑤ 인덱서가 Transfer(from=0x0) 를 보고 그 줄을 COMPLETED + 잔액 증가 (S15P21A503-175)
+   * ┌─ 한 트랜잭션 ────────────────────────────────────────┐
+   * │ ① INSERT point_transactions (PAID)                   │  ← paymentId UNIQUE 가 중복을 막는 지점
+   * │ ② grantSoft — softBalance += amount · 한도 판정       │
+   * │    한도 초과면 FAILED + REFUND_REQUIRED: (민팅 안 함) │
+   * └─────────────────────────────────────────────────────┘
+   * ③ 즉시 응답 — **체인을 기다리지 않는다**
+   *        ⋯ 민팅 전송 · UPDATE chainId · txHash ⋯
+   *        ⋯ 채굴 · 인덱서가 로그를 충전 줄에 연결 ⋯
+   * ④ 최종 확정 판정을 통과하면 COMPLETED + Soft → Hard 전환 (S15P21A503-358)
    * ```
+   *
+   * **①과 ②가 한 트랜잭션인 것이 *"DB 실패에 중복 지급이 없다"* 다.** 둘이 갈라지면 원장
+   * 줄은 있는데 Soft 가 없거나(사용자 손해), Soft 는 있는데 출처 줄이 없어(정본 없는 잔액)
+   * 불변식 I3(`softBalance = Σ softGranted`)가 깨진다.
    *
    * 반대 순서(민팅 후 INSERT)면 **이미 나간 민팅을 되돌릴 수 없는 상태에서 UNIQUE 에
    * 걸리는** 경우가 생긴다. 중복 요청을 막으려던 장치가 오히려 결제 근거 없는 포인트를
    * 만들어 내는 셈이다. 이벤트 생성(S15P21A503-177)이 대기 줄을 전송보다 먼저 넣은 것과
    * 같은 판단이다.
    *
-   * ## 잔액을 여기서 늘리지 않는다
+   * ## 왜 Soft 인가 — Hard 를 늘리면 안 되는 이유
    *
    * 결제 성공만으로 **Hard** 를 늘리면 민팅이 실패했을 때 DB 잔액이 체인 `balanceOf` 보다
    * 앞서 나간다. 사용자에게는 포인트가 보이는데 베팅하면 컨트랙트가 거절한다.
    * `users.hardBalance` 는 체인 잔액의 투영이라 **확정 뒤에만** 는다(S15P21A503-355).
    *
-   * ⚠️ 선지급(S15P21A503-356)이 여기에 `grantSoft` 를 붙인다. 그때 느는 것은 **Soft** 이고,
-   * Soft 는 베팅 접수·예약에만 쓰여 인출이 막히므로 위 문제가 생기지 않는다.
+   * Soft 는 **베팅 접수·예약에만** 쓰이고 인출·온체인 전송에는 쓰이지 않는다(정책 §0).
+   * 그래서 선지급해도 위 문제가 생기지 않는다 — 체인에 없는 토큰을 소각하려 드는 경로가
+   * 열리지 않는다.
+   *
+   * ## 체인 응답을 기다리지 않는다
+   *
+   * 민팅 전송은 {@link startMint} 가 **응답 뒤에** 시작한다. 기다리면 실제 체인에서는
+   * 사용자가 블록 시간만큼 빈 화면을 보게 되고, 선지급의 목적 자체가 사라진다.
+   *
+   * 그 대가로 **응답의 `chainId`·`txHash` 는 항상 `null`** 이다. 전송 결과는 원장 줄에
+   * 남으므로 화면은 {@link getCharge} 로 읽는다. 전송 실패도 응답으로 알리지 않는다 —
+   * 알릴 시점에 응답은 이미 나갔고, 판정과 처방은 {@link onSendFailure} 와 복구 루틴의
+   * 몫이다.
+   *
+   * ⚠️ 전송을 **워커**로 옮기는 것은 S15P21A503-357 이다. 이 티켓은 요청 경로에서 떼어내는
+   * 데까지만 한다 — 프로세스가 전송 도중 죽으면 `PAID` + `txHash` NULL 로 남고
+   * {@link recoverUnsentCharges} 가 `CHARGE_REMINT_AFTER_MINUTES` 뒤에 집는다.
+   *
+   * ## 모킹 PG 와 실제 결제의 신뢰 범위 (티켓 요구사항)
+   *
+   * **서버는 결제를 검증하지 않는다.** `paymentResult` 를 PG 에 되물어 확인할 방법이 없다 —
+   * 모킹이라 PG 가 없고, 클라이언트가 말하는 것이 곧 결과다. 즉 이 API 가 검증하는 것은
+   * 아래 다섯 개이고, **"결제가 실제로 일어났는가" 는 그중에 없다.**
+   *
+   * | 검증하는 것 | 어디서 |
+   * |---|---|
+   * | 인증 · 지갑 소유권 | 전역 가드. 지갑은 가입 때 서명으로 바인딩된 값을 DB 에서 읽어 실어 준다 |
+   * | 금액 형식·범위 | DTO 의 정수 문자열 검사 + `MAX_BIGINT` 가드 |
+   * | 중복 결제 | `paymentId` UNIQUE → 409 |
+   * | 누적 Soft 한도 | `grantSoft` 의 조건부 갱신 (총액 · 미확정 건수) |
+   * | 결제 자체 | ❌ **없다.** 모킹 PG 가 감수하는 범위다 |
+   *
+   * **실제 PG 를 붙이면 신뢰 범위가 달라진다.** ⓐ `paymentResult` 를 받는 대신 PG 에
+   * 결제 조회를 걸어 금액·통화·상태를 서버가 확인해야 하고(그 응답이 `PAID` 의 근거가 된다),
+   * ⓑ 승인과 API 호출 사이가 벌어져 `REQUESTED` 중간 상태가 생기고, ⓒ `REFUND_REQUIRED:`
+   * 표시가 **사람이 처리할 대상**에서 **자동 환불 호출 지점**으로 바뀐다. 그때까지 환불은
+   * 상태만 기록하고 실행하지 않는다(정책 §5-2).
    */
   async createCharge(
     user: AuthenticatedUser,
@@ -222,10 +313,11 @@ export class PointTransactionsService {
       );
     }
 
-    // 거절은 여기서 끝난다. **민팅을 보내지 않는 것이 완료 기준 자체다** —
-    // *"거절 케이스에서 실패 사유가 남고 포인트가 지급되지 않는다"*.
+    // 거절은 여기서 끝난다. **민팅도 선지급도 하지 않는 것이 완료 기준 자체다** —
+    // *"거절 케이스에서 실패 사유가 남고 포인트가 지급되지 않는다"* ·
+    // *"검증 거절 시 Soft 를 지급하지 않는다"*. 트랜잭션도 필요 없다 — 줄 하나만 넣는다.
     if (request.paymentResult === REJECTED) {
-      const rejected = await this.insertCharge({
+      const rejected = await this.insertCharge(this.prisma, {
         userId: user.userId,
         paymentId: request.paymentId,
         amount,
@@ -233,34 +325,134 @@ export class PointTransactionsService {
         failReason: request.failReason ?? DEFAULT_REJECT_REASON,
       });
 
-      return this.toResponse(rejected, amount, null);
+      return this.toResponse(rejected, amount);
     }
 
-    const charge = await this.insertCharge({
-      userId: user.userId,
-      paymentId: request.paymentId,
+    const charge = await this.grantOnPaid(
+      user.userId,
+      request.paymentId,
       amount,
-      // **`REQUESTED` 가 아니라 `PAID` 다.** 확정 핸들러가 `PAID` 인 줄만 찾는다 —
-      // `REQUESTED` 줄에 민팅이 붙는다는 것은 *결제를 확인하지 않고 민팅했다* 는 뜻이라
-      // 그쪽이 일부러 걸러낸다. 여기서 `REQUESTED` 로 두면 예외 없이 조용히 건너뛰어져
-      // 잔액이 영영 늘지 않는다.
-      status: PAID,
-      failReason: null,
+    );
+
+    // 한도 초과로 지급하지 못한 줄에는 민팅을 보내지 않는다. 체인에 토큰을 만들어 놓고
+    // DB 에는 안 준 상태가 되면, 그 토큰은 아무 원장 줄도 가리키지 않는 유령이 된다.
+    if (charge.status !== PAID) return this.toResponse(charge, amount);
+
+    // 지갑은 가드가 DB 에서 읽어 실어 준 값이라 항상 소문자다
+    // (`common/auth/authenticated-user.ts`). 확정 핸들러도 소문자로 조회한다.
+    this.startMint(charge.id, user.walletAddress, amount);
+
+    return this.toResponse(charge, amount);
+  }
+
+  /**
+   * `PAID` 줄을 넣고 그 자리에서 Soft 를 선지급한다. **둘이 한 트랜잭션이다.**
+   *
+   * 한도 초과는 **되감지 않는다.** 롤백하면 원장 줄까지 사라져 *"결제는 승인됐는데 아무
+   * 기록이 없는"* 상태가 되고, 사용자가 같은 `paymentId` 로 다시 보내면 그 사이 확정이
+   * 진행됐다면 이번엔 통과한다 — 같은 결제로 두 번 지급될 길이 열린다. 정책 §5-3 의
+   * 처방은 롤백이 아니라 **`FAILED` + 환불 표시**다.
+   *
+   * `grantSoft` 는 실패를 예외가 아니라 값으로 준다. 그래서 트랜잭션이 살아 있는 채로
+   * 같은 트랜잭션 안에서 상태를 바꿀 수 있다.
+   *
+   * @returns 커밋된 원장 줄. `status` 가 `PAID` 면 선지급 성공, `FAILED` 면 한도 초과
+   */
+  private async grantOnPaid(
+    userId: string,
+    paymentId: string,
+    amount: bigint,
+  ): Promise<ChargeRow> {
+    const limits = this.softGrantLimits();
+
+    return this.prisma.$transaction(async (tx) => {
+      const charge = await this.insertCharge(tx, {
+        userId,
+        paymentId,
+        amount,
+        // **`REQUESTED` 가 아니라 `PAID` 다.** 확정 핸들러가 `PAID` 인 줄만 찾는다 —
+        // `REQUESTED` 줄에 민팅이 붙는다는 것은 *결제를 확인하지 않고 민팅했다* 는 뜻이라
+        // 그쪽이 일부러 걸러낸다. 여기서 `REQUESTED` 로 두면 예외 없이 조용히 건너뛰어져
+        // 잔액이 영영 늘지 않는다.
+        status: PAID,
+        failReason: null,
+      });
+
+      const granted = await grantSoft(
+        tx,
+        BigInt(userId),
+        charge.id,
+        amount,
+        limits,
+      );
+      if (granted.ok) return charge;
+
+      this.logger.warn(
+        `선지급 한도 초과 — pointTransactionId=${charge.id.toString()} ` +
+          `userId=${userId} reason=${granted.reason}`,
+      );
+
+      return tx.pointTransaction.update({
+        where: { id: charge.id },
+        data: {
+          status: FAILED,
+          failReason: truncate(
+            `${REFUND_REQUIRED} ${granted.reason} 선지급 한도를 초과했습니다.`,
+          ),
+        },
+        select: CHARGE_ROW_SELECT,
+      });
     });
+  }
 
-    try {
-      // 지갑은 가드가 DB 에서 읽어 실어 준 값이라 항상 소문자다
-      // (`common/auth/authenticated-user.ts`). 확정 핸들러도 소문자로 조회한다.
-      const sent = await this.adminTx.mint(user.walletAddress, amount);
+  /**
+   * 한도 두 개를 환경변수에서 읽어 원장 모듈이 받는 모양으로 만든다.
+   *
+   * **값의 출처가 호출자인 이유**: [`balance/ledger.ts`](../../balance/ledger.ts) 는 Nest
+   * provider 가 아니라 평범한 함수 모듈이라 `ConfigService` 를 주입받지 못한다(인덱서
+   * 핸들러에서도 불려야 해서 그렇게 만들었다). 그래서 판정은 그쪽이 하고 값은 이쪽이 준다.
+   */
+  private softGrantLimits(): SoftGrantLimits {
+    return {
+      softMax: BigInt(
+        this.config.get('SOFT_BALANCE_MAX_PER_USER', { infer: true }),
+      ),
+      pendingMax: this.config.get('SOFT_PENDING_MAX_COUNT', { infer: true }),
+    };
+  }
 
-      // 전송이 성공한 시점에 민팅 요청은 이미 나갔다. 해시 기록은 그 뒤에 붙는 추적
-      // 정보라 응답을 막지 않는다 — {@link recordSentTx} 가 실패를 삼킨다.
-      await this.recordSentTx(charge.id, sent);
+  /**
+   * 민팅 전송을 시작하고 **기다리지 않는다.**
+   *
+   * 응답이 이미 나간 뒤에 끝나므로 결과를 응답에 실을 수 없다. 그래서 두 갈래 전부
+   * 원장에만 남는다 — 성공은 {@link recordSentTx} 가 해시를, 실패는
+   * {@link onSendFailure} 가 사유를 적는다.
+   *
+   * ⚠️ **떠 있는 프로미스를 방치하지 않는다.** {@link whenMintSendsSettled} 가 기다릴 수
+   * 있게 모아 둔다. 테스트가 폴링으로 기다리는 것을 피하려는 것이 첫 목적이고, 그 덕에
+   * 종료 시점에 진행 중인 전송을 확인할 수도 있다 —
+   * [`charge-recovery.scheduler.ts`](./charge-recovery.scheduler.ts) 가 `inFlight` 로
+   * 같은 일을 한다.
+   */
+  private startMint(id: bigint, walletAddress: string, amount: bigint): void {
+    const sending = this.adminTx
+      .mint(walletAddress, amount)
+      .then((sent) => this.recordSentTx(id, sent))
+      .catch((cause: unknown) => this.onSendFailure(id, cause))
+      .finally(() => this.mintSends.delete(sending));
 
-      return this.toResponse(charge, amount, sent);
-    } catch (cause) {
-      throw await this.toSendError(cause, charge.id);
-    }
+    this.mintSends.add(sending);
+  }
+
+  /**
+   * 진행 중인 민팅 전송이 모두 끝날 때까지 기다린다. **테스트 대기점이다.**
+   *
+   * {@link createCharge} 가 전송을 기다리지 않으므로, 스펙이 *"해시가 원장에 남았는가"* 를
+   * 보려면 그 시점을 알아야 한다. 폴링으로 기다리면 목이 즉시 응답하는 환경에서도
+   * 불필요한 지연이 붙고, 느린 환경에서는 간헐 실패가 된다.
+   */
+  async whenMintSendsSettled(): Promise<void> {
+    await Promise.all([...this.mintSends]);
   }
 
   /**
@@ -347,16 +539,22 @@ export class PointTransactionsService {
    * 체인 컬럼 넷 중 `logIndex` · `blockNumber` 는 **끝까지 비워 둔다.** 그 좌표를 적는
    * 행위가 확정 핸들러에게 *"이 민팅 로그를 이미 반영했다"* 는 표시이고, API 가 미리
    * 채우면 그 멱등 가드가 오작동한다(S15P21A503-175 담당자 확인 사항).
+   *
+   * @param client 호출자의 트랜잭션. 선지급 경로는 **`grantSoft` 와 한 트랜잭션**이어야
+   *               하고, 거절 경로는 줄 하나뿐이라 `PrismaService` 를 그대로 넘긴다
    */
-  private async insertCharge(row: {
-    userId: string;
-    paymentId: string;
-    amount: bigint;
-    status: ChargeStatus;
-    failReason: string | null;
-  }): Promise<{ id: bigint; status: string; failReason: string | null }> {
+  private async insertCharge(
+    client: Prisma.TransactionClient,
+    row: {
+      userId: string;
+      paymentId: string;
+      amount: bigint;
+      status: ChargeStatus;
+      failReason: string | null;
+    },
+  ): Promise<ChargeRow> {
     try {
-      return await this.prisma.pointTransaction.create({
+      return await client.pointTransaction.create({
         data: {
           userId: BigInt(row.userId),
           direction: CHARGE,
@@ -365,7 +563,7 @@ export class PointTransactionsService {
           paymentId: row.paymentId,
           failReason: row.failReason,
         },
-        select: { id: true, status: true, failReason: true },
+        select: CHARGE_ROW_SELECT,
       });
     } catch (cause) {
       if (
@@ -415,50 +613,71 @@ export class PointTransactionsService {
   }
 
   /**
-   * 전송 실패를 응답으로 옮긴다. 원장 줄을 `FAILED` 로 확정할지도 여기서 정한다
-   * ({@link FAIL_LEDGER_ON}).
+   * 전송 실패를 원장에 남긴다. **응답으로 돌려줄 수 없다** — 그 시점에 응답은 이미 나갔다.
+   *
+   * ## 확실한 실패에서는 Soft 를 회수한다
+   *
+   * {@link FAIL_LEDGER_ON} 의 둘은 서명 **전에** 터지므로 체인에 아무것도 가지 않았다.
+   * 그 줄은 영원히 확정되지 않으니 선지급한 Soft 도 근거를 잃는다. 회수하지 않으면
+   * **`FAILED` 인데 Soft 가 남아** 불변식 I3 이 깨지고, 사용자는 결제도 실패했는데 베팅
+   * 가능액이 부풀어 있다 — 그 Soft 로 접수된 베팅은 확정될 Hard 가 없어 만료된다.
+   *
+   * `clawbackSoft` 하나가 회수와 LIFO 예약 해제를 함께 한다(정책 §3-3 · §5-1 ①).
+   * 상태 전이와 회수가 **한 트랜잭션**이어야 한다 — 갈라지면 둘 중 하나만 남는다.
+   *
+   * ## 나머지 사유는 `PAID` 로 남긴다 — Soft 도 유지한다
+   *
+   * 갔는지 모르기 때문이다(정책 §5-1 ③ *"타임아웃은 실패의 증거가 아니다"*). 실제로
+   * 갔으면 인덱서가 로그를 그 줄에 연결하고, 안 갔으면 `PAID` + `txHash` NULL 로 남아
+   * {@link recoverUnsentCharges} 가 경과 시간으로 걸러 재전송한다. **Soft 를 여기서
+   * 걷으면 늦게 성공한 충전이 잔액 없이 확정된다.**
+   *
+   * ⚠️ 이 메서드는 **요청 처리 중 그 자리에서 확실해진 실패** 하나만 다룬다. 스케줄러가
+   * 나중에 발견하는 4종(미전송 · 결과 불명 · 확정 실패 · 재조직)은 S15P21A503-359 다.
    */
-  private async toSendError(cause: unknown, id: bigint): Promise<unknown> {
-    if (!(cause instanceof AdminTxError)) return cause;
+  private async onSendFailure(id: bigint, cause: unknown): Promise<void> {
+    const failure = cause instanceof AdminTxError ? cause.failure : null;
+    const detail = cause instanceof Error ? cause.message : String(cause);
 
-    if (!FAIL_LEDGER_ON.has(cause.failure)) {
-      // 갔는지 모르므로 `PAID` 로 남긴다. 실제로 갔으면 확정 핸들러가 결합하고,
-      // 안 갔으면 `PAID` + `txHash` NULL 로 잔류한다 — 복구 경로가 없는 쪽이다
-      // ({@link FAIL_LEDGER_ON} 의 "남는 위험").
-      return new AppException(
-        ERROR_CODES.CHAIN_SEND_FAILED,
-        HttpStatus.BAD_GATEWAY,
-        '체인에 민팅 요청을 보내지 못했습니다.',
-        { failure: cause.failure },
+    if (failure === null || !FAIL_LEDGER_ON.has(failure)) {
+      this.logger.warn(
+        `민팅 전송 실패 — pointTransactionId=${id.toString()} ` +
+          `failure=${failure ?? 'UNKNOWN'} (PAID 유지) ${detail}`,
       );
+      return;
     }
 
-    await this.prisma.pointTransaction
-      .update({
-        where: { id },
-        data: {
-          status: FAILED,
-          failReason: truncate(
-            cause.detail ?? '체인이 민팅 요청을 거절했습니다.',
-          ),
-        },
+    await this.prisma
+      .$transaction(async (tx) => {
+        const row = await tx.pointTransaction.update({
+          where: { id },
+          data: {
+            status: FAILED,
+            failReason: truncate(
+              `${REFUND_REQUIRED} ${failure} ${
+                cause instanceof AdminTxError && cause.detail !== undefined
+                  ? cause.detail
+                  : '체인이 민팅 요청을 거절했습니다.'
+              }`,
+            ),
+          },
+          select: { userId: true },
+        });
+
+        await clawbackSoft(tx, row.userId, id);
       })
       .catch((error: unknown) => {
-        // 못 바꿔도 `PAID` 로 잔류할 뿐이다. 전송은 실제로 안 나갔으므로
-        // `txHash` 가 NULL 이고, 복구 루틴이 경과 시간으로 걸러내 재전송한다.
-        // 갱신 실패가 원래 오류를 덮지 않게 한다.
+        // 못 바꿔도 `PAID` 로 잔류할 뿐이다. 전송은 실제로 안 나갔으므로 `txHash` 가
+        // NULL 이고, 복구 루틴이 경과 시간으로 걸러내 재전송한다 — 그 재전송도 같은
+        // 이유로 실패하면 그쪽이 `REMINT_FAILED:` 로 확정한다. 회수가 미뤄질 뿐 잃지 않는다.
         this.logger.warn(
           `충전 줄 실패 처리 실패 — pointTransactionId=${id.toString()} ${String(error)}`,
         );
       });
 
-    // revert 는 대부분 우리 검증이 놓친 입력 오류다. 4xx 로 내려야 예외 필터가 message 를
-    // 지우지 않아(5xx 는 내부 정보 보호로 마스킹한다) 사용자가 사유를 볼 수 있다.
-    return new AppException(
-      ERROR_CODES.CHARGE_CHAIN_REJECTED,
-      HttpStatus.UNPROCESSABLE_ENTITY,
-      '체인이 민팅 요청을 거절했습니다.',
-      { failure: cause.failure, detail: cause.detail },
+    this.logger.warn(
+      `민팅 전송 확실 실패 — pointTransactionId=${id.toString()} ` +
+        `failure=${failure} (FAILED · Soft 회수)`,
     );
   }
 
@@ -466,20 +685,19 @@ export class PointTransactionsService {
    * `id` 를 **여기서** 문자열로 바꾼다. `ResponseInterceptor` 의 bigint 변환에 기대면
    * Swagger 문서(DTO 타입)와 실제 응답이 갈라진다 — 이벤트 생성의 `nonce` 가 같은 이유로
    * 이미 그렇게 돼 있다.
+   *
+   * **체인 좌표는 언제나 `null` 이다.** 전송을 기다리지 않으므로 응답 시점에 해시가
+   * 존재하지 않는다(S15P21A503-356). 화면은 {@link getCharge} 로 읽는다.
    */
-  private toResponse(
-    row: { id: bigint; status: string; failReason: string | null },
-    amount: bigint,
-    sent: SentTx | null,
-  ): CreateChargeResponseDto {
+  private toResponse(row: ChargeRow, amount: bigint): CreateChargeResponseDto {
     return {
       id: row.id.toString(),
       // DB 는 VarChar 라 CHECK 제약이 없다. 방금 이 서비스가 공유 상수로 넣은 값이므로
       // 다시 검사하지 않고 그대로 통과시킨다(`betting-events.service.ts` 와 같은 판단).
       status: row.status as ChargeStatus,
       amount: amount.toString(),
-      chainId: sent?.chainId ?? null,
-      txHash: sent?.txHash ?? null,
+      chainId: null,
+      txHash: null,
       failReason: row.failReason,
     };
   }

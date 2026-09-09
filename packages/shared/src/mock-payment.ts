@@ -15,8 +15,12 @@
  *
  * | 값 | 원장에 남는 것 |
  * |---|---|
- * | `SUCCESS` | `status = PAID` → 민팅 전송 → 인덱서가 `COMPLETED` 로 |
+ * | `SUCCESS` | `status = PAID` + **Soft 선지급** → (응답 뒤) 민팅 전송 → 최종 확정 판정을 통과하면 `COMPLETED` + Hard 전환 |
  * | `REJECTED` | `status = FAILED` + `failReason`. **포인트는 지급되지 않는다** |
+ *
+ * `SUCCESS` 인데도 `FAILED` 가 되는 경우가 하나 있다 — **선지급 한도 초과**
+ * (S15P21A503-356). 그때 `failReason` 이 `REFUND_REQUIRED:` 로 시작한다: 결제는 승인됐는데
+ * 포인트를 주지 못했으므로 **사람이 환불해야 하는 줄**이다.
  */
 export const MOCK_PAYMENT_RESULTS = ['SUCCESS', 'REJECTED'] as const;
 export type MockPaymentResult = (typeof MOCK_PAYMENT_RESULTS)[number];
