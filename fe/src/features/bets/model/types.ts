@@ -277,7 +277,7 @@ export type MyBetsQuery = {
   status?: BetStatus
 }
 
-/** 모양을 `BettingEventPage`·`ChargeHistoryPage` 와 맞춘다. 화면의 페이지 처리 코드가 같아진다. */
+/** 모양을 `BettingEventPage`·`PointTransactionsPage` 와 맞춘다. 화면의 페이지 처리 코드가 같아진다. */
 export type MyBetsPage = {
   items: MyBet[]
   page: number

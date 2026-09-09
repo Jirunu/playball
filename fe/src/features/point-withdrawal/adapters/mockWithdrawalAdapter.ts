@@ -127,6 +127,23 @@ function seededRows(): unknown[] {
       failReason: null,
     },
     {
+      /*
+        `BURNED` 한 줄 (S15P21A503-401).
+
+        **지금 흐름에서는 나오지 않는 값이다** — 모킹 지급에는 기다릴 외부 시스템이 없어
+        소각 확정과 지급 완료가 같은 시점이다(BE S15P21A503-199 결정 3). 그래도 계약에는
+        있고, 지갑 내역이 원장을 그대로 읽기 시작하면 **모르는 상태 한 줄이 목록을 통째로
+        죽인다.** 그 경로를 목업에서 늘 밟아 두려고 남긴다.
+      */
+      id: '40',
+      status: 'BURNED',
+      amount: '20000',
+      createdAt: minutesAgo(150),
+      chainId: targetChain.chainId,
+      txHash: hash('b04e'),
+      failReason: null,
+    },
+    {
       id: '37',
       status: 'FAILED',
       amount: '15000',
@@ -154,10 +171,45 @@ function seededRows(): unknown[] {
   return rows
 }
 
-export class MockWithdrawalAdapter implements WithdrawalAdapter {
-  private nextId = 41
-  private readonly rows = new Map<string, MockRow>()
+/*
+  ── 접수한 인출 (모듈 수준) ──
 
+  전에는 어댑터 인스턴스 필드였다. 모듈로 올린 것은 **지갑 내역 목업이 같은 줄을 읽어야 하기
+  때문**이다 (S15P21A503-401).
+
+  실서버는 원장 표가 하나(`point_transactions`)라 인출을 신청하면 지갑 내역에도 바로 나온다.
+  목업이 두 곳으로 나뉘어 있으면 **"인출했는데 내역에 없다"** 가 되는데, 수령 상태에서 똑같이
+  겪었다(S15P21A503-384). `readMockClaimState`·`readMockMileageGrants` 와 같은 방법이다.
+*/
+let nextId = 41
+const acceptedRows = new Map<string, MockRow>()
+
+/**
+ * 지갑 내역 목업이 읽어 가는 인출 줄 — 이번 세션에 접수한 것과 씨앗을 합친 최신순이다.
+ *
+ * **폴링 상태를 여기서 건드리지 않는다.** `getWithdrawal` 은 조회할 때마다 하나씩 까서
+ * 확정으로 넘기는데, 목록이 같은 짓을 하면 화면을 열어보기만 해도 처리 중인 건이 완료로
+ * 바뀐다. 읽기만 한다.
+ */
+export function readMockWithdrawalRows(): unknown[] {
+  const accepted = [...acceptedRows.entries()]
+    .map(([id, row]) => ({
+      id,
+      status: row.pollsLeft === 0 ? row.settled : ('REQUESTED' as const),
+      amount: row.amount,
+      createdAt: row.createdAt,
+      chainId: targetChain.chainId,
+      txHash: row.pollsLeft === 0 && row.settled === 'FAILED' ? null : MOCK_TX_HASH,
+      failReason:
+        row.pollsLeft === 0 && row.settled === 'FAILED' ? '체인이 인출 요청을 거절했습니다.' : null,
+    }))
+    // 접수 순서대로 들어 있으므로 뒤집으면 최신순이다. 서버도 신청 최신순으로 준다.
+    .reverse()
+
+  return [...accepted, ...seededRows()]
+}
+
+export class MockWithdrawalAdapter implements WithdrawalAdapter {
   async createIntent(request: WithdrawIntentRequest): Promise<WithdrawSigningDocument> {
     // 발급 단계의 잔액 검사는 실서버에도 있다 — 헛서명을 막는 빠른 실패다.
     // 진짜 판정은 접수의 조건부 차감이라, 목업도 같은 자리에서만 흉내 낸다.
@@ -217,11 +269,11 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
       throw new ApiError('WITHDRAW_INSUFFICIENT_BALANCE', 422, '포인트가 부족합니다.')
     }
 
-    const id = String(this.nextId)
-    this.nextId += 1
+    const id = String(nextId)
+    nextId += 1
 
     const trigger = triggerOf(request.amount)
-    this.rows.set(id, {
+    acceptedRows.set(id, {
       amount: request.amount,
       pollsLeft: 2,
       settled:
@@ -246,7 +298,7 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
   async getWithdrawal(id: string): Promise<WithdrawalReceipt> {
     await Promise.resolve()
 
-    const row = this.rows.get(id)
+    const row = acceptedRows.get(id)
     if (row === undefined) throw new ApiError('NOT_FOUND', 404, '인출 건을 찾을 수 없습니다.')
 
     if (row.pollsLeft > 0) row.pollsLeft -= 1
@@ -267,28 +319,8 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
   async getWithdrawals(query: MyWithdrawalsQuery): Promise<MyWithdrawalsPage> {
     await Promise.resolve()
 
-    /*
-      🔴 **여기서 pollsLeft 를 건드리지 않는다.** `getWithdrawal` 은 조회할 때마다 하나씩
-      까서 확정으로 넘기는데, 목록이 같은 짓을 하면 화면을 열어보기만 해도 처리 중인 건이
-      완료로 바뀐다. 목록은 **현재 상태를 읽기만** 한다.
-    */
-    const accepted = [...this.rows.entries()]
-      .map(([id, row]) => ({
-        id,
-        status: row.pollsLeft === 0 ? row.settled : ('REQUESTED' as const),
-        amount: row.amount,
-        createdAt: row.createdAt,
-        chainId: targetChain.chainId,
-        txHash: row.pollsLeft === 0 && row.settled === 'FAILED' ? null : MOCK_TX_HASH,
-        failReason:
-          row.pollsLeft === 0 && row.settled === 'FAILED'
-            ? '체인이 인출 요청을 거절했습니다.'
-            : null,
-      }))
-      // 접수 순서대로 들어 있으므로 뒤집으면 최신순이다. 서버도 신청 최신순으로 준다.
-      .reverse()
-
-    const all = [...accepted, ...seededRows()].map(parseWithdrawalReceipt)
+    // 지갑 내역 목업과 **같은 줄**을 본다. 두 곳이 각자 만들면 한쪽만 갱신되는 순간이 생긴다.
+    const all = readMockWithdrawalRows().map(parseWithdrawalReceipt)
     const start = (query.page - 1) * query.size
 
     return parseMyWithdrawalsPage({

@@ -1,18 +1,29 @@
 import { Fragment, useEffect, useState } from 'react'
-import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared'
+import { POINT_TRANSACTION_STATUSES, type PointTransactionStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { MileageHistory } from '@/features/mileage'
+import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
-import { fetchHistoryPage } from '@/features/point-charge/lib/historySource'
 import type {
-  ChargeHistoryQuery,
   HistoryAsset,
   HistoryDirection,
+  PointTransactionsQuery,
   WalletHistoryRow,
 } from '@/features/point-charge/model/types'
 
-const FAILED = CHARGE_STATUSES[3]
+const FAILED = 'FAILED'
+
+/**
+ * 상태 필터에 내보낼 값.
+ *
+ * `BURNED` 를 뺀다. **원장에는 있지만 지금 흐름에 나타나지 않아서**다 — 모킹 지급에는 기다릴
+ * 외부 시스템이 없어 소각 확정과 지급 완료가 같은 시점이다(BE S15P21A503-199 결정 3).
+ * 고르면 늘 빈 목록이 되는 필터를 두면 사용자가 자기 내역이 사라졌다고 읽는다.
+ *
+ * **줄을 그리는 쪽은 5종을 전부 안다**(`STATUS_LABELS`) — 오지 않는 것과 못 읽는 것은 다르다.
+ */
+const FILTERABLE_STATUSES = POINT_TRANSACTION_STATUSES.filter((value) => value !== 'BURNED')
 
 /** 한 쪽에 보여줄 줄 수. 첫 값이 기본이다. */
 const PAGE_SIZES = [5, 10, 20] as const
@@ -44,19 +55,45 @@ const ASSET_UNITS: Record<HistoryAsset, string> = {
  *
  * **`PAID` 는 "처리 중" 이다.** 결제는 끝났고 민팅 확정을 기다리는 상태이며 잔액은 아직 늘지
  * 않았다. 여기서 "완료" 라고 쓰면 사용자가 지갑에 없는 포인트를 있다고 읽는다.
+ *
+ * `BURNED` 도 처리 중이다 — 체인은 태웠고 지급이 남았다. 사용자에게는 `PAID` 와 구분할 실익이
+ * 없다. 필터에는 내보내지 않지만(`FILTERABLE_STATUSES`) 값이 오면 읽을 수 있어야 한다.
  */
-const STATUS_LABELS: Record<ChargeStatus, string> = {
+const STATUS_LABELS: Record<PointTransactionStatus, string> = {
   REQUESTED: '접수됨',
   PAID: '처리 중',
+  BURNED: '처리 중',
   COMPLETED: '완료',
   FAILED: '실패',
 }
 
-const STATUS_TONES: Record<ChargeStatus, string> = {
+const STATUS_TONES: Record<PointTransactionStatus, string> = {
   REQUESTED: 'text-n-400',
   PAID: 'text-pending',
+  BURNED: 'text-pending',
   COMPLETED: 'text-success',
   FAILED: 'text-failed',
+}
+
+/**
+ * 🔴 **인출의 `REQUESTED` 는 "접수됨" 이 아니다.**
+ *
+ * 충전의 `REQUESTED` 는 아직 아무 일도 안 일어난 상태지만, 인출은 **차감까지 끝나고 소각
+ * 확정을 기다리는** 상태다 — 돈이 이미 나갔다(BE DTO 가 같은 경고를 적어 두었다).
+ * `접수됨` 으로 보여주면 사용자가 아직 취소할 수 있는 단계로 읽는다.
+ *
+ * 전에는 `historySource.ts` 가 인출 상태를 충전 어휘로 **옮겨 담아** 이 문제를 피했다
+ * (`REQUESTED` → `PAID`). 원장 API 하나로 바뀌면서 그 변환이 사라졌으므로(S15P21A503-401),
+ * **값이 아니라 문구가 방향을 본다.** 값을 손대면 필터·검색이 서버와 어긋난다.
+ */
+function statusLabel(row: WalletHistoryRow): string {
+  if (row.direction === 'WITHDRAW' && row.status === 'REQUESTED') return '처리 중'
+  return STATUS_LABELS[row.status]
+}
+
+function statusTone(row: WalletHistoryRow): string {
+  if (row.direction === 'WITHDRAW' && row.status === 'REQUESTED') return 'text-pending'
+  return STATUS_TONES[row.status]
 }
 
 const SELECT =
@@ -130,7 +167,7 @@ function visiblePages(current: number, total: number): number[] {
 export default function WalletHistory() {
   const [direction, setDirection] = useState<Or<HistoryDirection>>(ALL)
   const [asset, setAsset] = useState<Or<HistoryAsset>>(ALL)
-  const [status, setStatus] = useState<Or<ChargeStatus>>(ALL)
+  const [status, setStatus] = useState<Or<PointTransactionStatus>>(ALL)
   const [keyword, setKeyword] = useState('')
   /** 입력할 때마다 조회하지 않는다. 검색 버튼(또는 Enter)이 이 값을 올린다. */
   const [appliedKeyword, setAppliedKeyword] = useState('')
@@ -158,7 +195,7 @@ export default function WalletHistory() {
     const controller = new AbortController()
     void retryCount
 
-    const query: ChargeHistoryQuery = {
+    const query: PointTransactionsQuery = {
       page: pageNumber,
       size: pageSize,
       ...(direction === ALL ? {} : { direction }),
@@ -167,9 +204,15 @@ export default function WalletHistory() {
       ...(appliedKeyword === '' ? {} : { keyword: appliedKeyword }),
     }
 
-    // 충전·인출 두 소스를 합쳐서 준다 (S15P21A503-350). 어댑터를 직접 부르지 않는 이유는
-    // `lib/historySource.ts` 주석에 있다 — 원장 목록 API 가 없어 프론트가 합치고 있다.
-    void fetchHistoryPage(query, controller.signal)
+    /*
+      원장 하나를 한 번 부른다 (S15P21A503-401). 충전과 인출이 같은 목록으로 오고, 필터·정렬·
+      쪽 나누기를 전부 서버가 한다.
+
+      전에는 `lib/historySource.ts` 가 충전 API 와 인출 API 를 각각 300건까지 받아 로컬에서
+      합쳤다 — 그보다 오래된 내역은 화면에 아예 없었고, 첫 조회에 요청이 최대 6번 나갔다.
+    */
+    void chargeAdapter
+      .getPointTransactions(query, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return
         setRows(value.items)
@@ -236,13 +279,13 @@ export default function WalletHistory() {
             disabled={isMileage}
             onChange={(event) => {
               changeFilter(() => {
-                setStatus(event.target.value as Or<ChargeStatus>)
+                setStatus(event.target.value as Or<PointTransactionStatus>)
               })
             }}
             value={status}
           >
             <option value={ALL}>전체</option>
-            {CHARGE_STATUSES.map((value) => (
+            {FILTERABLE_STATUSES.map((value) => (
               <option key={value} value={value}>
                 {STATUS_LABELS[value]}
               </option>
@@ -251,7 +294,12 @@ export default function WalletHistory() {
         </label>
 
         <label className="text-body-sm">
-          <span className="block text-n-400">검색 (금액·트랜잭션)</span>
+          {/*
+            금액은 **완전 일치**다 — `100` 으로 `10000` 을 찾을 수 없다(서버가 `amount` 를
+            BIGINT 로 두고 캐스팅을 피했다). 라벨에 그 사실을 적어 두지 않으면 사용자는
+            검색이 고장난 것으로 읽는다 (S15P21A503-401).
+          */}
+          <span className="block text-n-400">검색 (금액 전체·트랜잭션)</span>
           <input
             className={`${SELECT} ${DISABLED} mt-1`}
             disabled={isMileage}
@@ -491,9 +539,9 @@ function HistoryBody({ rows, error, onRetry, blankRows }: HistoryBodyProps) {
                   <td className={`${CELL} tabular-nums`}>
                     {formatAmount(row.amount)} {ASSET_UNITS[row.asset]}
                   </td>
-                  <td className={`${CELL} ${STATUS_TONES[row.status]}`}>
+                  <td className={`${CELL} ${statusTone(row)}`}>
                     {/* 색만으로 상태를 전달하지 않는다 — 문구가 상태를 말한다. */}
-                    {STATUS_LABELS[row.status]}
+                    {statusLabel(row)}
                     {/*
                       사유를 아랫줄에 깔면 실패한 줄만 키가 커진다. 같은 줄에 이어 붙이고,
                       열 너비를 넘기면 말줄임으로 잘라 행 높이를 지킨다.

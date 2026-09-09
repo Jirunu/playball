@@ -1,15 +1,20 @@
-import { CHARGE_STATUSES, type ChargeStatus } from '@app/shared'
+import {
+  CHARGE_STATUSES,
+  POINT_TRANSACTION_STATUSES,
+  type ChargeStatus,
+  type PointTransactionStatus,
+} from '@app/shared'
 
 import { apiRequest } from '@/app/api/client'
 import {
   HISTORY_ASSETS,
   HISTORY_DIRECTIONS,
-  type ChargeHistoryPage,
-  type ChargeHistoryQuery,
   type ChargeRequest,
   type ChargeResult,
   type HistoryAsset,
   type HistoryDirection,
+  type PointTransactionsPage,
+  type PointTransactionsQuery,
   type WalletHistoryRow,
 } from '@/features/point-charge/model/types'
 
@@ -23,6 +28,13 @@ function isChargeStatus(value: unknown): value is ChargeStatus {
   return typeof value === 'string' && (CHARGE_STATUSES as readonly string[]).includes(value)
 }
 
+/** 원장 전체 집합. 충전 4종에 인출의 `BURNED` 가 더해진 5종이다. */
+function isPointTransactionStatus(value: unknown): value is PointTransactionStatus {
+  return (
+    typeof value === 'string' && (POINT_TRANSACTION_STATUSES as readonly string[]).includes(value)
+  )
+}
+
 /** `null` 이거나 문자열인 칸. 서버가 안 준 경우도 `null` 로 맞춘다. */
 function optionalString(value: unknown): string | null {
   if (value === null || value === undefined) return null
@@ -30,30 +42,42 @@ function optionalString(value: unknown): string | null {
 }
 
 /**
- * 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
+ * 원장 줄의 공통 칸. **상태는 여기서 보지 않는다.**
+ *
+ * 단건(충전)과 목록(원장)이 허용하는 상태 집합이 다르기 때문이다 — 단건은 4종, 목록은
+ * `BURNED` 를 포함한 5종이다 (S15P21A503-401). 나머지 칸은 완전히 같아서 한 곳에 둔다.
  *
  * `id` 를 `String()` 으로 정규화한다 — BIGINT 라 서버는 문자열로 주지만, 목업이 실수로
  * number 를 넣어도 화면까지 흘러가지 않게 여기서 막는다.
  */
-export function parseChargeResult(value: unknown): ChargeResult {
+function parseLedgerFields(value: unknown, message: string): Omit<ChargeResult, 'status'> {
   if (
     !isRecord(value) ||
     (typeof value.id !== 'string' && typeof value.id !== 'number') ||
-    !isChargeStatus(value.status) ||
     typeof value.amount !== 'string'
   ) {
-    throw new TypeError('충전 응답 형식이 올바르지 않습니다.')
+    throw new TypeError(message)
   }
 
   return {
     id: String(value.id),
-    status: value.status,
     amount: value.amount,
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : undefined,
     chainId: typeof value.chainId === 'number' ? value.chainId : null,
     txHash: optionalString(value.txHash),
     failReason: optionalString(value.failReason),
   }
+}
+
+/** 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다. */
+export function parseChargeResult(value: unknown): ChargeResult {
+  const message = '충전 응답 형식이 올바르지 않습니다.'
+  const base = parseLedgerFields(value, message)
+  const status: unknown = isRecord(value) ? value.status : undefined
+
+  if (!isChargeStatus(status)) throw new TypeError(message)
+
+  return { ...base, status }
 }
 
 /**
@@ -79,11 +103,10 @@ export async function fetchCharge(id: string, signal?: AbortSignal): Promise<Cha
 }
 
 /**
- * 내 충전 내역.
+ * 내 포인트 원장 — **충전과 인출이 한 목록으로 온다** (S15P21A503-205).
  *
- * ⚠️ **백엔드에 아직 이 엔드포인트가 없다.** `api_convention` 의 이름 규칙(`/me/…`,
- * 복수형 리소스)에 맞춰 FE 가 제안하는 경로이고, `-205` 담당자와 맞춰야 한다. 그때까지는
- * 목업 어댑터만 이 계약을 만족한다.
+ * 전에는 프론트가 제안만 해 둔 경로였고, 두 API 를 각각 300건까지 받아 로컬에서 합쳤다
+ * (`lib/historySource.ts`, S15P21A503-350). 그 파일은 S15P21A503-401 에서 사라졌다.
  */
 const MY_POINT_TRANSACTIONS = '/api/v1/me/point-transactions'
 
@@ -96,24 +119,31 @@ function isAsset(value: unknown): value is HistoryAsset {
 }
 
 /**
- * 내역 한 줄.
+ * 원장 한 줄.
  *
- * 축(`direction`·`asset`)이 없으면 **충전·포인트로 본다.** 지금 백엔드가 줄 수 있는 것이 그
- * 조합뿐이라, 목록 계약이 확정되기 전에도 화면이 돈다. 서버가 축을 보내기 시작하면 그대로
- * 쓰인다.
+ * **상태를 5종으로 본다** — 목록은 원장을 그대로 보므로 인출의 `BURNED` 가 올 수 있다.
+ * 4종으로 검사하면 그 한 줄 때문에 목록이 통째로 안 뜬다 (S15P21A503-401).
+ *
+ * 축(`direction`·`asset`)이 없으면 **충전·포인트로 본다.** 원장에 `asset` 컬럼이 없어
+ * 서버가 그 칸을 주지 않는다 — 이 표의 줄은 전부 포인트다(마일리지는 ADR-0008 로 원장이
+ * 없고 `features/mileage` 가 별도 API 로 그린다).
  */
 export function parseWalletHistoryRow(value: unknown): WalletHistoryRow {
-  const base = parseChargeResult(value)
+  const message = '내 포인트 원장 응답 형식이 올바르지 않습니다.'
+  const base = parseLedgerFields(value, message)
   const record = isRecord(value) ? value : {}
+
+  if (!isPointTransactionStatus(record.status)) throw new TypeError(message)
 
   return {
     ...base,
+    status: record.status,
     direction: isDirection(record.direction) ? record.direction : 'CHARGE',
     asset: isAsset(record.asset) ? record.asset : 'POINT',
   }
 }
 
-export function parseChargeHistoryPage(value: unknown): ChargeHistoryPage {
+export function parsePointTransactionsPage(value: unknown): PointTransactionsPage {
   if (
     !isRecord(value) ||
     !Array.isArray(value.items) ||
@@ -122,7 +152,7 @@ export function parseChargeHistoryPage(value: unknown): ChargeHistoryPage {
     typeof value.totalElements !== 'number' ||
     typeof value.totalPages !== 'number'
   ) {
-    throw new TypeError('충전 내역 응답 형식이 올바르지 않습니다.')
+    throw new TypeError('내 포인트 원장 응답 형식이 올바르지 않습니다.')
   }
 
   return {
@@ -135,10 +165,10 @@ export function parseChargeHistoryPage(value: unknown): ChargeHistoryPage {
   }
 }
 
-export async function fetchCharges(
-  query: ChargeHistoryQuery,
+export async function fetchPointTransactions(
+  query: PointTransactionsQuery,
   signal?: AbortSignal,
-): Promise<ChargeHistoryPage> {
+): Promise<PointTransactionsPage> {
   // 조건이 없는 축은 아예 보내지 않는다. "전체" 를 값으로 만드는 것보다 계약이 단순하다.
   const params = new URLSearchParams({ page: String(query.page), size: String(query.size) })
   if (query.direction !== undefined) params.set('direction', query.direction)
@@ -149,5 +179,5 @@ export async function fetchCharges(
   const data = await apiRequest<unknown>(`${MY_POINT_TRANSACTIONS}?${params.toString()}`, {
     signal,
   })
-  return parseChargeHistoryPage(data)
+  return parsePointTransactionsPage(data)
 }

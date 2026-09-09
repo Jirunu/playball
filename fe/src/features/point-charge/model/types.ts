@@ -7,7 +7,7 @@
  * 때문이다. 비교는 `BigInt` 로 한다.
  */
 
-import type { ChargeStatus, MockPaymentResult } from '@app/shared'
+import type { ChargeStatus, MockPaymentResult, PointTransactionStatus } from '@app/shared'
 
 /** 화면에 버튼으로 놓는 금액. 오름차순으로 둔다 — 렌더 순서가 이 순서다. */
 export const CHARGE_AMOUNT_PRESETS = ['1000', '5000', '10000', '50000'] as const
@@ -75,8 +75,8 @@ export type ChargeResult = {
  * 헤더의 **내 베팅**(`/me/bets`, `-335`)에서 본다. 축을 남겨 두면 눌러도 늘 비어 있는
  * 필터가 되고, 사용자는 그 화면이 있다는 것을 모른 채 여기서 찾는다.
  *
- * ⚠️ 마일리지는 ADR-0008 이 차감 원장을 두지 않기로 해서 데이터 구조가 없다. 그 축은
- * 화면에 남겨 두고 "준비 중" 을 보여준다.
+ * ⚠️ 마일리지는 ADR-0008 이 차감 원장을 두지 않기로 해서 이 원장에 줄이 없다. 그 축은
+ * `features/mileage` 가 별도 API 로 그린다 (S15P21A503-400).
  */
 export const HISTORY_DIRECTIONS = ['CHARGE', 'WITHDRAW'] as const
 export type HistoryDirection = (typeof HISTORY_DIRECTIONS)[number]
@@ -84,39 +84,51 @@ export type HistoryDirection = (typeof HISTORY_DIRECTIONS)[number]
 export const HISTORY_ASSETS = ['POINT', 'MILEAGE'] as const
 export type HistoryAsset = (typeof HISTORY_ASSETS)[number]
 
-/** 내역 한 줄. 충전 결과에 "무엇이 어느 자산에서" 를 더한 모양이다. */
-export type WalletHistoryRow = ChargeResult & {
+/**
+ * 내역 한 줄. 충전 결과에 "무엇이 어느 자산에서" 를 더한 모양이다.
+ *
+ * ⚠️ **`status` 만 넓다.** 목록은 원장(`point_transactions`)을 그대로 보므로 **`BURNED` 를
+ * 포함한 5종**이 온다. 충전 단건(`ChargeResult`)은 4종 그대로다 — 거기에 `BURNED` 가 올 일이
+ * 없고, 넓히면 충전 화면이 있을 수 없는 상태를 처리해야 한다 (S15P21A503-401).
+ */
+export type WalletHistoryRow = Omit<ChargeResult, 'status'> & {
+  status: PointTransactionStatus
   direction: HistoryDirection
   asset: HistoryAsset
 }
 
 /**
- * 내 내역 조회 조건. `page` 는 1부터.
+ * 내 포인트 원장 조회 조건. `page` 는 1부터.
  *
  * `ALL` 은 화면 전용 값이라 요청에서는 빼고 보낸다 — 서버에 "전체" 라는 필터를 보내는 것보다
  * 조건을 생략하는 편이 계약이 단순하다.
  */
-export type ChargeHistoryQuery = {
+export type PointTransactionsQuery = {
   page: number
   size: number
   direction?: HistoryDirection
   asset?: HistoryAsset
-  status?: ChargeStatus
-  /** 트랜잭션 해시·금액 부분 일치. 빈 문자열이면 보내지 않는다. */
+  status?: PointTransactionStatus
+  /**
+   * 트랜잭션 해시(부분 일치) 또는 금액(**완전 일치**). 빈 문자열이면 보내지 않는다.
+   *
+   * ⚠️ 금액은 부분 일치가 아니다 — `100` 으로 `10000` 을 찾을 수 없다. 서버가 `amount` 를
+   * BIGINT 로 두고 캐스팅을 피한 결과이며(BE 쿼리 DTO), 화면이 따로 더 거르지 않는다.
+   * 프론트가 다시 거르면 서버 건수와 화면 건수가 어긋난다.
+   */
   keyword?: string
 }
 
 /**
- * 충전 내역 한 쪽.
+ * 내 포인트 원장 한 쪽.
  *
  * 모양을 `BettingEventPage` 와 맞춘다 — 같은 저장소 안에서 목록 응답이 두 형태로 갈리면
- * 화면마다 페이지 처리 코드가 달라진다. 요소는 `ChargeResult` 그대로다(백엔드가 신청·조회
- * 응답을 같은 모양으로 맞춰 두었으므로 목록도 같은 요소를 담는 것이 자연스럽다).
+ * 화면마다 페이지 처리 코드가 달라진다.
  *
- * ⚠️ **아직 백엔드에 이 엔드포인트가 없다.** FE 가 제안하는 계약이고, `-205` 담당자와
- * 맞춰야 한다 (S15P21A503-289 계획서 §4-1).
+ * **충전과 인출이 한 목록으로 온다.** 원장 테이블이 하나라서다 (`GET /me/point-transactions`,
+ * S15P21A503-205). 전에는 이 계약이 프론트의 제안이었고 두 API 를 합쳐 흉내 냈다.
  */
-export type ChargeHistoryPage = {
+export type PointTransactionsPage = {
   items: WalletHistoryRow[]
   page: number
   size: number

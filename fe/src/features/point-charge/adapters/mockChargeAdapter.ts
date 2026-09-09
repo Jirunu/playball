@@ -2,15 +2,16 @@ import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
 import { earnPoints } from '@/features/auth'
+import { readMockWithdrawalRows } from '@/features/point-withdrawal'
 import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
 import {
-  parseChargeHistoryPage,
+  parsePointTransactionsPage,
   parseChargeResult,
   parseWalletHistoryRow,
 } from '@/features/point-charge/api/chargeApi'
 import type {
-  ChargeHistoryPage,
-  ChargeHistoryQuery,
+  PointTransactionsPage,
+  PointTransactionsQuery,
   ChargeRequest,
   ChargeResult,
   WalletHistoryRow,
@@ -150,20 +151,52 @@ const FILLER_HISTORY: WalletHistoryRow[] = Array.from({ length: 9 }, (_, index) 
 }))
 
 /**
+ * 인출 줄을 원장 모양으로 옮긴다 (S15P21A503-401).
+ *
+ * **상태를 바꾸지 않는다.** 전에는 인출의 `REQUESTED` 를 충전 어휘의 `PAID` 로 옮겨 담았는데,
+ * 실서버는 원장 값을 그대로 준다. 그 뜻(*차감이 끝나고 소각 확정 대기*)은 이제 화면의 상태
+ * 문구가 방향을 보고 말한다 — 목업이 값을 손대면 실서버와 다른 것을 검증하게 된다.
+ *
+ * 인출은 포인트뿐이다. 마일리지는 원장이 따로 없다(ADR-0008).
+ */
+function withdrawalHistory(): WalletHistoryRow[] {
+  return readMockWithdrawalRows().map((row) =>
+    parseWalletHistoryRow({
+      ...(row as Record<string, unknown>),
+      direction: 'WITHDRAW',
+      asset: 'POINT',
+    }),
+  )
+}
+
+/** 최신순. `createdAt` 이 없는 줄(접수 응답만 받은 것)은 뒤로 보낸다. */
+function byNewest(left: WalletHistoryRow, right: WalletHistoryRow): number {
+  const a = left.createdAt === undefined ? 0 : Date.parse(left.createdAt)
+  const b = right.createdAt === undefined ? 0 : Date.parse(right.createdAt)
+  return b - a
+}
+
+/**
  * 목업이 필터를 실제로 적용한다.
  *
  * 화면에서 조건을 골랐는데 목록이 그대로면 필터가 도는지 확인할 수 없다. 서버가 할 일을
- * 흉내내되, **조건에 맞는 데이터가 없으면 빈 목록**이 되는 것도 그대로 재현한다 — 사용
- * 내역과 마일리지가 지금 그 상태다.
+ * 흉내내되, **조건에 맞는 데이터가 없으면 빈 목록**이 되는 것도 그대로 재현한다.
+ *
+ * ⚠️ **검색 규칙을 서버와 맞춘다** (S15P21A503-401). 해시는 부분 일치, **금액은 완전 일치**다.
+ * 전에는 둘 다 부분 일치였는데, 그러면 `100` 으로 `10000` 이 걸리는 목업과 안 걸리는 서버가
+ * 갈린다 — 붙이는 날 "검색이 안 된다" 로 보인다. 서버가 그렇게 하는 이유는 `amount` 가
+ * BIGINT 라 문자열 부분 일치에 캐스팅이 필요해서다(BE 쿼리 DTO).
  */
-function matches(row: WalletHistoryRow, query: ChargeHistoryQuery): boolean {
+function matches(row: WalletHistoryRow, query: PointTransactionsQuery): boolean {
   if (query.direction !== undefined && row.direction !== query.direction) return false
   if (query.asset !== undefined && row.asset !== query.asset) return false
   if (query.status !== undefined && row.status !== query.status) return false
 
   if (query.keyword !== undefined && query.keyword !== '') {
-    const haystack = `${row.amount} ${row.txHash ?? ''}`.toLowerCase()
-    if (!haystack.includes(query.keyword.toLowerCase())) return false
+    const keyword = query.keyword.toLowerCase()
+    const byHash = (row.txHash ?? '').toLowerCase().includes(keyword)
+    const byAmount = row.amount === query.keyword
+    if (!byHash && !byAmount) return false
   }
 
   return true
@@ -210,25 +243,31 @@ export class MockChargeAdapter implements ChargeAdapter {
   }
 
   /**
-   * 내 충전 내역.
+   * 내 포인트 원장 — **이 목업이 서버 역할을 한다** (S15P21A503-401).
    *
-   * **이 세션에서 만든 줄에 미리 심은 예시를 앞에 붙인다.** 목업 저장소는 새로고침하면
-   * 비므로, 그것만 보여주면 처음 들어온 사람에게는 빈 목록이 된다. 상태 세 가지가 어떻게
-   * 보이는지 확인할 수 없어서 화면을 검증할 수 없다.
+   * 전에는 화면 쪽 `historySource.ts` 가 충전 API 와 인출 API 를 각각 300건까지 받아 합쳤다.
+   * 실서버는 원장 표가 하나라 한 번에 주므로, **목업도 한 번에 준다** — 충전 줄과 인출 줄을
+   * 여기서 모아 최신순으로 세우고 필터·쪽 나누기까지 마친 뒤 돌려준다.
+   *
+   * **이 세션에서 만든 줄에 미리 심은 예시를 붙인다.** 목업 저장소는 새로고침하면 비므로,
+   * 그것만 보여주면 처음 들어온 사람에게는 빈 목록이 되어 상태별 표시를 확인할 수 없다.
    */
-  async getCharges(query: ChargeHistoryQuery, signal?: AbortSignal): Promise<ChargeHistoryPage> {
+  async getPointTransactions(
+    query: PointTransactionsQuery,
+    signal?: AbortSignal,
+  ): Promise<PointTransactionsPage> {
     await delay(LATENCY_MS)
     signal?.throwIfAborted()
 
     const created = [...rows.values()].map((row) => parseWalletHistoryRow(row.result)).reverse()
-    const all = [...created, ...SEEDED_HISTORY, ...FILLER_HISTORY].filter((row) =>
-      matches(row, query),
-    )
+    const all = [...created, ...SEEDED_HISTORY, ...FILLER_HISTORY, ...withdrawalHistory()]
+      .filter((row) => matches(row, query))
+      .sort(byNewest)
 
     const start = (query.page - 1) * query.size
     const items = all.slice(start, start + query.size)
 
-    return parseChargeHistoryPage({
+    return parsePointTransactionsPage({
       items,
       page: query.page,
       size: query.size,
