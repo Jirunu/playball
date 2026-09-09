@@ -216,6 +216,17 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 없다**는 뜻 하나뿐이다. `isHit` · `payoutAmount` 로 적립 여부를 추측하면 안 된다 — 적립기는
 미적중·적중자 0명 분기에서도 기록을 만든다.
 
+`totalPool` · `winnerPool` · `rake` 도 같은 응답의 필드다 (S15P21A503-408). **`EventSettled`
+온체인 로그가 실어 온 값의 스냅샷**이고, 화면이 `payoutAmount` 옆에 산정 근거를 그리는
+재료다 — 서버가 다시 계산하거나 세 값의 관계를 검산해 보정하지 않는다.
+
+- `null` 은 **정산되지 않았다**는 뜻이다 (정산 전 · 취소). `"0"` 은 정산됐고 실제로 0이다 —
+  `payoutAmount` 와 같은 규칙이다
+- **`rake` 는 비율이 아니라 금액이다.** `netPool = totalPool - rake` 가 근거다. 적중자가
+  0명이면 나눠 줄 상대가 없어 `totalPool` 과 같을 수 있다
+- **경기 단위 값이다.** 같은 경기 참여자 모두가 같은 값을 본다. 셋은 함께 채워지므로
+  전부 `null` 이거나 전부 값이 있다
+
 ## 6. 상태 표현 규칙 (우리 도메인 핵심)
 
 > **⟲ 원문 정정 — 이 절은 통째로 다시 썼다.**
