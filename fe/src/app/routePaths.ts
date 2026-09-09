@@ -47,6 +47,8 @@ export const ROUTE_PATHS = {
   adminEventsPending: `${ADMIN}/events/pending`,
   /** 응모 관리. 화면은 S15P21A503-383 이 만든다 — 그 티켓이 "먼저 붙는 쪽이 라우트만 먼저 둔다" 고 적었다. */
   adminRaffles: `${ADMIN}/raffles`,
+  /** 응모 이벤트 등록. 쓸 사람(S15P21A503-381)이 만들었다. */
+  adminRaffleCreate: `${ADMIN}/raffles/new`,
 } as const
 
 export function eventDetailPath(id: string): string {
