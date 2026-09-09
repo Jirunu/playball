@@ -35,7 +35,11 @@ CI Job을 시작하고 Jenkins가 Commit Status를 GitLab MR에 보고한다.
 - `/srv/pred-block/repository`에 checkout한 이 저장소
 - GitLab webhook 연결 전에 준비할 Jenkins 도메인, Host Nginx와 TLS 인증서
 - `/etc/pred-block/dev.env`, `/etc/pred-block/prod.env`, `/etc/pred-block/ai.env`
-- `pred-block-ai-network` 외부 Docker 네트워크
+- 외부 Docker 네트워크 `pred-block-ai-network`, `pred-block-backend-ai-network`,
+  `pred-block-backend-scraper-network`. **`infra/deploy/deploy-compose.sh`가 실행 시 없으면
+  멱등하게 생성하므로 수동 준비는 선택 사항이다.** Compose가 `external: true`로 선언하는
+  네트워크는 어떤 project도 자동 생성하지 않으므로, 배포 스크립트를 거치지 않고 직접
+  `docker compose up`을 실행할 때는 먼저 만들어야 한다.
 
 환경 파일 디렉터리와 권한은 Docker socket 그룹을 기준으로 설정한다. 비밀값을 명령행에
 직접 출력하지 않는다.
@@ -433,6 +437,29 @@ Compose 갱신은 기존 환경별 deploy lock이 직렬화한다.
 
 `master → prod`는 자동 호출하지 않는다. 기존 CD Job의 수동 parameter 입력과 production 승인
 단계를 유지한다.
+
+### Compose 설정만 반영하기
+
+이미지를 바꾸지 않고 Compose 설정만 서버에 적용해야 할 때가 있다. 네트워크 추가처럼
+`infra/compose` 아래만 변경된 경우다. 이때 파트 CD를 돌리면 이미지가 교체되고 BE CD는
+DB 마이그레이션까지 실행하므로 변경 범위와 맞지 않는다.
+
+```bash
+bash infra/deploy/deploy-compose.sh config dev
+bash infra/deploy/deploy-compose.sh config prod
+bash infra/deploy/deploy-compose.sh config ai
+```
+
+- 대상 서비스의 **현재 실행 중 이미지를 읽어 그대로 다시 사용한다.** 이미지 태그가 바뀌지
+  않는다.
+- 서비스가 실행 중이 아니면 이미지를 알 수 없으므로 **실패한다.** 최초 기동은 파트 CD가
+  담당한다. 이는 존재하지 않는 placeholder 이미지로 컨테이너가 재생성되는 것을 막기 위한
+  의도된 동작이다.
+- **마이그레이션 컨테이너를 실행하지 않는다.** `build`와 `pull`도 실행하지 않는다.
+- 파트 CD와 달리 `--no-deps` 없이 project 전체를 `up -d`한다. 설정 변경이 여러 서비스에
+  걸칠 수 있기 때문이다.
+- **롤백이 없다.** 실패 원인이 Compose 파일 자체이므로 스크립트가 되돌릴 수 없다. 실패하면
+  저장소에서 설정을 되돌린 뒤 다시 실행한다.
 
 ## 8. 배포 상태와 rollback 확인
 
