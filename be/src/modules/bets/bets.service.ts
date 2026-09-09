@@ -19,6 +19,11 @@ import {
   type ChainPort,
   type WatchedAddress,
 } from '../../clients/chain/chain.port';
+import {
+  BALANCE_SELECT,
+  availableForBet,
+  reserveForBet,
+} from '../../balance/ledger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
@@ -436,22 +441,15 @@ export class BetsService {
     amount: bigint,
   ) {
     return this.prisma.$transaction(async (tx) => {
-      // 잔액 판정과 차감이 한 문장이라 DB 가 직렬화한다. 읽고 비교한 뒤 쓰면
-      // 동시 요청 둘이 같은 잔액을 읽어 **둘 다 통과한다** (완료 기준 ①).
-      const deducted = await tx.user.updateMany({
-        where: { id: userId, pointBalance: { gte: amount } },
-        data: { pointBalance: { decrement: amount } },
-      });
-
-      if (deducted.count === 0) {
-        throw new AppException(
-          ERROR_CODES.BET_INSUFFICIENT_BALANCE,
-          HttpStatus.UNPROCESSABLE_ENTITY,
-          '포인트가 부족합니다.',
-        );
-      }
-
-      // 차감과 같은 트랜잭션이다 (완료 기준 ②). 되감기면 잔액도 행도 남지 않는다.
+      // 🔴 **접수는 차감하지 않는다. 예약한다** (S15P21A503-355).
+      //
+      // 잔액이 실제로 주는 것은 온체인 확정(`indexer/handlers/bet.ts`) 하나뿐이고,
+      // 거절·만료는 예약을 **해제**한다. 잔액이 두 번 움직이지 않으므로 이중 지급이
+      // 구조적으로 불가능해진다.
+      //
+      // 예약이 행보다 **뒤에** 오는 것은 `reserveForBet` 이 `betId` 를 필요로 하기
+      // 때문이다(배정 내역을 그 행에 적는다). 같은 트랜잭션이라 예약이 실패하면 방금
+      // 만든 행도 함께 사라진다.
       const bet = await this.insertOrRecycleBet(
         tx,
         userId,
@@ -461,14 +459,26 @@ export class BetsService {
         amount,
       );
 
-      // 같은 트랜잭션 안에서 읽어야 방금 깎은 값이 나온다. 밖에서 읽으면 그 사이
-      // 다른 요청이 끼어들어 응답과 실제가 어긋날 수 있다.
+      // 판정과 갱신이 한 문장이라 DB 가 직렬화한다. 읽고 비교한 뒤 쓰면 동시 요청 둘이
+      // 같은 잔액을 읽어 **둘 다 통과한다** (완료 기준 ①).
+      const reserved = await reserveForBet(tx, userId, bet.id, amount);
+
+      if (!reserved.ok) {
+        throw new AppException(
+          ERROR_CODES.BET_INSUFFICIENT_BALANCE,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          '포인트가 부족합니다.',
+        );
+      }
+
+      // 같은 트랜잭션 안에서 읽어야 방금 잠근 값이 반영된 잔액이 나온다. 밖에서 읽으면
+      // 그 사이 다른 요청이 끼어들어 응답과 실제가 어긋날 수 있다.
       const after = await tx.user.findUniqueOrThrow({
         where: { id: userId },
-        select: { pointBalance: true },
+        select: BALANCE_SELECT,
       });
 
-      return { bet, pointBalance: after.pointBalance };
+      return { bet, pointBalance: availableForBet(after) };
     });
   }
 
@@ -485,14 +495,13 @@ export class BetsService {
    * ## 조건부 UPDATE 가 동시성 방어다
    *
    * 선조회(`existing`)는 **분기를 고르는 데만** 쓴다. `SELECT` 는 락을 잡지 않아, 동시 요청
-   * 둘이 같은 거절 행을 보고 둘 다 덮으면 **차감은 두 번, 남는 행은 하나**가 된다.
+   * 둘이 같은 거절 행을 보고 둘 다 덮으면 **예약은 두 번, 남는 행은 하나**가 된다.
    * 그래서 실제 쓰기는 `status: REJECTED` 를 조건으로 달아 DB 가 직렬화하게 한다 — 잔액
-   * 차감(`updateMany` + `pointBalance: { gte }`)이 쓰는 것과 같은 관용구다. 진 쪽은 0건을
+   * 예약(`balance/ledger` 의 조건부 갱신 한 문장)이 쓰는 것과 같은 관용구다. 진 쪽은 0건을
    * 받고 409 가 된다.
    *
-   * 순서를 뒤집어 **INSERT 를 먼저 하고 P2002 에서 재활용으로 넘어갈 수는 없다.**
-   * PostgreSQL 은 트랜잭션 안에서 에러가 나면 트랜잭션 전체를 abort 시켜 이후 쿼리를 받지
-   * 않는다. 이미 깎아 둔 잔액을 되살릴 방법이 없다.
+   * 순서를 뒤집어 **P2002 에서 재활용으로 넘어갈 수는 없다.** PostgreSQL 은 트랜잭션 안에서
+   * 에러가 나면 트랜잭션 전체를 abort 시켜 이후 쿼리를 받지 않는다.
    *
    * @param tx 활성 트랜잭션 클라이언트 (차감과 같은 트랜잭션이어야 한다)
    * @param userId 사용자
@@ -562,6 +571,13 @@ export class BetsService {
         deadline,
         // 거절 흔적을 지운다.
         failReason: null,
+        // 🔴 예약 두 칸도 반드시 0 으로 덮는다 (S15P21A503-355).
+        //
+        // 거절 시 `releaseReservation` 이 0 으로 만들지만, 해제와 재활용이 경쟁하면
+        // 예약이 남은 행을 덮어쓸 수 있다. 여기서 명시적으로 0 을 쓰면 순서와 무관하게
+        // 수렴한다 — 아래 `reserveForBet` 이 곧바로 새 값을 채운다.
+        reservedSoft: 0,
+        reservedHard: 0,
         // 🔴 온체인 거절(`handleBetRejected`)은 batchId 를 비우지 않는다. 그대로 두면
         // 대기열 조회(`status=QUEUED AND batchId IS NULL`)에 걸리지 않아, 접수는 됐는데
         // 배치에 영영 실리지 않고 만료 처리도 되지 않는다 — 잔액만 묶인다.
@@ -778,10 +794,12 @@ export class BetsService {
   private async assertBalance(userId: bigint, amount: bigint): Promise<void> {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
 
-    if (user.pointBalance < amount) {
+    // 베팅은 Soft·Hard 양쪽을 쓸 수 있으므로 가용 **베팅**액으로 본다. 인출은 Hard 만
+    // 쓰므로 다른 값을 본다(`withdrawals.service.ts`) — 선지급(356) 이후 두 값이 갈라진다.
+    if (availableForBet(user) < amount) {
       throw new AppException(
         ERROR_CODES.BET_INSUFFICIENT_BALANCE,
         HttpStatus.UNPROCESSABLE_ENTITY,

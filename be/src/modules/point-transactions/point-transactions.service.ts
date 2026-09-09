@@ -181,10 +181,12 @@ export class PointTransactionsService {
    *
    * ## 잔액을 여기서 늘리지 않는다
    *
-   * 결제 성공만으로 늘리면 민팅이 실패했을 때 **DB 잔액이 체인 `balanceOf` 보다 앞서
-   * 나간다.** 사용자에게는 포인트가 보이는데 베팅하면 컨트랙트가 거절한다.
-   * `users.pointBalance` 주석이 이 관계를 못 박아 두었다 —
-   * *"표시용 선반영 잔액 — 원본은 체인 balanceOf"*.
+   * 결제 성공만으로 **Hard** 를 늘리면 민팅이 실패했을 때 DB 잔액이 체인 `balanceOf` 보다
+   * 앞서 나간다. 사용자에게는 포인트가 보이는데 베팅하면 컨트랙트가 거절한다.
+   * `users.hardBalance` 는 체인 잔액의 투영이라 **확정 뒤에만** 는다(S15P21A503-355).
+   *
+   * ⚠️ 선지급(S15P21A503-356)이 여기에 `grantSoft` 를 붙인다. 그때 느는 것은 **Soft** 이고,
+   * Soft 는 베팅 접수·예약에만 쓰여 인출이 막히므로 위 문제가 생기지 않는다.
    */
   async createCharge(
     user: AuthenticatedUser,

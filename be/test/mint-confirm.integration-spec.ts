@@ -1,31 +1,47 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import { MockFinalityAdapter } from '../src/clients/chain/adapters/mock-finality.adapter';
 import {
   CHAIN_PORT,
   WATCHED_ADDRESSES,
   type WatchedAddress,
 } from '../src/clients/chain/chain.port';
+import { FINALITY_PORT } from '../src/clients/chain/finality.port';
 import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
+import { MintFinalityService } from '../src/indexer/mint-finality.service';
 import { ReplayService } from '../src/indexer/replay/replay.service';
-import { TOKEN_ADDRESS, burned, minted } from './fixtures/chain-events';
+import {
+  FIXTURE_CHAIN_ID,
+  TOKEN_ADDRESS,
+  burned,
+  minted,
+} from './fixtures/chain-events';
 
 /**
  * 민팅 확정 통합 테스트 (S15P21A503-175, Slice 1.0.2).
  *
+ * ## 확정은 **두 단계**다 (S15P21A503-358)
+ *
+ * 인덱서 틱이 민팅 로그를 충전 줄에 **연결**하고(`PAID` 유지), 확정 판정 틱이 최종 확정을
+ * 확인한 뒤 **완료 처리와 잔액 반영**을 한다. 그래서 아래 `advanceAndTick` 은 두 틱을
+ * 함께 돌린다 — 한쪽만 돌리면 잔액이 움직이지 않는 것이 **정상**이다.
+ *
  * ## 유닛 스펙과 나누는 기준
  *
- * `src/indexer/handlers/transfer.spec.ts` 는 목으로 **분기와 건너뛰는 경로**를 본다.
- * 여기서는 **DB 가 있어야만 확인되는 것**만 본다.
+ * `src/indexer/handlers/transfer.spec.ts` 와 `src/indexer/mint-finality.service.spec.ts`
+ * 는 목으로 **분기와 건너뛰는 경로**를 본다. 여기서는 **DB 가 있어야만 확인되는 것**만 본다.
  *
  * | 완료 기준 | 어디서 |
  * |---|---|
  * | 1. 원장을 완료 처리한다 | 여기 — 실제 행 상태 |
  * | 2. 표시 잔액을 증가시킨다 | 여기 — 실제 잔액 |
  * | 3. **결제 성공 시점이 아니라 민팅 확정 시점에만** 늘어난다 | **여기만** |
- * | 4. **재처리해도 중복 증가하지 않는다** | **여기만** — 재틱 · replay |
+ * | 4. **재처리해도 중복 증가하지 않는다** | **여기만** — 재틱 · replay · 판정 재실행 |
+ * | 5. **확정 대기 · 조회 실패 · 재조직에는 전환하지 않는다** | **여기만** |
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
  *
@@ -48,13 +64,16 @@ const AMOUNT = 10_000n;
 
 describe('민팅 확정 (통합)', () => {
   let indexer: IndexerService;
+  let mintFinality: MintFinalityService;
   let replay: ReplayService;
   let prisma: PrismaService;
   let chain: MockChainAdapter;
+  let finality: MockFinalityAdapter;
   let userId: bigint;
 
   beforeEach(async () => {
     chain = new MockChainAdapter();
+    finality = new MockFinalityAdapter();
 
     const moduleRef = await Test.createTestingModule({
       imports: [
@@ -65,14 +84,17 @@ describe('민팅 확정 (통합)', () => {
       ],
       providers: [
         IndexerService,
+        MintFinalityService,
         ReplayService,
         PrismaService,
         { provide: CHAIN_PORT, useValue: chain },
+        { provide: FINALITY_PORT, useValue: finality },
         { provide: WATCHED_ADDRESSES, useValue: TOKEN },
       ],
     }).compile();
 
     indexer = moduleRef.get(IndexerService);
+    mintFinality = moduleRef.get(MintFinalityService);
     replay = moduleRef.get(ReplayService);
     prisma = moduleRef.get(PrismaService);
 
@@ -124,21 +146,79 @@ describe('민팅 확정 (통합)', () => {
   }
 
   /**
+   * 민팅 전송까지 끝난 충전 줄. 전송 직후 `chainId` 와 `txHash` 가 기록되고
+   * `logIndex` 는 아직 비어 있는 상태다 — 그 모양이 해시 매칭의 입력이다.
+   */
+  async function putSentCharge(txHash: string, amount = AMOUNT) {
+    return prisma.pointTransaction.create({
+      data: {
+        userId,
+        direction: 'CHARGE',
+        status: 'PAID',
+        amount,
+        chainId: FIXTURE_CHAIN_ID,
+        txHash,
+      },
+      select: { id: true },
+    });
+  }
+
+  /**
    * `.env.test` 가 `CHAIN_CONFIRMATIONS` 를 정하지 않아 기본값 5 다. 심어 둔 블록이
    * safeHead(`latest - 5`) 안쪽으로 들어오지 않으면 틱이 아무것도 하지 않는다.
+   *
+   * **두 틱을 함께 돌린다.** 인덱서가 로그를 충전 줄에 연결하고, 확정 판정이 그 줄을
+   * 완료 처리한다. 판정 어댑터의 기본값이 `FINAL` 이라 평시에는 둘이 한 번에 끝난다.
    */
   async function advanceAndTick(blocks = 10) {
     chain.advanceBlocks(blocks);
     await indexer.tick();
+    await mintFinality.tick();
   }
 
+  const chargeRow = async () =>
+    prisma.pointTransaction.findFirstOrThrow({ where: { userId } });
+
   const balanceOf = async () =>
-    (
+    availableForBet(
       await prisma.user.findUniqueOrThrow({
         where: { id: userId },
-        select: { pointBalance: true },
-      })
-    ).pointBalance;
+        select: BALANCE_SELECT,
+      }),
+    );
+
+  it('선지급 Soft는 최종 확정 뒤에만 Hard로 전환하고 재실행해도 중복 지급하지 않는다', async () => {
+    const charge = await putPaidCharge();
+    await prisma.user.update({
+      where: { id: userId },
+      data: { softBalance: AMOUNT },
+    });
+    await prisma.pointTransaction.update({
+      where: { id: charge.id },
+      data: { softGranted: AMOUNT },
+    });
+    chain.emit(minted({ to: WALLET, value: AMOUNT }));
+    finality.setVerdict('PENDING');
+    await advanceAndTick();
+    expect(
+      await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      }),
+    ).toMatchObject({ softBalance: AMOUNT, hardBalance: 0n });
+    expect((await chargeRow()).softGranted).toBe(AMOUNT);
+    finality.setVerdict('FINAL');
+    await mintFinality.tick();
+    await mintFinality.tick();
+    expect(
+      await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      }),
+    ).toMatchObject({ softBalance: 0n, hardBalance: AMOUNT });
+    expect((await chargeRow()).softGranted).toBe(0n);
+    expect((await chargeRow()).status).toBe('COMPLETED');
+  });
 
   describe('정상 확정', () => {
     beforeEach(async () => {
@@ -295,7 +375,9 @@ describe('민팅 확정 (통합)', () => {
       expect(await balanceOf()).toBe(0n);
 
       await putPaidCharge();
+      // replay 는 핸들러만 다시 흘리므로 연결까지다. 확정은 판정 틱이 한다.
       await replay.run();
+      await mintFinality.tick();
 
       expect(await balanceOf()).toBe(AMOUNT);
     });
@@ -356,17 +438,195 @@ describe('민팅 확정 (통합)', () => {
     });
   });
 
+  /**
+   * 티켓 완료 기준 — **확정 대기 · 확정 · 확정 조회 실패 · 재조직**을 로컬에서 모사한다.
+   *
+   * 판정값을 목에 심어 네 상황을 만든다. 판정 규칙 자체(확인 수 + 해시 비교)는
+   * `src/clients/chain/finality.decision.spec.ts` 가 본다 — 목이 규칙을 재현하면 규칙이
+   * 두 곳에 생겨, 규칙이 틀려도 목 위의 테스트는 계속 통과한다.
+   */
+  describe('최종 확정 판정', () => {
+    beforeEach(async () => {
+      await putPaidCharge();
+      chain.emit(minted({ to: WALLET, value: AMOUNT }));
+    });
+
+    it('확정 대기 — 좌표는 채워지고 상태와 잔액은 그대로다', async () => {
+      finality.setVerdict('PENDING');
+
+      await advanceAndTick();
+
+      const row = await chargeRow();
+      expect(row.status).toBe('PAID');
+      // 연결은 끝났다. 이 좌표가 다음 판정 틱이 그 줄을 다시 찾는 근거다.
+      expect(row.txHash).not.toBeNull();
+      expect(row.logIndex).not.toBeNull();
+      expect(await balanceOf()).toBe(0n);
+    });
+
+    it('대기 뒤 확정되면 다음 판정 틱에서 완료된다', async () => {
+      finality.setVerdict('PENDING');
+      await advanceAndTick();
+      expect(await balanceOf()).toBe(0n);
+
+      finality.setVerdict('FINAL');
+      await mintFinality.tick();
+
+      expect(await balanceOf()).toBe(AMOUNT);
+      expect((await chargeRow()).status).toBe('COMPLETED');
+    });
+
+    /**
+     * 🔴 조회 실패는 *"확정됐다"* 가 아니라 *"모른다"* 다. 재조직은 그 블록이 사라졌다는
+     * 뜻이므로 확정 근거가 없다. **둘 다 전환하지 않는다.**
+     */
+    it.each(['UNKNOWN', 'REORGED'] as const)(
+      '%s 이면 상태도 잔액도 움직이지 않는다',
+      async (verdict) => {
+        finality.setVerdict(verdict);
+
+        await advanceAndTick();
+
+        expect((await chargeRow()).status).toBe('PAID');
+        expect(await balanceOf()).toBe(0n);
+      },
+    );
+
+    it('조회 실패가 이어져도 임의로 확정하지 않는다', async () => {
+      finality.setVerdict('UNKNOWN');
+
+      await advanceAndTick();
+      await mintFinality.tick();
+      await mintFinality.tick();
+
+      expect((await chargeRow()).status).toBe('PAID');
+      expect(await balanceOf()).toBe(0n);
+    });
+
+    // 판정 틱은 스케줄러가 계속 부른다. 확정된 줄을 다시 집어도 잔액이 또 늘면 안 된다.
+    it('판정 틱을 여러 번 돌려도 잔액이 한 번만 늘어난다', async () => {
+      await advanceAndTick();
+      await mintFinality.tick();
+      await mintFinality.tick();
+
+      expect(await balanceOf()).toBe(AMOUNT);
+      expect(
+        await prisma.pointTransaction.count({
+          where: { userId, status: 'COMPLETED' },
+        }),
+      ).toBe(1);
+    });
+
+    /**
+     * 🔴 **다른 체인의 줄이 대기열 선두를 막지 못해야 한다.**
+     *
+     * 그 줄은 이 체인에 존재할 이유가 없어 영원히 판정 불가다. 후보를 오래된 것부터
+     * 상한(20)만큼 집으므로, 그런 줄이 후보에 들어오면 **이후의 정상 충전이 하나도
+     * 확정되지 않는다.** 상한을 꽉 채워야 드러나는 결함이라 20건을 심는다.
+     */
+    it('다른 체인의 대기 줄로 상한이 차 있어도 이번 충전이 확정된다', async () => {
+      await prisma.pointTransaction.createMany({
+        data: Array.from({ length: 20 }, (_, i) => ({
+          userId,
+          direction: 'CHARGE',
+          status: 'PAID',
+          amount: AMOUNT,
+          chainId: FIXTURE_CHAIN_ID + 1,
+          txHash: `0x${i.toString(16).padStart(64, '9')}`,
+          logIndex: 0,
+          // 이번 충전보다 오래된 줄이라 FIFO 정렬에서 앞에 선다.
+          createdAt: new Date(Date.now() - 60_000),
+        })),
+      });
+
+      await advanceAndTick();
+
+      expect(await balanceOf()).toBe(AMOUNT);
+    });
+
+    // 연결되지 않은 줄(`logIndex` 없음)은 판정 대상이 아니다 — 재전송 판단은 복구의 몫이다.
+    it('민팅 로그를 못 본 줄은 판정 대상이 아니다', async () => {
+      await putSentCharge(`0x${'c'.repeat(64)}`);
+
+      await mintFinality.tick();
+
+      expect(await balanceOf()).toBe(0n);
+    });
+  });
+
   describe('같은 금액 두 건', () => {
     /**
-     * 로그에 원장 id 가 없어 `(userId, CHARGE, PAID, amount)` FIFO 로 찾는다. 그래서
-     * **어느 줄에 붙을지는 임의**다. 다만 총액과 줄 개수는 정확해야 한다 — 그것이
-     * 이 매칭 규칙의 보장 범위다.
+     * 해시가 기록되지 않은 줄은 `(userId, CHARGE, PAID, amount)` FIFO 폴백으로 찾는다.
+     * 그래서 **어느 줄에 붙을지는 임의**다. 다만 총액과 줄 개수는 정확해야 한다 — 그것이
+     * 이 폴백의 보장 범위이고, 해시가 있으면 아래 케이스처럼 모호함이 사라진다.
      */
     it('둘 다 민팅되면 총액과 완료 줄 개수가 맞는다', async () => {
       await putPaidCharge();
       await putPaidCharge();
       chain.emit(minted({ to: WALLET, value: AMOUNT }, { logIndex: 0 }));
       chain.emit(minted({ to: WALLET, value: AMOUNT }, { logIndex: 1 }));
+
+      await advanceAndTick();
+
+      expect(await balanceOf()).toBe(AMOUNT * 2n);
+      expect(
+        await prisma.pointTransaction.count({
+          where: { userId, status: 'COMPLETED' },
+        }),
+      ).toBe(2);
+    });
+
+    /**
+     * 🔴 **해시가 있으면 역순으로 와도 각자의 줄에 붙는다.** FIFO 로는 두 줄을 가릴 수 없어
+     * 나중 충전의 민팅이 앞 줄에 붙는다 — 총액은 맞지만 어느 결제가 확정됐는지 알 수 없다.
+     */
+    it('해시가 기록돼 있으면 역순으로 와도 각자의 줄에 붙는다', async () => {
+      const first = `0x${'1'.repeat(64)}`;
+      const second = `0x${'2'.repeat(64)}`;
+      const a = await putSentCharge(first);
+      const b = await putSentCharge(second);
+
+      // 나중 충전의 민팅이 먼저 도착한다.
+      chain.emit(
+        minted({ to: WALLET, value: AMOUNT }, { txHash: second, logIndex: 0 }),
+      );
+      chain.emit(
+        minted({ to: WALLET, value: AMOUNT }, { txHash: first, logIndex: 1 }),
+      );
+
+      await advanceAndTick();
+
+      const rowA = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: a.id },
+      });
+      const rowB = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: b.id },
+      });
+      expect(rowA.txHash).toBe(first);
+      expect(rowA.logIndex).toBe(1);
+      expect(rowB.txHash).toBe(second);
+      expect(rowB.logIndex).toBe(0);
+      expect(rowA.status).toBe('COMPLETED');
+      expect(rowB.status).toBe('COMPLETED');
+      expect(await balanceOf()).toBe(AMOUNT * 2n);
+    });
+
+    /**
+     * 🔴 **한쪽 해시만 기록됐을 때가 가장 위험하다.** 폴백이 미연결 조건을 빼먹으면 뒤 로그가
+     * 앞서 연결된 줄의 좌표를 덮어써, 민팅 두 건 중 하나가 원장에서 떨어진다.
+     */
+    it('한쪽만 해시가 있어도 두 줄이 각각 확정된다', async () => {
+      const known = `0x${'3'.repeat(64)}`;
+      const unknown = `0x${'4'.repeat(64)}`;
+      await putSentCharge(known);
+      await putPaidCharge();
+
+      chain.emit(
+        minted({ to: WALLET, value: AMOUNT }, { txHash: known, logIndex: 0 }),
+      );
+      chain.emit(
+        minted({ to: WALLET, value: AMOUNT }, { txHash: unknown, logIndex: 1 }),
+      );
 
       await advanceAndTick();
 

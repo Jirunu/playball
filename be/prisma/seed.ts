@@ -225,7 +225,7 @@ async function main(): Promise<void> {
       nickname: '관리자',
       role: 'ADMIN',
       walletAddress: hardhatAddress(ADMIN_ACCOUNT_INDEX),
-      pointBalance: 0n,
+      hardBalance: 0n,
       mileageBalance: 0n,
       address: '서울특별시 강남구 테헤란로 1',
       email: 'admin@example.com',
@@ -234,12 +234,15 @@ async function main(): Promise<void> {
   });
 
   // 잔액을 유저마다 다르게 둔다. user03 은 마일리지 0 이라 "응모 불가" 케이스가 된다.
+  //
+  // 포인트는 **Hard** 로 넣는다 (S15P21A503-355). 시드 잔액은 체인에 이미 있다고 가정하는
+  // 값이라 베팅·인출 양쪽에 쓸 수 있어야 하고, Soft 로 넣으면 인출이 막힌다.
   const userBalances = [
-    { pointBalance: 50_000n, mileageBalance: 500n },
-    { pointBalance: 12_000n, mileageBalance: 300n },
-    { pointBalance: 0n, mileageBalance: 0n },
-    { pointBalance: 7_500n, mileageBalance: 1_200n },
-    { pointBalance: 23_000n, mileageBalance: 800n },
+    { hardBalance: 50_000n, mileageBalance: 500n },
+    { hardBalance: 12_000n, mileageBalance: 300n },
+    { hardBalance: 0n, mileageBalance: 0n },
+    { hardBalance: 7_500n, mileageBalance: 1_200n },
+    { hardBalance: 23_000n, mileageBalance: 800n },
   ];
 
   const users = [];
@@ -255,7 +258,7 @@ async function main(): Promise<void> {
           nickname: `유저${seq}`,
           role: 'USER',
           walletAddress: hardhatAddress(FIRST_USER_ACCOUNT_INDEX + i),
-          pointBalance: balances.pointBalance,
+          hardBalance: balances.hardBalance,
           mileageBalance: balances.mileageBalance,
           address: `서울특별시 송파구 올림픽로 ${i + 1}`,
           email: `user${seq}@example.com`,

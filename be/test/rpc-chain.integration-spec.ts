@@ -16,6 +16,7 @@ import {
   computeMetadataHash,
   rejectReasonFromNumber,
 } from '@app/shared';
+import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import { RpcChainAdapter } from '../src/clients/chain/adapters/rpc-chain.adapter';
 import {
@@ -371,7 +372,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
     });
     const user = await prisma.user.findUniqueOrThrow({
       where: { id: userId },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
 
     return {
@@ -386,7 +387,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
       },
       options,
       charge: { status: charge.status, amount: charge.amount.toString() },
-      balance: user.pointBalance.toString(),
+      balance: availableForBet(user).toString(),
     };
   }
 
@@ -694,7 +695,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
           passwordHash: 'dummy',
           walletAddress: userAWallet.address.toLowerCase(),
           nickname: '배치베터A',
-          pointBalance: 9700n,
+          hardBalance: 9700n,
           address: '서울시 강남구',
           email: 'bettor-a@example.com',
           phone: '010-1111-2001',
@@ -709,7 +710,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
           passwordHash: 'dummy',
           walletAddress: userBWallet.address.toLowerCase(),
           nickname: '배치베터B',
-          pointBalance: 0n,
+          hardBalance: 0n,
           address: '서울시 서초구',
           email: 'bettor-b@example.com',
           phone: '010-2222-2002',
@@ -886,7 +887,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
           amount: betB.amount.toString(),
           failReason: betB.failReason,
         },
-        userBBalance: userB.pointBalance.toString(),
+        userBBalance: availableForBet(userB).toString(),
       };
     }, 120_000);
 
@@ -916,8 +917,8 @@ maybe('실제 체인 어댑터 (통합)', () => {
 
       expect(betB.status).toBe('REJECTED');
       expect(betB.failReason).toBe('INSUFFICIENT_BALANCE');
-      // 접수 시 0으로 차감되었던 잔액이 700으로 복구
-      expect(userB.pointBalance).toBe(700n);
+      // 접수 시 잠겼던 예약이 풀려 가용액이 700 으로 돌아온다
+      expect(availableForBet(userB)).toBe(700n);
     });
 
     /**
@@ -994,7 +995,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
           passwordHash: 'dummy',
           walletAddress: userAWallet.address.toLowerCase(),
           nickname: '배치베터A',
-          pointBalance: 9700n,
+          hardBalance: 9700n,
           address: '서울시 강남구',
           email: 'bettor-a@example.com',
           phone: '010-1111-2001',
@@ -1007,7 +1008,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
           passwordHash: 'dummy',
           walletAddress: userBWallet.address.toLowerCase(),
           nickname: '배치베터B',
-          pointBalance: 0n,
+          hardBalance: 0n,
           address: '서울시 서초구',
           email: 'bettor-b@example.com',
           phone: '010-2222-2002',
@@ -1132,7 +1133,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
           amount: mockBetB.amount.toString(),
           failReason: mockBetB.failReason,
         },
-        userBBalance: mockUserB.pointBalance.toString(),
+        userBBalance: availableForBet(mockUserB).toString(),
       };
 
       expect(mockSnapshot).toEqual(realBatchSnapshot);

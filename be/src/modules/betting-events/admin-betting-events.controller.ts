@@ -21,8 +21,8 @@ import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { BettingEventsService } from './betting-events.service';
+import { AdminBettingEventsPageDto } from './dto/admin-betting-events-page.response.dto';
 import { BettingEventIdParamDto } from './dto/betting-event-id.param.dto';
-import { BettingEventsPageDto } from './dto/betting-events-page.response.dto';
 import { ChainTxReceiptDto } from './dto/chain-tx-receipt.response.dto';
 import { CreateBettingEventRequestDto } from './dto/create-betting-event.request.dto';
 import { CreateBettingEventResponseDto } from './dto/create-betting-event.response.dto';
@@ -108,9 +108,12 @@ export class AdminBettingEventsController {
       '전 상태 이벤트를 최신순으로 돌려준다. **`status` 는 저장값이 아니라 조회 시점의 판정값**이다 — ' +
       '화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
       '마감 잡이 폴링 주기만큼 늦게 도는 구간에서 참가할 수 없는 이벤트가 열려 보이는 것을 막는다. ' +
-      '**체인 반영 대기 건은 여기 없다** — `GET /admin/betting-events/pending` 이 따로 있다.',
+      '**생성 반영 대기 건은 여기 없다** — `GET /admin/betting-events/pending` 이 따로 있다.\n\n' +
+      '**확정·취소 요청은 `pendingFinalization` 으로 실린다**(S15P21A503-325). 요청이 나갔지만 ' +
+      '인덱서가 아직 반영하지 않은 구간을 구분하기 위한 칸이고, 상태가 `SETTLED`·`CANCELLED` 가 ' +
+      '되면 `null` 이 된다. **공개 목록에는 이 칸이 없다.**',
   })
-  @ApiEnvelope(BettingEventsPageDto, {
+  @ApiEnvelope(AdminBettingEventsPageDto, {
     description: '조회 성공. 최신순, 페이지 정보는 `data` 안에 있다',
   })
   @ApiErrorEnvelope(
@@ -122,8 +125,8 @@ export class AdminBettingEventsController {
   @ApiErrorEnvelope(403, '관리자가 아니다(FORBIDDEN)')
   listEvents(
     @Query() query: ListBettingEventsQueryDto,
-  ): Promise<BettingEventsPageDto> {
-    return this.bettingEventsService.listEvents(query);
+  ): Promise<AdminBettingEventsPageDto> {
+    return this.bettingEventsService.listEventsForAdmin(query);
   }
 
   /**
@@ -168,7 +171,11 @@ export class AdminBettingEventsController {
       '`SETTLED` 전이와 배당 산출은 인덱서가 `EventSettled` 로그를 받은 뒤에 한다.\n\n' +
       '**마감 기준은 온체인 마감(`closesAt`)이다.** 목록·상세가 보여주는 화면 마감' +
       '(`closesAt − CLOSE_MARGIN_SECONDS`)이 아니다 — 그 사이 구간에서는 화면에 `CLOSED` 로 ' +
-      '보여도 아직 확정할 수 없다.',
+      '보여도 아직 확정할 수 없다.\n\n' +
+      '전송에 성공하면 **요청 사실이 서버에 남아 관리자 목록의 `pendingFinalization` 으로 ' +
+      '나온다**(S15P21A503-325). 새로고침해도 사라지지 않으므로 같은 요청을 두 번 보낼 ' +
+      '이유가 없다. **두 번 보내도 서버가 막지는 않지만**, 앞선 트랜잭션이 먼저 실행되므로 ' +
+      '두 번째는 되돌려지고 기록도 첫 요청이 그대로 남는다.',
   })
   @ApiEnvelope(ChainTxReceiptDto, {
     status: 202,
@@ -218,7 +225,9 @@ export class AdminBettingEventsController {
       '컨트랙트도 이 경우를 허용한다. 아직 체인에 못 간 대기 베팅은 체인이 거절하고 ' +
       '인덱서가 차감을 되돌린다.\n\n' +
       '**확정된 베팅의 원금 환불은 이 API 가 하지 않는다** — 수령 경로(Slice 1.7)이고 ' +
-      '아직 열려 있지 않다.',
+      '아직 열려 있지 않다.\n\n' +
+      '확정과 마찬가지로 전송에 성공하면 요청 사실이 남아 관리자 목록의 ' +
+      '`pendingFinalization` 으로 나온다(S15P21A503-325).',
   })
   @ApiEnvelope(ChainTxReceiptDto, {
     status: 202,

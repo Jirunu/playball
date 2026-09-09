@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Wallet } from 'ethers';
 import request from 'supertest';
+import { BALANCE_SELECT, availableForWithdraw } from '../src/balance/ledger';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
@@ -138,9 +139,17 @@ describe('포인트 인출 (e2e)', () => {
     await prisma.pointTransaction.deleteMany({
       where: { userId: { in: [userId, otherUserId] } },
     });
+    // 🔴 네 칸을 **모두** 되돌린다. 옛 모델은 `pointBalance` 하나가 상태의 전부라 그 값만
+    // 쓰면 초기화가 끝났지만, 새 모델은 앞 테스트가 남긴 예약이 `hardReserved` 에 남는다 —
+    // 그러면 다음 테스트가 가용액 0(또는 음수)으로 시작한다.
     await prisma.user.updateMany({
       where: { id: { in: [userId, otherUserId] } },
-      data: { pointBalance: BALANCE },
+      data: {
+        softBalance: 0n,
+        hardBalance: BALANCE,
+        softReserved: 0n,
+        hardReserved: 0n,
+      },
     });
   });
 
@@ -279,9 +288,11 @@ describe('포인트 인출 (e2e)', () => {
   async function readBalance(id: bigint = userId): Promise<bigint> {
     const row = await prisma.user.findUniqueOrThrow({
       where: { id },
-      select: { pointBalance: true },
+      select: BALANCE_SELECT,
     });
-    return row.pointBalance;
+    // 인출 접수도 차감이 아니라 Hard 예약이 됐다(S15P21A503-355). 인출 가능액이
+    // 이 스펙이 보려는 값이다 — Soft 가 0 인 지금은 가용 베팅액과 같은 수다.
+    return availableForWithdraw(row);
   }
 
   async function readLedger(id: string) {
@@ -367,7 +378,7 @@ describe('포인트 인출 (e2e)', () => {
       const signed = await signWithdrawal();
       await prisma.user.update({
         where: { id: userId },
-        data: { pointBalance: AMOUNT - 1n },
+        data: { hardBalance: AMOUNT - 1n },
       });
 
       const response = await request(app.getHttpServer())
@@ -498,13 +509,16 @@ describe('포인트 인출 (e2e)', () => {
           signature: `0x${'b'.repeat(130)}`,
           nonce,
           deadline: new Date(Date.now() + 600_000),
+          // 접수는 **차감이 아니라 예약**이다 (S15P21A503-355). 미결 인출 줄은 자기가
+          // 잠근 금액을 들고 있고, 사용자 집계는 그 합이다(I5).
+          reservedHard: AMOUNT,
         },
         select: { id: true },
       });
 
       await prisma.user.update({
         where: { id: userId },
-        data: { pointBalance: { decrement: AMOUNT } },
+        data: { hardReserved: { increment: AMOUNT } },
       });
 
       return row.id;

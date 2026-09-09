@@ -25,6 +25,7 @@ import {
   MOCK_VERIFYING_CONTRACT,
   WITHDRAW_SIGNING_TYPES,
 } from './withdraw-signature';
+import { rawParams } from '../../../test/fixtures/raw-params';
 import { WithdrawalsService } from './withdrawals.service';
 
 /**
@@ -190,14 +191,14 @@ function makePrisma(
 ) {
   const { balance = 10000n, row = null, stale = [] } = over;
 
-  // 조건부 갱신을 흉내 낸다. `where.pointBalance.gte` 를 실제로 비교해야
-  // "잔액과 정확히 같은 금액은 통과, 1 큰 금액은 0건" 이 검증된다.
-  const userUpdateMany = jest.fn(
-    (args: { where: { pointBalance?: { gte: bigint } } }) => {
-      const required = args.where.pointBalance?.gte ?? 0n;
-      return Promise.resolve({ count: balance >= required ? 1 : 0 });
-    },
-  );
+  // 예약·해제는 `balance/ledger` 가 raw SQL 한 문장으로 한다 (S15P21A503-355).
+  // 예약 문장의 첫 파라미터가 금액이므로 그것을 실제로 비교해야 "잔액과 정확히 같은
+  // 금액은 통과, 1 이라도 크면 0건" 이 검증된다. 영향 행 0 이 곧 "부족" 이다.
+  const executeRaw = jest.fn((_strings: unknown, ...values: unknown[]) => {
+    const [first] = values;
+    if (typeof first !== 'bigint') return Promise.resolve(1);
+    return Promise.resolve(balance >= first ? 1 : 0);
+  });
 
   const ptCreate = jest
     .fn()
@@ -206,16 +207,28 @@ function makePrisma(
   const userUpdate = jest.fn().mockResolvedValue({});
 
   const client = {
+    $executeRaw: executeRaw,
     user: {
-      findUniqueOrThrow: jest.fn().mockResolvedValue({ pointBalance: balance }),
-      updateMany: userUpdateMany,
+      // 발급 단계의 빠른 실패가 읽는다. 인출 가능액은 `hardBalance − hardReserved` 다.
+      // 재배정도 같은 메서드를 쓰는데, 옮길 Soft 예약이 없어 즉시 돌아온다.
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        softBalance: 0n,
+        hardBalance: balance,
+        softReserved: 0n,
+        hardReserved: 0n,
+      }),
       update: userUpdate,
+    },
+    bet: {
+      findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({}),
     },
     pointTransaction: {
       create: ptCreate,
       update: ptUpdate,
       findFirst: jest.fn().mockResolvedValue(row),
       findMany: jest.fn().mockResolvedValue(stale),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({ userId: USER_ID }),
       count: jest.fn().mockResolvedValue(0),
     },
   };
@@ -227,7 +240,7 @@ function makePrisma(
 
   return {
     prisma: prisma as unknown as PrismaService,
-    userUpdateMany,
+    executeRaw,
     userUpdate,
     ptCreate,
     ptUpdate,
@@ -287,12 +300,12 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     });
 
     it('발급 단계에서는 잔액을 건드리지 않는다', async () => {
-      const { prisma, userUpdateMany, ptCreate } = makePrisma();
+      const { prisma, executeRaw, ptCreate } = makePrisma();
       const service = makeService(prisma, new FakeRelayer());
 
       await service.createIntent(user, { amount: AMOUNT });
 
-      expect(userUpdateMany).not.toHaveBeenCalled();
+      expect(executeRaw).not.toHaveBeenCalled();
       expect(ptCreate).not.toHaveBeenCalled();
     });
 
@@ -319,19 +332,24 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     });
   });
 
-  describe('createWithdrawal — 접수와 차감', () => {
-    it('차감하고 원장 줄을 만든 뒤 개별 전송한다', async () => {
-      const { prisma, userUpdateMany, ptCreate } = makePrisma();
+  describe('createWithdrawal — 접수와 예약', () => {
+    it('원장 줄을 만들고 Hard 를 예약한 뒤 개별 전송한다', async () => {
+      const { prisma, executeRaw, ptUpdate, ptCreate } = makePrisma();
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
       const signed = await sign();
 
       const response = await service.createWithdrawal(user, signed);
 
-      // 판정과 차감이 한 문장이다 — 완료 기준 ②
-      expect(userUpdateMany).toHaveBeenCalledWith({
-        where: { id: USER_ID, pointBalance: { gte: 5000n } },
-        data: { pointBalance: { decrement: 5000n } },
+      // 판정과 갱신이 한 문장이다 — 완료 기준 ② (S15P21A503-355 에서 차감 → 예약).
+      // 문장에 금액과 대상 사용자가 실렸는지를 본다. 문장 자체의 정확성은 실 DB 를
+      // 쓰는 `test/balance-ledger.integration-spec.ts` 가 본다.
+      expect(executeRaw).toHaveBeenCalledTimes(1);
+      expect(rawParams(executeRaw)).toEqual([5000n, USER_ID, 5000n]);
+      // 예약한 금액을 그 인출 줄에 적는다 — 사용자 집계를 되짚는 근거다(I5).
+      expect(ptUpdate).toHaveBeenCalledWith({
+        where: { id: WITHDRAWAL_ID },
+        data: { reservedHard: 5000n },
       });
       // 인출 줄의 모양을 통째로 고정한다. 체인 좌표 넷은 **비워 두는 것이 계약이다** —
       // API 가 미리 채우면 확정 핸들러의 멱등 가드가 오작동한다.
@@ -379,7 +397,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     });
 
     it('1 이라도 모자라면 422 이고 전송하지 않는다', async () => {
-      const { prisma, ptCreate } = makePrisma({ balance: 4999n });
+      const { prisma } = makePrisma({ balance: 4999n });
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
 
@@ -389,13 +407,28 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
 
-      // 원장 줄도 만들어지지 않는다 — 같은 트랜잭션이라 함께 되감긴다.
-      expect(ptCreate).not.toHaveBeenCalled();
       expect(relayer.withdrawals).toHaveLength(0);
     });
 
+    // 예약이 INSERT 뒤로 옮겨졌으므로(예약 함수가 줄 ID 를 필요로 한다) 부족해도 INSERT 는
+    // 한 번 나간다. **되감는 것은 트랜잭션이다.** 이 목의 `$transaction` 은 콜백을 그대로
+    // 실행할 뿐이라 되감기를 흉내 내지 못하므로, "줄이 남지 않는다" 는 실 DB 를 쓰는
+    // `test/withdrawal.e2e-spec.ts` 가 본다. 여기서 보는 것은 예약이 거절됐다는 사실뿐이다.
+    it('부족하면 예약 문장이 0건을 돌려준다 — 되감기는 트랜잭션이 한다', async () => {
+      const { prisma, executeRaw } = makePrisma({ balance: 4999n });
+      const service = makeService(prisma, new FakeRelayer());
+
+      await expectAppError(
+        service.createWithdrawal(user, await sign()),
+        ERROR_CODES.WITHDRAW_INSUFFICIENT_BALANCE,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+
+      await expect(executeRaw.mock.results[0]?.value).resolves.toBe(0);
+    });
+
     it('금액을 고쳐 보내면 서명자가 달라져 400 이다', async () => {
-      const { prisma, userUpdateMany } = makePrisma();
+      const { prisma, executeRaw } = makePrisma();
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
       const signed = await sign();
@@ -408,7 +441,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       );
 
       // 🔴 서명 검증이 차감보다 먼저다. 잔액을 헛되이 건드리지 않는다.
-      expect(userUpdateMany).not.toHaveBeenCalled();
+      expect(executeRaw).not.toHaveBeenCalled();
     });
 
     it('다른 지갑이 서명하면 400 이다', async () => {
@@ -424,7 +457,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     });
 
     it('만료된 서명은 전송 전에 막는다', async () => {
-      const { prisma, userUpdateMany } = makePrisma();
+      const { prisma, executeRaw } = makePrisma();
       const service = makeService(prisma, new FakeRelayer());
       const signed = await sign({
         deadline: Math.floor(Date.now() / 1000) - 1,
@@ -436,7 +469,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         HttpStatus.BAD_REQUEST,
       );
 
-      expect(userUpdateMany).not.toHaveBeenCalled();
+      expect(executeRaw).not.toHaveBeenCalled();
     });
   });
 
@@ -449,7 +482,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         HttpStatus.BAD_GATEWAY,
       ],
     ])(
-      '%s — 체인에 안 갔음이 확실하므로 차감을 되돌린다',
+      '%s — 체인에 안 갔음이 확실하므로 예약을 푼다',
       async (failure, code, status) => {
         const { prisma, userUpdate, ptUpdate } = makePrisma();
         const relayer = new FakeRelayer();
@@ -462,10 +495,13 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
           status,
         );
 
-        expect(userUpdate).toHaveBeenCalledWith({
-          where: { id: USER_ID },
-          data: { pointBalance: { increment: 5000n } },
+        // 증액이 아니라 해제다 — 소각이 나가지 않았으므로 되돌릴 잔액이 없다.
+        // 해제한 줄의 예약 칸이 0 으로 돌아오는 것이 그 증거다 (멱등의 근거이기도 하다).
+        expect(ptUpdate).toHaveBeenCalledWith({
+          where: { id: WITHDRAWAL_ID },
+          data: { reservedHard: 0n },
         });
+        expect(userUpdate).not.toHaveBeenCalled();
         expect(ptUpdate).toHaveBeenCalledWith({
           where: { id: WITHDRAWAL_ID },
           data: {
@@ -478,9 +514,9 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     );
 
     it.each<RelayerTxFailure>(['NONCE_CONFLICT', 'CHAIN_UNREACHABLE'])(
-      '%s — 갔는지 모르므로 차감을 유지하고 REQUESTED 로 남긴다',
+      '%s — 갔는지 모르므로 예약을 유지하고 REQUESTED 로 남긴다',
       async (failure) => {
-        const { prisma, userUpdate, ptUpdate } = makePrisma();
+        const { prisma, executeRaw, userUpdate, ptUpdate } = makePrisma();
         const relayer = new FakeRelayer();
         const service = makeService(prisma, relayer);
         relayer.failNext(failure);
@@ -491,9 +527,16 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
           HttpStatus.BAD_GATEWAY,
         );
 
-        // 🔴 여기서 되돌리면 실제로 소각됐을 때 체인에 없는 포인트가 되살아난다.
+        // 🔴 여기서 예약을 풀면 실제로 소각됐을 때 그 금액을 두 번 쓸 수 있게 된다.
+        // 접수의 예약 한 번만 나가고 해제 문장은 나가지 않아야 한다.
+        expect(executeRaw).toHaveBeenCalledTimes(1);
         expect(userUpdate).not.toHaveBeenCalled();
-        expect(ptUpdate).not.toHaveBeenCalled();
+        // 접수가 예약을 적은 한 번뿐 — 상태를 FAILED 로 넘기지도, 예약을 0 으로 되돌리지도 않는다.
+        expect(ptUpdate).toHaveBeenCalledTimes(1);
+        expect(ptUpdate).toHaveBeenCalledWith({
+          where: { id: WITHDRAWAL_ID },
+          data: { reservedHard: 5000n },
+        });
       },
     );
   });
@@ -611,8 +654,8 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       );
     });
 
-    it('논스가 안 쓰였으면 차감을 되돌리고 FAILED 로 확정한다', async () => {
-      const { prisma, userUpdate, ptUpdate } = makePrisma({
+    it('논스가 안 쓰였으면 예약을 풀고 FAILED 로 확정한다', async () => {
+      const { prisma, executeRaw, userUpdate, ptUpdate } = makePrisma({
         stale: [staleRow()],
       });
       const service = makeService(prisma, new FakeRelayer(), new FakeChain());
@@ -620,13 +663,13 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       const result = await service.recoverStrandedWithdrawals();
 
       expect(result).toEqual({ scanned: 1, restored: 1, pendingOnChain: 0 });
-      expect(userUpdate).toHaveBeenCalledWith({
-        where: { id: USER_ID },
-        data: { pointBalance: { increment: 5000n } },
+      // 증액이 아니라 해제다 — 소각이 나가지 않았으므로 되돌릴 잔액이 없다.
+      expect(executeRaw).toHaveBeenCalledTimes(1);
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(ptUpdate).toHaveBeenCalledWith({
+        where: { id: WITHDRAWAL_ID },
+        data: { reservedHard: 0n },
       });
-      expect(ptUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: WITHDRAWAL_ID } }),
-      );
     });
 
     it('🔴 논스가 이미 쓰였으면 손대지 않는다 — 소각이 성사된 건이다', async () => {
@@ -664,7 +707,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     it('한 건이 실패해도 나머지 후보를 계속 처리한다', async () => {
       const chain = new FakeChain();
       chain.markUsed(WALLET_ADDRESS, 'A-nonce');
-      const { prisma, userUpdate } = makePrisma({
+      const { prisma, executeRaw } = makePrisma({
         stale: [staleRow('A-nonce'), staleRow('B-nonce')],
       });
       const service = makeService(prisma, new FakeRelayer(), chain);
@@ -672,7 +715,8 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       const result = await service.recoverStrandedWithdrawals();
 
       expect(result).toEqual({ scanned: 2, restored: 1, pendingOnChain: 1 });
-      expect(userUpdate).toHaveBeenCalledTimes(1);
+      // 두 건 중 논스가 안 쓰인 한 건만 해제된다.
+      expect(executeRaw).toHaveBeenCalledTimes(1);
     });
   });
 });
