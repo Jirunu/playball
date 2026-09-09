@@ -91,6 +91,11 @@ const CLAIM_SELECT = {
       status: true,
       winningOptionIndex: true,
       settledAt: true,
+      // 정산 근거 3종 (S15P21A503-408). 경기 단위 값이라 이미 있는 조인에 실린다 —
+      // 행마다 질의를 더 내지 않는다.
+      totalPool: true,
+      winnerPool: true,
+      rake: true,
       options: { select: { optionIndex: true, label: true } },
     },
   },
@@ -503,6 +508,9 @@ function toClaimItem(row: {
     status: string;
     winningOptionIndex: number | null;
     settledAt: Date | null;
+    totalPool: bigint | null;
+    winnerPool: bigint | null;
+    rake: bigint | null;
     options: { optionIndex: number; label: string }[];
   };
   mileageGrant: { amount: bigint } | null;
@@ -525,6 +533,12 @@ function toClaimItem(row: {
     winningOptionIndex: row.event.winningOptionIndex,
     settledAt: row.event.settledAt?.toISOString() ?? null,
     payoutAmount: row.payoutAmount?.toString() ?? null,
+    // 정산 근거 3종 (S15P21A503-408). 저장된 값을 옮기기만 한다 — 세 값의 관계를
+    // 검산하거나 보정하지 않는다. 온체인 값이 정본이다.
+    // `?? null` 이라 저장된 0n 은 `"0"` 으로 남는다 (`0n?.toString()` 은 `'0'`).
+    totalPool: row.event.totalPool?.toString() ?? null,
+    winnerPool: row.event.winnerPool?.toString() ?? null,
+    rake: row.event.rake?.toString() ?? null,
     // 기록된 금액을 그대로 옮긴다 (S15P21A503-407). 적중 여부·수령액으로 적립을 추측하지
     // 않는다 — 적립기는 적중자 0명 분기에서도 기록을 만든다.
     mileageAmount: row.mileageGrant?.amount.toString() ?? null,

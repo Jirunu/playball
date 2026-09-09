@@ -248,6 +248,11 @@ describe('정산 수령 (e2e)', () => {
       failReason?: string | null;
       /** 실제 적립 기록 (S15P21A503-407). 안 주면 기록을 만들지 않는다. */
       mileage?: bigint;
+      /**
+       * 정산 근거 3종 (S15P21A503-408). 안 주면 정산 핸들러와 같이 동작한다 —
+       * `SETTLED` 면 기본 세 값이 들어가고, 그 외(정산 전·취소)는 `null` 이다.
+       */
+      pools?: { totalPool: bigint; winnerPool: bigint; rake: bigint } | null;
     } = {},
   ): Promise<bigint> {
     const eventId = eventIds.get(chainEventId)!;
@@ -260,6 +265,10 @@ describe('정산 수령 (e2e)', () => {
       chainId = null,
       failReason = null,
       mileage,
+      // 정산 로그가 실어 온 값. payout 2375 = floor(1000 × (10000 − 500) / 4000) 과 맞다.
+      pools = eventStatus === 'SETTLED'
+        ? { totalPool: 10_000n, winnerPool: 4_000n, rake: 500n }
+        : null,
     } = over;
 
     await prisma.bettingEvent.update({
@@ -269,6 +278,10 @@ describe('정산 수령 (e2e)', () => {
         winningOptionIndex,
         settledAt: eventStatus === 'SETTLED' ? new Date() : null,
         cancelledAt: eventStatus === 'CANCELLED' ? new Date() : null,
+        // 정산 근거 3종 (S15P21A503-408). 정산 전·취소는 null 이다.
+        totalPool: pools?.totalPool ?? null,
+        winnerPool: pools?.winnerPool ?? null,
+        rake: pools?.rake ?? null,
       },
     });
 
@@ -938,6 +951,146 @@ describe('정산 수령 (e2e)', () => {
         };
         expect(items).toHaveLength(2);
         for (const item of items) expect(item.mileageAmount).toBeNull();
+      });
+    });
+
+    /**
+     * 정산 근거 3종 (S15P21A503-408).
+     *
+     * 화면이 `payoutAmount` 옆에 산정 근거 표를 그리는 재료다. 저장된 값을 옮기기만
+     * 하고 서버가 검산·보정하지 않는다는 것을, 실제 DB 를 거쳐 확인한다.
+     */
+    describe('totalPool · winnerPool · rake', () => {
+      it('정산된 경기는 값을 주고, 정산 전이면 셋 다 null 이다', async () => {
+        await placeSettledBet(SETTLED_EVENT);
+        await placeSettledBet(PENDING_EVENT, {
+          eventStatus: 'CLOSED',
+          payoutAmount: null,
+          winningOptionIndex: null,
+        });
+
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const { items } = asSuccess(response).data as unknown as {
+          items: {
+            eventId: string;
+            totalPool: string | null;
+            winnerPool: string | null;
+            rake: string | null;
+          }[];
+        };
+        const byEventId = new Map(items.map((item) => [item.eventId, item]));
+
+        expect(
+          byEventId.get(eventIds.get(SETTLED_EVENT)!.toString()),
+        ).toMatchObject({
+          totalPool: '10000',
+          winnerPool: '4000',
+          rake: '500',
+        });
+        expect(
+          byEventId.get(eventIds.get(PENDING_EVENT)!.toString()),
+        ).toMatchObject({
+          totalPool: null,
+          winnerPool: null,
+          rake: null,
+        });
+      });
+
+      it('취소된 경기는 원금이 돌아와도 셋 다 null 이다', async () => {
+        await placeSettledBet(CANCELLED_EVENT, {
+          eventStatus: 'CANCELLED',
+          payoutAmount: BET_AMOUNT,
+          winningOptionIndex: null,
+        });
+
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const { items } = asSuccess(response).data as unknown as {
+          items: {
+            payoutAmount: string | null;
+            totalPool: string | null;
+            winnerPool: string | null;
+            rake: string | null;
+          }[];
+        };
+        expect(items[0]).toMatchObject({
+          payoutAmount: '1000',
+          totalPool: null,
+          winnerPool: null,
+          rake: null,
+        });
+      });
+
+      it('적중자 0명이면 winnerPool 이 "0" 이고 rake 가 totalPool 과 같다', async () => {
+        // "0" 은 정산됐고 값이 0 이라는 뜻이다. null(정산 전)과 구분되어야 한다.
+        await placeSettledBet(LOST_EVENT, {
+          payoutAmount: 0n,
+          winningOptionIndex: 1,
+          pools: { totalPool: 2_000n, winnerPool: 0n, rake: 2_000n },
+        });
+
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const { items } = asSuccess(response).data as unknown as {
+          items: {
+            totalPool: string | null;
+            winnerPool: string | null;
+            rake: string | null;
+          }[];
+        };
+        expect(items[0]).toMatchObject({
+          totalPool: '2000',
+          winnerPool: '0',
+          rake: '2000',
+        });
+      });
+
+      it('안전 정수 범위 밖의 값도 그대로 온다 — 금액 정밀도', async () => {
+        // 2^53-1 을 넘는 값과 BIGINT 상한. 어딘가에서 Number 로 새면 끝자리가 뭉갠다.
+        await placeSettledBet(SETTLED_EVENT, {
+          pools: {
+            totalPool: 9_223_372_036_854_775_807n,
+            winnerPool: 9_007_199_254_740_993n,
+            rake: 9_007_199_254_740_993n,
+          },
+        });
+
+        const response = await get(MY_CLAIMS_PATH).expect(200);
+
+        const { items } = asSuccess(response).data as unknown as {
+          items: {
+            totalPool: string | null;
+            winnerPool: string | null;
+            rake: string | null;
+          }[];
+        };
+        expect(items[0]).toMatchObject({
+          totalPool: '9223372036854775807',
+          winnerPool: '9007199254740993',
+          rake: '9007199254740993',
+        });
+      });
+
+      it('목록과 단건이 같은 값을 낸다', async () => {
+        const eventId = await placeSettledBet(SETTLED_EVENT);
+
+        const list = await get(MY_CLAIMS_PATH).expect(200);
+        const single = await get(`${MY_CLAIMS_PATH}/${eventId}`).expect(200);
+
+        const { items } = asSuccess(list).data as unknown as {
+          items: Record<string, unknown>[];
+        };
+        const item = asSuccess(single).data;
+
+        for (const field of ['totalPool', 'winnerPool', 'rake'] as const) {
+          expect(item[field]).toBe(items[0]?.[field]);
+        }
+        expect(item).toMatchObject({
+          totalPool: '10000',
+          winnerPool: '4000',
+          rake: '500',
+        });
       });
     });
 

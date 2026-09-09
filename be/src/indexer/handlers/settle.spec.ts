@@ -158,6 +158,8 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation();
     jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    // 정산 근거가 BIGINT 를 넘는 경우에만 찍힌다 (S15P21A503-408).
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
   });
 
   afterEach(() => {
@@ -537,6 +539,189 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
       await handleEventSettled(mockTx, chainEvent(fixture));
 
       expect(eventUpdate).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * 정산 근거 3종 보존 (S15P21A503-408).
+   *
+   * 세 값은 배당 계산에만 쓰이고 버려졌었다. 화면이 *"이 배당금이 어떻게 나왔는지"* 를
+   * 보여줄 자리가 `GET /me/claims` 하나뿐인데 응답에 실을 값이 없었다.
+   *
+   * 확인하는 것은 **상태 전이 update 하나에 함께 실린다**는 것이다. 쿼리를 새로 만들면
+   * 정산 트랜잭션에 왕복이 하나 늘고, 적중자 0명 분기의 조기 `return` 뒤에 두면 그 경우에
+   * 값이 통째로 비게 된다.
+   */
+  describe('정산 근거 3종 보존 (S15P21A503-408)', () => {
+    /** 정산 로그를 흘려보내고 `bettingEvent.update` 에 실린 `data` 를 돌려준다. */
+    async function settleAndCaptureUpdate(pools: {
+      winningOptionIndex: number;
+      totalPool: bigint;
+      winnerPool: bigint;
+      rake: bigint;
+    }): Promise<Record<string, unknown>> {
+      let updateData: Record<string, unknown> | undefined;
+
+      const mockTx = {
+        bettingEvent: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue({ id: EVENT_DB_ID, status: OPEN }),
+          update: jest
+            .fn()
+            .mockImplementation((args: { data: Record<string, unknown> }) => {
+              updateData = args.data;
+              return Promise.resolve({ id: EVENT_DB_ID });
+            }),
+        },
+        bet: {
+          updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+          findMany: jest.fn().mockResolvedValue([]),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        mileageGrant: {
+          findMany: jest.fn().mockResolvedValue([]),
+          createMany: jest.fn().mockResolvedValue({ count: 0 }),
+        },
+        user: { update: jest.fn().mockResolvedValue({}) },
+      } as unknown as Prisma.TransactionClient;
+
+      await handleEventSettled(
+        mockTx,
+        chainEvent(
+          eventSettled({ eventId: CHAIN_EVENT_ID, ...toDecimalPools(pools) }),
+        ),
+      );
+
+      if (updateData === undefined) {
+        throw new Error('bettingEvent.update 가 불리지 않았다');
+      }
+      return updateData;
+    }
+
+    /** 픽스처는 10진수 문자열을 받는다. */
+    function toDecimalPools(pools: {
+      winningOptionIndex: number;
+      totalPool: bigint;
+      winnerPool: bigint;
+      rake: bigint;
+    }) {
+      return {
+        winningOptionIndex: pools.winningOptionIndex,
+        totalPool: pools.totalPool.toString(),
+        winnerPool: pools.winnerPool.toString(),
+        rake: pools.rake.toString(),
+      };
+    }
+
+    it('상태 전이 update 하나에 세 값을 함께 싣는다 — 쿼리를 늘리지 않는다', async () => {
+      const data = await settleAndCaptureUpdate({
+        winningOptionIndex: 0,
+        totalPool: 10_000n,
+        winnerPool: 4_000n,
+        rake: 500n,
+      });
+
+      expect(data).toMatchObject({
+        status: 'SETTLED',
+        winningOptionIndex: 0,
+        totalPool: 10_000n,
+        winnerPool: 4_000n,
+        rake: 500n,
+      });
+    });
+
+    it('적중자 0명(winnerPool = 0)이어도 저장한다 — 조기 return 앞이다', async () => {
+      // winnerPool 0 은 "값이 없다" 가 아니라 "승자 측 풀이 0" 이라는 사실이다.
+      // rake 가 totalPool 과 같은 경우이기도 하다 — 나눠 줄 상대가 없다.
+      const data = await settleAndCaptureUpdate({
+        winningOptionIndex: 1,
+        totalPool: 10_000n,
+        winnerPool: 0n,
+        rake: 10_000n,
+      });
+
+      expect(data).toMatchObject({
+        totalPool: 10_000n,
+        winnerPool: 0n,
+        rake: 10_000n,
+      });
+    });
+
+    it('참가 0건이면 세 값이 0n 이다 — null 이 아니다', async () => {
+      const data = await settleAndCaptureUpdate({
+        winningOptionIndex: 0,
+        totalPool: 0n,
+        winnerPool: 0n,
+        rake: 0n,
+      });
+
+      expect(data).toMatchObject({
+        totalPool: 0n,
+        winnerPool: 0n,
+        rake: 0n,
+      });
+    });
+
+    it('BIGINT 를 넘으면 저장을 포기하고 정산은 계속한다 — 커서를 세우지 않는다', async () => {
+      // 컬럼이 담을 수 없는 값이면 update 가 던져 인덱서가 조용히 멈춘다. 표시용 값
+      // 때문에 원장 처리를 세우지 않는다 — 세 칸을 비우고(=null) 정산은 끝낸다.
+      const data = await settleAndCaptureUpdate({
+        winningOptionIndex: 0,
+        totalPool: 9_223_372_036_854_775_808n, // BIGINT 상한 + 1
+        winnerPool: 4_000n,
+        rake: 500n,
+      });
+
+      // 상태 전이는 그대로 일어난다.
+      expect(data).toMatchObject({ status: 'SETTLED', winningOptionIndex: 0 });
+      // 담을 수 있는 두 값도 함께 비운다 — "전부 null 이거나 전부 값" 계약을 지킨다.
+      expect(data).not.toHaveProperty('totalPool');
+      expect(data).not.toHaveProperty('winnerPool');
+      expect(data).not.toHaveProperty('rake');
+    });
+
+    it('BIGINT 상한 그 자체는 저장한다 — 경계는 포함이다', async () => {
+      const data = await settleAndCaptureUpdate({
+        winningOptionIndex: 0,
+        totalPool: 9_223_372_036_854_775_807n,
+        winnerPool: 4_000n,
+        rake: 500n,
+      });
+
+      expect(data).toMatchObject({ totalPool: 9_223_372_036_854_775_807n });
+    });
+
+    it('취소는 세 컬럼을 건드리지 않는다 — 정산이 없었으므로 근거도 없다', async () => {
+      let updateData: Record<string, unknown> | undefined;
+
+      const mockTx = {
+        bettingEvent: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue({ id: EVENT_DB_ID, status: OPEN }),
+          update: jest
+            .fn()
+            .mockImplementation((args: { data: Record<string, unknown> }) => {
+              updateData = args.data;
+              return Promise.resolve({ id: EVENT_DB_ID });
+            }),
+        },
+        bet: {
+          findMany: jest.fn().mockResolvedValue([]),
+          update: jest.fn().mockResolvedValue({}),
+        },
+      } as unknown as Prisma.TransactionClient;
+
+      await handleEventCancelled(
+        mockTx,
+        chainEvent(eventCancelled({ eventId: CHAIN_EVENT_ID })),
+      );
+
+      expect(updateData).toMatchObject({ status: 'CANCELLED' });
+      expect(updateData).not.toHaveProperty('totalPool');
+      expect(updateData).not.toHaveProperty('winnerPool');
+      expect(updateData).not.toHaveProperty('rake');
     });
   });
 
