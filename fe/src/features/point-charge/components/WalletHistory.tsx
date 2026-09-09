@@ -473,7 +473,11 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
         쪽이 하나뿐이어도 이 줄은 남긴다. 개수 선택이 여기 있어서, 5개만 보이는 화면에서
         20개씩으로 넓힐 방법이 사라지면 안 된다.
       */}
-          <div className="mt-4 flex items-center gap-3">
+          {/*
+        375px 에서 쪽 번호와 개수 선택이 한 줄을 넘어 **페이지 전체가 가로로 59px 밀렸다**
+        (S15P21A503-394). 표는 자기 `overflow-x-auto` 안에서 스크롤되므로 문제가 아니었다.
+      */}
+          <div className="mt-4 flex flex-wrap items-center gap-3">
             {/* 양옆을 같은 비율로 늘려 가운데 쪽 번호를 표 한가운데에 둔다. */}
             <div className="flex-1" />
 

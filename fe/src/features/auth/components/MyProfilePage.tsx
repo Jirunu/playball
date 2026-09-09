@@ -147,9 +147,22 @@ export default function MyProfilePage() {
         MetaMask 를 오른쪽에 둔다 — 확장 팝업이 브라우저 오른쪽에서 열리므로, 화면의 카드와
         실제로 열리는 창의 자리가 맞는다. 그러면 코인의 흐름은 오른쪽에서 왼쪽이 된다.
       */}
-      <div className="grid grid-cols-2 gap-6">
+      {/*
+        좁은 화면에서는 한 칸으로 떨어뜨린다 (S15P21A503-394). 브레이크포인트가 없어서
+        375px 에서 카드가 각각 158px 이 됐다 — 잔액·버튼·주소가 그 안에서 줄바꿈됐다.
+        인출·베팅 화면은 이미 `md:` 를 쓰고 있다.
+      */}
+      <div className="grid gap-6 md:grid-cols-2">
         <PlayBallWallet profile={profile} />
-        <ConnectedWalletCard boundAddress={profile.walletAddress} />
+        {/*
+          각주를 이 화면에 맞게 바꾼다 (S15P21A503-394). 기본 문구는 "충전할 코인은 이
+          지갑에서 나갑니다" 인데, 내 정보는 충전과 인출 **둘 다의 출발점**이라 절반만
+          설명하는 말이 된다. 인출 화면도 같은 이유로 자기 문구를 넘긴다.
+        */}
+        <ConnectedWalletCard
+          boundAddress={profile.walletAddress}
+          note="충전한 코인은 이 지갑에서 나가고, 인출한 코인은 이 지갑으로 들어옵니다. 가입시 등록한 지갑은 바꿀 수 없습니다."
+        />
       </div>
 
       <div className={CARD}>
@@ -186,51 +199,79 @@ export default function MyProfilePage() {
  *
  * **두 잔액을 한 번에 보여준다.** 탭으로 갈랐더니 한쪽을 보려면 다른 쪽이 사라져서, "지금
  * 얼마씩 갖고 있나" 를 한눈에 볼 수 없었다. 내역은 조건이 많아 아래 카드로 내렸다.
+ *
+ * 🔴 **두 화폐를 블록으로 가른다** (S15P21A503-394). 전에는 두 잔액을 2열로 놓고 아래에
+ * `포인트 충전하기`·`포인트 인출하기` 를 나란히 뒀는데, 그 버튼이 **마일리지 열 아래까지
+ * 걸쳐 보여** 마일리지도 충전·인출되는 것처럼 읽혔다. 액션을 그 화폐 블록 안에 넣는다.
  */
 function PlayBallWallet({ profile }: { profile: MyProfile }) {
+  /*
+    인출 가용액은 포인트 잔액과 **다를 수 있다** (S15P21A503-418) — 체인에 실재하는 토큰만
+    소각할 수 있어서다. 같을 때는 보조 줄을 숨긴다: 지금은 Soft 가 0 이라 늘 같고, 없는
+    구분을 설명하면 "포인트가 왜 두 개냐" 를 먼저 묻게 된다. 갈라지는 순간에만 나타난다.
+  */
+  const showWithdrawable = profile.withdrawableBalance !== profile.pointBalance
+
   return (
     <div className={CARD}>
       <h2 className="text-h4">나의 PlayBall 지갑</h2>
 
-      <dl className="mt-4 grid grid-cols-2 gap-4">
-        {CURRENCIES.map((currency) => (
-          <div key={currency}>
-            <dt className="text-body-sm text-n-400">{CURRENCY_LABELS[currency]}</dt>
-            <dd className="mt-1">
-              {/* 자릿수가 세로로 맞도록 tabular-nums 를 쓴다 (design-system.md §7-15). */}
-              <span className="text-metric-md tabular-nums">
-                {formatBalance(
-                  currency === 'POINT' ? profile.pointBalance : profile.mileageBalance,
-                )}
-              </span>{' '}
-              {CURRENCY_UNITS[currency]}
-            </dd>
+      {/* 화폐마다 한 블록. 경계선이 "여기까지가 포인트" 를 말한다. */}
+      <dl className="mt-4 divide-y divide-n-100">
+        <div className="pb-5">
+          <dt className="text-body-sm text-n-400">{CURRENCY_LABELS.POINT}</dt>
+          <dd className="mt-1">
+            {/* 자릿수가 세로로 맞도록 tabular-nums 를 쓴다 (design-system.md §7-15). */}
+            <span className="text-metric-md tabular-nums">
+              {formatBalance(profile.pointBalance)}
+            </span>{' '}
+            {CURRENCY_UNITS.POINT}
+            {showWithdrawable ? (
+              <span className="mt-1 block text-body-sm text-n-400">
+                이 중 인출 가능{' '}
+                <span className="tabular-nums">{formatBalance(profile.withdrawableBalance)}</span>{' '}
+                {CURRENCY_UNITS.POINT} — 나머지는 블록체인 반영이나 처리 중인 건으로 묶여 있습니다.
+              </span>
+            ) : null}
+          </dd>
+
+          {/*
+            액션은 **포인트 블록 안에** 둔다. 충전·인출은 포인트만이고, 마일리지는 베팅
+            보상으로 적립되어 응모에 쓰는 화폐라 직접 충전하거나 인출하는 경로가 없다.
+
+            인출 진입점은 여기 하나다. 첫 화면에는 두지 않았다 — 잔액을 보고 결정하는 일이라
+            내 정보에서 들어가는 것이 자연스럽다.
+          */}
+          <div className="mt-4 flex flex-wrap gap-3">
+            <Link
+              className="inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              to={ROUTE_PATHS.charge}
+            >
+              충전하기
+            </Link>
+            <Link
+              className="inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              to={ROUTE_PATHS.withdraw}
+            >
+              인출하기
+            </Link>
           </div>
-        ))}
+        </div>
+
+        <div className="pt-5">
+          <dt className="text-body-sm text-n-400">{CURRENCY_LABELS.MILEAGE}</dt>
+          <dd className="mt-1">
+            <span className="text-metric-md tabular-nums">
+              {formatBalance(profile.mileageBalance)}
+            </span>{' '}
+            {CURRENCY_UNITS.MILEAGE}
+            {/* 액션이 없는 이유를 그 자리에서 말한다. 없는 버튼을 찾지 않게 한다. */}
+            <span className="mt-1 block text-body-sm text-n-400">
+              베팅 보상으로 적립되고 응모에 씁니다. 충전·인출은 없습니다.
+            </span>
+          </dd>
+        </div>
       </dl>
-
-      {/*
-        충전·인출은 포인트만이다. 마일리지는 베팅 보상으로 적립되고 응모에 쓰는 화폐라
-        직접 충전하거나 인출하는 경로가 없다.
-
-        인출 진입점은 여기 하나다. 첫 화면에는 두지 않았다 — 잔액을 보고 결정하는 일이라
-        내 정보에서 들어가는 것이 자연스럽다.
-      */}
-      <div className="mt-5 flex flex-wrap gap-3">
-        <Link
-          className="inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-          to={ROUTE_PATHS.charge}
-        >
-          포인트 충전하기
-        </Link>
-        <Link
-          className="inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-          to={ROUTE_PATHS.withdraw}
-        >
-          포인트 인출하기
-        </Link>
-      </div>
-
       <p className="mt-5 text-body-sm text-n-400">지갑 주소</p>
       <p className="mt-1 font-mono text-body-sm break-all">
         {toChecksumAddress(profile.walletAddress)}
