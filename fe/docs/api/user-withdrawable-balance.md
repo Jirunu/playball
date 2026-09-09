@@ -1,4 +1,4 @@
-# [FE→BE 요청] 내 정보에 인출 가용액 — `GET /api/v1/me` 에 `withdrawableBalance`
+# [FE→BE 요청] 본인 조회에 인출 가용액 — `GET /api/v1/users/{userId}` 에 `withdrawableBalance`
 
 > 작성: 임지영 (FE) · 2026-09-09 · 대상 티켓 [S15P21A503-418](https://ssafy.atlassian.net/browse/S15P21A503-418) `[FE] 인출 폼이 인출 가용액으로 검증하게`
 > 받는 쪽: 조은진 (BE) · 관련 BE 티켓 [S15P21A503-355](https://ssafy.atlassian.net/browse/S15P21A503-355) `Soft/Hard 잔액 원장과 예약 처리`
@@ -7,15 +7,19 @@
 
 ## 1. 한 줄 요청
 
-`GET /me` 응답에 **인출 가용액 한 칸**을 추가해 주세요. 값은 `balance/ledger.ts` 의
+`GET /users/{userId}` 응답에 **인출 가용액 한 칸**을 추가해 주세요. 값은 `balance/ledger.ts` 의
 `availableForWithdraw(user)` 그대로입니다. **필드 이름은 BE 가 정해 주세요** — 프론트가
 맞춥니다(아래는 제안).
+
+> 📌 본인 조회 경로가 [S15P21A503-415](https://ssafy.atlassian.net/browse/S15P21A503-415) 로
+> `GET /me` 에서 `GET /users/{userId}` 로 바뀌었습니다. 이 요청은 **그 응답에 칸 하나를
+> 더하는 것**입니다.
 
 ## 2. 왜 필요한가 — 화면과 서버가 다른 숫자로 판정한다
 
 | | 보는 값 | 어디서 |
 |---|---|---|
-| 인출 폼의 빨간 표시·버튼 비활성 | **가용 베팅액** `(soft − softReserved) + (hard − hardReserved)` | `GET /me` 의 `pointBalance` |
+| 인출 폼의 빨간 표시·버튼 비활성 | **가용 베팅액** `(soft − softReserved) + (hard − hardReserved)` | `GET /users/{userId}` 의 `pointBalance` |
 | 서버의 인출 판정 | **가용 인출액** `hard − hardReserved` | `availableForWithdraw` (발급·접수 두 곳) |
 
 체인에 실재하는 토큰만 소각할 수 있어 Soft 는 인출에 쓸 수 없습니다. 두 값이 벌어지면
@@ -34,7 +38,7 @@
 
 | 항목 | 값 |
 |---|---|
-| 경로 | `GET /api/v1/me` (기존 응답에 칸 추가) |
+| 경로 | `GET /api/v1/users/{userId}` (기존 응답에 칸 추가) |
 | 필드 | `withdrawableBalance` |
 | 타입 | `string` — 정수 문자열 (기존 `pointBalance`·`mileageBalance` 와 같은 규칙) |
 | 값 | `availableForWithdraw(user)` = `hardBalance − hardReserved` |
