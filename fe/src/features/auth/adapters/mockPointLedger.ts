@@ -61,7 +61,7 @@ export function earnPoints(amount: bigint): void {
  * 적힌 `-384` 의 실수를 화폐만 바꿔 그대로 반복하게 된다 — **응모에 넣어도 내 정보의
  * 마일리지가 그대로**인 상태.
  *
- * 그래서 포인트와 같은 자리에 둔다. 정본은 `GET /me` 가 읽는 `MOCK_USERS[].mileageBalance`
+ * 그래서 포인트와 같은 자리에 둔다. 정본은 `GET /users/:userId` 가 읽는 `MOCK_USERS[].mileageBalance`
  * 하나뿐이다.
  *
  * ⚠️ **목업 전용이다.** 실서버에서 마일리지를 깎는 것은 백엔드의 투입 트랜잭션이고,

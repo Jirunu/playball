@@ -79,7 +79,7 @@ export type RaffleEvent = {
  * ⚠️ **`myMileageBalance` 가 항목이 아니라 페이지 수준에 있다.** 이벤트마다 같은 값이라
  * 백엔드가 여기 뒀다 — 화면이 목록과 잔액을 한 번에 그릴 수 있다.
  *
- * ⚠️ **이 값은 스냅샷이다. 잔액의 정본이 아니다.** 정본은 `GET /me` 의 `mileageBalance`
+ * ⚠️ **이 값은 스냅샷이다. 잔액의 정본이 아니다.** 정본은 `GET /users/:userId` 의 `mileageBalance`
  * 이고 `features/auth` 가 읽는다. 두 곳이 잔액을 말하면 한쪽만 갱신되는 순간이 생긴다.
  */
 export type RaffleEventsPage = {
@@ -124,7 +124,7 @@ export type CreateRaffleEntryRequest = {
  * 투입 접수증.
  *
  * **차감과 적립이 한 트랜잭션이라 응답 시점에 이미 확정돼 있다** — 충전·인출과 달리
- * 체인을 기다리지 않는다. 그래서 `myMileageBalance` 가 곧 최신 잔액이고, 화면이 `GET /me`
+ * 체인을 기다리지 않는다. 그래서 `myMileageBalance` 가 곧 최신 잔액이고, 화면이 `GET /users/:userId`
  * 를 다시 부를 필요가 없다.
  *
  * 여기서는 `myMileageBalance` 가 `null` 이 아니다 — 투입은 인증 필수라 항상 사용자가 있다.
@@ -194,4 +194,131 @@ export type RaffleResult = {
   totalWinners: number
   winners: RaffleWinner[]
   myResult: MyRaffleResult | null
+}
+
+/* ── 관리자 (S15P21A503-374) ── */
+
+/**
+ * 등록 폼의 원본값.
+ *
+ * 날짜와 시각이 **따로** 있다. `<input type="date">` 와 `<input type="time">` 이 각자
+ * `"YYYY-MM-DD"` 와 `"HH:MM"` 을 주기 때문이다. 이 둘을 오프셋 붙은 한 문자열로 잇는 일은
+ * `api/adminRaffleEventsApi.ts` 의 `toCreateRaffleEventRequest` 가 한다 — 화면마다 조립하면
+ * 두 화면에서 각자 틀린다.
+ *
+ * 금액은 사용자가 타이핑한 그대로의 문자열이다. 다듬는 것도 매퍼가 한다.
+ */
+export type RaffleEventForm = {
+  title: string
+  opensAtDate: string
+  opensAtTime: string
+  closesAtDate: string
+  closesAtTime: string
+  /** 1엔트리당 차감 마일리지. 양의 정수 문자열. */
+  entryPrice: string
+  prizeName: string
+  /** 당첨 인원. 폼 입력이라 문자열로 들고 있다가 매퍼가 `number` 로 바꾼다. */
+  prizeQuantity: string
+  prizeDescription: string
+  prizeImageUrl: string
+}
+
+/**
+ * 등록 상품.
+ *
+ * ⚠️ **`rank` 를 보내지 않는다.** 서버가 1 로 고정하고, 전역 `ValidationPipe` 가
+ * `forbidNonWhitelisted: true` 라 **정의되지 않은 필드는 무시가 아니라 400** 이다
+ * (`be/src/bootstrap.ts:35`).
+ *
+ * `description` · `imageUrl` 은 선택이다. 백엔드 DTO 가 받고, 공개 상세 화면이 그 값을
+ * 그린다 — 안 보내면 상세가 영원히 빈칸이다. 비어 있으면 키 자체를 뺀다.
+ */
+export type CreateRafflePrizeRequest = {
+  name: string
+  /** 당첨 인원. 1 이상. */
+  quantity: number
+  description?: string
+  imageUrl?: string
+}
+
+/**
+ * 등록 요청.
+ *
+ * ⚠️ **`opensAt` · `closesAt` 에 UTC 오프셋이 없으면 400 이다.** 백엔드 DTO 가 정규식
+ * `/(?:Z|[+-]\d{2}:\d{2})$/` 로 막는다. 그리고 **`Date` 를 거쳐 `toISOString()` 하지
+ * 않는다** — UTC 로 바뀌어 브라우저 타임존에 따라 값이 흔들리는데 오류가 나지 않는다.
+ */
+export type CreateRaffleEventRequest = {
+  title: string
+  /** `"YYYY-MM-DDTHH:mm:00+09:00"`. */
+  opensAt: string
+  closesAt: string
+  /** 양의 정수 문자열. `number` 로 다루지 않는다. */
+  entryPrice: string
+  /** 단수 중첩 객체다. 배열이 아니다 — 프로토타입은 이벤트당 상품 한 줄이다. */
+  prize: CreateRafflePrizeRequest
+}
+
+/**
+ * 등록 응답.
+ *
+ * **체인을 거치지 않아 접수증이 아니라 완성된 이벤트가 즉시 온다.** 베팅 이벤트 등록이
+ * `txHash` 만 돌려주고 목록 반영을 인덱서에게 맡기는 것과 다르다.
+ *
+ * 목록 항목(`RaffleEvent`)과 달리 `totalEntries` · `myEntries` 가 없다 — 방금 만들어서
+ * 셀 것이 없다.
+ */
+export type CreateRaffleEventResult = {
+  id: string
+  title: string
+  /** 생성 직후는 항상 `OPEN` 이다. */
+  status: 'OPEN'
+  opensAt: string
+  closesAt: string
+  entryPrice: string
+  prize: RafflePrize
+  createdAt: string
+}
+
+/**
+ * 추첨 당첨자 한 줄. **공개 결과(`RaffleWinner`)와 달리 `userId` 가 있다** — 관리자에게는
+ * 식별자를 준다.
+ */
+export type RaffleDrawWinner = {
+  userId: string
+  nickname: string
+  rank: number
+}
+
+/**
+ * 추첨 실행 결과.
+ *
+ * `RaffleResult`(공개 조회)와 **일부러 별개로 둔다.** 셋이 다르다.
+ *
+ *   · 당첨자에 `userId` 가 있다 (공개는 닉네임만)
+ *   · `totalParticipants`(고유 참여자 수)가 있다
+ *   · `myResult` 가 없다 — 관리자는 당사자가 아니다
+ *
+ * 별칭으로 묶으면 화면이 없는 필드를 있는 줄 알고 그리게 된다.
+ *
+ * `POST` 인데 **201 이 아니라 200** 이다 (`@HttpCode(HttpStatus.OK)`). 새 자원을 만드는
+ * 것이 아니라 기존 이벤트의 상태를 넘기는 동작이라서다.
+ */
+export type RaffleDrawResult = {
+  id: string
+  title: string
+  status: 'DRAWN'
+  opensAt: string
+  closesAt: string
+  /** 추첨 난수 시드. `0x` + 64자 hex. 사후 재현 검증용이다. */
+  randomValue: string
+  formula: string
+  drawnAt: string
+  prize: RafflePrize
+  /** 고유 참여자 수. `totalEntries` 와 다르다 — 한 사람이 여러 장 넣을 수 있다. */
+  totalParticipants: number
+  totalEntries: number
+  /** 실제 선발된 인원. 참여자가 당첨 인원보다 적으면 `prize.quantity` 보다 작다. */
+  totalWinners: number
+  winners: RaffleDrawWinner[]
 }
