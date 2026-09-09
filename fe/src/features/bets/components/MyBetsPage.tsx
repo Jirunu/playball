@@ -236,9 +236,10 @@ const CLAIM_LINK_LABELS: Partial<Record<ClaimStatus | 'NONE', string>> = {
 }
 
 function MyBetRow({ bet }: { bet: MyBet }) {
-  // 링크를 만들 체인 정보가 응답에 없다. 설정된 체인으로 가정한다 — 로컬처럼 탐색기가
-  // 없는 체인이면 링크 없이 해시만 보여준다(충전 내역과 같은 판단).
-  const explorerUrl = describeChain(targetChain.chainId)?.explorerUrl ?? null
+  // 체인은 줄마다 다를 수 있다 (S15P21A503-399). 서버가 준 값을 먼저 쓰고, 없으면 설정된
+  // 체인으로 떨어진다 — 로컬처럼 탐색기가 없는 체인이면 링크 없이 해시만 보여준다(충전 내역과
+  // 같은 판단).
+  const explorerUrl = describeChain(bet.chainId ?? targetChain.chainId)?.explorerUrl ?? null
   const claimLabel = CLAIM_LINK_LABELS[bet.claimStatus ?? 'NONE']
 
   return (

@@ -59,6 +59,10 @@ const SIGNATURE_TTL_SECONDS = 600
  * 20건씩 두 쪽이 된다(페이징 확인용). 시각은 호출 시점 기준 상대값이다 —
  * 고정 문자열로 두면 며칠 뒤에는 전부 옛날 기록으로 굳는다.
  */
+/** 지난 기록에 섞인 다른 체인. 탐색기가 있는 체인이라 링크가 붙는지 확인할 수 있다. */
+const SEPOLIA_CHAIN_ID = 11155111
+const OTHER_CHAIN_EVENT_ID = '50'
+
 function mockMyBetRows(): unknown[] {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
   const hash = (seed: string) => `0x${seed.repeat(16)}`
@@ -83,6 +87,8 @@ function mockMyBetRows(): unknown[] {
         totalPool: null,
         winnerPool: null,
         rake: null,
+        // 판정할 것이 없다. `false`(틀렸다)와 다른 값이다.
+        isHit: null,
         claimStatus: 'PENDING_SETTLEMENT',
         claimedAt: null,
         claimTxHash: null,
@@ -97,6 +103,7 @@ function mockMyBetRows(): unknown[] {
         totalPool: '10000',
         winnerPool: '4000',
         rake: '500',
+        isHit: true,
         claimStatus: 'CLAIMABLE',
         claimedAt: null,
         claimTxHash: null,
@@ -119,6 +126,7 @@ function mockMyBetRows(): unknown[] {
         totalPool: '10000',
         winnerPool: '6000',
         rake: '500',
+        isHit: false,
         claimStatus: 'NOTHING_TO_CLAIM',
         claimedAt: null,
         claimTxHash: null,
@@ -133,6 +141,8 @@ function mockMyBetRows(): unknown[] {
         totalPool: '5000',
         winnerPool: '0',
         rake: '5000',
+        // 승리 선택지가 없으니 맞고 틀리고를 말할 수 없다. `false` 가 아니다.
+        isHit: null,
         claimStatus: 'NOTHING_TO_CLAIM',
         claimedAt: null,
         claimTxHash: null,
@@ -144,6 +154,7 @@ function mockMyBetRows(): unknown[] {
         winningOptionIndex,
         settledAt,
         payoutAmount: '2375',
+        isHit: true,
         claimStatus: 'CLAIMING',
         claimedAt: null,
         claimTxHash: hash('c1a2'),
@@ -155,6 +166,7 @@ function mockMyBetRows(): unknown[] {
         winningOptionIndex,
         settledAt,
         payoutAmount: '2375',
+        isHit: true,
         claimStatus: 'CLAIMED',
         claimedAt: settledAt,
         claimTxHash: hash('e78f'),
@@ -168,6 +180,8 @@ function mockMyBetRows(): unknown[] {
       totalPool: '8000',
       winnerPool: '0',
       rake: '0',
+      // 취소는 원금이 돌아올 뿐 적중이 아니다. 수령액이 양수여도 `true` 로 쓰지 않는다.
+      isHit: null,
       claimStatus: 'CLAIMABLE',
       claimedAt: null,
       claimTxHash: null,
@@ -184,6 +198,8 @@ function mockMyBetRows(): unknown[] {
       betStatus: 'QUEUED',
       createdAt: minutesAgo(1),
       betTxHash: null,
+      // 아직 체인에 안 실렸다. 해시가 없으면 체인도 없다.
+      chainId: null,
       rejectReason: null,
       ...settlementFields('unsettled', minutesAgo(1)),
     },
@@ -196,6 +212,7 @@ function mockMyBetRows(): unknown[] {
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(45),
       betTxHash: hash('a12b'),
+      chainId: targetChain.chainId,
       rejectReason: null,
       ...settlementFields('payout', minutesAgo(50)),
     },
@@ -208,6 +225,8 @@ function mockMyBetRows(): unknown[] {
       betStatus: 'REJECTED',
       createdAt: minutesAgo(120),
       betTxHash: null,
+      // 거절된 베팅은 체인에 실리지 않는다.
+      chainId: null,
       // @app/shared 의 REJECT_REASONS 코드다. 화면이 그 문구 맵으로 옮긴다.
       rejectReason: 'EVENT_NOT_OPEN',
       ...settlementFields('unsettled', minutesAgo(120)),
@@ -224,6 +243,7 @@ function mockMyBetRows(): unknown[] {
       betStatus: 'REJECTED',
       createdAt: minutesAgo(200),
       betTxHash: null,
+      chainId: null,
       // 서버가 모르는 코드를 줄 수도 있다. 화면이 일반 문구로 떨어지는지 확인하려고 둔다.
       rejectReason: 'SOMETHING_NEW',
       ...settlementFields('unsettled', minutesAgo(200)),
@@ -238,6 +258,7 @@ function mockMyBetRows(): unknown[] {
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(240),
       betTxHash: hash('b34c'),
+      chainId: targetChain.chainId,
       rejectReason: null,
       ...settlementFields('no-winner', minutesAgo(180)),
     },
@@ -250,6 +271,7 @@ function mockMyBetRows(): unknown[] {
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(300),
       betTxHash: hash('d56e'),
+      chainId: targetChain.chainId,
       rejectReason: null,
       ...settlementFields('cancelled-refund', minutesAgo(260)),
     },
@@ -291,6 +313,14 @@ function mockMyBetRows(): unknown[] {
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(300 + index * 60),
       betTxHash: hash(String(1000 + index)),
+      /*
+        한 줄만 다른 체인에 둔다 (S15P21A503-399).
+
+        설정된 체인이 로컬이면 탐색기가 없어 나머지는 해시만 보이는데, 이 줄에는 Sepolia
+        탐색기 링크가 붙는다. 화면이 환경변수 하나가 아니라 **줄마다** 체인을 읽는지
+        눈으로 갈라 보는 자리다. 실제로도 개발 중 체인을 오가면 이런 기록이 섞인다.
+      */
+      chainId: eventId === OTHER_CHAIN_EVENT_ID ? SEPOLIA_CHAIN_ID : targetChain.chainId,
       rejectReason: null,
       ...settlementFields(kind, minutesAgo(330 + index * 60), optionIndex),
     })
