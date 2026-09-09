@@ -239,36 +239,52 @@ export class MockChargeAdapter implements ChargeAdapter {
       throw new ApiError('CONFLICT', 409, '이미 처리된 결제 요청입니다.')
     }
 
+    usedPaymentIds.add(request.paymentId)
+
+    /*
+      🔴 **원장 줄은 민팅보다 먼저 만든다** — 백엔드 순서 ①(`point-transactions.service.ts`).
+      그래서 응답을 못 받은 경우에도 **내역에는 그 줄이 남아 있다.**
+
+      전에는 실패 두 경로에서 `usedPaymentIds` 에만 넣고 줄을 만들지 않아, 화면이
+      *"내 정보에서 확인해 주세요"* 라고 안내하는데 **내역에 아무것도 없었다**
+      (S15P21A503-391, 담당자가 발견). 목업 주석은 *"줄을 만든 뒤 네트워크 오류"* 라고
+      적혀 있었으니 동작이 주석을 배신한 셈이다.
+    */
+    const insert = (overrides: { chainId: number | null; txHash: string | null }): ChargeResult => {
+      sequence += 1
+      const rejected = request.paymentResult === REJECTED
+
+      // 목업도 파서를 거친다. 우회하면 형식이 어긋난 채로 화면에 들어간다.
+      const result = parseChargeResult({
+        id: String(sequence),
+        // 거절은 민팅을 보내지 않는다 — 체인 값이 전부 null 이다.
+        status: rejected ? 'FAILED' : 'PAID',
+        amount: request.amount,
+        createdAt: new Date().toISOString(),
+        chainId: rejected ? null : overrides.chainId,
+        txHash: rejected ? null : overrides.txHash,
+        failReason: rejected ? DEFAULT_REJECT_REASON : null,
+      })
+
+      rows.set(result.id, { result, polls: 0 })
+      return result
+    }
+
     if (request.amount === CHAIN_SEND_FAIL) {
-      // 백엔드는 이 경우 원장 줄을 PAID 로 남긴다 — 민팅이 나갔는지 모르기 때문이다.
-      // 그래서 목업도 id 를 기록해 둔다. 재시도하면 409 가 되는 것이 실제 동작과 같다.
-      usedPaymentIds.add(request.paymentId)
+      // 민팅 전송 자체가 실패했다 — 체인 값이 비어 있는 `PAID` 줄이 남는다. 실서버는
+      // `recoverUnsentCharges` 가 `CHARGE_REMINT_AFTER_MINUTES` 뒤에 재민팅한다.
+      insert({ chainId: null, txHash: null })
       throw new ApiError('CHAIN_SEND_FAILED', 502, '체인에 민팅 요청을 보내지 못했습니다.')
     }
 
-    usedPaymentIds.add(request.paymentId)
-
     if (request.amount === NETWORK_FAIL_AFTER_INSERT) {
+      // 민팅까지 나갔고 응답만 못 돌아왔다. 그래서 체인 값이 채워진 `PAID` 줄이다 —
+      // 인덱서가 로그를 보면 그대로 `COMPLETED` 가 된다.
+      insert({ chainId: 31337, txHash: `0x${(sequence + 1).toString(16).padStart(64, '0')}` })
       throw new ApiError('NETWORK_ERROR', 0, '서버에 연결할 수 없습니다.')
     }
 
-    sequence += 1
-    const rejected = request.paymentResult === REJECTED
-
-    // 목업도 파서를 거친다. 우회하면 형식이 어긋난 채로 화면에 들어간다.
-    const result = parseChargeResult({
-      id: String(sequence),
-      // 거절은 민팅을 보내지 않는다 — 체인 값이 전부 null 이다.
-      status: rejected ? 'FAILED' : 'PAID',
-      amount: request.amount,
-      createdAt: new Date().toISOString(),
-      chainId: rejected ? null : 31337,
-      txHash: rejected ? null : `0x${sequence.toString(16).padStart(64, '0')}`,
-      failReason: rejected ? DEFAULT_REJECT_REASON : null,
-    })
-
-    rows.set(result.id, { result, polls: 0 })
-    return result
+    return insert({ chainId: 31337, txHash: `0x${(sequence + 1).toString(16).padStart(64, '0')}` })
   }
 
   /**
