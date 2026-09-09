@@ -1,22 +1,13 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
+import { authAdapter, ConnectedWalletCard, useAuth } from '@/features/auth'
 import { publicBettingEventsAdapter, type BettingEventDetail } from '@/features/betting-events'
-import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
-import { checkBetAmount, formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
-import { toSubmitRequest } from '@/features/bets/lib/toSubmitRequest'
-import type { BetIntentRequest, BetReceipt } from '@/features/bets/model/types'
-import {
-  recoverTypedDataSigner,
-  signTypedData,
-  WALLET_ERROR_CODES,
-  WALLET_ERROR_MESSAGES,
-  WalletError,
-} from '@/features/wallet'
+import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
+import { formatPoint } from '@/features/bets/lib/betAmount'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
@@ -39,33 +30,6 @@ const CLOSE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
 
 const SUBMIT_BUTTON =
   'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
-
-/**
- * 제출 진행 단계.
- *
- * `isSubmitting` 불리언 하나로 두지 않는다. **세 단계의 안내가 다르다** — "지갑에서 서명해
- * 주세요" 를 발급 중에 띄우면 사용자가 없는 창을 찾는다.
- */
-type SubmitState =
-  | { kind: 'idle' }
-  /** 서명 문서 발급 중. 서버에 저장되는 것이 없다. */
-  | { kind: 'issuing' }
-  /** 지갑 창이 열려 있다. 여기서 거절해도 아무 일도 일어나지 않는다. */
-  | { kind: 'signing' }
-  /** 접수 중. **이 단계에서 포인트가 차감된다.** */
-  | { kind: 'placing' }
-  | { kind: 'placed'; receipt: BetReceipt }
-  /** `canRetry` 는 같은 화면에서 다시 눌러 볼 여지가 있는지다. */
-  | { kind: 'failed'; message: string; requestId?: string; canRetry: boolean }
-
-/** 다시 눌러도 결과가 같은 오류. 버튼을 열어 두면 사용자가 헛되게 반복한다. */
-const TERMINAL_CODES = ['BET_ALREADY_PLACED', 'BET_EVENT_CLOSED', 'NOT_FOUND']
-
-const STEP_LABELS: Record<'issuing' | 'signing' | 'placing', string> = {
-  issuing: '서명할 내용을 준비하는 중…',
-  signing: '지갑에서 서명해 주세요…',
-  placing: '접수하는 중…',
-}
 
 /** 이벤트와 잔액을 함께 기다린다. 하나만 먼저 그리면 금액 한계 없이 입력창이 열린다. */
 type LoadState =
@@ -165,54 +129,29 @@ function BetForm({
   const inputId = useId()
   const errorId = useId()
 
-  const [selected, setSelected] = useState<number | null>(null)
-  const [input, setInput] = useState('')
-  // 검증 사유를 처음부터 띄우지 않는다. 들어서자마자 빨간 문구가 떠 있으면 사용자가
-  // 뭔가 잘못한 것처럼 보인다.
-  const [isDirty, setIsDirty] = useState(false)
-  const [submit, setSubmit] = useState<SubmitState>({ kind: 'idle' })
   /*
-    잔액은 진입 시점 값에 머물지 않는다. 접수 응답이 **차감 후 잔액**을 주므로 그것으로
-    갈아탄다 — 차감과 접수가 한 트랜잭션이라 이미 확정된 값이다.
-
-    정본은 여전히 `GET /api/v1/me` 다(이 베팅이 거절되면 환불로 다시 늘어난다). 화면을
-    떠났다 돌아오면 다시 읽으므로 여기서는 갱신만 한다.
+    상태와 제출 절차는 훅에 있다 (S15P21A503-411). 이벤트 상세 화면이 같은 절차를 쓰는데
+    선택지를 고르는 UI 만 다르기 때문에, **갈라지면 안 되는 쪽만** 뽑아 두었다.
+    이 화면의 겉모습은 훅으로 옮기기 전과 같다.
   */
-  const [balance, setBalance] = useState(pointBalance)
-  /*
-    연속 클릭 래치. **state 로는 막을 수 없다** — 같은 tick 에 들어온 두 번째 클릭은 아직
-    갱신되지 않은 렌더의 값을 보고 통과한다(실제로 세 번 눌러 서명 요청이 세 번 나갔다).
-    ref 는 즉시 쓰이므로 그 틈이 없다.
-  */
-  const inFlight = useRef(false)
-
-  // 지갑 카드와 같은 훅을 쓴다. 인스턴스는 둘이지만 같은 accountsChanged 에서 파생되므로
-  // 두 표시가 갈라지지 않는다.
-  const { binding } = useWalletBinding(boundAddress)
-
-  // 마감은 화면을 여는 순간에 한 번 판정한다. 초 단위로 다시 그리지 않는다 —
-  // 카운트다운은 요청받지 않았고, 마감 직전 값은 서버와 컨트랙트가 다시 본다.
-  //
-  // 렌더 중에 Date.now() 를 부르지 않는다. 매 렌더마다 값이 달라지면 입력 중에 판정이
-  // 뒤집혀 폼이 사라질 수 있고, 린터(react/purity)도 그것을 잡는다.
-  const [openedAt] = useState(() => Date.now())
-  const gate = resolveBetGate(event, openedAt)
-  const check = checkBetAmount(input, {
-    minBet: event.minBet,
-    maxBet: event.maxBet,
-    pointBalance: balance,
-  })
-  const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
-
-  /*
-    다른 지갑이 물려 있으면 진행시키지 않는다. 서명은 그 시점의 활성 계정으로 만들어지고,
-    바인딩 지갑과 다른 서명은 서버가 400(SIGNATURE_INVALID)으로 막는다 — 지갑 창까지 갔다가
-    거절당하는 것보다 여기서 막는 편이 낫다 (충전 화면과 같은 판단, S15P21A503-289).
-
-    연결이 아예 없는 상태(DISCONNECTED)는 막지 않는다 — 지갑을 안 연 사람과 남의 지갑을 연
-    사람은 다르고, 서명 요청 시점에 연결이 필요해진다.
-  */
-  const isMismatched = binding?.kind === 'MISMATCHED'
+  const {
+    selected,
+    setSelected,
+    input,
+    setInput,
+    balance,
+    check,
+    reason,
+    gate,
+    binding,
+    isMismatched,
+    walletReady,
+    submit,
+    confirmation,
+    busyLabel,
+    canPress,
+    handleSubmit,
+  } = useBetSubmission({ boundAddress, event, pointBalance })
 
   if (gate.kind === 'BLOCKED') {
     return (
@@ -226,106 +165,6 @@ function BetForm({
         </p>
       </div>
     )
-  }
-
-  const selectedOption = event.options.find((option) => option.optionIndex === selected)
-
-  /*
-    서명이 실제로 필요한 단계라 지갑 상태를 좁게 본다. -332 는 MISMATCHED 만 막았지만,
-    미설치·미연결 상태에서는 서명 요청 자체가 실패한다 — 누르기 전에 막고 옆 카드로 보낸다.
-    binding 이 null 인 동안(조회 중)도 잠근다. "연결 안 됨" 을 먼저 보여줬다가 바뀌면
-    사용자가 없는 문제를 걱정한다.
-  */
-  const walletReady = binding?.kind === 'MATCHED'
-  const isBusy = submit.kind === 'issuing' || submit.kind === 'signing' || submit.kind === 'placing'
-  const isReady = selectedOption !== undefined && check.kind === 'VALID' && !isMismatched
-  /*
-    다시 눌러도 결과가 같은 실패(마감·중복 참가)에서는 버튼을 잠근다. 열어 두면 사용자가
-    같은 오류를 반복해서 받는다 — 값을 고치면 clearRetryableFailure 가 아니라 화면을
-    떠나야 풀리는 종류다.
-  */
-  const isTerminalFailure = submit.kind === 'failed' && !submit.canRetry
-  const canPress =
-    isReady && walletReady && !isBusy && submit.kind !== 'placed' && !isTerminalFailure
-
-  /** 값을 고치면 지난 실패 문구를 지운다. 남겨 두면 방금 고친 값이 틀린 것처럼 보인다. */
-  const clearRetryableFailure = () => {
-    if (submit.kind === 'failed' && submit.canRetry) setSubmit({ kind: 'idle' })
-  }
-
-  const handleSubmit = async (formEvent: React.FormEvent) => {
-    formEvent.preventDefault()
-    setIsDirty(true)
-
-    /*
-      진입 시 상태를 한 번 더 확인한다(코드 규칙 8). 버튼 disabled 만으로는 부족하다 —
-      React state 갱신 전에 두 번째 클릭이 들어오면 발급·접수가 두 번 나가고, 두 번째는
-      논스가 달라 **두 건이 접수된다.** 돈이 두 번 빠지는 종류의 사고다.
-    */
-    if (inFlight.current || isBusy || submit.kind === 'placed') return
-    if (selectedOption === undefined || check.kind !== 'VALID' || !walletReady) return
-    inFlight.current = true
-
-    const request: BetIntentRequest = {
-      eventId: event.id,
-      optionIndex: selectedOption.optionIndex,
-      amount: check.amount,
-    }
-
-    setSubmit({ kind: 'issuing' })
-    try {
-      // ① 서명할 문서를 받는다. 아무것도 저장되지 않는다.
-      const document = await betsAdapter.createIntent(request)
-
-      // ② 지갑 서명. MATCHED 라 연결 주소가 바인딩 주소와 같다(MATCHED 는 주소를 담지 않는다).
-      setSubmit({ kind: 'signing' })
-      const signature = await signTypedData(boundAddress, document)
-
-      /*
-        서명 창이 열려 있는 사이 MetaMask 에서 계정을 바꿀 수 있다(클릭 두 번이다).
-        그 서명은 서버가 400 SIGNATURE_INVALID 로 막으므로 **접수를 보내지 않는다** —
-        차감이 일어나지 않는 경로로 남긴다.
-      */
-      if (recoverTypedDataSigner(document, signature) !== boundAddress.toLowerCase()) {
-        setSubmit({
-          kind: 'failed',
-          message: WALLET_ERROR_MESSAGES.SIGNATURE_ADDRESS_MISMATCH,
-          canRetry: true,
-        })
-        return
-      }
-
-      // ③ 접수. 이 호출이 성공하면 포인트가 이미 차감돼 있다.
-      setSubmit({ kind: 'placing' })
-      const receipt = await betsAdapter.placeBet(toSubmitRequest(request, document, signature))
-      setSubmit({ kind: 'placed', receipt })
-      // 응답의 잔액이 곧 차감 후 확정값이다. 다시 조회하지 않는다.
-      setBalance(receipt.pointBalance)
-    } catch (cause) {
-      // 서명 취소는 오류가 아니라 선택이다. 빨간 문구 없이 원래 자리로 되돌린다.
-      if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.SIGNATURE_REJECTED) {
-        setSubmit({ kind: 'idle' })
-        return
-      }
-
-      const view = toErrorView(cause, '베팅을 접수하지 못했습니다.')
-      const code = cause instanceof ApiError ? cause.code : undefined
-
-      setSubmit({
-        kind: 'failed',
-        message: view.message,
-        requestId: view.requestId,
-        /*
-          BET_NONCE_DUPLICATED 는 **발급부터 다시** 받아야 하는 경우이고, 버튼을 다시 누르면
-          그렇게 된다(흐름이 ①부터 시작한다). 마감·중복 참가는 다시 눌러도 결과가 같아
-          버튼을 잠근다.
-        */
-        canRetry: code === undefined ? true : !TERMINAL_CODES.includes(code),
-      })
-    } finally {
-      // 성공했어도 푼다. 그 뒤는 submit.kind === 'placed' 가 막는다.
-      inFlight.current = false
-    }
   }
 
   return (
@@ -365,9 +204,9 @@ function BetForm({
                   checked={selected === option.optionIndex}
                   className="sr-only"
                   name="bet-option"
+                  // 지난 실패 문구를 지우는 것은 훅의 setSelected 안에 있다.
                   onChange={() => {
                     setSelected(option.optionIndex)
-                    clearRetryableFailure()
                   }}
                   type="radio"
                   value={option.optionIndex}
@@ -391,10 +230,9 @@ function BetForm({
               // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
               // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
               inputMode="numeric"
+              // isDirty 표시와 실패 문구 정리는 훅의 setInput 안에 있다.
               onChange={(changeEvent) => {
                 setInput(changeEvent.target.value)
-                setIsDirty(true)
-                clearRetryableFailure()
               }}
               type="text"
               value={input}
@@ -428,7 +266,7 @@ function BetForm({
           ⚠️ 실행 버튼은 S15P21A503-333 이 붙인다. 동작하지 않는 버튼이나 "준비 중" 문구를
           지금 두지 않는다.
         */}
-        {isReady ? (
+        {confirmation === null ? null : (
           <div className="rounded-md border border-navy bg-n-50 p-4" role="status">
             <h3 className="text-body-sm font-medium text-n-400">베팅 내용 확인</h3>
             <dl className="mt-2 space-y-1 text-body">
@@ -438,15 +276,15 @@ function BetForm({
               </div>
               <div className="flex gap-2">
                 <dt className="shrink-0 text-n-400">선택</dt>
-                <dd className="break-words font-medium">{selectedOption.label}</dd>
+                <dd className="break-words font-medium">{confirmation.option.label}</dd>
               </div>
               <div className="flex gap-2">
                 <dt className="shrink-0 text-n-400">금액</dt>
-                <dd className="font-medium tabular-nums">{formatPoint(check.amount)} P</dd>
+                <dd className="font-medium tabular-nums">{formatPoint(confirmation.amount)} P</dd>
               </div>
             </dl>
           </div>
-        ) : null}
+        )}
 
         {/*
           지갑이 준비되지 않은 이유를 버튼 위에 둔다. 옆 카드에도 같은 사실이 있지만, 값을
@@ -523,8 +361,8 @@ function BetForm({
           <button className={SUBMIT_BUTTON} disabled={!canPress} type="submit">
             {submit.kind === 'placed'
               ? '접수 완료'
-              : isBusy
-                ? STEP_LABELS[submit.kind]
+              : busyLabel !== null
+                ? busyLabel
                 : submit.kind === 'failed' && submit.canRetry
                   ? '다시 시도'
                   : check.kind === 'VALID'
@@ -532,11 +370,11 @@ function BetForm({
                     : '베팅하기'}
           </button>
           {/* 진행 중임을 버튼 밖에서도 알린다 — 스크린리더가 버튼 라벨 변화를 놓칠 수 있다. */}
-          {isBusy ? (
+          {busyLabel === null ? null : (
             <p aria-live="polite" className="text-body-sm text-n-400">
-              {STEP_LABELS[submit.kind]}
+              {busyLabel}
             </p>
-          ) : null}
+          )}
         </div>
       </form>
 
