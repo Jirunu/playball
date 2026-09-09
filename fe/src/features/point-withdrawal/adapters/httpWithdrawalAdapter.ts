@@ -23,11 +23,15 @@ export class HttpWithdrawalAdapter implements WithdrawalAdapter {
     return submitWithdrawal(request)
   }
 
-  getWithdrawal(id: string, signal?: AbortSignal): Promise<WithdrawalReceipt> {
-    return fetchWithdrawal(id, signal)
+  getWithdrawal(userId: string, id: string, signal?: AbortSignal): Promise<WithdrawalReceipt> {
+    return fetchWithdrawal(userId, id, signal)
   }
 
-  getWithdrawals(query: MyWithdrawalsQuery, signal?: AbortSignal): Promise<MyWithdrawalsPage> {
-    return fetchMyWithdrawals(query, signal)
+  getWithdrawals(
+    userId: string,
+    query: MyWithdrawalsQuery,
+    signal?: AbortSignal,
+  ): Promise<MyWithdrawalsPage> {
+    return fetchMyWithdrawals(userId, query, signal)
   }
 }

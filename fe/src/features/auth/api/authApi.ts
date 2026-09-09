@@ -13,9 +13,10 @@ import {
 
 // 경로는 백엔드 확정 대기.
 // 컨벤션이 동사 URL 을 금지하는데 인증은 본질적으로 행위라 예외 규칙이 아직 없다.
-// 확정되면 이 두 상수만 고치면 된다.
+// 확정되면 이 상수만 고치면 된다.
 const AUTH = '/api/v1/auth'
-const ME = '/api/v1/me'
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (S15P21A503-415). */
+const usersBase = (userId: string) => `/api/v1/users/${encodeURIComponent(userId)}`
 
 /* ── 응답 검증 ── */
 // 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
@@ -152,7 +153,7 @@ export async function getSession(signal?: AbortSignal): Promise<AuthUser | null>
   }
 }
 
-export async function getMyProfile(signal?: AbortSignal): Promise<MyProfile> {
-  const response = await apiRequest<unknown>(ME, { signal })
+export async function getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
+  const response = await apiRequest<unknown>(usersBase(userId), { signal })
   return parseMyProfile(response)
 }

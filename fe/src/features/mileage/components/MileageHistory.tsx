@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { useCurrentUserId } from '@/features/auth'
 import { mileageAdapter } from '@/features/mileage/adapters/mileageAdapter'
 import { formatMileage } from '@/features/mileage/lib/formatMileage'
 import type { MileageGrantsPage } from '@/features/mileage/model/types'
@@ -43,10 +44,11 @@ function formatMoment(value: string): string {
  * ## 반쪽 목록이다
  *
  * ADR-0008 이 마일리지 **차감** 원장을 두지 않기로 확정해서 **쓴 내역이 없다.** 그래서 이
- * 목록의 합계는 `GET /me` 의 `mileageBalance` 와 맞지 않는다. 사용자가 *"이만큼 쌓았는데 왜
- * 잔액이 적지"* 로 읽지 않도록 표 아래에 그 사실을 적는다.
+ * 목록의 합계는 `GET /users/{userId}` 의 `mileageBalance` 와 맞지 않는다. 사용자가
+ * *"이만큼 쌓았는데 왜 잔액이 적지"* 로 읽지 않도록 표 아래에 그 사실을 적는다.
  */
 export default function MileageHistory() {
+  const userId = useCurrentUserId()
   const [page, setPage] = useState(1)
   const [result, setResult] = useState<MileageGrantsPage | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
@@ -56,14 +58,14 @@ export default function MileageHistory() {
     const controller = new AbortController()
     void retryCount
     void mileageAdapter
-      .getGrants({ page, size: PAGE_SIZE }, controller.signal)
+      .getGrants(userId, { page, size: PAGE_SIZE }, controller.signal)
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
         setError(toErrorView(cause, '마일리지 적립 내역을 불러오지 못했습니다.'))
       })
     return () => controller.abort()
-  }, [page, retryCount])
+  }, [userId, page, retryCount])
 
   if (error !== null) {
     return (

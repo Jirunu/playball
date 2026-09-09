@@ -27,5 +27,5 @@ export interface BetsAdapter {
    *
    * ⚠️ 붙일 엔드포인트가 아직 없다(`fe/docs/api/my-bets.md`). 목업만 실제 데이터를 낸다.
    */
-  getMyBets(query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage>
+  getMyBets(userId: string, query: MyBetsQuery, signal?: AbortSignal): Promise<MyBetsPage>
 }

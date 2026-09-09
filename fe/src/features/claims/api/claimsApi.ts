@@ -14,7 +14,8 @@ import {
 
 const CLAIMS = '/api/v1/claims'
 const CLAIM_INTENTS = `${CLAIMS}/intents`
-const MY_CLAIMS = '/api/v1/me/claims'
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (S15P21A503-415). */
+const usersBase = (userId: string) => `/api/v1/users/${encodeURIComponent(userId)}`
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -197,7 +198,14 @@ export async function submitClaim(request: ClaimSubmitRequest): Promise<ClaimTxR
  * 조회라서 `AbortSignal` 을 받는다. 남의 건·없는 건·확정되지 않은 베팅은 서버가 똑같이
  * 404 를 준다.
  */
-export async function fetchClaim(eventId: string, signal?: AbortSignal): Promise<MyClaim> {
-  const data = await apiRequest<unknown>(`${MY_CLAIMS}/${encodeURIComponent(eventId)}`, { signal })
+export async function fetchClaim(
+  userId: string,
+  eventId: string,
+  signal?: AbortSignal,
+): Promise<MyClaim> {
+  const data = await apiRequest<unknown>(
+    `${usersBase(userId)}/claims/${encodeURIComponent(eventId)}`,
+    { signal },
+  )
   return parseMyClaim(data)
 }

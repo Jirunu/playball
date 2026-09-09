@@ -297,7 +297,9 @@ export class MockChargeAdapter implements ChargeAdapter {
    * **이 세션에서 만든 줄에 미리 심은 예시를 붙인다.** 목업 저장소는 새로고침하면 비므로,
    * 그것만 보여주면 처음 들어온 사람에게는 빈 목록이 되어 상태별 표시를 확인할 수 없다.
    */
+  // `userId` 는 포트가 요구해서 받을 뿐 쓰지 않는다. 목업에는 계정 구분이 없다 (S15P21A503-415).
   async getPointTransactions(
+    _userId: string,
     query: PointTransactionsQuery,
     signal?: AbortSignal,
   ): Promise<PointTransactionsPage> {

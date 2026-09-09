@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, ConnectedWalletCard, useAuth } from '@/features/auth'
+import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
 /*
   베팅 화면과 같은 판정·절차를 쓴다. `@/features/bets`(index)가 아니라 파일을 직접 가리키는
   이유는 index 를 거치면 순환이 생기기 때문이다 — `PlaceBetPage` 가 이 feature 의 index 를
@@ -234,14 +234,16 @@ function AuthedBetting({
   event: BettingEventDetail
   fetchedAt: Date
 }) {
+  // BettingSection 이 loading·비로그인을 먼저 걸러낸 뒤에만 이 컴포넌트를 렌더한다.
+  const userId = useCurrentUserId()
   const [balance, setBalance] = useState<{ kind: 'loading' } | { kind: 'ready'; value: string } | { kind: 'failed' }>({
     kind: 'loading',
   })
 
   useEffect(() => {
     const controller = new AbortController()
-    // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /me 다.
-    void authAdapter.getMyProfile(controller.signal).then(
+    // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /users/{userId} 다.
+    void authAdapter.getMyProfile(userId, controller.signal).then(
       (profile) => {
         if (!controller.signal.aborted) setBalance({ kind: 'ready', value: profile.pointBalance })
       },
@@ -250,7 +252,7 @@ function AuthedBetting({
       },
     )
     return () => controller.abort()
-  }, [])
+  }, [userId])
 
   if (balance.kind !== 'ready') {
     return (

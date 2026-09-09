@@ -8,6 +8,7 @@ export { default as ConnectedWalletCard } from './components/ConnectedWalletCard
 export { default as LoginPage } from './components/LoginPage'
 export { default as MyProfilePage } from './components/MyProfilePage'
 export { default as SignupFlow } from './components/SignupFlow'
+export { useCurrentUserId } from './hooks/useCurrentUserId'
 export { useWalletBinding } from './hooks/useWalletBinding'
 export type { WalletBindingView } from './hooks/useWalletBinding'
 export type { WalletBindingState } from './lib/walletBinding'
