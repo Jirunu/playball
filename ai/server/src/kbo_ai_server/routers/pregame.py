@@ -13,6 +13,35 @@ router = APIRouter()
 
 _TEAMRANK_FILE = Path(__file__).resolve().parents[4] / "dataset" / "kbo_2026_teamrank.json"
 
+# ai/kbo-scraper/boxscore_service.py의 TEAM_INFO와 동일한 10개 팀 - BE의 BettingOption.label이
+# 정식 전체명("두산 베어스")이나 KBO 레거시 코드("OB")로 저장될 수 있는데,
+# kbo_2026_teamrank.json은 축약명("두산")을 키로 쓴다. BE에 별도 변환 표를 두면 팀
+# 추가·개명 시 두 곳이 어긋날 위험이 있어, AI가 이미 가진 팀 데이터를 단일 소스로 삼아
+# 여기서 정규화한다.
+_TEAM_INFO = {
+    "두산": {"fullName": "두산 베어스", "kboCode": "OB"},
+    "삼성": {"fullName": "삼성 라이온즈", "kboCode": "SS"},
+    "롯데": {"fullName": "롯데 자이언츠", "kboCode": "LT"},
+    "한화": {"fullName": "한화 이글스", "kboCode": "HH"},
+    "LG": {"fullName": "LG 트윈스", "kboCode": "LG"},
+    "KIA": {"fullName": "KIA 타이거즈", "kboCode": "HT"},
+    "키움": {"fullName": "키움 히어로즈", "kboCode": "WO"},
+    "NC": {"fullName": "NC 다이노스", "kboCode": "NC"},
+    "KT": {"fullName": "KT 위즈", "kboCode": "KT"},
+    "SSG": {"fullName": "SSG 랜더스", "kboCode": "SK"},
+}
+_ALIAS_TO_SHORT = {
+    alias: short
+    for short, info in _TEAM_INFO.items()
+    for alias in (info["fullName"], info["kboCode"])
+}
+
+
+def _normalize_team_name(name: str) -> str:
+    """정식 전체명·KBO 레거시 코드면 축약명으로 변환. 이미 축약명이거나 미상 팀명이면
+    그대로 반환한다."""
+    return _ALIAS_TO_SHORT.get(name, name)
+
 
 def _load_teamrank() -> dict[str, dict]:
     with open(_TEAMRANK_FILE, encoding="utf-8") as f:
@@ -112,6 +141,9 @@ def _rank_line(team_row: TeamRankInfo) -> str:
 @router.get("/api/pregame", response_model=PregameBriefResponse)
 def get_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
     """사전 정보 - 팀 순위·최근 5경기·팀간 상대전적·뉴스 요약·부상자 정보·특이사항(양 팀 각각)."""
+    team_a = _normalize_team_name(team_a)
+    team_b = _normalize_team_name(team_b)
+
     teams = _load_teamrank()
     h2h = _load_head_to_head()
 
