@@ -105,6 +105,9 @@ fe/src/features/
 | 주석만 | 6 | 옛 경로 문자열 (§4-3) |
 | 배럴 | 1 | `auth/index.ts` |
 
+> develop 머지 뒤 **파일 2개가 더 붙었다** — `betting-events/components/PublicEventDetail.tsx`
+> (새 호출부)와 `bets/hooks/useBetSubmission.ts`(주석). 둘 다 `-411` 이 만든 파일이다 (§6-2).
+
 ---
 
 ## 3. 🔴 핵심 결정 — `userId` 를 어디서 가져오는가
@@ -180,13 +183,20 @@ export function useCurrentUserId(): string {
 **`null` 인 채로 불릴 경로가 없다는 근거** (이 훅 주석에 한 번만 적었다):
 
 - `AuthProvider` 자신은 `/auth/session`·`log-in`·`log-out` 만 부른다 — 대상 7개를 부르지 않는다
-- 대상을 부르는 컴포넌트 9개는 **전부 `AuthRouteGuard` 아래**에 있다
-  (`WalletHistory`·`MileageHistory` 는 `MyProfilePage` 안에 중첩되어 가드를 물려받는다)
-- 그 가드는 `status === 'loading'` 동안 children 을 **렌더하지 않는다**(`-128`)
+- 부르는 자리는 두 종류뿐이고 둘 다 앞이 막혀 있다
+  1. **`AuthRouteGuard` 아래 화면** — 그 가드는 `status === 'loading'` 동안 children 을
+     **렌더하지 않는다**(`-128`). `WalletHistory`·`MileageHistory` 는 `MyProfilePage` 안에
+     중첩되어 가드를 물려받는다
+  2. **공개 화면 안의 로그인 전용 조각** — 부모가 `status === 'loading'` 과 `user === null` 을
+     먼저 걸러낸 뒤에만 렌더한다 (`PublicEventDetail` → `BettingSection` → `AuthedBetting`)
+
+> 2번은 **develop 을 머지하면서 생겼다** (§6-1). 처음에는 *"전부 `AuthRouteGuard` 아래"* 라고
+> 단정해 두었는데, `-411` 이 공개 라우트에 로그인 전용 조각을 만들면서 그 전제가 좁아졌다.
+> 주석과 오류 메시지를 함께 넓혔다 — **틀린 불변식을 주석에 남겨 두는 것이 더 나쁘다.**
 
 ⚠️ **던지면 렌더 중 예외라 화면이 하얗게 된다** — 저장소에 ErrorBoundary 가 없다(확인함).
 대신 (A)와 달리 **네트워크 오류로 위장되지 않고** 스택에 훅 이름이 그대로 찍힌다.
-ErrorBoundary 도입은 이 티켓 범위 밖이다 (§7).
+ErrorBoundary 도입은 이 티켓 범위 밖이다 (§7-5).
 
 ### 4-2. api 모듈 6개 — 같은 한 줄이 6번
 
@@ -277,7 +287,7 @@ mileageAdapter.getGrants(userId, { page, size: PAGE_SIZE }, controller.signal)
 
 > **루트 `pnpm lint` 는 fe 를 린트하지 않는다** — 스크립트가 `--filter be --filter @app/shared`
 > 로 한정돼 있다. 그래서 3번을 따로 실행했다. **CI 는 `run-ci.sh` 의 `fe)` 분기에서 같은
-> `pnpm --filter fe lint` 를 돌리므로 파이프라인에는 구멍이 없다** (§6-2).
+> `pnpm --filter fe lint` 를 돌리므로 파이프라인에는 구멍이 없다** (§7-2).
 
 **1번(typecheck)이 이 설계를 고른 이유의 증명이다** — 호출부 13곳 중 하나라도 빠뜨렸으면
 여기서 멈춘다.
@@ -360,9 +370,61 @@ mileageAdapter.getGrants(userId, { page, size: PAGE_SIZE }, controller.signal)
 
 ---
 
-## 6. 아직 안 끝난 것 / 남은 위험
+## 6. develop 머지 (MR 올린 뒤)
 
-### 6-1. 🔴 두 MR 을 같이 머지해야 한다
+### 6-1. 무엇이 부딪혔나
+
+MR 을 올린 뒤 `develop` 이 5커밋 움직였고, 그중 **`-411`(이벤트 상세 인라인 베팅)과
+`-391`(충전·인출 리뷰 반영)이 이 티켓과 같은 화면 파일을 건드려** 충돌 4곳이 났다.
+
+| 파일 | develop 이 한 것 | 해결 |
+|---|---|---|
+| `MyProfilePage.tsx` | `retryCount` → `reloadCount` 개명 | develop 이름 + `userId` 의존성 |
+| `PlaceBetPage.tsx` | 제출 절차를 `useBetSubmission` 훅으로 분리, `useWalletBinding` import 제거 | develop import 목록에 `useCurrentUserId` 만 추가 |
+| `WalletHistory.tsx` | `onSettled` prop · 폴링 타이머 정리 · `refreshCount` 의존성 | develop 것 전부 유지 + `userId` |
+| `WithdrawConfirmPage.tsx` | "실패도 잔액을 읽는다" 문단 추가 | develop 문단 유지, 경로 문자열만 정정 |
+
+**한 곳도 develop 쪽 변경을 버리지 않았다.** `git diff origin/develop` 으로 확인했고, 이 브랜치가
+develop 위에 얹는 것은 `userId` 배선뿐이다.
+
+### 6-2. 🔴 충돌보다 중요했던 것 — 새 호출부
+
+`-411` 이 **`getMyProfile` 을 부르는 자리를 하나 더 만들었다.** 충돌로 표시되지 않는다
+(새 파일·새 함수라 자동 병합된다). 타입체크가 잡았다.
+
+```
+fe/src/features/betting-events/components/PublicEventDetail.tsx
+  └ AuthedBetting  →  authAdapter.getMyProfile(controller.signal)   ← 인자가 없다
+```
+
+여기가 **공개 라우트(`/events/:id`)** 라서 §4-1 의 전제를 확인해야 했다. 확인 결과 안전하다 —
+`BettingSection` 이 `status === 'loading'` 과 `user === null` 을 각각 early return 으로 걸러낸
+뒤에만 `AuthedBetting` 을 렌더한다. 그래서 훅을 그대로 썼고, **훅 주석의 전제를 넓혔다.**
+
+`-411` 이 옮겨 간 `useBetSubmission.ts` 주석에도 옛 경로가 딸려가 있어 함께 정정했다.
+
+> **이것이 (C) 를 고른 이유가 실제로 값을 한 사례다.** 메모리 보관소 안이었다면 `-411` 의 새
+> 호출부는 **컴파일을 그대로 통과하고**, 이벤트 상세에서 잔액만 조용히 안 뜨는 형태로 남았을
+> 것이다. 시그니처가 강제하니 머지하는 그 자리에서 막혔다.
+
+### 6-3. 머지 후 재검증
+
+| 명령 | 결과 |
+|---|---|
+| `pnpm --filter fe typecheck` | ✅ 통과 (새 호출부 배선 전에는 실패했다) |
+| `pnpm --filter fe lint` (oxlint) | ✅ 통과 |
+| `pnpm fe:build` | ✅ 통과 (341 modules · 483.50 kB) |
+| `grep -rn "/api/v1/me\|GET /me" fe/src` | ✅ **0건** (`-411` 이 새로 들여온 2곳 포함해 정리) |
+
+⚠️ **머지 후 실연동은 다시 돌리지 않았다.** §5-2 의 확인은 머지 전 코드 기준이다. 경로를 만드는
+코드(`usersBase()`)와 7개 함수 시그니처는 머지로 바뀌지 않았고, 바뀐 것은 호출부 배선이라
+타입체크가 덮는 범위다. 다만 **`PublicEventDetail` 의 새 호출부는 화면으로 확인하지 못했다.**
+
+---
+
+## 7. 아직 안 끝난 것 / 남은 위험
+
+### 7-1. 🔴 두 MR 을 같이 머지해야 한다
 
 완료 기준이 *"BE MR 과 같은 시점에 머지"* 다. **한쪽만 머지되면 전 화면이 404** 다.
 
@@ -373,7 +435,7 @@ MR 본문에 서로를 링크하고 리뷰어에게 동시 머지를 명시할 �
 길어질 수 있어 BE MR 보다 먼저 올려 두는 편이 안전해 보인다.** 팀에서 정한 절차가 있으면 그쪽을
 따른다.
 
-### 6-2. 루트 `pnpm lint` 와 FE — 위험은 아니고 안내 문구 문제다
+### 7-2. 루트 `pnpm lint` 와 FE — 위험은 아니고 안내 문구 문제다
 
 `package.json` 의 `lint` 는 `pnpm --filter be --filter @app/shared lint` 라 **FE 를 린트하지
 않는다.** 처음에는 이것을 파이프라인 구멍으로 적었는데, 확인해 보니 아니다 —
@@ -385,22 +447,23 @@ MR 본문에 서로를 링크하고 리뷰어에게 동시 머지를 명시할 �
 이번에는 `pnpm --filter fe lint` 를 따로 돌려 통과를 확인했다. 조치할 위험이 아니라 기록만
 남긴다.
 
-### 6-3. 실행하지 못한 검증
+### 7-3. 실행하지 못한 검증
 
 | 대상 | 왜 못 했나 |
 |---|---|
 | `getWithdrawal` (`/users/{id}/withdrawals/{id}`) 의 **화면 경유** 확인 | 인출 결과 화면은 **인출을 실제로 접수해야** 도달한다. 접수에는 MetaMask 서명이 필요하고 이 환경에 지갑이 없다. **API 레벨로는 확인했고**(§5-2 ①), URL 을 만드는 코드는 나머지 6개와 같은 `usersBase()` 한 줄이다 |
 | 충전·인출 **완료 후 잔액 재조회**(`ChargeResultView`·`WithdrawResultView` 의 `getMyProfile`) | 같은 이유. 부르는 함수는 마이페이지·인출 화면에서 200 을 확인한 그 `getMyProfile` 이다 |
+| **`PublicEventDetail` 의 새 호출부** | develop 머지로 생겼다(§6-2). 타입체크·빌드는 통과했지만 **화면으로는 확인하지 못했다** — 실연동 확인(§5-2)을 머지 전에 마쳤기 때문이다 |
 | `pnpm test` (BE 단위·e2e) | FE 만 바뀐 티켓이라 대상이 아니다. `-409` 가 자기 e2e(`user-scoped-paths.e2e-spec.ts` 등)를 갖고 있다 |
 
-### 6-4. 소비자 없는 포트 메서드 — `getWithdrawals`
+### 7-4. 소비자 없는 포트 메서드 — `getWithdrawals`
 
 `WithdrawalAdapter.getWithdrawals` 는 **호출하는 컴포넌트가 없다.** `-401` 이 지갑 내역을
 `/point-transactions` 하나로 합치면서 소비자가 사라졌다. 이번에 경로는 함께 전환했지만
 **지우지 않았다** — 원래부터 죽어 있던 코드는 요청받았을 때만 지운다(CLAUDE.md 2-3).
 **보고만 한다.**
 
-### 6-5. 만들지 않은 것
+### 7-5. 만들지 않은 것
 
 - **`GET /users/{userId}/entries`(응모 이력) 상수** — FE 소비자가 없다. 응모 에픽(`-373`~`-380`)이
   그 화면을 만들 때 함께 추가한다. BE 에는 이미 라우트가 있다(확인함)
@@ -409,7 +472,7 @@ MR 본문에 서로를 링크하고 리뷰어에게 동시 머지를 명시할 �
   이 티켓 범위 밖이라 **별도 chore 로 제안한다**
 - **`formatPoint`/`formatMileage` 4중복 정리** — `-400` 이 남긴 별도 chore. 그대로 둔다
 
-### 6-6. 순서 — `-373`·`-375` 보다 먼저 머지되는 것이 전제
+### 7-6. 순서 — `-373`·`-375` 보다 먼저 머지되는 것이 전제
 
 이 설계를 지금 하기로 한 근거 중 하나가 *"응모 FE 가 아직 시작 안 됐다"* 였다. 응모 FE 가
 먼저 시작되면 41파일 diff 가 남의 작업 위에 떨어진다.
