@@ -199,7 +199,19 @@ export class RpcChainAdapter implements ChainPort {
     );
   }
 
-  /** 주소별 컨트랙트 배포 검증 프로미스 캐시 */
+  /**
+   * 주소별 컨트랙트 배포 검증 프로미스 캐시.
+   *
+   * **성공만 캐시한다.** 거부된 프로미스를 남기면 `eth_getCode` 가 한 번 실패한 것이
+   * 영구 장애가 된다 — RPC 가 멀쩡해져도 캐시된 거부가 계속 돌아와 인덱서가 다시 돌지
+   * 못한다(S15P21A503-452). 실패 경로가 둘인데 캐시는 그것을 구분하지 못하기 때문이다.
+   *
+   *   - `getCode` 가 throw (RPC 다운·타임아웃·레이트리밋) → **일시적**
+   *   - 코드가 `'0x'` (진짜 미배포)                        → 영구적
+   *
+   * 앞쪽을 영구로 만들지 않으려면 거부를 지우는 수밖에 없다. 뒤쪽은 지워도 다음 틱에
+   * 같은 결론이 나므로 손해가 없다.
+   */
   private readonly deployedChecks = new Map<string, Promise<void>>();
 
   /**
@@ -222,7 +234,12 @@ export class RpcChainAdapter implements ChainPort {
       const key = address.toLowerCase();
       let check = this.deployedChecks.get(key);
       if (check === undefined) {
-        check = this.assertContractDeployed(address);
+        // 🔴 거부는 캐시에 남기지 않는다 (S15P21A503-452). 바로 아래에서 await 하므로
+        // 여기서 다시 던지는 것이 unhandled rejection 이 되지 않는다.
+        check = this.assertContractDeployed(address).catch((cause: unknown) => {
+          this.deployedChecks.delete(key);
+          throw cause;
+        });
         this.deployedChecks.set(key, check);
       }
       await check;
