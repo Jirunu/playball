@@ -1,6 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { ConfigModule } from '@nestjs/config';
-import { envSchema } from '../src/common/config/env.schema';
+import { testConfigModule } from './fixtures/config';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
 import { ReplayService } from '../src/indexer/replay/replay.service';
@@ -45,12 +44,7 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     chain = new MockChainAdapter();
 
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-      ],
+      imports: [testConfigModule()],
       providers: [
         IndexerService,
         ReplayService,

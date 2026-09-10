@@ -3,7 +3,6 @@ import { Navigate, Route, Routes } from 'react-router'
 import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
 import AuthRouteGuard from '@/app/components/AuthRouteGuard'
-import ComingSoon from '@/app/components/ComingSoon'
 import Home from '@/app/components/Home'
 import NotFound from '@/app/components/NotFound'
 import { ROUTE_PATHS } from '@/app/routePaths'
@@ -23,7 +22,9 @@ import {
   AdminRaffleCreate,
   AdminRaffleList,
   RaffleDetailPage,
+  RaffleEntryPage,
   RaffleListPage,
+  RaffleResultPage,
 } from '@/features/raffle-events'
 
 export default function AppRoutes() {
@@ -38,14 +39,17 @@ export default function AppRoutes() {
       <Route path={ROUTE_PATHS.raffles} element={<RaffleListPage />} />
       {/* 상세도 조회라 가드가 없다 — 비로그인도 200 이다. */}
       <Route path={ROUTE_PATHS.raffleDetail} element={<RaffleDetailPage />} />
-      {/*
-        투입·결과는 S15P21A503-377 · -380 이 만든다. 상세의 진입점이 먼저 가리키므로 자리만
-        잡아 둔다 — 목록이 상세를 먼저 가리켰을 때와 같은 방법이다.
-
-        투입은 인증 필수라 그 티켓이 AuthRouteGuard 를 씌운다. 결과는 비로그인도 본다.
-      */}
-      <Route path={ROUTE_PATHS.raffleEntry} element={<ComingSoon title="응모 투입" />} />
-      <Route path={ROUTE_PATHS.raffleResult} element={<ComingSoon title="추첨 결과" />} />
+      {/* 투입은 인증 필수 엔드포인트다. 조회(목록·상세·결과)와 다르게 가드를 씌운다. */}
+      <Route
+        path={ROUTE_PATHS.raffleEntry}
+        element={
+          <AuthRouteGuard>
+            <RaffleEntryPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/* 결과는 **비로그인도 본다.** 공개 명단이라 가드를 씌우지 않는다. */}
+      <Route path={ROUTE_PATHS.raffleResult} element={<RaffleResultPage />} />
       {/* 베팅은 로그인과 바인딩 지갑이 필요하다. 조회(목록·상세)와 달리 가드를 씌운다. */}
       <Route
         path={ROUTE_PATHS.eventBet}
