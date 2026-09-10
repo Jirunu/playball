@@ -1,9 +1,8 @@
 import { type FormEvent, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { useAuth } from '@/features/auth/model/authContext'
-import type { AuthUser } from '@/features/auth/model/types'
 import { ACCENT_BUTTON } from '@/features/auth/components/buttonStyles'
 
 const LOGIN_FAILURE_MESSAGE = '아이디 또는 비밀번호를 확인해 주세요.'
@@ -13,11 +12,11 @@ export default function LoginPage() {
   // 전역 상태 갱신을 한 묶음으로 처리한다. 우회하면 토큰만 저장되고 status 가
   // anonymous 로 남아, 라우트 가드가 로그인한 사람을 되돌려 보낸다.
   const { logIn } = useAuth()
+  const navigate = useNavigate()
   const [loginId, setLoginId] = useState('')
   const [password, setPassword] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [authenticatedUser, setAuthenticatedUser] = useState<AuthUser | null>(null)
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -27,31 +26,22 @@ export default function LoginPage() {
     setErrorMessage(null)
 
     try {
-      const user = await logIn({ loginId, password })
-      setAuthenticatedUser(user)
-      setPassword('')
+      await logIn({ loginId, password })
+      /*
+        성공 화면을 두지 않는다 (S15P21A503-394). "로그인되었습니다" 만 적힌 화면은 사용자가
+        읽고 나서 갈 곳을 스스로 찾아야 하는 막다른 길이었다. 헤더가 이미 닉네임으로 로그인을
+        알려주므로 알림도 중복이다.
+
+        `replace` 다 — 뒤로가기가 로그인 화면으로 돌아오면 이미 로그인한 사람에게 빈 폼을
+        보여준다. 히스토리에서 치운다.
+      */
+      void navigate(ROUTE_PATHS.home, { replace: true })
     } catch {
       // 아이디 존재 여부나 서버의 상세 인증 실패 사유를 화면에 전달하지 않는다.
       setErrorMessage(LOGIN_FAILURE_MESSAGE)
     } finally {
       setIsSubmitting(false)
     }
-  }
-
-  if (authenticatedUser !== null) {
-    return (
-      <section
-        className="mx-auto w-full max-w-md space-y-4 rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised"
-        aria-labelledby="login-success-heading"
-      >
-        <h1 className="text-h2 break-words" id="login-success-heading">
-          로그인되었습니다
-        </h1>
-        <p className="break-words text-n-400">
-          {authenticatedUser.nickname}님, 서비스 이용을 계속할 수 있습니다.
-        </p>
-      </section>
-    )
   }
 
   return (
@@ -61,12 +51,13 @@ export default function LoginPage() {
       작은 폼 카드 규격은 아직 없다 — 컴포넌트 티켓에서 정할 때 이 값을 함께 본다.
     */
     <section className="mx-auto w-full max-w-md space-y-6" aria-labelledby="login-heading">
-      <header className="space-y-2">
-        <p className="text-body-sm font-medium text-n-400">로그인</p>
-        <h1 className="text-h2 break-words" id="login-heading">
-          아이디와 비밀번호를 입력해주세요
-        </h1>
-      </header>
+      {/*
+        눈썹 문구(`로그인`)를 뺐다 (S15P21A503-394). 바로 아래 제목과 버튼이 이미 로그인
+        화면임을 말하는데 왼쪽 위에 같은 말을 한 번 더 두고 있었다.
+      */}
+      <h1 className="text-h2 break-words" id="login-heading">
+        아이디와 비밀번호를 입력해 주세요.
+      </h1>
 
       <form
         className="space-y-4 rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised"
