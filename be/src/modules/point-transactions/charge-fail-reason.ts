@@ -23,6 +23,8 @@
  * 접두사를 추가하고 어느 분류에도 안 넣으면 `charge-fail-reason.spec.ts` 가 잡는다.
  */
 
+import { REORG_REASON } from '../../reorg/reorg-reason';
+
 /** `point_transactions.failReason` 이 VarChar(255) 다. */
 const FAIL_REASON_MAX = 255;
 
@@ -119,8 +121,13 @@ export const CHARGE_FAIL_REASON = {
    *
    * `hard −= V` · `soft += V` · `softGranted = V` 를 되돌리고 `COMPLETED` → `PAID` 로
    * 낮춘 상태다. 그 민팅이 다시 채굴되면 정상적으로 재확정된다.
+   *
+   * 🔴 **정본이 여기가 아니다** — 쓰는 곳이 `src/reorg/` 로 옮겨 갔고 같은 접두사가
+   * `bets` 에도 붙게 되어, 충전 전용 파일이 정본일 수 없다 (S15P21A503-431). **값은
+   * 그대로**라 이미 쌓인 줄과 운영 질의가 산다. 이 항목은 아래 두 목록의 분류를 유지하기
+   * 위해 남긴다.
    */
-  REORG_RESTORED: 'REORG_RESTORED:',
+  REORG_RESTORED: REORG_REASON.RESTORED,
 
   /**
    * `COMPLETED` — **뒤집혔는데 되돌리면 잔액이 음수가 된다. 되돌리지 않았다**
@@ -129,8 +136,10 @@ export const CHARGE_FAIL_REASON = {
    * 🔴 그 Hard 를 이미 베팅·인출로 소비해 **토큰이 나가 버린 상태**다. 코드가 되돌릴 수
    * 없다. 음수를 만들면 불변식 I2·I7·I8 이 동시에 깨져 이후 모든 잔액 계산이 오염되므로,
    * 되돌리지 않고 사람을 부른다.
+   *
+   * 정본은 `REORG_RESTORED` 와 같은 이유로 `reorg-reason.ts` 다.
    */
-  REORG_UNRECOVERABLE: 'REORG_UNRECOVERABLE:',
+  REORG_UNRECOVERABLE: REORG_REASON.UNRECOVERABLE,
 } as const;
 
 /**
@@ -147,6 +156,11 @@ export const CHARGE_FAIL_REASON = {
  * 🔴 **접두사를 추가하면 여기 넣을지 판단해야 한다.** 자동으로 수렴하는 사유
  * (`MINT_SEND_UNKNOWN` · `MINT_UNCONFIRMED` · `RECONCILE_INDEXER_LAG` ·
  * `REORG_RESTORED`)는 넣지 않는다 — 넣으면 운영이 볼 필요 없는 줄까지 매일 쌓인다.
+ *
+ * ⚠️ **이 목록이 재조직 전체를 덮지 않는다** (S15P21A503-431). 자동 처방이 없는 도메인은
+ * `REORG_MANUAL_REVIEW:` 를 받는데, 그것이 `bets.failReason` 에도 붙어 원장 질의로는 안
+ * 잡힌다. 재조직 쪽 운영 질의는 `reorg-reason.ts` 의 `REORG_MANUAL_ACTION_REQUIRED` 가
+ * 정의한다 — 두 테이블을 각각 봐야 한다.
  */
 export const MANUAL_ACTION_REQUIRED: readonly string[] = [
   CHARGE_FAIL_REASON.REFUND_REQUIRED,

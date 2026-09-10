@@ -85,11 +85,10 @@ export class ChargeRecoveryScheduler implements OnModuleInit, OnModuleDestroy {
     this.isRunning = true;
     try {
       const r = await this.recovery.runOnce();
-      if (r.scanned > 0 || r.reorgedBlocks > 0 || r.reconciled > 0) {
+      if (r.scanned > 0 || r.reconciled > 0) {
         this.logger.log(
           `충전 장애 복구 — scanned=${r.scanned} 불명=${r.unconfirmed} ` +
             `확정실패=${r.failed} 지연=${r.delayed} ` +
-            `재조직블록=${r.reorgedBlocks} 재조직처리=${r.reorgHandled} ` +
             `대사=${r.reconciled} 경보=${r.alerts}`,
         );
       }
