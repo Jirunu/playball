@@ -360,9 +360,7 @@ function BetForm({
               </div>
               <div className="flex justify-between gap-2">
                 <dt className="text-n-500">묶인 금액</dt>
-                <dd className="font-medium tabular-nums">
-                  {formatPoint(submit.receipt.amount)} P
-                </dd>
+                <dd className="font-medium tabular-nums">{formatPoint(submit.receipt.amount)} P</dd>
               </div>
             </dl>
 
@@ -407,7 +405,7 @@ function BetForm({
       */}
       <ConnectedWalletCard
         boundAddress={boundAddress}
-        note="베팅은 이 지갑으로 서명합니다. 가입시 등록한 지갑은 바꿀 수 없습니다."
+        note="베팅은 이 지갑으로 서명합니다."
         switchAsAccent
       />
     </div>

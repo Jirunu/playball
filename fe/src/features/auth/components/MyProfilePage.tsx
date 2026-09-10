@@ -5,12 +5,28 @@ import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
+import WalletAddressReveal from '@/features/auth/components/WalletAddressReveal'
 import { useCurrentUserId } from '@/features/auth/hooks/useCurrentUserId'
 import type { MyProfile } from '@/features/auth/model/types'
 import { WalletHistory } from '@/features/point-charge'
-import { toChecksumAddress } from '@/features/wallet'
 
-const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+/*
+  두 지갑 카드는 **같은 위계를 쓴다** (S15P21A503-394). 제목(`text-h4`) → 주소 펼치기(`mt-2`)
+  → 본문(`mt-5`) → 별표 각주(`mt-3`) → 액션 버튼. 두 카드가 나란히 서므로 같은 층의 글자
+  크기·굵기·간격이 어긋나면 같은 층으로 읽히지 않는다. **한쪽을 고치면 다른 쪽도 고친다.**
+
+  `@container` 는 주소 패널이 **화면 폭이 아니라 카드 폭**으로 펼치는 방향을 정하게 한다
+  (`WalletAddressReveal`).
+
+  `min-w-0` 이 필요하다. 그리드·플렉스 항목의 기본 `min-width: auto` 는 **내용의 최소 폭까지
+  칸을 늘린다** — 지갑 주소 한 줄(약 390px)이 들어오면서 375px 화면에서 카드가 443px 로
+  불어나 페이지를 가로로 밀어냈다.
+
+  `flex flex-col` 은 두 카드가 그리드에서 같은 높이로 늘어난 뒤 **액션을 바닥에 붙일 수
+  있게** 한다.
+*/
+const CARD =
+  '@container flex min-w-0 flex-col rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
 const ROLE_LABELS: Record<string, string> = {
   USER: '일반 회원',
@@ -147,9 +163,22 @@ export default function MyProfilePage() {
         MetaMask 를 오른쪽에 둔다 — 확장 팝업이 브라우저 오른쪽에서 열리므로, 화면의 카드와
         실제로 열리는 창의 자리가 맞는다. 그러면 코인의 흐름은 오른쪽에서 왼쪽이 된다.
       */}
-      <div className="grid grid-cols-2 gap-6">
+      {/*
+        좁은 화면에서는 한 칸으로 떨어뜨린다 (S15P21A503-394). 브레이크포인트가 없어서
+        375px 에서 카드가 각각 158px 이 됐다 — 잔액·버튼·주소가 그 안에서 줄바꿈됐다.
+        인출·베팅 화면은 이미 `md:` 를 쓰고 있다.
+      */}
+      <div className="grid gap-6 md:grid-cols-2">
         <PlayBallWallet profile={profile} />
-        <ConnectedWalletCard boundAddress={profile.walletAddress} />
+        {/*
+          각주를 이 화면에 맞게 바꾼다 (S15P21A503-394). 기본 문구는 "충전할 코인은 이
+          지갑에서 나갑니다" 인데, 내 정보는 충전과 인출 **둘 다의 출발점**이라 절반만
+          설명하는 말이 된다. 인출 화면도 같은 이유로 자기 문구를 넘긴다.
+        */}
+        <ConnectedWalletCard
+          boundAddress={profile.walletAddress}
+          note="충전한 코인은 이 지갑에서 나가고, 인출한 코인은 이 지갑으로 들어옵니다."
+        />
       </div>
 
       <div className={CARD}>
@@ -186,55 +215,116 @@ export default function MyProfilePage() {
  *
  * **두 잔액을 한 번에 보여준다.** 탭으로 갈랐더니 한쪽을 보려면 다른 쪽이 사라져서, "지금
  * 얼마씩 갖고 있나" 를 한눈에 볼 수 없었다. 내역은 조건이 많아 아래 카드로 내렸다.
+ *
+ * 🔴 **두 화폐를 블록으로 가른다** (S15P21A503-394). 전에는 두 잔액을 2열로 놓고 아래에
+ * 충전·인출 버튼을 나란히 뒀는데, 그 버튼이 **마일리지 열 아래까지 걸쳐 보여** 마일리지도
+ * 충전·인출되는 것처럼 읽혔다. 열이 아니라 블록으로 가르는 것이 그것을 고친다 — 버튼은
+ * 포인트 잔액 아래에 있어도 경계선 위, 즉 포인트 블록 안이다.
  */
 function PlayBallWallet({ profile }: { profile: MyProfile }) {
+  /*
+    인출 가용액은 포인트 잔액과 **다를 수 있다** (S15P21A503-418) — 체인에 실재하는 토큰만
+    소각할 수 있어서다. 같을 때는 두 번째 숫자를 숨긴다: 없는 구분을 설명하면 "포인트가 왜
+    두 개냐" 를 먼저 묻게 된다.
+
+    ⚠️ **실서버에서는 지금 이 조건이 서지 않는다** — `GET /users/{userId}` 에 인출 가용액이
+    없어 파서가 `pointBalance` 로 채우기 때문이다(두 값이 늘 같아진다). 실제 값은 BE 가
+    `GET /users/{userId}/balance` 의 `availableForWithdraw` 로 이미 내주고 있고, 그 주소로
+    옮기는 것은 별도 티켓이다. 목업은 두 값을 따로 씨앗에 두어 이 화면을 검증한다.
+  */
+  const showWithdrawable = profile.withdrawableBalance !== profile.pointBalance
+
   return (
     <div className={CARD}>
       <h2 className="text-h4">나의 PlayBall 지갑</h2>
 
-      <dl className="mt-4 grid grid-cols-2 gap-4">
-        {CURRENCIES.map((currency) => (
-          <div key={currency}>
-            <dt className="text-body-sm text-n-400">{CURRENCY_LABELS[currency]}</dt>
-            <dd className="mt-1">
-              {/* 자릿수가 세로로 맞도록 tabular-nums 를 쓴다 (design-system.md §7-15). */}
-              <span className="text-metric-md tabular-nums">
-                {formatBalance(
-                  currency === 'POINT' ? profile.pointBalance : profile.mileageBalance,
-                )}
-              </span>{' '}
-              {CURRENCY_UNITS[currency]}
-            </dd>
-          </div>
-        ))}
-      </dl>
-
       {/*
-        충전·인출은 포인트만이다. 마일리지는 베팅 보상으로 적립되고 응모에 쓰는 화폐라
-        직접 충전하거나 인출하는 경로가 없다.
-
-        인출 진입점은 여기 하나다. 첫 화면에는 두지 않았다 — 잔액을 보고 결정하는 일이라
-        내 정보에서 들어가는 것이 자연스럽다.
+        주소는 제목 바로 아래 접어 둔다. 42자리 hex 를 늘 펼쳐 두면 카드에서 가장 큰
+        덩어리가 되는데, 실제로 읽는 일은 지갑을 대조할 때 한 번이다.
       */}
-      <div className="mt-5 flex flex-wrap gap-3">
-        <Link
-          className="inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-          to={ROUTE_PATHS.charge}
-        >
-          포인트 충전하기
-        </Link>
-        <Link
-          className="inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-          to={ROUTE_PATHS.withdraw}
-        >
-          포인트 인출하기
-        </Link>
-      </div>
+      <WalletAddressReveal address={profile.walletAddress} label="지갑 주소 보기" />
 
-      <p className="mt-5 text-body-sm text-n-400">지갑 주소</p>
-      <p className="mt-1 font-mono text-body-sm break-all">
-        {toChecksumAddress(profile.walletAddress)}
-      </p>
+      {/* 화폐마다 한 블록. 경계선이 "여기까지가 포인트" 를 말한다. */}
+      <dl className="mt-5 divide-y divide-n-100">
+        <div className="pb-5">
+          <dt className="text-body-sm text-n-400">{CURRENCY_LABELS.POINT}</dt>
+          <dd className="mt-1">
+            {/* 자릿수가 세로로 맞도록 tabular-nums 를 쓴다 (design-system.md §7-15). */}
+            <span className="text-metric-md tabular-nums">
+              {formatBalance(profile.pointBalance)}
+            </span>{' '}
+            {CURRENCY_UNITS.POINT}
+            {showWithdrawable ? (
+              /*
+                두 숫자를 한 줄에 두고 뒤에 이름을 붙인다. 숫자 크기는 같게 두고 색만 회색으로
+                내린다 — 작게 쓰면 "덜 중요한 값" 으로 읽히는데 인출할 때는 이쪽이 기준이다.
+                n-300 은 이 글자 크기에서 대비 3:1 을 못 넘어 n-400 을 쓴다 (design-system.md §6).
+              */
+              <span className="whitespace-nowrap text-n-400">
+                {' / '}
+                <span className="text-metric-md tabular-nums">
+                  {formatBalance(profile.withdrawableBalance)}
+                </span>{' '}
+                {CURRENCY_UNITS.POINT} <span className="text-body-sm">(인출 가능 포인트)</span>
+              </span>
+            ) : null}
+          </dd>
+
+          {/*
+            충전·인출은 포인트만이다. 마일리지는 베팅 보상으로 적립되어 응모에 쓰는
+            화폐라 직접 충전하거나 인출하는 경로가 없다. 잔액 아래에 두어도 경계선 위,
+            즉 포인트 블록 안이라 마일리지 몫으로 읽히지 않는다.
+
+            인출 진입점은 여기 하나다. 첫 화면에는 두지 않았다 — 잔액을 보고 결정하는
+            일이라 내 정보에서 들어가는 것이 자연스럽다.
+          */}
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Link
+              className="inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              to={ROUTE_PATHS.charge}
+            >
+              충전하기
+            </Link>
+            <Link
+              className="inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              to={ROUTE_PATHS.withdraw}
+            >
+              인출하기
+            </Link>
+          </div>
+
+          {/*
+            이름은 숫자 옆에 붙였으니 각주는 남는 몫이 어디 갔는지만 말한다.
+
+            🔴 **"처리 중인 건으로 묶여 있습니다" 를 뺐다** (S15P21A503-394, BE 코드로 확인).
+            접수된 인출은 `hardReserved` 를 늘리는데 그 칸은 **두 파생값에서 함께 빠진다**
+            (`availableForBet` · `availableForWithdraw` 모두 `hard − hardReserved`).
+            즉 처리 중인 건은 이미 양쪽에 반영되어 있어 **차이의 원인이 아니다.**
+
+            차이는 정확히 `softBalance − softReserved` 다 — 결제는 끝났지만 민팅이 확정되지
+            않은 충전(선지급 S15P21A503-356). 그래서 "블록체인 반영을 기다리고 있습니다" 하나만
+            남는 것이 맞다.
+          */}
+          {showWithdrawable ? (
+            <p className="mt-3 flex gap-1 text-body-sm text-n-400">
+              <span aria-hidden="true">*</span>
+              <span className="break-words">
+                인출 가능 포인트를 뺀 나머지는 블록체인 반영을 기다리고 있습니다.
+              </span>
+            </p>
+          ) : null}
+        </div>
+
+        <div className="pt-5">
+          <dt className="text-body-sm text-n-400">{CURRENCY_LABELS.MILEAGE}</dt>
+          <dd>
+            <span className="text-metric-md tabular-nums">
+              {formatBalance(profile.mileageBalance)}
+            </span>{' '}
+            {CURRENCY_UNITS.MILEAGE}
+          </dd>
+        </div>
+      </dl>
     </div>
   )
 }

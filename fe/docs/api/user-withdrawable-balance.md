@@ -1,9 +1,62 @@
-# [FE→BE 요청] 본인 조회에 인출 가용액 — `GET /api/v1/users/{userId}` 에 `withdrawableBalance`
+# [FE→BE 요청 · ✅ 해결됨] 인출 가용액 — `GET /api/v1/users/{userId}/balance` 의 `availableForWithdraw`
 
 > 작성: 임지영 (FE) · 2026-09-09 · 대상 티켓 [S15P21A503-418](https://ssafy.atlassian.net/browse/S15P21A503-418) `[FE] 인출 폼이 인출 가용액으로 검증하게`
 > 받는 쪽: 조은진 (BE) · 관련 BE 티켓 [S15P21A503-355](https://ssafy.atlassian.net/browse/S15P21A503-355) `Soft/Hard 잔액 원장과 예약 처리`
 
 ---
+
+## 0. ✅ 해결됨 — BE 가 이미 내주고 있다 (2026-09-10 확인)
+
+이 요청은 **끝났다.** 다만 **응답 위치가 이 문서의 요청과 다르다** — `GET /users/{userId}` 에
+칸을 더하는 대신 **잔액 전용 주소**가 생겼다.
+
+| | 이 문서가 요청한 것 | BE 가 만든 것 |
+|---|---|---|
+| 경로 | `GET /api/v1/users/{userId}` 에 칸 추가 | `GET /api/v1/users/{userId}/balance` **새 자원** |
+| 필드 | `withdrawableBalance` | `availableForWithdraw` |
+| 함께 오는 것 | 없음 | 네 칸 분해값 · `availableForBet` · `softLimit` · `softPendingCount` · `softPendingLimit` |
+
+근거: `be/src/modules/users/users.controller.ts` `@Get('balance')` ·
+`be/src/modules/users/dto/my-balance.response.dto.ts` · `be/src/modules/users/users.service.ts`.
+티켓은 [S15P21A503-356](https://ssafy.atlassian.net/browse/S15P21A503-356) (선지급).
+
+**주소를 따로 둔 이유가 문서에 적혀 있다 — 폴링이다.** 충전 확정을 기다리며 잔액을 3초마다
+다시 읽으면, 본인 조회는 이메일·전화번호·주소를 함께 실어 보내므로 **개인정보를 몇 초마다
+다시 내보내게 된다.** 프론트가 §5 에서 "진입 시 한 번만 읽는 것도 함께 고친다" 고 적은 그
+문제를 BE 가 자원 분리로 먼저 풀었다. 프론트 요청보다 이쪽이 낫다.
+
+§4 에서 **원하지 않는다** 고 적은 분해값 네 칸도 함께 온다. 계산을 프론트로 옮기라는 뜻은
+아니다 — `availableForBet`·`availableForWithdraw` 를 이미 계산해 주고, 네 칸은 *"1,700 있는데
+왜 1,000 만 인출되나"* 를 화면이 **설명할 근거**로 준 것이다(DTO 주석). 프론트는 파생값 둘만
+읽고 네 칸은 쓰지 않는다.
+
+### 0-1. 물어본 것에 대한 답 (§6)
+
+| 물음 | 답 | 근거 |
+|---|---|---|
+| ① 선지급 이후에도 정의가 그대로인가 | **그대로다.** `hardBalance − hardReserved` | `balance/ledger.ts` `availableForWithdraw()` |
+| ② 진행 중인 인출이 이 값에서 이미 빠져 있나 | **빠져 있다.** 접수가 `hardReserved` 를 늘린다 | `reserveForWithdraw()` — `hardReserved += amount` |
+| ③ 시점 | **이미 들어왔다.** `grantSoft` 에 호출자가 생겼다 | `point-transactions.service.ts` `createCharge` |
+
+### 0-2. 🔴 그래서 지금 프론트는 틀린 값을 쓴다
+
+§2-1 이 *"지금은 안 터진다 — Soft 가 항상 0"* 이라고 적은 전제가 **깨졌다.** `createCharge` 가
+원장 줄과 **한 트랜잭션으로** `grantSoft` 를 부르므로, 충전을 넣는 순간 Soft 가 늘고 민팅이
+확정될 때까지 두 값이 갈라진다.
+
+프론트는 아직 `/balance` 를 읽지 않고 `parseMyProfile` 의 폴백(`pointBalance`)을 쓴다. 결과:
+
+* 인출 폼 상한이 **가용 베팅액**이라 인출할 수 없는 금액을 입력할 수 있다 → 접수에서 거절
+* 내 정보의 회색 `인출 가능 포인트` 가 실서버에서 **영원히 표시되지 않는다** (두 값이 같아지므로)
+
+§5 의 표를 그대로 하면 된다. 바뀌는 것은 **읽는 주소**뿐이다.
+
+---
+
+> 📌 **아래는 요청 당시(2026-09-09)의 기록이다.** §2-1 의 *"Soft 가 항상 0"* 과 §7 의
+> *"지금은 오히려 정확하다"* 는 더 이상 참이 아니다 — §0 이 최신이다. 요청서를 고치지 않고
+> 남겨 두는 이유는, 무엇을 요청했고 BE 가 그것을 어떻게 다르게(그리고 더 낫게) 풀었는지가
+> 다음 요청을 쓸 때의 참고가 되기 때문이다.
 
 ## 1. 한 줄 요청
 

@@ -100,13 +100,22 @@ export default function AppHeader() {
           loading 에는 아무것도 그리지 않는다. 세션 복원 중에 "로그인" 을 보여주면
           로그인한 사용자가 새로고침할 때마다 헤더가 "로그인" → "닉네임님" 으로 깜빡인다.
         */}
+        {/*
+          가입 진입점을 헤더로 올린다 (S15P21A503-394). 전에는 **홈 카드 하나뿐**이라
+          로그인 화면 아래 링크를 보지 못한 사람은 홈으로 돌아가야 했다. 홈은 랜딩 화면으로
+          다시 짜기로 해 카드를 없앴으므로, 그 진입점이 사라지기도 했다.
+
+          로그인 오른쪽에 둔다 — 이미 계정이 있는 사람이 훨씬 많아 그쪽이 먼저다.
+        */}
         {status === 'anonymous' ? (
-          <Link
-            className={NAV_LINK}
-            to={ROUTE_PATHS.login}
-          >
-            로그인
-          </Link>
+          <div className="flex items-center gap-3">
+            <Link className={NAV_LINK} to={ROUTE_PATHS.login}>
+              로그인
+            </Link>
+            <Link className={NAV_LINK} to={ROUTE_PATHS.signup}>
+              회원가입
+            </Link>
+          </div>
         ) : null}
 
         {status === 'authenticated' && user !== null ? (
@@ -116,18 +125,12 @@ export default function AppHeader() {
               한 번 그 화면을 떠나면 주소를 직접 치지 않고는 돌아갈 수 없었다.
               내 정보 왼쪽에 둔다 — 베팅이 이 서비스의 주 행동이고, 내 정보는 그 뒤다.
             */}
-            <Link
-              className={NAV_LINK}
-              to={ROUTE_PATHS.myBets}
-            >
+            <Link className={NAV_LINK} to={ROUTE_PATHS.myBets}>
               내 베팅
             </Link>
             {/* S15P21A503-130 이 헤더 충돌을 피해 미뤄 둔 링크다. 지금 진입점이 홈 카드뿐이라
                 관리자 화면에서 내 정보로 가려면 홈을 거쳐야 했다. */}
-            <Link
-              className={NAV_LINK}
-              to={ROUTE_PATHS.me}
-            >
+            <Link className={NAV_LINK} to={ROUTE_PATHS.me}>
               내 정보
             </Link>
             <span className="text-body-sm break-all text-n-400">{user.nickname}님</span>

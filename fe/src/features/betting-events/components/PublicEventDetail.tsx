@@ -238,7 +238,9 @@ function AuthedBetting({
 }) {
   // BettingSection 이 loading·비로그인을 먼저 걸러낸 뒤에만 이 컴포넌트를 렌더한다.
   const userId = useCurrentUserId()
-  const [balance, setBalance] = useState<{ kind: 'loading' } | { kind: 'ready'; value: string } | { kind: 'failed' }>({
+  const [balance, setBalance] = useState<
+    { kind: 'loading' } | { kind: 'ready'; value: string } | { kind: 'failed' }
+  >({
     kind: 'loading',
   })
 
@@ -504,7 +506,7 @@ function InlineBetForm({
         <div className="mt-4">
           <ConnectedWalletCard
             boundAddress={boundAddress}
-            note="베팅은 이 지갑으로 서명합니다. 가입시 등록한 지갑은 바꿀 수 없습니다."
+            note="베팅은 이 지갑으로 서명합니다."
             switchAsAccent
           />
         </div>

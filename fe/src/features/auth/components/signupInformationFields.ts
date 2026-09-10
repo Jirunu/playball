@@ -37,7 +37,7 @@ export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
     width: 'max-w-xs',
     label: '아이디',
     placeholder: '아이디를 입력하세요',
-    description: '50자 이내로 입력하세요.',
+    description: '영문과 숫자만 쓸 수 있습니다. 50자 이내로 입력하세요.',
     type: 'text',
     autoComplete: 'username',
     maxLength: 50,
@@ -47,7 +47,9 @@ export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
     width: 'max-w-xs',
     label: '비밀번호',
     placeholder: '비밀번호를 입력하세요',
-    description: '8자 이상이며 영문과 숫자를 각각 하나 이상 포함해야 합니다.',
+    // 특수문자를 **막지 않는다**. 서버가 요구하는 것은 길이와 영문·숫자 포함뿐이라
+    // (`sign-up.request.dto.ts`), 못 쓰는 줄 알고 빼는 사람이 없게 허용을 함께 적는다.
+    description: '영문과 숫자를 섞어 8자 이상으로 입력하세요. 특수문자도 쓸 수 있습니다.',
     type: 'password',
     autoComplete: 'new-password',
   },
@@ -93,11 +95,12 @@ export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
     key: 'phone',
     width: 'max-w-3xs',
     label: '전화번호',
-    placeholder: '전화번호를 입력하세요',
-    description: '20자 이내로 입력하세요.',
+    placeholder: '010-1234-5678',
+    description: '숫자만 입력하면 하이픈이 자동으로 붙습니다.',
     type: 'tel',
     autoComplete: 'tel',
-    maxLength: 20,
+    // 하이픈 두 개를 더한 완성 길이다. 숫자는 11자리에서 잘린다.
+    maxLength: 13,
   },
 ]
 
@@ -113,10 +116,30 @@ export function createEmptySignupInformation(): SignupInformationDraft {
   }
 }
 
+/**
+ * 전화번호 자동 하이픈 (S15P21A503-394).
+ *
+ * 숫자만 남기고 `3-4-4` 로 끊어 붙인다. 사용자가 하이픈 자리를 맞추지 않아도 되고,
+ * 붙여넣은 `01012345678`·`010 1234 5678` 도 같은 모양이 된다.
+ *
+ * **자릿수를 여기서 막는다** — 11자리를 넘는 숫자는 잘라 낸다. 검증 문구로 되돌려 보내는
+ * 것보다 애초에 들어가지 않는 편이 짧다.
+ *
+ * 하이픈만 지워도 값이 그대로인 것은 의도다 — 하이픈은 사용자가 관리하는 글자가 아니다.
+ */
+export function formatPhoneNumber(value: string): string {
+  const digits = value.replace(/\D/g, '').slice(0, 11)
+  if (digits.length <= 3) return digits
+  if (digits.length <= 7) return `${digits.slice(0, 3)}-${digits.slice(3)}`
+  return `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}`
+}
+
 export function updateSignupInformation(
   current: SignupInformationDraft,
   field: SignupInformationKey,
   value: string,
 ): SignupInformationDraft {
+  // 모양을 여기서 맞춘다. 입력창이 이 값을 그대로 그리므로 화면·검증·전송이 한 값을 본다.
+  if (field === 'phone') return { ...current, phone: formatPhoneNumber(value) }
   return { ...current, [field]: value }
 }
