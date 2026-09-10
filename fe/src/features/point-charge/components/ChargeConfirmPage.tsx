@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router'
 import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
 
@@ -85,6 +85,12 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
   const [paymentId] = useState(() => crypto.randomUUID())
 
   const [isSubmitting, setIsSubmitting] = useState(false)
+  /**
+   * 즉시 닫히는 래치. **`isSubmitting` 만으로는 부족하다** — React state 갱신은 다음 렌더에
+   * 반영되므로 같은 클릭 묶음 안에서 두 번째 클릭이 옛 `false` 를 보고 통과한다.
+   * ref 는 대입 즉시 보이므로 그 창을 닫는다 (인출 확인 화면과 같은 방식).
+   */
+  const inFlight = useRef(false)
   const [result, setResult] = useState<ChargeResult | null>(null)
   const [error, setError] = useState<SubmitError | null>(null)
 
@@ -102,7 +108,8 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
 
   const submit = async (paymentResult: MockPaymentResult) => {
     // 버튼 disabled 만으로는 부족하다. state 갱신 전에 두 번 눌릴 수 있다.
-    if (isSubmitting) return
+    if (inFlight.current || isSubmitting) return
+    inFlight.current = true
 
     setIsSubmitting(true)
     setError(null)
@@ -113,6 +120,7 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
     } catch (cause) {
       setError(toSubmitError(cause))
     } finally {
+      inFlight.current = false
       setIsSubmitting(false)
     }
   }
