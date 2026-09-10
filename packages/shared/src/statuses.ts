@@ -96,10 +96,13 @@ export type PointTransactionState =
  *
  * ## 🔴 `SUBMITTED` 가 성공 경로의 **종착**이다
  *
- * 배치가 온체인에서 성공해도 이 값은 더 나아가지 않는다. 릴레이어가 상태를 쓰는 곳은
- * 넷뿐이고(`relayer.service.ts` 의 `create`→BUILDING, 586행→SUBMITTED, 144·258행→FAILED),
- * `recoverStaleSubmittedBatches` 는 영수증이 없거나 revert 일 때만 개입한다 —
- * **성공 영수증에는 아무것도 하지 않는다.**
+ * 배치가 온체인에서 성공해도 이 값은 더 나아가지 않는다. 릴레이어가 **상태**를 쓰는 곳은
+ * 넷뿐이고(`relayer.service.ts` 의 `create`→BUILDING, SUBMITTED, FAILED 둘),
+ * `recoverStaleSubmittedBatches` 는 영수증이 없거나 revert 일 때만 **상태를** 바꾼다.
+ *
+ * ⚠️ 성공 영수증에는 `tx_batches.blockNumber` 만 기록한다(S15P21A503-448). **상태는 그대로
+ * `SUBMITTED` 다.** 그 값은 복구 루틴이 *"더 볼 것이 없다"* 를 표시해 같은 배치를 매 틱 다시
+ * 조회하지 않게 하는 용도이고(감사 RLY-01), **성공 판정이 아니다.**
  *
  * 그래서 `SUBMITTED` 는 *"체인에 보냈다"* 까지만 뜻한다. 채굴됐는지 아직 인플라이트인지는
  * 이 컬럼으로 구분되지 않는다.

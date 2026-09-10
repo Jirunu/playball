@@ -73,6 +73,14 @@ const UNBIND_ON: ReadonlySet<RelayerTxFailure> = new Set([
 const EXPIRE_SCAN_LIMIT = 20;
 
 /**
+ * 한 틱에 영수증을 점검할 최대 배치 수 (S15P21A503-448).
+ *
+ * 값은 기존 리터럴 `20` 을 그대로 옮긴 것이고, 근거는 {@link EXPIRE_SCAN_LIMIT} 와 같다 —
+ * 배치 한 건마다 `getTransactionReceipt` 왕복이 들고 그동안 틱 전체가 멈춘다.
+ */
+const RECEIPT_SCAN_LIMIT = 20;
+
+/**
  * 릴레이어 1회 틱 처리 결과 통계.
  */
 export interface ProcessBatchResult {
@@ -254,6 +262,15 @@ export class RelayerService {
   /**
    * 영수증 없이 장기 체류 중인 SUBMITTED 배치를 체인 영수증으로 점검하여 멤풀 드롭/revert 시 복구한다.
    *
+   * ## 한 번 확인한 배치는 다시 묻지 않는다 (S15P21A503-448)
+   *
+   * 성공 영수증을 받으면 `blockNumber` 를 기록하고, 조회가 `blockNumber: null` 로 그 배치를
+   * 걸러 낸다. 예전에는 성공 영수증에 **아무것도 쓰지 않아** 그 배치가 영구히 후보로 남았고,
+   * `take` 상한과 겹쳐 **정말 복구가 필요한 배치를 밀어냈다** (감사 RLY-01 → RLY-16).
+   *
+   * ⚠️ 그래도 `status` 는 `SUBMITTED` 그대로다. **배치 상태로 전송 성공을 판정하지 마라** —
+   * 확정 신호는 인덱서가 올리는 `bets.CONFIRMED` 하나다 (`@app/shared` 의 `TX_BATCH_STATUSES`).
+   *
    * @param now 기준 시각 (기본값: 현재 시각)
    * @param timeoutMs 장기 미채굴 판단 임계치 (기본값: 180초)
    * @returns 복구 처리된 배치 수
@@ -268,12 +285,20 @@ export class RelayerService {
       where: {
         status: 'SUBMITTED',
         submittedAt: { lte: staleThreshold },
+        // 🔴 성공 영수증을 이미 본 배치는 다시 묻지 않는다 (S15P21A503-448).
+        //
+        // 이 필터가 없으면 채굴에 성공한 배치가 `SUBMITTED` + `submittedAt` 그대로 남아
+        // **매 틱 다시 조회되고 매 틱 영수증을 한 번 더 물었다.** 영구히 (감사 RLY-01).
+        blockNumber: null,
       },
+      // 오래 기다린 것부터 (S15P21A503-448). 정렬이 없으면 `take` 가 어느 20건을 집을지
+      // 정해지지 않아 **뒤쪽이 영원히 미검사**가 된다 (감사 RLY-16 진입 경로 ①).
+      orderBy: { submittedAt: 'asc' },
       select: {
         id: true,
         txHash: true,
       },
-      take: 20,
+      take: RECEIPT_SCAN_LIMIT,
     });
 
     if (staleBatches.length === 0) {
@@ -290,12 +315,14 @@ export class RelayerService {
         // `holdBatch` 가 **결과를 모르는 배치**를 정확히 이 모양(SUBMITTED + txHash 없음)
         // 으로 둔다. 여기서 해제하면 180초 뒤에 그 재전송이 그대로 일어난다.
         //
-        // 갔는지 판별하려면 논스를 물어야 하는데, `isNonceUsed` 가 아직 `latest` 고정이라
-        // **멤풀 tx 를 "안 갔다" 로 답한다**(감사 CHN-04). S15P21A503-443 이 `blockTag` 를
-        // 붙인 뒤 S15P21A503-451 이 그 판정을 넣는다. 그때까지는 경고만 남긴다.
+        // 갔는지 판별하려면 논스를 물어야 한다. S15P21A503-443 이 `blockTag` 를 붙이고
+        // S15P21A503-451 이 **만료 판정에** 그 조회를 넣었지만, 이 배치를 어떻게 종결할지는
+        // 아직 정해지지 않았다 — 배치 단위로 되돌릴지 건별로 회수할지가 갈린다.
         //
-        // ⚠️ 그동안 이 배치는 복구 조회(`take: 20`)에서 빠지지 않는다. 쌓이면 뒤쪽이
-        // 굶으므로, S15P21A503-450 의 회수기가 걷어 갈 때까지의 **한시적 상태**다.
+        // ⚠️ 이 배치는 `blockNumber` 를 채울 길이 없다(영수증을 물을 txHash 가 없다).
+        // 그래서 S15P21A503-448 의 필터로도 빠지지 않고 `submittedAt asc` 정렬에서
+        // **앞줄을 차지한다.** 쌓이면 뒤쪽이 굶으므로 S15P21A503-450 의 회수기가
+        // 걷어 갈 때까지의 **한시적 상태**다.
         this.logger.warn(
           `전송 결과 불확실(txHash 부재) 배치 보류 중: batchId=${batch.id} — ` +
             `재전송하면 확정이 거절로 뒤집힐 수 있어 되돌리지 않는다 (S15P21A503-450 이 회수)`,
@@ -325,8 +352,42 @@ export class RelayerService {
           this.logger.warn(
             `온체인 Revert 배치 복구 (대기열 반환): batchId=${batch.id}, txHash=${batch.txHash}`,
           );
+        } else if (receipt.status === 1) {
+          // 🔴 성공 영수증을 봤다는 사실을 남긴다 (S15P21A503-448, 감사 RLY-01).
+          //
+          // 예전에는 아무것도 쓰지 않았다. 그래서 이 배치는 위 조회의 세 조건에 계속
+          // 맞아 **매 틱 다시 조회되고 매 틱 영수증을 한 번 더 물었다.** 성공 배치가
+          // 20개만 쌓이면 정말 복구가 필요한 배치가 `take` 밖으로 밀려난다.
+          //
+          // **상태값으로 표시하지 않는다.** S15P21A503-423 이 `MINED`·`CONFIRMED` 를
+          // *"쓰는 코드가 없다"* 는 이유로 지웠고, 되살리려면 공용 패키지 합의가 필요하다.
+          // 대신 같은 티켓이 *"관측성이 필요해지면 스키마 변경 없이 채울 수 있게 남겨
+          // 둔다"* 며 비워 둔 `blockNumber` 를 쓴다. 영수증이 이미 들고 있는 값이라
+          // **추가 RPC 가 없다.**
+          //
+          // ⚠️ **이것을 성공 판정으로 쓰지 마라.** 베팅의 확정 신호는 여전히 인덱서가
+          // `BetPlaced` 를 보고 올리는 `bets.CONFIRMED` 하나다. 여기 기록하는 것은
+          // *"복구 루틴이 더 볼 것이 없다"* 는 운송 계층의 메모다. S15P21A503-368 이
+          // 배치 상태로 성공을 판정하려다 도달 불가능한 조건을 기다렸다.
+          //
+          // `recoveredCount` 는 올리지 않는다 — 복구한 것이 아니다.
+          await this.prisma.txBatch.update({
+            where: { id: batch.id },
+            data: { blockNumber: receipt.blockNumber },
+          });
+          this.logger.log(
+            `장기 SUBMITTED 배치 채굴 확인 (복구 대상에서 제외): batchId=${batch.id}, ` +
+              `blockNumber=${receipt.blockNumber}, txHash=${batch.txHash}`,
+          );
+        } else {
+          // EVM 표준은 0·1 뿐이지만 포트 타입이 `number` 다. **모르는 값을 성공으로
+          // 읽는 쪽으로 기울지 않는다** (442·451 과 같은 판단) — 아무것도 쓰지 않고
+          // 다음 틱에 다시 본다.
+          this.logger.warn(
+            `영수증 status 를 해석하지 못해 보류: batchId=${batch.id}, ` +
+              `status=${receipt.status}, txHash=${batch.txHash}`,
+          );
         }
-        // receipt.status === 1 (정상 채굴)인 경우는 인덱서가 처리하도록 유지
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         this.logger.error(

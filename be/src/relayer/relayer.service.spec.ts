@@ -299,13 +299,82 @@ describe('RelayerService', () => {
       });
     });
 
-    it('영수증 status가 1(정상 채굴)인 경우 배치를 실패 처리하지 않고 유지한다', async () => {
+    it('🔴 영수증 status가 1이면 실패 처리하지 않고 blockNumber 만 기록해 복구 대상에서 뺀다', async () => {
+      // S15P21A503-448 (감사 RLY-01). 예전에는 여기서 **아무것도 쓰지 않아** 성공한
+      // 배치가 매 틱 다시 조회되고 매 틱 영수증을 한 번 더 물었다. 영구히.
+      //
+      // 🔴 상태는 여전히 `SUBMITTED` 다 — S15P21A503-423 이 그것을 성공 경로의 종착으로
+      // 확정했고, `blockNumber` 는 *"복구 루틴이 더 볼 것이 없다"* 는 메모일 뿐이다.
       const now = new Date('2026-09-03T12:05:00.000Z');
       const txHash = '0x' + 'cc'.repeat(32);
       const staleBatch = { id: 72n, txHash };
 
       mockTxBatchFindMany.mockResolvedValueOnce([staleBatch]);
       mockTxAdapter.setReceipt(txHash, { blockNumber: 201n, status: 1 });
+
+      const count = await service.recoverStaleSubmittedBatches(now, 180_000);
+
+      // 복구가 아니다 — 카운터는 그대로 0 이어야 한다.
+      expect(count).toBe(0);
+      expect(mockTxBatchUpdate).toHaveBeenCalledTimes(1);
+      expect(mockTxBatchUpdate).toHaveBeenCalledWith({
+        where: { id: 72n },
+        data: { blockNumber: 201n },
+      });
+      // 베팅은 건드리지 않는다. 편성을 풀면 같은 서명이 다시 나간다.
+      expect(mockBetUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('🔴 성공을 확인한 배치는 다음 조회에서 빠져 영수증을 다시 묻지 않는다', async () => {
+      // 완료 기준: "같은 배치로 두 번 불렀을 때 getTransactionReceipt 호출 수가 늘지 않는다".
+      //
+      // 2회차에는 DB 가 `blockNumber: null` 필터로 그 배치를 안 돌려준다 — 그것을 목으로
+      // 재현한다(1회차 후보 1건, 2회차 0건). 필터가 질의에 실렸는지는 아래 조회 모양
+      // 테스트가 따로 본다.
+      const now = new Date('2026-09-03T12:05:00.000Z');
+      const txHash = '0x' + 'ce'.repeat(32);
+
+      mockTxBatchFindMany
+        .mockResolvedValueOnce([{ id: 74n, txHash }])
+        .mockResolvedValueOnce([]);
+      mockTxAdapter.setReceipt(txHash, { blockNumber: 305n, status: 1 });
+      const receiptSpy = jest.spyOn(mockTxAdapter, 'getTransactionReceipt');
+
+      await service.recoverStaleSubmittedBatches(now, 180_000);
+      await service.recoverStaleSubmittedBatches(now, 180_000);
+
+      expect(receiptSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('🔴 복구 후보 조회가 확인된 배치를 제외하고 오래된 것부터 본다', async () => {
+      const now = new Date('2026-09-03T12:05:00.000Z');
+
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+
+      await service.recoverStaleSubmittedBatches(now, 180_000);
+
+      expect(mockTxBatchFindMany).toHaveBeenCalledWith({
+        where: {
+          status: 'SUBMITTED',
+          submittedAt: { lte: new Date('2026-09-03T12:02:00.000Z') },
+          // 🔴 이 필터가 RLY-01 을 닫는다.
+          blockNumber: null,
+        },
+        // 🔴 정렬이 없으면 `take` 가 뒤쪽을 영원히 굶긴다 (감사 RLY-16 진입 경로 ①).
+        orderBy: { submittedAt: 'asc' },
+        select: { id: true, txHash: true },
+        take: 20,
+      });
+    });
+
+    it('영수증 status 가 0·1 이 아니면 아무것도 쓰지 않고 다음 틱에 다시 본다', async () => {
+      // EVM 표준은 0·1 뿐이지만 포트 타입이 `number` 다. 모르는 값을 성공으로 읽는 쪽으로
+      // 기울지 않는다 — 기록해 버리면 그 배치가 복구 후보에서 영구히 빠진다.
+      const now = new Date('2026-09-03T12:05:00.000Z');
+      const txHash = '0x' + 'cf'.repeat(32);
+
+      mockTxBatchFindMany.mockResolvedValueOnce([{ id: 75n, txHash }]);
+      mockTxAdapter.setReceipt(txHash, { blockNumber: 400n, status: 2 });
 
       const count = await service.recoverStaleSubmittedBatches(now, 180_000);
 
