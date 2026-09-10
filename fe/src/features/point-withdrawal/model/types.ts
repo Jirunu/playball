@@ -6,8 +6,8 @@
  *
  *   ① POST .../withdrawals/intents  →  서버가 서명할 문서를 통째로 만들어 준다 (저장 없음)
  *   ② 지갑이 그 문서에 서명
- *   ③ POST .../withdrawals          →  서명을 실어 접수. **포인트가 즉시 차감된다**
- *   ④ GET /users/{userId}/withdrawals/{id}  →  소각 확정을 지켜본다
+ *   ③ POST .../withdrawals          →  서명을 실어 접수. **금액이 곧바로 묶인다**(차감이 아니라 예약)
+ *   ④ GET /users/{userId}/withdrawals/{id}  →  소각 확정을 지켜본다. **잔액은 여기서 준다**
  *
  * ⚠️ **틀린 값으로도 서명은 정상적으로 만들어진다.** 지갑은 불평하지 않고, 실패는 컨트랙트
  * 거절로만 드러난다. 그래서 이 계층의 규율은 하나다 — **발급 응답을 손대지 않고 그대로 나른다.**
@@ -98,8 +98,9 @@ export type WithdrawalReceipt = {
   /** 원장 줄 ID. **문자열이다** — BIGINT 라 number 로 다루면 정밀도를 잃는다. */
   id: string
   /**
-   * `REQUESTED` 는 **처리 중**이다(접수됐고 소각 확정 대기, 잔액은 이미 차감됨).
-   * `COMPLETED` 는 확정, `FAILED` 는 실패(차감이 되돌아간 상태).
+   * `REQUESTED` 는 **처리 중**이다(접수됐고 소각 확정 대기, 금액은 그때까지 묶여 있다).
+   * `COMPLETED` 는 확정 — **잔액이 실제로 주는 자리는 여기 하나뿐이다.**
+   * `FAILED` 는 실패(묶여 있던 금액이 풀린 상태).
    * **`BURNED` 는 백엔드가 저장하지 않는다** — 모킹 지급에는 대기 단계가 없다.
    */
   status: WithdrawStatus
