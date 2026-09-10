@@ -5,9 +5,32 @@
  * 하한·상한이고, 베팅은 **이벤트마다 다르고 보유 잔액까지 걸린다.**
  */
 
-/** 표시용 천 단위 구분. 검증을 통과한 정수 문자열만 들어온다. */
+/**
+ * 표시용 천 단위 구분.
+ *
+ * 검증을 통과한 값만 들어오는 자리도 있지만 **서버가 준 값이 그대로 오는 자리도 있다**
+ * (`MyBetsPage`·`PlaceBetPage` 의 금액 칸). 파서는 `typeof === 'string'` 까지만 보고 숫자로
+ * 읽히는지는 확인하지 않으므로, 여기서 던지면 그 화면이 통째로 폴백으로 바뀐다.
+ * 읽을 수 없으면 **원본을 그대로 보여준다** — 금액을 못 읽었다고 화면을 죽이는 것보다
+ * 서버가 준 값을 보여주는 편이 사용자에게도 문의에도 낫다(`auth/MyProfilePage` 와 같은 판단).
+ */
 export function formatPoint(value: string): string {
-  return BigInt(value).toLocaleString('ko-KR')
+  try {
+    return BigInt(value).toLocaleString('ko-KR')
+  } catch {
+    return value
+  }
+}
+
+/**
+ * 서버가 준 한계값을 읽는다. 정수 문자열이 아니면 `null` 이다.
+ *
+ * try/catch 로는 모자라다 — `BigInt('')` 는 던지지 않고 `0n` 이고, `BigInt('0x10')` 은 `16n`
+ * 이다. **한계값은 표시가 아니라 판정에 쓰이므로** 조용히 다른 수가 되면 안 된다.
+ * 아래 입력 검증과 같은 정규식을 쓴다(`odds.ts` 의 `UNSIGNED_INTEGER` 와 같은 판단).
+ */
+function toLimit(value: string): bigint | null {
+  return /^\d+$/.test(value) ? BigInt(value) : null
 }
 
 /** 이벤트가 정한 한계와 내 잔액. 셋 다 정수 문자열이다. */
@@ -35,26 +58,43 @@ export function checkBetAmount(raw: string, limits: BetLimits): BetAmountCheck {
     return { kind: 'INVALID', reason: '걸 포인트를 입력해 주세요.' }
   }
 
-  // 숫자만 받는다. 음수 기호·소수점·쉼표를 여기서 함께 걸러낸다. 정규식을 통과한 뒤에만
-  // BigInt 를 부르므로 BigInt 가 던지는 경로가 없다.
+  // 숫자만 받는다. 음수 기호·소수점·쉼표를 여기서 함께 걸러낸다. 입력값은 정규식을 통과한
+  // 뒤에만 BigInt 로 넘어간다.
   if (!/^\d+$/.test(trimmed)) {
     return { kind: 'INVALID', reason: '숫자만 입력해 주세요. 소수점과 쉼표는 쓸 수 없습니다.' }
   }
 
   const amount = BigInt(trimmed)
 
-  if (amount < BigInt(limits.minBet)) {
+  /*
+    ⚠️ **한계값 셋은 서버에서 온다.** 입력값과 달리 이 함수가 검증한 적이 없다 — 이전 주석은
+    "BigInt 가 던지는 경로가 없다" 고 적었지만 사실이 아니었다. 셋 중 하나라도 읽을 수 없으면
+    비교가 성립하지 않으므로 **통과시키지 않는다.** 여기서 VALID 를 내주면 화면이 "걸 수 있다"
+    고 안내한 뒤 서버가 거절한다.
+  */
+  const minBet = toLimit(limits.minBet)
+  const maxBet = toLimit(limits.maxBet)
+  const pointBalance = toLimit(limits.pointBalance)
+
+  if (minBet === null || maxBet === null || pointBalance === null) {
+    return {
+      kind: 'INVALID',
+      reason: '베팅 한도를 확인할 수 없습니다. 새로고침 후 다시 시도해 주세요.',
+    }
+  }
+
+  if (amount < minBet) {
     return { kind: 'INVALID', reason: `최소 ${formatPoint(limits.minBet)} P 부터 걸 수 있습니다.` }
   }
 
-  if (amount > BigInt(limits.maxBet)) {
+  if (amount > maxBet) {
     return {
       kind: 'INVALID',
       reason: `이 경기는 최대 ${formatPoint(limits.maxBet)} P 까지 걸 수 있습니다.`,
     }
   }
 
-  if (amount > BigInt(limits.pointBalance)) {
+  if (amount > pointBalance) {
     return {
       kind: 'INVALID',
       reason: `보유 포인트가 ${formatPoint(limits.pointBalance)} P 입니다. 충전 후 다시 시도해 주세요.`,

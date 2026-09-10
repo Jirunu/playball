@@ -16,9 +16,19 @@
  */
 export const WITHDRAW_AMOUNT_MIN = '10000'
 
-/** 표시용 천 단위 구분. 검증을 통과한 정수 문자열만 들어온다. */
+/**
+ * 표시용 천 단위 구분.
+ *
+ * 검증을 통과한 값과 상수만 들어오는 자리도 있지만 **서버가 준 잔액이 그대로 오는 자리도
+ * 있다**(`WithdrawPage`·`WithdrawConfirmPage` 의 인출 가능액). 읽을 수 없으면 **원본을 그대로
+ * 보여준다** — 여기서 던지면 인출 화면이 통째로 폴백으로 바뀐다(`auth/MyProfilePage` 와 같은 판단).
+ */
 export function formatPoint(value: string): string {
-  return BigInt(value).toLocaleString('ko-KR')
+  try {
+    return BigInt(value).toLocaleString('ko-KR')
+  } catch {
+    return value
+  }
 }
 
 export type WithdrawAmountCheck =
