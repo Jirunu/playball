@@ -66,9 +66,16 @@ export class AllExceptionsFilter implements ExceptionFilter {
       exception instanceof AppException ? exception.details : undefined;
 
     // 서버 5xx 에러는 스택 추적을 포함해 ERROR 레벨로 로깅하고, 4xx 클라이언트 오류는 WARN 레벨로 기록한다.
+    //
+    // 🔴 `details` 를 5xx 에도 싣는다 (S15P21A503-459). 예전에는 4xx 에만 있었는데
+    // **응답에는 5xx 도 실려 나갔다** — 사용자는 받고 운영자는 로그에서 못 보는 상태였다.
+    // 그래서 가스 고갈과 RPC 다운을 로그만으로 구분할 수 없었다.
+    //
+    // 마스킹하지 않는다. 로그는 서버 안이고 이 필드의 목적이 원인 추적이다.
+    // 응답 본문 쪽 노출은 체인 오류 오분류를 없애는 S15P21A503-442 가 맡는다.
     if (status >= 500) {
       this.logger.error(
-        { requestId, status, code },
+        { requestId, status, code, details },
         exception instanceof Error ? exception.stack : undefined,
       );
     } else {
