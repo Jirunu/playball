@@ -13,7 +13,7 @@ fi
 # Compose 파일이 external로 선언한 네트워크는 아무 project도 자동 생성하지 않는다.
 export AI_NETWORK_NAME="${AI_NETWORK_NAME:-pred-block-ai-network}"
 export BACKEND_AI_NETWORK_NAME="${BACKEND_AI_NETWORK_NAME:-pred-block-backend-ai-network}"
-export BACKEND_SCRAPER_NETWORK_NAME="${BACKEND_SCRAPER_NETWORK_NAME:-pred-block-backend-scraper-network}"
+export AI_SCRAPER_NETWORK_NAME="${AI_SCRAPER_NETWORK_NAME:-pred-block-ai-scraper-network}"
 
 ensure_network() {
   docker network inspect "$1" >/dev/null 2>&1 && return 0
@@ -22,7 +22,7 @@ ensure_network() {
 
 ensure_network "$AI_NETWORK_NAME"
 ensure_network "$BACKEND_AI_NETWORK_NAME"
-ensure_network "$BACKEND_SCRAPER_NETWORK_NAME"
+ensure_network "$AI_SCRAPER_NETWORK_NAME"
 
 # env 파일이 없으면 compose 오류가 "서비스가 없다"로 오인된다. 먼저 명확히 실패시킨다.
 require_env_file() {
