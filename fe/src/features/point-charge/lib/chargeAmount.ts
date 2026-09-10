@@ -8,9 +8,19 @@ import { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from '@/features/point-charge/mo
  * (`?amount=abc`) 확인 화면도 같은 규칙으로 다시 검증해야 하기 때문이다.
  */
 
-/** 표시용 천 단위 구분. 검증을 통과한 정수 문자열만 들어온다. */
+/**
+ * 표시용 천 단위 구분.
+ *
+ * 검증을 통과한 값과 상수만 들어오는 자리도 있지만 **쿼리 문자열과 서버 값이 그대로 오는
+ * 자리도 있다.** 읽을 수 없으면 **원본을 그대로 보여준다** — 여기서 던지면 충전 화면이 통째로
+ * 폴백으로 바뀐다(`auth/MyProfilePage` 와 같은 판단).
+ */
 export function formatAmount(value: string): string {
-  return BigInt(value).toLocaleString('ko-KR')
+  try {
+    return BigInt(value).toLocaleString('ko-KR')
+  } catch {
+    return value
+  }
 }
 
 export type AmountCheck = { kind: 'VALID'; amount: string } | { kind: 'INVALID'; reason: string }
