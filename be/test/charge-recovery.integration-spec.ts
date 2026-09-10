@@ -13,11 +13,6 @@ import {
   type NormalizedChainEvent,
   type PreviewOdds,
 } from '../src/clients/chain/chain.port';
-import {
-  FINALITY_PORT,
-  type Finality,
-  type FinalityPort,
-} from '../src/clients/chain/finality.port';
 import { envSchema, type Env } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { ChargeRecoveryService } from '../src/modules/point-transactions/charge-recovery.service';
@@ -34,10 +29,10 @@ import { ChargeRecoveryService } from '../src/modules/point-transactions/charge-
  * |---|---|
  * | Soft 회수가 **의존 베팅의 예약을 실제로 푸는가** | `clawbackSoft` 의 LIFO 루프가 DB 를 돈다 |
  * | `reservedSoft = 0` 인 베팅이 **안 걸리는가** | 두 집합의 배타성을 DB 가 판정한다 |
- * | 재조직 되돌림이 잔액 네 칸을 정확히 움직이는가 | `$executeRaw` 는 타입 검사 밖이다 |
- * | 되돌리면 음수가 되는 경우 **아무것도 안 바뀌는가** | 트랜잭션 롤백을 DB 가 한다 |
- * | 재조직 줄이 **확정 대기열을 비우는가** | 좌표 갱신을 DB 가 한다 |
  * | 대사 후보 조건이 실제로 좁히는가 | `reconciledAt < updatedAt` 을 DB 가 비교한다 |
+ *
+ * ⚠️ **재조직 케이스는 여기 없다** — `test/reorg.integration-spec.ts` 로 옮겼다
+ * (S15P21A503-431). 처방은 그대로이고 소유 서비스만 바뀌었다.
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
  *
@@ -57,7 +52,6 @@ const MINUTE = 60_000;
 
 const TX_HASH = `0x${'d'.repeat(64)}`;
 const BLOCK_HASH = `0x${'e'.repeat(64)}`;
-const NEW_BLOCK_HASH = `0x${'f'.repeat(64)}`;
 const BLOCK_NUMBER = 900n;
 
 /** 영수증 더블. 심지 않으면 `null` — 실제 노드에서 가장 흔한 응답이다. */
@@ -129,43 +123,11 @@ class FakeChain implements ChainPort {
   }
 }
 
-/**
- * 확정 판정 더블.
- *
- * ⚠️ **로컬 Hardhat 에는 재조직이 없어 실제로 모사할 수 없다.** 그래서 판정값을 직접
- * 심는다 — 이 스펙이 검증하는 것은 *"`REORGED` 를 받았을 때 무엇을 하는가"* 이고, 그
- * 판정이 실체인에서 정확한지는 S15P21A503-358 · 430 의 몫이다.
- */
-class FakeFinality implements FinalityPort {
-  private readonly verdicts = new Map<string, Finality>();
-
-  setVerdict(blockNumber: bigint, verdict: Finality): void {
-    this.verdicts.set(blockNumber.toString(), verdict);
-  }
-
-  check(_chainId: number, blockNumber: bigint): Promise<Finality> {
-    return Promise.resolve(
-      this.verdicts.get(blockNumber.toString()) ?? 'FINAL',
-    );
-  }
-
-  /**
-   * 심은 블록이 전부 감시 대상이 되게 `0n` 을 돌려준다 (S15P21A503-430).
-   *
-   * 실제 하한 계산(`finalized` 우선 · 확인 수 폴백)은 `rpc-finality.adapter.spec.ts` 가
-   * 본다. 여기서 보는 것은 하한 위의 블록을 받았을 때 복구가 무엇을 하는가다.
-   */
-  getReorgWatchFloor(): Promise<bigint | null> {
-    return Promise.resolve(0n);
-  }
-}
-
 describe('충전 장애 복구 (통합)', () => {
   let service: ChargeRecoveryService;
   let prisma: PrismaService;
   let adminTx: FakeAdminTx;
   let chain: FakeChain;
-  let finality: FakeFinality;
   let userId: bigint;
   /** 베팅 논스를 매번 다르게 만든다. UNIQUE 는 아니지만 겹치면 뜻이 흐려진다 */
   let betSeq = 0;
@@ -175,7 +137,6 @@ describe('충전 장애 복구 (통합)', () => {
   beforeEach(async () => {
     adminTx = new FakeAdminTx();
     chain = new FakeChain();
-    finality = new FakeFinality();
 
     const moduleRef = await Test.createTestingModule({
       imports: [
@@ -189,7 +150,6 @@ describe('충전 장애 복구 (통합)', () => {
         PrismaService,
         { provide: ADMIN_TX_PORT, useValue: adminTx },
         { provide: CHAIN_PORT, useValue: chain },
-        { provide: FINALITY_PORT, useValue: finality },
       ],
     }).compile();
 
@@ -292,26 +252,6 @@ describe('충전 장애 복구 (통합)', () => {
       select: { id: true },
     });
     return row.id;
-  }
-
-  /** 관측 원장 줄을 심는다. 재조직 감지의 후보가 여기서 나온다. */
-  async function putEvent(
-    logIndex: number,
-    blockHash: string,
-    block = BLOCK_NUMBER,
-  ) {
-    await prisma.chainEvent.create({
-      data: {
-        chainId: CHAIN_ID,
-        blockNumber: block,
-        blockHash,
-        txHash: TX_HASH,
-        logIndex,
-        address: `0x${'7c'.repeat(20)}`,
-        eventName: 'Transfer',
-        args: {},
-      },
-    });
   }
 
   /**
@@ -539,135 +479,6 @@ describe('충전 장애 복구 (통합)', () => {
   });
 
   // ─────────────────────────────────────────────────────────
-  describe('재조직 — PAID 줄', () => {
-    it('재채굴된 관측이 있으면 좌표를 다시 짚는다', async () => {
-      const chargeId = await putCharge(0, {
-        logIndex: 3,
-        blockNumber: BLOCK_NUMBER,
-      });
-      // 낡은 관측(재조직된 블록)과 재채굴 관측이 둘 다 있다.
-      await putEvent(3, BLOCK_HASH, BLOCK_NUMBER);
-      await putEvent(11, NEW_BLOCK_HASH, BLOCK_NUMBER + 5n);
-      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
-
-      const result = await service.runOnce();
-
-      const charge = await chargeOf(chargeId);
-      // 원장은 스스로 재채굴을 따라잡지 못한다 — transfer.ts 가 `logIndex: null` 만 붙인다.
-      expect(charge.logIndex).toBe(11);
-      expect(charge.blockNumber).toBe(BLOCK_NUMBER + 5n);
-      expect(charge.status).toBe('PAID');
-      expect(charge.failReason).toMatch(/^REORG_RESTORED: /);
-      expect(result).toMatchObject({ reorgedBlocks: 1, reorgHandled: 1 });
-    });
-
-    // 🔴 358 위험 4-A — 이 줄이 남아 있으면 그 뒤 모든 충전이 확정되지 않는다.
-    it('재채굴 관측이 없으면 좌표를 비워 확정 대기열에서 뺀다', async () => {
-      const chargeId = await putCharge(0, {
-        logIndex: 3,
-        blockNumber: BLOCK_NUMBER,
-      });
-      await putEvent(3, BLOCK_HASH, BLOCK_NUMBER);
-      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
-
-      await service.runOnce();
-
-      const charge = await chargeOf(chargeId);
-      expect(charge.logIndex).toBeNull();
-      expect(charge.blockNumber).toBeNull();
-      // 확정 판정의 후보 조건이 `logIndex: { not: null }` 이라 대기열에서 빠진다.
-      expect(charge.status).toBe('PAID');
-    });
-
-    it('FINAL 인 블록의 줄은 건드리지 않는다', async () => {
-      const chargeId = await putCharge(0, {
-        logIndex: 3,
-        blockNumber: BLOCK_NUMBER,
-      });
-      await putEvent(3, BLOCK_HASH, BLOCK_NUMBER);
-
-      const result = await service.runOnce();
-
-      expect((await chargeOf(chargeId)).logIndex).toBe(3);
-      expect(result.reorgedBlocks).toBe(0);
-    });
-  });
-
-  // ─────────────────────────────────────────────────────────
-  describe('재조직 — COMPLETED 줄', () => {
-    it('확정을 되돌려 Hard 를 Soft 로 낮춘다', async () => {
-      await setBalance({ hard: AMOUNT });
-      const chargeId = await putCharge(0, {
-        status: 'COMPLETED',
-        logIndex: 3,
-        blockNumber: BLOCK_NUMBER,
-        softGranted: 0n,
-      });
-      await putEvent(3, BLOCK_HASH, BLOCK_NUMBER);
-      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
-
-      const result = await service.runOnce();
-
-      const charge = await chargeOf(chargeId);
-      expect(charge.status).toBe('PAID');
-      // 정책 §5-1 ⑤ — hard −= V · soft += V · softGranted 복원
-      expect(charge.softGranted).toBe(AMOUNT);
-      expect(charge.failReason).toMatch(/^REORG_RESTORED: /);
-
-      const user = await userOf();
-      expect(user.hardBalance).toBe(0n);
-      expect(user.softBalance).toBe(AMOUNT);
-      expect(result).toMatchObject({ reorgHandled: 1 });
-    });
-
-    // 🔴 정책 §10-4 의 구멍. 나간 토큰은 코드가 되돌릴 수 없다.
-    it('되돌리면 음수가 되는 경우 아무것도 바꾸지 않는다', async () => {
-      // 그 Hard 를 이미 베팅으로 소비했다 — hardBalance 가 0 이다.
-      await setBalance({ hard: 0n });
-      const chargeId = await putCharge(0, {
-        status: 'COMPLETED',
-        logIndex: 3,
-        blockNumber: BLOCK_NUMBER,
-      });
-      await putEvent(3, BLOCK_HASH, BLOCK_NUMBER);
-      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
-
-      const result = await service.runOnce();
-
-      const charge = await chargeOf(chargeId);
-      // 상태 전이도 함께 롤백돼야 한다 — `PAID` 로만 낮추고 잔액을 두면
-      // Soft 도 Hard 도 아닌 금액이 생긴다.
-      expect(charge.status).toBe('COMPLETED');
-      expect(charge.failReason).toMatch(/^REORG_UNRECOVERABLE: /);
-
-      const user = await userOf();
-      expect(user.hardBalance).toBe(0n);
-      expect(user.softBalance).toBe(0n);
-      expect(result).toMatchObject({ reorgHandled: 0, alerts: 2 });
-    });
-
-    it('되돌림 뒤 예약이 잔액을 넘어도 베팅을 죽이지 않는다', async () => {
-      await setBalance({ hard: AMOUNT, hardReserved: AMOUNT });
-      await putCharge(0, {
-        status: 'COMPLETED',
-        logIndex: 3,
-        blockNumber: BLOCK_NUMBER,
-      });
-      const betId = await putBet(0n, AMOUNT);
-      await putEvent(3, BLOCK_HASH, BLOCK_NUMBER);
-      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
-
-      await service.runOnce();
-
-      const user = await userOf();
-      // hardReserved(10000) > hardBalance(0) — 경고만 남기고 예약은 그대로 둔다.
-      expect(user.hardBalance).toBe(0n);
-      expect(user.hardReserved).toBe(AMOUNT);
-      expect((await betOf(betId)).status).toBe('QUEUED');
-    });
-  });
-
-  // ─────────────────────────────────────────────────────────
   describe('대사 — 정지 상태에서만 묻는다', () => {
     it('미확정 충전이 있으면 체인에 묻지 않는다', async () => {
       await setBalance({ soft: AMOUNT });
@@ -735,8 +546,6 @@ describe('충전 장애 복구 (통합)', () => {
         logIndex: 3,
         blockNumber: BLOCK_NUMBER,
       });
-      await putEvent(3, BLOCK_HASH, BLOCK_NUMBER);
-      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
 
       await service.runOnce();
 

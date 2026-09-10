@@ -10,7 +10,6 @@ import type {
   NormalizedChainEvent,
   PreviewOdds,
 } from '../../clients/chain/chain.port';
-import type { Finality, FinalityPort } from '../../clients/chain/finality.port';
 import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ChargeRecoveryService } from './charge-recovery.service';
@@ -22,6 +21,9 @@ import { ChargeRecoveryService } from './charge-recovery.service';
  *
  * 티켓의 완료 기준이 *"다섯을 구분한다"* 이므로, 같은 모양의 원장 줄에 서로 다른 체인
  * 응답을 주고 **각각 다른 일이 일어나는지**를 본다. 특히 두 가지를 반복해서 단정한다.
+ *
+ * ⚠️ 다섯 중 **재조직(⑤)은 여기 없다** — `src/reorg/reorg.service.spec.ts` 가 본다
+ * (S15P21A503-431). 블록 사건이라 충전만의 것이 아니어서 감지·처방을 함께 옮겼다.
  *
  * 1. 🔴 **영수증 `null` 에서 Soft 를 걷지 않는다** — 걷으면 늦게 채굴된 민팅이 잔액 없이
  *    확정된다. S15P21A503-336 §2 가 경고한 경로이고, 이 스펙이 그 가드다
@@ -41,7 +43,6 @@ const BLOCK_HASH = `0x${'b'.repeat(64)}`;
 type Step =
   | { step: 'getMintReceipt'; txHash: string }
   | { step: 'balanceOf'; account: string }
-  | { step: 'finality'; blockNumber: bigint }
   | { step: 'ptUpdate'; id: bigint; data: Record<string, unknown> }
   | { step: 'ptUpdateMany'; where: Record<string, unknown> }
   | { step: 'executeRaw' }
@@ -109,8 +110,8 @@ class FakeChain implements ChainPort {
   }
 
   /**
-   * 이 스펙은 부르지 않는다 — 재조직 감시 하한이 `FinalityPort` 로 옮겨 갔다
-   * (S15P21A503-430). `ChainPort` 를 만족시키기 위해 남긴다.
+   * 이 스펙은 부르지 않는다 — 재조직 감지 자체가 `src/reorg/` 로 옮겨 갔다
+   * (S15P21A503-431). `ChainPort` 를 만족시키기 위해 남긴다.
    *
    * @returns 고정된 최신 블록 번호
    */
@@ -135,40 +136,6 @@ class FakeChain implements ChainPort {
 
   previewOdds(): Promise<PreviewOdds> {
     return Promise.resolve({ available: false, netPool: 0n, optionPool: 0n });
-  }
-}
-
-/** 확정 판정 포트의 테스트 더블. 기본은 정상(FINAL)이다. */
-class FakeFinality implements FinalityPort {
-  private readonly verdicts = new Map<string, Finality>();
-
-  /**
-   * 재조직 감시 하한 (S15P21A503-430).
-   *
-   * 500 은 옛 `REORG_WATCH_BLOCKS` 기본값에서 이 스펙이 쓰던 최신 1000 을 뺀 값이다 —
-   * 하한 계산이 서비스에서 어댑터로 옮겨 갔을 뿐이라 기존 기대값을 그대로 유지한다.
-   */
-  private watchFloor: bigint | null = 500n;
-
-  constructor(private readonly steps: Step[]) {}
-
-  setVerdict(blockNumber: bigint, verdict: Finality): void {
-    this.verdicts.set(blockNumber.toString(), verdict);
-  }
-
-  setReorgWatchFloor(floor: bigint | null): void {
-    this.watchFloor = floor;
-  }
-
-  check(_chainId: number, blockNumber: bigint): Promise<Finality> {
-    this.steps.push({ step: 'finality', blockNumber });
-    return Promise.resolve(
-      this.verdicts.get(blockNumber.toString()) ?? 'FINAL',
-    );
-  }
-
-  getReorgWatchFloor(): Promise<bigint | null> {
-    return Promise.resolve(this.watchFloor);
   }
 }
 
@@ -198,12 +165,10 @@ interface Mocks {
   service: ChargeRecoveryService;
   adminTx: FakeAdminTx;
   chain: FakeChain;
-  finality: FakeFinality;
   steps: Step[];
   ptFindMany: jest.Mock;
   ptFindFirst: jest.Mock;
   ptUpdateMany: jest.Mock;
-  chainEventFindMany: jest.Mock;
   queryRaw: jest.Mock;
   userFindUnique: jest.Mock;
 }
@@ -223,7 +188,6 @@ function createService(maxAttempts = 3): Mocks {
       return Promise.resolve({ id: args.where.id, userId: 7n });
     },
   );
-  const chainEventFindMany = jest.fn().mockResolvedValue([]);
   const queryRaw = jest.fn().mockResolvedValue([]);
   const executeRaw = jest.fn(() => {
     steps.push({ step: 'executeRaw' });
@@ -238,7 +202,6 @@ function createService(maxAttempts = 3): Mocks {
       update: ptUpdate,
       updateMany: ptUpdateMany,
     },
-    chainEvent: { findMany: chainEventFindMany, findFirst: jest.fn() },
     user: {
       findUnique: userFindUnique,
       // `clawbackSoft` 가 회수 뒤 초과분을 확인할 때 읽는다.
@@ -255,7 +218,6 @@ function createService(maxAttempts = 3): Mocks {
 
   const adminTx = new FakeAdminTx(steps);
   const chain = new FakeChain(steps);
-  const finality = new FakeFinality(steps);
 
   const config = {
     get: (key: string) => {
@@ -268,21 +230,13 @@ function createService(maxAttempts = 3): Mocks {
   } as unknown as ConfigService<Env, true>;
 
   return {
-    service: new ChargeRecoveryService(
-      prisma,
-      adminTx,
-      chain,
-      finality,
-      config,
-    ),
+    service: new ChargeRecoveryService(prisma, adminTx, chain, config),
     adminTx,
     chain,
-    finality,
     steps,
     ptFindMany,
     ptFindFirst,
     ptUpdateMany,
-    chainEventFindMany,
     queryRaw,
     userFindUnique,
   };
@@ -488,90 +442,6 @@ describe('ChargeRecoveryService — 대사 신호', () => {
   });
 });
 
-describe('ChargeRecoveryService — 재조직은 블록 단위로 판정한다', () => {
-  it('같은 블록의 여러 줄에 판정을 한 번만 부른다', async () => {
-    const { service, steps, chainEventFindMany } = createService();
-    chainEventFindMany.mockResolvedValue([
-      { blockNumber: 900n, blockHash: BLOCK_HASH },
-    ]);
-
-    await service.runOnce();
-
-    // 🔴 줄 단위로 물으면 같은 질문을 N번 한다. 재조직은 블록 사건이다.
-    expect(steps.filter((s) => s.step === 'finality')).toHaveLength(1);
-  });
-
-  it('블록마다 중복 없이 뽑는다', async () => {
-    const { service, chainEventFindMany } = createService();
-
-    await service.runOnce();
-
-    const calls = chainEventFindMany.mock.calls as [
-      { distinct: string[]; where: { blockNumber: { gt: bigint } } },
-    ][];
-    const args = calls[0]?.[0];
-    expect(args.distinct).toEqual(['blockNumber']);
-    // 감시 하한은 FinalityPort 가 준다 (S15P21A503-430).
-    expect(args.where.blockNumber.gt).toBe(500n);
-  });
-
-  it('감시 하한이 0 이면 관측 블록 전부를 본다', async () => {
-    const { service, finality, chainEventFindMany } = createService();
-    finality.setReorgWatchFloor(0n);
-
-    await service.runOnce();
-
-    const calls = chainEventFindMany.mock.calls as [
-      { where: { blockNumber: { gt: bigint } } },
-    ][];
-    const args = calls[0]?.[0];
-    expect(args.where.blockNumber.gt).toBe(0n);
-  });
-
-  /**
-   * 🔴 하한을 모르는 것과 *"전부 감시 대상"* 은 다르다. `0n` 으로 대신하면 노드가 죽어 있는
-   * 동안 확정된 줄 전부를 매 틱 판정하려 들고, 그 판정은 어차피 전부 `UNKNOWN` 이다.
-   */
-  it('감시 하한을 얻지 못하면 아무것도 조회하지 않는다', async () => {
-    const { service, finality, chainEventFindMany } = createService();
-    finality.setReorgWatchFloor(null);
-
-    const result = await service.runOnce();
-
-    expect(chainEventFindMany).not.toHaveBeenCalled();
-    expect(result.reorgedBlocks).toBe(0);
-  });
-
-  it('FINAL 인 블록은 아무것도 하지 않는다', async () => {
-    const { service, chainEventFindMany, ptFindMany } = createService();
-    chainEventFindMany.mockResolvedValue([
-      { blockNumber: 900n, blockHash: BLOCK_HASH },
-    ]);
-
-    const result = await service.runOnce();
-
-    expect(result.reorgedBlocks).toBe(0);
-    // 영향받은 줄을 찾는 조회 자체가 없다.
-    const affectedQuery = (
-      ptFindMany.mock.calls as [{ where: Record<string, unknown> }][]
-    ).find((c) => c[0].where.blockNumber !== undefined);
-    expect(affectedQuery).toBeUndefined();
-  });
-
-  it('UNKNOWN 은 재조직으로 치지 않는다', async () => {
-    const { service, finality, chainEventFindMany } = createService();
-    chainEventFindMany.mockResolvedValue([
-      { blockNumber: 900n, blockHash: BLOCK_HASH },
-    ]);
-    finality.setVerdict(900n, 'UNKNOWN');
-
-    const result = await service.runOnce();
-
-    // 모르는 상태에서 되돌리면 정상 확정을 깨뜨린다.
-    expect(result.reorgedBlocks).toBe(0);
-  });
-});
-
 describe('ChargeRecoveryService — 대사는 정지 상태에서만 한다', () => {
   it('후보 질의가 예약 두 칸이 0 인 사용자만 고른다', async () => {
     const { service, queryRaw } = createService();
@@ -651,13 +521,9 @@ describe('ChargeRecoveryService — 대사는 정지 상태에서만 한다', ()
 describe('ChargeRecoveryService — 복구는 체인에 아무것도 보내지 않는다', () => {
   // 🔴 완료 기준 "중복 민팅 방지". 전송 워커와 후보를 다투지 않는다는 증거다.
   it('모든 경로에서 signMint · broadcast 가 0회다', async () => {
-    const { service, adminTx, steps, ptFindMany, chainEventFindMany } =
-      createService();
+    const { service, adminTx, steps, ptFindMany } = createService();
     onlyStranded(ptFindMany, [stranded(1n), stranded(2n, 9)]);
     adminTx.setReceipt(TX_HASH, okReceipt());
-    chainEventFindMany.mockResolvedValue([
-      { blockNumber: 900n, blockHash: BLOCK_HASH },
-    ]);
 
     await service.runOnce();
 
@@ -665,7 +531,7 @@ describe('ChargeRecoveryService — 복구는 체인에 아무것도 보내지 �
     expect(steps.some((s) => s.step === 'broadcast')).toBe(false);
   });
 
-  it('후보가 없으면 체인을 한 번만 부른다 — 최신 블록 조회뿐', async () => {
+  it('후보가 없으면 체인을 한 번도 부르지 않는다', async () => {
     const { service, steps } = createService();
 
     const result = await service.runOnce();
@@ -677,8 +543,6 @@ describe('ChargeRecoveryService — 복구는 체인에 아무것도 보내지 �
       unconfirmed: 0,
       failed: 0,
       delayed: 0,
-      reorgedBlocks: 0,
-      reorgHandled: 0,
       reconciled: 0,
       alerts: 0,
     });

@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AdminTxModule } from '../../clients/chain/admin-tx.module';
 import { ChainModule } from '../../clients/chain/chain.module';
-import { FinalityModule } from '../../clients/chain/finality.module';
 import { RelayerTxModule } from '../../clients/chain/relayer-tx.module';
 import { PrismaModule } from '../../common/prisma/prisma.module';
 import { ChargeMintScheduler } from './charge-mint.scheduler';
@@ -43,9 +42,9 @@ import { WithdrawalsService } from './withdrawals.service';
  * 전송용이고, 논스 조회는 가스가 들지 않는 `view` 호출이다. **충전 복구의 원장·체인 대사도
  * 같은 포트로 `balanceOf` 를 읽는다** (S15P21A503-359).
  *
- * `FinalityModule` 은 **충전 복구가 재조직을 감지하려고** 쓴다 (S15P21A503-359). 확정
- * 판정(S15P21A503-358)이 쓰는 포트와 같은 것인데, 판정은 같아도 **처방이 갈린다** —
- * 확정은 그쪽만 하고 회수·되돌림은 이쪽만 한다.
+ * `FinalityModule` 은 **더 이상 import 하지 않는다** (S15P21A503-431). 359 가 재조직을
+ * 감지하려고 썼는데 그 감지가 `src/reorg/` 로 옮겨 갔다 — 재조직은 블록 사건이라 충전만의
+ * 것이 아니었다. 남은 충전 복구(낙오 줄 판별 · 원장·체인 대사)는 확정 판정을 쓰지 않는다.
  *
  * HTTP 경로 외에 스케줄러 셋이 이 모듈에 함께 산다 — {@link ChargeMintScheduler}(전송) ·
  * {@link ChargeRecoveryScheduler}(복구) · {@link WithdrawalRecoveryScheduler}(인출 복구).
@@ -57,13 +56,7 @@ import { WithdrawalsService } from './withdrawals.service';
  * (`charge-recovery.scheduler.ts` 머리말).
  */
 @Module({
-  imports: [
-    PrismaModule,
-    AdminTxModule,
-    RelayerTxModule,
-    ChainModule,
-    FinalityModule,
-  ],
+  imports: [PrismaModule, AdminTxModule, RelayerTxModule, ChainModule],
   // 컨트롤러가 넷이고 도메인은 하나다. 경로 접두사로 나뉜다 —
   // `/point-transactions/charges` · `/point-transactions/withdrawals` ·
   // `/users/{userId}/withdrawals` · `/users/{userId}/point-transactions`.
