@@ -21,6 +21,7 @@ import { RaffleEventsModule } from './modules/raffle-events/raffle-events.module
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { UsersModule } from './modules/users/users.module';
 import { RelayerModule } from './relayer/relayer.module';
+import { ReorgModule } from './reorg/reorg.module';
 
 @Module({
   imports: [
@@ -33,6 +34,7 @@ import { RelayerModule } from './relayer/relayer.module';
     RaffleEventsModule,
     IndexerModule,
     RelayerModule,
+    ReorgModule,
     PrismaModule,
     ConfigModule.forRoot({
       isGlobal: true,

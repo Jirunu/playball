@@ -1,0 +1,509 @@
+import type { ConfigService } from '@nestjs/config';
+import type { Finality, FinalityPort } from '../clients/chain/finality.port';
+import type { Env } from '../common/config/env.schema';
+import { PrismaService } from '../common/prisma/prisma.service';
+import { REORG_REASON } from './reorg-reason';
+import { ReorgService } from './reorg.service';
+
+/**
+ * 재조직 감지·처방 서비스 (S15P21A503-431).
+ *
+ * ## 이 스펙이 지키는 것
+ *
+ * 티켓의 완료 기준이 *"뒤집힌 블록 하나를 감지하면 그 블록의 모든 도메인 영향을 한 번에
+ * 집어낸다"* 이므로 셋을 단정한다.
+ *
+ * 1. 🔴 **블록 단위로 판정한다** — 한 블록에 무엇이 몇 건 들었든 `check()` 는 1회다.
+ *    359 에서 옮겨 온 스펙이고, 이관으로 동작이 바뀌지 않았다는 증거이기도 하다
+ * 2. 🔴 **충전만 자동 처방을 갖는다** — 나머지 도메인은 잔액·상태를 **한 칸도** 안 건드린다.
+ *    이것이 계획서 §1-3·§3-4 의 코드 표현이다
+ * 3. 🔴 **모르는 상태에서 되돌리지 않는다** — `UNKNOWN`·`FINAL` 은 재조직이 아니다
+ *
+ * 충전 처방의 세부(좌표 재연결 · 음수 가드)는 359 에서 그대로 옮겨 왔다.
+ */
+
+const CHAIN_ID = 31337;
+const BLOCK_HASH = `0x${'b'.repeat(64)}`;
+const TX_HASH = `0x${'a'.repeat(64)}`;
+
+/** 목이 관찰한 한 걸음. */
+type Step =
+  | { step: 'finality'; blockNumber: bigint }
+  | { step: 'ptUpdate'; id: bigint; data: Record<string, unknown> }
+  | { step: 'ptUpdateMany'; where: Record<string, unknown> }
+  | {
+      step: 'betUpdateMany';
+      where: Record<string, unknown>;
+      data: Record<string, unknown>;
+    }
+  | { step: 'executeRaw' };
+
+/** 확정 판정 포트의 테스트 더블. 기본은 정상(FINAL)이다. */
+class FakeFinality implements FinalityPort {
+  private readonly verdicts = new Map<string, Finality>();
+  private watchFloor: bigint | null = 500n;
+
+  constructor(private readonly steps: Step[]) {}
+
+  setVerdict(blockNumber: bigint, verdict: Finality): void {
+    this.verdicts.set(blockNumber.toString(), verdict);
+  }
+
+  setReorgWatchFloor(floor: bigint | null): void {
+    this.watchFloor = floor;
+  }
+
+  check(_chainId: number, blockNumber: bigint): Promise<Finality> {
+    this.steps.push({ step: 'finality', blockNumber });
+    return Promise.resolve(
+      this.verdicts.get(blockNumber.toString()) ?? 'FINAL',
+    );
+  }
+
+  getReorgWatchFloor(): Promise<bigint | null> {
+    return Promise.resolve(this.watchFloor);
+  }
+}
+
+interface Mocks {
+  service: ReorgService;
+  finality: FakeFinality;
+  steps: Step[];
+  chainEventFindMany: jest.Mock;
+  chainEventFindFirst: jest.Mock;
+  ptFindMany: jest.Mock;
+  ptFindUnique: jest.Mock;
+  ptUpdateMany: jest.Mock;
+  betFindUnique: jest.Mock;
+  betFindMany: jest.Mock;
+  betUpdateMany: jest.Mock;
+  userFindUnique: jest.Mock;
+  /** 잔액을 바꾸는 **유일한** 통로. 불리지 않았으면 잔액이 불변이라는 뜻이다. */
+  executeRaw: jest.Mock;
+}
+
+function createService(): Mocks {
+  const steps: Step[] = [];
+
+  const chainEventFindMany = jest.fn().mockResolvedValue([]);
+  const chainEventFindFirst = jest.fn().mockResolvedValue(null);
+  const ptFindMany = jest.fn().mockResolvedValue([]);
+  const ptFindUnique = jest.fn().mockResolvedValue(null);
+  const ptUpdate = jest.fn(
+    (args: { where: { id: bigint }; data: Record<string, unknown> }) => {
+      steps.push({ step: 'ptUpdate', id: args.where.id, data: args.data });
+      return Promise.resolve({ id: args.where.id });
+    },
+  );
+  const ptUpdateMany = jest.fn((args: { where: Record<string, unknown> }) => {
+    steps.push({ step: 'ptUpdateMany', where: args.where });
+    return Promise.resolve({ count: 1 });
+  });
+  const betFindUnique = jest.fn().mockResolvedValue(null);
+  const betFindMany = jest.fn().mockResolvedValue([]);
+  const betUpdateMany = jest.fn(
+    (args: {
+      where: Record<string, unknown>;
+      data: Record<string, unknown>;
+    }) => {
+      steps.push({
+        step: 'betUpdateMany',
+        where: args.where,
+        data: args.data,
+      });
+      return Promise.resolve({ count: 1 });
+    },
+  );
+  const userFindUnique = jest.fn().mockResolvedValue(null);
+  const executeRaw = jest.fn(() => {
+    steps.push({ step: 'executeRaw' });
+    return Promise.resolve(1);
+  });
+
+  const prisma = {
+    chainEvent: {
+      findMany: chainEventFindMany,
+      findFirst: chainEventFindFirst,
+    },
+    pointTransaction: {
+      findMany: ptFindMany,
+      findUnique: ptFindUnique,
+      update: ptUpdate,
+      updateMany: ptUpdateMany,
+    },
+    bet: {
+      findUnique: betFindUnique,
+      findMany: betFindMany,
+      updateMany: betUpdateMany,
+    },
+    user: { findUnique: userFindUnique },
+    $executeRaw: executeRaw,
+    // 실제 트랜잭션 경계는 실 DB 스펙이 본다. 여기서는 같은 클라이언트로 콜백을 실행한다.
+    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
+  } as unknown as PrismaService;
+
+  const finality = new FakeFinality(steps);
+
+  const config = {
+    get: (key: string) => (key === 'CHAIN_ID' ? CHAIN_ID : undefined),
+  } as unknown as ConfigService<Env, true>;
+
+  return {
+    service: new ReorgService(prisma, finality, config),
+    finality,
+    steps,
+    chainEventFindMany,
+    chainEventFindFirst,
+    ptFindMany,
+    ptFindUnique,
+    ptUpdateMany,
+    betFindUnique,
+    betFindMany,
+    betUpdateMany,
+    userFindUnique,
+    executeRaw,
+  };
+}
+
+/**
+ * 관측 블록 목록과 그 블록의 이벤트 목록을 한 목에서 나눠 준다.
+ *
+ * 서비스가 `chainEvent.findMany` 를 두 번 다르게 부른다 — 감지는 `distinct` 로 블록만,
+ * 분기는 한 블록의 이벤트 전부를. `distinct` 유무로 가른다.
+ */
+function stubChainEvents(
+  chainEventFindMany: jest.Mock,
+  blocks: { blockNumber: bigint; blockHash: string }[],
+  events: { eventName: string; txHash: string; logIndex: number }[],
+): void {
+  chainEventFindMany.mockImplementation((args: { distinct?: unknown }) =>
+    Promise.resolve(args.distinct === undefined ? events : blocks),
+  );
+}
+
+/** `bets` 에 실제로 쓴 사유 문자열을 꺼낸다. */
+function betReasonOf(steps: Step[]): string {
+  const marked = steps.find((s) => s.step === 'betUpdateMany');
+  return marked?.step === 'betUpdateMany' &&
+    typeof marked.data.failReason === 'string'
+    ? marked.data.failReason
+    : '';
+}
+
+/** 뒤집힌 블록 하나를 세팅한다. */
+function reorgedBlock(
+  mocks: Mocks,
+  events: { eventName: string; txHash: string; logIndex: number }[] = [],
+  blockNumber = 900n,
+): void {
+  mocks.finality.setVerdict(blockNumber, 'REORGED');
+  stubChainEvents(
+    mocks.chainEventFindMany,
+    [{ blockNumber, blockHash: BLOCK_HASH }],
+    events,
+  );
+}
+
+describe('ReorgService — 블록 단위로 판정한다', () => {
+  it('한 블록에 이벤트가 여럿이어도 판정을 한 번만 부른다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks, [
+      { eventName: 'BetPlaced', txHash: TX_HASH, logIndex: 0 },
+      { eventName: 'Claimed', txHash: TX_HASH, logIndex: 1 },
+      { eventName: 'EventSettled', txHash: TX_HASH, logIndex: 2 },
+    ]);
+
+    await mocks.service.runOnce();
+
+    // 🔴 줄 단위로 물으면 같은 질문을 N번 한다. 재조직은 블록 사건이다.
+    expect(mocks.steps.filter((s) => s.step === 'finality')).toHaveLength(1);
+  });
+
+  it('블록마다 중복 없이 뽑는다', async () => {
+    const { service, chainEventFindMany } = createService();
+
+    await service.runOnce();
+
+    expect(chainEventFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ distinct: ['blockNumber'] }),
+    );
+  });
+
+  it('감시 하한 위의 블록만 본다', async () => {
+    const { service, finality, chainEventFindMany } = createService();
+    finality.setReorgWatchFloor(700n);
+
+    await service.runOnce();
+
+    expect(chainEventFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { chainId: CHAIN_ID, blockNumber: { gt: 700n } },
+      }),
+    );
+  });
+
+  it('감시 하한을 얻지 못하면 아무것도 조회하지 않는다', async () => {
+    const { service, finality, chainEventFindMany } = createService();
+    finality.setReorgWatchFloor(null);
+
+    const result = await service.runOnce();
+
+    // 🔴 `0n`(전부 감시) 으로 대신하면 판정 불가한 블록을 매 틱 전부 훑는다.
+    expect(chainEventFindMany).not.toHaveBeenCalled();
+    expect(result.reorgedBlocks).toBe(0);
+  });
+
+  it('FINAL 인 블록은 아무것도 하지 않는다', async () => {
+    const mocks = createService();
+    stubChainEvents(
+      mocks.chainEventFindMany,
+      [{ blockNumber: 900n, blockHash: BLOCK_HASH }],
+      [],
+    );
+
+    const result = await mocks.service.runOnce();
+
+    expect(result.reorgedBlocks).toBe(0);
+    expect(mocks.ptFindMany).not.toHaveBeenCalled();
+  });
+
+  it('UNKNOWN 은 재조직으로 치지 않는다', async () => {
+    const mocks = createService();
+    mocks.finality.setVerdict(900n, 'UNKNOWN');
+    stubChainEvents(
+      mocks.chainEventFindMany,
+      [{ blockNumber: 900n, blockHash: BLOCK_HASH }],
+      [],
+    );
+
+    const result = await mocks.service.runOnce();
+
+    // 모르는 상태에서 되돌리면 정상 확정을 깨뜨린다.
+    expect(result.reorgedBlocks).toBe(0);
+    expect(mocks.ptFindMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReorgService — 충전은 359 처방 그대로다', () => {
+  it('미확정 줄은 재채굴된 좌표로 다시 짚는다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks);
+    mocks.ptFindMany.mockResolvedValue([
+      {
+        id: 1n,
+        userId: 7n,
+        amount: 10_000n,
+        status: 'PAID',
+        txHash: TX_HASH,
+        logIndex: 3,
+      },
+    ]);
+    mocks.chainEventFindFirst.mockResolvedValue({
+      blockNumber: 950n,
+      logIndex: 5,
+    });
+
+    const result = await mocks.service.runOnce();
+
+    const update = mocks.steps.find((s) => s.step === 'ptUpdate');
+    expect(update?.step === 'ptUpdate' && update.data).toMatchObject({
+      blockNumber: 950n,
+      logIndex: 5,
+    });
+    expect(result.chargeHandled).toBe(1);
+  });
+
+  it('재채굴 관측이 없으면 좌표를 비운다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks);
+    mocks.ptFindMany.mockResolvedValue([
+      {
+        id: 1n,
+        userId: 7n,
+        amount: 10_000n,
+        status: 'PAID',
+        txHash: TX_HASH,
+        logIndex: 3,
+      },
+    ]);
+
+    await mocks.service.runOnce();
+
+    const update = mocks.steps.find((s) => s.step === 'ptUpdate');
+    expect(update?.step === 'ptUpdate' && update.data).toMatchObject({
+      blockNumber: null,
+      logIndex: null,
+    });
+  });
+
+  it('확정 줄은 COMPLETED → PAID 로 되돌린다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks);
+    mocks.ptFindMany.mockResolvedValue([
+      {
+        id: 1n,
+        userId: 7n,
+        amount: 10_000n,
+        status: 'COMPLETED',
+        txHash: TX_HASH,
+        logIndex: 3,
+      },
+    ]);
+
+    const result = await mocks.service.runOnce();
+
+    // 조건부 전이가 중복 되돌림을 막는다.
+    const transition = mocks.steps.find((s) => s.step === 'ptUpdateMany');
+    expect(transition?.step === 'ptUpdateMany' && transition.where).toEqual({
+      id: 1n,
+      status: 'COMPLETED',
+    });
+    expect(result.chargeHandled).toBe(1);
+  });
+
+  it('🔴 되돌리면 잔액이 음수가 되면 되돌리지 않고 사람을 부른다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks);
+    mocks.ptFindMany.mockResolvedValue([
+      {
+        id: 1n,
+        userId: 7n,
+        amount: 10_000n,
+        status: 'COMPLETED',
+        txHash: TX_HASH,
+        logIndex: 3,
+      },
+    ]);
+    // `revertToSoft` 는 `hardBalance >= amount` 를 WHERE 에 걸고, 0행이면 음수가 된다는
+    // 뜻이라 false 를 돌려준다. 그 조건부 UPDATE 를 0행으로 만든다.
+    mocks.executeRaw.mockImplementation(() => {
+      mocks.steps.push({ step: 'executeRaw' });
+      return Promise.resolve(0);
+    });
+
+    const result = await mocks.service.runOnce();
+
+    const reason = mocks.steps.find(
+      (s) => s.step === 'ptUpdate' && typeof s.data.failReason === 'string',
+    );
+    expect(
+      reason?.step === 'ptUpdate' && String(reason.data.failReason),
+    ).toContain(REORG_REASON.UNRECOVERABLE);
+    // 되돌리지 못했으므로 처리 건수에 세지 않는다.
+    expect(result.chargeHandled).toBe(0);
+    expect(result.alerts).toBeGreaterThan(1);
+  });
+});
+
+describe('ReorgService — 나머지 도메인은 잔액을 건드리지 않는다', () => {
+  /** 잔액을 바꾸는 유일한 통로는 `$executeRaw` 다. 그것이 안 불리면 잔액은 불변이다. */
+  const touchedBalance = (steps: Step[]): boolean =>
+    steps.some((s) => s.step === 'executeRaw');
+
+  it('베팅 확정이 뒤집히면 표식만 남기고 상태·잔액을 안 바꾼다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks, [
+      { eventName: 'BetPlaced', txHash: TX_HASH, logIndex: 0 },
+    ]);
+    mocks.betFindUnique.mockResolvedValue({ id: 42n });
+
+    const result = await mocks.service.runOnce();
+
+    const marked = mocks.steps.find((s) => s.step === 'betUpdateMany');
+    expect(marked?.step === 'betUpdateMany' && marked.where).toEqual({
+      id: { in: [42n] },
+    });
+    // 🔴 `QUEUED` 로 되돌리면 릴레이어가 같은 논스를 재전송한다 (계획서 §3-4).
+    expect(betReasonOf(mocks.steps)).toContain(REORG_REASON.MANUAL_REVIEW);
+    expect(touchedBalance(mocks.steps)).toBe(false);
+    expect(result.flagged).toBe(1);
+  });
+
+  it('수령이 뒤집히면 claimTxHash 로 찾아 표식만 남긴다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks, [
+      { eventName: 'Claimed', txHash: TX_HASH, logIndex: 0 },
+    ]);
+    mocks.betFindMany.mockResolvedValue([{ id: 7n }]);
+
+    const result = await mocks.service.runOnce();
+
+    // 수령은 블록 좌표를 안 남긴다 — `claimTxHash` 가 유일한 열쇠다.
+    expect(mocks.betFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { claimTxHash: TX_HASH } }),
+    );
+    expect(touchedBalance(mocks.steps)).toBe(false);
+    expect(result.flagged).toBe(1);
+  });
+
+  it('인출 소각이 뒤집히면 원장 줄에 표식만 남긴다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks, [
+      { eventName: 'Withdrawn', txHash: TX_HASH, logIndex: 0 },
+    ]);
+    mocks.ptFindUnique.mockResolvedValue({ id: 11n });
+
+    const result = await mocks.service.runOnce();
+
+    const marked = mocks.steps.find((s) => s.step === 'ptUpdateMany');
+    expect(marked?.step === 'ptUpdateMany' && marked.where).toEqual({
+      id: { in: [11n] },
+    });
+    expect(touchedBalance(mocks.steps)).toBe(false);
+    expect(result.flagged).toBe(1);
+  });
+
+  it('정산은 사유 칸이 없어 경보만 낸다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks, [
+      { eventName: 'EventSettled', txHash: TX_HASH, logIndex: 0 },
+    ]);
+
+    const result = await mocks.service.runOnce();
+
+    expect(mocks.betUpdateMany).not.toHaveBeenCalled();
+    expect(mocks.ptUpdateMany).not.toHaveBeenCalled();
+    expect(touchedBalance(mocks.steps)).toBe(false);
+    // 블록 자체의 경보 + 정산 경보.
+    expect(result.alerts).toBe(2);
+    expect(result.flagged).toBe(0);
+  });
+
+  it('🔴 미매핑 이벤트도 조용히 흘리지 않는다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks, [
+      { eventName: 'SomethingNew', txHash: TX_HASH, logIndex: 0 },
+    ]);
+
+    const result = await mocks.service.runOnce();
+
+    // 핸들러를 추가하고 분기를 빠뜨리면 여기서 경보가 난다.
+    expect(result.alerts).toBe(2);
+  });
+
+  it('Transfer 는 충전 처방이 집으므로 두 번 세지 않는다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks, [
+      { eventName: 'Transfer', txHash: TX_HASH, logIndex: 0 },
+    ]);
+
+    const result = await mocks.service.runOnce();
+
+    // 충전 후보가 없으므로 블록 경보 하나뿐이다.
+    expect(result.alerts).toBe(1);
+    expect(result.flagged).toBe(0);
+  });
+
+  it('반영한 줄이 DB 에 없으면 경보를 내지 않는다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks, [
+      { eventName: 'BetPlaced', txHash: TX_HASH, logIndex: 0 },
+    ]);
+
+    const result = await mocks.service.runOnce();
+
+    // 인덱서가 그 이벤트를 아직 안 읽었다 — 되돌릴 것이 없다.
+    expect(result.flagged).toBe(0);
+    expect(result.alerts).toBe(1);
+  });
+});
