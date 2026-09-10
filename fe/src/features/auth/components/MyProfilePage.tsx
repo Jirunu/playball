@@ -11,11 +11,22 @@ import type { MyProfile } from '@/features/auth/model/types'
 import { WalletHistory } from '@/features/point-charge'
 
 /*
+  두 지갑 카드는 **같은 위계를 쓴다** (S15P21A503-394). 제목(`text-h4`) → 주소 펼치기(`mt-2`)
+  → 본문(`mt-5`) → 별표 각주(`mt-3`) → 액션 버튼. 두 카드가 나란히 서므로 같은 층의 글자
+  크기·굵기·간격이 어긋나면 같은 층으로 읽히지 않는다. **한쪽을 고치면 다른 쪽도 고친다.**
+
+  `@container` 는 주소 패널이 **화면 폭이 아니라 카드 폭**으로 펼치는 방향을 정하게 한다
+  (`WalletAddressReveal`).
+
   `min-w-0` 이 필요하다. 그리드·플렉스 항목의 기본 `min-width: auto` 는 **내용의 최소 폭까지
   칸을 늘린다** — 지갑 주소 한 줄(약 390px)이 들어오면서 375px 화면에서 카드가 443px 로
-  불어나 페이지를 가로로 밀어냈다 (S15P21A503-394).
+  불어나 페이지를 가로로 밀어냈다.
+
+  `flex flex-col` 은 두 카드가 그리드에서 같은 높이로 늘어난 뒤 **액션을 바닥에 붙일 수
+  있게** 한다.
 */
-const CARD = 'min-w-0 rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+const CARD =
+  '@container flex min-w-0 flex-col rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
 const ROLE_LABELS: Record<string, string> = {
   USER: '일반 회원',

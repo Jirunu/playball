@@ -2,15 +2,26 @@ import WalletBindingStatus from '@/features/auth/components/WalletBindingStatus'
 import { useWalletBinding } from '@/features/auth/hooks/useWalletBinding'
 
 /*
+  두 지갑 카드는 **같은 위계를 쓴다** (S15P21A503-394). 제목(`text-h4`) → 주소 펼치기(`mt-2`)
+  → 본문(`mt-5`) → 별표 각주(`mt-3`) → 액션 버튼. 두 카드가 나란히 서므로 같은 층의 글자
+  크기·굵기·간격이 어긋나면 같은 층으로 읽히지 않는다. **한쪽을 고치면 다른 쪽도 고친다.**
+
+  `@container` 는 주소 패널이 **화면 폭이 아니라 카드 폭**으로 펼치는 방향을 정하게 한다
+  (`WalletAddressReveal`).
+
   `min-w-0` 이 필요하다. 그리드·플렉스 항목의 기본 `min-width: auto` 는 **내용의 최소 폭까지
   칸을 늘린다** — 지갑 주소 한 줄(약 390px)이 들어오면서 375px 화면에서 카드가 443px 로
-  불어나 페이지를 가로로 밀어냈다 (S15P21A503-394).
-*/
-const CARD = 'flex min-w-0 flex-col rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+  불어나 페이지를 가로로 밀어냈다.
 
-/** 불일치일 때. 면 전체가 문제를 말한다. */
+  `flex flex-col` 은 두 카드가 그리드에서 같은 높이로 늘어난 뒤 **액션을 바닥에 붙일 수
+  있게** 한다.
+*/
+const CARD =
+  '@container flex min-w-0 flex-col rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+
+/** 불일치일 때. 면 전체가 문제를 말한다. 나머지는 `CARD` 와 같아야 한다. */
 const CARD_ALERT =
-  'flex min-w-0 flex-col rounded-lg border border-failed bg-failed-bg p-6 shadow-raised'
+  '@container flex min-w-0 flex-col rounded-lg border border-failed bg-failed-bg p-6 shadow-raised'
 
 /**
  * 버튼 자리 — 카드 왼쪽 아래.
@@ -20,8 +31,13 @@ const CARD_ALERT =
  */
 const OPEN_SLOT = 'mt-auto pt-4'
 
+/*
+  크기를 포인트 카드의 `충전하기`·`인출하기` 와 맞춘다 (S15P21A503-394). 같은 층의 액션인데
+  한쪽만 `text-body-sm px-3 py-2` 라 작아 보였다 — 두 카드가 나란히 서면 그 차이가 위계
+  차이로 읽힌다.
+*/
 const OPEN_BUTTON =
-  'rounded-md border px-3 py-2 text-body-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
+  'rounded-md border px-4 py-3 font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 
 /** 문제가 없을 때 — 브랜드 조합(navy 면 + lime 글자, 대비 10.53). */
 const OPEN_DEFAULT = `${OPEN_BUTTON} border-navy bg-navy text-lime hover:bg-navy-d1`
@@ -114,6 +130,13 @@ export default function ConnectedWalletCard({
   */
   const openWallet = binding?.kind === 'DISCONNECTED' ? connect : switchAccount
 
+  /*
+    일치 상태에서는 `WalletBindingStatus` 가 주소만 그리고 본문 문구가 없다. 그때 각주가
+    카드의 본문 층이 되므로 `mt-5` 로 올려 **옆 카드의 잔액 목록과 같은 줄에서 시작**하게
+    한다 (S15P21A503-394). 문구가 있는 상태에서는 그 문구가 본문이고 각주는 각주라 `mt-3` 다.
+  */
+  const notesGap = binding !== null && binding.kind === 'MATCHED' ? 'mt-5' : 'mt-3'
+
   return (
     <div className={isMismatched ? CARD_ALERT : CARD}>
       <h2 className="flex items-center gap-2 text-h4">
@@ -132,7 +155,7 @@ export default function ConnectedWalletCard({
         어디까지가 이 화면 이야기이고 어디부터가 늘 참인 제약인지 구분되지 않는다.
       */}
       {isMismatched ? null : (
-        <div className="mt-3 space-y-1 text-body-sm text-n-400">
+        <div className={`${notesGap} space-y-1 text-body-sm text-n-400`}>
           <p className="flex gap-1">
             <span aria-hidden="true">*</span>
             <span className="break-words">{note}</span>
