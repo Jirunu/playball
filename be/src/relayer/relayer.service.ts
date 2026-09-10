@@ -55,6 +55,24 @@ const UNBIND_ON: ReadonlySet<RelayerTxFailure> = new Set([
 ]);
 
 /**
+ * 한 틱에 만료 판정할 최대 건수 (S15P21A503-449).
+ *
+ * ## 이 값을 정하는 것은 DB 가 아니라 **RPC 왕복**이다
+ *
+ * 451 이후 후보 한 건마다 `isNonceUsed` 네트워크 왕복이 든다(Amoy 실측 100–300ms).
+ * 그동안 `isProcessing = true` 라 마감 플러시·편성·복구가 전부 멈추므로,
+ * **상한 × 왕복 시간 = 틱이 다른 일을 못 하는 시간**이다.
+ *
+ *   20 × 300ms ≈ 6초  (`RELAYER_POLL_MS` 는 3초, `CLOSE_MARGIN_SECONDS` 는 로컬 15 / Amoy 45)
+ *
+ * 남는 건은 다음 틱이 가져간다 — 이미 `deadline` 이 지난 건이라 늦어져도 잘못되지 않는다.
+ *
+ * `RELAYER_BATCH_SIZE` 를 쓰지 않는다. 그 값은 **한 트랜잭션에 몇 건을 싣는가**이고
+ * 여기는 **한 틱에 몇 건을 조회하는가**다 — 함께 움직여야 할 이유가 없다.
+ */
+const EXPIRE_SCAN_LIMIT = 20;
+
+/**
  * 릴레이어 1회 틱 처리 결과 통계.
  */
 export interface ProcessBatchResult {
@@ -374,6 +392,13 @@ export class RelayerService {
    * ⚠️ `'pending'` 도 확정은 아니다. 공개 RPC 로드밸런싱 때문에 그 tx 를 못 본 노드에
    * 걸리면 여전히 `false` 다 (`chain.port.ts` 의 `NonceBlockTag` 주석). 창이 좁아질 뿐이다.
    *
+   * ## 한 틱에 보는 건수에 상한이 있다 (S15P21A503-449)
+   *
+   * 위 논스 조회 때문에 이 루프의 비용은 **건수 × RPC 왕복**이고, 도는 동안
+   * `isProcessing` 이 잡혀 나머지 네 단계가 멈춘다. 그래서 {@link EXPIRE_SCAN_LIMIT}
+   * 만큼만 가져오고 **오래된 것부터** 본다. 남는 건은 다음 틱이 가져간다 — 이미
+   * `deadline` 이 지난 건이라 늦어져도 잘못되지 않는다.
+   *
    * @param now 기준 시각
    * @returns 만료 거절된 건수와, 논스가 이미 체인에 있어 보류한 건수
    */
@@ -385,13 +410,34 @@ export class RelayerService {
       now.getTime() + this.expiryMarginSeconds * 1000,
     );
 
-    // ⚠️ `select` 를 붙이게 되면 `walletAddress` 와 `nonce` 를 반드시 남겨야 한다
-    // (S15P21A503-449 예정). 아래 논스 조회가 그 둘을 쓴다.
     const staleBets = await this.prisma.bet.findMany({
       where: {
         status: 'QUEUED',
         batchId: null,
         deadline: { lte: expiryThreshold },
+      },
+      // 가장 오래 기다린 것부터 (S15P21A503-449).
+      //
+      // `take` 만 붙이고 정렬을 비우면 **어느 20건인지가 정해지지 않는다.** 감사가
+      // `recoverStaleSubmittedBatches` 의 `take: 20` 을 정렬 부재를 이유로 결함(RLY-01)
+      // 으로 잡았다 — 같은 실수를 새로 만들지 않는다.
+      //
+      // ⚠️ 451 의 **보류** 건(논스가 체인에 있어 만료를 미룬 건)은 `QUEUED` 로 남아
+      // 매 틱 후보에 다시 걸리고, 가장 오래됐으므로 이 정렬에서 앞줄을 차지한다.
+      // 보류가 상한을 넘으면 그 뒤가 만료되지 않는다. 인덱서가 멈춰 있어야 생기는
+      // 상황이고, 구조적 해소는 S15P21A503-450 회수기의 몫이다.
+      orderBy: { deadline: 'asc' },
+      take: EXPIRE_SCAN_LIMIT,
+      // 루프가 실제로 쓰는 다섯 칸만 가져온다 (감사 DB-03).
+      // 특히 `signature`(TEXT)를 빼는 것이 목적이다 — 대기열이 쌓였을 때
+      // 조건에 맞는 **모든 행의 모든 컬럼**을 메모리에 올리던 것이 문제였다.
+      select: {
+        id: true,
+        userId: true,
+        amount: true,
+        // 🔴 논스 조회(S15P21A503-451)가 쓴다. 빼면 만료 판정이 체인에 못 묻는다.
+        walletAddress: true,
+        nonce: true,
       },
     });
 
@@ -433,6 +479,17 @@ export class RelayerService {
             id: bet.id,
             status: 'QUEUED',
             batchId: null,
+            // 🔴 후보 선정 때와 **같은 조건을 다시 본다** (S15P21A503-449).
+            //
+            // 재활용(S15P21A503-315)이 같은 행 id 를 `QUEUED` 로 되살리면서
+            // `deadline` 을 먼 미래로 덮는다(`bets.service.ts` 의 `updateManyAndReturn`).
+            // 이 가드가 없으면 위 세 조건이 그대로 다시 맞아 **갓 접수된 베팅을
+            // `DEADLINE_EXPIRED` 로 죽인다** — 사용자는 201 을 받은 직후 베팅이
+            // 사라진 것을 본다 (감사 RLY-20 · BAL-04 · BET-04).
+            //
+            // 선정 때와 **같은 `expiryThreshold` 변수**를 쓴다. 여기서 시각을 다시
+            // 읽으면 루프가 길 때 임계가 뒤로 밀려 판정이 흔들린다.
+            deadline: { lte: expiryThreshold },
           },
           data: {
             status: 'REJECTED',
