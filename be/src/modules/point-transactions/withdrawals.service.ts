@@ -422,10 +422,18 @@ export class WithdrawalsService {
 
       // 건별로 감싼다. 한 건의 체인 오류가 나머지 후보를 막지 않게 한다.
       try {
+        // 🔴 `'pending'` 이다 (S15P21A503-443). `latest` 로 물으면 **멤풀에 떠 있는
+        // 소각을 "안 갔다" 로 답하고**, 아래에서 차감을 되돌려 버린다 — 그 트랜잭션이
+        // 뒤늦게 착지하면 원장과 체인이 어긋난다(감사 WD-03).
+        //
+        // ⚠️ `pending` 도 확정은 아니다. 공개 RPC 로드밸런싱 때문에 그 tx 를 못 본 노드에
+        // 걸리면 여전히 `false` 다. 창이 좁아질 뿐이고, 남은 창은 인덱서가 닫는다 —
+        // 소각 로그가 오면 그 줄은 어차피 `COMPLETED` 로 간다.
         const used = await this.chain.isNonceUsed(
           this.marketAddress,
           row.user.walletAddress,
           row.nonce,
+          'pending',
         );
 
         if (used) {

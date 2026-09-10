@@ -3,22 +3,13 @@ import { Link, useParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { raffleDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
 import { BANNER, CARD, READ_WIDTH, SECONDARY_ACTION } from '@/features/raffle-events/lib/styles'
 import type { MyRaffleResult, RaffleResult } from '@/features/raffle-events/model/types'
 
 import RaffleStatusChip from './RaffleStatusChip'
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
-}
 
 type LoadState =
   | { kind: 'loading' }
@@ -265,7 +256,7 @@ function AuditLog({ result }: { result: RaffleResult }) {
       <dl className={`${READ_WIDTH} mt-4 space-y-3 text-body-sm text-n-400`}>
         <div>
           <dt className="font-medium text-n-500">추첨 시각</dt>
-          <dd className="mt-1">{formatDate(result.drawnAt)}</dd>
+          <dd className="mt-1">{formatDateTime(result.drawnAt)}</dd>
         </div>
         <div>
           <dt className="font-medium text-n-500">추첨 시드</dt>

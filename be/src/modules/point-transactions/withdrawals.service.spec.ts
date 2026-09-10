@@ -14,6 +14,7 @@ import type { SentTx } from '../../clients/chain/admin-tx.port';
 import type {
   ChainPort,
   NormalizedChainEvent,
+  NonceBlockTag,
   PreviewOdds,
 } from '../../clients/chain/chain.port';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
@@ -139,20 +140,40 @@ class FakeRelayer implements RelayerTxPort {
  */
 class FakeChain implements ChainPort {
   private used = new Set<string>();
+  /**
+   * 멤풀에만 있는 논스 (S15P21A503-443).
+   *
+   * `pending` 으로 물으면 `true`, `latest` 로 물으면 `false` 다 — 실제 노드에서
+   * 브로드캐스트됐지만 아직 채굴되지 않은 상태가 이 모양이다.
+   */
+  private pendingOnly = new Set<string>();
   /** 조회 자체가 실패하는 상황(체인 장애) */
   failing = false;
+  /** 마지막 조회가 어느 시점으로 물었는가. 복구가 `pending` 을 넘기는지 본다. */
+  lastBlockTag: NonceBlockTag | null = null;
 
   markUsed(account: string, nonce: string): void {
     this.used.add(`${account.toLowerCase()}:${nonce}`);
+  }
+
+  /** 브로드캐스트만 되고 채굴되지 않은 상태로 둔다. */
+  markPendingOnly(account: string, nonce: string): void {
+    this.pendingOnly.add(`${account.toLowerCase()}:${nonce}`);
   }
 
   isNonceUsed(
     _marketAddress: string,
     account: string,
     nonce: string,
+    blockTag: NonceBlockTag,
   ): Promise<boolean> {
+    this.lastBlockTag = blockTag;
     if (this.failing) return Promise.reject(new Error('RPC 끊김'));
-    return Promise.resolve(this.used.has(`${account.toLowerCase()}:${nonce}`));
+
+    const key = `${account.toLowerCase()}:${nonce}`;
+    if (this.used.has(key)) return Promise.resolve(true);
+
+    return Promise.resolve(blockTag === 'pending' && this.pendingOnly.has(key));
   }
 
   getLatestBlockNumber(): Promise<bigint> {
@@ -682,6 +703,38 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         where: { id: WITHDRAWAL_ID },
         data: { reservedHard: 0n },
       });
+    });
+
+    it('🔴 멤풀에만 있는 소각은 되돌리지 않는다 (S15P21A503-443)', async () => {
+      // 이 티켓의 핵심이다.
+      //
+      // 브로드캐스트는 됐는데 아직 채굴되지 않은 상태다. `latest` 로 물으면 `false` —
+      // 예전에는 그 답을 믿고 차감을 되돌렸고, 그 tx 가 뒤늦게 착지하면 원장과 체인이
+      // 어긋났다(감사 WD-03). `pending` 으로 물으면 `true` 라 손대지 않는다.
+      const chain = new FakeChain();
+      chain.markPendingOnly(WALLET_ADDRESS, '17320508075688772935');
+      const { prisma, executeRaw, userUpdate, ptUpdate } = makePrisma({
+        stale: [staleRow()],
+      });
+      const service = makeService(prisma, new FakeRelayer(), chain);
+
+      const result = await service.recoverStrandedWithdrawals();
+
+      expect(result).toEqual({ scanned: 1, restored: 0, pendingOnChain: 1 });
+      expect(executeRaw).not.toHaveBeenCalled();
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(ptUpdate).not.toHaveBeenCalled();
+    });
+
+    it('🔴 복구는 pending 시점으로 묻는다', async () => {
+      // 위 케이스가 성립하는 근거다. `latest` 로 물으면 멤풀이 안 보인다.
+      const chain = new FakeChain();
+      const { prisma } = makePrisma({ stale: [staleRow()] });
+      const service = makeService(prisma, new FakeRelayer(), chain);
+
+      await service.recoverStrandedWithdrawals();
+
+      expect(chain.lastBlockTag).toBe('pending');
     });
 
     it('🔴 논스가 이미 쓰였으면 손대지 않는다 — 소각이 성사된 건이다', async () => {

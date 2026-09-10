@@ -1,7 +1,13 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
 import { availableForBet } from '../src/balance/ledger';
+import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import { MockRelayerTxAdapter } from '../src/clients/chain/adapters/mock-relayer-tx.adapter';
+import {
+  CHAIN_PORT,
+  WATCHED_ADDRESSES,
+  type WatchedAddress,
+} from '../src/clients/chain/chain.port';
 import { RELAYER_TX_PORT } from '../src/clients/chain/relayer-tx.port';
 import { PrismaModule } from '../src/common/prisma/prisma.module';
 import { PrismaService } from '../src/common/prisma/prisma.service';
@@ -11,16 +17,26 @@ const TEST_USER_LOGIN = 'relayer-integration-user';
 const TEST_WALLET = '0x1111111111111111111111111111111111111111';
 const TEST_CHAIN_EVENT_ID = '999901';
 
+/** 인덱서가 감시한다고 가정하는 마켓 주소 (S15P21A503-451). */
+const TEST_MARKET = 'mock-market';
+
 describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
   let prisma: PrismaService;
   let relayerService: RelayerService;
   let mockRelayerTx: MockRelayerTxAdapter;
+  let mockChain: MockChainAdapter;
 
   let testUserId: bigint;
   let testEventId: bigint;
 
   beforeAll(async () => {
     mockRelayerTx = new MockRelayerTxAdapter(31337);
+    mockChain = new MockChainAdapter();
+
+    const watched: readonly WatchedAddress[] = [
+      { label: 'market', address: TEST_MARKET },
+      { label: 'token', address: 'mock-token' },
+    ];
 
     const moduleRef = await Test.createTestingModule({
       imports: [
@@ -37,6 +53,15 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         {
           provide: RELAYER_TX_PORT,
           useValue: mockRelayerTx,
+        },
+        // 만료 판정이 논스를 물어볼 곳 (S15P21A503-451). 심지 않으면 전부 "안 갔다".
+        {
+          provide: CHAIN_PORT,
+          useValue: mockChain,
+        },
+        {
+          provide: WATCHED_ADDRESSES,
+          useValue: watched,
         },
       ],
     }).compile();
@@ -111,6 +136,15 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
   });
 
   async function cleanUp() {
+    // 상한 테스트(S15P21A503-449)가 만드는 경기들. 그 테스트가 끝에서 스스로 치우지만,
+    // 도중에 실패하면 남으므로 안전망을 둔다.
+    await prisma.bet.deleteMany({
+      where: { event: { chainEventId: { startsWith: '9449' } } },
+    });
+    await prisma.bettingEvent.deleteMany({
+      where: { chainEventId: { startsWith: '9449' } },
+    });
+
     await prisma.bet.deleteMany({
       where: {
         OR: [
@@ -235,6 +269,171 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
       where: { id: testUserId },
     });
     expect(availableForBet(updatedUser)).toBe(initialBalance);
+  });
+
+  /**
+   * 🔴 RLY-17 — 만료가 예약을 놓는 순간이 이 프로젝트에 남은 유일한 자금 누수 창이었다.
+   *
+   * 같은 조건(만료 임박·미편성)인데 **논스가 이미 체인에 있다**는 것만 다르다. 위 테스트가
+   * 해제를 검증하는 바로 그 자리에서 이 테스트는 **해제되지 않는 것**을 검증한다.
+   * 여기서 놓으면 그 트랜잭션이 deadline 안에 채굴될 때 토큰은 나가는데 `hardBalance` 는
+   * 그대로다 — 사용자가 같은 금액을 한 번 더 쓴다.
+   */
+  it('🔴 논스가 이미 체인에 있으면 만료시키지 않고 예약을 유지한다 (S15P21A503-451)', async () => {
+    const now = new Date('2026-09-03T12:00:00.000Z');
+    const initialBalance = 10000n;
+    const heldNonce = '80451';
+
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: { hardBalance: initialBalance, hardReserved: 1000n },
+    });
+
+    const bet = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'QUEUED',
+        signature: '0xsig-451',
+        nonce: heldNonce,
+        deadline: new Date('2026-09-03T12:00:05.000Z'), // now + 5s — 만료 임박
+        createdAt: new Date('2026-09-03T11:59:50.000Z'),
+        reservedHard: 1000n,
+      },
+    });
+
+    // 유령 tx 가 이미 나갔다. `_tryUseNonce` 가 `_checkBet` 보다 먼저 돌므로
+    // 성사·거절 어느 쪽이든 논스는 소비돼 있다.
+    mockChain.markNonceUsed(TEST_WALLET, heldNonce);
+
+    const res = await relayerService.processBatches(now);
+
+    expect(res.expiredCount).toBe(0);
+    expect(res.pendingOnChainCount).toBe(1);
+
+    // QUEUED 로 남는다 — 인덱서가 BetPlaced / BetRejected 로 끝낸다.
+    const held = await prisma.bet.findUnique({ where: { id: bet.id } });
+    expect(held?.status).toBe('QUEUED');
+    expect(held?.failReason).toBeNull();
+    expect(held?.reservedHard).toBe(1000n);
+
+    // 🔴 예약이 그대로여야 한다. 가용액이 9000 이면 잠금이 유지된 것이다.
+    const user = await prisma.user.findUniqueOrThrow({
+      where: { id: testUserId },
+    });
+    expect(user.hardReserved).toBe(1000n);
+    expect(availableForBet(user)).toBe(initialBalance - 1000n);
+
+    // 재편성도 안 된다 — 같은 논스를 다시 보내면 가스만 태운다.
+    expect(held?.batchId).toBeNull();
+  });
+
+  /**
+   * 🔴 S15P21A503-449 — 만료 조회에 상한이 없으면 틱 하나가 대기열 전부를 끌어온다.
+   *
+   * 451 이 이 루프에 **건당 RPC 왕복**을 넣었으므로 상한이 곧 틱 점유 시간이다.
+   * 상한을 넘긴 잔여 건이 **다음 틱에 처리되는지**가 티켓 완료 기준이다.
+   */
+  it('🔴 만료 후보가 상한을 넘으면 상한만큼만 처리하고 나머지는 다음 틱이 가져간다 (S15P21A503-449)', async () => {
+    const now = new Date('2026-09-03T12:00:00.000Z');
+    const TOTAL = 25;
+    const LIMIT = 20; // relayer.service.ts 의 EXPIRE_SCAN_LIMIT
+
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: { hardBalance: 100000n, hardReserved: 0n },
+    });
+
+    // 🔴 `bets` 에 `@@unique([eventId, walletAddress])` 가 있다 — 한 지갑은 한 경기에
+    // 한 번만 참여한다(컨트랙트의 `ALREADY_PARTICIPATED` 와 같은 규칙). 그래서 후보
+    // 25건을 만들려면 **경기도 25개**여야 한다. 감사가 말한 백로그 상황도 이 모양이다.
+    //
+    // `closesAt` 은 먼 미래로 둔다 — 이 스펙의 다른 테스트가 세는 `closedEventCount`
+    // 에 끼어들지 않게 한다.
+    for (let i = 0; i < TOTAL; i++) {
+      const event = await prisma.bettingEvent.create({
+        data: {
+          chainEventId: `9449${String(i).padStart(2, '0')}`,
+          metadataHash: '0x' + 'ef'.repeat(32),
+          title: `상한 테스트 경기 ${i}`,
+          category: 'KBO',
+          status: 'OPEN',
+          startsAt: new Date('2026-09-10T09:00:00.000Z'),
+          closesAt: new Date('2026-12-31T12:00:00.000Z'),
+          minBet: 100n,
+          maxBet: 10000n,
+          createdBy: testUserId,
+          chainId: 31337,
+          txHash: `0xevent449${String(i).padStart(3, '0')}`,
+          logIndex: 0,
+          blockNumber: 100n,
+        },
+      });
+
+      // deadline 을 1초씩 벌려 심는다 — `orderBy: deadline asc` 가 무엇을 먼저
+      // 집는지 확인할 수 있어야 한다. i=0 이 가장 오래된 건이다.
+      await prisma.bet.create({
+        data: {
+          eventId: event.id,
+          walletAddress: TEST_WALLET,
+          userId: testUserId,
+          optionIndex: 0,
+          amount: 100n,
+          status: 'QUEUED',
+          signature: `0xsig-449-${i}`,
+          nonce: `90${String(i).padStart(3, '0')}`,
+          deadline: new Date(now.getTime() - (TOTAL - i) * 1000), // 전부 이미 지났다
+          createdAt: new Date('2026-09-03T11:00:00.000Z'),
+        },
+      });
+    }
+
+    // 틱 1 — 상한만큼만
+    const first = await relayerService.processBatches(now);
+    expect(first.expiredCount).toBe(LIMIT);
+
+    const remaining = await prisma.bet.findMany({
+      where: { userId: testUserId, status: 'QUEUED' },
+      orderBy: { deadline: 'asc' },
+      select: { deadline: true },
+    });
+    expect(remaining).toHaveLength(TOTAL - LIMIT);
+
+    // 오래된 것부터 처리했다 — 남은 건들은 전부 처리된 것들보다 deadline 이 늦다.
+    const expired = await prisma.bet.findMany({
+      where: { userId: testUserId, status: 'REJECTED' },
+      orderBy: { deadline: 'desc' },
+      select: { deadline: true },
+    });
+    const newestExpired = expired[0]?.deadline.getTime() ?? 0;
+    const oldestRemaining = remaining[0]?.deadline.getTime() ?? 0;
+    expect(oldestRemaining).toBeGreaterThan(newestExpired);
+
+    // 틱 2 — 나머지를 가져간다
+    const second = await relayerService.processBatches(now);
+    expect(second.expiredCount).toBe(TOTAL - LIMIT);
+
+    const stillQueued = await prisma.bet.count({
+      where: { userId: testUserId, status: 'QUEUED' },
+    });
+    expect(stillQueued).toBe(0);
+
+    // 두 틱을 거치고 나면 예약이 전부 풀려 있어야 한다.
+    const user = await prisma.user.findUniqueOrThrow({
+      where: { id: testUserId },
+    });
+    expect(user.hardReserved).toBe(0n);
+
+    // 이 테스트가 만든 경기는 이 테스트가 치운다. `beforeEach` 는 베팅만 지운다.
+    await prisma.bet.deleteMany({
+      where: { event: { chainEventId: { startsWith: '9449' } } },
+    });
+    await prisma.bettingEvent.deleteMany({
+      where: { chainEventId: { startsWith: '9449' } },
+    });
   });
 
   it('건수 조건(2건) 도달 시 즉시 배치를 편성하고 SUBMITTED로 갱신한다', async () => {

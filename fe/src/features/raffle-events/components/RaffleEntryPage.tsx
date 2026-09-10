@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { raffleDetailPath, raffleResultPath, ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, useCurrentUserId } from '@/features/auth'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
@@ -32,21 +33,6 @@ import type { RaffleEvent } from '@/features/raffle-events/model/types'
 
 /** 자주 쓰는 수. 입력창을 채우는 방식이라 값이 두 곳에 담기지 않는다. */
 const PRESETS = [1, 5, 10] as const
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
-/*
-  ⚠️ `RaffleCard` · `RaffleDetailPage` 에 같은 두 함수가 있다. 이 feature 안에서 **세 번째
-  사본**이다. 묶을 만하지만 그 둘은 다른 티켓(-375 · -376)의 파일이라 이 티켓에서 건드리지
-  않는다 — 정리는 별도로 다룬다(결과 문서에 남겼다).
-*/
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
-}
 
 const PRESET_BUTTON =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium tabular-nums outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
@@ -188,7 +174,7 @@ function EntrySection({
 }) {
   const stage = resolveRaffleStage(event, now)
   // 넣을 수 없는 판이면 폼을 아예 그리지 않는다. 채워 넣고 나서 거절당하는 것보다 낫다.
-  const block = describeStageBlock(stage, formatDate(event.opensAt))
+  const block = describeStageBlock(stage, formatDateTime(event.opensAt))
 
   if (block !== null) {
     return (
@@ -528,7 +514,7 @@ async function resolveConflict(eventId: string): Promise<EntryBlock> {
   try {
     const fresh = await raffleEventsAdapter.getOne(eventId)
     const stage = resolveRaffleStage(fresh, Date.now())
-    return describeStageBlock(stage, formatDate(fresh.opensAt)) ?? describeRequestIdConflict()
+    return describeStageBlock(stage, formatDateTime(fresh.opensAt)) ?? describeRequestIdConflict()
   } catch {
     return {
       tone: 'failed',

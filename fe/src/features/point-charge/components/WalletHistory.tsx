@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { POINT_TRANSACTION_STATUSES, type PointTransactionStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { useCurrentUserId } from '@/features/auth'
 import { MileageHistory } from '@/features/mileage'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
@@ -156,18 +157,16 @@ const PAGE_BUTTON_CURRENT = 'border-navy bg-navy text-n-0'
 /**
  * 서버가 준 ISO 문자열을 표시용으로 바꾼다.
  *
- * `Intl` 로만 다룬다 — 날짜 라이브러리를 팀 합의 없이 들이지 않는다. 값이 이상하면 원본을
- * 보여준다. 시각을 못 읽었다고 내역 전체를 죽이는 것보다 낫다.
+ * 타임존은 `app/datetime` 이 정한다 — 거래 시각도 경기 시각과 같은 KST 다. 한 화면 안에서
+ * 두 기준이 섞이면 숫자를 나란히 놓고 비교할 수 없다(S15P21A503-439).
+ *
+ * 값이 이상하면 원본을 보여준다. 시각을 못 읽었다고 내역 전체를 죽이는 것보다 낫다.
+ * 아직 없는 칸(`undefined`)은 오류가 아니라 빈칸이라 `-` 로 구분한다.
  */
 function formatMoment(value: string | undefined): string {
   if (value === undefined) return '-'
 
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return value
-
-  return new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }).format(
-    parsed,
-  )
+  return formatDateTime(value, value)
 }
 
 /**

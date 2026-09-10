@@ -1,5 +1,6 @@
 import { Link } from 'react-router'
 
+import { formatDateTime } from '@/app/datetime'
 import { raffleDetailPath } from '@/app/routePaths'
 import { formatMileage } from '@/features/raffle-events/lib/formatMileage'
 import type { RaffleEvent } from '@/features/raffle-events/model/types'
@@ -8,16 +9,6 @@ import RaffleStatusChip from './RaffleStatusChip'
 
 type RaffleCardProps = {
   event: RaffleEvent
-}
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
 }
 
 /**
@@ -50,7 +41,7 @@ export default function RaffleCard({ event }: RaffleCardProps) {
             <RaffleStatusChip status={event.status} />
             {isBeforeOpen(event) && (
               <span className="text-body-sm font-medium text-n-400">
-                {formatDate(event.opensAt)} 오픈
+                {formatDateTime(event.opensAt)} 오픈
               </span>
             )}
           </div>
@@ -84,7 +75,7 @@ export default function RaffleCard({ event }: RaffleCardProps) {
           )}
           <div>
             <dt className="inline text-n-400">응모 마감 </dt>
-            <dd className="inline font-medium">{formatDate(event.closesAt)}</dd>
+            <dd className="inline font-medium">{formatDateTime(event.closesAt)}</dd>
           </div>
         </dl>
       </article>

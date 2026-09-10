@@ -8,14 +8,15 @@ EC2 Jenkins는 `compose/compose.infra.yml`의 별도 `pred-block-infra` project�
 
 ## Backend–AI–kbo-scraper 내부 통신
 
-운영 컨테이너의 호출 방향은 `backend → ai`와 `backend → kbo-scraper`로 제한합니다.
-AI와 scraper가 서로의 네트워크에 참여하지 않도록 연동망을 두 개로 분리하고, 기존
-AI–chatbot–pgvector 전용 `pred-block-ai-network`는 그대로 유지합니다.
+운영 컨테이너의 호출 방향은 `backend → ai → kbo-scraper` 한 갈래로 제한합니다.
+kbo-scraper를 실제로 호출하는 코드는 AI(`pregame` 라우터)에 있으므로 AI가 scraper 접근
+주체입니다. backend는 scraper에 직접 접근하지 않습니다. 기존 AI–chatbot–pgvector 전용
+`pred-block-ai-network`는 그대로 유지합니다.
 
 ```text
 backend ── pred-block-backend-ai-network ── ai:8000
-   │
-   └── pred-block-backend-scraper-network ── kbo-scraper:8020
+                                             │
+                                             └── pred-block-ai-scraper-network ── kbo-scraper:8020
 ```
 
 `infra/deploy/deploy-compose.sh`가 실행 시 없는 network를 멱등하게 생성하므로 CD를 거치는
@@ -26,8 +27,8 @@ backend ── pred-block-backend-ai-network ── ai:8000
 ```bash
 docker network inspect pred-block-backend-ai-network >/dev/null 2>&1 || \
   docker network create --driver bridge pred-block-backend-ai-network
-docker network inspect pred-block-backend-scraper-network >/dev/null 2>&1 || \
-  docker network create --driver bridge pred-block-backend-scraper-network
+docker network inspect pred-block-ai-scraper-network >/dev/null 2>&1 || \
+  docker network create --driver bridge pred-block-ai-scraper-network
 ```
 
 `/etc/pred-block/dev.env`와 `/etc/pred-block/prod.env`의 BE 설정에는 다음 내부 주소를 넣습니다.
@@ -60,9 +61,12 @@ docker compose --env-file /etc/pred-block/scraper.env \
 ```
 
 `compose.scraper.yml`에는 host `ports` 매핑이 없습니다. 8020은
-`pred-block-backend-scraper-network`에 참여한 backend에서만 `http://kbo-scraper:8020`으로
-접근합니다. AI는 이 네트워크에 참여하지 않습니다. 새 네트워크를 기존 컨테이너에 반영하려면
-scraper 기동 후 backend와 AI Compose 서비스를 한 번 재생성합니다.
+`pred-block-ai-scraper-network`에 참여한 AI에서만 `http://kbo-scraper:8020`으로 접근합니다.
+backend는 이 네트워크에 참여하지 않습니다. AI 컨테이너에는
+`KBO_SCRAPER_BASE_URL=http://kbo-scraper:8020`을 `/etc/pred-block/ai.env`로 주입해야 합니다 —
+AI 코드의 기본값은 `http://localhost:8020`이라 컨테이너에서는 동작하지 않습니다.
+새 네트워크를 기존 컨테이너에 반영하려면 scraper 기동 후 AI와 backend Compose 서비스를
+한 번 재생성합니다.
 
 ## EC2 AI 전용 pgvector
 

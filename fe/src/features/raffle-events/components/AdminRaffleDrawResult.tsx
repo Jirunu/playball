@@ -1,18 +1,9 @@
 import { Link } from 'react-router'
 
+import { formatDateTime } from '@/app/datetime'
 import { raffleResultPath } from '@/app/routePaths'
 import { BANNER, CARD, READ_WIDTH, SECONDARY_ACTION } from '@/features/raffle-events/lib/styles'
 import type { RaffleDrawResult } from '@/features/raffle-events/model/types'
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
-}
 
 /**
  * 추첨 실행 결과 (S15P21A503-383).
@@ -43,7 +34,7 @@ export default function AdminRaffleDrawResult({
 
       {/* 되돌릴 수 없다는 사실을 결과 화면에서도 한 번 더 말한다. */}
       <p className={`${BANNER.neutral} mt-4`}>
-        {formatDate(result.drawnAt)}에 추첨이 확정되었습니다. 다시 돌릴 수 없습니다.
+        {formatDateTime(result.drawnAt)}에 추첨이 확정되었습니다. 다시 돌릴 수 없습니다.
       </p>
 
       <dl className={`${CARD} mt-4 grid grid-cols-2 gap-4`}>
@@ -107,7 +98,7 @@ export default function AdminRaffleDrawResult({
         <dl className="mt-4 space-y-3 text-body-sm text-n-400">
           <div>
             <dt className="font-medium text-n-500">추첨 시각</dt>
-            <dd className="mt-1">{formatDate(result.drawnAt)}</dd>
+            <dd className="mt-1">{formatDateTime(result.drawnAt)}</dd>
           </div>
           <div>
             <dt className="font-medium text-n-500">추첨 시드</dt>

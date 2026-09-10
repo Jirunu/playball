@@ -10,6 +10,12 @@ import { releaseReservation } from '../balance/ledger';
 import type { Env } from '../common/config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
 import {
+  CHAIN_PORT,
+  WATCHED_ADDRESSES,
+  type ChainPort,
+  type WatchedAddress,
+} from '../clients/chain/chain.port';
+import {
   RELAYER_TX_PORT,
   RelayerTxError,
   type PlaceBetParam,
@@ -49,10 +55,35 @@ const UNBIND_ON: ReadonlySet<RelayerTxFailure> = new Set([
 ]);
 
 /**
+ * 한 틱에 만료 판정할 최대 건수 (S15P21A503-449).
+ *
+ * ## 이 값을 정하는 것은 DB 가 아니라 **RPC 왕복**이다
+ *
+ * 451 이후 후보 한 건마다 `isNonceUsed` 네트워크 왕복이 든다(Amoy 실측 100–300ms).
+ * 그동안 `isProcessing = true` 라 마감 플러시·편성·복구가 전부 멈추므로,
+ * **상한 × 왕복 시간 = 틱이 다른 일을 못 하는 시간**이다.
+ *
+ *   20 × 300ms ≈ 6초  (`RELAYER_POLL_MS` 는 3초, `CLOSE_MARGIN_SECONDS` 는 로컬 15 / Amoy 45)
+ *
+ * 남는 건은 다음 틱이 가져간다 — 이미 `deadline` 이 지난 건이라 늦어져도 잘못되지 않는다.
+ *
+ * `RELAYER_BATCH_SIZE` 를 쓰지 않는다. 그 값은 **한 트랜잭션에 몇 건을 싣는가**이고
+ * 여기는 **한 틱에 몇 건을 조회하는가**다 — 함께 움직여야 할 이유가 없다.
+ */
+const EXPIRE_SCAN_LIMIT = 20;
+
+/**
  * 릴레이어 1회 틱 처리 결과 통계.
  */
 export interface ProcessBatchResult {
   expiredCount: number;
+  /**
+   * 논스가 이미 체인에 있어 **만료를 보류한** 건수 (S15P21A503-451).
+   *
+   * 인출 복구의 `WithdrawalRecoveryResult.pendingOnChain` 과 같은 뜻이다 —
+   * *"우리가 손댈 일이 아니라 인덱서가 끝낼 일"* 로 넘긴 건수.
+   */
+  pendingOnChainCount: number;
   closedEventCount: number;
   forcedBatchCount: number;
   forcedItemCount: number;
@@ -77,9 +108,14 @@ export class RelayerService {
   private readonly closeMarginSeconds: number;
   private readonly chainId: number;
 
+  /** 논스를 물어볼 마켓 주소. mock 모드에서는 자리표시자다 (S15P21A503-451). */
+  private readonly marketAddress: string;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(RELAYER_TX_PORT) private readonly relayerTx: RelayerTxPort,
+    @Inject(CHAIN_PORT) private readonly chain: ChainPort,
+    @Inject(WATCHED_ADDRESSES) watched: readonly WatchedAddress[],
     private readonly config: ConfigService<Env, true>,
   ) {
     this.batchSize = this.config.get('RELAYER_BATCH_SIZE', { infer: true });
@@ -92,6 +128,16 @@ export class RelayerService {
       infer: true,
     });
     this.chainId = this.config.get('CHAIN_ID', { infer: true });
+
+    // 조회용 주소는 설정에서 새로 읽지 않는다 — `bets.service.ts` 와 같은 출처다
+    // (S15P21A503-317 과 같은 판단). 여기서 묻는 질문이 *"인덱서가 볼 로그가
+    // 생겼는가"* 이므로, **인덱서가 감시하지 않는 컨트랙트에 물으면 안 된다.**
+    // 갈라지면 영원히 오지 않을 로그를 기다리며 베팅을 붙잡아 두게 된다.
+    const market = watched.find((address) => address.label === 'market');
+    if (market === undefined) {
+      throw new Error('감시 주소 목록에 market 이 없습니다');
+    }
+    this.marketAddress = market.address;
   }
 
   /**
@@ -109,6 +155,7 @@ export class RelayerService {
     if (this.isProcessing) {
       return {
         expiredCount: 0,
+        pendingOnChainCount: 0,
         closedEventCount: 0,
         forcedBatchCount: 0,
         forcedItemCount: 0,
@@ -122,9 +169,9 @@ export class RelayerService {
 
     this.isProcessing = true;
     try {
-      const expiredCount = await this.expireStaleBets(now);
+      const expiryResult = await this.expireStaleBets(now);
       const closedEventCount = await this.closeExpiredEvents(now);
-      const drainResult = await this.drainClosedEventsBatches();
+      const drainResult = await this.drainClosedEventsBatches(now);
       const recoveredSubmittedCount =
         await this.recoverStaleSubmittedBatches(now);
 
@@ -139,7 +186,8 @@ export class RelayerService {
       }
 
       return {
-        expiredCount,
+        expiredCount: expiryResult.expiredCount,
+        pendingOnChainCount: expiryResult.pendingOnChainCount,
         closedEventCount,
         forcedBatchCount: drainResult.forcedBatchCount,
         forcedItemCount: drainResult.forcedItemCount,
@@ -322,12 +370,42 @@ export class RelayerService {
   }
 
   /**
-   * 만료 임박(deadline <= now + margin) 대기 건을 거절(REJECTED)하고 선반영 차감 잔액을 복구한다.
+   * 만료 임박(deadline <= now + margin) 대기 건을 거절(REJECTED)하고 예약을 해제한다.
+   *
+   * ## 🔴 놓기 전에 체인에 묻는다 (S15P21A503-451, 감사 RLY-17)
+   *
+   * 예약을 놓는 순간 **되돌릴 수 없다.** 전송된 적 없는 건이라면 옳지만, 응답이 유실됐거나
+   * 오래 미채굴이라 `batchId` 가 풀린 건은 **그 트랜잭션이 아직 멤풀에 살아 있을 수 있다.**
+   * 그것이 `deadline` **이전에** 채굴되면 토큰은 실제로 나가는데, 인덱서가 받은 `BetPlaced`
+   * 는 이미 `REJECTED` 인 행을 만나 `consumeReservation` 없이 버려진다
+   * (`indexer/handlers/bet.ts:134-140`) — 체인 `balanceOf` 는 줄고 `hardBalance` 는 그대로다.
+   * **불변식 I7 이 깨지고 사용자가 같은 금액을 한 번 더 쓴다.**
+   *
+   * 그래서 **조금이라도 모르면 놓지 않는다.** 컨트랙트의 `_tryUseNonce`(`sol:737`)가
+   * `_checkBet` 보다 **먼저** 돌아 성사·거절 어느 쪽이든 논스가 소비되므로,
+   * `isNonceUsed === true` 는 *"이 서명이 체인에 닿았다"* 로 읽으면 된다. 그 뒤는
+   * `BetPlaced` 든 `BetRejected` 든 **인덱서가 끝낸다.**
+   *
+   * 반대 방향 오판은 자가 치유된다 — 보류된 건은 `QUEUED` 로 남아 매 틱 후보에 다시
+   * 들어오고, 유령이 멤풀에서 드롭되면 그때 `false` 가 나와 정상 만료된다.
+   *
+   * ⚠️ `'pending'` 도 확정은 아니다. 공개 RPC 로드밸런싱 때문에 그 tx 를 못 본 노드에
+   * 걸리면 여전히 `false` 다 (`chain.port.ts` 의 `NonceBlockTag` 주석). 창이 좁아질 뿐이다.
+   *
+   * ## 한 틱에 보는 건수에 상한이 있다 (S15P21A503-449)
+   *
+   * 위 논스 조회 때문에 이 루프의 비용은 **건수 × RPC 왕복**이고, 도는 동안
+   * `isProcessing` 이 잡혀 나머지 네 단계가 멈춘다. 그래서 {@link EXPIRE_SCAN_LIMIT}
+   * 만큼만 가져오고 **오래된 것부터** 본다. 남는 건은 다음 틱이 가져간다 — 이미
+   * `deadline` 이 지난 건이라 늦어져도 잘못되지 않는다.
    *
    * @param now 기준 시각
-   * @returns 만료 거절된 베팅 건수
+   * @returns 만료 거절된 건수와, 논스가 이미 체인에 있어 보류한 건수
    */
-  private async expireStaleBets(now: Date): Promise<number> {
+  private async expireStaleBets(now: Date): Promise<{
+    expiredCount: number;
+    pendingOnChainCount: number;
+  }> {
     const expiryThreshold = new Date(
       now.getTime() + this.expiryMarginSeconds * 1000,
     );
@@ -338,18 +416,80 @@ export class RelayerService {
         batchId: null,
         deadline: { lte: expiryThreshold },
       },
+      // 가장 오래 기다린 것부터 (S15P21A503-449).
+      //
+      // `take` 만 붙이고 정렬을 비우면 **어느 20건인지가 정해지지 않는다.** 감사가
+      // `recoverStaleSubmittedBatches` 의 `take: 20` 을 정렬 부재를 이유로 결함(RLY-01)
+      // 으로 잡았다 — 같은 실수를 새로 만들지 않는다.
+      //
+      // ⚠️ 451 의 **보류** 건(논스가 체인에 있어 만료를 미룬 건)은 `QUEUED` 로 남아
+      // 매 틱 후보에 다시 걸리고, 가장 오래됐으므로 이 정렬에서 앞줄을 차지한다.
+      // 보류가 상한을 넘으면 그 뒤가 만료되지 않는다. 인덱서가 멈춰 있어야 생기는
+      // 상황이고, 구조적 해소는 S15P21A503-450 회수기의 몫이다.
+      orderBy: { deadline: 'asc' },
+      take: EXPIRE_SCAN_LIMIT,
+      // 루프가 실제로 쓰는 다섯 칸만 가져온다 (감사 DB-03).
+      // 특히 `signature`(TEXT)를 빼는 것이 목적이다 — 대기열이 쌓였을 때
+      // 조건에 맞는 **모든 행의 모든 컬럼**을 메모리에 올리던 것이 문제였다.
+      select: {
+        id: true,
+        userId: true,
+        amount: true,
+        // 🔴 논스 조회(S15P21A503-451)가 쓴다. 빼면 만료 판정이 체인에 못 묻는다.
+        walletAddress: true,
+        nonce: true,
+      },
     });
 
-    if (staleBets.length === 0) return 0;
+    if (staleBets.length === 0) {
+      return { expiredCount: 0, pendingOnChainCount: 0 };
+    }
 
     let expiredCount = 0;
+    const heldIds: bigint[] = [];
+
     for (const bet of staleBets) {
+      // 트랜잭션 **바깥**에서 묻는다. RPC 왕복 동안 DB 트랜잭션을 붙잡고 있으면 안 된다.
+      let reachedChain: boolean;
+      try {
+        reachedChain = await this.chain.isNonceUsed(
+          this.marketAddress,
+          bet.walletAddress,
+          bet.nonce,
+          'pending',
+        );
+      } catch (error: unknown) {
+        // 건별로 감싼다 — 한 건의 체인 오류가 나머지 후보를 막지 않게 한다.
+        // 판별 실패는 체인 사정이므로 아무것도 바꾸지 않고 다음 틱에 다시 본다.
+        // **판별하지 못한 건을 만료시키면 안 된다** (인출 복구와 같은 판단).
+        this.logger.error(
+          `만료 논스 조회 실패 — betId=${bet.id} nonce=${bet.nonce} ${String(error)}`,
+        );
+        continue;
+      }
+
+      if (reachedChain) {
+        heldIds.push(bet.id);
+        continue;
+      }
+
       await this.prisma.$transaction(async (tx) => {
         const res = await tx.bet.updateMany({
           where: {
             id: bet.id,
             status: 'QUEUED',
             batchId: null,
+            // 🔴 후보 선정 때와 **같은 조건을 다시 본다** (S15P21A503-449).
+            //
+            // 재활용(S15P21A503-315)이 같은 행 id 를 `QUEUED` 로 되살리면서
+            // `deadline` 을 먼 미래로 덮는다(`bets.service.ts` 의 `updateManyAndReturn`).
+            // 이 가드가 없으면 위 세 조건이 그대로 다시 맞아 **갓 접수된 베팅을
+            // `DEADLINE_EXPIRED` 로 죽인다** — 사용자는 201 을 받은 직후 베팅이
+            // 사라진 것을 본다 (감사 RLY-20 · BAL-04 · BET-04).
+            //
+            // 선정 때와 **같은 `expiryThreshold` 변수**를 쓴다. 여기서 시각을 다시
+            // 읽으면 루프가 길 때 임계가 뒤로 밀려 판정이 흔들린다.
+            deadline: { lte: expiryThreshold },
           },
           data: {
             status: 'REJECTED',
@@ -372,7 +512,16 @@ export class RelayerService {
       });
     }
 
-    return expiredCount;
+    if (heldIds.length > 0) {
+      // 틱당 한 줄이다. 건별로 남기면 보류가 이어지는 동안 폴링 주기마다 같은
+      // 경고가 반복된다 — 그 자체가 또 하나의 로그 홍수다.
+      this.logger.warn(
+        `논스가 이미 체인에 있어 만료를 보류함 — count=${heldIds.length} ` +
+          `betIds=[${heldIds.join(',')}] (인덱서 확정 대기)`,
+      );
+    }
+
+    return { expiredCount, pendingOnChainCount: heldIds.length };
   }
 
   /**
@@ -425,13 +574,18 @@ export class RelayerService {
   /**
    * 마감된 이벤트(CLOSED)에 속한 대기 베팅을 조건(건수/시간) 무시하고 0건이 될 때까지 즉시 연속 제출한다 (Drain).
    *
+   * @param now 기준 시각. 만료 임박 건 제외에 쓴다 (S15P21A503-451)
    * @returns 강제 배치 제출 결과 통계
    */
-  private async drainClosedEventsBatches(): Promise<{
+  private async drainClosedEventsBatches(now: Date): Promise<{
     forcedBatchCount: number;
     forcedItemCount: number;
     failedBatchId: bigint | null;
   }> {
+    const expiryThreshold = new Date(
+      now.getTime() + this.expiryMarginSeconds * 1000,
+    );
+
     let forcedBatchCount = 0;
     let forcedItemCount = 0;
     let failedBatchId: bigint | null = null;
@@ -449,6 +603,16 @@ export class RelayerService {
           // 대기열 조회와 같은 이유로 제외한다. 마감된 경기라도 체인에 없는 포인트로는
           // 전송할 수 없다 — 이 건은 만료 판정(`expireStaleBets`)이 거두어 간다.
           reservedSoft: 0,
+          // 🔴 만료 임박 건은 싣지 않는다 (S15P21A503-451).
+          //
+          // 451 이전에는 이 조건이 필요 없었다 — `expireStaleBets` 가 틱 1번으로 돌며
+          // 만료 임박 건을 전부 `REJECTED` 로 치웠으므로, 여기까지 내려올 수가 없었다.
+          // **암묵적 불변식이었다.**
+          //
+          // 이제는 *"논스가 이미 체인에 있어 보류된 건"* 이 `QUEUED` + `batchId: null` 로
+          // 남는다. 명시하지 않으면 **같은 서명·같은 논스를 다시 보낸다** — 논스가 이미
+          // 소비됐으니 반드시 거절되고, 가스만 태우고 `BetRejected` 로그를 하나 더 만든다.
+          deadline: { gt: expiryThreshold },
           event: {
             status: 'CLOSED',
           },
@@ -500,6 +664,10 @@ export class RelayerService {
     submittedItemCount: number;
     failedBatchId: bigint | null;
   }> {
+    const expiryThreshold = new Date(
+      now.getTime() + this.expiryMarginSeconds * 1000,
+    );
+
     const queuedBets = await this.prisma.bet.findMany({
       where: {
         status: 'QUEUED',
@@ -515,6 +683,10 @@ export class RelayerService {
         //
         // 배치 편성·제출·재편성 로직은 이 한 줄 말고 아무것도 바뀌지 않는다.
         reservedSoft: 0,
+        // 🔴 만료 임박 건은 싣지 않는다 (S15P21A503-451).
+        // 이유는 `drainClosedEventsBatches` 의 같은 조건에 적었다 — 보류된 건을
+        // 다시 실으면 이미 소비된 논스를 재전송하게 된다.
+        deadline: { gt: expiryThreshold },
         event: {
           status: 'OPEN',
         },

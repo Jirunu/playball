@@ -97,6 +97,18 @@ export class MockChainAdapter implements ChainPort {
    * **기본이 `false` 인 것이 mock 에서 옳다.** 실제 체인이 없으므로 소각이 일어났을 수
    * 없고, 그래서 미전송 인출 복구가 표시 잔액을 되돌리는 것이 정확한 결과다.
    *
+   * ## 🔴 `blockTag` 를 아예 선언하지 않는다 (S15P21A503-443)
+   *
+   * 포트는 `blockTag: NonceBlockTag` 를 받지만 여기서는 매개변수 자리를 비운다 —
+   * 구조적 타이핑이 **인자가 적은 구현**을 허용한다.
+   *
+   * **mock 에는 멤풀이 없기 때문이다.** `latest` 와 `pending` 을 흉내 내면 *없는 개념을
+   * 있는 척* 하게 되고, 그 위에서 통과한 테스트가 실제 노드의 거동을 보증하지 못한다.
+   * 받아 놓고 무시하는 것보다 **선언하지 않는 편이 그 사실을 더 분명히 말한다.**
+   *
+   * 시점에 따라 답이 갈리는 시나리오는 **스펙의 스텁**이 직접 만든다
+   * (`withdrawals.service.spec.ts` 의 `FakeChain.markPendingOnly`).
+   *
    * @param _marketAddress - 사용하지 않는다. mock 에는 컨트랙트가 하나뿐이다
    * @param account - 서명자 지갑 주소
    * @param nonce - 10진수 문자열 논스

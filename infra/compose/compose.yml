@@ -24,7 +24,7 @@ services:
     ports: ["127.0.0.1:${BE_HOST_PORT:?required}:3000"]
     depends_on:
       postgres: { condition: service_healthy }
-    networks: [app, backend-ai, backend-scraper]
+    networks: [app, backend-ai]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 10s
@@ -50,7 +50,4 @@ networks:
   app:
   backend-ai:
     name: ${BACKEND_AI_NETWORK_NAME:-pred-block-backend-ai-network}
-    external: true
-  backend-scraper:
-    name: ${BACKEND_SCRAPER_NETWORK_NAME:-pred-block-backend-scraper-network}
     external: true

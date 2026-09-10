@@ -347,11 +347,16 @@ maybe('실제 체인 인출 (통합)', () => {
 
     // 미전송 인출 복구(`recoverStrandedWithdrawals`)의 판정이 이 조회 하나에 달려 있다.
     // **틀리면 이미 소각된 포인트를 되살리거나, 멀쩡한 인출을 취소한다.**
+    //
+    // 여기서는 `'latest'` 로 본다 — 채굴 전후를 가르는 것이 이 스펙의 목적이라
+    // 멤풀이 섞이면 경계가 흐려진다. 복구 루틴이 실제로 쓰는 값은 `'pending'` 이고
+    // (S15P21A503-443), 그 전달은 `withdrawals.service.spec.ts` 가 단정한다.
     expect(
       await chainAdapter.isNonceUsed(
         MARKET_ADDRESS,
         wallet.address,
         request.nonce,
+        'latest',
       ),
     ).toBe(false);
 
@@ -362,9 +367,21 @@ maybe('실제 체인 인출 (통합)', () => {
         MARKET_ADDRESS,
         wallet.address,
         request.nonce,
+        'latest',
       ),
     ).toBe(true);
   }, 60_000);
+
+  // 🔴 여기에 있어야 할 것이 하나 비어 있다 (S15P21A503-443).
+  //
+  // *"브로드캐스트만 하고 채굴하지 않은 소각을 `pending` 은 보고 `latest` 는 못 본다"* —
+  // 이 티켓의 핵심을 실체인으로 보는 단정인데 넣지 못했다. 자동 채굴을 전역으로 끄는
+  // (`evm_setAutomine`) 조작이 필요해 같은 파일의 다른 스펙에 영향을 주고, 이 파일 자체가
+  // `CHAIN_E2E` 없이는 스킵돼(감사 TST-06) **작성자가 돌려 볼 수 없는 상태로 들어간다.**
+  //
+  // 지금 보증하는 것은 `withdrawals.service.spec.ts` 가 *"복구가 `'pending'` 을 넘긴다"* 를,
+  // 위 스펙이 *"채굴 전후로 답이 갈린다"* 를 각각 보는 데까지다. 두 시점의 차이를 실제
+  // 노드에서 확인하는 것은 남는다.
 
   it('되돌림 뒤에도 다음 인출이 정상 전송된다 (논스 매니저 어긋남 회귀)', async () => {
     const wallet = await fundedWallet();

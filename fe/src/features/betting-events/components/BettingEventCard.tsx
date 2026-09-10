@@ -1,20 +1,11 @@
 import { Link } from 'react-router'
+import { formatDateTime } from '@/app/datetime'
 import { eventDetailPath } from '@/app/routePaths'
 import BettingEventStatusChip from './BettingEventStatusChip'
 import type { BettingEvent } from '@/features/betting-events/model/types'
 
 type BettingEventCardProps = {
   event: BettingEvent
-}
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
 }
 
 function isJoinable(event: BettingEvent): boolean {
@@ -59,11 +50,11 @@ export default function BettingEventCard({ event }: BettingEventCardProps) {
             있는 시각이 이쪽이고, 그 사이 구간은 대기 중인 베팅을 체인에 밀어 넣는 여유다.
           */}
           <dt className="inline text-n-400">참가 마감 </dt>
-          <dd className="inline font-medium">{formatDate(event.displayClosesAt)}</dd>
+          <dd className="inline font-medium">{formatDateTime(event.displayClosesAt)}</dd>
         </div>
         <div>
           <dt className="inline text-n-400">경기 시작 </dt>
-          <dd className="inline font-medium">{formatDate(event.startsAt)}</dd>
+          <dd className="inline font-medium">{formatDateTime(event.startsAt)}</dd>
         </div>
         <div>
           <dt className="inline text-n-400">베팅 금액 </dt>
@@ -73,7 +64,7 @@ export default function BettingEventCard({ event }: BettingEventCardProps) {
         </div>
         <div>
           <dt className="inline text-n-400">생성 </dt>
-          <dd className="inline font-medium">{formatDate(event.createdAt)}</dd>
+          <dd className="inline font-medium">{formatDateTime(event.createdAt)}</dd>
         </div>
       </dl>
     </article>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { ROUTE_PATHS } from '@/app/routePaths'
 
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
@@ -14,16 +15,6 @@ import {
 } from '@/features/betting-events/lib/pendingElapsed'
 import type { StalePendingEvent } from '@/features/betting-events/model/types'
 import { describeChain } from '@/features/wallet'
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
-}
 
 const SEVERITY_LABELS: Record<PendingSeverity, string> = {
   waiting: '반영 대기',
@@ -116,7 +107,7 @@ function PendingEventCard({ event, now }: { event: StalePendingEvent; now: Date 
       </div>
       <dl className="mt-3 text-body-sm">
         <dt className="inline text-n-400">경기 시작 </dt>
-        <dd className="inline font-medium">{formatDate(event.startsAt)}</dd>
+        <dd className="inline font-medium">{formatDateTime(event.startsAt)}</dd>
       </dl>
       <TransactionLine event={event} />
     </article>
@@ -230,10 +221,8 @@ export default function AdminPendingEventList() {
           <>
             <p className="mb-3 text-body-sm text-n-400">
               총{' '}
-              <span className="text-metric-sm tabular-nums text-navy">
-                {result.items.length}
-              </span>
-              개 · {DATE_FORMATTER.format(result.fetchedAt)} 기준
+              <span className="text-metric-sm tabular-nums text-navy">{result.items.length}</span>개
+              · {formatDateTime(result.fetchedAt)} 기준
             </p>
             <ul className="space-y-3">
               {result.items.map((event) => (
