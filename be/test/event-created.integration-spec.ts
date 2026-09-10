@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
-import { computeMetadataHash } from '@app/shared';
+import { KBO_GAME_STATUSES, computeMetadataHash } from '@app/shared';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import {
   CHAIN_PORT,
@@ -88,9 +88,12 @@ describe('EventCreated 결합 (통합)', () => {
     prisma = moduleRef.get(PrismaService);
 
     // FK 순서대로 지운다.
+    // pending_event_metadata → kbo_games → betting_events 로 참조가 이어지므로
+    // 경기 줄은 대기 줄 뒤, 이벤트 앞에 지운다 (S15P21A503-488).
     await prisma.bettingOption.deleteMany({});
-    await prisma.bettingEvent.deleteMany({});
     await prisma.pendingEventMetadata.deleteMany({});
+    await prisma.kboGame.deleteMany({});
+    await prisma.bettingEvent.deleteMany({});
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
     await prisma.user.deleteMany({ where: { loginId: OWNER_LOGIN_ID } });
@@ -117,8 +120,9 @@ describe('EventCreated 결합 (통합)', () => {
 
   afterEach(async () => {
     await prisma.bettingOption.deleteMany({});
-    await prisma.bettingEvent.deleteMany({});
     await prisma.pendingEventMetadata.deleteMany({});
+    await prisma.kboGame.deleteMany({});
+    await prisma.bettingEvent.deleteMany({});
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
     await prisma.user.deleteMany({ where: { loginId: OWNER_LOGIN_ID } });
@@ -141,7 +145,7 @@ describe('EventCreated 결합 (통합)', () => {
   /** 관리자가 먼저 메타를 넣어 둔 상태를 만든다. */
   async function putPending(
     chainEventId: string,
-    overrides: { labels?: string; title?: string } = {},
+    overrides: { labels?: string; title?: string; gameId?: bigint } = {},
   ) {
     const title = overrides.title ?? titleOf(chainEventId);
     let parsedLabels: string[] = LABELS;
@@ -169,8 +173,26 @@ describe('EventCreated 결합 (통합)', () => {
         labels: overrides.labels ?? JSON.stringify(LABELS),
         startsAt: STARTS_AT,
         createdBy: ownerId,
+        // 생성 워커가 자동으로 만든 이벤트에만 있다 (S15P21A503-488).
+        gameId: overrides.gameId ?? null,
       },
     });
+  }
+
+  /** 일정 수집 잡이 만들어 둔 경기 한 줄. 아직 이벤트가 없는 상태다. */
+  async function putGame(): Promise<bigint> {
+    const game = await prisma.kboGame.create({
+      data: {
+        gameDate: new Date('2026-09-10T00:00:00.000Z'),
+        startsAt: STARTS_AT,
+        awayTeam: '두산',
+        homeTeam: 'LG',
+        status: KBO_GAME_STATUSES[0],
+      },
+      select: { id: true },
+    });
+
+    return game.id;
   }
 
   /**
@@ -267,6 +289,66 @@ describe('EventCreated 결합 (통합)', () => {
 
       expect(await prisma.bettingEvent.count()).toBe(1);
       expect(await prisma.bettingOption.count()).toBe(2);
+    });
+  });
+
+  /**
+   * S15P21A503-488 의 완료 기준 후반부 —
+   * *"이벤트가 결합되면 해당 경기 줄에 이벤트가 연결된다."*
+   *
+   * 유닛 스펙은 **어느 경로로 가는지**(대기 줄의 gameId 를 따라가는가)만 본다.
+   * 행이 실제로 바뀌었는지는 DB 가 있어야 보이므로 여기서 본다.
+   */
+  describe('경기 줄 연결', () => {
+    it('대기 줄에 경기가 적혀 있으면 결합과 함께 그 경기에 이벤트가 붙는다', async () => {
+      const gameId = await putGame();
+      await putPending('1', { gameId });
+      emitCreated('1');
+      await advanceAndTick();
+
+      const event = await prisma.bettingEvent.findUniqueOrThrow({
+        where: { chainEventId: '1' },
+        select: { id: true },
+      });
+      const game = await prisma.kboGame.findUniqueOrThrow({
+        where: { id: gameId },
+        select: { bettingEventId: true },
+      });
+
+      expect(game.bettingEventId).toBe(event.id);
+    });
+
+    // 관리자가 손으로 만든 이벤트. 지금까지의 유일한 생성 경로이고, 여기서 결합이
+    // 깨지면 기존 기능이 통째로 멈춘다.
+    it('경기가 적혀 있지 않아도 결합은 정상으로 끝난다', async () => {
+      await putPending('1');
+      emitCreated('1');
+      await advanceAndTick();
+
+      expect(await prisma.bettingEvent.count()).toBe(1);
+      expect(await prisma.bettingOption.count()).toBe(2);
+    });
+
+    // 커서를 되돌려 같은 로그를 다시 흘린다. 연결이 흔들리면 안 된다.
+    it('같은 로그를 다시 흘려도 연결이 그대로다', async () => {
+      const gameId = await putGame();
+      await putPending('1', { gameId });
+      emitCreated('1');
+      await advanceAndTick();
+      const first = await prisma.kboGame.findUniqueOrThrow({
+        where: { id: gameId },
+        select: { bettingEventId: true },
+      });
+
+      await prisma.indexerCursor.deleteMany({});
+      await indexer.tick();
+
+      const again = await prisma.kboGame.findUniqueOrThrow({
+        where: { id: gameId },
+        select: { bettingEventId: true },
+      });
+      expect(again.bettingEventId).toBe(first.bettingEventId);
+      expect(await prisma.kboGame.count()).toBe(1);
     });
   });
 

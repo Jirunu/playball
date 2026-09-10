@@ -123,3 +123,23 @@ export type TxBatchStatus = (typeof TX_BATCH_STATUSES)[number];
  */
 export const RAFFLE_EVENT_STATUSES = ['OPEN', 'CLOSED', 'DRAWN'] as const;
 export type RaffleEventStatus = (typeof RAFFLE_EVENT_STATUSES)[number];
+
+/**
+ * KBO 경기 자체의 상태. **베팅 이벤트의 상태와 다른 축이다** (S15P21A503-488).
+ *
+ * 취소된 경기에 아직 `OPEN` 인 이벤트가 붙어 있는 조합이 실제로 성립하고,
+ * 그 조합을 찾아내는 것이 S15P21A503-495 다. 두 상태를 하나로 합치면 그 대조가 사라진다.
+ *
+ * 값은 스크래퍼(`ai/kbo-scraper/schedule_server.py`)가 주는 한글 3종에 1:1 대응한다 —
+ * `예정`·`완료`·`취소`. 한글을 그대로 저장하지 않는 것은 다른 상태 컬럼과 형태를 맞추기
+ * 위해서이고, **변환은 일정 수집 잡(S15P21A503-490)이 한다.**
+ *
+ * 전이는 스크래퍼가 말하는 대로 따라간다 — 우리가 판단해서 옮기는 상태가 아니다.
+ * 우천 취소분은 `CANCELLED` 로 남고 재편성 경기가 다른 날짜에 새 줄로 생긴다.
+ */
+export const KBO_GAME_STATUSES = [
+  'SCHEDULED',
+  'FINISHED',
+  'CANCELLED',
+] as const;
+export type KboGameStatus = (typeof KBO_GAME_STATUSES)[number];

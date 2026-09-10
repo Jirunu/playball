@@ -2,6 +2,7 @@ import {
   BETTING_EVENT_STATUSES,
   BET_STATUSES,
   CHARGE_STATUSES,
+  KBO_GAME_STATUSES,
   POINT_DIRECTIONS,
   POINT_TRANSACTION_STATUSES,
   RAFFLE_EVENT_STATUSES,
@@ -21,6 +22,7 @@ describe('상태값이 ERD v4.3 컬럼 폭에 들어간다', () => {
     ['point_transactions.direction', POINT_DIRECTIONS, 20],
     ['tx_batches.status', TX_BATCH_STATUSES, 20],
     ['raffle_events.status', RAFFLE_EVENT_STATUSES, 20],
+    ['kbo_games.status', KBO_GAME_STATUSES, 20],
   ])('%s — VarChar(%s)', (_column, values, width) => {
     for (const value of values) {
       expect(value.length).toBeLessThanOrEqual(width);
@@ -62,6 +64,7 @@ describe('값 목록에 중복이 없다', () => {
     ['POINT_TRANSACTION_STATUSES', POINT_TRANSACTION_STATUSES],
     ['TX_BATCH_STATUSES', TX_BATCH_STATUSES],
     ['RAFFLE_EVENT_STATUSES', RAFFLE_EVENT_STATUSES],
+    ['KBO_GAME_STATUSES', KBO_GAME_STATUSES],
   ])('%s', (_name, values) => {
     expect(new Set(values).size).toBe(values.length);
   });

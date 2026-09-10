@@ -37,6 +37,7 @@ function parseLabels(raw: string): string[] | undefined {
  * 1. 온체인 로그와 pending_event_metadata를 metadataHash로 매칭하고, 해시 재계산 및 선택지 개수를 엄격히 대조합니다.
  * 2. 매칭 실패나 메타데이터 누락 시 예외를 던지지 않고 경고 로그 후 건너뜁니다 (인덱서 파이프라인 중단 방지).
  * 3. 리플레이 및 재처리의 멱등성을 보장하기 위해 bettingEvent와 bettingOption에 upsert를 적용합니다.
+ * 4. 대기 줄에 경기가 적혀 있으면 그 경기 줄에 이벤트를 연결합니다 (S15P21A503-488).
  *
  * @param tx - 활성 Prisma 트랜잭션 클라이언트
  * @param event - EventCreated 정규화 온체인 이벤트
@@ -147,6 +148,19 @@ export async function handleEventCreated(
       },
       create: { eventId: created.id, optionIndex, label, ...projection },
       update: { label, ...projection },
+    });
+  }
+
+  // KBO 경기에서 자동 생성된 이벤트면 대기 줄에 경기가 적혀 있다(S15P21A503-488).
+  // 관리자가 손으로 만든 이벤트는 null 이고, 그것이 "AI 기능이 붙지 않는 이벤트" 라는 표시다.
+  //
+  // 대기 줄은 위에서 이미 조회했다 — 경기를 찾으려고 다시 묻지 않는다.
+  // `update` 가 아닌 이유는 이 파일의 원칙 2번이다: 대상이 없어도 던지지 않는다.
+  // 인덱서 트랜잭션 안에서 던지면 커서가 멈춘다.
+  if (pending.gameId !== null) {
+    await tx.kboGame.updateMany({
+      where: { id: pending.gameId },
+      data: { bettingEventId: created.id },
     });
   }
 }

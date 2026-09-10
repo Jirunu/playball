@@ -14,6 +14,7 @@
 //   DB 원본         users · ai_contents · pending_event_metadata · mileage_grants · raffle_*
 //   프로젝션+DB혼합  betting_events · betting_options
 //   혼합형          bets · point_transactions  (접수는 DB, 이행 결과는 인덱서)
+//                   kbo_games                  (수집은 잡, 이벤트 연결은 인덱서)
 //   운송 계층        tx_batches  (베팅 배치 전용)
 
 generator client {
@@ -221,10 +222,23 @@ model PendingEventMetadata {
   chainId Int?
   txHash  String? @db.VarChar(66)
 
+  // 어느 KBO 경기의 이벤트인가 (S15P21A503-488). 생성 워커(S15P21A503-491)가 대기 줄을
+  // 넣을 때 함께 적고, 인덱서는 결합에 성공한 뒤 **이 값을 따라가** 경기 줄에 이벤트를
+  // 연결한다. 관리자가 손으로 만든 이벤트는 NULL 이고, 그것이 곧 "AI 기능이 붙지 않는
+  // 이벤트" 라는 표시다.
+  //
+  // 경기 줄에 metadataHash 를 복사해 두고 그 값으로 찾는 방법도 있었으나, 인덱서는 이미
+  // 이 대기 줄을 손에 들고 있다. 같은 해시를 세 번째 테이블에 두지 않는다.
+  //
+  // **@unique 를 걸지 않는다.** 전송이 실패해 다시 만들면 한 경기에 대기 줄이 둘 이상
+  // 생긴다 — 그것이 이 테이블의 설계다(머리말의 "장기 잔류 줄 = 실패 신호").
+  gameId BigInt?
+
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  creator User @relation(fields: [createdBy], references: [id])
+  creator User     @relation(fields: [createdBy], references: [id])
+  game    KboGame? @relation(fields: [gameId], references: [id])
 
   @@map("pending_event_metadata")
 }
@@ -292,6 +306,8 @@ model BettingEvent {
   options    BettingOption[]
   bets       Bet[]
   aiContents AiContent[]
+  // 자동 생성 이벤트에만 있다. 관리자 수동 생성이면 NULL (S15P21A503-488).
+  kboGame    KboGame?
 
   @@unique([chainId, txHash, logIndex])
   @@index([status, closesAt])
@@ -758,4 +774,65 @@ model EventFinalizationRequest {
   requestedAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@map("event_finalization_requests")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 15. kbo_games — 혼합형 (수집 원본 + 인덱서 연결)
+// ─────────────────────────────────────────────────────────────
+
+// **베팅 이벤트보다 먼저 존재하는 줄** (S15P21A503-488). 관리자가 손으로 만드는 이벤트와
+// 달리, KBO 경기는 일정을 받아 자동으로 이벤트가 되므로 이벤트가 없는 동안 경기를 담을
+// 자리가 필요하다. 그 자리가 여기다.
+//
+// ## 칸마다 쓰는 주체가 하나다
+//
+//   gameDate·startsAt·awayTeam·homeTeam·status   일정 수집 잡(S15P21A503-490)
+//   bettingEventId                               인덱서 (결합될 때 한 번)
+//
+// 겹치는 값이 betting_events 에도 있지만(시작 시각·팀명) **같은 사실의 복사본이 아니다.**
+// 저쪽은 이벤트를 만들 때 온체인에 커밋한 값이라 수정 자체가 불가능하고, 이쪽은 KBO 가
+// 지금 말하는 값이다. 둘이 달라도 어느 쪽이 틀린 것이 아니다.
+//   화면 표시·마감 판정 → betting_events (사용자가 베팅할 때 본 값)
+//   AI 호출·이벤트 생성 판단 → 여기 (이벤트가 없는 시점의 값)
+//
+// ## 사전 정보는 여기 없다
+//
+// ai_contents 가 PRE_INFO 를 담는다(S15P21A503-486). 이벤트가 생기기 전에 채워지므로
+// 그쪽 줄은 eventId 가 아니라 이 테이블의 id 로 매달린다.
+model KboGame {
+  id BigInt @id @default(autoincrement())
+
+  // KST 달력 날짜. startsAt 이 있는데도 따로 두는 것은 **중복 방지 키**이기 때문이다.
+  // 시각을 키에 넣으면 우천 등으로 시각이 바뀔 때 같은 경기가 두 줄이 되고, 그러면
+  // 이벤트도 두 개 생긴다.
+  gameDate DateTime @db.Date
+  // 실제 시작 시각. 생성 워커(S15P21A503-491)가 "6시간 전" 을 재는 기준.
+  startsAt DateTime @db.Timestamptz(3)
+  // 스크래퍼가 주는 값 그대로 넣는다("두산"). **BE 는 형식을 바꾸지 않는다** — AI 서버가
+  // 축약명·정식 전체명·KBO 레거시 코드를 모두 받아 정규화한다. 변환 표를 BE 에 두면
+  // 팀 추가·개명 시 두 곳이 어긋난다.
+  awayTeam String @db.VarChar(50)
+  homeTeam String @db.VarChar(50)
+  // @app/shared 의 KBO_GAME_STATUSES. 스크래퍼의 한글 3종을 수집 잡이 변환해 넣는다.
+  // **betting_events.status 와 다른 축이다** — 취소된 경기에 아직 OPEN 인 이벤트가 붙어
+  // 있는 조합이 성립하고, 그것을 찾는 것이 S15P21A503-495 다.
+  status   String @db.VarChar(20)
+
+  // 인덱서가 결합에 성공했을 때만 채운다. NULL = 아직 이벤트가 없다.
+  // 생성 워커가 "이벤트를 만들지 말지" 를 판단하는 값이기도 하다.
+  bettingEventId BigInt? @unique
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  bettingEvent    BettingEvent?          @relation(fields: [bettingEventId], references: [id])
+  pendingMetadata PendingEventMetadata[]
+
+  // 스크래퍼가 경기 고유 번호를 주지 않아 자연키를 조합한다.
+  // ⚠️ 더블헤더는 이 키로 구분되지 않는다. KBO 가 편성하지 않고 우천 취소분은 다른 날로
+  // 재편성되어 날짜가 갈리므로 지금은 부딪히지 않는다. 규정이 바뀌면 gameNo 를 더해야 한다.
+  @@unique([gameDate, awayTeam, homeTeam])
+  // 생성 워커의 조회 축 — "곧 시작하는데 아직 이벤트가 없는 경기".
+  @@index([status, startsAt])
+  @@map("kbo_games")
 }
