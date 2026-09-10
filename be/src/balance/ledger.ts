@@ -311,6 +311,143 @@ export async function clawbackSoft(
   return released;
 }
 
+/**
+ * 재조직으로 근거를 잃은 확정을 되돌린다 — {@link confirmToHard} 의 역연산
+ * (S15P21A503-359, 정책 §5-1 ⑤).
+ *
+ * ```text
+ * ① hardBalance − amount < 0 이면  →  아무것도 하지 않고 false
+ * ② hard −= amount ; soft += amount ; softGranted = amount
+ * ③ 호출자가 원장 줄을 COMPLETED → PAID 로 낮춘다
+ * ```
+ *
+ * ## 🔴 ①이 이 함수의 핵심이다 — 정책 §10-4 의 구멍을 닫는다
+ *
+ * 되돌리려는 Hard 를 **이미 베팅·인출로 소비했으면 토큰이 나가 버린 상태**다.
+ *
+ * ```text
+ * 민팅 1000 확정          hard = 1000
+ * 베팅 1000 온체인 확정    hard =    0   ← 나갔다. 코드가 못 돌린다
+ * 민팅 블록 재조직         hard −= 1000 → −1000
+ * ```
+ *
+ * 음수를 만들면 **불변식 I2·I7·I8 이 동시에 깨져 이후 모든 잔액 계산이 오염된다.**
+ * 정책 §10-4 는 이 경우의 처방을 적어 두지 않았다 — *"후속 예약을 보류 대상으로 표시"* 는
+ * 음수를 되돌리지 못한다. 여기서는 **되돌리지 않고 사람을 부르는 쪽**을 고른다. 나간 토큰은
+ * 어차피 코드가 회수할 수 없고, 오염된 잔액은 그 위의 모든 판정을 조용히 틀리게 만든다.
+ *
+ * ## 예약은 건드리지 않는다
+ *
+ * 되돌림이 가용 Hard 를 줄이므로 `hardReserved > hardBalance` 가 될 수 있는데,
+ * **자동으로 베팅을 죽이지 않는다** (정책 §5-1 ⑤ *"재조직은 드물고 잘못 죽이면 되살릴 수
+ * 없다"*). 호출자가 그 상태를 감지해 경고를 남긴다.
+ *
+ * 재배정(`rebalanceReservations`)도 부르지 않는다 — 그것은 가용 Hard 가 **늘** 때 도는
+ * 것이고 여기서는 줄어든다.
+ *
+ * @param tx 호출자의 트랜잭션
+ * @param userId 사용자
+ * @param chargeId 되돌릴 충전 원장 줄
+ * @param amount 되돌릴 금액 (그 충전의 `amount`)
+ * @returns 되돌렸으면 true. **false 면 잔액이 음수가 되어 되돌리지 않았다**
+ */
+export async function revertToSoft(
+  tx: Prisma.TransactionClient,
+  userId: bigint,
+  chargeId: bigint,
+  amount: bigint,
+): Promise<boolean> {
+  // 판정과 갱신이 한 문장이다(§1-4 A). 읽고 나서 쓰면 동시 되돌림 둘이 같은 잔액을 보고
+  // 둘 다 통과해 음수가 된다 — 이 함수가 막으려는 바로 그 상태다.
+  const updated = await tx.$executeRaw`
+    UPDATE "users"
+       SET "hardBalance" = "hardBalance" - ${amount},
+           "softBalance" = "softBalance" + ${amount}
+     WHERE "id" = ${userId} AND "hardBalance" >= ${amount}
+  `;
+
+  if (updated === 0) return false;
+
+  await tx.pointTransaction.update({
+    where: { id: chargeId },
+    data: { softGranted: amount },
+  });
+
+  return true;
+}
+
+/**
+ * 대사해도 되는 사용자인지 — **정지 상태 판정** (S15P21A503-359).
+ *
+ * `hardBalance = balanceOf(지갑)`(불변식 I7)은 **진행 중인 흐름이 하나도 없을 때만**
+ * 성립한다. 그러지 않고 비교하면 정상 운영 중에도 매번 어긋나고, 돈을 다루는 시스템에서
+ * **오경보는 무경보만큼 나쁘다.**
+ *
+ * ```text
+ * ⓐ 미확정(PAID) 충전이 없다        → 채굴됐는데 확정 전인 민팅이 없다
+ * ⓑ hardReserved = 0                → 전송됐는데 인덱싱 전인 베팅·인출이 없다
+ * ⓒ softReserved = 0                → 대기 중인 베팅이 없다
+ * ⓓ 수령 대기 중인 상금이 없다      → 채굴됐는데 인덱싱 전인 claim 이 없다
+ * ```
+ *
+ * 🔴 **ⓑ 가 성립하는 이유가 이 판정의 핵심이다.** `consumeReservation` 은 **인덱서가
+ * 온체인 확정을 볼 때** 호출된다. 그래서 전송했지만 아직 인덱싱되지 않은 베팅·인출은
+ * 예약을 그대로 들고 있다 — 예약 두 칸이 곧 *"진행 중"* 표식이다.
+ *
+ * ⓓ 만 다른 테이블(`bets`)을 본다. 수령은 **받는 쪽**이라 예약을 쓰지 않아 ⓑ 에 안 걸린다.
+ * 조회만 하고 갱신하지 않는다 — `bets` 의 상태 갱신은 다른 담당의 몫이다.
+ *
+ * @param tx 호출자의 트랜잭션 또는 Prisma 클라이언트
+ * @param userId 사용자
+ * @returns 정지 상태면 true. **false 면 대사하면 안 된다**
+ */
+export async function isQuiescent(
+  tx: Prisma.TransactionClient,
+  userId: bigint,
+): Promise<boolean> {
+  const user = await tx.user.findUnique({
+    where: { id: userId },
+    select: { softReserved: true, hardReserved: true },
+  });
+  if (user === null) return false;
+  if (user.softReserved !== 0n || user.hardReserved !== 0n) return false;
+
+  const pendingCharge = await tx.pointTransaction.findFirst({
+    where: { userId, direction: CHARGE, status: PAID },
+    select: { id: true },
+  });
+  if (pendingCharge !== null) return false;
+
+  const pendingClaim = await tx.bet.findFirst({
+    where: { userId, claimTxHash: { not: null }, claimedAt: null },
+    select: { id: true },
+  });
+
+  return pendingClaim === null;
+}
+
+/**
+ * 대사를 마쳤음을 기록한다 (S15P21A503-359).
+ *
+ * 🔴 **`updatedAt` 을 밀지 않으려고 원시 문장을 쓴다.** 대사 후보 조건이
+ * `reconciledAt < updatedAt`(*"마지막 대사 이후 잔액이 바뀐 사람"*)인데, Prisma 의
+ * `update` 는 `@updatedAt` 을 자동으로 갱신한다. 그러면 이 기록 자체가 `updatedAt` 을
+ * 밀어 **자기 때문에 다음 틱에 또 후보가 되고**, 조건이 아무 일도 하지 않게 된다.
+ *
+ * @param tx 호출자의 트랜잭션 또는 Prisma 클라이언트
+ * @param userId 사용자
+ * @param at 대사 시각
+ */
+export async function markReconciled(
+  tx: Prisma.TransactionClient,
+  userId: bigint,
+  at: Date,
+): Promise<void> {
+  await tx.$executeRaw`
+    UPDATE "users" SET "reconciledAt" = ${at} WHERE "id" = ${userId}
+  `;
+}
+
 // ─────────────────────────────────────────────────────────────
 // 예약 — 생성 · 소비 · 해제
 // ─────────────────────────────────────────────────────────────

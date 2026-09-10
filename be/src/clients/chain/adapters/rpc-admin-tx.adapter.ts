@@ -3,19 +3,23 @@
  * @description JSON-RPC 및 ethers Wallet/NonceManager를 사용한 관리자 권한 온체인 트랜잭션 전송 어댑터
  */
 
+import { Logger } from '@nestjs/common';
 import {
   Contract,
+  Interface,
   JsonRpcProvider,
   NonceManager,
   Transaction,
   Wallet,
   type ContractTransactionResponse,
   type ContractTransaction,
+  type TransactionReceipt,
 } from 'ethers';
 import {
   AdminTxError,
   type AdminTxPort,
   type CreateEventParams,
+  type MintReceipt,
   type SentTx,
   type SignedTx,
 } from '../admin-tx.port';
@@ -34,7 +38,14 @@ export const ADMIN_FUNCTIONS = [
  */
 export const TOKEN_FUNCTIONS = [
   'function mint(address to, uint256 amount)',
+  // 영수증의 민팅 로그를 파싱하는 데 쓴다 (S15P21A503-359). 호출하지 않고 디코딩만 한다 —
+  // `mint` 는 이 이벤트를 `from = 0x0` 으로 남기고, 그 `to`·`value` 가 지갑·금액 대조의
+  // 유일한 근거다(정책 §5-1 ④). `watched-events.ts` 의 인덱서용 조각과 같은 시그니처다.
+  'event Transfer(address indexed from, address indexed to, uint256 value)',
 ] as const;
+
+/** `Transfer` 의 `from` 이 이 값이면 발행이다. 전송과 발행을 이것으로 가른다. */
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
 /** ethers 컨트랙트 관리자 메서드 타입 바인딩 */
 interface PredictionMarketAdmin {
@@ -142,6 +153,8 @@ function isAlreadyBroadcast(error: unknown): boolean {
  * NonceManager를 통해 동시 요청 시의 논스 충돌을 방지하며, 전송 실패 시 논스 매니저를 리셋합니다.
  */
 export class RpcAdminTxAdapter implements AdminTxPort {
+  private readonly logger = new Logger(RpcAdminTxAdapter.name);
+
   /** 관리자 서명 계정 파생 지갑 주소 */
   readonly adminAddress: string;
 
@@ -150,6 +163,9 @@ export class RpcAdminTxAdapter implements AdminTxPort {
   private readonly token: PointTokenMinter;
   /** {@link broadcast} 가 서명본을 직접 보낸다 — 컨트랙트 래퍼를 거치지 않는다 */
   private readonly provider: JsonRpcProvider;
+  /** {@link getMintReceipt} 의 로그 디코딩용. 소문자로 정규화해 둔다 */
+  private readonly tokenAddress: string;
+  private readonly tokenInterface: Interface;
 
   constructor(
     rpcUrl: string,
@@ -180,6 +196,9 @@ export class RpcAdminTxAdapter implements AdminTxPort {
       TOKEN_FUNCTIONS,
       this.signer,
     ) as unknown as PointTokenMinter;
+
+    this.tokenAddress = pointTokenAddress.toLowerCase();
+    this.tokenInterface = new Interface(TOKEN_FUNCTIONS);
   }
 
   /**
@@ -301,6 +320,80 @@ export class RpcAdminTxAdapter implements AdminTxPort {
       if (isAlreadyBroadcast(error)) return;
       throw mapEthersError(error);
     }
+  }
+
+  /**
+   * 민팅 트랜잭션의 채굴 영수증을 조회하고 민팅 로그를 파싱합니다 (S15P21A503-359).
+   *
+   * ## 조회 실패도 `null` 이다 — 예외를 던지지 않는다
+   *
+   * 노드에 못 닿은 것과 아직 안 채굴된 것을 **호출자가 똑같이 다뤄야 하기 때문이다.**
+   * 둘 다 *"모른다"* 이고 처방이 *"보류"* 로 같다. 예외를 던지면 호출자가 한 건의 체인
+   * 오류로 나머지 후보까지 놓친다.
+   *
+   * ## 로그를 왜 여기서 파싱하나
+   *
+   * 이 어댑터가 `PointToken` 의 ABI 를 이미 들고 있다({@link TOKEN_FUNCTIONS}). 원시 로그를
+   * 서비스로 넘기면 서비스가 `topics[0]` 해시를 비교하고 `data` 를 디코딩하게 되는데,
+   * 그것은 어댑터의 일이다.
+   *
+   * **주소로 한 번 더 거른다.** 한 트랜잭션에 다른 컨트랙트의 `Transfer` 가 섞여 있어도
+   * (시그니처가 같은 ERC-20 이면 파싱은 성공한다) 우리 토큰의 것만 본다.
+   *
+   * @param txHash - 조회할 트랜잭션 해시
+   * @returns 채굴됐으면 영수증, 아직이거나 노드가 모르면 `null`
+   */
+  async getMintReceipt(txHash: string): Promise<MintReceipt | null> {
+    let receipt: TransactionReceipt | null;
+    try {
+      receipt = await this.provider.getTransactionReceipt(txHash);
+    } catch (error) {
+      this.logger.warn(
+        `민팅 영수증 조회 실패 — txHash=${txHash} ${String(error)}`,
+      );
+      return null;
+    }
+
+    if (receipt === null) return null;
+
+    return {
+      blockNumber: BigInt(receipt.blockNumber),
+      blockHash: receipt.blockHash,
+      status: receipt.status ?? 0,
+      mint: this.parseMintLog(receipt),
+    };
+  }
+
+  /**
+   * 영수증에서 발행(`Transfer` from `0x0`) 로그 하나를 찾아 디코딩합니다.
+   *
+   * `mint` 는 발행 로그를 **정확히 하나** 남기므로 첫 번째를 쓴다. 하나도 없으면 `null` —
+   * revert 된 트랜잭션(`status = 0`)이 그렇고, 그때는 호출자가 `status` 로 이미 판정한다.
+   */
+  private parseMintLog(
+    receipt: TransactionReceipt,
+  ): { to: string; value: bigint } | null {
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== this.tokenAddress) continue;
+
+      // 다른 이벤트이거나 조각이 없으면 null 이다. 던지지 않는다.
+      const parsed = this.tokenInterface.parseLog({
+        topics: [...log.topics],
+        data: log.data,
+      });
+      if (parsed === null || parsed.name !== 'Transfer') continue;
+
+      const from = String(parsed.args[0]);
+      if (from.toLowerCase() !== ZERO_ADDRESS) continue;
+
+      return {
+        // 원장의 `walletAddress` 가 소문자 규칙이라 대조 전에 맞춰 둔다.
+        to: String(parsed.args[1]).toLowerCase(),
+        value: BigInt(parsed.args[2] as bigint),
+      };
+    }
+
+    return null;
   }
 
   /**

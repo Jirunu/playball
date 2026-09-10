@@ -24,6 +24,8 @@ export class MockChainAdapter implements ChainPort {
   private readonly usedNonces = new Set<string>();
   /** 배당률 조회에 돌려줄 값 (`eventId:optionIndex`). 테스트가 직접 채운다. */
   private readonly previewOddsResults = new Map<string, PreviewOdds>();
+  /** 온체인 잔액 (소문자 지갑 주소). 대사 스펙이 직접 채운다. */
+  private readonly balances = new Map<string, bigint>();
 
   /**
    * 테스트용: 논스를 소비된 것으로 표시합니다 (S15P21A503-199).
@@ -133,6 +135,47 @@ export class MockChainAdapter implements ChainPort {
     return Promise.resolve(
       this.previewOddsResults.get(`${eventId}:${optionIndex}`) ?? UNAVAILABLE,
     );
+  }
+
+  /**
+   * 심어 둔 온체인 잔액을 돌려줍니다 (S15P21A503-359).
+   *
+   * ## 기본값이 `hardBalance` 가 아니라 **0 이 아닌 이유**
+   *
+   * 둘 다 틀렸다. mock 은 원장을 모르므로 `hardBalance` 를 흉내 낼 수 없고, 0 을 주면
+   * 심지 않은 모든 사용자가 **대사 불일치로 잡힌다** — 대사를 쓰지 않는 다른 스펙까지
+   * 경보를 만들게 된다.
+   *
+   * 그래서 심지 않았으면 {@link setBalance} 로 심으라고 **던진다.** 대사는 값이 정확해야
+   * 의미가 있는 기능이라, 목이 지어낸 값으로 초록불이 뜨는 쪽이 더 나쁘다.
+   *
+   * @param _pointTokenAddress - 사용하지 않는다. mock 에는 컨트랙트가 하나뿐이다
+   * @param account - 조회할 지갑 주소
+   * @returns {@link setBalance} 로 심은 잔액
+   */
+  balanceOf(_pointTokenAddress: string, account: string): Promise<bigint> {
+    const key = account.toLowerCase();
+    const balance = this.balances.get(key);
+
+    if (balance === undefined) {
+      return Promise.reject(
+        new Error(
+          `mock 에 온체인 잔액이 심어져 있지 않습니다: ${key} — setBalance() 로 심는다`,
+        ),
+      );
+    }
+
+    return Promise.resolve(balance);
+  }
+
+  /**
+   * 테스트용: 지갑의 온체인 잔액을 심습니다 (S15P21A503-359).
+   *
+   * @param account - 지갑 주소
+   * @param balance - 조회 시 돌려줄 온체인 잔액
+   */
+  setBalance(account: string, balance: bigint): void {
+    this.balances.set(account.toLowerCase(), balance);
   }
 
   getEvents(

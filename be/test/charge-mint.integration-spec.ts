@@ -91,6 +91,11 @@ class FakeAdminTx implements AdminTxPort {
         );
   }
 
+  /** 이 스펙은 복구 판별을 돌리지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
+  getMintReceipt(): Promise<null> {
+    return Promise.resolve(null);
+  }
+
   createEvent(): Promise<SentTx> {
     throw new Error('이 스펙은 부르지 않는다');
   }

@@ -163,6 +163,11 @@ class FakeChain implements ChainPort {
     return Promise.resolve([]);
   }
 
+  /** 이 스펙은 대사를 돌리지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
+  balanceOf(): Promise<bigint> {
+    return Promise.resolve(0n);
+  }
+
   /** 인출은 배당률을 보지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
   previewOdds(): Promise<PreviewOdds> {
     return Promise.resolve({

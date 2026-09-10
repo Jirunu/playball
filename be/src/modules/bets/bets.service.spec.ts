@@ -87,6 +87,11 @@ class FakeChain implements ChainPort {
   isNonceUsed(): Promise<boolean> {
     return Promise.resolve(false);
   }
+
+  /** 이 스펙은 대사를 돌리지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
+  balanceOf(): Promise<bigint> {
+    return Promise.resolve(0n);
+  }
 }
 
 /**
