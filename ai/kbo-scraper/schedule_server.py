@@ -30,6 +30,10 @@ from selenium.webdriver.support import expected_conditions as EC
 BASE_URL = "https://www.koreabaseball.com/Schedule/Schedule.aspx"
 CACHE_TTL_SECONDS = 120
 
+# 팀 순위는 경기 결과에 따라 하루 한 번 정도만 바뀌므로 일정 캐시(120초)보다 훨씬 길게 잡는다.
+TEAMRANK_SEASON = 2026
+TEAMRANK_CACHE_TTL_SECONDS = 6 * 60 * 60
+
 app = FastAPI(title="kbo-schedule (dev)")
 app.add_middleware(
     CORSMiddleware,
@@ -42,6 +46,7 @@ _driver_lock = threading.Lock()
 _driver = None
 
 _cache: dict[tuple[int, int], tuple[float, list[dict]]] = {}
+_teamrank_cache: tuple[float, dict] | None = None
 
 
 def _get_driver():
@@ -193,6 +198,30 @@ def get_boxscore(game_date: str, away_team: str, home_team: str, away_score: int
         return scrape_box_score(game_date, away_team, home_team, away_score, home_score)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"박스스코어 조회 실패: {e}")
+
+
+def _get_teamrank() -> dict:
+    """팀 순위·상대전적을 TTL 캐시로 조회한다. ai/server의 /api/pregame이 실시간으로
+    호출하는 대상 - S15P21A503-429 참고 (예전엔 정적 파일이었으나 배포 이미지에
+    포함되지 않아 EC2에서 동작하지 않았다)."""
+    global _teamrank_cache
+    from kbo_teamrank import collect_current_season
+
+    now = time.time()
+    if _teamrank_cache and now - _teamrank_cache[0] < TEAMRANK_CACHE_TTL_SECONDS:
+        return _teamrank_cache[1]
+
+    data = collect_current_season(TEAMRANK_SEASON)
+    _teamrank_cache = (now, data)
+    return data
+
+
+@app.get("/teamrank")
+def get_teamrank():
+    try:
+        return _get_teamrank()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"팀 순위 조회 실패: {e}")
 
 
 @app.post("/recap")

@@ -8,8 +8,8 @@ KBO 기록실 '팀 순위'(승/패/게임차/최근10경기/연속/홈-방문 �
 /summary의 team_a/b.rank 필드용 - 지금 당장은 현재 시즌 순위만 있으면 되지만, kbo-team.py와
 동일한 패턴으로 historical 모드도 넣어뒀다 (이 페이지는 1982년까지 조회 가능).
 
-실행: python kbo-teamrank.py            (2026 시즌만, /summary용으로 지금 필요한 것)
-      python kbo-teamrank.py historical (1982-2025 전체, 필요해지면 실행)
+실행: python kbo_teamrank.py            (2026 시즌만, /summary용으로 지금 필요한 것)
+      python kbo_teamrank.py historical (1982-2025 전체, 필요해지면 실행)
 """
 
 import json
