@@ -1,10 +1,16 @@
 import WalletBindingStatus from '@/features/auth/components/WalletBindingStatus'
 import { useWalletBinding } from '@/features/auth/hooks/useWalletBinding'
 
-const CARD = 'flex flex-col rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+/*
+  `min-w-0` 이 필요하다. 그리드·플렉스 항목의 기본 `min-width: auto` 는 **내용의 최소 폭까지
+  칸을 늘린다** — 지갑 주소 한 줄(약 390px)이 들어오면서 375px 화면에서 카드가 443px 로
+  불어나 페이지를 가로로 밀어냈다 (S15P21A503-394).
+*/
+const CARD = 'flex min-w-0 flex-col rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
 /** 불일치일 때. 면 전체가 문제를 말한다. */
-const CARD_ALERT = 'flex flex-col rounded-lg border border-failed bg-failed-bg p-6 shadow-raised'
+const CARD_ALERT =
+  'flex min-w-0 flex-col rounded-lg border border-failed bg-failed-bg p-6 shadow-raised'
 
 /**
  * 버튼 자리 — 카드 왼쪽 아래.
@@ -66,6 +72,9 @@ type ConnectedWalletCardProps = {
    * 별표 각주 문구. 화면마다 이 지갑이 하는 일이 달라서 기본값을 그대로 쓰면 틀린 말이 된다
    * — 베팅 화면에서 "충전할 코인이 나갑니다" 는 사실이 아니다(포인트를 쓰고, 지갑은 서명만 한다).
    * 불일치일 때는 위 안내가 이미 재연결을 요구하므로 어느 문구도 그리지 않는다.
+   *
+   * **바꿀 수 없다는 사실은 여기 적지 않는다** — 화면과 무관하게 늘 같은 말이라 카드가
+   * 별표 두 번째 줄로 항상 붙인다 (S15P21A503-394).
    */
   note?: string
 }
@@ -87,7 +96,7 @@ type ConnectedWalletCardProps = {
 export default function ConnectedWalletCard({
   boundAddress,
   switchAsAccent = false,
-  note = '충전할 코인은 이 지갑에서 나갑니다. 가입시 등록한 지갑은 바꿀 수 없습니다.',
+  note = '충전할 코인은 이 지갑에서 나갑니다.',
 }: ConnectedWalletCardProps) {
   const { binding, connect, switchAccount, isConnecting } = useWalletBinding(boundAddress)
   const isMismatched = binding?.kind === 'MISMATCHED'
@@ -118,11 +127,21 @@ export default function ConnectedWalletCard({
         불일치일 때는 위 안내가 이미 "등록한 지갑으로 재연결해 주세요" 로 끝난다. 여기에
         각주를 또 붙이면 별표 두 줄이 같은 말을 반복한다.
       */}
+      {/*
+        각주를 **줄마다 별표 하나**로 둔다 (S15P21A503-394). 두 문장을 한 줄에 이어 붙이면
+        어디까지가 이 화면 이야기이고 어디부터가 늘 참인 제약인지 구분되지 않는다.
+      */}
       {isMismatched ? null : (
-        <p className="mt-3 flex gap-1 text-body-sm text-n-400">
-          <span aria-hidden="true">*</span>
-          <span className="break-words">{note}</span>
-        </p>
+        <div className="mt-3 space-y-1 text-body-sm text-n-400">
+          <p className="flex gap-1">
+            <span aria-hidden="true">*</span>
+            <span className="break-words">{note}</span>
+          </p>
+          <p className="flex gap-1">
+            <span aria-hidden="true">*</span>
+            <span className="break-words">가입시 등록한 지갑은 바꿀 수 없습니다.</span>
+          </p>
+        </div>
       )}
 
       {isInstalled ? (

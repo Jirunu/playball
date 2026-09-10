@@ -65,12 +65,16 @@ export function parseMyProfile(value: unknown): MyProfile {
   }
 
   /*
-    🔴 **`withdrawableBalance` 는 아직 서버가 주지 않는다** (S15P21A503-418, 요청 문서
-    `fe/docs/api/user-withdrawable-balance.md`). 없으면 `pointBalance` 로 채운다.
+    🔴 **이 응답에 `withdrawableBalance` 는 없다** (S15P21A503-418). BE 는 그 값을
+    `GET /users/{userId}/balance` 의 `availableForWithdraw` 로 내주고, 이 경로의
+    `pointBalance` 는 가용 **베팅**액이다. 없으면 `pointBalance` 로 채운다.
 
     필수로 두면 실서버에 붙는 날 **내 정보와 인출 화면이 통째로 죽는다** — 모르는 모양이라고
-    파서가 던지기 때문이다. 반대로 폴백을 두면 서버가 주기 전까지는 지금과 같은 값으로
-    검증한다. Soft 가 0 인 동안은 두 값이 같으므로 그 판정이 맞다.
+    파서가 던지기 때문이다.
+
+    ⚠️ 다만 폴백은 **틀린 값을 조용히 넣는다.** 선지급(S15P21A503-356)이 들어와 있어 실제로
+    두 값이 갈라지는데, 폴백은 인출 상한을 가용 베팅액으로 올려 잡는다 — 사용자가 인출할 수
+    없는 금액을 입력할 수 있고 접수에서 거절당한다. 잔액 주소로 옮기는 것이 실제 해결이다.
   */
   const withdrawable =
     typeof value.withdrawableBalance === 'string' ? value.withdrawableBalance : value.pointBalance

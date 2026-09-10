@@ -387,7 +387,7 @@ function BetForm({
       */}
       <ConnectedWalletCard
         boundAddress={boundAddress}
-        note="베팅은 이 지갑으로 서명합니다. 가입시 등록한 지갑은 바꿀 수 없습니다."
+        note="베팅은 이 지갑으로 서명합니다."
         switchAsAccent
       />
     </div>
