@@ -6,7 +6,7 @@ services:
     init: true
     restart: unless-stopped
     env_file: ["${SCRAPER_ENV_FILE:?required}"]
-    networks: [backend-scraper]
+    networks: [ai-scraper]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8020/docs')"]
       interval: 10s
@@ -15,6 +15,6 @@ services:
       start_period: 20s
 
 networks:
-  backend-scraper:
-    name: ${BACKEND_SCRAPER_NETWORK_NAME:-pred-block-backend-scraper-network}
+  ai-scraper:
+    name: ${AI_SCRAPER_NETWORK_NAME:-pred-block-ai-scraper-network}
     external: true

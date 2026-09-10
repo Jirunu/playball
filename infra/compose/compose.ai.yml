@@ -8,7 +8,7 @@ services:
     environment:
       KBO_CHATBOT_BASE_URL: ${KBO_CHATBOT_BASE_URL:-http://chatbot:8010}
     ports: ["127.0.0.1:${AI_HOST_PORT:-8000}:8000"]
-    networks: [ai, backend-ai]
+    networks: [ai, backend-ai, ai-scraper]
     depends_on:
       chatbot: { condition: service_healthy }
     healthcheck:
@@ -39,4 +39,7 @@ networks:
     external: true
   backend-ai:
     name: ${BACKEND_AI_NETWORK_NAME:-pred-block-backend-ai-network}
+    external: true
+  ai-scraper:
+    name: ${AI_SCRAPER_NETWORK_NAME:-pred-block-ai-scraper-network}
     external: true
