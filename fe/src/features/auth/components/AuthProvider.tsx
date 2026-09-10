@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
-import { clearAccessToken, getAccessToken, setAccessToken } from '@/app/api/authToken'
+import {
+  clearAccessToken,
+  getAccessToken,
+  onAccessTokenRemoved,
+  setAccessToken,
+} from '@/app/api/authToken'
+import { onUnauthorized } from '@/app/api/unauthorizedSignal'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import { AuthContext, type AuthState, type AuthStatus } from '@/features/auth/model/authContext'
 import type { AuthUser, LogInRequest } from '@/features/auth/model/types'
@@ -47,6 +53,35 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     })()
 
     return () => controller.abort()
+  }, [])
+
+  /**
+   * 세션이 끊긴 것을 두 경로로 듣는다 (S15P21A503-505).
+   *
+   * - **401 응답** — 이 탭의 토큰이 만료됐거나 서버가 모르는 토큰이다
+   * - **다른 탭의 토큰 삭제** — 거기서 로그아웃했다
+   *
+   * 결론이 같으므로 처리도 같다. **여기서 화면을 이동시키지 않는다** — 상태만 anonymous 로
+   * 두면 AuthRouteGuard 가 보호된 화면만 로그인 화면으로 보낸다. 전역으로 이동시키면
+   * 비로그인에서도 열려야 하는 목록·상세까지 끌려간다.
+   *
+   * 이미 anonymous 인 경우를 따로 거르지 않는다. 같은 값을 다시 쓰는 setState 는 React 가
+   * 리렌더를 건너뛰고, clearAccessToken 은 지울 것이 없으면 아무 일도 하지 않는다.
+   */
+  useEffect(() => {
+    const dropSession = () => {
+      clearAccessToken()
+      setUser(null)
+      setStatus('anonymous')
+    }
+
+    const offUnauthorized = onUnauthorized(dropSession)
+    const offTokenRemoved = onAccessTokenRemoved(dropSession)
+
+    return () => {
+      offUnauthorized()
+      offTokenRemoved()
+    }
   }, [])
 
   const logIn = useCallback(async (request: LogInRequest): Promise<AuthUser> => {

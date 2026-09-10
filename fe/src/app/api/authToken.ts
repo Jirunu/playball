@@ -35,3 +35,23 @@ export function clearAccessToken(): void {
     // 저장소를 쓸 수 없는 환경. 저장된 토큰도 없다.
   }
 }
+
+/**
+ * **다른 탭**에서 토큰이 지워지면 알린다. 돌려받은 함수를 부르면 해제된다.
+ *
+ * `storage` 이벤트는 값을 바꾼 탭에는 오지 않고 나머지 탭에만 온다 — 그래서 이 구독이
+ * 자기 자신의 로그아웃에는 반응하지 않는다.
+ *
+ * 구독을 여기 두는 이유는 `STORAGE_KEY` 다. 키를 밖으로 내보내면 저장소 지식이 두 파일로
+ * 갈라져, 키를 바꿀 때 한쪽만 고치는 일이 생긴다 (S15P21A503-505).
+ */
+export function onAccessTokenRemoved(listener: () => void): () => void {
+  const handle = (event: StorageEvent) => {
+    // 다른 키의 변경과 "값이 바뀐" 경우를 거른다. 지워진 것(newValue === null)만 본다.
+    if (event.key !== STORAGE_KEY || event.newValue !== null) return
+    listener()
+  }
+
+  window.addEventListener('storage', handle)
+  return () => window.removeEventListener('storage', handle)
+}
