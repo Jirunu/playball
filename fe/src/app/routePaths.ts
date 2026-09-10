@@ -12,6 +12,11 @@ export const ROUTE_PATHS = {
   claim: '/me/bets/:eventId/claim',
   charge: '/charge',
   chargeConfirm: '/charge/confirm',
+  /**
+   * 충전 결과. **결과가 경로를 갖는 이유가 있다** (S15P21A503-436, 감사 `PT-06`) — 확인
+   * 화면의 state 로만 두면 완료 뒤 새로고침에 충전 폼이 다시 떠서 두 번째 결제가 나간다.
+   */
+  chargeResult: '/charge/result',
   withdraw: '/withdraw',
   // 확인 화면은 S15P21A503-349 가 만든다. 신청 화면의 제출 대상이라 경로만 먼저 둔다.
   withdrawConfirm: '/withdraw/confirm',

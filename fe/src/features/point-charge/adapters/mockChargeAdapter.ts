@@ -83,7 +83,40 @@ const CONFIRM_AFTER = 3
 
 /** 원장 줄을 흉내낸 저장소. 조회가 신청 결과를 되돌려주려면 필요하다. */
 type MockRow = { result: ChargeResult; polls: number }
-const rows = new Map<string, MockRow>()
+
+/**
+ * ⚠️ **새로고침을 견뎌야 한다** (S15P21A503-436).
+ *
+ * 충전 결과가 자기 경로(`/charge/result?id=…`)를 갖게 되면서, 그 화면을 새로고침하는 것이
+ * 검증해야 할 동작이 됐다 — 재결제 폼이 다시 뜨지 않는다는 것이 `PT-06` 수정의 요지다.
+ * 그런데 모듈 변수는 새로고침에 사라져서, **목업으로 보면 결과 대신 404 가 뜬다.**
+ * 고쳐 놓고 눈으로는 고장난 것처럼 보이는 상태가 된다.
+ *
+ * 그래서 목업만 `sessionStorage` 에 실어 둔다. 탭을 닫으면 사라지므로 시나리오가 누적되지
+ * 않고, 실어 두는 값도 목업이 스스로 만든 것뿐이다. **실 어댑터는 이것을 쓰지 않는다.**
+ */
+const STORE_KEY = 'playball:mock:charges'
+
+function loadRows(): Map<string, MockRow> {
+  try {
+    const raw = sessionStorage.getItem(STORE_KEY)
+    if (raw === null) return new Map()
+    return new Map(Object.entries(JSON.parse(raw) as Record<string, MockRow>))
+  } catch {
+    // 스토리지가 막혀 있거나(시크릿·차단) 값이 깨졌으면 빈 채로 간다. 목업이 못 뜨는 것보다 낫다.
+    return new Map()
+  }
+}
+
+const rows = loadRows()
+
+function saveRows(): void {
+  try {
+    sessionStorage.setItem(STORE_KEY, JSON.stringify(Object.fromEntries(rows)))
+  } catch {
+    // 저장에 실패해도 이번 세션의 메모리 상태는 멀쩡하다. 조용히 넘어간다.
+  }
+}
 
 /**
  * 확정을 한 칸 진행시킨다. **조회하는 쪽이 어디든 같은 판정을 쓴다** (S15P21A503-391).
@@ -98,6 +131,7 @@ function advance(id: string, row: MockRow): ChargeResult {
   if (row.result.status !== PAID) return row.result
 
   row.polls += 1
+  saveRows()
   if (row.result.amount === NEVER_CONFIRMS || row.polls < CONFIRM_AFTER) {
     return row.result
   }
@@ -111,6 +145,7 @@ function advance(id: string, row: MockRow): ChargeResult {
 
   const confirmed = parseChargeResult({ ...row.result, status: COMPLETED })
   rows.set(id, { ...row, result: confirmed })
+  saveRows()
   return confirmed
 }
 
@@ -267,6 +302,7 @@ export class MockChargeAdapter implements ChargeAdapter {
       })
 
       rows.set(result.id, { result, polls: 0 })
+      saveRows()
       return result
     }
 

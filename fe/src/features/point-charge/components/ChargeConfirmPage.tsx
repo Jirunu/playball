@@ -1,27 +1,15 @@
-import { useEffect, useState } from 'react'
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router'
-import { CHARGE_STATUSES, MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
+import { useRef, useState } from 'react'
+import { Navigate, useNavigate, useSearchParams } from 'react-router'
+import { MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import {
-  authAdapter,
-  useAuth,
-  useCurrentUserId,
-  useWalletBinding,
-  type WalletBindingState,
-} from '@/features/auth'
+import { useAuth, useWalletBinding, type WalletBindingState } from '@/features/auth'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { checkAmount, formatAmount } from '@/features/point-charge/lib/chargeAmount'
-import type { ChargeResult } from '@/features/point-charge/model/types'
 import { toChecksumAddress } from '@/features/wallet'
 
 const [SUCCESS, REJECTED] = MOCK_PAYMENT_RESULTS
-// CHARGE_STATUSES = ['REQUESTED', 'PAID', 'COMPLETED', 'FAILED'].
-// REQUESTED 는 모킹 PG 흐름에 나타나지 않아 쓰지 않는다.
-const [, PAID, COMPLETED, FAILED] = CHARGE_STATUSES
-
-const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
 const BASE_BUTTON =
   'rounded-md px-4 py-3 font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
@@ -85,7 +73,12 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
   const [paymentId] = useState(() => crypto.randomUUID())
 
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [result, setResult] = useState<ChargeResult | null>(null)
+  /**
+   * 즉시 닫히는 래치. **`isSubmitting` 만으로는 부족하다** — React state 갱신은 다음 렌더에
+   * 반영되므로 같은 클릭 묶음 안에서 두 번째 클릭이 옛 `false` 를 보고 통과한다.
+   * ref 는 대입 즉시 보이므로 그 창을 닫는다 (인출 확인 화면과 같은 방식).
+   */
+  const inFlight = useRef(false)
   const [error, setError] = useState<SubmitError | null>(null)
 
   /**
@@ -102,22 +95,34 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
 
   const submit = async (paymentResult: MockPaymentResult) => {
     // 버튼 disabled 만으로는 부족하다. state 갱신 전에 두 번 눌릴 수 있다.
-    if (isSubmitting) return
+    if (inFlight.current || isSubmitting) return
+    inFlight.current = true
 
     setIsSubmitting(true)
     setError(null)
     try {
       const value = await chargeAdapter.charge({ paymentId, amount, paymentResult })
-      // 거절도 201 이다. status 로 갈리며, 여기서 catch 되지 않는다.
-      setResult(value)
+      /*
+        거절도 201 이다. status 로 갈리며, 여기서 catch 되지 않는다.
+
+        🔴 **결과를 이 컴포넌트 state 에 담지 않는다** (S15P21A503-436, 감사 `PT-06`).
+        그러면 URL 이 `/charge/confirm?amount=…` 그대로라, 완료 화면에서 새로고침하는 순간
+        같은 폼이 **새 `paymentId` 로** 다시 떠서 두 번째 충전이 나갈 수 있었다.
+        결과는 자기 경로를 갖는다. `replace` 라 뒤로가기도 이 폼으로 돌아오지 않는다.
+
+        `setIsSubmitting(false)` 를 하지 않는다 — 이 컴포넌트는 곧 사라지고, 그 사이 버튼은
+        잠겨 있어야 한다.
+      */
+      void navigate(`${ROUTE_PATHS.chargeResult}?id=${encodeURIComponent(value.id)}`, {
+        replace: true,
+      })
     } catch (cause) {
       setError(toSubmitError(cause))
-    } finally {
       setIsSubmitting(false)
+    } finally {
+      inFlight.current = false
     }
   }
-
-  if (result !== null) return <ChargeResultView result={result} />
 
   // 결과를 모르는 실패에서는 다시 보낼 수단을 주지 않는다. 같은 paymentId 라 409 로 막히긴
   // 하지만 "다시 눌러도 된다" 는 신호 자체가 틀렸다 — 민팅이 이미 나갔을 수 있다.
@@ -358,177 +363,5 @@ function SubmitErrorView({ error }: { error: SubmitError }) {
         위 버튼으로 다시 시도할 수 있습니다. 같은 요청 번호로 보내므로 두 번 충전되지 않습니다.
       </p>
     </div>
-  )
-}
-
-/**
- * 확정 폴링 (S15P21A503-288).
- *
- * 간격·상한은 백엔드가 정해준 값이다. 확정 반영이 인덱서 주기(`INDEXER_POLL_MS`, 기본
- * 3000ms)에 묶여 있어 더 빨리 물어봐도 일찍 알 수 없다.
- *
- * **상한이 필요한 이유**는 민팅 전송이 실제로 나가지 않은 경우 `PAID` 가 영영 풀리지 않기
- * 때문이다. 상한에 닿아도 **실패로 단정하지 않는다** — 복구 루틴이 나중에 살려낼 수 있다.
- */
-const POLL_INTERVAL_MS = 3000
-
-/**
- * 상한을 **횟수가 아니라 경과 시간**으로 잰다.
- *
- * 브라우저는 숨겨진 탭의 타이머를 조인다 — 실측으로 12초에 1회까지 느려졌다(3초 간격이
- * 정상). 횟수로 세면 사용자가 다른 탭을 보는 동안 "20회" 가 60초가 아니라 20분이 되고,
- * 돌아왔을 때 여전히 "처리 중" 이 떠 있다. 시간으로 재면 조여진 만큼 덜 물어보되 판정
- * 시점은 의도한 대로 유지된다.
- */
-const POLL_TIMEOUT_MS = 60_000
-
-function ChargeResultView({ result: initial }: { result: ChargeResult }) {
-  const userId = useCurrentUserId()
-  const [result, setResult] = useState(initial)
-  const [isDelayed, setIsDelayed] = useState(false)
-  const [balance, setBalance] = useState<string | null>(null)
-
-  const isPending = result.status === PAID
-
-  useEffect(() => {
-    // 거절이나 확정으로 끝난 건은 물어볼 것이 없다.
-    if (!isPending || isDelayed) return
-
-    const controller = new AbortController()
-    const startedAt = Date.now()
-
-    const poll = () => {
-      if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
-        setIsDelayed(true)
-        return
-      }
-
-      void chargeAdapter
-        .getCharge(result.id, controller.signal)
-        .then((value) => {
-          if (controller.signal.aborted) return
-          setResult(value)
-        })
-        .catch(() => {
-          // 조회 실패는 조용히 넘긴다. 다음 주기가 다시 묻고, 상한이 결국 막는다.
-          // 여기서 오류를 띄우면 잠깐의 네트워크 끊김이 "충전 실패" 처럼 보인다.
-        })
-    }
-
-    const timer = setInterval(poll, POLL_INTERVAL_MS)
-
-    /**
-     * 탭으로 돌아오면 다음 주기를 기다리지 않고 바로 확인한다.
-     *
-     * 숨겨진 탭에서는 타이머가 조여져 실측 12초에 1회까지 느려졌다. 그대로 두면 사용자가
-     * 돌아왔을 때 이미 확정된 충전이 한동안 "처리 중" 으로 남아 있는다.
-     */
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') poll()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-
-    return () => {
-      controller.abort()
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [isPending, isDelayed, result.id])
-
-  // 확정된 뒤에만 잔액을 읽는다. 그 전에는 아직 늘지 않아서, 읽어봐야 옛 값이다.
-  useEffect(() => {
-    if (result.status !== COMPLETED) return
-
-    const controller = new AbortController()
-    void authAdapter
-      .getMyProfile(userId, controller.signal)
-      .then((profile) => {
-        if (controller.signal.aborted) return
-        setBalance(profile.pointBalance)
-      })
-      .catch(() => {
-        // 잔액을 못 읽어도 충전은 성공했다. 잔액 줄만 감춘다.
-      })
-
-    return () => controller.abort()
-  }, [userId, result.status])
-
-  const failed = result.status === FAILED
-  const completed = result.status === COMPLETED
-
-  return (
-    <section className="max-w-read space-y-6" aria-labelledby="charge-result-heading">
-      <h1 className="text-h1" id="charge-result-heading">
-        {failed
-          ? '충전이 거절되었습니다'
-          : completed
-            ? '충전이 완료되었습니다'
-            : '충전을 처리하고 있습니다'}
-      </h1>
-
-      <div className={CARD} role="status">
-        <dl>
-          <div className="border-b border-n-100 py-3">
-            <dt className="text-body-sm text-n-400">금액</dt>
-            <dd className="mt-1">
-              <span className="text-metric-md tabular-nums">{formatAmount(result.amount)}</span> P
-            </dd>
-          </div>
-          <div className={balance === null ? 'py-3' : 'border-b border-n-100 py-3'}>
-            <dt className="text-body-sm text-n-400">상태</dt>
-            <dd className="mt-1 text-body-sm">
-              {/*
-                PAID 에 "완료" 라고 쓰지 않는다. 잔액이 느는 시점은 민팅 확정 하나뿐이고
-                (S15P21A503-175), 그 전까지 지갑에는 아무것도 없다.
-              */}
-              {failed ? (
-                <span className="text-failed">
-                  실패 — {result.failReason ?? '사유가 전달되지 않았습니다.'}
-                </span>
-              ) : completed ? (
-                <span className="text-success">완료 — 지갑에 반영되었습니다.</span>
-              ) : isDelayed ? (
-                // 실패가 아니다. 상한은 "우리가 그만 물어본다" 는 뜻일 뿐이다.
-                <span className="text-pending">
-                  블록체인 반영이 예상보다 오래 걸리고 있습니다. 충전은 취소되지 않았으니 잠시 후 내
-                  정보에서 확인해 주세요.
-                </span>
-              ) : (
-                <span className="text-pending">
-                  블록체인에 기록되는 중입니다. 보통 몇 초면 끝납니다.
-                </span>
-              )}
-            </dd>
-          </div>
-          {balance === null ? null : (
-            <div className="py-3">
-              <dt className="text-body-sm text-n-400">현재 잔액</dt>
-              <dd className="mt-1">
-                <span className="text-metric-md tabular-nums">{formatAmount(balance)}</span> P
-              </dd>
-            </div>
-          )}
-        </dl>
-
-        {/*
-          txHash 가 null 이어도 실패로 읽지 않는다. "안 보냈다" 가 아니라 "보냈는지 모른다"
-          이며(백엔드 DTO), 상태 판정은 status 로만 한다. 그래서 없으면 줄을 감춘다.
-        */}
-        {result.txHash === null ? null : (
-          <p className="mt-1 font-mono text-body-sm break-all text-n-400">
-            트랜잭션 {result.txHash}
-          </p>
-        )}
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.me}>
-          내 정보로
-        </Link>
-        <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.charge}>
-          계속 충전하기
-        </Link>
-      </div>
-    </section>
   )
 }
