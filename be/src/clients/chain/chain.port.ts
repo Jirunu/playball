@@ -123,6 +123,39 @@ export interface ChainPort {
     optionIndex: number,
     blockTag: bigint,
   ): Promise<PreviewOdds>;
+
+  /**
+   * 지갑이 실제로 들고 있는 포인트 토큰 잔액을 조회합니다 (S15P21A503-359).
+   *
+   * ## 왜 필요한가 — 원장·체인 대사의 유일한 기준
+   *
+   * `hardBalance` 는 *"체인 `balanceOf` 의 DB 투영"* 으로 정의돼 있다(정책 I7,
+   * `ledger.ts` 머리말). 그 정의가 실제로 지켜지는지 확인할 방법이 지금까지 없었다.
+   * 원장 안쪽 신호만으로는 **원장에 줄조차 없는 불일치**를 탐지할 수 없다.
+   *
+   * ## 🔴 정지 상태에서만 같다
+   *
+   * 진행 중인 흐름이 있으면 **달라도 정상이다.**
+   *
+   * | 진행 중인 일 | 방향 |
+   * |---|---|
+   * | 민팅이 채굴됐는데 확정 판정 전 | `balanceOf` > `hardBalance` |
+   * | 베팅이 온체인에 나갔는데 인덱싱 전 | `balanceOf` < `hardBalance` |
+   * | 인출 소각이 나갔는데 인덱싱 전 | `balanceOf` < `hardBalance` |
+   * | 상금 수령이 채굴됐는데 인덱싱 전 | `balanceOf` > `hardBalance` |
+   *
+   * **그래서 호출자는 정지 상태를 먼저 판정해야 한다.** 그러지 않고 비교하면 정상 운영
+   * 중에도 매번 경보가 울리고, 돈을 다루는 시스템에서 **오경보는 무경보만큼 나쁘다.**
+   * 판정 조건은 `charge-recovery.service.ts` 의 대사 단계에 있다.
+   *
+   * ⚠️ **컨트랙트 주소를 인자로 받는다** — `getEvents` · `isNonceUsed` · `previewOdds` 와
+   * 같은 규칙이다. 이 포트는 특정 컨트랙트에 묶이지 않은 조회 계층이다.
+   *
+   * @param pointTokenAddress - PointToken 컨트랙트 주소
+   * @param account - 조회할 지갑 주소
+   * @returns 온체인 잔액. `decimals = 0` 이라 값이 곧 포인트 수다
+   */
+  balanceOf(pointTokenAddress: string, account: string): Promise<bigint>;
 }
 
 /** ChainPort DI 토큰 */

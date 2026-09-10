@@ -99,6 +99,19 @@ model User {
   softReserved BigInt @default(0)
   /** hardBalance 안에서 잠긴 금액. 베팅과 인출이 **이 한 칸을 나눠 쓴다**. `0 ≤ hardReserved ≤ hardBalance` */
   hardReserved BigInt @default(0)
+
+  /**
+   * 이 사용자의 잔액을 마지막으로 **체인과 대사한** 시각 (S15P21A503-359).
+   *
+   * 대사는 `hardBalance` 를 온체인 `balanceOf` 와 대조하는 일인데, **정지 상태에서만**
+   * 둘이 같다(진행 중인 충전·베팅·인출·수령이 있으면 달라도 정상이다). 정지 상태인
+   * 사용자를 매 틱 다시 물어보면 잔액이 안 변한 사람에게 영원히 RPC 를 쏘게 되므로,
+   * **마지막 대사 이후 잔액이 바뀐 사람만** 후보로 삼는다 (`reconciledAt < updatedAt`).
+   *
+   * ⚠️ 이 칸을 갱신할 때 `updatedAt` 을 밀면 안 된다. 밀리면 자기 자신 때문에 다음 틱에
+   * 또 후보가 되어 조건이 무의미해진다 — `ledger.ts` 가 `$executeRaw` 로 이 칸만 쓴다.
+   */
+  reconciledAt DateTime? @db.Timestamptz(3)
   address        String @db.VarChar(255)
   // 연락처 성격이라 인증·UNIQUE 없음.
   email          String @db.VarChar(100)
@@ -504,6 +517,22 @@ model PointTransaction {
    * 그 시점에 브로드캐스트는 아직 안 했으므로 유실은 없지만 그 줄은 영원히 전송되지 않는다.
    */
   mintRawTx String? @db.Text
+
+  /**
+   * [CHARGE 전용] 이 민팅의 **브로드캐스트 시도 횟수** (S15P21A503-359).
+   *
+   * `CHARGE_REMINT_MAX_ATTEMPTS` 를 넘으면 워커가 재브로드캐스트를 멈추고 복구 서비스가
+   * `MINT_DELAY_MANUAL_REVIEW:` 를 붙인다. 상한이 없으면 체인이 오래 죽었을 때 같은
+   * 서명본을 영원히 다시 보낸다.
+   *
+   * 🔴 **세는 곳은 워커 하나뿐이다.** 브로드캐스트를 실제로 부르는 곳이 거기라서다.
+   * 복구 서비스가 세면 *"몇 번 보냈나"* 가 아니라 *"몇 번 들여다봤나"* 를 세게 된다.
+   *
+   * ⚠️ **상한을 넘겨도 `PAID` 다.** 지연은 실패의 증거가 아니다 — 여기서 Soft 를 걷으면
+   * 늦게 채굴된 민팅이 잔액 없이 확정된다. 상한의 역할은 *"노드를 무의미하게 두드리는
+   * 것을 멈추고 사람을 부르는 것"* 이고 잔액 판단이 아니다 (정책 §5-3).
+   */
+  mintAttempts Int @default(0)
 
   // 🔴 **블록 해시 칸을 여기 두지 않는다** (S15P21A503-358). 최종 확정 판정에는 관측
   // 당시의 해시가 필요하지만, 그 값은 이미 `chain_events` 에 있고 위 좌표 세 칸이 양쪽에서

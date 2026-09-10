@@ -99,6 +99,10 @@ class FakeAdminTx implements AdminTxPort {
     throw new Error('이 스펙은 부르지 않는다');
   }
 
+  getMintReceipt(): Promise<never> {
+    throw new Error('이 스펙은 부르지 않는다');
+  }
+
   createEvent(params: CreateEventParams): Promise<SentTx> {
     const failure = this.nextFailure;
     this.nextFailure = null;
@@ -208,6 +212,11 @@ class FakeChain implements ChainPort {
 
   getEvents(): Promise<NormalizedChainEvent[]> {
     return Promise.resolve([]);
+  }
+
+  /** 이 스펙은 대사를 돌리지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
+  balanceOf(): Promise<bigint> {
+    return Promise.resolve(0n);
   }
 
   isNonceUsed(): Promise<boolean> {

@@ -9,6 +9,7 @@ import {
   type AdminTxFailure,
   type AdminTxPort,
   type CreateEventParams,
+  type MintReceipt,
   type SentTx,
   type SignedTx,
 } from '../admin-tx.port';
@@ -49,11 +50,19 @@ export class MockAdminTxAdapter implements AdminTxPort {
    */
   readonly broadcasts: string[] = [];
 
+  /**
+   * 조회된 영수증의 트랜잭션 해시. **같은 값이 두 번 들어올 수 있다** —
+   * *"같은 사람을 반복해서 묻지 않는다"* 를 스펙이 이것으로 관찰한다 (S15P21A503-359).
+   */
+  readonly receiptQueries: string[] = [];
+
   private seq = 0;
   private nextFailure: AdminTxFailure | null = null;
   private nextBroadcastFailure: AdminTxFailure | null = null;
   /** 이미 채굴된 것으로 취급할 서명 원본 바이트 */
   private readonly mined = new Set<string>();
+  /** {@link setReceipt} 로 심은 영수증. 없으면 조회가 `null` 을 준다 */
+  private readonly receipts = new Map<string, MintReceipt>();
 
   constructor(private readonly chainId: number = 31337) {}
 
@@ -179,6 +188,31 @@ export class MockAdminTxAdapter implements AdminTxPort {
     if (failure !== null) return Promise.reject(new AdminTxError(failure));
 
     return Promise.resolve();
+  }
+
+  /**
+   * 민팅 영수증 조회를 모의 처리합니다 (S15P21A503-359).
+   *
+   * **기본값이 `null` 이다.** 심지 않은 트랜잭션은 *"아직 모른다"* 로 답한다 — 실제
+   * 노드에서 가장 흔한 응답이고, 스펙이 *"보류한다"* 를 먼저 관찰하게 된다.
+   * {@link setReceipt} 로 심는다.
+   *
+   * ⚠️ **조회 실패도 `null` 이다.** 실제 어댑터가 예외를 삼키고 `null` 을 주므로 목도
+   * 던지지 않는다 — 목이 던지면 호출자의 오류 경로가 실제와 다르게 검증된다.
+   */
+  getMintReceipt(txHash: string): Promise<MintReceipt | null> {
+    this.receiptQueries.push(txHash);
+    return Promise.resolve(this.receipts.get(txHash) ?? null);
+  }
+
+  /**
+   * 해당 트랜잭션의 영수증을 심습니다 (S15P21A503-359).
+   *
+   * @param txHash - 영수증을 붙일 트랜잭션 해시
+   * @param receipt - 조회 시 돌려줄 영수증. `status`·`mint` 로 판별 분기를 고른다
+   */
+  setReceipt(txHash: string, receipt: MintReceipt): void {
+    this.receipts.set(txHash, receipt);
   }
 
   private record(call: AdminCall): Promise<SentTx> {

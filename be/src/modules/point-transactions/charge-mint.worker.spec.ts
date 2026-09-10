@@ -78,6 +78,11 @@ class FakeAdminTx implements AdminTxPort {
       : Promise.reject(new AdminTxError(this.broadcastFailure));
   }
 
+  /** 이 스펙은 복구 판별을 돌리지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
+  getMintReceipt(): Promise<null> {
+    return Promise.resolve(null);
+  }
+
   createEvent(): Promise<SentTx> {
     throw new Error('이 스펙은 부르지 않는다');
   }
@@ -114,7 +119,7 @@ type Mocks = {
   executeRaw: jest.Mock;
 };
 
-function createWorker(remintAfterMinutes = 30): Mocks {
+function createWorker(remintAfterMinutes = 30, maxAttempts = 3): Mocks {
   const steps: Step[] = [];
 
   // 후보 조회가 두 번 불린다 — 1차(재브로드캐스트) · 2차(최초 전송). `where` 로 갈라
@@ -152,8 +157,11 @@ function createWorker(remintAfterMinutes = 30): Mocks {
   const adminTx = new FakeAdminTx(steps);
 
   const config = {
-    get: (key: string) =>
-      key === 'CHARGE_REMINT_AFTER_MINUTES' ? remintAfterMinutes : undefined,
+    get: (key: string) => {
+      if (key === 'CHARGE_REMINT_AFTER_MINUTES') return remintAfterMinutes;
+      if (key === 'CHARGE_REMINT_MAX_ATTEMPTS') return maxAttempts;
+      return undefined;
+    },
   } as unknown as ConfigService<Env, true>;
 
   return {
@@ -222,6 +230,8 @@ describe('ChargeMintWorker — 브로드캐스트 전에 식별자를 저장한�
         txHash: `${TX_HASH.slice(0, 64)}00`,
         mintNonce: 0,
         mintRawTx: `${RAW_TX.slice(0, 64)}00`,
+        // 최초 전송도 한 번의 시도다 (S15P21A503-359). 같은 UPDATE 에 함께 들어간다.
+        mintAttempts: 1,
       },
     });
   });
@@ -275,7 +285,9 @@ describe('ChargeMintWorker — 재전송은 같은 서명본이다', () => {
 
     const result = await worker.runOnce();
 
+    // 앞의 `update` 는 전송 시도 횟수다 (S15P21A503-359). 보내기 전에 센다.
     expect(steps).toEqual([
+      { step: 'update', id: 1n, data: { mintAttempts: { increment: 1 } } },
       { step: 'broadcast', rawTx: `${RAW_TX.slice(0, 64)}7` },
     ]);
     // `signMint` 가 한 번도 없다. 있으면 새 논스를 배정해 이중 민팅이 된다.
@@ -292,6 +304,7 @@ describe('ChargeMintWorker — 재전송은 같은 서명본이다', () => {
     await worker.runOnce();
 
     expect(steps).toEqual([
+      { step: 'update', id: 1n, data: { mintAttempts: { increment: 1 } } },
       { step: 'broadcast', rawTx: `${RAW_TX.slice(0, 64)}3` },
     ]);
   });
@@ -353,7 +366,9 @@ describe('ChargeMintWorker — 막힌 논스 뒤에 새 서명을 쌓지 않는�
     const result = await worker.runOnce();
 
     // 1차(재브로드캐스트)가 2차(신규 서명)보다 먼저다.
+    // 맨 앞 update 는 재브로드캐스트의 시도 횟수 증가다 (S15P21A503-359).
     expect(steps.map((s) => s.step)).toEqual([
+      'update',
       'broadcast',
       'signMint',
       'update',
@@ -467,5 +482,81 @@ describe('ChargeMintWorker — 실패를 원장에 남기는 방식', () => {
       failed: 0,
       blocked: false,
     });
+  });
+});
+
+/**
+ * 전송 시도 횟수 (S15P21A503-359).
+ *
+ * 상한이 없으면 체인이 오래 죽었을 때 같은 서명본을 **영원히** 다시 보낸다. 그리고 복구
+ * 서비스가 `MINT_DELAY_MANUAL_REVIEW:` 를 붙여도 다음 틱이 또 보내면 사람이 볼 목록이
+ * 계속 흔들린다 — 그래서 세는 곳과 멈추는 곳이 **둘 다 워커**여야 한다.
+ */
+describe('ChargeMintWorker — 전송 시도 횟수 (S15P21A503-359)', () => {
+  it('최초 전송이 식별자와 같은 UPDATE 에서 시도 1 을 기록한다', async () => {
+    const { worker, steps, findMany } = createWorker();
+    onlyUnsigned(findMany, [unsigned(1n)]);
+
+    await worker.runOnce();
+
+    // 갈라지면 식별자는 저장됐는데 횟수는 0 인 줄이 생긴다.
+    const persisted = steps.find((s) => s.step === 'update');
+    expect(persisted?.step === 'update' && persisted.data).toMatchObject({
+      chainId: expect.any(Number) as number,
+      txHash: expect.any(String) as string,
+      mintNonce: expect.any(Number) as number,
+      mintRawTx: expect.any(String) as string,
+      mintAttempts: 1,
+    });
+  });
+
+  it('재브로드캐스트가 보내기 **전에** 횟수를 올린다', async () => {
+    const { worker, steps, findMany } = createWorker();
+    onlySigned(findMany, [signedRow(1n)]);
+
+    await worker.runOnce();
+
+    // 🔴 보낸 뒤에 세면 그 사이 프로세스가 죽었을 때 횟수가 안 늘어 상한이 영원히 안 찬다.
+    const order = steps.map((s) => s.step);
+    expect(order).toEqual(['update', 'broadcast']);
+
+    const counted = steps[0];
+    expect(counted?.step === 'update' && counted.data).toEqual({
+      mintAttempts: { increment: 1 },
+    });
+  });
+
+  it('상한을 넘긴 줄은 재브로드캐스트 후보에서 빠진다', async () => {
+    const { worker, findMany } = createWorker(30, 3);
+
+    await worker.runOnce();
+
+    const calls = findMany.mock.calls as [{ where: Record<string, unknown> }][];
+    const rebroadcast = calls.find((c) => c[0].where.mintRawTx !== null);
+
+    // 이 조건이 없으면 상한이 아무 일도 하지 않는다.
+    expect(rebroadcast?.[0].where).toMatchObject({
+      mintAttempts: { lt: 3 },
+    });
+  });
+
+  it('상한은 설정값을 그대로 쓴다', async () => {
+    const { worker, findMany } = createWorker(30, 7);
+
+    await worker.runOnce();
+
+    const calls = findMany.mock.calls as [{ where: Record<string, unknown> }][];
+    const rebroadcast = calls.find((c) => c[0].where.mintRawTx !== null);
+
+    expect(rebroadcast?.[0].where).toMatchObject({ mintAttempts: { lt: 7 } });
+  });
+
+  it('최초 전송 후보는 상한으로 거르지 않는다', async () => {
+    const { worker, findMany } = createWorker();
+
+    await worker.runOnce();
+
+    // 아직 한 번도 안 보낸 줄이라 상한과 무관하다. 조건을 넣으면 뜻만 흐려진다.
+    expect(unsignedQuery(findMany).where).not.toHaveProperty('mintAttempts');
   });
 });

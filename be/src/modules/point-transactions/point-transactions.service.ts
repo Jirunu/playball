@@ -18,7 +18,7 @@ import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
-import { REFUND_REQUIRED, truncate } from './charge-fail-reason';
+import { CHARGE_FAIL_REASON, truncate } from './charge-fail-reason';
 import type { ChargeDetailResponseDto } from './dto/charge-detail.response.dto';
 import type { CreateChargeRequestDto } from './dto/create-charge.request.dto';
 import type { CreateChargeResponseDto } from './dto/create-charge.response.dto';
@@ -283,7 +283,7 @@ export class PointTransactionsService {
         data: {
           status: FAILED,
           failReason: truncate(
-            `${REFUND_REQUIRED} ${granted.reason} 선지급 한도를 초과했습니다.`,
+            `${CHARGE_FAIL_REASON.REFUND_REQUIRED} ${granted.reason} 선지급 한도를 초과했습니다.`,
           ),
         },
         select: CHARGE_ROW_SELECT,

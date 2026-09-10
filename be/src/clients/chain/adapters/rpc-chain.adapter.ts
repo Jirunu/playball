@@ -37,6 +37,16 @@ const PREVIEW_ODDS_ABI = [
   'function previewOdds(uint256 eventId, uint8 optionIndex) external view returns (bool available, uint256 netPool, uint256 optionPool)',
 ] as const;
 
+/**
+ * 잔액 조회에만 쓰는 최소 ABI (S15P21A503-359).
+ *
+ * 원장·체인 대사가 `hardBalance` 를 이 값과 대조한다. `NONCE_VIEW_ABI` 와 마찬가지로
+ * `eth_call` 용이라 이벤트 조각과 섞지 않는다.
+ */
+const BALANCE_VIEW_ABI = [
+  'function balanceOf(address account) external view returns (uint256)',
+] as const;
+
 /** 감시 대상 컨트랙트 ABI 조각 목록 */
 export const WATCHED_EVENTS = [
   ...MARKET_EVENT_FRAGMENTS,
@@ -179,6 +189,30 @@ export class RpcChainAdapter implements ChainPort {
     );
 
     return { available, netPool, optionPool };
+  }
+
+  /**
+   * 지갑의 온체인 포인트 토큰 잔액을 읽습니다 (S15P21A503-359).
+   *
+   * `isNonceUsed` 와 같은 모양이다 — 이 어댑터가 토큰 주소를 들고 있지 않아 매번
+   * `Contract` 를 만들고, 호출 빈도가 대사 한 틱당 최대 20건이라 캐시할 이유가 없다.
+   *
+   * ⚠️ **예외를 삼키지 않는다.** 조회 실패를 잔액 0 으로 답하면 그것이 곧 *"체인에
+   * 토큰이 없다"* 는 대사 불일치로 읽혀 **거짓 경보**가 된다. 호출자가 건별로 감싸
+   * 그 사용자만 건너뛴다.
+   *
+   * @param pointTokenAddress - PointToken 컨트랙트 주소
+   * @param account - 조회할 지갑 주소
+   * @returns 온체인 잔액
+   */
+  balanceOf(pointTokenAddress: string, account: string): Promise<bigint> {
+    const token = new Contract(
+      pointTokenAddress,
+      BALANCE_VIEW_ABI,
+      this.provider,
+    ) as unknown as { balanceOf(account: string): Promise<bigint> };
+
+    return token.balanceOf(account);
   }
 
   /**

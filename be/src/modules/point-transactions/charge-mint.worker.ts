@@ -17,7 +17,7 @@ import {
 } from '../../clients/chain/admin-tx.port';
 import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { REFUND_REQUIRED, truncate } from './charge-fail-reason';
+import { CHARGE_FAIL_REASON, truncate } from './charge-fail-reason';
 
 const CHARGE = POINT_DIRECTIONS[0];
 const PAID = CHARGE_STATUSES[1];
@@ -123,11 +123,18 @@ type FailureOutcome = 'CONFIRMED' | 'UNKNOWN';
 export class ChargeMintWorker {
   private readonly logger = new Logger(ChargeMintWorker.name);
 
+  /** 재브로드캐스트 상한. 넘긴 줄은 복구 서비스가 수동 확인 대상으로 표시한다 */
+  private readonly maxAttempts: number;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ADMIN_TX_PORT) private readonly adminTx: AdminTxPort,
     private readonly config: ConfigService<Env, true>,
-  ) {}
+  ) {
+    this.maxAttempts = config.get('CHARGE_REMINT_MAX_ATTEMPTS', {
+      infer: true,
+    });
+  }
 
   /**
    * 한 틱을 처리한다. **1차(재브로드캐스트)가 2차(신규 서명)보다 먼저다.**
@@ -195,6 +202,10 @@ export class ChargeMintWorker {
         status: PAID,
         mintRawTx: { not: null },
         updatedAt: { lte: threshold },
+        // 🔴 **상한을 넘긴 줄은 더 보내지 않는다** (S15P21A503-359). 이 조건이 없으면
+        // 상한이 아무 일도 하지 않는다 — 복구 서비스가 `MINT_DELAY_MANUAL_REVIEW:` 를
+        // 붙여도 다음 틱이 또 보내고 사람이 볼 목록이 계속 흔들린다.
+        mintAttempts: { lt: this.maxAttempts },
       },
       orderBy: { mintNonce: 'asc' },
       take: BATCH_SIZE,
@@ -204,6 +215,10 @@ export class ChargeMintWorker {
     for (const row of stale) {
       // `mintRawTx: { not: null }` 로 걸렀지만 Prisma 의 타입은 여전히 nullable 이다.
       if (row.mintRawTx === null) continue;
+
+      // 🔴 **보내기 전에 센다.** 보낸 뒤에 세면 그 사이 프로세스가 죽었을 때 횟수가 안
+      // 늘어 상한이 영원히 안 찬다 — 같은 줄을 무한히 다시 보내게 된다.
+      await this.countAttempt(row.id);
 
       try {
         await this.adminTx.broadcast(row.mintRawTx);
@@ -304,6 +319,25 @@ export class ChargeMintWorker {
   }
 
   /**
+   * 재브로드캐스트 시도를 하나 센다 (S15P21A503-359).
+   *
+   * 실패를 삼킨다. 세지 못하는 것은 *"상한에 늦게 도달한다"* 로 끝나고, 그 때문에
+   * 전송을 멈추면 정상 재전송까지 막힌다 — 둘 중 덜 나쁜 쪽을 고른다.
+   *
+   * ⚠️ `updatedAt` 이 함께 밀리므로 **이것 자체가 백오프이기도 하다.** 브로드캐스트가
+   * 성공해 확정을 기다리는 동안 매 틱 다시 집히지 않는다.
+   */
+  private async countAttempt(id: bigint): Promise<void> {
+    await this.prisma.pointTransaction
+      .update({ where: { id }, data: { mintAttempts: { increment: 1 } } })
+      .catch((error: unknown) => {
+        this.logger.warn(
+          `민팅 시도 횟수 기록 실패 — pointTransactionId=${id.toString()} ${String(error)}`,
+        );
+      });
+  }
+
+  /**
    * 서명으로 확정된 식별 정보 네 칸을 **한 UPDATE 로** 원장 줄에 남긴다.
    *
    * ## 네 칸이 한 문장이어야 하는 이유
@@ -333,6 +367,9 @@ export class ChargeMintWorker {
           txHash: signed.txHash,
           mintNonce: signed.nonce,
           mintRawTx: signed.rawTx,
+          // 최초 전송도 한 번의 시도다. **이 UPDATE 에 함께 넣어 문장을 늘리지 않는다** —
+          // 갈라지면 식별자는 저장됐는데 횟수는 0 인 줄이 생긴다 (S15P21A503-359).
+          mintAttempts: 1,
         },
       });
       return true;
@@ -382,7 +419,11 @@ export class ChargeMintWorker {
       await this.prisma.pointTransaction
         .update({
           where: { id },
-          data: { failReason: truncate(`MINT_SEND_UNKNOWN: ${detail}`) },
+          data: {
+            failReason: truncate(
+              `${CHARGE_FAIL_REASON.MINT_SEND_UNKNOWN} ${detail}`,
+            ),
+          },
         })
         .catch((error: unknown) => {
           // 갱신에 실패하면 `updatedAt` 이 안 밀려 다음 틱에 또 집힌다. 같은 서명본을
@@ -406,7 +447,7 @@ export class ChargeMintWorker {
           data: {
             status: FAILED,
             failReason: truncate(
-              `${REFUND_REQUIRED} ${failure} ${
+              `${CHARGE_FAIL_REASON.REFUND_REQUIRED} ${failure} ${
                 cause instanceof AdminTxError && cause.detail !== undefined
                   ? cause.detail
                   : '체인이 민팅 요청을 거절했습니다.'
