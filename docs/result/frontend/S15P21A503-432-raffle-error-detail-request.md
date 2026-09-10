@@ -104,3 +104,46 @@ docs/result/frontend/S15P21A503-432-…             | 신규
 ```
 
 **코드 변경 없음.**
+
+
+---
+
+## 정정 — 요청 두 건 중 하나를 철회한다 (2026-09-10, 전수 감사 `S15P21A503-433`)
+
+이 문서를 쓴 뒤 프런트엔드 전수 감사를 하면서 백엔드를 직접 읽었고, **요청 하나가 틀렸다는 것을 확인했다.**
+MR 을 만들기 전이라 여기서 걷어낸다.
+
+### ❌ 철회 — `fe/docs/api/raffle-create-validation-details.md` (파일 삭제)
+
+이 문서는 *"400 응답에 `error.details` 를 달아 필드를 지목할 수 있게 해 달라"* 고 요청했다.
+**백엔드가 이미 주고 있다.** 요청한 것이 없어서가 아니라 **FE 가 받아 놓고 쓰지 않고 있었다.**
+
+| 위치 | 확인한 것 |
+|---|---|
+| `be/src/bootstrap.ts:38-46` | 전역 `ValidationPipe.exceptionFactory` 가 `{ field, reasons }` 배열을 `AppException` 에 싣는다 |
+| `be/src/modules/raffle-events/raffle-events.service.ts:464-487` | `assertConsistent` 도 같은 모양으로 `details` 를 만든다 |
+| `be/src/common/filters/all-exceptions.filter.ts:80` | 표준 봉투에 그대로 나간다 — `{ success: false, error: { code, message, details, requestId } }` |
+| `fe/src/app/api/client.ts:126` | **FE 도 이미 꺼내고 있다** — `details: payload.error.details` |
+
+실제 차이는 필드 이름 하나뿐이었다 — 이 문서가 요청한 `message: string` vs 실제 `reasons: string[]`.
+**백엔드에 요청할 일이 아니라 FE 가 `reasons[0]` 을 읽으면 되는 일이다.**
+
+→ 이것은 **FE 쪽 미구현**으로 재분류했다. 감사 계획서 §4-1 의 🟡 목록에
+*"응모 등록 폼이 서버가 준 `error.details` 를 버린다"* 로 올려 뒀다.
+
+**왜 틀렸나** — 이 문서를 쓸 때 `raffle-events.controller.ts` 의 DTO 와 Swagger 서술만 보고
+"필드 단위 정보가 없다" 고 결론지었다. **전역 `ValidationPipe` 설정과 예외 필터를 읽지 않았다.**
+응답 봉투를 만드는 자리는 컨트롤러가 아니라 필터였다.
+
+### ✅ 유지 — `fe/docs/api/raffle-entry-conflict-codes.md`
+
+이쪽은 감사에서 다시 확인했고 **요청이 정당하다.** 409 다섯 갈래가 전부 `ERROR_CODES.CONFLICT` 이고
+`details` 도 없어, 한국어 `message` 문자열을 비교하는 것 말고는 원인을 가릴 방법이 없다.
+
+| `raffle-entries.service.ts` | 원인 | code | details |
+|---|---|---|---|
+| `:226` | 동시 요청(P2002) | `CONFLICT` | 없음 |
+| `:287` | 추첨 종료 | `CONFLICT` | 없음 |
+| `:295` | 아직 시작 전 | `CONFLICT` | 없음 |
+| `:303` | 마감됨 | `CONFLICT` | 없음 |
+| `:335` | 멱등키 재사용 | `CONFLICT` | 없음 |
