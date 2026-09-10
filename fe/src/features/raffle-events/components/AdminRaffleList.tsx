@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { raffleDetailPath, raffleResultPath, ROUTE_PATHS } from '@/app/routePaths'
 import { adminRaffleEventsAdapter } from '@/features/raffle-events/adapters/adminRaffleEventsAdapter'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
@@ -27,16 +28,6 @@ const MAX_PAGE_BUTTONS = 5
  */
 const DANGER_BUTTON =
   'rounded-md bg-navy px-4 py-3 font-medium text-n-0 outline-none hover:bg-navy-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
-}
 
 /**
  * 쪽 이동 버튼. `point-charge/WalletHistory` 와 **같은 클래스 문자열**이다 —
@@ -346,7 +337,7 @@ function EventRow({
             {event.prize.quantity}명 · 1엔트리 {formatMileage(event.entryPrice)} M
           </p>
           <p className="mt-1 text-body-sm text-n-400">
-            마감 {formatDate(event.closesAt)} · 총 엔트리{' '}
+            마감 {formatDateTime(event.closesAt)} · 총 엔트리{' '}
             <span className="text-metric-sm tabular-nums text-navy">{event.totalEntries}</span>
           </p>
         </div>

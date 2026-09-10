@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import { REJECT_REASON_MESSAGES, type BetStatus } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { claimPath, eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { useCurrentUserId } from '@/features/auth'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
@@ -26,12 +27,6 @@ const PAGE_BUTTON =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 
 const PAGE_SIZE = 20
-
-const CREATED_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-  timeZone: 'Asia/Seoul',
-})
 
 const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
   PENDING_SETTLEMENT: '결과 대기 중',
@@ -264,7 +259,7 @@ function MyBetRow({ bet }: { bet: MyBet }) {
       </div>
 
       <p className="text-body-sm break-words text-n-500">
-        {bet.optionLabel} · {CREATED_FORMATTER.format(new Date(bet.createdAt))}
+        {bet.optionLabel} · {formatDateTime(bet.createdAt)}
       </p>
 
       {bet.betStatus === 'QUEUED' ? (
@@ -414,9 +409,7 @@ function ClaimStatusSummary({ bet }: { bet: MyBet }) {
         <div className="space-y-1 text-body-sm text-success">
           <p>
             수령 시각{' '}
-            {bet.claimedAt === null
-              ? '확인할 수 없습니다'
-              : CREATED_FORMATTER.format(new Date(bet.claimedAt))}
+            {bet.claimedAt === null ? '확인할 수 없습니다' : formatDateTime(bet.claimedAt)}
           </p>
           {bet.payoutAmount === null ? null : (
             <p className="tabular-nums">수령 완료액 {formatPoint(bet.payoutAmount)} P</p>

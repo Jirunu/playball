@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { raffleEntryPath, raffleResultPath, ROUTE_PATHS } from '@/app/routePaths'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
 import { formatMileage } from '@/features/raffle-events/lib/formatMileage'
@@ -17,17 +18,6 @@ import {
 import type { RaffleEvent } from '@/features/raffle-events/model/types'
 
 import RaffleStatusChip from './RaffleStatusChip'
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
-/** 목록 카드와 같은 방식. 읽을 수 없는 값에 화면을 죽이지 않는다. */
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
-}
 
 type LoadState =
   | { kind: 'loading' }
@@ -219,7 +209,7 @@ function DetailBody({ event, now }: { event: RaffleEvent; now: number }) {
         <div>
           <dt className="text-body-sm text-n-400">응모 기간</dt>
           <dd className="mt-1 break-words text-body-sm font-medium">
-            {formatDate(event.opensAt)} ~ {formatDate(event.closesAt)}
+            {formatDateTime(event.opensAt)} ~ {formatDateTime(event.closesAt)}
           </dd>
         </div>
       </dl>
@@ -247,7 +237,7 @@ function StageAction({ event, stage }: { event: RaffleEvent; stage: RaffleStage 
             응모하기
           </button>
           <p className="mt-2 text-body-sm text-n-400">
-            {formatDate(event.opensAt)}부터 응모할 수 있습니다.
+            {formatDateTime(event.opensAt)}부터 응모할 수 있습니다.
           </p>
         </>
       )
