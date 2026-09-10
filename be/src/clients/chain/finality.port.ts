@@ -46,6 +46,32 @@ export interface FinalityPort {
     blockNumber: bigint,
     blockHash: string,
   ): Promise<Finality>;
+
+  /**
+   * 재조직이 더는 일어날 수 없다고 볼 수 있는 블록 번호를 돌려준다 (S15P21A503-430).
+   *
+   * **이 번호 이하의 블록은 다시 보지 않아도 된다.** 관측한 블록 전부를 매 틱 다시 판정하면
+   * 확정이 쌓일수록 RPC 가 선형으로 늘기 때문에, 재조직 감지는 이 하한 위만 훑는다.
+   *
+   * ## 🔴 확정 경계와 같은 숫자가 아니다
+   *
+   * | 노드 | 하한 | 확정 경계와 |
+   * |---|---|---|
+   * | `finalized` 지원 | `finalized` 번호 | **같다.** 결정적이라 확정된 것이 뒤집히지 않는다 |
+   * | 미지원 (폴백) | `최신 − REORG_WATCH_BLOCKS` | **다르다. 더 깊다** |
+   *
+   * 폴백의 확인 수 규칙은 **확률적**이라 한 번 `FINAL` 로 찍은 블록도 뒤집힐 수 있다. 그래서
+   * 하한을 확정 경계에 맞추면 이미 확정된 블록이 재검사 대상에서 빠져 재조직을 영영 못 잡는다
+   * (`REORG_WATCH_BLOCKS` 기본 500 은 `CHAIN_CONFIRMATIONS=64` 의 약 7.8배다).
+   *
+   * ⚠️ **조회에 실패하면 `null` 이다.** `0n` 이 아니다 — `0n` 은 *"전부 감시 대상"* 이라는
+   * 뜻이고, 노드에 닿지 못한 상태에서 그 값을 돌려주면 호출자가 판정 불가한 블록을 전부
+   * 훑는다. 호출자는 `null` 을 보면 이번 틱의 감지를 건너뛴다.
+   *
+   * @param chainId - 판정을 요청하는 체인 ID. 어댑터가 붙은 체인과 다르면 하한을 알 수 없다
+   * @returns 하한 블록 번호(포함), 또는 알 수 없으면 `null`
+   */
+  getReorgWatchFloor(chainId: number): Promise<bigint | null>;
 }
 
 /** FinalityPort DI 토큰 */

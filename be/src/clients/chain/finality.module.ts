@@ -5,6 +5,7 @@
 
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JsonRpcProvider } from 'ethers';
 import type { Env } from '../../common/config/env.schema';
 import { MockFinalityAdapter } from './adapters/mock-finality.adapter';
 import { RpcFinalityAdapter } from './adapters/rpc-finality.adapter';
@@ -31,10 +32,15 @@ import { FINALITY_PORT, type FinalityPort } from './finality.port';
           throw new Error('CHAIN_ADAPTER=rpc 에는 CHAIN_RPC_URL 이 필요합니다');
         }
 
+        const chainId = config.get('CHAIN_ID', { infer: true });
+
+        // provider 를 여기서 만들어 넘긴다 — 어댑터가 URL 로 직접 만들면 가짜 provider 를
+        // 넣을 자리가 없어, `finalized` 지원 판정과 폴백 경로를 단위 테스트로 볼 수 없다.
         return new RpcFinalityAdapter(
-          rpcUrl,
-          config.get('CHAIN_ID', { infer: true }),
+          new JsonRpcProvider(rpcUrl, chainId, { staticNetwork: true }),
+          chainId,
           config.get('CHAIN_CONFIRMATIONS', { infer: true }),
+          config.get('REORG_WATCH_BLOCKS', { infer: true }),
         );
       },
       inject: [ConfigService],

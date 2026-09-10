@@ -148,6 +148,16 @@ class FakeFinality implements FinalityPort {
       this.verdicts.get(blockNumber.toString()) ?? 'FINAL',
     );
   }
+
+  /**
+   * 심은 블록이 전부 감시 대상이 되게 `0n` 을 돌려준다 (S15P21A503-430).
+   *
+   * 실제 하한 계산(`finalized` 우선 · 확인 수 폴백)은 `rpc-finality.adapter.spec.ts` 가
+   * 본다. 여기서 보는 것은 하한 위의 블록을 받았을 때 복구가 무엇을 하는가다.
+   */
+  getReorgWatchFloor(): Promise<bigint | null> {
+    return Promise.resolve(0n);
+  }
 }
 
 describe('충전 장애 복구 (통합)', () => {

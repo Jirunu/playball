@@ -73,6 +73,11 @@ class StubFinality implements FinalityPort {
   check(): Promise<Finality> {
     return Promise.resolve(this.verdict);
   }
+
+  /** 이 서비스는 부르지 않는다 — 재조직 감지는 충전 복구의 몫이다. */
+  getReorgWatchFloor(): Promise<bigint | null> {
+    return Promise.resolve(0n);
+  }
 }
 
 describe('MintFinalityService', () => {
