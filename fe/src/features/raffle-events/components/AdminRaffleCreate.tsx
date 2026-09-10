@@ -1,0 +1,344 @@
+import { useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
+
+import { isRetryableError, toErrorView, type ErrorView } from '@/app/api/errorView'
+import { raffleDetailPath, ROUTE_PATHS } from '@/app/routePaths'
+import { adminRaffleEventsAdapter } from '@/features/raffle-events/adapters/adminRaffleEventsAdapter'
+import { toCreateRaffleEventRequest } from '@/features/raffle-events/api/adminRaffleEventsApi'
+import { formatMileage } from '@/features/raffle-events/lib/formatMileage'
+import {
+  CARD,
+  PRIMARY_CTA,
+  READ_WIDTH,
+  SECONDARY_ACTION,
+} from '@/features/raffle-events/lib/styles'
+import type { CreateRaffleEventResult, RaffleEventForm } from '@/features/raffle-events/model/types'
+
+const LABEL = 'block text-body-sm font-medium text-n-400'
+const FIELD =
+  'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed'
+/** 숫자 칸만 자릿수를 고정한다. 제목·설명에는 붙이지 않는다. */
+const NUMBER_FIELD = `${FIELD} tabular-nums`
+
+const EMPTY_FORM: RaffleEventForm = {
+  title: '',
+  opensAtDate: '',
+  opensAtTime: '',
+  closesAtDate: '',
+  closesAtTime: '',
+  entryPrice: '',
+  prizeName: '',
+  prizeQuantity: '',
+  prizeDescription: '',
+  prizeImageUrl: '',
+}
+
+type SubmitError = ErrorView & { canRetry: boolean }
+
+/**
+ * 관리자 응모 이벤트 등록 (S15P21A503-381).
+ *
+ * ## 시각을 `Date` 로 옮기지 않는다
+ *
+ * 🔴 `<input type="date">` 와 `<input type="time">` 이 주는 `"YYYY-MM-DD"` · `"HH:MM"` 을
+ * **문자열 그대로 이어 붙여** `+09:00` 을 단다. `new Date(...).toISOString()` 을 거치면
+ * UTC 로 바뀌어 **브라우저 타임존에 따라 값이 흔들리는데 오류가 나지 않는다** — 시연 기기가
+ * 다른 타임존이면 관리자가 입력한 시각과 다른 이벤트가 만들어진다.
+ *
+ * 그 조립은 `api/adminRaffleEventsApi.ts` 의 `toCreateRaffleEventRequest` 가 한다
+ * (`-374`). 화면마다 조립하면 두 화면에서 각자 틀린다.
+ *
+ * ## 날짜 라이브러리를 추가하지 않는다
+ *
+ * `dayjs`·`date-fns` 없이 `Intl` 과 문자열 조합으로 끝난다. 폼 라이브러리(`react-hook-form`)
+ * 와 스키마 검증(`zod`)도 쓰지 않는다 — `useState` 와 순수함수로 한다.
+ *
+ * ## 입력값 검증은 S15P21A503-382 다
+ *
+ * 지금은 **제출을 막지 않는다.** 서버가 400 으로 거절하면 그 사실을 보여준다. 필드 단위
+ * 안내와 초점 이동은 `-382` 가 붙인다.
+ */
+export default function AdminRaffleCreate() {
+  const [form, setForm] = useState<RaffleEventForm>(EMPTY_FORM)
+  const [created, setCreated] = useState<CreateRaffleEventResult | null>(null)
+  const [submitError, setSubmitError] = useState<SubmitError | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  /** React state 갱신 전에 두 번 눌리는 경우를 막는다 (코드 규칙 8). */
+  const submitLockRef = useRef(false)
+
+  const set = (key: keyof RaffleEventForm) => (value: string) => {
+    setForm((prev) => ({ ...prev, [key]: value }))
+  }
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (submitLockRef.current) return
+
+    submitLockRef.current = true
+    setIsSubmitting(true)
+    setSubmitError(null)
+
+    try {
+      const result = await adminRaffleEventsAdapter.createEvent(toCreateRaffleEventRequest(form))
+      setCreated(result)
+    } catch (cause) {
+      // 입력값은 그대로 둔다. 다시 채우게 하면 안 된다.
+      setSubmitError({
+        ...toErrorView(cause, '응모 이벤트를 만들지 못했습니다.'),
+        canRetry: isRetryableError(cause),
+      })
+    } finally {
+      submitLockRef.current = false
+      setIsSubmitting(false)
+    }
+  }
+
+  if (created !== null) {
+    return (
+      <CreatedView
+        created={created}
+        onReset={() => {
+          setCreated(null)
+          setForm(EMPTY_FORM)
+        }}
+      />
+    )
+  }
+
+  return (
+    <section className={`${READ_WIDTH} space-y-6`}>
+      <div>
+        <Link
+          className="text-body-sm font-medium text-navy-l1 underline underline-offset-4 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          to={ROUTE_PATHS.adminRaffles}
+        >
+          ← 응모 이벤트 관리
+        </Link>
+        <h1 className="mt-4 text-h1">응모 이벤트 등록</h1>
+      </div>
+
+      {/* noValidate: 브라우저 기본 말풍선 대신 화면 문구를 쓴다 (-382 가 채운다). */}
+      <form className="space-y-6" noValidate onSubmit={handleSubmit}>
+        <div className={`${CARD} space-y-4`}>
+          <h2 className="text-h4">기본 정보</h2>
+
+          <div>
+            <label className={LABEL} htmlFor="raffle-title">
+              제목
+            </label>
+            <input
+              className={`${FIELD} mt-1`}
+              id="raffle-title"
+              maxLength={200}
+              onChange={(e) => set('title')(e.target.value)}
+              type="text"
+              value={form.title}
+            />
+          </div>
+
+          <fieldset>
+            <legend className={LABEL}>응모 시작</legend>
+            <div className="mt-1 flex flex-wrap gap-2">
+              <input
+                className={FIELD}
+                id="raffle-opensAtDate"
+                onChange={(e) => set('opensAtDate')(e.target.value)}
+                type="date"
+                value={form.opensAtDate}
+              />
+              <input
+                className={FIELD}
+                id="raffle-opensAtTime"
+                onChange={(e) => set('opensAtTime')(e.target.value)}
+                type="time"
+                value={form.opensAtTime}
+              />
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend className={LABEL}>응모 마감</legend>
+            <div className="mt-1 flex flex-wrap gap-2">
+              <input
+                className={FIELD}
+                id="raffle-closesAtDate"
+                onChange={(e) => set('closesAtDate')(e.target.value)}
+                type="date"
+                value={form.closesAtDate}
+              />
+              <input
+                className={FIELD}
+                id="raffle-closesAtTime"
+                onChange={(e) => set('closesAtTime')(e.target.value)}
+                type="time"
+                value={form.closesAtTime}
+              />
+            </div>
+            {/* 오프셋을 직접 붙인다는 사실을 관리자에게도 알린다. */}
+            <p className="mt-1 text-body-sm text-n-400">한국 시간(KST, +09:00) 기준입니다.</p>
+          </fieldset>
+
+          <div>
+            <label className={LABEL} htmlFor="raffle-entryPrice">
+              1엔트리당 마일리지
+            </label>
+            <input
+              className={`${NUMBER_FIELD} mt-1`}
+              id="raffle-entryPrice"
+              inputMode="numeric"
+              onChange={(e) => set('entryPrice')(e.target.value)}
+              // type="number" 를 쓰지 않는다. 스피너·지수 표기가 붙고, 브라우저가 잘못된
+              // 값을 빈 문자열로 바꿔 관리자가 무엇을 입력했는지 알 수 없다.
+              type="text"
+              value={form.entryPrice}
+            />
+          </div>
+        </div>
+
+        <div className={`${CARD} space-y-4`}>
+          <h2 className="text-h4">상품</h2>
+
+          <div>
+            <label className={LABEL} htmlFor="raffle-prizeName">
+              상품명
+            </label>
+            <input
+              className={`${FIELD} mt-1`}
+              id="raffle-prizeName"
+              onChange={(e) => set('prizeName')(e.target.value)}
+              type="text"
+              value={form.prizeName}
+            />
+          </div>
+
+          <div>
+            <label className={LABEL} htmlFor="raffle-prizeQuantity">
+              당첨 인원
+            </label>
+            <input
+              className={`${NUMBER_FIELD} mt-1`}
+              id="raffle-prizeQuantity"
+              inputMode="numeric"
+              onChange={(e) => set('prizeQuantity')(e.target.value)}
+              type="text"
+              value={form.prizeQuantity}
+            />
+            {/* `quantity` 는 상품 개수가 아니라 당첨 인원이다(모델 주석). 헷갈리기 쉬워 적어 둔다. */}
+            <p className="mt-1 text-body-sm text-n-400">이 이벤트에서 뽑을 사람 수입니다.</p>
+          </div>
+
+          <div>
+            <label className={LABEL} htmlFor="raffle-prizeDescription">
+              상품 설명 <span className="font-normal">(선택)</span>
+            </label>
+            <textarea
+              className={`${FIELD} mt-1`}
+              id="raffle-prizeDescription"
+              onChange={(e) => set('prizeDescription')(e.target.value)}
+              rows={3}
+              value={form.prizeDescription}
+            />
+          </div>
+
+          <div>
+            <label className={LABEL} htmlFor="raffle-prizeImageUrl">
+              상품 이미지 URL <span className="font-normal">(선택)</span>
+            </label>
+            <input
+              className={`${FIELD} mt-1`}
+              id="raffle-prizeImageUrl"
+              onChange={(e) => set('prizeImageUrl')(e.target.value)}
+              type="text"
+              value={form.prizeImageUrl}
+            />
+            {/* 안 보내면 공개 상세가 영원히 빈칸이다. 선택이지만 그 사실을 알린다. */}
+            <p className="mt-1 text-body-sm text-n-400">
+              비워 두면 공개 상세에 이미지가 표시되지 않습니다.
+            </p>
+          </div>
+        </div>
+
+        {submitError !== null && (
+          <div className="rounded-md bg-failed-bg p-4 text-body-sm text-failed" role="alert">
+            <p className="break-words font-medium">{submitError.message}</p>
+            {submitError.requestId === undefined ? null : (
+              <p className="mt-1 break-all">오류 번호: {submitError.requestId}</p>
+            )}
+            {submitError.canRetry && <p className="mt-1">잠시 후 다시 시도해 주세요.</p>}
+          </div>
+        )}
+
+        <button className={PRIMARY_CTA} disabled={isSubmitting} type="submit">
+          {isSubmitting ? '만드는 중…' : '응모 이벤트 만들기'}
+        </button>
+      </form>
+    </section>
+  )
+}
+
+/**
+ * 등록 성공.
+ *
+ * 🔴 **관리 목록으로 자동 이동하지 않는다.** `/admin/raffles` 는 아직 `ComingSoon`
+ * 자리표시라(`-383` 이 채운다) 보내면 *"준비 중"* 화면으로 떨어진다. 티켓이 열어 둔 두
+ * 선택지 중 **성공 안내를 이 화면에 남기는 쪽**을 골랐다 — `-383` 의 머지 순서에 얽매이지
+ * 않는다.
+ *
+ * 대신 **공개 상세로 가는 링크**를 준다. 등록 직후 실제로 확인할 수 있는 유일한 화면이고,
+ * 응모는 체인을 거치지 않아 **즉시 조회된다**(예측 이벤트와 다른 점이다).
+ */
+function CreatedView({
+  created,
+  onReset,
+}: {
+  created: CreateRaffleEventResult
+  onReset: () => void
+}) {
+  return (
+    <section aria-live="polite" className={`${READ_WIDTH} space-y-6`}>
+      <h1 className="text-h1">응모 이벤트를 만들었습니다</h1>
+
+      <div className={CARD}>
+        <h2 className="break-words text-h3 text-navy">{created.title}</h2>
+        <dl className="mt-4 grid grid-cols-2 gap-4">
+          <div>
+            <dt className="text-body-sm text-n-400">이벤트 번호</dt>
+            <dd className="mt-1 text-metric-sm tabular-nums text-navy">{created.id}</dd>
+          </div>
+          <div>
+            <dt className="text-body-sm text-n-400">1엔트리</dt>
+            <dd className="mt-1 text-metric-sm tabular-nums text-navy">
+              {formatMileage(created.entryPrice)} M
+            </dd>
+          </div>
+          <div>
+            <dt className="text-body-sm text-n-400">상품</dt>
+            <dd className="mt-1 break-words">{created.prize.name}</dd>
+          </div>
+          <div>
+            <dt className="text-body-sm text-n-400">당첨 인원</dt>
+            <dd className="mt-1 text-metric-sm tabular-nums text-navy">{created.prize.quantity}</dd>
+          </div>
+        </dl>
+      </div>
+
+      {/*
+        예측 이벤트 등록과 다른 점을 짚는다. 그쪽은 체인·인덱서를 거쳐 목록에 늦게 뜨는데,
+        응모는 DB 뿐이라 즉시 보인다 — 같은 관리자가 두 화면을 쓰므로 헷갈릴 수 있다.
+      */}
+      <p className="break-words text-body-sm text-n-400">
+        응모 이벤트는 체인을 거치지 않아 목록과 상세에서 바로 확인할 수 있습니다.
+      </p>
+
+      <div className="flex flex-wrap gap-2">
+        <Link className={SECONDARY_ACTION} to={raffleDetailPath(created.id)}>
+          만든 이벤트 보기
+        </Link>
+        <button className={SECONDARY_ACTION} onClick={onReset} type="button">
+          새 이벤트 만들기
+        </button>
+      </div>
+    </section>
+  )
+}
