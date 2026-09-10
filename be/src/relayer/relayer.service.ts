@@ -113,8 +113,11 @@ const STRANDED_SCAN_LIMIT = 20;
  * (`modules/point-transactions/charge-fail-reason.ts` — *"자동 재시도를 멈추고 사람을
  * 부르는 지점이지 잔액 판단이 아니다"*).
  *
- * ⚠️ 베팅 쪽에는 아직 접두사 카탈로그 파일이 없다. S15P21A503-458 이 거절 사유를 공용
- * 카탈로그로 정리할 때 이 값을 함께 옮긴다.
+ * ⚠️ **같은 관용구를 쓰는 표식이 하나 더 있다** — `reorg/reorg-reason.ts` 의
+ * `REORG_MANUAL_REVIEW:`(S15P21A503-431). 그쪽도 `bets.failReason` 에 붙으면서 상태를
+ * 건드리지 않는다. S15P21A503-458 이 베팅 거절 사유를 공용 카탈로그로 정리할 때
+ * **이 값과 그 파일을 함께 봐야 한다** — 접두사가 두 파일에 흩어져 있으면 운영 질의가
+ * 절반을 놓친다(`charge-fail-reason.ts` 가 같은 경고를 적어 두었다).
  */
 const STRANDED_MANUAL_REVIEW = 'STRANDED_MANUAL_REVIEW:';
 
@@ -512,11 +515,19 @@ export class RelayerService {
         // `BUILDING` 배치는 `submittedAt` 이 `null` 이라 **자동으로 제외된다.**
         // 그쪽은 `recoverBuildingBatchesOnBoot` 의 영역이다.
         batch: { submittedAt: { lte: strandedThreshold } },
-        // 자동으로 못 푼다고 판정한 건은 다시 보지 않는다.
+        // 표식이 붙은 건은 **표식 종류와 무관하게** 자동 회수에서 뺀다
+        // (S15P21A503-450 이 넣고 S15P21A503-510 이 근거를 고쳤다).
         //
-        // `QUEUED` 행의 `failReason` 은 항상 `null` 이다 — 거절 사유를 쓰는 세 곳
-        // (`clawbackSoft`·`handleBetRejected`·만료)이 전부 `REJECTED` 와 함께 쓰고,
-        // 재활용은 `QUEUED` 로 되살릴 때 이 칸을 명시적으로 비운다.
+        // `failReason` 이 채워졌다는 것은 누군가 이미 그 건에 판정을 내렸다는 뜻이다 —
+        // 아래에서 이 루틴이 붙이는 `STRANDED_MANUAL_REVIEW:` 도 그렇고, 재조직이
+        // 붙이는 `REORG_MANUAL_REVIEW:`(S15P21A503-431)도 그렇다. 후자는 *"잔액과
+        // 상태를 한 칸도 건드리지 않고 표식만 남긴다"* 는 **사람 몫의 줄**이라,
+        // 여기서 편성을 풀면 사람이 보고 있는 줄을 임의로 바꾼다.
+        //
+        // ⚠️ **`QUEUED` 행에 표식이 없다고 가정하지 마라.** 온체인 거절로 좌표가 찍힌
+        // 행이 재활용(S15P21A503-315)되면 **좌표를 그대로 든 `QUEUED` 행**이 되고
+        // (재활용은 `failReason` 만 비우고 온체인 좌표는 비우지 않는다), 그 옛 블록이
+        // 리오그되면 431 이 그 좌표로 찾아 표식을 쓴다.
         failReason: null,
       },
       // 정렬 없는 `take` 는 뒤쪽을 영원히 굶긴다 (449·448 에서 배운 것).
