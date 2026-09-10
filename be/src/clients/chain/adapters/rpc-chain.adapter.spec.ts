@@ -228,6 +228,8 @@ describe('배포 검증 캐시 (S15P21A503-452)', () => {
   type FakeProvider = {
     getCode: jest.Mock;
     getLogs: jest.Mock;
+    /** `isNonceUsed` 같은 view 호출이 여기로 온다 (S15P21A503-443). */
+    call: jest.Mock;
   };
 
   /**
@@ -247,6 +249,7 @@ describe('배포 검증 캐시 (S15P21A503-452)', () => {
     const provider: FakeProvider = {
       getCode: jest.fn(),
       getLogs: jest.fn().mockResolvedValue([]),
+      call: jest.fn(),
     };
 
     const adapter = new RpcChainAdapter('http://127.0.0.1:8545', 31337);
@@ -283,6 +286,23 @@ describe('배포 검증 캐시 (S15P21A503-452)', () => {
     await read(adapter);
 
     expect(provider.getCode).toHaveBeenCalledTimes(1);
+  });
+
+  it('🔴 isNonceUsed 가 blockTag 를 eth_call 에 실어 보낸다 (S15P21A503-443)', async () => {
+    // 포트가 시점을 받아도 어댑터가 안 넘기면 노드 기본값(`latest`)으로 물어진다 —
+    // 조용히 예전 동작으로 돌아가고 아무 신호가 없다.
+    const { adapter, provider } = createAdapter();
+
+    // isNonceUsed(bool) 반환값 인코딩: 32바이트 중 마지막 1
+    provider.call.mockResolvedValue(`0x${'0'.repeat(63)}1`);
+
+    await expect(
+      adapter.isNonceUsed(ADDRESS, ADDRESS, '7', 'pending'),
+    ).resolves.toBe(true);
+
+    const calls = provider.call.mock.calls as unknown[][];
+    const tx = (calls[0]?.[0] ?? {}) as { blockTag?: unknown };
+    expect(tx.blockTag).toBe('pending');
   });
 
   it('미배포 주소는 재시도해도 통과하지 않는다', async () => {
