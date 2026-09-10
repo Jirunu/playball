@@ -15,6 +15,9 @@ import RaffleStatusChip from './RaffleStatusChip'
 
 const PAGE_SIZE = 50
 
+/** 한 번에 보여줄 쪽 번호 개수. `WalletHistory` 와 같은 값이다. */
+const MAX_PAGE_BUTTONS = 5
+
 /**
  * 되돌릴 수 없는 관리자 액션.
  *
@@ -33,6 +36,30 @@ const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
 function formatDate(value: string): string {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
+}
+
+/**
+ * 쪽 이동 버튼. `point-charge/WalletHistory` 와 **같은 클래스 문자열**이다 —
+ * feature 를 넘어 import 하지 않고 값만 맞춘다(`DANGER_BUTTON` 과 같은 판단).
+ */
+const PAGE_BUTTON =
+  'min-w-8 rounded-md border px-3 py-2 text-body-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
+
+const PAGE_BUTTON_IDLE = 'border-n-400 bg-n-0 text-navy hover:bg-n-50'
+
+const PAGE_BUTTON_CURRENT = 'border-navy bg-navy text-n-0'
+
+/**
+ * 현재 쪽 둘레의 쪽 번호.
+ *
+ * 끝쪽에서도 버튼 수가 줄지 않게 시작점을 당긴다 — 마지막 쪽에 가면 번호가 하나만 남는
+ * 모양이 되지 않는다. (`WalletHistory` 의 같은 이름 함수와 같은 구현이다.)
+ */
+function visiblePages(current: number, total: number): number[] {
+  const start = Math.max(1, Math.min(current - 2, total - MAX_PAGE_BUTTONS + 1))
+  const end = Math.min(total, start + MAX_PAGE_BUTTONS - 1)
+
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index)
 }
 
 type ListState =
@@ -61,12 +88,19 @@ type DrawState =
  *
  * 🔴 추첨은 **한 번 돌리면 끝**이다. 실행 전 확인 단계를 반드시 거친다. 실행 중에는 버튼을
  * 잠근다 — 서버가 하나만 통과시키지만 화면이 두 요청을 만들지 않게 한다.
+ *
+ * ## 쪽 이동이 있어야 하는 이유
+ *
+ * 🔴 전에는 `page: 1` 고정이라 **51번째부터는 화면에 닿을 수 없었다.** 추첨 실행 진입점이
+ * 이 목록뿐이라, 닿지 못하는 이벤트는 **추첨 자체를 못 한다** (S15P21A503-438).
  */
 export default function AdminRaffleList() {
   const [showAll, setShowAll] = useState(false)
   const [list, setList] = useState<ListState>({ kind: 'loading' })
   const [draw, setDraw] = useState<DrawState>({ kind: 'idle' })
   const [reloadCount, setReloadCount] = useState(0)
+  const [pageNumber, setPageNumber] = useState(1)
+  const [totalPages, setTotalPages] = useState(1)
 
   /** 실행 래치. state 로는 같은 tick 의 두 번째 클릭을 못 막는다 (코드 규칙 8). */
   const inFlight = useRef(false)
@@ -77,10 +111,23 @@ export default function AdminRaffleList() {
 
     void raffleEventsAdapter
       .getAll(
-        { page: 1, size: PAGE_SIZE, ...(showAll ? {} : { status: 'CLOSED' }) },
+        { page: pageNumber, size: PAGE_SIZE, ...(showAll ? {} : { status: 'CLOSED' }) },
         controller.signal,
       )
       .then((page) => {
+        // 0건이면 서버가 totalPages 0 을 준다. 쪽 이동은 최소 1쪽으로 센다.
+        setTotalPages(Math.max(1, page.totalPages))
+
+        /*
+          추첨을 돌리면 그 이벤트가 CLOSED 목록에서 빠진다. 마지막 쪽의 마지막 건을
+          돌리면 **그 쪽이 통째로 사라져** 빈 화면에 갇힌다 — 남아 있는 쪽으로 당긴다.
+          이 effect 가 다시 돌면서 그 쪽을 읽는다.
+        */
+        if (page.totalPages > 0 && pageNumber > page.totalPages) {
+          setPageNumber(page.totalPages)
+          return
+        }
+
         setList({ kind: 'ready', events: page.items })
       })
       .catch((cause: unknown) => {
@@ -94,7 +141,7 @@ export default function AdminRaffleList() {
     return () => {
       controller.abort()
     }
-  }, [showAll, reloadCount])
+  }, [showAll, reloadCount, pageNumber])
 
   const runDraw = (event: RaffleEvent) => {
     if (inFlight.current) return
@@ -156,6 +203,8 @@ export default function AdminRaffleList() {
           onClick={() => {
             setList({ kind: 'loading' })
             setShowAll((prev) => !prev)
+            // 거른 목록과 전체 목록은 쪽 수가 다르다. 3쪽에서 토글하면 없는 쪽이 될 수 있다.
+            setPageNumber(1)
           }}
           type="button"
         >
@@ -214,6 +263,52 @@ export default function AdminRaffleList() {
           </ul>
         )}
       </div>
+
+      {/* 쪽이 하나뿐이면 그리지 않는다. 이 줄에는 쪽 번호 말고 다른 조작이 없다. */}
+      {list.kind === 'ready' && totalPages > 1 && (
+        <nav aria-label="쪽 이동" className="mt-4 flex items-center justify-center gap-1">
+          <button
+            aria-label="이전 쪽"
+            className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
+            disabled={pageNumber <= 1}
+            onClick={() => {
+              setPageNumber((value) => value - 1)
+            }}
+            type="button"
+          >
+            ‹
+          </button>
+
+          {visiblePages(pageNumber, totalPages).map((page) => (
+            <button
+              // 스크린리더는 색을 못 읽는다. 현재 쪽을 aria 로도 말한다.
+              aria-current={page === pageNumber ? 'page' : undefined}
+              className={`${PAGE_BUTTON} tabular-nums ${
+                page === pageNumber ? PAGE_BUTTON_CURRENT : PAGE_BUTTON_IDLE
+              }`}
+              key={page}
+              onClick={() => {
+                setPageNumber(page)
+              }}
+              type="button"
+            >
+              {page}
+            </button>
+          ))}
+
+          <button
+            aria-label="다음 쪽"
+            className={`${PAGE_BUTTON} ${PAGE_BUTTON_IDLE}`}
+            disabled={pageNumber >= totalPages}
+            onClick={() => {
+              setPageNumber((value) => value + 1)
+            }}
+            type="button"
+          >
+            ›
+          </button>
+        </nav>
+      )}
     </section>
   )
 }

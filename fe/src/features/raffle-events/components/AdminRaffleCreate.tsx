@@ -93,9 +93,12 @@ function FieldError({ field, errors }: { field: CreateFormField; errors: CreateF
  *
  * ## 입력값 검증 (`-382`)
  *
- * 여섯 항목을 제출 전에 본다(`lib/validateCreateForm.ts`). **첫 오류 필드로 초점을
+ * 일곱 항목을 제출 전에 본다(`lib/validateCreateForm.ts`). **첫 오류 필드로 초점을
  * 옮긴다** — 카드 두 장짜리 폼이라 화면 밖의 칸이 틀렸을 수 있고, 상단 요약만으로는
  * 어디를 고쳐야 하는지 찾아 헤맨다.
+ *
+ * 기준 시각은 **제출하는 순간의 `Date.now()`** 를 넘긴다. 검증 함수는 순수함수라 시계를
+ * 직접 읽지 않는다 (S15P21A503-438).
  *
  * 🔴 **서버 400 을 폼 전체 오류로 뭉개지 않는다.** 화면 검증을 통과했는데 거절당했다면
  * **화면이 모르는 규칙**이 있다는 뜻이다. 어느 필드인지 알 수 없으므로 그 사실을 밝힌다.
@@ -120,7 +123,7 @@ export default function AdminRaffleCreate() {
     event.preventDefault()
     if (submitLockRef.current) return
 
-    const nextErrors = validateCreateForm(form)
+    const nextErrors = validateCreateForm(form, Date.now())
     setErrors(nextErrors)
     setSubmitError(null)
 
