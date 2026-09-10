@@ -16,7 +16,7 @@ import {
 } from '@/features/betting-events'
 import { MyBetsPage, PlaceBetPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
-import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
+import { ChargeConfirmPage, ChargePage, ChargeResultPage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
 import {
   AdminRaffleCreate,
@@ -97,6 +97,14 @@ export default function AppRoutes() {
         element={
           <AuthRouteGuard>
             <ChargeConfirmPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.chargeResult}
+        element={
+          <AuthRouteGuard>
+            <ChargeResultPage />
           </AuthRouteGuard>
         }
       />
