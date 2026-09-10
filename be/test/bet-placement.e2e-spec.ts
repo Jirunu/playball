@@ -618,6 +618,32 @@ describe('베팅 접수 (e2e)', () => {
 
       expect(asError(response).error.code).toBe(ERROR_CODES.BET_EVENT_CLOSED);
     });
+
+    it('화면이 열려 있는 동안에는 deadline 검사가 400 을 내지 않는다', async () => {
+      // S15P21A503-370 §4 C2 의 행동 확인.
+      //
+      // 두 검사가 같은 요청에 걸린다 — `assertOpen`(409, 기준 CLOSE_MARGIN_SECONDS)과
+      // `assertDeadline`(400, 기준 RELAYER_EXPIRY_MARGIN_SECONDS)이다.
+      // 마감이 임박한 이벤트의 서명 만료는 `closesAt` 이므로(`resolveDeadline`),
+      // 화면이 열려 있는 동안 남은 시간은 항상 CLOSE_MARGIN_SECONDS 보다 크다.
+      // CLOSE > EXPIRY 인 한 **deadline 검사가 먼저 걸리는 구간은 존재하지 않는다.**
+      //
+      // 뒤집히면 화면은 "베팅 가능" 인데 접수만 "입력값이 올바르지 않습니다" 를 내는
+      // 설명 불가능한 상태가 된다. 그 조합 자체는 `env.schema.spec.ts` 의 교차 검증이
+      // 부팅 시점에 막는다 — 이 테스트는 그 결과를 행동으로 확인하는 쪽이다.
+      //
+      // 여유 5초는 요청 왕복 시간을 위한 것이다. 경계를 1초로 좁히면 서명·왕복이
+      // 그 안에 안 끝나 409 로 새어 나간다 — 여기서 보려는 것은 그 경계가 아니다.
+      const closeMargin = 15; // .env.test 의 CLOSE_MARGIN_SECONDS
+      await prisma.bettingEvent.update({
+        where: { id: eventId },
+        data: { closesAt: new Date(Date.now() + (closeMargin + 5) * 1000) },
+      });
+
+      const body = await signedBody();
+
+      await post(BETS_PATH, token, body).expect(201);
+    });
   });
 
   // ───────────────────────────────────────────────────────────
