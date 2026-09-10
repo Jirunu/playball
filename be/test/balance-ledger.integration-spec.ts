@@ -1,5 +1,5 @@
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import {
   availableForBet,
   availableForWithdraw,
@@ -13,7 +13,6 @@ import {
   reserveForWithdraw,
   type SoftGrantLimits,
 } from '../src/balance/ledger';
-import { envSchema } from '../src/common/config/env.schema';
 import { PrismaModule } from '../src/common/prisma/prisma.module';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 
@@ -51,13 +50,7 @@ describe('잔액·예약 원장 (Real DB on port 5443)', () => {
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-        PrismaModule,
-      ],
+      imports: [testConfigModule(), PrismaModule],
     }).compile();
 
     prisma = moduleRef.get(PrismaService);

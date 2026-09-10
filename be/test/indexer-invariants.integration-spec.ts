@@ -1,12 +1,11 @@
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import {
   CHAIN_PORT,
   WATCHED_ADDRESSES,
   type WatchedAddress,
 } from '../src/clients/chain/chain.port';
-import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
 
@@ -65,13 +64,9 @@ describe('IndexerService 안전 장치 (통합)', () => {
 
     const moduleRef = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          // process.env 를 그대로 검증하되 배치 크기만 덮는다. 검증을 우회하지 않는 것이
-          // 중요하다 — envSchema 를 건너뛰면 운영과 다른 설정으로 도는 테스트가 된다.
-          validate: (c) =>
-            envSchema.parse({ ...c, INDEXER_BATCH_BLOCKS: String(BATCH) }),
-        }),
+        // 배치 크기만 덮는다. 헬퍼가 검증을 우회하지 않는 것이 중요하다 —
+        // envSchema 를 건너뛰면 운영과 다른 설정으로 도는 테스트가 된다.
+        testConfigModule({ INDEXER_BATCH_BLOCKS: String(BATCH) }),
       ],
       providers: [
         IndexerService,

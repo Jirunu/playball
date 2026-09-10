@@ -1,5 +1,5 @@
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import {
   Contract,
   JsonRpcProvider,
@@ -25,7 +25,6 @@ import {
   type ChainPort,
   type WatchedAddress,
 } from '../src/clients/chain/chain.port';
-import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
 import {
@@ -228,12 +227,9 @@ maybe('실제 체인 어댑터 (통합)', () => {
   async function buildModule(chain: ChainPort, watched: WatchedAddress[]) {
     const moduleRef = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          // `.env.test` 를 그대로 검증한다 — 어댑터는 주입으로 갈아끼우므로
-          // CHAIN_ADAPTER 를 rpc 로 바꿀 필요가 없다.
-          validate: (c) => envSchema.parse(c),
-        }),
+        // `.env.test` 를 그대로 검증한다 — 어댑터는 주입으로 갈아끼우므로
+        // CHAIN_ADAPTER 를 rpc 로 바꿀 필요가 없다.
+        testConfigModule(),
       ],
       providers: [
         IndexerService,
