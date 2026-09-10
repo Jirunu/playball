@@ -30,7 +30,18 @@ export type ChainTxFailure =
   | 'REVERTED'
   | 'INSUFFICIENT_GAS_FUNDS'
   | 'CHAIN_UNREACHABLE'
-  | 'NONCE_CONFLICT';
+  | 'NONCE_CONFLICT'
+  /**
+   * 🔴 **"실패했다" 가 아니라 "결과를 모른다" 다** (S15P21A503-442).
+   *
+   * 트랜잭션이 체인에 갔을 수도, 안 갔을 수도 있다. 그래서 호출자는 이 값을 보면
+   * **되돌리거나 지우면 안 된다** — 줄을 그대로 두고 복구 루틴이 판정하게 넘긴다.
+   * 되돌렸는데 실제로 나갔던 경우가 이중 지급이고, 그건 되돌릴 수 없다.
+   *
+   * 소비 쪽 세 곳(`FAIL_LEDGER_ON`·`RESTORE_ON`·`DISCARD_PENDING_ON`)이 허용목록이라
+   * 이 값은 자동으로 안전 분기로 간다. **그 목록에 이 값을 넣지 마라.**
+   */
+  | 'UNKNOWN';
 
 /** 분류 결과. 오류 클래스는 호출자가 씌운다. */
 export interface ClassifiedEthersError {
@@ -56,16 +67,39 @@ export function pickErrorString(
 }
 
 /**
+ * `CALL_EXCEPTION` 에 컨트랙트 되돌림 데이터가 실려 있는지 본다.
+ *
+ * **이 한 줄이 `CALL_EXCEPTION` 을 둘로 가른다.** ethers 는 `eth_call`·`estimateGas` 의
+ * **모든** 오류를 `CALL_EXCEPTION` 으로 만든다(`provider-jsonrpc.ts:1012-1023`, 감사 CHN-02).
+ * 레이트리밋·타임아웃·파싱 실패까지 전부 같은 코드로 온다. 진짜 되돌림인지는
+ * **노드가 revert payload 를 실었는가**로만 구분된다.
+ *
+ * 빈 `'0x'` 도 되돌림으로 본다 — 사유 없는 `require` 라도 노드가 "되돌렸다" 고 답한 것이다.
+ */
+function hasRevertData(error: unknown): boolean {
+  return pickErrorString(error, 'data')?.startsWith('0x') ?? false;
+}
+
+/**
  * ethers 예외 객체를 체인 전송 실패 분류로 옮긴다.
  *
  * `detail` 은 사람이 읽을 설명이다. `reason`(컨트랙트 되돌림 사유)이 가장 구체적이고,
  * 없으면 `shortMessage`, 그것도 없으면 `message` 순으로 내려간다.
  *
- * 🔴 **`default:` 가 `REVERTED` 다.** 즉 분류하지 못한 실패를 *"체인이 거절했다"* 로
- * 확정한다. 실제로는 전송 계층 오류나 공개 RPC 레이트리밋인 경우가 많아 방향이
- * 정반대인데, 이 티켓(S15P21A503-441)은 **위치만 옮기고 규칙은 그대로 둔다.**
- * 고치는 것은 S15P21A503-442 다 — 합치기와 규칙 변경을 한 커밋에 섞으면
- * 리뷰에서 무엇이 바뀌었는지 볼 수 없다.
+ * ## 🔴 모르는 것을 `REVERTED` 로 확정하지 않는다 (S15P21A503-442)
+ *
+ * 예전에는 `default:` 가 `REVERTED` 였다. 즉 **분류하지 못한 실패를 "체인이 거절했다"**
+ * 로 단정했고, 그러면 호출자가 되돌린다 — 실제로는 나갔을 수 있는데도.
+ * 감사(S15P21A503-352)가 근본 원인 A 로 묶은 🔴 8건이 전부 여기서 나왔다.
+ *
+ * 세 갈래를 고쳤다.
+ *   1. **Node 소켓 코드** — ethers 가 감싸지 않고 원본 그대로 올려보낸다
+ *      (`utils/geturl.ts:122`). `ErrorCode` 16종 어디에도 안 걸려 `default` 로 떨어졌다
+ *   2. **`CALL_EXCEPTION`** — `data` 가 있을 때만 되돌림이다 ({@link hasRevertData})
+ *   3. **`default`** — `UNKNOWN`. 모른다고 답하는 것이 모른 채 단정하는 것보다 낫다
+ *
+ * 목록에 없는 코드가 와도 `UNKNOWN` 으로 떨어지므로 **누락이 파괴적이지 않다.**
+ * 그것이 이 설계의 요점이다.
  *
  * @param error 포착된 예외 객체
  * @returns 실패 분류와 설명
@@ -81,16 +115,30 @@ export function classifyEthersError(error: unknown): ClassifiedEthersError {
     case 'INSUFFICIENT_FUNDS':
       return { failure: 'INSUFFICIENT_GAS_FUNDS', detail };
 
+    // 앞 셋은 ethers 가 분류해 주는 네트워크 장애.
+    // 뒤 여섯은 Node 소켓 코드로, ethers 가 감싸지 않아 원본 그대로 온다(감사 CHN-01) —
+    // `ErrorCode` 16종 어디에도 안 걸려 예전에는 `default` 로 떨어졌다.
     case 'NETWORK_ERROR':
     case 'SERVER_ERROR':
     case 'TIMEOUT':
+    case 'ECONNREFUSED':
+    case 'ECONNRESET':
+    case 'ENOTFOUND':
+    case 'EAI_AGAIN':
+    case 'EPIPE':
+    case 'ETIMEDOUT':
       return { failure: 'CHAIN_UNREACHABLE', detail };
 
     case 'NONCE_EXPIRED':
     case 'REPLACEMENT_UNDERPRICED':
       return { failure: 'NONCE_CONFLICT', detail };
 
+    // 되돌림 데이터가 있을 때만 진짜 되돌림이다 (감사 CHN-02)
+    case 'CALL_EXCEPTION':
+      return { failure: hasRevertData(error) ? 'REVERTED' : 'UNKNOWN', detail };
+
+    // 🔴 모르는 것은 모른다고 답한다 (감사 CHN-01·CHN-03)
     default:
-      return { failure: 'REVERTED', detail };
+      return { failure: 'UNKNOWN', detail };
   }
 }

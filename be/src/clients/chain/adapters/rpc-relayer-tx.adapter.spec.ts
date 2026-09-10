@@ -24,12 +24,38 @@ describe('RpcRelayerTxAdapter', () => {
       expect(res.detail).toBe('nonce too low');
     });
 
-    it('기타 예외를 REVERTED 로 매핑한다', () => {
-      const err = { code: 'CALL_EXCEPTION', reason: 'execution reverted' };
+    it('되돌림 데이터가 있는 CALL_EXCEPTION 을 REVERTED 로 매핑한다', () => {
+      const err = {
+        code: 'CALL_EXCEPTION',
+        reason: 'execution reverted',
+        data: '0x08c379a0',
+      };
       const res = mapEthersError(err);
       expect(res.failure).toBe('REVERTED');
       expect(res.detail).toBe('execution reverted');
     });
+
+    it('되돌림 데이터가 없으면 UNKNOWN 으로 매핑한다', () => {
+      // 🔴 예전에는 이것도 REVERTED 였다 (S15P21A503-442, 역방향 잠금).
+      // ethers 는 레이트리밋·타임아웃까지 CALL_EXCEPTION 으로 만든다 — 되돌림 데이터가
+      // 없으면 체인이 거절했다고 말할 근거가 없다.
+      const err = { code: 'CALL_EXCEPTION', reason: 'execution reverted' };
+      const res = mapEthersError(err);
+      expect(res.failure).toBe('UNKNOWN');
+      expect(res.detail).toBe('execution reverted');
+    });
+
+    it('모르는 코드는 UNKNOWN 으로 매핑한다', () => {
+      expect(mapEthersError({ code: 'SOMETHING_NEW' }).failure).toBe('UNKNOWN');
+      expect(mapEthersError(undefined).failure).toBe('UNKNOWN');
+    });
+
+    it.each(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND'])(
+      'Node 소켓 오류 %s 를 CHAIN_UNREACHABLE 로 매핑한다',
+      (code) => {
+        expect(mapEthersError({ code }).failure).toBe('CHAIN_UNREACHABLE');
+      },
+    );
   });
 
   describe('RELAYER_FUNCTIONS ABI 무결성', () => {
