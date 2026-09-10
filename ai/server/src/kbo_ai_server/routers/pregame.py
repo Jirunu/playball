@@ -30,17 +30,27 @@ _TEAM_INFO = {
     "KT": {"fullName": "KT 위즈", "kboCode": "KT"},
     "SSG": {"fullName": "SSG 랜더스", "kboCode": "SK"},
 }
-_ALIAS_TO_SHORT = {
-    alias: short
-    for short, info in _TEAM_INFO.items()
-    for alias in (info["fullName"], info["kboCode"])
-}
+# BE의 BettingOption.label은 관리자가 팀명을 입력하면 자동으로 "{팀명} 승"(예: "두산
+# 베어스 승") 형태로 채워지는 값이라 완전일치가 아니라 포함 검사가 필요하다 - 짧은
+# 별칭이 긴 별칭 안에서 먼저 걸려 엉뚱하게 매칭되지 않도록 긴 별칭부터 검사한다.
+_ALIASES_BY_LENGTH = sorted(
+    (
+        (alias, short)
+        for short, info in _TEAM_INFO.items()
+        for alias in (short, info["fullName"], info["kboCode"])
+    ),
+    key=lambda pair: len(pair[0]),
+    reverse=True,
+)
 
 
 def _normalize_team_name(name: str) -> str:
-    """정식 전체명·KBO 레거시 코드면 축약명으로 변환. 이미 축약명이거나 미상 팀명이면
-    그대로 반환한다."""
-    return _ALIAS_TO_SHORT.get(name, name)
+    """정식 전체명·KBO 레거시 코드가 포함돼 있으면 축약명으로 변환. 어떤 팀명도 포함돼
+    있지 않으면 그대로 반환한다."""
+    for alias, short in _ALIASES_BY_LENGTH:
+        if alias in name:
+            return short
+    return name
 
 
 def _load_teamrank() -> dict[str, dict]:
