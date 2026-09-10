@@ -888,6 +888,32 @@ describe('RelayerService', () => {
       });
     });
 
+    it('🔴 조회 뒤에 표식이 붙었으면 갱신 가드에 걸려 회수되지 않는다 (S15P21A503-510)', async () => {
+      // 후보 조회는 `failReason: null` 로 걸러내지만, 조회와 갱신 사이에 재조직
+      // (S15P21A503-431)이 `REORG_MANUAL_REVIEW:` 를 쓸 수 있다. 그 줄은 *"잔액과 상태를
+      // 한 칸도 건드리지 않고 표식만 남긴다"* 는 사람 몫이라 편성을 풀면 안 된다.
+      //
+      // ⚠️ `QUEUED` 행에 표식이 없다고 가정할 수 없다 — 온체인 거절로 좌표가 찍힌 행이
+      // 재활용되면 좌표를 그대로 든 `QUEUED` 행이 되고, 그 블록이 리오그되면 431 이
+      // 좌표로 찾아 표식을 쓴다.
+      stageStranded([strandedBet()]);
+      // 갱신 `where` 의 `failReason: null` 가드에 걸린 것을 흉내 낸다.
+      mockBetUpdateMany.mockResolvedValue({ count: 0 });
+
+      const result = await service.processBatches(NOW);
+
+      expect(result.strandedUnboundCount).toBe(0);
+      expect(result.strandedManualReviewCount).toBe(0);
+      // 편성 해제를 시도하긴 했지만 한 행도 안 바뀌었다.
+      expect(mockBetUpdateMany).toHaveBeenCalledWith({
+        where: { id: 501n, status: 'QUEUED', batchId: 90n },
+        data: { batchId: null },
+      });
+      // 🔴 그래서 배치 종결 판단으로도 넘어가지 않는다.
+      expect(mockBetCount).not.toHaveBeenCalled();
+      expect(mockTxBatchUpdateMany).not.toHaveBeenCalled();
+    });
+
     it('🔴 남은 QUEUED 건이 있으면 배치를 종결시키지 않는다', async () => {
       // 사람에게 넘긴 건도 QUEUED 로 남아 여기 잡힌다 —
       // **한 건이라도 닿았으면 종결되지 않는다.**
