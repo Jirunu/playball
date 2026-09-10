@@ -208,7 +208,7 @@ describe('envSchema', () => {
 
   /**
    * `CLOSE_MARGIN_SECONDS` 는 **의도적으로 기본값이 없다.** 환경마다 맞는 값이 다르고
-   * (로컬 15초 / Sepolia 60초) 틀려도 아무 에러 없이 조용히 오작동한다. 한 번은 의식적으로
+   * (로컬 15초 / Amoy 45초) 틀려도 아무 에러 없이 조용히 오작동한다. 한 번은 의식적으로
    * 정하게 하려고 필수로 뒀다 — 그 결정이 실수로 뒤집히지 않게 잠근다.
    */
   describe('CLOSE_MARGIN_SECONDS — 기본값을 두지 않은 결정', () => {
@@ -224,10 +224,84 @@ describe('envSchema', () => {
       ).toThrow();
     });
 
-    it('0 은 허용한다 — 여유 없이 마감하는 설정이 유효하다', () => {
-      expect(
+    it('0 은 이제 거부된다 — 단독으로는 유효하지만 교차 검증에 걸린다', () => {
+      // S15P21A503-370 이 대소관계 refine 을 넣기 전까지 이 값은 통과했고,
+      // 그때의 단정은 "여유 없이 마감하는 설정이 유효하다" 였다.
+      //
+      // 그 판단은 온체인 경로를 보지 않은 것이었다. 여유가 0 이면 화면 마감과
+      // 온체인 마감이 같은 순간이고, 그 시점에 도는 강제 플러시(`drainClosedEventsBatches`)가
+      // 만드는 트랜잭션은 **언제나 closesAt 이후 블록에 실린다.** 컨트랙트가 전부 거절한다.
+      //
+      // 필드 자체의 `min(0)` 은 그대로 두고 교차 검증이 막는다 — 값 하나만 보면
+      // 0 이 틀렸다고 말할 수 없기 때문이다. 틀린 것은 조합이다.
+      expect(() =>
         envSchema.parse({ ...MOCK, CLOSE_MARGIN_SECONDS: '0' }),
-      ).toMatchObject({ CLOSE_MARGIN_SECONDS: 0 });
+      ).toThrow(/보다 커야 합니다/);
+    });
+  });
+
+  /**
+   * 두 마진의 대소관계 (S15P21A503-370 §4 C2).
+   *
+   * 릴레이어 한 틱은 ① 만료 거절 → ② 화면 마감 전이 → ③ 강제 플러시 순서로 돈다.
+   * `CLOSE_MARGIN_SECONDS ≤ RELAYER_EXPIRY_MARGIN_SECONDS` 이면 ③이 밀어낼 건을 ①이
+   * 먼저 거절한다 — **마감 직전 베팅이 통째로 사라지는데 로그에는 "정상 만료" 로만 남는다.**
+   *
+   * 이 조합은 각 값을 따로 보면 전부 정상이라 부팅 시점 말고는 잡을 곳이 없다.
+   */
+  describe('두 마진의 대소관계 — CLOSE > EXPIRY', () => {
+    /** 두 값을 함께 주는 조합. 기본값(10)에 가려지지 않게 명시한다. */
+    const withMargins = (close: string, expiry: string) => ({
+      ...MOCK,
+      CLOSE_MARGIN_SECONDS: close,
+      RELAYER_EXPIRY_MARGIN_SECONDS: expiry,
+    });
+
+    it('로컬 조합(15 / 10)을 통과시킨다', () => {
+      expect(envSchema.parse(withMargins('15', '10'))).toMatchObject({
+        CLOSE_MARGIN_SECONDS: 15,
+        RELAYER_EXPIRY_MARGIN_SECONDS: 10,
+      });
+    });
+
+    it('Amoy 조합(45 / 20)을 통과시킨다', () => {
+      expect(envSchema.parse(withMargins('45', '20'))).toMatchObject({
+        CLOSE_MARGIN_SECONDS: 45,
+        RELAYER_EXPIRY_MARGIN_SECONDS: 20,
+      });
+    });
+
+    it('1초 차이도 통과한다 — 하한은 등호 바로 위다', () => {
+      expect(envSchema.parse(withMargins('21', '20'))).toMatchObject({
+        CLOSE_MARGIN_SECONDS: 21,
+      });
+    });
+
+    it('같으면 거부한다 — 경계에서 갈리는 방향이 정해지지 않는다', () => {
+      expect(() => envSchema.parse(withMargins('20', '20'))).toThrow(
+        /보다 커야 합니다/,
+      );
+    });
+
+    it('뒤집히면 거부한다', () => {
+      expect(() => envSchema.parse(withMargins('20', '45'))).toThrow(
+        /보다 커야 합니다/,
+      );
+    });
+
+    it('거부 메시지가 두 변수를 모두 이름으로 부른다 — 어느 쪽을 고칠지 보이게', () => {
+      // 값을 메시지에 끼워 넣지 않는다. 이 파일의 다른 refine 7개가 전부 정적
+      // 메시지이고, zod 4 에서 값 보간을 하려면 error 맵 함수를 써야 해서
+      // 한 곳만 형태가 달라진다. 운영자는 자기 `.env` 를 볼 수 있다.
+      expect(() => envSchema.parse(withMargins('20', '45'))).toThrow(
+        /CLOSE_MARGIN_SECONDS 는 RELAYER_EXPIRY_MARGIN_SECONDS 보다 커야 합니다/,
+      );
+    });
+
+    it('기본값(10)에도 적용된다 — EXPIRY 를 생략해도 교차 검증이 돈다', () => {
+      expect(() =>
+        envSchema.parse({ ...MOCK, CLOSE_MARGIN_SECONDS: '5' }),
+      ).toThrow(/보다 커야 합니다/);
     });
   });
 

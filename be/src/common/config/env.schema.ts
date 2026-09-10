@@ -72,7 +72,21 @@ export const envSchema = z
     RELAYER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
     /** 릴레이어 배치 제출 최대 대기 시간 (ms) */
     RELAYER_MAX_WAIT_MS: z.coerce.number().int().min(500).default(5000),
-    /** 베팅 서명 만료 임박 제외 마진 (초) */
+    /**
+     * 베팅 서명 만료 임박 제외 마진 (초).
+     *
+     * **이름과 달리 릴레이어 전용이 아니다.** 두 곳에서 같은 뜻으로 쓰인다.
+     *   - `relayer.service.ts` `expireStaleBets` — `deadline ≤ now + 이 값` 인 대기 건을
+     *     REJECTED 로 바꾸고 예약을 해제한다
+     *   - `bets.service.ts` `assertDeadline` — 접수 요청의 `deadline` 이 그만큼도 안 남았으면
+     *     **400 으로 거절**한다. 접수되자마자 만료될 건에 잔액을 묶지 않기 위한 것이다
+     *
+     * 그래서 이 값을 올리면 워커의 만료 판정만이 아니라 **접수가 받아 주는 서명의 하한**도
+     * 함께 올라간다. `CLOSE_MARGIN_SECONDS` 와의 대소관계가 뒤집히면 안 되는 이유가 이것이다
+     * (파일 아래 refine 참고).
+     *
+     * 로컬 10 / Amoy 20 — Amoy 실측 전송 소요는 약 2초다 (S15P21A503-370).
+     */
     RELAYER_EXPIRY_MARGIN_SECONDS: z.coerce.number().int().min(0).default(10),
     /**
      * 서명된 민팅 트랜잭션 **재브로드캐스트** 판단 임계 시간 (분).
@@ -91,7 +105,7 @@ export const envSchema = z
      * 보내 노드를 무의미하게 두드리고, 길면 사용자가 그만큼 포인트를 확정받지 못한다.
      * 환경마다 맞는 값이 다르고 틀려도 아무 에러 없이 조용히 오작동한다.
      *
-     *   로컬(즉시 채굴) / Sepolia(블록 12초 × 확정 5) 모두 30 을 쓴다.
+     *   로컬(즉시 채굴) / Amoy(블록 1초 × 확정 5) 모두 30 을 쓴다.
      */
     CHARGE_REMINT_AFTER_MINUTES: z.coerce
       .number({
@@ -151,7 +165,7 @@ export const envSchema = z
     CLOSE_MARGIN_SECONDS: z.coerce
       .number({
         error:
-          'CLOSE_MARGIN_SECONDS 는 필수입니다 (기본값 없음). 로컬 15 / Sepolia 60',
+          'CLOSE_MARGIN_SECONDS 는 필수입니다 (기본값 없음). 로컬 15 / Amoy 45',
       })
       .int()
       .min(0),
@@ -215,6 +229,31 @@ export const envSchema = z
   // 지갑 챌린지 시크릿과 JWT 시크릿 분리 검증
   .refine((e) => e.WALLET_CHALLENGE_SECRET !== e.JWT_SECRET, {
     message: 'WALLET_CHALLENGE_SECRET과 JWT_SECRET은 서로 달라야 합니다',
+  })
+  // 🔴 두 마진의 대소관계 검증 (S15P21A503-370 §4 C2)
+  //
+  // 릴레이어 한 틱은 ① 만료 거절 → ② 화면 마감 전이 → ③ 강제 플러시 순서로 돈다
+  // (`relayer.service.ts` `processBatches`). ①이 ③보다 먼저다.
+  //
+  // 화면 마감 시점은 `now ≈ closesAt − CLOSE_MARGIN_SECONDS` 이고, 그 이벤트의 잔여
+  // 베팅은 `deadline` 이 최대 `closesAt` 이다. ①을 통과하려면
+  //
+  //   closesAt > now + RELAYER_EXPIRY_MARGIN_SECONDS
+  //   ⇔ CLOSE_MARGIN_SECONDS > RELAYER_EXPIRY_MARGIN_SECONDS
+  //
+  // 이어야 한다. 어기면 **강제 플러시가 밀어낼 건을 그 직전 줄이 먼저 거절한다** —
+  // 마감 직전 베팅이 통째로 사라지는데 에러도 로그도 "정상 만료" 로만 남는다.
+  //
+  // 같은 부등식이 접수 계층도 지킨다. `bets.service.ts` 는 `assertOpen`(409)과
+  // `assertDeadline`(400)을 둘 다 거는데, 이 관계가 뒤집히면 **화면은 열려 있는데
+  // 접수만 400 이 나는 구간**이 생긴다.
+  //
+  // 등호를 허용하지 않는다 — 같으면 경계에서 갈리는 방향이 정해지지 않는다.
+  .refine((e) => e.CLOSE_MARGIN_SECONDS > e.RELAYER_EXPIRY_MARGIN_SECONDS, {
+    message:
+      'CLOSE_MARGIN_SECONDS 는 RELAYER_EXPIRY_MARGIN_SECONDS 보다 커야 합니다 ' +
+      '— 어기면 화면 마감 시점의 강제 플러시 대상이 그 직전 틱에 만료 거절되고, ' +
+      '화면은 열려 있는데 접수만 400 이 나는 구간이 생깁니다',
   });
 
 export type Env = z.infer<typeof envSchema>;
