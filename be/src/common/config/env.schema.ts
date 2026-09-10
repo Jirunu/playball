@@ -109,6 +109,17 @@ export const envSchema = z
      * (파일 아래 refine 참고).
      *
      * 로컬 10 / Amoy 20 — Amoy 실측 전송 소요는 약 2초다 (S15P21A503-370).
+     *
+     * ## 이 값이 자금 누수 창이었다 — 지금은 아니다 (S15P21A503-451)
+     *
+     * 감사(RLY-06·RLY-17)는 이 마진을 *"예약 모델에 남은 유일한 자금 누수 창"* 으로
+     * 지목했다. 만료가 예약을 놓은 직후 그 서명의 트랜잭션이 `deadline` 안에 채굴되면
+     * 토큰은 나가는데 `hardBalance` 는 그대로였기 때문이다.
+     *
+     * **이제 `expireStaleBets` 가 놓기 전에 `isNonceUsed(..., 'pending')` 로 체인에
+     * 묻는다.** 이미 논스가 소비됐으면 만료시키지 않고 인덱서에 넘긴다. 그래서 이 값을
+     * 키워도 누수가 커지지 않는다 — 이 값이 정하는 것은 이제 *"얼마나 일찍 포기하는가"*
+     * 뿐이다.
      */
     RELAYER_EXPIRY_MARGIN_SECONDS: z.coerce.number().int().min(0).default(10),
     /**
