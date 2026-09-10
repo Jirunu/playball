@@ -19,9 +19,9 @@ daemon을 사용하지만 Compose project와 영속 볼륨은 분리한다. 이 
 - `infra/compose/compose.yml`과 환경별 override는 FE/BE/PostgreSQL을 관리한다.
 - infra Compose를 재시작해도 dev/prod Compose에는 직접 영향을 주지 않는다.
 - `pred-block-ai`와 `pred-block-ai-data`는 `pred-block-ai-network` 외부 네트워크를 공유한다.
-- backend와 AI는 `pred-block-backend-ai-network`, backend와 kbo-scraper는
-  `pred-block-backend-scraper-network` 외부 네트워크를 각각 공유한다. AI와 scraper는 서로의
-  연동망에 참여하지 않는다.
+- backend와 AI는 `pred-block-backend-ai-network`, AI와 kbo-scraper는
+  `pred-block-ai-scraper-network` 외부 네트워크를 각각 공유한다. backend는 scraper 연동망에
+  참여하지 않으며, scraper 데이터는 AI를 거쳐 제공된다.
 - Contracts는 CI만 수행하며 자동 CD 대상이 아니다.
 
 CI 검증은 Jenkins가 담당하며 `.gitlab-ci.yml`은 제거했다. GitLab Webhook은 계속 네 Jenkins
@@ -36,7 +36,7 @@ CI Job을 시작하고 Jenkins가 Commit Status를 GitLab MR에 보고한다.
 - GitLab webhook 연결 전에 준비할 Jenkins 도메인, Host Nginx와 TLS 인증서
 - `/etc/pred-block/dev.env`, `/etc/pred-block/prod.env`, `/etc/pred-block/ai.env`
 - 외부 Docker 네트워크 `pred-block-ai-network`, `pred-block-backend-ai-network`,
-  `pred-block-backend-scraper-network`. **`infra/deploy/deploy-compose.sh`가 실행 시 없으면
+  `pred-block-ai-scraper-network`. **`infra/deploy/deploy-compose.sh`가 실행 시 없으면
   멱등하게 생성하므로 수동 준비는 선택 사항이다.** Compose가 `external: true`로 선언하는
   네트워크는 어떤 project도 자동 생성하지 않으므로, 배포 스크립트를 거치지 않고 직접
   `docker compose up`을 실행할 때는 먼저 만들어야 한다.
