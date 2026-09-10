@@ -81,6 +81,44 @@ const EXPIRE_SCAN_LIMIT = 20;
 const RECEIPT_SCAN_LIMIT = 20;
 
 /**
+ * 편성된 채 멈춘 베팅을 회수 후보로 볼 때까지 기다리는 시간 (S15P21A503-450).
+ *
+ * 인덱서가 로그를 붙일 시간을 준다. 이보다 짧으면 **정상 처리 중인 건을 회수 후보로**
+ * 잡아 RPC 를 낭비하고, 길면 그만큼 예약이 잠긴 채 남는다.
+ *
+ * {@link RelayerService.recoverStaleSubmittedBatches} 의 180초보다 **확실히 길게** 잡는다 —
+ * 그쪽이 먼저 배치를 종결시킨 뒤 이쪽이 남은 베팅을 보는 순서여야 한다.
+ */
+const STRANDED_AFTER_MS = 600_000;
+
+/**
+ * 한 틱에 회수 판정할 최대 건수 (S15P21A503-450).
+ *
+ * 근거는 {@link EXPIRE_SCAN_LIMIT} 와 같다 — 건당 `isNonceUsed` 왕복이 들고 그동안
+ * 틱 전체가 멈춘다.
+ */
+const STRANDED_SCAN_LIMIT = 20;
+
+/**
+ * 자동으로 풀 수 없어 **사람을 불러야 하는** 베팅의 `failReason` 접두사 (S15P21A503-450).
+ *
+ * 논스는 체인에 소비됐는데 인덱서가 그 로그를 베팅 행에 붙이지 못한 상태다. 여기서
+ * **예약을 놓으면 안 된다** — 그 트랜잭션이 수용됐다면 토큰은 이미 움직였고, 놓는 순간
+ * `hardBalance` 와 체인이 어긋난다(불변식 I7, 감사 RLY-17).
+ *
+ * 그래서 `status` 는 `QUEUED` 그대로 두고 이 접두사만 붙인다. 하는 일은 둘이다 —
+ * ① 회수 스캔에서 빼서 **뒤쪽 건이 굶지 않게** 한다 ② 운영이 찾을 수 있게 한다.
+ *
+ * 충전의 `MINT_DELAY_MANUAL_REVIEW:` 와 같은 관용구다
+ * (`modules/point-transactions/charge-fail-reason.ts` — *"자동 재시도를 멈추고 사람을
+ * 부르는 지점이지 잔액 판단이 아니다"*).
+ *
+ * ⚠️ 베팅 쪽에는 아직 접두사 카탈로그 파일이 없다. S15P21A503-458 이 거절 사유를 공용
+ * 카탈로그로 정리할 때 이 값을 함께 옮긴다.
+ */
+const STRANDED_MANUAL_REVIEW = 'STRANDED_MANUAL_REVIEW:';
+
+/**
  * 릴레이어 1회 틱 처리 결과 통계.
  */
 export interface ProcessBatchResult {
@@ -92,6 +130,15 @@ export interface ProcessBatchResult {
    * *"우리가 손댈 일이 아니라 인덱서가 끝낼 일"* 로 넘긴 건수.
    */
   pendingOnChainCount: number;
+  /** 편성이 풀려 대기열로 돌아간 건수 (S15P21A503-450). */
+  strandedUnboundCount: number;
+  /**
+   * 논스가 이미 체인에 있어 **사람에게 넘긴** 건수 (S15P21A503-450).
+   *
+   * {@link strandedUnboundCount} 와 섞으면 안 된다 — 하나는 *"되돌렸다"*, 하나는
+   * *"되돌릴 수 없다고 판정했다"* 다.
+   */
+  strandedManualReviewCount: number;
   closedEventCount: number;
   forcedBatchCount: number;
   forcedItemCount: number;
@@ -164,6 +211,8 @@ export class RelayerService {
       return {
         expiredCount: 0,
         pendingOnChainCount: 0,
+        strandedUnboundCount: 0,
+        strandedManualReviewCount: 0,
         closedEventCount: 0,
         forcedBatchCount: 0,
         forcedItemCount: 0,
@@ -182,6 +231,10 @@ export class RelayerService {
       const drainResult = await this.drainClosedEventsBatches(now);
       const recoveredSubmittedCount =
         await this.recoverStaleSubmittedBatches(now);
+      // 배치 점검 **뒤**, 편성 **앞**이 맞는 자리다 (S15P21A503-450).
+      // 위 단계가 배치를 종결시킨 직후를 보고, 풀어 준 건을 아래 편성이 같은 틱에 실을
+      // 수 있다. 만료(1번)보다 뒤에 두는 이유는 함수 JSDoc 에 적었다.
+      const strandedResult = await this.recoverStrandedBets(now);
 
       let batchResult = {
         submittedBatchId: null as bigint | null,
@@ -196,6 +249,8 @@ export class RelayerService {
       return {
         expiredCount: expiryResult.expiredCount,
         pendingOnChainCount: expiryResult.pendingOnChainCount,
+        strandedUnboundCount: strandedResult.unboundCount,
+        strandedManualReviewCount: strandedResult.manualReviewCount,
         closedEventCount,
         forcedBatchCount: drainResult.forcedBatchCount,
         forcedItemCount: drainResult.forcedItemCount,
@@ -315,17 +370,21 @@ export class RelayerService {
         // `holdBatch` 가 **결과를 모르는 배치**를 정확히 이 모양(SUBMITTED + txHash 없음)
         // 으로 둔다. 여기서 해제하면 180초 뒤에 그 재전송이 그대로 일어난다.
         //
-        // 갔는지 판별하려면 논스를 물어야 한다. S15P21A503-443 이 `blockTag` 를 붙이고
-        // S15P21A503-451 이 **만료 판정에** 그 조회를 넣었지만, 이 배치를 어떻게 종결할지는
-        // 아직 정해지지 않았다 — 배치 단위로 되돌릴지 건별로 회수할지가 갈린다.
+        // 갔는지 판별하려면 논스를 물어야 한다 — **여기서는 못 한다.** 이 함수는 배치
+        // 단위로 영수증을 보는 자리이고 물을 해시가 없다.
         //
-        // ⚠️ 이 배치는 `blockNumber` 를 채울 길이 없다(영수증을 물을 txHash 가 없다).
-        // 그래서 S15P21A503-448 의 필터로도 빠지지 않고 `submittedAt asc` 정렬에서
-        // **앞줄을 차지한다.** 쌓이면 뒤쪽이 굶으므로 S15P21A503-450 의 회수기가
-        // 걷어 갈 때까지의 **한시적 상태**다.
+        // ✅ 그 판정은 `recoverStrandedBets`(S15P21A503-450)가 **건별로** 한다. 이 배치의
+        // `QUEUED` 건들에 `isNonceUsed('pending')` 를 물어, 전부 안 닿았으면 편성을 풀고
+        // 배치를 `HELD_BATCH_NEVER_SENT` 로 종결시킨다. 한 건이라도 닿았으면 그 건에
+        // 표식을 달아 사람에게 넘기고 배치는 남긴다.
+        //
+        // ⚠️ 이 배치는 `blockNumber` 를 채울 길이 없어 S15P21A503-448 의 필터로도 빠지지
+        // 않는다. `submittedAt asc` 앞줄을 차지하는 동안 뒤쪽이 굶을 수 있고, 그것을
+        // 걷어 가는 것이 위 회수기다.
         this.logger.warn(
           `전송 결과 불확실(txHash 부재) 배치 보류 중: batchId=${batch.id} — ` +
-            `재전송하면 확정이 거절로 뒤집힐 수 있어 되돌리지 않는다 (S15P21A503-450 이 회수)`,
+            `재전송하면 확정이 거절로 뒤집힐 수 있어 되돌리지 않는다 ` +
+            `(recoverStrandedBets 가 논스로 판정한다)`,
         );
         continue;
       }
@@ -397,6 +456,207 @@ export class RelayerService {
     }
 
     return recoveredCount;
+  }
+
+  /**
+   * 편성된 채 멈춘 `QUEUED` 베팅을 걷어 간다 (S15P21A503-450, 감사 RLY-16).
+   *
+   * ## 왜 필요한가
+   *
+   * `batchId` 를 `null` 로 되돌리는 코드는 셋뿐이고 — 배치 실패, 부팅 복구, 재활용
+   * (`REJECTED` 인 행만) — **`QUEUED` 인 채 배치에 묶인 베팅을 자동으로 걷어 가는 경로가
+   * 하나도 없었다.** 그러면 `users.hardReserved` 가 영구히 높게 남아 가용 베팅액과
+   * 가용 인출액이 동시에 줄어든다.
+   *
+   * 그리고 **어느 불변식도 위반하지 않는다** — 사용자 집계와 행별 예약이 함께 남아
+   * I4·I5 가 성립하고, `hardBalance` 도 정확해 I7 도 성립한다. 대사 잡(-462)으로도 안 잡힌다.
+   *
+   * ## 판정은 체인 하나로 한다
+   *
+   * ```text
+   * 후보(배치가 STRANDED_AFTER_MS 넘게 됨) → isNonceUsed('pending') ?
+   *   false → 체인에 안 닿았다  → batchId 만 푼다
+   *   true  → 닿았다            → 예약 그대로 두고 표식만 붙인다
+   *   실패  → 아무것도 안 한다   → 다음 틱에 다시 본다
+   * ```
+   *
+   * **시간은 *"언제부터 물어볼까"* 만 정하고 판단하지 않는다.** 오래됐다는 이유로 예약을
+   * 놓으면 S15P21A503-451 이 닫은 자금 누수 창을 다시 여는 것이다 — 지연은 실패의 증거가
+   * 아니다.
+   *
+   * ## 만료까지 하지 않는다
+   *
+   * `false` 인 건은 `batchId` 만 풀어 대기열로 돌려놓는다. 만료는 `expireStaleBets` 가
+   * 이미 정확하게 한다(체인에 다시 묻고, 상한·정렬·갱신 가드까지 갖췄다) — 여기서 다시
+   * 구현하면 판정이 두 곳으로 갈라진다. `deadline` 이 지난 건이면 **다음 틱**의 만료가
+   * 거절 처리하고, 안 지났으면 편성이 다시 싣는다. 둘 다 옳은 결과다.
+   *
+   * 만료(틱 1번)보다 뒤에 두는 것도 그래서다. 같은 틱에 풀고 바로 만료시키면
+   * *"방금 안 닿았음을 확인했는데 또 확인"* 이 되어 RPC 를 두 번 쓴다.
+   *
+   * @param now 기준 시각
+   * @returns 편성이 풀린 건수와, 사람에게 넘긴 건수
+   */
+  private async recoverStrandedBets(now: Date): Promise<{
+    unboundCount: number;
+    manualReviewCount: number;
+  }> {
+    const strandedThreshold = new Date(now.getTime() - STRANDED_AFTER_MS);
+
+    const stranded = await this.prisma.bet.findMany({
+      where: {
+        status: 'QUEUED',
+        batchId: { not: null },
+        // 방금 편성된 건은 건드리지 않는다 — 인덱서에게 시간을 준다.
+        //
+        // `BUILDING` 배치는 `submittedAt` 이 `null` 이라 **자동으로 제외된다.**
+        // 그쪽은 `recoverBuildingBatchesOnBoot` 의 영역이다.
+        batch: { submittedAt: { lte: strandedThreshold } },
+        // 자동으로 못 푼다고 판정한 건은 다시 보지 않는다.
+        //
+        // `QUEUED` 행의 `failReason` 은 항상 `null` 이다 — 거절 사유를 쓰는 세 곳
+        // (`clawbackSoft`·`handleBetRejected`·만료)이 전부 `REJECTED` 와 함께 쓰고,
+        // 재활용은 `QUEUED` 로 되살릴 때 이 칸을 명시적으로 비운다.
+        failReason: null,
+      },
+      // 정렬 없는 `take` 는 뒤쪽을 영원히 굶긴다 (449·448 에서 배운 것).
+      orderBy: { id: 'asc' },
+      take: STRANDED_SCAN_LIMIT,
+      // 루프가 쓰는 칸만. `signature`(TEXT)를 빼는 것이 목적이다 (감사 DB-03 과 같은 이유).
+      select: {
+        id: true,
+        userId: true,
+        amount: true,
+        batchId: true,
+        walletAddress: true,
+        nonce: true,
+      },
+    });
+
+    if (stranded.length === 0) {
+      return { unboundCount: 0, manualReviewCount: 0 };
+    }
+
+    let unboundCount = 0;
+    const manualReviewIds: bigint[] = [];
+    /** 이 틱에 한 건이라도 편성을 푼 배치. 종결 판단 대상이다. */
+    const unboundBatchIds = new Set<bigint>();
+
+    for (const bet of stranded) {
+      // `batchId: { not: null }` 로 걸렀으므로 값이 있다. 타입만 좁힌다.
+      const batchId = bet.batchId;
+      if (batchId === null) continue;
+
+      let reachedChain: boolean;
+      try {
+        reachedChain = await this.chain.isNonceUsed(
+          this.marketAddress,
+          bet.walletAddress,
+          bet.nonce,
+          'pending',
+        );
+      } catch (error: unknown) {
+        // 건별로 감싼다 — 한 건의 체인 오류가 나머지 후보를 막지 않게 한다.
+        this.logger.error(
+          `회수 논스 조회 실패 — betId=${bet.id} nonce=${bet.nonce} ${String(error)}`,
+        );
+        continue;
+      }
+
+      if (reachedChain) {
+        // 🔴 **아무것도 되돌리지 않는다.** 논스 소비는 *"성사됐다"* 가 아니라 *"닿았다"* 다.
+        // 성사됐으면 토큰이 이미 움직였으므로 예약을 놓는 순간 I7 이 깨진다.
+        const marked = await this.prisma.bet.updateMany({
+          where: { id: bet.id, status: 'QUEUED', batchId, failReason: null },
+          data: {
+            failReason: `${STRANDED_MANUAL_REVIEW}batch=${batchId}`.slice(
+              0,
+              255,
+            ),
+          },
+        });
+        if (marked.count > 0) manualReviewIds.push(bet.id);
+        continue;
+      }
+
+      // 체인에 안 닿았다. 편성만 풀어 대기열로 돌려놓는다 — 예약은 그대로다.
+      //
+      // 🔴 `where` 에 `batchId` 를 넣는 것이 중요하다. 조회와 갱신 사이에 그 건이
+      // **다른 배치에 실렸으면** 풀어 주면 안 된다. 인덱서가 확정했으면 `status` 가
+      // 안 맞아 `count: 0` 이 되고 아무 일도 일어나지 않는다.
+      const res = await this.prisma.bet.updateMany({
+        where: { id: bet.id, status: 'QUEUED', batchId },
+        data: { batchId: null },
+      });
+
+      if (res.count > 0) {
+        unboundCount++;
+        unboundBatchIds.add(batchId);
+        this.logger.warn(
+          `편성된 채 멈춘 베팅 회수 (대기열 반환): betId=${bet.id}, ` +
+            `userId=${bet.userId}, amount=${bet.amount}, batchId=${batchId}`,
+        );
+      }
+    }
+
+    if (manualReviewIds.length > 0) {
+      // 틱당 한 줄. 표식이 붙은 뒤에는 후보에서 빠지므로 반복되지 않는다.
+      this.logger.error(
+        `🔴 논스는 체인에 있는데 인덱서가 붙이지 못해 사람이 봐야 한다 — ` +
+          `count=${manualReviewIds.length} betIds=[${manualReviewIds.join(',')}] ` +
+          `(failReason ${STRANDED_MANUAL_REVIEW} 로 조회)`,
+      );
+    }
+
+    await this.settleEmptiedHeldBatches(unboundBatchIds);
+
+    return { unboundCount, manualReviewCount: manualReviewIds.length };
+  }
+
+  /**
+   * 편성이 전부 풀린 **보류 배치**를 종결시킨다 (S15P21A503-450).
+   *
+   * S15P21A503-477 의 `holdBatch` 가 *"전송 결과를 모르는"* 배치를 `SUBMITTED` +
+   * `txHash = null` 로 둔다. 영수증을 물을 해시가 없어 S15P21A503-448 의 `blockNumber`
+   * 필터로도 빠지지 않고, 복구 조회의 `submittedAt asc` 앞줄을 영구히 차지한다.
+   *
+   * **477 이 미룬 판단이 이제 가능하다** — 그 배치의 `QUEUED` 건이 전부 *"체인에 안
+   * 닿았다"* 로 판정돼 풀렸다면, 그 배치의 트랜잭션은 **나간 적이 없다.**
+   *
+   * ## `txHash` 가 있는 배치는 손대지 않는다
+   *
+   * 그쪽은 `recoverStaleSubmittedBatches` 가 영수증으로 판정한다(`null` 영수증 →
+   * `FAILED`). 여기서 함께 종결시키면 **같은 판정이 두 곳으로 갈라진다.**
+   *
+   * @param batchIds 이 틱에 한 건이라도 편성을 푼 배치들
+   */
+  private async settleEmptiedHeldBatches(
+    batchIds: ReadonlySet<bigint>,
+  ): Promise<void> {
+    for (const batchId of batchIds) {
+      // 🔴 남은 `QUEUED` 건수를 **DB 에 다시 묻는다.** 후보 조회에 `take` 상한이 있어
+      // 한 배치의 건이 두 틱에 나뉠 수 있고, 메모리의 후보 목록으로 세면 첫 틱에
+      // *"전부 풀렸다"* 고 오판한다. 사람에게 넘긴 건도 `QUEUED` 로 남아 여기 잡히므로,
+      // **한 건이라도 닿았으면 종결되지 않는다.**
+      const remaining = await this.prisma.bet.count({
+        where: { batchId, status: 'QUEUED' },
+      });
+      if (remaining > 0) continue;
+
+      const settled = await this.prisma.txBatch.updateMany({
+        where: { id: batchId, status: 'SUBMITTED', txHash: null },
+        data: {
+          status: 'FAILED',
+          failReason: 'HELD_BATCH_NEVER_SENT',
+        },
+      });
+
+      if (settled.count > 0) {
+        this.logger.warn(
+          `보류 배치 종결 (전송된 적 없음이 논스로 확인됨): batchId=${batchId}`,
+        );
+      }
+    }
   }
 
   /**
