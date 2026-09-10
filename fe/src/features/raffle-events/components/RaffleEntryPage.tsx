@@ -3,10 +3,17 @@ import { Link, useParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
-import { raffleDetailPath, ROUTE_PATHS } from '@/app/routePaths'
+import { raffleDetailPath, raffleResultPath, ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, useCurrentUserId } from '@/features/auth'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
 import { checkEntryQuantity, entryCost } from '@/features/raffle-events/lib/entryAmount'
+import {
+  describeInsufficientMileage,
+  describeRequestIdConflict,
+  describeStageBlock,
+  type BlockAction,
+  type EntryBlock,
+} from '@/features/raffle-events/lib/entryBlock'
 import {
   entryIntentKey,
   resolveEntryIntent,
@@ -25,6 +32,21 @@ import type { RaffleEvent } from '@/features/raffle-events/model/types'
 
 /** 자주 쓰는 수. 입력창을 채우는 방식이라 값이 두 곳에 담기지 않는다. */
 const PRESETS = [1, 5, 10] as const
+
+const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+})
+
+/*
+  ⚠️ `RaffleCard` · `RaffleDetailPage` 에 같은 두 함수가 있다. 이 feature 안에서 **세 번째
+  사본**이다. 묶을 만하지만 그 둘은 다른 티켓(-375 · -376)의 파일이라 이 티켓에서 건드리지
+  않는다 — 정리는 별도로 다룬다(결과 문서에 남겼다).
+*/
+function formatDate(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
+}
 
 const PRESET_BUTTON =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium tabular-nums outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
@@ -165,27 +187,63 @@ function EntrySection({
   now: number
 }) {
   const stage = resolveRaffleStage(event, now)
+  // 넣을 수 없는 판이면 폼을 아예 그리지 않는다. 채워 넣고 나서 거절당하는 것보다 낫다.
+  const block = describeStageBlock(stage, formatDate(event.opensAt))
 
-  /*
-    투입할 수 없는 판이면 폼을 아예 그리지 않는다.
-
-    ⚠️ **여기 문구는 임시다.** S15P21A503-379 가 시작 전 / 마감 / 추첨 완료를 각각 다른
-    문구로 가르고 서버 409·422 도 함께 맡는다. 지금 한 줄로 뭉쳐 두는 것은 이 티켓만
-    머지된 상태에서 **마감된 이벤트에 폼이 열리는 것을 막기 위해서**다.
-  */
-  if (stage !== 'OPEN') {
+  if (block !== null) {
     return (
       <div className={CARD}>
         <h2 className="break-words text-h2 text-navy">{event.title}</h2>
-        <p className={`${BANNER.neutral} mt-4`}>지금은 이 이벤트에 응모할 수 없습니다.</p>
-        <Link className={`${SECONDARY_ACTION} mt-4`} to={raffleDetailPath(event.id)}>
-          이벤트 상세로
-        </Link>
+        <BlockNotice block={block} eventId={event.id} />
       </div>
     )
   }
 
   return <EntryForm event={event} mileageBalance={mileageBalance} />
+}
+
+/**
+ * 차단 안내 한 벌. **색만으로 알리지 않는다** — 문구가 반드시 함께 있다.
+ *
+ * 톤은 `EntryBlock` 이 정하고 클래스는 여기서 고른다. 순수함수가 Tailwind 클래스를 알면
+ * 디자인이 바뀔 때 순수함수를 고쳐야 한다.
+ */
+function BlockNotice({ block, eventId }: { block: EntryBlock; eventId: string }) {
+  return (
+    <div className="mt-4">
+      <div className={BANNER[block.tone]} role="status">
+        <p className="break-words font-medium">{block.message}</p>
+        {block.hint !== null && <p className="mt-1 break-words">{block.hint}</p>}
+      </div>
+      <BlockLink action={block.action} eventId={eventId} />
+    </div>
+  )
+}
+
+function BlockLink({ action, eventId }: { action: BlockAction; eventId: string }) {
+  switch (action) {
+    case 'none':
+      return null
+    case 'detail':
+      return (
+        <Link className={`${SECONDARY_ACTION} mt-4`} to={raffleDetailPath(eventId)}>
+          이벤트 상세로
+        </Link>
+      )
+    case 'result':
+      return (
+        <Link className={`${SECONDARY_ACTION} mt-4`} to={raffleResultPath(eventId)}>
+          추첨 결과 확인
+        </Link>
+      )
+    case 'events':
+      /* 🔴 충전이 아니라 예측 이벤트다. 마일리지는 충전으로 생기지 않는다. */
+      return (
+        <Link className={`${SECONDARY_ACTION} mt-4`} to={ROUTE_PATHS.events}>
+          예측 이벤트 보러 가기
+        </Link>
+      )
+  }
 }
 
 /** 제출 진행 상태. 성공 화면과 실패 문구가 서로 다른 자리를 쓴다. */
@@ -200,6 +258,11 @@ type SubmitState =
    * 그 문제 없이 지금 입력과 대조할 수 있다.
    */
   | { kind: 'failed'; error: ErrorView; intentKey: string }
+  /**
+   * 넣을 수 없는 상태로 판정됐다(409·422). **`failed` 와 갈라 둔다** — 이쪽은 시스템 오류가
+   * 아니라 정상적인 거절이라 톤도 다음 행동도 다르다. 폼을 닫고 안내만 남긴다.
+   */
+  | { kind: 'blocked'; block: EntryBlock }
 
 function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalance: string }) {
   const inputId = useId()
@@ -284,8 +347,25 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
         intentRef.current = null
       })
       .catch((cause: unknown) => {
-        // 원인별 문구 분기는 S15P21A503-379 가 맡는다. 여기서는 서버 문구를 그대로 낸다.
-        // **키는 놓지 않는다** — 다시 누르면 같은 키가 나가야 한다.
+        /*
+          마일리지 부족(422)은 409 와 **뭉개지 않는다.** 사용자가 할 행동이 다르다 — 기간
+          문제는 기다리거나 포기하는 것이고, 잔액 문제는 예측 이벤트에 참여하는 것이다.
+          상태 코드가 이미 갈라 주므로 문자열을 볼 필요가 없다.
+        */
+        if (cause instanceof ApiError && cause.status === 422) {
+          setSubmit({ kind: 'blocked', block: describeInsufficientMileage() })
+          return
+        }
+
+        if (cause instanceof ApiError && cause.status === 409) {
+          // 원인이 넷인데 서버가 코드를 하나(`CONFLICT`)로 준다. 이벤트를 다시 읽어 가른다.
+          void resolveConflict(event.id).then((block) => {
+            setSubmit({ kind: 'blocked', block })
+          })
+          return
+        }
+
+        // 나머지는 시스템 오류다. **키는 놓지 않는다** — 다시 누르면 같은 키가 나가야 한다.
         setSubmit({
           kind: 'failed',
           error: toErrorView(cause, '응모하지 못했습니다.'),
@@ -305,6 +385,21 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
         myEntries={submit.myEntries}
         spent={submit.spentMileage}
       />
+    )
+  }
+
+  /*
+    거절당하면 폼을 닫는다. 열어 두면 같은 값으로 다시 눌러 같은 거절을 받는다.
+
+    🔴 **잔액 표시를 낙관적으로 줄이지 않는다.** 차감이 일어나지 않았으므로 화면의 숫자도
+    그대로여야 한다 — 여기서는 아예 폼을 닫으므로 줄일 자리 자체가 없다.
+  */
+  if (submit.kind === 'blocked') {
+    return (
+      <div className={CARD}>
+        <h2 className="break-words text-h2 text-navy">{event.title}</h2>
+        <BlockNotice block={submit.block} eventId={event.id} />
+      </div>
     )
   }
 
@@ -410,6 +505,38 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
       </form>
     </>
   )
+}
+
+/**
+ * 409 의 원인을 가른다.
+ *
+ * ## 왜 이렇게까지 하는가
+ *
+ * 백엔드가 **네 가지 원인에 같은 코드(`CONFLICT`)를 준다** — 시작 전 · 마감 · 추첨 완료 ·
+ * 멱등키 충돌(`raffle-entries.service.ts` 의 `assertOpen`). 구분할 신호가 응답 메시지
+ * 문자열뿐인데, 문자열로 가르면 **백엔드가 문구를 다듬는 순간 조용히 깨진다.**
+ *
+ * 대신 **이벤트를 다시 읽어 단계를 판정한다.** 앞 셋은 전부 단계로 드러나고, 단계가 여전히
+ * `OPEN` 이면 **남은 원인은 멱등키 충돌뿐**이다. 문자열을 보지 않고도 넷이 갈린다.
+ *
+ * ⚠️ 재조회와 409 사이에 상태가 또 바뀔 수 있다. 그때도 **읽은 시점의 사실**을 말하므로
+ * 사용자에게 틀린 안내가 되지는 않는다.
+ *
+ * 재조회 자체가 실패하면 원인을 모른다 — 지어내지 않고 그 사실을 말한다.
+ */
+async function resolveConflict(eventId: string): Promise<EntryBlock> {
+  try {
+    const fresh = await raffleEventsAdapter.getOne(eventId)
+    const stage = resolveRaffleStage(fresh, Date.now())
+    return describeStageBlock(stage, formatDate(fresh.opensAt)) ?? describeRequestIdConflict()
+  } catch {
+    return {
+      tone: 'failed',
+      message: '지금은 응모할 수 없습니다.',
+      hint: '이벤트 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+      action: 'detail',
+    }
+  }
 }
 
 /**
