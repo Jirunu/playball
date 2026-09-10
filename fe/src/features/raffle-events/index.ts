@@ -11,6 +11,7 @@ export { default as RaffleDetailPage } from './components/RaffleDetailPage'
 export { default as RaffleEntryPage } from './components/RaffleEntryPage'
 export { default as RaffleResultPage } from './components/RaffleResultPage'
 export { default as AdminRaffleCreate } from './components/AdminRaffleCreate'
+export { default as AdminRaffleList } from './components/AdminRaffleList'
 export { RAFFLE_EVENT_STATUSES } from './model/types'
 export type {
   CreateRaffleEntryRequest,
