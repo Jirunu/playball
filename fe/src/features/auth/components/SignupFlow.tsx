@@ -51,8 +51,22 @@ export default function SignupFlow() {
       가운데 정렬하지 않는다 — 단계 기둥이 콘텐츠 영역 왼쪽 끝에 붙어야 폼과 함께
       한 덩어리로 읽히고, 남는 가로는 오른쪽 여백으로 몰린다.
     */
-    <section className="flex w-full items-start gap-8" aria-labelledby="signup-heading">
-      <nav aria-label="회원가입 진행 단계" className="sticky top-6 w-52 shrink-0 space-y-4">
+    /*
+      🔴 **좁은 화면에서는 위아래로 쌓는다** (S15P21A503-394). 브레이크포인트가 없어서
+      375px 에서 단계 기둥이 208px 을 차지하고 폼에 **169px** 만 남았다 — 입력창과
+      `중복 확인` 버튼이 그 안에 들어가지 못해 페이지를 50px 밀어냈다.
+
+      쌓을 때 단계 목록은 세로가 아니라 **한 줄로 눕힌다.** 네 칸을 세로로 쌓으면 폼이
+      화면 아래로 밀려나 첫 화면에 입력할 것이 하나도 안 보인다.
+    */
+    <section
+      className="flex w-full flex-col items-start gap-8 md:flex-row"
+      aria-labelledby="signup-heading"
+    >
+      <nav
+        aria-label="회원가입 진행 단계"
+        className="w-full space-y-4 md:sticky md:top-6 md:w-52 md:shrink-0"
+      >
         {/*
           id 를 "회원가입" 으로 옮겼다. 아래 제목은 1단계에서만 렌더되는데 aria-labelledby
           가 그것을 가리키면 2단계부터 이 영역의 이름이 사라진다.
@@ -61,7 +75,7 @@ export default function SignupFlow() {
           회원가입
         </p>
 
-        <ol className="space-y-1">
+        <ol className="flex flex-wrap gap-1 md:block md:space-y-1">
           {SIGNUP_STEPS.map((step, index) => (
             <li
               aria-current={currentStep === step ? 'step' : undefined}
@@ -82,7 +96,11 @@ export default function SignupFlow() {
         </ol>
       </nav>
 
-      <div className="w-read space-y-6">
+      {/*
+        `w-read`(고정 720px)를 `w-full max-w-read` 로 바꿨다 — 다른 화면은 전부 후자다.
+        flex 항목이라 줄어들기는 했지만, 쌓은 뒤에는 고정 폭이 그대로 남아 문제가 된다.
+      */}
+      <div className="w-full max-w-read space-y-6">
         {/*
           제목과 부제목은 1단계에서만 보여준다. 2단계부터는 단계 제목이 무엇을 해야
           하는지 말해 주므로, 같은 화면에서 두 번 안내하는 셈이 된다.

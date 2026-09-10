@@ -109,9 +109,13 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
       {/*
         금액이 주 작업이라 넓은 쪽(2칸)에 두고, 지갑 확인은 옆(1칸)에 붙인다. 아래에 있으면
         충전 버튼을 누르는 동안 시야에서 벗어난다 — 확인해야 할 값이 확인할 시점에 안 보인다.
+
+        🔴 **좁은 화면에서는 한 칸으로 떨어뜨린다** (S15P21A503-394). 브레이크포인트가 없어서
+        375px 에서 지갑 카드가 **98px** 이 됐다 — 그 폭에서는 주소도 버튼도 카드를 넘어간다.
+        인출·내 정보 화면은 이미 `md:` 를 쓰고 있다.
       */}
-      <div className="grid grid-cols-3 gap-6">
-        <form className={`${CARD} col-span-2`} onSubmit={handleSubmit}>
+      <div className="grid gap-6 md:grid-cols-3">
+        <form className={`${CARD} md:col-span-2`} onSubmit={handleSubmit}>
           <h2 className="text-h4">충전 금액</h2>
 
           {/*
