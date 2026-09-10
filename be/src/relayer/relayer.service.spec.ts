@@ -383,6 +383,8 @@ describe('RelayerService', () => {
           id: 101n,
           status: 'QUEUED',
           batchId: null,
+          // 선정 때와 같은 임계를 다시 본다 (S15P21A503-449).
+          deadline: { lte: new Date('2026-09-03T12:00:10.000Z') },
         },
         data: {
           status: 'REJECTED',
@@ -419,13 +421,83 @@ describe('RelayerService', () => {
       await service.processBatches(now);
 
       // 이 스펙의 설정은 RELAYER_EXPIRY_MARGIN_SECONDS=10 이다.
+      //
+      // 🔴 단정을 통째로 하는 것이 의도다 (S15P21A503-449 에서 확장). 조회 모양이
+      // 조용히 바뀌면 상한·정렬·투영이 함께 흔들리므로, 임계선만 따로 보지 않는다.
       expect(mockBetFindMany).toHaveBeenNthCalledWith(1, {
         where: {
           status: 'QUEUED',
           batchId: null,
           deadline: { lte: new Date('2026-09-03T12:00:10.000Z') },
         },
+        orderBy: { deadline: 'asc' },
+        take: 20,
+        select: {
+          id: true,
+          userId: true,
+          amount: true,
+          walletAddress: true,
+          nonce: true,
+        },
       });
+    });
+
+    // ── 조회 상한 · 투영 · 갱신 가드 (S15P21A503-449) ───────────
+
+    it('🔴 만료 후보 조회가 signature 를 가져오지 않는다 (감사 DB-03)', async () => {
+      // 대기열이 쌓였을 때 조건에 맞는 **모든 행의 모든 컬럼**을 메모리에 올리던 것이
+      // 문제였고, 그중 가장 큰 것이 서명 TEXT 다.
+      const now = new Date('2026-09-03T12:00:00.000Z');
+
+      mockBetFindMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+
+      await service.processBatches(now);
+
+      const findManyCalls = mockBetFindMany.mock.calls as unknown[][];
+      const select = (findManyCalls[0]?.[0] as { select: Record<string, true> })
+        .select;
+
+      expect(select.signature).toBeUndefined();
+      expect(select.reservedSoft).toBeUndefined();
+      // 🔴 451 의 논스 조회가 쓰는 둘은 반드시 남아 있어야 한다.
+      expect(select.walletAddress).toBe(true);
+      expect(select.nonce).toBe(true);
+    });
+
+    it('🔴 조회와 갱신 사이에 재활용된 건은 만료시키지 않는다 (감사 BAL-04·BET-04)', async () => {
+      // 루프 도중 그 행이 REJECTED 를 거쳐 재활용되면 deadline 이 먼 미래로 덮인다.
+      // 갱신 가드가 그것을 걸러 `count: 0` 이 되고, 그때는 예약을 놓으면 안 된다 —
+      // 놓으면 **갓 접수된 베팅의 예약**을 풀어 버린다.
+      const now = new Date('2026-09-03T12:00:00.000Z');
+
+      mockBetFindMany
+        .mockResolvedValueOnce([
+          {
+            id: 101n,
+            userId: 1n,
+            amount: 500n,
+            walletAddress: '0x1111111111111111111111111111111111111111',
+            nonce: '9',
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+      // 가드에 걸려 한 행도 안 바뀐다.
+      mockBetUpdateMany.mockResolvedValue({ count: 0 });
+
+      const result = await service.processBatches(now);
+
+      expect(result.expiredCount).toBe(0);
+      // 예약 해제(raw)도, 행별 예약 0 처리도 일어나면 안 된다.
+      expect(mockExecuteRaw).not.toHaveBeenCalled();
+      expect(mockBetUpdate).not.toHaveBeenCalled();
     });
 
     // ── 멤풀 조회 (S15P21A503-451) ─────────────────────────────
@@ -544,7 +616,12 @@ describe('RelayerService', () => {
       expect(result.expiredCount).toBe(1);
       expect(mockBetUpdateMany).toHaveBeenCalledTimes(1);
       expect(mockBetUpdateMany).toHaveBeenCalledWith({
-        where: { id: 102n, status: 'QUEUED', batchId: null },
+        where: {
+          id: 102n,
+          status: 'QUEUED',
+          batchId: null,
+          deadline: { lte: new Date('2026-09-03T12:00:10.000Z') },
+        },
         data: { status: 'REJECTED', failReason: 'DEADLINE_EXPIRED' },
       });
     });
