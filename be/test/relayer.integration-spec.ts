@@ -1,7 +1,13 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
 import { availableForBet } from '../src/balance/ledger';
+import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import { MockRelayerTxAdapter } from '../src/clients/chain/adapters/mock-relayer-tx.adapter';
+import {
+  CHAIN_PORT,
+  WATCHED_ADDRESSES,
+  type WatchedAddress,
+} from '../src/clients/chain/chain.port';
 import { RELAYER_TX_PORT } from '../src/clients/chain/relayer-tx.port';
 import { PrismaModule } from '../src/common/prisma/prisma.module';
 import { PrismaService } from '../src/common/prisma/prisma.service';
@@ -11,16 +17,26 @@ const TEST_USER_LOGIN = 'relayer-integration-user';
 const TEST_WALLET = '0x1111111111111111111111111111111111111111';
 const TEST_CHAIN_EVENT_ID = '999901';
 
+/** 인덱서가 감시한다고 가정하는 마켓 주소 (S15P21A503-451). */
+const TEST_MARKET = 'mock-market';
+
 describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
   let prisma: PrismaService;
   let relayerService: RelayerService;
   let mockRelayerTx: MockRelayerTxAdapter;
+  let mockChain: MockChainAdapter;
 
   let testUserId: bigint;
   let testEventId: bigint;
 
   beforeAll(async () => {
     mockRelayerTx = new MockRelayerTxAdapter(31337);
+    mockChain = new MockChainAdapter();
+
+    const watched: readonly WatchedAddress[] = [
+      { label: 'market', address: TEST_MARKET },
+      { label: 'token', address: 'mock-token' },
+    ];
 
     const moduleRef = await Test.createTestingModule({
       imports: [
@@ -37,6 +53,15 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         {
           provide: RELAYER_TX_PORT,
           useValue: mockRelayerTx,
+        },
+        // 만료 판정이 논스를 물어볼 곳 (S15P21A503-451). 심지 않으면 전부 "안 갔다".
+        {
+          provide: CHAIN_PORT,
+          useValue: mockChain,
+        },
+        {
+          provide: WATCHED_ADDRESSES,
+          useValue: watched,
         },
       ],
     }).compile();
@@ -235,6 +260,66 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
       where: { id: testUserId },
     });
     expect(availableForBet(updatedUser)).toBe(initialBalance);
+  });
+
+  /**
+   * 🔴 RLY-17 — 만료가 예약을 놓는 순간이 이 프로젝트에 남은 유일한 자금 누수 창이었다.
+   *
+   * 같은 조건(만료 임박·미편성)인데 **논스가 이미 체인에 있다**는 것만 다르다. 위 테스트가
+   * 해제를 검증하는 바로 그 자리에서 이 테스트는 **해제되지 않는 것**을 검증한다.
+   * 여기서 놓으면 그 트랜잭션이 deadline 안에 채굴될 때 토큰은 나가는데 `hardBalance` 는
+   * 그대로다 — 사용자가 같은 금액을 한 번 더 쓴다.
+   */
+  it('🔴 논스가 이미 체인에 있으면 만료시키지 않고 예약을 유지한다 (S15P21A503-451)', async () => {
+    const now = new Date('2026-09-03T12:00:00.000Z');
+    const initialBalance = 10000n;
+    const heldNonce = '80451';
+
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: { hardBalance: initialBalance, hardReserved: 1000n },
+    });
+
+    const bet = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'QUEUED',
+        signature: '0xsig-451',
+        nonce: heldNonce,
+        deadline: new Date('2026-09-03T12:00:05.000Z'), // now + 5s — 만료 임박
+        createdAt: new Date('2026-09-03T11:59:50.000Z'),
+        reservedHard: 1000n,
+      },
+    });
+
+    // 유령 tx 가 이미 나갔다. `_tryUseNonce` 가 `_checkBet` 보다 먼저 돌므로
+    // 성사·거절 어느 쪽이든 논스는 소비돼 있다.
+    mockChain.markNonceUsed(TEST_WALLET, heldNonce);
+
+    const res = await relayerService.processBatches(now);
+
+    expect(res.expiredCount).toBe(0);
+    expect(res.pendingOnChainCount).toBe(1);
+
+    // QUEUED 로 남는다 — 인덱서가 BetPlaced / BetRejected 로 끝낸다.
+    const held = await prisma.bet.findUnique({ where: { id: bet.id } });
+    expect(held?.status).toBe('QUEUED');
+    expect(held?.failReason).toBeNull();
+    expect(held?.reservedHard).toBe(1000n);
+
+    // 🔴 예약이 그대로여야 한다. 가용액이 9000 이면 잠금이 유지된 것이다.
+    const user = await prisma.user.findUniqueOrThrow({
+      where: { id: testUserId },
+    });
+    expect(user.hardReserved).toBe(1000n);
+    expect(availableForBet(user)).toBe(initialBalance - 1000n);
+
+    // 재편성도 안 된다 — 같은 논스를 다시 보내면 가스만 태운다.
+    expect(held?.batchId).toBeNull();
   });
 
   it('건수 조건(2건) 도달 시 즉시 배치를 편성하고 SUBMITTED로 갱신한다', async () => {

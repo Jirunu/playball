@@ -2,11 +2,78 @@ import { ConfigService } from '@nestjs/config';
 import type { Env } from '../common/config/env.schema';
 import type { PrismaService } from '../common/prisma/prisma.service';
 import { MockRelayerTxAdapter } from '../clients/chain/adapters/mock-relayer-tx.adapter';
+import type {
+  ChainPort,
+  NonceBlockTag,
+  NormalizedChainEvent,
+  PreviewOdds,
+  WatchedAddress,
+} from '../clients/chain/chain.port';
 import {
   RelayerTxError,
   type RelayerTxFailure,
 } from '../clients/chain/relayer-tx.port';
 import { RelayerService } from './relayer.service';
+
+/** 인덱서가 감시하는 마켓 주소. 만료 판정이 이 주소에 물어야 한다 (S15P21A503-451). */
+const MARKET = '0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512';
+const OTHER_ADDRESS = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
+
+/**
+ * 만료 판정이 쓰는 논스 조회만 흉내 내는 스텁 (S15P21A503-451).
+ *
+ * `MockChainAdapter` 를 쓰지 않는 이유는 443 이 남긴 그대로다 — 그쪽은 `blockTag` 를
+ * **선언조차 하지 않아** *"`pending` 으로 물었는가"* 를 단정할 수 없다. 여기서는
+ * 받은 인자를 전부 기록해 스펙이 직접 본다.
+ */
+class FakeChain implements ChainPort {
+  /** 소비된 것으로 답할 논스 (`account:nonce`). */
+  private readonly used = new Set<string>();
+  /** 조회가 던지게 만들 논스. */
+  private readonly failing = new Set<string>();
+
+  readonly calls: Array<{
+    marketAddress: string;
+    account: string;
+    nonce: string;
+    blockTag: NonceBlockTag;
+  }> = [];
+
+  markUsed(account: string, nonce: string): void {
+    this.used.add(`${account.toLowerCase()}:${nonce}`);
+  }
+
+  markFailing(nonce: string): void {
+    this.failing.add(nonce);
+  }
+
+  isNonceUsed(
+    marketAddress: string,
+    account: string,
+    nonce: string,
+    blockTag: NonceBlockTag,
+  ): Promise<boolean> {
+    this.calls.push({ marketAddress, account, nonce, blockTag });
+    if (this.failing.has(nonce)) {
+      return Promise.reject(new Error('RPC 끊김'));
+    }
+    return Promise.resolve(this.used.has(`${account.toLowerCase()}:${nonce}`));
+  }
+
+  // ── 만료 판정이 쓰지 않는 나머지 포트 ──────────────────────────
+  getLatestBlockNumber(): Promise<bigint> {
+    return Promise.reject(new Error('릴레이어는 쓰지 않는다'));
+  }
+  getEvents(): Promise<NormalizedChainEvent[]> {
+    return Promise.reject(new Error('릴레이어는 쓰지 않는다'));
+  }
+  previewOdds(): Promise<PreviewOdds> {
+    return Promise.reject(new Error('릴레이어는 쓰지 않는다'));
+  }
+  balanceOf(): Promise<bigint> {
+    return Promise.reject(new Error('릴레이어는 쓰지 않는다'));
+  }
+}
 
 interface FakePrisma {
   bet: {
@@ -37,6 +104,7 @@ interface FakePrisma {
 describe('RelayerService', () => {
   let service: RelayerService;
   let mockTxAdapter: MockRelayerTxAdapter;
+  let fakeChain: FakeChain;
 
   const mockBetFindMany = jest.fn();
   const mockBetUpdateMany = jest.fn();
@@ -54,6 +122,7 @@ describe('RelayerService', () => {
 
   beforeEach(() => {
     mockTxAdapter = new MockRelayerTxAdapter(31337);
+    fakeChain = new FakeChain();
 
     const mockConfig = {
       get: (key: string) => {
@@ -126,9 +195,16 @@ describe('RelayerService', () => {
     mockTxBatchFindMany.mockReset().mockResolvedValue([]);
     mockTxBatchUpdateMany.mockReset().mockResolvedValue({ count: 0 });
 
+    const watched: readonly WatchedAddress[] = [
+      { label: 'market', address: MARKET },
+      { label: 'token', address: OTHER_ADDRESS },
+    ];
+
     service = new RelayerService(
       fakePrisma as unknown as PrismaService,
       mockTxAdapter,
+      fakeChain,
+      watched,
       mockConfig,
     );
   });
@@ -283,6 +359,9 @@ describe('RelayerService', () => {
         amount: 500n,
         deadline: new Date('2026-09-03T12:00:05.000Z'), // now + 5s (10s margin 이내)
         status: 'QUEUED',
+        // 만료 판정이 논스 조회에 쓴다 (S15P21A503-451). 심지 않았으므로 "안 갔다".
+        walletAddress: '0x1111111111111111111111111111111111111111',
+        nonce: '7',
       };
 
       // 1. 만료 대상 조회
@@ -347,6 +426,151 @@ describe('RelayerService', () => {
           deadline: { lte: new Date('2026-09-03T12:00:10.000Z') },
         },
       });
+    });
+
+    // ── 멤풀 조회 (S15P21A503-451) ─────────────────────────────
+    //
+    // 감사 RLY-17: 만료가 예약을 놓은 직후 유령 tx 가 deadline 안에 채굴되면
+    // 토큰은 나갔는데 hardBalance 는 그대로다. 놓기 전에 체인에 물어서 막는다.
+
+    /** 만료 임박 베팅 하나짜리 틱을 만든다. */
+    const stageOneStaleBet = (
+      overrides: Partial<{ id: bigint; walletAddress: string; nonce: string }>,
+    ): void => {
+      mockBetFindMany
+        .mockResolvedValueOnce([
+          {
+            id: 101n,
+            userId: 1n,
+            amount: 500n,
+            deadline: new Date('2026-09-03T12:00:05.000Z'),
+            status: 'QUEUED',
+            walletAddress: '0x1111111111111111111111111111111111111111',
+            nonce: '7',
+            ...overrides,
+          },
+        ])
+        .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]); // planAndSubmitBatch
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+    };
+
+    it('🔴 논스가 이미 체인에 있으면 만료시키지 않고 예약도 놓지 않는다', async () => {
+      // 유령 tx 가 멤풀에 떠 있는 상황. 여기서 예약을 놓으면 그 tx 가 deadline 안에
+      // 채굴될 때 hardBalance 가 줄지 않은 채 토큰만 나간다 (감사 RLY-17).
+      stageOneStaleBet({});
+      fakeChain.markUsed('0x1111111111111111111111111111111111111111', '7');
+
+      const result = await service.processBatches(
+        new Date('2026-09-03T12:00:00.000Z'),
+      );
+
+      expect(result.expiredCount).toBe(0);
+      expect(result.pendingOnChainCount).toBe(1);
+      // 상태 전이도, 예약 해제도 일어나지 않아야 한다. 그 건은 QUEUED 로 남아
+      // 인덱서가 BetPlaced / BetRejected 로 끝내 준다.
+      expect(mockBetUpdateMany).not.toHaveBeenCalled();
+      expect(mockExecuteRaw).not.toHaveBeenCalled();
+      expect(mockBetUpdate).not.toHaveBeenCalled();
+    });
+
+    it('🔴 만료 판정은 pending 시점으로, 인덱서가 감시하는 주소에 묻는다', async () => {
+      // `latest` 로 물으면 멤풀 tx 를 못 봐서 "안 갔다" 가 되고, 감시 대상이 아닌
+      // 컨트랙트에 물으면 영원히 오지 않을 로그를 기다리게 된다.
+      stageOneStaleBet({});
+
+      await service.processBatches(new Date('2026-09-03T12:00:00.000Z'));
+
+      expect(fakeChain.calls).toEqual([
+        {
+          marketAddress: MARKET,
+          account: '0x1111111111111111111111111111111111111111',
+          nonce: '7',
+          blockTag: 'pending',
+        },
+      ]);
+    });
+
+    it('🔴 논스 조회가 실패하면 만료시키지 않는다', async () => {
+      // 판별하지 못한 건을 만료시키면 안 된다 — 인출 복구와 같은 판단.
+      stageOneStaleBet({});
+      fakeChain.markFailing('7');
+
+      const result = await service.processBatches(
+        new Date('2026-09-03T12:00:00.000Z'),
+      );
+
+      expect(result.expiredCount).toBe(0);
+      // 보류가 아니라 **판별 실패**다. 두 숫자를 섞으면 경보 근거가 흐려진다.
+      expect(result.pendingOnChainCount).toBe(0);
+      expect(mockExecuteRaw).not.toHaveBeenCalled();
+    });
+
+    it('한 건의 조회 실패가 나머지 후보를 막지 않는다', async () => {
+      mockBetFindMany
+        .mockResolvedValueOnce([
+          {
+            id: 101n,
+            userId: 1n,
+            amount: 500n,
+            deadline: new Date('2026-09-03T12:00:05.000Z'),
+            status: 'QUEUED',
+            walletAddress: '0x1111111111111111111111111111111111111111',
+            nonce: '7', // 조회가 던진다
+          },
+          {
+            id: 102n,
+            userId: 2n,
+            amount: 300n,
+            deadline: new Date('2026-09-03T12:00:05.000Z'),
+            status: 'QUEUED',
+            walletAddress: '0x2222222222222222222222222222222222222222',
+            nonce: '8', // 정상 — 안 갔으므로 만료된다
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+      fakeChain.markFailing('7');
+
+      const result = await service.processBatches(
+        new Date('2026-09-03T12:00:00.000Z'),
+      );
+
+      expect(result.expiredCount).toBe(1);
+      expect(mockBetUpdateMany).toHaveBeenCalledTimes(1);
+      expect(mockBetUpdateMany).toHaveBeenCalledWith({
+        where: { id: 102n, status: 'QUEUED', batchId: null },
+        data: { status: 'REJECTED', failReason: 'DEADLINE_EXPIRED' },
+      });
+    });
+
+    it('🔴 보류된 건이 다시 편성되지 않도록 두 편성 조회가 만료 임박 건을 제외한다', async () => {
+      // 451 이전에는 만료 처리가 틱 1번에서 전부 치워 이 조건이 필요 없었다.
+      // 이제는 보류된 건이 QUEUED 로 남으므로, 빠지면 **이미 소비된 논스를 재전송**한다.
+      const now = new Date('2026-09-03T12:00:00.000Z');
+      const expiryThreshold = new Date('2026-09-03T12:00:10.000Z');
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]); // planAndSubmitBatch
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+
+      await service.processBatches(now);
+
+      // 1번은 만료 조회, 2번은 드레인, 3번은 편성이다.
+      const findManyCalls = mockBetFindMany.mock.calls as unknown[][];
+      const whereOf = (nth: number): { deadline?: unknown } =>
+        (findManyCalls[nth]?.[0] as { where: { deadline?: unknown } }).where;
+
+      expect(whereOf(1).deadline).toEqual({ gt: expiryThreshold });
+      expect(whereOf(2).deadline).toEqual({ gt: expiryThreshold });
     });
   });
 
