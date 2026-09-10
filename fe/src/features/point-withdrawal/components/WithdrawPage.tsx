@@ -49,9 +49,12 @@ export default function WithdrawPage() {
 function WithdrawContent({ boundAddress }: { boundAddress: string }) {
   const userId = useCurrentUserId()
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
+  // 재시도 트리거. 같은 값으로 setState 하면 effect 가 다시 돌지 않는다 (WalletHistory 와 같은 방식).
+  const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
+    void retryCount
 
     // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /users/{userId} 다
     // (베팅 화면도 같은 이유로 프로필을 함께 읽는다).
@@ -72,7 +75,7 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
     )
 
     return () => controller.abort()
-  }, [userId])
+  }, [userId, retryCount])
 
   return (
     // 읽는 글 폭(720)이 아니라 콘텐츠 폭(1200)이다 — 카드 두 장을 나란히 놓는다.
@@ -101,7 +104,24 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
             <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
           )}
           {state.retryable ? (
-            <p className="mt-1 text-body-sm text-n-400">잠시 후 다시 시도해 주세요.</p>
+            <>
+              <p className="mt-1 text-body-sm text-n-400">잠시 후 다시 시도해 주세요.</p>
+              {/*
+                누를 것을 함께 준다 (S15P21A503-436, 감사 `PT-05`). 전에는 이 문구만 있고
+                버튼이 없어서, 조회가 한 번 실패하면 effect 를 다시 돌릴 방법이 없었다 —
+                안내는 다시 시도하라는데 수단이 새로고침뿐이었다.
+              */}
+              <button
+                className={`${LINK_BUTTON} mt-3`}
+                onClick={() => {
+                  setState({ kind: 'loading' })
+                  setRetryCount((value) => value + 1)
+                }}
+                type="button"
+              >
+                다시 시도
+              </button>
+            </>
           ) : null}
         </div>
       ) : null}
