@@ -19,7 +19,12 @@ import { MyBetsPage, PlaceBetPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
-import { RaffleDetailPage, RaffleEntryPage, RaffleListPage } from '@/features/raffle-events'
+import {
+  RaffleDetailPage,
+  RaffleEntryPage,
+  RaffleListPage,
+  RaffleResultPage,
+} from '@/features/raffle-events'
 
 export default function AppRoutes() {
   return (
@@ -42,8 +47,8 @@ export default function AppRoutes() {
           </AuthRouteGuard>
         }
       />
-      {/* 결과는 S15P21A503-380 이 만든다. 상세의 진입점이 먼저 가리키므로 자리만 잡아 둔다. */}
-      <Route path={ROUTE_PATHS.raffleResult} element={<ComingSoon title="추첨 결과" />} />
+      {/* 결과는 **비로그인도 본다.** 공개 명단이라 가드를 씌우지 않는다. */}
+      <Route path={ROUTE_PATHS.raffleResult} element={<RaffleResultPage />} />
       {/* 베팅은 로그인과 바인딩 지갑이 필요하다. 조회(목록·상세)와 달리 가드를 씌운다. */}
       <Route
         path={ROUTE_PATHS.eventBet}

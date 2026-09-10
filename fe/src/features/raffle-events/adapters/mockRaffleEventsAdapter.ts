@@ -113,7 +113,12 @@ const FORMULA =
  * | 12 | 진행 중 | `OPEN` |
  * | 11 | **시작 전** — `opensAt` 이 미래인데도 `OPEN` 이다 | `OPEN` |
  * | 10 | 마감·추첨 전 | `CLOSED` (판정값) |
- * | 9 | 추첨 완료 | `DRAWN` |
+ * | 9 | 추첨 완료 — **낙첨**(참여했고 안 됐다) | `DRAWN` |
+ * | 8 | 추첨 완료 — **당첨** (S15P21A503-380) | `DRAWN` |
+ * | 7 | 추첨 완료 — **미참여**(로그인했지만 안 넣었다, S15P21A503-380) | `DRAWN` |
+ *
+ * 결과 화면의 개인 영역은 네 갈래다 — 당첨 · 낙첨 · 미참여 · **비로그인**. 앞 셋은 이벤트로
+ * 나누고, 비로그인은 로그아웃해서 본다(`myResult` 가 통째로 `null` 이 된다).
  *
  * ⚠️ 11번이 이 도메인에서 제일 헷갈리는 자리다. **"시작 전" 이라는 상태값이 없어서**
  * 아직 열리지 않은 이벤트도 `OPEN` 으로 온다. 화면은 `opensAt` 을 직접 봐야 하고, 투입을
@@ -214,8 +219,75 @@ function seedRows(): MockRow[] {
           { userId: '3', nickname: '잠실홈런왕', rank: 1 },
           { userId: '7', nickname: '오늘도직관', rank: 1 },
         ],
-        // 낙첨으로 둔다. 당첨 화면은 프로필을 바꿔 가며 볼 것이 아니라
-        // `-380` 이 확인할 자리다. 여기서는 "참여했지만 안 됐다" 경로를 열어 둔다.
+        // 참여했지만 안 됐다 — **낙첨**.
+        iWon: false,
+      },
+    },
+    {
+      /*
+        **당첨** (S15P21A503-380). 결과 화면의 개인 영역은 네 갈래인데(당첨·낙첨·미참여·
+        비로그인) 9번 하나로는 낙첨과 비로그인만 볼 수 있었다. 프로필을 바꿔 가며 확인할
+        것이 아니라 이벤트를 나눠 둔다 — 번호 하나가 확인할 경우 하나다.
+      */
+      id: '8',
+      title: '7월 올스타전 티켓 응모',
+      stored: 'DRAWN',
+      opensAt: at(-70 * DAY),
+      closesAt: at(-60 * DAY),
+      createdAt: at(-71 * DAY),
+      entryPrice: '300',
+      prize: {
+        id: '8',
+        rank: 1,
+        name: '올스타전 프리미엄석 2매',
+        quantity: 2,
+        description: '경기 전 선수 사인회 입장이 포함됩니다.',
+        imageUrl: null,
+      },
+      othersEntries: 22,
+      myEntries: 3,
+      participants: 8,
+      draw: {
+        drawnAt: at(-59 * DAY),
+        randomValue: `0x${'b2'.repeat(32)}`,
+        formula: FORMULA,
+        winners: [
+          { userId: '1', nickname: '야구보는날', rank: 1 },
+          { userId: '5', nickname: '직관러', rank: 1 },
+        ],
+        iWon: true,
+      },
+    },
+    {
+      /*
+        **미참여** (S15P21A503-380). 로그인했지만 이 이벤트에 넣지 않았다.
+        `myResult` 는 있고 `isEntered` 가 `false` 다 — 비로그인(`myResult === null`)과
+        다른 화면이어야 한다.
+      */
+      id: '7',
+      title: '7월 구단 유니폼 응모',
+      stored: 'DRAWN',
+      opensAt: at(-80 * DAY),
+      closesAt: at(-72 * DAY),
+      createdAt: at(-81 * DAY),
+      entryPrice: '200',
+      prize: {
+        id: '9',
+        rank: 1,
+        name: '구단 유니폼',
+        quantity: 1,
+        description: null,
+        imageUrl: null,
+      },
+      othersEntries: 18,
+      myEntries: 0,
+      participants: 6,
+      draw: {
+        drawnAt: at(-71 * DAY),
+        randomValue: `0x${'c3'.repeat(32)}`,
+        formula: FORMULA,
+        winners: [{ userId: '9', nickname: '한여름의홈런', rank: 1 }],
+        // 넣지 않았으니 당첨될 수 없다.
         iWon: false,
       },
     },
