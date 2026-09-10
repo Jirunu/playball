@@ -306,6 +306,69 @@ describe('envSchema', () => {
   });
 
   /**
+   * 퍼블릭 체인 + 인덱서 시작 블록 (S15P21A503-454).
+   *
+   * `INDEXER_START_BLOCK=1` 은 필드 하나만 보면 정상이다 — 로컬 hardhat 의 올바른 값이다.
+   * **틀린 것은 조합**이라 값 단위 검증으로는 잡을 수 없고, 틀렸을 때 나는 소리도 없다.
+   * 인덱서가 9만 틱을 공회전하는 동안 서버는 정상으로 보인다.
+   */
+  describe('퍼블릭 체인의 INDEXER_START_BLOCK — CHAIN_ID 와의 조합', () => {
+    /** Amoy(80002) + rpc 어댑터. 여기서 INDEXER_START_BLOCK 만 바꿔 가며 본다. */
+    const amoy = (overrides: Record<string, string> = {}) => ({
+      ...RPC,
+      CHAIN_ID: '80002',
+      ...overrides,
+    });
+
+    it('🔴 퍼블릭 체인인데 시작 블록을 안 주면 부팅을 막는다', () => {
+      expect(() => envSchema.parse(amoy())).toThrow(
+        /INDEXER_START_BLOCK 을 1 로 둘 수 없습니다/,
+      );
+    });
+
+    it('1 을 명시해도 막는다 — 기본값이든 명시든 결과가 같다', () => {
+      expect(() => envSchema.parse(amoy({ INDEXER_START_BLOCK: '1' }))).toThrow(
+        /INDEXER_START_BLOCK 을 1 로 둘 수 없습니다/,
+      );
+    });
+
+    it('무엇을 넣어야 하는지 메시지가 알려 준다', () => {
+      // 부팅이 막히는 것만으로는 부족하다. 배포 블록을 어디서 찾는지 모르면
+      // 다음 사람이 아무 숫자나 넣는다.
+      expect(() => envSchema.parse(amoy())).toThrow(
+        /contracts\/deployments\/<chainId>\.json/,
+      );
+    });
+
+    it('배포 블록을 주면 통과한다', () => {
+      expect(
+        envSchema.parse(amoy({ INDEXER_START_BLOCK: '47108374' })),
+      ).toMatchObject({ CHAIN_ID: 80002, INDEXER_START_BLOCK: 47108374 });
+    });
+
+    it('로컬 체인(31337)은 시작 블록 1 로 그대로 통과한다', () => {
+      // 이 검증이 로컬 개발을 건드리면 안 된다. 지금 쓰는 조합이 그대로 살아야 한다.
+      expect(envSchema.parse(RPC)).toMatchObject({
+        CHAIN_ID: 31337,
+        INDEXER_START_BLOCK: 1,
+      });
+    });
+
+    it('ganache(1337)도 로컬로 본다', () => {
+      expect(envSchema.parse({ ...RPC, CHAIN_ID: '1337' })).toMatchObject({
+        CHAIN_ID: 1337,
+      });
+    });
+
+    it('mock 어댑터는 체인 ID 와 무관하게 통과한다', () => {
+      // mock 은 체인을 읽지 않는다. 시작 블록이 무의미하므로 막을 이유가 없다.
+      expect(envSchema.parse({ ...MOCK, CHAIN_ID: '80002' })).toMatchObject({
+        CHAIN_ID: 80002,
+      });
+    });
+  });
+
+  /**
    * `CHARGE_REMINT_AFTER_MINUTES` 도 같은 이유로 기본값이 없다. 짧으면 아직 채굴 중인
    * 트랜잭션을 재전송해 **이중 지급**이 나고, 길면 사용자가 그만큼 포인트 없이 기다린다.
    * 기본값이 생기면 그 판단이 조용히 넘어가므로 여기서 잠근다.

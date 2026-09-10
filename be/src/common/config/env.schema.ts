@@ -1,6 +1,17 @@
 import { z } from 'zod';
 
 /**
+ * 개발용 로컬 체인의 체인 ID.
+ *
+ * 이 목록 **밖**이면 퍼블릭 체인으로 본다. 퍼블릭 체인은 블록이 이미 수천만 개라
+ * 인덱서 시작 블록을 반드시 지정해야 한다(아래 refine, S15P21A503-454).
+ */
+export const LOCAL_CHAIN_IDS: ReadonlySet<number> = new Set([
+  31337, // hardhat
+  1337, // ganache
+]);
+
+/**
  * @file 환경변수 스키마 및 런타임 검증 (Environment Variables Schema)
  * @description Zod 기반으로 서버 기동 시 필요한 환경변수 유효성을 검증하고 타입 안전한 Env 타입을 제공한다.
  */
@@ -300,6 +311,29 @@ export const envSchema = z
       'CLOSE_MARGIN_SECONDS 는 RELAYER_EXPIRY_MARGIN_SECONDS 보다 커야 합니다 ' +
       '— 어기면 화면 마감 시점의 강제 플러시 대상이 그 직전 틱에 만료 거절되고, ' +
       '화면은 열려 있는데 접수만 400 이 나는 구간이 생깁니다',
-  });
+  })
+  // 🔴 퍼블릭 체인에서 인덱서 시작 블록을 안 정한 조합 검증 (S15P21A503-454)
+  //
+  // `INDEXER_START_BLOCK` 은 필드 하나만 보면 1 이 완벽히 정상이다 — 로컬 hardhat 은
+  // 블록 1 부터 훑는 것이 맞다. **틀린 것은 조합이다.**
+  //
+  // 퍼블릭 체인은 블록이 이미 수천만 개다. 1 부터 `INDEXER_BATCH_BLOCKS`(500)씩 훑으면
+  // Amoy 기준 9만 틱을 돌아야 하고 그 전에 공개 RPC 가 차단한다. 그동안 이벤트를 하나도
+  // 잡지 못하는데 **에러도 로그도 나지 않는다** — 서버는 정상으로 보인다.
+  //
+  // mock 어댑터는 체인을 읽지 않으므로 이 조합이 무의미하다. 먼저 걸러 낸다.
+  .refine(
+    (e) =>
+      e.CHAIN_ADAPTER !== 'rpc' ||
+      LOCAL_CHAIN_IDS.has(e.CHAIN_ID) ||
+      e.INDEXER_START_BLOCK > 1,
+    {
+      message:
+        '퍼블릭 체인(로컬 31337·1337 외)에서는 INDEXER_START_BLOCK 을 1 로 둘 수 없습니다 ' +
+        '— contracts/deployments/<chainId>.json 의 배포 블록 중 앞선 값을 넣으세요 ' +
+        '(Amoy 예: 47108374). 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 차단되고, ' +
+        '그동안 아무 오류도 나지 않습니다',
+    },
+  );
 
 export type Env = z.infer<typeof envSchema>;

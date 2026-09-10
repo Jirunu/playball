@@ -6,7 +6,7 @@ import {
   TOKEN_EVENT_FRAGMENTS,
   WATCHED_EVENT_NAMES,
 } from '../watched-events';
-import { WATCHED_EVENTS } from './rpc-chain.adapter';
+import { RpcChainAdapter, WATCHED_EVENTS } from './rpc-chain.adapter';
 
 // 어댑터는 전체 ABI 를 들고 오지 않고 필요한 이벤트만 문자열로 선언한다.
 // 그 대가로 "컨트랙트가 바뀌었는데 백엔드는 모르는" 상태가 가능해진다.
@@ -213,5 +213,87 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
     const missed = onChain.filter((n) => !watched.has(n) && n !== 'Approval');
 
     expect(missed).toEqual([]);
+  });
+});
+
+// ───────────────────────────────────────────────────────────
+// 배포 검증 캐시 — S15P21A503-452 (감사 CHN-05)
+//
+// 위 describe 들이 보는 것은 ABI **선언**이고, 여기서 보는 것은 어댑터의 **동작**이다.
+// ───────────────────────────────────────────────────────────
+describe('배포 검증 캐시 (S15P21A503-452)', () => {
+  const ADDRESS = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
+
+  /** `getCode`·`getLogs` 만 있는 최소 프로바이더. */
+  type FakeProvider = {
+    getCode: jest.Mock;
+    getLogs: jest.Mock;
+  };
+
+  /**
+   * 프로바이더를 갈아 끼운 어댑터를 만든다.
+   *
+   * 🔴 `RpcChainAdapter` 는 생성자 안에서 `new JsonRpcProvider(rpcUrl, ...)` 를 직접
+   * 만든다. 주입 지점이 없어 캐스팅으로 교체하는 것 말고는 방법이 없다.
+   *
+   * 프로바이더를 주입 가능하게 바꾸는 리팩터도 가능하지만, **1 SP 짜리 버그 수정에
+   * 프로덕션 구조를 바꾸지 않기로 했다**(계획서 §4-2, CLAUDE.md §2-2·§2-3).
+   * 어댑터에 주입이 필요해지는 다른 이유가 생기면 그때 함께 정리한다.
+   */
+  function createAdapter(): {
+    adapter: RpcChainAdapter;
+    provider: FakeProvider;
+  } {
+    const provider: FakeProvider = {
+      getCode: jest.fn(),
+      getLogs: jest.fn().mockResolvedValue([]),
+    };
+
+    const adapter = new RpcChainAdapter('http://127.0.0.1:8545', 31337);
+    (adapter as unknown as { provider: FakeProvider }).provider = provider;
+
+    return { adapter, provider };
+  }
+
+  const read = (adapter: RpcChainAdapter) =>
+    adapter.getEvents(1n, 2n, [ADDRESS]);
+
+  it('🔴 getCode 가 한 번 실패해도 다음 호출에서 복구된다', async () => {
+    // 이것이 이 티켓의 전부다. 고치기 전에는 캐시된 거부가 계속 돌아와
+    // RPC 가 되살아나도 인덱서가 영원히 다시 돌지 못했다.
+    const { adapter, provider } = createAdapter();
+    provider.getCode
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValue('0x60806040');
+
+    await expect(read(adapter)).rejects.toThrow('ECONNREFUSED');
+
+    await expect(read(adapter)).resolves.toEqual([]);
+    expect(provider.getCode).toHaveBeenCalledTimes(2);
+  });
+
+  it('성공한 검증은 캐시된다 — 매 틱 getCode 를 부르지 않는다', async () => {
+    // 캐시를 통째로 없애는 것이 아니다. 목적(틱마다 eth_getCode 를 부르지 않기)은
+    // 그대로 두고 거부만 빼는 것이 이 수정이다.
+    const { adapter, provider } = createAdapter();
+    provider.getCode.mockResolvedValue('0x60806040');
+
+    await read(adapter);
+    await read(adapter);
+    await read(adapter);
+
+    expect(provider.getCode).toHaveBeenCalledTimes(1);
+  });
+
+  it('미배포 주소는 재시도해도 통과하지 않는다', async () => {
+    // 거부를 캐시에서 지우는 것이 "봐준다"는 뜻이 아니다. 원인이 그대로면
+    // 다음 틱에도 같은 결론이 나야 한다.
+    const { adapter, provider } = createAdapter();
+    provider.getCode.mockResolvedValue('0x');
+
+    await expect(read(adapter)).rejects.toThrow('컨트랙트 코드가 없습니다');
+    await expect(read(adapter)).rejects.toThrow('컨트랙트 코드가 없습니다');
+
+    expect(provider.getLogs).not.toHaveBeenCalled();
   });
 });
