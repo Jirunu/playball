@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { useCurrentUserId } from '@/features/auth'
 import { mileageAdapter } from '@/features/mileage/adapters/mileageAdapter'
 import { formatMileage } from '@/features/mileage/lib/formatMileage'
@@ -23,13 +24,13 @@ const CELL = 'truncate'
 const PAGE_BUTTON =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 
+/**
+ * 적립 시각. 타임존은 `app/datetime` 이 정한다 — 경기 시각과 같은 KST 다(S15P21A503-439).
+ *
+ * **읽을 수 없으면 원본을 그대로 보여준다.** 시각을 못 읽었다고 내역 전체를 죽이는 것보다 낫다.
+ */
 function formatMoment(value: string): string {
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return value
-
-  return new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }).format(
-    parsed,
-  )
+  return formatDateTime(value, value)
 }
 
 /**

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { formatDateTime } from '@/app/datetime'
 import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
 import { publicBettingEventsAdapter, type BettingEventDetail } from '@/features/betting-events'
@@ -23,12 +24,6 @@ const AMOUNT_INPUT =
 
 const BACK_LINK =
   'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
-
-const CLOSE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-  timeZone: 'Asia/Seoul',
-})
 
 const SUBMIT_BUTTON =
   'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
@@ -178,9 +173,7 @@ function BetForm({
         <p className="mt-3 text-body break-words text-n-400" role="status">
           {gate.reason}
         </p>
-        <p className="mt-1 text-body-sm text-n-400">
-          마감 {CLOSE_FORMATTER.format(new Date(event.displayClosesAt))}
-        </p>
+        <p className="mt-1 text-body-sm text-n-400">마감 {formatDateTime(event.displayClosesAt)}</p>
       </div>
     )
   }
@@ -202,7 +195,7 @@ function BetForm({
         <div>
           <h2 className="text-h4 break-words">{event.title}</h2>
           <p className="mt-1 text-body-sm text-n-400">
-            마감 {CLOSE_FORMATTER.format(new Date(event.displayClosesAt))}
+            마감 {formatDateTime(event.displayClosesAt)}
           </p>
         </div>
 

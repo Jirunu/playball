@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
+import { formatDateTime } from '@/app/datetime'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
 /*
@@ -34,18 +35,6 @@ const AMOUNT_INPUT =
 
 const MY_BETS_LINK =
   'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
-
-const DATE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-  timeZone: 'Asia/Seoul',
-})
-
-/** 목록 카드와 같은 폴백. 잘못된 시각 하나로 화면이 백지가 되지 않게 한다. */
-function formatDate(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '확인 필요' : DATE_FORMATTER.format(date)
-}
 
 export default function PublicEventDetail() {
   const { id = '' } = useParams()
@@ -128,13 +117,13 @@ function EventDetailContent({ id }: { id: string }) {
               <dt className="text-n-400">참가 마감 (한국 시간)</dt>
               <dd className="mt-1 font-medium">
                 <time dateTime={state.event.displayClosesAt}>
-                  {formatDate(state.event.displayClosesAt)}
+                  {formatDateTime(state.event.displayClosesAt)}
                 </time>
               </dd>
             </dl>
             <p className="mt-4 text-body-sm text-n-400">
               <time dateTime={state.fetchedAt.toISOString()}>
-                {DATE_FORMATTER.format(state.fetchedAt)}
+                {formatDateTime(state.fetchedAt)}
               </time>{' '}
               기준
             </p>
