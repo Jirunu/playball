@@ -167,10 +167,12 @@ RAG 검색 쿼리에는 직전 질문(들)을 같이 넣어서 지시어가 뭘 
   근거 자료로 사용하고, 기사 원문 페이지는 별도로 스크래핑하지 않는다.
 - **선발 라인업**: 확보 불가. KBO 공식 기록업체(스포츠투아이)의 유료 라이선스
   데이터 영역. **MVP 범위에서 완전히 제외.**
-- **순위/팀간 승패표**: 해결됨 — `kbo-teamrank.py`로 크롤링, `ai/dataset/kbo_2026_teamrank.json`
-  (`teams`: 순위표, `head_to_head`: 팀별 상대전적 10x10). `ai/server`의 `GET /api/pregame`이
-  순위를, kbo-chatbot RAG가 팀간 승패표를 사용 중 (`ADR-0003` 참고). 같은 페이지에 있어서
-  순위표 크롤링할 때 같이 갱신됨 — 별도 파이프라인 불필요.
+- **순위/팀간 승패표**: 해결됨 — `kbo_teamrank.py`로 크롤링. `ai/server`의 `GET /api/pregame`은
+  이 크롤링 로직을 감싼 `kbo-scraper`의 `GET /teamrank`(6시간 캐시)를 실시간으로 호출한다
+  (S15P21A503-429 — 예전에는 `ai/dataset/kbo_2026_teamrank.json` 정적 파일을 직접
+  읽었으나, 이 파일이 배포 이미지에 포함되지 않아 EC2에서 동작하지 않는 문제가 있었다).
+  kbo-chatbot RAG는 여전히 `ai/dataset/kbo_2026_teamrank.json`(`teams`/`head_to_head`)을
+  사용 중 (`ADR-0003` 참고) — 같은 페이지에서 같이 갱신됨.
 - **최근 5경기 전적**: 아직 미해결 — `schedule_server.py`(경기 일정/결과 DB 역할)에서
   집계 가능하나 `ai/server`가 아직 그 API를 호출하도록 연동되지 않음.
 - **부상자**: 아직 미해결 — Naver 뉴스 검색 API로 채우기로 확정(`ADR-0003`)했으나 실제

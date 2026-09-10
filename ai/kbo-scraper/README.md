@@ -31,7 +31,9 @@ KBO 공식 웹사이트에서 경기 일정/결과/박스스코어와 각종 통
 - `kbo-hitter-2026.py`, `kbo-pitcher.py`, `kbo-defense-2026.py`, `kbo-runner-2026.py` —
   선수 개인 기록(타자/투수/수비/주루)
 - `kbo-team.py` — 팀 단위 집계 기록 (`historical` 인자로 2000-2025 전체, 인자 없으면 2026만)
-- `kbo-teamrank.py` — 팀 순위(승/패/게임차/최근10경기 등, `/summary`의 rank 필드용)
+- `kbo_teamrank.py` — 팀 순위(승/패/게임차/최근10경기 등). `schedule_server.py`의
+  `GET /teamrank`가 이 모듈의 `collect_current_season()`을 호출해 실시간으로 서빙한다
+  (S15P21A503-429).
 - `kbo-hitvspit.py` — 투수 vs 타자 맞대결 전적. 조합이 매우 많아(투수 350명 x 타자 329명)
   구단 코드를 인자로 받아 병렬 실행하도록 만들어졌다 (`python kbo-hitvspit.py HT` 식으로
   10개 구단 동시 실행).
