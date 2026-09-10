@@ -236,7 +236,9 @@ function AuthedBetting({
 }) {
   // BettingSection 이 loading·비로그인을 먼저 걸러낸 뒤에만 이 컴포넌트를 렌더한다.
   const userId = useCurrentUserId()
-  const [balance, setBalance] = useState<{ kind: 'loading' } | { kind: 'ready'; value: string } | { kind: 'failed' }>({
+  const [balance, setBalance] = useState<
+    { kind: 'loading' } | { kind: 'ready'; value: string } | { kind: 'failed' }
+  >({
     kind: 'loading',
   })
 

@@ -340,9 +340,7 @@ function BetForm({
               </div>
               <div className="flex justify-between gap-2">
                 <dt className="text-n-500">묶인 금액</dt>
-                <dd className="font-medium tabular-nums">
-                  {formatPoint(submit.receipt.amount)} P
-                </dd>
+                <dd className="font-medium tabular-nums">{formatPoint(submit.receipt.amount)} P</dd>
               </div>
             </dl>
 
