@@ -81,6 +81,8 @@ interface FakePrisma {
     updateMany: jest.Mock;
     update: jest.Mock;
     findUniqueOrThrow: jest.Mock;
+    /** 보류 배치 종결 판단이 남은 QUEUED 건수를 다시 센다 (S15P21A503-450). */
+    count: jest.Mock;
   };
   bettingEvent: {
     findMany: jest.Mock;
@@ -113,6 +115,7 @@ describe('RelayerService', () => {
   const mockUserUpdate = jest.fn();
   const mockBetUpdate = jest.fn();
   const mockBetFindUniqueOrThrow = jest.fn();
+  const mockBetCount = jest.fn();
   const mockUserFindUniqueOrThrow = jest.fn();
   const mockExecuteRaw = jest.fn();
   const mockTxBatchCreate = jest.fn();
@@ -149,6 +152,7 @@ describe('RelayerService', () => {
         updateMany: mockBetUpdateMany,
         update: mockBetUpdate,
         findUniqueOrThrow: mockBetFindUniqueOrThrow,
+        count: mockBetCount,
       },
       bettingEvent: {
         findMany: mockBettingEventFindMany,
@@ -179,6 +183,7 @@ describe('RelayerService', () => {
     mockUserUpdate.mockReset().mockResolvedValue({});
     mockBetUpdate.mockReset().mockResolvedValue({});
     mockBetFindUniqueOrThrow.mockReset().mockResolvedValue({ userId: 1n });
+    mockBetCount.mockReset().mockResolvedValue(0);
     // 해제 뒤의 재배정이 읽는다. 셋이 0 이면 옮길 것이 없어 즉시 돌아온다.
     mockUserFindUniqueOrThrow.mockReset().mockResolvedValue({
       softReserved: 0n,
@@ -483,6 +488,7 @@ describe('RelayerService', () => {
       mockBetFindMany
         .mockResolvedValueOnce([]) // expireStaleBets
         .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce([]); // planAndSubmitBatch
       mockBettingEventFindMany.mockResolvedValueOnce([]);
       mockTxBatchFindMany.mockResolvedValueOnce([]);
@@ -592,6 +598,7 @@ describe('RelayerService', () => {
           },
         ])
         .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce([]); // planAndSubmitBatch
       mockBettingEventFindMany.mockResolvedValueOnce([]);
       mockTxBatchFindMany.mockResolvedValueOnce([]);
@@ -704,19 +711,192 @@ describe('RelayerService', () => {
       mockBetFindMany
         .mockResolvedValueOnce([]) // expireStaleBets
         .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce([]); // planAndSubmitBatch
       mockBettingEventFindMany.mockResolvedValueOnce([]);
       mockTxBatchFindMany.mockResolvedValueOnce([]);
 
       await service.processBatches(now);
 
-      // 1번은 만료 조회, 2번은 드레인, 3번은 편성이다.
+      // 0번 만료 조회 · 1번 드레인 · 2번 회수(S15P21A503-450) · 3번 편성.
       const findManyCalls = mockBetFindMany.mock.calls as unknown[][];
       const whereOf = (nth: number): { deadline?: unknown } =>
         (findManyCalls[nth]?.[0] as { where: { deadline?: unknown } }).where;
 
       expect(whereOf(1).deadline).toEqual({ gt: expiryThreshold });
-      expect(whereOf(2).deadline).toEqual({ gt: expiryThreshold });
+      expect(whereOf(3).deadline).toEqual({ gt: expiryThreshold });
+      // 회수 조회는 `deadline` 을 보지 않는다 — 만료 판정이 아니라 편성 해제다.
+      expect(whereOf(2).deadline).toBeUndefined();
+    });
+  });
+
+  // ── 편성된 채 멈춘 베팅 회수 (S15P21A503-450, 감사 RLY-16) ──────
+  //
+  // `batchId ≠ null` 인 QUEUED 베팅을 걷어 가는 경로가 없어 예약이 영구 동결됐다.
+  // 판정은 체인 하나로 한다 — 안 닿았으면 편성만 풀고, 닿았으면 아무것도 되돌리지 않는다.
+  describe('편성된 채 멈춘 베팅 회수 (recoverStrandedBets)', () => {
+    const NOW = new Date('2026-09-03T12:00:00.000Z');
+    const WALLET_A = '0x1111111111111111111111111111111111111111';
+    const WALLET_B = '0x2222222222222222222222222222222222222222';
+
+    /** 회수 후보만 있는 틱을 만든다. 회수는 `bet.findMany` 3번째 호출이다. */
+    const stageStranded = (
+      bets: Array<Record<string, unknown>>,
+      remainingQueued = 0,
+    ): void => {
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce(bets) // recoverStrandedBets
+        .mockResolvedValueOnce([]); // planAndSubmitBatch
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+      mockBetCount.mockResolvedValue(remainingQueued);
+    };
+
+    const strandedBet = (
+      overrides: Record<string, unknown> = {},
+    ): Record<string, unknown> => ({
+      id: 501n,
+      userId: 1n,
+      amount: 700n,
+      batchId: 90n,
+      walletAddress: WALLET_A,
+      nonce: '5001',
+      ...overrides,
+    });
+
+    it('🔴 체인에 닿지 않은 건은 편성만 풀고 예약은 놓지 않는다', async () => {
+      // 논스를 심지 않았으므로 `isNonceUsed` 는 false — 그 서명은 나간 적이 없다.
+      stageStranded([strandedBet()]);
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.processBatches(NOW);
+
+      expect(result.strandedUnboundCount).toBe(1);
+      expect(result.strandedManualReviewCount).toBe(0);
+      // 🔴 `where` 에 `batchId` 가 들어간다 — 그 사이 다른 배치에 실렸으면 풀면 안 된다.
+      expect(mockBetUpdateMany).toHaveBeenCalledWith({
+        where: { id: 501n, status: 'QUEUED', batchId: 90n },
+        data: { batchId: null },
+      });
+      // 예약은 그대로다. 만료는 다음 틱의 `expireStaleBets` 가 판정한다.
+      expect(mockExecuteRaw).not.toHaveBeenCalled();
+      expect(mockBetUpdate).not.toHaveBeenCalled();
+    });
+
+    it('🔴 체인에 닿은 건은 아무것도 되돌리지 않고 표식만 붙인다', async () => {
+      // 논스 소비는 "성사됐다" 가 아니라 "닿았다" 다. 성사됐으면 토큰이 이미 움직였으므로
+      // 예약을 놓는 순간 불변식 I7 이 깨진다 (감사 RLY-17).
+      stageStranded([strandedBet()], 1);
+      fakeChain.markUsed(WALLET_A, '5001');
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.processBatches(NOW);
+
+      expect(result.strandedUnboundCount).toBe(0);
+      expect(result.strandedManualReviewCount).toBe(1);
+      expect(mockBetUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: 501n,
+          status: 'QUEUED',
+          batchId: 90n,
+          failReason: null,
+        },
+        data: { failReason: 'STRANDED_MANUAL_REVIEW:batch=90' },
+      });
+      // 편성도 예약도 그대로다.
+      expect(mockExecuteRaw).not.toHaveBeenCalled();
+      expect(mockTxBatchUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('🔴 회수 조회가 표식 붙은 건과 방금 편성된 건을 제외한다', async () => {
+      stageStranded([]);
+
+      await service.processBatches(NOW);
+
+      const calls = mockBetFindMany.mock.calls as unknown[][];
+      const args = calls[2]?.[0] as {
+        where: Record<string, unknown>;
+        orderBy: unknown;
+        take: unknown;
+        select: Record<string, unknown>;
+      };
+
+      expect(args.where).toEqual({
+        status: 'QUEUED',
+        batchId: { not: null },
+        // 인덱서에게 10분을 준다.
+        batch: { submittedAt: { lte: new Date('2026-09-03T11:50:00.000Z') } },
+        // 사람에게 넘긴 건은 다시 보지 않는다 — 이것이 스캔을 유계로 만든다.
+        failReason: null,
+      });
+      expect(args.orderBy).toEqual({ id: 'asc' });
+      expect(args.take).toBe(20);
+      // 449 와 같은 이유로 서명 TEXT 는 안 가져온다.
+      expect(args.select.signature).toBeUndefined();
+      expect(args.select.nonce).toBe(true);
+      expect(args.select.walletAddress).toBe(true);
+    });
+
+    it('🔴 논스 조회가 실패하면 아무것도 하지 않는다', async () => {
+      stageStranded([strandedBet()]);
+      fakeChain.markFailing('5001');
+
+      const result = await service.processBatches(NOW);
+
+      expect(result.strandedUnboundCount).toBe(0);
+      expect(result.strandedManualReviewCount).toBe(0);
+      expect(mockBetUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('한 건의 조회 실패가 나머지 후보를 막지 않는다', async () => {
+      stageStranded([
+        strandedBet({ id: 501n, nonce: '5001' }), // 조회가 던진다
+        strandedBet({ id: 502n, walletAddress: WALLET_B, nonce: '5002' }),
+      ]);
+      fakeChain.markFailing('5001');
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.processBatches(NOW);
+
+      expect(result.strandedUnboundCount).toBe(1);
+      expect(mockBetUpdateMany).toHaveBeenCalledTimes(1);
+      expect(mockBetUpdateMany).toHaveBeenCalledWith({
+        where: { id: 502n, status: 'QUEUED', batchId: 90n },
+        data: { batchId: null },
+      });
+    });
+
+    it('🔴 편성이 전부 풀린 보류 배치를 종결시킨다', async () => {
+      // 477 이 "갔는지 판별하려면 논스를 물어야 하는데" 라며 미룬 판단이다 — 이제 물었다.
+      stageStranded([strandedBet()], 0);
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+      mockTxBatchUpdateMany.mockResolvedValue({ count: 1 });
+
+      await service.processBatches(NOW);
+
+      // 🔴 남은 QUEUED 건수를 **DB 에 다시 묻는다** — 후보 조회에 상한이 있어 한 배치가
+      // 두 틱에 나뉠 수 있다.
+      expect(mockBetCount).toHaveBeenCalledWith({
+        where: { batchId: 90n, status: 'QUEUED' },
+      });
+      // `txHash: null` 인 배치만 종결시킨다. 해시가 있으면 영수증 판정이 그쪽 몫이다.
+      expect(mockTxBatchUpdateMany).toHaveBeenCalledWith({
+        where: { id: 90n, status: 'SUBMITTED', txHash: null },
+        data: { status: 'FAILED', failReason: 'HELD_BATCH_NEVER_SENT' },
+      });
+    });
+
+    it('🔴 남은 QUEUED 건이 있으면 배치를 종결시키지 않는다', async () => {
+      // 사람에게 넘긴 건도 QUEUED 로 남아 여기 잡힌다 —
+      // **한 건이라도 닿았으면 종결되지 않는다.**
+      stageStranded([strandedBet()], 1);
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+
+      await service.processBatches(NOW);
+
+      expect(mockTxBatchUpdateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -732,6 +912,7 @@ describe('RelayerService', () => {
       mockBetFindMany
         .mockResolvedValueOnce([]) // expireStaleBets
         .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce([]); // planAndSubmitBatch
 
       mockBettingEventFindMany.mockResolvedValueOnce([openEvent]);
@@ -775,6 +956,7 @@ describe('RelayerService', () => {
         .mockResolvedValueOnce([]) // expireStaleBets
         .mockResolvedValueOnce([singleBet]) // drainClosedEventsBatches 1차
         .mockResolvedValueOnce([]) // drainClosedEventsBatches 2차 (빈 큐)
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce([]); // planAndSubmitBatch (OPEN 이벤트)
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
@@ -822,6 +1004,7 @@ describe('RelayerService', () => {
         .mockResolvedValueOnce([bet1, bet2]) // drain 1차 (2건)
         .mockResolvedValueOnce([bet3]) // drain 2차 (1건)
         .mockResolvedValueOnce([]) // drain 3차 (0건)
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce([]); // planAndSubmitBatch
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
@@ -984,6 +1167,7 @@ describe('RelayerService', () => {
       mockBetFindMany
         .mockResolvedValueOnce([]) // expireStaleBets
         .mockResolvedValueOnce([]) // drain
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce([]); // planAndSubmitBatch
       mockBettingEventFindMany.mockResolvedValueOnce([]);
       mockTxBatchFindMany.mockResolvedValueOnce([]);
@@ -1006,6 +1190,7 @@ describe('RelayerService', () => {
       mockBetFindMany
         .mockResolvedValueOnce([]) // expireStaleBets
         .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce([singleBet]); // planAndSubmitBatch
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents
@@ -1048,6 +1233,7 @@ describe('RelayerService', () => {
       mockBetFindMany
         .mockResolvedValueOnce([]) // expireStaleBets
         .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]) // recoverStrandedBets (S15P21A503-450)
         .mockResolvedValueOnce(bets); // planAndSubmitBatch
 
       mockBettingEventFindMany.mockResolvedValueOnce([]); // closeExpiredEvents

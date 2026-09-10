@@ -894,6 +894,179 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
 
     receiptSpy.mockRestore();
   });
+
+  /**
+   * 🔴 S15P21A503-450 (감사 RLY-16) — `batchId ≠ null` 인 QUEUED 베팅을 걷어 가는 경로가
+   * 없어 예약이 영구 동결됐다.
+   *
+   * 배치가 채굴됐는데(448 이 `blockNumber` 를 기록) 그 안의 베팅이 아직 `QUEUED` 라면,
+   * 인덱서가 로그를 못 붙였다는 뜻이다. **논스로 판정한다** — 안 닿았으면 편성만 풀고,
+   * 닿았으면 아무것도 되돌리지 않는다.
+   *
+   * ⚠️ 회수는 틱 5번이고 편성은 6번이다. 그래서 `deadline` 이 남은 건은 **같은 틱에
+   * 새 배치로 다시 실린다** — 회수가 만료를 하지 않기 때문이고, 논스 미사용 + 만료 전이면
+   * 다시 보내는 것이 옳은 결과다. 이 테스트가 그 연쇄까지 확인한다.
+   */
+  it('🔴 편성된 채 멈춘 건 중 체인에 닿지 않은 것은 편성이 풀려 다시 실리고 예약은 유지된다 (S15P21A503-450)', async () => {
+    const now = new Date('2026-09-03T12:30:00.000Z');
+    const minedTxHash = '0x' + '50'.repeat(32);
+
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: { hardBalance: 10000n, hardReserved: 800n },
+    });
+
+    // 채굴이 확인된 배치 (448 이 blockNumber 를 채운 모양). 30분 전 전송.
+    const minedBatch = await prisma.txBatch.create({
+      data: {
+        status: 'SUBMITTED',
+        chainId: 31337,
+        txHash: minedTxHash,
+        blockNumber: 900n,
+        itemCount: 1,
+        submittedAt: new Date(now.getTime() - 1_800_000),
+      },
+    });
+
+    const stranded = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 800n,
+        status: 'QUEUED',
+        signature: '0xsig-450-stranded',
+        nonce: '80450',
+        // 아직 만료되지 않았다 — 회수가 만료까지 하지 않는 것을 보이기 위해서다.
+        deadline: new Date('2026-09-03T13:00:00.000Z'),
+        batchId: minedBatch.id,
+        createdAt: new Date('2026-09-03T12:00:00.000Z'),
+        reservedHard: 800n,
+      },
+    });
+
+    // 논스를 심지 않았다 → `isNonceUsed` false → 그 서명은 나간 적이 없다.
+    const res = await relayerService.processBatches(now);
+
+    expect(res.strandedUnboundCount).toBe(1);
+    expect(res.strandedManualReviewCount).toBe(0);
+
+    const unbound = await prisma.bet.findUnique({
+      where: { id: stranded.id },
+    });
+    // 🔴 **멈춘 배치에서 떨어졌다.** `null` 이 아닌 이유는 아래 참고 — 회수가 대기열로
+    // 돌려놓자 같은 틱의 편성(6번)이 곧바로 새 배치에 실었다. 논스가 미사용이고
+    // `deadline` 도 남아 있으므로 **다시 보내는 것이 옳은 결과다.**
+    expect(unbound?.batchId).not.toBe(minedBatch.id);
+    expect(res.submittedBatchId).not.toBeNull();
+    expect(unbound?.batchId).toBe(res.submittedBatchId);
+
+    // 상태와 예약은 그대로다 — 회수는 만료를 하지 않는다.
+    expect(unbound?.status).toBe('QUEUED');
+    expect(unbound?.failReason).toBeNull();
+    expect(unbound?.reservedHard).toBe(800n);
+
+    const user = await prisma.user.findUniqueOrThrow({
+      where: { id: testUserId },
+    });
+    expect(user.hardReserved).toBe(800n);
+
+    // 🔴 채굴된 배치는 건드리지 않는다 — `txHash` 가 있는 배치의 판정은 영수증 경로 몫이다.
+    const batchAfter = await prisma.txBatch.findUnique({
+      where: { id: minedBatch.id },
+    });
+    expect(batchAfter?.status).toBe('SUBMITTED');
+  });
+
+  /**
+   * 🔴 S15P21A503-450 — 논스가 이미 체인에 있으면 **아무것도 되돌리지 않는다.**
+   *
+   * 논스 소비는 *"성사됐다"* 가 아니라 *"닿았다"* 다. 성사됐다면 토큰이 이미 움직였으므로
+   * 예약을 놓는 순간 `hardBalance` 와 체인이 어긋난다(불변식 I7, 감사 RLY-17).
+   *
+   * 그리고 이 케이스는 **477 이 미룬 판단**과 짝이다 — `txHash` 없는 보류 배치라 영수증을
+   * 물을 수 없고, 한 건이라도 닿았으면 그 배치를 종결시켜서도 안 된다.
+   */
+  it('🔴 편성된 채 멈춘 건 중 체인에 닿은 것은 표식만 붙고 배치도 남는다 (S15P21A503-450)', async () => {
+    const now = new Date('2026-09-03T12:30:00.000Z');
+    const heldNonce = '80451450';
+
+    await prisma.user.update({
+      where: { id: testUserId },
+      data: { hardBalance: 10000n, hardReserved: 900n },
+    });
+
+    // 477 의 보류 배치 모양 — SUBMITTED 인데 txHash 가 없다.
+    const heldBatch = await prisma.txBatch.create({
+      data: {
+        status: 'SUBMITTED',
+        chainId: 31337,
+        txHash: null,
+        itemCount: 1,
+        submittedAt: new Date(now.getTime() - 1_800_000),
+        failReason: 'CHAIN_UNREACHABLE: 결과 불명',
+      },
+    });
+
+    const stranded = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 900n,
+        status: 'QUEUED',
+        signature: '0xsig-450-held',
+        nonce: heldNonce,
+        deadline: new Date('2026-09-03T13:00:00.000Z'),
+        batchId: heldBatch.id,
+        createdAt: new Date('2026-09-03T12:00:00.000Z'),
+        reservedHard: 900n,
+      },
+    });
+
+    // 유령 tx 가 이미 나갔다.
+    mockChain.markNonceUsed(TEST_WALLET, heldNonce);
+
+    const res = await relayerService.processBatches(now);
+
+    expect(res.strandedUnboundCount).toBe(0);
+    expect(res.strandedManualReviewCount).toBe(1);
+
+    const marked = await prisma.bet.findUnique({ where: { id: stranded.id } });
+    // 🔴 편성도 예약도 그대로. 표식만 붙는다.
+    expect(marked?.batchId).toBe(heldBatch.id);
+    expect(marked?.status).toBe('QUEUED');
+    expect(marked?.reservedHard).toBe(900n);
+    expect(marked?.failReason).toBe(
+      `STRANDED_MANUAL_REVIEW:batch=${heldBatch.id}`,
+    );
+
+    const user = await prisma.user.findUniqueOrThrow({
+      where: { id: testUserId },
+    });
+    expect(user.hardReserved).toBe(900n);
+
+    // 🔴 한 건이라도 닿았으면 보류 배치를 종결시키지 않는다. 그 배치의 tx 는 나갔다.
+    const batchAfter = await prisma.txBatch.findUnique({
+      where: { id: heldBatch.id },
+    });
+    expect(batchAfter?.status).toBe('SUBMITTED');
+
+    // 🔴 다음 틱에는 표식 때문에 **후보 조회에서 빠진다** — 스캔이 유계로 유지된다.
+    //
+    // 카운터가 0 인 것만으로는 부족하다. 갱신 `where` 에도 `failReason: null` 가드가
+    // 있어 후보로 다시 잡혀도 카운터는 0 이 된다 — 그래서는 RPC 만 낭비한다.
+    // **논스를 다시 묻지 않는 것**이 조회에서 빠졌다는 증거다.
+    const nonceSpy = jest.spyOn(mockChain, 'isNonceUsed');
+    const second = await relayerService.processBatches(now);
+
+    expect(second.strandedManualReviewCount).toBe(0);
+    expect(nonceSpy).not.toHaveBeenCalled();
+
+    nonceSpy.mockRestore();
+  });
   /**
    * 🔴 **Soft 에 걸친 베팅은 배치에 실리지 않는다** (S15P21A503-360, 정책 §1-3(b)).
    *
