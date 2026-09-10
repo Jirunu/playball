@@ -1,6 +1,7 @@
 // 도메인을 모르는 HTTP 레이어. betting-event 같은 문자열이 여기 등장하면 잘못된 것.
 
 import { getAccessToken } from '@/app/api/authToken'
+import { notifyUnauthorized } from '@/app/api/unauthorizedSignal'
 import type { ApiResponse } from '@/app/types'
 
 const BASE_URL: string = import.meta.env.VITE_API_BASE_URL ?? ''
@@ -78,6 +79,15 @@ type RequestOptions = {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   body?: unknown
   signal?: AbortSignal
+  /**
+   * 이 요청의 401 을 세션 만료로 알리지 않는다 (S15P21A503-505).
+   *
+   * **자격증명을 검사하는 요청이 그렇다** — 로그인은 비밀번호가 틀려도 401 이 온다. 그것을
+   * 세션 만료로 다루면 이미 로그인해 둔 사용자가 **로그인 한 번 실패했다고 로그아웃된다.**
+   *
+   * 어떤 요청이 그런지는 부르는 쪽이 안다. 이 계층이 경로를 보고 판단하면 도메인을 알게 된다.
+   */
+  skipUnauthorizedSignal?: boolean
 }
 
 // 멱등 키 헤더는 두지 않는다. 백엔드가 DB UNIQUE 제약과 EIP-712 논스로 같은 문제를
@@ -96,7 +106,7 @@ function buildHeaders(body: unknown): Record<string, string> | undefined {
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, signal } = options
+  const { method = 'GET', body, signal, skipUnauthorizedSignal = false } = options
 
   let response: Response
   try {
@@ -120,9 +130,15 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     payload = null
   }
 
+  // 갱신 후 재시도는 하지 않는다. 리프레시 토큰을 두지 않기로 확정되어, TOKEN_EXPIRED 도
+  // UNAUTHORIZED 와 같이 로그인 화면으로 보낸다 (S15P21A503-128).
+  //
+  // 여기서는 **사실만 알린다.** 로그아웃으로 해석하고 상태를 바꾸는 것은 AuthProvider 다 —
+  // 이 계층은 인증을 몰라야 한다. 봉투가 있든(아래 첫 throw) 없든(둘째 throw) 401 의 뜻은
+  // 같으므로 두 갈래 앞에서 한 번만 부른다 (S15P21A503-505).
+  if (response.status === 401 && !skipUnauthorizedSignal) notifyUnauthorized()
+
   if (payload && payload.success === false) {
-    // 갱신 후 재시도는 하지 않는다. 리프레시 토큰을 두지 않기로 확정되어,
-    // TOKEN_EXPIRED 도 UNAUTHORIZED 와 같이 로그인 화면으로 보낸다 (S15P21A503-128).
     throw new ApiError(payload.error.code, response.status, payload.error.message, {
       details: payload.error.details,
       requestId: payload.error.requestId,

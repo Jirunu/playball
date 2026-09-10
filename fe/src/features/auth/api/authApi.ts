@@ -153,7 +153,13 @@ export async function signUp(request: SignUpRequest): Promise<AuthUser> {
 }
 
 export async function logIn(request: LogInRequest): Promise<LogInResult> {
-  const response = await apiRequest<unknown>(`${AUTH}/log-in`, { method: 'POST', body: request })
+  // 여기의 401 은 "비밀번호가 틀렸다" 이지 세션 만료가 아니다. 세션 만료로 알리면 이미
+  // 로그인해 둔 사용자가 로그인 실패 한 번에 로그아웃된다 (S15P21A503-505).
+  const response = await apiRequest<unknown>(`${AUTH}/log-in`, {
+    method: 'POST',
+    body: request,
+    skipUnauthorizedSignal: true,
+  })
   return parseLogInResult(response)
 }
 
