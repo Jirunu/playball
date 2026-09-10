@@ -19,6 +19,7 @@ import {
   type RelayerTxPort,
   type WithdrawParam,
 } from '../relayer-tx.port';
+import { classifyEthersError } from './ethers-error';
 
 /** PredictionMarket 릴레이어 권한 메서드 ABI 시그니처 조각 */
 export const RELAYER_FUNCTIONS = [
@@ -65,41 +66,19 @@ function toUnixSeconds(value: Date): bigint {
   return BigInt(Math.floor(value.getTime() / 1000));
 }
 
-function pick(error: unknown, key: string): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const value = (error as Record<string, unknown>)[key];
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
 /**
  * ethers 예외 객체를 표준 RelayerTxError 도메인 오류로 매핑합니다.
+ *
+ * 분류 자체는 `classifyEthersError` 가 한다 — 관리자 어댑터와 **같은 구현**이다
+ * (S15P21A503-441 이 복제를 합쳤다). 여기는 그 결과에 이 도메인의 오류 클래스를 씌우기만 한다.
  *
  * @param error - 포착된 예외 객체
  * @returns 도메인 표준 RelayerTxError 객체
  */
 export function mapEthersError(error: unknown): RelayerTxError {
-  const detail =
-    pick(error, 'reason') ??
-    pick(error, 'shortMessage') ??
-    pick(error, 'message');
-  const code = pick(error, 'code');
+  const { failure, detail } = classifyEthersError(error);
 
-  switch (code) {
-    case 'INSUFFICIENT_FUNDS':
-      return new RelayerTxError('INSUFFICIENT_GAS_FUNDS', detail);
-
-    case 'NETWORK_ERROR':
-    case 'SERVER_ERROR':
-    case 'TIMEOUT':
-      return new RelayerTxError('CHAIN_UNREACHABLE', detail);
-
-    case 'NONCE_EXPIRED':
-    case 'REPLACEMENT_UNDERPRICED':
-      return new RelayerTxError('NONCE_CONFLICT', detail);
-
-    default:
-      return new RelayerTxError('REVERTED', detail);
-  }
+  return new RelayerTxError(failure, detail);
 }
 
 /**
