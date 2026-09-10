@@ -1,9 +1,8 @@
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import { availableForBet } from '../src/balance/ledger';
 import { MockRelayerTxAdapter } from '../src/clients/chain/adapters/mock-relayer-tx.adapter';
 import { RELAYER_TX_PORT } from '../src/clients/chain/relayer-tx.port';
-import { envSchema } from '../src/common/config/env.schema';
 import { PrismaModule } from '../src/common/prisma/prisma.module';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { RelayerService } from '../src/relayer/relayer.service';
@@ -25,16 +24,11 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
 
     const moduleRef = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) =>
-            envSchema.parse({
-              ...c,
-              RELAYER_BATCH_SIZE: '2',
-              RELAYER_MAX_WAIT_MS: '5000',
-              RELAYER_EXPIRY_MARGIN_SECONDS: '10',
-              CLOSE_MARGIN_SECONDS: '15',
-            }),
+        testConfigModule({
+          RELAYER_BATCH_SIZE: '2',
+          RELAYER_MAX_WAIT_MS: '5000',
+          RELAYER_EXPIRY_MARGIN_SECONDS: '10',
+          CLOSE_MARGIN_SECONDS: '15',
         }),
         PrismaModule,
       ],

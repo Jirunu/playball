@@ -1,5 +1,6 @@
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import {
   ADMIN_TX_PORT,
   AdminTxError,
@@ -9,7 +10,7 @@ import {
   type SignedTx,
 } from '../src/clients/chain/admin-tx.port';
 import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
-import { envSchema, type Env } from '../src/common/config/env.schema';
+import { type Env } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { ChargeMintWorker } from '../src/modules/point-transactions/charge-mint.worker';
 
@@ -120,12 +121,7 @@ describe('충전 민팅 전송 처리기 (통합)', () => {
     adminTx = new FakeAdminTx();
 
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-      ],
+      imports: [testConfigModule()],
       providers: [
         ChargeMintWorker,
         PrismaService,

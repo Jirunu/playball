@@ -1,6 +1,3 @@
-import json
-from pathlib import Path
-
 import httpx
 from fastapi import APIRouter, HTTPException
 
@@ -10,8 +7,6 @@ from kbo_ai_server.services.naver_news_service import search_news
 from kbo_ai_server.services.news_extraction_service import extract_team_info
 
 router = APIRouter()
-
-_TEAMRANK_FILE = Path(__file__).resolve().parents[4] / "dataset" / "kbo_2026_teamrank.json"
 
 # ai/kbo-scraper/boxscore_service.py의 TEAM_INFO와 동일한 10개 팀 - BE의 BettingOption.label이
 # 정식 전체명("두산 베어스")이나 KBO 레거시 코드("OB")로 저장될 수 있는데,
@@ -30,28 +25,49 @@ _TEAM_INFO = {
     "KT": {"fullName": "KT 위즈", "kboCode": "KT"},
     "SSG": {"fullName": "SSG 랜더스", "kboCode": "SK"},
 }
-_ALIAS_TO_SHORT = {
-    alias: short
-    for short, info in _TEAM_INFO.items()
-    for alias in (info["fullName"], info["kboCode"])
-}
+# BE의 BettingOption.label은 관리자가 팀명을 입력하면 자동으로 "{팀명} 승"(예: "두산
+# 베어스 승") 형태로 채워지는 값이라 완전일치가 아니라 포함 검사가 필요하다 - 짧은
+# 별칭이 긴 별칭 안에서 먼저 걸려 엉뚱하게 매칭되지 않도록 긴 별칭부터 검사한다.
+_ALIASES_BY_LENGTH = sorted(
+    (
+        (alias, short)
+        for short, info in _TEAM_INFO.items()
+        for alias in (short, info["fullName"], info["kboCode"])
+    ),
+    key=lambda pair: len(pair[0]),
+    reverse=True,
+)
 
 
 def _normalize_team_name(name: str) -> str:
-    """정식 전체명·KBO 레거시 코드면 축약명으로 변환. 이미 축약명이거나 미상 팀명이면
-    그대로 반환한다."""
-    return _ALIAS_TO_SHORT.get(name, name)
+    """정식 전체명·KBO 레거시 코드가 포함돼 있으면 축약명으로 변환. 어떤 팀명도 포함돼
+    있지 않으면 그대로 반환한다."""
+    for alias, short in _ALIASES_BY_LENGTH:
+        if alias in name:
+            return short
+    return name
 
 
-def _load_teamrank() -> dict[str, dict]:
-    with open(_TEAMRANK_FILE, encoding="utf-8") as f:
-        data = json.load(f)
+def _fetch_teamrank_data() -> dict:
+    """kbo-scraper의 /teamrank(내부적으로 6시간 캐시)를 호출한다. 예전엔
+    ai/dataset/kbo_2026_teamrank.json 정적 파일을 직접 읽었으나, 이 파일이 배포
+    이미지에 포함되지 않아 EC2에서 동작하지 않았다(S15P21A503-429). 순위는 응답의
+    핵심 데이터라 실패 시 조용히 폴백하지 않고 502로 명확히 알린다."""
+    try:
+        response = httpx.get(f"{settings.kbo_scraper_base_url}/teamrank", timeout=30.0)
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise HTTPException(
+            status_code=502, detail=f"팀 순위 조회 실패: {type(error).__name__}"
+        ) from error
+    return response.json()
+
+
+def _teamrank_by_team(data: dict) -> dict[str, dict]:
     return {row["team"]: row for row in data["teams"]}
 
 
-def _load_head_to_head() -> dict[str, dict]:
-    with open(_TEAMRANK_FILE, encoding="utf-8") as f:
-        data = json.load(f)
+def _head_to_head_by_team(data: dict) -> dict[str, dict]:
     return {row["team"]: row for row in data["head_to_head"]}
 
 
@@ -144,8 +160,9 @@ def get_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
     team_a = _normalize_team_name(team_a)
     team_b = _normalize_team_name(team_b)
 
-    teams = _load_teamrank()
-    h2h = _load_head_to_head()
+    teamrank_data = _fetch_teamrank_data()
+    teams = _teamrank_by_team(teamrank_data)
+    h2h = _head_to_head_by_team(teamrank_data)
 
     team_a_rank = _team_rank_info(teams, team_a)
     team_b_rank = _team_rank_info(teams, team_b)

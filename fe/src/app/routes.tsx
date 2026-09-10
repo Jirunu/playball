@@ -3,7 +3,6 @@ import { Navigate, Route, Routes } from 'react-router'
 import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
 import AuthRouteGuard from '@/app/components/AuthRouteGuard'
-import ComingSoon from '@/app/components/ComingSoon'
 import Home from '@/app/components/Home'
 import NotFound from '@/app/components/NotFound'
 import { ROUTE_PATHS } from '@/app/routePaths'
@@ -19,7 +18,14 @@ import { MyBetsPage, PlaceBetPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
 import { ChargeConfirmPage, ChargePage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
-import { RaffleListPage } from '@/features/raffle-events'
+import {
+  AdminRaffleCreate,
+  AdminRaffleList,
+  RaffleDetailPage,
+  RaffleEntryPage,
+  RaffleListPage,
+  RaffleResultPage,
+} from '@/features/raffle-events'
 
 export default function AppRoutes() {
   return (
@@ -31,11 +37,19 @@ export default function AppRoutes() {
       <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
       {/* 가드를 씌우지 않는다 — 이 슬라이스의 조건이 "비로그인도 200" 이다. */}
       <Route path={ROUTE_PATHS.raffles} element={<RaffleListPage />} />
-      {/*
-        응모 상세는 S15P21A503-376 이 만든다. 목록 카드가 먼저 가리키므로 자리만 잡아 둔다 —
-        목록이 헤더 링크를 먼저 받았을 때와 같은 방법이다. 상세도 조회라 가드가 없다.
-      */}
-      <Route path={ROUTE_PATHS.raffleDetail} element={<ComingSoon title="응모 이벤트 상세" />} />
+      {/* 상세도 조회라 가드가 없다 — 비로그인도 200 이다. */}
+      <Route path={ROUTE_PATHS.raffleDetail} element={<RaffleDetailPage />} />
+      {/* 투입은 인증 필수 엔드포인트다. 조회(목록·상세·결과)와 다르게 가드를 씌운다. */}
+      <Route
+        path={ROUTE_PATHS.raffleEntry}
+        element={
+          <AuthRouteGuard>
+            <RaffleEntryPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/* 결과는 **비로그인도 본다.** 공개 명단이라 가드를 씌우지 않는다. */}
+      <Route path={ROUTE_PATHS.raffleResult} element={<RaffleResultPage />} />
       {/* 베팅은 로그인과 바인딩 지갑이 필요하다. 조회(목록·상세)와 달리 가드를 씌운다. */}
       <Route
         path={ROUTE_PATHS.eventBet}
@@ -115,8 +129,8 @@ export default function AppRoutes() {
         <Route path={ROUTE_PATHS.adminEvents} element={<AdminEventList />} />
         <Route path={ROUTE_PATHS.adminEventCreate} element={<AdminEventCreate />} />
         <Route path={ROUTE_PATHS.adminEventsPending} element={<AdminPendingEventList />} />
-        {/* 응모 관리는 S15P21A503-383 이 만든다. 등록 화면(/admin/raffles/new)은 그때 함께 붙는다. */}
-        <Route path={ROUTE_PATHS.adminRaffles} element={<ComingSoon title="응모 이벤트 관리" />} />
+        <Route path={ROUTE_PATHS.adminRaffles} element={<AdminRaffleList />} />
+        <Route path={ROUTE_PATHS.adminRaffleCreate} element={<AdminRaffleCreate />} />
       </Route>
       {/* 없는 경로는 빈 화면이 아니라 404 로 알린다. */}
       <Route path="*" element={<NotFound />} />

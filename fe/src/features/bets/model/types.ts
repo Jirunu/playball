@@ -129,6 +129,67 @@ export type BetReceipt = {
   pointBalance: string
 }
 
+/* ── 예상 수령액 견적 (S15P21A503-319) ── */
+
+/** 견적을 물을 때 보내는 값. 접수 발급(`BetIntentRequest`)과 필드가 같다. */
+export type PayoutQuoteQuery = {
+  eventId: string
+  optionIndex: number
+  /** 앞자리 0 이 없는 양의 정수 문자열. `checkBetAmount` 가 정규화한 값을 그대로 쓴다. */
+  amount: string
+}
+
+/**
+ * 견적 응답 (`GET /api/v1/bets/quotes`).
+ *
+ * ## 🔴 상세 조회의 `oddsBp` 와 다른 값이다
+ *
+ * 상세(`BettingEventDetailOption.oddsBp`, S15P21A503-317)는 **내 베팅이 반영되기 전** 값이라
+ * 그것으로 곱하면 항상 실제보다 후하다. 백엔드가 예까지 들어 못박아 두었다:
+ *
+ *     현재 풀 30000 (선택지0 = 20000), oddsBp = 14250
+ *     5000 × 14250 / 10000 = 7125   ← 상세 조회로 계산한 값
+ *     실제(5000 반영)              = 6650   ← 이 API 가 주는 값
+ *
+ * ## 확정값이 아니다
+ *
+ * 뒤에 들어오는 남의 베팅이 풀을 다시 바꾼다. 실제 지급액은 **마감 시점 풀**로 정해진다.
+ * 화면 문구가 그 사실을 말해야 한다.
+ */
+export type PayoutQuote = {
+  /**
+   * 요청값 되울림. **늦게 도착한 응답을 버리는 데 쓴다.**
+   *
+   * 이 엔드포인트는 금액을 고칠 때마다 불려서 응답 순서가 뒤집힐 수 있다. 이 세 칸이 없으면
+   * 화면이 *"방금 지운 금액의 견적"* 을 표시하게 된다 (백엔드 DTO 주석).
+   */
+  eventId: string
+  optionIndex: number
+  amount: string
+  /**
+   * 견적을 낼 수 있었는가. `false` 면 아래 세 값이 모두 `null` 이다.
+   *
+   * ⚠️ **경기 상태 때문에 `false` 가 되지는 않는다** — 마감·정산·취소는 409 로 온다.
+   * 여기서 `false` 는 체인을 읽지 못했거나 온체인 경기가 아닐 때(시드 데이터)다.
+   */
+  available: boolean
+  /**
+   * 적중 시 받는 금액. 표시 단위 정수 문자열이며 **원금을 포함한다**
+   * (5000 을 걸어 6650 이면 순이익은 1650). 화면이 "수익" 으로 읽히면 안 된다.
+   */
+  expectedPayout: string | null
+  /**
+   * 이 금액을 건 뒤의 배당률. 기준점 정수 문자열로 `10000` 이 원금 그대로다.
+   *
+   * ⚠️ **상세의 센티널(`ODDS_UNAVAILABLE`, `'0'`)과 표현이 다르다.** 여기는 산정 불가를
+   * `null` 로 준다. `formatOdds` 에 `null` 을 넘기면 정규식을 통과하지 못해 `unreadable`
+   * (*"서버가 이상함"*)로 떨어지므로, **`null` 은 그 앞에서 갈라야 한다.**
+   */
+  oddsBp: string | null
+  /** 풀을 읽은 블록 번호. 이 견적이 "언제의 판" 인지를 가리킨다. */
+  oddsBlockNumber: string | null
+}
+
 /* ── 내 참가 내역 (Slice 1.4.7) ── */
 
 /**

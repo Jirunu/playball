@@ -5,6 +5,8 @@ import type {
   BetSubmitRequest,
   MyBetsPage,
   MyBetsQuery,
+  PayoutQuote,
+  PayoutQuoteQuery,
 } from '@/features/bets/model/types'
 
 /**
@@ -18,6 +20,17 @@ import type {
  * 발급은 저장하는 것이 없지만 중간을 끊을 자리가 없어서다.
  */
 export interface BetsAdapter {
+  /**
+   * ⓪ 이 금액을 걸면 얼마 받는지 묻는다. **접수 흐름 밖의 조회다** — 부르지 않아도 베팅은
+   * 성립하고, 아무것도 저장되지 않는다.
+   *
+   * **조회라서 `AbortSignal` 을 받는다** (`getMyBets` 와 같은 편). 금액을 고칠 때마다
+   * 불리므로 이전 요청을 끊을 자리가 실제로 있다.
+   *
+   * ⚠️ **걸 수 있는지를 답하지 않는다.** 잔액도 중복 참여도 보지 않는다 — 그 판정은
+   * `createIntent` 몫이다.
+   */
+  getPayoutQuote(query: PayoutQuoteQuery, signal?: AbortSignal): Promise<PayoutQuote>
   /** ① 지갑이 서명할 문서를 받는다. 서버에 저장되는 것이 없다. */
   createIntent(request: BetIntentRequest): Promise<BetSigningDocument>
   /** ③ 서명을 실어 접수한다. 금액이 곧바로 묶인다 — 차감이 아니라 예약이다. */

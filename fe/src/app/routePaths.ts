@@ -32,6 +32,13 @@ export const ROUTE_PATHS = {
    * "쓸 사람이 만든다" 는 규칙대로 **링크를 만드는 목록 티켓(S15P21A503-375)이** 상수를 뒀다.
    */
   raffleDetail: '/raffles/:id',
+  /*
+    투입·결과. 화면은 S15P21A503-377 · -380 이 만들고 지금은 자리표시가 걸려 있다.
+    **상세(S15P21A503-376)가 이 두 곳으로 링크를 걸기 때문에** 같은 규칙("쓸 사람이
+    만든다")대로 상세 티켓이 상수를 뒀다 — 목록이 상세 경로를 둔 것과 같은 방법이다.
+  */
+  raffleEntry: '/raffles/:id/entry',
+  raffleResult: '/raffles/:id/result',
   admin: ADMIN,
   // 중첩 라우트에도 절대경로를 쓴다. 상대경로("events")를 쓰면 상수에 없는 조각이
   // routes.tsx 에 남아 경로를 바꿀 때 두 곳을 고쳐야 한다.
@@ -40,6 +47,8 @@ export const ROUTE_PATHS = {
   adminEventsPending: `${ADMIN}/events/pending`,
   /** 응모 관리. 화면은 S15P21A503-383 이 만든다 — 그 티켓이 "먼저 붙는 쪽이 라우트만 먼저 둔다" 고 적었다. */
   adminRaffles: `${ADMIN}/raffles`,
+  /** 응모 이벤트 등록. 쓸 사람(S15P21A503-381)이 만들었다. */
+  adminRaffleCreate: `${ADMIN}/raffles/new`,
 } as const
 
 export function eventDetailPath(id: string): string {
@@ -48,6 +57,14 @@ export function eventDetailPath(id: string): string {
 
 export function raffleDetailPath(id: string): string {
   return ROUTE_PATHS.raffleDetail.replace(':id', encodeURIComponent(id))
+}
+
+export function raffleEntryPath(id: string): string {
+  return ROUTE_PATHS.raffleEntry.replace(':id', encodeURIComponent(id))
+}
+
+export function raffleResultPath(id: string): string {
+  return ROUTE_PATHS.raffleResult.replace(':id', encodeURIComponent(id))
 }
 
 export function eventBetPath(id: string): string {

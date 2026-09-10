@@ -313,6 +313,35 @@ describe('RelayerService', () => {
       });
       expect(mockUserUpdate).not.toHaveBeenCalled();
     });
+
+    it('만료 기준선이 정확히 now + margin 이고 경계를 포함한다', async () => {
+      // S15P21A503-370 §4 C3 — 이 값이 Amoy 산정의 기준이라 경계를 못 박는다.
+      //
+      // 실제 걸러내기는 DB 가 한다(`deadline: { lte: threshold }`). 목으로는 그 비교를
+      // 재현할 수 없으므로 **질의가 어떻게 만들어졌는지**를 본다. 여기가 흔들리면
+      // 마진을 아무리 정확히 산정해도 적용되는 값이 달라진다.
+      //
+      // 🔴 `lte` 다 — `deadline === now + margin` 인 건은 **거절되는 쪽**이다.
+      const now = new Date('2026-09-03T12:00:00.000Z');
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([]) // drainClosedEventsBatches
+        .mockResolvedValueOnce([]); // planAndSubmitBatch
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+
+      await service.processBatches(now);
+
+      // 이 스펙의 설정은 RELAYER_EXPIRY_MARGIN_SECONDS=10 이다.
+      expect(mockBetFindMany).toHaveBeenNthCalledWith(1, {
+        where: {
+          status: 'QUEUED',
+          batchId: null,
+          deadline: { lte: new Date('2026-09-03T12:00:10.000Z') },
+        },
+      });
+    });
   });
 
   describe('화면 마감 전이 (closeExpiredEvents)', () => {

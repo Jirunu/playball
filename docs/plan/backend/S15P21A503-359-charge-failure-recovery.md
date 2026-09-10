@@ -340,7 +340,9 @@ revertToSoft(tx, userId, chargeId, amount):
 |---|---|---|
 | `CHARGE_REMINT_MAX_ATTEMPTS` | **3** (정책 §5-3) | 기본값을 둔다. 틀려도 조용한 오작동이 아니다 — 짧으면 수동 확인 표시가 일찍 붙고(`PAID` 유지라 유실 없음), 길면 노드를 더 두드린다 |
 | `CHARGE_RECOVERY_POLL_MS` | **60000** | 분 단위 임계를 보는 루틴이다. 인출 복구와 같은 값 |
-| `REORG_WATCH_BLOCKS` | **500** | ⚠️ **임의의 값이다.** Amoy 2초 블록 ≈ 17분. **P1 이 들어오면 `finalized` 경계로 대체되어 정확해지고 이 변수는 사라진다** |
+| `REORG_WATCH_BLOCKS` | **500** | ⚠️ **임의의 값이다.** Amoy 2초 블록 ≈ 17분.[^blocktime] **P1 이 들어오면 `finalized` 경계로 대체되어 정확해지고 이 변수는 사라진다** |
+
+[^blocktime]: 🔴 **사후 정정** — Amoy 블록 타임은 2초가 아니라 **1초**다([370](../../result/backend/S15P21A503-370-amoy-bet-send-margin.md) §2-2 실측). 따라서 500블록은 약 **8분**이다. 값은 바꾸지 않았다 — 기준이 벽시계가 아니라 확정 깊이 대비 비율이기 때문이다. 결과 문서 §4-3 참고.
 
 **①의 *"오래됨"* 판정에는 새 변수를 만들지 않고 `CHARGE_REMINT_AFTER_MINUTES` 를 재사용한다** — 그 값의 뜻이 *"이만큼 지나도 확정 안 되면 정상이 아니다"* 이고 판별 임계도 같은 질문이다.
 

@@ -23,7 +23,8 @@
 
 | 항목 | 주소 / 값 | 비고 |
 |---|---|---|
-| **네트워크** | Polygon Amoy (chainId: 80002) | RPC: `https://rpc-amoy.polygon.technology` |
+| **네트워크** | Polygon Amoy (chainId: 80002) | RPC: `https://polygon-amoy-bor-rpc.publicnode.com` |
+| | | ⚠️ 이 줄은 처음 `rpc-amoy.polygon.technology` 로 잘못 적혀 있었다. 실제 배포에 쓴 것은 위 호스트다 ([425](https://ssafy.atlassian.net/browse/S15P21A503-425) 정정) |
 | **PointToken** | `0x06413d17171006eE42cA2948a62983c111f4bc5B` | Block 47108374 |
 | **PredictionMarket** | `0x86B21106779D0A24317bb338A0e8fbfd0e3c8438` | Block 47108377 |
 | **setMarket Tx** | `0xc66ffa70f72536a3375fa43793cd23ac258d5343cc5bf5e9f2e0c551217efe89` | 토큰 고정 operator 연결 완료 |
@@ -58,7 +59,7 @@
 ```env
 # be/.env
 CHAIN_ADAPTER=rpc
-CHAIN_RPC_URL=https://rpc-amoy.polygon.technology
+CHAIN_RPC_URL=https://polygon-amoy-bor-rpc.publicnode.com
 CHAIN_ID=80002
 CHAIN_POINT_TOKEN_ADDRESS=0x06413d17171006eE42cA2948a62983c111f4bc5B
 CHAIN_MARKET_ADDRESS=0x86B21106779D0A24317bb338A0e8fbfd0e3c8438
@@ -67,7 +68,7 @@ CHAIN_RELAYER_PRIVATE_KEY=<0x3f75668c8bce20C21C0a43B393b08010C1D6D915 의 개인
 
 # fe/.env  — 367 에서 반영한다
 VITE_CHAIN_ID=80002
-VITE_CHAIN_RPC_URL=https://rpc-amoy.polygon.technology
+VITE_CHAIN_RPC_URL=https://polygon-amoy-bor-rpc.publicnode.com
 # 아래 둘은 fe/.env.example 에 이름만 예약돼 있고 **읽는 FE 코드가 아직 없다**(주석 상태).
 # 값을 넣어도 지금은 아무 일도 일어나지 않는다 — 367 이 소비 코드를 만들 때 함께 푼다.
 # VITE_POINT_TOKEN_CONTRACT_ADDRESS=0x06413d17171006eE42cA2948a62983c111f4bc5B

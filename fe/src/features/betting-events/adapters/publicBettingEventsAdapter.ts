@@ -6,6 +6,7 @@ import {
   validateBettingEventId,
 } from '@/features/betting-events/api/publicBettingEventsApi'
 import { MockBettingEventsAdapter } from '@/features/betting-events/adapters/mockBettingEventsAdapter'
+import { readMockEventPools } from '@/features/betting-events/adapters/mockEventSeeds'
 import type {
   BettingEvent,
   BettingEventDetail,
@@ -44,20 +45,6 @@ class HttpPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
 const NET_POOL_BP = 9_500n
 const BASIS_POINT_SCALE = 10_000n
 
-/**
- * 목업 풀. **선택지 순서대로** 쓴다.
- *
- * 이벤트마다 다르게 두는 이유는 화면 분기가 둘이기 때문이다 — 베팅이 있는 경우와,
- * 아무도 걸지 않아 배당률이 센티널(`'0'`)로 오는 경우. 후자를 재현할 이벤트가 없으면
- * 그 분기는 연동 전까지 한 번도 눌러보지 못한다.
- */
-const MOCK_POOLS: Record<string, [bigint, bigint]> = {
-  '57': [20_000n, 10_000n],
-  '56': [0n, 0n],
-}
-
-const DEFAULT_MOCK_POOL: [bigint, bigint] = [5_000n, 5_000n]
-
 class MockPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
   private readonly adapter = new MockBettingEventsAdapter()
 
@@ -85,7 +72,8 @@ class MockPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
 
 /** 목록 항목에 풀을 얹어 서버 상세 응답의 모양으로 되돌린다. */
 function toDetailShape(event: BettingEvent): unknown {
-  const pools = MOCK_POOLS[event.id] ?? DEFAULT_MOCK_POOL
+  // 풀은 씨앗 파일이 정본이다 — 예상 수령액 목업(`mockBetsAdapter`)이 같은 값을 본다.
+  const pools = readMockEventPools(event.id)
   const totalPool = pools[0] + pools[1]
   const netPool = (totalPool * NET_POOL_BP) / BASIS_POINT_SCALE
 

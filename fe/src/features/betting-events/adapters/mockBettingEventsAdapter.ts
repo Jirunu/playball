@@ -39,6 +39,27 @@ import {
 // 목업으로 재현할 수 있어야 한다.
 const MOCK_EVENTS: BettingEvent[] = [
   {
+    // 온체인 경기가 아니다. 예상 수령액이 `available: false` 로 오는 경우를 재현한다
+    // (`MOCK_OFFCHAIN_EVENT_ID`, S15P21A503-419). 배당률은 정상으로 보인다 — 상세 조회는
+    // DB 집계라 체인을 묻지 않기 때문이고, 실서버에서도 그 둘은 출처가 다르다.
+    id: '58',
+    title: 'SSG 랜더스 vs 키움 히어로즈',
+    description: null,
+    aiSummary: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: 'SSG 랜더스 승' },
+      { optionIndex: 1, label: '키움 히어로즈 승' },
+    ],
+    status: 'OPEN',
+    displayClosesAt: '2026-10-02T17:59:00+09:00',
+    closesAt: '2026-10-02T18:00:00+09:00',
+    startsAt: '2026-10-02T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-26T09:00:00+09:00',
+  },
+  {
     id: '57',
     title: '두산 베어스 vs LG 트윈스',
     description: null,

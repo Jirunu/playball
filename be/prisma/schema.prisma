@@ -561,6 +561,15 @@ model TxBatch {
   chainId     Int
   // NULL = 미제출
   txHash      String?   @unique @db.VarChar(66)
+  // 🔴 아래 셋은 **아무도 쓰지 않아 항상 NULL 이다** (S15P21A503-423 에서 전수 확인).
+  //
+  // 배치 상태가 성공 경로에서 SUBMITTED 에 머물기 때문이다 — 릴레이어는 영수증이 없거나
+  // revert 일 때만 개입하고, 성공 영수증에는 아무것도 하지 않는다. 채굴·확정을 기록하려면
+  // 릴레이어가 성공 영수증까지 폴링해야 하는데, 그러면 온체인 유래 데이터 쓰기가
+  // indexer/ 밖으로 넓어지고(규칙 2) 확정 판정이 bets.CONFIRMED 와 이중화된다.
+  //
+  // 그래서 채우지 않기로 했다. 컬럼은 nullable 이라 비용이 없고, 배치 단위 관측성이
+  // 필요해지면 스키마 변경 없이 채울 수 있게 남겨 둔다.
   blockNumber BigInt?
   // 제출 확정분 스냅샷 (시뮬레이션 제외 반영 후)
   itemCount   Int       @default(0)
