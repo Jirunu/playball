@@ -432,7 +432,11 @@ describe('BettingEventsService.createEvent', () => {
     });
 
     // 갔는지 알 수 없다. 지웠는데 실제로 갔으면 제목·라벨이 영영 사라진다.
-    it.each<AdminTxFailure>(['CHAIN_UNREACHABLE', 'NONCE_CONFLICT'])(
+    //
+    // `UNKNOWN` 이 이 목록에 있는 것이 S15P21A503-442 의 요점이다. 예전에는 노드 다운·
+    // 레이트리밋이 `REVERTED` 로 분류돼 **파괴 목록에 들어갔고**, 그래서 온체인엔 있고
+    // DB 엔 없는 이벤트가 만들어졌다(감사 EVT-01).
+    it.each<AdminTxFailure>(['CHAIN_UNREACHABLE', 'NONCE_CONFLICT', 'UNKNOWN'])(
       '%s 이면 대기 줄을 남긴다',
       async (failure) => {
         const { service, adminTx, deletePending } = createService();

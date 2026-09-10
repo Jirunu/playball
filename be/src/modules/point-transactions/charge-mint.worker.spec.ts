@@ -438,6 +438,26 @@ describe('ChargeMintWorker — 실패를 원장에 남기는 방식', () => {
     expect(executeRaw).not.toHaveBeenCalled();
   });
 
+  // 🔴 S15P21A503-442 — 이 케이스가 이 티켓의 핵심 결과다.
+  //
+  // 예전에는 노드 다운·공개 RPC 레이트리밋이 `REVERTED` 로 분류돼 `FAIL_LEDGER_ON` 에
+  // 걸렸고, 그러면 충전 줄이 `FAILED` 로 확정돼 **재전송 후보에서 영구 제외**됐다
+  // (감사 PT-01). 결제는 됐는데 포인트가 없는 상태로 굳는다.
+  //
+  // 이제 그 실패들이 `UNKNOWN` 으로 오고, 허용목록에 없으므로 위 케이스와 같은
+  // 안전 경로로 간다 — 상태를 바꾸지 않고 Soft 도 걷지 않는다.
+  it('UNKNOWN 도 상태를 바꾸지 않고 Soft 도 걷지 않는다', async () => {
+    const { worker, steps, adminTx, findMany, executeRaw } = createWorker();
+    onlyUnsigned(findMany, [unsigned(1n)]);
+    adminTx.failBroadcast('UNKNOWN');
+
+    await worker.runOnce();
+
+    const failing = steps.filter((s) => s.step === 'update').at(-1);
+    expect(failing?.step === 'update' && failing.data.status).toBeUndefined();
+    expect(executeRaw).not.toHaveBeenCalled();
+  });
+
   // NONCE_CONFLICT 는 "안 갔다" 가 확정이지만, 같은 서명본을 다시 보내면 성공할 수 있어
   // FAILED 로 접지 않는다.
   it('NONCE_CONFLICT 도 PAID 로 남긴다', async () => {

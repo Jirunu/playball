@@ -58,16 +58,63 @@ describe('mapEthersError', () => {
     ['TIMEOUT', 'CHAIN_UNREACHABLE'],
     ['NONCE_EXPIRED', 'NONCE_CONFLICT'],
     ['REPLACEMENT_UNDERPRICED', 'NONCE_CONFLICT'],
-    ['CALL_EXCEPTION', 'REVERTED'],
+    // 🔴 예전에는 REVERTED 였다. data 없는 CALL_EXCEPTION 은 되돌림이 아니다 —
+    // ethers 가 eth_call·estimateGas 의 모든 오류를 이 코드로 만든다 (S15P21A503-442).
+    ['CALL_EXCEPTION', 'UNKNOWN'],
   ])('ethers %s 를 %s 로 좁힌다', (code, failure) => {
     expect(mapEthersError({ code }).failure).toBe(failure);
   });
 
-  it('모르는 코드는 REVERTED 로 떨어뜨린다', () => {
-    // 새 ethers 버전이 코드를 추가해도 호출자가 다루는 목록은 그대로여야 한다.
-    expect(mapEthersError({ code: 'SOMETHING_NEW' }).failure).toBe('REVERTED');
-    expect(mapEthersError(new Error('그냥 에러')).failure).toBe('REVERTED');
-    expect(mapEthersError(undefined).failure).toBe('REVERTED');
+  // Node 소켓 오류는 ethers 가 감싸지 않고 원본 그대로 올려보낸다(감사 CHN-01).
+  // 예전에는 ErrorCode 16종 어디에도 안 걸려 default → REVERTED 였다 —
+  // 노드가 죽은 것을 "체인이 거절했다" 로 읽던 자리다.
+  it.each([
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'EPIPE',
+    'ETIMEDOUT',
+  ])('Node 소켓 오류 %s 를 CHAIN_UNREACHABLE 로 좁힌다', (code) => {
+    expect(mapEthersError({ code }).failure).toBe('CHAIN_UNREACHABLE');
+  });
+
+  describe('CALL_EXCEPTION 은 되돌림 데이터로 가른다 (S15P21A503-442)', () => {
+    // ethers 는 eth_call·estimateGas 의 **모든** 오류를 CALL_EXCEPTION 으로 만든다.
+    // 레이트리밋·타임아웃까지 같은 코드로 오므로, 노드가 revert payload 를 실었는지가
+    // 진짜 되돌림인지 아닌지의 유일한 근거다 (감사 CHN-02).
+    it.each<[string, string | undefined]>([
+      ['사유 없는 require', '0x'],
+      ['Error(string) 셀렉터', '0x08c379a0'],
+    ])('%s (data=%p) 는 REVERTED 다', (_name, data) => {
+      expect(mapEthersError({ code: 'CALL_EXCEPTION', data }).failure).toBe(
+        'REVERTED',
+      );
+    });
+
+    it.each<[string, string | undefined]>([
+      ['data 없음', undefined],
+      ['빈 문자열', ''],
+      ['hex 가 아닌 문자열', 'execution reverted'],
+    ])('%s (data=%p) 는 UNKNOWN 이다', (_name, data) => {
+      expect(mapEthersError({ code: 'CALL_EXCEPTION', data }).failure).toBe(
+        'UNKNOWN',
+      );
+    });
+  });
+
+  it('모르는 코드는 UNKNOWN 으로 떨어뜨린다', () => {
+    // 🔴 예전에는 REVERTED 였다 (감사 CHN-01·CHN-03, 역방향 잠금 TST-04).
+    //
+    // 모르는 실패를 "체인이 거절했다" 로 확정하면 호출자가 되돌리는데, 실제로는
+    // 나갔을 수 있다. 그 방향의 오분류는 이중 지급이라 되돌릴 수 없다.
+    // UNKNOWN 은 느리지만 복구 루틴이 걷어 갈 수 있는 실패다.
+    expect(mapEthersError({ code: 'SOMETHING_NEW' }).failure).toBe('UNKNOWN');
+    expect(mapEthersError(new Error('그냥 에러')).failure).toBe('UNKNOWN');
+    expect(mapEthersError(undefined).failure).toBe('UNKNOWN');
+    expect(mapEthersError(new TypeError('parsing failed')).failure).toBe(
+      'UNKNOWN',
+    );
   });
 
   it('revert 사유를 detail 에 싣는다 — 권한 실패를 여기서 읽는다', () => {
@@ -106,7 +153,9 @@ describe('mapEthersError', () => {
     });
 
     expect(mapped.name).toBe('AdminTxError');
-    expect(mapped.failure).toBe('REVERTED');
+    // data 가 없으므로 UNKNOWN 이다 (S15P21A503-442). 여기서 보려는 것은 분류가 아니라
+    // ethers 부속물(transaction·info)이 밖으로 새지 않는다는 것이다.
+    expect(mapped.failure).toBe('UNKNOWN');
     expect(mapped.detail).toBe('사유');
 
     // 원본 에러의 부속물을 물고 있으면 호출자가 ethers 모양에 의존하게 된다.

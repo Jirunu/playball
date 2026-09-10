@@ -219,7 +219,15 @@ export type AdminTxFailure =
   | 'REVERTED'
   | 'INSUFFICIENT_GAS_FUNDS'
   | 'CHAIN_UNREACHABLE'
-  | 'NONCE_CONFLICT';
+  | 'NONCE_CONFLICT'
+  /**
+   * 결과를 모른다 (S15P21A503-442). **실패했다는 뜻이 아니다.**
+   *
+   * 🔴 이 값을 `FAIL_LEDGER_ON`(`charge-mint.worker.ts`)이나
+   * `DISCARD_PENDING_ON`(`betting-events.service.ts`) 같은 **파괴 목록에 넣지 마라.**
+   * 두 목록은 "체인에 아무것도 안 갔음이 확실한" 사유만 담는다.
+   */
+  | 'UNKNOWN';
 
 /**
  * 관리자 온체인 트랜잭션 오류 예외

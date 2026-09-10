@@ -158,7 +158,18 @@ export type RelayerTxFailure =
   | 'REVERTED'
   | 'INSUFFICIENT_GAS_FUNDS'
   | 'CHAIN_UNREACHABLE'
-  | 'NONCE_CONFLICT';
+  | 'NONCE_CONFLICT'
+  /**
+   * 결과를 모른다 (S15P21A503-442). **실패했다는 뜻이 아니다.**
+   *
+   * 🔴 이 값을 `RESTORE_ON`(`withdrawals.service.ts`) 같은 **되돌림 목록에 넣지 마라.**
+   * 인출은 접수 시점에 이미 표시 잔액을 깎아 두었고, 갔는지 모르는 채 되돌리면
+   * 뒤늦게 착지한 소각과 원장이 어긋난다.
+   *
+   * ⚠️ 배치 릴레이어는 아직 `failure` 를 보지 않고 무조건 되돌린다(감사 RLY-02).
+   * 그쪽은 S15P21A503-477 이 고친다 — 이 값만으로는 배치 경로가 달라지지 않는다.
+   */
+  | 'UNKNOWN';
 
 /**
  * 릴레이어 온체인 트랜잭션 오류 예외
