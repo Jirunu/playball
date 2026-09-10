@@ -91,16 +91,28 @@ export type PointTransactionState =
 /**
  * 배치 운송. 릴레이어 내부 상태이고 화면에 나가지 않는다.
  *
- * 전이: BUILDING → SUBMITTED → MINED → CONFIRMED, 어느 단계에서든 → FAILED
+ * 전이: BUILDING → SUBMITTED, 어느 단계에서든 → FAILED
  * FAILED 배치의 정상 건은 새 배치로 재편성된다(원장 줄의 batchId 갱신).
+ *
+ * ## 🔴 `SUBMITTED` 가 성공 경로의 **종착**이다
+ *
+ * 배치가 온체인에서 성공해도 이 값은 더 나아가지 않는다. 릴레이어가 상태를 쓰는 곳은
+ * 넷뿐이고(`relayer.service.ts` 의 `create`→BUILDING, 586행→SUBMITTED, 144·258행→FAILED),
+ * `recoverStaleSubmittedBatches` 는 영수증이 없거나 revert 일 때만 개입한다 —
+ * **성공 영수증에는 아무것도 하지 않는다.**
+ *
+ * 그래서 `SUBMITTED` 는 *"체인에 보냈다"* 까지만 뜻한다. 채굴됐는지 아직 인플라이트인지는
+ * 이 컬럼으로 구분되지 않는다.
+ *
+ * **배치 상태로 전송 성공을 판정하지 마라.** 확정 신호는 인덱서가 `BetPlaced` 를 보고
+ * 올리는 `bets.CONFIRMED` 다. S15P21A503-368 에서 `tx_batches` 가 `CONFIRMED` 가 되기를
+ * 기다리다 도달 불가능한 조건에 걸렸다 — 그때는 이 목록에 `MINED`·`CONFIRMED` 가
+ * **쓰는 코드 없이** 선언돼 있었다(S15P21A503-423 이 제거).
+ *
+ * ⚠️ **이 목록에 값을 늘리려면 그 값을 실제로 쓰는 코드를 함께 넣어라.** 선언만 늘리면
+ * 다음 사람이 또 도달 불가능한 상태를 기다린다.
  */
-export const TX_BATCH_STATUSES = [
-  'BUILDING',
-  'SUBMITTED',
-  'MINED',
-  'CONFIRMED',
-  'FAILED',
-] as const;
+export const TX_BATCH_STATUSES = ['BUILDING', 'SUBMITTED', 'FAILED'] as const;
 export type TxBatchStatus = (typeof TX_BATCH_STATUSES)[number];
 
 /**
