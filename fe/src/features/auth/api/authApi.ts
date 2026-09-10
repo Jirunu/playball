@@ -5,6 +5,7 @@ import {
   type AvailabilityField,
   type LogInRequest,
   type LogInResult,
+  type MyBalance,
   type MyProfile,
   type SignUpRequest,
   type UserRole,
@@ -64,29 +65,34 @@ export function parseMyProfile(value: unknown): MyProfile {
     throw new TypeError('내 정보 응답 형식이 올바르지 않습니다.')
   }
 
-  /*
-    🔴 **이 응답에 `withdrawableBalance` 는 없다** (S15P21A503-418). BE 는 그 값을
-    `GET /users/{userId}/balance` 의 `availableForWithdraw` 로 내주고, 이 경로의
-    `pointBalance` 는 가용 **베팅**액이다. 없으면 `pointBalance` 로 채운다.
-
-    필수로 두면 실서버에 붙는 날 **내 정보와 인출 화면이 통째로 죽는다** — 모르는 모양이라고
-    파서가 던지기 때문이다.
-
-    ⚠️ 다만 폴백은 **틀린 값을 조용히 넣는다.** 선지급(S15P21A503-356)이 들어와 있어 실제로
-    두 값이 갈라지는데, 폴백은 인출 상한을 가용 베팅액으로 올려 잡는다 — 사용자가 인출할 수
-    없는 금액을 입력할 수 있고 접수에서 거절당한다. 잔액 주소로 옮기는 것이 실제 해결이다.
-  */
-  const withdrawable =
-    typeof value.withdrawableBalance === 'string' ? value.withdrawableBalance : value.pointBalance
-
   return {
     ...user,
     address: value.address,
     email: value.email,
     phone: value.phone,
     pointBalance: value.pointBalance,
-    withdrawableBalance: withdrawable,
     mileageBalance: value.mileageBalance,
+  }
+}
+
+/**
+ * 잔액 응답 검증.
+ *
+ * 열 칸 중 **두 칸만 확인한다.** 안 쓰는 칸까지 필수로 두면 서버가 필드를 하나 늘리거나
+ * 이름을 바꿀 때 화면이 죽는데, 그중 우리가 실제로 읽는 것은 두 개뿐이다.
+ */
+export function parseMyBalance(value: unknown): MyBalance {
+  if (
+    !isRecord(value) ||
+    typeof value.availableForBet !== 'string' ||
+    typeof value.availableForWithdraw !== 'string'
+  ) {
+    throw new TypeError('잔액 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    availableForBet: value.availableForBet,
+    availableForWithdraw: value.availableForWithdraw,
   }
 }
 
@@ -172,4 +178,15 @@ export async function getSession(signal?: AbortSignal): Promise<AuthUser | null>
 export async function getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
   const response = await apiRequest<unknown>(usersBase(userId), { signal })
   return parseMyProfile(response)
+}
+
+/**
+ * 잔액만 조회한다 (S15P21A503-434).
+ *
+ * 본인 조회와 나눠 부르는 것이 낭비처럼 보이지만 반대다 — 잔액은 자주 읽고 개인정보는 자주
+ * 읽을 이유가 없다. 서버가 자원을 나눈 이유가 그것이다.
+ */
+export async function getMyBalance(userId: string, signal?: AbortSignal): Promise<MyBalance> {
+  const response = await apiRequest<unknown>(`${usersBase(userId)}/balance`, { signal })
+  return parseMyBalance(response)
 }

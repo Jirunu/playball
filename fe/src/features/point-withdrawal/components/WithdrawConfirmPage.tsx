@@ -148,10 +148,11 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
   useEffect(() => {
     const controller = new AbortController()
 
-    void authAdapter.getMyProfile(userId, controller.signal).then(
-      (profile) => {
+    // 가용 인출액은 잔액 자원에만 있다 (S15P21A503-434).
+    void authAdapter.getMyBalance(userId, controller.signal).then(
+      (balance) => {
         if (!controller.signal.aborted) {
-          setState({ kind: 'ready', withdrawable: profile.withdrawableBalance })
+          setState({ kind: 'ready', withdrawable: balance.availableForWithdraw })
         }
       },
       (cause: unknown) => {

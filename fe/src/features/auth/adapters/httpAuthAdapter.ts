@@ -5,6 +5,7 @@ import type {
   AvailabilityField,
   LogInRequest,
   LogInResult,
+  MyBalance,
   MyProfile,
   SignUpRequest,
   WalletNonce,
@@ -41,5 +42,9 @@ export class HttpAuthAdapter implements AuthAdapter {
 
   getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
     return authApi.getMyProfile(userId, signal)
+  }
+
+  getMyBalance(userId: string, signal?: AbortSignal): Promise<MyBalance> {
+    return authApi.getMyBalance(userId, signal)
   }
 }

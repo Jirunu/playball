@@ -29,20 +29,34 @@ export type MyProfile = AuthUser & {
    * 백엔드 `availableForBet` 값이다.
    */
   pointBalance: string
-  /**
-   * 가용 **인출**액 — `hardBalance − hardReserved`.
-   *
-   * 🔴 **이 응답에는 없다.** 체인에 실재하는 토큰만 소각할 수 있어 Soft 는 인출에 쓸 수 없고,
-   * 그래서 베팅액과 **다른 숫자가 된다.** 선지급(S15P21A503-356)이 이미 들어와 있어
-   * **실서버에서 지금 갈라진다** — 결제가 끝나고 민팅 확정을 기다리는 충전만큼 벌어진다.
-   *
-   * BE 는 이 값을 `GET /users/{userId}/balance` 의 `availableForWithdraw` 로 내준다
-   * (`fe/docs/api/user-withdrawable-balance.md`). **프론트가 아직 그 주소를 읽지 않는다** —
-   * 응답에 없으면 파서가 `pointBalance` 로 채우므로 실서버에서는 두 값이 같아진다.
-   * 없는 채로 두면 인출 폼이 상한을 잃기 때문에 폴백은 남긴다.
-   */
-  withdrawableBalance: string
   mileageBalance: string
+}
+
+/**
+ * 잔액 (`GET /users/{userId}/balance`).
+ *
+ * **본인 조회와 다른 자원이다.** 백엔드가 나눈 이유는 폴링이다 — 충전 확정을 기다리며 잔액을
+ * 몇 초마다 다시 읽는데, 본인 조회는 이메일·전화번호·주소를 함께 실어 보내므로 개인정보를
+ * 계속 내보내게 된다.
+ *
+ * 서버는 열 칸을 준다(네 칸의 원본 + 파생값 둘 + 한도 셋). **여기서는 파생값 둘만 받는다** —
+ * 나머지는 지금 화면이 쓰지 않고, 잔액 계산 규칙을 프론트로 복제하지 않기 위해서다.
+ * `softLimit` 계열은 충전 화면이 한도를 미리 막을 때(S15P21A503-362) 넓힌다.
+ */
+export type MyBalance = {
+  /**
+   * 지금 걸 수 있는 금액 — `(soft − softReserved) + (hard − hardReserved)`.
+   * 본인 조회의 `pointBalance` 와 **같은 값이다** (서버가 같은 함수로 계산한다).
+   */
+  availableForBet: string
+  /**
+   * 지금 인출할 수 있는 금액 — `hard − hardReserved`.
+   *
+   * 🔴 `availableForBet` **보다 작을 수 있다.** 체인에 실재하는 토큰만 소각할 수 있어 Soft 는
+   * 인출에 쓰지 못한다. 차이는 정확히 `soft − softReserved` — 결제는 끝났지만 민팅 확정을
+   * 기다리는 충전이다(선지급 S15P21A503-356).
+   */
+  availableForWithdraw: string
 }
 
 /** 아이디와 닉네임 둘 다 UNIQUE 제약이 있어 중복 확인 대상이다. */
