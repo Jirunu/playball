@@ -42,14 +42,19 @@
 | 1.2 목록 | `GET /betting-events` |
 | 1.3 상세 | `GET /betting-events/{id}` |
 | 1.4 베팅 | `POST /bets/intents` · `POST /bets` |
-| 1.5 확정 | `POST /betting-events/{id}/settlement` |
-| 1.5 취소 | `POST /betting-events/{id}/cancellation` |
+| 1.5 확정 | `POST /admin/betting-events/{id}/settlement` |
+| 1.5 취소 | `POST /admin/betting-events/{id}/cancellation` |
 | 1.7 수령 | `POST /claims/intents` · `POST /claims` |
-| 1.8 인출 | `POST /point-transactions/withdrawals` |
+| 1.8 인출 | `POST /point-transactions/withdrawals/intents` · `POST /point-transactions/withdrawals` |
 | 2.3 응모 | `POST /raffle-events/{id}/entries` |
-| 2.4 추첨 | `POST /raffle-events/{id}/draw` |
-| 2.5 결과 | `GET /raffle-events/{id}/draw-result` |
-| 3.1 내 정보 | `GET /users/{userId}`, `GET /users/{userId}/point-transactions`, `GET /users/{userId}/claims`, `GET /users/{userId}/entries` |
+| 2.4 추첨 | `POST /admin/raffle-events/{id}/draw` |
+| 2.5 결과 | `GET /raffle-events/{id}/result` |
+| 3.1 내 정보 † | `GET /users/{userId}`, `GET /users/{userId}/point-transactions`, `GET /users/{userId}/claims`, `GET /users/{userId}/entries` |
+
+> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 9 개이고
+> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` 가 더 있다),
+> 나머지는 각자 자기 플로우에 속한다 — 인출 이력은 1.8 이다. 전체 목록은 아래 문단대로
+> [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 가 가진다.
 
 > **⟲ 원문 정정** — 원문은 베팅을 `POST /betting-events/{id}/bets`, 수령을
 > `POST /betting-events/{id}/claims` 로 적었다. **둘 다 하위 리소스가 아니라 최상위
@@ -78,6 +83,30 @@
 > 충전·인출 원장 목록은 `GET /users/{userId}/point-transactions` 다(`-205` 1단계). 인출 전용
 > `GET /users/{userId}/withdrawals`(`-199`)와 같은 줄을 돌려주는데, 응답 DTO 가 달라 소비 화면이
 > 갈린다 — 의도된 중복이다.
+
+> **⟲ 원문 정정** — 원문은 정산을 `POST /betting-events/{id}/settlement`, 취소를
+> `POST /betting-events/{id}/cancellation`, 추첨을 `POST /raffle-events/{id}/draw` 로 적었다.
+> **셋 다 `/admin` 아래다.**
+>
+> 셋 다 관리자 전용이고, 이 문서가 조금 아래에서 **"관리자 API 는 `/admin` 세그먼트로 분리"** 라고
+> 못 박는다. 원문 표가 그 조항과 어긋난 채로 옮겨져 **문서가 자기 자신과 모순돼 있었다.**
+>
+> 근거: [`admin-betting-events.controller.ts`](../be/src/modules/betting-events/admin-betting-events.controller.ts)
+> (`@Controller('admin/betting-events')` + `@UseGuards(AdminGuard)`) ·
+> [`admin-raffle-events.controller.ts`](../be/src/modules/raffle-events/admin-raffle-events.controller.ts) ·
+> S15P21A503-203 · S15P21A503-426.
+
+> **⟲ 원문 정정** — 원문은 응모 결과를 `GET /raffle-events/{id}/draw-result` 로 적고,
+> 인출을 `POST /point-transactions/withdrawals` 한 줄로 적었다.
+>
+> **결과 경로는 `result` 다.** 이름만 다르고 규칙 위반은 아니다 — 둘 다 명사다.
+>
+> **인출도 2단계다.** `intents` 로 서명 문서를 받아 지갑이 서명하고 접수한다. 같은 2단계인
+> 1.4 베팅·1.7 수령은 두 줄을 다 적었는데 인출만 접수 줄만 있어서 **표 안에서 형식이 갈려 있었다.**
+>
+> 근거: [`raffle-events.controller.ts`](../be/src/modules/raffle-events/raffle-events.controller.ts) (`@Get(':id/result')`) ·
+> [`withdrawals.controller.ts`](../be/src/modules/point-transactions/withdrawals.controller.ts)
+> (`@Post('intents')` · `@Post()`) · S15P21A503-426.
 
 **이 표는 이름 설계이지 구현 현황이 아니다.** 지금 열려 있는 엔드포인트 목록은
 [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 에 있고, 응답 스키마는 서버를 띄운 뒤

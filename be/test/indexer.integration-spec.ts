@@ -1,13 +1,12 @@
 import { Logger } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import {
   CHAIN_PORT,
   WATCHED_ADDRESSES,
   type WatchedAddress,
 } from '../src/clients/chain/chain.port';
-import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { HANDLERS } from '../src/indexer/handlers';
 import { IndexerService } from '../src/indexer/indexer.service';
@@ -43,12 +42,7 @@ describe('IndexerService (통합)', () => {
     chain = new MockChainAdapter();
 
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-      ],
+      imports: [testConfigModule()],
       providers: [
         IndexerService,
         PrismaService,
@@ -333,12 +327,7 @@ describe('IndexerService — INDEXER_START_BLOCK (통합)', () => {
     chain = new MockChainAdapter();
 
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-      ],
+      imports: [testConfigModule()],
       providers: [
         IndexerService,
         PrismaService,

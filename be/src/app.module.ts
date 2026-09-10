@@ -36,6 +36,19 @@ import { RelayerModule } from './relayer/relayer.module';
     PrismaModule,
     ConfigModule.forRoot({
       isGlobal: true,
+      // 🔴 테스트에서는 `.env` 파일을 읽지 않는다 (S15P21A503-424).
+      //
+      // e2e 스펙은 이 모듈을 통째로 띄운다. 기본값대로 두면 `@nestjs/config` 가 cwd 의
+      // `be/.env` 를 읽고, 병합이 `{ ...be/.env, ...process.env }` 라서 `.env.test` 에
+      // **없는** 키만 개발자의 로컬 설정이 채운다. 368 에서 `be/.env` 를 Amoy 로 두자
+      // 인덱서 통합 스펙이 14건 중 12건 깨졌다 — 코드는 멀쩡했다.
+      //
+      // 값은 jest `setupFiles` 의 `test/setup-env.ts` 가 `.env.test` 를 `process.env` 에
+      // 넣어 채운다. dotenv 는 기존 값을 덮지 않으므로 CI 주입값이 여전히 우선한다.
+      //
+      // 운영에서 `NODE_ENV=test` 로 잘못 띄우면 필수 값이 없어 **부팅이 즉시 실패**한다 —
+      // 조용히 잘못 도는 것보다 낫다.
+      ignoreEnvFile: process.env.NODE_ENV === 'test',
       validate: (config) => envSchema.parse(config),
     }),
   ],
