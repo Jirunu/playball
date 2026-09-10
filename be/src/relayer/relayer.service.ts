@@ -11,9 +11,42 @@ import type { Env } from '../common/config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
 import {
   RELAYER_TX_PORT,
+  RelayerTxError,
   type PlaceBetParam,
+  type RelayerTxFailure,
   type RelayerTxPort,
 } from '../clients/chain/relayer-tx.port';
+
+/**
+ * 배치의 **편성을 해제해도 안전한** 실패 (S15P21A503-477).
+ *
+ * ## 이 목록이 정하는 것은 잔액이 아니라 편성이다
+ *
+ * `failBatchAndRestoreBets` 는 이름과 달리 잔액을 되돌리지 않는다. 하는 일은
+ * `bets.batchId` 를 `null` 로 푸는 것이고, 그러면 **같은 서명·같은 논스가 다음 틱에
+ * 새 트랜잭션으로 다시 나간다.** 그래서 이름이 `RESTORE_ON`(인출)이 아니라 `UNBIND_ON` 이다.
+ *
+ * ## 왜 둘뿐인가
+ *
+ * 재전송이 안전하려면 **첫 전송이 체인에 닿지 않았음이 확실**해야 한다.
+ *
+ * | 사유 | 갔나 |
+ * |---|---|
+ * | `REVERTED` | ❌ 배치 tx 가 되돌아갔다 — 논스가 소비되지 않았다 |
+ * | `INSUFFICIENT_GAS_FUNDS` | ❌ 가스가 없어 나가지 못했다 |
+ * | `CHAIN_UNREACHABLE`·`NONCE_CONFLICT`·`UNKNOWN` | ❓ 모른다 |
+ *
+ * 모르는데 재전송하면, 첫 tx 가 뒤늦게 채굴될 때 인덱서가 같은 논스에 `BetPlaced` 와
+ * (논스 비트맵에 걸린) `BetRejected` 를 **둘 다** 받는다. 순서에 따라 확정된 베팅이
+ * `REJECTED` 로 뒤집히고 예약이 풀리는데 **토큰은 이미 움직인 뒤다** — 불변식 I7 이 깨진다.
+ *
+ * 충전(`FAIL_LEDGER_ON`)·인출(`RESTORE_ON`)·이벤트 생성(`DISCARD_PENDING_ON`)이 같은 둘을
+ * 쓴다. 저장소의 네 번째 같은 판단이다.
+ */
+const UNBIND_ON: ReadonlySet<RelayerTxFailure> = new Set([
+  'REVERTED',
+  'INSUFFICIENT_GAS_FUNDS',
+]);
 
 /**
  * 릴레이어 1회 틱 처리 결과 통계.
@@ -203,9 +236,22 @@ export class RelayerService {
 
     for (const batch of staleBatches) {
       if (!batch.txHash) {
-        // txHash 가 없는 비정상 데이터는 즉시 FAILED 처리 및 복구
-        await this.failBatchAndRestoreBets(batch.id, 'MISSING_TX_HASH');
-        recoveredCount++;
+        // 🔴 되돌리지 않는다 (S15P21A503-477).
+        //
+        // 예전에는 이것을 "비정상 데이터" 로 보고 즉시 편성을 해제했다. 그런데 이제
+        // `holdBatch` 가 **결과를 모르는 배치**를 정확히 이 모양(SUBMITTED + txHash 없음)
+        // 으로 둔다. 여기서 해제하면 180초 뒤에 그 재전송이 그대로 일어난다.
+        //
+        // 갔는지 판별하려면 논스를 물어야 하는데, `isNonceUsed` 가 아직 `latest` 고정이라
+        // **멤풀 tx 를 "안 갔다" 로 답한다**(감사 CHN-04). S15P21A503-443 이 `blockTag` 를
+        // 붙인 뒤 S15P21A503-451 이 그 판정을 넣는다. 그때까지는 경고만 남긴다.
+        //
+        // ⚠️ 그동안 이 배치는 복구 조회(`take: 20`)에서 빠지지 않는다. 쌓이면 뒤쪽이
+        // 굶으므로, S15P21A503-450 의 회수기가 걷어 갈 때까지의 **한시적 상태**다.
+        this.logger.warn(
+          `전송 결과 불확실(txHash 부재) 배치 보류 중: batchId=${batch.id} — ` +
+            `재전송하면 확정이 거절로 뒤집힐 수 있어 되돌리지 않는다 (S15P21A503-450 이 회수)`,
+        );
         continue;
       }
 
@@ -603,12 +649,25 @@ export class RelayerService {
       };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
+      const failure = error instanceof RelayerTxError ? error.failure : null;
 
-      await this.failBatchAndRestoreBets(batch.id, detail);
+      // 🔴 릴레이어 오류가 아니면(`null`) 되돌리지 않는다. 어디서 터졌는지 모르는데
+      // 재전송하는 것이 이 티켓이 막으려는 바로 그 동작이다 (S15P21A503-477).
+      if (failure !== null && UNBIND_ON.has(failure)) {
+        await this.failBatchAndRestoreBets(batch.id, detail);
 
-      this.logger.error(
-        `배치 전송 실패 (재편성 대기열 복귀): batchId=${batch.id}, error=${detail}`,
-      );
+        this.logger.error(
+          `배치 전송 확정 실패 (재편성 대기열 복귀): batchId=${batch.id}, ` +
+            `failure=${failure}, error=${detail}`,
+        );
+      } else {
+        await this.holdBatch(batch.id, detail);
+
+        this.logger.warn(
+          `배치 전송 결과 불확실 (재전송 방지 보류): batchId=${batch.id}, ` +
+            `failure=${failure ?? 'NON_RELAYER_ERROR'}, error=${detail}`,
+        );
+      }
 
       return {
         batchId: batch.id,
@@ -616,5 +675,39 @@ export class RelayerService {
         itemCount: 0,
       };
     }
+  }
+
+  /**
+   * 전송 결과가 불확실한 배치를 보류한다 (S15P21A503-477).
+   *
+   * 🔴 **`bets.batchId` 를 풀지 않는다.** 그것이 이 메서드의 존재 이유다 —
+   * 편성을 해제하면 같은 서명이 새 트랜잭션으로 다시 나가고, 첫 전송이 실제로
+   * 채굴됐다면 확정된 베팅이 거절로 뒤집힌다({@link UNBIND_ON} 의 설명).
+   *
+   * ## 왜 `SUBMITTED` 인가
+   *
+   * *"체인에 보냈다 까지만 뜻한다"* 가 이 값의 정의다(S15P21A503-423). 채굴됐는지
+   * 인플라이트인지 구분하지 않으므로 **"보냈을 수 있고 결과를 모른다"** 에 정확히 맞는다.
+   *
+   * `BUILDING` 으로 두면 안 된다 — 서버를 재기동하면
+   * {@link RelayerService.recoverBuildingBatchesOnBoot} 가 해체해 **막으려던 재전송이 일어난다.**
+   *
+   * `txHash` 는 `null` 이다. 브로드캐스트 응답을 받지 못했으므로 해시를 모른다.
+   * 그 상태를 {@link RelayerService.recoverStaleSubmittedBatches} 가 어떻게 다루는지는
+   * 그쪽 주석 참고 — **되돌리지 않는다.**
+   *
+   * @param batchId 대상 배치 ID
+   * @param failReason 실패 사유
+   */
+  private async holdBatch(batchId: bigint, failReason: string): Promise<void> {
+    await this.prisma.txBatch.update({
+      where: { id: batchId },
+      data: {
+        status: 'SUBMITTED',
+        txHash: null,
+        failReason: failReason.slice(0, 255),
+        submittedAt: new Date(),
+      },
+    });
   }
 }

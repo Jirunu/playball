@@ -2,6 +2,10 @@ import { ConfigService } from '@nestjs/config';
 import type { Env } from '../common/config/env.schema';
 import type { PrismaService } from '../common/prisma/prisma.service';
 import { MockRelayerTxAdapter } from '../clients/chain/adapters/mock-relayer-tx.adapter';
+import {
+  RelayerTxError,
+  type RelayerTxFailure,
+} from '../clients/chain/relayer-tx.port';
 import { RelayerService } from './relayer.service';
 
 interface FakePrisma {
@@ -249,22 +253,24 @@ describe('RelayerService', () => {
       expect(mockTxBatchUpdate).not.toHaveBeenCalled();
     });
 
-    it('txHash가 없는 비정상 SUBMITTED 배치는 즉시 FAILED(MISSING_TX_HASH)로 복구한다', async () => {
+    it('🔴 txHash 없는 SUBMITTED 배치를 되돌리지 않고 보류한다', async () => {
+      // 예전에는 이것을 "비정상 데이터" 로 보고 즉시 FAILED + 편성 해제했다.
+      //
+      // 이제 `holdBatch` 가 **결과를 모르는 배치**를 정확히 이 모양으로 둔다
+      // (S15P21A503-477). 여기서 해제하면 180초 뒤에 그 재전송이 그대로 일어나고,
+      // 첫 전송이 실제로 채굴됐다면 확정이 거절로 뒤집힌다.
+      //
+      // 갔는지 판별하려면 논스를 물어야 하는데 `isNonceUsed` 가 아직 `latest` 고정이라
+      // 멤풀 tx 를 "안 갔다" 로 답한다 — S15P21A503-443 → 451 의 몫이다.
       const now = new Date('2026-09-03T12:05:00.000Z');
-      const staleBatch = { id: 74n, txHash: null };
 
-      mockTxBatchFindMany.mockResolvedValueOnce([staleBatch]);
+      mockTxBatchFindMany.mockResolvedValueOnce([{ id: 74n, txHash: null }]);
 
       const count = await service.recoverStaleSubmittedBatches(now, 180_000);
 
-      expect(count).toBe(1);
-      expect(mockTxBatchUpdate).toHaveBeenCalledWith({
-        where: { id: 74n },
-        data: {
-          status: 'FAILED',
-          failReason: 'MISSING_TX_HASH',
-        },
-      });
+      expect(count).toBe(0);
+      expect(mockTxBatchUpdate).not.toHaveBeenCalled();
+      expect(mockBetUpdateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -470,7 +476,7 @@ describe('RelayerService', () => {
       expect(mockTxBatchCreate).toHaveBeenCalledTimes(2);
     });
 
-    it('강제 제출 전송 실패 시 TxBatch는 FAILED로 기록되고 베팅 batchId는 NULL로 롤백된다', async () => {
+    it('🔴 강제 제출이 릴레이어 오류가 아닌 예외로 실패하면 보류한다', async () => {
       const now = new Date('2026-09-03T12:00:00.000Z');
       const singleBet = {
         id: 1n,
@@ -501,24 +507,120 @@ describe('RelayerService', () => {
 
       expect(result.forcedBatchCount).toBe(0);
       expect(result.failedBatchId).toBe(53n);
-      expect(mockTxBatchUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 53n },
-          data: {
-            status: 'FAILED',
-            failReason: 'RPC_TIMEOUT',
-          },
-        }),
-      );
-      expect(mockBetUpdateMany).toHaveBeenCalledWith({
-        where: {
-          batchId: 53n,
-          status: 'QUEUED',
-        },
-        data: {
-          batchId: null,
-        },
+
+      // 🔴 `new Error('RPC_TIMEOUT')` 은 RelayerTxError 가 아니다 — 어디서 터졌는지
+      // 모르므로 되돌리지 않는다 (S15P21A503-477). 예전에는 이것도 FAILED + 편성 해제였다.
+      // `mock.calls` 는 any[][] 라 먼저 좁힌다 — any 를 단정으로 끌고 가지 않는다.
+      const calls = mockTxBatchUpdate.mock.calls as unknown[][];
+      const updateArg = (calls.at(-1)?.[0] ?? {}) as {
+        where?: { id?: bigint };
+        data?: Record<string, unknown>;
+      };
+      expect(updateArg.where).toEqual({ id: 53n });
+      expect(updateArg.data).toMatchObject({
+        status: 'SUBMITTED',
+        txHash: null,
+        failReason: 'RPC_TIMEOUT',
       });
+
+      // 편성이 풀리지 않았다 — 이것이 재전송을 막는 지점이다.
+      expect(mockBetUpdateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: { batchId: null } }),
+      );
+    });
+  });
+
+  /**
+   * 배치 전송 실패의 갈림 (S15P21A503-477 · 감사 RLY-02).
+   *
+   * 편성 해제는 **같은 서명이 새 트랜잭션으로 다시 나간다**는 뜻이다. 첫 전송이 실제로
+   * 채굴됐다면 인덱서가 같은 논스에 `BetPlaced` 와 `BetRejected` 를 둘 다 받고,
+   * 확정된 베팅이 거절로 뒤집히면서 예약만 풀린다 — 토큰은 이미 움직인 뒤다.
+   *
+   * 그래서 **"체인에 닿지 않았음이 확실한" 둘만** 편성을 해제한다.
+   */
+  describe('전송 실패 종류에 따른 갈림 (S15P21A503-477)', () => {
+    /** 한 건짜리 배치를 편성했다가 주어진 오류로 실패시킨다. */
+    async function submitAndFail(cause: unknown) {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+      const bet = {
+        id: 1n,
+        walletAddress: '0x1111111111111111111111111111111111111111',
+        optionIndex: 0,
+        amount: 100n,
+        nonce: '1',
+        deadline: new Date('2026-09-03T12:05:00.000Z'),
+        signature: '0x1234',
+        createdAt: now,
+        event: { chainEventId: '1' },
+      };
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([bet]); // drain 1차
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchCreate.mockResolvedValueOnce({ id: 90n, status: 'BUILDING' });
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+      jest.spyOn(mockTxAdapter, 'placeBetBatch').mockRejectedValueOnce(cause);
+
+      await service.processBatches(now);
+    }
+
+    /** `mock.calls` 는 any 라 직접 읽지 않는다 — 좁혀서 꺼낸다. */
+    type UpdateArg = { data?: Record<string, unknown> };
+    const argsOf = (m: { mock: { calls: unknown[][] } }): UpdateArg[] =>
+      m.mock.calls.map((c) => (c[0] ?? {}) as UpdateArg);
+
+    /** 배치 갱신에 담긴 data. */
+    const batchUpdateData = (): Record<string, unknown> =>
+      argsOf(mockTxBatchUpdate).at(-1)?.data ?? {};
+
+    /** 편성을 풀었는가 (`batchId: null` 갱신이 있었는가). */
+    const unbound = (): boolean =>
+      argsOf(mockBetUpdateMany).some((a) => a.data?.batchId === null);
+
+    it.each<RelayerTxFailure>(['REVERTED', 'INSUFFICIENT_GAS_FUNDS'])(
+      '%s — 체인에 안 갔음이 확실하므로 편성을 해제한다',
+      async (failure) => {
+        await submitAndFail(new RelayerTxError(failure, '확정 실패'));
+
+        expect(batchUpdateData()).toMatchObject({ status: 'FAILED' });
+        expect(unbound()).toBe(true);
+      },
+    );
+
+    it.each<RelayerTxFailure>([
+      'UNKNOWN',
+      'CHAIN_UNREACHABLE',
+      'NONCE_CONFLICT',
+    ])('🔴 %s — 갔는지 모르므로 편성을 유지한다', async (failure) => {
+      await submitAndFail(new RelayerTxError(failure, '결과 불명'));
+
+      expect(batchUpdateData()).toMatchObject({
+        status: 'SUBMITTED',
+        txHash: null,
+      });
+      expect(unbound()).toBe(false);
+    });
+
+    it('🔴 보류된 배치는 다음 틱에 재전송되지 않는다', async () => {
+      // "되돌리지 않는다" 는 상태가 아니라 **재전송이 없다**는 결과로 확인한다.
+      const send = jest.spyOn(mockTxAdapter, 'placeBetBatch');
+      await submitAndFail(new RelayerTxError('UNKNOWN', '결과 불명'));
+
+      const afterFirst = send.mock.calls.length;
+
+      // 두 번째 틱 — 편성이 풀리지 않았으므로 대기열 조회에 잡히지 않는다.
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // expireStaleBets
+        .mockResolvedValueOnce([]) // drain
+        .mockResolvedValueOnce([]); // planAndSubmitBatch
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+
+      await service.processBatches(new Date('2026-09-03T12:00:10.000Z'));
+
+      expect(send.mock.calls).toHaveLength(afterFirst);
     });
   });
 

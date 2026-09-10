@@ -334,16 +334,14 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     expect(updatedBet?.batchId).toBe(res.submittedBatchId);
   });
 
-  it('전송 실패 시 TxBatch를 FAILED로 기록하고 정상 건을 대기열(batchId=NULL)로 복구한다', async () => {
-    const now = new Date('2026-09-03T12:00:06.000Z');
-
-    // 예약된 상태로 세운다 — 실패 뒤에도 잠금이 남아야 한다는 것이 이 테스트의 절반이다.
+  /** 예약된 대기 건 하나를 세운다. 실패 뒤에도 잠금이 남아야 하는 것이 공통 단정이다. */
+  async function seedReservedQueuedBet(nonce: string, signature: string) {
     await prisma.user.update({
       where: { id: testUserId },
       data: { hardBalance: 10000n, hardReserved: 1000n },
     });
 
-    const bet = await prisma.bet.create({
+    return prisma.bet.create({
       data: {
         eventId: testEventId,
         walletAddress: TEST_WALLET,
@@ -351,16 +349,22 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         optionIndex: 0,
         amount: 1000n,
         status: 'QUEUED',
-        signature: '0xsig-fail',
-        nonce: '80004',
+        signature,
+        nonce,
         deadline: new Date('2026-09-03T13:00:00.000Z'),
         createdAt: new Date('2026-09-03T12:00:00.000Z'),
         reservedHard: 1000n,
       },
     });
+  }
 
-    // 체인 전송 실패 주입
-    mockRelayerTx.failNext('CHAIN_UNREACHABLE');
+  it('확정 실패(REVERTED)는 TxBatch를 FAILED로 기록하고 대기열(batchId=NULL)로 복구한다', async () => {
+    const now = new Date('2026-09-03T12:00:06.000Z');
+    const bet = await seedReservedQueuedBet('80004', '0xsig-fail');
+
+    // 되돌림은 **체인에 아무것도 남지 않았다**는 뜻이라 논스가 소비되지 않았다.
+    // 같은 서명을 다시 보내도 안전하다.
+    mockRelayerTx.failNext('REVERTED');
 
     const res = await relayerService.processBatches(now);
 
@@ -371,27 +375,66 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
       where: { id: res.failedBatchId! },
     });
     expect(failedBatch?.status).toBe('FAILED');
-    expect(failedBatch?.failReason).toContain('CHAIN_UNREACHABLE');
+    expect(failedBatch?.failReason).toContain('REVERTED');
 
-    // 베팅 행이 다시 대기 상태(batchId = null, status = QUEUED)로 복원되었는지 검증
-    const restoredBet = await prisma.bet.findUnique({
-      where: { id: bet.id },
-    });
+    const restoredBet = await prisma.bet.findUnique({ where: { id: bet.id } });
     expect(restoredBet?.status).toBe('QUEUED');
     expect(restoredBet?.batchId).toBeNull();
 
     /**
      * 🔴 **예약은 풀리지 않는다** (S15P21A503-360).
      *
-     * `CHAIN_UNREACHABLE` 은 **갔는지 안 갔는지 모르는** 사유다. 여기서 예약을 놓아 주면
-     * 그 트랜잭션이 실제로 채굴됐을 때 같은 Hard 를 두 번 쓰게 된다. 재편성 대상으로
-     * 돌리는 것(`batchId = null`)까지만 하고 잠금은 유지해야 한다.
+     * 재편성 대상으로 돌리는 것(`batchId = null`)까지만 하고 잠금은 유지한다.
      */
     expect(restoredBet?.reservedHard).toBe(1000n);
     const userAfterFailure = await prisma.user.findUniqueOrThrow({
       where: { id: testUserId },
     });
     expect(userAfterFailure.hardReserved).toBe(1000n);
+  });
+
+  it('🔴 결과 불명(CHAIN_UNREACHABLE)은 편성을 유지해 재전송을 막는다', async () => {
+    /**
+     * S15P21A503-477 — 이 스펙은 위 테스트에서 갈라져 나왔다.
+     *
+     * 예전에는 `CHAIN_UNREACHABLE` 도 편성을 해제했다. 그런데 **이 파일이 이미
+     * 그 사유를 "갔는지 안 갔는지 모르는" 것으로 부르고 있었다**(S15P21A503-360 이
+     * 예약을 유지하기로 한 근거). 477 은 같은 논리를 한 걸음 더 민다 —
+     * **모르면 예약만 유지할 것이 아니라 재전송도 하지 말아야 한다.**
+     *
+     * 편성을 풀면 같은 서명이 새 tx 로 나가고, 첫 전송이 실제로 채굴됐다면 인덱서가
+     * 같은 논스에 `BetPlaced` 와 `BetRejected` 를 둘 다 받는다. 확정이 거절로 뒤집히면서
+     * 예약이 풀리는데 토큰은 이미 움직인 뒤다.
+     */
+    const now = new Date('2026-09-03T12:00:06.000Z');
+    const bet = await seedReservedQueuedBet('80005', '0xsig-hold');
+
+    mockRelayerTx.failNext('CHAIN_UNREACHABLE');
+
+    const res = await relayerService.processBatches(now);
+
+    expect(res.submittedBatchId).toBeNull();
+    expect(res.failedBatchId).toBeDefined();
+
+    // 배치는 FAILED 가 아니라 "보냈을 수 있다" 상태로 남는다. txHash 는 모른다.
+    const heldBatch = await prisma.txBatch.findUnique({
+      where: { id: res.failedBatchId! },
+    });
+    expect(heldBatch?.status).toBe('SUBMITTED');
+    expect(heldBatch?.txHash).toBeNull();
+    expect(heldBatch?.failReason).toContain('CHAIN_UNREACHABLE');
+
+    // 🔴 편성이 유지된다 — 이것이 재전송을 막는 지점이다.
+    const heldBet = await prisma.bet.findUnique({ where: { id: bet.id } });
+    expect(heldBet?.status).toBe('QUEUED');
+    expect(heldBet?.batchId).toBe(res.failedBatchId);
+
+    // 예약도 그대로다.
+    expect(heldBet?.reservedHard).toBe(1000n);
+    const userAfter = await prisma.user.findUniqueOrThrow({
+      where: { id: testUserId },
+    });
+    expect(userAfter.hardReserved).toBe(1000n);
   });
 
   it('화면 마감 시각(closesAt - 15s)에 도달한 OPEN 이벤트를 CLOSED로 전이한다', async () => {
