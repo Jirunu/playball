@@ -104,7 +104,6 @@ export class ChargeRecoveryService {
   private readonly tokenAddress: string;
   private readonly staleMinutes: number;
   private readonly maxAttempts: number;
-  private readonly reorgWatchBlocks: bigint;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -125,9 +124,6 @@ export class ChargeRecoveryService {
     this.maxAttempts = config.get('CHARGE_REMINT_MAX_ATTEMPTS', {
       infer: true,
     });
-    this.reorgWatchBlocks = BigInt(
-      config.get('REORG_WATCH_BLOCKS', { infer: true }),
-    );
   }
 
   /**
@@ -428,9 +424,11 @@ export class ChargeRecoveryService {
    *
    * ## 감시 경계
    *
-   * `최신 블록 − REORG_WATCH_BLOCKS` 아래는 보지 않는다. **임의의 값이다** —
-   * [S15P21A503-430](https://ssafy.atlassian.net/browse/S15P21A503-430) 이 판정을
-   * `finalized` 태그로 바꾸면 경계가 체인이 알려주는 정확한 값이 되고 이 변수는 사라진다.
+   * **하한을 우리가 계산하지 않고 `FinalityPort` 에 묻는다**
+   * ([S15P21A503-430](https://ssafy.atlassian.net/browse/S15P21A503-430)). 노드가
+   * `finalized` 태그를 주면 그 번호가 하한이다 — 결정적 최종성이라 **그 아래는 뒤집힐 수
+   * 없고, 체인이 알려준 정확한 값이다.** 태그를 못 주는 노드에서만 `REORG_WATCH_BLOCKS` 로
+   * 폴백한다(그쪽은 여전히 임의의 값이다).
    *
    * ## 감지부와 처방을 나눠 둔 이유
    *
@@ -484,18 +482,22 @@ export class ChargeRecoveryService {
    *          되돌리면 정상 확정을 깨뜨린다
    */
   private async findReorgedBlocks(): Promise<ObservedBlock[]> {
-    let head: bigint;
+    let floor: bigint | null;
     try {
-      head = await this.chain.getLatestBlockNumber();
+      floor = await this.finality.getReorgWatchFloor(this.chainId);
     } catch (error) {
       this.logger.warn(
-        `최신 블록 조회 실패 — 재조직 감지 건너뜀 ${String(error)}`,
+        `재조직 감시 하한 조회 실패 — 재조직 감지 건너뜀 ${String(error)}`,
       );
       return [];
     }
 
-    const floor =
-      head > this.reorgWatchBlocks ? head - this.reorgWatchBlocks : 0n;
+    // 🔴 하한을 모르면 아무것도 훑지 않는다. `0n`(전부 감시) 으로 대신하면 노드가 죽어 있는
+    // 동안 확정된 줄 전부를 매 틱 판정하려 들고, 그 판정은 어차피 전부 UNKNOWN 이다.
+    if (floor === null) {
+      this.logger.warn('재조직 감시 하한을 얻지 못해 재조직 감지 건너뜀');
+      return [];
+    }
 
     // 블록마다 한 줄만 나오게 DISTINCT 로 접는다. 같은 블록의 이벤트 10건이 10번
     // 판정되는 것을 막는 것이 이 단계의 전부다.

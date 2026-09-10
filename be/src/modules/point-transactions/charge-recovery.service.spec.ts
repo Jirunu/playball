@@ -100,21 +100,22 @@ class FakeAdminTx implements AdminTxPort {
 
 /** 조회 포트의 테스트 더블. */
 class FakeChain implements ChainPort {
-  private head = 1_000n;
   private readonly balances = new Map<string, bigint>();
 
   constructor(private readonly steps: Step[]) {}
-
-  setHead(head: bigint): void {
-    this.head = head;
-  }
 
   setBalance(account: string, balance: bigint): void {
     this.balances.set(account.toLowerCase(), balance);
   }
 
+  /**
+   * 이 스펙은 부르지 않는다 — 재조직 감시 하한이 `FinalityPort` 로 옮겨 갔다
+   * (S15P21A503-430). `ChainPort` 를 만족시키기 위해 남긴다.
+   *
+   * @returns 고정된 최신 블록 번호
+   */
   getLatestBlockNumber(): Promise<bigint> {
-    return Promise.resolve(this.head);
+    return Promise.resolve(1_000n);
   }
 
   balanceOf(_token: string, account: string): Promise<bigint> {
@@ -141,10 +142,22 @@ class FakeChain implements ChainPort {
 class FakeFinality implements FinalityPort {
   private readonly verdicts = new Map<string, Finality>();
 
+  /**
+   * 재조직 감시 하한 (S15P21A503-430).
+   *
+   * 500 은 옛 `REORG_WATCH_BLOCKS` 기본값에서 이 스펙이 쓰던 최신 1000 을 뺀 값이다 —
+   * 하한 계산이 서비스에서 어댑터로 옮겨 갔을 뿐이라 기존 기대값을 그대로 유지한다.
+   */
+  private watchFloor: bigint | null = 500n;
+
   constructor(private readonly steps: Step[]) {}
 
   setVerdict(blockNumber: bigint, verdict: Finality): void {
     this.verdicts.set(blockNumber.toString(), verdict);
+  }
+
+  setReorgWatchFloor(floor: bigint | null): void {
+    this.watchFloor = floor;
   }
 
   check(_chainId: number, blockNumber: bigint): Promise<Finality> {
@@ -152,6 +165,10 @@ class FakeFinality implements FinalityPort {
     return Promise.resolve(
       this.verdicts.get(blockNumber.toString()) ?? 'FINAL',
     );
+  }
+
+  getReorgWatchFloor(): Promise<bigint | null> {
+    return Promise.resolve(this.watchFloor);
   }
 }
 
@@ -246,7 +263,6 @@ function createService(maxAttempts = 3): Mocks {
       if (key === 'CHAIN_POINT_TOKEN_ADDRESS') return TOKEN;
       if (key === 'CHARGE_REMINT_AFTER_MINUTES') return 30;
       if (key === 'CHARGE_REMINT_MAX_ATTEMPTS') return maxAttempts;
-      if (key === 'REORG_WATCH_BLOCKS') return 500;
       return undefined;
     },
   } as unknown as ConfigService<Env, true>;
@@ -495,13 +511,13 @@ describe('ChargeRecoveryService — 재조직은 블록 단위로 판정한다',
     ][];
     const args = calls[0]?.[0];
     expect(args.distinct).toEqual(['blockNumber']);
-    // 감시 창 = 최신(1000) − REORG_WATCH_BLOCKS(500)
+    // 감시 하한은 FinalityPort 가 준다 (S15P21A503-430).
     expect(args.where.blockNumber.gt).toBe(500n);
   });
 
-  it('감시 창이 최신 블록보다 크면 0 부터 본다', async () => {
-    const { service, chain, chainEventFindMany } = createService();
-    chain.setHead(100n);
+  it('감시 하한이 0 이면 관측 블록 전부를 본다', async () => {
+    const { service, finality, chainEventFindMany } = createService();
+    finality.setReorgWatchFloor(0n);
 
     await service.runOnce();
 
@@ -510,6 +526,20 @@ describe('ChargeRecoveryService — 재조직은 블록 단위로 판정한다',
     ][];
     const args = calls[0]?.[0];
     expect(args.where.blockNumber.gt).toBe(0n);
+  });
+
+  /**
+   * 🔴 하한을 모르는 것과 *"전부 감시 대상"* 은 다르다. `0n` 으로 대신하면 노드가 죽어 있는
+   * 동안 확정된 줄 전부를 매 틱 판정하려 들고, 그 판정은 어차피 전부 `UNKNOWN` 이다.
+   */
+  it('감시 하한을 얻지 못하면 아무것도 조회하지 않는다', async () => {
+    const { service, finality, chainEventFindMany } = createService();
+    finality.setReorgWatchFloor(null);
+
+    const result = await service.runOnce();
+
+    expect(chainEventFindMany).not.toHaveBeenCalled();
+    expect(result.reorgedBlocks).toBe(0);
   });
 
   it('FINAL 인 블록은 아무것도 하지 않는다', async () => {
