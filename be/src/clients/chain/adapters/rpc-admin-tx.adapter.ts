@@ -23,6 +23,9 @@ import {
   type SentTx,
   type SignedTx,
 } from '../admin-tx.port';
+// `pick` 으로 별칭한다 — `isAlreadyKnown` 의 본문을 건드리지 않기 위해서다.
+// 이 티켓의 diff 는 "분류 로직이 한 파일로 이동" 하나여야 한다 (S15P21A503-441).
+import { classifyEthersError, pickErrorString as pick } from './ethers-error';
 
 /** PredictionMarket 관리자 메서드 ABI 인터페이스 조각 */
 export const ADMIN_FUNCTIONS = [
@@ -78,41 +81,19 @@ interface PointTokenMinter {
   };
 }
 
-function pick(error: unknown, key: string): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const value = (error as Record<string, unknown>)[key];
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
 /**
  * ethers 예외 객체를 표준 AdminTxError 도메인 오류로 매핑합니다.
+ *
+ * 분류 자체는 `classifyEthersError` 가 한다 — 릴레이어 어댑터와 **같은 구현**이다
+ * (S15P21A503-441 이 복제를 합쳤다). 여기는 그 결과에 이 도메인의 오류 클래스를 씌우기만 한다.
  *
  * @param error - 포착된 예외 객체
  * @returns 도메인 표준 AdminTxError 객체
  */
 export function mapEthersError(error: unknown): AdminTxError {
-  const detail =
-    pick(error, 'reason') ??
-    pick(error, 'shortMessage') ??
-    pick(error, 'message');
-  const code = pick(error, 'code');
+  const { failure, detail } = classifyEthersError(error);
 
-  switch (code) {
-    case 'INSUFFICIENT_FUNDS':
-      return new AdminTxError('INSUFFICIENT_GAS_FUNDS', detail);
-
-    case 'NETWORK_ERROR':
-    case 'SERVER_ERROR':
-    case 'TIMEOUT':
-      return new AdminTxError('CHAIN_UNREACHABLE', detail);
-
-    case 'NONCE_EXPIRED':
-    case 'REPLACEMENT_UNDERPRICED':
-      return new AdminTxError('NONCE_CONFLICT', detail);
-
-    default:
-      return new AdminTxError('REVERTED', detail);
-  }
+  return new AdminTxError(failure, detail);
 }
 
 /**
