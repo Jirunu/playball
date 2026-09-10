@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useSearchParams } from 'react-router'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
@@ -29,7 +29,7 @@ const PRIMARY_BUTTON =
   'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
 
 const SECONDARY_BUTTON =
-  'inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+  'inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 
 const DEV_BUTTON =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy'
@@ -207,9 +207,38 @@ function WithdrawConfirmForm({
   /** 가용 인출액. `pointBalance`(가용 베팅액)가 아니다 — S15P21A503-418. */
   withdrawable: string
 }) {
+  const navigate = useNavigate()
   const { binding } = useWalletBinding(boundAddress)
   const [submit, setSubmit] = useState<Submit>({ kind: 'idle' })
   const inFlight = useRef(false)
+
+  /**
+   * 이 컴포넌트가 아직 화면에 있는가 (S15P21A503-436, 감사 `PT-02`).
+   *
+   * 진행 중 이탈은 아래 "이전으로 돌아가기" 를 잠가 막지만, **브라우저 뒤로가기·로그아웃·
+   * 세션 만료는 그 버튼이 막지 못한다.** 사라진 컴포넌트에 `setSubmit` 을 하면 접수 결과가
+   * 어디에도 그려지지 않고, 사용자는 인출이 안 된 줄 알지만 실제로는 포인트가 묶여 있다.
+   *
+   * ⚠️ **그렇다고 요청을 취소하지 않는다.** 발급·접수는 쓰기라서 `AbortSignal` 을 물리면
+   * 끊긴 뒤 접수가 됐는지 모르게 된다 — 이 화면에서 가장 위험한 상태다. 요청은 끝까지 가게
+   * 두고, **그리는 것만** 멈춘다.
+   *
+   * mount 마다 다시 참으로 되돌린다. StrictMode 는 개발에서 effect 를 정리했다가 다시 걸어서,
+   * 되돌리지 않으면 첫 정리 이후 영영 거짓으로 남는다.
+   */
+  const isMounted = useRef(true)
+  useEffect(() => {
+    isMounted.current = true
+    return () => {
+      isMounted.current = false
+    }
+  }, [])
+
+  /** 사라진 뒤에는 그리지 않는다 (위 주석). 요청 자체는 그대로 끝난다. */
+  const showSubmit = (next: Submit) => {
+    if (!isMounted.current) return
+    setSubmit(next)
+  }
 
   /**
    * 개발 전용 — 지갑 서명 건너뛰기.
@@ -239,7 +268,7 @@ function WithdrawConfirmForm({
     if (inFlight.current || isBusy || submit.kind === 'accepted' || !walletReady) return
     inFlight.current = true
 
-    setSubmit({ kind: 'issuing' })
+    showSubmit({ kind: 'issuing' })
     try {
       // ① 서명할 문서를 받는다. 아무것도 저장되지 않고 잔액도 그대로다.
       //    **재시도할 때마다 여기부터 다시 시작한다** — 논스를 재사용하면 컨트랙트가
@@ -247,7 +276,7 @@ function WithdrawConfirmForm({
       const document = await withdrawalAdapter.createIntent({ amount })
 
       // ② 지갑 서명. MATCHED 라 연결 주소가 바인딩 주소와 같다.
-      setSubmit({ kind: 'signing' })
+      showSubmit({ kind: 'signing' })
       const signature = canSkipSigning
         ? `0x${'0'.repeat(130)}`
         : await signTypedData(boundAddress, document)
@@ -265,7 +294,7 @@ function WithdrawConfirmForm({
         !canSkipSigning &&
         recoverTypedDataSigner(document, signature) !== boundAddress.toLowerCase()
       ) {
-        setSubmit({
+        showSubmit({
           kind: 'failed',
           failure: {
             message: WALLET_ERROR_MESSAGES.SIGNATURE_ADDRESS_MISMATCH,
@@ -278,18 +307,18 @@ function WithdrawConfirmForm({
 
       // ③ 접수. 이 호출이 성공하면 금액이 묶인다 — 차감이 아니라 **예약**이고, 실제로 잔액이
       //    주는 것은 소각 확정 하나뿐이다 (S15P21A503-355·-391).
-      setSubmit({ kind: 'requesting' })
+      showSubmit({ kind: 'requesting' })
       const receipt = await withdrawalAdapter.requestWithdrawal(
         toSubmitRequest(document, signature),
       )
-      setSubmit({ kind: 'accepted', receipt })
+      showSubmit({ kind: 'accepted', receipt })
     } catch (cause) {
       // 서명 취소는 오류가 아니라 선택이다. 빨간 문구 없이 원래 자리로 되돌린다.
       if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.SIGNATURE_REJECTED) {
-        setSubmit({ kind: 'idle' })
+        showSubmit({ kind: 'idle' })
         return
       }
-      setSubmit({ kind: 'failed', failure: toSubmitFailure(cause) })
+      showSubmit({ kind: 'failed', failure: toSubmitFailure(cause) })
     } finally {
       // 성공했어도 푼다. 그 뒤는 submit.kind === 'accepted' 가 막는다.
       inFlight.current = false
@@ -382,9 +411,22 @@ function WithdrawConfirmForm({
                   ? `${formatPoint(amount)} P 인출하기`
                   : '다시 시도'}
             </button>
-            <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.withdraw}>
+            {/*
+              진행 중에는 잠근다 (S15P21A503-436, 감사 `PT-02`). 전에는 평범한 `Link` 라
+              **지갑 서명 대기 중에도 빠져나갈 수 있었다** — 발급·서명·접수 체인은 그대로
+              진행되므로 접수가 성공해도 화면에 남지 않는다. 충전 확인 화면과 같은 모양으로
+              맞춘다.
+            */}
+            <button
+              className={SECONDARY_BUTTON}
+              disabled={isBusy}
+              onClick={() => {
+                void navigate(ROUTE_PATHS.withdraw)
+              }}
+              type="button"
+            >
               이전으로 돌아가기
-            </Link>
+            </button>
           </div>
 
           {/*
