@@ -821,6 +821,79 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     expect(res.submittedBatchId).not.toBeNull();
     expect(res.submittedBatchId).not.toEqual(staleBatch.id);
   });
+
+  /**
+   * 🔴 S15P21A503-448 (감사 RLY-01) — 성공한 배치가 복구 후보에서 빠져야 한다.
+   *
+   * 바로 위 테스트가 **실패 방향**(영수증 null → FAILED + 편성 해제)을 검증한다.
+   * 이 테스트는 **성공 방향**이다 — 예전에는 여기서 아무것도 쓰지 않아 그 배치가
+   * `SUBMITTED` + `submittedAt` 그대로 남아 매 틱 영수증을 다시 물었다. 성공 배치가
+   * `take` 상한을 채우면 정말 복구가 필요한 배치가 밀려난다(RLY-16 진입 경로 ①).
+   */
+  it('🔴 성공 영수증을 받은 배치는 blockNumber 를 기록하고 다시 조회되지 않는다 (S15P21A503-448)', async () => {
+    const now = new Date('2026-09-03T12:10:00.000Z');
+    const minedTxHash = '0x' + '48'.repeat(32);
+
+    const minedBatch = await prisma.txBatch.create({
+      data: {
+        status: 'SUBMITTED',
+        chainId: 31337,
+        txHash: minedTxHash,
+        itemCount: 1,
+        submittedAt: new Date(now.getTime() - 200_000), // 200초 전 → 후보
+      },
+    });
+
+    const bet = await prisma.bet.create({
+      data: {
+        eventId: testEventId,
+        walletAddress: TEST_WALLET,
+        userId: testUserId,
+        optionIndex: 0,
+        amount: 400n,
+        status: 'QUEUED',
+        signature: '0xsig-448-mined',
+        nonce: '80448',
+        deadline: new Date('2026-09-03T12:20:00.000Z'),
+        batchId: minedBatch.id,
+        createdAt: new Date('2026-09-03T12:00:00.000Z'),
+      },
+    });
+
+    mockRelayerTx.setReceipt(minedTxHash, { blockNumber: 777n, status: 1 });
+    const receiptSpy = jest.spyOn(mockRelayerTx, 'getTransactionReceipt');
+
+    // 1회차 — 영수증을 묻고 blockNumber 를 기록한다. 복구는 아니다.
+    const first = await relayerService.recoverStaleSubmittedBatches(
+      now,
+      180_000,
+    );
+    expect(first).toBe(0);
+
+    const checked = await prisma.txBatch.findUnique({
+      where: { id: minedBatch.id },
+    });
+    expect(checked?.blockNumber).toBe(777n);
+    // 🔴 상태는 그대로다 — 423 이 SUBMITTED 를 성공 경로의 종착으로 확정했다.
+    expect(checked?.status).toBe('SUBMITTED');
+    expect(checked?.failReason).toBeNull();
+
+    // 베팅은 손대지 않는다. 편성을 풀면 같은 서명이 다시 나간다.
+    const untouched = await prisma.bet.findUnique({ where: { id: bet.id } });
+    expect(untouched?.status).toBe('QUEUED');
+    expect(untouched?.batchId).toBe(minedBatch.id);
+
+    // 2회차 — 조회에서 빠져 영수증을 다시 묻지 않는다 (티켓 완료 기준).
+    const callsAfterFirst = receiptSpy.mock.calls.length;
+    const second = await relayerService.recoverStaleSubmittedBatches(
+      now,
+      180_000,
+    );
+    expect(second).toBe(0);
+    expect(receiptSpy.mock.calls).toHaveLength(callsAfterFirst);
+
+    receiptSpy.mockRestore();
+  });
   /**
    * 🔴 **Soft 에 걸친 베팅은 배치에 실리지 않는다** (S15P21A503-360, 정책 §1-3(b)).
    *
