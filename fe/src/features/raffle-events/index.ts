@@ -7,6 +7,7 @@ export type { RaffleEventsAdapter } from './adapters/raffleEventsAdapterPort'
 export { toCreateRaffleEventRequest } from './api/adminRaffleEventsApi'
 // 카드·칩은 내지 않는다. 상세·결과 화면은 같은 feature 안이라 직접 import 한다.
 export { default as RaffleListPage } from './components/RaffleListPage'
+export { default as RaffleDetailPage } from './components/RaffleDetailPage'
 export { RAFFLE_EVENT_STATUSES } from './model/types'
 export type {
   CreateRaffleEntryRequest,
