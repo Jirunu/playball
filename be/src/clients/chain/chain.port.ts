@@ -48,6 +48,21 @@ export interface PreviewOdds {
 }
 
 /**
+ * 논스 조회 시점 (S15P21A503-443).
+ *
+ * - `'latest'` — **채굴된 것만** 본다. 멤풀에 떠 있는 트랜잭션은 안 보인다
+ * - `'pending'` — 노드가 아는 **멤풀까지** 본다
+ *
+ * ⚠️ `'pending'` 도 확정이 아니다. 공개 RPC 는 노드 여러 대로 로드밸런싱되므로
+ * **그 트랜잭션을 못 본 노드에 걸리면 여전히 `false`** 가 온다(`.env.example` 의 같은 경고).
+ * 창이 좁아질 뿐 닫히지 않는다 — 확정 신호는 인덱서가 받는 로그다.
+ *
+ * 블록 번호를 열어 두지 않은 이유: 이 조회에 의미 있는 시점은 둘뿐이고,
+ * 열어 두면 호출자가 임의 블록을 넣어 판정이 흔들린다.
+ */
+export type NonceBlockTag = 'latest' | 'pending';
+
+/**
  * 온체인 데이터 조회를 위한 포트 인터페이스
  */
 export interface ChainPort {
@@ -75,6 +90,8 @@ export interface ChainPort {
   /**
    * EIP-712 비트맵 논스가 이미 소비됐는지 조회합니다 (S15P21A503-199).
    *
+   * @see NonceBlockTag — 조회 시점을 왜 인자로 받는지는 아래 `blockTag` 설명에 있다.
+   *
    * ## 왜 조회가 필요한가
    *
    * 인출 전송이 `CHAIN_UNREACHABLE` 처럼 **성패를 알 수 없는 사유**로 실패하면, 원장 줄이
@@ -88,15 +105,26 @@ export interface ChainPort {
    * ⚠️ **컨트랙트 주소를 인자로 받는다.** 이 포트는 특정 컨트랙트에 묶이지 않은 조회
    * 계층이고(`getEvents` 도 주소를 받는다), 어댑터가 마켓 주소를 알 이유가 없다.
    *
+   * ## 🔴 `blockTag` 를 기본값 없이 받는다 (S15P21A503-443)
+   *
+   * 예전에는 인자가 없어 노드 기본값인 `latest` 로 물었다. 그러면 **멤풀에 떠 있는
+   * 트랜잭션을 "안 나갔다" 로 답한다**(감사 `CHN-04`). 복구 루틴이 그 답을 믿고 차감을
+   * 되돌리면, 뒤늦게 착지한 소각과 원장이 어긋난다(`WD-03`).
+   *
+   * 기본값을 두지 않는 이유는 {@link ChainPort.previewOdds} 와 같다 — **빠뜨려도 아무
+   * 신호가 없기 때문**이다. 시점을 고르는 것이 이 조회의 절반이므로 호출자가 밝히게 한다.
+   *
    * @param marketAddress - PredictionMarket 컨트랙트 주소
    * @param account - 서명자 지갑 주소
    * @param nonce - 10진수 문자열 uint256 논스
+   * @param blockTag - 조회 시점. 되돌리기 전 판정에는 `'pending'` 을 쓴다
    * @returns 이미 쓰인 논스면 true
    */
   isNonceUsed(
     marketAddress: string,
     account: string,
     nonce: string,
+    blockTag: NonceBlockTag,
   ): Promise<boolean>;
 
   /**

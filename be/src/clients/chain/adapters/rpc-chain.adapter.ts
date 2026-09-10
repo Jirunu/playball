@@ -10,7 +10,12 @@ import {
   JsonRpcProvider,
   type LogDescription,
 } from 'ethers';
-import { ChainPort, NormalizedChainEvent, PreviewOdds } from '../chain.port';
+import {
+  ChainPort,
+  NormalizedChainEvent,
+  PreviewOdds,
+  type NonceBlockTag,
+} from '../chain.port';
 import {
   MARKET_EVENT_FRAGMENTS,
   TOKEN_EVENT_FRAGMENTS,
@@ -140,16 +145,22 @@ export class RpcChainAdapter implements ChainPort {
     marketAddress: string,
     account: string,
     nonce: string,
+    blockTag: NonceBlockTag,
   ): Promise<boolean> {
     const market = new Contract(
       marketAddress,
       NONCE_VIEW_ABI,
       this.provider,
     ) as unknown as {
-      isNonceUsed(account: string, nonce: bigint): Promise<boolean>;
+      isNonceUsed(
+        account: string,
+        nonce: bigint,
+        overrides: { blockTag: NonceBlockTag },
+      ): Promise<boolean>;
     };
 
-    return market.isNonceUsed(account, BigInt(nonce));
+    // 시점을 넘기지 않으면 노드 기본값(`latest`)이라 멤풀 tx 를 못 본다 (S15P21A503-443).
+    return market.isNonceUsed(account, BigInt(nonce), { blockTag });
   }
 
   /**
