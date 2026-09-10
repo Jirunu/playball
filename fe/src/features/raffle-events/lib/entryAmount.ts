@@ -22,9 +22,20 @@ export type EntryLimits = {
   mileageBalance: string
 }
 
+/**
+ * 통과하지 못한 이유. **문구가 아니라 코드로 가른다.**
+ *
+ * `INSUFFICIENT` 만 다른 취급을 받는 자리가 있어서다 — 실패한 투입을 **재시도**할 때는
+ * 잔액이 모자라 보여도 막으면 안 된다. 서버가 멱등 선조회를 차감보다 먼저 하므로, 앞선
+ * 시도가 이미 성공했다면 잔액이 0 이어도 같은 결과가 돌아온다(S15P21A503-378).
+ * 문구를 비교해서 가르면 문구를 다듬는 순간 그 분기가 조용히 깨진다.
+ */
+export type EntryInvalidCode = 'EMPTY' | 'FORMAT' | 'TOO_SMALL' | 'TOO_LARGE' | 'INSUFFICIENT'
+
 export type EntryCheck =
   /** `quantity` 는 정규화된 수, `cost` 는 차감될 마일리지(정수 문자열)다. */
-  { kind: 'VALID'; quantity: number; cost: string } | { kind: 'INVALID'; reason: string }
+  | { kind: 'VALID'; quantity: number; cost: string }
+  | { kind: 'INVALID'; code: EntryInvalidCode; reason: string }
 
 /**
  * 넣을 엔트리 수가 쓸 만한 값인지 본다.
@@ -42,7 +53,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
   const trimmed = raw.trim()
 
   if (trimmed === '') {
-    return { kind: 'INVALID', reason: '넣을 엔트리 수를 입력해 주세요.' }
+    return { kind: 'INVALID', code: 'EMPTY', reason: '넣을 엔트리 수를 입력해 주세요.' }
   }
 
   // 숫자만 받는다. 음수 기호·소수점·쉼표를 여기서 함께 걸러낸다. 정규식을 통과한 뒤에만
@@ -50,6 +61,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
   if (!/^\d+$/.test(trimmed)) {
     return {
       kind: 'INVALID',
+      code: 'FORMAT',
       reason: '1 이상의 정수만 입력해 주세요. 소수점과 쉼표는 쓸 수 없습니다.',
     }
   }
@@ -57,7 +69,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
   const quantity = BigInt(trimmed)
 
   if (quantity < 1n) {
-    return { kind: 'INVALID', reason: '엔트리는 1개 이상부터 넣을 수 있습니다.' }
+    return { kind: 'INVALID', code: 'TOO_SMALL', reason: '엔트리는 1개 이상부터 넣을 수 있습니다.' }
   }
 
   /*
@@ -66,7 +78,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
     걸릴 값이지만 **형식 오류를 잔액 부족으로 말하지 않으려고** 여기서 가른다.
   */
   if (quantity > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return { kind: 'INVALID', reason: '한 번에 넣을 수 있는 수를 넘었습니다.' }
+    return { kind: 'INVALID', code: 'TOO_LARGE', reason: '한 번에 넣을 수 있는 수를 넘었습니다.' }
   }
 
   const cost = quantity * BigInt(limits.entryPrice)
@@ -74,6 +86,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
   if (cost > BigInt(limits.mileageBalance)) {
     return {
       kind: 'INVALID',
+      code: 'INSUFFICIENT',
       reason: `보유 마일리지가 ${format(BigInt(limits.mileageBalance))} M 입니다. ${format(cost)} M 이 필요합니다.`,
     }
   }

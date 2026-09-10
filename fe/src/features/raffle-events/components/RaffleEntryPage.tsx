@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
@@ -7,6 +7,11 @@ import { raffleDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, useCurrentUserId } from '@/features/auth'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
 import { checkEntryQuantity, entryCost } from '@/features/raffle-events/lib/entryAmount'
+import {
+  entryIntentKey,
+  resolveEntryIntent,
+  type EntryIntent,
+} from '@/features/raffle-events/lib/entryRequestId'
 import { formatMileage } from '@/features/raffle-events/lib/formatMileage'
 import { resolveRaffleStage } from '@/features/raffle-events/lib/raffleStage'
 import {
@@ -34,25 +39,27 @@ type LoadState =
 type Loaded = { id: string; state: Exclude<LoadState, { kind: 'loading' }> }
 
 /**
- * 응모 투입 화면 (S15P21A503-377).
+ * 응모 투입 화면 (S15P21A503-377 · -378).
  *
- * ## 이 티켓이 하는 데까지
+ * ## 돈이 움직이는 화면이다
  *
- * 엔트리 수를 정하고 **차감될 마일리지를 확인한 뒤** 넣는다. 세 가지가 후속 티켓이다.
+ * 마일리지 차감이 **응답 시점에 이미 확정된다** — 충전·인출과 달리 체인을 기다리지 않는다.
+ * 그래서 아래 셋이 이 파일의 핵심이고, 하나라도 빠지면 사용자가 두 번 잃는다 (`-378`).
  *
- * | 티켓 | 무엇 |
- * |---|---|
- * | S15P21A503-378 | 멱등키를 **투입 의도 단위**로 쥐고 재시도에 같은 값을 보낸다. 연속 클릭 래치. 성공 시 `features/auth` 잔액 동기화 |
- * | S15P21A503-379 | 409 네 갈래·422 를 각각 다른 문구로 가른다 |
+ *   ① **멱등키를 투입 의도 단위로 쥔다** — 재시도에 같은 키를 보낸다(`lib/entryRequestId.ts`)
+ *   ② **연속 클릭 래치** — `useRef` 로 즉시 잠근다. state 로는 같은 tick 을 못 막는다
+ *   ③ **재시도를 잔액으로 막지 않는다** — 앞선 시도가 이미 성공했을 수 있다
  *
- * 지금은 제출할 때마다 새 `requestId` 를 만든다. **재시도가 이중 차감을 만들 수 있는
- * 자리이고, 그것을 없애는 것이 -378 이다.** 여기 그렇게 적어 두는 이유는 이 상태로 오래
- * 남으면 안 되기 때문이다.
+ * ## 남은 것
+ *
+ * 409 네 갈래(시작 전·마감·추첨 완료·멱등키 충돌)와 422 를 각각 다른 문구로 가르는 것은
+ * **S15P21A503-379** 다. 지금은 서버 문구를 그대로 낸다.
  *
  * ## 잔액을 이 feature 에 두지 않는다
  *
- * 정본은 `GET /users/:userId` 이고 `features/auth` 가 읽는다. 여기서는 그 값을 **읽기만**
- * 한다 — 응모 포트에 잔액 조회가 없는 것도 같은 이유다(포트 주석).
+ * 정본은 `GET /users/:userId` 다. 여기서는 진입할 때 **읽기만** 하고, 성공 후에는 응답이 준
+ * `myMileageBalance` 를 그린다 — 재조회하지 않는다. 응모 포트에 잔액 조회가 없는 것도 같은
+ * 판단이다(포트 주석).
  */
 export default function RaffleEntryPage() {
   const { id } = useParams<{ id: string }>()
@@ -185,8 +192,14 @@ function EntrySection({
 type SubmitState =
   | { kind: 'idle' }
   | { kind: 'submitting' }
-  | { kind: 'done'; spentMileage: string; myEntries: number }
-  | { kind: 'failed'; error: ErrorView }
+  /** 응답이 준 값 그대로. 이 셋이면 재조회 없이 결과를 다 그릴 수 있다. */
+  | { kind: 'done'; spentMileage: string; myMileageBalance: string; myEntries: number }
+  /**
+   * `intentKey` 를 함께 들고 있는다. **재시도 판정을 렌더 중에 해야 하는데** `useRef` 를
+   * 렌더에서 읽으면 React 가 갱신을 보장하지 않는다(린터 `react(refs)`). 키를 상태에 담으면
+   * 그 문제 없이 지금 입력과 대조할 수 있다.
+   */
+  | { kind: 'failed'; error: ErrorView; intentKey: string }
 
 function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalance: string }) {
   const inputId = useId()
@@ -196,45 +209,103 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
   const [isDirty, setIsDirty] = useState(false)
   const [submit, setSubmit] = useState<SubmitState>({ kind: 'idle' })
 
+  /*
+    쥐고 있는 멱등키. **`useState` 가 아니라 `useRef` 다** — 화면에 그려지지 않는 값이라
+    상태로 두면 키를 새로 만들 때마다 렌더가 한 번 더 돈다.
+  */
+  const intentRef = useRef<EntryIntent | null>(null)
+
+  /*
+    연속 클릭 래치 (코드 규칙 8). **state 로는 막을 수 없다** — 같은 tick 에 들어온 두 번째
+    클릭은 아직 갱신되지 않은 렌더의 값을 보고 통과한다. ref 는 즉시 쓰이므로 그 틈이 없다.
+    베팅 제출(`useBetSubmission`)이 실제로 세 번 나갔던 자리와 같은 방어다.
+  */
+  const inFlight = useRef(false)
+
   const limits = { entryPrice: event.entryPrice, mileageBalance }
   const check = checkEntryQuantity(input, limits)
   const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
   const isBusy = submit.kind === 'submitting'
 
+  /*
+    🔴 **재시도는 잔액으로 막지 않는다.**
+
+    앞선 시도가 서버에 도달해 이미 차감이 끝났을 수 있다. 그때 잔액은 0 인데, 화면이 "잔액
+    부족" 으로 버튼을 잠그면 **이미 성공한 응모를 사용자가 확인할 길이 없어진다.** 서버는
+    멱등 선조회를 차감보다 먼저 하므로 같은 키를 보내면 앞선 결과가 그대로 돌아온다.
+
+    형식 오류(`FORMAT` 등)는 그대로 막는다 — 그건 보낼 수 없는 값이다.
+  */
+  const quantity = parseQuantity(input)
+  const isRetry =
+    submit.kind === 'failed' &&
+    check.kind === 'INVALID' &&
+    check.code === 'INSUFFICIENT' &&
+    quantity !== null &&
+    // 앞서 실패한 것과 **같은 의도**일 때만 열어 준다. 수량을 바꿨으면 새 시도다.
+    submit.intentKey === entryIntentKey(event.id, quantity)
+
+  const canSubmit = (check.kind === 'VALID' || isRetry) && !isBusy && submit.kind !== 'done'
+
   const handleSubmit = (formEvent: React.FormEvent) => {
     formEvent.preventDefault()
     setIsDirty(true)
 
-    // 버튼이 disabled 라도 Enter 로 submit 될 수 있어 여기서 한 번 더 본다.
-    if (check.kind !== 'VALID' || isBusy || submit.kind === 'done') return
+    /*
+      진입 시 상태를 한 번 더 확인한다(코드 규칙 8). 버튼 `disabled` 만으로는 부족하다 —
+      Enter 로도 submit 되고, React state 갱신 전에 두 번째 클릭이 들어올 수 있다.
+    */
+    if (inFlight.current || !canSubmit || quantity === null) return
+
+    inFlight.current = true
+
+    /*
+      같은 의도면 쥐고 있던 키를 그대로 쓴다. 수량을 바꿨으면 새 키가 나온다 —
+      같은 키로 다른 수량을 보내면 서버가 409(`REQUEST_ID_REUSED`)로 막는다.
+    */
+    const intent = resolveEntryIntent(intentRef.current, event.id, quantity)
+    intentRef.current = intent
 
     setSubmit({ kind: 'submitting' })
     void raffleEventsAdapter
-      .createEntry({
-        raffleEventId: event.id,
-        /*
-          🔴 **제출할 때마다 새로 만든다 — 재시도가 이중 차감을 만들 수 있다.**
-          멱등키는 "한 번의 사용자 의도" 에 붙는 값이라 실패 후 재시도에는 **같은 값**을
-          보내야 한다. 그 수명 관리가 S15P21A503-378 이다.
-        */
-        requestId: crypto.randomUUID(),
-        quantity: check.quantity,
-      })
+      .createEntry({ raffleEventId: event.id, requestId: intent.requestId, quantity })
       .then((receipt) => {
+        /*
+          응답값으로 화면을 갱신한다. **`GET /users/:userId` 를 다시 부르지 않는다** —
+          투입은 즉시 확정이라 응답 시점에 잔액과 누적 엔트리가 이미 정해져 있다.
+        */
         setSubmit({
           kind: 'done',
           spentMileage: receipt.spentMileage,
+          myMileageBalance: receipt.myMileageBalance,
           myEntries: receipt.myEntries,
         })
+        // 성공한 의도는 놓는다. 같은 수량으로 한 번 더 넣으면 그것은 새 의도다.
+        intentRef.current = null
       })
       .catch((cause: unknown) => {
         // 원인별 문구 분기는 S15P21A503-379 가 맡는다. 여기서는 서버 문구를 그대로 낸다.
-        setSubmit({ kind: 'failed', error: toErrorView(cause, '응모하지 못했습니다.') })
+        // **키는 놓지 않는다** — 다시 누르면 같은 키가 나가야 한다.
+        setSubmit({
+          kind: 'failed',
+          error: toErrorView(cause, '응모하지 못했습니다.'),
+          intentKey: intent.key,
+        })
+      })
+      .finally(() => {
+        inFlight.current = false
       })
   }
 
   if (submit.kind === 'done') {
-    return <EntryDone event={event} myEntries={submit.myEntries} spent={submit.spentMileage} />
+    return (
+      <EntryDone
+        balance={submit.myMileageBalance}
+        event={event}
+        myEntries={submit.myEntries}
+        spent={submit.spentMileage}
+      />
+    )
   }
 
   return (
@@ -327,13 +398,15 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
           </div>
         )}
 
-        <button
-          className={`${PRIMARY_CTA} mt-4`}
-          disabled={check.kind !== 'VALID' || isBusy}
-          type="submit"
-        >
-          {isBusy ? '응모하는 중…' : '응모하기'}
+        <button className={`${PRIMARY_CTA} mt-4`} disabled={!canSubmit} type="submit">
+          {isBusy ? '응모하는 중…' : submit.kind === 'failed' ? '다시 시도' : '응모하기'}
         </button>
+        {isRetry && (
+          <p className="mt-2 text-body-sm text-n-400">
+            앞선 요청이 서버에 닿았을 수 있어 같은 요청으로 다시 보냅니다. 마일리지가 두 번 빠지지
+            않습니다.
+          </p>
+        )}
       </form>
     </>
   )
@@ -344,13 +417,25 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
  * 대한 금액으로 읽힌다.
  */
 function previewCost(entryPrice: string, raw: string): string {
+  const quantity = parseQuantity(raw)
+  return quantity === null ? '0' : entryCost(entryPrice, quantity)
+}
+
+/**
+ * 입력을 안전한 수로 바꾼다. 아니면 `null`.
+ *
+ * 검증(`checkEntryQuantity`)과 **별개로 둔다** — 그쪽은 잔액까지 보고 사유를 만드는 반면,
+ * 여기는 *"요청에 실을 수 있는 수인가"* 만 본다. 재시도 판정과 미리보기가 잔액과 무관하게
+ * 수량을 알아야 해서다.
+ */
+function parseQuantity(raw: string): number | null {
   const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed)) return '0'
+  if (!/^\d+$/.test(trimmed)) return null
 
-  const quantity = BigInt(trimmed)
-  if (quantity > BigInt(Number.MAX_SAFE_INTEGER)) return '0'
+  const value = BigInt(trimmed)
+  if (value < 1n || value > BigInt(Number.MAX_SAFE_INTEGER)) return null
 
-  return entryCost(entryPrice, Number(quantity))
+  return Number(value)
 }
 
 /**
@@ -361,10 +446,12 @@ function previewCost(entryPrice: string, raw: string): string {
  * 적립만 보여준다. 그래서 응답값과 상세 화면으로 확인시킨다.
  */
 function EntryDone({
+  balance,
   event,
   myEntries,
   spent,
 }: {
+  balance: string
   event: RaffleEvent
   myEntries: number
   spent: string
@@ -378,7 +465,13 @@ function EntryDone({
         <p className="text-body font-medium">{formatMileage(spent)} M 을 넣었습니다.</p>
       </div>
 
+      {/* 응답이 준 차감 후 잔액. 재조회하지 않는다 — 투입은 즉시 확정이다. */}
       <dl className="mt-4 flex items-baseline justify-between gap-2">
+        <dt className="text-body-sm text-n-400">남은 마일리지</dt>
+        <dd className="text-metric-sm tabular-nums text-navy">{formatMileage(balance)} M</dd>
+      </dl>
+
+      <dl className="mt-2 flex items-baseline justify-between gap-2">
         <dt className="text-body-sm text-n-400">이 이벤트에 넣은 총 엔트리</dt>
         <dd className="text-metric-md tabular-nums text-navy">{myEntries}</dd>
       </dl>
