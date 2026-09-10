@@ -56,12 +56,17 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
     const controller = new AbortController()
     void retryCount
 
-    // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /users/{userId} 다
-    // (베팅 화면도 같은 이유로 프로필을 함께 읽는다).
-    void authAdapter.getMyProfile(userId, controller.signal).then(
-      (profile) => {
+    /*
+      잔액은 세션(`useAuth`)에 없다 — `AuthUser` 에는 잔액이 없다.
+
+      🔴 **프로필이 아니라 잔액 자원을 읽는다** (S15P21A503-434). 가용 인출액은
+      `GET /users/{userId}/balance` 에만 있고 본인 조회 응답에는 없다. 이 화면은 잔액 외에
+      프로필 필드를 쓰지 않으므로 요청도 하나로 줄어든다.
+    */
+    void authAdapter.getMyBalance(userId, controller.signal).then(
+      (balance) => {
         if (!controller.signal.aborted) {
-          setState({ kind: 'ready', withdrawable: profile.withdrawableBalance })
+          setState({ kind: 'ready', withdrawable: balance.availableForWithdraw })
         }
       },
       (cause: unknown) => {
@@ -159,12 +164,15 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
 /**
  * 인출 가능액.
  *
- * 🔴 **`pointBalance` 가 아니라 `withdrawableBalance` 를 쓴다** (S15P21A503-418).
+ * 🔴 **본인 조회가 아니라 잔액 자원을 읽는다** (S15P21A503-434).
  *
- * 둘 다 `GET /users/{userId}` 가 주는 값이다(S15P21A503-415). `pointBalance` 는 가용
- * **베팅**액이고, 서버가 인출을 판정하는 것은 가용 **인출**액(`hardBalance − hardReserved`)
- * 이다 — 체인에 실재하는 토큰만 소각할 수 있어 Soft 를 쓸 수 없다. 베팅액으로 검증하면
- * **화면에는 충분해 보이는데 서버가 422 로 거절**한다.
+ * `GET /users/{userId}` 의 `pointBalance` 는 가용 **베팅**액이고, 서버가 인출을 판정하는 것은
+ * 가용 **인출**액(`hardBalance − hardReserved`)이다 — 체인에 실재하는 토큰만 소각할 수 있어
+ * Soft 를 쓸 수 없다. 그리고 **가용 인출액은 본인 조회 응답에 없다.**
+ * `GET /users/{userId}/balance` 의 `availableForWithdraw` 가 그 값이다.
+ *
+ * 베팅액으로 검증하면 **화면에는 충분해 보이는데 서버가 거절**한다. 실서버에서 확인한 예 —
+ * 7,000 P 를 충전한 직후 가용 베팅액 57,000 / 가용 인출액 50,000 으로 갈라졌다.
  *
  * 진행 중인 베팅·인출로 묶인 금액은 **이 값에서 이미 빠져 있다**(`hardReserved`).
  * 프론트가 따로 조회해 빼면 같은 금액을 두 번 뺀다.

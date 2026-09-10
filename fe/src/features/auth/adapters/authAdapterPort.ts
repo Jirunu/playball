@@ -3,6 +3,7 @@ import type {
   AvailabilityField,
   LogInRequest,
   LogInResult,
+  MyBalance,
   MyProfile,
   SignUpRequest,
   WalletNonce,
@@ -38,4 +39,15 @@ export interface AuthAdapter {
   getSession(signal?: AbortSignal): Promise<AuthUser | null>
 
   getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile>
+
+  /**
+   * 잔액만 조회한다 (S15P21A503-434).
+   *
+   * 본인 조회와 **따로 부른다.** 백엔드가 자원을 나눈 이유가 폴링이기 때문이다 — 잔액은 자주
+   * 읽고 개인정보는 자주 읽을 이유가 없다. 프로필에 잔액을 합쳐 두면 잔액 하나 다시 읽을
+   * 때마다 이메일·전화번호·주소가 함께 나온다.
+   *
+   * 가용 인출액이 여기에만 있다. 본인 조회 응답에는 없다.
+   */
+  getMyBalance(userId: string, signal?: AbortSignal): Promise<MyBalance>
 }

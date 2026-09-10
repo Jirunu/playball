@@ -7,7 +7,7 @@ import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
 import WalletAddressReveal from '@/features/auth/components/WalletAddressReveal'
 import { useCurrentUserId } from '@/features/auth/hooks/useCurrentUserId'
-import type { MyProfile } from '@/features/auth/model/types'
+import type { MyBalance, MyProfile } from '@/features/auth/model/types'
 import { WalletHistory } from '@/features/point-charge'
 
 /*
@@ -86,12 +86,32 @@ function Field({ label, children }: FieldProps) {
 export default function MyProfilePage() {
   const userId = useCurrentUserId()
   const [profile, setProfile] = useState<MyProfile | null>(null)
+  /*
+    🔴 **잔액은 별도 자원이다** (S15P21A503-434). 가용 인출액이 `GET /users/{userId}/balance`
+    에만 있어서 프로필과 따로 읽는다. 백엔드가 나눈 이유는 폴링이다 — 잔액을 몇 초마다 다시
+    읽어도 이메일·전화번호·주소가 따라 나오지 않게 한 것이다.
+
+    둘을 한 번에 기다리지 않는다(`Promise.all` 아님). 먼저 온 것을 먼저 그리면 프로필은
+    보이는데 잔액만 늦는 상태가 자연스럽게 표현된다.
+  */
+  const [balance, setBalance] = useState<MyBalance | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
   const [reloadCount, setReloadCount] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
     void reloadCount
+
+    void authAdapter
+      .getMyBalance(userId, controller.signal)
+      .then((value) => {
+        if (controller.signal.aborted) return
+        setBalance(value)
+      })
+      .catch((cause: unknown) => {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return
+        setError(toErrorView(cause, '잔액을 불러오지 못했습니다.'))
+      })
 
     void authAdapter
       .getMyProfile(userId, controller.signal)
@@ -134,7 +154,8 @@ export default function MyProfilePage() {
     )
   }
 
-  if (profile === null) {
+  // 둘 중 하나라도 아직 없으면 기다린다. 잔액 없이 카드를 그리면 숫자 자리가 비어 보인다.
+  if (profile === null || balance === null) {
     return (
       <section className="space-y-4" aria-labelledby="my-profile-heading">
         <h1 className="text-h1" id="my-profile-heading">
@@ -169,7 +190,7 @@ export default function MyProfilePage() {
         인출·베팅 화면은 이미 `md:` 를 쓰고 있다.
       */}
       <div className="grid gap-6 md:grid-cols-2">
-        <PlayBallWallet profile={profile} />
+        <PlayBallWallet balance={balance} profile={profile} />
         {/*
           각주를 이 화면에 맞게 바꾼다 (S15P21A503-394). 기본 문구는 "충전할 코인은 이
           지갑에서 나갑니다" 인데, 내 정보는 충전과 인출 **둘 다의 출발점**이라 절반만
@@ -221,7 +242,7 @@ export default function MyProfilePage() {
  * 충전·인출되는 것처럼 읽혔다. 열이 아니라 블록으로 가르는 것이 그것을 고친다 — 버튼은
  * 포인트 잔액 아래에 있어도 경계선 위, 즉 포인트 블록 안이다.
  */
-function PlayBallWallet({ profile }: { profile: MyProfile }) {
+function PlayBallWallet({ balance, profile }: { balance: MyBalance; profile: MyProfile }) {
   /*
     인출 가용액은 포인트 잔액과 **다를 수 있다** (S15P21A503-418) — 체인에 실재하는 토큰만
     소각할 수 있어서다. 같을 때는 두 번째 숫자를 숨긴다: 없는 구분을 설명하면 "포인트가 왜
@@ -232,7 +253,7 @@ function PlayBallWallet({ profile }: { profile: MyProfile }) {
     `GET /users/{userId}/balance` 의 `availableForWithdraw` 로 이미 내주고 있고, 그 주소로
     옮기는 것은 별도 티켓이다. 목업은 두 값을 따로 씨앗에 두어 이 화면을 검증한다.
   */
-  const showWithdrawable = profile.withdrawableBalance !== profile.pointBalance
+  const showWithdrawable = balance.availableForWithdraw !== balance.availableForBet
 
   return (
     <div className={CARD}>
@@ -251,7 +272,7 @@ function PlayBallWallet({ profile }: { profile: MyProfile }) {
           <dd className="mt-1">
             {/* 자릿수가 세로로 맞도록 tabular-nums 를 쓴다 (design-system.md §7-15). */}
             <span className="text-metric-md tabular-nums">
-              {formatBalance(profile.pointBalance)}
+              {formatBalance(balance.availableForBet)}
             </span>{' '}
             {CURRENCY_UNITS.POINT}
             {showWithdrawable ? (
@@ -263,7 +284,7 @@ function PlayBallWallet({ profile }: { profile: MyProfile }) {
               <span className="whitespace-nowrap text-n-400">
                 {' / '}
                 <span className="text-metric-md tabular-nums">
-                  {formatBalance(profile.withdrawableBalance)}
+                  {formatBalance(balance.availableForWithdraw)}
                 </span>{' '}
                 {CURRENCY_UNITS.POINT} <span className="text-body-sm">(인출 가능 포인트)</span>
               </span>

@@ -4,6 +4,7 @@ import {
   parseAuthUser,
   parseAvailability,
   parseLogInResult,
+  parseMyBalance,
   parseMyProfile,
   parseWalletNonce,
 } from '@/features/auth/api/authApi'
@@ -14,6 +15,7 @@ import {
   type AvailabilityField,
   type LogInRequest,
   type LogInResult,
+  type MyBalance,
   type MyProfile,
   type SignUpRequest,
   type WalletNonce,
@@ -147,8 +149,23 @@ function toWireProfile(user: MockUser): unknown {
     email: user.email,
     phone: user.phone,
     pointBalance: user.pointBalance,
-    withdrawableBalance: user.withdrawableBalance,
     mileageBalance: user.mileageBalance,
+  }
+}
+
+/**
+ * 잔액 자원의 응답 모양 (S15P21A503-434).
+ *
+ * 씨앗은 `withdrawableBalance` 라는 이름으로 들고 있지만 그것은 **목업 내부 저장 이름**이고,
+ * 밖으로 나갈 때는 서버가 쓰는 `availableForWithdraw` 가 된다. 목업도 실제 파서를 거쳐야
+ * 연동 시점에 검증 안 된 채로 붙는 일이 없다.
+ *
+ * 서버는 열 칸을 주지만 파서가 두 칸만 보므로 두 칸만 만든다.
+ */
+function toWireBalance(user: MockUser): unknown {
+  return {
+    availableForBet: user.pointBalance,
+    availableForWithdraw: user.withdrawableBalance,
   }
 }
 
@@ -330,5 +347,16 @@ export class MockAuthAdapter implements AuthAdapter {
     if (!user) throw new ApiError('UNAUTHORIZED', 401)
 
     return parseMyProfile(toWireProfile(user))
+  }
+
+  // 프로필과 같은 이유로 `userId` 를 쓰지 않는다 — 목업은 토큰으로 사용자를 찾는다.
+  async getMyBalance(_userId: string, signal?: AbortSignal): Promise<MyBalance> {
+    await Promise.resolve()
+    if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+    const user = findMockUserByAccessToken()
+    if (!user) throw new ApiError('UNAUTHORIZED', 401)
+
+    return parseMyBalance(toWireBalance(user))
   }
 }
