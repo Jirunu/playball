@@ -4,10 +4,10 @@ import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
 import AuthRouteGuard from '@/app/components/AuthRouteGuard'
 import GuestRouteGuard from '@/app/components/GuestRouteGuard'
-import Home from '@/app/components/Home'
 import NotFound from '@/app/components/NotFound'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { LoginPage, MyProfilePage, SignupFlow } from '@/features/auth'
+import { LandingPage } from '@/features/landing'
 import {
   AdminEventCreate,
   AdminEventList,
@@ -31,7 +31,7 @@ import {
 export default function AppRoutes() {
   return (
     <Routes>
-      <Route path={ROUTE_PATHS.home} element={<Home />} />
+      <Route path={ROUTE_PATHS.home} element={<LandingPage />} />
       {/* 로그인·가입은 비로그인 전용이다. 로그인한 채로 들어오면 홈으로 보낸다 (S15P21A503-513). */}
       <Route
         path={ROUTE_PATHS.login}
