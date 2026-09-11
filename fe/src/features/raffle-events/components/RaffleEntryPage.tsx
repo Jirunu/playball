@@ -9,8 +9,8 @@ import { authAdapter, useCurrentUserId } from '@/features/auth'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
 import { checkEntryQuantity, entryCost } from '@/features/raffle-events/lib/entryAmount'
 import {
+  describeEntryConflict,
   describeInsufficientMileage,
-  describeRequestIdConflict,
   describeStageBlock,
   type BlockAction,
   type EntryBlock,
@@ -344,9 +344,10 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
         }
 
         if (cause instanceof ApiError && cause.status === 409) {
-          // 원인이 넷인데 서버가 코드를 하나(`CONFLICT`)로 준다. 이벤트를 다시 읽어 가른다.
-          void resolveConflict(event.id).then((block) => {
-            setSubmit({ kind: 'blocked', block })
+          // 원인 다섯을 `error.code` 가 갈라 준다 (S15P21A503-514). 재조회하지 않는다.
+          setSubmit({
+            kind: 'blocked',
+            block: describeEntryConflict(cause.code, formatDateTime(event.opensAt)),
           })
           return
         }
@@ -491,38 +492,6 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
       </form>
     </>
   )
-}
-
-/**
- * 409 의 원인을 가른다.
- *
- * ## 왜 이렇게까지 하는가
- *
- * 백엔드가 **네 가지 원인에 같은 코드(`CONFLICT`)를 준다** — 시작 전 · 마감 · 추첨 완료 ·
- * 멱등키 충돌(`raffle-entries.service.ts` 의 `assertOpen`). 구분할 신호가 응답 메시지
- * 문자열뿐인데, 문자열로 가르면 **백엔드가 문구를 다듬는 순간 조용히 깨진다.**
- *
- * 대신 **이벤트를 다시 읽어 단계를 판정한다.** 앞 셋은 전부 단계로 드러나고, 단계가 여전히
- * `OPEN` 이면 **남은 원인은 멱등키 충돌뿐**이다. 문자열을 보지 않고도 넷이 갈린다.
- *
- * ⚠️ 재조회와 409 사이에 상태가 또 바뀔 수 있다. 그때도 **읽은 시점의 사실**을 말하므로
- * 사용자에게 틀린 안내가 되지는 않는다.
- *
- * 재조회 자체가 실패하면 원인을 모른다 — 지어내지 않고 그 사실을 말한다.
- */
-async function resolveConflict(eventId: string): Promise<EntryBlock> {
-  try {
-    const fresh = await raffleEventsAdapter.getOne(eventId)
-    const stage = resolveRaffleStage(fresh, Date.now())
-    return describeStageBlock(stage, formatDateTime(fresh.opensAt)) ?? describeRequestIdConflict()
-  } catch {
-    return {
-      tone: 'failed',
-      message: '지금은 응모할 수 없습니다.',
-      hint: '이벤트 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.',
-      action: 'detail',
-    }
-  }
 }
 
 /**
