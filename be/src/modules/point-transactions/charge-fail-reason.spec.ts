@@ -25,6 +25,8 @@ describe('충전 사유 접두사 — 분류가 빠지면 잡는다', () => {
     CHARGE_FAIL_REASON.MINT_UNCONFIRMED,
     CHARGE_FAIL_REASON.RECONCILE_INDEXER_LAG,
     CHARGE_FAIL_REASON.REORG_RESTORED,
+    // 백오프의 부산물이다 — 사람이 볼 표식이 아니라 큐 순서를 미는 수단 (S15P21A503-453).
+    CHARGE_FAIL_REASON.MINT_FINALITY_UNRESOLVED,
   ];
 
   it('모든 접두사가 두 분류 중 정확히 하나에 든다', () => {

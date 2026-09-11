@@ -854,4 +854,119 @@ describe('민팅 확정 (통합)', () => {
       ).toBe(1);
     });
   });
+
+  /**
+   * 🔴 S15P21A503-453 (감사 FIN-02) — 판정 불가 줄이 대기열을 전역으로 막았다.
+   *
+   * `REORGED`·`UNKNOWN` 분기가 아무것도 쓰지 않아 그 줄의 `updatedAt` 이 그대로였고,
+   * 후보를 `createdAt asc` + `take 20` 으로 집으므로 **매 틱 같은 20건만 집혔다.**
+   * 뒤에 선 정상 충전은 하나도 확정되지 않는다 — 한 사람의 판정 불가 줄이
+   * **전체 사용자의 Soft→Hard 전환을 멈춘다.**
+   */
+  describe('판정 불가 줄이 큐를 막지 않는다 (S15P21A503-453)', () => {
+    /**
+     * 영구 판정 불가 줄 하나. 좌표는 박혀 있는데 **관측 원장 줄이 없다** —
+     * `judge()` 가 `observed === null` 로 빠져 `UNKNOWN` 이 된다.
+     *
+     * 목 어댑터를 건드리지 않고 DB 만으로 만들 수 있어 다른 테스트와 간섭하지 않는다.
+     */
+    async function putStuckCharge(seq: number) {
+      return prisma.pointTransaction.create({
+        data: {
+          userId,
+          direction: 'CHARGE',
+          status: 'PAID',
+          amount: AMOUNT,
+          chainId: FIXTURE_CHAIN_ID,
+          txHash: `0x${seq.toString(16).padStart(64, 'c')}`,
+          logIndex: 0,
+        },
+        select: { id: true },
+      });
+    }
+
+    it('🔴 상한만큼(20건) 막혀 있어도 신규 FINAL 이 확정된다', async () => {
+      // 상한을 정확히 채운다. 예전 코드에서는 이 20건이 매 틱 선두를 독점했다.
+      for (let i = 0; i < 20; i++) await putStuckCharge(i);
+
+      // 그 뒤에 정상 충전을 넣는다 — `updatedAt` 이 더 최신이라 큐의 **맨 뒤**다.
+      await putPaidCharge();
+      chain.emit(minted({ to: WALLET, value: AMOUNT }));
+      chain.advanceBlocks(10);
+      await indexer.tick();
+
+      // 틱 1 — 막힌 20건을 훑고 전부 뒤로 민다. 확정은 아직 없다.
+      const first = await mintFinality.tick();
+      expect(first.confirmed).toBe(0);
+      expect(first.unknown).toBe(20);
+
+      // 틱 2 — 밀려난 자리에 정상 충전이 들어와 확정된다.
+      const second = await mintFinality.tick();
+      expect(second.confirmed).toBe(1);
+      expect(await balanceOf()).toBe(AMOUNT);
+    });
+
+    it('🔴 막힌 줄은 잔액·상태를 유지한 채 사유만 받는다', async () => {
+      const stuck = await putStuckCharge(99);
+
+      await mintFinality.tick();
+
+      const row = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: stuck.id },
+      });
+      // *"모른다"* 는 실패가 아니다. 여기서 회수하면 늦게 확정된 민팅이 잔액 없이 확정된다.
+      expect(row.status).toBe('PAID');
+      expect(row.failReason).toMatch(/^MINT_FINALITY_UNRESOLVED: /);
+      expect(await balanceOf()).toBe(0n);
+    });
+  });
+
+  /**
+   * 🔴 S15P21A503-453 완료 기준 — *"재포함된 tx 가 결국 확정에 도달하는 경로를 만든다"*.
+   *
+   * 그 경로는 세 컴포넌트가 이어받아 완결한다.
+   *
+   * ```text
+   * ① [431] ReorgService.relinkPending  구 좌표를 끊거나 새 좌표로 짚는다
+   * ② indexer/handlers/transfer.ts      재채굴 로그를 logIndex: null 인 줄에 다시 붙인다
+   * ③ [453] MintFinalityService         갱신된 좌표로 최종 확정을 짓는다  ← 여기가 이 티켓
+   * ```
+   *
+   * 이 테스트가 검증하는 것은 **③ 이다** — ①·② 를 거쳐 좌표가 새 블록으로 갱신된 줄이
+   * 실제로 `COMPLETED` 에 도달하는가. ①·② 자체는 각 티켓의 스펙이 덮는다.
+   */
+  it('🔴 재조직 뒤 좌표가 새 블록으로 갱신되면 확정에 도달한다 (S15P21A503-453)', async () => {
+    // 정상 경로로 좌표를 붙이되 확정은 미룬다.
+    await putPaidCharge();
+    chain.emit(minted({ to: WALLET, value: AMOUNT }));
+    chain.advanceBlocks(10);
+    await indexer.tick();
+
+    finality.setVerdict('REORGED');
+    const reorgTick = await mintFinality.tick();
+
+    expect(reorgTick.reorged).toBe(1);
+    const held = await chargeRow();
+    // 되돌리지 않는다 — 큐에서 뒤로 밀 뿐이다.
+    expect(held.status).toBe('PAID');
+    expect(held.failReason).toMatch(/^MINT_FINALITY_UNRESOLVED: 재조직/);
+    expect(await balanceOf()).toBe(0n);
+
+    // ①·② 의 결과를 흉내 낸다 — 재채굴된 블록의 관측 줄이 생기고 좌표가 그리로 갱신된다.
+    const relinked = await prisma.chainEvent.findFirstOrThrow({
+      where: { chainId: FIXTURE_CHAIN_ID, txHash: held.txHash! },
+    });
+    await prisma.pointTransaction.update({
+      where: { id: held.id },
+      data: { blockNumber: relinked.blockNumber, logIndex: relinked.logIndex },
+    });
+
+    // ③ 갱신된 좌표로 확정에 도달한다.
+    finality.setVerdict('FINAL');
+    const settled = await mintFinality.tick();
+
+    expect(settled.confirmed).toBe(1);
+    expect((await chargeRow()).status).toBe('COMPLETED');
+    expect(await balanceOf()).toBe(AMOUNT);
+  });
 });
