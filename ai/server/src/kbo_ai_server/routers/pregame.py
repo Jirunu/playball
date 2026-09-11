@@ -136,9 +136,10 @@ def _trim_to_complete_sentences(text: str) -> str:
     return match.group(0) if match else text
 
 
-def _recent_form(team_name: str) -> str:
+def _recent_form(team_name: str) -> str | None:
     """kbo-scraper(schedule_server.py)의 최근 경기 결과로 승/패/무를 센다.
-    kbo-scraper가 응답하지 않아도 죽지 않고 안전한 문구로 폴백한다.
+    kbo-scraper가 응답하지 않아도 죽지 않고 None으로 폴백한다(S15P21A503-518 -
+    BE가 문자열 매칭 대신 null 체크로 값 유무를 판단할 수 있도록).
 
     타임아웃을 넉넉히(20초) 잡은 이유: kbo-scraper의 (연,월) 캐시가 비어있으면
     /recent-games 내부에서 Selenium으로 그 달 일정을 실시간으로 긁는데, 이 스크래핑
@@ -151,11 +152,11 @@ def _recent_form(team_name: str) -> str:
         )
         response.raise_for_status()
     except httpx.HTTPError:
-        return "정보 없음"
+        return None
 
     games = response.json().get("games", [])
     if not games:
-        return "정보 없음"
+        return None
 
     wins = losses = draws = 0
     for g in games:
@@ -179,12 +180,13 @@ def _recent_form(team_name: str) -> str:
     return f"최근 {len(games)}경기 " + " ".join(parts)
 
 
-def _head_to_head_line(h2h: dict[str, dict], team_name: str, opponent: str) -> str:
-    """team_name 시점의 opponent 상대전적. 승-무-패 순서로 표기한다."""
+def _head_to_head_line(h2h: dict[str, dict], team_name: str, opponent: str) -> str | None:
+    """team_name 시점의 opponent 상대전적. 승-무-패 순서로 표기한다. 기록이 없으면
+    None(S15P21A503-518)."""
     row = h2h.get(team_name)
     record = row["vs"].get(opponent) if row else None
     if not record:
-        return "정보 없음"
+        return None
 
     w, l, d = record.split("-")
     return f"{w}승 {d}무 {l}패"
@@ -269,11 +271,14 @@ def get_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
     head_to_head_b = _head_to_head_line(h2h, team_b, team_a)
     starter_a, starter_b = _fetch_starters(team_a, team_b)
 
+    # recent_form_a/b는 API 응답에는 None을 그대로 노출하되(S15P21A503-518), LLM
+    # 프롬프트에는 기존과 동일하게 "정보 없음" 폴백을 넘겨 news_summary 생성
+    # 동작(-474에서 검증됨)을 바꾸지 않는다.
     news_summary_a = extract_team_info(
-        team_a, recent_form_a, _rank_line(team_a_rank), _team_news(team_a), starter_a
+        team_a, recent_form_a or "정보 없음", _rank_line(team_a_rank), _team_news(team_a), starter_a
     )
     news_summary_b = extract_team_info(
-        team_b, recent_form_b, _rank_line(team_b_rank), _team_news(team_b), starter_b
+        team_b, recent_form_b or "정보 없음", _rank_line(team_b_rank), _team_news(team_b), starter_b
     )
 
     return PregameBriefResponse(

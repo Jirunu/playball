@@ -23,7 +23,7 @@ class PregameBriefResponse(BaseModel):
     team_b: TeamRankInfo
     news_summary_a: str
     news_summary_b: str
-    recent_form_a: str
-    recent_form_b: str
-    head_to_head_a: str
-    head_to_head_b: str
+    recent_form_a: str | None
+    recent_form_b: str | None
+    head_to_head_a: str | None
+    head_to_head_b: str | None
