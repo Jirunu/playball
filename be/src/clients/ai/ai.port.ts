@@ -15,12 +15,18 @@ export interface PregameTeamBrief {
   winRate: string | null;
   /** 게임차 */
   gamesBehind: string | null;
-  /** 뉴스 기반 요약 */
+  /**
+   * 뉴스 기반 요약.
+   *
+   * **이 칸만 값이 없어도 `null` 이 아니다** — AI 가 `"관련 뉴스 없음"` 문자열을 준다.
+   * LLM 생성이 실패하면 요약 대신 **뉴스 기사 제목이 그대로** 오기도 해서, 값 없음이
+   * `null` 하나로 표현되지 않는다 (S15P21A503-518 이 범위에서 뺀 이유).
+   */
   newsSummary: string;
-  /** 최근 5경기 전적 ("최근 5경기 3승 2패") */
-  recentForm: string;
-  /** 상대 팀과의 맞대결 전적 ("4승 0무 2패") */
-  headToHead: string;
+  /** 최근 5경기 전적 ("최근 5경기 3승 2패"). 스크래퍼에 기록이 없으면 `null` */
+  recentForm: string | null;
+  /** 상대 팀과의 맞대결 전적 ("4승 0무 2패"). 맞대결 기록이 없으면 `null` */
+  headToHead: string | null;
 }
 
 /**

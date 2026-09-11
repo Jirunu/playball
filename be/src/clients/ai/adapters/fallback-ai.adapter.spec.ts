@@ -17,17 +17,18 @@ describe('FallbackAiAdapter', () => {
     expect(result.home.team).toBe('LG');
   });
 
-  it('내용 칸은 전부 "정보 없음" 이고 순위 칸은 null 이다', async () => {
+  it('전적·순위 칸은 null 이고 뉴스 요약만 고정 문구다', async () => {
     const result = await new FallbackAiAdapter().fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
     });
 
     for (const team of [result.away, result.home]) {
-      // 고정 문자열뿐이라 예측·추천 표현이 섞일 여지가 없다 (CLAUDE.md §7).
-      expect(team.newsSummary).toBe('정보 없음');
-      expect(team.recentForm).toBe('정보 없음');
-      expect(team.headToHead).toBe('정보 없음');
+      // 고정값뿐이라 예측·추천 표현이 섞일 여지가 없다 (CLAUDE.md §7).
+      // 실제 AI 응답과 같은 모양이다 — 전적은 null, 뉴스 요약만 문자열 (S15P21A503-522).
+      expect(team.newsSummary).toBe('관련 뉴스 없음');
+      expect(team.recentForm).toBeNull();
+      expect(team.headToHead).toBeNull();
       expect(team.rank).toBeNull();
       expect(team.wins).toBeNull();
       expect(team.losses).toBeNull();

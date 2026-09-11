@@ -128,29 +128,29 @@ KBO 공식 사이트 ──→ kbo-scraper:8020 ──→ ai:8000 ──→ BE �
 | `away` · `home` | `object` | **원정 / 홈.** AI는 `team_a`/`team_b`로 주지만 BE 어댑터가 되돌린다 |
 | `.team` | `string` | 축약 팀명 (`"두산"`). AI가 정규화한 값 |
 | `.rank` `.wins` `.losses` `.draws` `.winRate` `.gamesBehind` | `string \| null` | **전부 문자열이다.** BE가 숫자로 파싱하지 않는다 — 표기를 바꾸면 AI 쪽 변경과 어긋난다 |
-| `.newsSummary` | `string` | 뉴스 기반 3~5문장 요약 |
-| `.recentForm` | `string` | `"최근 5경기 3승 2패"` — **경기 수가 앞에 붙는다** |
-| `.headToHead` | `string` | `"8승 0무 4패"` — **승-무-패 순서다.** 흔히 쓰는 승-패-무가 아니다 |
+| `.newsSummary` | `string` | 뉴스 기반 3~5문장 요약. **이 칸만 `null`이 안 온다** — 아래 참고 |
+| `.recentForm` | `string \| null` | `"최근 5경기 3승 2패"` — **경기 수가 앞에 붙는다** |
+| `.headToHead` | `string \| null` | `"8승 0무 4패"` — **승-무-패 순서다.** 흔히 쓰는 승-패-무가 아니다 |
 
 #### ⚠️ `winRate`는 **승률**이다
 
 같은 화면의 중계 응답에도 `winRate`가 있는데 **그건 승리 확률(0~100)이다.** 뜻이 완전히
 다르다. 여기 것은 `.533` 같은 문자열이고, 저기 것은 `62.4` 같은 숫자다.
 
-#### ⚠️ 값이 없을 때 `null`이 아니라 **문자열**이 온다
+#### ⚠️ 값이 없을 때 — `newsSummary`만 문자열이다
 
 | 필드 | 값이 없을 때 |
 |---|---|
-| `recentForm` · `headToHead` | `"정보 없음"` |
-| `newsSummary` | `"관련 뉴스 없음"` |
+| `recentForm` · `headToHead` | `null` |
+| `newsSummary` | `"관련 뉴스 없음"` — **문자열** |
 
-AI가 실패·데이터 없음을 이 문자열로 표현한다. **`null` 체크로 거르면 화면에 그대로 뜬다.**
+전적 두 칸은 `null`로 온다(S15P21A503-518 · -522). **BE가 값을 지어내 채우지 않고 그대로
+흘린다** — "정보 없음"이라고 쓸지 "-"로 둘지는 화면이 정할 문구지 계약이 정할 것이 아니다.
 
-> `newsSummary`에는 함정이 하나 더 있다 — **LLM 생성이 실패하면 뉴스 기사 제목이 그대로
-> 온다.** 요약 문장이 와야 할 자리에 헤드라인이 오는 것이고, 받는 쪽에서 구분할 방법이 없다.
->
-> AI 파트에 `null`로 바꿔달라고 요청했다(2026-09-11, 낮은 우선순위). **바뀌기 전까지는 이
-> 문자열이 계약의 일부다.** 바뀌면 이 절과 §4 대응표를 고친다.
+> **`newsSummary`만 예외인 이유**, 그리고 함정 하나 — **LLM 생성이 실패하면 뉴스 기사 제목이
+> 그대로 온다.** 요약 문장이 와야 할 자리에 헤드라인이 오는 것이고, 받는 쪽에서 구분할 방법이
+> 없다. 값 없음이 `null` 하나로 표현되지 않는 필드라 -518이 범위에서 뺐다. **이 칸에 대해서는
+> 여전히 위 문자열이 계약의 일부다.**
 
 #### 실패
 
@@ -455,9 +455,9 @@ AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCas
 | `team_*.w` `l` `d` | `.wins` `.losses` `.draws` | |
 | `team_*.wpct` | `.winRate` | **승률.** 중계의 `winRate`(승리 확률)와 다른 값 |
 | `team_*.gb` | `.gamesBehind` | |
-| `news_summary_a/b` | `away/home.newsSummary` | 선발투수가 이 문장 안에 녹아 있다 |
-| `recent_form_a/b` | `away/home.recentForm` | `"정보 없음"` 폴백 |
-| `head_to_head_a/b` | `away/home.headToHead` | 승-무-패 순서 · `"정보 없음"` 폴백 |
+| `news_summary_a/b` | `away/home.newsSummary` | 선발투수가 이 문장 안에 녹아 있다 · 값이 없으면 `"관련 뉴스 없음"` **문자열** |
+| `recent_form_a/b` | `away/home.recentForm` | 값이 없으면 `null` |
+| `head_to_head_a/b` | `away/home.headToHead` | 승-무-패 순서 · 값이 없으면 `null` |
 | ~~`key_absence_a/b`~~ | — | **`-474`가 제거했다** (부상자) |
 | ~~`notable_facts_a/b`~~ | — | **`-474`가 제거했다** (특이사항) |
 
