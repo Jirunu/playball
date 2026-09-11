@@ -195,7 +195,7 @@ export class RaffleEventsService {
    * @param id 이벤트 ID
    * @returns 추첨 결과 DTO
    * @throws {AppException} 404 NOT_FOUND 이벤트가 없을 때
-   * @throws {AppException} 409 CONFLICT 아직 추첨이 진행되지 않았을 때
+   * @throws {AppException} 409 RAFFLE_NOT_DRAWN 아직 추첨이 진행되지 않았을 때
    */
   async getEventResult(
     user: AuthenticatedUser | null,
@@ -216,7 +216,7 @@ export class RaffleEventsService {
 
     if (row.status !== DRAWN) {
       throw new AppException(
-        ERROR_CODES.CONFLICT,
+        ERROR_CODES.RAFFLE_NOT_DRAWN,
         HttpStatus.CONFLICT,
         '아직 추첨이 진행되지 않은 이벤트입니다.',
       );

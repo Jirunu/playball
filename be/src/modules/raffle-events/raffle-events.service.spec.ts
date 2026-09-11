@@ -606,7 +606,7 @@ describe('RaffleEventsService.getEventResult', () => {
     });
   });
 
-  it('추첨 전인(OPEN 등) 이벤트면 409 CONFLICT 다', async () => {
+  it('추첨 전인(OPEN 등) 이벤트면 409 RAFFLE_NOT_DRAWN 다', async () => {
     const { service, findEvent } = createResultService();
     findEvent.mockResolvedValue(OPEN_ROW); // status: 'OPEN'
 
@@ -614,7 +614,7 @@ describe('RaffleEventsService.getEventResult', () => {
 
     await expect(attempt).rejects.toBeInstanceOf(AppException);
     await expect(attempt).rejects.toMatchObject({
-      code: ERROR_CODES.CONFLICT,
+      code: ERROR_CODES.RAFFLE_NOT_DRAWN,
     });
   });
 

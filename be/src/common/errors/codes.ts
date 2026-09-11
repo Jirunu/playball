@@ -38,6 +38,20 @@ export const ERROR_CODES = {
   SIGNATURE_INVALID: 'SIGNATURE_INVALID',
   /** 세션 만료 또는 로그아웃으로 무효화된 액세스 토큰 */
   TOKEN_EXPIRED: 'TOKEN_EXPIRED',
+  /**
+   * 아이디·비밀번호가 맞지 않아 로그인이 거절됨 (401, S15P21A503-514).
+   *
+   * `UNAUTHORIZED` 에서 이것만 덜어낸 이유는 **프론트가 할 일이 반대**여서다. 토큰이
+   * 없거나 위조·만료된 401 은 세션이 끝났다는 뜻이라 화면이 로그인 상태를 내려야 하지만,
+   * 로그인 실패는 기존 세션과 무관하다. 한 코드로 두면 이미 로그인한 사용자가 로그인
+   * 화면에서 비밀번호를 한 번 틀렸을 때 **멀쩡한 세션이 로그아웃된다**
+   * (프론트가 `skipUnauthorizedSignal` 플래그로 우회하던 문제, S15P21A503-505).
+   *
+   * 🔴 **아이디 부존재와 비밀번호 불일치를 이 코드 아래에서 더 나누지 않는다.** 나누면
+   * 응답만 보고 계정 존재 여부를 알 수 있다. `auth.service.ts` 의 `invalidCredentials()`
+   * 팩토리 하나가 두 경로를 모두 담당하고, 두 스펙이 그 동일성을 지킨다.
+   */
+  INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
 
   // ── 베팅 이벤트 도메인 ──
   /** 동일한 메타데이터 해시를 가진 이벤트가 이미 존재함 */
@@ -187,6 +201,66 @@ export const ERROR_CODES = {
    * 실패라 체인에 아무것도 남지 않는다(`withdrawals.service.ts` 의 `RESTORE_ON`).
    */
   WITHDRAW_CHAIN_REJECTED: 'WITHDRAW_CHAIN_REJECTED',
+
+  // ── 응모 도메인 (S15P21A503-514) ──
+  //
+  // api_convention §4 의 *"다른 도메인은 그 도메인의 첫 티켓이 프론트와 맞춰서 정한다"* 에
+  // 따라 -514 가 정했다. 근거는 프론트 요청 문서 `fe/docs/api/raffle-entry-conflict-codes.md`.
+  //
+  // **여섯 다 409 다.** 전부 리소스 상태 때문에 막히는 것이라 §2 의 409/422 구분에서 409 쪽이다.
+  // 나누기 전에는 이 여섯이 전부 `CONFLICT` 하나였고, 프론트는 원인을 알아내려고 409 마다
+  // `GET /raffle-events/{id}` 를 다시 읽어 단계를 되짚는 소거법을 썼다. 왕복이 한 번 더 나가고,
+  // 재조회가 실패하면 원인을 말하지 못했다.
+  //
+  // 접두사 `RAFFLE_` 은 강제가 아니다(§4 가 트랙별 접두사 규약을 폐기했다). 한 티켓이 여섯을
+  // 한꺼번에 만들어서 묶어 두었을 뿐이다.
+  /** 아직 `opensAt` 전이라 투입할 수 없음 (409). 화면은 시작 시각을 안내하고 기다리게 한다 */
+  RAFFLE_NOT_OPENED: 'RAFFLE_NOT_OPENED',
+  /**
+   * `closesAt` 이 지나 투입이 마감됨 (409).
+   *
+   * ⚠️ `RAFFLE_NOT_CLOSED` 와 **방향이 반대인 다른 상황이다.** 이쪽은 마감돼서 투입이 막힌
+   * 것이고, 저쪽은 마감이 안 돼서 추첨을 못 하는 것이다. 각자 자기 경로에서만 나간다.
+   *
+   * 추첨 완료(`RAFFLE_ALREADY_DRAWN`)와 반드시 갈라야 한다 — 마감은 아직 결과가 없어서
+   * 화면이 결과 링크를 주면 사용자를 또 다른 409 로 보내게 된다.
+   */
+  RAFFLE_CLOSED: 'RAFFLE_CLOSED',
+  /**
+   * 이미 추첨이 끝난 이벤트 (409). 저장값 `status === 'DRAWN'` 이 판정한다.
+   *
+   * 투입 거절과 관리자 추첨 거절이 **같은 코드를 쓴다.** 추첨 쪽은 동시 실행 경합
+   * (`updateMany` 가 0 행 갱신)도 여기로 온다 — 뜻은 "이미 완료됐거나 진행 중"으로 조금
+   * 더 넓지만 화면이 할 일이 목록 새로고침 하나로 같다.
+   */
+  RAFFLE_ALREADY_DRAWN: 'RAFFLE_ALREADY_DRAWN',
+  /**
+   * 그 `requestId` 가 **다른 내용의 요청**에 이미 쓰임 (409).
+   *
+   * 남의 키를 쓰거나 수량을 바꿔 보낸 것이라 앞선 결과를 돌려주면 안 된다.
+   * **다시 보내도 달라지지 않는다** — 화면을 새로 열어 새 키를 받아야 한다.
+   */
+  RAFFLE_REQUEST_ID_REUSED: 'RAFFLE_REQUEST_ID_REUSED',
+  /**
+   * 같은 요청이 아직 처리 중이라 적립이 UNIQUE 제약에 걸림 (409). 같은 요청을 동시에 두 번
+   * 보낸 경우다.
+   *
+   * 🔴 **`RAFFLE_REQUEST_ID_REUSED` 와 반드시 갈라 둔다.** 이쪽은 **잠시 뒤 같은 키로 다시
+   * 보내면 앞선 엔트리가 그대로 성공으로 돌아온다.** 하나로 묶으면 화면이 "다른 내용으로
+   * 처리됐다"고 잘못 안내하며 새 키를 만들게 해서 **중복 투입 쪽으로 민다.**
+   *
+   * 차감은 남지 않는다 — 트랜잭션이 통째로 되감긴다.
+   */
+  RAFFLE_ENTRY_IN_PROGRESS: 'RAFFLE_ENTRY_IN_PROGRESS',
+  /**
+   * 아직 `closesAt` 전이라 추첨할 수 없음 (409, 관리자 전용).
+   *
+   * 저장되는 값이 `OPEN` 과 `DRAWN` 뿐이라 `CLOSED` 는 조회 시점 파생값이다. 그래서
+   * `status === 'CLOSED'` 가 아니라 `closesAt <= now` 를 직접 비교해 판정한다.
+   */
+  RAFFLE_NOT_CLOSED: 'RAFFLE_NOT_CLOSED',
+  /** 아직 추첨 전이라 결과를 제공할 수 없음 (409). 판정은 `status !== 'DRAWN'` 이다 */
+  RAFFLE_NOT_DRAWN: 'RAFFLE_NOT_DRAWN',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

@@ -54,8 +54,13 @@ export class RaffleEntriesController {
   @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
   @ApiErrorEnvelope(
     409,
-    '투입할 수 없는 상태다(CONFLICT) — 시작 전·마감 후·추첨 완료. ' +
-      '또는 그 `requestId` 가 **다른 내용의 요청**에 이미 쓰였다',
+    '투입할 수 없는 상태다. **원인마다 코드가 다르다**(S15P21A503-514) — ' +
+      '`RAFFLE_NOT_OPENED` 시작 전 · `RAFFLE_CLOSED` 마감 후 · ' +
+      '`RAFFLE_ALREADY_DRAWN` 추첨 완료 · ' +
+      '`RAFFLE_REQUEST_ID_REUSED` 그 `requestId` 가 **다른 내용의 요청**에 이미 쓰였다 · ' +
+      '`RAFFLE_ENTRY_IN_PROGRESS` 같은 요청이 동시에 두 번 들어왔다. ' +
+      '**마지막 하나만 재시도가 의미 있다** — 잠시 뒤 같은 `requestId` 로 다시 보내면 ' +
+      '앞선 엔트리가 그대로 돌아온다',
   )
   @ApiErrorEnvelope(422, '마일리지가 부족하다(UNPROCESSABLE_ENTITY)')
   @ApiErrorEnvelope(404, '그런 이벤트가 없다(NOT_FOUND)')

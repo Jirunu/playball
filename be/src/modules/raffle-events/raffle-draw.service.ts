@@ -118,7 +118,7 @@ export class RaffleDrawService {
    * @param eventId 대상 응모 이벤트 ID
    * @returns 추첨 결과 및 감사 로그, 당첨자 명단
    * @throws {AppException} 404 NOT_FOUND 이벤트가 존재하지 않을 때
-   * @throws {AppException} 409 CONFLICT 아직 마감 전이거나 이미 추첨 완료/진행 중일 때
+   * @throws {AppException} 409 RAFFLE_NOT_CLOSED 아직 마감 전 · RAFFLE_ALREADY_DRAWN 이미 추첨 완료/진행 중
    */
   async draw(eventId: bigint): Promise<DrawRaffleEventResponseDto> {
     const event = await this.prisma.raffleEvent.findUnique({
@@ -189,7 +189,7 @@ export class RaffleDrawService {
 
       if (updated.count === 0) {
         throw new AppException(
-          ERROR_CODES.CONFLICT,
+          ERROR_CODES.RAFFLE_ALREADY_DRAWN,
           HttpStatus.CONFLICT,
           '이미 추첨이 완료되었거나 진행 중입니다.',
         );
@@ -257,7 +257,7 @@ export class RaffleDrawService {
  *
  * @param event 대상 응모 이벤트 레코드
  * @param now 판정 기준 일시
- * @throws {AppException} 409 CONFLICT 이미 추첨 완료되었거나 아직 마감 전일 때
+ * @throws {AppException} 409 RAFFLE_ALREADY_DRAWN 이미 추첨 완료 · RAFFLE_NOT_CLOSED 아직 마감 전
  */
 function assertReadyToDraw(
   event: { status: string; closesAt: Date },
@@ -265,7 +265,7 @@ function assertReadyToDraw(
 ): void {
   if (event.status === DRAWN) {
     throw new AppException(
-      ERROR_CODES.CONFLICT,
+      ERROR_CODES.RAFFLE_ALREADY_DRAWN,
       HttpStatus.CONFLICT,
       '이미 추첨이 끝난 이벤트입니다.',
     );
@@ -273,7 +273,7 @@ function assertReadyToDraw(
 
   if (now.getTime() < event.closesAt.getTime()) {
     throw new AppException(
-      ERROR_CODES.CONFLICT,
+      ERROR_CODES.RAFFLE_NOT_CLOSED,
       HttpStatus.CONFLICT,
       '아직 응모가 마감되지 않았습니다.',
     );

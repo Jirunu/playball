@@ -256,14 +256,14 @@ describe('응모 추첨 실행 (e2e)', () => {
       expect(asError(res).error.code).toBe(ERROR_CODES.NOT_FOUND);
     });
 
-    it('아직 마감되지 않은 이벤트는 409 CONFLICT 를 반환한다', async () => {
+    it('아직 마감되지 않은 이벤트는 409 RAFFLE_NOT_CLOSED 를 반환한다', async () => {
       const res = await request(app.getHttpServer())
         .post(ADMIN_DRAW_PATH(openId))
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(409);
 
       const error = asError(res).error;
-      expect(error.code).toBe(ERROR_CODES.CONFLICT);
+      expect(error.code).toBe(ERROR_CODES.RAFFLE_NOT_CLOSED);
       expect(error.message).toBe('아직 응모가 마감되지 않았습니다.');
     });
   });
@@ -317,14 +317,14 @@ describe('응모 추첨 실행 (e2e)', () => {
       expect(dbWinners.every((w) => w.rank === 1)).toBe(true);
     });
 
-    it('이미 추첨이 끝난 이벤트에 다시 추첨을 시도하면 409 CONFLICT 를 반환한다', async () => {
+    it('이미 추첨이 끝난 이벤트에 다시 추첨을 시도하면 409 RAFFLE_ALREADY_DRAWN 를 반환한다', async () => {
       const res = await request(app.getHttpServer())
         .post(ADMIN_DRAW_PATH(closedId))
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(409);
 
       const error = asError(res).error;
-      expect(error.code).toBe(ERROR_CODES.CONFLICT);
+      expect(error.code).toBe(ERROR_CODES.RAFFLE_ALREADY_DRAWN);
       expect(error.message).toBe('이미 추첨이 끝난 이벤트입니다.');
     });
 

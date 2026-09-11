@@ -133,7 +133,7 @@ export class AuthController {
 
   /**
    * 사용자 로그인 (아이디·비밀번호 인증 및 JWT 액세스 토큰 발급).
-   * 보안상 아이디 부존재와 비밀번호 불일치를 구분하지 않고 동일하게 401 UNAUTHORIZED로 응답한다.
+   * 보안상 아이디 부존재와 비밀번호 불일치를 구분하지 않고 동일하게 401 INVALID_CREDENTIALS로 응답한다.
    *
    * @param body 로그인 요청 바디 (아이디, 비밀번호)
    * @returns 사용자 프로필 및 액세스 토큰
@@ -157,8 +157,11 @@ export class AuthController {
   )
   @ApiErrorEnvelope(
     401,
-    '아이디가 없거나 비밀번호가 틀리다 (UNAUTHORIZED). ' +
-      '**두 경우를 구분해 알려 주지 않는다** — 아이디 존재 여부가 새어 나간다',
+    '아이디가 없거나 비밀번호가 틀리다 (INVALID_CREDENTIALS). ' +
+      '**두 경우를 구분해 알려 주지 않는다** — 아이디 존재 여부가 새어 나간다.\n\n' +
+      '미인증(`UNAUTHORIZED`)·만료(`TOKEN_EXPIRED`)와 **코드가 갈려 있다**(S15P21A503-514). ' +
+      '뒤의 둘은 세션이 끝났다는 뜻이라 화면이 로그인 상태를 내려야 하지만, ' +
+      '로그인 실패는 기존 세션과 무관하다',
   )
   logIn(@Body() body: LogInRequestDto): Promise<LogInResponseDto> {
     return this.authService.logIn(body);
