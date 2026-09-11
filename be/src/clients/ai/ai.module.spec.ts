@@ -75,4 +75,31 @@ describe('AiModule 배선', () => {
       resolve({ ...BASE, AI_ADAPTER: 'fallback' }),
     ).resolves.toBeDefined();
   });
+
+  /**
+   * 타임아웃 둘이 **뒤바뀌어도 에러가 안 난다** — 챗봇이 조용히 60초짜리 요청이 되고
+   * 수집 잡은 15초에 끊겨 사전 정보가 영영 안 채워진다. 둘 다 화면에서 한참 뒤에야 보인다.
+   * 그래서 배선을 값으로 확인한다 (S15P21A503-182).
+   */
+  it('AI_ADAPTER=http 면 두 타임아웃이 각자의 호출에 붙는다', async () => {
+    const port = await resolve({
+      ...BASE,
+      AI_ADAPTER: 'http',
+      AI_BASE_URL: 'http://ai:8000',
+      AI_TIMEOUT_MS: '500',
+      AI_PREGAME_TIMEOUT_MS: '7000',
+    });
+
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('연결 실패'));
+
+    await expect(
+      port.askQuestion({ question: '두산 선발 누구야?', sessionId: '42:abc' }),
+    ).rejects.toThrow('timeout 500ms');
+
+    await expect(
+      port.fetchPregameBrief({ awayTeam: '두산', homeTeam: 'LG' }),
+    ).rejects.toThrow('timeout 7000ms');
+
+    jest.restoreAllMocks();
+  });
 });

@@ -63,6 +63,13 @@ class FakeAi implements AiPort {
     this.failOn.add(awayTeam);
   }
 
+  /** 수집 잡은 챗봇을 부르지 않는다. 불리면 그 자체가 버그라 던진다. */
+  askQuestion(): Promise<never> {
+    return Promise.reject(
+      new Error('수집 잡이 askQuestion 을 부를 이유가 없다'),
+    );
+  }
+
   fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief> {
     this.calls.push(params);
 

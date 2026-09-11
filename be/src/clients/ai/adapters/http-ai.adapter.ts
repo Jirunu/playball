@@ -6,7 +6,9 @@
 import { z } from 'zod';
 import {
   AiError,
+  type AiAnswer,
   type AiPort,
+  type AskQuestionParams,
   type FetchPregameBriefParams,
   type PregameBrief,
   type PregameTeamBrief,
@@ -49,6 +51,17 @@ const pregameResponseSchema = z.object({
   head_to_head_b: z.string().nullable(),
 });
 
+/**
+ * `POST /qna` 응답 (`ai/server/src/kbo_ai_server/models/qna.py`)
+ *
+ * `guardrail_triggered` 는 pydantic 기본값이 `False` 라 항상 실려 오지만, 값이 없을 때
+ * 도메인 기본값(가드레일 안 걸림)이 명확해서 `.default(false)` 로 받아 둔다.
+ */
+const qnaResponseSchema = z.object({
+  answer: z.string(),
+  guardrail_triggered: z.boolean().default(false),
+});
+
 type PregameResponse = z.infer<typeof pregameResponseSchema>;
 type TeamRank = z.infer<typeof teamRankSchema>;
 
@@ -63,9 +76,14 @@ const ERROR_BODY_CHARS = 200;
  * 여기서 던져 저장을 막고 다음 실행에 다시 시도하게 한다.
  */
 export class HttpAiAdapter implements AiPort {
+  /**
+   * **타임아웃이 둘인 것은 두 호출의 성격이 다르기 때문이다** (S15P21A503-504).
+   * 사전 정보는 백그라운드 잡이 기다리는 수십 초짜리이고, 질의응답은 화면이 기다린다.
+   */
   constructor(
     private readonly baseUrl: string,
-    private readonly timeoutMs: number,
+    private readonly pregameTimeoutMs: number,
+    private readonly qnaTimeoutMs: number,
   ) {}
 
   async fetchPregameBrief(
@@ -75,44 +93,81 @@ export class HttpAiAdapter implements AiPort {
     url.searchParams.set('team_a', params.awayTeam);
     url.searchParams.set('team_b', params.homeTeam);
 
-    const response = await this.get(url);
+    const payload = await this.send(url, this.pregameTimeoutMs, '사전 정보');
+    return toBrief(this.parse(pregameResponseSchema, payload, '사전 정보'));
+  }
 
-    if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new AiError(
-        `AI 사전 정보 조회 실패 — HTTP ${response.status} ${body.slice(0, ERROR_BODY_CHARS)}`,
-      );
-    }
+  async askQuestion(params: AskQuestionParams): Promise<AiAnswer> {
+    const url = new URL('/qna', this.baseUrl);
 
-    const payload: unknown = await response.json().catch((error: unknown) => {
-      throw new AiError('AI 사전 정보 응답이 JSON 이 아니다', { cause: error });
+    const payload = await this.send(url, this.qnaTimeoutMs, '질의응답', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      // `game_id` 를 보내지 않는다 — AI 가 선언만 해 두고 `answer_question` 이 읽지 않는다
+      // (`docs/ai_api_contract.md` §4-2).
+      body: JSON.stringify({
+        question: params.question,
+        session_id: params.sessionId,
+      }),
     });
 
-    const parsed = pregameResponseSchema.safeParse(payload);
-    if (!parsed.success) {
-      throw new AiError(
-        `AI 사전 정보 응답 형식 불일치 — ${z.prettifyError(parsed.error).slice(0, ERROR_BODY_CHARS)}`,
-      );
-    }
-
-    return toBrief(parsed.data);
+    const parsed = this.parse(qnaResponseSchema, payload, '질의응답');
+    return {
+      answer: parsed.answer,
+      isGuardrailTriggered: parsed.guardrail_triggered,
+    };
   }
 
   /**
-   * 타임아웃을 건 GET.
+   * 타임아웃을 걸어 호출하고 JSON 본문까지 꺼낸다.
    *
    * `AbortSignal.timeout` 이 발화하면 `fetch` 가 `TimeoutError` 로 거절하므로, 연결 실패와
    * 같은 자리에서 잡힌다 — 둘의 대응이 같기 때문에 나누지 않는다 (`AiError` 주석 참고).
    */
-  private async get(url: URL): Promise<Response> {
+  private async send(
+    url: URL,
+    timeoutMs: number,
+    label: string,
+    init?: RequestInit,
+  ): Promise<unknown> {
+    let response: Response;
     try {
-      return await fetch(url, { signal: AbortSignal.timeout(this.timeoutMs) });
+      response = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
     } catch (error) {
       throw new AiError(
-        `AI 서버에 닿지 못했다 — ${url.pathname} (timeout ${this.timeoutMs}ms) ${String(error)}`,
+        `AI 서버에 닿지 못했다 — ${url.pathname} (timeout ${timeoutMs}ms) ${String(error)}`,
         { cause: error },
       );
     }
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      throw new AiError(
+        `AI ${label} 호출 실패 — HTTP ${response.status} ${body.slice(0, ERROR_BODY_CHARS)}`,
+      );
+    }
+
+    return await response.json().catch((error: unknown) => {
+      throw new AiError(`AI ${label} 응답이 JSON 이 아니다`, { cause: error });
+    });
+  }
+
+  /** 응답 검증. 형식이 어긋나면 던져 호출자가 값을 쓰지 못하게 한다. */
+  private parse<S extends z.ZodType>(
+    schema: S,
+    payload: unknown,
+    label: string,
+  ): z.infer<S> {
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success) {
+      throw new AiError(
+        `AI ${label} 응답 형식 불일치 — ${z.prettifyError(parsed.error).slice(0, ERROR_BODY_CHARS)}`,
+      );
+    }
+    return parsed.data;
   }
 }
 

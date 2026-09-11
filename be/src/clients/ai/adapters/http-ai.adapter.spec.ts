@@ -13,9 +13,18 @@ import { HttpAiAdapter } from './http-ai.adapter';
  *    판단한다. 새는 예외가 있으면 스케줄러의 `catch` 까지 올라가 그 회차가 통째로 멈춘다.
  * 3. **값 없음(`null`)과 계약 위반(키 누락)을 가르는가** (S15P21A503-522). 전자를 후자로
  *    취급하면 전적 한 칸 때문에 응답 전체가 버려진다.
+ * 4. **질의응답이 계약대로 나가는가** (S15P21A503-182). 특히 `game_id` 를 보내지 않는 것과,
+ *    두 타임아웃이 각자의 호출에 붙는 것.
  */
 
 const BASE_URL = 'http://ai.test:8000';
+
+/**
+ * 타임아웃 두 개를 **다른 값으로** 둔다. 같은 값이면 생성자 인자가 뒤바뀌어도 테스트가
+ * 통과한다 — 그러면 화면이 기다리는 챗봇이 60초짜리가 되는 사고를 못 잡는다.
+ */
+const PREGAME_TIMEOUT = 1000;
+const QNA_TIMEOUT = 500;
 
 /** `GET /api/pregame` 정상 응답 (`models/pregame.py` 와 같은 8필드) */
 const RESPONSE = {
@@ -46,12 +55,12 @@ const RESPONSE = {
 };
 
 function mockFetch(
-  impl: (url: URL) => Promise<Response> | Response,
+  impl: (url: URL, init?: RequestInit) => Promise<Response> | Response,
 ): jest.SpyInstance {
   return jest
     .spyOn(globalThis, 'fetch')
-    .mockImplementation((input: RequestInfo | URL) =>
-      Promise.resolve(impl(input as URL)),
+    .mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve(impl(input as URL, init)),
     );
 }
 
@@ -74,7 +83,11 @@ describe('HttpAiAdapter', () => {
       return jsonResponse(RESPONSE);
     });
 
-    await new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+    await new HttpAiAdapter(
+      BASE_URL,
+      PREGAME_TIMEOUT,
+      QNA_TIMEOUT,
+    ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
     });
@@ -89,7 +102,11 @@ describe('HttpAiAdapter', () => {
   it('응답의 a/b 를 원정/홈으로 되돌린다', async () => {
     mockFetch(() => jsonResponse(RESPONSE));
 
-    const result = await new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+    const result = await new HttpAiAdapter(
+      BASE_URL,
+      PREGAME_TIMEOUT,
+      QNA_TIMEOUT,
+    ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
     });
@@ -127,7 +144,11 @@ describe('HttpAiAdapter', () => {
       }),
     );
 
-    const result = await new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+    const result = await new HttpAiAdapter(
+      BASE_URL,
+      PREGAME_TIMEOUT,
+      QNA_TIMEOUT,
+    ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
     });
@@ -145,7 +166,11 @@ describe('HttpAiAdapter', () => {
       jsonResponse({ ...RESPONSE, recent_form_a: null, head_to_head_b: null }),
     );
 
-    const result = await new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+    const result = await new HttpAiAdapter(
+      BASE_URL,
+      PREGAME_TIMEOUT,
+      QNA_TIMEOUT,
+    ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
     });
@@ -166,7 +191,11 @@ describe('HttpAiAdapter', () => {
     async (_, status) => {
       mockFetch(() => jsonResponse({ detail: '오류' }, status));
 
-      const call = new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+      const call = new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+      ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
       });
@@ -187,7 +216,11 @@ describe('HttpAiAdapter', () => {
         ),
       );
 
-    const call = new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+    const call = new HttpAiAdapter(
+      BASE_URL,
+      PREGAME_TIMEOUT,
+      QNA_TIMEOUT,
+    ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
     });
@@ -207,7 +240,11 @@ describe('HttpAiAdapter', () => {
       delete broken[missingKey];
       mockFetch(() => jsonResponse(broken));
 
-      const call = new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+      const call = new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+      ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
       });
@@ -216,4 +253,90 @@ describe('HttpAiAdapter', () => {
       await expect(call).rejects.toThrow('형식 불일치');
     },
   );
+
+  describe('질의응답 (S15P21A503-182)', () => {
+    const ask = () =>
+      new HttpAiAdapter(BASE_URL, PREGAME_TIMEOUT, QNA_TIMEOUT).askQuestion({
+        question: '두산 선발 누구야?',
+        sessionId: '42:abc123',
+      });
+
+    it('POST /qna 로 question 과 session_id 만 보낸다', async () => {
+      let seenUrl: URL | undefined;
+      let seenInit: RequestInit | undefined;
+      mockFetch((url, init) => {
+        seenUrl = url;
+        seenInit = init;
+        return jsonResponse({
+          answer: '벤자민입니다.',
+          guardrail_triggered: false,
+        });
+      });
+
+      await ask();
+
+      expect(seenUrl?.pathname).toBe('/qna');
+      expect(seenInit?.method).toBe('POST');
+
+      // `body` 는 `BodyInit` 이라 스트림일 수도 있다. 문자열인 것부터 확인하지 않으면
+      // 뒤의 JSON.parse 가 '[object Object]' 를 읽고 엉뚱하게 실패한다.
+      const body: unknown = seenInit?.body;
+      expect(typeof body).toBe('string');
+
+      // `game_id` 를 보내지 않는다 — AI 가 선언만 해 두고 읽지 않는다 (계약 §4-2).
+      // 보내기 시작하면 "쓰이고 있다" 는 오해가 굳는다.
+      expect(JSON.parse(body as string)).toEqual({
+        question: '두산 선발 누구야?',
+        session_id: '42:abc123',
+      });
+    });
+
+    it('guardrail_triggered 를 isGuardrailTriggered 로 옮긴다', async () => {
+      mockFetch(() =>
+        jsonResponse({
+          answer: '예측은 하지 않아요.',
+          guardrail_triggered: true,
+        }),
+      );
+
+      await expect(ask()).resolves.toEqual({
+        answer: '예측은 하지 않아요.',
+        isGuardrailTriggered: true,
+      });
+    });
+
+    /**
+     * 챗봇에 사전 정보용 타임아웃(60초)이 붙으면 **화면이 1분을 기다린다.** 생성자 인자가
+     * 뒤바뀌어도 에러가 안 나는 자리라 값으로 확인한다.
+     */
+    it('사전 정보가 아니라 질의응답 타임아웃을 쓴다', async () => {
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(
+          new DOMException(
+            'The operation was aborted due to timeout',
+            'TimeoutError',
+          ),
+        );
+
+      await expect(ask()).rejects.toThrow(`timeout ${QNA_TIMEOUT}ms`);
+    });
+
+    it.each([
+      ['5xx', 503],
+      ['4xx', 422],
+    ])('%s 응답을 AiError 로 바꾼다', async (_, status) => {
+      mockFetch(() => jsonResponse({ detail: '오류' }, status));
+
+      // 계약 §2-2 가 챗봇의 실패를 502 하나로 확정했으므로 여기서도 나누지 않는다.
+      await expect(ask()).rejects.toBeInstanceOf(AiError);
+      await expect(ask()).rejects.toThrow(`HTTP ${status}`);
+    });
+
+    it('answer 키가 빠지면 던진다', async () => {
+      mockFetch(() => jsonResponse({ guardrail_triggered: false }));
+
+      await expect(ask()).rejects.toThrow('형식 불일치');
+    });
+  });
 });

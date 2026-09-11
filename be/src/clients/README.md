@@ -13,7 +13,7 @@
 | `admin-tx` | `chain/admin-tx.port.ts` | **쓰기** | `mock` · `rpc` | 관리자 단건 트랜잭션 (이벤트 생성, 정산, 취소) |
 | `relayer-tx` | `chain/relayer-tx.port.ts` | **쓰기** | `mock` · `rpc` | 사용자 배치 베팅 대리 전송 및 영수증 조회 |
 | `finality` | `chain/finality.port.ts` | 읽기 | `mock` · `rpc` | 관측한 블록의 최종 확정 판정 (확인 수 + 해시 대조) |
-| `ai` | `ai/ai.port.ts` | 읽기 | `http` · `fallback` | 경기 사전 정보 조회 (AI 서버 `GET /api/pregame`) |
+| `ai` | `ai/ai.port.ts` | 읽기 | `http` · `fallback` | 경기 사전 정보 조회 · 질의응답 (AI 서버 `GET /api/pregame` · `POST /qna`) |
 | `kbo-relay` | `kbo/kbo-relay.port.ts` | 읽기 | `naver` | KBO 실시간 중계 조회 (네이버 스포츠 비공식 API) |
 | `noti` | 없음 | — | — | 부를 쪽이 생기면 만든다 |
 
@@ -24,21 +24,35 @@
 
 ## AI 조회 — `ai`
 
-경기 사전 정보를 만드는 것은 AI 서버다. 백엔드는 그것을 받아 `ai_contents` 에 캐시한다
-(S15P21A503-504). **AI 판단을 재현하지 않는다** — 팀명 정규화도 가드레일도 AI 안에서 끝난다.
+경기 사전 정보를 만드는 것도 질문에 답하는 것도 AI 서버다. 백엔드는 사전 정보를 받아
+`ai_contents` 에 캐시하고(S15P21A503-504) 답변은 옮기기만 한다(S15P21A503-182).
+**AI 판단을 재현하지 않는다** — 팀명 정규화도 가드레일도 AI 안에서 끝난다.
 
 ### 인터페이스
 
 ```ts
 interface AiPort {
   fetchPregameBrief(params: { awayTeam: string; homeTeam: string }): Promise<PregameBrief>;
+  askQuestion(params: { question: string; sessionId: string }): Promise<AiAnswer>;
 }
 
 interface PregameBrief {
   away: PregameTeamBrief;  // AI 응답의 *_a
   home: PregameTeamBrief;  // AI 응답의 *_b
 }
+
+interface AiAnswer {
+  answer: string;
+  isGuardrailTriggered: boolean;  // AI 응답의 guardrail_triggered
+}
 ```
+
+**`sessionId` 는 호출자가 사용자 번호를 붙여서 넘긴다** (`"42:abc123"`). AI 의 세션 저장소는
+키 문자열만 보고 맥락을 꺼내 주며 누구 것인지 따지지 않아서, 프론트가 준 값을 그대로 넘기면
+남의 키를 찍어 그 사람의 대화 맥락을 볼 수 있다. AI 입장에서는 여전히 불투명한 키 하나다.
+
+**`game_id` 를 보내지 않는다.** AI 가 요청 모델에 선언만 해 두고 `answer_question` 이 읽지
+않는다 (`docs/ai_api_contract.md` §4-2).
 
 - **`a`/`b` 를 원정/홈으로 바꾸는 것이 어댑터의 일이다.** 보낼 때 `awayTeam → team_a` 로
   맞추고 받을 때 되돌린다. 호출자가 a/b 가 누구였는지 다시 따지지 않는다.
@@ -49,17 +63,30 @@ interface PregameBrief {
 
 ### 실패
 
-`AiError` 하나로 던진다. **`failure` 분류가 없다** — 부르는 곳이 수집 잡 하나뿐이고 연결
-실패든 404 든 5xx 든 대응이 같다(저장하지 않고 다음 실행에 재시도). 상태 코드는 `message`
-에 실어 로그로 구분한다. 실패를 HTTP 응답으로 바꿔야 하는 챗봇(S15P21A503-182)이 분류가
-필요해지는 자리다.
+`AiError` 하나로 던진다. **`failure` 분류가 없다** — 연결 실패든 404 든 5xx 든 부르는 쪽의
+대응이 같다.
+
+| 부르는 곳 | `AiError` 를 받으면 |
+|---|---|
+| 사전 정보 수집 잡 (`-504`) | 저장하지 않고 다음 실행에 재시도 |
+| 질의응답 API (`-182`) | 502 `AI_UNAVAILABLE` — 재시도 가능함을 화면에 알린다 |
+
+상태 코드는 `message` 에 실어 로그로 구분한다. `-504` 가 *"챗봇이 분류를 더할 자리"* 로
+예고해 두었으나, **`-182` 가 와서 보니 더할 것이 없었다** — 계약(`docs/ai_api_contract.md`
+§2-2)이 챗봇의 실패를 502 하나로 확정했기 때문이다.
 
 ### 어댑터 선택
 
 `AI_ADAPTER=http` 면 `AI_BASE_URL` 이 필수다(env 검증이 강제). `fallback` 은 AI 서버 없이
 백엔드가 뜨고 e2e 가 돌게 하는 고정 응답이며 **던지지 않는다** — `mock` 체인 어댑터들과 같은
-판단이다. 타임아웃은 `AI_PREGAME_TIMEOUT_MS`(기본 60초)로 챗봇용 `AI_TIMEOUT_MS`(3초)와
-따로 잡는다.
+판단이다.
+
+**타임아웃이 둘이다.** 사전 정보는 `AI_PREGAME_TIMEOUT_MS`(기본 60초), 질의응답은
+`AI_TIMEOUT_MS`(기본 15초)다. 한쪽은 백그라운드 잡이 기다리고 한쪽은 화면이 기다린다.
+
+> ⚠️ **AI 쪽에는 상한이 없다** — `qna_service` 의 OpenAI 클라이언트가 `timeout` 인자를 주지
+> 않아 SDK 기본값(600초 + 재시도 2회)으로 돈다. `AI_TIMEOUT_MS` 가 `/qna` 호출 경로의
+> **유일한 상한이다.**
 
 ---
 
