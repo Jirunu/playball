@@ -14,8 +14,9 @@
  * 하나라 `eventId` 다 (S15P21A503-486).
  *
  * **둘 다 만드는 것은 이 서비스가 아니다.** 사전 정보는 정오 수집 잡(S15P21A503-504)이,
- * 사후 요약은 생성 워커(S15P21A503-494)가 미리 채워 두고 여기서는 읽기만 한다 — 그래서
- * 화면을 여는 사람이 LLM 을 기다리지 않는다. 대신 **아직 안 만들어진 구간이 존재한다**(404).
+ * 사후 요약은 **경기 다음 날 자정**에 도는 수집 잡(S15P21A503-494)이 미리 채워 두고 여기서는
+ * 읽기만 한다 — 그래서 화면을 여는 사람이 LLM 을 기다리지 않는다. 대신 **아직 안 만들어진
+ * 구간이 존재한다**(404).
  */
 
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
@@ -123,18 +124,19 @@ export class BettingEventAiService {
   }
 
   /**
-   * 정산이 끝난 경기의 복기를 돌려준다. **AI 를 부르지 않는다.**
+   * 끝난 경기의 복기를 돌려준다. **AI 를 부르지 않는다.**
    *
    * **사전 정보와 매다는 키가 다르다** — 사전 정보는 `gameId`, 요약은 `eventId` 다
    * (S15P21A503-486 · -494). 그래서 여기서는 경기 연결 여부를 따로 보지 않는다. 경기가 붙지
    * 않은 이벤트에는 애초에 요약 줄이 생기지 않으므로 같은 404 로 떨어진다.
    *
-   * **정산 여부도 보지 않는다.** 워커가 `SETTLED` 인 이벤트에만 줄을 넣으므로 줄의 존재가
-   * 곧 정산 완료다. 여기서 상태를 다시 판정하면 같은 사실을 두 곳이 판단하게 된다.
+   * **정산 여부도 보지 않는다.** 요약이 정산과 **무관하기** 때문이다 (2026-09-11 트리거 변경) —
+   * 워커는 경기 다음 날 자정에 `betting_events.status` 를 보지 않고 만든다. 여기서 `SETTLED`
+   * 를 요구하면 정산 전 이벤트의 요약이 저장돼 있는데도 404 가 나간다.
    *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
    * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
-   * @throws {AppException} 404 RESULT_SUMMARY_NOT_READY 정산 전이거나 아직 안 만들어짐
+   * @throws {AppException} 404 RESULT_SUMMARY_NOT_READY 아직 안 만들어졌거나 생성에 실패함
    */
   async getResultSummary(rawId: string): Promise<ResultSummaryDto> {
     const eventId = this.toEventId(rawId);
@@ -151,8 +153,8 @@ export class BettingEventAiService {
       select: { content: true, createdAt: true },
     });
 
-    // 아직 정산되지 않았거나, 워커(S15P21A503-494)가 아직 이 이벤트를 채우지 않았다.
-    // **여기서 만들지 않는다.** 정산 전에는 이것이 정상 응답이다.
+    // 경기가 아직 안 끝났거나, 자정 워커(S15P21A503-494)가 아직 안 돌았거나, 그 회차에서
+    // 실패했다(재시도하지 않는다). **여기서 만들지 않는다.** 셋 다 정상 응답이다.
     if (stored === null) throw this.summaryNotReady();
 
     return toResultSummaryDto({

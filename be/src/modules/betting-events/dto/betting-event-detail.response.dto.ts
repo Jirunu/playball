@@ -129,7 +129,7 @@ export class BettingEventDetailOptionDto {
  *
  * ```
  * game === null   관리자가 손으로 만든 이벤트다. AI 영역 넷을 아예 그리지 않는다
- * game !== null   자동 생성 이벤트다. 네 영역을 그린다 (사후 요약은 status === 'SETTLED' 일 때만)
+ * game !== null   자동 생성 이벤트다. 네 영역을 그린다 (사후 요약은 경기 다음 날 자정 이후 생긴다)
  * ```
  *
  * 이 값이 없으면 프론트가 할 수 있는 것은 네 API 를 불러 보고 404 를 받는 것뿐이고,
