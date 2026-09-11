@@ -55,6 +55,13 @@ class StubAi implements AiPort {
   fetchPregameBrief(): Promise<PregameBrief> {
     throw new Error('이 스펙은 사전 정보를 부르지 않는다');
   }
+
+  /** 일정 수집 잡은 챗봇을 부르지 않는다 (S15P21A503-182). 불리면 그 자체가 버그다. */
+  askQuestion(): Promise<never> {
+    return Promise.reject(
+      new Error('일정 수집 잡이 askQuestion 을 부를 이유가 없다'),
+    );
+  }
 }
 
 function game(
