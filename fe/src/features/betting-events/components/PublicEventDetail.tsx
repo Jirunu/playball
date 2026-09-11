@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 
 import { formatDateTime } from '@/app/datetime'
 import { ROUTE_PATHS } from '@/app/routePaths'
@@ -114,13 +114,28 @@ function EventDetailContent({ id }: { id: string }) {
               배당을 보던 자리에서 그대로 고르고 걸 수 있어야 한다 (S15P21A503-411).
             */}
             <BettingSection event={state.event} fetchedAt={state.fetchedAt} />
-            <dl className="mt-6 text-body-sm">
-              <dt className="text-n-400">참가 마감 (한국 시간)</dt>
-              <dd className="mt-1 font-medium">
-                <time dateTime={state.event.displayClosesAt}>
-                  {formatDateTime(state.event.displayClosesAt)}
-                </time>
-              </dd>
+            {/*
+              경기 시작은 S15P21A503-528 에서 목록 카드를 정리하며 이리로 옮겼다.
+              **마감과 다른 시각이다** — 마감 17:59, 시작 18:30 처럼 벌어져 있고, KBO 경기를
+              예측하는 서비스에서 "언제 하는 경기인가" 를 볼 자리가 여기밖에 없다.
+            */}
+            <dl className="mt-6 grid grid-cols-2 gap-4 text-body-sm">
+              <div>
+                <dt className="text-n-400">베팅 마감 (한국 시간)</dt>
+                <dd className="mt-1 font-medium">
+                  <time dateTime={state.event.displayClosesAt}>
+                    {formatDateTime(state.event.displayClosesAt)}
+                  </time>
+                </dd>
+              </div>
+              <div>
+                <dt className="text-n-400">경기 시작 (한국 시간)</dt>
+                <dd className="mt-1 font-medium">
+                  <time dateTime={state.event.startsAt}>
+                    {formatDateTime(state.event.startsAt)}
+                  </time>
+                </dd>
+              </div>
             </dl>
             <p className="mt-4 text-body-sm text-n-400">
               <time dateTime={state.fetchedAt.toISOString()}>
@@ -139,6 +154,46 @@ function EventDetailContent({ id }: { id: string }) {
       )}
     </section>
   )
+}
+
+/**
+ * 주소창에서 미리 고른 선택지를 읽는다 (S15P21A503-528).
+ *
+ * 목록 카드에서 선택지 칸을 누르면 `/events/59?option=0` 로 들어온다. 목록에서 고른 것을
+ * 상세에서 또 고르게 하면 같은 선택을 두 번 하는 셈이다.
+ *
+ * 🔴 **주소창은 사용자가 손댈 수 있는 값이다.** 이벤트에 없는 번호(`?option=9`)나 숫자가
+ * 아닌 값을 그대로 믿으면, 없는 선택지가 골라진 것처럼 보이는 채로 제출 버튼이 열린다.
+ * 이벤트의 선택지 목록과 대조해 걸러 낸다.
+ */
+function usePreselectedOption(event: BettingEventDetail): {
+  preselected: number | null
+  syncToUrl: (optionIndex: number) => void
+} {
+  const [params, setParams] = useSearchParams()
+
+  const raw = params.get('option')
+  const index = raw === null ? Number.NaN : Number(raw)
+  const preselected =
+    Number.isInteger(index) && event.options.some((option) => option.optionIndex === index)
+      ? index
+      : null
+
+  /*
+    선택이 바뀌면 주소도 따라간다. 안 맞추면 이런 일이 생긴다 —
+    `?option=0` 으로 들어와 화면에서 1번으로 바꾸고 새로고침하면 **0번으로 되돌아간다.**
+    주소와 화면이 다른 말을 하는 상태다.
+
+    🔴 `replace: true` 다. `push` 면 선택을 누를 때마다 히스토리가 쌓여 **뒤로가기가
+    "선택 되돌리기"** 가 된다. 사용자는 목록으로 나가려고 누르는데 선택만 바뀐다.
+  */
+  const syncToUrl = (optionIndex: number) => {
+    const next = new URLSearchParams(params)
+    next.set('option', String(optionIndex))
+    setParams(next, { replace: true })
+  }
+
+  return { preselected, syncToUrl }
 }
 
 /** 배당 패널. 고를 수 있는 상황에서만 선택 props 를 넘긴다. */
@@ -300,6 +355,8 @@ function InlineBetForm({
   const inputId = useId()
   const errorId = useId()
 
+  const { preselected, syncToUrl } = usePreselectedOption(event)
+
   const {
     selected,
     setSelected,
@@ -324,7 +381,14 @@ function InlineBetForm({
     // 화면이 "이 시각 기준" 이라고 적어 둔 값을 그대로 판정에 쓴다. 훅이 자체 시각을 잡으면
     // 화면에 보이는 기준과 마감 판정 기준이 서로 다른 값이 된다.
     now: fetchedAt.getTime(),
+    initialOptionIndex: preselected,
   })
+
+  /** 고른 것을 화면과 주소에 함께 반영한다. 둘 중 하나만 바꾸면 새로고침에서 갈라진다. */
+  const selectAndSync = (optionIndex: number) => {
+    setSelected(optionIndex)
+    syncToUrl(optionIndex)
+  }
 
   /*
     베팅 화면(`PlaceBetPage`)과 같은 조건으로 묻는다. `BettingSection` 이 이미 마감을 걸러
@@ -344,7 +408,7 @@ function InlineBetForm({
         void handleSubmit(formEvent)
       }}
     >
-      <OddsPanel event={event} onSelect={setSelected} selected={selected} />
+      <OddsPanel event={event} onSelect={selectAndSync} selected={selected} />
 
       <div className="mt-6">
         <label className="block text-body-sm font-medium" htmlFor={inputId}>
