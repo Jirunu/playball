@@ -11,9 +11,9 @@
  *
  * 경로 충돌은 없다 — `GET :id` 와 `GET :id/pregame-brief` 는 세그먼트 수가 다르다.
  *
- * ## 두 라우트를 한 클래스에 두는 이유
+ * ## 라우트 셋을 한 클래스에 두는 이유
  *
- * 하는 일(DB 읽기 / AI 호출)은 다르지만 **인가 범위가 같고 둘 다 경기 상세 화면의 AI 영역**
+ * 하는 일(DB 읽기 / AI 호출)은 다르지만 **인가 범위가 같고 셋 다 경기 상세 화면의 AI 영역**
  * 이다. 중계가 클래스 하나에 라우트 하나인 것은 중계가 하나였기 때문이지 규칙이 아니다.
  */
 
@@ -35,6 +35,7 @@ import { AiAnswerDto } from './dto/ai-answer.response.dto';
 import { AiQuestionRequestDto } from './dto/ai-question.request.dto';
 import { BettingEventIdParamDto } from './dto/betting-event-id.param.dto';
 import { PregameBriefDto } from './dto/pregame-brief.response.dto';
+import { ResultSummaryDto } from './dto/result-summary.response.dto';
 
 @ApiTags('betting-events')
 @ApiBearerAuth()
@@ -79,6 +80,47 @@ export class BettingEventAiController {
     @Param() params: BettingEventIdParamDto,
   ): Promise<PregameBriefDto> {
     return this.aiService.getPregameBrief(params.id);
+  }
+
+  @Get(':id/result-summary')
+  @ApiOperation({
+    summary: '정산 후 경기 요약 조회',
+    description:
+      '**로그인이 필요하다.** 사전 정보와 같은 이유다 — AI 산출물을 한 규칙으로 묶는다. ' +
+      '**그래서 상세 응답의 필드가 아니라 별도 경로다** — 상세 조회는 공개라 필드로 얹으면 ' +
+      'AI 산출물만 따로 막을 수단이 없다.\n\n' +
+      '**이 API 는 만들지 않고 읽기만 한다.** 생성 워커(S15P21A503-494)가 정산된 경기를 찾아 ' +
+      '미리 채워 둔다.\n\n' +
+      '**언제 부르나** — `game !== null` **이고** `status === "SETTLED"` 일 때만 부른다. ' +
+      '둘 다 상세 응답에 있다. 정산 전에 부르면 404 이므로 화면이 굳이 시험해 볼 이유가 없다.\n\n' +
+      '`summary` 는 **3~5문장 한 문단**이고 구조가 없다 — 화면은 문단 그대로 쓴다. ' +
+      '`generatedAt` 은 요청 시각이 아니라 **요약을 만든 시각**이다.\n\n' +
+      '⚠️ 응답의 식별자가 `eventId` 다. 사전 정보가 `gameId` 를 싣는 것과 **키가 다르다** — ' +
+      '사전 정보는 경기마다 하나이고 요약은 이벤트마다 하나다.',
+  })
+  @ApiEnvelope(ResultSummaryDto, { description: '조회 성공' })
+  @ApiErrorEnvelope(
+    400,
+    '`id` 가 앞자리 0 이 없는 양의 정수 문자열이 아니다(VALIDATION_FAILED).',
+  )
+  @ApiErrorEnvelope(
+    401,
+    '로그인이 필요하다(UNAUTHORIZED) 또는 토큰이 만료됐다(TOKEN_EXPIRED).',
+  )
+  @ApiErrorEnvelope(
+    404,
+    '그 `id` 의 이벤트가 없다(NOT_FOUND). ' +
+      '또는 아직 정산되지 않았거나 · 경기가 연결돼 있지 않거나 · 요약이 아직 만들어지지 ' +
+      '않았다(RESULT_SUMMARY_NOT_READY) — **화면은 상세를 그대로 두고 요약 영역만 접는다.** ' +
+      '셋을 구분하지 않는 것은 의도다. 상세 응답의 `game` 과 `status` 가 앞의 둘을 이미 ' +
+      '알려준다.\n\n' +
+      '**생성에 실패한 요약은 저장되지 않으므로** 안내 문구가 `summary` 에 실려 나가는 대신 ' +
+      '이 응답이 나간다.',
+  )
+  getResultSummary(
+    @Param() params: BettingEventIdParamDto,
+  ): Promise<ResultSummaryDto> {
+    return this.aiService.getResultSummary(params.id);
   }
 
   @Post(':id/ai-questions')

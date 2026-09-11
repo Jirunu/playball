@@ -73,6 +73,16 @@ type Detail = {
   totalPool: string;
   options: DetailOption[];
   oddsBlockNumber: string | null;
+  game: DetailGame | null;
+};
+
+type DetailGame = {
+  id: string;
+  gameDate: string;
+  startsAt: string;
+  awayTeam: string;
+  homeTeam: string;
+  status: string;
 };
 
 function asDetail(response: request.Response): Detail {
@@ -139,10 +149,21 @@ describe('이벤트 상세 조회 (e2e)', () => {
     });
   }
 
-  /** FK 순서대로 지운다. */
+  /** 자동 생성 이벤트를 흉내 낼 때 붙이는 KBO 경기 한 줄. */
+  const GAME = {
+    gameDate: new Date('2026-09-05T00:00:00.000Z'),
+    startsAt: new Date('2026-09-05T09:30:00.000Z'),
+    awayTeam: '한화',
+    homeTeam: 'LG',
+    status: 'SCHEDULED',
+  } as const;
+
+  /** FK 순서대로 지운다. 경기는 이벤트를 참조하므로 이벤트보다 먼저다. */
   async function clearEvents(): Promise<void> {
     await prisma.bet.deleteMany({});
     await prisma.bettingOption.deleteMany({});
+    // 이 스펙이 만든 줄만 지운다 — kbo_games 는 다른 스펙도 쓰는 테이블이다.
+    await prisma.kboGame.deleteMany({ where: { gameDate: GAME.gameDate } });
     await prisma.bettingEvent.deleteMany({});
   }
 
@@ -283,6 +304,108 @@ describe('이벤트 상세 조회 (e2e)', () => {
       const id = await seedEvent();
 
       await get(id.toString(), memberToken).expect(200);
+    });
+  });
+
+  /** 이벤트에 경기를 붙여 자동 생성 이벤트로 만든다. */
+  async function linkGame(eventId: bigint): Promise<bigint> {
+    const game = await prisma.kboGame.create({
+      data: { ...GAME, bettingEventId: eventId },
+    });
+    return game.id;
+  }
+
+  // 이 한 칸이 화면에서 AI 영역 넷(사전 정보·챗봇·중계·사후 요약)을 그릴지 정하는
+  // 스위치다 (S15P21A503-492). 목은 "어떤 조건으로 물었나" 까지만 보여 주므로,
+  // 실제 스키마에서 관계가 의도대로 실리는지는 진짜 행이 있어야 보인다.
+  describe('연결된 경기(`game`)', () => {
+    it('자동 생성 이벤트에는 경기가 실린다', async () => {
+      const id = await seedEvent();
+      const gameId = await linkGame(id);
+
+      const detail = asDetail(await get(id.toString()).expect(200));
+
+      expect(detail.game).toEqual({
+        id: gameId.toString(),
+        // `@db.Date` 가 시각 없이 돌아오는지는 진짜 컬럼을 거쳐야 확인된다.
+        gameDate: '2026-09-05',
+        startsAt: '2026-09-05T09:30:00.000Z',
+        awayTeam: '한화',
+        homeTeam: 'LG',
+        status: 'SCHEDULED',
+      });
+    });
+
+    // 완료 기준: "수동 생성 이벤트는 null 이다"
+    it('관리자가 손으로 만든 이벤트는 `null` 이다', async () => {
+      const id = await seedEvent();
+
+      const detail = asDetail(await get(id.toString()).expect(200));
+
+      expect(detail.game).toBeNull();
+    });
+
+    // 비로그인도 이 값을 받아야 화면이 "AI 영역이 있는데 로그인이 필요하다" 를 그린다.
+    it('토큰이 없어도 실린다 — 공개 정보다', async () => {
+      const id = await seedEvent();
+      await linkGame(id);
+
+      const detail = asDetail(await get(id.toString()).expect(200));
+
+      expect(detail.game).not.toBeNull();
+    });
+
+    // 목록은 페이지당 최대 100건이라 건마다 경기를 붙이면 조회 비용이 뛴다.
+    it('목록 응답에는 이 칸이 없다', async () => {
+      const id = await seedEvent();
+      await linkGame(id);
+
+      const list = await request(app.getHttpServer()).get(PATH).expect(200);
+
+      const { items } = (list.body as { data: { items: unknown[] } }).data;
+      expect(items.length).toBeGreaterThan(0);
+      expect(items[0]).not.toHaveProperty('game');
+    });
+  });
+
+  // 같은 화면인데 **공개 범위가 다르다.** 상세는 공개이고 사후 요약은 로그인이다 —
+  // 그래서 상세 응답의 필드가 아니라 별도 경로로 뺐다(계약 §2-4). `@Public()` 을 붙이지
+  // 않았다는 사실을 여기서 잠근다. 붙는 순간 AI 산출물이 무인증으로 나간다.
+  describe('사후 요약은 별도 경로이고 로그인이다', () => {
+    const summaryPath = (id: bigint) => `${PATH}/${id}/result-summary`;
+
+    it('토큰이 없으면 401 이다', async () => {
+      const id = await seedEvent();
+      await linkGame(id);
+
+      await request(app.getHttpServer()).get(summaryPath(id)).expect(401);
+    });
+
+    // 완료 기준: "정산 전에 요약을 조회하면 404 가 난다"
+    // 생성은 워커(-494)의 몫이라 저장된 줄이 없다 — 지금은 이것이 기본 경로다.
+    it('로그인해도 요약이 없으면 404 RESULT_SUMMARY_NOT_READY 다', async () => {
+      const id = await seedEvent();
+      await linkGame(id);
+
+      const response = await request(app.getHttpServer())
+        .get(summaryPath(id))
+        .set('Authorization', `Bearer ${memberToken}`)
+        .expect(404);
+
+      expect(asError(response).error.code).toBe(
+        ERROR_CODES.RESULT_SUMMARY_NOT_READY,
+      );
+    });
+
+    // 🔴 이벤트 자체가 없는 것과 갈라 둔다. 한 코드로 묶으면 정산 전 경기를 열 때마다
+    // 사용자가 목록으로 튕긴다.
+    it('없는 이벤트는 NOT_FOUND 로 갈린다', async () => {
+      const response = await request(app.getHttpServer())
+        .get(summaryPath(9_999_999n))
+        .set('Authorization', `Bearer ${memberToken}`)
+        .expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
     });
   });
 

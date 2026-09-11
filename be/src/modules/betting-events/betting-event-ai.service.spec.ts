@@ -247,6 +247,128 @@ describe('저장된 JSON 이 깨졌을 때 — 404 로 감추지 않는다', () 
   });
 });
 
+describe('사후 요약 조회', () => {
+  const SUMMARY =
+    '잠실에서 열린 두산과 SSG 의 경기에서 SSG 는 1점을 기록하며 승리하였다.';
+
+  /** 저장된 RESULT_SUMMARY 한 줄. `content` 는 AI 응답을 그대로 직렬화한 JSON 이다. */
+  function summaryRow(content: unknown = { summary: SUMMARY }): {
+    content: string;
+    createdAt: Date;
+  } {
+    return { content: JSON.stringify(content), createdAt: GENERATED_AT };
+  }
+
+  it('저장된 문단에 eventId 와 생성 시각을 얹어 돌려준다', async () => {
+    const { service } = makeService({
+      event: { id: 12n },
+      stored: summaryRow(),
+    });
+
+    const result = await service.getResultSummary('12');
+
+    // ⚠️ 사전 정보가 gameId 를 싣는 것과 **키가 다르다** — 요약은 이벤트마다 하나다.
+    expect(result.eventId).toBe('12');
+    expect(result.generatedAt).toBe('2026-09-11T03:00:00.000Z');
+    expect(result.summary).toBe(SUMMARY);
+  });
+
+  it('🔴 AI 서버를 부르지 않는다', async () => {
+    const { service, fetchPregameBrief, askQuestion } = makeService({
+      event: { id: 12n },
+      stored: summaryRow(),
+    });
+
+    await service.getResultSummary('12');
+
+    // 생성은 워커(S15P21A503-494)의 몫이다. 여기서 부르면 화면 여는 사람이 수 초를 기다린다.
+    expect(fetchPregameBrief).not.toHaveBeenCalled();
+    expect(askQuestion).not.toHaveBeenCalled();
+  });
+
+  it('eventId 로 매달린 RESULT_SUMMARY 줄만 찾는다', async () => {
+    const { service, findFirst } = makeService({
+      event: { id: 12n },
+      stored: summaryRow(),
+    });
+
+    await service.getResultSummary('12');
+
+    // gameId 로 찾으면 한 줄도 안 나온다 — 워커가 gameId 를 NULL 로 넣는다.
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { eventId: 12n, type: 'RESULT_SUMMARY' },
+      }),
+    );
+  });
+
+  describe('404 — 두 이유를 가른다', () => {
+    it('그 ID 의 이벤트가 없으면 NOT_FOUND 다', async () => {
+      const { service } = makeService({ event: null });
+
+      await expectAppException(
+        service.getResultSummary('999'),
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+      );
+    });
+
+    it('BIGINT 범위를 넘는 ID 는 조회하지 않고 NOT_FOUND 다', async () => {
+      const { service, findUnique } = makeService({ event: null });
+
+      await expectAppException(
+        service.getResultSummary((MAX_BIGINT + 1n).toString()),
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+      );
+      expect(findUnique).not.toHaveBeenCalled();
+    });
+
+    // 완료 기준: "정산 전에 요약을 조회하면 404 가 난다"
+    // 워커가 SETTLED 인 이벤트에만 줄을 넣으므로 **줄이 없다 = 아직 정산 전이거나 미생성**이다.
+    // 지금은 -494 가 없어 이것이 기본 경로다.
+    it('저장된 줄이 없으면 RESULT_SUMMARY_NOT_READY 다', async () => {
+      const { service } = makeService({ event: { id: 12n }, stored: null });
+
+      await expectAppException(
+        service.getResultSummary('12'),
+        ERROR_CODES.RESULT_SUMMARY_NOT_READY,
+        HttpStatus.NOT_FOUND,
+      );
+    });
+
+    it('비어 있어도 만들지 않는다', async () => {
+      const { service, aiContentCreate } = makeService({
+        event: { id: 12n },
+        stored: null,
+      });
+
+      await expect(service.getResultSummary('12')).rejects.toThrow();
+
+      expect(aiContentCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  // 사전 정보와 같은 판단이다 — 형식 불일치를 404 로 감추면 우리 버그가
+  // "아직 준비 안 됨" 으로 위장되고, 그 줄은 덮어쓰이지 않아 영원히 안 고쳐진다.
+  describe('저장된 JSON 이 깨졌을 때 — 404 로 감추지 않는다', () => {
+    it.each([
+      ['JSON 이 아니면', '{망가진'],
+      ['summary 가 없으면', JSON.stringify({ recap: '엉뚱한 키' })],
+      ['summary 가 문자열이 아니면', JSON.stringify({ summary: 42 })],
+    ])('%s AppException 이 아니라 그대로 던진다', async (_, content) => {
+      const { service } = makeService({
+        event: { id: 12n },
+        stored: { content, createdAt: GENERATED_AT },
+      });
+
+      await expect(service.getResultSummary('12')).rejects.not.toBeInstanceOf(
+        AppException,
+      );
+    });
+  });
+});
+
 describe('질의응답', () => {
   const body = { question: '두산 선발 누구야?', sessionId: 'abc123' };
 

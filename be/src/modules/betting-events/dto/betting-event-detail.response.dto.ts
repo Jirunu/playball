@@ -34,7 +34,12 @@
  */
 
 import { ApiProperty } from '@nestjs/swagger';
-import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared';
+import {
+  BETTING_EVENT_STATUSES,
+  KBO_GAME_STATUSES,
+  type BettingEventStatus,
+  type KboGameStatus,
+} from '@app/shared';
 
 /**
  * 배당률을 낼 수 없을 때 `oddsBp` 에 싣는 센티널.
@@ -108,6 +113,70 @@ export class BettingEventDetailOptionDto {
     example: '14250',
   })
   oddsBp!: string;
+}
+
+/**
+ * 상세 응답에 딸리는 KBO 경기 정보 (S15P21A503-492).
+ *
+ * ## 이 칸은 공개다
+ *
+ * 상세 조회는 비로그인도 부른다. **AI 산출물이 아니라 공개된 KBO 일정 정보**라 그대로
+ * 실어 보낸다. 같은 화면의 AI 영역 넷(사전 정보 · 챗봇 · 중계 · 사후 요약)은 전부 로그인인데,
+ * **비로그인 방문자도 이 값을 받아야** 화면이 "AI 영역이 있는 경기인데 로그인이 필요하다" 를
+ * 그릴 수 있다.
+ *
+ * ## 이 칸이 화면의 스위치다
+ *
+ * ```
+ * game === null   관리자가 손으로 만든 이벤트다. AI 영역 넷을 아예 그리지 않는다
+ * game !== null   자동 생성 이벤트다. 네 영역을 그린다 (사후 요약은 status === 'SETTLED' 일 때만)
+ * ```
+ *
+ * 이 값이 없으면 프론트가 할 수 있는 것은 네 API 를 불러 보고 404 를 받는 것뿐이고,
+ * 그중 셋은 로그인 API 라 비로그인 방문자에게 401 → `dropSession()` 이 된다.
+ */
+export class BettingEventGameDto {
+  @ApiProperty({
+    description:
+      '`kbo_games.id`. **문자열이다**(BigInt). 사전 정보 응답의 `gameId` 와 같은 값이다.',
+    example: '12',
+  })
+  id!: string;
+
+  @ApiProperty({
+    description:
+      'KST 달력 날짜(`YYYY-MM-DD`). **시각이 아니다** — 같은 경기를 두 줄로 만들지 않기 위한 ' +
+      '중복 방지 키라, 우천으로 `startsAt` 이 바뀌어도 이 값은 안 변한다.',
+    example: '2026-09-11',
+  })
+  gameDate!: string;
+
+  @ApiProperty({
+    description: '실제 시작 시각 (ISO 8601 UTC).',
+    example: '2026-09-11T09:30:00.000Z',
+  })
+  startsAt!: string;
+
+  @ApiProperty({
+    description:
+      '원정 팀. **축약 팀명이고 스크래퍼 값 그대로다** — 서버는 형식을 바꾸지 않는다. ' +
+      '축약명 · 정식명 · KBO 레거시 코드의 정규화는 AI 서버가 맡는다.',
+    example: '한화',
+  })
+  awayTeam!: string;
+
+  @ApiProperty({ description: '홈 팀. `awayTeam` 과 같은 규칙', example: 'LG' })
+  homeTeam!: string;
+
+  @ApiProperty({
+    description:
+      '경기 진행 상태.\n\n' +
+      '⚠️ **이벤트의 `status` 와 다른 축이다.** 둘을 합쳐 읽으면 안 된다 — ' +
+      '*취소된 경기에 아직 `OPEN` 인 이벤트가 붙어 있는* 조합이 실제로 성립한다.',
+    enum: KBO_GAME_STATUSES,
+    example: 'SCHEDULED',
+  })
+  status!: KboGameStatus;
 }
 
 /**
@@ -211,4 +280,14 @@ export class BettingEventDetailDto {
     example: '1042',
   })
   oddsBlockNumber!: string | null;
+
+  @ApiProperty({
+    description:
+      '이 이벤트에 연결된 KBO 경기. **`null` 이면 관리자가 손으로 만든 이벤트다.**\n\n' +
+      '화면은 이 값으로 AI 영역(사전 정보 · 챗봇 · 중계 · 사후 요약)을 그릴지 정한다 — ' +
+      '`null` 이면 네 API 를 아예 부르지 않는다. **목록 응답에는 이 칸이 없다.**',
+    type: BettingEventGameDto,
+    nullable: true,
+  })
+  game!: BettingEventGameDto | null;
 }
