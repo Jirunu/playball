@@ -91,6 +91,14 @@ export async function fetchSchedule(date: string): Promise<ScheduleGame[]> {
   return data.games.filter((g) => g.categoryId === "kbo" && g.homeTeamName && g.awayTeamName);
 }
 
+// /schedule/games(목록) 응답은 stadium·선발투수·날씨 등이 비어있다 - 단일 게임
+// 엔드포인트로 보강해야 한다(kbo-cli의 fetchGameBasic 이식, README에는 문서화 안 된
+// 엔드포인트라 처음엔 이 프로토타입에서 빠뜨렸었다).
+export async function fetchGameBasic(gameId: string): Promise<ScheduleGame> {
+  const data = await getJson<{ game: ScheduleGame }>(`/schedule/games/${gameId}`);
+  return data.game;
+}
+
 export async function fetchRelay(gameId: string): Promise<TextRelayData | null> {
   const data = await getJsonCached<{ textRelayData: TextRelayData | null }>(
     `/schedule/games/${gameId}/relay`
