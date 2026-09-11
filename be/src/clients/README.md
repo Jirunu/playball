@@ -13,11 +13,52 @@
 | `admin-tx` | `chain/admin-tx.port.ts` | **쓰기** | `mock` · `rpc` | 관리자 단건 트랜잭션 (이벤트 생성, 정산, 취소) |
 | `relayer-tx` | `chain/relayer-tx.port.ts` | **쓰기** | `mock` · `rpc` | 사용자 배치 베팅 대리 전송 및 영수증 조회 |
 | `finality` | `chain/finality.port.ts` | 읽기 | `mock` · `rpc` | 관측한 블록의 최종 확정 판정 (확인 수 + 해시 대조) |
-| `ai` | 없음 | — | — | 부를 쪽이 생기면 만든다 |
-| `noti` | 없음 | — | — | 같음 |
+| `ai` | `ai/ai.port.ts` | 읽기 | `http` · `fallback` | 경기 사전 정보 조회 (AI 서버 `GET /api/pregame`) |
+| `noti` | 없음 | — | — | 부를 쪽이 생기면 만든다 |
 
 **부를 쪽이 없는 포트는 만들지 않는다.** 규칙 4 를 라이브러리뿐 아니라 포트에도 적용한다.
-`AI_ADAPTER` · `NOTI_ADAPTER` env 자리는 이미 있으므로, 필요해지면 배선만 하면 된다.
+`NOTI_ADAPTER` env 자리는 이미 있으므로, 필요해지면 배선만 하면 된다.
+
+---
+
+## AI 조회 — `ai`
+
+경기 사전 정보를 만드는 것은 AI 서버다. 백엔드는 그것을 받아 `ai_contents` 에 캐시한다
+(S15P21A503-504). **AI 판단을 재현하지 않는다** — 팀명 정규화도 가드레일도 AI 안에서 끝난다.
+
+### 인터페이스
+
+```ts
+interface AiPort {
+  fetchPregameBrief(params: { awayTeam: string; homeTeam: string }): Promise<PregameBrief>;
+}
+
+interface PregameBrief {
+  away: PregameTeamBrief;  // AI 응답의 *_a
+  home: PregameTeamBrief;  // AI 응답의 *_b
+}
+```
+
+- **`a`/`b` 를 원정/홈으로 바꾸는 것이 어댑터의 일이다.** 보낼 때 `awayTeam → team_a` 로
+  맞추고 받을 때 되돌린다. 호출자가 a/b 가 누구였는지 다시 따지지 않는다.
+- **값은 AI 가 준 문자열 그대로다.** 순위·승률을 숫자로 파싱하지 않는다 — 화면에 그대로
+  나갈 값이라 BE 가 뜻을 재해석할 이유가 없다.
+- **응답을 zod 로 검증한다.** 사전 정보는 경기당 한 번만 저장되므로, 형식이 어긋난 채로
+  통과하면 그 상태가 그대로 굳는다.
+
+### 실패
+
+`AiError` 하나로 던진다. **`failure` 분류가 없다** — 부르는 곳이 수집 잡 하나뿐이고 연결
+실패든 404 든 5xx 든 대응이 같다(저장하지 않고 다음 실행에 재시도). 상태 코드는 `message`
+에 실어 로그로 구분한다. 실패를 HTTP 응답으로 바꿔야 하는 챗봇(S15P21A503-182)이 분류가
+필요해지는 자리다.
+
+### 어댑터 선택
+
+`AI_ADAPTER=http` 면 `AI_BASE_URL` 이 필수다(env 검증이 강제). `fallback` 은 AI 서버 없이
+백엔드가 뜨고 e2e 가 돌게 하는 고정 응답이며 **던지지 않는다** — `mock` 체인 어댑터들과 같은
+판단이다. 타임아웃은 `AI_PREGAME_TIMEOUT_MS`(기본 60초)로 챗봇용 `AI_TIMEOUT_MS`(3초)와
+따로 잡는다.
 
 ---
 
