@@ -1,0 +1,146 @@
+/**
+ * @file HttpAiAdapter
+ * @description AI 서버(FastAPI)에 실제 HTTP 로 붙는 AiPort 어댑터. snake_case 응답을 도메인 모양으로 정규화한다.
+ */
+
+import { z } from 'zod';
+import {
+  AiError,
+  type AiPort,
+  type FetchPregameBriefParams,
+  type PregameBrief,
+  type PregameTeamBrief,
+} from '../ai.port';
+
+/**
+ * AI 서버의 `TeamRankInfo`.
+ *
+ * `team` 을 뺀 나머지는 pydantic 기본값이 `None` 이라 **응답에 `null` 로 실려 온다.**
+ * 키 자체가 빠지는 경우까지 받아 두고 `null` 로 눕힌다.
+ */
+const teamRankSchema = z.object({
+  team: z.string(),
+  rank: z.string().nullish(),
+  w: z.string().nullish(),
+  l: z.string().nullish(),
+  d: z.string().nullish(),
+  wpct: z.string().nullish(),
+  gb: z.string().nullish(),
+});
+
+/** `GET /api/pregame` 응답 (`ai/server/src/kbo_ai_server/models/pregame.py`) */
+const pregameResponseSchema = z.object({
+  team_a: teamRankSchema,
+  team_b: teamRankSchema,
+  news_summary_a: z.string(),
+  news_summary_b: z.string(),
+  recent_form_a: z.string(),
+  recent_form_b: z.string(),
+  head_to_head_a: z.string(),
+  head_to_head_b: z.string(),
+});
+
+type PregameResponse = z.infer<typeof pregameResponseSchema>;
+type TeamRank = z.infer<typeof teamRankSchema>;
+
+/** 오류 로그에 실을 응답 본문 길이. 전문을 실으면 LLM 출력이 통째로 로그에 들어간다. */
+const ERROR_BODY_CHARS = 200;
+
+/**
+ * AI 서버 HTTP 어댑터.
+ *
+ * **응답을 zod 로 검증한다.** 형식이 어긋난 채로 통과하면 `undefined` 가 섞인 JSON 이
+ * `ai_contents` 에 저장되고, 경기당 한 번만 만들어지므로 **그 상태가 그대로 굳는다.**
+ * 여기서 던져 저장을 막고 다음 실행에 다시 시도하게 한다.
+ */
+export class HttpAiAdapter implements AiPort {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly timeoutMs: number,
+  ) {}
+
+  async fetchPregameBrief(
+    params: FetchPregameBriefParams,
+  ): Promise<PregameBrief> {
+    const url = new URL('/api/pregame', this.baseUrl);
+    url.searchParams.set('team_a', params.awayTeam);
+    url.searchParams.set('team_b', params.homeTeam);
+
+    const response = await this.get(url);
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      throw new AiError(
+        `AI 사전 정보 조회 실패 — HTTP ${response.status} ${body.slice(0, ERROR_BODY_CHARS)}`,
+      );
+    }
+
+    const payload: unknown = await response.json().catch((error: unknown) => {
+      throw new AiError('AI 사전 정보 응답이 JSON 이 아니다', { cause: error });
+    });
+
+    const parsed = pregameResponseSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new AiError(
+        `AI 사전 정보 응답 형식 불일치 — ${z.prettifyError(parsed.error).slice(0, ERROR_BODY_CHARS)}`,
+      );
+    }
+
+    return toBrief(parsed.data);
+  }
+
+  /**
+   * 타임아웃을 건 GET.
+   *
+   * `AbortSignal.timeout` 이 발화하면 `fetch` 가 `TimeoutError` 로 거절하므로, 연결 실패와
+   * 같은 자리에서 잡힌다 — 둘의 대응이 같기 때문에 나누지 않는다 (`AiError` 주석 참고).
+   */
+  private async get(url: URL): Promise<Response> {
+    try {
+      return await fetch(url, { signal: AbortSignal.timeout(this.timeoutMs) });
+    } catch (error) {
+      throw new AiError(
+        `AI 서버에 닿지 못했다 — ${url.pathname} (timeout ${this.timeoutMs}ms) ${String(error)}`,
+        { cause: error },
+      );
+    }
+  }
+}
+
+/** AI 의 a/b 를 원정/홈으로 되돌린다. 보낼 때 `awayTeam → team_a` 로 맞춘 것의 역이다. */
+function toBrief(response: PregameResponse): PregameBrief {
+  return {
+    away: toTeamBrief(
+      response.team_a,
+      response.news_summary_a,
+      response.recent_form_a,
+      response.head_to_head_a,
+    ),
+    home: toTeamBrief(
+      response.team_b,
+      response.news_summary_b,
+      response.recent_form_b,
+      response.head_to_head_b,
+    ),
+  };
+}
+
+function toTeamBrief(
+  rank: TeamRank,
+  newsSummary: string,
+  recentForm: string,
+  headToHead: string,
+): PregameTeamBrief {
+  return {
+    team: rank.team,
+    rank: rank.rank ?? null,
+    wins: rank.w ?? null,
+    losses: rank.l ?? null,
+    draws: rank.d ?? null,
+    winRate: rank.wpct ?? null,
+    gamesBehind: rank.gb ?? null,
+    newsSummary,
+    recentForm,
+    headToHead,
+  };
+}

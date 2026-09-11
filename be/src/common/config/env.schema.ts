@@ -281,6 +281,13 @@ export const envSchema = z
     AI_ADAPTER: z.enum(['http', 'fallback']),
     AI_BASE_URL: z.string().url().optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().default(3000),
+    // 사전 정보 조회(GET /api/pregame) 전용 타임아웃 (S15P21A503-504).
+    //
+    // AI_TIMEOUT_MS 와 나눠 둔 이유는 두 호출의 성격이 다르기 때문이다. 사전 정보 한 번은
+    // 순위표 조회 30초 + 최근 5경기 20초 ×2 + 뉴스 2회 + LLM 추출 2회라 3초로는 끝나지
+    // 않는다. 그렇다고 AI_TIMEOUT_MS 를 60초로 올리면 챗봇(S15P21A503-182)이 60초짜리
+    // 사용자 요청이 된다. 한쪽은 백그라운드 잡, 한쪽은 화면이 기다리는 요청이다.
+    AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(60000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
@@ -315,6 +322,11 @@ export const envSchema = z
   // RPC 모드일 때 릴레이어 배치 서명용 개인키 필수 검증
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RELAYER_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RELAYER_PRIVATE_KEY가 필수',
+  })
+  // HTTP 모드일 때 AI 서버 주소 필수 검증 (S15P21A503-504).
+  // 없으면 부팅은 되고 첫 수집에서야 터진다 — 그때는 정오라 사람이 안 보고 있다.
+  .refine((e) => e.AI_ADAPTER !== 'http' || !!e.AI_BASE_URL, {
+    message: 'AI_ADAPTER=http이면 AI_BASE_URL이 필수',
   })
   // 관리자 계정과 릴레이어 계정 분리 검증 (논스 경합 방지 및 권한 분리)
   .refine(
