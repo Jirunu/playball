@@ -36,6 +36,7 @@ import { AI_PORT, type AiPort } from './ai.port';
           baseUrl,
           config.get('AI_PREGAME_TIMEOUT_MS', { infer: true }),
           config.get('AI_TIMEOUT_MS', { infer: true }),
+          config.get('AI_SCHEDULE_TIMEOUT_MS', { infer: true }),
         );
       },
       inject: [ConfigService],

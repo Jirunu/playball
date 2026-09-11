@@ -321,6 +321,14 @@ export const envSchema = z
     // 않는다. 그렇다고 AI_TIMEOUT_MS 를 60초로 올리면 챗봇(S15P21A503-182)이 60초짜리
     // 사용자 요청이 된다. 한쪽은 백그라운드 잡, 한쪽은 화면이 기다리는 요청이다.
     AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(60000),
+    // 경기 일정 조회(GET /api/schedule) 전용 타임아웃 (S15P21A503-490).
+    //
+    // 위 둘 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(3초)로는 못 끝난다 — AI 가
+    // kbo-scraper 를 부를 때 자기 쪽 httpx 타임아웃이 30초라, 스크래퍼가 느린 날은
+    // 3초에서 잘리고 그날 일정이 통째로 빈다. 그렇다고 AI_PREGAME_TIMEOUT_MS(60초, LLM
+    // 추출용)를 쓰면 이름이 거짓말이 되고 한쪽을 조정할 때 다른 쪽이 딸려 움직인다.
+    // 35초 = 저쪽 30초 + 왕복 여유.
+    AI_SCHEDULE_TIMEOUT_MS: z.coerce.number().int().default(35000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
