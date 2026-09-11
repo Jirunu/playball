@@ -41,6 +41,10 @@
 | 1.0 충전 | `POST /point-transactions/charges` |
 | 1.2 목록 | `GET /betting-events` |
 | 1.3 상세 | `GET /betting-events/{id}` |
+| 1.3 사전 정보 ‡ | `GET /betting-events/{id}/pregame-brief` |
+| 1.3 질의응답 ‡ | `POST /betting-events/{id}/ai-questions` |
+| 1.3 실시간 중계 ‡ | `GET /betting-events/{id}/relay` |
+| 1.3 정산 후 요약 ‡ | `GET /betting-events/{id}/result-summary` |
 | 1.4 베팅 | `POST /bets/intents` · `POST /bets` |
 | 1.5 확정 | `POST /admin/betting-events/{id}/settlement` |
 | 1.5 취소 | `POST /admin/betting-events/{id}/cancellation` |
@@ -107,6 +111,18 @@
 > 근거: [`raffle-events.controller.ts`](../be/src/modules/raffle-events/raffle-events.controller.ts) (`@Get(':id/result')`) ·
 > [`withdrawals.controller.ts`](../be/src/modules/point-transactions/withdrawals.controller.ts)
 > (`@Post('intents')` · `@Post()`) · S15P21A503-426.
+
+> ‡ AI 경기 정보 4종은 **아직 구현 전이라 Swagger 에 없다.** 응답 DTO 계약은
+> [`docs/ai_api_contract.md`](./ai_api_contract.md) 가 가진다 — 프론트가 목 어댑터로 화면을
+> 먼저 만들 수 있게 계약만 고정해 둔 문서다(S15P21A503-515). **구현되면 Swagger 가 정본이
+> 되고 그 문서는 결정 근거만 남긴다.** 구현 티켓은 `-182`(사전 정보·질의응답) ·
+> `-496`(중계) · `-492`(정산 후 요약)다.
+>
+> **넷 다 로그인을 요구한다** — 경기 상세 화면 자체는 공개인데 AI 영역만 막는 선택이다.
+> 그래서 정산 후 요약도 공개인 `GET /betting-events/{id}` 의 필드가 아니라 **별도 경로**로
+> 냈다. 근거는 계약 문서 §2 에 있다. 같은 티켓이 상세 응답에는 연결된 경기 정보(`game`)
+> 한 칸만 더하고, 그 칸은 공개다 — 비로그인 방문자도 그 값을 받아야 화면이 로그인 유도를
+> 그릴 수 있다.
 
 **이 표는 이름 설계이지 구현 현황이 아니다.** 지금 열려 있는 엔드포인트 목록은
 [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 에 있고, 응답 스키마는 서버를 띄운 뒤
