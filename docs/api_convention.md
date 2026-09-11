@@ -44,7 +44,7 @@
 | 1.3 사전 정보 ‡ | `GET /betting-events/{id}/pregame-brief` |
 | 1.3 질의응답 ‡ | `POST /betting-events/{id}/ai-questions` |
 | 1.3 실시간 중계 ‡ | `GET /betting-events/{id}/relay` |
-| 1.3 정산 후 요약 ‡ | `GET /betting-events/{id}/result-summary` |
+| 1.3 경기 요약 ‡ | `GET /betting-events/{id}/result-summary` |
 | 1.4 베팅 | `POST /bets/intents` · `POST /bets` |
 | 1.5 확정 | `POST /admin/betting-events/{id}/settlement` |
 | 1.5 취소 | `POST /admin/betting-events/{id}/cancellation` |

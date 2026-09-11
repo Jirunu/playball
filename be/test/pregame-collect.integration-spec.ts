@@ -68,6 +68,13 @@ class CountingAi implements AiPort {
       new Error('수집 잡이 askQuestion 을 부를 이유가 없다'),
     );
   }
+
+  /** 복기 생성도 별도 잡이다 (S15P21A503-494). */
+  createRecap(): Promise<never> {
+    return Promise.reject(
+      new Error('수집 잡이 createRecap 을 부를 이유가 없다'),
+    );
+  }
 }
 
 function teamBrief(team: string) {

@@ -11,14 +11,28 @@ import { EventCreationScheduler } from './event-creation.scheduler';
 import { EventCreationWorker } from './event-creation.worker';
 import { PregameCollectScheduler } from './pregame-collect.scheduler';
 import { PregameCollectWorker } from './pregame-collect.worker';
+import { ResultSummaryCollectScheduler } from './result-summary-collect.scheduler';
+import { ResultSummaryCollectWorker } from './result-summary-collect.worker';
 import { ScheduleCollectScheduler } from './schedule-collect.scheduler';
 import { ScheduleCollectWorker } from './schedule-collect.worker';
 
 /**
- * 경기 일정 수집(S15P21A503-490) · 사전 정보 수집(-504) · 베팅 이벤트 생성(-491).
+ * 경기 일정 수집(S15P21A503-490) · 사전 정보 수집(-504) · 베팅 이벤트 생성(-491) ·
+ * 경기 결과 요약 수집(-494).
  *
  * **컨트롤러가 없다.** 이 모듈이 여는 HTTP 경로는 없고 백그라운드 잡뿐이다. 취소 경기
  * 조회 API(-495)가 같은 자리에 들어온다.
+ *
+ * ## 하루의 흐름
+ *
+ * ```
+ * 06:00  일정 수집(-490)        오늘 경기를 kbo_games 에 넣는다
+ * 12:00  사전 정보 수집(-504)   오늘 경기의 PRE_INFO 를 채운다        → gameId 로 매달린다
+ * 5분마다 이벤트 생성(-491)      시작 6시간 전이 지난 경기에 이벤트    → kbo_games.bettingEventId
+ * 00:00  결과 요약 수집(-494)   어제 끝난 경기의 RESULT_SUMMARY       → eventId 로 매달린다
+ * ```
+ *
+ * 마지막 잡만 **어제**를 본다. 그래서 그 잡에만 시각 게이트가 없다.
  *
  * ## 앞의 둘은 서로를 부르지 않는데 생성 잡만 부른다
  *
@@ -43,6 +57,8 @@ import { ScheduleCollectWorker } from './schedule-collect.worker';
     PregameCollectScheduler,
     EventCreationWorker,
     EventCreationScheduler,
+    ResultSummaryCollectWorker,
+    ResultSummaryCollectScheduler,
   ],
 })
 export class KboGamesModule {}

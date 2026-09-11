@@ -329,6 +329,17 @@ export const envSchema = z
     // 추출용)를 쓰면 이름이 거짓말이 되고 한쪽을 조정할 때 다른 쪽이 딸려 움직인다.
     // 35초 = 저쪽 30초 + 왕복 여유.
     AI_SCHEDULE_TIMEOUT_MS: z.coerce.number().int().default(35000),
+    // 경기 복기 생성(POST /api/recap) 전용 타임아웃 (S15P21A503-494).
+    //
+    // 앞의 셋 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(15초)·AI_SCHEDULE_TIMEOUT_MS(35초)로는
+    // 못 끝나고, 남는 AI_PREGAME_TIMEOUT_MS(60초)는 **AI 자신의 상한과 같은 값이다** —
+    // routers/recap.py 가 httpx 30초짜리 호출을 둘 연달아 한다(박스스코어 → 복기 생성).
+    // 60초를 걸면 AI 가 502 를 돌려주기 직전에 BE 가 먼저 끊어, 로그에 남는 실패 원인이
+    // 타임아웃으로 뭉개진다.
+    //
+    // ⚠️ 이 잡은 **재시도하지 않는다.** 실패한 경기는 요약 없이 그대로 남고 로그가 유일한
+    // 흔적이라, 실패 원인이 구분되는 데 값을 치를 이유가 있다. 70초 = 저쪽 60초 + 왕복 여유.
+    AI_RECAP_TIMEOUT_MS: z.coerce.number().int().default(70000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {

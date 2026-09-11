@@ -16,10 +16,14 @@ import { z } from 'zod';
 export const PRE_INFO_TYPE = 'PRE_INFO';
 
 /**
- * `ai_contents.type` — 정산 후 경기 복기. **`eventId` 로 매달린다** (S15P21A503-486 · -494).
+ * `ai_contents.type` — **경기 종료 후** 복기. **`eventId` 로 매달린다** (S15P21A503-486 · -494).
  *
  * 사전 정보와 **키가 다르다.** 사전 정보는 경기마다 하나라 `gameId` 지만, 복기는 이벤트마다
  * 하나다 — `gameId` 는 NULL 이고 파생 키는 `eventKey = eventId` · `gameKey = 0` 이다.
+ *
+ * ⚠️ **정산과 무관하다** (2026-09-11 트리거 변경). 원래는 관리자가 결과를 확정할 때 만들었지만
+ * 지금은 **경기 다음 날 자정 일괄**이라, `betting_events.status` 가 `SETTLED` 가 아닌
+ * 이벤트에도 이 줄이 있다.
  */
 export const RESULT_SUMMARY_TYPE = 'RESULT_SUMMARY';
 

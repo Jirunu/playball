@@ -381,8 +381,8 @@ describe('이벤트 상세 조회 (e2e)', () => {
       await request(app.getHttpServer()).get(summaryPath(id)).expect(401);
     });
 
-    // 완료 기준: "정산 전에 요약을 조회하면 404 가 난다"
-    // 생성은 워커(-494)의 몫이라 저장된 줄이 없다 — 지금은 이것이 기본 경로다.
+    // S15P21A503-492 완료 기준: "정산 전에 요약을 조회하면 404 가 난다"
+    // 생성은 수집 워커(-494)가 **경기 다음 날 자정에** 한다 — 그 전까지가 이 경로다.
     it('로그인해도 요약이 없으면 404 RESULT_SUMMARY_NOT_READY 다', async () => {
       const id = await seedEvent();
       await linkGame(id);
@@ -397,8 +397,8 @@ describe('이벤트 상세 조회 (e2e)', () => {
       );
     });
 
-    // 🔴 이벤트 자체가 없는 것과 갈라 둔다. 한 코드로 묶으면 정산 전 경기를 열 때마다
-    // 사용자가 목록으로 튕긴다.
+    // 🔴 이벤트 자체가 없는 것과 갈라 둔다. 한 코드로 묶으면 요약이 아직 없는 경기를
+    // 열 때마다 사용자가 목록으로 튕긴다.
     it('없는 이벤트는 NOT_FOUND 로 갈린다', async () => {
       const response = await request(app.getHttpServer())
         .get(summaryPath(9_999_999n))
