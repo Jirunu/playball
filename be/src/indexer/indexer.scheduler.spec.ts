@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../common/config/env.schema';
+import { IndexerStatusStore } from '../common/observability/indexer-status.store';
 import { IndexerScheduler } from './indexer.scheduler';
 import type { IndexerService } from './indexer.service';
 
@@ -15,7 +16,15 @@ describe('IndexerScheduler', () => {
       get: (key: string) => (key === 'NODE_ENV' ? nodeEnv : POLL_MS),
     } as unknown as ConfigService<Env, true>;
 
-    return { scheduler: new IndexerScheduler(indexer, config), tick };
+    // 진짜 보관소를 쓴다 — 필드 셋뿐이라 목으로 바꿔 얻을 것이 없고, 오히려 스케줄러가
+    // 실제로 어느 메서드를 부르는지 값으로 확인할 수 있다.
+    const status = new IndexerStatusStore();
+
+    return {
+      scheduler: new IndexerScheduler(indexer, config, status),
+      tick,
+      status,
+    };
   }
 
   beforeEach(() => jest.useFakeTimers());
@@ -90,6 +99,44 @@ describe('IndexerScheduler', () => {
     finish();
     await closing;
     expect(done).toBe(true);
+  });
+
+  /**
+   * 🔴 **예외를 삼키는 것이 이 티켓의 출발점이다** (S15P21A503-457).
+   *
+   * 위 *"폴러가 죽지 않는다"* 가 옳은 동작인데, 그 대가로 **실패가 로그에만 남고 아무도
+   * 보지 않았다**(감사 IDX-04). 446 의 커서 정지가 실제로 터졌어도 밖에서는 몰랐을 것이다.
+   * 이제 세어서 헬스체크로 내보낸다.
+   */
+  it('🔴 틱이 실패하면 연속 실패로 센다 (S15P21A503-457)', async () => {
+    const { scheduler, tick, status } = build();
+    tick
+      .mockRejectedValueOnce(new Error('RPC 끊김'))
+      .mockRejectedValueOnce(new Error('RPC 끊김'));
+    jest
+      .spyOn(scheduler['logger'], 'error')
+      .mockImplementation(() => undefined);
+
+    scheduler.onModuleInit();
+
+    jest.advanceTimersByTime(POLL_MS);
+    await Promise.resolve();
+    jest.advanceTimersByTime(POLL_MS);
+    await Promise.resolve();
+
+    expect(status.snapshot().consecutiveFailures).toBe(2);
+    await scheduler.onModuleDestroy();
+  });
+
+  it('틱이 성공하면 스케줄러가 실패로 세지 않는다', async () => {
+    const { scheduler, status } = build();
+
+    scheduler.onModuleInit();
+    jest.advanceTimersByTime(POLL_MS * 2);
+    await Promise.resolve();
+
+    expect(status.snapshot().consecutiveFailures).toBe(0);
+    await scheduler.onModuleDestroy();
   });
 
   it('NODE_ENV=test 이면 아예 시작하지 않는다', () => {

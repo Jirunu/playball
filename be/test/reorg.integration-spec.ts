@@ -4,6 +4,7 @@ import {
   FINALITY_PORT,
   type Finality,
   type FinalityPort,
+  type FinalizedHead,
 } from '../src/clients/chain/finality.port';
 import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
@@ -76,6 +77,11 @@ class FakeFinality implements FinalityPort {
    */
   getReorgWatchFloor(): Promise<bigint | null> {
     return Promise.resolve(0n);
+  }
+
+  /** 이 스펙은 부르지 않는다 — safeHead 는 인덱서의 몫이다 (S15P21A503-509). */
+  getFinalizedHead(): Promise<FinalizedHead> {
+    return Promise.resolve({ kind: 'UNSUPPORTED' });
   }
 }
 

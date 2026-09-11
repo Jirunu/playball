@@ -153,13 +153,9 @@ export async function signUp(request: SignUpRequest): Promise<AuthUser> {
 }
 
 export async function logIn(request: LogInRequest): Promise<LogInResult> {
-  // 여기의 401 은 "비밀번호가 틀렸다" 이지 세션 만료가 아니다. 세션 만료로 알리면 이미
-  // 로그인해 둔 사용자가 로그인 실패 한 번에 로그아웃된다 (S15P21A503-505).
-  const response = await apiRequest<unknown>(`${AUTH}/log-in`, {
-    method: 'POST',
-    body: request,
-    skipUnauthorizedSignal: true,
-  })
+  // 여기의 401 은 INVALID_CREDENTIALS 로 오고, AuthProvider 가 그 코드를 보고 세션을
+  // 건드리지 않는다 (S15P21A503-517). 호출부에서 따로 막을 것이 없다.
+  const response = await apiRequest<unknown>(`${AUTH}/log-in`, { method: 'POST', body: request })
   return parseLogInResult(response)
 }
 

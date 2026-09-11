@@ -1,0 +1,207 @@
+import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
+import {
+  AI_PORT,
+  type AiPort,
+  type FetchPregameBriefParams,
+  type PregameBrief,
+} from '../src/clients/ai/ai.port';
+import { PrismaService } from '../src/common/prisma/prisma.service';
+import { PregameCollectWorker } from '../src/modules/kbo-games/pregame-collect.worker';
+
+/**
+ * 경기 사전 정보 수집 — 실 DB 통합 (S15P21A503-504).
+ *
+ * ## 유닛 스펙과 나누는 기준
+ *
+ * `src/modules/kbo-games/pregame-collect.worker.spec.ts` 는 목으로 **조회 조건과 호출
+ * 여부**를 본다. 여기서는 **DB 가 있어야만 확인되는 것**만 본다.
+ *
+ * | 완료 기준 | 어디서 |
+ * |---|---|
+ * | 경기당 한 번만 만들어진다 | **여기만** — 두 번 돌려 실제 행 수를 센다 |
+ * | 이미 채워진 경기는 건너뛴다 | 여기(AI 재호출 없음) + 유닛(조회 조건) |
+ * | 파생 칸 `gameKey` 가 채워진다 | **여기만** — 기본값 0 이 들어갔는지는 행을 봐야 안다 |
+ *
+ * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
+ *
+ * ```powershell
+ * $env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
+ * pnpm --filter be exec prisma migrate deploy
+ * ```
+ */
+
+/** KST 12:00 정각. 워커의 시각 게이트를 통과한다. */
+const NOON_KST = new Date('2026-09-11T03:00:00.000Z');
+/** 그 시각의 KST 달력 날짜 */
+const TODAY_KST = new Date(Date.UTC(2026, 8, 11));
+/** 생성 시각(시작 6시간 전)이 아직 안 지난 경기 — KST 20:00 시작 */
+const STARTS_AT = new Date('2026-09-11T11:00:00.000Z');
+
+/** 이 파일이 만들고 이 파일이 지우는 전용 팀명. 시드·다른 스펙과 겹치지 않게 둔다. */
+const AWAY_TEAM = 'e2e-pregame-away';
+const HOME_TEAM = 'e2e-pregame-home';
+
+/** 호출 횟수를 세는 포트 더블. 두 번째 실행이 AI 를 부르지 않는 것이 완료 기준이다. */
+class CountingAi implements AiPort {
+  calls = 0;
+
+  fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief> {
+    this.calls += 1;
+
+    return Promise.resolve({
+      away: teamBrief(params.awayTeam),
+      home: teamBrief(params.homeTeam),
+    });
+  }
+
+  /** 사전 정보 잡은 일정을 부르지 않는다 (S15P21A503-490). 불리면 그 자체가 버그다. */
+  fetchSchedule(): Promise<never> {
+    return Promise.reject(
+      new Error('사전 정보 잡이 fetchSchedule 을 부를 이유가 없다'),
+    );
+  }
+
+  /** 수집 잡은 챗봇을 부르지 않는다. 불리면 그 자체가 버그라 던진다. */
+  askQuestion(): Promise<never> {
+    return Promise.reject(
+      new Error('수집 잡이 askQuestion 을 부를 이유가 없다'),
+    );
+  }
+}
+
+function teamBrief(team: string) {
+  return {
+    team,
+    rank: '3',
+    wins: '70',
+    losses: '50',
+    draws: '2',
+    winRate: '0.583',
+    gamesBehind: '4.5',
+    newsSummary: `${team} 선발 발표`,
+    recentForm: '최근 5경기 3승 2패',
+    headToHead: '4승 0무 2패',
+  };
+}
+
+describe('경기 사전 정보 수집 (통합)', () => {
+  let worker: PregameCollectWorker;
+  let prisma: PrismaService;
+  let ai: CountingAi;
+  let gameId: bigint;
+
+  beforeEach(async () => {
+    ai = new CountingAi();
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [testConfigModule()],
+      providers: [
+        PregameCollectWorker,
+        PrismaService,
+        { provide: AI_PORT, useValue: ai },
+      ],
+    }).compile();
+
+    worker = moduleRef.get(PregameCollectWorker);
+    prisma = moduleRef.get(PrismaService);
+
+    await cleanup();
+
+    const game = await prisma.kboGame.create({
+      data: {
+        gameDate: TODAY_KST,
+        startsAt: STARTS_AT,
+        awayTeam: AWAY_TEAM,
+        homeTeam: HOME_TEAM,
+        status: 'SCHEDULED',
+      },
+    });
+    gameId = game.id;
+  });
+
+  afterEach(async () => {
+    await cleanup();
+    await prisma.$disconnect();
+  });
+
+  /**
+   * ⚠️ `ai_contents` 를 먼저 지운다. `ai_contents.gameId` 가 `onDelete: Restrict` 라
+   * 경기 줄을 먼저 지우면 FK 위반이 난다 (S15P21A503-486).
+   */
+  async function cleanup(): Promise<void> {
+    await prisma.aiContent.deleteMany({
+      where: { game: { awayTeam: AWAY_TEAM } },
+    });
+    await prisma.kboGame.deleteMany({ where: { awayTeam: AWAY_TEAM } });
+  }
+
+  it('사전 정보를 PRE_INFO 한 줄로 저장한다', async () => {
+    const result = await worker.runOnce(NOON_KST);
+
+    expect(result).toEqual({ collected: 1, failed: 0 });
+
+    const rows = await prisma.aiContent.findMany({ where: { gameId } });
+    expect(rows).toHaveLength(1);
+
+    const row = rows[0];
+    expect(row?.type).toBe('PRE_INFO');
+    // 파생 칸이 기본값 0 으로 들어가면 UNIQUE 가 무의미해진다 (S15P21A503-486).
+    expect(row?.gameKey).toBe(gameId);
+    // 한 줄에 두 키를 다 채우면 DB 가 막지 못한다.
+    expect(row?.eventId).toBeNull();
+    expect(row?.eventKey).toBe(0n);
+  });
+
+  it('저장한 내용이 그대로 다시 읽힌다', async () => {
+    await worker.runOnce(NOON_KST);
+
+    const row = await prisma.aiContent.findFirstOrThrow({ where: { gameId } });
+    const brief = JSON.parse(row.content) as PregameBrief;
+
+    // 원정·홈이 뒤바뀌지 않는다. 뒤집히면 경기당 한 번 규칙 때문에 그대로 굳는다.
+    expect(brief.away.team).toBe(AWAY_TEAM);
+    expect(brief.home.team).toBe(HOME_TEAM);
+    expect(brief.away.newsSummary).toBe(`${AWAY_TEAM} 선발 발표`);
+  });
+
+  it('완료 기준 — 두 번 돌려도 경기당 한 줄이고 AI 를 다시 부르지 않는다', async () => {
+    await worker.runOnce(NOON_KST);
+    const second = await worker.runOnce(NOON_KST);
+
+    expect(second).toEqual({ collected: 0, failed: 0 });
+    expect(ai.calls).toBe(1);
+    await expect(prisma.aiContent.count({ where: { gameId } })).resolves.toBe(
+      1,
+    );
+  });
+
+  it('취소된 경기는 건너뛴다', async () => {
+    await prisma.kboGame.update({
+      where: { id: gameId },
+      data: { status: 'CANCELLED' },
+    });
+
+    const result = await worker.runOnce(NOON_KST);
+
+    expect(result).toEqual({ collected: 0, failed: 0 });
+    expect(ai.calls).toBe(0);
+  });
+
+  /**
+   * 생성 시각(시작 6시간 전)이 이미 지난 경기 — 주말 낮경기가 이 모양이다.
+   * 이벤트 생성 워커(S15P21A503-491)가 그 자리에서 채우므로 여기서 건드리지 않는다.
+   */
+  it('생성 시각이 이미 지난 경기는 건너뛴다', async () => {
+    await prisma.kboGame.update({
+      where: { id: gameId },
+      // KST 17:00 시작 → 생성은 11:00 로 정오보다 이르다.
+      data: { startsAt: new Date('2026-09-11T08:00:00.000Z') },
+    });
+
+    const result = await worker.runOnce(NOON_KST);
+
+    expect(result).toEqual({ collected: 0, failed: 0 });
+    expect(ai.calls).toBe(0);
+  });
+});

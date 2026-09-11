@@ -1,0 +1,108 @@
+/**
+ * @file FallbackAiAdapter
+ * @description AI 서버 없이도 백엔드가 뜨고 e2e 가 돌게 하는 AiPort 어댑터. 고정된 안전 응답을 돌려준다.
+ */
+
+import type {
+  AiAnswer,
+  AiPort,
+  DailySchedule,
+  FetchPregameBriefParams,
+  FetchScheduleParams,
+  PregameBrief,
+  PregameTeamBrief,
+} from '../ai.port';
+
+/**
+ * 뉴스 요약이 없을 때의 문구.
+ *
+ * AI 서버가 뉴스를 못 찾았을 때 주는 문구와 **같은 값**이다
+ * (`ai/server/src/kbo_ai_server/services/news_extraction_service.py` 의
+ * `extract_team_info`). 화면에 이미 나올 수 있는 문구라 여기서 새 문구를 만들지 않는다.
+ *
+ * 전적 두 칸에는 이런 상수가 없다 — S15P21A503-518 이후 AI 가 `null` 을 주므로 여기서도
+ * `null` 이다.
+ */
+const NO_NEWS = '관련 뉴스 없음';
+
+/**
+ * 근거가 부족할 때 AI 가 주는 보류 문구.
+ *
+ * `ai/server/src/kbo_ai_server/services/qna_service.py` 의 `_INSUFFICIENT_RESPONSE` 와
+ * **같은 값**이다. 여기서 새 문구를 만들지 않는다 — 화면에 이미 나올 수 있는 문장이다.
+ */
+const INSUFFICIENT_ANSWER =
+  '죄송하지만 현재 제공되는 데이터로는 확인이 어렵습니다.';
+
+/**
+ * 고정 응답 AI 어댑터.
+ *
+ * **던지지 않는다.** `mock` 체인 어댑터들과 같은 판단이다 — `mock-finality.adapter.ts` 의
+ * *"기본이 `FINAL` 인 것이 mock 에서 옳다. 기본을 `PENDING` 으로 두면 로컬 개발에서 충전이
+ * 영원히 확정되지 않는다"* 와 같은 자리다. 여기서 던지면 `AI_ADAPTER=fallback` 인 로컬에서
+ * `ai_contents` 에 아무것도 생기지 않아, 그것을 읽는 S15P21A503-182 를 붙여 볼 수 없다.
+ *
+ * 예측·추천 표현이 섞일 여지도 없다 — 전부 고정값이다 (CLAUDE.md §7 의 AI 불변식).
+ */
+export class FallbackAiAdapter implements AiPort {
+  fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief> {
+    return Promise.resolve({
+      away: emptyTeamBrief(params.awayTeam),
+      home: emptyTeamBrief(params.homeTeam),
+    });
+  }
+
+  /**
+   * 빈 일정을 돌려준다 (S15P21A503-490).
+   *
+   * **사전 정보와 판단이 갈리는 자리다.** 위쪽은 팀명이 인자로 들어오니 "그 경기의 값 없음"
+   * 을 흉내낼 수 있지만, 일정은 **경기 목록 자체가 응답**이라 흉내내려면 없는 팀·없는 경기를
+   * 지어내야 한다. 그러면 로컬에서 본 `kbo_games` 가 실제와 다르고, 시드 스크립트가 할 일을
+   * 어댑터가 하게 된다.
+   *
+   * `games: []` 는 **휴식일과 같은 모양**이라 워커가 이미 정상 경로로 다루는 값이다
+   * (`AI_ADAPTER=fallback` 인 로컬은 "매일이 휴식일" 인 셈이다). 실제 경기로 뒤를
+   * 붙여 보려면 `AI_ADAPTER=http` 로 두고 `ai` 컨테이너를 띄운다.
+   */
+  fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
+    return Promise.resolve({ date: params.date, games: [] });
+  }
+
+  /**
+   * 질문을 보지 않고 보류 문구를 돌려준다.
+   *
+   * **`isGuardrailTriggered` 는 `false` 다.** 가드레일에 걸린 것이 아니라 **AI 서버가 없어서**
+   * 답하지 못한 것이라, `true` 로 주면 화면이 "답하지 않기로 했다"로 잘못 읽는다
+   * (`AiAnswer.isGuardrailTriggered` 주석).
+   */
+  // 질문을 보지 않으므로 인자를 받지 않는다. `AiPort` 를 통해 부르는 쪽은 계약대로
+  // 인자를 넘기면 되고, 여기서 받아만 두면 미사용 인자로 린트에 걸린다.
+  askQuestion(): Promise<AiAnswer> {
+    return Promise.resolve({
+      answer: INSUFFICIENT_ANSWER,
+      isGuardrailTriggered: false,
+    });
+  }
+}
+
+/**
+ * 받은 팀명만 그대로 싣고 나머지는 비운다.
+ *
+ * **실제 AI 응답의 "값 없음" 모양을 그대로 흉내낸다.** 여기서 문자열을 주면
+ * `AI_ADAPTER=fallback` 인 로컬에서는 `null` 분기가 한 번도 안 밟혀, 그 분기를 붙이는
+ * S15P21A503-492 를 로컬에서 확인할 수 없다.
+ */
+function emptyTeamBrief(team: string): PregameTeamBrief {
+  return {
+    team,
+    rank: null,
+    wins: null,
+    losses: null,
+    draws: null,
+    winRate: null,
+    gamesBehind: null,
+    newsSummary: NO_NEWS,
+    recentForm: null,
+    headToHead: null,
+  };
+}

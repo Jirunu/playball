@@ -1,0 +1,204 @@
+/**
+ * @file ScheduleCollectWorker
+ * @description 오늘 경기 일정을 AI 서버에서 받아 kbo_games 에 넣는 처리기.
+ */
+
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { KBO_GAME_STATUSES, type KboGameStatus } from '@app/shared';
+import {
+  AI_PORT,
+  type AiPort,
+  type ScheduleGame,
+} from '../../clients/ai/ai.port';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { SCHEDULE_COLLECT_HOUR_KST } from './kbo-games.constants';
+
+/** 한 번 실행한 결과. 스케줄러가 로그를 남길지 판단하는 데 쓴다. */
+export interface ScheduleCollectResult {
+  /** 새로 넣거나 갱신한 경기 수 */
+  saved: number;
+  /** 저장하지 않고 넘긴 경기 수 (모르는 상태 · 시각 없는 신규 경기) */
+  skipped: number;
+}
+
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/**
+ * 경기 일정 수집 처리기 (S15P21A503-490).
+ *
+ * ## 무엇이 이 잡의 어려운 부분인가
+ *
+ * 받아서 넣는 것 자체는 upsert 한 번이다. 까다로운 것은 **AI 가 준 값을 그대로 믿으면 안
+ * 되는 두 자리**다.
+ *
+ * 1. **`status`** — AI 의 변환표는 `예정`·`완료`·`취소` 3종뿐이고 모르는 값은 한글 원본을
+ *    그대로 통과시킨다(`_STATUS_KO_TO_EN.get(s, s)`). `kbo_games.status` 는 `VARCHAR(20)`
+ *    이라 DB 도 안 막는다. 한글이 들어가면 이벤트 생성 워커(-491)가 그 경기를 `SCHEDULED`
+ *    로도 `CANCELLED` 로도 못 보고 **조용히 지나친다.**
+ * 2. **`startsAt`** — 취소·시각 미정이면 `null` 인데 컬럼은 `NOT NULL` 이다.
+ *
+ * ## 상태 변환은 여기서 하지 않는다
+ *
+ * 한글→영문 변환표는 **AI 에 있다** (2026-09-11 결정). BE 에 표를 두면 두 곳이 어긋난다.
+ * 여기서 하는 것은 변환이 아니라 **검증**이다 — `KBO_GAME_STATUSES` 밖의 값은 저장하지
+ * 않고 로그를 남긴다. 로그가 새 상태값(서스펜디드 등)이 등장했다는 유일한 신호다.
+ */
+@Injectable()
+export class ScheduleCollectWorker {
+  private readonly logger = new Logger(ScheduleCollectWorker.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(AI_PORT) private readonly ai: AiPort,
+  ) {}
+
+  /**
+   * 한 번 실행한다.
+   *
+   * **예외를 삼키지 않는다.** 사전 정보 수집(-504)은 경기마다 AI 를 부르므로 한 건의 실패를
+   * 격리할 이유가 있었지만, 여기는 AI 호출이 하루 한 번뿐이라 그게 실패하면 할 일이 없다.
+   * 스케줄러의 `catch` 로 올려 보내 로그 한 줄로 끝낸다.
+   *
+   * @param now 판정 기준 시각. 테스트가 주입한다
+   */
+  async runOnce(now: Date = new Date()): Promise<ScheduleCollectResult> {
+    if (kstHour(now) < SCHEDULE_COLLECT_HOUR_KST) {
+      return { saved: 0, skipped: 0 };
+    }
+
+    const date = kstDateString(now);
+    // 휴식일은 games: [] 로 온다 — 실패가 아니다. 그대로 0건 결과가 된다.
+    const schedule = await this.ai.fetchSchedule({ date });
+    // `@db.Date` 비교·저장용 UTC 자정 값. 문자열로 두 번 만들지 않으려고 여기서 한 번 만든다.
+    const gameDate = new Date(`${date}T00:00:00.000Z`);
+
+    this.warnOnDuplicateKeys(schedule.games, date);
+
+    let saved = 0;
+    let skipped = 0;
+
+    for (const game of schedule.games) {
+      const outcome = await this.saveOne(game, gameDate);
+      if (outcome === 'saved') saved += 1;
+      else skipped += 1;
+    }
+
+    return { saved, skipped };
+  }
+
+  /**
+   * 한 경기를 저장한다.
+   *
+   * @returns `saved` 넣거나 갱신함 · `skipped` 저장하지 않음
+   */
+  private async saveOne(
+    game: ScheduleGame,
+    gameDate: Date,
+  ): Promise<'saved' | 'skipped'> {
+    const label = `${gameDate.toISOString().slice(0, 10)} ${game.awayTeam} vs ${game.homeTeam}`;
+
+    if (!isKboGameStatus(game.status)) {
+      // 저장하면 -491 이 이 경기를 영영 못 본다. 새 상태값이 생겼다는 신호이므로 로그가 남는다.
+      this.logger.warn(
+        `모르는 경기 상태 — ${label} status=${game.status} (저장하지 않는다)`,
+      );
+      return 'skipped';
+    }
+
+    // 유니크 키. create·update 어느 쪽으로 가든 같은 줄을 가리킨다 — 멱등성의 근거다.
+    const key = {
+      gameDate_awayTeam_homeTeam: {
+        gameDate,
+        awayTeam: game.awayTeam,
+        homeTeam: game.homeTeam,
+      },
+    };
+
+    if (game.startsAt === null) {
+      // startsAt 은 NOT NULL 이라 새 줄을 만들 수 없다. 대신 **이미 있는 줄이면 상태만
+      // 갱신한다** — 이벤트가 붙은 경기가 취소되는 것이 이 경로의 진짜 목적이고, 그 조합을
+      // 찾는 것이 -495 다. 여기서 갱신하지 않으면 DB 가 SCHEDULED 로 남아 조합이 안 생긴다.
+      const { count } = await this.prisma.kboGame.updateMany({
+        where: {
+          gameDate,
+          awayTeam: game.awayTeam,
+          homeTeam: game.homeTeam,
+        },
+        data: { status: game.status },
+      });
+
+      if (count === 0) {
+        // 아직 없는 경기다. 시작 시각이 없으면 -491 이 "6시간 전" 을 잴 수 없어 이벤트를
+        // 만들 수도 없으므로, 줄을 만들지 않는 것이 손해가 아니다.
+        this.logger.warn(
+          `시작 시각 없는 신규 경기 — ${label} status=${game.status} (저장하지 않는다)`,
+        );
+        return 'skipped';
+      }
+
+      return 'saved';
+    }
+
+    await this.prisma.kboGame.upsert({
+      where: key,
+      create: {
+        gameDate,
+        startsAt: game.startsAt,
+        awayTeam: game.awayTeam,
+        homeTeam: game.homeTeam,
+        status: game.status,
+      },
+      // 갱신하는 칸은 둘뿐이다. bettingEventId 는 인덱서 소유라 건드리지 않는다 —
+      // 우천으로 시각이 바뀌거나 경기가 끝나면 이 둘만 움직인다.
+      update: {
+        startsAt: game.startsAt,
+        status: game.status,
+      },
+    });
+
+    return 'saved';
+  }
+
+  /**
+   * 한 응답에 같은 (원정, 홈) 조합이 두 번 오면 경고한다.
+   *
+   * 유니크 키가 `(gameDate, awayTeam, homeTeam)` 이라 **더블헤더 2차전은 1차전을 덮어쓰고
+   * 조용히 사라진다.** KBO 가 더블헤더를 편성하지 않아 지금은 부딪히지 않지만, 규정이 바뀌면
+   * 눈에 띄지 않는 실패가 된다 — 줄 수가 맞지 않는다는 것을 아무도 세어 보지 않는다.
+   * -488 결과 문서가 이 경고를 여기에 두자고 남겨 둔 자리다.
+   */
+  private warnOnDuplicateKeys(games: ScheduleGame[], date: string): void {
+    const seen = new Set<string>();
+
+    for (const game of games) {
+      const key = `${game.awayTeam}|${game.homeTeam}`;
+      if (seen.has(key)) {
+        this.logger.warn(
+          `같은 팀 조합이 하루에 두 번 — ${date} ${game.awayTeam} vs ${game.homeTeam} ` +
+            '(더블헤더라면 유니크 키가 2차전을 덮어쓴다 — gameNo 가 필요하다)',
+        );
+      }
+      seen.add(key);
+    }
+  }
+}
+
+/** `@app/shared` 의 3종 안에 드는 값인가. AI 가 흘려보낸 한글을 여기서 거른다. */
+function isKboGameStatus(status: string): status is KboGameStatus {
+  return (KBO_GAME_STATUSES as readonly string[]).includes(status);
+}
+
+/** KST 기준 시(0-23) */
+function kstHour(now: Date): number {
+  return new Date(now.getTime() + KST_OFFSET_MS).getUTCHours();
+}
+
+/**
+ * KST 달력 날짜를 `YYYY-MM-DD` 로. AI 의 `date` 파라미터와 `@db.Date` 값이 이걸 공유한다.
+ *
+ * ⚠️ 위 `kstHour` 는 `pregame-collect.worker.ts` 에도 같은 모양으로 있다. 공용 모듈로 빼지
+ * 않은 것은 남의 티켓 파일을 건드리게 되기 때문이다 — 세 번째 잡이 생기면 그때 뺀다.
+ */
+function kstDateString(now: Date): string {
+  return new Date(now.getTime() + KST_OFFSET_MS).toISOString().slice(0, 10);
+}

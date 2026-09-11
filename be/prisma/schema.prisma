@@ -575,6 +575,15 @@ model PointTransaction {
   user User @relation(fields: [userId], references: [id])
 
   @@unique([chainId, txHash, logIndex])
+  // 🔴 **같은 논스로 두 줄이 생기면 인덱서가 영구히 멈춘다** (S15P21A503-446).
+  //
+  // 소각 로그 하나가 두 줄을 동시에 물어 **같은 온체인 좌표**를 쓰고, 그 순간 바로 위
+  // UNIQUE 를 위반해 틱 전체가 롤백된다. 걸리는 것은 논스 쪽이 아니라 **좌표 쪽**이다.
+  // 커서가 서면 인출만이 아니라 충전 확정·베팅 확정·정산·수령이 전부 멈춘다.
+  //
+  // **CHARGE 줄은 자동으로 빠진다** — `nonce` 가 nullable 이고 PostgreSQL 은 NULL 을 서로
+  // 다른 값으로 취급한다. 위 `paymentId` 주석이 같은 근거를 이미 설명한다.
+  @@unique([userId, nonce])
   @@index([userId, createdAt])
   @@map("point_transactions")
 }
@@ -829,7 +838,11 @@ model KboGame {
   // 팀 추가·개명 시 두 곳이 어긋난다.
   awayTeam String @db.VarChar(50)
   homeTeam String @db.VarChar(50)
-  // @app/shared 의 KBO_GAME_STATUSES. 스크래퍼의 한글 3종을 수집 잡이 변환해 넣는다.
+  // @app/shared 의 KBO_GAME_STATUSES. **한글→영문 변환은 AI 가 한다** (2026-09-11 확정,
+  // ai/.../routers/schedule.py 의 _STATUS_KO_TO_EN). 수집 잡(S15P21A503-490)이 하는 것은
+  // 변환이 아니라 검증이다 — AI 의 표는 3종뿐이고 모르는 값은 한글 원본을 그대로
+  // 통과시키는데, 이 칸은 VARCHAR(20) 이라 DB 가 막지 못한다. 목록 밖의 값은 저장하지
+  // 않고 로그만 남긴다.
   // **betting_events.status 와 다른 축이다** — 취소된 경기에 아직 OPEN 인 이벤트가 붙어
   // 있는 조합이 성립하고, 그것을 찾는 것이 S15P21A503-495 다.
   status   String @db.VarChar(20)

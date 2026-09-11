@@ -252,8 +252,29 @@ export type MyBetResponse = {
   mileageAmount: string | null
 }
 
+/**
+ * 적중 집계 (S15P21A503-511).
+ *
+ * 🔴 **필터·페이지와 무관한 전적 전체다.** `?status=QUEUED` 로 걸러도 이 값은 그대로다.
+ * 그래서 표에 보이는 줄 수와 `settledBets` 는 원래 다르다 — 취소된 경기와
+ * `QUEUED`·`REJECTED` 는 분모에서 빠진다.
+ */
+export type BetHitSummary = {
+  /**
+   * 0~1 사이 비율. 소수 4자리.
+   *
+   * 🔴 **분모가 0 이면 `0` 이 아니라 `null` 이다.** `0` 은 "다 틀렸다" 이고 `null` 은
+   * "아직 판정할 것이 없다" 다 — 가입 직후에 0% 를 보여주면 한 번도 못 맞힌 사람이 된다.
+   */
+  hitRate: number | null
+  /** 분모. 체결됐고 정산까지 끝난 내 베팅 수. */
+  settledBets: number
+  /** 분자. 그중 승리 선택지를 고른 수. */
+  hitBets: number
+}
+
 /** 내 베팅 목록 API의 페이지 응답. 항목은 파싱된 API 응답 타입이다. */
-export type MyBetsPageResponse = {
+export type MyBetsPageResponse = BetHitSummary & {
   items: MyBetResponse[]
   page: number
   size: number
@@ -341,7 +362,7 @@ export type MyBetsQuery = {
 }
 
 /** 모양을 `BettingEventPage`·`PointTransactionsPage` 와 맞춘다. 화면의 페이지 처리 코드가 같아진다. */
-export type MyBetsPage = {
+export type MyBetsPage = BetHitSummary & {
   items: MyBet[]
   page: number
   size: number

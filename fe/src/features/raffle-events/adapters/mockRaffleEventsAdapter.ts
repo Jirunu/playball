@@ -8,6 +8,7 @@ import {
   parseRaffleResult,
   validateRaffleEventId,
 } from '@/features/raffle-events/api/raffleEventsApi'
+import { RAFFLE_ENTRY_CONFLICT_CODES } from '@/features/raffle-events/model/types'
 import type {
   CreateRaffleEntryRequest,
   ListRafflesQuery,
@@ -347,11 +348,22 @@ function findRow(id: string): MockRow {
   return row
 }
 
-/** 백엔드 `assertOpen` 과 같은 순서·같은 문구. */
+/**
+ * 백엔드 `assertOpen` 과 같은 순서·같은 문구·같은 코드.
+ *
+ * 코드는 S15P21A503-514 가 `CONFLICT` 하나에서 갈랐다. 목업이 옛 코드를 내면 화면의 분기가
+ * 목업에서만 다른 갈래로 떨어져, 연동 전에는 맞는 것처럼 보인다.
+ */
 function assertOpen(row: MockRow): void {
-  if (row.stored === 'DRAWN') throw new ApiError('CONFLICT', 409, MESSAGES.ALREADY_DRAWN)
-  if (!hasPassed(row.opensAt)) throw new ApiError('CONFLICT', 409, MESSAGES.NOT_OPENED)
-  if (hasPassed(row.closesAt)) throw new ApiError('CONFLICT', 409, MESSAGES.CLOSED)
+  if (row.stored === 'DRAWN') {
+    throw new ApiError(RAFFLE_ENTRY_CONFLICT_CODES.ALREADY_DRAWN, 409, MESSAGES.ALREADY_DRAWN)
+  }
+  if (!hasPassed(row.opensAt)) {
+    throw new ApiError(RAFFLE_ENTRY_CONFLICT_CODES.NOT_OPENED, 409, MESSAGES.NOT_OPENED)
+  }
+  if (hasPassed(row.closesAt)) {
+    throw new ApiError(RAFFLE_ENTRY_CONFLICT_CODES.CLOSED, 409, MESSAGES.CLOSED)
+  }
 }
 
 function delay(): Promise<void> {
@@ -562,7 +574,11 @@ export class MockRaffleEventsAdapter implements RaffleEventsAdapter {
         previous.raffleEventId !== request.raffleEventId ||
         previous.quantity !== request.quantity
       ) {
-        throw new ApiError('CONFLICT', 409, MESSAGES.REQUEST_ID_REUSED)
+        throw new ApiError(
+          RAFFLE_ENTRY_CONFLICT_CODES.REQUEST_ID_REUSED,
+          409,
+          MESSAGES.REQUEST_ID_REUSED,
+        )
       }
       return previous
     }

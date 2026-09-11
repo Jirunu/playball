@@ -180,6 +180,32 @@ export function verifyWalletChallenge(
   if (rawExp.length === 0 || !Number.isInteger(exp)) return EXPIRED;
 
   const expiresAt = new Date(exp * 1000);
+
+  // 🔴 **Date 로 표현할 수 있는 값인지 먼저 본다** (S15P21A503-481, 감사 AUTH-01).
+  //
+  // `Number.isInteger` 만으로는 부족하다 — `Number.isInteger(1e20)` 은 **true** 이고,
+  // `new Date(1e20 * 1000)` 은 Date 범위(±8.64e15 ms) 밖이라 `getTime()` 이 `NaN` 이다.
+  //
+  // 그 `NaN` 이 두 단계를 연달아 뚫었다.
+  //   ① `NaN <= now` 는 **false** → 아래 만료 검사를 그냥 통과한다
+  //   ② `buildChallengeMessage` 의 `toISOString()` 이 `RangeError` 를 던진다
+  //
+  // 그리고 이 함수는 **비인증 엔드포인트**(`POST /auth/sign-up`)가 부른다 — 누구나
+  // 논스 문자열 하나로 서버 오류를 만들 수 있었다. **잘못된 입력은 400 이다.**
+  //
+  if (Number.isNaN(expiresAt.getTime())) return EXPIRED;
+
+  if (expiresAt.getTime() > now.getTime() + TTL_SECONDS * 1000) return EXPIRED;
+
+  // 🔴 **우리가 발급할 수 있는 것보다 먼 만료는 위조다** (S15P21A503-481).
+  //
+  // 발급은 언제나 `exp = 발급시각 + TTL` 이고 검증은 발급 이후에 일어나므로,
+  // 정상 논스는 **반드시 `exp ≤ now + TTL`** 이다. 그보다 먼 값은 우리가 만든 적이 없다.
+  //
+  // 위 `NaN` 가드만으로는 부족했다 — `exp = 8_640_000_000_000` 은 Date 상한에 **정확히
+  // 걸쳐 유효**한데, 문구 조립이 KST(+9h)를 더하는 순간 범위를 넘어 다시 `RangeError`
+  // 였다. 표현 가능성으로 끊으면 그런 경계를 계속 쫓아다녀야 한다. **의미로 끊는다.**
+
   if (expiresAt.getTime() <= now.getTime()) return EXPIRED;
 
   const claimed = walletAddress.toLowerCase();

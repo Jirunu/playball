@@ -104,6 +104,14 @@ export type WalletNonce = {
  * 아이디·닉네임 중복은 USER_ 접두사가 새로 배정됐고, 나머지 셋은 A트랙 기존 접두사다.
  */
 export const AUTH_ERROR_CODES = {
+  /**
+   * 로그인 실패 — 아이디·비밀번호 불일치 (S15P21A503-514).
+   *
+   * 🔴 **미인증(`UNAUTHORIZED`)과 뜻이 다르다.** 둘 다 401 이지만 이쪽은 *로그인 시도가
+   * 실패했다* 일 뿐 **기존 세션과 무관하다.** 세션 만료로 다루면 이미 로그인한 사용자가
+   * 비밀번호를 한 번 틀릴 때 로그아웃된다 (`AuthProvider` 가 이 코드로 거른다).
+   */
+  INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
   USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
   USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',

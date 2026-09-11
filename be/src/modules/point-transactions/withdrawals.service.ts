@@ -34,6 +34,7 @@ import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { Prisma } from '../../generated/prisma/client';
 import type { CreateWithdrawalIntentRequestDto } from './dto/create-withdrawal-intent.request.dto';
 import type { CreateWithdrawalIntentResponseDto } from './dto/create-withdrawal-intent.response.dto';
 import type { CreateWithdrawalRequestDto } from './dto/create-withdrawal.request.dto';
@@ -246,11 +247,16 @@ export class WithdrawalsService {
       );
     }
 
-    const withdrawal = await this.deductAndInsert(
-      BigInt(user.userId),
-      amount,
-      request,
-    );
+    let withdrawal: { id: bigint; status: string };
+    try {
+      withdrawal = await this.deductAndInsert(
+        BigInt(user.userId),
+        amount,
+        request,
+      );
+    } catch (cause) {
+      throw this.toInsertError(cause);
+    }
 
     let sent: SentTx;
     try {
@@ -550,6 +556,45 @@ export class WithdrawalsService {
             `txHash=${sent.txHash} ${String(error)}`,
         );
       });
+  }
+
+  /**
+   * 접수 INSERT 가 UNIQUE 에 걸렸을 때 409 로 옮긴다 (S15P21A503-446).
+   *
+   * 🔴 **이 자리가 인덱서를 지킨다.** 같은 논스로 두 줄이 생기면 소각 로그 하나가 두 줄을
+   * 동시에 물어 **같은 온체인 좌표**를 쓰고, 그 순간 `UNIQUE(chainId, txHash, logIndex)` 를
+   * 위반해 인덱서 틱 전체가 롤백된다 — 커서가 서면 인출만이 아니라 충전 확정·베팅 확정·
+   * 정산·수령이 전부 멈춘다. 온체인 `NonceAlreadyUsed` 는 **두 줄이 생긴 뒤**에야 걸리므로
+   * 그것으로는 늦다.
+   *
+   * **어느 제약인지 되물을 필요가 없다.** 인출 INSERT 가 걸릴 수 있는 UNIQUE 는
+   * `(userId, nonce)` 하나뿐이다 —
+   *
+   * | UNIQUE | 인출 접수 시점의 값 | 걸리나 |
+   * |---|---|---|
+   * | `paymentId` | NULL (충전 전용) | ✗ NULL 은 서로 다르다 |
+   * | `(chainId, txHash, logIndex)` | 전부 NULL ({@link deductAndInsert} 가 비워 둔다) | ✗ |
+   * | `(userId, nonce)` | 둘 다 채워진다 | **✓ 이것뿐** |
+   *
+   * ⚠️ **UNIQUE 가 늘면 이 단정이 틀려진다.** 그때는 `bets.service.ts` 의 `toInsertError`
+   * 처럼 DB 에 되물어 갈라야 한다. 위 표가 그 판단의 근거다.
+   *
+   * @param cause 접수 트랜잭션이 던진 오류
+   * @returns 옮겨 담은 예외. UNIQUE 위반이 아니면 원래 오류를 그대로 돌려준다
+   */
+  private toInsertError(cause: unknown): unknown {
+    if (
+      !(cause instanceof Prisma.PrismaClientKnownRequestError) ||
+      cause.code !== 'P2002'
+    ) {
+      return cause;
+    }
+
+    return new AppException(
+      ERROR_CODES.WITHDRAW_NONCE_DUPLICATED,
+      HttpStatus.CONFLICT,
+      '이미 사용된 서명입니다. 서명 재료를 다시 받아 주세요.',
+    );
   }
 
   /**

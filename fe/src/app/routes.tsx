@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router'
 import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
 import AuthRouteGuard from '@/app/components/AuthRouteGuard'
+import GuestRouteGuard from '@/app/components/GuestRouteGuard'
 import NotFound from '@/app/components/NotFound'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { LoginPage, MyProfilePage, SignupFlow } from '@/features/auth'
@@ -31,8 +32,23 @@ export default function AppRoutes() {
   return (
     <Routes>
       <Route path={ROUTE_PATHS.home} element={<LandingPage />} />
-      <Route path={ROUTE_PATHS.login} element={<LoginPage />} />
-      <Route path={ROUTE_PATHS.signup} element={<SignupFlow />} />
+      {/* 로그인·가입은 비로그인 전용이다. 로그인한 채로 들어오면 홈으로 보낸다 (S15P21A503-513). */}
+      <Route
+        path={ROUTE_PATHS.login}
+        element={
+          <GuestRouteGuard>
+            <LoginPage />
+          </GuestRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.signup}
+        element={
+          <GuestRouteGuard>
+            <SignupFlow />
+          </GuestRouteGuard>
+        }
+      />
       <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
       <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
       {/* 가드를 씌우지 않는다 — 이 슬라이스의 조건이 "비로그인도 200" 이다. */}

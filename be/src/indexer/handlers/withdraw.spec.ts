@@ -108,6 +108,21 @@ describe('handleWithdrawn (S15P21A503-199)', () => {
     jest.restoreAllMocks();
   });
 
+  /**
+   * 🔴 **왜 아직 `updateMany` 인가** (S15P21A503-446).
+   *
+   * 예전에는 이 조회가 **여러 줄을 물 수 있었다.** `point_transactions` 에
+   * `(userId, nonce)` UNIQUE 가 없어 같은 논스로 `REQUESTED` 두 줄이 생겼고, 그러면 아래
+   * `data` 의 **같은 좌표 셋**이 두 줄에 동시에 쓰여 `UNIQUE(chainId, txHash, logIndex)` 를
+   * 위반했다 — P2002 로 인덱서 틱 전체가 롤백되고 커서가 영구히 섰다.
+   *
+   * 446 이 그 UNIQUE 를 넣어 **후보가 최대 1건**이 됐다. 위험은 제약이 없앴다.
+   *
+   * ⚠️ **그렇다고 `update` 로 바꾸지 않았다.** `update` 는 일치 행이 없을 때 P2025 를
+   * 던지는데, 여기서 0건은 **정상 경로**다(재시작·리플레이·이미 확정된 줄). 인덱서 핸들러
+   * 에서 예외가 새면 그것이 곧 커서 정지라, 없애려던 위험을 다른 모양으로 되들이는 셈이
+   * 된다. 아래 *"0건이어도 던지지 않는다"* 가 그 선택을 잠근다.
+   */
   it('논스로 원장 줄을 찾아 COMPLETED 로 넘기고 좌표를 적는다', async () => {
     const { tx, ptUpdateMany } = makeTx();
 
@@ -172,6 +187,24 @@ describe('handleWithdrawn (S15P21A503-199)', () => {
     // 0건이면 뒤 작업으로 넘어가지 않는다.
     expect(ptFindFirst).not.toHaveBeenCalled();
     expect(userUpdate).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 🔴 **0건은 정상 경로다 — 던지면 커서가 선다** (S15P21A503-446).
+   *
+   * 이 단정이 `updateMany` 를 `update` 로 바꾸지 못하게 막는다. `update` 였다면 여기서
+   * P2025 가 나가고, 인덱서 틱을 롤백시켜 **이 티켓이 없애려던 바로 그 정지**를 다시
+   * 만든다. 재시작·리플레이·이미 확정된 줄이 매 틱 이 경로로 내려온다.
+   */
+  it('🔴 갱신 0건이어도 던지지 않는다 (S15P21A503-446)', async () => {
+    const { tx } = makeTx({ markedCount: 0 });
+
+    await expect(
+      handleWithdrawn(
+        tx,
+        chainEvent(withdrawn({ user: WALLET, amount: 5000n, nonce: NONCE })),
+      ),
+    ).resolves.not.toThrow();
   });
 
   it('계정을 찾지 못하면 던지지 않고 건너뛴다', async () => {

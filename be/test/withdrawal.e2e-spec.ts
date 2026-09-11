@@ -476,6 +476,88 @@ describe('포인트 인출 (e2e)', () => {
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
       expect(await readBalance()).toBe(BALANCE);
     });
+
+    /**
+     * 🔴 **같은 논스로 두 줄이 생기면 인덱서가 영구히 멈춘다** (S15P21A503-446).
+     *
+     * 사용자가 인출 버튼을 두 번 누르면 서명된 페이로드가 그대로 재전송된다 — 논스도
+     * 같다. 서명은 유효하므로 앞단 검증은 두 번 다 통과한다.
+     *
+     * ```text
+     * REQUESTED 두 줄
+     *   └─ 소각 로그 하나 도착
+     *        └─ withdraw.ts 의 updateMany where 에 **두 줄이 모두** 매칭
+     *             └─ 두 줄에 **같은** chainId·txHash·logIndex 를 쓴다
+     *                  └─ @@unique([chainId, txHash, logIndex]) 위반 → P2002
+     *                       └─ 인덱서 틱 전체 롤백 → **커서 영구 정지**
+     * ```
+     *
+     * 걸리는 UNIQUE 는 논스 쪽이 아니라 **좌표 쪽**이다. 멈추는 것도 인출만이 아니다 —
+     * 커서가 서면 충전 확정·베팅 확정·정산·수령이 전부 멈춘다.
+     *
+     * 온체인에서는 두 번째가 `NonceAlreadyUsed` 로 막히지만 **그것은 DB 에 이미 두 줄이
+     * 생긴 뒤다.** 그래서 접수에서 끊는다.
+     */
+    it('🔴 같은 논스로 두 번 접수하면 두 번째가 409 다 (S15P21A503-446)', async () => {
+      const signed = await signWithdrawal();
+
+      await request(app.getHttpServer())
+        .post(WITHDRAWALS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send(signed)
+        .expect(201);
+
+      const second = await request(app.getHttpServer())
+        .post(WITHDRAWALS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send(signed)
+        .expect(409);
+
+      expect(asError(second).error.code).toBe(
+        ERROR_CODES.WITHDRAW_NONCE_DUPLICATED,
+      );
+
+      // 줄이 정확히 하나다. 이것이 위 사슬의 출발점을 없앤다.
+      expect(await prisma.pointTransaction.count({ where: { userId } })).toBe(
+        1,
+      );
+
+      // 🔴 예약도 한 번만 잠겼다. `create` 가 먼저 터지므로 `reserveForWithdraw` 는
+      // 불리지도 않는다 — 두 번 잠기면 사용자가 쓸 수 있는 Hard 가 근거 없이 준다.
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: BALANCE_SELECT,
+      });
+      expect(user.hardReserved).toBe(AMOUNT);
+    });
+
+    /**
+     * 🔴 위 테스트와 짝이다 — **접수를 막은 것으로 끝이 아니라, 그 뒤 확정이 실제로
+     * 정상 동작하는지**까지 본다 (S15P21A503-446).
+     *
+     * 중복이 막혀 줄이 하나뿐이므로 소각 로그가 와도 P2002 가 나지 않는다. 이 단정이
+     * 없으면 *"접수는 막았는데 확정 경로는 확인 안 함"* 이 된다.
+     */
+    it('🔴 중복이 막힌 뒤 소각 로그가 와도 P2002 없이 확정된다 (S15P21A503-446)', async () => {
+      const signed = await signWithdrawal();
+
+      const first = await request(app.getHttpServer())
+        .post(WITHDRAWALS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send(signed)
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post(WITHDRAWALS_PATH)
+        .set('Authorization', `Bearer ${token}`)
+        .send(signed)
+        .expect(409);
+
+      await expect(deliverWithdrawnLog(signed.nonce)).resolves.not.toThrow();
+
+      const row = await readLedger(asSuccess(first).data.id as string);
+      expect(row.status).toBe('COMPLETED');
+    });
   });
 
   // ─────────────────────────────────────────────────────────

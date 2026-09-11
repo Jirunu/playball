@@ -13,6 +13,18 @@ import {
 } from '../clients/chain/finality.port';
 import type { Env } from '../common/config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
+// 🔴 `indexer/` 가 `modules/` 를 부르는 **첫 사례**다 (S15P21A503-453).
+//
+// `be/.dependency-cruiser.cjs` 가 막는 것은 **반대 방향**뿐이다
+// (`modules-cannot-touch-indexer` — *"온체인 유래 데이터의 쓰기 주체는 인덱서뿐"*).
+// 이 접두사는 **충전 전용**이고(`point_transactions` 에만 붙는다) 이 서비스는 이미
+// 충전 원장을 쓰는 코드라, 접두사 정본이 있는 곳을 그대로 참조한다.
+// (`REORG_RESTORED` 가 `reorg/` 로 나간 것은 같은 접두사가 `bets` 에도 붙게 됐기
+// 때문인데, 여기는 그 조건이 아니다.)
+import {
+  CHARGE_FAIL_REASON,
+  truncate,
+} from '../modules/point-transactions/charge-fail-reason';
 
 const CHARGE = POINT_DIRECTIONS[0];
 const PAID = CHARGE_STATUSES[1];
@@ -97,7 +109,15 @@ export class MintFinalityService {
         txHash: { not: null },
         logIndex: { not: null },
       },
-      orderBy: { createdAt: 'asc' },
+      // 🔴 **고정 FIFO 가 아니라 백오프 순서다** (S15P21A503-453, 감사 FIN-02).
+      //
+      // `createdAt asc` 였을 때는 판정 불가 줄이 아무것도 안 바뀐 채 남아 **매 틱 같은
+      // 자리에 섰다.** 그런 줄이 상한만큼 쌓이면 뒤에 선 정상 충전이 하나도 확정되지
+      // 않는다 — 한 사람의 판정 불가 줄이 **전체 사용자의 Soft→Hard 전환을 멈춘다.**
+      //
+      // 이제 판정 불가일 때 {@link deferFinality} 가 사유를 적어 `@updatedAt` 을 밀므로,
+      // 그 줄은 뒤로 가고 다음 틱에 다른 후보가 선두에 온다.
+      orderBy: { updatedAt: 'asc' },
       take: SCAN_BATCH_SIZE,
       select: {
         id: true,
@@ -171,6 +191,11 @@ export class MintFinalityService {
       this.logger.warn(
         `관측 원장 줄이 없어 판정 보류 — pointTransactionId=${row.id.toString()} txHash=${row.txHash}`,
       );
+      await this.deferFinality(
+        row,
+        `${CHARGE_FAIL_REASON.MINT_FINALITY_UNRESOLVED} 관측 원장 줄이 없습니다. ` +
+          `txHash=${row.txHash}`,
+      );
       result.unknown += 1;
       return;
     }
@@ -197,14 +222,52 @@ export class MintFinalityService {
           `재조직 감지 — 확정 보류 pointTransactionId=${row.id.toString()} ` +
             `blockNumber=${observed.blockNumber.toString()} blockHash=${observed.blockHash}`,
         );
+        // 되돌리는 것은 여전히 안 한다. 큐에서 뒤로 밀기만 한다 — 좌표를 다시 짚거나
+        // 비우는 것은 `reorg/` 의 `relinkPending`(S15P21A503-431)이 한다.
+        await this.deferFinality(
+          row,
+          `${CHARGE_FAIL_REASON.MINT_FINALITY_UNRESOLVED} 재조직이 감지되어 확정을 ` +
+            `보류했습니다. blockNumber=${observed.blockNumber.toString()}`,
+        );
         result.reorged += 1;
         return;
       }
       case 'UNKNOWN': {
+        await this.deferFinality(
+          row,
+          `${CHARGE_FAIL_REASON.MINT_FINALITY_UNRESOLVED} 체인이 블록을 판정하지 ` +
+            `못했습니다. blockNumber=${observed.blockNumber.toString()}`,
+        );
         result.unknown += 1;
         return;
       }
     }
+  }
+
+  /**
+   * 판정하지 못한 줄을 **큐 뒤로 민다** (S15P21A503-453, 감사 FIN-02).
+   *
+   * ## 잔액도 상태도 건드리지 않는다
+   *
+   * *"모른다"* 는 실패가 아니다. `PAID` 를 유지하고 Soft 도 그대로 둔다 — 여기서 회수하면
+   * 늦게 확정된 민팅이 잔액 없이 확정된다(`MINT_DELAY_MANUAL_REVIEW` 가 같은 판단을
+   * 적어 두었다). **바뀌는 것은 `failReason` 하나이고, 그 부수 효과인 `@updatedAt` 이
+   * 이 함수의 목적이다.**
+   *
+   * ## 🔴 조건부 갱신이다
+   *
+   * `where` 에 `status: PAID` 를 건다. 판정하는 동안 다른 경로가 그 줄을 종결시켰을 수
+   * 있다 — 재조직 되돌림·환불·복구가 전부 같은 줄을 만진다. 그때 덮어쓰면 **종결된 줄에
+   * 진행 중 표식이 다시 붙는다.** 안 맞으면 `count: 0` 이고 아무 일도 일어나지 않는다.
+   *
+   * @param row 판정 대기 중이던 충전 줄
+   * @param reason `MINT_FINALITY_UNRESOLVED:` 로 시작하는 사유. 원인은 뒤에 붙인다
+   */
+  private async deferFinality(row: PendingMint, reason: string): Promise<void> {
+    await this.prisma.pointTransaction.updateMany({
+      where: { id: row.id, status: PAID },
+      data: { failReason: truncate(reason) },
+    });
   }
 
   /**

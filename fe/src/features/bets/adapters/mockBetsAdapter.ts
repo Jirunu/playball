@@ -121,7 +121,7 @@ const SIGNATURE_TTL_SECONDS = 600
  * 못한다. 첫 줄을 이벤트 57(목록 목업의 첫 경기)의 `QUEUED` 로 둔 것은 의도다 — 시연에서
  * 그 경기에 걸고 이 화면에 오면 대기 중인 자기 베팅이 보인다.
  *
- * 정산 결과 네 가지(일반 배당·적중자 0명·취소 환불·미정산)도 각각 둔다. 21건이라
+ * 정산 결과 네 가지(일반 배당·적중자 0명·취소 환불·미정산)도 각각 둔다. 40건이라
  * 20건씩 두 쪽이 된다(페이징 확인용). 시각은 호출 시점 기준 상대값이다 —
  * 고정 문자열로 두면 며칠 뒤에는 전부 옛날 기록으로 굳는다.
  */
@@ -364,6 +364,40 @@ function mockMyBetRows(): unknown[] {
     ['44', 'payout'], // 발급 409 미정산
     ['43', 'payout'], // 발급 422 받을 것 없음
     ['42', 'unsettled'], // 정산 전 — 수령 화면이 폴링하지 않는 자리
+    /*
+      41 아래로는 **분기가 아니라 분량이다** (S15P21A503-511).
+
+      적중률 카드를 눈으로 보려면 판정된 기록이 충분해야 한다. 위 줄까지만 두면 판정된 것이
+      10건이라 공이 한 줄을 못 넘기고 퍼센트도 90% 라, 여러 줄로 접히는 모습과 중간대
+      퍼센트를 한 번도 확인할 수 없다. 적중과 미적중을 섞어 62% 가 나오게 둔다.
+
+      번호는 51 부터 한 칸씩 내려가는 자리를 이어받는다 — `eventId = 51 - index` 가 끊기면
+      수령 목업의 금액 계산(`seedAmount`)이 목록과 다른 값을 말한다.
+    */
+    ['41', 'payout'],
+    ['40', 'no-payout'],
+    ['39', 'payout'],
+    ['38', 'payout'],
+    ['37', 'no-payout'],
+    ['36', 'no-payout'],
+    ['35', 'payout'],
+    ['34', 'no-payout'],
+    ['33', 'payout'],
+    ['32', 'payout'],
+    ['31', 'no-payout'],
+    ['30', 'payout'],
+    ['29', 'no-payout'],
+    ['28', 'no-payout'],
+    ['27', 'payout'],
+    ['26', 'no-payout'],
+    ['25', 'payout'],
+    ['24', 'no-payout'],
+    ['23', 'no-payout'],
+    ['22', 'payout'],
+    ['21', 'payout'],
+    ['20', 'no-payout'],
+    ['19', 'no-payout'],
+    ['18', 'payout'],
   ]
 
   pastBets.forEach(([eventId, kind], index) => {
@@ -636,6 +670,16 @@ export class MockBetsAdapter implements BetsAdapter {
         : all.filter((row) => (row as { betStatus: string }).betStatus === query.status)
     const start = (query.page - 1) * query.size
 
+    /*
+      적중 집계는 **거른 것이 아니라 전체**에서 센다 (S15P21A503-511). 서버가 그렇게 준다 —
+      상태 필터를 걸어도 전적 전체를 가리킨다. 여기서 `filtered` 를 쓰면 필터를 걸 때마다
+      숫자가 흔들려 목업과 실서버가 다르게 동작한다.
+
+      `isHit` 이 `null` 인 줄은 분모에서 빠진다 — 정산 전·취소된 경기·QUEUED·REJECTED 다.
+    */
+    const judged = all.filter((row) => (row as { isHit: boolean | null }).isHit !== null)
+    const hitBets = judged.filter((row) => (row as { isHit: boolean | null }).isHit === true).length
+
     // 목업도 같은 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
     return parseMyBetsPage({
       items: filtered.slice(start, start + query.size),
@@ -643,6 +687,10 @@ export class MockBetsAdapter implements BetsAdapter {
       size: query.size,
       totalElements: filtered.length,
       totalPages: Math.ceil(filtered.length / query.size),
+      settledBets: judged.length,
+      hitBets,
+      // 분모가 0 이면 null 이다. 0 은 "다 틀렸다" 라서 뜻이 다르다.
+      hitRate: judged.length === 0 ? null : Number((hitBets / judged.length).toFixed(4)),
     })
   }
 }

@@ -16,6 +16,7 @@ import { formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
+import { PregameBriefPanel } from '@/features/game-info'
 import BettingEventStatusChip from './BettingEventStatusChip'
 import EventOddsPanel from './EventOddsPanel'
 
@@ -128,6 +129,12 @@ function EventDetailContent({ id }: { id: string }) {
               기준
             </p>
           </div>
+          {/*
+            사전 정보는 **스스로 조회한다.** 여기서 함께 받아 내려주면 그 조회가 실패할 때
+            상세 화면 전체가 실패한다 — 배당과 베팅은 이 정보 없이도 멀쩡해야 한다
+            (S15P21A503-323).
+          */}
+          <PregameBriefPanel eventId={id} />
         </div>
       )}
     </section>

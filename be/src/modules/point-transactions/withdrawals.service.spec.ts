@@ -22,6 +22,7 @@ import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import type { PrismaService } from '../../common/prisma/prisma.service';
+import { Prisma } from '../../generated/prisma/client';
 import {
   MOCK_VERIFYING_CONTRACT,
   WITHDRAW_SIGNING_TYPES,
@@ -496,6 +497,71 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       );
 
       expect(executeRaw).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * 🔴 **접수에서 논스 중복을 끊는 것이 인덱서를 지킨다** (S15P21A503-446).
+   *
+   * 같은 논스로 `REQUESTED` 두 줄이 생기면, 소각 로그 하나가 두 줄을 동시에 물어 **같은
+   * 온체인 좌표**를 쓰고 `UNIQUE(chainId, txHash, logIndex)` 를 위반한다. 인덱서 틱 전체가
+   * 롤백되고 커서가 영구히 선다 — 인출만이 아니라 충전 확정·베팅 확정·정산·수령이 전부
+   * 멈춘다.
+   *
+   * 판정은 DB 의 `UNIQUE(userId, nonce)` 가 하고, 여기서는 **그 P2002 를 409 로 옮기는
+   * 변환**만 본다. 제약이 실제로 두 줄을 막는지는 실 DB 가 필요해
+   * `test/withdrawal.e2e-spec.ts` 가 본다.
+   */
+  describe('createWithdrawal — 논스 중복 (S15P21A503-446)', () => {
+    /** 접수 INSERT 가 UNIQUE 에 부딪힌 상황. Prisma 가 실제로 던지는 오류 형태다. */
+    function uniqueViolation(): Prisma.PrismaClientKnownRequestError {
+      return new Prisma.PrismaClientKnownRequestError('Unique constraint', {
+        code: 'P2002',
+        clientVersion: 'test',
+        meta: { target: ['userId', 'nonce'] },
+      });
+    }
+
+    it('🔴 이미 쓴 논스로 접수하면 409 WITHDRAW_NONCE_DUPLICATED 다', async () => {
+      const { prisma, ptCreate } = makePrisma();
+      ptCreate.mockRejectedValueOnce(uniqueViolation());
+      const service = makeService(prisma, new FakeRelayer());
+
+      await expectAppError(
+        service.createWithdrawal(user, await sign()),
+        ERROR_CODES.WITHDRAW_NONCE_DUPLICATED,
+        HttpStatus.CONFLICT,
+      );
+    });
+
+    /**
+     * 🔴 **거절은 체인에 닿기 전에 끝나야 한다.** 두 번째 요청을 릴레이어로 보내면 온체인
+     * `NonceAlreadyUsed` 로 되돌아오며 **가스만 태운다.** 그리고 그때는 이미 DB 에 두 줄이
+     * 생긴 뒤라 위 정지 사슬을 막지도 못한다.
+     */
+    it('🔴 중복 접수는 릴레이어를 부르지 않는다', async () => {
+      const { prisma, ptCreate } = makePrisma();
+      ptCreate.mockRejectedValueOnce(uniqueViolation());
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+
+      await service.createWithdrawal(user, await sign()).catch(() => undefined);
+
+      expect(relayer.withdrawals).toHaveLength(0);
+    });
+
+    /**
+     * P2002 만 옮긴다. 연결 끊김 같은 다른 DB 오류를 409 로 바꾸면 **재시도하면 되는 상황을
+     * "다시 서명하라" 로 안내**하게 되고, 그 사용자는 영영 인출하지 못한다.
+     */
+    it('P2002 가 아닌 오류는 그대로 올려 보낸다', async () => {
+      const { prisma, ptCreate } = makePrisma();
+      ptCreate.mockRejectedValueOnce(new Error('연결이 끊겼습니다'));
+      const service = makeService(prisma, new FakeRelayer());
+
+      await expect(
+        service.createWithdrawal(user, await sign()),
+      ).rejects.toThrow('연결이 끊겼습니다');
     });
   });
 
