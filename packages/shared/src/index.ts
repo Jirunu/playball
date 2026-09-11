@@ -30,9 +30,11 @@ export { issueNonce } from './nonce.js';
 export {
   REJECT_REASONS,
   REJECT_REASON_MESSAGES,
+  SERVER_REJECT_REASONS,
   rejectReasonFromNumber,
   type RejectReasonCode,
   type RejectReasonNumber,
+  type ServerRejectReasonCode,
 } from './reject-reasons.js';
 
 export {

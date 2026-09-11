@@ -50,13 +50,54 @@ export type RejectReasonNumber = (typeof REJECT_REASONS)[number]['reason'];
 export type RejectReasonCode = (typeof REJECT_REASONS)[number]['code'];
 
 /**
+ * **서버가 발행하는** 거절 사유 (S15P21A503-458).
+ *
+ * ## 위 표와 나눈 이유는 번호가 없기 때문이다
+ *
+ * {@link REJECT_REASONS} 는 컨트랙트가 `uint8` 로 방출하는 값의 대응표라 **번호가 정체성**
+ * 이다. 이쪽은 체인이 관여하지 않은 일이라 붙일 번호가 없다. 억지로 번호를 주면
+ * `rejectReasonFromNumber` 가 **없는 온체인 사유를 있는 것처럼** 돌려주고, 컨트랙트가
+ * 나중에 그 번호를 쓰기 시작하면 조용히 틀린다.
+ *
+ * 🔴 **여기 들어갈 자격은 "사용자에게 보여 줄 거절 사유" 하나다.**
+ *
+ * `bets.failReason` 에는 **운영자용 표식**도 들어간다 —
+ * `STRANDED_MANUAL_REVIEW:`(S15P21A503-450) · `REORG_MANUAL_REVIEW:`(S15P21A503-431).
+ * 그것들은 `REJECTED` 가 **아닌** 행에 붙고 사람이 SQL 로 찾는 값이며, 배치 id 같은 내부
+ * 식별자를 달고 있다. **여기 넣지 마라** — 이 표는 화면 문구로 번역되는 표다.
+ */
+export const SERVER_REJECT_REASONS = [
+  {
+    /**
+     * 충전이 실패해 미확정(Soft) 포인트를 회수하면서 그 포인트로 잡아 둔 참가를 취소했다
+     * (`balance/ledger.ts` 의 `clawbackSoft`, S15P21A503-355).
+     *
+     * ⚠️ 문구가 *"충전"* 을 지목하는 근거는 **호출자가 둘 다 충전 실패 경로**이기 때문이다
+     * (`charge-mint.worker.ts` · `charge-recovery.service.ts`). 세 번째 호출자가 생기면
+     * 이 문구가 좁아지므로 함께 확인하라.
+     */
+    code: 'SOFT_CLAWBACK',
+    message: '충전이 완료되지 않아 참가가 취소되었습니다',
+  },
+] as const;
+
+/** 서버 발행 사유 코드. `bets.failReason` 에 이 문자열이 그대로 저장된다. */
+export type ServerRejectReasonCode =
+  (typeof SERVER_REJECT_REASONS)[number]['code'];
+
+/**
  * 화면 문구. 사용자에게 "왜 내 요청이 안 들어갔는지" 를 알려주는 문장이다.
  *
  * 표에서 파생하므로 문구를 빼먹는 일이 구조적으로 불가능하다.
+ *
+ * 🔴 **표는 둘인데 맵은 하나다** (S15P21A503-458). 화면은 *"왜 거절됐나"* 하나만 물으므로
+ * 조회처를 나누면 소비자가 두 번 찾아야 하고 한쪽을 빠뜨리기 쉽다. **번호표의 순수성은
+ * 표 쪽에서 지키고, 합치는 것은 여기서만 한다.**
  */
-export const REJECT_REASON_MESSAGES = Object.fromEntries(
-  REJECT_REASONS.map((r) => [r.code, r.message]),
-) as Record<RejectReasonCode, string>;
+export const REJECT_REASON_MESSAGES = Object.fromEntries([
+  ...REJECT_REASONS.map((r) => [r.code, r.message]),
+  ...SERVER_REJECT_REASONS.map((r) => [r.code, r.message]),
+]) as Record<RejectReasonCode | ServerRejectReasonCode, string>;
 
 const BY_NUMBER = new Map<number, RejectReasonCode>(
   REJECT_REASONS.map((r) => [r.reason, r.code]),
