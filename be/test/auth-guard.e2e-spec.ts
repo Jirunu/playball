@@ -134,6 +134,44 @@ describe('인증 가드와 세션 조회 (e2e)', () => {
       expect(response.status).toBe(400);
     });
 
+    /**
+     * 🔴 S15P21A503-481 (감사 AUTH-01) — 조작된 논스로 **누구나 500 을 만들 수 있었다.**
+     *
+     * `Number.isInteger(1e20)` 은 true 라 정수 검사를 통과하고, `new Date(1e20 * 1000)`
+     * 은 `NaN` 이다. `NaN <= now` 가 false 라 **만료 검사까지 빠져나간 뒤** 문구 조립의
+     * `toISOString()` 이 `RangeError` 를 던졌다.
+     *
+     * **500 은 서버 잘못이라는 뜻이다.** 잘못된 입력은 400 이어야 하고, 비인증
+     * 엔드포인트라 인증 없이 오류를 유발할 수 있다는 점이 이 결함을 위험하게 만든다.
+     */
+    it.each([
+      ['Date 범위를 넘는 exp', 'aaa.1e20.bbb'],
+      ['음수로 범위를 넘는 exp', 'aaa.-1e20.bbb'],
+      ['Date 상한에 걸친 exp — KST 시프트에서 넘친다', 'aaa.8640000000000.bbb'],
+      ['안전 정수를 넘는 exp', 'aaa.99999999999999999999.bbb'],
+      ['Infinity 로 파싱되는 exp', 'aaa.1e309.bbb'],
+    ])(
+      '🔴 조작된 논스(%s)에 500 이 아니라 400 을 준다',
+      async (_label, nonce) => {
+        const response = await request(app.getHttpServer())
+          .post('/api/v1/auth/sign-up')
+          .send({
+            loginId: 'e2e-guard-hostile',
+            password: 'Passw0rd!23',
+            nickname: '적대적입력',
+            walletAddress: WALLET,
+            address: '서울시 강남구',
+            email: 'hostile@example.com',
+            phone: '01000000000',
+            nonce,
+            walletSignature: `0x${'11'.repeat(65)}`,
+          });
+
+        // 🔴 여기가 요점이다 — 5xx 가 아니다.
+        expect(response.status).toBe(400);
+      },
+    );
+
     it('POST /auth/log-in', async () => {
       const response = await request(app.getHttpServer())
         .post('/api/v1/auth/log-in')
