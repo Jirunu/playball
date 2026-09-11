@@ -1,5 +1,9 @@
 import type { ConfigService } from '@nestjs/config';
-import type { Finality, FinalityPort } from '../clients/chain/finality.port';
+import type {
+  Finality,
+  FinalityPort,
+  FinalizedHead,
+} from '../clients/chain/finality.port';
 import type { Env } from '../common/config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { REORG_REASON } from './reorg-reason';
@@ -62,6 +66,11 @@ class FakeFinality implements FinalityPort {
 
   getReorgWatchFloor(): Promise<bigint | null> {
     return Promise.resolve(this.watchFloor);
+  }
+
+  /** 이 서비스는 부르지 않는다 — safeHead 는 인덱서의 몫이다 (S15P21A503-509). */
+  getFinalizedHead(): Promise<FinalizedHead> {
+    return Promise.resolve({ kind: 'UNSUPPORTED' });
   }
 }
 

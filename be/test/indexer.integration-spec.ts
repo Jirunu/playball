@@ -2,11 +2,13 @@ import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import { MockFinalityAdapter } from '../src/clients/chain/adapters/mock-finality.adapter';
 import {
   CHAIN_PORT,
   WATCHED_ADDRESSES,
   type WatchedAddress,
 } from '../src/clients/chain/chain.port';
+import { FINALITY_PORT } from '../src/clients/chain/finality.port';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { HANDLERS } from '../src/indexer/handlers';
 import { IndexerService } from '../src/indexer/indexer.service';
@@ -37,9 +39,13 @@ describe('IndexerService (통합)', () => {
   let indexer: IndexerService;
   let prisma: PrismaService;
   let chain: MockChainAdapter;
+  let finality: MockFinalityAdapter;
 
   beforeEach(async () => {
     chain = new MockChainAdapter();
+    // 기본값이 `null` — 목 체인에는 `finalized` 태그가 없다. 그래서 아래 대부분의
+    // 테스트는 전환 이전과 같은 `latest − CHAIN_CONFIRMATIONS` 경로를 탄다.
+    finality = new MockFinalityAdapter();
 
     const moduleRef = await Test.createTestingModule({
       imports: [testConfigModule()],
@@ -48,6 +54,7 @@ describe('IndexerService (통합)', () => {
         PrismaService,
         { provide: CHAIN_PORT, useValue: chain },
         { provide: WATCHED_ADDRESSES, useValue: WATCHED },
+        { provide: FINALITY_PORT, useValue: finality },
       ],
     }).compile();
 
@@ -160,6 +167,104 @@ describe('IndexerService (통합)', () => {
     // 머리가 충분히 자라면 같은 이벤트가 들어온다.
     await advanceAndTick(10);
     await expect(prisma.chainEvent.count()).resolves.toBe(1);
+  });
+
+  /**
+   * safeHead 를 `finalized` 태그에서 얻는다 (S15P21A503-509).
+   *
+   * 두 규칙이 **서로 다른 값**을 내는 상황을 만들어 어느 쪽을 따랐는지 정확값으로 잠근다 —
+   * 높이 20 · `finalized` 10 · 확인 수 5 이면 태그 규칙은 10, 옛 규칙은 15 다.
+   */
+  describe('safeHead 규칙', () => {
+    /** 블록 5 와 12 에 이벤트를 하나씩 심고 높이를 20 으로 올린다. */
+    function seedAcrossBoundary(): void {
+      chain.advanceBlocks(4); // 높이 5 (beforeEach 가 1 칸 올려 두었다)
+      emit(MARKET, 'EventCreated', '0xtx-below');
+      chain.advanceBlocks(7); // 높이 12
+      emit(MARKET, 'BetPlaced', '0xtx-above');
+      chain.advanceBlocks(8); // 높이 20
+    }
+
+    /** market 커서의 현재 값. 행이 없으면 `undefined` */
+    async function marketCursor(): Promise<bigint | undefined> {
+      const row = await prisma.indexerCursor.findUnique({
+        where: { id: cursorId(MARKET) },
+      });
+      return row?.lastProcessedBlock;
+    }
+
+    it('FINALIZED — finalized 까지만 읽는다. 확인 수 마진이 아니다', async () => {
+      finality.setFinalizedHead({ kind: 'FINALIZED', blockNumber: 10n });
+      seedAcrossBoundary();
+
+      await indexer.tick();
+
+      // 옛 규칙(latest − 5 = 15)이었다면 둘 다 들어오고 커서가 15 였다.
+      expect(await marketCursor()).toBe(10n);
+      await expect(prisma.chainEvent.count()).resolves.toBe(1);
+      await expect(
+        prisma.chainEvent.findFirst({ where: { txHash: '0xtx-above' } }),
+      ).resolves.toBeNull();
+    });
+
+    it('UNSUPPORTED — 태그를 주지 않는 노드에서는 확인 수 마진으로 폴백한다', async () => {
+      finality.setFinalizedHead({ kind: 'UNSUPPORTED' });
+      seedAcrossBoundary();
+
+      await indexer.tick();
+
+      expect(await marketCursor()).toBe(15n);
+      await expect(prisma.chainEvent.count()).resolves.toBe(2);
+    });
+
+    /**
+     * 🔴 **`UNSUPPORTED` 와 갈리는 지점이다.** 태그를 주는 노드의 일시적 조회 실패인데
+     * 폴백으로 내려가면 그 틱이 `latest − 5 = 15` 까지 읽어 **확정 전 블록으로 프로젝션을
+     * 만든다** — 509 가 없애려던 노출이 딱 그 순간 되살아난다. 그래서 보류다.
+     *
+     * 위 `UNSUPPORTED` 스펙과 **같은 체인 상태에서 결과가 달라야** 한다. 두 스펙이 짝이고,
+     * 둘을 하나로 뭉개는 구현은 이 스펙에서 15 를 내며 깨진다.
+     */
+    it('UNKNOWN — 폴백하지 않고 이번 틱을 건너뛴다', async () => {
+      finality.setFinalizedHead({ kind: 'UNKNOWN' });
+      seedAcrossBoundary();
+
+      await indexer.tick();
+
+      expect(await marketCursor()).toBeUndefined();
+      await expect(prisma.chainEvent.count()).resolves.toBe(0);
+    });
+
+    /** 보류는 영구 정지가 아니다 — 태그가 돌아오면 그 틱에 그대로 따라잡는다. */
+    it('UNKNOWN 뒤에 태그가 돌아오면 그때 따라잡는다', async () => {
+      finality.setFinalizedHead({ kind: 'UNKNOWN' });
+      seedAcrossBoundary();
+      await indexer.tick();
+
+      finality.setFinalizedHead({ kind: 'FINALIZED', blockNumber: 10n });
+      await indexer.tick();
+
+      expect(await marketCursor()).toBe(10n);
+      await expect(prisma.chainEvent.count()).resolves.toBe(1);
+    });
+
+    /**
+     * 🔴 이 티켓이 없애려는 노출이 바로 이 지점이다. 체인 머리가 자라도 `finalized` 가
+     * 멈춰 있으면 커서도 멈춘다 — **확정되지 않은 블록으로 프로젝션을 만들지 않는다.**
+     */
+    it('finalized 가 멈춰 있으면 머리가 자라도 커서가 전진하지 않는다', async () => {
+      finality.setFinalizedHead({ kind: 'FINALIZED', blockNumber: 10n });
+      seedAcrossBoundary();
+      await indexer.tick();
+      const loaded = await prisma.chainEvent.count();
+
+      chain.advanceBlocks(10); // 높이 30 — 옛 규칙이면 25 까지 읽는다
+      emit(MARKET, 'EventCreated', '0xtx-later');
+      await indexer.tick();
+
+      expect(await marketCursor()).toBe(10n);
+      await expect(prisma.chainEvent.count()).resolves.toBe(loaded);
+    });
   });
 
   it('원장은 append-only — 재처리해도 건수가 늘지 않는다', async () => {
@@ -333,6 +438,9 @@ describe('IndexerService — INDEXER_START_BLOCK (통합)', () => {
         PrismaService,
         { provide: CHAIN_PORT, useValue: chain },
         { provide: WATCHED_ADDRESSES, useValue: WATCHED },
+        // 태그가 없는 노드 — safeHead 가 `latest − CHAIN_CONFIRMATIONS` 로 잡힌다.
+        // 이 describe 가 보는 것은 시작 블록이고 safeHead 규칙이 아니다.
+        { provide: FINALITY_PORT, useValue: new MockFinalityAdapter() },
       ],
     }).compile();
 

@@ -13,6 +13,10 @@ import {
   type NormalizedChainEvent,
   type WatchedAddress,
 } from '../clients/chain/chain.port';
+import {
+  FINALITY_PORT,
+  type FinalityPort,
+} from '../clients/chain/finality.port';
 import type { Env } from '../common/config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { HANDLERS } from './handlers';
@@ -63,6 +67,7 @@ export class IndexerService {
     @Inject(CHAIN_PORT) private readonly chain: ChainPort,
     @Inject(WATCHED_ADDRESSES)
     private readonly watched: readonly WatchedAddress[],
+    @Inject(FINALITY_PORT) private readonly finality: FinalityPort,
     private readonly prisma: PrismaService,
     config: ConfigService<Env, true>,
   ) {
@@ -81,6 +86,24 @@ export class IndexerService {
    * 단일 인덱싱 틱을 실행합니다.
    *
    * 최신 확정 블록(safeHead)을 기준으로 미처리 블록 로그를 조회하고 도메인 프로젝션에 반영합니다.
+   *
+   * ## safeHead 를 어디서 얻는가 (S15P21A503-509)
+   *
+   * | 태그 조회 결과 | safeHead |
+   * |---|---|
+   * | `FINALIZED` | **그 태그가 가리키는 번호** |
+   * | `UNSUPPORTED` (폴백) | `최신 − CHAIN_CONFIRMATIONS` |
+   * | `UNKNOWN` | 🔴 **없다 — 이번 틱을 건너뛴다.** 폴백하지 않는다 |
+   *
+   * `finalized` 는 결정적이라 **그 아래 블록만 읽으면 프로젝션이 뒤집힐 수 없다.** 확인 수
+   * 마진은 확률적이라 뒤집힐 수 있고, 실제로 S15P21A503-431 이 Amoy 값을 5 로 내린 뒤
+   * 베팅·수령·정산 프로젝션이 재조직 가능 구간에 들어와 있었다. 그러면서 지연은 더 짧다
+   * (Amoy 2~5초).
+   *
+   * 폴백값이 `RpcFinalityAdapter` 의 확정 경계 폴백과 같은 식이지만 **뜻이 다르다** —
+   * 여기서는 *"체인 머리보다 몇 블록 뒤에서 따라갈지"*, 그쪽은 *"확정 경계"* 다. 그래서
+   * 포트는 태그가 준 값과 못 준 사유만 돌려주고 폴백은 호출자가 갖는다
+   * ({@link FinalityPort.getFinalizedHead} 참고).
    */
   async tick(): Promise<void> {
     // 재진입 방지 (이전 틱 실행 중 중복 호출 차단)
@@ -88,9 +111,28 @@ export class IndexerService {
     this.running = true;
 
     try {
-      const latest = await this.chain.getLatestBlockNumber();
-      // 블록 재구성(Reorg) 방어를 위해 confirmations 마진을 둔 안전 블록 계산
-      const safeHead = latest - BigInt(this.confirmations);
+      const [latest, finalizedHead] = await Promise.all([
+        this.chain.getLatestBlockNumber(),
+        this.finality.getFinalizedHead(this.chainId),
+      ]);
+
+      // 🔴 태그를 **못 주는 노드**와 태그를 **이번에 못 받은 것**은 다르게 처리한다
+      // (S15P21A503-509). 후자에서 확인 수 마진으로 내려가면, 태그를 주는 노드의 일시적
+      // 조회 실패 하나가 그 틱을 확률적 규칙으로 끌어내려 **확정 전 블록으로 프로젝션을
+      // 만든다** — 이 전환이 없애려던 노출이 딱 그 순간 되살아난다.
+      //
+      // 그래서 보류한다. 커서가 전진하지 않으므로 다음 틱(기본 3초)에 그대로 따라잡는다.
+      // 여기서 warn 을 남기지 않는 이유: 이 값이 UNKNOWN 이면 어댑터가 이미 warn 을
+      // 남겼거나(굳은 지원 노드의 조회 실패), 같은 노드를 보는 `latest` 조회도 함께 실패해
+      // 이 틱이 예외로 끝나 스케줄러가 기록한다.
+      if (finalizedHead.kind === 'UNKNOWN') return;
+
+      // 태그를 주면 그 번호가 안전 블록이다. 못 주는 노드에서만 확인 수 마진으로
+      // 폴백한다 — 전환 이전과 같은 식이다.
+      const safeHead =
+        finalizedHead.kind === 'FINALIZED'
+          ? finalizedHead.blockNumber
+          : latest - BigInt(this.confirmations);
       if (safeHead <= 0n) return;
 
       const plans = await this.planAddresses(safeHead);

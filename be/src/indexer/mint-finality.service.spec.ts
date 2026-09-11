@@ -5,7 +5,11 @@ jest.mock('../balance/ledger', () => ({ confirmToHard: jest.fn() }));
 import type { ConfigService } from '@nestjs/config';
 import type { Env } from '../common/config/env.schema';
 import type { PrismaService } from '../common/prisma/prisma.service';
-import type { Finality, FinalityPort } from '../clients/chain/finality.port';
+import type {
+  Finality,
+  FinalityPort,
+  FinalizedHead,
+} from '../clients/chain/finality.port';
 import { MintFinalityService } from './mint-finality.service';
 
 /**
@@ -77,6 +81,11 @@ class StubFinality implements FinalityPort {
   /** 이 서비스는 부르지 않는다 — 재조직 감지는 충전 복구의 몫이다. */
   getReorgWatchFloor(): Promise<bigint | null> {
     return Promise.resolve(0n);
+  }
+
+  /** 이 서비스는 부르지 않는다 — safeHead 는 인덱서의 몫이다 (S15P21A503-509). */
+  getFinalizedHead(): Promise<FinalizedHead> {
+    return Promise.resolve({ kind: 'UNSUPPORTED' });
   }
 }
 
