@@ -20,12 +20,13 @@ import { HttpAiAdapter } from './http-ai.adapter';
 const BASE_URL = 'http://ai.test:8000';
 
 /**
- * 타임아웃 셋을 **모두 다른 값으로** 둔다. 같은 값이면 생성자 인자가 뒤바뀌어도 테스트가
+ * 타임아웃 넷을 **모두 다른 값으로** 둔다. 같은 값이면 생성자 인자가 뒤바뀌어도 테스트가
  * 통과한다 — 그러면 화면이 기다리는 챗봇이 60초짜리가 되는 사고를 못 잡는다.
  */
 const PREGAME_TIMEOUT = 1000;
 const QNA_TIMEOUT = 500;
 const SCHEDULE_TIMEOUT = 2000;
+const RECAP_TIMEOUT = 3000;
 
 /** `GET /api/pregame` 정상 응답 (`models/pregame.py` 와 같은 8필드) */
 const RESPONSE = {
@@ -89,6 +90,7 @@ describe('HttpAiAdapter', () => {
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
       SCHEDULE_TIMEOUT,
+      RECAP_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -109,6 +111,7 @@ describe('HttpAiAdapter', () => {
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
       SCHEDULE_TIMEOUT,
+      RECAP_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -152,6 +155,7 @@ describe('HttpAiAdapter', () => {
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
       SCHEDULE_TIMEOUT,
+      RECAP_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -175,6 +179,7 @@ describe('HttpAiAdapter', () => {
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
       SCHEDULE_TIMEOUT,
+      RECAP_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -201,6 +206,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
@@ -227,6 +233,7 @@ describe('HttpAiAdapter', () => {
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
       SCHEDULE_TIMEOUT,
+      RECAP_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -252,6 +259,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
@@ -295,6 +303,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchSchedule({ date: '2026-09-11' });
 
       const url = (fetchSpy.mock.calls[0] as unknown as [URL])[0];
@@ -309,6 +318,8 @@ describe('HttpAiAdapter', () => {
             homeTeam: 'LG',
             startsAt: new Date('2026-09-11T09:30:00.000Z'),
             status: 'SCHEDULED',
+            awayScore: null,
+            homeScore: null,
           },
         ],
       });
@@ -322,6 +333,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchSchedule({ date: '2026-09-11' });
 
       expect(result.games).toEqual([]);
@@ -344,6 +356,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchSchedule({ date: '2026-09-11' });
 
       expect(result.games[0]?.startsAt).toBeNull();
@@ -364,6 +377,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchSchedule({ date: '2026-09-11' });
 
       expect(result.games[0]?.status).toBe('서스펜디드');
@@ -378,6 +392,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchSchedule({ date: '2026-09-11' });
 
       await expect(call).rejects.toBeInstanceOf(AiError);
@@ -398,10 +413,70 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchSchedule({ date: '2026-09-11' });
 
       // 1000 이 나오면 사전 정보용 값이 새어 들어온 것이다.
       await expect(call).rejects.toThrow(`timeout ${SCHEDULE_TIMEOUT}ms`);
+    });
+
+    it('끝난 경기의 점수 두 칸을 싣는다 (S15P21A503-494)', async () => {
+      // 복기 생성 잡이 종료 여부와 점수를 **이 응답으로만** 판정한다. 여기서 버리면
+      // 그 잡은 판정할 근거가 사라진다 (kbo_games.status 는 끝난 경기도 SCHEDULED 다).
+      mockFetch(() =>
+        jsonResponse({
+          date: '2026-09-10',
+          games: [
+            {
+              ...SCHEDULE.games[0],
+              status: 'FINISHED',
+              away_score: 5,
+              home_score: 2,
+            },
+          ],
+        }),
+      );
+
+      const result = await new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-10' });
+
+      expect(result.games[0]?.awayScore).toBe(5);
+      expect(result.games[0]?.homeScore).toBe(2);
+    });
+
+    it('점수 키가 빠지면 던진다', async () => {
+      // `.nullish()` 가 아니라 `.nullable()` 인 이유. AI 라우터가 두 칸을 명시로 채우므로
+      // 키가 없는 것은 계약 위반이고, 0 으로 눕혀 통과시키면 0:0 복기가 만들어진다.
+      mockFetch(() =>
+        jsonResponse({
+          date: '2026-09-10',
+          games: [
+            {
+              away_team: '두산',
+              home_team: 'LG',
+              starts_at: null,
+              status: 'FINISHED',
+              home_score: 2,
+            },
+          ],
+        }),
+      );
+
+      const call = new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-10' });
+
+      await expect(call).rejects.toBeInstanceOf(AiError);
+      await expect(call).rejects.toThrow('형식 불일치');
     });
 
     it('games 키가 빠지면 던진다', async () => {
@@ -412,6 +487,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).fetchSchedule({ date: '2026-09-11' });
 
       await expect(call).rejects.toBeInstanceOf(AiError);
@@ -426,6 +502,7 @@ describe('HttpAiAdapter', () => {
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
       ).askQuestion({
         question: '두산 선발 누구야?',
         sessionId: '42:abc123',
@@ -507,6 +584,82 @@ describe('HttpAiAdapter', () => {
       mockFetch(() => jsonResponse({ guardrail_triggered: false }));
 
       await expect(ask()).rejects.toThrow('형식 불일치');
+    });
+  });
+
+  describe('경기 복기 (S15P21A503-494)', () => {
+    const recap = () =>
+      new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
+      ).createRecap({
+        gameDate: '2026-09-10',
+        awayTeam: 'SSG',
+        homeTeam: '두산',
+        awayScore: 1,
+        homeScore: 0,
+      });
+
+    it('POST /api/recap 로 날짜·팀·점수를 snake_case 로 보낸다', async () => {
+      let seenUrl: URL | undefined;
+      let seenInit: RequestInit | undefined;
+      mockFetch((url, init) => {
+        seenUrl = url;
+        seenInit = init;
+        return jsonResponse({ summary: '잠실에서 열린 경기에서 …' });
+      });
+
+      const result = await recap();
+
+      expect(seenUrl?.pathname).toBe('/api/recap');
+      expect(seenInit?.method).toBe('POST');
+
+      const body: unknown = seenInit?.body;
+      expect(typeof body).toBe('string');
+
+      // 점수 두 칸이 빠지면 AI 의 RecapRequest 검증이 422 로 떨어진다 — 필수 인자다.
+      expect(JSON.parse(body as string)).toEqual({
+        game_date: '2026-09-10',
+        away_team: 'SSG',
+        home_team: '두산',
+        away_score: 1,
+        home_score: 0,
+      });
+      expect(result).toEqual({ summary: '잠실에서 열린 경기에서 …' });
+    });
+
+    it('502 를 AiError 로 바꾼다', async () => {
+      // AI 가 스크래퍼의 실패 안내 문구를 200 대신 502 로 바꿔 준다 (S15P21A503-499).
+      // 여기서 던져야 워커가 그 문구를 ai_contents 에 영구 저장하지 않는다.
+      mockFetch(() =>
+        jsonResponse({ detail: '요약 생성에 실패했습니다' }, 502),
+      );
+
+      await expect(recap()).rejects.toBeInstanceOf(AiError);
+      await expect(recap()).rejects.toThrow(
+        'AI 경기 복기 호출 실패 — HTTP 502',
+      );
+    });
+
+    it('다른 셋과 다른 타임아웃을 쓴다', async () => {
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(
+          new DOMException('aborted due to timeout', 'TimeoutError'),
+        );
+
+      // AI 쪽 상한이 60초(httpx 30초 × 2단계)라, 사전 정보용 값이 새어 들어오면
+      // 502 가 오기 직전에 BE 가 먼저 끊는다.
+      await expect(recap()).rejects.toThrow(`timeout ${RECAP_TIMEOUT}ms`);
+    });
+
+    it('summary 키가 빠지면 던진다', async () => {
+      mockFetch(() => jsonResponse({}));
+
+      await expect(recap()).rejects.toThrow('형식 불일치');
     });
   });
 });

@@ -65,6 +65,19 @@ export interface ScheduleGame {
    * 흘러간다. **검증은 값을 저장하는 쪽이 한다** — `ScheduleCollectWorker`.
    */
   status: string;
+  /**
+   * 원정 팀 최종 점수. **경기가 끝나지 않았으면 `null` 이다** (S15P21A503-494).
+   *
+   * 스크래퍼에서 상태 `완료` 는 별도 값이 아니라 **이 칸의 유무에서 파생된다**
+   * (`schedule_server.py` 의 `elif game["awayScore"] is not None: status = "완료"`).
+   * 즉 `status === 'FINISHED'` 와 "점수 두 칸이 차 있다" 는 같은 사실이고, 복기 생성 잡은
+   * 그래도 **둘 다 확인한다** — 한쪽이 어긋나면 0:0 짜리 틀린 복기가 영구 저장된다.
+   *
+   * 일정 수집 잡(S15P21A503-490)은 이 칸을 보지 않는다. `kbo_games` 에 저장할 자리가 없다.
+   */
+  awayScore: number | null;
+  /** 홈 팀 최종 점수. `awayScore` 와 같은 규칙이다. */
+  homeScore: number | null;
 }
 
 /** 하루치 경기 일정. 휴식일은 `games: []` 로 온다 — 실패가 아니다. */
@@ -78,6 +91,30 @@ export interface DailySchedule {
 export interface FetchScheduleParams {
   /** KST 달력 날짜 (`YYYY-MM-DD`) */
   date: string;
+}
+
+/** 경기 복기 생성 인자 (S15P21A503-494). */
+export interface CreateRecapParams {
+  /** KST 달력 날짜 (`YYYY-MM-DD`) */
+  gameDate: string;
+  /** 팀명은 `kbo_games` 에 저장된 값을 그대로 넘긴다 — 스크래퍼 원본이다 */
+  awayTeam: string;
+  homeTeam: string;
+  /**
+   * 최종 점수. **옵셔널이 아니다.**
+   *
+   * AI 의 `RecapRequest` 가 `int` 로 받아 그대로 스크래퍼의 `/boxscore` 에 넘긴다. 점수를
+   * 모르는 경기는 **부르지 않는 것**이 맞다 — 0 으로 메우면 0:0 짜리 복기가 만들어지고,
+   * 그 줄은 이벤트당 한 번만 쓰여 고칠 기회가 없다.
+   */
+  awayScore: number;
+  homeScore: number;
+}
+
+/** 한 경기의 복기 (S15P21A503-494). */
+export interface GameRecap {
+  /** 3~5문장 한 문단. 구조가 없다 — 화면은 문단 그대로 쓴다 */
+  summary: string;
 }
 
 /** 질의응답 인자. */
@@ -124,6 +161,20 @@ export interface AiPort {
    * @throws {AiError} 연결 실패 · 타임아웃 · AI 오류 응답 · 응답 형식 불일치
    */
   fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule>;
+
+  /**
+   * 끝난 경기 하나의 복기를 받아온다 (S15P21A503-494).
+   *
+   * AI 가 박스스코어 조회와 복기 생성 두 단계를 한 호출로 묶어 준다. **응답이 수 초 걸리고
+   * 캐시가 없다** — 부르는 쪽이 순차로 불러야 한다.
+   *
+   * **실패 문구를 BE 가 판별하지 않는다.** 스크래퍼는 복기 생성이 실패해도 안내 문구를 200
+   * 으로 흘리는데, AI 가 그 문구 3종을 알아보고 502 로 바꿔 준다(S15P21A503-499). 그래서
+   * 여기서 받는 `summary` 는 **저장해도 되는 값**이다.
+   *
+   * @throws {AiError} 연결 실패 · 타임아웃 · AI 오류 응답(502 포함) · 응답 형식 불일치
+   */
+  createRecap(params: CreateRecapParams): Promise<GameRecap>;
 
   /**
    * 질문 하나에 답을 받아온다. **단발이고 아무것도 저장하지 않는다.**

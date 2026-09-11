@@ -9,9 +9,11 @@ import {
   type AiAnswer,
   type AiPort,
   type AskQuestionParams,
+  type CreateRecapParams,
   type DailySchedule,
   type FetchPregameBriefParams,
   type FetchScheduleParams,
+  type GameRecap,
   type PregameBrief,
   type PregameTeamBrief,
   type ScheduleGame,
@@ -76,7 +78,14 @@ type TeamRank = z.infer<typeof teamRankSchema>;
  * **모르는 상태 하나 때문에 그날 일정 전체가 버려진다** — 나머지 경기는 멀쩡한데도.
  * 경기 단위로 걸러내는 것이 맞아서 검증은 워커가 한다.
  *
- * 점수 두 칸은 받지 않는다. `kbo_games` 에 저장할 칸이 없어 포트까지 올릴 이유가 없다.
+ * 점수 두 칸은 `kbo_games` 에 저장하지 않는다 — 그래도 받는다. **복기 생성 잡
+ * (S15P21A503-494)이 종료 여부와 점수를 이 응답으로 판정하기 때문이다.** `kbo_games.status`
+ * 로는 판정할 수 없다(일정 수집이 지난 날짜를 다시 받지 않아 끝난 경기도 `SCHEDULED` 로
+ * 남는다). 일정 수집 잡은 이 두 칸을 그냥 안 본다.
+ *
+ * `starts_at` 과 달리 `.nullish()` 가 아니라 `.nullable()` 인 것은 의도다 — AI 의 `GameInfo`
+ * 는 pydantic 기본값에 기대지 않고 **라우터가 두 칸을 명시로 채우므로**, 키가 빠지면 그건
+ * 계약 위반이 맞다 (`recent_form_a` 와 같은 판단).
  */
 const scheduleResponseSchema = z.object({
   date: z.string(),
@@ -86,11 +95,18 @@ const scheduleResponseSchema = z.object({
       home_team: z.string(),
       starts_at: z.string().nullable(),
       status: z.string(),
+      away_score: z.number().nullable(),
+      home_score: z.number().nullable(),
     }),
   ),
 });
 
 type ScheduleResponse = z.infer<typeof scheduleResponseSchema>;
+
+/** `POST /api/recap` 응답 (`ai/server/src/kbo_ai_server/models/recap.py`) */
+const recapResponseSchema = z.object({
+  summary: z.string(),
+});
 
 /** 오류 로그에 실을 응답 본문 길이. 전문을 실으면 LLM 출력이 통째로 로그에 들어간다. */
 const ERROR_BODY_CHARS = 200;
@@ -104,15 +120,17 @@ const ERROR_BODY_CHARS = 200;
  */
 export class HttpAiAdapter implements AiPort {
   /**
-   * **타임아웃이 셋인 것은 세 호출의 성격이 다르기 때문이다** (S15P21A503-504 · -490).
+   * **타임아웃이 넷인 것은 네 호출의 성격이 다르기 때문이다** (S15P21A503-504 · -490 · -494).
    * 사전 정보는 백그라운드 잡이 기다리는 수십 초짜리, 질의응답은 화면이 기다리는 것,
-   * 경기 일정은 AI 가 스크래퍼를 부르는 30초를 기다려야 하는 백그라운드 호출이다.
+   * 경기 일정은 AI 가 스크래퍼를 부르는 30초를 기다려야 하는 백그라운드 호출이고,
+   * 복기는 AI 안에서 그 30초짜리가 **두 번 연달아** 도는 호출이다 (`env.schema.ts` 참고).
    */
   constructor(
     private readonly baseUrl: string,
     private readonly pregameTimeoutMs: number,
     private readonly qnaTimeoutMs: number,
     private readonly scheduleTimeoutMs: number,
+    private readonly recapTimeoutMs: number,
   ) {}
 
   async fetchPregameBrief(
@@ -153,6 +171,25 @@ export class HttpAiAdapter implements AiPort {
 
     const payload = await this.send(url, this.scheduleTimeoutMs, '경기 일정');
     return toSchedule(this.parse(scheduleResponseSchema, payload, '경기 일정'));
+  }
+
+  async createRecap(params: CreateRecapParams): Promise<GameRecap> {
+    const url = new URL('/api/recap', this.baseUrl);
+
+    const payload = await this.send(url, this.recapTimeoutMs, '경기 복기', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        game_date: params.gameDate,
+        away_team: params.awayTeam,
+        home_team: params.homeTeam,
+        away_score: params.awayScore,
+        home_score: params.homeScore,
+      }),
+    });
+
+    // 실패는 502 로 와서 `send` 가 이미 던졌다. 여기까지 온 문구는 저장해도 되는 값이다.
+    return this.parse(recapResponseSchema, payload, '경기 복기');
   }
 
   /**
@@ -224,6 +261,8 @@ function toScheduleGame(game: ScheduleResponse['games'][number]): ScheduleGame {
     homeTeam: game.home_team,
     startsAt: toStartsAt(game.starts_at),
     status: game.status,
+    awayScore: game.away_score,
+    homeScore: game.home_score,
   };
 }
 

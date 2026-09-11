@@ -101,10 +101,16 @@ class StubAi implements AiPort {
     });
   }
 
-  /** 생성 잡은 챗봇도 일정 조회도 부르지 않는다. 불리면 그 자체가 버그라 던진다. */
+  /** 생성 잡은 챗봇도 일정 조회도 복기 생성도 부르지 않는다. 불리면 그 자체가 버그다. */
   askQuestion(): Promise<never> {
     return Promise.reject(
       new Error('생성 잡이 askQuestion 을 부를 이유가 없다'),
+    );
+  }
+
+  createRecap(): Promise<never> {
+    return Promise.reject(
+      new Error('생성 잡이 createRecap 을 부를 이유가 없다'),
     );
   }
 

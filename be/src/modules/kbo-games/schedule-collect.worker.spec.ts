@@ -46,7 +46,15 @@ function scheduled(
   homeTeam: string,
   startsAt: Date | null = SIX_THIRTY_PM,
 ): ScheduleGame {
-  return { awayTeam, homeTeam, startsAt, status: 'SCHEDULED' };
+  // 점수 두 칸은 이 잡이 보지 않는 값이다 (S15P21A503-494 가 포트에 올렸다).
+  return {
+    awayTeam,
+    homeTeam,
+    startsAt,
+    status: 'SCHEDULED',
+    awayScore: null,
+    homeScore: null,
+  };
 }
 
 /** 포트의 테스트 더블. 어댑터 구현체는 `ports-only-no-adapter-import` 가 막는다. */
@@ -81,6 +89,13 @@ class FakeAi implements AiPort {
   askQuestion(): Promise<never> {
     return Promise.reject(
       new Error('일정 수집 잡이 askQuestion 을 부를 이유가 없다'),
+    );
+  }
+
+  /** 복기 생성은 별도 잡이다 (S15P21A503-494). */
+  createRecap(): Promise<never> {
+    return Promise.reject(
+      new Error('일정 수집 잡이 createRecap 을 부를 이유가 없다'),
     );
   }
 }
@@ -273,6 +288,8 @@ describe('ScheduleCollectWorker', () => {
           homeTeam: 'LG',
           startsAt: null,
           status: 'CANCELLED',
+          awayScore: null,
+          homeScore: null,
         },
       ]);
 
@@ -296,6 +313,8 @@ describe('ScheduleCollectWorker', () => {
           homeTeam: 'LG',
           startsAt: null,
           status: 'CANCELLED',
+          awayScore: null,
+          homeScore: null,
         },
       ]);
 

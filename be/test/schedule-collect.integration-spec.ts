@@ -62,6 +62,13 @@ class StubAi implements AiPort {
       new Error('일정 수집 잡이 askQuestion 을 부를 이유가 없다'),
     );
   }
+
+  /** 복기 생성은 별도 잡이다 (S15P21A503-494). */
+  createRecap(): Promise<never> {
+    return Promise.reject(
+      new Error('일정 수집 잡이 createRecap 을 부를 이유가 없다'),
+    );
+  }
 }
 
 function game(
@@ -69,7 +76,15 @@ function game(
   status: string,
   awayTeam = AWAY_TEAM,
 ): ScheduleGame {
-  return { awayTeam, homeTeam: HOME_TEAM, startsAt, status };
+  // 점수 두 칸은 이 잡이 보지 않는 값이다 (S15P21A503-494 가 포트에 올렸다).
+  return {
+    awayTeam,
+    homeTeam: HOME_TEAM,
+    startsAt,
+    status,
+    awayScore: null,
+    homeScore: null,
+  };
 }
 
 describe('경기 일정 수집 (통합)', () => {
