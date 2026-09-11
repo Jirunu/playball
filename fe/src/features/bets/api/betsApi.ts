@@ -36,10 +36,7 @@ function isBetStatus(value: unknown): value is BetStatus {
 }
 
 function isBettingEventStatus(value: unknown): value is BettingEventStatus {
-  return (
-    typeof value === 'string' &&
-    (BETTING_EVENT_STATUSES as readonly string[]).includes(value)
-  )
+  return typeof value === 'string' && (BETTING_EVENT_STATUSES as readonly string[]).includes(value)
 }
 
 function isClaimStatus(value: unknown): value is ClaimStatus {
@@ -442,7 +439,12 @@ function parseMyBetsPageResponse(value: unknown): MyBetsPageResponse {
     typeof value.page !== 'number' ||
     typeof value.size !== 'number' ||
     typeof value.totalElements !== 'number' ||
-    typeof value.totalPages !== 'number'
+    typeof value.totalPages !== 'number' ||
+    // 적중 집계는 봉투에 함께 온다 (S15P21A503-511). 폴백을 두지 않는다 — 없는 값을
+    // 만들어 내면 "아직 판정 없음"과 "다 틀렸다"가 같은 화면이 된다.
+    typeof value.settledBets !== 'number' ||
+    typeof value.hitBets !== 'number' ||
+    !(value.hitRate === null || typeof value.hitRate === 'number')
   ) {
     throw new TypeError('내 참가 내역 응답 형식이 올바르지 않습니다.')
   }
@@ -453,6 +455,9 @@ function parseMyBetsPageResponse(value: unknown): MyBetsPageResponse {
     size: value.size,
     totalElements: value.totalElements,
     totalPages: value.totalPages,
+    hitRate: value.hitRate,
+    settledBets: value.settledBets,
+    hitBets: value.hitBets,
   }
 }
 
