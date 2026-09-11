@@ -201,6 +201,20 @@ export const ERROR_CODES = {
    * 실패라 체인에 아무것도 남지 않는다(`withdrawals.service.ts` 의 `RESTORE_ON`).
    */
   WITHDRAW_CHAIN_REJECTED: 'WITHDRAW_CHAIN_REJECTED',
+  /**
+   * 이미 접수된 논스로 다시 인출 접수 (409). 판정은 `point_transactions` 의
+   * UNIQUE(userId, nonce) 가 한다 — 재시도하려면 서명 재료부터 다시 받아야 한다.
+   *
+   * 🔴 **이 코드가 없으면 인덱서가 멈춘다** (S15P21A503-446). 같은 논스로 두 줄이 생기면
+   * 소각 로그 하나가 두 줄을 동시에 물어 **같은 온체인 좌표**를 쓰고, 그 순간
+   * UNIQUE(chainId, txHash, logIndex) 를 위반해 틱 전체가 롤백된다. 커서가 서면 인출만이
+   * 아니라 충전 확정·베팅 확정·정산·수령이 전부 멈춘다.
+   *
+   * `BET_NONCE_DUPLICATED` 와 뜻은 같지만 **재사용하지 않는다** — 인출하다 막힌 사용자에게
+   * 베팅 관련 문구가 나가면 안 된다. `WITHDRAW_INSUFFICIENT_BALANCE` 가 `BET_*` 를
+   * 재사용하지 않은 것과 같은 판단이다.
+   */
+  WITHDRAW_NONCE_DUPLICATED: 'WITHDRAW_NONCE_DUPLICATED',
 
   // ── 응모 도메인 (S15P21A503-514) ──
   //
