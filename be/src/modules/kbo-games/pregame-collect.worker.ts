@@ -94,9 +94,16 @@ export class PregameCollectWorker {
   /**
    * 한 경기의 사전 정보를 받아 저장한다.
    *
+   * **`private` 이 아니다** — 생성 워커(S15P21A503-491)가 부른다. 티켓이 *"사전 정보가
+   * 아직 없으면 먼저 수집한 뒤 만든다"* 고 요구하는데, 정오 수집을 놓친 경기(서버가 내려가
+   * 있었거나 일정이 늦게 들어온 경우)가 이벤트만 먼저 생기면 **그 경기는 사전 정보를
+   * 영영 못 받는다.** 수집은 경기당 한 번뿐이기 때문이다.
+   *
+   * 같은 모듈 안이라 depcruise `no-cross-module-import` 와 무관하다.
+   *
    * @returns `stored` 저장함 · `skipped` 사이에 낀 실행이 이미 넣음 · `failed` 실패
    */
-  private async collectOne(game: {
+  async collectOne(game: {
     id: bigint;
     awayTeam: string;
     homeTeam: string;
