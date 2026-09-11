@@ -23,11 +23,11 @@
     "lint:fix": "eslint \"{src,apps,libs,test,prisma}/**/*.{ts,mts}\" --fix",
     "typecheck": "tsc --noEmit",
     "depcruise": "depcruise src",
-    "test": "jest",
+    "test": "pnpm --filter @app/shared build && jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "node prisma/db-sync.mts .env.test && jest --config ./test/jest-e2e.json"
+    "test:e2e": "pnpm --filter @app/shared build && node prisma/db-sync.mts .env.test && jest --config ./test/jest-e2e.json"
   },
   "dependencies": {
     "@app/shared": "workspace:*",
