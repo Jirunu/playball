@@ -11,6 +11,8 @@ import { HttpAiAdapter } from './http-ai.adapter';
  *    모른다.
  * 2. **실패가 전부 `AiError` 로 나오는가**. 잡이 이걸로 "저장하지 않고 다음에 다시" 를
  *    판단한다. 새는 예외가 있으면 스케줄러의 `catch` 까지 올라가 그 회차가 통째로 멈춘다.
+ * 3. **값 없음(`null`)과 계약 위반(키 누락)을 가르는가** (S15P21A503-522). 전자를 후자로
+ *    취급하면 전적 한 칸 때문에 응답 전체가 버려진다.
  */
 
 const BASE_URL = 'http://ai.test:8000';
@@ -136,6 +138,26 @@ describe('HttpAiAdapter', () => {
     expect(result.away.newsSummary).toBe('두산 선발 발표');
   });
 
+  it('전적 칸이 null 이어도 나머지를 버리지 않는다', async () => {
+    // S15P21A503-518 이후 AI 가 주는 모양 — 스크래퍼에 최근 경기 기록이 없거나
+    // 맞대결 기록이 없으면 그 칸만 null 이다.
+    mockFetch(() =>
+      jsonResponse({ ...RESPONSE, recent_form_a: null, head_to_head_b: null }),
+    );
+
+    const result = await new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+      awayTeam: '두산',
+      homeTeam: 'LG',
+    });
+
+    expect(result.away.recentForm).toBeNull();
+    expect(result.home.headToHead).toBeNull();
+    // 한 칸이 비었다고 응답 전체가 버려지면 그 경기의 사전 정보가 영영 안 채워진다.
+    expect(result.away.rank).toBe('3');
+    expect(result.away.newsSummary).toBe('두산 선발 발표');
+    expect(result.home.recentForm).toBe('최근 5경기 4승 1패');
+  });
+
   it.each([
     ['404 (순위표에 없는 팀명)', 404],
     ['502 (순위표 조회 실패)', 502],
@@ -174,19 +196,24 @@ describe('HttpAiAdapter', () => {
     await expect(call).rejects.toThrow('timeout 1000ms');
   });
 
-  it('응답 형식이 어긋나면 저장되기 전에 던진다', async () => {
-    // news_summary_b 가 빠진 응답. 통과시키면 undefined 가 섞인 JSON 이 저장되고,
-    // 경기당 한 번만 만들어지므로 그 상태가 굳는다.
-    const broken: Record<string, unknown> = { ...RESPONSE };
-    delete broken.news_summary_b;
-    mockFetch(() => jsonResponse(broken));
+  it.each(['news_summary_b', 'recent_form_a'])(
+    '%s 키가 빠지면 저장되기 전에 던진다',
+    async (missingKey) => {
+      // 통과시키면 undefined 가 섞인 JSON 이 저장되고, 경기당 한 번만 만들어지므로
+      // 그 상태가 굳는다. `recent_form_a` 는 값이 null 로 올 수는 있어도 (위 케이스)
+      // 키 자체가 없는 건 계약 위반이다 — 스키마가 `.nullish()` 가 아니라 `.nullable()`
+      // 인 이유가 이것이다.
+      const broken: Record<string, unknown> = { ...RESPONSE };
+      delete broken[missingKey];
+      mockFetch(() => jsonResponse(broken));
 
-    const call = new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
-      awayTeam: '두산',
-      homeTeam: 'LG',
-    });
+      const call = new HttpAiAdapter(BASE_URL, 1000).fetchPregameBrief({
+        awayTeam: '두산',
+        homeTeam: 'LG',
+      });
 
-    await expect(call).rejects.toBeInstanceOf(AiError);
-    await expect(call).rejects.toThrow('형식 불일치');
-  });
+      await expect(call).rejects.toBeInstanceOf(AiError);
+      await expect(call).rejects.toThrow('형식 불일치');
+    },
+  );
 });

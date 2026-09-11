@@ -28,16 +28,25 @@ const teamRankSchema = z.object({
   gb: z.string().nullish(),
 });
 
-/** `GET /api/pregame` 응답 (`ai/server/src/kbo_ai_server/models/pregame.py`) */
+/**
+ * `GET /api/pregame` 응답 (`ai/server/src/kbo_ai_server/models/pregame.py`)
+ *
+ * **전적 네 칸은 값이 없으면 `null` 로 온다** (S15P21A503-518). `teamRankSchema` 와 달리
+ * `.nullish()` 가 아니라 `.nullable()` 인 것은 의도다 — 저쪽은 pydantic 기본값이 `None` 이라
+ * 키가 빠질 여지를 열어 둔 것이고, 이 네 칸은 **키가 빠지면 그건 계약 위반이 맞다.**
+ *
+ * `news_summary_a/b` 만 여전히 `z.string()` 이다. AI 가 값이 없을 때도 `"관련 뉴스 없음"`
+ * 문자열을 주기 때문이다 (`ai.port.ts` 의 `newsSummary` 주석 참고).
+ */
 const pregameResponseSchema = z.object({
   team_a: teamRankSchema,
   team_b: teamRankSchema,
   news_summary_a: z.string(),
   news_summary_b: z.string(),
-  recent_form_a: z.string(),
-  recent_form_b: z.string(),
-  head_to_head_a: z.string(),
-  head_to_head_b: z.string(),
+  recent_form_a: z.string().nullable(),
+  recent_form_b: z.string().nullable(),
+  head_to_head_a: z.string().nullable(),
+  head_to_head_b: z.string().nullable(),
 });
 
 type PregameResponse = z.infer<typeof pregameResponseSchema>;
@@ -128,8 +137,8 @@ function toBrief(response: PregameResponse): PregameBrief {
 function toTeamBrief(
   rank: TeamRank,
   newsSummary: string,
-  recentForm: string,
-  headToHead: string,
+  recentForm: string | null,
+  headToHead: string | null,
 ): PregameTeamBrief {
   return {
     team: rank.team,

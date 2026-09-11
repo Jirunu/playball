@@ -11,13 +11,16 @@ import type {
 } from '../ai.port';
 
 /**
- * 값이 없을 때의 문구.
+ * 뉴스 요약이 없을 때의 문구.
  *
- * AI 서버가 kbo-scraper 조회에 실패했을 때 쓰는 폴백 문구와 **같은 값**이다
- * (`ai/server/src/kbo_ai_server/routers/pregame.py` 의 `_recent_form`). 화면에 이미
- * 나올 수 있는 문구라 여기서 새 문구를 만들지 않는다.
+ * AI 서버가 뉴스를 못 찾았을 때 주는 문구와 **같은 값**이다
+ * (`ai/server/src/kbo_ai_server/services/news_extraction_service.py` 의
+ * `extract_team_info`). 화면에 이미 나올 수 있는 문구라 여기서 새 문구를 만들지 않는다.
+ *
+ * 전적 두 칸에는 이런 상수가 없다 — S15P21A503-518 이후 AI 가 `null` 을 주므로 여기서도
+ * `null` 이다.
  */
-const NO_DATA = '정보 없음';
+const NO_NEWS = '관련 뉴스 없음';
 
 /**
  * 고정 응답 AI 어댑터.
@@ -27,7 +30,7 @@ const NO_DATA = '정보 없음';
  * 영원히 확정되지 않는다"* 와 같은 자리다. 여기서 던지면 `AI_ADAPTER=fallback` 인 로컬에서
  * `ai_contents` 에 아무것도 생기지 않아, 그것을 읽는 S15P21A503-182 를 붙여 볼 수 없다.
  *
- * 예측·추천 표현이 섞일 여지도 없다 — 전부 고정 문자열이다 (CLAUDE.md §7 의 AI 불변식).
+ * 예측·추천 표현이 섞일 여지도 없다 — 전부 고정값이다 (CLAUDE.md §7 의 AI 불변식).
  */
 export class FallbackAiAdapter implements AiPort {
   fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief> {
@@ -38,7 +41,13 @@ export class FallbackAiAdapter implements AiPort {
   }
 }
 
-/** 받은 팀명만 그대로 싣고 나머지는 비운다. */
+/**
+ * 받은 팀명만 그대로 싣고 나머지는 비운다.
+ *
+ * **실제 AI 응답의 "값 없음" 모양을 그대로 흉내낸다.** 여기서 문자열을 주면
+ * `AI_ADAPTER=fallback` 인 로컬에서는 `null` 분기가 한 번도 안 밟혀, 그 분기를 붙이는
+ * S15P21A503-492 를 로컬에서 확인할 수 없다.
+ */
 function emptyTeamBrief(team: string): PregameTeamBrief {
   return {
     team,
@@ -48,8 +57,8 @@ function emptyTeamBrief(team: string): PregameTeamBrief {
     draws: null,
     winRate: null,
     gamesBehind: null,
-    newsSummary: NO_DATA,
-    recentForm: NO_DATA,
-    headToHead: NO_DATA,
+    newsSummary: NO_NEWS,
+    recentForm: null,
+    headToHead: null,
   };
 }
