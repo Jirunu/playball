@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -70,7 +70,7 @@ describe('인증 가드와 세션 조회 (e2e)', () => {
     await prisma.user.create({
       data: {
         loginId: LOGIN_ID,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: NICKNAME,
         walletAddress: WALLET,
         address: '서울특별시 강남구 테헤란로 2',

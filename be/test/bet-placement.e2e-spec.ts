@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+﻿import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -189,7 +189,7 @@ describe('베팅 접수 (e2e)', () => {
     const member = await prisma.user.create({
       data: {
         loginId: MEMBER.loginId,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: MEMBER.nickname,
         walletAddress: MEMBER.walletAddress,
         address: '서울특별시 강남구 테헤란로 1',

@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { computeMetadataHash } from '@app/shared';
@@ -146,7 +146,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
     return prisma.user.create({
       data: {
         loginId: user.loginId,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: user.nickname,
         role: user.role,
         walletAddress: user.walletAddress,

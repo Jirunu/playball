@@ -9,7 +9,6 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { ACCESS_TOKEN_TTL, type AccessTokenClaims } from './access-token';
 import { AuthService } from './auth.service';
 import type { SignUpRequestDto } from './dto/sign-up.request.dto';
-import { hashPassword } from './password';
 import { computeChallengeMac, issueWalletChallenge } from './wallet-challenge';
 
 const SECRET = 'test-wallet-challenge-secret-at-least-32-chars';
@@ -360,11 +359,25 @@ describe('AuthService.signUp', () => {
 
 const PASSWORD = 'password1234!';
 
+/**
+ * `PASSWORD` 의 scrypt 해시. **값을 박아 둔다** (S15P21A503-482).
+ *
+ * 482 가 해싱을 비동기로 바꾸면서 이 자리가 `hashPassword(PASSWORD)` 에서 바뀌었다.
+ * 그냥 `await` 를 붙이면 `storedUser()` 가 async 가 되어 호출부 여러 곳이 함께 바뀌는데,
+ * **이 값은 픽스처일 뿐 매번 새로 만들 이유가 없다.** 고정값이라 테스트도 빨라진다.
+ *
+ * ⚠️ 🔴 **타입 검사가 이 자리를 못 잡았다.** 객체 리터럴이 `Record<string, unknown>` 으로
+ * 느슨해서 `Promise<string>` 이 그대로 들어갔고, 로그인 스펙 6건이 런타임에야 깨졌다.
+ * `await` 누락을 타입이 잡아 준다는 기대가 **모든 자리에서 성립하지는 않는다.**
+ */
+const PASSWORD_HASH =
+  'scrypt$16384$8$1$62jgz23zsFX5ABuywjL/Cw==$5Ut3YPIdhgmMw44KrMmX2XlETzjljyGj2fO3jZbFQ2kahGqIaMqu7Kh8ismxwlupUODYhwBUHyvGpuQAk6StQA==';
+
 /** 로그인이 select 하는 컬럼 그대로. 여기 필드가 빠지면 서비스가 undefined 를 읽는다. */
 function storedUser(overrides: Partial<Record<string, unknown>> = {}) {
   return {
     id: 7n,
-    passwordHash: hashPassword(PASSWORD),
+    passwordHash: PASSWORD_HASH,
     tokenVersion: 0,
     nickname: '유저07',
     walletAddress: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',

@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -149,7 +149,7 @@ describe('본인 조회 경로 인가 (e2e)', () => {
     role = 'USER',
   ): Promise<{ id: bigint }> {
     return prisma.user.create({
-      data: { ...seed, role, passwordHash: hashPassword(PASSWORD) },
+      data: { ...seed, role, passwordHash: await hashPassword(PASSWORD) },
       select: { id: true },
     });
   }

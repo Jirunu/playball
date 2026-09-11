@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Wallet } from 'ethers';
@@ -123,7 +123,7 @@ describe('선반영 충전 정합성 (통합)', () => {
     const member = await prisma.user.create({
       data: {
         loginId: LOGIN_ID,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: 'e2e정합성',
         walletAddress: WALLET,
         address: '서울특별시 강남구 테헤란로 363',

@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -143,7 +143,7 @@ describe('내 포인트 원장 목록 (e2e)', () => {
 
   async function createUser(seed: typeof MEMBER): Promise<{ id: bigint }> {
     return prisma.user.create({
-      data: { ...seed, passwordHash: hashPassword(PASSWORD) },
+      data: { ...seed, passwordHash: await hashPassword(PASSWORD) },
       select: { id: true },
     });
   }

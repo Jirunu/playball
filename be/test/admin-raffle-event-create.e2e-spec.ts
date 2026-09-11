@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -128,7 +128,7 @@ describe('관리자 응모 이벤트 등록 (e2e)', () => {
     return prisma.user.create({
       data: {
         loginId: user.loginId,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: user.nickname,
         role: user.role,
         walletAddress: user.walletAddress,
