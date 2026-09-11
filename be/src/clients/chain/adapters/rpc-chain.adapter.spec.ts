@@ -316,4 +316,45 @@ describe('배포 검증 캐시 (S15P21A503-452)', () => {
 
     expect(provider.getLogs).not.toHaveBeenCalled();
   });
+
+  /**
+   * 🔴 **상한 거절이 영구 정지가 되던 자리다** (S15P21A503-456, 감사 CHN-09).
+   *
+   * 공개 RPC 는 `eth_getLogs` 에 상한을 둔다. 거절되면 `getEvents` 가 던지고 → `tick()` 이
+   * 던지고 → **커서가 전진하지 않으므로 다음 틱이 같은 범위를 다시 묻는다.** 스스로
+   * 빠져나올 길이 없다.
+   *
+   * 여기서는 **어댑터 배선**을 본다 — 반분 규칙 자체는 `getlogs-range.spec.ts` 가 맡는다.
+   */
+  it('🔴 상한 거절을 만나면 범위를 반분해 다시 묻는다 (S15P21A503-456)', async () => {
+    const { adapter, provider } = createAdapter();
+    provider.getCode.mockResolvedValue('0x60806040');
+
+    // 1~10 은 거절, 나눈 뒤에는 통과한다.
+    provider.getLogs.mockImplementation(
+      (filter: { fromBlock: number; toBlock: number }) => {
+        if (filter.fromBlock === 1 && filter.toBlock === 10) {
+          return Promise.reject(
+            Object.assign(new Error('query returned more than 10000 results'), {
+              code: 'SERVER_ERROR',
+            }),
+          );
+        }
+        return Promise.resolve([]);
+      },
+    );
+
+    await expect(adapter.getEvents(1n, 10n, [ADDRESS])).resolves.toEqual([]);
+
+    // 거절당한 1회 + 반으로 나뉜 2회
+    expect(provider.getLogs).toHaveBeenCalledTimes(3);
+    const ranges = (
+      provider.getLogs.mock.calls as [{ fromBlock: number; toBlock: number }][]
+    ).map(([f]) => [f.fromBlock, f.toBlock]);
+    expect(ranges).toEqual([
+      [1, 10],
+      [1, 5],
+      [6, 10],
+    ]);
+  });
 });

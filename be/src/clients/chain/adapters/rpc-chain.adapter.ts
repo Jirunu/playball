@@ -21,6 +21,7 @@ import {
   TOKEN_EVENT_FRAGMENTS,
   WATCHED_EVENT_NAMES,
 } from '../watched-events';
+import { DEFAULT_MAX_HALVING_DEPTH, fetchLogsByHalving } from './getlogs-range';
 
 /**
  * 논스 조회에만 쓰는 최소 ABI (S15P21A503-199).
@@ -290,11 +291,26 @@ export class RpcChainAdapter implements ChainPort {
       await check;
     }
 
-    const logs = await this.provider.getLogs({
-      address: [...addresses],
-      fromBlock: Number(fromBlock),
-      toBlock: Number(toBlock),
-    });
+    // 🔴 **상한 거절에 범위를 나눠 대응한다** (S15P21A503-456, 감사 CHN-09).
+    //
+    // 공개 RPC 는 `eth_getLogs` 에 상한을 둔다. 예전에는 거절이 그대로 올라가 틱이
+    // 죽었는데, **커서가 전진하지 않으므로 다음 틱이 같은 범위를 다시 물었다** — 스스로
+    // 빠져나올 길이 없는 영구 정지였다.
+    //
+    // 상한이 **아닌** 오류는 여기서 나누지 않고 그대로 올라간다 (`getlogs-range.ts` 참고).
+    const logs = await fetchLogsByHalving(
+      (from, to) =>
+        this.provider.getLogs({
+          address: [...addresses],
+          fromBlock: Number(from),
+          toBlock: Number(to),
+        }),
+      fromBlock,
+      toBlock,
+      DEFAULT_MAX_HALVING_DEPTH,
+      0,
+      this.logger,
+    );
 
     const events: NormalizedChainEvent[] = [];
 
