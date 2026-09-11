@@ -20,6 +20,11 @@ import {
   type WithdrawParam,
 } from '../relayer-tx.port';
 import { classifyEthersError } from './ethers-error';
+import {
+  DEFAULT_WRITE_RPC_OPTIONS,
+  createRpcConnection,
+  type RpcConnectionOptions,
+} from './rpc-connection';
 
 /** PredictionMarket 릴레이어 권한 메서드 ABI 시그니처 조각 */
 export const RELAYER_FUNCTIONS = [
@@ -96,11 +101,21 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
     marketAddress: string,
     privateKey: string,
     readonly chainId: number = 31337,
+    /**
+     * **쓰기** 기본값이다 (S15P21A503-455). 읽기보다 관대하고 **재시도하지 않는다** —
+     * 근거는 `rpc-connection.ts` 의 `DEFAULT_WRITE_RPC_OPTIONS`.
+     */
+    connection: RpcConnectionOptions = DEFAULT_WRITE_RPC_OPTIONS,
   ) {
-    this.provider = new JsonRpcProvider(rpcUrl, chainId, {
-      staticNetwork: true,
-      cacheTimeout: -1,
-    });
+    // `cacheTimeout: -1` 은 그대로 둔다 — 이쪽 관심사(응답 캐시 금지)와 다른 축이다.
+    this.provider = new JsonRpcProvider(
+      createRpcConnection(rpcUrl, connection),
+      chainId,
+      {
+        staticNetwork: true,
+        cacheTimeout: -1,
+      },
+    );
     const wallet = new Wallet(privateKey, this.provider);
     this.relayerAddress = wallet.address;
     this.signer = new NonceManager(wallet);

@@ -1,3 +1,4 @@
+import type { AiPort } from '../ai.port';
 import { FallbackAiAdapter } from './fallback-ai.adapter';
 
 /**
@@ -46,5 +47,25 @@ describe('FallbackAiAdapter', () => {
     });
 
     expect(result).toEqual({ date: '2026-09-11', games: [] });
+  });
+
+  it('질의응답도 던지지 않고 AI 의 보류 문구를 그대로 준다', async () => {
+    // 포트 타입으로 부른다 — 실제 호출자(서비스)가 보는 계약이 이것이고, 어댑터가 질문을
+    // 안 보는 것은 구현 사정이다.
+    const port: AiPort = new FallbackAiAdapter();
+
+    const result = await port.askQuestion({
+      question: '두산 선발 누구야?',
+      sessionId: '42:abc123',
+    });
+
+    // AI 서버의 `_INSUFFICIENT_RESPONSE` 와 같은 값이라 화면에 새 문구가 생기지 않는다.
+    expect(result.answer).toBe(
+      '죄송하지만 현재 제공되는 데이터로는 확인이 어렵습니다.',
+    );
+
+    // 🔴 가드레일에 걸린 것이 아니라 **AI 서버가 없어서** 답하지 못한 것이다.
+    // true 로 주면 화면이 "답하지 않기로 했다" 로 잘못 읽는다.
+    expect(result.isGuardrailTriggered).toBe(false);
   });
 });

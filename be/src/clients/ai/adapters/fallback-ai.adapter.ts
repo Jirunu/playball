@@ -4,6 +4,7 @@
  */
 
 import type {
+  AiAnswer,
   AiPort,
   DailySchedule,
   FetchPregameBriefParams,
@@ -23,6 +24,15 @@ import type {
  * `null` 이다.
  */
 const NO_NEWS = '관련 뉴스 없음';
+
+/**
+ * 근거가 부족할 때 AI 가 주는 보류 문구.
+ *
+ * `ai/server/src/kbo_ai_server/services/qna_service.py` 의 `_INSUFFICIENT_RESPONSE` 와
+ * **같은 값**이다. 여기서 새 문구를 만들지 않는다 — 화면에 이미 나올 수 있는 문장이다.
+ */
+const INSUFFICIENT_ANSWER =
+  '죄송하지만 현재 제공되는 데이터로는 확인이 어렵습니다.';
 
 /**
  * 고정 응답 AI 어댑터.
@@ -56,6 +66,22 @@ export class FallbackAiAdapter implements AiPort {
    */
   fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
     return Promise.resolve({ date: params.date, games: [] });
+  }
+
+  /**
+   * 질문을 보지 않고 보류 문구를 돌려준다.
+   *
+   * **`isGuardrailTriggered` 는 `false` 다.** 가드레일에 걸린 것이 아니라 **AI 서버가 없어서**
+   * 답하지 못한 것이라, `true` 로 주면 화면이 "답하지 않기로 했다"로 잘못 읽는다
+   * (`AiAnswer.isGuardrailTriggered` 주석).
+   */
+  // 질문을 보지 않으므로 인자를 받지 않는다. `AiPort` 를 통해 부르는 쪽은 계약대로
+  // 인자를 넘기면 되고, 여기서 받아만 두면 미사용 인자로 린트에 걸린다.
+  askQuestion(): Promise<AiAnswer> {
+    return Promise.resolve({
+      answer: INSUFFICIENT_ANSWER,
+      isGuardrailTriggered: false,
+    });
   }
 }
 

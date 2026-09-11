@@ -139,7 +139,9 @@ describe('응답 계약 (e2e)', () => {
         .get('/api/v1/health')
         .expect(200);
 
-      expect(res.body).toEqual({ success: true, data: { db: 'ok' } });
+      // 보는 것은 **봉투**다 — `data` 안에 무엇이 더 실리는지는 이 파일의 관심이 아니다.
+      // (S15P21A503-457 이 `data.indexer` 를 더했다. 그쪽 계약은 `test/health.e2e-spec.ts`.)
+      expect(res.body).toMatchObject({ success: true, data: { db: 'ok' } });
     });
   });
 
@@ -404,6 +406,10 @@ describe('requestId (e2e)', () => {
       .get('/api/v1/health')
       .expect(200);
 
-    expect(res.body).toEqual({ success: true, data: { db: 'ok' } });
+    // 🔴 단정 대상은 **봉투의 최상위 키**다. 통째 비교로 두면 어느 엔드포인트든 응답
+    // 본문을 넓힐 때마다 여기가 깨지는데, 그것은 이 테스트가 보려는 것이 아니다
+    // (S15P21A503-457 이 `data.indexer` 를 더하며 실제로 걸렸다).
+    expect(Object.keys(res.body as object).sort()).toEqual(['data', 'success']);
+    expect(res.body).toMatchObject({ success: true, data: { db: 'ok' } });
   });
 });

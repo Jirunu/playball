@@ -9,6 +9,7 @@ import { JsonRpcProvider } from 'ethers';
 import type { Env } from '../../common/config/env.schema';
 import { MockFinalityAdapter } from './adapters/mock-finality.adapter';
 import { RpcFinalityAdapter } from './adapters/rpc-finality.adapter';
+import { createRpcConnection } from './adapters/rpc-connection';
 import { FINALITY_PORT, type FinalityPort } from './finality.port';
 
 /**
@@ -36,8 +37,15 @@ import { FINALITY_PORT, type FinalityPort } from './finality.port';
 
         // provider 를 여기서 만들어 넘긴다 — 어댑터가 URL 로 직접 만들면 가짜 provider 를
         // 넣을 자리가 없어, `finalized` 지원 판정과 폴백 경로를 단위 테스트로 볼 수 없다.
+        // 🔴 URL 문자열이 아니라 `FetchRequest` 다 (S15P21A503-455). 타임아웃이 거기 있어,
+        // 문자열로 넘기던 동안 ethers 기본값 300초가 사실상의 정책이었다.
+        const connection = createRpcConnection(rpcUrl, {
+          timeoutMs: config.get('CHAIN_RPC_TIMEOUT_MS', { infer: true }),
+          maxAttempts: config.get('CHAIN_RPC_MAX_ATTEMPTS', { infer: true }),
+        });
+
         return new RpcFinalityAdapter(
-          new JsonRpcProvider(rpcUrl, chainId, { staticNetwork: true }),
+          new JsonRpcProvider(connection, chainId, { staticNetwork: true }),
           chainId,
           config.get('CHAIN_CONFIRMATIONS', { infer: true }),
           config.get('REORG_WATCH_BLOCKS', { infer: true }),

@@ -3,7 +3,7 @@
  * @description 온체인 이벤트 로그를 폴링하여 불변 원장(ChainEvent)에 기록하고 도메인 프로젝션을 갱신하는 코어 인덱서 서비스
  */
 
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '../generated/prisma/client';
 import {
@@ -18,6 +18,7 @@ import {
   type FinalityPort,
 } from '../clients/chain/finality.port';
 import type { Env } from '../common/config/env.schema';
+import { IndexerStatusStore } from '../common/observability/indexer-status.store';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { HANDLERS } from './handlers';
 
@@ -70,6 +71,13 @@ export class IndexerService {
     @Inject(FINALITY_PORT) private readonly finality: FinalityPort,
     private readonly prisma: PrismaService,
     config: ConfigService<Env, true>,
+    /**
+     * 🔴 **`@Optional()` 이다** (S15P21A503-457). 이 서비스를 목으로 조립하는 스펙이 여럿인데
+     * (`mint-confirm` · `settle` 등 통합 스펙), 필수로 두면 그것들이 전부 이 인자를 넘기도록
+     * 고쳐야 한다 — **관측 지표 하나를 붙이려고 도메인 스펙 여럿을 건드리는 것**은 값에 비해
+     * 위험이 크다. 없으면 기록만 건너뛰고 인덱싱은 그대로 돈다.
+     */
+    @Optional() private readonly status?: IndexerStatusStore,
   ) {
     this.confirmations = config.get('CHAIN_CONFIRMATIONS', { infer: true });
     this.batchBlocks = config.get('INDEXER_BATCH_BLOCKS', { infer: true });
@@ -139,7 +147,13 @@ export class IndexerService {
       const pending = plans.filter(
         (p): p is AddressPlan & { to: bigint } => p.to !== null,
       );
-      if (pending.length === 0) return;
+      if (pending.length === 0) {
+        // 🔴 **여기서도 기록한다** (S15P21A503-457). 커서가 머리를 따라잡아 할 일이 없는
+        // 것은 **가장 건강한 상태**다. 그런데 기록을 아래 커밋 뒤에만 두면, 조용한 체인에서
+        // `safeHead` 가 영원히 옛 값에 머물러 **가만히 있는데 지연이 늘어나는 것처럼** 보인다.
+        this.status?.recordSuccess(safeHead);
+        return;
+      }
 
       // 주소별 독립 블록 범위 이벤트 조회
       const fetched = await Promise.all(
@@ -170,6 +184,9 @@ export class IndexerService {
         },
         { timeout: 60 * 1000, maxWait: 10 * 1000 },
       );
+
+      // 커밋 **뒤에** 기록한다 — 트랜잭션이 되감기면 커서가 안 움직였으므로 성공이 아니다.
+      this.status?.recordSuccess(safeHead);
 
       const moved = pending
         .map((p) => `${p.watched.label} ${p.from - 1n}→${p.to}`)

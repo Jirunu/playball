@@ -67,6 +67,10 @@ const MOCK_ADDRESSES: readonly WatchedAddress[] = [
         return new RpcChainAdapter(
           rpcUrl,
           config.get('CHAIN_ID', { infer: true }),
+          {
+            timeoutMs: config.get('CHAIN_RPC_TIMEOUT_MS', { infer: true }),
+            maxAttempts: config.get('CHAIN_RPC_MAX_ATTEMPTS', { infer: true }),
+          },
         );
       },
       inject: [ConfigService],

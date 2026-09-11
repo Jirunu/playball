@@ -3,7 +3,6 @@ import { testConfigModule } from './fixtures/config';
 import {
   AI_PORT,
   type AiPort,
-  type DailySchedule,
   type FetchPregameBriefParams,
   type PregameBrief,
 } from '../src/clients/ai/ai.port';
@@ -56,9 +55,18 @@ class CountingAi implements AiPort {
     });
   }
 
-  /** 이 스펙은 사전 정보 잡만 돌린다 — 일정 수집(S15P21A503-490)은 지나가지 않는다. */
-  fetchSchedule(): Promise<DailySchedule> {
-    throw new Error('이 스펙은 일정을 부르지 않는다');
+  /** 사전 정보 잡은 일정을 부르지 않는다 (S15P21A503-490). 불리면 그 자체가 버그다. */
+  fetchSchedule(): Promise<never> {
+    return Promise.reject(
+      new Error('사전 정보 잡이 fetchSchedule 을 부를 이유가 없다'),
+    );
+  }
+
+  /** 수집 잡은 챗봇을 부르지 않는다. 불리면 그 자체가 버그라 던진다. */
+  askQuestion(): Promise<never> {
+    return Promise.reject(
+      new Error('수집 잡이 askQuestion 을 부를 이유가 없다'),
+    );
   }
 }
 

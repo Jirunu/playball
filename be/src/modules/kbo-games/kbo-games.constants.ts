@@ -1,6 +1,6 @@
 /**
  * @file KboGames 상수
- * @description KBO 경기 파이프라인이 공유하는 시각 기준값과 ai_contents 타입 값.
+ * @description KBO 경기 파이프라인이 공유하는 시각 기준값.
  */
 
 /**
@@ -34,6 +34,3 @@ export const SCHEDULE_COLLECT_HOUR_KST = 6;
  * 생성 워커가 들어오면 같은 값을 쓴다.
  */
 export const EVENT_CREATION_LEAD_MS = 6 * 60 * 60 * 1000;
-
-/** `ai_contents.type` — 경기 전 사전 정보 */
-export const PRE_INFO_TYPE = 'PRE_INFO';

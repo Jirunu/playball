@@ -63,6 +63,30 @@ export const envSchema = z
      * 그래서 분리가 필요 없다.
      */
     CHAIN_CONFIRMATIONS: z.coerce.number().int().min(0).default(5),
+
+    // ── RPC 인내심 (S15P21A503-455, 감사 CHN-08) ────────────────────────
+    //
+    // 🔴 **읽기와 쓰기를 나눈 것이 핵심이다.** 짧은 타임아웃은 읽기에서 순수한 이득이지만
+    // (실패해도 다음 틱이 다시 읽는다), 전송 중 타임아웃은 *"실패"* 가 아니라 **"갔는지
+    // 모른다"** 라서 원장 줄이 미결로 남는다. 자세한 근거는 `adapters/rpc-connection.ts`.
+    //
+    // 설정하지 않으면 ethers 기본값(300초 · 12회)이 정책이 된다.
+
+    /** RPC **읽기** 한 호출의 최대 대기 (ms). 재시도 시간까지 포함한 마감이다 */
+    CHAIN_RPC_TIMEOUT_MS: z.coerce.number().int().min(100).default(10_000),
+    /** RPC **읽기** 최대 시도 횟수 */
+    CHAIN_RPC_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3),
+    /** RPC **쓰기** 한 호출의 최대 대기 (ms). 읽기보다 관대하다 */
+    CHAIN_RPC_SEND_TIMEOUT_MS: z.coerce.number().int().min(100).default(30_000),
+    /**
+     * RPC **쓰기** 최대 시도 횟수.
+     *
+     * 🔴 **기본값 1 은 "재시도하지 않는다" 는 뜻이고, 그게 의도다.** 같은 서명본을 다시
+     * 보내는 판단은 원장을 보는 복구 루틴의 몫이지 HTTP 계층이 몰래 할 일이 아니다.
+     * 올리기 전에 `rpc-connection.ts` 의 `DEFAULT_WRITE_RPC_OPTIONS` 주석을 읽어라.
+     */
+    CHAIN_RPC_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(1),
+
     /** 인덱서 블록 폴링 주기 (ms) */
     INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
     /** 인덱서 1회 조회 최대 블록 범위 */
@@ -280,11 +304,20 @@ export const envSchema = z
     JWT_SECRET: z.string().min(32, '시크릿은 32자 이상이어야 합니다'),
     AI_ADAPTER: z.enum(['http', 'fallback']),
     AI_BASE_URL: z.string().url().optional(),
-    AI_TIMEOUT_MS: z.coerce.number().int().default(3000),
+    // 질의응답(POST /qna) 타임아웃. S15P21A503-182 가 이 값의 첫 사용처다.
+    //
+    // 15초인 근거: AI 담당자 확인으로 **일반적인 응답이 5초**다. 타임아웃을 그 값에 맞추면
+    // 정상 응답의 절반이 502 가 되므로 3배를 여유로 둔다. 모델을 바꿀 수 있다고 해서 더 그렇다.
+    // 30초까지 올리면 근거 부족 폴백(RAG → LLM → 웹 검색 → LLM 재호출)까지 덮지만, 그 경로의
+    // 결말은 대개 고정 보류 문구라 30초 기다리게 하느니 끊고 재시도시키는 편이 낫다.
+    //
+    // ⚠️ AI 쪽에는 상한이 없다 — qna_service 의 OpenAI 클라이언트가 timeout 인자를 주지 않아
+    // SDK 기본값(600초 + 재시도 2회)으로 돈다. **이 값이 /qna 호출 경로의 유일한 상한이다.**
+    AI_TIMEOUT_MS: z.coerce.number().int().default(15000),
     // 사전 정보 조회(GET /api/pregame) 전용 타임아웃 (S15P21A503-504).
     //
     // AI_TIMEOUT_MS 와 나눠 둔 이유는 두 호출의 성격이 다르기 때문이다. 사전 정보 한 번은
-    // 순위표 조회 30초 + 최근 5경기 20초 ×2 + 뉴스 2회 + LLM 추출 2회라 3초로는 끝나지
+    // 순위표 조회 30초 + 최근 5경기 20초 ×2 + 뉴스 2회 + LLM 추출 2회라 15초로도 끝나지
     // 않는다. 그렇다고 AI_TIMEOUT_MS 를 60초로 올리면 챗봇(S15P21A503-182)이 60초짜리
     // 사용자 요청이 된다. 한쪽은 백그라운드 잡, 한쪽은 화면이 기다리는 요청이다.
     AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(60000),

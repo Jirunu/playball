@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Interface, type InterfaceAbi } from 'ethers';
+import { Interface, type FetchRequest, type InterfaceAbi } from 'ethers';
+import { DEFAULT_READ_RPC_OPTIONS } from './rpc-connection';
 import {
   MARKET_EVENT_FRAGMENTS,
   TOKEN_EVENT_FRAGMENTS,
@@ -261,6 +262,27 @@ describe('배포 검증 캐시 (S15P21A503-452)', () => {
   const read = (adapter: RpcChainAdapter) =>
     adapter.getEvents(1n, 2n, [ADDRESS]);
 
+  /**
+   * 🔴 **어댑터가 만든 provider 에 실제로 타임아웃이 걸려 있는가** (S15P21A503-455).
+   *
+   * `createRpcConnection` 이 옳게 동작하는 것과 **어댑터가 그것을 쓰는 것**은 다른 문제다.
+   * URL 문자열을 넘기던 시절로 되돌아가도 컴파일도 테스트도 통과하는데, 그 순간 ethers
+   * 기본값 300초가 조용히 정책으로 복귀한다.
+   */
+  it('🔴 provider 연결에 읽기 타임아웃이 걸려 있다 (S15P21A503-455)', () => {
+    // 진짜 provider 를 봐야 한다 — `createAdapter` 는 그것을 가짜로 덮어쓴다.
+    const adapter = new RpcChainAdapter('http://127.0.0.1:8545', 31337);
+    const provider = (
+      adapter as unknown as { provider: { _getConnection(): FetchRequest } }
+    ).provider;
+
+    const connection = provider._getConnection();
+
+    expect(connection.timeout).toBe(DEFAULT_READ_RPC_OPTIONS.timeoutMs);
+    // 요점은 이쪽이다 — ethers 기본값 300초가 아니다.
+    expect(connection.timeout).not.toBe(300_000);
+  });
+
   it('🔴 getCode 가 한 번 실패해도 다음 호출에서 복구된다', async () => {
     // 이것이 이 티켓의 전부다. 고치기 전에는 캐시된 거부가 계속 돌아와
     // RPC 가 되살아나도 인덱서가 영원히 다시 돌지 못했다.
@@ -315,5 +337,46 @@ describe('배포 검증 캐시 (S15P21A503-452)', () => {
     await expect(read(adapter)).rejects.toThrow('컨트랙트 코드가 없습니다');
 
     expect(provider.getLogs).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 🔴 **상한 거절이 영구 정지가 되던 자리다** (S15P21A503-456, 감사 CHN-09).
+   *
+   * 공개 RPC 는 `eth_getLogs` 에 상한을 둔다. 거절되면 `getEvents` 가 던지고 → `tick()` 이
+   * 던지고 → **커서가 전진하지 않으므로 다음 틱이 같은 범위를 다시 묻는다.** 스스로
+   * 빠져나올 길이 없다.
+   *
+   * 여기서는 **어댑터 배선**을 본다 — 반분 규칙 자체는 `getlogs-range.spec.ts` 가 맡는다.
+   */
+  it('🔴 상한 거절을 만나면 범위를 반분해 다시 묻는다 (S15P21A503-456)', async () => {
+    const { adapter, provider } = createAdapter();
+    provider.getCode.mockResolvedValue('0x60806040');
+
+    // 1~10 은 거절, 나눈 뒤에는 통과한다.
+    provider.getLogs.mockImplementation(
+      (filter: { fromBlock: number; toBlock: number }) => {
+        if (filter.fromBlock === 1 && filter.toBlock === 10) {
+          return Promise.reject(
+            Object.assign(new Error('query returned more than 10000 results'), {
+              code: 'SERVER_ERROR',
+            }),
+          );
+        }
+        return Promise.resolve([]);
+      },
+    );
+
+    await expect(adapter.getEvents(1n, 10n, [ADDRESS])).resolves.toEqual([]);
+
+    // 거절당한 1회 + 반으로 나뉜 2회
+    expect(provider.getLogs).toHaveBeenCalledTimes(3);
+    const ranges = (
+      provider.getLogs.mock.calls as [{ fromBlock: number; toBlock: number }][]
+    ).map(([f]) => [f.fromBlock, f.toBlock]);
+    expect(ranges).toEqual([
+      [1, 10],
+      [1, 5],
+      [6, 10],
+    ]);
   });
 });

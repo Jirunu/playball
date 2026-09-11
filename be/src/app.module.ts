@@ -11,6 +11,7 @@ import { ResponseInterceptor } from './common/interceptors/response.interceptor'
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { envSchema } from './common/config/env.schema';
 import { HealthController } from './common/health/health.controller';
+import { ObservabilityModule } from './common/observability/observability.module';
 import { PrismaModule } from './common/prisma/prisma.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BetsModule } from './modules/bets/bets.module';
@@ -39,6 +40,9 @@ import { ScheduleModule } from '@nestjs/schedule';
     RelayerModule,
     ReorgModule,
     PrismaModule,
+    // `HealthController` 가 인덱서 지연을 읽는다 (S15P21A503-457). `IndexerModule` 도 같은
+    // 모듈을 import 해 **한 인스턴스를 공유**한다 — 따로 provide 하면 값이 건너오지 않는다.
+    ObservabilityModule,
     // cron 스케줄 등록기 (S15P21A503-504). 벽시계 시각이 요구사항인 잡이 생겨 도입했다 —
     // 기존 스케줄러 넷은 주기 폴링이라 그대로 둔다.
     ScheduleModule.forRoot(),
