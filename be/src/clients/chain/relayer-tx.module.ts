@@ -42,6 +42,12 @@ import { RELAYER_TX_PORT, type RelayerTxPort } from './relayer-tx.port';
           marketAddress,
           privateKey,
           chainId,
+          {
+            timeoutMs: config.get('CHAIN_RPC_SEND_TIMEOUT_MS', { infer: true }),
+            maxAttempts: config.get('CHAIN_RPC_SEND_MAX_ATTEMPTS', {
+              infer: true,
+            }),
+          },
         );
 
         new Logger(RelayerTxModule.name).log(

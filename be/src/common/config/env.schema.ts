@@ -63,6 +63,30 @@ export const envSchema = z
      * 그래서 분리가 필요 없다.
      */
     CHAIN_CONFIRMATIONS: z.coerce.number().int().min(0).default(5),
+
+    // ── RPC 인내심 (S15P21A503-455, 감사 CHN-08) ────────────────────────
+    //
+    // 🔴 **읽기와 쓰기를 나눈 것이 핵심이다.** 짧은 타임아웃은 읽기에서 순수한 이득이지만
+    // (실패해도 다음 틱이 다시 읽는다), 전송 중 타임아웃은 *"실패"* 가 아니라 **"갔는지
+    // 모른다"** 라서 원장 줄이 미결로 남는다. 자세한 근거는 `adapters/rpc-connection.ts`.
+    //
+    // 설정하지 않으면 ethers 기본값(300초 · 12회)이 정책이 된다.
+
+    /** RPC **읽기** 한 호출의 최대 대기 (ms). 재시도 시간까지 포함한 마감이다 */
+    CHAIN_RPC_TIMEOUT_MS: z.coerce.number().int().min(100).default(10_000),
+    /** RPC **읽기** 최대 시도 횟수 */
+    CHAIN_RPC_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3),
+    /** RPC **쓰기** 한 호출의 최대 대기 (ms). 읽기보다 관대하다 */
+    CHAIN_RPC_SEND_TIMEOUT_MS: z.coerce.number().int().min(100).default(30_000),
+    /**
+     * RPC **쓰기** 최대 시도 횟수.
+     *
+     * 🔴 **기본값 1 은 "재시도하지 않는다" 는 뜻이고, 그게 의도다.** 같은 서명본을 다시
+     * 보내는 판단은 원장을 보는 복구 루틴의 몫이지 HTTP 계층이 몰래 할 일이 아니다.
+     * 올리기 전에 `rpc-connection.ts` 의 `DEFAULT_WRITE_RPC_OPTIONS` 주석을 읽어라.
+     */
+    CHAIN_RPC_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(1),
+
     /** 인덱서 블록 폴링 주기 (ms) */
     INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
     /** 인덱서 1회 조회 최대 블록 범위 */
