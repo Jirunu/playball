@@ -1,6 +1,7 @@
 import {
   AiError,
   type AiPort,
+  type DailySchedule,
   type FetchPregameBriefParams,
   type PregameBrief,
 } from '../../clients/ai/ai.port';
@@ -73,6 +74,11 @@ class FakeAi implements AiPort {
     }
 
     return Promise.resolve(brief(params.awayTeam, params.homeTeam));
+  }
+
+  /** 이 스펙은 사전 정보 잡만 본다 — 일정 수집(S15P21A503-490)은 별도 스펙이다. */
+  fetchSchedule(): Promise<DailySchedule> {
+    throw new Error('이 스펙은 일정을 부르지 않는다');
   }
 }
 

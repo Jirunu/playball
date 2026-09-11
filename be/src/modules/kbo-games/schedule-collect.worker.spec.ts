@@ -1,0 +1,338 @@
+import { Logger } from '@nestjs/common';
+import {
+  AiError,
+  type AiPort,
+  type DailySchedule,
+  type FetchScheduleParams,
+  type PregameBrief,
+  type ScheduleGame,
+} from '../../clients/ai/ai.port';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { ScheduleCollectWorker } from './schedule-collect.worker';
+
+/**
+ * 경기 일정 수집 처리기 (S15P21A503-490).
+ *
+ * ## 이 스펙이 지키는 것
+ *
+ * 완료 기준은 둘이다 — *"같은 날 여러 번 실행해도 중복되지 않는다"* 와 *"취소된 경기가
+ * 상태로 구분된다"*. 앞의 것은 절반을 DB 의 `@@unique` 가 지키므로 여기서는 **매번 같은
+ * 유니크 키로 upsert 하는지**를 본다 (실제 행이 하나인지는 실 DB 가 있어야 보인다).
+ *
+ * 그리고 **AI 를 못 믿는 두 자리**가 여기의 핵심이다.
+ *
+ * 1. `KBO_GAME_STATUSES` 밖의 상태값이 저장되지 않는가 — 새면 -491 이 그 경기를 영영
+ *    못 본다. DB 는 `VARCHAR(20)` 이라 안 막아 준다
+ * 2. `startsAt: null` 이 `NOT NULL` 컬럼에 닿지 않는가 — 대신 **이미 있는 줄이면 상태만
+ *    갱신**되는가. 이벤트가 붙은 경기가 취소되는 경로다
+ */
+
+/** KST 2026-09-11 06:00 정각 */
+const AT_SIX = new Date('2026-09-10T21:00:00.000Z');
+/** KST 05:59 — 게이트가 막아야 한다 */
+const BEFORE_SIX = new Date('2026-09-10T20:59:00.000Z');
+/** KST 15:00 — 06시에 서버가 꺼져 있다 늦게 뜬 경우 */
+const AFTER_SIX = new Date('2026-09-11T06:00:00.000Z');
+
+/** 위 시각들의 KST 달력 날짜 */
+const TODAY = '2026-09-11';
+/** `@db.Date` 비교·저장용 UTC 자정 값 */
+const TODAY_DATE = new Date('2026-09-11T00:00:00.000Z');
+
+const SIX_THIRTY_PM = new Date('2026-09-11T09:30:00.000Z');
+
+function scheduled(
+  awayTeam: string,
+  homeTeam: string,
+  startsAt: Date | null = SIX_THIRTY_PM,
+): ScheduleGame {
+  return { awayTeam, homeTeam, startsAt, status: 'SCHEDULED' };
+}
+
+/** 포트의 테스트 더블. 어댑터 구현체는 `ports-only-no-adapter-import` 가 막는다. */
+class FakeAi implements AiPort {
+  readonly calls: FetchScheduleParams[] = [];
+  private games: ScheduleGame[] = [];
+  private failure: AiError | null = null;
+
+  returns(games: ScheduleGame[]): void {
+    this.games = games;
+  }
+
+  fails(): void {
+    this.failure = new AiError(
+      'AI 경기 일정 조회 실패 — HTTP 502 스크래퍼 실패',
+    );
+  }
+
+  fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
+    this.calls.push(params);
+
+    if (this.failure) return Promise.reject(this.failure);
+
+    return Promise.resolve({ date: params.date, games: this.games });
+  }
+
+  fetchPregameBrief(): Promise<PregameBrief> {
+    throw new Error('이 스펙은 사전 정보를 부르지 않는다');
+  }
+}
+
+type Mocks = {
+  worker: ScheduleCollectWorker;
+  ai: FakeAi;
+  upsert: jest.Mock;
+  updateMany: jest.Mock;
+  warn: jest.SpyInstance;
+};
+
+function createWorker(options: { updatedRows?: number } = {}): Mocks {
+  const ai = new FakeAi();
+  const upsert = jest.fn().mockResolvedValue({ id: 1n });
+  const updateMany = jest
+    .fn()
+    .mockResolvedValue({ count: options.updatedRows ?? 0 });
+
+  const prisma = {
+    kboGame: { upsert, updateMany },
+  } as unknown as PrismaService;
+
+  const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+  return {
+    worker: new ScheduleCollectWorker(prisma, ai),
+    ai,
+    upsert,
+    updateMany,
+    warn,
+  };
+}
+
+interface UpsertArg {
+  where: unknown;
+  create: Record<string, unknown>;
+  update: Record<string, unknown>;
+}
+
+/** `upsert` 호출의 인자를 꺼낸다. */
+function upsertArg(upsert: jest.Mock, index = 0): UpsertArg {
+  return (upsert.mock.calls[index] as [UpsertArg])[0];
+}
+
+describe('ScheduleCollectWorker', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  describe('시각 게이트', () => {
+    it('06시 전에는 AI 를 부르지 않는다', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([scheduled('두산', 'LG')]);
+
+      const result = await worker.runOnce(BEFORE_SIX);
+
+      expect(ai.calls).toHaveLength(0);
+      expect(upsert).not.toHaveBeenCalled();
+      expect(result).toEqual({ saved: 0, skipped: 0 });
+    });
+
+    it('06시 정각이면 오늘(KST) 일정을 부른다', async () => {
+      const { worker, ai } = createWorker();
+      ai.returns([scheduled('두산', 'LG')]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(ai.calls).toEqual([{ date: TODAY }]);
+      expect(result).toEqual({ saved: 1, skipped: 0 });
+    });
+
+    it('06시를 지나 부팅해도 그날 몫을 집는다 (부팅 보충 실행)', async () => {
+      const { worker, ai } = createWorker();
+      ai.returns([scheduled('두산', 'LG')]);
+
+      const result = await worker.runOnce(AFTER_SIX);
+
+      // 같은 KST 날짜다 — UTC 로는 하루가 넘어가지만 KST 로는 아직 9/11 이다.
+      expect(ai.calls).toEqual([{ date: TODAY }]);
+      expect(result).toEqual({ saved: 1, skipped: 0 });
+    });
+  });
+
+  describe('저장', () => {
+    it('유니크 키로 upsert 하고 갱신은 startsAt·status 만 건드린다', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([scheduled('두산', 'LG')]);
+
+      await worker.runOnce(AT_SIX);
+
+      const arg = upsertArg(upsert);
+      expect(arg.where).toEqual({
+        gameDate_awayTeam_homeTeam: {
+          gameDate: TODAY_DATE,
+          awayTeam: '두산',
+          homeTeam: 'LG',
+        },
+      });
+      expect(arg.create).toEqual({
+        gameDate: TODAY_DATE,
+        startsAt: SIX_THIRTY_PM,
+        awayTeam: '두산',
+        homeTeam: 'LG',
+        status: 'SCHEDULED',
+      });
+      // bettingEventId 는 인덱서 소유다. 여기서 덮으면 이미 만들어진 이벤트와의 연결이 끊긴다.
+      expect(arg.update).toEqual({
+        startsAt: SIX_THIRTY_PM,
+        status: 'SCHEDULED',
+      });
+    });
+
+    it('같은 날 두 번 실행해도 같은 키를 가리킨다 (완료 기준 — 중복 없음)', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([scheduled('두산', 'LG')]);
+
+      await worker.runOnce(AT_SIX);
+      await worker.runOnce(AFTER_SIX);
+
+      expect(upsert).toHaveBeenCalledTimes(2);
+      // 시각이 달라도 gameDate 가 KST 달력 날짜라 키가 같다 — @@unique 가 두 번째를 UPDATE 로 만든다.
+      expect(upsertArg(upsert, 0).where).toEqual(upsertArg(upsert, 1).where);
+    });
+
+    it('취소된 경기가 CANCELLED 로 저장된다 (완료 기준 — 상태 구분)', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([
+        { ...scheduled('두산', 'LG'), status: 'CANCELLED' },
+        { ...scheduled('KIA', '삼성'), status: 'FINISHED' },
+      ]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(upsertArg(upsert, 0).create.status).toBe('CANCELLED');
+      expect(upsertArg(upsert, 1).create.status).toBe('FINISHED');
+      expect(result).toEqual({ saved: 2, skipped: 0 });
+    });
+
+    it('휴식일(games: [])은 실패가 아니다', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(upsert).not.toHaveBeenCalled();
+      expect(result).toEqual({ saved: 0, skipped: 0 });
+    });
+  });
+
+  describe('모르는 상태값 차단', () => {
+    it('KBO_GAME_STATUSES 밖의 값은 저장하지 않고 경고를 남긴다', async () => {
+      const { worker, ai, upsert, updateMany, warn } = createWorker();
+      // AI 의 변환표는 3종뿐이고 모르는 값은 한글 원본을 그대로 흘려보낸다.
+      ai.returns([{ ...scheduled('두산', 'LG'), status: '서스펜디드' }]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(upsert).not.toHaveBeenCalled();
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(result).toEqual({ saved: 0, skipped: 1 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('모르는 경기 상태'),
+      );
+    });
+
+    it('한 경기가 걸러져도 나머지는 저장된다', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([
+        { ...scheduled('두산', 'LG'), status: '서스펜디드' },
+        scheduled('KIA', '삼성'),
+      ]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(upsert).toHaveBeenCalledTimes(1);
+      expect(upsertArg(upsert).create.awayTeam).toBe('KIA');
+      expect(result).toEqual({ saved: 1, skipped: 1 });
+    });
+  });
+
+  describe('시작 시각이 없는 경기', () => {
+    it('이미 있는 줄이면 상태만 갱신한다 (이벤트가 붙은 경기의 취소)', async () => {
+      const { worker, ai, upsert, updateMany } = createWorker({
+        updatedRows: 1,
+      });
+      ai.returns([
+        {
+          awayTeam: '두산',
+          homeTeam: 'LG',
+          startsAt: null,
+          status: 'CANCELLED',
+        },
+      ]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      // startsAt 이 NOT NULL 이라 upsert 로는 갈 수 없다.
+      expect(upsert).not.toHaveBeenCalled();
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { gameDate: TODAY_DATE, awayTeam: '두산', homeTeam: 'LG' },
+        // 시각은 건드리지 않는다 — 원래 값이 남아야 -495 가 언제 열린 경기였는지 안다.
+        data: { status: 'CANCELLED' },
+      });
+      expect(result).toEqual({ saved: 1, skipped: 0 });
+    });
+
+    it('없는 경기면 만들지 않고 경고를 남긴다', async () => {
+      const { worker, ai, upsert, warn } = createWorker({ updatedRows: 0 });
+      ai.returns([
+        {
+          awayTeam: '두산',
+          homeTeam: 'LG',
+          startsAt: null,
+          status: 'CANCELLED',
+        },
+      ]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(upsert).not.toHaveBeenCalled();
+      expect(result).toEqual({ saved: 0, skipped: 1 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('시작 시각 없는 신규 경기'),
+      );
+    });
+  });
+
+  describe('더블헤더 감지', () => {
+    it('한 응답에 같은 팀 조합이 두 번 오면 경고한다', async () => {
+      const { worker, ai, warn } = createWorker();
+      ai.returns([scheduled('두산', 'LG'), scheduled('두산', 'LG')]);
+
+      await worker.runOnce(AT_SIX);
+
+      // 유니크 키가 2차전으로 1차전을 덮어써 조용히 사라진다 — 로그가 유일한 신호다.
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('같은 팀 조합이 하루에 두 번'),
+      );
+    });
+
+    it('다른 경기들끼리는 경고하지 않는다', async () => {
+      const { worker, ai, warn } = createWorker();
+      ai.returns([scheduled('두산', 'LG'), scheduled('KIA', '삼성')]);
+
+      await worker.runOnce(AT_SIX);
+
+      expect(warn).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('AI 실패', () => {
+    it('예외를 삼키지 않고 스케줄러로 올려 보낸다', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.fails();
+
+      // 하루 한 번뿐인 호출이라 격리할 나머지가 없다 — 스케줄러의 catch 가 로그를 남긴다.
+      await expect(worker.runOnce(AT_SIX)).rejects.toThrow(AiError);
+      expect(upsert).not.toHaveBeenCalled();
+    });
+  });
+});

@@ -37,4 +37,14 @@ describe('FallbackAiAdapter', () => {
       expect(team.gamesBehind).toBeNull();
     }
   });
+
+  it('일정은 빈 목록이다 — 휴식일과 같은 모양 (S15P21A503-490)', async () => {
+    // 경기를 지어내지 않는다. 목록 자체가 응답이라 흉내내려면 없는 팀을 만들어야 하고,
+    // 그러면 로컬에서 본 kbo_games 가 실제와 달라진다.
+    const result = await new FallbackAiAdapter().fetchSchedule({
+      date: '2026-09-11',
+    });
+
+    expect(result).toEqual({ date: '2026-09-11', games: [] });
+  });
 });

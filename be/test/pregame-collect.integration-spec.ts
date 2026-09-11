@@ -3,6 +3,7 @@ import { testConfigModule } from './fixtures/config';
 import {
   AI_PORT,
   type AiPort,
+  type DailySchedule,
   type FetchPregameBriefParams,
   type PregameBrief,
 } from '../src/clients/ai/ai.port';
@@ -53,6 +54,11 @@ class CountingAi implements AiPort {
       away: teamBrief(params.awayTeam),
       home: teamBrief(params.homeTeam),
     });
+  }
+
+  /** 이 스펙은 사전 정보 잡만 돌린다 — 일정 수집(S15P21A503-490)은 지나가지 않는다. */
+  fetchSchedule(): Promise<DailySchedule> {
+    throw new Error('이 스펙은 일정을 부르지 않는다');
   }
 }
 

@@ -5,7 +5,9 @@
 
 import type {
   AiPort,
+  DailySchedule,
   FetchPregameBriefParams,
+  FetchScheduleParams,
   PregameBrief,
   PregameTeamBrief,
 } from '../ai.port';
@@ -38,6 +40,22 @@ export class FallbackAiAdapter implements AiPort {
       away: emptyTeamBrief(params.awayTeam),
       home: emptyTeamBrief(params.homeTeam),
     });
+  }
+
+  /**
+   * 빈 일정을 돌려준다 (S15P21A503-490).
+   *
+   * **사전 정보와 판단이 갈리는 자리다.** 위쪽은 팀명이 인자로 들어오니 "그 경기의 값 없음"
+   * 을 흉내낼 수 있지만, 일정은 **경기 목록 자체가 응답**이라 흉내내려면 없는 팀·없는 경기를
+   * 지어내야 한다. 그러면 로컬에서 본 `kbo_games` 가 실제와 다르고, 시드 스크립트가 할 일을
+   * 어댑터가 하게 된다.
+   *
+   * `games: []` 는 **휴식일과 같은 모양**이라 워커가 이미 정상 경로로 다루는 값이다
+   * (`AI_ADAPTER=fallback` 인 로컬은 "매일이 휴식일" 인 셈이다). 실제 경기로 뒤를
+   * 붙여 보려면 `AI_ADAPTER=http` 로 두고 `ai` 컨테이너를 띄운다.
+   */
+  fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
+    return Promise.resolve({ date: params.date, games: [] });
   }
 }
 

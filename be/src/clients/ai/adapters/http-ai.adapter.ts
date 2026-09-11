@@ -7,9 +7,12 @@ import { z } from 'zod';
 import {
   AiError,
   type AiPort,
+  type DailySchedule,
   type FetchPregameBriefParams,
+  type FetchScheduleParams,
   type PregameBrief,
   type PregameTeamBrief,
+  type ScheduleGame,
 } from '../ai.port';
 
 /**
@@ -52,6 +55,30 @@ const pregameResponseSchema = z.object({
 type PregameResponse = z.infer<typeof pregameResponseSchema>;
 type TeamRank = z.infer<typeof teamRankSchema>;
 
+/**
+ * `GET /api/schedule` 응답 (`ai/server/src/kbo_ai_server/models/schedule.py`)
+ *
+ * `starts_at` 은 `.nullable()` 이다 — 취소·시각 미정일 때 AI 가 정직하게 비운다.
+ * `status` 는 `z.string()` 그대로 받는다. 여기서 `z.enum(KBO_GAME_STATUSES)` 로 막으면
+ * **모르는 상태 하나 때문에 그날 일정 전체가 버려진다** — 나머지 경기는 멀쩡한데도.
+ * 경기 단위로 걸러내는 것이 맞아서 검증은 워커가 한다.
+ *
+ * 점수 두 칸은 받지 않는다. `kbo_games` 에 저장할 칸이 없어 포트까지 올릴 이유가 없다.
+ */
+const scheduleResponseSchema = z.object({
+  date: z.string(),
+  games: z.array(
+    z.object({
+      away_team: z.string(),
+      home_team: z.string(),
+      starts_at: z.string().nullable(),
+      status: z.string(),
+    }),
+  ),
+});
+
+type ScheduleResponse = z.infer<typeof scheduleResponseSchema>;
+
 /** 오류 로그에 실을 응답 본문 길이. 전문을 실으면 LLM 출력이 통째로 로그에 들어간다. */
 const ERROR_BODY_CHARS = 200;
 
@@ -65,7 +92,8 @@ const ERROR_BODY_CHARS = 200;
 export class HttpAiAdapter implements AiPort {
   constructor(
     private readonly baseUrl: string,
-    private readonly timeoutMs: number,
+    private readonly pregameTimeoutMs: number,
+    private readonly scheduleTimeoutMs: number,
   ) {}
 
   async fetchPregameBrief(
@@ -75,18 +103,11 @@ export class HttpAiAdapter implements AiPort {
     url.searchParams.set('team_a', params.awayTeam);
     url.searchParams.set('team_b', params.homeTeam);
 
-    const response = await this.get(url);
-
-    if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new AiError(
-        `AI 사전 정보 조회 실패 — HTTP ${response.status} ${body.slice(0, ERROR_BODY_CHARS)}`,
-      );
-    }
-
-    const payload: unknown = await response.json().catch((error: unknown) => {
-      throw new AiError('AI 사전 정보 응답이 JSON 이 아니다', { cause: error });
-    });
+    const payload = await this.getJson(
+      url,
+      this.pregameTimeoutMs,
+      'AI 사전 정보',
+    );
 
     const parsed = pregameResponseSchema.safeParse(payload);
     if (!parsed.success) {
@@ -98,22 +119,94 @@ export class HttpAiAdapter implements AiPort {
     return toBrief(parsed.data);
   }
 
+  async fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
+    const url = new URL('/api/schedule', this.baseUrl);
+    url.searchParams.set('date', params.date);
+
+    const payload = await this.getJson(
+      url,
+      this.scheduleTimeoutMs,
+      'AI 경기 일정',
+    );
+
+    const parsed = scheduleResponseSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new AiError(
+        `AI 경기 일정 응답 형식 불일치 — ${z.prettifyError(parsed.error).slice(0, ERROR_BODY_CHARS)}`,
+      );
+    }
+
+    return toSchedule(parsed.data);
+  }
+
   /**
-   * 타임아웃을 건 GET.
+   * 타임아웃을 건 GET 뒤 JSON 본문까지 꺼낸다.
    *
    * `AbortSignal.timeout` 이 발화하면 `fetch` 가 `TimeoutError` 로 거절하므로, 연결 실패와
    * 같은 자리에서 잡힌다 — 둘의 대응이 같기 때문에 나누지 않는다 (`AiError` 주석 참고).
+   *
+   * @param label 오류 메시지 앞머리. 로그만 보고 어느 호출이 실패했는지 갈린다
    */
-  private async get(url: URL): Promise<Response> {
+  private async getJson(
+    url: URL,
+    timeoutMs: number,
+    label: string,
+  ): Promise<unknown> {
+    let response: Response;
     try {
-      return await fetch(url, { signal: AbortSignal.timeout(this.timeoutMs) });
+      response = await fetch(url, {
+        signal: AbortSignal.timeout(timeoutMs),
+      });
     } catch (error) {
       throw new AiError(
-        `AI 서버에 닿지 못했다 — ${url.pathname} (timeout ${this.timeoutMs}ms) ${String(error)}`,
+        `AI 서버에 닿지 못했다 — ${url.pathname} (timeout ${timeoutMs}ms) ${String(error)}`,
         { cause: error },
       );
     }
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      throw new AiError(
+        `${label} 조회 실패 — HTTP ${response.status} ${body.slice(0, ERROR_BODY_CHARS)}`,
+      );
+    }
+
+    return await response.json().catch((error: unknown) => {
+      throw new AiError(`${label} 응답이 JSON 이 아니다`, { cause: error });
+    });
   }
+}
+
+/** AI 의 snake_case 일정을 도메인 모양으로 눕힌다. */
+function toSchedule(response: ScheduleResponse): DailySchedule {
+  return {
+    date: response.date,
+    games: response.games.map(toScheduleGame),
+  };
+}
+
+function toScheduleGame(game: ScheduleResponse['games'][number]): ScheduleGame {
+  return {
+    awayTeam: game.away_team,
+    homeTeam: game.home_team,
+    startsAt: toStartsAt(game.starts_at),
+    status: game.status,
+  };
+}
+
+/**
+ * ISO 8601 문자열을 `Date` 로 바꾼다. **파싱 실패도 `null` 이다.**
+ *
+ * `new Date('아무거나')` 는 던지지 않고 `Invalid Date` 를 돌려준다. 그대로 통과시키면
+ * Prisma 가 저장 시점에 던지거나 `kbo_games.startsAt` 에 이상한 값이 들어간다. 여기서
+ * 눕혀 두면 워커의 "`startsAt` 이 없는 경기" 경로가 그대로 받아 준다 — AI 가 시각을 못
+ * 준 것과 못 읽는 시각을 준 것은 **BE 입장에서 대응이 같다.**
+ */
+function toStartsAt(raw: string | null): Date | null {
+  if (raw === null) return null;
+
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 /** AI 의 a/b 를 원정/홈으로 되돌린다. 보낼 때 `awayTeam → team_a` 로 맞춘 것의 역이다. */
