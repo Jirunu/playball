@@ -14,9 +14,11 @@ import {
 
 type AdminBettingEventCardProps = {
   event: BettingEvent
+  /** 남은 시간 뱃지가 쓰는 시각. 목록이 타이머 하나를 돌려 내려 준다 (S15P21A503-528). */
+  now: number
 }
 
-export default function AdminBettingEventCard({ event }: AdminBettingEventCardProps) {
+export default function AdminBettingEventCard({ event, now }: AdminBettingEventCardProps) {
   const [isSettlementOpen, setIsSettlementOpen] = useState(false)
   const [selectedOptionIndex, setSelectedOptionIndex] = useState<number | null>(null)
   const [isSettlementConfirming, setIsSettlementConfirming] = useState(false)
@@ -89,7 +91,7 @@ export default function AdminBettingEventCard({ event }: AdminBettingEventCardPr
 
   return (
     <div>
-      <BettingEventCard event={event} />
+      <BettingEventCard event={event} now={now} />
       {showSettlement ? (
         <div className="mt-2 rounded-lg border border-n-100 bg-n-0 p-4">
           {settlementResult ? (

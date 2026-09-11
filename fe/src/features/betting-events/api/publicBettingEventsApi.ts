@@ -31,11 +31,31 @@ function parseOption(value: unknown): BettingEventOption {
   if (
     !isRecord(value) ||
     typeof value.optionIndex !== 'number' ||
-    typeof value.label !== 'string'
+    typeof value.label !== 'string' ||
+    // 목록 응답에도 온다(`betting-events-page.response.dto.ts`). 전에는 버리고 있었다.
+    typeof value.oddsBp !== 'string'
   ) {
     throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
   }
-  return { optionIndex: value.optionIndex, label: value.label }
+
+  const option: BettingEventOption = {
+    optionIndex: value.optionIndex,
+    label: value.label,
+    oddsBp: value.oddsBp,
+  }
+
+  /*
+    `poolShareBp` 는 상세에만 온다. 목록에 생기는 날 자동으로 켜지도록 **있으면 받는다** —
+    BE 에 추가를 요청해 둔 상태라, 필드가 오면 프론트를 다시 고치지 않아도 된다.
+
+    형식이 어긋나면(숫자가 아니면) 조용히 버린다. 던지면 비율 하나 때문에 목록 전체가
+    안 뜬다.
+  */
+  if (typeof value.poolShareBp === 'number') option.poolShareBp = value.poolShareBp
+  // 홈 구분도 아직 없다. 같은 이유로 있으면 받는다 (BE 요청 문서 참고).
+  if (typeof value.isHome === 'boolean') option.isHome = value.isHome
+
+  return option
 }
 
 /**
@@ -65,7 +85,7 @@ function parseBettingEvent(value: unknown): BettingEvent {
     throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
   }
 
-  return {
+  const event: BettingEvent = {
     id: value.id,
     title: value.title,
     description: value.description,
@@ -80,6 +100,12 @@ function parseBettingEvent(value: unknown): BettingEvent {
     maxBet: value.maxBet,
     createdAt: value.createdAt,
   }
+
+  // 경기장·참여 인원도 서버에 아직 없다. 생기는 날 자동으로 켜지도록 있으면 받는다.
+  if (typeof value.venue === 'string') event.venue = value.venue
+  if (typeof value.participantCount === 'number') event.participantCount = value.participantCount
+
+  return event
 }
 
 function parseBettingEventPage(value: unknown): BettingEventPage {
@@ -107,18 +133,18 @@ function parseBettingEventPage(value: unknown): BettingEventPage {
   }
 }
 
+/**
+ * 상세에만 있는 칸을 덧붙인다.
+ *
+ * `oddsBp` 는 이미 {@link parseOption} 이 검증했다 — 목록·상세가 같은 필드를 준다.
+ * 여기서는 상세에만 있는 `pool` 과, 상세에서는 **필수인** `poolShareBp` 만 본다.
+ */
 function parseDetailOption(base: BettingEventOption, raw: unknown): BettingEventDetailOption {
-  if (
-    !isRecord(raw) ||
-    typeof raw.pool !== 'string' ||
-    typeof raw.poolShareBp !== 'number' ||
-    // 배당률이 없을 때도 문자열('0')로 온다. 필드가 빠지지 않는 것이 백엔드와의 약속이다.
-    typeof raw.oddsBp !== 'string'
-  ) {
+  if (!isRecord(raw) || typeof raw.pool !== 'string' || typeof raw.poolShareBp !== 'number') {
     throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
   }
 
-  return { ...base, pool: raw.pool, poolShareBp: raw.poolShareBp, oddsBp: raw.oddsBp }
+  return { ...base, pool: raw.pool, poolShareBp: raw.poolShareBp }
 }
 
 /**

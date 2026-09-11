@@ -57,6 +57,17 @@ type UseBetSubmissionInput = {
    * 않으면 화면이 말하는 기준 시각과 마감 판정 기준이 서로 다른 값이 된다.
    */
   now?: number
+  /**
+   * 들어올 때 미리 골라 둘 선택지 번호 (S15P21A503-528).
+   *
+   * 목록 카드에서 선택지 칸을 눌러 들어오면 그쪽이 이미 골라진 상태여야 한다 — 목록에서
+   * 고르고 상세에서 또 고르게 하면 같은 선택을 두 번 하는 셈이다.
+   *
+   * ⚠️ **주소창에서 오는 값이다.** 이벤트에 없는 번호면 무시한다 — 없는 선택지가 골라진
+   * 것처럼 보이면 제출 버튼이 열린 채로 접수가 실패한다. 판정은 호출부가 한다(그쪽이
+   * 이벤트의 선택지 목록을 안다).
+   */
+  initialOptionIndex?: number | null
 }
 
 export type BetSubmission = {
@@ -108,8 +119,9 @@ export function useBetSubmission({
   boundAddress,
   pointBalance,
   now,
+  initialOptionIndex = null,
 }: UseBetSubmissionInput): BetSubmission {
-  const [selected, setSelected] = useState<number | null>(null)
+  const [selected, setSelected] = useState<number | null>(initialOptionIndex)
   const [input, setInput] = useState('')
   // 검증 사유를 처음부터 띄우지 않는다. 들어서자마자 빨간 문구가 떠 있으면 사용자가
   // 뭔가 잘못한 것처럼 보인다.

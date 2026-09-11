@@ -46,3 +46,33 @@ export function formatDateTime(value: string | Date, invalidFallback = '확인 �
   const date = value instanceof Date ? value : new Date(value)
   return Number.isNaN(date.getTime()) ? invalidFallback : KST_FORMATTER.format(date)
 }
+
+/**
+ * 경기 일시를 짧게. `09.11(금) 18:30` 꼴이다 (S15P21A503-528).
+ *
+ * 목록 카드가 쓴다. 카드 한 장에 제목·배당·마감까지 들어가는데 `2026. 9. 11. 오후 6:30` 은
+ * 그 안에서 너무 길고, 목록에 보이는 경기는 전부 올해라 **연도가 정보를 주지 않는다.**
+ *
+ * **새 `Intl` 인스턴스를 화면에서 만들지 않는다** — 타임존은 이 파일에서만 정한다.
+ * 아래 포맷터도 `Asia/Seoul` 고정이다.
+ */
+const KST_GAME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  month: '2-digit',
+  day: '2-digit',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  timeZone: 'Asia/Seoul',
+})
+
+export function formatGameDateTime(value: string, invalidFallback = '확인 필요'): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return invalidFallback
+
+  /*
+    `ko-KR` 은 `09. 11. (금) 18:30` 처럼 점과 공백을 넣는다. 카드에서 한 덩어리로 읽히게
+    다듬는다 — 문자열을 손보는 것이라 로케일을 바꾸는 것이 아니다.
+  */
+  return KST_GAME_FORMATTER.format(date).replace(/\.\s*/g, '.').replace('.(', '(')
+}
