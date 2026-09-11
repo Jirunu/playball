@@ -45,6 +45,7 @@ import type {
 } from './dto/my-claims.response.dto';
 
 const CONFIRMED = BET_STATUSES[1];
+const REJECTED = BET_STATUSES[2];
 /** 정산이 끝난 경기. 적중 판정이 성립하는 유일한 상태다. */
 const SETTLED = BETTING_EVENT_STATUSES[2];
 
@@ -552,7 +553,14 @@ function toClaimItem(row: {
     betTxHash: row.txHash,
     chainId: row.chainId,
     // 만료와 온체인 거절이 같은 REJECTED 라, 둘을 구분하는 것은 이 값뿐이다.
-    rejectReason: row.status === CONFIRMED ? null : row.failReason,
+    //
+    // 🔴 **`REJECTED` 일 때만 채운다** (S15P21A503-458). 예전에는 `CONFIRMED` 가
+    // 아니기만 하면 채웠는데, `QUEUED` 행의 `failReason` 이 항상 `null` 이던 시절에만
+    // 같은 결과였다. 지금은 `QUEUED` 에도 **운영자용 표식**이 붙는다 —
+    // `STRANDED_MANUAL_REVIEW:batch=90`(S15P21A503-450) ·
+    // `REORG_MANUAL_REVIEW:`(S15P21A503-431). 사용자에게 보여 줄 값이 아니고
+    // 배치 id 같은 내부 식별자까지 달고 있다.
+    rejectReason: row.status === REJECTED ? row.failReason : null,
     isHit: resolveIsHit(row),
   };
 }

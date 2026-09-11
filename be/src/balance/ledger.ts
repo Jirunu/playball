@@ -69,13 +69,25 @@
  * 모든 함수가 호출자의 `tx` 를 받아 **그 트랜잭션 안에서** 실행된다. 자기 트랜잭션을 열지 않는다.
  */
 
-import { BET_STATUSES, CHARGE_STATUSES, POINT_DIRECTIONS } from '@app/shared';
+import {
+  BET_STATUSES,
+  CHARGE_STATUSES,
+  POINT_DIRECTIONS,
+  SERVER_REJECT_REASONS,
+} from '@app/shared';
 import type { Prisma } from '../generated/prisma/client';
 
 const QUEUED = BET_STATUSES[0];
 const REJECTED = BET_STATUSES[2];
 const CHARGE = POINT_DIRECTIONS[0];
 const PAID = CHARGE_STATUSES[1];
+/**
+ * 회수로 취소된 베팅의 거절 사유 (S15P21A503-458).
+ *
+ * 리터럴을 쓰지 않는다 — 이 값은 **화면 문구로 번역되는 코드**이고, 카탈로그와 한 글자라도
+ * 어긋나면 사용자가 *"온체인 반영에 실패했습니다"* 라는 **거짓 설명**을 본다(FE 폴백).
+ */
+const SOFT_CLAWBACK = SERVER_REJECT_REASONS[0].code;
 
 /** 예약을 가진 두 종류. 베팅과 인출이 `hardReserved` 한 칸을 나눠 쓴다. */
 export type ReservationKind = 'BET' | 'WITHDRAW';
@@ -302,7 +314,7 @@ export async function clawbackSoft(
 
     await tx.bet.update({
       where: { id: victim.id },
-      data: { status: REJECTED, failReason: 'SOFT_CLAWBACK' },
+      data: { status: REJECTED, failReason: SOFT_CLAWBACK },
     });
     await releaseReservation(tx, 'BET', victim.id);
     released.push(victim.id);
