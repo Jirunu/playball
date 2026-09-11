@@ -1,0 +1,190 @@
+import { useEffect, useRef } from 'react'
+
+import '@/features/landing/hero.css'
+
+/*
+  투구 시퀀스 프레임. `public/hero/frames/` 에 있고 빌드가 그대로 복사한다.
+
+  **파일명을 배열로 적는다.** 원본은 `import.meta.glob` 으로 모았지만, `public/` 은
+  번들 그래프 밖이라 glob 이 닿지 않는다 (AGENTS.md: "정적 파일은 `fe/public/` 에 두고
+  안정적인 공개 경로로 참조한다"). 3.3MB 짜리 35장을 에셋 파이프라인에 넣지 않는 편이
+  빌드에도 낫다.
+
+  ⚠️ 간격이 일정하지 않다 — 0부터 66까지 짝수만, 그리고 **마지막 67 한 장**. 접촉 이후
+  버스트를 붙잡아 두는 프레임이라 홀수가 하나 섞인다. `for` 루프로 만들면 이 예외가
+  숨으므로 그냥 적는다.
+*/
+// 한 줄에 하나씩 펼치면 35줄이 된다. 10개씩 묶어야 간격의 규칙이 보인다.
+// prettier-ignore
+const FRAME_IDS = [
+  '00', '02', '04', '06', '08', '10', '12', '14', '16', '18',
+  '20', '22', '24', '26', '28', '30', '32', '34', '36', '38',
+  '40', '42', '44', '46', '48', '50', '52', '54', '56', '58',
+  '60', '62', '64', '66', '67',
+] as const
+
+const FRAME_SRC = (id: string) => `/hero/frames/f${id}.svg`
+
+/*
+  ⚠️ `public/hero/logo/{mark,letters}.svg` 는 **이 화면이 더 이상 쓰지 않는다.**
+  로고 조립 연출을 걷어냈기 때문이다(2026-09-11). 파일을 남겨 둔 것은 헤더 로고
+  (`public/logo/playball-on-dark.svg`)를 그 둘에서 합쳐 만들었기 때문이다 — 색을 다시
+  맞추거나 로고를 손보려면 원본이 필요하다.
+*/
+
+/**
+ * 폴백 재생 길이. `hero.css` 의 `.pb-fallback .pb-a { animation-duration: 5.2s }` 와
+ * **같은 값이어야 한다** — 스크롤 진행률을 이 길이에 곱해 `currentTime` 으로 넣는다.
+ */
+const D_MS = 5200
+
+/**
+ * 스크롤 구동 히어로.
+ *
+ * ## 어떻게 도는가
+ *
+ * 스크롤 이벤트를 듣지 않는다. CSS Scroll-driven Animations 가 섹션의 `view-timeline` 에
+ * 애니메이션을 묶어 **컴포지터 스레드에서** 돌린다 — 메인 스레드 비용이 0 이고, 프레임을
+ * 건너뛰거나 스크롤과 어긋나는 일이 없다.
+ *
+ * 프레임 35장은 전부 DOM 에 있고 `visibility` 키프레임이 한 장씩 드러낸다. 스크롤 위치가
+ * 곧 재생 위치라, 사용자가 위로 올리면 그대로 되감긴다.
+ *
+ * ## 아래 effect 가 하는 일은 폴백뿐이다
+ *
+ * `animation-timeline` 을 모르는 브라우저에서는 위 연결이 통째로 무시되어 **첫 프레임에
+ * 멈춘 그림**이 된다. 그 경우에만 같은 키프레임을 JS 가 `currentTime` 으로 스크럽한다.
+ * 지원 브라우저(Chrome/Edge 115+, Safari 26+, 최신 Firefox)에서는 effect 가 곧바로 빠진다.
+ */
+export default function PlayballHero() {
+  const root = useRef<HTMLElement>(null)
+
+  /*
+    히어로가 컨테이너를 빠져나갈 때 쓸 **스크롤바를 뺀 화면 폭**을 CSS 에 넘긴다.
+    `100vw` 는 세로 스크롤바를 포함해서 그대로 쓰면 가로 스크롤바가 생기는데,
+    CSS 만으로는 그 폭을 알 수 없다 (`hero.css` 의 `--pb-vw` 주석 참고).
+
+    `documentElement` 에 두는 것은 `.pb-cinema` 자신이 이 변수로 폭을 정하기 때문이다 —
+    자기 자신에게 걸면 값을 읽는 시점과 쓰는 시점이 같은 요소라 순환한다.
+  */
+  useEffect(() => {
+    const apply = () => {
+      document.documentElement.style.setProperty(
+        '--pb-vw',
+        `${String(document.documentElement.clientWidth)}px`,
+      )
+    }
+    apply()
+    addEventListener('resize', apply)
+    return () => {
+      removeEventListener('resize', apply)
+      // 랜딩을 떠나면 지운다. 다른 화면이 쓰지 않는 값이다.
+      document.documentElement.style.removeProperty('--pb-vw')
+    }
+  }, [])
+
+  useEffect(() => {
+    const el = root.current
+    if (el === null) return
+
+    const supported =
+      CSS.supports('animation-timeline: view()') &&
+      CSS.supports('animation-range: contain 0% contain 100%')
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    if (supported && !reduced) return
+
+    el.classList.add('pb-fallback')
+
+    /*
+      스크럽 대상은 스크롤에 묶인 것만이다. `pb-hand`(손떨림)·`pb-rollk`(롤)은 시간으로
+      도는 장식이라 제외한다 — 여기 섞이면 스크롤을 멈춘 순간 함께 얼어붙는다.
+
+      `animationName` 을 얻으려면 CSSAnimation 이 필요한데, 폴백이 도는 구형 브라우저에는
+      그 전역이 없을 수 있다. 그래서 `instanceof` 가 아니라 단언 + optional chaining 이다 —
+      속성이 없으면 `undefined` 가 되어 필터에서 조용히 빠진다.
+    */
+    const scrubbable = () =>
+      el.getAnimations({ subtree: true }).filter((a) => {
+        const name = (a as CSSAnimation).animationName
+        return name?.startsWith('pb-') === true && !/pb-(hand|rollk)/.test(name)
+      })
+
+    // 동작 줄이기: 연출을 재생하지 않고 결과(로고)만 보여준다.
+    if (reduced) {
+      requestAnimationFrame(() => {
+        scrubbable().forEach((a) => (a.currentTime = D_MS))
+      })
+      return
+    }
+
+    let ticking = false
+    const scrub = () => {
+      const rect = el.getBoundingClientRect()
+      const total = rect.height - innerHeight
+      const progress = total <= 0 ? 0 : Math.min(1, Math.max(0, -rect.top / total))
+      scrubbable().forEach((a) => (a.currentTime = progress * D_MS))
+    }
+    // 스크롤마다 계산하지 않고 프레임당 한 번으로 묶는다.
+    const onScroll = () => {
+      if (ticking) return
+      ticking = true
+      requestAnimationFrame(() => {
+        scrub()
+        ticking = false
+      })
+    }
+
+    addEventListener('scroll', onScroll, { passive: true })
+    addEventListener('resize', scrub)
+    requestAnimationFrame(scrub)
+
+    return () => {
+      removeEventListener('scroll', onScroll)
+      removeEventListener('resize', scrub)
+    }
+  }, [])
+
+  return (
+    /*
+      `aria-label` 로 이름을 준다. 안쪽은 전부 장식이라 `alt=""` 이고, 이름이 없으면
+      스크린리더가 "섹션" 이라고만 읽는다.
+    */
+    <section aria-label="PlayBall" className="pb-cinema" ref={root}>
+      <div className="pb-stage">
+        {/*
+          중첩 rig 넷은 각자 하나의 변형만 맡는다 — 손떨림 · 롤 · 리코일 · 카메라 줌.
+          한 요소에 합치면 `transform` 이 서로를 덮어써서 동시에 적용되지 않는다.
+        */}
+        <div className="pb-rig pb-shake">
+          <div className="pb-rig pb-roll">
+            <div className="pb-rig pb-recoil pb-a">
+              <div className="pb-rig pb-camera pb-a">
+                {FRAME_IDS.map((id) => (
+                  <img
+                    alt=""
+                    className="pb-fr pb-a"
+                    draggable={false}
+                    key={id}
+                    src={FRAME_SRC(id)}
+                    style={{ animationName: `pb-f${id}` }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="pb-flash pb-a" />
+
+        {/*
+          무대 아래쪽을 캔버스 색으로 풀어 준다. 스크롤이 멈춘 자리에 말풍선이 걸쳐 앉는데,
+          경계가 칼같이 끊기면 말풍선이 잘린 띠 위에 뜬 것처럼 보인다.
+
+          `pb-a` 가 붙어 **스크롤에 묶인다** — 시퀀스가 다 넘어간 뒤(84%)에야 올라온다.
+        */}
+        <div className="pb-fade pb-a" />
+      </div>
+    </section>
+  )
+}

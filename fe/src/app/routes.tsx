@@ -3,10 +3,10 @@ import { Navigate, Route, Routes } from 'react-router'
 import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
 import AuthRouteGuard from '@/app/components/AuthRouteGuard'
-import Home from '@/app/components/Home'
 import NotFound from '@/app/components/NotFound'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { LoginPage, MyProfilePage, SignupFlow } from '@/features/auth'
+import { LandingPage } from '@/features/landing'
 import {
   AdminEventCreate,
   AdminEventList,
@@ -30,7 +30,7 @@ import {
 export default function AppRoutes() {
   return (
     <Routes>
-      <Route path={ROUTE_PATHS.home} element={<Home />} />
+      <Route path={ROUTE_PATHS.home} element={<LandingPage />} />
       <Route path={ROUTE_PATHS.login} element={<LoginPage />} />
       <Route path={ROUTE_PATHS.signup} element={<SignupFlow />} />
       <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
