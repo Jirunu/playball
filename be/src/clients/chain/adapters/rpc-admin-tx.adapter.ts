@@ -26,6 +26,11 @@ import {
 // `pick` 으로 별칭한다 — `isAlreadyKnown` 의 본문을 건드리지 않기 위해서다.
 // 이 티켓의 diff 는 "분류 로직이 한 파일로 이동" 하나여야 한다 (S15P21A503-441).
 import { classifyEthersError, pickErrorString as pick } from './ethers-error';
+import {
+  DEFAULT_WRITE_RPC_OPTIONS,
+  createRpcConnection,
+  type RpcConnectionOptions,
+} from './rpc-connection';
 
 /** PredictionMarket 관리자 메서드 ABI 인터페이스 조각 */
 export const ADMIN_FUNCTIONS = [
@@ -154,10 +159,17 @@ export class RpcAdminTxAdapter implements AdminTxPort {
     pointTokenAddress: string,
     privateKey: string,
     private readonly chainId: number,
+    /**
+     * **쓰기** 기본값이다 (S15P21A503-455). 읽기보다 관대하고 **재시도하지 않는다** —
+     * 근거는 `rpc-connection.ts` 의 `DEFAULT_WRITE_RPC_OPTIONS`.
+     */
+    connection: RpcConnectionOptions = DEFAULT_WRITE_RPC_OPTIONS,
   ) {
-    const provider = new JsonRpcProvider(rpcUrl, chainId, {
-      staticNetwork: true,
-    });
+    const provider = new JsonRpcProvider(
+      createRpcConnection(rpcUrl, connection),
+      chainId,
+      { staticNetwork: true },
+    );
     this.provider = provider;
 
     const wallet = new Wallet(privateKey, provider);

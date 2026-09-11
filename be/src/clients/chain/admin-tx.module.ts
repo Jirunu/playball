@@ -49,6 +49,12 @@ import { ADMIN_TX_PORT, type AdminTxPort } from './admin-tx.port';
           pointTokenAddress,
           privateKey,
           chainId,
+          {
+            timeoutMs: config.get('CHAIN_RPC_SEND_TIMEOUT_MS', { infer: true }),
+            maxAttempts: config.get('CHAIN_RPC_SEND_MAX_ATTEMPTS', {
+              infer: true,
+            }),
+          },
         );
 
         // 엉뚱한 계정을 물고 있는 것이 가장 흔한 삽질이다. 파생 주소 한 줄로 즉시 잡힌다.

@@ -22,6 +22,11 @@ import {
   WATCHED_EVENT_NAMES,
 } from '../watched-events';
 import { DEFAULT_MAX_HALVING_DEPTH, fetchLogsByHalving } from './getlogs-range';
+import {
+  DEFAULT_READ_RPC_OPTIONS,
+  createRpcConnection,
+  type RpcConnectionOptions,
+} from './rpc-connection';
 
 /**
  * 논스 조회에만 쓰는 최소 ABI (S15P21A503-199).
@@ -91,10 +96,19 @@ export class RpcChainAdapter implements ChainPort {
   constructor(
     rpcUrl: string,
     private readonly chainId: number,
+    /**
+     * 선택 인자다 (S15P21A503-455). 기존 스펙이 `new RpcChainAdapter(url, chainId)` 로
+     * 부르고 있어, 필수로 두면 관측 설정 하나를 붙이려고 그 스펙들을 고쳐야 한다.
+     */
+    connection: RpcConnectionOptions = DEFAULT_READ_RPC_OPTIONS,
   ) {
-    this.provider = new JsonRpcProvider(rpcUrl, chainId, {
-      staticNetwork: true,
-    });
+    // 🔴 URL 문자열이 아니라 `FetchRequest` 를 넘긴다 — 타임아웃이 거기 있다.
+    // 문자열로 넘기던 동안 ethers 기본값 300초가 사실상의 정책이었다(감사 CHN-08).
+    this.provider = new JsonRpcProvider(
+      createRpcConnection(rpcUrl, connection),
+      chainId,
+      { staticNetwork: true },
+    );
 
     this.warnAboutMissingFragments();
   }
