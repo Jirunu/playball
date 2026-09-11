@@ -186,18 +186,52 @@ describe('MintFinalityService', () => {
       ['PENDING', 'pending'],
       ['UNKNOWN', 'unknown'],
       ['REORGED', 'reorged'],
+    ] as const)('%s 이면 잔액을 건드리지 않는다', async (verdict, key) => {
+      finality.setVerdict(verdict);
+
+      const result = await service.tick();
+
+      // 🔴 잔액은 어느 판정에서도 안 움직인다. *"모른다"* 는 실패가 아니다 —
+      // 여기서 회수하면 늦게 확정된 민팅이 잔액 없이 확정된다.
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(confirmToHard).not.toHaveBeenCalled();
+      expect(result[key]).toBe(1);
+      expect(result.confirmed).toBe(0);
+    });
+
+    // ── 백오프 (S15P21A503-453, 감사 FIN-02) ─────────────────────
+    //
+    // 판정 불가 줄에 아무것도 쓰지 않으면 `updatedAt` 이 그대로라 **매 틱 같은 자리에
+    // 선다.** 상한만큼 쌓이면 뒤에 선 정상 충전이 하나도 확정되지 않는다.
+
+    it('🔴 PENDING 은 큐에서 밀지 않는다 — 정상 경로다', async () => {
+      // 확인 수만 차면 곧 확정된다. 선두에 있는 것이 맞고, 밀면 매 틱 전 후보에
+      // 불필요한 쓰기가 생기며 `failReason` 이 오염된다.
+      finality.setVerdict('PENDING');
+
+      await service.tick();
+
+      expect(ptUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['UNKNOWN', '체인이 블록을 판정하지 못했습니다'],
+      ['REORGED', '재조직이 감지되어 확정을 보류했습니다'],
     ] as const)(
-      '%s 이면 원장도 잔액도 건드리지 않는다',
-      async (verdict, key) => {
+      '🔴 %s 이면 사유를 적어 큐 뒤로 민다',
+      async (verdict, phrase) => {
         finality.setVerdict(verdict);
 
-        const result = await service.tick();
+        await service.tick();
 
-        expect(ptUpdateMany).not.toHaveBeenCalled();
-        expect(userUpdate).not.toHaveBeenCalled();
-        expect(confirmToHard).not.toHaveBeenCalled();
-        expect(result[key]).toBe(1);
-        expect(result.confirmed).toBe(0);
+        expect(ptUpdateMany).toHaveBeenCalledTimes(1);
+        expect(ptUpdateMany).toHaveBeenCalledWith({
+          // 🔴 조건부다 — 판정하는 동안 다른 경로가 종결시켰으면 덮어쓰지 않는다.
+          where: { id: 42n, status: 'PAID' },
+          data: {
+            failReason: `MINT_FINALITY_UNRESOLVED: ${phrase}. blockNumber=100`,
+          },
+        });
       },
     );
   });
@@ -225,12 +259,15 @@ describe('MintFinalityService', () => {
     });
 
     // 오래된 것부터 상한만큼. 상한이 없으면 한 틱의 체인 조회가 무제한으로 늘어난다.
-    it('오래된 것부터 상한만큼 훑는다', async () => {
+    it('🔴 가장 오래 안 본 것부터 상한만큼 훑는다 — createdAt 이 아니다', async () => {
+      // S15P21A503-453. `createdAt asc` 였을 때는 판정 불가 줄이 아무것도 안 바뀐 채
+      // **매 틱 같은 자리에 서서** 뒤의 정상 충전을 전부 막았다(감사 FIN-02).
+      // `updatedAt asc` + 판정 불가 시 사유 쓰기가 그 줄을 뒤로 민다.
       await service.tick();
 
       expect(ptFindMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          orderBy: { createdAt: 'asc' },
+          orderBy: { updatedAt: 'asc' },
           take: 20,
         }),
       );

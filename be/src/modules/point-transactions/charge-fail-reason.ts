@@ -140,6 +140,24 @@ export const CHARGE_FAIL_REASON = {
    * 정본은 `REORG_RESTORED` 와 같은 이유로 `reorg-reason.ts` 다.
    */
   REORG_UNRECOVERABLE: REORG_REASON.UNRECOVERABLE,
+
+  /**
+   * `PAID` — **최종 확정을 판정하지 못했다** (S15P21A503-453).
+   *
+   * 셋 중 하나다 — 재조직이 감지됐거나, 관측 원장 줄이 없거나, 체인이 그 블록을 모른다.
+   * 전부 *"아직 모른다"* 이고 **자동으로 다시 본다.** 잔액도 상태도 건드리지 않는다.
+   *
+   * ## 🔴 이 값을 쓰는 진짜 목적은 `updatedAt` 을 미는 것이다
+   *
+   * `MintFinalityService` 는 후보를 `updatedAt asc` 로 집는다. 판정 불가 줄에 아무것도
+   * 쓰지 않으면 그 줄이 **대기열 선두를 영구히 막아 다른 사용자의 충전이 하나도
+   * 확정되지 않는다**(감사 FIN-02). 여기에 사유를 적으면 `@updatedAt` 이 밀려 그 줄이
+   * 뒤로 가고, 큐가 다시 흐른다.
+   *
+   * 그래서 이 접두사는 **사람을 부르는 표식이 아니라 백오프의 부산물**이다. 원인은 뒤에
+   * 문장으로 붙는다.
+   */
+  MINT_FINALITY_UNRESOLVED: 'MINT_FINALITY_UNRESOLVED:',
 } as const;
 
 /**
@@ -155,7 +173,8 @@ export const CHARGE_FAIL_REASON = {
  *
  * 🔴 **접두사를 추가하면 여기 넣을지 판단해야 한다.** 자동으로 수렴하는 사유
  * (`MINT_SEND_UNKNOWN` · `MINT_UNCONFIRMED` · `RECONCILE_INDEXER_LAG` ·
- * `REORG_RESTORED`)는 넣지 않는다 — 넣으면 운영이 볼 필요 없는 줄까지 매일 쌓인다.
+ * `REORG_RESTORED` · `MINT_FINALITY_UNRESOLVED`)는 넣지 않는다 — 넣으면 운영이 볼 필요
+ * 없는 줄까지 매일 쌓인다.
  *
  * ⚠️ **이 목록이 재조직 전체를 덮지 않는다** (S15P21A503-431). 자동 처방이 없는 도메인은
  * `REORG_MANUAL_REVIEW:` 를 받는데, 그것이 `bets.failReason` 에도 붙어 원장 질의로는 안
