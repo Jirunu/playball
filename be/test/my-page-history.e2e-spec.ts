@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -171,7 +171,7 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
     return prisma.user.create({
       data: {
         ...seed,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         mileageBalance: 0n,
       },
       select: { id: true },

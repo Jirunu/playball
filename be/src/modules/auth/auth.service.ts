@@ -76,7 +76,22 @@ const CHALLENGE_ERRORS = {
  * 존재하지 않는 아이디로 로그인 시도시 타이밍 공격(Timing Attack)을 방어하기 위한 더미 비밀번호 해시.
  * 계정 유무에 따른 응답 지연 시간 차이를 제거하여 계정 열거(Enumeration)를 방지한다.
  */
-const DUMMY_PASSWORD_HASH = hashPassword(randomBytes(32).toString('base64'));
+/**
+ * 🔴 **모듈 최상위 상수가 아니라 지연 계산이다** (S15P21A503-482).
+ *
+ * 예전에는 `const DUMMY_PASSWORD_HASH = hashPassword(...)` 였다. 해싱이 비동기가 되면서
+ * 그 자리에 둘 수 없고, 둘 이유도 없다 — 모듈 로드를 33ms 막을 뿐이었다.
+ *
+ * **프로미스를 캐시한다.** 첫 "없는 계정" 로그인만 한 번 더 계산하고 그 뒤로는 없다.
+ * 이 방어가 노리는 것은 *"있는 계정 vs 없는 계정"* 의 시간 차이지 *"첫 요청 vs 나중 요청"*
+ * 이 아니므로, 지연 계산이 계정 열거 방어를 약화시키지 않는다.
+ */
+let dummyPasswordHash: Promise<string> | null = null;
+
+function getDummyPasswordHash(): Promise<string> {
+  dummyPasswordHash ??= hashPassword(randomBytes(32).toString('base64'));
+  return dummyPasswordHash;
+}
 
 /**
  * 로그인 실패 표준 안내 문구. 계정 존재 여부를 노출하지 않기 위해 동일한 문구를 사용한다.
@@ -156,7 +171,7 @@ export class AuthService {
       const user = await this.prisma.user.create({
         data: {
           loginId: request.loginId,
-          passwordHash: hashPassword(request.password),
+          passwordHash: await hashPassword(request.password),
           nickname: request.nickname,
           walletAddress: request.walletAddress.toLowerCase(),
           address: request.address,
@@ -231,11 +246,14 @@ export class AuthService {
     });
 
     if (user === null) {
-      verifyPassword(request.password, DUMMY_PASSWORD_HASH);
+      // 🔴 **`await` 를 빠뜨리면 안 된다** (S15P21A503-482). 안 기다리면 해싱 비용이
+      // 응답 시간에 반영되지 않아 계정 열거 방어가 그대로 무력해진다 — 없는 계정만
+      // 즉시 돌아온다.
+      await verifyPassword(request.password, await getDummyPasswordHash());
       throw this.invalidCredentials();
     }
 
-    if (!verifyPassword(request.password, user.passwordHash)) {
+    if (!(await verifyPassword(request.password, user.passwordHash))) {
       throw this.invalidCredentials();
     }
 

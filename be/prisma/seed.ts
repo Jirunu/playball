@@ -1,4 +1,4 @@
-// 로컬 개발용 시드 (S15P21A503-156).
+﻿// 로컬 개발용 시드 (S15P21A503-156).
 //
 // **이 스크립트는 실행할 때마다 아래 7테이블을 비우고 다시 채운다.**
 // ID 를 1 부터 다시 매기기 위해서다 — 세 사람이 `/events/3` 을 같은 것으로 이야기하려면
@@ -196,7 +196,12 @@ const prisma = new PrismaClient({
 async function main(): Promise<void> {
   // 해시 유틸이 실제로 왕복하는지 먼저 확인한다.
   // 여기서 실패하면 시드 계정으로 로그인이 안 되므로 DB 를 건드리기 전에 멈춘다.
-  if (!verifyPassword(COMMON_PASSWORD, hashPassword(COMMON_PASSWORD))) {
+  if (
+    !(await verifyPassword(
+      COMMON_PASSWORD,
+      await hashPassword(COMMON_PASSWORD),
+    ))
+  ) {
     throw new Error('scrypt 해시 검증 실패 — 시드를 중단한다');
   }
 
@@ -221,7 +226,7 @@ async function main(): Promise<void> {
   const admin = await prisma.user.create({
     data: {
       loginId: 'admin',
-      passwordHash: hashPassword(COMMON_PASSWORD),
+      passwordHash: await hashPassword(COMMON_PASSWORD),
       nickname: '관리자',
       role: 'ADMIN',
       walletAddress: hardhatAddress(ADMIN_ACCOUNT_INDEX),
@@ -254,7 +259,7 @@ async function main(): Promise<void> {
       await prisma.user.create({
         data: {
           loginId: `user${seq}`,
-          passwordHash: hashPassword(COMMON_PASSWORD),
+          passwordHash: await hashPassword(COMMON_PASSWORD),
           nickname: `유저${seq}`,
           role: 'USER',
           walletAddress: hardhatAddress(FIRST_USER_ACCOUNT_INDEX + i),
