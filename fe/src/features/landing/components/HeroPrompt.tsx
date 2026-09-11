@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import { useAuth } from '@/features/auth'
 import RewardDialog from '@/features/landing/components/RewardDialog'
 
 /**
@@ -35,12 +36,29 @@ const CHOICE_NAVY = `${CHOICE_BASE} bg-navy text-n-0 hover:bg-navy-d1 focus-visi
  * 뜨고 가입으로 이어진다 — 랜딩의 전환 지점이다.
  *
  * 🔴 **어느 쪽을 골라도 결과가 같다** (`RewardDialog` 주석 참고).
+ *
+ * 🔴 **비로그인에게만 보인다.** 이 블록이 존재하는 이유가 가입 유도이고, 끝이 "회원가입하고
+ * 1,000M 받기" 다 — 이미 가입한 사람에게는 줄 것이 없는 약속이라 보여 줄 이유가 없다.
+ *
+ * 표시 여부를 호출부가 아니라 **여기서 판단한다.** 조건이 이 블록의 정체성이라, 쓰는 쪽이
+ * 매번 기억해야 하는 규칙으로 두면 다른 화면에 붙일 때 빠뜨린다.
  */
 export default function HeroPrompt() {
+  const { status } = useAuth()
   const [isRewardOpen, setIsRewardOpen] = useState(false)
   const openReward = () => {
     setIsRewardOpen(true)
   }
+
+  /*
+    `loading` 에도 그리지 않는다. 세션 확인이 끝나기 전에 띄우면 로그인 사용자에게 잠깐
+    보였다 사라진다.
+
+    자리를 미리 비워 두지 않는 것은, **말풍선이 344px 넘게 크기 때문**이다. 자리를 잡아
+    두면 로그인 사용자에게 그만한 빈 공간이 남는다. 히어로가 680vh 라 여기까지 스크롤해
+    내려오는 동안 세션 판정이 끝나므로, 나타나며 아래를 미는 것이 눈에 띄지 않는다.
+  */
+  if (status !== 'anonymous') return null
 
   return (
     <>

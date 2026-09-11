@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, useAuth, useCurrentUserId } from '@/features/auth'
+import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
 
 /*
@@ -12,32 +12,16 @@ import type { MyProfile } from '@/features/auth'
   - secondary 는 테두리가 유일한 식별 수단이라 `navy`(12.27). `n-100`·`n-200` 은 3:1 미달
   - 포커스 링은 `navy` 3px (§6 포커스)
 
-  `/me` 의 충전·인출 버튼과 같은 조합이다. 랜딩은 첫 행동을 받는 자리라 좌우 여백만
-  `px-4` → `px-6` 으로 넓혔다.
+  `/me` 의 충전·인출 버튼과 같은 조합이되 **랜딩은 첫 행동을 받는 자리라 한 단계 크다** —
+  글자 `body-lg`(18px), 여백 `px-8 py-4`. §6 은 버튼 글자를 `body`/`body-sm` 으로 적지만
+  그 크기로는 32px 짜리 제목 아래에서 눌러야 할 것으로 보이지 않는다.
 
   🔴 **accent 는 화면당 하나다** (§6). 이 랜딩에서 라임 면은 주 버튼 하나뿐이다.
 */
-const PRIMARY_BUTTON =
-  'inline-block rounded-md bg-lime px-6 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
-const SECONDARY_BUTTON =
-  'inline-block rounded-md border border-navy px-6 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
-
-/**
- * 잔액 표시.
- *
- * 서버가 문자열로 준다 — 체인 값이라 자바스크립트 안전 정수 범위를 넘을 수 있고
- * `Number()` 로 바꾸면 조용히 값이 틀어진다.
- *
- * ⚠️ `MyProfilePage` 에 같은 함수가 있다. 세 번째 사용처가 생기면 `features/auth` 로
- * 올린다 — 지금 옮기면 이 티켓과 무관한 파일이 diff 에 들어온다.
- */
-function formatBalance(value: string): string {
-  try {
-    return BigInt(value).toLocaleString('ko-KR')
-  } catch {
-    return value
-  }
-}
+const BUTTON_BASE =
+  'text-body-lg inline-block rounded-md px-8 py-4 font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+const PRIMARY_BUTTON = `${BUTTON_BASE} bg-lime text-navy hover:bg-lime-d1`
+const SECONDARY_BUTTON = `${BUTTON_BASE} border border-navy text-navy hover:bg-n-50`
 
 /**
  * 로그인 사용자의 잔액 한 줄.
@@ -72,17 +56,29 @@ function BalanceLine() {
   if (profile === null) return null
 
   return (
-    <p className="text-body text-n-400">
-      보유{' '}
-      <span className="text-metric-sm tabular-nums text-navy">
-        {formatBalance(profile.pointBalance)}
-      </span>{' '}
-      P<span aria-hidden="true"> · </span>
-      <span className="text-metric-sm tabular-nums text-navy">
-        {formatBalance(profile.mileageBalance)}
-      </span>{' '}
-      M
-    </p>
+    <div className="flex flex-wrap gap-3">
+      <BalanceChip label="포인트" unit="P" value={profile.pointBalance} />
+      <BalanceChip label="마일리지" unit="M" value={profile.mileageBalance} />
+    </div>
+  )
+}
+
+/**
+ * 잔액 칩 하나.
+ *
+ * **`bg-n-50`(가라앉은 면)인 이유** — 캔버스(`n-25`) 위에 놓이므로 흰 칩으로 만들면
+ * 경계가 흐리다. 한 단계 진한 면이라야 떠 보인다.
+ *
+ * **라벨을 붙였다.** 전에는 "보유 12,000 P · 1,200 M" 한 줄이라 `P`·`M` 이 무엇의 약자인지
+ * 알 수 없었다. 숫자는 `metric` 계열이다 (§7-5: 숫자를 heading 으로 키우지 않는다).
+ */
+function BalanceChip({ label, unit, value }: { label: string; unit: string; value: string }) {
+  return (
+    <span className="inline-flex items-baseline gap-2 rounded-full border border-n-100 bg-n-50 px-5 py-2">
+      <span className="text-body-sm text-n-400">{label}</span>
+      <span className="text-metric-sm tabular-nums text-navy">{formatBalance(value)}</span>
+      <span className="text-body-sm text-n-400">{unit}</span>
+    </span>
   )
 }
 
@@ -106,7 +102,7 @@ export default function LandingCta() {
           <BalanceLine />
           <div className="flex flex-wrap gap-3">
             <Link className={PRIMARY_BUTTON} to={ROUTE_PATHS.events}>
-              예측 보러가기
+              오늘의 베팅 보러가기
             </Link>
             <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.myBets}>
               내 베팅
@@ -118,10 +114,10 @@ export default function LandingCta() {
       {status === 'anonymous' ? (
         <div className="flex flex-wrap gap-3">
           <Link className={PRIMARY_BUTTON} to={ROUTE_PATHS.signup}>
-            시작하기
+            가입하고 시작하기
           </Link>
           <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.events}>
-            예측 구경하기
+            오늘의 베팅 구경하기
           </Link>
         </div>
       ) : null}

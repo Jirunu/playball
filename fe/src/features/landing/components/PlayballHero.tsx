@@ -56,7 +56,7 @@ const D_MS = 5200
  * 멈춘 그림**이 된다. 그 경우에만 같은 키프레임을 JS 가 `currentTime` 으로 스크럽한다.
  * 지원 브라우저(Chrome/Edge 115+, Safari 26+, 최신 Firefox)에서는 effect 가 곧바로 빠진다.
  */
-export default function PlayballHero() {
+export default function PlayballHero({ autoPlay = false }: { autoPlay?: boolean }) {
   const root = useRef<HTMLElement>(null)
 
   /*
@@ -86,6 +86,9 @@ export default function PlayballHero() {
   useEffect(() => {
     const el = root.current
     if (el === null) return
+
+    // 자동 재생 모드에서는 스크럽할 것이 없다 — CSS 가 시간으로 돌린다.
+    if (autoPlay) return
 
     const supported =
       CSS.supports('animation-timeline: view()') &&
@@ -143,14 +146,18 @@ export default function PlayballHero() {
       removeEventListener('scroll', onScroll)
       removeEventListener('resize', scrub)
     }
-  }, [])
+  }, [autoPlay])
 
   return (
     /*
       `aria-label` 로 이름을 준다. 안쪽은 전부 장식이라 `alt=""` 이고, 이름이 없으면
       스크린리더가 "섹션" 이라고만 읽는다.
     */
-    <section aria-label="PlayBall" className="pb-cinema" ref={root}>
+    <section
+      aria-label="PlayBall"
+      className={autoPlay ? 'pb-cinema pb-autoplay' : 'pb-cinema'}
+      ref={root}
+    >
       <div className="pb-stage">
         {/*
           중첩 rig 넷은 각자 하나의 변형만 맡는다 — 손떨림 · 롤 · 리코일 · 카메라 줌.

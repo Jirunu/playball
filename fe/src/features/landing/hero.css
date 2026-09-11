@@ -85,6 +85,51 @@
   animation-play-state: paused;
 }
 
+/*
+  **이미 로그인한 사람에게는 스크롤로 굴리지 않고 한 번 자동 재생한다**
+  (`PlayballHero` 의 `autoPlay`).
+
+  680vh 를 굴려야 본론이 나오는 화면은 처음 온 사람에게는 볼거리지만, 매번 들어오는
+  사람에게는 걸리적거린다. 그래서 **시간으로 한 번 돌리고 마지막 장면에서 멈춘다** —
+  들어오자마자 연출이 지나가고, 끝나면 타격 순간이 남는다.
+
+  ## 어떻게 시간 재생으로 바뀌나
+
+  `animation-timeline: auto` 가 스크롤 연결을 끊고 기본 문서 타임라인으로 되돌린다.
+  `animation-fill-mode: both` + 1회 재생이라 **끝난 프레임이 그대로 남는다.**
+
+  키프레임은 스크롤용과 **똑같은 것을 쓴다.** 따로 만들지 않으므로 두 모드가 어긋날 일이
+  없다 — 재생 방식만 갈린다.
+
+  ## 높이
+
+  한 화면을 다 쓰면 아래 설명이 스크롤해야 나온다. `60dvh` 로 줄여 **첫 화면에 히어로와
+  설명이 함께** 들어오게 하고, `margin-bottom` 음수로 설명과의 거리도 좁힌다.
+  무대는 섹션을 꽉 채우면 되므로 `100dvh` 가 아니라 `100%` 다.
+*/
+.pb-autoplay {
+  height: 60dvh;
+  margin-bottom: -4rem;
+}
+.pb-autoplay .pb-stage {
+  height: 100%;
+}
+.pb-autoplay .pb-a {
+  animation-timeline: auto;
+  animation-duration: 3.2s;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+/*
+  동작 줄이기: 재생하지 않고 결과만 보여준다. 음수 지연이 재생 길이만큼 당겨
+  **시작하자마자 끝난 상태**가 된다.
+*/
+@media (prefers-reduced-motion: reduce) {
+  .pb-autoplay .pb-a {
+    animation-delay: -3.2s;
+  }
+}
+
 .pb-rig {
   position: absolute;
   inset: 0;
@@ -747,20 +792,167 @@
   ⚠️ 그라데이션은 §7-11 에 어긋나지만 사용자가 지정한 연출이고, 히어로 CSS 안에 격리돼
   있다 (2026-09-11).
 */
+/*
+  ## 움직이는 면 — 두 겹이다
+
+  **① 오로라** (이 규칙). 라임 얼룩 둘이 흰 면 위를 아주 느리게(16s) 오간다.
+  `background-position` 만 움직이므로 레이아웃·페인트를 다시 하지 않는다.
+
+  **② 광택** (`::before`). 밝은 띠가 7초에 한 번 대각선으로 스친다 — "반짝" 은 이쪽이다.
+  띠가 지나지 않는 동안(0~62%)은 화면 밖에 대기시켜, 계속 번쩍이지 않고 **가끔** 스친다.
+
+  둘 다 **시간으로** 돈다. 스크롤에 묶지 않는 이유는, 말풍선은 스크롤이 멈춘 자리에서
+  사용자가 선택을 고민하는 동안 계속 살아 있어야 하기 때문이다.
+
+  색은 라임 세 단계(`lime-l2 #f1fcab` · `lime-l1 #eafb7b` · `lime-d1 #c6e024`)와 흰색뿐이다.
+*/
 .pb-bubble {
   position: relative;
-  background: linear-gradient(150deg, #ffffff 0%, #ffffff 55%, #f1fcab 100%);
+  background:
+    radial-gradient(70% 90% at 12% 18%, rgba(234, 251, 123, 0.55), transparent 62%),
+    radial-gradient(60% 80% at 88% 82%, rgba(198, 224, 36, 0.32), transparent 62%),
+    linear-gradient(150deg, #ffffff 0%, #ffffff 52%, #f1fcab 100%);
+  background-repeat: no-repeat;
+  background-size:
+    180% 180%,
+    180% 180%,
+    100% 100%;
+  animation: pb-aurora 16s ease-in-out infinite alternate;
 }
+@keyframes pb-aurora {
+  0% {
+    background-position:
+      0% 10%,
+      100% 90%,
+      0 0;
+  }
+  100% {
+    background-position:
+      55% 70%,
+      30% 20%,
+      0 0;
+  }
+}
+.pb-bubble::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  /* 부모의 radius 를 그대로 받아야 모서리 밖으로 새지 않는다. */
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 42%,
+    rgba(255, 255, 255, 0.75) 50%,
+    transparent 58%
+  );
+  background-repeat: no-repeat;
+  background-size: 260% 100%;
+  animation: pb-sheen 7s ease-in-out infinite;
+}
+@keyframes pb-sheen {
+  0%,
+  62% {
+    background-position: 160% 0;
+  }
+  100% {
+    background-position: -60% 0;
+  }
+}
+/*
+  꼬리. **회전한 사각형이 아니라 삼각형을 오린다.**
+
+  전에는 `rotate(45deg)` 한 정사각형을 모서리에 걸쳐 뒀는데, 말풍선 radius 가 `xl`(32px)
+  로 크다 보니 둥근 모서리 **바깥에 마름모가 따로 떠 있는** 모양이 됐다. `clip-path` 로
+  삼각형을 만들면 밑변이 말풍선 옆면에 딱 붙는다.
+
+  색은 말풍선 오른쪽 끝(`lime-l2`)에 맞춘다 — 꼬리가 나오는 자리의 면 색이다.
+  높이 중간(`bottom: 30%`)에 두어 오른쪽 캐릭터를 향하게 한다.
+*/
 .pb-bubble::after {
   content: '';
   position: absolute;
-  right: -10px;
-  bottom: 28px;
-  width: 28px;
-  height: 28px;
-  transform: rotate(45deg);
-  background: #f6fbd4;
-  border-bottom-right-radius: 6px;
+  right: -26px;
+  bottom: 30%;
+  width: 26px;
+  height: 36px;
+  background: #f1fcab;
+  clip-path: polygon(0 0, 100% 42%, 0 100%);
+}
+
+/*
+  스크롤하면 섹션이 하나씩 떠오른다.
+
+  ## `@supports` 로 감싼 이유 — 🔴 감싸지 않으면 내용이 사라진다
+
+  `animation-fill-mode: both` 는 재생 전에도 **시작 프레임(`opacity: 0`)을 적용**한다.
+  `animation-timeline: view()` 를 모르는 브라우저에서는 타임라인이 없어 애니메이션이 영영
+  시작되지 않으므로, 섹션이 **투명한 채로 남는다.** 지원하는 브라우저에서만 규칙을
+  주면 미지원 쪽은 처음부터 그냥 보인다.
+
+  ## 범위
+
+  `entry 10%` 는 요소가 화면에 10% 들어왔을 때, `cover 35%` 는 그 요소를 지나는 여정의
+  35% 지점이다. 화면에 들어오자마자 시작해 **다 보이기 전에 끝나야** 읽으려는 순간
+  이미 또렷하다.
+*/
+@supports (animation-timeline: view()) {
+  .pb-reveal {
+    animation: pb-revealin linear both;
+    animation-timeline: view();
+    animation-range: entry 10% cover 35%;
+  }
+  @keyframes pb-revealin {
+    from {
+      opacity: 0;
+      transform: translateY(28px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  /* 동작 줄이기: 떠오르지 않고 처음부터 제자리에 또렷하게 있는다. */
+  @media (prefers-reduced-motion: reduce) {
+    .pb-reveal {
+      animation: none;
+    }
+  }
+}
+
+/*
+  구단 이름이 1초마다 넘어간다. 새 이름이 **아래에서 올라와** 자리에 앉는다 —
+  카드가 넘어가는 인상을 주되, 글자가 튀어 보이지 않게 0.35초로 짧게 끝낸다.
+
+  자르는 것은 `.pb-teamslot` 의 `overflow: hidden` 이다. 그게 없으면 올라오는 글자가
+  윗줄을 침범한다.
+*/
+.pb-teamslot {
+  display: inline-grid;
+  overflow: hidden;
+  vertical-align: bottom;
+  /*
+    칸은 **가장 긴 구단 이름**이 정한다. 짧은 이름을 왼쪽에 붙여 두면 남는 폭이 전부
+    오른쪽에 몰려 뒤따르는 "…의" 와 멀어져 보인다. 가운데로 놓아 남는 폭을 양쪽에
+    나눈다 — 거리가 절반으로 줄고, 이름이 바뀌어도 좌우가 대칭이라 덜 튄다.
+  */
+  justify-items: center;
+}
+.pb-teamslot > * {
+  grid-area: 1 / 1;
+}
+.pb-teamname {
+  animation: pb-teamin 0.35s ease-out;
+}
+@keyframes pb-teamin {
+  from {
+    transform: translateY(0.9em);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
 }
 
 /*
@@ -775,6 +967,21 @@
   .pb-flash,
   .pb-recoil {
     animation-name: none;
+  }
+  /*
+    말풍선의 오로라·광택도 멈춘다. 면 자체는 남으므로 정지 상태에서도 그라데이션은 보인다
+    — 움직임만 사라진다.
+  */
+  .pb-bubble,
+  .pb-bubble::before {
+    animation: none;
+  }
+  /*
+    구단 이름의 등장 움직임도 없앤다. 이름이 바뀌는 것 자체는 `LandingPage` 가 같은 질의로
+    막으므로, 여기서는 첫 이름이 움직임 없이 놓이기만 하면 된다.
+  */
+  .pb-teamname {
+    animation: none;
   }
 }
 
