@@ -66,7 +66,7 @@ def test_head_to_head_line_formats_win_draw_loss_in_order() -> None:
 def test_head_to_head_line_falls_back_when_missing() -> None:
     line = pregame_module._head_to_head_line({}, "LG", "한화")
 
-    assert line == "정보 없음"
+    assert line is None
 
 
 def test_rank_line_formats_expected_fields() -> None:
@@ -91,7 +91,20 @@ def test_recent_form_falls_back_when_kbo_scraper_unreachable(monkeypatch: pytest
 
     monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
 
-    assert pregame_module._recent_form("LG") == "정보 없음"
+    assert pregame_module._recent_form("LG") is None
+
+
+def test_recent_form_returns_none_when_no_games(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"games": []}
+
+    monkeypatch.setattr(pregame_module.httpx, "get", lambda *_a, **_k: _FakeResponse())
+
+    assert pregame_module._recent_form("LG") is None
 
 
 def test_recent_form_counts_wins_losses_draws(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,6 +162,46 @@ def test_pregame_endpoint_assembles_response_from_dependencies(monkeypatch: pyte
     assert body["news_summary_b"] == "한화 요약"
     assert "key_absence_a" not in body
     assert "notable_facts_a" not in body
+
+
+def test_pregame_endpoint_returns_null_for_missing_recent_form_and_head_to_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S15P21A503-518: 값이 없으면 문자열("정보 없음")이 아니라 null로 응답해야
+    BE가 재시도 여부를 null 체크로 판단할 수 있다. 단 news_summary 생성 LLM
+    프롬프트에는 기존과 동일하게 "정보 없음" 폴백이 그대로 들어가야 한다(-474
+    회귀 방지)."""
+    fake_teamrank_data = {
+        "teams": [
+            {"team": "LG", "rank": "2", "w": "10", "l": "5", "d": "0", "wpct": "0.667", "gb": "0.0"},
+            {"team": "한화", "rank": "7", "w": "5", "l": "10", "d": "0", "wpct": "0.333", "gb": "5.0"},
+        ],
+        "head_to_head": [],
+    }
+    captured_recent_form: list[str] = []
+
+    monkeypatch.setattr(pregame_module, "_fetch_teamrank_data", lambda: fake_teamrank_data)
+    monkeypatch.setattr(pregame_module, "_recent_form", lambda team: None)
+    monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
+    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b: (None, None))
+
+    def fake_extract_team_info(
+        team_name: str, recent_form: str, rank_line: str, news: list, starter: str | None = None
+    ) -> str:
+        captured_recent_form.append(recent_form)
+        return f"{team_name} 요약"
+
+    monkeypatch.setattr(pregame_module, "extract_team_info", fake_extract_team_info)
+
+    response = client.get("/api/pregame", params={"team_a": "LG", "team_b": "한화"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["recent_form_a"] is None
+    assert body["recent_form_b"] is None
+    assert body["head_to_head_a"] is None
+    assert body["head_to_head_b"] is None
+    assert captured_recent_form == ["정보 없음", "정보 없음"]
 
 
 def test_pregame_endpoint_accepts_full_name_and_kbo_code(monkeypatch: pytest.MonkeyPatch) -> None:
