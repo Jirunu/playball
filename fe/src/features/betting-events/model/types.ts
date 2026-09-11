@@ -87,6 +87,36 @@ export const CANCELLATION_BLOCKED_MESSAGE = '이미 종료된 이벤트는 취�
 export type BettingEventOption = {
   optionIndex: number
   label: string
+  /**
+   * **현재 온체인 풀 기준** 배당률. 원금을 포함하고 `10000` 이 1.00배다.
+   *
+   * 🔴 목록 응답에도 온다(`betting-events-page.response.dto.ts`). 예전에는 파서가 이 값을
+   * 버렸다 — 목록 카드가 배당을 못 보여준 이유가 그것이었다(S15P21A503-528).
+   *
+   * ⚠️ `'0'` 은 0배가 아니라 **센티널**이다. 아무도 걸지 않았거나 체인을 못 읽었다는 뜻이고,
+   * 정상값의 하한이 `9500`(수수료 5% 만 빠진 독차지)이라 겹치지 않는다.
+   */
+  oddsBp: string
+  /**
+   * 전체 풀에서 이 선택지가 차지하는 비율. `10000` 이 100% 다.
+   *
+   * 🔴 **목록 응답에는 아직 없다.** 상세에만 있어서 optional 이다 — BE 에 목록 추가를
+   * 요청해 둔 상태이고, 필드가 오는 날 화면이 저절로 비율 바를 그린다.
+   *
+   * `oddsBp` 에서 역산하지 않는다. 수수료율을 프론트에 박아야 하고, 무엇보다 두 값의
+   * 출처가 다르다 — `poolShareBp` 는 DB 집계이고 `oddsBp` 는 체인이 센 풀이다.
+   */
+  poolShareBp?: number
+  /**
+   * 홈 팀인가.
+   *
+   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서
+   * (`fe/docs/api/betting-events-list-card-fields.md`)에 넣어 두었다.
+   *
+   * `label` 이 `한화 이글스 승` 처럼 관리자가 자유 입력한 문자열이라 **프론트가 어느 쪽이
+   * 홈인지 짐작할 방법이 없다.**
+   */
+  isHome?: boolean
 }
 
 /**
@@ -127,6 +157,21 @@ export type BettingEvent = {
   minBet: string
   maxBet: string
   createdAt: string
+  /**
+   * 경기장 이름.
+   *
+   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서에 넣어 두었다.
+   */
+  venue?: string
+  /**
+   * 이 경기에 참여한 사람 수.
+   *
+   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서에 넣어 두었다.
+   *
+   * ⚠️ **`pool` 로 대신할 수 없다.** 금액과 사람 수는 다른 값이다 — 한 사람이 큰돈을 걸면
+   * 풀은 크고 인원은 하나다.
+   */
+  participantCount?: number
 }
 
 /**
@@ -146,12 +191,10 @@ export const ODDS_UNAVAILABLE = '0'
  * 견적 API(S15P21A503-319)가 낸다.
  */
 export type BettingEventDetailOption = BettingEventOption & {
-  /** 그 선택지에 걸린 총액. 정수 문자열. */
+  /** 그 선택지에 걸린 총액. 정수 문자열. 상세에만 온다. */
   pool: string
-  /** 전체 풀에서 차지하는 비율. 10000 = 100%. */
+  /** 상세에서는 **반드시** 온다. 목록에서는 optional 이다(`BettingEventOption`). */
   poolShareBp: number
-  /** 기준점 배율. 10000 = 1.00배. `ODDS_UNAVAILABLE` 이면 아직 배당이 없다. */
-  oddsBp: string
 }
 
 /** 이벤트 상세. 목록 항목에 선택지별 풀과 전체 풀이 더 붙는다. */
