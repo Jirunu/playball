@@ -9,6 +9,7 @@ import {
 import { onUnauthorized } from '@/app/api/unauthorizedSignal'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import { AuthContext, type AuthState, type AuthStatus } from '@/features/auth/model/authContext'
+import { AUTH_ERROR_CODES } from '@/features/auth/model/types'
 import type { AuthUser, LogInRequest } from '@/features/auth/model/types'
 
 /**
@@ -75,7 +76,20 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
       setStatus('anonymous')
     }
 
-    const offUnauthorized = onUnauthorized(dropSession)
+    const offUnauthorized = onUnauthorized((code) => {
+      /*
+        로그인 실패는 "세션이 끝났다" 가 아니다. `/login` 에 게스트 가드가 없어 이미 로그인한
+        사용자도 들어갈 수 있는데, 거기서 비밀번호를 틀렸다고 멀쩡한 세션을 끊으면 안 된다.
+        S15P21A503-505 가 client.ts 의 플래그로 우회하던 것을, -514 의 코드 분리 덕에 여기서
+        판정한다 (S15P21A503-517).
+
+        **거르는 목록으로 둔다.** 모르는 코드와 코드가 없는 401(봉투를 못 만든 응답)은 세션을
+        내린다 — 세션 상태를 알 수 없을 때는 내리는 쪽이 안전하다. 반대로 두면 백엔드가 새
+        만료 코드를 추가할 때 로그아웃이 조용히 멈춰 APP-06 이 재발한다.
+      */
+      if (code === AUTH_ERROR_CODES.INVALID_CREDENTIALS) return
+      dropSession()
+    })
     const offTokenRemoved = onAccessTokenRemoved(dropSession)
 
     return () => {
