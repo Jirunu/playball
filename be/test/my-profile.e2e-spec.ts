@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Wallet } from 'ethers';
@@ -113,7 +113,7 @@ describe('내 정보 조회 (e2e)', () => {
     await prisma.user.create({
       data: {
         loginId: B.loginId,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: B.nickname,
         walletAddress: B.walletAddress,
         address: B.address,

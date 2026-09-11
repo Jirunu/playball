@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -97,7 +97,7 @@ describe('포인트 충전 (e2e)', () => {
     const member = await prisma.user.create({
       data: {
         loginId: MEMBER.loginId,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: MEMBER.nickname,
         walletAddress: MEMBER.walletAddress,
         address: '서울특별시 강남구 테헤란로 1',
@@ -111,7 +111,7 @@ describe('포인트 충전 (e2e)', () => {
     const outsider = await prisma.user.create({
       data: {
         loginId: OUTSIDER.loginId,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: OUTSIDER.nickname,
         walletAddress: OUTSIDER.walletAddress,
         address: '서울특별시 강남구 테헤란로 2',

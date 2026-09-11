@@ -7,6 +7,7 @@ import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
 import WalletAddressReveal from '@/features/auth/components/WalletAddressReveal'
 import { useCurrentUserId } from '@/features/auth/hooks/useCurrentUserId'
+import { formatBalance } from '@/features/auth/lib/formatBalance'
 import type { MyBalance, MyProfile } from '@/features/auth/model/types'
 import { WalletHistory } from '@/features/point-charge'
 
@@ -31,23 +32,6 @@ const CARD =
 const ROLE_LABELS: Record<string, string> = {
   USER: '일반 회원',
   ADMIN: '관리자',
-}
-
-/**
- * 잔액 표시.
- *
- * 서버가 문자열로 준다 — 체인 값이라 자바스크립트 안전 정수 범위를 넘을 수 있고,
- * Number() 로 바꾸면 조용히 값이 틀어진다. BigInt 는 그 범위를 넘어도 정확하다.
- *
- * 변환에 실패하면 원본을 그대로 보여준다. 잔액을 못 읽었다고 화면을 죽이는 것보다,
- * 서버가 준 값을 보여주는 편이 사용자에게도 문의에도 낫다.
- */
-function formatBalance(value: string): string {
-  try {
-    return BigInt(value).toLocaleString('ko-KR')
-  } catch {
-    return value
-  }
 }
 
 /**

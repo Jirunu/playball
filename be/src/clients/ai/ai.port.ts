@@ -47,6 +47,39 @@ export interface FetchPregameBriefParams {
   homeTeam: string;
 }
 
+/** 일정 한 경기 (S15P21A503-490). */
+export interface ScheduleGame {
+  awayTeam: string;
+  homeTeam: string;
+  /**
+   * 시작 시각. **취소·시각 미정이면 `null` 이다** — AI 가 스크래퍼의 `time` 이 비었거나
+   * `HH:MM` 이 아니면 비워서 준다 (`routers/schedule.py` 의 `_to_starts_at`).
+   */
+  startsAt: Date | null;
+  /**
+   * 경기 상태. **`KboGameStatus` 로 좁히지 않는다.**
+   *
+   * AI 의 변환표는 `예정`·`완료`·`취소` 3종뿐이고 모르는 값은 한글 원본을 그대로
+   * 통과시킨다(`_STATUS_KO_TO_EN.get(s, s)`). 여기서 타입을 좁히면 그 한글이 타입 시스템
+   * 안에서 `KboGameStatus` 행세를 하며 `kbo_games.status`(`VARCHAR(20)`, DB 제약 없음)까지
+   * 흘러간다. **검증은 값을 저장하는 쪽이 한다** — `ScheduleCollectWorker`.
+   */
+  status: string;
+}
+
+/** 하루치 경기 일정. 휴식일은 `games: []` 로 온다 — 실패가 아니다. */
+export interface DailySchedule {
+  /** 조회한 KST 달력 날짜 (`YYYY-MM-DD`) */
+  date: string;
+  games: ScheduleGame[];
+}
+
+/** 일정 조회 인자. */
+export interface FetchScheduleParams {
+  /** KST 달력 날짜 (`YYYY-MM-DD`) */
+  date: string;
+}
+
 /** 질의응답 인자. */
 export interface AskQuestionParams {
   /** 사용자가 입력한 질문 원문. */
@@ -81,6 +114,16 @@ export interface AiPort {
    * @throws {AiError} 연결 실패 · 타임아웃 · AI 오류 응답 · 응답 형식 불일치
    */
   fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief>;
+
+  /**
+   * 하루치 경기 일정을 받아온다 (S15P21A503-490).
+   *
+   * BE 는 kbo-scraper 에 직접 닿지 못한다 — S15P21A503-485 가 `backend-scraper` 망을
+   * 없앴고 `ai` 가 유일한 다리다.
+   *
+   * @throws {AiError} 연결 실패 · 타임아웃 · AI 오류 응답 · 응답 형식 불일치
+   */
+  fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule>;
 
   /**
    * 질문 하나에 답을 받아온다. **단발이고 아무것도 저장하지 않는다.**

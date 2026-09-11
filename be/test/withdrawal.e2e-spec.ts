@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Wallet } from 'ethers';
@@ -166,7 +166,7 @@ describe('포인트 인출 (e2e)', () => {
     const row = await prisma.user.create({
       data: {
         loginId: who.loginId,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash: await hashPassword(PASSWORD),
         nickname: who.nickname,
         walletAddress,
         address: '서울특별시 강남구 테헤란로 1',

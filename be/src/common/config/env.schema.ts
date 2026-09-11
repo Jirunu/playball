@@ -63,6 +63,30 @@ export const envSchema = z
      * 그래서 분리가 필요 없다.
      */
     CHAIN_CONFIRMATIONS: z.coerce.number().int().min(0).default(5),
+
+    // ── RPC 인내심 (S15P21A503-455, 감사 CHN-08) ────────────────────────
+    //
+    // 🔴 **읽기와 쓰기를 나눈 것이 핵심이다.** 짧은 타임아웃은 읽기에서 순수한 이득이지만
+    // (실패해도 다음 틱이 다시 읽는다), 전송 중 타임아웃은 *"실패"* 가 아니라 **"갔는지
+    // 모른다"** 라서 원장 줄이 미결로 남는다. 자세한 근거는 `adapters/rpc-connection.ts`.
+    //
+    // 설정하지 않으면 ethers 기본값(300초 · 12회)이 정책이 된다.
+
+    /** RPC **읽기** 한 호출의 최대 대기 (ms). 재시도 시간까지 포함한 마감이다 */
+    CHAIN_RPC_TIMEOUT_MS: z.coerce.number().int().min(100).default(10_000),
+    /** RPC **읽기** 최대 시도 횟수 */
+    CHAIN_RPC_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3),
+    /** RPC **쓰기** 한 호출의 최대 대기 (ms). 읽기보다 관대하다 */
+    CHAIN_RPC_SEND_TIMEOUT_MS: z.coerce.number().int().min(100).default(30_000),
+    /**
+     * RPC **쓰기** 최대 시도 횟수.
+     *
+     * 🔴 **기본값 1 은 "재시도하지 않는다" 는 뜻이고, 그게 의도다.** 같은 서명본을 다시
+     * 보내는 판단은 원장을 보는 복구 루틴의 몫이지 HTTP 계층이 몰래 할 일이 아니다.
+     * 올리기 전에 `rpc-connection.ts` 의 `DEFAULT_WRITE_RPC_OPTIONS` 주석을 읽어라.
+     */
+    CHAIN_RPC_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(1),
+
     /** 인덱서 블록 폴링 주기 (ms) */
     INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
     /** 인덱서 1회 조회 최대 블록 범위 */
@@ -297,6 +321,14 @@ export const envSchema = z
     // 않는다. 그렇다고 AI_TIMEOUT_MS 를 60초로 올리면 챗봇(S15P21A503-182)이 60초짜리
     // 사용자 요청이 된다. 한쪽은 백그라운드 잡, 한쪽은 화면이 기다리는 요청이다.
     AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(60000),
+    // 경기 일정 조회(GET /api/schedule) 전용 타임아웃 (S15P21A503-490).
+    //
+    // 위 둘 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(3초)로는 못 끝난다 — AI 가
+    // kbo-scraper 를 부를 때 자기 쪽 httpx 타임아웃이 30초라, 스크래퍼가 느린 날은
+    // 3초에서 잘리고 그날 일정이 통째로 빈다. 그렇다고 AI_PREGAME_TIMEOUT_MS(60초, LLM
+    // 추출용)를 쓰면 이름이 거짓말이 되고 한쪽을 조정할 때 다른 쪽이 딸려 움직인다.
+    // 35초 = 저쪽 30초 + 왕복 여유.
+    AI_SCHEDULE_TIMEOUT_MS: z.coerce.number().int().default(35000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {

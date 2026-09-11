@@ -20,11 +20,12 @@ import { HttpAiAdapter } from './http-ai.adapter';
 const BASE_URL = 'http://ai.test:8000';
 
 /**
- * 타임아웃 두 개를 **다른 값으로** 둔다. 같은 값이면 생성자 인자가 뒤바뀌어도 테스트가
+ * 타임아웃 셋을 **모두 다른 값으로** 둔다. 같은 값이면 생성자 인자가 뒤바뀌어도 테스트가
  * 통과한다 — 그러면 화면이 기다리는 챗봇이 60초짜리가 되는 사고를 못 잡는다.
  */
 const PREGAME_TIMEOUT = 1000;
 const QNA_TIMEOUT = 500;
+const SCHEDULE_TIMEOUT = 2000;
 
 /** `GET /api/pregame` 정상 응답 (`models/pregame.py` 와 같은 8필드) */
 const RESPONSE = {
@@ -87,6 +88,7 @@ describe('HttpAiAdapter', () => {
       BASE_URL,
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
+      SCHEDULE_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -106,6 +108,7 @@ describe('HttpAiAdapter', () => {
       BASE_URL,
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
+      SCHEDULE_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -148,6 +151,7 @@ describe('HttpAiAdapter', () => {
       BASE_URL,
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
+      SCHEDULE_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -170,6 +174,7 @@ describe('HttpAiAdapter', () => {
       BASE_URL,
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
+      SCHEDULE_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -195,6 +200,7 @@ describe('HttpAiAdapter', () => {
         BASE_URL,
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
       ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
@@ -220,6 +226,7 @@ describe('HttpAiAdapter', () => {
       BASE_URL,
       PREGAME_TIMEOUT,
       QNA_TIMEOUT,
+      SCHEDULE_TIMEOUT,
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
@@ -244,6 +251,7 @@ describe('HttpAiAdapter', () => {
         BASE_URL,
         PREGAME_TIMEOUT,
         QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
       ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
@@ -254,9 +262,171 @@ describe('HttpAiAdapter', () => {
     },
   );
 
+  /**
+   * `GET /api/schedule` (S15P21A503-490).
+   *
+   * 사전 정보와 성질이 다른 자리가 둘이다.
+   *
+   * 1. **`starts_at` 이 `null` 이거나 못 읽는 값일 수 있다.** `Invalid Date` 를 통과시키면
+   *    Prisma 가 저장 시점에 던지거나 이상한 값이 `kbo_games` 에 들어간다.
+   * 2. **`status` 를 여기서 막지 않는다.** 모르는 상태 하나 때문에 그날 일정 전체를 버리면
+   *    멀쩡한 나머지 경기까지 사라진다. 거르는 것은 워커의 몫이다.
+   */
+  describe('fetchSchedule', () => {
+    const SCHEDULE = {
+      date: '2026-09-11',
+      games: [
+        {
+          away_team: '두산',
+          home_team: 'LG',
+          starts_at: '2026-09-11T18:30:00+09:00',
+          status: 'SCHEDULED',
+          away_score: null,
+          home_score: null,
+        },
+      ],
+    };
+
+    it('date 를 쿼리로 보내고 응답을 도메인 모양으로 눕힌다', async () => {
+      const fetchSpy = mockFetch(() => jsonResponse(SCHEDULE));
+
+      const result = await new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-11' });
+
+      const url = (fetchSpy.mock.calls[0] as unknown as [URL])[0];
+      expect(url.pathname).toBe('/api/schedule');
+      expect(url.searchParams.get('date')).toBe('2026-09-11');
+
+      expect(result).toEqual({
+        date: '2026-09-11',
+        games: [
+          {
+            awayTeam: '두산',
+            homeTeam: 'LG',
+            startsAt: new Date('2026-09-11T09:30:00.000Z'),
+            status: 'SCHEDULED',
+          },
+        ],
+      });
+    });
+
+    it('휴식일(games: [])은 실패가 아니다', async () => {
+      mockFetch(() => jsonResponse({ date: '2026-09-11', games: [] }));
+
+      const result = await new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-11' });
+
+      expect(result.games).toEqual([]);
+    });
+
+    it.each([
+      ['null 이면', null],
+      ['못 읽는 값이면', '미정'],
+    ])('starts_at 이 %s startsAt 이 null 이다', async (_label, startsAt) => {
+      // 둘 다 BE 입장에서 대응이 같다 — 시각을 모르니 이벤트를 만들 수 없다.
+      mockFetch(() =>
+        jsonResponse({
+          date: '2026-09-11',
+          games: [{ ...SCHEDULE.games[0], starts_at: startsAt }],
+        }),
+      );
+
+      const result = await new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-11' });
+
+      expect(result.games[0]?.startsAt).toBeNull();
+    });
+
+    it('모르는 상태값이어도 응답 전체를 버리지 않는다', async () => {
+      // AI 의 변환표는 3종뿐이고 모르는 값은 한글 원본을 그대로 흘려보낸다. 여기서 막으면
+      // 그 한 경기 때문에 그날 일정이 통째로 사라진다 — 거르는 것은 워커가 한다.
+      mockFetch(() =>
+        jsonResponse({
+          date: '2026-09-11',
+          games: [{ ...SCHEDULE.games[0], status: '서스펜디드' }],
+        }),
+      );
+
+      const result = await new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-11' });
+
+      expect(result.games[0]?.status).toBe('서스펜디드');
+    });
+
+    it.each([400, 502])('HTTP %s 는 AiError 다', async (status) => {
+      // 400 날짜 형식 오류 · 502 스크래퍼 실패. 둘 다 "이번 회차를 포기" 로 대응이 같다.
+      mockFetch(() => jsonResponse({ detail: '실패' }, status));
+
+      const call = new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-11' });
+
+      await expect(call).rejects.toBeInstanceOf(AiError);
+      await expect(call).rejects.toThrow(
+        `AI 경기 일정 호출 실패 — HTTP ${status}`,
+      );
+    });
+
+    it('사전 정보와 다른 타임아웃을 쓴다', async () => {
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(
+          new DOMException('aborted due to timeout', 'TimeoutError'),
+        );
+
+      const call = new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-11' });
+
+      // 1000 이 나오면 사전 정보용 값이 새어 들어온 것이다.
+      await expect(call).rejects.toThrow(`timeout ${SCHEDULE_TIMEOUT}ms`);
+    });
+
+    it('games 키가 빠지면 던진다', async () => {
+      mockFetch(() => jsonResponse({ date: '2026-09-11' }));
+
+      const call = new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-11' });
+
+      await expect(call).rejects.toBeInstanceOf(AiError);
+      await expect(call).rejects.toThrow('형식 불일치');
+    });
+  });
+
   describe('질의응답 (S15P21A503-182)', () => {
     const ask = () =>
-      new HttpAiAdapter(BASE_URL, PREGAME_TIMEOUT, QNA_TIMEOUT).askQuestion({
+      new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+      ).askQuestion({
         question: '두산 선발 누구야?',
         sessionId: '42:abc123',
       });

@@ -1,0 +1,290 @@
+import { useEffect, useState } from 'react'
+
+import { useAuth } from '@/features/auth'
+import HeroPrompt from '@/features/landing/components/HeroPrompt'
+import LandingCta from '@/features/landing/components/LandingCta'
+import PlayballHero from '@/features/landing/components/PlayballHero'
+
+/** KBO 10개 구단. 순서는 특별한 뜻이 없다 — 한 바퀴 도는 데 20초다. */
+const KBO_TEAMS = [
+  'KIA 타이거즈',
+  '삼성 라이온즈',
+  'LG 트윈스',
+  '두산 베어스',
+  'KT 위즈',
+  'SSG 랜더스',
+  '롯데 자이언츠',
+  '한화 이글스',
+  'NC 다이노스',
+  '키움 히어로즈',
+] as const
+
+const TEAM_ROTATE_MS = 2000
+
+/**
+ * 2초마다 넘어가는 구단 이름.
+ *
+ * 🔴 **뒤 문장이 흔들리지 않아야 한다.** 이름마다 글자 폭이 달라서 그대로 두면 "…의
+ * '승리의 요정'이" 가 바뀔 때마다 좌우로 움직인다. 그래서 **열 개를 모두 겹쳐 쌓고**(`grid-area`
+ * 가 같다) 보이지 않는 아홉 개가 자리를 잡게 한다 — 가장 긴 이름이 폭을 정하므로 칸이
+ * 고정된다. 임의값(`min-w-[9ch]` 같은)을 만들지 않고 내용으로 폭을 정하는 방법이다.
+ *
+ * `key` 가 바뀌면 React 가 노드를 갈아 끼워 `pb-teamname` 의 등장 애니메이션이 다시 돈다.
+ */
+function RotatingTeamName() {
+  const [index, setIndex] = useState(0)
+
+  useEffect(() => {
+    /*
+      **동작 줄이기를 켜면 첫 구단에서 멈춘다.** 저절로 바뀌는 글자는 WCAG 2.2.2
+      (Pause, Stop, Hide)가 말하는 "자동으로 갱신되는 콘텐츠" 다. 문장은 구단이 하나만
+      보여도 성립하므로, 멈춰서 잃는 정보가 없다.
+    */
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+
+    const timer = setInterval(() => {
+      setIndex((current) => (current + 1) % KBO_TEAMS.length)
+    }, TEAM_ROTATE_MS)
+    return () => {
+      clearInterval(timer)
+    }
+  }, [])
+
+  return (
+    <span className="pb-teamslot text-navy-l1">
+      {/*
+        폭을 잡아 주는 유령들. `aria-hidden` 이라 스크린리더는 아래 실제 이름만 읽는다.
+        `invisible` 은 자리를 차지한 채 보이지 않게 한다(`hidden` 과 다르다).
+      */}
+      {KBO_TEAMS.map((team) => (
+        <span aria-hidden="true" className="invisible" key={team}>
+          {team}
+        </span>
+      ))}
+      <span className="pb-teamname" key={KBO_TEAMS[index]}>
+        {KBO_TEAMS[index]}
+      </span>
+    </span>
+  )
+}
+
+/**
+ * 3단계 흐름. **지금 화면 구성이 그대로 이 순서다** — 충전(`/charge`) → 참가(`/events`)
+ * → 수령(`/me/bets`). 없는 기능을 그리지 않는다.
+ *
+ * ⚠️ 응모(래플)는 넣지 않는다. 화면이 자리표시뿐이라 지금 소개하면 없는 기능을 약속하는
+ * 셈이 된다 (티켓 2026-09-09 갱신 사항).
+ */
+const STEPS = [
+  {
+    title: '포인트 충전',
+    body: '테스트 토큰으로 포인트를 채워요. 충전 내역과 잔액은 내 정보에서 볼 수 있어요.',
+  },
+  {
+    title: '베팅 참가',
+    body: 'KBO 경기마다 열린 예측을 골라 포인트를 걸어요. 참가 기록은 마감 전에 체인에 남아요.',
+  },
+  {
+    title: '정산 후 수령',
+    body: '경기 결과가 확정되면 정산이 끝나고, 받을 몫이 있으면 내 베팅에서 받아가요.',
+  },
+] as const
+
+/**
+ * 최종 CTA 직전에 두는 이의 처리.
+ *
+ * 랜딩 UX 의 통설은 **"버튼을 누르기 전에 남은 망설임을 없애라"** 다 — 해소되지 않은
+ * 의문을 안고 버튼에 도달한 사람은 누르지 않는다. 그래서 값·시간·신뢰·복잡도 네 갈래
+ * 가운데 이 서비스에서 실제로 걸리는 것만 골랐다.
+ *
+ * **아코디언으로 접어 둔다.** 네 질문이 다 펼쳐져 있으면 페이지 끝이 글로 길어져서,
+ * 정작 자기 질문을 찾는 사람이 훑기 어렵다. 제목만 늘어놓으면 한눈에 스캔된다.
+ */
+const FAQS = [
+  {
+    q: '돈이 드나요?',
+    a: '아니요. 이 서비스의 포인트와 토큰은 테스트용이라 현금으로 충전하거나 환전할 수 없어요. 참가해도 실제 금전적 이득이나 손실이 생기지 않아요.',
+  },
+  {
+    q: '지갑이 꼭 있어야 하나요?',
+    a: '구경은 로그인이나 지갑 연결 없이도 할 수 있어요. 직접 베팅에 참가할 때만 지갑이 필요해요.',
+  },
+  {
+    q: '결과를 운영자가 바꿀 수 있나요?',
+    a: '없어요. 결과 확정과 정산은 스마트 컨트랙트가 처리하고, 같은 기록을 누구나 조회할 수 있어요.',
+  },
+  {
+    q: '마일리지는 뭔가요?',
+    a: '베팅 보상으로 쌓이는 별도 화폐예요. 포인트와 달리 충전·인출은 없고 응모 이벤트에 참여할 때 써요.',
+  },
+] as const
+
+/*
+  ⚠️ 카피 금지어 — "적중률" · "승리 예측" · "AI 추천".
+
+  이 서비스에서 AI 는 **정보 제공만** 하고 예측·확률 단정·추천을 하지 않는 것이 원칙이다
+  (루트 `CLAUDE.md` §7). 랜딩이 그 반대로 읽히면 서비스 성격 자체가 어긋나 보인다.
+*/
+
+export default function LandingPage() {
+  const { status } = useAuth()
+
+  /*
+    라우터로 `/` 에 되돌아오면 스크롤 위치가 남아 **히어로 중간부터** 시작된다. 투구가
+    이미 끝나 있거나 화이트아웃 상태로 첫 화면이 열리는 것이라, 연출이 통째로 날아간다.
+
+    `<ScrollRestoration/>` 을 쓰지 않는 것은 그것이 앱 전역 동작을 바꾸기 때문이다 —
+    다른 화면은 지금 스크롤 복원으로 곤란한 점이 없다.
+  */
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [])
+
+  return (
+    <>
+      {/*
+        **이미 로그인한 사람에게는 스크롤로 굴리지 않는다.** 680vh 를 굴려야 본론이 나오는
+        화면은 처음 온 사람에게는 볼거리지만, 매번 들어오는 사람에게는 걸리적거린다.
+        `autoPlay` 면 들어오자마자 한 번 재생되고 타격 순간에서 멈춘다.
+
+        `loading` 은 연출 쪽으로 둔다 — 랜딩 방문자는 비로그인이 다수다.
+      */}
+      <PlayballHero autoPlay={status === 'authenticated'} />
+
+      {/*
+        히어로가 임팩트에서 멈추면 그 위로 말풍선이 걸쳐 앉는다. 무대 하단이 `pb-fade` 로
+        캔버스 색(`n-25`)에 풀려 있어 경계가 보이지 않는다.
+
+        로그인 상태에서는 `HeroPrompt` 가 스스로 빠진다 (가입 유도가 목적이라).
+      */}
+      <HeroPrompt />
+
+      {/*
+        🔴 **첫 화면에는 글자가 없다** (2026-09-11 결정 D). 스크롤 0 에서는 투구 프레임만
+        보이고, 서비스 설명은 히어로를 지나야(680vh) 나온다. "처음 온 사람이 무엇을 하는
+        서비스인지 알 수 있다" 는 완료 기준을 이 블록이 전담한다.
+      */}
+      {/*
+        🔴 **섹션 사이는 192px 로 벌린다.** spacing 8단계의 최대가 `*-16`(64px)이라 한
+        값으로는 나오지 않는다. 그래서 **모든 섹션이 같은 규칙**을 쓴다 —
+        `pb-16`(앞) + `mt-16` + `pt-16`(뒤) 세 겹이 쌓여 192px 이 된다.
+
+        규칙을 섹션마다 다르게 두면 어디는 붙고 어디는 뜬다. 값이 세 개로 흩어져 있으니
+        **하나를 고치면 셋을 함께 고친다.**
+      */}
+      <section className="max-w-read mt-16 pt-16 pb-16">
+        <h1 className="text-h1">
+          <RotatingTeamName />의 &lsquo;승리의 요정&rsquo;이 되어보세요!
+        </h1>
+        {/*
+          ⚠️ **`text-h3` 인데 본문이다.** design-system 의 body 계열은 `body-lg`(18px)가
+          최대라, 32px 짜리 `h1` 옆에서 설명문이 작아 보이는 것을 그 안에서는 해결할 수
+          없다. heading 토큰을 크기 때문에 빌려 쓰되 `font-normal` 로 본문 굵기를 지킨다 —
+          20px 짜리 본문 단계가 시스템에 생기면 그걸로 바꾼다.
+        */}
+        <p className="text-h3 mt-6 font-normal text-n-500">
+          KBO 경기 결과를 예측하고, 베팅에 참여해보세요.
+          <br />
+          참가부터 정산까지 블록체인에 그대로 남아 믿을 수 있어요.
+        </p>
+        <div className="mt-8">
+          <LandingCta />
+        </div>
+      </section>
+
+      <section className="pb-reveal mt-16 pt-16 pb-16">
+        <h2 className="text-h2">어떻게 참가하나</h2>
+        {/*
+          카드 셋. `max-w-content` 안이라 1200px 를 다 쓴다 — 읽는 글이 아니라 나란히
+          비교하는 블록이다.
+
+          radius 는 바깥이 클수록 크다(§7-8). 카드는 `rounded-lg`(24), 안의 번호 뱃지는
+          `rounded-full` 이라 관계가 어긋나지 않는다.
+        */}
+        <ol className="mt-6 grid grid-cols-3 gap-6">
+          {STEPS.map((step, index) => (
+            <li
+              className="rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised"
+              key={step.title}
+            >
+              {/*
+                번호는 `navy` 면 + 흰 글자다. 라임을 쓰지 않는 것은 화면당 라임 면이
+                하나(주 버튼)여야 하기 때문이다 (design-system §6).
+
+                `aria-hidden` 인 이유 — `<ol>` 이 이미 순서를 전달한다. 스크린리더가
+                "1, 1. 포인트를 충전한다" 로 두 번 읽지 않게 한다.
+              */}
+              <span
+                aria-hidden="true"
+                className="text-body-sm inline-flex h-8 w-8 items-center justify-center rounded-full bg-navy font-medium text-n-0 tabular-nums"
+              >
+                {index + 1}
+              </span>
+              <h3 className="text-h4 mt-4">{step.title}</h3>
+              <p className="mt-2 text-body text-n-500">{step.body}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="pb-reveal mt-16 pt-16 pb-16">
+        {/*
+          네이비 면. 캔버스(`n-25`)와 카드(`n-0`) 사이에서 이 블록만 잉크색으로 뒤집어
+          "여기가 다른 이야기" 임을 만든다. 모달이 아니므로 `rounded-xl`(32) 이 아니라
+          섹션 프레임으로서 같은 32 를 쓴다 — 안의 어떤 요소보다 크다.
+
+          면 위 글자는 `n-0` 하나로 간다. 라임 글자는 쓰지 않는다 (§7-2 "라임은 면으로만").
+        */}
+        <div className="rounded-xl bg-navy p-12 text-n-0">
+          <h2 className="text-h2">왜 블록체인인가</h2>
+          <p className="max-w-read mt-4 text-body-lg">
+            참가 기록과 결과 확정, 정산이 모두 스마트 컨트랙트에서 처리돼요. 운영자가 결과를
+            바꾸거나 정산을 되돌릴 수 없고, 누구나 같은 기록을 조회할 수 있어요.
+          </p>
+        </div>
+      </section>
+
+      {/*
+        자주 묻는 질문. 남은 망설임을 터는 자리다 — 값·지갑·신뢰·화폐 네 갈래 가운데 이
+        서비스에서 실제로 걸리는 것만 골랐다.
+
+        `<dl>` 인 이유: 질문과 답이 짝을 이루는 목록이라 의미가 맞고, 스크린리더가 "질문 -
+        답" 으로 읽는다. `<h3>` 을 쓰면 문서 개요에 네 개가 더 끼어든다.
+
+        간격 규칙은 위와 같다 — `mt-16 pt-16 pb-16`. 마지막 블록이라 `pb-16` 이 페이지
+        바닥 여백도 겸한다.
+      */}
+      <section className="pb-reveal mt-16 pt-16 pb-16">
+        <h2 className="text-h2">자주 묻는 질문</h2>
+        {/*
+          `<details>` 를 쓴다 — 열고 닫기, 키보드 조작, 스크린리더의 "확장/축소" 안내가
+          **브라우저에 이미 들어 있다.** `div` + `onClick` 으로 만들면 `aria-expanded`·
+          포커스·Enter/Space 처리를 직접 해야 하고 빠뜨리기 쉽다.
+
+          기본 삼각형 마커는 `list-none` 으로 지우고 오른쪽에 직접 만든 표식을 둔다.
+          `open:` variant 가 열림 상태를 잡아 준다.
+        */}
+        <div className="max-w-read mt-6">
+          {FAQS.map((faq) => (
+            <details className="group border-b border-n-100" key={faq.q} name="landing-faq">
+              <summary className="text-h4 flex cursor-pointer list-none items-center justify-between gap-4 py-6 text-navy outline-none focus-visible:ring-3 focus-visible:ring-navy">
+                {faq.q}
+                {/*
+                  `+` 가 열리면 `×` 가 된다 — 45도 돌리기만 하면 되므로 아이콘 두 벌이
+                  필요 없다. 장식이라 스크린리더에서 감춘다(상태는 `<details>` 가 알린다).
+                */}
+                <span
+                  aria-hidden="true"
+                  className="text-h3 shrink-0 text-n-300 transition-transform group-open:rotate-45"
+                >
+                  +
+                </span>
+              </summary>
+              <p className="pb-6 text-body-lg text-n-500">{faq.a}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+    </>
+  )
+}

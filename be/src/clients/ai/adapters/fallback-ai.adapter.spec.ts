@@ -39,6 +39,16 @@ describe('FallbackAiAdapter', () => {
     }
   });
 
+  it('일정은 빈 목록이다 — 휴식일과 같은 모양 (S15P21A503-490)', async () => {
+    // 경기를 지어내지 않는다. 목록 자체가 응답이라 흉내내려면 없는 팀을 만들어야 하고,
+    // 그러면 로컬에서 본 kbo_games 가 실제와 달라진다.
+    const result = await new FallbackAiAdapter().fetchSchedule({
+      date: '2026-09-11',
+    });
+
+    expect(result).toEqual({ date: '2026-09-11', games: [] });
+  });
+
   it('질의응답도 던지지 않고 AI 의 보류 문구를 그대로 준다', async () => {
     // 포트 타입으로 부른다 — 실제 호출자(서비스)가 보는 계약이 이것이고, 어댑터가 질문을
     // 안 보는 것은 구현 사정이다.

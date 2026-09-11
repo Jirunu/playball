@@ -1,12 +1,93 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { useAuth } from '@/features/auth'
+import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
+import type { MyProfile } from '@/features/auth'
+
+/**
+ * 닉네임 옆 잔액.
+ *
+ * 포인트와 마일리지는 **쓰임이 다른 별개 화폐**라(하나는 베팅, 하나는 응모) 둘 다 보여야
+ * 한다. 헤더는 좁으므로 칩이나 카드 없이 숫자와 단위만 둔다 — 자세한 것은 `/me` 가 맡는다.
+ *
+ * **잉크 면 위라 숫자는 `n-0`, 단위·구분점은 `n-200`** 이다. 숫자가 읽는 값이고 나머지는
+ * 거드는 글자라 명도로 위계를 준다.
+ *
+ * **못 불러오면 이 줄만 사라진다.** 헤더의 본체는 이동 링크라, 잔액 조회가 실패했다고
+ * 모든 화면 상단에 오류를 띄울 이유가 없다.
+ *
+ * ⚠️ 이 컴포넌트는 **로그인이 확정된 자리에서만** 렌더된다. `useCurrentUserId` 가
+ * 비로그인 상태에서 던지기 때문이다(그 훅의 주석 참고).
+ */
+function HeaderBalance() {
+  const userId = useCurrentUserId()
+  const [profile, setProfile] = useState<MyProfile | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    void authAdapter
+      .getMyProfile(userId, controller.signal)
+      .then((value) => {
+        if (controller.signal.aborted) return
+        setProfile(value)
+      })
+      .catch(() => {
+        // 위 주석 참고 — 잔액 줄만 비운다.
+      })
+
+    return () => controller.abort()
+  }, [userId])
+
+  if (profile === null) return null
+
+  const point = formatBalance(profile.pointBalance)
+  const mileage = formatBalance(profile.mileageBalance)
+
+  return (
+    /*
+      **눌러서 `/me` 로 간다.** 잔액을 본 사람이 다음에 하려는 일(충전·인출·내역 확인)이
+      전부 거기 있다. 헤더의 `내 정보` 와 같은 곳이지만, 숫자를 보고 바로 누르는 동선이
+      링크 이름을 찾아 옮겨 가는 것보다 짧다.
+
+      `aria-label` 이 필요하다 — 링크 글자가 "12,000 P / 1,200 M" 뿐이라 그대로 읽으면
+      **어디로 가는 링크인지 알 수 없다.**
+    */
+    <Link
+      aria-label={`내 정보에서 자산 보기. 포인트 ${point}, 마일리지 ${mileage}`}
+      className="text-body-sm flex items-baseline gap-1 text-n-200 outline-none hover:text-n-0 focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2"
+      to={ROUTE_PATHS.me}
+    >
+      <span className="font-medium text-n-0 tabular-nums">{point}</span>P
+      <span aria-hidden="true" className="px-1 text-n-300">
+        /
+      </span>
+      <span className="font-medium text-n-0 tabular-nums">{mileage}</span>M
+    </Link>
+  )
+}
+
+/*
+  헤더는 **잉크색 면**이다 (S15P21A503-397). 랜딩 히어로의 무대가 `navy-d2` 라, 그 위에
+  흰 띠가 얹히면 화면이 위아래로 잘려 보인다. 어두운 헤더는 무대와 이어져 한 면으로 읽힌다.
+
+  🔴 **어두운 면에서는 대비 기준이 뒤집힌다.** 흰 바탕용 값을 그대로 두면 안 보인다.
+
+  | | 흰 바탕(이전) | 잉크 면(지금) |
+  |---|---|---|
+  | 링크 | `navy-l1` | `n-100` — `navy-l1` 은 잉크 위에서 거의 안 보인다 |
+  | hover | `navy` | `lime` — 이 면에서 라임은 대비가 가장 높다 |
+  | 포커스 링 | `navy` | `lime` — navy 링은 navy 면 위에서 사라진다 |
+  | 링 오프셋 | 기본(흰색) | `navy-d2` — 기본 흰 오프셋이면 링 둘레에 흰 테가 생긴다 |
+
+  ⚠️ **전역이다.** 헤더는 모든 화면에 있으므로 `/events`·`/me`·`/admin/*` 의 헤더도 함께
+  바뀐다 (2026-09-11 사용자 확인).
+*/
 
 /** 헤더 링크의 공통 모양. 같은 문자열을 여섯 곳에 늘어놓지 않는다. */
 const NAV_LINK =
-  'text-body-sm font-medium text-navy-l1 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+  'text-body-sm font-medium text-n-100 outline-none hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2'
 
 export default function AppHeader() {
   const { status, user, logOut } = useAuth()
@@ -51,49 +132,93 @@ export default function AppHeader() {
   }
 
   return (
-    // 헤더는 카드가 아니라 캔버스 위에 얹힌 띠라 그림자를 주지 않는다. 구분선 하나로 족하다.
-    <header className="border-b border-n-100 bg-n-0">
-      {/* main 과 같은 폭이어야 로고와 본문 왼쪽 끝이 맞는다. */}
-      <div className="mx-auto flex max-w-content flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
+    /*
+      헤더는 카드가 아니라 캔버스 위에 얹힌 띠라 그림자를 주지 않는다.
+      구분선도 없앴다 — 잉크 면과 캔버스의 밝기 차가 이미 경계다.
+
+      **스크롤해도 위에 붙어 있는다.** 랜딩 히어로가 680vh 라 한번 내려가기 시작하면
+      돌아올 길이 없었다.
+
+      🔴 `z-(--z-sticky)` 가 필요하다. 히어로 무대(`.pb-stage`)도 `position: sticky; top: 0`
+      이라 같은 자리를 다툰다. z-index 가 둘 다 `auto` 면 **문서 순서상 나중인 무대가
+      헤더를 덮어** 헤더가 통째로 사라진다. 숫자를 직접 쓰지 않는다 (design-system §5).
+    */
+    <header className="sticky top-0 z-(--z-sticky) bg-navy-d2">
+      {/*
+        **콘텐츠 컨테이너(1200)에 맞추지 않는다.** 헤더는 화면 폭을 그대로 쓰고 좌우
+        `px-8` 만 둔다 — 잉크 띠가 화면 끝까지 이어져야 아래 히어로 무대와 한 면으로 읽힌다.
+        본문 왼쪽 끝과 로고를 맞추던 이전 규칙은 이 결정으로 대체됐다.
+      */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-8 py-3">
+        {/*
+          **로고와 메뉴를 한 줄에 늘어놓지 않는다.** 셋을 같은 `gap` 으로 두면 로고가
+          메뉴의 첫 항목처럼 읽힌다. 로고는 바깥 `gap-8`(32px) 로 떼고, 메뉴끼리는
+          안쪽 `gap-6`(24px) 으로 묶어 **브랜드 / 메뉴 두 덩어리**로 보이게 한다.
+        */}
+        <div className="flex flex-wrap items-center gap-8">
+          {/*
+            브랜드는 PlayBall 로고다. 서비스 이름은 코드 곳곳에 이미 그 이름으로 있다
+            (`/me` 의 "나의 PlayBall 지갑").
+
+            **잉크 면 전용으로 색을 옮긴 파일을 쓴다** (`playball-on-dark.svg`).
+            원본은 흰 바탕용이라 P 몸통과 글자가 `navy` 여서 여기서는 보이지 않는다.
+
+            **네이비와 라임을 맞바꿨다** — 몸통·글자가 `lime`, 스피드라인이 `navy` 다.
+            몸통이 유색이라 흰 야구공이 명도 차로 그대로 살아, 원본의 구조가 유지된다.
+
+            글자 속 구멍(`a`·`b` 안쪽)만 배경색으로 바꾼다. 그냥 두면 라임 글자에 흰 구멍이
+            박혀 글자가 지저분해진다.
+
+            ⚠️ **스피드라인(`navy`)은 이 배경(`navy-d2`)에서 거의 보이지 않는다.** 명도 차가
+            작아 은은한 결로만 남는다. 또렷하게 하려면 `navy-l1`·`navy-l2` 로 밝혀야 한다.
+
+            `alt` 가 이름을 대신하므로 곁에 텍스트를 두지 않는다.
+          */}
           <Link
-            className="text-body font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+            className="outline-none focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2"
             to={ROUTE_PATHS.home}
           >
-            예측 시스템
+            <img alt="PlayBall" className="block h-7 w-auto" src="/logo/playball-on-dark.svg" />
           </Link>
 
           {/*
-            **`이벤트` 라고 쓰지 않는다.** 2.x 가 붙으면 그 말이 예측과 응모 둘을 가리켜
-            어느 쪽인지 알 수 없다 (S15P21A503-396).
+            메뉴 묶음. 로고와 떨어져 자기들끼리 한 덩어리가 된다.
+
+            **`이벤트` 를 홀로 쓰지 않는다.** 그 말만 두면 베팅과 응모 둘을 가리켜 어느
+            쪽인지 알 수 없다 (S15P21A503-396). 앞에 대상을 붙이면 갈린다.
 
             응모 화면은 아직 없고 자리표시로 이어진다. 링크를 먼저 올려 두는 것은, 없으면
             2.x 작업자가 자기 화면으로 가는 길을 새로 만들어야 하기 때문이다.
-          */}
-          <Link className={NAV_LINK} to={ROUTE_PATHS.events}>
-            예측
-          </Link>
-          <Link className={NAV_LINK} to={ROUTE_PATHS.raffles}>
-            응모
-          </Link>
 
-          {/*
-            관리 진입은 관리자에게만 보인다. 전에는 홈 카드에 있어 모두에게 보였고,
-            정작 관리자는 헤더에서 갈 길이 없었다.
-
-            **`생성` 이 아니라 `관리` 를 가리킨다.** 관리자는 확정·취소·반영 대기 확인에
-            시간을 쓰고 생성은 가끔이다. 생성 진입은 관리 화면 안에 이미 있다.
+            ⚠️ 메뉴 이름은 **아직 확정이 아니다** (2026-09-11). 길이가 비대칭이라 다듬을
+            여지가 있다.
           */}
-          {user?.role === 'ADMIN' ? (
-            <>
-              <Link className={NAV_LINK} to={ROUTE_PATHS.adminEvents}>
-                예측 관리
-              </Link>
-              <Link className={NAV_LINK} to={ROUTE_PATHS.adminRaffles}>
-                응모 관리
-              </Link>
-            </>
-          ) : null}
+          <nav className="flex flex-wrap items-center gap-6">
+            <Link className={NAV_LINK} to={ROUTE_PATHS.events}>
+              베팅하기
+            </Link>
+            <Link className={NAV_LINK} to={ROUTE_PATHS.raffles}>
+              응모 이벤트 참여
+            </Link>
+
+            {/*
+              관리 진입은 관리자에게만 보인다. 전에는 홈 카드에 있어 모두에게 보였고,
+              정작 관리자는 헤더에서 갈 길이 없었다.
+
+              **`생성` 이 아니라 `관리` 를 가리킨다.** 관리자는 확정·취소·반영 대기 확인에
+              시간을 쓰고 생성은 가끔이다. 생성 진입은 관리 화면 안에 이미 있다.
+            */}
+            {user?.role === 'ADMIN' ? (
+              <>
+                <Link className={NAV_LINK} to={ROUTE_PATHS.adminEvents}>
+                  예측 관리
+                </Link>
+                <Link className={NAV_LINK} to={ROUTE_PATHS.adminRaffles}>
+                  응모 관리
+                </Link>
+              </>
+            ) : null}
+          </nav>
         </div>
 
         {/*
@@ -133,9 +258,14 @@ export default function AppHeader() {
             <Link className={NAV_LINK} to={ROUTE_PATHS.me}>
               내 정보
             </Link>
-            <span className="text-body-sm break-all text-n-400">{user.nickname}님</span>
+            <span className="text-body-sm break-all text-n-200">{user.nickname}님</span>
+            <HeaderBalance />
+            {/*
+              테두리가 유일한 식별 수단이라 3:1 이 필요하다 (design-system §6). 잉크 면 위의
+              `n-300` 은 5:1 로 충족한다 — 흰 바탕에서 쓰던 `n-400` 은 여기서 2:1 로 떨어진다.
+            */}
             <button
-              className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+              className="rounded-md border border-n-300 px-3 py-2 text-body-sm font-medium text-n-0 outline-none hover:bg-navy-d1 focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2"
               onClick={handleLogOut}
               type="button"
             >
