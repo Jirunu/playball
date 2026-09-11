@@ -47,17 +47,20 @@ export const envSchema = z
       .regex(/^0x[0-9a-fA-F]{64}$/, '개인키는 0x + 64자 hex 여야 합니다')
       .optional(),
     /**
-     * 블록 최종성 확인 블록수. **두 곳이 쓰는데 역할이 다르다** (S15P21A503-430).
+     * 블록 최종성 확인 블록수. **두 곳이 쓰지만 이제 둘 다 폴백 전용이다**
+     * (S15P21A503-430 · S15P21A503-509).
      *
-     * | 쓰는 곳 | 역할 | 430 이후 |
+     * | 쓰는 곳 | 역할 | 태그를 주는 노드에서는 |
      * |---|---|---|
-     * | `RpcFinalityAdapter` (충전 확정) | 확정 경계 = `최신 − 이 값` | 🔴 **폴백 전용** — `finalized` 태그를 주는 노드에서는 쓰이지 않는다 |
-     * | `indexer.service.ts` 의 `safeHead` | 체인 머리보다 몇 블록 뒤에서 따라갈지 | **그대로다.** 430 이 건드리지 않았다 |
+     * | `RpcFinalityAdapter` (충전 확정) | 확정 경계 = `최신 − 이 값` | 쓰이지 않는다 — `finalized` 가 경계다 (430) |
+     * | `indexer.service.ts` 의 `safeHead` | 체인 머리보다 몇 블록 뒤에서 따라갈지 | 쓰이지 않는다 — `finalized` 까지만 읽는다 (509) |
      *
-     * 🔴 **그래서 "이제 폴백 전용이니 낮춰도 된다" 가 아니다.** Amoy 의 64 를 낮추면
-     * 확정 판정은 그대로여도(태그를 쓰므로) **인덱서가 확정 전 블록을 읽기 시작한다.**
-     * 인덱서까지 `finalized` 로 옮길지는 별도 판단거리다 — 인덱서는 확정 전 블록도 읽어야
-     * 화면 지연이 줄기 때문에 확정 판정과 같은 문제가 아니다.
+     * 🔴 **그래서 이 값은 `finalized` 태그를 못 주는 노드에서만 의미가 있다.** 그 노드에서는
+     * 두 역할이 여전히 살아 있고 둘 다 이 값을 쓴다 — 낮추면 확정 판정과 인덱싱이 **함께**
+     * 얕아진다. 반대로 태그를 주는 노드에서는 이 값을 어떻게 두어도 동작이 바뀌지 않는다.
+     *
+     * 두 역할이 갈라지면 변수를 나누어야 했는데, **갈라지는 대신 둘 다 태그로 넘어갔다.**
+     * 그래서 분리가 필요 없다.
      */
     CHAIN_CONFIRMATIONS: z.coerce.number().int().min(0).default(5),
     /** 인덱서 블록 폴링 주기 (ms) */
@@ -278,6 +281,13 @@ export const envSchema = z
     AI_ADAPTER: z.enum(['http', 'fallback']),
     AI_BASE_URL: z.string().url().optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().default(3000),
+    // 사전 정보 조회(GET /api/pregame) 전용 타임아웃 (S15P21A503-504).
+    //
+    // AI_TIMEOUT_MS 와 나눠 둔 이유는 두 호출의 성격이 다르기 때문이다. 사전 정보 한 번은
+    // 순위표 조회 30초 + 최근 5경기 20초 ×2 + 뉴스 2회 + LLM 추출 2회라 3초로는 끝나지
+    // 않는다. 그렇다고 AI_TIMEOUT_MS 를 60초로 올리면 챗봇(S15P21A503-182)이 60초짜리
+    // 사용자 요청이 된다. 한쪽은 백그라운드 잡, 한쪽은 화면이 기다리는 요청이다.
+    AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(60000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
@@ -312,6 +322,11 @@ export const envSchema = z
   // RPC 모드일 때 릴레이어 배치 서명용 개인키 필수 검증
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RELAYER_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RELAYER_PRIVATE_KEY가 필수',
+  })
+  // HTTP 모드일 때 AI 서버 주소 필수 검증 (S15P21A503-504).
+  // 없으면 부팅은 되고 첫 수집에서야 터진다 — 그때는 정오라 사람이 안 보고 있다.
+  .refine((e) => e.AI_ADAPTER !== 'http' || !!e.AI_BASE_URL, {
+    message: 'AI_ADAPTER=http이면 AI_BASE_URL이 필수',
   })
   // 관리자 계정과 릴레이어 계정 분리 검증 (논스 경합 방지 및 권한 분리)
   .refine(

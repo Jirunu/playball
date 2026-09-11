@@ -6,7 +6,7 @@
 import { Logger } from '@nestjs/common';
 import type { JsonRpcProvider } from 'ethers';
 import { decideFinality } from '../finality.decision';
-import type { Finality, FinalityPort } from '../finality.port';
+import type { Finality, FinalityPort, FinalizedHead } from '../finality.port';
 
 /**
  * 실체인 최종 확정 판정 어댑터.
@@ -116,6 +116,55 @@ export class RpcFinalityAdapter implements FinalityPort {
     } catch (error) {
       this.logger.warn(`재조직 감시 하한 조회 실패 ${String(error)}`);
       return null;
+    }
+  }
+
+  /**
+   * `finalized` 태그가 가리키는 블록 번호를 구한다. 계약은
+   * {@link FinalityPort.getFinalizedHead} 참고 (S15P21A503-509).
+   *
+   * ## 🔴 "미지원" 과 "이번에 못 받았다" 를 갈라서 돌려준다
+   *
+   * {@link probe} 가 이미 그 둘을 구분한다 — 지원 판정을 굳힐지 결정하려고 430 이 그렇게
+   * 만들었다. 여기서는 그 구분을 **버리지 않고 그대로 전달**하는 것이 전부다.
+   *
+   * | `probe()` | 뜻 | 결과 |
+   * |---|---|---|
+   * | `{ supported: true }` | 태그가 번호를 줬다 | `FINALIZED` |
+   * | `{ supported: false }` | 태그를 안 주는 노드로 굳었다 | `UNSUPPORTED` |
+   * | `null` | ① 굳은 지원 노드가 이번 태그를 안 줬다 ② 노드에 닿지 못해 판정 자체를 못 했다 | `UNKNOWN` |
+   * | 예외 | 굳은 지원 노드의 태그 조회가 던졌다 | `UNKNOWN` |
+   *
+   * 뭉개서 `UNSUPPORTED` 로 돌려주면 **①에서 호출자가 확률적 폴백으로 내려간다.** 그 노드는
+   * 다음 틱에 다시 태그를 줄 노드이므로, 폴백이 아니라 보류가 맞다.
+   *
+   * ## 미지원 노드에서 RPC 를 한 번도 쏘지 않는다
+   *
+   * `probe()` 는 미지원으로 굳은 뒤에도 `getBlockNumber()` 를 부른다 — 폴백 경계를 계산해야
+   * 하기 때문이다. **이 메서드에는 그 값이 필요 없다.** 폴백은 호출자가 자기 `latest` 로
+   * 하고, 인덱서는 그 값을 이미 조회해 두었다. 그래서 판정이 `false` 로 굳으면 `probe()` 를
+   * 부르지 않고 바로 나간다 — 그러지 않으면 미지원 노드에서 인덱서 틱마다 RPC 가 한 번씩
+   * 늘어난다(3초 주기면 하루 28,800회).
+   *
+   * @param chainId - 판정을 요청하는 체인 ID
+   * @returns 세 결과 중 하나
+   */
+  async getFinalizedHead(chainId: number): Promise<FinalizedHead> {
+    if (!this.sameChain(chainId)) return { kind: 'UNKNOWN' };
+    if (this.finalizedSupported === false) return { kind: 'UNSUPPORTED' };
+
+    try {
+      const probed = await this.probe();
+      if (probed === null) return { kind: 'UNKNOWN' };
+
+      return probed.supported
+        ? { kind: 'FINALIZED', blockNumber: probed.finalized }
+        : { kind: 'UNSUPPORTED' };
+    } catch (error) {
+      this.logger.warn(
+        `finalized 블록 조회 실패로 이번 판정을 보류합니다 ${String(error)}`,
+      );
+      return { kind: 'UNKNOWN' };
     }
   }
 

@@ -1,0 +1,511 @@
+# AI 경기 정보 API 계약 (BE → FE)
+
+> **상태: 구현 전.** 여기 적힌 세 엔드포인트는 아직 서버에 없다.
+> 프론트가 목(mock) 어댑터로 화면을 먼저 만들 수 있도록 **계약만 먼저 고정**한 문서다.
+> 작성: S15P21A503-515 (2026-09-11) · 구현: `-182` · `-492` · `-496`
+
+---
+
+## 0. 이 문서가 있는 이유
+
+AI가 만든 값이 **어느 필드로 프론트에 닿는지**를 한자리에 적는다.
+
+지금 그걸 알려면 여섯 곳을 읽어야 한다 — AI 응답 모델(`ai/server/.../models/pregame.py`),
+BE 포트(`be/src/clients/ai/ai.port.ts`), 계획서 두 개, 프로토타입 타입 정의, Jira 티켓 설명.
+그중 둘은 아직 머지되지 않은 계획서다. 프론트에게 "이거 다 읽고 시작하세요" 라고 할 수 없다.
+
+### 이 문서의 수명
+
+**구현되면 Swagger(`/docs`)가 정본이 된다.** 그때 이 문서는 필드 표를 걷어내고
+**"왜 이렇게 정했나"** 만 남긴다. 두 곳이 같은 필드 목록을 들고 있으면 반드시 어긋난다.
+
+| | 정본 |
+|---|---|
+| 구현 전 (지금) | **이 문서** |
+| 구현 후 | Swagger. 이 문서는 결정 근거만 |
+| 이름 설계 규칙 | [`api_convention.md`](./api_convention.md) §1 |
+| 열려 있는 엔드포인트 목록 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) |
+
+---
+
+## 1. 값이 어디서 와서 어디로 가나
+
+```
+KBO 공식 사이트 ──→ kbo-scraper:8020 ──→ ai:8000 ──→ BE ──→ FE
+                     (일정·순위·박스스코어)   (사전정보·요약)
+
+네이버 스포츠 ─────────────────────────────→ BE ──→ FE   (실시간 중계)
+             └───────────────────→ ai:8000            (선발투수)
+```
+
+**BE는 `kbo-scraper`에 직접 닿지 못한다** (S15P21A503-485). `ai:8000`이 유일한 진입점이다.
+
+**네이버는 그 규칙의 대상이 아니다.** BE(중계)와 AI(선발투수)가 각자 직접 부른다. 같은
+비공식 API를 두 파트가 쓰게 되므로, **중계가 3초 폴링이라 호출량이 압도적으로 크다**는 점을
+알고 있어야 한다. BE는 3초 TTL 서버 캐시를 두어 방문자 수와 무관하게 호출량을 고정한다.
+
+### 1-1. 사전 정보는 미리 만들어져 있다 — 요청할 때 만들지 않는다
+
+```
+매일 정오  수집 잡(-504)  ──→  ai_contents (type='PRE_INFO', gameId 로 매달림)
+                                      ↑
+사용자가 화면을 열면  GET .../pregame-brief  가 이 줄을 읽어서 준다
+```
+
+`GET /api/pregame` 한 번은 뉴스 API 2회 + LLM 2회 + 스크래퍼 조회 2회 + 네이버 2회다.
+**같은 경기의 사전 정보는 모두에게 같으므로 한 번 만들어 공유한다.** 그래서 조회 API는
+빠르고, 대신 **아직 안 만들어진 구간**이 존재한다(§2-1의 404).
+
+---
+
+## 2. 엔드포인트
+
+| 메서드 · 경로 | 인증 | 구현 |
+|---|---|---|
+| `GET /api/v1/betting-events/{id}/pregame-brief` | **로그인** | `-182` |
+| `POST /api/v1/betting-events/{id}/ai-questions` | **로그인** | `-182` |
+| `GET /api/v1/betting-events/{id}/relay` | **로그인** | `-496` |
+| `GET /api/v1/betting-events/{id}/result-summary` | **로그인** | `-492` |
+| `GET /api/v1/betting-events/{id}` (기존) 에 `game` 한 칸 추가 | 공개 | `-492` |
+
+### 인증 — 새로 내는 넷은 전부 로그인이다
+
+**경기 상세 화면 자체는 비로그인도 들어온다.** FE 라우트 `eventDetail`에 `AuthRouteGuard`가
+없고 `BettingEventsController`도 클래스 단위 `@Public()`이다. 그런데 **AI 영역과 중계만
+로그인을 요구한다.** 근거:
+
+| | |
+|---|---|
+| **AI·중계는 부가 기능이다** | 목록·상세·배당은 서비스의 본체라 공개돼야 유입이 된다. 그 위에 얹은 것까지 공개 범위를 넓힐 이유가 없다 |
+| **스크래핑 표면** | 경기당 한 번 캐시된 완성 브리핑이 무인증 GET 하나로 나간다. 비용을 들여 만든 가공물이다 |
+| **비용을 제한할 수단이 없다** | `@nestjs/throttler`가 설치돼 있지 않다. 공개로 열면 **제한할 방법이 전혀 없는 채로** 여는 것이 된다 |
+| **중계는 3초 폴링이다** | 남용 표면이 가장 크다. 로그인을 걸면 호출이 계정에 귀속되어 끊을 자리가 생긴다 |
+| **AI 산출물은 한 규칙으로 묶는다** | 사후 요약만 공개로 두면 같은 영역에 규칙이 둘로 갈린다. **그래서 상세 응답의 필드가 아니라 별도 경로로 뺐다** — 공개인 상세 응답에 얹으면 막을 방법이 없다 |
+
+> 로그인이 스크래핑을 막지는 못한다 — 가입하면 누구나 본다. 실제로 갚는 것은 **호출이 계정에
+> 귀속된다**는 점이다. 무인증 경로에는 그 자리가 아예 없다.
+
+> ⚠️ **FE는 네 영역 모두 비로그인 방문자에게 내용 대신 로그인 유도를 보여야 한다.**
+> 화면에 이미 같은 패턴이 있다 — `PublicEventDetail.tsx`의 **"로그인하고 베팅하기"**.
+> 대상 티켓: `-323`(사전 정보) · `-324`(챗봇) · `-502`(중계) · `-501`(사후 요약).
+
+**구현은 아무것도 안 하면 된다.** 전역 `JwtAuthGuard`가 기본으로 막으므로 세 라우트에
+`@Public()`을 **붙이지 않는다.**
+
+---
+
+### 2-1. `GET /betting-events/{id}/pregame-brief`
+
+경기 사전 정보. **이미 채워진 값을 읽어 줄 뿐 만들지 않는다.**
+
+```json
+{ "success": true, "data": {
+  "gameId": "12",
+  "generatedAt": "2026-09-11T03:00:00Z",
+  "away": {
+    "team": "두산",
+    "rank": "3", "wins": "8", "losses": "7", "draws": "0",
+    "winRate": "0.533", "gamesBehind": "2.0",
+    "newsSummary": "두산은 최근 5경기 중 3승을 거두며 상승세다. 오늘 선발투수로는 벤자민이 나설 예정이다.",
+    "recentForm": "최근 5경기 3승 2패",
+    "headToHead": "8승 0무 4패"
+  },
+  "home": {
+    "team": "키움",
+    "rank": "9", "wins": "4", "losses": "11", "draws": "0",
+    "winRate": "0.267", "gamesBehind": "6.5",
+    "newsSummary": "키움은 최근 5경기에서 1승 4패로 부진하다. 오늘은 박준현 선수가 선발투수로 나선다.",
+    "recentForm": "최근 5경기 1승 4패",
+    "headToHead": "4승 0무 8패"
+  }
+}}
+```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `gameId` | `string` | `kbo_games.id` |
+| `generatedAt` | `string` | 이 정보를 만든 시각(ISO UTC). 화면에 **"N시간 전 기준"** 으로 쓴다 |
+| `away` · `home` | `object` | **원정 / 홈.** AI는 `team_a`/`team_b`로 주지만 BE 어댑터가 되돌린다 |
+| `.team` | `string` | 축약 팀명 (`"두산"`). AI가 정규화한 값 |
+| `.rank` `.wins` `.losses` `.draws` `.winRate` `.gamesBehind` | `string \| null` | **전부 문자열이다.** BE가 숫자로 파싱하지 않는다 — 표기를 바꾸면 AI 쪽 변경과 어긋난다 |
+| `.newsSummary` | `string` | 뉴스 기반 3~5문장 요약 |
+| `.recentForm` | `string` | `"최근 5경기 3승 2패"` — **경기 수가 앞에 붙는다** |
+| `.headToHead` | `string` | `"8승 0무 4패"` — **승-무-패 순서다.** 흔히 쓰는 승-패-무가 아니다 |
+
+#### ⚠️ `winRate`는 **승률**이다
+
+같은 화면의 중계 응답에도 `winRate`가 있는데 **그건 승리 확률(0~100)이다.** 뜻이 완전히
+다르다. 여기 것은 `.533` 같은 문자열이고, 저기 것은 `62.4` 같은 숫자다.
+
+#### ⚠️ 값이 없을 때 `null`이 아니라 **문자열**이 온다
+
+| 필드 | 값이 없을 때 |
+|---|---|
+| `recentForm` · `headToHead` | `"정보 없음"` |
+| `newsSummary` | `"관련 뉴스 없음"` |
+
+AI가 실패·데이터 없음을 이 문자열로 표현한다. **`null` 체크로 거르면 화면에 그대로 뜬다.**
+
+> `newsSummary`에는 함정이 하나 더 있다 — **LLM 생성이 실패하면 뉴스 기사 제목이 그대로
+> 온다.** 요약 문장이 와야 할 자리에 헤드라인이 오는 것이고, 받는 쪽에서 구분할 방법이 없다.
+>
+> AI 파트에 `null`로 바꿔달라고 요청했다(2026-09-11, 낮은 우선순위). **바뀌기 전까지는 이
+> 문자열이 계약의 일부다.** 바뀌면 이 절과 §4 대응표를 고친다.
+
+#### 실패
+
+| 상황 | 응답 |
+|---|---|
+| 사전 정보가 아직 안 채워졌다 · 경기 연결이 없다 | `404` `PREGAME_BRIEF_NOT_READY` |
+| 그 `id`의 이벤트가 없다 | `404` `NOT_FOUND` |
+
+**앞의 둘을 구분하지 않는다.** 화면 처리가 같고, 상세 응답의 `game`이 이미 구분을 준다 —
+`game`이 `null`이면 애초에 이 API를 부르지 않는다(§2-4).
+
+---
+
+### 2-2. `POST /betting-events/{id}/ai-questions`
+
+경기 정보 질의응답. **단발이고 서버에 아무것도 저장하지 않는다.**
+
+```jsonc
+// 요청 — 이게 전부다
+{
+  "question": "두산 선발 누구야?",
+  "sessionId": "a3f2c1e0-..."
+}
+
+// 응답
+{ "success": true, "data": {
+  "answer": "오늘 두산 선발투수는 벤자민입니다.",
+  "isGuardrailTriggered": false
+}}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `sessionId` | **프론트가 발급한다.** 같은 대화창에서만 유효하고, 새로 발급하면 그것이 곧 **맥락 초기화**다. 서버는 저장하지 않는다 |
+| `answer` | **항상 채워져 있다.** 빈 문자열이 오는 경우가 없다 |
+| `isGuardrailTriggered` | `true`면 가드레일이 걸려 정형 응답이 나갔다는 뜻 |
+
+**`isGuardrailTriggered: true`가 되는 세 경우** — ① 유도성 질문(`"누가 이길 것 같아?"`)
+② 입력 검증 거부(욕설·과도한 길이) ③ 생성된 답변에서 금지 표현 감지.
+
+셋 다 `answer`에 고정 문구가 들어간다. 화면은 이 값으로 **"AI가 답을 못 한 것"과 "답하지
+않기로 한 것"을 구분**할 수 있다.
+
+> **승패 예측·확률 단정·추천 차단은 전부 AI 안에서 끝난다.** BE는 문자열을 옮기기만 한다.
+
+#### 실패
+
+| 상황 | 응답 |
+|---|---|
+| AI 서버 호출 실패 (연결·타임아웃·5xx) | `502` `AI_UNAVAILABLE` — **재시도 가능하다** |
+
+---
+
+### 2-3. `GET /betting-events/{id}/relay`
+
+실시간 텍스트 중계. **배팅 마감 후 정산 전 구간**이 주 사용처다.
+
+```jsonc
+{ "success": true, "data": {
+  "gameId": "20260911HHLG0",
+  "status": "STARTED",
+  "fetchedAt": "2026-09-11T09:12:03Z",
+
+  "awayTeamName": "한화", "homeTeamName": "LG",
+  "awayScore": 3, "homeScore": 2,
+  "inning": 7, "topBottom": "top",
+  "ball": 2, "strike": 1, "out": 1,
+  "bases": { "first": true, "second": false, "third": false },
+
+  "batterStats":  { "name": "노시환", "pcode": "…", "seasonAvg": ".312", "todayLine": "3타수 1안타 1타점" },
+  "pitcherStats": { "name": "켈리",   "pcode": "…", "seasonEra": "3.21", "todayLine": "6이닝 2실점 7삼진" },
+  "currentBatterPcode": "…",
+
+  "recentPlays": ["7회초 1사 1루, 노시환 중전 안타", "…"],
+  "inningPlays": [{ "inning": 1, "topBottom": "top", "texts": ["…"] }],
+  "inningLine": { "away": ["0","1","0"], "home": ["0","0","2"] },
+  "currentAtBatPitches": [
+    { "num": 1, "result": "S", "resultText": "스트라이크", "stuff": "직구",
+      "speedKmh": 148, "x": -0.2, "z": 2.8 }
+  ],
+  "lineups": {
+    "away": [{ "batOrder": 1, "pos": "중견수", "name": "…", "pcode": "…",
+               "todayAvg": ".333", "hitAb": "1/3" }],
+    "home": [ … ]
+  },
+
+  "winRate": { "home": 62.4, "away": 37.6 },
+
+  "gameDateTime": "2026-09-11T18:30:00",
+  "stadium": "잠실", "weather": "맑음", "broadChannel": "…",
+  "homeTeamEmblemUrl": "…", "awayTeamEmblemUrl": "…",
+  "winner": null,
+  "homeStarter": "…", "awayStarter": "…",
+  "winPitcher": null, "losePitcher": null,
+  "homeRheb": { "r": 2, "h": 6, "e": 0, "b": 3 },
+  "awayRheb": { "r": 3, "h": 8, "e": 1, "b": 4 }
+}}
+```
+
+**프로토타입 `ai/kbo-web-prototype/lib/kbo/types.ts`의 `NormalizedGame`을 그대로 옮긴다.**
+`INTEGRATION.md` §3의 *"타입 정의를 그대로 BE DTO로 변환"* 을 따르고 **필드를 줄이지 않는다.**
+
+| `null`이 될 수 있는 것 | 언제 |
+|---|---|
+| `batterStats` · `pitcherStats` · `currentBatterPcode` | 경기 전, 이닝 교대 중 |
+| `lineups` | 라인업 발표 전 |
+| `winRate` | 네이버가 안 줄 때 |
+| `winner` · `winPitcher` · `losePitcher` | 경기가 안 끝났을 때 |
+| `stadium` · `weather` · `broadChannel` | 단건 보강 조회가 실패했을 때 |
+| `homeRheb` · `awayRheb` | 경기 전 |
+
+#### ⚠️ `winRate`는 네이버가 주는 **승리 확률**이다 (0~100)
+
+`INTEGRATION.md`가 제외 항목을 두지 않았고 *"타입 정의를 그대로 변환"* 이라고 해서
+**포함하기로 정했다.**
+
+다만 같은 화면의 `poolShareBp`에는 *"승리 확률로 표시하지 않는다"* 는 경고가 달려 있다
+(`betting-event-detail.response.dto.ts`). **결이 다르다는 것을 알고 넣은 것**이고, 화면에
+어떻게 그릴지는 FE가 정한다. **빼야 할 상황이 오면 이 문단이 근거가 된다.**
+
+#### ⚠️ `status`는 세 번째 축이다
+
+| 어디 | 값 |
+|---|---|
+| `betting_events.status` | `OPEN` `CLOSED` `SETTLED` `CANCELLED` |
+| `kbo_games.status` (상세 응답의 `game.status`) | `SCHEDULED` `FINISHED` `CANCELLED` |
+| **중계의 `status`** | `READY` `BEFORE` `STARTED` `RESULT` `CANCEL` `SUSPENDED` |
+
+네이버 값을 그대로 옮긴다. **셋을 섞어 읽으면 안 된다.**
+
+#### ⚠️ `gameDateTime`은 오프셋이 없다
+
+`"2026-09-11T18:30:00"` — `Z`도 `+09:00`도 없다. `api_convention` §5(응답은 ISO 8601 UTC)와
+`~At` 접미사 규칙을 둘 다 어기는 유일한 필드다.
+
+**그래도 손대지 않는다.** 이 응답은 프로토타입 타입의 그대로 옮김이고, 여기만 고치면
+"어디는 바꾸고 어디는 안 바꿨는지"를 FE가 따로 외워야 한다. **KST로 읽으면 된다.**
+
+> **정확한 시각이 필요하면 상세 응답의 `startsAt`을 쓴다** — 그건 ISO UTC다.
+
+**형태를 바꾼 필드는 `fetchedAt` 하나다.** 프로토타입은 `Date.now()` 숫자인데 ISO UTC로 맞췄다.
+
+#### 폴링
+
+**3초 간격을 권한다.** 서버 캐시 TTL이 3초라 더 짧게 불러도 같은 값이 온다.
+
+#### 실패
+
+| 상황 | 응답 |
+|---|---|
+| 경기 시작 전 | **200.** 중계가 없어도 스코어보드는 채워진다 (이닝 1회초, 중계 배열 비어 있음) |
+| 이벤트에 경기 연결이 없다 · 네이버 일정에서 경기를 못 찾았다 | `404` `RELAY_NOT_AVAILABLE` |
+| 네이버 호출 실패 (타임아웃 · 5xx · 형식 변경) | `502` `RELAY_UPSTREAM_FAILED` |
+| 그 `id`의 이벤트가 없다 | `404` `NOT_FOUND` |
+
+> **프론트는 네이버 `gameId`를 몰라도 된다.** BE가 `eventId` → `kbo_games`(경기일·양 팀) →
+> 네이버 일정 조회 → `gameId` 획득 → 중계 조회까지 안에서 끝낸다. 응답의 `gameId`는
+> 참고용이다.
+
+---
+
+### 2-4. `GET /betting-events/{id}/result-summary`
+
+정산이 끝난 경기의 AI 복기 문단. **경기가 끝난 뒤 한 번 생성되어 고정된다.**
+
+```json
+{ "success": true, "data": {
+  "eventId": "31",
+  "generatedAt": "2026-09-12T13:20:00Z",
+  "summary": "잠실에서 열린 두산과 SSG의 경기에서 SSG는 1점을 기록하며 승리하였다. 결승타는 4회초 최정의 적시타였고, 두산은 병살타 두 개로 흐름을 잇지 못했다. …"
+}}
+```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `eventId` | `string` | `betting_events.id`. 사전 정보가 `gameId`로 매달리는 것과 **키가 다르다** |
+| `generatedAt` | `string` | 요약을 만든 시각 (ISO UTC) |
+| `summary` | `string` | **3~5문장 한 문단.** 구조가 없다 — 화면은 문단 그대로 쓴다 |
+
+**지금 문단의 근거는 박스스코어 사실뿐이다** — 결승타·홈런·2루타·실책·병살타. `ai/CLAUDE.md`가
+정의한 뉴스 결합(파이프라인 2~5단계)은 아직 미구현이라, 경기 서사보다는 기록 요약에 가깝다.
+
+#### 왜 상세 응답의 필드가 아니라 별도 경로인가
+
+**로그인을 걸기 위해서다.** 상세 조회(`GET /betting-events/{id}`)는 공개이고 앞으로도
+공개다 — 목록·상세·배당은 서비스의 본체라 비로그인에 열려 있어야 유입이 된다. 거기에
+필드로 얹으면 **AI 산출물만 막을 방법이 없다.**
+
+경로를 나눠서 얻은 것이 하나 더 있다 — **상세 응답이 무거워지지 않는다.** 요약은 정산된
+이벤트에만 있는데 상세는 모든 상태에서 불린다.
+
+#### 언제 부르나
+
+```
+game !== null  AND  status === 'SETTLED'   →  부른다
+그 외                                       →  부르지 않는다
+```
+
+둘 다 상세 응답에 있다. **정산 전에 부르면 404이므로 화면이 굳이 시험해 볼 이유가 없다.**
+
+#### 실패
+
+| 상황 | 응답 |
+|---|---|
+| 아직 요약이 없다 (정산 전 · 생성 실패 · 경기 연결 없음) | `404` `RESULT_SUMMARY_NOT_READY` |
+| 그 `id`의 이벤트가 없다 | `404` `NOT_FOUND` |
+
+> **실패한 요약은 저장되지 않는다.** AI가 `kbo-scraper`의 안내 문구 3종을 감지해 `502`로
+> 바꾸고(`-499`), 수집 워커(`-494`)는 그것을 저장하지 않고 다음 주기에 다시 시도한다.
+> 그래서 `summary`에 *"요약을 생성할 수 없습니다"* 같은 문구가 실려 나갈 일이 없다.
+
+---
+
+### 2-5. `GET /betting-events/{id}` 에 더해지는 한 칸
+
+**기존 상세 응답에 `game` 하나가 는다. 다른 필드는 그대로다. 목록 응답은 바뀌지 않는다.**
+
+```jsonc
+{ "success": true, "data": {
+  // … 기존 필드 전부 그대로 …
+
+  "game": {
+    "id": "12",
+    "gameDate": "2026-09-11",
+    "startsAt": "2026-09-11T09:30:00Z",
+    "awayTeam": "한화",
+    "homeTeam": "LG",
+    "status": "SCHEDULED"
+  }
+}}
+```
+
+**이 한 칸은 공개다.** AI 산출물이 아니라 공개된 KBO 일정 정보이고, **비로그인 방문자도
+이 값을 받아야** 화면이 "AI 영역이 있는 경기인데 로그인이 필요하다"를 그릴 수 있다.
+
+#### `game`이 이 화면의 **스위치**다
+
+```
+game === null   →  관리자가 손으로 만든 이벤트다
+                   사전 정보 · 챗봇 · 중계 · 사후 요약 영역을 전부 안 그린다
+                   (네 API를 아예 부르지 않는다)
+
+game !== null   →  자동 생성 이벤트다. 네 영역을 그린다
+                   (사후 요약은 status === 'SETTLED' 일 때만)
+```
+
+| 필드 | 설명 |
+|---|---|
+| `game.id` | `kbo_games.id`. 사전 정보 응답의 `gameId`와 같은 값이다 |
+| `game.gameDate` | KST 달력 날짜. 중복 방지 키라 우천으로 시각이 바뀌어도 안 변한다 |
+| `game.startsAt` | 실제 시작 시각 (ISO UTC) |
+| `game.awayTeam` · `homeTeam` | 축약 팀명 (`"한화"`). **스크래퍼 값 그대로** — BE는 형식을 바꾸지 않는다 |
+| `game.status` | `SCHEDULED` `FINISHED` `CANCELLED` (`@app/shared`의 `KBO_GAME_STATUSES`) |
+
+> ⚠️ **`game.status`와 이벤트의 `status`는 다른 축이다.** *취소된 경기에 아직 `OPEN`인
+> 이벤트가 붙어 있는* 조합이 실제로 성립한다. 둘을 합쳐 읽으면 그 상태를 놓친다.
+
+---
+
+## 3. 에러 코드
+
+```
+PREGAME_BRIEF_NOT_READY    404   사전 정보가 아직 채워지지 않았다
+RESULT_SUMMARY_NOT_READY   404   정산 후 요약이 아직 없다
+AI_UNAVAILABLE             502   AI 서버 호출 실패. 재시도 가능
+RELAY_NOT_AVAILABLE        404   중계를 붙일 경기를 찾지 못했다
+RELAY_UPSTREAM_FAILED      502   네이버 호출 실패. 재시도 가능
+```
+
+**전부 도메인 코드다.** `be/src/common/errors/codes.ts`에만 추가하고 `@app/shared`에는
+올리지 않는다 (`api_convention` §9-1). 공통 코드가 아니므로 `fe/src/app/types.ts`의
+`CommonErrorCode`도 건드리지 않는다 — 프론트는 `client.ts`의 `ERROR_MESSAGES`에 문구만
+더하면 된다.
+
+**404가 두 이유로 갈리는 것이 의도다.** 이벤트 자체가 없으면(`NOT_FOUND`) 화면은 목록으로
+돌려보내야 하고, 그 안의 한 영역만 없으면(`*_NOT_AVAILABLE` · `*_NOT_READY`) 상세 화면은
+그대로 두고 그 영역만 접는다.
+
+---
+
+## 4. AI 응답 → FE 필드 대응표
+
+**AI 쪽이 바뀌면 고칠 자리는 여기다.**
+
+BE 어댑터(`be/src/clients/ai/`)가 정규화를 끝내므로, **AI가 필드 이름이나 형식을 바꿔도
+FE 계약은 안 바뀐다.** 실제로 FE까지 새는 것은 **필드가 통째로 생기거나 사라질 때**뿐이다.
+
+```
+AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCase, 고정)
+                                     ↑
+                              변경이 흡수되는 자리
+```
+
+### 4-1. 사전 정보
+
+| AI `GET /api/pregame` | FE | 비고 |
+|---|---|---|
+| `team_a` | `away` | BE가 `kbo_games.awayTeam`을 `team_a`로 보내므로 대응이 성립한다 |
+| `team_b` | `home` | |
+| `team_*.team` | `.team` | |
+| `team_*.rank` | `.rank` | |
+| `team_*.w` `l` `d` | `.wins` `.losses` `.draws` | |
+| `team_*.wpct` | `.winRate` | **승률.** 중계의 `winRate`(승리 확률)와 다른 값 |
+| `team_*.gb` | `.gamesBehind` | |
+| `news_summary_a/b` | `away/home.newsSummary` | 선발투수가 이 문장 안에 녹아 있다 |
+| `recent_form_a/b` | `away/home.recentForm` | `"정보 없음"` 폴백 |
+| `head_to_head_a/b` | `away/home.headToHead` | 승-무-패 순서 · `"정보 없음"` 폴백 |
+| ~~`key_absence_a/b`~~ | — | **`-474`가 제거했다** (부상자) |
+| ~~`notable_facts_a/b`~~ | — | **`-474`가 제거했다** (특이사항) |
+
+### 4-2. 질의응답
+
+| AI `POST /qna` | FE |
+|---|---|
+| `question` | `question` |
+| `session_id` | `sessionId` |
+| `answer` | `answer` |
+| `guardrail_triggered` | `isGuardrailTriggered` |
+| `game_id` | — | **보내지 않는다.** AI가 선언만 하고 읽지 않는다 |
+
+### 4-3. 사후 요약
+
+| AI `POST /api/recap` | FE |
+|---|---|
+| `summary` | `summary` (`GET .../result-summary`) |
+
+**실패는 200으로 오지 않는다.** AI가 `kbo-scraper`의 안내 문구 3종을 감지해 `502`로 바꾼다
+(`-499`). BE는 502를 받으면 저장하지 않고 다음 주기에 재시도한다.
+
+### 4-4. 중계
+
+**대응표가 없다.** 프로토타입 `NormalizedGame`을 그대로 옮기므로 이름이 1:1이다.
+바뀌는 것은 `fetchedAt`(숫자 → ISO) 하나뿐이다.
+
+---
+
+## 5. 이 계약이 다루지 않는 것
+
+| | 왜 |
+|---|---|
+| **취소된 경기의 열린 이벤트 조회** (`-495`) | 이번 범위 밖. `-503`과 함께 백로그에 남긴다. **그동안 우천 취소 대응은 관리자가 직접 알아채는 데 의존한다** |
+| **선발투수 별도 필드** | AI가 `starter_a`/`starter_b`를 값으로 갖고 있지만 `newsSummary` 문장 안에 녹여 내보낸다. **화면이 필요로 하면 AI에 요청하면 되고, 값이 이미 있어 비용은 거의 없다.** 지금은 그 요구사항이 없어 요청하지 않았다 |
+| **경기 밖 일반 챗봇** | AI `/qna`는 경기와 무관한 질문도 받지만, 부를 화면이 없다 |
+| **일정 조회 · 사후 요약 생성 경로** | AI ↔ BE 사이의 계약이라 프론트에 노출되지 않는다. AI 파트 「AI → BE 연동 API 정리」(2026-09-11) 참고 |
+| **중계 캐시의 다중 인스턴스 대응** | `-496` 구현 몫 |
+
+---
+
+## 6. 참고
+
+| 문서 | 무엇 |
+|---|---|
+| [`api_convention.md`](./api_convention.md) | URL·상태 코드·응답 봉투·에러 코드 규칙 |
+| [`plan/backend/S15P21A503-182-pregame-brief-chatbot-api.md`](./plan/backend/S15P21A503-182-pregame-brief-chatbot-api.md) | 사전 정보·챗봇 설계와 인증 결정 |
+| `plan/backend/S15P21A503-496-relay-api.md` | 중계 설계 · 실패 3종 · 캐시. **아직 머지 전이라 `develop`에 없다** — `-496` 착수와 함께 들어온다 |
+| [`result/backend/S15P21A503-486-ai-contents-keys.md`](./result/backend/S15P21A503-486-ai-contents-keys.md) | `ai_contents` 키 구조 |
+| [`result/infra/S15P21A503-485-ai-scraper-network.md`](./result/infra/S15P21A503-485-ai-scraper-network.md) | BE가 스크래퍼에 못 닿는 이유 |
+| `ai/kbo-web-prototype/INTEGRATION.md` | 중계 이식 절차 · 비공식 API 리스크 |

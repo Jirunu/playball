@@ -155,7 +155,7 @@ describe('로그인·로그아웃 (e2e)', () => {
     expect(asError(missing).error.requestId).not.toBe(
       asError(wrong).error.requestId,
     );
-    expect(asError(missing).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    expect(asError(missing).error.code).toBe(ERROR_CODES.INVALID_CREDENTIALS);
   });
 
   it('빈 비밀번호는 검증에서 막힌다', async () => {

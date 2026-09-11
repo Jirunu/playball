@@ -60,7 +60,7 @@
 </head>
 <body>
   <h1>사전 요약 정보 (개발용)</h1>
-  <div class="sub" id="sub-line">오늘 예정된 경기를 선택하면 양 팀의 순위·최근 5경기·뉴스 요약·부상자 정보·상대전적·특이사항을 보여줍니다</div>
+  <div class="sub" id="sub-line">오늘 예정된 경기를 선택하면 양 팀의 순위·최근 5경기·뉴스 요약·상대전적을 보여줍니다</div>
 
   <div class="row">
     <select id="game-select"></select>
@@ -106,12 +106,6 @@ function rankLine(team) {
     : "순위 정보 없음";
 }
 
-function factsList(facts) {
-  return facts.length
-    ? `<ul>${facts.map(f => `<li>${f}</li>`).join("")}</ul>`
-    : '<span class="dim">없음</span>';
-}
-
 function compareRow(label, valueA, valueB) {
   return `
     <tr>
@@ -134,9 +128,6 @@ async function fetchBrief(game) {
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
 
-    const absenceA = data.key_absence_a ? data.key_absence_a : '<span class="dim">없음</span>';
-    const absenceB = data.key_absence_b ? data.key_absence_b : '<span class="dim">없음</span>';
-
     resultEl.innerHTML = `
       <table class="compare">
         <colgroup><col class="side"><col class="label"><col class="side"></colgroup>
@@ -152,8 +143,6 @@ async function fetchBrief(game) {
           ${compareRow("최근 5경기", data.recent_form_a, data.recent_form_b)}
           ${compareRow("상대전적", data.head_to_head_a, data.head_to_head_b)}
           ${compareRow("뉴스 요약", data.news_summary_a, data.news_summary_b)}
-          ${compareRow("부상자·결장", absenceA, absenceB)}
-          ${compareRow("특이사항", factsList(data.notable_facts_a), factsList(data.notable_facts_b))}
         </tbody>
       </table>
     `;

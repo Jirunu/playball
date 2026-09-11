@@ -41,6 +41,10 @@
 | 1.0 충전 | `POST /point-transactions/charges` |
 | 1.2 목록 | `GET /betting-events` |
 | 1.3 상세 | `GET /betting-events/{id}` |
+| 1.3 사전 정보 ‡ | `GET /betting-events/{id}/pregame-brief` |
+| 1.3 질의응답 ‡ | `POST /betting-events/{id}/ai-questions` |
+| 1.3 실시간 중계 ‡ | `GET /betting-events/{id}/relay` |
+| 1.3 정산 후 요약 ‡ | `GET /betting-events/{id}/result-summary` |
 | 1.4 베팅 | `POST /bets/intents` · `POST /bets` |
 | 1.5 확정 | `POST /admin/betting-events/{id}/settlement` |
 | 1.5 취소 | `POST /admin/betting-events/{id}/cancellation` |
@@ -107,6 +111,18 @@
 > 근거: [`raffle-events.controller.ts`](../be/src/modules/raffle-events/raffle-events.controller.ts) (`@Get(':id/result')`) ·
 > [`withdrawals.controller.ts`](../be/src/modules/point-transactions/withdrawals.controller.ts)
 > (`@Post('intents')` · `@Post()`) · S15P21A503-426.
+
+> ‡ AI 경기 정보 4종은 **아직 구현 전이라 Swagger 에 없다.** 응답 DTO 계약은
+> [`docs/ai_api_contract.md`](./ai_api_contract.md) 가 가진다 — 프론트가 목 어댑터로 화면을
+> 먼저 만들 수 있게 계약만 고정해 둔 문서다(S15P21A503-515). **구현되면 Swagger 가 정본이
+> 되고 그 문서는 결정 근거만 남긴다.** 구현 티켓은 `-182`(사전 정보·질의응답) ·
+> `-496`(중계) · `-492`(정산 후 요약)다.
+>
+> **넷 다 로그인을 요구한다** — 경기 상세 화면 자체는 공개인데 AI 영역만 막는 선택이다.
+> 그래서 정산 후 요약도 공개인 `GET /betting-events/{id}` 의 필드가 아니라 **별도 경로**로
+> 냈다. 근거는 계약 문서 §2 에 있다. 같은 티켓이 상세 응답에는 연결된 경기 정보(`game`)
+> 한 칸만 더하고, 그 칸은 공개다 — 비로그인 방문자도 그 값을 받아야 화면이 로그인 유도를
+> 그릴 수 있다.
 
 **이 표는 이름 설계이지 구현 현황이 아니다.** 지금 열려 있는 엔드포인트 목록은
 [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 에 있고, 응답 스키마는 서버를 띄운 뒤
@@ -229,7 +245,14 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 - 인증 도메인의 이름은 `fe/src/features/auth/model/types.ts` 의 `AUTH_ERROR_CODES` 가
   원본이다. **백엔드가 거기에 맞춘다.**
 - 다른 도메인은 **그 도메인의 첫 티켓이 프론트와 맞춰서** 정한다.
+  베팅은 `-185`, 수령은 `-196`, 인출은 `-199`, **응모는 `-514`** 가 정했다.
 - 규약을 세우고 싶으면 코드보다 팀 합의가 먼저다.
+
+**한 경로가 같은 상태 코드를 여러 이유로 낸다면 이유마다 코드를 나눈다.** 프론트가
+`message` 로 가를 수 없으므로(§3), 코드가 하나면 화면은 원인을 되짚는 우회를 만들게 된다 —
+응모 투입이 409 하나에 원인 다섯을 담고 있어 프론트가 이벤트를 재조회하는 소거법을 썼고,
+로그인 실패가 미인증과 같은 `UNAUTHORIZED` 라 호출 지점마다 플래그를 켜야 했다
+(`-514` 가 둘 다 정리했다).
 
 **아무도 던지지 않는 코드를 미리 넣지 않는다.** `ApiErrorBody` 가 `ERROR_CODES` 로 Swagger
 `enum` 을 만들고 전 엔드포인트가 그것을 공유하므로, 오지 않을 코드에 프론트가 분기를

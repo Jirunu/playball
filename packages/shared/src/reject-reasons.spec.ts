@@ -1,6 +1,7 @@
 import {
   REJECT_REASONS,
   REJECT_REASON_MESSAGES,
+  SERVER_REJECT_REASONS,
   rejectReasonFromNumber,
 } from './reject-reasons';
 
@@ -53,6 +54,55 @@ describe('거절 사유 표', () => {
       expect(code.length).toBeLessThanOrEqual(255);
       expect(message.length).toBeLessThanOrEqual(255);
     }
+  });
+
+  // ── 서버 발행 사유 (S15P21A503-458) ──────────────────────────
+  describe('서버 발행 사유', () => {
+    it('🔴 SOFT_CLAWBACK 이 문구로 옮겨진다', () => {
+      // 없으면 FE 가 폴백으로 떨어져 "온체인 반영에 실패했습니다" 를 보여 준다.
+      // 체인은 이 일에 관여한 적이 없으므로 **거짓 설명**이다.
+      expect(REJECT_REASON_MESSAGES.SOFT_CLAWBACK).toBe(
+        '충전이 완료되지 않아 참가가 취소되었습니다',
+      );
+      expect(REJECT_REASON_MESSAGES.SOFT_CLAWBACK).not.toContain('온체인');
+    });
+
+    it('🔴 온체인 번호표와 섞이지 않는다', () => {
+      // 번호는 컨트랙트가 방출하는 값이다. 서버 사유에 번호를 주면
+      // `rejectReasonFromNumber` 가 없는 온체인 사유를 있는 것처럼 돌려준다.
+      expect(REJECT_REASONS).toHaveLength(9);
+      for (const r of REJECT_REASONS) {
+        expect(typeof r.reason).toBe('number');
+      }
+      for (const r of SERVER_REJECT_REASONS) {
+        expect(r).not.toHaveProperty('reason');
+      }
+    });
+
+    it('🔴 운영자용 표식은 카탈로그에 없다', () => {
+      // `bets.failReason` 에는 STRANDED_MANUAL_REVIEW: · REORG_MANUAL_REVIEW: 도
+      // 들어가지만 그것들은 `REJECTED` 가 아닌 행에 붙는 **운영자용**이다.
+      // 이 표는 화면 문구로 번역되는 표라 들어오면 안 된다.
+      for (const code of Object.keys(REJECT_REASON_MESSAGES)) {
+        expect(code).not.toContain('MANUAL_REVIEW');
+      }
+    });
+
+    it('두 표의 코드가 서로 겹치지 않는다', () => {
+      // 겹치면 맵 병합에서 한쪽이 조용히 덮인다.
+      const all = [
+        ...REJECT_REASONS.map((r) => r.code),
+        ...SERVER_REJECT_REASONS.map((r) => r.code),
+      ];
+      expect(new Set(all).size).toBe(all.length);
+    });
+
+    it('failReason 컬럼 폭(255)에 들어간다', () => {
+      for (const { code, message } of SERVER_REJECT_REASONS) {
+        expect(code.length).toBeLessThanOrEqual(255);
+        expect(message.length).toBeLessThanOrEqual(255);
+      }
+    });
   });
 
   describe('rejectReasonFromNumber', () => {

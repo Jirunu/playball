@@ -147,7 +147,9 @@ export class RaffleEntriesService {
    * @param request 멱등키와 투입 수량
    * @returns 만들어진 엔트리와 차감 직후 잔액·누적 수량
    * @throws {AppException} 404 NOT_FOUND 이벤트가 없을 때
-   * @throws {AppException} 409 CONFLICT 투입 가능 기간이 아니거나 멱등키가 다른 요청의 것일 때
+   * @throws {AppException} 409 RAFFLE_NOT_OPENED · RAFFLE_CLOSED · RAFFLE_ALREADY_DRAWN 투입 가능 기간이 아닐 때
+   * @throws {AppException} 409 RAFFLE_REQUEST_ID_REUSED 멱등키가 다른 내용의 요청에 쓰였을 때
+   * @throws {AppException} 409 RAFFLE_ENTRY_IN_PROGRESS 같은 요청이 동시에 두 번 들어왔을 때
    * @throws {AppException} 422 UNPROCESSABLE_ENTITY 마일리지가 모자랄 때
    */
   async createEntry(
@@ -223,7 +225,7 @@ export class RaffleEntriesService {
           cause.code === 'P2002'
         ) {
           throw new AppException(
-            ERROR_CODES.CONFLICT,
+            ERROR_CODES.RAFFLE_ENTRY_IN_PROGRESS,
             HttpStatus.CONFLICT,
             '이미 처리 중인 요청입니다.',
           );
@@ -279,12 +281,12 @@ export class RaffleEntriesService {
  *
  * @param event 대상 이벤트
  * @param now 판정 기준 시각
- * @throws {AppException} 409 CONFLICT 시작 전·마감 후·추첨 완료
+ * @throws {AppException} 409 RAFFLE_NOT_OPENED 시작 전 · RAFFLE_CLOSED 마감 후 · RAFFLE_ALREADY_DRAWN 추첨 완료
  */
 function assertOpen(event: EventRow, now: Date): void {
   if (event.status === DRAWN) {
     throw new AppException(
-      ERROR_CODES.CONFLICT,
+      ERROR_CODES.RAFFLE_ALREADY_DRAWN,
       HttpStatus.CONFLICT,
       '이미 추첨이 끝난 이벤트입니다.',
     );
@@ -292,7 +294,7 @@ function assertOpen(event: EventRow, now: Date): void {
 
   if (now.getTime() < event.opensAt.getTime()) {
     throw new AppException(
-      ERROR_CODES.CONFLICT,
+      ERROR_CODES.RAFFLE_NOT_OPENED,
       HttpStatus.CONFLICT,
       '아직 응모가 시작되지 않았습니다.',
     );
@@ -300,7 +302,7 @@ function assertOpen(event: EventRow, now: Date): void {
 
   if (now.getTime() >= event.closesAt.getTime()) {
     throw new AppException(
-      ERROR_CODES.CONFLICT,
+      ERROR_CODES.RAFFLE_CLOSED,
       HttpStatus.CONFLICT,
       '응모가 마감된 이벤트입니다.',
     );
@@ -317,7 +319,7 @@ function assertOpen(event: EventRow, now: Date): void {
  * @param userId 요청자
  * @param eventId 요청 대상 이벤트
  * @param quantity 요청 수량
- * @throws {AppException} 409 CONFLICT 하나라도 어긋날 때
+ * @throws {AppException} 409 RAFFLE_REQUEST_ID_REUSED 하나라도 어긋날 때
  */
 function assertSameRequest(
   entry: EntryRow,
@@ -332,7 +334,7 @@ function assertSameRequest(
 
   if (!same) {
     throw new AppException(
-      ERROR_CODES.CONFLICT,
+      ERROR_CODES.RAFFLE_REQUEST_ID_REUSED,
       HttpStatus.CONFLICT,
       '이미 사용된 요청 식별자입니다.',
     );

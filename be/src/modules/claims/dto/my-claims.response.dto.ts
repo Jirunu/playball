@@ -213,9 +213,13 @@ export class MyClaimItemDto {
   @ApiProperty({
     description:
       '거절 사유 코드 (S15P21A503-205). `betStatus` 가 `REJECTED` 일 때만 채워진다.\n\n' +
-      '`@app/shared` 의 `REJECT_REASONS` 코드값(`DEADLINE_EXPIRED` 등)이다 — 화면 문구는 ' +
-      '`REJECT_REASON_MESSAGES` 로 만든다. **만료와 온체인 거절이 같은 `REJECTED` 라, ' +
-      '둘을 구분하는 것은 이 값뿐이다.**',
+      '`@app/shared` 의 `REJECT_REASONS`(온체인 사유, `DEADLINE_EXPIRED` 등) 또는 ' +
+      '`SERVER_REJECT_REASONS`(서버 발행 사유, `SOFT_CLAWBACK`) 코드값이다 — 화면 문구는 ' +
+      '둘을 합친 `REJECT_REASON_MESSAGES` 로 만든다. **만료와 온체인 거절이 같은 ' +
+      '`REJECTED` 라, 둘을 구분하는 것은 이 값뿐이다.**\n\n' +
+      '🔴 `bets.failReason` 에는 운영자용 표식(`STRANDED_MANUAL_REVIEW:` · ' +
+      '`REORG_MANUAL_REVIEW:`)도 들어가지만 **그것들은 여기로 나오지 않는다** ' +
+      '(S15P21A503-458) — `REJECTED` 가 아닌 행에 붙기 때문이다.',
     example: 'DEADLINE_EXPIRED',
     nullable: true,
   })

@@ -1,0 +1,55 @@
+/**
+ * @file FallbackAiAdapter
+ * @description AI 서버 없이도 백엔드가 뜨고 e2e 가 돌게 하는 AiPort 어댑터. 고정된 안전 응답을 돌려준다.
+ */
+
+import type {
+  AiPort,
+  FetchPregameBriefParams,
+  PregameBrief,
+  PregameTeamBrief,
+} from '../ai.port';
+
+/**
+ * 값이 없을 때의 문구.
+ *
+ * AI 서버가 kbo-scraper 조회에 실패했을 때 쓰는 폴백 문구와 **같은 값**이다
+ * (`ai/server/src/kbo_ai_server/routers/pregame.py` 의 `_recent_form`). 화면에 이미
+ * 나올 수 있는 문구라 여기서 새 문구를 만들지 않는다.
+ */
+const NO_DATA = '정보 없음';
+
+/**
+ * 고정 응답 AI 어댑터.
+ *
+ * **던지지 않는다.** `mock` 체인 어댑터들과 같은 판단이다 — `mock-finality.adapter.ts` 의
+ * *"기본이 `FINAL` 인 것이 mock 에서 옳다. 기본을 `PENDING` 으로 두면 로컬 개발에서 충전이
+ * 영원히 확정되지 않는다"* 와 같은 자리다. 여기서 던지면 `AI_ADAPTER=fallback` 인 로컬에서
+ * `ai_contents` 에 아무것도 생기지 않아, 그것을 읽는 S15P21A503-182 를 붙여 볼 수 없다.
+ *
+ * 예측·추천 표현이 섞일 여지도 없다 — 전부 고정 문자열이다 (CLAUDE.md §7 의 AI 불변식).
+ */
+export class FallbackAiAdapter implements AiPort {
+  fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief> {
+    return Promise.resolve({
+      away: emptyTeamBrief(params.awayTeam),
+      home: emptyTeamBrief(params.homeTeam),
+    });
+  }
+}
+
+/** 받은 팀명만 그대로 싣고 나머지는 비운다. */
+function emptyTeamBrief(team: string): PregameTeamBrief {
+  return {
+    team,
+    rank: null,
+    wins: null,
+    losses: null,
+    draws: null,
+    winRate: null,
+    gamesBehind: null,
+    newsSummary: NO_DATA,
+    recentForm: NO_DATA,
+    headToHead: NO_DATA,
+  };
+}

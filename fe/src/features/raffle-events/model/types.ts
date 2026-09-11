@@ -322,3 +322,24 @@ export type RaffleDrawResult = {
   totalWinners: number
   winners: RaffleDrawWinner[]
 }
+
+/**
+ * 투입 409 의 원인 코드 (S15P21A503-514 가 `CONFLICT` 하나에서 갈랐다).
+ *
+ * ⚠️ **정본이 아니다.** `docs/api_convention.md` §9-1 은 **인증 도메인만** 프론트를 정본으로
+ * 정한다. 응모 코드의 정본은 백엔드(`be/src/common/errors/codes.ts`)이고, 여기 있는 것은
+ * 매직 스트링을 흩뿌리지 않기 위한 사본이다. 백엔드가 코드를 늘려도 프론트는 깨지지 않는다 —
+ * 모르는 코드는 일반 안내로 떨어진다(`describeEntryConflict`).
+ */
+export const RAFFLE_ENTRY_CONFLICT_CODES = {
+  /** 아직 시작 전 */
+  NOT_OPENED: 'RAFFLE_NOT_OPENED',
+  /** 마감됨 */
+  CLOSED: 'RAFFLE_CLOSED',
+  /** 이미 추첨 끝남 */
+  ALREADY_DRAWN: 'RAFFLE_ALREADY_DRAWN',
+  /** 멱등키가 **다른 내용**에 이미 쓰임 */
+  REQUEST_ID_REUSED: 'RAFFLE_REQUEST_ID_REUSED',
+  /** **같은** 요청이 동시에 두 번 도착 — 되감기므로 차감은 남지 않는다 */
+  ENTRY_IN_PROGRESS: 'RAFFLE_ENTRY_IN_PROGRESS',
+} as const

@@ -16,12 +16,14 @@ import { AuthModule } from './modules/auth/auth.module';
 import { BetsModule } from './modules/bets/bets.module';
 import { BettingEventsModule } from './modules/betting-events/betting-events.module';
 import { ClaimsModule } from './modules/claims/claims.module';
+import { KboGamesModule } from './modules/kbo-games/kbo-games.module';
 import { PointTransactionsModule } from './modules/point-transactions/point-transactions.module';
 import { RaffleEventsModule } from './modules/raffle-events/raffle-events.module';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { UsersModule } from './modules/users/users.module';
 import { RelayerModule } from './relayer/relayer.module';
 import { ReorgModule } from './reorg/reorg.module';
+import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
   imports: [
@@ -32,10 +34,14 @@ import { ReorgModule } from './reorg/reorg.module';
     ClaimsModule,
     PointTransactionsModule,
     RaffleEventsModule,
+    KboGamesModule,
     IndexerModule,
     RelayerModule,
     ReorgModule,
     PrismaModule,
+    // cron 스케줄 등록기 (S15P21A503-504). 벽시계 시각이 요구사항인 잡이 생겨 도입했다 —
+    // 기존 스케줄러 넷은 주기 폴링이라 그대로 둔다.
+    ScheduleModule.forRoot(),
     ConfigModule.forRoot({
       isGlobal: true,
       // 🔴 테스트에서는 `.env` 파일을 읽지 않는다 (S15P21A503-424).

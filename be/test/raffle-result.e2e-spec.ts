@@ -264,13 +264,13 @@ describe('응모 추첨 결과 조회 (e2e)', () => {
       expect(asError(res).error.code).toBe(ERROR_CODES.NOT_FOUND);
     });
 
-    it('추첨 전(OPEN 등)인 이벤트의 결과 조회는 409 CONFLICT 를 반환한다', async () => {
+    it('추첨 전(OPEN 등)인 이벤트의 결과 조회는 409 RAFFLE_NOT_DRAWN 를 반환한다', async () => {
       const res = await request(app.getHttpServer())
         .get(RESULT_PATH(openId))
         .expect(409);
 
       const error = asError(res).error;
-      expect(error.code).toBe(ERROR_CODES.CONFLICT);
+      expect(error.code).toBe(ERROR_CODES.RAFFLE_NOT_DRAWN);
       expect(error.message).toBe('아직 추첨이 진행되지 않은 이벤트입니다.');
     });
 

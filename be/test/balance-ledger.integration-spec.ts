@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
+import { expectInvariants as expectInvariantsFor } from './fixtures/invariants';
 import {
   availableForBet,
   availableForWithdraw,
@@ -202,54 +203,14 @@ describe('잔액·예약 원장 (Real DB on port 5443)', () => {
    *
    * I6(전환이 총액을 바꾸지 않는다)·I7(체인 대사)은 두 시점을 비교해야 하는 성질이라
    * 여기서 보지 않는다 — I6 은 §8-1 시나리오가 직접 비교하고, I7 은 체인이 필요하다.
+   *
+   * 🔴 검사 본문은 [`fixtures/invariants.ts`](./fixtures/invariants.ts) 로 옮겼다
+   * (S15P21A503-363). 사슬을 가로지르는 스펙이 **같은 그물**을 써야 재배정 호출 지점의
+   * 누락(I9)을 잡을 수 있기 때문이다. 여기에 사본을 되살리지 않는다 — 두 벌이 되면
+   * 갈라지고, 갈라진 쪽은 아무것도 지키지 못한다.
    */
-  async function expectInvariants(): Promise<void> {
-    const user = await readUser();
-    const bets = await prisma.bet.findMany({
-      where: { userId, status: 'QUEUED' },
-      select: { reservedSoft: true, reservedHard: true },
-    });
-    const withdrawals = await prisma.pointTransaction.findMany({
-      where: {
-        userId,
-        direction: 'WITHDRAW',
-        status: { in: ['REQUESTED', 'BURNED'] },
-      },
-      select: { reservedHard: true },
-    });
-    const charges = await prisma.pointTransaction.findMany({
-      where: { userId, direction: 'CHARGE' },
-      select: { softGranted: true },
-    });
-
-    const sum = (xs: bigint[]) => xs.reduce((a, b) => a + b, 0n);
-
-    // I1 · I2 — 가진 것보다 많이 잠글 수 없다.
-    expect(user.softReserved).toBeGreaterThanOrEqual(0n);
-    expect(user.softReserved).toBeLessThanOrEqual(user.softBalance);
-    expect(user.hardReserved).toBeGreaterThanOrEqual(0n);
-    expect(user.hardReserved).toBeLessThanOrEqual(user.hardBalance);
-
-    // I3 — Soft 총액은 미확정 충전들의 합이다.
-    expect(user.softBalance).toBe(sum(charges.map((c) => c.softGranted)));
-
-    // I4 · I5 — 집계는 실제 예약의 합이다. 베팅과 인출이 Hard 한 칸을 나눠 쓴다.
-    expect(user.softReserved).toBe(sum(bets.map((b) => b.reservedSoft)));
-    expect(user.hardReserved).toBe(
-      sum(bets.map((b) => b.reservedHard)) +
-        sum(withdrawals.map((w) => w.reservedHard)),
-    );
-
-    // I8 — 가용액은 음수가 될 수 없다 (I1·I2 의 따름정리).
-    expect(availableForBet(user)).toBeGreaterThanOrEqual(0n);
-    expect(availableForWithdraw(user)).toBeGreaterThanOrEqual(0n);
-
-    // I9 — Soft 예약이 있다는 것은 가용 Hard 가 0 이라는 뜻이다.
-    // 🔴 깨지면 재배정을 부르지 않은 지점이 있다는 신호다 (§3-2 트리거 표).
-    if (user.softReserved > 0n) {
-      expect(availableForWithdraw(user)).toBe(0n);
-    }
-  }
+  const expectInvariants = (): Promise<void> =>
+    expectInvariantsFor(prisma, userId);
 
   // ───────────────────────────────────────────────────────────
   // §8-1 대표 시나리오

@@ -339,10 +339,14 @@ export class AuthService {
 
   /**
    * 로그인 실패 예외를 생성한다.
+   *
+   * 🔴 **아이디 부존재와 비밀번호 불일치가 이 팩토리 하나를 공유해야 한다.** 나누면 응답만
+   * 보고 계정 존재 여부를 알 수 있다 — `DUMMY_PASSWORD_HASH` 로 응답 시간까지 맞춘 것이
+   * 무의미해진다.
    */
   private invalidCredentials(): AppException {
     return new AppException(
-      ERROR_CODES.UNAUTHORIZED,
+      ERROR_CODES.INVALID_CREDENTIALS,
       HttpStatus.UNAUTHORIZED,
       INVALID_CREDENTIALS,
     );

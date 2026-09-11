@@ -2,6 +2,7 @@ import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { Prisma } from '../../generated/prisma/client';
 import { RaffleEntriesService } from './raffle-entries.service';
 
 /**
@@ -60,6 +61,8 @@ function createService(
     event?: typeof OPEN_EVENT | null;
     existingEntry?: typeof ENTRY_ROW | null;
     deductedCount?: number;
+    /** 적립이 던질 오류. 선조회를 지나온 뒤의 멱등키 충돌(P2002)을 만들 때 쓴다. */
+    createRejectsWith?: unknown;
   } = {},
 ): Mocks {
   const findEvent = jest
@@ -71,7 +74,10 @@ function createService(
   const updateMany = jest
     .fn()
     .mockResolvedValue({ count: options.deductedCount ?? 1 });
-  const createEntry = jest.fn().mockResolvedValue(ENTRY_ROW);
+  const createEntry =
+    options.createRejectsWith === undefined
+      ? jest.fn().mockResolvedValue(ENTRY_ROW)
+      : jest.fn().mockRejectedValue(options.createRejectsWith);
   const aggregate = jest.fn().mockResolvedValue({ _sum: { quantity: 5 } });
   const findUniqueOrThrow = jest
     .fn()
@@ -215,9 +221,48 @@ describe('RaffleEntriesService.createEntry', () => {
       const attempt = service.createEntry(USER, EVENT_ID, request());
 
       await expect(attempt).rejects.toMatchObject({
-        code: ERROR_CODES.CONFLICT,
+        code: ERROR_CODES.RAFFLE_REQUEST_ID_REUSED,
       });
       expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    /**
+     * 선조회를 지나온 **뒤에** 같은 키가 들어온 경우 — 같은 요청을 동시에 두 번 보낸 것이다.
+     *
+     * 앞의 `assertSameRequest` 충돌과 **코드가 갈려야 한다.** 그쪽은 다른 내용이 이미 그 키를
+     * 썼다는 뜻이라 화면을 새로 열어야 하지만, 이쪽은 잠시 뒤 같은 키로 다시 보내면 앞선
+     * 엔트리가 그대로 돌아온다. 하나로 묶으면 화면이 재시도하면 될 사용자에게 키를 새로
+     * 만들게 해서 중복 투입 쪽으로 민다.
+     */
+    it('선조회 뒤에 같은 키가 들어오면(P2002) 재시도 가능한 코드로 막는다', async () => {
+      const { service, createEntry } = createService({
+        createRejectsWith: new Prisma.PrismaClientKnownRequestError(
+          'Unique constraint failed',
+          {
+            code: 'P2002',
+            clientVersion: 'test',
+            meta: { target: ['requestId'] },
+          },
+        ),
+      });
+
+      await expect(
+        service.createEntry(USER, EVENT_ID, request()),
+      ).rejects.toMatchObject({
+        code: ERROR_CODES.RAFFLE_ENTRY_IN_PROGRESS,
+      });
+      expect(createEntry).toHaveBeenCalled();
+    });
+
+    // P2002 가 아닌 오류는 삼키지 않는다. 삼키면 진짜 장애가 409 로 둔갑한다.
+    it('적립이 다른 이유로 실패하면 그대로 올려보낸다', async () => {
+      const { service } = createService({
+        createRejectsWith: new Error('connection lost'),
+      });
+
+      await expect(
+        service.createEntry(USER, EVENT_ID, request()),
+      ).rejects.toThrow('connection lost');
     });
   });
 
@@ -237,7 +282,7 @@ describe('RaffleEntriesService.createEntry', () => {
 
       await expect(
         service.createEntry(USER, EVENT_ID, request()),
-      ).rejects.toMatchObject({ code: ERROR_CODES.CONFLICT });
+      ).rejects.toMatchObject({ code: ERROR_CODES.RAFFLE_NOT_OPENED });
       expect(updateMany).not.toHaveBeenCalled();
     });
 
@@ -251,7 +296,7 @@ describe('RaffleEntriesService.createEntry', () => {
 
       await expect(
         service.createEntry(USER, EVENT_ID, request()),
-      ).rejects.toMatchObject({ code: ERROR_CODES.CONFLICT });
+      ).rejects.toMatchObject({ code: ERROR_CODES.RAFFLE_CLOSED });
     });
 
     // 저장값이 DRAWN 이면 추첨이 끝난 것이다. 마감 판정과 달리 이건 상태로 본다 —
@@ -263,7 +308,7 @@ describe('RaffleEntriesService.createEntry', () => {
 
       await expect(
         service.createEntry(USER, EVENT_ID, request()),
-      ).rejects.toMatchObject({ code: ERROR_CODES.CONFLICT });
+      ).rejects.toMatchObject({ code: ERROR_CODES.RAFFLE_ALREADY_DRAWN });
     });
 
     it('마일리지가 모자라면 422 다', async () => {

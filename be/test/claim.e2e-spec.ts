@@ -740,6 +740,49 @@ describe('정산 수령 (e2e)', () => {
       expect(items[0]?.rejectReason).toBe('DEADLINE_EXPIRED');
     });
 
+    // ── 거절 사유의 두 축 (S15P21A503-458) ──────────────────────
+    //
+    // `bets.failReason` 에는 성격이 다른 둘이 들어간다 — 사용자에게 보여 줄 **거절 사유**
+    // (REJECTED 행)와 운영자가 SQL 로 찾는 **표식**(비종결 행). 뒤엣것이 API 로 나가면
+    // 내부 식별자가 사용자에게 흘러간다.
+
+    it('🔴 서버 발행 사유(SOFT_CLAWBACK)도 그대로 내려준다', async () => {
+      // 카탈로그에 없으면 FE 가 폴백으로 "온체인 반영에 실패했습니다" 를 보여 준다 —
+      // 체인은 관여한 적이 없으므로 거짓 설명이다. 코드가 그대로 와야 문구를 고를 수 있다.
+      await placeSettledBet(SETTLED_EVENT, {
+        status: 'REJECTED',
+        payoutAmount: null,
+        failReason: 'SOFT_CLAWBACK',
+      });
+
+      const response = await get(MY_CLAIMS_PATH).expect(200);
+
+      const { items } = asSuccess(response).data as unknown as {
+        items: { rejectReason: string | null }[];
+      };
+      expect(items[0]?.rejectReason).toBe('SOFT_CLAWBACK');
+    });
+
+    it('🔴 QUEUED 행의 운영자용 표식은 응답에 실리지 않는다', async () => {
+      // S15P21A503-450 의 회수기가 `STRANDED_MANUAL_REVIEW:batch=N` 을, -431 의 재조직이
+      // `REORG_MANUAL_REVIEW:` 를 **QUEUED 행에** 붙인다. 둘 다 사람이 볼 값이고 배치 id
+      // 같은 내부 식별자를 달고 있다. 예전에는 `CONFIRMED` 가 아니기만 하면 내려보내
+      // 이 값이 그대로 나갔다.
+      await placeSettledBet(SETTLED_EVENT, {
+        status: 'QUEUED',
+        payoutAmount: null,
+        failReason: 'STRANDED_MANUAL_REVIEW:batch=90',
+      });
+
+      const response = await get(MY_CLAIMS_PATH).expect(200);
+
+      const { items } = asSuccess(response).data as unknown as {
+        items: { betStatus: string; rejectReason: string | null }[];
+      };
+      expect(items[0]?.betStatus).toBe('QUEUED');
+      expect(items[0]?.rejectReason).toBeNull();
+    });
+
     it('QUEUED 로도 좁힐 수 있다', async () => {
       await placeSettledBet(SETTLED_EVENT, {
         status: 'QUEUED',

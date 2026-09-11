@@ -303,6 +303,19 @@ describe('verifyWalletChallenge', () => {
     ['빈 문자열', ''],
     ['exp 가 숫자가 아니다', 'aaa.notanumber.bbb'],
     ['exp 가 비어 있다', 'aaa..bbb'],
+
+    // 🔴 S15P21A503-481 (감사 AUTH-01) — 여기서 500 이 났다.
+    //
+    // `Number.isInteger(1e20)` 은 **true** 라 정수 검사를 통과하고,
+    // `new Date(1e20 * 1000).getTime()` 은 `NaN` 이다. `NaN <= now` 가 **false** 라
+    // **만료 검사까지 빠져나간 뒤** 문구 조립의 `toISOString()` 이 `RangeError` 를 던졌다.
+    //
+    // 비인증 엔드포인트(`POST /auth/sign-up`)라 **누구나 서버 오류를 만들 수 있었다.**
+    // 잘못된 입력은 400 이어야 한다 — 500 은 서버 잘못이라는 뜻이다.
+    ['exp 가 Date 범위를 넘는다', 'aaa.1e20.bbb'],
+    ['exp 가 음수로 범위를 넘는다', 'aaa.-1e20.bbb'],
+    ['exp 가 지수 표기 정수', 'aaa.9e15.bbb'],
+    ['exp 가 안전 정수를 넘는다', 'aaa.99999999999999999999.bbb'],
   ])('형식이 깨진 논스(%s)는 NONCE_EXPIRED', (_label, broken) => {
     expect(verifyWalletChallenge(SECRET, ADDRESS, broken, '0x00', NOW)).toEqual(
       {
@@ -310,5 +323,29 @@ describe('verifyWalletChallenge', () => {
         reason: 'NONCE_EXPIRED',
       },
     );
+  });
+
+  it('🔴 어떤 exp 로도 던지지 않는다 (S15P21A503-481)', () => {
+    // 판정 함수가 던지면 그 자리가 곧 500 이다. **모든 입력에 판정을 돌려준다.**
+    const hostile = [
+      '1e309', // Infinity 로 파싱된다
+      '-1e309',
+      '0x7fffffffffffffff', // Number() 가 16진수를 받는다
+      '8640000000000', // Date 상한(8.64e15 ms)에 정확히 걸치는 초 값
+      '8640000000001', // 그 한 칸 밖
+      '-8640000000001',
+    ];
+
+    for (const rawExp of hostile) {
+      expect(() =>
+        verifyWalletChallenge(
+          SECRET,
+          ADDRESS,
+          `aaa.${rawExp}.bbb`,
+          '0x00',
+          NOW,
+        ),
+      ).not.toThrow();
+    }
   });
 });

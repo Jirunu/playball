@@ -1107,6 +1107,64 @@ describe('RelayerService', () => {
         expect.objectContaining({ data: { batchId: null } }),
       );
     });
+
+    /**
+     * 🔴 **이 조건은 가스 최적화가 아니라 불변식 I4 의 방어선이다** (S15P21A503-520).
+     *
+     * `consumeReservation('BET')` 은 `users.softReserved` 를 정산하지 않은 채
+     * `bets.reservedSoft` 를 0 으로 덮는다(444). 그러므로 `reservedSoft > 0` 인 베팅이
+     * 체인에 올라 `BetPlaced` 가 오면 **I4 가 영구히 깨진다.** 그 일이 일어나지 않는
+     * 이유가 아래 사슬이고, **사람이 지울 수 있는 고리는 첫 줄 하나뿐**이다.
+     *
+     * ```text
+     * reservedSoft > 0 인 베팅
+     *    └─ 릴레이어가 배치에 싣지 않는다        ← 이 조건 (여기서 잠근다)
+     *         └─ 체인에 베팅을 넣는 함수는 placeBetBatch 하나뿐
+     *              └─ 그 함수는 릴레이어만 부를 수 있다   ← PredictionMarket.sol:700
+     *                   └─ 따라서 BetPlaced 가 오지 않는다
+     * ```
+     *
+     * 444 를 처리하기 전에 이 조건을 넓히면 결함이 곧바로 도달 가능해진다.
+     */
+    it('🔴 마감 이벤트 드레인은 Soft 에 걸친 베팅을 후보에서 뺀다 (S15P21A503-520)', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // 1. expireStaleBets
+        .mockResolvedValueOnce([]) // 2. drainClosedEventsBatches
+        .mockResolvedValueOnce([]) // 3. recoverStrandedBets
+        .mockResolvedValueOnce([]); // 4. planAndSubmitBatch
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+
+      await service.processBatches(now);
+
+      // 🔴 단정을 통째로 한다 (449 가 세운 방식). 조회 모양이 조용히 바뀌면 필터·마감
+      // 임계선·이벤트 상태가 함께 흔들리므로, `reservedSoft` 한 줄만 뽑아 보지 않는다.
+      //
+      // 2 는 `processBatches` 안의 **두 번째** `bet.findMany` 다 — 단계가 추가돼 번호가
+      // 밀리면 여기서 실패한다. 그때는 위 목 체인의 주석을 보고 번호를 다시 맞춘다.
+      expect(mockBetFindMany).toHaveBeenNthCalledWith(2, {
+        where: {
+          status: 'QUEUED',
+          batchId: null,
+          reservedSoft: 0,
+          deadline: { gt: new Date('2026-09-03T12:00:10.000Z') },
+          event: {
+            status: 'CLOSED',
+          },
+        },
+        include: {
+          event: {
+            select: {
+              chainEventId: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 2,
+      });
+    });
   });
 
   /**
@@ -1272,6 +1330,53 @@ describe('RelayerService', () => {
 
       expect(result.submittedBatchId).toBe(10n);
       expect(result.submittedItemCount).toBe(2);
+    });
+
+    /**
+     * 🔴 **이 조건은 가스 최적화가 아니라 불변식 I4 의 방어선이다** (S15P21A503-520).
+     *
+     * 프로덕션 주석(`relayer.service.ts`)은 이 줄을 *"거절될 것이 뻔한 항목에 가스를 쓰지
+     * 않으려는 최적화"* 로 설명한다. 그 설명은 맞지만 **절반이다.** 나머지 절반은
+     * `ledger.ts:268-270` 에 있다 — 회수 대상(`reservedSoft > 0`)과 릴레이어가 집는 집합이
+     * 겹치지 않는다는 보장이 이 한 줄에서 나온다.
+     *
+     * 최적화로만 읽으면 *"조금 넓혀도 괜찮겠다"* 는 판단이 나오는데, 그 순간 444 의
+     * I4 붕괴가 도달 가능해진다. **주석은 CI 에서 실패하지 않으므로 여기서 잠근다.**
+     */
+    it('🔴 정상 편성은 Soft 에 걸친 베팅을 후보에서 뺀다 (S15P21A503-520)', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+
+      mockBetFindMany
+        .mockResolvedValueOnce([]) // 1. expireStaleBets
+        .mockResolvedValueOnce([]) // 2. drainClosedEventsBatches
+        .mockResolvedValueOnce([]) // 3. recoverStrandedBets
+        .mockResolvedValueOnce([]); // 4. planAndSubmitBatch
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+
+      await service.processBatches(now);
+
+      // 4 는 `processBatches` 안의 **네 번째** `bet.findMany` 다 — 번호 근거는 위 목 체인.
+      expect(mockBetFindMany).toHaveBeenNthCalledWith(4, {
+        where: {
+          status: 'QUEUED',
+          batchId: null,
+          reservedSoft: 0,
+          deadline: { gt: new Date('2026-09-03T12:00:10.000Z') },
+          event: {
+            status: 'OPEN',
+          },
+        },
+        include: {
+          event: {
+            select: {
+              chainEventId: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 2,
+      });
     });
   });
 });

@@ -333,4 +333,159 @@ describe('RpcFinalityAdapter', () => {
       await expect(adapter.getReorgWatchFloor(31337)).resolves.toBeNull();
     });
   });
+
+  /**
+   * 인덱서 `safeHead` 가 쓰는 조회다 (S15P21A503-509).
+   *
+   * `getReorgWatchFloor` 와 갈리는 지점이 **미지원 노드**다 — 저쪽은 어댑터가 폴백값을
+   * 계산해 주고 이쪽은 `UNSUPPORTED` 만 알려준다. 폴백의 뜻이 호출자마다 달라서 인덱서가
+   * 자기 값으로 계산해야 하기 때문이다.
+   *
+   * 🔴 그리고 여기서 보는 것의 절반은 **`UNSUPPORTED` 와 `UNKNOWN` 이 섞이지 않는 것**이다.
+   * 섞이면 호출자가 *"태그를 주는 노드의 일시적 실패"* 에 확률적 폴백을 쓰게 되고, 이 티켓이
+   * 없애려던 노출이 그때 되살아난다.
+   */
+  describe('getFinalizedHead', () => {
+    it('지원 노드에서는 FINALIZED 와 번호를 준다', async () => {
+      const { adapter } = makeAdapter({ finalized: 1_000, latest: 1_005 });
+
+      await expect(adapter.getFinalizedHead(CHAIN_ID)).resolves.toEqual({
+        kind: 'FINALIZED',
+        blockNumber: 1_000n,
+      });
+    });
+
+    /** 🔴 `최신 − 확인 수` 를 계산해 주지 않는다. 그 폴백은 인덱서의 몫이다. */
+    it('미지원 노드에서는 UNSUPPORTED — 폴백값을 계산해 주지 않는다', async () => {
+      const { adapter } = makeAdapter({
+        finalized: 'unsupported',
+        latest: 1_000,
+      });
+
+      await expect(adapter.getFinalizedHead(CHAIN_ID)).resolves.toEqual({
+        kind: 'UNSUPPORTED',
+      });
+    });
+
+    /**
+     * 🔴 **이 스펙이 이 메서드의 핵심이다.** 태그를 주던 노드가 이번 한 번 실패한 것을
+     * `UNSUPPORTED` 로 돌려주면 호출자가 확인 수 규칙으로 내려간다 — 인덱서에서는 그것이
+     * 확정 전 블록으로 프로젝션을 만드는 일이다. 다음 틱에 다시 답할 노드이므로 **폴백이
+     * 아니라 보류**가 맞고, 그 구분이 `UNKNOWN` 이다.
+     */
+    describe('태그를 주던 노드가 이번에 못 주면 UNSUPPORTED 가 아니라 UNKNOWN', () => {
+      it('태그가 null 로 오면 UNKNOWN', async () => {
+        const node: FakeNode = { finalized: 1_000, latest: 1_005 };
+        const fake = fakeProvider(node);
+        const adapter = new RpcFinalityAdapter(
+          fake.provider,
+          CHAIN_ID,
+          CONFIRMATIONS,
+          REORG_WATCH_BLOCKS,
+        );
+
+        // 첫 호출로 "지원" 을 굳힌다.
+        await expect(adapter.getFinalizedHead(CHAIN_ID)).resolves.toEqual({
+          kind: 'FINALIZED',
+          blockNumber: 1_000n,
+        });
+
+        node.finalized = null;
+
+        await expect(adapter.getFinalizedHead(CHAIN_ID)).resolves.toEqual({
+          kind: 'UNKNOWN',
+        });
+      });
+
+      it('태그 조회가 던지면 UNKNOWN', async () => {
+        const node: FakeNode = { finalized: 1_000, latest: 1_005 };
+        const fake = fakeProvider(node);
+        const adapter = new RpcFinalityAdapter(
+          fake.provider,
+          CHAIN_ID,
+          CONFIRMATIONS,
+          REORG_WATCH_BLOCKS,
+        );
+
+        await adapter.getFinalizedHead(CHAIN_ID);
+        node.finalized = 'unsupported';
+
+        await expect(adapter.getFinalizedHead(CHAIN_ID)).resolves.toEqual({
+          kind: 'UNKNOWN',
+        });
+      });
+
+      /** 굳힌 판정을 뒤집지 않는다 — 노드가 돌아오면 다시 번호를 준다. */
+      it('노드가 돌아오면 다시 FINALIZED 다', async () => {
+        const node: FakeNode = { finalized: 1_000, latest: 1_005 };
+        const fake = fakeProvider(node);
+        const adapter = new RpcFinalityAdapter(
+          fake.provider,
+          CHAIN_ID,
+          CONFIRMATIONS,
+          REORG_WATCH_BLOCKS,
+        );
+
+        await adapter.getFinalizedHead(CHAIN_ID);
+        node.finalized = null;
+        await adapter.getFinalizedHead(CHAIN_ID);
+        node.finalized = 1_100;
+
+        await expect(adapter.getFinalizedHead(CHAIN_ID)).resolves.toEqual({
+          kind: 'FINALIZED',
+          blockNumber: 1_100n,
+        });
+      });
+    });
+
+    /**
+     * 🔴 미지원으로 굳은 뒤에는 **RPC 를 한 번도 쏘지 않는다.** 인덱서는 `latest` 를 이미
+     * 갖고 있으므로 여기서 다시 물으면 틱마다 왕복이 하나씩 늘어난다.
+     */
+    it('미지원으로 굳은 뒤에는 노드에 묻지 않는다', async () => {
+      const { adapter, getBlock, getBlockNumber } = makeAdapter({
+        finalized: 'unsupported',
+        latest: 1_000,
+      });
+
+      // 첫 호출이 지원 여부를 판정한다 (finalized 1회 + latest 1회).
+      await adapter.getFinalizedHead(CHAIN_ID);
+      getBlock.mockClear();
+      getBlockNumber.mockClear();
+
+      await adapter.getFinalizedHead(CHAIN_ID);
+      await adapter.getFinalizedHead(CHAIN_ID);
+
+      expect(getBlock).not.toHaveBeenCalled();
+      expect(getBlockNumber).not.toHaveBeenCalled();
+    });
+
+    /**
+     * 지원 여부를 판정하기도 전에 노드가 죽어 있으면 **미지원으로 굳히지 않는다** — 430 이
+     * 만든 성질이고, 여기서도 `UNSUPPORTED` 가 아니라 `UNKNOWN` 이어야 유지된다.
+     */
+    it('판정 전에 노드에 닿지 못하면 UNKNOWN', async () => {
+      const { adapter } = makeAdapter({
+        finalized: 'unsupported',
+        latest: 'down',
+      });
+
+      await expect(adapter.getFinalizedHead(CHAIN_ID)).resolves.toEqual({
+        kind: 'UNKNOWN',
+      });
+    });
+
+    it('다른 체인이면 UNKNOWN — 노드에 묻지 않는다', async () => {
+      const { adapter, getBlock, getBlockNumber } = makeAdapter({
+        finalized: 1_000,
+        latest: 1_005,
+      });
+
+      await expect(adapter.getFinalizedHead(31337)).resolves.toEqual({
+        kind: 'UNKNOWN',
+      });
+      expect(getBlock).not.toHaveBeenCalled();
+      expect(getBlockNumber).not.toHaveBeenCalled();
+    });
+  });
 });
