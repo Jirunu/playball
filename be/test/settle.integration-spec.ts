@@ -8,7 +8,9 @@ import {
   WATCHED_ADDRESSES,
   type WatchedAddress,
 } from '../src/clients/chain/chain.port';
+import { FINALITY_PORT } from '../src/clients/chain/finality.port';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import { MockFinalityAdapter } from '../src/clients/chain/adapters/mock-finality.adapter';
 import {
   MARKET_ADDRESS,
   eventCancelled,
@@ -51,6 +53,7 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
         PrismaService,
         { provide: CHAIN_PORT, useValue: chain },
         { provide: WATCHED_ADDRESSES, useValue: MARKET },
+        { provide: FINALITY_PORT, useValue: new MockFinalityAdapter() },
       ],
     }).compile();
 

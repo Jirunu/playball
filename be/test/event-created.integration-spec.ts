@@ -2,11 +2,13 @@ import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
 import { computeMetadataHash } from '@app/shared';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import { MockFinalityAdapter } from '../src/clients/chain/adapters/mock-finality.adapter';
 import {
   CHAIN_PORT,
   WATCHED_ADDRESSES,
   type WatchedAddress,
 } from '../src/clients/chain/chain.port';
+import { FINALITY_PORT } from '../src/clients/chain/finality.port';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
 import { ReplayService } from '../src/indexer/replay/replay.service';
@@ -80,6 +82,7 @@ describe('EventCreated 결합 (통합)', () => {
         PrismaService,
         { provide: CHAIN_PORT, useValue: chain },
         { provide: WATCHED_ADDRESSES, useValue: MARKET },
+        { provide: FINALITY_PORT, useValue: new MockFinalityAdapter() },
       ],
     }).compile();
 
