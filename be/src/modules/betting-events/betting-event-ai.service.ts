@@ -1,16 +1,21 @@
 /**
  * @file betting-event-ai.service.ts
- * @description 이벤트에 연결된 경기의 AI 사전 정보 조회와 질의응답.
+ * @description 이벤트에 연결된 경기의 AI 사전 정보 · 질의응답 · 사후 요약 조회.
  *
- * ## 두 경로가 하는 일이 정반대다
+ * ## 셋 중 둘은 DB 만 읽고, 하나만 AI 를 부른다
  *
  * ```
- * 사전 정보   eventId → kbo_games → ai_contents(PRE_INFO)     ← DB 만 읽는다. AI 를 안 부른다
- * 질의응답    eventId 존재 확인 → [AiPort]                     ← AI 만 부른다. DB 에 안 쓴다
+ * 사전 정보   eventId → kbo_games → ai_contents(PRE_INFO)      ← DB 만 읽는다. AI 를 안 부른다
+ * 사후 요약   eventId            → ai_contents(RESULT_SUMMARY) ← DB 만 읽는다. AI 를 안 부른다
+ * 질의응답    eventId 존재 확인   → [AiPort]                    ← AI 만 부른다. DB 에 안 쓴다
  * ```
  *
- * **사전 정보를 만드는 것은 이 서비스가 아니다.** 정오 수집 잡(S15P21A503-504)이 미리 채워
- * 두고 여기서는 읽기만 한다 — 그래서 화면을 여는 사람이 LLM 을 기다리지 않는다.
+ * **매다는 키가 다르다** — 사전 정보는 경기마다 하나라 `gameId`, 사후 요약은 이벤트마다
+ * 하나라 `eventId` 다 (S15P21A503-486).
+ *
+ * **둘 다 만드는 것은 이 서비스가 아니다.** 사전 정보는 정오 수집 잡(S15P21A503-504)이,
+ * 사후 요약은 생성 워커(S15P21A503-494)가 미리 채워 두고 여기서는 읽기만 한다 — 그래서
+ * 화면을 여는 사람이 LLM 을 기다리지 않는다. 대신 **아직 안 만들어진 구간이 존재한다**(404).
  */
 
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
@@ -21,7 +26,11 @@ import {
   type AiPort,
   type PregameBrief,
 } from '../../clients/ai/ai.port';
-import { PRE_INFO_TYPE } from '../../common/ai-content-types';
+import {
+  PRE_INFO_TYPE,
+  RESULT_SUMMARY_TYPE,
+  resultSummaryContentSchema,
+} from '../../common/ai-content-types';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
@@ -32,6 +41,10 @@ import {
   toPregameBriefDto,
   type PregameBriefDto,
 } from './dto/pregame-brief.response.dto';
+import {
+  toResultSummaryDto,
+  type ResultSummaryDto,
+} from './dto/result-summary.response.dto';
 
 /**
  * 저장된 `ai_contents.content` 의 모양.
@@ -106,6 +119,46 @@ export class BettingEventAiService {
       gameId: event.kboGame.id,
       generatedAt: stored.createdAt,
       brief: this.parseStored(stored.content, event.kboGame.id),
+    });
+  }
+
+  /**
+   * 정산이 끝난 경기의 복기를 돌려준다. **AI 를 부르지 않는다.**
+   *
+   * **사전 정보와 매다는 키가 다르다** — 사전 정보는 `gameId`, 요약은 `eventId` 다
+   * (S15P21A503-486 · -494). 그래서 여기서는 경기 연결 여부를 따로 보지 않는다. 경기가 붙지
+   * 않은 이벤트에는 애초에 요약 줄이 생기지 않으므로 같은 404 로 떨어진다.
+   *
+   * **정산 여부도 보지 않는다.** 워커가 `SETTLED` 인 이벤트에만 줄을 넣으므로 줄의 존재가
+   * 곧 정산 완료다. 여기서 상태를 다시 판정하면 같은 사실을 두 곳이 판단하게 된다.
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
+   * @throws {AppException} 404 RESULT_SUMMARY_NOT_READY 정산 전이거나 아직 안 만들어짐
+   */
+  async getResultSummary(rawId: string): Promise<ResultSummaryDto> {
+    const eventId = this.toEventId(rawId);
+
+    const event = await this.prisma.bettingEvent.findUnique({
+      where: { id: eventId },
+      select: { id: true },
+    });
+
+    if (event === null) throw this.eventNotFound();
+
+    const stored = await this.prisma.aiContent.findFirst({
+      where: { eventId, type: RESULT_SUMMARY_TYPE },
+      select: { content: true, createdAt: true },
+    });
+
+    // 아직 정산되지 않았거나, 워커(S15P21A503-494)가 아직 이 이벤트를 채우지 않았다.
+    // **여기서 만들지 않는다.** 정산 전에는 이것이 정상 응답이다.
+    if (stored === null) throw this.summaryNotReady();
+
+    return toResultSummaryDto({
+      eventId,
+      generatedAt: stored.createdAt,
+      summary: this.parseStoredSummary(stored.content, eventId),
     });
   }
 
@@ -206,6 +259,41 @@ export class BettingEventAiService {
       HttpStatus.NOT_FOUND,
       '이 경기의 사전 정보가 아직 준비되지 않았습니다.',
     );
+  }
+
+  /**
+   * 이벤트는 있는데 줄 요약이 없다.
+   *
+   * **정산 전 · 경기 연결 없음 · 미생성을 나누지 않는다** — 화면이 할 일이 하나이고
+   * (그 영역만 접는다), 상세 응답의 `game` 과 `status` 가 앞의 둘을 이미 구분해 준다.
+   * 계약 §2-4 가 *"둘 다 상세 응답에 있다"* 로 그 판단을 화면에 맡겨 둔 자리다.
+   */
+  private summaryNotReady(): AppException {
+    return new AppException(
+      ERROR_CODES.RESULT_SUMMARY_NOT_READY,
+      HttpStatus.NOT_FOUND,
+      '이 경기의 결과 요약이 아직 준비되지 않았습니다.',
+    );
+  }
+
+  /**
+   * 저장된 요약 JSON 에서 문단을 꺼낸다.
+   *
+   * `parseStored` 와 같은 판단이다 — **형식 불일치를 404 로 감추지 않는다.** 그러면 우리
+   * 버그가 "아직 준비 안 됨" 으로 위장되어 조용히 묻힌다.
+   */
+  private parseStoredSummary(content: string, eventId: bigint): string {
+    const parsed = resultSummaryContentSchema.safeParse(safeJsonParse(content));
+    if (!parsed.success) {
+      this.logger.error(
+        `저장된 결과 요약 형식 불일치 — eventId=${eventId.toString()} ` +
+          z.prettifyError(parsed.error),
+      );
+      throw new Error(
+        `ai_contents 의 RESULT_SUMMARY 형식이 기대와 다르다 (eventId=${eventId.toString()})`,
+      );
+    }
+    return parsed.data.summary;
   }
 }
 

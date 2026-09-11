@@ -11,7 +11,7 @@ import {
   BETTING_EVENT_STATUSES,
   computeMetadataHash,
 } from '@app/shared';
-import type { BettingEventStatus } from '@app/shared';
+import type { BettingEventStatus, KboGameStatus } from '@app/shared';
 import {
   ADMIN_TX_PORT,
   AdminTxError,
@@ -43,6 +43,7 @@ import {
   ODDS_UNAVAILABLE,
   type BettingEventDetailDto,
   type BettingEventDetailOptionDto,
+  type BettingEventGameDto,
 } from './dto/betting-event-detail.response.dto';
 import type { ChainTxReceiptDto } from './dto/chain-tx-receipt.response.dto';
 import type {
@@ -394,6 +395,18 @@ export class BettingEventsService {
           select: { optionIndex: true, label: true },
           orderBy: { optionIndex: 'asc' },
         },
+        // 자동 생성 이벤트에만 붙어 있다. 관리자가 손으로 만들었으면 null 이고,
+        // 그 null 이 화면에서 AI 영역 넷을 그릴지 정하는 스위치다 (S15P21A503-492).
+        kboGame: {
+          select: {
+            id: true,
+            gameDate: true,
+            startsAt: true,
+            awayTeam: true,
+            homeTeam: true,
+            status: true,
+          },
+        },
       },
     });
 
@@ -446,6 +459,7 @@ export class BettingEventsService {
       totalPool: totalPool.toString(),
       createdAt: row.createdAt.toISOString(),
       oddsBlockNumber: odds.blockNumber,
+      game: toGameDto(row.kboGame),
     };
   }
 
@@ -1064,6 +1078,44 @@ function toDetailOption(
         ? 0
         : Number((option.pool * BASIS_POINT_SCALE) / totalPool),
     oddsBp: oddsBp ?? ODDS_UNAVAILABLE,
+  };
+}
+
+/**
+ * 이벤트에 연결된 경기를 상세 응답의 `game` 칸으로 옮긴다 (S15P21A503-492).
+ *
+ * **`null` 을 그대로 통과시키는 것이 이 함수의 절반이다** — 관리자가 손으로 만든 이벤트라는
+ * 뜻이고, 화면은 그 값으로 AI 영역 넷을 그릴지 정한다.
+ *
+ * 팀명은 **손대지 않는다.** 스크래퍼가 준 축약명 그대로 내보내고 정규화는 AI 서버가 맡는다 —
+ * 변환 표를 여기 두면 팀 추가·개명 때 두 곳이 어긋난다.
+ *
+ * @param game 조회된 경기 행. 연결이 없으면 `null`
+ * @returns 상세 응답의 `game` 칸
+ */
+function toGameDto(
+  game: {
+    id: bigint;
+    gameDate: Date;
+    startsAt: Date;
+    awayTeam: string;
+    homeTeam: string;
+    status: string;
+  } | null,
+): BettingEventGameDto | null {
+  if (game === null) return null;
+
+  return {
+    id: game.id.toString(),
+    // `@db.Date` 라 UTC 자정으로 온다. 그대로 ISO 로 내보내면 계약(`YYYY-MM-DD`)과 달리
+    // 시각과 `Z` 가 붙고, 화면이 그것을 현지 시각으로 읽으면 날짜가 하루 밀린다.
+    gameDate: game.gameDate.toISOString().slice(0, 10),
+    startsAt: game.startsAt.toISOString(),
+    awayTeam: game.awayTeam,
+    homeTeam: game.homeTeam,
+    // 저장된 상태를 그대로 쓴다 — 이벤트 상태와 달리 조회 시점에 파생시킬 것이 없다.
+    // `deriveStatus` 가 저장 문자열을 좁히는 방식과 같다.
+    status: game.status as KboGameStatus,
   };
 }
 

@@ -667,6 +667,28 @@ type EventRow = {
   maxBet: bigint;
   createdAt: Date;
   options: { optionIndex: number; label: string }[];
+  // 자동 생성 이벤트에만 붙는다. 기본값이 `null` 인 것은 **관리자 수동 생성이 기본**이라서가
+  // 아니라, 이 픽스처를 목록 테스트도 함께 쓰는데 목록 응답에는 이 칸이 없기 때문이다.
+  kboGame: KboGameRow | null;
+};
+
+type KboGameRow = {
+  id: bigint;
+  gameDate: Date;
+  startsAt: Date;
+  awayTeam: string;
+  homeTeam: string;
+  status: string;
+};
+
+/** 연결된 경기 한 줄. `gameDate` 는 `@db.Date` 라 UTC 자정으로 온다. */
+const KBO_GAME: KboGameRow = {
+  id: 7n,
+  gameDate: new Date('2026-09-05T00:00:00.000Z'),
+  startsAt: new Date('2026-09-05T09:30:00.000Z'),
+  awayTeam: '한화',
+  homeTeam: 'LG',
+  status: 'SCHEDULED',
 };
 
 function eventRow(overrides: Partial<EventRow> = {}): EventRow {
@@ -686,6 +708,7 @@ function eventRow(overrides: Partial<EventRow> = {}): EventRow {
       { optionIndex: 0, label: '두산 베어스' },
       { optionIndex: 1, label: 'LG 트윈스' },
     ],
+    kboGame: null,
     ...overrides,
   };
 }
@@ -1211,6 +1234,61 @@ describe('BettingEventsService.getEvent', () => {
       ODDS_UNAVAILABLE,
       ODDS_UNAVAILABLE,
     ]);
+  });
+
+  // 이 칸 하나가 화면에서 AI 영역 넷을 그릴지 정하는 스위치다 (S15P21A503-492).
+  // 값이 없으면 프론트가 할 수 있는 것은 네 API 를 불러 보고 404 를 받는 것뿐이고,
+  // 그중 셋은 로그인 API 라 비로그인 방문자에게 401 → dropSession() 이 된다.
+  describe('연결된 경기(`game`)', () => {
+    it('자동 생성 이벤트에는 경기가 실린다', async () => {
+      const detail = await getDetail([0n, 0n], { kboGame: KBO_GAME });
+
+      expect(detail.game).toEqual({
+        id: '7',
+        gameDate: '2026-09-05',
+        startsAt: '2026-09-05T09:30:00.000Z',
+        awayTeam: '한화',
+        homeTeam: 'LG',
+        status: 'SCHEDULED',
+      });
+    });
+
+    // `@db.Date` 를 그대로 ISO 로 내보내면 시각과 Z 가 붙는다. 화면이 그것을 현지 시각으로
+    // 읽으면 **날짜가 하루 밀린다** — KST 는 UTC+9 라 자정이 전날 15시가 된다.
+    it('`gameDate` 는 시각 없는 달력 날짜다', async () => {
+      const detail = await getDetail([0n, 0n], { kboGame: KBO_GAME });
+
+      expect(detail.game?.gameDate).toBe('2026-09-05');
+    });
+
+    // 완료 기준: "수동 생성 이벤트는 null 이다"
+    it('관리자가 손으로 만든 이벤트는 `null` 이다', async () => {
+      const detail = await getDetail([0n, 0n], { kboGame: null });
+
+      expect(detail.game).toBeNull();
+    });
+
+    // 팀명 정규화는 AI 서버 몫이다. 변환 표를 BE 에 두면 팀 추가·개명 때 두 곳이 어긋난다.
+    it('팀명을 스크래퍼 값 그대로 내보낸다', async () => {
+      const detail = await getDetail([0n, 0n], {
+        kboGame: { ...KBO_GAME, awayTeam: '두산', homeTeam: 'SSG' },
+      });
+
+      expect(detail.game?.awayTeam).toBe('두산');
+      expect(detail.game?.homeTeam).toBe('SSG');
+    });
+
+    // 🔴 둘은 **다른 축이다.** 취소된 경기에 아직 OPEN 인 이벤트가 붙어 있는 조합이 실제로
+    // 성립하고(S15P21A503-495), 한쪽으로 다른 쪽을 덮으면 그 상태를 화면이 놓친다.
+    it('경기 상태가 이벤트 상태를 덮지 않는다', async () => {
+      const detail = await getDetail([0n, 0n], {
+        status: 'OPEN',
+        kboGame: { ...KBO_GAME, status: 'CANCELLED' },
+      });
+
+      expect(detail.status).toBe('OPEN');
+      expect(detail.game?.status).toBe('CANCELLED');
+    });
   });
 
   // 상세와 목록이 다른 상태를 말하면 목록에서 "참가 가능" 을 보고 들어온 사람이 혼란스럽다.
