@@ -1,6 +1,6 @@
 /**
  * @file AiPort
- * @description AI 서버 연동 포트 인터페이스. 경기 사전 정보 조회 계약과 실패 예외를 정의한다.
+ * @description AI 서버 연동 포트 인터페이스. 경기 사전 정보 조회·질의응답 계약과 실패 예외를 정의한다.
  */
 
 /** 한 팀의 사전 정보. 값은 AI 가 준 문자열 그대로다 — BE 는 숫자로 파싱하지 않는다. */
@@ -47,6 +47,33 @@ export interface FetchPregameBriefParams {
   homeTeam: string;
 }
 
+/** 질의응답 인자. */
+export interface AskQuestionParams {
+  /** 사용자가 입력한 질문 원문. */
+  question: string;
+  /**
+   * AI 세션 키.
+   *
+   * **호출자가 사용자 번호를 붙여서 넘긴다** (`"42:abc123"`). AI 의 세션 저장소는 이 문자열만
+   * 보고 맥락을 꺼내 주며 **누구 것인지 따지지 않아서**, 프론트가 준 값을 그대로 넘기면 남의
+   * 키를 찍어 그 사람의 대화 맥락을 볼 수 있다. AI 입장에서는 여전히 불투명한 키 하나다.
+   */
+  sessionId: string;
+}
+
+/** 질의응답 결과. */
+export interface AiAnswer {
+  /** 사용자에게 보여줄 답변. **항상 채워져 있다** — 빈 문자열이 오지 않는다. */
+  answer: string;
+  /**
+   * 가드레일이 걸려 정형 응답이 나갔는가.
+   *
+   * 유도성 질문 · 입력 검증 거부(욕설·과도한 길이) · 생성 답변의 금지 표현 감지 셋 중
+   * 하나다. 화면은 이 값으로 **"답을 못 한 것"과 "답하지 않기로 한 것"을 구분**한다.
+   */
+  isGuardrailTriggered: boolean;
+}
+
 export interface AiPort {
   /**
    * 한 경기의 사전 정보를 받아온다.
@@ -54,18 +81,30 @@ export interface AiPort {
    * @throws {AiError} 연결 실패 · 타임아웃 · AI 오류 응답 · 응답 형식 불일치
    */
   fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief>;
+
+  /**
+   * 질문 하나에 답을 받아온다. **단발이고 아무것도 저장하지 않는다.**
+   *
+   * 승패 예측·확률 단정·추천 차단은 전부 AI 안에서 끝난다 — 여기서 문자열을 검사하지 않는다.
+   *
+   * @throws {AiError} 연결 실패 · 타임아웃 · AI 오류 응답 · 응답 형식 불일치
+   */
+  askQuestion(params: AskQuestionParams): Promise<AiAnswer>;
 }
 
 /**
  * AI 연동 실패.
  *
- * **`chain` 포트들과 달리 `failure` 분류가 없다** (S15P21A503-504 §7-3). 지금 이 포트를
- * 부르는 곳은 사전 정보 수집 잡 하나뿐이고, 연결 실패든 404(모르는 팀명)든 5xx 든
- * **대응이 전부 같다** — 저장하지 않고 다음 실행에 다시 시도한다. 분기하지 않는 값으로
+ * **`chain` 포트들과 달리 `failure` 분류가 없다** (S15P21A503-504 §7-3). 연결 실패든
+ * 404(모르는 팀명)든 5xx 든 **대응이 전부 같다** — 수집 잡은 저장하지 않고 다음 실행에 다시
+ * 시도하고, 챗봇은 502 `AI_UNAVAILABLE` 로 바꿔 재시도 가능함을 알린다. 분기하지 않는 값으로
  * 분류를 만들지 않는다.
  *
+ * > S15P21A503-504 는 *"실패를 HTTP 응답 코드로 바꿔야 하는 -182(챗봇)가 분류를 더할 자리다"*
+ * > 로 예고해 두었으나, **-182 가 와서 보니 더할 것이 없었다** — 계약(`docs/ai_api_contract.md`
+ * > §2-2)이 챗봇의 실패를 502 하나로 확정했기 때문이다.
+ *
  * 진단은 `message` 로 갚는다 — 상태 코드와 응답 본문 앞부분이 담겨 로그만 보고 구분된다.
- * 실패를 HTTP 응답 코드로 바꿔야 하는 S15P21A503-182(챗봇)가 분류를 더할 자리다.
  */
 export class AiError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {

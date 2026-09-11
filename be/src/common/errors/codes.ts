@@ -290,6 +290,30 @@ export const ERROR_CODES = {
    * *"5xx 에 내부 정보를 담지 않는 것은 던지는 쪽 책임"* 이라고 한 자리다.
    */
   RELAY_UPSTREAM_FAILED: 'RELAY_UPSTREAM_FAILED',
+
+  // ── AI 경기 정보 도메인 (S15P21A503-182) ──
+  /**
+   * 경기 사전 정보를 줄 수 없음 (404).
+   *
+   * 두 경우가 여기로 온다 — **이벤트에 경기가 연결돼 있지 않거나**(관리자가 손으로 만든
+   * 이벤트다), **정오 수집 잡(S15P21A503-504)이 아직 그 경기를 채우지 않았다.**
+   * `RELAY_NOT_AVAILABLE` 과 같은 판단으로 나누지 않는다 — 화면이 할 일이 하나다
+   * (사전 정보 영역만 접는다). 상세 응답의 `game` 이 이미 앞의 경우를 구분해 준다.
+   *
+   * 🔴 공통 `NOT_FOUND`(이벤트 자체가 없다)와는 갈라 둔다. 그쪽은 목록으로 돌려보내야 한다.
+   */
+  PREGAME_BRIEF_NOT_READY: 'PREGAME_BRIEF_NOT_READY',
+  /**
+   * AI 서버 호출 실패 (502). 연결 실패 · 타임아웃 · 5xx · 응답 형식 불일치가 전부 여기다.
+   *
+   * **재시도 가능하다** — 화면은 이 코드를 받으면 재시도 버튼을 띄운다. 완료 기준의
+   * *"실패 시 재시도 가능한 오류를 반환한다"* 를 이 코드가 갚는다.
+   *
+   * 원인 구분은 서버 로그가 갖는다 — `AiError.message` 에 어느 호출인지 · 상태 코드 ·
+   * 본문 앞부분이 담긴다. **AI 응답 본문을 사용자에게 실어 보내지 않는다**
+   * (`api_convention` §4).
+   */
+  AI_UNAVAILABLE: 'AI_UNAVAILABLE',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

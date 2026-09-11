@@ -7,11 +7,11 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { KboGameStatus } from '@app/shared';
 import { Prisma } from '../../generated/prisma/client';
 import { AI_PORT, AiError, type AiPort } from '../../clients/ai/ai.port';
+import { PRE_INFO_TYPE } from '../../common/ai-content-types';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import {
   COLLECT_HOUR_KST,
   EVENT_CREATION_LEAD_MS,
-  PRE_INFO_TYPE,
 } from './kbo-games.constants';
 
 /** 한 번 실행한 결과. 스케줄러가 로그를 남길지 판단하는 데 쓴다. */

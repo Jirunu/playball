@@ -207,10 +207,14 @@ describe('인증 가드와 세션 조회 (e2e)', () => {
     it.each([
       ['GET', '/api/v1/auth/session'],
       ['POST', '/api/v1/auth/log-out'],
-      // 🔴 같은 `/betting-events` 경로인데 이것만 잠겨 있어야 한다 (S15P21A503-496).
-      // 공개 컨트롤러는 클래스 단위 `@Public()` 이라 거기에 라우트를 더하면 공개가 된다 —
-      // 별도 컨트롤러로 뺀 이유가 이것이고, 되돌아가면 여기서만 잡힌다.
+      // 🔴 같은 `/betting-events` 경로인데 이 셋만 잠겨 있어야 한다
+      // (S15P21A503-496 · -182). 공개 컨트롤러는 클래스 단위 `@Public()` 이라 거기에
+      // 라우트를 더하면 공개가 된다 — 별도 컨트롤러로 뺀 이유가 이것이고, 되돌아가면
+      // 여기서만 잡힌다. 사전 정보는 경기당 한 번 만든 완성 브리핑이 무인증 GET 하나로
+      // 나가는 형태가 되고, 챗봇은 질문 수만큼 LLM 비용이 든다.
       ['GET', '/api/v1/betting-events/1/relay'],
+      ['GET', '/api/v1/betting-events/1/pregame-brief'],
+      ['POST', '/api/v1/betting-events/1/ai-questions'],
     ])('%s %s 는 토큰 없이 401 이다', async (method, path) => {
       const response =
         method === 'GET'
