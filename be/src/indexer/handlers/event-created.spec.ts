@@ -21,8 +21,11 @@ const PENDING_DESCRIPTION = '잠실 홈경기';
 const PENDING_LABELS = ['두산 베어스', 'LG 트윈스'];
 const PENDING_STARTS_AT = new Date('2026-09-10T09:00:00.000Z');
 
-/** 대기소 한 줄. `labels` 만 시험마다 갈아 끼운다. */
-function pendingRow(labels = JSON.stringify(PENDING_LABELS)) {
+/** 대기소 한 줄. `labels` 와 `gameId` 를 시험마다 갈아 끼운다. */
+function pendingRow(
+  labels = JSON.stringify(PENDING_LABELS),
+  gameId: bigint | null = null,
+) {
   return {
     id: 1n,
     // 온체인 커밋 해시이자 결합 키 (S15P21A503-264).
@@ -33,6 +36,8 @@ function pendingRow(labels = JSON.stringify(PENDING_LABELS)) {
     labels,
     startsAt: PENDING_STARTS_AT,
     createdBy: 7n,
+    // 자동 생성 이벤트에만 채워진다 (S15P21A503-488). 기본값은 관리자 수동 생성.
+    gameId,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -77,10 +82,11 @@ type Mocks = {
   findUnique: jest.Mock;
   eventUpsert: jest.Mock;
   optionUpsert: jest.Mock;
+  gameUpdateMany: jest.Mock;
 };
 
 /**
- * 핸들러가 실제로 부르는 세 메서드만 세운다.
+ * 핸들러가 실제로 부르는 네 메서드만 세운다.
  *
  * `Prisma.TransactionClient` 전체를 흉내내지 않는다 — 나머지를 채워도 이 테스트가
  * 보는 것이 늘지 않고, 스키마가 바뀔 때마다 목을 고쳐야 한다.
@@ -89,14 +95,16 @@ function setUp(pending: ReturnType<typeof pendingRow> | null): Mocks {
   const findUnique = jest.fn().mockResolvedValue(pending);
   const eventUpsert = jest.fn().mockResolvedValue({ id: 42n });
   const optionUpsert = jest.fn().mockResolvedValue({});
+  const gameUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
 
   const tx = {
     pendingEventMetadata: { findUnique },
     bettingEvent: { upsert: eventUpsert },
     bettingOption: { upsert: optionUpsert },
+    kboGame: { updateMany: gameUpdateMany },
   } as unknown as Prisma.TransactionClient;
 
-  return { tx, findUnique, eventUpsert, optionUpsert };
+  return { tx, findUnique, eventUpsert, optionUpsert, gameUpdateMany };
 }
 
 describe('handleEventCreated', () => {
@@ -174,6 +182,32 @@ describe('handleEventCreated', () => {
       ]);
     });
 
+    // 완료 기준 후반부(S15P21A503-488). 실제로 행이 바뀌는지는 DB 가 있어야 보이므로
+    // `be/test/event-created.integration-spec.ts` 가 맡고, 여기서는 **경로 선택**을 본다 —
+    // 대기 줄의 gameId 를 따라가는가, 없으면 아예 부르지 않는가.
+    describe('경기 줄 연결', () => {
+      it('대기 줄에 경기가 적혀 있으면 그 경기에 이벤트를 연결한다', async () => {
+        const m = setUp(pendingRow(undefined, 7n));
+
+        await handleEventCreated(m.tx, chainEvent(validArgs()));
+
+        expect(m.gameUpdateMany).toHaveBeenCalledWith({
+          where: { id: 7n },
+          data: { bettingEventId: 42n },
+        });
+      });
+
+      // 관리자가 손으로 만든 이벤트. 이쪽이 지금까지의 유일한 생성 경로다.
+      it('경기가 적혀 있지 않으면 경기 테이블을 건드리지 않는다', async () => {
+        const m = setUp(pendingRow());
+
+        await handleEventCreated(m.tx, chainEvent(validArgs()));
+
+        expect(m.eventUpsert).toHaveBeenCalledTimes(1);
+        expect(m.gameUpdateMany).not.toHaveBeenCalled();
+      });
+    });
+
     // 대기 줄은 DB 원본이고, 지우면 replay 가 결합할 메타를 잃는다.
     it('대기 줄을 지우지 않는다', async () => {
       const m = setUp(pendingRow());
@@ -240,6 +274,7 @@ describe('handleEventCreated', () => {
 
         expect(m.eventUpsert).not.toHaveBeenCalled();
         expect(m.optionUpsert).not.toHaveBeenCalled();
+        expect(m.gameUpdateMany).not.toHaveBeenCalled();
       },
     );
 
