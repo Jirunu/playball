@@ -444,7 +444,7 @@ describe('AuthService.logIn', () => {
           password: PASSWORD,
         }),
       ).rejects.toMatchObject({
-        code: ERROR_CODES.UNAUTHORIZED,
+        code: ERROR_CODES.INVALID_CREDENTIALS,
         status: HttpStatus.UNAUTHORIZED,
       });
     });
@@ -458,9 +458,23 @@ describe('AuthService.logIn', () => {
           password: 'wrong-password',
         }),
       ).rejects.toMatchObject({
-        code: ERROR_CODES.UNAUTHORIZED,
+        code: ERROR_CODES.INVALID_CREDENTIALS,
         status: HttpStatus.UNAUTHORIZED,
       });
+    });
+
+    // 미인증(UNAUTHORIZED)과 갈라져 있어야 프론트가 "세션이 끝났다" 와 "로그인에 실패했다"
+    // 를 구분한다. 한 코드로 되돌리면 이미 로그인한 사용자가 비밀번호를 한 번 틀렸을 때
+    // 멀쩡한 세션이 로그아웃된다 (S15P21A503-505 · -514).
+    it('미인증 코드와 갈라져 있다', async () => {
+      const findUnique = jest.fn().mockResolvedValue(null);
+
+      await expect(
+        createService(findUnique).logIn({
+          loginId: 'nobody',
+          password: PASSWORD,
+        }),
+      ).rejects.not.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
     });
 
     it('두 실패의 코드·상태·메시지가 완전히 같다', async () => {
@@ -474,12 +488,12 @@ describe('AuthService.logIn', () => {
         .catch((error: unknown) => error);
 
       expect(missing).toMatchObject({
-        code: ERROR_CODES.UNAUTHORIZED,
+        code: ERROR_CODES.INVALID_CREDENTIALS,
         status: HttpStatus.UNAUTHORIZED,
         message: '아이디 또는 비밀번호를 확인해 주세요.',
       });
       expect(wrong).toMatchObject({
-        code: ERROR_CODES.UNAUTHORIZED,
+        code: ERROR_CODES.INVALID_CREDENTIALS,
         status: HttpStatus.UNAUTHORIZED,
         message: '아이디 또는 비밀번호를 확인해 주세요.',
       });

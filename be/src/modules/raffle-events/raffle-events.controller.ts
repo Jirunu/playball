@@ -104,7 +104,7 @@ export class RaffleEventsController {
     description:
       '**로그인 없이 부를 수 있다.** 종료된 이벤트의 공개 당첨자 명단(닉네임)과 ' +
       '사후 재현 검증을 위한 감사 로그(`randomValue`, `formula`, `drawnAt`)를 돌려준다.\n\n' +
-      '- **추첨 전에는 결과를 제공하지 않는다**: `status !== DRAWN` 이면 409 CONFLICT 를 던진다.\n' +
+      '- **추첨 전에는 결과를 제공하지 않는다**: `status !== DRAWN` 이면 409 `RAFFLE_NOT_DRAWN` 을 던진다.\n' +
       '- **내 당첨 결과(`myResult`)**: 로그인한 경우 본인의 참여 여부(`isEntered`), ' +
       '투입 수량(`myEntries`), 당첨 여부(`isWinner`)가 실리며, 당첨자에게만 당첨 확정 상품 정보(`prize`)가 노출된다. ' +
       '낙첨자와 미참여자에게는 `prize` 가 `null` 이며, 비로그인은 `myResult` 자체가 `null` 이다.',
@@ -118,7 +118,7 @@ export class RaffleEventsController {
   )
   @ApiErrorEnvelope(401, '토큰을 실어 보냈는데 만료됐거나 위조됐다')
   @ApiErrorEnvelope(404, '그런 이벤트가 없다(NOT_FOUND)')
-  @ApiErrorEnvelope(409, '아직 추첨이 진행되지 않은 이벤트다(CONFLICT)')
+  @ApiErrorEnvelope(409, '아직 추첨이 진행되지 않은 이벤트다(RAFFLE_NOT_DRAWN)')
   getEventResult(
     @MaybeCurrentUser() user: AuthenticatedUser | null,
     @Param() params: RaffleEventIdParamDto,

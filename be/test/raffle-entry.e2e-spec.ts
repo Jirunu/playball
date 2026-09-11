@@ -329,7 +329,9 @@ describe('응모 투입 (e2e)', () => {
         otherToken,
       ).expect(409);
 
-      expect(asError(response).error.code).toBe(ERROR_CODES.CONFLICT);
+      expect(asError(response).error.code).toBe(
+        ERROR_CODES.RAFFLE_REQUEST_ID_REUSED,
+      );
     });
 
     it('같은 키로 수량을 바꿔 보내면 409 다', async () => {
@@ -350,7 +352,7 @@ describe('응모 투입 (e2e)', () => {
         memberToken,
       ).expect(409);
 
-      expect(asError(response).error.code).toBe(ERROR_CODES.CONFLICT);
+      expect(asError(response).error.code).toBe(ERROR_CODES.RAFFLE_CLOSED);
       // 거절됐으면 차감도 없어야 한다.
       expect(await mileageOf(memberId)).toBe(START_BALANCE);
     });

@@ -103,7 +103,8 @@ export class AdminRaffleEventsController {
   @ApiErrorEnvelope(404, '이벤트를 찾을 수 없다(NOT_FOUND)')
   @ApiErrorEnvelope(
     409,
-    '추첨할 수 없는 상태다(CONFLICT) — 아직 마감 전이거나 이미 추첨 완료/진행 중이다',
+    '추첨할 수 없는 상태다 — `RAFFLE_NOT_CLOSED` 아직 마감 전 · ' +
+      '`RAFFLE_ALREADY_DRAWN` 이미 추첨 완료이거나 다른 요청이 진행 중이다',
   )
   drawEvent(
     @Param() params: RaffleEventIdParamDto,

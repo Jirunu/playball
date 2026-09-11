@@ -179,7 +179,7 @@ describe('RaffleDrawService', () => {
       );
     });
 
-    it('이미 추첨이 끝난(DRAWN) 이벤트이면 409 CONFLICT 를 던진다', async () => {
+    it('이미 추첨이 끝난(DRAWN) 이벤트이면 409 RAFFLE_ALREADY_DRAWN 를 던진다', async () => {
       mockPrisma.raffleEvent.findUnique.mockResolvedValue({
         ...CLOSED_EVENT,
         status: 'DRAWN',
@@ -187,14 +187,14 @@ describe('RaffleDrawService', () => {
 
       await expect(service.draw(EVENT_ID)).rejects.toThrow(
         new AppException(
-          ERROR_CODES.CONFLICT,
+          ERROR_CODES.RAFFLE_ALREADY_DRAWN,
           HttpStatus.CONFLICT,
           '이미 추첨이 끝난 이벤트입니다.',
         ),
       );
     });
 
-    it('아직 마감되지 않은(now < closesAt) 이벤트이면 409 CONFLICT 를 던진다', async () => {
+    it('아직 마감되지 않은(now < closesAt) 이벤트이면 409 RAFFLE_NOT_CLOSED 를 던진다', async () => {
       mockPrisma.raffleEvent.findUnique.mockResolvedValue({
         ...CLOSED_EVENT,
         closesAt: FUTURE_TIME,
@@ -202,7 +202,7 @@ describe('RaffleDrawService', () => {
 
       await expect(service.draw(EVENT_ID)).rejects.toThrow(
         new AppException(
-          ERROR_CODES.CONFLICT,
+          ERROR_CODES.RAFFLE_NOT_CLOSED,
           HttpStatus.CONFLICT,
           '아직 응모가 마감되지 않았습니다.',
         ),
@@ -312,7 +312,9 @@ describe('RaffleDrawService', () => {
       expect(firstCreate[0].data.every((w) => w.rank === 1)).toBe(true);
     });
 
-    it('동시 추첨 경합으로 updateMany count 가 0 이면 409 CONFLICT 를 던진다', async () => {
+    // 저장값 DRAWN 판정과 같은 코드를 쓴다 — 뜻은 "완료됐거나 진행 중"으로 조금 더 넓지만
+    // 관리자 화면이 할 일이 목록 새로고침 하나로 같다 (S15P21A503-514).
+    it('동시 추첨 경합으로 updateMany count 가 0 이면 409 RAFFLE_ALREADY_DRAWN 를 던진다', async () => {
       mockPrisma.raffleEvent.findUnique.mockResolvedValue(CLOSED_EVENT);
       mockPrisma.raffleEntry.groupBy.mockResolvedValue([
         { userId: 1n, _sum: { quantity: 5 } },
@@ -322,7 +324,7 @@ describe('RaffleDrawService', () => {
 
       await expect(service.draw(EVENT_ID)).rejects.toThrow(
         new AppException(
-          ERROR_CODES.CONFLICT,
+          ERROR_CODES.RAFFLE_ALREADY_DRAWN,
           HttpStatus.CONFLICT,
           '이미 추첨이 완료되었거나 진행 중입니다.',
         ),
