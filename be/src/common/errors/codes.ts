@@ -261,6 +261,35 @@ export const ERROR_CODES = {
   RAFFLE_NOT_CLOSED: 'RAFFLE_NOT_CLOSED',
   /** 아직 추첨 전이라 결과를 제공할 수 없음 (409). 판정은 `status !== 'DRAWN'` 이다 */
   RAFFLE_NOT_DRAWN: 'RAFFLE_NOT_DRAWN',
+
+  // ── 실시간 중계 도메인 (S15P21A503-496) ──────────────────────────────
+  //
+  // 이름·상태 코드는 `docs/ai_api_contract.md` §3 이 프론트와 맞춰 확정한 값이다.
+  // 둘 다 도메인 코드라 `@app/shared` 에 올리지 않는다 (`api_convention` §9-1) —
+  // `fe/src/app/types.ts` 의 `CommonErrorCode` 는 공통 코드만 담는다.
+  /**
+   * 중계를 붙일 경기를 찾지 못함 (404).
+   *
+   * 두 경우가 여기로 온다 — **이벤트에 경기가 연결돼 있지 않거나**(관리자가 손으로 만든
+   * 이벤트다), **네이버 일정에서 그 날짜·팀 조합을 찾지 못했다.** 화면이 할 일이 하나라
+   * (중계 영역만 접는다) 나누지 않는다.
+   *
+   * 🔴 **공통 `NOT_FOUND` 와 반드시 갈라 둔다.** 이벤트 자체가 없으면 화면은 목록으로
+   * 돌려보내야 하고, 그 안의 한 영역만 없으면 상세 화면은 그대로 두어야 한다. 한 코드로
+   * 묶으면 중계가 없는 경기를 열 때마다 사용자가 목록으로 튕긴다.
+   */
+  RELAY_NOT_AVAILABLE: 'RELAY_NOT_AVAILABLE',
+  /**
+   * 네이버 호출 실패 (502). 타임아웃 · 5xx · 응답 형식 변경이 전부 여기로 온다.
+   *
+   * **재시도 가능하다** — 화면은 다음 폴링에서 저절로 회복된다. 비공식 API 라 무공지로
+   * 바뀔 수 있어(한 번 겪었다) 원인 구분은 서버 로그가 갖는다. `KboRelayError.message` 에
+   * 어느 호출인지 · 상태 코드 · 본문 앞부분이 담긴다.
+   *
+   * ⚠️ **네이버 응답 본문을 사용자에게 실어 보내지 않는다.** `api_convention` §4 가
+   * *"5xx 에 내부 정보를 담지 않는 것은 던지는 쪽 책임"* 이라고 한 자리다.
+   */
+  RELAY_UPSTREAM_FAILED: 'RELAY_UPSTREAM_FAILED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

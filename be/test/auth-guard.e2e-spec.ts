@@ -183,6 +183,16 @@ describe('인증 가드와 세션 조회 (e2e)', () => {
      * 프론트는 토큰이 있으면 **모든 요청에** 자동으로 싣는다. 공개 엔드포인트에서
      * 그 토큰을 검사해 버리면 만료된 토큰을 가진 사람이 목록조차 못 본다.
      */
+    // S15P21A503-496 이 같은 컨트롤러 경로(`/betting-events`)에 로그인 라우트를 더했다.
+    // 그때 기존 `@Public()` 을 메서드로 흩뿌렸다면 여기가 깨진다.
+    it('GET /betting-events (공개 목록은 그대로 공개다)', async () => {
+      const response = await request(app.getHttpServer()).get(
+        '/api/v1/betting-events',
+      );
+
+      expect(response.status).toBe(200);
+    });
+
     it('만료·위조된 토큰이 실려 와도 공개 엔드포인트는 열린다', async () => {
       const response = await request(app.getHttpServer())
         .get('/api/v1/health')
@@ -197,6 +207,10 @@ describe('인증 가드와 세션 조회 (e2e)', () => {
     it.each([
       ['GET', '/api/v1/auth/session'],
       ['POST', '/api/v1/auth/log-out'],
+      // 🔴 같은 `/betting-events` 경로인데 이것만 잠겨 있어야 한다 (S15P21A503-496).
+      // 공개 컨트롤러는 클래스 단위 `@Public()` 이라 거기에 라우트를 더하면 공개가 된다 —
+      // 별도 컨트롤러로 뺀 이유가 이것이고, 되돌아가면 여기서만 잡힌다.
+      ['GET', '/api/v1/betting-events/1/relay'],
     ])('%s %s 는 토큰 없이 401 이다', async (method, path) => {
       const response =
         method === 'GET'
