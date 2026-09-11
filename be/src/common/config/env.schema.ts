@@ -12,6 +12,59 @@ export const LOCAL_CHAIN_IDS: ReadonlySet<number> = new Set([
 ]);
 
 /**
+ * 레이트리밋 설정 (S15P21A503-483, 감사 §10-3).
+ *
+ * 482 가 해싱을 비동기로 바꿔 *"서버가 죽은 것처럼 보이는 것"* 을 막았고, 이 상한이
+ * *"CPU·외부 API 비용을 태우는 것"* 을 막는다. 둘이 한 쌍이다.
+ *
+ * 🔴 **값을 환경변수로 뺀 이유가 시연이다.** 같은 와이파이를 쓰면 여러 명이 한 공인 IP 로
+ * 묶인다 — 발표·심사 당일에 상한이 걸리는 것이 가장 나쁜 결과라, 그 자리에서 넉넉히 올릴
+ * 수 있어야 한다.
+ *
+ * ⚠️ **아래 `envSchema` 와 {@link readThrottleEnv} 가 이 한 정의를 공유한다.** 상한을
+ * 라우트별로 다르게 주려면 `@Throttle` 데코레이터가 값을 알아야 하는데, 데코레이터는
+ * **모듈 로드 시점**에 평가되어 `ConfigService` 보다 이르다. 그래서 같은 스키마로
+ * `process.env` 를 한 번 더 읽는다 — 값을 두 벌 적지 않기 위해 상수를 여기 하나로 둔다.
+ */
+const THROTTLE_ENV = {
+  /** 일반 경로 허용 횟수 (조회 등). 화면 하나가 여러 번 부른다 */
+  THROTTLE_DEFAULT_LIMIT: z.coerce.number().int().min(1).default(120),
+  /** 일반 경로 측정 구간 (ms) */
+  THROTTLE_DEFAULT_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+  /**
+   * 인증 경로(로그인·가입) 허용 횟수.
+   *
+   * scrypt 1회가 33ms 다(S15P21A503-482 실측). 10회면 0.33초어치이고, 사람이 오타를
+   * 내도 분당 10번을 넘기지는 않는다.
+   */
+  THROTTLE_AUTH_LIMIT: z.coerce.number().int().min(1).default(10),
+  /** 인증 경로 측정 구간 (ms) */
+  THROTTLE_AUTH_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+  /**
+   * AI 질의 허용 횟수.
+   *
+   * 🔴 **다른 것과 비용 축이 다르다** — CPU 가 아니라 **외부 API 요금**이다. 느려지는
+   * 것이 아니라 청구서가 커지므로 더 좁게 잡는다.
+   */
+  THROTTLE_AI_LIMIT: z.coerce.number().int().min(1).default(5),
+  /** AI 질의 측정 구간 (ms) */
+  THROTTLE_AI_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+} as const;
+
+/**
+ * `@Throttle` 데코레이터가 쓰는 레이트리밋 값을 읽는다.
+ *
+ * 🔴 **`ConfigService` 를 쓸 수 없어서 있는 함수다.** 데코레이터는 클래스 정의 시점(=모듈
+ * import)에 평가되는데 그때는 Nest 의 DI 가 아직 없다. 대신 {@link THROTTLE_ENV} 를
+ * 그대로 써서 **기본값과 검증 규칙이 `envSchema` 와 갈라지지 않게** 한다.
+ *
+ * @returns 검증·형변환이 끝난 레이트리밋 값
+ */
+export function readThrottleEnv() {
+  return z.object(THROTTLE_ENV).parse(process.env);
+}
+
+/**
  * @file 환경변수 스키마 및 런타임 검증 (Environment Variables Schema)
  * @description Zod 기반으로 서버 기동 시 필요한 환경변수 유효성을 검증하고 타입 안전한 Env 타입을 제공한다.
  */
@@ -86,6 +139,8 @@ export const envSchema = z
      * 올리기 전에 `rpc-connection.ts` 의 `DEFAULT_WRITE_RPC_OPTIONS` 주석을 읽어라.
      */
     CHAIN_RPC_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(1),
+
+    ...THROTTLE_ENV,
 
     /** 인덱서 블록 폴링 주기 (ms) */
     INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),

@@ -83,9 +83,20 @@ describe('동시 로그인 중 서버 응답성 (e2e)', () => {
     await app.close();
   });
 
-  const logIn = () =>
+  /**
+   * ⚠️ **요청마다 IP 를 다르게 준다** (S15P21A503-483 이 들어온 뒤 필요해졌다).
+   *
+   * 483 이 로그인에 IP당 상한을 걸었다. 한 IP 로 20건을 던지면 상한을 넘긴 요청이 429 로
+   * 끊겨 **해싱까지 도달하지 못하고**, 그러면 이 파일이 재려던 *"동시 해싱 중 응답성"* 을
+   * 아예 측정하지 못한다.
+   *
+   * 실제로도 동시 로그인 20건은 **서로 다른 사용자**다. IP 를 나누는 것이 시나리오에
+   * 더 가깝다.
+   */
+  const logIn = (seq: number) =>
     request(app.getHttpServer())
       .post('/api/v1/auth/log-in')
+      .set('X-Forwarded-For', `198.51.100.${seq}`)
       .send({ loginId: LOGIN_ID, password: PASSWORD });
 
   /**
@@ -95,7 +106,9 @@ describe('동시 로그인 중 서버 응답성 (e2e)', () => {
    * 루프가 멈춰 있어 요청을 받아 줄 수조차 없기 때문이다.
    */
   it('🔴 로그인 20건이 도는 동안에도 health 가 즉시 응답한다 (S15P21A503-482)', async () => {
-    const logins = Array.from({ length: CONCURRENT_LOGINS }, () => logIn());
+    const logins = Array.from({ length: CONCURRENT_LOGINS }, (_, i) =>
+      logIn(i + 1),
+    );
 
     // 로그인들이 실제로 서버에 도달할 틈을 준다. 안 주면 health 가 먼저 끝나 버려
     // 아무것도 증명하지 못한다.
@@ -118,9 +131,11 @@ describe('동시 로그인 중 서버 응답성 (e2e)', () => {
    * 필요조차 없다** — 이 경로도 루프를 막지 않아야 한다.
    */
   it('🔴 없는 계정 로그인 20건 중에도 health 가 즉시 응답한다', async () => {
-    const failures = Array.from({ length: CONCURRENT_LOGINS }, () =>
+    const failures = Array.from({ length: CONCURRENT_LOGINS }, (_, i) =>
       request(app.getHttpServer())
         .post('/api/v1/auth/log-in')
+        // 위와 같은 이유로 IP 를 나눈다. 대역을 달리해 앞 테스트와도 겹치지 않게 한다.
+        .set('X-Forwarded-For', `198.51.100.${100 + i}`)
         .send({ loginId: 'e2e-nobody-here', password: PASSWORD }),
     );
 

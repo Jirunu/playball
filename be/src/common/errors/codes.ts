@@ -20,7 +20,15 @@ export const ERROR_CODES = {
   CONFLICT: 'CONFLICT',
   /** 비즈니스 도메인 규칙 위반 (잔액 부족, 허용 범위 초과 등) */
   UNPROCESSABLE_ENTITY: 'UNPROCESSABLE_ENTITY',
-  /** 허용 요청 빈도 초과 */
+  /**
+   * 허용된 요청 횟수를 넘김 (429). S15P21A503-483.
+   *
+   * 🔴 **다시 보내면 되는 오류다** — 다른 4xx 와 성격이 다르다. 요청 자체는 올바르고
+   * **잠시 뒤에는 성공한다.** 화면은 사용자를 탓하지 말고 대기를 안내해야 한다.
+   *
+   * 482 와 한 쌍이다. 그쪽이 해싱을 비동기로 바꿔 *"서버가 죽은 것처럼 보이는 것"* 을
+   * 막았고, 이 상한이 *"CPU·외부 API 비용을 태우는 것"* 을 막는다.
+   */
   TOO_MANY_REQUESTS: 'TOO_MANY_REQUESTS',
   /** 서버 내부 예기치 않은 오류 */
   INTERNAL_ERROR: 'INTERNAL_ERROR',

@@ -5,11 +5,13 @@
 
 import { Module } from '@nestjs/common';
 import { IndexerModule } from './indexer/indexer.module';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
-import { envSchema } from './common/config/env.schema';
+import { envSchema, type Env } from './common/config/env.schema';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { AppThrottlerGuard } from './common/guards/app-throttler.guard';
 import { HealthController } from './common/health/health.controller';
 import { ObservabilityModule } from './common/observability/observability.module';
 import { PrismaModule } from './common/prisma/prisma.module';
@@ -46,6 +48,22 @@ import { ScheduleModule } from '@nestjs/schedule';
     // cron 스케줄 등록기 (S15P21A503-504). 벽시계 시각이 요구사항인 잡이 생겨 도입했다 —
     // 기존 스케줄러 넷은 주기 폴링이라 그대로 둔다.
     ScheduleModule.forRoot(),
+    // 공개 경로 레이트리밋 (S15P21A503-483).
+    //
+    // 🔴 **묶음을 하나만 둔다.** 이름 붙인 묶음을 여럿 등록하면 `@nestjs/throttler` 는
+    // 그것들을 **모든 라우트에 전부** 적용한다 — `auth`(10회/분)를 별도 묶음으로 두었더니
+    // 조회를 포함한 전 경로가 10회/분이 되어 e2e 175건이 429 로 깨졌다. 경로별로 다른
+    // 상한은 **묶음을 나누는 것이 아니라 라우트에서 이 묶음을 덮어쓰는 것**으로 표현한다
+    // (`auth.controller.ts` · `betting-event-ai.controller.ts` 의 `@Throttle`).
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<Env, true>) => [
+        {
+          ttl: config.get('THROTTLE_DEFAULT_TTL_MS', { infer: true }),
+          limit: config.get('THROTTLE_DEFAULT_LIMIT', { infer: true }),
+        },
+      ],
+    }),
     ConfigModule.forRoot({
       isGlobal: true,
       // 🔴 테스트에서는 `.env` 파일을 읽지 않는다 (S15P21A503-424).
@@ -69,6 +87,11 @@ import { ScheduleModule } from '@nestjs/schedule';
   providers: [
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
+    // 🔴 **순서가 의미를 갖는다** (S15P21A503-483). 레이트리밋이 인증보다 **앞**이다.
+    //
+    // 뒤에 두면 상한을 넘긴 요청도 토큰 검증을 먼저 거치고, 로그인 경로에서는 그 뒤의
+    // scrypt(33ms)까지 돈다 — **막으려던 비용을 그대로 쓰고 나서 막는 셈**이다.
+    { provide: APP_GUARD, useClass: AppThrottlerGuard },
     // 기본 비공개(Secure by Default) 정책:
     // 모든 엔드포인트에 인증이 기본 적용되며, 미인증 접근 허용 시 @Public() 데코레이터를 명시합니다.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
