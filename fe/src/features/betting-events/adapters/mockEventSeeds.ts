@@ -10,8 +10,8 @@
  */
 export type MockPastEvent = { id: string; home: string; away: string }
 
-/** 52 부터 42 까지. 앞이 홈, 뒤가 원정이다. */
-export const MOCK_PAST_EVENTS: MockPastEvent[] = [
+/** 52 부터 42 까지. 앞이 홈, 뒤가 원정이다. 번호마다 재현하는 분기가 따로 있다. */
+const MOCK_BRANCH_EVENTS: MockPastEvent[] = [
   { id: '52', home: '한화 이글스', away: '두산 베어스' },
   { id: '51', home: 'LG 트윈스', away: '삼성 라이온즈' },
   { id: '50', home: 'KT 위즈', away: '롯데 자이언츠' },
@@ -23,6 +23,41 @@ export const MOCK_PAST_EVENTS: MockPastEvent[] = [
   { id: '44', home: 'NC 다이노스', away: '한화 이글스' },
   { id: '43', home: '키움 히어로즈', away: 'KIA 타이거즈' },
   { id: '42', home: 'LG 트윈스', away: 'NC 다이노스' },
+]
+
+const KBO_TEAMS = [
+  'LG 트윈스',
+  '한화 이글스',
+  '삼성 라이온즈',
+  'KIA 타이거즈',
+  '두산 베어스',
+  'SSG 랜더스',
+  '롯데 자이언츠',
+  'KT 위즈',
+  'NC 다이노스',
+  '키움 히어로즈',
+]
+
+/**
+ * 41 부터 18 까지 — **분기가 아니라 분량이다** (S15P21A503-511).
+ *
+ * 위 11경기는 번호 하나가 확인할 경우 하나지만, 이 24경기는 적중률 카드를 눈으로 보려고
+ * 채운 것이다. 지난 기록이 16건뿐이면 공이 한 줄을 넘지 못하고 퍼센트도 90% 에 붙어 있어,
+ * 여러 줄로 접히는 모습과 중간대 퍼센트를 한 번도 못 본다.
+ *
+ * 대진은 `(i, 3i+1)` 로 고른다 — 두 값은 10 으로 나눈 나머지가 절대 같아지지 않아
+ * 자기 팀끼리 붙는 경기가 나오지 않는다.
+ */
+const MOCK_FILLER_EVENTS: MockPastEvent[] = Array.from({ length: 24 }, (_, index) => ({
+  id: String(41 - index),
+  home: KBO_TEAMS[index % KBO_TEAMS.length] ?? 'LG 트윈스',
+  away: KBO_TEAMS[(index * 3 + 1) % KBO_TEAMS.length] ?? 'NC 다이노스',
+}))
+
+/** 52 부터 18 까지. 앞이 홈, 뒤가 원정이다. */
+export const MOCK_PAST_EVENTS: MockPastEvent[] = [
+  ...MOCK_BRANCH_EVENTS,
+  ...MOCK_FILLER_EVENTS,
 ]
 
 /** 취소된 경기. 참가 내역이 이 경기를 취소 환불로 말한다. */

@@ -166,9 +166,17 @@ const MOCK_EVENTS: BettingEvent[] = [
  */
 function pastEvents(): BettingEvent[] {
   // 씨앗은 mockEventSeeds 하나뿐이다 — 참가 내역·수령 목업이 같은 표를 본다.
-  return MOCK_PAST_EVENTS.map(({ id, home, away }, index) => {
-    const day = 20 - index
+  /*
+    2026-08-20 에서 하루씩 거슬러 올라간다.
 
+    전에는 `20 - index` 로 날짜 칸만 깎았다. 씨앗이 11건일 때는 됐지만 20건을 넘기면
+    **0 과 음수 날짜**가 나와 `2026-08--3` 같은 문자열이 된다. 달을 넘기도록 날짜로 센다.
+    날짜 칸만 쓰므로 UTC 로 계산해도 표시가 흔들리지 않는다.
+  */
+  const dayOf = (daysAgo: number) =>
+    new Date(Date.UTC(2026, 7, 20) - daysAgo * 86_400_000).toISOString().slice(0, 10)
+
+  return MOCK_PAST_EVENTS.map(({ id, home, away }, index) => {
     return {
       id,
       title: `${home} vs ${away}`,
@@ -180,12 +188,12 @@ function pastEvents(): BettingEvent[] {
         { optionIndex: 1, label: `${away} 승` },
       ],
       status: id === MOCK_CANCELLED_EVENT_ID ? 'CANCELLED' : 'SETTLED',
-      displayClosesAt: `2026-08-${String(day).padStart(2, '0')}T17:59:00+09:00`,
-      closesAt: `2026-08-${String(day).padStart(2, '0')}T18:00:00+09:00`,
-      startsAt: `2026-08-${String(day).padStart(2, '0')}T18:30:00+09:00`,
+      displayClosesAt: `${dayOf(index)}T17:59:00+09:00`,
+      closesAt: `${dayOf(index)}T18:00:00+09:00`,
+      startsAt: `${dayOf(index)}T18:30:00+09:00`,
       minBet: '100',
       maxBet: '10000',
-      createdAt: `2026-08-${String(day - 5).padStart(2, '0')}T10:00:00+09:00`,
+      createdAt: `${dayOf(index + 5)}T10:00:00+09:00`,
     }
   })
 }

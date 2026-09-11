@@ -134,7 +134,8 @@ function describeEvent(eventId: string): { eventTitle: string; optionLabel: stri
  */
 function seedAmount(eventId: string): string {
   const asNumber = Number(eventId)
-  if (Number.isInteger(asNumber) && asNumber >= 42 && asNumber <= 51) {
+  // 51 부터 18 까지가 그 자리다 (S15P21A503-511 에서 42 아래로 늘렸다).
+  if (Number.isInteger(asNumber) && asNumber >= 18 && asNumber <= 51) {
     return String(1000 + (51 - asNumber) * 100)
   }
   return '1000'
