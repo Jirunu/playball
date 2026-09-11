@@ -1,3 +1,6 @@
+import re
+from datetime import date
+
 import httpx
 from fastapi import APIRouter, HTTPException
 
@@ -87,11 +90,50 @@ def _team_rank_info(teams: dict[str, dict], team_name: str) -> TeamRankInfo:
 
 
 def _team_news(team_name: str) -> list[NewsSnippet]:
-    items = search_news(f"{team_name} KBO", display=3)
+    """뉴스 검색은 팀 이름이 본문 어디에든 있으면 걸려서, 국가대표 발표처럼 여러 팀
+    선수가 나열되는 기사가 섞여 들어온다(실측 확인 - description이 잘려서 team_name이
+    다른 선수 이름 옆에만 살짝 걸리는 경우, LLM이 그 스니펫 전체를 이 팀 것으로 착각).
+    제목에 team_name이 없는 기사는 "이 팀이 주인공"이 아닐 가능성이 높으므로 애초에
+    LLM에 넘기지 않는다 - 프롬프트만으로는 안정적으로 걸러지지 않아 코드로 필터링한다
+    (S15P21A503-474).
+
+    본문 발췌 위치(앞/뒤)를 신뢰 신호로 써보는 시도도 해봤으나, 네이버 검색이 검색어에
+    따라 발췌 위치를 다르게 주는 방식이 일관되지 않아(실측 확인: 검색어를 정식명으로
+    바꾸자 다른 팀 기사가 새로 앞쪽에 걸림) 오히려 더 불안정해져 되돌렸다 - 제목 기준
+    필터만 유지한다. 이 필터는 "제목에 팀 이름이 없는 진짜 자기 팀 부상 기사"(예:
+    선수 이름만 제목에 나오는 기사)는 놓칠 수 있다는 한계가 있다(안전한 방향의 누락 -
+    거짓 정보보다 "정보 없음"이 낫다는 원칙과 일치, 계획서 참고).
+
+    또한 description을 완전한 문장 끝까지만 남기고 뒤를 자른다 - 네이버 검색 스니펫이
+    "...선발 투수는 두산..."처럼 이름이 나오기 직전에 잘려서 오는 경우, 그대로 LLM에
+    주면 "부상 복귀 선수"처럼 이름 없이 애매하게 언급하는 어색한 문장이 나온다(실측
+    확인). 아예 그 잘린 문장 자체를 잘라내서 LLM한테 언급할 재료를 안 준다.
+
+    title도 같은 이유로 "..."로 끝나면(잘렸으면) LLM에는 안 준다 - description만
+    고치고 title은 그대로 두니 title에 남은 "'부상 복귀' 두산 벤..." 같은 문구를
+    보고 여전히 애매하게 언급하는 것이 실측으로 재현됐다. title은 relevance 필터
+    (team_name 포함 여부)에만 쓰고, LLM에 넘기는 스니펫에는 잘린 title 대신 빈
+    문자열을 준다 - description이 이미 같은 정보를 완전한 문장으로 담고 있다."""
+    items = [item for item in search_news(f"{team_name} KBO", display=10) if team_name in item.title]
     return [
-        NewsSnippet(title=i.title, description=i.description, link=i.link, pub_date=i.pub_date)
-        for i in items
+        NewsSnippet(
+            title="" if i.title.endswith("...") else i.title,
+            description=_trim_to_complete_sentences(i.description),
+            link=i.link,
+            pub_date=i.pub_date,
+        )
+        for i in items[:3]
     ]
+
+
+_SENTENCE_END_RE = re.compile(r".*[다요함음]\.")
+
+
+def _trim_to_complete_sentences(text: str) -> str:
+    """마지막으로 완결된 문장(...다./요./함./음.)까지만 남기고 그 뒤는 버린다.
+    완결된 문장이 하나도 없으면 원문 그대로 반환한다."""
+    match = _SENTENCE_END_RE.match(text)
+    return match.group(0) if match else text
 
 
 def _recent_form(team_name: str) -> str:
@@ -154,9 +196,64 @@ def _rank_line(team_row: TeamRankInfo) -> str:
     return f"{team_row.rank}위 · {team_row.w}승 {team_row.l}패 {team_row.d}무 · 승률 {team_row.wpct} · 게임차 {team_row.gb}"
 
 
+_NAVER_SPORTS_BASE = "https://api-gw.sports.naver.com"
+_NAVER_UA = "kbo-web-prototype/0.1 (+personal project; prototype)"
+
+
+def _fetch_starters(team_a: str, team_b: str) -> tuple[str | None, str | None]:
+    """오늘 team_a·team_b가 맞붙는 경기의 선발투수를 Naver 스포츠 비공식 API에서
+    가져온다. kbo-cli/kbo-web-prototype과 동일한 소스·방식(개인 학습·관전용 비공식
+    게이트웨이, kbo-cli README 면책조항 참고) - 실패하거나 아직 발표 전이면
+    (None, None)으로 조용히 폴백한다(선발투수는 부가 정보라 필수 데이터가 아님).
+
+    home/away를 반드시 구분해서 매칭해야 한다 - 두 팀 다 무작위로 아무 선발투수나
+    받으면 안 되고, team_a가 홈이면 homeStarterName을, 원정이면 awayStarterName을
+    받아야 한다(실제로 헷갈리기 쉬운 지점이라 명시)."""
+    today_str = date.today().isoformat()
+    try:
+        headers = {"User-Agent": _NAVER_UA}
+        schedule_res = httpx.get(
+            f"{_NAVER_SPORTS_BASE}/schedule/games",
+            params={"upperCategoryId": "kbaseball", "fromDate": today_str, "toDate": today_str},
+            headers=headers,
+            timeout=5.0,
+        )
+        schedule_res.raise_for_status()
+        games = schedule_res.json().get("result", {}).get("games", [])
+
+        game = next(
+            (
+                g
+                for g in games
+                if g.get("categoryId") == "kbo"
+                and {g.get("homeTeamName"), g.get("awayTeamName")} == {team_a, team_b}
+            ),
+            None,
+        )
+        if game is None:
+            return None, None
+
+        detail_res = httpx.get(
+            f"{_NAVER_SPORTS_BASE}/schedule/games/{game['gameId']}",
+            headers=headers,
+            timeout=5.0,
+        )
+        detail_res.raise_for_status()
+        detail = detail_res.json().get("result", {}).get("game", {})
+
+        home_starter = detail.get("homeStarterName")
+        away_starter = detail.get("awayStarterName")
+        is_a_home = detail.get("homeTeamName") == team_a
+        starter_a = home_starter if is_a_home else away_starter
+        starter_b = away_starter if is_a_home else home_starter
+        return starter_a, starter_b
+    except httpx.HTTPError:
+        return None, None
+
+
 @router.get("/api/pregame", response_model=PregameBriefResponse)
 def get_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
-    """사전 정보 - 팀 순위·최근 5경기·팀간 상대전적·뉴스 요약·부상자 정보·특이사항(양 팀 각각)."""
+    """사전 정보 - 팀 순위·최근 5경기·팀간 상대전적·뉴스 요약(양 팀 각각)."""
     team_a = _normalize_team_name(team_a)
     team_b = _normalize_team_name(team_b)
 
@@ -170,12 +267,13 @@ def get_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
     recent_form_b = _recent_form(team_b)
     head_to_head_a = _head_to_head_line(h2h, team_a, team_b)
     head_to_head_b = _head_to_head_line(h2h, team_b, team_a)
+    starter_a, starter_b = _fetch_starters(team_a, team_b)
 
-    news_summary_a, key_absence_a, notable_facts_a = extract_team_info(
-        team_a, recent_form_a, _rank_line(team_a_rank), _team_news(team_a)
+    news_summary_a = extract_team_info(
+        team_a, recent_form_a, _rank_line(team_a_rank), _team_news(team_a), starter_a
     )
-    news_summary_b, key_absence_b, notable_facts_b = extract_team_info(
-        team_b, recent_form_b, _rank_line(team_b_rank), _team_news(team_b)
+    news_summary_b = extract_team_info(
+        team_b, recent_form_b, _rank_line(team_b_rank), _team_news(team_b), starter_b
     )
 
     return PregameBriefResponse(
@@ -183,12 +281,8 @@ def get_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
         team_b=team_b_rank,
         news_summary_a=news_summary_a,
         news_summary_b=news_summary_b,
-        key_absence_a=key_absence_a,
-        key_absence_b=key_absence_b,
         recent_form_a=recent_form_a,
         recent_form_b=recent_form_b,
         head_to_head_a=head_to_head_a,
         head_to_head_b=head_to_head_b,
-        notable_facts_a=notable_facts_a,
-        notable_facts_b=notable_facts_b,
     )

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -126,10 +128,11 @@ def test_pregame_endpoint_assembles_response_from_dependencies(monkeypatch: pyte
     monkeypatch.setattr(pregame_module, "_fetch_teamrank_data", lambda: fake_teamrank_data)
     monkeypatch.setattr(pregame_module, "_recent_form", lambda team: f"{team} 최근 폼")
     monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
+    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b: (None, None))
     monkeypatch.setattr(
         pregame_module,
         "extract_team_info",
-        lambda team_name, recent_form, rank_line, news: (f"{team_name} 요약", None, []),
+        lambda team_name, recent_form, rank_line, news, starter=None: f"{team_name} 요약",
     )
 
     response = client.get("/api/pregame", params={"team_a": "LG", "team_b": "한화"})
@@ -144,8 +147,8 @@ def test_pregame_endpoint_assembles_response_from_dependencies(monkeypatch: pyte
     assert body["head_to_head_b"] == "4승 0무 8패"
     assert body["news_summary_a"] == "LG 요약"
     assert body["news_summary_b"] == "한화 요약"
-    assert body["key_absence_a"] is None
-    assert body["notable_facts_a"] == []
+    assert "key_absence_a" not in body
+    assert "notable_facts_a" not in body
 
 
 def test_pregame_endpoint_accepts_full_name_and_kbo_code(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,10 +168,11 @@ def test_pregame_endpoint_accepts_full_name_and_kbo_code(monkeypatch: pytest.Mon
     monkeypatch.setattr(pregame_module, "_fetch_teamrank_data", lambda: fake_teamrank_data)
     monkeypatch.setattr(pregame_module, "_recent_form", lambda team: f"{team} 최근 폼")
     monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
+    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b: (None, None))
     monkeypatch.setattr(
         pregame_module,
         "extract_team_info",
-        lambda team_name, recent_form, rank_line, news: (f"{team_name} 요약", None, []),
+        lambda team_name, recent_form, rank_line, news, starter=None: f"{team_name} 요약",
     )
 
     response = client.get("/api/pregame", params={"team_a": "두산 베어스", "team_b": "LG"})
@@ -196,10 +200,11 @@ def test_pregame_endpoint_accepts_betting_option_label(monkeypatch: pytest.Monke
     monkeypatch.setattr(pregame_module, "_fetch_teamrank_data", lambda: fake_teamrank_data)
     monkeypatch.setattr(pregame_module, "_recent_form", lambda team: f"{team} 최근 폼")
     monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
+    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b: (None, None))
     monkeypatch.setattr(
         pregame_module,
         "extract_team_info",
-        lambda team_name, recent_form, rank_line, news: (f"{team_name} 요약", None, []),
+        lambda team_name, recent_form, rank_line, news, starter=None: f"{team_name} 요약",
     )
 
     response = client.get(
@@ -210,3 +215,101 @@ def test_pregame_endpoint_accepts_betting_option_label(monkeypatch: pytest.Monke
     body = response.json()
     assert body["team_a"]["team"] == "두산"
     assert body["team_b"]["team"] == "LG"
+
+
+def test_fetch_starters_maps_home_and_away_correctly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """실제 경기(두산=홈=벤자민, 키움=원정=박준현)를 재현 - team_a/team_b 순서와
+    무관하게 각 팀이 자기 자신의 선발투수를 받아야 한다(홈/원정 뒤바뀜 방지)."""
+
+    class _FakeResponse:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._data
+
+    def fake_get(url: str, **_kwargs: object) -> "_FakeResponse":
+        if url.endswith("/schedule/games"):
+            return _FakeResponse(
+                {
+                    "result": {
+                        "games": [
+                            {
+                                "gameId": "G1",
+                                "categoryId": "kbo",
+                                "homeTeamName": "두산",
+                                "awayTeamName": "키움",
+                            }
+                        ]
+                    }
+                }
+            )
+        return _FakeResponse(
+            {
+                "result": {
+                    "game": {
+                        "homeTeamName": "두산",
+                        "homeStarterName": "벤자민",
+                        "awayStarterName": "박준현",
+                    }
+                }
+            }
+        )
+
+    monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
+
+    assert pregame_module._fetch_starters("두산", "키움") == ("벤자민", "박준현")
+    # team_a/team_b 순서를 뒤집어도 각자 자기 선발투수를 받아야 한다.
+    assert pregame_module._fetch_starters("키움", "두산") == ("박준현", "벤자민")
+
+
+def test_fetch_starters_returns_none_when_game_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        pregame_module.httpx,
+        "get",
+        lambda *_a, **_k: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: {"result": {"games": []}}
+        ),
+    )
+
+    assert pregame_module._fetch_starters("두산", "키움") == (None, None)
+
+
+def test_fetch_starters_returns_none_on_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_get(*_args: object, **_kwargs: object) -> None:
+        raise httpx.ConnectError("boom")
+
+    monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
+
+    assert pregame_module._fetch_starters("두산", "키움") == (None, None)
+
+
+def test_team_news_filters_out_snippets_without_team_name_in_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S15P21A503-474: 국가대표 발표처럼 여러 팀 선수가 나열되는 기사가 검색에
+    섞여 들어와도, 제목에 팀 이름이 없으면 LLM에 넘기지 않아야 한다(실측 재현된
+    오탐 - "두산" 이름이 본문 끝에만 걸린 기사가 두산의 부상자 정보로 잘못 추출됨)."""
+    fake_items = [
+        SimpleNamespace(
+            title="[AI프리뷰] 10일 잠실 두산-키움전",
+            description="두산 베어스 vs 키움 히어로즈...",
+            link="http://example.com/1",
+            pub_date="2026-09-10",
+        ),
+        SimpleNamespace(
+            title="류지현호 비상, 김도영 코뼈 수술-문보경 허리 통증",
+            description="...나머지 엔트리 가운데 김주원(NC 다이노스)과 이재현(삼성 라이온즈) 박준순(두산",
+            link="http://example.com/2",
+            pub_date="2026-09-10",
+        ),
+    ]
+    monkeypatch.setattr(pregame_module, "search_news", lambda query, display: fake_items)
+
+    news = pregame_module._team_news("두산")
+
+    assert len(news) == 1
+    assert news[0].title == "[AI프리뷰] 10일 잠실 두산-키움전"
