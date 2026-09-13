@@ -58,7 +58,12 @@ dev/prod 파일은 적어도 다음 원칙을 지킨다.
 - 서로 다른 `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`를 사용한다.
 - `DATABASE_URL`의 호스트와 포트는 `postgres:5432`로 설정한다.
 - 배포 환경에는 `SHADOW_DATABASE_URL`을 설정하지 않는다.
-- 브라우저에 공개할 수 있는 FE 값만 `VITE_` 접두사를 사용한다.
+- **`VITE_` 값은 이 파일에 넣지 않는다.** 넣어도 아무 효과가 없다 — FE 는 정적 번들을
+  nginx가 서빙할 뿐이라 컨테이너 환경변수를 읽지 않고, `VITE_` 값은 Vite가 빌드 시점에
+  번들로 인라인한다. 값이 들어갈 수 있는 시점은 `docker build`뿐이므로 커밋된
+  [`infra/compose/fe.build.args`](./compose/fe.build.args)에 둔다. `run-local-cd.sh`가
+  그 파일을 읽어 `--build-arg`로 넘긴다. 브라우저 번들에 그대로 박히므로 비밀값을 넣지
+  않는다.
 - `APP_ENV_FILE`, `FE_IMAGE`, `BE_IMAGE`는 배포 스크립트가 주입하므로 파일에 넣지 않는다.
 
 FE/BE 서비스는 loopback에만 노출하고 Host Nginx가 외부 요청을 전달한다.
