@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
+import { expectInvariantsForAllUsers } from './fixtures/invariants';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
 import { ReplayService } from '../src/indexer/replay/replay.service';
@@ -153,6 +154,20 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     eventRowId = ev.id;
 
     chain.advanceBlocks(1);
+  });
+
+  /**
+   * 🔴 **회계 불변식 그물** (S15P21A503-461). 정리보다 **위**에 둔다.
+   *
+   * 이 파일이 특히 중요하다 — 사용자가 **셋**인데 잔액 단정은 거의 없다. 셋 중 하나만
+   * 망가지는 변경이 들어와도 기존 단정은 조용하다 (`fixtures/invariants.ts` 실측).
+   */
+  afterEach(async () => {
+    await expectInvariantsForAllUsers(prisma, [
+      LOGIN_ID_1,
+      LOGIN_ID_2,
+      LOGIN_ID_3,
+    ]);
   });
 
   afterEach(async () => {

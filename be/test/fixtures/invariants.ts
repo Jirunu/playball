@@ -90,3 +90,64 @@ export async function expectInvariants(
     expect(availableForWithdraw(user)).toBe(0n);
   }
 }
+
+/**
+ * 스펙이 소유한 **모든 사용자**에 대해 I1\~I9 를 검사한다 (S15P21A503-461).
+ *
+ * ## 왜 한 명이 아닌가 — 구경꾼이 뚫린다
+ *
+ * 스펙마다 관심 있는 사용자가 정해져 있고, 단정도 그 한 명만 본다. 그런데 시나리오는
+ * 사용자를 한 명만 만들지 않는다 — `settle` 은 셋, `relayer` 는 중간에 `user2` 를,
+ * `bet-confirm-reject` 는 안쪽 describe 에서 `otherUserId` 를 만든다.
+ *
+ * 🔴 **이 구멍은 실측했다.** `consumeReservation` 의 `$executeRaw` 에서 조인 조건
+ * `u."id" = b."userId"` 하나를 지우면 **대상 아닌 사용자 전원의 잔액이 깎인다.** 그런데
+ * 대상 사용자의 값은 여전히 맞으므로 기존 단정은 전부 통과한다 — 연결 대상 5개 스펙
+ * **129건이 한 건도 실패하지 않았다.** 같은 변이가 이 함수를 붙인 뒤에는 128건을 잡는다.
+ *
+ * `expectInvariants(prisma, userId)` 를 afterEach 에 박았어도 마찬가지였을 것이다.
+ * 그래서 **이 함수는 id 가 아니라 `loginId` 목록을 받는다** — 스펙이 시나리오 도중에
+ * 만드는 사용자까지, id 를 추적하지 않고도 전부 들어온다.
+ *
+ * ## 🔴 왜 "DB 의 전 사용자" 가 아닌가 — 한 번 해보고 되돌렸다
+ *
+ * 처음에는 `findMany()` 로 **DB 에 있는 사용자 전부**를 훑었다. 그 설계는 실제로 깨졌다.
+ *
+ * 변이 실험이 `hardReserved = -300` 인 사용자를 남긴 채 끝났는데, 그 행을 지우는 훅이
+ * 검사 실패로 건너뛰어졌다. 그 뒤로는 **코드를 원상 복구해도** 무관한 스펙들이 그 찌꺼기
+ * 하나 때문에 계속 빨갰다. 크래시로 끝난 남의 실행 하나가 다음 사람의 스위트를 세운다.
+ *
+ * 소유한 계정만 보면 그런 일이 없다 — 그리고 스펙이 만드는 사용자는 전부 `loginId` 가
+ * 알려져 있어 잃는 것도 없다.
+ *
+ * ## ⚠️ 정리 훅보다 **먼저**, 그리고 **별도 훅**으로 등록한다
+ *
+ * - **먼저**: 대부분의 스펙이 `afterEach` 에서 행을 지운다. 이 검사가 그 뒤에 돌면
+ *   사용자가 0 명이라 **아무것도 검사하지 않는다.** jest-circus 는 `afterEach` 를 안쪽
+ *   describe → 바깥쪽 순, 같은 블록 안에서는 **정의 순서**대로 돌린다
+ *   (`getEachHooksForTest` 가 `push` 로 모은다 — `beforeEach` 만 `unshift` 로 뒤집는다).
+ *   즉 **파일 안의 위치가 곧 실행 순서**다. 아래 `users.length` 단정이 그 실수를 소리 나게
+ *   만든다.
+ * - **별도 훅**: 정리 코드와 같은 훅 안에 넣으면, 검사가 던지는 순간 그 뒤의 삭제문이
+ *   실행되지 않아 **망가진 행이 그대로 남는다.** 훅이 따로면 하나가 실패해도 다음 훅은
+ *   돈다 (`_callCircusHook` 이 훅별로 오류를 담아 두고 루프를 계속한다).
+ *
+ * @param loginIds 이 스펙이 만드는 계정 전부. 하나라도 빠지면 그 사용자는 검사되지 않는다
+ */
+export async function expectInvariantsForAllUsers(
+  prisma: PrismaService,
+  loginIds: readonly string[],
+): Promise<void> {
+  const users = await prisma.user.findMany({
+    where: { loginId: { in: [...loginIds] } },
+    select: { id: true },
+  });
+
+  // 🔴 0 명이면 통과가 아니라 실패다. 검사할 것이 없었다는 뜻이고, 그 원인은 거의 항상
+  // "정리 훅이 먼저 돌았다" 이다 — 조용히 통과하면 그물이 걷힌 줄도 모른다.
+  expect(users.length).toBeGreaterThan(0);
+
+  for (const { id } of users) {
+    await expectInvariants(prisma, id);
+  }
+}

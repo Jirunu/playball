@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
+import { expectInvariantsForAllUsers } from './fixtures/invariants';
 import {
   BALANCE_SELECT,
   availableForBet,
@@ -120,6 +121,16 @@ describe('민팅 확정 (통합)', () => {
     userId = user.id;
 
     chain.advanceBlocks(1);
+  });
+
+  /**
+   * 🔴 **회계 불변식 그물** (S15P21A503-461). 정리보다 **위**에 둔다 — 아래 두면 행이
+   * 지워진 뒤에 돌아 아무것도 검사하지 않는다 (`fixtures/invariants.ts` 참고).
+   *
+   * 이 파일이 보는 Soft→Hard 전환은 I9 가 가장 잘 깨지는 자리다.
+   */
+  afterEach(async () => {
+    await expectInvariantsForAllUsers(prisma, [LOGIN_ID]);
   });
 
   afterEach(async () => {

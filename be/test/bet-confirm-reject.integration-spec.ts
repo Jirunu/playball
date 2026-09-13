@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
+import { expectInvariantsForAllUsers } from './fixtures/invariants';
 import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import { MockFinalityAdapter } from '../src/clients/chain/adapters/mock-finality.adapter';
@@ -141,6 +142,17 @@ describe('베팅 확정·거절 (통합)', () => {
     chain.advanceBlocks(1);
   });
 
+  /**
+   * 🔴 **회계 불변식 그물** (S15P21A503-461). 정리보다 **위**에 둔다.
+   *
+   * ⚠️ 안쪽 describe(`한 배치가 로그에 따라 둘로 갈린다`)에도 **따로** 넣었다. jest 는
+   * `afterEach` 를 안쪽 → 바깥쪽 순으로 돌리는데, 그 안쪽 훅이 베팅 행을 지우므로
+   * 여기까지 오면 사용자 집계만 남아 I4·I5 가 어긋난 것처럼 보인다.
+   */
+  afterEach(async () => {
+    await expectInvariantsForAllUsers(prisma, [LOGIN_ID]);
+  });
+
   afterEach(async () => {
     await cleanUp();
     await prisma.$disconnect();
@@ -159,6 +171,10 @@ describe('베팅 확정·거절 (통합)', () => {
     });
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
+    // 사용자보다 먼저 지운다 — 외래 키에 걸린다 (S15P21A503-461 에서 충전 줄이 생겼다).
+    await prisma.pointTransaction.deleteMany({
+      where: { user: { loginId: LOGIN_ID } },
+    });
     await prisma.user.deleteMany({ where: { loginId: LOGIN_ID } });
   }
 
@@ -427,6 +443,19 @@ describe('베팅 확정·거절 (통합)', () => {
         where: { id: userId },
         data: { softBalance: AMOUNT, softReserved: AMOUNT },
       });
+      // 🔴 짝이 되는 충전 줄을 함께 심는다 (S15P21A503-461). I3 은
+      // `softBalance = Σ (CHARGE 줄).softGranted` 이고, 실제 시스템에서 Soft 는 충전
+      // 선지급으로만 생긴다 — 이 줄이 없는 상태는 **일어날 수 없는 상태**다.
+      await prisma.pointTransaction.create({
+        data: {
+          userId,
+          direction: 'CHARGE',
+          amount: AMOUNT,
+          status: 'PAID',
+          paymentId: 'bet-confirm-soft-grant',
+          softGranted: AMOUNT,
+        },
+      });
 
       chain.emit(rejected());
       await advanceAndTick();
@@ -641,6 +670,18 @@ describe('베팅 확정·거절 (통합)', () => {
       chain.emit(placedLog);
       chain.emit(rejectedLog);
       await advanceAndTick();
+    });
+
+    /**
+     * 🔴 **지우기 전에** 본다 (S15P21A503-461). 아래 정리 훅이 바깥쪽 그물보다 먼저 돌아
+     * 사용자 B 와 베팅 행을 없애므로, 여기서 안 보면 **B 는 아무도 검사하지 않는다.**
+     *
+     * ⚠️ 아래 훅 **안**이 아니라 별도 훅이어야 한다. 같은 훅에 넣으면 이 단정이 던지는
+     * 순간 뒤의 삭제문이 실행되지 않아 **망가진 행이 DB 에 남는다** — 실제로 그렇게 남긴
+     * `hardReserved = -300` 하나가 그 뒤 실행들을 계속 세웠다.
+     */
+    afterEach(async () => {
+      await expectInvariantsForAllUsers(prisma, [LOGIN_ID, OTHER_LOGIN_ID]);
     });
 
     afterEach(async () => {
