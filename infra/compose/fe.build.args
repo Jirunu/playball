@@ -29,8 +29,17 @@ VITE_CLAIMS_ADAPTER=http
 VITE_MILEAGE_ADAPTER=http
 VITE_RAFFLE_EVENTS_ADAPTER=http
 
-# 🔴 이 하나만 mock 이다. fe/Dockerfile 의 기본값을 그대로 옮겨 적은 것이고, http 전환은
-#    별도 FE 티켓에서 다룬다 (S15P21A503-182 가 머지되어 API 는 이미 있다).
+# 🔴 이 하나만 mock 이고, 0.1.0 은 이 값으로 내보낸다 — 빠뜨린 것이 아니라 결정이다.
+#    사전 정보 화면(S15P21A503-323)은 이미 있고 목업 데이터를 그린다. 붙을 API
+#    (GET /api/v1/betting-events/{id}/pregame-brief)도 S15P21A503-182 로 이미 있지만,
+#    AI 경기 정보 FE 작업이 0.1.0 범위 밖이다 (스토리 S15P21A503-135 · 챗봇 화면
+#    S15P21A503-324 둘 다 '해야 할 일' 이고 0.1.0 에 묶여 있지 않다).
+#
+# 🔴 릴리즈 도중에 이 값을 http 로 바꾸지 않는다. 전환을 맡은 티켓은 지금 없다.
+#    아래 셋이 갖춰졌을 때 FE 담당이 티켓을 열어서 바꾼다.
+#      1. AI 경기 정보 FE 작업이 릴리즈 범위로 들어온다
+#      2. 배포 환경에서 위 API 가 실제 응답을 준다 (BE → AI 서비스까지 이어져야 한다)
+#      3. fe/Dockerfile 의 ARG 기본값 · fe/.env.example · 이 파일을 함께 바꾼다
 VITE_GAME_INFO_ADAPTER=mock
 
 # 배포는 Polygon Amoy 다 (ADR-0003). 컨트랙트 주소는 contracts/deployments/80002.json.
