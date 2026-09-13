@@ -1,5 +1,6 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { expectInvariantsForAllUsers } from './fixtures/invariants';
 import {
   FINALITY_PORT,
   type Finality,
@@ -130,6 +131,29 @@ describe('재조직 감지·처방 (통합)', () => {
       select: { id: true },
     });
     userId = user.id;
+  });
+
+  /**
+   * 🔴 **회계 불변식 그물** (S15P21A503-461). 정리보다 **위**에 둔다.
+   *
+   * ## ⚠️ 이 파일에는 불변식을 **깨고 끝나는 것이 정답**인 시나리오가 있다
+   *
+   * 되돌림으로 `hardBalance` 가 0 이 되어도 그 Hard 에 걸려 있던 예약은 **자동으로 풀지
+   * 않는다** — 그 베팅·인출을 죽일지는 운영 판단이라는 것이 제품 결정이고,
+   * `ReorgService.warnIfOverReserved` 가 경고만 남긴다 (`reorg.service.ts`). 결과는
+   * `hardReserved > hardBalance`, 곧 **I2 위반 상태로 끝난다.**
+   *
+   * 그 한 건만 `skipInvariants` 로 비켜 간다. 나머지 시나리오는 전부 그물 안에 둔다 —
+   * 파일을 통째로 빼면 되돌림이 잔액을 잘못 건드리는 변경을 아무도 못 잡는다.
+   */
+  let skipInvariants = false;
+
+  afterEach(async () => {
+    if (skipInvariants) {
+      skipInvariants = false;
+      return;
+    }
+    await expectInvariantsForAllUsers(prisma, [LOGIN_ID]);
   });
 
   afterEach(async () => {
@@ -404,6 +428,9 @@ describe('재조직 감지·처방 (통합)', () => {
     });
 
     it('되돌림 뒤 예약이 잔액을 넘어도 베팅을 죽이지 않는다', async () => {
+      // 🔴 이 시나리오의 **결론 자체가 I2 위반**이다 — 아래 단정이 그것을 정답으로 적는다.
+      // 불변식 그물을 비켜 간다 (S15P21A503-461). 위 `skipInvariants` 주석 참고.
+      skipInvariants = true;
       await setBalance({ hard: AMOUNT, hardReserved: AMOUNT });
       await putCharge({
         status: 'COMPLETED',
