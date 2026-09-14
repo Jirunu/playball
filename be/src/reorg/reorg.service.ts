@@ -380,6 +380,19 @@ export class ReorgService {
 
     const outcome = await this.prisma
       .$transaction(async (tx) => {
+        // 🔴 이 트랜잭션만 I2 상한 검사를 면제한다 (S15P21A503-445).
+        //
+        // DB 에 `users_reservation_bounds` 지연 제약 트리거가 걸려 있어, 커밋 시점에
+        // `hardReserved > hardBalance` 면 트랜잭션을 거부한다. 그런데 바로 위 주석대로
+        // **되돌림은 그 상태를 의도적으로 남기는 유일한 경로**다 — 면제하지 않으면
+        // 되돌림 자체가 커밋에서 실패해 충전이 `COMPLETED` 로 남는다.
+        //
+        // `SET LOCAL` 이라 이 트랜잭션이 끝나면 사라진다. 프로젝트 전체에서 이 스위치를
+        // 켜는 곳은 여기 하나뿐이고, 다른 모든 경로에서 I2 는 그대로 강제된다.
+        await tx.$executeRawUnsafe(
+          "SET LOCAL app.allow_over_reservation = 'on'",
+        );
+
         // 조건부 전이가 중복 되돌림을 막는다.
         const { count } = await tx.pointTransaction.updateMany({
           where: { id: row.id, status: COMPLETED },

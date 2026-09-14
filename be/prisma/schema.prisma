@@ -73,6 +73,10 @@ model User {
   nickname       String @unique @db.VarChar(50)
   role           String @default("USER") @db.VarChar(20)
   // 가입 = 지갑 바인딩. UPDATE 금지는 애플리케이션에서 강제한다.
+  //
+  // 🔴 **소문자만 저장된다** — DB 에 `users_walletAddress_lowercase` CHECK 가 걸려 있다
+  // (S15P21A503-445, 감사 DB-11). 스키마에는 표현할 수 없어 여기 적어 둔다. 대문자가
+  // 섞이면 체인 파서의 조회가 **0건이 되는데 오류는 나지 않아** 인덱서가 조용히 지나간다.
   walletAddress  String @unique @db.VarChar(42)
   mileageBalance BigInt @default(0)
 
@@ -91,6 +95,19 @@ model User {
   // 🔴 **이 네 칸을 직접 쓰는 코드는 `src/balance/ledger.ts` 하나뿐이어야 한다.**
   // 다른 곳에서 직접 갱신하면 아래 불변식이 깨지고, 그 위반은 예외를 던지지 않는다.
   // depcruise 는 import 방향만 지키므로 컬럼 사용은 전수 검색으로 확인한다.
+
+  // 🔴 **아래 네 칸은 DB 가 직접 지킨다** (S15P21A503-445, ADR-0010). 그런데 Prisma 스키마
+  // 언어는 CHECK 도 트리거도 표현하지 못하므로 **이 파일만 읽으면 보이지 않는다.**
+  //
+  //   음수 금지            즉시 CHECK      `users_*_nonneg`
+  //   예약 ≤ 잔액 (I1·I2)  커밋 시점 트리거 `users_reservation_bounds`
+  //
+  // 상한이 지연 트리거인 것은 정책 §8-2 가 **트랜잭션 중간의 위반을 정상으로 정의**하기
+  // 때문이다(`confirmToHard` 가 그 모양이다). 재조직 되돌림만 예외이며 그 경로가
+  // `SET LOCAL app.allow_over_reservation` 으로 스스로를 면제한다.
+  //
+  // 정의는 `prisma/migrations/20260914000000_balance_integrity_constraints/` 에 있다.
+  // 컬럼을 지우거나 의미를 바꾸려면 그 파일을 함께 봐야 한다.
 
   /** 결제 검증은 끝났지만 체인 최종 확정 전인 포인트. 베팅 **접수·예약**에만 쓴다 (예약분 포함) */
   softBalance  BigInt @default(0)
@@ -406,6 +423,9 @@ model Bet {
   // 충전이 확정되면 재배정(`rebalanceReservations`)이 이 값을 reservedHard 로 옮긴다.
   //
   // 종결(CONFIRMED·REJECTED) 시 둘 다 0 이다. 거절 행 재활용(-315)도 0 으로 덮는다.
+  //
+  // 🔴 두 칸에 **음수 금지 CHECK** 가 걸려 있다 (`bets_*_nonneg`, S15P21A503-445).
+  // 스키마에는 표현할 수 없다 — 정의는 마이그레이션 `..._balance_integrity_constraints` 에.
   reservedSoft BigInt @default(0)
   reservedHard BigInt @default(0)
 
@@ -506,6 +526,12 @@ model PointTransaction {
    * ⚠️ 이관 시점에 떠 있던 `PAID` 줄은 0 이다. 그러면 확정 때 `soft −= 0` · `hard += value`
    * 가 되어 옛 동작과 정확히 같아진다 — 특별 취급 코드가 필요 없다.
    */
+  // 🔴 아래 두 칸에 **음수 금지 CHECK** 가 걸려 있다
+  // (`point_transactions_*_nonneg`, S15P21A503-445). 스키마에는 표현할 수 없다 —
+  // 정의는 마이그레이션 `..._balance_integrity_constraints` 에 있다.
+  //
+  // 여기가 특히 중요하다: 충전 실패 복구(`clawbackSoft`)가 `softGranted` 를 **하한 조건
+  // 없이** 감산한다. 감사 DB-01 이 지목한 자리다.
   softGranted BigInt @default(0)
 
   /** [WITHDRAW 전용] 이 인출이 잠근 Hard. REQUESTED·BURNED 동안 `amount`, 종결 시 0. 인출은 Soft 를 쓰지 않는다 */

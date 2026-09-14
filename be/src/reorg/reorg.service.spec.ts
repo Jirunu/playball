@@ -40,7 +40,9 @@ type Step =
       where: Record<string, unknown>;
       data: Record<string, unknown>;
     }
-  | { step: 'executeRaw' };
+  | { step: 'executeRaw' }
+  /** I2 면제 스위치 (S15P21A503-445). 무엇을 켰는지까지 단정하려고 SQL 을 담는다. */
+  | { step: 'executeRawUnsafe'; sql: string };
 
 /** 확정 판정 포트의 테스트 더블. 기본은 정상(FINAL)이다. */
 class FakeFinality implements FinalityPort {
@@ -128,6 +130,14 @@ function createService(): Mocks {
     steps.push({ step: 'executeRaw' });
     return Promise.resolve(1);
   });
+  /**
+   * 되돌림이 I2 면제 스위치를 켜는 자리다 (S15P21A503-445). SQL 문자열을 그대로 담아
+   * 두어 아래 스펙이 *"무엇을 켰는지"* 까지 단정할 수 있게 한다.
+   */
+  const executeRawUnsafe = jest.fn((sql: string) => {
+    steps.push({ step: 'executeRawUnsafe', sql });
+    return Promise.resolve(1);
+  });
 
   const prisma = {
     chainEvent: {
@@ -147,6 +157,7 @@ function createService(): Mocks {
     },
     user: { findUnique: userFindUnique },
     $executeRaw: executeRaw,
+    $executeRawUnsafe: executeRawUnsafe,
     // 실제 트랜잭션 경계는 실 DB 스펙이 본다. 여기서는 같은 클라이언트로 콜백을 실행한다.
     $transaction: (run: (tx: unknown) => unknown) => run(prisma),
   } as unknown as PrismaService;
@@ -368,6 +379,42 @@ describe('ReorgService — 충전은 359 처방 그대로다', () => {
       status: 'COMPLETED',
     });
     expect(result.chargeHandled).toBe(1);
+  });
+
+  /**
+   * 🔴 **되돌림만 I2 상한 검사를 면제한다** (S15P21A503-445, ADR-0010).
+   *
+   * DB 에 `users_reservation_bounds` 지연 제약 트리거가 걸려 있어 커밋 시점에
+   * `hardReserved > hardBalance` 면 트랜잭션을 거부한다. 그런데 되돌림은 정책 §5-1 ⑤
+   * 대로 **그 상태를 의도적으로 남기는 유일한 경로**다 — 면제하지 않으면 되돌림 자체가
+   * 커밋에서 실패해 충전이 `COMPLETED` 로 남는다(전체 e2e 에서 실제로 1건 깨졌다).
+   *
+   * ⚠️ **e2e 로는 이것을 못 잡는다.** 면제가 빠져도 실 DB 스펙은 *"되돌림이 실패했다"*
+   * 만 보여 주지 원인이 스위치인지 알려 주지 않고, 무엇보다 이 스위치가 **다른 경로로
+   * 새지 않는다**는 것은 여기서 호출 자체를 세어야 확인된다.
+   */
+  it('🔴 되돌림 트랜잭션이 I2 면제 스위치를 켠다', async () => {
+    const mocks = createService();
+    reorgedBlock(mocks);
+    mocks.ptFindMany.mockResolvedValue([
+      {
+        id: 1n,
+        userId: 7n,
+        amount: 10_000n,
+        status: 'COMPLETED',
+        txHash: TX_HASH,
+        logIndex: 3,
+      },
+    ]);
+
+    await mocks.service.runOnce();
+
+    const exemptions = mocks.steps.filter((s) => s.step === 'executeRawUnsafe');
+    // 켜는 곳은 되돌림 한 곳뿐이다. 늘어나면 보증이 사라진다.
+    expect(exemptions).toHaveLength(1);
+    expect(exemptions[0]).toMatchObject({
+      sql: "SET LOCAL app.allow_over_reservation = 'on'",
+    });
   });
 
   it('🔴 되돌리면 잔액이 음수가 되면 되돌리지 않고 사람을 부른다', async () => {
