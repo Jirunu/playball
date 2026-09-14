@@ -34,7 +34,7 @@ const CORNER_BADGE =
   'absolute right-0 top-0 rounded-tr-lg rounded-bl-full py-2 pl-6 pr-4 text-body-sm font-medium'
 
 /**
- * 베팅 가능만 라임이다. **지금 할 수 있는 것 하나만 눈에 띄어야** 하고, 마감·정산·취소는
+ * 베팅 중만 라임이다. **지금 할 수 있는 것 하나만 눈에 띄어야** 하고, 마감·정산·취소는
  * 이미 끝난 일이라 중립색(`STATUS_STYLES`)으로 둔다.
  *
  * 마우스를 올리면 네이비로 뒤집힌다 — 카드 전체가 링크라는 신호다. `group-hover` 를 쓰므로
@@ -49,6 +49,41 @@ const OPEN_TONE = 'bg-lime text-navy group-hover:bg-navy group-hover:text-n-0'
  * 한 카드에 둘이 같이 뜨면 여전히 붉은 것이 둘이다. 색을 더 벌려야 할 수 있다.
  */
 const HOT_TAG = 'rounded-full bg-failed px-2 py-0.5 text-body-sm font-bold text-n-0'
+
+/**
+ * `참여 완료` 고무도장 (S15P21A503-579). 비율 바의 **위쪽 경계에 가운데로 걸친다.**
+ *
+ * 모양은 고무도장을 따른다 — **글자 위아래로만 이중선**이 지나고 좌우는 트여 있다
+ * (`border-y` + `border-double`). 사방을 두른 상자는 뱃지로 읽히고, 이 카드에는 이미
+ * 뱃지가 둘(HOT·상태) 있다.
+ *
+ * **회색이다.** 카드에서 채워진 면은 이미 HOT(빨강)·상태 뱃지(라임)·비율 칸이라 색을 하나
+ * 더 들이면 무엇을 먼저 볼지가 흐려진다. 참여 완료는 **이미 끝난 사실**이라 앞으로 나설
+ * 이유도 없다 — 끝난 상태를 중립색으로 두는 `STATUS_STYLES` 와 같은 판단이다.
+ *
+ * `bg-n-0` 은 투명하면 뒤의 비율 글자가 비쳐 지저분해서다. 레퍼런스 도장은 바탕이 없지만
+ * 그건 종이 위에 찍힌 것이고, 여기는 글자 위에 얹힌다.
+ *
+ * **바 한가운데에 얹지 않는다.** `한화 이글스 66.66%` 처럼 팀 이름이 길면 양쪽 퍼센트를
+ * 가리는데, 팀 조합에 따라서만 깨져 **지금 멀쩡하고 나중에 터지는** 종류다. 경계에 걸치면
+ * 글자를 하나도 안 가리면서 "찍었다" 는 느낌은 그대로다.
+ *
+ * ## 화면 폭에 따라 크기가 다르다
+ *
+ * 640px 이상에서 크게(`text-h3`, 약 138×74), 그 아래에서는 작게(`text-body-sm`, 약 74×47)
+ * 찍는다. **좁은 화면에서는 비율 바 자체가 309px 밖에 안 되어**, 큰 도장을 그대로 쓰면
+ * 팀 이름과 퍼센트를 실제로 덮는다.
+ *
+ * 좁은 화면에서는 위로 더 올린다(`-translate-y-[78%]`). 회전 때문에 아래쪽 모서리가
+ * 예상보다 내려와, 경계에 반씩 걸치면 글자를 몇 px 파고든다 — **처음에는 그것을 경계상자
+ * 착시로 잘못 읽었다.** 회전각을 넣어 다시 재 보니 실제로 겹치고 있었다.
+ *
+ * ⚠️ 이 요소는 카드에서 **유일하게 기울어져 있다.** 도장 느낌의 핵심이라 남겨 두었다.
+ * ⚠️ 레퍼런스의 **거친 질감은 재현하지 않았다.** CSS 로는 안 되고 이미지가 필요한데,
+ * 도장 하나 때문에 래스터 자산을 들이는 값이 크다고 봤다.
+ */
+const PLACED_STAMP =
+  'pointer-events-none absolute left-1/2 top-0 -translate-x-1/2 -translate-y-[78%] sm:-translate-y-1/2 -rotate-[8deg] border-y-[6px] sm:border-y-[10px] border-double border-n-400 bg-n-0 px-2 sm:px-6 py-0.5 sm:py-1 text-body-sm sm:text-h3 tracking-wide sm:tracking-widest whitespace-nowrap text-n-400'
 
 /** 홈 팀 표시. 제목 안에 끼우므로 `inline-flex` 다. */
 const HOME_BADGE =
@@ -93,7 +128,7 @@ const CALM_TEXT = 'text-n-400'
  *
  * | 상태 | 내용 |
  * |---|---|
- * | 베팅 가능 | `베팅 마감까지 2일 3시간 12분` — 실시간으로 줄어든다 |
+ * | 베팅 중 | `베팅 마감까지 2일 3시간 12분` — 실시간으로 줄어든다 |
  * | 그 외 | `베팅 마감 2026. 10. 2. 오후 5:59` |
  *
  * 마감·정산·취소에는 "남은 시간" 이라는 것이 없다. 그렇다고 줄을 비우면 카드 높이가
@@ -156,8 +191,10 @@ const SHARE_CELL =
  * **비율을 아는 만큼만 그린다.** `poolShareBp` 가 없으면(목록 응답에 아직 없다) 폭을 반반으로
  * 두는 대신 **퍼센트를 쓰지 않는다** — 반반으로 채우면 25:75 인 판을 50:50 으로 오해시킨다.
  *
- * 🔴 **칸마다 링크라 카드 전체를 링크로 감쌀 수 없다.** 링크 안의 링크는 HTML 규칙 위반이고
- * 키보드·낭독기에서 깨진다. 그래서 카드는 링크가 아니고 제목과 이 칸들만 링크다.
+ * 🔴 **칸마다 링크라 카드를 `<a>` 로 감쌀 수 없다.** 링크 안의 링크는 HTML 규칙 위반이고
+ * 키보드·낭독기에서 깨진다. 그래서 카드 전체 클릭은 제목 링크가 깔아 둔 투명한 면이
+ * 맡는다(S15P21A503-579) — 이 칸들은 `relative z-10` 으로 그 면 위에 떠서 자기 목적지를
+ * 지킨다.
  */
 function OptionSplit({ event }: { event: BettingEvent }) {
   const [first, second] = event.options
@@ -171,13 +208,22 @@ function OptionSplit({ event }: { event: BettingEvent }) {
     베팅하기" 로 들어가는데 거기서는 걸 수 없다 — 누를 수 있게 보여 놓고 막는 셈이다.
     그 상태에서는 칸이 그냥 비율 표시다(돈이 어디로 몰렸는지는 끝난 뒤에도 볼 값이다).
 
+    **이미 건 경기도 같다** (S15P21A503-579). 한 경기에 한 번만 걸 수 있어서, 열려 있어도
+    내 몫은 끝났다. 링크를 살려 두면 선택지를 고르고 금액을 넣고 지갑 서명까지 한 뒤에야
+    409 를 받는다 — 도장은 그 사실을 눈에 알리고, 이 줄이 실제로 길을 막는다.
+
+    `=== true` 로만 막는다. `null`(비로그인)과 `undefined`(칸이 없던 응답)는 "안 걸었다" 가
+    아니라 **"알 수 없다"** 이므로 길을 열어 둔다 — 정말 걸었다면 서버가 409 로 막는다.
+
     상태 판정은 서버 값만 본다. 카운트다운이 0이 되어도 `status` 는 그대로다(코드 규칙 6) —
     여기서 시각으로 한 번 더 막으면 서버가 아직 받는 베팅을 화면이 거부한다.
   */
-  const joinable = event.status === 'OPEN'
+  const joinable = event.status === 'OPEN' && event.myBetPlaced !== true
 
   return (
-    <div className="mt-3 flex overflow-hidden rounded-md">
+    // 여백은 바깥 래퍼가 든다 (S15P21A503-579). 도장이 이 상자의 `overflow-hidden` 에
+    // 잘리므로 도장은 래퍼에 붙고, 위로 내미는 만큼의 자리도 래퍼가 마련한다.
+    <div className="flex overflow-hidden rounded-md">
       {[first, second].map((option, index) => {
         const tone =
           index === 0
@@ -201,7 +247,9 @@ function OptionSplit({ event }: { event: BettingEvent }) {
         return joinable ? (
           <Link
             aria-label={`${option.label} 골라서 베팅하기`}
-            className={`${SHARE_CELL} ${tone}`}
+            // `relative z-10` 은 제목 링크가 깔아 둔 카드 전체 면 위로 이 칸을 띄운다.
+            // 없으면 칸을 눌러도 선택지 없는 상세로 간다.
+            className={`${SHARE_CELL} ${tone} relative z-10`}
             key={option.optionIndex}
             style={style}
             to={`${eventDetailPath(event.id)}?option=${option.optionIndex}`}
@@ -295,12 +343,30 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
         {hot ? <span className={HOT_TAG}>HOT</span> : null}
       </div>
 
-      {/* 제목만 링크다. 칸마다 링크가 있어 카드 전체를 감쌀 수 없다 (`OptionSplit` 참고). */}
+      {/*
+        제목 링크가 **카드 전체를 덮는다** (S15P21A503-579).
+
+        `<a>` 안에 `<a>` 를 넣을 수 없어 카드를 링크로 감쌀 수는 없다(비율 칸도 링크다).
+        대신 제목 링크에 `after:absolute after:inset-0` 로 투명한 면을 깔아 카드 전체를
+        누를 수 있게 한다 — 흔히 stretched link 라고 부르는 방법이다.
+
+        이렇게 하면 **키보드 포커스와 새 탭 열기(Ctrl+클릭)가 그대로 산다.** `onClick` 으로
+        `navigate()` 를 부르는 방식은 둘 다 잃는다.
+
+        비율 칸은 `relative z-10` 으로 이 면 위에 뜬다(`OptionSplit`). 목적지도 같은 상세라
+        어느 쪽을 눌러도 사용자가 느끼는 결과는 하나다 — 칸을 누르면 그 선택지가 골라져 있을
+        뿐이다.
+
+        🔴 **`after:z-[1]` 이 필요하다.** 비율 바를 감싼 상자가 `relative`(도장을 놓으려고)
+        라서, 쌓임 순서상 나중에 오는 그쪽이 이 면을 덮는다. 그러면 **이미 건 경기에서 바
+        영역만 클릭이 죽는다** — 칸이 링크가 아닌데 면도 가려져 아무 일도 안 일어난다.
+        `1` 이면 바 상자 위로 올라오고, 살아 있는 칸(`z-10`)에는 여전히 진다.
+      */}
       <h2 className="mt-1 text-center text-h3">
         <Link
-          // 밑줄을 걸지 않는다. 카드 안에 갈 곳이 여럿이라(비율 칸도 링크) 제목만 밑줄이
-          // 그어져 있으면 그쪽이 유일한 링크처럼 보인다. 포커스 링은 그대로 둔다.
-          className="break-words rounded-md text-navy outline-none focus-visible:ring-3 focus-visible:ring-navy"
+          // 밑줄을 걸지 않는다. 카드 전체가 눌리므로 제목만 밑줄이 그어져 있으면 거기만
+          // 링크처럼 보인다. 포커스 링은 그대로 둔다.
+          className="break-words rounded-md text-navy outline-none after:absolute after:inset-0 after:z-[1] after:content-[''] focus-visible:ring-3 focus-visible:ring-navy"
           to={eventDetailPath(event.id)}
         >
           <TitleWithHomeBadge event={event} />
@@ -317,7 +383,24 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
         {formatGameDateTime(event.startsAt)}
       </p>
 
-      <OptionSplit event={event} />
+      {/*
+        비율 바와 그 위에 걸치는 `참여 완료` 도장 (S15P21A503-579).
+
+        **여백 `mt-10` 는 도장이 없어도 그대로다.** 도장이 있을 때만 벌리면 카드 높이가
+        갈린다 — 이 카드는 태그 줄도 `h-7` 로 못 박아 높이를 지키고 있다. 대가는 도장
+        없는 카드도 28px 더 벌어지는 것이고, 그쪽이 목록이 들쭉날쭉해지는 것보다 낫다.
+
+        `mt-5`(20px)에서 두 단계 올렸다. 도장이 이중선(위아래 7px)이라 키가 커서, 그 값에서는
+        경기 일시 글자와 도장 사이가 **3px** 밖에 안 남아 붙어 보였다 — 기울어져 있어
+        한쪽 모서리가 가장 가깝다.
+
+        `=== true` 로만 본다. `null`(비로그인)과 `undefined`(칸이 없던 시절의 응답)에는
+        아무것도 그리지 않는다 — 둘 다 "안 걸었다" 가 아니라 **"알 수 없다"** 이다.
+      */}
+      <div className="relative mt-10">
+        <OptionSplit event={event} />
+        {event.myBetPlaced === true ? <span className={PLACED_STAMP}>참여 완료</span> : null}
+      </div>
       <MinorityBubble event={event} />
 
       {/*

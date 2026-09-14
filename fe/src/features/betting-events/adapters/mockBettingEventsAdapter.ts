@@ -8,6 +8,7 @@ import type { BettingEventsAdapter } from '@/features/betting-events/adapters/be
 import {
   MOCK_CANCELLED_EVENT_ID,
   MOCK_PAST_EVENTS,
+  mockBetPlaced,
   mockOptionOdds,
   mockParticipantCount,
   mockVenue,
@@ -79,6 +80,8 @@ function withDerived(event: MockEventSeed): BettingEvent {
     ...event,
     ...(venue === undefined ? {} : { venue }),
     participantCount: mockParticipantCount(event.id),
+    // 내 참여 여부 (S15P21A503-579). 씨앗 파일이 bets 목업과 같은 범위를 들고 있다.
+    myBetPlaced: mockBetPlaced(event.id),
     options: event.options.map((option) => ({
       ...option,
       ...mockOptionOdds(event.id, option.optionIndex),

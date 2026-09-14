@@ -185,6 +185,34 @@ export function mockEventTitle(eventId: string): string | null {
   return event === undefined ? null : `${event.home} vs ${event.away}`
 }
 
+/*
+  조회자가 이미 건 경기의 번호 범위 (S15P21A503-579).
+
+  **`features/bets` 목업이 베팅 기록을 들고 있는 경기와 같은 범위다.** 그쪽은 52~57 을
+  직접 적고 51~18 을 `pastBets` 로 만든다 — 합쳐서 18~57 이다.
+
+  범위를 맞추는 이유: 두 목업이 다른 세계를 들면 "목록엔 스티커가 없는데 내 베팅엔 있네"
+  가 목업 탓으로 넘어가 **진짜 버그를 덮는다.** 전에 참가 내역이 목록에 없는 번호를 써서
+  제목을 누르면 `이벤트를 찾을 수 없습니다` 가 뜨던 일이 있었다.
+
+  ⚠️ **bets 목업의 범위가 바뀌면 여기도 같이 고쳐야 한다.** 그 파일을 import 하지 않는
+  이유는 의존 방향이 반대이기 때문이다 — bets 가 이 파일에서 제목·풀을 읽어 간다.
+
+  ⚠️ **로그인 여부를 흉내 내지 못한다.** 실서버는 비로그인이면 `null` 을 주는데 목업
+  어댑터는 로그인 상태를 모른다(화면만 `useAuth()` 를 안다). 목업 모드에서는 로그아웃해도
+  스티커가 남는다 — 포트에 인증 개념을 넣지 않으려고 감수한 괴리다.
+*/
+const PLACED_EVENT_ID_MIN = 18
+const PLACED_EVENT_ID_MAX = 57
+
+/** 목업 조회자가 이 경기에 이미 걸었는가. 알 수 없는 번호면 `false` 다. */
+export function mockBetPlaced(eventId: string): boolean {
+  const id = Number(eventId)
+  return (
+    Number.isInteger(id) && id >= PLACED_EVENT_ID_MIN && id <= PLACED_EVENT_ID_MAX
+  )
+}
+
 /** 그 경기의 선택지 라벨. `optionIndex` 는 0 이 홈이다. */
 export function mockOptionLabel(eventId: string, optionIndex: number): string | null {
   const event = BY_ID.get(eventId)
