@@ -264,6 +264,7 @@ type Mocks = {
   findUnique: jest.Mock;
   groupBy: jest.Mock;
   betFindMany: jest.Mock;
+  betFindFirst: jest.Mock;
   eventUpdate: jest.Mock;
   finalizationCreate: jest.Mock;
   finalizationFindMany: jest.Mock;
@@ -281,6 +282,8 @@ function createService(): Mocks {
   const groupBy = jest.fn().mockResolvedValue([]);
   // 조회자가 건 베팅 (S15P21A503-554). 기본은 "아무것도 안 걸었다" 다.
   const betFindMany = jest.fn().mockResolvedValue([]);
+  // 상세 조회자 본인의 베팅 (S15P21A503-570). 기본은 "이 경기에 안 걸었다" 다.
+  const betFindFirst = jest.fn().mockResolvedValue(null);
   // 확정·취소가 이벤트 행을 건드리지 않는다는 것을 단언하기 위해서만 있다 (S15P21A503-191).
   const eventUpdate = jest.fn().mockResolvedValue({ id: 1n });
   // 전송 성공 뒤 확정·취소 요청을 남기는 INSERT (S15P21A503-325).
@@ -289,7 +292,7 @@ function createService(): Mocks {
   const prisma = {
     pendingEventMetadata: { create, delete: deletePending, update },
     bettingEvent: { findMany, count, findUnique, update: eventUpdate },
-    bet: { groupBy, findMany: betFindMany },
+    bet: { groupBy, findMany: betFindMany, findFirst: betFindFirst },
     eventFinalizationRequest: {
       create: finalizationCreate,
       findMany: finalizationFindMany,
@@ -316,6 +319,7 @@ function createService(): Mocks {
     findUnique,
     groupBy,
     betFindMany,
+    betFindFirst,
     eventUpdate,
     finalizationCreate,
     finalizationFindMany,
@@ -1352,7 +1356,7 @@ async function getDetail(
     { optionIndex: 1, _sum: { amount: pools[1] } },
   ]);
   seed(chain);
-  return service.getEvent('12');
+  return service.getEvent('12', null);
 }
 
 describe('BettingEventsService.getEvent', () => {
@@ -1370,7 +1374,7 @@ describe('BettingEventsService.getEvent', () => {
     const { service, findUnique, groupBy } = createService();
     findUnique.mockResolvedValue(eventRow());
 
-    await service.getEvent('12');
+    await service.getEvent('12', null);
 
     expect(groupBy).toHaveBeenCalledWith({
       by: ['optionIndex'],
@@ -1409,7 +1413,7 @@ describe('BettingEventsService.getEvent', () => {
         chain.seed(option.optionIndex, toReturnValue(option));
       }
 
-      const detail = await service.getEvent('12');
+      const detail = await service.getEvent('12', null);
 
       // 기대값의 출처는 벡터다. 서비스가 수수료를 다시 계산하면 여기서 갈라진다.
       expect(detail.options.map((option) => option.oddsBp)).toEqual(
@@ -1430,7 +1434,7 @@ describe('BettingEventsService.getEvent', () => {
         chain.seed(option.optionIndex, UNAVAILABLE);
       }
 
-      const detail = await service.getEvent('12');
+      const detail = await service.getEvent('12', null);
 
       const unavailable = terminal.options
         .filter((option) => !option.available)
@@ -1470,7 +1474,7 @@ describe('BettingEventsService.getEvent', () => {
     findUnique.mockResolvedValue(eventRow());
     groupBy.mockResolvedValue([]);
 
-    const detail = await service.getEvent('12');
+    const detail = await service.getEvent('12', null);
 
     expect(detail.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
     expect(chain.blockNumberCallCount).toBe(1);
@@ -1513,7 +1517,7 @@ describe('BettingEventsService.getEvent', () => {
     ]);
     chain.failing = true;
 
-    const detail = await service.getEvent('12');
+    const detail = await service.getEvent('12', null);
 
     expect(detail.oddsBlockNumber).toBeNull();
     expect(detail.options.map((option) => option.oddsBp)).toEqual([
@@ -1530,7 +1534,7 @@ describe('BettingEventsService.getEvent', () => {
     findUnique.mockResolvedValue(eventRow({ chainEventId: 'seed-1' }));
     groupBy.mockResolvedValue([]);
 
-    const detail = await service.getEvent('12');
+    const detail = await service.getEvent('12', null);
 
     expect(chain.previewCalls).toEqual([]);
     // 조회 실패가 아니므로 블록 번호는 남는다.
@@ -1546,7 +1550,7 @@ describe('BettingEventsService.getEvent', () => {
     findUnique.mockResolvedValue(eventRow());
     groupBy.mockResolvedValue([]);
 
-    const detail = await service.getEvent('12');
+    const detail = await service.getEvent('12', null);
 
     expect(detail.totalPool).toBe('0');
     expect(detail.options.map((option) => option.poolShareBp)).toEqual([0, 0]);
@@ -1630,7 +1634,7 @@ describe('BettingEventsService.getEvent', () => {
     const { service, findUnique } = createService();
     findUnique.mockResolvedValue(null);
 
-    await expect(service.getEvent('12')).rejects.toMatchObject({
+    await expect(service.getEvent('12', null)).rejects.toMatchObject({
       code: ERROR_CODES.NOT_FOUND,
       status: HttpStatus.NOT_FOUND,
     });
@@ -1641,7 +1645,7 @@ describe('BettingEventsService.getEvent', () => {
     const { service, findUnique } = createService();
 
     await expect(
-      service.getEvent((MAX_BIGINT + 1n).toString()),
+      service.getEvent((MAX_BIGINT + 1n).toString(), null),
     ).rejects.toMatchObject({ code: ERROR_CODES.NOT_FOUND });
     expect(findUnique).not.toHaveBeenCalled();
   });
@@ -1650,12 +1654,278 @@ describe('BettingEventsService.getEvent', () => {
     const { service, findUnique } = createService();
     findUnique.mockResolvedValue(eventRow());
 
-    await service.getEvent('12');
+    await service.getEvent('12', null);
 
     const [args] = findUnique.mock.calls[0] as [
       { select: { options: { orderBy: unknown } } },
     ];
     expect(args.select.options.orderBy).toEqual({ optionIndex: 'asc' });
+  });
+
+  /**
+   * 내 베팅과 예상 수령액 (S15P21A503-570).
+   *
+   * ## 여기서 지키려는 것
+   *
+   * 1. **확정 베팅에 내 금액을 두 번 세지 않는다** — 가장 쉽게 틀리는 자리다. 확정된 돈은
+   *    이미 온체인 풀 안에 있어서, `bets/quotes` 의 산식을 그대로 가져다 쓰면 분모와 분자에
+   *    같은 금액이 한 번 더 들어간다
+   * 2. **접수 구간 값이 확정된 뒤에도 그대로다** — 값이 튀면 사용자는 서버가 말을 바꿨다고
+   *    읽는다. 두 산식이 같은 판을 다른 시점에서 말한다는 것이 이 티켓의 전제다
+   * 3. **낼 수 없으면 비운다** — 없는 숫자를 지어내느니 `null` 이다. 그때도 `amount` 는
+   *    DB 값이라 남는다
+   *
+   * 전역 가드가 실제로 토큰을 읽는지는 목 밖이라 `be/test/betting-event-detail.e2e-spec.ts`
+   * 가 본다.
+   */
+  describe('내 베팅', () => {
+    const BETTOR: AuthenticatedUser = {
+      userId: '42',
+      nickname: '조회자',
+      walletAddress: '0x00000000000000000000000000000000000000aa',
+      role: 'USER',
+      tokenVersion: 0,
+    };
+
+    /** 스냅샷 A — 전체 30000, 선택지0 에 20000. 벡터와 같은 판이다. */
+    const SNAPSHOT_A: PreviewOdds = {
+      available: true,
+      netPool: 28_500n,
+      optionPool: 20_000n,
+    };
+
+    /** 스냅샷 A 에 5000 이 선택지0 으로 확정된 뒤의 판. */
+    const SNAPSHOT_A_PLUS_5000: PreviewOdds = {
+      available: true,
+      netPool: 33_250n,
+      optionPool: 25_000n,
+    };
+
+    /**
+     * 조회자가 베팅 한 건을 가진 채로 상세를 조회한다.
+     *
+     * @param bet 내 베팅. `null` 이면 안 건 것이다
+     * @param pools 선택지 0·1 의 DB 확정 합
+     * @param seed 체인에 심을 값
+     * @param overrides 이벤트 행 덮어쓰기 (상태 분기용)
+     */
+    async function detailFor(
+      bet: { optionIndex: number; amount: bigint; status: string } | null,
+      pools: [bigint, bigint],
+      seed: (chain: FakeChain) => void = () => undefined,
+      overrides: Partial<EventRow> = {},
+    ): Promise<BettingEventDetailDto> {
+      const { service, findUnique, groupBy, betFindFirst, chain } =
+        createService();
+      findUnique.mockResolvedValue(eventRow(overrides));
+      groupBy.mockResolvedValue([
+        { optionIndex: 0, _sum: { amount: pools[0] } },
+        { optionIndex: 1, _sum: { amount: pools[1] } },
+      ]);
+      betFindFirst.mockResolvedValue(bet);
+      seed(chain);
+      return service.getEvent('12', BETTOR);
+    }
+
+    // "안 걸었다" 와 "비로그인" 은 응답에서 같은 null 이지만, 서버가 하는 일은 다르다.
+    it('비로그인이면 null 이고 베팅을 아예 묻지 않는다', async () => {
+      const { service, findUnique, groupBy, betFindFirst } = createService();
+      findUnique.mockResolvedValue(eventRow());
+      groupBy.mockResolvedValue([]);
+
+      const detail = await service.getEvent('12', null);
+
+      expect(detail.myBet).toBeNull();
+      expect(betFindFirst).not.toHaveBeenCalled();
+    });
+
+    it('로그인했지만 안 건 경기면 null 이다', async () => {
+      const detail = await detailFor(null, [20_000n, 10_000n], (chain) => {
+        chain.seed(0, SNAPSHOT_A);
+      });
+
+      expect(detail.myBet).toBeNull();
+    });
+
+    // 접수와 확정만 센다. 거절은 제자리에서 재활용되므로(-315) 다시 걸 수 있는 상태다.
+    it('접수·확정만 내 베팅으로 센다', async () => {
+      const { service, findUnique, groupBy, betFindFirst } = createService();
+      findUnique.mockResolvedValue(eventRow());
+      groupBy.mockResolvedValue([]);
+
+      await service.getEvent('12', BETTOR);
+
+      const [args] = betFindFirst.mock.calls[0] as [
+        { where: { userId: bigint; eventId: bigint; status: unknown } },
+      ];
+      expect(args.where).toMatchObject({
+        userId: 42n,
+        eventId: 12n,
+        status: { in: ['QUEUED', 'CONFIRMED'] },
+      });
+    });
+
+    /**
+     * 🔴 **이 티켓의 핵심 단언이다.**
+     *
+     *     전체 30000 · 선택지0 20000 (내 5000 포함) · 체인 netPool 28500
+     *     5000 × 28500 ÷ 20000 = 7125
+     *
+     * 같은 입력을 `quotePayout` 에 넣으면 6650 이 나온다 — 내 5000 을 두 풀에 한 번 더
+     * 더한 값이다. 그 숫자가 나오면 이중 계산이라는 뜻이므로 함께 단언한다.
+     */
+    it('확정 베팅은 내 금액을 더하지 않는다', async () => {
+      const detail = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'CONFIRMED' },
+        [20_000n, 10_000n],
+        (chain) => {
+          chain.seed(0, SNAPSHOT_A);
+        },
+      );
+
+      expect(detail.myBet).toEqual({
+        optionIndex: 0,
+        amount: '5000',
+        estimatedPayout: '7125',
+      });
+      // 이중 계산의 값. 나오면 안 된다.
+      expect(detail.myBet?.estimatedPayout).not.toBe('6650');
+    });
+
+    it('접수 베팅은 내 금액을 더한 가정으로 낸다', async () => {
+      const detail = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'QUEUED' },
+        [20_000n, 10_000n],
+        (chain) => {
+          chain.seed(0, SNAPSHOT_A);
+        },
+      );
+
+      expect(detail.myBet?.estimatedPayout).toBe('6650');
+    });
+
+    /**
+     * 접수 때 가정한 판이 그대로 확정되면 **같은 값이 나와야 한다.** 어긋나면 사용자는
+     * 체결되는 순간 금액이 바뀌는 것을 본다.
+     *
+     *     접수: 5000 × (30000+5000 − rake) ÷ (20000+5000) = 6650
+     *     확정: 5000 ×  33250              ÷  25000       = 6650
+     */
+    it('접수 때 낸 값과 확정된 뒤의 값이 같다', async () => {
+      const queued = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'QUEUED' },
+        [20_000n, 10_000n],
+        (chain) => {
+          chain.seed(0, SNAPSHOT_A);
+        },
+      );
+
+      const confirmed = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'CONFIRMED' },
+        [25_000n, 10_000n],
+        (chain) => {
+          chain.seed(0, SNAPSHOT_A_PLUS_5000);
+        },
+      );
+
+      expect(confirmed.myBet?.estimatedPayout).toBe(
+        queued.myBet?.estimatedPayout,
+      );
+    });
+
+    // `bets/quotes` 는 OPEN 이 아니면 409 로 거절한다. 이 칸은 그 자리를 메우는 것이라
+    // 마감된 뒤에도 답해야 한다 — 결과를 기다리는 구간이 바로 궁금한 구간이다.
+    it('마감된(CLOSED) 이벤트에서도 값이 나온다', async () => {
+      const detail = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'CONFIRMED' },
+        [20_000n, 10_000n],
+        (chain) => {
+          chain.seed(0, SNAPSHOT_A);
+        },
+        { closesAt: new Date('2026-09-04T00:00:00.000Z') },
+      );
+
+      expect(detail.status).toBe('CLOSED');
+      expect(detail.myBet?.estimatedPayout).toBe('7125');
+    });
+
+    // 배당 한 칸 때문에 상세 전체를 막지 않는 정책(-181)이 이 칸에도 그대로 적용된다.
+    it('체인 조회가 실패해도 금액은 남고 예상 수령액만 null 이다', async () => {
+      const detail = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'CONFIRMED' },
+        [20_000n, 10_000n],
+        (chain) => {
+          chain.failing = true;
+        },
+      );
+
+      expect(detail.oddsBlockNumber).toBeNull();
+      expect(detail.myBet).toEqual({
+        optionIndex: 0,
+        amount: '5000',
+        estimatedPayout: null,
+      });
+    });
+
+    // 체인이 그 선택지를 모른다는데 DB 에는 내 확정 베팅이 있다 — 성립할 수 없는 조합이고
+    // 로컬 `CHAIN_ADAPTER=mock` 이 여기 걸린다. 없는 풀로 나누면 터무니없이 후해진다.
+    it('체인이 모르는 확정 베팅이면 값을 내지 않는다', async () => {
+      const detail = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'CONFIRMED' },
+        [20_000n, 10_000n],
+      );
+
+      expect(detail.myBet?.estimatedPayout).toBeNull();
+    });
+
+    // 환불은 원금이지 배당이 아니다. 컨트랙트도 취소된 이벤트의 산정을 거부한다.
+    it('취소된 이벤트에서는 값을 내지 않는다', async () => {
+      const detail = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'CONFIRMED' },
+        [20_000n, 10_000n],
+        () => undefined,
+        { status: 'CANCELLED' },
+      );
+
+      expect(detail.status).toBe('CANCELLED');
+      expect(detail.myBet?.estimatedPayout).toBeNull();
+    });
+
+    // 정산·취소된 이벤트의 접수 베팅은 체인에 오르지 못한다. "확정된다면" 이라는 가정
+    // 자체가 성립하지 않으므로 숫자를 내지 않는다.
+    it('정산된 이벤트의 접수 베팅은 값을 내지 않는다', async () => {
+      const detail = await detailFor(
+        { optionIndex: 0, amount: 5_000n, status: 'QUEUED' },
+        [20_000n, 10_000n],
+        (chain) => {
+          chain.seed(0, SNAPSHOT_A);
+        },
+        { status: 'SETTLED' },
+      );
+
+      expect(detail.myBet?.estimatedPayout).toBeNull();
+    });
+
+    // 체인 왕복을 늘리지 않는 것이 설계의 절반이다 — 선택지별 배당을 읽으면서 이미 받은
+    // 값을 다시 쓴다. 늘어나면 상세 한 번에 RPC 가 선택지 수 + 1 이 된다.
+    it('예상 수령액 때문에 체인을 더 부르지 않는다', async () => {
+      const { service, findUnique, groupBy, betFindFirst, chain } =
+        createService();
+      findUnique.mockResolvedValue(eventRow());
+      groupBy.mockResolvedValue([]);
+      betFindFirst.mockResolvedValue({
+        optionIndex: 0,
+        amount: 5_000n,
+        status: 'CONFIRMED',
+      });
+      chain.seed(0, SNAPSHOT_A);
+
+      await service.getEvent('12', BETTOR);
+
+      // 선택지 2개 = 2회. 내 선택지를 위한 추가 조회가 없다.
+      expect(chain.previewCalls).toHaveLength(2);
+      expect(chain.blockNumberCallCount).toBe(1);
+    });
   });
 });
 

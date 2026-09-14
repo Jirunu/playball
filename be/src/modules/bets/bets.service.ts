@@ -10,6 +10,8 @@ import {
   BET_STATUSES,
   BETTING_EVENT_STATUSES,
   issueNonce,
+  overpromisesAgainstChain,
+  quotePayout,
   type BetSignaturePayload,
   type Eip712Domain,
 } from '@app/shared';
@@ -42,7 +44,6 @@ import type { CreateBetRequestDto } from './dto/create-bet.request.dto';
 import type { CreateBetResponseDto } from './dto/create-bet.response.dto';
 import type { PayoutQuoteQueryDto } from './dto/payout-quote.query.dto';
 import type { PayoutQuoteDto } from './dto/payout-quote.response.dto';
-import { overpromisesAgainstChain, quotePayout } from './payout-quote';
 
 const QUEUED = BET_STATUSES[0];
 const CONFIRMED = BET_STATUSES[1];

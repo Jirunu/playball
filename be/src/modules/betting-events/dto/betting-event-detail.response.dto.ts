@@ -187,6 +187,59 @@ export class BettingEventGameDto {
 }
 
 /**
+ * 조회자 본인의 베팅 (S15P21A503-570).
+ *
+ * ## 이 칸이 메우는 자리
+ *
+ * *"내 베팅이 지금 얼마짜리인가"* 를 **건 뒤 · 정산 전**에 답한다. 그전에는 이 구간이 비어
+ * 있었다 — `GET /bets/quotes` 는 **걸기 전**용이고(입력 금액을 풀에 더하는 전제라 이미 확정된
+ * 내 금액을 넣으면 두 번 세어진다. `OPEN` 이 아니면 409 다), `me/claims` 의 정산 근거는
+ * **정산 후**에만 채워진다.
+ *
+ * ## 배당률을 여기 복제하지 않는다
+ *
+ * `oddsBp` 와 `oddsBlockNumber` 는 같은 응답의 `options[]` 와 최상위에 이미 있다. 같은 숫자를
+ * 두 군데 두면 한쪽만 고쳐질 자리가 생긴다.
+ */
+export class MyBetDto {
+  @ApiProperty({
+    description: '내가 건 선택지 번호. `options[].optionIndex` 와 같은 축이다.',
+    example: 0,
+  })
+  optionIndex!: number;
+
+  @ApiProperty({
+    description:
+      '내가 건 금액. 표시 단위 정수 **문자열**이다. **DB 값이라 항상 있다** — ' +
+      '체인 조회가 실패해도 이 칸은 채워진다.',
+    example: '5000',
+  })
+  amount!: string;
+
+  @ApiProperty({
+    description:
+      '**내 선택지가 이기면** 받을 포인트. 원금을 포함하고, 표시 단위 정수 **문자열**이다.\n\n' +
+      '⚠️ **확정값이 아니라 추정값이다.** 뒤에 들어오는 남의 베팅이 풀을 다시 바꾸므로 실제 ' +
+      '지급액은 **마감 시점 풀**로 정해진다. 이 값이 답하는 것은 *"지금 이 판이 그대로 ' +
+      '굳는다면"* 이다. 화면에서 확정 표기와 섞어 쓰지 않는다 (S15P21A503-346).\n\n' +
+      '⚠️ **접수(`QUEUED`) 구간에는 같은 응답의 `options[].oddsBp` 와 어긋난다.** 그 배당률은 ' +
+      '아직 체인에 없는 내 돈이 반영되기 전 값이라, 사용자가 `amount × oddsBp ÷ 10000` 을 ' +
+      '손으로 곱해 보면 이 값보다 후한 숫자가 나온다. **온체인 확정이 되면 둘이 일치한다** — ' +
+      '접수 때 가정한 판이 그대로 실현되기 때문이다.\n\n' +
+      '**`null` 인 경우** — ① 체인에 물어보지 못했다(`oddsBlockNumber === null`) ' +
+      '② 아직 온체인에 없는 이벤트다 ③ 컨트랙트가 산정을 거부했다(취소된 이벤트 · 정산된 ' +
+      '이벤트의 패배 선택지) ④ 서버 집계가 체인보다 후해서 값을 내지 않았다. ' +
+      '**어느 쪽인지 구분해 주지 않는다.** 화면 처리는 모두 같다 — 금액만 보여주고 예상 ' +
+      '수령액 자리는 비운다.\n\n' +
+      '`amount` 와 한 칸으로 묶지 않은 이유가 이것이다 — 금액은 항상 있고 이 값은 없을 수 있다.',
+    type: String,
+    nullable: true,
+    example: '7125',
+  })
+  estimatedPayout!: string | null;
+}
+
+/**
  * 베팅 이벤트 상세 응답.
  *
  * 목록 항목(`BettingEventItemDto`)의 필드를 그대로 유지하고 `totalPool` 과 선택지별 풀만
@@ -299,4 +352,17 @@ export class BettingEventDetailDto {
     nullable: true,
   })
   game!: BettingEventGameDto | null;
+
+  @ApiProperty({
+    description:
+      '조회자 본인의 베팅 (S15P21A503-570). **`null` 은 비로그인이거나 이 경기에 걸지 ' +
+      '않았다는 뜻**이고, 둘은 구분되지 않는다.\n\n' +
+      '접수(`QUEUED`)와 확정(`CONFIRMED`)을 모두 센다 — 사용자 입장에서는 둘 다 이미 ' +
+      '건 것이다. 거절(`REJECTED`)은 빼는데, 그 행은 다시 걸 때 제자리에서 재활용되므로 ' +
+      '(S15P21A503-315) 걸지 않은 것과 같은 상태다.\n\n' +
+      '**응답의 나머지 칸은 누가 보든 같다.** 개인 값은 이 칸 하나뿐이다.',
+    type: MyBetDto,
+    nullable: true,
+  })
+  myBet!: MyBetDto | null;
 }

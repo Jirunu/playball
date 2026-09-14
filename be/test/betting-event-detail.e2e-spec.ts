@@ -76,6 +76,13 @@ type Detail = {
   options: DetailOption[];
   oddsBlockNumber: string | null;
   game: DetailGame | null;
+  myBet: MyBet | null;
+};
+
+type MyBet = {
+  optionIndex: number;
+  amount: string;
+  estimatedPayout: string | null;
 };
 
 type DetailGame = {
@@ -297,8 +304,9 @@ describe('이벤트 상세 조회 (e2e)', () => {
     /**
      * 🔴 S15P21A503-554 가 뒤집은 동작이다. 그 전에는 `@Public()` 이라 200 이었다.
      *
-     * **응답 본문은 그대로다** — 상세에는 개인 필드가 없다. 바뀐 것은 인증 모드뿐이고,
-     * 이 파일의 나머지 케이스가 전부 그대로 통과하는 것이 그 증거다.
+     * **깨진 토큰을 익명으로 처리하지 않는 이유**는 S15P21A503-570 이 실은 개인 칸
+     * (`myBet`)에서 드러난다 — 세션이 끊긴 것을 그 칸이 빈 화면으로 알리면 사용자는
+     * *"안 걸었나?"* 와 *"로그인이 풀렸나?"* 를 구분할 수 없다.
      */
     it('깨진 토큰이 딸려 오면 익명이 아니라 401 이다', async () => {
       const id = await seedEvent();
@@ -494,6 +502,92 @@ describe('이벤트 상세 조회 (e2e)', () => {
       expect(detail.options.map((option) => option.oddsBp)).toEqual(['0', '0']);
       // 조회 실패가 아니므로 블록 번호는 남는다.
       expect(detail.oddsBlockNumber).toBe('0');
+    });
+  });
+
+  /**
+   * 내 베팅과 예상 수령액 (S15P21A503-570).
+   *
+   * 단위 스펙이 산식을 고정하므로 여기서 볼 것은 **목이 보여 주지 못하는 것** 둘이다.
+   *
+   * 1. **전역 가드가 실제로 토큰을 읽어 조회자를 넘기는가** — 같은 이벤트를 토큰 유무로
+   *    두 번 불러 응답이 갈리는지 본다
+   * 2. **상태 필터가 진짜 스키마에서 의도대로 도는가** — 거절 행이 섞여도 안 세는지는
+   *    실제 행이 있어야 보인다
+   */
+  describe('내 베팅', () => {
+    it('토큰이 없으면 걸었어도 null 이다', async () => {
+      const id = await seedEvent();
+      await seedBet(id, 0, 20000n, 'CONFIRMED', 20);
+
+      const detail = asDetail(await get(id.toString()).expect(200));
+
+      // 풀에는 잡히지만 개인 칸은 비어 있다 — 서버가 누구인지 모른다.
+      expect(detail.totalPool).toBe('20000');
+      expect(detail.myBet).toBeNull();
+    });
+
+    it('로그인했지만 안 건 경기면 null 이다', async () => {
+      const id = await seedEvent();
+
+      const detail = asDetail(
+        await get(id.toString(), memberToken).expect(200),
+      );
+
+      expect(detail.myBet).toBeNull();
+    });
+
+    it('확정 베팅이 예상 수령액과 함께 실린다', async () => {
+      const id = await seedEvent('9');
+      await seedBet(id, 0, 20000n, 'CONFIRMED', 21);
+      chain.setPreviewOdds(9n, 0, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 20000n,
+      });
+
+      const detail = asDetail(
+        await get(id.toString(), memberToken).expect(200),
+      );
+
+      expect(detail.myBet).toEqual({
+        optionIndex: 0,
+        amount: '20000',
+        // 20000 × 28500 ÷ 20000. 내 금액을 풀에 다시 더하지 않는다.
+        estimatedPayout: '28500',
+      });
+    });
+
+    // 체인에 아직 아무것도 없어도 내 금액을 더하면 분모가 생겨 견적이 나온다.
+    it('접수 베팅은 금액을 더한 가정으로 나온다', async () => {
+      const id = await seedEvent('10');
+      await seedBet(id, 0, 5000n, 'QUEUED', 22);
+
+      const detail = asDetail(
+        await get(id.toString(), memberToken).expect(200),
+      );
+
+      // 확정 베팅이 없으므로 풀은 0 이다. 접수분은 풀에 세지 않는다.
+      expect(detail.totalPool).toBe('0');
+      expect(detail.myBet).toEqual({
+        optionIndex: 0,
+        amount: '5000',
+        // 5000 × (5000 − 250) ÷ 5000. 수수료 5% 는 뺄셈으로만 만든다.
+        estimatedPayout: '4750',
+      });
+    });
+
+    // 거절 행은 다시 걸 때 제자리에서 재활용된다(S15P21A503-315). `베팅 완료` 로 치면
+    // 걸 수 있는 경기를 못 걸게 막는다.
+    it('거절된 베팅만 있으면 null 이다', async () => {
+      const id = await seedEvent();
+      await seedBet(id, 0, 20000n, 'REJECTED', 23);
+
+      const detail = asDetail(
+        await get(id.toString(), memberToken).expect(200),
+      );
+
+      expect(detail.myBet).toBeNull();
     });
   });
 

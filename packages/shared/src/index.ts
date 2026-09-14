@@ -28,6 +28,12 @@ export {
 export { issueNonce } from './nonce.js';
 
 export {
+  overpromisesAgainstChain,
+  quotePayout,
+  type PayoutQuote,
+} from './payout-quote.js';
+
+export {
   REJECT_REASONS,
   REJECT_REASON_MESSAGES,
   SERVER_REJECT_REASONS,

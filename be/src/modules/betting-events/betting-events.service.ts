@@ -10,6 +10,8 @@ import {
   BET_STATUSES,
   BETTING_EVENT_STATUSES,
   computeMetadataHash,
+  overpromisesAgainstChain,
+  quotePayout,
 } from '@app/shared';
 import type { BettingEventStatus, KboGameStatus } from '@app/shared';
 import {
@@ -45,6 +47,7 @@ import {
   type BettingEventDetailDto,
   type BettingEventDetailOptionDto,
   type BettingEventGameDto,
+  type MyBetDto,
 } from './dto/betting-event-detail.response.dto';
 import type { ChainTxReceiptDto } from './dto/chain-tx-receipt.response.dto';
 import type {
@@ -105,6 +108,33 @@ const PLACED_BET_STATUSES = [QUEUED, CONFIRMED];
  */
 type MyBetSnapshot = ReadonlySet<bigint> | null;
 
+/** 상세 조회자 본인의 베팅 한 건 (S15P21A503-570). */
+interface MyBetRow {
+  optionIndex: number;
+  amount: bigint;
+  /** `QUEUED` 또는 `CONFIRMED`. 이 값이 산식을 가른다 — {@link BettingEventsService.estimatePayout} */
+  status: string;
+}
+
+/**
+ * 예상 수령액을 내는 데 필요한 이벤트 쪽 값들 (S15P21A503-570).
+ *
+ * 인자 여섯 개를 나열하는 대신 묶는다 — 전부 같은 이벤트 하나에서 나온 값이고, 순서가
+ * 바뀌어도 타입이 같아 컴파일러가 못 잡는 조합(`totalPool` ↔ `eventId`)이 있다.
+ */
+interface MyBetContext {
+  /** 이벤트의 DB 기본키. `odds` 조회 열쇠를 만드는 데 쓴다 */
+  eventId: bigint;
+  /** 조회 시점에 판정한 상태. 저장값이 아니다 */
+  status: BettingEventStatus;
+  /** DB 의 확정 베팅 전체 합 */
+  totalPool: bigint;
+  /** 선택지별 확정 베팅 합. 없는 열쇠는 0 이다 */
+  poolByOption: ReadonlyMap<number, bigint>;
+  /** 같은 블록에서 읽은 선택지별 분자·분모 */
+  odds: OddsSnapshot;
+}
+
 /**
  * 트랜잭션이 블록체인 노드 브로드캐스트 전에 로컬에서 확실히 실패하여 대기 행(Pending)을 안전하게 삭제해야 하는 사유 목록.
  */
@@ -125,8 +155,15 @@ const DECIMAL = /^\d+$/;
 interface OddsSnapshot {
   /** 조회 기준 블록. `null` 이면 체인에 물어보지 못했다 */
   blockNumber: string | null;
-  /** `이벤트ID:선택지번호` → 기준점 정수 문자열 */
-  byOption: ReadonlyMap<string, string>;
+  /**
+   * `이벤트ID:선택지번호` → 컨트랙트가 돌려준 분자·분모 **그대로**.
+   *
+   * **표시용 배당률로 눌러 담지 않는다** (S15P21A503-570). `netPool ÷ optionPool` 을 여기서
+   * 끝내면 표시용 내림이 섞여 원래 분수를 되살릴 수 없고(`ChainPort` 의 `PreviewOdds` 주석),
+   * 예상 수령액은 그 분수가 있어야 나온다 — `amount × netPool ÷ optionPool` 이 컨트랙트
+   * `claimFor` 와 같은 식이다. 나눗셈은 응답을 조립하는 `toOddsBp` 한 곳에서만 한다.
+   */
+  byOption: ReadonlyMap<string, PreviewOdds>;
 }
 
 /** 체인에 물어보지 못했을 때의 묶음. 모든 조회가 센티널로 떨어진다. */
@@ -230,10 +267,7 @@ export class BettingEventsService {
                   blockNumber,
                 );
 
-                return [
-                  oddsKey(row.id, option.optionIndex),
-                  toOddsBp(preview),
-                ] as const;
+                return [oddsKey(row.id, option.optionIndex), preview] as const;
               })
             : [],
         ),
@@ -337,6 +371,144 @@ export class BettingEventsService {
     });
 
     return new Set(rows.map((row) => row.eventId));
+  }
+
+  /**
+   * 상세 조회자가 이 이벤트에 건 베팅 한 건을 읽는다 (S15P21A503-570).
+   *
+   * **행이 최대 하나인 것은 스키마가 보장한다** — `bets` 의 `@@unique([eventId, walletAddress])`
+   * 와 `users.walletAddress` 의 unique 가 겹쳐 1인 1이벤트 1회다. 그래서 응답도 배열이 아니라
+   * 객체 하나다.
+   *
+   * 상태 기준은 목록의 `myBetPlaced` 와 같은 {@link PLACED_BET_STATUSES} 다.
+   * **비로그인이면 쿼리를 아예 던지지 않는다** — 답이 `null` 로 정해져 있다.
+   *
+   * @param eventId 대상 이벤트의 DB 기본키
+   * @param user 조회자. 비로그인이면 null
+   * @returns 내 베팅의 선택지·금액·상태. 안 걸었으면 null
+   */
+  private async fetchMyBet(
+    eventId: bigint,
+    user: AuthenticatedUser | null,
+  ): Promise<MyBetRow | null> {
+    if (user === null) return null;
+
+    return this.prisma.bet.findFirst({
+      where: {
+        userId: BigInt(user.userId),
+        eventId,
+        status: { in: PLACED_BET_STATUSES },
+      },
+      select: { optionIndex: true, amount: true, status: true },
+    });
+  }
+
+  /**
+   * 내 베팅을 응답 칸으로 옮긴다 (S15P21A503-570).
+   *
+   * **금액과 예상 수령액을 한 칸으로 묶지 않는다.** `amount` 는 DB 값이라 항상 나오고
+   * `estimatedPayout` 은 체인에 달려 있어 `null` 일 수 있다.
+   *
+   * @param bet 내 베팅. 비로그인이거나 안 걸었으면 null
+   * @param context 산식에 필요한 이벤트 쪽 값들
+   * @returns 상세 응답의 `myBet` 칸
+   */
+  private toMyBet(
+    bet: MyBetRow | null,
+    context: MyBetContext,
+  ): MyBetDto | null {
+    if (bet === null) return null;
+
+    const payout = this.estimatePayout(bet, context);
+
+    return {
+      optionIndex: bet.optionIndex,
+      amount: bet.amount.toString(),
+      estimatedPayout: payout === null ? null : payout.toString(),
+    };
+  }
+
+  /**
+   * 내 선택지가 이겼을 때 받을 금액을 추정한다 (S15P21A503-570).
+   *
+   * ## 확정과 접수의 산식이 다르다
+   *
+   * | 내 베팅 | 내 돈의 위치 | 식 |
+   * |---|---|---|
+   * | `CONFIRMED` | **이미 온체인 풀 안** | `amount × netPool ÷ optionPool` |
+   * | `QUEUED` | 아직 체인에 없다 | `quotePayout` — 두 풀에 내 금액을 더한다 |
+   *
+   * 확정 베팅에 금액을 다시 더하면 **두 번 세어진다.** 반대로 접수 베팅을 더하지 않으면
+   * 체결된 뒤 값이 뛴다 — 두 산식은 같은 판을 다른 시점에서 말하는 것이고, 접수 때 가정한
+   * 판이 그대로 확정되므로 **두 값은 일치한다.**
+   *
+   * ## 확정 베팅에는 `overpromisesAgainstChain` 대조가 없다
+   *
+   * 분자(`netPool`)와 분모(`optionPool`)가 **둘 다 컨트랙트가 답한 값**이라 서버가 수수료를
+   * 계산하는 자리가 없다. `previewOdds` 의 `net = total - _rake(total, pool)` 과 `claimFor` 의
+   * `staked * (totalPool - _rake(...)) / winnerPool` 을 합치면 이 식 그대로이므로, 체인보다
+   * 후해질 방법이 없다. 대조가 필요한 쪽은 DB 집계를 쓰는 접수 갈래다.
+   *
+   * @param bet 내 베팅
+   * @param context 산식에 필요한 이벤트 쪽 값들
+   * @returns 원금을 포함한 추정 수령액. 낼 수 없으면 null
+   */
+  private estimatePayout(bet: MyBetRow, context: MyBetContext): bigint | null {
+    const preview = context.odds.byOption.get(
+      oddsKey(context.eventId, bet.optionIndex),
+    );
+
+    // 체인에 못 물어봤거나(`blockNumber === null`) 온체인 이벤트가 아니다.
+    // **이 칸만 비운다** — 배당 한 칸 때문에 상세 전체를 막지 않는 것과 같은 정책이다.
+    if (preview === undefined) return null;
+
+    if (bet.status === CONFIRMED) {
+      if (!preview.available) {
+        // 취소·정산 패배 선택지는 컨트랙트가 정상적으로 거부하는 경우라 조용히 비운다.
+        // 그 둘이 아닌데 거부당했다면 **체인이 우리가 아는 판을 보고 있지 않다는 뜻**이다 —
+        // 내 확정 베팅이 DB 에 있으니 그 선택지 풀이 0 일 수 없다(로컬 `CHAIN_ADAPTER=mock`).
+        if (context.status === OPEN || context.status === CLOSED) {
+          this.logger.warn(
+            `체인이 모르는 확정 베팅이 DB 에 있다 — 예상 수령액을 내지 않는다: ` +
+              `eventId=${context.eventId} optionIndex=${bet.optionIndex}`,
+          );
+        }
+        return null;
+      }
+
+      // 내 금액을 더하지 않는다. 이미 두 풀 안에 들어 있다.
+      return (bet.amount * preview.netPool) / preview.optionPool;
+    }
+
+    // ── 접수(QUEUED) ──
+    //
+    // 확정을 가정한 값이므로 **확정될 수 있는 이벤트에서만** 낸다. 정산·취소된 이벤트의
+    // 접수 베팅은 체인에 오르지 못하고 거절되므로, 그 가정 자체가 성립하지 않는다.
+    if (context.status !== OPEN && context.status !== CLOSED) return null;
+
+    if (preview.available) {
+      if (overpromisesAgainstChain(context.totalPool, preview.netPool)) {
+        this.logger.error(
+          `서버 산식이 체인보다 후하다 — 예상 수령액을 내지 않는다: ` +
+            `eventId=${context.eventId} totalPool=${context.totalPool} ` +
+            `netPool=${preview.netPool}`,
+        );
+        return null;
+      }
+    } else if ((context.poolByOption.get(bet.optionIndex) ?? 0n) !== 0n) {
+      this.logger.warn(
+        `체인이 모르는 풀이 DB 에 있다 — 예상 수령액을 내지 않는다: ` +
+          `eventId=${context.eventId} optionIndex=${bet.optionIndex}`,
+      );
+      return null;
+    }
+
+    // 여기까지 온 `available === false` 는 **그 선택지에 아직 확정 베팅이 하나도 없다**는
+    // 뜻뿐이다. 내 금액을 더하면 분모가 생겨 견적은 그대로 나온다 (`bets/quotes` 와 같다).
+    const optionPool = preview.available ? preview.optionPool : 0n;
+
+    return quotePayout(context.totalPool, optionPool, bet.amount)
+      .expectedPayout;
   }
 
   /**
@@ -528,11 +700,18 @@ export class BettingEventsService {
    *
    * 상태 판정은 목록과 같다 — 화면 마감이 지난 `OPEN` 은 `CLOSED` 로 나온다.
    *
+   * 로그인한 조회자에게는 **본인의 베팅 한 칸(`myBet`)을 얹는다** (S15P21A503-570).
+   * 나머지 칸은 누가 보든 같다.
+   *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @param user 조회자. 비로그인이면 null 이고 `myBet` 이 null 로 나간다
    * @returns 이벤트 상세 및 선택지별 풀 파생값
    * @throws {AppException} 404 그 ID 의 이벤트가 없음
    */
-  async getEvent(rawId: string): Promise<BettingEventDetailDto> {
+  async getEvent(
+    rawId: string,
+    user: AuthenticatedUser | null,
+  ): Promise<BettingEventDetailDto> {
     const id = BigInt(rawId);
 
     // 컬럼이 담을 수 없는 값은 **가리킬 수 있는 경기가 아예 없다.** 조회에 그대로 넣으면
@@ -593,6 +772,7 @@ export class BettingEventsService {
     const totalPool = options.reduce((sum, option) => sum + option.pool, 0n);
 
     const odds = await this.fetchOdds([row]);
+    const myBet = await this.fetchMyBet(id, user);
 
     const closingThreshold = new Date(
       Date.now() + this.closeMarginSeconds * 1000,
@@ -600,6 +780,7 @@ export class BettingEventsService {
     const displayClosesAt = new Date(
       row.closesAt.getTime() - this.closeMarginSeconds * 1000,
     );
+    const status = deriveStatus(row.status, row.closesAt, closingThreshold);
 
     return {
       id: row.id.toString(),
@@ -613,7 +794,7 @@ export class BettingEventsService {
           odds.byOption.get(oddsKey(row.id, option.optionIndex)),
         ),
       ),
-      status: deriveStatus(row.status, row.closesAt, closingThreshold),
+      status,
       startsAt: row.startsAt.toISOString(),
       closesAt: row.closesAt.toISOString(),
       displayClosesAt: displayClosesAt.toISOString(),
@@ -623,6 +804,13 @@ export class BettingEventsService {
       createdAt: row.createdAt.toISOString(),
       oddsBlockNumber: odds.blockNumber,
       game: toGameDto(row.kboGame),
+      myBet: this.toMyBet(myBet, {
+        eventId: row.id,
+        status,
+        totalPool,
+        poolByOption,
+        odds,
+      }),
     };
   }
 
@@ -1258,13 +1446,13 @@ function deriveStatus(
  *
  * @param option 선택지와 그 선택지에 걸린 금액
  * @param totalPool 이벤트 전체 풀
- * @param oddsBp 온체인에서 읽은 기준점 정수 문자열. 없으면 산정 불가로 답한다
+ * @param preview 온체인에서 읽은 분자·분모. 없으면 산정 불가로 답한다
  * @returns 상세·목록 응답의 선택지 항목
  */
 function toDetailOption(
   option: { optionIndex: number; label: string; pool: bigint },
   totalPool: bigint,
-  oddsBp: string | undefined,
+  preview: PreviewOdds | undefined,
 ): BettingEventDetailOptionDto {
   return {
     optionIndex: option.optionIndex,
@@ -1274,7 +1462,7 @@ function toDetailOption(
       totalPool === 0n
         ? 0
         : Number((option.pool * BASIS_POINT_SCALE) / totalPool),
-    oddsBp: oddsBp ?? ODDS_UNAVAILABLE,
+    oddsBp: toOddsBp(preview),
   };
 }
 
@@ -1318,12 +1506,13 @@ function oddsKey(eventId: bigint, optionIndex: number): string {
  * **곱셈을 먼저 하고 나눗셈은 마지막 한 번만 한다.** 비율을 먼저 내리면 대부분의 배분에서
  * 0 이 된다. 수수료는 컨트랙트가 이미 뗐으므로 여기서 다시 계산하지 않는다.
  *
- * @param preview 컨트랙트가 돌려준 산정 가능 여부와 분자·분모
+ * @param preview 컨트랙트가 돌려준 산정 가능 여부와 분자·분모. `undefined` 는 체인에 물어보지
+ * 못했거나 온체인 이벤트가 아니라는 뜻이다 — 화면 처리가 같아 산정 불가와 같은 값을 준다
  * @returns 기준점 정수 문자열, 또는 산정 불가를 뜻하는 `ODDS_UNAVAILABLE`
  */
-function toOddsBp(preview: PreviewOdds): string {
+function toOddsBp(preview: PreviewOdds | undefined): string {
   // 산정 불가일 때 숫자 두 개는 의미가 없다. 사유도 알 수 없으므로 추정하지 않는다.
-  if (!preview.available) return ODDS_UNAVAILABLE;
+  if (preview === undefined || !preview.available) return ODDS_UNAVAILABLE;
 
   return (
     (preview.netPool * BASIS_POINT_SCALE) /
