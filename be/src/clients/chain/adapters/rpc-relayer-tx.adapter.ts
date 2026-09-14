@@ -96,6 +96,38 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
   private readonly contract: PredictionMarketRelayer;
   private readonly signer: NonceManager;
 
+  /**
+   * 전송 직렬화 체인 (S15P21A503-479, 감사 CHN-07).
+   *
+   * ## 왜 한 줄로 세우나
+   *
+   * 이 어댑터는 싱글턴이고 안의 `NonceManager` 도 하나인데, 부르는 곳이 셋이다 —
+   * 배치 워커(`relayer.service.ts`) · 수령 API(`claims.service.ts`) ·
+   * 인출 API(`withdrawals.service.ts`). **뒤 둘은 HTTP 요청 경로라 동시 실행이 정상이다.**
+   *
+   * ethers `NonceManager.reset()` 은 `#delta` 와 `#noncePromise` 를 **전역으로** 지운다.
+   * 누가 예약해 뒀는지 보지 않는다.
+   *
+   * ```text
+   * A(수령)  delta 0 → 1 예약, in-flight
+   * B(인출)  delta 1 → 2 예약, in-flight
+   * A 실패   reset() → delta = 0, noncePromise = null
+   * C(배치)  체인의 pending 논스를 새로 읽는다
+   *          ⚠️ B 는 아직 브로드캐스트 전이라 그 값에 반영돼 있지 않다
+   *          → C 와 B 가 같은 논스를 받는다
+   * ```
+   *
+   * 결과는 하나가 다른 하나를 밀어내거나(`replacement transaction underpriced`)
+   * `NONCE_CONFLICT` 다.
+   *
+   * ## 대가는 처리량이다 — 그리고 잃을 것이 없다
+   *
+   * 릴레이어 계정이 하나뿐이라 **논스는 어차피 직렬**이고, 병렬로 보내 봐야 체인이
+   * 순서대로만 처리한다. 수령·인출 요청이 앞 건의 브로드캐스트를 기다리게 되지만,
+   * 배치 주기가 3초(`RELAYER_POLL_MS`)라 병목이 아니다.
+   */
+  private chain: Promise<unknown> = Promise.resolve();
+
   constructor(
     rpcUrl: string,
     marketAddress: string,
@@ -227,7 +259,32 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
    * @param call - 실행할 컨트랙트 호출
    * @returns 트랜잭션 브로드캐스트 결과
    */
-  private async send(
+  private send(
+    call: () => Promise<ContractTransactionResponse>,
+  ): Promise<SentTx> {
+    const next = this.chain.then(() => this.sendNow(call));
+
+    // 🔴 **체인은 언제나 resolve 로 이어 둔다.** 이 한 줄이 두 가지를 동시에 한다.
+    //
+    // ① 앞 건의 실패가 뒤 건을 막지 않는다 — 체인이 reject 로 남으면 다음 `then` 의
+    //    이행 핸들러가 실행되지 않아 **그 뒤의 모든 전송이 조용히 건너뛰어진다.**
+    //    수령 되돌림(`AlreadyClaimed`)은 정상 결과라 흔하다.
+    // ② unhandled rejection 이 나지 않는다 — 실패 뒤에 다음 전송이 오지 않으면
+    //    `next` 의 거부를 아무도 받지 않는다.
+    //
+    // `next` 자체는 호출자에게 그대로 돌려주므로 실패는 정상적으로 전파된다.
+    this.chain = next.catch(() => undefined);
+
+    return next;
+  }
+
+  /**
+   * 실제 전송. **직렬화된 뒤에만 불린다** — 위 {@link send} 참고.
+   *
+   * `reset()` 이 여기 남아 있는 것이 안전한 이유가 직렬화다. 리셋하는 시점에
+   * **in-flight 인 다른 전송이 없으므로**, 남의 예약을 지울 일이 없다.
+   */
+  private async sendNow(
     call: () => Promise<ContractTransactionResponse>,
   ): Promise<SentTx> {
     try {
