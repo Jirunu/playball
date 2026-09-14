@@ -25,7 +25,9 @@ import { hashPassword } from '../src/modules/auth/password';
  *    거절 건이 정말 빠지는지는 진짜 행을 넣어 봐야 안다
  * 2. **잘못된 `id` 가 400 인가 500 인가** — `BigInt('abc')` 가 서비스까지 흘러가면 500 이 된다.
  *    `BIGINT` 범위를 넘는 값도 드라이버까지 가면 500 이다(-277 이 겪은 자리)
- * 3. **비로그인·만료 토큰으로 열리는가** — `@Public()` 은 가드가 실제로 읽어야 동작한다
+ * 3. **비로그인이 열리고 깨진 토큰이 401 인가** — S15P21A503-554 가 이 컨트롤러의
+ *    `@Public()` 을 걷어내고 `@OptionalAuth()` 로 통일했다. 상세는 개인 필드가 없어 지금은
+ *    얻는 것이 없지만, 예외를 남겼다가 S15P21A503-570 에서 다시 지우는 왕복을 피한 선택이다
  * 4. **목록의 `id` 로 상세를 부를 수 있는가** — 두 응답이 같은 식별자를 쓴다는 약속
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
@@ -292,12 +294,20 @@ describe('이벤트 상세 조회 (e2e)', () => {
       expect(asDetail(response).id).toBe(id.toString());
     });
 
-    // 프론트는 토큰이 있으면 모든 요청에 자동으로 싣는다(`fe/src/app/api/client.ts`).
-    // 여기서 토큰을 검사하면 만료된 토큰을 가진 사람이 상세조차 못 본다.
-    it('깨진 토큰이 딸려 와도 200 이다', async () => {
+    /**
+     * 🔴 S15P21A503-554 가 뒤집은 동작이다. 그 전에는 `@Public()` 이라 200 이었다.
+     *
+     * **응답 본문은 그대로다** — 상세에는 개인 필드가 없다. 바뀐 것은 인증 모드뿐이고,
+     * 이 파일의 나머지 케이스가 전부 그대로 통과하는 것이 그 증거다.
+     */
+    it('깨진 토큰이 딸려 오면 익명이 아니라 401 이다', async () => {
       const id = await seedEvent();
 
-      await get(id.toString(), 'this.is.not.a.jwt').expect(200);
+      const response = await get(id.toString(), 'this.is.not.a.jwt').expect(
+        401,
+      );
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
     });
 
     it('일반 회원도 200 이다', async () => {
