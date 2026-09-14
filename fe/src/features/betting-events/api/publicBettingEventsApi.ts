@@ -114,6 +114,18 @@ function parseBettingEvent(value: unknown): BettingEvent {
   if (typeof value.venue === 'string') event.venue = value.venue
   if (typeof value.participantCount === 'number') event.participantCount = value.participantCount
 
+  /*
+    내 참여 여부 (S15P21A503-579). **`null` 도 받는다** — 비로그인이라는 뜻이고 `false`
+    와 다르다.
+
+    필수로 검증하지 않는 이유: 이 칸 하나가 어긋나게 왔다고 목록 전체를 `TypeError` 로
+    죽이는 것은 과하다. 취소 상태값 철자 하나 때문에 목록이 통째로 안 뜨던 일이 이미 있었다.
+    형식이 아니면 조용히 버리고, 카드는 `=== true` 만 보므로 스티커가 안 붙을 뿐이다.
+  */
+  if (typeof value.myBetPlaced === 'boolean' || value.myBetPlaced === null) {
+    event.myBetPlaced = value.myBetPlaced
+  }
+
   return event
 }
 
