@@ -58,6 +58,23 @@ const THROTTLE_ENV = {
  * import)에 평가되는데 그때는 Nest 의 DI 가 아직 없다. 대신 {@link THROTTLE_ENV} 를
  * 그대로 써서 **기본값과 검증 규칙이 `envSchema` 와 갈라지지 않게** 한다.
  *
+ * ## ⚠️ 여기서 읽는 값은 `be/.env` **파일로는 바꿀 수 없다**
+ *
+ * 이 함수는 `process.env` 를 직접 본다. 그런데 그 파일을 `process.env` 에 넣어 주는 것은
+ * `ConfigModule.forRoot()` 이고, **그것이 이 함수보다 나중에 돈다.** `app.module.ts` 가
+ * 맨 위에서 도메인 모듈을 import 하므로 컨트롤러의 `@Throttle` 이 먼저 평가되기 때문이다.
+ * 실측 순서는 `readThrottleEnv` ×2 (auth · AI) → `ConfigModule.forRoot` 였다.
+ *
+ * | 값 | 읽는 경로 | `be/.env` 파일 |
+ * |---|---|---|
+ * | `THROTTLE_DEFAULT_*` | `ThrottlerModule.forRootAsync` → `ConfigService` | ✅ 먹는다 |
+ * | `THROTTLE_AUTH_*` · `THROTTLE_AI_*` | 이 함수 (`@Throttle` 데코레이터) | ❌ **무시된다** |
+ *
+ * **운영·개발 배포에는 영향이 없다.** dev·prod 는 Compose 가 `/etc/pred-block/*.env` 를
+ * 컨테이너 환경변수로 넣으므로 진짜 `process.env` 다. 테스트도 jest `setupFiles` 의
+ * `test/setup-env.ts` 가 모듈 import 보다 먼저 돌아 정상이다. **어긋나는 것은 로컬
+ * `pnpm dev` 하나뿐이고**, 거기서 인증·AI 상한을 바꾸려면 파일이 아니라 셸 환경변수로 준다.
+ *
  * @returns 검증·형변환이 끝난 레이트리밋 값
  */
 export function readThrottleEnv() {

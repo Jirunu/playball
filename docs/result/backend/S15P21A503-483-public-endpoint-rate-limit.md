@@ -207,7 +207,7 @@ BE 는 loopback 에만 바인딩되고 Host Nginx 가 `/api/v1/` 을 프록시�
 
 ## 6. 아직 안 끝난 것 / 남은 위험
 
-### 6-1. 🔴 Nginx 의 `X-Forwarded-For` 를 확인받아야 한다
+### 6-1. Nginx 의 `X-Forwarded-For` — dev 는 해소, **prod 는 릴리스 전 게이트**
 
 `trust proxy` 는 **짝이 맞아야** 동작한다. Host Nginx 에 이 줄이 있어야 한다.
 
@@ -215,9 +215,24 @@ BE 는 loopback 에만 바인딩되고 Host Nginx 가 `/api/v1/` 을 프록시�
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 
-**그 설정은 저장소 밖(EC2 호스트)이라 확인할 수 없었다.** 없으면 이 티켓의 상한이 **전 사용자를 한 바구니에 넣는다** — 배포 전에 인프라 담당자 확인이 필요하다.
+이 문서를 처음 쓸 때는 *"저장소 밖(EC2 호스트)이라 확인할 수 없다"* 가 결론이었다. **S15P21A503-569 가 Host Nginx 설정을 저장소로 옮기면서 확인 가능해졌고**, 두 환경의 답이 갈렸다.
 
-> 이것이 계획서 §6 Q2 가 *"선행 조건"* 이라고 적은 항목이고, **아직 해소되지 않았다.**
+| 환경 | 배포 브랜치 | 호스트 상태 |
+|---|---|---|
+| dev (8001) | `develop` | ✅ **헤더 있음** — 569 가 반영·검증 완료(`check-drift.sh` → `OK`) |
+| prod (8000) | `master` | 🔴 **헤더 없음** — 저장소([`infra/nginx/pred-block-prod.conf`](../../../infra/nginx/pred-block-prod.conf))에만 있다 |
+
+**그래서 이 티켓을 `develop` 에 머지하는 것은 안전하다** — prod 는 `master` 에서 배포되기 때문이다([`infra/CI-CD.md`](../../../infra/CI-CD.md) 배포 대상 표).
+
+🔴 **다만 prod 릴리스 전에 반드시 호스트에 반영해야 한다.** 안 하면 모든 요청의 IP 가 프록시 주소 하나로 수렴해 **로그인 10회/분을 전원이 공유**한다 — 11번째부터 전원 429 다.
+
+```bash
+sudo cp infra/nginx/pred-block-prod.conf /etc/nginx/sites-enabled/pred-block-prod
+sudo nginx -t && sudo systemctl reload nginx   # restart 금지 — dev(8001)까지 끊긴다
+bash infra/nginx/check-drift.sh                # OK 인지 확인
+```
+
+> S15P21A503-535 런북이 헤더를 뺀 것은 **당시에는 옳았다** — `be/src` 에 `req.ip`·`trust proxy` 가 0 건이었다. 대신 *"백엔드가 클라이언트 IP 를 쓰게 되면 둘을 함께 넣는다"* 는 조건을 남겼고, **이 티켓이 그 조건을 만들었다.** 569 는 535 의 결정을 뒤집은 것이 아니라 그 단서를 이행한 것이다.
 
 ### 6-2. 🟡 인증 경로도 IP 로 센다
 
@@ -229,7 +244,26 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
 같은 와이파이를 쓰면 여러 명이 **한 공인 IP** 로 묶인다. 발표·심사 당일에 상한이 걸리는 것이 가장 나쁜 결과다.
 
-값이 전부 환경변수라 `.env` 만 바꾸면 된다. `.env.example` 에 그 경고를 적어 뒀다.
+값이 전부 환경변수라 배포 환경의 env 파일만 바꾸면 된다. `.env.example` 에 그 경고를 적어 뒀다.
+
+**얼마나 빠듯한지 계산해 둔다.** 화면이 3초 간격으로 도는 폴링이 둘 있다(수령 확정·인출 확정) — 하나가 **분당 20회**다. 같은 와이파이면 공인 IP 하나로 묶이므로 **세 사람이 동시에 폴링하면 그것만으로 60회/분**이고, 기본 상한 120 의 절반이 폴링에 먹힌다. 일반 조회가 그 위에 얹힌다.
+
+⚠️ **e2e 는 이 값을 검증하지 않는다.** `.env.test` 가 `THROTTLE_DEFAULT_LIMIT=100000` 이라 (한 스위트가 같은 IP 로 수백 건을 던지므로 그래야 한다) **운영 기본값 120 은 테스트로 밟아 본 값이 아니다.**
+
+### 6-3-1. ⚠️ AUTH·AI 상한은 `be/.env` **파일**로 바뀌지 않는다
+
+`@Throttle` 데코레이터가 쓰는 {@link readThrottleEnv} 는 `process.env` 를 직접 읽는데, 그 파일을 `process.env` 에 넣는 `ConfigModule.forRoot()` 가 **그보다 나중에 돈다.** `app.module.ts` 가 맨 위에서 도메인 모듈을 import 하므로 컨트롤러의 데코레이터가 먼저 평가되기 때문이다.
+
+실측으로 확인했다 — 평가 순서는 `readThrottleEnv` ×2(auth · AI) → `ConfigModule.forRoot` 였다.
+
+| 값 | 읽는 경로 | `be/.env` 파일 |
+|---|---|---|
+| `THROTTLE_DEFAULT_*` | `ThrottlerModule.forRootAsync` → `ConfigService` | ✅ 먹는다 |
+| `THROTTLE_AUTH_*` · `THROTTLE_AI_*` | `readThrottleEnv` (`@Throttle`) | ❌ **무시된다** |
+
+**배포에는 영향이 없다.** dev·prod 는 Compose 가 `/etc/pred-block/*.env` 를 **컨테이너 환경변수**로 넣으므로 진짜 `process.env` 이고, 테스트도 jest `setupFiles` 가 모듈 import 보다 먼저 돈다. 어긋나는 것은 로컬 `pnpm dev` 하나뿐이라 고치지 않고 **`env.schema.ts` 와 `.env.example` 에 적어 두었다** — 데코레이터가 DI 보다 먼저 평가되는 것은 우회할 수 없고, 우회하려고 부트스트랩에 dotenv 를 하나 더 얹으면 설정 출처가 두 곳이 된다(S15P21A503-424 가 없앤 문제다).
+
+> 시연 당일 값을 올릴 자리는 `/etc/pred-block/prod.env` 이고, **그쪽은 정상 동작한다.**
 
 ### 6-4. 🔵 FE 에 429 처리를 알려야 한다
 
