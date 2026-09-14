@@ -147,12 +147,18 @@ export class ScheduleCollectWorker {
         awayTeam: game.awayTeam,
         homeTeam: game.homeTeam,
         status: game.status,
+        stadium: game.stadium,
       },
-      // 갱신하는 칸은 둘뿐이다. bettingEventId 는 인덱서 소유라 건드리지 않는다 —
-      // 우천으로 시각이 바뀌거나 경기가 끝나면 이 둘만 움직인다.
+      // bettingEventId 는 인덱서 소유라 건드리지 않는다 — 우천으로 시각이 바뀌거나 경기가
+      // 끝나면 아래 칸들만 움직인다.
       update: {
         startsAt: game.startsAt,
         status: game.status,
+        // **값이 없으면 키를 아예 넣지 않는다** (S15P21A503-555). 넣지 않으면 이 컬럼이
+        // 생기기 전부터 있던 오늘 경기 줄은 영영 null 로 남고(수집은 하루 한 번이라 같은
+        // 날 두 번째 실행부터는 전부 이 경로다), 무조건 덮어쓰면 AI 가 잠깐 옛 이미지로
+        // 돌아갔을 때 이미 채워진 값이 지워진다. 둘을 동시에 피하는 모양이다.
+        ...(game.stadium === null ? {} : { stadium: game.stadium }),
       },
     });
 

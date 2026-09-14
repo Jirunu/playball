@@ -92,6 +92,7 @@ type DetailGame = {
   awayTeam: string;
   homeTeam: string;
   status: string;
+  stadium: string | null;
 };
 
 function asDetail(response: request.Response): Detail {
@@ -165,6 +166,8 @@ describe('이벤트 상세 조회 (e2e)', () => {
     awayTeam: '한화',
     homeTeam: 'LG',
     status: 'SCHEDULED',
+    // AI 가 정식명으로 바꿔서 준 값이다 (S15P21A503-555). 팀명과 달리 축약명이 아니다.
+    stadium: '잠실야구장',
   } as const;
 
   /** FK 순서대로 지운다. 경기는 이벤트를 참조하므로 이벤트보다 먼저다. */
@@ -351,6 +354,7 @@ describe('이벤트 상세 조회 (e2e)', () => {
         awayTeam: '한화',
         homeTeam: 'LG',
         status: 'SCHEDULED',
+        stadium: '잠실야구장',
       });
     });
 

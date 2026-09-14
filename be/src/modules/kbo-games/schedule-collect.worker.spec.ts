@@ -45,6 +45,7 @@ function scheduled(
   awayTeam: string,
   homeTeam: string,
   startsAt: Date | null = SIX_THIRTY_PM,
+  stadium: string | null = '잠실야구장',
 ): ScheduleGame {
   // 점수 두 칸은 이 잡이 보지 않는 값이다 (S15P21A503-494 가 포트에 올렸다).
   return {
@@ -54,6 +55,20 @@ function scheduled(
     status: 'SCHEDULED',
     awayScore: null,
     homeScore: null,
+    stadium,
+  };
+}
+
+/** 시작 시각이 없는 경기 (취소·시각 미정). `updateMany` 경로로 간다. */
+function withoutStartsAt(status: string): ScheduleGame {
+  return {
+    awayTeam: '두산',
+    homeTeam: 'LG',
+    startsAt: null,
+    status,
+    awayScore: null,
+    homeScore: null,
+    stadium: '잠실야구장',
   };
 }
 
@@ -181,7 +196,7 @@ describe('ScheduleCollectWorker', () => {
   });
 
   describe('저장', () => {
-    it('유니크 키로 upsert 하고 갱신은 startsAt·status 만 건드린다', async () => {
+    it('유니크 키로 upsert 하고 갱신은 startsAt·status·stadium 만 건드린다', async () => {
       const { worker, ai, upsert } = createWorker();
       ai.returns([scheduled('두산', 'LG')]);
 
@@ -201,11 +216,13 @@ describe('ScheduleCollectWorker', () => {
         awayTeam: '두산',
         homeTeam: 'LG',
         status: 'SCHEDULED',
+        stadium: '잠실야구장',
       });
       // bettingEventId 는 인덱서 소유다. 여기서 덮으면 이미 만들어진 이벤트와의 연결이 끊긴다.
       expect(arg.update).toEqual({
         startsAt: SIX_THIRTY_PM,
         status: 'SCHEDULED',
+        stadium: '잠실야구장',
       });
     });
 
@@ -282,16 +299,7 @@ describe('ScheduleCollectWorker', () => {
       const { worker, ai, upsert, updateMany } = createWorker({
         updatedRows: 1,
       });
-      ai.returns([
-        {
-          awayTeam: '두산',
-          homeTeam: 'LG',
-          startsAt: null,
-          status: 'CANCELLED',
-          awayScore: null,
-          homeScore: null,
-        },
-      ]);
+      ai.returns([withoutStartsAt('CANCELLED')]);
 
       const result = await worker.runOnce(AT_SIX);
 
@@ -307,16 +315,7 @@ describe('ScheduleCollectWorker', () => {
 
     it('없는 경기면 만들지 않고 경고를 남긴다', async () => {
       const { worker, ai, upsert, warn } = createWorker({ updatedRows: 0 });
-      ai.returns([
-        {
-          awayTeam: '두산',
-          homeTeam: 'LG',
-          startsAt: null,
-          status: 'CANCELLED',
-          awayScore: null,
-          homeScore: null,
-        },
-      ]);
+      ai.returns([withoutStartsAt('CANCELLED')]);
 
       const result = await worker.runOnce(AT_SIX);
 
@@ -325,6 +324,49 @@ describe('ScheduleCollectWorker', () => {
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining('시작 시각 없는 신규 경기'),
       );
+    });
+  });
+
+  /**
+   * 구장 저장 (S15P21A503-555).
+   *
+   * 완료 기준 둘이 여기에 걸린다 — *"수집 워커가 채운다"* 와 *"AI 가 필드를 주지 않아도
+   * 죽지 않는다"*. 뒤의 것은 어댑터가 `null` 로 눕혀서 오므로 여기서는 **그 `null` 이 기존
+   * 값을 지우지 않는지**를 본다. 지우면 AI 가 잠깐 옛 이미지로 돌아간 사이에 이미 채워진
+   * 구장이 사라진다.
+   */
+  describe('구장', () => {
+    it('AI 가 준 구장명을 그대로 넣는다', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([scheduled('두산', 'LG', SIX_THIRTY_PM, '한화생명 볼파크')]);
+
+      await worker.runOnce(AT_SIX);
+
+      // 변환표는 AI 에 있다 — BE 는 받은 문자열을 손대지 않는다.
+      expect(upsertArg(upsert).create.stadium).toBe('한화생명 볼파크');
+      expect(upsertArg(upsert).update.stadium).toBe('한화생명 볼파크');
+    });
+
+    it('구장이 없으면 update 에 키를 넣지 않는다 (기존 값을 지우지 않는다)', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([scheduled('두산', 'LG', SIX_THIRTY_PM, null)]);
+
+      await worker.runOnce(AT_SIX);
+
+      // create 는 null 로 만들어도 된다 — 어차피 없던 줄이다.
+      expect(upsertArg(upsert).create.stadium).toBeNull();
+      // update 는 다르다. 키가 있으면 Prisma 가 null 을 써서 기존 값을 지운다.
+      expect(upsertArg(upsert).update).not.toHaveProperty('stadium');
+    });
+
+    it('구장이 없어도 경기는 저장된다', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([scheduled('두산', 'LG', SIX_THIRTY_PM, null)]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(upsert).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ saved: 1, skipped: 0 });
     });
   });
 

@@ -291,6 +291,7 @@ describe('HttpAiAdapter', () => {
           status: 'SCHEDULED',
           away_score: null,
           home_score: null,
+          stadium: '잠실야구장',
         },
       ],
     };
@@ -320,9 +321,50 @@ describe('HttpAiAdapter', () => {
             status: 'SCHEDULED',
             awayScore: null,
             homeScore: null,
+            stadium: '잠실야구장',
           },
         ],
       });
+    });
+
+    /**
+     * 구장 (S15P21A503-555).
+     *
+     * 지금 AI 는 `stadium: str` 필수라 항상 보낸다. 그런데도 세 모양을 전부 받아 주는 것은
+     * **키가 없는 이미지가 도는 경로가 남아 있기** 때문이다 — 배포 healthcheck 실패 시의
+     * 롤백과 로컬의 옛 `ai` 컨테이너. 여기서 막으면 구장 하나 때문에 **그날 일정 전체**가
+     * 버려지고 이벤트가 하나도 생기지 않는다.
+     *
+     * 빈 문자열은 다른 이유다 — 스크래퍼가 빈 셀을 `get_text(strip=True)` 로 읽어 `""` 를
+     * 준다. 그대로 저장하면 "구장 없음" 이 `NULL` 과 `''` 두 모양으로 갈린다.
+     */
+    it.each([
+      ['키가 아예 없으면 (550 이전 AI)', {}],
+      ['null 이면', { stadium: null }],
+      ['빈 문자열이면 (스크래퍼의 빈 셀)', { stadium: '' }],
+    ])('stadium 이 %s null 로 눕고 응답은 버리지 않는다', async (_l, patch) => {
+      const game = { ...SCHEDULE.games[0] };
+      delete (game as { stadium?: unknown }).stadium;
+
+      mockFetch(() =>
+        jsonResponse({
+          date: '2026-09-11',
+          games: [{ ...game, ...patch }],
+        }),
+      );
+
+      const result = await new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
+      ).fetchSchedule({ date: '2026-09-11' });
+
+      expect(result.games).toHaveLength(1);
+      expect(result.games[0]?.stadium).toBeNull();
+      // 나머지 칸은 멀쩡해야 한다 — 구장 하나가 경기를 못 쓰게 만들면 안 된다.
+      expect(result.games[0]?.awayTeam).toBe('두산');
     });
 
     it('휴식일(games: [])은 실패가 아니다', async () => {

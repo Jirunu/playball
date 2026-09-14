@@ -78,6 +78,16 @@ export interface ScheduleGame {
   awayScore: number | null;
   /** 홈 팀 최종 점수. `awayScore` 와 같은 규칙이다. */
   homeScore: number | null;
+  /**
+   * 경기가 열리는 구장 (S15P21A503-555). **AI 가 정식명으로 바꿔서 준다**
+   * (`routers/schedule.py` 의 `_STADIUM_ABBR_TO_FULL`) — 팀명과 달리 축약명이 아니다.
+   * 표에 없는 구장(제2구장 등)은 축약명이 그대로 흘러오므로 **BE 는 받은 문자열을 그대로
+   * 쓴다.**
+   *
+   * **`null` 은 "AI 가 값을 주지 못했다" 하나만 뜻한다.** 어댑터가 세 경우를 여기로 눕힌다 —
+   * 키 누락(550 이전 이미지) · `null` · 빈 문자열(스크래퍼가 빈 셀을 `""` 로 준다).
+   */
+  stadium: string | null;
 }
 
 /** 하루치 경기 일정. 휴식일은 `games: []` 로 온다 — 실패가 아니다. */

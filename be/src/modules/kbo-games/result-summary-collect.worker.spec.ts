@@ -51,6 +51,8 @@ function finished(
     status: 'FINISHED',
     awayScore,
     homeScore,
+    // 이 잡은 구장을 보지 않는다 (S15P21A503-555 가 포트에 올렸다). 포트를 만족시키는 값.
+    stadium: '잠실야구장',
   };
 }
 
