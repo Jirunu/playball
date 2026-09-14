@@ -107,3 +107,23 @@ def test_generate_summary_falls_back_when_generated_fact_has_banned_language() -
 
     assert response.notable_facts == []
     assert fake_client.chat.completions.calls == 2
+
+
+def test_generate_summary_falls_back_when_generated_fact_has_polite_tone() -> None:
+    polite_payload = json.dumps({"notable_facts": ["한화는 최근 5경기 중 4패를 기록했습니다"]})
+    fake_client = _FakeClient([polite_payload, polite_payload])
+
+    response = generate_summary(_sample_request(), client=fake_client)
+
+    assert response.notable_facts == []
+    assert fake_client.chat.completions.calls == 2
+
+
+def test_generate_summary_accepts_plain_ending_tone() -> None:
+    facts = ["한화는 최근 5경기 중 4패를 기록했다"]
+    fake_client = _FakeClient([json.dumps({"notable_facts": facts})])
+
+    response = generate_summary(_sample_request(), client=fake_client)
+
+    assert response.notable_facts == facts
+    assert fake_client.chat.completions.calls == 1
