@@ -115,6 +115,8 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
   let ENTRIES_PATH: string;
   let drawnEventId: bigint;
   let openEventId: bigint;
+  /** 아직 마감 전인 응모 (S15P21A503-478). 위 `openEventId` 는 마감이 지났다. */
+  let futureOpenEventId: bigint;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -281,6 +283,29 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
     });
     openEventId = open.id;
 
+    /**
+     * 🔴 **아직 마감 전인 응모** (S15P21A503-478).
+     *
+     * 위 `open` 은 이름과 달리 `closesAt` 이 **과거**다 — 그래서 노출 상태는 `CLOSED` 다.
+     * 판정이 *"항상 CLOSED"* 로 퇴화하는 것을 잡으려면 진짜 열려 있는 것도 하나 필요하다.
+     *
+     * 여기만 **상대 시각**을 쓴다. 위 픽스처들은 고정 날짜(`at()`)라 시간이 흐르면 전부
+     * 과거가 되는데, 이 줄은 *"미래"* 라는 성질 자체가 단정의 대상이다.
+     */
+    const futureOpen = await prisma.raffleEvent.create({
+      data: {
+        title: '내년 사인 배트 응모',
+        opensAt: at(0),
+        closesAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+        entryPrice: ENTRY_PRICE,
+        status: 'OPEN',
+        createdBy: memberId,
+        prizes: { create: [{ rank: 1, name: '사인 배트', quantity: 1 }] },
+      },
+      select: { id: true },
+    });
+    futureOpenEventId = futureOpen.id;
+
     await prisma.raffleEntry.createMany({
       data: [
         // 추첨 끝난 이벤트 — 3장
@@ -298,6 +323,14 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
           userId: memberId,
           quantity: 1,
           createdAt: at(20),
+        },
+        // 아직 마감 전 이벤트 — 1장 (S15P21A503-478)
+        {
+          requestId: 'e2e-history-entry-future',
+          raffleEventId: futureOpenEventId,
+          userId: memberId,
+          quantity: 1,
+          createdAt: at(21),
         },
         // 남의 응모 — 같은 이벤트에 있어도 내 목록에 나오면 안 된다
         {
@@ -390,9 +423,11 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
     it('내 응모만 최신순으로 돌려준다', async () => {
       const page = asData<Page<Entry>>(await get(ENTRIES_PATH).expect(200));
 
-      // 남의 응모가 같은 이벤트에 있어도 내 것 둘만 온다.
-      expect(page.totalElements).toBe(2);
+      // 남의 응모가 같은 이벤트에 있어도 내 것 셋만 온다.
+      // (S15P21A503-478 이 "아직 마감 전" 케이스를 하나 더 심었다)
+      expect(page.totalElements).toBe(3);
       expect(page.items.map((item) => item.raffleEventId)).toEqual([
+        futureOpenEventId.toString(),
         openEventId.toString(),
         drawnEventId.toString(),
       ]);
@@ -422,11 +457,37 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
       expect(drawnRow?.prizeName).toBe('두산 베어스 유니폼');
     });
 
-    // false 는 "떨어졌다" 다. 둘을 같은 값으로 만들면 화면이 추첨 전 응모를 낙첨으로 그린다.
-    it('추첨 전이면 isWinner 가 false 가 아니라 null 이다', async () => {
+    /**
+     * 🔴 **마감됐지만 추첨 전이면 `CLOSED` 다** (S15P21A503-478, 감사 TST-03).
+     *
+     * 응모는 `CLOSED` 를 **저장하지 않는다** — 마감 잡이 없어 `status` 는 `OPEN` 에서
+     * 곧장 `DRAWN` 으로 간다(`raffle-draw.service.ts:254`). 그래서 노출할 때
+     * `closesAt` 을 보고 파생해야 하고, 응모 **목록** API 는 이미 그렇게 한다.
+     *
+     * ⚠️ **예전에는 이 자리가 `OPEN` 을 단정했다 — 역방향 잠금이었다.** 픽스처의
+     * `closesAt` 이 과거인데도 서비스가 DB 값을 그대로 내보내 `OPEN` 이 나왔고, 그
+     * 결함을 테스트가 정답으로 고정하고 있었다. 고치면 깨지는 상태였다.
+     */
+    it('🔴 마감 시각이 지났으면 CLOSED 이고 isWinner 는 null 이다', async () => {
+      const page = asData<Page<Entry>>(await get(ENTRIES_PATH).expect(200));
+      const closedRow = page.items.find(
+        (item) => item.raffleEventId === openEventId.toString(),
+      );
+
+      expect(closedRow?.raffleStatus).toBe('CLOSED');
+      // false 는 "떨어졌다" 다. 둘을 같은 값으로 만들면 화면이 추첨 전 응모를 낙첨으로 그린다.
+      expect(closedRow?.isWinner).toBeNull();
+      expect(closedRow?.prizeName).toBeNull();
+    });
+
+    /**
+     * 🔴 **아직 마감 전이면 `OPEN` 이다.** 위 단정만 있으면 판정이 *"항상 CLOSED"* 로
+     * 퇴화해도 통과한다 — 두 방향을 함께 잠근다.
+     */
+    it('🔴 마감 시각이 아직 안 지났으면 OPEN 이다', async () => {
       const page = asData<Page<Entry>>(await get(ENTRIES_PATH).expect(200));
       const openRow = page.items.find(
-        (item) => item.raffleEventId === openEventId.toString(),
+        (item) => item.raffleEventId === futureOpenEventId.toString(),
       );
 
       expect(openRow?.raffleStatus).toBe('OPEN');
@@ -459,7 +520,7 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
       );
 
       expect(first.items).toHaveLength(1);
-      expect(first.totalPages).toBe(2);
+      expect(first.totalPages).toBe(3);
 
       await get(ENTRIES_PATH, '?size=101').expect(400);
       await get(ENTRIES_PATH, '?page=0').expect(400);
@@ -489,10 +550,11 @@ describe('마이페이지 마일리지·응모 이력 (e2e)', () => {
     );
 
     expect(granted).toBe(GRANT_A + GRANT_B);
-    expect(spent).toBe(400n);
+    // 3장(추첨 완료) + 1장(마감됨) + 1장(마감 전) = 5장 × 100
+    expect(spent).toBe(500n);
 
     // 시드가 잔액을 0 으로 두었으므로 여기서는 관계식만 확인한다 — 실제 차감은
     // 응모 API(S15P21A503-202)가 하고 그 경로는 raffle-entry.e2e-spec.ts 가 덮는다.
-    expect(granted - spent).toBe(-50n);
+    expect(granted - spent).toBe(-150n);
   });
 });
