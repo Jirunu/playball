@@ -14,9 +14,23 @@ import {
   IsString,
   Length,
   Matches,
+  Max,
   Min,
   ValidateNested,
 } from 'class-validator';
+
+/**
+ * 상품 하나의 최대 당첨 인원 (S15P21A503-469, 감사 RAF-04).
+ *
+ * 🔴 `raffle_prizes.quantity` 도 `Int`(int32)라 상한이 없으면 21억을 넘는 값이 INSERT 까지
+ * 가서 500 이 된다. 투입 수량과 달리 잔액 같은 뒷단 제동이 **아예 없어서** 도달이 더 쉽다 —
+ * 관리자가 오타 한 번 내면 그대로 닿는다.
+ *
+ * 값이 크면 `selectWinnersWithSeed` 의 라운드 수도 그만큼 늘어난다(후보 수 이하로 조기
+ * 종료되긴 한다). 투입 수량과 같은 1만으로 맞춘다 — 다른 숫자를 쓸 근거가 없고, 둘이
+ * 다르면 왜 다른지를 설명해야 한다.
+ */
+export const MAX_PRIZE_QUANTITY = 10_000;
 
 /**
  * ISO 8601 시각 문자열의 명시적 UTC 오프셋(`Z` 또는 `±HH:MM`) 접미사 정규식.
@@ -35,12 +49,15 @@ export class CreateRafflePrizeRequestDto {
   name!: string;
 
   @ApiProperty({
-    description: '당첨 인원. 추첨이 이 수만큼 뽑는다.',
+    description:
+      '당첨 인원. 추첨이 이 수만큼 뽑는다. **10,000 명까지** — 넘으면 400 이다.',
     example: 3,
     minimum: 1,
+    maximum: MAX_PRIZE_QUANTITY,
   })
   @IsInt()
   @Min(1)
+  @Max(MAX_PRIZE_QUANTITY)
   quantity!: number;
 
   @ApiPropertyOptional({

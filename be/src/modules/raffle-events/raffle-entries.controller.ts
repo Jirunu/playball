@@ -10,7 +10,10 @@ import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { CreateRaffleEntryRequestDto } from './dto/create-raffle-entry.request.dto';
 import { CreateRaffleEntryResponseDto } from './dto/create-raffle-entry.response.dto';
-import { RaffleEventIdParamDto } from './dto/raffle-event-id.param.dto';
+import {
+  RaffleEventIdParamDto,
+  toRaffleEventId,
+} from './dto/raffle-event-id.param.dto';
 import { RaffleEntriesService } from './raffle-entries.service';
 
 /**
@@ -71,7 +74,7 @@ export class RaffleEntriesController {
   ): Promise<CreateRaffleEntryResponseDto> {
     return this.raffleEntriesService.createEntry(
       user,
-      BigInt(params.id),
+      toRaffleEventId(params.id),
       request,
     );
   }

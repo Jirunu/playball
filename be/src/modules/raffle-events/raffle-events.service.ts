@@ -7,6 +7,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { RAFFLE_EVENT_STATUSES, type RaffleEventStatus } from '@app/shared';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import { MAX_BIGINT } from '../../common/bigint-range';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -50,7 +51,7 @@ export class RaffleEventsService {
    * @param userId 생성 요청한 관리자 사용자 ID (BigInt 문자열)
    * @param request 이벤트 생성 요청 DTO
    * @returns 생성된 이벤트와 상품
-   * @throws {AppException} 400 VALIDATION_FAILED 시각 정합성 위반
+   * @throws {AppException} 400 VALIDATION_FAILED 시각 정합성 위반 · `entryPrice` 범위 초과
    */
   async createEvent(
     userId: string,
@@ -59,7 +60,7 @@ export class RaffleEventsService {
     const opensAt = new Date(request.opensAt);
     const closesAt = new Date(request.closesAt);
 
-    assertConsistent({ opensAt, closesAt });
+    assertConsistent({ opensAt, closesAt, entryPrice: request.entryPrice });
 
     // 관계 중첩 생성이라 이벤트와 상품이 하나의 트랜잭션으로 커밋된다.
     // 상품 없는 이벤트가 남으면 추첨이 뽑을 대상을 찾지 못한다.
@@ -464,13 +465,37 @@ function toPrize(prize: {
 }
 
 /**
- * 이벤트 시각 간의 정합성을 검증한다.
+ * 이벤트 입력의 정합성을 검증한다 — 시각 선후와 단가 범위.
  *
- * @param values 검증할 시작·마감 시각
+ * ## 🔴 `entryPrice` 를 DTO 가 아니라 여기서 보는 이유 (S15P21A503-469, 감사 RAF-01)
+ *
+ * DTO 의 `@Matches(/^[1-9][0-9]*$/)` 는 **형식만** 본다. 25자리 문자열도 통과하고
+ * `BigInt` 변환도 성공하는데, `raffle_events.entryPrice` 는 `BIGINT` 라 그대로 INSERT 하면
+ * **드라이버가 던져 500 이 나간다.** `class-validator` 에 이 비교를 해 주는 규칙이 없어서
+ * 값 비교를 호출부에서 한다 — `common/bigint-range.ts` 가 적어 둔 그대로다.
+ *
+ * **자릿수로는 막을 수 없다.** 19자리 `9223372036854775808` 도 넘친다.
+ *
+ * `id` 와 달리 **400 이다.** 저쪽은 *"그런 줄이 없다"* 라 조회 실패와 결론이 같지만,
+ * 이쪽은 담을 수 없는 값을 보낸 **입력 오류**다. `betting-events.service.ts` 의
+ * `minBet`·`maxBet` 가드(S15P21A503-311)와 같은 판단·같은 `details` 모양이다.
+ *
+ * @param values 검증할 시작·마감 시각과 단가 문자열
  * @throws {AppException} 400 VALIDATION_FAILED 필드별 사유를 details 에 싣는다
  */
-function assertConsistent(values: { opensAt: Date; closesAt: Date }): void {
+function assertConsistent(values: {
+  opensAt: Date;
+  closesAt: Date;
+  entryPrice: string;
+}): void {
   const details: { field: string; reasons: string[] }[] = [];
+
+  if (BigInt(values.entryPrice) > MAX_BIGINT) {
+    details.push({
+      field: 'entryPrice',
+      reasons: [`entryPrice must not exceed ${MAX_BIGINT.toString()}`],
+    });
+  }
 
   if (values.closesAt.getTime() <= Date.now()) {
     details.push({

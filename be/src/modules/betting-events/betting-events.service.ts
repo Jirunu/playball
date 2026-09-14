@@ -65,6 +65,31 @@ const [OPEN, CLOSED, SETTLED, CANCELLED] = BETTING_EVENT_STATUSES;
 const [QUEUED, CONFIRMED] = BET_STATUSES;
 
 /**
+ * 장기 잔류 조회가 한 번에 싣는 최대 건수 (S15P21A503-469, 감사 DB-12).
+ *
+ * 이 목록은 **정상 운영이면 비어 있어야 한다.** 200건이 잡혔다면 이미 한 건씩 확인할
+ * 단계가 아니라 릴레이어·체인 쪽 원인을 찾을 단계다 — 그래서 *"충분히 넉넉하되 화면이
+ * 감당하는"* 수로 잡았다. 넘치면 응답의 `truncated` 가 그 사실을 알린다.
+ */
+const STALE_PENDING_LIMIT = 200;
+
+/**
+ * 장기 잔류 조회의 raw 결과 한 줄.
+ *
+ * `$queryRaw` 는 Prisma 가 타입을 만들어 주지 않으므로 여기서 선언한다. **컬럼 이름과
+ * 순서가 SQL 과 짝**이라 한쪽만 고치면 런타임에 `undefined` 가 흐른다 — 함께 고친다.
+ */
+interface StalePendingRow {
+  metadataHash: string;
+  title: string;
+  category: string;
+  startsAt: Date;
+  createdAt: Date;
+  chainId: number | null;
+  txHash: string | null;
+}
+
+/**
  * 풀에 세는 베팅 상태 — **확정(`CONFIRMED`)만** (S15P21A503-181).
  *
  * ## 접수(`QUEUED`)를 왜 빼는가
@@ -1033,46 +1058,66 @@ export class BettingEventsService {
   /**
    * 온체인 인덱서와 결합되지 못한 채 장기 잔류 중인 대기 이벤트 목록을 조회한다.
    *
+   * ## 🔴 왜 한 쿼리이고 왜 `take` 를 Prisma 로 못 붙였나 (S15P21A503-469, 감사 DB-12)
+   *
+   * 예전에는 세 단계였다 — ① 임계 시간을 넘긴 대기 줄을 **전부** 읽고, ② 그 `metadataHash`
+   * 를 **전부** `IN` 절에 넣어 결합된 것을 찾고, ③ **JS 에서** 결합 안 된 것만 남겼다.
+   * `pending_event_metadata` 는 *"결합 후에도 이 줄은 남는다"* 가 설계라 **단조 증가**하고,
+   * 임계 시간을 넘긴 줄은 곧 사실상 전체가 된다.
+   *
+   * **여기에 `take` 만 붙이면 기능이 조용히 망가진다.** 필터가 ③(JS)에 있어서, ①에
+   * `take: N` 을 걸면 *"가장 오래된 N 건"* 을 가져오는데 그것들은 **거의 전부 이미 결합된
+   * 정상 건**이다. ③에서 다 걸러져 **응답이 빈 배열이 된다** — 잔류 건이 실제로 있는데
+   * *"문제 없음"* 으로 보이는 것은 느린 것보다 나쁘다.
+   *
+   * 그래서 필터를 SQL 로 내렸다. `NOT EXISTS` 안으로 들어가야 `LIMIT` 이 **결과 기준**으로
+   * 걸린다. Prisma 로는 표현할 수 없다 — 두 테이블 사이에 관계가 없고(`metadataHash` 는
+   * 그냥 같은 값을 쓰는 컬럼이다), 관계를 만들려면 `betting_events.metadataHash` 에
+   * `@unique` 를 거는 **마이그레이션**이 필요하다. 상한을 붙이는 것이 목적인 변경에
+   * 스키마를 바꾸지 않는다.
+   *
+   * 부수적으로 쿼리가 둘에서 하나로 줄고, 거대 `IN` 절도 사라진다.
+   *
+   * ⚠️ **인덱스는 아직 없다** (`pending_event_metadata.createdAt`,
+   * `betting_events.metadataHash`). 상한이 붙어 스캔량이 유계가 됐으므로 급하지 않다 —
+   * 규모가 실제로 커질 때 판단한다 (감사 DB-12 의 남은 절반).
+   *
    * @param staleMinutes 지연 판단 기준 시간 (분)
-   * @returns 미체결 잔류 대기 이벤트 목록
+   * @returns 미체결 잔류 대기 이벤트 목록. 상한을 넘으면 `truncated` 가 `true` 다
    */
   async listStalePending(
     staleMinutes: number = DEFAULT_STALE_MINUTES,
   ): Promise<StalePendingEventsResponseDto> {
     const threshold = new Date(Date.now() - staleMinutes * 60_000);
 
-    const pendings = await this.prisma.pendingEventMetadata.findMany({
-      where: { createdAt: { lt: threshold } },
-      orderBy: { createdAt: 'asc' },
-      select: {
-        metadataHash: true,
-        title: true,
-        category: true,
-        startsAt: true,
-        createdAt: true,
-        chainId: true,
-        txHash: true,
-      },
-    });
+    // 상한 + 1 을 읽어 **잘렸는지 판별**한다. 세어 보려고 COUNT 를 한 번 더 돌리면
+    // 유계로 만들려던 조회에 무계 집계를 도로 붙이는 셈이다.
+    const rows = await this.prisma.$queryRaw<StalePendingRow[]>`
+      SELECT p."metadataHash", p."title", p."category",
+             p."startsAt", p."createdAt", p."chainId", p."txHash"
+        FROM "pending_event_metadata" p
+       WHERE p."createdAt" < ${threshold}
+         AND NOT EXISTS (
+               SELECT 1 FROM "betting_events" b
+                WHERE b."metadataHash" = p."metadataHash"
+             )
+       ORDER BY p."createdAt" ASC
+       LIMIT ${STALE_PENDING_LIMIT + 1}
+    `;
 
-    const joined = await this.prisma.bettingEvent.findMany({
-      where: { metadataHash: { in: pendings.map((row) => row.metadataHash) } },
-      select: { metadataHash: true },
-    });
-    const joinedHashes = new Set(joined.map((row) => row.metadataHash));
+    const truncated = rows.length > STALE_PENDING_LIMIT;
 
     return {
-      items: pendings
-        .filter((row) => !joinedHashes.has(row.metadataHash))
-        .map((row) => ({
-          metadataHash: row.metadataHash,
-          title: row.title,
-          category: row.category,
-          startsAt: row.startsAt.toISOString(),
-          createdAt: row.createdAt.toISOString(),
-          chainId: row.chainId,
-          txHash: row.txHash,
-        })),
+      items: rows.slice(0, STALE_PENDING_LIMIT).map((row) => ({
+        metadataHash: row.metadataHash,
+        title: row.title,
+        category: row.category,
+        startsAt: row.startsAt.toISOString(),
+        createdAt: row.createdAt.toISOString(),
+        chainId: row.chainId,
+        txHash: row.txHash,
+      })),
+      truncated,
     };
   }
 

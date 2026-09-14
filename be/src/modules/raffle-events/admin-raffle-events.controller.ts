@@ -20,7 +20,10 @@ import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { CreateRaffleEventRequestDto } from './dto/create-raffle-event.request.dto';
 import { CreateRaffleEventResponseDto } from './dto/create-raffle-event.response.dto';
 import { DrawRaffleEventResponseDto } from './dto/draw-raffle-event.response.dto';
-import { RaffleEventIdParamDto } from './dto/raffle-event-id.param.dto';
+import {
+  RaffleEventIdParamDto,
+  toRaffleEventId,
+} from './dto/raffle-event-id.param.dto';
 import { RaffleDrawService } from './raffle-draw.service';
 import { RaffleEventsService } from './raffle-events.service';
 
@@ -109,6 +112,6 @@ export class AdminRaffleEventsController {
   drawEvent(
     @Param() params: RaffleEventIdParamDto,
   ): Promise<DrawRaffleEventResponseDto> {
-    return this.raffleDrawService.draw(BigInt(params.id));
+    return this.raffleDrawService.draw(toRaffleEventId(params.id));
   }
 }

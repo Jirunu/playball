@@ -45,7 +45,11 @@ const MEMBER = {
 
 const OPEN_TITLE = 'e2e 진행 중 응모';
 const STALE_TITLE = 'e2e 마감 지난 응모';
-const TITLES = [OPEN_TITLE, STALE_TITLE];
+/** id 가 BIGINT 상한 그 자체인 이벤트. 경계가 **통과**하는지 보려면 실재해야 한다. */
+const BOUNDARY_TITLE = 'e2e 응모 경계 id';
+/** `BIGINT` 최댓값. 이 값 자체는 컬럼에 들어간다. */
+const MAX_BIGINT_ID = 9223372036854775807n;
+const TITLES = [OPEN_TITLE, STALE_TITLE, BOUNDARY_TITLE];
 
 function hoursFromNow(hours: number): Date {
   return new Date(Date.now() + hours * 3_600_000);
@@ -155,6 +159,20 @@ describe('응모 이벤트 목록·상세 조회 (e2e)', () => {
       },
     });
     staleEventId = stale.id;
+
+    // id 를 직접 지정한다. 시퀀스는 이 값 근처까지 오지 않으므로 충돌하지 않는다.
+    await prisma.raffleEvent.create({
+      data: {
+        id: MAX_BIGINT_ID,
+        title: BOUNDARY_TITLE,
+        opensAt: hoursFromNow(-1),
+        closesAt: hoursFromNow(24),
+        entryPrice: 100n,
+        status: 'OPEN',
+        createdBy: adminId,
+        prizes: { create: { rank: 1, name: 'e2e 경계 상품', quantity: 1 } },
+      },
+    });
 
     // 같은 사람이 두 줄 넣는다. 합계(2+3=5)와 줄 수(2)가 달라야 집계가 검증된다.
     await prisma.raffleEntry.createMany({
@@ -327,6 +345,40 @@ describe('응모 이벤트 목록·상세 조회 (e2e)', () => {
       await get(`${PATH}/abc`).expect(400);
       await get(`${PATH}/0`).expect(400);
       await get(`${PATH}/007`).expect(400);
+    });
+
+    /**
+     * 🔴 형식 검사만으로는 못 막는 값 (S15P21A503-469, 감사 RAF-01).
+     *
+     * 위 테스트가 막는 것은 *"정수 문자열이 아닌 것"* 이다. `9223372036854775808` 은
+     * **정수 문자열이 맞아서 통과하고** `BigInt` 변환도 성공하는데, `BIGINT` 컬럼 범위를
+     * 넘어 조회에서 드라이버가 던졌다 — **400 도 404 도 아닌 500** 이었다.
+     *
+     * **자릿수 검사로는 대체할 수 없다.** 이 값은 19자리이고 유효한 id 도 19자리일 수 있다.
+     */
+    it('🔴 id 가 BIGINT 를 넘으면 500 이 아니라 404 다', async () => {
+      const response = await get(`${PATH}/9223372036854775808`).expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    /**
+     * 🔴 **경계 id 의 이벤트를 실제로 만들어 두고 200 을 받는다.**
+     *
+     * 처음에는 *"상한 id 도 404 다"* 로 썼는데 **그 단정은 경계를 검증하지 못한다** —
+     * 없는 id 도 404 라서, 가드를 `>` 에서 `>=` 로 바꿔도 답이 똑같다(변이로 실측:
+     * 0건 실패). 경계가 **통과한다**는 것을 보려면 통과했을 때만 나오는 결과,
+     * 즉 그 이벤트의 200 응답을 받아야 한다.
+     */
+    it('🔴 BIGINT 상한 그 자체는 통과한다 — 경계는 포함이다', async () => {
+      const response = await get(`${PATH}/${MAX_BIGINT_ID.toString()}`).expect(
+        200,
+      );
+
+      expect(asSuccess(response).data).toMatchObject({
+        id: MAX_BIGINT_ID.toString(),
+        title: BOUNDARY_TITLE,
+      });
     });
   });
 

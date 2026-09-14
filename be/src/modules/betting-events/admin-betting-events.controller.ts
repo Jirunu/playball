@@ -147,10 +147,12 @@ export class AdminBettingEventsController {
     description:
       '대기소에 있는데 `betting_events` 에 짝이 없는 줄을 돌려준다. ' +
       '**정상 운영이면 비어 있어야 한다** — 비어 있지 않다면 트랜잭션 실패·해시 불일치·' +
-      '선택지 개수 불일치·인덱서 정지 중 하나다.',
+      '선택지 개수 불일치·인덱서 정지 중 하나다.\n\n' +
+      '⚠️ **한 번에 200건까지만 싣는다** (S15P21A503-469). 잘리면 `truncated` 가 `true` 다 — ' +
+      '그때는 한 건씩 볼 단계가 아니라 릴레이어·체인 쪽 원인을 찾을 단계다.',
   })
   @ApiEnvelope(StalePendingEventsResponseDto, {
-    description: '조회 성공. 오래된 순으로 정렬된다',
+    description: '조회 성공. 오래된 순으로 정렬되며 최대 200건이다',
   })
   @ApiErrorEnvelope(400, '`staleMinutes` 가 정수 범위(1~10080)를 벗어났다')
   @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')

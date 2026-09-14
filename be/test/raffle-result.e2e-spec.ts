@@ -264,6 +264,25 @@ describe('응모 추첨 결과 조회 (e2e)', () => {
       expect(asError(res).error.code).toBe(ERROR_CODES.NOT_FOUND);
     });
 
+    // 🔴 S15P21A503-469 (감사 RAF-01). 형식은 통과하지만 BIGINT 컬럼에 안 들어가는 값이다.
+    // 가드가 없으면 드라이버가 던져 **500** 이 나갔다. 위 404 와 **응답이 같아야** 한다 —
+    // 다르면 그 차이만으로 ID 대의 존재 여부가 새어 나간다.
+    it('🔴 ID 가 BIGINT 를 넘으면 500 이 아니라 같은 404 다', async () => {
+      const res = await request(app.getHttpServer())
+        .get(RESULT_PATH('9223372036854775808'))
+        .expect(404);
+
+      expect(asError(res).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('BIGINT 상한 그 자체는 통과해 같은 404 가 된다 — 경계는 포함이다', async () => {
+      const res = await request(app.getHttpServer())
+        .get(RESULT_PATH('9223372036854775807'))
+        .expect(404);
+
+      expect(asError(res).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
     it('추첨 전(OPEN 등)인 이벤트의 결과 조회는 409 RAFFLE_NOT_DRAWN 를 반환한다', async () => {
       const res = await request(app.getHttpServer())
         .get(RESULT_PATH(openId))

@@ -12,7 +12,10 @@ import { OptionalAuth } from '../../common/auth/optional-auth.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ListRaffleEventsQueryDto } from './dto/list-raffle-events.query.dto';
 import { RaffleEventDetailDto } from './dto/raffle-event-detail.response.dto';
-import { RaffleEventIdParamDto } from './dto/raffle-event-id.param.dto';
+import {
+  RaffleEventIdParamDto,
+  toRaffleEventId,
+} from './dto/raffle-event-id.param.dto';
 import { RaffleEventResultResponseDto } from './dto/raffle-event-result.response.dto';
 import { RaffleEventsPageDto } from './dto/raffle-events-page.response.dto';
 import { RaffleEventsService } from './raffle-events.service';
@@ -88,7 +91,7 @@ export class RaffleEventsController {
     @MaybeCurrentUser() user: AuthenticatedUser | null,
     @Param() params: RaffleEventIdParamDto,
   ): Promise<RaffleEventDetailDto> {
-    return this.raffleEventsService.getEvent(user, BigInt(params.id));
+    return this.raffleEventsService.getEvent(user, toRaffleEventId(params.id));
   }
 
   /**
@@ -123,6 +126,9 @@ export class RaffleEventsController {
     @MaybeCurrentUser() user: AuthenticatedUser | null,
     @Param() params: RaffleEventIdParamDto,
   ): Promise<RaffleEventResultResponseDto> {
-    return this.raffleEventsService.getEventResult(user, BigInt(params.id));
+    return this.raffleEventsService.getEventResult(
+      user,
+      toRaffleEventId(params.id),
+    );
   }
 }

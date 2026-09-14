@@ -307,5 +307,50 @@ describe('관리자 응모 이벤트 등록 (e2e)', () => {
         body({ prize: { name: 'KBO 굿즈', quantity: 1, rank: 2 } }),
       ).expect(400);
     });
+
+    /**
+     * 컬럼이 담을 수 없는 값 (S15P21A503-469, 감사 RAF-01 · RAF-04).
+     *
+     * 형식 검사만으로는 막지 못한다 — `entryPrice` 의 `@Matches` 는 자릿수를 세지 않고,
+     * **자릿수로는 정확히 막을 수도 없다**(19자리 `9223372036854775808` 도 넘친다).
+     * 통과시키면 `BIGINT`·`Int` 컬럼 INSERT 에서 드라이버가 던져 **500** 이 나간다.
+     */
+    it('🔴 entryPrice 가 BIGINT 를 넘으면 500 이 아니라 400 이고 사유를 알린다', async () => {
+      const response = await post(
+        adminToken,
+        body({ entryPrice: '9223372036854775808' }),
+      ).expect(400);
+
+      const error = asError(response).error;
+      expect(error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+      expect(error.details).toContainEqual({
+        field: 'entryPrice',
+        reasons: ['entryPrice must not exceed 9223372036854775807'],
+      });
+      expect(await prisma.raffleEvent.count({ where: { title: TITLE } })).toBe(
+        0,
+      );
+    });
+
+    it('entryPrice 가 BIGINT 상한 그 자체면 통과한다 — 경계는 포함이다', async () => {
+      await post(
+        adminToken,
+        body({ entryPrice: '9223372036854775807' }),
+      ).expect(201);
+    });
+
+    it('🔴 당첨 인원이 상한을 넘으면 400 이다', async () => {
+      await post(
+        adminToken,
+        body({ prize: { name: 'KBO 굿즈', quantity: 10_001 } }),
+      ).expect(400);
+    });
+
+    it('당첨 인원 상한 그 자체는 통과한다 — 경계는 포함이다', async () => {
+      await post(
+        adminToken,
+        body({ prize: { name: 'KBO 굿즈', quantity: 10_000 } }),
+      ).expect(201);
+    });
   });
 });
