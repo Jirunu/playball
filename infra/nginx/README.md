@@ -5,8 +5,12 @@
 
 | 저장소 파일 | 호스트 경로 | 상태 |
 |---|---|---|
-| [`pred-block-develop.conf`](./pred-block-develop.conf) | `/etc/nginx/sites-enabled/pred-block-develop` | 적용됨 (현행 그대로 이관) |
-| [`pred-block-prod.conf`](./pred-block-prod.conf) | `/etc/nginx/sites-enabled/pred-block-prod` | **아직 호스트에 없음** |
+| [`pred-block-develop.conf`](./pred-block-develop.conf) | `/etc/nginx/sites-enabled/pred-block-develop` | 적용됨 (현행 그대로 이관 후 반영 완료) |
+| [`pred-block-prod.conf`](./pred-block-prod.conf) | `/etc/nginx/sites-enabled/pred-block-prod` | 🔴 **호스트가 뒤처짐 — 프록시 헤더가 빠져 있다** |
+
+🔴 **prod 는 아직 맞춰지지 않았다.** 호스트 파일은 `-535` 런북대로 만들어져 프록시 헤더가
+없다. `-483` 이 백엔드에 IP 기준 레이트리밋을 넣으면 **모든 요청의 IP 가 프록시 주소 하나로
+수렴해 전원이 429** 를 맞는다. `-483` 머지 전에 이 파일을 호스트에 반영해야 한다.
 
 호스트 파일에는 확장자가 없다. 저장소에서 `.conf` 를 붙인 것은 편집기가 nginx 문법으로
 인식하게 하려는 것뿐이다. 복사할 때 확장자를 뗀다.
@@ -19,9 +23,37 @@
 파일들을 호스트에 복사하지 않는다. 고쳤으면 아래 절차로 **사람이 직접** 반영해야 한다.
 저장소만 고치고 "끝냈다" 고 믿는 것이 이 디렉터리에서 나올 수 있는 가장 흔한 사고다.
 
+## 🔴 먼저 — EC2 의 저장소 체크아웃을 건드리지 않는다
+
+EC2 의 체크아웃은 `/srv/pred-block/develop` **하나뿐이고 그것이 배포용**이다. 거기서 브랜치를
+바꾸거나 인덱스를 더럽히면 그 디렉터리를 읽는 수동 배포(`run-config-cd.sh` 등)가 엉뚱한
+코드를 본다.
+
+**이 디렉터리의 파일이 아직 `develop` 에 없다면**(머지 전) `git archive` 로 꺼내 쓴다.
+인덱스도 워킹트리도 건드리지 않는다.
+
+```bash
+cd /srv/pred-block/develop
+git fetch -q origin <브랜치>
+TMP=$(mktemp -d)
+git archive FETCH_HEAD infra/nginx | tar -x -C "$TMP"
+cd "$TMP"          # 이 아래에서 아래 절차를 그대로 쓴다
+```
+
+끝나면 `rm -rf "$TMP"` 로 지운다. 배포용 체크아웃에는 아무 흔적도 남지 않는다.
+
+> ⚠️ **`git checkout <ref> -- infra/nginx/` 를 쓰지 않는다.** 그 명령은 파일을 **인덱스에도
+> 올려서** `A` 로 staged 된 채 남는다. `git checkout --` 는 인덱스에서 되돌릴 뿐이고
+> `git clean` 은 추적되지 않은 것만 지우므로 **둘 다 이것을 치우지 못한다.** 이미 그렇게
+> 됐다면 `git rm -r --cached infra/nginx/ && rm -rf infra/nginx/` 로 치운다.
+> (S15P21A503-569 검증 중 실제로 겪었다.)
+
+머지된 뒤에는 `develop` 에 파일이 있으므로 `cd /srv/pred-block/develop` 만 하고 바로 아래
+절차로 간다.
+
 ## 적용 절차
 
-EC2 에서 저장소 체크아웃 루트 기준으로 실행한다.
+위에서 정한 디렉터리 기준으로 실행한다.
 
 ```bash
 # 1. 복사 (호스트 파일명에는 .conf 를 붙이지 않는다)

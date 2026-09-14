@@ -73,8 +73,11 @@ server {
 
 ### 2-3. prod 는 호스트에 아직 없다 — 정본이 런북이다
 
-`sites-enabled` 에는 `pred-block-develop` 과 배포판 `default` 뿐입니다. **prod 사이트는 아직
-만들어지지 않았습니다.**
+계획 시점에는 `sites-enabled` 에 `pred-block-develop` 과 배포판 `default` 뿐이었습니다.
+
+> **📌 착수 후 바뀜** — 검증 중(2026-09-14 14:13) prod 사이트가 호스트에 만들어졌습니다.
+> `-535` 런북대로 만들어져 **프록시 헤더가 없고**, 드리프트 스크립트가 그것을 `DRIFT` 로
+> 잡았습니다. 아래 §2-4 가 예측한 그대로입니다.
 
 대신 [`-535`](https://ssafy.atlassian.net/browse/S15P21A503-535) 런북이 설정을 확정해
 두었습니다(`docs/result/infra/S15P21A503-535-prod-nginx-runbook.md:156`). 그것이 prod 의
