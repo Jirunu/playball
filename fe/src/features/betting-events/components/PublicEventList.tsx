@@ -5,8 +5,13 @@ import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, useAuth } from '@/features/auth'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
+import { PUBLIC_PAGE_SIZE } from '@/features/betting-events/api/publicBettingEventsApi'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
 import type { BettingEvent, BettingEventPage } from '@/features/betting-events/model/types'
+
+/** 쪽 이동 버튼. `MyBetsPage`·`AdminEventList` 와 같은 모양이다 — 세 목록이 달라질 이유가 없다. */
+const PAGE_BUTTON =
+  'rounded-md border border-n-200 bg-n-0 px-4 py-2 text-body-sm font-medium text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-0'
 
 /**
  * 포인트 표시용. **`features/bets` 의 같은 이름 함수를 가져오지 않는다** — feature 배럴에
@@ -51,6 +56,14 @@ function hotEventId(items: BettingEvent[]): string | null {
 export default function PublicEventList() {
   const { user } = useAuth()
   const [result, setResult] = useState<BettingEventPage | null>(null)
+  /**
+   * 보고 있는 쪽. **1부터**다 (BE 가 0 을 400 으로 막는다).
+   *
+   * 주소창에 싣지 않는다 — 새로고침하면 1쪽으로 돌아간다. `MyBetsPage`·`AdminEventList` 도
+   * 같은 방식이라, 여기만 URL 을 쓰면 세 목록이 서로 다르게 굴러간다. 셋을 함께 옮기는
+   * 것은 별도 작업이다.
+   */
+  const [page, setPage] = useState(1)
   /**
    * 베팅에 쓸 수 있는 포인트. **비로그인이면 `null` 이고 카드를 아예 내지 않는다** — 0 을
    * 그리면 "가진 게 없다" 로 읽힌다 (응모 목록과 같은 판단).
@@ -103,17 +116,40 @@ export default function PublicEventList() {
     const controller = new AbortController()
     void retryCount
     void publicBettingEventsAdapter
-      .getFirstPage(controller.signal)
+      .getPage({ page, size: PUBLIC_PAGE_SIZE }, controller.signal)
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
         setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
       })
     return () => controller.abort()
-  }, [retryCount])
+  }, [page, retryCount])
 
   // 목록이 한 번 고르고 카드에 내려 준다. 카드마다 계산하면 "가장" 을 알 수 없다.
   const hotId = result === null ? null : hotEventId(result.items)
+
+  /**
+   * 쪽을 옮긴다. **인자는 옮겨 갈 쪽 번호이고, 렌더 시점의 `page` 로 계산한다.**
+   *
+   * `MyBetsPage` 는 `setPage((current) => current + 1)` 를 쓰는데 여기서는 일부러 쓰지 않는다.
+   * 갱신 함수 형태는 연타를 전부 반영해서 **마지막 쪽을 넘어간다** — 버튼의 `disabled` 는
+   * 직전 렌더의 값이라 2/3 쪽에서 빠르게 두 번 누르면 4쪽을 부르고 빈 목록이 뜬다.
+   * 이 형태는 같은 상황에서 두 클릭이 같은 값(3)으로 합쳐져 **한 칸만 움직이고 끝을
+   * 넘지 않는다.** 급한 사용자가 한 칸만 가는 쪽이, 없는 쪽으로 가는 것보다 낫다.
+   *
+   * 스크롤을 올리는 이유: 카드가 세로로 길어 `다음` 버튼이 화면 아래쪽에 있고, 누른 자리가
+   * 그대로 **새 목록의 한가운데**가 된다. 올리지 않으면 쪽이 바뀐 것을 알아채기 어렵다.
+   *
+   * `behavior` 를 지정하지 않는다 — 브라우저 기본(`auto`)이라 사용자의 모션 설정을 따른다.
+   */
+  function goToPage(next: number): void {
+    setPage(next)
+    // 앞 쪽에서 난 오류를 여기서 지운다. 안 지우면 다음 쪽이 정상으로 떠도 오류 상자가
+    // 남는다. 조회 effect 안에서 지우면 렌더가 한 번 더 도는 것을 린터가 잡는다 —
+    // 지워야 할 계기는 "사용자가 쪽을 옮겼다" 는 이 사건이다.
+    setError(null)
+    window.scrollTo({ top: 0 })
+  }
 
   return (
     <section aria-labelledby="public-events-title">
@@ -180,13 +216,12 @@ export default function PublicEventList() {
         )}
         {result && result.items.length > 0 && (
           <>
-            <p className="mb-3 text-body-sm text-n-400">
-              최신 이벤트{' '}
-              <span className="text-metric-sm tabular-nums text-navy">
-                {result.items.length}
-              </span>
-              개
-            </p>
+            {/*
+              `최신 이벤트 N개` 문구가 여기 있었다. 그 N 은 서버가 가진 전체 건수가 아니라
+              받아 온 배열의 길이라, 50건이 있어도 20개라고 말하고 있었다. 지우는 쪽을
+              택한 것은 **이 자리에 S15P21A503-574 의 검색바가 들어오기 때문**이다.
+              전체 건수는 아래 쪽 표시가 대신 말한다.
+            */}
             <ul className="space-y-3">
               {result.items.map((event) => (
                 <li key={event.id}>
@@ -194,6 +229,34 @@ export default function PublicEventList() {
                 </li>
               ))}
             </ul>
+
+            {/* 한 쪽뿐이면 내지 않는다. 늘 비활성인 버튼 두 개는 알려 주는 것이 없다. */}
+            {result.totalPages > 1 && (
+              <nav
+                aria-label="이벤트 목록 쪽 이동"
+                className="mt-6 flex items-center justify-center gap-3"
+              >
+                <button
+                  className={PAGE_BUTTON}
+                  disabled={page <= 1}
+                  onClick={() => goToPage(page - 1)}
+                  type="button"
+                >
+                  이전
+                </button>
+                <p aria-live="off" className="text-body-sm tabular-nums text-n-500">
+                  {page} / {result.totalPages} 쪽
+                </p>
+                <button
+                  className={PAGE_BUTTON}
+                  disabled={page >= result.totalPages}
+                  onClick={() => goToPage(page + 1)}
+                  type="button"
+                >
+                  다음
+                </button>
+              </nav>
+            )}
           </>
         )}
       </div>

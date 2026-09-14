@@ -8,9 +8,12 @@ import type { RaffleEventsPage } from '@/features/raffle-events/model/types'
 import RaffleCard from './RaffleCard'
 
 /*
-  최신순 고정이라 정렬·필터가 없고, 쪽 이동 UI 도 두지 않는다 — 예측 이벤트 목록
-  (PublicEventList)과 같은 수준이다. 그쪽은 포트가 `getFirstPage()` 라 값이 안 보이는데,
-  응모 포트는 page·size 를 받아서 여기서 정한다.
+  최신순 고정이라 정렬·필터가 없고, 쪽 이동 UI 도 두지 않는다.
+
+  ⚠️ 전에는 "예측 이벤트 목록(PublicEventList)과 같은 수준" 이라고 적어 두었는데 **그쪽은
+  S15P21A503-571 에서 쪽 이동이 붙어 더 이상 같지 않다.** 응모 목록도 21번째부터는 화면에서
+  도달할 수 없다는 뜻이다 — 여기서 고치지 않는 것은 그 티켓 범위 밖이기 때문이고, 별도
+  작업이 필요하다.
 */
 const PAGE = 1
 const PAGE_SIZE = 20
