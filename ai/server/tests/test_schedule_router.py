@@ -52,6 +52,50 @@ def test_schedule_maps_status_to_english(
     assert body["games"][0]["status"] == en_status
 
 
+def test_schedule_converts_stadium_abbreviation_to_full_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = {
+        "date": "2026-09-11",
+        "time": "18:30",
+        "awayTeam": "두산",
+        "homeTeam": "키움",
+        "awayScore": None,
+        "homeScore": None,
+        "stadium": "고척",
+        "status": "예정",
+        "note": None,
+    }
+    monkeypatch.setattr(
+        schedule_module.httpx, "get", lambda *_a, **_k: _fake_scraper_response([game])
+    )
+
+    response = client.get("/api/schedule", params={"date": "2026-09-11"})
+
+    assert response.json()["games"][0]["stadium"] == "고척스카이돔"
+
+
+def test_schedule_passes_through_unknown_stadium_abbreviation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S15P21A503-550: 변환표에 없는 구장명(개명·신설 등)은 null이 아니라 축약명을
+    그대로 내보내야 한다 - 화면이 조용히 비거나 에러 나면 안 됨."""
+    game = {
+        "date": "2026-09-11",
+        "time": "18:30",
+        "awayTeam": "두산",
+        "homeTeam": "키움",
+        "awayScore": None,
+        "homeScore": None,
+        "stadium": "어딘가새로생긴구장",
+        "status": "예정",
+        "note": None,
+    }
+    monkeypatch.setattr(
+        schedule_module.httpx, "get", lambda *_a, **_k: _fake_scraper_response([game])
+    )
+
+    response = client.get("/api/schedule", params={"date": "2026-09-11"})
+
+    assert response.json()["games"][0]["stadium"] == "어딘가새로생긴구장"
+
+
 def test_schedule_combines_date_and_time_into_kst_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
     game = {
         "date": "2026-09-11",
