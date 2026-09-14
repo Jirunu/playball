@@ -7,7 +7,13 @@ import { authAdapter, useAuth } from '@/features/auth'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { PUBLIC_PAGE_SIZE } from '@/features/betting-events/api/publicBettingEventsApi'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
-import type { BettingEvent, BettingEventPage } from '@/features/betting-events/model/types'
+import { STATUS_LABELS } from '@/features/betting-events/lib/eventStatus'
+import {
+  BETTING_EVENT_STATUSES,
+  type BettingEvent,
+  type BettingEventPage,
+  type BettingEventStatus,
+} from '@/features/betting-events/model/types'
 
 /** 쪽 이동 버튼. `MyBetsPage`·`AdminEventList` 와 같은 모양이다 — 세 목록이 달라질 이유가 없다. */
 const PAGE_BUTTON =
@@ -65,6 +71,14 @@ export default function PublicEventList() {
    */
   const [page, setPage] = useState(1)
   /**
+   * 상태 필터. **`''` 가 "전체"** 다 — `undefined` 를 `<select value>` 에 주면 React 가
+   * 비제어 컴포넌트로 취급한다.
+   *
+   * 기본값을 `OPEN` 으로 두지 않는다. 기본 진입에서 무엇을 보여줄지는 정렬 기본값과 묶인
+   * 결정이라 S15P21A503-574 에서 BE 와 함께 정한다 — 여기서 먼저 바꾸면 어긋난다.
+   */
+  const [status, setStatus] = useState<BettingEventStatus | ''>('')
+  /**
    * 베팅에 쓸 수 있는 포인트. **비로그인이면 `null` 이고 카드를 아예 내지 않는다** — 0 을
    * 그리면 "가진 게 없다" 로 읽힌다 (응모 목록과 같은 판단).
    *
@@ -116,14 +130,16 @@ export default function PublicEventList() {
     const controller = new AbortController()
     void retryCount
     void publicBettingEventsAdapter
-      .getPage({ page, size: PUBLIC_PAGE_SIZE }, controller.signal)
+      // `status: ''` 를 그대로 넘기지 않는다. BE 의 `@IsIn` 이 빈 문자열에 400 을 낸다 —
+      // 사용자가 필터를 "전체" 로 되돌린 것뿐이라 오류가 날 일이 아니다.
+      .getPage({ page, size: PUBLIC_PAGE_SIZE, ...(status ? { status } : {}) }, controller.signal)
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
         setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
       })
     return () => controller.abort()
-  }, [page, retryCount])
+  }, [page, retryCount, status])
 
   // 목록이 한 번 고르고 카드에 내려 준다. 카드마다 계산하면 "가장" 을 알 수 없다.
   const hotId = result === null ? null : hotEventId(result.items)
@@ -179,7 +195,45 @@ export default function PublicEventList() {
         </div>
       )}
 
-      <div className="mt-6" aria-live="polite">
+      {/*
+        조건 줄. **S15P21A503-574 의 검색바·날짜·정렬이 이 줄에 합류한다** — 지금은 셀렉트
+        하나뿐이지만 자리를 여기로 잡아 둔다.
+
+        관리자 목록은 이 셀렉트를 흰 카드로 감싸는데 여기서는 감싸지 않는다. 바로 위가 라임
+        포인트 카드라 상자를 하나 더 얹으면 층이 세 겹이 된다.
+      */}
+      <div className="mt-6 flex items-center gap-3">
+        <label className="text-body-sm font-medium text-n-500" htmlFor="public-event-status">
+          상태
+        </label>
+        <select
+          className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          id="public-event-status"
+          onChange={(event) => {
+            /*
+              목록을 먼저 비운다. 안 비우면 새 응답이 올 때까지 **이전 상태의 카드가 남아**
+              필터가 안 먹은 것처럼 보인다.
+
+              1쪽으로 되돌리는 것도 같이 한다 — 3쪽에서 `정산 완료` 를 고르면 그 상태는
+              2쪽까지밖에 없을 수 있고, 그러면 빈 목록이 뜬다.
+            */
+            setResult(null)
+            setError(null)
+            setStatus(event.target.value as BettingEventStatus | '')
+            setPage(1)
+          }}
+          value={status}
+        >
+          <option value="">전체</option>
+          {BETTING_EVENT_STATUSES.map((value) => (
+            <option key={value} value={value}>
+              {STATUS_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="mt-4" aria-live="polite">
         {!result && !error && (
           <p className="py-12 text-center text-body-sm text-n-400">불러오는 중…</p>
         )}
@@ -205,12 +259,18 @@ export default function PublicEventList() {
           </div>
         )}
         {result?.items.length === 0 && (
+          /*
+            문구를 갈라 쓴다. 필터를 걸어 0건인데 "공개된 이벤트가 없습니다" 라고 하면
+            사실과 다르다 — 이벤트는 있고 그 상태가 없을 뿐이다.
+          */
           <div className="rounded-lg border border-dashed border-n-400 bg-n-0 py-12 text-center">
             <p className="text-body-sm font-medium text-n-500">
-              현재 공개된 이벤트가 없습니다.
+              {status === '' ? '현재 공개된 이벤트가 없습니다.' : '선택한 상태의 이벤트가 없습니다.'}
             </p>
             <p className="mt-1 text-body-sm text-n-400">
-              새로운 이벤트가 열리면 이곳에 표시됩니다.
+              {status === ''
+                ? '새로운 이벤트가 열리면 이곳에 표시됩니다.'
+                : '다른 상태를 골라 보세요.'}
             </p>
           </div>
         )}
