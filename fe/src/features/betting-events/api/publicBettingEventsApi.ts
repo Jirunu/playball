@@ -4,14 +4,23 @@ import {
   type BettingEvent,
   type BettingEventDetail,
   type BettingEventDetailOption,
+  type BettingEventListQuery,
   type BettingEventOption,
   type BettingEventPage,
   type BettingEventStatus,
 } from '@/features/betting-events/model/types'
 
 const PUBLIC_BETTING_EVENTS = '/api/v1/betting-events'
-const FIRST_PAGE = 1
-const PAGE_SIZE = 20
+
+/**
+ * 공개 목록의 한 쪽 건수. 화면(`PublicEventList`)이 같은 값으로 요청해야 쪽 번호가 맞으므로
+ * 여기서 내보낸다 — 양쪽에 같은 수를 따로 적으면 한쪽만 고쳤을 때 조용히 어긋난다.
+ *
+ * 관리자 목록·내 참가 내역은 20 인데 여기만 8 이다. 카드 한 장이 세로로 길어(선택지 두 칸 ·
+ * 경기장 · 마감) 20장이면 한 쪽을 다 보는 데 스크롤이 한참 걸린다. 쪽 이동이 생긴 이상
+ * 한 쪽은 훑을 수 있는 길이여야 한다.
+ */
+export const PUBLIC_PAGE_SIZE = 8
 
 export function validateBettingEventId(id: string): void {
   if (!/^[1-9]\d*$/.test(id)) {
@@ -165,8 +174,24 @@ export function parseBettingEventDetail(value: unknown): BettingEventDetail {
   return { ...base, options, totalPool: value.totalPool }
 }
 
-export async function getPublicBettingEvents(signal?: AbortSignal): Promise<BettingEventPage> {
-  const search = new URLSearchParams({ page: String(FIRST_PAGE), size: String(PAGE_SIZE) })
+/**
+ * 이벤트 목록 한 쪽.
+ *
+ * `page` 는 **1부터**다. BE 가 0 이나 음수를 400 으로 막는다.
+ *
+ * `status` 는 값이 있을 때만 싣는다. 빈 문자열을 보내면 BE 의 `@IsIn` 이 400 을 내는데,
+ * 사용자가 필터를 "전체" 로 되돌린 것뿐이라 오류가 날 일이 아니다.
+ * (필터 UI 자체는 S15P21A503-572 가 만든다 — 여기서는 실어 보낼 자리만 둔다.)
+ *
+ * 조회라서 `AbortSignal` 을 받는다. 로그인 없이도 200 이다.
+ */
+export async function getPublicBettingEvents(
+  query: BettingEventListQuery,
+  signal?: AbortSignal,
+): Promise<BettingEventPage> {
+  const search = new URLSearchParams({ page: String(query.page), size: String(query.size) })
+  if (query.status !== undefined) search.set('status', query.status)
+
   const response = await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}?${search}`, { signal })
   return parseBettingEventPage(response)
 }

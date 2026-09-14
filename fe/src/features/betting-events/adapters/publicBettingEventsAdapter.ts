@@ -13,6 +13,7 @@ import {
 import type {
   BettingEvent,
   BettingEventDetail,
+  BettingEventListQuery,
   BettingEventPage,
 } from '@/features/betting-events/model/types'
 
@@ -26,7 +27,13 @@ if (adapterName !== 'mock' && adapterName !== 'http') {
 }
 
 export interface PublicBettingEventsAdapter {
-  getFirstPage(signal?: AbortSignal): Promise<BettingEventPage>
+  /**
+   * 이벤트 목록 한 쪽 (S15P21A503-571).
+   *
+   * 전에는 `getFirstPage(signal)` 이었다. 첫 쪽 말고는 요청할 수단이 없어서 21번째 이벤트에
+   * 화면으로 도달할 수 없었다. 쿼리를 받게 바꾸면서 이름도 사실에 맞췄다.
+   */
+  getPage(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage>
   /**
    * 이벤트 한 건. 상세 화면(S15P21A503-320)과 베팅 화면(S15P21A503-332)이 함께 쓴다.
    * 베팅 쪽은 여기서 선택지·금액 범위·마감을 읽는다.
@@ -35,8 +42,8 @@ export interface PublicBettingEventsAdapter {
 }
 
 class HttpPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
-  getFirstPage(signal?: AbortSignal): Promise<BettingEventPage> {
-    return getPublicBettingEvents(signal)
+  getPage(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
+    return getPublicBettingEvents(query, signal)
   }
 
   getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
@@ -47,8 +54,10 @@ class HttpPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
 class MockPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
   private readonly adapter = new MockBettingEventsAdapter()
 
-  getFirstPage(signal?: AbortSignal): Promise<BettingEventPage> {
-    return this.adapter.getAll({ page: 1, size: 20 }, signal)
+  getPage(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
+    // 목업도 같은 쿼리를 그대로 받는다. 여기서 page 를 1 로 굳히면 목업에서만 쪽 이동이
+    // 죽어, 연동 전까지 이 티켓을 검증할 수 없다.
+    return this.adapter.getAll(query, signal)
   }
 
   async getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
