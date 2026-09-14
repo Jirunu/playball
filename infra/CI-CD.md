@@ -68,10 +68,28 @@ dev/prod 파일은 적어도 다음 원칙을 지킨다.
 
 FE/BE 서비스는 loopback에만 노출하고 Host Nginx가 외부 요청을 전달한다.
 
-| 환경 | 외부 Nginx | FE 호스트 바인딩 | BE 호스트 바인딩 |
-|---|---:|---:|---:|
-| dev | 8001 | 14001 | 13001 |
-| prod | 8000 | 14000 | 13000 |
+| 환경 · 서비스 | 외부 Nginx | 호스트 바인딩 (전부 loopback) |
+|---|---:|---|
+| dev | 8001 | FE 14001 · BE 13001 |
+| prod | 8000 | FE 14000 · BE 13000 |
+| AI (dev·prod 공용) | 없음 — 외부에 공개하지 않는다 | AI 8020 |
+
+AI 스택(`compose.ai.yml`)은 dev/prod와 달리 환경별로 나뉘지 않는다. `pred-block-ai` Compose
+project 하나를 두 환경이 함께 쓰고, 백엔드는 호스트 포트가 아니라 Compose network로
+`http://ai:8000`에 접근한다. 호스트 바인딩 8020은 사람이 직접 확인할 때 쓰는 통로다.
+
+> **8020은 `/etc/pred-block/ai.env`의 `AI_HOST_PORT`로 정한다.** `compose.ai.yml:10`의
+> 기본값은 아직 `8000`이고 저장소 어디에도 `AI_HOST_PORT`를 넣은 곳이 없다 — 이 값은
+> 호스트 env 파일에만 있다.
+
+**prod의 8000이 오래 비어 있었던 이유가 이것이다.** AI 컨테이너가 `127.0.0.1:8000`을 잡고
+있어서 prod Host Nginx를 `listen 8000`으로 띄울 수 없었다. 같은 포트를 두 프로세스가 쓸 수
+없으므로 nginx가 기동에 실패한다. AI를 8020으로 옮기면서 **8000이 풀렸고, 이제 prod 사이트를
+세울 수 있다.** prod 사이트를 만들기 전에 `sudo ss -lntp | grep -E ':8000[[:space:]]'`로 그
+포트가 실제로 비어 있는지 한 번 더 확인한다.
+
+Host Nginx 설정의 정본은 [`infra/nginx/`](./nginx/)다. 적용 절차와 드리프트 확인은
+[`infra/nginx/README.md`](./nginx/README.md)에 있다.
 
 Host Nginx는 각 환경의 `/`를 FE로, `/api/v1/`를 BE로 전달한다. PostgreSQL은 호스트에
 공개하지 않는다. dev/prod는 서로 다른 Compose project, network와 PostgreSQL named volume을
