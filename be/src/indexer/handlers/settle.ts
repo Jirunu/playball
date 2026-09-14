@@ -147,6 +147,35 @@ export async function handleEventSettled(
 
   for (const bet of winnerBets) {
     const payoutAmount = (bet.amount * netPool) / winnerPool;
+
+    // 🔴 컬럼을 넘는 배당액은 **이 건만 건너뛴다** (S15P21A503-475, 감사 HND-07).
+    //
+    // 그대로 쓰면 update 가 던지고, 인덱서는 적재·핸들러·커서 갱신이 한 트랜잭션이라
+    // **커서가 전진하지 못하고 조용히 멈춘다.** 다음 틱이 같은 블록을 다시 읽어 같은
+    // 자리에서 또 던지므로 정지는 영구적이다 — 위 poolsFitColumn 과 같은 사고인데,
+    // 그 가드는 이벤트 행의 표시용 세 칸만 지켜서 여기까지 오지 못했다.
+    //
+    // **건너뛰면 payoutAmount 가 NULL 로 남아 이 사용자는 수령할 수 없다**
+    // (claims.service.ts 가 409 CLAIM_NOT_SETTLED 로 막는다). 알고도 이렇게 두는
+    // 이유는 대안이 더 나쁘기 때문이다 — 막지 않아도 그 사용자는 어차피 못 받고,
+    // 거기에 더해 다른 모든 사용자의 정산·수령·충전·인출까지 전부 멈춘다.
+    //
+    // **자르지 않는다(clamp).** payoutAmount 는 표시용이 아니라 수령 판정의 근거이고,
+    // claim.ts 가 체인이 실제로 지급한 금액과 대조한다. 잘린 값을 심으면 그 대조가
+    // 반드시 어긋나고, 원장에는 체인과 다른 숫자가 사실처럼 남는다.
+    //
+    // 판정을 poolsFitColumn 에 얹지 않고 **계산값 자체**를 보는 이유는, 그 부등식
+    // (payout ≤ netPool ≤ totalPool)이 체인 로그의 정합성에 기대기 때문이다.
+    // winnerPool 이 실제 승자 합과 어긋나면 풀이 범위 안이어도 배당액만 넘칠 수 있다.
+    if (payoutAmount > MAX_BIGINT) {
+      logger.error(
+        `🔴 PAYOUT_OVERFLOW 배당액이 BIGINT 범위를 넘어 기록하지 않는다 (정산은 계속) — ` +
+          `betId=${bet.id}, eventId=${eventRow.id}, amount=${bet.amount}, ` +
+          `netPool=${netPool}, winnerPool=${winnerPool}, payoutAmount=${payoutAmount}`,
+      );
+      continue;
+    }
+
     await tx.bet.update({
       where: { id: bet.id },
       data: { payoutAmount },

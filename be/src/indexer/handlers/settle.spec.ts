@@ -725,6 +725,168 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
     });
   });
 
+  /**
+   * 배당액 BIGINT 상한 가드 (S15P21A503-475, 감사 HND-07).
+   *
+   * 바로 위 408 가드는 **이벤트 행의 표시용 세 칸**만 지킨다. 40줄 아래 승자 루프는
+   * `bets.payoutAmount` 에 쓰는데 거기에는 같은 방어가 없었다 — 넘치면 `update` 가 던지고,
+   * 적재·핸들러·커서가 한 트랜잭션이라 **커서가 영구 정지**한다.
+   *
+   * 여기서 못박는 것은 넷이다: ① 넘친 건은 쓰지 않는다 ② **다른 승자는 정상 기록된다**
+   * ③ 루프 뒤(마일리지)까지 도달한다 ④ 경계는 포함이다.
+   */
+  describe('배당액 BIGINT 상한 가드 (S15P21A503-475)', () => {
+    /**
+     * 승자들을 흘려보내고 개별 `bet.update` 로 기록된 배당금을 돌려준다.
+     *
+     * 위 `runPayoutScenario` 를 쓰지 않는 이유는 **루프 뒤까지 갔는지**(마일리지)를
+     * 봐야 하기 때문이다 — 그쪽은 payouts 만 돌려준다.
+     */
+    async function settleWinners(pools: {
+      totalPool: bigint;
+      winnerPool: bigint;
+      rake: bigint;
+      winners: { id: bigint; amount: bigint }[];
+    }): Promise<{
+      payouts: Map<bigint, bigint>;
+      mileageCreated: boolean;
+    }> {
+      const payouts = new Map<bigint, bigint>();
+      let mileageCreated = false;
+
+      const rows = pools.winners.map((w) => ({
+        id: w.id,
+        userId: 1n,
+        amount: w.amount,
+      }));
+
+      const mockTx = {
+        bettingEvent: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue({ id: EVENT_DB_ID, status: OPEN }),
+          update: jest.fn().mockResolvedValue({ id: EVENT_DB_ID }),
+        },
+        bet: {
+          updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+          // 승자 조회와 마일리지 조회가 같은 목을 쓴다 — 둘 다 이 행들이면 된다.
+          findMany: jest.fn().mockResolvedValue(rows),
+          update: jest
+            .fn()
+            .mockImplementation(
+              (args: {
+                where: { id: bigint };
+                data: { payoutAmount: bigint };
+              }) => {
+                payouts.set(args.where.id, args.data.payoutAmount);
+                return Promise.resolve({ id: args.where.id });
+              },
+            ),
+        },
+        mileageGrant: {
+          findMany: jest.fn().mockResolvedValue([]),
+          createMany: jest.fn().mockImplementation(() => {
+            mileageCreated = true;
+            return Promise.resolve({ count: rows.length });
+          }),
+        },
+        user: { update: jest.fn().mockResolvedValue({}) },
+      } as unknown as Prisma.TransactionClient;
+
+      await handleEventSettled(
+        mockTx,
+        chainEvent(
+          eventSettled({
+            eventId: CHAIN_EVENT_ID,
+            winningOptionIndex: 0,
+            totalPool: pools.totalPool.toString(),
+            winnerPool: pools.winnerPool.toString(),
+            rake: pools.rake.toString(),
+          }),
+        ),
+      );
+
+      return { payouts, mileageCreated };
+    }
+
+    it('넘친 승자만 건너뛰고 같은 이벤트의 다른 승자는 정상 기록한다', async () => {
+      // netPool = 2^70 ≈ 1.18e21, winnerPool = 1e9
+      //   amount 1e8 → 2^70 / 10   ≈ 1.18e20  > MAX_BIGINT  (건너뛴다)
+      //   amount 1e6 → 2^70 / 1000 ≈ 1.18e18  ≤ MAX_BIGINT  (기록한다)
+      const { payouts } = await settleWinners({
+        totalPool: 2n ** 70n,
+        winnerPool: 1_000_000_000n,
+        rake: 0n,
+        winners: [
+          { id: 1n, amount: 100_000_000n },
+          { id: 2n, amount: 1_000_000n },
+        ],
+      });
+
+      // 🔴 넘친 건은 **쓰지 않는다.** 자르지도(clamp) 않는다 — payoutAmount 는 수령
+      // 판정의 근거이고 claim.ts 가 체인 지급액과 대조한다.
+      expect(payouts.has(1n)).toBe(false);
+
+      // 건너뛰기가 그 건에만 걸린다. `return` 이었다면 이 단정이 깨진다.
+      expect(payouts.get(2n)).toBe(2n ** 70n / 1000n);
+    });
+
+    it('넘쳐도 루프 뒤의 마일리지 적립까지 도달한다', async () => {
+      // `continue` 가 아니라 `return`·throw 였다면 여기가 실행되지 않는다.
+      // amount 는 1000n 이다 — 적립은 10% 라서 10n 미만이면 0 이 되어 건너뛴다.
+      const { mileageCreated } = await settleWinners({
+        totalPool: 2n ** 70n,
+        winnerPool: 1n,
+        rake: 0n,
+        winners: [{ id: 1n, amount: 1000n }],
+      });
+
+      expect(mileageCreated).toBe(true);
+    });
+
+    it('BIGINT 상한 그 자체는 기록한다 — 경계는 포함이다', async () => {
+      const { payouts } = await settleWinners({
+        totalPool: 9_223_372_036_854_775_807n,
+        winnerPool: 1n,
+        rake: 0n,
+        winners: [{ id: 1n, amount: 1n }],
+      });
+
+      expect(payouts.get(1n)).toBe(9_223_372_036_854_775_807n);
+    });
+
+    it('상한 + 1 은 기록하지 않는다', async () => {
+      const { payouts } = await settleWinners({
+        totalPool: 9_223_372_036_854_775_808n,
+        winnerPool: 1n,
+        rake: 0n,
+        winners: [{ id: 1n, amount: 1n }],
+      });
+
+      expect(payouts.has(1n)).toBe(false);
+    });
+
+    it('건너뛴 건을 사람이 찾을 수 있게 베팅 ID 와 금액을 ERROR 로 남긴다', async () => {
+      // 완료 기준의 *"그 건만 분리해 사람이 볼 수 있게 남긴다"* 가 이것이다.
+      // 접두사를 고정해 두어야 운영자가 문자열로 걸러 낼 수 있다.
+      const errorSpy = jest.spyOn(Logger.prototype, 'error');
+
+      await settleWinners({
+        totalPool: 2n ** 70n,
+        winnerPool: 1n,
+        rake: 0n,
+        winners: [{ id: 77n, amount: 1n }],
+      });
+
+      const messages = errorSpy.mock.calls.map((c) => String(c[0]));
+      const overflowLog = messages.find((m) => m.includes('PAYOUT_OVERFLOW'));
+
+      expect(overflowLog).toBeDefined();
+      expect(overflowLog).toContain('betId=77');
+      expect(overflowLog).toContain('payoutAmount=1180591620717411303424');
+    });
+  });
+
   describe('handleEventCancelled', () => {
     it('경기 취소 시 모든 CONFIRMED 베팅에 원금을 전액 환불 기록하고 상태를 CANCELLED 로 전이한다', async () => {
       const scenario = vectors.scenarios[3];

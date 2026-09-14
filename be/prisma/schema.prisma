@@ -316,8 +316,15 @@ model BettingEvent {
   // 셋은 한 update 에서 함께 쓰이므로 전부 NULL 이거나 전부 값이 있다.
   //
   // 🔴 온체인 타입은 uint256 이라 BIGINT 를 넘을 수 있다. 그때는 인덱서가 쓰다가
-  // 던져 커서가 멈춘다. 넘기려면 maxBet 이 4.6e18 규모여야 해서 지금은 일어나지
-  // 않지만, 막는다면 자리는 여기가 아니라 **maxBet 입구**(이벤트 생성 검증)다.
+  // 던져 커서가 멈춘다. 넘기려면 totalPool 이 9.2e18 규모여야 해서 지금은 일어나지
+  // 않는다. 막는 자리는 **핸들러 출구**다 — settle.ts 가 세 칸을 비우고(poolsFitColumn)
+  // 배당액도 건너뛴다(S15P21A503-475).
+  //
+  // ⚠️ 이 자리에는 *"막는다면 maxBet 입구(이벤트 생성 검증)다"* 라고 적혀 있었다.
+  // **틀렸다.** 입구 검증은 이미 있고(S15P21A503-311, minBet·maxBet <= MAX_BIGINT),
+  // maxBet 은 **베팅 1건의 상한**인데 넘치는 것은 **참가자 전체의 합**이다. 참가 인원에
+  // 상한이 없어 maxBet 을 어떻게 조여도 totalPool 은 그 배수로 커진다. 입구에서
+  // maxBet <= MAX_BIGINT / N 을 걸려면 생성 시점에 최종 참가자 수 N 을 알아야 한다.
   totalPool          BigInt?
   winnerPool         BigInt?
   rake               BigInt?
