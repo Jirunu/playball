@@ -158,6 +158,23 @@ export default function PublicEventList() {
    *
    * `behavior` 를 지정하지 않는다 — 브라우저 기본(`auto`)이라 사용자의 모션 설정을 따른다.
    */
+  /**
+   * 상태 조건을 바꾼다. **셀렉트와 칩의 × 가 같은 길을 쓴다** — 두 곳에 같은 처리를 적어
+   * 두면 한쪽만 고쳐지는 날 조건 해제와 조건 선택이 다르게 굴러간다.
+   *
+   * 목록을 먼저 비우는 이유: 안 비우면 새 응답이 올 때까지 이전 조건의 카드가 남아 필터가
+   * 안 먹은 것처럼 보인다.
+   *
+   * 1쪽으로 되돌리는 이유: 4쪽에서 `정산 완료` 를 고르면 그 조건은 2쪽까지밖에 없을 수
+   * 있다. 안 되돌리면 **오류 없이 빈 목록**이 뜬다.
+   */
+  function applyStatus(next: BettingEventStatus | ''): void {
+    setResult(null)
+    setError(null)
+    setStatus(next)
+    setPage(1)
+  }
+
   function goToPage(next: number): void {
     setPage(next)
     // 앞 쪽에서 난 오류를 여기서 지운다. 안 지우면 다음 쪽이 정상으로 떠도 오류 상자가
@@ -196,35 +213,49 @@ export default function PublicEventList() {
       )}
 
       {/*
-        조건 줄. **S15P21A503-574 의 검색바·날짜·정렬이 이 줄에 합류한다** — 지금은 셀렉트
-        하나뿐이지만 자리를 여기로 잡아 둔다.
+        걸려 있는 조건을 칩으로 되비춘다. 조건이 하나뿐인 지금은 과해 보이지만,
+        S15P21A503-574 가 키워드·날짜를 더하면 **바를 보지 않고도 무엇이 걸렸는지** 알아야
+        한다. 지금 자리를 잡아 두면 그때 칩 종류만 늘면 된다.
 
-        관리자 목록은 이 셀렉트를 흰 카드로 감싸는데 여기서는 감싸지 않는다. 바로 위가 라임
-        포인트 카드라 상자를 하나 더 얹으면 층이 세 겹이 된다.
+        조건이 없으면 줄 자체를 내지 않는다 — 빈 줄이 조건 바를 포인트 카드에서 떼어 놓는다.
       */}
-      <div className="mt-6 flex items-center gap-3">
-        <label className="text-body-sm font-medium text-n-500" htmlFor="public-event-status">
-          상태
+      {status !== '' && (
+        <div className="mt-6 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-lime px-3 py-1 text-body-sm font-medium text-navy">
+            {STATUS_LABELS[status]}
+            <button
+              aria-label={`${STATUS_LABELS[status]} 조건 해제`}
+              className="rounded-full leading-none outline-none hover:text-navy-l1 focus-visible:ring-3 focus-visible:ring-navy"
+              onClick={() => applyStatus('')}
+              type="button"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </span>
+        </div>
+      )}
+
+      {/*
+        조건 바. **S15P21A503-574 의 키워드 입력·날짜 드롭다운·검색 버튼이 이 상자 안에
+        합류한다** — 지금은 상태 하나뿐이라 헐거워 보이지만 자리를 여기로 잡아 둔다.
+
+        아직 서버가 못 받는 조건(키워드·날짜·정렬)은 **컨트롤 자체를 만들지 않는다.**
+        비활성으로라도 세워 두면 눌러 보고 아무 일도 안 일어나는 경험이 되고, 그대로
+        살려 두면 400 이 나 목록이 통째로 오류 화면이 된다.
+      */}
+      <div
+        className={`${status === '' ? 'mt-6' : 'mt-3'} flex flex-wrap items-center gap-2 rounded-lg border border-n-100 bg-n-0 p-2`}
+      >
+        <label className="sr-only" htmlFor="public-event-status">
+          이벤트 상태
         </label>
         <select
-          className="rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          className="rounded-md bg-n-25 px-3 py-2 text-body-sm text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
           id="public-event-status"
-          onChange={(event) => {
-            /*
-              목록을 먼저 비운다. 안 비우면 새 응답이 올 때까지 **이전 상태의 카드가 남아**
-              필터가 안 먹은 것처럼 보인다.
-
-              1쪽으로 되돌리는 것도 같이 한다 — 3쪽에서 `정산 완료` 를 고르면 그 상태는
-              2쪽까지밖에 없을 수 있고, 그러면 빈 목록이 뜬다.
-            */
-            setResult(null)
-            setError(null)
-            setStatus(event.target.value as BettingEventStatus | '')
-            setPage(1)
-          }}
+          onChange={(event) => applyStatus(event.target.value as BettingEventStatus | '')}
           value={status}
         >
-          <option value="">전체</option>
+          <option value="">상태 전체</option>
           {BETTING_EVENT_STATUSES.map((value) => (
             <option key={value} value={value}>
               {STATUS_LABELS[value]}
@@ -232,6 +263,18 @@ export default function PublicEventList() {
           ))}
         </select>
       </div>
+
+      {/*
+        건수. **`totalElements` 다** — S15P21A503-571 이 지운 `최신 이벤트 N개` 는 현재 쪽의
+        배열 길이라 서버에 42건이 있어도 8이라고 말하던 값이었다. 조건 바가 생긴 지금은
+        "걸러진 결과가 몇 건인가" 가 판단에 쓰이므로 되살린다.
+      */}
+      {result !== null && (
+        <p className="mt-3 text-body-sm text-n-400">
+          <span className="text-metric-sm tabular-nums text-navy">{result.totalElements}</span>
+          건의 이벤트가 있어요
+        </p>
+      )}
 
       <div className="mt-4" aria-live="polite">
         {!result && !error && (
