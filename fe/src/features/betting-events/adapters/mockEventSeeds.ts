@@ -100,6 +100,83 @@ export function readMockEventPools(eventId: string): [bigint, bigint] {
   return MOCK_EVENT_POOLS[eventId] ?? DEFAULT_MOCK_POOL
 }
 
+/** 수수료 5%. 배당률은 수수료를 뺀 풀을 나눈다. */
+const NET_POOL_BP = 9_500n
+const BASIS_POINT_SCALE = 10_000n
+
+/**
+ * 풀에서 배당률과 지분을 뽑는다 (S15P21A503-528).
+ *
+ * **목록 목업과 상세 목업이 같은 식을 쓴다.** 따로 계산하면 같은 경기가 목록에서 1.9배,
+ * 상세에서 다른 값으로 보인다. 실서버에서는 둘 다 서버가 계산한 값을 받으므로 어긋날 수 없고,
+ * 목업도 그래야 한다.
+ *
+ * 식은 백엔드와 같다 — `oddsBp = (전체풀 × 0.95) ÷ 그 선택지 풀`, `poolShareBp = 풀 ÷ 전체풀`.
+ */
+export function mockOptionOdds(
+  eventId: string,
+  optionIndex: number,
+): { oddsBp: string; poolShareBp: number } {
+  const pools = readMockEventPools(eventId)
+  const pool = pools[optionIndex] ?? 0n
+  const totalPool = pools[0] + pools[1]
+  const netPool = (totalPool * NET_POOL_BP) / BASIS_POINT_SCALE
+
+  return {
+    // 분모가 0 이면 계산할 수 없다. 백엔드가 정한 센티널('0')을 그대로 쓴다.
+    oddsBp: pool === 0n ? '0' : ((netPool * BASIS_POINT_SCALE) / pool).toString(),
+    poolShareBp: totalPool === 0n ? 0 : Number((pool * BASIS_POINT_SCALE) / totalPool),
+  }
+}
+
+/** 그 경기의 전체 풀. 상세 응답의 `totalPool` 자리다. */
+export function mockTotalPool(eventId: string): string {
+  const pools = readMockEventPools(eventId)
+  return (pools[0] + pools[1]).toString()
+}
+
+/**
+ * 홈 팀의 홈 구장 (S15P21A503-528).
+ *
+ * 🔴 **서버에 경기장 칸이 없어 목업이 대신 만든다.** BE 요청 문서에 넣어 두었고, 필드가
+ * 오면 이 표를 지운다.
+ */
+const HOME_VENUES: Record<string, string> = {
+  'LG 트윈스': '잠실 야구장',
+  '두산 베어스': '잠실 야구장',
+  '한화 이글스': '대전 한화생명 볼파크',
+  '삼성 라이온즈': '대구 라이온즈파크',
+  'KIA 타이거즈': '광주 기아 챔피언스 필드',
+  'SSG 랜더스': '인천 SSG 랜더스필드',
+  '롯데 자이언츠': '부산 사직 야구장',
+  'KT 위즈': '수원 KT 위즈파크',
+  'NC 다이노스': '창원 NC 파크',
+  '키움 히어로즈': '고척 스카이돔',
+}
+
+/**
+ * 경기장. **홈 팀 이름으로 찾는다** — 목업의 `title` 은 `홈 vs 원정` 이고 `options[0]` 이
+ * 홈이라, 그 라벨에서 팀 이름을 얻는다.
+ */
+export function mockVenue(homeTeam: string): string | undefined {
+  return HOME_VENUES[homeTeam]
+}
+
+/**
+ * 참여 인원 (S15P21A503-528).
+ *
+ * 🔴 **서버에 없어 목업이 만든다.** 아무 숫자나 넣지 않고 **풀에서 뽑는다** — 화면에
+ * `전체 10,000 P` 와 `참여 1,792명` 이 같이 뜨면 1인당 5 P 를 건 셈이 되어 서로 모순된다.
+ * 1인당 평균 1,000 P 를 걸었다고 보고 나눈다.
+ */
+export function mockParticipantCount(eventId: string): number {
+  const pools = readMockEventPools(eventId)
+  const totalPool = pools[0] + pools[1]
+  if (totalPool === 0n) return 0
+
+  return Math.max(1, Number(totalPool / 1_000n))
+}
+
 const BY_ID = new Map(MOCK_PAST_EVENTS.map((event) => [event.id, event]))
 
 /** 목록·상세와 같은 제목. 모르는 번호면 `null` 이다 — 부르는 쪽이 자기 씨앗을 쓴다. */

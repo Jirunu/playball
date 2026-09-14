@@ -58,15 +58,38 @@ dev/prod 파일은 적어도 다음 원칙을 지킨다.
 - 서로 다른 `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`를 사용한다.
 - `DATABASE_URL`의 호스트와 포트는 `postgres:5432`로 설정한다.
 - 배포 환경에는 `SHADOW_DATABASE_URL`을 설정하지 않는다.
-- 브라우저에 공개할 수 있는 FE 값만 `VITE_` 접두사를 사용한다.
+- **`VITE_` 값은 이 파일에 넣지 않는다.** 넣어도 아무 효과가 없다 — FE 는 정적 번들을
+  nginx가 서빙할 뿐이라 컨테이너 환경변수를 읽지 않고, `VITE_` 값은 Vite가 빌드 시점에
+  번들로 인라인한다. 값이 들어갈 수 있는 시점은 `docker build`뿐이므로 커밋된
+  [`infra/compose/fe.build.args`](./compose/fe.build.args)에 둔다. `run-local-cd.sh`가
+  그 파일을 읽어 `--build-arg`로 넘긴다. 브라우저 번들에 그대로 박히므로 비밀값을 넣지
+  않는다.
 - `APP_ENV_FILE`, `FE_IMAGE`, `BE_IMAGE`는 배포 스크립트가 주입하므로 파일에 넣지 않는다.
 
 FE/BE 서비스는 loopback에만 노출하고 Host Nginx가 외부 요청을 전달한다.
 
-| 환경 | 외부 Nginx | FE 호스트 바인딩 | BE 호스트 바인딩 |
-|---|---:|---:|---:|
-| dev | 8001 | 14001 | 13001 |
-| prod | 8000 | 14000 | 13000 |
+| 환경 · 서비스 | 외부 Nginx | 호스트 바인딩 (전부 loopback) |
+|---|---:|---|
+| dev | 8001 | FE 14001 · BE 13001 |
+| prod | 8000 | FE 14000 · BE 13000 |
+| AI (dev·prod 공용) | 없음 — 외부에 공개하지 않는다 | AI 8020 |
+
+AI 스택(`compose.ai.yml`)은 dev/prod와 달리 환경별로 나뉘지 않는다. `pred-block-ai` Compose
+project 하나를 두 환경이 함께 쓰고, 백엔드는 호스트 포트가 아니라 Compose network로
+`http://ai:8000`에 접근한다. 호스트 바인딩 8020은 사람이 직접 확인할 때 쓰는 통로다.
+
+> **8020은 `/etc/pred-block/ai.env`의 `AI_HOST_PORT`로 정한다.** `compose.ai.yml:10`의
+> 기본값은 아직 `8000`이고 저장소 어디에도 `AI_HOST_PORT`를 넣은 곳이 없다 — 이 값은
+> 호스트 env 파일에만 있다.
+
+**prod의 8000이 오래 비어 있었던 이유가 이것이다.** AI 컨테이너가 `127.0.0.1:8000`을 잡고
+있어서 prod Host Nginx를 `listen 8000`으로 띄울 수 없었다. 같은 포트를 두 프로세스가 쓸 수
+없으므로 nginx가 기동에 실패한다. AI를 8020으로 옮기면서 **8000이 풀렸고, 이제 prod 사이트를
+세울 수 있다.** prod 사이트를 만들기 전에 `sudo ss -lntp | grep -E ':8000[[:space:]]'`로 그
+포트가 실제로 비어 있는지 한 번 더 확인한다.
+
+Host Nginx 설정의 정본은 [`infra/nginx/`](./nginx/)다. 적용 절차와 드리프트 확인은
+[`infra/nginx/README.md`](./nginx/README.md)에 있다.
 
 Host Nginx는 각 환경의 `/`를 FE로, `/api/v1/`를 BE로 전달한다. PostgreSQL은 호스트에
 공개하지 않는다. dev/prod는 서로 다른 Compose project, network와 PostgreSQL named volume을
@@ -556,6 +579,228 @@ docker compose --env-file /etc/pred-block/ai-data.env \
 EC2 Jenkins runtime, 파트별 CI 실행/skip, GitLab Commit Status, FE·BE 수동 dev 배포와
 rollback은 검증되었다. 자동 CI → dev CD 연결 변경은 `develop`에 머지된 뒤 다음 push에서 실제
 downstream Job 예약, 전달 SHA와 최종 healthcheck를 확인한다.
+
+## 11. dev/prod 체인 키 공유 제약과 dev 쓰기 중지 (S15P21A503-533 추가)
+
+### 11-1. 제약 — `CHAIN_ADAPTER=rpc` 는 한 환경만
+
+**dev 와 prod 는 같은 Polygon Amoy 배포를 공유한다.** 첫 릴리즈의 결정이고 주소는
+[`contracts/deployments/80002.json`](../contracts/deployments/80002.json)에 있다.
+
+| 컨트랙트 | 주소 |
+|---|---|
+| `PointToken` | `0x06413d17171006eE42cA2948a62983c111f4bc5B` |
+| `PredictionMarket` | `0x86B21106779D0A24317bb338A0e8fbfd0e3c8438` |
+
+`PredictionMarket`은 생성자에서 `admin`과 `relayer`를 고정하고 **이 둘을 바꾸는 setter가
+없다.** 그래서 이 배포를 공유하는 한 두 환경의 `/etc/pred-block/*.env`는 **같은**
+`CHAIN_ADMIN_PRIVATE_KEY`와 `CHAIN_RELAYER_PRIVATE_KEY`를 담을 수밖에 없다.
+
+🔴 **그래서 두 환경의 백엔드를 동시에 `CHAIN_ADAPTER=rpc`로 두지 않는다.**
+
+논스는 계정당 하나의 순번이다. 두 백엔드가 같은 계정으로 쓰면 서로의 순번을 모른 채 같은
+번호를 집는다(`be/src/clients/chain/adapters/rpc-admin-tx.adapter.ts:264` —
+`signer.getNonce('pending')`). 한쪽만 채굴되고 밀린 쪽은 `nonce too low`로 떨어진다.
+
+**그 실패가 오류로 드러나지 않는 것이 이 제약의 핵심이다.** 같은 어댑터의
+`broadcast()`가 `nonce too low`를 성공으로 흡수한다(같은 파일 `122-134`, `309-316`).
+재브로드캐스트가 정상 동작이라 필요한 설계이며, **"같은 계정을 한 프로세스만 쓴다"를
+전제로 안전하다.** 전제가 깨지면 이렇게 끝난다.
+
+1. 밀린 민팅이 채굴되지 않는데 오류도 로그도 남지 않는다
+2. 충전 원장 줄이 `PAID`로 남는다
+3. 워커가 같은 바이트를 반복 재브로드캐스트한다
+   (`be/src/modules/point-transactions/charge-mint.worker.ts:190-213`)
+4. 상한에 닿으면 `MINT_DELAY_MANUAL_REVIEW:`가 붙고 자동 재시도가 멈춘다 — **사람이
+   판단해야 한다**(`be/src/modules/point-transactions/charge-recovery.service.ts:232-247`)
+
+관리자 계정은 민팅만 보내는 것이 아니다. `createEvent`·`settle`·`cancel`이 같은 계정을
+쓰고, 서명한 논스를 브로드캐스트하지 못하면 그 번호가 비어 **후속 관리자 트랜잭션이 전부
+막힌다**(`be/src/clients/chain/admin-tx.port.ts:147-151`).
+
+릴레이어 계정(`placeBetBatch`·`claimFor`·`withdrawFor`)도 같은 충돌을 겪지만, 그쪽은
+`nonce too low`를 흡수하지 않고 `NONCE_CONFLICT`로 올린다
+(`be/src/clients/chain/adapters/ethers-error.ts:132-134`). **릴레이어 충돌은 시끄럽고
+관리자 민팅 충돌은 조용하다.** 조용한 쪽이 더 위험하다.
+
+⚠️ **코드에는 이를 막는 장치가 없다.** "이 키를 다른 인스턴스가 이미 쓰고 있는가"는
+프로세스 밖의 사실이라 `env.schema.ts`가 검사할 수 없다. 사람이 지키는 규칙이고 이 절이
+그 유일한 안전장치다.
+
+### 11-2. 현재 운영 규칙
+
+| 환경 | `CHAIN_ADAPTER` | 뜻 |
+|---|---|---|
+| prod (`/etc/pred-block/prod.env`) | `rpc` | **체인에 쓰는 유일한 환경** |
+| dev (`/etc/pred-block/dev.env`) | `mock` | 체인에 읽지도 쓰지도 않는다 |
+
+dev를 `mock`으로 내리면 잃는 것이 있다. 받아들이고 내리는 것이다.
+
+- 인덱서가 한 틱도 완주하지 않는다. dev 화면의 온체인 반영이 갱신되지 않는다
+- 관리자·릴레이어 전송이 메모리에만 기록된다(`Mock*TxAdapter`)
+- 온체인 왕복을 확인해야 하면 로컬 hardhat(`pnpm chain:node`)을 쓰거나 prod에서 본다
+
+dev DB의 `indexer_cursors` 행은 남는다. `mock`에서는 커서를 갱신하는 지점까지 도달하지
+않으므로(`be/src/indexer/indexer.service.ts:144`의 `if (safeHead <= 0n) return;`),
+나중에 `rpc`로 되돌리면 멈춘 지점부터 이어서 읽는다.
+
+### 11-3. 적용 ① — `/etc/pred-block/dev.env` 수정
+
+EC2에서 수행한다. **파일 전체를 출력하지 않는다** — 같은 파일에 개인키와 JWT 시크릿이 있다.
+
+```bash
+# 백업. -a 가 소유·권한·타임스탬프를 함께 보존한다
+sudo cp -a /etc/pred-block/dev.env \
+  "/etc/pred-block/dev.env.bak-$(date +%Y%m%d%H%M%S)"
+
+# 현재 값 확인. 이 한 줄만 출력한다
+sudo grep -n '^CHAIN_ADAPTER=' /etc/pred-block/dev.env
+```
+
+출력이 `CHAIN_ADAPTER=rpc`이면 값을 바꾼다.
+
+```bash
+sudo sed -i 's/^CHAIN_ADAPTER=.*/CHAIN_ADAPTER=mock/' /etc/pred-block/dev.env
+```
+
+출력이 **아무것도 없으면** 줄 자체가 없는 것이므로 추가한다.
+
+```bash
+echo 'CHAIN_ADAPTER=mock' | sudo tee -a /etc/pred-block/dev.env >/dev/null
+```
+
+🔴 **줄을 지우거나 주석 처리하지 않는다.** `CHAIN_ADAPTER`에는 기본값이 없어
+(`be/src/common/config/env.schema.ts:26` — `z.enum(['mock', 'rpc'])`) 값이 없으면 백엔드가
+부팅에 실패한다.
+
+🔴 **`CHAIN_RPC_URL`·주소 두 개·개인키 두 개를 지우지 않는다.** 스키마의 필수 검증은
+`rpc`일 때만 걸리므로 `mock`에서는 남아 있어도 무해하고, 남겨 둬야 되돌리기가 한 줄로 끝난다.
+
+편집 뒤 권한과 소유 그룹을 다시 못박는다. `sed -i`가 보존해 주기를 기대하지 않는다.
+§2와 같은 값이다.
+
+```bash
+DOCKER_GROUP="$(stat -c '%G' /var/run/docker.sock)"
+sudo chown root:"$DOCKER_GROUP" /etc/pred-block/dev.env
+sudo chmod 0640 /etc/pred-block/dev.env
+sudo stat -c '%U %G %a %n' /etc/pred-block/dev.env
+```
+
+마지막 명령이 `root <docker그룹> 640 /etc/pred-block/dev.env`를 출력해야 한다.
+백업 파일도 같은 디렉터리에 있으므로 비밀값을 담고 있다. **되돌리기가 끝났다고 판단되면
+지운다.**
+
+### 11-4. 적용 ② — dev 백엔드만 재생성
+
+`infra/deploy/deploy-compose.sh config dev`를 쓰지 않는다. 그쪽은 project 전체를
+`up -d`해서 frontend와 PostgreSQL까지 재생성하고(같은 파일 `83`행), `--force-recreate`를
+쓰지 않아 env 파일 변경만으로 컨테이너가 반드시 재생성되는지 보장되지 않는다.
+
+```bash
+cd /srv/pred-block/develop
+
+# compose.yml 이 넷 다 ${...:?required} 로 요구한다. backend 하나만 올려도
+# 파일 전체가 보간되므로 frontend 쪽 값까지 필요하다.
+export APP_ENV_FILE=/etc/pred-block/dev.env
+export BE_HOST_PORT=13001 FE_HOST_PORT=14001
+
+# 이미지를 바꾸는 작업이 아니다. 실행 중인 이미지를 읽어 그대로 다시 쓴다.
+be_cid="$(docker ps -q \
+  --filter label=com.docker.compose.project=pred-block-dev \
+  --filter label=com.docker.compose.service=backend)"
+fe_cid="$(docker ps -q \
+  --filter label=com.docker.compose.project=pred-block-dev \
+  --filter label=com.docker.compose.service=frontend)"
+BE_IMAGE="$(docker inspect --format '{{.Config.Image}}' "$be_cid")"
+FE_IMAGE="$(docker inspect --format '{{.Config.Image}}' "$fe_cid")"
+export BE_IMAGE FE_IMAGE
+echo "BE_IMAGE=$BE_IMAGE"
+
+docker compose --env-file /etc/pred-block/dev.env \
+  -f infra/compose/compose.yml -f infra/compose/compose.dev.yml \
+  up -d --no-deps --force-recreate backend
+```
+
+- `compose.dev.yml`이 `name: pred-block-dev`를 선언하므로 `-p`가 필요 없다.
+- `--no-deps`가 PostgreSQL과 frontend를 건드리지 않게 한다.
+- `--force-recreate`가 env 파일 변경을 확실히 반영시킨다.
+- 재생성 동안 dev 백엔드는 잠깐 내려간다. prod에는 영향이 없다.
+- `be_cid`나 `fe_cid`가 비면 그 서비스가 실행 중이 아니라는 뜻이다. 이 절차는 이미 떠
+  있는 dev를 고치는 것이므로, 그때는 먼저 BE/FE CD로 정상 기동시킨다.
+
+### 11-5. 적용 ③ — 적용됐는지 확인
+
+세 가지를 본다. **①이 가장 직접적인 증거다.**
+
+**① 기동 로그에 rpc 어댑터 표식이 없다**
+
+rpc 분기에서만 찍히는 로그가 둘 있다 —
+`be/src/clients/chain/admin-tx.module.ts:62-64`의 `관리자 전송 계정 0x…`와
+`be/src/clients/chain/relayer-tx.module.ts:53-55`의 `릴레이어 전송 계정 0x…`다.
+mock 분기는 그보다 먼저 return하므로 **이 두 줄이 아예 찍히지 않는다.**
+
+```bash
+be_cid="$(docker ps -q \
+  --filter label=com.docker.compose.project=pred-block-dev \
+  --filter label=com.docker.compose.service=backend)"
+docker logs "$be_cid" 2>&1 | grep -cE '관리자 전송 계정|릴레이어 전송 계정'
+```
+
+**`0`이 나오면 통과다.** (`grep -c`는 0건일 때 종료코드 1을 낸다. 출력 숫자를 본다.)
+`2`가 나오면 아직 rpc로 떠 있는 것이다 — env 파일을 다시 확인하고 11-4를 다시 실행한다.
+
+**② 컨테이너에 주입된 값이 `mock`이다**
+
+```bash
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$be_cid" \
+  | grep '^CHAIN_ADAPTER='
+```
+
+`CHAIN_ADAPTER=mock`이 나와야 한다. `grep`으로 한 줄만 남긴다 — 같은 목록에 개인키가 있다.
+
+**③ 인덱서가 멈춰 있다**
+
+```bash
+curl -fsS http://127.0.0.1:13001/api/v1/health
+```
+
+`indexer.safeHead`와 `indexer.lastTickAt`이 `null`, `indexer.lag`도 `null`이어야 한다.
+mock 체인의 블록 높이가 `0`이라 인덱서 틱이 `safeHead <= 0`에서 끝나고, 성공 기록이
+한 번도 남지 않기 때문이다(`be/src/indexer/indexer.service.ts:144`,
+`be/src/common/health/health.controller.ts:60-77`). `indexer.lastProcessedBlock`은 이전
+Amoy 커서 값이 그대로 보일 수 있다 — **그 값이 더 이상 전진하지 않는 것**이 확인 지점이다.
+
+**④ (선택) 체인 쪽에서 본다**
+
+prod 백엔드 로그의 `관리자 전송 계정 0x…`에서 주소를 얻어
+`https://amoy.polygonscan.com/address/<주소>`에서 트랜잭션을 본다. dev를 내린 뒤로는 prod가
+보낸 것만 남아야 한다. 외부 서비스라 지연이 있을 수 있다.
+
+### 11-6. 되돌리기
+
+🔴 **되돌리기 전에 prod가 체인에 쓰고 있지 않아야 한다.** 두 환경을 동시에 `rpc`로 두는
+것이 11-1이 막는 바로 그 상태다. prod를 내리거나 prod를 `mock`으로 바꾼 뒤에 dev를 올린다.
+
+```bash
+sudo sed -i 's/^CHAIN_ADAPTER=.*/CHAIN_ADAPTER=rpc/' /etc/pred-block/dev.env
+```
+
+백업에서 되돌려도 된다.
+
+```bash
+sudo cp -a /etc/pred-block/dev.env.bak-<타임스탬프> /etc/pred-block/dev.env
+```
+
+어느 쪽이든 11-3의 `chown`·`chmod`·`stat`을 다시 실행해 권한을 확인하고, 11-4로 백엔드를
+재생성한다. 확인은 11-5의 ①을 뒤집어 읽는다 — 이번에는 다음이 **`2`**여야 한다.
+
+```bash
+docker logs "$be_cid" 2>&1 | grep -cE '관리자 전송 계정|릴레이어 전송 계정'
+```
+
+그리고 `/api/v1/health`의 `indexer.lag`이 줄어드는지 본다. 멈춰 있던 동안 Amoy에 쌓인
+블록을 따라잡아야 하므로 처음에는 큰 값이 나온다.
+
 # AI CI 테스트 데이터 (S15P21A503-310 추가)
 
 `run-ci.sh ai`는 기존 AI 테스트를 수정하거나 제외하지 않고 실행한다.

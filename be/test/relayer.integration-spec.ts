@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
+import { expectInvariantsForAllUsers } from './fixtures/invariants';
 import { availableForBet } from '../src/balance/ledger';
 import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
 import { MockRelayerTxAdapter } from '../src/clients/chain/adapters/mock-relayer-tx.adapter';
@@ -185,6 +186,10 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         },
       },
     });
+    // 사용자보다 먼저 지운다 — 외래 키에 걸린다.
+    await prisma.pointTransaction.deleteMany({
+      where: { user: { loginId: { in: [TEST_USER_LOGIN, 'relayer-user-2'] } } },
+    });
     await prisma.user.deleteMany({
       where: {
         OR: [
@@ -214,6 +219,11 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     await prisma.txBatch.deleteMany({
       where: { chainId: 31337 },
     });
+    // 선지급 충전 줄도 함께 지운다 (S15P21A503-461). 아래에서 `softBalance` 를 0 으로
+    // 되돌리는데 충전 줄이 남아 있으면 I3(`softBalance = Σ softGranted`)이 어긋난다.
+    await prisma.pointTransaction.deleteMany({
+      where: { user: { loginId: { in: [TEST_USER_LOGIN, 'relayer-user-2'] } } },
+    });
     // 잔액도 시드 상태로 되돌린다 — 앞 테스트가 남긴 예약이 다음 판정을 바꾸지 않게.
     await prisma.user.updateMany({
       where: { loginId: TEST_USER_LOGIN },
@@ -225,6 +235,43 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
       },
     });
   });
+
+  /**
+   * 🔴 **회계 불변식 그물** (S15P21A503-461).
+   *
+   * 이 파일에는 정리 `afterEach` 가 없다 — 청소를 `beforeEach` 에서 한다. 그래서 검사는
+   * 테스트가 남긴 상태를 그대로 본다.
+   */
+  afterEach(async () => {
+    await expectInvariantsForAllUsers(prisma, [
+      TEST_USER_LOGIN,
+      'relayer-user-2',
+    ]);
+  });
+
+  /**
+   * Soft 잔액에 **짝이 되는 충전 줄**을 심는다 (S15P21A503-461).
+   *
+   * I3 은 `softBalance = Σ (CHARGE 줄).softGranted` 다. 실제 시스템에서 Soft 는 충전
+   * 선지급으로만 생기므로, `softBalance` 만 손으로 올린 상태는 **일어날 수 없는 상태**다.
+   * 그 상태로 두면 불변식 그물이 내 변경과 무관하게 빨개진다.
+   */
+  async function seedSoftCharge(
+    userId: bigint,
+    amount: bigint,
+    paymentId: string,
+  ): Promise<void> {
+    await prisma.pointTransaction.create({
+      data: {
+        userId,
+        direction: 'CHARGE',
+        amount,
+        status: 'PAID',
+        paymentId,
+        softGranted: amount,
+      },
+    });
+  }
 
   it('만료 임박(10초 이내) 대기 건을 거절(REJECTED)하고 예약을 해제한다', async () => {
     const now = new Date('2026-09-03T12:00:00.000Z');
@@ -1090,6 +1137,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         softReserved: 1000n,
       },
     });
+    await seedSoftCharge(testUserId, 1000n, 'relayer-soft-999905');
 
     const softEvent = await prisma.bettingEvent.create({
       data: {
@@ -1185,6 +1233,7 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
         softReserved: 300n,
       },
     });
+    await seedSoftCharge(testUserId, 500n, 'relayer-soft-999904');
 
     const waitingEvent = await prisma.bettingEvent.create({
       data: {

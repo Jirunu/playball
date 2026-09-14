@@ -21,6 +21,8 @@ const ZERO = `0x${'0'.repeat(40)}`;
 /** 체크섬 표기가 소문자와 실제로 달라지도록 a~f 를 넣는다 (S15P21A503-158 의 교훈). */
 const WALLET = `0x${'d'.repeat(40)}`;
 const OTHER = `0x${'e'.repeat(40)}`;
+/** 마켓 컨트랙트 주소. `users` 에 등록되지 않는다 (S15P21A503-460). */
+const MARKET = `0x${'c'.repeat(40)}`;
 
 const USER_ID = 7n;
 const CHARGE_ID = 42n;
@@ -57,6 +59,8 @@ type Mocks = {
   ptFindFirst: jest.Mock;
   ptUpdate: jest.Mock;
   userFindUnique: jest.Mock;
+  /** 대사 경고가 쓰는 조회 (S15P21A503-460) */
+  userFindMany: jest.Mock;
   userUpdate: jest.Mock;
 };
 
@@ -77,6 +81,8 @@ function setUp(
     byTxHash?: { id: bigint; amount: bigint } | null;
     byAmount?: { id: bigint } | null;
     user?: { id: bigint } | null;
+    /** 대사 경고용 — `users` 에서 매칭된 지갑들 (S15P21A503-460) */
+    wallets?: Array<{ walletAddress: string }>;
   } = {},
 ): Mocks {
   const ptFindUnique = jest
@@ -99,6 +105,11 @@ function setUp(
     .fn()
     .mockResolvedValue(found.user === undefined ? { id: USER_ID } : found.user);
   const userUpdate = jest.fn().mockResolvedValue({});
+  /**
+   * 대사 경고가 쓰는 조회 (S15P21A503-460). 기본값은 **매칭 0건** 이다 —
+   * 민팅·소각 경로는 이 조회에 닿지 않으므로 기존 테스트가 영향받지 않는다.
+   */
+  const userFindMany = jest.fn().mockResolvedValue(found.wallets ?? []);
 
   const tx = {
     pointTransaction: {
@@ -106,7 +117,11 @@ function setUp(
       findFirst: ptFindFirst,
       update: ptUpdate,
     },
-    user: { findUnique: userFindUnique, update: userUpdate },
+    user: {
+      findUnique: userFindUnique,
+      findMany: userFindMany,
+      update: userUpdate,
+    },
   } as unknown as Prisma.TransactionClient;
 
   return {
@@ -115,6 +130,7 @@ function setUp(
     ptFindFirst,
     ptUpdate,
     userFindUnique,
+    userFindMany,
     userUpdate,
   };
 }
@@ -334,33 +350,132 @@ describe('handleTransfer', () => {
    * 건마다 이 경로로 오므로 **경고를 두면 정상 트래픽에 쏟아진다.**
    *
    * 원장도 건드리면 안 된다 — 예치와 배당은 각자의 핸들러가 처리하므로 이중 반영이 된다.
+   *
+   * ⚠️ **예전 이 블록의 픽스처가 틀려 있었다** (S15P21A503-460, 감사 TST-05).
+   * 이름은 *"마켓 전송"* 인데 `WALLET → OTHER` 로 **양쪽 다 사용자 지갑**이었고, 그
+   * 상태로 *"경고 없음"* 을 정답으로 고정하고 있었다 — 역방향 잠금이다. 산문 근거는
+   * 맞았고 픽스처가 그 경우가 아니었다. 아래에서 마켓을 한쪽에 두어 바로잡는다.
    */
-  describe('마켓 전송 (from · to 둘 다 non-zero)', () => {
-    const marketTransfer = () =>
+  describe('마켓 ↔ 사용자 전송 (정상 트래픽)', () => {
+    /** 마켓은 `users` 에 등록되지 않는다 — 그래서 매칭이 한 건뿐이다. */
+    const oneSideIsUser = () => setUp({ wallets: [{ walletAddress: WALLET }] });
+
+    const deposit = () =>
+      chainEvent({
+        from: getAddress(WALLET),
+        to: getAddress(MARKET),
+        value: VALUE.toString(),
+      });
+
+    const payout = () =>
+      chainEvent({
+        from: getAddress(MARKET),
+        to: getAddress(WALLET),
+        value: VALUE.toString(),
+      });
+
+    it('원장도 잔액도 건드리지 않는다', async () => {
+      const m = oneSideIsUser();
+
+      await expect(handleTransfer(m.tx, deposit())).resolves.toBeUndefined();
+
+      expect(m.ptUpdate).not.toHaveBeenCalled();
+      expect(m.userUpdate).not.toHaveBeenCalled();
+    });
+
+    /**
+     * 🔴 **이 단정이 이 티켓의 진짜 위험을 막는다.** 판정이 조금이라도 틀리면 베팅마다
+     * 경고가 떠서, 457 이 만든 운영 관측까지 같이 죽는다.
+     */
+    it('🔴 예치에 경고를 남기지 않는다', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const m = oneSideIsUser();
+
+      await handleTransfer(m.tx, deposit());
+
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('🔴 배당 지급에도 경고를 남기지 않는다', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const m = oneSideIsUser();
+
+      await handleTransfer(m.tx, payout());
+
+      expect(warn).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * 🔴 **대사 경고** (S15P21A503-460, 감사 HND-10 · ADR-0009).
+   *
+   * `PointToken` 이 `transfer`·`transferFrom` 을 마켓 전용으로 막고 `approve` 를 항상
+   * 되돌리므로 **사용자끼리 주고받는 일은 정상 호출로는 일어날 수 없다.** 그런데도 그런
+   * 로그를 봤다면 셋 중 하나다 — 설정한 마켓 주소가 실제와 다르거나, 토큰의 `_market` 이
+   * 우리가 아는 주소가 아니거나(`setMarket` 은 한 번만 되고 되돌릴 수 없다), 컨트랙트가
+   * 바뀌었다. 셋 다 **베팅·배당이 우리가 모르는 곳으로 흐른다**는 뜻이다.
+   *
+   * ADR-0009 가 *"인덱서 대사 경고로 탐지할 뿐 차단하지 못한다"* 로 약속한 것이 이것이고,
+   * 지금까지 구현되지 않은 채 위 블록이 그 부재를 정답으로 고정하고 있었다.
+   */
+  describe('🔴 대사 경고 — 양쪽 다 사용자인 전송', () => {
+    const bothAreUsers = () =>
+      setUp({
+        wallets: [{ walletAddress: WALLET }, { walletAddress: OTHER }],
+      });
+
+    const peerTransfer = () =>
       chainEvent({
         from: getAddress(WALLET),
         to: getAddress(OTHER),
         value: VALUE.toString(),
       });
 
-    it('원장도 잔액도 건드리지 않는다', async () => {
-      const m = setUp();
+    it('🔴 경고를 남긴다', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const m = bothAreUsers();
+
+      await handleTransfer(m.tx, peerTransfer());
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('RECONCILIATION_WARNING'),
+      );
+    });
+
+    /**
+     * 🔴 **소문자로 조회해야 한다.** 체인은 체크섬 표기로 주는데
+     * `users.walletAddress` 는 소문자다(S15P21A503-445 가 CHECK 로 못 박았다) — 어긋나면
+     * 매칭이 0 건이라 **경고가 조용히 사라진다.**
+     *
+     * 낮추는 곳은 이 핸들러가 아니라 `parseTransfer` 다(`args.ts:58` 의
+     * `getAddress(value).toLowerCase()`). 여기서 또 낮추면 지워도 아무 테스트가 안 깨지는
+     * 죽은 방어가 되어, 정작 파서가 바뀌었을 때 알아채지 못한다. **그래서 이 단정은
+     * 핸들러가 아니라 "조회에 들어가는 값" 을 본다.**
+     */
+    it('🔴 체크섬 주소로 와도 소문자로 조회한다', async () => {
+      const m = bothAreUsers();
+
+      await handleTransfer(m.tx, peerTransfer());
+
+      expect(m.userFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            walletAddress: { in: [WALLET.toLowerCase(), OTHER.toLowerCase()] },
+          },
+        }),
+      );
+    });
+
+    /** 경고는 경고일 뿐이다 — 예치·배당은 각자의 핸들러 몫이라 여기서 만지면 이중 반영이다. */
+    it('경고를 남겨도 원장·잔액은 건드리지 않는다', async () => {
+      const m = bothAreUsers();
 
       await expect(
-        handleTransfer(m.tx, marketTransfer()),
+        handleTransfer(m.tx, peerTransfer()),
       ).resolves.toBeUndefined();
 
       expect(m.ptUpdate).not.toHaveBeenCalled();
       expect(m.userUpdate).not.toHaveBeenCalled();
-    });
-
-    it('경고를 남기지 않는다 — 이상 상황이 아니다', async () => {
-      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
-      const m = setUp();
-
-      await handleTransfer(m.tx, marketTransfer());
-
-      expect(warn).not.toHaveBeenCalled();
     });
   });
 

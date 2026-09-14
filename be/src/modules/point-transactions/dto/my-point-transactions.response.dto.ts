@@ -40,9 +40,10 @@ export class MyPointTransactionItemDto {
       '**원장에 저장된 값 그대로**이며 조회 시점 판정을 하지 않는다.\n\n' +
       '값 하나가 방향에 종속된다 — `PAID` 는 충전에만, `BURNED` 는 인출에만 나온다.\n\n' +
       '- 충전 `REQUESTED` → `PAID`(결제됨, 민팅 대기) → `COMPLETED` / `FAILED`\n' +
-      '- 인출 `REQUESTED`(**처리 중** — 잔액은 이미 깎였고 소각 확정을 기다린다) → ' +
+      '- 인출 `REQUESTED`(**처리 중** — 인출액이 예약으로 잠긴 채 소각 확정을 기다린다) → ' +
       '`COMPLETED` / `FAILED`\n\n' +
-      '⚠️ 인출의 `REQUESTED` 를 "접수만 됨" 으로 읽으면 안 된다. 돈이 이미 나갔다.\n\n' +
+      '⚠️ 인출의 `REQUESTED` 를 "아직 아무 일도 없음" 으로 읽으면 안 된다. **가용 인출액은 ' +
+      '이미 줄어 있다** — 총액에서 빠지는 것은 소각이 확정될 때다.\n\n' +
       '`BURNED` 는 실제 흐름에 나타나지 않는다 — 모킹 지급에는 기다릴 외부 시스템이 없어 ' +
       '소각 확정과 지급 완료가 같은 시점이다(S15P21A503-199 결정 3).',
     enum: POINT_TRANSACTION_STATUSES,

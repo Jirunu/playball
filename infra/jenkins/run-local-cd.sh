@@ -9,7 +9,25 @@ set -Eeuo pipefail
 
 test -f "$DOCKERFILE"
 image="pred-block-${PART}:${GIT_COMMIT}"
-docker build -f "$DOCKERFILE" --target runtime -t "$image" "$BUILD_CONTEXT"
+
+# FE 만 빌드 인자가 필요하다. VITE_ 값은 Vite 가 빌드 시점에 번들로 인라인하므로 런타임
+# 환경변수로는 고칠 수 없다 — 여기서 넘기지 않으면 Dockerfile 기본값이 그대로 배포된다
+# (S15P21A503-523).
+#
+# 파일을 source 하지 않는다. source 는 파일 안의 임의 셸 코드를 실행한다. KEY=value 줄만
+# 골라 그대로 넘기면 그럴 일이 없다.
+build_args=()
+if [[ "$PART" == fe ]]; then
+  args_file=infra/compose/fe.build.args
+  test -f "$args_file"
+  while IFS= read -r arg; do
+    build_args+=(--build-arg "$arg")
+  done < <(grep -E '^VITE_[A-Za-z0-9_]+=' "$args_file")
+  # 파일은 있는데 읽힌 것이 없으면 형식이 깨진 것이다. 조용히 기본값으로 빌드하지 않는다.
+  [[ ${#build_args[@]} -gt 0 ]]
+fi
+
+docker build "${build_args[@]}" -f "$DOCKERFILE" --target runtime -t "$image" "$BUILD_CONTEXT"
 
 migration_image=""
 chatbot_image=""

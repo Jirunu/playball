@@ -87,6 +87,13 @@ class FakeAi implements AiPort {
   fetchSchedule(): Promise<DailySchedule> {
     throw new Error('이 스펙은 일정을 부르지 않는다');
   }
+
+  /** 복기 생성(S15P21A503-494)도 별도 잡이다. */
+  createRecap(): Promise<never> {
+    return Promise.reject(
+      new Error('수집 잡이 createRecap 을 부를 이유가 없다'),
+    );
+  }
 }
 
 function game(id: bigint, awayTeam: string, homeTeam: string) {

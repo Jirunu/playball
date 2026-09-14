@@ -8,6 +8,7 @@ class GameInfo(BaseModel):
     status: str
     away_score: int | None = None
     home_score: int | None = None
+    stadium: str
 
 
 class ScheduleResponse(BaseModel):

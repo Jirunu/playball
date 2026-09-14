@@ -9,11 +9,12 @@ import { WITHDRAW_STATUSES, type WithdrawStatus } from '@app/shared';
  * 응답 시점에 채굴은 끝나지 않았고 체인이 되돌릴 수도 있다. 원장 줄이 `COMPLETED` 로 바뀌는
  * 것은 인덱서가 온체인 `Withdrawn` 로그를 받은 뒤다.
  *
- * ## 다만 **잔액은 이미 줄었다**
+ * ## 다만 **가용 인출액은 이미 줄었다**
  *
  * 충전 응답과 다른 점이다. 충전은 민팅이 확정돼야 잔액이 늘지만, 인출은 접수 즉시 조건부
- * 갱신으로 차감한다 — 그러지 않으면 소각이 확정되기 전에 같은 포인트로 베팅이 접수된다.
- * 갱신된 잔액은 `GET /api/v1/users/{userId}` 를 다시 읽는다(여기에 싣지 않는다).
+ * 갱신으로 **예약을 건다** — 그러지 않으면 소각이 확정되기 전에 같은 포인트로 베팅이 접수된다.
+ * `hardBalance` 가 실제로 주는 것은 소각 확정 때이고, 접수 시점에 늘어나는 것은
+ * `hardReserved` 다. 갱신된 잔액은 `GET /api/v1/users/{userId}` 를 다시 읽는다(여기에 싣지 않는다).
  */
 export class CreateWithdrawalResponseDto {
   @ApiProperty({

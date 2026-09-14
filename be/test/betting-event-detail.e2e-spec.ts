@@ -25,7 +25,9 @@ import { hashPassword } from '../src/modules/auth/password';
  *    거절 건이 정말 빠지는지는 진짜 행을 넣어 봐야 안다
  * 2. **잘못된 `id` 가 400 인가 500 인가** — `BigInt('abc')` 가 서비스까지 흘러가면 500 이 된다.
  *    `BIGINT` 범위를 넘는 값도 드라이버까지 가면 500 이다(-277 이 겪은 자리)
- * 3. **비로그인·만료 토큰으로 열리는가** — `@Public()` 은 가드가 실제로 읽어야 동작한다
+ * 3. **비로그인이 열리고 깨진 토큰이 401 인가** — S15P21A503-554 가 이 컨트롤러의
+ *    `@Public()` 을 걷어내고 `@OptionalAuth()` 로 통일했다. 상세는 개인 필드가 없어 지금은
+ *    얻는 것이 없지만, 예외를 남겼다가 S15P21A503-570 에서 다시 지우는 왕복을 피한 선택이다
  * 4. **목록의 `id` 로 상세를 부를 수 있는가** — 두 응답이 같은 식별자를 쓴다는 약속
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
@@ -292,12 +294,20 @@ describe('이벤트 상세 조회 (e2e)', () => {
       expect(asDetail(response).id).toBe(id.toString());
     });
 
-    // 프론트는 토큰이 있으면 모든 요청에 자동으로 싣는다(`fe/src/app/api/client.ts`).
-    // 여기서 토큰을 검사하면 만료된 토큰을 가진 사람이 상세조차 못 본다.
-    it('깨진 토큰이 딸려 와도 200 이다', async () => {
+    /**
+     * 🔴 S15P21A503-554 가 뒤집은 동작이다. 그 전에는 `@Public()` 이라 200 이었다.
+     *
+     * **응답 본문은 그대로다** — 상세에는 개인 필드가 없다. 바뀐 것은 인증 모드뿐이고,
+     * 이 파일의 나머지 케이스가 전부 그대로 통과하는 것이 그 증거다.
+     */
+    it('깨진 토큰이 딸려 오면 익명이 아니라 401 이다', async () => {
       const id = await seedEvent();
 
-      await get(id.toString(), 'this.is.not.a.jwt').expect(200);
+      const response = await get(id.toString(), 'this.is.not.a.jwt').expect(
+        401,
+      );
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
     });
 
     it('일반 회원도 200 이다', async () => {
@@ -355,16 +365,25 @@ describe('이벤트 상세 조회 (e2e)', () => {
       expect(detail.game).not.toBeNull();
     });
 
-    // 목록은 페이지당 최대 100건이라 건마다 경기를 붙이면 조회 비용이 뛴다.
-    it('목록 응답에는 이 칸이 없다', async () => {
+    /**
+     * 목록에도 같은 모양으로 실린다 (S15P21A503-553).
+     *
+     * ⚠️ **이 테스트는 뒤집힌 것이다.** 원래는 *"목록 응답에는 이 칸이 없다"* 였고 근거는
+     * 비용이었다 — 건마다 경기를 붙이면 페이지당 최대 100회가 된다는 것. 목록은 페이지를
+     * 한 번에 조인하므로 그 비용이 생기지 않아, 카드가 홈/원정을 그릴 수 있도록 실었다.
+     * **두 응답이 갈라지면 프론트가 파서를 나눠야 하므로 모양이 같은지를 여기서 잠근다.**
+     */
+    it('목록 응답에도 같은 모양으로 실린다', async () => {
       const id = await seedEvent();
       await linkGame(id);
 
+      const detail = asDetail(await get(id.toString()).expect(200));
       const list = await request(app.getHttpServer()).get(PATH).expect(200);
 
-      const { items } = (list.body as { data: { items: unknown[] } }).data;
-      expect(items.length).toBeGreaterThan(0);
-      expect(items[0]).not.toHaveProperty('game');
+      const { items } = (list.body as { data: { items: { game: unknown }[] } })
+        .data;
+      expect(items[0]?.game).toEqual(detail.game);
+      expect(detail.game).not.toBeNull();
     });
   });
 
@@ -381,8 +400,8 @@ describe('이벤트 상세 조회 (e2e)', () => {
       await request(app.getHttpServer()).get(summaryPath(id)).expect(401);
     });
 
-    // 완료 기준: "정산 전에 요약을 조회하면 404 가 난다"
-    // 생성은 워커(-494)의 몫이라 저장된 줄이 없다 — 지금은 이것이 기본 경로다.
+    // S15P21A503-492 완료 기준: "정산 전에 요약을 조회하면 404 가 난다"
+    // 생성은 수집 워커(-494)가 **경기 다음 날 자정에** 한다 — 그 전까지가 이 경로다.
     it('로그인해도 요약이 없으면 404 RESULT_SUMMARY_NOT_READY 다', async () => {
       const id = await seedEvent();
       await linkGame(id);
@@ -397,8 +416,8 @@ describe('이벤트 상세 조회 (e2e)', () => {
       );
     });
 
-    // 🔴 이벤트 자체가 없는 것과 갈라 둔다. 한 코드로 묶으면 정산 전 경기를 열 때마다
-    // 사용자가 목록으로 튕긴다.
+    // 🔴 이벤트 자체가 없는 것과 갈라 둔다. 한 코드로 묶으면 요약이 아직 없는 경기를
+    // 열 때마다 사용자가 목록으로 튕긴다.
     it('없는 이벤트는 NOT_FOUND 로 갈린다', async () => {
       const response = await request(app.getHttpServer())
         .get(summaryPath(9_999_999n))

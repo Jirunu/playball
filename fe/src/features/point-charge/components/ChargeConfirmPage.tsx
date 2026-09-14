@@ -4,6 +4,7 @@ import { MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
 import { ROUTE_PATHS } from '@/app/routePaths'
+import { randomUuid } from '@/app/uuid'
 import { useAuth, useWalletBinding, type WalletBindingState } from '@/features/auth'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { checkAmount, formatAmount } from '@/features/point-charge/lib/chargeAmount'
@@ -70,7 +71,7 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
 
   // 화면 진입 시 한 번만 만든다. 재시도는 **같은 값**으로 보낸다 — 서버에 이미 들어갔다면
   // 409 로 막히므로 중복 지급이 없다. 새 값은 사용자가 화면을 다시 열 때만 생긴다.
-  const [paymentId] = useState(() => crypto.randomUUID())
+  const [paymentId] = useState(() => randomUuid())
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   /**

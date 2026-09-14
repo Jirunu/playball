@@ -26,6 +26,7 @@ import {
   type PreviewOdds,
   type WatchedAddress,
 } from '../../clients/chain/chain.port';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
@@ -61,7 +62,7 @@ import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
 import type { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
 
 const [OPEN, CLOSED, SETTLED, CANCELLED] = BETTING_EVENT_STATUSES;
-const [, CONFIRMED] = BET_STATUSES;
+const [QUEUED, CONFIRMED] = BET_STATUSES;
 
 /**
  * 풀에 세는 베팅 상태 — **확정(`CONFIRMED`)만** (S15P21A503-181).
@@ -80,6 +81,29 @@ const [, CONFIRMED] = BET_STATUSES;
  * 마감 시점 풀로 정해지므로(§`oddsBp` 설명) 몇 초 빠른 추정보다 다른 화면과 일치하는 편이 낫다.
  */
 const POOLED_BET_STATUSES = [CONFIRMED];
+
+/**
+ * "걸었다" 로 보는 베팅 상태 — 접수와 확정 (S15P21A503-554).
+ *
+ * ## 위 `POOLED_BET_STATUSES` 와 기준이 다른 것이 의도다
+ *
+ * 풀은 *"체인에 얼마가 있나"* 를 묻기에 확정만 센다. `myBetPlaced` 가 묻는 것은
+ * *"내가 이 경기에 손을 댔나"* 다 — 접수(`QUEUED`)는 체인에 없어도 **사용자는 이미 걸었고**
+ * 포인트도 예약돼 있다. 빼면 방금 건 사람에게 `베팅 가능` 카드를 다시 보여주게 된다.
+ *
+ * **거절(`REJECTED`)은 넣지 않는다.** 그 행은 접수 경로가 제자리에서 재활용하므로
+ * (S15P21A503-315) 다시 걸 수 있는 상태인데, `베팅 완료` 로 칠하면 걸 수 있는 경기를
+ * 못 걸게 막는다.
+ */
+const PLACED_BET_STATUSES = [QUEUED, CONFIRMED];
+
+/**
+ * 조회자가 건 이벤트의 ID 집합. **`null` 은 비로그인** 이고 빈 Set 은 "로그인했는데 없다" 다.
+ *
+ * 둘을 같게 두면 화면이 비로그인 방문자의 카드를 전부 `베팅 가능` 으로 칠한다 — 서버가
+ * 알지 못하는 사실이다.
+ */
+type MyBetSnapshot = ReadonlySet<bigint> | null;
 
 /**
  * 트랜잭션이 블록체인 노드 브로드캐스트 전에 로컬에서 확실히 실패하여 대기 행(Pending)을 안전하게 삭제해야 하는 사유 목록.
@@ -110,6 +134,33 @@ const ODDS_UNREACHABLE: OddsSnapshot = {
   blockNumber: null,
   byOption: new Map(),
 };
+
+/** 한 선택지의 확정 베팅 집계 (S15P21A503-553). */
+interface OptionPool {
+  /** 그 선택지에 걸린 금액의 합 */
+  amount: bigint;
+  /** 그 선택지에 건 사람 수. 1인 1이벤트 1회라 행 수가 곧 사람 수다 */
+  bettors: number;
+}
+
+/**
+ * 목록 한 페이지의 이벤트별 풀 집계 — `이벤트ID` → `선택지번호` → 집계.
+ *
+ * **없는 열쇠는 "0" 이지 "모른다" 가 아니다.** 아무도 걸지 않은 선택지는 집계 결과에 아예
+ * 나오지 않으므로, 읽는 쪽이 기본값 0 으로 채운다. 체인 조회 실패를 센티널로 구분해야 하는
+ * `OddsSnapshot` 과 다른 점이다 — 이 값은 DB 라 실패하면 조회 전체가 던진다.
+ */
+type PoolSnapshot = ReadonlyMap<bigint, ReadonlyMap<number, OptionPool>>;
+
+/** `toGameDto` 가 읽는 경기 행. 목록·상세가 같은 6칸을 고른다 (S15P21A503-553). */
+interface GameRow {
+  id: bigint;
+  gameDate: Date;
+  startsAt: Date;
+  awayTeam: string;
+  homeTeam: string;
+  status: string;
+}
 
 /**
  * 베팅 이벤트 관리 서비스.
@@ -203,6 +254,92 @@ export class BettingEventsService {
   }
 
   /**
+   * 목록 한 페이지의 확정 베팅을 **한 번에** 집계한다 (S15P21A503-553).
+   *
+   * ## 건마다 돌지 않는다
+   *
+   * 상세(`getEvent`)는 이벤트 하나를 `groupBy` 하지만, 목록이 그것을 건마다 부르면 페이지당
+   * 최대 100회가 된다. **페이지의 이벤트 ID 들에 `IN` 을 거는 `groupBy` 한 번**으로 같은 값을
+   * 얻는다 — `by` 에 `eventId` 를 더한 것이 차이의 전부다. `bets` 의
+   * `@@index([eventId, status, batchId])` 선두 두 칸을 그대로 탄다.
+   *
+   * ## 금액과 인원이 같은 결과에서 나온다
+   *
+   * `_sum`(지분)과 `_count`(인원)를 한 번에 받으므로 쿼리가 둘로 늘지 않는다. **인원에
+   * `DISTINCT` 가 필요 없다** — `bets` 의 `@@unique([eventId, walletAddress])`(1인 1이벤트
+   * 1회)와 `users.walletAddress` 의 unique 가 겹쳐 이벤트당 유저는 최대 1행이다.
+   *
+   * ## 기준은 상세와 같은 `POOLED_BET_STATUSES` 다
+   *
+   * 금액·인원 둘 다 확정(`CONFIRMED`)만 센다. 접수(`QUEUED`)를 섞으면 *"참여 1명인데 풀 0"*
+   * 인 카드가 생기고, 같은 화면의 온체인 배당과도 어긋난다.
+   *
+   * @param eventIds 집계할 이벤트 ID 들. 비어 있으면 조회하지 않는다
+   * @returns 이벤트별·선택지별 집계. 아무도 걸지 않은 선택지는 열쇠가 아예 없다
+   */
+  private async fetchPools(eventIds: readonly bigint[]): Promise<PoolSnapshot> {
+    // 빈 페이지에 IN () 을 만들지 않는다. 쓸모없는 왕복이다.
+    if (eventIds.length === 0) return new Map();
+
+    const sums = await this.prisma.bet.groupBy({
+      by: ['eventId', 'optionIndex'],
+      where: {
+        eventId: { in: [...eventIds] },
+        status: { in: POOLED_BET_STATUSES },
+      },
+      _sum: { amount: true },
+      _count: true,
+    });
+
+    const byEvent = new Map<bigint, Map<number, OptionPool>>();
+
+    for (const sum of sums) {
+      const options = byEvent.get(sum.eventId) ?? new Map<number, OptionPool>();
+
+      options.set(sum.optionIndex, {
+        amount: sum._sum.amount ?? 0n,
+        bettors: sum._count,
+      });
+      byEvent.set(sum.eventId, options);
+    }
+
+    return byEvent;
+  }
+
+  /**
+   * 조회자가 이 페이지의 어느 이벤트에 걸었는지 읽는다 (S15P21A503-554).
+   *
+   * **비로그인이면 쿼리를 아예 던지지 않는다** — 값이 `null` 로 정해져 있어 물어볼 것이 없다.
+   *
+   * `walletAddress` 가 아니라 `userId` 로 좁힌다. 둘 다 같은 답을 주지만(`users.walletAddress`
+   * 가 unique) `userId` 가 FK 이고 `walletAddress` 는 체인 대조용 비정규화 칸이다.
+   * `@@index([userId, createdAt])` 이 한 사람의 행만 먼저 좁혀 준다.
+   *
+   * @param eventIds 이 페이지의 이벤트 ID 목록
+   * @param user 조회자. 비로그인이면 null
+   * @returns 건 이벤트의 ID 집합. 비로그인이면 null
+   */
+  private async fetchMyBets(
+    eventIds: readonly bigint[],
+    user: AuthenticatedUser | null,
+  ): Promise<MyBetSnapshot> {
+    if (user === null) return null;
+    // 빈 페이지에 IN () 을 만들지 않는다. `fetchPools` 와 같은 이유다.
+    if (eventIds.length === 0) return new Set();
+
+    const rows = await this.prisma.bet.findMany({
+      where: {
+        userId: BigInt(user.userId),
+        eventId: { in: [...eventIds] },
+        status: { in: PLACED_BET_STATUSES },
+      },
+      select: { eventId: true },
+    });
+
+    return new Set(rows.map((row) => row.eventId));
+  }
+
+  /**
    * 관리자 베팅 이벤트를 생성한다.
    * 메타데이터를 pendingEventMetadata에 먼저 기록한 후 관리자 트랜잭션을 전송한다.
    *
@@ -263,14 +400,17 @@ export class BettingEventsService {
    * @returns 이벤트 목록 및 페이지 메타데이터
    */
   async listEvents(
+    user: AuthenticatedUser | null,
     query: ListBettingEventsQueryDto,
   ): Promise<BettingEventsPageDto> {
-    const { rows, closingThreshold, odds, meta } =
-      await this.queryEventPage(query);
+    const { rows, closingThreshold, odds, pools, myBets, meta } =
+      await this.queryEventPage(query, user);
 
     return {
       ...meta,
-      items: rows.map((row) => this.toItem(row, closingThreshold, odds)),
+      items: rows.map((row) =>
+        this.toItem(row, closingThreshold, odds, pools, myBets),
+      ),
     };
   }
 
@@ -288,16 +428,17 @@ export class BettingEventsService {
    * @returns 이벤트 목록 및 페이지 메타데이터
    */
   async listEventsForAdmin(
+    user: AuthenticatedUser,
     query: ListBettingEventsQueryDto,
   ): Promise<AdminBettingEventsPageDto> {
-    const { rows, closingThreshold, odds, meta } =
-      await this.queryEventPage(query);
+    const { rows, closingThreshold, odds, pools, myBets, meta } =
+      await this.queryEventPage(query, user);
     const pending = await this.loadPendingFinalizations(rows);
 
     return {
       ...meta,
       items: rows.map((row) =>
-        this.toAdminItem(row, closingThreshold, odds, pending),
+        this.toAdminItem(row, closingThreshold, odds, pools, myBets, pending),
       ),
     };
   }
@@ -306,9 +447,13 @@ export class BettingEventsService {
    * 목록 한 페이지를 읽는다 — 공개·관리자 목록이 공유하는 부분.
    *
    * @param query 페이지네이션 및 필터 조건 DTO
-   * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 페이지 메타데이터
+   * @param user 조회자. 비로그인이면 null 이고 `myBets` 가 null 로 나간다
+   * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 내 베팅 · 페이지 메타데이터
    */
-  private async queryEventPage(query: ListBettingEventsQueryDto) {
+  private async queryEventPage(
+    query: ListBettingEventsQueryDto,
+    user: AuthenticatedUser | null,
+  ) {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
 
@@ -340,16 +485,34 @@ export class BettingEventsService {
             select: { optionIndex: true, label: true },
             orderBy: { optionIndex: 'asc' },
           },
+          // 상세와 같은 6칸이다 (S15P21A503-553). 자동 생성 이벤트에만 붙어 있고,
+          // 그 null 이 카드에서 홈/원정 표시를 그릴지 정하는 스위치다.
+          kboGame: {
+            select: {
+              id: true,
+              gameDate: true,
+              startsAt: true,
+              awayTeam: true,
+              homeTeam: true,
+              status: true,
+            },
+          },
         },
       }),
     ]);
 
+    // 페이지 결과가 나와야 집계할 ID 를 안다. 위의 Promise.all 에 넣을 수 없는 이유다.
+    const eventIds = rows.map((row) => row.id);
+    const pools = await this.fetchPools(eventIds);
+    const myBets = await this.fetchMyBets(eventIds, user);
     const odds = await this.fetchOdds(rows);
 
     return {
       rows,
       closingThreshold,
       odds,
+      pools,
+      myBets,
       meta: {
         page,
         size,
@@ -740,9 +903,14 @@ export class BettingEventsService {
   /**
    * DB 조회 행 객체를 API 응답 DTO 규격으로 변환한다.
    *
+   * 선택지 변환은 상세와 같은 `toDetailOption` 을 쓴다 (S15P21A503-553) — 만드는 모양이
+   * 같아서다. 두 응답의 DTO 클래스는 나뉘어 있지만 **계산은 한 곳뿐**이다.
+   *
    * @param row DB 이벤트 레코드
    * @param closingThreshold 마감 판정 기준 시각
    * @param odds 같은 블록에서 읽은 선택지별 배당률. 없는 선택지는 센티널이 된다
+   * @param pools 페이지를 통째로 집계한 선택지별 풀. 없는 선택지는 0 이다
+   * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
    * @returns 변환된 단일 이벤트 항목 DTO
    */
   private toItem(
@@ -758,26 +926,39 @@ export class BettingEventsService {
       maxBet: bigint;
       createdAt: Date;
       options: { optionIndex: number; label: string }[];
+      kboGame: GameRow | null;
     },
     closingThreshold: Date,
     odds: OddsSnapshot,
+    pools: PoolSnapshot,
+    myBets: MyBetSnapshot,
   ): BettingEventItemDto {
     const displayClosesAt = new Date(
       row.closesAt.getTime() - this.closeMarginSeconds * 1000,
     );
+
+    // **이벤트에 선언된 선택지만 본다.** 집계 결과를 통째로 더하면 화면에 보이는 `pool` 들의
+    // 합·인원과 어긋날 여지가 생긴다 — 상세의 `totalPool` 이 쓰는 규칙과 같다.
+    const byOption = pools.get(row.id);
+    const options = row.options.map((option) => ({
+      ...option,
+      pool: byOption?.get(option.optionIndex)?.amount ?? 0n,
+      bettors: byOption?.get(option.optionIndex)?.bettors ?? 0,
+    }));
+    const totalPool = options.reduce((sum, option) => sum + option.pool, 0n);
 
     return {
       id: row.id.toString(),
       title: row.title,
       description: row.description,
       category: row.category,
-      options: row.options.map((option) => ({
-        optionIndex: option.optionIndex,
-        label: option.label,
-        oddsBp:
-          odds.byOption.get(oddsKey(row.id, option.optionIndex)) ??
-          ODDS_UNAVAILABLE,
-      })),
+      options: options.map((option) =>
+        toDetailOption(
+          option,
+          totalPool,
+          odds.byOption.get(oddsKey(row.id, option.optionIndex)),
+        ),
+      ),
       status: deriveStatus(row.status, row.closesAt, closingThreshold),
       startsAt: row.startsAt.toISOString(),
       closesAt: row.closesAt.toISOString(),
@@ -785,6 +966,14 @@ export class BettingEventsService {
       minBet: row.minBet.toString(),
       maxBet: row.maxBet.toString(),
       createdAt: row.createdAt.toISOString(),
+      // 이벤트당 유저는 최대 1행이라 선택지별 행 수를 더하면 그것이 참여 인원이다.
+      participantCount: options.reduce(
+        (sum, option) => sum + option.bettors,
+        0,
+      ),
+      game: toGameDto(row.kboGame),
+      // 로그인했는데 안 건 경우가 false 이고, 비로그인은 null 이다.
+      myBetPlaced: myBets === null ? null : myBets.has(row.id),
     };
   }
 
@@ -804,6 +993,8 @@ export class BettingEventsService {
    * @param row DB 이벤트 레코드
    * @param closingThreshold 마감 판정 기준 시각
    * @param odds 같은 블록에서 읽은 선택지별 배당률
+   * @param pools 페이지를 통째로 집계한 선택지별 풀
+   * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
    * @param pending `chainEventId` 로 미리 읽어 둔 요청들
    * @returns 관리자 목록 항목 DTO
    */
@@ -821,15 +1012,18 @@ export class BettingEventsService {
       maxBet: bigint;
       createdAt: Date;
       options: { optionIndex: number; label: string }[];
+      kboGame: GameRow | null;
     },
     closingThreshold: Date,
     odds: OddsSnapshot,
+    pools: PoolSnapshot,
+    myBets: MyBetSnapshot,
     pending: ReadonlyMap<string, PendingFinalizationDto>,
   ): AdminBettingEventItemDto {
     const reflected = row.status === SETTLED || row.status === CANCELLED;
 
     return {
-      ...this.toItem(row, closingThreshold, odds),
+      ...this.toItem(row, closingThreshold, odds, pools, myBets),
       pendingFinalization: reflected
         ? null
         : (pending.get(row.chainEventId) ?? null),
@@ -1053,7 +1247,10 @@ function deriveStatus(
 }
 
 /**
- * 선택지 하나의 상세 응답 항목을 만든다.
+ * 선택지 하나의 응답 항목을 만든다 — **상세와 목록이 공유한다** (S15P21A503-553).
+ *
+ * 두 응답의 DTO 클래스는 나뉘어 있지만(쓰이는 자리가 달라 설명이 달라야 한다) 만드는 모양이
+ * 같으므로 계산은 여기 한 곳뿐이다. 값이 어긋날 위험은 선언이 아니라 계산 쪽에 있다.
  *
  * ⚠️ **`pool` 과 `oddsBp` 는 출처가 다르다.** 앞은 DB 의 확정 베팅 집계이고 뒤는 체인이 센
  * 풀이라, 인덱서가 밀린 구간에서 잠시 어긋날 수 있다. 온체인 값으로 `pool` 을 대신 채우지
@@ -1062,7 +1259,7 @@ function deriveStatus(
  * @param option 선택지와 그 선택지에 걸린 금액
  * @param totalPool 이벤트 전체 풀
  * @param oddsBp 온체인에서 읽은 기준점 정수 문자열. 없으면 산정 불가로 답한다
- * @returns 상세 응답의 선택지 항목
+ * @returns 상세·목록 응답의 선택지 항목
  */
 function toDetailOption(
   option: { optionIndex: number; label: string; pool: bigint },
@@ -1093,16 +1290,7 @@ function toDetailOption(
  * @param game 조회된 경기 행. 연결이 없으면 `null`
  * @returns 상세 응답의 `game` 칸
  */
-function toGameDto(
-  game: {
-    id: bigint;
-    gameDate: Date;
-    startsAt: Date;
-    awayTeam: string;
-    homeTeam: string;
-    status: string;
-  } | null,
-): BettingEventGameDto | null {
+function toGameDto(game: GameRow | null): BettingEventGameDto | null {
   if (game === null) return null;
 
   return {

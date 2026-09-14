@@ -6,7 +6,10 @@ import {
   validateBettingEventId,
 } from '@/features/betting-events/api/publicBettingEventsApi'
 import { MockBettingEventsAdapter } from '@/features/betting-events/adapters/mockBettingEventsAdapter'
-import { readMockEventPools } from '@/features/betting-events/adapters/mockEventSeeds'
+import {
+  mockTotalPool,
+  readMockEventPools,
+} from '@/features/betting-events/adapters/mockEventSeeds'
 import type {
   BettingEvent,
   BettingEventDetail,
@@ -41,10 +44,6 @@ class HttpPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
   }
 }
 
-/** 수수료 5%. 배당률은 수수료를 뺀 풀을 나눈다. */
-const NET_POOL_BP = 9_500n
-const BASIS_POINT_SCALE = 10_000n
-
 class MockPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
   private readonly adapter = new MockBettingEventsAdapter()
 
@@ -70,27 +69,24 @@ class MockPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
   }
 }
 
-/** 목록 항목에 풀을 얹어 서버 상세 응답의 모양으로 되돌린다. */
+/**
+ * 목록 항목에 상세에만 있는 칸(`pool` · `totalPool`)을 얹는다.
+ *
+ * 배당률과 지분은 **목록 어댑터가 이미 실어 준다**(`mockOptionOdds`). 여기서 다시 계산하면
+ * 같은 경기가 목록과 상세에서 다른 배당으로 보인다 — 식을 한 곳에만 둔다.
+ *
+ * 풀은 씨앗 파일이 정본이다 — 예상 수령액 목업(`mockBetsAdapter`)이 같은 값을 본다.
+ */
 function toDetailShape(event: BettingEvent): unknown {
-  // 풀은 씨앗 파일이 정본이다 — 예상 수령액 목업(`mockBetsAdapter`)이 같은 값을 본다.
   const pools = readMockEventPools(event.id)
-  const totalPool = pools[0] + pools[1]
-  const netPool = (totalPool * NET_POOL_BP) / BASIS_POINT_SCALE
 
   return {
     ...event,
-    totalPool: totalPool.toString(),
-    options: event.options.map((option, index) => {
-      const pool = pools[index] ?? 0n
-
-      return {
-        ...option,
-        pool: pool.toString(),
-        poolShareBp: totalPool === 0n ? 0 : Number((pool * BASIS_POINT_SCALE) / totalPool),
-        // 분모가 0 이면 계산할 수 없다. 백엔드가 정한 센티널('0')을 그대로 쓴다.
-        oddsBp: pool === 0n ? '0' : ((netPool * BASIS_POINT_SCALE) / pool).toString(),
-      }
-    }),
+    totalPool: mockTotalPool(event.id),
+    options: event.options.map((option, index) => ({
+      ...option,
+      pool: (pools[index] ?? 0n).toString(),
+    })),
   }
 }
 

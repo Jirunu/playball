@@ -1,4 +1,4 @@
-// 응모 투입의 멱등키를 만들고 보관한다. 아무것도 import 하지 않는다.
+// 응모 투입의 멱등키를 만들고 보관한다. React 에 기대지 않는 순수 함수 둘이다.
 //
 // 🔴 **키는 제출 시도가 아니라 "투입 의도" 단위다.**
 //
@@ -8,6 +8,8 @@
 //
 // 반대로 사용자가 수량을 바꾸면 그것은 다른 의도다. 같은 키로 다른 수량을 보내면 서버가
 // 409 로 막는다(`REQUEST_ID_REUSED`).
+
+import { randomUuid } from '@/app/uuid'
 
 /**
  * 의도 하나를 가리키는 키. 이벤트와 수량이 같으면 같은 의도다.
@@ -32,8 +34,9 @@ export type EntryIntent = { key: string; requestId: string }
  *
  * 앞서 쥔 키가 **같은 의도**의 것이면 그대로 쓴다(재시도). 다르면 새로 만든다.
  *
- * `crypto.randomUUID()` 를 쓴다 — `uuid` 같은 의존성을 추가하지 않는다. 브라우저 내장이고
- * 보안 컨텍스트(https·localhost)에서 쓸 수 있다.
+ * 키는 `@/app/uuid` 의 `randomUuid()` 로 만든다 — `uuid` 같은 의존성을 추가하지 않는다.
+ * `crypto.randomUUID()` 를 직접 부르지 **않는다**: 그건 보안 컨텍스트에서만 존재하는데
+ * 배포 주소가 평문 `http` 라 거기서는 `TypeError` 다 (S15P21A503-551).
  *
  * @param held 지금 쥐고 있는 값. 없으면 `null`
  * @param raffleEventId 대상 이벤트
@@ -49,5 +52,5 @@ export function resolveEntryIntent(
 
   if (held !== null && held.key === key) return held
 
-  return { key, requestId: crypto.randomUUID() }
+  return { key, requestId: randomUuid() }
 }

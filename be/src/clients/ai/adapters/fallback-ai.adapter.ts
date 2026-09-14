@@ -3,14 +3,16 @@
  * @description AI 서버 없이도 백엔드가 뜨고 e2e 가 돌게 하는 AiPort 어댑터. 고정된 안전 응답을 돌려준다.
  */
 
-import type {
-  AiAnswer,
-  AiPort,
-  DailySchedule,
-  FetchPregameBriefParams,
-  FetchScheduleParams,
-  PregameBrief,
-  PregameTeamBrief,
+import {
+  AiError,
+  type AiAnswer,
+  type AiPort,
+  type DailySchedule,
+  type FetchPregameBriefParams,
+  type FetchScheduleParams,
+  type GameRecap,
+  type PregameBrief,
+  type PregameTeamBrief,
 } from '../ai.port';
 
 /**
@@ -37,7 +39,8 @@ const INSUFFICIENT_ANSWER =
 /**
  * 고정 응답 AI 어댑터.
  *
- * **던지지 않는다.** `mock` 체인 어댑터들과 같은 판단이다 — `mock-finality.adapter.ts` 의
+ * **복기(`createRecap`) 하나를 빼고는 던지지 않는다.** `mock` 체인 어댑터들과 같은 판단이다 —
+ * `mock-finality.adapter.ts` 의
  * *"기본이 `FINAL` 인 것이 mock 에서 옳다. 기본을 `PENDING` 으로 두면 로컬 개발에서 충전이
  * 영원히 확정되지 않는다"* 와 같은 자리다. 여기서 던지면 `AI_ADAPTER=fallback` 인 로컬에서
  * `ai_contents` 에 아무것도 생기지 않아, 그것을 읽는 S15P21A503-182 를 붙여 볼 수 없다.
@@ -66,6 +69,27 @@ export class FallbackAiAdapter implements AiPort {
    */
   fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
     return Promise.resolve({ date: params.date, games: [] });
+  }
+
+  /**
+   * **이 어댑터에서 유일하게 던진다** (S15P21A503-494).
+   *
+   * 위 셋과 판단이 갈리는 이유는 **복기에 "값 없음" 모양이 없기** 때문이다. 사전 정보는 빈
+   * 팀 정보를 흉내낼 수 있고 일정은 `games: []` 가 휴식일과 같은 모양이지만, `summary` 는
+   * 필수 문자열이라 무엇을 넣든 **지어낸 문장**이다. 그리고 그 문장은 `ai_contents` 에
+   * 이벤트당 한 번 쓰이고 **영구히 남는다** — AI 가 스크래퍼의 실패 안내 문구를 200 대신
+   * 502 로 바꿔 주는(S15P21A503-499) 이유를 어댑터가 되살리는 셈이 된다.
+   *
+   * 실제로는 **닿지 않는 경로다.** 위 `fetchSchedule` 이 `games: []` 를 주므로
+   * `AI_ADAPTER=fallback` 인 로컬에서 복기 생성 잡은 후보를 하나도 판정하지 못한다.
+   * 실제 요약을 붙여 보려면 `AI_ADAPTER=http` 로 두고 `ai` 컨테이너를 띄운다.
+   */
+  createRecap(): Promise<GameRecap> {
+    return Promise.reject(
+      new AiError(
+        'AI 서버 없이는 경기 복기를 만들 수 없다 (AI_ADAPTER=fallback)',
+      ),
+    );
   }
 
   /**

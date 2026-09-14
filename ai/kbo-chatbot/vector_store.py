@@ -19,6 +19,15 @@ _conn = psycopg.connect(settings.pgvector_url, autocommit=True)
 _conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
 register_vector(_conn)  # vector 확장이 있어야 벡터 타입 어댑터를 등록할 수 있다
 
+# HNSW(근사 최근접 이웃) 인덱스는 WHERE 필터와 같이 쓰면 필터를 만족하는 행이 많아도
+# (실측 21,455개) 근사 탐색 후보에 안 걸리면 극소수(실측 7개)만 반환하는 문제가 있다
+# (S15P21A503-544 - "올러 승리 몇 개야?"가 실제 존재하는 2026시즌 기록을 못 찾고
+# "확인 어렵다"고 오답한 사례로 재현·확인함). 이 테이블은 3.7만 행 정도로 작아 근사
+# 인덱스가 애초에 불필요하므로, 인덱스 스캔을 꺼서 항상 순차 스캔(정확 계산)으로
+# 검색하도록 강제한다. 이 규모에서는 성능 손해가 미미하다.
+_conn.execute("SET enable_indexscan = off")
+_conn.execute("SET enable_bitmapscan = off")
+
 
 def _ensure_table() -> None:
     _conn.execute(f"""
@@ -33,12 +42,9 @@ def _ensure_table() -> None:
             player TEXT
         )
     """)
-    # HNSW - 근사 최근접 이웃 인덱스. embeddings.py가 normalize_embeddings=True로
-    # 정규화된 벡터를 쓰므로 코사인 거리(vector_cosine_ops)가 맞는 연산자다.
-    _conn.execute(f"""
-        CREATE INDEX IF NOT EXISTS {TABLE_NAME}_embedding_hnsw
-        ON {TABLE_NAME} USING hnsw (embedding vector_cosine_ops)
-    """)
+    # 더 이상 근사 검색을 쓰지 않으므로(위 SET, S15P21A503-544) HNSW 인덱스는
+    # upsert()마다 갱신 비용만 드는 죽은 인덱스다 - 제거한다.
+    _conn.execute(f"DROP INDEX IF EXISTS {TABLE_NAME}_embedding_hnsw")
 
 
 _ensure_table()

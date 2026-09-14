@@ -398,12 +398,21 @@ function toItem(
 /**
  * 저장된 상태와 마감 시각을 비교해 노출용 파생 상태를 계산한다.
  *
+ * 🔴 **`export` 인 이유** (S15P21A503-478): 내 응모 목록(`raffle-entries.service.ts`)도
+ * 같은 판정을 해야 한다. 예전에는 그쪽이 DB `status` 를 그대로 내보내, **같은 도메인의
+ * 두 API 가 마감된 응모에 서로 다른 답을 주고 있었다.** 로직을 복제하면 두 벌이 되어
+ * 다시 갈라진다.
+ *
  * @param stored DB 에 저장된 상태 문자열
  * @param closesAt 응모 마감 시각
  * @param now 판정 기준 시각
  * @returns 최종 결정된 상태
  */
-function deriveStatus(stored: string, closesAt: Date, now: Date): string {
+export function deriveStatus(
+  stored: string,
+  closesAt: Date,
+  now: Date,
+): string {
   if (stored === OPEN && closesAt.getTime() <= now.getTime()) return CLOSED;
   return stored;
 }

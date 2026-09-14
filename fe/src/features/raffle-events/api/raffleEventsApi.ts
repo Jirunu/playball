@@ -255,7 +255,18 @@ export function parseRaffleResult(value: unknown): RaffleResult {
 
 /* ── 호출 ── */
 
-/** 목록. 조회라서 `AbortSignal` 을 받는다 (코드 규칙 9). 로그인 없이도 200 이다. */
+/**
+ * 목록. 조회라서 `AbortSignal` 을 받는다 (코드 규칙 9). 로그인 없이도 200 이다.
+ *
+ * `anonymousFallback` 은 BE 의 `@OptionalAuth()` 와 **한 쌍**이다 (S15P21A503-561). 그
+ * 데코레이터는 토큰이 없을 때만 익명으로 통과시켜서, 만료 토큰이 실리면 401 을 준다 —
+ * 공개 화면인데도 목록이 오류로 막힌다. 켜 두면 401 뒤에 토큰 없이 한 번 더 물어 비로그인
+ * 화면을 그린다.
+ *
+ * 서버에서 그 데코레이터는 `raffle-events.controller.ts` 에 **클래스 단위**로 한 번 걸려
+ * 있고, 그 컨트롤러가 가진 것이 아래 GET 세 개다. 그래서 켜는 곳도 딱 그 셋이다. 조건과 위험은 `client.ts`
+ * 의 옵션 주석에 적어 두었다 — 특히 **GET 제한을 풀면 쓰기가 익명으로 재전송된다.**
+ */
 export async function getRaffleEvents(
   query: ListRafflesQuery,
   signal?: AbortSignal,
@@ -264,21 +275,25 @@ export async function getRaffleEvents(
   // 생략하면 전 상태를 받는다. 빈 문자열을 보내면 400 이라 붙이지 않는다.
   if (query.status !== undefined) search.set('status', query.status)
 
-  const response = await apiRequest<unknown>(`${RAFFLE_EVENTS}?${search}`, { signal })
+  const response = await apiRequest<unknown>(`${RAFFLE_EVENTS}?${search}`, {
+    signal,
+    anonymousFallback: true,
+  })
   return parseRaffleEventsPage(response)
 }
 
-/** 상세. 목록 항목과 같은 모양이 온다. */
+/** 상세. 목록 항목과 같은 모양이 온다. 같은 `@OptionalAuth()` 경로라 익명 폴백을 켠다. */
 export async function getRaffleEvent(id: string, signal?: AbortSignal): Promise<RaffleEvent> {
   validateRaffleEventId(id)
 
   const response = await apiRequest<unknown>(`${RAFFLE_EVENTS}/${encodeURIComponent(id)}`, {
     signal,
+    anonymousFallback: true,
   })
   return parseRaffleEvent(response)
 }
 
-/** 추첨 결과. 추첨 전 이벤트를 부르면 서버가 409 를 준다. */
+/** 추첨 결과. 추첨 전 이벤트를 부르면 서버가 409 를 준다. 여기도 `@OptionalAuth()` 경로다. */
 export async function getRaffleEventResult(
   id: string,
   signal?: AbortSignal,
@@ -287,6 +302,7 @@ export async function getRaffleEventResult(
 
   const response = await apiRequest<unknown>(`${RAFFLE_EVENTS}/${encodeURIComponent(id)}/result`, {
     signal,
+    anonymousFallback: true,
   })
   return parseRaffleResult(response)
 }
@@ -296,6 +312,9 @@ export async function getRaffleEventResult(
  *
  * 끊어도 서버의 차감이 취소되지 않는다. 그러면 마일리지는 빠져나갔는데 사용자에게는
  * 아무 일도 없었던 것처럼 보인다.
+ *
+ * 익명 폴백도 켜지 않는다. 쓰기라서 다시 보내면 투입이 한 번 더 실행될 수 있고, BE 에서도
+ * 인증 필수 경로다(`raffle-entries.controller.ts`) — 익명으로 물어야 401 이다.
  */
 export async function createRaffleEntry(
   request: CreateRaffleEntryRequest,

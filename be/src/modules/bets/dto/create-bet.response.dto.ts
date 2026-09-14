@@ -76,8 +76,9 @@ export class CreateBetResponseDto {
 
   @ApiProperty({
     description:
-      '차감 직후 포인트 잔액. **이미 확정된 값이다** — 차감과 접수가 한 트랜잭션이다. ' +
-      '다만 이 베팅이 거절되면 환불로 다시 늘어난다. 정본은 `GET /api/v1/users/{userId}` 다.',
+      '예약 반영 직후의 **가용 베팅액**이다. 접수는 총액을 깎지 않고 그만큼을 잠그므로 ' +
+      '`softBalance`·`hardBalance` 는 그대로다 — 실제 차감은 온체인 확정 때다.\n\n' +
+      '이 베팅이 거절·만료되면 예약이 풀려 다시 늘어난다. 정본은 `GET /api/v1/users/{userId}` 다.',
     example: '40000',
   })
   pointBalance!: string;

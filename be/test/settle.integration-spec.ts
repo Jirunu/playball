@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
+import { expectInvariantsForAllUsers } from './fixtures/invariants';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
 import { ReplayService } from '../src/indexer/replay/replay.service';
@@ -22,6 +23,9 @@ const MARKET: readonly WatchedAddress[] = [
 ];
 const FIXTURE_CHAIN_ID = 31337;
 const CHAIN_EVENT_ID = '901';
+
+/** 정지 여부를 증명할 두 번째 경기 (S15P21A503-475) */
+const CHAIN_EVENT_ID_2 = '902';
 
 const LOGIN_ID_1 = 'settle_user_1';
 const LOGIN_ID_2 = 'settle_user_2';
@@ -155,6 +159,20 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
     chain.advanceBlocks(1);
   });
 
+  /**
+   * 🔴 **회계 불변식 그물** (S15P21A503-461). 정리보다 **위**에 둔다.
+   *
+   * 이 파일이 특히 중요하다 — 사용자가 **셋**인데 잔액 단정은 거의 없다. 셋 중 하나만
+   * 망가지는 변경이 들어와도 기존 단정은 조용하다 (`fixtures/invariants.ts` 실측).
+   */
+  afterEach(async () => {
+    await expectInvariantsForAllUsers(prisma, [
+      LOGIN_ID_1,
+      LOGIN_ID_2,
+      LOGIN_ID_3,
+    ]);
+  });
+
   afterEach(async () => {
     await cleanUp();
     await prisma.$disconnect();
@@ -176,10 +194,12 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
       },
     });
     await prisma.bettingOption.deleteMany({
-      where: { event: { chainEventId: CHAIN_EVENT_ID } },
+      where: {
+        event: { chainEventId: { in: [CHAIN_EVENT_ID, CHAIN_EVENT_ID_2] } },
+      },
     });
     await prisma.bettingEvent.deleteMany({
-      where: { chainEventId: CHAIN_EVENT_ID },
+      where: { chainEventId: { in: [CHAIN_EVENT_ID, CHAIN_EVENT_ID_2] } },
     });
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
@@ -490,5 +510,198 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
       where: { userId: { in: [user1Id, user2Id] } },
     });
     expect(grants).toHaveLength(0);
+  });
+
+  /**
+   * 배당액이 BIGINT 를 넘어도 인덱서가 멈추지 않는다 (S15P21A503-475, 감사 HND-07).
+   *
+   * ## 이 스펙이 없으면 무엇을 놓치나
+   *
+   * `payoutAmount` 는 `bet.amount × netPool / winnerPool` 이고, `netPool`·`winnerPool` 은
+   * **온체인 로그가 실어 온 `uint256`** 이다. 결과가 `BIGINT` 컬럼을 넘으면 `update` 가
+   * 던지는데, 인덱서는 **적재·핸들러·커서 갱신이 한 트랜잭션**이라 커서까지 롤백된다.
+   * 다음 틱이 같은 블록을 다시 읽어 같은 자리에서 또 던진다 — **영구 정지**다.
+   *
+   * 그래서 *"이번 틱이 성공했다"* 만으로는 부족하다. **커서가 전진했는지**와 **그 뒤
+   * 블록의 로그가 처리되는지**까지 봐야 재현과 수정이 짝이 된다.
+   *
+   * ## 고래 잔액이 필요 없는 이유
+   *
+   * 넘치는 값은 DB 가 아니라 **로그가 정한다.** `winnerPool` 을 작게, `netPool` 을 크게
+   * 주면 평범한 `amount` 로도 배당액만 커진다.
+   *
+   * ```text
+   * totalPool = 2^70, rake = 0  →  netPool = 2^70 (≈ 1.18e21)
+   * winnerPool = 1e9
+   *
+   * bet1.amount = 1e8 → payout = 2^70 / 10   ≈ 1.18e20  > MAX_BIGINT  (건너뛴다)
+   * bet2.amount = 1e6 → payout = 2^70 / 1000 ≈ 1.18e18  ≤ MAX_BIGINT  (정상 기록)
+   * ```
+   */
+  it('승자 한 명의 배당액이 BIGINT 를 넘어도 틱이 롤백되지 않고 커서가 전진하며 뒤 블록도 처리된다', async () => {
+    // ── 준비: 같은 경기의 승자 둘. 하나는 넘치고 하나는 들어간다 ──────────────
+    const overflowBet = await prisma.bet.create({
+      data: {
+        eventId: eventRowId,
+        userId: user1Id,
+        walletAddress: WALLET_1.toLowerCase(),
+        optionIndex: 0,
+        amount: 100_000_000n,
+        nonce: '9401',
+        deadline: new Date('2026-09-10T08:00:00.000Z'),
+        signature: '0xnot-used',
+        status: 'CONFIRMED',
+      },
+      select: { id: true },
+    });
+
+    const normalBet = await prisma.bet.create({
+      data: {
+        eventId: eventRowId,
+        userId: user2Id,
+        walletAddress: WALLET_2.toLowerCase(),
+        optionIndex: 0,
+        amount: 1_000_000n,
+        nonce: '9402',
+        deadline: new Date('2026-09-10T08:00:00.000Z'),
+        signature: '0xnot-used',
+        status: 'CONFIRMED',
+      },
+      select: { id: true },
+    });
+
+    // 뒤 블록이 처리되는지 볼 두 번째 경기. **다른 경기의 정산이 계속되는가**가
+    // "인덱서가 멈추지 않았다" 의 실질이다.
+    const event2 = await prisma.bettingEvent.create({
+      data: {
+        chainEventId: CHAIN_EVENT_ID_2,
+        category: 'BASEBALL',
+        title: '뒤 블록 경기',
+        status: 'OPEN',
+        startsAt: new Date('2026-09-11T09:00:00.000Z'),
+        closesAt: new Date('2026-09-11T08:50:00.000Z'),
+        options: {
+          create: [
+            {
+              optionIndex: 0,
+              label: '팀 C',
+              chainId: FIXTURE_CHAIN_ID,
+              txHash: `0x${'7'.repeat(64)}`,
+              logIndex: 0,
+              blockNumber: 1n,
+            },
+          ],
+        },
+        createdBy: user1Id,
+        chainId: FIXTURE_CHAIN_ID,
+        txHash: `0x${'7'.repeat(64)}`,
+        logIndex: 0,
+        blockNumber: 1n,
+        metadataHash: `0x${'6'.repeat(64)}`,
+        minBet: 100n,
+        maxBet: 10000n,
+      },
+      select: { id: true },
+    });
+
+    const laterBet = await prisma.bet.create({
+      data: {
+        eventId: event2.id,
+        userId: user3Id,
+        walletAddress: WALLET_3.toLowerCase(),
+        optionIndex: 0,
+        amount: 2000n,
+        nonce: '9403',
+        deadline: new Date('2026-09-11T08:00:00.000Z'),
+        signature: '0xnot-used',
+        status: 'CONFIRMED',
+      },
+      select: { id: true },
+    });
+
+    // ── 1틱: 넘치는 정산 ────────────────────────────────────────────────────
+    chain.emit(
+      eventSettled({
+        eventId: CHAIN_EVENT_ID,
+        winningOptionIndex: 0,
+        totalPool: 2n ** 70n,
+        winnerPool: 1_000_000_000n,
+        rake: 0n,
+      }),
+    );
+
+    // 🔴 던지면 안 된다. 이것이 재현되는 지점이다.
+    await expect(advanceAndTick()).resolves.not.toThrow();
+
+    // 커서가 전진했다 — 다음 틱이 같은 블록을 다시 읽지 않는다.
+    const cursorAfterFirst = await prisma.indexerCursor.findFirstOrThrow();
+    expect(cursorAfterFirst.lastProcessedBlock).toBeGreaterThan(0n);
+
+    // 넘친 건은 **비어 있다.** 자르지(clamp) 않는다 — 거짓 금액을 남기지 않는다.
+    const overflowRow = await prisma.bet.findUniqueOrThrow({
+      where: { id: overflowBet.id },
+    });
+    expect(overflowRow.payoutAmount).toBeNull();
+
+    // 같은 이벤트의 다른 승자는 정상 기록된다 — 건너뛰기가 그 건에만 걸린다.
+    const normalRow = await prisma.bet.findUniqueOrThrow({
+      where: { id: normalBet.id },
+    });
+    expect(normalRow.payoutAmount).toBe(2n ** 70n / 1000n);
+
+    // 정산 자체는 끝났다. 이벤트 전이와 마일리지 적립이 루프 뒤에 있다.
+    const settledEvent = await prisma.bettingEvent.findUniqueOrThrow({
+      where: { id: eventRowId },
+    });
+    expect(settledEvent.status).toBe('SETTLED');
+
+    // 풀 세 칸은 기존 poolsFitColumn 가드가 비운다 (이 티켓이 바꾸지 않는 동작).
+    expect(settledEvent.totalPool).toBeNull();
+
+    const u1 = await prisma.user.findUniqueOrThrow({ where: { id: user1Id } });
+    expect(u1.mileageBalance).toBe(10_000_000n); // 1e8 의 10%
+
+    // ── 2틱: 뒤 블록의 로그가 처리된다 ──────────────────────────────────────
+    //
+    // 정지 증상은 *"다음 틱이 같은 자리에서 다시 막힌다"* 였다. 여기서 다른 경기가
+    // 정산되면 커서가 실제로 흐르고 있다는 직접 증거가 된다.
+    //
+    // ⚠️ 이 두 줄이 없으면 **가드와 무관한 이유로** 두 번째 정산이 처리되지 않아,
+    // 정지와 구분되지 않는 실패가 난다. 실제로 한 번씩 밟았다.
+    //
+    // ① **먼저 블록을 올린다.** `emit` 은 현재 높이를 찍는데 앞 틱이 이미 그 높이까지
+    //    커서를 올려 두었다. 그대로 두면 다음 조회 범위(`cursor + 1` 부터) 아래에 깔린다.
+    // ② **`logIndex` 를 달리한다.** 픽스처의 `txHash` 는 이벤트 이름으로 만들어져
+    //    `EventSettled` 두 건이 같은 값을 쓴다. 원장 중복 판정 키가
+    //    (chainId, txHash, logIndex) 라서 그대로면 `insertIfAbsent` 가 걸러 버린다.
+    chain.advanceBlocks(1);
+    chain.emit(
+      eventSettled(
+        {
+          eventId: CHAIN_EVENT_ID_2,
+          winningOptionIndex: 0,
+          totalPool: 2000n,
+          winnerPool: 2000n,
+          rake: 0n,
+        },
+        { logIndex: 1 },
+      ),
+    );
+    await advanceAndTick();
+
+    const laterEvent = await prisma.bettingEvent.findUniqueOrThrow({
+      where: { id: event2.id },
+    });
+    expect(laterEvent.status).toBe('SETTLED');
+
+    const laterRow = await prisma.bet.findUniqueOrThrow({
+      where: { id: laterBet.id },
+    });
+    expect(laterRow.payoutAmount).toBe(2000n);
+
+    const cursorAfterSecond = await prisma.indexerCursor.findFirstOrThrow();
+    expect(cursorAfterSecond.lastProcessedBlock).toBeGreaterThan(
+      cursorAfterFirst.lastProcessedBlock,
+    );
   });
 });

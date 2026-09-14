@@ -587,10 +587,26 @@ export async function consumeReservation(
   id: bigint,
 ): Promise<void> {
   if (kind === 'BET') {
+    // 🔴 **Soft 예약도 함께 정산한다** (S15P21A503-444, 감사 BAL-01).
+    //
+    // 아래에서 `bets.reservedSoft` 를 0 으로 덮으므로, 여기서 집계를 빼 주지 않으면
+    // 행은 0 인데 `users.softReserved` 만 남아 **I4 가 영구히 깨진다.** 그 붕괴는
+    // 조용하고, 이후 `reserveForBet` 의 가용액 계산이 전부 틀어진다.
+    //
+    // 오늘 이 경로에 `reservedSoft > 0` 인 베팅이 도달하지는 않는다 — 릴레이어가
+    // 그런 건을 배치에 싣지 않고(`relayer.service.ts`, 520 이 테스트로 잠갔다),
+    // `placeBetBatch` 는 릴레이어만 부를 수 있다(`PredictionMarket.sol:700`).
+    // **그래도 원장은 호출자가 무엇이든 스스로 정합해야 한다** — 그 방어선은 원장
+    // 밖에 있고 쿼리 두 줄이다.
+    //
+    // `softBalance` 는 건드리지 않는다. Soft 예약이 걸린 베팅이 확정됐다는 것은 체인에
+    // 없는 토큰으로 전송이 일어났다는 뜻이라 **원래 있어서는 안 되는 상황**이고,
+    // 여기서 총액까지 추측해 고치면 진짜 원인이 덮인다.
     await tx.$executeRaw`
       UPDATE "users" u
          SET "hardBalance"  = u."hardBalance"  - b."reservedHard",
-             "hardReserved" = u."hardReserved" - b."reservedHard"
+             "hardReserved" = u."hardReserved" - b."reservedHard",
+             "softReserved" = u."softReserved" - b."reservedSoft"
         FROM "bets" b
        WHERE b."id" = ${id} AND u."id" = b."userId"
     `;
@@ -671,6 +687,44 @@ export async function releaseReservation(
       data: { reservedHard: 0n },
     });
   }
+
+  await rebalanceReservations(tx, userId);
+}
+
+/**
+ * 체인에서 들어온 Hard 를 더한다 — 상금 수령·환급 (S15P21A503-444, 감사 HND-04).
+ *
+ * ## 왜 원장 안에 있어야 하나
+ *
+ * 이 연산은 원래 `indexer/handlers/claim.ts` 가 `user.update` 로 직접 하고 있었고,
+ * **저장소 전체에서 잔액 네 칸을 원장 밖에서 쓰는 유일한 자리**였다.
+ * `schema.prisma` 가 그 컬럼 옆에 못 박아 두었다 — *"이 네 칸을 직접 쓰는 코드는
+ * `src/balance/ledger.ts` 하나뿐이어야 한다. depcruise 는 import 방향만 지키므로 컬럼
+ * 사용은 전수 검색으로 확인한다."* 정책 354 §3-4 의 확인 방법이 그 전수 검색이다.
+ *
+ * ## 🔴 재배정이 이 함수 안에 있다
+ *
+ * 증액은 **가용 Hard 를 늘린다.** §3-2 트리거 표가 그 지점마다 재배정을 요구하는데,
+ * 호출자에게 맡기면 다음 호출자가 빠뜨린다 — 빠뜨려도 오류는 나지 않고, Soft 에 걸린
+ * 베팅이 살릴 Hard 가 눈앞에 있는데도 그대로 만료될 뿐이다.
+ * `confirmToHard` · `releaseReservation` 이 이미 같은 이유로 안쪽에 두고 있다.
+ *
+ * ## 왜 조건 없는 `increment` 인가
+ *
+ * 감산과 달리 **하한을 걱정할 필요가 없다.** 이 함수는 컬럼끼리 비교하지 않으므로
+ * `$executeRaw` 로 내려갈 이유도 없다 — Prisma 의 원자적 `increment` 로 충분하다.
+ *
+ * @param amount 체인이 알려 준 금액. 음수를 넣지 않는다 (DB CHECK 가 막는다, ADR-0010)
+ */
+export async function creditHard(
+  tx: Prisma.TransactionClient,
+  userId: bigint,
+  amount: bigint,
+): Promise<void> {
+  await tx.user.update({
+    where: { id: userId },
+    data: { hardBalance: { increment: amount } },
+  });
 
   await rebalanceReservations(tx, userId);
 }

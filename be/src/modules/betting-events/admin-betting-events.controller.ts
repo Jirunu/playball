@@ -98,6 +98,7 @@ export class AdminBettingEventsController {
   /**
    * 관리자용 이벤트 목록 페이지네이션 조회.
    *
+   * @param user 현재 인증된 관리자 사용자
    * @param query 페이지, 크기 및 상태 필터 조건
    * @returns 이벤트 페이지네이션 응답 객체
    */
@@ -111,7 +112,11 @@ export class AdminBettingEventsController {
       '**생성 반영 대기 건은 여기 없다** — `GET /admin/betting-events/pending` 이 따로 있다.\n\n' +
       '**확정·취소 요청은 `pendingFinalization` 으로 실린다**(S15P21A503-325). 요청이 나갔지만 ' +
       '인덱서가 아직 반영하지 않은 구간을 구분하기 위한 칸이고, 상태가 `SETTLED`·`CANCELLED` 가 ' +
-      '되면 `null` 이 된다. **공개 목록에는 이 칸이 없다.**',
+      '되면 `null` 이 된다. **공개 목록에는 이 칸이 없다.**\n\n' +
+      '`myBetPlaced` 는 **공개 목록과 같은 칸**이며 값도 조회자(= 이 관리자) 기준이다 ' +
+      '(S15P21A503-554). 두 경로가 같은 페이지 조회를 공유하는 설계라 한쪽에만 칸을 ' +
+      '만들려면 DTO 상속을 쪼개야 해서, 의도적으로 다른 칸은 `pendingFinalization` 하나로 ' +
+      '유지했다.',
   })
   @ApiEnvelope(AdminBettingEventsPageDto, {
     description: '조회 성공. 최신순, 페이지 정보는 `data` 안에 있다',
@@ -124,9 +129,10 @@ export class AdminBettingEventsController {
   @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
   @ApiErrorEnvelope(403, '관리자가 아니다(FORBIDDEN)')
   listEvents(
+    @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListBettingEventsQueryDto,
   ): Promise<AdminBettingEventsPageDto> {
-    return this.bettingEventsService.listEventsForAdmin(query);
+    return this.bettingEventsService.listEventsForAdmin(user, query);
   }
 
   /**
@@ -223,7 +229,7 @@ export class AdminBettingEventsController {
       '`CANCELLED` 전이와 환불액 산출은 인덱서가 `EventCancelled` 로그를 받은 뒤에 한다.\n\n' +
       '**마감 전에도 취소할 수 있다.** 경기 연기·우천 취소는 마감 전에 결정되는 일이라 ' +
       '컨트랙트도 이 경우를 허용한다. 아직 체인에 못 간 대기 베팅은 체인이 거절하고 ' +
-      '인덱서가 차감을 되돌린다.\n\n' +
+      '인덱서가 예약을 푼다.\n\n' +
       '**확정된 베팅의 원금 환불은 이 API 가 하지 않는다** — 수령 경로(Slice 1.7)이고 ' +
       '아직 열려 있지 않다.\n\n' +
       '확정과 마찬가지로 전송에 성공하면 요청 사실이 남아 관리자 목록의 ' +

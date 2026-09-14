@@ -8,7 +8,11 @@ import type { BettingEventsAdapter } from '@/features/betting-events/adapters/be
 import {
   MOCK_CANCELLED_EVENT_ID,
   MOCK_PAST_EVENTS,
+  mockOptionOdds,
+  mockParticipantCount,
+  mockVenue,
 } from '@/features/betting-events/adapters/mockEventSeeds'
+import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
 import type {
   CreateBettingEventRequest,
   CreateBettingEventResponse,
@@ -37,7 +41,75 @@ import {
 //
 // 취소된 이벤트를 반드시 하나 둔다 — 그 한 건이 목록 전체를 무너뜨리던 버그를
 // 목업으로 재현할 수 있어야 한다.
-const MOCK_EVENTS: BettingEvent[] = [
+/**
+ * 마감이 임박한 이벤트의 시각 (S15P21A503-528).
+ *
+ * **고정 문자열로 둘 수 없다.** 남은 시간 뱃지는 12시간 미만에서 붉어지는데, 날짜를 박아
+ * 두면 하루만 지나도 그 경계가 지나가 버려 붉은 상태를 다시 볼 수 없다. 호출 시점 기준
+ * 상대값으로 만든다.
+ */
+const CLOSING_SOON_MS = Date.now() + 5 * 60 * 60 * 1000
+const closingSoon = (offsetMinutes: number) =>
+  new Date(CLOSING_SOON_MS + offsetMinutes * 60_000).toISOString()
+
+/**
+ * 씨앗은 배당·지분을 적어 두지 않는다 (S15P21A503-528).
+ *
+ * 그 값은 **풀에서 파생**되므로(`mockOptionOdds`) 여기에 또 적으면 두 숫자가 갈라진다.
+ * 읽을 때 얹는다.
+ */
+type MockEventSeed = Omit<BettingEvent, 'options'> & {
+  options: { optionIndex: number; label: string }[]
+}
+
+/**
+ * 씨앗에 파생값을 얹어 실제 목록 응답 모양으로 만든다.
+ *
+ * 배당·지분은 풀에서 나오고, 경기장·참여 인원은 **서버에 아직 없어 목업이 채운다**
+ * (S15P21A503-528, BE 요청 문서에 있음).
+ *
+ * 🔴 **`options[0]` 이 홈이다.** 목업의 `title` 이 `홈 vs 원정` 이고 선택지도 그 순서로
+ * 만들어 둔 규칙이다. 실서버에는 홈 구분이 없으므로 이 값도 목업 전용이다.
+ */
+function withDerived(event: MockEventSeed): BettingEvent {
+  const homeLabel = event.options[0]?.label ?? ''
+  const venue = mockVenue(teamNameOf(homeLabel))
+
+  return {
+    ...event,
+    ...(venue === undefined ? {} : { venue }),
+    participantCount: mockParticipantCount(event.id),
+    options: event.options.map((option) => ({
+      ...option,
+      ...mockOptionOdds(event.id, option.optionIndex),
+      isHome: option.optionIndex === 0,
+    })),
+  }
+}
+
+const MOCK_EVENTS: MockEventSeed[] = [
+  {
+    /*
+      마감이 5시간 뒤인 경기. **남은 시간 뱃지가 붉어지는 경우를 재현한다**
+      (S15P21A503-528). 나머지 진행 중 이벤트는 마감이 2주 이상 남아 회색으로만 보인다.
+    */
+    id: '59',
+    title: '한화 이글스 vs 롯데 자이언츠',
+    description: null,
+    aiSummary: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '한화 이글스 승' },
+      { optionIndex: 1, label: '롯데 자이언츠 승' },
+    ],
+    status: 'OPEN',
+    displayClosesAt: closingSoon(0),
+    closesAt: closingSoon(1),
+    startsAt: closingSoon(31),
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-26T09:00:00+09:00',
+  },
   {
     // 온체인 경기가 아니다. 예상 수령액이 `available: false` 로 오는 경우를 재현한다
     // (`MOCK_OFFCHAIN_EVENT_ID`, S15P21A503-419). 배당률은 정상으로 보인다 — 상세 조회는
@@ -164,7 +236,7 @@ const MOCK_EVENTS: BettingEvent[] = [
  * 어느 번호가 무엇을 재현하는지는 `mockBetsAdapter`·`mockClaimsAdapter` 의 표에 있다.
  * 여기서는 전부 종료된 경기라 참가 버튼이 없고, 목록 아래쪽에 쌓인다.
  */
-function pastEvents(): BettingEvent[] {
+function pastEvents(): MockEventSeed[] {
   // 씨앗은 mockEventSeeds 하나뿐이다 — 참가 내역·수령 목업이 같은 표를 본다.
   /*
     2026-08-20 에서 하루씩 거슬러 올라간다.
@@ -272,7 +344,8 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     const start = (query.page - 1) * query.size
 
     return {
-      items: filtered.slice(start, start + query.size),
+      // 배당·지분은 풀에서 파생한다. 씨앗에 적어 두면 두 숫자가 갈라진다.
+      items: filtered.slice(start, start + query.size).map(withDerived),
       page: query.page,
       size: query.size,
       totalElements: filtered.length,

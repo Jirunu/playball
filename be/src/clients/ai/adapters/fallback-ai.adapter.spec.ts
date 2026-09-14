@@ -1,4 +1,4 @@
-import type { AiPort } from '../ai.port';
+import { AiError, type AiPort } from '../ai.port';
 import { FallbackAiAdapter } from './fallback-ai.adapter';
 
 /**
@@ -6,6 +6,9 @@ import { FallbackAiAdapter } from './fallback-ai.adapter';
  *
  * `.env`·`.env.test` 의 기본값이 `AI_ADAPTER=fallback` 이다. **이 어댑터가 던지면
  * AI 서버 없이 백엔드가 못 돈다** — 그게 이 어댑터의 존재 이유라 그것부터 본다.
+ *
+ * 예외가 하나 있다 — 복기(`createRecap`)는 **일부러 던진다** (S15P21A503-494). 이유는
+ * 아래 그 케이스에 적었다.
  */
 describe('FallbackAiAdapter', () => {
   it('던지지 않고 받은 팀명을 그대로 실어 돌려준다', async () => {
@@ -67,5 +70,23 @@ describe('FallbackAiAdapter', () => {
     // 🔴 가드레일에 걸린 것이 아니라 **AI 서버가 없어서** 답하지 못한 것이다.
     // true 로 주면 화면이 "답하지 않기로 했다" 로 잘못 읽는다.
     expect(result.isGuardrailTriggered).toBe(false);
+  });
+
+  it('복기만은 던진다 (S15P21A503-494)', async () => {
+    // 🔴 위 셋과 갈리는 유일한 자리다. 복기에는 "값 없음" 모양이 없어서 — `summary` 가
+    // 필수 문자열이다 — 무엇을 돌려주든 지어낸 문장이고, 그 문장은 ai_contents 에
+    // 이벤트당 한 번 쓰이고 영구히 남는다. AI 가 실패 안내 문구를 200 대신 502 로 바꿔
+    // 주는(S15P21A503-499) 이유를 어댑터가 되살리게 된다.
+    const port: AiPort = new FallbackAiAdapter();
+
+    const call = port.createRecap({
+      gameDate: '2026-09-10',
+      awayTeam: 'SSG',
+      homeTeam: '두산',
+      awayScore: 1,
+      homeScore: 0,
+    });
+
+    await expect(call).rejects.toBeInstanceOf(AiError);
   });
 });

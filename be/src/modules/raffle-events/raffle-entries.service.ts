@@ -19,6 +19,7 @@ import type {
   MyRaffleEntriesPageDto,
   MyRaffleEntryItemDto,
 } from './dto/my-entries.response.dto';
+import { deriveStatus } from './raffle-events.service';
 
 const [, , DRAWN] = RAFFLE_EVENT_STATUSES;
 
@@ -77,6 +78,9 @@ export class RaffleEntriesService {
     const size = query.size ?? DEFAULT_SIZE;
     const userId = BigInt(user.userId);
     const where = { userId };
+    // 🔴 판정 기준 시각을 한 번만 잡는다 (S15P21A503-478). 행마다 `new Date()` 를 부르면
+    // 한 페이지 안에서 마감 경계가 흔들려, 같은 응답에 모순된 상태가 섞일 수 있다.
+    const now = new Date();
 
     const [rows, totalElements] = await Promise.all([
       this.prisma.raffleEntry.findMany({
@@ -90,6 +94,9 @@ export class RaffleEntriesService {
             select: {
               title: true,
               status: true,
+              // 🔴 노출 상태를 파생하는 근거 (S15P21A503-478). `CLOSED` 는 저장되지
+              // 않는 값이라 이것 없이는 마감된 응모가 영원히 `OPEN` 으로 나간다.
+              closesAt: true,
               // 역산의 근거. 불변이라 지난 줄에도 그대로 쓸 수 있다.
               entryPrice: true,
               // 내 당첨 줄만 뽑는다. 없으면 빈 배열이고, 있으면 1개다(1인 1당첨).
@@ -118,8 +125,15 @@ export class RaffleEntriesService {
           mileageSpent: (
             BigInt(row.quantity) * row.raffleEvent.entryPrice
           ).toString(),
-          raffleStatus: row.raffleEvent
-            .status as MyRaffleEntryItemDto['raffleStatus'],
+          // 🔴 DB 값을 그대로 내보내면 안 된다 (S15P21A503-478, 감사 TST-03).
+          // 응모는 `CLOSED` 를 저장하지 않는다 — 마감 잡이 없어 `status` 는 `OPEN` 에서
+          // 곧장 `DRAWN` 으로 간다(`raffle-draw.service.ts` 의 같은 설명). 노출할 때
+          // `closesAt` 으로 파생해야 하고, 목록 API 는 이미 그렇게 하고 있었다.
+          raffleStatus: deriveStatus(
+            row.raffleEvent.status,
+            row.raffleEvent.closesAt,
+            now,
+          ) as MyRaffleEntryItemDto['raffleStatus'],
           // 추첨 전에는 false 가 아니라 null 이다.
           isWinner: drawn ? winner !== undefined : null,
           prizeName:

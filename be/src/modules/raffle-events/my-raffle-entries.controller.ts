@@ -3,7 +3,7 @@
  * @description 로그인한 사용자의 응모 이력과 당첨 여부를 목록으로 노출한다.
  */
 
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -12,7 +12,6 @@ import {
 } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
-import { SelfOnlyGuard } from '../../common/auth/self-only.guard';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ListMyRaffleEntriesQueryDto } from './dto/list-my-entries.query.dto';
 import { MyRaffleEntriesPageDto } from './dto/my-entries.response.dto';
@@ -24,7 +23,8 @@ import { RaffleEntriesService } from './raffle-entries.service';
  * **`/users/{userId}` 하위에 둔다** (S15P21A503-409). 예전에는 `/me/entries` 였고
  * `api_convention` §1 도 *"내 것 조회는 `/me` 하위로 통일"* 로 정하고 있었는데, 타인·관리자
  * 열람으로 넓힐 자리를 만들려고 뒤집었다. 그 대신 필요해진 소유권 검사는 `SelfOnlyGuard`
- * 한 곳으로 모은다. `/users/{userId}/claims`(S15P21A503-196)·
+ * 한 곳으로 모은다. **이제 그 가드는 전역이다** (S15P21A503-480) — 이 파일에 `@UseGuards`
+ * 가 없는 것이 정상이다. `/users/{userId}/claims`(S15P21A503-196)·
  * `/users/{userId}/withdrawals`(S15P21A503-199)와 같은 배치다.
  *
  * 투입(`POST /raffle-events/{id}/entries`)은 대상 이벤트가 주어라 그쪽 하위에 남는다 —
@@ -35,7 +35,6 @@ import { RaffleEntriesService } from './raffle-entries.service';
 @ApiTags('raffle-entries')
 // 전역 프리픽스와 합쳐져 `/api/v1/users/{userId}/entries` 가 된다.
 @Controller('users/:userId/entries')
-@UseGuards(SelfOnlyGuard)
 @ApiBearerAuth()
 @ApiParam({
   name: 'userId',

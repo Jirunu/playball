@@ -6,6 +6,7 @@ import { ROUTE_PATHS } from '@/app/routePaths'
 
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import AdminBettingEventCard from '@/features/betting-events/components/AdminBettingEventCard'
+import { STATUS_LABELS } from '@/features/betting-events/lib/eventStatus'
 import {
   BETTING_EVENT_STATUSES,
   type BettingEventPage,
@@ -14,12 +15,11 @@ import {
 
 const PAGE_SIZE = 20
 
-const FILTER_STATUS_LABELS: Record<BettingEventStatus, string> = {
-  OPEN: '진행 중',
-  CLOSED: '마감',
-  SETTLED: '정산 완료',
-  CANCELLED: '취소',
-}
+/*
+  필터 문구는 카드 뱃지와 같아야 한다 (S15P21A503-528). 다르면 한 화면에서 필터는
+  '진행 중', 카드는 '베팅 가능' 이 되어 같은 상태가 두 이름으로 나온다.
+*/
+const FILTER_STATUS_LABELS = STATUS_LABELS
 
 export default function AdminEventList() {
   const [status, setStatus] = useState<BettingEventStatus | ''>('')
@@ -27,6 +27,19 @@ export default function AdminEventList() {
   const [result, setResult] = useState<BettingEventPage | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
   const [retryCount, setRetryCount] = useState(0)
+
+  /*
+    남은 시간 뱃지가 쓰는 시각 (S15P21A503-528).
+
+    이 화면은 공개 목록과 같은 `BettingEventCard` 를 재사용하므로 뱃지도 함께 들어온다.
+    타이머는 목록에 하나만 둔다 — 카드마다 걸면 한 화면에 20개가 생긴다.
+  */
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -144,7 +157,7 @@ export default function AdminEventList() {
             <ul className="space-y-3">
               {result.items.map((event) => (
                 <li key={event.id}>
-                  <AdminBettingEventCard event={event} />
+                  <AdminBettingEventCard event={event} now={now} />
                 </li>
               ))}
             </ul>

@@ -153,11 +153,13 @@ function parseBettingEvent(value: unknown): BettingEvent {
     if (
       !isRecord(option) ||
       typeof option.optionIndex !== 'number' ||
-      typeof option.label !== 'string'
+      typeof option.label !== 'string' ||
+      // 관리자 DTO 는 `BettingEventItemDto` 를 상속하므로 목록과 같은 필드가 온다.
+      typeof option.oddsBp !== 'string'
     ) {
       throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
     }
-    return { optionIndex: option.optionIndex, label: option.label }
+    return { optionIndex: option.optionIndex, label: option.label, oddsBp: option.oddsBp }
   })
 
   // ID 와 금액은 문자열이다. 체인 값이 number 범위를 넘어 백엔드가 전부 문자열로 내보낸다.

@@ -6,8 +6,10 @@
 
 import { HttpStatus, Injectable, type CanActivate } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { AppException } from '../errors/app.exception';
 import { ERROR_CODES } from '../errors/codes';
+import { ALLOW_OTHER_USERS_KEY } from './allow-other-users.decorator';
 import type { AuthenticatedUser } from './authenticated-user';
 
 /**
@@ -22,8 +24,23 @@ export const USER_ID_PATTERN = /^[1-9]\d*$/;
 /**
  * 본인 자원 소유권 인가 가드 (Self-Only Authorization Guard).
  *
- * `/users/{userId}/…` 하위의 본인 조회 엔드포인트에 `@UseGuards(SelfOnlyGuard)` 로 건다.
- * 전역 `JwtAuthGuard` 가 채운 `request.user` 의 `userId` 와 경로 파라미터를 대조한다.
+ * **전역 가드다** (S15P21A503-480). 경로에 `:userId` 가 있으면 자동으로 걸리고, 전역
+ * `JwtAuthGuard` 가 채운 `request.user` 의 `userId` 와 대조한다. 예외를 두려면
+ * `@AllowOtherUsers()` 로 **명시**한다.
+ *
+ * ## 왜 기본 적용인가
+ *
+ * 예전에는 컨트롤러마다 `@UseGuards(SelfOnlyGuard)` 로 손으로 붙였다. 다섯 곳 전부 붙어
+ * 있어 구멍은 없었지만, **여섯 번째를 만들며 한 줄을 빠뜨리면 컴파일도 되고 테스트도
+ * 통과하고 200 이 나갔다** — 남의 자원을 읽는 BOLA 인데 아무것도 알려 주지 않았다
+ * (감사 CMN-01).
+ *
+ * 인증은 이미 *"기본 잠금, 예외는 `@Public()` 로 명시"* 다. 인가만 방향이 반대였다.
+ *
+ * ## 🔴 `JwtAuthGuard` **뒤에** 등록해야 한다
+ *
+ * 이 가드는 `request.user` 를 읽는다. 앞에 두면 그것이 아직 `undefined` 라 **모든 요청이
+ * 403** 이 된다. 전역 가드는 `app.module.ts` 의 `APP_GUARD` 등록 순서대로 실행된다.
  *
  * ## 왜 형식 검사까지 여기서 하는가
  *
@@ -45,6 +62,8 @@ export const USER_ID_PATTERN = /^[1-9]\d*$/;
  */
 @Injectable()
 export class SelfOnlyGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<{
       user?: AuthenticatedUser;
@@ -53,17 +72,20 @@ export class SelfOnlyGuard implements CanActivate {
 
     const pathUserId = request.params?.userId;
 
-    // 이 가드는 `:userId` 가 있는 경로에만 붙인다. 없다는 것은 붙일 곳을 잘못 골랐다는 뜻이라
-    // 개발 실수로 간주하고 던진다. 통과시키면 인가가 없는 경로가 조용히 생긴다.
-    // `@CurrentUser()` 가 인증 컨텍스트 부재를 다루는 방식과 같다.
-    if (pathUserId === undefined) {
-      throw new Error(
-        'SelfOnlyGuard 는 경로에 :userId 가 있는 라우트에서만 쓸 수 있습니다. ' +
-          '컨트롤러 프리픽스에 :userId 가 있는지 확인하세요.',
-      );
-    }
+    // ⓪ 경로에 `:userId` 가 없으면 이 가드의 관심사가 아니다.
+    //
+    // ⚠️ 수동 부착 시절에는 여기서 **던졌다** — *"붙일 곳을 잘못 골랐다"* 를 개발 실수로
+    // 잡아 주는 장치였다. 전역이 된 지금 그러면 로그인·경기 목록·헬스체크까지 전부
+    // 500 이 된다. 붙이는 행위 자체가 사라졌으므로 잡아 줄 실수도 없다.
+    if (pathUserId === undefined) return true;
 
-    // ① 형식 검사가 먼저다. 파이프는 가드보다 늦게 돌아 400 을 만들 기회가 없다.
+    // ① 명시적 예외. 핸들러 설정이 컨트롤러 설정보다 우선한다 (`JwtAuthGuard` 와 같은 규칙).
+    const allowsOtherUsers = this.reflector.getAllAndOverride<
+      boolean | undefined
+    >(ALLOW_OTHER_USERS_KEY, [context.getHandler(), context.getClass()]);
+    if (allowsOtherUsers === true) return true;
+
+    // ② 형식 검사가 먼저다. 파이프는 가드보다 늦게 돌아 400 을 만들 기회가 없다.
     if (!USER_ID_PATTERN.test(pathUserId)) {
       throw new AppException(
         ERROR_CODES.VALIDATION_FAILED,
@@ -72,7 +94,7 @@ export class SelfOnlyGuard implements CanActivate {
       );
     }
 
-    // ② 소유권. 존재하지 않는 ID 도 여기서 403 이다 — DB 를 보지 않으므로 404 와 구분되지 않고,
+    // ③ 소유권. 존재하지 않는 ID 도 여기서 403 이다 — DB 를 보지 않으므로 404 와 구분되지 않고,
     // 구분해 주면 연속된 정수 ID 를 훑는 것만으로 가입 여부를 알아낼 수 있다.
     if (request.user?.userId !== pathUserId) {
       throw new AppException(
