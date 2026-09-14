@@ -7,6 +7,7 @@ import {
   clawbackSoft,
   confirmToHard,
   consumeReservation,
+  creditHard,
   grantSoft,
   rebalanceReservations,
   releaseReservation,
@@ -565,6 +566,93 @@ describe('잔액·예약 원장 (Real DB on port 5443)', () => {
         reason: 'SOFT_PENDING_LIMIT_EXCEEDED',
       });
       expect((await readUser()).softBalance).toBe(0n);
+      await expectInvariants();
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 원장 밖에 있던 경로 (S15P21A503-444)
+  // ───────────────────────────────────────────────────────────
+
+  describe('소비 — Soft 예약이 걸린 베팅', () => {
+    /**
+     * 🔴 **감사 BAL-01 을 재현하고 막는다.**
+     *
+     * `consumeReservation('BET')` 이 `bets.reservedSoft` 를 0 으로 덮으면서
+     * `users.softReserved` 는 정산하지 않았다. 행은 0 인데 집계는 남아
+     * **I4(`softReserved = Σ 미결 bets.reservedSoft`)가 영구히 깨진다.**
+     *
+     * ## 오늘은 도달할 수 없다 — 그래도 고친다
+     *
+     * `reservedSoft > 0` 인 베팅은 릴레이어가 배치에 싣지 않고
+     * (`relayer.service.ts:937` · `:1033`, 520 이 테스트로 잠갔다), 체인에 베팅을 넣는
+     * `placeBetBatch` 는 릴레이어만 부를 수 있다 (`PredictionMarket.sol:700`). 그래서
+     * 확정 로그가 이 자리에 도달하지 못한다.
+     *
+     * 그러나 **도달 불가는 "옳다" 가 아니라 "오늘 터지지 않는다"** 이고, 그 방어선은
+     * 릴레이어 쿼리 두 줄이다. 원장은 호출자가 무엇이든 스스로 정합해야 한다.
+     */
+    it('🔴 reservedSoft > 0 인 베팅을 소비해도 집계가 행과 맞는다 (I4)', async () => {
+      const chargeId = await putCharge(500n);
+      await prisma.$transaction((tx) =>
+        grantSoft(tx, userId, chargeId, 500n, WIDE_LIMITS),
+      );
+
+      // 가용 Hard 가 0 이라 전액 Soft 예약이 된다.
+      const betId = await putBet(0, 300n, new Date('2026-09-10T11:00:00.000Z'));
+      const reserved = await prisma.$transaction((tx) =>
+        reserveForBet(tx, userId, betId, 300n),
+      );
+      expect(reserved).toEqual({
+        ok: true,
+        split: { reservedSoft: 300n, reservedHard: 0n },
+      });
+
+      await prisma.$transaction((tx) => consumeReservation(tx, 'BET', betId));
+
+      const bet = await readBet(betId);
+      expect(bet.reservedSoft).toBe(0n);
+      expect(bet.reservedHard).toBe(0n);
+
+      // 🔴 고치기 전에는 여기가 300 으로 남는다.
+      expect((await readUser()).softReserved).toBe(0n);
+
+      await expectInvariants();
+    });
+  });
+
+  describe('증액 — creditHard', () => {
+    /**
+     * 🔴 **감사 HND-04 를 막는다.**
+     *
+     * 수령이 `hardBalance` 를 직접 올리고 있었다 (`claim.ts:142-145`). `schema.prisma`
+     * 가 그 컬럼 옆에 *"이 네 칸을 직접 쓰는 코드는 `ledger.ts` 하나뿐이어야 한다"* 를
+     * 적어 두었고, 정책 §3-4 의 확인 방법이 그 전수 검색이다.
+     *
+     * 🔴 **재배정이 함수 안에 있어야 한다.** 증액은 가용 Hard 를 늘리므로 §3-2 트리거
+     * 표가 재배정을 요구한다. 호출자에게 맡기면 다음 호출자가 빠뜨린다 —
+     * `confirmToHard` · `releaseReservation` 이 이미 안쪽에 두고 있다.
+     */
+    it('🔴 가산 뒤 재배정까지 한다 — Soft 예약이 Hard 로 옮겨진다', async () => {
+      const chargeId = await putCharge(500n);
+      await prisma.$transaction((tx) =>
+        grantSoft(tx, userId, chargeId, 500n, WIDE_LIMITS),
+      );
+      const betId = await putBet(0, 300n, new Date('2026-09-10T11:00:00.000Z'));
+      await prisma.$transaction((tx) => reserveForBet(tx, userId, betId, 300n));
+
+      await prisma.$transaction((tx) => creditHard(tx, userId, 500n));
+
+      const user = await readUser();
+      expect(user.hardBalance).toBe(500n);
+      // 🔴 재배정이 없으면 여기가 300 / 0 으로 남아 베팅이 전송되지 못한다.
+      expect(user.softReserved).toBe(0n);
+      expect(user.hardReserved).toBe(300n);
+
+      const bet = await readBet(betId);
+      expect(bet.reservedSoft).toBe(0n);
+      expect(bet.reservedHard).toBe(300n);
+
       await expectInvariants();
     });
   });
