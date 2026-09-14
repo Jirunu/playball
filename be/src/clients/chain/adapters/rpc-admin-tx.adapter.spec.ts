@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Interface, type InterfaceAbi } from 'ethers';
 import {
   ADMIN_FUNCTIONS,
+  RpcAdminTxAdapter,
   TOKEN_FUNCTIONS,
   mapEthersError,
 } from './rpc-admin-tx.adapter';
@@ -295,5 +296,81 @@ describe('TOKEN_FUNCTIONS 가 커밋된 PointToken ABI 와 일치한다', () => 
 
     expect(adminDeclared.getFunction('mint')).toBeNull();
     expect(declared.getFunction('createEvent')).toBeNull();
+  });
+});
+
+/**
+ * 🔴 **논스 소비 직렬화** (S15P21A503-479, 감사 CHN-07).
+ *
+ * 감사는 이 어댑터를 *"소비자가 워커 하나뿐이라 노출이 작다"* 로 넘겼지만 **지금은 넷**이고
+ * 그중 `betting-events.service.ts` 는 **HTTP 요청 경로**다(관리자 이벤트 생성·정산·취소).
+ * 관리자가 버튼을 누르는 순간과 세 스케줄러의 틱이 겹칠 수 있다.
+ *
+ * 릴레이어와 다른 점은 **논스를 소비하는 경로가 둘**이라는 것이다 — `signMint`(서명 시 예약)와
+ * `send`(전송). 둘이 **같은 큐**를 써야 의미가 있다.
+ */
+describe('RpcAdminTxAdapter — 논스 소비 직렬화 (S15P21A503-479)', () => {
+  /** 하드햇 공개 테스트 키. 저장소의 다른 스펙들이 이미 쓰는 값이다. */
+  const TEST_KEY =
+    '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+  const ADDRESS = `0x${'a'.repeat(40)}`;
+  const TOKEN = `0x${'b'.repeat(40)}`;
+
+  type Enqueue = <T>(task: () => Promise<T>) => Promise<T>;
+
+  /** `enqueue` 는 private 이다 — 두 경로가 공유하는 그 큐를 직접 본다. */
+  function createEnqueue(): Enqueue {
+    const adapter = new RpcAdminTxAdapter(
+      'http://127.0.0.1:8545',
+      ADDRESS,
+      TOKEN,
+      TEST_KEY,
+      31337,
+    );
+
+    return (adapter as unknown as { enqueue: Enqueue }).enqueue.bind(adapter);
+  }
+
+  it('🔴 서명과 전송이 같은 큐를 써서 겹치지 않는다', async () => {
+    const enqueue = createEnqueue();
+    let inFlight = 0;
+    let maxConcurrent = 0;
+
+    const work = (ms: number) => async () => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      inFlight -= 1;
+      return ms;
+    };
+
+    await Promise.all([enqueue(work(25)), enqueue(work(5))]);
+
+    expect(maxConcurrent).toBe(1);
+  });
+
+  it('🔴 앞 건이 실패해도 뒤 건은 실행된다', async () => {
+    const enqueue = createEnqueue();
+
+    const failing = enqueue(() => Promise.reject(new Error('서명 실패')));
+    const following = enqueue(() => Promise.resolve('ok'));
+
+    await expect(failing).rejects.toThrow('서명 실패');
+    await expect(following).resolves.toBe('ok');
+  });
+
+  it('순서가 호출 순서와 같다', async () => {
+    const enqueue = createEnqueue();
+    const order: string[] = [];
+
+    const record = (name: string, ms: number) => async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      order.push(name);
+      return name;
+    };
+
+    await Promise.all([enqueue(record('a', 20)), enqueue(record('b', 1))]);
+
+    expect(order).toEqual(['a', 'b']);
   });
 });

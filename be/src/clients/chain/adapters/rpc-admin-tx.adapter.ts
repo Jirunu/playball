@@ -145,6 +145,48 @@ export class RpcAdminTxAdapter implements AdminTxPort {
   readonly adminAddress: string;
 
   private readonly signer: NonceManager;
+
+  /**
+   * 논스 소비 직렬화 체인 (S15P21A503-479, 감사 CHN-07).
+   *
+   * ## 이 어댑터도 동시에 불린다
+   *
+   * 감사는 *"소비자가 워커 하나뿐이라 노출이 작다"* 고 적었지만 **지금은 넷이다.**
+   *
+   * | 호출자 | 성격 |
+   * |---|---|
+   * | `betting-events.service.ts` | 🔴 **HTTP 요청 경로** (관리자 이벤트 생성·정산·취소) |
+   * | `event-creation.worker.ts` | 자체 스케줄러 |
+   * | `charge-mint.worker.ts` | 자체 스케줄러 |
+   * | `charge-recovery.service.ts` | 자체 스케줄러 |
+   *
+   * 관리자가 이벤트를 만드는 순간과 세 스케줄러의 틱이 겹칠 수 있다.
+   *
+   * ## 무엇을 세우나 — 논스를 **소비하는** 두 경로
+   *
+   * `signMint`(서명 시 예약)와 `send`(전송)가 모두 `this.signer` 의 카운터를 건드린다.
+   * `broadcast` 는 이미 서명된 바이트를 보내기만 하므로 줄에 서지 않는다.
+   *
+   * 자세한 실패 시나리오는 `rpc-relayer-tx.adapter.ts` 의 같은 필드 주석에 있다 —
+   * `reset()` 이 남의 예약까지 지운다는 것이 핵심이다.
+   */
+  private chain: Promise<unknown> = Promise.resolve();
+
+  /**
+   * 논스를 소비하는 작업을 한 줄로 세운다.
+   *
+   * 🔴 앞 건이 실패해도 뒤 건이 돌아야 한다. 그것을 아래 `catch` 가 보장한다.
+   */
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(task);
+
+    // 🔴 **체인은 언제나 resolve 로 이어 둔다.** 근거는 릴레이어 어댑터의 같은 자리에
+    // 적어 두었다 — 앞 건의 실패가 뒤 건을 막지 않게 하는 것과 unhandled rejection 을
+    // 막는 것, 둘을 이 한 줄이 함께 한다.
+    this.chain = next.catch(() => undefined);
+
+    return next;
+  }
   private readonly market: PredictionMarketAdmin;
   private readonly token: PointTokenMinter;
   /** {@link broadcast} 가 서명본을 직접 보낸다 — 컨트랙트 래퍼를 거치지 않는다 */
@@ -259,7 +301,12 @@ export class RpcAdminTxAdapter implements AdminTxPort {
    * @param amount - 발행량. decimals 0 이라 값이 곧 포인트 수다
    * @returns 브로드캐스트 전에 확정된 식별 정보와 서명 원본 바이트
    */
-  async signMint(to: string, amount: bigint): Promise<SignedTx> {
+  signMint(to: string, amount: bigint): Promise<SignedTx> {
+    return this.enqueue(() => this.signMintNow(to, amount));
+  }
+
+  /** 실제 서명. **직렬화된 뒤에만 불린다** — 위 {@link signMint} 참고. */
+  private async signMintNow(to: string, amount: bigint): Promise<SignedTx> {
     try {
       const noncePromise = this.signer.getNonce('pending');
       this.signer.increment();
@@ -392,7 +439,19 @@ export class RpcAdminTxAdapter implements AdminTxPort {
   /**
    * 트랜잭션을 실행하고 SentTx를 반환하며, 실패 시 논스 매니저 상태를 리셋합니다.
    */
-  private async send(
+  private send(
+    call: () => Promise<ContractTransactionResponse>,
+  ): Promise<SentTx> {
+    return this.enqueue(() => this.sendNow(call));
+  }
+
+  /**
+   * 실제 전송. **직렬화된 뒤에만 불린다** — 위 {@link send} 참고.
+   *
+   * `reset()` 이 여기 남아 있는 것이 안전한 이유가 직렬화다. 리셋하는 시점에
+   * **in-flight 인 다른 작업이 없으므로** 남의 예약을 지울 일이 없다.
+   */
+  private async sendNow(
     call: () => Promise<ContractTransactionResponse>,
   ): Promise<SentTx> {
     try {
