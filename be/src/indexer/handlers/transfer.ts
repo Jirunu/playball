@@ -58,7 +58,67 @@ export async function handleTransfer(
     return;
   }
 
-  // 마켓 ↔ 사용자 간 정상 전송 트래픽은 개별 도메인 핸들러(BetPlaced, Claimed 등)에서 처리되므로 통과
+  // 마켓 ↔ 사용자 간 정상 전송 트래픽은 개별 도메인 핸들러(BetPlaced, Claimed 등)에서
+  // 처리되므로 원장을 건드리지 않는다. 다만 **아무 말 없이 지나가지는 않는다** ↓
+  await warnIfUnattributable(tx, event, args);
+}
+
+/**
+ * 마켓으로 귀속되지 않는 전송에 경고를 남긴다 — ADR-0009 가 약속한 **대사 경고**
+ * (S15P21A503-460, 감사 HND-10 · TST-05).
+ *
+ * ## 이 로그는 나올 수 없다. 그래서 나오면 큰일이다
+ *
+ * `PointToken` 이 `transfer`·`transferFrom` 을 마켓 전용으로 막고(`msg.sender != _market`)
+ * `approve` 는 항상 되돌린다 — 주석이 그 의도를 적어 두었다: *"열어 두면 사용자 간 전송의
+ * 우회로가 됩니다"*. 그리고 마켓이 토큰을 옮기는 세 곳(`PredictionMarket.sol:763` 예치 ·
+ * `:861` 환불 · `:909` 배당)은 전부 한쪽이 마켓이다.
+ *
+ * 즉 민팅·소각을 뺀 모든 Transfer 는 **한쪽이 반드시 마켓**이다. 아니라면 셋 중 하나다.
+ *
+ * | 상황 | 왜 |
+ * |---|---|
+ * | 설정한 마켓 주소가 실제 배포와 다르다 | 배포 스크립트·환경변수 불일치 |
+ * | 토큰의 `_market` 이 우리가 아는 주소가 아니다 | `setMarket` 은 한 번만 되고 되돌릴 수 없다 |
+ * | 컨트랙트가 전송을 열어 줬다 | 요구사항 변경 |
+ *
+ * 셋 다 **베팅·배당이 우리가 모르는 곳으로 흐르고 있다**는 뜻이다. 차단은 못 해도
+ * *"아무도 모르는 상태"* 만은 없앤다.
+ *
+ * ## 왜 마켓 주소를 안 보고 사용자를 보나
+ *
+ * 핸들러 계약이 `(tx, event)` 뿐이고 불변식 3 이 서비스 주입을 금지한다 — 마켓 주소를
+ * 가져올 방법이 없다. 대신 **마켓은 `users` 에 등록되지 않는다**는 사실을 쓴다.
+ * 양쪽이 모두 사용자면 그 전송에는 마켓이 없다.
+ *
+ * 🔴 **한쪽만 사용자일 때 경고하면 안 된다.** 예치·배당이 전부 그 모양이라 베팅 한 건마다
+ * 경고가 뜨고, 그러면 아무도 로그를 안 보게 되어 457 이 만든 관측 수단까지 함께 죽는다.
+ *
+ * ⚠️ 사용자 → 미등록 주소(거래소 등)는 한쪽만 매칭돼 잡히지 않는다. 그 경로 역시 위
+ * 컨트랙트 제한이 막고 있어 남은 틈으로 두었다.
+ */
+async function warnIfUnattributable(
+  tx: Prisma.TransactionClient,
+  event: NormalizedChainEvent,
+  args: TransferArgs,
+): Promise<void> {
+  // 🔴 **주소는 이미 소문자다.** 체인은 체크섬 표기로 주지만 `parseTransfer` 가
+  // `getAddress(value).toLowerCase()` 로 낮춰서 준다 (`args.ts:58`). `users.walletAddress`
+  // 도 소문자다(S15P21A503-445 가 CHECK 로 못 박았다) — 여기서 또 낮추면 **아무 일도 하지
+  // 않는 방어**가 되고, 그런 코드는 지워도 테스트가 안 깨져 있으나 마나 해진다.
+  // 바로 아래 `linkMint` 도 같은 이유로 `args.to` 를 그대로 조회에 쓴다.
+  const matched = await tx.user.findMany({
+    where: { walletAddress: { in: [args.from, args.to] } },
+    select: { walletAddress: true },
+  });
+
+  if (matched.length < 2) return;
+
+  logger.warn(
+    `🔴 RECONCILIATION_WARNING 마켓으로 귀속되지 않는 전송 — ` +
+      `from=${args.from} to=${args.to} value=${args.value.toString()} ` +
+      `tx=${event.txHash}#${event.logIndex}`,
+  );
 }
 
 /**
