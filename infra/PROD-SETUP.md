@@ -22,7 +22,7 @@ Jenkins 가 자동으로 하는 일은 여기 없다 — 그쪽은 [`CI-CD.md`](
 | 절 | 내용 | 티켓 | 상태 |
 |---|---|---|---|
 | [1](#1-prod-환경-파일-etcpred-blockprodenv) | prod 환경 파일 `/etc/pred-block/prod.env` | S15P21A503-534 | 이 문서에 있다 |
-| 2 | Host Nginx (외부 8000 → FE/BE 전달) | S15P21A503-535 | **비어 있다** |
+| [2](#2-host-nginx) | Host Nginx (외부 8000 → FE/BE 전달) | S15P21A503-535 | 이 문서에 있다 |
 | 3 | prod 관리자 계정 | S15P21A503-536 | **비어 있다** |
 
 1 → 2 → 3 순서로 수행한다. 셋이 끝나면 **S15P21A503-538 이 prod 최초 배포를 실행한다.**
@@ -485,9 +485,391 @@ docker compose --env-file /etc/pred-block/prod.env \
 
 ## 2. Host Nginx
 
-> **비어 있다.** S15P21A503-535 가 이 절을 쓴다.
-> 외부 8000 → FE `127.0.0.1:14000` · `/api/v1/` → BE `127.0.0.1:13000`
-> ([`CI-CD.md`](./CI-CD.md) §2 의 포트 표).
+> 🔴 **이 절의 명령은 EC2 에서 사람이 실행한다.** 작성자는 EC2 에 접속할 수단이 없어
+> 실제로 돌려 보지 못했고, **EC2 에 nginx 가 어떻게 설치·설정돼 있는지도 모른다.**
+> 그래서 2-2 가 현재 상태를 먼저 읽고 경우를 가른다. 근거는 전부 저장소의 파일이다 — 2-10.
+
+### 2-0. 선행 조건
+
+- **호스트에 nginx 가 설치·기동돼 있다.** 2-2 ① 이 확인한다. 설치 자체는 이 절이 다루지 않는다.
+- **EC2 보안 그룹 인바운드에 8000/tcp 가 열려 있다.** [`CI-CD.md`](./CI-CD.md) §2 는 8080(Jenkins)
+  만 언급한다 — 8000 이 열려 있는지는 확인하지 못했다 (2-10).
+- §1 이 끝나 있지 않아도 이 절은 진행할 수 있다. 설정 파일만 얹는 일이다.
+  다만 **2-6 의 검증은 prod 컨테이너가 떠 있어야 통과한다.** 컨테이너를 올리는 것은
+  S15P21A503-538 이고, 그 전까지는 2-6 ① 이 실패하는 것이 정상이다.
+
+### 2-1. 무엇을 만드나
+
+호스트 nginx 의 **server 블록 하나**다. 외부 8000 을 받아 경로로 갈라 loopback 의 두 컨테이너로
+넘긴다.
+
+```text
+브라우저 ──▶ j15a503.p.ssafy.io:8000  (호스트 nginx, 이 절이 만드는 것)
+                     │
+                     ├─ /api/v1/ ──▶ 127.0.0.1:13000   backend 컨테이너 (NestJS)
+                     └─ /        ──▶ 127.0.0.1:14000   frontend 컨테이너 (nginx + 정적 번들)
+                                              └ SPA 폴백은 이 컨테이너 안에서 끝난다
+```
+
+| 경로 | 넘길 곳 | 근거 |
+|---|---|---|
+| `/api/v1/...` | `127.0.0.1:13000` | [`compose/compose.prod.yml`](./compose/compose.prod.yml) `backend.ports` · 백엔드 전역 프리픽스가 `api/v1` ([`../be/src/bootstrap.ts`](../be/src/bootstrap.ts) `setGlobalPrefix('api/v1')`) |
+| 그 밖의 전부 | `127.0.0.1:14000` | 같은 파일 `frontend.ports` · [`CI-CD.md`](./CI-CD.md) §2 포트 표 |
+
+**🔴 두 경로가 같은 오리진(`:8000`)이어야 한다.** FE 번들이 API 를 상대 경로로 부르기
+때문이다 — [`../fe/src/app/api/client.ts`](../fe/src/app/api/client.ts) 가
+`VITE_API_BASE_URL` 을 `''` 로 받아 `fetch(BASE_URL + path)` 를 하고, 그 값은
+[`compose/fe.build.args`](./compose/fe.build.args) 에서 **의도적으로 비어 있다.**
+그래서 브라우저는 `/api/v1/...` 요청을 **지금 열려 있는 오리진으로** 보낸다.
+
+- 8000 이 `/api/v1/` 을 백엔드로 넘기지 않으면 그 요청은 FE 컨테이너로 가고, 컨테이너의 SPA
+  폴백이 **`index.html` 을 200 으로** 돌려준다. 404 조차 아니라서 "API 가 HTML 을 뱉는다" 는
+  모양으로 드러난다.
+- API 를 다른 포트·호스트로 빼는 우회는 CORS 에서 다시 막힌다. 백엔드는 `CORS_ORIGIN` 하나만
+  허용하고(`bootstrap.ts` `enableCors`), 그 값은 §1-3 에서 `http://j15a503.p.ssafy.io:8000` 으로
+  고정했다.
+
+**🔴 SPA 라우팅을 호스트에서 다시 하지 않는다.** [`../fe/nginx.conf`](../fe/nginx.conf) 의
+`location / { try_files $uri $uri/ /index.html; }` 가 컨테이너 안에서 이미 처리한다.
+**호스트에 `root` 나 `try_files` 를 쓰면 전부 404 가 된다** — 번들은 컨테이너 이미지 안에 있고
+호스트 파일시스템에는 없다. 호스트가 할 일은 프록시뿐이다.
+
+### 2-2. 먼저 EC2 의 현재 상태를 읽는다
+
+**여기를 건너뛰지 않는다.** 아래 네 가지를 확인해야 2-4 에서 파일을 어디에 둘지가 정해진다.
+
+**① nginx 가 있는가**
+
+```bash
+command -v nginx && nginx -v
+systemctl is-active nginx 2>/dev/null || echo "systemd 서비스가 아니거나 떠 있지 않다"
+```
+
+nginx 가 없으면 이 절을 진행할 수 없다. 설치는 이 런북의 범위가 아니다 (2-10).
+
+**② 8000 · 8001 을 지금 누가 듣고 있는가**
+
+```bash
+sudo ss -lntp | grep -E ':(8000|8001)[[:space:]]'
+```
+
+| 결과 | 뜻 | 할 일 |
+|---|---|---|
+| 아무것도 없다 | dev 가 nginx 를 거치지 않거나 떠 있지 않다 | ③ 으로 간다. ④ 에서 dev 설정을 한 번 더 찾는다 |
+| `8001` 만 `nginx` 로 나온다 | **기대 상태.** dev 설정이 이미 있다 | ④ 에서 그 파일을 찾아 **나란히** 둔다 |
+| `8000` 이 이미 나온다 | 🔴 **멈춘다** | 아래 |
+
+8000 을 이미 누가 듣고 있으면 새 파일을 더하지 않는다. nginx 가 듣고 있다면 prod 블록이 이미
+있는 것이고, 같은 `listen` + 같은 `server_name` 블록을 하나 더 넣으면 nginx 는 오류로 멈추는
+대신 **`conflicting server name` 경고만 내고 먼저 읽은 블록만 쓴다.** 파일은 늘었는데 동작은
+안 바뀌는, 가장 알아채기 어려운 상태가 된다. 기존 블록을 찾아(③·④) 고치거나 치우는 쪽으로
+간다 — 치우는 방법은 2-7 이다. nginx 가 아닌 다른 프로세스면 그쪽 담당자와 포트를 정리한 뒤에
+돌아온다.
+
+**③ 설정 레이아웃이 어느 쪽인가** — 배포판마다 다르다. 단정하지 않는다.
+
+```bash
+grep -nE '^[[:space:]]*include' /etc/nginx/nginx.conf
+ls -l /etc/nginx/conf.d/ 2>/dev/null
+ls -l /etc/nginx/sites-available/ /etc/nginx/sites-enabled/ 2>/dev/null
+```
+
+| `nginx.conf` 의 include | 레이아웃 | 이 절에서 쓸 경로 |
+|---|---|---|
+| `include /etc/nginx/conf.d/*.conf;` 만 있다 | **경우 A** (RHEL·Amazon Linux 관행) | `/etc/nginx/conf.d/pred-block-prod.conf` |
+| `include /etc/nginx/sites-enabled/*;` 가 있다 | **경우 B** (Debian·Ubuntu 관행) | `/etc/nginx/sites-available/pred-block-prod` + `sites-enabled` 심링크 |
+| 둘 다 있다 | A·B 공존 | **④ 에서 찾은 dev 설정이 있는 쪽**에 맞춘다. dev 도 못 찾으면 A |
+
+**④ dev 설정이 어디 있는가** — 있으면 그 관행에 맞춘다
+
+```bash
+# 실제로 로드된 설정 전체를 펼쳐 보여 준다. 파일이 어디 있든 여기서 잡힌다.
+sudo nginx -T 2>/dev/null | grep -nE 'listen[[:space:]]+8001|14001|13001'
+
+# 어느 파일인지
+sudo grep -rlnE '8001|14001|13001' /etc/nginx/ 2>/dev/null
+```
+
+찾았으면 그 파일을 읽고 **두 가지를 맞춘다** — 놓인 디렉터리와 파일명 규칙. 이 절이 쓰는
+`pred-block-prod` 라는 이름은 **제안일 뿐이다.** dev 가 `pred-block-dev.conf` 면 그 짝으로
+짓고, 다른 규칙이면 그 규칙을 따른다.
+
+dev 설정이 안 보이면 dev 가 nginx 를 거치지 않고 있는 것이다. **그때 dev 를 흉내 내려 하지
+말고** ③ 이 정한 쪽으로 간다.
+
+### 2-3. server 블록
+
+```nginx
+# prod (S15P21A503-535). 외부 8000 을 FE/BE 로 나눠 보낸다.
+# dev(8001)와 같은 nginx 를 쓰고 포트로만 갈린다 — 이 파일은 dev 설정을 건드리지 않는다.
+server {
+    listen 8000;
+    server_name j15a503.p.ssafy.io;
+
+    # dev 와 같은 nginx 라 기본 로그에서는 두 환경이 섞인다. 기본 combined 포맷에는
+    # 수신 포트가 없어 사후에 갈라낼 수 없다. 이 두 줄은 빼도 동작한다.
+    access_log /var/log/nginx/pred-block-prod.access.log;
+    error_log  /var/log/nginx/pred-block-prod.error.log;
+
+    # 백엔드. proxy_pass 뒤에 경로를 붙이지 않으므로 /api/v1/... 이 그대로 넘어간다.
+    location /api/v1/ {
+        proxy_pass http://127.0.0.1:13000;
+    }
+
+    # 나머지 전부 FE 컨테이너. SPA 폴백은 컨테이너 안 nginx 가 이미 한다 (2-1).
+    location / {
+        proxy_pass http://127.0.0.1:14000;
+    }
+}
+```
+
+**각 줄의 근거**
+
+| 지시어 | 근거 |
+|---|---|
+| `listen 8000` | 공개 주소의 포트. [`CI-CD.md`](./CI-CD.md) §2 포트 표 · 이 문서 전제 |
+| `server_name j15a503.p.ssafy.io` | 공개 주소의 호스트. 8000 에 server 블록이 이것 하나뿐이면 그 포트의 기본 서버도 겸하므로 IP 로 들어와도 이 블록이 받는다 |
+| `location /api/v1/` | 백엔드 전역 프리픽스가 `api/v1` 이다 ([`../be/src/bootstrap.ts`](../be/src/bootstrap.ts) `setGlobalPrefix`). Swagger 문서 `/api/v1/docs` 도 이 안에 들어온다 ([`../be/src/main.ts`](../be/src/main.ts) `DOCS_PATH`) |
+| `proxy_pass http://127.0.0.1:13000` | [`compose/compose.prod.yml`](./compose/compose.prod.yml) `backend.ports` |
+| `location /` → `127.0.0.1:14000` | 같은 파일 `frontend.ports`. 나머지 전부가 FE 다 |
+
+**🔴 세 가지를 틀리기 쉽다**
+
+**① `proxy_pass` 끝에 `/` 를 붙이지 않는다.**
+`proxy_pass http://127.0.0.1:13000/;` 라고 쓰면 nginx 는 매칭된 `/api/v1/` 을 **잘라내고**
+나머지만 넘긴다. `/api/v1/health` 가 백엔드에 `/health` 로 도착하고, 전역 프리픽스 때문에
+전부 404 가 된다. 이 한 글자가 이 블록에서 가장 위험한 문자다.
+
+**② 호스트에 `root` · `try_files` 를 쓰지 않는다.** 2-1 의 이유다.
+
+**③ 프록시 헤더를 관습으로 붙이지 않는다.** 이 프로젝트에서는 **하나도 필요하지 않다.**
+아래는 흔히 복사되는 것들과 여기서 뺀 이유다.
+
+| 흔히 붙이는 것 | 왜 안 넣나 |
+|---|---|
+| `X-Forwarded-For` · `X-Real-IP` | **백엔드가 클라이언트 주소를 어디서도 읽지 않는다.** `be/src` 전체에 `req.ip` · `x-forwarded-*` · `trust proxy` · IP 기반 rate limit 이 없다. 읽는 곳이 없으면 값이 맞는지 확인할 방법도 없다 |
+| `X-Forwarded-Proto` | 같은 이유. 게다가 0.1.0 은 평문 http 하나뿐이라 값이 늘 `http` 다 |
+| `Host` | 백엔드가 Host 를 쓰지 않는다 — 리다이렉트를 내는 곳이 없고, Swagger 도 `addServer()` 없이 문서를 만들어 브라우저의 현재 오리진을 쓴다. CORS 는 Host 가 아니라 브라우저가 붙이는 `Origin` 헤더를 보고, 그 헤더는 프록시가 그대로 넘긴다. FE 컨테이너도 `server_name _;` ([`../fe/nginx.conf`](../fe/nginx.conf)) 라 Host 로 가리지 않는다 |
+| `Upgrade` · `Connection` | 웹소켓·SSE 가 없다 |
+| `client_max_body_size` | 파일 업로드가 없다. 기본 1m 으로 충분하다 |
+| `proxy_read_timeout` | 요청을 처리하는 중에 체인 확정을 기다리는 경로가 없다 — 인덱싱과 확정 판정은 백그라운드다. 기본 60초로 충분하다 |
+
+> 나중에 백엔드가 클라이언트 IP 를 쓰게 되면(접속 로그·IP 제한 등) 그때 `X-Forwarded-For` 와
+> Express 의 `trust proxy` 를 **함께** 넣는다. 한쪽만 넣으면 조용히 프록시의 주소가 기록된다.
+
+### 2-4. 파일을 놓고 활성화한다
+
+2-2 ③ 이 정한 쪽 하나만 한다.
+
+**경우 A — `conf.d`**
+
+```bash
+sudo install -o root -g root -m 0644 /dev/null /etc/nginx/conf.d/pred-block-prod.conf
+sudoedit /etc/nginx/conf.d/pred-block-prod.conf     # 2-3 의 블록을 붙여 넣는다
+ls -l /etc/nginx/conf.d/pred-block-prod.conf
+```
+
+`conf.d` 는 보통 `*.conf` 만 읽는다. 확장자가 `.conf` 여야 로드된다.
+
+**경우 B — `sites-available` + `sites-enabled`**
+
+```bash
+sudo install -o root -g root -m 0644 /dev/null /etc/nginx/sites-available/pred-block-prod
+sudoedit /etc/nginx/sites-available/pred-block-prod  # 2-3 의 블록을 붙여 넣는다
+
+sudo ln -s ../sites-available/pred-block-prod /etc/nginx/sites-enabled/pred-block-prod
+ls -l /etc/nginx/sites-enabled/pred-block-prod
+```
+
+심링크가 `-> ../sites-available/pred-block-prod` 로 보여야 한다.
+
+> 🔴 **`sites-enabled` 에 백업본을 두지 않는다.** Debian 계열의 include 는 보통
+> `include /etc/nginx/sites-enabled/*;` 로 **확장자를 가리지 않는다.** `*.bak` 도 그대로
+> 읽혀 server 블록이 두 번 정의되고, 2-2 ② 의 `conflicting server name` 상황이 된다.
+> 백업은 `/etc/nginx` **바깥**에 둔다 (예: `/root/nginx-backup/`).
+
+### 2-5. 문법 검사와 무중단 반영
+
+**① 문법 검사 — 반영 전에 반드시 한다**
+
+```bash
+sudo nginx -t
+```
+
+`syntax is ok` 와 `test is successful` 두 줄이 나와야 한다. 실패하면 **reload 하지 않는다.**
+지금 떠 있는 dev(8001)는 그대로 멀쩡하므로, 고칠 시간이 있다.
+
+**② 무중단 반영**
+
+```bash
+sudo systemctl reload nginx
+# systemd 가 아니면
+sudo nginx -s reload
+```
+
+`reload` 는 마스터 프로세스를 유지한 채 설정을 다시 읽고 워커를 새로 띄운다. 기존 연결은 끝날
+때까지 유지된다. **`restart` 를 쓰지 않는다** — dev(8001)까지 함께 끊긴다.
+
+**③ 반영됐는지**
+
+```bash
+systemctl is-active nginx
+sudo nginx -T | grep -nE 'listen[[:space:]]+8000|pred-block-prod'
+```
+
+`nginx -T` 는 **지금 로드된** 설정을 펼친다. 여기에 이 블록이 보이지 않으면 파일이 include
+경로 밖에 있는 것이다 — 2-2 ③ 으로 돌아간다.
+
+### 2-6. 적용됐는지 확인한다
+
+위에서 아래로 순서대로 한다. 먼저 실패하는 지점이 원인이 있는 곳이다.
+
+**① 업스트림 두 개가 살아 있는가** (nginx 를 거치지 않고 직접)
+
+```bash
+curl -sS -o /dev/null -w 'FE  %{http_code}\n' http://127.0.0.1:14000/
+curl -sS -o /dev/null -w 'BE  %{http_code}\n' http://127.0.0.1:13000/api/v1/health
+```
+
+둘 다 `200` 이어야 한다. 여기서 실패하면 **nginx 문제가 아니라 컨테이너 문제다** —
+`docker compose -p pred-block-prod ps` 와 [`CI-CD.md`](./CI-CD.md) 로 간다.
+컨테이너를 아직 올리지 않았다면(S15P21A503-538 전) 여기서 실패하는 것이 정상이고, 2-5 ③ 까지로
+이 절은 끝난 것이다.
+
+**② 호스트 안에서 8000 을 거쳐**
+
+```bash
+curl -sS -o /dev/null -w 'FE  %{http_code} %{content_type}\n' http://127.0.0.1:8000/
+curl -sS http://127.0.0.1:8000/api/v1/health | head -c 200; echo
+```
+
+- 첫 줄: `200 text/html` — FE 컨테이너의 `index.html` 이다.
+- 둘째 줄: `{"success":true,...}` 로 시작하는 JSON. 전역 응답 봉투다
+  ([`../be/src/common/interceptors/response.interceptor.ts`](../be/src/common/interceptors/response.interceptor.ts)).
+  **여기서 `<!doctype html` 이 나오면 `/api/v1/` 이 FE 로 새고 있는 것이다** — `location` 블록을
+  확인한다.
+
+**③ SPA 딥링크** — 없는 파일 경로가 `index.html` 로 떨어지는지
+
+```bash
+curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' http://127.0.0.1:8000/events
+```
+
+`200 text/html` 이어야 한다 (`/events` 는 실제 라우트다 — `fe/src/app/routePaths.ts`).
+호스트에는 그런 파일이 없고 컨테이너 nginx 의 `try_files` 가 받아 낸 결과다. `404` 가 나오면
+호스트 블록에 `root` 나 `try_files` 가 섞여 들어간 것이다 (2-3 ②).
+
+**④ 외부 도메인** — 🔴 **EC2 바깥(노트북)에서 실행한다.** EC2 안에서 자기 공인 주소로 거는
+것은 네트워크 장비에 따라 되기도 하고 안 되기도 해서 증거가 되지 못한다.
+
+```bash
+getent hosts j15a503.p.ssafy.io
+curl -sS -o /dev/null -w 'FE  %{http_code}\n' http://j15a503.p.ssafy.io:8000/
+curl -sS -o /dev/null -w 'BE  %{http_code}\n' http://j15a503.p.ssafy.io:8000/api/v1/health
+```
+
+마지막으로 **브라우저로 `http://j15a503.p.ssafy.io:8000/` 을 연다.** 개발자도구 Network 에서
+`/api/v1/...` 요청이 **같은 오리진(`:8000`)으로 나가고 200** 인지 본다. 여기까지 통과하면 이
+절의 목적이 달성된 것이다.
+
+**⑤ dev 가 그대로인가** (dev 가 8001 로 서 있었다면)
+
+```bash
+curl -sS -o /dev/null -w 'dev %{http_code}\n' http://127.0.0.1:8001/
+```
+
+**증상별로 먼저 볼 곳**
+
+| 증상 | 먼저 볼 것 |
+|---|---|
+| `502 Bad Gateway` | ① 이 통과하는지. 통과하는데 502 면 `error_log` 를 본다. `Permission denied` 면 SELinux 다 (2-10) |
+| `/api/v1/...` 가 HTML 을 준다 | `location /api/v1/` 블록이 로드됐는지 (`nginx -T`) |
+| `/api/v1/...` 가 전부 404 (JSON) | `proxy_pass` 끝에 `/` 를 붙였는지 (2-3 ①) |
+| 딥링크만 404 | 호스트에 `root`/`try_files` 가 있는지 (2-3 ②) |
+| 호스트 안에서는 되는데 ④ 만 실패 | nginx 가 아니라 **보안 그룹 8000 인바운드**와 DNS 를 본다 |
+| 브라우저 콘솔에 CORS 오류 | API 가 `:8000` 이 아닌 다른 오리진으로 나가고 있다. FE 빌드 인자(`fe.build.args`)와 §1-3 의 `CORS_ORIGIN` 을 함께 본다 |
+
+### 2-7. 되돌린다
+
+설정을 얹기 전 상태로 돌린다. dev 는 건드리지 않았으므로 영향받지 않는다.
+
+```bash
+# 경우 A
+sudo rm /etc/nginx/conf.d/pred-block-prod.conf
+
+# 경우 B — 심링크만 지운다. sites-available 의 원본은 남겨 두면 다시 켜기 쉽다
+sudo rm /etc/nginx/sites-enabled/pred-block-prod
+```
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+되돌린 뒤 확인한다.
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/   # 연결 거부(exit 7)여야 한다
+curl -sS -o /dev/null -w 'dev %{http_code}\n' http://127.0.0.1:8001/  # dev 는 그대로 200
+```
+
+기존 8000 블록을 고쳐 쓴 경우라면(2-2 ②) `/etc/nginx` **바깥**에 둔 백업에서 되돌린다.
+
+### 2-8. PostgreSQL 이 호스트에 노출되지 않는지 확인한다
+
+[`compose/compose.yml`](./compose/compose.yml) 의 `postgres` 서비스에는 `ports:` 가 **없다.**
+DB 는 Compose 내부 네트워크에서 서비스 이름으로만 닿는다 ([`CI-CD.md`](./CI-CD.md) §2 —
+*"PostgreSQL은 호스트에 공개하지 않는다"*). 8000 을 여는 김에 그 전제가 깨지지 않았는지 본다.
+
+```bash
+# ① 호스트에 5432 리스너가 있는가 — 아무것도 나오지 않아야 한다
+sudo ss -lntp | grep -E ':5432[[:space:]]' || echo "5432 리스너 없음 — 기대한 상태"
+
+# ② 컨테이너 포트 매핑 — '->' 가 있는 줄이 있으면 안 된다
+docker ps --format '{{.Names}}\t{{.Ports}}' | grep -i postgres
+```
+
+②는 `pred-block-prod-postgres-1   5432/tcp` 처럼 **`0.0.0.0:5432->5432/tcp` 가 아닌** 형태여야
+한다. `->` 가 보이면 어딘가에서 포트를 열어 준 것이다 — compose 파일을 확인한다
+(`compose.prod.yml` 에는 없다).
+
+### 2-9. 나중에 TLS 를 얹을 때 바뀌는 것
+
+인증서 발급·갱신과 TLS 적용은 **S15P21A503-552 가 다룬다. 여기서는 다루지 않는다.**
+그때 이 절과 맞물려 바뀌는 것만 적어 둔다.
+
+- 이 server 블록의 `listen 8000` 이 TLS 리스너로 바뀌고 인증서 지시어가 붙는다. `location`
+  두 개와 `proxy_pass` 는 그대로다.
+- 공개 주소가 `https://…` 로 바뀌면 §1-3 의 **`CORS_ORIGIN` 도 같은 값으로 맞춘다.**
+  FE 는 상대 경로를 쓰므로 재빌드는 필요 없다.
+
+### 2-10. 아직 확인하지 못한 것
+
+- **이 절의 명령을 EC2 에서 실행해 보지 않았다.** 작성자에게 접속 수단이 없다. 근거는 전부
+  저장소 파일이다.
+- **EC2 에 nginx 가 설치돼 있는지, 배포판과 설정 레이아웃이 무엇인지 모른다.** 그래서 2-2 가
+  경우 A/B 로 나눈다. 설치가 필요하면 이 런북 밖의 일이다.
+- **dev(8001) 설정이 실제로 nginx 에 있는지, 어떤 파일명인지 모른다.** `pred-block-prod` 는
+  제안이다 (2-2 ④).
+- **보안 그룹 인바운드 8000/tcp 가 열려 있는지 모른다.** 설정이 맞아도 외부에서 안 열릴 수
+  있다. 2-6 ④ 만 실패하면 여기부터 본다.
+- **SELinux 가 enforcing 인지 모른다.** enforcing 이면 nginx 가 로컬 포트로 프록시하는 것이
+  기본 정책에 막혀 **502** 가 나고 `error_log` 에 `Permission denied` 가 찍힌다.
+
+  ```bash
+  getenforce 2>/dev/null || echo "SELinux 아님"
+  # Enforcing 이면
+  sudo setsebool -P httpd_can_network_connect 1
+  ```
+
+- **IPv6 는 다루지 않았다.** `listen 8000` 은 IPv4 만 받는다. 도메인이 AAAA 레코드를 주는
+  환경이면 `listen [::]:8000;` 이 더 필요하다 — 확인하지 못했다.
+- **로그 로테이션 설정을 확인하지 못했다.** 2-3 에서 나눈 로그 파일이 배포판 기본 logrotate
+  (`/var/log/nginx/*.log`)에 잡히는지 보지 못했다. 잡히지 않으면 두 줄을 빼도 된다.
+
+**실제 통과 여부는 S15P21A503-538(prod 최초 배포)에서 드러난다.** 2-6 은 그 전에 걸러 낼 수
+있는 것만 본다.
+
+---
 
 ## 3. prod 관리자 계정
 
