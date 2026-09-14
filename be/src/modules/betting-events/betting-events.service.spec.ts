@@ -667,8 +667,8 @@ type EventRow = {
   maxBet: bigint;
   createdAt: Date;
   options: { optionIndex: number; label: string }[];
-  // 자동 생성 이벤트에만 붙는다. 기본값이 `null` 인 것은 **관리자 수동 생성이 기본**이라서가
-  // 아니라, 이 픽스처를 목록 테스트도 함께 쓰는데 목록 응답에는 이 칸이 없기 때문이다.
+  // 자동 생성 이벤트에만 붙는다. 목록·상세가 같은 칸을 읽으므로(S15P21A503-553) 이 픽스처를
+  // 양쪽이 함께 쓴다. 기본값 `null` 은 "관리자 수동 생성" 쪽을 기본으로 둔 것이다.
   kboGame: KboGameRow | null;
 };
 
@@ -951,6 +951,209 @@ describe('BettingEventsService.listEvents', () => {
       { select: { options: { orderBy: unknown } } },
     ];
     expect(args.select.options.orderBy).toEqual({ optionIndex: 'asc' });
+  });
+
+  /**
+   * 카드 표시용 칸 넷 (S15P21A503-553).
+   *
+   * 목록 카드가 참여를 판단할 수 있으려면 판이 어떻게 갈렸는지(`poolShareBp`)와 몇 명이
+   * 붙었는지(`participantCount`), 어느 팀이 홈인지(`game`)가 카드에 있어야 한다.
+   * 여기서 보는 것은 **집계가 페이지당 한 번인가**와 **그 결과를 옳게 나눠 싣는가**다.
+   */
+  describe('카드 표시용 칸', () => {
+    /** `bet.groupBy` 가 돌려주는 모양. `_count` 는 그 선택지에 건 행 수다. */
+    function sumRow(
+      eventId: bigint,
+      optionIndex: number,
+      amount: bigint,
+      count: number,
+    ) {
+      return { eventId, optionIndex, _sum: { amount }, _count: count };
+    }
+
+    it('선택지에 pool 과 poolShareBp 를 상세와 같은 모양으로 싣는다', async () => {
+      const { service, findMany, count, groupBy } = createService();
+      findMany.mockResolvedValue([eventRow()]);
+      count.mockResolvedValue(1);
+      groupBy.mockResolvedValue([
+        sumRow(12n, 0, 20_000n, 2),
+        sumRow(12n, 1, 10_000n, 1),
+      ]);
+
+      const page = await service.listEvents({});
+
+      expect(page.items[0]?.options).toEqual([
+        expect.objectContaining({ pool: '20000', poolShareBp: 6666 }),
+        expect.objectContaining({ pool: '10000', poolShareBp: 3333 }),
+      ]);
+    });
+
+    // 아무도 걸지 않은 선택지는 집계 결과에 아예 나오지 않는다. 그 자리가 비면 화면이
+    // undefined 를 그린다.
+    it('베팅이 없는 선택지는 pool 0 · poolShareBp 0 이다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([eventRow()]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents({});
+
+      expect(page.items[0]?.options).toEqual([
+        expect.objectContaining({ pool: '0', poolShareBp: 0 }),
+        expect.objectContaining({ pool: '0', poolShareBp: 0 }),
+      ]);
+    });
+
+    // 1인 1이벤트 1회라 선택지별 행 수를 더하면 그것이 참여 인원이다.
+    it('participantCount 는 선택지별 인원의 합이다', async () => {
+      const { service, findMany, count, groupBy } = createService();
+      findMany.mockResolvedValue([eventRow()]);
+      count.mockResolvedValue(1);
+      groupBy.mockResolvedValue([
+        sumRow(12n, 0, 20_000n, 2),
+        sumRow(12n, 1, 10_000n, 1),
+      ]);
+
+      const page = await service.listEvents({});
+
+      expect(page.items[0]?.participantCount).toBe(3);
+    });
+
+    it('베팅이 하나도 없으면 participantCount 는 0 이다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([eventRow()]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents({});
+
+      expect(page.items[0]?.participantCount).toBe(0);
+    });
+
+    // 접수(QUEUED)를 섞으면 "참여 1명인데 풀 0" 인 카드가 생기고 온체인 배당과도 어긋난다.
+    it('확정만 세도록 상세와 같은 상태 조건으로 묻는다', async () => {
+      const { service, findMany, count, groupBy } = createService();
+      findMany.mockResolvedValue([eventRow()]);
+      count.mockResolvedValue(1);
+
+      await service.listEvents({});
+
+      expect(groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          by: ['eventId', 'optionIndex'],
+          where: {
+            eventId: { in: [12n] },
+            status: { in: ['CONFIRMED'] },
+          },
+          _sum: { amount: true },
+          _count: true,
+        }),
+      );
+    });
+
+    // 건마다 돌면 페이지당 최대 100회가 된다. 상세 DTO 주석이 걱정하던 비용이 그것이다.
+    it('이벤트가 몇 건이든 집계 쿼리는 페이지당 한 번이다', async () => {
+      const { service, findMany, count, groupBy } = createService();
+      findMany.mockResolvedValue([
+        eventRow({ id: 12n }),
+        eventRow({ id: 13n }),
+        eventRow({ id: 14n }),
+      ]);
+      count.mockResolvedValue(3);
+
+      await service.listEvents({});
+
+      expect(groupBy).toHaveBeenCalledTimes(1);
+      expect(groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            eventId: { in: [12n, 13n, 14n] },
+            status: { in: ['CONFIRMED'] },
+          },
+        }),
+      );
+    });
+
+    it('페이지가 비면 집계를 아예 묻지 않는다', async () => {
+      const { service, findMany, count, groupBy } = createService();
+      findMany.mockResolvedValue([]);
+      count.mockResolvedValue(0);
+
+      await service.listEvents({});
+
+      expect(groupBy).not.toHaveBeenCalled();
+    });
+
+    // 한 집계 결과를 여러 이벤트에 나눠 담는다. 섞이면 남의 판이 카드에 뜬다.
+    it('집계 결과를 이벤트별로 갈라 담는다', async () => {
+      const { service, findMany, count, groupBy } = createService();
+      findMany.mockResolvedValue([
+        eventRow({ id: 12n }),
+        eventRow({ id: 13n }),
+      ]);
+      count.mockResolvedValue(2);
+      groupBy.mockResolvedValue([
+        sumRow(12n, 0, 20_000n, 2),
+        sumRow(13n, 1, 5_000n, 1),
+      ]);
+
+      const page = await service.listEvents({});
+
+      expect(page.items[0]?.options.map((option) => option.pool)).toEqual([
+        '20000',
+        '0',
+      ]);
+      expect(page.items[1]?.options.map((option) => option.pool)).toEqual([
+        '0',
+        '5000',
+      ]);
+      expect(page.items.map((item) => item.participantCount)).toEqual([2, 1]);
+    });
+
+    it('연결된 경기를 상세와 같은 모양으로 싣는다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([eventRow({ kboGame: KBO_GAME })]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents({});
+
+      expect(page.items[0]?.game).toEqual({
+        id: '7',
+        // `@db.Date` 라 UTC 자정으로 오는 것을 달력 날짜로 자른다.
+        gameDate: '2026-09-05',
+        startsAt: '2026-09-05T09:30:00.000Z',
+        awayTeam: '한화',
+        homeTeam: 'LG',
+        status: 'SCHEDULED',
+      });
+    });
+
+    // 이 null 이 카드에서 홈/원정 표시를 그릴지 정하는 스위치다.
+    it('관리자가 손으로 만든 이벤트의 game 은 null 이다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([eventRow({ kboGame: null })]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents({});
+
+      expect(page.items[0]?.game).toBeNull();
+    });
+
+    it('경기 6칸을 상세와 같게 요청한다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents({});
+
+      const [args] = findMany.mock.calls[0] as [
+        { select: { kboGame: { select: Record<string, boolean> } } },
+      ];
+      expect(args.select.kboGame.select).toEqual({
+        id: true,
+        gameDate: true,
+        startsAt: true,
+        awayTeam: true,
+        homeTeam: true,
+        status: true,
+      });
+    });
   });
 });
 
@@ -1753,6 +1956,9 @@ describe('BettingEventsService.listEventsForAdmin', () => {
       maxBet: 100000n,
       createdAt: NOW,
       options: [{ optionIndex: 0, label: LABELS[0] }],
+      // 목록 select 가 상세와 같은 칸을 고른다 (S15P21A503-553). 관리자 목록도 같은
+      // 조회를 공유하므로 이 픽스처에도 있어야 실제 행과 모양이 같다.
+      kboGame: null,
       ...overrides,
     };
   }
