@@ -177,7 +177,8 @@ export class MyClaimItemDto {
     description:
       '베팅의 처리 상태 (S15P21A503-205). **`eventStatus` 와 다른 축이다** — 이쪽은 내 베팅이 ' +
       '체인에 들어갔는지, 저쪽은 경기가 어느 단계인지를 말한다.\n\n' +
-      '`QUEUED` 는 **포인트가 이미 깎인 상태**다. 접수 즉시 차감하고 체인의 결말을 기다린다.',
+      '`QUEUED` 는 **포인트가 예약으로 잠긴 상태**다 — 접수는 총액을 깎지 않고 그만큼을 ' +
+      '잠근 뒤 체인의 결말을 기다린다. 실제 차감은 온체인 확정 때다.',
     enum: BET_STATUSES,
     example: 'CONFIRMED',
   })

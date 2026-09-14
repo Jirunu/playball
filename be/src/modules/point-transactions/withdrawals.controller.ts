@@ -49,7 +49,7 @@ export class WithdrawalsController {
       '**왜 서버가 만드나.** 서명 대상에는 마켓 컨트랙트 주소와 논스가 들어가는데 프론트는 둘 다 알 수 없다. ' +
       '틀린 값으로도 **서명은 정상적으로 만들어지고**, 실패는 온체인 거절로만 드러난다.\n\n' +
       '**이 호출은 아무것도 확정하지 않는다.** DB 에 저장되는 것이 없고 **잔액도 그대로다** — ' +
-      '차감은 접수 시점에 일어난다. 여기서 도는 잔액 검사는 헛서명을 막는 빠른 실패일 뿐이다.\n\n' +
+      '예약은 접수 시점에 걸린다. 여기서 도는 잔액 검사는 헛서명을 막는 빠른 실패일 뿐이다.\n\n' +
       '**논스는 인출마다 새로 받아야 한다.** 수령과 달리 재사용을 막는 장치가 논스 하나뿐이라, ' +
       '같은 값을 다시 쓰면 체인이 `NonceAlreadyUsed` 로 되돌린다.',
   })
@@ -84,12 +84,14 @@ export class WithdrawalsController {
   @ApiOperation({
     summary: '인출 접수',
     description:
-      '서명을 검증하고, **표시 잔액을 즉시 차감한 뒤**, 배치를 거치지 않고 그 자리에서 온체인 ' +
+      '서명을 검증하고, **인출액을 즉시 예약한 뒤**, 배치를 거치지 않고 그 자리에서 온체인 ' +
       '`withdrawFor` 를 개별 전송한다.\n\n' +
       '`amount` · `nonce` · `deadline` 은 `POST /point-transactions/withdrawals/intents` 가 준 값을 ' +
       '**그대로** 보내야 한다 — 셋 다 서명 대상이라 한 글자만 달라도 서명이 깨진다.\n\n' +
-      '**왜 즉시 차감하나.** 소각 확정까지 미루면 그 사이에 같은 포인트로 베팅이 접수되어 ' +
+      '**왜 즉시 예약하나.** 소각 확정까지 미루면 그 사이에 같은 포인트로 베팅이 접수되어 ' +
       '체인 잔액과 표시 잔액이 갈라진다.\n\n' +
+      '⚠️ **예약은 차감이 아니다.** `hardBalance` 는 그대로이고 `hardReserved` 가 늘어 ' +
+      '**가용 인출액만 준다.** 실제 차감은 인덱서가 온체인 소각(`Withdrawn`)을 확인한 뒤다.\n\n' +
       '**인출 완료를 뜻하지 않는다.** 응답 시점에 채굴은 끝나지 않았다. 원장 줄이 `COMPLETED` 로 ' +
       '바뀌는 것은 인덱서가 온체인 `Withdrawn` 로그를 받은 뒤다.\n\n' +
       '**화면이 할 일**: 응답의 `id` 로 `GET /api/v1/users/{userId}/withdrawals/{id}` 를 3초 간격으로 물어 ' +
@@ -99,7 +101,7 @@ export class WithdrawalsController {
   @ApiEnvelope(CreateWithdrawalResponseDto, {
     status: 201,
     description:
-      '접수 완료. **잔액은 이미 줄었고**, 소각 성사는 이 응답이 보장하지 않는다 — 확정은 온체인 로그가 정한다',
+      '접수 완료. **인출액은 이미 예약으로 잠겼고**, 소각 성사는 이 응답이 보장하지 않는다 — 확정은 온체인 로그가 정한다',
   })
   @ApiErrorEnvelope(
     400,
@@ -111,19 +113,19 @@ export class WithdrawalsController {
   @ApiErrorEnvelope(
     409,
     '체인이 인출을 거절했다(WITHDRAW_CHAIN_REJECTED) — 같은 논스를 다시 썼거나 온체인 잔액과 ' +
-      '표시 잔액이 잠깐 어긋난 경우다. **차감은 이미 되돌아가 있다**',
+      '표시 잔액이 잠깐 어긋난 경우다. **예약은 이미 풀렸다**',
   )
   @ApiErrorEnvelope(
     422,
     '포인트가 모자라거나(WITHDRAW_INSUFFICIENT_BALANCE) 금액이 처리 범위를 넘었다' +
-      '(WITHDRAW_AMOUNT_INVALID). **차감도 원장 줄도 남지 않는다**',
+      '(WITHDRAW_AMOUNT_INVALID). **예약도 원장 줄도 남지 않는다**',
   )
   @ApiErrorEnvelope(
     502,
     '체인에 요청을 보내지 못했다(CHAIN_SEND_FAILED) — RPC 장애이거나 릴레이어 지갑의 가스가 말랐다. ' +
-      '⚠️ **가스 부족이면 차감이 복구되지만, RPC 장애처럼 전송 성패를 알 수 없는 경우에는 ' +
-      '차감이 유지된 채 `REQUESTED` 로 남는다** — 실제로 소각됐을 때 잔액을 되살리면 체인에 없는 ' +
-      '포인트가 생기기 때문이다',
+      '⚠️ **가스 부족이면 예약이 풀리지만, RPC 장애처럼 전송 성패를 알 수 없는 경우에는 ' +
+      '예약이 유지된 채 `REQUESTED` 로 남는다** — 실제로 소각됐을 때 예약을 풀면 체인에 없는 ' +
+      '포인트를 다시 쓸 수 있게 되기 때문이다',
   )
   createWithdrawal(
     @CurrentUser() user: AuthenticatedUser,

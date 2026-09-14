@@ -145,18 +145,20 @@ export class BetsController {
   }
 
   /**
-   * 서명된 베팅을 접수하고 포인트를 차감한다.
+   * 서명된 베팅을 접수하고 포인트를 **예약**한다.
    *
    * @param user 베팅하는 사용자
    * @param request 서명 재료 발급 응답을 그대로 실은 접수 요청
-   * @returns 접수된 베팅과 차감 직후 잔액
+   * @returns 접수된 베팅과 예약 반영 직후의 가용 베팅액
    */
   @Post()
   @ApiOperation({
     summary: '베팅 접수',
     description:
-      '서명을 저장하고 대기열에 넣으면서 **포인트를 즉시 차감한다.** 차감과 접수가 한 트랜잭션이라 ' +
-      '응답의 잔액은 이미 확정된 값이다.\n\n' +
+      '서명을 저장하고 대기열에 넣으면서 **포인트를 예약한다.** 총액은 그대로이고 그만큼이 ' +
+      '잠겨 가용액만 준다 — **실제 차감은 배치가 체인에 오르고 인덱서가 확정을 본 뒤**다.\n\n' +
+      '응답의 잔액은 **가용 베팅액**이고 접수 시점 값이다. 이 베팅이 거절·만료되면 예약이 ' +
+      '풀려 다시 는다.\n\n' +
       '`nonce` 와 `deadline` 은 `POST /bets/intents` 가 준 값을 **그대로** 보내야 한다 — ' +
       '서명 대상에 들어간 값이라 한 글자만 달라도 서명이 깨진다.\n\n' +
       '**체결을 보장하지 않는다.** `status` 는 항상 `QUEUED` 이고, 확정·거절은 배치가 체인에 오른 뒤 ' +
@@ -167,7 +169,7 @@ export class BetsController {
   @ApiEnvelope(CreateBetResponseDto, {
     status: 201,
     description:
-      '접수 완료. 차감이 확정됐다. **체결 여부는 이 응답이 보장하지 않는다**',
+      '접수 완료. 예약이 확정됐다. **체결 여부는 이 응답이 보장하지 않는다**',
   })
   @ApiErrorEnvelope(
     400,
@@ -181,12 +183,12 @@ export class BetsController {
     409,
     '마감된 경기다(BET_EVENT_CLOSED) · 이미 참여했다(BET_ALREADY_PLACED) · ' +
       '이미 쓴 논스다(BET_NONCE_DUPLICATED, 서명 재료부터 다시 받아야 한다). ' +
-      '**어느 쪽이든 차감은 일어나지 않는다**',
+      '**어느 쪽이든 예약도 차감도 일어나지 않는다**',
   )
   @ApiErrorEnvelope(
     422,
     '금액이 범위 밖이거나(BET_AMOUNT_OUT_OF_RANGE) 포인트가 모자라다(BET_INSUFFICIENT_BALANCE). ' +
-      '**동시 요청 중 뒤늦은 쪽이 여기에 걸린다** — 차감은 조건부 갱신이라 이중 통과가 없다',
+      '**동시 요청 중 뒤늦은 쪽이 여기에 걸린다** — 예약이 조건부 갱신이라 이중 통과가 없다',
   )
   createBet(
     @CurrentUser() user: AuthenticatedUser,
