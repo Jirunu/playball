@@ -14,9 +14,13 @@ const PUBLIC_BETTING_EVENTS = '/api/v1/betting-events'
 
 /**
  * 공개 목록의 한 쪽 건수. 화면(`PublicEventList`)이 같은 값으로 요청해야 쪽 번호가 맞으므로
- * 여기서 내보낸다 — 양쪽에 20 을 따로 적으면 한쪽만 고쳤을 때 조용히 어긋난다.
+ * 여기서 내보낸다 — 양쪽에 같은 수를 따로 적으면 한쪽만 고쳤을 때 조용히 어긋난다.
+ *
+ * 관리자 목록·내 참가 내역은 20 인데 여기만 8 이다. 카드 한 장이 세로로 길어(선택지 두 칸 ·
+ * 경기장 · 마감) 20장이면 한 쪽을 다 보는 데 스크롤이 한참 걸린다. 쪽 이동이 생긴 이상
+ * 한 쪽은 훑을 수 있는 길이여야 한다.
  */
-export const PUBLIC_PAGE_SIZE = 20
+export const PUBLIC_PAGE_SIZE = 8
 
 export function validateBettingEventId(id: string): void {
   if (!/^[1-9]\d*$/.test(id)) {
