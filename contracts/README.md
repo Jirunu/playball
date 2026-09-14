@@ -304,6 +304,14 @@ rpc 어댑터로 전환한 뒤 두 컨트랙트에서 무엇을 검증할 수 �
 
 정산·미리보기 산식 테스트는 `packages/test-vectors` 의 픽스처를 백엔드와 공유한다. (규칙 1)
 
+**EIP-712 서명 규약도 같은 폴더를 거친다** (`eip712/`, S15P21A503-558). 도메인·타입 3종과
+거절 사유 번호는 `packages/shared` 가 원천이고, `packages/test-vectors/eip712/*.json` 이
+그것을 옮겨 적은 거울이며, `test/PredictionMarket.ts` 가 그 거울로 서명해 `.sol` 의 typehash 에
+넣어 본다. **테스트 안에 도메인·타입·사유 번호를 리터럴로 다시 적지 않는다** — 적는 순간
+`packages/shared` 가 혼자 바뀌어도 이 테스트는 초록인 채로 실서비스 서명만 깨진다.
+자세한 것은 [`packages/test-vectors/README.md`](../packages/test-vectors/README.md) 의
+"거울" 절을 읽어라.
+
 ## 참고
 
 `contracts/` 에는 **비즈니스 로직이 도는 컨트랙트만** 둡니다. 툴체인 확인용 `Ping` 과
