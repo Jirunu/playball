@@ -2,14 +2,24 @@
  * @file 예상 수령액 견적 산식
  * @description 입력 금액을 풀에 더한 가정으로 수령액과 배당률을 구한다.
  * 컨트랙트의 `_rake` · `claimFor` 와 같은 정수 연산을 서버에서 재현한다.
+ *
+ * ## 이 파일이 공용 패키지에 있는 이유
+ *
+ * **컨트랙트가 산식을 바꾸면 여기도 같이 바뀌어야 하고, 안 바꿔도 컴파일은 통과한다.**
+ * 그 조용한 어긋남이 곧 *"화면에 뜬 금액과 지갑에 들어온 금액이 다르다"* 이므로, 이 패키지의
+ * 기준(`README.md` — 한쪽만 바꿨을 때 조용히 틀어지는 값인가)에 정확히 해당한다.
+ * `metadata-hash.ts` 가 들어와 있는 것과 같은 이유다.
+ *
+ * 원래 `be/src/modules/bets/` 에 있었고 S15P21A503-570 이 옮겼다 — `betting-events` 가
+ * 같은 산식을 써야 하는데 `no-cross-module-import` 가 모듈 간 직접 import 를 막아서다.
  */
 
 /**
  * 기준점(basis point) 배율. 10000 = 1.00배 = 100%.
  *
- * `betting-events` 의 같은 이름 상수를 가져오지 않는다 — `.dependency-cruiser.cjs` 의
- * `no-cross-module-import` 가 모듈 간 직접 import 를 막는다. 상수를 공용 자리로 옮기는 것은
- * 남의 모듈을 고치는 일이라 이 티켓의 범위 밖이다.
+ * ⚠️ `betting-events` 의 DTO 가 같은 이름 상수를 따로 선언하고 있다. 원래 이유는 모듈 간
+ * import 를 막는 `no-cross-module-import` 였고, 이 파일이 공용 패키지로 온 지금은(-570)
+ * 그 벽이 없다. 다만 둘을 합치는 것은 남의 모듈을 고치는 일이라 그 티켓의 범위 밖으로 두었다.
  */
 const BASIS_POINT_SCALE = 10_000n;
 

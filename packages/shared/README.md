@@ -16,6 +16,7 @@ FE·BE·컨트랙트가 **같은 값을 써야 하는 것**만 모아 둔다.
 | `eip712.ts` | 도메인 `name`·`version` | 컨트랙트의 `EIP712Domain` 과 글자 하나까지 같아야 서명 검증이 통과한다 |
 | `nonce.ts` | `issueNonce()` | 논스 폭·형식이 DB 컬럼과 컨트랙트 양쪽에 걸려 있다 |
 | `reject-reasons.ts` | 사유 번호(1~9) + 코드 + 화면 문구 | **FE·BE·컨트랙트 셋이 같은 사유 코드 매핑을 공유한다** |
+| `payout-quote.ts` | `quotePayout()` · `overpromisesAgainstChain()` | **컨트랙트 `_rake`·`claimFor` 와 정수 연산이 글자 그대로 같아야 한다.** 내림 위치가 하나만 달라져도 화면에 뜬 금액과 지갑에 들어온 금액이 어긋나는데, 컴파일은 통과한다 |
 
 ## 들어 있지 않은 것 (의도)
 
