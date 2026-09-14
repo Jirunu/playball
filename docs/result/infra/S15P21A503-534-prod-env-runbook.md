@@ -134,13 +134,14 @@ sudo install -o root -g "$DOCKER_GROUP" -m 0640 /dev/null /etc/pred-block/prod.e
 | `DATABASE_URL` | 1-5 에서 조합 · 호스트 `postgres:5432` | `env.schema.ts:25` · `CI-CD.md` §2 |
 | `CHAIN_ADAPTER` | `rpc` | `env.schema.ts:26` (기본값 없음) · `CI-CD.md` §11 |
 | `CHAIN_ID` | `80002` | `be/.env.example` Amoy 절 |
-| `CHAIN_RPC_URL` | `https://polygon-amoy-bor-rpc.publicnode.com` | 같은 절 |
+| `CHAIN_RPC_URL` | ~~`https://polygon-amoy-bor-rpc.publicnode.com`~~ → **아카이브 RPC (Alchemy Amoy, 키 포함)** | S15P21A503-578 이 정정했다 — 그 노드는 과거 로그를 pruning 해 인덱서가 못 돈다 |
 | `CHAIN_MARKET_ADDRESS` | `PredictionMarket.address` | `contracts/deployments/80002.json` |
 | `CHAIN_POINT_TOKEN_ADDRESS` | `PointToken.address` | 같은 파일 · `env.schema.ts:363-374` (서로 달라야 한다) |
 | `CHAIN_ADMIN_PRIVATE_KEY` | **dev.env 에서 복사** | `80002.json` ABI — 생성자 고정, setter 없음 |
 | `CHAIN_RELAYER_PRIVATE_KEY` | **dev.env 에서 복사** | 같은 근거 · `env.schema.ts:384-395` (관리자 키와 달라야 한다) |
 | `CHAIN_CONFIRMATIONS` | `5` (폴백 노드면 `64`) | `be/.env.example` Amoy 절 |
-| `INDEXER_START_BLOCK` | `47108374` | `80002.json` `PointToken.deploymentBlock` · `env.schema.ts:434-445` |
+| `INDEXER_START_BLOCK` | ~~`47108374`~~ → **배포 직전 블록** | S15P21A503-578 이 정정했다 — 배포 블록부터면 45,000 틱(약 37시간)이라 사실상 안 돈다 |
+| `INDEXER_BATCH_BLOCKS` · `INDEXER_POLL_MS` | 🆕 `10` · `3000` | S15P21A503-578 이 추가했다 — Alchemy 무료 티어 `eth_getLogs` 상한이 10 블록이다 |
 | `CLOSE_MARGIN_SECONDS` | `45` | Amoy 절 (S15P21A503-370 실측) |
 | `RELAYER_EXPIRY_MARGIN_SECONDS` | `20` | 같은 근거 · `env.schema.ts:418` |
 | `CHARGE_REMINT_AFTER_MINUTES` | `30` | `env.schema.ts:171-177` — **필수 · 기본값 없음** |
@@ -223,10 +224,10 @@ DB 쪽은 같은 비밀번호가 `POSTGRES_PASSWORD` 와 `DATABASE_URL` 두 줄�
 
 | # | 옮긴 것 |
 |---|---|
-| ① | 공식 공개 RPC 를 쓰지 않는다 (DNS `ENOTFOUND`). 바꿀 때는 `eth_chainId` 가 `0x13882` 인지 먼저 확인 |
+| ① | 공식 공개 RPC 를 쓰지 않는다 (DNS `ENOTFOUND`). 바꿀 때는 `eth_chainId` 가 `0x13882` 인지 먼저 확인 <br>🔴 **578 정정: `eth_chainId` 확인만으로는 부족했다.** 노드는 **아카이브**여야 하고 검증은 `eth_getLogs` 로 해야 한다 — 아래 |
 | ② | 공개 RPC 는 로드밸런싱된다 — 방금 보낸 트랜잭션 조회가 `null` 일 수 있고 **그걸 "안 나갔다"로 읽으면 이중 지급**(S15P21A503-336) |
 | ③ | `CHAIN_CONFIRMATIONS=5` 는 **`finalized` 태그를 주는 노드**라는 전제 위의 값이다. 기동 로그에 미지원 warn 이 뜨면 **64 로 올린다** |
-| ④ | `INDEXER_START_BLOCK` 을 빠뜨리면 9만 틱 공회전 → 공개 RPC 차단. 지금은 refine 이 부팅을 막는다 |
+| ④ | `INDEXER_START_BLOCK` 을 빠뜨리면 9만 틱 공회전 → 공개 RPC 차단. 지금은 refine 이 부팅을 막는다 <br>🔴 **578 정정: 배포 블록(`47108374`)을 넣어도 마찬가지다.** 배치 10 에서 45,000 틱(약 37시간)이다. **배포 직전 블록**을 넣는다 |
 | ⑤ | `CLOSE_MARGIN_SECONDS(45) > RELAYER_EXPIRY_MARGIN_SECONDS(20)` — 어기면 마감 직전 베팅이 사라진다 |
 | ⑥ | 두 계정 모두 가스(POL)가 있어야 한다 |
 | ⑦ | prod 와 dev 를 동시에 `rpc` 로 두지 않는다 → `CI-CD.md` §11 |
@@ -234,6 +235,14 @@ DB 쪽은 같은 비밀번호가 `POSTGRES_PASSWORD` 와 `DATABASE_URL` 두 줄�
 ③ 을 그냥 "5" 로만 적지 않은 이유가 있다. 5 라는 값은 노드가 `finalized` 태그를 준다는
 전제 위에서만 맞고, 폴백 노드에서는 그 값이 확정 경계 자체가 된다. **런북이 전제를 숨기면
 읽는 사람은 5 를 무조건 맞는 값으로 오해한다.**
+(Alchemy 는 `finalized` 를 지원하므로 578 이후에도 `5` 그대로다.)
+
+> 🔴 **이 절의 RPC 서술은 S15P21A503-578 이 정정했다.** 여기 적은
+> `polygon-amoy-bor-rpc.publicnode.com` 은 **과거 로그를 pruning 해서 인덱서를 못 돌린다** —
+> prod 에서 `consecutiveFailures` 482 · `safeHead` null 로 확인됐다. 위 표의 ①·④ 와 2-3 의
+> 세 행이 그래서 취소선으로 바뀌었다. 지금 유효한 값과 근거는
+> [`infra/PROD-SETUP.md`](../../../infra/PROD-SETUP.md) §1-3 이고, 사고 순서와 진단 절차는
+> [`S15P21A503-578-archive-rpc.md`](./S15P21A503-578-archive-rpc.md) 에 있다.
 
 ### 2-8. 검증 — 비밀값을 출력하지 않는 확인 (1-8)
 
