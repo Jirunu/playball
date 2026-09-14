@@ -3,7 +3,7 @@
  * @description 로그인한 사용자의 정산·수령 현황을 목록과 단건으로 노출한다. 단건은 확정 폴링용이다.
  */
 
-import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -12,7 +12,6 @@ import {
 } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
-import { SelfOnlyGuard } from '../../common/auth/self-only.guard';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ClaimsService } from './claims.service';
 import { ClaimEventIdParamDto } from './dto/claim-event-id.param.dto';
@@ -26,13 +25,13 @@ import { MyClaimItemDto, MyClaimsPageDto } from './dto/my-claims.response.dto';
  * *"`/users/{id}/claims` 처럼 만들면 남의 자원 접근 검증이 매번 필요해진다"* 는 주석이 있었다.
  * 그 판단이 틀렸던 것은 아니고, **타인·관리자 열람으로 넓힐 자리를 만들려고 대가를 치르기로 한 것**이다.
  * 검증은 `SelfOnlyGuard` 한 곳으로 모아서 갚는다 — 경로마다 흩어놓지 않는다.
+ * **이제 그 가드는 전역이다** (S15P21A503-480). 이 파일에 `@UseGuards` 가 없는 것이 정상이다.
  *
  * 🔴 **경로의 `userId` 는 인가에만 쓴다. 조회는 계속 `@CurrentUser()` 의 세션 값으로 한다.**
  */
 @ApiTags('claims')
 // 전역 프리픽스와 합쳐져 `/api/v1/users/{userId}/claims` 가 된다.
 @Controller('users/:userId/claims')
-@UseGuards(SelfOnlyGuard)
 @ApiBearerAuth()
 @ApiParam({
   name: 'userId',

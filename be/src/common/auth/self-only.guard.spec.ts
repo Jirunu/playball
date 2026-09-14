@@ -1,4 +1,5 @@
 import { HttpStatus, type ExecutionContext } from '@nestjs/common';
+import type { Reflector } from '@nestjs/core';
 import { AppException } from '../errors/app.exception';
 import { ERROR_CODES } from '../errors/codes';
 import type { AuthenticatedUser } from './authenticated-user';
@@ -27,14 +28,26 @@ function createContext(options: {
 
   return {
     switchToHttp: () => ({ getRequest: () => request }),
+    getHandler: () => handlerRef,
+    getClass: () => classRef,
   } as unknown as ExecutionContext;
 }
+
+/** 메타데이터를 매다는 대상. 실제 라우트의 핸들러·컨트롤러 자리를 흉내낸다. */
+const handlerRef = function handler() {};
+const classRef = class Controller {};
 
 function run(options: {
   params?: Record<string, string | undefined>;
   user?: AuthenticatedUser;
+  /** `@AllowOtherUsers()` 가 붙은 라우트인가 (S15P21A503-480) */
+  allowsOtherUsers?: boolean;
 }) {
-  return new SelfOnlyGuard().canActivate(createContext(options));
+  const reflector = {
+    getAllAndOverride: () => options.allowsOtherUsers,
+  } as unknown as Reflector;
+
+  return new SelfOnlyGuard(reflector).canActivate(createContext(options));
 }
 
 describe('SelfOnlyGuard — 본인이면 통과한다', () => {
@@ -118,17 +131,43 @@ describe('SelfOnlyGuard — 타인이면 403 이다', () => {
   });
 });
 
-describe('SelfOnlyGuard — 붙일 곳을 잘못 고르면 개발 실수로 던진다', () => {
-  it('경로에 :userId 가 없으면 통과가 아니라 Error 다', () => {
-    // 통과시키면 인가가 없는 경로가 조용히 생긴다.
-    // AppException 이 아니라 Error 다 — 사용자 입력이 아니라 배선 실수이기 때문이다.
-    expect(() => run({ params: {}, user: USER })).toThrow(
-      /:userId 가 있는 라우트/,
-    );
-    expect(() => run({ params: {}, user: USER })).not.toThrow(AppException);
+describe('SelfOnlyGuard — :userId 가 없는 경로는 통과시킨다 (전역 가드)', () => {
+  /**
+   * 🔴 **예전에는 여기서 던졌다** — 수동 부착 시절에는 *"붙일 곳을 잘못 골랐다"* 를
+   * 개발 실수로 잡아 주는 장치였다. 전역이 된 지금(S15P21A503-480) 그러면 로그인·경기
+   * 목록·헬스체크까지 전부 500 이 된다. 붙이는 행위가 사라졌으므로 잡아 줄 실수도 없다.
+   */
+  it('경로에 :userId 가 없으면 통과한다', () => {
+    expect(run({ params: {}, user: USER })).toBe(true);
   });
 
-  it('params 자체가 없어도 같다', () => {
-    expect(() => run({ user: USER })).toThrow(/:userId 가 있는 라우트/);
+  it('params 자체가 없어도 통과한다', () => {
+    expect(run({ user: USER })).toBe(true);
+  });
+
+  it('세션이 없어도 통과한다 — 인증은 JwtAuthGuard 몫이다', () => {
+    expect(run({ params: {} })).toBe(true);
+  });
+});
+
+describe('SelfOnlyGuard — @AllowOtherUsers() 는 명시적 예외다', () => {
+  /**
+   * 예외 수단이 실제로 동작해야 기본값이 살아남는다 — 없으면 정당한 라우트가
+   * **전역 가드를 지우는 것 말고 방법이 없어진다.**
+   */
+  it('타인의 ID 여도 통과한다', () => {
+    expect(
+      run({ params: { userId: '99' }, user: USER, allowsOtherUsers: true }),
+    ).toBe(true);
+  });
+
+  /**
+   * 🔴 형식 검사까지 함께 사라진다. 데코레이터를 붙인 라우트는 `userId` 를 스스로
+   * 검증해야 한다 — 그 사실을 데코레이터 주석에도 적어 두었다.
+   */
+  it('형식이 틀린 ID 도 통과한다 — 검증 책임이 라우트로 넘어간다', () => {
+    expect(
+      run({ params: { userId: 'abc' }, user: USER, allowsOtherUsers: true }),
+    ).toBe(true);
   });
 });

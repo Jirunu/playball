@@ -1,8 +1,10 @@
-﻿import { ConfigService } from '@nestjs/config';
+﻿import { Controller, Get } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { AllowOtherUsers } from '../src/common/auth/allow-other-users.decorator';
 import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
 import { ERROR_CODES } from '../src/common/errors/codes';
@@ -106,6 +108,33 @@ function asError(response: request.Response): ErrorBody {
   return response.body as ErrorBody;
 }
 
+/**
+ * 🔴 **소유권 검사를 아무것도 붙이지 않은 라우트** (S15P21A503-480).
+ *
+ * 완료 기준이 요구하는 *"검사를 붙이지 않은 새 라우트"* 를 그대로 만든다 — 여섯 번째
+ * 컨트롤러를 만들며 `@UseGuards` 한 줄을 빠뜨린 사람이 정확히 이 모양을 만든다.
+ *
+ * 전역화 **전에는 남의 `userId` 로 불러도 200** 이다(재현). 전역화 뒤에는 403 이어야 한다.
+ *
+ * ⚠️ **프로덕션 코드에 두지 않는다.** 여기서만 선언해 테스트 모듈에 얹는다 —
+ * `Test.createTestingModule({ imports: [AppModule], controllers: [...] })` 로 올리면
+ * `AppModule` 의 전역 가드가 그대로 적용된다.
+ */
+@Controller('users/:userId/probe-default-guard')
+class ProbeDefaultGuardController {
+  @Get('test')
+  getTest(): { ok: true } {
+    return { ok: true };
+  }
+
+  /** 명시적 예외. 이것만 타인 `userId` 로도 통과해야 한다. */
+  @Get('allowed-other')
+  @AllowOtherUsers()
+  getAllowedOther(): { ok: true } {
+    return { ok: true };
+  }
+}
+
 describe('본인 조회 경로 인가 (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
@@ -117,6 +146,8 @@ describe('본인 조회 경로 인가 (e2e)', () => {
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
+      // 🔴 소유권 검사를 붙이지 않은 라우트 (S15P21A503-480). 위 클래스 주석 참고.
+      controllers: [ProbeDefaultGuardController],
     }).compile();
 
     app = moduleRef.createNestApplication<NestExpressApplication>();
@@ -251,6 +282,45 @@ describe('본인 조회 경로 인가 (e2e)', () => {
     it.each(REMOVED_PATHS)('%s 는 404 다', async (path) => {
       // 호환 경로를 두지 않기로 했다. 남아 있으면 인가가 없는 입구가 하나 사는 것이다.
       await get(path, token).expect(404);
+    });
+  });
+
+  /**
+   * 🔴 **완료 기준 그 자체** (S15P21A503-480).
+   *
+   * 위 `TARGETS` 표는 **오늘 존재하는 경로**만 본다. 그래서 *"새 경로를 만들 때 이 표에도
+   * 줄을 더하는 것을 잊지 않는다"* 라는 사람의 기억력이 마지막 방어선이었다 — 잊는 것이
+   * 정확히 막으려는 사고다.
+   *
+   * 여기서는 **아무 가드도 붙이지 않은 라우트**(`ProbeDefaultGuardController`)를 얹어,
+   * 기억력에 기대지 않고도 막히는지 본다.
+   */
+  describe('🔴 가드를 붙이지 않은 새 라우트도 기본으로 막힌다', () => {
+    const PROBE = '/probe-default-guard/test';
+
+    it('본인 ID 로는 통과한다', async () => {
+      await get(url(memberId, PROBE), token).expect(200);
+    });
+
+    it('🔴 남의 userId 로 접근하면 403 이다 — 가드를 붙이지 않았는데도', async () => {
+      const response = await get(url(otherId, PROBE), token).expect(403);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.FORBIDDEN);
+    });
+
+    it('형식이 틀린 ID 는 403 이 아니라 400 이다 — 가드가 파이프보다 먼저 돈다', async () => {
+      const response = await get(url('abc', PROBE), token).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    /**
+     * 예외 수단이 실제로 동작해야 기본값이 살아남는다 — 없으면 정당한 라우트가
+     * **전역 가드를 지우는 것 말고 방법이 없어진다.**
+     */
+    it('@AllowOtherUsers() 를 명시한 라우트는 남의 userId 로도 통과한다', async () => {
+      await get(url(otherId, '/probe-default-guard/allowed-other'), token) //
+        .expect(200);
     });
   });
 });
