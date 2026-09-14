@@ -79,26 +79,54 @@ type RequestOptions = {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   body?: unknown
   signal?: AbortSignal
+  /**
+   * 401 을 받으면 Authorization 을 빼고 **한 번만** 다시 보낸다. 기본값은 꺼짐이다.
+   *
+   * **BE 의 `@OptionalAuth()` 와 한 쌍이다.** 그 데코레이터는 토큰이 *없을 때만* 익명으로
+   * 통과시키고, 만료된 토큰이 실려 오면 401 을 준다(`jwt-auth.guard.ts`). 의도된 설계다 —
+   * 만료된 세션을 익명으로 떨어뜨리면 개인 칸만 빈 화면이 "내 기록이 사라졌다" 로 읽힌다.
+   * 대신 그 경로들은 공개 화면이라, 만료 토큰을 든 사용자에게는 **비로그인이었으면 잘
+   * 보였을 목록이 오류로 막힌다.** 토큰을 떼고 한 번 더 물어 그 상태로 되돌리는 것이 이
+   * 옵션이다. 서버에서 `@OptionalAuth()` 가 붙은 경로가 늘면 여기도 같이 켜 주면 된다.
+   *
+   * **켤지 말지는 부르는 쪽만 안다.** "이 조회는 비로그인으로도 볼 수 있다" 는 도메인
+   * 지식이고, client.ts 는 도메인을 몰라야 한다(fe/AGENTS.md). 여기서 판단하려면 경로
+   * 목록을 들고 있어야 한다. 옵션은 호출부가 준 **사실**이지 이 계층의 판정이 아니다.
+   *
+   * 켜지 않은 경로의 동작은 한 글자도 바뀌지 않는다 — 인증이 필수인 화면에 헛요청이 한 번
+   * 더 나가지 않는다.
+   */
+  anonymousFallback?: boolean
 }
 
 // 멱등 키 헤더는 두지 않는다. 백엔드가 DB UNIQUE 제약과 EIP-712 논스로 같은 문제를
 // 막기로 해서 헤더가 중복 방어가 된다. 응모 투입만 예외이며, 그것도 헤더가 아니라
 // 요청 바디의 requestId 로 보낸다.
-function buildHeaders(body: unknown): Record<string, string> | undefined {
+//
+// `withAuth` 가 false 면 토큰이 있어도 붙이지 않는다 — 익명 재시도가 쓴다. 재시도 시점에
+// `getAccessToken()` 이 이미 null 일 것에 **기대지 않으려고** 인자로 받는다. 그 전제는 401
+// 신호를 받은 AuthProvider 가 마운트돼 있어야만 참이고, 깨지면 만료 토큰을 그대로 다시
+// 실어 보내 아무것도 달라지지 않은 채 401 만 두 번 난다.
+function buildHeaders(body: unknown, withAuth: boolean): Record<string, string> | undefined {
   const headers: Record<string, string> = {}
 
   if (body !== undefined) headers['Content-Type'] = 'application/json'
 
   // 토큰이 없으면 헤더를 아예 붙이지 않는다. 비로그인 조회(목록·상세)가 그대로 통과해야 한다.
-  const token = getAccessToken()
+  const token = withAuth ? getAccessToken() : null
   if (token !== null) headers.Authorization = `Bearer ${token}`
 
   return Object.keys(headers).length === 0 ? undefined : headers
 }
 
-export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, signal } = options
-
+/** 왕복 한 번. 재시도가 같은 경로를 두 번 타므로 응답과 봉투를 같이 돌려준다. */
+async function sendRequest<T>(
+  path: string,
+  method: NonNullable<RequestOptions['method']>,
+  body: unknown,
+  signal: AbortSignal | undefined,
+  withAuth: boolean,
+): Promise<{ response: Response; payload: ApiResponse<T> | null }> {
   let response: Response
   try {
     // 쿠키를 쓰지 않는다. 리프레시 토큰을 두지 않기로 확정되어 httpOnly 쿠키가
@@ -106,7 +134,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     response = await fetch(`${BASE_URL}${path}`, {
       method,
       signal,
-      headers: buildHeaders(body),
+      headers: buildHeaders(body, withAuth),
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch (cause) {
@@ -121,6 +149,18 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     payload = null
   }
 
+  return { response, payload }
+}
+
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = 'GET', body, signal, anonymousFallback = false } = options
+
+  // **보내기 전에** 기록한다. 401 신호를 받은 AuthProvider 가 그 자리에서 토큰을 지우므로
+  // 나중에 읽으면 늘 null 이고, 그러면 아래 조건이 무의미해진다.
+  const sentWithToken = getAccessToken() !== null
+
+  let attempt = await sendRequest<T>(path, method, body, signal, true)
+
   // 갱신 후 재시도는 하지 않는다. 리프레시 토큰을 두지 않기로 확정되어, TOKEN_EXPIRED 도
   // UNAUTHORIZED 와 같이 로그인 화면으로 보낸다 (S15P21A503-128).
   //
@@ -129,9 +169,28 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   //
   // 봉투를 못 만든 401 은 코드가 없다. 그것도 그대로 넘긴다. 두 throw 갈래 앞에서 한 번만
   // 부르므로 봉투 유무와 상관없이 신호는 정확히 한 번이다.
-  if (response.status === 401) {
-    notifyUnauthorized(payload?.success === false ? payload.error.code : undefined)
+  if (attempt.response.status === 401) {
+    notifyUnauthorized(attempt.payload?.success === false ? attempt.payload.error.code : undefined)
+
+    // 익명 재시도 (S15P21A503-561). 네 조건이 **모두** 맞을 때만 한 번 더 보낸다.
+    //
+    // 🔴 **`method === 'GET'` 을 풀지 말 것.** 풀면 쓰기 요청을 익명으로 재전송하게 된다 —
+    //    응모 투입 같은 것이 사용자가 의도하지 않은 채 한 번 더 실행될 수 있다. 옵션을
+    //    실수로 POST 에 붙였을 때도 여기서 막히므로 이중 방어이기도 하다.
+    // · `sentWithToken`: 애초에 익명으로 보낸 요청의 401 은 다시 보내도 같다. 왕복만 는다.
+    // · 재귀하지 않는다: 두 번째 401 은 진짜 거절이라 그대로 아래로 흘려보낸다. 조건상
+    //   1 회가 최대이므로 루프가 생길 수 없다.
+    // · 보는 것은 **상태 코드 401 뿐**이다. TOKEN_EXPIRED 인지 따지면 이 계층이 인증을
+    //   알게 되어 위 규칙(S15P21A503-517)이 깨진다.
+    //
+    // 재시도가 또 401 이어도 notifyUnauthorized 를 다시 부르지 않는다. 세션은 위에서 이미
+    // 내려갔고, 요청 하나에 신호는 한 번이면 충분하다.
+    if (anonymousFallback && method === 'GET' && sentWithToken) {
+      attempt = await sendRequest<T>(path, method, body, signal, false)
+    }
   }
+
+  const { response, payload } = attempt
 
   if (payload && payload.success === false) {
     throw new ApiError(payload.error.code, response.status, payload.error.message, {
