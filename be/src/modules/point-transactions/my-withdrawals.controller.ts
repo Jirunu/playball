@@ -3,7 +3,7 @@
  * @description 로그인한 사용자의 인출 내역을 목록과 단건으로 노출한다. 단건은 소각 확정 폴링용이다.
  */
 
-import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -12,7 +12,6 @@ import {
 } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
-import { SelfOnlyGuard } from '../../common/auth/self-only.guard';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ListMyWithdrawalsQueryDto } from './dto/list-my-withdrawals.query.dto';
 import {
@@ -29,6 +28,7 @@ import { WithdrawalsService } from './withdrawals.service';
  * *"`/users/{id}/withdrawals` 처럼 만들면 남의 자원 접근 검증이 매번 필요해진다"* 는 주석이 있었다.
  * 타인·관리자 열람으로 넓힐 자리를 만들려고 그 대가를 치르기로 했고, 검증은 `SelfOnlyGuard`
  * 한 곳으로 모아서 갚는다.
+ * **이제 그 가드는 전역이다** (S15P21A503-480). 이 파일에 `@UseGuards` 가 없는 것이 정상이다.
  *
  * > 충전 단건이 `GET /point-transactions/charges/{id}` 인 것과 다른데, 그쪽은 *같은
  * > `paymentId` 로 재조회가 막힌다* 는 별개 사정에서 나온 배치다(S15P21A503-277).
@@ -38,7 +38,6 @@ import { WithdrawalsService } from './withdrawals.service';
 @ApiTags('point-transactions')
 // 전역 프리픽스와 합쳐져 `/api/v1/users/{userId}/withdrawals` 가 된다.
 @Controller('users/:userId/withdrawals')
-@UseGuards(SelfOnlyGuard)
 @ApiBearerAuth()
 @ApiParam({
   name: 'userId',

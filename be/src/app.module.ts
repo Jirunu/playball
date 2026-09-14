@@ -20,6 +20,7 @@ import { ClaimsModule } from './modules/claims/claims.module';
 import { KboGamesModule } from './modules/kbo-games/kbo-games.module';
 import { PointTransactionsModule } from './modules/point-transactions/point-transactions.module';
 import { RaffleEventsModule } from './modules/raffle-events/raffle-events.module';
+import { SelfOnlyGuard } from './common/auth/self-only.guard';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { UsersModule } from './modules/users/users.module';
 import { RelayerModule } from './relayer/relayer.module';
@@ -72,6 +73,12 @@ import { ScheduleModule } from '@nestjs/schedule';
     // 기본 비공개(Secure by Default) 정책:
     // 모든 엔드포인트에 인증이 기본 적용되며, 미인증 접근 허용 시 @Public() 데코레이터를 명시합니다.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
+    // 소유권 검사도 같은 방향으로 기본 적용한다 (S15P21A503-480):
+    // 경로에 :userId 가 있으면 자동으로 본인인지 대조하고, 예외는 @AllowOtherUsers() 로 명시합니다.
+    //
+    // 🔴 반드시 JwtAuthGuard **뒤**여야 한다. 전역 가드는 등록 순서대로 돌고, 이 가드는
+    //    앞의 가드가 채운 request.user 를 읽는다 — 앞에 두면 모든 요청이 403 이 된다.
+    { provide: APP_GUARD, useClass: SelfOnlyGuard },
   ],
 })
 export class AppModule {}

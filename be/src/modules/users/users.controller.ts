@@ -4,7 +4,7 @@
  * 현재 인증된 사용자의 마이페이지 프로필 상세 정보를 조회하는 엔드포인트를 제공한다.
  */
 
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -13,7 +13,6 @@ import {
 } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
-import { SelfOnlyGuard } from '../../common/auth/self-only.guard';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ListMyMileageGrantsQueryDto } from './dto/list-my-mileage-grants.query.dto';
 import { MyBalanceResponseDto } from './dto/my-balance.response.dto';
@@ -30,6 +29,8 @@ import { UsersService } from './users.service';
  *
  * 그 대신 `/me` 가 공짜로 주던 안전 — *"남의 것을 볼 방법이 아예 없음"* — 을 잃는다.
  * **`SelfOnlyGuard` 가 그것을 대신 갚는다.** 경로 `userId` 와 세션을 대조해 본인만 통과시킨다.
+ * **전역 가드라 이 파일에는 아무것도 붙어 있지 않다** (S15P21A503-480) — 붙이는 것을
+ * 잊어 뚫리는 일을 없애려고 기본 적용으로 바꿨다. 예외는 `@AllowOtherUsers()` 로 명시한다.
  *
  * 🔴 **경로의 `userId` 는 인가에만 쓴다. 조회는 계속 `@CurrentUser()` 의 세션 값으로 한다.**
  * 서비스에 경로 값을 넘기면 가드에 구멍이 나는 순간 그것이 남의 데이터 유출이 된다.
@@ -37,7 +38,6 @@ import { UsersService } from './users.service';
 @ApiTags('users')
 // 전역 프리픽스와 합쳐져 `/api/v1/users/{userId}` 가 된다.
 @Controller('users/:userId')
-@UseGuards(SelfOnlyGuard)
 @ApiParam({
   name: 'userId',
   description:

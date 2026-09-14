@@ -3,7 +3,7 @@
  * @description 로그인한 사용자의 충전·인출 내역을 방향 구분이 실린 한 목록으로 노출한다.
  */
 
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -12,7 +12,6 @@ import {
 } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
-import { SelfOnlyGuard } from '../../common/auth/self-only.guard';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ListMyPointTransactionsQueryDto } from './dto/list-my-point-transactions.query.dto';
 import { MyPointTransactionsPageDto } from './dto/my-point-transactions.response.dto';
@@ -25,6 +24,7 @@ import { PointTransactionsService } from './point-transactions.service';
  * `api_convention` §1 도 *"내 것 조회는 `/me` 하위로 통일"* 로 정하고 있었는데, 타인·관리자
  * 열람으로 넓힐 자리를 만들려고 뒤집었다. 그 대신 필요해진 소유권 검사는 `SelfOnlyGuard`
  * 한 곳으로 모은다 — 경로마다 흩어놓지 않는다.
+ * **이제 그 가드는 전역이다** (S15P21A503-480). 이 파일에 `@UseGuards` 가 없는 것이 정상이다.
  * `/users/{userId}/withdrawals`(S15P21A503-199)·`/users/{userId}/claims`(S15P21A503-196)와 같은 배치다.
  *
  * 🔴 **경로의 `userId` 는 인가에만 쓴다. 조회는 계속 `@CurrentUser()` 의 세션 값으로 한다.**
@@ -39,7 +39,6 @@ import { PointTransactionsService } from './point-transactions.service';
 @ApiTags('point-transactions')
 // 전역 프리픽스와 합쳐져 `/api/v1/users/{userId}/point-transactions` 가 된다.
 @Controller('users/:userId/point-transactions')
-@UseGuards(SelfOnlyGuard)
 @ApiBearerAuth()
 @ApiParam({
   name: 'userId',
