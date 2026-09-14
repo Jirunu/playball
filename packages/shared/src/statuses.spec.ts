@@ -2,6 +2,7 @@ import {
   BETTING_EVENT_STATUSES,
   BET_STATUSES,
   CHARGE_STATUSES,
+  KBO_GAME_STATUSES,
   POINT_DIRECTIONS,
   POINT_TRANSACTION_STATUSES,
   RAFFLE_EVENT_STATUSES,
@@ -21,6 +22,7 @@ describe('상태값이 ERD v4.3 컬럼 폭에 들어간다', () => {
     ['point_transactions.direction', POINT_DIRECTIONS, 20],
     ['tx_batches.status', TX_BATCH_STATUSES, 20],
     ['raffle_events.status', RAFFLE_EVENT_STATUSES, 20],
+    ['kbo_games.status', KBO_GAME_STATUSES, 20],
   ])('%s — VarChar(%s)', (_column, values, width) => {
     for (const value of values) {
       expect(value.length).toBeLessThanOrEqual(width);
@@ -62,6 +64,7 @@ describe('값 목록에 중복이 없다', () => {
     ['POINT_TRANSACTION_STATUSES', POINT_TRANSACTION_STATUSES],
     ['TX_BATCH_STATUSES', TX_BATCH_STATUSES],
     ['RAFFLE_EVENT_STATUSES', RAFFLE_EVENT_STATUSES],
+    ['KBO_GAME_STATUSES', KBO_GAME_STATUSES],
   ])('%s', (_name, values) => {
     expect(new Set(values).size).toBe(values.length);
   });
@@ -81,10 +84,23 @@ describe('베팅 상태는 화면이 아는 3종뿐이다', () => {
   });
 
   it('베팅 건에 운송 중간 상태가 없다', () => {
-    // 편성·제출·채굴은 tx_batches 의 상태다. bets 는 batchId 조인으로 파생한다.
+    // 편성·제출은 tx_batches 의 상태다. bets 는 batchId 조인으로 파생한다.
+    //
+    // `FAILED` 만 건너뛴다 — 운송 실패와 베팅 거절은 뜻이 다르지만 두 목록에 같은 이름이
+    // 있어도 무방하다. `CONFIRMED` 예외는 S15P21A503-423 이 그 값을 운송 목록에서
+    // 빼면서 필요 없어졌다(쓰는 코드가 없었다).
     for (const transport of TX_BATCH_STATUSES) {
-      if (transport === 'CONFIRMED' || transport === 'FAILED') continue;
+      if (transport === 'FAILED') continue;
       expect(BET_STATUSES).not.toContain(transport);
     }
+  });
+});
+
+describe('tx_batches 상태는 릴레이어가 실제로 다루는 3종뿐이다', () => {
+  it('BUILDING · SUBMITTED · FAILED 셋이다', () => {
+    // 도달 불가 상태 방어 — 성공 경로의 종착은 SUBMITTED 다 (S15P21A503-423).
+    // 예전 목록에는 쓰는 코드 없이 MINED·CONFIRMED 가 선언돼 있었고,
+    // 368 검증에서 도달 불가능한 조건을 기다리는 사고로 이어졌다.
+    expect(TX_BATCH_STATUSES).toEqual(['BUILDING', 'SUBMITTED', 'FAILED']);
   });
 });

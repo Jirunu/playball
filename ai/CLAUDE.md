@@ -143,7 +143,9 @@ RAG 검색 쿼리에는 직전 질문(들)을 같이 넣어서 지시어가 뭘 
   - 임베딩: 로컬 **KURE-v1**(GMS API 아님) — `ai/decisions/0002-kbo-chatbot-local-embedding.md`
     참고. 이 결정은 아래 "GPU 서버 자체 서빙 안 함" 원칙과 배치되는 예외이므로,
     `ai/server`로 편입 시 재검토 필요.
-  - 벡터 DB: LanceDB (로컬, `.lancedb/`)
+  - 벡터 DB: pgvector (로컬은 `ai/docker-compose.yml` 컨테이너, `PGVECTOR_URL`로 교체 가능 —
+    원래 LanceDB였으나 GPU 서버 임베딩·EC2 서빙의 cross-machine 구조 때문에 전환,
+    `ADR-0004` 참고)
   - 아직 `ai/server`에 정식 편입 전 — 독립 프로토타입 상태
 - (원래 계획, 아직 미채택) `choosunsick/KBO_data`(GitHub, 2010~2018 CSV) — 라이선스 불명확
   리스크가 있어 실행 단계에서 자체 크롤링으로 대체됨
@@ -165,10 +167,12 @@ RAG 검색 쿼리에는 직전 질문(들)을 같이 넣어서 지시어가 뭘 
   근거 자료로 사용하고, 기사 원문 페이지는 별도로 스크래핑하지 않는다.
 - **선발 라인업**: 확보 불가. KBO 공식 기록업체(스포츠투아이)의 유료 라이선스
   데이터 영역. **MVP 범위에서 완전히 제외.**
-- **순위/팀간 승패표**: 해결됨 — `kbo-teamrank.py`로 크롤링, `ai/dataset/kbo_2026_teamrank.json`
-  (`teams`: 순위표, `head_to_head`: 팀별 상대전적 10x10). `ai/server`의 `GET /api/pregame`이
-  순위를, kbo-chatbot RAG가 팀간 승패표를 사용 중 (`ADR-0003` 참고). 같은 페이지에 있어서
-  순위표 크롤링할 때 같이 갱신됨 — 별도 파이프라인 불필요.
+- **순위/팀간 승패표**: 해결됨 — `kbo_teamrank.py`로 크롤링. `ai/server`의 `GET /api/pregame`은
+  이 크롤링 로직을 감싼 `kbo-scraper`의 `GET /teamrank`(6시간 캐시)를 실시간으로 호출한다
+  (S15P21A503-429 — 예전에는 `ai/dataset/kbo_2026_teamrank.json` 정적 파일을 직접
+  읽었으나, 이 파일이 배포 이미지에 포함되지 않아 EC2에서 동작하지 않는 문제가 있었다).
+  kbo-chatbot RAG는 여전히 `ai/dataset/kbo_2026_teamrank.json`(`teams`/`head_to_head`)을
+  사용 중 (`ADR-0003` 참고) — 같은 페이지에서 같이 갱신됨.
 - **최근 5경기 전적**: 아직 미해결 — `schedule_server.py`(경기 일정/결과 DB 역할)에서
   집계 가능하나 `ai/server`가 아직 그 API를 호출하도록 연동되지 않음.
 - **부상자**: 아직 미해결 — Naver 뉴스 검색 API로 채우기로 확정(`ADR-0003`)했으나 실제
@@ -218,7 +222,8 @@ RAG 검색 쿼리에는 직전 질문(들)을 같이 넣어서 지시어가 뭘 
 1. **최근 5경기 전적 연동** — `schedule_server.py` 집계 결과를 `/summary`·`/pregame`이
    호출하도록 연결
 2. **부상자 정보 추출·검증** — Naver 뉴스 기반 추출 로직 미구현, 확정 전까지 목데이터
-3. **EC2/GPU 서버 배포** — 지금은 전부 로컬 실행. kbo-scraper 매일 크롤링(EC2) →
-   kbo-chatbot 임베딩(GPU) → 챗봇 서빙(EC2)이 목표 아키텍처
+3. **EC2/GPU 서버 배포** — 지금은 전부 로컬 실행. GPU 서버가 크롤링·임베딩을 한 번에
+   자동으로 처리해 EC2의 pgvector에 쓰고, RAG 챗봇 서빙은 EC2에서 그 pgvector를 통해
+   이뤄지는 것이 목표 아키텍처 (`S15P21A503-297` 참고)
 4. **`ai/server`로 RAG 정식 편입** — kbo-chatbot은 아직 독립 프로토타입, `/qna`가 HTTP로
    호출만 하는 상태. 로컬 임베딩(KURE-v1) 예외를 편입 시 재검토할지 결정 필요

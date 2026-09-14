@@ -1,0 +1,431 @@
+import { ApiError } from '@/app/api/client'
+import {
+  parseCancelResult,
+  parseCreateResult,
+  parseStalePendingEvents,
+} from '@/features/betting-events/api/adminBettingEventsApi'
+import type { BettingEventsAdapter } from '@/features/betting-events/adapters/bettingEventsAdapter'
+import {
+  MOCK_CANCELLED_EVENT_ID,
+  MOCK_PAST_EVENTS,
+  mockBetPlaced,
+  mockOptionOdds,
+  mockParticipantCount,
+  mockVenue,
+} from '@/features/betting-events/adapters/mockEventSeeds'
+import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
+import type {
+  CreateBettingEventRequest,
+  CreateBettingEventResponse,
+  BettingEvent,
+  BettingEventListQuery,
+  BettingEventPage,
+  StalePendingEvent,
+  SettleBettingEventRequest,
+  SettleBettingEventResponse,
+  CancelBettingEventRequest,
+  CancelBettingEventResponse,
+} from '@/features/betting-events/model/types'
+import {
+  canCancelBettingEvent,
+  canSettleBettingEvent,
+  CANCELLATION_BLOCKED_MESSAGE,
+  SETTLEMENT_BLOCKED_MESSAGE,
+} from '@/features/betting-events/model/types'
+
+// 실제 응답 모양을 그대로 흉내 낸다.
+//
+//   · id 와 금액은 문자열 (체인 값이 number 범위를 넘는다)
+//   · 선택지 식별자는 optionIndex 이고 0부터
+//   · 상태는 @app/shared 의 4종. SCHEDULED 는 백엔드에 없다
+//   · displayClosesAt < closesAt < startsAt
+//
+// 취소된 이벤트를 반드시 하나 둔다 — 그 한 건이 목록 전체를 무너뜨리던 버그를
+// 목업으로 재현할 수 있어야 한다.
+/**
+ * 마감이 임박한 이벤트의 시각 (S15P21A503-528).
+ *
+ * **고정 문자열로 둘 수 없다.** 남은 시간 뱃지는 12시간 미만에서 붉어지는데, 날짜를 박아
+ * 두면 하루만 지나도 그 경계가 지나가 버려 붉은 상태를 다시 볼 수 없다. 호출 시점 기준
+ * 상대값으로 만든다.
+ */
+const CLOSING_SOON_MS = Date.now() + 5 * 60 * 60 * 1000
+const closingSoon = (offsetMinutes: number) =>
+  new Date(CLOSING_SOON_MS + offsetMinutes * 60_000).toISOString()
+
+/**
+ * 씨앗은 배당·지분을 적어 두지 않는다 (S15P21A503-528).
+ *
+ * 그 값은 **풀에서 파생**되므로(`mockOptionOdds`) 여기에 또 적으면 두 숫자가 갈라진다.
+ * 읽을 때 얹는다.
+ */
+type MockEventSeed = Omit<BettingEvent, 'options'> & {
+  options: { optionIndex: number; label: string }[]
+}
+
+/**
+ * 씨앗에 파생값을 얹어 실제 목록 응답 모양으로 만든다.
+ *
+ * 배당·지분은 풀에서 나오고, 경기장·참여 인원은 **서버에 아직 없어 목업이 채운다**
+ * (S15P21A503-528, BE 요청 문서에 있음).
+ *
+ * 🔴 **`options[0]` 이 홈이다.** 목업의 `title` 이 `홈 vs 원정` 이고 선택지도 그 순서로
+ * 만들어 둔 규칙이다. 실서버에는 홈 구분이 없으므로 이 값도 목업 전용이다.
+ */
+function withDerived(event: MockEventSeed): BettingEvent {
+  const homeLabel = event.options[0]?.label ?? ''
+  const venue = mockVenue(teamNameOf(homeLabel))
+
+  return {
+    ...event,
+    ...(venue === undefined ? {} : { venue }),
+    participantCount: mockParticipantCount(event.id),
+    // 내 참여 여부 (S15P21A503-579). 씨앗 파일이 bets 목업과 같은 범위를 들고 있다.
+    myBetPlaced: mockBetPlaced(event.id),
+    options: event.options.map((option) => ({
+      ...option,
+      ...mockOptionOdds(event.id, option.optionIndex),
+      isHome: option.optionIndex === 0,
+    })),
+  }
+}
+
+const MOCK_EVENTS: MockEventSeed[] = [
+  {
+    /*
+      마감이 5시간 뒤인 경기. **남은 시간 뱃지가 붉어지는 경우를 재현한다**
+      (S15P21A503-528). 나머지 진행 중 이벤트는 마감이 2주 이상 남아 회색으로만 보인다.
+    */
+    id: '59',
+    title: '한화 이글스 vs 롯데 자이언츠',
+    description: null,
+    aiSummary: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '한화 이글스 승' },
+      { optionIndex: 1, label: '롯데 자이언츠 승' },
+    ],
+    status: 'OPEN',
+    displayClosesAt: closingSoon(0),
+    closesAt: closingSoon(1),
+    startsAt: closingSoon(31),
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-26T09:00:00+09:00',
+  },
+  {
+    // 온체인 경기가 아니다. 예상 수령액이 `available: false` 로 오는 경우를 재현한다
+    // (`MOCK_OFFCHAIN_EVENT_ID`, S15P21A503-419). 배당률은 정상으로 보인다 — 상세 조회는
+    // DB 집계라 체인을 묻지 않기 때문이고, 실서버에서도 그 둘은 출처가 다르다.
+    id: '58',
+    title: 'SSG 랜더스 vs 키움 히어로즈',
+    description: null,
+    aiSummary: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: 'SSG 랜더스 승' },
+      { optionIndex: 1, label: '키움 히어로즈 승' },
+    ],
+    status: 'OPEN',
+    displayClosesAt: '2026-10-02T17:59:00+09:00',
+    closesAt: '2026-10-02T18:00:00+09:00',
+    startsAt: '2026-10-02T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-26T09:00:00+09:00',
+  },
+  {
+    id: '57',
+    title: '두산 베어스 vs LG 트윈스',
+    description: null,
+    aiSummary: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '두산 베어스 승' },
+      { optionIndex: 1, label: 'LG 트윈스 승' },
+    ],
+    status: 'OPEN',
+    displayClosesAt: '2026-09-30T17:59:00+09:00',
+    closesAt: '2026-09-30T18:00:00+09:00',
+    startsAt: '2026-09-30T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-25T08:30:00+09:00',
+  },
+  {
+    id: '56',
+    title: '삼성 라이온즈 vs KIA 타이거즈',
+    description: '우천 시 순연되며 순연되면 이벤트가 취소됩니다.',
+    aiSummary: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '삼성 라이온즈 승' },
+      { optionIndex: 1, label: 'KIA 타이거즈 승' },
+    ],
+    status: 'OPEN',
+    displayClosesAt: '2026-09-28T18:29:00+09:00',
+    closesAt: '2026-09-28T18:30:00+09:00',
+    startsAt: '2026-09-28T19:00:00+09:00',
+    minBet: '500',
+    maxBet: '50000',
+    createdAt: '2026-08-24T14:00:00+09:00',
+  },
+  {
+    id: '55',
+    title: '롯데 자이언츠 vs 한화 이글스',
+    description: null,
+    aiSummary: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '롯데 자이언츠 승' },
+      { optionIndex: 1, label: '한화 이글스 승' },
+    ],
+    status: 'CLOSED',
+    displayClosesAt: '2026-08-20T17:59:00+09:00',
+    closesAt: '2026-08-20T18:00:00+09:00',
+    startsAt: '2026-08-20T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-07-30T10:00:00+09:00',
+  },
+  {
+    id: '54',
+    title: 'NC 다이노스 vs KT 위즈',
+    description: null,
+    aiSummary: 'NC 다이노스와 KT 위즈의 경기에서 NC 다이노스가 5대 3으로 승리했습니다.',
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: 'NC 다이노스 승' },
+      { optionIndex: 1, label: 'KT 위즈 승' },
+    ],
+    status: 'SETTLED',
+    displayClosesAt: '2026-08-14T17:59:00+09:00',
+    closesAt: '2026-08-14T18:00:00+09:00',
+    startsAt: '2026-08-14T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-09T11:00:00+09:00',
+  },
+  {
+    // ⚠️ 이 한 건이 목록 전체를 무너뜨리던 것이다 (CANCELED vs CANCELLED).
+    id: '53',
+    title: '키움 히어로즈 vs SSG 랜더스',
+    description: '우천으로 순연되어 취소되었습니다.',
+    aiSummary: null,
+    category: 'KBO',
+    options: [
+      { optionIndex: 0, label: '키움 히어로즈 승' },
+      { optionIndex: 1, label: 'SSG 랜더스 승' },
+    ],
+    status: 'CANCELLED',
+    displayClosesAt: '2026-08-31T17:59:00+09:00',
+    closesAt: '2026-08-31T18:00:00+09:00',
+    startsAt: '2026-08-31T18:30:00+09:00',
+    minBet: '100',
+    maxBet: '10000',
+    createdAt: '2026-08-08T13:00:00+09:00',
+  },
+  ...pastEvents(),
+]
+
+/**
+ * 지난 경기 (S15P21A503-384).
+ *
+ * **내 참가 내역 목업이 참조하는 경기를 여기서 실재하게 만든다.** 전에는 참가 내역이 목록에
+ * 없는 번호를 쓰고 있어서, 그 행의 제목을 누르면 `이벤트를 찾을 수 없습니다` 가 떴다
+ * (21행 중 16행). 목업 두 개가 서로 다른 세계를 들고 있었던 것이다.
+ *
+ * **경기 하나가 확인할 경우 하나**다. 같은 것을 두 번 보여주는 줄은 두지 않는다 —
+ * 어느 번호가 무엇을 재현하는지는 `mockBetsAdapter`·`mockClaimsAdapter` 의 표에 있다.
+ * 여기서는 전부 종료된 경기라 참가 버튼이 없고, 목록 아래쪽에 쌓인다.
+ */
+function pastEvents(): MockEventSeed[] {
+  // 씨앗은 mockEventSeeds 하나뿐이다 — 참가 내역·수령 목업이 같은 표를 본다.
+  /*
+    2026-08-20 에서 하루씩 거슬러 올라간다.
+
+    전에는 `20 - index` 로 날짜 칸만 깎았다. 씨앗이 11건일 때는 됐지만 20건을 넘기면
+    **0 과 음수 날짜**가 나와 `2026-08--3` 같은 문자열이 된다. 달을 넘기도록 날짜로 센다.
+    날짜 칸만 쓰므로 UTC 로 계산해도 표시가 흔들리지 않는다.
+  */
+  const dayOf = (daysAgo: number) =>
+    new Date(Date.UTC(2026, 7, 20) - daysAgo * 86_400_000).toISOString().slice(0, 10)
+
+  return MOCK_PAST_EVENTS.map(({ id, home, away }, index) => {
+    return {
+      id,
+      title: `${home} vs ${away}`,
+      description: null,
+      aiSummary: null,
+      category: 'KBO',
+      options: [
+        { optionIndex: 0, label: `${home} 승` },
+        { optionIndex: 1, label: `${away} 승` },
+      ],
+      status: id === MOCK_CANCELLED_EVENT_ID ? 'CANCELLED' : 'SETTLED',
+      displayClosesAt: `${dayOf(index)}T17:59:00+09:00`,
+      closesAt: `${dayOf(index)}T18:00:00+09:00`,
+      startsAt: `${dayOf(index)}T18:30:00+09:00`,
+      minBet: '100',
+      maxBet: '10000',
+      createdAt: `${dayOf(index + 5)}T10:00:00+09:00`,
+    }
+  })
+}
+
+/**
+ * 짝 없이 남은 대기 줄 목업.
+ *
+ * createdAt 을 고정 문자열로 두지 않는다 — 며칠 뒤에는 전부 "실패 가능" 으로 굳어서
+ * "반영 대기" 등급을 눈으로 확인할 수 없다. 호출 시점 기준 상대값으로 만든다.
+ *
+ * 네 경우를 다 둔다. 화면 분기가 이만큼이다.
+ *
+ *   경과 10분 미만                → 반영 대기
+ *   경과 10분 이상 + txHash 있음  → 실패 가능 + 익스플로러 링크
+ *   chainId · txHash 가 null      → 실패 가능 + 사유 문장 (물어볼 대상이 없다)
+ *   chainId 31337 (로컬)          → 실패 가능 + 링크 없이 텍스트
+ */
+function mockStalePendingItems(): unknown {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+
+  // 서버는 오래된 순으로 준다.
+  return {
+    items: [
+      {
+        metadataHash: `0x${'9f3c'.repeat(16)}`,
+        title: '두산 베어스 vs LG 트윈스',
+        category: 'KBO',
+        startsAt: '2026-09-05T18:30:00+09:00',
+        createdAt: minutesAgo(3_060),
+        chainId: 11155111,
+        txHash: `0x${'a12b'.repeat(16)}`,
+      },
+      {
+        metadataHash: `0x${'4d81'.repeat(16)}`,
+        title: '롯데 자이언츠 vs 한화 이글스',
+        category: 'KBO',
+        startsAt: '2026-09-07T18:30:00+09:00',
+        createdAt: minutesAgo(72),
+        chainId: null,
+        txHash: null,
+      },
+      {
+        metadataHash: `0x${'7a1b'.repeat(16)}`,
+        title: 'NC 다이노스 vs KT 위즈',
+        category: 'KBO',
+        startsAt: '2026-09-08T18:30:00+09:00',
+        createdAt: minutesAgo(25),
+        chainId: 31337,
+        txHash: `0x${'04ce'.repeat(16)}`,
+      },
+      {
+        metadataHash: `0x${'c50e'.repeat(16)}`,
+        title: '삼성 라이온즈 vs KIA 타이거즈',
+        category: 'KBO',
+        startsAt: '2026-09-06T18:30:00+09:00',
+        createdAt: minutesAgo(4),
+        chainId: 11155111,
+        txHash: `0x${'6f27'.repeat(16)}`,
+      },
+    ],
+  }
+}
+
+export class MockBettingEventsAdapter implements BettingEventsAdapter {
+  private createdCount = 0
+  private readonly settlementRequests = new Set<string>()
+  private readonly cancellationRequests = new Set<string>()
+
+  async getAll(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
+    await Promise.resolve()
+    if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+    const filtered = query.status
+      ? MOCK_EVENTS.filter((event) => event.status === query.status)
+      : MOCK_EVENTS
+    const start = (query.page - 1) * query.size
+
+    return {
+      // 배당·지분은 풀에서 파생한다. 씨앗에 적어 두면 두 숫자가 갈라진다.
+      items: filtered.slice(start, start + query.size).map(withDerived),
+      page: query.page,
+      size: query.size,
+      totalElements: filtered.length,
+      totalPages: Math.ceil(filtered.length / query.size),
+    }
+  }
+
+  async create(request: CreateBettingEventRequest): Promise<CreateBettingEventResponse> {
+    await Promise.resolve()
+
+    // ⚠️ 연동 시점에 지울 임시 코드. 실패 경로를 눈으로 확인하려고 둔다.
+    if (request.title.startsWith('ERROR')) {
+      throw new ApiError('INVALID_REQUEST', 400, '이벤트를 생성하지 못했습니다.')
+    }
+
+    this.createdCount += 1
+    const sequence = String(this.createdCount).padStart(4, '0')
+
+    // 실제 서버도 목록 번호가 아니라 트랜잭션 정보를 준다. 같은 파서를 거친다.
+    return parseCreateResult({
+      chainId: 31337,
+      txHash: `0x${sequence.repeat(16)}`,
+      nonce: String(1000 + this.createdCount),
+    })
+  }
+
+  async getStalePending(signal?: AbortSignal): Promise<StalePendingEvent[]> {
+    await Promise.resolve()
+    if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+    return parseStalePendingEvents(mockStalePendingItems())
+  }
+
+  async settle(request: SettleBettingEventRequest): Promise<SettleBettingEventResponse> {
+    await Promise.resolve()
+
+    const event = MOCK_EVENTS.find((item) => item.id === request.eventId)
+    if (event === undefined) {
+      throw new ApiError('NOT_FOUND', 404, '확정할 이벤트를 찾을 수 없습니다.')
+    }
+    if (!canSettleBettingEvent(event)) {
+      throw new ApiError('INVALID_REQUEST', 400, SETTLEMENT_BLOCKED_MESSAGE)
+    }
+    if (!event.options.some((option) => option.optionIndex === request.winningOptionIndex)) {
+      throw new ApiError('INVALID_REQUEST', 400, '이벤트에 속한 선택지를 골라 주세요.')
+    }
+    if (this.settlementRequests.has(request.eventId)) {
+      throw new ApiError('CONFLICT', 409, '이 이벤트의 확정 요청은 이미 접수되었습니다.')
+    }
+
+    this.settlementRequests.add(request.eventId)
+    return {
+      chainId: 31337,
+      txHash: `0x${request.eventId.replace(/[^a-f0-9]/gi, '').padStart(64, '0').slice(-64)}`,
+      nonce: String(2000 + this.settlementRequests.size),
+    }
+  }
+
+  async cancel(request: CancelBettingEventRequest): Promise<CancelBettingEventResponse> {
+    await Promise.resolve()
+
+    const event = MOCK_EVENTS.find((item) => item.id === request.eventId)
+    if (event === undefined) {
+      throw new ApiError('NOT_FOUND', 404, '취소할 이벤트를 찾을 수 없습니다.')
+    }
+    if (!canCancelBettingEvent(event)) {
+      throw new ApiError('EVENT_ALREADY_FINALIZED', 409, CANCELLATION_BLOCKED_MESSAGE)
+    }
+    if (this.cancellationRequests.has(request.eventId)) {
+      throw new ApiError('CONFLICT', 409, '이 이벤트의 취소 요청은 이미 접수되었습니다.')
+    }
+
+    this.cancellationRequests.add(request.eventId)
+    return parseCancelResult({
+      chainId: 31337,
+      txHash: `0x${request.eventId.replace(/[^a-f0-9]/gi, '').padStart(64, '0').slice(-64)}`,
+      nonce: String(3000 + this.cancellationRequests.size),
+    })
+  }
+}

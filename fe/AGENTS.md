@@ -34,9 +34,10 @@
 4. `fe/package.json` — 실제 의존성 및 명령
 5. `fe/vite.config.ts`, `fe/tsconfig*.json` — 빌드, alias 및 TypeScript 설정
 6. `fe/docs/conventions/coding.md` — 상세 아키텍처, 명명, TypeScript, React 및 검증 규칙
-7. `fe/docs/conventions/styling.md` — 디자인 미확정 기간의 Tailwind CSS 작업 계약
-8. 변경 대상과 인접한 `fe/src/` 코드
-9. 백엔드 계약이 관련된 경우 해당 API 타입·응답 형식과 `fe/.env.example`
+7. `fe/docs/conventions/design-system.md` — 확정된 컬러·타이포그래피·레이아웃 토큰과 사용 규칙
+8. `fe/docs/conventions/styling.md` — 아직 확정되지 않은 범위(공용 컴포넌트 규격·animation·아이콘)의 작업 계약
+9. 변경 대상과 인접한 `fe/src/` 코드
+10. 백엔드 계약이 관련된 경우 해당 API 타입·응답 형식과 `fe/.env.example`
 
 존재하지 않는 문서나 디렉터리를 있다고 가정하지 않는다. 새로운 규칙 문서를 도입하기 전에는 현재 코드와 README에 반영하는 것으로 충분한지 먼저 판단한다.
 
@@ -61,15 +62,17 @@
 
 ## Styling And Assets
 
-- 세부 디자인이 확정되기 전까지 `fe/docs/conventions/styling.md`의 스타일 소켓 계약을 따른다. 이 계약은 임시 색상이나 간격을 디자인 결정으로 승격시키지 않으면서 이후 스타일을 교체할 수 있게 하는 개발 경계다.
-- Tailwind CSS 4는 확정된 기술 선택이다. 디자인 토큰, 브랜드 색상, 타이포그래피, breakpoint, 공용 컴포넌트 API는 확정되지 않은 것으로 취급하며 임의로 디자인 시스템을 만들지 않는다.
-- 기능 구현에는 의미 구조, 접근성, 상태 표현 및 사용에 필요한 최소 레이아웃만 포함한다. 장식용 스타일과 제품 고유 시각 규칙은 스타일 소켓 내부에 격리한다.
+- 컬러, 타이포그래피, spacing, radius, elevation, breakpoint는 **확정되었다.** `fe/docs/conventions/design-system.md`의 토큰과 사용 규칙을 따르고, 그 문서에 없는 색·크기·간격 값을 새로 만들지 않는다.
+- 토큰의 구현은 `fe/src/index.css`의 `@theme` 블록이다. 값을 화면에 하드코딩하지 않고 유틸리티로 쓴다. 값을 바꿀 일이 생기면 `design-system.md`를 먼저 고치고 옮긴다.
+- Tailwind CSS 4는 확정된 기술 선택이다. **공용 컴포넌트 variant API, animation, 아이콘 세트는 아직 확정되지 않았다** — 이 범위는 `fe/docs/conventions/styling.md`의 스타일 소켓 계약을 따른다.
+- 라이트 모드 전용이며 다크 모드는 만들지 않는 것으로 확정되었다. `index.css`가 `color-scheme: light`를 선언한다.
+- 기능 구현에는 의미 구조, 접근성, 상태 표현 및 사용에 필요한 최소 레이아웃을 포함한다. 확정되지 않은 범위의 시각 규칙은 스타일 소켓 내부에 격리한다.
 - 화면의 업무 로직이 Tailwind class 문자열, 색상명 또는 임시 시각 토큰에 의존하지 않게 한다. 시각 variant가 필요하면 `tone`, `size`, `state`처럼 의미 기반의 제한된 props로 경계를 만든다.
 - `className` 전달은 외부 스타일 확장이 실제로 필요한 leaf UI 또는 레이아웃 소켓에만 허용한다. 모든 컴포넌트에 관성적으로 추가하거나 내부 구조를 외부 selector 계약으로 노출하지 않는다.
 - 국소 스타일 변경을 위해 새 스타일링 라이브러리를 추가하지 않는다.
-- 미확정 값을 `src/index.css` 전역 token이나 Tailwind theme으로 등록하지 않는다. 디자인 결정이 기록되고 둘 이상의 사용처가 확인된 뒤 공용화한다.
+- 확정되지 않은 값을 `src/index.css` 전역 token이나 Tailwind theme으로 등록하지 않는다. 결정이 `design-system.md`에 기록되고 둘 이상의 사용처가 확인된 뒤 공용화한다.
 - 정적 파일은 `fe/public/`에 두고 코드에서 안정적인 공개 경로로 참조한다.
-- 반응형 레이아웃, 긴 텍스트, 로딩 및 오류 상태에서 레이아웃이 깨지지 않는지 확인한다.
+- **데스크톱 웹 전용이다.** 컨테이너가 1200px로 고정되어 breakpoint별 레이아웃 변화가 없으므로 `sm:` `md:` `lg:` 접두사를 새로 쓸 이유가 없다. 긴 텍스트, 확대, 로딩 및 오류 상태에서 레이아웃이 깨지지 않는지 확인한다.
 
 ## Commands
 

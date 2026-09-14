@@ -1,7 +1,7 @@
-// 공유 타입 패키지가 나오기 전까지 쓰는 타입. 필드는 설계 문서의 users 테이블에서
-// 가져왔고 백엔드 확정본과 일치한다.
-// packages/shared 가 나오면 이 파일을 지우고 거기서 import 하도록 교체한다.
-// 화면은 이 타입만 보므로, 교체해도 컴포넌트는 바뀌지 않는다.
+// 인증 도메인 타입. 필드는 설계 문서의 users 테이블에서 가져왔고 백엔드 확정본과 일치한다.
+//
+// @app/shared 가 생겼지만 인증 DTO 는 거기 없다 — 배팅 상태값·거절 사유·EIP-712 도메인만 있다.
+// 이 파일은 프론트가 계속 들고 간다. 백엔드가 인증 DTO 를 공유 패키지로 올리면 그때 교체한다.
 
 export const USER_ROLES = ['USER', 'ADMIN'] as const
 export type UserRole = (typeof USER_ROLES)[number]
@@ -24,8 +24,39 @@ export type MyProfile = AuthUser & {
   address: string
   email: string
   phone: string
+  /**
+   * 가용 **베팅**액 — `(soft − softReserved) + (hard − hardReserved)`.
+   * 백엔드 `availableForBet` 값이다.
+   */
   pointBalance: string
   mileageBalance: string
+}
+
+/**
+ * 잔액 (`GET /users/{userId}/balance`).
+ *
+ * **본인 조회와 다른 자원이다.** 백엔드가 나눈 이유는 폴링이다 — 충전 확정을 기다리며 잔액을
+ * 몇 초마다 다시 읽는데, 본인 조회는 이메일·전화번호·주소를 함께 실어 보내므로 개인정보를
+ * 계속 내보내게 된다.
+ *
+ * 서버는 열 칸을 준다(네 칸의 원본 + 파생값 둘 + 한도 셋). **여기서는 파생값 둘만 받는다** —
+ * 나머지는 지금 화면이 쓰지 않고, 잔액 계산 규칙을 프론트로 복제하지 않기 위해서다.
+ * `softLimit` 계열은 충전 화면이 한도를 미리 막을 때(S15P21A503-362) 넓힌다.
+ */
+export type MyBalance = {
+  /**
+   * 지금 걸 수 있는 금액 — `(soft − softReserved) + (hard − hardReserved)`.
+   * 본인 조회의 `pointBalance` 와 **같은 값이다** (서버가 같은 함수로 계산한다).
+   */
+  availableForBet: string
+  /**
+   * 지금 인출할 수 있는 금액 — `hard − hardReserved`.
+   *
+   * 🔴 `availableForBet` **보다 작을 수 있다.** 체인에 실재하는 토큰만 소각할 수 있어 Soft 는
+   * 인출에 쓰지 못한다. 차이는 정확히 `soft − softReserved` — 결제는 끝났지만 민팅 확정을
+   * 기다리는 충전이다(선지급 S15P21A503-356).
+   */
+  availableForWithdraw: string
 }
 
 /** 아이디와 닉네임 둘 다 UNIQUE 제약이 있어 중복 확인 대상이다. */
@@ -73,6 +104,14 @@ export type WalletNonce = {
  * 아이디·닉네임 중복은 USER_ 접두사가 새로 배정됐고, 나머지 셋은 A트랙 기존 접두사다.
  */
 export const AUTH_ERROR_CODES = {
+  /**
+   * 로그인 실패 — 아이디·비밀번호 불일치 (S15P21A503-514).
+   *
+   * 🔴 **미인증(`UNAUTHORIZED`)과 뜻이 다르다.** 둘 다 401 이지만 이쪽은 *로그인 시도가
+   * 실패했다* 일 뿐 **기존 세션과 무관하다.** 세션 만료로 다루면 이미 로그인한 사용자가
+   * 비밀번호를 한 번 틀릴 때 로그아웃된다 (`AuthProvider` 가 이 코드로 거른다).
+   */
+  INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
   USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
   USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',

@@ -5,6 +5,7 @@ import {
   type AvailabilityField,
   type LogInRequest,
   type LogInResult,
+  type MyBalance,
   type MyProfile,
   type SignUpRequest,
   type UserRole,
@@ -13,9 +14,10 @@ import {
 
 // 경로는 백엔드 확정 대기.
 // 컨벤션이 동사 URL 을 금지하는데 인증은 본질적으로 행위라 예외 규칙이 아직 없다.
-// 확정되면 이 두 상수만 고치면 된다.
+// 확정되면 이 상수만 고치면 된다.
 const AUTH = '/api/v1/auth'
-const ME = '/api/v1/me'
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (S15P21A503-415). */
+const usersBase = (userId: string) => `/api/v1/users/${encodeURIComponent(userId)}`
 
 /* ── 응답 검증 ── */
 // 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
@@ -70,6 +72,27 @@ export function parseMyProfile(value: unknown): MyProfile {
     phone: value.phone,
     pointBalance: value.pointBalance,
     mileageBalance: value.mileageBalance,
+  }
+}
+
+/**
+ * 잔액 응답 검증.
+ *
+ * 열 칸 중 **두 칸만 확인한다.** 안 쓰는 칸까지 필수로 두면 서버가 필드를 하나 늘리거나
+ * 이름을 바꿀 때 화면이 죽는데, 그중 우리가 실제로 읽는 것은 두 개뿐이다.
+ */
+export function parseMyBalance(value: unknown): MyBalance {
+  if (
+    !isRecord(value) ||
+    typeof value.availableForBet !== 'string' ||
+    typeof value.availableForWithdraw !== 'string'
+  ) {
+    throw new TypeError('잔액 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    availableForBet: value.availableForBet,
+    availableForWithdraw: value.availableForWithdraw,
   }
 }
 
@@ -130,6 +153,8 @@ export async function signUp(request: SignUpRequest): Promise<AuthUser> {
 }
 
 export async function logIn(request: LogInRequest): Promise<LogInResult> {
+  // 여기의 401 은 INVALID_CREDENTIALS 로 오고, AuthProvider 가 그 코드를 보고 세션을
+  // 건드리지 않는다 (S15P21A503-517). 호출부에서 따로 막을 것이 없다.
   const response = await apiRequest<unknown>(`${AUTH}/log-in`, { method: 'POST', body: request })
   return parseLogInResult(response)
 }
@@ -152,7 +177,18 @@ export async function getSession(signal?: AbortSignal): Promise<AuthUser | null>
   }
 }
 
-export async function getMyProfile(signal?: AbortSignal): Promise<MyProfile> {
-  const response = await apiRequest<unknown>(ME, { signal })
+export async function getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
+  const response = await apiRequest<unknown>(usersBase(userId), { signal })
   return parseMyProfile(response)
+}
+
+/**
+ * 잔액만 조회한다 (S15P21A503-434).
+ *
+ * 본인 조회와 나눠 부르는 것이 낭비처럼 보이지만 반대다 — 잔액은 자주 읽고 개인정보는 자주
+ * 읽을 이유가 없다. 서버가 자원을 나눈 이유가 그것이다.
+ */
+export async function getMyBalance(userId: string, signal?: AbortSignal): Promise<MyBalance> {
+  const response = await apiRequest<unknown>(`${usersBase(userId)}/balance`, { signal })
+  return parseMyBalance(response)
 }

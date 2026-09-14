@@ -1,8 +1,10 @@
+import { getAccessToken } from '@/app/api/authToken'
 import { ApiError } from '@/app/api/client'
 import {
   parseAuthUser,
   parseAvailability,
   parseLogInResult,
+  parseMyBalance,
   parseMyProfile,
   parseWalletNonce,
 } from '@/features/auth/api/authApi'
@@ -13,6 +15,7 @@ import {
   type AvailabilityField,
   type LogInRequest,
   type LogInResult,
+  type MyBalance,
   type MyProfile,
   type SignUpRequest,
   type WalletNonce,
@@ -32,10 +35,26 @@ type MockUser = {
   email: string
   phone: string
   pointBalance: string
+  /**
+   * 가용 인출액. **서버는 아직 이 칸을 주지 않는다** (S15P21A503-418).
+   *
+   * 목업은 soft/hard 를 나누지 않는다 — 그 모델을 흉내 내는 것이 아니라 **두 숫자가
+   * 어긋난 화면을 눌러볼 수 있게** 시드만 둔다. `wallet` 계정이 그 경우다.
+   */
+  withdrawableBalance: string
   mileageBalance: string
 }
 
 const MOCK_PASSWORD = 'password1'
+
+/** 실제 서버(S15P21A503-168)와 같은 5분. */
+const NONCE_TTL_MS = 5 * 60 * 1000
+
+/** 논스 가운데 칸이 만료 유닉스 초다. 서버도 저장소 없이 이 값으로 판단한다. */
+function isNonceExpired(nonce: string): boolean {
+  const exp = Number(nonce.split('.')[1])
+  return !Number.isFinite(exp) || exp * 1000 <= Date.now()
+}
 
 const MOCK_USERS: MockUser[] = [
   {
@@ -49,6 +68,8 @@ const MOCK_USERS: MockUser[] = [
     email: 'yebin@example.com',
     phone: '010-1111-1111',
     pointBalance: '12000',
+    // 지금 실서버와 같은 상태 — Soft 가 0 이라 두 값이 같다.
+    withdrawableBalance: '12000',
     mileageBalance: '1200',
   },
   {
@@ -62,7 +83,38 @@ const MOCK_USERS: MockUser[] = [
     email: 'dohyun@example.com',
     phone: '010-2222-2222',
     pointBalance: '0',
+    withdrawableBalance: '0',
     mileageBalance: '0',
+  },
+  /*
+    실제 MetaMask 로 "일치" 를 볼 수 있는 유일한 계정.
+
+    위 계정들의 주소는 자릿수를 채운 가짜라 브라우저에 어떤 지갑을 열어도 늘 불일치가 된다.
+    그래서 지갑이 맞았을 때의 화면(카드 흰 면 · 주소 표시 · 충전 버튼 활성)을 확인할 방법이
+    없었다.
+
+    ⚠️ **주소는 각자 자기 것으로 바꿔서 쓴다.** 여기 박힌 값은 다른 사람 지갑이라 그 사람
+    말고는 여전히 불일치로 뜬다. 목업 전용이고 서버·체인 어디에도 나가지 않는다.
+  */
+  {
+    userId: 'user_003',
+    loginId: 'wallet',
+    password: MOCK_PASSWORD,
+    nickname: '지갑연결테스트',
+    // 소문자로 둔다. 서버가 소문자로 저장하고 MetaMask 는 체크섬 표기로 준다.
+    walletAddress: '0x8c5536fed2981732808d91554c7ff09a1f159d0c',
+    role: 'USER',
+    address: '서울특별시 강남구 테헤란로 212',
+    email: 'wallet@example.com',
+    phone: '010-3333-3333',
+    pointBalance: '50000',
+    /*
+      🔴 **일부러 어긋나게 뒀다.** 선지급(S15P21A503-356) 이후의 상태를 미리 보는 계정이다 —
+      베팅에는 50,000 을 쓸 수 있는데 인출은 30,000 까지만 된다. 이 계정으로 인출 폼에
+      40,000 을 넣으면 화면이 막아야 한다.
+    */
+    withdrawableBalance: '30000',
+    mileageBalance: '3000',
   },
   {
     userId: 'admin_001',
@@ -75,6 +127,7 @@ const MOCK_USERS: MockUser[] = [
     email: 'admin@example.com',
     phone: '010-9999-9999',
     pointBalance: '0',
+    withdrawableBalance: '0',
     mileageBalance: '0',
   },
 ]
@@ -100,14 +153,57 @@ function toWireProfile(user: MockUser): unknown {
   }
 }
 
+/**
+ * 잔액 자원의 응답 모양 (S15P21A503-434).
+ *
+ * 씨앗은 `withdrawableBalance` 라는 이름으로 들고 있지만 그것은 **목업 내부 저장 이름**이고,
+ * 밖으로 나갈 때는 서버가 쓰는 `availableForWithdraw` 가 된다. 목업도 실제 파서를 거쳐야
+ * 연동 시점에 검증 안 된 채로 붙는 일이 없다.
+ *
+ * 서버는 열 칸을 주지만 파서가 두 칸만 보므로 두 칸만 만든다.
+ */
+function toWireBalance(user: MockUser): unknown {
+  return {
+    availableForBet: user.pointBalance,
+    availableForWithdraw: user.withdrawableBalance,
+  }
+}
+
 function findByField(field: AvailabilityField, value: string): MockUser | undefined {
   return MOCK_USERS.find((user) => user[field] === value)
 }
 
-export class MockAuthAdapter implements AuthAdapter {
-  private currentUserId: string | null = null
-  private issuedNonces = new Map<string, string>()
+/** 목업 토큰 형식. 실제 서버는 JWT 를 주지만 뒤에서 사용자를 찾는다는 점은 같다. */
+const TOKEN_PREFIX = 'mock-access-token'
 
+function toAccessToken(user: MockUser): string {
+  return `${TOKEN_PREFIX}.${user.userId}`
+}
+
+/**
+ * 토큰으로 사용자를 찾는다.
+ *
+ * 예전에는 로그인할 때 인메모리 필드에 적어 두고 그것만 봤다. 그러면 새로고침에 모듈이
+ * 다시 만들어져 **토큰이 멀쩡해도 세션이 항상 끊겼다.** 실제 서버는 Authorization 헤더의
+ * 토큰을 읽어 사용자를 찾으므로, 목업도 같은 경로를 흉내 낸다.
+ */
+/**
+ * 현재 토큰이 가리키는 유저.
+ *
+ * **잔액 원장(`mockPointLedger`)이 이 함수로 대상을 찾는다** — 목업 포인트 잔액의 정본이
+ * `MOCK_USERS[].pointBalance` 하나이기 때문이다 (S15P21A503-384).
+ */
+export function findMockUserByAccessToken(): MockUser | undefined {
+  const token = getAccessToken()
+  if (token === null) return undefined
+
+  const [prefix, userId] = token.split('.')
+  if (prefix !== TOKEN_PREFIX || userId === undefined) return undefined
+
+  return MOCK_USERS.find((user) => user.userId === userId)
+}
+
+export class MockAuthAdapter implements AuthAdapter {
   async checkAvailability(
     field: AvailabilityField,
     value: string,
@@ -119,18 +215,30 @@ export class MockAuthAdapter implements AuthAdapter {
     return parseAvailability({ available: findByField(field, value) === undefined })
   }
 
+  /**
+   * 실제 서버(S15P21A503-168)의 모양을 그대로 흉내 낸다.
+   *
+   * 논스는 `<random>.<exp>.<mac>` 이고 만료는 5분이다. 목업이 1년짜리 만료를 주면
+   * 만료와 얽힌 문제를 개발 중에 한 번도 못 만난다.
+   *
+   * 저장하지 않는다 — 실제 서버도 저장소가 없고, 논스 자체가 발급 근거를 들고 다닌다.
+   */
   async requestWalletNonce(walletAddress: string): Promise<WalletNonce> {
     await Promise.resolve()
 
     const address = walletAddress.toLowerCase()
-    const nonce = `mock-nonce-${address.slice(2, 10)}-${MOCK_USERS.length}`
-    this.issuedNonces.set(address, nonce)
+    const expiresAtMs = Date.now() + NONCE_TTL_MS
+    const expiresAt = new Date(expiresAtMs).toISOString()
+    const exp = Math.floor(expiresAtMs / 1000)
+    // 목업은 HMAC 을 만들지 않는다. 자리만 실제와 같게 채운다.
+    const nonce = `${address.slice(2, 20)}.${exp}.mockmac`
 
     return parseWalletNonce({
+      // 실제 서버가 완성된 문구를 내려준다. 프론트가 조립하지 않는다 —
+      // 프론트가 만들면 아무 문구나 서명받을 수 있어 재사용 공격을 막지 못한다.
       nonce,
-      // 실제 서버도 완성된 문구를 내려준다. 프론트가 조립하지 않는다.
-      message: `예측 서비스 지갑 소유권 확인\n주소: ${address}\n논스: ${nonce}`,
-      expiresAt: '2026-12-31T23:59:59Z',
+      message: `예측 서비스 지갑 소유권 확인\n주소: ${address}\n논스: ${nonce}\n만료: ${expiresAt}`,
+      expiresAt,
     })
   }
 
@@ -160,8 +268,9 @@ export class MockAuthAdapter implements AuthAdapter {
         '이미 다른 계정에 연결된 지갑입니다.',
       )
     }
-    // 목업은 서명을 실제로 복구하지 않는다. 발급한 논스와 값이 있는지만 확인한다.
-    if (this.issuedNonces.get(address) !== request.nonce) {
+    // 목업은 서명에서 주소를 복구하지 않는다. 논스가 만료됐는지만 본다 —
+    // 실제 서버도 저장소 없이 논스 안의 exp 로 판단하므로 "이미 쓴 논스"라는 개념이 없다.
+    if (isNonceExpired(request.nonce)) {
       throw new ApiError(
         AUTH_ERROR_CODES.NONCE_EXPIRED,
         400,
@@ -184,10 +293,10 @@ export class MockAuthAdapter implements AuthAdapter {
       phone: request.phone,
       // 가입 시 재화를 지급하지 않는다.
       pointBalance: '0',
+      withdrawableBalance: '0',
       mileageBalance: '0',
     }
     MOCK_USERS.push(created)
-    this.issuedNonces.delete(address)
 
     return parseAuthUser(toWireUser(created))
   }
@@ -204,33 +313,50 @@ export class MockAuthAdapter implements AuthAdapter {
       throw new ApiError('UNAUTHORIZED', 401, '아이디 또는 비밀번호를 확인해 주세요.')
     }
 
-    this.currentUserId = user.userId
-    return parseLogInResult({
-      user: toWireUser(user),
-      accessToken: `mock-access-token.${user.userId}`,
-    })
+    // 토큰만 돌려준다. 보관은 호출자(AuthProvider)의 몫이고, 이후 판정은 그 토큰으로 한다.
+    return parseLogInResult({ user: toWireUser(user), accessToken: toAccessToken(user) })
   }
 
+  /**
+   * 실제 서버는 Bearer 토큰이 없거나 올바르지 않으면 401 을 준다 (S15P21A503-170).
+   * 목업이 조용히 성공하면 "로그아웃이 실패해도 로컬은 지운다" 경로를 개발 중에 못 만난다.
+   *
+   * 서버 쪽 무효화(users.tokenVersion 증가)는 흉내 내지 않는다. 목업에 저장소가 없다.
+   */
   async logOut(): Promise<void> {
     await Promise.resolve()
-    this.currentUserId = null
+    if (findMockUserByAccessToken() === undefined) {
+      throw new ApiError('UNAUTHORIZED', 401, '로그인이 필요합니다.')
+    }
   }
 
   async getSession(signal?: AbortSignal): Promise<AuthUser | null> {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    const user = MOCK_USERS.find((candidate) => candidate.userId === this.currentUserId)
+    const user = findMockUserByAccessToken()
     return user ? parseAuthUser(toWireUser(user)) : null
   }
 
-  async getMyProfile(signal?: AbortSignal): Promise<MyProfile> {
+  // `userId` 는 포트가 요구해서 받을 뿐 쓰지 않는다. 목업에는 계정 구분이 없다 (S15P21A503-415).
+  async getMyProfile(_userId: string, signal?: AbortSignal): Promise<MyProfile> {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    const user = MOCK_USERS.find((candidate) => candidate.userId === this.currentUserId)
+    const user = findMockUserByAccessToken()
     if (!user) throw new ApiError('UNAUTHORIZED', 401)
 
     return parseMyProfile(toWireProfile(user))
+  }
+
+  // 프로필과 같은 이유로 `userId` 를 쓰지 않는다 — 목업은 토큰으로 사용자를 찾는다.
+  async getMyBalance(_userId: string, signal?: AbortSignal): Promise<MyBalance> {
+    await Promise.resolve()
+    if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+    const user = findMockUserByAccessToken()
+    if (!user) throw new ApiError('UNAUTHORIZED', 401)
+
+    return parseMyBalance(toWireBalance(user))
   }
 }

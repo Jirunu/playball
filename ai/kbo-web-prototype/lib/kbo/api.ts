@@ -5,6 +5,7 @@ import type {
   BatterStats,
   CurrentGameState,
   GameStatus,
+  InningPlayGroup,
   LineupPlayer,
   LineupSlot,
   MetricOption,
@@ -90,6 +91,14 @@ export async function fetchSchedule(date: string): Promise<ScheduleGame[]> {
   return data.games.filter((g) => g.categoryId === "kbo" && g.homeTeamName && g.awayTeamName);
 }
 
+// /schedule/games(목록) 응답은 stadium·선발투수·날씨 등이 비어있다 - 단일 게임
+// 엔드포인트로 보강해야 한다(kbo-cli의 fetchGameBasic 이식, README에는 문서화 안 된
+// 엔드포인트라 처음엔 이 프로토타입에서 빠뜨렸었다).
+export async function fetchGameBasic(gameId: string): Promise<ScheduleGame> {
+  const data = await getJson<{ game: ScheduleGame }>(`/schedule/games/${gameId}`);
+  return data.game;
+}
+
 export async function fetchRelay(gameId: string): Promise<TextRelayData | null> {
   const data = await getJsonCached<{ textRelayData: TextRelayData | null }>(
     `/schedule/games/${gameId}/relay`
@@ -124,6 +133,7 @@ function buildBatterStats(p: LineupPlayer | null): BatterStats | null {
   if (p.so) parts.push(`${p.so}삼진`);
   return {
     name: p.name,
+    pcode: p.pcode,
     seasonAvg: fmtAvg(p.seasonHra),
     todayLine: parts.length > 0 ? parts.join(" ") : null,
   };
@@ -137,6 +147,7 @@ function buildPitcherStats(p: LineupPlayer | null): PitcherStats | null {
   if (p.kk) parts.push(`${p.kk}K`);
   return {
     name: p.name,
+    pcode: p.pcode,
     seasonEra: p.seasonEra?.trim() ? p.seasonEra : null,
     todayLine: parts.length > 0 ? parts.join(" ") : null,
   };
@@ -167,6 +178,30 @@ function collectRecentPlays(relay: TextRelayData, max = 30): string[] {
     if (out.length >= max) break;
   }
   return out;
+}
+
+// 이닝별 중계 — textRelays 를 (이닝, 초/말) 단위로 묶는다. relaysNewestFirst()와 달리
+// 여기서는 오래된 순(no 오름차순)으로 정렬해서 "그 이닝에 실제로 있었던 순서"대로 보여준다.
+function collectInningPlays(relay: TextRelayData): InningPlayGroup[] {
+  const groups = new Map<string, InningPlayGroup>();
+  const sorted = [...relay.textRelays].sort((a, b) => (a.no ?? 0) - (b.no ?? 0));
+  for (const tr of sorted) {
+    const topBottom: "top" | "bottom" = tr.homeOrAway === "0" ? "top" : "bottom";
+    const key = `${tr.inn}-${topBottom}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { inning: tr.inn, topBottom, texts: [] };
+      groups.set(key, group);
+    }
+    for (const opt of tr.textOptions) {
+      const txt = (opt.text ?? "").trim();
+      if (!txt || SENTINEL_RE.test(txt)) continue;
+      group.texts.push(txt);
+    }
+  }
+  return [...groups.values()].sort((a, b) =>
+    a.inning !== b.inning ? a.inning - b.inning : a.topBottom === b.topBottom ? 0 : a.topBottom === "top" ? -1 : 1
+  );
 }
 
 // PTS 운동학으로 플레이트 통과 높이(ft)를 계산. crossPlateY 평면 도달 시각 t 를
@@ -279,6 +314,8 @@ export function normalize(schedule: ScheduleGame, relay: TextRelayData | null): 
     stadium: schedule.stadium ?? null,
     weather: schedule.weatherInfo?.weather ?? null,
     broadChannel: schedule.broadChannel ?? null,
+    homeTeamEmblemUrl: schedule.homeTeamEmblemUrl ?? null,
+    awayTeamEmblemUrl: schedule.awayTeamEmblemUrl ?? null,
     winner: schedule.winner ?? null,
     homeStarter: schedule.homeStarterName ?? null,
     awayStarter: schedule.awayStarterName ?? null,
@@ -302,6 +339,7 @@ export function normalize(schedule: ScheduleGame, relay: TextRelayData | null): 
       batterStats: null,
       pitcherStats: null,
       recentPlays: [],
+      inningPlays: [],
       inningLine: { home: [], away: [] },
       currentAtBatPitches: [],
       lineups: null,
@@ -348,6 +386,7 @@ export function normalize(schedule: ScheduleGame, relay: TextRelayData | null): 
     batterStats: buildBatterStats(findBatter(cs.batter)),
     pitcherStats: buildPitcherStats(findPitcher(cs.pitcher)),
     recentPlays: collectRecentPlays(relay),
+    inningPlays: collectInningPlays(relay),
     inningLine: { home: inningLineHome, away: inningLineAway },
     currentAtBatPitches: parseCurrentAtBat(relay),
     lineups: buildLineups(relay),

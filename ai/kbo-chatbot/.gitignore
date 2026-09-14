@@ -1,4 +1,6 @@
 .env
-.lancedb/
 __pycache__/
 *.pyc
+
+# 구 LanceDB 인덱스 (ADR-0004로 pgvector 전환, 더 이상 코드에서 안 읽음 - 지워도 무방)
+.lancedb/

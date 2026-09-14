@@ -11,13 +11,9 @@ import {
   type SignupInformationErrors,
 } from '@/features/auth/components/signupInformationValidation'
 import type { AvailabilityField } from '@/features/auth/model/types'
+import { ACCENT_BUTTON, FIELD_BUTTON } from '@/features/auth/components/buttonStyles'
 
-type AvailabilityStatus =
-  | 'unchecked'
-  | 'checking'
-  | 'available'
-  | 'unavailable'
-  | 'error'
+type AvailabilityStatus = 'unchecked' | 'checking' | 'available' | 'unavailable' | 'error'
 
 type AvailabilityState = {
   status: AvailabilityStatus
@@ -45,10 +41,7 @@ function isAvailabilityField(field: SignupInformationKey): field is Availability
   return field === 'loginId' || field === 'nickname'
 }
 
-function getAvailabilityMessage(
-  field: AvailabilityField,
-  status: AvailabilityStatus,
-): string {
+function getAvailabilityMessage(field: AvailabilityField, status: AvailabilityStatus): string {
   const label = AVAILABILITY_LABELS[field]
   switch (status) {
     case 'unchecked':
@@ -64,10 +57,7 @@ function getAvailabilityMessage(
   }
 }
 
-function getAvailabilitySubmitError(
-  field: AvailabilityField,
-  status: AvailabilityStatus,
-): string {
+function getAvailabilitySubmitError(field: AvailabilityField, status: AvailabilityStatus): string {
   if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중입니다.`
   if (status === 'unavailable') return `이미 사용 중인 ${AVAILABILITY_LABELS[field]}입니다.`
   if (status === 'error') {
@@ -90,9 +80,7 @@ export default function SignupInformationStep({
   onContinue,
 }: SignupInformationStepProps) {
   const [errors, setErrors] = useState<SignupInformationErrors>({})
-  const [availability, setAvailability] = useState<AvailabilityStates>(
-    INITIAL_AVAILABILITY_STATE,
-  )
+  const [availability, setAvailability] = useState<AvailabilityStates>(INITIAL_AVAILABILITY_STATE)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const submitLockRef = useRef(false)
   const availabilityRequestsRef = useRef<Record<AvailabilityField, AvailabilityRequest>>({
@@ -224,7 +212,7 @@ export default function SignupInformationStep({
   }
 
   return (
-    <form className="space-y-6" noValidate onSubmit={handleSubmit}>
+    <form className="space-y-4" noValidate onSubmit={handleSubmit}>
       {fields.map((field) => {
         const inputId = `signup-${field.key}`
         const descriptionId = `${inputId}-description`
@@ -241,15 +229,17 @@ export default function SignupInformationStep({
 
         return (
           <div className="space-y-2" key={field.key}>
-            <label className="block text-sm font-medium" htmlFor={inputId}>
+            <label className="block text-body-sm font-medium" htmlFor={inputId}>
               {field.label}
             </label>
-            <div className={availabilityField ? 'flex flex-col gap-2 sm:flex-row' : undefined}>
+            <div className="flex items-start gap-2">
               <input
                 aria-describedby={describedBy}
                 aria-invalid={Boolean(error) || availabilityInvalid ? true : undefined}
                 autoComplete={field.autoComplete}
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 aria-invalid:border-red-700"
+                // 테두리가 이 요소의 유일한 식별 수단이라 3:1 이 필요하다. n-400(5.42)과
+                // navy 만 그 선을 넘고 n-100·n-200·n-300 은 전부 미달이다 (§6).
+                className={`${field.width ?? ''} w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed`}
                 id={inputId}
                 maxLength={field.maxLength}
                 name={field.key}
@@ -260,7 +250,7 @@ export default function SignupInformationStep({
               />
               {availabilityField && availabilityState ? (
                 <button
-                  className="shrink-0 rounded-md border border-slate-300 bg-white px-4 py-2 font-medium outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                  className={FIELD_BUTTON}
                   disabled={availabilityState.status === 'checking'}
                   onClick={() => void handleAvailabilityCheck(availabilityField)}
                   type="button"
@@ -269,40 +259,55 @@ export default function SignupInformationStep({
                 </button>
               ) : null}
             </div>
-            <p className="text-sm break-words text-slate-600" id={descriptionId}>
+            <p className="text-body-sm break-words text-n-400" id={descriptionId}>
               {field.description}
             </p>
             {error ? (
-              <p className="text-sm break-words text-red-700" id={errorId}>
+              <p className="text-body-sm break-words text-failed" id={errorId}>
                 {error}
               </p>
             ) : null}
+            {/*
+              빈 칸에는 "중복 확인이 필요합니다" 를 띄우지 않는다. 아직 아무것도 하지
+              않은 사람에게 이미 떠 있는 경고이고, 필드마다 한 줄씩 쌓여 회색 소음이 된다.
+              값을 넣은 순간부터 할 일이 된다.
+            */}
             {availabilityField && availabilityState && availabilityId ? (
               <p
                 aria-live="polite"
-                className={`text-sm break-words ${
+                className={`text-body-sm break-words ${
                   availabilityState.status === 'available'
-                    ? 'font-medium text-emerald-700'
+                    ? 'font-medium text-success'
                     : availabilityInvalid
-                      ? 'text-red-700'
-                      : 'text-slate-600'
+                      ? 'text-failed'
+                      : 'text-n-400'
                 }`}
                 id={availabilityId}
               >
-                {getAvailabilityMessage(availabilityField, availabilityState.status)}
+                {availabilityState.status === 'unchecked' && values[field.key].length === 0
+                  ? ''
+                  : getAvailabilityMessage(availabilityField, availabilityState.status)}
               </p>
             ) : null}
           </div>
         )
       })}
 
-      <button
-        className="w-full rounded-md bg-slate-900 px-4 py-2.5 font-medium text-white outline-none hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-        disabled={isSubmitting}
-        type="submit"
-      >
-        {isSubmitting ? '처리 중…' : '계속'}
-      </button>
+      {/*
+        주 액션은 카드 오른쪽 아래에 둔다. 폼을 다 읽고 내려온 시선이 닿는 자리다.
+        문구는 갈 곳의 이름을 쓴다 — 다른 단계의 이동 버튼과 같은 규칙이다.
+      */}
+      <div className="flex justify-end">
+        <button className={ACCENT_BUTTON} disabled={isSubmitting} type="submit">
+          {isSubmitting ? (
+            '처리 중…'
+          ) : (
+            <>
+              지갑 연결 <span aria-hidden="true">→</span>
+            </>
+          )}
+        </button>
+      </div>
     </form>
   )
 }

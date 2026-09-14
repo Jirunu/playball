@@ -1,0 +1,165 @@
+/**
+ * @file PregameCollectWorker
+ * @description 오늘 경기 중 사전 정보가 없는 것을 AI 서버에서 받아 ai_contents 에 채우는 처리기.
+ */
+
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { KboGameStatus } from '@app/shared';
+import { Prisma } from '../../generated/prisma/client';
+import { AI_PORT, AiError, type AiPort } from '../../clients/ai/ai.port';
+import { PRE_INFO_TYPE } from '../../common/ai-content-types';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import {
+  COLLECT_HOUR_KST,
+  EVENT_CREATION_LEAD_MS,
+} from './kbo-games.constants';
+
+/** 한 번 실행한 결과. 스케줄러가 로그를 남길지 판단하는 데 쓴다. */
+export interface PregameCollectResult {
+  /** 새로 저장한 경기 수 */
+  collected: number;
+  /** AI 조회·저장이 실패한 경기 수 */
+  failed: number;
+}
+
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/** 사전 정보를 만들 이유가 있는 유일한 상태. 취소·종료 경기는 대상이 아니다. */
+const SCHEDULED: KboGameStatus = 'SCHEDULED';
+
+/**
+ * 경기 사전 정보 수집 처리기 (S15P21A503-504).
+ *
+ * ## 왜 정오인가
+ *
+ * 주요 뉴스가 정오 무렵에 뜬다. 그 전에 받으면 전날 내용만 남는데, **경기당 한 번만
+ * 만들어지므로 그 빈약한 내용이 그대로 굳는다.** 시각 게이트가 이 잡의 존재 이유다.
+ *
+ * ## 시각 판정이 스케줄러가 아니라 여기 있는 이유
+ *
+ * 부르는 곳이 둘이다 — cron(매일 정오)과 부팅 보충 실행(아무 때나). cron 만 있으면 게이트가
+ * 필요 없지만, 보충 실행은 09시에도 15시에도 일어난다. **"지금 수집해도 되나" 는 부르는
+ * 쪽이 누구든 성립해야 하는 전제**라 워커가 판정한다. 저장소의 스케줄러들은 타이머라서 단위
+ * 테스트가 없고, 이 판정은 이 티켓에서 제일 틀리기 쉬운 로직이다.
+ */
+@Injectable()
+export class PregameCollectWorker {
+  private readonly logger = new Logger(PregameCollectWorker.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(AI_PORT) private readonly ai: AiPort,
+  ) {}
+
+  /**
+   * 한 번 실행한다.
+   *
+   * **한 경기의 실패가 나머지를 막지 않는다.** 경기마다 따로 잡고 다음으로 넘어간다.
+   * 실패한 경기는 저장하지 않으므로 다음 실행이 다시 후보로 집는다.
+   *
+   * @param now 판정 기준 시각. 테스트가 주입한다
+   */
+  async runOnce(now: Date = new Date()): Promise<PregameCollectResult> {
+    if (kstHour(now) < COLLECT_HOUR_KST) {
+      return { collected: 0, failed: 0 };
+    }
+
+    const games = await this.prisma.kboGame.findMany({
+      where: {
+        // gameDate 는 KST 달력 DATE 라 시각 계산 없이 "오늘" 이 정해진다.
+        gameDate: kstCalendarDate(now),
+        status: SCHEDULED,
+        // 생성 시각(시작 6시간 전)이 이미 지난 경기는 생성 워커가 그 자리에서 채운다.
+        startsAt: { gt: new Date(now.getTime() + EVENT_CREATION_LEAD_MS) },
+        // 완료 기준 — 이미 채워진 경기는 건너뛴다.
+        aiContents: { none: { type: PRE_INFO_TYPE } },
+      },
+      orderBy: { startsAt: 'asc' },
+    });
+
+    let collected = 0;
+    let failed = 0;
+
+    // 순차로 부른다. 한 건이 수십 초지만 하루 5건 안팎이고, 병렬로 던지면 AI 서버의
+    // 뉴스 API 와 LLM 을 동시에 때린다.
+    for (const game of games) {
+      const outcome = await this.collectOne(game);
+      if (outcome === 'stored') collected += 1;
+      else if (outcome === 'failed') failed += 1;
+    }
+
+    return { collected, failed };
+  }
+
+  /**
+   * 한 경기의 사전 정보를 받아 저장한다.
+   *
+   * **`private` 이 아니다** — 생성 워커(S15P21A503-491)가 부른다. 티켓이 *"사전 정보가
+   * 아직 없으면 먼저 수집한 뒤 만든다"* 고 요구하는데, 정오 수집을 놓친 경기(서버가 내려가
+   * 있었거나 일정이 늦게 들어온 경우)가 이벤트만 먼저 생기면 **그 경기는 사전 정보를
+   * 영영 못 받는다.** 수집은 경기당 한 번뿐이기 때문이다.
+   *
+   * 같은 모듈 안이라 depcruise `no-cross-module-import` 와 무관하다.
+   *
+   * @returns `stored` 저장함 · `skipped` 사이에 낀 실행이 이미 넣음 · `failed` 실패
+   */
+  async collectOne(game: {
+    id: bigint;
+    awayTeam: string;
+    homeTeam: string;
+  }): Promise<'stored' | 'skipped' | 'failed'> {
+    try {
+      const brief = await this.ai.fetchPregameBrief({
+        awayTeam: game.awayTeam,
+        homeTeam: game.homeTeam,
+      });
+
+      await this.prisma.aiContent.create({
+        data: {
+          type: PRE_INFO_TYPE,
+          gameId: game.id,
+          // ⚠️ 파생 칸이라 애플리케이션이 채운다. 빠뜨리면 기본값 0 이 들어가
+          // UNIQUE(type, eventKey, gameKey) 가 무의미해진다 (S15P21A503-486).
+          gameKey: game.id,
+          // eventId 는 채우지 않는다 — 한 줄에 두 키를 다 채우면 DB 가 막지 못한다.
+          content: JSON.stringify(brief),
+        },
+      });
+
+      return 'stored';
+    } catch (error) {
+      // 사이에 낀 동시 실행이 먼저 넣었다. 완료 기준 그대로 "이미 채워짐" 이므로
+      // 덮지 않고 넘어간다 — 실패가 아니다.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        return 'skipped';
+      }
+
+      this.logger.warn(
+        `사전 정보 수집 실패 — gameId=${game.id.toString()} ` +
+          `${game.awayTeam} vs ${game.homeTeam} ` +
+          (error instanceof AiError ? error.message : String(error)),
+      );
+      return 'failed';
+    }
+  }
+}
+
+/** KST 기준 시(0-23) */
+function kstHour(now: Date): number {
+  return new Date(now.getTime() + KST_OFFSET_MS).getUTCHours();
+}
+
+/** KST 달력 날짜를 `@db.Date` 비교용 UTC 자정 값으로 만든다. */
+function kstCalendarDate(now: Date): Date {
+  const shifted = new Date(now.getTime() + KST_OFFSET_MS);
+  return new Date(
+    Date.UTC(
+      shifted.getUTCFullYear(),
+      shifted.getUTCMonth(),
+      shifted.getUTCDate(),
+    ),
+  );
+}

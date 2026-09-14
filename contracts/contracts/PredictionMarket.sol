@@ -1,19 +1,81 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.28;
 
+/// @title IPointToken
+/// @notice 이 컨트랙트가 `PointToken` 에게 시키는 일만 추린 최소 표면 (S15P21A503-184).
+///
+/// @dev **파일을 새로 만들지 않고 여기 둡니다.** 쓰는 곳이 `PredictionMarket` 뿐이고,
+///      배포 대상이 아니라 호출 규약일 뿐입니다.
+///
+///      **필요해지는 시점에 하나씩 늘렸습니다.** `transfer`(배당·환불 지급)를 `-195` 가,
+///      `burnFrom`(소각)을 `-198` 이 넣었습니다. 지금 다 적어 두면 "누가 무엇을 쓰는지" 가
+///      흐려지고, 아직 아무도 부르지 않는 선언이 검증 없이 남습니다.
+///
+///      ✅ **`-198` 로 이 인터페이스는 완성됐습니다.** `PredictionMarket` 이 토큰에게 시키는
+///      일이 더 없습니다 — 넣기(`transferFrom`) · 주기(`transfer`) · 없애기(`burnFrom`) ·
+///      묻기(`balanceOf`) 넷이 전부입니다.
+///
+///      실제 구현은 `PointToken.sol` 이고, 세 함수 모두 **마켓만** 부를 수 있습니다.
+///      연결(`setMarket`)은 배포 스크립트가 합니다 — `scripts/deploy-local.ts`.
+interface IPointToken {
+    function balanceOf(address account) external view returns (uint256);
+
+    function transferFrom(address from, address to, uint256 value) external returns (bool);
+
+    /// @dev 마켓 **자신의** 잔액에서 나갑니다. 예치금이 마켓 이름으로 들어와 있으므로
+    ///      배당·환불 지급이 이 함수입니다 (`-195`).
+    function transfer(address to, uint256 value) external returns (bool);
+
+    /// @dev 사용자 잔액에서 **없앱니다.** 인출은 돈이 어디론가 옮겨 가는 것이 아니라
+    ///      사라지는 것입니다 — 실제 지급은 오프체인이고 백엔드가 합니다 (`-199`).
+    ///      그래서 `transfer` 가 아니라 이 함수입니다 (`-198`).
+    function burnFrom(address from, uint256 amount) external;
+}
+
 /// @title PredictionMarket
 /// @notice 예측 이벤트의 생성·참여·확정·정산을 담는 컨트랙트.
 ///
-/// @dev **이 파일은 스텁입니다 (S15P21A503-151).**
-///      이 티켓의 산출물은 구현이 아니라 **계약(ABI)** 입니다. 백엔드가 이 표면을 기다리느라
-///      막혀 있어(`-177`·`-191`) 선언을 먼저 확정합니다. 쓰기 함수 본문은 후속 티켓이 채웁니다.
+/// @dev **표면(ABI)은 S15P21A503-151 이 확정했고, 본문은 티켓별로 채워집니다.**
+///      백엔드가 이 표면을 기다리느라 막혀 있어(`-177`·`-191`) 선언을 먼저 확정했습니다.
 ///
-///        createEvent            → S15P21A503-176
-///        isNonceUsed (비트맵)    → S15P21A503-183
-///        placeBetBatch          → S15P21A503-184
-///        settle · cancel        → S15P21A503-190
-///        claimFor               → S15P21A503-195
-///        withdrawFor            → S15P21A503-198
+///        createEvent            → S15P21A503-176   ✅ 구현됨
+///        비트맵 논스             → S15P21A503-183   ✅ 구현됨 (조회 `isNonceUsed` + 소비 `_tryUseNonce`)
+///        placeBetBatch          → S15P21A503-184   ✅ 구현됨 (EIP-712 검증 + 예치)
+///        settle · cancel        → S15P21A503-190   ✅ 구현됨 (종결 상태 + 풀 집계)
+///        claimFor               → S15P21A503-195   ✅ 구현됨 (배당 지급 · 취소 환불)
+///        withdrawFor            → S15P21A503-198   ✅ 구현됨 (서명 검증 + 소각)
+///        previewOdds            → S15P21A503-316   ✅ 구현됨 (예상 배당 조회)
+///
+///      ⚠️ **`-316` 이 `-151` 이 확정한 표면을 처음으로 늘렸습니다.** 함수가 10개에서 11개가
+///      되었고, `contracts/test/PredictionMarket.ts` §3 의 개수 고정을 함께 올렸습니다.
+///      그 잠금은 *"조회용 헬퍼가 슬쩍 늘면 백엔드가 그것에 기대기 시작한다"* 를 막으려고
+///      있었는데, 이번에는 **백엔드가 기대는 것이 목적**입니다 — `-317` 이 이 값을 내려줍니다.
+///
+///      ✅ **`-198` 로 스텁이 전부 사라졌습니다.** 쓰기 함수 6개가 모두 동작하므로
+///      `_stub()` 과 `error NotImplemented()` 를 제거했습니다. 그것은 **ABI 변경**이라
+///      `abi/PredictionMarket.json` 을 함께 다시 뽑았습니다 — 에러 목록에서 한 항목이 빠집니다.
+///      함수·이벤트 표면은 `-151` 이 확정한 그대로입니다.
+///
+///      ✅ **`-183` 이 넘긴 논스 검증을 `-184` 가 닫았습니다.** `_tryUseNonce` 는 부르는
+///      external 함수가 없어 테스트 없이 머지됐었습니다. `placeBetBatch` 가 첫 호출자가
+///      되면서 `contracts/test/PredictionMarket.ts` §12 가
+///      `docs/plan/blockchain/S15P21A503-183-bitmap-nonce.md` §3-3 의 일곱 가지를 전부 돕니다.
+///
+///      ✅ **`-184` 가 넘긴 풀 집계를 `-190` 이 닫았습니다.**
+///      `EventSettled(…, totalPool, winnerPool, rake)` 의 세 값은 **베팅을 받는 자리에서
+///      누적하지 않으면 나중에 계산할 수 없습니다** — 컨트랙트는 로그를 읽지 못하고,
+///      참가자를 순회할 배열도 없습니다. `placeBetBatch` 의 통과 분기가 `_events[].totalPool`
+///      과 `_optionPool` 을 함께 올리고, `settle` 이 그 두 값을 로그에 싣습니다.
+///      `-184` 가 미룬 이유는 **검증할 수단이 없었기 때문입니다**(조회 함수를 늘릴 수 없고
+///      읽는 함수도 없었습니다). `settle` 이 첫 독자가 되면서 `contracts/test/PredictionMarket.ts`
+///      §13 이 집계를 `EventSettled` 로 직접 확인합니다.
+///
+///      **권한·의존 주소는 S15P21A503-173 이 채웠습니다.**
+///      `token` · `admin` · `relayer` 를 담을 변수가 없어서 `-159`(로컬 배포)가 권한 연결을
+///      못 했고, 그 항목이 `-173` 으로 이관됐습니다. 그때는 저장만 했고,
+///      **`_admin` 으로 실제 판정하는 첫 함수가 `createEvent`(`-176`)입니다.**
+///      `onlyRelayer` 와 토큰 호출은 `-184`(예치) · `-195`(지급) · `-198`(소각) 이 채웠고,
+///      이제 세 주소 모두 실제 판정에 쓰입니다.
 ///
 ///      ---
 ///      **두 개의 호출 경로**
@@ -41,8 +103,13 @@ pragma solidity 0.8.28;
 ///          name    = "PredictionMarket"     (packages/shared EIP712_DOMAIN_NAME)
 ///          version = "1"                     (packages/shared EIP712_DOMAIN_VERSION)
 ///
-///      이 티켓은 값을 기록만 합니다. `eip712Domain()` 같은 조회 함수를 노출하지 않는 이유는
-///      티켓 체크리스트에 없고, 부를 쪽이 아직 없기 때문입니다.
+///      `-184` 가 그 도메인 아래에서 서명할 **구조체 타입**까지 확정했습니다.
+///      `packages/shared/src/eip712.ts` 의 `BET_EIP712_TYPES` 와 같은 값입니다.
+///
+///          Bet(uint256 eventId,address bettor,uint8 optionIndex,uint256 amount,uint256 nonce,uint64 deadline)
+///
+///      `eip712Domain()` 같은 조회 함수는 여전히 노출하지 않습니다 — 부를 쪽이 없고,
+///      테스트가 external 함수 10개를 고정하고 있습니다.
 ///
 ///      ---
 ///      **타입 폭의 근거는 ERD v4.3(`be/prisma/schema.prisma`)입니다.**
@@ -60,24 +127,36 @@ contract PredictionMarket {
     // 배치는 한 건이 실패해도 되돌리지 않고 거절 로그를 남기고 다음으로 넘어갑니다
     // (S15P21A503-184). 그래서 "왜 떨어졌는지" 를 revert 가 아니라 **이벤트로** 알려야 합니다.
     //
-    // **이름은 공유 패키지 `packages/shared/src/reject-reasons.ts` 의 REJECT_REASONS 와
+    // **이름과 번호가 공유 패키지 `packages/shared/src/reject-reasons.ts` 의 REJECT_REASONS 와
     // 한 글자도 다르지 않아야 합니다.** 그 파일이 화면 문구까지 들고 있는 원천입니다.
-    // 목록은 `-184` 가 "각각 사유 코드로 구분한다" 고 명시한 네 가지입니다.
     //
-    // 만료(deadline 초과)는 여기 없습니다 — 체인에 도달하지 못한 건이라 거절 로그가 없고,
-    // 릴레이어가 bets.failReason 에 적습니다(합의 가이드 D5).
+    // ✅ **번호를 S15P21A503-184 가 확정했습니다.** `-151` 이 선언 순서를 임시로 잡아 두고
+    //    "숫자 ↔ 문자열 매핑은 -184 가 정한다" 고 남겼던 항목입니다. 공유 패키지 표를 정본으로
+    //    삼고 이쪽을 맞췄습니다 — 그 표가 합의 가이드 §4-5 이고 인덱서
+    //    (`be/src/indexer/handlers/bet.ts`)가 `rejectReasonFromNumber` 로 그대로 조회하기
+    //    때문입니다. 번호가 어긋나면 **에러 없이** failReason 에 UNKNOWN_REASON_n 이 쌓입니다.
     //
-    // ⚠️ **숫자 ↔ 문자열 매핑은 이 티켓이 정하지 않습니다.** 공유 패키지 주석이
-    // "그 번호는 S15P21A503-184 가 정한다" 고 못 박았습니다. 여기 선언 순서는 그 결정의
-    // 입력이지 확정이 아닙니다. 이벤트 인자가 uint8 이라 순서가 바뀌어도 ABI 는 그대로입니다.
+    // 이벤트 인자가 uint8 이라 이 재정렬로 ABI 는 바뀌지 않았습니다.
+    //
+    // 만료(DEADLINE_EXPIRED)가 여기 **있습니다.** `-151` 은 "체인에 도달하지 못한 건이라 거절
+    // 로그가 없다" 고 적었지만, ADR-0006 §결과 3 이 `placeBetBatch` 에 만료 요청 거부를
+    // 요구합니다. 거부한 사실을 로그로 남기지 않으면 그 항목은 흔적 없이 사라집니다.
+    // 인덱서의 거절 처리는 `status === REJECTED` 로 멱등해서, 릴레이어가 이미 만료 처리한
+    // 건에 이 로그가 도착해도 잔액이 두 번 복구되지 않습니다.
+    //
+    // 8·9(ALREADY_CLAIMED·NOTHING_TO_CLAIM)는 넣지 않습니다 — 수령 경로(`-195`) 전용이고
+    // 그쪽은 배치가 아니라 revert 입니다.
     //
     // NONE 을 0 에 둔 이유: uint8 의 기본값이 0 이므로 "사유 없음" 이 기본이어야 합니다.
     // ─────────────────────────────────────────────────────────────
     enum RejectReason {
         NONE,
-        EVENT_CLOSED,
+        SIGNATURE_INVALID,
+        DEADLINE_EXPIRED,
+        NONCE_ALREADY_USED,
+        EVENT_NOT_OPEN,
+        ALREADY_PARTICIPATED,
         AMOUNT_OUT_OF_RANGE,
-        DUPLICATE_BET,
         INSUFFICIENT_BALANCE
     }
 
@@ -107,8 +186,8 @@ contract PredictionMarket {
     // 그래서 **프로젝션에 필요한 값이 로그에 전부 있어야** 합니다 — 나중에 조회로
     // 메꾸려 하면 재구축(replay)이 과거 상태를 복원할 수 없습니다.
     //
-    // `indexed` 는 인덱서가 topic 으로 골라 받을 값에만 붙입니다
-    // (`DemoEmitter.sol` 의 판단 그대로). 이벤트당 최대 3개이고, 금액·논스는 data 에 둡니다.
+    // `indexed` 는 인덱서가 topic 으로 골라 받을 값에만 붙입니다.
+    // 이벤트당 최대 3개이고, 금액·논스는 data 에 둡니다.
     // ─────────────────────────────────────────────────────────────
 
     /// @notice 이벤트가 생성됐습니다.
@@ -193,9 +272,6 @@ contract PredictionMarket {
     //    `'error NotAdmin()'` 조각을 추가해야 합니다. 그 변경은 이 티켓 범위 밖입니다.
     // ─────────────────────────────────────────────────────────────
 
-    /// @dev 스텁 전용. 후속 티켓이 본문을 채울 때 제거됩니다.
-    error NotImplemented();
-
     /// @dev 관리자 경로(createEvent·settle·cancel). `-153` 이 요청한 NOT_ADMIN 분기 대상입니다.
     error NotAdmin();
 
@@ -212,6 +288,21 @@ contract PredictionMarket {
     /// @dev winningOption·optionIndex 가 optionCount 범위를 벗어났습니다.
     error InvalidOption();
 
+    // ── 생성 인자 검증 (S15P21A503-176) ──
+    //
+    // 셋 다 **로그를 되돌릴 수 없다**는 사실에서 나옵니다. 잘못된 값으로 한 번 발행되면
+    // 인덱서가 그것으로 프로젝션을 만들고, 이 컨트랙트에는 수정 함수가 없습니다(ADR-0002).
+    // 그래서 "이 값이면 그 이벤트는 영영 쓸모없다" 는 것만 골라 막습니다.
+
+    /// @dev 마감이 이미 지났습니다. 태어날 때부터 아무도 베팅할 수 없는 이벤트가 됩니다.
+    error InvalidClosesAt();
+    /// @dev 선택지가 2개 미만입니다. 인덱서가 `betting_options` 를 그 개수만큼 만들므로
+    ///      화면이 고를 것 없는 목록을 받습니다.
+    error InvalidOptionCount();
+    /// @dev `minAmount == 0` 이거나 `maxAmount < minAmount` 입니다.
+    ///      후자면 `-184` 가 모든 항목을 `AMOUNT_OUT_OF_RANGE` 로 거절합니다.
+    error InvalidBetRange();
+
     /// @dev 수령할 금액이 없습니다 (미적중 또는 정산 전).
     error NothingToClaim();
     /// @dev 중복 수령 차단 (`-195`).
@@ -223,11 +314,19 @@ contract PredictionMarket {
     error SignatureExpired();
     error InsufficientBalance();
 
+    /// @dev 인출 금액이 0 입니다 (`-198`).
+    ///
+    ///      **0 을 통과시키면 되돌릴 수 없는 로그가 남습니다.** `burnFrom(account, 0)` 은
+    ///      성공하고 `Withdrawn(account, 0, nonce)` 가 발행돼, `-199` 가 0 포인트짜리 인출
+    ///      내역을 만들고 논스도 하나 소비됩니다. `claimFor` 가 `payout == 0` 을
+    ///      `NothingToClaim` 으로 되돌리는 것과 같은 판단입니다.
+    ///
+    ///      릴레이어가 만들어 낼 수 있는 값은 아닙니다 — `amount` 는 서명 안에 있습니다.
+    ///      막는 대상은 **0 이 서명 흐름까지 들어온 프론트·백엔드의 실수**입니다.
+    error InvalidAmount();
+
     // ─────────────────────────────────────────────────────────────
-    // 상태 — 스텁이 유지해야 하는 최소 집합.
-    //
-    // 비트맵 논스만 둡니다. 이벤트·베팅 저장 구조는 후속 티켓이 정합니다 —
-    // 여기서 미리 정하면 그쪽 설계를 제약합니다.
+    // 상태
     // ─────────────────────────────────────────────────────────────
 
     /// @dev account → (논스 상위 248비트) → 256비트 워드.
@@ -236,17 +335,191 @@ contract PredictionMarket {
     mapping(address => mapping(uint256 => uint256)) private _nonceBitmap;
 
     // ─────────────────────────────────────────────────────────────
+    // 이벤트의 생애 상태 — S15P21A503-190
+    //
+    // **한 축입니다.** `bool settled` · `bool cancelled` 두 개로 두면
+    // `settled && cancelled` 라는 조합이 **타입 안에 존재하고**, 그것을 막는 것은 각 함수에
+    // 넣은 검사뿐입니다. 즉 "확정과 취소는 상호 배타" 라는 불변식이 타입이 아니라 코드
+    // 규율에 얹힙니다 — 나중에 상태를 세우는 세 번째 경로가 생기면 한쪽만 세워도 컴파일됩니다.
+    // enum 이면 그 조합을 **표현할 수조차 없습니다.**
+    //
+    // 그리고 검사도 하나 줄어듭니다 — `_checkBet` 이 `state != OPEN` 한 줄로 끝납니다.
+    // bool 두 개였다면 "왜 `cancelled` 만 보고 `settled` 는 안 보는가" 를 설명해야 했습니다.
+    //
+    // **`CLOSED` 를 넣지 않습니다.** DB 의 `BETTING_EVENT_STATUSES` 는 4종이지만
+    // `packages/shared/src/statuses.ts` 가 적어 둔 대로 `CLOSED` 는 **체인 로그가 없는 유일한
+    // 상태**입니다 — `closesAt` 과 `block.timestamp` 의 비교로 파생되므로, 컨트랙트가
+    // 저장하면 누군가 이벤트마다 전이 함수를 불러 줘야 합니다.
+    // 이 enum 은 DB 상태 목록의 **부분집합이고 1:1 대응이 아닙니다.**
+    //
+    // `OPEN` 이 0 이어야 합니다. 구조체의 기본값이 0 이므로 `createEvent` 가 무엇을 넣든
+    // 새 이벤트는 열린 상태로 태어납니다.
+    // ─────────────────────────────────────────────────────────────
+    enum EventState {
+        OPEN,
+        SETTLED,
+        CANCELLED
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 이벤트 장부 — S15P21A503-176 이 정하고 `-190` 이 늘렸습니다.
+    //
+    // `-176` 은 **`createEvent` 가 쓰는 값만** 담았습니다. 정산 결과와 풀 집계를 미룬 이유는
+    // "그 값의 모양은 그것을 구현하는 티켓이 정하는 편이 낫다(`-184`·`-190`)" 였습니다.
+    // `-190` 이 세 개를 더했고, **셋 다 그 시점에 기록하지 않으면 영영 복원할 수 없는 값**입니다
+    // (컨트랙트는 로그를 읽지 못합니다).
+    //
+    //   winningOptionIndex  settle 이 기록. `-195` 가 적중을 판정할 유일한 근거
+    //   state               종결 상태. "이벤트당 한 번" 과 상호 배타의 근거
+    //   totalPool           placeBetBatch 가 누적. EventSettled 에 실립니다
+    //
+    // `winningOptionIndex`·`state` 를 `optionCount` 옆에 둔 것은 **슬롯을 늘리지 않기**
+    // 위해서입니다 — `closesAt`(64) + `optionCount`(8) + `winningOptionIndex`(8) +
+    // `state`(8, enum 은 uint8 로 저장) 가 한 슬롯(256)에 들어갑니다.
+    //
+    // **구조체를 통째로 내보내는 조회 함수는 없습니다.** `contracts/test/PredictionMarket.ts` 의
+    // "external 함수는 계획한 11개뿐이다" 가 초과를 실패시킵니다. `public` 상태 변수도
+    // getter 를 만들므로 쓰지 않습니다. 노출하지 않아도 되는 이유는 인덱서가 조회를 하지 않고
+    // **로그만** 보기 때문입니다(ADR-0002). 같은 컨트랙트 안의 후속 함수는 직접 읽습니다.
+    //
+    // `-316`의 previewOdds는 배당률에 필요한 순풀과 선택지 풀만 공개합니다.
+    // 이벤트 구조체 전체를 반환하지 않으며, 서버의 표시용 배당률 계산에 사용합니다.
+    // ─────────────────────────────────────────────────────────────
+
+    struct Event {
+        bytes32 metadataHash;
+        uint64 closesAt;
+        uint8 optionCount;
+        uint8 winningOptionIndex;
+        EventState state;
+        uint256 minBet;
+        uint256 maxBet;
+        uint256 totalPool;
+    }
+
+    /// @dev eventId → 이벤트. id 는 1부터이므로 0번 자리는 비어 있습니다.
+    mapping(uint256 => Event) private _events;
+
+    /// @dev eventId → optionIndex → 그 선택지에 걸린 합계. `winnerPool` 의 원천입니다 (`-190`).
+    ///
+    ///      **`totalPool` 을 이 표에서 순회해 더하지 않는 이유**: `optionCount` 는 최대 255
+    ///      이고, 그러면 `settle` 의 가스가 선택지 개수에 비례합니다. 베팅 한 건당 저장소
+    ///      쓰기를 하나 더 쓰는 편이 정산 쪽 상한을 예측 가능하게 만듭니다.
+    mapping(uint256 => mapping(uint8 => uint256)) private _optionPool;
+
+    // ─────────────────────────────────────────────────────────────
+    // 참가 기록 — S15P21A503-184
+    //
+    // `amount != 0` 이 곧 "이 사람은 이 이벤트에 참가했다" 입니다. 그래서 중복 참가 판정
+    // (ALREADY_PARTICIPATED)이 읽기 한 번으로 끝납니다. 별도 bool 을 두면 슬롯이 하나 늘고
+    // 두 값이 어긋날 여지가 생깁니다 — `createEvent` 가 `minAmount == 0` 을 막으므로
+    // (`InvalidBetRange`) 예치된 베팅의 금액은 절대 0 이 될 수 없습니다.
+    //
+    // `betting_events` 의 `@@unique([eventId, walletAddress])` 주석이 적어 둔
+    // *"1인 1이벤트 1회 — 접수 시점에 걸린다(**컨트랙트 체크와 이중 방어**)"* 의 그 체크입니다.
+    // 접수 API(`-185`)가 DB 에서 막고, 여기서 체인이 한 번 더 막습니다.
+    //
+    // `optionIndex` 를 함께 담는 이유는 `-195`(수령)가 "어디에 걸었는지" 를 알아야 하기
+    // 때문입니다. 같은 쓰기에서 같이 남기지 않으면 나중에 복원할 수 없습니다 — 로그는
+    // 컨트랙트가 읽지 못합니다.
+    // ─────────────────────────────────────────────────────────────
+
+    struct Bet {
+        uint8 optionIndex;
+        uint256 amount;
+    }
+
+    /// @dev eventId → 참가자 → 베팅. 없으면 `amount == 0` 입니다.
+    mapping(uint256 => mapping(address => Bet)) private _bets;
+
+    // ─────────────────────────────────────────────────────────────
+    // 수령 기록 — S15P21A503-195
+    //
+    // **`_bets` 의 `amount` 를 0 으로 지워 대신하지 않습니다.** `amount != 0` 은 `-184` 가
+    // "이 사람은 참가했다" 의 뜻으로 쓰고 있어서(`ALREADY_PARTICIPATED` 판정), 지우면 한 값이
+    // 두 가지를 뜻하게 됩니다. 그러면 두 번째 수령의 답이 `NothingToClaim` 이 되어
+    // **`AlreadyClaimed` 를 발생시키는 경로가 사라집니다** — 그 에러는 `-151` 이 ABI 에 못 박았고
+    // 테스트가 셀렉터 `0x646cf558` 을 고정합니다.
+    //
+    // 사용자에게 "받을 게 없다" 와 "이미 받았다" 는 다른 말입니다. 앞의 것은 미적중이고
+    // 뒤의 것은 지갑을 확인하라는 뜻입니다.
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev eventId → 참가자 → 수령 완료 여부. 중복 수령을 막는 유일한 근거입니다.
+    mapping(uint256 => mapping(address => bool)) private _claimed;
+
+    /// @dev 지금까지 만들어진 개수이자 마지막 id. **id 는 1부터 시작합니다.**
+    ///      0 을 유효한 id 로 쓰면 `uint256` 의 기본값과 겹쳐 "없는 이벤트" 와
+    ///      "0번 이벤트" 가 구분되지 않습니다. `betting_events` 의 BIGSERIAL 도 1부터입니다.
+    ///      존재 판정은 `id != 0 && id <= _eventCount` 입니다 (`-184`·`-190` 이 씁니다).
+    uint256 private _eventCount;
+
+    // ─────────────────────────────────────────────────────────────
+    // 권한·의존 주소 — S15P21A503-173 이 **저장까지만** 했습니다.
+    //
+    // `-159` 가 "릴레이어와 관리자 계정 설정" 을 채우지 못한 이유가 이 세 변수의 부재였고,
+    // 그 항목이 `-173`(포인트 토큰 구현)으로 이관됐습니다. 그래서 저장 공간과 조회만
+    // 여기서 만들었고, **판정은 각 쓰기 함수를 구현하는 티켓이 넣습니다.**
+    // `createEvent` 가 `_admin` 을 처음 썼고(`-176`), `_relayer` 와 `_token` 은 아직
+    // 아무도 쓰지 않습니다 — `-184`·`-190`·`-195`·`-198` 의 몫입니다.
+    //
+    // 셋 모두 immutable 입니다. 배포 시점에 대상이 전부 존재하기 때문입니다 —
+    // `PointToken` 이 먼저 배포되고, 관리자·릴레이어는 사람이 들고 있는 지갑입니다.
+    // 반대 방향(토큰이 이 컨트랙트의 주소를 아는 것)만 배포 순서상 뒤여서
+    // `PointToken.setMarket` 이 필요합니다 (`PointToken.sol` 상단 주석).
+    //
+    //     ① PointToken 배포            constructor(minter)
+    //     ② PredictionMarket 배포       constructor(token, admin, relayer)   ← 여기
+    //     ③ token.setMarket(마켓주소)    민터만 · 1회만
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev 포인트 원장. 예치·배당·소각을 이 주소에 요청합니다.
+    address private immutable _token;
+
+    /// @dev 관리자 직접 전송 경로(`createEvent`·`settle`·`cancel`)의 허용 주소.
+    address private immutable _admin;
+
+    /// @dev 릴레이어 대납 경로(`placeBetBatch`·`claimFor`·`withdrawFor`)의 허용 주소.
+    address private immutable _relayer;
+
+    /// @dev 0 주소를 권한·의존 대상으로 지정. 배포 인자 검증 전용입니다.
+    error ZeroAddress();
+
+    /// @param token_ `PointToken` 주소. 이 컨트랙트보다 먼저 배포됩니다.
+    /// @param admin_ 관리자 지갑 (`CHAIN_ADMIN_PRIVATE_KEY`). 민터와 같은 계정입니다.
+    /// @param relayer_ 릴레이어 지갑 (`CHAIN_RELAYER_PRIVATE_KEY`).
+    constructor(address token_, address admin_, address relayer_) {
+        if (token_ == address(0) || admin_ == address(0) || relayer_ == address(0)) {
+            revert ZeroAddress();
+        }
+
+        _token = token_;
+        _admin = admin_;
+        _relayer = relayer_;
+    }
+
+    // ─────────────────────────────────────────────────────────────
     // 1. 관리자 직접 전송 — 셀렉터가 `-153` 과 일치해야 합니다.
     // ─────────────────────────────────────────────────────────────
 
-    /// @notice 예측 이벤트를 생성합니다.
-    /// @dev 셀렉터 `0xb1dadca5`. 관리자만 호출할 수 있습니다 (`-176`).
+    /// @notice 예측 이벤트를 생성합니다. **관리자만 호출할 수 있습니다** (`-176` 완료 기준).
+    /// @dev 셀렉터 `0xb1dadca5`.
+    ///
+    ///      **표시 문자열은 올라오지 않습니다** (`-176` 완료 기준). 인자가 `metadataHash`
+    ///      하나뿐인 것이 그 사실을 강제합니다 — 제목·설명·라벨은 백엔드 대기소
+    ///      (`pending_event_metadata`)에 남고, 인덱서가 그것으로 해시를 재계산해 대조합니다
+    ///      (`-178`). 즉 이 컨트랙트는 사람이 읽는 값을 **가질 수 없습니다.**
+    ///
+    ///      `block.timestamp` 로 마감을 판정합니다. 채굴자가 초 단위로 밀 수 있지만
+    ///      마감이 분·시간 단위라 영향이 없습니다.
+    ///
     /// @param metadataHash 제목·설명·라벨 배열·startsAt 을 직렬화한 해시. 표시 문자열은 올리지 않습니다.
     /// @param closesAt 온체인 마감 시각(유닉스 초). 화면 마감은 여기서 전역 여유 상수를 뺀 값입니다.
     /// @param optionCount 선택지 개수. 생성 로그에 실려 인덱서가 그만큼 행을 만듭니다.
     /// @param minAmount 최소 베팅액 (decimals 0 이므로 값이 곧 포인트 수).
     /// @param maxAmount 최대 베팅액.
-    /// @return eventId 생성된 이벤트 식별자.
+    /// @return eventId 생성된 이벤트 식별자. 1부터 1씩 늘어납니다.
+    ///         백엔드가 이 값을 `betting_events.chainEventId` 로 받습니다.
     function createEvent(
         bytes32 metadataHash,
         uint64 closesAt,
@@ -254,32 +527,128 @@ contract PredictionMarket {
         uint256 minAmount,
         uint256 maxAmount
     ) external returns (uint256 eventId) {
-        metadataHash;
-        closesAt;
-        optionCount;
-        minAmount;
-        maxAmount;
-        // 반환값 이름은 ABI 의 outputs[0].name 으로 나가므로 유지한다.
-        // 이름만 두고 쓰지 않으면 경고가 나므로 한 번 참조한다.
-        eventId;
-        _stub();
+        if (msg.sender != _admin) revert NotAdmin();
+
+        if (closesAt <= block.timestamp) revert InvalidClosesAt();
+        if (optionCount < 2) revert InvalidOptionCount();
+        if (minAmount == 0 || maxAmount < minAmount) revert InvalidBetRange();
+
+        eventId = ++_eventCount;
+
+        // 뒤 세 필드는 기본값이지만 이름 있는 생성은 전부 적어야 합니다.
+        // `-190` 이 더한 값들이고, 각각 `settle`(둘)과 `placeBetBatch`(하나)가 채웁니다.
+        _events[eventId] = Event({
+            metadataHash: metadataHash,
+            closesAt: closesAt,
+            optionCount: optionCount,
+            minBet: minAmount,
+            maxBet: maxAmount,
+            winningOptionIndex: 0,
+            state: EventState.OPEN,
+            totalPool: 0
+        });
+
+        // 저장한 값과 로그의 값이 같아야 합니다. 인덱서는 로그만 보고(ADR-0002),
+        // 베팅 판정은 저장분을 보므로 둘이 어긋나면 화면과 체인이 다른 규칙을 씁니다.
+        emit EventCreated(
+            eventId,
+            metadataHash,
+            closesAt,
+            optionCount,
+            minAmount,
+            maxAmount
+        );
     }
 
-    /// @notice 결과를 확정합니다.
+    /// @notice 결과를 확정합니다. **관리자만 호출할 수 있습니다.**
     /// @dev 셀렉터 `0xf0d82e27`. 마감 이후 이벤트당 한 번만 가능하고
     ///      **되돌리는 함수는 존재하지 않습니다** (`-190` 완료 기준).
+    ///      `state` 를 `SETTLED` 에서 다른 값으로 바꾸는 대입이 이 컨트랙트에 없습니다.
+    ///
+    ///      **검사 순서에는 근거가 있습니다.**
+    ///
+    ///        ① 권한   → NotAdmin
+    ///        ② 존재   → EventNotFound
+    ///        ③ 취소됨 → AlreadyCancelled
+    ///        ④ 확정됨 → AlreadySettled
+    ///        ⑤ 마감 전 → EventNotClosed
+    ///        ⑥ 범위   → InvalidOption
+    ///
+    ///      **③④ 가 ⑤ 보다 앞입니다.** 종결된 이벤트에 대한 답은 마감 여부와 무관하게 같아야
+    ///      합니다 — 이미 확정된 이벤트에 `EventNotClosed` 가 나오면 호출자는 "기다리면 되는
+    ///      상황" 으로 오해합니다.
+    ///
+    ///      **⑥ 이 마지막인 이유**는 그것만이 인자 자체의 문제이고, ①~⑤ 를 통과한 뒤에야
+    ///      `optionCount` 를 신뢰할 수 있기 때문입니다(없는 이벤트의 `optionCount` 는 0 입니다).
+    ///
+    ///      **마감 경계는 같은 초부터 열립니다.** `_checkBet` 이 `block.timestamp >= closesAt`
+    ///      을 "닫힘" 으로 보므로 그 경계를 그대로 뒤집었습니다. 두 함수가 다른 경계를 쓰면
+    ///      아무도 걸 수 없고 확정도 안 되는 1초가 생깁니다.
+    ///
+    /// @param eventId 대상 이벤트. 1부터입니다.
+    /// @param winningOption 적중 선택지. `optionCount` 범위 안이어야 합니다.
     function settle(uint256 eventId, uint8 winningOption) external {
-        eventId;
-        winningOption;
-        _stub();
+        if (msg.sender != _admin) revert NotAdmin();
+        if (eventId == 0 || eventId > _eventCount) revert EventNotFound();
+
+        Event storage betEvent = _events[eventId];
+
+        if (betEvent.state == EventState.CANCELLED) revert AlreadyCancelled();
+        if (betEvent.state == EventState.SETTLED) revert AlreadySettled();
+        if (block.timestamp < betEvent.closesAt) revert EventNotClosed();
+        if (winningOption >= betEvent.optionCount) revert InvalidOption();
+
+        betEvent.state = EventState.SETTLED;
+        betEvent.winningOptionIndex = winningOption;
+
+        uint256 totalPool = betEvent.totalPool;
+        uint256 winnerPool = _optionPool[eventId][winningOption];
+
+        // ── 수수료 ──
+        //
+        // **식과 그 근거는 `_rake` 에 있습니다.** `-195` 가 그리로 옮겼습니다 — `claimFor` 가
+        // 지급액을 구할 때 같은 값이 필요한데 `rake` 는 로그로만 나가고 저장되지 않기
+        // 때문입니다. 두 곳에 적으면 갈라지는 순간 **로그에 실린 배당 총액과 실제 지급 총액이
+        // 달라집니다.**
+        //
+        // ⚠️ **DB 쪽은 아직 전액 환불입니다** — 그 전환은 `-290`(정산)·`-291`(마일리지)입니다.
+        //    두 티켓이 머지되기 전까지 적중자 0명 정산에서 체인과 DB 가 다른 값을 말합니다.
+        uint256 rake = _rake(totalPool, winnerPool);
+
+        emit EventSettled(eventId, winningOption, totalPool, winnerPool, rake);
     }
 
-    /// @notice 이벤트를 취소합니다.
+    /// @notice 이벤트를 취소합니다. **관리자만 호출할 수 있습니다.**
     /// @dev 셀렉터 `0x40e58ee5`. 확정 이전에만 가능하고, 수수료 없이 전액 환불
     ///      대상으로 만듭니다 (`-190` 완료 기준).
+    ///
+    ///      **마감 여부를 보지 않습니다.** 완료 기준에 시각 조건이 없고, KBO 의 취소는
+    ///      마감 전후 양쪽에서 옵니다.
+    ///
+    ///        경기 시작 전 우천 취소                     → 마감 **전**
+    ///        강우 노게임 (5이닝 이내 강우 취소)           → 마감 **후** (경기 진행 중 결정)
+    ///
+    ///      어느 한쪽으로 좁히면 실제로 일어나는 경우를 담지 못합니다. `EventNotClosed` 는
+    ///      `settle` 에만 쓰입니다. `packages/shared/src/statuses.ts` 의 전이 표기
+    ///      (`OPEN → CANCELLED` 가 따로 있는 것)도 같은 사실을 적어 두었습니다.
+    ///
+    ///      **수수료를 계산하지 않습니다.** 이 함수에 수수료가 등장하지 않는다는 것이
+    ///      "수수료 없이 전액 환불 대상" 의 구현입니다. 예치금은 그대로 컨트랙트에 남고
+    ///      실제 환불 지급은 `-195`(`claimFor` → `Refunded`)입니다.
+    ///
+    /// @param eventId 대상 이벤트. 1부터입니다.
     function cancel(uint256 eventId) external {
-        eventId;
-        _stub();
+        if (msg.sender != _admin) revert NotAdmin();
+        if (eventId == 0 || eventId > _eventCount) revert EventNotFound();
+
+        Event storage betEvent = _events[eventId];
+
+        if (betEvent.state == EventState.SETTLED) revert AlreadySettled();
+        if (betEvent.state == EventState.CANCELLED) revert AlreadyCancelled();
+
+        betEvent.state = EventState.CANCELLED;
+
+        emit EventCancelled(eventId);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -291,16 +660,153 @@ contract PredictionMarket {
     ///      다음 항목으로 넘어갑니다 (`-184` 완료 기준). 그래서 이 함수 자체가 revert 하는
     ///      경우는 릴레이어 권한 실패뿐이어야 합니다.
     ///      묶음 편성 정책(건수·경과시간·만료 임박 제외)은 백엔드 릴레이어(`-186`)의 몫입니다.
+    ///
+    ///      **왜 revert 가 아니라 로그인가 — 가스 문제가 아닙니다.**
+    ///      접수(`-185`)는 잔액을 **먼저 깎고** 요청을 대기열에 넣습니다. 거절이 로그로
+    ///      나오지 않으면 인덱서(`be/src/indexer/handlers/bet.ts`)가 그 사실을 알 수 없고,
+    ///      **깎인 포인트를 되돌려 줄 자리가 사라집니다.**
+    ///
+    ///      **검사 순서에는 근거가 있습니다.**
+    ///
+    ///        ① 서명   → SIGNATURE_INVALID(1)
+    ///        ② 만료   → DEADLINE_EXPIRED(2)
+    ///        ③ 논스   → NONCE_ALREADY_USED(3)
+    ///        ④ 이벤트 → EVENT_NOT_OPEN(4)
+    ///        ⑤ 중복   → ALREADY_PARTICIPATED(5)
+    ///        ⑥ 금액   → AMOUNT_OUT_OF_RANGE(6)
+    ///        ⑦ 잔액   → INSUFFICIENT_BALANCE(7)
+    ///
+    ///      **① 이 맨 앞인 이유는 가스가 아니라 신뢰입니다.** 서명을 확인하기 전의 `bettor`
+    ///      는 릴레이어가 적어 넣은 값일 뿐입니다. ① 을 먼저 통과시키면 ②~⑦ 의 거절 로그가
+    ///      전부 **서명으로 확인된 주소**를 싣게 됩니다. 확인되지 않은 주소를 싣는 로그는
+    ///      `SIGNATURE_INVALID` 하나뿐입니다.
+    ///
+    ///      **② 가 ③ 보다 앞입니다.** 만료된 서명은 논스를 소비시키지 않습니다 — 어차피 다시
+    ///      쓸 수 없는 서명이고, 소비시키면 "쓴 적 없는 논스가 사용됨으로 보이는" 상태가 됩니다.
+    ///
+    ///      **③ 이 ④~⑦ 보다 앞입니다.** 서명이 진짜이고 만료도 아니면 그 요청은 이 자리에서
+    ///      결론이 납니다 — 통과든 거절이든. 논스를 여기서 소비해야 같은 서명이 두 번 판정되지
+    ///      않습니다. 두 번 판정되면 `BetRejected` 가 두 번 나오고 인덱서가 같은 행을 두 번 봅니다.
+    ///
+    ///      **⑦ 을 우리가 먼저 검사하는 것이 필수입니다.** `PointToken._transfer` 는 잔액이
+    ///      모자라면 `InsufficientBalance()` 로 **되돌립니다.** 그러면 배치 전체가 되돌아가
+    ///      완료 기준("한 건이 실패해도 되돌리지 않는다")이 깨집니다. 먼저 확인해야 그 revert
+    ///      가 발생할 수 없습니다.
+    ///
+    ///      ✅ **통과 분기가 풀 집계를 누적합니다** (`-190`). `settle` 이 그 값을 읽습니다.
     function placeBetBatch(BetRequest[] calldata requests) external {
-        requests;
-        _stub();
+        // 이 함수의 유일한 revert 입니다. 권한이 없으면 배치가 성립할 수 없으므로
+        // 항목별 거절로 다룰 수 없습니다.
+        if (msg.sender != _relayer) revert NotRelayer();
+
+        // 도메인 분리자는 **배치당 한 번만** 계산합니다. 항목마다 계산해도 값이 같습니다.
+        bytes32 domainSeparator = _domainSeparator();
+
+        for (uint256 i = 0; i < requests.length; i++) {
+            BetRequest calldata request = requests[i];
+
+            // ── ① 서명 ──
+            //
+            // 0 주소를 먼저 봅니다. `ecrecover` 도 실패하면 `address(0)` 을 돌려주므로,
+            // 그 검사가 없으면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
+            //
+            // **이 한 줄의 로그만 서명으로 확인되지 않은 `bettor` 를 싣습니다.** 그래도 남기는
+            // 이유는 완료 기준이 "거절 로그를 남긴 뒤 다음 항목으로" 이기 때문입니다 —
+            // 조용히 건너뛰면 그 항목은 흔적 없이 사라지고, 접수 건은 만료될 때까지
+            // 대기 상태로 남습니다. 인덱서가 `(bettor, nonce)` 로 **대기 중인 접수 건을
+            // 찾지 못하면 건너뛰므로**(`bet.ts` 의 `findBet`), 아무 주소나 실어도 남의 행이
+            // 바뀌지는 않습니다.
+            if (
+                request.bettor == address(0) ||
+                _recoverBetSigner(domainSeparator, request) != request.bettor
+            ) {
+                emit BetRejected(request.bettor, request.nonce, uint8(RejectReason.SIGNATURE_INVALID));
+                continue;
+            }
+
+            // ── ② 만료 ── ADR-0006 §결과 3 이 요구한 검사입니다.
+            //
+            // 받아들이면 릴레이어가 이미 만료 처리해 잔액을 복구한 건에 온체인 차감이
+            // 겹쳐 **포인트가 새로 생겨납니다.**
+            if (block.timestamp > request.deadline) {
+                emit BetRejected(request.bettor, request.nonce, uint8(RejectReason.DEADLINE_EXPIRED));
+                continue;
+            }
+
+            // ── ③ 논스 ── 여기부터 이 서명은 소비됐습니다. 아래 어느 분기로 가든 다시 쓸 수 없습니다.
+            if (!_tryUseNonce(request.bettor, request.nonce)) {
+                emit BetRejected(request.bettor, request.nonce, uint8(RejectReason.NONCE_ALREADY_USED));
+                continue;
+            }
+
+            uint8 reason = _checkBet(request);
+            if (reason != uint8(RejectReason.NONE)) {
+                emit BetRejected(request.bettor, request.nonce, reason);
+                continue;
+            }
+
+            // ── 통과 ── 상태를 먼저 쓰고 외부 호출을 나중에 합니다(checks-effects-interactions).
+            _bets[request.eventId][request.bettor] = Bet({
+                optionIndex: request.optionIndex,
+                amount: request.amount
+            });
+
+            // 풀 집계 (`-190`). **거절 분기에는 없습니다** — 예치되지 않은 금액이 풀에 들어가면
+            // 지급 총액이 컨트랙트 잔액을 넘어섭니다. `_bets` 를 쓰는 자리와 정확히 같은
+            // 지점에 두어 예치와 집계가 갈라질 수 없게 합니다.
+            // 오버플로는 Solidity 0.8 의 기본 checked 연산이 막습니다.
+            _events[request.eventId].totalPool += request.amount;
+            _optionPool[request.eventId][request.optionIndex] += request.amount;
+
+            // 되돌 수 있는 두 경우(잔액 부족·0 주소 수신)를 위에서 이미 막았으므로
+            // 이 호출은 배치를 되돌리지 않습니다. 반환값은 항상 true 이거나 revert 입니다.
+            IPointToken(_token).transferFrom(request.bettor, address(this), request.amount);
+
+            emit BetPlaced(
+                request.eventId,
+                request.bettor,
+                request.optionIndex,
+                request.amount,
+                request.nonce
+            );
+        }
     }
 
     /// @notice 적중 배당 또는 취소 환불을 수령합니다.
-    /// @dev 이벤트 상태에 따라 `PayoutClaimed` / `Refunded` 로 분기합니다.
+    /// @dev 이벤트 상태에 따라 `Claimed` / `Refunded` 로 분기합니다.
     ///      중복 수령을 차단하고 **실패는 되돌립니다** — 배치가 아니라 개별 호출입니다 (`-195`).
+    ///
+    ///      **`placeBetBatch` 와 정반대입니다.** 저쪽은 한 건이 실패해도 로그만 남기고
+    ///      넘어가야 했습니다 — 접수 시 이미 잔액을 깎았기 때문에 거절 사실이 로그로 나오지
+    ///      않으면 되돌려 줄 자리가 사라집니다. 수령에는 그런 선지급이 없습니다. 실패하면
+    ///      **아무 일도 일어나지 않은 것이 정확한 결과**이고, 사용자는 그대로 다시 부르면 됩니다.
+    ///
+    ///      **검사 순서에는 근거가 있습니다.**
+    ///
+    ///        ① 권한   → NotRelayer
+    ///        ② 존재   → EventNotFound
+    ///        ③ 서명   → InvalidSignature
+    ///        ④ 만료   → SignatureExpired
+    ///        ⑤ 논스   → NonceAlreadyUsed
+    ///        ⑥ 중복   → AlreadyClaimed
+    ///        ⑦ 금액   → NothingToClaim
+    ///
+    ///      **③ 이 ④⑤ 보다 앞인 이유는 `placeBetBatch` 와 같습니다.** 서명으로 확인되기 전의
+    ///      `bettor` 는 릴레이어가 적어 넣은 값일 뿐입니다. ⑤ 를 먼저 두면 **아무나 남의 주소로
+    ///      논스를 소비시킬 수 있습니다** — 그 계정의 진짜 서명이 나중에 거부됩니다.
+    ///
+    ///      **⑤ 의 논스는 성공할 때만 소비됩니다.** 배치와 달리 아래 어느 검사가 실패해도
+    ///      트랜잭션 전체가 되돌아가므로 비트도 함께 풀립니다. 그래서 **일시적 실패는 같은
+    ///      서명으로 재시도할 수 있습니다** — 릴레이어(`-196`)가 이 성질에 기댑니다.
+    ///      그럼에도 논스가 필요한 이유는 성공한 수령의 서명이 **다시 제출되는 것**을 막기
+    ///      위해서입니다. ⑥ 이 이미 막지만, 두 방어는 서로 다른 것을 봅니다 — ⑤ 는 서명,
+    ///      ⑥ 은 사람입니다. 같은 사람이 새 서명으로 두 번 수령하는 것은 ⑥ 만 막습니다.
+    ///
     /// @param eventId 대상 이벤트.
     /// @param bettor 서명자. msg.sender 는 릴레이어입니다.
+    /// @param nonce 순서 없는 비트맵 논스. 베팅과 같은 비트맵을 씁니다 — 계정별로 하나입니다.
+    /// @param deadline 유닉스 초. 이 시각을 지난 서명은 거부합니다.
+    /// @param signature EIP-712 `Claim` 서명. `packages/shared` 의 `CLAIM_EIP712_TYPES`.
     function claimFor(
         uint256 eventId,
         address bettor,
@@ -308,12 +814,101 @@ contract PredictionMarket {
         uint64 deadline,
         bytes calldata signature
     ) external {
-        eventId;
-        bettor;
-        nonce;
-        deadline;
-        signature;
-        _stub();
+        // ── ① 권한 ──
+        if (msg.sender != _relayer) revert NotRelayer();
+
+        // ── ② 존재 ── 없는 이벤트의 `optionCount`·`state` 는 0 이라, 이 검사가 없으면
+        // 0번 이벤트가 "OPEN 인 이벤트" 처럼 읽힙니다.
+        if (eventId == 0 || eventId > _eventCount) revert EventNotFound();
+
+        // ── ③ 서명 ──
+        //
+        // 0 주소를 함께 봅니다. `ecrecover` 도 실패하면 `address(0)` 을 돌려주므로,
+        // 그 검사가 없으면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
+        if (
+            bettor == address(0) ||
+            _recoverSigner(
+                _domainSeparator(),
+                keccak256(abi.encode(_CLAIM_TYPEHASH, eventId, bettor, nonce, deadline)),
+                signature
+            ) !=
+            bettor
+        ) revert InvalidSignature();
+
+        // ── ④ 만료 ── 경계는 `placeBetBatch` 와 같습니다 (`deadline` 그 초까지 유효).
+        if (block.timestamp > deadline) revert SignatureExpired();
+
+        // ── ⑤ 논스 ──
+        if (!_tryUseNonce(bettor, nonce)) revert NonceAlreadyUsed();
+
+        // ── ⑥ 중복 수령 ──
+        if (_claimed[eventId][bettor]) revert AlreadyClaimed();
+
+        Event storage betEvent = _events[eventId];
+        Bet storage bet = _bets[eventId][bettor];
+
+        // ── ⑦ 금액 ── `amount != 0` 이 곧 참가 기록입니다 (`_bets` 주석).
+        uint256 staked = bet.amount;
+        if (staked == 0) revert NothingToClaim();
+
+        // ── 취소: 원금 그대로 ──
+        //
+        // 수수료를 떼지 않습니다 (`-190` 완료 기준 "수수료 없이 전액 환불"). `cancel` 이
+        // 수수료를 계산하지 않은 것과 짝입니다 — 이 분기에 `_rake` 가 등장하지 않는다는
+        // 사실이 그 구현입니다. 적중 여부도 보지 않습니다. 결과가 없으므로 적중이 없습니다.
+        if (betEvent.state == EventState.CANCELLED) {
+            _claimed[eventId][bettor] = true;
+            IPointToken(_token).transfer(bettor, staked);
+
+            emit Refunded(eventId, bettor, staked);
+            return;
+        }
+
+        // 아직 결과가 없으면 받을 것도 없습니다. 되돌리므로 논스도 함께 풀립니다 —
+        // 정산 뒤에 같은 서명으로 다시 부르면 됩니다.
+        if (betEvent.state != EventState.SETTLED) revert NothingToClaim();
+
+        // 미적중. **적중자 0명(`winnerPool == 0`)인 정산도 전원 이 줄에서 걸러집니다** —
+        // 아무도 적중 선택지에 걸지 않았으므로 이 조건을 통과하는 사람이 없습니다.
+        // 그래서 아래 나눗셈에 0 이 들어올 수 없습니다.
+        if (bet.optionIndex != betEvent.winningOptionIndex) revert NothingToClaim();
+
+        uint256 totalPool = betEvent.totalPool;
+        uint256 winnerPool = _optionPool[eventId][betEvent.winningOptionIndex];
+
+        // ── 배당 산식 ──
+        //
+        //     netPool = totalPool - rake
+        //     payout  = floor(staked * netPool / winnerPool)
+        //
+        // 인덱서가 로그를 받아 계산하는 식과 **같아야 합니다**
+        // (`be/src/indexer/handlers/settle.ts`, `packages/test-vectors/payout/settlement.json`).
+        // 다르면 화면에 뜬 금액과 지갑에 들어온 금액이 어긋납니다.
+        //
+        // **곱셈이 먼저입니다.** `staked * (netPool / winnerPool)` 로 쓰면 비율을 먼저 내림해
+        // 대부분의 배분에서 0 이 나옵니다. 나눗셈은 마지막 한 번뿐이어야 합니다.
+        //
+        // 내림으로 남는 먼지(dust)는 컨트랙트에 남습니다. 공용 벡터 시나리오 2 가
+        // 그 경우(9500 중 9499 지급, 1 잔여)를 못 박아 두었습니다.
+        //
+        // `winnerPool >= staked > 0` 이므로 0 나눗셈이 없습니다 — 이 줄에 닿았다는 것은
+        // 이 사람이 적중 선택지에 `staked` 를 걸었다는 뜻이고, 그 금액이 `winnerPool` 에
+        // 들어 있습니다.
+        uint256 payout = (staked * (totalPool - _rake(totalPool, winnerPool))) / winnerPool;
+
+        // 적중했는데 0 이 되는 경우(`totalPool` 이 너무 작아 `netPool` 이 0)는 되돌립니다.
+        // 0 을 보내고 `Claimed(…, 0)` 을 남기면 인덱서가 **"0 포인트를 수령 완료"** 로
+        // 기록해 사용자가 다시 시도할 수 없게 됩니다. 실제 `minBet` 은 수천 단위라
+        // 도달하지 않지만, 도달했을 때의 답은 "받을 것이 없다" 가 맞습니다.
+        if (payout == 0) revert NothingToClaim();
+
+        // 상태를 먼저 쓰고 외부 호출을 나중에 합니다(checks-effects-interactions).
+        // `PointToken` 은 사용자 코드를 부르지 않아 재진입 경로가 없지만, 순서를 지키는
+        // 편이 쌉니다.
+        _claimed[eventId][bettor] = true;
+        IPointToken(_token).transfer(bettor, payout);
+
+        emit Claimed(eventId, bettor, payout);
     }
 
     /// @notice 포인트를 소각해 인출을 개시합니다.
@@ -322,6 +917,38 @@ contract PredictionMarket {
     ///
     ///      `amount` 를 인자로 받으므로 **서명 payload 에 amount 가 포함되어야** 합니다 —
     ///      아니면 릴레이어가 금액을 바꿔 제출할 수 있습니다. 서명 구조는 `-154`·`-198`.
+    ///
+    ///      ---
+    ///      **검사 순서** — `claimFor` 와 같은 규칙입니다.
+    ///
+    ///        ① 권한   → NotRelayer
+    ///        ② 서명   → InvalidSignature
+    ///        ③ 만료   → SignatureExpired
+    ///        ④ 논스   → NonceAlreadyUsed
+    ///        ⑤ 금액   → InvalidAmount
+    ///        ⑥ 잔액   → InsufficientBalance
+    ///
+    ///      **② 가 ③④ 보다 앞인 이유는 `claimFor` 와 같습니다.** 서명으로 확인되기 전의
+    ///      `account` 는 릴레이어가 적어 넣은 값일 뿐입니다. ④ 를 먼저 두면 **아무나 남의
+    ///      주소로 논스를 소비시킬 수 있습니다** — 그 계정의 진짜 서명이 나중에 거부됩니다.
+    ///
+    ///      **이벤트 존재 검사가 없습니다.** 인출에는 `eventId` 가 없습니다. 이 함수가 보는
+    ///      것은 계정과 잔액뿐이고, 그래서 `_events`·`_bets` 를 한 번도 읽지 않습니다.
+    ///
+    ///      ---
+    ///      **재사용 방어가 논스 한 겹뿐입니다.** `claimFor` 는 논스 + `_claimed` 두 겹이었는데,
+    ///      그것은 수령이 **이벤트당 한 번**이기 때문입니다. 인출에는 그 상한이 없습니다 —
+    ///      잔액이 남아 있으면 몇 번이든 빼는 것이 정상입니다. 따라서 같은 서명의 재제출을
+    ///      막는 것은 논스뿐이고, **`-199` 는 인출마다 새 논스를 발급해야 합니다**
+    ///      (`packages/shared/src/nonce.ts`).
+    ///
+    ///      논스는 성공할 때만 남습니다. 아래 어느 검사가 실패해도 트랜잭션 전체가 되돌아가
+    ///      비트도 함께 풀리므로, 일시적 실패는 같은 서명으로 재시도할 수 있습니다.
+    /// @param account 서명자. msg.sender 는 릴레이어입니다.
+    /// @param amount 소각할 포인트. **사용자가 정하는 값이라 서명 안에 들어 있습니다.**
+    /// @param nonce 순서 없는 비트맵 논스. 베팅·수령과 같은 비트맵을 씁니다 — 계정별로 하나입니다.
+    /// @param deadline 유닉스 초. 이 시각을 지난 서명은 거부합니다.
+    /// @param signature EIP-712 `Withdraw` 서명. `packages/shared` 의 `WITHDRAW_EIP712_TYPES`.
     function withdrawFor(
         address account,
         uint256 amount,
@@ -329,12 +956,56 @@ contract PredictionMarket {
         uint64 deadline,
         bytes calldata signature
     ) external {
-        account;
-        amount;
-        nonce;
-        deadline;
-        signature;
-        _stub();
+        // ── ① 권한 ──
+        if (msg.sender != _relayer) revert NotRelayer();
+
+        // ── ② 서명 ──
+        //
+        // 0 주소를 함께 봅니다. `ecrecover` 도 실패하면 `address(0)` 을 돌려주므로,
+        // 그 검사가 없으면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
+        if (
+            account == address(0) ||
+            _recoverSigner(
+                _domainSeparator(),
+                keccak256(abi.encode(_WITHDRAW_TYPEHASH, account, amount, nonce, deadline)),
+                signature
+            ) !=
+            account
+        ) revert InvalidSignature();
+
+        // ── ③ 만료 ── 경계는 `placeBetBatch`·`claimFor` 와 같습니다 (그 초까지 유효).
+        if (block.timestamp > deadline) revert SignatureExpired();
+
+        // ── ④ 논스 ──
+        if (!_tryUseNonce(account, nonce)) revert NonceAlreadyUsed();
+
+        // ── ⑤ 금액 ── 0 을 통과시키면 남는 것이 되돌릴 수 없는 로그입니다 (`InvalidAmount` 주석).
+        if (amount == 0) revert InvalidAmount();
+
+        // ── ⑥ 잔액 ──
+        //
+        // ⚠️ **이 검사는 의도적인 중복입니다.** `PointToken.burnFrom` 도 잔액이 모자라면
+        //    자기 `InsufficientBalance()` 로 되돌리고, 커스텀 에러는 셀렉터로만 구분되므로
+        //    두 revert 는 호출자 입장에서 **완전히 같은 값**입니다. 즉 이 줄을 지워도
+        //    어떤 테스트도 깨지지 않습니다.
+        //
+        //    그럼에도 두는 이유는 둘입니다. 티켓(`-198`) 완료 기준이 "서명·만료·논스·잔액을
+        //    검증한 뒤" 라고 네 검사를 나열하고, 이 함수를 읽는 사람이 그 넷을 한자리에서
+        //    봐야 합니다. 그리고 `PointToken` 이 에러 이름을 바꾸면 이 컨트랙트가 선언한
+        //    `InsufficientBalance` 가 아무도 던지지 않는 선언이 됩니다.
+        //
+        //    `-184` 가 같은 검사를 넣은 이유는 달랐습니다 — 배치 전체가 되돌아가는 것을
+        //    막기 위해서였고, 거기서는 지우면 완료 기준이 실제로 깨집니다.
+        if (IPointToken(_token).balanceOf(account) < amount) revert InsufficientBalance();
+
+        // 상태를 먼저 쓰고 외부 호출을 나중에 합니다(checks-effects-interactions).
+        // 이 함수가 쓰는 상태는 논스뿐이고 ④ 에서 이미 썼습니다.
+        //
+        // **`emit` 은 `burnFrom` 뒤입니다.** 소각이 되돌면 로그도 함께 사라져야 합니다 —
+        // 인덱서가 근거로 삼는 것이 이 로그이고, `-199` 는 이것을 "소각 확정" 으로 읽습니다.
+        IPointToken(_token).burnFrom(account, amount);
+
+        emit Withdrawn(account, amount, nonce);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -354,21 +1025,324 @@ contract PredictionMarket {
         return word & bit != 0;
     }
 
+    /// @notice 포인트 원장(`PointToken`) 주소.
+    /// @dev 조회를 노출하는 이유는 **배포 스크립트가 권한 연결을 검증해야** 하기 때문입니다.
+    ///      `-159` 가 세 값이 비어 있다는 사실을 출력으로만 남길 수 있었던 것을 대체합니다.
+    function token() external view returns (address) {
+        return _token;
+    }
+
+    /// @notice 관리자 경로(`createEvent`·`settle`·`cancel`)의 허용 주소.
+    /// @dev 세 함수 모두 이 값으로 판정합니다 — `createEvent`(`-176`) · `settle`·`cancel`(`-190`).
+    function admin() external view returns (address) {
+        return _admin;
+    }
+
+    /// @notice 릴레이어 경로(`placeBetBatch`·`claimFor`·`withdrawFor`)의 허용 주소.
+    /// @dev `placeBetBatch` 가 이 값으로 판정합니다 (`-184`).
+    ///      `claimFor`·`withdrawFor` 는 후속 티켓(`-195`·`-198`)이 넣습니다.
+    function relayer() external view returns (address) {
+        return _relayer;
+    }
+
+    /// @notice 현재 풀 기준 선택지별 예상 배당률의 분자와 분모를 조회합니다.
+    /// @dev 사용자 베팅 여부와 금액에 독립적인 조회입니다 (S15P21A503-316).
+    ///      서버는 floor(netPool * 10000 / optionPool)로 표시용 oddsBp를 계산합니다.
+    ///      기존 _rake를 재사용하며 추가 베팅 금액을 풀에 가정하지 않습니다.
+    ///      없는 이벤트·선택지, 취소, 정산 후 패배 선택지, 빈 풀·순풀 0은
+    ///      revert 없이 (false, 0, 0)을 반환합니다. 이 값으로 사유를 구분할 수 없습니다.
+    ///      available은 배당률 산정 가능 여부이며 개인 수령 가능 여부가 아닙니다.
+    /// @param eventId 대상 온체인 이벤트 ID.
+    /// @param optionIndex 적중을 가정할 선택지.
+    /// @return available 산정 가능 여부. false이면 두 숫자는 사용하지 않습니다.
+    /// @return netPool 수수료 차감 후 순풀. 원금 포함 배당률의 분자입니다.
+    /// @return optionPool 선택지에 걸린 합계. 배당률의 분모입니다.
+    function previewOdds(
+        uint256 eventId,
+        uint8 optionIndex
+    ) external view returns (bool available, uint256 netPool, uint256 optionPool) {
+        if (eventId == 0 || eventId > _eventCount) return (false, 0, 0);
+
+        Event storage betEvent = _events[eventId];
+        if (optionIndex >= betEvent.optionCount) return (false, 0, 0);
+        if (betEvent.state == EventState.CANCELLED) return (false, 0, 0);
+        if (
+            betEvent.state == EventState.SETTLED &&
+            optionIndex != betEvent.winningOptionIndex
+        ) {
+            return (false, 0, 0);
+        }
+
+        uint256 pool = _optionPool[eventId][optionIndex];
+        if (pool == 0) return (false, 0, 0);
+
+        uint256 total = betEvent.totalPool;
+        uint256 net = total - _rake(total, pool);
+        if (net == 0) return (false, 0, 0);
+
+        return (true, net, pool);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 4. 내부 — 서명 재사용 방지 (S15P21A503-183)
     // ─────────────────────────────────────────────────────────────
 
-    /// @dev 미구현 표시. 상태를 한 번 쓰고 즉시 revert 합니다.
+    /// @dev 논스를 소비합니다. 처음 쓰는 값이면 비트를 세우고 `true`,
+    ///      이미 쓴 값이면 아무것도 바꾸지 않고 `false` 를 돌려줍니다.
     ///
-    ///      **상태를 쓰는 이유가 ABI 정확성입니다.** 본문이 `revert` 뿐이면 컴파일러가
-    ///      "view/pure 로 좁힐 수 있다"(경고 2018) 고 알립니다. 그 말을 따르면
-    ///      `stateMutability` 가 바뀌고, 그것은 **JSON ABI 의 일부**입니다.
-    ///      `pure`·`view` 로 선언된 함수를 ethers 는 트랜잭션이 아니라 `eth_call` 로 보냅니다 —
-    ///      즉 이 티켓이 커밋한 ABI 로 만든 목 어댑터가 틀리게 동작합니다.
-    ///      쓰기 함수는 `nonpayable` 이어야 하므로 상태를 건드려 그 사실을 지킵니다.
+    ///      **되돌리지 않는 이유**: 배치(`-184`)는 한 건이 실패해도 나머지를 살려야 합니다.
+    ///      되돌려야 하는 호출자(`-195`·`-198`)가 결과가 `false` 일 때 직접 revert 합니다 —
+    ///      `if (!_tryUseNonce(a, n)) revert NonceAlreadyUsed();` 한 줄입니다.
+    ///      여기서 revert 하는 판을 따로 두면 같은 비트 연산이 두 벌이 됩니다.
     ///
-    ///      후속 티켓이 본문을 채우면 이 함수는 사라집니다.
-    function _stub() private {
-        // 값이 바뀌지 않는 자기 대입. 새 슬롯을 만들지 않고 "쓰기" 로만 셉니다.
-        _nonceBitmap[address(0)][0] = _nonceBitmap[address(0)][0];
-        revert NotImplemented();
+    ///      **검사와 기록이 한 함수인 이유**: 워드를 한 번만 읽고 한 번만 씁니다.
+    ///      나누면 호출자가 검사를 잊거나 같은 슬롯을 두 번 읽습니다.
+    ///
+    ///      비트 위치 계산(`>> 8`·`& 0xff`)은 `isNonceUsed` 와 **같은 식이어야 합니다.**
+    ///      갈라지면 "썼다고 기록했는데 조회는 안 썼다고 답하는" 상태가 되고,
+    ///      그것은 곧 서명 재사용이 뚫린 상태입니다.
+    /// @param account 서명자 주소. `msg.sender`(릴레이어)가 아닙니다.
+    /// @param nonce 임의 고유값. 상위 248비트가 워드 위치, 하위 8비트가 워드 안 비트 위치입니다.
+    function _tryUseNonce(address account, uint256 nonce) private returns (bool) {
+        uint256 word = nonce >> 8;
+        uint256 bit = 1 << (nonce & 0xff);
+        uint256 bits = _nonceBitmap[account][word];
+
+        if (bits & bit != 0) {
+            return false;
+        }
+
+        // 슬롯을 통째로 덮어쓰므로 원래 값에 얹습니다. `= bit` 로 쓰면
+        // 같은 워드에 있던 논스 255개의 기록이 함께 지워집니다.
+        _nonceBitmap[account][word] = bits | bit;
+        return true;
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 5. 내부 — EIP-712 서명 검증 (S15P21A503-184)
+    //
+    // 라이브러리를 쓰지 않고 직접 씁니다. OpenZeppelin 을 들이면 `ECDSA`·`EIP712` 두 파일을
+    // 위해 의존성 트리 하나가 통째로 들어오는데, 여기서 필요한 것은 40줄입니다
+    // (`CLAUDE.md` §3 "기존 도구로 해결되면 새 의존성을 추가하지 않는다").
+    // `PointToken` 이 ERC20 을 직접 쓴 것과 같은 판단입니다.
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev EIP-712 표준이 정한 도메인 타입. 문자열이 규격이라 바꿀 여지가 없습니다.
+    bytes32 private constant _DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+
+    /// @dev `packages/shared` 의 `EIP712_DOMAIN_NAME`. 한 글자만 달라도 서명이 전부 거부됩니다.
+    bytes32 private constant _NAME_HASH = keccak256("PredictionMarket");
+
+    /// @dev `packages/shared` 의 `EIP712_DOMAIN_VERSION`.
+    bytes32 private constant _VERSION_HASH = keccak256("1");
+
+    /// @dev 사용자가 서명하는 구조체. `packages/shared` 의 `BET_EIP712_TYPES` 와 같아야 합니다.
+    ///
+    ///      **`BetRequest` 에서 `signature` 만 뺀 전부입니다.** 필드를 하나라도 빼면 릴레이어가
+    ///      그 값을 바꿔 제출할 수 있습니다 — 금액을 뺐다면 릴레이어가 금액을 고쳐 걸 수 있습니다.
+    ///      `bettor` 도 넣습니다. 서명자와 대조하는 값이라 중복처럼 보이지만, 빼면 "누구의
+    ///      요청인지" 를 서명이 말하지 않게 되고 복원 결과를 그대로 믿는 구조가 됩니다.
+    bytes32 private constant _BET_TYPEHASH =
+        keccak256(
+            "Bet(uint256 eventId,address bettor,uint8 optionIndex,uint256 amount,uint256 nonce,uint64 deadline)"
+        );
+
+    /// @dev 수령 서명 구조 — S15P21A503-195 가 정합니다.
+    ///      `packages/shared` 의 `CLAIM_EIP712_TYPES` 와 같아야 합니다.
+    ///
+    ///      **`claimFor` 의 인자에서 `signature` 만 뺀 전부입니다** — `_BET_TYPEHASH` 와 같은 규칙.
+    ///
+    ///      **금액이 없습니다.** 지급액은 컨트랙트가 풀에서 계산하므로 사용자가 서명할 수 있는
+    ///      값이 아닙니다. `Bet` 에 `amount` 가 있었던 것은 그것이 **사용자가 정하는 값**이고,
+    ///      빼면 릴레이어가 금액을 고쳐 걸 수 있었기 때문입니다. 여기에는 그 위험이 없습니다 —
+    ///      릴레이어가 바꿀 수 있는 값은 `eventId` 뿐이고 그것은 서명에 들어 있습니다.
+    bytes32 private constant _CLAIM_TYPEHASH =
+        keccak256("Claim(uint256 eventId,address bettor,uint256 nonce,uint64 deadline)");
+
+    /// @dev 인출 서명 구조 — S15P21A503-198 이 정합니다.
+    ///      `packages/shared` 의 `WITHDRAW_EIP712_TYPES` 와 같아야 합니다.
+    ///
+    ///      **`withdrawFor` 의 인자에서 `signature` 만 뺀 전부입니다** — 앞의 둘과 같은 규칙.
+    ///
+    ///      **`amount` 가 있습니다.** `Claim` 에 없었던 것은 지급액을 컨트랙트가 풀에서
+    ///      계산하기 때문이었습니다. 인출액은 **사용자가 정하는 값**이라 `Bet` 쪽에 가깝습니다 —
+    ///      빼면 릴레이어가 금액을 고쳐 제출해 남의 잔액을 통째로 태울 수 있습니다.
+    ///
+    ///      **`eventId` 가 없습니다.** 인출은 이벤트와 무관합니다.
+    ///
+    ///      필드 이름이 `bettor` 가 아니라 `account` 인 것은 `withdrawFor` 의 파라미터
+    ///      이름이 그것이기 때문입니다. 서명 대상은 그 함수의 인자이고, 이름이 달라지면
+    ///      타입 문자열이 달라져 서명이 전부 거부됩니다.
+    bytes32 private constant _WITHDRAW_TYPEHASH =
+        keccak256("Withdraw(address account,uint256 amount,uint256 nonce,uint64 deadline)");
+
+    /// @dev secp256k1 위수의 절반. 서명 가변성(malleability) 차단에 씁니다.
+    bytes32 private constant _HALF_CURVE_ORDER =
+        0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
+
+    /// @dev 도메인 분리자. **immutable 에 캐시하지 않고 부를 때 계산합니다.**
+    ///
+    ///      캐시하면 체인이 포크됐을 때 옛 `chainId` 로 만든 분리자가 남아 다른 체인의 서명이
+    ///      그대로 통합니다. 그것을 막으려면 캐시 + `chainId` 대조 코드를 함께 둬야 하는데,
+    ///      그러면 같은 안전성에 코드가 두 배입니다. 배치당 keccak 한 번이면 됩니다 —
+    ///      `placeBetBatch` 가 루프 밖에서 한 번만 부릅니다.
+    function _domainSeparator() private view returns (bytes32) {
+        return
+            keccak256(
+                abi.encode(_DOMAIN_TYPEHASH, _NAME_HASH, _VERSION_HASH, block.chainid, address(this))
+            );
+    }
+
+    /// @dev 서명에서 서명자를 복원합니다. **되돌리지 않습니다** — 배치가 한 건 때문에
+    ///      멈추면 안 되므로, 판정할 수 없는 서명은 `address(0)` 으로 답합니다.
+    ///      호출자가 `bettor` 와 대조해 `SIGNATURE_INVALID` / `InvalidSignature` 로 처리합니다.
+    ///
+    ///      `ecrecover` 자체도 실패 시 `address(0)` 을 돌려주므로 반환 규약이 일관됩니다.
+    ///      **그래서 호출자는 서명자로 주장된 주소가 0 이 아닌 것도 함께 확인해야 합니다** —
+    ///      아니면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
+    ///
+    ///      ✅ **`-195` 가 `_recoverBetSigner` 에서 떼어냈습니다.** `Bet` 과 `Claim` 은 구조체만
+    ///      다르고 ①65바이트 ②`s` 가변성 ③`\x19\x01` 다이제스트는 똑같습니다. 복제하면
+    ///      가변성 검사가 두 벌이 되고, **한쪽만 고치면 다른 쪽이 조용히 뚫립니다.**
+    /// @param structHash 서명 대상 구조체의 해시. 타입해시를 첫 항목으로 넣어 인코딩한 값입니다.
+    /// @return 서명자 주소. 길이나 `s` 가 규격 밖이면 `address(0)`.
+    ///         `v` 가 27·28 이 아닌 경우도 `ecrecover` 가 `address(0)` 을 돌려줍니다.
+    function _recoverSigner(
+        bytes32 domainSeparator,
+        bytes32 structHash,
+        bytes calldata signature
+    ) private pure returns (address) {
+        // 65바이트(r 32 + s 32 + v 1)가 아니면 잘라 읽는 것 자체가 뜻이 없습니다.
+        if (signature.length != 65) return address(0);
+
+        bytes32 r = bytes32(signature[0:32]);
+        bytes32 s = bytes32(signature[32:64]);
+        uint8 v = uint8(signature[64]);
+
+        // 같은 서명의 s 를 뒤집으면 **같은 주소로 복원되는 다른 65바이트**가 만들어집니다.
+        // 논스가 재사용을 막으므로 치명적이지는 않지만, 위쪽 절반을 거부하는 것이 규격이고
+        // 두 줄이면 됩니다.
+        if (uint256(s) > uint256(_HALF_CURVE_ORDER)) return address(0);
+
+        // `v` 를 따로 검사하지 않습니다. `ecrecover` 가 27·28 이 아닌 값에 `address(0)` 을
+        // 돌려주므로 같은 결과가 나오고, 검사를 넣으면 **어떤 테스트로도 구분할 수 없는
+        // 코드**가 한 줄 늘어납니다. 실제로 넣어 두었다가 지웠습니다 — 지우고 돌려도
+        // 테스트가 전부 통과해서(§11-4-1 의 `v` 테스트가 그대로 초록), 그 줄이 아무것도
+        // 지키지 않는다는 것이 확인됐습니다. OpenZeppelin `ECDSA` 도 같은 이유로 검사하지
+        // 않고 `ecrecover` 의 반환값에 기댑니다.
+
+        // "\x19\x01" 접두사가 EIP-712 규격입니다. 이것이 있어야 서명이 트랜잭션으로
+        // 재사용될 수 없습니다.
+        return ecrecover(keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash)), v, r, s);
+    }
+
+    /// @dev 베팅 요청의 서명자를 복원합니다. 구조체 해시를 만드는 것이 전부이고
+    ///      나머지 검사는 `_recoverSigner` 가 합니다.
+    ///
+    ///      **`_BET_TYPEHASH` 뒤의 여섯 필드는 `BetRequest` 에서 `signature` 만 뺀 전부입니다.**
+    ///      하나라도 빼면 릴레이어가 그 값을 바꿔 제출할 수 있습니다.
+    function _recoverBetSigner(
+        bytes32 domainSeparator,
+        BetRequest calldata request
+    ) private pure returns (address) {
+        return
+            _recoverSigner(
+                domainSeparator,
+                keccak256(
+                    abi.encode(
+                        _BET_TYPEHASH,
+                        request.eventId,
+                        request.bettor,
+                        request.optionIndex,
+                        request.amount,
+                        request.nonce,
+                        request.deadline
+                    )
+                ),
+                request.signature
+            );
+    }
+
+    /// @dev 서명·만료·논스를 통과한 항목의 나머지 사전 조건을 봅니다.
+    ///      통과하면 `RejectReason.NONE`(0), 아니면 거절 사유 번호입니다.
+    ///
+    ///      `placeBetBatch` 에서 떼어 둔 이유는 루프 본문의 중첩을 줄이기 위해서입니다.
+    ///      **상태를 바꾸지 않습니다**(`view`) — 판정만 하고 기록은 호출자가 합니다.
+    function _checkBet(BetRequest calldata request) private view returns (uint8) {
+        // ── ④ 이벤트 ──
+        //
+        // 존재하지 않는 이벤트도 `EVENT_NOT_OPEN` 입니다. 공유 패키지 표에 "없는 이벤트" 항목이
+        // 없고, 실제로 열려 있지 않다는 점에서 사용자에게 보이는 뜻이 같습니다.
+        if (request.eventId == 0 || request.eventId > _eventCount) {
+            return uint8(RejectReason.EVENT_NOT_OPEN);
+        }
+
+        Event storage betEvent = _events[request.eventId];
+
+        // 종결된 이벤트는 새 참가를 받지 않습니다 (`-190`).
+        //
+        // **`CANCELLED` 때문에 필요한 검사입니다.** `cancel` 은 마감과 무관하게 되므로
+        // 취소된 이벤트가 아직 마감 전일 수 있습니다. 그 이벤트가 베팅을 계속 받으면,
+        // 인덱서의 환불 산출은 `EventCancelled` 가 도착한 시점에 **한 번만** 돌기 때문에
+        // (`be/src/indexer/handlers/settle.ts`) 그 뒤에 확정된 베팅은 `payoutAmount` 가
+        // 영영 비어 있습니다 — 사용자 화면에 환불액이 뜨지 않습니다.
+        //
+        // `SETTLED` 도 같은 줄에 걸립니다. 확정은 마감 이후에만, 베팅은 마감 전에만 되므로
+        // 도달 경로 자체가 없지만, 상태가 한 축이라 그 경우를 따로 빼지 않는 편이 짧습니다.
+        if (betEvent.state != EventState.OPEN) return uint8(RejectReason.EVENT_NOT_OPEN);
+
+        // 마감 시각과 같은 초도 닫힌 것으로 봅니다 — `createEvent` 가 `closesAt <= now` 를
+        // 거부하는 것과 같은 경계입니다.
+        if (block.timestamp >= betEvent.closesAt) return uint8(RejectReason.EVENT_NOT_OPEN);
+
+        // 선택지 범위 밖도 여기로 묶습니다. 접수 API(`-185`)가 `betting_options` 로 이미 막으므로
+        // 여기 도달하려면 손으로 만든 서명이어야 합니다. 사유를 새로 만드는 것보다
+        // "받을 수 없는 요청" 으로 묶는 편이 공유 패키지·화면 문구에 미치는 파급이 작습니다.
+        if (request.optionIndex >= betEvent.optionCount) return uint8(RejectReason.EVENT_NOT_OPEN);
+
+        // ── ⑤ 중복 참가 ── `amount != 0` 이 곧 참가 기록입니다 (`_bets` 주석).
+        if (_bets[request.eventId][request.bettor].amount != 0) {
+            return uint8(RejectReason.ALREADY_PARTICIPATED);
+        }
+
+        // ── ⑥ 금액 범위 ──
+        if (request.amount < betEvent.minBet || request.amount > betEvent.maxBet) {
+            return uint8(RejectReason.AMOUNT_OUT_OF_RANGE);
+        }
+
+        // ── ⑦ 잔액 ── 이 검사를 빼면 `transferFrom` 이 되돌아 **배치 전체가 무효가 됩니다.**
+        if (IPointToken(_token).balanceOf(request.bettor) < request.amount) {
+            return uint8(RejectReason.INSUFFICIENT_BALANCE);
+        }
+
+        return uint8(RejectReason.NONE);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 6. 내부 — 수수료 (S15P21A503-190 이 정하고 `-195` 가 여기로 옮겼습니다)
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev 풀에서 떼는 수수료. **`settle` 과 `claimFor` 가 같은 값을 봐야 합니다.**
+    ///
+    ///      `settle` 은 이 값을 `EventSettled` 에 싣고 **저장하지 않습니다.** `claimFor` 는
+    ///      지급액을 구할 때 `netPool = totalPool - _rake(...)` 가 필요합니다. 두 곳에 식을
+    ///      적으면 갈라지는 순간 **로그에 실린 배당 총액과 실제 지급 총액이 달라지고**,
+    ///      로그만 보는 인덱서는 어느 쪽이 틀렸는지 알 수 없습니다.
+    ///
+    ///      **나눗셈은 마지막에 한 번만** 합니다 (ADR-0005 §6: 반올림은 항상 내림).
+    ///      `totalPool * 5 / 100` 으로 구하지 않는 이유: 배당분과 수수료를 각각 내리면 둘의
+    ///      합이 `totalPool` 보다 작아지는 조합이 생기고(10001 → 9500 + 500 = 10000), 그 1
+    ///      포인트는 어느 장부에도 없는 돈이 됩니다. 인덱서는 `netPool = totalPool - rake` 로
+    ///      되짚으므로 **뺄셈으로 만든 값만이 양쪽을 일치시킵니다.**
+    ///
+    ///      **적중자가 0명이면 풀 전체가 수수료입니다.** 나눠줄 대상이 없어 풀이 그대로
+    ///      마켓에 남고, 인덱서가 되짚는 `netPool` 이 0 이 되어 **"나눠줄 돈이 없다" 가 산식으로
+    ///      표현됩니다.** `claimFor` 쪽에서는 그 정산의 참가자가 전부 "미적중" 줄에 걸리므로
+    ///      이 값이 쓰이지 않습니다.
+    ///
+    ///      `totalPool == 0`(참가 0건)도 같은 식으로 0 이 되어 특수 분기가 필요 없습니다.
+    function _rake(uint256 totalPool, uint256 winnerPool) private pure returns (uint256) {
+        return winnerPool == 0 ? totalPool : totalPool - ((totalPool * 95) / 100);
     }
 }

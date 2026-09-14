@@ -8,6 +8,7 @@ from kbo_ai_server.guardrails.prediction_filter import (
     PredictionLanguageDetected,
     assert_no_banned_prediction_language,
 )
+from kbo_ai_server.guardrails.tone_filter import PoliteToneDetected, assert_consistent_tone
 from kbo_ai_server.models.summary import SummaryRequest, SummaryResponse, TeamSummary
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,10 @@ _SYSTEM_PROMPT = """당신은 KBO(한국 프로야구) 경기 사전 요약을 �
 4. 출력은 반드시 다음 JSON 스키마만 따릅니다. 다른 키나 설명 문장을 추가하지 마세요.
    {"notable_facts": ["사실 문장1", "사실 문장2", ...]}
 5. notable_facts는 0개 이상 4개 이하로, 각 문장은 간결한 한국어 한 문장으로 씁니다.
+6. 모든 문장의 종결어미는 "~했다"/"~였다"/"~이다" 같은 평서형으로 통일합니다.
+   "~했습니다"/"~입니다" 같은 격식체(-습니다체)는 절대 쓰지 않습니다.
+   예: "한화는 최근 5경기 중 4패를 기록했다" (O) / "한화는 최근 5경기 중 4패를
+   기록했습니다" (X)
 """
 
 
@@ -91,6 +96,13 @@ def _call_gms(client: OpenAI, prompt: str) -> list[str] | None:
             assert_no_banned_prediction_language(fact)
     except PredictionLanguageDetected:
         logger.warning("GMS notable facts에 금지 표현 감지, 폴백 처리")
+        return None
+
+    try:
+        for fact in facts:
+            assert_consistent_tone(fact)
+    except PoliteToneDetected:
+        logger.warning("GMS notable facts에 말투 불일치(습니다체) 감지, 폴백 처리")
         return None
 
     return facts

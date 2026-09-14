@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import LiveScoreboard from "@/components/LiveScoreboard";
-import MockPlaybackControls from "@/components/MockPlaybackControls";
-import { MOCK_BEFORE_ID, MOCK_GAME_ID, MOCK_RESULT_ID } from "@/lib/kbo/mock";
+import MockPlaybackControls from "@/demo/MockPlaybackControls";
+import { MOCK_BEFORE_ID, MOCK_GAME_ID, MOCK_RESULT_ID } from "@/demo/mock";
 import type { ScheduleGame } from "@/lib/kbo/types";
 
 export default function Page() {
@@ -50,7 +50,7 @@ export default function Page() {
           borderRadius: 6,
         }}
       >
-        <option value={MOCK_GAME_ID}>🎭 데모: 목업 라이브 경기 (삼성 vs KT)</option>
+        <option value={MOCK_GAME_ID}>🎭 데모: 목업 라이브 경기 (삼성 vs KIA)</option>
         <option value={MOCK_RESULT_ID}>🎭 데모: 목업 경기 종료</option>
         <option value={MOCK_BEFORE_ID}>🎭 데모: 목업 경기 전</option>
         {games.map((g) => (

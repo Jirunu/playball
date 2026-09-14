@@ -1,0 +1,998 @@
+/*
+  PlayballHero — 스크롤 구동 히어로.
+
+  ## 이 파일이 존재하는 이유
+
+  `styling.md` 의 **스타일 소켓** 이다. animation 은 아직 확정되지 않은 범위라
+  ("Deferred Decisions: animation"), 좁은 교체 지점에 격리하라는 계약이 있다. 여기 있는
+  값은 이 히어로 하나만 쓰므로 `index.css` 의 `@theme` 에 올리지 않는다
+  (design-system §"확정되지 않은 값을 전역 token 으로 등록하지 않는다").
+
+  Tailwind 로는 표현되지 않는 것만 둔다 — `view-timeline`, `animation-timeline`,
+  `@keyframes`, `linear()` 오버슛.
+
+  ## 색은 전부 디자인 시스템 값이다
+
+  무대 `#0a1b34` = `navy-d2` · 하단 페이드 `#f7f9fb` = `n-25`. 토큰 유틸리티(`bg-navy-d2`)를
+  쓰지 않고 hex 를 적은 것은 `@keyframes` 안에서는 유틸리티를 쓸 수 없기 때문이다.
+  **값을 바꾸려면 `index.css` 를 먼저 고치고 여기로 옮긴다.**
+
+  ## 타임라인 (스크롤 진행률)
+
+  | 구간 | 내용 |
+  |---|---|
+  | 0 – 84% | 프레임 0→67 (접촉 = f64 = 80.24%: 플래시 + 리코일) |
+  | 84 – 100% | **버스트 프레임(f67)에서 정지** |
+
+  🔴 **로고 조립 연출을 걷어냈다** (2026-09-11 사용자 지시). 원래는 화이트아웃 뒤에
+  P 마크가 팝업되고 "layball" 이 와이프되며 풀 로고가 완성됐는데, 지금은 **배트에 공이
+  맞는 순간에서 멈춘다.** 그 정지 화면 위로 말풍선(`HeroPrompt`)이 걸쳐 앉는다.
+
+  섹션 높이 680vh 가 곧 "재생 길이" 다. 더 빠르게/느리게 하려면 `.pb-cinema{height}`.
+  프레임 밀도를 바꾸려면 `public/hero/frames/` 교체 + 아래 `@keyframes pb-fNN` 재생성.
+*/
+
+/*
+  ⚠️ **full-bleed.** 랜딩은 `App.tsx` 의 `<main class="mx-auto max-w-content px-4 py-6">`
+  안에서 렌더된다. 히어로는 화면 전체 폭이어야 하므로 컨테이너를 빠져나온다.
+
+  `margin-left: calc(50% - <폭>/2)` 는 **부모 중앙을 기준으로 화면 왼쪽 끝까지** 되돌아가는
+  값이다. `main` 이 가운데 정렬되어 있어 좌우가 대칭이므로 오른쪽도 같은 값이면 맞는다.
+
+  `margin-top: -1.5rem` 은 `main` 의 `py-6`(24px) 상단 패딩 상쇄다. 히어로가 헤더에
+  바로 붙어야 무대와 헤더가 한 면으로 읽힌다.
+
+  🔴 **폭이 `100vw` 가 아니라 `--pb-vw` 인 이유.** `100vw` 는 세로 스크롤바 폭을
+  포함해서, 스크롤바가 있는 브라우저에서 가로로 15px 남짓 넘쳐 **가로 스크롤바가 생긴다.**
+  `PlayballHero.tsx` 가 `document.documentElement.clientWidth`(스크롤바를 뺀 폭)를
+  `--pb-vw` 로 넣는다. CSS 만으로는 스크롤바 폭을 알 수 없다.
+
+  🔴 **부모에 `overflow: clip` 으로 잘라내는 방법을 쓰지 않는다.** 실측 결과
+  `overflow-x: clip` 인 조상이 있으면 **`view-timeline` 이 통째로 죽는다** — 조상이
+  스크롤 컨테이너 후보로 잡히는데 그 컨테이너는 스크롤되지 않아, 타임라인이 inactive 가
+  되고 프레임이 한 장도 표시되지 않는다(`fill` 도 적용되지 않는다). sticky 는 멀쩡한 채
+  그림만 사라져서 원인을 찾기 어렵다. 전역에 걸면 design-system §8 이 의도한
+  "1280px 미만 가로 스크롤" 도 함께 잘린다.
+*/
+.pb-cinema {
+  height: 680vh;
+  position: relative;
+  view-timeline: --pb-cinema block;
+  width: var(--pb-vw, 100vw);
+  margin-left: calc(50% - var(--pb-vw, 100vw) / 2);
+  margin-right: calc(50% - var(--pb-vw, 100vw) / 2);
+  margin-top: -1.5rem;
+}
+.pb-stage {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow: hidden;
+  background: #0a1b34;
+  container-type: size;
+}
+.pb-a {
+  animation-timeline: --pb-cinema;
+  animation-range: contain 0% contain 100%;
+  animation-duration: auto;
+  animation-fill-mode: both;
+  animation-timing-function: linear;
+}
+/* 미지원 브라우저: 타임라인을 끊고 JS 가 currentTime 으로 같은 키프레임을 구동한다. */
+.pb-fallback .pb-a {
+  animation-timeline: auto;
+  animation-duration: 5.2s;
+  animation-play-state: paused;
+}
+
+/*
+  **이미 로그인한 사람에게는 스크롤로 굴리지 않고 한 번 자동 재생한다**
+  (`PlayballHero` 의 `autoPlay`).
+
+  680vh 를 굴려야 본론이 나오는 화면은 처음 온 사람에게는 볼거리지만, 매번 들어오는
+  사람에게는 걸리적거린다. 그래서 **시간으로 한 번 돌리고 마지막 장면에서 멈춘다** —
+  들어오자마자 연출이 지나가고, 끝나면 타격 순간이 남는다.
+
+  ## 어떻게 시간 재생으로 바뀌나
+
+  `animation-timeline: auto` 가 스크롤 연결을 끊고 기본 문서 타임라인으로 되돌린다.
+  `animation-fill-mode: both` + 1회 재생이라 **끝난 프레임이 그대로 남는다.**
+
+  키프레임은 스크롤용과 **똑같은 것을 쓴다.** 따로 만들지 않으므로 두 모드가 어긋날 일이
+  없다 — 재생 방식만 갈린다.
+
+  ## 높이
+
+  한 화면을 다 쓰면 아래 설명이 스크롤해야 나온다. `60dvh` 로 줄여 **첫 화면에 히어로와
+  설명이 함께** 들어오게 하고, `margin-bottom` 음수로 설명과의 거리도 좁힌다.
+  무대는 섹션을 꽉 채우면 되므로 `100dvh` 가 아니라 `100%` 다.
+*/
+.pb-autoplay {
+  height: 60dvh;
+  margin-bottom: -4rem;
+}
+.pb-autoplay .pb-stage {
+  height: 100%;
+}
+.pb-autoplay .pb-a {
+  animation-timeline: auto;
+  animation-duration: 3.2s;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+/*
+  동작 줄이기: 재생하지 않고 결과만 보여준다. 음수 지연이 재생 길이만큼 당겨
+  **시작하자마자 끝난 상태**가 된다.
+*/
+@media (prefers-reduced-motion: reduce) {
+  .pb-autoplay .pb-a {
+    animation-delay: -3.2s;
+  }
+}
+
+.pb-rig {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 50%;
+}
+/* 손떨림·롤은 스크롤이 아니라 시간으로 돈다. 멈춰 있어도 화면이 살아 있게 한다. */
+.pb-shake {
+  animation: pb-hand 0.9s ease-in-out infinite alternate;
+  will-change: transform;
+}
+.pb-roll {
+  animation: pb-rollk 3.5s ease-in-out infinite alternate;
+}
+@keyframes pb-hand {
+  0% {
+    transform: translate(0, 0);
+  }
+  33% {
+    transform: translate(0.5px, 1.4px);
+  }
+  66% {
+    transform: translate(-0.6px, 0.4px);
+  }
+  100% {
+    transform: translate(0.3px, -1.2px);
+  }
+}
+@keyframes pb-rollk {
+  from {
+    transform: rotate(-0.5deg);
+  }
+  to {
+    transform: rotate(0.5deg);
+  }
+}
+
+.pb-camera {
+  animation-name: pb-camera;
+  will-change: transform;
+}
+@keyframes pb-camera {
+  0% {
+    transform: scale(1.04);
+  }
+  21% {
+    transform: scale(1);
+  }
+  80.14% {
+    transform: scale(1);
+  }
+  80.74% {
+    transform: scale(1.07);
+  }
+  81.64% {
+    transform: scale(1);
+  }
+  88% {
+    transform: scale(1);
+  }
+  100% {
+    transform: scale(1.12);
+  }
+}
+/* 접촉(80.24%) 직후 카메라가 튕긴다. 감쇠하며 세 번. */
+.pb-recoil {
+  animation-name: pb-recoil;
+}
+@keyframes pb-recoil {
+  0%,
+  80.24% {
+    transform: translate(0, 0);
+  }
+  80.54% {
+    transform: translate(14px, -6px);
+  }
+  80.94% {
+    transform: translate(-11px, 5px);
+  }
+  81.34% {
+    transform: translate(6px, -2px);
+  }
+  81.84%,
+  100% {
+    transform: translate(0, 0);
+  }
+}
+
+/*
+  프레임은 35장이 전부 DOM 에 있고 `visibility` 로 한 장만 보인다. `display` 가 아니라
+  `visibility` 인 것은 레이아웃을 다시 계산하지 않기 때문이다.
+
+  `inset:-3%` + `106%` 는 손떨림·롤이 가장자리를 드러내지 않게 하는 여유분이다.
+*/
+.pb-fr {
+  position: absolute;
+  inset: -3%;
+  /*
+     🔴 `max-width: none` 이 없으면 Tailwind preflight 의 `img { max-width: 100% }` 가
+     아래 `width: 106%` 를 100% 로 잘라낸다. 그러면 프레임이 `left: -3%` 만큼 왼쪽으로
+     밀린 채 부모 폭만 차지해서 **무대 오른쪽 38px 에 배경이 그대로 드러난다.**
+     세로는 `height` 에 그런 제약이 없어 멀쩡하다 — 가로만 어긋나 원인을 찾기 어렵다.
+  */
+  max-width: none;
+  width: 106%;
+  height: 106%;
+  object-fit: cover;
+  visibility: hidden;
+}
+@keyframes pb-f00 {
+  0%,
+  2.51% {
+    visibility: visible;
+  }
+  2.52%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f02 {
+  0%,
+  2.5% {
+    visibility: hidden;
+  }
+  2.51%,
+  5.01% {
+    visibility: visible;
+  }
+  5.02%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f04 {
+  0%,
+  5% {
+    visibility: hidden;
+  }
+  5.01%,
+  7.52% {
+    visibility: visible;
+  }
+  7.53%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f06 {
+  0%,
+  7.51% {
+    visibility: hidden;
+  }
+  7.52%,
+  10.03% {
+    visibility: visible;
+  }
+  10.04%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f08 {
+  0%,
+  10.02% {
+    visibility: hidden;
+  }
+  10.03%,
+  12.54% {
+    visibility: visible;
+  }
+  12.55%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f10 {
+  0%,
+  12.53% {
+    visibility: hidden;
+  }
+  12.54%,
+  15.04% {
+    visibility: visible;
+  }
+  15.05%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f12 {
+  0%,
+  15.03% {
+    visibility: hidden;
+  }
+  15.04%,
+  17.55% {
+    visibility: visible;
+  }
+  17.56%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f14 {
+  0%,
+  17.54% {
+    visibility: hidden;
+  }
+  17.55%,
+  20.06% {
+    visibility: visible;
+  }
+  20.07%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f16 {
+  0%,
+  20.05% {
+    visibility: hidden;
+  }
+  20.06%,
+  22.57% {
+    visibility: visible;
+  }
+  22.58%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f18 {
+  0%,
+  22.56% {
+    visibility: hidden;
+  }
+  22.57%,
+  25.07% {
+    visibility: visible;
+  }
+  25.08%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f20 {
+  0%,
+  25.06% {
+    visibility: hidden;
+  }
+  25.07%,
+  27.58% {
+    visibility: visible;
+  }
+  27.59%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f22 {
+  0%,
+  27.57% {
+    visibility: hidden;
+  }
+  27.58%,
+  30.09% {
+    visibility: visible;
+  }
+  30.1%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f24 {
+  0%,
+  30.08% {
+    visibility: hidden;
+  }
+  30.09%,
+  32.6% {
+    visibility: visible;
+  }
+  32.61%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f26 {
+  0%,
+  32.59% {
+    visibility: hidden;
+  }
+  32.6%,
+  35.1% {
+    visibility: visible;
+  }
+  35.11%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f28 {
+  0%,
+  35.09% {
+    visibility: hidden;
+  }
+  35.1%,
+  37.61% {
+    visibility: visible;
+  }
+  37.62%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f30 {
+  0%,
+  37.6% {
+    visibility: hidden;
+  }
+  37.61%,
+  40.12% {
+    visibility: visible;
+  }
+  40.13%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f32 {
+  0%,
+  40.11% {
+    visibility: hidden;
+  }
+  40.12%,
+  42.63% {
+    visibility: visible;
+  }
+  42.64%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f34 {
+  0%,
+  42.62% {
+    visibility: hidden;
+  }
+  42.63%,
+  45.13% {
+    visibility: visible;
+  }
+  45.14%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f36 {
+  0%,
+  45.12% {
+    visibility: hidden;
+  }
+  45.13%,
+  47.64% {
+    visibility: visible;
+  }
+  47.65%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f38 {
+  0%,
+  47.63% {
+    visibility: hidden;
+  }
+  47.64%,
+  50.15% {
+    visibility: visible;
+  }
+  50.16%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f40 {
+  0%,
+  50.14% {
+    visibility: hidden;
+  }
+  50.15%,
+  52.66% {
+    visibility: visible;
+  }
+  52.67%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f42 {
+  0%,
+  52.65% {
+    visibility: hidden;
+  }
+  52.66%,
+  55.16% {
+    visibility: visible;
+  }
+  55.17%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f44 {
+  0%,
+  55.15% {
+    visibility: hidden;
+  }
+  55.16%,
+  57.67% {
+    visibility: visible;
+  }
+  57.68%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f46 {
+  0%,
+  57.66% {
+    visibility: hidden;
+  }
+  57.67%,
+  60.18% {
+    visibility: visible;
+  }
+  60.19%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f48 {
+  0%,
+  60.17% {
+    visibility: hidden;
+  }
+  60.18%,
+  62.69% {
+    visibility: visible;
+  }
+  62.7%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f50 {
+  0%,
+  62.68% {
+    visibility: hidden;
+  }
+  62.69%,
+  65.19% {
+    visibility: visible;
+  }
+  65.2%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f52 {
+  0%,
+  65.18% {
+    visibility: hidden;
+  }
+  65.19%,
+  67.7% {
+    visibility: visible;
+  }
+  67.71%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f54 {
+  0%,
+  67.69% {
+    visibility: hidden;
+  }
+  67.7%,
+  70.21% {
+    visibility: visible;
+  }
+  70.22%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f56 {
+  0%,
+  70.2% {
+    visibility: hidden;
+  }
+  70.21%,
+  72.72% {
+    visibility: visible;
+  }
+  72.73%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f58 {
+  0%,
+  72.71% {
+    visibility: hidden;
+  }
+  72.72%,
+  75.22% {
+    visibility: visible;
+  }
+  75.23%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f60 {
+  0%,
+  75.21% {
+    visibility: hidden;
+  }
+  75.22%,
+  77.73% {
+    visibility: visible;
+  }
+  77.74%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f62 {
+  0%,
+  77.72% {
+    visibility: hidden;
+  }
+  77.73%,
+  80.24% {
+    visibility: visible;
+  }
+  80.25%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f64 {
+  0%,
+  80.23% {
+    visibility: hidden;
+  }
+  80.24%,
+  82.75% {
+    visibility: visible;
+  }
+  82.76%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f66 {
+  0%,
+  82.74% {
+    visibility: hidden;
+  }
+  82.75%,
+  84% {
+    visibility: visible;
+  }
+  84.01%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes pb-f67 {
+  0%,
+  83.99% {
+    visibility: hidden;
+  }
+  84%,
+  100% {
+    visibility: visible;
+  }
+}
+
+/* 접촉 순간의 흰 플래시. 0.5% 구간(약 3vh)에서 터지고 사라진다. */
+.pb-flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+  animation-name: pb-flash;
+}
+@keyframes pb-flash {
+  0%,
+  80.23% {
+    opacity: 0;
+  }
+  80.24% {
+    opacity: 1;
+  }
+  80.74%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/*
+  무대 아래쪽이 캔버스 색으로 풀린다. 히어로가 임팩트 장면에서 멈춘 뒤 그 위에 말풍선이
+  걸쳐 앉는데, 경계가 칼같이 끊기면 말풍선이 '잘린 띠 위에 뜬 것' 처럼 보인다.
+
+  ⚠️ design-system §7-11 은 '그라데이션 배경을 쓰지 않는다' 이다. 이 블록은 **면을 칠하는
+  그라데이션이 아니라 두 면을 잇는 페이드**이고, 사용자가 지정한 연출이다 (2026-09-11).
+  히어로 CSS 안에 격리돼 있어 다른 화면에 번지지 않는다.
+*/
+.pb-fade {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 38%;
+  pointer-events: none;
+  opacity: 0;
+  animation-name: pb-fadein;
+  background: linear-gradient(
+    to bottom,
+    rgba(247, 249, 251, 0) 0%,
+    rgba(247, 249, 251, 0.85) 62%,
+    #f7f9fb 100%
+  );
+}
+/*
+  🔴 **재생 중에는 없다.** 처음부터 깔아 두면 투구 시퀀스 내내 화면 아래가 뿌옇게 덮여
+  연출이 흐려진다. 프레임이 다 넘어간 뒤(84%, `f67` 정지 시작)부터 올라와서, 말풍선이
+  걸터앉을 자리를 그때 만든다.
+*/
+@keyframes pb-fadein {
+  0%,
+  84% {
+    opacity: 0;
+  }
+  93%,
+  100% {
+    opacity: 1;
+  }
+}
+
+/*
+  말풍선 면. 흰색에서 가장 옅은 라임(`lime-l2` #f1fcab)으로 아주 조금 기운다 — 흰 카드와
+  구분되면서도 "라임 면" 으로 읽히지 않을 만큼만이다 (design-system §6 은 화면당 라임 면을
+  하나로 제한하는데, 그 하나는 CTA 주 버튼이 쓴다).
+
+  꼬리는 `::after` 로 만든 회전 사각형이다. 오른쪽 아래에서 캐릭터 자리를 향한다.
+  ⚠️ 그라데이션은 §7-11 에 어긋나지만 사용자가 지정한 연출이고, 히어로 CSS 안에 격리돼
+  있다 (2026-09-11).
+*/
+/*
+  ## 움직이는 면 — 두 겹이다
+
+  **① 오로라** (이 규칙). 라임 얼룩 둘이 흰 면 위를 아주 느리게(16s) 오간다.
+  `background-position` 만 움직이므로 레이아웃·페인트를 다시 하지 않는다.
+
+  **② 광택** (`::before`). 밝은 띠가 7초에 한 번 대각선으로 스친다 — "반짝" 은 이쪽이다.
+  띠가 지나지 않는 동안(0~62%)은 화면 밖에 대기시켜, 계속 번쩍이지 않고 **가끔** 스친다.
+
+  둘 다 **시간으로** 돈다. 스크롤에 묶지 않는 이유는, 말풍선은 스크롤이 멈춘 자리에서
+  사용자가 선택을 고민하는 동안 계속 살아 있어야 하기 때문이다.
+
+  색은 라임 세 단계(`lime-l2 #f1fcab` · `lime-l1 #eafb7b` · `lime-d1 #c6e024`)와 흰색뿐이다.
+*/
+.pb-bubble {
+  position: relative;
+  background:
+    radial-gradient(70% 90% at 12% 18%, rgba(234, 251, 123, 0.55), transparent 62%),
+    radial-gradient(60% 80% at 88% 82%, rgba(198, 224, 36, 0.32), transparent 62%),
+    linear-gradient(150deg, #ffffff 0%, #ffffff 52%, #f1fcab 100%);
+  background-repeat: no-repeat;
+  background-size:
+    180% 180%,
+    180% 180%,
+    100% 100%;
+  animation: pb-aurora 16s ease-in-out infinite alternate;
+}
+@keyframes pb-aurora {
+  0% {
+    background-position:
+      0% 10%,
+      100% 90%,
+      0 0;
+  }
+  100% {
+    background-position:
+      55% 70%,
+      30% 20%,
+      0 0;
+  }
+}
+.pb-bubble::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  /* 부모의 radius 를 그대로 받아야 모서리 밖으로 새지 않는다. */
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 42%,
+    rgba(255, 255, 255, 0.75) 50%,
+    transparent 58%
+  );
+  background-repeat: no-repeat;
+  background-size: 260% 100%;
+  animation: pb-sheen 7s ease-in-out infinite;
+}
+@keyframes pb-sheen {
+  0%,
+  62% {
+    background-position: 160% 0;
+  }
+  100% {
+    background-position: -60% 0;
+  }
+}
+/*
+  꼬리. **회전한 사각형이 아니라 삼각형을 오린다.**
+
+  전에는 `rotate(45deg)` 한 정사각형을 모서리에 걸쳐 뒀는데, 말풍선 radius 가 `xl`(32px)
+  로 크다 보니 둥근 모서리 **바깥에 마름모가 따로 떠 있는** 모양이 됐다. `clip-path` 로
+  삼각형을 만들면 밑변이 말풍선 옆면에 딱 붙는다.
+
+  색은 말풍선 오른쪽 끝(`lime-l2`)에 맞춘다 — 꼬리가 나오는 자리의 면 색이다.
+  높이 중간(`bottom: 30%`)에 두어 오른쪽 캐릭터를 향하게 한다.
+*/
+.pb-bubble::after {
+  content: '';
+  position: absolute;
+  right: -26px;
+  bottom: 30%;
+  width: 26px;
+  height: 36px;
+  background: #f1fcab;
+  clip-path: polygon(0 0, 100% 42%, 0 100%);
+}
+
+/*
+  스크롤하면 섹션이 하나씩 떠오른다.
+
+  ## `@supports` 로 감싼 이유 — 🔴 감싸지 않으면 내용이 사라진다
+
+  `animation-fill-mode: both` 는 재생 전에도 **시작 프레임(`opacity: 0`)을 적용**한다.
+  `animation-timeline: view()` 를 모르는 브라우저에서는 타임라인이 없어 애니메이션이 영영
+  시작되지 않으므로, 섹션이 **투명한 채로 남는다.** 지원하는 브라우저에서만 규칙을
+  주면 미지원 쪽은 처음부터 그냥 보인다.
+
+  ## 범위
+
+  `entry 10%` 는 요소가 화면에 10% 들어왔을 때, `cover 35%` 는 그 요소를 지나는 여정의
+  35% 지점이다. 화면에 들어오자마자 시작해 **다 보이기 전에 끝나야** 읽으려는 순간
+  이미 또렷하다.
+*/
+@supports (animation-timeline: view()) {
+  .pb-reveal {
+    animation: pb-revealin linear both;
+    animation-timeline: view();
+    animation-range: entry 10% cover 35%;
+  }
+  @keyframes pb-revealin {
+    from {
+      opacity: 0;
+      transform: translateY(28px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  /* 동작 줄이기: 떠오르지 않고 처음부터 제자리에 또렷하게 있는다. */
+  @media (prefers-reduced-motion: reduce) {
+    .pb-reveal {
+      animation: none;
+    }
+  }
+}
+
+/*
+  구단 이름이 1초마다 넘어간다. 새 이름이 **아래에서 올라와** 자리에 앉는다 —
+  카드가 넘어가는 인상을 주되, 글자가 튀어 보이지 않게 0.35초로 짧게 끝낸다.
+
+  자르는 것은 `.pb-teamslot` 의 `overflow: hidden` 이다. 그게 없으면 올라오는 글자가
+  윗줄을 침범한다.
+*/
+.pb-teamslot {
+  display: inline-grid;
+  overflow: hidden;
+  vertical-align: bottom;
+  /*
+    칸은 **가장 긴 구단 이름**이 정한다. 짧은 이름을 왼쪽에 붙여 두면 남는 폭이 전부
+    오른쪽에 몰려 뒤따르는 "…의" 와 멀어져 보인다. 가운데로 놓아 남는 폭을 양쪽에
+    나눈다 — 거리가 절반으로 줄고, 이름이 바뀌어도 좌우가 대칭이라 덜 튄다.
+  */
+  justify-items: center;
+}
+.pb-teamslot > * {
+  grid-area: 1 / 1;
+}
+.pb-teamname {
+  animation: pb-teamin 0.35s ease-out;
+}
+@keyframes pb-teamin {
+  from {
+    transform: translateY(0.9em);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+/*
+  동작 줄이기: 시간 기반 애니메이션(손떨림·롤)과 플래시·리코일을 끈다.
+  프레임 시퀀스 자체는 JS 폴백이 마지막 프레임으로 바로 보낸다 (PlayballHero.tsx).
+*/
+@media (prefers-reduced-motion: reduce) {
+  .pb-shake,
+  .pb-roll {
+    animation: none;
+  }
+  .pb-flash,
+  .pb-recoil {
+    animation-name: none;
+  }
+  /*
+    말풍선의 오로라·광택도 멈춘다. 면 자체는 남으므로 정지 상태에서도 그라데이션은 보인다
+    — 움직임만 사라진다.
+  */
+  .pb-bubble,
+  .pb-bubble::before {
+    animation: none;
+  }
+  /*
+    구단 이름의 등장 움직임도 없앤다. 이름이 바뀌는 것 자체는 `LandingPage` 가 같은 질의로
+    막으므로, 여기서는 첫 이름이 움직임 없이 놓이기만 하면 된다.
+  */
+  .pb-teamname {
+    animation: none;
+  }
+}
+
+/*
+  ⚠️ design-system §7-21 은 "1280px 미만을 위한 분기를 만들지 않는다" 지만 이 블록은 남긴다
+  (2026-09-11 사용자 확인). **레이아웃 분기가 아니라 연출 길이 조절이다** — 좁은 화면에서
+  680vh 는 휠을 너무 오래 굴려야 해서 같은 연출이 지루해진다. 히어로 CSS 안에 격리돼
+  있어 다른 화면에 영향이 없다.
+*/
+@media (max-width: 820px) {
+  .pb-cinema {
+    height: 520vh;
+  }
+}

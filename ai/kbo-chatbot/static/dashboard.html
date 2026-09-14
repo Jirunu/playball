@@ -76,7 +76,7 @@ const frames = {};
 for (const tab of TABS) {
   const btn = document.createElement("button");
   btn.textContent = tab.label;
-  btn.addEventListener("click", () => activate(tab.id));
+  btn.addEventListener("click", () => activate(tab.id, true));
   tabsEl.appendChild(btn);
   tab._btn = btn;
 
@@ -86,13 +86,19 @@ for (const tab of TABS) {
   frames[tab.id] = iframe;
 }
 
-function activate(id) {
+function activate(id, forceReload) {
   for (const tab of TABS) {
     const isActive = tab.id === id;
     tab._btn.classList.toggle("active", isActive);
     frames[tab.id].classList.toggle("active", isActive);
     if (isActive) {
-      if (!frames[tab.id].src) frames[tab.id].src = tab.url;
+      // 개발용 대시보드라 각 서비스가 수시로 바뀐다 - 탭을 누를 때마다 캐시 무시하고
+      // 새로 불러온다(안 그러면 이미 한 번 연 탭은 페이지를 통째로 새로고침해도 계속
+      // 예전 내용을 보여준다 - iframe.src는 최초 1번만 세팅되던 예전 방식의 문제).
+      if (forceReload || !frames[tab.id].src) {
+        const sep = tab.url.includes("?") ? "&" : "?";
+        frames[tab.id].src = tab.url + sep + "_=" + Date.now();
+      }
       hintEl.textContent = tab.url;
     }
   }

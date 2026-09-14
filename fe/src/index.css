@@ -1,1 +1,134 @@
+/*
+ * 디자인 시스템 토큰. 원본은 docs/conventions/design-system.md §9 다.
+ * 값을 여기서 바꾸지 않는다 — 문서를 먼저 고치고 옮긴다.
+ */
+
+/*
+ * Pretendard Variable — dynamic subset
+ *
+ * ⚠️ 이 줄이 반드시 tailwindcss 앞에 있어야 한다. CSS 는 @import 를 다른 규칙보다 앞에
+ * 두라고 요구하는데, @import 'tailwindcss' 가 수천 줄의 규칙으로 펼쳐지면서 그 뒤의
+ * @import 는 무효가 되어 빌드 결과에서 통째로 사라진다. 오류도 경고도 없다 —
+ * 글꼴 이름만 남고 파일은 받아오지 않는 상태가 된다 (S15P21A503-274 에서 실측).
+ */
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css');
 @import 'tailwindcss';
+
+:root {
+  color-scheme: light;
+} /* 다크 분기 없음 — 반드시 선언 */
+
+@theme {
+  --font-sans: 'Pretendard Variable', 'Pretendard', system-ui, sans-serif;
+
+  /* Navy */
+  --color-navy-l2: #638ac1;
+  --color-navy-l1: #325e9b;
+  --color-navy: #17355f;
+  --color-navy-d1: #0f2748;
+  --color-navy-d2: #0a1b34;
+
+  /* Lime */
+  --color-lime-l2: #f1fcab;
+  --color-lime-l1: #eafb7b;
+  --color-lime: #e2fa4b;
+  --color-lime-d1: #c6e024;
+  --color-lime-d2: #a3bd11;
+  --color-lime-tx: #4e6300;
+
+  /* Neutral */
+  --color-n-0: #ffffff;
+  --color-n-25: #f7f9fb;
+  --color-n-50: #edf1f5;
+  --color-n-100: #dce3eb;
+  --color-n-200: #c2ccd9;
+  --color-n-300: #93a0b2;
+  --color-n-400: #5d6b7f;
+  --color-n-500: #3b4757;
+
+  /* Status — 흰 바탕 */
+  --color-success: #1b7a45;
+  --color-pending: #8a5a00;
+  --color-failed: #c0332b;
+  --color-info: #1f5c8c;
+
+  /* Status — 네이비 면 위 */
+  --color-success-on: #5dd69b;
+  --color-pending-on: #f0b84d;
+  --color-failed-on: #ff8c7a;
+  --color-info-on: #7fc0f0;
+
+  /* Status — 연한 배경 */
+  --color-success-bg: #e4efe9;
+  --color-pending-bg: #f1ebe0;
+  --color-failed-bg: #f7e7e6;
+  --color-info-bg: #e4ebf1;
+
+  /* Heading — 전부 font-weight 700.
+     굵기를 토큰에 담는다. text-h1 만 쓰면 400 으로 렌더돼 "heading 굵기를 바꾸지
+     않는다"(§7-16)가 화면마다 font-bold 를 빠뜨리는 것으로 조용히 깨진다.
+     필요하면 font-medium 등으로 여전히 덮을 수 있다. */
+  --text-h1--font-weight: 700;
+  --text-h1: 2rem;
+  --text-h1--line-height: 2.5rem;
+  --text-h2--font-weight: 700;
+  --text-h2: 1.5rem;
+  --text-h2--line-height: 2rem;
+  --text-h3--font-weight: 700;
+  --text-h3: 1.25rem;
+  --text-h3--line-height: 1.75rem;
+  --text-h4--font-weight: 700;
+  --text-h4: 1.125rem;
+  --text-h4--line-height: 1.625rem;
+  --text-h5--font-weight: 700;
+  --text-h5: 1rem;
+  --text-h5--line-height: 1.5rem;
+
+  /* Body */
+  --text-body-lg: 1.125rem;
+  --text-body-lg--line-height: 1.875rem;
+  --text-body: 1rem;
+  --text-body--line-height: 1.75rem;
+  --text-body-sm: 0.875rem;
+  --text-body-sm--line-height: 1.375rem;
+
+  /* Metric — font-weight 700 + tabular-nums */
+  --text-metric-lg--font-weight: 700;
+  --text-metric-lg: 2rem;
+  --text-metric-lg--line-height: 2.375rem;
+  --text-metric-md--font-weight: 700;
+  --text-metric-md: 1.5rem;
+  --text-metric-md--line-height: 1.875rem;
+  --text-metric-sm--font-weight: 700;
+  --text-metric-sm: 1.125rem;
+  --text-metric-sm--line-height: 1.5rem;
+
+  /* 컨테이너 — max-w-content / max-w-read.
+     ⚠️ prose 로 이름 짓지 않는다. Tailwind 4 에 max-w-prose 가 65ch 로 내장되어 있어
+     토큰이 무시된다 (S15P21A503-274 에서 실측). 오류 없이 620px 남짓이 되고
+     한글은 ch 폭이 두 배라 의도한 45자가 아니라 32자쯤에서 줄이 바뀐다. */
+  --container-content: 1200px;
+  --container-read: 720px;
+
+  /* Radius */
+  --radius-sm: 4px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-xl: 32px;
+
+  /* Elevation */
+  --shadow-raised: 0 1px 2px rgba(23, 53, 95, 0.08), 0 2px 6px rgba(23, 53, 95, 0.06);
+  --shadow-overlay: 0 2px 4px rgba(23, 53, 95, 0.08), 0 8px 24px rgba(23, 53, 95, 0.14);
+}
+
+/* z-index — Tailwind 4 에 네임스페이스가 없어 일반 변수로 둔다.
+   사용: class="z-(--z-modal)" */
+:root {
+  --z-base: 0;
+  --z-sticky: 100;
+  --z-dropdown: 200;
+  --z-blanket: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+}

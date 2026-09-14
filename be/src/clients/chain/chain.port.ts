@@ -1,52 +1,203 @@
-// 인덱서가 체인에 대해 아는 것은 이 인터페이스뿐이다.
-// 여기에 ethers 타입이 새어 나오면 "어댑터만 교체" 가 성립하지 않는다.
+/**
+ * @file ChainPort
+ * @description 블록체인 노드와의 상호작용(최신 블록 조회, 이벤트 로그 수집)을 추상화하는 포트 인터페이스
+ */
 
+/**
+ * 인덱서가 소비하는 표준화된 온체인 이벤트 로그 구조체.
+ *
+ * 이더리움 원시 로그 타입을 추상화하여, 라이브러리(ethers 등) 의존성을 숨기고 일관된 포맷을 제공합니다.
+ */
 export interface NormalizedChainEvent {
+  /** 체인 ID */
   chainId: number;
+  /** 이벤트가 발생한 블록 번호 */
   blockNumber: bigint;
+  /** 블록 해시 */
   blockHash: string;
+  /** 트랜잭션 해시 */
   txHash: string;
+  /** 트랜잭션 내 로그 인덱스 */
   logIndex: number;
+  /** 이벤트를 발생시킨 컨트랙트 주소 (소문자 hex) */
   address: string;
+  /** ABI 상의 이벤트 이름 */
   eventName: string;
-  // 값의 모양은 어댑터가 맞춘다. 인덱서와 핸들러는 이 규약만 믿는다.
-  //   uint*/int*  -> 10진수 string  (Prisma Json 도 PostgreSQL BIGINT 도 uint256 을 못 담는다)
-  //   bytes32     -> 0x + 64자 hex  (임의의 32바이트가 항상 유효한 utf8 은 아니므로 디코딩하지 않는다)
-  //   address     -> 0x + 40자 hex
-  // 목 어댑터는 테스트 가독성을 위해 더 짧은 값을 쓰기도 한다.
-  // 그래서 핸들러는 id 의 "모양" 에 의존하면 안 된다 — 불투명한 문자열로만 다룬다.
+  /**
+   * 정규화된 이벤트 인자 맵
+   * - uint* / int*: 10진수 문자열
+   * - bytes32: 0x 접두사 64자리 hex 문자열
+   * - address: 0x 접두사 40자리 hex 문자열
+   */
   args: Record<string, unknown>;
 }
 
+/**
+ * 한 선택지의 배당률을 이루는 분자와 분모.
+ *
+ * 배당률 자체가 아니라 그 재료를 그대로 옮긴다. 나눗셈을 조회 계층에서 끝내면 표시용 내림이
+ * 섞여, 정산 금액을 파생할 때 필요한 원래 분수를 되살릴 수 없다.
+ */
+export interface PreviewOdds {
+  /** 산정 가능 여부. `false` 면 아래 두 값은 의미가 없다. */
+  available: boolean;
+  /** 수수료를 뺀 순풀. 원금을 포함한 배당률의 분자. */
+  netPool: bigint;
+  /** 그 선택지에 걸린 합계. 배당률의 분모다. */
+  optionPool: bigint;
+}
+
+/**
+ * 논스 조회 시점 (S15P21A503-443).
+ *
+ * - `'latest'` — **채굴된 것만** 본다. 멤풀에 떠 있는 트랜잭션은 안 보인다
+ * - `'pending'` — 노드가 아는 **멤풀까지** 본다
+ *
+ * ⚠️ `'pending'` 도 확정이 아니다. 공개 RPC 는 노드 여러 대로 로드밸런싱되므로
+ * **그 트랜잭션을 못 본 노드에 걸리면 여전히 `false`** 가 온다(`.env.example` 의 같은 경고).
+ * 창이 좁아질 뿐 닫히지 않는다 — 확정 신호는 인덱서가 받는 로그다.
+ *
+ * 블록 번호를 열어 두지 않은 이유: 이 조회에 의미 있는 시점은 둘뿐이고,
+ * 열어 두면 호출자가 임의 블록을 넣어 판정이 흔들린다.
+ */
+export type NonceBlockTag = 'latest' | 'pending';
+
+/**
+ * 온체인 데이터 조회를 위한 포트 인터페이스
+ */
 export interface ChainPort {
-  getLatestBlockNumber(): Promise<bigint>;
   /**
-   * 주소를 인자로 받는 이유: 커서가 주소마다 따로다(S15P21A503-157).
-   * 두 커서가 서로 다른 블록에 있으면 한 번의 호출로 두 범위를 요청할 수 없으므로,
-   * 어댑터가 주소를 내부에 갖고 있으면 표현이 안 된다.
+   * 현재 온체인의 최신 확정 블록 번호를 조회합니다.
    *
-   * `addresses` 가 비면 빈 배열을 돌려준다 — 어댑터가 "전체 조회" 로 넓히지 않는다.
+   * @returns 최신 블록 번호
+   */
+  getLatestBlockNumber(): Promise<bigint>;
+
+  /**
+   * 지정된 블록 범위 및 컨트랙트 주소 목록에 해당하는 이벤트 로그를 수집하여 정규화된 형태로 반환합니다.
+   *
+   * @param fromBlock - 조회 시작 블록 번호 (포함)
+   * @param toBlock - 조회 종료 블록 번호 (포함)
+   * @param addresses - 감시 대상 컨트랙트 주소 목록 (빈 배열인 경우 빈 배열 반환)
+   * @returns 정규화된 이벤트 목록 (블록 번호 및 로그 인덱스 순 정렬)
    */
   getEvents(
     fromBlock: bigint,
     toBlock: bigint,
     addresses: readonly string[],
   ): Promise<NormalizedChainEvent[]>;
+
+  /**
+   * EIP-712 비트맵 논스가 이미 소비됐는지 조회합니다 (S15P21A503-199).
+   *
+   * @see NonceBlockTag — 조회 시점을 왜 인자로 받는지는 아래 `blockTag` 설명에 있다.
+   *
+   * ## 왜 조회가 필요한가
+   *
+   * 인출 전송이 `CHAIN_UNREACHABLE` 처럼 **성패를 알 수 없는 사유**로 실패하면, 원장 줄이
+   * `REQUESTED` + 표시 잔액 차감 상태로 남는다. 그 줄을 되돌려도 되는지는 *"소각이 실제로
+   * 일어났는가"* 에 달려 있고, **그 답을 아는 곳은 체인뿐이다.**
+   *
+   * 논스는 `withdrawFor` 가 성공했을 때만 소비된다(실패하면 트랜잭션 전체가 되돌아가
+   * 비트도 함께 풀린다). 그래서 이 조회 하나로 판정이 끝난다 — 충전 복구가 *"얼마나 오래
+   * 기다렸나"* 로 추측할 수밖에 없었던 것과 다르다(S15P21A503-303).
+   *
+   * ⚠️ **컨트랙트 주소를 인자로 받는다.** 이 포트는 특정 컨트랙트에 묶이지 않은 조회
+   * 계층이고(`getEvents` 도 주소를 받는다), 어댑터가 마켓 주소를 알 이유가 없다.
+   *
+   * ## 🔴 `blockTag` 를 기본값 없이 받는다 (S15P21A503-443)
+   *
+   * 예전에는 인자가 없어 노드 기본값인 `latest` 로 물었다. 그러면 **멤풀에 떠 있는
+   * 트랜잭션을 "안 나갔다" 로 답한다**(감사 `CHN-04`). 복구 루틴이 그 답을 믿고 차감을
+   * 되돌리면, 뒤늦게 착지한 소각과 원장이 어긋난다(`WD-03`).
+   *
+   * 기본값을 두지 않는 이유는 {@link ChainPort.previewOdds} 와 같다 — **빠뜨려도 아무
+   * 신호가 없기 때문**이다. 시점을 고르는 것이 이 조회의 절반이므로 호출자가 밝히게 한다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param account - 서명자 지갑 주소
+   * @param nonce - 10진수 문자열 uint256 논스
+   * @param blockTag - 조회 시점. 되돌리기 전 판정에는 `'pending'` 을 쓴다
+   * @returns 이미 쓰인 논스면 true
+   */
+  isNonceUsed(
+    marketAddress: string,
+    account: string,
+    nonce: string,
+    blockTag: NonceBlockTag,
+  ): Promise<boolean>;
+
+  /**
+   * 현재 온체인 풀을 기준으로 한 선택지의 배당률 재료를 조회합니다.
+   *
+   * ## `blockTag` 를 기본값 없이 받는 이유
+   *
+   * 한 이벤트의 배당률을 보여주려면 **선택지마다 한 번씩** 호출해야 한다. 호출 사이에 베팅이
+   * 체결되면 분자는 새 풀, 분모는 옛 풀이 되어 *어느 시점에도 존재한 적 없는 배당률*이 나온다.
+   * 기본값을 두면 호출자가 빠뜨려도 아무 신호가 없으므로 인자로 강제한다.
+   *
+   * ⚠️ **`available === false` 의 사유는 알 수 없다.** 컨트랙트는 없는 이벤트·선택지, 취소,
+   * 정산 후 패배 선택지, 빈 풀, 순풀 0 을 모두 같은 값으로 답한다. 되돌림도 아니다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param eventId - 온체인 이벤트 번호
+   * @param optionIndex - 0부터 시작하는 선택지 번호
+   * @param blockTag - 조회 기준 블록. 한 응답의 모든 호출이 같은 값을 써야 한다
+   * @returns 산정 가능 여부와 배당률의 분자·분모
+   */
+  previewOdds(
+    marketAddress: string,
+    eventId: bigint,
+    optionIndex: number,
+    blockTag: bigint,
+  ): Promise<PreviewOdds>;
+
+  /**
+   * 지갑이 실제로 들고 있는 포인트 토큰 잔액을 조회합니다 (S15P21A503-359).
+   *
+   * ## 왜 필요한가 — 원장·체인 대사의 유일한 기준
+   *
+   * `hardBalance` 는 *"체인 `balanceOf` 의 DB 투영"* 으로 정의돼 있다(정책 I7,
+   * `ledger.ts` 머리말). 그 정의가 실제로 지켜지는지 확인할 방법이 지금까지 없었다.
+   * 원장 안쪽 신호만으로는 **원장에 줄조차 없는 불일치**를 탐지할 수 없다.
+   *
+   * ## 🔴 정지 상태에서만 같다
+   *
+   * 진행 중인 흐름이 있으면 **달라도 정상이다.**
+   *
+   * | 진행 중인 일 | 방향 |
+   * |---|---|
+   * | 민팅이 채굴됐는데 확정 판정 전 | `balanceOf` > `hardBalance` |
+   * | 베팅이 온체인에 나갔는데 인덱싱 전 | `balanceOf` < `hardBalance` |
+   * | 인출 소각이 나갔는데 인덱싱 전 | `balanceOf` < `hardBalance` |
+   * | 상금 수령이 채굴됐는데 인덱싱 전 | `balanceOf` > `hardBalance` |
+   *
+   * **그래서 호출자는 정지 상태를 먼저 판정해야 한다.** 그러지 않고 비교하면 정상 운영
+   * 중에도 매번 경보가 울리고, 돈을 다루는 시스템에서 **오경보는 무경보만큼 나쁘다.**
+   * 판정 조건은 `charge-recovery.service.ts` 의 대사 단계에 있다.
+   *
+   * ⚠️ **컨트랙트 주소를 인자로 받는다** — `getEvents` · `isNonceUsed` · `previewOdds` 와
+   * 같은 규칙이다. 이 포트는 특정 컨트랙트에 묶이지 않은 조회 계층이다.
+   *
+   * @param pointTokenAddress - PointToken 컨트랙트 주소
+   * @param account - 조회할 지갑 주소
+   * @returns 온체인 잔액. `decimals = 0` 이라 값이 곧 포인트 수다
+   */
+  balanceOf(pointTokenAddress: string, account: string): Promise<bigint>;
 }
 
+/** ChainPort DI 토큰 */
 export const CHAIN_PORT = Symbol('CHAIN_PORT');
 
 /**
- * 인덱서가 읽는 주소 하나. **주소마다 커서가 하나씩 생긴다**(S15P21A503-157).
- *
- * 어댑터가 아니라 별도 토큰으로 내보내는 이유: 어댑터는 "주어진 주소의 로그를 가져오는 것" 만
- * 알고, **어느 주소를 볼지는 설정이 정한다.** 어댑터 안에 주소를 넣으면 커서를 주소별로
- * 나눌 수 없다 — 두 커서가 서로 다른 블록에 있을 때 범위를 따로 요청해야 하기 때문이다.
+ * 인덱서 감시 대상 컨트랙트 주소 정의
  */
 export interface WatchedAddress {
-  /** 커서 id 와 로그에 쓰인다. 사람이 알아볼 수 있게 짧은 이름을 둔다. */
+  /** 커서 식별 및 로깅에 사용되는 레이블 ('market' | 'token') */
   label: 'market' | 'token';
+  /** 컨트랙트 주소 */
   address: string;
 }
 
+/** WatchedAddress 목록 DI 토큰 */
 export const WATCHED_ADDRESSES = Symbol('WATCHED_ADDRESSES');

@@ -15,6 +15,13 @@
 | [0001](./0001-architecture.md) | 모듈러 모놀리스와 인덱서·프로젝션 구조 | 승인 |
 | [0002](./0002-indexer-single-writer.md) | 온체인 데이터의 단일 기록자는 인덱서 | 승인 |
 | [0003](./0003-public-testnet.md) | 퍼블릭 테스트넷은 Sepolia | 승인 |
+| [0004](./0004-request-validation.md) | HTTP 경계는 DTO 클래스와 봉투 데코레이터로 표현한다 | 승인 |
+| [0005](./0005-closed-point-token.md) | 클로즈드 포인트 토큰은 표준 ERC20 을 세 곳에서 비튼다 | 승인 |
+| [0006](./0006-chain-write-paths.md) | 체인에 쓰는 주체는 둘, DB 의 단일 기록자는 행의 생애 구간당 하나 | 승인 |
+| [0007](./0007-design-tokens.md) | 디자인 토큰을 확정하고 라이트 모드 · 데스크톱 단일 타깃으로 간다 | 승인 |
+| [0008](./0008-raffle-mileage-deduction.md) | 응모 마일리지 차감은 별도 원장을 두지 않고 entryPrice 불변성으로 역산 무결성을 유지한다 | 승인 |
+| [0009](./0009-soft-hard-balance.md) | 포인트 잔액을 Soft·Hard 두 칸으로 쪼개고 예약은 잠금으로 표현한다 | 승인 |
+| [0010](./0010-balance-check-constraints.md) | 잔액 무결성을 DB 층에서 강제한다 — 규칙마다 검사 시점을 다르게 | 승인 |
 
 ## 쓰는 법
 

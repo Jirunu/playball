@@ -1,75 +1,43 @@
-import { createHmac, randomBytes } from 'node:crypto';
-
 /**
- * 지갑 소유권 챌린지 — **저장소 없는(stateless) 논스**.
+ * @file wallet-challenge
+ * @description 무상태(Stateless) 지갑 소유권 챌린지 논스 발급 및 EIP-191 서명 검증 유틸리티.
  *
- * 가입 시 유저가 "이 지갑은 내 것" 이라고 주장한다. 그 말을 믿으려면 그 주소의 개인키로만
- * 만들 수 있는 서명을 받아야 하고, 서명 대상 문구는 **서버가 정해서** 내려줘야 한다.
- * 아무 문구나 받으면 다른 곳에서 만들어진 서명을 주워다 재사용할 수 있다.
- *
- * 보통은 발급한 논스를 DB·Redis 에 넣고 검증 때 조회한다. 여기는 **저장소를 쓰지 않는다**
- * (S15P21A503-168). 그래서 "이건 내가 발급한 게 맞다" 를 증명할 근거를 논스 자신이 들고
- * 다녀야 하고, 그 근거가 HMAC 이다.
- *
- * ```
- * nonce = <random>.<exp>.<mac>
- *
- *   random  발급마다 다른 값
- *   exp     만료 시각 (Unix epoch 초)
- *   mac     HMAC-SHA256(WALLET_CHALLENGE_SECRET, `주소|exp|random`)
- * ```
- *
- * **주소를 재료에 넣는 것이 핵심이다.** 넣지 않으면 A 에게 발급한 논스를 B 가 그대로 쓴다.
- * **만료를 넣는 것도 마찬가지다** — 저장소가 없으니 서버가 기억할 수 없고, `exp` 만
- * 바꿔치기하면 `mac` 이 맞지 않는다.
- *
- * ## 검증하는 쪽(S15P21A503-169)이 할 일
- *
- * 1. `nonce` 를 `.` 으로 쪼개 `random`·`exp`·`mac` 을 얻는다
- * 2. **서명에서 복구한 주소**로 {@link computeChallengeMac} 을 다시 계산해 `mac` 과 대조한다
- *    (클라이언트가 주장한 주소가 아니다 — 그래야 "서명한 사람 = 논스를 받은 사람" 이 증명된다)
- * 3. `exp` 가 지났는지 본다
- * 4. {@link buildChallengeMessage} 로 문구를 **똑같이 다시 만들어** 서명을 검증한다
- *
- * 4번 때문에 문구 조립을 여기 한 곳에만 둔다. 서명 검증은 바이트가 하나만 달라도 실패하므로
- * 구현이 두 벌이면 반드시 어긋난다.
- *
- * ## 감수하는 한계 — 일회용을 강제하지 못한다
- *
- * "이미 쓴 논스인가" 는 저장소가 있어야 안다. 만료 전에 같은 논스로 두 번 시도하는 것을
- * 막지 못한다. 다만 가입은 `users.walletAddress` 가 UNIQUE 라 두 번째가 DB 제약에 걸린다.
- * 프론트도 이 성질을 알고 있다(`fe/src/features/auth/model/types.ts`).
- *
- * ## ⚠️ `@app/shared` 의 `issueNonce()` 와 다른 물건이다
- *
- * 그쪽은 응모·수령의 **EIP-712 온체인 비트맵 논스**이고 컨트랙트가 `isNonceUsed` 로 검증한다.
- * 용도·검증 주체·수명이 전부 다르다. 재사용하지 않는다.
+ * HMAC-SHA256 기반의 자체 검증 가능한 논스(`<random>.<exp>.<mac>`)를 활용하여
+ * 별도의 저장소 없이 지갑 주소 소유권 서명을 안전하게 검증합니다.
  */
 
-/** 챌린지 유효 기간. 프론트가 5분으로 문서화해 두었다(`types.ts`). */
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { verifyMessage } from 'ethers';
+
+/** 챌린지 논스 유효 시간 (초 단위, 5분) */
 const TTL_SECONDS = 300;
 
-/** 논스 조각 구분자. base64url 알파벳에 없는 문자여야 쪼갤 때 모호해지지 않는다. */
+/** 논스 구성 요소 구분자 (base64url 문자와 겹치지 않는 '.' 사용) */
 const NONCE_SEPARATOR = '.';
 
+/** 한국 표준시(KST, UTC+9) 오프셋 (밀리초) */
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/**
+ * 지갑 챌린지 발급 정보
+ */
 export type WalletChallenge = {
-  /** `<random>.<exp>.<mac>`. 그대로 돌려받아 검증한다. */
+  /** `<random>.<exp>.<mac>` 형태의 서명 검증용 무상태 논스 */
   nonce: string;
-  /** 지갑에 서명을 요청할 문구. 서버가 완성한다 — 프론트가 조립하지 않는다. */
+  /** 사용자가 지갑에서 서명할 표준 안내 문구 */
   message: string;
-  /** ISO 8601. 논스 안의 `exp` 와 같은 시각이다. */
+  /** 만료 시각 (ISO 8601 UTC) */
   expiresAt: string;
 };
 
 /**
- * 논스의 위조 방지 태그를 계산한다.
+ * 지갑 주소와 만료 시각, 난수를 결합하여 HMAC-SHA256 무결성 태그를 생성합니다.
  *
- * 발급과 검증이 **같은 함수**를 써야 한다. 169 가 이것을 그대로 import 한다.
- *
- * @param secret `WALLET_CHALLENGE_SECRET`
- * @param walletAddress **소문자** 주소. 대소문자가 섞이면 같은 주소인데 태그가 달라진다
- * @param exp 만료 시각 (Unix epoch 초)
- * @param random 발급 때 뽑은 무작위 조각
+ * @param secret - HMAC 서명 비밀키 (WALLET_CHALLENGE_SECRET)
+ * @param walletAddress - 소문자로 정규화된 이더리움 지갑 주소
+ * @param exp - 만료 Unix 타임스탬프 (초 단위)
+ * @param random - 무작위 생성된 base64url 난수
+ * @returns base64url 인코딩된 HMAC 해시
  */
 export function computeChallengeMac(
   secret: string,
@@ -83,17 +51,28 @@ export function computeChallengeMac(
 }
 
 /**
- * 지갑에 서명을 요청할 문구를 만든다.
+ * 서명 대상 메시지에 표시될 만료 일시를 `YYYY-MM-DD HH:mm (KST)` 형식으로 포맷팅합니다.
  *
- * **이 문자열이 MetaMask 창에 그대로 뜬다.** 유저가 무엇에 동의하는지 읽고 누르는 화면이라
- * 만료 시각까지 보여준다.
+ * 서명 원본 메시지는 실행 환경(OS, Node ICU 버전, TZ 설정)에 영향을 받지 않고
+ * 바이트 단위로 정확히 일치해야 하므로, UTC 기준 밀리초 시프트 및 toISOString()을 사용합니다.
  *
- * 169 가 서명을 검증할 때 이 함수를 **그대로** 불러 같은 문자열을 다시 만든다.
- * 한 글자라도 다르면 서명 검증이 실패한다.
+ * @param expiresAt - 만료 일시 Date 객체
+ * @returns KST 기준 포맷팅 문자열
+ */
+function formatKstExpiry(expiresAt: Date): string {
+  const shifted = new Date(expiresAt.getTime() + KST_OFFSET_MS);
+  return `${shifted.toISOString().slice(0, 16).replace('T', ' ')} (KST)`;
+}
+
+/**
+ * 사용자 지갑에 서명을 요청할 안내 문구를 조립합니다.
  *
- * @param walletAddress **소문자** 주소
- * @param nonce {@link issueWalletChallenge} 가 발급한 논스
- * @param expiresAt 논스 안의 `exp` 로 만든 시각 (`new Date(exp * 1000)`)
+ * 발급 시와 검증 시 동일한 문자열이 재현되어야 서명 검증이 통과됩니다.
+ *
+ * @param walletAddress - 소문자로 정규화된 지갑 주소
+ * @param nonce - 발급된 챌린지 논스
+ * @param expiresAt - 만료 일시 Date 객체
+ * @returns 서명 대상 전체 원본 텍스트
  */
 export function buildChallengeMessage(
   walletAddress: string,
@@ -104,28 +83,26 @@ export function buildChallengeMessage(
     '예측 서비스 지갑 소유권 확인',
     `주소: ${walletAddress}`,
     `논스: ${nonce}`,
-    `만료: ${expiresAt.toISOString()}`,
+    `만료: ${formatKstExpiry(expiresAt)}`,
   ].join('\n');
 }
 
 /**
- * 챌린지를 발급한다. 저장하는 것은 아무것도 없다.
+ * 지갑 소유권 확인을 위한 챌린지 논스와 서명 문구를 발급합니다.
  *
- * @param secret `WALLET_CHALLENGE_SECRET`
- * @param walletAddress 대소문자가 섞여 있어도 된다 — 여기서 소문자로 맞춘다
- * @param now 테스트에서 시각을 고정하기 위한 주입점
+ * @param secret - HMAC 서명 비밀키 (WALLET_CHALLENGE_SECRET)
+ * @param walletAddress - 대상 지갑 주소 (내부에서 소문자 정규화)
+ * @param now - 기준 시각 주입점 (테스트용)
+ * @returns 챌린지 발급 결과
  */
 export function issueWalletChallenge(
   secret: string,
   walletAddress: string,
   now: Date = new Date(),
 ): WalletChallenge {
-  // 이더리움 주소의 EIP-55 대소문자는 체크섬일 뿐 주소의 정체성이 아니다. 169 가 서명에서
-  // 복구하는 주소는 체크섬 표기라, 양쪽을 소문자로 맞춰야 대조가 성립한다.
   const address = walletAddress.toLowerCase();
 
-  // **초로 먼저 내림한 뒤 Date 를 만든다.** 반대로 하면 expiresAt 에 밀리초가 남아,
-  // 169 가 exp 로 복원한 시각(밀리초 0)과 문구가 어긋나 서명 검증이 실패한다.
+  // 초 단위 내림 처리하여 만료 시각의 밀리초 단위를 제거
   const exp = Math.floor(now.getTime() / 1000) + TTL_SECONDS;
   const expiresAt = new Date(exp * 1000);
 
@@ -138,4 +115,115 @@ export function issueWalletChallenge(
     message: buildChallengeMessage(address, nonce, expiresAt),
     expiresAt: expiresAt.toISOString(),
   };
+}
+
+/**
+ * 지갑 챌린지 검증 결과 판정
+ */
+export type ChallengeVerdict =
+  { ok: true } | { ok: false; reason: 'NONCE_EXPIRED' | 'SIGNATURE_INVALID' };
+
+const EXPIRED: ChallengeVerdict = { ok: false, reason: 'NONCE_EXPIRED' };
+const INVALID: ChallengeVerdict = { ok: false, reason: 'SIGNATURE_INVALID' };
+
+/**
+ * 타이밍 공격을 방지하기 위한 상수 시간 문자열 비교 유틸리티.
+ *
+ * @param a - 비교 대상 문자열 1
+ * @param b - 비교 대상 문자열 2
+ * @returns 두 문자열의 일치 여부
+ */
+function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+/**
+ * 지갑 소유권 챌린지 논스와 사용자가 제출한 서명의 유효성을 검증합니다.
+ *
+ * 검증 절차:
+ * 1. 논스 구조 및 만료 시각 유효성 확인 -> 실패 시 NONCE_EXPIRED
+ * 2. 원본 메시지 조립 및 서명 복구 주소 추출 -> 실패 시 SIGNATURE_INVALID
+ * 3. 복구된 주소와 주장 주소 일치 여부 확인 -> 불일치 시 SIGNATURE_INVALID
+ * 4. 복구된 주소 기반 HMAC 무결성 상수 시간 대조 -> 불일치 시 NONCE_EXPIRED
+ *
+ * @param secret - HMAC 서명 비밀키
+ * @param walletAddress - 클라이언트가 주장하는 지갑 주소
+ * @param nonce - 제출된 챌린지 논스
+ * @param signature - 개인키로 서명된 EIP-191 서명 값
+ * @param now - 기준 시각 주입점 (테스트용)
+ * @returns 검증 통과 여부 및 실패 사유
+ */
+export function verifyWalletChallenge(
+  secret: string,
+  walletAddress: string,
+  nonce: string,
+  signature: string,
+  now: Date = new Date(),
+): ChallengeVerdict {
+  const [random, rawExp, mac, extra] = nonce.split(NONCE_SEPARATOR);
+
+  // 구분자 개수 및 구성 요소 완전성 검증
+  if (
+    random === undefined ||
+    rawExp === undefined ||
+    mac === undefined ||
+    extra !== undefined
+  ) {
+    return EXPIRED;
+  }
+
+  // 타임스탬프 정수 변환 및 유효 범위 확인
+  const exp = Number(rawExp);
+  if (rawExp.length === 0 || !Number.isInteger(exp)) return EXPIRED;
+
+  const expiresAt = new Date(exp * 1000);
+
+  // 🔴 **Date 로 표현할 수 있는 값인지 먼저 본다** (S15P21A503-481, 감사 AUTH-01).
+  //
+  // `Number.isInteger` 만으로는 부족하다 — `Number.isInteger(1e20)` 은 **true** 이고,
+  // `new Date(1e20 * 1000)` 은 Date 범위(±8.64e15 ms) 밖이라 `getTime()` 이 `NaN` 이다.
+  //
+  // 그 `NaN` 이 두 단계를 연달아 뚫었다.
+  //   ① `NaN <= now` 는 **false** → 아래 만료 검사를 그냥 통과한다
+  //   ② `buildChallengeMessage` 의 `toISOString()` 이 `RangeError` 를 던진다
+  //
+  // 그리고 이 함수는 **비인증 엔드포인트**(`POST /auth/sign-up`)가 부른다 — 누구나
+  // 논스 문자열 하나로 서버 오류를 만들 수 있었다. **잘못된 입력은 400 이다.**
+  //
+  if (Number.isNaN(expiresAt.getTime())) return EXPIRED;
+
+  if (expiresAt.getTime() > now.getTime() + TTL_SECONDS * 1000) return EXPIRED;
+
+  // 🔴 **우리가 발급할 수 있는 것보다 먼 만료는 위조다** (S15P21A503-481).
+  //
+  // 발급은 언제나 `exp = 발급시각 + TTL` 이고 검증은 발급 이후에 일어나므로,
+  // 정상 논스는 **반드시 `exp ≤ now + TTL`** 이다. 그보다 먼 값은 우리가 만든 적이 없다.
+  //
+  // 위 `NaN` 가드만으로는 부족했다 — `exp = 8_640_000_000_000` 은 Date 상한에 **정확히
+  // 걸쳐 유효**한데, 문구 조립이 KST(+9h)를 더하는 순간 범위를 넘어 다시 `RangeError`
+  // 였다. 표현 가능성으로 끊으면 그런 경계를 계속 쫓아다녀야 한다. **의미로 끊는다.**
+
+  if (expiresAt.getTime() <= now.getTime()) return EXPIRED;
+
+  const claimed = walletAddress.toLowerCase();
+  const message = buildChallengeMessage(claimed, nonce, expiresAt);
+
+  let recovered: string;
+  try {
+    recovered = verifyMessage(message, signature).toLowerCase();
+  } catch {
+    return INVALID;
+  }
+
+  if (recovered !== claimed) return INVALID;
+
+  return constantTimeEquals(
+    computeChallengeMac(secret, recovered, exp, random),
+    mac,
+  )
+    ? { ok: true }
+    : EXPIRED;
 }

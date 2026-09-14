@@ -1,11 +1,14 @@
+/**
+ * @file wallet-nonce.request.dto.ts
+ * @description 지갑 소유권 증명용 논스 발급 요청 DTO.
+ * 대상 지갑 주소의 유효성을 검증한다.
+ */
+
 import { ApiProperty } from '@nestjs/swagger';
 import { IsEthereumAddress } from 'class-validator';
 
 /**
- * 논스를 발급받을 지갑 주소.
- *
- * 검증과 Swagger 스키마를 이 클래스 하나가 만든다 (ADR-0004).
- * 전역 `ValidationPipe` 가 처리하므로 컨트롤러에서 다시 검사하지 않는다.
+ * 지갑 논스 발급 요청 DTO.
  */
 export class WalletNonceRequestDto {
   @ApiProperty({

@@ -1,4 +1,4 @@
-// 로컬 개발용 시드 (S15P21A503-156).
+﻿// 로컬 개발용 시드 (S15P21A503-156).
 //
 // **이 스크립트는 실행할 때마다 아래 7테이블을 비우고 다시 채운다.**
 // ID 를 1 부터 다시 매기기 위해서다 — 세 사람이 `/events/3` 을 같은 것으로 이야기하려면
@@ -14,7 +14,6 @@
 //    시드 이벤트에 대응하는 온체인 이벤트가 존재하지 않는다.
 //    185 구현 후 시드 이벤트에 실제 베팅을 걸면 릴레이어 제출이 revert 한다.
 import 'dotenv/config';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 import { PrismaPg } from '@prisma/adapter-pg';
 import {
@@ -25,6 +24,7 @@ import {
 import { HDNodeWallet, Mnemonic } from 'ethers';
 
 import { PrismaClient } from '../src/generated/prisma/client';
+import { hashPassword, verifyPassword } from '../src/modules/auth/password';
 
 // ─────────────────────────────────────────────────────────────
 // 상수
@@ -46,9 +46,6 @@ const USER_COUNT = 5;
 /** 로컬 개발 전용 공통 비밀번호. 시드 계정 전부 이 값으로 로그인한다. */
 const COMMON_PASSWORD = 'password1234!';
 
-/** scrypt 파라미터. N=16384 는 Node 기본 maxmem(32MB) 안에 들어가는 값이다. */
-const SCRYPT = { N: 16384, r: 8, p: 1, keyLength: 64 } as const;
-
 const LOCAL_CHAIN_ID = 31337;
 
 const MINUTE = 60_000;
@@ -59,44 +56,13 @@ const DAY = 24 * HOUR;
 // 유틸
 // ─────────────────────────────────────────────────────────────
 
-/**
- * scrypt 해시. 포맷은 `scrypt$N$r$p$salt$hash` 로 파라미터를 함께 저장한다 —
- * 나중에 강도를 올려도 기존 해시를 검증할 수 있어야 하기 때문이다.
- * 169(회원가입)·170(로그인)이 같은 포맷을 쓴다.
- */
-function hashPassword(plain: string): string {
-  const salt = randomBytes(16);
-  const derived = scryptSync(plain, salt, SCRYPT.keyLength, {
-    N: SCRYPT.N,
-    r: SCRYPT.r,
-    p: SCRYPT.p,
-  });
-
-  return [
-    'scrypt',
-    SCRYPT.N,
-    SCRYPT.r,
-    SCRYPT.p,
-    salt.toString('base64'),
-    derived.toString('base64'),
-  ].join('$');
-}
-
-/** 저장된 해시로 평문을 검증한다. 비교는 반드시 timingSafeEqual 로 한다. */
-function verifyPassword(plain: string, stored: string): boolean {
-  const [scheme, n, r, p, salt, hash] = stored.split('$');
-  if (scheme !== 'scrypt') return false;
-
-  const expected = Buffer.from(hash, 'base64');
-  const actual = scryptSync(
-    plain,
-    Buffer.from(salt, 'base64'),
-    expected.length,
-    { N: Number(n), r: Number(r), p: Number(p) },
-  );
-
-  return timingSafeEqual(expected, actual);
-}
+// 해시·검증 함수는 `src/modules/auth/password.ts` 것을 그대로 쓴다
+// (해시는 S15P21A503-169, 검증은 170).
+// 예전에는 여기 복사본이 있었는데, **포맷이 어긋나도 에러가 나지 않는다** — 가입은 성공하고
+// 로그인만 안 되므로 원인을 찾기 어렵다. 한 함수를 공유하면 어긋날 수가 없다.
+//
+// 검증 복사본은 170 이 지웠다. 서버가 실제로 쓰는 함수로 자체 점검을 해야
+// "시드는 통과했는데 로그인은 안 된다" 가 나오지 않는다.
 
 /** hardhat 계정 주소. 소문자로 정규화한다 — 169 의 저장 규칙과 같다. */
 function hardhatAddress(index: number): string {
@@ -174,10 +140,10 @@ const BETTING_EVENTS = [
 ];
 
 /**
- * 응모 이벤트 2종. 실행 가이드가 OPEN / DRAWN 으로 지정했다.
+ * 응모 이벤트 3종 (OPEN / CLOSED / DRAWN).
  *
- * ⚠️ CLOSED(마감·추첨 전) 이벤트가 없다. 203(추첨 실행)을 개발할 때는
- *    OPEN 이벤트를 먼저 마감시킨 뒤 돌려야 한다.
+ * ⚠️ CLOSED(마감·추첨 전) 이벤트는 저장은 OPEN 이되 closesAt 이 과거인 이벤트다.
+ *    203(추첨 실행)의 관리자 추첨 테스트 및 시연 대상으로 쓰인다.
  */
 const RAFFLE_EVENTS = [
   {
@@ -193,6 +159,18 @@ const RAFFLE_EVENTS = [
     prize: { name: 'KBO 구단 굿즈 세트', quantity: 3 },
   },
   {
+    key: 'closed',
+    status: RAFFLE_EVENT_STATUSES[0], // OPEN (closesAt <= now 라 파생 상태 CLOSED)
+    title: '7월 올스타전 유니폼 응모',
+    opensAt: new Date(now - 15 * DAY),
+    closesAt: new Date(now - 2 * DAY),
+    entryPrice: 150n,
+    randomValue: null,
+    formula: null,
+    drawnAt: null,
+    prize: { name: '올스타전 사인 유니폼', quantity: 2 },
+  },
+  {
     key: 'drawn',
     status: RAFFLE_EVENT_STATUSES[2], // DRAWN
     title: '8월 잠실 시즌권 응모',
@@ -201,7 +179,7 @@ const RAFFLE_EVENTS = [
     entryPrice: 200n,
     randomValue: `0x${'a1'.repeat(32)}`,
     formula:
-      '가중 추첨: 누적 엔트리 구간 이분 탐색, 기당첨자의 잔여 엔트리 제외',
+      '가중 추첨: SHA-256(seed:round) mod W(잔여 엔트리 합), 후보 userId 오름차순 구간 탐색, 1인 1당첨(당첨자 제외)',
     drawnAt: new Date(now - 9 * DAY),
     prize: { name: '잠실 야구장 시즌권', quantity: 2 },
   },
@@ -218,7 +196,12 @@ const prisma = new PrismaClient({
 async function main(): Promise<void> {
   // 해시 유틸이 실제로 왕복하는지 먼저 확인한다.
   // 여기서 실패하면 시드 계정으로 로그인이 안 되므로 DB 를 건드리기 전에 멈춘다.
-  if (!verifyPassword(COMMON_PASSWORD, hashPassword(COMMON_PASSWORD))) {
+  if (
+    !(await verifyPassword(
+      COMMON_PASSWORD,
+      await hashPassword(COMMON_PASSWORD),
+    ))
+  ) {
     throw new Error('scrypt 해시 검증 실패 — 시드를 중단한다');
   }
 
@@ -243,11 +226,11 @@ async function main(): Promise<void> {
   const admin = await prisma.user.create({
     data: {
       loginId: 'admin',
-      passwordHash: hashPassword(COMMON_PASSWORD),
+      passwordHash: await hashPassword(COMMON_PASSWORD),
       nickname: '관리자',
       role: 'ADMIN',
       walletAddress: hardhatAddress(ADMIN_ACCOUNT_INDEX),
-      pointBalance: 0n,
+      hardBalance: 0n,
       mileageBalance: 0n,
       address: '서울특별시 강남구 테헤란로 1',
       email: 'admin@example.com',
@@ -256,12 +239,15 @@ async function main(): Promise<void> {
   });
 
   // 잔액을 유저마다 다르게 둔다. user03 은 마일리지 0 이라 "응모 불가" 케이스가 된다.
+  //
+  // 포인트는 **Hard** 로 넣는다 (S15P21A503-355). 시드 잔액은 체인에 이미 있다고 가정하는
+  // 값이라 베팅·인출 양쪽에 쓸 수 있어야 하고, Soft 로 넣으면 인출이 막힌다.
   const userBalances = [
-    { pointBalance: 50_000n, mileageBalance: 500n },
-    { pointBalance: 12_000n, mileageBalance: 300n },
-    { pointBalance: 0n, mileageBalance: 0n },
-    { pointBalance: 7_500n, mileageBalance: 1_200n },
-    { pointBalance: 23_000n, mileageBalance: 800n },
+    { hardBalance: 50_000n, mileageBalance: 500n },
+    { hardBalance: 12_000n, mileageBalance: 300n },
+    { hardBalance: 0n, mileageBalance: 0n },
+    { hardBalance: 7_500n, mileageBalance: 1_200n },
+    { hardBalance: 23_000n, mileageBalance: 800n },
   ];
 
   const users = [];
@@ -273,11 +259,11 @@ async function main(): Promise<void> {
       await prisma.user.create({
         data: {
           loginId: `user${seq}`,
-          passwordHash: hashPassword(COMMON_PASSWORD),
+          passwordHash: await hashPassword(COMMON_PASSWORD),
           nickname: `유저${seq}`,
           role: 'USER',
           walletAddress: hardhatAddress(FIRST_USER_ACCOUNT_INDEX + i),
-          pointBalance: balances.pointBalance,
+          hardBalance: balances.hardBalance,
           mileageBalance: balances.mileageBalance,
           address: `서울특별시 송파구 올림픽로 ${i + 1}`,
           email: `user${seq}@example.com`,

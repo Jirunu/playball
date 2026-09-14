@@ -1,0 +1,303 @@
+import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared'
+
+// 상태값은 @app/shared 가 원본이다. 여기서 다시 적지 않는다 —
+// DB 가 VarChar 라 CHECK 제약이 없어서 오타를 막을 곳이 타입뿐이다.
+export { BETTING_EVENT_STATUSES }
+export type { BettingEventStatus }
+
+/* ── 카테고리 ── */
+
+// 백엔드가 값 집합을 정한 적이 없다. 스키마는 VarChar(50) 에 CHECK 제약이 없고,
+// 공유 패키지에도 상수가 없다. 시드가 쓰는 'KBO' 하나를 그대로 따른다.
+// 종목이 늘어나면 상태값처럼 @app/shared 로 올리는 것이 안전하다.
+export const EVENT_CATEGORIES = [{ value: 'KBO', label: 'KBO' }] as const
+
+export type EventCategory = (typeof EVENT_CATEGORIES)[number]['value']
+
+/* ── API 요청/응답 ── */
+
+export type CreateBettingEventRequest = {
+  title: string
+  category: EventCategory
+  /** 배열 순서가 온체인 optionIndex 이고 메타데이터 해시에도 들어간다. 순서를 바꾸지 않는다. */
+  labels: string[]
+  /** 경기 시작 시각. ISO 8601 (+09:00). 생성 후 변경 불가 — 해시에 들어간다. */
+  startsAt: string
+  /** 참가 마감 시각. ISO 8601 (+09:00). startsAt 보다 앞이다. */
+  closesAt: string
+  /** 표시 단위 정수 문자열. number 로 다루지 않는다. */
+  minBet: string
+  maxBet: string
+}
+
+/**
+ * 생성 응답에 이벤트 번호가 없다.
+ *
+ * 백엔드가 체인에 트랜잭션만 던지고 결과를 기다리지 않기 때문이다. 기다리면 관리자가
+ * 최대 1분씩 멈춰 있게 된다. 목록 반영은 인덱서가 체인을 읽은 뒤에 일어나므로,
+ * 화면은 txHash 를 보여주고 반영에 시간이 걸린다는 것을 안내한다.
+ */
+export type CreateBettingEventResponse = {
+  chainId: number
+  txHash: string
+  nonce: string
+}
+
+export type SettleBettingEventRequest = {
+  eventId: string
+  winningOptionIndex: number
+}
+
+export type SettleBettingEventResponse = {
+  chainId: number
+  txHash: string
+  nonce: string
+}
+
+export type CancelBettingEventRequest = {
+  eventId: string
+}
+
+export type CancelBettingEventResponse = {
+  chainId: number
+  txHash: string
+  nonce: string
+}
+
+/** 서버 status가 CLOSED일 때만 결과 확정 요청을 허용한다. closeTime으로 재계산하지 않는다. */
+export function canSettleBettingEvent(event: Pick<BettingEvent, 'status'>): boolean {
+  return event.status === 'CLOSED'
+}
+
+export const SETTLEMENT_BLOCKED_MESSAGE = '마감된 이벤트만 결과를 확정할 수 있습니다.'
+
+/** 서버 status가 OPEN 또는 CLOSED일 때 취소 요청을 허용한다. */
+export function canCancelBettingEvent(event: Pick<BettingEvent, 'status'>): boolean {
+  return event.status === 'OPEN' || event.status === 'CLOSED'
+}
+
+export const CANCELLATION_BLOCKED_MESSAGE = '이미 종료된 이벤트는 취소할 수 없습니다.'
+
+/**
+ * 선택지.
+ *
+ * 식별자가 id 가 아니라 optionIndex 이고 **0부터** 시작한다. 체인에 기록되는 값이 이것이라
+ * 베팅 API 가 이 번호로 선택지를 가리킨다. 1부터로 잘못 알면 한 칸씩 밀린 곳에 베팅된다.
+ */
+export type BettingEventOption = {
+  optionIndex: number
+  label: string
+  /**
+   * **현재 온체인 풀 기준** 배당률. 원금을 포함하고 `10000` 이 1.00배다.
+   *
+   * 🔴 목록 응답에도 온다(`betting-events-page.response.dto.ts`). 예전에는 파서가 이 값을
+   * 버렸다 — 목록 카드가 배당을 못 보여준 이유가 그것이었다(S15P21A503-528).
+   *
+   * ⚠️ `'0'` 은 0배가 아니라 **센티널**이다. 아무도 걸지 않았거나 체인을 못 읽었다는 뜻이고,
+   * 정상값의 하한이 `9500`(수수료 5% 만 빠진 독차지)이라 겹치지 않는다.
+   */
+  oddsBp: string
+  /**
+   * 전체 풀에서 이 선택지가 차지하는 비율. `10000` 이 100% 다.
+   *
+   * 🔴 **목록 응답에는 아직 없다.** 상세에만 있어서 optional 이다 — BE 에 목록 추가를
+   * 요청해 둔 상태이고, 필드가 오는 날 화면이 저절로 비율 바를 그린다.
+   *
+   * `oddsBp` 에서 역산하지 않는다. 수수료율을 프론트에 박아야 하고, 무엇보다 두 값의
+   * 출처가 다르다 — `poolShareBp` 는 DB 집계이고 `oddsBp` 는 체인이 센 풀이다.
+   */
+  poolShareBp?: number
+  /**
+   * 홈 팀인가.
+   *
+   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서
+   * (`fe/docs/api/betting-events-list-card-fields.md`)에 넣어 두었다.
+   *
+   * `label` 이 `한화 이글스 승` 처럼 관리자가 자유 입력한 문자열이라 **프론트가 어느 쪽이
+   * 홈인지 짐작할 방법이 없다.**
+   */
+  isHome?: boolean
+}
+
+/**
+ * 이벤트 한 건.
+ *
+ * ID 와 금액은 **문자열**이다. 체인 값이 자바스크립트 number 범위를 넘어 백엔드가 전부
+ * 문자열로 내보낸다. Number() 로 바꾸면 조용히 값이 틀어진다.
+ *
+ * 시각이 세 개다.
+ *
+ *   이벤트 생성 ─── displayClosesAt ─── closesAt ─── startsAt
+ *                    (화면 마감)      (온체인 마감)   (경기 시작)
+ *
+ * 참가는 만들어지는 순간부터 가능하다 — "참가 시작 시각" 이라는 값은 없다.
+ * 경기 시작은 마감보다 뒤다.
+ */
+export type BettingEvent = {
+  id: string
+  title: string
+  description: string | null
+  /** 정산 완료 이벤트에만 제공되는 사실 기반 경기 결과 요약. */
+  aiSummary: string | null
+  category: string
+  options: BettingEventOption[]
+  status: BettingEventStatus
+  /** 경기 시작 시각. 마감보다 뒤다. */
+  startsAt: string
+  /** 온체인 마감. 컨트랙트가 이 시각으로 판단한다. */
+  closesAt: string
+  /**
+   * 화면에 보여줄 마감. closesAt 보다 앞이다.
+   *
+   * 막판 베팅이 체인에서 거절되는 것을 막는 여유 구간이며 계산은 백엔드가 한다.
+   * 프론트에 "마감 N초 전" 같은 상수를 두지 않는다 — 로컬 15초 / 테스트넷 60초로
+   * 환경마다 다르고, 프론트가 자기 값을 가지면 환경이 바뀔 때 조용히 어긋난다.
+   */
+  displayClosesAt: string
+  minBet: string
+  maxBet: string
+  createdAt: string
+  /**
+   * 경기장 이름.
+   *
+   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서에 넣어 두었다.
+   */
+  venue?: string
+  /**
+   * 이 경기에 참여한 사람 수.
+   *
+   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서에 넣어 두었다.
+   *
+   * ⚠️ **`pool` 로 대신할 수 없다.** 금액과 사람 수는 다른 값이다 — 한 사람이 큰돈을 걸면
+   * 풀은 크고 인원은 하나다.
+   */
+  participantCount?: number
+  /**
+   * 조회자가 이 이벤트에 이미 걸었는지 (S15P21A503-554 에서 서버가 주기 시작했다).
+   *
+   * | 값 | 뜻 |
+   * |---|---|
+   * | `true` | 걸었다. **접수(`QUEUED`)도 포함** — 체인에 없어도 포인트는 나갔다 |
+   * | `false` | 안 걸었다. **거절(`REJECTED`)도 여기** — 그 행은 재사용되어 다시 걸 수 있다 |
+   * | `null` | **비로그인.** `false` 와 다르다 |
+   *
+   * 🔴 **`null` 을 `false` 와 같게 다루지 않는다.** 뭉개면 비로그인 방문자의 카드를 전부
+   * "안 걸었음" 으로 칠하는데, 그것은 서버가 알지 못하는 사실이다.
+   *
+   * 이 값이 답하는 질문은 "베팅이 몇 단계까지 갔나" 가 아니라 **"지금 또 걸 수 있나"** 다.
+   * 단계가 궁금한 사용자는 `/my-bets` 를 본다.
+   *
+   * 선택 필드인 이유: 이 칸이 없던 시절의 응답이 와도 목록이 죽지 않아야 한다.
+   */
+  myBetPlaced?: boolean | null
+}
+
+/**
+ * 배당률을 낼 수 없을 때 `oddsBp` 에 실려 오는 센티널. **오류가 아니라 "아직 배당 없음"** 이다.
+ *
+ * 배당률은 `netPool ÷ 그 선택지에 걸린 돈` 이라 아무도 걸지 않은 선택지에서는 분모가 0 이 된다.
+ * 정상값의 하한이 `9500`(수수료 5% 만 빠진 독차지) 이라 `'0'` 과 겹치지 않는다.
+ * 값을 바꾸지 않는다 — 백엔드가 정하고 스펙 테스트가 값 자체를 단언한다.
+ */
+export const ODDS_UNAVAILABLE = '0'
+
+/**
+ * 상세 응답의 선택지. 목록의 선택지에 풀 3종이 더 붙는다.
+ *
+ * ⚠️ `oddsBp` 는 **"내가 받을 배율" 이 아니다.** 현재 풀 기준이라, 내가 걸면 그 금액이 풀에
+ * 들어가 배당이 내려간다. 뜻은 "지금 판이 어떻게 갈렸나" 다. 금액별 예상 수령액은 별도
+ * 견적 API(S15P21A503-319)가 낸다.
+ */
+export type BettingEventDetailOption = BettingEventOption & {
+  /** 그 선택지에 걸린 총액. 정수 문자열. 상세에만 온다. */
+  pool: string
+  /** 상세에서는 **반드시** 온다. 목록에서는 optional 이다(`BettingEventOption`). */
+  poolShareBp: number
+}
+
+/** 이벤트 상세. 목록 항목에 선택지별 풀과 전체 풀이 더 붙는다. */
+export type BettingEventDetail = Omit<BettingEvent, 'options'> & {
+  options: BettingEventDetailOption[]
+  /** 이벤트에 걸린 전체 금액. 정수 문자열. */
+  totalPool: string
+}
+
+export type BettingEventListQuery = {
+  page: number
+  size: number
+  status?: BettingEventStatus
+}
+
+/**
+ * 목록 응답.
+ *
+ * 봉투 { success, data } 는 인터셉터가 전역으로 씌우므로 페이지 정보를 meta 로 형제에
+ * 두지 않는다. data 안에 들어온다. page 는 1부터, size 기본 20 · 최대 100.
+ */
+export type BettingEventPage = {
+  items: BettingEvent[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+}
+
+/**
+ * 짝 없이 남은 대기 줄 한 건.
+ *
+ * 생성은 체인 트랜잭션이라 목록 반영이 즉시가 아니다. 반영이 계속 안 되면 그것은 실패
+ * 신호인데, 인덱서가 이상 상황에 예외를 던지지 않아서(던지면 이벤트 하나가 인덱서 전체를
+ * 세운다) 서버 로그의 warn 한 줄로만 남는다. 트랜잭션 실패 · 해시 불일치 · 선택지 개수
+ * 불일치 · 인덱서 정지가 전부 "대기 줄이 짝 없이 남는다" 로 드러나고, 이 타입이 그것이다.
+ *
+ * category 를 담지 않는다. 서버는 보내지만 화면에 쓰지 않는다 — 종목이 KBO 하나뿐이라
+ * 정보량이 없고, 쓰지 않는 필드를 검증하면 서버가 그 필드를 빼는 날 화면이 안 뜬다.
+ */
+export type StalePendingEvent = {
+  /** 대기 줄의 결합 키이자 온체인 커밋 해시. 목록의 이벤트와 대조할 수 있는 유일한 값. */
+  metadataHash: string
+  title: string
+  /** 경기 시작 시각. */
+  startsAt: string
+  /** 대기 줄이 만들어진 시각. 경과 시간을 이 값으로 잰다. */
+  createdAt: string
+  /**
+   * 전송한 체인. 해시만으로는 어디에 물어봐야 할지 모른다.
+   *
+   * null 을 생략하지 않는다 — "기록되지 않음" 과 "필드가 없음" 이 화면에서 다르게 보여야 한다.
+   */
+  chainId: number | null
+  /**
+   * 생성 트랜잭션 해시. 이 값으로 체인에 직접 물어 왜 안 붙었는지를 가른다.
+   *
+   * null 일 수 있다. 대기 줄이 전송보다 먼저 들어가므로 그 사이에 서버가 죽었거나, 전송이
+   * 실패해 해시를 받지 못한 경우다. 그때는 체인에 물어볼 대상 자체가 없다.
+   */
+  txHash: string | null
+}
+
+/**
+ * 화면 입력 원본값. 요청 바디와 모양이 다르다.
+ *
+ * teamA·teamB 는 선택지를 자동으로 채우기 위한 입력 편의 기능이라 서버로 보내지 않는다.
+ * 백엔드에 그런 컬럼이 없고, 정의되지 않은 필드를 보내면 400 으로 거절된다.
+ * 매퍼(toCreateRequest)에서 떨어져 나간다.
+ */
+export type BettingEventForm = {
+  title: string
+  category: EventCategory
+  /** 서버로 보내지 않는다. */
+  teamA: string
+  /** 서버로 보내지 않는다. */
+  teamB: string
+  /** 선택지 2개. 순서가 온체인 optionIndex 다. */
+  labels: [string, string]
+  /** <input type="date"> 원본 값 */
+  startsAtDate: string
+  /** <input type="time"> 원본 값 */
+  startsAtTime: string
+  closesAtDate: string
+  closesAtTime: string
+  minBet: string
+  maxBet: string
+}

@@ -9,6 +9,9 @@ export type CommonErrorCode =
   | 'UNAUTHORIZED'
   | 'FORBIDDEN'
   | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'UNPROCESSABLE_ENTITY'
+  | 'TOO_MANY_REQUESTS'
   | 'INTERNAL_ERROR'
 
 /**
@@ -28,23 +31,21 @@ export type ClientErrorCode = 'NETWORK_ERROR' | 'UNEXPECTED_RESPONSE'
 
 export type ApiErrorCode = CommonErrorCode | AuthErrorCode | ClientErrorCode
 
-/** 목록 응답에만 붙는다. page 는 1부터 시작한다. */
-export type PaginationMeta = {
-  page: number
-  pageSize: number
-  total: number
-}
-
-export type ApiSuccess<T> = { success: true; data: T; meta?: PaginationMeta }
+// 페이지 정보를 봉투의 형제로 두지 않는다. 인터셉터가 { success, data } 를 전역으로
+// 씌우는 구조라 백엔드가 meta 를 형제로 내려줄 수 없고, 앞으로도 안 내려준다.
+// 목록의 page·size·totalElements·totalPages 는 data 안에 들어온다 (S15P21A503-233).
+export type ApiSuccess<T> = { success: true; data: T }
 
 /**
  * code 를 ApiErrorCode 로 좁히지 않는다. 트랙별 접두사(BET_*, WALLET_* 등)가
  * 계속 늘어나므로, 수신 타입은 열어두고 분기할 때만 좁힌다.
- * requestId 는 컨벤션상 모든 에러 응답에 있지만 백엔드 확정 전까지 optional 로 둔다.
+ * requestId 는 S15P21A503-232 가 붙였다. AllExceptionsFilter 가 오류마다 UUID 를
+ * 만들어 서버 로그와 이 응답에 같은 값을 넣는다 -- 사용자가 알려 준 번호로 로그를 찾는다.
+ * 성공 응답에는 없다 (인터셉터가 아니라 예외 필터에서 만든다).
  */
 export type ApiFailure = {
   success: false
-  error: { code: string; message?: string; details?: unknown; requestId?: string }
+  error: { code: string; message?: string; details?: unknown; requestId: string }
 }
 
 export type ApiResponse<T> = ApiSuccess<T> | ApiFailure

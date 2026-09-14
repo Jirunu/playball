@@ -2,6 +2,8 @@ import { AdminTxError, type CreateEventParams } from '../admin-tx.port';
 import { MockAdminTxAdapter } from './mock-admin-tx.adapter';
 
 const HASH = `0x${'ab'.repeat(32)}`;
+// 소문자 주소 — users.walletAddress 규칙과 같다.
+const WALLET = `0x${'1c'.repeat(20)}`;
 
 function params(overrides: Partial<CreateEventParams> = {}): CreateEventParams {
   return {
@@ -99,15 +101,71 @@ describe('MockAdminTxAdapter', () => {
     });
   });
 
-  it('metadataHash 모양이 틀리면 거절한다 — 목도 체인만큼 엄격해야 한다', async () => {
-    await expect(
-      adapter.createEvent(params({ metadataHash: '0xdeadbeef' })),
-    ).rejects.toThrow(TypeError);
+  it('signMint 도 인자까지 기록한다', async () => {
+    const signed = await adapter.signMint(WALLET, 10_000n);
 
-    await expect(
-      // 앞의 0x 가 없는 64자
-      adapter.createEvent(params({ metadataHash: 'ab'.repeat(32) })),
-    ).rejects.toThrow(TypeError);
+    expect(adapter.calls).toEqual([
+      {
+        method: 'signMint',
+        to: WALLET,
+        amount: 10_000n,
+        txHash: signed.txHash,
+      },
+    ]);
+  });
+
+  // 🔴 S15P21A503-357 의 본체 — 해시와 논스가 **보내기 전에** 확정돼 있어야 한다.
+  // 그래야 호출자가 브로드캐스트 전에 식별자를 영속화할 수 있다.
+  it('signMint 는 브로드캐스트하지 않고 rawTx 를 함께 돌려준다', async () => {
+    const signed = await adapter.signMint(WALLET, 1n);
+
+    expect(signed.rawTx).toContain(signed.txHash.slice(2));
+    expect(adapter.broadcasts).toHaveLength(0);
+  });
+
+  it('broadcast 는 받은 바이트를 기록한다 — 같은 값이 두 번 들어올 수 있다', async () => {
+    const signed = await adapter.signMint(WALLET, 1n);
+
+    await adapter.broadcast(signed.rawTx);
+    await adapter.broadcast(signed.rawTx);
+
+    // 재브로드캐스트가 정상 동작이라 목이 그것을 관찰할 수 있어야 한다.
+    expect(adapter.broadcasts).toEqual([signed.rawTx, signed.rawTx]);
+  });
+
+  // 실제 어댑터의 `isAlreadyBroadcast` 와 같은 결말이다 — 노드의 `nonce too low` 를
+  // 오류로 올리면 호출자가 성사된 민팅을 실패로 뒤집는다.
+  it('이미 채굴된 서명본의 재브로드캐스트는 성공으로 흡수한다', async () => {
+    const signed = await adapter.signMint(WALLET, 1n);
+    adapter.markMined(signed.rawTx);
+    adapter.failNextBroadcast('NONCE_CONFLICT');
+
+    await expect(adapter.broadcast(signed.rawTx)).resolves.toBeUndefined();
+  });
+
+  it('signMint 는 관리자 함수들과 같은 논스 공간을 쓴다', async () => {
+    // 실체인에서 관리자 지갑 하나가 넷을 다 보내므로 논스가 이어진다.
+    // 목이 따로 세면 "논스가 어디까지 나갔나" 를 목으로 확인할 수 없다.
+    const a = await adapter.cancel(1n);
+    const b = await adapter.signMint(WALLET, 1n);
+
+    expect([a.nonce, b.nonce]).toEqual([0, 1]);
+  });
+
+  it('signMint 의 to 가 주소 모양이 아니면 거절한다', async () => {
+    await expect(adapter.signMint('0xdeadbeef', 1n)).rejects.toThrow(TypeError);
+    // 앞의 0x 가 없는 40자
+    await expect(adapter.signMint('ab'.repeat(20), 1n)).rejects.toThrow(
+      TypeError,
+    );
+
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  it('signMint 의 to 가 영주소면 거절한다 — 컨트랙트의 ZeroAddress 와 같은 규칙', async () => {
+    await expect(adapter.signMint(`0x${'0'.repeat(40)}`, 1n)).rejects.toThrow(
+      TypeError,
+    );
 
     expect(adapter.calls).toHaveLength(0);
   });

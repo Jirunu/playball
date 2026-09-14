@@ -1,0 +1,81 @@
+// 라우트 경로 문자열은 여기만 있다. 정의(routes.tsx)와 링크(components)가 같은 값을 본다.
+
+const ADMIN = '/admin'
+
+export const ROUTE_PATHS = {
+  home: '/',
+  login: '/login',
+  signup: '/signup',
+  me: '/me',
+  myBets: '/me/bets',
+  // 수령은 참가 내역 하위다. 내 참가 내역에서 눌러 들어온다 (S15P21A503-337·-339).
+  claim: '/me/bets/:eventId/claim',
+  charge: '/charge',
+  chargeConfirm: '/charge/confirm',
+  /**
+   * 충전 결과. **결과가 경로를 갖는 이유가 있다** (S15P21A503-436, 감사 `PT-06`) — 확인
+   * 화면의 state 로만 두면 완료 뒤 새로고침에 충전 폼이 다시 떠서 두 번째 결제가 나간다.
+   */
+  chargeResult: '/charge/result',
+  withdraw: '/withdraw',
+  // 확인 화면은 S15P21A503-349 가 만든다. 신청 화면의 제출 대상이라 경로만 먼저 둔다.
+  withdrawConfirm: '/withdraw/confirm',
+  events: '/events',
+  eventDetail: '/events/:id',
+  eventBet: '/events/:id/bet',
+  /*
+    응모(래플) — 화면은 2.x 가 만든다. 여기서는 헤더가 가리킬 경로와 자리표시만 둔다
+    (S15P21A503-396). 이름은 그 티켓들이 이미 적어 둔 것을 그대로 쓴다:
+    목록 S15P21A503-375 · 관리 S15P21A503-383.
+
+    등록(`/admin/raffles/new`, S15P21A503-381)은 가리키는 링크가 없어 두지 않는다.
+    쓸 사람이 그때 만든다.
+  */
+  raffles: '/raffles',
+  /**
+   * 응모 상세. 화면은 S15P21A503-376 이 만들고, 지금은 자리표시가 걸려 있다.
+   * "쓸 사람이 만든다" 는 규칙대로 **링크를 만드는 목록 티켓(S15P21A503-375)이** 상수를 뒀다.
+   */
+  raffleDetail: '/raffles/:id',
+  /*
+    투입·결과. 화면은 S15P21A503-377 · -380 이 만들고 지금은 자리표시가 걸려 있다.
+    **상세(S15P21A503-376)가 이 두 곳으로 링크를 걸기 때문에** 같은 규칙("쓸 사람이
+    만든다")대로 상세 티켓이 상수를 뒀다 — 목록이 상세 경로를 둔 것과 같은 방법이다.
+  */
+  raffleEntry: '/raffles/:id/entry',
+  raffleResult: '/raffles/:id/result',
+  admin: ADMIN,
+  // 중첩 라우트에도 절대경로를 쓴다. 상대경로("events")를 쓰면 상수에 없는 조각이
+  // routes.tsx 에 남아 경로를 바꿀 때 두 곳을 고쳐야 한다.
+  adminEvents: `${ADMIN}/events`,
+  adminEventCreate: `${ADMIN}/events/new`,
+  adminEventsPending: `${ADMIN}/events/pending`,
+  /** 응모 관리. 화면은 S15P21A503-383 이 만든다 — 그 티켓이 "먼저 붙는 쪽이 라우트만 먼저 둔다" 고 적었다. */
+  adminRaffles: `${ADMIN}/raffles`,
+  /** 응모 이벤트 등록. 쓸 사람(S15P21A503-381)이 만들었다. */
+  adminRaffleCreate: `${ADMIN}/raffles/new`,
+} as const
+
+export function eventDetailPath(id: string): string {
+  return ROUTE_PATHS.eventDetail.replace(':id', encodeURIComponent(id))
+}
+
+export function raffleDetailPath(id: string): string {
+  return ROUTE_PATHS.raffleDetail.replace(':id', encodeURIComponent(id))
+}
+
+export function raffleEntryPath(id: string): string {
+  return ROUTE_PATHS.raffleEntry.replace(':id', encodeURIComponent(id))
+}
+
+export function raffleResultPath(id: string): string {
+  return ROUTE_PATHS.raffleResult.replace(':id', encodeURIComponent(id))
+}
+
+export function eventBetPath(id: string): string {
+  return ROUTE_PATHS.eventBet.replace(':id', encodeURIComponent(id))
+}
+
+export function claimPath(eventId: string): string {
+  return ROUTE_PATHS.claim.replace(':eventId', encodeURIComponent(eventId))
+}

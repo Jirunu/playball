@@ -57,7 +57,7 @@
 | **한 트랜잭션** | 원장 기록·통계 갱신·커서 전진이 같이 커밋된다 | 커서만 앞서고 통계가 빈 상태가 생기는데, 재실행으로 복구되지 않는다 |
 | **멱등성** | 같은 이벤트를 두 번 흘려도 결과가 같다 | 서버가 재시작할 때마다 카운트가 부풀어 오른다 |
 | **순서 보존** | 같은 블록 안에서는 `logIndex` 오름차순 | 재계산(Replay) 결과가 원래와 달라진다 |
-| **확정 블록** | 체인 머리보다 `CHAIN_CONFIRMATIONS` 만큼 뒤에서 따라간다 | 되돌려진 블록(리오그)의 이벤트를 진짜로 착각한다 |
+| **확정 블록** | 노드가 주는 `finalized` 블록 태그까지만 읽는다. 태그를 못 주는 노드에서만 `CHAIN_CONFIRMATIONS` 만큼 뒤에서 따라간다 | 되돌려진 블록(리오그)의 이벤트를 진짜로 착각한다 |
 | **커서는 주소별, 트랜잭션은 하나** | 감시 주소마다 커서가 하나씩 있고, 한 틱이 그 커서 전부를 같은 트랜잭션에서 전진시킨다 | 커서를 따로 커밋하면 정산(마켓)과 잔액(토큰)이 다른 시점에 반영되어 화면이 서로 어긋난다 |
 
 멱등성은 DB 제약으로 강제됩니다.  
@@ -144,22 +144,118 @@ be/src/
 | `TOO_MANY_REQUESTS` | 429 | |
 | `INTERNAL_ERROR` | 5xx | |
 
+**인증 도메인 코드**입니다. 이름의 원본은 프론트의
+`fe/src/features/auth/model/types.ts` · `fe/src/app/types.ts` 입니다.
+
+| 코드 | HTTP | 언제 | 던지는 곳 |
+|---|---|---|---|
+| `USER_LOGIN_ID_DUPLICATED` | 409 | 같은 아이디로 가입한 사람이 이미 있다 | `sign-up` |
+| `USER_NICKNAME_DUPLICATED` | 409 | 같은 닉네임이 이미 있다 | `sign-up` |
+| `WALLET_ALREADY_BOUND` | 409 | 그 지갑이 이미 다른 계정에 묶여 있다 | `sign-up` |
+| `NONCE_EXPIRED` | 400 | 논스가 만료됐거나, 형식이 깨졌거나, 위조됐다 | `sign-up` |
+| `SIGNATURE_INVALID` | 400 | 서명을 복구할 수 없거나 서명자가 요청한 주소와 다르다 | `sign-up` |
+| `TOKEN_EXPIRED` | 401 | **세션이 끝났다** — 토큰이 만료됐거나 로그아웃으로 무효가 됐다 | 인증 가드 |
+
+> `UNAUTHORIZED` 와 `TOKEN_EXPIRED` 는 **HTTP 상태가 똑같이 401** 입니다. 구분은 코드로 합니다.
+> 만료는 토큰 안에 평문으로 적혀 있어 알려 줘도 새로 새는 정보가 없지만, 토큰이 없거나
+> 위조된 경우는 사유를 나누는 순간 "어디까지 맞았는지" 를 알려주는 셈이 됩니다.
+
+> 논스 관련 실패를 사유별로 나누지 않는 것은 의도적입니다 — 어디까지 맞았는지 알려주는 셈이
+> 됩니다. 자세한 것은 `be/src/modules/auth/wallet-challenge.ts` 주석에 있습니다.
+
 > `5xx` 는 내부 메시지를 클라이언트로 흘리지 않습니다. `message` 가 비어 있는 것이 정상입니다.
 >
 > 위 표의 HTTP 열은 **던진 쪽이 코드를 명시하지 않았을 때의 폴백**입니다. 도메인 예외는
 > `AppException` 으로 코드를 직접 실어 던지므로 이 표를 거치지 않습니다.
 >
-> `error.requestId` 는 아직 없습니다 — S15P21A503-232 에서 붙습니다.
+> `error.requestId` 는 S15P21A503-232 에서 구현되어 모든 실패 응답 및 로깅에 포함됩니다.
 
 ### 현재 열려 있는 엔드포인트
 
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| `GET` | `/api/v1/health` | DB 연결까지 확인 (`{ "db": "ok" }`) |
-| `GET` | `/api/v1/auth/availability` | 아이디·닉네임 사용 가능 여부 (`?field=loginId\|nickname&value=`) |
-| `POST` | `/api/v1/auth/wallet-nonce` | 지갑 소유권 챌린지 발급. 저장소 없는 논스 + 서명할 문구 (만료 5분) |
+| 메서드 | 경로 | 인증 | 설명 |
+|---|---|---|---|
+| `GET` | `/api/v1/health` | 공개 | DB 연결까지 확인 (`{ "db": "ok" }`) |
+| `GET` | `/api/v1/auth/availability` | 공개 | 아이디·닉네임 사용 가능 여부 (`?field=loginId\|nickname&value=`) |
+| `POST` | `/api/v1/auth/wallet-nonce` | 공개 | 지갑 소유권 챌린지 발급. 저장소 없는 논스 + 서명할 문구 (만료 5분) |
+| `POST` | `/api/v1/auth/sign-up` | 공개 | 회원가입. 지갑 서명을 검증하고 계정 생성 + 지갑 바인딩 (201) |
+| `POST` | `/api/v1/auth/log-in` | 공개 | 로그인. 액세스 토큰을 응답 바디로 발급 (200, 만료 7일) |
+| `POST` | `/api/v1/auth/log-out` | **필요** | 로그아웃. `users.tokenVersion` 을 올려 **모든 기기**의 토큰을 무효화 (200) |
+| `GET` | `/api/v1/auth/session` | **필요** | 세션 조회. 로그인한 사용자 4필드. **비로그인은 401** — 프론트가 그것을 "로그인 안 됨" 으로 읽는다 |
+| `GET` | `/api/v1/users/{userId}` | **필요** | 내 정보 조회. 회원정보·바인딩 지갑·잔액 2종 9필드. **잔액은 문자열, 지갑은 소문자** (S15P21A503-172). **본인만 조회할 수 있다** — 타인 ID 는 존재 여부와 무관하게 403, 형식 오류는 400 이다. `/me` 하위였던 본인 조회 경로 전부가 `/users/{userId}` 로 옮겨졌고 **옛 경로는 남아 있지 않다** (S15P21A503-409) |
+| `GET` | `/api/v1/users/{userId}/balance` | **필요** | 잔액 조회. **폴링 대상이라 `/users/{userId}` 와 분리했다** — 그쪽은 이메일·전화번호를 함께 돌려주므로 몇 초마다 개인정보를 다시 내보내게 된다. 🔴 **`availableForBet` 과 `availableForWithdraw` 는 다를 수 있다** — Soft(미확정 충전)로는 베팅만 되고 인출은 안 된다. 체인에 없는 토큰은 소각할 수 없다 (ADR-0009). 금액은 전부 문자열 |
+| `GET` | `/api/v1/users/{userId}/mileage-grants` | **필요** | 마일리지가 **쌓인** 기록만 적립 최신순으로. 베팅 한 건에 한 줄이고(`betId` UNIQUE) 되돌리는 경로가 없어 취소·정정 줄이 없다. 금액은 적립 시점 스냅샷이라 적립률이 바뀌어도 지난 줄은 안 변한다. ⚠️ **차감 내역은 여기 없다** — 차감 원장을 두지 않기로 했다 (ADR-0008) |
+| `GET` | `/api/v1/users/{userId}/claims` | **필요** | 내 베팅을 참가·정산·수령 상태와 함께. **화면 진입 시 한 번 부르는 자리다.** `status` 를 안 주면 세 상태가 다 온다 — `QUEUED` 는 접수됐고 결말이 안 난 것이며 **포인트는 이미 깎여 있다**. 둘이 안 보이면 사용자는 포인트가 빠진 채 기록이 없는 구간을 만난다. 수령할 것만 보려면 `?status=CONFIRMED` (S15P21A503-205) |
+| `GET` | `/api/v1/users/{userId}/claims/{eventId}` | **필요** | **수령 확정 폴링용.** `POST /claims` 이후 3초 간격으로 부르고 `claimStatus` 가 `CLAIMED` 로 바뀌면 멈춘다. **응답 모양이 목록 항목과 완전히 같아** 화면이 같은 렌더러를 쓴다. **3초보다 줄여도 소용없다** — 확정 반영이 인덱서 주기에 묶여 있다 |
+| `GET` | `/api/v1/users/{userId}/entries` | **필요** | 내 응모 이력을 응모 최신순으로. **한 이벤트에 여러 줄이 있을 수 있다** — 응모는 나눠 넣을 수 있고 그때마다 줄이 생긴다. **`isWinner` 는 3값이다** — 추첨 전에는 `false` 가 아니라 `null` 이다. `false`(낙첨)와 같은 값으로 만들면 화면이 추첨 전 응모를 낙첨으로 그린다 |
+| `GET` | `/api/v1/users/{userId}/point-transactions` | **필요** | 충전·인출 원장을 `direction` 을 실어 최신순으로. 화면의 "내역" 표 하나를 채우는 자리다. **네 축이 전부 선택이고 빠진 축은 "전체" 다.** 겹칠 수 없는 조합(`?status=PAID&direction=WITHDRAW` — `PAID` 는 충전에만 있다)은 **400 이 아니라 빈 목록**이다 |
+| `GET` | `/api/v1/users/{userId}/withdrawals` | **필요** | 인출 줄만 신청 최신순으로. **충전은 섞이지 않는다** — 두 방향은 상태 집합이 달라(`PAID` 는 충전, `BURNED` 는 인출) 한 목록에 담으면 화면이 모르는 값을 받는다. 위 원장 목록과 같은 줄을 다른 DTO 로 준다 — 의도된 중복이다. **확정 폴링에는 쓰지 않는다** |
+| `GET` | `/api/v1/users/{userId}/withdrawals/{id}` | **필요** | **인출 확정 폴링용.** 접수 API 가 소각 확정 전에 응답하므로 `status` 가 늘 `REQUESTED` 다 — 그 뒤를 알려면 같은 줄을 다시 읽어야 한다. **남의 줄을 가리키면 403 이 아니라 404** 다. `id` 가 연속된 정수라 존재 여부를 흘리지 않는다 |
+| `GET` | `/api/v1/betting-events` | 공개 | 이벤트 목록. 전 상태를 최신순으로 (`?page=1&size=20&status=OPEN`). **`status` 는 저장값이 아니라 조회 시점의 판정값** — 화면 마감이 지난 `OPEN` 은 `CLOSED` 로 나온다. 화면 마감(`displayClosesAt`)을 함께 내려준다 (S15P21A503-179) |
+| `GET` | `/api/v1/betting-events/{id}` | 공개 | 이벤트 상세. 목록 필드에 **선택지별 풀 · 풀 비율 · 현재 풀 기준 배당률**을 더한다. 풀은 접수(`QUEUED`)와 확정(`CONFIRMED`)의 합이라 **확정치가 아니라 추정치**다. ⚠️ **`oddsBp` 에 요청자의 베팅은 반영돼 있지 않다** — 걸면 배당이 내려간다. 예상 수령액은 이 응답으로 계산할 수 없고 `GET /bets/quotes` 가 낸다 |
+| `GET` | `/api/v1/betting-events/{id}/relay` | **필요** | 실시간 중계. 네이버 스포츠에서 받아 정규화한 값을 그대로 내보낸다. **같은 `/betting-events` 경로인데 이것만 로그인이다** — 3초 폴링이라 남용 표면이 가장 크고 레이트리밋 수단이 없어, 호출을 계정에 귀속시키는 것이 유일한 제어 수단이다(`docs/ai_api_contract.md` §2). **경기 시작 전에도 200** — 중계가 없어도 스코어보드는 채운다. ⚠️ 응답의 `status` 는 네이버가 주는 **경기** 상태라 이벤트 `status` 와 축이 다르다. 경기 연결이 없거나 네이버 일정에 없으면 404 `RELAY_NOT_AVAILABLE`(상세는 그대로 두고 중계 영역만 접는다), 네이버 실패는 502 `RELAY_UPSTREAM_FAILED`(재시도 가능) |
+| `GET` | `/api/v1/betting-events/{id}/pregame-brief` | **필요** | 경기 사전 정보(순위·최근 5경기·상대전적·뉴스 요약). **만들지 않고 읽기만 한다** — 정오 수집 잡(S15P21A503-504)이 `ai_contents` 에 채워 둔 `PRE_INFO` 줄을 준다. 그래서 빠른 대신 **아직 안 만들어진 구간이 있다**. `generatedAt` 은 요청 시각이 아니라 정보를 만든 시각이라 화면이 **"N시간 전 기준"** 으로 쓴다. ⚠️ 여기 `winRate` 는 **승률**(`.533`)이고 중계 응답의 `winRate`(승리 확률 0~100)와 **뜻이 다르다**. ⚠️ `newsSummary` 만 값이 없어도 `null` 이 아니다(`"관련 뉴스 없음"`). 경기 연결이 없거나 아직 안 채워졌으면 **둘 다** 404 `PREGAME_BRIEF_NOT_READY`(화면은 그 영역만 접는다) |
+| `POST` | `/api/v1/betting-events/{id}/ai-questions` | **필요** | 경기 정보 질의응답. **단발이고 서버에 아무것도 저장하지 않는다** — 맥락은 프론트가 발급한 `sessionId` 로 이어지고 새로 발급하면 그것이 곧 초기화다(BE 는 AI 로 넘길 때 사용자 번호를 붙여 남의 맥락을 못 보게 한다). **승패 예측·확률 단정·추천은 생성되지 않는다** — 유도성 질문·욕설·300자 초과는 **400 이 아니라 200 + 정형 문구**이고 `isGuardrailTriggered` 가 `true` 다. ⚠️ **느리다** — 보통 5초 안팎, 서버 타임아웃 15초(`AI_TIMEOUT_MS`)라 화면은 로딩을 보여야 한다. AI 호출 실패는 502 `AI_UNAVAILABLE`(재시도 가능) |
+| `GET` | `/api/v1/admin/betting-events` | **관리자** | 위와 **응답이 완전히 같다.** 같은 서비스 메서드를 인가만 걸어 노출한다 — 관리자 화면과 사용자 화면을 별도 페이지·API 로 나눈 설계(S15P21A503-57)를 따른 것이고, 갈라질 때 이쪽 DTO 만 넓힌다 (S15P21A503-285) |
+| `POST` | `/api/v1/admin/betting-events` | **관리자** | 이벤트 생성. 대기소에 메타를 남기고 온체인 생성을 요청한 뒤 **즉시 응답**(201). 응답은 `chainId`·`txHash`·`nonce` 뿐 — **이벤트 번호는 채굴돼야 정해진다** (S15P21A503-177) |
+| `GET` | `/api/v1/admin/betting-events/pending` | **관리자** | 장기 잔류 대기 건. 대기소에 있는데 `betting_events` 에 짝이 없는 줄. **정상이면 비어 있다** (`?staleMinutes=10`) |
+| `POST` | `/api/v1/admin/betting-events/{id}/settlement` | **관리자** | 결과 확정. 승리 선택지를 온체인에 확정 요청한다. **응답은 접수증이고 이 시점에 DB 는 바뀌지 않는다**(202) — `SETTLED` 전이와 배당 산출은 인덱서가 `EventSettled` 로그를 받은 뒤다. **마감 기준은 화면 마감이 아니라 온체인 마감(`closesAt`)** 이다. 요청 사실은 관리자 목록의 `pendingFinalization` 으로 나온다 (S15P21A503-325) |
+| `POST` | `/api/v1/admin/betting-events/{id}/cancellation` | **관리자** | 경기 취소. 위와 같이 **접수증만 돌려준다**(202) — `CANCELLED` 전이와 환불액 산출은 인덱서가 `EventCancelled` 로그를 받은 뒤다. **마감 전에도 취소할 수 있다** — 우천 취소·연기는 마감 전에 결정되는 일이라 컨트랙트도 허용한다. **확정된 베팅의 원금 환불은 이 API 가 하지 않는다** — 수령 경로다 |
+| `GET` | `/api/v1/bets/quotes` | **필요** | 예상 수령액 견적. **접수 API 와 같은 판정이라 여기서 통과한 금액은 접수에서도 통과한다.** 참가할 수 없는 판이면 **견적도 내지 않는다** — 걸 수 없는 판의 숫자를 보여줄 이유가 없다 |
+| `POST` | `/api/v1/bets/intents` | **필요** | 베팅 서명 재료 발급. **아무것도 저장되지 않는다.** 잔액 부족·중복 참여를 미리 걸러 주지만 그건 화면이 헛걸음하지 않게 하려는 것이고, **진짜 판정은 접수와 체인이 한다** |
+| `POST` | `/api/v1/bets` | **필요** | 베팅 접수. **차감이 확정된다**(201). **체결 여부는 이 응답이 보장하지 않는다.** `intents` 가 준 값을 고쳐 보내면 서명 검증에서 걸린다. 동시 요청 중 뒤늦은 쪽은 409 — 차감이 조건부 갱신이라 이중 통과가 없다 |
+| `POST` | `/api/v1/claims/intents` | **필요** | 수령 서명 재료 발급. **아무것도 저장되지 않는다.** `QUEUED`·`REJECTED` 건도 여기서 걸린다 — 체인에 예치된 금액이 없다. 화면에 보여줄 예상 수령액은 `GET /users/{userId}/claims` 의 `payoutAmount` 를 쓴다 |
+| `POST` | `/api/v1/claims` | **필요** | 수령 접수. **수령 성사를 이 응답이 보장하지 않는다** — 확정은 온체인 로그가 정한다. 가스는 서비스가 대납하므로 **릴레이어 지갑이 마르면 실패**한다. 상한에 닿아도 실패로 단정하지 않고 "처리 지연" 으로 안내한다 |
+| `GET` | `/api/v1/raffle-events` | 공개 | 응모 이벤트 목록. 전 상태를 최신순으로. **`status` 는 저장값이 아니라 조회 시점의 판정값** — `closesAt` 이 지난 `OPEN` 은 `CLOSED` 로 나온다. **로그인하면 `myEntries`·`myMileageBalance` 가 채워지고 비로그인이면 `null`** 이다. ⚠️ **토큰을 보낸다면 유효해야 한다** — 만료·위조는 익명 처리가 아니라 401 이다(`@OptionalAuth`, `@Public` 과 다르다) |
+| `GET` | `/api/v1/raffle-events/{id}` | 공개 | 응모 이벤트 상세. **목록 항목과 같은 모양**이라 프론트가 타입을 둘로 들지 않아도 된다. 인증 성격은 목록과 같다 — 비로그인 200, 단 토큰을 보내면 유효해야 한다 |
+| `GET` | `/api/v1/raffle-events/{id}/result` | 공개 | 추첨 결과. 공개 당첨자 명단(닉네임만)과 **사후 재현 검증용 감사 로그**(`randomValue`·`formula`·`drawnAt`). 추첨을 온체인으로 하지 않는 대신 누구나 같은 계산을 다시 돌려볼 수 있게 공개한다. **추첨 전에는 결과를 주지 않는다** — `status !== DRAWN` 이면 409. 로그인하면 `myResult` 가 함께 온다 |
+| `POST` | `/api/v1/raffle-events/{id}/entries` | **필요** | 응모 투입. 마일리지를 차감하고 엔트리를 적립한다. **차감과 적립이 한 트랜잭션이라 응답 시점에 이미 확정돼 있다** — 충전과 달리 응답의 잔액이 곧 최신 잔액이다. **같은 `requestId` 로 다시 보내면 이중 차감 없이 앞선 결과가 그대로 온다** |
+| `POST` | `/api/v1/admin/raffle-events` | **관리자** | 응모 이벤트 등록. 이벤트와 상품을 한 트랜잭션으로 만든다. **체인을 거치지 않으므로** 베팅 이벤트와 달리 접수증이 아니라 **완성된 이벤트가 즉시 응답에 실린다**. 생성 직후 상태는 항상 `OPEN` 이다 |
+| `POST` | `/api/v1/admin/raffle-events/{id}/draw` | **관리자** | 추첨 실행. 마감된 이벤트에 가중 추첨을 돌려 당첨자를 뽑는다. **명단 고정 판정은 `closesAt` 이다** — 마감 잡이 없어 `CLOSED` 는 저장되지 않는 파생값이라 시각을 직접 비교한다. 마감 전이면 409. **1인 1당첨** — 당첨자의 잔여 엔트리는 다음 선발 풀에서 빠진다 |
+| `POST` | `/api/v1/point-transactions/charges` | **필요** | 포인트 충전(모킹 PG). 결제 결과를 원장에 남기고 성공이면 바인딩 지갑으로 민팅을 요청한 뒤 **즉시 응답**(201). **거절도 201 이다** — 원장 줄이 `FAILED` 로 만들어지고 구분은 `status` 가 한다. **응답에 잔액이 없다** — 잔액은 민팅 확정 로그가 도착해야 는다(S15P21A503-175). 같은 `paymentId` 재요청은 409 (S15P21A503-174) |
+| `GET` | `/api/v1/point-transactions/charges/{id}` | **필요** | 충전 건 조회. **`POST charges` 이후 확정 여부를 확인하는 경로다.** `PAID` 는 처리 중, `COMPLETED` 는 민팅 확정, `FAILED` 는 실패. **응답에 잔액이 없다** — 잔액의 정본은 `GET /users/{userId}` 다. **2~3초 간격을 권한다** — 확정 반영이 인덱서 주기(`INDEXER_POLL_MS`, 기본 3000ms)에 묶여 있어 더 빨리 물어봐도 일찍 알 수 없다 |
+| `POST` | `/api/v1/point-transactions/withdrawals/intents` | **필요** | 인출 서명 재료 발급. EIP-712 `Withdraw` 문서를 통째로 만들어 준다 — **프론트가 채워 넣을 값이 없다.** 서버가 만드는 이유는 서명 대상에 마켓 컨트랙트 주소와 논스가 들어가는데 프론트가 둘 다 알 수 없고, **틀린 값으로도 서명은 정상적으로 만들어져** 실패가 온체인 거절로만 드러나기 때문이다. **아무것도 확정하지 않고 잔액도 그대로다** |
+| `POST` | `/api/v1/point-transactions/withdrawals` | **필요** | 인출 접수. 서명을 검증하고 **표시 잔액을 즉시 차감한 뒤** 배치를 거치지 않고 그 자리에서 `withdrawFor` 를 전송한다. `amount`·`nonce`·`deadline` 은 `intents` 가 준 값을 **그대로** 보내야 한다 — 셋 다 서명 대상이라 한 글자만 달라도 서명이 깨진다. **즉시 차감하는 이유**는 소각 확정까지 미루면 그 사이 같은 포인트로 베팅이 접수되기 때문이다. 소각 성사는 이 응답이 보장하지 않는다 |
+
+> **`/users/{userId}` 하위 9 개는 전부 `SelfOnlyGuard` 가 지킨다.** 경로의 `userId` 는 **인가에만**
+> 쓰고 조회 대상은 세션이 정한다 — 서비스가 경로 값을 읽기 시작하면 인가 버그가 곧 데이터 유출이 된다.
+> 타인 ID 는 **존재 여부와 무관하게 403**, 형식 오류는 400 이다. NestJS 가 가드를 파이프보다 먼저
+> 돌리므로 `/users/abc/...` 도 파이프에 닿기 전에 걸린다 (S15P21A503-409).
 
 워킹 스켈레톤 검증용이던 `GET /api/v1/demo/items` 는 데모 모듈과 함께 제거됐습니다 (S15P21A503-152).
+
+**인증은 `Authorization: Bearer <accessToken>` 헤더로만 합니다.** 쿠키를 쓰지 않고 리프레시 토큰도
+두지 않습니다 — 만료되면 다시 로그인합니다 (S15P21A503-170).
+
+표의 **관리자** 는 인증에 더해 `users.role === 'ADMIN'` 이어야 한다는 뜻입니다. 판정은
+`common/auth/admin.guard.ts` 가 하고, 관리자 컨트롤러에만 `@UseGuards(AdminGuard)` 로 붙습니다 —
+인증과 달리 인가는 라우트마다 다르므로 전역으로 걸지 않습니다 (S15P21A503-177).
+가입 API 는 `role` 을 받지 않으므로 관리자 계정은 시드로만 만들어집니다.
+
+### ⚠️ 인증은 기본값이 "필요함" 입니다 (S15P21A503-171)
+
+전역 가드(`JwtAuthGuard`)가 모든 라우트 앞에 서 있습니다. **새로 만드는 엔드포인트는 아무것도
+하지 않으면 인증이 필요합니다.** 비로그인도 볼 수 있어야 하면 `@Public()` 을 붙입니다.
+
+```ts
+import { Public } from '../../common/auth/public.decorator';
+
+@Public()
+@Get()
+list() { ... }   // 비로그인도 조회 가능
+```
+
+방향이 이쪽인 이유는 **깜빡했을 때 어느 쪽으로 실패하느냐** 때문입니다. 반대로 두면 인증을
+빠뜨린 엔드포인트가 조용히 열린 채 배포되고, 지금 방향이면 401 로 막혀서 바로 드러납니다.
+
+> 이벤트 목록·상세(S15P21A503-179 · 181)와 응모 이벤트(201)가 **이것을 붙여야 하는 예정
+> 엔드포인트**입니다. 179 의 완료 기준 *"비로그인도 조회할 수 있다"* 를 만족시키는 것이
+> 그 데코레이터입니다.
+
+인증을 통과한 요청은 `@CurrentUser()` 로 사용자(`userId`·`nickname`·`walletAddress`·`role`)를
+받습니다. 컨트롤러는 헤더도 토큰도 직접 보지 않습니다.
+
+**401 의 코드는 두 가지입니다.** 만료됐거나 로그아웃된 토큰은 `TOKEN_EXPIRED`,
+토큰이 없거나 위조된 경우는 `UNAUTHORIZED` 입니다 (`docs/api_convention.md` §2 · §4).
 
 **이 표는 "무엇이 있는가" 목록이고, 요청·응답의 상세 모양은 `/api/v1/docs` 가 원본입니다.**
 서버를 띄우지 않고 저장소만 읽는 경우(MR 리뷰·구조 파악)를 위해 목록은 여기 남겨 둡니다.
@@ -242,12 +338,11 @@ Number("9007199254740993")  // → 9007199254740992   ← 틀렸는데 에러가
 > 개인키·시크릿은 `.env` 에만 둡니다. `.env` 는 gitignore 되고, `.env.example` 과 `.env.test` 는
 > 커밋되므로 **실값을 적지 않습니다.** 시크릿 생성은 `openssl rand -hex 32`.
 
-앱이 읽지 않고 **도구가 읽는** 값도 둘 있습니다. 표에 없다고 빼먹지 마세요.
+앱이 읽지 않고 **도구가 읽는** 값도 있습니다. 표에 없다고 빼먹지 마세요.
 
 | 변수 | 누가 읽나 | 설명 |
 |---|---|---|
 | `SHADOW_DATABASE_URL` | `prisma.config.ts` | 마이그레이션·스키마 검사용. **DB 가 미리 만들어져 있어야** 합니다 |
-| `CHAIN_TESTS` | 테스트 | `off` 면 실제 체인 테스트를 건너뜁니다. CI 에서만 씁니다 |
 
 ### ⚠️ 로컬에서는 `CHAIN_CONFIRMATIONS=0`
 
@@ -260,6 +355,8 @@ hardhat 로컬 노드는 **트랜잭션이 있을 때만 블록을 만듭니다.
 ```
 
 이벤트가 쌓여 있어도 한 건도 처리되지 않고, **에러도 나지 않습니다.** 로컬 체인은 리오그가 없으니 뒤에서 따라갈 이유 자체가 없습니다.
+
+> `CHAIN_ADAPTER=rpc` 로 실제 hardhat 노드에 붙으면 이 함정을 밟지 않습니다 — hardhat 이 `finalized` 블록 태그를 주고 그 값이 `latest` 라서, 인덱서가 이 변수를 쓰지 않습니다 (S15P21A503-509). 위 함정은 **`CHAIN_ADAPTER=mock`**(`.env.example` 기본값)에서 그대로 유효합니다. 목 어댑터에는 그 태그가 없어 확인 수 규칙으로 폴백합니다.
 
 ### ⚠️ `CLOSE_MARGIN_SECONDS` — 기본값이 없는 이유
 
@@ -302,7 +399,7 @@ pnpm replay            # 프로젝션 재계산
 
 ```powershell
 docker compose -f infra/docker-compose.yml --profile chain up -d
-pnpm chain:deploy:demo
+pnpm chain:deploy:local
 ```
 
 > `chain` 은 profile 로 묶여 있어 그냥 `up -d` 하면 뜨지 않습니다.
@@ -320,7 +417,9 @@ pnpm chain:deploy:demo
 
 통합·e2e 는 `db-test` 하나를 공유하므로 **직렬로 실행됩니다**(`maxWorkers: 1`). 병렬로 돌리면 서로의 데이터를 지웁니다.
 
-실제 체인이 필요한 테스트는 **노드가 없으면 실패합니다.** 조용히 건너뛰면 초록으로 보여서 아무도 안 돌리는 테스트가 되기 때문입니다. 노드를 띄울 수 없는 환경(CI)은 `CHAIN_TESTS=off` 로 명시적으로 끕니다.
+여기에 컨트랙트 층이 하나 더 붙습니다. `contracts/test/*.ts` 는 `hardhat test` 가 매번 새로 띄우는 **인메모리 체인**에서 돌기 때문에 DB 도 실행 중인 노드도 요구하지 않습니다. 그래서 `pnpm test` 와 CI 가 그대로 함께 돌립니다 — 백엔드가 의존하는 ABI·이벤트 `topic0`·에러 셀렉터의 고정값이 여기서 지켜집니다.
+
+실행 중인 노드(`pnpm chain:node`)가 필요한 것은 테스트가 아니라 `pnpm chain:deploy:*` 같은 배포 스크립트입니다.
 
 ---
 
@@ -335,21 +434,23 @@ pnpm chain:deploy:demo
 | `be/src/modules/demo/` | 데모 API | ✅ 제거 (S15P21A503-152) |
 | `be/src/indexer/handlers/demo-committed.handler.ts` | 데모 핸들러 | ✅ 제거 (S15P21A503-152) |
 | `DemoItem` 모델 | 데모 프로젝션 테이블 | ✅ 제거 (S15P21A503-152) |
-| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 | 남음 — 실제 컨트랙트 작업 때 |
-| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 | 남음 — 실제 컨트랙트 작업 때 |
+| `contracts/contracts/DemoEmitter.sol` | 더미 컨트랙트 | ✅ 제거 (S15P21A503-307) |
+| `contracts/contracts/Ping.sol` | 툴체인 스모크 테스트 | ✅ 제거 (S15P21A503-307) |
 
 ### 보류된 통합 테스트
 
-데모 프로젝션이 사라지면서 **검증 대상을 잃은 통합 테스트 두 개**가 있습니다. 지우지 않고 `it.todo` + 원본 주석 형태로 남겨 뒀습니다.
+데모 프로젝션이 사라지면서 **검증 대상을 잃은 통합 테스트 두 개**가 있습니다. `it.todo` 형태로 항목만 남겨 뒀습니다. `replay.integration-spec.ts` 에 함께 달려 있던 `DemoCommitted` 기준 원본 주석은 S15P21A503-307 이 `DemoEmitter` 를 지우면서 되살릴 기준이 없어져 제거했습니다 (원본은 git 이력에 있습니다).
 
 | 파일 | 무엇을 지키던 것인가 |
 |---|---|
 | `be/test/indexer.integration-spec.ts` | 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션에서 함께 일어남 |
-| `be/test/replay.integration-spec.ts` | replay 가 폴러 결과를 재현 · 멱등 · 망가진 프로젝션 복구 · 커서 불변 · 블록 순서 정렬 |
+| `be/test/replay.integration-spec.ts` | ⚠️ **일부 해소** — 잔액 멱등 · 재구축 범위 · 커서 불변은 S15P21A503-476 이 채웠습니다. 남은 `it.todo` 3건은 폴러 결과 재현 · 망가진 프로젝션 복구 · 블록 순서 정렬입니다 |
 
-**첫 실제 프로젝션 핸들러(`EventCreated`)를 만드는 사람이 되살립니다.** 목 어댑터 배선, `safeHead = latest − CHAIN_CONFIRMATIONS` 산수, 원장을 블록 역순으로 직접 INSERT 해 정렬 로직을 검증하는 트릭이 그대로 들어 있어서, 백지에서 다시 쓰는 것보다 쌉니다. `emit()` 의 `eventName`·`args` 와 프로젝션 단언만 갈아끼우면 됩니다.
+**프로젝션 핸들러 6종(`EventCreated`, `BetPlaced`, `BetRejected`, `EventSettled`, `EventCancelled`, `Transfer`)이 구현되어 동작 중입니다** (S15P21A503-177, -189, -190, -175). 핸들러 레지스트리는 `be/src/indexer/handlers/index.ts` 에 정의되어 있으며, 폴러와 replay CLI 가 이 레지스트리를 공유합니다.
 
-> `HANDLERS` 가 비어 있고 `resetProjections` 가 no-op 인 것도 같은 이유입니다. 거짓이 아니라 **지금 프로젝션 핸들러가 정말 0개**라는 사실입니다.
+> 🔴 **`pnpm replay` 는 잔액을 재구축하지 않습니다** ([ADR-0011](./adr/0011-replay-scope-excludes-balance.md)). 잔액 4칸과 예약 2칸은 원장에 대응물이 없어 복원 대상이 아닙니다 — *"프로젝션 망가졌으니 replay 돌리자"* 로 **잔액은 고쳐지지 않습니다.** 종료 로그가 그 사실을 알립니다.
+
+> 각 도메인 이벤트 처리 및 프로젝션 갱신 검증은 `be/src/indexer/handlers/*.spec.ts` 단위 테스트와 슬라이스별 테스트가 담당합니다.
 
 ---
 
@@ -358,6 +459,8 @@ pnpm chain:deploy:demo
 | 문서 | 내용 |
 |---|---|
 | [SETUP.md](./SETUP.md) | 개발 환경 세팅 (처음이라면 여기부터) |
+| [design_priority.md](./design_priority.md) | 설계 문서 우선순위와 대체 조항 (정본 SSOT) |
+| [api_convention.md](./api_convention.md) | API 규약 정본 (URL, 상태 코드, 봉투) |
 | [ADR-0000](./adr/0000-tech-stack.md) | 기술 스택을 왜 이걸로 골랐나 |
 | [ADR-0001](./adr/0001-architecture.md) | 모듈러 모놀리스와 인덱서·프로젝션 구조 |
 | [ADR-0002](./adr/0002-indexer-single-writer.md) | 왜 인덱서만 쓰기를 담당하나 |

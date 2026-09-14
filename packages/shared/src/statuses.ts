@@ -91,16 +91,31 @@ export type PointTransactionState =
 /**
  * 배치 운송. 릴레이어 내부 상태이고 화면에 나가지 않는다.
  *
- * 전이: BUILDING → SUBMITTED → MINED → CONFIRMED, 어느 단계에서든 → FAILED
+ * 전이: BUILDING → SUBMITTED, 어느 단계에서든 → FAILED
  * FAILED 배치의 정상 건은 새 배치로 재편성된다(원장 줄의 batchId 갱신).
+ *
+ * ## 🔴 `SUBMITTED` 가 성공 경로의 **종착**이다
+ *
+ * 배치가 온체인에서 성공해도 이 값은 더 나아가지 않는다. 릴레이어가 **상태**를 쓰는 곳은
+ * 넷뿐이고(`relayer.service.ts` 의 `create`→BUILDING, SUBMITTED, FAILED 둘),
+ * `recoverStaleSubmittedBatches` 는 영수증이 없거나 revert 일 때만 **상태를** 바꾼다.
+ *
+ * ⚠️ 성공 영수증에는 `tx_batches.blockNumber` 만 기록한다(S15P21A503-448). **상태는 그대로
+ * `SUBMITTED` 다.** 그 값은 복구 루틴이 *"더 볼 것이 없다"* 를 표시해 같은 배치를 매 틱 다시
+ * 조회하지 않게 하는 용도이고(감사 RLY-01), **성공 판정이 아니다.**
+ *
+ * 그래서 `SUBMITTED` 는 *"체인에 보냈다"* 까지만 뜻한다. 채굴됐는지 아직 인플라이트인지는
+ * 이 컬럼으로 구분되지 않는다.
+ *
+ * **배치 상태로 전송 성공을 판정하지 마라.** 확정 신호는 인덱서가 `BetPlaced` 를 보고
+ * 올리는 `bets.CONFIRMED` 다. S15P21A503-368 에서 `tx_batches` 가 `CONFIRMED` 가 되기를
+ * 기다리다 도달 불가능한 조건에 걸렸다 — 그때는 이 목록에 `MINED`·`CONFIRMED` 가
+ * **쓰는 코드 없이** 선언돼 있었다(S15P21A503-423 이 제거).
+ *
+ * ⚠️ **이 목록에 값을 늘리려면 그 값을 실제로 쓰는 코드를 함께 넣어라.** 선언만 늘리면
+ * 다음 사람이 또 도달 불가능한 상태를 기다린다.
  */
-export const TX_BATCH_STATUSES = [
-  'BUILDING',
-  'SUBMITTED',
-  'MINED',
-  'CONFIRMED',
-  'FAILED',
-] as const;
+export const TX_BATCH_STATUSES = ['BUILDING', 'SUBMITTED', 'FAILED'] as const;
 export type TxBatchStatus = (typeof TX_BATCH_STATUSES)[number];
 
 /**
@@ -111,3 +126,23 @@ export type TxBatchStatus = (typeof TX_BATCH_STATUSES)[number];
  */
 export const RAFFLE_EVENT_STATUSES = ['OPEN', 'CLOSED', 'DRAWN'] as const;
 export type RaffleEventStatus = (typeof RAFFLE_EVENT_STATUSES)[number];
+
+/**
+ * KBO 경기 자체의 상태. **베팅 이벤트의 상태와 다른 축이다** (S15P21A503-488).
+ *
+ * 취소된 경기에 아직 `OPEN` 인 이벤트가 붙어 있는 조합이 실제로 성립하고,
+ * 그 조합을 찾아내는 것이 S15P21A503-495 다. 두 상태를 하나로 합치면 그 대조가 사라진다.
+ *
+ * 값은 스크래퍼(`ai/kbo-scraper/schedule_server.py`)가 주는 한글 3종에 1:1 대응한다 —
+ * `예정`·`완료`·`취소`. 한글을 그대로 저장하지 않는 것은 다른 상태 컬럼과 형태를 맞추기
+ * 위해서이고, **변환은 일정 수집 잡(S15P21A503-490)이 한다.**
+ *
+ * 전이는 스크래퍼가 말하는 대로 따라간다 — 우리가 판단해서 옮기는 상태가 아니다.
+ * 우천 취소분은 `CANCELLED` 로 남고 재편성 경기가 다른 날짜에 새 줄로 생긴다.
+ */
+export const KBO_GAME_STATUSES = [
+  'SCHEDULED',
+  'FINISHED',
+  'CANCELLED',
+] as const;
+export type KboGameStatus = (typeof KBO_GAME_STATUSES)[number];

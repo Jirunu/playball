@@ -1,0 +1,675 @@
+﻿import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import { MockChainAdapter } from '../src/clients/chain/adapters/mock-chain.adapter';
+import { CHAIN_PORT } from '../src/clients/chain/chain.port';
+import type { Env } from '../src/common/config/env.schema';
+import { ERROR_CODES } from '../src/common/errors/codes';
+import { PrismaService } from '../src/common/prisma/prisma.service';
+import { hashPassword } from '../src/modules/auth/password';
+
+/**
+ * 공개 이벤트 목록 조회 (S15P21A503-179, Slice 1.2.1 · 1.2.2).
+ *
+ * ## 이 스펙만 볼 수 있는 것 — "문"
+ *
+ * 목록 자체의 동작(상태 파생 · 필터 · 페이지 계산)은 S15P21A503-285 가 이미 덮었다
+ * (`betting-events.service.spec.ts` 16개 + `admin-betting-events-list.e2e-spec.ts` 19개).
+ * **같은 서비스 메서드라 여기서 다시 확인하지 않는다.**
+ *
+ * 이 티켓이 새로 만든 것은 `@Public()` 이 걸린 컨트롤러 하나이고, 확인할 것은 셋이다.
+ *
+ * 1. **비로그인이 실제로 통과하는가** — 전역 가드가 `@OptionalAuth()` 를 읽지 않으면
+ *    비로그인 사용자는 401 을 받는다. 유닛으로는 가드가 목 밖이라 안 보인다
+ * 2. **깨진 토큰이 401 인가** — S15P21A503-554 가 `@Public()` 을 걷어내면서 뒤집힌 동작이다.
+ *    개인 필드(`myBetPlaced`)를 실으려면 토큰을 봐야 하고, 본 이상 만료·위조를 익명으로
+ *    떨어뜨릴 수 없다
+ * 3. **개인 칸이 조회자별로 갈리는가** — 목은 Prisma 를 지어내므로 실 DB 라야 보인다
+ * 4. **응답이 관리자 목록과 같은가** — 두 경로가 같은 메서드를 부르는 것이 지금 설계다.
+ *    나중에 누가 한쪽만 고치면 조용히 갈라지고, 그때 이 스펙이 깨진다
+ *
+ * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
+ *
+ * ```powershell
+ * $env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
+ * pnpm --filter be exec prisma migrate deploy
+ * ```
+ */
+
+const PASSWORD = 'password1234!';
+const PATH = '/api/v1/betting-events';
+const ADMIN_PATH = '/api/v1/admin/betting-events';
+
+/** `.env.test` 의 값. 화면 마감 = `closesAt` − 이 값(초). */
+const CLOSE_MARGIN_SECONDS = 15;
+
+const ADMIN = {
+  loginId: 'e2e-public-list-admin',
+  nickname: 'e2e공개목록관리자',
+  walletAddress: '0x00000000000000000000000000000000000e2e79',
+  role: 'ADMIN',
+};
+
+const MEMBER = {
+  loginId: 'e2e-public-list-user',
+  nickname: 'e2e공개목록일반',
+  walletAddress: '0x00000000000000000000000000000000000e2e78',
+  role: 'USER',
+};
+
+type SuccessBody = { success: true; data: Record<string, unknown> };
+type ErrorBody = { success: false; error: { code: string; requestId: string } };
+
+function asSuccess(response: request.Response): SuccessBody {
+  return response.body as SuccessBody;
+}
+function asError(response: request.Response): ErrorBody {
+  return response.body as ErrorBody;
+}
+
+type PageData = {
+  items: Record<string, unknown>[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  oddsBlockNumber: string | null;
+};
+
+function asPage(response: request.Response): PageData {
+  return asSuccess(response).data as unknown as PageData;
+}
+
+describe('공개 이벤트 목록 조회 (e2e)', () => {
+  let app: NestExpressApplication;
+  let prisma: PrismaService;
+  let chain: MockChainAdapter;
+  let adminToken: string;
+  let memberToken: string;
+  let adminId: bigint;
+  let memberId: bigint;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    // main.ts 와 같은 함수로 설정한다. 손으로 복제하면 운영과 다른 앱을 검사하게 된다.
+    configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
+    await app.init();
+
+    prisma = app.get(PrismaService);
+    // `.env.test` 이 CHAIN_ADAPTER=mock 이라 목이 온다. 배당은 심어야 나온다.
+    chain = app.get<MockChainAdapter>(CHAIN_PORT);
+    await cleanUp();
+
+    const admin = await seedUser(ADMIN);
+    adminId = admin.id;
+    memberId = (await seedUser(MEMBER)).id;
+
+    adminToken = await issueToken(ADMIN.loginId);
+    memberToken = await issueToken(MEMBER.loginId);
+  });
+
+  afterAll(async () => {
+    await cleanUp();
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await clearEvents();
+  });
+
+  async function seedUser(user: typeof ADMIN) {
+    return prisma.user.create({
+      data: {
+        loginId: user.loginId,
+        passwordHash: await hashPassword(PASSWORD),
+        nickname: user.nickname,
+        role: user.role,
+        walletAddress: user.walletAddress,
+        address: '서울특별시 강남구 테헤란로 1',
+        email: `${user.loginId}@example.com`,
+        phone: '010-0000-0179',
+      },
+      select: { id: true },
+    });
+  }
+
+  /** FK 순서대로 지운다. */
+  async function clearEvents(): Promise<void> {
+    await prisma.bet.deleteMany({});
+    await prisma.bettingOption.deleteMany({});
+    // 경기가 이벤트를 가리키므로 이벤트보다 먼저 끊는다 (S15P21A503-553).
+    await prisma.kboGame.deleteMany({});
+    await prisma.bettingEvent.deleteMany({});
+  }
+
+  async function cleanUp(): Promise<void> {
+    await clearEvents();
+    await prisma.user.deleteMany({
+      where: { loginId: { in: [ADMIN.loginId, MEMBER.loginId] } },
+    });
+  }
+
+  async function issueToken(loginId: string): Promise<string> {
+    const response = await request(app.getHttpServer())
+      .post('/api/v1/auth/log-in')
+      .send({ loginId, password: PASSWORD })
+      .expect(200);
+
+    return (response.body as { data: { accessToken: string } }).data
+      .accessToken;
+  }
+
+  /** 인덱서를 거치지 않고 프로젝션 행을 직접 만든다 — 이 스펙이 보려는 것은 읽는 쪽이다. */
+  async function seedEvent(overrides: {
+    key: string;
+    status: string;
+    closesAt: Date;
+  }): Promise<bigint> {
+    const projection = {
+      chainId: 31337,
+      txHash: `0x${overrides.key.padStart(64, '0')}`,
+      logIndex: 0,
+      blockNumber: 1n,
+    };
+
+    const event = await prisma.bettingEvent.create({
+      data: {
+        // 인덱서가 채우는 값과 같은 모양이어야 배당 조회가 실제 경로를 탄다.
+        chainEventId: overrides.key,
+        category: 'KBO',
+        title: `9/5 두산 vs LG (${overrides.key})`,
+        description: null,
+        startsAt: new Date(overrides.closesAt.getTime() + 1_800_000),
+        metadataHash: `0x${overrides.key.padStart(64, 'f')}`,
+        minBet: 1000n,
+        maxBet: 100000n,
+        closesAt: overrides.closesAt,
+        status: overrides.status,
+        createdBy: adminId,
+        ...projection,
+      },
+      select: { id: true },
+    });
+
+    await prisma.bettingOption.createMany({
+      data: [
+        {
+          eventId: event.id,
+          optionIndex: 0,
+          label: '두산 베어스',
+          ...projection,
+        },
+        {
+          eventId: event.id,
+          optionIndex: 1,
+          label: 'LG 트윈스',
+          ...projection,
+        },
+      ],
+    });
+
+    return event.id;
+  }
+
+  /**
+   * 확정된 베팅 한 건을 심는다 (S15P21A503-553).
+   *
+   * 접수 API 를 거치지 않는다 — 이 스펙이 보려는 것은 **읽는 쪽**이고, 서명·논스·잔액까지
+   * 실제로 태우면 목록과 무관한 실패가 섞인다. `@@unique([eventId, walletAddress])` 때문에
+   * 한 이벤트에 지갑 하나당 한 번만 심을 수 있다 — 그것이 곧 참여 인원의 정의다.
+   */
+  async function seedBet(bet: {
+    eventId: bigint;
+    userId: bigint;
+    walletAddress: string;
+    optionIndex: number;
+    amount: bigint;
+    status: string;
+  }): Promise<void> {
+    await prisma.bet.create({
+      data: {
+        ...bet,
+        signature: `0x${'1'.repeat(130)}`,
+        // 계정당 유일해야 한다. 지갑 끝자리로 갈라 둔다.
+        nonce: `${BigInt(bet.walletAddress)}`,
+        deadline: secondsFromNow(3600),
+      },
+    });
+  }
+
+  /** 자동 생성 이벤트가 가리키는 경기 한 줄. */
+  async function seedGame(eventId: bigint): Promise<void> {
+    await prisma.kboGame.create({
+      data: {
+        gameDate: new Date('2026-09-05T00:00:00.000Z'),
+        startsAt: new Date('2026-09-05T09:30:00.000Z'),
+        awayTeam: '한화',
+        homeTeam: 'LG',
+        status: 'SCHEDULED',
+        // AI 가 정식명으로 바꿔서 준 값이다 (S15P21A503-555). 팀명과 달리 축약명이 아니다.
+        stadium: '잠실야구장',
+        bettingEventId: eventId,
+      },
+    });
+  }
+
+  /** 지금부터 초 단위로 떨어진 시각. 고정 시각을 쓰면 시간이 지나 과거가 된다. */
+  function secondsFromNow(seconds: number): Date {
+    return new Date(Date.now() + seconds * 1000);
+  }
+
+  function get(token: string | undefined, query = '') {
+    const call = request(app.getHttpServer()).get(`${PATH}${query}`);
+    return token === undefined
+      ? call
+      : call.set('Authorization', `Bearer ${token}`);
+  }
+
+  describe('로그인 없이 조회된다', () => {
+    // 이 티켓의 완료 기준이다. `@Public()` 을 빠뜨리면 전역 가드가 401 로 막는다.
+    it('토큰이 없어도 200 이다', async () => {
+      await seedEvent({
+        key: '1',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const response = await get(undefined).expect(200);
+
+      expect(asPage(response).totalElements).toBe(1);
+    });
+
+    /**
+     * 🔴 S15P21A503-554 가 뒤집은 동작이다. 그 전에는 `@Public()` 이라 200 이었다.
+     *
+     * 프론트는 토큰이 있으면 모든 요청에 자동으로 싣는다(`fe/src/app/api/client.ts`).
+     * 그래서 만료 토큰 사용자는 목록 대신 에러 박스를 보게 되는데, **401 을 받는 순간
+     * `dropSession()` 이 토큰을 지우므로 "다시 시도" 한 번이면 200 이다.** 반대로 익명
+     * 처리하면 상단 바는 로그인 상태인데 개인 칸만 비어, 세션이 끊긴 사실이 어디에도
+     * 드러나지 않는다.
+     */
+    it('깨진 토큰이 딸려 오면 익명이 아니라 401 이다', async () => {
+      const response = await request(app.getHttpServer())
+        .get(PATH)
+        // 헤더에 실을 값이라 ASCII 여야 한다 — 한글을 넣으면 요청을 만들다 터진다.
+        .set('Authorization', 'Bearer this.is.not.a.jwt')
+        .expect(401);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    });
+
+    // 관리자 경로와 달리 403 이 아니다. 인가를 걸지 않은 것이 의도임을 못 박는다.
+    it('일반 회원도 200 이다', async () => {
+      const response = await get(memberToken).expect(200);
+
+      expect(asSuccess(response).success).toBe(true);
+    });
+
+    // 배당률은 참가 여부·로그인 여부와 무관한 값이다. 걸지 않은 사람도 판을 봐야 고른다.
+    it('토큰이 없어도 팀별 배당률과 조회 기준 블록을 받는다', async () => {
+      await seedEvent({
+        key: '9',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      chain.setPreviewOdds(9n, 0, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 20000n,
+      });
+      chain.setPreviewOdds(9n, 1, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 10000n,
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+      const options = page.items[0]?.options as { oddsBp: string }[];
+
+      expect(options.map((option) => option.oddsBp)).toEqual([
+        '14250',
+        '28500',
+      ]);
+      expect(page.oddsBlockNumber).toBe('0');
+    });
+
+    /**
+     * 카드 표시용 칸 넷 (S15P21A503-553).
+     *
+     * **넷 다 개인 정보가 아니다** — 판이 어떻게 갈렸는지 · 몇 명이 붙었는지 · 어느 팀이
+     * 홈인지는 걸지 않은 사람도 봐야 고른다. 그래서 비로그인 응답에 실린다.
+     */
+    it('토큰이 없어도 풀·지분·참여 인원·경기를 받는다', async () => {
+      const eventId = await seedEvent({
+        key: '11',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedGame(eventId);
+      await seedBet({
+        eventId,
+        userId: adminId,
+        walletAddress: ADMIN.walletAddress,
+        optionIndex: 0,
+        amount: 20000n,
+        status: 'CONFIRMED',
+      });
+      await seedBet({
+        eventId,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 1,
+        amount: 10000n,
+        status: 'CONFIRMED',
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+      const item = page.items[0] as {
+        options: { pool: string; poolShareBp: number }[];
+        participantCount: number;
+        game: Record<string, unknown> | null;
+      };
+
+      expect(item.options).toEqual([
+        expect.objectContaining({ pool: '20000', poolShareBp: 6666 }),
+        expect.objectContaining({ pool: '10000', poolShareBp: 3333 }),
+      ]);
+      expect(item.participantCount).toBe(2);
+      expect(item.game).toEqual(
+        expect.objectContaining({
+          gameDate: '2026-09-05',
+          awayTeam: '한화',
+          homeTeam: 'LG',
+          status: 'SCHEDULED',
+          stadium: '잠실야구장',
+        }),
+      );
+    });
+
+    // 접수(QUEUED)를 세면 "참여 1명인데 풀 0" 인 카드가 생기고 온체인 배당과도 어긋난다.
+    it('접수 상태 베팅은 풀에도 참여 인원에도 들어가지 않는다', async () => {
+      const eventId = await seedEvent({
+        key: '12',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'QUEUED',
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+      const item = page.items[0] as {
+        options: { pool: string }[];
+        participantCount: number;
+      };
+
+      expect(item.options.map((option) => option.pool)).toEqual(['0', '0']);
+      expect(item.participantCount).toBe(0);
+    });
+
+    // 관리자가 손으로 만든 이벤트다. 이 null 이 카드에서 홈 표시를 그릴지 정하는 스위치다.
+    it('연결된 경기가 없으면 game 이 null 이다', async () => {
+      await seedEvent({
+        key: '13',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect((page.items[0] as { game: unknown }).game).toBeNull();
+    });
+  });
+
+  /**
+   * 조회자의 참여 여부 (S15P21A503-554).
+   *
+   * 목(`betting-events.service.spec.ts`)은 Prisma 응답을 지어내므로 **어떤 상태가 실제로
+   * 걸러지는지**를 못 본다. 여기서는 진짜 행을 심고 확인한다.
+   */
+  describe('myBetPlaced — 조회자가 걸었는지', () => {
+    function myBetPlacedOf(page: PageData, eventId: bigint): unknown {
+      const item = page.items.find((row) => row.id === eventId.toString());
+      return (item as { myBetPlaced?: unknown } | undefined)?.myBetPlaced;
+    }
+
+    // "안 걸었다"(false)와 "모른다"(null)가 화면에서 달라야 한다. false 로 뭉개면
+    // 비로그인 방문자의 카드가 전부 `베팅 가능` 으로 칠해진다.
+    it('비로그인이면 null 이다', async () => {
+      const eventId = await seedEvent({
+        key: '20',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(myBetPlacedOf(page, eventId)).toBeNull();
+    });
+
+    it('건 이벤트는 true, 안 건 이벤트는 false 다', async () => {
+      const betOn = await seedEvent({
+        key: '21',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      const untouched = await seedEvent({
+        key: '22',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId: betOn,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'CONFIRMED',
+      });
+
+      const page = asPage(await get(memberToken).expect(200));
+
+      expect(myBetPlacedOf(page, betOn)).toBe(true);
+      expect(myBetPlacedOf(page, untouched)).toBe(false);
+    });
+
+    // 체인에 아직 없어도 사용자는 이미 걸었고 포인트도 예약돼 있다.
+    // 같은 응답의 participantCount 는 이 건을 세지 않는다 — 기준이 다른 것이 의도다.
+    it('접수(QUEUED) 상태도 true 다', async () => {
+      const eventId = await seedEvent({
+        key: '23',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'QUEUED',
+      });
+
+      const page = asPage(await get(memberToken).expect(200));
+      const item = page.items.find((row) => row.id === eventId.toString());
+
+      expect(item?.myBetPlaced).toBe(true);
+      // 풀 기준과 갈리는 지점을 같은 응답에서 못 박는다.
+      expect(item?.participantCount).toBe(0);
+    });
+
+    // 거절 행은 접수 경로가 제자리에서 재활용한다(S15P21A503-315).
+    // `베팅 완료` 로 칠하면 다시 걸 수 있는 경기를 못 걸게 막는다.
+    it('거절(REJECTED) 상태는 false 다', async () => {
+      const eventId = await seedEvent({
+        key: '24',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'REJECTED',
+      });
+
+      const page = asPage(await get(memberToken).expect(200));
+
+      expect(myBetPlacedOf(page, eventId)).toBe(false);
+    });
+
+    // 남이 건 것을 내 것으로 세면 안 된다.
+    it('남의 베팅은 내 칸을 채우지 않는다', async () => {
+      const eventId = await seedEvent({
+        key: '25',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: adminId,
+        walletAddress: ADMIN.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'CONFIRMED',
+      });
+
+      const page = asPage(await get(memberToken).expect(200));
+
+      expect(myBetPlacedOf(page, eventId)).toBe(false);
+    });
+  });
+
+  describe('관리자 목록과 pendingFinalization 하나만 다르다', () => {
+    /**
+     * 두 경로가 같은 페이지 조회를 공유하는 것이 지금 설계다(285 계획서 §3-6).
+     * 나중에 누가 한쪽만 고치면 **조용히 갈라진다** — 그때 이 테스트가 깨진다.
+     *
+     * **한 칸은 의도적으로 다르다.** 관리자 응답에만 `pendingFinalization` 이 있다
+     * (S15P21A503-325). 취소는 마감 전에도 가능해서, 체인에 박히지도 않은 관리자의 의도가
+     * 로그인 없는 목록에 실리면 확정되지 않은 사실로 사용자의 판단이 바뀐다.
+     *
+     * ⚠️ **공개 경로도 관리자 토큰으로 부른다** (S15P21A503-554). `myBetPlaced` 가 조회자에
+     * 따라 갈리므로 비로그인 vs 관리자로 비교하면 그 칸 때문에 어긋난다 — 보려는 것은
+     * *"같은 조회자에게 같은 본문이 나가는가"* 이지 조회자가 다를 때의 차이가 아니다.
+     */
+    it('그 칸을 빼면 두 경로의 본문이 같다', async () => {
+      await seedEvent({
+        key: '2',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedEvent({
+        key: '3',
+        status: 'SETTLED',
+        closesAt: secondsFromNow(-3600),
+      });
+
+      const publicResponse = await get(adminToken).expect(200);
+      const adminResponse = await request(app.getHttpServer())
+        .get(ADMIN_PATH)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+
+      const adminBody = adminResponse.body as {
+        data: { items: Record<string, unknown>[] };
+      };
+      const stripped = {
+        ...adminBody,
+        data: {
+          ...adminBody.data,
+          items: adminBody.data.items.map((item) => {
+            const stripped = { ...item };
+            delete stripped.pendingFinalization;
+            return stripped;
+          }),
+        },
+      };
+
+      expect(publicResponse.body).toEqual(stripped);
+    });
+
+    it('관리자 응답에만 그 칸이 있다', async () => {
+      await seedEvent({
+        key: '2',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const publicResponse = await get(undefined).expect(200);
+      const adminResponse = await request(app.getHttpServer())
+        .get(ADMIN_PATH)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+
+      const publicItem = (
+        publicResponse.body as { data: { items: Record<string, unknown>[] } }
+      ).data.items[0];
+      const adminItem = (
+        adminResponse.body as { data: { items: Record<string, unknown>[] } }
+      ).data.items[0];
+
+      expect(publicItem).not.toHaveProperty('pendingFinalization');
+      expect(adminItem).toHaveProperty('pendingFinalization', null);
+    });
+  });
+
+  /**
+   * 목록 동작 자체는 285 가 덮는다. 여기서는 **이 경로에서도 같은 코드가 도는지**만 본다 —
+   * 컨트롤러를 잘못 배선해 다른 메서드를 부르면 여기서 걸린다.
+   */
+  describe('목록 동작이 이 경로에서도 그대로다', () => {
+    it('화면 마감이 지난 OPEN 은 CLOSED 로 나온다', async () => {
+      await seedEvent({
+        key: '4',
+        status: 'OPEN',
+        // 온체인 마감은 아직 안 지났지만 화면 마감은 지났다.
+        closesAt: secondsFromNow(CLOSE_MARGIN_SECONDS - 5),
+      });
+
+      const response = await get(undefined).expect(200);
+
+      expect(asPage(response).items[0]?.status).toBe('CLOSED');
+    });
+
+    // Slice 1.2.2 "참가 가능한 이벤트를 조회한다" 가 쓰는 경로다.
+    it('?status=OPEN 이 참가 가능한 것만 돌려준다', async () => {
+      await seedEvent({
+        key: '5',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedEvent({
+        key: '6',
+        status: 'OPEN',
+        closesAt: secondsFromNow(CLOSE_MARGIN_SECONDS - 5),
+      });
+
+      const response = await get(undefined, '?status=OPEN').expect(200);
+      const page = asPage(response);
+
+      expect(page.totalElements).toBe(1);
+      expect(page.items[0]?.title).toBe('9/5 두산 vs LG (5)');
+    });
+
+    it('size 상한을 넘기면 400 이다', async () => {
+      const response = await get(undefined, '?size=101').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+});

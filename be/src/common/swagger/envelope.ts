@@ -3,23 +3,14 @@ import { ApiExtraModels, ApiResponse, getSchemaPath } from '@nestjs/swagger';
 import { ApiProperty } from '@nestjs/swagger';
 import { ERROR_CODES } from '../errors/codes';
 
-// 이 파일이 존재하는 이유.
-//
-// 컨트롤러는 `{ db: 'ok' }` 를 반환하지만 실제로 나가는 응답은
-// `{ success: true, data: { db: 'ok' } }` 다 — ResponseInterceptor 가 전역으로 감싸기 때문이다.
-// Swagger 는 컨트롤러의 반환 타입만 보므로, 아무것도 하지 않으면 문서에 `{ db: 'ok' }` 라고 적힌다.
-// **틀린 문서는 없는 문서보다 나쁘다** — 프론트가 그걸 믿고 `response.db` 를 읽으면 undefined 다.
-//
-// 엔드포인트마다 스키마를 손으로 쓰면 30개에 같은 코드를 30번 쓰게 되고 봉투가 바뀌면 30군데를
-// 고쳐야 한다. 그래서 봉투를 여기 한 곳에 두고 데코레이터로 붙인다.
+/**
+ * @file Swagger 응답 봉투 데코레이터 (Swagger Envelope Decorators)
+ * @description ResponseInterceptor가 감싸는 전역 응답 봉투 구조({ success: true, data: T } 및 { success: false, error: ... })를
+ * OpenAPI(Swagger) 문서 스펙에 정확하게 동기화하기 위한 커스텀 데코레이터 및 DTO를 제공한다.
+ */
 
 /**
- * 에러 응답 본문.
- *
- * 팀 API 컨벤션이 요구하는 것은 `{ code, message, details?, requestId }` 다.
- * `requestId` 는 아직 없다 — 요청 단위 식별자 생성과 로그 연동은 S15P21A503-232 가 맡는다.
- * 프론트(`fe/src/app/types.ts`)가 그 필드를 optional 로 두고 기다리는 중이라 없어도 깨지지 않는다.
- * 232 가 여기에 한 줄을 더하면 문서가 함께 따라온다.
+ * 표준 에러 응답 본문 모델 (OpenAPI 문서화용).
  */
 export class ApiErrorBody {
   @ApiProperty({
@@ -45,6 +36,15 @@ export class ApiErrorBody {
     example: [{ field: 'value', reasons: ['value should not be empty'] }],
   })
   details?: unknown;
+
+  @ApiProperty({
+    description:
+      '이 요청의 식별자. **문의가 들어오면 이 값으로 서버 로그를 찾는다.** ' +
+      '같은 값이 서버 로그에도 남으므로 화면과 로그를 잇는 끈이다. ' +
+      '요청마다 새로 만들어지고 성공 응답에는 실리지 않는다.',
+    example: '3f2b8c1e-5a7d-4e91-b0c6-8d2f4a1e9b73',
+  })
+  requestId!: string;
 }
 
 export class ApiErrorResponse {
@@ -92,6 +92,29 @@ export function ApiEnvelope<TModel extends Type<unknown>>(
       },
     }),
   );
+}
+
+/**
+ * 본문 데이터가 없는 성공 응답을 `{ success: true, data: null }` 로 문서화한다.
+ * 클라이언트의 일관된 JSON 파싱 계약을 지원하기 위해 204 대신 200 + null 본문 구조를 사용한다.
+ *
+ * @param description 응답 설명
+ * @param status HTTP 상태 코드 (기본값 200)
+ * @example `@ApiEmptyEnvelope('로그아웃 성공')`
+ */
+export function ApiEmptyEnvelope(description: string, status = 200) {
+  return ApiResponse({
+    status,
+    description,
+    schema: {
+      properties: {
+        success: { type: 'boolean', enum: [true] },
+        // OpenAPI 3.1 의 'null' 타입이다. @nestjs/swagger 11 이 3.1 을 낸다.
+        data: { type: 'null' },
+      },
+      required: ['success', 'data'],
+    },
+  });
 }
 
 /**

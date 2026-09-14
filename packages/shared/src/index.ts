@@ -6,28 +6,48 @@
 // 스펙 파일은 빌드 대상이 아니라(tsconfig.build.json 이 제외) 확장자를 붙이지 않았다.
 
 export {
+  BET_EIP712_TYPES,
+  CLAIM_EIP712_TYPES,
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
+  WITHDRAW_EIP712_TYPES,
   buildEip712Domain,
+  type BetSignaturePayload,
+  type ClaimSignaturePayload,
   type Eip712Domain,
+  type WithdrawSignaturePayload,
 } from './eip712.js';
 
 export { computeMetadataHash, type EventMetadata } from './metadata-hash.js';
 
+export {
+  MOCK_PAYMENT_RESULTS,
+  type MockPaymentResult,
+} from './mock-payment.js';
+
 export { issueNonce } from './nonce.js';
+
+export {
+  overpromisesAgainstChain,
+  quotePayout,
+  type PayoutQuote,
+} from './payout-quote.js';
 
 export {
   REJECT_REASONS,
   REJECT_REASON_MESSAGES,
+  SERVER_REJECT_REASONS,
   rejectReasonFromNumber,
   type RejectReasonCode,
   type RejectReasonNumber,
+  type ServerRejectReasonCode,
 } from './reject-reasons.js';
 
 export {
   BETTING_EVENT_STATUSES,
   BET_STATUSES,
   CHARGE_STATUSES,
+  KBO_GAME_STATUSES,
   POINT_DIRECTIONS,
   POINT_TRANSACTION_STATUSES,
   RAFFLE_EVENT_STATUSES,
@@ -36,6 +56,7 @@ export {
   type BetStatus,
   type BettingEventStatus,
   type ChargeStatus,
+  type KboGameStatus,
   type PointDirection,
   type PointTransactionState,
   type PointTransactionStatus,

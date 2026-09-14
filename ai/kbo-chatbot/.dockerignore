@@ -1,0 +1,8 @@
+.env
+.env.*
+.venv/
+.lancedb/
+.omc/
+__pycache__/
+*.py[cod]
+*.log

@@ -1,7 +1,7 @@
 // 지원 체인 정의. 값은 contracts/hardhat.config.ts 와 ADR-0003 에서 가져왔다.
 //
 // 한 번에 한 체인만 지원한다. 컨트랙트 주소가 체인마다 달라서 두 체인을 동시에 허용하려면
-// 주소도 체인별로 들고 있어야 한다. 로컬은 hardhat, 배포는 Sepolia — 환경이 체인을 결정한다.
+// 주소도 체인별로 들고 있어야 한다. 로컬은 hardhat, 배포는 Polygon Amoy — 환경이 체인을 결정한다.
 
 /** wallet_addEthereumChain 이 요구하는 모양 그대로 둔다. */
 type NativeCurrency = {
@@ -10,7 +10,7 @@ type NativeCurrency = {
   decimals: number
 }
 
-type ChainMeta = {
+export type ChainMeta = {
   name: string
   nativeCurrency: NativeCurrency
   /** 로컬 체인에는 익스플로러가 없다. */
@@ -27,6 +27,11 @@ const KNOWN_CHAINS: Record<number, ChainMeta> = {
     name: 'Sepolia',
     nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18 },
     explorerUrl: 'https://sepolia.etherscan.io',
+  },
+  80002: {
+    name: 'Polygon Amoy',
+    nativeCurrency: { name: 'POL', symbol: 'POL', decimals: 18 },
+    explorerUrl: 'https://amoy.polygonscan.com',
   },
 }
 
@@ -62,4 +67,15 @@ export const targetChain: TargetChain = resolveTargetChain()
 
 export function isSupportedChain(chainId: number): boolean {
   return chainId === targetChain.chainId
+}
+
+/**
+ * 임의의 chainId 를 사람이 읽는 정보로 바꾼다. 모르는 체인이면 null.
+ *
+ * `targetChain` 과 용도가 다르다. 그쪽은 "지금 연결해야 하는 체인" 이고 이쪽은 "기록에 남은
+ * 체인" 이다 — 개발 중 두 체인을 오가면 지난 기록에 다른 chainId 가 섞이는데, 그것도
+ * 읽을 수 있어야 한다.
+ */
+export function describeChain(chainId: number): ChainMeta | null {
+  return KNOWN_CHAINS[chainId] ?? null
 }

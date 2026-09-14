@@ -1,29 +1,163 @@
-import { Route, Routes } from 'react-router'
+import { Navigate, Route, Routes } from 'react-router'
 
 import Admin from '@/app/components/Admin'
 import AdminRouteGuard from '@/app/components/AdminRouteGuard'
-import { LoginPage, SignupFlow } from '@/features/auth'
-import { AdminEventCreate, AdminEventList } from '@/features/prediction-events'
-
-export const SIGNUP_PATH = '/signup'
-export const LOGIN_PATH = '/login'
+import AuthRouteGuard from '@/app/components/AuthRouteGuard'
+import GuestRouteGuard from '@/app/components/GuestRouteGuard'
+import NotFound from '@/app/components/NotFound'
+import { ROUTE_PATHS } from '@/app/routePaths'
+import { LoginPage, MyProfilePage, SignupFlow } from '@/features/auth'
+import { LandingPage } from '@/features/landing'
+import {
+  AdminEventCreate,
+  AdminEventList,
+  AdminPendingEventList,
+  PublicEventList,
+  PublicEventDetail,
+} from '@/features/betting-events'
+import { MyBetsPage, PlaceBetPage } from '@/features/bets'
+import { ClaimPage } from '@/features/claims'
+import { ChargeConfirmPage, ChargePage, ChargeResultPage } from '@/features/point-charge'
+import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
+import {
+  AdminRaffleCreate,
+  AdminRaffleList,
+  RaffleDetailPage,
+  RaffleEntryPage,
+  RaffleListPage,
+  RaffleResultPage,
+} from '@/features/raffle-events'
 
 export default function AppRoutes() {
   return (
     <Routes>
-      <Route path={LOGIN_PATH} element={<LoginPage />} />
-      <Route path={SIGNUP_PATH} element={<SignupFlow />} />
+      <Route path={ROUTE_PATHS.home} element={<LandingPage />} />
+      {/* 로그인·가입은 비로그인 전용이다. 로그인한 채로 들어오면 홈으로 보낸다 (S15P21A503-513). */}
       <Route
-        path="/admin"
+        path={ROUTE_PATHS.login}
+        element={
+          <GuestRouteGuard>
+            <LoginPage />
+          </GuestRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.signup}
+        element={
+          <GuestRouteGuard>
+            <SignupFlow />
+          </GuestRouteGuard>
+        }
+      />
+      <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
+      <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
+      {/* 가드를 씌우지 않는다 — 이 슬라이스의 조건이 "비로그인도 200" 이다. */}
+      <Route path={ROUTE_PATHS.raffles} element={<RaffleListPage />} />
+      {/* 상세도 조회라 가드가 없다 — 비로그인도 200 이다. */}
+      <Route path={ROUTE_PATHS.raffleDetail} element={<RaffleDetailPage />} />
+      {/* 투입은 인증 필수 엔드포인트다. 조회(목록·상세·결과)와 다르게 가드를 씌운다. */}
+      <Route
+        path={ROUTE_PATHS.raffleEntry}
+        element={
+          <AuthRouteGuard>
+            <RaffleEntryPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/* 결과는 **비로그인도 본다.** 공개 명단이라 가드를 씌우지 않는다. */}
+      <Route path={ROUTE_PATHS.raffleResult} element={<RaffleResultPage />} />
+      {/* 베팅은 로그인과 바인딩 지갑이 필요하다. 조회(목록·상세)와 달리 가드를 씌운다. */}
+      <Route
+        path={ROUTE_PATHS.eventBet}
+        element={
+          <AuthRouteGuard>
+            <PlaceBetPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.me}
+        element={
+          <AuthRouteGuard>
+            <MyProfilePage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.myBets}
+        element={
+          <AuthRouteGuard>
+            <MyBetsPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/* 수령도 서명이 필요하다. 베팅과 같은 가드를 씌운다. */}
+      <Route
+        path={ROUTE_PATHS.claim}
+        element={
+          <AuthRouteGuard>
+            <ClaimPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.charge}
+        element={
+          <AuthRouteGuard>
+            <ChargePage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.chargeConfirm}
+        element={
+          <AuthRouteGuard>
+            <ChargeConfirmPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.chargeResult}
+        element={
+          <AuthRouteGuard>
+            <ChargeResultPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.withdraw}
+        element={
+          <AuthRouteGuard>
+            <WithdrawPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.withdrawConfirm}
+        element={
+          <AuthRouteGuard>
+            <WithdrawConfirmPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.admin}
         element={
           <AdminRouteGuard>
             <Admin />
           </AdminRouteGuard>
         }
       >
-        <Route path="events" element={<AdminEventList />} />
-        <Route path="events/new" element={<AdminEventCreate />} />
+        {/* /admin 단독으로 들어오면 목록으로 보낸다. replace 라 뒤로가기가 여기로 되돌아오지 않는다. */}
+        <Route index element={<Navigate replace to={ROUTE_PATHS.adminEvents} />} />
+        <Route path={ROUTE_PATHS.adminEvents} element={<AdminEventList />} />
+        <Route path={ROUTE_PATHS.adminEventCreate} element={<AdminEventCreate />} />
+        <Route path={ROUTE_PATHS.adminEventsPending} element={<AdminPendingEventList />} />
+        <Route path={ROUTE_PATHS.adminRaffles} element={<AdminRaffleList />} />
+        <Route path={ROUTE_PATHS.adminRaffleCreate} element={<AdminRaffleCreate />} />
       </Route>
+      {/* 없는 경로는 빈 화면이 아니라 404 로 알린다. */}
+      <Route path="*" element={<NotFound />} />
     </Routes>
   )
 }

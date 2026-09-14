@@ -1,5 +1,5 @@
 // 브라우저 지갑(MetaMask) 연동 도메인 타입.
-// 서버와 주고받는 값이 아니라 브라우저 확장과 대화하는 값이라 packages/contracts 대상이 아니다.
+// 서버와 주고받는 값이 아니라 브라우저 확장과 대화하는 값이라 @app/shared 대상이 아니다.
 
 export const WALLET_ERROR_CODES = {
   /** window.ethereum 이 없다. 설치 안내를 보여준다. */
@@ -23,6 +23,20 @@ export const WALLET_ERROR_CODES = {
   SWITCH_REJECTED: 'SWITCH_REJECTED',
   /** 지갑에 그 네트워크가 없고, 등록에 쓸 RPC 주소도 설정되어 있지 않다. */
   NETWORK_NOT_ADDED: 'NETWORK_NOT_ADDED',
+  /**
+   * 서명 창에서 거부했다.
+   * provider 는 연결 거부·전환 거부와 똑같이 4001 을 주지만 안내 문구가 달라야 한다 --
+   * 이미 연결한 사람에게 "지갑 연결을 취소했습니다" 가 나가면 틀린 안내다.
+   */
+  SIGNATURE_REJECTED: 'SIGNATURE_REJECTED',
+  /**
+   * 서명한 계정이 연결된 주소와 다르다.
+   * 서명 창은 그 시점의 활성 계정으로 서명하는데, MetaMask 계정 전환은 클릭 두 번이라
+   * 사용자가 무심코 바꿀 수 있다. 서버가 어떻게 판단하든 이 서명은 통과할 수 없다.
+   */
+  SIGNATURE_ADDRESS_MISMATCH: 'SIGNATURE_ADDRESS_MISMATCH',
+  /** 서명값에서 주소를 복구하지 못했다. 값이 깨졌거나 형식이 아니다. */
+  SIGNATURE_MALFORMED: 'SIGNATURE_MALFORMED',
   /** 그 밖의 provider 오류. */
   UNKNOWN: 'UNKNOWN',
 } as const
@@ -37,6 +51,10 @@ export const WALLET_ERROR_MESSAGES: Record<WalletErrorCode, string> = {
   WRONG_NETWORK: '지원하지 않는 네트워크에 연결되어 있습니다. 네트워크를 전환해 주세요.',
   SWITCH_REJECTED: '네트워크 전환을 취소했습니다.',
   NETWORK_NOT_ADDED: 'MetaMask 에 네트워크를 직접 추가한 뒤 다시 시도해 주세요.',
+  SIGNATURE_REJECTED: '서명을 취소했습니다.',
+  SIGNATURE_ADDRESS_MISMATCH:
+    '연결된 지갑과 다른 계정으로 서명했습니다. MetaMask 에서 계정을 확인한 뒤 다시 시도해 주세요.',
+  SIGNATURE_MALFORMED: '서명을 읽지 못했습니다. 다시 시도해 주세요.',
   UNKNOWN: '지갑에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.',
 }
 
@@ -48,6 +66,28 @@ export class WalletError extends Error {
     this.name = 'WalletError'
     this.code = code
   }
+}
+
+/** EIP-712 타입 정의 한 줄. */
+export type TypedDataField = { name: string; type: string }
+
+/**
+ * 지갑에 넘길 EIP-712 서명 문서.
+ *
+ * **도메인을 모르는 최소 모양이다.** `features/bets` 의 `BetSigningDocument` 를 여기서
+ * import 하지 않는다 — wallet 은 베팅을 모르는 아래층이고, 수령·인출 서명(`@app/shared` 에
+ * 타입이 이미 있다)도 같은 함수를 쓸 것이다.
+ *
+ * `message` 를 `Record<string, unknown>` 이 아니라 `object` 로 둔다. `@app/shared` 의
+ * `BetSignaturePayload` 가 **interface** 라 인덱스 시그니처가 없어 `Record` 에 대입되지
+ * 않는다.
+ */
+export type TypedDataDocument<TMessage extends object = object> = {
+  primaryType: string
+  domain: { name: string; version: string; chainId: number; verifyingContract: string }
+  /** `EIP712Domain` 항목을 포함한다. 지갑이 요구한다. */
+  types: Record<string, TypedDataField[]>
+  message: TMessage
 }
 
 /**

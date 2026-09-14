@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { fetchRelay, fetchSchedule, normalize, todayDate } from "@/lib/kbo/api";
+import { fetchGameBasic, fetchRelay, fetchSchedule, normalize, todayDate } from "@/lib/kbo/api";
 import {
   MOCK_BEFORE_ID,
   MOCK_GAME_ID,
@@ -7,7 +7,7 @@ import {
   mockBeforeGame,
   mockNormalizedGame,
   mockResultGame,
-} from "@/lib/kbo/mock";
+} from "@/demo/mock";
 
 export async function GET(
   req: Request,
@@ -34,8 +34,11 @@ export async function GET(
     if (!sched) {
       return NextResponse.json({ error: `gameId ${gameId} not found on ${date}` }, { status: 404 });
     }
+    // 목록 응답(sched)엔 선발투수·구장·날씨가 비어있다 - 실패해도(네트워크 등)
+    // 목록 값으로 폴백해서 나머지 정보는 계속 보여준다 (kbo-cli와 동일 패턴).
+    const enriched = await fetchGameBasic(gameId).catch(() => sched);
     const relay = await fetchRelay(gameId);
-    const game = normalize(sched, relay);
+    const game = normalize(enriched, relay);
     return NextResponse.json(game);
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });

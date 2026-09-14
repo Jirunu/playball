@@ -30,6 +30,10 @@ from selenium.webdriver.support import expected_conditions as EC
 BASE_URL = "https://www.koreabaseball.com/Schedule/Schedule.aspx"
 CACHE_TTL_SECONDS = 120
 
+# 팀 순위는 경기 결과에 따라 하루 한 번 정도만 바뀌므로 일정 캐시(120초)보다 훨씬 길게 잡는다.
+TEAMRANK_SEASON = 2026
+TEAMRANK_CACHE_TTL_SECONDS = 6 * 60 * 60
+
 app = FastAPI(title="kbo-schedule (dev)")
 app.add_middleware(
     CORSMiddleware,
@@ -42,6 +46,7 @@ _driver_lock = threading.Lock()
 _driver = None
 
 _cache: dict[tuple[int, int], tuple[float, list[dict]]] = {}
+_teamrank_cache: tuple[float, dict] | None = None
 
 
 def _get_driver():
@@ -51,6 +56,8 @@ def _get_driver():
         options.add_argument("--headless=new")
         options.add_argument("--disable-gpu")
         options.add_argument("--window-size=1920,1080")
+        options.add_argument("--no-sandbox")
+        options.add_argument("--disable-dev-shm-usage")
         _driver = webdriver.Chrome(options=options)
     return _driver
 
@@ -193,6 +200,30 @@ def get_boxscore(game_date: str, away_team: str, home_team: str, away_score: int
         raise HTTPException(status_code=502, detail=f"박스스코어 조회 실패: {e}")
 
 
+def _get_teamrank() -> dict:
+    """팀 순위·상대전적을 TTL 캐시로 조회한다. ai/server의 /api/pregame이 실시간으로
+    호출하는 대상 - S15P21A503-429 참고 (예전엔 정적 파일이었으나 배포 이미지에
+    포함되지 않아 EC2에서 동작하지 않았다)."""
+    global _teamrank_cache
+    from kbo_teamrank import collect_current_season
+
+    now = time.time()
+    if _teamrank_cache and now - _teamrank_cache[0] < TEAMRANK_CACHE_TTL_SECONDS:
+        return _teamrank_cache[1]
+
+    data = collect_current_season(TEAMRANK_SEASON)
+    _teamrank_cache = (now, data)
+    return data
+
+
+@app.get("/teamrank")
+def get_teamrank():
+    try:
+        return _get_teamrank()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"팀 순위 조회 실패: {e}")
+
+
 @app.post("/recap")
 def post_recap(box_score: dict):
     from boxscore_service import generate_recap
@@ -228,6 +259,28 @@ def get_recent_schedule(days: int = 3):
         result.extend(g for g in games if g["date"] == d.isoformat())
 
     return {"days": days, "count": len(result), "games": result}
+
+
+@app.get("/recent-games")
+def get_recent_games(team: str, count: int = 5):
+    """지정한 팀의 최근 완료 경기를 최대 count개(기본 5개), 날짜 역순으로 반환한다.
+    시즌 초반이라 count개가 안 쌓였으면 있는 만큼만 반환한다(에러 아님)."""
+    collected: list[dict] = []
+    d = date.today()
+
+    for _ in range(6):  # 최대 6개월 거슬러 올라감 (시즌 중이면 충분)
+        games = _get_month_games(d.year, d.month)
+        collected.extend(
+            g for g in games
+            if g["status"] == "완료" and team in (g["awayTeam"], g["homeTeam"])
+        )
+        if len(collected) >= count:
+            break
+        d = d.replace(day=1) - timedelta(days=1)
+
+    collected.sort(key=lambda g: (g["date"], g["time"]), reverse=True)
+    top = collected[:count]
+    return {"team": team, "count": len(top), "games": top}
 
 
 from pathlib import Path as _Path

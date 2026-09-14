@@ -7,7 +7,7 @@
 ```
 크롤링 (ai/kbo-scraper, 나중에 자동화)
   -> 병합 (ai/dataset/merge_hitter.py, merge_pitcher.py)
-  -> 색인 (indexer.py) - 변경/신규 청크만 로컬 임베딩해서 LanceDB에 upsert
+  -> 색인 (indexer.py) - 변경/신규 청크만 로컬 임베딩해서 pgvector에 upsert
   -> 서빙 (chat.py 또는 server.py) - 질문 -> 검색 -> GMS로 답변 생성
 ```
 
@@ -29,6 +29,16 @@ LLM 호출에만 씀). 이미 채워져 있음 — 필요하면 `ai/.env.example
 pip install torch --index-url https://download.pytorch.org/whl/cu124  # GPU 가속용
 ```
 
+벡터 스토어(pgvector)는 로컬 컨테이너로 띄운다 (저장소 루트의 `infra/docker-compose.yml`과
+별개, AI 파트 전용). 최초 1회:
+
+```bash
+docker compose -f ../docker-compose.yml up -d
+```
+
+`ai/.env`에 `PGVECTOR_URL`을 채우지 않으면 이 컨테이너(`postgresql://ai:ai@localhost:5444/kbo_chatbot`)에
+자동으로 붙는다. 테이블·인덱스는 `vector_store.py`가 기동 시 알아서 만든다(`CREATE TABLE IF NOT EXISTS`).
+
 ## 실행 순서
 
 ```bash
@@ -43,7 +53,8 @@ python server.py     # 웹 UI (http://localhost:8010)
 - `data_loader.py` — `ai/dataset`의 4개 JSON 로드
 - `chunking.py` — 레코드 1개(선수 1명 x 1시즌 x 카테고리) -> 문장 청크 1개 변환
 - `embeddings.py` — 로컬 임베딩 (KURE-v1, `sentence-transformers`). ADR-0002 참고
-- `vector_store.py` — 로컬 영속 LanceDB 테이블 (`.lancedb/`, gitignore됨, 서버 불필요)
+- `vector_store.py` — pgvector 접속·스키마·검색 (`../docker-compose.yml`의 로컬 컨테이너 또는
+  `PGVECTOR_URL`이 가리키는 인스턴스, 서버 프로세스 필요 — LanceDB 시절과 달리 파일이 아님)
 - `indexer.py` — 청크 생성 -> 변경분만 재임베딩 -> upsert
 - `retriever.py` — 질문 임베딩 -> 유사 청크 top-k 검색
 - `guardrails.py` — 승패 예측/추천 표현 차단 (ai/server 가드레일과 동일 로직)
@@ -53,9 +64,10 @@ python server.py     # 웹 UI (http://localhost:8010)
 
 ## 알려진 제약
 
-- 벡터 DB는 원래 Chroma로 시작했으나, 이 환경(Windows)에 Visual C++ Build Tools가 없어
-  `chroma-hnswlib` 빌드가 실패해 LanceDB로 교체함 (사전빌드 wheel 제공, 서버 불필요, 메타데이터
-  필터/upsert 동일하게 지원)
+- 벡터 DB는 Chroma → LanceDB → **pgvector** 순으로 두 번 교체됐다. Chroma는 이 환경(Windows)에
+  Visual C++ Build Tools가 없어 `chroma-hnswlib` 빌드가 실패해 포기했고, LanceDB(로컬 파일
+  기반)는 GPU 서버가 임베딩하고 EC2가 서빙하는 배포 구조에서 파일을 공유할 방법이 없어
+  네트워크로 붙는 pgvector로 다시 교체했다.
 - `runner` 청크의 `OOB` 필드는 정확한 한글 명칭을 확인하지 못해 원문 약어 그대로 표기함
 - defense/runner는 2026 시즌 데이터만 있음 (2000-2025 과거분은 HF 데이터셋에 없음)
 - 임베딩 모델을 GMS API -> 로컬 KURE-v1로 바꿈 (ADR-0002). 벡터 차원이 달라져서 전량

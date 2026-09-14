@@ -1,0 +1,232 @@
+import { ApiError, apiRequest } from '@/app/api/client'
+import {
+  BETTING_EVENT_STATUSES,
+  type BettingEvent,
+  type BettingEventDetail,
+  type BettingEventDetailOption,
+  type BettingEventListQuery,
+  type BettingEventOption,
+  type BettingEventPage,
+  type BettingEventStatus,
+} from '@/features/betting-events/model/types'
+
+const PUBLIC_BETTING_EVENTS = '/api/v1/betting-events'
+
+/**
+ * 공개 목록의 한 쪽 건수. 화면(`PublicEventList`)이 같은 값으로 요청해야 쪽 번호가 맞으므로
+ * 여기서 내보낸다 — 양쪽에 같은 수를 따로 적으면 한쪽만 고쳤을 때 조용히 어긋난다.
+ *
+ * 관리자 목록·내 참가 내역은 20 인데 여기만 8 이다. 카드 한 장이 세로로 길어(선택지 두 칸 ·
+ * 경기장 · 마감) 20장이면 한 쪽을 다 보는 데 스크롤이 한참 걸린다. 쪽 이동이 생긴 이상
+ * 한 쪽은 훑을 수 있는 길이여야 한다.
+ */
+export const PUBLIC_PAGE_SIZE = 8
+
+export function validateBettingEventId(id: string): void {
+  if (!/^[1-9]\d*$/.test(id)) {
+    throw new ApiError('VALIDATION_FAILED', 400, '이벤트 주소가 올바르지 않습니다.')
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isStatus(value: unknown): value is BettingEventStatus {
+  return typeof value === 'string' && BETTING_EVENT_STATUSES.some((status) => status === value)
+}
+
+function parseOption(value: unknown): BettingEventOption {
+  if (
+    !isRecord(value) ||
+    typeof value.optionIndex !== 'number' ||
+    typeof value.label !== 'string' ||
+    // 목록 응답에도 온다(`betting-events-page.response.dto.ts`). 전에는 버리고 있었다.
+    typeof value.oddsBp !== 'string'
+  ) {
+    throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
+  }
+
+  const option: BettingEventOption = {
+    optionIndex: value.optionIndex,
+    label: value.label,
+    oddsBp: value.oddsBp,
+  }
+
+  /*
+    `poolShareBp` 는 상세에만 온다. 목록에 생기는 날 자동으로 켜지도록 **있으면 받는다** —
+    BE 에 추가를 요청해 둔 상태라, 필드가 오면 프론트를 다시 고치지 않아도 된다.
+
+    형식이 어긋나면(숫자가 아니면) 조용히 버린다. 던지면 비율 하나 때문에 목록 전체가
+    안 뜬다.
+  */
+  if (typeof value.poolShareBp === 'number') option.poolShareBp = value.poolShareBp
+  // 홈 구분도 아직 없다. 같은 이유로 있으면 받는다 (BE 요청 문서 참고).
+  if (typeof value.isHome === 'boolean') option.isHome = value.isHome
+
+  return option
+}
+
+/**
+ * 이벤트 한 건. **목록과 상세가 이 파서를 공유한다** — 갈라지면 한쪽만 필드 검증이 빠진다.
+ * 상세에만 있는 풀 관련 필드는 {@link parseBettingEventDetail} 이 덧붙인다.
+ */
+function parseBettingEvent(value: unknown): BettingEvent {
+  if (!isRecord(value) || !Array.isArray(value.options) || value.options.length !== 2) {
+    throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
+  }
+
+  const options = value.options.map(parseOption)
+
+  if (
+    typeof value.id !== 'string' ||
+    typeof value.title !== 'string' ||
+    !(typeof value.description === 'string' || value.description === null) ||
+    typeof value.category !== 'string' ||
+    !isStatus(value.status) ||
+    typeof value.startsAt !== 'string' ||
+    typeof value.closesAt !== 'string' ||
+    typeof value.displayClosesAt !== 'string' ||
+    typeof value.minBet !== 'string' ||
+    typeof value.maxBet !== 'string' ||
+    typeof value.createdAt !== 'string'
+  ) {
+    throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
+  }
+
+  const event: BettingEvent = {
+    id: value.id,
+    title: value.title,
+    description: value.description,
+    aiSummary: typeof value.aiSummary === 'string' ? value.aiSummary : null,
+    category: value.category,
+    options,
+    status: value.status,
+    startsAt: value.startsAt,
+    closesAt: value.closesAt,
+    displayClosesAt: value.displayClosesAt,
+    minBet: value.minBet,
+    maxBet: value.maxBet,
+    createdAt: value.createdAt,
+  }
+
+  // 경기장·참여 인원도 서버에 아직 없다. 생기는 날 자동으로 켜지도록 있으면 받는다.
+  if (typeof value.venue === 'string') event.venue = value.venue
+  if (typeof value.participantCount === 'number') event.participantCount = value.participantCount
+
+  /*
+    내 참여 여부 (S15P21A503-579). **`null` 도 받는다** — 비로그인이라는 뜻이고 `false`
+    와 다르다.
+
+    필수로 검증하지 않는 이유: 이 칸 하나가 어긋나게 왔다고 목록 전체를 `TypeError` 로
+    죽이는 것은 과하다. 취소 상태값 철자 하나 때문에 목록이 통째로 안 뜨던 일이 이미 있었다.
+    형식이 아니면 조용히 버리고, 카드는 `=== true` 만 보므로 스티커가 안 붙을 뿐이다.
+  */
+  if (typeof value.myBetPlaced === 'boolean' || value.myBetPlaced === null) {
+    event.myBetPlaced = value.myBetPlaced
+  }
+
+  return event
+}
+
+function parseBettingEventPage(value: unknown): BettingEventPage {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new TypeError('이벤트 목록 응답 형식이 올바르지 않습니다.')
+  }
+
+  const items = value.items.map(parseBettingEvent)
+
+  if (
+    typeof value.page !== 'number' ||
+    typeof value.size !== 'number' ||
+    typeof value.totalElements !== 'number' ||
+    typeof value.totalPages !== 'number'
+  ) {
+    throw new TypeError('이벤트 목록 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    items,
+    page: value.page,
+    size: value.size,
+    totalElements: value.totalElements,
+    totalPages: value.totalPages,
+  }
+}
+
+/**
+ * 상세에만 있는 칸을 덧붙인다.
+ *
+ * `oddsBp` 는 이미 {@link parseOption} 이 검증했다 — 목록·상세가 같은 필드를 준다.
+ * 여기서는 상세에만 있는 `pool` 과, 상세에서는 **필수인** `poolShareBp` 만 본다.
+ */
+function parseDetailOption(base: BettingEventOption, raw: unknown): BettingEventDetailOption {
+  if (!isRecord(raw) || typeof raw.pool !== 'string' || typeof raw.poolShareBp !== 'number') {
+    throw new TypeError('이벤트 선택지 응답 형식이 올바르지 않습니다.')
+  }
+
+  return { ...base, pool: raw.pool, poolShareBp: raw.poolShareBp }
+}
+
+/**
+ * 상세 응답. 목록 항목의 검증을 그대로 거친 뒤 풀 관련 필드를 덧붙인다.
+ *
+ * 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
+ */
+export function parseBettingEventDetail(value: unknown): BettingEventDetail {
+  const base = parseBettingEvent(value)
+
+  if (!isRecord(value) || !Array.isArray(value.options) || typeof value.totalPool !== 'string') {
+    throw new TypeError('이벤트 상세 응답 형식이 올바르지 않습니다.')
+  }
+
+  const rawOptions = value.options
+  const options = base.options.map((option, index) => parseDetailOption(option, rawOptions[index]))
+
+  return { ...base, options, totalPool: value.totalPool }
+}
+
+/**
+ * 이벤트 목록 한 쪽.
+ *
+ * `page` 는 **1부터**다. BE 가 0 이나 음수를 400 으로 막는다.
+ *
+ * `status` 는 값이 있을 때만 싣는다. 빈 문자열을 보내면 BE 의 `@IsIn` 이 400 을 내는데,
+ * 사용자가 필터를 "전체" 로 되돌린 것뿐이라 오류가 날 일이 아니다.
+ * (필터 UI 자체는 S15P21A503-572 가 만든다 — 여기서는 실어 보낼 자리만 둔다.)
+ *
+ * 조회라서 `AbortSignal` 을 받는다. 로그인 없이도 200 이다.
+ */
+export async function getPublicBettingEvents(
+  query: BettingEventListQuery,
+  signal?: AbortSignal,
+): Promise<BettingEventPage> {
+  const search = new URLSearchParams({ page: String(query.page), size: String(query.size) })
+  if (query.status !== undefined) search.set('status', query.status)
+
+  const response = await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}?${search}`, { signal })
+  return parseBettingEventPage(response)
+}
+
+/**
+ * 이벤트 한 건의 상세.
+ *
+ * `id` 는 **DB 기본키**다. 베팅 API 도 이 값을 받는다 — 서명 안의 온체인 번호와 다른 값이며,
+ * 프론트는 온체인 번호를 알 필요가 없다.
+ *
+ * 조회라서 `AbortSignal` 을 받는다. 로그인 없이도 200 이다.
+ */
+export async function getPublicBettingEvent(
+  id: string,
+  signal?: AbortSignal,
+): Promise<BettingEventDetail> {
+  // 주소창에서 바로 들어오는 값이라 형식부터 본다. `/events/abc` 로 서버를 부르면
+  // 어차피 404 인데, 왕복 한 번을 버리고 화면이 같은 오류 화면을 그린다.
+  validateBettingEventId(id)
+
+  const response = await apiRequest<unknown>(
+    `${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`,
+    { signal },
+  )
+  return parseBettingEventDetail(response)
+}

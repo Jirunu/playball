@@ -1,0 +1,576 @@
+import { useEffect, useId, useState } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router'
+
+import { formatDateTime } from '@/app/datetime'
+import { ROUTE_PATHS } from '@/app/routePaths'
+import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
+/*
+  베팅 화면과 같은 판정·절차를 쓴다. `@/features/bets`(index)가 아니라 파일을 직접 가리키는
+  이유는 index 를 거치면 순환이 생기기 때문이다 — `PlaceBetPage` 가 이 feature 의 index 를
+  부른다. 아래 두 모듈은 그 index 를 거치지 않으므로 직접 가리켜도 고리가 없다.
+*/
+import PayoutQuoteLine from '@/features/bets/components/PayoutQuoteLine'
+import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
+import { usePayoutQuote } from '@/features/bets/hooks/usePayoutQuote'
+import { formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
+import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
+import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
+import type { BettingEventDetail } from '@/features/betting-events/model/types'
+import { PregameBriefPanel } from '@/features/game-info'
+import BettingEventStatusChip from './BettingEventStatusChip'
+import EventOddsPanel from './EventOddsPanel'
+
+type DetailState =
+  | { kind: 'loading' }
+  // 풀과 배당률은 조회 시점의 값이고 자동으로 갱신되지 않는다. 언제 기준 숫자인지
+  // 보여주기 위해 응답을 받은 시각을 함께 담는다.
+  | { kind: 'success'; event: BettingEventDetail; fetchedAt: Date }
+  | { kind: 'error'; error: DetailError }
+
+/** 이 화면의 유일한 accent 버튼. 값은 베팅·충전·수령 화면이 쓰는 것과 같다. */
+const BET_CTA =
+  'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
+
+const AMOUNT_INPUT =
+  'mt-1 w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed'
+
+const MY_BETS_LINK =
+  'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
+
+export default function PublicEventDetail() {
+  const { id = '' } = useParams()
+  // ID 변경 시 상태를 새로 만들고 이전 요청을 정리한다.
+  return <EventDetailContent key={id} id={id} />
+}
+
+function EventDetailContent({ id }: { id: string }) {
+  const [state, setState] = useState<DetailState>({ kind: 'loading' })
+  const [retryCount, setRetryCount] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void retryCount
+    void publicBettingEventsAdapter.getById(id, controller.signal).then(
+      (event) => {
+        if (!controller.signal.aborted) setState({ kind: 'success', event, fetchedAt: new Date() })
+      },
+      (cause: unknown) => {
+        if (controller.signal.aborted) return
+        setState({ kind: 'error', error: toDetailError(cause) })
+      },
+    )
+    return () => controller.abort()
+  }, [id, retryCount])
+
+  return (
+    <section aria-labelledby="event-detail-title">
+      <Link
+        to={ROUTE_PATHS.events}
+        className="rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy"
+      >
+        이벤트 목록으로
+      </Link>
+      <h1 id="event-detail-title" className="mt-4 break-words text-h1">
+        {state.kind === 'success' ? state.event.title : '이벤트 상세'}
+      </h1>
+      {/*
+        live region 은 **불러오는 동안에만** 쓴다. 예전에는 성공 카드까지 이 안에 있었지만,
+        이제 그 안에 베팅 폼이 들어간다 (S15P21A503-411) — 금액을 한 글자 칠 때마다 검증
+        문구가 바뀌고, live region 안이면 보조기술이 그것을 매번 읽는다.
+      */}
+      <div className="mt-6" aria-live="polite" aria-busy={state.kind === 'loading'}>
+        {state.kind === 'loading' && <p className="py-12 text-body-sm text-n-400">불러오는 중…</p>}
+        {state.kind === 'error' && (
+          <div className="rounded-lg border border-failed bg-failed-bg p-6">
+            <p className="text-body-sm text-failed">{state.error.message}</p>
+            {state.error.requestId && (
+              <p className="mt-2 break-all text-body-sm text-failed">
+                오류 번호: {state.error.requestId}
+              </p>
+            )}
+            {state.error.retryable && (
+              <button
+                type="button"
+                onClick={() => {
+                  setState({ kind: 'loading' })
+                  setRetryCount((count) => count + 1)
+                }}
+                className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm text-failed outline-none focus-visible:ring-3 focus-visible:ring-navy"
+              >
+                다시 시도
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {state.kind === 'success' && (
+        <div className="mt-6">
+          <div className="rounded-lg border border-n-100 bg-n-0 p-6">
+            <BettingEventStatusChip status={state.event.status} />
+            {/*
+              선택지 목록·참여 현황·베팅을 한 칸으로 합쳐 둔다. 따로 두면 같은 팀 이름이 한
+              화면에 두 번 나오고, 사용자가 두 목록을 눈으로 대조해야 한다.
+
+              배당을 보던 자리에서 그대로 고르고 걸 수 있어야 한다 (S15P21A503-411).
+            */}
+            <BettingSection event={state.event} fetchedAt={state.fetchedAt} />
+            {/*
+              경기 시작은 S15P21A503-528 에서 목록 카드를 정리하며 이리로 옮겼다.
+              **마감과 다른 시각이다** — 마감 17:59, 시작 18:30 처럼 벌어져 있고, KBO 경기를
+              예측하는 서비스에서 "언제 하는 경기인가" 를 볼 자리가 여기밖에 없다.
+            */}
+            <dl className="mt-6 grid grid-cols-2 gap-4 text-body-sm">
+              <div>
+                <dt className="text-n-400">베팅 마감 (한국 시간)</dt>
+                <dd className="mt-1 font-medium">
+                  <time dateTime={state.event.displayClosesAt}>
+                    {formatDateTime(state.event.displayClosesAt)}
+                  </time>
+                </dd>
+              </div>
+              <div>
+                <dt className="text-n-400">경기 시작 (한국 시간)</dt>
+                <dd className="mt-1 font-medium">
+                  <time dateTime={state.event.startsAt}>
+                    {formatDateTime(state.event.startsAt)}
+                  </time>
+                </dd>
+              </div>
+            </dl>
+            <p className="mt-4 text-body-sm text-n-400">
+              <time dateTime={state.fetchedAt.toISOString()}>
+                {formatDateTime(state.fetchedAt)}
+              </time>{' '}
+              기준
+            </p>
+          </div>
+          {/*
+            사전 정보는 **스스로 조회한다.** 여기서 함께 받아 내려주면 그 조회가 실패할 때
+            상세 화면 전체가 실패한다 — 배당과 베팅은 이 정보 없이도 멀쩡해야 한다
+            (S15P21A503-323).
+          */}
+          <PregameBriefPanel eventId={id} />
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * 주소창에서 미리 고른 선택지를 읽는다 (S15P21A503-528).
+ *
+ * 목록 카드에서 선택지 칸을 누르면 `/events/59?option=0` 로 들어온다. 목록에서 고른 것을
+ * 상세에서 또 고르게 하면 같은 선택을 두 번 하는 셈이다.
+ *
+ * 🔴 **주소창은 사용자가 손댈 수 있는 값이다.** 이벤트에 없는 번호(`?option=9`)나 숫자가
+ * 아닌 값을 그대로 믿으면, 없는 선택지가 골라진 것처럼 보이는 채로 제출 버튼이 열린다.
+ * 이벤트의 선택지 목록과 대조해 걸러 낸다.
+ */
+function usePreselectedOption(event: BettingEventDetail): {
+  preselected: number | null
+  syncToUrl: (optionIndex: number) => void
+} {
+  const [params, setParams] = useSearchParams()
+
+  const raw = params.get('option')
+  const index = raw === null ? Number.NaN : Number(raw)
+  const preselected =
+    Number.isInteger(index) && event.options.some((option) => option.optionIndex === index)
+      ? index
+      : null
+
+  /*
+    선택이 바뀌면 주소도 따라간다. 안 맞추면 이런 일이 생긴다 —
+    `?option=0` 으로 들어와 화면에서 1번으로 바꾸고 새로고침하면 **0번으로 되돌아간다.**
+    주소와 화면이 다른 말을 하는 상태다.
+
+    🔴 `replace: true` 다. `push` 면 선택을 누를 때마다 히스토리가 쌓여 **뒤로가기가
+    "선택 되돌리기"** 가 된다. 사용자는 목록으로 나가려고 누르는데 선택만 바뀐다.
+  */
+  const syncToUrl = (optionIndex: number) => {
+    const next = new URLSearchParams(params)
+    next.set('option', String(optionIndex))
+    setParams(next, { replace: true })
+  }
+
+  return { preselected, syncToUrl }
+}
+
+/** 배당 패널. 고를 수 있는 상황에서만 선택 props 를 넘긴다. */
+function OddsPanel({
+  event,
+  selected,
+  onSelect,
+}: {
+  event: BettingEventDetail
+  selected?: number | null
+  onSelect?: (optionIndex: number) => void
+}) {
+  return (
+    <EventOddsPanel
+      options={event.options}
+      totalPool={event.totalPool}
+      status={event.status}
+      selectedOptionIndex={selected}
+      onSelect={onSelect}
+    />
+  )
+}
+
+/**
+ * 선택지·배당과 베팅을 함께 그리는 칸.
+ *
+ * **걸 수 있는지와 막힌 이유를 여기서 정하지 않는다** — 베팅 화면이 쓰는 `resolveBetGate` 를
+ * 그대로 부른다. 문구를 따로 쓰면 여기서 본 이유와 `/events/:id/bet` 에서 보는 이유가 갈린다.
+ *
+ * 판정 시각은 조회 시각(`fetchedAt`)이다. 렌더 중에 `Date.now()` 를 부르면 매 렌더마다 값이
+ * 달라져 판정이 스스로 뒤집힌다.
+ *
+ * **이 화면은 공개 화면이다.** 비로그인 방문자가 실제로 오므로 세 상태를 모두 다룬다.
+ * 잔액 조회(인증 API)는 로그인한 사람에게만 나간다.
+ */
+function BettingSection({ event, fetchedAt }: { event: BettingEventDetail; fetchedAt: Date }) {
+  const { status, user } = useAuth()
+  const gate = resolveBetGate(event, fetchedAt.getTime())
+
+  if (gate.kind === 'BLOCKED') {
+    return (
+      <>
+        <OddsPanel event={event} />
+        {/* 바깥 컨테이너가 이미 aria-live 라 여기에 live region 을 겹치지 않는다. */}
+        <p className="mt-6 text-body-sm text-n-400">{gate.reason}</p>
+      </>
+    )
+  }
+
+  // 조회 중과 비로그인을 뭉치지 않는다. 뭉치면 로그인한 사용자가 새로고침할 때마다
+  // "로그인하세요" 가 잠깐 스쳐 지나간다.
+  if (status === 'loading') {
+    return (
+      <>
+        <OddsPanel event={event} />
+        <p className="mt-6 text-body-sm text-n-400">로그인 상태를 확인하는 중입니다…</p>
+      </>
+    )
+  }
+
+  if (user === null) {
+    return (
+      <>
+        <OddsPanel event={event} />
+        {/*
+          배당과 참여 현황은 그대로 보여준다. 여기서 걸 수 있다는 사실만 알리고 고르게 하지
+          않는다 — 금액까지 입력시킨 뒤 로그인으로 튕기면 입력한 값이 사라진다.
+        */}
+        <Link to={ROUTE_PATHS.login} className={`mt-6 inline-block ${BET_CTA}`}>
+          로그인하고 베팅하기
+        </Link>
+      </>
+    )
+  }
+
+  return <AuthedBetting boundAddress={user.walletAddress} event={event} fetchedAt={fetchedAt} />
+}
+
+/**
+ * 잔액을 받아 온 뒤에 폼을 연다.
+ *
+ * **금액 한계와 잔액이 없는 채로 입력창을 열지 않는다** — 베팅 화면이 이벤트와 잔액을 함께
+ * 기다리는 것과 같은 이유다. 열어 두면 사용자가 넣을 수 없는 금액을 다 넣고 나서 거절당한다.
+ */
+function AuthedBetting({
+  boundAddress,
+  event,
+  fetchedAt,
+}: {
+  boundAddress: string
+  event: BettingEventDetail
+  fetchedAt: Date
+}) {
+  // BettingSection 이 loading·비로그인을 먼저 걸러낸 뒤에만 이 컴포넌트를 렌더한다.
+  const userId = useCurrentUserId()
+  const [balance, setBalance] = useState<
+    { kind: 'loading' } | { kind: 'ready'; value: string } | { kind: 'failed' }
+  >({
+    kind: 'loading',
+  })
+
+  useEffect(() => {
+    const controller = new AbortController()
+    // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /users/{userId} 다.
+    void authAdapter.getMyProfile(userId, controller.signal).then(
+      (profile) => {
+        if (!controller.signal.aborted) setBalance({ kind: 'ready', value: profile.pointBalance })
+      },
+      () => {
+        if (!controller.signal.aborted) setBalance({ kind: 'failed' })
+      },
+    )
+    return () => controller.abort()
+  }, [userId])
+
+  if (balance.kind !== 'ready') {
+    return (
+      <>
+        <OddsPanel event={event} />
+        <p className="mt-6 text-body-sm text-n-400">
+          {balance.kind === 'failed'
+            ? '보유 포인트를 불러오지 못해 지금은 베팅할 수 없습니다. 잠시 후 다시 시도해 주세요.'
+            : '보유 포인트를 불러오는 중입니다…'}
+        </p>
+      </>
+    )
+  }
+
+  return (
+    <InlineBetForm
+      boundAddress={boundAddress}
+      event={event}
+      fetchedAt={fetchedAt}
+      pointBalance={balance.value}
+    />
+  )
+}
+
+/**
+ * 이 화면에서 베팅을 끝내는 폼.
+ *
+ * **선택지는 배당 패널이 받는다.** 라디오 목록을 따로 두면 같은 팀 이름이 한 화면에 두 번
+ * 나오고, 배당을 보면서 고른다는 이 화면의 이점이 사라진다.
+ *
+ * 제출 절차(발급 → 서명 → 접수)와 그 안전장치는 `useBetSubmission` 에 있다 —
+ * `/events/:id/bet` 과 **같은 코드**다. 여기서는 그리기만 한다.
+ */
+function InlineBetForm({
+  boundAddress,
+  event,
+  fetchedAt,
+  pointBalance,
+}: {
+  boundAddress: string
+  event: BettingEventDetail
+  fetchedAt: Date
+  pointBalance: string
+}) {
+  const inputId = useId()
+  const errorId = useId()
+
+  const { preselected, syncToUrl } = usePreselectedOption(event)
+
+  const {
+    selected,
+    setSelected,
+    input,
+    setInput,
+    balance,
+    check,
+    reason,
+    gate,
+    binding,
+    isMismatched,
+    walletReady,
+    submit,
+    confirmation,
+    busyLabel,
+    canPress,
+    handleSubmit,
+  } = useBetSubmission({
+    boundAddress,
+    event,
+    pointBalance,
+    // 화면이 "이 시각 기준" 이라고 적어 둔 값을 그대로 판정에 쓴다. 훅이 자체 시각을 잡으면
+    // 화면에 보이는 기준과 마감 판정 기준이 서로 다른 값이 된다.
+    now: fetchedAt.getTime(),
+    initialOptionIndex: preselected,
+  })
+
+  /** 고른 것을 화면과 주소에 함께 반영한다. 둘 중 하나만 바꾸면 새로고침에서 갈라진다. */
+  const selectAndSync = (optionIndex: number) => {
+    setSelected(optionIndex)
+    syncToUrl(optionIndex)
+  }
+
+  /*
+    베팅 화면(`PlaceBetPage`)과 같은 조건으로 묻는다. `BettingSection` 이 이미 마감을 걸러
+    이 폼을 그리지만, 조건을 그쪽에 기대지 않고 여기서 다시 본다 — 두 화면의 호출 조건이
+    한 글자도 달라선 안 된다 (S15P21A503-419).
+  */
+  const quote = usePayoutQuote({
+    eventId: event.id,
+    optionIndex: selected,
+    amount: check.kind === 'VALID' ? check.amount : null,
+    isOpen: gate.kind === 'OPEN',
+  })
+
+  return (
+    <form
+      onSubmit={(formEvent) => {
+        void handleSubmit(formEvent)
+      }}
+    >
+      <OddsPanel event={event} onSelect={selectAndSync} selected={selected} />
+
+      <div className="mt-6">
+        <label className="block text-body-sm font-medium" htmlFor={inputId}>
+          걸 포인트 (P)
+        </label>
+        <input
+          aria-describedby={reason === null ? undefined : errorId}
+          aria-invalid={reason === null ? undefined : true}
+          className={AMOUNT_INPUT}
+          id={inputId}
+          // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
+          // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
+          inputMode="numeric"
+          onChange={(changeEvent) => {
+            setInput(changeEvent.target.value)
+          }}
+          type="text"
+          value={input}
+        />
+        {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
+        {reason === null ? (
+          <p className="mt-1 text-body-sm text-n-400">
+            {formatPoint(event.minBet)} ~ {formatPoint(event.maxBet)} P · 보유{' '}
+            {formatPoint(balance)} P
+          </p>
+        ) : (
+          <p className="mt-1 break-words text-body-sm text-failed" id={errorId} role="alert">
+            {reason}
+          </p>
+        )}
+      </div>
+
+      {/* 금액 바로 아래, 누르기 전에 본다. 전용 베팅 화면도 같은 자리에 같은 것을 그린다. */}
+      <div className="mt-4">
+        <PayoutQuoteLine state={quote} />
+      </div>
+
+      {isMismatched && (
+        <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
+          <p className="break-words text-body-sm font-medium text-failed">
+            등록한 지갑과 다른 지갑이 연결되어 있어 베팅할 수 없습니다.
+          </p>
+        </div>
+      )}
+
+      {/* 제출 전 재확인. 값이 다 갖춰졌을 때만 나타난다 — 빈 요약은 무엇이 남았는지 알려주지 못한다. */}
+      {confirmation !== null && (
+        <div className="mt-4 rounded-md border border-navy bg-n-50 p-4">
+          <h3 className="text-body-sm font-medium text-n-400">베팅 내용 확인</h3>
+          <dl className="mt-2 space-y-1 text-body">
+            <div className="flex gap-2">
+              <dt className="shrink-0 text-n-400">선택</dt>
+              <dd className="break-words font-medium">{confirmation.option.label}</dd>
+            </div>
+            <div className="flex gap-2">
+              <dt className="shrink-0 text-n-400">금액</dt>
+              <dd className="font-medium tabular-nums">{formatPoint(confirmation.amount)} P</dd>
+            </div>
+          </dl>
+        </div>
+      )}
+
+      {submit.kind === 'failed' && (
+        <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
+          <p className="break-words text-body-sm font-medium text-failed">{submit.message}</p>
+          {submit.requestId !== undefined && (
+            <p className="mt-1 text-body-sm text-n-400">오류 번호 {submit.requestId}</p>
+          )}
+        </div>
+      )}
+
+      {/*
+        접수됨 카드.
+
+        🔴 **success 톤을 쓰지 않는다.** 접수는 끝이 아니라 대기의 시작이고, 초록 배지를 달면
+        사용자가 온체인 확정으로 읽는다. 베팅 화면과 같은 pending 토큰을 쓴다.
+      */}
+      {submit.kind === 'placed' && (
+        <div className="mt-4 rounded-md border border-pending bg-pending-bg p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium text-pending">
+              접수됨
+            </span>
+            <p className="text-body font-medium">
+              {formatPoint(submit.receipt.amount)} P 베팅이 접수되었습니다.
+            </p>
+          </div>
+          {/* 문구는 베팅 화면(`PlaceBetPage`)과 한 글자까지 같게 둔다 — 같은 베팅이 들어온
+              경로에 따라 다른 말을 하면 안 된다 (S15P21A503-417). */}
+          <dl className="mt-3 space-y-1 text-body-sm">
+            <div className="flex justify-between gap-2">
+              <dt className="text-n-500">지금 쓸 수 있는 잔액</dt>
+              <dd className="font-medium tabular-nums">
+                {formatPoint(submit.receipt.pointBalance)} P
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-n-500">묶인 금액</dt>
+              <dd className="font-medium tabular-nums">{formatPoint(submit.receipt.amount)} P</dd>
+            </div>
+          </dl>
+          <p className="mt-3 break-words text-body-sm text-n-500">
+            온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면 묶인{' '}
+            {formatPoint(submit.receipt.amount)} P 가 풀립니다.
+          </p>
+          <p className="mt-1 text-body-sm text-n-400">접수 번호 {submit.receipt.id}</p>
+          {/*
+            위 배당·지분은 조회 시점 값이라 **방금 넣은 참여가 빠져 있다.** 같은 화면에 남아
+            있어서 어긋난 숫자가 그대로 보인다. 조용히 다시 불러오지 않는다 — 접수는 아직
+            온체인 확정이 아니라 서버 값도 곧바로 바뀌지 않을 수 있고, 숫자만 슬쩍 바뀌면
+            사용자는 무엇 때문에 바뀌었는지 모른다.
+          */}
+          <p className="mt-1 text-body-sm text-n-400">
+            위 배당과 참여 현황은 방금 참여가 반영되기 전 기준입니다.
+          </p>
+          <Link className={`${MY_BETS_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
+            내 참가 내역 보기
+          </Link>
+        </div>
+      )}
+
+      {/*
+        지갑이 준비되지 않은 이유를 버튼 위에 둔다. 값을 채우고 나면 시선이 버튼에 가 있다.
+        MISMATCHED 는 위에서 이미 알렸다.
+      */}
+      {!walletReady && !isMismatched && binding !== null && (
+        <p className="mt-4 text-body-sm text-n-400">
+          {binding.kind === 'NOT_INSTALLED'
+            ? 'MetaMask 가 설치되어 있지 않아 서명할 수 없습니다.'
+            : '베팅에는 지갑 서명이 필요합니다. 아래에서 지갑을 연결해 주세요.'}
+        </p>
+      )}
+
+      <div className="mt-4 flex items-center gap-3">
+        <button className={BET_CTA} disabled={!canPress} type="submit">
+          {submit.kind === 'placed'
+            ? '접수 완료'
+            : busyLabel !== null
+              ? busyLabel
+              : submit.kind === 'failed' && submit.canRetry
+                ? '다시 시도'
+                : check.kind === 'VALID'
+                  ? `${formatPoint(check.amount)} P 베팅하기`
+                  : '베팅하기'}
+        </button>
+        {/* 진행 중임을 버튼 밖에서도 알린다 — 스크린리더가 버튼 라벨 변화를 놓칠 수 있다. */}
+        {busyLabel !== null && <p className="text-body-sm text-n-400">{busyLabel}</p>}
+      </div>
+
+      {/*
+        지갑 카드는 **필요할 때만** 편다. 이 화면의 주인공은 배당과 선택지이지 지갑이 아니다.
+        다만 연결이 안 된 채로 두면 연결할 수단이 화면에 없어 막히므로, 그때는 펴 준다.
+      */}
+      {!walletReady && (
+        <div className="mt-4">
+          <ConnectedWalletCard
+            boundAddress={boundAddress}
+            note="베팅은 이 지갑으로 서명합니다."
+            switchAsAccent
+          />
+        </div>
+      )}
+    </form>
+  )
+}

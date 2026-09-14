@@ -12,8 +12,8 @@
   "scripts": {
     "chain:node": "hardhat node --hostname 127.0.0.1 --port 8545",
     "compile": "hardhat compile",
-    "deploy:demo": "hardhat run scripts/deploy-demo.ts --network localhost",
     "deploy:local": "hardhat run scripts/deploy-local.ts --network localhost",
+    "deploy:amoy": "hardhat run scripts/deploy-amoy.ts --network amoy",
     "export-abi": "hardhat run scripts/export-abi.ts",
     "test": "hardhat test",
     "clean": "hardhat clean",
@@ -32,6 +32,7 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "^24.0.0",
     "chai": "^4.2.0",
+    "dotenv": "^17.4.2",
     "ethers": "^6.14.0",
     "hardhat": "^2.29.1",
     "hardhat-gas-reporter": "^2.3.0",

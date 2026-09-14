@@ -1,0 +1,126 @@
+pipeline {
+  agent any
+  options { skipDefaultCheckout(true); disableConcurrentBuilds(); timestamps(); timeout(time: 20, unit: 'MINUTES') }
+  parameters {
+    string(name: 'CI_COMMIT_SHA', defaultValue: '', trim: true, description: '수동 CI에서 검증할 40자리 commit SHA (Webhook은 이벤트 SHA 사용)')
+  }
+  stages {
+    stage('Diagnose GitLab Event') { steps { script {
+      // Temporary diagnostics: never print full causes, descriptions, URLs or environment values.
+      def causes = currentBuild.getBuildCauses()
+      echo "Event diagnostic: cause count=${causes.size()}"
+      causes.eachWithIndex { cause, index ->
+        echo "cause[${index}] class=${cause._class} keys=${cause.keySet()}"
+      }
+      def action = env.gitlabActionType
+      echo "gitlabActionType=${action in ['PUSH', 'MERGE'] ? action : (action ? '<other>' : '<missing>')}"
+      [gitlabAfter: env.gitlabAfter, gitlabMergeRequestLastCommit: env.gitlabMergeRequestLastCommit].each { name, rawValue ->
+        def value = rawValue?.trim()
+        def valid = value && (value ==~ /[0-9a-fA-F]{40}/) && value != '0000000000000000000000000000000000000000'
+        echo "${name}: present=${value ? 'yes' : 'no'}, validSha=${valid ? 'yes' : 'no'}"
+      }
+      [gitlabSourceBranch: env.gitlabSourceBranch, gitlabSourceRepoURL: env.gitlabSourceRepoURL,
+       gitlabSourceRepoHttpUrl: env.gitlabSourceRepoHttpUrl,
+       gitlabSourceNamespace: env.gitlabSourceNamespace, gitlabSourceRepoName: env.gitlabSourceRepoName,
+       gitlabMergeRequestIid: env.gitlabMergeRequestIid,
+       gitlabMergeRequestTargetProjectId: env.gitlabMergeRequestTargetProjectId].each { name, value ->
+        echo "${name}: present=${value?.trim() ? 'yes' : 'no'}"
+      }
+    } } }
+    stage('Resolve Commit') { steps { script {
+      def hooks = currentBuild.getBuildCauses('com.dabsquared.gitlabjenkins.cause.GitLabWebHookCause')
+      def manual = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
+      def requestedCommit
+      env.CI_IS_PUSH = 'false'
+      env.CI_SOURCE_BRANCH = ''
+      if (hooks.size() == 1) {
+        // Cause JSON may contain only _class and shortDescription. Read plugin variables explicitly.
+        def sourceUrl = env.gitlabSourceRepoHttpUrl?.trim() ?: env.gitlabSourceRepoURL?.trim()
+        if (!(sourceUrl in [
+          'https://lab.ssafy.com/s15-blockchain-pred-sub1/S15P21A503.git',
+          'https://lab.ssafy.com/s15-blockchain-pred-sub1/S15P21A503',
+          'git@lab.ssafy.com:s15-blockchain-pred-sub1/S15P21A503.git',
+        ])) {
+          error('Missing or unsupported GitLab source repository; fork events are not accepted.')
+        }
+        if (env.gitlabActionType == 'PUSH') {
+          requestedCommit = env.gitlabAfter
+          env.CI_IS_PUSH = 'true'
+        } else if (env.gitlabActionType == 'MERGE') {
+          requestedCommit = env.gitlabMergeRequestLastCommit
+        } else {
+          error('Missing or unsupported GitLab event. Only push and merge request events are allowed.')
+        }
+        env.CI_SOURCE_BRANCH = env.gitlabSourceBranch ?: env.gitlabBranch ?: ''
+      } else if (hooks.isEmpty() && manual) {
+        requestedCommit = params.CI_COMMIT_SHA
+      } else {
+        error('CI requires one GitLab webhook event or a manual build with CI_COMMIT_SHA.')
+      }
+      def commit = requestedCommit?.trim()?.toLowerCase()
+      if (!(commit ==~ /[0-9a-f]{40}/) || commit == '0000000000000000000000000000000000000000') {
+        error('CI requires a non-zero 40-character commit SHA; branch HEAD fallback is disabled.')
+      }
+      env.CI_COMMIT = commit
+      echo "Requested CI commit: ${env.CI_COMMIT}"
+    } } }
+    stage('Run CI') {
+      steps { script {
+        def statusCommit = env.CI_COMMIT?.trim()
+        if (!(statusCommit ==~ /[0-9a-f]{40}/) || statusCommit == '0000000000000000000000000000000000000000') {
+          error('Cannot report CI status without a valid resolved commit SHA.')
+        }
+        echo "Reporting fe-ci status for commit: ${statusCommit}"
+        gitlabCommitStatus(name: 'fe-ci', builds: [[projectId: '1444105', revisionHash: statusCommit]]) {
+    stage('Checkout Source') {
+      deleteDir()
+
+      checkout([
+        $class: 'GitSCM',
+        branches: [[name: env.CI_COMMIT]],
+        extensions: [[$class: 'CloneOption', shallow: false, noTags: false]],
+        userRemoteConfigs: scm.userRemoteConfigs,
+      ])
+      def actualCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim().toLowerCase()
+      if (actualCommit != env.CI_COMMIT) {
+        error('Checkout SHA does not match the requested CI commit.')
+      }
+      env.GIT_COMMIT = actualCommit
+      echo "Verified checkout: ${actualCommit}"
+    }
+    stage('Check Changes') {
+      env.PART_CHANGED = 'true'
+      if (currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()) {
+        env.PART_CHANGED = sh(script: 'bash infra/jenkins/has-changes.sh fe', returnStatus: true) == 0 ? 'true' : 'false'
+      }
+      echo "PART_CHANGED=${env.PART_CHANGED}"
+    }
+    if (env.PART_CHANGED == 'true') {
+      stage('Verify') { sh 'bash infra/jenkins/run-ci.sh fe' }
+    }
+    if (currentBuild.currentResult == 'UNSTABLE') {
+      error('CI verification is unstable; reporting failure for the requested commit.')
+    }
+    def shouldDeploy = {
+
+        def isManualBuild = !currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').isEmpty()
+        def mergeRequestIid = env.gitlabMergeRequestIid?.trim()
+        !isManualBuild && !mergeRequestIid && env.CI_IS_PUSH == 'true' && env.CI_SOURCE_BRANCH == 'develop' && env.PART_CHANGED == 'true'
+    }
+    if (shouldDeploy()) {
+      stage('Trigger Dev CD') {
+        def verifiedCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim().toLowerCase()
+        if (verifiedCommit != env.CI_COMMIT) {
+          error('CD commit must match the requested CI commit.')
+        }
+        build job: 'A503-fe-cd', parameters: [
+          string(name: 'DEPLOY_BRANCH', value: 'develop'),
+          string(name: 'GIT_COMMIT', value: verifiedCommit),
+        ], wait: false
+      }
+    }
+        }
+      } }
+    }
+  }
+}

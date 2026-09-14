@@ -1,3 +1,8 @@
+/**
+ * @file ChainModule
+ * @description 블록체인 노드 연동 모듈. 환경 설정에 따라 RPC 또는 Mock 체인 어댑터 및 감시 대상 주소를 동적으로 바인딩.
+ */
+
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../common/config/env.schema';
@@ -10,13 +15,15 @@ import {
   type WatchedAddress,
 } from './chain.port';
 
-// 어댑터 스위치는 CHAIN_ADAPTER 하나다. mock 이면 주소도 가짜 값을 쓴다 —
-// 목 어댑터가 주소로 필터링하므로(mock-chain.adapter.ts) 값이 있어야 이벤트가 잡힌다.
+/** Mock 어댑터 동작 시 사용되는 가상 컨트랙트 감시 주소 목록 */
 const MOCK_ADDRESSES: readonly WatchedAddress[] = [
   { label: 'market', address: 'mock-market' },
   { label: 'token', address: 'mock-token' },
 ];
 
+/**
+ * 체인 조회 포트(ChainPort) 및 감시 대상 주소(WATCHED_ADDRESSES) 제공 모듈
+ */
 @Module({
   providers: [
     {
@@ -60,6 +67,10 @@ const MOCK_ADDRESSES: readonly WatchedAddress[] = [
         return new RpcChainAdapter(
           rpcUrl,
           config.get('CHAIN_ID', { infer: true }),
+          {
+            timeoutMs: config.get('CHAIN_RPC_TIMEOUT_MS', { infer: true }),
+            maxAttempts: config.get('CHAIN_RPC_MAX_ATTEMPTS', { infer: true }),
+          },
         );
       },
       inject: [ConfigService],

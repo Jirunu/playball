@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Interface, type InterfaceAbi } from 'ethers';
+import { Interface, type FetchRequest, type InterfaceAbi } from 'ethers';
+import { DEFAULT_READ_RPC_OPTIONS } from './rpc-connection';
 import {
   MARKET_EVENT_FRAGMENTS,
   TOKEN_EVENT_FRAGMENTS,
   WATCHED_EVENT_NAMES,
 } from '../watched-events';
-import { WATCHED_EVENTS } from './rpc-chain.adapter';
+import { RpcChainAdapter, WATCHED_EVENTS } from './rpc-chain.adapter';
 
 // 어댑터는 전체 ABI 를 들고 오지 않고 필요한 이벤트만 문자열로 선언한다.
 // 그 대가로 "컨트랙트가 바뀌었는데 백엔드는 모르는" 상태가 가능해진다.
@@ -140,8 +141,13 @@ describe('감시 이벤트 선언', () => {
 // **에러 없이** 한 건도 못 받는 상태가 된다. 여기서 그 틈을 막는다.
 //
 // 런타임이 아니라 테스트 시점 import 다. 어댑터는 여전히 조각만 들고 돌고,
-// 백엔드 이미지에 contracts/ 는 없다. .gitlab-ci.yml 의 changes: 에 contracts/** 가
-// 있어 컨트랙트만 바뀌어도 이 잡이 돈다.
+// 백엔드 이미지에 contracts/ 는 없다.
+//
+// ⚠️ **컨트랙트만 바뀐 커밋에서는 이 검사가 CI 에서 돌지 않는다** (S15P21A503-267).
+// GitLab CI 시절에는 `.gitlab-ci.yml` 의 changes: 에 contracts/**/* 가 있어 돌았지만
+// (S15P21A503-261), Jenkins 로 이관하면서 infra/jenkins/has-changes.sh 의 be 패턴에
+// contracts/ 가 없어 be-ci 가 깨어나지 않는다. 그 커밋은 contracts-ci 만 돈다.
+// 인계: S15P21A503-245 코멘트의 구멍 E.
 describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () => {
   function committed(name: 'PredictionMarket' | 'PointToken'): Interface {
     const path = join(__dirname, `../../../../../contracts/abi/${name}.json`);
@@ -208,5 +214,169 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
     const missed = onChain.filter((n) => !watched.has(n) && n !== 'Approval');
 
     expect(missed).toEqual([]);
+  });
+});
+
+// ───────────────────────────────────────────────────────────
+// 배포 검증 캐시 — S15P21A503-452 (감사 CHN-05)
+//
+// 위 describe 들이 보는 것은 ABI **선언**이고, 여기서 보는 것은 어댑터의 **동작**이다.
+// ───────────────────────────────────────────────────────────
+describe('배포 검증 캐시 (S15P21A503-452)', () => {
+  const ADDRESS = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
+
+  /** `getCode`·`getLogs` 만 있는 최소 프로바이더. */
+  type FakeProvider = {
+    getCode: jest.Mock;
+    getLogs: jest.Mock;
+    /** `isNonceUsed` 같은 view 호출이 여기로 온다 (S15P21A503-443). */
+    call: jest.Mock;
+  };
+
+  /**
+   * 프로바이더를 갈아 끼운 어댑터를 만든다.
+   *
+   * 🔴 `RpcChainAdapter` 는 생성자 안에서 `new JsonRpcProvider(rpcUrl, ...)` 를 직접
+   * 만든다. 주입 지점이 없어 캐스팅으로 교체하는 것 말고는 방법이 없다.
+   *
+   * 프로바이더를 주입 가능하게 바꾸는 리팩터도 가능하지만, **1 SP 짜리 버그 수정에
+   * 프로덕션 구조를 바꾸지 않기로 했다**(계획서 §4-2, CLAUDE.md §2-2·§2-3).
+   * 어댑터에 주입이 필요해지는 다른 이유가 생기면 그때 함께 정리한다.
+   */
+  function createAdapter(): {
+    adapter: RpcChainAdapter;
+    provider: FakeProvider;
+  } {
+    const provider: FakeProvider = {
+      getCode: jest.fn(),
+      getLogs: jest.fn().mockResolvedValue([]),
+      call: jest.fn(),
+    };
+
+    const adapter = new RpcChainAdapter('http://127.0.0.1:8545', 31337);
+    (adapter as unknown as { provider: FakeProvider }).provider = provider;
+
+    return { adapter, provider };
+  }
+
+  const read = (adapter: RpcChainAdapter) =>
+    adapter.getEvents(1n, 2n, [ADDRESS]);
+
+  /**
+   * 🔴 **어댑터가 만든 provider 에 실제로 타임아웃이 걸려 있는가** (S15P21A503-455).
+   *
+   * `createRpcConnection` 이 옳게 동작하는 것과 **어댑터가 그것을 쓰는 것**은 다른 문제다.
+   * URL 문자열을 넘기던 시절로 되돌아가도 컴파일도 테스트도 통과하는데, 그 순간 ethers
+   * 기본값 300초가 조용히 정책으로 복귀한다.
+   */
+  it('🔴 provider 연결에 읽기 타임아웃이 걸려 있다 (S15P21A503-455)', () => {
+    // 진짜 provider 를 봐야 한다 — `createAdapter` 는 그것을 가짜로 덮어쓴다.
+    const adapter = new RpcChainAdapter('http://127.0.0.1:8545', 31337);
+    const provider = (
+      adapter as unknown as { provider: { _getConnection(): FetchRequest } }
+    ).provider;
+
+    const connection = provider._getConnection();
+
+    expect(connection.timeout).toBe(DEFAULT_READ_RPC_OPTIONS.timeoutMs);
+    // 요점은 이쪽이다 — ethers 기본값 300초가 아니다.
+    expect(connection.timeout).not.toBe(300_000);
+  });
+
+  it('🔴 getCode 가 한 번 실패해도 다음 호출에서 복구된다', async () => {
+    // 이것이 이 티켓의 전부다. 고치기 전에는 캐시된 거부가 계속 돌아와
+    // RPC 가 되살아나도 인덱서가 영원히 다시 돌지 못했다.
+    const { adapter, provider } = createAdapter();
+    provider.getCode
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValue('0x60806040');
+
+    await expect(read(adapter)).rejects.toThrow('ECONNREFUSED');
+
+    await expect(read(adapter)).resolves.toEqual([]);
+    expect(provider.getCode).toHaveBeenCalledTimes(2);
+  });
+
+  it('성공한 검증은 캐시된다 — 매 틱 getCode 를 부르지 않는다', async () => {
+    // 캐시를 통째로 없애는 것이 아니다. 목적(틱마다 eth_getCode 를 부르지 않기)은
+    // 그대로 두고 거부만 빼는 것이 이 수정이다.
+    const { adapter, provider } = createAdapter();
+    provider.getCode.mockResolvedValue('0x60806040');
+
+    await read(adapter);
+    await read(adapter);
+    await read(adapter);
+
+    expect(provider.getCode).toHaveBeenCalledTimes(1);
+  });
+
+  it('🔴 isNonceUsed 가 blockTag 를 eth_call 에 실어 보낸다 (S15P21A503-443)', async () => {
+    // 포트가 시점을 받아도 어댑터가 안 넘기면 노드 기본값(`latest`)으로 물어진다 —
+    // 조용히 예전 동작으로 돌아가고 아무 신호가 없다.
+    const { adapter, provider } = createAdapter();
+
+    // isNonceUsed(bool) 반환값 인코딩: 32바이트 중 마지막 1
+    provider.call.mockResolvedValue(`0x${'0'.repeat(63)}1`);
+
+    await expect(
+      adapter.isNonceUsed(ADDRESS, ADDRESS, '7', 'pending'),
+    ).resolves.toBe(true);
+
+    const calls = provider.call.mock.calls as unknown[][];
+    const tx = (calls[0]?.[0] ?? {}) as { blockTag?: unknown };
+    expect(tx.blockTag).toBe('pending');
+  });
+
+  it('미배포 주소는 재시도해도 통과하지 않는다', async () => {
+    // 거부를 캐시에서 지우는 것이 "봐준다"는 뜻이 아니다. 원인이 그대로면
+    // 다음 틱에도 같은 결론이 나야 한다.
+    const { adapter, provider } = createAdapter();
+    provider.getCode.mockResolvedValue('0x');
+
+    await expect(read(adapter)).rejects.toThrow('컨트랙트 코드가 없습니다');
+    await expect(read(adapter)).rejects.toThrow('컨트랙트 코드가 없습니다');
+
+    expect(provider.getLogs).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 🔴 **상한 거절이 영구 정지가 되던 자리다** (S15P21A503-456, 감사 CHN-09).
+   *
+   * 공개 RPC 는 `eth_getLogs` 에 상한을 둔다. 거절되면 `getEvents` 가 던지고 → `tick()` 이
+   * 던지고 → **커서가 전진하지 않으므로 다음 틱이 같은 범위를 다시 묻는다.** 스스로
+   * 빠져나올 길이 없다.
+   *
+   * 여기서는 **어댑터 배선**을 본다 — 반분 규칙 자체는 `getlogs-range.spec.ts` 가 맡는다.
+   */
+  it('🔴 상한 거절을 만나면 범위를 반분해 다시 묻는다 (S15P21A503-456)', async () => {
+    const { adapter, provider } = createAdapter();
+    provider.getCode.mockResolvedValue('0x60806040');
+
+    // 1~10 은 거절, 나눈 뒤에는 통과한다.
+    provider.getLogs.mockImplementation(
+      (filter: { fromBlock: number; toBlock: number }) => {
+        if (filter.fromBlock === 1 && filter.toBlock === 10) {
+          return Promise.reject(
+            Object.assign(new Error('query returned more than 10000 results'), {
+              code: 'SERVER_ERROR',
+            }),
+          );
+        }
+        return Promise.resolve([]);
+      },
+    );
+
+    await expect(adapter.getEvents(1n, 10n, [ADDRESS])).resolves.toEqual([]);
+
+    // 거절당한 1회 + 반으로 나뉜 2회
+    expect(provider.getLogs).toHaveBeenCalledTimes(3);
+    const ranges = (
+      provider.getLogs.mock.calls as [{ fromBlock: number; toBlock: number }][]
+    ).map(([f]) => [f.fromBlock, f.toBlock]);
+    expect(ranges).toEqual([
+      [1, 10],
+      [1, 5],
+      [6, 10],
+    ]);
   });
 });

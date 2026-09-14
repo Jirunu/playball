@@ -1,5 +1,23 @@
 # 관리자 예측 이벤트 목록 API 계약 (티켓 57)
 
+> **⟲ 대체 안내 (Superseded Notice)**
+>
+> 이 문서는 프론트엔드 워킹 스켈레톤 착수 시점(티켓 `S15P21A503-57`)의 **초안(Draft)**이며, 이후 실제 구현과 백엔드 인터페이스 합의를 거치며 **최신 정본으로 전면 대체**되었습니다.
+> 현재 화면 구현 및 개발 가이드는 [`fe/docs/admin-betting-events-work-guide.md`](../admin-betting-events-work-guide.md) 및 [`docs/design_priority.md`](../../../docs/design_priority.md)를 따릅니다.
+>
+> | 구분 | 구 초안 (본 문서) | 최신 정본 (현재 코드베이스) | 근거 티켓 / 문서 |
+> |---|---|---|---|
+> | **엔드포인트 경로** | `/api/v1/admin/prediction-events` | `/api/v1/admin/betting-events` | [`docs/api_convention.md`](../../../docs/api_convention.md) §1 · S15P21A503-233, -285 |
+> | **상태 열거값** | `SCHEDULED`, `OPEN`, `CLOSED`, `SETTLED`, `CANCELED` (L 하나) | `OPEN`, `CLOSED`, `SETTLED`, `CANCELLED` (L 둘, `SCHEDULED` 없음) | [`packages/shared/src/statuses.ts`](../../../packages/shared/src/statuses.ts) · S15P21A503-233 |
+> | **이벤트 식별자** | `id: number` (숫자) | `id: string` (UUID / 문자열) | [`fe/docs/admin-betting-events-work-guide.md`](../admin-betting-events-work-guide.md) §3 |
+> | **시각 속성명** | `openTime`, `closeTime` | `startsAt`, `closesAt` (`ISO8601`, `@db.Timestamptz(3)`) | [`be/prisma/schema.prisma`](../../../be/prisma/schema.prisma) · S15P21A503-278 |
+> | **프론트 기능 폴더** | `src/features/prediction-events/` | `src/features/betting-events/` | [`fe/src/features/betting-events/`](../../src/features/betting-events/) · S15P21A503-233 |
+> | **어댑터 환경변수** | `VITE_PREDICTION_EVENTS_ADAPTER` | `VITE_BETTING_EVENTS_ADAPTER` | [`fe/.env.example`](../../.env.example) · S15P21A503-276 |
+>
+> *아래 본문은 티켓 57 당시의 초안 기록으로 보존합니다.*
+
+---
+
 ## 결정 사항
 
 - 관리자 목록 화면은 `/admin/events`, 생성 화면은 `/admin/events/new`를 사용한다.
@@ -55,6 +73,12 @@ VITE_PREDICTION_EVENTS_ADAPTER=mock
 
 API 경로나 응답 구조가 변경되면 `adminPredictionEventsApi.ts`와 HTTP 어댑터에서 흡수하고,
 화면은 `PredictionEventsAdapter` 및 `PredictionEventPage` 계약을 유지한다.
+
+## 결과 확정 목업 (S15P21A503-326)
+
+마감(`CLOSED`) 이벤트 카드에서 승자 하나를 고른 뒤 최종 확인을 거쳐 확정 요청을 보낸다. 목업 어댑터는 이벤트 상태와 선택지 소속을 확인하고 이벤트별 중복 요청을 막는다. 요청이 접수되면 인덱서 반영을 기다리도록 안내하며, 화면에서 곧바로 `SETTLED`로 바꾸지 않는다.
+
+실제 확정 API의 경로·요청 본문이 백엔드에서 확정되지 않았으므로 HTTP 어댑터는 추측 요청을 보내지 않고 준비되지 않았다는 오류를 반환한다. 실제 연동에서도 서버 관리자 지갑이 서명하고, 브라우저 관리자의 ethers 호출은 사용하지 않는다.
 
 ## Follow-up: 팀 협의 필요
 

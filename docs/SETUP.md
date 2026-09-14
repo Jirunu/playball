@@ -4,7 +4,7 @@
 
 | 도구 | 버전 | 확인 |
 |---|---|---|
-| Node.js | **22.x** | `node -v` |
+| Node.js | **22.18 이상의 22.x** | `node -v` |
 | pnpm | 10.x | `pnpm -v` |
 | Docker Desktop | WSL2 백엔드 | `docker -v` |
 | Git | — | `git -v` |
@@ -12,6 +12,11 @@
 ### Node 22 설치 (Windows)
 
 fnm(Fast Node Manager)을 권장합니다. `.nvmrc`를 읽어 폴더 진입 시 자동으로 버전을 전환해줍니다.
+
+> ⚠️ **22.18 이상**이어야 합니다. 기동 훅이 쓰는 `be/prisma/db-sync.mts`는 Node가 TypeScript를
+> 직접 실행하는 기능(22.18부터 기본 활성화)에 의존합니다. 더 낮은 22.x에서는 `pnpm dev`가
+> `SyntaxError: Unexpected token ':'`로 멈춥니다. `fnm install 22`는 최신 22.x를 설치하므로
+> 새로 세팅한다면 신경 쓸 것이 없습니다.
 
 ```powershell
 winget install Schniz.fnm
@@ -59,7 +64,11 @@ pnpm generate                  # Prisma Client 생성
 
 `package.json`의 `packageManager` 필드에 적힌 버전이 자동으로 활성화됩니다.
 
-`pnpm generate`를 빼먹으면 `pnpm typecheck`가 `Cannot find module '../../generated/prisma/client'`로 실패합니다. Prisma Client는 생성물이라 저장소에 없고, `pnpm i`가 만들어주지도 않습니다. DB 연결은 필요 없으니 이 시점에 돌려두면 됩니다.
+Prisma Client는 생성물이라 저장소에 없고 `pnpm i`가 만들어주지도 않습니다. DB 연결은 필요 없으니 이 시점에 한 번 돌려두면 IDE가 곧바로 타입을 인식합니다.
+
+빼먹어도 검사 명령은 막히지 않습니다 — `pnpm lint` · `pnpm typecheck` · `pnpm test`가 실행 전에 알아서 생성합니다(S15P21A503-402). **스키마가 바뀐 브랜치를 받았을 때도 마찬가지라, 낡은 클라이언트 때문에 나는 `Cannot find module` · `Unsafe call of a type that could not be resolved` 류의 오류는 신경 쓰지 않아도 됩니다.**
+
+⚠️ **DB 쪽은 다릅니다.** 마이그레이션 적용(`migrate deploy`)은 검사 명령에 붙어 있지 않습니다 — 도커가 꺼져 있어도 린트는 되어야 하기 때문입니다. 그쪽은 `pnpm dev`와 `pnpm --filter be test:e2e`가 기동 시 맞춥니다(S15P21A503-272).
 
 ### 3. 컨테이너 기동
 
@@ -108,7 +117,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8545 -Method Post -ContentType applicati
 다시 띄운 뒤에는 배포를 한 번 더 하세요. 배포 스크립트는 터미널 방식과 동일합니다.
 
 ```powershell
-pnpm chain:deploy:demo
+pnpm chain:deploy:local
 ```
 
 컨트랙트 자체에 대한 설명은 `contracts/README.md` 를 보세요.
@@ -141,90 +150,115 @@ Error: You must set `datasource.shadowDatabaseUrl` in your `prisma.config.ts`
        if you want to diff a migrations directory.
 ```
 
-### 6. 마이그레이션 및 기동
+### 6. 기동
 
 ```powershell
-pnpm --filter be exec prisma migrate dev
 pnpm dev
 ```
 
-마이그레이션에서 `Datasource "db": PostgreSQL database "app" ... at "localhost:5442"`가 보이면 연결 성공입니다.
+마이그레이션을 따로 돌릴 필요가 없습니다. `pnpm dev`는 서버를 띄우기 전에 **미적용 마이그레이션 적용
+(`prisma migrate deploy`)과 Prisma Client 생성(`prisma generate`)을 먼저 수행합니다** (S15P21A503-272).
+`Datasource "db": PostgreSQL database "app" ... at "localhost:5442"`가 보이면 연결 성공입니다.
 
-### 7. 테스트 DB 준비 (최초 1회)
+DB 컨테이너가 꺼져 있으면 서버가 뜨기 전에 이렇게 멈춥니다. 3번으로 돌아가세요.
 
-통합 테스트는 `db-test`(**5443**)에 실제로 붙습니다. 테이블이 없으면 `The table public.demo_items does not exist`로 떨어집니다.
+```
+✖ DB 에 연결할 수 없다 — localhost:5442 (be/.env 의 DATABASE_URL)
+  컨테이너가 꺼져 있을 가능성이 높다. 먼저 실행:
 
-```powershell
-$env:DATABASE_URL="postgresql://test:test@localhost:5443/app_test"
-pnpm --filter be exec prisma migrate deploy
+      pnpm infra:up
 ```
 
-이후 테스트는 `be/.env.test`가 알아서 5443을 가리킵니다.
+> **스키마를 직접 바꿀 때만** `migrate dev`를 씁니다. 새 마이그레이션 파일을 만드는 명령이라
+> 기동 훅에는 들어 있지 않습니다.
+>
+> ```powershell
+> pnpm migrate
+> ```
+
+### 7. 테스트
+
+통합·e2e 테스트는 `db-test`(**5443**)에 실제로 붙습니다. 이쪽도 `test:e2e` 앞에서 자동으로 맞춰지므로
+`$env:DATABASE_URL`을 손으로 넣을 필요가 없습니다.
 
 ```powershell
 pnpm test
 ```
 
-### 8. 체인이 필요한 테스트
-
-`pnpm test` 안에는 **실제 Hardhat 노드를 요구하는 테스트**가 있습니다. 노드가 없으면 이렇게 실패합니다.
-
-```
-http://127.0.0.1:8545 에 체인이 없습니다.
-  docker compose -f infra/docker-compose.yml --profile chain up -d
-  pnpm chain:deploy:demo
-```
-
-**일부러 이렇게 만들었습니다.** 체인이 없을 때 조용히 건너뛰면 초록으로 보여서, 아무 데서도 안 도는 테스트가 됩니다.
+e2e만 돌릴 때도 마찬가지입니다.
 
 ```powershell
-# A. 체인을 띄운다 (위 3-1 참고)
-docker compose -f infra/docker-compose.yml --profile chain up -d
-pnpm chain:deploy:demo
-pnpm test
-
-# B. 체인 테스트만 끈다
-$env:CHAIN_TESTS="off"
-pnpm test
+pnpm --filter be test:e2e
 ```
 
-체인 쪽을 만지지 않는 작업이라면 **B로 충분합니다.** CI도 러너에 노드가 없어 B를 씁니다.
+> `db-test`에는 볼륨이 없습니다. `pnpm infra:down`을 하면 테스트 DB의 테이블이 전부 사라지는데,
+> 다음 `test:e2e`가 알아서 다시 만듭니다.
 
----
+### 8. 컨트랙트 테스트
 
-## 부록. GitLab 러너를 새로 등록한다면
-
-CI 파이프라인이 `pull_policy: if-not-present` 를 씁니다. 러너가 이 정책을 허용하지 않으면 잡이 이렇게 실패합니다.
+`pnpm test` 는 컨트랙트 테스트도 함께 돌립니다.
 
 ```
-ERROR: Job failed: invalid pull policy for image "postgres:16-alpine":
-  pull_policy ([if-not-present]) defined in GitLab pipeline config is not
-  one of the allowed_pull_policies ([always])
+@app/shared  →  contracts  →  be (단위)  →  be (e2e)
 ```
 
-**러너 설정은 저장소에 없습니다.** 러너를 새로 등록했다면 `config.toml` 의 `[runners.docker]` 에 아래 한 줄을 넣으세요.
+**노드를 띄울 필요가 없습니다.** `hardhat test` 가 매번 인메모리 체인을 새로 띄우기 때문입니다. 3-1 의 `chain` 컨테이너나 `pnpm chain:node` 는 배포 스크립트(`pnpm chain:deploy:*`)를 돌릴 때만 필요합니다.
 
-```toml
-[runners.docker]
-  allowed_pull_policies = ["always", "if-not-present"]
-```
-
-편집은 **파일을 꺼내서 편집기로** 하세요. 셸에서 `sed` 로 넣으면 PowerShell 이 큰따옴표를 벗겨 TOML 이 깨지고, 러너가 부팅에 실패해 재시작 루프에 빠집니다.
+컨트랙트만 확인하고 싶으면 이렇게 씁니다.
 
 ```powershell
-docker cp gitlab-runner:/etc/gitlab-runner/config.toml .\config.toml
-notepad .\config.toml
-docker cp .\config.toml gitlab-runner:/etc/gitlab-runner/config.toml
-docker restart gitlab-runner
+pnpm --filter contracts test
 ```
 
-넣은 뒤 반드시 확인하세요. `FATAL` 이 보이면 설정이 깨진 것입니다.
+> ⚠️ **CI 는 이 `pnpm test` 를 부르지 않습니다.** 루트 스크립트가 아니라 패키지 스크립트를
+> 직접 부르고, **덮는 범위가 다릅니다** (`infra/jenkins/run-ci.sh`).
+>
+> | | CI 가 돌리는가 |
+> |---|---|
+> | `@app/shared` 단위 · `be` 단위 (`be-ci` 잡) | ✅ |
+> | `contracts` (`contracts-ci` 잡) | ✅ |
+> | **`be` 통합 · e2e (`test:e2e`)** | ❌ **없습니다** |
+>
+> 통합·e2e 는 실 DB 가 필요해 CI 에 없습니다. 그래서 **DB 를 쓰는 경로는 로컬에서
+> `pnpm test` 를 돌리는 것이 유일한 방어**입니다. 특히 ABI 나 이벤트 `topic0` 이 바뀌면
+> 인덱서가 조용히 고장 나므로, 컨트랙트를 만졌다면 백엔드 테스트를 함께 돌려 주세요.
 
-```powershell
-docker logs gitlab-runner --tail 20
-```
+### 9. 실제 체인 어댑터 전환 및 검증 (선택)
 
-> ⚠️ `config.toml` 에는 러너 토큰이 평문으로 들어 있습니다. 저장소나 MR 본문에 붙이지 마세요.
+기본 설정은 `CHAIN_ADAPTER=mock` 으로 동작합니다. 로컬 노드에 컨트랙트를 배포하고
+실제 체인과 통신하려면 다음 절차를 따릅니다.
+
+1. **로컬 체인 기동 및 배포**
+   ```powershell
+   # 컨테이너 또는 pnpm chain:node 기동 후
+   pnpm chain:deploy:local
+   ```
+
+2. **`be/.env` 에 배포된 주소 및 키 입력**
+   ```env
+   CHAIN_ADAPTER="rpc"
+   CHAIN_RPC_URL="http://127.0.0.1:8545"
+   CHAIN_ID="31337"
+   CHAIN_CONFIRMATIONS="0"            # 로컬은 0. 빠뜨리면 기본값 5로 인덱서가 멈춘다
+   CHAIN_MARKET_ADDRESS="0x..."       # deploy:local 출력 주소
+   CHAIN_POINT_TOKEN_ADDRESS="0x..."  # deploy:local 출력 주소
+   CHAIN_ADMIN_PRIVATE_KEY="0x..."    # Hardhat Account #0
+   CHAIN_RELAYER_PRIVATE_KEY="0x..."  # Hardhat Account #1
+   ```
+
+   > 💡 **주소에 컨트랙트 코드가 없으면 인덱서가 즉시 에러를 발생시킵니다.**
+   > 노드가 리셋되어 주소가 달라졌다면 `pnpm chain:deploy:local` 로 다시 배포하고 주소를 갱신하세요.
+
+3. **실제 체인 통합 테스트 실행 (Opt-in)**
+   실제 체인과의 연동을 검증하려면 전용 환경변수를 주고 Jest를 실행합니다.
+   ```powershell
+   $env:CHAIN_E2E_RPC_URL="http://127.0.0.1:8545"
+   $env:CHAIN_E2E_CHAIN_ID="31337"
+   $env:CHAIN_E2E_MARKET_ADDRESS="<배포된 마켓 주소>"
+   $env:CHAIN_E2E_POINT_TOKEN_ADDRESS="<배포된 토큰 주소>"
+   $env:CHAIN_E2E_ADMIN_PRIVATE_KEY="0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+   pnpm --filter be exec jest --config ./test/jest-e2e.json test/rpc-chain
+   ```
 
 ---
 

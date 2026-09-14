@@ -6,7 +6,7 @@
 - `src/app/App.tsx`는 공통 레이아웃과 최상위 화면 조립을 담당한다.
 - `src/app/routes.tsx`는 라우트 선언, route guard 연결 및 화면 조립만 담당한다.
 - `src/app/`에는 애플리케이션 진입 조립, 라우팅, 공통 레이아웃, route guard와 범용 HTTP transport를 둔다. 특정 도메인의 조회·생성 로직을 두지 않는다.
-- 독립적인 화면, 상태, API 또는 타입을 소유하는 기능은 `src/features/<domain>/`로 묶는다. 기능 폴더는 화면 역할(`admin`)이 아니라 제품 도메인(`prediction-events`)으로 이름 짓는다.
+- 독립적인 화면, 상태, API 또는 타입을 소유하는 기능은 `src/features/<domain>/`로 묶는다. 기능 폴더는 화면 역할(`admin`)이 아니라 제품 도메인(`betting-events`)으로 이름 짓는다.
 - 여러 기능이 공유하는 범용 HTTP transport만 `src/app/api/client.ts`에 둔다. 이 파일은 특정 endpoint나 도메인 규칙을 알지 못해야 한다.
 - 브라우저에서 실행되면 안 되는 비밀값이나 서버 전용 로직을 프런트엔드에 두지 않는다. Vite 애플리케이션에 포함된 코드는 모두 사용자에게 전달될 수 있다고 간주한다.
 - API 응답 타입, 도메인 모델, 화면 표시 모델과 폼 입력 타입은 의미가 달라질 때 분리한다.
@@ -40,7 +40,7 @@ src/features/<domain>/
 - 상수: `UPPER_SNAKE_CASE`
 - custom hook: `use` 접두사
 - 기능 폴더: 제품의 도메인 용어를 소문자 `kebab-case`로 사용한다.
-- API 함수는 동작과 대상을 드러내는 이름을 사용한다. 예: `createPredictionEvent`.
+- API 함수는 동작과 대상을 드러내는 이름을 사용한다. 예: `createBettingEvent`.
 
 ## TypeScript
 
@@ -66,10 +66,10 @@ src/features/<domain>/
 
 ## Styling
 
-- Tailwind CSS 4 사용 외의 세부 디자인은 미확정 상태다. 디자인 확정 전 구현 범위와 스타일 격리 방법은 [`styling.md`](./styling.md)의 스타일 소켓 계약을 따른다.
+- 컬러·타이포그래피·spacing·radius·elevation·breakpoint는 확정되었고 [`design-system.md`](./design-system.md)의 토큰을 따른다. 아직 확정되지 않은 범위(공용 컴포넌트 규격·animation·아이콘)는 [`styling.md`](./styling.md)의 스타일 소켓 계약을 따른다.
 - 컴포넌트의 상태와 variant는 색상이나 class 이름이 아니라 제품 의미로 모델링한다.
 - 단일 화면을 위해 별도의 CSS-in-JS 또는 UI 라이브러리를 추가하지 않는다.
-- 반응형 화면, 긴 텍스트, 확대, 로딩 및 오류 상태에서 레이아웃을 확인한다.
+- 데스크톱 웹 전용이다. 긴 텍스트, 확대, 로딩 및 오류 상태에서 레이아웃을 확인한다.
 - 반복이 실제로 확인되기 전에는 class 조합이나 컴포넌트를 성급하게 추상화하지 않는다.
 
 ## Package Management

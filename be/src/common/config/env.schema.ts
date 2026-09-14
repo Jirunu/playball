@@ -1,5 +1,90 @@
 import { z } from 'zod';
 
+/**
+ * 개발용 로컬 체인의 체인 ID.
+ *
+ * 이 목록 **밖**이면 퍼블릭 체인으로 본다. 퍼블릭 체인은 블록이 이미 수천만 개라
+ * 인덱서 시작 블록을 반드시 지정해야 한다(아래 refine, S15P21A503-454).
+ */
+export const LOCAL_CHAIN_IDS: ReadonlySet<number> = new Set([
+  31337, // hardhat
+  1337, // ganache
+]);
+
+/**
+ * 레이트리밋 설정 (S15P21A503-483, 감사 §10-3).
+ *
+ * 482 가 해싱을 비동기로 바꿔 *"서버가 죽은 것처럼 보이는 것"* 을 막았고, 이 상한이
+ * *"CPU·외부 API 비용을 태우는 것"* 을 막는다. 둘이 한 쌍이다.
+ *
+ * 🔴 **값을 환경변수로 뺀 이유가 시연이다.** 같은 와이파이를 쓰면 여러 명이 한 공인 IP 로
+ * 묶인다 — 발표·심사 당일에 상한이 걸리는 것이 가장 나쁜 결과라, 그 자리에서 넉넉히 올릴
+ * 수 있어야 한다.
+ *
+ * ⚠️ **아래 `envSchema` 와 {@link readThrottleEnv} 가 이 한 정의를 공유한다.** 상한을
+ * 라우트별로 다르게 주려면 `@Throttle` 데코레이터가 값을 알아야 하는데, 데코레이터는
+ * **모듈 로드 시점**에 평가되어 `ConfigService` 보다 이르다. 그래서 같은 스키마로
+ * `process.env` 를 한 번 더 읽는다 — 값을 두 벌 적지 않기 위해 상수를 여기 하나로 둔다.
+ */
+const THROTTLE_ENV = {
+  /** 일반 경로 허용 횟수 (조회 등). 화면 하나가 여러 번 부른다 */
+  THROTTLE_DEFAULT_LIMIT: z.coerce.number().int().min(1).default(120),
+  /** 일반 경로 측정 구간 (ms) */
+  THROTTLE_DEFAULT_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+  /**
+   * 인증 경로(로그인·가입) 허용 횟수.
+   *
+   * scrypt 1회가 33ms 다(S15P21A503-482 실측). 10회면 0.33초어치이고, 사람이 오타를
+   * 내도 분당 10번을 넘기지는 않는다.
+   */
+  THROTTLE_AUTH_LIMIT: z.coerce.number().int().min(1).default(10),
+  /** 인증 경로 측정 구간 (ms) */
+  THROTTLE_AUTH_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+  /**
+   * AI 질의 허용 횟수.
+   *
+   * 🔴 **다른 것과 비용 축이 다르다** — CPU 가 아니라 **외부 API 요금**이다. 느려지는
+   * 것이 아니라 청구서가 커지므로 더 좁게 잡는다.
+   */
+  THROTTLE_AI_LIMIT: z.coerce.number().int().min(1).default(5),
+  /** AI 질의 측정 구간 (ms) */
+  THROTTLE_AI_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+} as const;
+
+/**
+ * `@Throttle` 데코레이터가 쓰는 레이트리밋 값을 읽는다.
+ *
+ * 🔴 **`ConfigService` 를 쓸 수 없어서 있는 함수다.** 데코레이터는 클래스 정의 시점(=모듈
+ * import)에 평가되는데 그때는 Nest 의 DI 가 아직 없다. 대신 {@link THROTTLE_ENV} 를
+ * 그대로 써서 **기본값과 검증 규칙이 `envSchema` 와 갈라지지 않게** 한다.
+ *
+ * ## ⚠️ 여기서 읽는 값은 `be/.env` **파일로는 바꿀 수 없다**
+ *
+ * 이 함수는 `process.env` 를 직접 본다. 그런데 그 파일을 `process.env` 에 넣어 주는 것은
+ * `ConfigModule.forRoot()` 이고, **그것이 이 함수보다 나중에 돈다.** `app.module.ts` 가
+ * 맨 위에서 도메인 모듈을 import 하므로 컨트롤러의 `@Throttle` 이 먼저 평가되기 때문이다.
+ * 실측 순서는 `readThrottleEnv` ×2 (auth · AI) → `ConfigModule.forRoot` 였다.
+ *
+ * | 값 | 읽는 경로 | `be/.env` 파일 |
+ * |---|---|---|
+ * | `THROTTLE_DEFAULT_*` | `ThrottlerModule.forRootAsync` → `ConfigService` | ✅ 먹는다 |
+ * | `THROTTLE_AUTH_*` · `THROTTLE_AI_*` | 이 함수 (`@Throttle` 데코레이터) | ❌ **무시된다** |
+ *
+ * **운영·개발 배포에는 영향이 없다.** dev·prod 는 Compose 가 `/etc/pred-block/*.env` 를
+ * 컨테이너 환경변수로 넣으므로 진짜 `process.env` 다. 테스트도 jest `setupFiles` 의
+ * `test/setup-env.ts` 가 모듈 import 보다 먼저 돌아 정상이다. **어긋나는 것은 로컬
+ * `pnpm dev` 하나뿐이고**, 거기서 인증·AI 상한을 바꾸려면 파일이 아니라 셸 환경변수로 준다.
+ *
+ * @returns 검증·형변환이 끝난 레이트리밋 값
+ */
+export function readThrottleEnv() {
+  return z.object(THROTTLE_ENV).parse(process.env);
+}
+
+/**
+ * @file 환경변수 스키마 및 런타임 검증 (Environment Variables Schema)
+ * @description Zod 기반으로 서버 기동 시 필요한 환경변수 유효성을 검증하고 타입 안전한 Env 타입을 제공한다.
+ */
 export const envSchema = z
   .object({
     NODE_ENV: z
@@ -11,46 +96,274 @@ export const envSchema = z
     CHAIN_ADAPTER: z.enum(['mock', 'rpc']),
     CHAIN_ID: z.coerce.number().int().default(31337),
     CHAIN_RPC_URL: z.string().url().optional(),
-    // 인덱서가 읽고 관리자가 쓰는 두 고정 주소. 커서가 주소마다 따로다(S15P21A503-157).
-    // 데모 시절의 CHAIN_CONTRACT_ADDRESS 는 제거됐다 — 가리키던 컨트랙트가 사라졌다.
+    /** PredictionMarket 스마트 컨트랙트 주소 */
     CHAIN_MARKET_ADDRESS: z
       .string()
       .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
+    /** PointToken 스마트 컨트랙트 주소 */
     CHAIN_POINT_TOKEN_ADDRESS: z
       .string()
       .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
-    // 관리자 전송용 개인키. createEvent·settle·cancel 과 포인트 민팅을 이 계정으로 보낸다.
-    // 민터 키를 따로 두지 않은 근거는 ADR(S15P21A503-166)에 남긴다.
-    // .env 에만 두고 절대 커밋하지 않는다.
+    /** 관리자 전송용 계정 개인키 (이벤트 생성, 정산, 취소 및 포인트 충전 민팅 트랜잭션 서명) */
     CHAIN_ADMIN_PRIVATE_KEY: z
       .string()
       .regex(/^0x[0-9a-fA-F]{64}$/, '개인키는 0x + 64자 hex 여야 합니다')
       .optional(),
-    // 배치 릴레이어용 개인키. 관리자 키와 **분리한다** —
-    // 이 키가 새면 가스만 털리고, 관리자 키가 새면 이벤트를 임의로 생성·정산할 수 있다.
+    /** 베팅 릴레이어용 계정 개인키 (사용자 서명 배치 트랜잭션 대납 전송) */
     CHAIN_RELAYER_PRIVATE_KEY: z
       .string()
       .regex(/^0x[0-9a-fA-F]{64}$/, '개인키는 0x + 64자 hex 여야 합니다')
       .optional(),
+    /**
+     * 블록 최종성 확인 블록수. **두 곳이 쓰지만 이제 둘 다 폴백 전용이다**
+     * (S15P21A503-430 · S15P21A503-509).
+     *
+     * | 쓰는 곳 | 역할 | 태그를 주는 노드에서는 |
+     * |---|---|---|
+     * | `RpcFinalityAdapter` (충전 확정) | 확정 경계 = `최신 − 이 값` | 쓰이지 않는다 — `finalized` 가 경계다 (430) |
+     * | `indexer.service.ts` 의 `safeHead` | 체인 머리보다 몇 블록 뒤에서 따라갈지 | 쓰이지 않는다 — `finalized` 까지만 읽는다 (509) |
+     *
+     * 🔴 **그래서 이 값은 `finalized` 태그를 못 주는 노드에서만 의미가 있다.** 그 노드에서는
+     * 두 역할이 여전히 살아 있고 둘 다 이 값을 쓴다 — 낮추면 확정 판정과 인덱싱이 **함께**
+     * 얕아진다. 반대로 태그를 주는 노드에서는 이 값을 어떻게 두어도 동작이 바뀌지 않는다.
+     *
+     * 두 역할이 갈라지면 변수를 나누어야 했는데, **갈라지는 대신 둘 다 태그로 넘어갔다.**
+     * 그래서 분리가 필요 없다.
+     */
     CHAIN_CONFIRMATIONS: z.coerce.number().int().min(0).default(5),
-    INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
-    INDEXER_BATCH_BLOCKS: z.coerce.number().int().min(1).default(500),
-    // 화면 마감 = closesAt − 이 값(초). 접수는 화면 마감까지만 받고, 그 시점에 남은 대기 건을
-    // 강제 제출한다. 배치가 체인에 도착할 때 아직 closesAt 이전이므로 정상 수용된다.
+
+    // ── RPC 인내심 (S15P21A503-455, 감사 CHN-08) ────────────────────────
     //
-    // 이름·단위는 합의 가이드 D13 이 정했다 — 초 단위이고 CLOSE_MARGIN_SECONDS 다.
-    // **기본값을 두지 않는다.** 환경마다 맞는 값이 다르고(로컬 15초 / Sepolia 60초),
-    // 틀려도 아무 에러 없이 조용히 오작동한다 — CHAIN_CONFIRMATIONS 의 기본값 5가
-    // 로컬에서 "이벤트가 하나도 안 잡히는데 에러도 안 나는" 함정이 된 것과 같은 성질이다.
-    // 한 번은 의식적으로 정하게 한다.
+    // 🔴 **읽기와 쓰기를 나눈 것이 핵심이다.** 짧은 타임아웃은 읽기에서 순수한 이득이지만
+    // (실패해도 다음 틱이 다시 읽는다), 전송 중 타임아웃은 *"실패"* 가 아니라 **"갔는지
+    // 모른다"** 라서 원장 줄이 미결로 남는다. 자세한 근거는 `adapters/rpc-connection.ts`.
+    //
+    // 설정하지 않으면 ethers 기본값(300초 · 12회)이 정책이 된다.
+
+    /** RPC **읽기** 한 호출의 최대 대기 (ms). 재시도 시간까지 포함한 마감이다 */
+    CHAIN_RPC_TIMEOUT_MS: z.coerce.number().int().min(100).default(10_000),
+    /** RPC **읽기** 최대 시도 횟수 */
+    CHAIN_RPC_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3),
+    /** RPC **쓰기** 한 호출의 최대 대기 (ms). 읽기보다 관대하다 */
+    CHAIN_RPC_SEND_TIMEOUT_MS: z.coerce.number().int().min(100).default(30_000),
+    /**
+     * RPC **쓰기** 최대 시도 횟수.
+     *
+     * 🔴 **기본값 1 은 "재시도하지 않는다" 는 뜻이고, 그게 의도다.** 같은 서명본을 다시
+     * 보내는 판단은 원장을 보는 복구 루틴의 몫이지 HTTP 계층이 몰래 할 일이 아니다.
+     * 올리기 전에 `rpc-connection.ts` 의 `DEFAULT_WRITE_RPC_OPTIONS` 주석을 읽어라.
+     */
+    CHAIN_RPC_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(1),
+
+    ...THROTTLE_ENV,
+
+    /** 인덱서 블록 폴링 주기 (ms) */
+    INDEXER_POLL_MS: z.coerce.number().int().min(500).default(3000),
+    /** 인덱서 1회 조회 최대 블록 범위 */
+    INDEXER_BATCH_BLOCKS: z.coerce.number().int().min(1).default(500),
+    /**
+     * 커서가 아직 없을 때 **처음 조회할 블록**(이 블록을 포함해서 읽는다).
+     *
+     * 커서 행이 한 번 생기면 이 값은 무시된다 — 재시작마다 되돌아가지 않는다.
+     *
+     * 기본값 1 은 이 값이 없던 시절의 동작과 정확히 같다(커서 0 → 1번 블록부터).
+     * 로컬 hardhat 은 블록이 몇 개뿐이라 1 이 맞다.
+     *
+     * 🔴 퍼블릭 체인에서는 **반드시 배포 블록으로 올린다.** Amoy 배포 블록이
+     * 47,108,374 인데 1 부터 훑으면 500 블록씩 94,217 틱(약 78시간)을 돌고,
+     * 그 전에 공개 RPC 가 차단한다. 그러면 인덱서가 아무것도 잡지 못하는데
+     * **에러도 로그도 나지 않는다.** 값은 contracts/deployments/<chainId>.json 의
+     * deploymentBlock 에서 가져온다.
+     *
+     * 🔴 반대로 이 값을 큰 채로 로컬로 되돌리면 커서 시작점이 체인 머리보다 앞서서
+     * 역시 아무것도 인덱싱하지 않는다. 그 상태는 planAddresses 가 경고 로그로 알린다.
+     */
+    INDEXER_START_BLOCK: z.coerce.number().int().min(1).default(1),
+    /**
+     * 민팅 최종 확정 판정 폴링 주기 (ms).
+     *
+     * 충전 완료가 이 주기만큼 더 걸리므로 복구 루틴(분 단위)보다 짧게 둔다.
+     * 충전 API 응답 시간은 이 값과 무관하다 — 선반영은 체인을 기다리지 않는다.
+     */
+    MINT_FINALITY_POLL_MS: z.coerce.number().int().min(500).default(3000),
+    /** 릴레이어 배치 폴링 주기 (ms) */
+    RELAYER_POLL_MS: z.coerce.number().int().min(500).default(3000),
+    /** 릴레이어 단일 배치 최대 베팅 건수 */
+    RELAYER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
+    /** 릴레이어 배치 제출 최대 대기 시간 (ms) */
+    RELAYER_MAX_WAIT_MS: z.coerce.number().int().min(500).default(5000),
+    /**
+     * 베팅 서명 만료 임박 제외 마진 (초).
+     *
+     * **이름과 달리 릴레이어 전용이 아니다.** 두 곳에서 같은 뜻으로 쓰인다.
+     *   - `relayer.service.ts` `expireStaleBets` — `deadline ≤ now + 이 값` 인 대기 건을
+     *     REJECTED 로 바꾸고 예약을 해제한다
+     *   - `bets.service.ts` `assertDeadline` — 접수 요청의 `deadline` 이 그만큼도 안 남았으면
+     *     **400 으로 거절**한다. 접수되자마자 만료될 건에 잔액을 묶지 않기 위한 것이다
+     *
+     * 그래서 이 값을 올리면 워커의 만료 판정만이 아니라 **접수가 받아 주는 서명의 하한**도
+     * 함께 올라간다. `CLOSE_MARGIN_SECONDS` 와의 대소관계가 뒤집히면 안 되는 이유가 이것이다
+     * (파일 아래 refine 참고).
+     *
+     * 로컬 10 / Amoy 20 — Amoy 실측 전송 소요는 약 2초다 (S15P21A503-370).
+     *
+     * ## 이 값이 자금 누수 창이었다 — 지금은 아니다 (S15P21A503-451)
+     *
+     * 감사(RLY-06·RLY-17)는 이 마진을 *"예약 모델에 남은 유일한 자금 누수 창"* 으로
+     * 지목했다. 만료가 예약을 놓은 직후 그 서명의 트랜잭션이 `deadline` 안에 채굴되면
+     * 토큰은 나가는데 `hardBalance` 는 그대로였기 때문이다.
+     *
+     * **이제 `expireStaleBets` 가 놓기 전에 `isNonceUsed(..., 'pending')` 로 체인에
+     * 묻는다.** 이미 논스가 소비됐으면 만료시키지 않고 인덱서에 넘긴다. 그래서 이 값을
+     * 키워도 누수가 커지지 않는다 — 이 값이 정하는 것은 이제 *"얼마나 일찍 포기하는가"*
+     * 뿐이다.
+     */
+    RELAYER_EXPIRY_MARGIN_SECONDS: z.coerce.number().int().min(0).default(10),
+    /**
+     * 서명된 민팅 트랜잭션 **재브로드캐스트** 판단 임계 시간 (분).
+     *
+     * 민팅 전송이 `CHAIN_UNREACHABLE`·`NONCE_CONFLICT` 로 실패하면 원장 줄이
+     * `PAID` + `mintRawTx` 있음으로 남는데, **실제로 나갔는지 알 수 없다.**
+     * 이 시간만큼 지나도 확정되지 않으면 **같은 서명본을 다시 브로드캐스트한다.**
+     *
+     * ## S15P21A503-357 이 이 값의 위험을 크게 줄였다
+     *
+     * 이전에는 재전송이 *신규 논스로 새 트랜잭션을 만드는 것*이라 **짧게 잡으면 채굴 중인
+     * 트랜잭션을 두 번 민팅**했다. 지금은 재전송이 같은 서명본의 재브로드캐스트라 두 번
+     * 채굴될 수 없다 — 짧게 잡아도 이중 민팅이 아니고 노드가 `already known` 으로 답한다.
+     *
+     * 그래도 **기본값은 두지 않는다.** 짧으면 정상 채굴 대기 중인 트랜잭션을 매번 다시
+     * 보내 노드를 무의미하게 두드리고, 길면 사용자가 그만큼 포인트를 확정받지 못한다.
+     * 환경마다 맞는 값이 다르고 틀려도 아무 에러 없이 조용히 오작동한다.
+     *
+     *   로컬(즉시 채굴) / Amoy(블록 1초 × 확정 5) 모두 30 을 쓴다.
+     */
+    CHARGE_REMINT_AFTER_MINUTES: z.coerce
+      .number({
+        error:
+          'CHARGE_REMINT_AFTER_MINUTES 는 필수입니다 (기본값 없음). 예: 30',
+      })
+      .int()
+      .min(1),
+    /**
+     * 충전 민팅 전송 처리기 폴링 주기 (ms) (S15P21A503-357).
+     *
+     * **이 주기가 곧 선지급과 민팅 전송 사이의 지연이다.** 전송이 요청 경로에서 워커로
+     * 옮겨졌으므로(`charge-mint.worker.ts`) 첫 전송도 이 폴링을 기다린다.
+     *
+     * 기본값이 `MINT_FINALITY_POLL_MS` 와 같은 3초다. 사용자는 이미 Soft 를 받아 응답을
+     * 받았고 Hard 는 어차피 `CHAIN_CONFIRMATIONS` 만큼 뒤이므로, 여기서 초 단위를 아끼는
+     * 것은 의미가 없다 — 대신 후보 조회가 인덱스를 타는 가벼운 질의라 3초도 부담이 아니다.
+     */
+    CHARGE_MINT_POLL_MS: z.coerce.number().int().min(1000).default(3000),
+    /**
+     * 한 민팅을 브로드캐스트할 최대 횟수 (S15P21A503-359, 정책 §5-3).
+     *
+     * 넘으면 워커가 재브로드캐스트를 멈추고 복구 서비스가
+     * `MINT_DELAY_MANUAL_REVIEW:` 를 붙인다. 상한이 없으면 체인이 오래 죽었을 때
+     * 같은 서명본을 영원히 다시 보낸다.
+     *
+     * ⚠️ **상한을 넘겨도 원장 줄은 `PAID` 이고 Soft 도 유지된다.** 지연은 실패의 증거가
+     * 아니다 — 여기서 회수하면 늦게 채굴된 민팅이 잔액 없이 확정된다. 이 값은
+     * *"자동 재시도를 멈추고 사람을 부르는 지점"* 이지 잔액 판단이 아니다.
+     *
+     * **기본값을 둔다.** `CHARGE_REMINT_AFTER_MINUTES` 가 기본값을 두지 않은 이유는
+     * 그쪽이 이중 지급으로 이어졌기 때문인데(S15P21A503-357 이 그것도 없앴다), 이 값은
+     * 틀려도 조용한 오작동이 아니다 — 짧으면 수동 확인 표시가 일찍 붙고(유실 없음),
+     * 길면 노드를 좀 더 두드린다.
+     */
+    CHARGE_REMINT_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3),
+    /**
+     * 충전 장애 복구 루틴 폴링 주기 (ms) (S15P21A503-359).
+     *
+     * 🔴 **`CHARGE_MINT_POLL_MS`(전송, 3초)와 다른 루프다.** 전송은 사용자가 기다리는
+     * 지연이라 초 단위지만, 복구는 분 단위 임계(`CHARGE_REMINT_AFTER_MINUTES`)를 넘긴
+     * 줄만 집으므로 자주 돌 이유가 없다. 인출 복구와 같은 값이다.
+     *
+     * ⚠️ S15P21A503-357 이 같은 이름의 옛 변수를 `CHARGE_MINT_POLL_MS` 로 바꿔 없앴다.
+     * 이 변수는 **그것과 다른 것이다** — 그때는 전송과 복구가 한 루프였고 지금은 둘이다.
+     */
+    CHARGE_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    /**
+     * 재조직 감지 루틴 폴링 주기 (ms) (S15P21A503-431).
+     *
+     * 🔴 **`CHARGE_RECOVERY_POLL_MS` 와 나눠 둔다.** 359 는 재조직 감지를 충전 복구 틱
+     * 안에서 돌렸지만, 431 이 그 감지를 도메인 공용(`src/reorg/`)으로 올리면서 두 루프가
+     * 됐다. 충전 복구 루프는 그대로 살아 있으므로(낙오 줄 판별 · 원장·체인 대사) 한
+     * 변수를 공유하면 **한쪽 주기를 조정할 때 다른 쪽이 함께 움직인다.**
+     *
+     * 기본값이 충전·인출 복구와 같은 60초다 — 재조직은 분 단위로 봐도 늦지 않고,
+     * 정상 운영에서는 감시 창이 비어 있어 대부분의 틱이 RPC 를 한 번도 쓰지 않는다.
+     */
+    REORG_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    /**
+     * 재조직 감시 대상으로 볼 블록 깊이 (S15P21A503-359).
+     *
+     * 최신 블록에서 이만큼 아래까지의 `chain_events` 블록만 재조직 여부를 다시 확인한다.
+     * 확정된 줄 전부를 매 틱 다시 판정하면 확정이 쌓일수록 RPC 가 선형으로 는다.
+     *
+     * 🔴 **폴백 전용이다** ([S15P21A503-430](https://ssafy.atlassian.net/browse/S15P21A503-430)).
+     * `finalized` 태그를 주는 노드에서는 감시 하한이 **그 태그가 가리키는 번호**다 —
+     * 결정적 최종성이라 그 아래는 뒤집힐 수 없고, 우리가 고른 숫자가 아니라 체인이 준
+     * 값이다. 이 변수는 태그를 못 주는 노드에서만 쓰인다.
+     *
+     * **왜 폴백에서 `CHAIN_CONFIRMATIONS` 를 그대로 쓰지 않나.** 그쪽은 확정 경계이고
+     * 이쪽은 감시 하한인데, **확인 수 규칙이 확률적이라 둘이 같으면 안 된다** — 한 번
+     * `FINAL` 로 찍은 블록도 뒤집힐 수 있으므로 하한이 경계보다 깊어야 재검사 대상에
+     * 남는다. 기본 500 은 Amoy 권장값 `CHAIN_CONFIRMATIONS=5`(S15P21A503-431 에서 64 →
+     * 5) 의 100배이고, 옛 64 기준으로도 약 7.8배였다 — 어느 쪽이든 충분히 깊다.
+     * (`finalized` 지원 노드에서는 뒤집히지 않으므로 둘이 같아도 된다.)
+     *
+     * **시간이 아니라 블록 수인 이유**: 체인 속도가 달라도 뜻이 흔들리지 않는다.
+     * 500 은 Amoy 1초 블록 기준 약 8분이다
+     * ([S15P21A503-370](https://ssafy.atlassian.net/browse/S15P21A503-370) 실측).
+     *
+     * ⚠️ 폴백 경로에서는 **여전히 임의의 값이고 이보다 깊은 재조직은 못 잡는다.**
+     */
+    REORG_WATCH_BLOCKS: z.coerce.number().int().min(1).default(500),
+    /**
+     * 사용자 한 명의 Soft 총액 상한 (S15P21A503-356, 정책 §5-3).
+     *
+     * **상한은 장애 시 손실의 상한이다.** 체인이 죽어 있는 동안 선지급된 Soft 는 계속
+     * 쌓이는데, 상한이 없으면 확정 실패 시 회수할 금액이 무한이고 그 사이 그 Soft 로
+     * 접수된 베팅이 전부 죽는다.
+     *
+     * `BIGINT` 컬럼과 비교되는 값이라 읽는 쪽이 `bigint` 로 변환해 쓴다
+     * (`point-transactions.service.ts` 의 `softGrantLimits`).
+     *
+     * **기본값을 둔다.** 틀려도 조용한 오작동이 아니라 명시적 거절(`FAILED` +
+     * `REFUND_REQUIRED:` 사유)로 드러난다. `CHARGE_REMINT_AFTER_MINUTES` 가 기본값을
+     * 두지 않은 이유는 그쪽이 이중 지급으로 이어지기 때문이고, 이 값은 그렇지 않다.
+     */
+    SOFT_BALANCE_MAX_PER_USER: z.coerce.number().int().min(1).default(100_000),
+    /**
+     * 사용자 한 명의 미확정(`PAID`) 충전 건수 상한 (S15P21A503-356, 정책 §5-3).
+     *
+     * 정책 §5-4 의 *"장기 지연 시 신규 선지급 중단"* 을 이 값이 겸한다 — 확정이 안 되면
+     * 미확정 건수가 쌓이고, 상한에 닿으면 그 사용자는 더 선지급받지 못한다.
+     * 전역 스위치를 따로 두지 않는다.
+     */
+    SOFT_PENDING_MAX_COUNT: z.coerce.number().int().min(1).default(5),
+    /**
+     * 인출 접수 후 이 시간만큼 지나도 `REQUESTED` + `txHash` 가 비어 있으면
+     * 전송이 안 나간 것으로 보고 판별에 들어간다 (S15P21A503-199).
+     *
+     * **`CHARGE_REMINT_AFTER_MINUTES` 와 달리 기본값을 둔다.** 충전은 이 값이 유일한
+     * 판단 근거라 틀리면 곧장 이중 지급이 나지만, 인출은 컨트랙트에 논스 소비 여부를
+     * 직접 물어보고(`ChainPort.isNonceUsed`) **그 답이 판정을 확정한다.** 이 값은
+     * *브로드캐스트 직후 아직 채굴 전인 건을 건드리지 않기 위한 여유*일 뿐이라,
+     * 틀려도 조용한 오작동으로 이어지지 않는다.
+     */
+    WITHDRAW_RECOVER_AFTER_MINUTES: z.coerce.number().int().min(1).default(30),
+    /** 미전송 인출 복구 루틴 폴링 주기 (ms) */
+    WITHDRAW_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    /** 화면 마감 여유 마진 (초). 화면 마감 = closesAt - CLOSE_MARGIN_SECONDS */
     CLOSE_MARGIN_SECONDS: z.coerce
       .number({
-        // 기본값이 없으므로 이 메시지가 "왜 안 뜨는지" 를 알려주는 유일한 단서다.
-        // coerce 는 값이 없으면 NaN 이 되어 기본 메시지가 'expected number, received NaN' 이다.
         error:
-          'CLOSE_MARGIN_SECONDS 는 필수입니다 (기본값 없음). 로컬 15 / Sepolia 60',
+          'CLOSE_MARGIN_SECONDS 는 필수입니다 (기본값 없음). 로컬 15 / Amoy 45',
       })
       .int()
       .min(0),
@@ -63,14 +376,48 @@ export const envSchema = z
     JWT_SECRET: z.string().min(32, '시크릿은 32자 이상이어야 합니다'),
     AI_ADAPTER: z.enum(['http', 'fallback']),
     AI_BASE_URL: z.string().url().optional(),
-    AI_TIMEOUT_MS: z.coerce.number().int().default(3000),
+    // 질의응답(POST /qna) 타임아웃. S15P21A503-182 가 이 값의 첫 사용처다.
+    //
+    // 15초인 근거: AI 담당자 확인으로 **일반적인 응답이 5초**다. 타임아웃을 그 값에 맞추면
+    // 정상 응답의 절반이 502 가 되므로 3배를 여유로 둔다. 모델을 바꿀 수 있다고 해서 더 그렇다.
+    // 30초까지 올리면 근거 부족 폴백(RAG → LLM → 웹 검색 → LLM 재호출)까지 덮지만, 그 경로의
+    // 결말은 대개 고정 보류 문구라 30초 기다리게 하느니 끊고 재시도시키는 편이 낫다.
+    //
+    // ⚠️ AI 쪽에는 상한이 없다 — qna_service 의 OpenAI 클라이언트가 timeout 인자를 주지 않아
+    // SDK 기본값(600초 + 재시도 2회)으로 돈다. **이 값이 /qna 호출 경로의 유일한 상한이다.**
+    AI_TIMEOUT_MS: z.coerce.number().int().default(15000),
+    // 사전 정보 조회(GET /api/pregame) 전용 타임아웃 (S15P21A503-504).
+    //
+    // AI_TIMEOUT_MS 와 나눠 둔 이유는 두 호출의 성격이 다르기 때문이다. 사전 정보 한 번은
+    // 순위표 조회 30초 + 최근 5경기 20초 ×2 + 뉴스 2회 + LLM 추출 2회라 15초로도 끝나지
+    // 않는다. 그렇다고 AI_TIMEOUT_MS 를 60초로 올리면 챗봇(S15P21A503-182)이 60초짜리
+    // 사용자 요청이 된다. 한쪽은 백그라운드 잡, 한쪽은 화면이 기다리는 요청이다.
+    AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(60000),
+    // 경기 일정 조회(GET /api/schedule) 전용 타임아웃 (S15P21A503-490).
+    //
+    // 위 둘 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(3초)로는 못 끝난다 — AI 가
+    // kbo-scraper 를 부를 때 자기 쪽 httpx 타임아웃이 30초라, 스크래퍼가 느린 날은
+    // 3초에서 잘리고 그날 일정이 통째로 빈다. 그렇다고 AI_PREGAME_TIMEOUT_MS(60초, LLM
+    // 추출용)를 쓰면 이름이 거짓말이 되고 한쪽을 조정할 때 다른 쪽이 딸려 움직인다.
+    // 35초 = 저쪽 30초 + 왕복 여유.
+    AI_SCHEDULE_TIMEOUT_MS: z.coerce.number().int().default(35000),
+    // 경기 복기 생성(POST /api/recap) 전용 타임아웃 (S15P21A503-494).
+    //
+    // 앞의 셋 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(15초)·AI_SCHEDULE_TIMEOUT_MS(35초)로는
+    // 못 끝나고, 남는 AI_PREGAME_TIMEOUT_MS(60초)는 **AI 자신의 상한과 같은 값이다** —
+    // routers/recap.py 가 httpx 30초짜리 호출을 둘 연달아 한다(박스스코어 → 복기 생성).
+    // 60초를 걸면 AI 가 502 를 돌려주기 직전에 BE 가 먼저 끊어, 로그에 남는 실패 원인이
+    // 타임아웃으로 뭉개진다.
+    //
+    // ⚠️ 이 잡은 **재시도하지 않는다.** 실패한 경기는 요약 없이 그대로 남고 로그가 유일한
+    // 흔적이라, 실패 원인이 구분되는 데 값을 치를 이유가 있다. 70초 = 저쪽 60초 + 왕복 여유.
+    AI_RECAP_TIMEOUT_MS: z.coerce.number().int().default(70000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
   })
-  // 인덱서가 두 주소를 각자의 커서로 읽는다(S15P21A503-157).
-  // 하나만 있으면 그쪽 로그만 들어와 반쪽짜리 화면이 되므로 둘을 함께 요구한다.
+  // RPC 모드일 때 마켓 및 포인트토큰 컨트랙트 주소 필수 검증
   .refine(
     (e) =>
       e.CHAIN_ADAPTER !== 'rpc' ||
@@ -80,12 +427,11 @@ export const envSchema = z
         'CHAIN_ADAPTER=rpc이면 CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS가 필수',
     },
   )
-  // 관리자 전송 경로(clients/chain/admin-tx.port.ts)가 요구하는 값.
-  // 조건부로 둔 덕에 CHAIN_ADAPTER=mock 인 .env.test 는 비밀값 없이 통과한다.
+  // RPC 모드일 때 관리자 트랜잭션 서명용 개인키 필수 검증
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_ADMIN_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_ADMIN_PRIVATE_KEY가 필수',
   })
-  // 두 주소가 같으면 커서 두 행이 같은 id 가 되어 서로를 덮어쓴다.
+  // 마켓과 포인트토큰 주소 중복 방지 (독립 인덱서 커서 유지)
   .refine(
     (e) =>
       !e.CHAIN_MARKET_ADDRESS ||
@@ -97,13 +443,16 @@ export const envSchema = z
         'CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS는 서로 달라야 합니다',
     },
   )
-  // 릴레이어(S15P21A503-186)가 요구하는 값. 위와 따로 둔 이유는 메시지를 나눠서
-  // "무엇이 빠졌는지" 가 각각 보이게 하기 위해서다.
+  // RPC 모드일 때 릴레이어 배치 서명용 개인키 필수 검증
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RELAYER_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RELAYER_PRIVATE_KEY가 필수',
   })
-  // 관리자와 릴레이어는 서로 다른 계정이어야 한다. 같으면 키 분리의 의미가 사라지고,
-  // 배치 제출과 관리자 트랜잭션이 같은 논스 공간을 다투게 된다.
+  // HTTP 모드일 때 AI 서버 주소 필수 검증 (S15P21A503-504).
+  // 없으면 부팅은 되고 첫 수집에서야 터진다 — 그때는 정오라 사람이 안 보고 있다.
+  .refine((e) => e.AI_ADAPTER !== 'http' || !!e.AI_BASE_URL, {
+    message: 'AI_ADAPTER=http이면 AI_BASE_URL이 필수',
+  })
+  // 관리자 계정과 릴레이어 계정 분리 검증 (논스 경합 방지 및 권한 분리)
   .refine(
     (e) =>
       !e.CHAIN_ADMIN_PRIVATE_KEY ||
@@ -115,9 +464,57 @@ export const envSchema = z
         'CHAIN_ADMIN_PRIVATE_KEY와 CHAIN_RELAYER_PRIVATE_KEY는 서로 달라야 합니다',
     },
   )
-  // 두 시크릿을 같은 값으로 두면 하나가 새는 순간 둘 다 무력화된다.
+  // 지갑 챌린지 시크릿과 JWT 시크릿 분리 검증
   .refine((e) => e.WALLET_CHALLENGE_SECRET !== e.JWT_SECRET, {
     message: 'WALLET_CHALLENGE_SECRET과 JWT_SECRET은 서로 달라야 합니다',
-  });
+  })
+  // 🔴 두 마진의 대소관계 검증 (S15P21A503-370 §4 C2)
+  //
+  // 릴레이어 한 틱은 ① 만료 거절 → ② 화면 마감 전이 → ③ 강제 플러시 순서로 돈다
+  // (`relayer.service.ts` `processBatches`). ①이 ③보다 먼저다.
+  //
+  // 화면 마감 시점은 `now ≈ closesAt − CLOSE_MARGIN_SECONDS` 이고, 그 이벤트의 잔여
+  // 베팅은 `deadline` 이 최대 `closesAt` 이다. ①을 통과하려면
+  //
+  //   closesAt > now + RELAYER_EXPIRY_MARGIN_SECONDS
+  //   ⇔ CLOSE_MARGIN_SECONDS > RELAYER_EXPIRY_MARGIN_SECONDS
+  //
+  // 이어야 한다. 어기면 **강제 플러시가 밀어낼 건을 그 직전 줄이 먼저 거절한다** —
+  // 마감 직전 베팅이 통째로 사라지는데 에러도 로그도 "정상 만료" 로만 남는다.
+  //
+  // 같은 부등식이 접수 계층도 지킨다. `bets.service.ts` 는 `assertOpen`(409)과
+  // `assertDeadline`(400)을 둘 다 거는데, 이 관계가 뒤집히면 **화면은 열려 있는데
+  // 접수만 400 이 나는 구간**이 생긴다.
+  //
+  // 등호를 허용하지 않는다 — 같으면 경계에서 갈리는 방향이 정해지지 않는다.
+  .refine((e) => e.CLOSE_MARGIN_SECONDS > e.RELAYER_EXPIRY_MARGIN_SECONDS, {
+    message:
+      'CLOSE_MARGIN_SECONDS 는 RELAYER_EXPIRY_MARGIN_SECONDS 보다 커야 합니다 ' +
+      '— 어기면 화면 마감 시점의 강제 플러시 대상이 그 직전 틱에 만료 거절되고, ' +
+      '화면은 열려 있는데 접수만 400 이 나는 구간이 생깁니다',
+  })
+  // 🔴 퍼블릭 체인에서 인덱서 시작 블록을 안 정한 조합 검증 (S15P21A503-454)
+  //
+  // `INDEXER_START_BLOCK` 은 필드 하나만 보면 1 이 완벽히 정상이다 — 로컬 hardhat 은
+  // 블록 1 부터 훑는 것이 맞다. **틀린 것은 조합이다.**
+  //
+  // 퍼블릭 체인은 블록이 이미 수천만 개다. 1 부터 `INDEXER_BATCH_BLOCKS`(500)씩 훑으면
+  // Amoy 기준 9만 틱을 돌아야 하고 그 전에 공개 RPC 가 차단한다. 그동안 이벤트를 하나도
+  // 잡지 못하는데 **에러도 로그도 나지 않는다** — 서버는 정상으로 보인다.
+  //
+  // mock 어댑터는 체인을 읽지 않으므로 이 조합이 무의미하다. 먼저 걸러 낸다.
+  .refine(
+    (e) =>
+      e.CHAIN_ADAPTER !== 'rpc' ||
+      LOCAL_CHAIN_IDS.has(e.CHAIN_ID) ||
+      e.INDEXER_START_BLOCK > 1,
+    {
+      message:
+        '퍼블릭 체인(로컬 31337·1337 외)에서는 INDEXER_START_BLOCK 을 1 로 둘 수 없습니다 ' +
+        '— contracts/deployments/<chainId>.json 의 배포 블록 중 앞선 값을 넣으세요 ' +
+        '(Amoy 예: 47108374). 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 차단되고, ' +
+        '그동안 아무 오류도 나지 않습니다',
+    },
+  );
 
 export type Env = z.infer<typeof envSchema>;

@@ -10,6 +10,7 @@ KBO의 GetScoreBoardScroll/GetBoxScoreScroll은 비공식 내부(ASMX) API라 cu
 """
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -36,14 +37,13 @@ _PLAYER_NAME_RE = re.compile(r"^[가-힣]+")
 _INNING_RE = re.compile(r"(\d+)회")
 _ENTRY_SPLIT_RE = re.compile(r"(?<=\))\s+")
 
-_ENV = dotenv_values(Path(__file__).resolve().parent.parent / ".env")
+_ENV = {**os.environ, **dotenv_values(Path(__file__).resolve().parent.parent / ".env")}
 
 _SYSTEM_PROMPT = """당신은 KBO(한국 프로야구) 경기 결과를 사후에 복기해주는 도우미입니다.
 
 사용자 메시지로 주어지는 JSON은 이미 종료된 경기의 확정된 사실입니다. gameWinningHit/homeRuns/triples/
 doubles/errors/doublePlays는 각각 이벤트 리스트이며, 각 이벤트는 {"team": 소속팀, "halfInning": "N회초"
-또는 "N회말"(null일 수 있음), "text": KBO 원문} 형태입니다. team이 "확인불가"인 이벤트는 어느 팀인지
-근거가 없다는 뜻이니 팀을 단정하지 말고 사실(문구)만 서술합니다.
+또는 "N회말"(null일 수 있음), "text": KBO 원문} 형태입니다.
 
 반드시 지킬 규칙:
 1. 주어진 JSON에 실제로 있는 사실만 근거로 서술합니다. 없는 이닝, 선수의 구체적 플레이, 스코어 변화
@@ -53,7 +53,24 @@ doubles/errors/doublePlays는 각각 이벤트 리스트이며, 각 이벤트는
 3. 승패 예측·확률·추천 표현은 쓰지 않습니다.
 4. 문어체로 자연스러운 3~5문장의 한 문단을 작성합니다. 항목을 나열하지 말고 이야기하듯 재구성합니다.
 5. 빈 리스트이거나 값이 없는(null) 항목은 언급하지 않습니다.
-6. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다."""
+6. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다.
+7. 모든 문장의 종결어미는 "~했다"/"~였다"/"~이다" 같은 평서형으로 통일합니다.
+   "~했습니다"/"~입니다" 같은 격식체(-습니다체)는 절대 쓰지 않습니다.
+   예: "두산이 8회 초 역전 홈런으로 승기를 잡았다" (O) / "두산이 8회 초 역전
+   홈런으로 승기를 잡았습니다" (X)"""
+
+# 격식체(-습니다체) 혼입 감지 - "~했다"체로 통일하라는 프롬프트 지시를 GMS가 매번
+# 지키지는 않아서(실측), 한 번 걸리면 재생성한다(summary_service.py의 tone_filter와
+# 같은 정규식 - kbo-scraper는 별도 배포 단위라 import로 공유하지 않는다). 완성형
+# 한글에서 자모 단독 "ㅂ니다"는 매칭되지 않으므로(예: "입니다"의 ㅂ은 "입" 음절의
+# 받침) "습니다"/"입니다"만 명시적으로 잡는다.
+_POLITE_ENDING_PATTERN = re.compile(r"(습니다|입니다)")
+
+# 로스터에서 선수를 못 찾아 team을 정할 근거가 없을 때 쓰는 값. LLM에게 이 값을
+# 그대로 보여주면 "확인불가"를 팀 이름 자리의 평범한 단어로 여겨 문장에 그대로
+# 인용해버리는 문제가 실측으로 확인돼(2026-09-11 KT vs 롯데), generate_recap()이
+# LLM에 보내기 전에 이 값인 이벤트를 아예 제외한다(_known_team_events 참고).
+_UNRESOLVED_TEAM = "확인불가"
 
 
 def build_game_id(game_date: str, away_team: str, home_team: str, game_number: int = 1) -> str:
@@ -119,7 +136,7 @@ def _split_events(
         elif name and name in home_roster:
             team = home_team
         else:
-            team = "확인불가"
+            team = _UNRESOLVED_TEAM
 
         if inning is None:
             half_inning = None
@@ -199,13 +216,22 @@ def scrape_box_score(
     }
 
 
+def _known_team_events(events: list[dict]) -> list[dict]:
+    """team을 확정하지 못한 이벤트는 LLM에 보내지 않는다 - team 필드에 그대로
+    남아있으면 "확인불가"라는 내부 표시 문자열을 팀 이름으로 착각해 문장에
+    그대로 인용해버린다(실측). 이 이벤트가 담고 있던 사실(예: 어느 선수의
+    실책)은 복기 문단에서 아예 언급되지 않는다 - 팀을 특정할 수 없는 사실을
+    억지로 서술하는 것보다 안전하다."""
+    return [event for event in events if event.get("team") != _UNRESOLVED_TEAM]
+
+
 def generate_recap(box_score: dict) -> str:
     api_key = _ENV.get("GMS_API_KEY")
     base_url = _ENV.get("GMS_BASE_URL", "https://gms.ssafy.io/gmsapi/api.openai.com/v1")
     model = _ENV.get("GMS_MODEL", "gpt-4.1-mini")
 
     if not api_key:
-        return "GMS_API_KEY가 설정되지 않아 요약을 생성할 수 없습니다."
+        return "GMS_API_KEY가 설정되지 않아 요약을 생성할 수 없다."
 
     client = OpenAI(api_key=api_key, base_url=base_url)
 
@@ -216,17 +242,17 @@ def generate_recap(box_score: dict) -> str:
             "awayScore": box_score["awayScore"],
             "homeScore": box_score["homeScore"],
             "stadium": box_score["stadium"],
-            "gameWinningHit": box_score["gameWinningHit"],
-            "homeRuns": box_score["homeRuns"],
-            "triples": box_score["triples"],
-            "doubles": box_score["doubles"],
-            "errors": box_score["errors"],
-            "doublePlays": box_score["doublePlays"],
+            "gameWinningHit": _known_team_events(box_score["gameWinningHit"]),
+            "homeRuns": _known_team_events(box_score["homeRuns"]),
+            "triples": _known_team_events(box_score["triples"]),
+            "doubles": _known_team_events(box_score["doubles"]),
+            "errors": _known_team_events(box_score["errors"]),
+            "doublePlays": _known_team_events(box_score["doublePlays"]),
         },
         ensure_ascii=False,
     )
 
-    try:
+    def _call() -> str | None:
         response = client.chat.completions.create(
             model=model,
             messages=[
@@ -235,6 +261,12 @@ def generate_recap(box_score: dict) -> str:
             ],
         )
         content = response.choices[0].message.content
-        return content.strip() if content else "요약 생성에 실패했습니다 (빈 응답)."
+        return content.strip() if content else None
+
+    try:
+        recap = _call()
+        if recap is not None and _POLITE_ENDING_PATTERN.search(recap):
+            recap = _call()
+        return recap if recap is not None else "요약 생성에 실패했다 (빈 응답)."
     except Exception as e:
         return f"요약 생성 실패: {e}"
