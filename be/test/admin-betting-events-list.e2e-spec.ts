@@ -278,11 +278,26 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
       expect(typeof item.minBet).toBe('string');
       expect(typeof item.maxBet).toBe('string');
       expect(typeof item.createdAt).toBe('string');
-      // 선택지 번호만 number 다. 문자열로 바꾸면 파서가 던진다.
+      // 카드 표시용 칸 둘 (S15P21A503-553). 베팅도 연결된 경기도 없는 이벤트다.
+      expect(item.participantCount).toBe(0);
+      expect(item.game).toBeNull();
+      // 선택지 번호와 지분만 number 다. 문자열로 바꾸면 파서가 던진다.
       // 목 체인에는 온체인 풀이 없어 배당률은 센티널이 온다.
       expect(item.options).toEqual([
-        { optionIndex: 0, label: '두산 베어스', oddsBp: '0' },
-        { optionIndex: 1, label: 'LG 트윈스', oddsBp: '0' },
+        {
+          optionIndex: 0,
+          label: '두산 베어스',
+          oddsBp: '0',
+          pool: '0',
+          poolShareBp: 0,
+        },
+        {
+          optionIndex: 1,
+          label: 'LG 트윈스',
+          oddsBp: '0',
+          pool: '0',
+          poolShareBp: 0,
+        },
       ]);
     });
 

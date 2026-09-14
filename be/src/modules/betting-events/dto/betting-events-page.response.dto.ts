@@ -6,11 +6,20 @@
 
 import { ApiProperty } from '@nestjs/swagger';
 import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared';
-import { ODDS_UNAVAILABLE } from './betting-event-detail.response.dto';
+import {
+  BettingEventGameDto,
+  ODDS_UNAVAILABLE,
+} from './betting-event-detail.response.dto';
 
 /**
  * 베팅 이벤트 선택지 항목 DTO.
  * 온체인 컨트랙트 매핑용으로 0부터 시작하는 0-indexed number 타입의 optionIndex를 가진다.
+ *
+ * ## 상세의 `BettingEventDetailOptionDto` 와 필드가 같다 (S15P21A503-553)
+ *
+ * **클래스를 합치지 않는다.** 두 응답이 쓰이는 자리가 달라 설명이 달라야 하기 때문이다 —
+ * 목록은 카드의 비율 바가 읽고, 상세는 베팅 창이 읽는다. 값이 어긋날 위험은 선언이 아니라
+ * 계산 쪽에 있으므로, **변환은 한 함수(`toDetailOption`)를 공유한다.**
  */
 export class BettingEventOptionDto {
   @ApiProperty({ description: '0부터 시작하는 온체인 선택지 번호', example: 0 })
@@ -18,6 +27,37 @@ export class BettingEventOptionDto {
 
   @ApiProperty({ description: '표시용 라벨', example: '두산 베어스' })
   label!: string;
+
+  @ApiProperty({
+    description:
+      '이 선택지에 걸린 금액. 표시 단위 정수 **문자열**. 상세 응답의 같은 이름 필드와 ' +
+      '뜻·계산이 같다.\n\n' +
+      '**확정(`CONFIRMED`) 베팅만** 센다 — 접수(`QUEUED`)는 아직 체인에 없는 돈이라 ' +
+      '더하면 온체인 풀과 어긋난다.\n\n' +
+      '⚠️ **목록 카드는 이 값을 쓰지 않는다.** 비율 바가 읽는 것은 `poolShareBp` 다. ' +
+      '이 칸은 상세와 모양을 맞춰 프론트가 파서를 공유할 수 있게 하는 데 있다.',
+    example: '20000',
+  })
+  pool!: string;
+
+  @ApiProperty({
+    description:
+      '전체 풀에서 이 선택지가 차지하는 비율. **기준점(basis point) 정수**로 ' +
+      '`10000` 이 100% 다(6666 = 66.66%). 전체 풀이 0이면 `0`. ' +
+      '상세 응답의 같은 이름 필드와 뜻·계산이 같다.\n\n' +
+      '**목록 카드의 비율 바 두 칸의 폭이 이 값이다.** 값이 없으면 프론트는 폭을 반반으로 ' +
+      '그리지 않고 퍼센트를 아예 표시하지 않는다 — 같은 폭 두 칸을 사용자가 50:50 으로 ' +
+      '읽는데 실제가 25:75 면 화면이 없는 정보를 꾸며 낸 것이 되기 때문이다.\n\n' +
+      '⚠️ **`oddsBp` 에서 역산하지 않는다.** 수수료율을 프론트에 박아야 하고, 무엇보다 ' +
+      '**두 값의 출처가 다르다** — 이 값은 DB 의 확정 베팅 집계이고 `oddsBp` 는 체인이 ' +
+      '센 풀이다. 역산하면 체인 기준 숫자를 DB 기준 비율인 척 보여주게 된다.\n\n' +
+      '⚠️ **"승리 확률" 로 표시하지 않는다.** 돈이 어느 쪽에 몰렸는지를 나타내는 ' +
+      '**풀 지분**이지 예측 시장의 가격처럼 확률을 뜻하는 값이 아니다.',
+    minimum: 0,
+    maximum: 10000,
+    example: 6666,
+  })
+  poolShareBp!: number;
 
   @ApiProperty({
     description:
@@ -111,6 +151,37 @@ export class BettingEventItemDto {
     example: '2026-09-03T05:12:00.000Z',
   })
   createdAt!: string;
+
+  @ApiProperty({
+    description:
+      '이 이벤트에 참여한 사람 수 (S15P21A503-553).\n\n' +
+      '**확정(`CONFIRMED`) 베팅만 센다** — 선택지의 `pool` 과 같은 기준이다. ' +
+      '접수(`QUEUED`)를 섞으면 **"참여 1명인데 풀 0"** 인 카드가 생기고 같은 화면의 ' +
+      '온체인 배당과도 어긋난다.\n\n' +
+      '**`pool` 로 대신할 수 없다.** 금액과 사람 수는 다른 값이다 — 한 사람이 큰돈을 ' +
+      '걸면 풀은 크고 인원은 하나다.\n\n' +
+      '**중복 계산이 없다.** `bets` 의 `@@unique([eventId, walletAddress])`(1인 1이벤트 ' +
+      '1회)와 `users.walletAddress` 의 unique 가 겹쳐 이벤트당 유저는 최대 1행이라, ' +
+      '행을 그냥 세면 그것이 참여 인원이다.',
+    minimum: 0,
+    example: 1711,
+  })
+  participantCount!: number;
+
+  @ApiProperty({
+    description:
+      '이 이벤트에 연결된 KBO 경기. **`null` 이면 관리자가 손으로 만든 이벤트다** ' +
+      '(S15P21A503-553). 상세 응답의 같은 이름 필드와 모양·뜻이 같다.\n\n' +
+      '**홈/원정 판정 근거** — 생성 워커가 선택지를 `labels = [game.awayTeam, ' +
+      'game.homeTeam]` 순서로 만들기 때문에(`kbo-games/event-creation.worker.ts`), ' +
+      '**자동 생성 이벤트는** `optionIndex 0 = 원정`, `1 = 홈` 이 확정이다. ' +
+      '`null` 인 수동 생성 이벤트에는 그 규칙이 없으므로 화면이 홈 표시를 그리지 않는다 — ' +
+      '`label` 이 관리자 자유 입력이라 어느 쪽이 홈인지 알 방법이 없다.\n\n' +
+      '**이 칸은 공개다.** AI 산출물이 아니라 공개된 KBO 일정 정보라 비로그인에게도 싣는다.',
+    type: BettingEventGameDto,
+    nullable: true,
+  })
+  game!: BettingEventGameDto | null;
 }
 
 /**

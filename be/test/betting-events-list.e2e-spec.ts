@@ -88,6 +88,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
   let adminToken: string;
   let memberToken: string;
   let adminId: bigint;
+  let memberId: bigint;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -106,7 +107,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
 
     const admin = await seedUser(ADMIN);
     adminId = admin.id;
-    await seedUser(MEMBER);
+    memberId = (await seedUser(MEMBER)).id;
 
     adminToken = await issueToken(ADMIN.loginId);
     memberToken = await issueToken(MEMBER.loginId);
@@ -139,7 +140,10 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
 
   /** FK 순서대로 지운다. */
   async function clearEvents(): Promise<void> {
+    await prisma.bet.deleteMany({});
     await prisma.bettingOption.deleteMany({});
+    // 경기가 이벤트를 가리키므로 이벤트보다 먼저 끊는다 (S15P21A503-553).
+    await prisma.kboGame.deleteMany({});
     await prisma.bettingEvent.deleteMany({});
   }
 
@@ -165,7 +169,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     key: string;
     status: string;
     closesAt: Date;
-  }): Promise<void> {
+  }): Promise<bigint> {
     const projection = {
       chainId: 31337,
       txHash: `0x${overrides.key.padStart(64, '0')}`,
@@ -207,6 +211,48 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
           ...projection,
         },
       ],
+    });
+
+    return event.id;
+  }
+
+  /**
+   * 확정된 베팅 한 건을 심는다 (S15P21A503-553).
+   *
+   * 접수 API 를 거치지 않는다 — 이 스펙이 보려는 것은 **읽는 쪽**이고, 서명·논스·잔액까지
+   * 실제로 태우면 목록과 무관한 실패가 섞인다. `@@unique([eventId, walletAddress])` 때문에
+   * 한 이벤트에 지갑 하나당 한 번만 심을 수 있다 — 그것이 곧 참여 인원의 정의다.
+   */
+  async function seedBet(bet: {
+    eventId: bigint;
+    userId: bigint;
+    walletAddress: string;
+    optionIndex: number;
+    amount: bigint;
+    status: string;
+  }): Promise<void> {
+    await prisma.bet.create({
+      data: {
+        ...bet,
+        signature: `0x${'1'.repeat(130)}`,
+        // 계정당 유일해야 한다. 지갑 끝자리로 갈라 둔다.
+        nonce: `${BigInt(bet.walletAddress)}`,
+        deadline: secondsFromNow(3600),
+      },
+    });
+  }
+
+  /** 자동 생성 이벤트가 가리키는 경기 한 줄. */
+  async function seedGame(eventId: bigint): Promise<void> {
+    await prisma.kboGame.create({
+      data: {
+        gameDate: new Date('2026-09-05T00:00:00.000Z'),
+        startsAt: new Date('2026-09-05T09:30:00.000Z'),
+        awayTeam: '한화',
+        homeTeam: 'LG',
+        status: 'SCHEDULED',
+        bettingEventId: eventId,
+      },
     });
   }
 
@@ -281,6 +327,97 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
         '28500',
       ]);
       expect(page.oddsBlockNumber).toBe('0');
+    });
+
+    /**
+     * 카드 표시용 칸 넷 (S15P21A503-553).
+     *
+     * **넷 다 개인 정보가 아니다** — 판이 어떻게 갈렸는지 · 몇 명이 붙었는지 · 어느 팀이
+     * 홈인지는 걸지 않은 사람도 봐야 고른다. 그래서 비로그인 응답에 실린다.
+     */
+    it('토큰이 없어도 풀·지분·참여 인원·경기를 받는다', async () => {
+      const eventId = await seedEvent({
+        key: '11',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedGame(eventId);
+      await seedBet({
+        eventId,
+        userId: adminId,
+        walletAddress: ADMIN.walletAddress,
+        optionIndex: 0,
+        amount: 20000n,
+        status: 'CONFIRMED',
+      });
+      await seedBet({
+        eventId,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 1,
+        amount: 10000n,
+        status: 'CONFIRMED',
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+      const item = page.items[0] as {
+        options: { pool: string; poolShareBp: number }[];
+        participantCount: number;
+        game: Record<string, unknown> | null;
+      };
+
+      expect(item.options).toEqual([
+        expect.objectContaining({ pool: '20000', poolShareBp: 6666 }),
+        expect.objectContaining({ pool: '10000', poolShareBp: 3333 }),
+      ]);
+      expect(item.participantCount).toBe(2);
+      expect(item.game).toEqual(
+        expect.objectContaining({
+          gameDate: '2026-09-05',
+          awayTeam: '한화',
+          homeTeam: 'LG',
+          status: 'SCHEDULED',
+        }),
+      );
+    });
+
+    // 접수(QUEUED)를 세면 "참여 1명인데 풀 0" 인 카드가 생기고 온체인 배당과도 어긋난다.
+    it('접수 상태 베팅은 풀에도 참여 인원에도 들어가지 않는다', async () => {
+      const eventId = await seedEvent({
+        key: '12',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'QUEUED',
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+      const item = page.items[0] as {
+        options: { pool: string }[];
+        participantCount: number;
+      };
+
+      expect(item.options.map((option) => option.pool)).toEqual(['0', '0']);
+      expect(item.participantCount).toBe(0);
+    });
+
+    // 관리자가 손으로 만든 이벤트다. 이 null 이 카드에서 홈 표시를 그릴지 정하는 스위치다.
+    it('연결된 경기가 없으면 game 이 null 이다', async () => {
+      await seedEvent({
+        key: '13',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect((page.items[0] as { game: unknown }).game).toBeNull();
     });
   });
 

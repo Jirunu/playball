@@ -355,16 +355,25 @@ describe('이벤트 상세 조회 (e2e)', () => {
       expect(detail.game).not.toBeNull();
     });
 
-    // 목록은 페이지당 최대 100건이라 건마다 경기를 붙이면 조회 비용이 뛴다.
-    it('목록 응답에는 이 칸이 없다', async () => {
+    /**
+     * 목록에도 같은 모양으로 실린다 (S15P21A503-553).
+     *
+     * ⚠️ **이 테스트는 뒤집힌 것이다.** 원래는 *"목록 응답에는 이 칸이 없다"* 였고 근거는
+     * 비용이었다 — 건마다 경기를 붙이면 페이지당 최대 100회가 된다는 것. 목록은 페이지를
+     * 한 번에 조인하므로 그 비용이 생기지 않아, 카드가 홈/원정을 그릴 수 있도록 실었다.
+     * **두 응답이 갈라지면 프론트가 파서를 나눠야 하므로 모양이 같은지를 여기서 잠근다.**
+     */
+    it('목록 응답에도 같은 모양으로 실린다', async () => {
       const id = await seedEvent();
       await linkGame(id);
 
+      const detail = asDetail(await get(id.toString()).expect(200));
       const list = await request(app.getHttpServer()).get(PATH).expect(200);
 
-      const { items } = (list.body as { data: { items: unknown[] } }).data;
-      expect(items.length).toBeGreaterThan(0);
-      expect(items[0]).not.toHaveProperty('game');
+      const { items } = (list.body as { data: { items: { game: unknown }[] } })
+        .data;
+      expect(items[0]?.game).toEqual(detail.game);
+      expect(detail.game).not.toBeNull();
     });
   });
 
