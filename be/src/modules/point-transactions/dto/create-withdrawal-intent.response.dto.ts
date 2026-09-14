@@ -71,7 +71,7 @@ export class WithdrawSigningMessageDto {
  *
  * ## 이 응답은 아무것도 확정하지 않는다
  *
- * DB 에 저장되는 것이 없고 **잔액도 아직 그대로다.** 차감은 접수
+ * DB 에 저장되는 것이 없고 **잔액도 예약도 아직 그대로다.** 예약은 접수
  * (`POST /point-transactions/withdrawals`) 시점에 일어난다. 발급 시점의 잔액 검사는
  * **헛서명을 막기 위한 빠른 실패**이고, 진짜 판정은 접수의 조건부 갱신이 한다.
  */

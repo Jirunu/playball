@@ -18,7 +18,7 @@ import { IsInt, Matches, Max, Min } from 'class-validator';
  * ## 여기서 아무것도 저장하지 않는다
  *
  * 논스가 영속화되는 지점은 접수 트랜잭션 하나뿐이다. 발급용 저장소를 두면 *"발급됐지만
- * 쓰이지 않은 논스"* 를 청소해야 하고, 차감과 논스 저장이 서로 다른 트랜잭션으로 갈라진다.
+ * 쓰이지 않은 논스"* 를 청소해야 하고, 예약과 논스 저장이 서로 다른 트랜잭션으로 갈라진다.
  */
 export class CreateBetIntentRequestDto {
   @ApiProperty({
