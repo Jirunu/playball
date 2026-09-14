@@ -26,6 +26,7 @@ import {
   type PreviewOdds,
   type WatchedAddress,
 } from '../../clients/chain/chain.port';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
@@ -61,7 +62,7 @@ import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
 import type { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
 
 const [OPEN, CLOSED, SETTLED, CANCELLED] = BETTING_EVENT_STATUSES;
-const [, CONFIRMED] = BET_STATUSES;
+const [QUEUED, CONFIRMED] = BET_STATUSES;
 
 /**
  * 풀에 세는 베팅 상태 — **확정(`CONFIRMED`)만** (S15P21A503-181).
@@ -80,6 +81,29 @@ const [, CONFIRMED] = BET_STATUSES;
  * 마감 시점 풀로 정해지므로(§`oddsBp` 설명) 몇 초 빠른 추정보다 다른 화면과 일치하는 편이 낫다.
  */
 const POOLED_BET_STATUSES = [CONFIRMED];
+
+/**
+ * "걸었다" 로 보는 베팅 상태 — 접수와 확정 (S15P21A503-554).
+ *
+ * ## 위 `POOLED_BET_STATUSES` 와 기준이 다른 것이 의도다
+ *
+ * 풀은 *"체인에 얼마가 있나"* 를 묻기에 확정만 센다. `myBetPlaced` 가 묻는 것은
+ * *"내가 이 경기에 손을 댔나"* 다 — 접수(`QUEUED`)는 체인에 없어도 **사용자는 이미 걸었고**
+ * 포인트도 예약돼 있다. 빼면 방금 건 사람에게 `베팅 가능` 카드를 다시 보여주게 된다.
+ *
+ * **거절(`REJECTED`)은 넣지 않는다.** 그 행은 접수 경로가 제자리에서 재활용하므로
+ * (S15P21A503-315) 다시 걸 수 있는 상태인데, `베팅 완료` 로 칠하면 걸 수 있는 경기를
+ * 못 걸게 막는다.
+ */
+const PLACED_BET_STATUSES = [QUEUED, CONFIRMED];
+
+/**
+ * 조회자가 건 이벤트의 ID 집합. **`null` 은 비로그인** 이고 빈 Set 은 "로그인했는데 없다" 다.
+ *
+ * 둘을 같게 두면 화면이 비로그인 방문자의 카드를 전부 `베팅 가능` 으로 칠한다 — 서버가
+ * 알지 못하는 사실이다.
+ */
+type MyBetSnapshot = ReadonlySet<bigint> | null;
 
 /**
  * 트랜잭션이 블록체인 노드 브로드캐스트 전에 로컬에서 확실히 실패하여 대기 행(Pending)을 안전하게 삭제해야 하는 사유 목록.
@@ -283,6 +307,39 @@ export class BettingEventsService {
   }
 
   /**
+   * 조회자가 이 페이지의 어느 이벤트에 걸었는지 읽는다 (S15P21A503-554).
+   *
+   * **비로그인이면 쿼리를 아예 던지지 않는다** — 값이 `null` 로 정해져 있어 물어볼 것이 없다.
+   *
+   * `walletAddress` 가 아니라 `userId` 로 좁힌다. 둘 다 같은 답을 주지만(`users.walletAddress`
+   * 가 unique) `userId` 가 FK 이고 `walletAddress` 는 체인 대조용 비정규화 칸이다.
+   * `@@index([userId, createdAt])` 이 한 사람의 행만 먼저 좁혀 준다.
+   *
+   * @param eventIds 이 페이지의 이벤트 ID 목록
+   * @param user 조회자. 비로그인이면 null
+   * @returns 건 이벤트의 ID 집합. 비로그인이면 null
+   */
+  private async fetchMyBets(
+    eventIds: readonly bigint[],
+    user: AuthenticatedUser | null,
+  ): Promise<MyBetSnapshot> {
+    if (user === null) return null;
+    // 빈 페이지에 IN () 을 만들지 않는다. `fetchPools` 와 같은 이유다.
+    if (eventIds.length === 0) return new Set();
+
+    const rows = await this.prisma.bet.findMany({
+      where: {
+        userId: BigInt(user.userId),
+        eventId: { in: [...eventIds] },
+        status: { in: PLACED_BET_STATUSES },
+      },
+      select: { eventId: true },
+    });
+
+    return new Set(rows.map((row) => row.eventId));
+  }
+
+  /**
    * 관리자 베팅 이벤트를 생성한다.
    * 메타데이터를 pendingEventMetadata에 먼저 기록한 후 관리자 트랜잭션을 전송한다.
    *
@@ -343,14 +400,17 @@ export class BettingEventsService {
    * @returns 이벤트 목록 및 페이지 메타데이터
    */
   async listEvents(
+    user: AuthenticatedUser | null,
     query: ListBettingEventsQueryDto,
   ): Promise<BettingEventsPageDto> {
-    const { rows, closingThreshold, odds, pools, meta } =
-      await this.queryEventPage(query);
+    const { rows, closingThreshold, odds, pools, myBets, meta } =
+      await this.queryEventPage(query, user);
 
     return {
       ...meta,
-      items: rows.map((row) => this.toItem(row, closingThreshold, odds, pools)),
+      items: rows.map((row) =>
+        this.toItem(row, closingThreshold, odds, pools, myBets),
+      ),
     };
   }
 
@@ -368,16 +428,17 @@ export class BettingEventsService {
    * @returns 이벤트 목록 및 페이지 메타데이터
    */
   async listEventsForAdmin(
+    user: AuthenticatedUser,
     query: ListBettingEventsQueryDto,
   ): Promise<AdminBettingEventsPageDto> {
-    const { rows, closingThreshold, odds, pools, meta } =
-      await this.queryEventPage(query);
+    const { rows, closingThreshold, odds, pools, myBets, meta } =
+      await this.queryEventPage(query, user);
     const pending = await this.loadPendingFinalizations(rows);
 
     return {
       ...meta,
       items: rows.map((row) =>
-        this.toAdminItem(row, closingThreshold, odds, pools, pending),
+        this.toAdminItem(row, closingThreshold, odds, pools, myBets, pending),
       ),
     };
   }
@@ -386,9 +447,13 @@ export class BettingEventsService {
    * 목록 한 페이지를 읽는다 — 공개·관리자 목록이 공유하는 부분.
    *
    * @param query 페이지네이션 및 필터 조건 DTO
-   * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 페이지 메타데이터
+   * @param user 조회자. 비로그인이면 null 이고 `myBets` 가 null 로 나간다
+   * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 내 베팅 · 페이지 메타데이터
    */
-  private async queryEventPage(query: ListBettingEventsQueryDto) {
+  private async queryEventPage(
+    query: ListBettingEventsQueryDto,
+    user: AuthenticatedUser | null,
+  ) {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
 
@@ -437,7 +502,9 @@ export class BettingEventsService {
     ]);
 
     // 페이지 결과가 나와야 집계할 ID 를 안다. 위의 Promise.all 에 넣을 수 없는 이유다.
-    const pools = await this.fetchPools(rows.map((row) => row.id));
+    const eventIds = rows.map((row) => row.id);
+    const pools = await this.fetchPools(eventIds);
+    const myBets = await this.fetchMyBets(eventIds, user);
     const odds = await this.fetchOdds(rows);
 
     return {
@@ -445,6 +512,7 @@ export class BettingEventsService {
       closingThreshold,
       odds,
       pools,
+      myBets,
       meta: {
         page,
         size,
@@ -842,6 +910,7 @@ export class BettingEventsService {
    * @param closingThreshold 마감 판정 기준 시각
    * @param odds 같은 블록에서 읽은 선택지별 배당률. 없는 선택지는 센티널이 된다
    * @param pools 페이지를 통째로 집계한 선택지별 풀. 없는 선택지는 0 이다
+   * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
    * @returns 변환된 단일 이벤트 항목 DTO
    */
   private toItem(
@@ -862,6 +931,7 @@ export class BettingEventsService {
     closingThreshold: Date,
     odds: OddsSnapshot,
     pools: PoolSnapshot,
+    myBets: MyBetSnapshot,
   ): BettingEventItemDto {
     const displayClosesAt = new Date(
       row.closesAt.getTime() - this.closeMarginSeconds * 1000,
@@ -902,6 +972,8 @@ export class BettingEventsService {
         0,
       ),
       game: toGameDto(row.kboGame),
+      // 로그인했는데 안 건 경우가 false 이고, 비로그인은 null 이다.
+      myBetPlaced: myBets === null ? null : myBets.has(row.id),
     };
   }
 
@@ -922,6 +994,7 @@ export class BettingEventsService {
    * @param closingThreshold 마감 판정 기준 시각
    * @param odds 같은 블록에서 읽은 선택지별 배당률
    * @param pools 페이지를 통째로 집계한 선택지별 풀
+   * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
    * @param pending `chainEventId` 로 미리 읽어 둔 요청들
    * @returns 관리자 목록 항목 DTO
    */
@@ -944,12 +1017,13 @@ export class BettingEventsService {
     closingThreshold: Date,
     odds: OddsSnapshot,
     pools: PoolSnapshot,
+    myBets: MyBetSnapshot,
     pending: ReadonlyMap<string, PendingFinalizationDto>,
   ): AdminBettingEventItemDto {
     const reflected = row.status === SETTLED || row.status === CANCELLED;
 
     return {
-      ...this.toItem(row, closingThreshold, odds, pools),
+      ...this.toItem(row, closingThreshold, odds, pools, myBets),
       pendingFinalization: reflected
         ? null
         : (pending.get(row.chainEventId) ?? null),

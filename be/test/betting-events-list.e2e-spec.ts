@@ -22,11 +22,13 @@ import { hashPassword } from '../src/modules/auth/password';
  *
  * 이 티켓이 새로 만든 것은 `@Public()` 이 걸린 컨트롤러 하나이고, 확인할 것은 셋이다.
  *
- * 1. **전역 `JwtAuthGuard` 를 실제로 건너뛰는가** — 데코레이터를 붙였는데 가드가 안 읽으면
+ * 1. **비로그인이 실제로 통과하는가** — 전역 가드가 `@OptionalAuth()` 를 읽지 않으면
  *    비로그인 사용자는 401 을 받는다. 유닛으로는 가드가 목 밖이라 안 보인다
- * 2. **깨진 토큰이 딸려 와도 통과하는가** — 프론트는 토큰이 있으면 모든 요청에 자동으로
- *    싣는다. 여기서 토큰을 검사하면 만료된 토큰을 가진 사람이 목록조차 못 본다
- * 3. **응답이 관리자 목록과 같은가** — 두 경로가 같은 메서드를 부르는 것이 지금 설계다.
+ * 2. **깨진 토큰이 401 인가** — S15P21A503-554 가 `@Public()` 을 걷어내면서 뒤집힌 동작이다.
+ *    개인 필드(`myBetPlaced`)를 실으려면 토큰을 봐야 하고, 본 이상 만료·위조를 익명으로
+ *    떨어뜨릴 수 없다
+ * 3. **개인 칸이 조회자별로 갈리는가** — 목은 Prisma 를 지어내므로 실 DB 라야 보인다
+ * 4. **응답이 관리자 목록과 같은가** — 두 경로가 같은 메서드를 부르는 것이 지금 설계다.
  *    나중에 누가 한쪽만 고치면 조용히 갈라지고, 그때 이 스펙이 깨진다
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
@@ -282,16 +284,23 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
       expect(asPage(response).totalElements).toBe(1);
     });
 
-    // 프론트는 토큰이 있으면 모든 요청에 자동으로 싣는다(`fe/src/app/api/client.ts`).
-    // 여기서 토큰을 검사하면 **만료된 토큰을 가진 사람이 목록조차 못 본다.**
-    // `@Public()` 의 뜻은 "인증과 무관하다" 이므로 가드는 헤더를 아예 읽지 않는다.
-    it('깨진 토큰이 딸려 와도 200 이다', async () => {
+    /**
+     * 🔴 S15P21A503-554 가 뒤집은 동작이다. 그 전에는 `@Public()` 이라 200 이었다.
+     *
+     * 프론트는 토큰이 있으면 모든 요청에 자동으로 싣는다(`fe/src/app/api/client.ts`).
+     * 그래서 만료 토큰 사용자는 목록 대신 에러 박스를 보게 되는데, **401 을 받는 순간
+     * `dropSession()` 이 토큰을 지우므로 "다시 시도" 한 번이면 200 이다.** 반대로 익명
+     * 처리하면 상단 바는 로그인 상태인데 개인 칸만 비어, 세션이 끊긴 사실이 어디에도
+     * 드러나지 않는다.
+     */
+    it('깨진 토큰이 딸려 오면 익명이 아니라 401 이다', async () => {
       const response = await request(app.getHttpServer())
         .get(PATH)
+        // 헤더에 실을 값이라 ASCII 여야 한다 — 한글을 넣으면 요청을 만들다 터진다.
         .set('Authorization', 'Bearer this.is.not.a.jwt')
-        .expect(200);
+        .expect(401);
 
-      expect(asSuccess(response).success).toBe(true);
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
     });
 
     // 관리자 경로와 달리 403 이 아니다. 인가를 걸지 않은 것이 의도임을 못 박는다.
@@ -421,6 +430,127 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     });
   });
 
+  /**
+   * 조회자의 참여 여부 (S15P21A503-554).
+   *
+   * 목(`betting-events.service.spec.ts`)은 Prisma 응답을 지어내므로 **어떤 상태가 실제로
+   * 걸러지는지**를 못 본다. 여기서는 진짜 행을 심고 확인한다.
+   */
+  describe('myBetPlaced — 조회자가 걸었는지', () => {
+    function myBetPlacedOf(page: PageData, eventId: bigint): unknown {
+      const item = page.items.find((row) => row.id === eventId.toString());
+      return (item as { myBetPlaced?: unknown } | undefined)?.myBetPlaced;
+    }
+
+    // "안 걸었다"(false)와 "모른다"(null)가 화면에서 달라야 한다. false 로 뭉개면
+    // 비로그인 방문자의 카드가 전부 `베팅 가능` 으로 칠해진다.
+    it('비로그인이면 null 이다', async () => {
+      const eventId = await seedEvent({
+        key: '20',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(myBetPlacedOf(page, eventId)).toBeNull();
+    });
+
+    it('건 이벤트는 true, 안 건 이벤트는 false 다', async () => {
+      const betOn = await seedEvent({
+        key: '21',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      const untouched = await seedEvent({
+        key: '22',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId: betOn,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'CONFIRMED',
+      });
+
+      const page = asPage(await get(memberToken).expect(200));
+
+      expect(myBetPlacedOf(page, betOn)).toBe(true);
+      expect(myBetPlacedOf(page, untouched)).toBe(false);
+    });
+
+    // 체인에 아직 없어도 사용자는 이미 걸었고 포인트도 예약돼 있다.
+    // 같은 응답의 participantCount 는 이 건을 세지 않는다 — 기준이 다른 것이 의도다.
+    it('접수(QUEUED) 상태도 true 다', async () => {
+      const eventId = await seedEvent({
+        key: '23',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'QUEUED',
+      });
+
+      const page = asPage(await get(memberToken).expect(200));
+      const item = page.items.find((row) => row.id === eventId.toString());
+
+      expect(item?.myBetPlaced).toBe(true);
+      // 풀 기준과 갈리는 지점을 같은 응답에서 못 박는다.
+      expect(item?.participantCount).toBe(0);
+    });
+
+    // 거절 행은 접수 경로가 제자리에서 재활용한다(S15P21A503-315).
+    // `베팅 완료` 로 칠하면 다시 걸 수 있는 경기를 못 걸게 막는다.
+    it('거절(REJECTED) 상태는 false 다', async () => {
+      const eventId = await seedEvent({
+        key: '24',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'REJECTED',
+      });
+
+      const page = asPage(await get(memberToken).expect(200));
+
+      expect(myBetPlacedOf(page, eventId)).toBe(false);
+    });
+
+    // 남이 건 것을 내 것으로 세면 안 된다.
+    it('남의 베팅은 내 칸을 채우지 않는다', async () => {
+      const eventId = await seedEvent({
+        key: '25',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: adminId,
+        walletAddress: ADMIN.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'CONFIRMED',
+      });
+
+      const page = asPage(await get(memberToken).expect(200));
+
+      expect(myBetPlacedOf(page, eventId)).toBe(false);
+    });
+  });
+
   describe('관리자 목록과 pendingFinalization 하나만 다르다', () => {
     /**
      * 두 경로가 같은 페이지 조회를 공유하는 것이 지금 설계다(285 계획서 §3-6).
@@ -429,6 +559,10 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
      * **한 칸은 의도적으로 다르다.** 관리자 응답에만 `pendingFinalization` 이 있다
      * (S15P21A503-325). 취소는 마감 전에도 가능해서, 체인에 박히지도 않은 관리자의 의도가
      * 로그인 없는 목록에 실리면 확정되지 않은 사실로 사용자의 판단이 바뀐다.
+     *
+     * ⚠️ **공개 경로도 관리자 토큰으로 부른다** (S15P21A503-554). `myBetPlaced` 가 조회자에
+     * 따라 갈리므로 비로그인 vs 관리자로 비교하면 그 칸 때문에 어긋난다 — 보려는 것은
+     * *"같은 조회자에게 같은 본문이 나가는가"* 이지 조회자가 다를 때의 차이가 아니다.
      */
     it('그 칸을 빼면 두 경로의 본문이 같다', async () => {
       await seedEvent({
@@ -442,7 +576,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
         closesAt: secondsFromNow(-3600),
       });
 
-      const publicResponse = await get(undefined).expect(200);
+      const publicResponse = await get(adminToken).expect(200);
       const adminResponse = await request(app.getHttpServer())
         .get(ADMIN_PATH)
         .set('Authorization', `Bearer ${adminToken}`)
