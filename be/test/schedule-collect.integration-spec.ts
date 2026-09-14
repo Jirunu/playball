@@ -43,6 +43,8 @@ const STARTS_AT = new Date('2026-09-11T09:30:00.000Z');
 /** 이 파일이 만들고 이 파일이 지우는 전용 팀명. 시드·다른 스펙과 겹치지 않게 둔다. */
 const AWAY_TEAM = 'e2e-schedule-away';
 const HOME_TEAM = 'e2e-schedule-home';
+/** AI 가 정식명으로 바꿔서 주는 값이다 (S15P21A503-555). 팀명과 달리 축약명이 아니다. */
+const STADIUM = '한화생명 볼파크';
 
 /** 정해 준 일정을 그대로 돌려주는 포트 더블. */
 class StubAi implements AiPort {
@@ -75,6 +77,7 @@ function game(
   startsAt: Date | null,
   status: string,
   awayTeam = AWAY_TEAM,
+  stadium: string | null = STADIUM,
 ): ScheduleGame {
   // 점수 두 칸은 이 잡이 보지 않는 값이다 (S15P21A503-494 가 포트에 올렸다).
   return {
@@ -84,6 +87,7 @@ function game(
     status,
     awayScore: null,
     homeScore: null,
+    stadium,
   };
 }
 
@@ -148,8 +152,43 @@ describe('경기 일정 수집 (통합)', () => {
     expect(row?.gameDate).toEqual(TODAY_KST);
     expect(row?.startsAt).toEqual(STARTS_AT);
     expect(row?.status).toBe('SCHEDULED');
+    // 받은 문자열 그대로다 — BE 에는 변환표가 없다 (S15P21A503-555).
+    expect(row?.stadium).toBe(STADIUM);
     // 인덱서가 채우는 칸이다. 수집 잡이 값을 넣으면 안 된다.
     expect(row?.bettingEventId).toBeNull();
+  });
+
+  /**
+   * 구장이 없는 경우 (S15P21A503-555).
+   *
+   * 어댑터가 세 모양(키 누락·`null`·빈 문자열)을 전부 `null` 로 눕혀서 여기까지 온다.
+   * **실제 컬럼을 거쳐야 보이는 것이 둘**이다 — 새 줄이 `null` 로 만들어지는지, 그리고
+   * 나중에 값이 생겼을 때 그 `null` 이 **이미 저장된 값을 지우지 않는지**. 뒤의 것은
+   * `update` 에서 키를 빼는 것으로 지키는데, 목으로는 "키가 없다" 까지만 보이고 DB 가
+   * 실제로 값을 남기는지는 여기서만 확인된다.
+   */
+  it('구장이 없어도 저장되고, 나중에 온 값이 채워진다', async () => {
+    ai.games = [game(STARTS_AT, 'SCHEDULED', AWAY_TEAM, null)];
+    await worker.runOnce(AT_SIX_KST);
+
+    expect((await findOne())?.stadium).toBeNull();
+
+    // AI 가 값을 주기 시작했다 — 같은 줄이 채워진다.
+    ai.games = [game(STARTS_AT, 'SCHEDULED')];
+    await worker.runOnce(AT_SIX_KST);
+
+    expect((await findOne())?.stadium).toBe(STADIUM);
+  });
+
+  it('AI 가 구장을 빠뜨려도 이미 저장된 값이 지워지지 않는다', async () => {
+    ai.games = [game(STARTS_AT, 'SCHEDULED')];
+    await worker.runOnce(AT_SIX_KST);
+
+    // 롤백·로컬 구버전으로 AI 가 이 칸을 못 주게 된 상황이다.
+    ai.games = [game(STARTS_AT, 'SCHEDULED', AWAY_TEAM, null)];
+    await worker.runOnce(AT_SIX_KST);
+
+    expect((await findOne())?.stadium).toBe(STADIUM);
   });
 
   it('완료 기준 — 같은 날 두 번 돌려도 한 줄이다', async () => {

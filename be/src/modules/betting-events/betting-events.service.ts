@@ -214,7 +214,7 @@ interface OptionPool {
  */
 type PoolSnapshot = ReadonlyMap<bigint, ReadonlyMap<number, OptionPool>>;
 
-/** `toGameDto` 가 읽는 경기 행. 목록·상세가 같은 6칸을 고른다 (S15P21A503-553). */
+/** `toGameDto` 가 읽는 경기 행. 목록·상세가 같은 7칸을 고른다 (S15P21A503-553·555). */
 interface GameRow {
   id: bigint;
   gameDate: Date;
@@ -222,6 +222,7 @@ interface GameRow {
   awayTeam: string;
   homeTeam: string;
   status: string;
+  stadium: string | null;
 }
 
 /**
@@ -682,7 +683,7 @@ export class BettingEventsService {
             select: { optionIndex: true, label: true },
             orderBy: { optionIndex: 'asc' },
           },
-          // 상세와 같은 6칸이다 (S15P21A503-553). 자동 생성 이벤트에만 붙어 있고,
+          // 상세와 같은 7칸이다 (S15P21A503-553·555). 자동 생성 이벤트에만 붙어 있고,
           // 그 null 이 카드에서 홈/원정 표시를 그릴지 정하는 스위치다.
           kboGame: {
             select: {
@@ -692,6 +693,7 @@ export class BettingEventsService {
               awayTeam: true,
               homeTeam: true,
               status: true,
+              stadium: true,
             },
           },
         },
@@ -772,6 +774,7 @@ export class BettingEventsService {
             awayTeam: true,
             homeTeam: true,
             status: true,
+            stadium: true,
           },
         },
       },
@@ -1537,6 +1540,9 @@ function toGameDto(game: GameRow | null): BettingEventGameDto | null {
     // 저장된 상태를 그대로 쓴다 — 이벤트 상태와 달리 조회 시점에 파생시킬 것이 없다.
     // `deriveStatus` 가 저장 문자열을 좁히는 방식과 같다.
     status: game.status as KboGameStatus,
+    // 팀명과 같이 손대지 않는다 (S15P21A503-555). 정식명 변환은 AI 가 이미 마쳤고,
+    // `null` 은 수집이 이 칸을 채우기 전에 만들어진 줄이라는 뜻이다.
+    stadium: game.stadium,
   };
 }
 

@@ -207,6 +207,60 @@ describe('PredictionMarket', () => {
     };
   }>('betting', 'acceptance.json');
 
+  // ── 서명 규약 거울 — S15P21A503-558 (감사 XPT-01) ──
+  //
+  // **여기 한 벌만 둔다.** 전에는 같은 값이 describe 마다 리터럴로 박혀 있었다 —
+  // 타입 8블록, 도메인 7곳, 거절 사유 3곳. 그 리터럴은 `packages/shared` 를 손으로 옮겨
+  // 적은 것이었고, 대조하는 장치가 없었다.
+  //
+  // 무엇이 문제였나: 이 파일은 **자기가 적은 값으로 서명해 컨트랙트에 넣어 본다.** 그래서
+  // 테스트와 `.sol` 이 같기만 하면 통과한다. `packages/shared` 가 혼자 바뀌어도
+  // 여기는 전부 초록이고, 실제로 깨지는 것은 BE 가 만들어 사용자에게 서명시키는 요청뿐이다
+  // (`be/.../bet-signature.ts` 가 `@app/shared` 를 import 한다).
+  //
+  // 이제 셋이 한 줄로 묶인다.
+  //
+  //   packages/shared/src/eip712.ts        ← 원천. 사람이 고치는 곳
+  //        ↕ packages/shared/src/eip712.spec.ts 가 같은지 단언 (be 레인)
+  //   packages/test-vectors/eip712/*.json  ← 거울
+  //        ↓ 아래가 그 거울로 서명한다 (contracts 레인)
+  //   contracts/contracts/PredictionMarket.sol 의 typehash 가 검증한다
+  //
+  // ⚠️ **값을 리터럴로 옮겨 적지 말 것.** 정산 벡터에 붙은 경고와 같은 이유다 —
+  //    옮겨 적는 순간 거울이 바뀌어도 이쪽은 옛 값으로 조용히 통과한다.
+
+  /** `signTypedData` 의 types 인자 한 종류. 필드 **순서**가 typehash 를 정한다. */
+  type TypeFields = { name: string; type: string }[];
+
+  const SIGNING_VECTORS = loadVector<{
+    description: string;
+    domain: { name: string; version: string };
+    types: { Bet: TypeFields; Claim: TypeFields; Withdraw: TypeFields };
+  }>('eip712', 'signing.json');
+
+  const DOMAIN_NAME = SIGNING_VECTORS.domain.name;
+  const DOMAIN_VERSION = SIGNING_VECTORS.domain.version;
+
+  const BET_TYPES = { Bet: SIGNING_VECTORS.types.Bet };
+  const CLAIM_TYPES = { Claim: SIGNING_VECTORS.types.Claim };
+  const WITHDRAW_TYPES = { Withdraw: SIGNING_VECTORS.types.Withdraw };
+
+  const REJECT_REASON_VECTORS = loadVector<{
+    description: string;
+    reasons: { reason: number; code: string }[];
+  }>('eip712', 'reject-reasons.json');
+
+  /**
+   * 거절 사유 코드 → 온체인 uint8. `BetRejected(bettor, nonce, reason)` 의 셋째 인자다.
+   *
+   * 컨트랙트를 `packages/shared` 의 표에 맞춘 것이 `-184` 의 결정이고
+   * (`RejectReason` enum), 인덱서는 같은 번호를 `rejectReasonFromNumber` 로 조회한다.
+   * 표에는 9개가 있지만 배치 거절로 방출되는 것은 1~7 이다 — 8·9 는 `claimFor` 의 revert 다.
+   */
+  const REASON: Record<string, number> = Object.fromEntries(
+    REJECT_REASON_VECTORS.reasons.map(({ code, reason }) => [code, reason]),
+  );
+
   /**
    * 배포 헬퍼. constructor 인자 3개가 S15P21A503-173 에서 생겼다.
    *
@@ -749,41 +803,8 @@ describe('PredictionMarket', () => {
   // ───────────────────────────────────────────────────────────
 
   describe('placeBetBatch (S15P21A503-184)', () => {
-    // ── EIP-712 ──
-    //
-    // 리터럴로 못 박는 이유는 이 파일의 셀렉터·topic0 과 같다. 값의 원천은
-    // `packages/shared/src/eip712.ts` 이고 컨트랙트의 `_BET_TYPEHASH` 가 같은 값을 쓴다.
-    // 셋 중 하나만 어긋나도 **서명은 만들어지고 컨트랙트만 거부하는** 실패가 난다 —
-    // 에러 메시지가 "서명이 틀렸다" 뿐이라 원인을 찾기 어려운 종류다.
-    const DOMAIN_NAME = 'PredictionMarket';
-    const DOMAIN_VERSION = '1';
-
-    const BET_TYPES = {
-      Bet: [
-        { name: 'eventId', type: 'uint256' },
-        { name: 'bettor', type: 'address' },
-        { name: 'optionIndex', type: 'uint8' },
-        { name: 'amount', type: 'uint256' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'deadline', type: 'uint64' },
-      ],
-    };
-
-    // ── 거절 사유 번호 ──
-    //
-    // `packages/shared/src/reject-reasons.ts` 의 REJECT_REASONS 와 같은 값이다.
-    // 컨트랙트를 그 표에 맞춘 것이 `-184` 의 결정이고(`RejectReason` enum 주석),
-    // 인덱서가 `rejectReasonFromNumber` 로 이 번호를 조회한다.
-    // contracts 워크스페이스는 `@app/shared` 에 의존하지 않으므로 여기서도 리터럴이다.
-    const REASON = {
-      SIGNATURE_INVALID: 1,
-      DEADLINE_EXPIRED: 2,
-      NONCE_ALREADY_USED: 3,
-      EVENT_NOT_OPEN: 4,
-      ALREADY_PARTICIPATED: 5,
-      AMOUNT_OUT_OF_RANGE: 6,
-      INSUFFICIENT_BALANCE: 7,
-    } as const;
+    // EIP-712 도메인·타입과 거절 사유 번호는 파일 맨 위의 공용 거울 한 벌을 쓴다
+    // (`DOMAIN_NAME` · `BET_TYPES` · `REASON` — S15P21A503-558).
 
     const META = ethers.id('두산 베어스 vs LG 트윈스');
     const OPTIONS = 2;
@@ -1410,19 +1431,6 @@ describe('PredictionMarket', () => {
     const MAX = 10_000n;
     const MINTED = 1_000_000n;
 
-    const BET_TYPES = {
-      Bet: [
-        { name: 'eventId', type: 'uint256' },
-        { name: 'bettor', type: 'address' },
-        { name: 'optionIndex', type: 'uint8' },
-        { name: 'amount', type: 'uint256' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'deadline', type: 'uint64' },
-      ],
-    };
-
-    const NONCE_ALREADY_USED = 3;
-
     /** 이벤트 `count` 개까지 만들어 둔 상태. 논스마다 다른 이벤트에 걸기 위해서다. */
     async function deployWithEvents(count: number) {
       const [admin, relayer, alice, bob] = await ethers.getSigners();
@@ -1462,8 +1470,8 @@ describe('PredictionMarket', () => {
 
       const signature = await signer.signTypedData(
         {
-          name: 'PredictionMarket',
-          version: '1',
+          name: DOMAIN_NAME,
+          version: DOMAIN_VERSION,
           chainId,
           verifyingContract: await market.getAddress(),
         },
@@ -1498,7 +1506,7 @@ describe('PredictionMarket', () => {
         market.connect(relayer).placeBetBatch([await bet(market, alice, 42n, 2n)]),
       )
         .to.emit(market, 'BetRejected')
-        .withArgs(alice.address, 42n, NONCE_ALREADY_USED);
+        .withArgs(alice.address, 42n, REASON.NONCE_ALREADY_USED);
 
       expect(await market.isNonceUsed(alice.address, 42n)).to.equal(true);
     });
@@ -1603,20 +1611,6 @@ describe('PredictionMarket', () => {
     const MAX = 10_000n;
     const MINTED = 1_000_000n;
 
-    const BET_TYPES = {
-      Bet: [
-        { name: 'eventId', type: 'uint256' },
-        { name: 'bettor', type: 'address' },
-        { name: 'optionIndex', type: 'uint8' },
-        { name: 'amount', type: 'uint256' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'deadline', type: 'uint64' },
-      ],
-    };
-
-    const REASON_EVENT_NOT_OPEN = 4;
-    const REASON_AMOUNT_OUT_OF_RANGE = 6;
-
     /** 한 이벤트에 걸 항목. 계정이 서로 달라야 한다 — 1인 1이벤트 1회다. */
     type Entry = { signer: Signer; optionIndex: number; amount: bigint };
 
@@ -1684,8 +1678,8 @@ describe('PredictionMarket', () => {
 
       const signature = await signer.signTypedData(
         {
-          name: 'PredictionMarket',
-          version: '1',
+          name: DOMAIN_NAME,
+          version: DOMAIN_VERSION,
           chainId,
           verifyingContract: await market.getAddress(),
         },
@@ -2077,7 +2071,7 @@ describe('PredictionMarket', () => {
         ]),
       )
         .to.emit(market, 'BetRejected')
-        .withArgs(alice.address, 101n, REASON_EVENT_NOT_OPEN);
+        .withArgs(alice.address, 101n, REASON.EVENT_NOT_OPEN);
 
       expect(await token.balanceOf(await market.getAddress())).to.equal(0n);
       expect(await token.balanceOf(alice.address)).to.equal(MINTED);
@@ -2097,7 +2091,7 @@ describe('PredictionMarket', () => {
       ]);
       await expect(tx)
         .to.emit(market, 'BetRejected')
-        .withArgs(alice.address, 101n, REASON_EVENT_NOT_OPEN);
+        .withArgs(alice.address, 101n, REASON.EVENT_NOT_OPEN);
 
       await expect(
         place(market, relayer, 2n, [
@@ -2105,7 +2099,7 @@ describe('PredictionMarket', () => {
         ]),
       )
         .to.emit(market, 'BetRejected')
-        .withArgs(bob.address, 201n, REASON_AMOUNT_OUT_OF_RANGE);
+        .withArgs(bob.address, 201n, REASON.AMOUNT_OUT_OF_RANGE);
     });
   });
 
@@ -2131,29 +2125,6 @@ describe('PredictionMarket', () => {
     const MIN = 1_000n;
     const MAX = 10_000n;
     const MINTED = 1_000_000n;
-
-    const BET_TYPES = {
-      Bet: [
-        { name: 'eventId', type: 'uint256' },
-        { name: 'bettor', type: 'address' },
-        { name: 'optionIndex', type: 'uint8' },
-        { name: 'amount', type: 'uint256' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'deadline', type: 'uint64' },
-      ],
-    };
-
-    // 컨트랙트의 `_CLAIM_TYPEHASH` · `packages/shared` 의 `CLAIM_EIP712_TYPES` 와
-    // **필드 이름·타입·순서가 한 글자도 달라선 안 된다.** 셋 중 하나만 바뀌면 서명은
-    // 정상적으로 만들어지고 체인만 거부한다 — 화면에는 원인이 보이지 않는다.
-    const CLAIM_TYPES = {
-      Claim: [
-        { name: 'eventId', type: 'uint256' },
-        { name: 'bettor', type: 'address' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'deadline', type: 'uint64' },
-      ],
-    };
 
     /** secp256k1 위수. `s` 를 뒤집을 때 쓴다 (§11 과 같은 값). */
     const CURVE_ORDER =
@@ -2224,8 +2195,8 @@ describe('PredictionMarket', () => {
 
       const signature = await signer.signTypedData(
         {
-          name: 'PredictionMarket',
-          version: '1',
+          name: DOMAIN_NAME,
+          version: DOMAIN_VERSION,
           chainId,
           verifyingContract: await market.getAddress(),
         },
@@ -2277,8 +2248,8 @@ describe('PredictionMarket', () => {
 
       const signature = await signer.signTypedData(
         {
-          name: 'PredictionMarket',
-          version: '1',
+          name: DOMAIN_NAME,
+          version: DOMAIN_VERSION,
           chainId,
           verifyingContract: await market.getAddress(),
         },
@@ -3076,18 +3047,6 @@ describe('PredictionMarket', () => {
     const MINTED = 100_000n;
     const AMOUNT = 1_000n;
 
-    // 컨트랙트의 `_WITHDRAW_TYPEHASH` · `packages/shared` 의 `WITHDRAW_EIP712_TYPES` 와
-    // **필드 이름·타입·순서가 한 글자도 달라선 안 된다.** 셋 중 하나만 바뀌면 서명은
-    // 정상적으로 만들어지고 체인만 거부한다 — 화면에는 원인이 보이지 않는다.
-    const WITHDRAW_TYPES = {
-      Withdraw: [
-        { name: 'account', type: 'address' },
-        { name: 'amount', type: 'uint256' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'deadline', type: 'uint64' },
-      ],
-    };
-
     /** secp256k1 위수. `s` 를 뒤집을 때 쓴다 (§11·§14 와 같은 값). */
     const CURVE_ORDER =
       0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
@@ -3151,8 +3110,8 @@ describe('PredictionMarket', () => {
 
       const signature = await signer.signTypedData(
         {
-          name: 'PredictionMarket',
-          version: '1',
+          name: DOMAIN_NAME,
+          version: DOMAIN_VERSION,
           chainId,
           verifyingContract: await market.getAddress(),
         },
@@ -3458,26 +3417,6 @@ describe('PredictionMarket', () => {
     const META = ethers.id('예상 배당 조회 검증용 이벤트');
     const MINTED = 1_000_000n;
 
-    const BET_TYPES = {
-      Bet: [
-        { name: 'eventId', type: 'uint256' },
-        { name: 'bettor', type: 'address' },
-        { name: 'optionIndex', type: 'uint8' },
-        { name: 'amount', type: 'uint256' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'deadline', type: 'uint64' },
-      ],
-    };
-
-    const CLAIM_TYPES = {
-      Claim: [
-        { name: 'eventId', type: 'uint256' },
-        { name: 'bettor', type: 'address' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'deadline', type: 'uint64' },
-      ],
-    };
-
     type Entry = { signer: Signer; optionIndex: number; amount: bigint };
 
     /**
@@ -3515,8 +3454,8 @@ describe('PredictionMarket', () => {
     ) {
       const { chainId } = await ethers.provider.getNetwork();
       const domain = {
-        name: 'PredictionMarket',
-        version: '1',
+        name: DOMAIN_NAME,
+        version: DOMAIN_VERSION,
         chainId,
         verifyingContract: await market.getAddress(),
       };
@@ -3563,8 +3502,8 @@ describe('PredictionMarket', () => {
 
       const signature = await signer.signTypedData(
         {
-          name: 'PredictionMarket',
-          version: '1',
+          name: DOMAIN_NAME,
+          version: DOMAIN_VERSION,
           chainId,
           verifyingContract: await market.getAddress(),
         },

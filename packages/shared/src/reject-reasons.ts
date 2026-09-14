@@ -8,6 +8,13 @@
 //     번호에 사상하고, 백엔드가 그것을 failReason 에 적는다.
 //
 // 그래서 이 표는 베팅 전용이 아니다 — 1~3 은 서명 공통, 4~7 은 베팅, 8~9 는 수령이다.
+//
+// 🔴 **{@link REJECT_REASONS} 에는 거울이 하나 있다** (S15P21A503-558).
+//    `packages/test-vectors/eip712/reject-reasons.json` 이 번호와 코드만 옮겨 적은 JSON 이고,
+//    컨트랙트 테스트가 `BetRejected` 의 uint8 을 그 표로 집는다 — contracts 는
+//    `@app/shared` 를 import 할 수 없어 파일이 둘을 잇는다.
+//    **번호를 고치면 그 JSON 도 같이 고쳐야 한다** — 이 파일의 spec 이 둘을 대조한다.
+//    문구(message)는 거울에 없다. 화면의 것이고 컨트랙트 쪽 소비자가 쓰지 않는다.
 
 /** 온체인 uint8 사유 번호와 코드·문구의 대응 한 벌. */
 export const REJECT_REASONS = [

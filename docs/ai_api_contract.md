@@ -419,7 +419,8 @@ game === null   →  부르지 않는다 (관리자가 손으로 만든 이벤�
     "startsAt": "2026-09-11T09:30:00Z",
     "awayTeam": "한화",
     "homeTeam": "LG",
-    "status": "SCHEDULED"
+    "status": "SCHEDULED",
+    "stadium": "한화생명 볼파크"
   }
 }}
 ```
@@ -445,6 +446,7 @@ game !== null   →  자동 생성 이벤트다. 네 영역을 그린다
 | `game.startsAt` | 실제 시작 시각 (ISO UTC) |
 | `game.awayTeam` · `homeTeam` | 축약 팀명 (`"한화"`). **스크래퍼 값 그대로** — BE는 형식을 바꾸지 않는다 |
 | `game.status` | `SCHEDULED` `FINISHED` `CANCELLED` (`@app/shared`의 `KBO_GAME_STATUSES`) |
+| `game.stadium` | 구장 **정식명** (`"한화생명 볼파크"`). 팀명과 달리 축약명이 아니다 — 변환은 AI가 하고 BE는 그대로 싣는다. 변환표에 없는 구장(제2구장 등)은 `"울산"`처럼 축약명이 그대로 나온다. **`null`이면 "아직 모른다"** 이고 경기가 구장 없이 열린다는 뜻이 아니다 (S15P21A503-555) |
 
 > ⚠️ **`game.status`와 이벤트의 `status`는 다른 축이다.** *취소된 경기에 아직 `OPEN`인
 > 이벤트가 붙어 있는* 조합이 실제로 성립한다. 둘을 합쳐 읽으면 그 상태를 놓친다.

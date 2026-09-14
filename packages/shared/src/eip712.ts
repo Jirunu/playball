@@ -11,6 +11,13 @@
 //
 // 대상 흐름은 셋이다 — 베팅(배치) · 수령 · 인출. 배치로 묶이는 것은 베팅뿐이지만
 // EIP-712 서명 + 백엔드 대납 구조는 셋이 같으므로 도메인을 공유한다.
+//
+// 🔴 **이 파일이 원천이고, 거울이 하나 있다** (S15P21A503-558).
+//    `packages/test-vectors/eip712/signing.json` 이 아래 상수를 그대로 옮겨 적은 JSON 이고,
+//    컨트랙트 테스트(`contracts/test/PredictionMarket.ts`)가 그것으로 서명해 `.sol` 의
+//    typehash 에 넣어 본다. contracts 는 `@app/shared` 를 의존성으로 갖지 않아 상수를
+//    import 할 수 없으므로, 파일이 둘을 잇는다.
+//    **여기를 고치면 그 JSON 도 같이 고쳐야 한다** — `eip712.spec.ts` 가 둘을 대조한다.
 
 /** 컨트랙트의 EIP712Domain name 과 일치해야 한다. */
 export const EIP712_DOMAIN_NAME = 'PredictionMarket';

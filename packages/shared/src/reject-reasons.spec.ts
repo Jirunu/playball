@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import {
   REJECT_REASONS,
   REJECT_REASON_MESSAGES,
@@ -101,6 +104,57 @@ describe('거절 사유 표', () => {
       for (const { code, message } of SERVER_REJECT_REASONS) {
         expect(code.length).toBeLessThanOrEqual(255);
         expect(message.length).toBeLessThanOrEqual(255);
+      }
+    });
+  });
+
+  // ── 공용 거울 대조 (S15P21A503-558, 감사 XPT-01) ─────────────
+  //
+  // 컨트랙트 테스트는 `@app/shared` 를 import 하지 않는다. 전에는 그래서 이 표를 리터럴로
+  // 옮겨 적었고, 표가 바뀌어도 컨트랙트 테스트는 옛 번호로 조용히 통과했다.
+  // 이제는 `packages/test-vectors/eip712/reject-reasons.json` 을 상대 경로로 읽는다.
+  // 여기서 그 거울이 이 표와 같은지 본다 — 갈라지면 be 레인이 깨진다.
+  describe('공용 거울 대조', () => {
+    interface RejectReasonVectors {
+      reasons: ReadonlyArray<{ reason: number; code: string }>;
+    }
+
+    const MIRROR = JSON.parse(
+      readFileSync(
+        join(
+          __dirname,
+          '..',
+          '..',
+          'test-vectors',
+          'eip712',
+          'reject-reasons.json',
+        ),
+        'utf8',
+      ),
+    ) as RejectReasonVectors;
+
+    it('거울이 번호·코드를 순서까지 그대로 옮겼다', () => {
+      // 순서를 함께 보는 이유: 거울을 읽는 쪽이 번호로 집든 순번으로 집든 같아야 한다.
+      expect(MIRROR.reasons).toEqual(
+        REJECT_REASONS.map(({ reason, code }) => ({ reason, code })),
+      );
+    });
+
+    it('거울에 문구가 들어오지 않는다', () => {
+      // 문구는 화면의 것이고 컨트랙트 쪽 소비자가 쓰지 않는다. 거울에 넣으면
+      // 한국어 문구의 사본이 하나 더 생기고, 위의 가이드 대조와 이중으로 관리된다.
+      for (const entry of MIRROR.reasons) {
+        expect(Object.keys(entry).sort()).toEqual(['code', 'reason']);
+      }
+    });
+
+    it('🔴 서버 발행 사유가 거울에 섞이지 않는다', () => {
+      // 번호 없는 사유가 번호표에 들어가면 rejectReasonFromNumber 가
+      // **없는 온체인 사유**를 있는 것처럼 돌려준다.
+      const serverCodes = SERVER_REJECT_REASONS.map((r) => r.code) as string[];
+
+      for (const { code } of MIRROR.reasons) {
+        expect(serverCodes).not.toContain(code);
       }
     });
   });

@@ -86,6 +86,12 @@ type TeamRank = z.infer<typeof teamRankSchema>;
  * `starts_at` 과 달리 `.nullish()` 가 아니라 `.nullable()` 인 것은 의도다 — AI 의 `GameInfo`
  * 는 pydantic 기본값에 기대지 않고 **라우터가 두 칸을 명시로 채우므로**, 키가 빠지면 그건
  * 계약 위반이 맞다 (`recent_form_a` 와 같은 판단).
+ *
+ * `stadium` 만 `.nullish()` 다 (S15P21A503-555). 지금 AI 는 `stadium: str` 필수라 항상
+ * 보내지만, **키가 통째로 없는 이미지가 도는 경로가 둘 남아 있다** — 배포 healthcheck 실패
+ * 시의 롤백(`infra/deploy/deploy-compose.sh` 의 `old_ai_image`)과 로컬의 옛 `ai` 컨테이너다.
+ * `.nullable()` 로 막으면 **구장 키 하나 때문에 그날 일정 전체가 버려지고** 이벤트가 하나도
+ * 생기지 않는다. `status` 를 `z.enum` 으로 좁히지 않은 것과 같은 판단이다.
  */
 const scheduleResponseSchema = z.object({
   date: z.string(),
@@ -97,6 +103,7 @@ const scheduleResponseSchema = z.object({
       status: z.string(),
       away_score: z.number().nullable(),
       home_score: z.number().nullable(),
+      stadium: z.string().nullish(),
     }),
   ),
 });
@@ -263,6 +270,10 @@ function toScheduleGame(game: ScheduleResponse['games'][number]): ScheduleGame {
     status: game.status,
     awayScore: game.away_score,
     homeScore: game.home_score,
+    // `??` 가 아니라 `||` 다. 스크래퍼가 빈 구장 셀을 `get_text(strip=True)` 로 읽어
+    // **`null` 이 아닌 `""`** 를 주고, 그 값은 AI 변환표에도 없어 그대로 흘러온다. 저장하면
+    // "구장 없음" 이 `NULL` 과 `''` 두 모양이 되어 한쪽이 `IS NULL` 에서 빠진다.
+    stadium: game.stadium || null,
   };
 }
 
