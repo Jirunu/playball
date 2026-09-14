@@ -10,7 +10,14 @@ import type { ChainEvent } from '../../generated/prisma/client';
 import { HANDLERS, resetProjections } from '../handlers';
 
 /**
- * 리플레이 실행 결과 요약 정보
+ * 리플레이 실행 결과 요약 정보.
+ *
+ * 🔴 **넷 다 잔액과 무관하다** (S15P21A503-476, ADR-0011). 잔액 4칸과 예약 2칸은 replay 의
+ * 범위 밖이라 이 결과 어디에도 나타나지 않는다 — `applied` 가 아무리 커도 잔액은 그대로다.
+ *
+ * `balancesRebuilt: false` 같은 칸을 두지 않은 것은 **항상 같은 값이라 정보가 아니기**
+ * 때문이다. 호출자가 분기할 것이 없고, 칸으로 두면 *"언젠가 true 가 될 수 있다"* 는 잘못된
+ * 기대를 만든다. 대신 {@link ReplayService.run} 의 종료 로그가 그 사실을 말한다.
  */
 export interface ReplayResult {
   /** 총 원장 이벤트 수 */
@@ -47,6 +54,10 @@ function toNormalized(row: ChainEvent): NormalizedChainEvent {
  * 인덱서 리플레이 서비스.
  *
  * 재생성 가능한 프로젝션 테이블을 초기화한 후, 원장에 기록된 이벤트를 블록 번호 및 로그 인덱스 순으로 단일 트랜잭션에서 재실행합니다.
+ *
+ * 🔴 **잔액은 재구축하지 않는다** (ADR-0011). *"프로젝션은 지우고 원장에서 다시 만들면
+ * 된다"* 가 잔액 4칸·예약 2칸에는 성립하지 않는다 — 원장에 대응물이 없기 때문이다.
+ * 잔액이 어긋났다면 replay 로는 고쳐지지 않으므로 **다른 수단이 필요하다.**
  */
 @Injectable()
 export class ReplayService {
@@ -107,6 +118,14 @@ export class ReplayService {
     this.logger.log(
       `replay 완료 — 원장 ${total}건 중 ${applied}건 적용, ${skipped}건 건너뜀` +
         (kept > 0 ? `, 프로젝션 ${kept}건 유지` : ''),
+    );
+    // 🔴 조용히 끝내지 않는다 (S15P21A503-476, ADR-0011). 위 줄만 보면 "다 고쳐졌다" 로
+    // 읽히는데, 잔액은 시작할 때와 똑같다. 사고 대응 중에 이 차이를 모르면 복구가
+    // 끝났다고 판단하고 넘어간다.
+    this.logger.log(
+      'replay 는 잔액을 재구축하지 않는다 — 잔액 4칸(soft/hard × 잔액/예약)과 ' +
+        'bets 의 예약 2칸은 시작 시점 그대로다 (ADR-0011). 잔액이 어긋났다면 ' +
+        '이 실행으로 고쳐지지 않았다.',
     );
     return { total, applied, skipped, kept };
   }

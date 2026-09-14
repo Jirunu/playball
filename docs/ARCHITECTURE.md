@@ -444,9 +444,11 @@ pnpm chain:deploy:local
 | 파일 | 무엇을 지키던 것인가 |
 |---|---|
 | `be/test/indexer.integration-spec.ts` | 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션에서 함께 일어남 |
-| `be/test/replay.integration-spec.ts` | replay 가 폴러 결과를 재현 · 멱등 · 망가진 프로젝션 복구 · 커서 불변 · 블록 순서 정렬 |
+| `be/test/replay.integration-spec.ts` | ⚠️ **일부 해소** — 잔액 멱등 · 재구축 범위 · 커서 불변은 S15P21A503-476 이 채웠습니다. 남은 `it.todo` 3건은 폴러 결과 재현 · 망가진 프로젝션 복구 · 블록 순서 정렬입니다 |
 
 **프로젝션 핸들러 6종(`EventCreated`, `BetPlaced`, `BetRejected`, `EventSettled`, `EventCancelled`, `Transfer`)이 구현되어 동작 중입니다** (S15P21A503-177, -189, -190, -175). 핸들러 레지스트리는 `be/src/indexer/handlers/index.ts` 에 정의되어 있으며, 폴러와 replay CLI 가 이 레지스트리를 공유합니다.
+
+> 🔴 **`pnpm replay` 는 잔액을 재구축하지 않습니다** ([ADR-0011](./adr/0011-replay-scope-excludes-balance.md)). 잔액 4칸과 예약 2칸은 원장에 대응물이 없어 복원 대상이 아닙니다 — *"프로젝션 망가졌으니 replay 돌리자"* 로 **잔액은 고쳐지지 않습니다.** 종료 로그가 그 사실을 알립니다.
 
 > 각 도메인 이벤트 처리 및 프로젝션 갱신 검증은 `be/src/indexer/handlers/*.spec.ts` 단위 테스트와 슬라이스별 테스트가 담당합니다.
 

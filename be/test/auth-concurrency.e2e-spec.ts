@@ -62,6 +62,21 @@ describe('동시 로그인 중 서버 응답성 (e2e)', () => {
     configureApp(app, app.get<ConfigService<Env, true>>(ConfigService));
     await app.init();
 
+    // 🔴 **여기서 직접 listen 한다** (S15P21A503-476 에서 CI 가 깨져 알게 됐다).
+    //
+    // `init()` 만 하면 서버가 듣지 않는 상태라, `request(app.getHttpServer())` 를 부를 때
+    // supertest 가 **자기가** `listen(0)` 을 건다. 그리고 그렇게 서버를 만든 첫 요청은
+    // **자기 응답이 끝나는 순간 그 서버를 `close()` 한다** — 나머지 19건이 아직 날아가는
+    // 중인데. 그래서 이 파일에서만, 그것도 부하가 높을 때만 `ECONNRESET` 이 난다.
+    //
+    // 다른 e2e 스펙은 요청을 하나씩 보내므로 이 경합이 생기지 않는다. **동시에 던지는
+    // 것이 목적인 이 파일만 해당된다.**
+    //
+    // 실측: 동시 수를 300 으로 넓히면 이 줄이 없을 때 `ECONNRESET` 이 재현되고, 이 줄을
+    // 넣으면 사라진다. 다만 실제 값(20)에서는 로컬에서 재현되지 않아 **CI 실패의 원인으로
+    // 확정된 것은 아니다** — 같은 증상이 다시 나오면 이 주석부터 의심한다.
+    await app.listen(0);
+
     prisma = app.get(PrismaService);
 
     await prisma.user.deleteMany({ where: { loginId: LOGIN_ID } });
