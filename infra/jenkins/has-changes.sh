@@ -22,7 +22,7 @@ case "$part" in
   fe) pattern='^(fe/|packages/shared/|package.json$|pnpm-lock.yaml$|pnpm-workspace.yaml$|infra/compose/|infra/jenkins/(Dockerfile$|Jenkinsfile\.fe\.|has-changes\.sh$|run-ci\.sh$))' ;;
   be) pattern='^(be/|contracts/|packages/|package.json$|pnpm-lock.yaml$|pnpm-workspace.yaml$|infra/compose/|infra/jenkins/(Dockerfile$|Jenkinsfile\.be\.|has-changes\.sh$|run-ci\.sh$))' ;;
   ai) pattern='^(ai/server/|infra/compose/compose\.ai\.yml$|infra/jenkins/(Dockerfile$|Jenkinsfile\.ai\.|has-changes\.sh$|run-ci\.sh$))' ;;
-  contracts) pattern='^(contracts/|packages/test-vectors/|package.json$|pnpm-lock.yaml$|pnpm-workspace.yaml$|infra/jenkins/(Dockerfile$|Jenkinsfile\.contracts\.|has-changes\.sh$|run-ci\.sh$))' ;;
+  contracts) pattern='^(contracts/|packages/test-vectors/|packages/shared/|package.json$|pnpm-lock.yaml$|pnpm-workspace.yaml$|infra/jenkins/(Dockerfile$|Jenkinsfile\.contracts\.|has-changes\.sh$|run-ci\.sh$))' ;;
   infra) pattern='^(infra/compose/|infra/deploy/|infra/jenkins/(Dockerfile$|Jenkinsfile\.infra\.|has-changes\.sh$|run-ci\.sh$|verify-compose\.sh$))' ;;
   *) exit 2 ;;
 esac
