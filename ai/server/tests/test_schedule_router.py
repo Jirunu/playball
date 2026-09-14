@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -160,9 +162,13 @@ def test_schedule_defaults_to_today_when_date_omitted(monkeypatch: pytest.Monkey
 
     response = client.get("/api/schedule")
 
+    # 앱과 같은 기준(KST 명시)으로 기대값을 구한다 - 시스템 타임존에 기대는
+    # date_cls.today()로 비교하면 이 테스트 자체가 자정 근처에 흔들릴 수 있다
+    # (S15P21A503-560과 같은 종류의 문제).
+    today_kst = datetime.now(schedule_module._KST).date().isoformat()
     assert response.status_code == 200
-    assert response.json()["date"] == schedule_module.date_cls.today().isoformat()
-    assert schedule_module.date_cls.today().isoformat() in captured_url["url"]
+    assert response.json()["date"] == today_kst
+    assert today_kst in captured_url["url"]
 
 
 def test_schedule_rejects_invalid_date_format() -> None:
