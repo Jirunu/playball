@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -50,6 +52,50 @@ def test_schedule_maps_status_to_english(
     assert response.status_code == 200
     body = response.json()
     assert body["games"][0]["status"] == en_status
+
+
+def test_schedule_converts_stadium_abbreviation_to_full_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = {
+        "date": "2026-09-11",
+        "time": "18:30",
+        "awayTeam": "두산",
+        "homeTeam": "키움",
+        "awayScore": None,
+        "homeScore": None,
+        "stadium": "고척",
+        "status": "예정",
+        "note": None,
+    }
+    monkeypatch.setattr(
+        schedule_module.httpx, "get", lambda *_a, **_k: _fake_scraper_response([game])
+    )
+
+    response = client.get("/api/schedule", params={"date": "2026-09-11"})
+
+    assert response.json()["games"][0]["stadium"] == "고척스카이돔"
+
+
+def test_schedule_passes_through_unknown_stadium_abbreviation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S15P21A503-550: 변환표에 없는 구장명(개명·신설 등)은 null이 아니라 축약명을
+    그대로 내보내야 한다 - 화면이 조용히 비거나 에러 나면 안 됨."""
+    game = {
+        "date": "2026-09-11",
+        "time": "18:30",
+        "awayTeam": "두산",
+        "homeTeam": "키움",
+        "awayScore": None,
+        "homeScore": None,
+        "stadium": "어딘가새로생긴구장",
+        "status": "예정",
+        "note": None,
+    }
+    monkeypatch.setattr(
+        schedule_module.httpx, "get", lambda *_a, **_k: _fake_scraper_response([game])
+    )
+
+    response = client.get("/api/schedule", params={"date": "2026-09-11"})
+
+    assert response.json()["games"][0]["stadium"] == "어딘가새로생긴구장"
 
 
 def test_schedule_combines_date_and_time_into_kst_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,9 +162,13 @@ def test_schedule_defaults_to_today_when_date_omitted(monkeypatch: pytest.Monkey
 
     response = client.get("/api/schedule")
 
+    # 앱과 같은 기준(KST 명시)으로 기대값을 구한다 - 시스템 타임존에 기대는
+    # date_cls.today()로 비교하면 이 테스트 자체가 자정 근처에 흔들릴 수 있다
+    # (S15P21A503-560과 같은 종류의 문제).
+    today_kst = datetime.now(schedule_module._KST).date().isoformat()
     assert response.status_code == 200
-    assert response.json()["date"] == schedule_module.date_cls.today().isoformat()
-    assert schedule_module.date_cls.today().isoformat() in captured_url["url"]
+    assert response.json()["date"] == today_kst
+    assert today_kst in captured_url["url"]
 
 
 def test_schedule_rejects_invalid_date_format() -> None:

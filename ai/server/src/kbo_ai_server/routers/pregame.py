@@ -1,5 +1,6 @@
 import re
-from datetime import date
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -200,6 +201,10 @@ def _rank_line(team_row: TeamRankInfo) -> str:
 
 _NAVER_SPORTS_BASE = "https://api-gw.sports.naver.com"
 _NAVER_UA = "kbo-web-prototype/0.1 (+personal project; prototype)"
+# 컨테이너 시스템 타임존이 뭐든(EC2 호스트는 KST여도 컨테이너는 TZ 환경변수가
+# 없어 UTC로 도는 경우가 흔함) 항상 한국 날짜 기준으로 "오늘"을 계산하기 위해
+# 명시적으로 KST를 지정한다(S15P21A503-560, ruff DTZ011).
+_KST = ZoneInfo("Asia/Seoul")
 
 
 def _fetch_starters(team_a: str, team_b: str) -> tuple[str | None, str | None]:
@@ -211,7 +216,7 @@ def _fetch_starters(team_a: str, team_b: str) -> tuple[str | None, str | None]:
     home/away를 반드시 구분해서 매칭해야 한다 - 두 팀 다 무작위로 아무 선발투수나
     받으면 안 되고, team_a가 홈이면 homeStarterName을, 원정이면 awayStarterName을
     받아야 한다(실제로 헷갈리기 쉬운 지점이라 명시)."""
-    today_str = date.today().isoformat()
+    today_str = datetime.now(_KST).date().isoformat()
     try:
         headers = {"User-Agent": _NAVER_UA}
         schedule_res = httpx.get(
