@@ -13,7 +13,7 @@
     "migrate": "pnpm --filter be exec prisma migrate dev",
     "generate": "pnpm --filter be exec prisma generate",
     "seed": "pnpm --filter be seed",
-    "lint": "pnpm generate && pnpm --filter be --filter @app/shared lint",
+    "lint": "pnpm generate && pnpm --filter be --filter @app/shared --filter fe lint",
     "typecheck": "pnpm generate && pnpm -r typecheck",
     "replay": "pnpm --filter be replay",
     "depcruise": "pnpm --filter be depcruise",
