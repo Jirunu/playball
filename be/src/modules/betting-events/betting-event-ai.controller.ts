@@ -27,6 +27,8 @@ import {
   Post,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { readThrottleEnv } from '../../common/config/env.schema';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
@@ -36,6 +38,17 @@ import { AiQuestionRequestDto } from './dto/ai-question.request.dto';
 import { BettingEventIdParamDto } from './dto/betting-event-id.param.dto';
 import { PregameBriefDto } from './dto/pregame-brief.response.dto';
 import { ResultSummaryDto } from './dto/result-summary.response.dto';
+
+/**
+ * AI 질의 상한 (S15P21A503-483). 기본 묶음을 **덮어쓴다** — 묶음을 새로 만들면 그것이
+ * 전 라우트에 적용된다(`app.module.ts` 의 `ThrottlerModule` 주석).
+ */
+const AI_THROTTLE = (() => {
+  const env = readThrottleEnv();
+  return {
+    default: { limit: env.THROTTLE_AI_LIMIT, ttl: env.THROTTLE_AI_TTL_MS },
+  };
+})();
 
 @ApiTags('betting-events')
 @ApiBearerAuth()
@@ -126,6 +139,14 @@ export class BettingEventAiController {
   }
 
   @Post(':id/ai-questions')
+  // 🔴 **비용 축이 다르다** (S15P21A503-483). 이 경로는 인증이 필요하지만, 상한을 두는
+  // 이유는 CPU 가 아니라 **외부 LLM API 요금**이다 — 느려지는 것이 아니라 청구서가
+  // 커진다. 그래서 다른 경로보다 좁게 잡는다(`THROTTLE_AI_LIMIT`).
+  //
+  // ⚠️ 세는 기준은 **IP** 다. 레이트리밋 가드가 인증보다 앞에 있어 `req.user` 가 아직
+  // 없기 때문이다(`app.module.ts` 의 가드 순서 주석). 같은 회선을 쓰는 사람들이 한도를
+  // 나눠 쓰므로, 시연처럼 여러 명이 한 공인 IP 를 쓰는 자리에서는 값을 올려야 한다.
+  @Throttle(AI_THROTTLE)
   // POST 의 Nest 기본값은 201 인데 **이 경로는 아무것도 만들지 않는다** — 대화도 세션도
   // 저장하지 않는다. `api_convention` §6 이 201 을 리소스 생성으로 못 박아 두었고,
   // 저장하지 않는 POST 는 `auth/log-in` 처럼 200 이다.

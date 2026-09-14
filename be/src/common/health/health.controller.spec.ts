@@ -11,6 +11,18 @@ import { HealthController } from './health.controller';
  * 가장 뒤처진 커서를 고르는 조회 모양이다. 세 조각이 한 프로세스에서 **같은 인스턴스를
  * 공유하는가**는 목으로 확인할 수 없어 `test/health.e2e-spec.ts` 가 맡는다.
  */
+/**
+ * `@SkipThrottle()` 이 남기는 메타데이터 키 (S15P21A503-483).
+ *
+ * `@nestjs/throttler` 가 `THROTTLER_SKIP + <묶음 이름>` 으로 정의한다
+ * (`throttler.decorator.js` 의 `SkipThrottle`). 인자 없이 쓰면 이름이 `default` 다.
+ *
+ * ⚠️ **상수를 import 하지 않고 문자열로 적는다.** 패키지가 그 상수를 런타임 엔트리로
+ * 내보내지 않아 `undefined` 가 되고, 그러면 키가 `"undefineddefault"` 가 되어 **조회가
+ * 조용히 빗나간다** — 단정이 통과하는 것이 아니라 늘 실패해서 알아챘다.
+ */
+const SKIP_METADATA_KEY = 'THROTTLER:SKIPdefault';
+
 describe('HealthController', () => {
   const findFirst = jest.fn();
 
@@ -23,6 +35,30 @@ describe('HealthController', () => {
 
     return { controller: new HealthController(prisma, status), status };
   }
+
+  /**
+   * 🔴 **레이트리밋에서 빠져 있는가** (S15P21A503-483).
+   *
+   * 모니터링·로드밸런서가 주기적으로 부르는 자리라, 상한이 걸리면 **457 이 만든 관측
+   * 수단이 막힌다** — 인덱서가 멈춘 것을 확인할 길이 사라진다.
+   *
+   * ⚠️ **e2e 로는 이것을 못 잡는다.** throttler 의 카운터가 라우트별이라 health 는 자기
+   * 버킷을 쓰고, 다른 경로가 상한에 걸려도 health 는 어차피 통과한다 — `@SkipThrottle()`
+   * 을 지워도 e2e 5건이 전부 통과했다(변이 실측). 그래서 **데코레이터가 붙어 있다는
+   * 사실 자체**를 여기서 단정한다.
+   */
+  it('🔴 health 는 레이트리밋에서 제외돼 있다 (S15P21A503-483)', () => {
+    // 키가 `THROTTLER_SKIP + <묶음 이름>` 이다 (`throttler.decorator.js`).
+    // `@SkipThrottle()` 은 인자 없이 쓰면 `{ default: true }` 라 묶음 이름이 `default` 다.
+    // 메서드 참조를 그대로 넘기면 `unbound-method` 에 걸린다. 여기서는 **부르지 않고
+    // 메타데이터만** 읽으므로 `this` 가 필요 없다 — 디스크립터에서 꺼내 그 뜻을 드러낸다.
+    const handler = Object.getOwnPropertyDescriptor(
+      HealthController.prototype,
+      'check',
+    )?.value as object;
+
+    expect(Reflect.getMetadata(SKIP_METADATA_KEY, handler)).toBe(true);
+  });
 
   it('DB 질의가 성공하면 db 는 ok 다', async () => {
     const { controller } = build();

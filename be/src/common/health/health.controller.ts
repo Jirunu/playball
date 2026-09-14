@@ -5,6 +5,7 @@
 
 import { Controller, Get } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import { Public } from '../auth/public.decorator';
 import { IndexerStatusStore } from '../observability/indexer-status.store';
 import { PrismaService } from '../prisma/prisma.service';
@@ -40,6 +41,10 @@ export class HealthController {
    * @returns DB 연결 확인 결과와 인덱서 지연 지표
    */
   @Public()
+  // 🔴 **상한을 걸지 않는다** (S15P21A503-483). 모니터링·로드밸런서가 주기적으로 부르는
+  // 자리라, 여기에 상한이 걸리면 **457 이 만든 관측 수단이 막힌다** — 인덱서가 멈춘 것을
+  // 확인할 길이 사라진다. 비용도 DB 질의 한 번이라 남용 가치가 없다.
+  @SkipThrottle()
   @Get()
   @ApiOperation({ summary: '서버·DB 연결과 인덱서 지연 확인' })
   @ApiEnvelope(HealthResponseDto, { description: 'DB 질의까지 성공했다' })

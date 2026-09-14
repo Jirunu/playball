@@ -23,6 +23,21 @@ export function configureApp(
   app: NestExpressApplication,
   config: ConfigService<Env, true>,
 ): void {
+  // 🔴 **레이트리밋이 전 사용자를 한 바구니에 넣지 않게 하는 한 줄이다** (S15P21A503-483).
+  //
+  // BE 는 loopback 에만 바인딩되고 Host Nginx 가 `/api/v1/` 을 프록시한다(infra/CI-CD.md).
+  // 이 설정이 없으면 Express 는 `req.ip` 를 **연결 상대**로 보므로 모든 요청의 IP 가
+  // 프록시 주소 하나로 같아진다 — 한 사람이 상한을 채우면 **전원이 429** 다.
+  // 막으려던 것보다 나쁜 장애라, 상한보다 이 줄이 먼저다.
+  //
+  // `1` 은 *"바로 앞 홉 하나만 믿는다"* 는 뜻이다. 그 홉이 Host Nginx 이고, 그보다 더
+  // 믿으면 클라이언트가 `X-Forwarded-For` 를 지어내 상한을 우회할 수 있다.
+  //
+  // ⚠️ Nginx 쪽에 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 가
+  // 있어야 짝이 맞는다. 그 설정은 저장소 밖(EC2 호스트)이라 인프라 담당자 확인이 필요하다 —
+  // 없으면 이 줄이 있어도 IP 가 프록시 주소로 남는다.
+  app.set('trust proxy', 1);
+
   // 불필요한 서버 배너 노출 방지
   app.disable('x-powered-by');
 

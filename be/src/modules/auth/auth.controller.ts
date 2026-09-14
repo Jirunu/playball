@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file auth.controller.ts
  * @description 사용자 인증 및 계정 관리 API 컨트롤러.
  * 중복 확인, 지갑 챌린지 발급, 회원가입, 로그인, 로그아웃, 세션 조회 엔드포인트를 제공한다.
@@ -14,6 +14,8 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { readThrottleEnv } from '../../common/config/env.schema';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { Public } from '../../common/auth/public.decorator';
@@ -32,6 +34,19 @@ import { SignUpRequestDto } from './dto/sign-up.request.dto';
 import { SignUpResponseDto } from './dto/sign-up.response.dto';
 import { WalletNonceRequestDto } from './dto/wallet-nonce.request.dto';
 import { WalletNonceResponseDto } from './dto/wallet-nonce.response.dto';
+
+/**
+ * 인증 경로 상한 (S15P21A503-483).
+ *
+ * 기본 묶음을 **덮어쓴다** — 묶음을 새로 만들면 그것이 전 라우트에 적용된다
+ * (`app.module.ts` 의 `ThrottlerModule` 주석).
+ */
+const AUTH_THROTTLE = (() => {
+  const env = readThrottleEnv();
+  return {
+    default: { limit: env.THROTTLE_AUTH_LIMIT, ttl: env.THROTTLE_AUTH_TTL_MS },
+  };
+})();
 
 /**
  * 사용자 인증 및 회원 관리 컨트롤러.
@@ -106,6 +121,8 @@ export class AuthController {
    * @returns 가입 완료된 사용자 정보
    */
   @Public()
+  // 🔴 scrypt 33ms + 트랜잭션 DB 쓰기다 (S15P21A503-483).
+  @Throttle(AUTH_THROTTLE)
   @Post('sign-up')
   @ApiOperation({
     summary: '회원가입',
@@ -139,6 +156,10 @@ export class AuthController {
    * @returns 사용자 프로필 및 액세스 토큰
    */
   @Public()
+  // 🔴 **없는 계정으로도 scrypt 가 돈다** — 계정 열거 방어가 그렇게 설계돼 있다
+  // (`auth.service.ts` 의 더미 해시). 그래서 공격자는 유효한 계정을 알 필요조차 없고,
+  // 이 상한이 그 경로를 막는 유일한 장치다 (S15P21A503-483).
+  @Throttle(AUTH_THROTTLE)
   @Post('log-in')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
