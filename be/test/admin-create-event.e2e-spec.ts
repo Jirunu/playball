@@ -376,7 +376,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
 
       const response = await getPending(adminToken).expect(200);
 
-      expect(asSuccess(response).data).toEqual({ items: [] });
+      expect(asSuccess(response).data).toEqual({ items: [], truncated: false });
     });
 
     it('임계를 넘겼는데 짝이 없으면 나온다', async () => {
@@ -425,7 +425,7 @@ describe('관리자 이벤트 생성 (e2e)', () => {
 
       const response = await getPending(adminToken).expect(200);
 
-      expect(asSuccess(response).data).toEqual({ items: [] });
+      expect(asSuccess(response).data).toEqual({ items: [], truncated: false });
     });
 
     it('staleMinutes 가 범위를 벗어나면 400 이다', async () => {
@@ -434,6 +434,117 @@ describe('관리자 이벤트 생성 (e2e)', () => {
       );
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    /**
+     * 상한과 그 상한이 무엇을 자르는가 (S15P21A503-469, 감사 DB-12).
+     *
+     * ## 🔴 이 두 테스트가 없으면 못 잡는 것
+     *
+     * `pending_event_metadata` 는 **결합 후에도 줄이 남는** 설계라 단조 증가한다. 예전
+     * 구현은 임계를 넘긴 줄을 **전부** 읽고 결합 여부를 **JS 에서** 걸렀다.
+     *
+     * 여기에 `take` 만 붙이면 *"가장 오래된 N 건"* 을 가져오는데 그것들은 거의 전부 이미
+     * 결합된 정상 건이라, JS 필터가 다 걸러 **응답이 빈 배열이 된다.** 잔류 건이 실제로
+     * 있는데 *"문제 없음"* 으로 보이는 것은 느린 것보다 나쁘다.
+     *
+     * 그래서 필터가 SQL(`NOT EXISTS`) 안에 있어야 하고, **아래 첫 테스트가 정확히 그것을
+     * 확인한다** — 결합된 오래된 줄을 상한보다 많이 깔아 두고, 그 뒤에 있는 미결합 줄이
+     * 여전히 보이는지 본다. 목으로는 확인할 수 없어서 실 DB 로 왔다.
+     */
+    describe('상한 (S15P21A503-469)', () => {
+      /** 서비스의 `STALE_PENDING_LIMIT` 과 같은 값. 바뀌면 여기도 함께 바꾼다. */
+      const LIMIT = 200;
+
+      /**
+       * 결합까지 끝난 오래된 대기 줄을 `count` 개 만든다.
+       *
+       * 이 줄들은 **응답에 나오면 안 된다.** 상한만 있고 필터가 SQL 밖에 있으면 이것들이
+       * 상한을 다 먹어 버려 진짜 잔류 건이 밀려난다.
+       */
+      async function seedJoined(count: number): Promise<void> {
+        const old = new Date(Date.now() - 7_200_000);
+
+        for (let i = 0; i < count; i += 1) {
+          const hash = `0x${String(i).padStart(64, '0')}`;
+
+          await prisma.pendingEventMetadata.create({
+            data: {
+              metadataHash: hash,
+              category: 'KBO',
+              title: `${TITLE} 결합 ${i}`,
+              labels: '[]',
+              startsAt: new Date(CLOSES_AT),
+              createdBy: adminId,
+              createdAt: old,
+            },
+          });
+          await prisma.bettingEvent.create({
+            data: {
+              chainEventId: `9${i}`,
+              category: 'KBO',
+              title: `${TITLE} 결합 ${i}`,
+              startsAt: new Date(CLOSES_AT),
+              metadataHash: hash,
+              minBet: 1000n,
+              maxBet: 100000n,
+              closesAt: new Date(CLOSES_AT),
+              status: 'OPEN',
+              createdBy: adminId,
+              chainId: 31337,
+              txHash: `0x${'2'.repeat(64)}`,
+              // 🔴 (chainId, txHash, logIndex) 가 UNIQUE 다. 전부 0 으로 두면
+              // 두 번째 줄부터 INSERT 가 막힌다.
+              logIndex: i,
+              blockNumber: 1n,
+            },
+          });
+        }
+      }
+
+      it('🔴 결합된 오래된 줄이 상한보다 많아도 미결합 줄은 보인다', async () => {
+        // 결합된 줄을 상한보다 많이 깔고 — 이것들이 전부 "가장 오래된" 쪽이다 —
+        // 그 뒤에 진짜 잔류 건 하나를 둔다.
+        await seedJoined(LIMIT + 5);
+        await post(adminToken, body()).expect(202);
+        await ageAll();
+
+        const response = await getPending(adminToken).expect(200);
+        const data = asSuccess(response).data;
+        const items = data.items as Record<string, unknown>[];
+
+        // 결합된 것은 하나도 없고, 잔류 건 하나만 나온다.
+        expect(items).toHaveLength(1);
+        expect(items[0]).toMatchObject({ title: TITLE });
+        expect(data.truncated).toBe(false);
+      });
+
+      it('🔴 미결합 줄이 상한을 넘으면 잘라 내고 truncated 로 알린다', async () => {
+        const old = new Date(Date.now() - 7_200_000);
+
+        // 이번에는 짝을 만들지 않는다 — 전부 잔류 건이다.
+        for (let i = 0; i < LIMIT + 1; i += 1) {
+          await prisma.pendingEventMetadata.create({
+            data: {
+              // 🔴 '0' 으로 채운다. 숫자로 채우면 **같은 문자열이 두 번 나온다** —
+              // padStart(64, '7') 은 i=0 과 i=70 을 똑같이 만든다(둘 다 …770).
+              metadataHash: `0xb${String(i).padStart(63, '0')}`,
+              category: 'KBO',
+              title: `${TITLE} 잔류 ${i}`,
+              labels: '[]',
+              startsAt: new Date(CLOSES_AT),
+              createdBy: adminId,
+              createdAt: old,
+            },
+          });
+        }
+
+        const response = await getPending(adminToken).expect(200);
+        const data = asSuccess(response).data;
+
+        expect(data.items as unknown[]).toHaveLength(LIMIT);
+        expect(data.truncated).toBe(true);
+      });
     });
   });
 });

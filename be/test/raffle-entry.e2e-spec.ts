@@ -52,7 +52,9 @@ const OTHER = {
 const OPEN_TITLE = 'e2e 투입 진행 중';
 const CLOSED_TITLE = 'e2e 투입 마감';
 const UPCOMING_TITLE = 'e2e 투입 시작 전';
-const TITLES = [OPEN_TITLE, CLOSED_TITLE, UPCOMING_TITLE];
+/** 단가 1 짜리 이벤트. 잔액 검사를 통과한 채 큰 수량이 컬럼까지 가는 경로를 만든다 (S15P21A503-469). */
+const CHEAP_TITLE = 'e2e 투입 단가1';
+const TITLES = [OPEN_TITLE, CLOSED_TITLE, UPCOMING_TITLE, CHEAP_TITLE];
 
 /** 1엔트리 100. 회원 잔액 1000 이라 10 엔트리까지 넣을 수 있다. */
 const ENTRY_PRICE = 100n;
@@ -82,6 +84,7 @@ describe('응모 투입 (e2e)', () => {
   let openId: bigint;
   let closedId: bigint;
   let upcomingId: bigint;
+  let cheapId: bigint;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -113,6 +116,12 @@ describe('응모 투입 (e2e)', () => {
       hoursFromNow(24),
       hoursFromNow(48),
     );
+    cheapId = await seedEvent(
+      CHEAP_TITLE,
+      hoursFromNow(-1),
+      hoursFromNow(24),
+      1n,
+    );
   });
 
   afterAll(async () => {
@@ -123,7 +132,7 @@ describe('응모 투입 (e2e)', () => {
   // 잔액과 엔트리를 매번 되돌린다. 앞선 테스트의 차감이 남으면 잔액 단언이 흔들린다.
   beforeEach(async () => {
     await prisma.raffleEntry.deleteMany({
-      where: { raffleEventId: { in: [openId, closedId, upcomingId] } },
+      where: { raffleEventId: { in: [openId, closedId, upcomingId, cheapId] } },
     });
     await prisma.user.update({
       where: { id: memberId },
@@ -152,13 +161,14 @@ describe('응모 투입 (e2e)', () => {
     title: string,
     opensAt: Date,
     closesAt: Date,
+    entryPrice: bigint = ENTRY_PRICE,
   ): Promise<bigint> {
     const created = await prisma.raffleEvent.create({
       data: {
         title,
         opensAt,
         closesAt,
-        entryPrice: ENTRY_PRICE,
+        entryPrice,
         status: 'OPEN',
         createdBy: adminId,
         prizes: { create: { rank: 1, name: 'e2e 상품', quantity: 1 } },
@@ -424,6 +434,92 @@ describe('응모 투입 (e2e)', () => {
         { requestId: randomUUID(), quantity: 1, userId: '1' },
         memberToken,
       ).expect(400);
+    });
+  });
+
+  /**
+   * 컬럼이 담을 수 없는 값에 5xx 를 주지 않는다 (S15P21A503-469, 감사 RAF-01 · RAF-04).
+   *
+   * ## 왜 형식 검사만으로는 못 막나
+   *
+   * `{id}` 는 `@Matches(/^[1-9]\d*$/)` 로, `quantity` 는 `@IsInt() @Min(1)` 로 **형식만**
+   * 본다. 둘 다 통과한 값이 컬럼 범위를 넘으면 드라이버가 던져 **500** 이 나가고,
+   * `fe/src/app/api/client.ts` 는 그것을 공용 `INTERNAL_ERROR` 문구로 바꾼다 — 화면은
+   * 무엇을 고쳐야 할지 알 수 없다.
+   *
+   * ## 응답 코드가 둘로 갈리는 이유
+   *
+   * `common/bigint-range.ts` 가 정해 두었다 — **경로 `id` 는 404**(*"그런 줄이 존재할 수
+   * 없다"* = 조회 실패와 결론이 같다), **입력 값은 400**(담을 수 없는 값을 보낸 오류).
+   */
+  describe('컬럼 범위를 넘는 입력 (S15P21A503-469)', () => {
+    /** `BIGINT` 최댓값 + 1. 자릿수는 19 로 같아서 자릿수 검사로는 못 막는다. */
+    const OVER_BIGINT = '9223372036854775808';
+    /** 경계 그 자체. 이쪽은 통과해서 "그런 이벤트 없음" 404 가 되어야 한다. */
+    const MAX_BIGINT_ID = '9223372036854775807';
+
+    function enterRaw(rawId: string, payload: Record<string, unknown>) {
+      return request(app.getHttpServer())
+        .post(`${EVENTS_PATH}/${rawId}/entries`)
+        .set('Authorization', `Bearer ${memberToken}`)
+        .send(payload);
+    }
+
+    it('🔴 BIGINT 를 넘는 {id} 는 500 이 아니라 404 다', async () => {
+      const response = await enterRaw(OVER_BIGINT, {
+        requestId: randomUUID(),
+        quantity: 1,
+      }).expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('BIGINT 상한 그 자체는 통과해 같은 404 가 된다 — 경계는 포함이다', async () => {
+      // 통과해서 조회까지 가고, 그런 이벤트가 없어서 404 다. 가드가 만든 404 와
+      // 응답 모양이 같아야 "존재 여부를 흘리지 않는다" 가 성립한다.
+      const response = await enterRaw(MAX_BIGINT_ID, {
+        requestId: randomUUID(),
+        quantity: 1,
+      }).expect(404);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
+    it('🔴 quantity 상한을 넘기면 400 이다', async () => {
+      await enter(
+        openId,
+        { requestId: randomUUID(), quantity: 10_001 },
+        memberToken,
+      ).expect(400);
+    });
+
+    it('quantity 상한 그 자체는 형식 검사를 통과한다 — 경계는 포함이다', async () => {
+      // 잔액(1000)으로는 못 사므로 422 다. **400 이 아닌 것**이 확인하려는 바다 —
+      // 상한 검사에 걸리지 않고 도메인 판정까지 갔다는 뜻이다.
+      await enter(
+        openId,
+        { requestId: randomUUID(), quantity: 10_000 },
+        memberToken,
+      ).expect(422);
+    });
+
+    it('🔴 잔액이 충분해도 Int 컬럼을 넘기는 quantity 는 500 이 아니라 400 이다', async () => {
+      // 감사 RAF-04 가 지목한 경로다. 단가가 1 이고 잔액이 넉넉하면
+      // `mileageBalance >= cost` 를 통과해 `raffleEntry.create` 까지 가는데,
+      // 거기 `quantity` 는 Int(int32) 다 — 30억을 넣으려다 던진다.
+      await prisma.user.update({
+        where: { id: memberId },
+        data: { mileageBalance: 5_000_000_000n },
+      });
+
+      await enter(
+        cheapId,
+        { requestId: randomUUID(), quantity: 3_000_000_000 },
+        memberToken,
+      ).expect(400);
+
+      // 차감이 남지 않았는지도 본다 — 트랜잭션이 되감겨야 한다.
+      expect(await mileageOf(memberId)).toBe(5_000_000_000n);
     });
   });
 });

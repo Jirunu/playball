@@ -60,8 +60,21 @@ export class StalePendingEventsResponseDto {
   @ApiProperty({
     description:
       '오래된 순. 페이지네이션을 두지 않는다 — 정상 운영이면 **비어 있어야 하는 목록**이라 ' +
-      '길어지는 것 자체가 이상 신호다. 목록 규약(page·size)은 이벤트 목록 API 가 세운다.',
+      '길어지는 것 자체가 이상 신호다. 목록 규약(page·size)은 이벤트 목록 API 가 세운다.\n\n' +
+      '⚠️ **최대 200건까지만 싣는다** (S15P21A503-469). 더 있으면 `truncated` 가 `true` 다.',
     type: [StalePendingEventDto],
   })
   items!: StalePendingEventDto[];
+
+  @ApiProperty({
+    description:
+      '**`items` 가 잘렸는지**. `true` 면 상한(200)에 걸려 일부만 실려 있다.\n\n' +
+      '🔴 이 칸이 있는 이유는 **모른다는 사실을 감추지 않기 위해서다.** 이 목록은 ' +
+      '*"체인에 못 올라간 건이 있는가"* 를 묻는 자리다. 조용히 잘린 200건을 보고 ' +
+      '"다 봤다" 고 여기면 화면의 목적이 무너진다.\n\n' +
+      '`true` 를 보면 개별 확인이 아니라 **원인 조사**로 넘어갈 때다 — 잔류가 200건이면 ' +
+      '한 건씩 볼 일이 아니라 릴레이어·체인 쪽이 멈춘 것이다.',
+    example: false,
+  })
+  truncated!: boolean;
 }

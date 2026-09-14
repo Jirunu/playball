@@ -256,6 +256,17 @@ describe('응모 추첨 실행 (e2e)', () => {
       expect(asError(res).error.code).toBe(ERROR_CODES.NOT_FOUND);
     });
 
+    // 🔴 S15P21A503-469 (감사 RAF-01). 관리자 경로도 같은 파라미터 DTO 를 쓴다 —
+    // 네 엔드포인트가 전부 열려 있었고, 이 자리만 빼면 가드가 반쪽이 된다.
+    it('🔴 ID 가 BIGINT 를 넘으면 500 이 아니라 같은 404 다', async () => {
+      const res = await request(app.getHttpServer())
+        .post(ADMIN_DRAW_PATH('9223372036854775808'))
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(404);
+
+      expect(asError(res).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+
     it('아직 마감되지 않은 이벤트는 409 RAFFLE_NOT_CLOSED 를 반환한다', async () => {
       const res = await request(app.getHttpServer())
         .post(ADMIN_DRAW_PATH(openId))

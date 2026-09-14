@@ -571,10 +571,24 @@ describe('BettingEventsService.createEvent', () => {
   });
 });
 
+/**
+ * 장기 잔류 조회 (S15P21A503-201, 상한은 S15P21A503-469).
+ *
+ * ## 🔴 이 목에서 더는 볼 수 없게 된 것
+ *
+ * 예전에는 *"결합된 줄을 빼고 돌려준다"* 를 여기서 확인했다. 그 필터가 **JS 에 있었기
+ * 때문**이다. 469 가 필터를 SQL(`NOT EXISTS`)로 내리면서 — `take` 를 결과 기준으로
+ * 걸려면 그래야 했다 — **그 보증은 목으로 확인할 수 없게 됐다.** 목이 돌려주는 것은
+ * 이미 걸러진 행이라, 여기서 무엇을 단정해도 SQL 이 맞는지는 말해 주지 못한다.
+ *
+ * 그래서 **필터 자체는 실 DB e2e 가 본다**(`admin-betting-events-list.e2e-spec.ts`).
+ * 여기서는 목이 실제로 볼 수 있는 것만 남긴다 — 무엇을 물었고(임계·상한), 받은 행을
+ * 어떻게 바꿔 내보내는가(매핑·`truncated`).
+ */
 describe('BettingEventsService.listStalePending', () => {
-  /** 대기 줄 목록과 그중 결합된 해시를 주고 서비스를 만든다. */
+  /** raw 결과 행을 주고 서비스를 만든다. SQL 이 이미 걸러 준 행이라는 뜻이다. */
   function createWith(
-    pendings: {
+    rows: {
       metadataHash: string;
       title: string;
       category: string;
@@ -583,18 +597,9 @@ describe('BettingEventsService.listStalePending', () => {
       chainId: number | null;
       txHash: string | null;
     }[],
-    joinedHashes: string[],
   ) {
-    const findManyPending = jest.fn().mockResolvedValue(pendings);
-    const findManyEvent = jest
-      .fn()
-      .mockResolvedValue(
-        joinedHashes.map((metadataHash) => ({ metadataHash })),
-      );
-    const prisma = {
-      pendingEventMetadata: { findMany: findManyPending },
-      bettingEvent: { findMany: findManyEvent },
-    } as unknown as PrismaService;
+    const queryRaw = jest.fn().mockResolvedValue(rows);
+    const prisma = { $queryRaw: queryRaw } as unknown as PrismaService;
 
     return {
       service: new BettingEventsService(
@@ -604,7 +609,7 @@ describe('BettingEventsService.listStalePending', () => {
         WATCHED,
         fakeConfig,
       ),
-      findManyPending,
+      queryRaw,
     };
   }
 
@@ -618,9 +623,8 @@ describe('BettingEventsService.listStalePending', () => {
     txHash: '0x' + 'a'.repeat(64),
   };
 
-  it('짝이 없는 줄만 돌려준다', async () => {
-    const joined = { ...ROW, metadataHash: '0x' + '1'.repeat(64) };
-    const { service } = createWith([ROW, joined], [joined.metadataHash]);
+  it('받은 행을 그대로 응답 모양으로 바꾼다', async () => {
+    const { service } = createWith([ROW]);
 
     await expect(service.listStalePending()).resolves.toEqual({
       items: [
@@ -634,6 +638,7 @@ describe('BettingEventsService.listStalePending', () => {
           txHash: ROW.txHash,
         },
       ],
+      truncated: false,
     });
   });
 
@@ -641,10 +646,7 @@ describe('BettingEventsService.listStalePending', () => {
   // 비는데, 그 줄도 목록에 떠야 한다 — 오히려 가장 확인이 필요한 줄이다.
   // 필드를 생략하지 않고 null 로 내린다: "기록되지 않음" 과 "필드가 없음" 은 다르다.
   it('해시가 기록되지 않은 줄은 null 로 내려간다', async () => {
-    const { service } = createWith(
-      [{ ...ROW, chainId: null, txHash: null }],
-      [],
-    );
+    const { service } = createWith([{ ...ROW, chainId: null, txHash: null }]);
 
     const { items } = await service.listStalePending();
 
@@ -652,18 +654,51 @@ describe('BettingEventsService.listStalePending', () => {
     expect(items[0]).toMatchObject({ chainId: null, txHash: null });
   });
 
-  it('임계보다 오래된 줄만 조회한다', async () => {
+  it('임계 시각과 상한 + 1 을 쿼리에 실어 보낸다', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-09-02T00:00:00.000Z'));
-    const { service, findManyPending } = createWith([], []);
+    const { service, queryRaw } = createWith([]);
 
     await service.listStalePending(30);
 
-    expect(findManyPending).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { createdAt: { lt: new Date('2026-09-01T23:30:00.000Z') } },
-      }),
-    );
+    // 태그드 템플릿이라 [strings, ...values] 로 들어온다.
+    const [, threshold, limit] = queryRaw.mock.calls[0] as [
+      unknown,
+      Date,
+      number,
+    ];
+    expect(threshold).toEqual(new Date('2026-09-01T23:30:00.000Z'));
+    // 201 = 상한 200 + 1. "더 있는가" 를 COUNT 없이 판별하려고 한 줄 더 읽는다.
+    expect(limit).toBe(201);
+
     jest.useRealTimers();
+  });
+
+  it('🔴 상한을 넘으면 잘라 내고 truncated 로 알린다', async () => {
+    // 조용히 자르면 관리자는 200건을 보고 "다 봤다" 고 여긴다. 이 목록은
+    // "체인에 못 올라간 건이 있는가" 를 묻는 자리라 모른다는 사실을 감추면 안 된다.
+    const rows = Array.from({ length: 201 }, (_, i) => ({
+      ...ROW,
+      metadataHash: '0x' + String(i).padStart(64, '0'),
+    }));
+    const { service } = createWith(rows);
+
+    const result = await service.listStalePending();
+
+    expect(result.items).toHaveLength(200);
+    expect(result.truncated).toBe(true);
+  });
+
+  it('상한 그 자체는 자르지 않는다 — 경계는 포함이다', async () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+      ...ROW,
+      metadataHash: '0x' + String(i).padStart(64, '0'),
+    }));
+    const { service } = createWith(rows);
+
+    const result = await service.listStalePending();
+
+    expect(result.items).toHaveLength(200);
+    expect(result.truncated).toBe(false);
   });
 });
 
