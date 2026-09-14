@@ -103,6 +103,10 @@ sudo stat -c '%U %G %a %n' /etc/pred-block /etc/pred-block/prod.env
 편집기로 연다. 비밀값 네 줄(`POSTGRES_PASSWORD` · `DATABASE_URL` · 시크릿 2개)과 체인
 개인키 두 줄은 **여기서 넣지 않는다** — 1-4 · 1-5 가 화면에 띄우지 않고 덧붙인다.
 
+> ⚠️ 예외가 하나 있다. **`CHAIN_RPC_URL` 은 URL 안에 API 키가 들어 있다.** 편집기 안에서만
+> 다루므로 이 절에서 채우되, 셸 히스토리에 남기거나 `echo`·`cat` 으로 꺼내지 않는다.
+> 저장소에는 실제 값을 적지 않는다 — 아래 dotenv 예시가 자리 표시자인 이유다.
+
 ```bash
 sudoedit /etc/pred-block/prod.env
 ```
@@ -118,11 +122,14 @@ POSTGRES_USER=<prod 전용 계정 이름>
 # ── 체인 : Polygon Amoy (1-7) ──
 CHAIN_ADAPTER=rpc
 CHAIN_ID=80002
-CHAIN_RPC_URL=https://polygon-amoy-bor-rpc.publicnode.com
+# 🔴 아카이브 RPC 여야 한다. 공개 RPC 를 그대로 쓰면 인덱서가 죽는다 — 아래 "RPC" 소절
+CHAIN_RPC_URL=<Alchemy Amoy HTTPS 엔드포인트 — 키가 포함된 서버 전용 값>
 CHAIN_MARKET_ADDRESS=0x86B21106779D0A24317bb338A0e8fbfd0e3c8438
 CHAIN_POINT_TOKEN_ADDRESS=0x06413d17171006eE42cA2948a62983c111f4bc5B
 CHAIN_CONFIRMATIONS=5
-INDEXER_START_BLOCK=47108374
+INDEXER_BATCH_BLOCKS=10
+INDEXER_POLL_MS=3000
+INDEXER_START_BLOCK=<이 파일을 쓰는 시점의 Amoy 현재 블록 — 배포 직전 블록>
 CLOSE_MARGIN_SECONDS=45
 RELAYER_EXPIRY_MARGIN_SECONDS=20
 CHARGE_REMINT_AFTER_MINUTES=30
@@ -143,13 +150,15 @@ AI_BASE_URL=http://ai:8000
 | `DATABASE_URL` | **1-5 에서 조합** · 호스트는 `postgres:5432` 고정 | `env.schema.ts:25` · [`CI-CD.md`](./CI-CD.md) §2 |
 | `CHAIN_ADAPTER` | `rpc` — prod 가 체인에 쓰는 유일한 환경 | `env.schema.ts:26` (기본값 없음) · [`CI-CD.md`](./CI-CD.md) §11 |
 | `CHAIN_ID` | `80002` | [`../be/.env.example`](../be/.env.example) 맨 아래 Amoy 절 |
-| `CHAIN_RPC_URL` | `polygon-amoy-bor-rpc.publicnode.com` | 같은 절 — 공식 공개 RPC 는 이 개발망에서 DNS 가 안 된다 (1-7) |
+| `CHAIN_RPC_URL` | **Alchemy Amoy 엔드포인트.** 대시보드에서 복사한다 — 🔴 **URL 에 API 키가 들어 있어 저장소에 실제 값이 없다.** publicnode 를 쓰지 않는다 | 아래 "RPC 는 아카이브 노드여야 한다" (S15P21A503-578 실환경 확인) |
 | `CHAIN_MARKET_ADDRESS` | `contracts.PredictionMarket.address` | [`contracts/deployments/80002.json`](../contracts/deployments/80002.json) |
 | `CHAIN_POINT_TOKEN_ADDRESS` | `contracts.PointToken.address` | 같은 파일. **마켓 주소와 달라야 한다** (`env.schema.ts:363-374`) |
 | `CHAIN_ADMIN_PRIVATE_KEY` | **`dev.env` 에서 복사** (1-4) | 컨트랙트 생성자가 고정했고 setter 가 없다 |
 | `CHAIN_RELAYER_PRIVATE_KEY` | **`dev.env` 에서 복사** (1-4) | 같은 근거. 관리자 키와 **달라야 한다** (`env.schema.ts:384-395`) |
-| `CHAIN_CONFIRMATIONS` | `5` (폴백 노드면 `64` — 1-7) | [`../be/.env.example`](../be/.env.example) Amoy 절 |
-| `INDEXER_START_BLOCK` | `47108374` = 두 `deploymentBlock` 중 앞선 값 | [`contracts/deployments/80002.json`](../contracts/deployments/80002.json) (`PointToken` 47108374 · `PredictionMarket` 47108377) · `env.schema.ts:434-445` 가 1 을 거부한다 |
+| `CHAIN_CONFIRMATIONS` | `5` 유지 — Alchemy 는 `finalized` 태그를 지원한다 (폴백 노드면 `64` — 1-7) | [`../be/.env.example`](../be/.env.example) Amoy 절 · 578 실환경 확인 |
+| `INDEXER_BATCH_BLOCKS` | `10` | 🆕 Alchemy 무료 티어의 `eth_getLogs` 상한이 **10 블록**이다. 생략하면 기본 500 이라 매 틱 거절된다 — 아래 "RPC" 소절 |
+| `INDEXER_POLL_MS` | `3000` (기본값과 같지만 명시한다) | 위 배치 값과 짝이다 — 아래 "RPC" 소절 |
+| `INDEXER_START_BLOCK` | 🔴 **배포 직전 블록.** `47108374`(배포 블록)로 두지 않는다 | 아래 "RPC" 소절. `env.schema.ts:434-445` 가 1 을 거부한다 |
 | `CLOSE_MARGIN_SECONDS` | `45` | Amoy 절 — S15P21A503-370 실측 |
 | `RELAYER_EXPIRY_MARGIN_SECONDS` | `20` | 같은 근거. `CLOSE_MARGIN_SECONDS` 보다 **작아야 한다** (`env.schema.ts:418`) |
 | `CHARGE_REMINT_AFTER_MINUTES` | `30` | `env.schema.ts:171-177` — **필수 · 기본값 없음.** Amoy 도 30 |
@@ -159,6 +168,47 @@ AI_BASE_URL=http://ai:8000
 > 🔴 **티켓 완료 기준에는 없지만 빠뜨리면 백엔드가 아예 뜨지 않는 키가 둘 있다** —
 > `CHARGE_REMINT_AFTER_MINUTES` 와 `AI_ADAPTER`. 둘 다 zod 기본값이 없다.
 > 완료 기준만 체크리스트로 쓰면 이 둘이 빠진다.
+
+**RPC 는 아카이브 노드여야 한다** — 이 네 줄(`CHAIN_RPC_URL` · `INDEXER_BATCH_BLOCKS` ·
+`INDEXER_POLL_MS` · `INDEXER_START_BLOCK`)은 서로 묶여 있다. 하나만 옮겨 적으면 깨진다.
+근거는 전부 S15P21A503-578 이 prod EC2 에서 실제로 겪은 것이다 —
+[결과 문서](../docs/result/infra/S15P21A503-578-archive-rpc.md)에 사고 순서가 있다.
+
+**① 공개 RPC(`polygon-amoy-bor-rpc.publicnode.com`)로는 인덱서가 동작하지 않는다.**
+그 노드는 과거 로그를 pruning 한다. 증상은 `/health` 의
+`indexer.consecutiveFailures` 가 계속 오르고(실측 482) `safeHead` · `lastProcessedBlock`
+이 **둘 다 `null`**, 로그에 `-32701 History has been pruned` 와 `403 Forbidden` 이다.
+
+> 🔴 **이 고장은 겉보기에 정상으로 보인다.** 관리자 트랜잭션(이벤트 생성 · 민팅 · 정산)은
+> *현재 블록* 작업이라 그대로 **성공한다.** 과거를 요구하는 인덱서만 막힌다. 그래서
+> "이벤트가 만들어지니 체인은 정상" 이라고 읽으면 원인을 놓친다. 인덱싱이 멈춘 것이므로
+> 베팅 확정 표시 · 상금 수령 반영 · 정산이 화면에 영영 올라오지 않는다.
+
+> 🔴 **검증은 `eth_getLogs` 로 한다.** `eth_chainId` 는 물론이고
+> `eth_getBlockByNumber` 로도 통과해 버리는 노드가 있다 — publicnode · drpc · zan 이
+> 그랬다. **인덱서가 쓰는 메서드는 `eth_getLogs` 다.** 노드를 바꿀 때마다 그 메서드로,
+> 충분히 과거인 블록 범위를 물어봐서 확인한다.
+
+**② 공개 게이트웨이는 처리량이 모자란다.** 아카이브를 만족하는 공개 게이트웨이로 옮겨도
+`-32005 rate limit exceeded` 가 나온다. 실제로 충전 2건과 이벤트 생성 1건이
+`CHAIN_UNREACHABLE` 로 실패했다 — ethers 가 HTTP 429 를 `SERVER_ERROR` 로 감싸므로
+어댑터가 그렇게 분류한다. **인덱서 폴링과 트랜잭션 전송이 같은 RPC 할당량을 두고 경쟁하는
+구조**라 전송이 밀린다. 그래서 전용 키가 있는 엔드포인트를 쓴다.
+
+**③ `INDEXER_BATCH_BLOCKS=10` 은 Alchemy 무료 티어가 강제하는 값이다.** 그 티어의
+`eth_getLogs` 범위 상한이 10 블록이다. 인덱서 범위는 `be/src/indexer/indexer.service.ts`
+에서 `from = cursor + 1` · `to = min(cursor + BATCH, safeHead)` 라 **정확히 10 블록**이
+된다. 이 줄이 없으면 기본값 500 으로 매 틱 거절당한다. 짝인 `INDEXER_POLL_MS=3000` 은
+Amoy 가 1초에 1블록이므로 **3초마다 10블록 = 생산 속도의 3배**라 머리를 따라잡는다.
+
+**④ `INDEXER_START_BLOCK` 은 배포 직전 블록으로 넣는다.** 배포 블록(`47108374`)으로 두면
+배치 10 에서 **45,000 틱 · 약 37시간**이 걸려 사실상 동작하지 않는다. prod DB 는 비어
+있고 과거 `EventCreated` 는 대응하는 대기 줄이 없어 어차피 건너뛰므로 **잃는 것이 없다.**
+`sudoedit` 로 이 파일을 쓰는 시점의 Amoy 현재 블록을 넣으면 된다.
+
+> ⚠️ **FE 의 `VITE_CHAIN_RPC_URL` 은 바꾸지 않는다.** 지갑 네트워크 등록에만 쓰이고
+> `eth_getLogs` 를 하지 않는다. `VITE_` 값은 **브라우저 번들에 그대로 박히므로** 키가 든
+> URL 을 넣으면 그 키가 공개된다.
 
 **`AI_ADAPTER` 선택** — `pred-block-ai` 가 아직 안 떠 있어도 `http` 로 둔다.
 
