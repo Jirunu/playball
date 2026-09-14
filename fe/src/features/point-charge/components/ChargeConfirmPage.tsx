@@ -5,17 +5,21 @@ import { MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
 import { ApiError } from '@/app/api/client'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { randomUuid } from '@/app/uuid'
-import { useAuth, useWalletBinding, type WalletBindingState } from '@/features/auth'
+import { ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { checkAmount, formatAmount } from '@/features/point-charge/lib/chargeAmount'
-import { toChecksumAddress } from '@/features/wallet'
 
 const [SUCCESS, REJECTED] = MOCK_PAYMENT_RESULTS
+
+const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
 const BASE_BUTTON =
   'rounded-md px-4 py-3 font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 const ACCENT_BUTTON = `${BASE_BUTTON} bg-lime text-navy hover:bg-lime-d1`
 const SECONDARY_BUTTON = `${BASE_BUTTON} border border-n-400 bg-n-0 hover:bg-n-50`
+
+const DEV_BUTTON =
+  'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy'
 
 /**
  * 제출 실패의 갈래.
@@ -66,8 +70,13 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
    *
    * 금액 화면도 같은 규칙이다 — 거기서는 불일치만 막고 미연결은 통과시킨다. 지갑을 안 연
    * 사람과 남의 지갑을 연 사람이 다르기 때문이고, 미연결의 최종 차단은 이 화면이 한다.
+   *
+   * 🔴 **상태별 안내와 연결 버튼은 여기서 그리지 않는다** (S15P21A503-529). 옆 칸의
+   * `ConnectedWalletCard` 가 같은 판정(`useWalletBinding`)으로 네 상태를 모두 그린다 —
+   * 전에는 이 파일이 그것을 한 벌 더 갖고 있어서, 같은 상태를 두 곳이 다르게 말할 수 있었다.
+   * 인출 확인 화면과 같은 구성이다.
    */
-  const { binding, connect, switchAccount, isConnecting } = useWalletBinding(boundAddress)
+  const { binding } = useWalletBinding(boundAddress)
 
   // 화면 진입 시 한 번만 만든다. 재시도는 **같은 값**으로 보낸다 — 서버에 이미 들어갔다면
   // 409 로 막히므로 중복 지급이 없다. 새 값은 사용자가 화면을 다시 열 때만 생긴다.
@@ -130,210 +139,156 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
   const errorAllowsSubmit = error === null || error.kind === 'RETRYABLE'
 
   // 등록 지갑이 연결돼 있을 때만 문장이 성립한다 (§ 위 주석).
-  const walletReady = binding?.kind === 'MATCHED'
-  const canSubmit = errorAllowsSubmit && (walletReady || (import.meta.env.DEV && skipWalletCheck))
-
-  const connectedAddress = walletReady ? toChecksumAddress(boundAddress) : null
-  // 우회 중에는 안내를 감춘다. 막지 않으면서 경고만 띄우면 무슨 상태인지 헷갈린다.
-  const walletBlock = skipWalletCheck
-    ? null
-    : renderWalletBlock(binding, connect, switchAccount, isConnecting)
+  const walletReady = binding?.kind === 'MATCHED' || (import.meta.env.DEV && skipWalletCheck)
+  const canSubmit = errorAllowsSubmit && walletReady
 
   return (
-    <section className="max-w-read space-y-6" aria-labelledby="charge-confirm-heading">
+    <section aria-labelledby="charge-confirm-heading" className="max-w-content space-y-6">
       <div>
         <h1 className="text-h1" id="charge-confirm-heading">
           충전 확인
         </h1>
         {/*
-          제품 개념(코인 → 포인트 전환)을 기준으로 쓴 문구다. 사용자가 확인해야 하는 것은
-          **어느 지갑에서 얼마가 나가는가** 이고, 그래서 연결된 MetaMask 주소를 함께 보여준다.
-          등록 지갑(PlayBall 지갑) 주소는 늘 같은 값이라 여기서 반복하지 않는다.
+          제품 개념은 **코인을 서비스 포인트로 전환하는 것**이다. 확인해야 하는 값(금액·지갑)은
+          아래 카드가 맡는다 — 전에는 이 문단이 지갑 주소와 금액을 줄글로 풀어 놓아서, 같은
+          값을 옆 지갑 카드가 한 번 더 말하는 구조였다 (S15P21A503-529).
 
-          ⚠️ 지금 단계에서는 코인이 실제로 빠져나가지 않는다 — 백엔드가 등록 지갑으로
-          발행(mint)한다. 각주가 그 사실을 덮지 않는다.
+          ⚠️ **목업 고지("가상 결제입니다")는 이 화면에 없다.** 금액 화면(`ChargePage`)이 하고,
+          여기서는 사용자 지시로 뺐다 (S15P21A503-529). 지금 단계에서는 코인이 실제로
+          빠져나가지 않고 백엔드가 등록 지갑으로 발행(mint)하므로, **앞 화면의 그 줄을 지우면
+          흐름 전체에서 그 사실을 말하는 자리가 없어진다.**
         */}
-        {connectedAddress === null ? (
-          <p className="mt-2 text-body text-n-400">
-            <span className="text-metric-sm tabular-nums">{formatAmount(amount)}</span> 코인을
-            PlayBall 포인트로 전환합니다.
-          </p>
-        ) : (
-          <p className="mt-2 text-body text-n-400">
-            MetaMask 지갑 <span className="font-mono break-all">{connectedAddress}</span> 에서{' '}
-            <span className="text-metric-sm tabular-nums">{formatAmount(amount)}</span> 코인을
-            PlayBall 포인트 <span className="tabular-nums">{formatAmount(amount)}</span> P 로
-            전환합니다. 지갑 주소와 금액을 확인해 주세요.
-          </p>
-        )}
-        <p className="mt-1 text-body-sm text-n-400">
-          ※ 목업 단계입니다. 실제 코인은 차감되지 않습니다.
+        <p className="mt-2 text-body text-n-400">
+          아래 금액만큼 연결된 지갑에서 PlayBall 포인트를 충전할게요.
         </p>
+        <p className="mt-1 text-body-sm text-n-400">※ 1코인 = 1P</p>
       </div>
 
-      {walletBlock === null ? null : walletBlock}
+      {/* 좁은 화면에서는 한 칸으로 떨어뜨린다 (인출·베팅 화면과 같은 규칙). */}
+      <div className="grid gap-6 md:grid-cols-3">
+        <div className={`${CARD} md:col-span-2`}>
+          {/*
+            "충전 후 잔액" 줄은 두지 않는다. 인출 확인에는 `남는 인출 가능액` 이 있지만 그것은
+            잔액 자원을 읽어서 나온 값이고, 이 화면은 조회를 하나도 하지 않는다 — 줄 하나를
+            위해 API 호출과 로딩·오류 상태가 통째로 들어온다. 잔액은 결과 화면이 보여준다.
+          */}
+          <dl>
+            <div className="border-b border-n-100 py-3">
+              <dt className="text-body-sm text-n-400">충전 금액</dt>
+              <dd className="mt-1">
+                <span className="text-metric-md tabular-nums">{formatAmount(amount)}</span> P
+              </dd>
+            </div>
+            <div className="py-3">
+              <dt className="text-body-sm text-n-400">차감 코인</dt>
+              <dd className="mt-1 tabular-nums">{formatAmount(amount)} 코인 (모킹)</dd>
+            </div>
+          </dl>
 
-      {error === null ? null : <SubmitErrorView error={error} />}
+          {/* 이 지갑에서 코인이 나간다고 말하는 화면이라, 등록 지갑이 물려 있어야 문장이 성립한다. */}
+          {walletReady ? null : (
+            <div className="mt-4 rounded-md border border-n-400 bg-n-50 p-3">
+              <p className="text-body-sm break-words">
+                충전은 등록한 지갑이 연결되어 있어야 합니다. 옆 카드에서 지갑을 연결해 주세요.
+              </p>
+            </div>
+          )}
 
-      <div className="flex flex-wrap gap-2">
-        <button
-          className={ACCENT_BUTTON}
-          disabled={isSubmitting || !canSubmit}
-          onClick={() => {
-            void submit(SUCCESS)
-          }}
-          type="button"
-        >
-          {isSubmitting ? '처리 중…' : `${formatAmount(amount)} P 충전하기`}
-        </button>
-        <button
-          className={SECONDARY_BUTTON}
-          disabled={isSubmitting}
-          onClick={() => {
-            void navigate(ROUTE_PATHS.charge)
-          }}
-          type="button"
-        >
-          이전으로
-        </button>
-      </div>
+          {error === null ? null : <SubmitErrorView error={error} />}
 
-      {/*
-        개발 전용. import.meta.env.DEV 는 Vite 가 빌드 시점에 상수로 치환하므로 프로덕션
-        번들에는 **이 블록의 코드 자체가 들어가지 않는다**. 시연 화면은 실서비스처럼 보여야
-        하고, 거절을 만들어내는 버튼은 실제 PG 라면 존재하지 않는다 (계획서 §3-1-1).
-      */}
-      {import.meta.env.DEV ? (
-        <div className="rounded-md border border-dashed border-n-400 p-4">
-          <p className="text-body-sm font-medium text-n-400">개발 전용</p>
-          <p className="mt-1 text-body-sm text-n-400">
-            거절 흐름과 지갑 검사를 확인하는 도구입니다. 프로덕션 빌드에는 포함되지 않습니다.
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap items-center gap-3">
             <button
-              className={SECONDARY_BUTTON}
+              className={ACCENT_BUTTON}
               disabled={isSubmitting || !canSubmit}
               onClick={() => {
-                void submit(REJECTED)
+                void submit(SUCCESS)
               }}
               type="button"
             >
-              거절 응답 만들기
+              {isSubmitting ? '처리 중…' : `${formatAmount(amount)} P 충전하기`}
             </button>
-            {/*
-              목업 계정의 지갑 주소(0x9999…9999)는 실제 MetaMask 에 없다. 우회가 없으면
-              목업으로 이 화면을 통과할 수 없다.
-            */}
+            {/* 진행 중에는 함께 잠근다 — 요청이 나간 뒤 빠져나가면 결과가 화면에 남지 않는다. */}
             <button
-              aria-pressed={skipWalletCheck}
               className={SECONDARY_BUTTON}
+              disabled={isSubmitting}
               onClick={() => {
-                setSkipWalletCheck((value) => !value)
+                void navigate(ROUTE_PATHS.charge)
               }}
               type="button"
             >
-              {skipWalletCheck ? '지갑 검사 다시 켜기' : '지갑 검사 건너뛰기'}
+              이전으로 돌아가기
             </button>
           </div>
-          {skipWalletCheck ? (
-            <p className="mt-2 text-body-sm text-pending">
-              지갑 검사를 건너뛰는 중입니다. 실제 사용자에게는 이 상태가 존재하지 않습니다.
-            </p>
+
+          {/*
+            개발 전용. import.meta.env.DEV 는 Vite 가 빌드 시점에 상수로 치환하므로 프로덕션
+            번들에는 **이 블록의 코드 자체가 들어가지 않는다**. 시연 화면은 실서비스처럼 보여야
+            하고, 거절을 만들어내는 버튼은 실제 PG 라면 존재하지 않는다 (계획서 §3-1-1).
+          */}
+          {import.meta.env.DEV ? (
+            <div className="mt-6 border-t border-n-100 pt-4">
+              <p className="text-body-sm font-medium text-n-400">개발 전용</p>
+              <p className="mt-1 text-body-sm text-n-400">
+                거절 흐름과 지갑 검사를 확인하는 도구입니다. 프로덕션 빌드에는 포함되지 않습니다.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  className={DEV_BUTTON}
+                  disabled={isSubmitting || !canSubmit}
+                  onClick={() => {
+                    void submit(REJECTED)
+                  }}
+                  type="button"
+                >
+                  거절 응답 만들기
+                </button>
+                {/*
+                  목업 계정의 지갑 주소(0x9999…9999)는 실제 MetaMask 에 없다. 우회가 없으면
+                  목업으로 이 화면을 통과할 수 없다.
+                */}
+                <button
+                  aria-pressed={skipWalletCheck}
+                  className={DEV_BUTTON}
+                  onClick={() => {
+                    setSkipWalletCheck((value) => !value)
+                  }}
+                  type="button"
+                >
+                  {skipWalletCheck ? '지갑 검사 다시 켜기' : '지갑 검사 건너뛰기'}
+                </button>
+              </div>
+              {skipWalletCheck ? (
+                <p className="mt-2 text-body-sm break-words text-pending">
+                  지갑 검사를 건너뛰는 중입니다. 실제 사용자에게는 이 상태가 존재하지 않습니다.
+                </p>
+              ) : null}
+            </div>
           ) : null}
         </div>
-      ) : null}
+
+        {/*
+          내 정보·인출 화면과 같은 카드다. 각주 기본값("충전할 코인은 이 지갑에서 나갑니다")이
+          이 화면의 문장이라 넘기지 않는다. `switchAsAccent` 는 불일치인 동안 충전 버튼이
+          잠겨서 이 버튼이 화면의 유일한 주 액션이 되기 때문이다.
+        */}
+        <ConnectedWalletCard boundAddress={boundAddress} switchAsAccent />
+      </div>
     </section>
   )
 }
 
 /**
- * 지갑 상태별 안내. **`MATCHED` 가 아니면 충전을 진행할 수 없다.**
+ * 제출 실패 안내. 카드 안에 들어가므로 인출 확인과 같은 `p-3` 블록이다.
  *
- * 문구가 "이 지갑에서 코인이 나간다" 라고 말하므로, 연결이 없거나 다른 계정이면 그 문장이
- * 거짓이 된다. 그래서 안내만 하지 않고 버튼까지 잠근다.
+ * **세 갈래의 색 배정은 바꾸지 않는다** (S15P21A503-529). `UNCERTAIN` 을 실패색으로 옮기면
+ * 민팅이 나갔을 수 있는 건을 "실패" 로 읽게 만들어 이중 지급을 부른다.
  */
-function renderWalletBlock(
-  binding: WalletBindingState | null,
-  connect: () => Promise<void>,
-  switchAccount: () => Promise<void>,
-  isConnecting: boolean,
-) {
-  // 조회 중에는 아무것도 그리지 않는다. "연결 안 됨" 을 먼저 보여줬다가 바뀌면 사용자가
-  // 없는 문제를 걱정한다 (S15P21A503-126 과 같은 판단).
-  if (binding === null || binding.kind === 'MATCHED') return null
-
-  if (binding.kind === 'MISMATCHED') {
-    return (
-      <div className="rounded-md border border-failed bg-failed-bg p-4" role="alert">
-        <p className="text-body-sm font-medium text-failed">
-          등록한 지갑과 다른 지갑이 연결되어 있습니다.
-        </p>
-        <p className="mt-1 font-mono text-body-sm break-all text-failed">
-          지금 연결된 지갑: {toChecksumAddress(binding.connectedAddress)}
-        </p>
-        {/*
-          connect 를 부르지 않는다. eth_requestAccounts 는 이미 연결된 상태에서 창도 없이
-          지금 지갑을 그대로 돌려준다 (S15P21A503-126 에서 실측). 선택 창을 여는 것은
-          switchAccount 다.
-        */}
-        {/* 불일치인 동안 충전 버튼이 잠기므로, 눌러야 할 단 하나가 이것이다. */}
-        <button
-          className={`${ACCENT_BUTTON} mt-2`}
-          disabled={isConnecting}
-          onClick={() => {
-            void switchAccount()
-          }}
-          type="button"
-        >
-          {isConnecting ? 'MetaMask 여는 중…' : 'MetaMask 지갑 열기'}
-        </button>
-        <p className="mt-2 flex gap-1 text-body-sm text-failed">
-          <span aria-hidden="true">*</span>
-          <span>MetaMask 에서 가입시 등록한 지갑으로 재연결해 주세요.</span>
-        </p>
-      </div>
-    )
-  }
-
-  if (binding.kind === 'DISCONNECTED') {
-    return (
-      <div className="rounded-md border border-pending bg-pending-bg p-4" role="alert">
-        <p className="text-body-sm font-medium text-pending">지갑이 연결되어 있지 않습니다.</p>
-        <p className="mt-1 text-body-sm text-pending">
-          코인을 포인트로 전환하려면 등록한 MetaMask 지갑을 연결해 주세요.
-        </p>
-        <button
-          className={`${SECONDARY_BUTTON} mt-2`}
-          disabled={isConnecting}
-          onClick={() => {
-            void connect()
-          }}
-          type="button"
-        >
-          {isConnecting ? '연결 요청 중…' : '지갑 연결하기'}
-        </button>
-      </div>
-    )
-  }
-
-  return (
-    <div className="rounded-md border border-pending bg-pending-bg p-4" role="alert">
-      <p className="text-body-sm font-medium text-pending">
-        이 브라우저에 MetaMask 가 설치되어 있지 않습니다.
-      </p>
-      <p className="mt-1 text-body-sm text-pending">
-        설치한 뒤 가입할 때 등록한 지갑을 연결하면 충전할 수 있습니다.
-      </p>
-    </div>
-  )
-}
-
 function SubmitErrorView({ error }: { error: SubmitError }) {
   if (error.kind === 'DUPLICATE') {
     return (
-      <div className="rounded-md border border-pending bg-pending-bg p-4" role="alert">
-        <p className="text-body-sm font-medium text-pending">이미 처리된 요청입니다.</p>
-        <p className="mt-1 text-body-sm text-pending">
+      <div className="mt-4 rounded-md border border-pending bg-pending-bg p-3" role="alert">
+        <p className="text-body-sm font-medium break-words text-pending">이미 처리된 요청입니다.</p>
+        <p className="mt-1 text-body-sm break-words text-pending">
           같은 충전이 두 번 처리되지 않도록 서버가 막았습니다. 처리 결과는 잠시 후 내 정보에서
           확인할 수 있습니다.
         </p>
@@ -344,9 +299,9 @@ function SubmitErrorView({ error }: { error: SubmitError }) {
   if (error.kind === 'UNCERTAIN') {
     return (
       // 실패로 쓰지 않는다. 민팅이 나갔을 수 있어서, 사용자가 다시 시도하면 이중 지급이 된다.
-      <div className="rounded-md border border-pending bg-pending-bg p-4" role="alert">
-        <p className="text-body-sm font-medium text-pending">처리 중일 수 있습니다.</p>
-        <p className="mt-1 text-body-sm text-pending">
+      <div className="mt-4 rounded-md border border-pending bg-pending-bg p-3" role="alert">
+        <p className="text-body-sm font-medium break-words text-pending">처리 중일 수 있습니다.</p>
+        <p className="mt-1 text-body-sm break-words text-pending">
           요청은 보냈지만 결과를 확인하지 못했습니다. <strong>다시 시도하지 마시고</strong> 잠시 후
           내 정보에서 충전 결과를 확인해 주세요.
         </p>
@@ -355,12 +310,12 @@ function SubmitErrorView({ error }: { error: SubmitError }) {
   }
 
   return (
-    <div className="rounded-md border border-failed bg-failed-bg p-4" role="alert">
-      <p className="text-body-sm break-words text-failed">{error.message}</p>
+    <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
+      <p className="text-body-sm font-medium break-words text-failed">{error.message}</p>
       {error.requestId === undefined ? null : (
-        <p className="mt-1 text-body-sm break-all text-failed">오류 번호: {error.requestId}</p>
+        <p className="mt-1 text-body-sm text-n-400">오류 번호 {error.requestId}</p>
       )}
-      <p className="mt-1 text-body-sm text-failed">
+      <p className="mt-1 text-body-sm break-words text-n-400">
         위 버튼으로 다시 시도할 수 있습니다. 같은 요청 번호로 보내므로 두 번 충전되지 않습니다.
       </p>
     </div>
