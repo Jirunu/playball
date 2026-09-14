@@ -54,7 +54,18 @@ doubles/errors/doublePlays는 각각 이벤트 리스트이며, 각 이벤트는
 3. 승패 예측·확률·추천 표현은 쓰지 않습니다.
 4. 문어체로 자연스러운 3~5문장의 한 문단을 작성합니다. 항목을 나열하지 말고 이야기하듯 재구성합니다.
 5. 빈 리스트이거나 값이 없는(null) 항목은 언급하지 않습니다.
-6. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다."""
+6. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다.
+7. 모든 문장의 종결어미는 "~했다"/"~였다"/"~이다" 같은 평서형으로 통일합니다.
+   "~했습니다"/"~입니다" 같은 격식체(-습니다체)는 절대 쓰지 않습니다.
+   예: "두산이 8회 초 역전 홈런으로 승기를 잡았다" (O) / "두산이 8회 초 역전
+   홈런으로 승기를 잡았습니다" (X)"""
+
+# 격식체(-습니다체) 혼입 감지 - "~했다"체로 통일하라는 프롬프트 지시를 GMS가 매번
+# 지키지는 않아서(실측), 한 번 걸리면 재생성한다(summary_service.py의 tone_filter와
+# 같은 정규식 - kbo-scraper는 별도 배포 단위라 import로 공유하지 않는다). 완성형
+# 한글에서 자모 단독 "ㅂ니다"는 매칭되지 않으므로(예: "입니다"의 ㅂ은 "입" 음절의
+# 받침) "습니다"/"입니다"만 명시적으로 잡는다.
+_POLITE_ENDING_PATTERN = re.compile(r"(습니다|입니다)")
 
 
 def build_game_id(game_date: str, away_team: str, home_team: str, game_number: int = 1) -> str:
@@ -206,7 +217,7 @@ def generate_recap(box_score: dict) -> str:
     model = _ENV.get("GMS_MODEL", "gpt-4.1-mini")
 
     if not api_key:
-        return "GMS_API_KEY가 설정되지 않아 요약을 생성할 수 없습니다."
+        return "GMS_API_KEY가 설정되지 않아 요약을 생성할 수 없다."
 
     client = OpenAI(api_key=api_key, base_url=base_url)
 
@@ -227,7 +238,7 @@ def generate_recap(box_score: dict) -> str:
         ensure_ascii=False,
     )
 
-    try:
+    def _call() -> str | None:
         response = client.chat.completions.create(
             model=model,
             messages=[
@@ -236,6 +247,12 @@ def generate_recap(box_score: dict) -> str:
             ],
         )
         content = response.choices[0].message.content
-        return content.strip() if content else "요약 생성에 실패했습니다 (빈 응답)."
+        return content.strip() if content else None
+
+    try:
+        recap = _call()
+        if recap is not None and _POLITE_ENDING_PATTERN.search(recap):
+            recap = _call()
+        return recap if recap is not None else "요약 생성에 실패했다 (빈 응답)."
     except Exception as e:
         return f"요약 생성 실패: {e}"
