@@ -1160,7 +1160,7 @@ describe('BettingEventsService.listEvents', () => {
       expect(page.items[0]?.game).toBeNull();
     });
 
-    it('경기 6칸을 상세와 같게 요청한다', async () => {
+    it('경기 7칸을 상세와 같게 요청한다', async () => {
       const { service, findMany } = createService();
 
       await service.listEvents(null, {});
@@ -1175,6 +1175,7 @@ describe('BettingEventsService.listEvents', () => {
         awayTeam: true,
         homeTeam: true,
         status: true,
+        stadium: true,
       });
     });
   });

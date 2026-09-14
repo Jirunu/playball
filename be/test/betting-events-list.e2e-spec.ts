@@ -253,6 +253,8 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
         awayTeam: '한화',
         homeTeam: 'LG',
         status: 'SCHEDULED',
+        // AI 가 정식명으로 바꿔서 준 값이다 (S15P21A503-555). 팀명과 달리 축약명이 아니다.
+        stadium: '잠실야구장',
         bettingEventId: eventId,
       },
     });
@@ -386,6 +388,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
           awayTeam: '한화',
           homeTeam: 'LG',
           status: 'SCHEDULED',
+          stadium: '잠실야구장',
         }),
       );
     });
