@@ -347,10 +347,16 @@ function WithdrawConfirmForm({
         <h1 className="text-h1" id="withdraw-confirm-heading">
           인출 확인
         </h1>
-        <p className="mt-2 text-body text-n-400">아래 금액만큼 포인트를 소각합니다. 1P = 1코인</p>
-        <p className="mt-1 text-body-sm text-n-400">
-          ※ 소각은 실제로 일어나고, 코인 지급은 모킹 처리됩니다.
+        <p className="mt-2 text-body text-n-400">
+          아래 금액만큼 PlayBall 포인트를 연결된 지갑에 넣어드릴게요.
         </p>
+        {/*
+          ⚠️ **모킹 고지("코인 지급은 모킹")는 이 화면에 없다.** 금액 화면(`WithdrawPage`)이
+          하고, 여기서는 사용자 지시로 뺐다 (S15P21A503-529). 소각은 체인에서 실제로 일어나지만
+          코인 지급은 일어나지 않으므로, **앞 화면의 그 줄을 지우면 오지 않을 입금을 기다리게
+          된다.** 충전 확인과 같은 구성이다.
+        */}
+        <p className="mt-1 text-body-sm text-n-400">※ 1P = 1코인</p>
       </div>
 
       {/* 좁은 화면에서는 한 칸으로 떨어뜨린다 (베팅 화면과 같은 규칙). */}
