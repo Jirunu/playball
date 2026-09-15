@@ -1,6 +1,6 @@
 /**
  * @file 포인트 인출 서비스
- * @description 인출 서명 문서를 발급하고, 서명된 요청을 조건부 차감과 함께 접수해 릴레이어로 개별 전송하며, 내 인출 내역을 조회한다.
+ * @description 인출 서명 문서를 발급하고, 서명된 요청을 조건부 예약과 함께 접수해 릴레이어로 개별 전송하며, 내 인출 내역을 조회한다.
  * 소각 확정(`COMPLETED`)은 이 서비스가 하지 않는다 — 인덱서가 온체인 `Withdrawn` 로그를 보고 한다.
  */
 
@@ -72,16 +72,16 @@ const FAIL_REASON_MAX = 255;
 const SIGNATURE_TTL_SECONDS = 600;
 
 /**
- * 전송이 **브로드캐스트 전에** 실패한 것이 확실한 사유들. **이 경우에만 차감을 되돌린다.**
+ * 전송이 **브로드캐스트 전에** 실패한 것이 확실한 사유들. **이 경우에만 예약을 해제한다.**
  *
  * ethers 는 보내기 전에 `eth_estimateGas` 를 부르고, revert 할 트랜잭션이면 거기서 던진다.
- * 가스비 부족도 서명 전에 걸린다. **체인에 아무것도 남지 않았으므로** 깎아 둔 표시 잔액을
- * 되돌려 주는 것이 정확한 결과다.
+ * 가스비 부족도 서명 전에 걸린다. **체인에 아무것도 남지 않았으므로** 잠가 둔 Hard 를
+ * 풀어 주는 것이 정확한 결과다.
  *
- * 🔴 **나머지 둘(`NONCE_CONFLICT` · `CHAIN_UNREACHABLE`)에서 되돌리면 안 된다.** 갔는지
- * 알 수 없는데 잔액을 살려 주면, 실제로 소각이 성사됐을 때 **체인에는 없는 포인트가 DB 에
- * 되살아난다.** 그 포인트로 베팅하면 컨트랙트가 거절하고, 그때는 이미 원인을 추적할 수 없다.
- * 그래서 차감을 유지한 채 `REQUESTED` 로 남긴다 —
+ * 🔴 **나머지 둘(`NONCE_CONFLICT` · `CHAIN_UNREACHABLE`)에서 해제하면 안 된다.** 갔는지
+ * 알 수 없는데 잠금을 풀어 주면, 실제로 소각이 성사됐을 때 **체인에는 없는 포인트를 DB 가
+ * 쓸 수 있다고 답한다.** 그 포인트로 베팅하면 컨트랙트가 거절하고, 그때는 이미 원인을
+ * 추적할 수 없다. 그래서 예약을 유지한 채 `REQUESTED` 로 남긴다 —
  *
  * | 실제로는 | 무슨 일이 일어나나 |
  * |---|---|
@@ -106,7 +106,7 @@ const RECOVER_BATCH_SIZE = 20;
 export interface WithdrawalRecoveryResult {
   /** 임계값을 넘겨 훑은 건수 */
   scanned: number;
-  /** 안 나간 것이 확인되어 차감을 되돌린 건수 */
+  /** 안 나간 것이 확인되어 예약을 해제한 건수 */
   restored: number;
   /** 실제로는 소각이 성사돼 있어 손대지 않은 건수 — **인덱서가 밀렸다는 신호다** */
   pendingOnChain: number;
@@ -155,7 +155,7 @@ export class WithdrawalsService {
    * 인출 서명 문서를 발급한다 (Slice 1.8.1, 완료 기준 ①).
    *
    * **DB 에 아무것도 쓰지 않는다. 잔액도 아직 그대로다.** 논스도 저장하지 않는다 — 발급만
-   * 받고 서명하지 않으면 남는 것이 없어야 한다. 차감은 접수({@link createWithdrawal})가 한다.
+   * 받고 서명하지 않으면 남는 것이 없어야 한다. 예약은 접수({@link createWithdrawal})가 한다.
    *
    * 여기서 도는 잔액 검사는 **헛서명을 막기 위한 빠른 실패**다. 지갑 창을 띄우고 승인한 뒤에
    * 422 를 받는 것보다 그 전에 막는 편이 낫다. 진짜 판정은 접수의 조건부 갱신이다.
@@ -194,20 +194,24 @@ export class WithdrawalsService {
    *
    * ```
    * ① 서명 검증                       ← 헛되이 잔액을 건드리지 않는다
-   * ② [한 트랜잭션] 조건부 차감 + 원장 줄 INSERT(REQUESTED)
+   * ② [한 트랜잭션] 원장 줄 INSERT(REQUESTED) + 조건부 예약
    * ③ relayerTx.withdrawFor(...)
    * ④ UPDATE chainId · txHash
    * ⑤ 즉시 응답
    *        ⋯ 채굴 ⋯
-   * ⑥ 인덱서가 Withdrawn 을 보고 그 줄을 COMPLETED (잔액은 건드리지 않는다)
+   * ⑥ 인덱서가 Withdrawn 을 보고 그 줄을 COMPLETED — **잔액은 여기서 준다**
    * ```
    *
-   * **②가 ③보다 먼저다.** 반대로 하면 이미 나간 소각을 되돌릴 수 없는 상태에서 차감이
-   * 실패할 수 있다 — 체인에서는 사라졌는데 표시 잔액은 그대로인 포인트가 남는다.
+   * 🔴 **⑥이 잔액이 실제로 줄어드는 유일한 지점이다** (S15P21A503-355).
+   * `indexer/handlers/withdraw.ts` 가 `hardBalance` 와 `hardReserved` 를 같은 값만큼 함께
+   * 줄인다. 접수(②)는 총액을 건드리지 않고 그만큼을 잠가 **가용 인출액만** 줄인다.
+   *
+   * **②가 ③보다 먼저다.** 반대로 하면 이미 나간 소각을 되돌릴 수 없는 상태에서 예약이
+   * 실패할 수 있다 — 체인에서는 사라졌는데 가용 인출액은 그대로인 포인트가 남는다.
    * 충전이 원장 줄을 민팅보다 먼저 넣은 것과 같은 판단이다.
    *
-   * **차감과 INSERT 가 한 트랜잭션이다.** 갈라지면 *"잔액은 줄었는데 인출 기록이 없는"* 줄이
-   * 남고, 그건 사용자 입장에서 돈이 증발한 것이다.
+   * **예약과 INSERT 가 한 트랜잭션이다.** 갈라지면 *"가용액은 줄었는데 인출 기록이 없는"*
+   * 줄이 남고, 그건 사용자 입장에서 돈이 묶인 채 사라진 것이다.
    *
    * @param user 인출하는 사용자
    * @param request 서명 재료 발급 응답을 그대로 실은 접수 요청
@@ -249,7 +253,7 @@ export class WithdrawalsService {
 
     let withdrawal: { id: bigint; status: string };
     try {
-      withdrawal = await this.deductAndInsert(
+      withdrawal = await this.reserveAndInsert(
         BigInt(user.userId),
         amount,
         request,
@@ -364,7 +368,7 @@ export class WithdrawalsService {
   }
 
   /**
-   * 전송 결과가 불명인 채로 오래 남은 인출 건을 판별해 차감을 되돌린다 (완료 기준 ⑤).
+   * 전송 결과가 불명인 채로 오래 남은 인출 건을 판별해 예약을 해제한다 (완료 기준 ⑤).
    *
    * ## 충전 복구와 방법이 다르다
    *
@@ -429,7 +433,7 @@ export class WithdrawalsService {
       // 건별로 감싼다. 한 건의 체인 오류가 나머지 후보를 막지 않게 한다.
       try {
         // 🔴 `'pending'` 이다 (S15P21A503-443). `latest` 로 물으면 **멤풀에 떠 있는
-        // 소각을 "안 갔다" 로 답하고**, 아래에서 차감을 되돌려 버린다 — 그 트랜잭션이
+        // 소각을 "안 갔다" 로 답하고**, 아래에서 예약을 풀어 버린다 — 그 트랜잭션이
         // 뒤늦게 착지하면 원장과 체인이 어긋난다(감사 WD-03).
         //
         // ⚠️ `pending` 도 확정은 아니다. 공개 RPC 로드밸런싱 때문에 그 tx 를 못 본 노드에
@@ -472,9 +476,9 @@ export class WithdrawalsService {
   }
 
   /**
-   * 표시 잔액을 깎고 원장 줄을 만든다. **완료 기준 ②가 이것이다.**
+   * 원장 줄을 만들고 Hard 를 예약한다. **완료 기준 ②가 이것이다.**
    *
-   * 🔴 **판정과 차감이 한 문장이어야 한다.** 읽고 비교한 뒤 쓰면 동시 요청 둘이 같은 잔액을
+   * 🔴 **판정과 예약이 한 문장이어야 한다.** 읽고 비교한 뒤 쓰면 동시 요청 둘이 같은 잔액을
    * 읽어 **둘 다 통과한다.** 베팅 접수(S15P21A503-185)가 같은 장치를 쓴다.
    *
    * 체인 컬럼 넷 중 `logIndex` · `blockNumber` 는 **끝까지 비워 둔다.** 그 좌표를 적는 행위가
@@ -487,7 +491,7 @@ export class WithdrawalsService {
    * @returns 만들어진 원장 줄
    * @throws {AppException} 422 WITHDRAW_INSUFFICIENT_BALANCE
    */
-  private async deductAndInsert(
+  private async reserveAndInsert(
     userId: bigint,
     amount: bigint,
     request: CreateWithdrawalRequestDto,
@@ -536,7 +540,7 @@ export class WithdrawalsService {
    *
    * 이것은 DB 쿼리이고, 여기서 실패한다는 것은 커넥션·타임아웃 같은 **DB 사정**이라는 뜻이다.
    * 그런데 이 시점에 소각은 **이미 체인에 나갔다.** 에러로 응답하면 실제로 성사된 인출을
-   * 실패로 보고하게 되고, 사용자는 잔액이 줄어든 채 실패 안내를 본다.
+   * 실패로 보고하게 되고, 사용자는 가용 인출액이 줄어든 채 실패 안내를 본다.
    *
    * 삼켰을 때 남는 것은 **해시가 빈 `REQUESTED` 줄 한 줄**이고, 소각 확정에는 아무 영향이
    * 없다 — 확정 핸들러는 논스로 짝을 찾지 해시로 찾지 않는다.
@@ -573,7 +577,7 @@ export class WithdrawalsService {
    * | UNIQUE | 인출 접수 시점의 값 | 걸리나 |
    * |---|---|---|
    * | `paymentId` | NULL (충전 전용) | ✗ NULL 은 서로 다르다 |
-   * | `(chainId, txHash, logIndex)` | 전부 NULL ({@link deductAndInsert} 가 비워 둔다) | ✗ |
+   * | `(chainId, txHash, logIndex)` | 전부 NULL ({@link reserveAndInsert} 가 비워 둔다) | ✗ |
    * | `(userId, nonce)` | 둘 다 채워진다 | **✓ 이것뿐** |
    *
    * ⚠️ **UNIQUE 가 늘면 이 단정이 틀려진다.** 그때는 `bets.service.ts` 의 `toInsertError`
@@ -598,11 +602,11 @@ export class WithdrawalsService {
   }
 
   /**
-   * 전송 실패를 응답으로 옮긴다. **차감을 되돌릴지도 여기서 정한다** ({@link RESTORE_ON}).
+   * 전송 실패를 응답으로 옮긴다. **예약을 해제할지도 여기서 정한다** ({@link RESTORE_ON}).
    *
    * @param cause 릴레이어가 던진 오류
    * @param id 원장 줄 ID
-   * @param amount 되돌릴 금액
+   * @param amount 로그에 남길 예약 금액
    * @returns 옮겨 담은 예외. 릴레이어 오류가 아니면 원래 오류를 그대로 돌려준다
    */
   private async toSendError(
@@ -613,7 +617,7 @@ export class WithdrawalsService {
     if (!(cause instanceof RelayerTxError)) return cause;
 
     if (!RESTORE_ON.has(cause.failure)) {
-      // 갔는지 모르므로 차감을 유지하고 `REQUESTED` 로 남긴다 ({@link RESTORE_ON} 의 표).
+      // 갔는지 모르므로 예약을 유지하고 `REQUESTED` 로 남긴다 ({@link RESTORE_ON} 의 표).
       return new AppException(
         ERROR_CODES.CHAIN_SEND_FAILED,
         HttpStatus.BAD_GATEWAY,
@@ -649,17 +653,17 @@ export class WithdrawalsService {
   }
 
   /**
-   * 깎아 둔 표시 잔액을 되돌리고 원장 줄을 `FAILED` 로 확정한다 (완료 기준 ⑤).
+   * 잠가 둔 Hard 예약을 풀고 원장 줄을 `FAILED` 로 확정한다 (완료 기준 ⑤).
    *
-   * **둘이 한 트랜잭션이다.** 갈라지면 *"잔액은 돌아왔는데 줄은 `REQUESTED`"* 이거나 그 반대가
+   * **둘이 한 트랜잭션이다.** 갈라지면 *"예약은 풀렸는데 줄은 `REQUESTED`"* 이거나 그 반대가
    * 되어, 나중에 어느 쪽이 사실인지 판별할 수 없다.
    *
    * 실패해도 던지지 않는다 — 원래 알리려던 전송 실패를 복구 실패가 덮으면 사용자는 원인을
-   * 알 수 없게 된다. 남는 것은 차감된 채 `REQUESTED` 인 줄이고, 그건 전송 성패 불명인 줄과
-   * 같은 모양이라 후속 복구 루틴이 같은 방법으로 걷어 간다.
+   * 알 수 없게 된다. 남는 것은 예약이 걸린 채 `REQUESTED` 인 줄이고, 그건 전송 성패 불명인
+   * 줄과 같은 모양이라 후속 복구 루틴이 같은 방법으로 걷어 간다.
    *
    * @param id 원장 줄 ID
-   * @param amount 되돌릴 금액
+   * @param amount 로그에 남길 예약 금액
    * @param detail 실패 사유 원문
    */
   private async restore(
@@ -684,7 +688,7 @@ export class WithdrawalsService {
       })
       .catch((error: unknown) => {
         this.logger.error(
-          `인출 차감 복구 실패 — pointTransactionId=${id.toString()} ` +
+          `인출 예약 해제 실패 — pointTransactionId=${id.toString()} ` +
             `amount=${amount.toString()} ${String(error)}`,
         );
       });
@@ -747,10 +751,10 @@ export class WithdrawalsService {
    * 접수 요청의 `deadline` 이 아직 살아 있는지 본다.
    *
    * 컨트랙트가 `block.timestamp > deadline` 을 `SignatureExpired` 로 되돌린다. 미리 걸러
-   * 릴레이어 가스를 아끼고, **잔액을 헛되이 깎았다 되돌리는 일도 없앤다.**
+   * 릴레이어 가스를 아끼고, **헛되이 예약했다 푸는 일도 없앤다.**
    *
    * **상한은 두지 않는다** — 사용자가 서명한 값이고, 길다고 해서 잔액이 묶이지 않는다
-   * (차감은 접수 시점에 일어나지 서명 시점이 아니다).
+   * (예약은 접수 시점에 일어나지 서명 시점이 아니다).
    *
    * @param deadline 요청의 만료(유닉스 초)
    * @throws {AppException} 400 VALIDATION_FAILED
@@ -809,7 +813,7 @@ function notFound(): AppException {
 /**
  * `failReason` 컬럼 폭에 맞춘다. ethers 의 `shortMessage` 는 짧지만 `message` 는 트랜잭션
  * 전체를 붙여 수백 자가 되기도 한다 — 자르지 않으면 **컬럼 폭 초과로 UPDATE 가 던지고**,
- * 그러면 차감 복구까지 함께 되감긴다.
+ * 그러면 예약 해제까지 함께 되감긴다.
  */
 function truncate(detail: string): string {
   return detail.length <= FAIL_REASON_MAX

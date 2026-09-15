@@ -33,7 +33,7 @@ import { WithdrawalsService } from './withdrawals.service';
 /**
  * 포인트 인출 서비스 (S15P21A503-199).
  *
- * Prisma 는 목이다. 여기서 보려는 것은 **차감·복구의 순서와 체인으로 무엇을 보내는가**이고,
+ * Prisma 는 목이다. 여기서 보려는 것은 **예약·해제의 순서와 체인으로 무엇을 보내는가**이고,
  * 그것은 DB 없이 확인된다. 실제 컬럼·봉투·가드는 `be/test/withdrawal.e2e-spec.ts` 가 본다.
  *
  * 서명은 **진짜로 만든다** — `ethers.Wallet` 로 서명하고 서비스가 되뽑게 한다. 서명 검증을
@@ -467,7 +467,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         HttpStatus.BAD_REQUEST,
       );
 
-      // 🔴 서명 검증이 차감보다 먼저다. 잔액을 헛되이 건드리지 않는다.
+      // 🔴 서명 검증이 예약보다 먼저다. 잔액을 헛되이 건드리지 않는다.
       expect(executeRaw).not.toHaveBeenCalled();
     });
 
@@ -565,7 +565,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     });
   });
 
-  describe('createWithdrawal — 전송 실패와 차감 복구 (완료 기준 ⑤)', () => {
+  describe('createWithdrawal — 전송 실패와 예약 해제 (완료 기준 ⑤)', () => {
     it.each<[RelayerTxFailure, string, HttpStatus]>([
       ['REVERTED', ERROR_CODES.WITHDRAW_CHAIN_REJECTED, HttpStatus.CONFLICT],
       [
@@ -775,7 +775,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       // 이 티켓의 핵심이다.
       //
       // 브로드캐스트는 됐는데 아직 채굴되지 않은 상태다. `latest` 로 물으면 `false` —
-      // 예전에는 그 답을 믿고 차감을 되돌렸고, 그 tx 가 뒤늦게 착지하면 원장과 체인이
+      // 예전에는 그 답을 믿고 예약을 풀었고, 그 tx 가 뒤늦게 착지하면 원장과 체인이
       // 어긋났다(감사 WD-03). `pending` 으로 물으면 `true` 라 손대지 않는다.
       const chain = new FakeChain();
       chain.markPendingOnly(WALLET_ADDRESS, '17320508075688772935');

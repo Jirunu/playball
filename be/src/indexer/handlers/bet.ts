@@ -201,10 +201,15 @@ export async function handleBetPlaced(
 }
 
 /**
- * BetRejected 온체인 이벤트를 처리하여 베팅을 REJECTED 상태로 변경하고 선차감된 포인트를 환불합니다.
+ * BetRejected 온체인 이벤트를 처리하여 베팅을 REJECTED 상태로 변경하고 접수 때 잡아 둔
+ * 예약을 해제합니다.
+ *
+ * 🔴 **환불이 아니라 해제다** (S15P21A503-355). 접수가 총액을 깎지 않고 그만큼을 잠갔을
+ * 뿐이라 돌려줄 잔액이 없다 — `*Reserved` 만 줄인다. `increment` 로 고치면 거절될 때마다
+ * 없던 포인트가 생긴다. 아래 본문 주석이 같은 것을 다시 못 박고 있다.
  *
  * 멱등성 보장:
- * `status === QUEUED`인 경우에만 REJECTED 전이 및 포인트 환불(increment)을 단일 트랜잭션으로 수행합니다.
+ * `status === QUEUED`인 경우에만 REJECTED 전이 및 예약 해제를 단일 트랜잭션으로 수행합니다.
  *
  * @param tx - 활성 Prisma 트랜잭션 클라이언트
  * @param event - BetRejected 정규화 온체인 이벤트
