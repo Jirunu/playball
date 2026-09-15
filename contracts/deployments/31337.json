@@ -1,7 +1,7 @@
 {
   "chainId": 31337,
   "network": "localhost",
-  "deployedAt": "2026-09-02T01:56:22.335Z",
+  "deployedAt": "2026-09-15T02:00:53.475Z",
   "contracts": {
     "PointToken": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
@@ -351,7 +351,7 @@
     "PredictionMarket": {
       "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
       "deploymentBlock": 2,
-      "deploymentTxHash": "0x356bed0aef21140cab8882c44370ae011dd77e4f9ba82e897bbf6580303716e1",
+      "deploymentTxHash": "0x351b879d295897ecc360a7da6660e19bd162c37d2a520e72b3651c1c2d34c43b",
       "abi": [
         {
           "inputs": [
@@ -411,7 +411,27 @@
         },
         {
           "inputs": [],
+          "name": "InvalidAmount",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidBetRange",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidClosesAt",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "InvalidOption",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidOptionCount",
           "type": "error"
         },
         {
@@ -427,11 +447,6 @@
         {
           "inputs": [],
           "name": "NotAdmin",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "NotImplemented",
           "type": "error"
         },
         {
@@ -854,6 +869,40 @@
           "name": "placeBetBatch",
           "outputs": [],
           "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint256",
+              "name": "eventId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint8",
+              "name": "optionIndex",
+              "type": "uint8"
+            }
+          ],
+          "name": "previewOdds",
+          "outputs": [
+            {
+              "internalType": "bool",
+              "name": "available",
+              "type": "bool"
+            },
+            {
+              "internalType": "uint256",
+              "name": "netPool",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "optionPool",
+              "type": "uint256"
+            }
+          ],
+          "stateMutability": "view",
           "type": "function"
         },
         {
