@@ -74,9 +74,12 @@ pnpm --filter contracts compile     # 컴파일 + TypeChain 타입 생성
 pnpm --filter contracts test        # 테스트 (매번 새 인메모리 체인에서 실행)
 pnpm --filter contracts typecheck   # 컴파일 후 tsc --noEmit
 pnpm --filter contracts deploy:local # 도메인 컨트랙트 2개를 로컬 노드(8545)에 배포
+pnpm --filter contracts deploy:amoy # 같은 둘을 Polygon Amoy(80002)에 배포 — 아래 "Amoy 배포"
 pnpm --filter contracts export-abi  # abi/*.json 갱신 (노드 불필요)
 pnpm --filter contracts clean       # artifacts/ cache/ 정리
 ```
+
+배포 둘은 저장소 루트에서 `pnpm chain:deploy:local` · `pnpm chain:deploy:amoy` 로도 부릅니다.
 
 ## 도메인 컨트랙트
 
@@ -116,22 +119,28 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 
 ### 테스트가 두 층으로 나뉘는 이유
 
-`test/PredictionMarket.ts` 는 **계약(ABI)** 을 지킵니다 — 관리자 함수 셀렉터 3개,
+`test/PredictionMarket.ts` 는 **계약(ABI)** 을 지킵니다 (§1~9) — 관리자 함수 셀렉터 3개,
 도메인 이벤트 8종의 `topic0`, `indexed` 배치, `stateMutability`, 커스텀 에러 셀렉터를
-리터럴로 못 박습니다. 쓰기 함수가 아직 스텁이라 확인할 기능이 없기 때문입니다.
+리터럴로 못 박습니다. 같은 파일 §10~16 이 **동작 층**입니다.
 
-`test/PointToken.ts` 는 그 계약 층에 **동작 층**을 더합니다 (`-173`) —
+**본문이 전부 채워진 지금도 계약 층을 남겨 둔 이유**는 백엔드가 전체 ABI 를 런타임에
+들고 오지 않기 때문입니다. 필요한 조각만 문자열로 손수 선언합니다
+(`be/.../rpc-admin-tx.adapter.ts` 의 `ADMIN_FUNCTIONS`, `rpc-chain.adapter.ts` 의
+`WATCHED_EVENTS`) — 백엔드 이미지에 `contracts/` 가 없어서입니다. 그 대가로
+**"컨트랙트가 바뀌었는데 백엔드는 모르는" 상태**가 가능해집니다. 동작 테스트는 그 틈을
+못 잡습니다. 컨트랙트 안에서는 전부 앞뒤가 맞으니까요. 계약 층이 그 자리를 지킵니다.
+
+`test/PointToken.ts` 도 같은 두 층으로 되어 있습니다 (`-173`) —
 권한 저장·발행·전송·소각과, 마켓이 `approve` 없이 잔액을 옮기는 경로까지 봅니다.
-계약 층을 그대로 남겨 둔 이유는 아래와 같습니다.
 
 `stateMutability` 를 고정하는 것이 특히 중요합니다. 그것은 JSON ABI 의 일부이고,
 ethers 는 `view`/`pure` 로 선언된 함수를 트랜잭션이 아니라 `eth_call` 로 보냅니다.
 셀렉터가 맞아도 mutability 가 틀리면 전송이 조용히 실패합니다.
-컴파일러가 `pure` 로 좁히라고 권하는 자리마다 따르지 않은 이유가 이것입니다 —
-`PredictionMarket` 은 스텁 본문이 전부 `revert` 라서(`_stub()` 주석),
-`PointToken` 은 `name`·`symbol`·`decimals` 가 사실상 상수를 돌려주기 때문입니다.
-앞의 둘은 저장된 문자열을 읽고(OpenZeppelin ERC20 과 같은 모양), `decimals` 는
-`virtual` 로 경고만 억제했습니다. `virtual` 은 ABI 에 나타나지 않습니다.
+컴파일러가 `pure` 로 좁히라고 권하는 자리마다 따르지 않은 이유가 이것입니다.
+`PointToken` 의 `name`·`symbol`·`decimals` 가 그런 자리입니다 — 사실상 상수를 돌려주니
+컴파일러는 `pure` 를 권합니다. 그러나 앞의 둘은 실제로 **저장된 문자열을 읽고**
+(OpenZeppelin ERC20 과 같은 모양), `decimals` 는 `virtual` 로 경고만 억제했습니다.
+`virtual` 은 ABI 에 나타나지 않으므로 표면이 흔들리지 않습니다.
 
 ## 로컬 배포 (도메인 컨트랙트)
 
@@ -254,6 +263,78 @@ rpc 어댑터로 전환한 뒤 두 컨트랙트에서 무엇을 검증할 수 �
 | 이벤트 | **방출합니다** — `Transfer`(발행은 `from=0x0`, 소각은 `to=0x0`) | **방출합니다** — 8종 전부 |
 | 정산·배당 산식 | 해당 없음 | `-190`(집계·수수료) · `-195`(지급) |
 
+## Amoy 배포 (Polygon 테스트넷, chainId 80002)
+
+[S15P21A503-366](https://ssafy.atlassian.net/browse/S15P21A503-366). 공개 테스트넷은
+**Polygon Amoy 하나로 확정**됐습니다 ([ADR-0003](../docs/adr/0003-public-testnet.md)).
+통합 검증·시연용이고, **일상 개발은 위의 로컬(31337)을 씁니다.**
+
+### 로컬 배포와 결정적으로 다른 점
+
+> 🔴 **Amoy 는 되돌릴 수 없습니다.** 노드를 껐다 켜서 초기화하는 수단이 없고,
+> `PointToken.setMarket` 은 **1회성**이라 마켓만 따로 다시 올릴 수 없습니다.
+> 마켓을 새로 배포하려면 토큰까지 새로 깔아야 하고, 그러면 **모든 사용자 잔액이 0 이 됩니다.**
+> 로컬에서 "다시 배포하면 됩니다" 로 넘어가던 실수가 여기서는 넘어가지 않습니다.
+
+### 준비 — `contracts/.env`
+
+`.env.example` 을 복사해 셋을 채웁니다. 값마다 주의사항이 그 파일에 적혀 있으니 **먼저 읽으세요.**
+
+```dotenv
+AMOY_RPC_URL=https://polygon-amoy-bor-rpc.publicnode.com  # -366 배포가 통과한 호스트
+AMOY_PRIVATE_KEY=          # 관리자(= 민터). 0x 없이 64자리
+AMOY_RELAYER_PRIVATE_KEY=  # 릴레이어. 0x 없이 64자리
+```
+
+- 🔴 **두 키는 서로 다른 계정이어야 합니다.** 백엔드 `env.schema.ts` 가 그것을 검증하므로,
+  같은 계정으로 배포하면 그 주소를 `be/.env` 에 넣는 순간 부팅이 실패합니다.
+  근본 이유는 논스 경합입니다 — `AdminTxPort` 와 `RelayerTxPort` 가 서로를 모른 채
+  트랜잭션을 보내므로 같은 계정이면 한쪽이 `NONCE_CONFLICT` 로 떨어집니다.
+- ⚠️ **테스트넷 전용 지갑을 새로 만드세요.** 이 키가 곧 배포된 컨트랙트의
+  admin · minter · relayer 권한입니다.
+- **두 계정 모두** 가스(POL)가 필요합니다. 릴레이어가 사용자 베팅을 대납하므로 오히려 더 씁니다.
+  faucet 목록과 실측 가스량은 `.env.example` 에 있습니다.
+
+### 배포
+
+```powershell
+pnpm chain:deploy:amoy
+```
+
+로컬과 달리 노드를 띄울 필요가 없습니다. 스크립트는 `--network amoy` 가 아니면 거부합니다.
+`PointToken` → `PredictionMarket` → `setMarket` 순서로 올린 뒤 **다섯 값**
+(`market`·`minter`·`token`·`admin`·`relayer`)을 **실제로 읽어** 기대값과 비교하고,
+하나라도 다르면 배포를 실패시킵니다.
+
+결과는 `deployments/80002.json` 에 기록됩니다. **이 파일도 커밋합니다.**
+
+### 백엔드 연결
+
+스크립트가 `be/.env` 에 넣을 값을 그대로 찍습니다. 로컬과 다른 항목이 하나 있습니다.
+
+```dotenv
+CHAIN_ADAPTER=rpc
+CHAIN_RPC_URL=...                 # AMOY_RPC_URL 과 같은 값
+CHAIN_ID=80002
+CHAIN_POINT_TOKEN_ADDRESS=0x...
+CHAIN_MARKET_ADDRESS=0x...
+INDEXER_START_BLOCK=...           # ← 로컬 안내에는 없는 값. 반드시 넣으세요
+CHAIN_ADMIN_PRIVATE_KEY=0x...     # 주소로 대조하세요 — 바꿔 넣으면 권한이 어긋납니다
+CHAIN_RELAYER_PRIVATE_KEY=0x...
+```
+
+> 🔴 **`INDEXER_START_BLOCK` 을 빠뜨리면 인덱서가 블록 1 부터 훑습니다.** 약 78시간을
+> 헛돌다가 공개 RPC 에 차단당하는데, **에러도 로그도 나지 않습니다**
+> ([S15P21A503-368](https://ssafy.atlassian.net/browse/S15P21A503-368)).
+> 로컬(31337)은 블록이 몇 개 없어 이 실수가 드러나지 않습니다.
+
+### 아직 안 되어 있는 것
+
+**블록 탐색기에서 소스를 읽을 수 없습니다.** `hardhat.config.ts` 에 `etherscan` 설정이
+없어 `verify` 를 돌릴 수 없습니다. `.env.example` 의 `ETHERSCAN_API_KEY` 는 지금 채워도
+읽는 코드가 없습니다. 별도 티켓
+([S15P21A503-565](https://ssafy.atlassian.net/browse/S15P21A503-565))입니다.
+
 ## 배포 산출물 (`deployments/<chainId>.json`)
 
 `pnpm chain:deploy:local` 이 끝나면 `contracts/deployments/31337.json` 이 생기거나
@@ -278,7 +359,8 @@ rpc 어댑터로 전환한 뒤 두 컨트랙트에서 무엇을 검증할 수 �
 ```
 
 > 파일명은 접속한 체인의 chainId 로 정해집니다. 로컬(31337)이면 `31337.json`,
-> 나중에 테스트넷에 올리면 `11155111.json` 처럼 따로 생기므로 로컬 주소를 덮어쓰지 않습니다.
+> Amoy(80002)면 `80002.json` 으로 따로 생기므로 서로를 덮어쓰지 않습니다.
+> **지금 커밋된 배포물은 이 둘입니다.**
 
 `hardhat node` 를 껐다 켜면 체인이 초기화되어 **주소는 같아도 배포는 사라집니다.**
 노드를 다시 띄웠다면 `pnpm chain:deploy:local` 을 다시 실행하세요.
