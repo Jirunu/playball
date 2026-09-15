@@ -1,8 +1,22 @@
 import {
   availableForBet,
   availableForWithdraw,
+  isQuiescent,
 } from '../../src/balance/ledger';
+import type { ChainPort } from '../../src/clients/chain/chain.port';
 import type { PrismaService } from '../../src/common/prisma/prisma.service';
+
+/**
+ * I7 을 함께 보려면 주는 것 (S15P21A503-371).
+ *
+ * **선택 사항이다.** I7(`hardBalance = balanceOf`)만 체인을 읽어야 성립하는데, 통합 스펙
+ * 대부분은 목 체인 위에서 돌아 그 비교가 아무것도 말해 주지 않는다. 그래서 **실 RPC 에
+ * 붙은 스펙만** 이 인자를 준다.
+ */
+export interface ChainReconcileTarget {
+  port: ChainPort;
+  tokenAddress: string;
+}
 
 /**
  * 회계 불변식 I1~I9 전수 검사 (정책 문서
@@ -31,10 +45,13 @@ import type { PrismaService } from '../../src/common/prisma/prisma.service';
 /**
  * @param prisma 실 DB 에 연결된 클라이언트
  * @param userId 검사 대상 사용자. 불변식은 **사용자 단위**로 성립한다
+ * @param chain 주면 **I7 까지** 본다 (S15P21A503-371). 생략하면 I1~I6 · I8 · I9 만 —
+ *   목 체인 위의 기존 스펙은 이 인자를 주지 않으므로 동작이 그대로다
  */
 export async function expectInvariants(
   prisma: PrismaService,
   userId: bigint,
+  chain?: ChainReconcileTarget,
 ): Promise<void> {
   const user = await prisma.user.findUniqueOrThrow({
     where: { id: userId },
@@ -43,6 +60,8 @@ export async function expectInvariants(
       hardBalance: true,
       softReserved: true,
       hardReserved: true,
+      // I7 만 쓴다. 인자를 안 주면 읽고 버리는 한 칸이라 비용이 없다.
+      walletAddress: true,
     },
   });
   const bets = await prisma.bet.findMany({
@@ -89,6 +108,23 @@ export async function expectInvariants(
   if (user.softReserved > 0n) {
     expect(availableForWithdraw(user)).toBe(0n);
   }
+
+  // I7 — Hard 는 체인 잔액의 투영이다 (S15P21A503-371).
+  //
+  // 🔴 **정지 상태에서만 성립한다.** 진행 중인 흐름이 있으면 두 값이 다른 것이 정상이고
+  // (`ledger.ts` 의 `isQuiescent` 주석에 네 조건이 있다), 그때 단정하면 정상 운영을
+  // 실패로 읽는다 — 돈을 다루는 시스템에서 **오경보는 무경보만큼 나쁘다.**
+  //
+  // 그래서 이 검사는 조건을 만족할 때만 돈다. 건너뛴 것이 통과로 보이는 것이 마음에
+  // 걸리지만, 여기서 정지 상태를 **요구**하면 진행 중 시나리오를 보는 스펙이 전부
+  // 깨진다 — 그 판단은 359 가 운영 코드에서 이미 내린 것과 같다.
+  if (chain !== undefined && (await isQuiescent(prisma, userId))) {
+    const onChain = await chain.port.balanceOf(
+      chain.tokenAddress,
+      user.walletAddress,
+    );
+    expect(user.hardBalance).toBe(onChain);
+  }
 }
 
 /**
@@ -133,10 +169,13 @@ export async function expectInvariants(
  *   돈다 (`_callCircusHook` 이 훅별로 오류를 담아 두고 루프를 계속한다).
  *
  * @param loginIds 이 스펙이 만드는 계정 전부. 하나라도 빠지면 그 사용자는 검사되지 않는다
+ * @param chain 주면 **I7 까지** 본다 (S15P21A503-371). 여기까지 전파해 두지 않으면 실 체인
+ *   스펙이 다중 사용자 I7 을 볼 방법이 없다 — 위 구경꾼 구멍과 같은 이유다
  */
 export async function expectInvariantsForAllUsers(
   prisma: PrismaService,
   loginIds: readonly string[],
+  chain?: ChainReconcileTarget,
 ): Promise<void> {
   const users = await prisma.user.findMany({
     where: { loginId: { in: [...loginIds] } },
@@ -148,6 +187,6 @@ export async function expectInvariantsForAllUsers(
   expect(users.length).toBeGreaterThan(0);
 
   for (const { id } of users) {
-    await expectInvariants(prisma, id);
+    await expectInvariants(prisma, id, chain);
   }
 }
