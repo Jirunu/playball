@@ -154,13 +154,13 @@ export class BettingEventGameDto {
     description:
       'KST 달력 날짜(`YYYY-MM-DD`). **시각이 아니다** — 같은 경기를 두 줄로 만들지 않기 위한 ' +
       '중복 방지 키라, 우천으로 `startsAt` 이 바뀌어도 이 값은 안 변한다.',
-    example: '2026-09-11',
+    example: '2026-09-05',
   })
   gameDate!: string;
 
   @ApiProperty({
     description: '실제 시작 시각 (ISO 8601 UTC).',
-    example: '2026-09-11T09:30:00.000Z',
+    example: '2026-09-05T09:30:00.000Z',
   })
   startsAt!: string;
 
@@ -168,7 +168,7 @@ export class BettingEventGameDto {
     description:
       '원정 팀. **축약 팀명이고 스크래퍼 값 그대로다** — 서버는 형식을 바꾸지 않는다. ' +
       '축약명 · 정식명 · KBO 레거시 코드의 정규화는 AI 서버가 맡는다.',
-    example: '한화',
+    example: '두산',
   })
   awayTeam!: string;
 
@@ -197,7 +197,7 @@ export class BettingEventGameDto {
       '경기가 구장 없이 열린다는 뜻이 아니므로 화면은 이 값을 "미정" 으로 쓰지 않는다.',
     type: String,
     nullable: true,
-    example: '한화생명 볼파크',
+    example: '잠실 야구장',
   })
   stadium!: string | null;
 }
