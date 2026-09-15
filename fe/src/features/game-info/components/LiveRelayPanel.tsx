@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { isRetryableError } from '@/app/api/errorView'
 import { formatDateTime } from '@/app/datetime'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { useAuth } from '@/features/auth'
+import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
 import { relayPollIntervalMs } from '@/features/game-info/lib/relayPolling'
 import type { GameRelay, RelayBases, RelayGameStatus } from '@/features/game-info/model/relayTypes'
@@ -21,8 +21,6 @@ import type { GameRelay, RelayBases, RelayGameStatus } from '@/features/game-inf
  * 벌어지고 있는 사실이다.
  */
 export default function LiveRelayPanel({ eventId }: { eventId: string }) {
-  const { status } = useAuth()
-
   return (
     <section aria-labelledby="live-relay-title" className="mt-10">
       <h2 id="live-relay-title" className="text-h2">
@@ -45,18 +43,17 @@ export default function LiveRelayPanel({ eventId }: { eventId: string }) {
           플래그는 S15P21A503-517 이 없앴다. 익명 재시도(`anonymousFallback`)도 답이 아니다 —
           토큰을 떼고 다시 물어도 401 이다.
 
-          그래서 `if` 로 거르지 않고 **조회하는 컴포넌트를 아예 마운트하지 않는다.** 조건이
-          컴포넌트 경계와 같으면 effect 가 존재조차 하지 않으므로, 나중에 조건 한 줄을 옮기다
-          새어 나갈 여지가 없다.
-
-          조회 중(`loading`)과 비로그인(`anonymous`)을 뭉치지 않는다. 뭉치면 로그인한
-          사용자가 새로고침할 때마다 "로그인하세요" 가 잠깐 스쳐 지나간다.
+          판정은 `AuthGate` 가 한다 (S15P21A503-602). **`if` 로 거르지 않고 조회하는
+          컴포넌트를 아예 마운트하지 않는 것**, 조회 중(`loading`)과 비로그인(`anonymous`)을
+          뭉치지 않는 것 — 두 이유는 그 파일 주석에 있다. 여기는 원래 같은 판정을 인라인으로
+          들고 있었고, 사후 요약(-582)이 세 번째가 될 것이라 공용으로 옮겼다.
         */}
-        {status === 'loading' && (
-          <p className="text-body text-n-400">로그인 상태를 확인하는 중입니다…</p>
-        )}
-        {status === 'anonymous' && <LoginNotice />}
-        {status === 'authenticated' && <RelayFeed eventId={eventId} />}
+        <AuthGate
+          anonymous={<LoginNotice />}
+          loading={<p className="text-body text-n-400">로그인 상태를 확인하는 중입니다…</p>}
+        >
+          <RelayFeed eventId={eventId} />
+        </AuthGate>
       </div>
     </section>
   )

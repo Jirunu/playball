@@ -8,6 +8,7 @@ export {
   spendPoints,
 } from './adapters/mockPointLedger'
 export type { AuthAdapter } from './adapters/authAdapterPort'
+export { default as AuthGate } from './components/AuthGate'
 export { default as AuthProvider } from './components/AuthProvider'
 // 내 정보와 충전 화면이 같은 카드를 쓴다.
 export { default as ConnectedWalletCard } from './components/ConnectedWalletCard'

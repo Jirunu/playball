@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { ROUTE_PATHS } from '@/app/routePaths'
+import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
 import { isEmptyBrief, toPregameRows, type PregameRow } from '@/features/game-info/lib/pregameRows'
 import { PREGAME_BRIEF_NOT_READY, type PregameBrief } from '@/features/game-info/model/types'
@@ -23,6 +26,51 @@ type PanelState =
  * 공개된 사실이고, 판단은 사용자 몫이다.
  */
 export default function PregameBriefPanel({ eventId }: { eventId: string }) {
+  return (
+    <section aria-labelledby="pregame-brief-title" className="mt-10">
+      <h2 id="pregame-brief-title" className="text-h2">
+        경기 정보
+      </h2>
+      <p className="mt-1 text-body-sm text-n-400">
+        이미 공개된 기록입니다. 승부 예측이나 추천을 제공하지 않습니다.
+      </p>
+
+      {/*
+        🔴 **로그인한 방문자에게만 조회한다** (S15P21A503-602).
+
+        상세 화면 자체는 공개인데 이 영역만 인증이다. 비로그인으로 부르면 401 이 오고,
+        그 코드가 PREGAME_BRIEF_NOT_READY 가 아니라서 error 로 떨어져 "로그인이
+        필요합니다" 가 오류 상자로 보였다. 더 나쁜 것은 그 401 이 세션 만료 신호가 되어
+        **토큰이 만료된 사용자를 로그아웃시킨다**는 것이다 (AuthGate 주석).
+
+        `loading` 자리표시를 넘기지 않는다 — 아래 PregameBriefBody 에 자체 로딩 문구가
+        있어서, 둘 다 그리면 판정이 끝나는 찰나에 문구가 두 번 바뀐다.
+      */}
+      <div className="mt-4">
+        <AuthGate anonymous={<LoginNotice />}>
+          <PregameBriefBody eventId={eventId} />
+        </AuthGate>
+      </div>
+    </section>
+  )
+}
+
+function LoginNotice() {
+  return (
+    <div className="rounded-lg bg-n-50 p-4">
+      <p className="text-body text-n-500">경기 정보는 로그인한 회원에게만 제공됩니다.</p>
+      <Link
+        to={ROUTE_PATHS.login}
+        className="mt-2 inline-block rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy"
+      >
+        로그인하고 경기 정보 보기
+      </Link>
+    </div>
+  )
+}
+
+/** 🔴 조회는 여기서만 한다. AuthGate 가 인증된 방문자에게만 이 컴포넌트를 마운트한다. */
+function PregameBriefBody({ eventId }: { eventId: string }) {
   const [state, setState] = useState<PanelState>({ kind: 'loading' })
 
   useEffect(() => {
@@ -57,18 +105,9 @@ export default function PregameBriefPanel({ eventId }: { eventId: string }) {
   }, [eventId])
 
   return (
-    <section aria-labelledby="pregame-brief-title" className="mt-10">
-      <h2 id="pregame-brief-title" className="text-h2">
-        경기 정보
-      </h2>
-      <p className="mt-1 text-body-sm text-n-400">
-        이미 공개된 기록입니다. 승부 예측이나 추천을 제공하지 않습니다.
-      </p>
-
-      <div className="mt-4" aria-live="polite" aria-busy={state.kind === 'loading'}>
-        <PanelBody state={state} />
-      </div>
-    </section>
+    <div aria-live="polite" aria-busy={state.kind === 'loading'}>
+      <PanelBody state={state} />
+    </div>
   )
 }
 
