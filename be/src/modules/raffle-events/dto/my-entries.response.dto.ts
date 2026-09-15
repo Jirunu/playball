@@ -37,7 +37,7 @@ export class MyRaffleEntryItemDto {
 
   @ApiProperty({
     description:
-      '이 응모로 나간 마일리지. 정수 문자열이다.\\n\\n' +
+      '이 응모로 나간 마일리지. 정수 문자열이다.\n\n' +
       '⚠️ **저장된 값이 아니라 `quantity × entryPrice` 역산이다.** 마일리지 차감 원장을 두지 ' +
       '않기로 했고(ADR-0008), 단가가 불변이라 이 계산이 성립한다.',
     example: '300',
@@ -53,9 +53,9 @@ export class MyRaffleEntryItemDto {
 
   @ApiProperty({
     description:
-      '당첨됐나. **`null` 이 세 번째 값이다.**\\n\\n' +
-      '- `true` / `false` — 추첨이 끝났고 결과가 났다\\n' +
-      '- `null` — 아직 추첨 전이다 (`OPEN` · `CLOSED`)\\n\\n' +
+      '당첨됐나. **`null` 이 세 번째 값이다.**\n\n' +
+      '- `true` / `false` — 추첨이 끝났고 결과가 났다\n' +
+      '- `null` — 아직 추첨 전이다 (`OPEN` · `CLOSED`)\n\n' +
       '`false` 는 "떨어졌다" 이지 "아직 모른다" 가 아니다. 둘을 같은 값으로 만들면 화면이 ' +
       '추첨 전 응모를 낙첨으로 그린다.',
     example: true,
