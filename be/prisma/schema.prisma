@@ -486,7 +486,22 @@ model Bet {
   @@unique([walletAddress, nonce])
   @@unique([chainId, txHash, logIndex])
   // 대기열 조회: eventId + status=QUEUED + batchId IS NULL
+  //
+  // ✅ **이 주석은 맞다** (S15P21A503-468 이 `EXPLAIN ANALYZE` 로 확인). 감사 DB-02 는
+  // *"대기열 조회는 `eventId` 로 좁히지 않으니 주석이 낡았다"* 고 했지만, 편성 질의의
+  // `event: { status }` 조건을 플래너가 **이벤트를 먼저 훑고 그 id 로 이 인덱스를 타는**
+  // 중첩 루프로 푼다. 실측 `Index Cond` 가 이 주석 그대로다.
   @@index([eventId, status, batchId])
+  // 만료 판정 (S15P21A503-468): `relayer.service.ts` 의 `expireStaleBets`.
+  //
+  // 🔴 **이 인덱스가 필요한 이유는 대기열 편성이 아니다.** 편성은 위 인덱스로 이미
+  // 충분하다(실측: 계획·비용이 이 인덱스 유무와 무관하게 동일). 만료 판정만이
+  // **이벤트 조인이 없어** `eventId` 를 공급받지 못하고, 그래서 위 인덱스로는 전체
+  // 인덱스 스캔이 된다 — 20만 행 기준 1.81ms → 0.68ms (비용 8735 → 3605).
+  //
+  // 세 번째 칸이 `deadline` 이 아니라 `createdAt` 인 것은 편성 두 갈래가 그 순서를
+  // 쓰기 때문이다. 만료는 `(status, batchId)` 접두사만으로 충분히 좁혀진다.
+  @@index([status, batchId, createdAt])
   @@index([userId, createdAt])
   @@index([batchId])
   @@map("bets")
@@ -620,6 +635,16 @@ model PointTransaction {
   // 다른 값으로 취급한다. 위 `paymentId` 주석이 같은 근거를 이미 설명한다.
   @@unique([userId, nonce])
   @@index([userId, createdAt])
+  // 폴링 스캔 5종 (S15P21A503-468, 감사 DB-06). **전부 `(direction, status)` 동등 조건으로
+  // 시작하고** 정렬만 갈린다 — 그래서 접두사를 공유하는 인덱스 둘로 덮인다.
+  //
+  //   updatedAt · 인출 미전송 복구(`withdrawals.service.ts`) · 민팅 확정(`mint-finality.service.ts`)
+  //   createdAt · 민팅 미전송(`charge-mint.worker.ts`) · 충전 좌표 복구(`charge-recovery.service.ts`)
+  //
+  // ⚠️ `charge-mint.worker.ts` 의 재전송 스캔은 `mintNonce` 로 정렬해 어느 쪽도 정렬을
+  // 받치지 못한다. 그래도 접두사가 후보를 극소수로 줄이므로 전용 인덱스를 두지 않았다.
+  @@index([direction, status, updatedAt])
+  @@index([direction, status, createdAt])
   @@map("point_transactions")
 }
 
@@ -764,6 +789,10 @@ model RaffleEntry {
   user        User        @relation(fields: [userId], references: [id])
 
   @@index([raffleEventId, userId])
+  // 내 응모 내역 (S15P21A503-468, 감사 DB-10). `where: { userId }` 만으로 조회하고
+  // `findMany` + `count` 를 함께 도는데, 위 인덱스는 선두가 `raffleEventId` 라 못 쓴다.
+  // 다른 "내 …" 목록들(`bets` · `point_transactions` · `mileage_grants`)과 같은 모양이다.
+  @@index([userId, createdAt])
   @@map("raffle_entries")
 }
 
