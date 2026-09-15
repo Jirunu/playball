@@ -9,14 +9,14 @@ import { useBallFlight } from '@/features/chatbot/hooks/useBallFlight'
 import { useBallPlacement } from '@/features/chatbot/hooks/useBallPlacement'
 import { useChatSession } from '@/features/chatbot/hooks/useChatSession'
 import { useTeaser } from '@/features/chatbot/hooks/useTeaser'
-import { MYBALL_NAME } from '@/features/chatbot/lib/copy'
+import { MYBALL_NAME, TEASER_HOVER_TEXT, TEASER_TEXT } from '@/features/chatbot/lib/copy'
 import { useAuth } from '@/features/auth'
 import '@/features/chatbot/chatbot.css'
 
 const PANEL_TITLE_ID = 'myball-panel-title'
 
-/** 코너에 있을 때의 크기(px). 그림자·말풍선 위치 계산이 같은 값을 본다. */
-const CORNER_SIZE = 76
+/** 코너에 있을 때의 크기(px). 말풍선·대화창 위치가 전부 이 값에서 나온다. */
+const CORNER_SIZE = 96
 /** 화면 가장자리와의 거리(px). spacing 8단계의 `*-6` 과 같은 값이다. */
 const CORNER_GAP = 24
 
@@ -51,14 +51,30 @@ export default function ChatbotDock() {
   const dockRef = useRef<HTMLDivElement>(null)
   const squashRef = useRef<HTMLSpanElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
-  useBallFlight(dockRef, squashRef, placement)
+  useBallFlight(dockRef, squashRef, placement, pathname)
 
   const [isOpen, setIsOpen] = useState(false)
-  // 한 번이라도 열어 본 사람에게는 말풍선이 할 일이 없다. 창을 닫아도 다시 조르지 않는다.
-  const [hasOpened, setHasOpened] = useState(false)
+  /*
+    커서를 올렸는가. 포커스도 같이 본다 — 키보드로 도달한 사람에게도 같은 안내가 필요하다.
+    터치는 `pointerleave` 가 오지 않을 수 있는데, 눌러서 창이 열리면 어차피 감춰진다.
+  */
+  const [isHovered, setIsHovered] = useState(false)
 
   const session = useChatSession(eventDetail?.params.id)
-  const teaser = useTeaser(placement === 'corner' && !isOpen && !hasOpened)
+
+  /*
+    말풍선은 **코너에 있을 때만** 뜬다. 히어로 자리에서는 옆에 진짜 말풍선(`HeroPrompt`)이
+    이미 있고, 말풍선 위치가 코너 기준 고정값이라 그 자리에서 띄우면 캐릭터와 떨어져 뜬다.
+  */
+  const isInCorner = placement === 'corner'
+  const cycling = useTeaser(isInCorner && !isOpen && !isHovered)
+
+  /*
+    말풍선은 두 가지가 띄운다 — **5초 주기**와 **커서 올림**. 창이 열려 있으면 둘 다 끈다.
+    커서를 올리면 주기와 무관하게 즉시 뜨므로, 뜸을 들이지 않고 바로 반응하는 것처럼 보인다.
+  */
+  const showTeaser = isInCorner && !isOpen && (isHovered || cycling)
+  const teaserText = isHovered ? TEASER_HOVER_TEXT : TEASER_TEXT
 
   // 창이 열려 있을 때만 듣는다.
   useEffect(() => {
@@ -112,9 +128,20 @@ export default function ChatbotDock() {
           aria-expanded={isOpen}
           aria-haspopup="dialog"
           className="block h-full w-full cursor-pointer rounded-full outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-4"
+          onBlur={() => {
+            setIsHovered(false)
+          }}
           onClick={() => {
             setIsOpen((open) => !open)
-            setHasOpened(true)
+          }}
+          onFocus={() => {
+            setIsHovered(true)
+          }}
+          onPointerEnter={() => {
+            setIsHovered(true)
+          }}
+          onPointerLeave={() => {
+            setIsHovered(false)
           }}
           ref={buttonRef}
           type="button"
@@ -127,19 +154,26 @@ export default function ChatbotDock() {
       </div>
 
       {/*
-        말풍선 티저. 코너에 있을 때만 뜨므로 위치를 고정값으로 둔다 — 히어로 자리에서는
-        옆에 진짜 말풍선(`HeroPrompt`)이 이미 있다.
+        말풍선 티저. 코너에 있을 때만 그리므로 위치를 코너 기준 고정값으로 둔다.
 
         `aria-hidden` 인 이유: 화면에 뜬 장식 문구지 사용자가 응답할 것이 아니다. 캐릭터
         버튼이 이미 "물어보기" 라는 이름을 갖고 있어 스크린리더에는 그것으로 충분하다.
       */}
-      {teaser === null ? null : (
+      {!isInCorner || isOpen ? null : (
         <div
           aria-hidden="true"
-          className="mb-pop pointer-events-none fixed z-(--z-dropdown) rounded-md rounded-br-sm bg-navy px-4 py-2.5 text-body-sm font-medium whitespace-nowrap text-n-0 shadow-overlay"
-          style={{ right: CORNER_GAP + CORNER_SIZE + 12, bottom: CORNER_GAP + 18 }}
+          /*
+            🔴 **감출 때도 요소를 지우지 않는다.** 지우면 사라지는 장면이 없어 툭 끊긴다 —
+            CSS 전환은 남아 있는 요소에만 걸린다. 그래서 `opacity`·`scale` 만 오간다.
+
+            커서를 올렸을 때는 **기다리지 않는다** — 주기 전환(0.5초)보다 빠른 0.15초다.
+          */
+          className={`pointer-events-none fixed z-(--z-dropdown) origin-bottom-right rounded-md rounded-br-sm bg-navy px-4 py-2.5 text-body-sm font-medium whitespace-nowrap text-n-0 shadow-overlay transition-[opacity,scale,translate] ease-out ${
+            isHovered ? 'duration-150' : 'duration-500'
+          } ${showTeaser ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-1 scale-95 opacity-0'}`}
+          style={{ right: CORNER_GAP + CORNER_SIZE + 12, bottom: CORNER_GAP + CORNER_SIZE * 0.24 }}
         >
-          {teaser}
+          {teaserText}
         </div>
       )}
 
@@ -173,6 +207,24 @@ export default function ChatbotDock() {
               titleId={PANEL_TITLE_ID}
             />
           )}
+
+          {/*
+            말풍선 꼬리. 창이 **캐릭터가 하는 말**로 읽히게 한다.
+
+            🔴 **창 안이 아니라 바깥에 둔다.** 두 패널 모두 `overflow-hidden` 이라(모서리를
+            둥글게 깎으려고) 안에 넣으면 잘려서 보이지 않는다. 여기는 그 바깥이다.
+
+            `right` 가 캐릭터 한가운데를 가리킨다 — 창과 캐릭터가 **오른쪽 변을 공유**하므로
+            (둘 다 `right: CORNER_GAP`), 창 오른쪽 끝에서 캐릭터 반지름만큼 들어온 자리가
+            곧 캐릭터의 중심이다. 거기서 삼각형 폭의 절반을 더 빼면 꼭짓점이 중심에 온다.
+
+            `bottom` 을 -11 로 두어 1px 겹친다. 정확히 붙이면 경계에 실금이 보인다.
+          */}
+          <span
+            aria-hidden="true"
+            className="absolute bottom-[-11px] h-0 w-0 border-x-[10px] border-t-[12px] border-x-transparent border-t-n-0"
+            style={{ right: CORNER_SIZE / 2 - 10 }}
+          />
         </div>
       ) : null}
     </>

@@ -9,7 +9,7 @@ import type { BallPlacement } from '@/features/chatbot/model/types'
  */
 const DESCENT_PERCHES: readonly Perch[] = [
   { fx: 0.27, fy: 0.42 },
-  { fx: 0.54, fy: 0.29 },
+  { fx: 0.54, fy: 0.34 },
   { fx: 0.35, fy: 0.61 },
   { fx: 0.69, fy: 0.45 },
 ]
@@ -45,9 +45,17 @@ export function useBallFlight(
   dockRef: RefObject<HTMLElement | null>,
   squashRef: RefObject<HTMLElement | null>,
   placement: BallPlacement,
+  /**
+   * 지금 화면을 가리키는 값(경로). **바뀌면 연출하지 않는다.**
+   *
+   * 🔴 이것이 없으면 **랜딩에서 다른 화면으로 이동할 때 착지 연출이 그 화면에서 돈다** —
+   * 랜딩의 `hero` 에서 다른 화면의 `corner` 로 바뀌는 것이 자리 이동과 구분되지 않기
+   * 때문이다. 비로그인으로 랜딩을 보다 나가면 공이 아무 화면에서나 통통 튀어 다녔다.
+   */
+  sceneKey: string,
 ): void {
   /** 직전 배치에서의 화면상 위치. 첫 렌더에는 없다(= 연출 없이 그 자리에 나타난다). */
-  const previous = useRef<{ placement: BallPlacement; box: DOMRect } | null>(null)
+  const previous = useRef<{ placement: BallPlacement; box: DOMRect; sceneKey: string } | null>(null)
   const flight = useRef<Animation | null>(null)
 
   useLayoutEffect(() => {
@@ -58,11 +66,12 @@ export function useBallFlight(
     const box = dock.getBoundingClientRect()
 
     // 다음 전환을 위해 **지금 자리**를 기록해 둔다. 아래에서 일찍 빠져나가도 해야 한다.
-    previous.current = { placement, box }
+    previous.current = { placement, box, sceneKey }
 
     // 오갈 대상은 hero ↔ corner 뿐이다. hidden 에서 나오고 들어가는 것은 등장·퇴장이라
     // 날아갈 출발점이 없다.
     if (before === null) return
+    if (before.sceneKey !== sceneKey) return
     if (before.placement === placement) return
     if (before.placement === 'hidden' || placement === 'hidden') return
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
@@ -97,7 +106,7 @@ export function useBallFlight(
     }
     animation.addEventListener('finish', land)
     animation.addEventListener('cancel', land)
-  }, [dockRef, squashRef, placement])
+  }, [dockRef, squashRef, placement, sceneKey])
 
   useLayoutEffect(
     () => () => {
