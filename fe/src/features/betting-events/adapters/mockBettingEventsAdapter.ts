@@ -21,6 +21,7 @@ import type {
   BettingEventGame,
   BettingEventListQuery,
   BettingEventPage,
+  EventSort,
   StalePendingEvent,
   SettleBettingEventRequest,
   SettleBettingEventResponse,
@@ -398,6 +399,58 @@ function mockStalePendingItems(): unknown {
   }
 }
 
+/**
+ * 목록 조건 (S15P21A503-574). **BE 규칙을 그대로 흉내 낸다** — 목업이 조건을 무시하면
+ * 연동 전까지 조건 바를 눈으로 검증할 수단이 없다.
+ *
+ * 날짜는 `closesAt` 이 아니라 **`startsAt` 기준**이다. 카드에 날짜로 찍히는 값이 그것이라,
+ * `closesAt` 으로 거르면 마감과 경기가 날짜 경계를 넘는 이벤트에서 "9월 14일로 검색했는데
+ * 09.15 카드가 나온다" 가 된다.
+ *
+ * `startsAt` 을 문자열로 자르지 않는다 — 씨앗은 `+09:00` 과 UTC(`closingSoon`)가 섞여 있어
+ * 자르면 UTC 로 적힌 쪽만 하루 어긋난다. `kstDate` 가 환산한다.
+ */
+function matchesConditions(event: MockEventSeed, query: BettingEventListQuery): boolean {
+  if (query.status !== undefined && event.status !== query.status) return false
+  // BE 도 대소문자를 가리지 않는다(`mode: 'insensitive'`).
+  if (query.q !== undefined && !event.title.toLowerCase().includes(query.q.toLowerCase())) {
+    return false
+  }
+
+  // `YYYY-MM-DD` 는 사전순 비교가 곧 날짜 비교다. 양끝을 포함한다.
+  const gameDate = kstDate(event.startsAt)
+  if (query.from !== undefined && gameDate < query.from) return false
+  if (query.to !== undefined && gameDate > query.to) return false
+
+  return true
+}
+
+/**
+ * 정렬 (S15P21A503-584 의 규칙).
+ *
+ * 🔴 `closesAt` 을 **단순 오름차순으로 두지 않는다.** 그러면 가장 오래전에 끝난 경기가
+ * 맨 위로 온다. 참여 가능한 것이 먼저(마감 임박순) 오고, 그다음 나머지가 마감 내림차순
+ * (최근에 끝난 것 먼저)으로 붙는다.
+ *
+ * 마감 동률에서 참여자 많은 순으로 가르는 것까지는 흉내 내지 않는다 — 실서버가 조회 뒤
+ * 재배열하는 몫이고, 목업 씨앗에는 마감이 정확히 같은 경기가 없다.
+ */
+function sortSeeds(seeds: MockEventSeed[], sort: EventSort): MockEventSeed[] {
+  const at = (iso: string) => new Date(iso).getTime()
+
+  if (sort === 'createdAt') return [...seeds].sort((a, b) => at(b.createdAt) - at(a.createdAt))
+
+  // 화면 마감이 지나지 않은 `OPEN` 만 "지금 걸 수 있는" 것이다. 저장된 상태값 하나로는
+  // 판정되지 않는다 — 실서버도 두 컬럼의 조합으로 본다.
+  const now = Date.now()
+  const bettable = (seed: MockEventSeed) => seed.status === 'OPEN' && at(seed.displayClosesAt) > now
+
+  return [
+    ...seeds.filter(bettable).sort((a, b) => at(a.closesAt) - at(b.closesAt)),
+    ...seeds.filter((seed) => !bettable(seed)).sort((a, b) => at(b.closesAt) - at(a.closesAt)),
+  ]
+}
+
 export class MockBettingEventsAdapter implements BettingEventsAdapter {
   private createdCount = 0
   private readonly settlementRequests = new Set<string>()
@@ -407,14 +460,15 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    const filtered = query.status
-      ? MOCK_EVENTS.filter((event) => event.status === query.status)
-      : MOCK_EVENTS
+    const filtered = MOCK_EVENTS.filter((event) => matchesConditions(event, query))
+    // 안 주면 씨앗 순서 그대로다. 관리자 목록이 이 어댑터를 함께 쓰는데, 거기 기본 정렬은
+    // 이 티켓의 범위가 아니다 — 공개 목록은 자기 기본값을 어댑터에서 채워 넣는다.
+    const ordered = query.sort === undefined ? filtered : sortSeeds(filtered, query.sort)
     const start = (query.page - 1) * query.size
 
     return {
       // 배당·지분은 풀에서 파생한다. 씨앗에 적어 두면 두 숫자가 갈라진다.
-      items: filtered.slice(start, start + query.size).map(withDerived),
+      items: ordered.slice(start, start + query.size).map(withDerived),
       page: query.page,
       size: query.size,
       totalElements: filtered.length,
@@ -468,7 +522,10 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     this.settlementRequests.add(request.eventId)
     return {
       chainId: 31337,
-      txHash: `0x${request.eventId.replace(/[^a-f0-9]/gi, '').padStart(64, '0').slice(-64)}`,
+      txHash: `0x${request.eventId
+        .replace(/[^a-f0-9]/gi, '')
+        .padStart(64, '0')
+        .slice(-64)}`,
       nonce: String(2000 + this.settlementRequests.size),
     }
   }
@@ -490,7 +547,10 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     this.cancellationRequests.add(request.eventId)
     return parseCancelResult({
       chainId: 31337,
-      txHash: `0x${request.eventId.replace(/[^a-f0-9]/gi, '').padStart(64, '0').slice(-64)}`,
+      txHash: `0x${request.eventId
+        .replace(/[^a-f0-9]/gi, '')
+        .padStart(64, '0')
+        .slice(-64)}`,
       nonce: String(3000 + this.cancellationRequests.size),
     })
   }

@@ -13,11 +13,39 @@ import {
   type BettingEvent,
   type BettingEventPage,
   type BettingEventStatus,
+  type EventSort,
 } from '@/features/betting-events/model/types'
 
 /** 쪽 이동 버튼. `MyBetsPage`·`AdminEventList` 와 같은 모양이다 — 세 목록이 달라질 이유가 없다. */
 const PAGE_BUTTON =
   'rounded-md border border-n-200 bg-n-0 px-4 py-2 text-body-sm font-medium text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-0'
+
+/** 조건 바의 입력·셀렉트. 넷이 같은 모양이어야 한 줄로 읽힌다. */
+const CONTROL =
+  'rounded-md bg-n-25 px-3 py-2 text-body-sm text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/**
+ * 키워드를 서버에 올리기까지 기다리는 시간 (S15P21A503-574).
+ *
+ * 한 글자마다 조회하면 `한화` 를 치는 동안 요청이 두 번 나간다. `usePayoutQuote` 가 쓰는
+ * 값과 같게 뒀다 — 같은 성격의 기다림을 화면마다 다른 수로 두면 체감이 갈린다.
+ */
+const KEYWORD_DEBOUNCE_MS = 400
+
+/**
+ * 키워드 상한. **BE 의 `@MaxLength(200)` 과 같은 수**다(`list-betting-events.query.dto.ts`).
+ * 넘겨 보내면 400 이 나 목록이 통째로 오류 화면이 된다 — 입력 단계에서 막는다.
+ */
+const KEYWORD_MAX_LENGTH = 200
+
+/**
+ * 걸린 기간을 칩에 적는다. 한쪽만 고른 경우가 흔해서 세 문구가 필요하다 —
+ * 빈 쪽을 그냥 비워 두면 `~ 2026-09-14` 가 되어 "언제부터인가" 를 말하지 않는다.
+ */
+function dateRangeLabel(from: string, to: string): string {
+  if (from !== '' && to !== '') return `${from} ~ ${to}`
+  return from !== '' ? `${from}부터` : `${to}까지`
+}
 
 /**
  * 포인트 표시용. **`features/bets` 의 같은 이름 함수를 가져오지 않는다** — feature 배럴에
@@ -74,10 +102,35 @@ export default function PublicEventList() {
    * 상태 필터. **`''` 가 "전체"** 다 — `undefined` 를 `<select value>` 에 주면 React 가
    * 비제어 컴포넌트로 취급한다.
    *
-   * 기본값을 `OPEN` 으로 두지 않는다. 기본 진입에서 무엇을 보여줄지는 정렬 기본값과 묶인
-   * 결정이라 S15P21A503-574 에서 BE 와 함께 정한다 — 여기서 먼저 바꾸면 어긋난다.
+   * 기본값을 `OPEN` 으로 두지 않는다. 기본 정렬이 마감 임박순이라 **걸 수 있는 이벤트가
+   * 이미 맨 위에 온다** — 상태까지 기본으로 좁히면 끝난 경기를 찾으러 온 사용자가 조건을
+   * 먼저 풀어야 한다.
    */
   const [status, setStatus] = useState<BettingEventStatus | ''>('')
+  /** 입력창의 현재 글자. 이 값으로 조회하지 않는다 — 한 글자마다 요청이 나간다. */
+  const [keyword, setKeyword] = useState('')
+  /** 디바운스를 통과해 **서버에 실제로 실리는** 값. 조회 effect 는 이쪽만 본다. */
+  const [appliedKeyword, setAppliedKeyword] = useState('')
+  /**
+   * 경기일 범위. `<input type="date">` 가 주는 `YYYY-MM-DD` 원본을 그대로 들고 있다가
+   * **그대로 보낸다.**
+   *
+   * 🔴 `Date` 를 거치지 않는다. `new Date(값).toISOString()` 은 UTC 로 뱉어서 브라우저
+   * 타임존에 따라 하루가 밀린다. BE 는 이 문자열을 **KST 달력 날짜**로 읽고 자정 경계를
+   * 자기가 계산하므로(S15P21A503-583) 프론트가 오프셋을 붙일 일이 없다.
+   *
+   * 기준은 `startsAt`(경기 시작)이다 — 카드에 날짜로 찍히는 값과 같아야 한다.
+   */
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  /**
+   * 정렬. **`''` 가 "기본값"** 이고, 그때는 `sort` 를 아예 싣지 않는다.
+   *
+   * 기본값을 `'closesAt'` 으로 적어 두지 않는 이유: 공개 목록의 기본 정렬을 정하는 것은
+   * BE 다(S15P21A503-584). 여기서 같은 값을 적어 두면 BE 가 기본값을 바꾸는 날 화면이
+   * 조용히 옛 정렬을 고집한다.
+   */
+  const [sort, setSort] = useState<EventSort | ''>('')
   /**
    * 베팅에 쓸 수 있는 포인트. **비로그인이면 `null` 이고 카드를 아예 내지 않는다** — 0 을
    * 그리면 "가진 게 없다" 로 읽힌다 (응모 목록과 같은 판단).
@@ -126,20 +179,77 @@ export default function PublicEventList() {
     return () => controller.abort()
   }, [user])
 
+  /*
+    키워드를 서버에 올린다. **타이핑이 멈춘 뒤 한 번만** 나간다.
+
+    `keyword` 가 바뀔 때마다 앞의 타이머를 버리고 새로 잡는다 — 계속 치는 동안에는
+    아무것도 올라가지 않는다. 마지막 글자 뒤 400ms 가 지나야 아래 조회가 돈다.
+
+    타이머 안에서 `applyCondition` 과 같은 일을 한다. **다른 조건과 달리 그 함수를 못 쓴다** —
+    조건을 올리는 계기가 사용자의 클릭이 아니라 이 타이머라 핸들러에 끼워 넣을 자리가 없다.
+    1쪽으로 되돌리는 것이 특히 중요하다: 3쪽에서 검색어를 치면 그 조건에는 1쪽밖에 없을 수
+    있고, 안 되돌리면 **오류 없이 빈 목록**이 뜬다.
+
+    🔴 **이미 올라간 값이면 타이머조차 잡지 않는다.** 이 줄이 없으면 첫 렌더에서 빈 문자열을
+    한 번 더 적용하면서 목록을 비우고 같은 조회를 두 번 보낸다. 공백만 친 경우(`'  '`)도
+    여기서 걸러진다.
+  */
   useEffect(() => {
+    const next = keyword.trim()
+    if (next === appliedKeyword) return
+
+    const timer = setTimeout(() => {
+      setResult(null)
+      setError(null)
+      setAppliedKeyword(next)
+      setPage(1)
+    }, KEYWORD_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [appliedKeyword, keyword])
+
+  /**
+   * 고른 기간이 뒤집혔는가. `YYYY-MM-DD` 는 **사전순 비교가 곧 날짜 비교**라 `Date` 를
+   * 만들지 않는다.
+   *
+   * 달력에 없는 날짜(`2026-02-31`)는 보지 않는다 — `<input type="date">` 가 애초에 만들지
+   * 못한다. 브라우저가 막는 것을 한 번 더 검사하지 않는다.
+   */
+  const dateRangeInvalid = from !== '' && to !== '' && from > to
+
+  useEffect(() => {
+    // 뒤집힌 기간은 BE 가 400 으로 막는다. 보내서 오류 화면을 받는 대신 여기서 멈추고
+    // 무엇이 잘못됐는지 말해 준다 — 사용자가 고칠 수 있는 종류의 문제다.
+    if (dateRangeInvalid) return
+
     const controller = new AbortController()
     void retryCount
     void publicBettingEventsAdapter
-      // `status: ''` 를 그대로 넘기지 않는다. BE 의 `@IsIn` 이 빈 문자열에 400 을 낸다 —
-      // 사용자가 필터를 "전체" 로 되돌린 것뿐이라 오류가 날 일이 아니다.
-      .getPage({ page, size: PUBLIC_PAGE_SIZE, ...(status ? { status } : {}) }, controller.signal)
+      /*
+        빈 조건은 **키 자체를 뺀다.** BE 의 `ValidationPipe` 가 빈 문자열도 검증해서
+        `status=`·`from=` 은 400 이고, `q=` 는 통과해 "빈 문자열로 검색" 이 된다.
+        사용자가 조건을 지운 것뿐이라 오류가 날 일이 아니다.
+
+        `sort` 를 안 보내면 BE 가 공개 목록 기본값(마감 임박순)을 쓴다.
+      */
+      .getPage(
+        {
+          page,
+          size: PUBLIC_PAGE_SIZE,
+          ...(status === '' ? {} : { status }),
+          ...(appliedKeyword === '' ? {} : { q: appliedKeyword }),
+          ...(from === '' ? {} : { from }),
+          ...(to === '' ? {} : { to }),
+          ...(sort === '' ? {} : { sort }),
+        },
+        controller.signal,
+      )
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
         setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
       })
     return () => controller.abort()
-  }, [page, retryCount, status])
+  }, [appliedKeyword, dateRangeInvalid, from, page, retryCount, sort, status, to])
 
   // 목록이 한 번 고르고 카드에 내려 준다. 카드마다 계산하면 "가장" 을 알 수 없다.
   const hotId = result === null ? null : hotEventId(result.items)
@@ -159,20 +269,59 @@ export default function PublicEventList() {
    * `behavior` 를 지정하지 않는다 — 브라우저 기본(`auto`)이라 사용자의 모션 설정을 따른다.
    */
   /**
-   * 상태 조건을 바꾼다. **셀렉트와 칩의 × 가 같은 길을 쓴다** — 두 곳에 같은 처리를 적어
-   * 두면 한쪽만 고쳐지는 날 조건 해제와 조건 선택이 다르게 굴러간다.
+   * 조건을 바꾼다. **셀렉트·날짜·칩의 × 가 전부 같은 길을 쓴다** — 조건마다 따로 적어 두면
+   * 한쪽만 고쳐지는 날 조건 해제와 조건 선택이 다르게 굴러간다.
    *
-   * 목록을 먼저 비우는 이유: 안 비우면 새 응답이 올 때까지 이전 조건의 카드가 남아 필터가
+   * 목록을 먼저 비우는 이유: 안 비우면 새 응답이 올 때까지 이전 조건의 카드가 남아 조건이
    * 안 먹은 것처럼 보인다.
    *
    * 1쪽으로 되돌리는 이유: 4쪽에서 `정산 완료` 를 고르면 그 조건은 2쪽까지밖에 없을 수
    * 있다. 안 되돌리면 **오류 없이 빈 목록**이 뜬다.
+   *
+   * (키워드만 이 길을 못 탄다 — 계기가 클릭이 아니라 디바운스 타이머다. 위 effect 참고.)
    */
-  function applyStatus(next: BettingEventStatus | ''): void {
+  function applyCondition(change: () => void): void {
     setResult(null)
     setError(null)
-    setStatus(next)
+    change()
     setPage(1)
+  }
+
+  /**
+   * 걸려 있는 조건들. **정렬은 넣지 않는다** — 칩은 *"무엇이 걸러졌는가"* 를 말하는 자리고,
+   * 정렬은 거르지 않는다. 정렬까지 칩으로 만들면 항상 칩이 하나 떠 있어 "조건이 걸렸다" 는
+   * 신호가 무뎌진다.
+   */
+  const chips: { key: string; label: string; clear: () => void }[] = []
+  if (status !== '') {
+    chips.push({
+      key: 'status',
+      label: STATUS_LABELS[status],
+      clear: () => applyCondition(() => setStatus('')),
+    })
+  }
+  if (appliedKeyword !== '') {
+    chips.push({
+      key: 'keyword',
+      label: `검색어 “${appliedKeyword}”`,
+      // 입력창도 함께 비운다. 칩만 지우면 글자가 남아 디바운스가 같은 조건을 다시 올린다.
+      clear: () =>
+        applyCondition(() => {
+          setKeyword('')
+          setAppliedKeyword('')
+        }),
+    })
+  }
+  if (from !== '' || to !== '') {
+    chips.push({
+      key: 'date',
+      label: dateRangeLabel(from, to),
+      clear: () =>
+        applyCondition(() => {
+          setFrom('')
+          setTo('')
+        }),
+    })
   }
 
   function goToPage(next: number): void {
@@ -213,46 +362,97 @@ export default function PublicEventList() {
       )}
 
       {/*
-        걸려 있는 조건을 칩으로 되비춘다. 조건이 하나뿐인 지금은 과해 보이지만,
-        S15P21A503-574 가 키워드·날짜를 더하면 **바를 보지 않고도 무엇이 걸렸는지** 알아야
-        한다. 지금 자리를 잡아 두면 그때 칩 종류만 늘면 된다.
+        걸려 있는 조건을 칩으로 되비춘다. **바를 보지 않고도 무엇이 걸렸는지** 알아야 한다 —
+        키워드는 스크롤을 내리면 입력창이 화면 밖으로 나가고, 날짜는 두 칸을 각각 읽어야
+        범위를 알 수 있다.
 
         조건이 없으면 줄 자체를 내지 않는다 — 빈 줄이 조건 바를 포인트 카드에서 떼어 놓는다.
       */}
-      {status !== '' && (
+      {chips.length > 0 && (
         <div className="mt-6 flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-lime px-3 py-1 text-body-sm font-medium text-navy">
-            {STATUS_LABELS[status]}
-            <button
-              aria-label={`${STATUS_LABELS[status]} 조건 해제`}
-              className="rounded-full leading-none outline-none hover:text-navy-l1 focus-visible:ring-3 focus-visible:ring-navy"
-              onClick={() => applyStatus('')}
-              type="button"
+          {chips.map((chip) => (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full bg-lime px-3 py-1 text-body-sm font-medium text-navy"
+              key={chip.key}
             >
-              <span aria-hidden="true">×</span>
-            </button>
-          </span>
+              {chip.label}
+              <button
+                aria-label={`${chip.label} 조건 해제`}
+                className="rounded-full leading-none outline-none hover:text-navy-l1 focus-visible:ring-3 focus-visible:ring-navy"
+                onClick={chip.clear}
+                type="button"
+              >
+                <span aria-hidden="true">×</span>
+              </button>
+            </span>
+          ))}
         </div>
       )}
 
       {/*
-        조건 바. **S15P21A503-574 의 키워드 입력·날짜 드롭다운·검색 버튼이 이 상자 안에
-        합류한다** — 지금은 상태 하나뿐이라 헐거워 보이지만 자리를 여기로 잡아 둔다.
+        조건 바 (S15P21A503-574). 네 조건이 한 상자에 있다 — 같은 쿼리를 만드는 것들이라
+        화면에서도 한 덩어리여야 한다.
 
-        아직 서버가 못 받는 조건(키워드·날짜·정렬)은 **컨트롤 자체를 만들지 않는다.**
-        비활성으로라도 세워 두면 눌러 보고 아무 일도 안 일어나는 경험이 되고, 그대로
-        살려 두면 400 이 나 목록이 통째로 오류 화면이 된다.
+        좁은 폭에서는 `flex-wrap` 으로 줄이 나뉜다. 키워드 칸만 `grow` 를 줘서 남는 폭을
+        먹는다 — 제목이 긴 검색어를 치는 칸이라 가장 넓어야 할 자리다.
       */}
       <div
-        className={`${status === '' ? 'mt-6' : 'mt-3'} flex flex-wrap items-center gap-2 rounded-lg border border-n-100 bg-n-0 p-2`}
+        className={`${chips.length === 0 ? 'mt-6' : 'mt-3'} flex flex-wrap items-center gap-2 rounded-lg border border-n-100 bg-n-0 p-2`}
       >
+        <label className="sr-only" htmlFor="public-event-keyword">
+          팀 이름 · 제목 검색
+        </label>
+        <input
+          className={`${CONTROL} min-w-40 grow`}
+          id="public-event-keyword"
+          /*
+            길이를 여기서 막는다. BE 상한(200자)을 넘겨 보내면 400 이 나 목록이 통째로
+            오류 화면이 된다 — 검색어가 길었을 뿐인데 화면이 죽을 이유가 없다.
+          */
+          maxLength={KEYWORD_MAX_LENGTH}
+          onChange={(event) => setKeyword(event.target.value)}
+          placeholder="팀 이름이나 제목 검색"
+          type="search"
+          value={keyword}
+        />
+
+        {/*
+          경기일 범위. **`startsAt` 기준**이라 카드에 찍힌 날짜와 같은 축이다.
+          한쪽만 골라도 된다 — BE 가 단독 하한·단독 상한을 받는다.
+        */}
+        <label className="sr-only" htmlFor="public-event-from">
+          경기 시작일
+        </label>
+        <input
+          className={CONTROL}
+          id="public-event-from"
+          onChange={(event) => applyCondition(() => setFrom(event.target.value))}
+          type="date"
+          value={from}
+        />
+        <span aria-hidden="true" className="text-body-sm text-n-400">
+          ~
+        </span>
+        <label className="sr-only" htmlFor="public-event-to">
+          경기 종료일
+        </label>
+        <input
+          className={CONTROL}
+          id="public-event-to"
+          onChange={(event) => applyCondition(() => setTo(event.target.value))}
+          type="date"
+          value={to}
+        />
+
         <label className="sr-only" htmlFor="public-event-status">
           이벤트 상태
         </label>
         <select
-          className="rounded-md bg-n-25 px-3 py-2 text-body-sm text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+          className={CONTROL}
           id="public-event-status"
-          onChange={(event) => applyStatus(event.target.value as BettingEventStatus | '')}
+          onChange={(event) =>
+            applyCondition(() => setStatus(event.target.value as BettingEventStatus | ''))
+          }
           value={status}
         >
           <option value="">상태 전체</option>
@@ -261,6 +461,28 @@ export default function PublicEventList() {
               {STATUS_LABELS[value]}
             </option>
           ))}
+        </select>
+
+        {/*
+          정렬. **빈 값이 기본이고 그때 `sort` 를 안 싣는다** — 공개 목록의 기본 정렬을
+          정하는 것은 서버다(S15P21A503-584). `closesAt` 을 골라 보낼 수 있게 만들지 않은
+          이유도 같다: 지금 그 값은 서버 기본값과 같아서, 옵션을 둘로 나누면 화면에 같은
+          뜻의 줄이 둘 생긴다.
+
+          ⚠️ **빈 값의 라벨이 서버 기본값을 단언한다.** BE 가 공개 목록 기본 정렬을 바꾸면
+          이 라벨도 함께 고쳐야 한다.
+        */}
+        <label className="sr-only" htmlFor="public-event-sort">
+          정렬
+        </label>
+        <select
+          className={CONTROL}
+          id="public-event-sort"
+          onChange={(event) => applyCondition(() => setSort(event.target.value as EventSort | ''))}
+          value={sort}
+        >
+          <option value="">마감 임박순</option>
+          <option value="createdAt">최신순</option>
         </select>
       </div>
 
@@ -277,7 +499,18 @@ export default function PublicEventList() {
       )}
 
       <div className="mt-4" aria-live="polite">
-        {!result && !error && (
+        {/*
+          뒤집힌 기간. 조회를 아예 보내지 않으므로 여기서만 말해 준다 — 보내면 BE 가 400 을
+          내고, 같은 문제가 "이벤트 목록을 불러오지 못했습니다" 라는 **고칠 수 없어 보이는
+          문구**로 바뀐다.
+        */}
+        {dateRangeInvalid && (
+          <div className="rounded-lg border border-failed bg-failed-bg p-6 text-center">
+            <p className="text-body-sm text-failed">시작일이 종료일보다 뒤입니다.</p>
+            <p className="mt-1 text-body-sm text-failed">기간을 다시 골라 주세요.</p>
+          </div>
+        )}
+        {!dateRangeInvalid && !result && !error && (
           <p className="py-12 text-center text-body-sm text-n-400">불러오는 중…</p>
         )}
         {error && (
@@ -303,28 +536,27 @@ export default function PublicEventList() {
         )}
         {result?.items.length === 0 && (
           /*
-            문구를 갈라 쓴다. 필터를 걸어 0건인데 "공개된 이벤트가 없습니다" 라고 하면
-            사실과 다르다 — 이벤트는 있고 그 상태가 없을 뿐이다.
+            문구를 갈라 쓴다. 조건을 걸어 0건인데 "공개된 이벤트가 없습니다" 라고 하면
+            사실과 다르다 — 이벤트는 있고 그 조건에 맞는 것이 없을 뿐이다.
+
+            판단 기준이 `status` 하나에서 **칩 유무**로 바뀌었다. 조건이 넷이 됐으므로
+            상태만 보면 검색어로 0건이 났을 때 "공개된 이벤트가 없습니다" 가 뜬다.
           */
           <div className="rounded-lg border border-dashed border-n-400 bg-n-0 py-12 text-center">
             <p className="text-body-sm font-medium text-n-500">
-              {status === '' ? '현재 공개된 이벤트가 없습니다.' : '선택한 상태의 이벤트가 없습니다.'}
+              {chips.length === 0
+                ? '현재 공개된 이벤트가 없습니다.'
+                : '조건에 맞는 이벤트가 없습니다.'}
             </p>
             <p className="mt-1 text-body-sm text-n-400">
-              {status === ''
+              {chips.length === 0
                 ? '새로운 이벤트가 열리면 이곳에 표시됩니다.'
-                : '다른 상태를 골라 보세요.'}
+                : '검색어나 기간을 바꿔 보세요.'}
             </p>
           </div>
         )}
         {result && result.items.length > 0 && (
           <>
-            {/*
-              `최신 이벤트 N개` 문구가 여기 있었다. 그 N 은 서버가 가진 전체 건수가 아니라
-              받아 온 배열의 길이라, 50건이 있어도 20개라고 말하고 있었다. 지우는 쪽을
-              택한 것은 **이 자리에 S15P21A503-574 의 검색바가 들어오기 때문**이다.
-              전체 건수는 아래 쪽 표시가 대신 말한다.
-            */}
             <ul className="space-y-3">
               {result.items.map((event) => (
                 <li key={event.id}>

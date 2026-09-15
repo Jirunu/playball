@@ -237,9 +237,13 @@ export function parseBettingEventDetail(value: unknown): BettingEventDetail {
  *
  * `page` 는 **1부터**다. BE 가 0 이나 음수를 400 으로 막는다.
  *
- * `status` 는 값이 있을 때만 싣는다. 빈 문자열을 보내면 BE 의 `@IsIn` 이 400 을 내는데,
- * 사용자가 필터를 "전체" 로 되돌린 것뿐이라 오류가 날 일이 아니다.
- * (필터 UI 자체는 S15P21A503-572 가 만든다 — 여기서는 실어 보낼 자리만 둔다.)
+ * 조건들은 **값이 있을 때만 싣는다.** BE 의 `ValidationPipe` 는 `forbidNonWhitelisted` 라
+ * 빈 문자열도 검증을 타는데, `status=`·`from=` 은 400 이고 `q=` 는 통과해서 빈 문자열로
+ * 검색한 셈이 된다. 사용자가 조건을 "전체" 로 되돌린 것뿐이라 오류가 날 일이 아니다.
+ *
+ * `sort` 도 마찬가지다. **기본 진입에서는 보내지 않는다** — 안 보내면 BE 가 공개 목록의
+ * 기본값(`closesAt`, 마감 임박순)을 쓴다(S15P21A503-584). 여기서 `createdAt` 을 굳이
+ * 실으면 그 정렬을 화면에서 되돌리는 것이 된다.
  *
  * 조회라서 `AbortSignal` 을 받는다. 로그인 없이도 200 이다.
  */
@@ -249,6 +253,10 @@ export async function getPublicBettingEvents(
 ): Promise<BettingEventPage> {
   const search = new URLSearchParams({ page: String(query.page), size: String(query.size) })
   if (query.status !== undefined) search.set('status', query.status)
+  if (query.q !== undefined) search.set('q', query.q)
+  if (query.from !== undefined) search.set('from', query.from)
+  if (query.to !== undefined) search.set('to', query.to)
+  if (query.sort !== undefined) search.set('sort', query.sort)
 
   const response = await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}?${search}`, { signal })
   return parseBettingEventPage(response)
@@ -270,9 +278,8 @@ export async function getPublicBettingEvent(
   // 어차피 404 인데, 왕복 한 번을 버리고 화면이 같은 오류 화면을 그린다.
   validateBettingEventId(id)
 
-  const response = await apiRequest<unknown>(
-    `${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`,
-    { signal },
-  )
+  const response = await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`, {
+    signal,
+  })
   return parseBettingEventDetail(response)
 }

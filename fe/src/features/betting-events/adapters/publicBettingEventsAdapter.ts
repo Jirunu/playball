@@ -57,7 +57,13 @@ class MockPublicBettingEventsAdapter implements PublicBettingEventsAdapter {
   getPage(query: BettingEventListQuery, signal?: AbortSignal): Promise<BettingEventPage> {
     // 목업도 같은 쿼리를 그대로 받는다. 여기서 page 를 1 로 굳히면 목업에서만 쪽 이동이
     // 죽어, 연동 전까지 이 티켓을 검증할 수 없다.
-    return this.adapter.getAll(query, signal)
+    //
+    // ⚠️ `sort` 만 예외로 채워 넣는다 (S15P21A503-574). 정렬 기본값은 **경로마다 다르고**
+    // (공개 `closesAt` · 관리자 `createdAt`) 실서버에서는 그 판단을 BE 가 한다. 화면은
+    // 기본 진입에서 `sort` 를 보내지 않으므로, 목업에서도 같은 순서가 나오려면 공개
+    // 경로의 기본값을 여기서 세워야 한다. **http 경로에는 절대 채우지 않는다** — 채우면
+    // 서버가 자기 기본값을 못 쓴다.
+    return this.adapter.getAll({ sort: 'closesAt', ...query }, signal)
   }
 
   async getById(id: string, signal?: AbortSignal): Promise<BettingEventDetail> {
