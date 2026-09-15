@@ -65,6 +65,7 @@ const SIGNATURE_TTL_SECONDS = 600
  * | `…444` | 접수 502 `CHAIN_SEND_FAILED` — **차감 여부를 알 수 없는 경로** |
  * | `…555` | 접수 성공 후 `REQUESTED` 에서 안 변함 → 폴링 상한(60초) 확인 |
  * | `…666` | 접수 성공 후 두 번째 조회에서 `FAILED` |
+ * | `…777` | 접수 409 `WITHDRAW_NONCE_DUPLICATED` — **앞 건이 이미 접수된 경로** |
  * | 그 외 | 접수 성공 후 두 번째 조회에서 `COMPLETED` |
  *
  * 최소 인출액이 10,000 P 라 세 자리 트리거는 `10,111` 처럼 만 단위와 함께 쓴다.
@@ -76,6 +77,7 @@ const TRIGGERS = {
   SEND_FAILED: '444',
   STUCK: '555',
   FAILED: '666',
+  NONCE_DUPLICATED: '777',
 } as const
 
 function triggerOf(amount: string): string {
@@ -290,6 +292,20 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
         throw new ApiError('WITHDRAW_CHAIN_REJECTED', 409, '체인이 인출 요청을 거절했습니다.')
       case TRIGGERS.SEND_FAILED:
         throw new ApiError('CHAIN_SEND_FAILED', 502, '체인에 요청을 보내지 못했습니다.')
+      /*
+        실서버에서는 같은 논스가 두 번 접수될 때만 나온다(BE `-446` 의 (userId, nonce) UNIQUE).
+        화면이 연타를 막고 재시도마다 논스를 새로 받으므로 **정상 흐름으로는 닿지 않는다** —
+        그래서 재현 수단이 없으면 이 경로의 문구를 한 번도 확인하지 못한다.
+
+        상태를 두지 않는다. 화면이 이 코드에서 재시도를 막으므로 "첫 호출만 던지고 다음은
+        통과" 시킬 이유가 없다 (S15P21A503-526).
+      */
+      case TRIGGERS.NONCE_DUPLICATED:
+        throw new ApiError(
+          'WITHDRAW_NONCE_DUPLICATED',
+          409,
+          '이미 사용된 서명입니다. 서명 재료를 다시 받아 주세요.',
+        )
       default:
         break
     }

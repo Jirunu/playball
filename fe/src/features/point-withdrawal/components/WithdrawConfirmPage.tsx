@@ -34,8 +34,24 @@ const SECONDARY_BUTTON =
 const DEV_BUTTON =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy'
 
-/** 다시 눌러도 결과가 같은 코드. 버튼을 잠그고 금액 화면으로 되돌린다. */
-const TERMINAL_CODES = ['WITHDRAW_INSUFFICIENT_BALANCE', 'WITHDRAW_AMOUNT_INVALID']
+/**
+ * 주 버튼을 잠그는 코드. 이유가 두 갈래다.
+ *
+ * - 앞의 둘은 **다시 눌러도 결과가 같아서** 막는다. 잔액·금액이 바뀌기 전에는 같은 답이 온다
+ * - 🔴 `WITHDRAW_NONCE_DUPLICATED` 는 반대로 **다시 누르면 성공해서** 막는다
+ *   (S15P21A503-526). 이 409 는 *그 논스를 쓴 접수가 이미 성립했다* 는 뜻이라, 재시도는
+ *   발급부터 다시 하면서 **새 논스로 두 번째 인출**을 만든다 — 5,000 을 빼려던 사람이
+ *   10,000 을 잃는다. 502 에 `canRetry = false` 를 거는 것과 같은 규칙이고, 앞 건의 성패를
+ *   아는 만큼 더 확실한 자리다
+ *
+ * 티켓 본문은 *"`TERMINAL_CODES` 에 넣지 않는다"* 였다. 그 지시가 **"재시도가 성공한다"** 와
+ * **"재시도해도 된다"** 를 같은 것으로 본 것이라 판단해 뒤집었다 (계획서 §6-1).
+ */
+const TERMINAL_CODES = [
+  'WITHDRAW_INSUFFICIENT_BALANCE',
+  'WITHDRAW_AMOUNT_INVALID',
+  'WITHDRAW_NONCE_DUPLICATED',
+]
 
 type Submit =
   | { kind: 'idle' }
@@ -71,10 +87,25 @@ type SubmitFailure = {
   canRetry: boolean
   /** 참이면 "차감되지 않았다" 고 말하지 않는다. */
   deductionUnknown: boolean
+  /**
+   * 잔액이 어떻게 됐는지 덧붙이는 마지막 줄. `null` 이면 그리지 않는다.
+   *
+   * 🔴 **`WITHDRAW_NONCE_DUPLICATED` 에서는 `null` 이어야 한다** (S15P21A503-526). 그 코드는
+   * 접수가 이미 성립했다는 뜻이라 *"포인트는 차감되지 않았습니다"* 와 정면으로 부딪힌다 —
+   * 한 블록 안에서 정반대 사실을 두 줄로 말하게 된다. 갈 곳은 `hint` 가 말한다.
+   */
+  balanceNote: string | null
+  /**
+   * 재시도 대신 내밀 다음 행동 (`FAILURE_COPY`).
+   *
+   * 있으면 주 버튼 자리를 이 링크가 대신한다. 잠긴 버튼만 남기면 **화면에서 가장 큰 것이
+   * 누를 수 없는 것**이 되고, 정작 할 일은 작은 회색 글씨로만 남는다.
+   */
+  action?: { label: string; to: string }
 }
 
 /**
- * 코드별 보완 문구. **서버 메시지만으로는 사용자가 다음 행동을 못 고르는 두 코드**에만 둔다.
+ * 코드별 보완 문구. **서버 메시지만으로는 사용자가 다음 행동을 못 고르는 코드**에만 둔다.
  *
  * - **잔액 부족**: 이 화면이 보여주는 잔액은 가용 **베팅**액(`availableForBet`)이고, 서버가
  *   인출에서 보는 것은 가용 **인출**액(`hardBalance − hardReserved`)이다. 체인에 실재하는
@@ -84,15 +115,40 @@ type SubmitFailure = {
  *   `deadline`)이 바뀌어 전송됨 · 서명 형식 오류. 사용자가 손댈 수 있는 것은 지갑뿐이라
  *   **단정하지 않고 확인만 권한다**
  *
+ * - **논스 중복**: 서버 문구(*"이미 사용된 서명입니다. 서명 재료를 다시 받아 주세요"*)가
+ *   **사용자가 모르는 장치와 화면이 할 절차**를 말한다. 사용자에게 중요한 사실은 하나다 —
+ *   인출이 이미 들어가 있다. 그래서 `headline` 으로 덮고 갈 곳을 준다 (S15P21A503-526)
+ *
  * 원인을 하나로 단정하지 않는 것이 이 화면의 규칙이다 (S15P21A503-391).
  */
-const FAILURE_COPY: Record<string, { headline?: string; hint: string }> = {
+const FAILURE_COPY: Record<
+  string,
+  {
+    headline?: string
+    hint: string
+    /** 주 버튼 자리를 대신할 링크. */
+    action?: { label: string; to: string }
+    /** 마지막 잔액 줄을 덮는다. `null` 은 "그리지 않는다" 다. 없으면 기본 판정을 따른다. */
+    balanceNote?: string | null
+  }
+> = {
   WITHDRAW_INSUFFICIENT_BALANCE: {
     headline: '지금 인출할 수 있는 포인트가 부족합니다.',
     hint: '처리 중인 베팅·인출이 있거나, 충전이 아직 블록체인에 반영되지 않았을 수 있습니다. 잔액을 다시 확인해 주세요.',
   },
   SIGNATURE_INVALID: {
     hint: '연결된 지갑이 등록된 지갑과 같은지 확인한 뒤 다시 시도해 주세요.',
+  },
+  /*
+    베팅 쪽 `BET_NONCE_DUPLICATED` 는 "다시 시도해 주세요" 인데 여기는 아니다. 같은 이름의
+    코드지만 **베팅은 다시 걸어도 손해가 없고 인출은 돈이 두 번 나간다.** 문구가 잠긴 버튼과
+    어긋나면(버튼은 죽어 있는데 다시 시도하라고 하면) 사용자가 할 일을 못 찾는다.
+  */
+  WITHDRAW_NONCE_DUPLICATED: {
+    headline: '이미 접수된 인출입니다.',
+    hint: '내 정보 > 내역 > 인출 내역을 확인해 주세요.',
+    action: { label: '내 정보로', to: ROUTE_PATHS.me },
+    balanceNote: null,
   },
 }
 
@@ -103,17 +159,32 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
   const copy = code === undefined ? undefined : FAILURE_COPY[code]
 
   const failure: SubmitFailure = {
-    // 서버 문구를 덮는 것은 위 두 코드뿐이다. 나머지는 서버가 말한 그대로 보여준다.
+    // 서버 문구를 덮는 것은 `headline` 을 둔 코드뿐이다. 나머지는 서버가 말한 그대로 보여준다.
     message: copy?.headline ?? view.message,
     canRetry: code === undefined ? true : !TERMINAL_CODES.includes(code),
     deductionUnknown: status === 502 || code === 'CHAIN_SEND_FAILED',
+    balanceNote: null,
   }
   if (view.requestId !== undefined) failure.requestId = view.requestId
-  if (copy !== undefined) failure.hint = copy.hint
+  if (copy !== undefined) {
+    failure.hint = copy.hint
+    if (copy.action !== undefined) failure.action = copy.action
+  }
 
   // 결과를 모르는 실패에서는 다시 보낼 수단을 주지 않는다. 소각이 이미 나갔을 수 있어서,
   // "다시 눌러도 된다" 는 신호 자체가 틀렸다 (충전 화면과 같은 판단).
   if (failure.deductionUnknown) failure.canRetry = false
+
+  /*
+    마지막 잔액 줄. 코드별 문구가 `balanceNote` 를 명시했으면 그것이 이긴다 —
+    `null` 로 "그리지 않는다" 를 고를 수 있어야 해서 `undefined` 와 구분한다.
+  */
+  failure.balanceNote =
+    copy?.balanceNote !== undefined
+      ? copy.balanceNote
+      : failure.deductionUnknown
+        ? '처리 결과를 확인하지 못했습니다. 내 정보에서 잔액과 인출 내역을 확인해 주세요.'
+        : '포인트는 차감되지 않았습니다.'
 
   return failure
 }
@@ -301,6 +372,8 @@ function WithdrawConfirmForm({
             message: WALLET_ERROR_MESSAGES.SIGNATURE_ADDRESS_MISMATCH,
             canRetry: true,
             deductionUnknown: false,
+            // 요청을 보내기도 전에 멈춘 자리라 잔액은 확실히 그대로다.
+            balanceNote: '포인트는 차감되지 않았습니다.',
           },
         })
         return
@@ -397,27 +470,37 @@ function WithdrawConfirmForm({
               {failure.hint === undefined ? null : (
                 <p className="mt-1 text-body-sm break-words text-n-400">{failure.hint}</p>
               )}
-              <p className="mt-1 text-body-sm break-words text-n-400">
-                {failure.deductionUnknown
-                  ? '처리 결과를 확인하지 못했습니다. 내 정보에서 잔액과 인출 내역을 확인해 주세요.'
-                  : '포인트는 차감되지 않았습니다.'}
-              </p>
+              {/* 힌트가 이미 상황과 갈 곳을 말한 실패에는 붙이지 않는다 (`balanceNote`). */}
+              {failure.balanceNote === null ? null : (
+                <p className="mt-1 text-body-sm break-words text-n-400">{failure.balanceNote}</p>
+              )}
             </div>
           )}
 
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <button
-              className={PRIMARY_BUTTON}
-              disabled={!walletReady || isBusy || (failure !== null && !failure.canRetry)}
-              onClick={() => void handleSubmit()}
-              type="button"
-            >
-              {isBusy
-                ? busyLabel
-                : failure === null
-                  ? `${formatPoint(amount)} P 인출하기`
-                  : '다시 시도'}
-            </button>
+            {/*
+              다음 행동이 정해진 실패에서는 **주 버튼 자리를 그것에 내준다** (S15P21A503-526).
+              잠긴 인출 버튼을 그대로 두면 화면에서 가장 큰 요소가 누를 수 없는 것이 되고,
+              정작 해야 할 일은 힌트 줄의 작은 회색 글씨로만 남는다.
+            */}
+            {failure?.action === undefined ? (
+              <button
+                className={PRIMARY_BUTTON}
+                disabled={!walletReady || isBusy || (failure !== null && !failure.canRetry)}
+                onClick={() => void handleSubmit()}
+                type="button"
+              >
+                {isBusy
+                  ? busyLabel
+                  : failure === null
+                    ? `${formatPoint(amount)} P 인출하기`
+                    : '다시 시도'}
+              </button>
+            ) : (
+              <Link className={`inline-block ${PRIMARY_BUTTON}`} to={failure.action.to}>
+                {failure.action.label}
+              </Link>
+            )}
             {/*
               진행 중에는 잠근다 (S15P21A503-436, 감사 `PT-02`). 전에는 평범한 `Link` 라
               **지갑 서명 대기 중에도 빠져나갈 수 있었다** — 발급·서명·접수 체인은 그대로

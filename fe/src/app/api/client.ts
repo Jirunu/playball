@@ -42,6 +42,12 @@ const ERROR_MESSAGES: Record<string, string> = {
   WITHDRAW_INSUFFICIENT_BALANCE: '인출 가능한 포인트가 부족합니다.',
   WITHDRAW_AMOUNT_INVALID: '인출 금액이 허용 범위를 벗어났습니다.',
   WITHDRAW_CHAIN_REJECTED: '체인이 인출 요청을 거절했습니다. 포인트는 차감되지 않았습니다.',
+  //
+  // 🔴 베팅의 BET_NONCE_DUPLICATED 와 문장이 갈린다. 일부러다 (S15P21A503-526).
+  // 거기는 "다시 시도해 주세요" 지만 인출은 **다시 시도하면 안 된다** — 이 409 는 그 논스를
+  // 쓴 접수가 이미 성립했다는 뜻이라, 재시도가 새 논스로 두 번째 인출을 만든다.
+  // 베팅은 다시 걸어도 손해가 없고 인출은 돈이 두 번 나간다.
+  WITHDRAW_NONCE_DUPLICATED: '이미 접수된 인출입니다.',
 
   // 수령 전용 코드(S15P21A503-196). 넷 중 CLAIM_CHAIN_REJECTED 만 다시 시도가 의미 있다 —
   // 되돌아간 트랜잭션이라 잃은 것이 없고, 정산 로그와 프로젝션의 짧은 시차였을 수 있다.
