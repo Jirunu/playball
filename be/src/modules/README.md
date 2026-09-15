@@ -10,15 +10,23 @@
 ## 구현된 모듈 목록
 
 ### 1. `auth` (인증 및 계정 관리)
-- **책임**: 회원가입, 로그인/로그아웃, 지갑 소유권 증명, JWT 세션 쿠키 발급 및 인가 가드 제공.
+- **책임**: 회원가입, 로그인/로그아웃, 지갑 소유권 증명, **Bearer 액세스 토큰** 발급 및 인가 가드 제공.
 - **주요 엔드포인트** (`/api/v1/auth`):
-  - `POST /check-duplicate`: 로그인 ID 및 닉네임 중복 확인
-  - `POST /wallet-challenge`: 지갑 서명 검증용 일회성 난수 챌린지 발급
-  - `POST /wallet-challenge/verify`: 서명 검증 및 임시 토큰 발급
-  - `POST /signup`: 일반 회원가입 (비밀번호 scrypt 해싱)
-  - `POST /login`: 로그인 및 HTTP-only JWT 쿠키 발급
-  - `POST /logout`: 쿠키 만료를 통한 로그아웃
-  - `GET /me`: 현재 로그인된 사용자 기본 세션 정보 확인
+  - `GET /availability`: 아이디·닉네임 사용 가능 여부 확인
+  - `POST /wallet-nonce`: 지갑 소유권 챌린지 발급 (**200** — 저장소 없는 stateless 논스)
+  - `POST /sign-up`: 회원가입 (비밀번호 scrypt 해싱)
+  - `POST /log-in`: 로그인 (**200**). 응답의 `accessToken` 을 이후 요청에 쓴다
+  - `POST /log-out`: 로그아웃 (**200**, 인증 필요)
+  - `GET /session`: 세션 조회 (인증 필요)
+- 🔴 **토큰은 쿠키가 아니라 `Authorization: Bearer <accessToken>` 헤더다.** 브라우저가
+  자동으로 붙여 주지 않으므로 **클라이언트가 직접 실어야 한다.** `auth/` 와 `common/guards/`
+  어디에도 쿠키를 다루는 코드가 없다.
+- **가드 동작**: `JwtAuthGuard` 가 `APP_GUARD` 로 **전역 적용**된다. 그래서 기본값이
+  *"인증 필요"* 이고, 열어 두려면 `@Public()` 을 붙인다 — 위 목록에서 `availability` ·
+  `wallet-nonce` · `sign-up` · `log-in` 넷이 그렇다. **빠뜨리면 닫히는 쪽으로 실패한다.**
+- 🔴 **로그아웃은 토큰을 지우지 않는다.** 서버가 `users.tokenVersion` 을 1 올려 **이전에
+  발급된 토큰을 전부 무효화**한다(`auth.service.ts` 의 `logOut`). 클라이언트가 들고 있는
+  문자열 자체는 그대로이므로 **클라이언트도 버려야 한다.**
 
 ### 2. `betting-events` (예측 이벤트 관리)
 - **책임**: 예측 경기 이벤트의 공개 조회 및 관리자 오프체인 이벤트 생성/결과 확정·취소 체인 제출.
@@ -39,8 +47,8 @@
 - **주요 엔드포인트**:
   - `POST /api/v1/claims/intents`: 지갑이 서명할 EIP-712 `Claim` 문서 발급. **DB 에 아무것도 쓰지 않는다** (200). 논스도 남기지 않는다
   - `POST /api/v1/claims`: 서명 검증 후 릴레이어가 `claimFor` 를 **단건** 전송. **202** — 접수증만 돌려준다. **배치를 거치지 않는다**
-  - `GET /api/v1/me/claims`: 체결된 내 베팅 전부를 `claimStatus` 5종과 함께 조회. 화면 진입 시 1회
-  - `GET /api/v1/me/claims/:eventId`: 같은 항목의 단건. **확정 폴링 전용**(3초 간격 / 60초 상한)
+  - `GET /api/v1/users/:userId/claims`: 체결된 내 베팅 전부를 `claimStatus` 5종과 함께 조회. 화면 진입 시 1회
+  - `GET /api/v1/users/:userId/claims/:eventId`: 같은 항목의 단건. **확정 폴링 전용**(3초 간격 / 60초 상한)
 - **불변식**: 이 모듈이 DB 에 쓰는 것은 `bets.claimTxHash` **하나뿐**이다. `claimedAt` 과
   `users.hardBalance` 는 인덱서가 온체인 `Claimed` / `Refunded` 로그를 보고 쓴다(불변식 2).
   상금은 체인에서 지갑으로 실제 들어온 토큰이라 Soft 를 거치지 않는다(S15P21A503-355).
@@ -52,9 +60,13 @@
   `BetsService` 도 릴레이어를 주입받을 수 있게 되어 그 경계가 무너진다.
 
 ### 4. `users` (사용자 프로필)
-- **책임**: 로그인한 사용자의 상세 프로필 및 포인트 잔액 조회.
-- **주요 엔드포인트** (`/api/v1/users`):
-  - `GET /me`: 사용자 프로필, 지갑 주소, 현재 보유 포인트 잔액 조회
+- **책임**: 로그인한 사용자의 상세 프로필 및 포인트 잔액·마일리지 적립 내역 조회.
+- **주요 엔드포인트**:
+  - `GET /api/v1/users/:userId`: 사용자 프로필과 지갑 주소
+  - `GET /api/v1/users/:userId/balance`: 포인트 잔액
+  - `GET /api/v1/users/:userId/mileage-grants`: 마일리지 적립 내역
+- 🔴 **`/me` 가 아니라 `:userId` 다** (S15P21A503-409). 남의 id 를 넣으면 `SelfOnlyGuard`
+  (`app.module.ts` 의 `APP_GUARD`)가 막는다 — **경로가 열려 있는 것이 아니라 가드가 잠근다.**
 
 ---
 
