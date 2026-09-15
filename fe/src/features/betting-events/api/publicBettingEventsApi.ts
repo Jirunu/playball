@@ -1,13 +1,16 @@
 import { ApiError, apiRequest } from '@/app/api/client'
 import {
   BETTING_EVENT_STATUSES,
+  KBO_GAME_STATUSES,
   type BettingEvent,
   type BettingEventDetail,
   type BettingEventDetailOption,
+  type BettingEventGame,
   type BettingEventListQuery,
   type BettingEventOption,
   type BettingEventPage,
   type BettingEventStatus,
+  type KboGameStatus,
 } from '@/features/betting-events/model/types'
 
 const PUBLIC_BETTING_EVENTS = '/api/v1/betting-events'
@@ -34,6 +37,49 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isStatus(value: unknown): value is BettingEventStatus {
   return typeof value === 'string' && BETTING_EVENT_STATUSES.some((status) => status === value)
+}
+
+function isKboGameStatus(value: unknown): value is KboGameStatus {
+  return typeof value === 'string' && KBO_GAME_STATUSES.some((status) => status === value)
+}
+
+/**
+ * 연결된 KBO 경기 (S15P21A503-580). **관리자 파서도 이것을 쓴다** — 갈라지면 한쪽만 필드
+ * 검증이 빠진다.
+ *
+ * 🔴 **필수 칸이 하나라도 어긋나면 통째로 `null`** 이다. 반쯤 채워진 객체를 내려보내면
+ * 화면이 `undefined` 를 그린다 — 객체가 있다는 것 자체가 "AI 영역을 그려도 된다" 는
+ * 신호라, 그 신호가 켜진 채로 속이 비면 안 된다.
+ *
+ * 그렇다고 `TypeError` 를 던지지도 않는다. 이 칸은 **정상적으로 `null` 이 오는 칸**이라
+ * (수동 생성 이벤트) 화면이 이미 없는 경우를 그릴 줄 알고, 경기 정보 하나 때문에 목록
+ * 전체가 안 뜨는 쪽이 더 나쁘다. `null` 로 떨어지면 AI 영역이 안 그려질 뿐이다.
+ *
+ * `stadium` 만 `null` 을 허용한다 — BE DTO 에서 나머지는 필수다.
+ */
+export function parseBettingEventGame(value: unknown): BettingEventGame | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    typeof value.gameDate !== 'string' ||
+    typeof value.startsAt !== 'string' ||
+    typeof value.awayTeam !== 'string' ||
+    typeof value.homeTeam !== 'string' ||
+    !isKboGameStatus(value.status) ||
+    !(typeof value.stadium === 'string' || value.stadium === null)
+  ) {
+    return null
+  }
+
+  return {
+    id: value.id,
+    gameDate: value.gameDate,
+    startsAt: value.startsAt,
+    awayTeam: value.awayTeam,
+    homeTeam: value.homeTeam,
+    status: value.status,
+    stadium: value.stadium,
+  }
 }
 
 function parseOption(value: unknown): BettingEventOption {
@@ -98,7 +144,7 @@ function parseBettingEvent(value: unknown): BettingEvent {
     id: value.id,
     title: value.title,
     description: value.description,
-    aiSummary: typeof value.aiSummary === 'string' ? value.aiSummary : null,
+    game: parseBettingEventGame(value.game),
     category: value.category,
     options,
     status: value.status,

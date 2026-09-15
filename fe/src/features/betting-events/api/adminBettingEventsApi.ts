@@ -1,4 +1,9 @@
 import { apiRequest } from '@/app/api/client'
+/*
+  경기 파서는 공개 쪽 것을 그대로 쓴다 (S15P21A503-580). 같은 모양을 두 파일에 적으면
+  BE 가 칸을 바꾸는 날 한쪽만 고쳐진다 — 목록·상세가 파서를 공유하는 것과 같은 이유다.
+*/
+import { parseBettingEventGame } from '@/features/betting-events/api/publicBettingEventsApi'
 import {
   BETTING_EVENT_STATUSES,
   type CreateBettingEventRequest,
@@ -183,7 +188,12 @@ function parseBettingEvent(value: unknown): BettingEvent {
     id: value.id,
     title: value.title,
     description: value.description,
-    aiSummary: typeof value.aiSummary === 'string' ? value.aiSummary : null,
+    /*
+      관리자 목록 응답(`admin-betting-events-page.response.dto.ts`)에는 이 칸이 없어 늘
+      `null` 이 된다. 그래도 파서를 두는 것은 타입을 공개 쪽과 하나로 맞추기 위해서다 —
+      관리자 화면에는 AI 영역이 없으므로 읽는 곳은 아직 없다.
+    */
+    game: parseBettingEventGame(value.game),
     category: value.category,
     options,
     status: value.status,
