@@ -77,6 +77,24 @@ const [QUEUED, CONFIRMED] = BET_STATUSES;
 const STALE_PENDING_LIMIT = 200;
 
 /**
+ * 한국 표준시(KST, UTC+9) 오프셋 (밀리초).
+ *
+ * `Date` 는 타임존을 들고 다니지 않으므로, **9시간 밀어 놓고 `getUTC*`·`toISOString` 으로
+ * 읽으면 KST 달력으로 읽은 것과 같아진다.** 목록의 경기일 필터가 받는 `from`·`to` 는 KST
+ * 달력 날짜이고 `startsAt` 은 UTC 라 이 변환이 필요하다.
+ *
+ * ⚠️ **저장소에서 다섯 번째 복사본이다** — `auth/wallet-challenge.ts` ·
+ * `kbo-games/pregame-collect.worker.ts` · `kbo-games/schedule-collect.worker.ts` ·
+ * `kbo-games/result-summary-collect.worker.ts` 에 같은 줄이 있다. 공용화는 별건으로
+ * 남겼다 (S15P21A503-583 계획서 2-5) — 워커 4개와 그 스펙을 건드리는 변경이라
+ * 목록 필터 MR 에 섞을 수 없었다.
+ */
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/** 하루 (밀리초). `to` 상한을 다음 날 자정으로 잡는 데 쓴다. */
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
  * 장기 잔류 조회의 raw 결과 한 줄.
  *
  * `$queryRaw` 는 Prisma 가 타입을 만들어 주지 않으므로 여기서 선언한다. **컬럼 이름과
@@ -658,7 +676,7 @@ export class BettingEventsService {
     const closingThreshold = new Date(
       Date.now() + this.closeMarginSeconds * 1000,
     );
-    const where = buildStatusFilter(query.status, closingThreshold);
+    const where = buildEventListFilter(query, closingThreshold);
 
     const [totalElements, rows] = await Promise.all([
       this.prisma.bettingEvent.count({ where }),
@@ -1578,6 +1596,125 @@ function eventNotFound(): AppException {
     HttpStatus.NOT_FOUND,
     '경기를 찾을 수 없습니다.',
   );
+}
+
+/**
+ * 목록 조회의 Where 조건을 조립한다 — 상태 · 키워드 · 경기일 범위 (S15P21A503-583).
+ *
+ * 세 조각은 **AND 로 묶인다.** Prisma 는 한 Where 객체 안의 형제 필드를 전부 AND 로
+ * 이어 붙이므로, 최상위 `OR` 을 쓰는 상태 조각 옆에 `title`·`startsAt` 을 얹어도
+ * `(닫힘 OR 마감지남) AND 제목 AND 날짜` 로 나간다.
+ *
+ * ⚠️ **조각을 스프레드로 합친다.** 조각끼리 같은 키를 쓰면 뒤엣것이 앞엣것을 조용히
+ * 덮어쓴다 — 타입 에러도 런타임 에러도 나지 않는다. 지금은 상태 조각만 최상위 `OR` 을
+ * 쓰고 키워드·날짜는 쓰지 않아 안전하다. **`OR` 을 쓰는 조각이 하나라도 더 생기면
+ * 그때 `AND: [ ... ]` 로 바꿔야 한다** — 예를 들어 `q` 를 팀명까지 넓히면
+ * (`OR: [제목, 홈팀, 원정팀]`) 상태 조건이 통째로 사라진다.
+ *
+ * @param query 상태 · 키워드 · 경기일 범위 필터 조건 DTO
+ * @param closingThreshold 마감 임계 기준 일시
+ * @returns Prisma BettingEventWhereInput 필터 객체
+ * @throws {AppException} 400 `from`·`to` 가 없는 날짜이거나 `from > to` 일 때
+ */
+function buildEventListFilter(
+  query: ListBettingEventsQueryDto,
+  closingThreshold: Date,
+): Prisma.BettingEventWhereInput {
+  const startsAt = buildStartsAtRange(query.from, query.to);
+
+  return {
+    ...buildStatusFilter(query.status, closingThreshold),
+    ...(query.q === undefined
+      ? {}
+      : { title: { contains: query.q, mode: 'insensitive' } }),
+    ...(startsAt === undefined ? {} : { startsAt }),
+  };
+}
+
+/**
+ * KST 달력 날짜 범위를 `startsAt`(UTC) 조건으로 바꾼다.
+ *
+ * ## 왜 `closesAt` 이 아니라 `startsAt` 인가
+ *
+ * 카드에 날짜로 찍히는 값이 `startsAt` 이다. `closesAt` 으로 거르면 마감과 경기가 날짜
+ * 경계를 넘는 이벤트에서 *"9월 14일로 검색했는데 09.15 카드가 나온다"* 가 된다.
+ * **필터 기준과 눈에 보이는 값은 같아야 한다.**
+ *
+ * ## 왜 상한이 `lte 23:59:59.999` 가 아니라 `lt 다음 날 자정` 인가
+ *
+ * 결과는 같고(`startsAt` 은 밀리초 정밀도), 밀리초 미만 정밀도에서 새는 구멍이 없다.
+ *
+ * @param from KST 달력 날짜 하한 `YYYY-MM-DD`. 생략하면 하한을 걸지 않는다
+ * @param to KST 달력 날짜 상한 `YYYY-MM-DD`. 생략하면 상한을 걸지 않는다
+ * @returns Prisma DateTime 필터. 둘 다 생략이면 undefined
+ * @throws {AppException} 400 없는 날짜이거나 `from > to` 일 때
+ */
+function buildStartsAtRange(
+  from: string | undefined,
+  to: string | undefined,
+): Prisma.DateTimeFilter | undefined {
+  if (from === undefined && to === undefined) return undefined;
+
+  const details: { field: string; reasons: string[] }[] = [];
+  const gte = from === undefined ? undefined : kstMidnightUtc(from);
+  const toMidnight = to === undefined ? undefined : kstMidnightUtc(to);
+
+  if (from !== undefined && gte === null) {
+    details.push({ field: 'from', reasons: ['from must be a real date'] });
+  }
+  if (to !== undefined && toMidnight === null) {
+    details.push({ field: 'to', reasons: ['to must be a real date'] });
+  }
+
+  if (
+    gte != null &&
+    toMidnight != null &&
+    gte.getTime() > toMidnight.getTime()
+  ) {
+    details.push({
+      field: 'from',
+      reasons: ['from must be earlier than or equal to to'],
+    });
+  }
+
+  if (details.length > 0) {
+    // 전역 ValidationPipe 와 **같은 클래스·같은 코드**로 던진다 (bootstrap.ts 의
+    // exceptionFactory 도 AppException 을 만든다). 두 필드를 함께 봐야 하는 판정이라
+    // 데코레이터로는 커스텀 validator 를 새로 만들어야 해서 여기서 본다 —
+    // 같은 파일 `assertConsistent` 와 같은 자리다.
+    throw new AppException(
+      ERROR_CODES.VALIDATION_FAILED,
+      HttpStatus.BAD_REQUEST,
+      '조회 조건이 올바르지 않습니다.',
+      details,
+    );
+  }
+
+  return {
+    ...(gte == null ? {} : { gte }),
+    ...(toMidnight == null
+      ? {}
+      : { lt: new Date(toMidnight.getTime() + ONE_DAY_MS) }),
+  };
+}
+
+/**
+ * `YYYY-MM-DD`(KST 달력)를 그날 00:00:00 KST 의 UTC 시각으로 바꾼다.
+ *
+ * 달력에 없는 날짜(`2026-02-31`)는 `Date.UTC` 가 다음 달로 굴려 버리므로 **왕복 비교로
+ * 걸러 `null` 을 돌려준다.** 모양(`\d{4}-\d{2}-\d{2}`)은 DTO 가 이미 봤다.
+ *
+ * @param date KST 달력 날짜 `YYYY-MM-DD`
+ * @returns 그날 00:00 KST 에 해당하는 UTC Date. 없는 날짜면 null
+ */
+function kstMidnightUtc(date: string): Date | null {
+  const [year, month, day] = date.split('-').map(Number);
+  const midnightKst = Date.UTC(year, month - 1, day);
+
+  // 굴러간 날짜를 잡는다 — 2026-02-31 은 2026-03-03 이 되어 원문과 달라진다.
+  if (new Date(midnightKst).toISOString().slice(0, 10) !== date) return null;
+
+  return new Date(midnightKst - KST_OFFSET_MS);
 }
 
 /**

@@ -58,6 +58,14 @@ export class BettingEventsController {
       '`status` 는 저장값이 아니라 조회 시점의 판정값이다 — 화면 마감(`closesAt − ' +
       'CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
       '참가 가능한 것만 보려면 `?status=OPEN` 을 쓴다.\n\n' +
+      '**필터 `status` · `q` · `from` · `to` 는 전부 선택이고 서로 AND 로 묶인다** ' +
+      '(S15P21A503-583). `q` 는 제목 부분 일치이고 대소문자를 가리지 않는다. ' +
+      '`from`·`to` 는 **KST 달력 날짜**(`YYYY-MM-DD`)이고 각각 단독으로 쓸 수 있으며, ' +
+      '`from` 00:00:00 ~ `to` 23:59:59.999 KST 로 **양끝을 포함**한다.\n\n' +
+      '⚠️ 날짜가 거르는 값은 `closesAt` 이 아니라 **`startsAt`(경기 시작)** 이다. ' +
+      '카드에 날짜로 찍히는 값이 `startsAt` 이라 그쪽으로 걸러야 한다 — `closesAt` 으로 ' +
+      '거르면 마감과 경기가 날짜 경계를 넘는 이벤트에서 "9월 14일로 검색했는데 09.15 ' +
+      '카드가 나온다" 가 된다.\n\n' +
       '`myBetPlaced` 는 **로그인했을 때만 채워지고 비로그인이면 `null`** 이다. ' +
       '토큰을 실어 보냈는데 만료·위조면 익명 처리가 아니라 **401** 이다 — 세션이 끊긴 것을 ' +
       '개인 필드가 빈 화면으로 알리면 원인이 드러나지 않는다.',
@@ -67,8 +75,9 @@ export class BettingEventsController {
   })
   @ApiErrorEnvelope(
     400,
-    '`page` · `size` · `status` 가 규칙을 벗어났다(VALIDATION_FAILED). ' +
-      '정의되지 않은 파라미터를 보낸 경우도 포함한다',
+    '`page` · `size` · `status` · `q` 가 규칙을 벗어났다(VALIDATION_FAILED). ' +
+      '`from`·`to` 가 `YYYY-MM-DD` 가 아니거나, 달력에 없는 날짜이거나, `from > to` 인 ' +
+      '경우도 같다. 정의되지 않은 파라미터를 보낸 경우도 포함한다',
   )
   @ApiErrorEnvelope(401, '토큰을 실어 보냈는데 만료됐거나 위조됐다')
   listEvents(

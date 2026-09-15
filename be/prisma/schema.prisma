@@ -350,6 +350,8 @@ model BettingEvent {
   @@unique([chainId, txHash, logIndex])
   @@index([status, closesAt])
   @@index([createdAt])
+  // 목록의 경기일 필터(`?from=`·`?to=`)가 쓰는 범위 조회 (S15P21A503-583).
+  @@index([startsAt])
   @@map("betting_events")
 }
 
