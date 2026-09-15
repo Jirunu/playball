@@ -16,7 +16,7 @@ import { formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
-import { PregameBriefPanel } from '@/features/game-info'
+import { LiveRelayPanel, PregameBriefPanel } from '@/features/game-info'
 import BettingEventStatusChip from './BettingEventStatusChip'
 import EventOddsPanel from './EventOddsPanel'
 
@@ -159,6 +159,19 @@ function EventDetailContent({ id }: { id: string }) {
             것인가는 별개 판단이고, 이 티켓은 지금 동작을 바꾸지 않는다.
           */}
           {state.event.game !== null && <PregameBriefPanel eventId={id} />}
+          {/*
+            실시간 중계 (S15P21A503-581). 사전 정보와 같은 스위치를 쓴다 — `game` 이 `null`
+            이면 붙일 경기가 없어 중계도 영원히 생기지 않는다.
+
+            **`game.status` 로는 거르지 않는다.** 경기 시작 전에도 200 이고 스코어보드(팀·
+            구장·선발)는 채워져 온다. 애초에 그 값에는 *"진행 중"* 이 없어서 지금 경기 중인지
+            판정할 수도 없다 — 그것은 중계 응답의 `status` 만 말해 준다.
+
+            🔴 **로그인 조건은 패널 안에 있다.** 이 영역만 인증이 필요하고, 비로그인으로
+            부르면 401 이 멀쩡한 방문자의 세션을 내린다. 조회하는 컴포넌트를 아예 마운트하지
+            않는 방식으로 `LiveRelayPanel` 이 막는다 — 그 파일의 🔴 주석을 읽는다.
+          */}
+          {state.event.game !== null && <LiveRelayPanel eventId={id} />}
         </div>
       )}
     </section>
