@@ -386,28 +386,43 @@ export const envSchema = z
     // ⚠️ AI 쪽에는 상한이 없다 — qna_service 의 OpenAI 클라이언트가 timeout 인자를 주지 않아
     // SDK 기본값(600초 + 재시도 2회)으로 돈다. **이 값이 /qna 호출 경로의 유일한 상한이다.**
     AI_TIMEOUT_MS: z.coerce.number().int().default(15000),
-    // 사전 정보 조회(GET /api/pregame) 전용 타임아웃 (S15P21A503-504).
+    // 사전 정보 조회(GET /api/pregame) 전용 타임아웃 (S15P21A503-504 · 값 재산정 -605).
     //
-    // AI_TIMEOUT_MS 와 나눠 둔 이유는 두 호출의 성격이 다르기 때문이다. 사전 정보 한 번은
-    // 순위표 조회 30초 + 최근 5경기 20초 ×2 + 뉴스 2회 + LLM 추출 2회라 15초로도 끝나지
-    // 않는다. 그렇다고 AI_TIMEOUT_MS 를 60초로 올리면 챗봇(S15P21A503-182)이 60초짜리
-    // 사용자 요청이 된다. 한쪽은 백그라운드 잡, 한쪽은 화면이 기다리는 요청이다.
-    AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(60000),
+    // AI_TIMEOUT_MS 와 나눠 둔 이유는 두 호출의 성격이 다르기 때문이다. 이 값을 AI_TIMEOUT_MS
+    // 에 쓰면 챗봇(S15P21A503-182)이 분 단위 사용자 요청이 된다. 한쪽은 백그라운드 잡,
+    // 한쪽은 화면이 기다리는 요청이다.
+    //
+    // 140초 = AI 쪽 상한 합계 120초 + 왕복 여유 20초. AI_SCHEDULE_TIMEOUT_MS(30+5)·
+    // AI_RECAP_TIMEOUT_MS(60+10)와 같은 규칙이다. 120초 내역은 routers/pregame.py 기준
+    // 순위표 30 + 최근 5경기 20×2 + 오늘 경기 조회 10 + /pregame-preview 30 + 뉴스 5×2 이며,
+    // -595(/pregame-preview 추가)와 -607(오늘 경기 중복 조회 제거)이 반영된 값이다.
+    //
+    // ⚠️ LLM 추출 2회는 이 합계에 없다 — 상한이 아예 없기 때문이다. extract_team_info 의
+    // OpenAI 클라이언트에 timeout·max_retries 가 없어 SDK 기본값(600초 · 재시도 2회)으로
+    // 돌고 앱이 한 번 더 재시도해서, 최악이 팀당 3600초 · 양 팀 2시간이다. **이 값이 그
+    // 경로를 끊는 유일한 장치다.**
+    //
+    // 🔴 짧게 잡으면 조용히 잃는다. 사전 정보는 경기당 한 번만 수집되고 재시도가 없어서
+    // (pregame-collect.worker.ts), 여기서 끊긴 경기는 AI 요약이 빈 채로 굳는다.
+    AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(140000),
     // 경기 일정 조회(GET /api/schedule) 전용 타임아웃 (S15P21A503-490).
     //
     // 위 둘 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(3초)로는 못 끝난다 — AI 가
     // kbo-scraper 를 부를 때 자기 쪽 httpx 타임아웃이 30초라, 스크래퍼가 느린 날은
-    // 3초에서 잘리고 그날 일정이 통째로 빈다. 그렇다고 AI_PREGAME_TIMEOUT_MS(60초, LLM
+    // 3초에서 잘리고 그날 일정이 통째로 빈다. 그렇다고 AI_PREGAME_TIMEOUT_MS(140초, LLM
     // 추출용)를 쓰면 이름이 거짓말이 되고 한쪽을 조정할 때 다른 쪽이 딸려 움직인다.
     // 35초 = 저쪽 30초 + 왕복 여유.
     AI_SCHEDULE_TIMEOUT_MS: z.coerce.number().int().default(35000),
     // 경기 복기 생성(POST /api/recap) 전용 타임아웃 (S15P21A503-494).
     //
     // 앞의 셋 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(15초)·AI_SCHEDULE_TIMEOUT_MS(35초)로는
-    // 못 끝나고, 남는 AI_PREGAME_TIMEOUT_MS(60초)는 **AI 자신의 상한과 같은 값이다** —
-    // routers/recap.py 가 httpx 30초짜리 호출을 둘 연달아 한다(박스스코어 → 복기 생성).
-    // 60초를 걸면 AI 가 502 를 돌려주기 직전에 BE 가 먼저 끊어, 로그에 남는 실패 원인이
-    // 타임아웃으로 뭉개진다.
+    // 못 끝난다 — routers/recap.py 가 httpx 30초짜리 호출을 둘 연달아 한다(박스스코어 →
+    // 복기 생성). 남는 AI_PREGAME_TIMEOUT_MS(140초)는 이름이 거짓말이 되고 한쪽을 조정할 때
+    // 다른 쪽이 딸려 움직인다 — AI_SCHEDULE_TIMEOUT_MS 와 같은 이유다.
+    //
+    // 📝 S15P21A503-605 이전에는 이유가 하나 더 있었다. 그때 AI_PREGAME_TIMEOUT_MS 가 60초로
+    //    **AI 자신의 상한과 같은 값**이라, 그것을 쓰면 AI 가 502 를 돌려주기 직전에 BE 가
+    //    먼저 끊어 실패 원인이 타임아웃으로 뭉개졌다. 140초로 올라가 그 문제는 없어졌다.
     //
     // ⚠️ 이 잡은 **재시도하지 않는다.** 실패한 경기는 요약 없이 그대로 남고 로그가 유일한
     // 흔적이라, 실패 원인이 구분되는 데 값을 치를 이유가 있다. 70초 = 저쪽 60초 + 왕복 여유.
