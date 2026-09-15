@@ -81,7 +81,7 @@ interface AiAnswer {
 백엔드가 뜨고 e2e 가 돌게 하는 고정 응답이며 **던지지 않는다** — `mock` 체인 어댑터들과 같은
 판단이다.
 
-**타임아웃이 둘이다.** 사전 정보는 `AI_PREGAME_TIMEOUT_MS`(기본 60초), 질의응답은
+**타임아웃이 둘이다.** 사전 정보는 `AI_PREGAME_TIMEOUT_MS`(기본 140초), 질의응답은
 `AI_TIMEOUT_MS`(기본 15초)다. 한쪽은 백그라운드 잡이 기다리고 한쪽은 화면이 기다린다.
 
 > ⚠️ **AI 쪽에는 상한이 없다** — `qna_service` 의 OpenAI 클라이언트가 `timeout` 인자를 주지
