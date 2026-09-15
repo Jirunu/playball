@@ -1,6 +1,7 @@
 import AppHeader from '@/app/components/AppHeader'
 import ErrorBoundary from '@/app/components/ErrorBoundary'
 import AppRoutes from '@/app/routes'
+import { ChatbotDock } from '@/features/chatbot'
 
 export default function App() {
   return (
@@ -21,6 +22,16 @@ export default function App() {
         <main className="mx-auto max-w-content px-4 py-6">
           <AppRoutes />
         </main>
+
+        {/*
+          챗봇은 **`<main>` 밖이다.** 어느 화면에서나 같은 자리에 떠 있는 앱 셸의 일부라,
+          안에 두면 `max-w-content`(1200) 안쪽에 갇혀 넓은 화면에서 본문 가장자리를 따라
+          들어온다. 라우트가 바뀌어도 다시 마운트되지 않아 대화도 이어진다.
+
+          바운더리 **안**에 두는 것은 다른 이유다 — 챗봇이 던져도 앱 전체가 백지가 되지
+          않게 하려면 바깥이 나아 보이지만, 그러면 폴백 화면 위에 공이 그대로 떠 있게 된다.
+        */}
+        <ChatbotDock />
       </ErrorBoundary>
     </div>
   )

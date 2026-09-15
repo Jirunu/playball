@@ -1,0 +1,180 @@
+import { useEffect, useRef, useState } from 'react'
+import { useLocation, useMatch } from 'react-router'
+
+import { ROUTE_PATHS } from '@/app/routePaths'
+import ChatPanel from '@/features/chatbot/components/ChatPanel'
+import LoginInvitePanel from '@/features/chatbot/components/LoginInvitePanel'
+import MyballCharacter from '@/features/chatbot/components/MyballCharacter'
+import { useBallFlight } from '@/features/chatbot/hooks/useBallFlight'
+import { useBallPlacement } from '@/features/chatbot/hooks/useBallPlacement'
+import { useChatSession } from '@/features/chatbot/hooks/useChatSession'
+import { useTeaser } from '@/features/chatbot/hooks/useTeaser'
+import { MYBALL_NAME } from '@/features/chatbot/lib/copy'
+import { useAuth } from '@/features/auth'
+import '@/features/chatbot/chatbot.css'
+
+const PANEL_TITLE_ID = 'myball-panel-title'
+
+/** 코너에 있을 때의 크기(px). 그림자·말풍선 위치 계산이 같은 값을 본다. */
+const CORNER_SIZE = 76
+/** 화면 가장자리와의 거리(px). spacing 8단계의 `*-6` 과 같은 값이다. */
+const CORNER_GAP = 24
+
+/**
+ * 어느 화면에서나 떠 있는 챗봇 진입점.
+ *
+ * ## 이 컴포넌트가 지는 책임
+ *
+ * **위치 판단과 열고 닫기.** 그림은 `MyballCharacter`, 대화는 `ChatPanel` 이 맡는다.
+ *
+ * | 화면 | 자리 |
+ * |---|---|
+ * | 일반 화면 전부 | 오른쪽 아래 고정 |
+ * | 랜딩 · 비로그인 | 히어로 구간엔 없음 → 말풍선 옆 224px → 지나가면 코너 |
+ * | 랜딩 · 로그인 | `HeroPrompt` 가 없어 앉을 자리가 없다 → 처음부터 코너 |
+ *
+ * ## `eventId` 를 왜 넘기나
+ *
+ * **답변 내용은 달라지지 않는다.** AI 는 경기와 무관하게 답하고, BE 도 `game_id` 를 보내지
+ * 않는다. 이 값이 가르는 것은 **어느 경로로 부르는가** 하나다 — 지금 BE 에 이벤트에 묶이지
+ * 않은 경로가 없어서, 경기 상세에서는 그 경기 경로로 부른다.
+ * 요청은 `fe/docs/api/ai-questions-global-endpoint.md` 에 넣어 두었다.
+ */
+export default function ChatbotDock() {
+  const { status } = useAuth()
+  const { pathname } = useLocation()
+  const eventDetail = useMatch(ROUTE_PATHS.eventDetail)
+
+  const isAnonymous = status === 'anonymous'
+  const { placement, heroBox } = useBallPlacement(pathname === ROUTE_PATHS.home && isAnonymous)
+
+  const dockRef = useRef<HTMLDivElement>(null)
+  const squashRef = useRef<HTMLSpanElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  useBallFlight(dockRef, squashRef, placement)
+
+  const [isOpen, setIsOpen] = useState(false)
+  // 한 번이라도 열어 본 사람에게는 말풍선이 할 일이 없다. 창을 닫아도 다시 조르지 않는다.
+  const [hasOpened, setHasOpened] = useState(false)
+
+  const session = useChatSession(eventDetail?.params.id)
+  const teaser = useTeaser(placement === 'corner' && !isOpen && !hasOpened)
+
+  // 창이 열려 있을 때만 듣는다.
+  useEffect(() => {
+    if (!isOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setIsOpen(false)
+      // Esc 로 닫으면 포커스가 사라진 요소에 남는다. 눌렀던 자리로 돌려준다.
+      buttonRef.current?.focus()
+    }
+    addEventListener('keydown', onKeyDown)
+    return () => {
+      removeEventListener('keydown', onKeyDown)
+    }
+  }, [isOpen])
+
+  /*
+    세션 판정이 끝나기 전에는 그리지 않는다. `anonymous` 로 가정하고 먼저 띄우면 로그인
+    사용자에게 로그인 유도가 잠깐 보였다 사라진다.
+  */
+  if (status === 'loading') return null
+  // 랜딩 히어로 구간. 투구 연출 위에 공이 떠 있으면 연출이 망가진다.
+  if (placement === 'hidden') return null
+
+  const inHero = placement === 'hero' && heroBox !== null
+
+  return (
+    <>
+      {/*
+        🔴 **`z-dropdown`(200)이다. 모달(400)보다 아래여야 한다.** 랜딩에서 선택지를 누르면
+        `RewardDialog` 가 뜨는데, 공이 그 위를 덮으면 팝업이 반쯤 가려진다.
+
+        히어로 자리에서는 `absolute` 다 — 문서 기준 좌표라 **스크롤을 따라 자연스럽게
+        움직인다.** `fixed` 로 두고 스크롤마다 위치를 다시 계산하지 않아도 된다.
+      */}
+      <div
+        className={`z-(--z-dropdown) ${inHero ? 'absolute' : 'fixed'}`}
+        ref={dockRef}
+        style={
+          inHero
+            ? { top: heroBox.top, left: heroBox.left, width: heroBox.size, height: heroBox.size }
+            : {
+                right: CORNER_GAP,
+                bottom: CORNER_GAP,
+                width: CORNER_SIZE,
+                height: CORNER_SIZE,
+              }
+        }
+      >
+        <button
+          aria-expanded={isOpen}
+          aria-haspopup="dialog"
+          className="block h-full w-full cursor-pointer rounded-full outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-4"
+          onClick={() => {
+            setIsOpen((open) => !open)
+            setHasOpened(true)
+          }}
+          ref={buttonRef}
+          type="button"
+        >
+          <span className="sr-only">
+            {isOpen ? `${MYBALL_NAME} 대화창 닫기` : `${MYBALL_NAME}에게 물어보기`}
+          </span>
+          <MyballCharacter animated={!isOpen} dockRef={dockRef} squashRef={squashRef} />
+        </button>
+      </div>
+
+      {/*
+        말풍선 티저. 코너에 있을 때만 뜨므로 위치를 고정값으로 둔다 — 히어로 자리에서는
+        옆에 진짜 말풍선(`HeroPrompt`)이 이미 있다.
+
+        `aria-hidden` 인 이유: 화면에 뜬 장식 문구지 사용자가 응답할 것이 아니다. 캐릭터
+        버튼이 이미 "물어보기" 라는 이름을 갖고 있어 스크린리더에는 그것으로 충분하다.
+      */}
+      {teaser === null ? null : (
+        <div
+          aria-hidden="true"
+          className="mb-pop pointer-events-none fixed z-(--z-dropdown) rounded-md rounded-br-sm bg-navy px-4 py-2.5 text-body-sm font-medium whitespace-nowrap text-n-0 shadow-overlay"
+          style={{ right: CORNER_GAP + CORNER_SIZE + 12, bottom: CORNER_GAP + 18 }}
+        >
+          {teaser}
+        </div>
+      )}
+
+      {/*
+        대화창은 **자리와 무관하게 늘 오른쪽 아래**다. 히어로 자리의 캐릭터에 붙이면 창이
+        페이지 한가운데에 뜨면서 스크롤을 따라 움직이게 된다. 채팅 위젯은 화면에 고정된
+        자리에 있는 편이 예측 가능하다.
+      */}
+      {isOpen ? (
+        <div
+          aria-labelledby={PANEL_TITLE_ID}
+          aria-modal="false"
+          className="mb-pop fixed z-(--z-dropdown)"
+          role="dialog"
+          style={{ right: CORNER_GAP, bottom: CORNER_GAP + CORNER_SIZE + 12 }}
+        >
+          {isAnonymous ? (
+            <LoginInvitePanel
+              onClose={() => {
+                setIsOpen(false)
+              }}
+              titleId={PANEL_TITLE_ID}
+            />
+          ) : (
+            <ChatPanel
+              onClose={() => {
+                setIsOpen(false)
+                buttonRef.current?.focus()
+              }}
+              session={session}
+              titleId={PANEL_TITLE_ID}
+            />
+          )}
+        </div>
+      ) : null}
+    </>
+  )
+}
