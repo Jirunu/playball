@@ -239,7 +239,7 @@ def _parse_pitch_kinds(pitch_json: dict | None) -> tuple[list[dict], list[dict]]
 def scrape_pregame_preview(
     game_date: str, away_team: str, home_team: str, game_number: int = 1
 ) -> dict:
-    from playwright.sync_api import sync_playwright
+    from boxscore_service import _get_browser
 
     game_id = build_game_id(game_date, away_team, home_team, game_number)
     yyyymmdd = game_date.replace("-", "")
@@ -250,9 +250,8 @@ def scrape_pregame_preview(
     pitcher_record_json: dict | None = None
     pitch_kind_json: dict | None = None
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+    page = _get_browser().new_page()
+    try:
 
         def handle_response(response):
             nonlocal lineup_json, key_player_json, team_record_json, pitcher_record_json, pitch_kind_json
@@ -284,7 +283,8 @@ def scrape_pregame_preview(
         page.wait_for_timeout(1500)
         page.click("text=라인업 분석")
         page.wait_for_timeout(1500)
-        browser.close()
+    finally:
+        page.close()
 
     away_lineup: list[dict] = []
     home_lineup: list[dict] = []
