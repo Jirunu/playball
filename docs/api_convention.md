@@ -428,7 +428,23 @@ deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
 > 근거: S15P21A503-233 확정본.
 
 - 기본 `size` 20, **최대 100** — 초과 시 400 `VALIDATION_FAILED`
-- 정렬은 최신순 고정이므로 `sort` 파라미터 없음
+- ~~정렬은 최신순 고정이므로 `sort` 파라미터 없음~~ → **아래 정정**
+
+> **⟲ 원문 정정** — 베팅 이벤트 목록은 **`sort` 파라미터를 받는다** (S15P21A503-584).
+> `sort=closesAt` / `sort=createdAt` 이고 **그 외 값은 400** 이다.
+>
+> **기본값이 경로마다 다르다.** 공개 목록(`GET /betting-events`)은 `closesAt`, 관리자
+> 목록(`GET /admin/betting-events`)은 `createdAt` 이다 — 같은 조회 코드를 공유하되 기본값만
+> 호출자가 정한다. 공개 목록은 *"지금 들어갈까"* 를 정하는 자리라 등록 시각이 판단에
+> 쓸모없고, 관리자 목록은 방금 만든 이벤트를 확인하는 일이 잦다.
+>
+> `closesAt` 은 단순 오름차순이 아니다 — **참여 가능한 것 먼저**(마감 임박 오름차순),
+> 그다음 나머지(마감 내림차순)다. 전 상태를 마감 오름차순으로 세우면 가장 오래전에 끝난
+> 경기가 1번째로 온다. 마감이 같으면 참여자가 많은 쪽이 위다 — 그 수는 카드의
+> `participantCount` 와 같은 값(확정된 베팅만)이다.
+>
+> 근거: `be/src/modules/betting-events/dto/list-betting-events.query.dto.ts`(`EVENT_SORTS`) ·
+> `betting-events.service.ts`(`readClosingSoonPage`).
 
 > **✅ 구현됐다** — S15P21A503-285 가 `be/src/modules/betting-events/dto/list-betting-events.query.dto.ts`
 > 에 넣었다. 첫 소비처는 `GET /api/v1/admin/betting-events` 다.

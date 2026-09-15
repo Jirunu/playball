@@ -106,7 +106,7 @@ export class AdminBettingEventsController {
   @ApiOperation({
     summary: '이벤트 목록 조회',
     description:
-      '전 상태 이벤트를 최신순으로 돌려준다. **`status` 는 저장값이 아니라 조회 시점의 판정값**이다 — ' +
+      '전 상태 이벤트를 등록 최신순으로 돌려준다. **`status` 는 저장값이 아니라 조회 시점의 판정값**이다 — ' +
       '화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
       '마감 잡이 폴링 주기만큼 늦게 도는 구간에서 참가할 수 없는 이벤트가 열려 보이는 것을 막는다. ' +
       '**생성 반영 대기 건은 여기 없다** — `GET /admin/betting-events/pending` 이 따로 있다.\n\n' +
@@ -117,13 +117,17 @@ export class AdminBettingEventsController {
       '(S15P21A503-554). 두 경로가 같은 페이지 조회를 공유하는 설계라 한쪽에만 칸을 ' +
       '만들려면 DTO 상속을 쪼개야 해서, 의도적으로 다른 칸은 `pendingFinalization` 하나로 ' +
       '유지했다.\n\n' +
+      '**정렬 기본값은 `sort=createdAt`(등록 최신순)이고 공개 목록과 다르다**(S15P21A503-584). ' +
+      '공개 목록은 사용자가 *"지금 들어갈까"* 를 정하는 자리라 마감 임박순이지만, 여기서는 ' +
+      '방금 만든 이벤트가 제대로 올라왔는지 확인하는 일이 잦다. **`sort=closesAt` 을 명시하면 ' +
+      '공개 목록과 같은 순서**(참여 가능한 것 먼저 → 마감 임박순)를 볼 수 있다.\n\n' +
       '**필터 `status` · `q` · `from` · `to` 도 공개 목록과 같다**(S15P21A503-583). ' +
       '같은 페이지 조회를 공유하므로 공개 목록에 붙은 필터가 여기에도 함께 붙는다 — ' +
       '의도한 동작이다. `q` 는 제목 부분 일치(대소문자 무시), `from`·`to` 는 **KST 달력 ' +
       '날짜**(`YYYY-MM-DD`)로 **`startsAt`(경기 시작)** 범위를 양끝 포함해 거른다.',
   })
   @ApiEnvelope(AdminBettingEventsPageDto, {
-    description: '조회 성공. 최신순, 페이지 정보는 `data` 안에 있다',
+    description: '조회 성공. 등록 최신순, 페이지 정보는 `data` 안에 있다',
   })
   @ApiErrorEnvelope(
     400,
