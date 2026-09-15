@@ -6,11 +6,11 @@
 | 저장소 파일 | 호스트 경로 | 상태 |
 |---|---|---|
 | [`pred-block-develop.conf`](./pred-block-develop.conf) | `/etc/nginx/sites-enabled/pred-block-develop` | 적용됨 (현행 그대로 이관 후 반영 완료) |
-| [`pred-block-prod.conf`](./pred-block-prod.conf) | `/etc/nginx/sites-enabled/pred-block-prod` | 🔴 **호스트가 뒤처짐 — 프록시 헤더가 빠져 있다** |
+| [`pred-block-prod.conf`](./pred-block-prod.conf) | `/etc/nginx/sites-enabled/pred-block-prod` | 적용됨 (`-569` 프록시 헤더 · `-552` TLS 까지 반영 완료) |
 
-🔴 **prod 는 아직 맞춰지지 않았다.** 호스트 파일은 `-535` 런북대로 만들어져 프록시 헤더가
-없다. `-483` 이 백엔드에 IP 기준 레이트리밋을 넣으면 **모든 요청의 IP 가 프록시 주소 하나로
-수렴해 전원이 429** 를 맞는다. `-483` 머지 전에 이 파일을 호스트에 반영해야 한다.
+🔴 **주석 한 줄만 고쳐도 호스트에 다시 반영해야 한다.** [`check-drift.sh`](./check-drift.sh)
+는 `diff -u` 로 **파일 전체를** 비교하고 주석을 거르지 않는다(`check-drift.sh:56`). 저장소
+파일을 고쳤으면 종류를 가리지 말고 아래 "적용 절차" 를 돌린다.
 
 호스트 파일에는 확장자가 없다. 저장소에서 `.conf` 를 붙인 것은 편집기가 nginx 문법으로
 인식하게 하려는 것뿐이다. 복사할 때 확장자를 뗀다.
@@ -96,21 +96,28 @@ bash infra/nginx/check-drift.sh
 
 호스트 파일 권한 때문에 읽지 못하면 `sudo bash infra/nginx/check-drift.sh` 로 다시 돌린다.
 
-## prod 사이트를 만들 때
+## prod 사이트를 다시 세울 때
 
-`pred-block-prod.conf` 는 아직 호스트에 없다. 처음 세울 때 아래 셋을 반드시 지킨다.
+**호스트에는 이미 적용돼 있다.** 아래는 **처음부터 다시 세우거나 다른 호스트로 옮길 때**
+지킬 것이다. 손으로 옮겨 적지 말고 **이 디렉터리의 파일을 그대로 복사하면** 1·2·4 는 자동으로
+지켜진다.
 
 1. **프록시 헤더 넷은 필수다.** `X-Forwarded-For` 없이 세우면
    [`-483`](https://ssafy.atlassian.net/browse/S15P21A503-483) 이 넣은
-   `app.set('trust proxy', 1)` 과 IP 기준 로그인 10회/분 상한이 만나
+   `app.set('trust proxy', 1)`(`be/src/bootstrap.ts:39`)과 IP 기준 로그인 상한이 만나
    **모든 요청의 IP 가 프록시 주소 하나로 수렴해 전원이 429** 를 맞는다. 막으려던 것보다
    나쁜 장애다. 자세한 근거는 파일 상단 주석에 있다.
 2. **`proxy_pass` 끝에 슬래시를 붙이지 않는다.** 붙이면 매칭된 `location` 접두사(`/api/v1/`)가
    잘려 나가 **전부 404** 가 된다.
-3. **포트는 8000 이다.** 세우기 전에 `sudo ss -lntp | grep -E ':8000[[:space:]]'` 로 그 포트가
-   비어 있는지 본다. 다른 프로세스가 잡고 있으면 nginx 는 뜨지 않는다
-   (과거 AI 컨테이너가 `127.0.0.1:8000` 을 잡고 있어 막혔던 적이 있다 — 자세한 경위는
-   [`../CI-CD.md`](../CI-CD.md) 의 포트 표를 본다).
+3. 🔴 **인증서가 먼저다.** `pred-block-prod.conf` 에는 `ssl_certificate` 가 들어 있어
+   `/etc/letsencrypt/live/j15a503.p.ssafy.io/` 가 없으면 `nginx -t` 가 실패한다. 발급 절차는
+   [`../PROD-SETUP.md`](../PROD-SETUP.md) **§4-5** 다.
+4. **포트는 443 · 80 · 8000 셋이다.** 443 이 서비스 본체이고 80 은 ACME 갱신 통로 겸
+   리다이렉트, 8000 은 옛 공개 주소를 살려 두는 리다이렉트다. 세우기 전에
+   `sudo ss -lntp | grep -E ':(443|80|8000)[[:space:]]'` 로 그 포트들이 비어 있는지 본다.
+   다른 프로세스가 잡고 있으면 nginx 는 뜨지 않는다 (과거 AI 컨테이너가 `127.0.0.1:8000` 을
+   잡고 있어 막혔던 적이 있다 — 경위는 [`../CI-CD.md`](../CI-CD.md) 의 포트 표를 본다).
+   80·443 은 호스트 `ufw` 에서도 열려 있어야 한다 (`PROD-SETUP.md` §4-2).
 
 또한 `listen`+`server_name` 이 같은 블록을 하나 더 넣으면 nginx 는 오류가 아니라
 `conflicting server name` **경고만** 내고 먼저 읽은 블록만 쓴다 — 파일은 늘었는데 동작은
@@ -118,15 +125,22 @@ bash infra/nginx/check-drift.sh
 
 되돌리기는 파일을 지우고 다시 `sudo nginx -t` → `sudo systemctl reload nginx` 다.
 
-## TLS 가 없는 이유
+## TLS — prod 는 https, dev 는 아직 평문
 
-**이 디렉터리의 설정은 전부 평문 HTTP 다. 빠뜨린 것이 아니라 시도했고 사용 불가로
-판명됐다.** 근거는 [`-535` 런북](../../docs/result/infra/S15P21A503-535-prod-nginx-runbook.md)
-에 있다.
+**prod 는 `https://j15a503.p.ssafy.io` 로 서비스한다** (S15P21A503-552 · 2026-09-15).
+Let's Encrypt 인증서를 `certbot certonly --webroot` 로 받아
+`pred-block-prod.conf` 에 443 블록을 넣었고, 80 과 8000 은 리다이렉트다.
+발급·갱신·되돌리기 절차는 [`../PROD-SETUP.md`](../PROD-SETUP.md) **§4** 에 있다.
 
-- **Let's Encrypt HTTP-01** — 검증 트래픽이 **80 포트로만** 오는데 공개 포트가 8000 이다.
-- **DNS-01** — `p.ssafy.io` 존에 대한 권한이 없다.
+> ⚠️ **이 절은 한 번 뒤집혔다.** 원래 여기에는 *"TLS 가 없는 이유 — HTTP-01 은 검증
+> 트래픽이 80 으로만 오는데 공개 포트가 8000 이라 쓸 수 없다"* 가 적혀 있었다.
+> **그 판정의 근거가 틀렸다.** 80·443 을 막고 있던 것은 EC2 보안 그룹이 아니라 호스트의
+> `ufw` 였고, `ufw allow 80/tcp` · `443/tcp` 두 줄로 바깥에서 즉시 닿았다. 경위는
+> [`-552` 결과 문서](../../docs/result/infra/S15P21A503-552-prod-tls.md) §0 에 있다.
 
-443 리스너가 어디에도 없고 dev·prod 모두 평문이다. **평문이면 로그인 비밀번호와 JWT 가
-그대로 오간다.** 이 제약을 어떻게 다룰지는 인프라 담당 혼자 정할 일이 아니므로 팀 판단이
-필요하다.
+- **certbot 은 이 디렉터리의 파일을 건드리지 않는다.** `certonly` 는 인증서만 받고 nginx
+  설정을 고치지 않는다. 그래서 `# managed by Certbot` 주석이 없고 **정본은 여전히 여기다.**
+- 갱신은 `webroot` 방식으로 돈다. 그래서 `pred-block-prod.conf` 의 80 블록에 있는
+  `/.well-known/acme-challenge/` location 을 **지우면 90일 뒤 갱신이 조용히 실패한다.**
+- 🔴 **dev(`pred-block-develop.conf`, 8001)는 아직 평문이다.** 이 티켓의 범위가 아니었다.
+  평문이면 로그인 비밀번호와 JWT 가 그대로 오간다 — dev 에 같은 조치를 할지는 팀이 정한다.
