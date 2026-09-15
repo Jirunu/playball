@@ -12,12 +12,32 @@ KBO의 GetScoreBoardScroll/GetBoxScoreScroll은 비공식 내부(ASMX) API라 cu
 import json
 import os
 import re
+import threading
 from pathlib import Path
 
 from dotenv import dotenv_values
 from openai import OpenAI
 
 GAME_CENTER_URL = "https://www.koreabaseball.com/Schedule/GameCenter/Main.aspx"
+
+_browser_lock = threading.Lock()
+_browser = None
+_playwright = None
+
+
+def _get_browser():
+    """Playwright 브라우저를 프로세스 전역에서 한 번만 띄워 재사용한다
+    (schedule_server.py의 Selenium _get_driver()와 같은 패턴, S15P21A503-611) -
+    브라우저 프로세스 기동이 무거운 작업이라 요청마다 새로 띄우면 낭비다."""
+    global _browser, _playwright
+    if _browser is None:
+        with _browser_lock:
+            if _browser is None:
+                from playwright.sync_api import sync_playwright
+
+                _playwright = sync_playwright().start()
+                _browser = _playwright.chromium.launch(headless=True)
+    return _browser
 
 # Team.kt와 동일 (팀 짧은 이름 -> 전체 이름/KBO 레거시 코드)
 TEAM_INFO = {
@@ -160,17 +180,14 @@ def scrape_box_score(
     home_score: int | None,
     game_number: int = 1,
 ) -> dict:
-    from playwright.sync_api import sync_playwright
-
     game_id = build_game_id(game_date, away_team, home_team, game_number)
     yyyymmdd = game_date.replace("-", "")
 
     score_board_json: dict | None = None
     box_score_json: dict | None = None
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+    page = _get_browser().new_page()
+    try:
 
         def handle_response(response):
             nonlocal score_board_json, box_score_json
@@ -186,7 +203,8 @@ def scrape_box_score(
         page.on("response", handle_response)
         page.goto(f"{GAME_CENTER_URL}?gameDate={yyyymmdd}&gameId={game_id}&section=REVIEW")
         page.wait_for_timeout(3000)
-        browser.close()
+    finally:
+        page.close()
 
     if box_score_json is None:
         raise RuntimeError(f"박스스코어 응답을 받지 못했습니다 (gameId={game_id})")
