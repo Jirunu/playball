@@ -16,7 +16,7 @@ import { formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
-import { LiveRelayPanel, PregameBriefPanel } from '@/features/game-info'
+import { LiveRelayPanel, PregameBriefPanel, ResultSummaryPanel } from '@/features/game-info'
 import BettingEventStatusChip from './BettingEventStatusChip'
 import EventOddsPanel from './EventOddsPanel'
 
@@ -172,6 +172,25 @@ function EventDetailContent({ id }: { id: string }) {
             않는 방식으로 `LiveRelayPanel` 이 막는다 — 그 파일의 🔴 주석을 읽는다.
           */}
           {state.event.game !== null && <LiveRelayPanel eventId={id} />}
+          {/*
+            경기 결과 요약 (S15P21A503-582).
+
+            🔴 **여기만 `game.status` 로 거른다.** 위의 둘은 일부러 거르지 않았고 그 이유가
+            각각 적혀 있는데, 사후 요약은 그 이유가 둘 다 성립하지 않는다.
+
+              SCHEDULED  아직 안 끝났으니 404 가 확정이다
+              CANCELLED  결과가 없으니 404 가 **영원하다**
+              FINISHED   여기서만 의미가 있다
+
+            🔴 취소된 경기에 "아직 준비되지 않았습니다" 를 띄우면 **거짓말이다** — 오지 않을
+            것을 기다리게 만든다. 예정된 경기도 마찬가지로, 시작도 안 한 경기 밑에 "경기 결과
+            요약" 이라는 제목이 붙는 것 자체가 노이즈다. 그 시점에 볼 것은 사전 정보다.
+
+            요청이 주는 것은 부수 효과이고, 판단 근거는 **화면이 거짓말을 하지 않는 것**이다.
+
+            시간 순서(경기 전 → 경기 중 → 경기 후)대로 중계 아래에 둔다.
+          */}
+          {state.event.game?.status === 'FINISHED' && <ResultSummaryPanel eventId={id} />}
         </div>
       )}
     </section>
