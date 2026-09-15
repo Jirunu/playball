@@ -16,8 +16,10 @@ import type { PredictionMarket } from '../typechain-types';
  * 두 층으로 나뉜다 (`PointToken.ts` 와 같은 구성).
  *
  *   1. **계약(ABI)** — §1~9. S15P21A503-151 이 확정한 표면을 지킨다.
- *   2. **동작** — §10. S15P21A503-176 이 채운 `createEvent` 본문.
- *      나머지 쓰기 함수는 아직 `NotImplemented` 로 되돌린다(§8).
+ *   2. **동작** — §10~16. 쓰기 함수 6개와 조회 하나가 전부 여기 있다 —
+ *      `createEvent`(§10, `-176`) · `placeBetBatch`(§11, `-184`) · 비트맵 논스(§12, `-183`) ·
+ *      `settle`/`cancel`(§13, `-190`) · `claimFor`(§14, `-195`) · `withdrawFor`(§15, `-198`) ·
+ *      `previewOdds`(§16, `-316`).
  *
  * ABI 를 리터럴로 못 박는 것이 왜 값어치가 있나: 백엔드는 전체 ABI 를 런타임에 들고 오지
  * 않고 필요한 조각만 문자열로 선언한다(`be/.../rpc-admin-tx.adapter.ts` 의
@@ -327,8 +329,7 @@ describe('PredictionMarket', () => {
   // stateMutability 를 함께 고정하는 이유가 중요하다. 그것은 **JSON ABI 의 일부**이고,
   // ethers 는 `view`/`pure` 로 선언된 함수를 트랜잭션이 아니라 `eth_call` 로 보낸다.
   // 즉 셀렉터가 맞아도 mutability 가 틀리면 목 어댑터가 조용히 다르게 동작한다.
-  // 스텁의 본문이 전부 revert 라서 컴파일러가 "pure 로 좁혀라" 고 권하는데,
-  // 그 권유를 따르면 여기서 깨진다. (컨트랙트의 `_stub()` 주석 참조)
+  // 컴파일러가 자리에 따라 "pure 로 좁혀라" 고 권하는데, 그 권유를 따르면 여기서 깨진다.
   // ───────────────────────────────────────────────────────────
 
   const FUNCTIONS: Record<string, string> = {

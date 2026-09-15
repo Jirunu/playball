@@ -610,9 +610,6 @@ contract PredictionMarket {
         // 지급액을 구할 때 같은 값이 필요한데 `rake` 는 로그로만 나가고 저장되지 않기
         // 때문입니다. 두 곳에 적으면 갈라지는 순간 **로그에 실린 배당 총액과 실제 지급 총액이
         // 달라집니다.**
-        //
-        // ⚠️ **DB 쪽은 아직 전액 환불입니다** — 그 전환은 `-290`(정산)·`-291`(마일리지)입니다.
-        //    두 티켓이 머지되기 전까지 적중자 0명 정산에서 체인과 DB 가 다른 값을 말합니다.
         uint256 rake = _rake(totalPool, winnerPool);
 
         emit EventSettled(eventId, winningOption, totalPool, winnerPool, rake);
