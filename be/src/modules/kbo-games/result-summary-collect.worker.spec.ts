@@ -1,4 +1,6 @@
 import { Logger } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+import type { AiRetryOptions } from '../../clients/ai/ai-retry';
 import {
   AiError,
   type AiPort,
@@ -8,6 +10,7 @@ import {
   type GameRecap,
   type ScheduleGame,
 } from '../../clients/ai/ai.port';
+import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import { ResultSummaryCollectWorker } from './result-summary-collect.worker';
@@ -20,9 +23,17 @@ import { ResultSummaryCollectWorker } from './result-summary-collect.worker';
  * 완료 기준은 셋이다 — *"자정 실행 한 번에 어제 끝난 경기가 일괄 처리된다"*,
  * *"이벤트당 요약은 한 번만 생성된다"*, *"실패한 경기는 저장하지 않고 로그만 남긴다"*.
  *
- * 그중 **제일 비싼 실수는 "만들면 안 되는 경기에 만드는 것"** 이다. 이 잡은 재시도하지 않고
- * 줄은 이벤트당 한 번 쓰이고 끝나서, **틀린 요약이 들어가면 고칠 경로가 없다.** 그래서
- * 판정 분기 넷(안 끝남 · 점수 없음 · 일정에 없음 · 이미 있음)을 전부 본다.
+ * 그중 **제일 비싼 실수는 "만들면 안 되는 경기에 만드는 것"** 이다. 줄은 이벤트당 한 번
+ * 쓰이고 끝나서 **틀린 요약이 들어가면 고칠 경로가 없다** — S15P21A503-546 의 재시도는 AI
+ * 호출 실패를 다시 부르는 것이라 여기를 구해 주지 않는다. 그래서 판정 분기 넷(안 끝남 ·
+ * 점수 없음 · 일정에 없음 · 이미 있음)을 전부 본다.
+ *
+ * ## 재시도 (S15P21A503-546)
+ *
+ * `createWorker` 의 기본값은 **`maxAttempts: 1` — 재시도 없음**이다. 아래 기존 스펙들이
+ * -546 이전 동작을 그대로 지키는 기준선이 되고, `describe('재시도')` 만 3회로 올려 본다.
+ * 백오프 간격 자체는 `clients/ai/ai-retry.spec.ts` 가 본다 — 여기서는 **무엇을 다시 부르고
+ * 무엇을 안 부르는지**만 본다.
  *
  * 후보 조건도 본다 — `kbo_games.status` 를 보면 대상이 0건이 되고(§ 워커 머리말),
  * 요약 존재 확인을 `gameId` 축으로 하면 **매번 전부 다시 만든다.**
@@ -73,7 +84,9 @@ class FakeAi implements AiPort {
   readonly recapCalls: CreateRecapParams[] = [];
   private games: ScheduleGame[] = [];
   private scheduleFailure: AiError | null = null;
-  private recapFailOn = new Set<string>();
+  /** 팀 → 남은 실패 횟수. `Infinity` 면 계속 실패한다 */
+  private recapFailOn = new Map<string, number>();
+  private invalidRecap = false;
 
   returns(games: ScheduleGame[]): void {
     this.games = games;
@@ -85,8 +98,20 @@ class FakeAi implements AiPort {
     );
   }
 
-  failsRecapFor(awayTeam: string): void {
-    this.recapFailOn.add(awayTeam);
+  /**
+   * @param awayTeam 실패시킬 경기의 원정팀
+   * @param times 몇 번 실패한 뒤 성공하는가. 생략하면 계속 실패한다
+   */
+  failsRecapFor(
+    awayTeam: string,
+    times: number = Number.POSITIVE_INFINITY,
+  ): void {
+    this.recapFailOn.set(awayTeam, times);
+  }
+
+  /** 어댑터의 zod 검증을 통과한 척하며 형식이 깨진 값을 준다 (재시도 대상이 아니다). */
+  returnsInvalidRecap(): void {
+    this.invalidRecap = true;
   }
 
   fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
@@ -100,13 +125,20 @@ class FakeAi implements AiPort {
   createRecap(params: CreateRecapParams): Promise<GameRecap> {
     this.recapCalls.push(params);
 
-    if (this.recapFailOn.has(params.awayTeam)) {
+    const remaining = this.recapFailOn.get(params.awayTeam) ?? 0;
+    if (remaining > 0) {
+      this.recapFailOn.set(params.awayTeam, remaining - 1);
+
       // AI 가 스크래퍼의 실패 안내 문구를 502 로 바꿔 준 경우 (S15P21A503-499).
       return Promise.reject(
         new AiError(
           'AI 경기 복기 호출 실패 — HTTP 502 요약 생성에 실패했습니다',
         ),
       );
+    }
+
+    if (this.invalidRecap) {
+      return Promise.resolve({ summary: 42 } as unknown as GameRecap);
     }
 
     return Promise.resolve({
@@ -134,7 +166,15 @@ type Mocks = {
   create: jest.Mock;
 };
 
-function createWorker(games: ReturnType<typeof candidate>[]): Mocks {
+/**
+ * @param games 후보 조회가 돌려줄 줄
+ * @param retry 재시도 설정. **기본값은 재시도 없음** — S15P21A503-546 이전 동작이다.
+ *   간격을 0 으로 두어 가짜 타이머 없이 돌린다 (간격 자체는 `ai-retry.spec.ts` 가 본다)
+ */
+function createWorker(
+  games: ReturnType<typeof candidate>[],
+  retry: AiRetryOptions = { maxAttempts: 1, baseDelayMs: 0 },
+): Mocks {
   const ai = new FakeAi();
   const findMany = jest.fn().mockResolvedValue(games);
   const create = jest.fn().mockResolvedValue({ id: 1n });
@@ -144,13 +184,24 @@ function createWorker(games: ReturnType<typeof candidate>[]): Mocks {
     aiContent: { create },
   } as unknown as PrismaService;
 
+  const config = {
+    get: (key: keyof AiRetryEnv) =>
+      key === 'AI_RETRY_MAX_ATTEMPTS' ? retry.maxAttempts : retry.baseDelayMs,
+  } as unknown as ConfigService<Env, true>;
+
   return {
-    worker: new ResultSummaryCollectWorker(prisma, ai),
+    worker: new ResultSummaryCollectWorker(prisma, ai, config),
     ai,
     findMany,
     create,
   };
 }
+
+/** 워커가 `ConfigService` 에서 읽는 칸. 스텁이 이 둘만 안다. */
+type AiRetryEnv = {
+  AI_RETRY_MAX_ATTEMPTS: number;
+  AI_RETRY_BASE_DELAY_MS: number;
+};
 
 /** 실패 경로가 로그만 남기는지 보려면 경고를 세어야 한다. 출력은 막는다. */
 function spyWarn(): jest.SpyInstance {
@@ -380,7 +431,7 @@ describe('ResultSummaryCollectWorker', () => {
 
       expect(create).toHaveBeenCalledTimes(2);
       expect(result).toEqual({ collected: 2, skipped: 0, failed: 1 });
-      // 다시 시도하지 않으므로 이 로그가 그 경기에 요약이 없는 유일한 이유다.
+      // 기본 설정이 maxAttempts: 1 이라 이 스펙은 -546 이전 동작 그대로다.
       expect(warn).toHaveBeenCalledTimes(1);
     });
 
@@ -398,6 +449,146 @@ describe('ResultSummaryCollectWorker', () => {
       // 수 없습니다" 가 화면에 영구히 실려 나간다.
       expect(create).not.toHaveBeenCalled();
       expect(result.failed).toBe(1);
+    });
+  });
+
+  describe('재시도 (S15P21A503-546)', () => {
+    /** 간격 0. 무엇을 다시 부르는지만 보고, 간격은 `ai-retry.spec.ts` 가 본다. */
+    const RETRY: AiRetryOptions = { maxAttempts: 3, baseDelayMs: 0 };
+
+    beforeEach(() => {
+      // 재시도마다 debug 한 줄이 나간다. 검증 대상이 아니라 출력만 막는다.
+      jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => {});
+    });
+
+    it('일시적 실패는 같은 회차에서 복구된다', async () => {
+      const warn = spyWarn();
+      const { worker, ai, create } = createWorker(
+        [candidate(1n, 'SSG', '두산')],
+        RETRY,
+      );
+      ai.returns([finished('SSG', '두산')]);
+      ai.failsRecapFor('SSG', 1);
+
+      const result = await worker.runOnce(AT_MIDNIGHT);
+
+      // 완료 기준 — "일시적 실패 뒤 같은 회차에서 재시도된다".
+      expect(ai.recapCalls).toHaveLength(2);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ collected: 1, skipped: 0, failed: 0 });
+      // 넘긴 실패는 경고가 아니다 — "끝내 실패한 경기만 로그에 남는다".
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('시도를 소진하면 경고 한 줄만 남기고 실패로 센다', async () => {
+      const warn = spyWarn();
+      const { worker, ai, create } = createWorker(
+        [candidate(1n, 'SSG', '두산')],
+        RETRY,
+      );
+      ai.returns([finished('SSG', '두산')]);
+      ai.failsRecapFor('SSG');
+
+      const result = await worker.runOnce(AT_MIDNIGHT);
+
+      expect(ai.recapCalls).toHaveLength(3);
+      expect(create).not.toHaveBeenCalled();
+      expect(result).toEqual({ collected: 0, skipped: 0, failed: 1 });
+      // 재시도마다 남기면 실패한 경기 수를 로그에서 셀 수 없게 된다.
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('한 경기의 재시도가 나머지 경기를 막지 않는다', async () => {
+      spyWarn();
+      const { worker, ai, create } = createWorker(
+        [
+          candidate(1n, 'SSG', '두산'),
+          candidate(2n, 'KIA', 'LG'),
+          candidate(3n, 'NC', '롯데'),
+        ],
+        RETRY,
+      );
+      ai.returns([
+        finished('SSG', '두산'),
+        finished('KIA', 'LG'),
+        finished('NC', '롯데'),
+      ]);
+      ai.failsRecapFor('KIA');
+
+      const result = await worker.runOnce(AT_MIDNIGHT);
+
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(result).toEqual({ collected: 2, skipped: 0, failed: 1 });
+    });
+
+    // 🔴 아래 셋은 "다시 불러도 같은 답" 이라 재시도 대상이 아니다.
+
+    it('P2002 는 다시 부르지 않는다', async () => {
+      const warn = spyWarn();
+      const { worker, ai, create } = createWorker(
+        [candidate(1n, 'SSG', '두산')],
+        RETRY,
+      );
+      ai.returns([finished('SSG', '두산')]);
+      create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('중복', {
+          code: 'P2002',
+          clientVersion: 'test',
+        }),
+      );
+
+      const result = await worker.runOnce(AT_MIDNIGHT);
+
+      // 재시도가 AI 호출만 감싸므로 INSERT 실패는 한 번으로 끝난다.
+      expect(ai.recapCalls).toHaveLength(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ collected: 0, skipped: 1, failed: 0 });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('응답 형식이 깨진 경우는 다시 부르지 않는다', async () => {
+      const warn = spyWarn();
+      const { worker, ai, create } = createWorker(
+        [candidate(1n, 'SSG', '두산')],
+        RETRY,
+      );
+      ai.returns([finished('SSG', '두산')]);
+      ai.returnsInvalidRecap();
+
+      const result = await worker.runOnce(AT_MIDNIGHT);
+
+      expect(ai.recapCalls).toHaveLength(1);
+      expect(create).not.toHaveBeenCalled();
+      expect(result).toEqual({ collected: 0, skipped: 0, failed: 1 });
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('아직 끝나지 않은 경기는 다시 부르지 않는다', async () => {
+      spyWarn();
+      const { worker, ai } = createWorker(
+        [candidate(1n, 'SSG', '두산')],
+        RETRY,
+      );
+      ai.returns([{ ...finished('SSG', '두산'), status: 'SCHEDULED' }]);
+
+      const result = await worker.runOnce(AT_MIDNIGHT);
+
+      // AI 호출 실패가 아니다. 다시 불러도 어제 경기가 오늘 끝나지는 않는다.
+      expect(ai.recapCalls).toHaveLength(0);
+      expect(result).toEqual({ collected: 0, skipped: 1, failed: 0 });
+    });
+
+    it('일정 호출은 재시도 대상이 아니다 — 회차당 1회 그대로', async () => {
+      const { worker, ai } = createWorker(
+        [candidate(1n, 'SSG', '두산')],
+        RETRY,
+      );
+      ai.failsSchedule();
+
+      await expect(worker.runOnce(AT_MIDNIGHT)).rejects.toBeInstanceOf(AiError);
+
+      // 티켓이 "일정 호출이 1회로 끝난다는 -494 의 전제는 그대로 둔다" 로 못 박았다.
+      expect(ai.scheduleCalls).toHaveLength(1);
     });
   });
 });

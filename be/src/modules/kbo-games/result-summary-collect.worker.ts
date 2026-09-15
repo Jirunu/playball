@@ -4,7 +4,9 @@
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { KboGameStatus } from '@app/shared';
+import { retryAiCall, type AiRetryOptions } from '../../clients/ai/ai-retry';
 import {
   AI_PORT,
   AiError,
@@ -15,6 +17,7 @@ import {
   RESULT_SUMMARY_TYPE,
   resultSummaryContentSchema,
 } from '../../common/ai-content-types';
+import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 
@@ -65,23 +68,40 @@ const FINISHED: KboGameStatus = 'FINISHED';
  * 정보라 정산을 기다릴 이유가 없다. 정산 API 경로에 매달지 않는 이유는 따로 있다 — 그 API 는
  * 온체인 전송 접수증만 돌려주는 자리라 수 초짜리 호출을 얹을 수 없다.
  *
- * ## 재시도하지 않는다 (2026-09-11 결정)
+ * ## AI 호출만 같은 회차에서 재시도한다 (S15P21A503-546)
  *
- * 한 번 실패한 경기는 요약 없이 남는다. 그 대가로 **대상이 "어제 하루" 로 고정되어 일정
- * 호출이 1회로 끝난다.** 그래서 **로그가 유일한 흔적**이고, 건너뛴 이유를 경기 단위로 남기는
- * 것이 그만큼 중요하다.
+ * 원래는 재시도가 없었다(2026-09-11 결정). 한 번 실패한 경기는 요약 없이 남는데, **후보
+ * 조건이 "어제 경기" 라 자정이 지나면 영영 후보가 아니어서** 되살릴 경로가 `ai_contents` 에
+ * 손으로 INSERT 하는 것뿐이었다.
  *
- * 스케줄러의 부팅 보충 실행은 이 결정과 어긋나지 않는다. 후보 조건이 *"요약이 없는 경기"* 라
+ * 지금은 `createRecap` 실패를 지수 백오프로 다시 시도한다(`clients/ai/ai-retry.ts`).
+ * **늘어나는 것은 실패한 경기의 재호출뿐이다** — 대상이 "어제 하루" 로 고정되고 일정 호출이
+ * 1회로 끝난다는 전제는 그대로다.
+ *
+ * ⚠️ **AI 호출 실패만 재시도 대상이다.** 아직 안 끝난 경기 · 점수 없음 · 일정에 없음은 다시
+ * 불러도 같은 답이라 그대로 건너뛴다(`toFinalScores`). 그 경기들에는 여전히 **로그가 유일한
+ * 흔적**이고, 건너뛴 이유를 경기 단위로 남기는 것이 그만큼 중요하다.
+ *
+ * 스케줄러의 부팅 보충 실행은 이것과 별개로 남는다. 후보 조건이 *"요약이 없는 경기"* 라
  * 대상도 호출 횟수도 늘지 않고, 채워진 뒤에는 후보 0건으로 끝나 AI 를 아예 부르지 않는다.
  */
 @Injectable()
 export class ResultSummaryCollectWorker {
   private readonly logger = new Logger(ResultSummaryCollectWorker.name);
 
+  /** 복기 호출 하나의 인내심. 회차마다 같은 값이라 한 번만 읽는다. */
+  private readonly retry: AiRetryOptions;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(AI_PORT) private readonly ai: AiPort,
-  ) {}
+    config: ConfigService<Env, true>,
+  ) {
+    this.retry = {
+      maxAttempts: config.get('AI_RETRY_MAX_ATTEMPTS', { infer: true }),
+      baseDelayMs: config.get('AI_RETRY_BASE_DELAY_MS', { infer: true }),
+    };
+  }
 
   /**
    * 한 번 실행한다.
@@ -156,7 +176,9 @@ export class ResultSummaryCollectWorker {
    * 일정 응답에서 최종 점수를 꺼낸다. 복기를 만들 수 없으면 `null` 이다.
    *
    * 🔴 **점수가 없으면 0 으로 메우지 않는다.** 0:0 짜리 복기가 만들어지면 이벤트당 한 번만
-   * 쓰이는 줄에 틀린 내용이 영구 저장되고, 재시도가 없어 고칠 기회도 없다.
+   * 쓰이는 줄에 틀린 내용이 영구 저장된다. **S15P21A503-546 의 재시도가 이것을 구해 주지
+   * 않는다** — 재시도는 AI 호출 실패를 다시 부르는 것이고, 저장에 성공한 틀린 줄은 후보
+   * 조건에서 빠져 덮어쓸 경로가 없다.
    *
    * 상태와 점수를 **둘 다** 본다. 스크래퍼에서 `완료` 는 점수 유무에서 파생되므로 사실상 같은
    * 조건이지만(`ai.port.ts` 의 `awayScore` 주석), 한쪽이 어긋나는 날 대가가 위와 같다.
@@ -212,12 +234,24 @@ export class ResultSummaryCollectWorker {
     if (eventId === null) return 'failed';
 
     try {
-      const recap = await this.ai.createRecap({
-        gameDate: date,
-        awayTeam: game.awayTeam,
-        homeTeam: game.homeTeam,
-        ...scores,
-      });
+      // ⚠️ 재시도가 감싸는 것은 **AI 호출 하나뿐이다.** 아래의 zod 검증과 INSERT 는 다시
+      // 해도 결과가 같고(형식 불일치 · P2002), 여기 묶으면 그것들까지 세 번씩 돈다.
+      const recap = await retryAiCall(
+        () =>
+          this.ai.createRecap({
+            gameDate: date,
+            awayTeam: game.awayTeam,
+            homeTeam: game.homeTeam,
+            ...scores,
+          }),
+        this.retry,
+        (attempt, delayMs, error) =>
+          // 끝내 실패한 경기만 warn 으로 남긴다 (완료 기준). 넘긴 실패는 debug 다.
+          this.logger.debug(
+            `경기 복기 재시도 — ${label} ${attempt}회차 실패, ${delayMs}ms 뒤 다시 시도 ` +
+              `(${error.message})`,
+          ),
+      );
 
       // 어댑터가 이미 검증한 값이라 형식이 어긋날 리 없지만, **읽는 쪽이 파싱에 실패하면
       // 500 이 나고 그 줄은 고칠 기회가 없다** (S15P21A503-492 의 `getResultSummary`).
@@ -247,7 +281,8 @@ export class ResultSummaryCollectWorker {
         return 'skipped';
       }
 
-      // 다시 시도하지 않으므로 이 줄이 그 경기에 요약이 없는 유일한 이유가 된다.
+      // 재시도를 소진했거나(AiError) 재시도 대상이 아닌 실패다. 이 줄이 그 경기에 요약이
+      // 없는 유일한 흔적이 된다.
       this.logger.warn(
         `경기 복기 생성 실패 — eventId=${eventId.toString()} ${label} ` +
           (error instanceof AiError ? error.message : String(error)),
