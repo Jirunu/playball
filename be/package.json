@@ -18,6 +18,7 @@
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
     "replay": "ts-node -r tsconfig-paths/register src/indexer/replay/replay.cli.ts",
+    "reconcile": "ts-node -r tsconfig-paths/register src/reconcile/reconcile.cli.ts",
     "seed": "ts-node prisma/seed.ts",
     "lint": "eslint \"{src,apps,libs,test,prisma}/**/*.{ts,mts}\"",
     "lint:fix": "eslint \"{src,apps,libs,test,prisma}/**/*.{ts,mts}\" --fix",

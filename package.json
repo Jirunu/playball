@@ -16,6 +16,7 @@
     "lint": "pnpm generate && pnpm --filter be --filter @app/shared --filter fe lint",
     "typecheck": "pnpm generate && pnpm -r typecheck",
     "replay": "pnpm --filter be replay",
+    "reconcile": "pnpm --filter be reconcile",
     "depcruise": "pnpm --filter be depcruise",
     "test": "pnpm generate && pnpm --filter @app/shared test && pnpm --filter contracts test && pnpm --filter be test && pnpm --filter be test:e2e",
     "fe:dev": "pnpm build && pnpm --filter fe dev",
