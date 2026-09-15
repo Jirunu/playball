@@ -1,9 +1,14 @@
-import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared'
+import {
+  BETTING_EVENT_STATUSES,
+  KBO_GAME_STATUSES,
+  type BettingEventStatus,
+  type KboGameStatus,
+} from '@app/shared'
 
 // 상태값은 @app/shared 가 원본이다. 여기서 다시 적지 않는다 —
 // DB 가 VarChar 라 CHECK 제약이 없어서 오타를 막을 곳이 타입뿐이다.
-export { BETTING_EVENT_STATUSES }
-export type { BettingEventStatus }
+export { BETTING_EVENT_STATUSES, KBO_GAME_STATUSES }
+export type { BettingEventStatus, KboGameStatus }
 
 /* ── 카테고리 ── */
 
@@ -120,6 +125,67 @@ export type BettingEventOption = {
 }
 
 /**
+ * 이벤트에 연결된 KBO 경기 (S15P21A503-492 · -580).
+ *
+ * ## 이 값이 AI 영역의 스위치다
+ *
+ * | `game` | 뜻 | 화면 |
+ * |---|---|---|
+ * | 객체 | 일정 수집이 만든 자동 생성 이벤트다 | AI 영역을 그린다 |
+ * | `null` | **관리자가 손으로 만든 이벤트다** | AI 영역을 아예 그리지 않는다 |
+ *
+ * 🔴 **`null` 과 `PREGAME_BRIEF_NOT_READY` 는 다른 상태다.** 후자는 *경기는 있는데 사전
+ * 정보가 아직 안 만들어졌다* 라서 기다리면 생기지만, `null` 은 붙일 경기 자체가 없어
+ * **영원히 생기지 않는다.** 둘을 뭉개 "준비 중" 으로 보여 주면 사용자가 오지 않을 것을
+ * 기다린다.
+ *
+ * `null` 인데도 영역을 그리면 AI API 를 불러 404 를 받는데, 그중 대부분은 로그인 API 라
+ * 비로그인 방문자에게는 401 → 세션 정리까지 간다.
+ *
+ * **이 칸 자체는 공개다.** AI 산출물이 아니라 공개된 KBO 일정 정보라 비로그인 응답에도
+ * 실린다 — 그래야 화면이 *"AI 영역이 있는 경기인데 로그인이 필요하다"* 를 그릴 수 있다.
+ */
+export type BettingEventGame = {
+  /** `kbo_games.id`. BigInt 라 **문자열**이다. 사전 정보 응답의 `gameId` 와 같은 값이다. */
+  id: string
+  /**
+   * KST 달력 날짜(`YYYY-MM-DD`). **시각이 아니다** — 같은 경기를 두 줄로 만들지 않기 위한
+   * 중복 방지 키라, 우천으로 `startsAt` 이 밀려도 이 값은 안 변한다.
+   */
+  gameDate: string
+  /**
+   * 실제 경기 시작 시각 (ISO 8601 **UTC**).
+   *
+   * 이벤트의 `startsAt` 과 같은 시각이라고 가정하지 않는다 — 이벤트 쪽은 생성 후 변경
+   * 불가(해시에 들어간다)이고 이 값은 순연되면 바뀐다.
+   */
+  startsAt: string
+  /** 원정 팀. **축약 팀명**(`'한화'`)이고 스크래퍼 값 그대로다 — 서버가 형식을 바꾸지 않는다. */
+  awayTeam: string
+  /** 홈 팀. `awayTeam` 과 같은 규칙이다. */
+  homeTeam: string
+  /**
+   * 경기 진행 상태.
+   *
+   * ⚠️ **이벤트의 `status` 와 다른 축이다.** 둘을 합쳐 읽지 않는다 — *취소된 경기에 아직
+   * `OPEN` 인 이벤트가 붙어 있는* 조합이 실제로 성립한다.
+   *
+   * 🔴 **"진행 중" 이 없다.** 값은 `SCHEDULED`·`FINISHED`·`CANCELLED` 셋뿐이라
+   * (`packages/shared/src/statuses.ts`) 이 값만으로 *"지금 경기 중"* 을 알 수 없다.
+   * 실시간 중계(S15P21A503-581)는 여기서 판정할 수 없고 다른 근거가 필요하다.
+   */
+  status: KboGameStatus
+  /**
+   * 경기가 열리는 구장. **팀명과 달리 정식명이다** — `'대전'` 이 아니라 `'한화생명 볼파크'`.
+   *
+   * **`null` 은 "아직 모른다" 이지 "미정" 이 아니다.** 수집 잡이 이 칸을 채우기 전에 만들어진
+   * 경기 행이 그렇고 과거분 소급은 하지 않는다. 경기가 구장 없이 열린다는 뜻이 아니므로
+   * 화면에 "미정" 으로 쓰지 않는다.
+   */
+  stadium: string | null
+}
+
+/**
  * 이벤트 한 건.
  *
  * ID 와 금액은 **문자열**이다. 체인 값이 자바스크립트 number 범위를 넘어 백엔드가 전부
@@ -137,8 +203,13 @@ export type BettingEvent = {
   id: string
   title: string
   description: string | null
-  /** 정산 완료 이벤트에만 제공되는 사실 기반 경기 결과 요약. */
-  aiSummary: string | null
+  /**
+   * 연결된 KBO 경기. `null` 이면 관리자가 손으로 만든 이벤트다 — {@link BettingEventGame}.
+   *
+   * **목록·상세 응답 양쪽에 온다.** 관리자 목록 응답에만 없어서 그쪽 파서는 항상 `null` 을
+   * 싣는다 (관리자 화면에는 AI 영역이 없다).
+   */
+  game: BettingEventGame | null
   category: string
   options: BettingEventOption[]
   status: BettingEventStatus

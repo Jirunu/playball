@@ -18,6 +18,7 @@ import type {
   CreateBettingEventRequest,
   CreateBettingEventResponse,
   BettingEvent,
+  BettingEventGame,
   BettingEventListQuery,
   BettingEventPage,
   StalePendingEvent,
@@ -59,8 +60,65 @@ const closingSoon = (offsetMinutes: number) =>
  * 그 값은 **풀에서 파생**되므로(`mockOptionOdds`) 여기에 또 적으면 두 숫자가 갈라진다.
  * 읽을 때 얹는다.
  */
-type MockEventSeed = Omit<BettingEvent, 'options'> & {
+type MockEventSeed = Omit<BettingEvent, 'options' | 'game'> & {
   options: { optionIndex: number; label: string }[]
+  /**
+   * 연결된 KBO 경기의 상태. `null` 이면 **관리자가 손으로 만든 이벤트**라 `game` 이 안 붙는다
+   * (S15P21A503-580).
+   *
+   * 경기 자체(번호·날짜·팀·구장)는 씨앗의 다른 칸에서 파생시키므로 여기 적지 않는다. 상태만
+   * 적는 이유는 **이벤트의 `status` 로 추측할 수 없어서**다 — 두 값은 다른 축이고, *취소된
+   * 경기에 아직 `OPEN` 인 이벤트* 조합이 실서버에서 실제로 성립한다.
+   */
+  gameStatus: BettingEventGame['status'] | null
+}
+
+/**
+ * 씨앗의 KBO 경기 (S15P21A503-580).
+ *
+ * 팀·구장·날짜를 씨앗에 또 적지 않고 파생시킨다. 따로 적으면 같은 경기가 제목과 경기 정보에서
+ * 다른 대진으로 보인다 — 배당을 풀에서 파생시키는 것과 같은 이유다.
+ *
+ * 🔴 **`id` 를 이벤트 번호와 같게 둔다.** 실서버에서는 다른 축의 번호지만, 목업 사전 정보
+ * (`mockGameInfoAdapter`)가 `gameId` 를 이벤트 번호로 적어 두었다. 여기서 다른 번호를 만들면
+ * 두 목업이 서로 다른 경기를 가리킨다.
+ */
+function mockGame(
+  seed: Pick<MockEventSeed, 'id' | 'startsAt'>,
+  homeTeam: string,
+  awayTeam: string,
+  status: BettingEventGame['status'],
+): BettingEventGame {
+  return {
+    id: seed.id,
+    gameDate: kstDate(seed.startsAt),
+    // 실서버에서는 순연되면 이벤트의 startsAt 과 갈라진다. 목업은 그 경우를 만들지 않는다.
+    startsAt: new Date(seed.startsAt).toISOString(),
+    awayTeam: shortTeamName(awayTeam),
+    homeTeam: shortTeamName(homeTeam),
+    status,
+    stadium: mockVenue(homeTeam) ?? null,
+  }
+}
+
+/**
+ * KST 달력 날짜(`YYYY-MM-DD`).
+ *
+ * 문자열을 자르지 않는다 — 씨앗의 `startsAt` 은 `+09:00` 과 UTC(`closingSoon`)가 섞여 있어서
+ * 자르면 UTC 로 적힌 쪽만 하루 어긋난다.
+ */
+function kstDate(iso: string): string {
+  return new Date(new Date(iso).getTime() + 9 * 3_600_000).toISOString().slice(0, 10)
+}
+
+/**
+ * 축약 팀명(`한화 이글스` → `한화`).
+ *
+ * 경기 정보의 팀 이름은 **스크래퍼가 주는 축약명**이라 이벤트 제목·선택지 라벨(정식명)과
+ * 형식이 다르다. 사전 정보 목업도 축약명으로 적혀 있어 그쪽에 맞춘다.
+ */
+function shortTeamName(team: string): string {
+  return team.split(' ')[0] ?? team
 }
 
 /**
@@ -72,9 +130,10 @@ type MockEventSeed = Omit<BettingEvent, 'options'> & {
  * 🔴 **`options[0]` 이 홈이다.** 목업의 `title` 이 `홈 vs 원정` 이고 선택지도 그 순서로
  * 만들어 둔 규칙이다. 실서버에는 홈 구분이 없으므로 이 값도 목업 전용이다.
  */
-function withDerived(event: MockEventSeed): BettingEvent {
-  const homeLabel = event.options[0]?.label ?? ''
-  const venue = mockVenue(teamNameOf(homeLabel))
+function withDerived({ gameStatus, ...event }: MockEventSeed): BettingEvent {
+  const homeTeam = teamNameOf(event.options[0]?.label ?? '')
+  const awayTeam = teamNameOf(event.options[1]?.label ?? '')
+  const venue = mockVenue(homeTeam)
 
   return {
     ...event,
@@ -82,6 +141,7 @@ function withDerived(event: MockEventSeed): BettingEvent {
     participantCount: mockParticipantCount(event.id),
     // 내 참여 여부 (S15P21A503-579). 씨앗 파일이 bets 목업과 같은 범위를 들고 있다.
     myBetPlaced: mockBetPlaced(event.id),
+    game: gameStatus === null ? null : mockGame(event, homeTeam, awayTeam, gameStatus),
     options: event.options.map((option) => ({
       ...option,
       ...mockOptionOdds(event.id, option.optionIndex),
@@ -95,11 +155,15 @@ const MOCK_EVENTS: MockEventSeed[] = [
     /*
       마감이 5시간 뒤인 경기. **남은 시간 뱃지가 붉어지는 경우를 재현한다**
       (S15P21A503-528). 나머지 진행 중 이벤트는 마감이 2주 이상 남아 회색으로만 보인다.
+
+      🔴 **이 목록에서 유일하게 `game` 이 없는 이벤트다** (S15P21A503-580). 관리자가 손으로
+      만든 이벤트를 재현하며, 상세에서 사전 정보 영역이 **아예 안 그려지는** 것을 확인하는
+      자리다. 다른 이벤트들은 씨앗이 없어 "준비 중" 으로 접히는데, 그것과 눈으로 구분된다.
     */
     id: '59',
     title: '한화 이글스 vs 롯데 자이언츠',
     description: null,
-    aiSummary: null,
+    gameStatus: null,
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '한화 이글스 승' },
@@ -120,7 +184,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
     id: '58',
     title: 'SSG 랜더스 vs 키움 히어로즈',
     description: null,
-    aiSummary: null,
+    gameStatus: 'SCHEDULED',
     category: 'KBO',
     options: [
       { optionIndex: 0, label: 'SSG 랜더스 승' },
@@ -138,7 +202,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
     id: '57',
     title: '두산 베어스 vs LG 트윈스',
     description: null,
-    aiSummary: null,
+    gameStatus: 'SCHEDULED',
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '두산 베어스 승' },
@@ -156,7 +220,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
     id: '56',
     title: '삼성 라이온즈 vs KIA 타이거즈',
     description: '우천 시 순연되며 순연되면 이벤트가 취소됩니다.',
-    aiSummary: null,
+    gameStatus: 'SCHEDULED',
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '삼성 라이온즈 승' },
@@ -174,7 +238,8 @@ const MOCK_EVENTS: MockEventSeed[] = [
     id: '55',
     title: '롯데 자이언츠 vs 한화 이글스',
     description: null,
-    aiSummary: null,
+    // 이벤트는 CLOSED(마감)지만 경기는 아직 SCHEDULED 다. 두 상태는 다른 축이다.
+    gameStatus: 'SCHEDULED',
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '롯데 자이언츠 승' },
@@ -192,7 +257,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
     id: '54',
     title: 'NC 다이노스 vs KT 위즈',
     description: null,
-    aiSummary: 'NC 다이노스와 KT 위즈의 경기에서 NC 다이노스가 5대 3으로 승리했습니다.',
+    gameStatus: 'FINISHED',
     category: 'KBO',
     options: [
       { optionIndex: 0, label: 'NC 다이노스 승' },
@@ -211,7 +276,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
     id: '53',
     title: '키움 히어로즈 vs SSG 랜더스',
     description: '우천으로 순연되어 취소되었습니다.',
-    aiSummary: null,
+    gameStatus: 'CANCELLED',
     category: 'KBO',
     options: [
       { optionIndex: 0, label: '키움 히어로즈 승' },
@@ -256,7 +321,8 @@ function pastEvents(): MockEventSeed[] {
       id,
       title: `${home} vs ${away}`,
       description: null,
-      aiSummary: null,
+      // 전부 끝난 경기다. 취소분만 경기도 취소로 남는다 — 재편성분은 다른 날짜의 새 줄이다.
+      gameStatus: id === MOCK_CANCELLED_EVENT_ID ? 'CANCELLED' : 'FINISHED',
       category: 'KBO',
       options: [
         { optionIndex: 0, label: `${home} 승` },

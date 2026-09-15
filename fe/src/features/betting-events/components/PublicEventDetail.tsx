@@ -148,8 +148,17 @@ function EventDetailContent({ id }: { id: string }) {
             사전 정보는 **스스로 조회한다.** 여기서 함께 받아 내려주면 그 조회가 실패할 때
             상세 화면 전체가 실패한다 — 배당과 베팅은 이 정보 없이도 멀쩡해야 한다
             (S15P21A503-323).
+
+            🔴 **`game` 이 없으면 영역 자체를 만들지 않는다** (S15P21A503-580). `null` 은
+            관리자가 손으로 만든 이벤트라는 뜻이고, 붙일 경기가 없으니 사전 정보도 **영원히
+            생기지 않는다.** 그래도 그리면 404 를 받아 "준비 중" 으로 접히는데, 그 문구는
+            *기다리면 생긴다*(`PREGAME_BRIEF_NOT_READY`)는 뜻이라 사용자가 오지 않을 것을
+            기다리게 된다. 두 상태는 다르다.
+
+            **`game.status` 로는 거르지 않는다.** 종료·취소된 경기에 사전 정보를 보여줄
+            것인가는 별개 판단이고, 이 티켓은 지금 동작을 바꾸지 않는다.
           */}
-          <PregameBriefPanel eventId={id} />
+          {state.event.game !== null && <PregameBriefPanel eventId={id} />}
         </div>
       )}
     </section>
