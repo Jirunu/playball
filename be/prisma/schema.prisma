@@ -1,4 +1,4 @@
-// ERD v4.3 — 13테이블 + 기구축 원장 2테이블
+// ERD v4.3 — 15테이블 + 기구축 원장 2테이블 (chain_events · indexer_cursors)
 //
 // 설계 정본: ERD v4.3 및 상태머신 규칙 최우선 (docs/design_priority.md 참조)
 // 세대 간 설계 상충 시 본 스키마와 @app/shared 정의가 최우선 단일 진실 공급원(SSOT)이다.
