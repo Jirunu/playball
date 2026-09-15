@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
+import { onBalanceChanged } from '@/app/api/balanceSignal'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
@@ -19,25 +20,44 @@ import type { MyProfile } from '@/features/auth'
  *
  * ⚠️ 이 컴포넌트는 **로그인이 확정된 자리에서만** 렌더된다. `useCurrentUserId` 가
  * 비로그인 상태에서 던지기 때문이다(그 훅의 주석 참고).
+ *
+ * 🔴 **`userId` 만으로는 다시 조회되지 않는다.** `AppHeader` 는 SPA 에서 언마운트되지 않아
+ * 이 effect 가 앱 로드 때 한 번 돌고 끝이었다. 충전·베팅을 해도 헤더 값이 그대로였다
+ * (S15P21A503-604). 그래서 잔액을 바꾸는 어댑터가 보내는 신호를 함께 듣는다.
  */
 function HeaderBalance() {
   const userId = useCurrentUserId()
   const [profile, setProfile] = useState<MyProfile | null>(null)
 
   useEffect(() => {
-    const controller = new AbortController()
+    // 🔴 신호가 연달아 오면 응답이 보낸 순서대로 오지 않아 **오래된 값이 새 값을 덮을 수
+    // 있다.** 새 조회를 시작할 때 진행 중인 것을 끊는다.
+    let inFlight: AbortController | null = null
 
-    void authAdapter
-      .getMyProfile(userId, controller.signal)
-      .then((value) => {
-        if (controller.signal.aborted) return
-        setProfile(value)
-      })
-      .catch(() => {
-        // 위 주석 참고 — 잔액 줄만 비운다.
-      })
+    const load = () => {
+      inFlight?.abort()
 
-    return () => controller.abort()
+      const controller = new AbortController()
+      inFlight = controller
+
+      void authAdapter
+        .getMyProfile(userId, controller.signal)
+        .then((value) => {
+          if (controller.signal.aborted) return
+          setProfile(value)
+        })
+        .catch(() => {
+          // 위 주석 참고 — 잔액 줄만 비운다. 끊긴 요청도 여기로 온다.
+        })
+    }
+
+    load()
+    const offBalanceChanged = onBalanceChanged(load)
+
+    return () => {
+      offBalanceChanged()
+      inFlight?.abort()
+    }
   }, [userId])
 
   if (profile === null) return null
