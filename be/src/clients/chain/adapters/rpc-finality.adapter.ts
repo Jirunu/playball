@@ -17,11 +17,28 @@ import type { Finality, FinalityPort, FinalizedHead } from '../finality.port';
  * ## 확정 경계를 어디서 얻는가 (S15P21A503-430)
  *
  * Polygon PoS 는 Aalborg 이후 milestone 기반 **결정적** 최종성을 제공하고 `finalized` 블록
- * 태그가 거기에 매핑된다. 확인 수 규칙(`CHAIN_CONFIRMATIONS`)보다 **빠르면서 강하다** —
- * 2~5초이고, 우리가 정한 추측이 아니라 검증자 합의다.
+ * 태그가 거기에 매핑된다. 확인 수 규칙(`CHAIN_CONFIRMATIONS`)보다 **강하다** — 우리가 정한
+ * 추측이 아니라 검증자 합의다.
  *
  * 그래서 `finalized` 를 우선 쓰고, 그 태그를 주지 않는 노드에서만 확인 수로 폴백한다.
  * **어느 체인이 지원하는지 미리 단정하지 않는다** — 실제로 물어보고 정한다.
+ *
+ * ## 🔴 "빠르다" 는 노드의 성질이지 태그의 성질이 아니다 (S15P21A503-369 실측)
+ *
+ * 이 주석은 한동안 *"2~5초"* 라고 단정했다. **틀렸다** — 같은 Amoy 에서도 태그가 무엇에
+ * 매핑되는지는 제공자가 정하고, 그 값이 몇 시간씩 멈추기도 한다.
+ *
+ * | 노드 | 머리와의 격차 (2026-09-15 실측) |
+ * |---|---|
+ * | Alchemy (prod) | 0~16 블록, 불규칙하게 뜀 — milestone |
+ * | publicnode (공개) | 09:20~10:05 **동일 블록에 정지** (격차 9.9 → 10.16시간) → 10:50 **2 블록** |
+ *
+ * 태그가 멈추면 이 어댑터는 계속 `PENDING` 을 돌려주고 확정이 그만큼 늦어진다. **그것은
+ * 안전한 실패다** — 확정되지 않은 것을 확정으로 올리지는 않는다. 다만 509 이후 인덱서
+ * `safeHead` 도 같은 태그를 쓰므로, 정체가 길어지면 **화면 반영 전체가 그만큼 늦는다.**
+ *
+ * ⚠️ 그때 `/health` 의 `lag` 은 **0 이다.** 커서가 멈춘 경계를 따라잡기 때문이다. 정체를
+ * 보려면 `safeHead` 를 체인 머리와 직접 견줘야 한다.
  */
 export class RpcFinalityAdapter implements FinalityPort {
   private readonly logger = new Logger(RpcFinalityAdapter.name);
