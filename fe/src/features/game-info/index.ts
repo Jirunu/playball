@@ -1,7 +1,8 @@
 // feature 밖에서 쓰는 것만 내보낸다.
 export { default as LiveRelayPanel } from './components/LiveRelayPanel'
 export { default as PregameBriefPanel } from './components/PregameBriefPanel'
-export type { PregameBrief, PregameTeamBrief } from './model/types'
+export { default as ResultSummaryPanel } from './components/ResultSummaryPanel'
+export type { PregameBrief, PregameTeamBrief, ResultSummary } from './model/types'
 
 /*
   질의응답은 **다른 feature(`chatbot`)가 부른다.** 사전 정보·중계와 달리 화면이 이 feature
