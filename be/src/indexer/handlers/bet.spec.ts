@@ -279,7 +279,7 @@ describe('handleBetPlaced', () => {
 
       await handleBetPlaced(m.tx, placedEvent());
 
-      // 잔액은 이미 복구됐다. 여기서 확정하면 복구와 온체인 차감이 동시에 성립한다
+      // 예약은 이미 풀렸다. 여기서 확정하면 해제와 온체인 차감이 동시에 성립한다
       // (ADR-0006 §결과 3).
       expect(m.betUpdate).not.toHaveBeenCalled();
       expect(m.warn).toHaveBeenCalled();
@@ -312,7 +312,7 @@ describe('handleBetPlaced', () => {
       expect(m.betUpdate).not.toHaveBeenCalled();
     });
 
-    it('amount 가 다르면 건너뛴다 — 덮어쓰면 깎인 잔액과 어긋난다', async () => {
+    it('amount 가 다르면 건너뛴다 — 덮어쓰면 예약한 금액과 어긋난다', async () => {
       const m = setUp([betRow({ amount: 999n })]);
 
       await handleBetPlaced(m.tx, placedEvent());

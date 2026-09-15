@@ -135,7 +135,7 @@ export const ERROR_CODES = {
   BET_NONCE_DUPLICATED: 'BET_NONCE_DUPLICATED',
   /** 이벤트가 정한 minBet·maxBet 밖의 금액 (422) */
   BET_AMOUNT_OUT_OF_RANGE: 'BET_AMOUNT_OUT_OF_RANGE',
-  /** 선반영 차감에 실패할 만큼 포인트가 모자람 (422). 판정은 조건부 갱신이 한다 */
+  /** 예약할 만큼 가용 포인트가 모자람 (422). 판정은 조건부 갱신이 한다 */
   BET_INSUFFICIENT_BALANCE: 'BET_INSUFFICIENT_BALANCE',
 
   // ── 정산 수령 도메인 (S15P21A503-196) ──
@@ -205,7 +205,7 @@ export const ERROR_CODES = {
    * `NonceAlreadyUsed` 에 걸렸거나, 표시 잔액과 온체인 `balanceOf` 가 잠깐 어긋난 경우가
    * 여기 온다.
    *
-   * **이 응답을 받았다면 차감은 이미 되돌아가 있다.** revert 는 브로드캐스트 전에 확정되는
+   * **이 응답을 받았다면 예약은 이미 풀려 있다.** revert 는 브로드캐스트 전에 확정되는
    * 실패라 체인에 아무것도 남지 않는다(`withdrawals.service.ts` 의 `RESTORE_ON`).
    */
   WITHDRAW_CHAIN_REJECTED: 'WITHDRAW_CHAIN_REJECTED',

@@ -1049,8 +1049,8 @@ export class BettingEventsService {
    * 마감 전에 결정되는 일이라, 마감 후로 제한하면 정작 그 상황에서 할 수 있는 일이 없어진다.
    *
    * 아직 체인에 못 간 `QUEUED` 베팅은 릴레이어가 그대로 보내고 컨트랙트가
-   * `EVENT_NOT_OPEN` 으로 거절하며, 그 `BetRejected` 로그를 받은 인덱서가 선반영 차감을
-   * 되돌린다. 확정된 베팅의 원금 환불은 수령(`claimFor`) 경로이고 아직 열려 있지 않다.
+   * `EVENT_NOT_OPEN` 으로 거절하며, 그 `BetRejected` 로그를 받은 인덱서가 접수 때 잡아 둔
+   * 예약을 푼다. 확정된 베팅의 원금 환불은 수령(`claimFor`) 경로이고 아직 열려 있지 않다.
    *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
    * @returns 온체인 트랜잭션 접수증

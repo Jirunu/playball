@@ -219,8 +219,8 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
    * `InvalidSignature` 로 되돌아온다. 그것이 릴레이어가 금액을 조작하지 못하게 막는 장치다.
    *
    * 실패 분류는 배치·수령과 같은 `mapEthersError` 를 쓴다. 다만 **호출부의 처리는 다르다** —
-   * 인출은 접수 때 이미 표시 잔액을 깎았으므로, `REVERTED` 처럼 *체인에 안 갔음이 확실한*
-   * 경우에만 그 차감을 되돌린다(`withdrawals.service.ts`).
+   * 인출은 접수 때 이미 Hard 를 예약했으므로, `REVERTED` 처럼 *체인에 안 갔음이 확실한*
+   * 경우에만 그 예약을 푼다(`withdrawals.service.ts`).
    *
    * @param request - 인출 전송 매개변수
    * @returns 트랜잭션 브로드캐스트 결과
