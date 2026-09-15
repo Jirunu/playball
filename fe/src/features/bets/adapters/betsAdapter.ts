@@ -1,3 +1,4 @@
+import { notifyBalanceChanged } from '@/app/api/balanceSignal'
 import type { BetsAdapter } from '@/features/bets/adapters/betsAdapterPort'
 import { HttpBetsAdapter } from '@/features/bets/adapters/httpBetsAdapter'
 import { MockBetsAdapter } from '@/features/bets/adapters/mockBetsAdapter'
@@ -13,5 +14,23 @@ if (adapterName !== 'mock' && adapterName !== 'http') {
   )
 }
 
-export const betsAdapter: BetsAdapter =
-  adapterName === 'http' ? new HttpBetsAdapter() : new MockBetsAdapter()
+const base: BetsAdapter = adapterName === 'http' ? new HttpBetsAdapter() : new MockBetsAdapter()
+
+/*
+  베팅 접수가 성공하면 헤더 잔액을 갱신시킨다 (S15P21A503-604). 어댑터가 보내는 이유와
+  빠뜨렸을 때의 대가는 `app/api/balanceSignal.ts` 주석에 있다.
+
+  ⚠️ 접수 시점에는 금액이 **묶일 뿐 줄지 않는다** (`betsAdapterPort.ts` ③).
+
+  `getPayoutQuote` 와 `createIntent` 는 저장되는 것이 없어 보내지 않는다.
+*/
+export const betsAdapter: BetsAdapter = {
+  getPayoutQuote: (query, signal) => base.getPayoutQuote(query, signal),
+  createIntent: (request) => base.createIntent(request),
+  async placeBet(request) {
+    const receipt = await base.placeBet(request)
+    notifyBalanceChanged()
+    return receipt
+  },
+  getMyBets: (userId, query, signal) => base.getMyBets(userId, query, signal),
+}

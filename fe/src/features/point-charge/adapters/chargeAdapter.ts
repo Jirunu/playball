@@ -1,3 +1,4 @@
+import { notifyBalanceChanged } from '@/app/api/balanceSignal'
 import type { ChargeAdapter } from '@/features/point-charge/adapters/chargeAdapterPort'
 import { HttpChargeAdapter } from '@/features/point-charge/adapters/httpChargeAdapter'
 import { MockChargeAdapter } from '@/features/point-charge/adapters/mockChargeAdapter'
@@ -13,5 +14,22 @@ if (adapterName !== 'mock' && adapterName !== 'http') {
   )
 }
 
-export const chargeAdapter: ChargeAdapter =
+const base: ChargeAdapter =
   adapterName === 'http' ? new HttpChargeAdapter() : new MockChargeAdapter()
+
+/*
+  충전이 성공하면 헤더 잔액을 갱신시킨다 (S15P21A503-604). 어댑터가 보내는 이유와 빠뜨렸을
+  때의 대가는 `app/api/balanceSignal.ts` 주석에 있다.
+
+  나머지 메서드는 그대로 넘긴다. 포트를 한 번 더 적는 셈이지만, 이렇게 두면 포트에 메서드가
+  늘 때 타입 검사가 여기를 가리켜 "새 동작이 잔액을 바꾸는가" 를 다시 묻게 한다.
+*/
+export const chargeAdapter: ChargeAdapter = {
+  async charge(request) {
+    const result = await base.charge(request)
+    notifyBalanceChanged()
+    return result
+  },
+  getCharge: (id, signal) => base.getCharge(id, signal),
+  getPointTransactions: (userId, query, signal) => base.getPointTransactions(userId, query, signal),
+}
