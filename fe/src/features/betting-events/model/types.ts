@@ -293,10 +293,40 @@ export type BettingEventDetail = Omit<BettingEvent, 'options'> & {
   totalPool: string
 }
 
+/**
+ * 목록 정렬 키 (S15P21A503-584).
+ *
+ * **원본은 BE 의 `list-betting-events.query.dto.ts` 의 `EVENT_SORTS` 다.** 상태값과 달리
+ * `@app/shared` 에 없어서 여기 다시 적는다 — 값이 갈라지면 `@IsIn` 이 400 을 낸다.
+ *
+ * `closesAt` 은 단순 마감 오름차순이 아니다. **참여 가능한 것이 먼저**(마감 임박순) 오고
+ * 그다음 나머지가 마감 내림차순으로 붙는다. 오름차순 한 줄이면 가장 오래전에 끝난 경기가
+ * 맨 위로 온다.
+ */
+export type EventSort = 'closesAt' | 'createdAt'
+
+/**
+ * 목록 조회 조건. `page`·`size` 를 뺀 나머지는 전부 선택이고 **서로 AND 로 묶인다.**
+ *
+ * 🔴 **값이 없으면 키 자체를 빼야 한다.** BE 의 `ValidationPipe` 가 `forbidNonWhitelisted`
+ * 라 빈 문자열도 검증을 타는데, `from=` 은 `@Matches` 에 걸려 400 이고 `q=` 는 통과해서
+ * "빈 문자열로 검색" 이 된다. 사용자가 조건을 지운 것뿐인데 오류가 날 일이 아니다.
+ */
 export type BettingEventListQuery = {
   page: number
   size: number
   status?: BettingEventStatus
+  /** 제목 부분 일치. 대소문자를 가리지 않는다. BE 상한 200자. */
+  q?: string
+  /** 경기 시작일(`startsAt`) 하한. **`YYYY-MM-DD` KST 달력 날짜**이고 그날을 포함한다. */
+  from?: string
+  /** 경기 시작일(`startsAt`) 상한. 같은 형식이고 그날을 포함한다. */
+  to?: string
+  /**
+   * 생략하면 **경로마다 기본값이 다르다** — 공개 목록은 `closesAt`, 관리자 목록은
+   * `createdAt` 이다. 공개 목록의 기본 진입은 그래서 이 값을 싣지 않는다.
+   */
+  sort?: EventSort
 }
 
 /**
