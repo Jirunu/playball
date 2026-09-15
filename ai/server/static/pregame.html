@@ -56,11 +56,26 @@
   }
   .compare ul { margin: 0; padding-left: 18px; }
   .dim { color: #888; font-size: 12px; margin-top: 4px; }
+
+  .side-by-side { display: flex; gap: 16px; margin-top: 16px; }
+  .side-by-side > div { flex: 1; min-width: 0; }
+  .panel-title { font-size: 14px; margin: 0 0 8px; color: #ddd; }
+  .lineup-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .lineup-table th, .lineup-table td { padding: 4px 6px; border-bottom: 1px solid #22262f; text-align: left; }
+  .lineup-table th { color: #888; font-weight: normal; }
+  .key-player-cat { color: #888; font-size: 11px; margin: 10px 0 2px; }
+  .key-player-row { font-size: 12px; padding: 2px 0; }
+  .key-player-row .rank { color: #888; margin-right: 4px; }
+  .key-player-row .detail { color: #888; font-size: 11px; margin-left: 4px; }
+  .pitch-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 4px; }
+  .pitch-table th, .pitch-table td { padding: 4px 6px; border-bottom: 1px solid #22262f; text-align: left; }
+  .pitch-table th { color: #888; font-weight: normal; }
+  .pitcher-record { color: #888; font-size: 11px; margin: 2px 0 6px; }
 </style>
 </head>
 <body>
   <h1>사전 요약 정보 (개발용)</h1>
-  <div class="sub" id="sub-line">오늘 예정된 경기를 선택하면 양 팀의 순위·최근 5경기·뉴스 요약·상대전적을 보여줍니다</div>
+  <div class="sub" id="sub-line">오늘 예정된 경기를 선택하면 양 팀의 순위·최근 5경기·뉴스 요약·상대전적·최근 라인업·키플레이어·팀 전력비교·선발투수 전력분석을 보여줍니다</div>
 
   <div class="row">
     <select id="game-select"></select>
@@ -116,6 +131,61 @@ function compareRow(label, valueA, valueB) {
   `;
 }
 
+function renderLineup(entries) {
+  if (!entries || entries.length === 0) return '<div class="dim">정보 없음</div>';
+  const rows = entries
+    .map((e) => `<tr><td>${e.order}</td><td>${e.position}</td><td>${e.player}</td><td>${e.war ?? "-"}</td></tr>`)
+    .join("");
+  return `
+    <table class="lineup-table">
+      <thead><tr><th>타순</th><th>포지션</th><th>선수</th><th>WAR</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+}
+
+const KEY_PLAYER_CATEGORY_LABEL = { win_contribution: "타자 승리기여", avg: "타율", ops: "OPS" };
+
+function renderKeyPlayers(entries) {
+  if (!entries || entries.length === 0) return '<div class="dim">정보 없음</div>';
+  const byCategory = {};
+  for (const e of entries) {
+    (byCategory[e.category] ??= []).push(e);
+  }
+  return Object.entries(byCategory)
+    .map(([category, rows]) => {
+      const rowsHtml = rows
+        .map(
+          (e) => `
+            <div class="key-player-row">
+              <span class="rank">${e.rank}</span>${e.player} ${e.value ?? ""}
+              ${e.detail ? `<span class="detail">${e.detail}</span>` : ""}
+            </div>
+          `
+        )
+        .join("");
+      return `<div class="key-player-cat">${KEY_PLAYER_CATEGORY_LABEL[category] ?? category}</div>${rowsHtml}`;
+    })
+    .join("");
+}
+
+function renderStarterAnalysis(analysis) {
+  if (!analysis || !analysis.pitcher) return '<div class="dim">정보 없음</div>';
+  const p = analysis.pitcher;
+  const rows = (analysis.pitches || [])
+    .map((pk) => `<tr><td>${pk.type}</td><td>${pk.usage_rate}</td><td>${pk.avg_speed}</td></tr>`)
+    .join("");
+  return `
+    <div>${p.player ?? "-"} (${p.style ?? "-"})</div>
+    <div class="pitcher-record">${p.record ?? ""}</div>
+    <div class="dim">평균자책점 ${p.era ?? "-"} · WAR ${p.war ?? "-"} · 경기 ${p.games ?? "-"} · 선발평균이닝 ${p.avg_innings ?? "-"} · QS ${p.qs ?? "-"} · WHIP ${p.whip ?? "-"}</div>
+    <table class="pitch-table">
+      <thead><tr><th>구종</th><th>구사비율</th><th>평균구속</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+}
+
 async function fetchBrief(game) {
   const teamA = game.awayTeam;
   const teamB = game.homeTeam;
@@ -143,8 +213,44 @@ async function fetchBrief(game) {
           ${compareRow("최근 5경기", data.recent_form_a, data.recent_form_b)}
           ${compareRow("상대전적", data.head_to_head_a, data.head_to_head_b)}
           ${compareRow("뉴스 요약", data.news_summary_a, data.news_summary_b)}
+          ${compareRow("팀 평균자책점", data.team_record_a?.era ?? "-", data.team_record_b?.era ?? "-")}
+          ${compareRow("팀 타율", data.team_record_a?.avg ?? "-", data.team_record_b?.avg ?? "-")}
+          ${compareRow("평균득점/실점", `${data.team_record_a?.avg_runs_scored ?? "-"} / ${data.team_record_a?.avg_runs_allowed ?? "-"}`, `${data.team_record_b?.avg_runs_scored ?? "-"} / ${data.team_record_b?.avg_runs_allowed ?? "-"}`)}
         </tbody>
       </table>
+
+      <div class="side-by-side">
+        <div>
+          <p class="panel-title">${data.team_a.team} 최근 라인업</p>
+          ${renderLineup(data.recent_lineup_a)}
+        </div>
+        <div>
+          <p class="panel-title">${data.team_b.team} 최근 라인업</p>
+          ${renderLineup(data.recent_lineup_b)}
+        </div>
+      </div>
+
+      <div class="side-by-side">
+        <div>
+          <p class="panel-title">${data.team_a.team} 키플레이어</p>
+          ${renderKeyPlayers(data.key_players_a)}
+        </div>
+        <div>
+          <p class="panel-title">${data.team_b.team} 키플레이어</p>
+          ${renderKeyPlayers(data.key_players_b)}
+        </div>
+      </div>
+
+      <div class="side-by-side">
+        <div>
+          <p class="panel-title">${data.team_a.team} 선발투수 전력분석</p>
+          ${renderStarterAnalysis(data.starter_analysis_a)}
+        </div>
+        <div>
+          <p class="panel-title">${data.team_b.team} 선발투수 전력분석</p>
+          ${renderStarterAnalysis(data.starter_analysis_b)}
+        </div>
+      </div>
     `;
   } catch (e) {
     resultEl.innerHTML = '<div class="err">불러오기 실패: ' + e.message + '</div>';

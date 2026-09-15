@@ -200,6 +200,16 @@ def get_boxscore(game_date: str, away_team: str, home_team: str, away_score: int
         raise HTTPException(status_code=502, detail=f"박스스코어 조회 실패: {e}")
 
 
+@app.get("/pregame-preview")
+def get_pregame_preview(game_date: str, away_team: str, home_team: str):
+    from pregame_preview_service import scrape_pregame_preview
+
+    try:
+        return scrape_pregame_preview(game_date, away_team, home_team)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"사전 요약 라인업/키플레이어 조회 실패: {e}")
+
+
 def _get_teamrank() -> dict:
     """팀 순위·상대전적을 TTL 캐시로 조회한다. ai/server의 /api/pregame이 실시간으로
     호출하는 대상 - S15P21A503-429 참고 (예전엔 정적 파일이었으나 배포 이미지에
