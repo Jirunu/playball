@@ -212,11 +212,43 @@ warn    경기 복기 생성 실패 — eventId=10 2026-09-10 SSG vs 두산 …
 | 안 끝난 경기 → `recapCalls` **0** | AI 를 아예 안 부른다 |
 | 일정 실패 → `scheduleCalls` **1** | 🔴 -494 의 전제를 안 건드렸다 |
 
-### 실행하지 못한 검증
+### 수동 확인 (2026-09-16)
 
-**실제 재시도가 도는 것을 보지 못했다.** 로컬은 `AI_ADAPTER=fallback` 이고 `fetchSchedule` 이
-`games: []` 를 주므로 **이 워커는 후보를 하나도 판정하지 못한다** — -494 와 같은 한계다.
-실제 자정 회차 로그가 첫 통합 검증이고, 그때 볼 것은 `DEBUG … 재시도` 줄과 `failed` 수다.
+로컬 기본값(`AI_ADAPTER=fallback`)으로는 `fetchSchedule` 이 `games: []` 라 **후보를 하나도
+판정하지 못한다** — -494 가 실물을 못 본 이유다. 그래서 **가짜 AI 서버를 하나 띄웠다.**
+실패를 마음대로 낼 수 있어야 재시도를 볼 수 있고, 실 AI 로는 그걸 못 만든다.
+
+| | |
+|---|---|
+| 트리거 | 스케줄러의 **부팅 보충 실행**. `pnpm dev` 재기동이 곧 회차 1회라 자정을 기다리지 않는다 |
+| 후보 | `kbo_games` 의 어제(2026-09-15) 경기 한 줄에 요약 없는 이벤트를 임시로 연결 |
+| 스텁 | `GET /api/schedule` · `POST /api/recap` 두 개만. 실패 횟수를 env 로 조절 |
+| env | `AI_ADAPTER=http` · `AI_BASE_URL` · `AI_RETRY_BASE_DELAY_MS=500` (로그를 빨리 보려고 낮췄다) |
+
+| 시나리오 | 스텁 동작 | 결과 |
+|---|---|---|
+| **복구** | recap #1 → 502, #2 → 200 | recap **2회** 도착 · `collected=1 failed=0` · `DEBUG` 1줄 · **`WARN` 없음** · `ai_contents` 에 줄 1개 |
+| **전멸** | recap 전부 502 | recap **3회** 도착 · `collected=0 failed=1` · `DEBUG` 2줄 · **`WARN` 1줄** · 저장 없음 |
+
+전멸 시나리오의 실제 로그다. **백오프가 500 → 1000 으로 두 배가 되는 것이 보인다**
+(기본값 2000 이면 2000 → 4000).
+
+```
+DEBUG [ResultSummaryCollectWorker] 경기 복기 재시도 — 2026-09-15 롯데 vs 삼성 1회차 실패, 500ms 뒤 다시 시도 (… HTTP 502 …)
+DEBUG [ResultSummaryCollectWorker] 경기 복기 재시도 — 2026-09-15 롯데 vs 삼성 2회차 실패, 1000ms 뒤 다시 시도 (… HTTP 502 …)
+WARN  [ResultSummaryCollectWorker] 경기 복기 생성 실패 — eventId=3 2026-09-15 롯데 vs 삼성 …
+LOG   [ResultSummaryCollectScheduler] 경기 결과 요약 수집 — collected=0 skipped=0 failed=1
+```
+
+확인한 것은 **시도 횟수 · 지수 백오프 · 로그 두 층 · 저장 여부** 넷이다.
+
+### 그래도 실행하지 못한 검증
+
+- **실 AI·스크래퍼와의 계약.** 스텁은 응답 모양만 흉내 낸다. 그쪽은 -499 가 봤고,
+  **진짜 첫 통합 검증은 실제 자정 회차다.**
+- **타임아웃 경로.** 스텁이 즉시 502 를 주므로 70초를 소진하는 경로는 안 돌았다.
+  §4 의 "최악 18분" 은 계산값이지 측정값이 아니다.
+- 확인에 쓴 DB 줄과 `be/.env` 변경은 **전부 원복했다.** 스텁 스크립트는 저장소에 넣지 않았다.
 
 ---
 
