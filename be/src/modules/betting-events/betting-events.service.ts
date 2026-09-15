@@ -59,6 +59,7 @@ import type { CreateBettingEventResponseDto } from './dto/create-betting-event.r
 import {
   DEFAULT_PAGE,
   DEFAULT_SIZE,
+  type EventSort,
   type ListBettingEventsQueryDto,
 } from './dto/list-betting-events.query.dto';
 import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
@@ -142,6 +143,55 @@ const POOLED_BET_STATUSES = [CONFIRMED];
  * 못 걸게 막는다.
  */
 const PLACED_BET_STATUSES = [QUEUED, CONFIRMED];
+
+/**
+ * 목록 카드가 읽는 칸. **세 조회(최신순 · 참여 가능 · 나머지)가 같은 것을 읽어야** 한 쪽 안에서
+ * 카드 모양이 갈리지 않는다 (S15P21A503-584).
+ */
+const EVENT_CARD_SELECT = {
+  id: true,
+  chainEventId: true,
+  title: true,
+  description: true,
+  category: true,
+  status: true,
+  startsAt: true,
+  closesAt: true,
+  minBet: true,
+  maxBet: true,
+  createdAt: true,
+  options: {
+    select: { optionIndex: true, label: true },
+    orderBy: { optionIndex: 'asc' },
+  },
+  // 상세와 같은 7칸이다 (S15P21A503-553·555). 자동 생성 이벤트에만 붙어 있고,
+  // 그 null 이 카드에서 홈/원정 표시를 그릴지 정하는 스위치다.
+  kboGame: {
+    select: {
+      id: true,
+      gameDate: true,
+      startsAt: true,
+      awayTeam: true,
+      homeTeam: true,
+      status: true,
+      stadium: true,
+    },
+  },
+} satisfies Prisma.BettingEventSelect;
+
+/**
+ * 마감 시각이 같을 때 **DB 가 쓰는** 순서 — `id` 오름차순 (S15P21A503-584).
+ *
+ * `closesAt = startsAt − 30분` 으로 일정하게 계산되므로 **같은 시각에 시작하는 그날 경기들은
+ * 마감이 정확히 같다.** 동률은 예외가 아니라 일상이고, 순서를 정해 두지 않으면 DB 가 매번
+ * 다르게 줘서 쪽 경계에서 카드가 중복되거나 빠진다.
+ *
+ * **참여자 수는 여기서 쓰지 않는다.** 화면에 보이는 순서는 `reorderTiesByParticipants` 가
+ * 조회 뒤에 정확한 수로 다시 세운다 — 그 이유는 그 함수에 적혀 있다.
+ */
+const EVENT_TIE_BREAKER = [
+  { id: 'asc' },
+] satisfies Prisma.BettingEventOrderByWithRelationInput[];
 
 /**
  * 조회자가 건 이벤트의 ID 집합. **`null` 은 비로그인** 이고 빈 Set 은 "로그인했는데 없다" 다.
@@ -620,7 +670,7 @@ export class BettingEventsService {
     query: ListBettingEventsQueryDto,
   ): Promise<BettingEventsPageDto> {
     const { rows, closingThreshold, odds, pools, myBets, meta } =
-      await this.queryEventPage(query, user);
+      await this.queryEventPage(query, user, 'closesAt');
 
     return {
       ...meta,
@@ -648,7 +698,7 @@ export class BettingEventsService {
     query: ListBettingEventsQueryDto,
   ): Promise<AdminBettingEventsPageDto> {
     const { rows, closingThreshold, odds, pools, myBets, meta } =
-      await this.queryEventPage(query, user);
+      await this.queryEventPage(query, user, 'createdAt');
     const pending = await this.loadPendingFinalizations(rows);
 
     return {
@@ -669,63 +719,34 @@ export class BettingEventsService {
   private async queryEventPage(
     query: ListBettingEventsQueryDto,
     user: AuthenticatedUser | null,
+    defaultSort: EventSort,
   ) {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
+    const skip = (page - 1) * size;
 
     const closingThreshold = new Date(
       Date.now() + this.closeMarginSeconds * 1000,
     );
     const where = buildEventListFilter(query, closingThreshold);
 
-    const [totalElements, rows] = await Promise.all([
-      this.prisma.bettingEvent.count({ where }),
-      this.prisma.bettingEvent.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * size,
-        take: size,
-        select: {
-          id: true,
-          chainEventId: true,
-          title: true,
-          description: true,
-          category: true,
-          status: true,
-          startsAt: true,
-          closesAt: true,
-          minBet: true,
-          maxBet: true,
-          createdAt: true,
-          options: {
-            select: { optionIndex: true, label: true },
-            orderBy: { optionIndex: 'asc' },
-          },
-          // 상세와 같은 7칸이다 (S15P21A503-553·555). 자동 생성 이벤트에만 붙어 있고,
-          // 그 null 이 카드에서 홈/원정 표시를 그릴지 정하는 스위치다.
-          kboGame: {
-            select: {
-              id: true,
-              gameDate: true,
-              startsAt: true,
-              awayTeam: true,
-              homeTeam: true,
-              status: true,
-              stadium: true,
-            },
-          },
-        },
-      }),
-    ]);
+    const closingSoon = (query.sort ?? defaultSort) === 'closesAt';
+    const { totalElements, rows } = closingSoon
+      ? await this.readClosingSoonPage(where, closingThreshold, skip, size)
+      : await this.readNewestPage(where, skip, size);
 
-    // 페이지 결과가 나와야 집계할 ID 를 안다. 위의 Promise.all 에 넣을 수 없는 이유다.
+    // 페이지 결과가 나와야 집계할 ID 를 안다. 목록 조회와 함께 던질 수 없는 이유다.
     const eventIds = rows.map((row) => row.id);
     const pools = await this.fetchPools(eventIds);
     const myBets = await this.fetchMyBets(eventIds, user);
     const odds = await this.fetchOdds(rows);
 
     return {
-      rows,
+      // 참여자 수는 지금(`pools`)에야 정확히 알 수 있다. DB 는 그것으로 정렬할 수 없어
+      // 마감이 같은 구간만 여기서 다시 세운다 (S15P21A503-584).
+      rows: closingSoon
+        ? reorderTiesByParticipants(rows, pools, closingThreshold)
+        : rows,
       closingThreshold,
       odds,
       pools,
@@ -738,6 +759,113 @@ export class BettingEventsService {
         oddsBlockNumber: odds.blockNumber,
       },
     };
+  }
+
+  /**
+   * 등록 최신순 한 쪽 (`sort=createdAt`). 관리자 목록의 기본이다.
+   *
+   * @param where 목록 필터
+   * @param skip 건너뛸 행 수
+   * @param size 한 쪽 건수
+   * @returns 전체 건수와 그 쪽의 행
+   */
+  private async readNewestPage(
+    where: Prisma.BettingEventWhereInput,
+    skip: number,
+    size: number,
+  ) {
+    const [totalElements, rows] = await Promise.all([
+      this.prisma.bettingEvent.count({ where }),
+      this.prisma.bettingEvent.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: size,
+        select: EVENT_CARD_SELECT,
+      }),
+    ]);
+
+    return { totalElements, rows };
+  }
+
+  /**
+   * 마감 임박순 한 쪽 (`sort=closesAt`). 공개 목록의 기본이다 (S15P21A503-584).
+   *
+   * ## 왜 쿼리를 둘로 가르나
+   *
+   * *"참여 가능"* 은 컬럼이 아니라 두 컬럼의 조합(`status='OPEN' AND closesAt > 임계`)이라
+   * Prisma `orderBy` 로 표현되지 않는다. **저장된 `status` 로 정렬하면 화면 마감이 지난
+   * `OPEN` 행이 참여 가능 그룹 맨 앞에 앉는다** — 응답에는 `CLOSED` 라고 적힌 카드가.
+   * 그래서 그룹을 쿼리로 갈라 각각 DB 가 정렬하게 하고, 쪽에 걸친 만큼씩 잘라 잇는다.
+   *
+   * SQL 이라면 `ORDER BY` 식 하나로 끝나지만 그러면 **필터 조건을 손으로 쓴 SQL 에 한 벌 더
+   * 적게 된다**(`buildEventListFilter` 와 두 벌이 되어 조용히 갈라진다). 왕복 한 번을 더
+   * 쓰더라도 필터의 정본을 하나로 두는 쪽을 골랐다 (계획서 6-2).
+   *
+   * ## 왜 한 트랜잭션인가
+   *
+   * 네 쿼리가 **같은 스냅샷**을 봐야 한다. 두 조회 사이에 인덱서가 `status` 를 커밋하면
+   * 1그룹에서 읽힌 행이 2그룹에서도 읽혀 **한 쪽에 같은 카드가 두 번** 실린다. 마감 임계는
+   * 요청 시각으로 고정돼 있어 시간이 흘러서 생기는 문제가 아니라, 커밋이 그 사이에 끼는
+   * 문제다. 읽기 전용이라 직렬화 실패는 나지 않는다.
+   *
+   * @param where 목록 필터
+   * @param closingThreshold 마감 판정 기준 시각. 두 그룹이 같은 값을 본다
+   * @param skip 건너뛸 행 수
+   * @param size 한 쪽 건수
+   * @returns 전체 건수와 그 쪽의 행 (참여 가능 → 나머지 순서로 이어 붙인 것)
+   */
+  private async readClosingSoonPage(
+    where: Prisma.BettingEventWhereInput,
+    closingThreshold: Date,
+    skip: number,
+    size: number,
+  ) {
+    // 참여 가능의 정의를 다시 적지 않는다 — `?status=OPEN` 이 쓰는 바로 그 조각이다.
+    const participable = buildStatusFilter(OPEN, closingThreshold);
+    // ⚠️ 스프레드가 아니라 AND 다. where 는 status=CLOSED 일 때 최상위 `OR` 을 쓰고
+    //    participable 은 status·closesAt 키를 써서, 합치면 서로를 덮어쓴다.
+    const openWhere = { AND: [where, participable] };
+    const restWhere = { AND: [where, { NOT: participable }] };
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        const [totalElements, openCount] = await Promise.all([
+          tx.bettingEvent.count({ where }),
+          tx.bettingEvent.count({ where: openWhere }),
+        ]);
+
+        // 요청한 쪽이 두 그룹에 걸친 만큼씩 자른다. 한쪽이 0칸이면 그 쿼리는 보내지 않는다.
+        const openTake = Math.min(Math.max(openCount - skip, 0), size);
+        const restTake = size - openTake;
+        const restSkip = Math.max(skip - openCount, 0);
+        const restCount = totalElements - openCount;
+
+        const [openRows, restRows] = await Promise.all([
+          openTake === 0
+            ? []
+            : tx.bettingEvent.findMany({
+                where: openWhere,
+                orderBy: [{ closesAt: 'asc' }, ...EVENT_TIE_BREAKER],
+                skip,
+                take: openTake,
+                select: EVENT_CARD_SELECT,
+              }),
+          restTake === 0 || restSkip >= restCount
+            ? []
+            : tx.bettingEvent.findMany({
+                where: restWhere,
+                orderBy: [{ closesAt: 'desc' }, ...EVENT_TIE_BREAKER],
+                skip: restSkip,
+                take: restTake,
+                select: EVENT_CARD_SELECT,
+              }),
+        ]);
+
+        return { totalElements, rows: [...openRows, ...restRows] };
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
   }
 
   /**
@@ -1177,7 +1305,6 @@ export class BettingEventsService {
     const options = row.options.map((option) => ({
       ...option,
       pool: byOption?.get(option.optionIndex)?.amount ?? 0n,
-      bettors: byOption?.get(option.optionIndex)?.bettors ?? 0,
     }));
     const totalPool = options.reduce((sum, option) => sum + option.pool, 0n);
 
@@ -1200,11 +1327,9 @@ export class BettingEventsService {
       minBet: row.minBet.toString(),
       maxBet: row.maxBet.toString(),
       createdAt: row.createdAt.toISOString(),
-      // 이벤트당 유저는 최대 1행이라 선택지별 행 수를 더하면 그것이 참여 인원이다.
-      participantCount: options.reduce(
-        (sum, option) => sum + option.bettors,
-        0,
-      ),
+      // 마감 동률 재배열(`reorderTiesByParticipants`)이 보는 수와 **같은 함수**여야 한다.
+      // 두 곳에서 따로 세면 순서와 표시가 갈린다.
+      participantCount: countParticipants(pools, row),
       game: toGameDto(row.kboGame),
       // 로그인했는데 안 건 경우가 false 이고, 비로그인은 null 이다.
       myBetPlaced: myBets === null ? null : myBets.has(row.id),
@@ -1498,6 +1623,90 @@ function deriveStatus(
     return CLOSED;
   }
   return stored as BettingEventStatus;
+}
+
+/** 이 이벤트의 참여 인원. **이벤트에 선언된 선택지만** 센다 — 카드의 `pool` 과 같은 규칙이다. */
+function countParticipants(
+  pools: PoolSnapshot,
+  row: { id: bigint; options: { optionIndex: number }[] },
+): number {
+  const byOption = pools.get(row.id);
+
+  // 이벤트당 유저는 최대 1행이라(`@@unique([eventId, walletAddress])`) 선택지별 행 수를
+  // 더하면 그것이 참여 인원이다.
+  return row.options.reduce(
+    (sum, option) => sum + (byOption?.get(option.optionIndex)?.bettors ?? 0),
+    0,
+  );
+}
+
+/**
+ * 마감이 같은 구간만 **정확한 참여자 수**로 다시 세운다 (S15P21A503-584).
+ *
+ * ## 왜 DB 가 아니라 여기서 하나
+ *
+ * 카드에 찍히는 참여자 수는 확정된 베팅만 센다(`POOLED_BET_STATUSES`). 그런데 **Prisma 의
+ * 관계 `_count` 정렬에는 조건을 걸 수 없어**(`BetOrderByRelationAggregateInput` 에 `where`
+ * 칸이 없다) DB 에게 그 수로 정렬시키면 접수·거절 행까지 세어진다. 그러면 *"2명 카드가 3명
+ * 카드 위에 있는"* 화면이 만들어진다 — **보이는 값과 순서가 어긋나는 것이 가장 나쁘다.**
+ *
+ * 그래서 DB 는 마감과 `id` 로만 세우고(정확하고 결정적이다), 정확한 수를 손에 쥔 뒤
+ * **마감이 같은 구간 안에서만** 다시 세운다. 구간 밖은 건드리지 않으므로 그룹 순서와 마감
+ * 순서는 DB 가 정한 그대로다.
+ *
+ * ## 남는 한 가지
+ *
+ * ⚠️ **마감이 같은 묶음이 쪽 경계에 걸치면 그 너머는 손이 닿지 않는다.** DB 가 쪽을 자를 때
+ * `id` 로 갈랐으므로, 1쪽에 올 자격이 있는 카드가 2쪽 머리에 남을 수 있다. 한 묶음은 보통
+ * 같은 시각 시작 경기 수(≈5)이고 한 쪽은 8건이라 자주 걸리지는 않는다. 쪽과 무관하게
+ * 정확하려면 참여자 수를 컬럼으로 들고 있어야 하고, 그건 별건이다.
+ *
+ * @param rows 조회 순서 그대로의 행 (그룹 → 마감 → id)
+ * @param pools 이 쪽의 확정 베팅 집계
+ * @param closingThreshold 마감 판정 기준 시각. 그룹 경계를 다시 알아내는 데 쓴다
+ * @returns 마감 동률 구간만 재배열한 행
+ */
+function reorderTiesByParticipants<
+  T extends {
+    id: bigint;
+    status: string;
+    closesAt: Date;
+    options: { optionIndex: number }[];
+  },
+>(rows: T[], pools: PoolSnapshot, closingThreshold: Date): T[] {
+  /** 참여 가능 여부. 두 그룹의 경계를 넘어 섞지 않기 위해 본다. */
+  const participable = (row: T) =>
+    deriveStatus(row.status, row.closesAt, closingThreshold) === OPEN;
+
+  const ordered: T[] = [];
+  let tied: T[] = [];
+
+  const flush = () => {
+    if (tied.length > 1) {
+      tied.sort(
+        (a, b) =>
+          countParticipants(pools, b) - countParticipants(pools, a) ||
+          // id 는 BigInt 다. 빼서 Number 로 바꾸면 큰 값에서 부호가 흐려진다.
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
+    }
+    ordered.push(...tied);
+    tied = [];
+  };
+
+  for (const row of rows) {
+    const head = tied[0];
+    const sameTie =
+      head !== undefined &&
+      head.closesAt.getTime() === row.closesAt.getTime() &&
+      participable(head) === participable(row);
+
+    if (!sameTie) flush();
+    tied.push(row);
+  }
+  flush();
+
+  return ordered;
 }
 
 /**

@@ -237,8 +237,9 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
       data: {
         ...bet,
         signature: `0x${'1'.repeat(130)}`,
-        // 계정당 유일해야 한다. 지갑 끝자리로 갈라 둔다.
-        nonce: `${BigInt(bet.walletAddress)}`,
+        // `@@unique([walletAddress, nonce])` 때문에 **지갑 안에서 유일해야 한다.**
+        // 한 지갑이 여러 이벤트에 거는 스펙이 생겨(S15P21A503-584 정렬) 이벤트 id 를 섞는다.
+        nonce: `${BigInt(bet.walletAddress) + bet.eventId}`,
         deadline: secondsFromNow(3600),
       },
     });
@@ -579,7 +580,13 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
         closesAt: secondsFromNow(-3600),
       });
 
-      const publicResponse = await get(adminToken).expect(200);
+      // ⚠️ 공개 목록에 `sort=createdAt` 을 명시한다 (S15P21A503-584). 두 경로의 **기본
+      //    정렬이 다르므로**(공개 = 마감 임박순, 관리자 = 등록 최신순) 그냥 부르면 항목
+      //    순서가 달라 본문이 어긋난다. 여기서 보려는 것은 정렬이 아니라 **같은 조회자에게
+      //    같은 본문이 나가는가** 이므로 정렬을 맞춰 두고 비교한다.
+      const publicResponse = await get(adminToken, '?sort=createdAt').expect(
+        200,
+      );
       const adminResponse = await request(app.getHttpServer())
         .get(ADMIN_PATH)
         .set('Authorization', `Bearer ${adminToken}`)
@@ -668,6 +675,143 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
 
     it('size 상한을 넘기면 400 이다', async () => {
       const response = await get(undefined, '?size=101').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /**
+   * 마감 임박순 기본 정렬 (S15P21A503-584).
+   *
+   * **여기가 유일한 증명 자리다.** 서비스 스펙은 Prisma 를 목으로 막아 `orderBy` 인자까지만
+   * 확인할 수 있고, 그룹을 둘로 갈라 이어 붙인 결과가 실제로 그 순서인지는 DB 가 있어야
+   * 보인다. 참여자 수 동률 키(관계 집계 정렬)는 이 저장소에서 처음 쓰는 기능이라 더욱 그렇다.
+   */
+  describe('마감 임박순으로 내려준다', () => {
+    it('참여 가능한 것이 먼저 오고 그 안에서 마감이 임박한 순이다', async () => {
+      // 마감이 먼 것을 **먼저** 심는다 — 등록순으로 정렬하면 이 순서가 그대로 나온다.
+      await seedEvent({
+        key: '30',
+        status: 'OPEN',
+        closesAt: secondsFromNow(7200),
+      });
+      await seedEvent({
+        key: '31',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedEvent({
+        key: '32',
+        status: 'SETTLED',
+        closesAt: secondsFromNow(-3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items.map((item) => item.title)).toEqual([
+        '9/5 두산 vs LG (31)', // 1시간 뒤 마감
+        '9/5 두산 vs LG (30)', // 2시간 뒤 마감
+        '9/5 두산 vs LG (32)', // 참여 불가 — 뒤로 간다
+      ]);
+    });
+
+    // 화면 마감이 지난 OPEN 행을 저장값으로 정렬하면 참여 가능 그룹 맨 앞에 앉는다.
+    // 응답에 CLOSED 라고 적힌 카드가 1번째에 오는 상태다.
+    it('화면 마감이 지난 OPEN 은 참여 가능 그룹에 끼지 않는다', async () => {
+      await seedEvent({
+        key: '33',
+        status: 'OPEN',
+        closesAt: secondsFromNow(CLOSE_MARGIN_SECONDS - 5),
+      });
+      await seedEvent({
+        key: '34',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items.map((item) => item.title)).toEqual([
+        '9/5 두산 vs LG (34)',
+        '9/5 두산 vs LG (33)',
+      ]);
+      expect(page.items[0]?.status).toBe('OPEN');
+    });
+
+    /**
+     * KBO 는 같은 시각에 여러 경기가 시작한다. `closesAt = startsAt − 30분` 이라 그 경기들의
+     * 마감은 **정확히 같고**, 동률 순서를 정해 두지 않으면 DB 가 매번 다르게 준다.
+     */
+    it('마감이 같으면 참여자가 많은 쪽이 위다', async () => {
+      const closesAt = secondsFromNow(3600);
+      const twoBettors = await seedEvent({
+        key: '35',
+        status: 'OPEN',
+        closesAt,
+      });
+      await seedEvent({ key: '36', status: 'OPEN', closesAt });
+      const oneBettor = await seedEvent({
+        key: '37',
+        status: 'OPEN',
+        closesAt,
+      });
+
+      await seedBet({
+        eventId: twoBettors,
+        userId: adminId,
+        walletAddress: ADMIN.walletAddress,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'CONFIRMED',
+      });
+      await seedBet({
+        eventId: twoBettors,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'CONFIRMED',
+      });
+      await seedBet({
+        eventId: oneBettor,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'CONFIRMED',
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items.map((item) => item.title)).toEqual([
+        '9/5 두산 vs LG (35)', // 2명
+        '9/5 두산 vs LG (37)', // 1명
+        '9/5 두산 vs LG (36)', // 0명
+      ]);
+    });
+
+    it('sort=createdAt 은 등록 최신순이다', async () => {
+      await seedEvent({
+        key: '38',
+        status: 'OPEN',
+        closesAt: secondsFromNow(7200),
+      });
+      await seedEvent({
+        key: '39',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined, '?sort=createdAt').expect(200));
+
+      expect(page.items.map((item) => item.title)).toEqual([
+        '9/5 두산 vs LG (39)', // 나중에 등록된 것이 먼저
+        '9/5 두산 vs LG (38)',
+      ]);
+    });
+
+    it('정의되지 않은 sort 값은 400 이다', async () => {
+      const response = await get(undefined, '?sort=title').expect(400);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
     });

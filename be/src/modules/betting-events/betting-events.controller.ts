@@ -50,7 +50,7 @@ export class BettingEventsController {
   @ApiOperation({
     summary: '이벤트 목록 조회 (공개)',
     description:
-      '**로그인 없이 부를 수 있다.** 전 상태 이벤트를 최신순으로 돌려준다. ' +
+      '**로그인 없이 부를 수 있다.** 전 상태 이벤트를 **마감 임박순**으로 돌려준다. ' +
       '`GET /api/v1/admin/betting-events` 와 필드가 같되 **관리자 응답에만 있는 칸이 하나 ' +
       '있다** — 아직 반영되지 않은 확정·취소 요청(`pendingFinalization`)이다. 취소는 마감 ' +
       '전에도 가능해서, 체인에 박히지도 않은 관리자의 의도가 공개 목록에 실리면 확정되지 ' +
@@ -58,6 +58,17 @@ export class BettingEventsController {
       '`status` 는 저장값이 아니라 조회 시점의 판정값이다 — 화면 마감(`closesAt − ' +
       'CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
       '참가 가능한 것만 보려면 `?status=OPEN` 을 쓴다.\n\n' +
+      '**정렬 기본값은 `sort=closesAt`** 이다 (S15P21A503-584). 단순 마감 오름차순이 아니라 ' +
+      '**참여 가능한 것이 먼저** 오고(마감 임박순) 그다음 나머지가 마감 내림차순(최근에 끝난 것 ' +
+      '먼저)으로 붙는다. 전 상태를 마감 오름차순으로 세우면 가장 오래전에 끝난 경기가 1번째로 ' +
+      '오기 때문이다. 마감 시각이 같으면 **참여자가 많은 쪽**이 위다 — KBO 는 같은 시각에 ' +
+      '여러 경기가 시작해 마감이 정확히 같은 경우가 흔하다. ' +
+      '그 참여자 수는 **카드의 `participantCount` 와 같은 값**이다 (확정된 베팅만 센다). ' +
+      '⚠️ 다만 마감이 같은 묶음이 쪽 경계에 걸치면 **그 너머까지 당겨 오지는 않는다** — ' +
+      '한 쪽 안에서 보이는 순서는 정확하되, 어느 카드가 그 쪽에 오는지는 마감과 `id` 가 정한다. ' +
+      '`sort=createdAt` 을 주면 등록 최신순이다 — 관리자 목록의 기본값과 같아진다.\n\n' +
+      '⚠️ 정렬이 보는 값은 **`closesAt`(마감)** 이고, `from`·`to` 가 거르는 값은 ' +
+      '**`startsAt`(경기 시작)** 이다. 둘은 30분 차이가 난다.\n\n' +
       '**필터 `status` · `q` · `from` · `to` 는 전부 선택이고 서로 AND 로 묶인다** ' +
       '(S15P21A503-583). `q` 는 제목 부분 일치이고 대소문자를 가리지 않는다. ' +
       '`from`·`to` 는 **KST 달력 날짜**(`YYYY-MM-DD`)이고 각각 단독으로 쓸 수 있으며, ' +
@@ -71,7 +82,8 @@ export class BettingEventsController {
       '개인 필드가 빈 화면으로 알리면 원인이 드러나지 않는다.',
   })
   @ApiEnvelope(BettingEventsPageDto, {
-    description: '조회 성공. 최신순, 페이지 정보는 `data` 안에 있다',
+    description:
+      '조회 성공. 마감 임박순(참여 가능한 것 먼저), 페이지 정보는 `data` 안에 있다',
   })
   @ApiErrorEnvelope(
     400,

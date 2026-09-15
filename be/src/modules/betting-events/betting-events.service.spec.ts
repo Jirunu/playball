@@ -261,6 +261,7 @@ type Mocks = {
   update: jest.Mock;
   findMany: jest.Mock;
   count: jest.Mock;
+  transaction: jest.Mock;
   findUnique: jest.Mock;
   groupBy: jest.Mock;
   betFindMany: jest.Mock;
@@ -289,6 +290,10 @@ function createService(): Mocks {
   // 전송 성공 뒤 확정·취소 요청을 남기는 INSERT (S15P21A503-325).
   const finalizationCreate = jest.fn().mockResolvedValue({ id: 1n });
   const finalizationFindMany = jest.fn().mockResolvedValue([]);
+  // 마감 임박순 목록이 네 쿼리를 한 스냅샷으로 묶는다 (S15P21A503-584). 실제 트랜잭션
+  // 경계는 e2e 가 보고, 여기서는 같은 클라이언트로 콜백을 실행하며 **격리 수준이 실려
+  // 나갔는지만** 인자로 확인한다.
+  const transaction = jest.fn((run: (tx: unknown) => unknown) => run(prisma));
   const prisma = {
     pendingEventMetadata: { create, delete: deletePending, update },
     bettingEvent: { findMany, count, findUnique, update: eventUpdate },
@@ -297,6 +302,7 @@ function createService(): Mocks {
       create: finalizationCreate,
       findMany: finalizationFindMany,
     },
+    $transaction: transaction,
   } as unknown as PrismaService;
   const adminTx = new FakeAdminTx();
   const chain = new FakeChain();
@@ -316,6 +322,7 @@ function createService(): Mocks {
     update,
     findMany,
     count,
+    transaction,
     findUnique,
     groupBy,
     betFindMany,
@@ -901,10 +908,11 @@ describe('BettingEventsService.listEvents', () => {
     );
   });
 
-  it('최신순으로 정렬하고 page 를 skip 으로 바꾼다', async () => {
+  // 기본 정렬은 마감 임박순으로 바뀌었다 (S15P21A503-584). 등록 최신순은 이제 명시해야 한다.
+  it('sort=createdAt 은 등록 최신순으로 정렬하고 page 를 skip 으로 바꾼다', async () => {
     const { service, findMany } = createService();
 
-    await service.listEvents(null, { page: 3, size: 20 });
+    await service.listEvents(null, { page: 3, size: 20, sort: 'createdAt' });
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -918,7 +926,7 @@ describe('BettingEventsService.listEvents', () => {
   it('기본값은 page 1 · size 20 이다', async () => {
     const { service, findMany } = createService();
 
-    const page = await service.listEvents(null, {});
+    const page = await service.listEvents(null, { sort: 'createdAt' });
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({ skip: 0, take: 20 }),
@@ -946,10 +954,16 @@ describe('BettingEventsService.listEvents', () => {
     expect(page.totalPages).toBe(0);
   });
 
+  /*
+    아래 상태·키워드 필터 스펙들은 **`sort=createdAt` 을 명시해 단일 쿼리 경로에서 본다**
+    (S15P21A503-584). 보려는 것은 where 조립이고 그것은 정렬과 무관한데, 기본 경로는 그룹을
+    둘로 갈라 `{ AND: [기본필터, 참여가능] }` 형태로 감싸므로 기대값이 읽는 사람에게
+    모순처럼 보인다. 그룹 경로에도 같은 필터가 걸린다는 것은 아래 별도 describe 에서 본다.
+  */
   it('status 를 안 주면 조건 없이 전 상태를 센다', async () => {
     const { service, findMany, count } = createService();
 
-    await service.listEvents(null, {});
+    await service.listEvents(null, { sort: 'createdAt' });
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: {} }),
@@ -962,7 +976,7 @@ describe('BettingEventsService.listEvents', () => {
     const { service, findMany, count } = createService();
     const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
 
-    await service.listEvents(null, { status: 'OPEN' });
+    await service.listEvents(null, { status: 'OPEN', sort: 'createdAt' });
 
     const where = { status: 'OPEN', closesAt: { gt: threshold } };
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
@@ -973,7 +987,7 @@ describe('BettingEventsService.listEvents', () => {
     const { service, findMany } = createService();
     const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
 
-    await service.listEvents(null, { status: 'CLOSED' });
+    await service.listEvents(null, { status: 'CLOSED', sort: 'createdAt' });
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -992,7 +1006,7 @@ describe('BettingEventsService.listEvents', () => {
     async (status) => {
       const { service, findMany } = createService();
 
-      await service.listEvents(null, { status });
+      await service.listEvents(null, { status, sort: 'createdAt' });
 
       expect(findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { status } }),
@@ -1017,7 +1031,7 @@ describe('BettingEventsService.listEvents', () => {
     it('q 를 제목 부분 일치로 걸고 대소문자를 가리지 않는다', async () => {
       const { service, findMany, count } = createService();
 
-      await service.listEvents(null, { q: 'kia' });
+      await service.listEvents(null, { q: 'kia', sort: 'createdAt' });
 
       const where = { title: { contains: 'kia', mode: 'insensitive' } };
       expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
@@ -1029,7 +1043,7 @@ describe('BettingEventsService.listEvents', () => {
     it('from 단독이면 startsAt 하한만 건다', async () => {
       const { service, findMany } = createService();
 
-      await service.listEvents(null, { from: '2026-09-14' });
+      await service.listEvents(null, { from: '2026-09-14', sort: 'createdAt' });
 
       expect(findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { startsAt: { gte: FROM_GTE } } }),
@@ -1039,7 +1053,7 @@ describe('BettingEventsService.listEvents', () => {
     it('to 단독이면 startsAt 상한만 건다', async () => {
       const { service, findMany } = createService();
 
-      await service.listEvents(null, { to: '2026-09-14' });
+      await service.listEvents(null, { to: '2026-09-14', sort: 'createdAt' });
 
       expect(findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { startsAt: { lt: TO_LT } } }),
@@ -1050,7 +1064,11 @@ describe('BettingEventsService.listEvents', () => {
     it('from 과 to 가 같으면 그날 하루를 KST 로 덮는다', async () => {
       const { service, findMany } = createService();
 
-      await service.listEvents(null, { from: '2026-09-14', to: '2026-09-14' });
+      await service.listEvents(null, {
+        from: '2026-09-14',
+        to: '2026-09-14',
+        sort: 'createdAt',
+      });
 
       expect(findMany).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1068,6 +1086,7 @@ describe('BettingEventsService.listEvents', () => {
         status: 'CLOSED',
         q: '한화',
         from: '2026-09-14',
+        sort: 'createdAt',
       });
 
       expect(findMany).toHaveBeenCalledWith(
@@ -1141,10 +1160,246 @@ describe('BettingEventsService.listEvents', () => {
     });
   });
 
+  /**
+   * 마감 임박순 기본 정렬 (S15P21A503-584).
+   *
+   * *"참여 가능"* 이 컬럼이 아니라 파생값이라 Prisma `orderBy` 로 표현되지 않는다. 그래서
+   * 그룹을 쿼리 둘로 가르는데, **여기서 보는 것은 그 두 쿼리가 옳게 만들어지는가**다 —
+   * ⓐ 어느 그룹을 어떤 순서로 요청하는지 ⓑ 쪽이 두 그룹에 걸칠 때 skip·take 가 옳게
+   * 갈리는지 ⓒ 필터가 양쪽 그룹에 다 걸리는지 ⓓ 네 쿼리가 한 스냅샷을 보는지.
+   *
+   * ⚠️ **DB 가 실제로 그 순서로 돌려주는지는 여기서 증명되지 않는다.** 특히 참여자 수
+   * 동률 키(관계 집계 정렬)는 이 저장소에서 처음 쓰는 기능이라 e2e 가 따로 본다
+   * (`betting-events-list.e2e-spec.ts`).
+   */
+  describe('마감 임박순 기본 정렬', () => {
+    /** 참여 가능 조각. `?status=OPEN` 이 쓰는 것과 같은 모양이어야 한다. */
+    function participable(threshold: Date) {
+      return { status: 'OPEN', closesAt: { gt: threshold } };
+    }
+
+    /**
+     * DB 가 쓰는 동률 키는 `id` 뿐이다. **참여자 수는 DB 로 정렬하지 않는다** — 조건을 걸 수
+     * 없어 접수·거절까지 세어지기 때문이고, 조회 뒤 정확한 수로 다시 세운다(아래 재배열 스펙).
+     */
+    const TIE = [{ id: 'asc' }];
+
+    it('참여 가능한 그룹을 마감 오름차순으로 먼저 읽는다', async () => {
+      const { service, findMany, count } = createService();
+      const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+      count.mockResolvedValue(3);
+
+      await service.listEvents(null, {});
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { AND: [{}, participable(threshold)] },
+          orderBy: [{ closesAt: 'asc' }, ...TIE],
+          skip: 0,
+          take: 3,
+        }),
+      );
+    });
+
+    // 나머지를 오름차순으로 두면 가장 오래전에 끝난 경기가 그 그룹 맨 앞에 온다.
+    it('나머지 그룹은 마감 내림차순이고 참여 가능의 여집합이다', async () => {
+      const { service, findMany, count } = createService();
+      const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+      // 참여 가능 0건 · 전체 5건 → 이 쪽은 나머지 그룹만으로 채워진다.
+      count.mockResolvedValueOnce(5).mockResolvedValueOnce(0);
+
+      await service.listEvents(null, { size: 8 });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { AND: [{}, { NOT: participable(threshold) }] },
+          orderBy: [{ closesAt: 'desc' }, ...TIE],
+          skip: 0,
+          take: 8,
+        }),
+      );
+    });
+
+    it('쪽이 두 그룹에 걸치면 skip·take 를 나눠 요청한다', async () => {
+      const { service, findMany, count } = createService();
+      // 전체 12건 중 참여 가능 5건. 1쪽(8건)은 5 + 3 으로 갈린다.
+      count.mockResolvedValueOnce(12).mockResolvedValueOnce(5);
+
+      await service.listEvents(null, { size: 8 });
+
+      expect(findMany).toHaveBeenCalledTimes(2);
+      expect(findMany).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ skip: 0, take: 5 }),
+      );
+      expect(findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ skip: 0, take: 3 }),
+      );
+    });
+
+    it('쪽이 나머지 그룹 안에만 있으면 참여 가능 쿼리를 보내지 않는다', async () => {
+      const { service, findMany, count } = createService();
+      count.mockResolvedValueOnce(30).mockResolvedValueOnce(5);
+
+      // 2쪽 = 8~15번째. 참여 가능 5건을 이미 지났다.
+      await service.listEvents(null, { page: 2, size: 8 });
+
+      expect(findMany).toHaveBeenCalledTimes(1);
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skip: 3, take: 8 }),
+      );
+    });
+
+    it('마지막 쪽을 넘어가면 아무 쿼리도 보내지 않는다', async () => {
+      const { service, findMany, count } = createService();
+      count.mockResolvedValueOnce(3).mockResolvedValueOnce(3);
+
+      const page = await service.listEvents(null, { page: 5, size: 8 });
+
+      expect(findMany).not.toHaveBeenCalled();
+      expect(page.items).toHaveLength(0);
+      expect(page.totalElements).toBe(3);
+    });
+
+    // 필터를 한쪽 그룹에만 걸면 ?status=… 이나 ?q=… 가 반쪽짜리로 돈다.
+    it('필터가 두 그룹 모두에 걸린다', async () => {
+      const { service, findMany, count } = createService();
+      const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+      const base = { title: { contains: '한화', mode: 'insensitive' } };
+      count.mockResolvedValueOnce(12).mockResolvedValueOnce(5);
+
+      await service.listEvents(null, { q: '한화', size: 8 });
+
+      expect(findMany).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          where: { AND: [base, participable(threshold)] },
+        }),
+      );
+      expect(findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: { AND: [base, { NOT: participable(threshold) }] },
+        }),
+      );
+    });
+
+    // 두 조회 사이에 인덱서가 status 를 커밋하면 한 쪽에 같은 카드가 두 번 실린다.
+    it('네 쿼리를 RepeatableRead 트랜잭션으로 묶는다', async () => {
+      const { service, transaction } = createService();
+
+      await service.listEvents(null, {});
+
+      expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'RepeatableRead',
+      });
+    });
+
+    /**
+     * 조회 뒤 재배열 (S15P21A503-584).
+     *
+     * DB 는 마감·`id` 로만 세우고, **정확한 참여자 수를 손에 쥔 뒤** 마감이 같은 구간만 다시
+     * 세운다. 접수·거절까지 세는 관계 집계로 정렬하면 *"2명 카드가 3명 카드 위"* 가 된다.
+     */
+    describe('마감이 같은 구간을 정확한 참여자 수로 다시 세운다', () => {
+      const CLOSES_AT = new Date('2026-09-05T09:00:00.000Z');
+
+      /** `bet.groupBy` 가 돌려주는 모양. `_count` 가 그 선택지에 건 행 수다. */
+      function sumRow(eventId: bigint, count: number) {
+        return {
+          eventId,
+          optionIndex: 0,
+          _sum: { amount: 1000n },
+          _count: count,
+        };
+      }
+
+      it('참여자가 많은 쪽을 위로 올린다', async () => {
+        const { service, findMany, count, groupBy } = createService();
+        count.mockResolvedValue(3);
+        // DB 는 id 순으로 준다 — 참여자 수는 이 순서와 무관하다.
+        findMany.mockResolvedValue([
+          eventRow({ id: 10n, closesAt: CLOSES_AT }),
+          eventRow({ id: 11n, closesAt: CLOSES_AT }),
+          eventRow({ id: 12n, closesAt: CLOSES_AT }),
+        ]);
+        groupBy.mockResolvedValue([sumRow(11n, 3), sumRow(12n, 1)]);
+
+        const page = await service.listEvents(null, {});
+
+        expect(page.items.map((item) => item.id)).toEqual(['11', '12', '10']);
+        expect(page.items.map((item) => item.participantCount)).toEqual([
+          3, 1, 0,
+        ]);
+      });
+
+      // 마감이 다르면 참여자가 아무리 많아도 위로 올라오면 안 된다 — 마감 임박이 1차 기준이다.
+      it('마감이 다르면 섞지 않는다', async () => {
+        const { service, findMany, count, groupBy } = createService();
+        count.mockResolvedValue(2);
+        findMany.mockResolvedValue([
+          eventRow({ id: 10n, closesAt: CLOSES_AT }),
+          eventRow({
+            id: 11n,
+            closesAt: new Date(CLOSES_AT.getTime() + 60_000),
+          }),
+        ]);
+        groupBy.mockResolvedValue([sumRow(11n, 5)]);
+
+        const page = await service.listEvents(null, {});
+
+        expect(page.items.map((item) => item.id)).toEqual(['10', '11']);
+      });
+
+      // 마감이 같아도 참여 가능한 것과 끝난 것은 다른 그룹이다. 그룹 경계를 넘으면 안 된다.
+      it('그룹이 다르면 마감이 같아도 섞지 않는다', async () => {
+        const { service, findMany, count, groupBy } = createService();
+        count.mockResolvedValue(2);
+        findMany.mockResolvedValue([
+          eventRow({ id: 10n, status: 'OPEN', closesAt: CLOSES_AT }),
+          eventRow({ id: 11n, status: 'SETTLED', closesAt: CLOSES_AT }),
+        ]);
+        groupBy.mockResolvedValue([sumRow(11n, 5)]);
+
+        const page = await service.listEvents(null, {});
+
+        expect(page.items.map((item) => item.id)).toEqual(['10', '11']);
+      });
+
+      it('sort=createdAt 에서는 재배열하지 않는다', async () => {
+        const { service, findMany, count, groupBy } = createService();
+        count.mockResolvedValue(2);
+        findMany.mockResolvedValue([
+          eventRow({ id: 10n, closesAt: CLOSES_AT }),
+          eventRow({ id: 11n, closesAt: CLOSES_AT }),
+        ]);
+        groupBy.mockResolvedValue([sumRow(11n, 5)]);
+
+        const page = await service.listEvents(null, { sort: 'createdAt' });
+
+        expect(page.items.map((item) => item.id)).toEqual(['10', '11']);
+      });
+    });
+
+    it('sort=createdAt 은 그룹을 가르지 않고 한 번만 조회한다', async () => {
+      const { service, findMany, count, transaction } = createService();
+      count.mockResolvedValue(3);
+
+      await service.listEvents(null, { sort: 'createdAt' });
+
+      expect(findMany).toHaveBeenCalledTimes(1);
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+      );
+      expect(transaction).not.toHaveBeenCalled();
+    });
+  });
+
   it('선택지를 번호 오름차순으로 요청한다', async () => {
     const { service, findMany } = createService();
 
-    await service.listEvents(null, {});
+    await service.listEvents(null, { sort: 'createdAt' });
 
     const [args] = findMany.mock.calls[0] as [
       { select: { options: { orderBy: unknown } } },
@@ -1339,7 +1594,7 @@ describe('BettingEventsService.listEvents', () => {
     it('경기 7칸을 상세와 같게 요청한다', async () => {
       const { service, findMany } = createService();
 
-      await service.listEvents(null, {});
+      await service.listEvents(null, { sort: 'createdAt' });
 
       const [args] = findMany.mock.calls[0] as [
         { select: { kboGame: { select: Record<string, boolean> } } },

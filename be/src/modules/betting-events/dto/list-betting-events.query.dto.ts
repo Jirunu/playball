@@ -28,6 +28,15 @@ export const MAX_SIZE = 100;
 export const MAX_QUERY_LENGTH = 200;
 
 /**
+ * 목록 정렬 키 (S15P21A503-584).
+ *
+ * `closesAt` 은 단순 오름차순이 아니라 **복합 정렬**이다 — 참여 가능한 것 먼저(마감 임박순),
+ * 그다음 나머지(마감 내림차순). 단순 오름차순이면 가장 오래전에 끝난 경기가 1번째로 온다.
+ */
+export const EVENT_SORTS = ['closesAt', 'createdAt'] as const;
+export type EventSort = (typeof EVENT_SORTS)[number];
+
+/**
  * 달력 날짜 **모양**만 본다 (S15P21A503-583).
  *
  * ⚠️ `2026-02-31` 처럼 **없는 날짜는 여기서 못 거른다.** 실존 여부와 `from ≤ to` 는
@@ -37,9 +46,12 @@ const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * 이벤트 목록 조회 쿼리 DTO.
- * 정렬은 createdAt 내림차순으로 고정된다.
  *
  * `status` · `q` · `from` · `to` 는 전부 선택이고 **서로 AND 로 묶인다.**
+ *
+ * 정렬 기본값은 **경로마다 다르다** — 공개 목록은 `closesAt`, 관리자 목록은 `createdAt` 이다
+ * (S15P21A503-584). 그래서 여기에 `default` 를 적지 않는다. 적으면 DTO 가 값을 채워 버려
+ * 호출자가 자기 기본값을 정할 수 없다.
  */
 export class ListBettingEventsQueryDto {
   @ApiPropertyOptional({
@@ -75,6 +87,18 @@ export class ListBettingEventsQueryDto {
   @IsOptional()
   @IsIn(BETTING_EVENT_STATUSES)
   status?: BettingEventStatus;
+
+  @ApiPropertyOptional({
+    description:
+      '**기본값은 경로마다 다르다** — 공개 목록은 `closesAt`, 관리자 목록은 `createdAt` 이다.\n\n' +
+      '`closesAt` 은 단순 오름차순이 아니다. **참여 가능한 것이 먼저 오고**(마감 임박순), ' +
+      '그다음 나머지가 마감 내림차순(최근에 끝난 것 먼저)으로 붙는다. 마감 시각이 같으면 ' +
+      '**참여자가 많은 쪽**이 위다.',
+    enum: EVENT_SORTS,
+  })
+  @IsOptional()
+  @IsIn(EVENT_SORTS)
+  sort?: EventSort;
 
   @ApiPropertyOptional({
     description:
