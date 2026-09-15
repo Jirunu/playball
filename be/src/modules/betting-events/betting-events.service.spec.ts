@@ -1000,6 +1000,147 @@ describe('BettingEventsService.listEvents', () => {
     },
   );
 
+  /**
+   * 키워드·경기일 필터 (S15P21A503-583).
+   *
+   * 이 티켓이 하는 일은 **where 를 조립하는 것**이라 목으로 전부 보인다. 확인할 것은
+   * 넷이다 — (1) 안 준 필터가 where 에 없는가, (2) KST 달력 날짜가 UTC 경계로 옳게
+   * 바뀌는가, (3) 상태 필터와 **AND 로** 묶이는가, (4) `count` 와 `findMany` 가 같은
+   * where 를 보는가. 마지막 것은 지금도 그렇지만 필터가 늘어 어긋날 여지가 생겼다.
+   */
+  describe('키워드·경기일 필터', () => {
+    /** `from=2026-09-14` 의 하한. 그날 00:00 KST = 전날 15:00 UTC. */
+    const FROM_GTE = new Date('2026-09-13T15:00:00.000Z');
+    /** `to=2026-09-14` 의 상한. 다음 날 00:00 KST 미만 = 그날 15:00 UTC 미만. */
+    const TO_LT = new Date('2026-09-14T15:00:00.000Z');
+
+    it('q 를 제목 부분 일치로 걸고 대소문자를 가리지 않는다', async () => {
+      const { service, findMany, count } = createService();
+
+      await service.listEvents(null, { q: 'kia' });
+
+      const where = { title: { contains: 'kia', mode: 'insensitive' } };
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(count).toHaveBeenCalledWith({ where });
+    });
+
+    // 카드에 날짜로 찍히는 값이 startsAt 이다. closesAt 으로 거르면 마감과 경기가 날짜
+    // 경계를 넘는 이벤트에서 "9/14 로 검색했는데 09.15 카드가 나온다" 가 된다.
+    it('from 단독이면 startsAt 하한만 건다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { from: '2026-09-14' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { startsAt: { gte: FROM_GTE } } }),
+      );
+    });
+
+    it('to 단독이면 startsAt 상한만 건다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { to: '2026-09-14' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { startsAt: { lt: TO_LT } } }),
+      );
+    });
+
+    // 같은 날짜를 양쪽에 주면 그 하루가 통째로 잡혀야 한다 — KST 양끝 포함이다.
+    it('from 과 to 가 같으면 그날 하루를 KST 로 덮는다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { from: '2026-09-14', to: '2026-09-14' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { startsAt: { gte: FROM_GTE, lt: TO_LT } },
+        }),
+      );
+    });
+
+    // 필터가 OR 로 읽히면 ?status=CLOSED&q=… 가 열린 이벤트까지 돌려준다.
+    it('status 와 AND 로 묶인다 — 상태 조각 옆에 형제로 붙는다', async () => {
+      const { service, findMany } = createService();
+      const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+
+      await service.listEvents(null, {
+        status: 'CLOSED',
+        q: '한화',
+        from: '2026-09-14',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            OR: [
+              { status: 'CLOSED' },
+              { status: 'OPEN', closesAt: { lte: threshold } },
+            ],
+            title: { contains: '한화', mode: 'insensitive' },
+            startsAt: { gte: FROM_GTE },
+          },
+        }),
+      );
+    });
+
+    it('from > to 는 400 이다', async () => {
+      const { service, findMany } = createService();
+
+      const call = service.listEvents(null, {
+        from: '2026-09-20',
+        to: '2026-09-14',
+      });
+
+      await expect(call).rejects.toMatchObject({
+        code: ERROR_CODES.VALIDATION_FAILED,
+        status: HttpStatus.BAD_REQUEST,
+      });
+      expect(findMany).not.toHaveBeenCalled();
+    });
+
+    // 모양(YYYY-MM-DD)은 DTO 정규식이 보지만, 달력에 없는 날짜는 거기서 안 걸린다.
+    // Date.UTC 가 다음 달로 굴려 버리므로 조용히 엉뚱한 범위가 될 자리다.
+    it('from 이 달력에 없는 날짜면 400 이다', async () => {
+      const { service } = createService();
+
+      const call = service.listEvents(null, { from: '2026-02-31' });
+
+      await expect(call).rejects.toBeInstanceOf(AppException);
+      await expect(call).rejects.toMatchObject({
+        details: [{ field: 'from', reasons: ['from must be a real date'] }],
+      });
+    });
+
+    it('to 가 달력에 없는 날짜면 400 이다', async () => {
+      const { service } = createService();
+
+      const call = service.listEvents(null, { to: '2026-13-01' });
+
+      await expect(call).rejects.toMatchObject({
+        details: [{ field: 'to', reasons: ['to must be a real date'] }],
+      });
+    });
+
+    it('관리자 목록에도 같은 필터가 걸린다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        q: '한화',
+        from: '2026-09-14',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            title: { contains: '한화', mode: 'insensitive' },
+            startsAt: { gte: FROM_GTE },
+          },
+        }),
+      );
+    });
+  });
+
   it('선택지를 번호 오름차순으로 요청한다', async () => {
     const { service, findMany } = createService();
 

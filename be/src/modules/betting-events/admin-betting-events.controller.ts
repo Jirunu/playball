@@ -116,15 +116,20 @@ export class AdminBettingEventsController {
       '`myBetPlaced` 는 **공개 목록과 같은 칸**이며 값도 조회자(= 이 관리자) 기준이다 ' +
       '(S15P21A503-554). 두 경로가 같은 페이지 조회를 공유하는 설계라 한쪽에만 칸을 ' +
       '만들려면 DTO 상속을 쪼개야 해서, 의도적으로 다른 칸은 `pendingFinalization` 하나로 ' +
-      '유지했다.',
+      '유지했다.\n\n' +
+      '**필터 `status` · `q` · `from` · `to` 도 공개 목록과 같다**(S15P21A503-583). ' +
+      '같은 페이지 조회를 공유하므로 공개 목록에 붙은 필터가 여기에도 함께 붙는다 — ' +
+      '의도한 동작이다. `q` 는 제목 부분 일치(대소문자 무시), `from`·`to` 는 **KST 달력 ' +
+      '날짜**(`YYYY-MM-DD`)로 **`startsAt`(경기 시작)** 범위를 양끝 포함해 거른다.',
   })
   @ApiEnvelope(AdminBettingEventsPageDto, {
     description: '조회 성공. 최신순, 페이지 정보는 `data` 안에 있다',
   })
   @ApiErrorEnvelope(
     400,
-    '`page` · `size` · `status` 가 규칙을 벗어났다(VALIDATION_FAILED). ' +
-      '정의되지 않은 파라미터를 보낸 경우도 포함한다 — 오타를 조용히 삼키지 않는다',
+    '`page` · `size` · `status` · `q` 가 규칙을 벗어났다(VALIDATION_FAILED). ' +
+      '`from`·`to` 가 `YYYY-MM-DD` 가 아니거나, 달력에 없는 날짜이거나, `from > to` 인 ' +
+      '경우도 같다. 정의되지 않은 파라미터를 보낸 경우도 포함한다 — 오타를 조용히 삼키지 않는다',
   )
   @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
   @ApiErrorEnvelope(403, '관리자가 아니다(FORBIDDEN)')
