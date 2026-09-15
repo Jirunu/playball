@@ -33,6 +33,55 @@ const STORED_TEAM = {
   newsSummary: '두산은 최근 5경기 중 3승을 거뒀다.',
   recentForm: '최근 5경기 3승 2패',
   headToHead: '8승 0무 4패',
+  recentLineup: [{ order: 1, position: '중견수', player: '두산1번', war: 1.2 }],
+  keyPlayers: [
+    {
+      category: 'win_contribution',
+      rank: '1위',
+      player: '두산타자',
+      value: '+41.0% (07월19일)',
+      detail: '4타수 2안타',
+    },
+  ],
+  teamRecord: {
+    era: 4.82,
+    avg: 0.269,
+    avgRunsScored: 4.7,
+    avgRunsAllowed: 5.3,
+  },
+  starterAnalysis: {
+    pitcher: {
+      player: '두산선발',
+      style: '우투우타',
+      record: '시즌 3승 9패',
+      era: 5.01,
+      war: 1.36,
+      games: 22,
+      avgInnings: 5.1,
+      qs: 9,
+      whip: 1.51,
+    },
+    pitches: [{ type: '직구', usageRate: '35.2%', avgSpeed: '145.3km/h' }],
+  },
+};
+
+/**
+ * S15P21A503-597 **이전에** 수집된 줄. 네 칸이 통째로 없다.
+ *
+ * `ai_contents` 는 경기당 한 줄이 한 번 쓰이고 끝이라 **이 모양이 계속 남는다** — 덮어쓰기도
+ * 마이그레이션도 없다. 저장 스키마가 네 칸을 필수로 요구하면 지난 경기 전부가 500 이 된다.
+ */
+const STORED_TEAM_BEFORE_597 = {
+  team: '두산',
+  rank: '3',
+  wins: '8',
+  losses: '7',
+  draws: '0',
+  winRate: '0.533',
+  gamesBehind: '2.0',
+  newsSummary: '두산은 최근 5경기 중 3승을 거뒀다.',
+  recentForm: '최근 5경기 3승 2패',
+  headToHead: '8승 0무 4패',
 };
 
 const STORED_BRIEF: PregameBrief = {
@@ -244,6 +293,49 @@ describe('저장된 JSON 이 깨졌을 때 — 404 로 감추지 않는다', () 
     await expect(service.getPregameBrief('12')).resolves.toMatchObject({
       away: { team: '두산' },
     });
+  });
+
+  /**
+   * S15P21A503-597 이 네 칸을 더하면서 생긴 자리.
+   *
+   * 위 "쓰이지 않게 된 키" 와 **방향이 반대다** — 저쪽은 옛 줄에 키가 남는 경우고 이쪽은
+   * 옛 줄에 키가 **없는** 경우다. 저쪽은 zod 가 알아서 버리지만 이쪽은 막지 않으면 던진다.
+   */
+  it('597 이전에 저장된 줄도 500 이 아니라 정상 응답이다', async () => {
+    const { service } = makeService({
+      event: { kboGame: { id: 7n } },
+      stored: storedRow({
+        away: STORED_TEAM_BEFORE_597,
+        home: { ...STORED_TEAM_BEFORE_597, team: '키움' },
+      }),
+    });
+
+    const result = await service.getPregameBrief('12');
+
+    // 네 칸이 `undefined` 가 아니라 `null` 이어야 한다 — 응답 계약이 "값이 없으면 null" 이다.
+    expect(result.away.recentLineup).toBeNull();
+    expect(result.away.keyPlayers).toBeNull();
+    expect(result.away.teamRecord).toBeNull();
+    expect(result.away.starterAnalysis).toBeNull();
+    // 기존 칸은 그대로 나간다.
+    expect(result.away.headToHead).toBe('8승 0무 4패');
+  });
+
+  it('597 이후에 저장된 줄은 네 칸을 그대로 돌려준다', async () => {
+    const { service } = makeService({
+      event: { kboGame: { id: 7n } },
+      stored: storedRow(),
+    });
+
+    const result = await service.getPregameBrief('12');
+
+    expect(result.away.recentLineup).toEqual([
+      { order: 1, position: '중견수', player: '두산1번', war: 1.2 },
+    ]);
+    expect(result.away.teamRecord?.era).toBe(4.82);
+    expect(result.away.starterAnalysis?.pitches).toEqual([
+      { type: '직구', usageRate: '35.2%', avgSpeed: '145.3km/h' },
+    ]);
   });
 });
 

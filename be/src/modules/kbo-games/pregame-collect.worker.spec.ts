@@ -52,6 +52,11 @@ function teamBrief(team: string) {
     newsSummary: `${team} 선발 발표`,
     recentForm: '최근 5경기 3승 2패',
     headToHead: '4승 0무 2패',
+    // S15P21A503-597 의 네 칸. 이 스펙이 보는 것과 무관해서 전부 `null` 로 둔다.
+    recentLineup: null,
+    keyPlayers: null,
+    teamRecord: null,
+    starterAnalysis: null,
   };
 }
 
