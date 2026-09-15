@@ -1,14 +1,16 @@
 import type { GameRelay } from '@/features/game-info/model/relayTypes'
-import type { PregameBrief } from '@/features/game-info/model/types'
+import type { AiAnswer, AskQuestionParams, PregameBrief } from '@/features/game-info/model/types'
 
 /**
  * 화면이 호출하는 AI 경기 정보 경계.
  *
- * **지금은 사전 정보와 실시간 중계 둘이다.** 계약(`docs/ai_api_contract.md`)에는 질의응답·사후
- * 요약도 있지만 각각 별도 티켓이다 — 쓸 사람이 그때 메서드를 더한다. 미리 만들지 않는다.
+ * **지금은 사전 정보 · 실시간 중계 · 질의응답 셋이다.** 계약(`docs/ai_api_contract.md`)의
+ * 사후 요약은 아직 부르는 화면이 없어 두지 않는다 — 쓸 사람이 그때 메서드를 더한다.
  *
- * **두 조회가 한 포트를 쓴다.** 같은 AI 도메인이고, 어댑터를 나누면 `VITE_GAME_INFO_ADAPTER`
+ * **셋이 한 포트를 쓴다.** 같은 AI 도메인이고, 어댑터를 나누면 `VITE_GAME_INFO_ADAPTER`
  * 같은 키를 하나 더 만들어 세 곳에 등록해야 한다 (S15P21A503-508 이 겪은 부담).
+ * 질의응답을 쓰는 챗봇이 경기 상세 화면 밖에 있지만, 그것은 **화면의 위치**이지
+ * 도메인이 갈린다는 뜻이 아니다.
  */
 export interface GameInfoAdapter {
   /**
@@ -29,4 +31,21 @@ export interface GameInfoAdapter {
    * `RELAY_UPSTREAM_FAILED` 는 **재시도 가능**이라 다음 폴에서 저절로 회복된다.
    */
   getRelay(eventId: string, signal?: AbortSignal): Promise<GameRelay>
+
+  /**
+   * 질문 하나에 답을 받는다.
+   *
+   * 🔴 **로그인한 방문자에게만 부른다.** 중계와 같은 이유다 — 비로그인으로 부르면 401 이
+   * 세션을 내린다. 화면은 비로그인이면 대화창 대신 로그인 유도를 보여준다
+   * (S15P21A503-602 의 원칙).
+   *
+   * 🔴 **생성이라서 `AbortSignal` 을 받지 않는다** (`coding.md` 규칙 9). 끊어도 LLM 호출은
+   * 이미 나갔다. 화면이 요청 중 전송을 잠그는 것으로 대신한다.
+   *
+   * ⚠️ **느리다** — 보통 5초 안팎, 서버 타임아웃 15초. 로딩을 반드시 보여준다.
+   *
+   * ⚠️ 502 `AI_UNAVAILABLE` 는 **재시도 가능**이다. `isRetryableError` 가 500번대를 이미
+   * 참으로 판정하므로 따로 코드를 보지 않아도 된다.
+   */
+  askQuestion(params: AskQuestionParams): Promise<AiAnswer>
 }

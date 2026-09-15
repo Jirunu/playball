@@ -2,3 +2,14 @@
 export { default as LiveRelayPanel } from './components/LiveRelayPanel'
 export { default as PregameBriefPanel } from './components/PregameBriefPanel'
 export type { PregameBrief, PregameTeamBrief } from './model/types'
+
+/*
+  질의응답은 **다른 feature(`chatbot`)가 부른다.** 사전 정보·중계와 달리 화면이 이 feature
+  안에 없어서, 패널이 아니라 어댑터와 타입을 내보낸다.
+
+  챗봇 쪽에 어댑터를 따로 두지 않는 이유는 포트 주석에 있다 — 같은 AI 도메인이고 env 키를
+  하나 더 만들 이유가 없다.
+*/
+export { gameInfoAdapter } from './adapters/gameInfoAdapter'
+export { QUESTION_MAX_LENGTH } from './model/types'
+export type { AiAnswer, AskQuestionParams } from './model/types'

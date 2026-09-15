@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import { useAuth } from '@/features/auth'
+import { HERO_SLOT_ID } from '@/features/chatbot'
 import RewardDialog from '@/features/landing/components/RewardDialog'
 
 /**
@@ -124,13 +125,19 @@ export default function HeroPrompt() {
         </div>
 
         {/*
-          말풍선을 띄우는 캐릭터 자리. **아직 정해지지 않았다** (2026-09-11) — 자리만
-          잡아 두고 원이 들어간다. 장식이라 스크린리더에서 감춘다.
+          말풍선을 띄우는 캐릭터(마이볼)가 앉는 자리 (S15P21A503-527).
+
+          🔴 **여기서 캐릭터를 그리지 않는다.** 챗봇은 앱 셸이 한 번만 그리는 전역 요소라
+          (`App.tsx` 의 `<ChatbotDock/>`), 이 화면이 두 번째를 그리면 공이 둘이 된다.
+          이 칸이 하는 일은 **크기와 위치를 알려 주는 것뿐**이고, 챗봇이 `id` 로 찾아와
+          그 위에 자기를 놓는다.
+
+          그래서 비워 두지만 **`h-56 w-56` 은 그대로 둔다** — 이 칸이 폭을 차지하지 않으면
+          말풍선이 오른쪽까지 늘어나 캐릭터가 그 위에 겹친다.
+
+          장식이라 스크린리더에서 감춘다. 누를 수 있는 것은 챗봇 쪽 버튼이고 그쪽에 이름이 있다.
         */}
-        <div
-          aria-hidden="true"
-          className="h-56 w-56 shrink-0 rounded-full border-2 border-dashed border-n-300 bg-n-0/60"
-        />
+        <div aria-hidden="true" className="h-56 w-56 shrink-0" id={HERO_SLOT_ID} />
       </section>
 
       {isRewardOpen ? (

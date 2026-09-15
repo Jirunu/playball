@@ -1,9 +1,15 @@
 import { ApiError } from '@/app/api/client'
+import { parseAiAnswer } from '@/features/game-info/api/aiQuestionApi'
 import { parsePregameBrief } from '@/features/game-info/api/pregameBriefApi'
 import { parseGameRelay } from '@/features/game-info/api/relayApi'
 import type { GameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapterPort'
 import { RELAY_NOT_AVAILABLE, type GameRelay } from '@/features/game-info/model/relayTypes'
-import { PREGAME_BRIEF_NOT_READY, type PregameBrief } from '@/features/game-info/model/types'
+import {
+  PREGAME_BRIEF_NOT_READY,
+  type AiAnswer,
+  type AskQuestionParams,
+  type PregameBrief,
+} from '@/features/game-info/model/types'
 
 const LATENCY_MS = 200
 
@@ -233,9 +239,49 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
   },
 }
 
-function delay(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, LATENCY_MS))
+function delay(ms: number = LATENCY_MS): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
+
+/* ── 질의응답 씨앗 ── */
+
+/**
+ * 질의응답만 지연이 길다. 실서버가 5초 안팎이라 200ms 로 두면 **로딩 상태를 한 번도 못 보고
+ * 만들게 된다.** 개발이 답답하지 않을 만큼만 줄였다.
+ */
+const AI_LATENCY_MS = 2400
+
+/**
+ * 가드레일을 재현하는 낱말.
+ *
+ * ⚠️ **실서버의 판정 규칙이 아니다.** 진짜 판정은 AI 안에서 끝나고
+ * (`ai/kbo-chatbot/guardrails.py`) 목록도 여기보다 넓다. 여기 있는 것은 **화면이 가드레일
+ * 응답을 그리는 갈래를 개발 중에 눌러 볼 수단**이다. 두 곳을 맞추려 하지 않는다 — 맞출 수도
+ * 없고, 맞추려 들면 목업이 사양인 척하게 된다.
+ */
+const BANNED_HINTS = ['이길', '이겨', '승패', '예측', '추천', '확률'] as const
+
+/**
+ * 아는 질문과 답.
+ *
+ * 배열인 이유는 `noUncheckedIndexedAccess` 다 — 객체로 두면 조회 결과가 `string | undefined`
+ * 라 화면에 닿기 전에 한 번 더 걸러야 한다. 튜플 배열은 `find` 가 준 원소를 그대로 쓴다.
+ *
+ * 문구는 **전부 사실 정보다.** 목업이라도 예측·추천을 쓰지 않는다 — 여기 한 줄이 그대로
+ * 시연 화면에 뜬다.
+ */
+const ANSWERS: readonly (readonly [string, string])[] = [
+  [
+    '일정',
+    '오늘은 5경기가 열려요. 잠실 LG-두산, 광주 KIA-삼성, 문학 SSG-한화, 사직 롯데-NC, 수원 KT-키움. 전부 18:30 시작이에요.',
+  ],
+  ['전적', 'LG는 최근 5경기 3승 2패, 두산은 2승 3패예요. 올 시즌 맞대결은 8승 8패로 같아요.'],
+  ['선발', '오늘 두산 선발은 벤자민, LG는 켈리예요. 벤자민은 시즌 8승 5패 평균자책점 3.12예요.'],
+  ['순위', '현재 1위는 LG 트윈스예요. 2위 KIA, 3위 SSG 순이고 LG와 KIA는 2게임 차예요.'],
+  ['충전', '상단 메뉴의 충전에서 테스트 토큰으로 포인트를 채울 수 있어요. 현금 결제는 없어요.'],
+  ['마일리지', '베팅 보상으로 쌓이는 화폐예요. 응모 이벤트 참여에 쓰고, 충전과 인출은 없어요.'],
+  ['정산', '경기 결과가 확정되면 스마트 컨트랙트가 정산해요. 끝나면 내 베팅에서 받아갈 수 있어요.'],
+]
 
 export class MockGameInfoAdapter implements GameInfoAdapter {
   async getPregameBrief(eventId: string): Promise<PregameBrief> {
@@ -268,5 +314,51 @@ export class MockGameInfoAdapter implements GameInfoAdapter {
       나머지 칸은 씨앗 그대로다 — 목업이 경기를 진행시키지는 않는다.
     */
     return parseGameRelay({ ...seed, fetchedAt: new Date().toISOString() })
+  }
+
+  /**
+   * 질의응답 목업.
+   *
+   * 🔴 **지연이 `LATENCY_MS`(200ms)가 아니라 2.4초다.** 실서버가 5초 안팎이라
+   * 200ms 로 두면 **로딩 상태를 한 번도 못 보고 만든다** — 스피너가 뜨자마자 사라져서
+   * 붙었는지 아닌지 알 수가 없다. 개발이 답답하지 않을 만큼만 줄인 값이다.
+   *
+   * 씨앗은 화면이 그려야 하는 **네 갈래**를 전부 재현한다. 하나라도 빠지면 그 갈래는
+   * 실서버를 붙이는 날 처음 그려진다.
+   */
+  async askQuestion(params: AskQuestionParams): Promise<AiAnswer> {
+    await delay(AI_LATENCY_MS)
+
+    const question = params.question.trim()
+
+    // ① 재시도 갈래. 502 는 `isRetryableError` 가 참으로 보므로 재시도 버튼이 뜬다.
+    if (question.includes('502') || question.includes('오류')) {
+      throw new ApiError(
+        'AI_UNAVAILABLE',
+        502,
+        'AI 응답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.',
+      )
+    }
+
+    // ② 가드레일 갈래. **오류가 아니다** — 200 에 정형 문구가 실려 온다.
+    if (BANNED_HINTS.some((hint) => question.includes(hint))) {
+      return parseAiAnswer({
+        answer:
+          '경기 결과 예측이나 승패 전망은 알려드릴 수 없어요. 대신 팀 순위, 최근 전적, ' +
+          '선발투수 같은 기록 정보는 얼마든지 알려드릴게요!',
+        isGuardrailTriggered: true,
+      })
+    }
+
+    // ③ 아는 질문. ④ 모르는 질문은 폴백 한 줄이다.
+    const known = ANSWERS.find(([keyword]) => question.includes(keyword))
+
+    return parseAiAnswer({
+      answer:
+        known === undefined
+          ? '그 질문은 아직 준비된 답이 없어요. 예시 질문을 눌러보시면 어떤 걸 물어볼 수 있는지 알 수 있어요.'
+          : known[1],
+      isGuardrailTriggered: false,
+    })
   }
 }
