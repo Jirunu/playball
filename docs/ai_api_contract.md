@@ -149,6 +149,32 @@ KBO 공식 사이트 ──→ kbo-scraper:8020 ──→ ai:8000 ──→ BE �
 | `.newsSummary` | `string` | 뉴스 기반 3~5문장 요약. **이 칸만 `null`이 안 온다** — 아래 참고 |
 | `.recentForm` | `string \| null` | `"최근 5경기 3승 2패"` — **경기 수가 앞에 붙는다** |
 | `.headToHead` | `string \| null` | `"8승 0무 4패"` — **승-무-패 순서다.** 흔히 쓰는 승-패-무가 아니다 |
+| `.recentLineup` | `object[] \| null` | 최근 라인업. `{ order, position, player, war }` — **9개 고정이 아니다** |
+| `.keyPlayers` | `object[] \| null` | 타자 승리기여·타율·OPS 상위 3명씩(팀당 9명). `{ category, rank, player, value, detail }` |
+| `.teamRecord` | `object \| null` | 팀 전력비교. `{ era, avg, avgRunsScored, avgRunsAllowed }` — **전부 숫자다** |
+| `.starterAnalysis` | `object \| null` | 오늘 선발투수. `{ pitcher, pitches }` |
+
+#### 라인업·키플레이어·전력분석 네 칸 (S15P21A503-597)
+
+자세한 칸 설명은 Swagger(`/docs`)에 있다. 화면이 먼저 알아야 할 것만 넷.
+
+**⚠️ 네 칸은 서로 독립으로 `null` 이다.** "다 있거나 다 없거나" 가 아니다. AI가 KBO 게임센터
+탭을 순서대로 눌러 모으는데 탭마다 성공 여부가 갈려서, **라인업만 비고 나머지 셋은 찬** 응답이
+정상 경로로 나온다. 하나가 `null` 이라고 나머지를 접지 않는다.
+
+**⚠️ `keyPlayers`는 양 팀이 같이 있거나 같이 없다.** BE가 양 팀 인원이 어긋나면 **양쪽 다
+`null`** 로 만든다 — 한쪽만 보여 주면 비교가 그 팀 쪽으로 기울기 때문이다(`ai/CLAUDE.md`의
+선별 편향 금지). 화면은 "원정만 있고 홈은 없는" 상태를 만날 일이 없다.
+**`recentLineup`은 다르다** — 이쪽은 개수가 크롤링된 만큼이라 원정 9명 / 홈 8명이 정상이다.
+
+**⚠️ `starterAnalysis.pitches: []`와 `starterAnalysis: null`은 다른 뜻이다.** 앞은 "구종
+정보만 없음"(투수 기록은 `pitcher`에 있다), 뒤는 "선발투수 정보 자체가 없음"이다. 접을 범위가
+다르다.
+
+**⚠️ 표기를 BE가 손대지 않는다.** `keyPlayers.category`는 `"win_contribution"`·`"avg"`·
+`"ops"` **영문 그대로**이고 한글 라벨은 화면이 정한다. `keyPlayers.rank`는 `"1위"`인데 같은
+응답의 팀 순위 `rank`는 `"3"`이다 — **표기가 다르고, 맞추지 않는다.** `usageRate`(`"35.2%"`)·
+`avgSpeed`(`"145.3km/h"`)도 단위가 붙은 문자열 그대로다.
 
 #### ⚠️ `winRate`는 **승률**이다
 
@@ -501,6 +527,13 @@ AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCas
 | `news_summary_a/b` | `away/home.newsSummary` | 선발투수가 이 문장 안에 녹아 있다 · 값이 없으면 `"관련 뉴스 없음"` **문자열** |
 | `recent_form_a/b` | `away/home.recentForm` | 값이 없으면 `null` |
 | `head_to_head_a/b` | `away/home.headToHead` | 승-무-패 순서 · 값이 없으면 `null` |
+| `recent_lineup_a/b` | `away/home.recentLineup` | `-597`. `war`만 `null` 가능 · 개수는 크롤링된 만큼 |
+| `key_players_a/b` | `away/home.keyPlayers` | `-597`. **양 팀 인원이 다르면 BE가 양쪽 다 `null`로 만든다** |
+| `team_record_a/b` | `away/home.teamRecord` | `-597`. **일곱 칸 중 넷만 싣는다** — 아래 |
+| `starter_analysis_a/b` | `away/home.starterAnalysis` | `-597`. `pitches: []`는 정상값(≠ `null`) |
+| ~~`team_record_*.team`~~ | — | **BE가 뺐다.** `away/home.team`과 같은 사실인데 HTML 정규식 결과라 신뢰도가 낮다 |
+| ~~`team_record_*.season_record`~~ | — | **BE가 뺐다.** `"53승 69패 2무"` = `wins`/`losses`/`draws` |
+| ~~`team_record_*.recent_form`~~ | — | **BE가 뺐다.** `"승패패승패"` — `recentForm`과 같은 최근 5경기다(형식만 다르다) |
 | ~~`key_absence_a/b`~~ | — | **`-474`가 제거했다** (부상자) |
 | ~~`notable_facts_a/b`~~ | — | **`-474`가 제거했다** (특이사항) |
 

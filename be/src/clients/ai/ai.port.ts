@@ -3,6 +3,103 @@
  * @description AI 서버 연동 포트 인터페이스. 경기 사전 정보 조회·질의응답 계약과 실패 예외를 정의한다.
  */
 
+/**
+ * 최근 라인업 한 줄 (S15P21A503-597).
+ *
+ * **9개 고정이 아니다** — 크롤링된 만큼 온다(보통 9). 그래서 양 팀 길이가 달라도 정상이고,
+ * 어댑터가 개수를 맞추지 않는다 (`keyPlayers` 와 갈리는 자리다).
+ */
+export interface LineupEntry {
+  /** 타순 */
+  order: number;
+  /** 포지션 ("중견수") */
+  position: string;
+  player: string;
+  /** 시즌 WAR. **숫자다** — AI 가 JSON number 로 준다 */
+  war: number | null;
+}
+
+/**
+ * 키플레이어 한 명 (S15P21A503-597). 타자 승리기여·타율·OPS 상위 3명씩이다.
+ */
+export interface KeyPlayer {
+  /**
+   * `"win_contribution"` · `"avg"` · `"ops"` 셋 중 하나.
+   *
+   * **유니온으로 좁히지 않는다.** 스크래퍼가 아는 한글 라벨 셋만 영문으로 바꾸고 모르는
+   * 것은 아예 버리지만(`_KEY_PLAYER_CATEGORY_MAP`), 넷째 범주가 생기면 여기서 막혀
+   * **그 경기의 사전 정보가 통째로 버려진다.** `ScheduleGame.status` 를 `z.enum` 으로
+   * 좁히지 않은 것과 같은 판단이다.
+   *
+   * 한글 라벨로 바꾸지 않는다 — 표시 문구는 화면이 정한다 (S15P21A503-522).
+   */
+  category: string;
+  /** `"1위"` — **한글이 붙은 문자열이다.** 팀 순위(`PregameTeamBrief.rank`, `"3"`)와 표기가 다르다 */
+  rank: string;
+  player: string;
+  /** 범주별 수치. `win_contribution` 은 `"+41.0% (07월19일)"` 처럼 날짜가 붙는다 */
+  value: string | null;
+  /** `win_contribution` 1위에만 붙는 그날 기록. 그 외에는 항상 `null` */
+  detail: string | null;
+}
+
+/**
+ * 팀 전력비교 (S15P21A503-597).
+ *
+ * **AI 는 일곱 칸을 주는데 넷만 받는다.** 나머지 셋은 이미 `PregameTeamBrief` 에 같은 사실이
+ * 있다 — `team`(↔ `team`, 이쪽은 HTML 정규식 결과라 신뢰도가 낮다) · `season_record`
+ * (↔ `wins`/`losses`/`draws`) · `recent_form`(↔ `recentForm`). 버리는 판단은 어댑터
+ * 스키마에 그 키를 안 적는 것으로 끝난다(zod 가 모르는 키를 잘라낸다).
+ */
+export interface TeamRecord {
+  /** 팀 평균자책점 */
+  era: number | null;
+  /** 팀 타율 */
+  avg: number | null;
+  avgRunsScored: number | null;
+  avgRunsAllowed: number | null;
+}
+
+/** 선발투수 시즌 기록 (S15P21A503-597). 칸마다 따로 비어 온다. */
+export interface PitcherRecord {
+  player: string | null;
+  /** 투타 유형 ("우투우타") */
+  style: string | null;
+  /** `"시즌 3승 9패 VS 삼성 1패"` — 시즌 성적과 상대팀 통산이 한 문자열이다 */
+  record: string | null;
+  era: number | null;
+  war: number | null;
+  games: number | null;
+  /** 선발 평균 이닝 */
+  avgInnings: number | null;
+  /** 퀄리티스타트 */
+  qs: number | null;
+  whip: number | null;
+}
+
+/** 구종 하나 (S15P21A503-597). */
+export interface PitchKind {
+  /** 구종명 ("직구") */
+  type: string;
+  /** `"35.2%"` — **단위가 붙은 문자열이다.** BE 가 숫자를 뜯어내지 않는다 */
+  usageRate: string;
+  /** `"145.3km/h"` — 위와 같다 */
+  avgSpeed: string;
+}
+
+/** 오늘 선발투수 전력분석 (S15P21A503-597). */
+export interface StarterAnalysis {
+  pitcher: PitcherRecord;
+  /**
+   * 구종 목록. 개수는 투수마다 다르다.
+   *
+   * ⚠️ **빈 배열이 `null` 과 다른 뜻이다.** 구종 조회만 실패하면 투수 기록은 찬 채로 이
+   * 배열이 비어 온다 — "구종 정보 없음" 이고, `starterAnalysis` 자체가 `null` 인
+   * "선발투수 정보 없음" 과 접을 범위가 다르다. 어댑터가 `[]` 를 `null` 로 눕히지 않는다.
+   */
+  pitches: PitchKind[];
+}
+
 /** 한 팀의 사전 정보. 값은 AI 가 준 문자열 그대로다 — BE 는 숫자로 파싱하지 않는다. */
 export interface PregameTeamBrief {
   /** AI 가 정규화한 축약 팀명 ("두산") */
@@ -27,6 +124,19 @@ export interface PregameTeamBrief {
   recentForm: string | null;
   /** 상대 팀과의 맞대결 전적 ("4승 0무 2패"). 맞대결 기록이 없으면 `null` */
   headToHead: string | null;
+  /**
+   * 아래 네 칸은 S15P21A503-597 이 더했다. **넷이 서로 독립으로 `null` 이다.**
+   *
+   * AI 문서는 *"부분 성공 없음 — 8개 필드가 한꺼번에 `null`"* 이라고 말하지만 코드는
+   * 다르다. 스크래퍼가 게임센터 탭을 **순서대로 클릭**하며 XHR 다섯 개를 각각 다른 변수에
+   * 담고, 탭 전환이 고정 sleep 이라 느린 날에는 **마지막에 클릭하는 라인업만** 비고 나머지는
+   * 찬 채로 200 이 나간다. 넷을 묶어 판정하지 않는다.
+   */
+  recentLineup: LineupEntry[] | null;
+  /** 값이 있어도 **양 팀 개수가 다르면 어댑터가 양쪽 다 `null` 로 눕힌다** (선별 편향 금지) */
+  keyPlayers: KeyPlayer[] | null;
+  teamRecord: TeamRecord | null;
+  starterAnalysis: StarterAnalysis | null;
 }
 
 /**

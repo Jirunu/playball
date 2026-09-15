@@ -89,6 +89,40 @@ function teamBrief(team: string) {
     newsSummary: `${team} 선발 발표`,
     recentForm: '최근 5경기 3승 2패',
     headToHead: '4승 0무 2패',
+    // S15P21A503-597 의 네 칸. 여기서는 **채워서** 준다 — 저장 경로가 `JSON.stringify` 라
+    // 중첩 구조가 그대로 남는지 보려면 값이 있어야 한다.
+    recentLineup: [
+      { order: 1, position: '중견수', player: `${team}1번`, war: 1.2 },
+    ],
+    keyPlayers: [
+      {
+        category: 'win_contribution',
+        rank: '1위',
+        player: `${team}타자`,
+        value: '+41.0% (07월19일)',
+        detail: null,
+      },
+    ],
+    teamRecord: {
+      era: 4.82,
+      avg: 0.269,
+      avgRunsScored: 4.7,
+      avgRunsAllowed: 5.3,
+    },
+    starterAnalysis: {
+      pitcher: {
+        player: `${team}선발`,
+        style: '우투우타',
+        record: '시즌 3승 9패',
+        era: 5.01,
+        war: 1.36,
+        games: 22,
+        avgInnings: 5.1,
+        qs: 9,
+        whip: 1.51,
+      },
+      pitches: [{ type: '직구', usageRate: '35.2%', avgSpeed: '145.3km/h' }],
+    },
   };
 }
 
@@ -170,6 +204,14 @@ describe('경기 사전 정보 수집 (통합)', () => {
     expect(brief.away.team).toBe(AWAY_TEAM);
     expect(brief.home.team).toBe(HOME_TEAM);
     expect(brief.away.newsSummary).toBe(`${AWAY_TEAM} 선발 발표`);
+
+    // S15P21A503-597 의 네 칸도 중첩 구조 그대로 남는다. 이 줄은 경기당 한 번 쓰이고
+    // 끝이라, 저장 시점에 빠진 값은 나중에 채울 방법이 없다.
+    expect(brief.away.recentLineup).toEqual([
+      { order: 1, position: '중견수', player: `${AWAY_TEAM}1번`, war: 1.2 },
+    ]);
+    expect(brief.home.starterAnalysis?.pitcher.player).toBe(`${HOME_TEAM}선발`);
+    expect(brief.away.teamRecord?.avgRunsAllowed).toBe(5.3);
   });
 
   it('완료 기준 — 두 번 돌려도 경기당 한 줄이고 AI 를 다시 부르지 않는다', async () => {

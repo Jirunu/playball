@@ -39,6 +39,11 @@ describe('FallbackAiAdapter', () => {
       expect(team.draws).toBeNull();
       expect(team.winRate).toBeNull();
       expect(team.gamesBehind).toBeNull();
+      // S15P21A503-597 의 네 칸도 `null` 이다 — AI 도 오늘 경기를 못 찾으면 여기를 비운다.
+      expect(team.recentLineup).toBeNull();
+      expect(team.keyPlayers).toBeNull();
+      expect(team.teamRecord).toBeNull();
+      expect(team.starterAnalysis).toBeNull();
     }
   });
 
