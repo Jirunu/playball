@@ -43,6 +43,14 @@ def _resolve_relative_year(question: str) -> int | None:
 # 경쟁 자체가 없어진다.
 _LEADER_KEYWORDS = ("1위", "1등", "왕")
 
+# 순위(ranking_*) 질문에 기간 언급이 없으면 기본은 시즌 누적(TOP5)이어야 한다 -
+# "주간"/"월간" 랭킹 청크가 같이 후보로 잡히면 서로 다른(때로 모순되는) 근거가
+# 섞여 LLM이 판단을 못 하고 거절하는 문제가 실측으로 확인됐다(S15P21A503-626,
+# 예: "홈런 3,4등은 누구야?" - 월간은 동률 1위뿐이라 3/4등 자체가 없는데 이게
+# 같이 딸려와서 혼란을 줌). 기간이 명시된 질문("주간 홈런 순위")은 그대로 둔다.
+_WEEKLY_KEYWORDS = ("주간", "이번 주", "이번주")
+_MONTHLY_KEYWORDS = ("월간", "이번 달", "이번달")
+
 
 def _resolve_year(question: str) -> tuple[int | None, bool]:
     """(연도, 숫자로 명시됐는지)를 반환한다. 숫자 연도가 상대 연도보다 우선한다."""
@@ -58,7 +66,10 @@ def where_for_question(question: str) -> str | None:
 
     year, is_explicit_year = _resolve_year(question)
     if year is None:
-        return "category NOT LIKE 'history%' AND year = 2026"
+        where = "category NOT LIKE 'history%' AND year = 2026"
+        if not any(kw in question for kw in _WEEKLY_KEYWORDS + _MONTHLY_KEYWORDS):
+            where += " AND category NOT IN ('ranking_week', 'ranking_month')"
+        return where
     if any(kw in question for kw in _LEADER_KEYWORDS):
         return f"category = 'history_leader' AND year = {year}"
     if is_explicit_year:
