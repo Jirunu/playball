@@ -15,7 +15,11 @@
 # 파일을 나눈다.
 #
 # ⚠️ 이 파일이 바뀌면 FE CI 와 dev CD 가 자동으로 돈다 (has-changes.sh 의 fe 패턴에
-#    infra/compose/ 가 있다). 빌드 인자가 바뀌면 다시 빌드되어야 하므로 의도된 동작이다.
+#    infra/compose/ 가 통째로 있다). 빌드 인자가 바뀌면 다시 빌드되어야 하므로 의도된 동작이다.
+#
+#    BE CI·CD 는 돌지 않는다. be 패턴은 infra/compose/ 를 통째로 보지 않고, BE 배포가 실제로
+#    읽는 compose.yml · compose.dev.yml · compose.prod.yml 만 열거하기 때문이다. FE 전용
+#    파일이 남의 파트 배포를 끌고 오지 않게 하는 장치이니 be 패턴을 다시 넓히지 않는다.
 
 # 호스트 nginx 가 /api/v1/ 을 백엔드로 넘긴다. 프론트는 상대 경로로 부르므로 비워 둔다.
 VITE_API_BASE_URL=
