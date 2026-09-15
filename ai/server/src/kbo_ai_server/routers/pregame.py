@@ -259,14 +259,19 @@ def _find_todays_game(team_a: str, team_b: str) -> dict | None:
         return None
 
 
-def _fetch_starters(team_a: str, team_b: str) -> tuple[str | None, str | None]:
-    """오늘 경기의 선발투수. 실패하거나 아직 발표 전이면 (None, None)으로 조용히
-    폴백한다(선발투수는 부가 정보라 필수 데이터가 아님).
+def _fetch_starters(
+    team_a: str, team_b: str, game: dict | None
+) -> tuple[str | None, str | None]:
+    """오늘 경기의 선발투수. `game`은 호출부가 `_find_todays_game()`으로 미리 찾아
+    넘긴다 - `_fetch_pregame_preview()`도 같은 조회가 필요해서, 이 함수 안에서
+    또 조회하면 Naver Sports 호출이 요청당 2배로 나간다(S15P21A503-607).
+
+    game이 없으면(경기 없음·조회 실패) (None, None)으로 조용히 폴백한다(선발투수는
+    부가 정보라 필수 데이터가 아님).
 
     home/away를 반드시 구분해서 매칭해야 한다 - 두 팀 다 무작위로 아무 선발투수나
     받으면 안 되고, team_a가 홈이면 homeStarterName을, 원정이면 awayStarterName을
     받아야 한다(실제로 헷갈리기 쉬운 지점이라 명시)."""
-    game = _find_todays_game(team_a, team_b)
     if game is None:
         return None, None
 
@@ -328,12 +333,12 @@ class PregamePreview(NamedTuple):
 _EMPTY_PREGAME_PREVIEW = PregamePreview(None, None, None, None, None, None, None, None)
 
 
-def _fetch_pregame_preview(team_a: str, team_b: str) -> PregamePreview:
+def _fetch_pregame_preview(team_a: str, team_b: str, game: dict | None) -> PregamePreview:
     """kbo-scraper의 /pregame-preview(최근 라인업·키플레이어·팀 전력비교·선발투수
-    전력분석, S15P21A503-595)를 오늘 경기 기준으로 호출한다. 경기가 없거나
-    크롤링이 실패하면 전부 None으로 폴백한다(선발투수와 같은 부가 정보 취급 -
-    전체 요청을 502로 만들지 않는다)."""
-    game = _find_todays_game(team_a, team_b)
+    전력분석, S15P21A503-595)를 오늘 경기 기준으로 호출한다. `game`은 호출부가
+    `_find_todays_game()`으로 미리 찾아 넘긴다(`_fetch_starters()` 참고 -
+    S15P21A503-607). 경기가 없거나 크롤링이 실패하면 전부 None으로 폴백한다
+    (선발투수와 같은 부가 정보 취급 - 전체 요청을 502로 만들지 않는다)."""
     if game is None:
         return _EMPTY_PREGAME_PREVIEW
 
@@ -388,8 +393,12 @@ def get_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
     recent_form_b = _recent_form(team_b)
     head_to_head_a = _head_to_head_line(h2h, team_a, team_b)
     head_to_head_b = _head_to_head_line(h2h, team_b, team_a)
-    starter_a, starter_b = _fetch_starters(team_a, team_b)
-    preview = _fetch_pregame_preview(team_a, team_b)
+    # 오늘 경기 조회는 _fetch_starters()/_fetch_pregame_preview() 둘 다 필요로
+    # 하지만 완전히 같은 조회라 여기서 한 번만 해서 넘긴다 - 각자 안에서 다시
+    # 조회하면 Naver Sports 호출이 요청당 2배로 나간다(S15P21A503-607).
+    todays_game = _find_todays_game(team_a, team_b)
+    starter_a, starter_b = _fetch_starters(team_a, team_b, todays_game)
+    preview = _fetch_pregame_preview(team_a, team_b, todays_game)
 
     # recent_form_a/b는 API 응답에는 None을 그대로 노출하되(S15P21A503-518), LLM
     # 프롬프트에는 기존과 동일하게 "정보 없음" 폴백을 넘겨 news_summary 생성
