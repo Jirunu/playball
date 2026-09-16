@@ -10,12 +10,13 @@ import {
   USER_ROLES,
   WITHDRAW_STATUSES,
 } from './statuses';
+import { KBO_TEAMS } from './teams';
 
 // 이 파일이 지키는 것은 "DB 가 못 지켜주는 것" 이다.
 // ERD v4.3 은 상태를 VarChar 로 두고 CHECK 제약을 걸지 않으므로,
 // 값이 컬럼 폭을 넘거나 오타가 나도 저장 시점에는 아무 일도 일어나지 않는다.
 
-describe('상태값이 ERD v4.3 컬럼 폭에 들어간다', () => {
+describe('상수가 ERD v4.3 컬럼 폭에 들어간다', () => {
   it.each<[string, readonly string[], number]>([
     ['betting_events.status', BETTING_EVENT_STATUSES, 20],
     ['bets.status', BET_STATUSES, 20],
@@ -24,9 +25,8 @@ describe('상태값이 ERD v4.3 컬럼 폭에 들어간다', () => {
     ['tx_batches.status', TX_BATCH_STATUSES, 20],
     ['raffle_events.status', RAFFLE_EVENT_STATUSES, 20],
     ['kbo_games.status', KBO_GAME_STATUSES, 20],
-    // 역할은 상태가 아니지만 막으려는 것이 같다 — 바로 위 point_transactions.direction 도
-    // 상태가 아니다. 이 표의 주어는 "폭을 검사할 VarChar 컬럼" 이다.
     ['users.role', USER_ROLES, 20],
+    ['users.supportedTeam', KBO_TEAMS.map((team) => team.code), 20],
   ])('%s — VarChar(%s)', (_column, values, width) => {
     for (const value of values) {
       expect(value.length).toBeLessThanOrEqual(width);

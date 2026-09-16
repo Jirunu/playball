@@ -66,3 +66,5 @@ export {
   type UserRole,
   type WithdrawStatus,
 } from './statuses.js';
+
+export { KBO_TEAMS, type KboTeamCode } from './teams.js';
