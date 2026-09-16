@@ -27,10 +27,10 @@ const METAMASK_DOWNLOAD_URL = 'https://metamask.io/download/'
  * 표에서 다루려고 여기서만 쓴다.
  */
 const STATUS_HEADINGS: Record<WalletStatus['kind'] | 'CHECKING', string> = {
-  CHECKING: '지갑을 확인하는 중입니다',
-  NOT_INSTALLED: 'MetaMask 설치가 필요합니다',
+  CHECKING: '지갑을 확인하는 중이에요',
+  NOT_INSTALLED: 'MetaMask 설치가 필요해요',
   DISCONNECTED: '사용할 계정을 선택해주세요',
-  CONNECTED: '연결된 지갑 주소를 확인해주세요.',
+  CONNECTED: '지갑 연결이 확인됐어요.',
 }
 
 type SignupWalletStepProps = {
@@ -215,32 +215,40 @@ export default function SignupWalletStep({
 
             `<ol>` 을 쓴다 — 숫자를 글자로 찍으면 순서가 있다는 사실이 접근성 트리에 안 남는다.
           */}
+          {/*
+            🔴 **새로고침을 없앨 수는 없다.** 확장이 주입하는 `window.ethereum` 은 페이지
+            로드 시점에 붙어서, 설치만 하고 이 화면에 머물면 아무리 다시 눌러도 객체 자체가
+            없다. 없앨 수 없으니 ② 로 예고하고 아래에 버튼을 준다.
+
+            왜 새로고침이 필요한지를 덧붙여 설명하지 않는다 — 사용자가 알아야 할 것은
+            **무엇을 하면 되는지**이고, 브라우저 확장의 주입 시점은 그 답이 아니다.
+          */}
           <ol className="list-decimal space-y-1 pl-5 text-n-500">
             <li className="break-words">MetaMask 설치 페이지에서 확장 프로그램을 설치하세요</li>
             <li className="break-words">설치가 끝나면 이 화면을 새로고침하세요</li>
           </ol>
-          {/*
-            🔴 **새로고침을 없앨 수는 없다.** 확장이 주입하는 `window.ethereum` 은 페이지
-            로드 시점에 붙어서, 설치만 하고 이 화면에 머물면 아무리 다시 눌러도 객체 자체가
-            없다. 없앨 수 없으면 **예고하고 버튼을 준다.**
-          */}
-          <p className="text-body-sm break-words text-n-400">
-            브라우저 확장은 페이지를 다시 불러와야 인식됩니다.
-          </p>
         </div>
       ) : null}
 
       {status?.kind === 'DISCONNECTED' ? (
+        /*
+          🔴 **`h2` 와 같은 말을 하지 않는다** (S15P21A503-664). 앞 문장은
+          *"MetaMask 에서 사용할 계정을 선택해 주세요"* 였는데, 제목이 상태별로 바뀌면서
+          그 말을 제목이 이미 한다. 본문은 **제목이 말하지 않는 것**을 말해야 한다.
+
+          연결이 무엇을 하는지가 그 자리다 — `connectWallet` 은 `eth_requestAccounts` 만
+          부르므로 실제로 주소만 읽어 온다. 서명은 3단계에서 따로 요청한다.
+        */
         <p className="break-words text-n-400">
-          가입에는 지갑 주소가 필요합니다. MetaMask 에서 사용할 계정을 선택해 주세요.
+          연결하면 지갑 주소만 읽어 와요. 서명은 다음 단계에서 따로 요청해요.
         </p>
       ) : null}
 
       {status?.kind === 'CONNECTED' ? (
         <div className="space-y-4">
           {/*
-            라벨(`연결된 지갑 주소`)을 뗐다 — 위 `h2` 가 이미 그 말을 한다
-            (S15P21A503-664). 주소는 `font-mono` 에 회색 면이라 라벨 없이도 읽힌다.
+            라벨(`연결된 지갑 주소`)을 뗐다 (S15P21A503-664). 제목 바로 아래 `font-mono` 에
+            회색 면이라 라벨 없이도 주소임이 읽힌다.
 
             축약하지 않는다. 사용자가 자기 지갑이 맞는지 대조하는 화면이다.
           */}
@@ -248,14 +256,20 @@ export default function SignupWalletStep({
             {toChecksumAddress(status.address)}
           </p>
 
+          {/*
+            정상 연결일 때는 설명을 덧붙이지 않는다 (S15P21A503-664). 제목이 이미
+            *"확인됐다"* 를 말하고 다음 할 일은 `정보 입력 →` 버튼이 말한다 — 서명 단계에서
+            무엇을 하는지는 **그 단계에 가면 그 화면이** 말한다.
+
+            잘못된 네트워크일 때만 남긴다. 그때는 버튼이 `전환` 으로 바뀌는데, 왜 전환해야
+            하는지는 버튼만으로 알 수 없다.
+          */}
           {isWrongNetwork ? (
             <p className="break-words text-failed">
-              지원하지 않는 네트워크에 연결되어 있습니다. {targetChain.name} 으로 전환해야 다음
-              단계로 갈 수 있습니다.
+              지원하지 않는 네트워크에 연결되어 있어요. {targetChain.name} 으로 전환해야 다음 단계로
+              갈 수 있어요.
             </p>
-          ) : (
-            <p className="break-words text-n-400">다음 서명 단계에서 지갑의 소유권을 인증합니다.</p>
-          )}
+          ) : null}
         </div>
       ) : null}
 

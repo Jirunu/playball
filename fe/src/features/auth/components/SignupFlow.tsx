@@ -18,6 +18,14 @@ import {
   type SignupInformationKey,
 } from '@/features/auth/components/signupInformationFields'
 
+/**
+ * 단계 기둥의 한 칸. 버튼이든 글자든 **같은 상자**여야 면과 여백이 어긋나지 않는다.
+ *
+ * 좁은 화면에서는 `<ol>` 이 `flex` 라 내용만큼만 차지하고, `md:` 부터는 기둥이 세로라
+ * 폭을 채운다(`md:w-full`). `text-left` 는 버튼의 기본 가운데 정렬을 되돌린다.
+ */
+const STEP_ITEM = 'block rounded-md px-3 py-2 text-left text-body-sm break-words md:w-full'
+
 export default function SignupFlow() {
   // 🔴 지갑 연결이 첫 단계다 (S15P21A503-603). 이유는 signupSteps.ts 주석에 있다.
   const [currentStep, setCurrentStep] = useState<SignupStep>('wallet')
@@ -114,23 +122,54 @@ export default function SignupFlow() {
         </p>
 
         <ol className="flex flex-wrap gap-1 md:block md:space-y-1">
-          {SIGNUP_STEPS.map((step, index) => (
-            <li
-              aria-current={currentStep === step ? 'step' : undefined}
-              // 색만으로 구분하지 않는다. 면과 굵기를 함께 바꿔 색각 이상에서도 읽힌다.
-              //
-              // 현재 단계를 라임이 아니라 navy 로 칠한다. 라임은 "다음에 무엇을 하면
-              // 되나" 라는 신호이고 단계 표시는 "지금 어디에 있나" 라는 구조 정보다 (§1).
-              // 둘 다 라임이면 화면에 라임 면이 둘이 되어 §7 을 어긴다.
-              className={`rounded-md px-3 py-2 text-body-sm break-words ${
-                currentStep === step ? 'bg-navy font-medium text-n-0' : 'text-n-400'
-              }`}
-              key={step}
-            >
-              {index + 1}. {STEP_LABELS[step]}
-              {currentStep === step ? <span className="sr-only"> (현재 단계)</span> : null}
-            </li>
-          ))}
+          {SIGNUP_STEPS.map((step, index) => {
+            const isCurrent = currentStep === step
+            /*
+              🔴 **지나온 단계만 누를 수 있다** (S15P21A503-664). 앞 단계로 건너뛰면 그
+              사이 단계의 검증을 지나치게 된다 — 정보 입력을 건너뛰고 서명으로 가면 빈 값이
+              제출까지 흘러간다. 되돌아가기는 각 카드의 `← 이전 단계` 버튼과 같은 동작이다.
+
+              `가입 완료`(4단계)를 따로 다루지 않는다. 마지막이라 **지나온 단계가 될 수 없고**,
+              그 앞에 있을 때는 그냥 안 지난 단계다. 분기가 필요 없다.
+            */
+            const isVisited = index < SIGNUP_STEPS.indexOf(currentStep)
+            const label = `${index + 1}. ${STEP_LABELS[step]}`
+
+            return (
+              <li aria-current={isCurrent ? 'step' : undefined} key={step}>
+                {isVisited ? (
+                  /*
+                    밑줄로 누를 수 있음을 알린다 — 색만으로 전달하지 않는다 (§7-10).
+                    지나온 단계는 `bg-navy` 가 아니라서 현재 단계와 면으로도 구분된다.
+                  */
+                  <button
+                    className={`${STEP_ITEM} text-n-400 underline underline-offset-4 outline-none hover:bg-n-50 hover:text-navy focus-visible:ring-3 focus-visible:ring-navy`}
+                    onClick={() => {
+                      setCurrentStep(step)
+                    }}
+                    type="button"
+                  >
+                    {label}
+                    <span className="sr-only"> 단계로 돌아가기</span>
+                  </button>
+                ) : (
+                  // 색만으로 구분하지 않는다. 면과 굵기를 함께 바꿔 색각 이상에서도 읽힌다.
+                  //
+                  // 현재 단계를 라임이 아니라 navy 로 칠한다. 라임은 "다음에 무엇을 하면
+                  // 되나" 라는 신호이고 단계 표시는 "지금 어디에 있나" 라는 구조 정보다 (§1).
+                  // 둘 다 라임이면 화면에 라임 면이 둘이 되어 §7 을 어긴다.
+                  <span
+                    className={`${STEP_ITEM} ${
+                      isCurrent ? 'bg-navy font-medium text-n-0' : 'text-n-400'
+                    }`}
+                  >
+                    {label}
+                    {isCurrent ? <span className="sr-only"> (현재 단계)</span> : null}
+                  </span>
+                )}
+              </li>
+            )
+          })}
         </ol>
       </nav>
 
@@ -156,11 +195,14 @@ export default function SignupFlow() {
 
               ⚠️ **사실만 쓴다.** 수익·당첨을 약속하는 표현을 넣지 않는다.
 
-              줄바꿈으로 끊지 않는다 — `<br>` 을 넣으면 화면 폭마다 끊기는 자리가 달라진다.
+              마지막 문장 앞에서 **줄을 바꾼다.** 앞 두 문장은 *무엇이 남는가*이고 마지막은
+              *그래서 지갑이 필요하다* 라, 결론을 제 줄에 세우면 훑어볼 때 그것만 읽힌다.
+              문단을 나누지 않고 `<br>` 로 끊는다 — `<p>` 를 하나 더 만들면 `space-y-2` 만큼
+              벌어져 결론이 따로 노는 안내문처럼 보인다.
             */}
             <p className="break-words text-n-400">
-              참여부터 정산까지 블록체인에 그대로 남습니다. 운영자도 결과를 바꿀 수 없어요. 그
-              기록에 서명하려면 지갑이 필요합니다.
+              참여부터 정산까지 블록체인에 그대로 남아요. 운영자도 결과를 바꿀 수 없어요.
+              <br />그 기록에 서명하려면 지갑이 필요해요.
             </p>
           </header>
         ) : null}
@@ -171,7 +213,7 @@ export default function SignupFlow() {
         */}
         {revertedByAccountChange ? (
           <p className="rounded-lg bg-n-50 p-4 text-body text-n-500" role="status">
-            지갑 계정이 바뀌어 연결 단계로 돌아왔습니다. 입력한 정보는 그대로 있습니다.
+            지갑 계정이 바뀌어 연결 단계로 돌아왔어요. 입력한 정보는 그대로 있어요.
           </p>
         ) : null}
 
