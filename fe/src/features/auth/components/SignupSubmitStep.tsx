@@ -29,24 +29,24 @@ type SubmitFailure = {
 
 const FAILURE_BY_CODE: Record<string, Omit<SubmitFailure, 'requestId'>> = {
   [AUTH_ERROR_CODES.USER_LOGIN_ID_DUPLICATED]: {
-    message: '이미 사용 중인 아이디입니다. 정보 입력 단계로 돌아가 다른 아이디를 입력해 주세요.',
+    message: '이미 사용 중인 아이디예요. 정보 입력 단계로 돌아가 다른 아이디를 입력해 주세요.',
     retryAt: 'information',
   },
   [AUTH_ERROR_CODES.USER_NICKNAME_DUPLICATED]: {
-    message: '이미 사용 중인 닉네임입니다. 정보 입력 단계로 돌아가 다른 닉네임을 입력해 주세요.',
+    message: '이미 사용 중인 닉네임이에요. 정보 입력 단계로 돌아가 다른 닉네임을 입력해 주세요.',
     retryAt: 'information',
   },
   [AUTH_ERROR_CODES.WALLET_ALREADY_BOUND]: {
     message:
-      '이미 다른 계정에 연결된 지갑입니다. 지갑 연결 단계로 돌아가 다른 지갑을 연결해 주세요.',
+      '이미 다른 계정에 연결된 지갑이에요. 지갑 연결 단계로 돌아가 다른 지갑을 연결해 주세요.',
     retryAt: 'wallet',
   },
   [AUTH_ERROR_CODES.NONCE_EXPIRED]: {
-    message: '서명이 만료되었습니다. 서명 단계로 돌아가 다시 서명해 주세요.',
+    message: '서명이 만료됐어요. 서명 단계로 돌아가 다시 서명해 주세요.',
     retryAt: 'signature',
   },
   [AUTH_ERROR_CODES.SIGNATURE_INVALID]: {
-    message: '지갑 서명을 확인할 수 없습니다. 서명 단계로 돌아가 다시 서명해 주세요.',
+    message: '지갑 서명을 확인할 수 없어요. 서명 단계로 돌아가 다시 서명해 주세요.',
     retryAt: 'signature',
   },
 }
@@ -57,7 +57,7 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
     if (known) return { ...known, requestId: cause.requestId }
   }
   // 알 수 없는 오류는 되돌려 보낼 단계가 없다. 오류 번호를 주고 문의하게 한다.
-  const view: ErrorView = toErrorView(cause, '가입을 완료하지 못했습니다.')
+  const view: ErrorView = toErrorView(cause, '가입을 완료하지 못했어요.')
   return { message: view.message, requestId: view.requestId }
 }
 
@@ -142,9 +142,9 @@ export default function SignupSubmitStep({
     return (
       <section className="space-y-4" aria-labelledby="signup-done-heading">
         <h2 className="text-h2 break-words" id="signup-done-heading">
-          가입이 완료되었습니다
+          가입이 완료됐어요
         </h2>
-        <p className="break-words text-n-400">{created.nickname}님, 이제 로그인할 수 있습니다.</p>
+        <p className="break-words text-n-400">{created.nickname}님, 이제 로그인할 수 있어요.</p>
 
         <div className="space-y-1">
           <p className="font-medium">연결된 지갑 주소</p>
@@ -169,7 +169,7 @@ export default function SignupSubmitStep({
           가입 완료
         </h2>
         <p className="break-words text-failed" role="alert">
-          지갑 서명이 필요합니다. 서명 단계로 돌아가 서명을 받아 주세요.
+          지갑 서명이 필요해요. 서명 단계로 돌아가 서명을 받아 주세요.
         </p>
         <div className="flex">
           <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
@@ -237,12 +237,12 @@ export default function SignupSubmitStep({
 
       {isExpired ? (
         <p className="break-words text-failed" role="alert">
-          서명이 만료되었습니다. 서명은 5분간만 유효합니다. 서명 단계로 돌아가 다시 서명해 주세요.
+          서명이 만료됐어요. 서명은 5분간만 유효해요. 서명 단계로 돌아가 다시 서명해 주세요.
         </p>
       ) : formatExpiry(signature.expiresAt) === null ? null : (
         <p className="text-body-sm break-words text-n-400">
           이 서명은 <strong className="font-medium">{formatExpiry(signature.expiresAt)}</strong>{' '}
-          까지 유효합니다.
+          까지 유효해요.
         </p>
       )}
 

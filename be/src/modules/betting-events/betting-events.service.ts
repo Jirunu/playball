@@ -35,6 +35,7 @@ import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { KST_OFFSET_MS } from '../../common/time/kst';
 import { Prisma } from '../../generated/prisma/client';
 import type {
   AdminBettingEventItemDto,
@@ -77,21 +78,6 @@ const [QUEUED, CONFIRMED] = BET_STATUSES;
  * 감당하는"* 수로 잡았다. 넘치면 응답의 `truncated` 가 그 사실을 알린다.
  */
 const STALE_PENDING_LIMIT = 200;
-
-/**
- * 한국 표준시(KST, UTC+9) 오프셋 (밀리초).
- *
- * `Date` 는 타임존을 들고 다니지 않으므로, **9시간 밀어 놓고 `getUTC*`·`toISOString` 으로
- * 읽으면 KST 달력으로 읽은 것과 같아진다.** 목록의 경기일 필터가 받는 `from`·`to` 는 KST
- * 달력 날짜이고 `startsAt` 은 UTC 라 이 변환이 필요하다.
- *
- * ⚠️ **저장소에서 다섯 번째 복사본이다** — `auth/wallet-challenge.ts` ·
- * `kbo-games/pregame-collect.worker.ts` · `kbo-games/schedule-collect.worker.ts` ·
- * `kbo-games/result-summary-collect.worker.ts` 에 같은 줄이 있다. 공용화는 별건으로
- * 남겼다 (S15P21A503-583 계획서 2-5) — 워커 4개와 그 스펙을 건드리는 변경이라
- * 목록 필터 MR 에 섞을 수 없었다.
- */
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 /** 하루 (밀리초). `to` 상한을 다음 날 자정으로 잡는 데 쓴다. */
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -1421,9 +1407,13 @@ export class BettingEventsService {
    *
    * 부수적으로 쿼리가 둘에서 하나로 줄고, 거대 `IN` 절도 사라진다.
    *
-   * ⚠️ **인덱스는 아직 없다** (`pending_event_metadata.createdAt`,
-   * `betting_events.metadataHash`). 상한이 붙어 스캔량이 유계가 됐으므로 급하지 않다 —
-   * 규모가 실제로 커질 때 판단한다 (감사 DB-12 의 남은 절반).
+   * ✅ **인덱스가 붙었다** (S15P21A503-588) — `pending_event_metadata.createdAt` 과
+   * `betting_events.metadataHash`. 앞은 `WHERE` + `ORDER BY` 를, 뒤는 `NOT EXISTS` 를
+   * 받친다. **상한만으로는 부족했다** — 바깥이 유계여도 안쪽 `NOT EXISTS` 가 후보 줄마다
+   * `betting_events` 를 훑으면 곱이 무계다.
+   *
+   * 🔴 뒤쪽은 `@unique` 가 **아니다.** 걸면 같은 해시의 온체인 이벤트가 둘 왔을 때
+   * 인덱서 틱이 롤백돼 커서가 선다 — 근거는 `schema.prisma` 의 그 인덱스 주석에 있다.
    *
    * @param staleMinutes 지연 판단 기준 시간 (분)
    * @returns 미체결 잔류 대기 이벤트 목록. 상한을 넘으면 `truncated` 가 `true` 다

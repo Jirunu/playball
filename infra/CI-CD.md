@@ -70,9 +70,15 @@ FE/BE 서비스는 loopback에만 노출하고 Host Nginx가 외부 요청을 �
 
 | 환경 · 서비스 | 외부 Nginx | 호스트 바인딩 (전부 loopback) |
 |---|---:|---|
-| dev | 8001 | FE 14001 · BE 13001 |
-| prod | 8000 | FE 14000 · BE 13000 |
+| dev | 8001 (평문) | FE 14001 · BE 13001 |
+| prod | **443** · 80 · 8000 | FE 14000 · BE 13000 |
 | AI (dev·prod 공용) | 없음 — 외부에 공개하지 않는다 | AI 8020 |
+
+prod 는 **443 이 서비스 본체**다 (S15P21A503-552 · 공개 주소 `https://j15a503.p.ssafy.io`).
+80 은 Let's Encrypt 갱신 검증 통로 겸 https 리다이렉트이고, **8000 은 옛 공개 주소를 살려 두는
+`301` 리다이렉트**다 — 더 이상 서비스하지 않는다. 세 블록의 정본은
+[`infra/nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf), 절차는
+[`PROD-SETUP.md`](./PROD-SETUP.md) §4 다.
 
 AI 스택(`compose.ai.yml`)은 dev/prod와 달리 환경별로 나뉘지 않는다. `pred-block-ai` Compose
 project 하나를 두 환경이 함께 쓰고, 백엔드는 호스트 포트가 아니라 Compose network로
@@ -84,9 +90,10 @@ project 하나를 두 환경이 함께 쓰고, 백엔드는 호스트 포트가 
 
 **prod의 8000이 오래 비어 있었던 이유가 이것이다.** AI 컨테이너가 `127.0.0.1:8000`을 잡고
 있어서 prod Host Nginx를 `listen 8000`으로 띄울 수 없었다. 같은 포트를 두 프로세스가 쓸 수
-없으므로 nginx가 기동에 실패한다. AI를 8020으로 옮기면서 **8000이 풀렸고, 이제 prod 사이트를
-세울 수 있다.** prod 사이트를 만들기 전에 `sudo ss -lntp | grep -E ':8000[[:space:]]'`로 그
-포트가 실제로 비어 있는지 한 번 더 확인한다.
+없으므로 nginx가 기동에 실패한다. AI를 8020으로 옮기면서 **8000이 풀렸고, prod 사이트를 세웠다**
+(S15P21A503-535 · -569). prod 사이트를 **다시** 세울 때는
+`sudo ss -lntp | grep -E ':(443|80|8000)[[:space:]]'`로 세 포트가 실제로 비어 있는지 한 번 더
+확인한다.
 
 Host Nginx 설정의 정본은 [`infra/nginx/`](./nginx/)다. 적용 절차와 드리프트 확인은
 [`infra/nginx/README.md`](./nginx/README.md)에 있다.
@@ -189,7 +196,7 @@ docker compose -p pred-block-infra \
 
 | 파트 | 실행 내용 |
 |---|---|
-| FE | frozen install → shared build → lint → typecheck → build |
+| FE | frozen install → shared build → lint → typecheck → **배포 인자(`compose/fe.build.args`) 주입** → build → **번들 표지 검사** |
 | BE | frozen install → Prisma generate → shared build → shared/BE lint·typecheck → depcruise → build → shared/BE unit 389건 → 임시 PostgreSQL migration·drift → integration/e2e 181건 |
 | AI | locked dependency sync → Ruff → pytest |
 | Contracts | frozen install → compile → test → typecheck |
@@ -197,6 +204,14 @@ docker compose -p pred-block-infra \
 
 AI도 별도 Python agent/container를 만들지 않고 전용 Jenkins 컨테이너의 Python과 uv를 사용한다.
 실제 명령의 기준은 `infra/jenkins/run-ci.sh`이다.
+
+> 🔴 **FE 의 `build` 단계는 한동안 검증력이 없었다** (S15P21A503-633). `.env` 가 없는 CI
+> 체크아웃에서는 Vite 가 `import.meta.env.VITE_*` 를 `undefined` 로 인라인해 어댑터 선택자의
+> `throw` 가 상수로 접히고, rollup 이 **앱 트리를 통째로 제거한 뒤에도 빌드가 성공**했다.
+> 실패가 아니라 침묵이었다. 지금은 `run-ci.sh` 가 배포 인자 정본
+> [`compose/fe.build.args`](./compose/fe.build.args)의 `VITE_*` 를 환경변수로 주입해
+> **배포와 같은 조합으로** 빌드하고, 빌드 뒤 `fe/dist/assets` 에 `/api/v1` 문자열이 있는지
+> 확인해 없으면 실패시킨다 (`infra/jenkins/run-ci.sh:22-42`).
 
 Infra CI는 컨테이너를 기동하지 않는 정적 검사만 수행한다. `infra/jenkins/verify-compose.sh`가
 더미 값을 주입해 배포가 실제로 사용하는 Compose 조합을 모두 `config --quiet`로 렌더링하고,
@@ -634,6 +649,15 @@ downstream Job 예약, 전달 SHA와 최종 healthcheck를 확인한다.
 | prod (`/etc/pred-block/prod.env`) | `rpc` | **체인에 쓰는 유일한 환경** |
 | dev (`/etc/pred-block/dev.env`) | `mock` | 체인에 읽지도 쓰지도 않는다 |
 
+🔴 **이 표는 스냅샷이다. 실제로 어긋난 적이 있다** (S15P21A503-592, 2026-09-16). 믿지 말고
+**11-7 로 확인한다.** 어긋나는 것이 조용한 이유는 11-1 에 적혀 있다 — 코드에 막는 장치가
+없고 실패도 오류로 드러나지 않는다.
+
+**유저 테스트는 prod 에서 한다** (2026-09-16 결정). dev 를 `rpc` 로 올릴 유인을 없애기 위한
+것이다. dev 를 `mock` 으로 둔 채 유저 테스트를 하면 충전이 실제로 민팅되지 않아 *"화면만
+도는"* 검증이 되고, 그렇다고 dev 를 `rpc` 로 올리면 그 기간 내내 prod 관리자 작업을 멈춰야
+한다(11-6). 둘 다 피한다.
+
 dev를 `mock`으로 내리면 잃는 것이 있다. 받아들이고 내리는 것이다.
 
 - 인덱서가 한 틱도 완주하지 않는다. dev 화면의 온체인 반영이 갱신되지 않는다
@@ -797,6 +821,37 @@ sudo cp -a /etc/pred-block/dev.env.bak-<타임스탬프> /etc/pred-block/dev.env
 ```bash
 docker logs "$be_cid" 2>&1 | grep -cE '관리자 전송 계정|릴레이어 전송 계정'
 ```
+
+### 11-7. 어긋났는지 확인한다 — SSH 없이 (S15P21A503-592 추가)
+
+11-2 의 표는 **스냅샷이라 낡는다.** 실제로 2026-09-16 에 **dev·prod 가 둘 다 `rpc`** 인
+것이 발견됐다. 문서는 옳았고 설정이 어긋나 있었다.
+
+🔴 **어긋나도 아무 경보가 없다.** 인덱서는 양쪽 다 정상으로 보이고(읽기라 논스를 쓰지
+않는다), 위험은 **쓰기가 일어나는 순간** 조용히 터진다. 그래서 주기적으로 확인할 값싼
+방법이 필요하다.
+
+**헬스 엔드포인트의 `safeHead` 하나로 판정된다.** SSH 도 `docker exec` 도 필요 없다.
+
+```bash
+curl -sS https://j15a503.p.ssafy.io/api/v1/health        # prod
+curl -sS http://j15a503.p.ssafy.io:8001/api/v1/health    # dev
+```
+
+| `indexer.safeHead` | `CHAIN_ADAPTER` | 판정 |
+|---|---|---|
+| **숫자** (+ `lastTickAt` 있음) | `rpc` | 체인에 붙어 있다 |
+| **`null`** (+ `lag`·`lastTickAt` 도 `null`) | `mock` | 체인에 안 붙는다 |
+
+`mock` 에서는 틱이 `safeHead <= 0` 에서 멈춰(`be/src/indexer/indexer.service.ts`) 그 위의
+값들이 채워지지 않는다. `lastProcessedBlock` 은 **남는다** — 11-2 가 적은 대로 커서 행은
+그대로이기 때문이고, 그 값만 보고 "돌고 있다" 고 판단하면 안 된다.
+
+🔴 **둘 다 `safeHead` 가 숫자이면 11-1 의 상태다.** 그 즉시 한쪽을 `mock` 으로 내린다
+(11-3 ~ 11-5). 어느 쪽을 내릴지는 **그 시점에 체인에 써야 하는 쪽이 어디인가**로 정한다.
+
+> 이 확인이 가능해진 것은 S15P21A503-552 로 prod 에 TLS 가 서면서 공개 주소로 헬스를 읽을
+> 수 있게 된 덕분이다. dev 는 원래 8001 로 열려 있었다.
 
 그리고 `/api/v1/health`의 `indexer.lag`이 줄어드는지 본다. 멈춰 있던 동안 Amoy에 쌓인
 블록을 따라잡아야 하므로 처음에는 큰 값이 나온다.

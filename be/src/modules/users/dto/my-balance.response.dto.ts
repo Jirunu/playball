@@ -121,4 +121,41 @@ export class MyBalanceResponseDto {
     example: 5,
   })
   softPendingLimit!: number;
+
+  @ApiProperty({
+    description:
+      '하루(KST 달력일)에 충전할 수 있는 총액 상한(`DAILY_CHARGE_MAX_PER_USER`).\n\n' +
+      '🔴 **`softLimit` 과 세는 대상이 다르다.** 저쪽은 *지금 미확정인 Soft* 라 민팅이 ' +
+      '확정되면 풀리지만, 이쪽은 **확정돼도 자정까지 줄지 않는다.** 기본값이 같아서 ' +
+      '헷갈리기 쉬운 지점이다.',
+    example: '100000',
+  })
+  dailyChargeLimit!: string;
+
+  @ApiProperty({
+    description:
+      '오늘(KST) 이미 지급된 충전의 합. **포인트를 실제로 받은 줄만** 센다 — 결제 거절이나 ' +
+      '한도 초과로 실패한 충전은 들어가지 않는다.',
+    example: '30000',
+  })
+  dailyCharged!: string;
+
+  @ApiProperty({
+    description:
+      '오늘 더 충전할 수 있는 금액(`dailyChargeLimit − dailyCharged`, 최소 `0`).\n\n' +
+      '🔴 **이 값으로 막는 것은 안내이고 최종 판정은 충전 요청이 한다.** 조회 직후 다른 ' +
+      '탭에서 충전이 들어오면 이 값은 낡는다. 그래도 화면이 먼저 막아야 하는 이유는, ' +
+      '서버가 거절하는 시점에는 **결제가 이미 승인된 뒤**라 환불이 필요한 실패가 되기 ' +
+      '때문이다.',
+    example: '70000',
+  })
+  dailyChargeRemaining!: string;
+
+  @ApiProperty({
+    description:
+      '이 한도가 0 으로 돌아가는 시각 (다음 KST 자정, ISO 8601). ' +
+      '`dailyChargeRemaining` 이 `0` 일 때 *"언제 다시 되는가"* 로 쓴다.',
+    example: '2026-09-16T15:00:00.000Z',
+  })
+  dailyChargeResetAt!: string;
 }

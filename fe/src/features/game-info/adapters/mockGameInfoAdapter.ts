@@ -2,13 +2,16 @@ import { ApiError } from '@/app/api/client'
 import { parseAiAnswer } from '@/features/game-info/api/aiQuestionApi'
 import { parsePregameBrief } from '@/features/game-info/api/pregameBriefApi'
 import { parseGameRelay } from '@/features/game-info/api/relayApi'
+import { parseResultSummary } from '@/features/game-info/api/resultSummaryApi'
 import type { GameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapterPort'
 import { RELAY_NOT_AVAILABLE, type GameRelay } from '@/features/game-info/model/relayTypes'
 import {
   PREGAME_BRIEF_NOT_READY,
+  RESULT_SUMMARY_NOT_READY,
   type AiAnswer,
   type AskQuestionParams,
   type PregameBrief,
+  type ResultSummary,
 } from '@/features/game-info/model/types'
 
 const LATENCY_MS = 200
@@ -24,9 +27,9 @@ const LATENCY_MS = 200
  *
  * | 이벤트 | 제목 | 재현하는 것 |
  * |---|---|---|
- * | `58` | SSG 랜더스 vs 키움 히어로즈 | 전부 채워진 정상 표 |
- * | `57` | 두산 베어스 vs LG 트윈스 | **한쪽만 비어 있다** — 대칭 확인용 |
- * | `56` | 삼성 라이온즈 vs KIA 타이거즈 | 값이 하나도 없다 — 영역을 접는다 |
+ * | `58` | 10/2 SSG vs 키움 | 전부 채워진 정상 표 |
+ * | `57` | 9/30 두산 vs LG | **한쪽만 비어 있다** — 대칭 확인용 |
+ * | `56` | 9/28 삼성 vs KIA | 값이 하나도 없다 — 영역을 접는다 |
  * | 그 외(`55`·`54`·`53`) | — | 씨앗 없음 → 404 `PREGAME_BRIEF_NOT_READY` |
  */
 const SEEDS: Record<string, unknown> = {
@@ -146,19 +149,45 @@ const SEEDS: Record<string, unknown> = {
  * | `56` | `RESULT` | 종료. **폴링이 멈추는 것을 본다** (검증 4) |
  * | 그 외(`55`·`54`·`53`) | — | 씨앗 없음 → 404 `RELAY_NOT_AVAILABLE` (검증 6) |
  *
- * 🔴 **팀 이름은 `홈 vs 원정` 규칙을 따른다** — `mockBettingEventsAdapter` 가 `options[0]` 을
- * 홈으로 두고 그것으로 경기장까지 파생시킨다(`mockVenue`). 그래서 `58` 은 홈이 SSG 이고
- * 아래 `stadium` 도 그 팀의 홈 구장이다.
+ * 🔴 **팀 이름은 `원정 vs 홈` 규칙을 따른다** (S15P21A503-590). 이벤트 목업의 제목·선택지가
+ * BE 생성 워커와 같은 순서(`labels = [awayTeam, homeTeam]`)가 되면서, 그래서 `58` 은
+ * **원정이 SSG · 홈이 키움**이고 아래 `stadium` 도 홈 팀(키움)의 구장이다.
  *
- * ⚠️ 위 `SEEDS`(사전 정보)는 같은 이벤트에서 **반대로** 적혀 있다(`58` 의 `away` 가 SSG).
- * 이 티켓이 만든 차이가 아니라 원래 있던 어긋남이라 건드리지 않았다.
+ * ⚠️ 전에는 이벤트 목업이 `홈 vs 원정` 이라 위 `SEEDS`(사전 정보)와 **반대**였다. `-590` 이
+ * 이벤트 쪽을 BE 규칙에 맞추면서 그 어긋남이 해소됐고, 반대로 이 `RELAY_SEEDS` 가 옛 규칙에
+ * 맞춰져 있어 **여기를 뒤집었다** — 점수·이닝별 득점은 그대로 두고 팀 이름만 바꾸면 같은
+ * 경기가 유지된다. 대신 중계 문장의 타자는 초(원정)·말(홈)에 맞게 바꿨다.
  */
+/*
+  경기 종료 후 요약 씨앗 (S15P21A503-582).
+
+  🔴 **`54` 하나만 둔다.** 목업 이벤트 중 `game.status` 가 `FINISHED` 인 것이 `54` 이고,
+  화면은 `FINISHED` 일 때만 이 영역을 그린다. 씨앗이 없는 다른 FINISHED 이벤트(시드 범위
+  밖의 id 는 전부 FINISHED 다)는 **"아직 준비되지 않음"** 갈래로 떨어져, 그 화면도 목업만으로
+  볼 수 있다.
+
+  ⚠️ **`53`(CANCELLED)·`58`(SCHEDULED)에는 두지 않는다.** 둬도 화면이 부르지 않는다 —
+  그쪽은 영역 자체가 안 그려진다. 씨앗을 두면 "왜 안 보이지" 를 씨앗에서 찾게 만든다.
+
+  문장은 사실 서술만 담는다. 승패 예측·추천 표현을 넣지 않는다 (`ai/CLAUDE.md`).
+*/
+const RESULT_SUMMARY_SEEDS: Record<string, Record<string, unknown>> = {
+  '54': {
+    eventId: '54',
+    generatedAt: '2026-09-12T15:00:00.000Z',
+    summary:
+      '두산이 5대 3으로 앞선 채 경기를 마쳤다. 선발 곽빈은 6이닝 2실점으로 물러났고 타선에서는 ' +
+      '양석환이 2안타 3타점을 기록했다. 한화는 8회 문동주를 올려 추가 실점을 막았으나 9회 공격에서 ' +
+      '주자를 두고 득점하지 못했다. 양 팀 합계 안타는 두산 11개, 한화 8개였다.',
+  },
+}
+
 const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
   // ① 진행 중 — 7회초 1사 1·3루
   '58': {
     status: 'STARTED',
-    awayTeamName: '키움',
-    homeTeamName: 'SSG',
+    awayTeamName: 'SSG',
+    homeTeamName: '키움',
     awayScore: 3,
     homeScore: 2,
     inning: 7,
@@ -173,14 +202,15 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
       home: ['0', '0', '2', '0', '0', '0', '-'],
     },
     // 최신순이다. 화면이 순서를 뒤집지 않는다.
+    // 초는 원정(SSG), 말은 홈(키움) 타자다.
     recentPlays: [
-      '7회초 1사 1·3루, 김혜성 좌전 안타로 1루 주자 3루 진루',
-      '7회초 1사 1루, 이정후 볼넷으로 출루',
-      '7회초 무사, 송성문 3루수 땅볼 아웃',
-      '6회말 2사 만루, 최정 중견수 뜬공으로 이닝 종료',
-      '6회말 2사 만루, 한유섬 볼넷으로 밀어내기 득점',
+      '7회초 1사 1·3루, 최정 좌전 안타로 1루 주자 3루 진루',
+      '7회초 1사 1루, 한유섬 볼넷으로 출루',
+      '7회초 무사, 박성한 3루수 땅볼 아웃',
+      '6회말 2사 만루, 이정후 중견수 뜬공으로 이닝 종료',
+      '6회말 2사 만루, 김혜성 볼넷으로 밀어내기 득점',
     ],
-    stadium: '인천 SSG 랜더스필드',
+    stadium: '고척 스카이돔',
     weather: '맑음',
     broadChannel: 'SPOTV',
   },
@@ -193,8 +223,8 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
   */
   '57': {
     status: 'BEFORE',
-    awayTeamName: 'LG',
-    homeTeamName: '두산',
+    awayTeamName: '두산',
+    homeTeamName: 'LG',
     awayScore: 0,
     homeScore: 0,
     inning: 1,
@@ -214,8 +244,8 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
   //    움직이지 않으면 멈춘 것이다 — 네트워크 탭 없이도 눈으로 보인다.
   '56': {
     status: 'RESULT',
-    awayTeamName: 'KIA',
-    homeTeamName: '삼성',
+    awayTeamName: '삼성',
+    homeTeamName: 'KIA',
     awayScore: 5,
     homeScore: 4,
     inning: 9,
@@ -228,12 +258,13 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
       away: ['1', '0', '0', '2', '0', '0', '1', '0', '1'],
       home: ['0', '2', '0', '0', '1', '0', '0', '1', '0'],
     },
+    // 초는 원정(삼성), 말은 홈(KIA) 타자다.
     recentPlays: [
-      '9회말 2사 1루, 구자욱 유격수 땅볼로 경기 종료',
-      '9회말 1사, 김영웅 삼진',
-      '9회초 2사 2루, 나성범 좌중간 2루타로 추가 득점',
+      '9회말 2사 1루, 나성범 유격수 땅볼로 경기 종료',
+      '9회말 1사, 김도영 삼진',
+      '9회초 2사 2루, 구자욱 좌중간 2루타로 추가 득점',
     ],
-    stadium: '대구 라이온즈파크',
+    stadium: '광주 기아 챔피언스 필드',
     weather: '맑음',
     broadChannel: 'KBSN',
   },
@@ -326,6 +357,19 @@ export class MockGameInfoAdapter implements GameInfoAdapter {
    * 씨앗은 화면이 그려야 하는 **네 갈래**를 전부 재현한다. 하나라도 빠지면 그 갈래는
    * 실서버를 붙이는 날 처음 그려진다.
    */
+  async getResultSummary(eventId: string): Promise<ResultSummary> {
+    await delay()
+
+    const seed = RESULT_SUMMARY_SEEDS[eventId]
+    if (seed === undefined) {
+      // 씨앗이 없으면 "아직 안 만들어짐" 으로 둔다. 실서버에서도 경기 다음 날 자정 전까지는
+      // 이 응답이라 가장 흔한 갈래다.
+      throw new ApiError(RESULT_SUMMARY_NOT_READY, 404, '경기 결과 요약이 아직 준비되지 않았습니다.')
+    }
+
+    return parseResultSummary(seed)
+  }
+
   async askQuestion(params: AskQuestionParams): Promise<AiAnswer> {
     await delay(AI_LATENCY_MS)
 

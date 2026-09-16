@@ -14,6 +14,7 @@ import { grantSoft, type SoftGrantLimits } from '../../balance/ledger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import type { Env } from '../../common/config/env.schema';
 import { MAX_BIGINT } from '../../common/bigint-range';
+import { kstDayStart } from '../../common/kst-day';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -43,6 +44,22 @@ const REJECTED = MOCK_PAYMENT_RESULTS[1];
 
 /** 화면의 자산 축 중 원장이 답할 수 없는 쪽. 마일리지는 이 표에 줄이 없다(ADR-0008). */
 const MILEAGE = ASSETS[1];
+
+/**
+ * 한도 초과 사유별 사용자 문구 (S15P21A503-648).
+ *
+ * **접두사(`REFUND_REQUIRED:`)는 여기 넣지 않는다** — 그건 운영 질의의 키이고
+ * [`charge-fail-reason.ts`](./charge-fail-reason.ts) 가 정본이다. 이 표는 그 뒤에 붙는
+ * 사람 말이다.
+ *
+ * 🔴 **일일 한도만 문구가 다르다.** 앞의 둘은 민팅이 확정되면 풀리지만 일일 한도는
+ * 자정까지 유지된다. 같은 문구로 묶으면 *"조금 기다리면 된다"* 는 **틀린 기대**를 준다.
+ */
+const GRANT_FAIL_MESSAGE = {
+  SOFT_LIMIT_EXCEEDED: '선지급 한도를 초과했습니다.',
+  SOFT_PENDING_LIMIT_EXCEEDED: '선지급 한도를 초과했습니다.',
+  DAILY_CHARGE_LIMIT_EXCEEDED: '일일 충전 한도를 초과했습니다.',
+} as const;
 
 /**
  * 내 원장 목록이 읽는 칸.
@@ -160,7 +177,7 @@ export class PointTransactionsService {
    * | 인증 · 지갑 소유권 | 전역 가드. 지갑은 가입 때 서명으로 바인딩된 값을 DB 에서 읽어 실어 준다 |
    * | 금액 형식·범위 | DTO 의 정수 문자열 검사 + `MAX_BIGINT` 가드 |
    * | 중복 결제 | `paymentId` UNIQUE → 409 |
-   * | 누적 Soft 한도 | `grantSoft` 의 조건부 갱신 (총액 · 미확정 건수) |
+   * | 누적 한도 3종 | `grantSoft` 의 조건부 갱신 (Soft 총액 · 미확정 건수 · 일일 총액) |
    * | 결제 자체 | ❌ **없다.** 모킹 PG 가 감수하는 범위다 |
    *
    * **실제 PG 를 붙이면 신뢰 범위가 달라진다.** ⓐ `paymentResult` 를 받는 대신 PG 에
@@ -283,7 +300,7 @@ export class PointTransactionsService {
         data: {
           status: FAILED,
           failReason: truncate(
-            `${CHARGE_FAIL_REASON.REFUND_REQUIRED} ${granted.reason} 선지급 한도를 초과했습니다.`,
+            `${CHARGE_FAIL_REASON.REFUND_REQUIRED} ${granted.reason} ${GRANT_FAIL_MESSAGE[granted.reason]}`,
           ),
         },
         select: CHARGE_ROW_SELECT,
@@ -304,6 +321,12 @@ export class PointTransactionsService {
         this.config.get('SOFT_BALANCE_MAX_PER_USER', { infer: true }),
       ),
       pendingMax: this.config.get('SOFT_PENDING_MAX_COUNT', { infer: true }),
+      dailyMax: BigInt(
+        this.config.get('DAILY_CHARGE_MAX_PER_USER', { infer: true }),
+      ),
+      // 🔴 **경계를 요청 시점에 한 번 잡는다.** 판정과 진단이 같은 자정을 봐야 하고,
+      // 자정 직전에 들어온 요청이 두 값을 각각 계산하다 날을 넘기면 둘이 갈린다.
+      dayStart: kstDayStart(new Date()),
     };
   }
 

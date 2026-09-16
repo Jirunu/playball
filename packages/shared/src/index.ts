@@ -54,6 +54,7 @@ export {
   POINT_TRANSACTION_STATUSES,
   RAFFLE_EVENT_STATUSES,
   TX_BATCH_STATUSES,
+  USER_ROLES,
   WITHDRAW_STATUSES,
   type BetStatus,
   type BettingEventStatus,
@@ -64,5 +65,6 @@ export {
   type PointTransactionStatus,
   type RaffleEventStatus,
   type TxBatchStatus,
+  type UserRole,
   type WithdrawStatus,
 } from './statuses.js';

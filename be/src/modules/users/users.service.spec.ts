@@ -29,11 +29,17 @@ const ROW = {
   mileageBalance: 1200n,
 };
 
-/** 한도 두 개만 답하는 목. 다른 키를 물으면 스펙이 잘못된 것이라 던지게 둔다. */
+/** 한도 세 개만 답하는 목. 다른 키를 물으면 스펙이 잘못된 것이라 던지게 둔다. */
 const LIMITS: Pick<
   Env,
-  'SOFT_BALANCE_MAX_PER_USER' | 'SOFT_PENDING_MAX_COUNT'
-> = { SOFT_BALANCE_MAX_PER_USER: 100_000, SOFT_PENDING_MAX_COUNT: 5 };
+  | 'SOFT_BALANCE_MAX_PER_USER'
+  | 'SOFT_PENDING_MAX_COUNT'
+  | 'DAILY_CHARGE_MAX_PER_USER'
+> = {
+  SOFT_BALANCE_MAX_PER_USER: 100_000,
+  SOFT_PENDING_MAX_COUNT: 5,
+  DAILY_CHARGE_MAX_PER_USER: 100_000,
+};
 
 function createConfig(): ConfigService<Env, true> {
   return {
@@ -41,10 +47,20 @@ function createConfig(): ConfigService<Env, true> {
   } as unknown as ConfigService<Env, true>;
 }
 
-function createService(findUnique: jest.Mock, count?: jest.Mock): UsersService {
+function createService(
+  findUnique: jest.Mock,
+  count?: jest.Mock,
+  aggregate?: jest.Mock,
+): UsersService {
   const prisma = {
     user: { findUnique },
-    pointTransaction: { count: count ?? jest.fn().mockResolvedValue(0) },
+    pointTransaction: {
+      count: count ?? jest.fn().mockResolvedValue(0),
+      // 오늘 충전이 없는 상태가 기본이다 (S15P21A503-649). Prisma 는 해당 줄이 없으면
+      // 합계로 null 을 준다 — 0n 이 아니라 null 을 돌려줘야 실제와 같다.
+      aggregate:
+        aggregate ?? jest.fn().mockResolvedValue({ _sum: { amount: null } }),
+    },
   } as unknown as PrismaService;
 
   return new UsersService(prisma, createConfig());
@@ -184,12 +200,16 @@ describe('UsersService.getMyBalance', () => {
     hardReserved: 0n,
   };
 
-  it('열 필드를 돌려준다 — 금액은 문자열, 건수는 숫자다', async () => {
+  it('열네 필드를 돌려준다 — 금액은 문자열, 건수는 숫자, 시각은 ISO 다', async () => {
+    jest.useFakeTimers({ now: new Date('2026-09-16T05:00:00.000Z') });
     const findUnique = jest.fn().mockResolvedValue(SPLIT);
     const count = jest.fn().mockResolvedValue(1);
+    const aggregate = jest
+      .fn()
+      .mockResolvedValue({ _sum: { amount: 30_000n } });
 
     await expect(
-      createService(findUnique, count).getMyBalance('7'),
+      createService(findUnique, count, aggregate).getMyBalance('7'),
     ).resolves.toEqual({
       pointBalance: '1700',
       softBalance: '1000',
@@ -201,7 +221,14 @@ describe('UsersService.getMyBalance', () => {
       softLimit: '100000',
       softPendingCount: 1,
       softPendingLimit: 5,
+      // S15P21A503-649. 기준 시각은 KST 2026-09-16 14:00 이므로 리셋은 그날 자정이다.
+      dailyChargeLimit: '100000',
+      dailyCharged: '30000',
+      dailyChargeRemaining: '70000',
+      dailyChargeResetAt: '2026-09-16T15:00:00.000Z',
     });
+
+    jest.useRealTimers();
   });
 
   // 🔴 이 스펙이 이 설계의 핵심을 지킨다. 두 값이 같아지면 Soft 로 인출이 열렸다는 뜻이다.
@@ -256,6 +283,83 @@ describe('UsersService.getMyBalance', () => {
 
     expect(count).toHaveBeenCalledWith({
       where: { userId: 7n, direction: 'CHARGE', status: 'PAID' },
+    });
+  });
+
+  /**
+   * 일일 충전 한도 현황 (S15P21A503-649).
+   *
+   * 🔴 이 값들은 **화면이 결제를 시작할지 말지 판단하는 근거**다. 서버 판정(648)과 다른
+   * 답을 내면 화면이 "남았다"고 한 금액이 거절되고, 그 거절은 결제가 승인된 뒤라
+   * 환불이 필요한 실패가 된다.
+   */
+  describe('일일 충전 한도 현황', () => {
+    /** KST 2026-09-16 14:00. 그날 00:00 은 2026-09-15T15:00Z, 다음 자정은 09-16T15:00Z 다. */
+    const NOON_KST = new Date('2026-09-16T05:00:00.000Z');
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: NOON_KST });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('오늘 사용액을 KST 자정 이후의 지급된 충전만으로 집계한다', async () => {
+      const findUnique = jest.fn().mockResolvedValue(SPLIT);
+      const aggregate = jest
+        .fn()
+        .mockResolvedValue({ _sum: { amount: 1000n } });
+
+      await createService(findUnique, undefined, aggregate).getMyBalance('7');
+
+      expect(aggregate).toHaveBeenCalledWith({
+        _sum: { amount: true },
+        where: {
+          userId: 7n,
+          direction: 'CHARGE',
+          // 🔴 FAILED 는 빠진다 — 포인트를 못 받은 줄이 한도를 깎으면 안 된다.
+          status: { in: ['PAID', 'COMPLETED'] },
+          // UTC 자정(09-16T00:00Z)이 아니라 KST 자정이어야 한다.
+          createdAt: { gte: new Date('2026-09-15T15:00:00.000Z') },
+        },
+      });
+    });
+
+    it('오늘 충전이 없으면 사용액 0 · 잔여는 한도 전액이다', async () => {
+      const findUnique = jest.fn().mockResolvedValue(SPLIT);
+
+      const balance = await createService(findUnique).getMyBalance('7');
+
+      expect(balance.dailyCharged).toBe('0');
+      expect(balance.dailyChargeRemaining).toBe('100000');
+    });
+
+    /**
+     * 운영이 한도를 내리면 이미 쓴 금액이 한도를 넘을 수 있다. 자르지 않으면 화면에
+     * **음수 금액 문자열**이 간다.
+     */
+    it('사용액이 한도를 넘어도 잔여가 음수가 되지 않는다', async () => {
+      const findUnique = jest.fn().mockResolvedValue(SPLIT);
+      const aggregate = jest
+        .fn()
+        .mockResolvedValue({ _sum: { amount: 150_000n } });
+
+      const balance = await createService(
+        findUnique,
+        undefined,
+        aggregate,
+      ).getMyBalance('7');
+
+      expect(balance.dailyCharged).toBe('150000');
+      expect(balance.dailyChargeRemaining).toBe('0');
+    });
+
+    it('리셋 시각이 다음 KST 자정이다', async () => {
+      const findUnique = jest.fn().mockResolvedValue(SPLIT);
+
+      const balance = await createService(findUnique).getMyBalance('7');
+
+      expect(balance.dailyChargeResetAt).toBe('2026-09-16T15:00:00.000Z');
     });
   });
 

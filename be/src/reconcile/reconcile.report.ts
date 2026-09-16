@@ -3,9 +3,16 @@
  * @description 잔액 대사 보고서의 형태와, 사용자 한 명을 대조하는 순수 함수 (S15P21A503-586).
  */
 
+import { BET_STATUSES, POINT_DIRECTIONS, WITHDRAW_STATUSES } from '@app/shared';
 import { isQuiescent } from '../balance/ledger';
 import type { ChainPort } from '../clients/chain/chain.port';
 import type { PrismaService } from '../common/prisma/prisma.service';
+
+// 🔴 인덱스 대신 구조 분해를 쓴다. CHARGE 와 WITHDRAW 를 맞바꿔 적으면 대사 보고가 충전과
+// 인출을 바꿔 세는데, 두 질의가 대칭이라 스펙은 통과하고 결과는 "불일치 없음" 으로 나온다.
+const [CHARGE, WITHDRAW] = POINT_DIRECTIONS;
+const [REQUESTED, BURNED] = WITHDRAW_STATUSES;
+const QUEUED = BET_STATUSES[0];
 
 /**
  * 대조하는 네 기준 (정책 S15P21A503-354 §2-1).
@@ -115,18 +122,18 @@ export async function reconcileUser(
   // `be/test/fixtures/invariants.ts` 에 있던 것을 **그대로** 옮겼다.
   const [charges, bets, withdrawals] = await Promise.all([
     prisma.pointTransaction.findMany({
-      where: { userId, direction: 'CHARGE' },
+      where: { userId, direction: CHARGE },
       select: { softGranted: true },
     }),
     prisma.bet.findMany({
-      where: { userId, status: 'QUEUED' },
+      where: { userId, status: QUEUED },
       select: { reservedSoft: true, reservedHard: true },
     }),
     prisma.pointTransaction.findMany({
       where: {
         userId,
-        direction: 'WITHDRAW',
-        status: { in: ['REQUESTED', 'BURNED'] },
+        direction: WITHDRAW,
+        status: { in: [REQUESTED, BURNED] },
       },
       select: { reservedHard: true },
     }),

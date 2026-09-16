@@ -1,0 +1,81 @@
+/**
+ * @file update-my-profile.request.dto.ts
+ * @description 내 정보 수정 요청 DTO (S15P21A503-621).
+ * 연락처 성격의 네 필드만 받으며, 보낸 필드만 바꾸는 부분 수정 계약을 정의한다.
+ */
+
+import { ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsEmail,
+  IsOptional,
+  IsString,
+  Length,
+  MaxLength,
+} from 'class-validator';
+
+/**
+ * 내 정보 수정 요청 DTO.
+ *
+ * ## 네 칸뿐이다 — 나머지는 **받지 않는 것**이 방어다
+ *
+ * `walletAddress` · `loginId` · `role` · 잔액 네 칸은 여기에 없다. 전역
+ * `ValidationPipe` 가 `whitelist` + `forbidNonWhitelisted` 로 서 있어
+ * (`bootstrap.ts`), **DTO 에 없는 키가 오면 그 자체로 400** 이다. 서비스에 별도
+ * 방어 코드를 두지 않는 이유가 그것이다 — 일어날 수 없는 상황에 예외 처리를 넣으면
+ * 진짜 방어선이 어디인지 흐려진다.
+ *
+ * 🔴 **그래서 이 방어는 전역 설정 한 줄에 매달려 있다.** `forbidNonWhitelisted` 가
+ * 꺼지면 조용히 뚫린다. `be/test/profile-update.e2e-spec.ts` 가 지갑 주소를 실어
+ * 보내 400 이 나오는 것을 고정한다.
+ *
+ * ## 규칙이 가입 DTO 와 두 벌이다
+ *
+ * 길이 상한은 `schema.prisma` 의 `VarChar` 에서 온 값이라
+ * `modules/auth/dto/sign-up.request.dto.ts` 와 같아야 한다. 숫자 네 개를 위해 상수
+ * 모듈을 만들지 않는 대신 양쪽에 서로를 가리키는 주석을 둔다 —
+ * **컬럼 길이를 바꾸려면 스키마 · 가입 · 수정 셋을 함께 고친다.**
+ */
+export class UpdateMyProfileRequestDto {
+  @ApiPropertyOptional({
+    description:
+      '표시 이름. **UNIQUE 라 다른 사람이 쓰는 값이면 409 다.** 자기 것을 그대로 다시 보내는 것은 통과한다.',
+    example: '유저06',
+  })
+  @IsOptional()
+  @IsString()
+  // `VarChar(50)`. 가입 DTO 의 `nickname` 과 같은 규칙이다.
+  @Length(1, 50)
+  nickname?: string;
+
+  @ApiPropertyOptional({
+    description: '배송지. 경품 발송이 이 값을 쓴다.',
+    example: '서울특별시 강남구 테헤란로 212',
+  })
+  @IsOptional()
+  @IsString()
+  // `VarChar(255)`. 가입 DTO 의 `address` 와 같은 규칙이다.
+  @Length(1, 255)
+  address?: string;
+
+  @ApiPropertyOptional({
+    description:
+      '연락처 이메일. **인증하지 않으며 UNIQUE 도 아니다** — 중복돼도 통과한다.',
+    example: 'user06@example.com',
+  })
+  @IsOptional()
+  @IsEmail()
+  // `VarChar(100)`. 가입 DTO 의 `email` 과 같은 규칙이다.
+  @MaxLength(100)
+  email?: string;
+
+  @ApiPropertyOptional({
+    description:
+      '연락처 전화번호. **형식을 검사하지 않는다** — 가입(`SignUpRequestDto`)이 길이만 보므로 맞췄다. 여기서만 정규식을 걸면 가입은 통과하는데 수정은 막히는 값이 생긴다.',
+    example: '010-1234-5678',
+  })
+  @IsOptional()
+  @IsString()
+  // `VarChar(20)`. 가입 DTO 의 `phone` 과 같은 규칙이다.
+  @Length(1, 20)
+  phone?: string;
+}

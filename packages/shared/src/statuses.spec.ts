@@ -7,6 +7,7 @@ import {
   POINT_TRANSACTION_STATUSES,
   RAFFLE_EVENT_STATUSES,
   TX_BATCH_STATUSES,
+  USER_ROLES,
   WITHDRAW_STATUSES,
 } from './statuses';
 
@@ -23,6 +24,9 @@ describe('상태값이 ERD v4.3 컬럼 폭에 들어간다', () => {
     ['tx_batches.status', TX_BATCH_STATUSES, 20],
     ['raffle_events.status', RAFFLE_EVENT_STATUSES, 20],
     ['kbo_games.status', KBO_GAME_STATUSES, 20],
+    // 역할은 상태가 아니지만 막으려는 것이 같다 — 바로 위 point_transactions.direction 도
+    // 상태가 아니다. 이 표의 주어는 "폭을 검사할 VarChar 컬럼" 이다.
+    ['users.role', USER_ROLES, 20],
   ])('%s — VarChar(%s)', (_column, values, width) => {
     for (const value of values) {
       expect(value.length).toBeLessThanOrEqual(width);

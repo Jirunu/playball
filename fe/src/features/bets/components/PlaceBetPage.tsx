@@ -11,6 +11,8 @@ import PayoutQuoteLine from '@/features/bets/components/PayoutQuoteLine'
 import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
 import { usePayoutQuote } from '@/features/bets/hooks/usePayoutQuote'
 import { formatPoint } from '@/features/bets/lib/betAmount'
+import { findMyBetStatus } from '@/features/bets/lib/findMyBetStatus'
+import type { BetStatus } from '@/features/bets/model/types'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
@@ -19,8 +21,10 @@ const OPTION_BUTTON =
 const OPTION_SELECTED = `${OPTION_BUTTON} border-navy bg-navy text-n-0`
 const OPTION_IDLE = `${OPTION_BUTTON} border-n-400 bg-n-0 hover:bg-n-50`
 
+// 잠긴 입력칸은 눈으로도 잠겨 보여야 한다. 배경을 지정해 두면 브라우저 기본 회색 처리가
+// 먹지 않아, disabled 만으로는 열려 있는 것과 구분되지 않는다. 값은 제출 버튼과 같은 셋이다.
 const AMOUNT_INPUT =
-  'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed'
+  'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
 
 const BACK_LINK =
   'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
@@ -32,7 +36,13 @@ const SUBMIT_BUTTON =
 type LoadState =
   | { kind: 'loading' }
   | { kind: 'error'; error: ErrorView; retryable: boolean }
-  | { kind: 'ready'; event: BettingEventDetail; pointBalance: string }
+  | {
+      kind: 'ready'
+      event: BettingEventDetail
+      pointBalance: string
+      /** 이 경기의 내 기존 베팅 상태. 못 찾았거나 조회에 실패했으면 null 이다. */
+      existingBetStatus: BetStatus | null
+    }
 
 export default function PlaceBetPage() {
   const { id = '' } = useParams()
@@ -57,10 +67,26 @@ function PlaceBetContent({ boundAddress, eventId }: { boundAddress: string; even
       publicBettingEventsAdapter.getById(eventId, controller.signal),
       // 잔액은 세션(useAuth)에 없다. AuthUser 에는 잔액이 없고 정본은 GET /users/{userId} 다.
       authAdapter.getMyProfile(userId, controller.signal),
+      /*
+        🔴 **이 세 번째는 거부하지 않는다** (S15P21A503-647). `Promise.all` 은 하나만
+        실패해도 전부 거부하므로, 그냥 더하면 목록 조회 실패에 **베팅 화면 전체가 오류
+        화면이 된다.** `findMyBetStatus` 가 안에서 삼키고 `null` 을 준다 — 못 찾으면 못
+        찾은 대로 두고 막지 않는다.
+
+        따로 부르지 않고 여기에 합류시키는 이유는 **폼이 열리기 전에 답이 와 있어야**
+        하기 때문이다. 나중에 도착하면 그 사이에 금액을 다 입력한 사용자 눈앞에서
+        입력칸이 잠긴다.
+      */
+      findMyBetStatus(userId, eventId, controller.signal),
     ]).then(
-      ([event, profile]) => {
+      ([event, profile, existingBetStatus]) => {
         if (!controller.signal.aborted) {
-          setState({ kind: 'ready', event, pointBalance: profile.pointBalance })
+          setState({
+            kind: 'ready',
+            event,
+            pointBalance: profile.pointBalance,
+            existingBetStatus,
+          })
         }
       },
       (cause: unknown) => {
@@ -108,6 +134,7 @@ function PlaceBetContent({ boundAddress, eventId }: { boundAddress: string; even
         <BetForm
           boundAddress={boundAddress}
           event={state.event}
+          existingBetStatus={state.existingBetStatus}
           pointBalance={state.pointBalance}
         />
       ) : null}
@@ -118,10 +145,12 @@ function PlaceBetContent({ boundAddress, eventId }: { boundAddress: string; even
 function BetForm({
   boundAddress,
   event,
+  existingBetStatus,
   pointBalance,
 }: {
   boundAddress: string
   event: BettingEventDetail
+  existingBetStatus: BetStatus | null
   pointBalance: string
 }) {
   const inputId = useId()
@@ -147,9 +176,11 @@ function BetForm({
     submit,
     confirmation,
     busyLabel,
+    alreadyPlaced,
+    canEditAmount,
     canPress,
     handleSubmit,
-  } = useBetSubmission({ boundAddress, event, pointBalance })
+  } = useBetSubmission({ boundAddress, event, existingBetStatus, pointBalance })
 
   /*
     견적은 접수 절차 밖의 조회다. `useBetSubmission` 에 넣지 않는다 — 그쪽은 돈이 움직이는
@@ -237,6 +268,9 @@ function BetForm({
               aria-describedby={reason === null ? undefined : errorId}
               aria-invalid={reason === null ? undefined : true}
               className={AMOUNT_INPUT}
+              // 걸 수 없는 상태에서는 금액도 못 고친다 (S15P21A503-647). 판정은 훅에 있다 —
+              // 상세 화면의 인라인 베팅과 한 글자도 달라선 안 된다.
+              disabled={!canEditAmount}
               id={inputId}
               // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
               // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
@@ -264,6 +298,26 @@ function BetForm({
 
         {/* 금액 바로 아래, 누르기 전에 본다. 상세 인라인 베팅도 같은 자리에 같은 것을 그린다. */}
         <PayoutQuoteLine state={quote} />
+
+        {/*
+          왜 잠겼는지를 말한다 (S15P21A503-647). 잠긴 칸만 덩그러니 두면 사용자는 화면이
+          고장 난 줄 안다.
+
+          문구는 서버가 409 로 답할 때 쓰는 것과 같게 둔다(`app/api/client.ts` 의
+          `BET_ALREADY_PLACED`) — 같은 사실을 경로에 따라 다른 말로 하면 안 된다. 실패
+          문구가 아니므로 붉은 톤을 쓰지 않는다. 다음에 할 일은 자기 참가 내역을 보는 것이라
+          링크를 함께 둔다.
+        */}
+        {alreadyPlaced ? (
+          <div className="rounded-md border border-navy bg-n-50 p-4" role="status">
+            <p className="text-body-sm font-medium break-words">
+              이미 참여한 경기입니다. 한 경기에 한 번만 걸 수 있습니다.
+            </p>
+            <Link className={`${BACK_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
+              내 참가 내역 보기
+            </Link>
+          </div>
+        ) : null}
 
         {isMismatched ? (
           <div className="rounded-md border border-failed bg-failed-bg p-3" role="alert">

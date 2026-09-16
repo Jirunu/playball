@@ -19,6 +19,39 @@ export const EVENT_CATEGORIES = [{ value: 'KBO', label: 'KBO' }] as const
 
 export type EventCategory = (typeof EVENT_CATEGORIES)[number]['value']
 
+/**
+ * KBO 10개 구단 (S15P21A503-631). 목록의 팀 선택 드롭다운이 쓴다.
+ *
+ * 🔴 **`value` 는 축약명이고 그대로 `q`(제목 부분 일치)로 나간다.** 정식명을 보내지 않는
+ * 이유가 둘이다 — ① **BE 제목의 팀 이름이 축약명이다.** 생성 워커가 스크래퍼 값을 그대로
+ * 써서 `10/2 SSG vs 키움` 이 되므로, 정식명 `SSG 랜더스 vs` 로는 **한 건도 안 걸린다**
+ * (S15P21A503-590) ② 축약명은 정식명의 앞부분이라 관리자가 정식명으로 쓴 제목에도
+ * 걸린다. **관대한 쪽이 안전하다.**
+ *
+ * `label` 은 드롭다운에 보이는 글자다. 사용자는 팀을 정식명으로 인식한다.
+ *
+ * ⚠️ **축약명끼리 부분 문자열 관계가 없어야 한다.** 한 팀을 골랐는데 다른 팀이 딸려오면
+ * 조건이 조용히 틀린다. 지금 10개는 겹치지 않는다 — 구단이 바뀌면 다시 확인한다.
+ *
+ * 목업 씨앗(`adapters/mockEventSeeds.ts` 의 `HOME_VENUES`)에도 10구단이 있지만 **거기서
+ * 가져오지 않는다.** 목업 파일이라 연동 후 걷어낼 때 화면이 깨진다.
+ *
+ * BE 가 팀 전용 파라미터를 주면(`fe/docs/api/betting-events-list-filters.md` §4) 이 상수는
+ * 그대로 두고 보내는 칸만 바뀐다.
+ */
+export const KBO_TEAMS = [
+  { value: '한화', label: '한화 이글스' },
+  { value: '롯데', label: '롯데 자이언츠' },
+  { value: '두산', label: '두산 베어스' },
+  { value: 'LG', label: 'LG 트윈스' },
+  { value: '삼성', label: '삼성 라이온즈' },
+  { value: 'KIA', label: 'KIA 타이거즈' },
+  { value: 'SSG', label: 'SSG 랜더스' },
+  { value: 'KT', label: 'KT 위즈' },
+  { value: 'NC', label: 'NC 다이노스' },
+  { value: '키움', label: '키움 히어로즈' },
+] as const
+
 /* ── API 요청/응답 ── */
 
 export type CreateBettingEventRequest = {
@@ -105,23 +138,15 @@ export type BettingEventOption = {
   /**
    * 전체 풀에서 이 선택지가 차지하는 비율. `10000` 이 100% 다.
    *
-   * 🔴 **목록 응답에는 아직 없다.** 상세에만 있어서 optional 이다 — BE 에 목록 추가를
-   * 요청해 둔 상태이고, 필드가 오는 날 화면이 저절로 비율 바를 그린다.
+   * **목록·상세 양쪽에 온다** — BE 목록 DTO(`BettingEventOptionDto`)에 필수로 들어와 있다
+   * (S15P21A503-553). 그런데도 optional 로 두는 이유는, 이 비율 하나가 어긋나게 왔다고
+   * 목록 전체를 `TypeError` 로 죽이는 것이 과하기 때문이다 — 없으면 비율 바를 안 그릴 뿐이다.
+   * 상세에서는 `BettingEventDetailOption` 이 필수로 좁힌다.
    *
    * `oddsBp` 에서 역산하지 않는다. 수수료율을 프론트에 박아야 하고, 무엇보다 두 값의
    * 출처가 다르다 — `poolShareBp` 는 DB 집계이고 `oddsBp` 는 체인이 센 풀이다.
    */
   poolShareBp?: number
-  /**
-   * 홈 팀인가.
-   *
-   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서
-   * (`fe/docs/api/betting-events-list-card-fields.md`)에 넣어 두었다.
-   *
-   * `label` 이 `한화 이글스 승` 처럼 관리자가 자유 입력한 문자열이라 **프론트가 어느 쪽이
-   * 홈인지 짐작할 방법이 없다.**
-   */
-  isHome?: boolean
 }
 
 /**
@@ -229,15 +254,13 @@ export type BettingEvent = {
   maxBet: string
   createdAt: string
   /**
-   * 경기장 이름.
-   *
-   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서에 넣어 두었다.
-   */
-  venue?: string
-  /**
    * 이 경기에 참여한 사람 수.
    *
-   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서에 넣어 두었다.
+   * **서버가 필수로 보낸다** (S15P21A503-553). 그런데도 optional 로 두는 이유는
+   * `poolShareBp` 와 같다 — 이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지 않는다.
+   *
+   * **확정(`CONFIRMED`) 베팅만 센다.** 접수(`QUEUED`)를 섞으면 "참여 1명인데 풀 0" 인
+   * 카드가 생겨 같은 화면의 배당과 어긋난다.
    *
    * ⚠️ **`pool` 로 대신할 수 없다.** 금액과 사람 수는 다른 값이다 — 한 사람이 큰돈을 걸면
    * 풀은 크고 인원은 하나다.
@@ -293,10 +316,40 @@ export type BettingEventDetail = Omit<BettingEvent, 'options'> & {
   totalPool: string
 }
 
+/**
+ * 목록 정렬 키 (S15P21A503-584).
+ *
+ * **원본은 BE 의 `list-betting-events.query.dto.ts` 의 `EVENT_SORTS` 다.** 상태값과 달리
+ * `@app/shared` 에 없어서 여기 다시 적는다 — 값이 갈라지면 `@IsIn` 이 400 을 낸다.
+ *
+ * `closesAt` 은 단순 마감 오름차순이 아니다. **참여 가능한 것이 먼저**(마감 임박순) 오고
+ * 그다음 나머지가 마감 내림차순으로 붙는다. 오름차순 한 줄이면 가장 오래전에 끝난 경기가
+ * 맨 위로 온다.
+ */
+export type EventSort = 'closesAt' | 'createdAt'
+
+/**
+ * 목록 조회 조건. `page`·`size` 를 뺀 나머지는 전부 선택이고 **서로 AND 로 묶인다.**
+ *
+ * 🔴 **값이 없으면 키 자체를 빼야 한다.** BE 의 `ValidationPipe` 가 `forbidNonWhitelisted`
+ * 라 빈 문자열도 검증을 타는데, `from=` 은 `@Matches` 에 걸려 400 이고 `q=` 는 통과해서
+ * "빈 문자열로 검색" 이 된다. 사용자가 조건을 지운 것뿐인데 오류가 날 일이 아니다.
+ */
 export type BettingEventListQuery = {
   page: number
   size: number
   status?: BettingEventStatus
+  /** 제목 부분 일치. 대소문자를 가리지 않는다. BE 상한 200자. */
+  q?: string
+  /** 경기 시작일(`startsAt`) 하한. **`YYYY-MM-DD` KST 달력 날짜**이고 그날을 포함한다. */
+  from?: string
+  /** 경기 시작일(`startsAt`) 상한. 같은 형식이고 그날을 포함한다. */
+  to?: string
+  /**
+   * 생략하면 **경로마다 기본값이 다르다** — 공개 목록은 `closesAt`, 관리자 목록은
+   * `createdAt` 이다. 공개 목록의 기본 진입은 그래서 이 값을 싣지 않는다.
+   */
+  sort?: EventSort
 }
 
 /**

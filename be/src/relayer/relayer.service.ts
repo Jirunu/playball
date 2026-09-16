@@ -6,8 +6,14 @@
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import {
+  BET_STATUSES,
+  BETTING_EVENT_STATUSES,
+  TX_BATCH_STATUSES,
+} from '@app/shared';
 import { releaseReservation } from '../balance/ledger';
 import type { Env } from '../common/config/env.schema';
+import { MANUAL_REVIEW_MARKERS } from '../common/manual-review-markers';
 import { PrismaService } from '../common/prisma/prisma.service';
 import {
   CHAIN_PORT,
@@ -22,6 +28,21 @@ import {
   type RelayerTxFailure,
   type RelayerTxPort,
 } from '../clients/chain/relayer-tx.port';
+
+// 🔴 상태 문자열을 손으로 적지 않는다 (S15P21A503-470, 감사 CMN-11).
+//
+// 이 파일은 `TX_BATCH_STATUSES` 의 **유일한 소비자**인데 리터럴을 쓰고 있었다. 그래서
+// S15P21A503-423 이 그 목록에서 `MINED`·`CONFIRMED` 를 지웠을 때 **컴파일러가 아무 반응도
+// 하지 않았고**, 지운 근거를 확인할 방법이 타입이 아니라 grep 뿐이었다.
+//
+// `indexer/handlers/settle.ts` 가 쓰는 관용구를 그대로 따른다.
+const QUEUED = BET_STATUSES[0]; // 'QUEUED'
+const REJECTED = BET_STATUSES[2]; // 'REJECTED'
+const OPEN = BETTING_EVENT_STATUSES[0]; // 'OPEN'
+const CLOSED = BETTING_EVENT_STATUSES[1]; // 'CLOSED'
+const BUILDING = TX_BATCH_STATUSES[0]; // 'BUILDING'
+const SUBMITTED = TX_BATCH_STATUSES[1]; // 'SUBMITTED'
+const FAILED = TX_BATCH_STATUSES[2]; // 'FAILED'
 
 /**
  * 배치의 **편성을 해제해도 안전한** 실패 (S15P21A503-477).
@@ -119,7 +140,7 @@ const STRANDED_SCAN_LIMIT = 20;
  * **이 값과 그 파일을 함께 봐야 한다** — 접두사가 두 파일에 흩어져 있으면 운영 질의가
  * 절반을 놓친다(`charge-fail-reason.ts` 가 같은 경고를 적어 두었다).
  */
-const STRANDED_MANUAL_REVIEW = 'STRANDED_MANUAL_REVIEW:';
+const STRANDED_MANUAL_REVIEW = MANUAL_REVIEW_MARKERS.STRANDED;
 
 /**
  * 릴레이어 1회 틱 처리 결과 통계.
@@ -276,7 +297,7 @@ export class RelayerService {
   async recoverBuildingBatchesOnBoot(): Promise<number> {
     const buildingBatches = await this.prisma.txBatch.findMany({
       where: {
-        status: 'BUILDING',
+        status: BUILDING,
       },
       select: { id: true },
     });
@@ -291,10 +312,10 @@ export class RelayerService {
       await tx.txBatch.updateMany({
         where: {
           id: { in: batchIds },
-          status: 'BUILDING',
+          status: BUILDING,
         },
         data: {
-          status: 'FAILED',
+          status: FAILED,
           failReason: 'SERVER_REBOOT_RECOVERED',
         },
       });
@@ -302,7 +323,7 @@ export class RelayerService {
       await tx.bet.updateMany({
         where: {
           batchId: { in: batchIds },
-          status: 'QUEUED',
+          status: QUEUED,
         },
         data: {
           batchId: null,
@@ -341,7 +362,7 @@ export class RelayerService {
 
     const staleBatches = await this.prisma.txBatch.findMany({
       where: {
-        status: 'SUBMITTED',
+        status: SUBMITTED,
         submittedAt: { lte: staleThreshold },
         // 🔴 성공 영수증을 이미 본 배치는 다시 묻지 않는다 (S15P21A503-448).
         //
@@ -508,7 +529,7 @@ export class RelayerService {
 
     const stranded = await this.prisma.bet.findMany({
       where: {
-        status: 'QUEUED',
+        status: QUEUED,
         batchId: { not: null },
         // 방금 편성된 건은 건드리지 않는다 — 인덱서에게 시간을 준다.
         //
@@ -578,7 +599,7 @@ export class RelayerService {
         // 🔴 **아무것도 되돌리지 않는다.** 논스 소비는 *"성사됐다"* 가 아니라 *"닿았다"* 다.
         // 성사됐으면 토큰이 이미 움직였으므로 예약을 놓는 순간 I7 이 깨진다.
         const marked = await this.prisma.bet.updateMany({
-          where: { id: bet.id, status: 'QUEUED', batchId, failReason: null },
+          where: { id: bet.id, status: QUEUED, batchId, failReason: null },
           data: {
             failReason: `${STRANDED_MANUAL_REVIEW}batch=${batchId}`.slice(
               0,
@@ -596,7 +617,7 @@ export class RelayerService {
       // **다른 배치에 실렸으면** 풀어 주면 안 된다. 인덱서가 확정했으면 `status` 가
       // 안 맞아 `count: 0` 이 되고 아무 일도 일어나지 않는다.
       const res = await this.prisma.bet.updateMany({
-        where: { id: bet.id, status: 'QUEUED', batchId },
+        where: { id: bet.id, status: QUEUED, batchId },
         data: { batchId: null },
       });
 
@@ -650,14 +671,14 @@ export class RelayerService {
       // *"전부 풀렸다"* 고 오판한다. 사람에게 넘긴 건도 `QUEUED` 로 남아 여기 잡히므로,
       // **한 건이라도 닿았으면 종결되지 않는다.**
       const remaining = await this.prisma.bet.count({
-        where: { batchId, status: 'QUEUED' },
+        where: { batchId, status: QUEUED },
       });
       if (remaining > 0) continue;
 
       const settled = await this.prisma.txBatch.updateMany({
-        where: { id: batchId, status: 'SUBMITTED', txHash: null },
+        where: { id: batchId, status: SUBMITTED, txHash: null },
         data: {
-          status: 'FAILED',
+          status: FAILED,
           failReason: 'HELD_BATCH_NEVER_SENT',
         },
       });
@@ -684,7 +705,7 @@ export class RelayerService {
       await tx.txBatch.update({
         where: { id: batchId },
         data: {
-          status: 'FAILED',
+          status: FAILED,
           failReason: failReason.slice(0, 255),
         },
       });
@@ -692,7 +713,7 @@ export class RelayerService {
       await tx.bet.updateMany({
         where: {
           batchId,
-          status: 'QUEUED',
+          status: QUEUED,
         },
         data: {
           batchId: null,
@@ -744,7 +765,7 @@ export class RelayerService {
 
     const staleBets = await this.prisma.bet.findMany({
       where: {
-        status: 'QUEUED',
+        status: QUEUED,
         batchId: null,
         deadline: { lte: expiryThreshold },
       },
@@ -809,7 +830,7 @@ export class RelayerService {
         const res = await tx.bet.updateMany({
           where: {
             id: bet.id,
-            status: 'QUEUED',
+            status: QUEUED,
             batchId: null,
             // 🔴 후보 선정 때와 **같은 조건을 다시 본다** (S15P21A503-449).
             //
@@ -824,7 +845,7 @@ export class RelayerService {
             deadline: { lte: expiryThreshold },
           },
           data: {
-            status: 'REJECTED',
+            status: REJECTED,
             failReason: 'DEADLINE_EXPIRED',
           },
         });
@@ -869,7 +890,7 @@ export class RelayerService {
 
     const openEventsToClose = await this.prisma.bettingEvent.findMany({
       where: {
-        status: 'OPEN',
+        status: OPEN,
         closesAt: { lte: closingThreshold },
       },
       select: {
@@ -887,10 +908,10 @@ export class RelayerService {
     const updateRes = await this.prisma.bettingEvent.updateMany({
       where: {
         id: { in: eventIds },
-        status: 'OPEN',
+        status: OPEN,
       },
       data: {
-        status: 'CLOSED',
+        status: CLOSED,
       },
     });
 
@@ -930,7 +951,7 @@ export class RelayerService {
 
       const closedEventBets = await this.prisma.bet.findMany({
         where: {
-          status: 'QUEUED',
+          status: QUEUED,
           batchId: null,
           // 대기열 조회와 같은 이유로 제외한다. 마감된 경기라도 체인에 없는 포인트로는
           // 전송할 수 없다 — 이 건은 만료 판정(`expireStaleBets`)이 거두어 간다.
@@ -946,7 +967,7 @@ export class RelayerService {
           // 소비됐으니 반드시 거절되고, 가스만 태우고 `BetRejected` 로그를 하나 더 만든다.
           deadline: { gt: expiryThreshold },
           event: {
-            status: 'CLOSED',
+            status: CLOSED,
           },
         },
         include: {
@@ -1002,7 +1023,7 @@ export class RelayerService {
 
     const queuedBets = await this.prisma.bet.findMany({
       where: {
-        status: 'QUEUED',
+        status: QUEUED,
         batchId: null,
         // 🔴 Soft 에 걸친 베팅은 싣지 않는다 (S15P21A503-355).
         //
@@ -1036,7 +1057,7 @@ export class RelayerService {
         // 다시 실으면 이미 소비된 논스를 재전송하게 된다.
         deadline: { gt: expiryThreshold },
         event: {
-          status: 'OPEN',
+          status: OPEN,
         },
       },
       include: {
@@ -1115,7 +1136,7 @@ export class RelayerService {
     const batch = await this.prisma.$transaction(async (tx) => {
       const createdBatch = await tx.txBatch.create({
         data: {
-          status: 'BUILDING',
+          status: BUILDING,
           chainId: this.chainId,
           itemCount: bets.length,
         },
@@ -1124,7 +1145,7 @@ export class RelayerService {
       await tx.bet.updateMany({
         where: {
           id: { in: betIds },
-          status: 'QUEUED',
+          status: QUEUED,
           batchId: null,
         },
         data: {
@@ -1152,7 +1173,7 @@ export class RelayerService {
       await this.prisma.txBatch.update({
         where: { id: batch.id },
         data: {
-          status: 'SUBMITTED',
+          status: SUBMITTED,
           txHash: sent.txHash,
           submittedAt: new Date(),
         },
@@ -1223,7 +1244,7 @@ export class RelayerService {
     await this.prisma.txBatch.update({
       where: { id: batchId },
       data: {
-        status: 'SUBMITTED',
+        status: SUBMITTED,
         txHash: null,
         failReason: failReason.slice(0, 255),
         submittedAt: new Date(),

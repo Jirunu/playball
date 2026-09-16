@@ -4,6 +4,7 @@ import { expectInvariants as expectInvariantsFor } from './fixtures/invariants';
 import {
   availableForBet,
   availableForWithdraw,
+  chargedAmountSince,
   clawbackSoft,
   confirmToHard,
   consumeReservation,
@@ -15,6 +16,7 @@ import {
   reserveForWithdraw,
   type SoftGrantLimits,
 } from '../src/balance/ledger';
+import { kstDayStart } from '../src/common/kst-day';
 import { PrismaModule } from '../src/common/prisma/prisma.module';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 
@@ -43,7 +45,13 @@ const WALLET = '0x9999999999999999999999999999999999999999';
 const CHAIN_EVENT_IDS = ['990001', '990002', '990003'];
 
 /** 한도는 이 스펙의 관심사가 아니므로 넉넉히 둔다. 한도 자체는 아래 별도 describe 가 본다. */
-const WIDE_LIMITS: SoftGrantLimits = { softMax: 10_000_000n, pendingMax: 100 };
+const WIDE_LIMITS: SoftGrantLimits = {
+  softMax: 10_000_000n,
+  pendingMax: 100,
+  dailyMax: 10_000_000n,
+  // 값이 커서 경계가 어디든 걸리지 않는다. 일일 한도를 실제로 보는 것은 아래 전용 describe 다.
+  dayStart: new Date(0),
+};
 
 describe('잔액·예약 원장 (Real DB on port 5443)', () => {
   let prisma: PrismaService;
@@ -143,14 +151,25 @@ describe('잔액·예약 원장 (Real DB on port 5443)', () => {
   const readBet = (id: bigint) =>
     prisma.bet.findUniqueOrThrow({ where: { id } });
 
-  /** 충전 원장 줄을 만든다. 상태 전이는 이 스펙의 관심사가 아니라 `PAID` 로 둔다. */
-  async function putCharge(amount: bigint): Promise<bigint> {
+  /**
+   * 충전 원장 줄을 만든다. 상태 전이는 이 스펙의 관심사가 아니라 `PAID` 로 둔다.
+   *
+   * 일일 한도 스펙(S15P21A503-648)만 `status`·`createdAt` 을 바꿔 쓴다 — 확정된 줄과
+   * 어제 줄을 **실제로 심어야** 집계 조건이 검증된다. 나머지 호출부의 동작은 그대로다.
+   */
+  async function putCharge(
+    amount: bigint,
+    overrides: { status?: string; createdAt?: Date } = {},
+  ): Promise<bigint> {
     const row = await prisma.pointTransaction.create({
       data: {
         userId,
         direction: 'CHARGE',
         amount,
-        status: 'PAID',
+        status: overrides.status ?? 'PAID',
+        ...(overrides.createdAt === undefined
+          ? {}
+          : { createdAt: overrides.createdAt }),
         paymentId: `pay-${Date.now().toString()}-${Math.random().toString(36).slice(2)}`,
       },
       select: { id: true },
@@ -540,8 +559,8 @@ describe('잔액·예약 원장 (Real DB on port 5443)', () => {
 
       const result = await prisma.$transaction((tx) =>
         grantSoft(tx, userId, chargeId, 1000n, {
+          ...WIDE_LIMITS,
           softMax: 999n,
-          pendingMax: 100,
         }),
       );
 
@@ -556,7 +575,7 @@ describe('잔액·예약 원장 (Real DB on port 5443)', () => {
 
       const result = await prisma.$transaction((tx) =>
         grantSoft(tx, userId, second, 100n, {
-          softMax: 10_000n,
+          ...WIDE_LIMITS,
           pendingMax: 1,
         }),
       );
@@ -567,6 +586,196 @@ describe('잔액·예약 원장 (Real DB on port 5443)', () => {
       });
       expect((await readUser()).softBalance).toBe(0n);
       await expectInvariants();
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 일일 충전 한도 (S15P21A503-648)
+  // ───────────────────────────────────────────────────────────
+
+  /**
+   * "오늘 지급된 충전 금액의 합"에 걸리는 한도다. 위 두 한도와 **세는 대상이 다르다** —
+   * 저쪽은 *지금 미확정인 것*이라 확정되면 풀리지만, 이쪽은 확정돼도 자정까지 안 풀린다.
+   *
+   * 🔴 **집계 조건이 틀려도 예외가 나지 않는다.** 상태 집합·자기 줄 제외·날짜 경계 중
+   * 하나만 어긋나도 한도가 조용히 절반이 되거나 무력화된다. 목으로는 잡히지 않아
+   * (그쪽은 `$executeRaw` 를 통째로 가로챈다) 이 스펙이 유일한 검문소다.
+   */
+  describe('일일 충전 한도', () => {
+    /** 오늘 자정을 경계로 두고 일일 한도만 좁힌 설정. 나머지 두 한도는 걸리지 않는다. */
+    const daily = (dailyMax: bigint): SoftGrantLimits => ({
+      ...WIDE_LIMITS,
+      dailyMax,
+      dayStart: kstDayStart(new Date()),
+    });
+
+    /**
+     * 🔴 **자기 줄 이중 계산 회귀.** 충전 줄은 `grantSoft` 보다 **먼저** `PAID` 로
+     * INSERT 되므로(`grantOnPaid`), 집계가 자기 자신을 세면 10000 이 20000 으로 잡혀
+     * 한도와 같은 금액조차 막힌다. `SOFT_PENDING_MAX_COUNT` 가 실제로는 4건만
+     * 허용했던 것이 정확히 이 실수다.
+     */
+    it('그날 첫 충전이 한도와 같은 금액이면 통과한다', async () => {
+      const chargeId = await putCharge(10_000n);
+
+      const result = await prisma.$transaction((tx) =>
+        grantSoft(tx, userId, chargeId, 10_000n, daily(10_000n)),
+      );
+
+      expect(result).toEqual({ ok: true });
+      expect((await readUser()).softBalance).toBe(10_000n);
+      await expectInvariants();
+    });
+
+    it('오늘 누적이 한도를 넘으면 지급하지 않는다', async () => {
+      await putCharge(9000n);
+      const second = await putCharge(2000n);
+
+      const result = await prisma.$transaction((tx) =>
+        grantSoft(tx, userId, second, 2000n, daily(10_000n)),
+      );
+
+      expect(result).toEqual({
+        ok: false,
+        reason: 'DAILY_CHARGE_LIMIT_EXCEEDED',
+      });
+      expect((await readUser()).softBalance).toBe(0n);
+      await expectInvariants();
+    });
+
+    /**
+     * 확정된 충전은 `softGranted` 가 0 으로 비워진다(`confirmToHard`). 집계가 그 칸을
+     * 세면 **확정된 충전이 통째로 빠져** 하루에 몇 번이든 충전할 수 있게 된다.
+     * 세야 하는 것은 `amount` 다.
+     */
+    it('확정된 충전(COMPLETED)도 오늘 사용량에 들어간다', async () => {
+      await putCharge(9000n, { status: 'COMPLETED' });
+      const next = await putCharge(2000n);
+
+      const result = await prisma.$transaction((tx) =>
+        grantSoft(tx, userId, next, 2000n, daily(10_000n)),
+      );
+
+      expect(result).toEqual({
+        ok: false,
+        reason: 'DAILY_CHARGE_LIMIT_EXCEEDED',
+      });
+      await expectInvariants();
+    });
+
+    /** 포인트를 받지 못한 줄이 한도를 깎으면 사용자가 납득할 수 없다. */
+    it('실패한 충전(FAILED)은 오늘 사용량에 들어가지 않는다', async () => {
+      await putCharge(9000n, { status: 'FAILED' });
+      const next = await putCharge(2000n);
+
+      const result = await prisma.$transaction((tx) =>
+        grantSoft(tx, userId, next, 2000n, daily(10_000n)),
+      );
+
+      expect(result).toEqual({ ok: true });
+      expect((await readUser()).softBalance).toBe(2000n);
+      await expectInvariants();
+    });
+
+    /** 완료 기준 ③ — KST 자정을 넘기면 사용량이 0 으로 돌아간다. */
+    it('어제 충전은 오늘 사용량에 들어가지 않는다', async () => {
+      const todayStart = kstDayStart(new Date());
+      // 어제 KST 23:59:59.999 — 경계를 1밀리초 차이로 물린다.
+      await putCharge(9000n, {
+        status: 'COMPLETED',
+        createdAt: new Date(todayStart.getTime() - 1),
+      });
+      const next = await putCharge(2000n);
+
+      const result = await prisma.$transaction((tx) =>
+        grantSoft(tx, userId, next, 2000n, daily(10_000n)),
+      );
+
+      expect(result).toEqual({ ok: true });
+      expect((await readUser()).softBalance).toBe(2000n);
+      await expectInvariants();
+    });
+
+    /**
+     * 🔴 두 한도가 **같은 기본값 `100,000`** 이라 동시에 걸리는 것이 기본 상황이다.
+     * 이때 Soft 를 답하면 사용자는 *"확정되면 다시 된다"* 로 읽지만 실제로는 자정까지
+     * 안 된다. **더 오래 막히는 쪽을 말한다.**
+     */
+    it('Soft 한도와 동시에 걸리면 일일 한도를 사유로 답한다', async () => {
+      await putCharge(9000n);
+      const second = await putCharge(2000n);
+
+      const result = await prisma.$transaction((tx) =>
+        grantSoft(tx, userId, second, 2000n, {
+          ...daily(10_000n),
+          softMax: 500n,
+        }),
+      );
+
+      expect(result).toEqual({
+        ok: false,
+        reason: 'DAILY_CHARGE_LIMIT_EXCEEDED',
+      });
+      await expectInvariants();
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 오늘 사용액 집계 (S15P21A503-649)
+  // ───────────────────────────────────────────────────────────
+
+  /**
+   * 일일 한도의 분모를 구하는 함수. **판정(`grantSoft` 의 실패 진단)과 조회(잔액 API)가
+   * 같이 쓴다** — 두 곳이 각자 질의를 들면 조건이 갈리고, 갈리는 순간 화면이 "남았다"고 한
+   * 금액이 서버에서 거절된다(그 거절은 결제 승인 뒤라 환불 대상이다).
+   *
+   * 위 `일일 충전 한도` 블록이 **판정 쪽**을 보고, 여기는 **조회 쪽이 쓰는 모양**(제외 없음)을
+   * 본다. 제외 인자의 유무가 이 함수의 유일한 분기다.
+   */
+  describe('chargedAmountSince', () => {
+    it('제외 없이 부르면 오늘 지급된 줄을 전부 더한다', async () => {
+      await putCharge(1000n);
+      await putCharge(2500n, { status: 'COMPLETED' });
+
+      const total = await chargedAmountSince(
+        prisma,
+        userId,
+        kstDayStart(new Date()),
+      );
+
+      expect(total).toBe(3500n);
+    });
+
+    it('제외 줄을 주면 그 줄만 빠진다', async () => {
+      await putCharge(1000n);
+      const mine = await putCharge(2500n);
+
+      const total = await chargedAmountSince(
+        prisma,
+        userId,
+        kstDayStart(new Date()),
+        mine,
+      );
+
+      expect(total).toBe(1000n);
+    });
+
+    it('포인트를 받지 못한 줄(FAILED)과 어제 줄은 세지 않는다', async () => {
+      const todayStart = kstDayStart(new Date());
+      await putCharge(9000n, { status: 'FAILED' });
+      await putCharge(7000n, {
+        status: 'COMPLETED',
+        createdAt: new Date(todayStart.getTime() - 1),
+      });
+      await putCharge(300n);
+
+      expect(await chargedAmountSince(prisma, userId, todayStart)).toBe(300n);
+    });
+
+    it('오늘 충전이 없으면 null 이 아니라 0n 이다', async () => {
+      expect(
+        await chargedAmountSince(prisma, userId, kstDayStart(new Date())),
+      ).toBe(0n);
     });
   });
 

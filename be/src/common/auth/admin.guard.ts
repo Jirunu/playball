@@ -6,12 +6,19 @@
 
 import { HttpStatus, Injectable, type CanActivate } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
+import type { UserRole } from '@app/shared';
 import { AppException } from '../errors/app.exception';
 import { ERROR_CODES } from '../errors/codes';
 import type { AuthenticatedUser } from './authenticated-user';
 
-/** `users.role` 관리자 권한 값 */
-const ADMIN_ROLE = 'ADMIN';
+/**
+ * `users.role` 관리자 권한 값.
+ *
+ * 🔴 `USER_ROLES[1]` 로 쓰지 않는다. 누군가 그 배열을 재정렬하면 이 값이 조용히 `'USER'`
+ * 가 되고 가드가 모든 사용자를 통과시킨다 — 타입도 테스트도 안 막는다. 타입으로 묶으면
+ * 재정렬에 영향받지 않고 오타는 컴파일이 막는다.
+ */
+const ADMIN_ROLE: UserRole = 'ADMIN';
 
 /**
  * 관리자 권한 인가 가드 (Admin Authorization Guard).

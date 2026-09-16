@@ -492,7 +492,7 @@ export default function MyBetsPage() {
     <section aria-labelledby="my-bets-heading" className="max-w-content space-y-6">
       <div>
         <Link className={BACK_LINK} to={ROUTE_PATHS.events}>
-          이벤트 목록으로
+          베팅 목록으로
         </Link>
         <h1 className="mt-4 text-h1" id="my-bets-heading">
           내 참가 내역

@@ -51,6 +51,14 @@ const MEMBER = {
 /** `.env.test` 가 고정한 한도. 이 파일의 여러 케이스가 이 값에 기댄다. */
 const SOFT_MAX = 100_000n;
 const PENDING_MAX = 5;
+/**
+ * 일일 충전 한도 (S15P21A503-648 · 649).
+ *
+ * ⚠️ **프로덕션 기본값(10만)이 아니라 일부러 크게 잡은 값이다.** 이 한도는 같은 KST 날짜
+ * 안에서 누적되므로, 기본값을 넣으면 앞선 케이스가 하루치를 먹고 뒤 케이스가 줄줄이 한도
+ * 초과로 떨어진다. 한도 판정 자체는 `balance-ledger.integration-spec.ts` 가 본다.
+ */
+const DAILY_MAX = 100_000_000n;
 
 type SuccessBody = { success: true; data: Record<string, unknown> };
 type ErrorBody = { success: false; error: { code: string } };
@@ -314,13 +322,16 @@ describe('충전 선지급 (e2e)', () => {
       expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
     });
 
-    it('열 필드를 봉투에 담아 돌려준다 — 금액은 문자열, 건수는 숫자', async () => {
+    it('열네 필드를 봉투에 담아 돌려준다 — 금액은 문자열, 건수는 숫자', async () => {
       await charge(1000n).expect(201);
       await settleMint();
 
       const data = asSuccess(await readBalance().expect(200)).data;
+      // 시각만 떼어 낸다 — 매 실행마다 달라서 상수로 비교할 수 없다. 나머지는 **정확히
+      // 일치**여야 한다(필드가 하나 더 붙거나 빠지면 걸린다).
+      const { dailyChargeResetAt, ...fixed } = data;
 
-      expect(data).toEqual({
+      expect(fixed).toEqual({
         pointBalance: '1000',
         softBalance: '1000',
         hardBalance: '0',
@@ -331,7 +342,44 @@ describe('충전 선지급 (e2e)', () => {
         softLimit: SOFT_MAX.toString(),
         softPendingCount: 1,
         softPendingLimit: PENDING_MAX,
+        // S15P21A503-649. 방금 1000 을 충전했으므로 그만큼 잡히고 잔여가 그만큼 줄어야 한다.
+        dailyChargeLimit: DAILY_MAX.toString(),
+        dailyCharged: '1000',
+        dailyChargeRemaining: (DAILY_MAX - 1000n).toString(),
       });
+      expect(dailyChargeResetAt as string).toMatch(/T15:00:00\.000Z$/);
+    });
+
+    /**
+     * 🔴 **KST 자정은 UTC 로 언제나 전날 15:00 이다.** 서버 TZ 나 로컬 시간 메서드가 섞여
+     * 들어가면 이 자리가 `00:00` 이나 `06:00` 으로 나온다 — 그러면 화면이 "오전 9시에
+     * 초기화된다"고 안내하게 된다. 값을 `kstNextDayStart` 로 다시 계산해 비교하면 구현과
+     * 같은 함수를 쓰는 셈이라 아무것도 검증하지 못하므로, **불변 성질**을 본다.
+     */
+    it('리셋 시각이 KST 자정이고 미래다', async () => {
+      const data = asSuccess(await readBalance().expect(200)).data;
+      const resetAt = data.dailyChargeResetAt as string;
+
+      expect(resetAt).toMatch(/T15:00:00\.000Z$/);
+      expect(new Date(resetAt).getTime()).toBeGreaterThan(Date.now());
+      // 하루를 넘겨 잡으면 사용자가 하루 더 기다리라는 안내를 받는다.
+      expect(new Date(resetAt).getTime() - Date.now()).toBeLessThanOrEqual(
+        24 * 60 * 60 * 1000,
+      );
+    });
+
+    /**
+     * 화면의 1차 방어가 서버 판정과 **같은 답**을 내는지 본다. 잔여가 줄지 않으면 화면은
+     * 계속 "충전 가능"이라고 말하고, 그 결제는 서버에서 거절돼 환불 대상이 된다.
+     */
+    it('충전할수록 오늘 사용액이 쌓이고 잔여가 그만큼 준다', async () => {
+      await charge(1000n).expect(201);
+      await charge(2500n).expect(201);
+
+      const data = asSuccess(await readBalance().expect(200)).data;
+
+      expect(data.dailyCharged).toBe('3500');
+      expect(data.dailyChargeRemaining).toBe((DAILY_MAX - 3500n).toString());
     });
 
     // 🔴 이 스펙이 이 설계의 핵심을 지킨다. 두 값이 같아지면 Soft 로 인출이 열렸다는 뜻이다.

@@ -10,7 +10,12 @@
  */
 export type MockPastEvent = { id: string; home: string; away: string }
 
-/** 52 부터 42 까지. 앞이 홈, 뒤가 원정이다. 번호마다 재현하는 분기가 따로 있다. */
+/**
+ * 52 부터 42 까지. 번호마다 재현하는 분기가 따로 있다.
+ *
+ * ⚠️ 표의 열 이름(`home`·`away`)은 **경기의 사실**이지 화면 순서가 아니다. 제목과 선택지는
+ * BE 규칙대로 `원정 → 홈` 순서로 만든다 (S15P21A503-590) — `mockEventTitle`·`mockOptionLabel`.
+ */
 const MOCK_BRANCH_EVENTS: MockPastEvent[] = [
   { id: '52', home: '한화 이글스', away: '두산 베어스' },
   { id: '51', home: 'LG 트윈스', away: '삼성 라이온즈' },
@@ -54,7 +59,7 @@ const MOCK_FILLER_EVENTS: MockPastEvent[] = Array.from({ length: 24 }, (_, index
   away: KBO_TEAMS[(index * 3 + 1) % KBO_TEAMS.length] ?? 'NC 다이노스',
 }))
 
-/** 52 부터 18 까지. 앞이 홈, 뒤가 원정이다. */
+/** 52 부터 18 까지. 열 이름이 경기의 사실이고, 화면 순서는 `원정 → 홈` 이다. */
 export const MOCK_PAST_EVENTS: MockPastEvent[] = [
   ...MOCK_BRANCH_EVENTS,
   ...MOCK_FILLER_EVENTS,
@@ -138,8 +143,8 @@ export function mockTotalPool(eventId: string): string {
 /**
  * 홈 팀의 홈 구장 (S15P21A503-528).
  *
- * 🔴 **서버에 경기장 칸이 없어 목업이 대신 만든다.** BE 요청 문서에 넣어 두었고, 필드가
- * 오면 이 표를 지운다.
+ * 서버에는 이 값이 `game.stadium` 으로 온다. 목업에는 경기 행이 없으므로 홈 팀에서
+ * 파생시킨다 — `mockGame` 이 이 표로 `stadium` 을 채운다 (S15P21A503-590).
  */
 const HOME_VENUES: Record<string, string> = {
   'LG 트윈스': '잠실 야구장',
@@ -155,8 +160,8 @@ const HOME_VENUES: Record<string, string> = {
 }
 
 /**
- * 경기장. **홈 팀 이름으로 찾는다** — 목업의 `title` 은 `홈 vs 원정` 이고 `options[0]` 이
- * 홈이라, 그 라벨에서 팀 이름을 얻는다.
+ * 경기장. **홈 팀 이름으로 찾는다** — 목업의 제목은 `원정 vs 홈` 이고 `options[1]` 이
+ * 홈이라, 그 라벨에서 팀 이름을 얻는다 (S15P21A503-590).
  */
 export function mockVenue(homeTeam: string): string | undefined {
   return HOME_VENUES[homeTeam]
@@ -177,12 +182,58 @@ export function mockParticipantCount(eventId: string): number {
   return Math.max(1, Number(totalPool / 1_000n))
 }
 
-const BY_ID = new Map(MOCK_PAST_EVENTS.map((event) => [event.id, event]))
+const BY_ID = new Map(MOCK_PAST_EVENTS.map((event, index) => [event.id, { event, index }]))
 
-/** 목록·상세와 같은 제목. 모르는 번호면 `null` 이다 — 부르는 쪽이 자기 씨앗을 쓴다. */
+/**
+ * 축약 팀명(`한화 이글스` → `한화`).
+ *
+ * BE 는 스크래퍼가 주는 축약명을 그대로 제목과 선택지 라벨에 쓴다 — 형식을 바꾸지 않는다
+ * (`kbo_games` 머리말). 목업 씨앗은 정식명으로 적혀 있어 제목을 만들 때 깎는다.
+ */
+export function shortTeamName(team: string): string {
+  return team.split(' ')[0] ?? team
+}
+
+/**
+ * 지난 경기의 KST 달력 날짜(`YYYY-MM-DD`). `2026-08-20` 에서 하루씩 거슬러 올라간다.
+ *
+ * **목록 씨앗과 제목이 같은 값을 봐야 한다** — 제목에 날짜가 들어가기 때문이다. 날짜 칸만
+ * 쓰므로 UTC 로 계산해도 표시가 흔들리지 않는다.
+ *
+ * `20 - index` 로 날짜 칸만 깎지 않는다. 씨앗이 20건을 넘기면 **0 과 음수 날짜**가 나와
+ * `2026-08--3` 같은 문자열이 된다. 달을 넘기도록 날짜로 센다.
+ */
+export function mockPastGameDate(index: number): string {
+  return new Date(Date.UTC(2026, 7, 20) - index * 86_400_000).toISOString().slice(0, 10)
+}
+
+/**
+ * BE 제목 형식 `M/D {원정} vs {홈}` (S15P21A503-590).
+ *
+ * 🔴 **BE 가 실제로 만드는 문자열이다** — `event-creation.worker.ts:327` 의
+ * `${month}/${day} ${game.awayTeam} vs ${game.homeTeam}`. 목업이 다른 형식을 쓰면
+ * **목록의 팀 필터가 목업에서만 걸린다** — 그 조건은 `q` 로 `SSG vs` 같은 조각을
+ * 보내는 것이라 제목 형식에 그대로 달려 있다.
+ *
+ * 월·일에 앞자리 0 을 붙이지 않는다. BE 가 `getUTCMonth() + 1` 을 그대로 넣는다.
+ */
+export function buildMockEventTitle(gameDate: string, away: string, home: string): string {
+  const [, month, day] = gameDate.split('-')
+
+  return `${Number(month)}/${Number(day)} ${shortTeamName(away)} vs ${shortTeamName(home)}`
+}
+
+/**
+ * 목록·상세와 같은 제목. 모르는 번호면 `null` 이다 — 부르는 쪽이 자기 씨앗을 쓴다.
+ *
+ * `mockBettingEventsAdapter.pastEvents` 가 **같은 두 함수**로 만든다 — 갈라지면 같은
+ * 경기가 목록과 참가 내역에서 다른 이름으로 나온다.
+ */
 export function mockEventTitle(eventId: string): string | null {
-  const event = BY_ID.get(eventId)
-  return event === undefined ? null : `${event.home} vs ${event.away}`
+  const found = BY_ID.get(eventId)
+  if (found === undefined) return null
+
+  return buildMockEventTitle(mockPastGameDate(found.index), found.event.away, found.event.home)
 }
 
 /*
@@ -213,9 +264,17 @@ export function mockBetPlaced(eventId: string): boolean {
   )
 }
 
-/** 그 경기의 선택지 라벨. `optionIndex` 는 0 이 홈이다. */
+/**
+ * 그 경기의 선택지 라벨. **`optionIndex` 는 0 이 원정, 1 이 홈이다** (S15P21A503-590).
+ *
+ * BE 생성 워커가 `labels = [game.awayTeam, game.homeTeam]` 로 만드는 규칙을 따른다.
+ *
+ * ⚠️ **글자 형식은 BE 와 다르다.** BE 라벨은 `키움` 처럼 팀 이름뿐인데 목업은
+ * `키움 히어로즈 승` 이다. 화면은 `teamNameOf` 로 `승` 을 떼고 쓰므로 양쪽 다 견디고,
+ * 제목과 달리 **이 형식에 달린 조건이 없어** 맞추지 않았다 (S15P21A503-590 결과 문서).
+ */
 export function mockOptionLabel(eventId: string, optionIndex: number): string | null {
-  const event = BY_ID.get(eventId)
-  if (event === undefined) return null
-  return `${optionIndex === 0 ? event.home : event.away} 승`
+  const found = BY_ID.get(eventId)
+  if (found === undefined) return null
+  return `${optionIndex === 0 ? found.event.away : found.event.home} 승`
 }
