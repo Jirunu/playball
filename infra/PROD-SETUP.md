@@ -13,9 +13,13 @@ Jenkins 가 자동으로 하는 일은 여기 없다 — 그쪽은 [`CI-CD.md`](
 
 - 대상은 FE/BE 가 도는 EC2 한 대다. dev 와 **같은 호스트**이고 Compose project 로만 갈린다
   ([`CI-CD.md`](./CI-CD.md) §1).
-- prod 공개 주소는 **`http://j15a503.p.ssafy.io:8000/`** 다.
-  릴리스 `0.1.0` 은 **TLS 없이 http 로 나간다.** 이 문서의 값들은 그 전제 위에 있다.
-- 외부 8000 → FE `127.0.0.1:14000` · BE `127.0.0.1:13000` 이다 ([`CI-CD.md`](./CI-CD.md) §2).
+- prod 공개 주소는 **`https://j15a503.p.ssafy.io/`** 다 (S15P21A503-552 · 2026-09-15 적용 · §4).
+  **옛 주소 `http://j15a503.p.ssafy.io:8000/` 도 살아 있지만 서비스가 아니라 `301` 리다이렉트**다
+  ([`nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf) 의 세 번째 server 블록).
+  문서·Jira 에 흩어진 옛 링크를 살려 두기 위한 것이다.
+  > ⚠️ **§2 는 TLS 가 없던 시점(8000 평문)에 쓰인 절이고 §4 가 그 위에 얹혔다.** §2 안의
+  > `:8000` 서술은 그 단계의 것이다. 지금 상태는 §4 가 정한다 — §2 머리말을 먼저 읽는다.
+- 외부 443 → FE `127.0.0.1:14000` · BE `127.0.0.1:13000` 이다 ([`CI-CD.md`](./CI-CD.md) §2).
 
 ## 순서
 
@@ -24,9 +28,11 @@ Jenkins 가 자동으로 하는 일은 여기 없다 — 그쪽은 [`CI-CD.md`](
 | [1](#1-prod-환경-파일-etcpred-blockprodenv) | prod 환경 파일 `/etc/pred-block/prod.env` | S15P21A503-534 | 이 문서에 있다 |
 | [2](#2-host-nginx) | Host Nginx (외부 8000 → FE/BE 전달) | S15P21A503-535 | 이 문서에 있다 |
 | 3 | prod 관리자 계정 | S15P21A503-536 | **비어 있다** |
+| [4](#4-tls--lets-encrypt-인증서와-443-https) | TLS — 인증서와 443 https (8000 은 리다이렉트로) | S15P21A503-552 | 이 문서에 있다 · **적용 완료** |
 
 1 → 2 → 3 순서로 수행한다. 셋이 끝나면 **S15P21A503-538 이 prod 최초 배포를 실행한다.**
 1 이 없으면 배포 스크립트가 `Env file not found` 로 즉시 실패하므로 1 이 맨 앞이다.
+**4 는 2 위에 얹는 절이고 2 를 되돌리지 않는다.** 처음부터 다시 세운다면 2 → 4 로 간다.
 
 ## 절을 이어 쓰는 사람에게
 
@@ -144,7 +150,7 @@ AI_BASE_URL=http://ai:8000
 
 | 키 | 값의 출처 | 근거 |
 |---|---|---|
-| `CORS_ORIGIN` | prod 공개 주소 (확정값) | `env.schema.ts:24` — 기본값이 `http://localhost:5173` 이라 **반드시 덮어야 한다**. `bootstrap.ts:53` 이 그대로 CORS origin 으로 쓴다 |
+| `CORS_ORIGIN` | prod 공개 주소 (확정값). 🔴 **지금 prod 에 들어 있는 값은 `https://j15a503.p.ssafy.io` 다** — 위 dotenv 예시의 `http://…:8000` 은 §4(TLS) 이전 값이고, 4-7 이 바꾼다 | `env.schema.ts:24` — 기본값이 `http://localhost:5173` 이라 **반드시 덮어야 한다**. `bootstrap.ts:53` 이 그대로 CORS origin 으로 쓴다 · 값의 근거는 **4-7** |
 | `POSTGRES_DB` · `POSTGRES_USER` | 새로 정한다 | [`compose/compose.yml`](./compose/compose.yml) `${POSTGRES_DB:?required}` 등 3개 · [`CI-CD.md`](./CI-CD.md) §2 "서로 다른 값을 사용한다" |
 | `POSTGRES_PASSWORD` | **1-5 에서 생성** | 같은 위치 |
 | `DATABASE_URL` | **1-5 에서 조합** · 호스트는 `postgres:5432` 고정 | `env.schema.ts:25` · [`CI-CD.md`](./CI-CD.md) §2 |
@@ -341,17 +347,38 @@ sudo stat -c '%U %G %a %n' /etc/pred-block/prod.env
 [`../be/.env.example`](../be/.env.example) 맨 아래 Amoy 절이 원본이다. 그중 **prod 에 해당하는
 것만** 옮긴다.
 
-**① 공식 공개 RPC 를 쓰지 않는다.** `rpc-amoy.polygon.technology` 는 이 개발망에서 DNS 해석
-자체가 안 된다(`getaddrinfo ENOTFOUND`). 인덱서가 매 틱 실패한다. 위 주소는
-S15P21A503-366 배포와 -368 온체인 왕복이 실제로 통과한 호스트이고 키가 필요 없다.
+**① 🔴 아카이브 노드를 쓴다. 공개 RPC 로는 인덱서가 돌지 않는다.**
 
-다른 RPC 로 바꿔야 하면(<https://chainlist.org/chain/80002>) **쓰기 전에 응답을 확인한다.**
-`0x13882`(=80002)가 나와야 한다.
+두 가지가 각각 다른 이유로 막는다.
+
+- `rpc-amoy.polygon.technology`(공식 공개 RPC)는 이 개발망에서 **DNS 해석 자체가 안 된다**
+  (`getaddrinfo ENOTFOUND`). 인덱서가 매 틱 실패한다
+- `polygon-amoy-bor-rpc.publicnode.com` 은 닿기는 하지만 **과거 로그를 pruning 한다.**
+  인덱서가 한 건도 처리하지 못한다 (`-32701 History has been pruned`)
+
+그래서 prod 는 **키가 든 Alchemy Amoy 엔드포인트**를 쓴다. 근거·실측·`INDEXER_*` 세 줄과의
+짝은 **1-3 의 "RPC 는 아카이브 노드여야 한다" 소절**에 있다 — **여기서 다시 쓰지 않는다**
+(S15P21A503-578).
+
+다른 RPC 로 바꿔야 하면(<https://chainlist.org/chain/80002>) **쓰기 전에 `eth_getLogs` 로
+확인한다.**
+
+> 🔴 **`eth_chainId` 만으로는 부족하다.** `0x13882`(=80002)는 pruning 하는 노드도 그대로
+> 돌려주고, `eth_getBlockByNumber` 로도 통과하는 노드가 있다. **인덱서가 실제로 쓰는
+> 메서드는 `eth_getLogs` 다** (1-3 소절).
 
 ```bash
+# ⓐ 체인이 맞는가 — 0x13882 (=80002). 이것만으로는 부족하다
 curl -s -X POST <RPC 주소> -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'
+
+# ⓑ 🔴 과거 로그를 주는가 — 충분히 과거인 10 블록 범위를 물어본다 (<from>/<to> 는 16진수)
+curl -s -X POST <RPC 주소> -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[{"fromBlock":"<from>","toBlock":"<to>"}]}'
 ```
+
+ⓑ 가 `result` 배열(비어 있어도 된다)을 주면 통과다. `-32701` 이나 `403` 이 오면 **그 노드로는
+인덱서가 돌지 않는다.**
 
 **② 공개 RPC 는 노드 여러 대로 로드밸런싱된다.** 방금 보낸 트랜잭션을
 `eth_getTransactionByHash` 로 바로 조회하면 그 트랜잭션을 못 본 노드에 걸려 `null` 이 올 수
@@ -535,9 +562,20 @@ docker compose --env-file /etc/pred-block/prod.env \
 
 ## 2. Host Nginx
 
-> 🔴 **이 절의 명령은 EC2 에서 사람이 실행한다.** 작성자는 EC2 에 접속할 수단이 없어
-> 실제로 돌려 보지 못했고, **EC2 에 nginx 가 어떻게 설치·설정돼 있는지도 모른다.**
-> 그래서 2-2 가 현재 상태를 먼저 읽고 경우를 가른다. 근거는 전부 저장소의 파일이다 — 2-10.
+> ✅ **이 절은 EC2 에 적용돼 있다.** 호스트 파일은
+> `/etc/nginx/sites-available/pred-block-prod` 이고 `sites-enabled` 에서 심링크로 걸려 있다
+> (S15P21A503-569 · -552). 아래는 다시 세우거나 다른 호스트로 옮길 때 쓰는 런북이다.
+> 2-2 가 현재 상태를 먼저 읽고 경우를 가르는 구조는 그대로 둔다.
+>
+> 🔴 **이 절은 TLS 가 없던 시점(8000 평문)의 절이고 그 위에 §4 가 얹혔다.** 지금 호스트에
+> 있는 것은 **443 · 80 · 8000 세 블록**이다 ([`nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf)).
+> 그래서 처음부터 다시 세운다면 **순서가 있다.**
+>
+> 1. 2-2 로 현재 상태를 읽는다
+> 2. **§4-5 로 인증서를 먼저 받는다.** 정본 `.conf` 에 `ssl_certificate` 가 들어 있어
+>    `/etc/letsencrypt/live/…` 가 없으면 2-5 의 `nginx -t` 가 실패한다
+> 3. 2-4 로 정본 파일을 복사하고 2-5 로 반영한다
+> 4. §4-7 로 `CORS_ORIGIN` 을 맞추고 §4-11 로 검증한다
 
 ### 2-0. 선행 조건
 
@@ -576,8 +614,8 @@ docker compose --env-file /etc/pred-block/prod.env \
   폴백이 **`index.html` 을 200 으로** 돌려준다. 404 조차 아니라서 "API 가 HTML 을 뱉는다" 는
   모양으로 드러난다.
 - API 를 다른 포트·호스트로 빼는 우회는 CORS 에서 다시 막힌다. 백엔드는 `CORS_ORIGIN` 하나만
-  허용하고(`bootstrap.ts` `enableCors`), 그 값은 §1-3 에서 `http://j15a503.p.ssafy.io:8000` 으로
-  고정했다.
+  허용한다(`bootstrap.ts` `enableCors`). 이 절 시점의 값은 `http://j15a503.p.ssafy.io:8000`
+  이었고, **§4 적용 뒤 지금 값은 `https://j15a503.p.ssafy.io` 다** (§4-7).
 
 **🔴 SPA 라우팅을 호스트에서 다시 하지 않는다.** [`../fe/nginx.conf`](../fe/nginx.conf) 의
 `location / { try_files $uri $uri/ /index.html; }` 가 컨테이너 안에서 이미 처리한다.
@@ -647,43 +685,41 @@ sudo grep -rlnE '8001|14001|13001' /etc/nginx/ 2>/dev/null
 dev 설정이 안 보이면 dev 가 nginx 를 거치지 않고 있는 것이다. **그때 dev 를 흉내 내려 하지
 말고** ③ 이 정한 쪽으로 간다.
 
-### 2-3. server 블록
+### 2-3. server 블록 — 정본은 저장소 파일이다
 
-```nginx
-# prod (S15P21A503-535). 외부 8000 을 FE/BE 로 나눠 보낸다.
-# dev(8001)와 같은 nginx 를 쓰고 포트로만 갈린다 — 이 파일은 dev 설정을 건드리지 않는다.
-server {
-    listen 8000;
-    server_name j15a503.p.ssafy.io;
+🔴 **이 절은 블록을 옮겨 적지 않는다.** 정본은
+[`nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf) **하나뿐**이고 2-4 가 그 파일을
+그대로 복사한다.
 
-    # dev 와 같은 nginx 라 기본 로그에서는 두 환경이 섞인다. 기본 combined 포맷에는
-    # 수신 포트가 없어 사후에 갈라낼 수 없다. 이 두 줄은 빼도 동작한다.
-    access_log /var/log/nginx/pred-block-prod.access.log;
-    error_log  /var/log/nginx/pred-block-prod.error.log;
+**사본을 두지 않는 이유는 이미 두 번 갈라졌기 때문이다.** 이 자리에는 `-535` 시점의 블록이
+복제돼 있었는데, 정본 파일이 두 번 늘어나는 동안 **사본만 옛 모양으로 남았다.**
 
-    # 백엔드. proxy_pass 뒤에 경로를 붙이지 않으므로 /api/v1/... 이 그대로 넘어간다.
-    location /api/v1/ {
-        proxy_pass http://127.0.0.1:13000;
-    }
+| 시점 | 정본에 생긴 것 | 그때 이 절의 사본을 그대로 썼다면 |
+|---|---|---|
+| `-483` · `-569` | 프록시 헤더 넷 + `proxy_http_version 1.1` | 모든 요청의 IP 가 프록시 주소 하나로 수렴해 **전원이 429** |
+| `-552` | 443 블록 · 인증서 지시어 · 80 ACME 통로 · 8000 리다이렉트 | **TLS 가 통째로 날아간다.** 4-10 이 경고한 바로 그 사고다 |
 
-    # 나머지 전부 FE 컨테이너. SPA 폴백은 컨테이너 안 nginx 가 이미 한다 (2-1).
-    location / {
-        proxy_pass http://127.0.0.1:14000;
-    }
-}
-```
+정본 파일은 [`nginx/check-drift.sh`](./nginx/check-drift.sh) 가 호스트와 비교해 준다.
+**문서 안의 사본은 아무도 비교해 주지 않는다.** 그것이 차이의 전부다.
+
+이 절이 남기는 것은 그 파일이 **왜 그렇게 생겼는지**다. 값의 근거는 설정 파일에 없고 런북에만
+있다.
 
 **각 줄의 근거**
 
 | 지시어 | 근거 |
 |---|---|
-| `listen 8000` | 공개 주소의 포트. [`CI-CD.md`](./CI-CD.md) §2 포트 표 · 이 문서 전제 |
-| `server_name j15a503.p.ssafy.io` | 공개 주소의 호스트. 8000 에 server 블록이 이것 하나뿐이면 그 포트의 기본 서버도 겸하므로 IP 로 들어와도 이 블록이 받는다 |
+| `listen 8000` | `-535` 시점의 공개 포트. **지금은 서비스가 아니라 `301` 리다이렉트다** — 서비스 본체는 `listen 443 ssl` 이다 (§4-1 · §4-6) |
+| `server_name j15a503.p.ssafy.io` | 공개 주소의 호스트. 한 포트에 server 블록이 이것 하나뿐이면 그 포트의 기본 서버도 겸하므로 IP 로 들어와도 이 블록이 받는다 |
 | `location /api/v1/` | 백엔드 전역 프리픽스가 `api/v1` 이다 ([`../be/src/bootstrap.ts`](../be/src/bootstrap.ts) `setGlobalPrefix`). Swagger 문서 `/api/v1/docs` 도 이 안에 들어온다 ([`../be/src/main.ts`](../be/src/main.ts) `DOCS_PATH`) |
 | `proxy_pass http://127.0.0.1:13000` | [`compose/compose.prod.yml`](./compose/compose.prod.yml) `backend.ports` |
 | `location /` → `127.0.0.1:14000` | 같은 파일 `frontend.ports`. 나머지 전부가 FE 다 |
+| `access_log` · `error_log` 분리 | dev 와 같은 nginx 라 기본 로그에서는 두 환경이 섞인다. 기본 combined 포맷에 **수신 포트가 없어** 사후에 갈라낼 수 없다. 동작에는 영향이 없다 |
+| 프록시 헤더 넷 · `proxy_http_version 1.1` | 아래 ③ |
+| `ssl_*` · 443 · 80 · 8000 세 블록 | **§4** (S15P21A503-552). 이 절의 범위 밖이다 |
 
-**🔴 세 가지를 틀리기 쉽다**
+**🔴 세 가지를 틀리기 쉽다** — 2-4 가 시키는 대로 **정본 파일을 그대로 복사하면 셋 다 자동으로
+지켜진다.** 손으로 옮겨 적을 때만 문제가 된다. 아래는 그 파일이 지금 모양인 이유다.
 
 **① `proxy_pass` 끝에 `/` 를 붙이지 않는다.**
 `proxy_pass http://127.0.0.1:13000/;` 라고 쓰면 nginx 는 매칭된 `/api/v1/` 을 **잘라내고**
@@ -692,30 +728,56 @@ server {
 
 **② 호스트에 `root` · `try_files` 를 쓰지 않는다.** 2-1 의 이유다.
 
-**③ 프록시 헤더를 관습으로 붙이지 않는다.** 이 프로젝트에서는 **하나도 필요하지 않다.**
-아래는 흔히 복사되는 것들과 여기서 뺀 이유다.
+**③ 🔴 프록시 헤더 넷은 필수다. 빼면 전원이 429 를 맞는다.**
+
+> ⚠️ **이 항목은 한 번 뒤집혔다.** `-535` 시점에는 *"이 프로젝트에서는 헤더가 하나도 필요하지
+> 않다 — `be/src` 전체에 `req.ip` · `trust proxy` · IP 기반 rate limit 이 없다"* 가 맞는
+> 서술이었다. **S15P21A503-483 이 그 전제를 없앴다.**
+
+`be/src/bootstrap.ts:39` 에 `app.set('trust proxy', 1)` 이 있고, `be/src/app.module.ts` 의
+`ThrottlerModule` + `AppThrottlerGuard` 가 로그인·회원가입에 **IP 기준 상한**을 건다.
+
+- `trust proxy` 가 켜져 있으므로 Express 는 `req.ip` 를 **`X-Forwarded-For` 의 값**으로 읽는다
+- nginx 가 그 헤더를 보내지 않으면 값이 없어 **연결 상대(= 프록시 자신)** 로 떨어진다
+- 그러면 **모든 사용자의 IP 가 하나로 수렴**해 한 버킷을 나눠 쓴다. 합계가 상한을 넘는 순간
+  **그 뒤 요청이 전원 429** 다. 막으려던 것보다 나쁜 장애이고, 혼자 테스트하면 재현되지 않아
+  **여러 명이 동시에 들어오는 시연 당일에 드러난다**
+
+그래서 정본 파일은 두 `location` 에 각각 다섯 줄을 갖는다 — `Host` · `X-Real-IP` ·
+`X-Forwarded-For` · `X-Forwarded-Proto` · `proxy_http_version 1.1`.
+**`X-Forwarded-For` 와 `trust proxy` 는 언제나 짝이다. 한쪽만 있으면 조용히 틀린 주소가 기록된다.**
+
+반대로 **아래는 여전히 넣지 않는다.** 관습으로 붙이는 것들이다.
 
 | 흔히 붙이는 것 | 왜 안 넣나 |
 |---|---|
-| `X-Forwarded-For` · `X-Real-IP` | **백엔드가 클라이언트 주소를 어디서도 읽지 않는다.** `be/src` 전체에 `req.ip` · `x-forwarded-*` · `trust proxy` · IP 기반 rate limit 이 없다. 읽는 곳이 없으면 값이 맞는지 확인할 방법도 없다 |
-| `X-Forwarded-Proto` | 같은 이유. 게다가 0.1.0 은 평문 http 하나뿐이라 값이 늘 `http` 다 |
-| `Host` | 백엔드가 Host 를 쓰지 않는다 — 리다이렉트를 내는 곳이 없고, Swagger 도 `addServer()` 없이 문서를 만들어 브라우저의 현재 오리진을 쓴다. CORS 는 Host 가 아니라 브라우저가 붙이는 `Origin` 헤더를 보고, 그 헤더는 프록시가 그대로 넘긴다. FE 컨테이너도 `server_name _;` ([`../fe/nginx.conf`](../fe/nginx.conf)) 라 Host 로 가리지 않는다 |
 | `Upgrade` · `Connection` | 웹소켓·SSE 가 없다 |
 | `client_max_body_size` | 파일 업로드가 없다. 기본 1m 으로 충분하다 |
 | `proxy_read_timeout` | 요청을 처리하는 중에 체인 확정을 기다리는 경로가 없다 — 인덱싱과 확정 판정은 백그라운드다. 기본 60초로 충분하다 |
 
-> 나중에 백엔드가 클라이언트 IP 를 쓰게 되면(접속 로그·IP 제한 등) 그때 `X-Forwarded-For` 와
-> Express 의 `trust proxy` 를 **함께** 넣는다. 한쪽만 넣으면 조용히 프록시의 주소가 기록된다.
+> ℹ️ `Host` 는 백엔드가 **쓰지는 않는다** — 리다이렉트를 내는 곳이 없고, Swagger 도
+> `addServer()` 없이 문서를 만들어 브라우저의 현재 오리진을 쓴다. CORS 는 Host 가 아니라
+> 브라우저가 붙이는 `Origin` 헤더를 보고 그 헤더는 프록시가 그대로 넘긴다. 정본이 넣어 둔 것은
+> 프록시 넷을 한 묶음으로 유지하기 위해서다. 넣어서 깨지는 것은 없다.
 
 ### 2-4. 파일을 놓고 활성화한다
+
+🔴 **손으로 옮겨 적지 않는다. 정본 파일을 통째로 복사한다.**
+[`nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf) 를 그대로 놓아야
+[`nginx/check-drift.sh`](./nginx/check-drift.sh) 가 이후에 호스트와 저장소를 비교할 수 있다.
+그 비교는 **주석까지 포함한 바이트 단위**라 한국어 주석 헤더도 함께 간다.
+
+**저장소 체크아웃을 어디서 얻는가는 [`nginx/README.md`](./nginx/README.md) 가 정한다.**
+EC2 의 `/srv/pred-block/develop` 은 **배포용 체크아웃 하나뿐**이라 브랜치를 바꾸거나 인덱스를
+더럽히면 수동 배포가 엉뚱한 코드를 본다. 아래 `<repo>` 는 그 README 가 정한 디렉터리다.
 
 2-2 ③ 이 정한 쪽 하나만 한다.
 
 **경우 A — `conf.d`**
 
 ```bash
-sudo install -o root -g root -m 0644 /dev/null /etc/nginx/conf.d/pred-block-prod.conf
-sudoedit /etc/nginx/conf.d/pred-block-prod.conf     # 2-3 의 블록을 붙여 넣는다
+sudo install -o root -g root -m 0644 \
+  <repo>/infra/nginx/pred-block-prod.conf /etc/nginx/conf.d/pred-block-prod.conf
 ls -l /etc/nginx/conf.d/pred-block-prod.conf
 ```
 
@@ -724,14 +786,25 @@ ls -l /etc/nginx/conf.d/pred-block-prod.conf
 **경우 B — `sites-available` + `sites-enabled`**
 
 ```bash
-sudo install -o root -g root -m 0644 /dev/null /etc/nginx/sites-available/pred-block-prod
-sudoedit /etc/nginx/sites-available/pred-block-prod  # 2-3 의 블록을 붙여 넣는다
+sudo install -o root -g root -m 0644 \
+  <repo>/infra/nginx/pred-block-prod.conf /etc/nginx/sites-available/pred-block-prod
 
 sudo ln -s ../sites-available/pred-block-prod /etc/nginx/sites-enabled/pred-block-prod
 ls -l /etc/nginx/sites-enabled/pred-block-prod
 ```
 
 심링크가 `-> ../sites-available/pred-block-prod` 로 보여야 한다.
+
+> ⚠️ **호스트 파일명에는 `.conf` 를 붙이지 않는다** (경우 B). 저장소에서 `.conf` 를 붙인 것은
+> 편집기가 nginx 문법으로 인식하게 하려는 것뿐이고, `check-drift.sh` 가 그 짝을 알고 있다
+> (`pred-block-prod.conf` ↔ `pred-block-prod`).
+>
+> ⚠️ **`check-drift.sh` 는 `/etc/nginx/sites-enabled/` 만 본다.** 경우 A 로 놓으면 스크립트는
+> `NOT APPLIED` 를 낸다 — 드리프트가 아니라 "그 경로에 없다" 는 뜻이다.
+>
+> 🔴 **정본 파일에는 §4 의 TLS 설정이 들어 있다.** `/etc/letsencrypt/live/j15a503.p.ssafy.io/`
+> 가 없는 상태에서 이 파일을 놓으면 2-5 의 `nginx -t` 가 실패한다. 처음부터 세우는 중이면
+> **§4-5 로 인증서를 먼저 받는다** (§2 머리말).
 
 > 🔴 **`sites-enabled` 에 백업본을 두지 않는다.** Debian 계열의 include 는 보통
 > `include /etc/nginx/sites-enabled/*;` 로 **확장자를 가리지 않는다.** `*.bak` 도 그대로
@@ -818,9 +891,14 @@ curl -sS -o /dev/null -w 'FE  %{http_code}\n' http://j15a503.p.ssafy.io:8000/
 curl -sS -o /dev/null -w 'BE  %{http_code}\n' http://j15a503.p.ssafy.io:8000/api/v1/health
 ```
 
-마지막으로 **브라우저로 `http://j15a503.p.ssafy.io:8000/` 을 연다.** 개발자도구 Network 에서
-`/api/v1/...` 요청이 **같은 오리진(`:8000`)으로 나가고 200** 인지 본다. 여기까지 통과하면 이
-절의 목적이 달성된 것이다.
+> 🔴 **§4 적용 뒤에는 이 두 줄이 `200` 이 아니라 `301` 이다.** 8000 은 더 이상 서비스가
+> 아니라 https 리다이렉트이기 때문이다 ([`nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf)
+> 세 번째 블록). `301` 이 나오면 정상이고, **지금 상태의 검증은 §4-11 이 한다.**
+> 리다이렉트를 따라가 본체까지 보려면 `curl -L` 을 쓴다.
+
+마지막으로 **브라우저로 공개 주소를 연다** — §4 이전이면 `http://j15a503.p.ssafy.io:8000/`,
+지금은 `https://j15a503.p.ssafy.io/` 다. 개발자도구 Network 에서 `/api/v1/...` 요청이
+**같은 오리진으로 나가고 200** 인지 본다. 여기까지 통과하면 이 절의 목적이 달성된 것이다.
 
 **⑤ dev 가 그대로인가** (dev 가 8001 로 서 있었다면)
 
@@ -870,38 +948,74 @@ curl -sS -o /dev/null -w 'dev %{http_code}\n' http://127.0.0.1:8001/  # dev 는 
 DB 는 Compose 내부 네트워크에서 서비스 이름으로만 닿는다 ([`CI-CD.md`](./CI-CD.md) §2 —
 *"PostgreSQL은 호스트에 공개하지 않는다"*). 8000 을 여는 김에 그 전제가 깨지지 않았는지 본다.
 
-```bash
-# ① 호스트에 5432 리스너가 있는가 — 아무것도 나오지 않아야 한다
-sudo ss -lntp | grep -E ':5432[[:space:]]' || echo "5432 리스너 없음 — 기대한 상태"
+🔴 **판정 기준은 "리스너가 있느냐" 가 아니라 "무엇에 묶였느냐" 다.** `127.0.0.1` 바인딩은
+정상이고 `0.0.0.0` · `[::]` 바인딩이 문제다. 이 EC2 에는 **AI 전용 pgvector 가 loopback
+5432 를 쓰고 있어 리스너가 나오는 것이 정상 상태다**
+([`README.md`](./README.md) "EC2 AI 전용 pgvector" ·
+[`compose/compose.ai-data.yml`](./compose/compose.ai-data.yml) 의
+`"127.0.0.1:${AI_PGVECTOR_HOST_PORT:-5432}:5432"`).
+**"5432 가 보이면 사고" 로 읽으면 멀쩡한 컨테이너를 붙잡고 시간을 버린다.**
 
-# ② 컨테이너 포트 매핑 — '->' 가 있는 줄이 있으면 안 된다
-docker ps --format '{{.Names}}\t{{.Ports}}' | grep -i postgres
+```bash
+# ① 5432 를 누가 듣고 있는가 — 주소를 본다
+sudo ss -lntp | grep -E ':5432[[:space:]]'
+
+# ② 어느 컨테이너가 호스트에 포트를 게시했는가
+#    grep -i postgres 로는 pgvector 가 안 잡힌다 — 이름에 postgres 가 없다
+docker ps --format '{{.Names}}\t{{.Ports}}' | grep 5432
 ```
 
-②는 `pred-block-prod-postgres-1   5432/tcp` 처럼 **`0.0.0.0:5432->5432/tcp` 가 아닌** 형태여야
-한다. `->` 가 보이면 어딘가에서 포트를 열어 준 것이다 — compose 파일을 확인한다
-(`compose.prod.yml` 에는 없다).
+**① 의 판정**
 
-### 2-9. 나중에 TLS 를 얹을 때 바뀌는 것
+| 출력 | 뜻 |
+|---|---|
+| 아무것도 없다 | 문제 없다 |
+| `127.0.0.1:5432` | **정상.** AI 전용 pgvector 다 |
+| `0.0.0.0:5432` · `[::]:5432` | 🔴 **공인망 쪽에 열렸다.** 어느 compose 가 열었는지 찾아 닫는다 |
 
-인증서 발급·갱신과 TLS 적용은 **S15P21A503-552 가 다룬다. 여기서는 다루지 않는다.**
-그때 이 절과 맞물려 바뀌는 것만 적어 둔다.
+**② 의 판정** — `docker ps` 의 `Ports` 에는 뜻이 다른 표기가 섞여 나온다.
 
-- 이 server 블록의 `listen 8000` 이 TLS 리스너로 바뀌고 인증서 지시어가 붙는다. `location`
-  두 개와 `proxy_pass` 는 그대로다.
-- 공개 주소가 `https://…` 로 바뀌면 §1-3 의 **`CORS_ORIGIN` 도 같은 값으로 맞춘다.**
-  FE 는 상대 경로를 쓰므로 재빌드는 필요 없다.
+| 표기 | 뜻 |
+|---|---|
+| `5432/tcp` | 컨테이너가 그 포트를 쓴다는 선언일 뿐 **호스트에 게시되지 않았다.** BE 의 `pred-block-prod-postgres-1` 이 이 형태여야 한다 |
+| `127.0.0.1:5432->5432/tcp` | loopback 에만 게시. pgvector 가 이 형태다 |
+| `0.0.0.0:5432->5432/tcp` | 🔴 모든 인터페이스에 게시. 이것이 문제다 |
+
+`0.0.0.0:…->` 가 BE 쪽에 보이면 어딘가에서 포트를 열어 준 것이다 — compose 파일을 확인한다
+(`compose.yml` · `compose.prod.yml` 의 `postgres` 에는 `ports:` 가 없다).
+
+### 2-9. TLS 를 얹으면서 바뀐 것 — **§4 가 이미 적용했다**
+
+인증서 발급·갱신과 TLS 적용은 **§4 (S15P21A503-552)** 가 다룬다. 2026-09-15 에 적용됐고
+여기서는 이 절과 맞물려 **무엇이 바뀌었는지**만 적는다. 절차는 §4 를 본다.
+
+- `listen 8000` 하나이던 것이 **443(서비스 본체) · 80(ACME + 리다이렉트) · 8000(리다이렉트)
+  세 블록**이 됐다. `location` 두 개와 `proxy_pass` 는 그대로다 (§4-1 · §4-6).
+- 공개 주소가 `https://j15a503.p.ssafy.io` 가 되면서 §1-3 의 **`CORS_ORIGIN` 도 같은 값으로
+  바뀌었다** (§4-7). FE 는 상대 경로를 쓰므로 재빌드는 필요 없었다 (§4-8).
+- 2-6 ④ 의 외부 확인은 8000 에 대해 이제 `301` 을 본다. https 검증은 §4-11 이다.
 
 ### 2-10. 아직 확인하지 못한 것
 
-- **이 절의 명령을 EC2 에서 실행해 보지 않았다.** 작성자에게 접속 수단이 없다. 근거는 전부
-  저장소 파일이다.
-- **EC2 에 nginx 가 설치돼 있는지, 배포판과 설정 레이아웃이 무엇인지 모른다.** 그래서 2-2 가
-  경우 A/B 로 나눈다. 설치가 필요하면 이 런북 밖의 일이다.
-- **dev(8001) 설정이 실제로 nginx 에 있는지, 어떤 파일명인지 모른다.** `pred-block-prod` 는
-  제안이다 (2-2 ④).
-- **보안 그룹 인바운드 8000/tcp 가 열려 있는지 모른다.** 설정이 맞아도 외부에서 안 열릴 수
-  있다. 2-6 ④ 만 실패하면 여기부터 본다.
+실행으로 해소된 것은 취소선으로 남긴다 — 무엇이 추측이었고 무엇이 실측이 되었는지 구분되어야
+다음 사람이 같은 곳을 다시 의심한다. §4-13 과 같은 방식이다.
+
+**해소된 것**
+
+- ~~이 절의 명령을 EC2 에서 실행해 보지 않았다~~ → **적용됐다.** 호스트 파일은
+  `/etc/nginx/sites-available/pred-block-prod` 이고 `sites-enabled` 에서 심링크로 걸려 있다
+  ([`-569` 결과](../docs/result/infra/S15P21A503-569-host-nginx-to-repo.md) ·
+  [`-552` 결과](../docs/result/infra/S15P21A503-552-prod-tls.md) §1).
+- ~~EC2 에 nginx 가 설치돼 있는지, 배포판과 설정 레이아웃이 무엇인지 모른다~~ →
+  **Ubuntu 의 nginx 1.24.0 이고 `sites-available` + `sites-enabled` (경우 B) 다** (§4-13).
+- ~~dev(8001) 설정이 실제로 nginx 에 있는지, 어떤 파일명인지 모른다~~ → **있다.**
+  `/etc/nginx/sites-enabled/pred-block-develop` 이고 정본은
+  [`nginx/pred-block-develop.conf`](./nginx/pred-block-develop.conf) 다 (`-569`).
+- ~~보안 그룹 인바운드 8000/tcp 가 열려 있는지 모른다~~ → **열려 있다.** 막고 있던 것은
+  보안 그룹이 아니라 호스트 `ufw` 였고 8000 은 처음부터 허용돼 있었다 (§4 머리말 · 4-2).
+
+**남은 것**
+
 - **SELinux 가 enforcing 인지 모른다.** enforcing 이면 nginx 가 로컬 포트로 프록시하는 것이
   기본 정책에 막혀 **502** 가 나고 `error_log` 에 `Permission denied` 가 찍힌다.
 
@@ -927,8 +1041,9 @@ docker ps --format '{{.Names}}\t{{.Ports}}' | grep -i postgres
 
 ## 4. TLS — Let's Encrypt 인증서와 443 https
 
-> 🔴 **이 절의 명령은 EC2 에서 사람이 실행한다.** 4-2 의 외부 도달 확인은 2026-09-15 에
-> 실측했고, 나머지 단계(발급·설정·갱신)는 아직 돌려 보지 못했다 — 4-13 을 먼저 읽는다.
+> ✅ **이 절은 2026-09-15 에 EC2 에서 전부 실행됐고 prod 는 https 로 서비스 중이다.**
+> 4-2 ~ 4-11 을 모두 돌렸다 — 무엇이 실측이고 무엇이 아직 미확인인지는 **4-13 에 있다.**
+> 아래 절차는 다시 세우거나 다른 호스트로 옮길 때 쓰는 런북이다.
 >
 > 🔴 **이 절은 §2 를 되돌리지 않고 그 위에 얹는다.** §2 가 만든 `location` 두 개와
 > `proxy_pass` 는 **그대로 쓴다.** 바뀌는 것은 `listen` 과 인증서 지시어, 그리고 §1-3 의
@@ -1001,14 +1116,14 @@ timeout 인데 nginx 가 *"그 파일 없다"* 고 답했다는 것은 **CA 의 
                     └─ 8000 (기존, 변경) ──▶ 301 https
 ```
 
-| 포트 | 지금 | 이 절이 끝난 뒤 |
+| 포트 | 이 절 **이전** | 이 절이 끝난 뒤 = **지금** |
 |---|---|---|
 | 443 | 리스너 없음 (외부 개방은 완료) | **서비스 본체.** TLS 종단 후 §2 와 같은 프록시 |
 | 80 | **배포판 기본 사이트가 듣고 있다** (`sites-enabled/default`). 외부 개방 완료 | **https 리다이렉트 + ACME 갱신 검증 통로** |
 | 8000 | 서비스 본체 (평문) | **https 리다이렉트만** |
 | 8001 (dev) | 서비스 중 | 🔴 **건드리지 않는다. 그대로 서비스 중** |
 
-공개 주소가 `http://j15a503.p.ssafy.io:8000/` 에서 **`https://j15a503.p.ssafy.io/`** 로 바뀐다.
+공개 주소가 `http://j15a503.p.ssafy.io:8000/` 에서 **`https://j15a503.p.ssafy.io/`** 로 바뀌었다.
 
 ### 4-2. 80·443 이 바깥에서 닿는지 확인한다
 

@@ -70,9 +70,15 @@ FE/BE 서비스는 loopback에만 노출하고 Host Nginx가 외부 요청을 �
 
 | 환경 · 서비스 | 외부 Nginx | 호스트 바인딩 (전부 loopback) |
 |---|---:|---|
-| dev | 8001 | FE 14001 · BE 13001 |
-| prod | 8000 | FE 14000 · BE 13000 |
+| dev | 8001 (평문) | FE 14001 · BE 13001 |
+| prod | **443** · 80 · 8000 | FE 14000 · BE 13000 |
 | AI (dev·prod 공용) | 없음 — 외부에 공개하지 않는다 | AI 8020 |
+
+prod 는 **443 이 서비스 본체**다 (S15P21A503-552 · 공개 주소 `https://j15a503.p.ssafy.io`).
+80 은 Let's Encrypt 갱신 검증 통로 겸 https 리다이렉트이고, **8000 은 옛 공개 주소를 살려 두는
+`301` 리다이렉트**다 — 더 이상 서비스하지 않는다. 세 블록의 정본은
+[`infra/nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf), 절차는
+[`PROD-SETUP.md`](./PROD-SETUP.md) §4 다.
 
 AI 스택(`compose.ai.yml`)은 dev/prod와 달리 환경별로 나뉘지 않는다. `pred-block-ai` Compose
 project 하나를 두 환경이 함께 쓰고, 백엔드는 호스트 포트가 아니라 Compose network로
@@ -84,9 +90,10 @@ project 하나를 두 환경이 함께 쓰고, 백엔드는 호스트 포트가 
 
 **prod의 8000이 오래 비어 있었던 이유가 이것이다.** AI 컨테이너가 `127.0.0.1:8000`을 잡고
 있어서 prod Host Nginx를 `listen 8000`으로 띄울 수 없었다. 같은 포트를 두 프로세스가 쓸 수
-없으므로 nginx가 기동에 실패한다. AI를 8020으로 옮기면서 **8000이 풀렸고, 이제 prod 사이트를
-세울 수 있다.** prod 사이트를 만들기 전에 `sudo ss -lntp | grep -E ':8000[[:space:]]'`로 그
-포트가 실제로 비어 있는지 한 번 더 확인한다.
+없으므로 nginx가 기동에 실패한다. AI를 8020으로 옮기면서 **8000이 풀렸고, prod 사이트를 세웠다**
+(S15P21A503-535 · -569). prod 사이트를 **다시** 세울 때는
+`sudo ss -lntp | grep -E ':(443|80|8000)[[:space:]]'`로 세 포트가 실제로 비어 있는지 한 번 더
+확인한다.
 
 Host Nginx 설정의 정본은 [`infra/nginx/`](./nginx/)다. 적용 절차와 드리프트 확인은
 [`infra/nginx/README.md`](./nginx/README.md)에 있다.
@@ -189,7 +196,7 @@ docker compose -p pred-block-infra \
 
 | 파트 | 실행 내용 |
 |---|---|
-| FE | frozen install → shared build → lint → typecheck → build |
+| FE | frozen install → shared build → lint → typecheck → **배포 인자(`compose/fe.build.args`) 주입** → build → **번들 표지 검사** |
 | BE | frozen install → Prisma generate → shared build → shared/BE lint·typecheck → depcruise → build → shared/BE unit 389건 → 임시 PostgreSQL migration·drift → integration/e2e 181건 |
 | AI | locked dependency sync → Ruff → pytest |
 | Contracts | frozen install → compile → test → typecheck |
@@ -197,6 +204,14 @@ docker compose -p pred-block-infra \
 
 AI도 별도 Python agent/container를 만들지 않고 전용 Jenkins 컨테이너의 Python과 uv를 사용한다.
 실제 명령의 기준은 `infra/jenkins/run-ci.sh`이다.
+
+> 🔴 **FE 의 `build` 단계는 한동안 검증력이 없었다** (S15P21A503-633). `.env` 가 없는 CI
+> 체크아웃에서는 Vite 가 `import.meta.env.VITE_*` 를 `undefined` 로 인라인해 어댑터 선택자의
+> `throw` 가 상수로 접히고, rollup 이 **앱 트리를 통째로 제거한 뒤에도 빌드가 성공**했다.
+> 실패가 아니라 침묵이었다. 지금은 `run-ci.sh` 가 배포 인자 정본
+> [`compose/fe.build.args`](./compose/fe.build.args)의 `VITE_*` 를 환경변수로 주입해
+> **배포와 같은 조합으로** 빌드하고, 빌드 뒤 `fe/dist/assets` 에 `/api/v1` 문자열이 있는지
+> 확인해 없으면 실패시킨다 (`infra/jenkins/run-ci.sh:22-42`).
 
 Infra CI는 컨테이너를 기동하지 않는 정적 검사만 수행한다. `infra/jenkins/verify-compose.sh`가
 더미 값을 주입해 배포가 실제로 사용하는 Compose 조합을 모두 `config --quiet`로 렌더링하고,
