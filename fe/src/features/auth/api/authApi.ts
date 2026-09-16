@@ -76,10 +76,22 @@ export function parseMyProfile(value: unknown): MyProfile {
 }
 
 /**
+ * 문자열이면 그대로, 아니면 `null`.
+ *
+ * 🔴 **던지지 않는다.** 일일 충전 한도 네 칸(S15P21A503-649)은 서버가 아직 안 내려주는
+ * 배포와 섞일 수 있어서, **없으면 없는 대로 두고 화면이 막지 않는다.** 여기서 던지면 그
+ * 배포에서 잔액 조회가 통째로 실패해 충전·인출 화면이 함께 죽는다.
+ */
+function optionalString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+/**
  * 잔액 응답 검증.
  *
- * 열 칸 중 **두 칸만 확인한다.** 안 쓰는 칸까지 필수로 두면 서버가 필드를 하나 늘리거나
- * 이름을 바꿀 때 화면이 죽는데, 그중 우리가 실제로 읽는 것은 두 개뿐이다.
+ * 필수로 보는 것은 **두 칸뿐이다.** 안 쓰는 칸까지 필수로 두면 서버가 필드를 하나 늘리거나
+ * 이름을 바꿀 때 화면이 죽는다. 일일 충전 한도 네 칸은 **있으면 읽고 없으면 `null`** 이다
+ * (S15P21A503-666 완료 기준 3).
  */
 export function parseMyBalance(value: unknown): MyBalance {
   if (
@@ -93,6 +105,10 @@ export function parseMyBalance(value: unknown): MyBalance {
   return {
     availableForBet: value.availableForBet,
     availableForWithdraw: value.availableForWithdraw,
+    dailyChargeLimit: optionalString(value.dailyChargeLimit),
+    dailyCharged: optionalString(value.dailyCharged),
+    dailyChargeRemaining: optionalString(value.dailyChargeRemaining),
+    dailyChargeResetAt: optionalString(value.dailyChargeResetAt),
   }
 }
 

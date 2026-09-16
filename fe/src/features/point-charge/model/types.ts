@@ -10,17 +10,35 @@
 import type { ChargeStatus, MockPaymentResult, PointTransactionStatus } from '@app/shared'
 
 /** 화면에 버튼으로 놓는 금액. 오름차순으로 둔다 — 렌더 순서가 이 순서다. */
-export const CHARGE_AMOUNT_PRESETS = ['1000', '5000', '10000', '50000'] as const
+export const CHARGE_AMOUNT_PRESETS = ['10000', '50000', '100000'] as const
+
+/**
+ * 충전 금액의 단위 (S15P21A503-666).
+ *
+ * 화면에는 **직접 입력칸이 없고** 위 버튼 누적으로만 금액을 만들므로, 정상 경로에서는 이
+ * 단위를 벗어난 값이 **구조적으로 생기지 않는다.** 그런데도 검사가 필요한 이유는
+ * `ChargeConfirmPage` 가 **쿼리 파라미터로 금액을 받기** 때문이다 — 주소창에 15000 을 직접
+ * 넣는 경로가 있다.
+ */
+export const CHARGE_AMOUNT_STEP = '10000'
 
 /**
  * 한 번에 충전할 수 있는 하한·상한.
  *
- * ⚠️ **근거가 있는 값이 아니다.** 기획·백엔드에 정해진 제약이 없어 시연에 무리 없는 범위로
- * 잡았다(S15P21A503-286 계획서 §7). 컨트랙트는 `amount > 0` 만 보고, 신청 API(S15P21A503-174)가
- * 서버 제약을 정하면 이 두 줄을 그 값으로 맞춘다.
+ * 🔴 **상한은 백엔드의 일일 한도(`DAILY_CHARGE_MAX_PER_USER`, 기본 100,000)에 맞춘 값이다**
+ * (S15P21A503-666). 그 전에는 1,000,000 이라 **서버 한도보다 10배 컸고**, 사용자가 결제를
+ * 다 마친 뒤에야 `DAILY_CHARGE_LIMIT_EXCEEDED` 로 거절당했다. 그 거절은 결제 승인 뒤라
+ * `REFUND_REQUIRED:`(사람이 환불해야 하는 실패)로 남는다.
+ *
+ * ⚠️ **서버가 `DAILY_CHARGE_MAX_PER_USER` 를 바꾸면 이 값도 함께 바꿔야 한다.** 응답의
+ * `dailyChargeLimit` 을 쓰지 않고 상수로 둔 이유는 `ChargeConfirmPage` 가 잔액을 조회하지
+ * 않기 때문이다 — 그 화면의 URL 직접 진입을 막을 수단이 이것뿐이다.
+ *
+ * 🔴 **이 둘은 형식 검증일 뿐 실제 차단이 아니다.** 오늘 남은 금액은 응답의
+ * `dailyChargeRemaining` 이고, 최종 판정은 서버가 한다.
  */
-export const CHARGE_AMOUNT_MIN = '1000'
-export const CHARGE_AMOUNT_MAX = '1000000'
+export const CHARGE_AMOUNT_MIN = '10000'
+export const CHARGE_AMOUNT_MAX = '100000'
 
 /**
  * 충전 요청. **신청과 결제 결과를 한 번에 보낸다** — 모킹 PG 는 서버가 기다릴 대상이 없어서
