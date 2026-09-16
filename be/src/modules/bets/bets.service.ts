@@ -68,6 +68,30 @@ const DECIMAL = /^\d+$/;
 const SIGNATURE_TTL_SECONDS = 600;
 
 /**
+ * 견적이 블록 번호를 다시 묻지 않고 재사용하는 시간(ms) (S15P21A503-472, 감사 BET-14).
+ *
+ * ## 왜 캐시인가 — 이 경로는 **금액 한 글자마다** 불린다
+ *
+ * 견적 한 번에 RPC 왕복이 둘이다 — `getLatestBlockNumber` 로 시점을 잡고 그 블록에서
+ * `previewOdds` 를 읽는다. 감사가 *"서버 측 캐시·레이트리밋 없음"* 을 결함의 일부로 들었다.
+ *
+ * 🔴 **`'latest'` 로 바꿔 왕복을 없앨 수는 없다.** 그 번호는 버리는 값이 아니라 응답의
+ * `oddsBlockNumber` 로 나가고(`payout-quote.response.dto.ts`), *"이 견적이 언제의 판인지"*
+ * 를 가리킨다. `eth_call` 은 평가된 블록을 알려주지 않으므로 **한 왕복으로 둘 다 얻을 수
+ * 없다** — 그러려면 컨트랙트가 `block.number` 를 함께 반환해야 하고 그건 체인 쪽 작업이다.
+ *
+ * ## 정확성을 잃지 않는다
+ *
+ * 캐시된 번호는 **여전히 실재한 블록**이고 `previewOdds` 가 그 블록에 고정되므로, 풀과
+ * 번호가 어긋나지 않는다. 대가는 견적이 최대 이 시간만큼 뒤처지는 것뿐이고, 응답 DTO 가
+ * 이미 *"확정값이 아니다 — 뒤에 들어오는 남의 베팅이 풀을 다시 바꾼다"* 라고 적고 있다.
+ *
+ * Amoy 블록 시간이 약 2초라 그보다 짧게 잡는다. 환경변수로 빼지 않는다 — 환경마다 달라야
+ * 할 이유가 없고 요청받지 않은 설정 옵션을 만들지 않는다(CLAUDE.md §2-2).
+ */
+const BLOCK_NUMBER_TTL_MS = 1000;
+
+/**
  * 접수 응답이 필요로 하는 열.
  *
  * 신규 INSERT 와 거절 건 재활용이 **같은 모양을 돌려줘야** 응답을 만드는 자리가 둘로
@@ -112,6 +136,16 @@ export class BetsService {
   /** 풀을 물어볼 마켓 주소. mock 모드에서는 자리표시자다. */
   private readonly marketAddress: string;
 
+  /**
+   * 최근에 물어본 블록 번호 (S15P21A503-472). {@link BLOCK_NUMBER_TTL_MS} 참조.
+   *
+   * **값이 아니라 진행 중인 프로미스를 담는다.** 금액을 연타하면 견적 요청이 거의 동시에
+   * 여러 개 들어오는데, 값만 담으면 전부 캐시 미스라 **그 수만큼 RPC 가 나간다.**
+   * 프로미스를 담으면 뒤따라온 요청들이 앞선 한 번의 결과를 함께 기다린다.
+   */
+  private blockNumberCache: { at: number; value: Promise<bigint> } | null =
+    null;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(CHAIN_PORT) private readonly chain: ChainPort,
@@ -136,6 +170,34 @@ export class BetsService {
       throw new Error('감시 주소 목록에 market 이 없습니다');
     }
     this.marketAddress = market.address;
+  }
+
+  /**
+   * 견적이 쓸 블록 번호를 얻는다. 짧은 시간 동안 재사용한다 (S15P21A503-472).
+   *
+   * 🔴 **실패는 캐시에 남기지 않는다.** 남기면 RPC 가 한 번 끊긴 것이 TTL 내내 모든 견적을
+   * 막는다 — `rpc-chain.adapter.ts` 의 `assertContractDeployed` 캐시가 같은 이유로
+   * *"성공만 캐시한다"* 를 택했다(S15P21A503-452).
+   *
+   * @returns 최신(또는 최대 {@link BLOCK_NUMBER_TTL_MS} 이전) 블록 번호
+   */
+  private latestBlockNumber(): Promise<bigint> {
+    const now = Date.now();
+    const cached = this.blockNumberCache;
+    if (cached !== null && now - cached.at < BLOCK_NUMBER_TTL_MS) {
+      return cached.value;
+    }
+
+    const pending = this.chain.getLatestBlockNumber();
+    const entry = { at: now, value: pending };
+    this.blockNumberCache = entry;
+
+    void pending.catch(() => {
+      // 그 사이 다른 요청이 새로 채웠으면 그것을 지우지 않는다.
+      if (this.blockNumberCache === entry) this.blockNumberCache = null;
+    });
+
+    return pending;
   }
 
   /**
@@ -188,7 +250,7 @@ export class BetsService {
     if (!DECIMAL.test(event.chainEventId)) return unavailableQuote(echo);
 
     try {
-      const blockNumber = await this.chain.getLatestBlockNumber();
+      const blockNumber = await this.latestBlockNumber();
       const preview = await this.chain.previewOdds(
         this.marketAddress,
         BigInt(event.chainEventId),
