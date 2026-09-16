@@ -46,7 +46,12 @@ export type WalletErrorCode = (typeof WALLET_ERROR_CODES)[keyof typeof WALLET_ER
 export const WALLET_ERROR_MESSAGES: Record<WalletErrorCode, string> = {
   NOT_INSTALLED: 'MetaMask 가 설치되어 있지 않습니다. 설치 후 다시 시도해 주세요.',
   USER_REJECTED: '지갑 연결을 취소했습니다.',
-  REQUEST_PENDING: '브라우저 우측 상단 MetaMask 아이콘을 눌러 대기 중인 요청을 처리해 주세요.',
+  // "우측 상단" 이라고 쓰지 않는다 (S15P21A503-672). MetaMask 를 고정(pin)해 두지 않은
+  // 사용자에게는 퍼즐 모양 확장 아이콘 뒤에 숨어 있어, 그 자리에 아무것도 없다.
+  // 줄바꿈은 **표시 힌트**다. `whitespace-pre-line` 으로 그리는 곳에서만 두 줄이 되고,
+  // 그냥 그리는 곳에서는 공백 하나로 접힌다 — 어디서 쓰든 문장이 깨지지 않는다.
+  REQUEST_PENDING:
+    '지갑이 안 보인다면 브라우저 확장 아이콘(퍼즐 모양)에서\nMetaMask 를 열어 대기 중인 요청을 처리해 주세요.',
   LOCKED: 'MetaMask 잠금을 해제한 뒤 다시 시도해 주세요.',
   WRONG_NETWORK: '지원하지 않는 네트워크에 연결되어 있습니다. 네트워크를 전환해 주세요.',
   SWITCH_REJECTED: '네트워크 전환을 취소했습니다.',

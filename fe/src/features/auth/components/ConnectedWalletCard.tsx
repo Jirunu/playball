@@ -1,5 +1,8 @@
+import { useEffect, useState } from 'react'
+
 import WalletBindingStatus from '@/features/auth/components/WalletBindingStatus'
 import { useWalletBinding } from '@/features/auth/hooks/useWalletBinding'
+import { WALLET_ERROR_MESSAGES } from '@/features/wallet'
 
 /*
   두 지갑 카드는 **같은 위계를 쓴다** (S15P21A503-394). 제목(`text-h4`) → 주소 펼치기(`mt-2`)
@@ -31,6 +34,14 @@ const CARD_ALERT =
  */
 const OPEN_SLOT = 'mt-auto pt-4'
 
+/**
+ * 창이 떴다면 이미 보였을 시간 (S15P21A503-672).
+ *
+ * MetaMask 가 `-32002` 를 던지지 않고 **promise 를 매달아 두기도 한다.** 그때는 오류가 없어
+ * `error` 경로로는 아무 말도 못 하므로, 이만큼 지나면 같은 안내를 먼저 띄운다.
+ */
+const SLOW_OPEN_MS = 3000
+
 /*
   크기를 포인트 카드의 `충전하기`·`인출하기` 와 맞춘다 (S15P21A503-394). 같은 층의 액션인데
   한쪽만 `text-body-sm px-3 py-2` 라 작아 보였다 — 두 카드가 나란히 서면 그 차이가 위계
@@ -55,6 +66,36 @@ const OPEN_ALERT = `${OPEN_BUTTON} border-failed bg-n-0 text-failed hover:bg-fai
  * 빨개진 이유를 제목 옆에서 바로 말해 준다. 아이콘 라이브러리를 들이지 않는다 — 지금 필요한
  * 모양이 이것 하나다.
  */
+/**
+ * 지갑 창이 {@link SLOW_OPEN_MS} 가 지나도 응답이 없을 때의 안내.
+ *
+ * **요청을 끊지 않는다.** `eth_requestAccounts` 는 중단할 방법이 없고, 사용자가 뒤늦게
+ * 승인하면 그대로 이어져야 한다. 화면이 말만 더 하는 것이다.
+ *
+ * **오류가 아니다.** `role="status"` 에 회색이다 — 빨간 글씨로 띄우면 승인만 하면 되는
+ * 상황을 실패로 읽는다.
+ *
+ * 🔴 **호출부가 `isConnecting` 동안에만 마운트한다.** 타이머를 되돌리는 일을 마운트·언마운트에
+ * 맡기는 것이라, 다음 시도에서 안내가 처음부터 떠 있는 일이 없다. 훅으로 만들어 효과 안에서
+ * `setState` 로 되돌리면 렌더가 한 번 더 돈다(`react/set-state-in-effect`).
+ */
+function SlowOpenNotice() {
+  const [isSlow, setIsSlow] = useState(false)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setIsSlow(true), SLOW_OPEN_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  if (!isSlow) return null
+
+  return (
+    <p className="mt-2 text-body-sm break-words whitespace-pre-line text-n-400" role="status">
+      {WALLET_ERROR_MESSAGES.REQUEST_PENDING}
+    </p>
+  )
+}
+
 function AlertIcon() {
   return (
     <svg
@@ -114,7 +155,7 @@ export default function ConnectedWalletCard({
   switchAsAccent = false,
   note = '충전할 코인은 이 지갑에서 나갑니다.',
 }: ConnectedWalletCardProps) {
-  const { binding, connect, switchAccount, isConnecting } = useWalletBinding(boundAddress)
+  const { binding, error, connect, switchAccount, isConnecting } = useWalletBinding(boundAddress)
   const isMismatched = binding?.kind === 'MISMATCHED'
 
   /*
@@ -179,6 +220,34 @@ export default function ConnectedWalletCard({
           >
             {isConnecting ? 'MetaMask 여는 중…' : 'MetaMask 지갑 열기'}
           </button>
+
+          {/*
+            🔴 **이 카드가 자기 오류를 그린다** (S15P21A503-672).
+
+            `WalletBindingStatus` 도 오류를 그리지만 그것은 **다른 훅 인스턴스**의 값이다 —
+            진입 조회(`getWalletStatus`) 실패를 말하는 자리이고, 이 버튼이 만든 오류는 거기
+            닿지 않는다. 그래서 대기 중 요청(`-32002`)이 화면에 한 마디도 나오지 않았다.
+
+            거부(`4001`)는 훅이 오류로 만들지 않는다. 방금 스스로 누른 취소를 되돌려주지
+            않는다는 규칙이라, 여기에도 뜨지 않는다.
+          */}
+          {/*
+            글씨만 빨갛게 두면 버튼에 묻힌다. **면을 붉게 채우고 흰 글씨를 얹는다** — 목록
+            카드의 `HOT` 태그가 쓰는 조합(`bg-failed` + `text-n-0`)이라 대비는 이미 검증돼
+            있다. 연한 배경 + 빨간 글씨보다 한 단계 세다: 여기서 막혔다는 사실이 버튼보다
+            늦게 읽히면 안 된다.
+          */}
+          {error !== null && (
+            <div className="mt-3 rounded-md bg-failed p-3" role="alert">
+              {/* `whitespace-pre-line` 이 문구에 든 줄바꿈을 살린다 (`WALLET_ERROR_MESSAGES`). */}
+              <p className="text-body-sm font-medium break-words whitespace-pre-line text-n-0">
+                {error.message}
+              </p>
+            </div>
+          )}
+
+          {/* 오류 없이 오래 매달릴 때. 여는 동안에만 마운트해 타이머가 시도마다 새로 돈다. */}
+          {error === null && isConnecting && <SlowOpenNotice />}
         </div>
       ) : null}
     </div>
