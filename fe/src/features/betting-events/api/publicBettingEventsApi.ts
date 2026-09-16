@@ -100,15 +100,16 @@ function parseOption(value: unknown): BettingEventOption {
   }
 
   /*
-    `poolShareBp` 는 상세에만 온다. 목록에 생기는 날 자동으로 켜지도록 **있으면 받는다** —
-    BE 에 추가를 요청해 둔 상태라, 필드가 오면 프론트를 다시 고치지 않아도 된다.
+    `poolShareBp` 는 목록·상세 양쪽에 온다 — BE DTO(`BettingEventOptionDto`)에 필수다.
+    그래도 **있으면 받는다** 로 두는 이유는, 형식이 어긋났을 때 던지면 비율 한 칸 때문에
+    목록 전체가 안 뜨기 때문이다. 없으면 카드가 비율 바를 안 그릴 뿐이다.
 
-    형식이 어긋나면(숫자가 아니면) 조용히 버린다. 던지면 비율 하나 때문에 목록 전체가
-    안 뜬다.
+    🔴 **홈 구분(`isHome`)은 받지 않는다. 서버에 그런 칸이 없다** (S15P21A503-590).
+    홈은 `game.homeTeam` 이다. 선택지 쪽으로 알고 싶다면 생성 워커가
+    `labels = [game.awayTeam, game.homeTeam]` 로 만드는 규칙상 **`optionIndex 1` 이 홈**
+    이지만, 그 규칙은 `game !== null` 인 자동 생성분에만 성립한다.
   */
   if (typeof value.poolShareBp === 'number') option.poolShareBp = value.poolShareBp
-  // 홈 구분도 아직 없다. 같은 이유로 있으면 받는다 (BE 요청 문서 참고).
-  if (typeof value.isHome === 'boolean') option.isHome = value.isHome
 
   return option
 }
@@ -156,8 +157,13 @@ function parseBettingEvent(value: unknown): BettingEvent {
     createdAt: value.createdAt,
   }
 
-  // 경기장·참여 인원도 서버에 아직 없다. 생기는 날 자동으로 켜지도록 있으면 받는다.
-  if (typeof value.venue === 'string') event.venue = value.venue
+  /*
+    🔴 **경기장(`venue`)은 받지 않는다. 최상위에 그런 칸이 없다** (S15P21A503-590).
+    경기장은 `game.stadium` 이고 {@link parseBettingEventGame} 이 이미 검증했다.
+
+    참여 인원은 BE 가 필수로 보내지만 `poolShareBp` 와 같은 이유로 **있으면 받는다** —
+    이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지 않는다.
+  */
   if (typeof value.participantCount === 'number') event.participantCount = value.participantCount
 
   /*
@@ -175,7 +181,14 @@ function parseBettingEvent(value: unknown): BettingEvent {
   return event
 }
 
-function parseBettingEventPage(value: unknown): BettingEventPage {
+/**
+ * 목록 한 쪽. **목업 어댑터도 이 파서를 거친다** (S15P21A503-590).
+ *
+ * 전에는 목업이 `BettingEventPage` 를 직접 조립해 돌려줬다. 파서를 안 거치니 **FE 타입에만
+ * 있고 서버에는 없는 칸**(`venue`·`isHome`)을 채울 수 있었고, 그래서 화면은 멀쩡해 보이는데
+ * `http` 로 바꾸면 조용히 사라지는 상태가 한동안 남아 있었다.
+ */
+export function parseBettingEventPage(value: unknown): BettingEventPage {
   if (!isRecord(value) || !Array.isArray(value.items)) {
     throw new TypeError('이벤트 목록 응답 형식이 올바르지 않습니다.')
   }

@@ -27,9 +27,9 @@ const LATENCY_MS = 200
  *
  * | 이벤트 | 제목 | 재현하는 것 |
  * |---|---|---|
- * | `58` | SSG 랜더스 vs 키움 히어로즈 | 전부 채워진 정상 표 |
- * | `57` | 두산 베어스 vs LG 트윈스 | **한쪽만 비어 있다** — 대칭 확인용 |
- * | `56` | 삼성 라이온즈 vs KIA 타이거즈 | 값이 하나도 없다 — 영역을 접는다 |
+ * | `58` | 10/2 SSG vs 키움 | 전부 채워진 정상 표 |
+ * | `57` | 9/30 두산 vs LG | **한쪽만 비어 있다** — 대칭 확인용 |
+ * | `56` | 9/28 삼성 vs KIA | 값이 하나도 없다 — 영역을 접는다 |
  * | 그 외(`55`·`54`·`53`) | — | 씨앗 없음 → 404 `PREGAME_BRIEF_NOT_READY` |
  */
 const SEEDS: Record<string, unknown> = {
@@ -149,12 +149,14 @@ const SEEDS: Record<string, unknown> = {
  * | `56` | `RESULT` | 종료. **폴링이 멈추는 것을 본다** (검증 4) |
  * | 그 외(`55`·`54`·`53`) | — | 씨앗 없음 → 404 `RELAY_NOT_AVAILABLE` (검증 6) |
  *
- * 🔴 **팀 이름은 `홈 vs 원정` 규칙을 따른다** — `mockBettingEventsAdapter` 가 `options[0]` 을
- * 홈으로 두고 그것으로 경기장까지 파생시킨다(`mockVenue`). 그래서 `58` 은 홈이 SSG 이고
- * 아래 `stadium` 도 그 팀의 홈 구장이다.
+ * 🔴 **팀 이름은 `원정 vs 홈` 규칙을 따른다** (S15P21A503-590). 이벤트 목업의 제목·선택지가
+ * BE 생성 워커와 같은 순서(`labels = [awayTeam, homeTeam]`)가 되면서, 그래서 `58` 은
+ * **원정이 SSG · 홈이 키움**이고 아래 `stadium` 도 홈 팀(키움)의 구장이다.
  *
- * ⚠️ 위 `SEEDS`(사전 정보)는 같은 이벤트에서 **반대로** 적혀 있다(`58` 의 `away` 가 SSG).
- * 이 티켓이 만든 차이가 아니라 원래 있던 어긋남이라 건드리지 않았다.
+ * ⚠️ 전에는 이벤트 목업이 `홈 vs 원정` 이라 위 `SEEDS`(사전 정보)와 **반대**였다. `-590` 이
+ * 이벤트 쪽을 BE 규칙에 맞추면서 그 어긋남이 해소됐고, 반대로 이 `RELAY_SEEDS` 가 옛 규칙에
+ * 맞춰져 있어 **여기를 뒤집었다** — 점수·이닝별 득점은 그대로 두고 팀 이름만 바꾸면 같은
+ * 경기가 유지된다. 대신 중계 문장의 타자는 초(원정)·말(홈)에 맞게 바꿨다.
  */
 /*
   경기 종료 후 요약 씨앗 (S15P21A503-582).
@@ -184,8 +186,8 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
   // ① 진행 중 — 7회초 1사 1·3루
   '58': {
     status: 'STARTED',
-    awayTeamName: '키움',
-    homeTeamName: 'SSG',
+    awayTeamName: 'SSG',
+    homeTeamName: '키움',
     awayScore: 3,
     homeScore: 2,
     inning: 7,
@@ -200,14 +202,15 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
       home: ['0', '0', '2', '0', '0', '0', '-'],
     },
     // 최신순이다. 화면이 순서를 뒤집지 않는다.
+    // 초는 원정(SSG), 말은 홈(키움) 타자다.
     recentPlays: [
-      '7회초 1사 1·3루, 김혜성 좌전 안타로 1루 주자 3루 진루',
-      '7회초 1사 1루, 이정후 볼넷으로 출루',
-      '7회초 무사, 송성문 3루수 땅볼 아웃',
-      '6회말 2사 만루, 최정 중견수 뜬공으로 이닝 종료',
-      '6회말 2사 만루, 한유섬 볼넷으로 밀어내기 득점',
+      '7회초 1사 1·3루, 최정 좌전 안타로 1루 주자 3루 진루',
+      '7회초 1사 1루, 한유섬 볼넷으로 출루',
+      '7회초 무사, 박성한 3루수 땅볼 아웃',
+      '6회말 2사 만루, 이정후 중견수 뜬공으로 이닝 종료',
+      '6회말 2사 만루, 김혜성 볼넷으로 밀어내기 득점',
     ],
-    stadium: '인천 SSG 랜더스필드',
+    stadium: '고척 스카이돔',
     weather: '맑음',
     broadChannel: 'SPOTV',
   },
@@ -220,8 +223,8 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
   */
   '57': {
     status: 'BEFORE',
-    awayTeamName: 'LG',
-    homeTeamName: '두산',
+    awayTeamName: '두산',
+    homeTeamName: 'LG',
     awayScore: 0,
     homeScore: 0,
     inning: 1,
@@ -241,8 +244,8 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
   //    움직이지 않으면 멈춘 것이다 — 네트워크 탭 없이도 눈으로 보인다.
   '56': {
     status: 'RESULT',
-    awayTeamName: 'KIA',
-    homeTeamName: '삼성',
+    awayTeamName: '삼성',
+    homeTeamName: 'KIA',
     awayScore: 5,
     homeScore: 4,
     inning: 9,
@@ -255,12 +258,13 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
       away: ['1', '0', '0', '2', '0', '0', '1', '0', '1'],
       home: ['0', '2', '0', '0', '1', '0', '0', '1', '0'],
     },
+    // 초는 원정(삼성), 말은 홈(KIA) 타자다.
     recentPlays: [
-      '9회말 2사 1루, 구자욱 유격수 땅볼로 경기 종료',
-      '9회말 1사, 김영웅 삼진',
-      '9회초 2사 2루, 나성범 좌중간 2루타로 추가 득점',
+      '9회말 2사 1루, 나성범 유격수 땅볼로 경기 종료',
+      '9회말 1사, 김도영 삼진',
+      '9회초 2사 2루, 구자욱 좌중간 2루타로 추가 득점',
     ],
-    stadium: '대구 라이온즈파크',
+    stadium: '광주 기아 챔피언스 필드',
     weather: '맑음',
     broadChannel: 'KBSN',
   },

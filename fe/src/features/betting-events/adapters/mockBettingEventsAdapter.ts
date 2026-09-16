@@ -4,14 +4,18 @@ import {
   parseCreateResult,
   parseStalePendingEvents,
 } from '@/features/betting-events/api/adminBettingEventsApi'
+import { parseBettingEventPage } from '@/features/betting-events/api/publicBettingEventsApi'
 import type { BettingEventsAdapter } from '@/features/betting-events/adapters/bettingEventsAdapter'
 import {
   MOCK_CANCELLED_EVENT_ID,
   MOCK_PAST_EVENTS,
+  buildMockEventTitle,
   mockBetPlaced,
   mockOptionOdds,
   mockParticipantCount,
+  mockPastGameDate,
   mockVenue,
+  shortTeamName,
 } from '@/features/betting-events/adapters/mockEventSeeds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
 import type {
@@ -38,7 +42,10 @@ import {
 // 실제 응답 모양을 그대로 흉내 낸다.
 //
 //   · id 와 금액은 문자열 (체인 값이 number 범위를 넘는다)
-//   · 선택지 식별자는 optionIndex 이고 0부터
+//   · 선택지 식별자는 optionIndex 이고 0부터. **0 이 원정, 1 이 홈** (S15P21A503-590)
+//   · 제목은 `M/D {원정} vs {홈}` — BE 생성 워커가 만드는 형식 그대로다. 팀 이름은
+//     **축약명**이고, 목록의 팀 필터가 `q` 로 `SSG vs` 조각을 보내므로 이 형식에 달려 있다
+//   · 단 `game` 이 없는 이벤트(59)는 관리자가 손으로 쓴 제목이라 이 형식이 아니다
 //   · 상태는 @app/shared 의 4종. SCHEDULED 는 백엔드에 없다
 //   · displayClosesAt < closesAt < startsAt
 //
@@ -113,32 +120,25 @@ function kstDate(iso: string): string {
 }
 
 /**
- * 축약 팀명(`한화 이글스` → `한화`).
+ * 씨앗에 파생값을 얹어 **BE 목록 응답 모양**으로 만든다 (S15P21A503-590).
  *
- * 경기 정보의 팀 이름은 **스크래퍼가 주는 축약명**이라 이벤트 제목·선택지 라벨(정식명)과
- * 형식이 다르다. 사전 정보 목업도 축약명으로 적혀 있어 그쪽에 맞춘다.
+ * 🔴 **반환 타입이 `unknown` 인 것이 핵심이다.** `BettingEvent` 로 두면 FE 타입에만 있고
+ * 서버에는 없는 칸을 채울 수 있게 되고, 실제로 그렇게 해서 `venue`·`isHome` 두 칸이
+ * 목업에서만 살아 있었다. 여기서 만든 값은 `getAll` 이 실서버와 **같은 파서**에 통과시킨다.
+ *
+ * 🔴 **`options[0]` 이 원정, `[1]` 이 홈이다.** BE 생성 워커가
+ * `labels = [game.awayTeam, game.homeTeam]` 로 만들기 때문이다
+ * (`kbo-games/event-creation.worker.ts`). 씨앗 제목도 그래서 `원정 vs 홈` 으로 읽는다 —
+ * 전에는 목업만 반대로(`0` 이 홈) 적혀 있어서, 목업 화면의 홈 배지가 원정 팀에 붙어 있었다.
+ *
+ * 배당·지분은 풀에서 나오고, 경기장은 `game.stadium` 이다.
  */
-function shortTeamName(team: string): string {
-  return team.split(' ')[0] ?? team
-}
-
-/**
- * 씨앗에 파생값을 얹어 실제 목록 응답 모양으로 만든다.
- *
- * 배당·지분은 풀에서 나오고, 경기장·참여 인원은 **서버에 아직 없어 목업이 채운다**
- * (S15P21A503-528, BE 요청 문서에 있음).
- *
- * 🔴 **`options[0]` 이 홈이다.** 목업의 `title` 이 `홈 vs 원정` 이고 선택지도 그 순서로
- * 만들어 둔 규칙이다. 실서버에는 홈 구분이 없으므로 이 값도 목업 전용이다.
- */
-function withDerived({ gameStatus, ...event }: MockEventSeed): BettingEvent {
-  const homeTeam = teamNameOf(event.options[0]?.label ?? '')
-  const awayTeam = teamNameOf(event.options[1]?.label ?? '')
-  const venue = mockVenue(homeTeam)
+function withDerived({ gameStatus, ...event }: MockEventSeed): unknown {
+  const awayTeam = teamNameOf(event.options[0]?.label ?? '')
+  const homeTeam = teamNameOf(event.options[1]?.label ?? '')
 
   return {
     ...event,
-    ...(venue === undefined ? {} : { venue }),
     participantCount: mockParticipantCount(event.id),
     // 내 참여 여부 (S15P21A503-579). 씨앗 파일이 bets 목업과 같은 범위를 들고 있다.
     myBetPlaced: mockBetPlaced(event.id),
@@ -146,7 +146,6 @@ function withDerived({ gameStatus, ...event }: MockEventSeed): BettingEvent {
     options: event.options.map((option) => ({
       ...option,
       ...mockOptionOdds(event.id, option.optionIndex),
-      isHome: option.optionIndex === 0,
     })),
   }
 }
@@ -160,6 +159,10 @@ const MOCK_EVENTS: MockEventSeed[] = [
       🔴 **이 목록에서 유일하게 `game` 이 없는 이벤트다** (S15P21A503-580). 관리자가 손으로
       만든 이벤트를 재현하며, 상세에서 사전 정보 영역이 **아예 안 그려지는** 것을 확인하는
       자리다. 다른 이벤트들은 씨앗이 없어 "준비 중" 으로 접히는데, 그것과 눈으로 구분된다.
+
+      🔴 **제목이 혼자 다른 형식인 것도 의도다** (S15P21A503-590). 자동 생성분은 워커가
+      `M/D {원정} vs {홈}` 을 축약명으로 만들지만, 이것은 관리자가 폼에 직접 친 제목이라
+      규칙이 없다. 팀 필터가 정식명 제목에도 걸리는지를 확인하는 자리다.
     */
     id: '59',
     title: '한화 이글스 vs 롯데 자이언츠',
@@ -183,7 +186,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
     // (`MOCK_OFFCHAIN_EVENT_ID`, S15P21A503-419). 배당률은 정상으로 보인다 — 상세 조회는
     // DB 집계라 체인을 묻지 않기 때문이고, 실서버에서도 그 둘은 출처가 다르다.
     id: '58',
-    title: 'SSG 랜더스 vs 키움 히어로즈',
+    title: '10/2 SSG vs 키움',
     description: null,
     gameStatus: 'SCHEDULED',
     category: 'KBO',
@@ -201,7 +204,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
   },
   {
     id: '57',
-    title: '두산 베어스 vs LG 트윈스',
+    title: '9/30 두산 vs LG',
     description: null,
     gameStatus: 'SCHEDULED',
     category: 'KBO',
@@ -219,7 +222,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
   },
   {
     id: '56',
-    title: '삼성 라이온즈 vs KIA 타이거즈',
+    title: '9/28 삼성 vs KIA',
     description: '우천 시 순연되며 순연되면 이벤트가 취소됩니다.',
     gameStatus: 'SCHEDULED',
     category: 'KBO',
@@ -237,7 +240,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
   },
   {
     id: '55',
-    title: '롯데 자이언츠 vs 한화 이글스',
+    title: '8/20 롯데 vs 한화',
     description: null,
     // 이벤트는 CLOSED(마감)지만 경기는 아직 SCHEDULED 다. 두 상태는 다른 축이다.
     gameStatus: 'SCHEDULED',
@@ -256,7 +259,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
   },
   {
     id: '54',
-    title: 'NC 다이노스 vs KT 위즈',
+    title: '8/14 NC vs KT',
     description: null,
     gameStatus: 'FINISHED',
     category: 'KBO',
@@ -275,7 +278,7 @@ const MOCK_EVENTS: MockEventSeed[] = [
   {
     // ⚠️ 이 한 건이 목록 전체를 무너뜨리던 것이다 (CANCELED vs CANCELLED).
     id: '53',
-    title: '키움 히어로즈 vs SSG 랜더스',
+    title: '8/31 키움 vs SSG',
     description: '우천으로 순연되어 취소되었습니다.',
     gameStatus: 'CANCELLED',
     category: 'KBO',
@@ -307,27 +310,23 @@ const MOCK_EVENTS: MockEventSeed[] = [
  */
 function pastEvents(): MockEventSeed[] {
   // 씨앗은 mockEventSeeds 하나뿐이다 — 참가 내역·수령 목업이 같은 표를 본다.
-  /*
-    2026-08-20 에서 하루씩 거슬러 올라간다.
-
-    전에는 `20 - index` 로 날짜 칸만 깎았다. 씨앗이 11건일 때는 됐지만 20건을 넘기면
-    **0 과 음수 날짜**가 나와 `2026-08--3` 같은 문자열이 된다. 달을 넘기도록 날짜로 센다.
-    날짜 칸만 쓰므로 UTC 로 계산해도 표시가 흔들리지 않는다.
-  */
-  const dayOf = (daysAgo: number) =>
-    new Date(Date.UTC(2026, 7, 20) - daysAgo * 86_400_000).toISOString().slice(0, 10)
+  // 날짜와 제목도 거기 함수를 쓴다. 여기서 따로 만들면 `mockEventTitle` 과 갈라져
+  // 같은 경기가 목록과 참가 내역에서 다른 이름으로 나온다.
+  const dayOf = mockPastGameDate
 
   return MOCK_PAST_EVENTS.map(({ id, home, away }, index) => {
     return {
       id,
-      title: `${home} vs ${away}`,
+      // BE 제목 형식 `M/D {원정} vs {홈}` (S15P21A503-590).
+      title: buildMockEventTitle(dayOf(index), away, home),
       description: null,
       // 전부 끝난 경기다. 취소분만 경기도 취소로 남는다 — 재편성분은 다른 날짜의 새 줄이다.
       gameStatus: id === MOCK_CANCELLED_EVENT_ID ? 'CANCELLED' : 'FINISHED',
       category: 'KBO',
+      // `0` 이 원정, `1` 이 홈이다 — `mockOptionLabel` 과 같은 규칙이어야 한다.
       options: [
-        { optionIndex: 0, label: `${home} 승` },
-        { optionIndex: 1, label: `${away} 승` },
+        { optionIndex: 0, label: `${away} 승` },
+        { optionIndex: 1, label: `${home} 승` },
       ],
       status: id === MOCK_CANCELLED_EVENT_ID ? 'CANCELLED' : 'SETTLED',
       displayClosesAt: `${dayOf(index)}T17:59:00+09:00`,
@@ -466,14 +465,22 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     const ordered = query.sort === undefined ? filtered : sortSeeds(filtered, query.sort)
     const start = (query.page - 1) * query.size
 
-    return {
-      // 배당·지분은 풀에서 파생한다. 씨앗에 적어 두면 두 숫자가 갈라진다.
+    /*
+      🔴 **실서버와 같은 파서를 거친다** (S15P21A503-590). 전에는 `BettingEventPage` 를 직접
+      조립해 돌려줬는데, 그러면 목업이 **서버에 없는 칸도 채울 수 있다.** 실제로 `venue` 와
+      `isHome` 이 그렇게 살아 있었고, 화면은 멀쩡한데 `http` 로 바꾸면 조용히 사라지는
+      상태가 한동안 남아 있었다. 상세(`MockPublicBettingEventsAdapter.getById`)는 이미
+      파서를 거치고 있어서 이 구멍이 목록 쪽에만 있었다.
+
+      배당·지분은 풀에서 파생한다. 씨앗에 적어 두면 두 숫자가 갈라진다.
+    */
+    return parseBettingEventPage({
       items: ordered.slice(start, start + query.size).map(withDerived),
       page: query.page,
       size: query.size,
       totalElements: filtered.length,
       totalPages: Math.ceil(filtered.length / query.size),
-    }
+    })
   }
 
   async create(request: CreateBettingEventRequest): Promise<CreateBettingEventResponse> {
