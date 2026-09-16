@@ -15,7 +15,6 @@ import {
   mockParticipantCount,
   mockPastGameDate,
   mockVenue,
-  shortTeamName,
 } from '@/features/betting-events/adapters/mockEventSeeds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
 import type {
@@ -43,6 +42,8 @@ import {
 //
 //   · id 와 금액은 문자열 (체인 값이 number 범위를 넘는다)
 //   · 선택지 식별자는 optionIndex 이고 0부터. **0 이 원정, 1 이 홈** (S15P21A503-590)
+//   · 선택지 라벨은 팀 축약명 한 마디(`두산`). BE 워커가 `labels = [awayTeam, homeTeam]` 로
+//     만드는 값 그대로다 — `승` 을 붙이지 않는다 (S15P21A503-684)
 //   · 제목은 `M/D {원정} vs {홈}` — BE 생성 워커가 만드는 형식 그대로다. 팀 이름은
 //     **축약명**이고, 목록의 팀 필터가 `q` 로 `SSG vs` 조각을 보내므로 이 형식에 달려 있다
 //   · 단 `game` 이 없는 이벤트(59)는 관리자가 손으로 쓴 제목이라 이 형식이 아니다
@@ -102,8 +103,9 @@ function mockGame(
     gameDate: kstDate(seed.startsAt),
     // 실서버에서는 순연되면 이벤트의 startsAt 과 갈라진다. 목업은 그 경우를 만들지 않는다.
     startsAt: new Date(seed.startsAt).toISOString(),
-    awayTeam: shortTeamName(awayTeam),
-    homeTeam: shortTeamName(homeTeam),
+    // 라벨이 이미 축약명이다 (S15P21A503-684). BE 도 `game.awayTeam` 을 그대로 라벨에 쓴다.
+    awayTeam,
+    homeTeam,
     status,
     stadium: mockVenue(homeTeam) ?? null,
   }
@@ -160,9 +162,14 @@ const MOCK_EVENTS: MockEventSeed[] = [
       만든 이벤트를 재현하며, 상세에서 사전 정보 영역이 **아예 안 그려지는** 것을 확인하는
       자리다. 다른 이벤트들은 씨앗이 없어 "준비 중" 으로 접히는데, 그것과 눈으로 구분된다.
 
-      🔴 **제목이 혼자 다른 형식인 것도 의도다** (S15P21A503-590). 자동 생성분은 워커가
-      `M/D {원정} vs {홈}` 을 축약명으로 만들지만, 이것은 관리자가 폼에 직접 친 제목이라
+      🔴 **제목과 라벨이 혼자 정식명인 것도 의도다** (S15P21A503-590). 자동 생성분은 워커가
+      `M/D {원정} vs {홈}` 을 축약명으로 만들지만, 이것은 관리자가 폼에 직접 친 값이라
       규칙이 없다. 팀 필터가 정식명 제목에도 걸리는지를 확인하는 자리다.
+
+      🔴 **그래서 이 카드만 구단색이 없다** (S15P21A503-684). 색표 열쇠가 축약명이라
+      `한화 이글스` 로는 안 걸린다. 버그가 아니라 ADR-0013 이 감수한 한계이고 — 제목이
+      온체인 메타데이터 해시의 입력이라 만들어진 이벤트의 표기를 못 고친다 — 목업에서
+      **중립색 폴백을 눈으로 확인할 수 있는 유일한 카드**다.
     */
     id: '59',
     title: '한화 이글스 vs 롯데 자이언츠',
@@ -191,8 +198,8 @@ const MOCK_EVENTS: MockEventSeed[] = [
     gameStatus: 'SCHEDULED',
     category: 'KBO',
     options: [
-      { optionIndex: 0, label: 'SSG 랜더스 승' },
-      { optionIndex: 1, label: '키움 히어로즈 승' },
+      { optionIndex: 0, label: 'SSG' },
+      { optionIndex: 1, label: '키움' },
     ],
     status: 'OPEN',
     displayClosesAt: '2026-10-02T17:59:00+09:00',
@@ -209,8 +216,8 @@ const MOCK_EVENTS: MockEventSeed[] = [
     gameStatus: 'SCHEDULED',
     category: 'KBO',
     options: [
-      { optionIndex: 0, label: '두산 베어스 승' },
-      { optionIndex: 1, label: 'LG 트윈스 승' },
+      { optionIndex: 0, label: '두산' },
+      { optionIndex: 1, label: 'LG' },
     ],
     status: 'OPEN',
     displayClosesAt: '2026-09-30T17:59:00+09:00',
@@ -227,8 +234,8 @@ const MOCK_EVENTS: MockEventSeed[] = [
     gameStatus: 'SCHEDULED',
     category: 'KBO',
     options: [
-      { optionIndex: 0, label: '삼성 라이온즈 승' },
-      { optionIndex: 1, label: 'KIA 타이거즈 승' },
+      { optionIndex: 0, label: '삼성' },
+      { optionIndex: 1, label: 'KIA' },
     ],
     status: 'OPEN',
     displayClosesAt: '2026-09-28T18:29:00+09:00',
@@ -246,8 +253,8 @@ const MOCK_EVENTS: MockEventSeed[] = [
     gameStatus: 'SCHEDULED',
     category: 'KBO',
     options: [
-      { optionIndex: 0, label: '롯데 자이언츠 승' },
-      { optionIndex: 1, label: '한화 이글스 승' },
+      { optionIndex: 0, label: '롯데' },
+      { optionIndex: 1, label: '한화' },
     ],
     status: 'CLOSED',
     displayClosesAt: '2026-08-20T17:59:00+09:00',
@@ -264,8 +271,8 @@ const MOCK_EVENTS: MockEventSeed[] = [
     gameStatus: 'FINISHED',
     category: 'KBO',
     options: [
-      { optionIndex: 0, label: 'NC 다이노스 승' },
-      { optionIndex: 1, label: 'KT 위즈 승' },
+      { optionIndex: 0, label: 'NC' },
+      { optionIndex: 1, label: 'KT' },
     ],
     status: 'SETTLED',
     displayClosesAt: '2026-08-14T17:59:00+09:00',
@@ -283,8 +290,8 @@ const MOCK_EVENTS: MockEventSeed[] = [
     gameStatus: 'CANCELLED',
     category: 'KBO',
     options: [
-      { optionIndex: 0, label: '키움 히어로즈 승' },
-      { optionIndex: 1, label: 'SSG 랜더스 승' },
+      { optionIndex: 0, label: '키움' },
+      { optionIndex: 1, label: 'SSG' },
     ],
     status: 'CANCELLED',
     displayClosesAt: '2026-08-31T17:59:00+09:00',
@@ -325,8 +332,8 @@ function pastEvents(): MockEventSeed[] {
       category: 'KBO',
       // `0` 이 원정, `1` 이 홈이다 — `mockOptionLabel` 과 같은 규칙이어야 한다.
       options: [
-        { optionIndex: 0, label: `${away} 승` },
-        { optionIndex: 1, label: `${home} 승` },
+        { optionIndex: 0, label: away },
+        { optionIndex: 1, label: home },
       ],
       status: id === MOCK_CANCELLED_EVENT_ID ? 'CANCELLED' : 'SETTLED',
       displayClosesAt: `${dayOf(index)}T17:59:00+09:00`,

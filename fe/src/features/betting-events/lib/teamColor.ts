@@ -13,6 +13,8 @@
  *
  * 칸 안의 글자는 흰색이다. 실측값은 아래와 같다 — **다시 재지 않아도 되도록 적어 둔다.**
  *
+ * ⚠️ **이 표만 정식명이다.** 사람이 읽는 표라 열쇠와 무관하다 (S15P21A503-684).
+ *
  * | 구단 | 대비 | | 구단 | 대비 |
  * |---|---|---|---|---|
  * | KT 위즈 | 21.00 | | NC 다이노스 | 7.80 |
@@ -45,36 +47,47 @@
 import { KBO_TEAMS } from '@/features/betting-events/model/types'
 
 /**
- * 색표의 열쇠. `KBO_TEAMS` 의 `label` 유니온이다.
+ * 색표의 열쇠. `KBO_TEAMS` 의 `value`(축약명) 유니온이다.
+ *
+ * 🔴 **축약명이 열쇠인 것은 저장소 전체의 규칙이다** — 기능(저장·조회·매칭·키)은 축약명,
+ * 정식명은 표시에만 (`docs/adr/0013-team-name-notation.md`). 구단 색 조회는 조회 층이다.
+ *
+ * 처음에는 정식명(`'한화 이글스'`)으로 짰다가 **실서버에서 색이 한 칸도 안 칠해졌다**
+ * (S15P21A503-684). BE 생성 워커가 만드는 라벨은 `game.awayTeam`·`homeTeam` 을 그대로 쓴
+ * 축약명(`'두산'`)이라 열쇠가 안 맞았다. 목업 라벨만 정식명이어서 로컬에서는 멀쩡해 보였다.
  *
  * 🔴 이 타입으로 묶는 이유는 **빠뜨림을 타입 검사가 잡게** 하기 위해서다. 팀이 늘거나
  * 이름이 바뀌면 `TEAM_COLORS` 에서 먼저 에러가 난다 — 안 그러면 새 팀 칸만 조용히
  * 회색으로 나오고 아무도 모른다.
  */
-type KboTeamLabel = (typeof KBO_TEAMS)[number]['label']
+type KboTeamCode = (typeof KBO_TEAMS)[number]['value']
 
-const TEAM_COLORS: Record<KboTeamLabel, string> = {
-  '한화 이글스': '#FC4E00',
-  '롯데 자이언츠': '#041E42',
-  '두산 베어스': '#1A1B2E',
-  'LG 트윈스': '#C40037',
-  '삼성 라이온즈': '#074CA1',
-  'KIA 타이거즈': '#EA0029',
-  'SSG 랜더스': '#CE0E2D',
-  'KT 위즈': '#000000',
-  'NC 다이노스': '#315288',
-  '키움 히어로즈': '#570514',
+const TEAM_COLORS: Record<KboTeamCode, string> = {
+  한화: '#FC4E00',
+  롯데: '#041E42',
+  두산: '#1A1B2E',
+  LG: '#C40037',
+  삼성: '#074CA1',
+  KIA: '#EA0029',
+  SSG: '#CE0E2D',
+  KT: '#000000',
+  NC: '#315288',
+  키움: '#570514',
 }
 
 /**
  * 팀 이름으로 대표색을 찾는다.
  *
- * **모르는 이름에는 `undefined` 를 준다.** 선택지 라벨은 관리자가 자유 입력하는 값이라
+ * **모르는 이름에는 `undefined` 를 준다.** 선택지 라벨은 관리자가 자유 입력할 수 있는 값이라
  * (`teamNameOf` 주석 참고) 표에 없는 이름이 올 수 있다. 그때 **색을 지어내지 않는다** —
  * 폴백은 부르는 쪽이 고른다. 여기는 화면을 모른다.
  *
- * @param teamName `teamNameOf(option.label)` 의 결과 (`한화 이글스 승` → `한화 이글스`)
+ * ⚠️ **정식명 라벨(`두산 베어스`)은 색이 없다.** 관리자 수동 생성분이 그렇게 될 수 있고,
+ * ADR-0013 이 감수한 한계다 — 제목이 온체인 메타데이터 해시의 입력이라 만들어진 이벤트의
+ * 표기를 나중에 고칠 수 없다. 두 표기를 다 받아 주면 "어느 쪽이 정답인지" 가 흐려진다.
+ *
+ * @param teamName `teamNameOf(option.label)` 의 결과 (`두산 승` → `두산`)
  */
 export function teamColorOf(teamName: string): string | undefined {
-  return Object.hasOwn(TEAM_COLORS, teamName) ? TEAM_COLORS[teamName as KboTeamLabel] : undefined
+  return Object.hasOwn(TEAM_COLORS, teamName) ? TEAM_COLORS[teamName as KboTeamCode] : undefined
 }
