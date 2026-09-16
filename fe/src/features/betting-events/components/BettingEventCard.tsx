@@ -1,10 +1,9 @@
 import { Link } from 'react-router'
-import { formatDateTime, formatGameDateTime } from '@/app/datetime'
+import { formatDateTime, formatGameDateTime, remainingTime } from '@/app/datetime'
 import { eventDetailPath } from '@/app/routePaths'
 import { STATUS_LABELS, STATUS_STYLES } from '@/features/betting-events/lib/eventStatus'
 import { formatOdds, formatPoolShare } from '@/features/betting-events/lib/odds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
-import { remainingTime } from '@/features/betting-events/lib/remainingTime'
 import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 import type { BettingEvent, BettingEventOption } from '@/features/betting-events/model/types'
 
