@@ -51,6 +51,17 @@ _LEADER_KEYWORDS = ("1위", "1등", "왕")
 _WEEKLY_KEYWORDS = ("주간", "이번 주", "이번주")
 _MONTHLY_KEYWORDS = ("월간", "이번 달", "이번달")
 
+# 이 데이터셋에는 타자와 투수 이름이 겹치는 동명이인이 있다(예: "양현종"이 키움
+# 타자이자 KIA 투수로 둘 다 존재). 카테고리 제한 없이 검색하면 무관한 쪽 청크가
+# 이름만으로 잡혀 진짜 필요한 청크를 밀어낸다(S15P21A503-667 실측: "양현종
+# 탈삼진 몇개야?"에서 타자 양현종이 1등, 투수 양현종이 3등으로 밀림). "탈삼진" 등은
+# _pitcher_text()에만 있고 _hitter_text()에는 없는 투수 전용 스탯이라, 이 키워드가
+# 있으면 category='pitcher'로 직접 좁혀서 동명이인 혼선 자체를 없앤다("홈런"/"안타"
+# 처럼 양쪽에 다 있는 항목은 제외 - "피홈런"/"피안타"만 투수 전용이라 구분해서 넣음).
+_PITCHER_ONLY_KEYWORDS = (
+    "탈삼진", "평균자책점", "자책점", "홀드", "투구이닝", "피안타", "피홈런", "WHIP",
+)
+
 
 def _resolve_year(question: str) -> tuple[int | None, bool]:
     """(연도, 숫자로 명시됐는지)를 반환한다. 숫자 연도가 상대 연도보다 우선한다."""
@@ -64,17 +75,29 @@ def where_for_question(question: str) -> str | None:
     if any(kw in question for kw in _HISTORY_KEYWORDS):
         return None
 
+    # "1위"/"왕" 같은 리더·순위 질문은 정답이 ranking_top5/history_leader
+    # 카테고리에 있어서(category='pitcher'가 아님), 이 필터를 적용하면 오히려
+    # 그 청크를 밀어낸다 - 그래서 리더 키워드가 있으면 이 필터를 건너뛴다.
+    is_pitcher_only = any(kw in question for kw in _PITCHER_ONLY_KEYWORDS) and not any(
+        kw in question for kw in _LEADER_KEYWORDS
+    )
+
     year, is_explicit_year = _resolve_year(question)
     if year is None:
         where = "category NOT LIKE 'history%' AND year = 2026"
         if not any(kw in question for kw in _WEEKLY_KEYWORDS + _MONTHLY_KEYWORDS):
             where += " AND category NOT IN ('ranking_week', 'ranking_month')"
+        if is_pitcher_only:
+            where += " AND category = 'pitcher'"
         return where
     if any(kw in question for kw in _LEADER_KEYWORDS):
         return f"category = 'history_leader' AND year = {year}"
     if is_explicit_year:
         return None
-    return f"year = {year}"
+    where = f"year = {year}"
+    if is_pitcher_only:
+        where += " AND category = 'pitcher'"
+    return where
 
 
 def retrieve(question: str, k: int = 5, where: str | None = None) -> list[dict]:
