@@ -38,10 +38,29 @@ export type ChainTxFailure =
    * **되돌리거나 지우면 안 된다** — 줄을 그대로 두고 복구 루틴이 판정하게 넘긴다.
    * 되돌렸는데 실제로 나갔던 경우가 이중 지급이고, 그건 되돌릴 수 없다.
    *
-   * 소비 쪽 세 곳(`FAIL_LEDGER_ON`·`RESTORE_ON`·`DISCARD_PENDING_ON`)이 허용목록이라
-   * 이 값은 자동으로 안전 분기로 간다. **그 목록에 이 값을 넣지 마라.**
+   * 소비 쪽 다섯 곳(`FAIL_LEDGER_ON`·`RESTORE_ON`·`DISCARD_PENDING_ON` 둘·`UNBIND_ON`)이
+   * 허용목록이라 이 값은 자동으로 안전 분기로 간다. **그 목록에 이 값을 넣지 마라.**
    */
-  | 'UNKNOWN';
+  | 'UNKNOWN'
+
+  /**
+   * 🔴 **게이트웨이가 레이트리밋으로 거절했다** (S15P21A503-608). HTTP 429 다.
+   *
+   * ⚠️ **`UNKNOWN` 과 같은 무게로 다뤄라 — "확실히 안 갔다" 가 아니다.**
+   * 티켓 설명은 *"429 는 게이트웨이가 전달 전에 거절한 것이라 확실히 안 갔다"* 고 적었지만
+   * **그것은 출처 없는 단정**이고, 게이트웨이가 노드에 넘긴 **뒤에** 429 를 줄 수도 있다.
+   * 그 판단이 틀린 채 되돌리면 이미 멤풀에 있는 전송을 실패로 적고 잔액을 풀어 준 뒤
+   * 그것이 채굴된다 — **이중 지급이고 되돌릴 수 없다.**
+   *
+   * 🔴 **그래서 다섯 허용목록 어디에도 넣지 않는다** — `FAIL_LEDGER_ON` ·
+   * `DISCARD_PENDING_ON`(둘) · `RESTORE_ON` · `UNBIND_ON`. 다섯 다
+   * `{ REVERTED, INSUFFICIENT_GAS_FUNDS }` 뿐이라 이 값은 자동으로 안전 분기로 간다.
+   *
+   * 그럼 왜 나누나 — **로그와 관측 때문이다.** 지금은 레이트리밋이 노드 다운·타임아웃과
+   * 한 덩어리로 `CHAIN_UNREACHABLE` 에 묻혀, *"요금제를 올려야 하는가"* 를 판단할 근거가
+   * 남지 않는다. 대응(재시도·상한 조정)이 다른 실패와 전혀 다른데 구분이 없었다.
+   */
+  | 'RATE_LIMITED';
 
 /** 분류 결과. 오류 클래스는 호출자가 씌운다. */
 export interface ClassifiedEthersError {
@@ -81,6 +100,24 @@ function hasRevertData(error: unknown): boolean {
 }
 
 /**
+ * `SERVER_ERROR` 안에 HTTP 429 가 들어 있는지 본다.
+ *
+ * ethers 의 `FetchResponse.assertOk()` 가 던질 때 `response: this` 를 실어 준다
+ * (`utils/fetch.js` 의 `assert(false, message, "SERVER_ERROR", { …, response: this, … })`).
+ * 그래서 원본 상태코드가 예외에 그대로 남는다.
+ *
+ * 🔴 **이 값이 429 로 남으려면 `rpc-connection.ts` 의 `retryFunc` 이 상한에서 `false` 를
+ * 줘야 한다.** ethers 가 자기 루프에서 상한을 만나면 `makeServerError(...)` 로 상태코드를
+ * **599** 로 바꾸고, 그러면 여기서 429 를 볼 수 없다. 두 파일이 짝이다.
+ */
+function isRateLimited(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const response = (error as { response?: unknown }).response;
+  if (typeof response !== 'object' || response === null) return false;
+  return (response as { statusCode?: unknown }).statusCode === 429;
+}
+
+/**
  * ethers 예외 객체를 체인 전송 실패 분류로 옮긴다.
  *
  * `detail` 은 사람이 읽을 설명이다. `reason`(컨트랙트 되돌림 사유)이 가장 구체적이고,
@@ -115,11 +152,18 @@ export function classifyEthersError(error: unknown): ClassifiedEthersError {
     case 'INSUFFICIENT_FUNDS':
       return { failure: 'INSUFFICIENT_GAS_FUNDS', detail };
 
-    // 앞 셋은 ethers 가 분류해 주는 네트워크 장애.
+    // 🔴 429 는 나머지 네트워크 장애와 대응이 다르다 (S15P21A503-608).
+    // 문자열이 아니라 **상태코드**로 가른다 — 메시지로 보면 ethers 판올림에 깨진다.
+    case 'SERVER_ERROR':
+      return {
+        failure: isRateLimited(error) ? 'RATE_LIMITED' : 'CHAIN_UNREACHABLE',
+        detail,
+      };
+
+    // 앞 둘은 ethers 가 분류해 주는 네트워크 장애.
     // 뒤 여섯은 Node 소켓 코드로, ethers 가 감싸지 않아 원본 그대로 온다(감사 CHN-01) —
     // `ErrorCode` 16종 어디에도 안 걸려 예전에는 `default` 로 떨어졌다.
     case 'NETWORK_ERROR':
-    case 'SERVER_ERROR':
     case 'TIMEOUT':
     case 'ECONNREFUSED':
     case 'ECONNRESET':

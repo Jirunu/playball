@@ -170,7 +170,16 @@ export type RelayerTxFailure =
    * 편성을 풀고(`UNBIND_ON`), 이 값을 포함한 불확실 실패는 **배치를 보류한다** —
    * `relayer.service.ts` 의 `holdBatch`.
    */
-  | 'UNKNOWN';
+  | 'UNKNOWN'
+
+  /**
+   * 게이트웨이가 레이트리밋으로 거절했다 (S15P21A503-608). HTTP 429.
+   *
+   * 🔴 **`UNKNOWN` 과 같은 무게다 — "확실히 안 갔다" 가 아니다.** `RESTORE_ON` ·
+   * `UNBIND_ON` 어디에도 넣지 마라. 근거는 `adapters/ethers-error.ts` 의 같은 이름
+   * 주석에 있다.
+   */
+  | 'RATE_LIMITED';
 
 /**
  * 릴레이어 온체인 트랜잭션 오류 예외
