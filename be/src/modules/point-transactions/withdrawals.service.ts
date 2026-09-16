@@ -112,6 +112,26 @@ export interface WithdrawalRecoveryResult {
   pendingOnChain: number;
 }
 
+/** {@link WithdrawalsService.drainQueuedWithdrawals} 의 한 틱 결과 (S15P21A503-609). */
+export interface WithdrawalDrainResult {
+  /** 후보로 집은 건수 */
+  scanned: number;
+  /** 릴레이어로 내보낸 건수 */
+  sent: number;
+  /** 서명 마감이 지나 보내지 않고 예약을 푼 건수 */
+  expired: number;
+}
+
+/**
+ * 서명 마감이 지나 배출하지 못한 건의 사유 (S15P21A503-609).
+ *
+ * 🔴 **`@app/shared` 의 상태 목록을 늘리지 않는다.** `FAILED` 를 그대로 쓰고 사유로만
+ * 가른다 — 상태를 늘리면 FE 가 모르는 값이 화면에 도달하고, `statuses.ts` 머리말이
+ * *"쓰는 코드를 함께 넣어라"* 로 경고한 자리이기도 하다(423 사고 이력).
+ */
+const SIGNATURE_EXPIRED_REASON =
+  '서명 마감이 지나 전송하지 못했습니다. 다시 요청해 주세요.';
+
 /** 목록·단건이 공유하는 조회 모양. 두 응답이 같은 DTO 를 쓰므로 select 도 하나다. */
 const WITHDRAWAL_SELECT = {
   id: true,
@@ -136,6 +156,9 @@ export class WithdrawalsService {
   /** 논스 조회에 쓸 마켓 주소. mock 모드에서는 자리표시자다. */
   private readonly marketAddress: string;
 
+  /** 한 배출 틱이 다룰 최대 건수 (S15P21A503-609, 완료 기준 ②) */
+  private readonly sendBatchSize: number;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(RELAYER_TX_PORT) private readonly relayerTx: RelayerTxPort,
@@ -146,6 +169,9 @@ export class WithdrawalsService {
       config.get('CHAIN_ID', { infer: true }),
       config.get('CHAIN_MARKET_ADDRESS', { infer: true }),
     );
+    this.sendBatchSize = config.get('WITHDRAW_SEND_BATCH_SIZE', {
+      infer: true,
+    });
     // 서명 도메인과 같은 주소를 쓴다. 갈라지면 서명은 A 컨트랙트로 만들고 논스는 B 에
     // 물어보는 셈이 된다.
     this.marketAddress = this.domain.verifyingContract;
@@ -188,19 +214,22 @@ export class WithdrawalsService {
   }
 
   /**
-   * 서명된 인출을 접수하고 릴레이어로 **개별** 전송한다 (완료 기준 ②③⑤).
+   * 서명된 인출을 **접수만** 한다. 전송은 워커가 한다 (S15P21A503-609).
    *
    * ## 순서가 설계다
    *
    * ```
    * ① 서명 검증                       ← 헛되이 잔액을 건드리지 않는다
    * ② [한 트랜잭션] 원장 줄 INSERT(REQUESTED) + 조건부 예약
-   * ③ relayerTx.withdrawFor(...)
-   * ④ UPDATE chainId · txHash
-   * ⑤ 즉시 응답
+   * ③ 즉시 응답 (chainId·txHash 는 null — 아직 안 보냈다)
+   *        ⋯ withdrawal-send.worker 가 배출 ⋯
+   * ④ relayerTx.withdrawFor(...) → UPDATE chainId · txHash
    *        ⋯ 채굴 ⋯
-   * ⑥ 인덱서가 Withdrawn 을 보고 그 줄을 COMPLETED — **잔액은 여기서 준다**
+   * ⑤ 인덱서가 Withdrawn 을 보고 그 줄을 COMPLETED — **잔액은 여기서 준다**
    * ```
+   *
+   * 🔴 **③이 ④보다 먼저인 것이 609 가 바꾼 전부다.** 예전에는 요청 안에서 보냈고, 그
+   * 대기가 그대로 HTTP 응답 지연이 됐다.
    *
    * 🔴 **⑥이 잔액이 실제로 줄어드는 유일한 지점이다** (S15P21A503-355).
    * `indexer/handlers/withdraw.ts` 가 `hardBalance` 와 `hardReserved` 를 같은 값만큼 함께
@@ -262,31 +291,24 @@ export class WithdrawalsService {
       throw this.toInsertError(cause);
     }
 
-    let sent: SentTx;
-    try {
-      sent = await this.relayerTx.withdrawFor({
-        // 지갑은 가드가 DB 에서 읽어 실어 준 값이라 항상 소문자다.
-        account: user.walletAddress,
-        amount,
-        nonce: request.nonce,
-        deadline: new Date(request.deadline * 1000),
-        signature: request.signature,
-      });
-    } catch (cause) {
-      throw await this.toSendError(cause, withdrawal.id, amount);
-    }
-
-    // 전송이 성공한 시점에 소각 요청은 이미 나갔다. 해시 기록은 그 뒤에 붙는 추적 정보라
-    // 응답을 막지 않는다 — {@link recordSentTx} 가 실패를 삼킨다.
-    await this.recordSentTx(withdrawal.id, sent);
-
+    // 🔴 **여기서 보내지 않는다** (S15P21A503-609). 접수까지가 요청의 몫이고, 전송은
+    // `withdrawal-send.worker.ts` 가 배출한다.
+    //
+    // 예전에는 이 자리에서 `relayerTx.withdrawFor` 를 불렀다. 그러면 동시 사용자 수만큼
+    // 전송이 한꺼번에 나가고, 백오프를 넣어도 그 대기가 **그대로 HTTP 응답 지연**이 되어
+    // nginx 기본 타임아웃(60초)에 걸린다.
+    //
+    // ⚠️ **응답 규약은 안 바뀐다.** `chainId`·`txHash` 가 이미 `nullable` 이고
+    // (`CreateWithdrawalResponseDto`), 화면도 접수 뒤 `id` 로 단건 조회를 폴링한다
+    // (`my-withdrawals.controller.ts` 의 `@Get(':id')`). 접수 시점에 둘이 `null` 인 것은
+    // *"아직 안 보냈다"* 를 그대로 말한다.
     return {
       id: withdrawal.id.toString(),
       // 방금 이 서비스가 공유 상수로 넣은 값이라 다시 검사하지 않는다.
       status: withdrawal.status as WithdrawStatus,
       amount: amount.toString(),
-      chainId: sent.chainId,
-      txHash: sent.txHash,
+      chainId: null,
+      txHash: null,
     };
   }
 
@@ -365,6 +387,147 @@ export class WithdrawalsService {
     if (row === null) throw notFound();
 
     return toWithdrawalItem(row);
+  }
+
+  /**
+   * 접수만 된 인출을 릴레이어로 배출한다 (S15P21A503-609).
+   *
+   * ## 왜 요청이 아니라 여기서 보내나
+   *
+   * 예전에는 `createWithdrawal` 안에서 보냈다. 그러면 동시 사용자 수만큼 전송이 한꺼번에
+   * 나가고, 백오프를 넣어도 그 대기가 **그대로 HTTP 응답 지연**이 되어 nginx 기본
+   * 타임아웃(60초)에 걸린다.
+   *
+   * ## 🔴 충전 민팅 큐와 **정책이 같을 수 없다**
+   *
+   * 충전은 백엔드가 서명하므로 늦어지면 다시 보내면 된다. **인출은 사용자 서명이고
+   * `deadline` 이 10분이다** — 그 안에 못 보내면 그 접수는 죽고, 사용자가 새로 서명해야
+   * 한다. 그래서 이 배출기는 *"밀리면 나중에"* 가 아니라 **마감 안에 보내거나, 마감이
+   * 지났으면 즉시 풀어 준다.**
+   *
+   * ⚠️ **마감이 지난 줄을 보내면 안 된다.** 컨트랙트가 되돌리고 릴레이어 가스만 탄다.
+   *
+   * ## 복구 루틴과 겹치지 않는 이유
+   *
+   * {@link recoverStrandedWithdrawals} 도 `REQUESTED` + `txHash` NULL 을 본다. 겹치면
+   * **복구가 예약을 푸는 사이 이 배출기가 그 줄을 보내** 포인트가 풀린 채 소각이 나간다.
+   *
+   * 시간 창이 갈린다 — 이 배출기는 마감(10분) 안쪽을 다루고, 복구는 `updatedAt` 이
+   * `WITHDRAW_RECOVER_AFTER_MINUTES`(기본 **30분**)보다 오래된 줄만 집는다. 서명이 살아
+   * 있는 동안은 복구가 손대지 않고, 복구가 손댈 무렵엔 이미 마감이 지나 이 배출기가
+   * 만료로 정리한 뒤다.
+   *
+   * 그리고 **양쪽 다 조건부 갱신**이라 창이 어긋나도 한쪽만 성공한다.
+   *
+   * @param now 기준 시각 (테스트 주입점)
+   * @returns 훑은 건수와 전송·만료 건수
+   */
+  async drainQueuedWithdrawals(
+    now: Date = new Date(),
+  ): Promise<WithdrawalDrainResult> {
+    const result: WithdrawalDrainResult = { scanned: 0, sent: 0, expired: 0 };
+
+    const rows = await this.prisma.pointTransaction.findMany({
+      where: { direction: WITHDRAW, status: REQUESTED, txHash: null },
+      // 먼저 접수된 것부터. 마감이 먼저 오는 줄이 뒤로 밀리지 않는다.
+      orderBy: { createdAt: 'asc' },
+      take: this.sendBatchSize,
+      select: {
+        id: true,
+        amount: true,
+        nonce: true,
+        deadline: true,
+        signature: true,
+        user: { select: { walletAddress: true } },
+      },
+    });
+
+    for (const row of rows) {
+      result.scanned += 1;
+
+      // 🔴 접수는 이 셋을 항상 채운다. 없다면 인출 줄이 아니거나 데이터가 깨진 것이라
+      // 보내지 않는다 — 모르는 값으로 서명을 만들어 보낼 수는 없다.
+      if (
+        row.deadline === null ||
+        row.signature === null ||
+        row.nonce === null
+      ) {
+        this.logger.error(
+          `인출 배출 불가 — 서명 재료가 없다 pointTransactionId=${row.id.toString()}`,
+        );
+        continue;
+      }
+
+      if (row.deadline.getTime() <= now.getTime()) {
+        // 보내 봐야 컨트랙트가 되돌린다. 잠긴 가용 인출액을 바로 풀어 준다.
+        await this.restore(row.id, row.amount, SIGNATURE_EXPIRED_REASON);
+        result.expired += 1;
+        continue;
+      }
+
+      // 🔴 위 가드는 `row.nonce` 같은 **속성 접근**만 좁힌다. 객체를 통째로 넘기면
+      // 그 좁힘이 따라가지 않으므로 여기서 명시적으로 풀어 준다.
+      const sent = await this.sendQueued({
+        id: row.id,
+        amount: row.amount,
+        nonce: row.nonce,
+        deadline: row.deadline,
+        signature: row.signature,
+        user: row.user,
+      });
+      if (sent) result.sent += 1;
+    }
+
+    return result;
+  }
+
+  /**
+   * 배출 한 건을 보낸다. **던지지 않는다** — 한 줄의 실패가 나머지 배출을 막으면 안 된다.
+   *
+   * 실패 판정은 요청 경로와 같은 표를 쓴다({@link RESTORE_ON}).
+   *
+   * - **확정 실패**(되돌림·가스 부족) → 예약을 풀고 `FAILED`. 체인에 아무것도 안 갔다
+   * - **그 밖**(갔는지 모름) → 🔴 **아무것도 안 한다.** `REQUESTED` + `txHash` NULL 로
+   *   남겨 두면 다음 틱이 다시 집고, 마감이 지나면 만료로, 그래도 남으면 복구 루틴이
+   *   체인에 직접 물어 판정한다. 여기서 되돌리면 이미 나간 소각을 되살리는 셈이다
+   *
+   * @returns 보냈으면 `true`
+   */
+  private async sendQueued(row: {
+    id: bigint;
+    amount: bigint;
+    nonce: string;
+    deadline: Date;
+    signature: string;
+    user: { walletAddress: string };
+  }): Promise<boolean> {
+    let sent: SentTx;
+    try {
+      sent = await this.relayerTx.withdrawFor({
+        account: row.user.walletAddress,
+        amount: row.amount,
+        nonce: row.nonce,
+        deadline: row.deadline,
+        signature: row.signature,
+      });
+    } catch (cause) {
+      if (cause instanceof RelayerTxError && RESTORE_ON.has(cause.failure)) {
+        await this.restore(
+          row.id,
+          row.amount,
+          cause.detail ?? '체인이 인출 요청을 거절했습니다.',
+        );
+      } else {
+        this.logger.warn(
+          `인출 배출 보류 — 전송 결과 불명 pointTransactionId=${row.id.toString()} ` +
+            `${String(cause)}`,
+        );
+      }
+      return false;
+    }
+
+    await this.recordSentTx(row.id, sent);
+    return true;
   }
 
   /**

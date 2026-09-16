@@ -389,6 +389,15 @@ export const envSchema = z
      * *브로드캐스트 직후 아직 채굴 전인 건을 건드리지 않기 위한 여유*일 뿐이라,
      * 틀려도 조용한 오작동으로 이어지지 않는다.
      */
+    /**
+     * 접수된 인출을 릴레이어로 배출하는 주기 (ms, S15P21A503-609).
+     *
+     * 🔴 **서명 마감이 10분이다.** 이 값이 그에 비해 크면 접수가 마감을 넘겨 죽는다 —
+     * 사용자가 다시 서명해야 한다. 초 단위로 둔다.
+     */
+    WITHDRAW_SEND_POLL_MS: z.coerce.number().int().min(1000).default(3000),
+    /** 한 배출 틱이 다룰 최대 건수. 체인으로 나가는 속도를 이 값이 정한다 */
+    WITHDRAW_SEND_BATCH_SIZE: z.coerce.number().int().min(1).default(20),
     WITHDRAW_RECOVER_AFTER_MINUTES: z.coerce.number().int().min(1).default(30),
     /** 미전송 인출 복구 루틴 폴링 주기 (ms) */
     WITHDRAW_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
