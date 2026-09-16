@@ -142,8 +142,12 @@ def _web_search_evidence(question: str) -> list[str]:
 
 
 def _context_query(question: str, history: list[tuple[str, str]]) -> str:
-    """직전 질문(들)까지 포함한 검색 쿼리."""
-    prior_questions = " ".join(prev_question for prev_question, _ in history[-2:])
+    """직전 질문까지 포함한 검색 쿼리. 2턴 전(history[-2:])까지 넣으면, 주제를 이미
+    한 번 바꾼 뒤의 생략형 후속 질문에서 그 전전 주제가 검색을 오염시킨다(실측:
+    "나성범 삼진?" -> "김호령 홈런?" -> "작년엔?" 순서에서 "작년엔?"의 맥락 검색이
+    나성범 청크를 1등으로 채택해버림, S15P21A503-662) - 그래서 직전 질문 1개로
+    좁힌다."""
+    prior_questions = " ".join(prev_question for prev_question, _ in history[-1:])
     return f"{prior_questions} {question}"
 
 
