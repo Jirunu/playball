@@ -229,13 +229,27 @@ class FakeChain implements ChainPort {
 const CLOSE_MARGIN_SECONDS = 15;
 
 /**
- * `CLOSE_MARGIN_SECONDS` 하나만 답하는 설정 더블.
+ * 배당률 조회 한 번이 만들 수 있는 `eth_call` 상한 (S15P21A503-641).
+ * 스키마 기본값과 같은 값을 쓴다 — 다르게 두면 스펙이 실제와 다른 경계를 보게 된다.
+ */
+const ODDS_MAX_CALLS = 200;
+
+/**
+ * 이 서비스가 읽는 설정 키만 답하는 더블.
  *
  * 실제 `ConfigService` 를 세우려면 스키마 전체를 만족하는 env 를 짜야 하는데, 이 스펙이
- * 보려는 것은 그 값 하나가 계산에 어떻게 쓰이는가다.
+ * 보려는 것은 그 값들이 계산에 어떻게 쓰이는가다.
+ *
+ * ⚠️ **키가 빠지면 `undefined` 가 흘러간다.** 예전에는 어떤 키를 물어도 같은 값을 주는
+ * 더블이었는데, 읽는 키가 둘이 되면서 그 방식이 통하지 않는다.
  */
+const CONFIG_VALUES: Record<string, number> = {
+  CLOSE_MARGIN_SECONDS,
+  ODDS_MAX_CALLS,
+};
+
 const fakeConfig = {
-  get: () => CLOSE_MARGIN_SECONDS,
+  get: (key: string) => CONFIG_VALUES[key],
 } as unknown as ConfigService<Env, true>;
 
 /**
@@ -831,6 +845,78 @@ describe('BettingEventsService.listEvents', () => {
     expect(
       chain.previewCalls.every((call) => call.blockTag === ODDS_BLOCK),
     ).toBe(true);
+  });
+
+  /**
+   * 배당률 조회 콜 수 상한 (S15P21A503-641).
+   *
+   * ## 왜 필요한가
+   *
+   * `fetchOdds` 는 이벤트 × 선택지만큼 `previewOdds` 를 부르는데 **총량에 상한이 없었다.**
+   * 페이지 상한이 100(`MAX_SIZE`)이고 선택지는 최대 255(`@ArrayMaxSize(255)`)라,
+   * 한 번의 목록 조회가 **최대 25,500 건**의 `eth_call` 을 만들 수 있었다.
+   *
+   * 🔴 감사(CHN-10)가 제안한 `batchMaxCount` 낮추기는 배치만 쪼갤 뿐 **총 콜 수를 1건도
+   * 줄이지 않는다.** 여기서 막는 것은 총량이다.
+   *
+   * ## 넘으면 아예 묻지 않는다
+   *
+   * 기존 실패 경로(`ODDS_UNREACHABLE`)를 그대로 탄다 — 화면은 *"배당을 못 가져왔다"* 를
+   * 이미 그릴 줄 안다. 느리게 성공하는 것보다 빠르게 비는 편이 낫다.
+   */
+  describe('배당률 조회 콜 수 상한', () => {
+    /** 선택지 `count` 개짜리 이벤트 하나. 콜 수를 원하는 만큼 만든다. */
+    const wideEvent = (id: bigint, count: number) =>
+      eventRow({
+        id,
+        options: Array.from({ length: count }, (_, optionIndex) => ({
+          optionIndex,
+          label: `선택지 ${String(optionIndex)}`,
+        })),
+      });
+
+    it('상한을 넘으면 배당률을 아예 묻지 않는다', async () => {
+      const { service, findMany, count, chain } = createService();
+      // 201 콜 = 상한 200 + 1
+      findMany.mockResolvedValue([wideEvent(12n, 201)]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      // 🔴 블록 번호조차 묻지 않는다 — 넘을 것을 아는데 왕복할 이유가 없다.
+      expect(chain.blockNumberCallCount).toBe(0);
+      expect(chain.previewCalls).toHaveLength(0);
+      expect(page.oddsBlockNumber).toBeNull();
+    });
+
+    // 경계에서 한 칸 어긋나면 허용해야 할 페이지가 배당 없이 나간다.
+    it('상한 정확히면 그대로 묻는다', async () => {
+      const { service, findMany, count, chain } = createService();
+      findMany.mockResolvedValue([wideEvent(12n, ODDS_MAX_CALLS)]);
+      count.mockResolvedValue(1);
+
+      await service.listEvents(null, {});
+
+      expect(chain.previewCalls).toHaveLength(ODDS_MAX_CALLS);
+    });
+
+    /**
+     * 온체인 번호가 아닌 이벤트(시드 데이터 등)는 `fetchOdds` 가 애초에 묻지 않는다.
+     * 그런 이벤트를 합계에 세면 **물어보지도 않을 콜 때문에** 정상 페이지가 막힌다.
+     */
+    it('온체인 이벤트가 아니면 콜 수에 세지 않는다', async () => {
+      const { service, findMany, count, chain } = createService();
+      findMany.mockResolvedValue([
+        { ...wideEvent(12n, 300), chainEventId: 'seed-not-onchain' },
+        wideEvent(13n, 2),
+      ]);
+      count.mockResolvedValue(2);
+
+      await service.listEvents(null, {});
+
+      // 온체인인 13n 의 2건만 센다 → 상한 안이라 정상 조회된다.
+      expect(chain.previewCalls).toHaveLength(2);
+    });
   });
 
   it('체인 조회가 실패하면 blockNumber 를 비우고 목록은 그대로 내려준다', async () => {
