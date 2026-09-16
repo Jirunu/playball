@@ -49,21 +49,21 @@ function getAvailabilityMessage(field: AvailabilityField, status: AvailabilitySt
   const label = AVAILABILITY_LABELS[field]
   switch (status) {
     case 'unchecked':
-      return `${label} 중복 확인이 필요합니다.`
+      return `${label} 중복 확인이 필요해요.`
     case 'checking':
       return `${label} 사용 가능 여부를 확인하고 있습니다.`
     case 'available':
-      return `사용 가능한 ${label}입니다.`
+      return `${label}, 사용할 수 있어요.`
     case 'unavailable':
-      return `이미 사용 중인 ${label}입니다.`
+      return `${label}, 이미 사용 중이에요.`
     case 'error':
       return `${label} 중복 확인에 실패했습니다. 다시 시도해 주세요.`
   }
 }
 
 function getAvailabilitySubmitError(field: AvailabilityField, status: AvailabilityStatus): string {
-  if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중입니다.`
-  if (status === 'unavailable') return `이미 사용 중인 ${AVAILABILITY_LABELS[field]}입니다.`
+  if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중이에요.`
+  if (status === 'unavailable') return `${AVAILABILITY_LABELS[field]}, 이미 사용 중이에요.`
   if (status === 'error') {
     return `${AVAILABILITY_LABELS[field]} 중복 확인에 실패했습니다. 다시 확인해 주세요.`
   }
