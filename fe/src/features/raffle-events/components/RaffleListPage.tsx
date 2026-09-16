@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
-import { formatMileage } from '@/features/raffle-events/lib/formatMileage'
 import type { RaffleEventsPage } from '@/features/raffle-events/model/types'
 
 import RaffleCard from './RaffleCard'
@@ -44,23 +43,18 @@ export default function RaffleListPage() {
           응모 목록
         </h1>
         <p className="mt-2 text-body-sm text-n-400">
-          마일리지를 넣고 추첨을 기다립니다. 로그인 없이도 열려 있는 이벤트를 확인할 수
-          있습니다.
+          마일리지를 넣고 추첨을 기다립니다. 로그인 없이도 열려 있는 이벤트를 확인할 수 있습니다.
         </p>
       </div>
 
       {/*
-        비로그인이면 myMileageBalance 가 null 이다. 0 을 그리지 않고 카드 자체를 내지 않는다.
-        이 값은 목록 화면이 한 번에 그리기 위한 스냅샷이고, 잔액의 정본은 GET /me 다.
+        **마일리지 패널이 여기 있었다** (S15P21A503-661 에서 걷어냈다). 헤더 자산 칩이 같은
+        값을 `1,200 M` 으로 보여준다. 베팅 목록에도 같은 모양의 포인트 패널이 있었고 둘을
+        함께 걷어냈다 — 두 목록이 다르게 생길 이유가 없다는 판단은 그대로다.
+
+        ⚠️ 응답의 `myMileageBalance` 는 **아직 받는다.** 화면이 안 쓸 뿐이고, 목록 응답
+        형태를 바꾸는 것은 BE 와 이야기할 일이다.
       */}
-      {result && result.myMileageBalance !== null && (
-        <div className="mt-6 rounded-lg bg-lime p-6">
-          <p className="text-body-sm font-medium text-navy">보유 마일리지</p>
-          <p className="mt-1 text-metric-md tabular-nums text-navy">
-            {formatMileage(result.myMileageBalance)} M
-          </p>
-        </div>
-      )}
 
       <div className="mt-6" aria-live="polite">
         {!result && !error && (
@@ -101,8 +95,7 @@ export default function RaffleListPage() {
           <>
             <p className="mb-3 text-body-sm text-n-400">
               최신 이벤트{' '}
-              <span className="text-metric-sm tabular-nums text-navy">{result.items.length}</span>
-              개
+              <span className="text-metric-sm tabular-nums text-navy">{result.items.length}</span>개
             </p>
             <ul className="space-y-3">
               {result.items.map((event) => (
