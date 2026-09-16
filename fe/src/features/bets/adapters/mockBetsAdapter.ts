@@ -254,10 +254,16 @@ function mockMyBetRows(): unknown[] {
     } as const
   }
 
+  /*
+    ⚠️ **53~57 은 제목·라벨을 여기 적어 둘 수밖에 없다.** 그 번호들은 목록 목업의 인라인
+    씨앗이라 `MOCK_PAST_EVENTS` 에 없고, 씨앗 파일에서 읽을 수단이 없다. 대신 **목록과
+    글자가 같아야 한다** — 제목은 BE 형식 `M/D {원정} vs {홈}` 이고 선택지는 `0` 이 원정이다
+    (S15P21A503-590). 52 부터는 씨앗에서 읽는다.
+  */
   const rows: unknown[] = [
     {
       eventId: '57',
-      eventTitle: '두산 베어스 vs LG 트윈스',
+      eventTitle: '9/30 두산 vs LG',
       optionIndex: 0,
       optionLabel: '두산 베어스 승',
       amount: '3000',
@@ -271,7 +277,7 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '56',
-      eventTitle: '삼성 라이온즈 vs KIA 타이거즈',
+      eventTitle: '9/28 삼성 vs KIA',
       optionIndex: 1,
       optionLabel: 'KIA 타이거즈 승',
       amount: '1000',
@@ -284,7 +290,7 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '55',
-      eventTitle: '롯데 자이언츠 vs 한화 이글스',
+      eventTitle: '8/20 롯데 vs 한화',
       optionIndex: 1,
       optionLabel: '한화 이글스 승',
       amount: '500',
@@ -302,7 +308,7 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '54',
-      eventTitle: 'NC 다이노스 vs KT 위즈',
+      eventTitle: '8/14 NC vs KT',
       optionIndex: 0,
       optionLabel: 'NC 다이노스 승',
       amount: '2000',
@@ -317,7 +323,7 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '53',
-      eventTitle: '키움 히어로즈 vs SSG 랜더스',
+      eventTitle: '8/31 키움 vs SSG',
       optionIndex: 0,
       optionLabel: '키움 히어로즈 승',
       amount: '1500',
@@ -330,9 +336,12 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '52',
-      eventTitle: '한화 이글스 vs 두산 베어스',
-      optionIndex: 1,
-      optionLabel: '두산 베어스 승',
+      // 52 는 `MOCK_PAST_EVENTS` 에 있다. 제목·라벨을 따로 적지 않고 씨앗에서 읽는다 —
+      // 적어 두면 목록과 갈린다. 실제로 그렇게 갈려 있었다 (S15P21A503-590).
+      eventTitle: mockEventTitle('52') ?? '지난 경기 #52',
+      // 원정(두산)에 걸었다. `0` 이 원정이다.
+      optionIndex: 0,
+      optionLabel: mockOptionLabel('52', 0) ?? '원정 팀 승',
       amount: '2000',
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(300),

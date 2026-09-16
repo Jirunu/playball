@@ -71,17 +71,13 @@ function formatPoint(value: string): string {
  * **제목에 통째로 들어 있다.** `q` 는 연속 문자열을 찾으므로 그대로 걸린다.
  */
 const VERSUS = ' vs '
-/** 홈만 고른 경우. `한화 이글스 vs` — **제목에서 `vs` 앞에 있는 팀이 홈**이다. */
+/** 원정만 고른 경우. `SSG vs` — **제목에서 `vs` 앞에 있는 팀이 원정**이다. */
 const VERSUS_AFTER = ' vs'
-/** 원정만 고른 경우. `vs 롯데 자이언츠` */
+/** 홈만 고른 경우. `vs 키움` — `vs` 뒤가 홈이다. */
 const VERSUS_BEFORE = 'vs '
 
 function teamByValue(value: string) {
   return KBO_TEAMS.find((item) => item.value === value)
-}
-
-function teamByLabel(label: string | undefined) {
-  return KBO_TEAMS.find((item) => item.label === label)
 }
 
 /**
@@ -90,26 +86,32 @@ function teamByLabel(label: string | undefined) {
  * | 홈팀 | 원정팀 | `q` | 뜻 |
  * |---|---|---|---|
  * | — | — | `''` | 조건 없음 |
- * | 한화 | — | `한화 이글스 vs` | 한화 **홈경기** |
- * | — | 한화 | `vs 한화 이글스` | 한화 **원정경기** |
- * | 한화 | 롯데 | `한화 이글스 vs 롯데 자이언츠` | 맞대결 |
+ * | 한화 | — | `vs 한화` | 한화 **홈경기** |
+ * | — | 한화 | `한화 vs` | 한화 **원정경기** |
+ * | 한화 | 롯데 | `롯데 vs 한화` | 롯데(원정) 대 한화(홈) |
  *
  * 🔴 **`vs` 를 함께 보내는 것이 핵심이다.** 팀 이름만 보내면 홈·원정이 섞이므로
- * `홈팀`·`원정팀` 이라는 라벨이 거짓말이 된다. 제목이 `{홈} vs {원정}` 형식이라
- * `vs` 의 **어느 쪽에 붙어 있는지**가 곧 홈/원정이다.
+ * `홈팀`·`원정팀` 이라는 라벨이 거짓말이 된다. `vs` 의 **어느 쪽에 붙어 있는지**가
+ * 곧 홈/원정이다.
  *
- * **정식명**을 쓴다. 축약명으로 `한화 vs 롯데` 를 만들면 제목(`한화 이글스 vs
- * 롯데 자이언츠`)과 글자가 달라 0건이 된다.
+ * 🔴 **제목은 `{원정} vs {홈}` 이다** (S15P21A503-590). BE 생성 워커가
+ * `${month}/${day} ${awayTeam} vs ${homeTeam}` 으로 만든다
+ * (`kbo-games/event-creation.worker.ts:327`). **`vs` 뒤가 홈이다.**
+ *
+ * 🔴 **축약명(`value`)을 보낸다.** BE 제목의 팀 이름이 스크래퍼가 주는 축약명이라
+ * (`10/2 SSG vs 키움`) 정식명 `SSG 랜더스 vs` 로는 **한 건도 안 걸린다.** 축약명은
+ * 정식명의 앞부분이라 `한화 이글스 vs ...` 같은 관리자 수동 제목에도 걸린다 —
+ * 관대한 쪽이 안전하다.
  */
 function buildTeamQuery(home: string, away: string): string {
   const homeTeam = teamByValue(home)
   const awayTeam = teamByValue(away)
 
   if (homeTeam !== undefined && awayTeam !== undefined) {
-    return `${homeTeam.label}${VERSUS}${awayTeam.label}`
+    return `${awayTeam.value}${VERSUS}${homeTeam.value}`
   }
-  if (homeTeam !== undefined) return `${homeTeam.label}${VERSUS_AFTER}`
-  if (awayTeam !== undefined) return `${VERSUS_BEFORE}${awayTeam.label}`
+  if (homeTeam !== undefined) return `${VERSUS_BEFORE}${homeTeam.value}`
+  if (awayTeam !== undefined) return `${awayTeam.value}${VERSUS_AFTER}`
   return ''
 }
 
@@ -119,27 +121,27 @@ function buildTeamQuery(home: string, away: string): string {
  * **드롭다운이 상태를 갖지 않기 때문에 필요하다.** 덕분에 검색창에 직접 쳐도 드롭다운이
  * 따라온다.
  *
- * 맞대결을 먼저 본다 — `한화 이글스 vs 롯데 자이언츠` 는 `vs` 로 끝나지도 시작하지도
- * 않으므로 뒤의 두 검사에 걸리지 않지만, 순서를 뒤집으면 판정이 꼬인다.
+ * 맞대결을 먼저 본다 — `롯데 vs 한화` 는 `vs` 로 끝나지도 시작하지도 않으므로 뒤의 두
+ * 검사에 걸리지 않지만, 순서를 뒤집으면 판정이 꼬인다.
  */
 function parseTeamPair(keyword: string): { home: string; away: string } {
   const parts = keyword.split(VERSUS)
   if (parts.length === 2) {
-    const home = teamByLabel(parts[0])
-    const away = teamByLabel(parts[1])
+    const away = teamByValue(parts[0] ?? '')
+    const home = teamByValue(parts[1] ?? '')
     if (home !== undefined && away !== undefined) {
       return { home: home.value, away: away.value }
     }
   }
 
   if (keyword.endsWith(VERSUS_AFTER)) {
-    const home = teamByLabel(keyword.slice(0, -VERSUS_AFTER.length))
-    if (home !== undefined) return { home: home.value, away: '' }
+    const away = teamByValue(keyword.slice(0, -VERSUS_AFTER.length))
+    if (away !== undefined) return { home: '', away: away.value }
   }
 
   if (keyword.startsWith(VERSUS_BEFORE)) {
-    const away = teamByLabel(keyword.slice(VERSUS_BEFORE.length))
-    if (away !== undefined) return { home: '', away: away.value }
+    const home = teamByValue(keyword.slice(VERSUS_BEFORE.length))
+    if (home !== undefined) return { home: home.value, away: '' }
   }
 
   return { home: '', away: '' }
@@ -565,8 +567,9 @@ export default function PublicEventList() {
           값이 `keyword` 에서 파생되므로 검색어를 직접 고치면 이 드롭다운도 함께 움직인다.
         */}
         {/*
-          홈팀 (S15P21A503-631). 하나만 골라도 `{팀} vs` 로 나가므로 **정말 홈경기만**
-          걸린다 — 라벨이 사실과 어긋나지 않는다.
+          홈팀 (S15P21A503-631). 하나만 골라도 `vs {팀}` 으로 나가므로 **정말 홈경기만**
+          걸린다 — 라벨이 사실과 어긋나지 않는다. 제목이 `{원정} vs {홈}` 이라
+          `vs` **뒤**가 홈이다 (S15P21A503-590 에서 바로잡았다).
         */}
         <label className="sr-only" htmlFor="public-event-home">
           홈팀
@@ -604,7 +607,7 @@ export default function PublicEventList() {
         </button>
 
         {/*
-          원정팀 (S15P21A503-631). 둘을 고르면 `{홈} vs {원정}` 을 통째로 검색한다 —
+          원정팀 (S15P21A503-631). 둘을 고르면 `{원정} vs {홈}` 을 통째로 검색한다 —
           제목이 그 형식이라 연속 문자열로 걸린다.
         */}
         <label className="sr-only" htmlFor="public-event-away">

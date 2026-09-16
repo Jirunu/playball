@@ -94,14 +94,22 @@ const HOME_BADGE =
  *
  * 사진처럼 **홈 팀 이름 바로 뒤**에 붙여야 어느 쪽이 홈인지 한눈에 보인다.
  *
- * 🔴 **제목을 옵션 라벨로 다시 조립하지 않는다.** `title` 은 관리자가 자유 입력한 값이고
- * 옵션 라벨과 다를 수 있어, 조립하면 관리자가 쓴 제목이 화면에서 사라진다. 대신 **홈 팀
+ * 🔴 **제목을 다시 조립하지 않는다.** `title` 은 서버가 저장해 둔 값이고, 관리자가 만든
+ * 이벤트에서는 자유 입력이라 조립하면 관리자가 쓴 제목이 화면에서 사라진다. 대신 **홈 팀
  * 이름이 제목 안에 실제로 있는지 확인하고**, 있을 때만 그 뒤에 끼운다. 없으면 제목만 쓴다.
+ *
+ * 🔴 **홈 팀 이름을 `game.homeTeam` 에서 읽는다** (S15P21A503-590). 옵션 라벨이 아니다 —
+ * 자동 생성 제목이 `M/D {원정} vs {홈}` 형식에 **축약 팀명**(`10/2 SSG vs 키움`)이라,
+ * 라벨(`키움 히어로즈 승`)로 찾으면 제목에 없어서 배지가 안 붙는다. 제목을 만든 값이
+ * 곧 `game.homeTeam` 이므로 그것으로 찾는 것이 정확하다.
+ *
+ * **`game === null` 인 수동 생성 이벤트에는 배지가 안 붙는다** — 판정 근거가 없다.
+ *
+ * `lastIndexOf` 로 찾는다. 홈 팀은 `vs` 뒤, 즉 제목의 마지막 토큰이다.
  */
 function TitleWithHomeBadge({ event }: { event: BettingEvent }) {
-  const home = event.options.find((option) => option.isHome === true)
-  const homeName = home === undefined ? null : teamNameOf(home.label)
-  const at = homeName === null ? -1 : event.title.indexOf(homeName)
+  const homeName = event.game?.homeTeam ?? null
+  const at = homeName === null ? -1 : event.title.lastIndexOf(homeName)
 
   if (homeName === null || at < 0) return <>{event.title}</>
 
@@ -375,10 +383,14 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
       {/*
         경기장과 일시를 두 줄로 나눈다 (사진 구조).
 
-        🔴 **경기장 줄은 값이 없어도 자리를 차지한다** (`h-5`). 서버에 아직 없는 칸이라
-        (BE 요청 문서) 목업만 채우는데, 없을 때 줄을 접으면 그 카드만 짧아진다.
+        🔴 **경기장은 `game.stadium` 이다** (S15P21A503-590). 최상위에 `venue` 라는 칸은
+        서버에 없다.
+
+        🔴 **값이 없어도 자리를 차지한다** (`h-5`). `game` 이 `null`(수동 생성)이거나
+        `stadium` 이 `null`(수집 잡이 채우기 전 행)인 경우가 정상적으로 있는데, 그때 줄을
+        접으면 그 카드만 짧아져 목록이 들쭉날쭉해진다.
       */}
-      <p className="mt-1 h-5 text-center text-body-sm text-n-400">{event.venue ?? ''}</p>
+      <p className="mt-1 h-5 text-center text-body-sm text-n-400">{event.game?.stadium ?? ''}</p>
       <p className="text-center text-body-sm tabular-nums text-n-500">
         {formatGameDateTime(event.startsAt)}
       </p>
