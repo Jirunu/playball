@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { EXAMPLE_QUESTIONS, GREETING, MYBALL_NAME } from '@/features/chatbot/lib/copy'
+import { EXAMPLE_QUESTIONS, greetingFor, MYBALL_NAME } from '@/features/chatbot/lib/copy'
 import type { ChatSession } from '@/features/chatbot/hooks/useChatSession'
 import { QUESTION_MAX_LENGTH } from '@/features/game-info'
 
@@ -15,10 +15,13 @@ import { QUESTION_MAX_LENGTH } from '@/features/game-info'
 export default function ChatPanel({
   session,
   onClose,
+  screen,
   titleId,
 }: {
   session: ChatSession
   onClose: () => void
+  /** 지금 화면이 경기 상세인가. 첫 인사를 가른다 (S15P21A503-680). */
+  screen: { onEventDetail: boolean }
   titleId: string
 }) {
   const [draft, setDraft] = useState('')
@@ -75,7 +78,7 @@ export default function ChatPanel({
         <ul className="flex flex-col gap-3">
           {/* 인사는 목록의 첫 줄이다. 별도 블록으로 두면 스크린리더가 대화 밖으로 읽는다. */}
           <li className="max-w-[86%] self-start rounded-md rounded-bl-sm bg-n-50 px-3.5 py-2.5 text-body-sm whitespace-pre-line text-navy">
-            {GREETING}
+            {greetingFor(screen)}
           </li>
 
           {messages.map((message) =>
