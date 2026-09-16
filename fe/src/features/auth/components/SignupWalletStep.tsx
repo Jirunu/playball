@@ -12,7 +12,7 @@ import {
   toChecksumAddress,
   type WalletStatus,
 } from '@/features/wallet'
-import { ACCENT_BUTTON, SECONDARY_BUTTON } from '@/features/auth/components/buttonStyles'
+import { ACCENT_BUTTON } from '@/features/auth/components/buttonStyles'
 
 const METAMASK_DOWNLOAD_URL = 'https://metamask.io/download/'
 
@@ -20,14 +20,12 @@ type SignupWalletStepProps = {
   walletAddress: string | null
   onConnected: (address: string | null) => void
   onContinue: () => void
-  onBack: () => void
 }
 
 export default function SignupWalletStep({
   walletAddress,
   onConnected,
   onContinue,
-  onBack,
 }: SignupWalletStepProps) {
   // null 은 "아직 조회 중". 미설치와 미연결을 구분해야 해서 boolean 으로는 부족하다.
   const [status, setStatus] = useState<WalletStatus | null>(null)
@@ -204,13 +202,11 @@ export default function SignupWalletStep({
 
       {errorMessage}
 
-      {/* 되돌아가기는 왼쪽 끝, 진행은 오른쪽 끝. 읽는 방향과 진행 방향이 같아진다. */}
-      <div className="flex justify-between gap-2">
-        <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
-          <span aria-hidden="true">←</span> 정보 입력
-        </button>
-        {primaryAction}
-      </div>
+      {/*
+        🔴 되돌아가기가 없다 — 이 단계가 1번이다 (S15P21A503-603). 진행만 오른쪽 끝에 둔다.
+        읽는 방향과 진행 방향은 그대로 같다.
+      */}
+      <div className="flex justify-end">{primaryAction}</div>
     </section>
   )
 }
