@@ -74,7 +74,7 @@ function EventDetailContent({ id }: { id: string }) {
         to={ROUTE_PATHS.events}
         className="rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy"
       >
-        이벤트 목록으로
+        베팅 목록으로
       </Link>
       {/*
         제목과 시각을 한 줄에 둔다 (S15P21A503-653). 마감·시작 시각은 예전에 카드 맨 아래에
