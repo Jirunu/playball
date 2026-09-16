@@ -29,10 +29,59 @@ type EventOddsPanelProps = {
   onSelect?: (optionIndex: number) => void
 }
 
-/** 선택지 카드. 경계는 1.4.11 때문에 `n-400` 아래로 못 내린다. */
-const OPTION_CARD = 'block h-full rounded-md border p-3'
-const OPTION_SELECTED = `${OPTION_CARD} border-navy bg-n-50`
-const OPTION_IDLE = `${OPTION_CARD} border-n-400 bg-n-0 hover:bg-n-50`
+/**
+ * 선택지 카드 (S15P21A503-705).
+ *
+ * 테두리를 2px 로 세운다 — 구단색을 여기에 입히므로 1px 로는 어느 팀 칸인지 눈에 안 들어온다.
+ * 경계 색은 1.4.11 때문에 `n-400` 아래로 못 내린다 (색표에 없는 팀의 폴백).
+ *
+ * `relative overflow-hidden` 은 호버 때 퍼지는 원을 카드 안에 가두기 위한 것이다.
+ */
+const OPTION_CARD = 'relative block h-full overflow-hidden rounded-md border-2 p-3'
+const OPTION_SELECTED = `${OPTION_CARD} border-navy bg-navy text-n-0`
+const OPTION_IDLE = `${OPTION_CARD} border-n-400 bg-n-0`
+
+/**
+ * 커서가 들어온 **지점**을 카드에 적어 둔다 (S15P21A503-705).
+ *
+ * 🔴 **`useState` 를 쓰지 않는다.** 마우스가 들어올 때마다 리렌더가 돌면, 이 화면은 배당이
+ * 카운트업 중일 수도 있어서 애니메이션 두 개가 겹친다. 좌표는 화면에 그리는 값이 아니라
+ * **CSS 가 읽는 값**이라 DOM 에 바로 적는 편이 맞다.
+ */
+function placeRipple(event: React.PointerEvent<HTMLElement>): void {
+  const box = event.currentTarget.getBoundingClientRect()
+  event.currentTarget.style.setProperty('--ripple-x', `${event.clientX - box.left}px`)
+  event.currentTarget.style.setProperty('--ripple-y', `${event.clientY - box.top}px`)
+}
+
+/**
+ * 호버 때 커서 지점에서 퍼지는 원.
+ *
+ * 🔴 **`styling.md` 의 애니메이션이 미합의 항목이라 이 카드 안에만 둔다.** 공용 유틸리티로
+ * 빼지 않고 디자인 시스템 문서에도 적지 않는다.
+ *
+ * 🔴 **`prefers-reduced-motion` 에서는 퍼지지 않는다** (`motion-reduce:transition-none`).
+ * 원이 카드보다 커서 그 순간 은은한 배경 한 겹으로 보인다 — 효과는 사라지고 "여기에 커서가
+ * 있다" 는 사실만 남는다.
+ *
+ * 색을 모르면 아무것도 그리지 않는다. 지어낸 색으로 퍼지게 하지 않는다.
+ */
+function HoverRipple({ color }: { color: string | undefined }) {
+  if (color === undefined) return null
+
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute h-[300%] w-[300%] -translate-x-1/2 -translate-y-1/2 scale-0 rounded-full opacity-0 transition-[transform,opacity] duration-300 ease-out group-hover:scale-100 group-hover:opacity-100 motion-reduce:transition-none"
+      style={{
+        left: 'var(--ripple-x, 50%)',
+        top: 'var(--ripple-y, 50%)',
+        // 12%. 면을 덮지 않아 글자 대비가 그대로 남는다.
+        backgroundColor: `${color}1F`,
+      }}
+    />
+  )
+}
 
 /** 값을 읽을 수 없을 때. 목록 카드가 잘못된 시각에 쓰는 문구와 같다. */
 const UNREADABLE = '확인 필요'
@@ -260,19 +309,26 @@ export default function EventOddsPanel({
             const teamColor = teamColorOf(teamNameOf(option.label))
 
             /*
-              고른 카드는 **그 팀의 구단색**을 입는다 — 바에서 고른 칸과 같은 색이라 무엇을
-              골랐는지 두 번 확인할 필요가 없다.
+              🔴 **고른 카드는 그 팀의 구단색으로 꽉 찬다** (S15P21A503-705).
 
-              면을 꽉 채우지 않고 8%(`14`) 만 깐다. 꽉 채우면 글자를 흰색으로 바꿔야 하는데
-              한화 이글스는 흰 글씨 대비가 3.37 로 AA 미달이다(`teamColor.ts`). 테두리만
-              원색으로 세우면 비텍스트 대비 3:1 은 열 팀 모두 넘는다.
+              전에는 8%(`14`)만 깔았다. 근거는 *"꽉 채우면 글자를 흰색으로 해야 하는데 한화가
+              3.37 로 AA 미달"* 이었는데, 10팀을 다시 재 보니 **한화 하나만 걸리고 large
+              text 기준(3:1)은 열 팀 모두 넘는다.** 그래서 **글자를 키워서 풀었다** — 팀 이름
+              `text-h3`(20px bold), 배당 `text-metric-xl`(40px bold) 둘 다 large 에 해당한다.
 
-              색표에 없는 팀은 `OPTION_SELECTED`(네이비)로 남는다. 색을 지어내지 않는다.
+              ⚠️ 작은 `예상 배당` 라벨(14px)만 한화에서 미달로 남는다. **그대로 두기로 했다**
+              (2026-09-16 결정) — 숫자가 주 정보이고 라벨은 그 설명이며, 미선택 상태에서는 같은
+              라벨이 네이비로 또렷하다. 색을 어둡게 하면 통과하지만 그건 구단 색이 아니게 된다.
+
+              테두리는 고르지 않았을 때도 구단색이다. 어느 팀 칸인지 **고르기 전에** 알아야 한다.
+              색표에 없는 팀은 네이비·회색으로 남는다 — 색을 지어내지 않는다.
             */
-            const selectedTone =
-              selected && teamColor !== undefined
-                ? { borderColor: teamColor, backgroundColor: `${teamColor}14` }
-                : undefined
+            const tone =
+              teamColor === undefined
+                ? undefined
+                : selected
+                  ? { borderColor: teamColor, backgroundColor: teamColor }
+                  : { borderColor: teamColor }
 
             /*
               배당은 카드 **오른쪽 아래**에 둔다. 팀 이름과 한 줄로 맞추면 긴 팀 이름이 배당을
@@ -280,44 +336,46 @@ export default function EventOddsPanel({
             */
             const figure = (
               <span className="mt-4 flex items-baseline justify-end gap-1.5">
-                <span className="text-body-sm text-n-400">{label}</span>
-                {/*
-                  이 화면에서 **가장 큰 숫자**다 (`text-metric-lg`, 디자인 시스템의 최대치).
-                  제목과 같은 크기이고 그 위는 없다 — 토큰에 없는 크기를 지어내지 않는다
-                  (`styling.md`).
-                */}
-                <span className="text-metric-lg tabular-nums">{oddsText(odds)}</span>
+                <span className={selected ? 'text-body-sm' : 'text-body-sm text-n-400'}>
+                  {label}
+                </span>
+                <span className="text-metric-xl tabular-nums">{oddsText(odds)}</span>
               </span>
             )
+            const name = <span className="min-w-0 break-words text-h3">{option.label}</span>
 
             return (
               <li className="min-w-0" key={option.optionIndex}>
                 {selectable ? (
-                  <label className={selected ? OPTION_SELECTED : OPTION_IDLE} style={selectedTone}>
+                  <label
+                    className={`group ${selected ? OPTION_SELECTED : OPTION_IDLE}`}
+                    onPointerEnter={placeRipple}
+                    style={tone}
+                  >
+                    <HoverRipple color={teamColor} />
                     {/*
                       라디오를 감추지 않는다. 테두리 색만으로 선택을 알리면 색을 구분하지
-                      못하는 사용자에게 아무것도 전달되지 않는다.
+                      못하는 사용자에게 아무것도 전달되지 않는다. 채워진 면 위에서는 흰색으로
+                      그린다 — `accent-navy` 는 구단색에 묻힌다.
                     */}
-                    <span className="flex min-w-0 items-center gap-2">
+                    <span className="relative flex min-w-0 items-center gap-2">
                       <input
                         checked={selected}
-                        className="accent-navy"
+                        className={selected ? 'accent-n-0' : 'accent-navy'}
                         name="bet-option"
                         onChange={() => onSelect(option.optionIndex)}
                         type="radio"
                         value={option.optionIndex}
                       />
-                      <span className="min-w-0 break-words text-body font-medium">
-                        {option.label}
-                      </span>
+                      {name}
                     </span>
-                    {figure}
+                    <span className="relative block">{figure}</span>
                   </label>
                 ) : (
-                  <div className={OPTION_IDLE}>
-                    <span className="min-w-0 break-words text-body font-medium">
-                      {option.label}
-                    </span>
+                  // 마감된 이벤트. 고를 수 없으니 퍼짐 효과도 없지만, 어느 팀 칸인지는
+                  // 그때도 알아야 하므로 구단색 테두리는 그대로 둔다.
+                  <div className={OPTION_IDLE} style={tone}>
+                    {name}
                     {figure}
                   </div>
                 )}

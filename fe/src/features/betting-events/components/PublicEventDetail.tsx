@@ -90,6 +90,21 @@ function EventDetailContent({ id }: { id: string }) {
       <div className="mt-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <h1 id="event-detail-title" className="min-w-0 break-words text-h1">
           {state.kind === 'success' ? state.event.title : '이벤트 상세'}
+          {/*
+            구장명은 제목 옆에 작은 회색으로 둔다 (S15P21A503-705). 전에는 카드 안 왼쪽 위에서
+            기준 시각과 한 줄이었는데, **경기가 어디서 열리는지는 제목의 일부**이지 조회
+            시점을 말하는 값이 아니다.
+
+            기준 시각은 그 자리에 남긴다 — 풀과 배당이 **조회 시점의 값**임을 알리는 값이라
+            그 숫자들 옆에 있어야 한다 (S15P21A503-653 판단).
+
+            `stadium` 은 수집 잡이 채우기 전이면 `null` 이다. 그때는 아무것도 그리지 않는다.
+          */}
+          {state.kind === 'success' && state.event.game?.stadium != null && (
+            <span className="ml-3 align-middle text-body-sm font-normal text-n-400">
+              {state.event.game.stadium}
+            </span>
+          )}
         </h1>
         {state.kind === 'success' && (
           <EventTiming event={state.event} fetchedAt={state.fetchedAt} />
@@ -270,7 +285,7 @@ function OptionsCard({
       {/* `pr-16` 은 모서리 뱃지의 아랫부분이 덮는 폭이다. 그만큼만 비워 뱃지에 붙인다. */}
       {/* 좁은 화면에서는 나란히 둘 폭이 없다. 쌓지 않으면 왼쪽 줄이 네 줄로 접힌다. */}
       <div className="flex flex-col gap-1 pr-16 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-        <EventMeta event={event} fetchedAt={fetchedAt} />
+        <EventMeta fetchedAt={fetchedAt} />
         <EventTotals event={event} />
       </div>
       <EventOddsPanel
@@ -765,19 +780,17 @@ function EventTotals({ event }: { event: BettingEventDetail }) {
 }
 
 /**
- * 경기장과 조회 기준 시각. 카드 왼쪽 위에 한 줄로 둔다 (S15P21A503-653).
+ * 조회 기준 시각. 카드 왼쪽 위에 둔다 (S15P21A503-653).
  *
- * 기준 시각은 원래 카드 맨 아래에 홀로 있었다. 풀과 배당이 **조회 시점의 값이고 자동으로
- * 갱신되지 않는다**는 것을 알리는 값이라, 그 숫자들과 멀리 떨어뜨려 둘 이유가 없다.
+ * 원래 카드 맨 아래에 홀로 있었다. 풀과 배당이 **조회 시점의 값이고 자동으로 갱신되지
+ * 않는다**는 것을 알리는 값이라, 그 숫자들과 멀리 떨어뜨려 둘 이유가 없다.
  *
- * `stadium` 은 수집 잡이 채우기 전이면 `null` 이다. 그때는 기준 시각만 남는다.
+ * ⚠️ 구장명은 `S15P21A503-705` 가 **제목 옆으로 옮겼다.** 경기가 어디서 열리는지는 제목의
+ * 일부이지 조회 시점을 말하는 값이 아니다.
  */
-function EventMeta({ event, fetchedAt }: { event: BettingEventDetail; fetchedAt: Date }) {
-  const stadium = event.game?.stadium ?? null
-
+function EventMeta({ fetchedAt }: { fetchedAt: Date }) {
   return (
     <p className="min-w-0 text-body-sm text-n-400">
-      {stadium !== null && <>{stadium} · </>}
       <time dateTime={fetchedAt.toISOString()}>{formatDateTime(fetchedAt)}</time> 기준
     </p>
   )
