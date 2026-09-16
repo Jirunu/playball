@@ -1,7 +1,7 @@
 {
   "chainId": 31337,
   "network": "localhost",
-  "deployedAt": "2026-09-15T02:00:53.475Z",
+  "deployedAt": "2026-09-16T03:42:29.602Z",
   "contracts": {
     "PointToken": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
@@ -351,7 +351,7 @@
     "PredictionMarket": {
       "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
       "deploymentBlock": 2,
-      "deploymentTxHash": "0x351b879d295897ecc360a7da6660e19bd162c37d2a520e72b3651c1c2d34c43b",
+      "deploymentTxHash": "0x80d5e7a7ea2a6231e3208882755ea3158361a911de04d5071bf02243532941c0",
       "abi": [
         {
           "inputs": [
@@ -457,6 +457,11 @@
         {
           "inputs": [],
           "name": "NothingToClaim",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "NothingToSweep",
           "type": "error"
         },
         {
@@ -647,6 +652,25 @@
             }
           ],
           "name": "EventSettled",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": true,
+              "internalType": "address",
+              "name": "to",
+              "type": "address"
+            },
+            {
+              "indexed": false,
+              "internalType": "uint256",
+              "name": "amount",
+              "type": "uint256"
+            }
+          ],
+          "name": "RakeSwept",
           "type": "event"
         },
         {
@@ -932,6 +956,19 @@
             }
           ],
           "name": "settle",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "to",
+              "type": "address"
+            }
+          ],
+          "name": "sweepRake",
           "outputs": [],
           "stateMutability": "nonpayable",
           "type": "function"

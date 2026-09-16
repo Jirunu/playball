@@ -246,6 +246,12 @@ contract PredictionMarket {
     /// @dev `-190` 완료 기준: "수수료 없이 전액 환불 대상으로 만든다".
     event EventCancelled(uint256 indexed eventId);
 
+    /// @notice 누적 수수료를 회수했습니다.
+    /// @dev `-557`([ADR-0012](../../docs/adr/0012-rake-sweep.md)). `to` 를 indexed 로 두어
+    ///      수령 주소별로 걸러 볼 수 있게 합니다 — eventId 가 없어 다른 축이 없습니다.
+    ///      `amount` 는 회수 직전의 `_sweepable` 전액이며, 부분 회수는 없습니다.
+    event RakeSwept(address indexed to, uint256 amount);
+
     /// @notice 적중 배당을 지급했습니다.
     /// @dev `-195` 완료 기준: "정산 이벤트는 배당 지급 로그를".
     event Claimed(uint256 indexed eventId, address indexed user, uint256 amount);
@@ -324,6 +330,14 @@ contract PredictionMarket {
     ///      릴레이어가 만들어 낼 수 있는 값은 아닙니다 — `amount` 는 서명 안에 있습니다.
     ///      막는 대상은 **0 이 서명 흐름까지 들어온 프론트·백엔드의 실수**입니다.
     error InvalidAmount();
+
+    /// @dev 회수할 수수료가 없습니다 (`-557`).
+    ///
+    ///      **0 을 전송하고 로그를 남기지 않습니다.** `RakeSwept(to, 0)` 이 발행되면
+    ///      "회수했다" 는 기록이 남는데 실제로는 아무 일도 없었던 것이 되고, 그 로그를
+    ///      세는 쪽이 회수 횟수를 잘못 셉니다. `InvalidAmount` · `NothingToClaim` 과 같은
+    ///      판단입니다 — **되돌릴 수 없는 로그를 0 으로 남기지 않습니다.**
+    error NothingToSweep();
 
     // ─────────────────────────────────────────────────────────────
     // 상태
@@ -453,6 +467,76 @@ contract PredictionMarket {
     ///      "0번 이벤트" 가 구분되지 않습니다. `betting_events` 의 BIGSERIAL 도 1부터입니다.
     ///      존재 판정은 `id != 0 && id <= _eventCount` 입니다 (`-184`·`-190` 이 씁니다).
     uint256 private _eventCount;
+
+    // ─────────────────────────────────────────────────────────────
+    // 회수 가능 잔액 — S15P21A503-557 ([ADR-0012](../../docs/adr/0012-rake-sweep.md))
+    //
+    // `settle` 이 뗀 수수료가 **꺼낼 경로 없이 이 컨트랙트에 쌓이던 것**을 해소합니다
+    // (감사 `PM-01`). 정산마다 `rake` 만큼 오르고 `sweepRake` 가 0 으로 되돌립니다.
+    //
+    // **왜 "잔액 − 미지급 채무" 로 구하지 않는가.** 그러려면 미지급 채무 원장을 새로
+    // 들여야 하고, 그 원장이 틀리면 **그대로 사용자 돈이 나갑니다.** 아래 부등식이
+    // 원장 없이 같은 안전을 줍니다.
+    //
+    //     한 이벤트의 지급 총액
+    //       = Σ floor(staked × netPool / winnerPool)
+    //       ≤ netPool = totalPool − rake
+    //
+    // 즉 그 이벤트가 받은 예치금 중 **최소 `rake` 만큼은 어떤 경우에도 지급 대상이
+    // 아닙니다.** 이벤트마다 성립하므로 합해도 성립합니다 —
+    // **`마켓 잔액 ≥ Σ rake = _sweepable` 이 항상 참입니다.**
+    //
+    // 부등호는 실제로 더 벌어집니다. `claimFor` 가 `payout == 0` 으로 되돌린 적중자의
+    // 예치금도 잔액에 남기 때문입니다. 넘치는 쪽이라 안전합니다.
+    //
+    // **여기 들어가지 않는 것** — 절사 먼지와 미수령 배당입니다. 먼지를 회수하려면
+    // "이제 아무도 수령하지 않는다" 를 판정해야 하고, 그것은 수령 마감 시한이라는
+    // 새 개념을 들여옵니다. 미수령 배당은 사용자 몫입니다. 둘 다 ADR-0012 가
+    // 명시적으로 범위 밖에 두었습니다.
+    //
+    // `cancel` 은 `rake` 를 계산하지 않으므로 이 값을 건드리지 않습니다 — 취소는
+    // 전액 환불이라는 `-190` 완료 기준이 여기서도 지켜집니다.
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev 관리자가 회수할 수 있는 누적 수수료. `settle` 만 올리고 `sweepRake` 만 내립니다.
+    uint256 private _sweepable;
+
+    // ─────────────────────────────────────────────────────────────
+    // 적중자 없는 정산 — S15P21A503-557 ([ADR-0012](../../docs/adr/0012-rake-sweep.md))
+    //
+    // **무승부는 "선택지" 가 아니라 "승자가 없다" 입니다.** KBO 이벤트의 선택지는
+    // `[원정팀, 홈팀]` 둘뿐이고, 무승부로 끝나면 **양쪽 다 틀립니다.** 그런데 `settle` 에
+    // 넣을 수 있는 값이 0·1 뿐이라 그 사실을 표현할 방법이 없었습니다 — 관리자는 이기지
+    // 않은 팀을 고르거나(배당이 잘못 나갑니다) 취소하거나(전액 환불) 둘 중 하나였습니다.
+    //
+    // **왜 255 가 안전한가 — 증명.** `optionCount` 는 `uint8` 이고 2 미만이면 되돌립니다
+    // (`createEvent`). 베팅은 `optionIndex >= optionCount` 면 거절됩니다(`_rejectReason`).
+    // 따라서 성립하는 베팅의 번호는 최대 `optionCount − 1 ≤ 254` 입니다.
+    // **255 인 베팅은 어떤 이벤트에서도 존재할 수 없습니다.**
+    //
+    // 그래서 기존 산식이 그대로 맞습니다. 새 분기가 필요 없습니다.
+    //
+    //     _optionPool[eventId][255] == 0   (255 에 건 사람이 없으므로)
+    //       → winnerPool == 0
+    //       → _rake 가 totalPool 전체를 반환        (기존 "적중자 0명" 분기)
+    //       → _sweepable += totalPool               (판돈 전체가 회수 대상)
+    //       → claimFor 는 전원 NothingToClaim       (bet.optionIndex 는 254 이하)
+    //
+    // **왜 `optionCount` 를 쓰지 않는가.** 2지선다에서는 `2` 도 같은 성질을 갖지만, 그
+    // 값의 뜻이 **이벤트마다 달라집니다** — 3지선다 이벤트에서 `2` 는 진짜 선택지입니다.
+    // 관리자 생성 API 는 선택지를 2~255 개까지 허용하므로(`@ArrayMaxSize(255)`), 거기에
+    // 무승부 의도로 `2` 를 보내면 **2번에 건 사람들이 배당을 받고 하우스는 5% 만 가져갑니다.
+    // 에러 없이 조용히 틀립니다.** 고정 상수는 그 가능성이 구조적으로 없습니다.
+    //
+    // 🔴 **이 값에는 거울이 있습니다** — `packages/shared/src/settlement.ts` 의
+    //    `NO_WINNER_OPTION_INDEX`. 백엔드가 `settle` 을 부를 때 넣는 값이고, 인덱서가
+    //    이 값을 다시 `null` 로 되돌려 DB·API 에 기록합니다. `contracts` 는 `@app/shared`
+    //    를 import 할 수 없어 두 벌이 됩니다. **한쪽만 고치면 무승부가 일반 정산으로
+    //    조용히 처리됩니다.**
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev "적중자 없음" 을 뜻하는 예약 번호. 베팅 번호로는 나올 수 없습니다.
+    uint8 private constant _NO_WINNER = type(uint8).max;
 
     // ─────────────────────────────────────────────────────────────
     // 권한·의존 주소 — S15P21A503-173 이 **저장까지만** 했습니다.
@@ -586,7 +670,7 @@ contract PredictionMarket {
     ///      아무도 걸 수 없고 확정도 안 되는 1초가 생깁니다.
     ///
     /// @param eventId 대상 이벤트. 1부터입니다.
-    /// @param winningOption 적중 선택지. `optionCount` 범위 안이어야 합니다.
+    /// @param winningOption 적중 선택지. `optionCount` 범위 안이거나 `_NO_WINNER` 입니다.
     function settle(uint256 eventId, uint8 winningOption) external {
         if (msg.sender != _admin) revert NotAdmin();
         if (eventId == 0 || eventId > _eventCount) revert EventNotFound();
@@ -596,7 +680,13 @@ contract PredictionMarket {
         if (betEvent.state == EventState.CANCELLED) revert AlreadyCancelled();
         if (betEvent.state == EventState.SETTLED) revert AlreadySettled();
         if (block.timestamp < betEvent.closesAt) revert EventNotClosed();
-        if (winningOption >= betEvent.optionCount) revert InvalidOption();
+
+        // `_NO_WINNER` 만 범위 밖을 허용합니다 (`-557`). 그 값의 안전성 증명은 선언부에
+        // 있습니다 — 요약하면 **255 인 베팅은 존재할 수 없어** 아래 `_optionPool` 조회가
+        // 반드시 0 이 되고, 그 0 이 "적중자 없음" 의 기존 산식을 그대로 탑니다.
+        if (
+            winningOption != _NO_WINNER && winningOption >= betEvent.optionCount
+        ) revert InvalidOption();
 
         betEvent.state = EventState.SETTLED;
         betEvent.winningOptionIndex = winningOption;
@@ -611,6 +701,11 @@ contract PredictionMarket {
         // 때문입니다. 두 곳에 적으면 갈라지는 순간 **로그에 실린 배당 총액과 실제 지급 총액이
         // 달라집니다.**
         uint256 rake = _rake(totalPool, winnerPool);
+
+        // 이 정산이 남긴 수수료를 회수 대상에 더합니다 (`-557`). **저장하는 유일한 자리**
+        // 입니다 — `rake` 는 원래 로그로만 나갔고, 그래서 꺼낼 근거가 없었습니다.
+        // 적중자 0명이면 `rake == totalPool` 이라 판돈 전체가 이 줄을 통과합니다.
+        _sweepable += rake;
 
         emit EventSettled(eventId, winningOption, totalPool, winnerPool, rake);
     }
@@ -646,6 +741,42 @@ contract PredictionMarket {
         betEvent.state = EventState.CANCELLED;
 
         emit EventCancelled(eventId);
+    }
+
+    /// @notice 누적된 수수료를 지정한 주소로 회수합니다. **관리자만 호출할 수 있습니다.**
+    /// @dev `-557`([ADR-0012](../../docs/adr/0012-rake-sweep.md)). 감사 `PM-01` 이 지적한
+    ///      *"마켓에 쌓이는 돈을 꺼낼 경로가 없다"* 를 해소하는 유일한 함수입니다.
+    ///
+    ///      **사용자 몫에는 닿지 않습니다.** 옮기는 금액은 `_sweepable` 전액이고, 그 값은
+    ///      `settle` 이 뗀 수수료만 누적한 것입니다. 왜 그것이 항상 안전한지는
+    ///      `_sweepable` 선언부의 부등식에 있습니다. 미수령 배당·환불·절사 먼지는
+    ///      **이 함수가 건드릴 수 없습니다** — 애초에 세지 않았기 때문입니다.
+    ///
+    ///      **수령 주소를 인자로 받습니다.** 배포 시점에 `immutable` 로 박지 않은 이유는
+    ///      회수 지갑을 잃어버렸을 때 **이미 회수한 포인트까지 함께 묶이기** 때문입니다 —
+    ///      이 함수가 없애려던 상황과 같은 모양이 됩니다. 대신 주소를 사람이 손으로 치지
+    ///      않도록 운영 설정(`CHAIN_TREASURY_ADDRESS`)에 두는 것이 ADR-0012 의 결론입니다.
+    ///
+    ///      **effects 를 먼저 씁니다.** `_sweepable = 0` 이 `transfer` 앞에 옵니다.
+    ///      `PointToken` 은 사용자 코드를 부르지 않아 재진입 경로가 없지만, 순서를 지키는
+    ///      편이 쌉니다 — `claimFor` 와 같은 판단입니다.
+    ///
+    ///      **부분 회수가 없습니다.** 금액을 인자로 받으면 "얼마나 남았는지" 를 밖에서
+    ///      알아야 하는데 그 조회 수단이 없고, 잘못 넣으면 남은 값이 조용히 어긋납니다.
+    ///      전액만 허용하면 `RakeSwept` 하나로 그 시점의 누적액이 그대로 기록됩니다.
+    ///
+    /// @param to 수령 주소. 관리자·릴레이어와 별개인 전용 회수 지갑입니다 (ADR-0012 §결정 3).
+    function sweepRake(address to) external {
+        if (msg.sender != _admin) revert NotAdmin();
+        if (to == address(0)) revert ZeroAddress();
+
+        uint256 amount = _sweepable;
+        if (amount == 0) revert NothingToSweep();
+
+        _sweepable = 0;
+        IPointToken(_token).transfer(to, amount);
+
+        emit RakeSwept(to, amount);
     }
 
     // ─────────────────────────────────────────────────────────────
