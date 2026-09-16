@@ -130,12 +130,19 @@ function PanelBody({ state }: { state: PanelState }) {
         🔴 문단 그대로 쓴다. `summary` 는 구조가 없는 3~5문장 한 문단이라 나누거나 목록으로
         바꿀 근거가 없고, 손대면 AI 가 맞춘 양 팀 균형이 깨진다.
 
-        **그래서 이 영역에 할 수 있는 일은 읽기 폭을 잡는 것뿐이다** (S15P21A503-655).
-        카드 폭 전체(1000px 가까이)로 한 줄이 늘어나면 눈이 다음 줄 첫 글자를 못 찾는다.
+        **그래서 이 영역에 할 수 있는 일은 줄바꿈을 손보는 것뿐이다** (S15P21A503-655).
         문장에서 점수·기록을 뽑아 카드로 만드는 것은 위 규칙 위반이다 — 한쪽 팀 기록만
         커 보이게 만드는 길이다.
+
+        🔴 **`break-keep`(`word-break: keep-all`) 이 이 문단의 핵심이다.** 브라우저는 한글을
+        CJK 로 보고 **글자 사이 아무 데서나 줄을 바꾼다** — `손아섭 / 이 3안타`, `주자를 두 /
+        고 득점하지` 처럼 단어가 두 동강 난다. `keep-all` 은 띄어쓰기에서만 끊게 한다.
+
+        ⚠️ **폭을 고정하지 않는다.** `max-w-prose`(65ch)로 묶어 봤지만 창이 넓어져도 문단이
+        안 따라와 화면 절반이 비었다. 화면 크기대로 흐르게 두고, 줄바꿈 품질은 위 `keep-all`
+        로 잡는다.
       */}
-      <p className="max-w-prose text-body whitespace-pre-line">{state.summary.summary}</p>
+      <p className="text-body break-keep whitespace-pre-line">{state.summary.summary}</p>
       <p className="mt-4 text-body-sm text-n-400">{formatGeneratedAt(state.summary.generatedAt)}</p>
     </>
   )

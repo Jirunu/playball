@@ -6,7 +6,7 @@ import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
 import InfoPanel, { PanelLoginNotice } from '@/features/game-info/components/InfoPanel'
 import { relayPollIntervalMs } from '@/features/game-info/lib/relayPolling'
-import { teamAccentOf } from '@/features/game-info/lib/teamAccent'
+import { teamAccentOf, teamLogoOf } from '@/features/game-info/lib/teamAccent'
 import type { GameRelay, RelayBases, RelayGameStatus } from '@/features/game-info/model/relayTypes'
 
 /**
@@ -192,9 +192,9 @@ function RelayBody({ relay }: { relay: GameRelay }) {
         <p className="text-center text-body-sm text-n-400">
           {STATUS_LABELS[relay.status]} · {inningLabel(relay)}
         </p>
-        <div className="mt-3 flex items-start justify-center gap-10 sm:gap-16">
-          <TeamScore name={relay.awayTeamName} score={relay.awayScore} side="원정" />
-          <TeamScore name={relay.homeTeamName} score={relay.homeScore} side="홈" />
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-6 sm:gap-10">
+          <TeamScore align="left" name={relay.awayTeamName} score={relay.awayScore} side="원정" />
+          <TeamScore align="right" name={relay.homeTeamName} score={relay.homeScore} side="홈" />
         </div>
         <p className="mt-3 text-center text-body-sm text-n-500">
           {countLabel(relay)} · {basesLabel(relay.bases)}
@@ -213,26 +213,48 @@ function RelayBody({ relay }: { relay: GameRelay }) {
 }
 
 /**
- * 팀 하나의 점수.
+ * 팀 하나의 점수 — 엠블럼 · 원정/홈 · 팀 이름 · 점수.
  *
  * 점수에 구단색을 입힌다. **색을 모르면 기본 글자색으로 둔다** — 지어내지 않는다.
  * 한화(`#FC4E00`)는 흰 배경 대비가 3.37 로 본문 기준(4.5:1)에 미달이지만, 40px 굵은 글씨는
  * WCAG large text(3:1)에 해당해 이 자리에서는 통과한다 (`lib/teamColor.ts` 대비표).
+ *
+ * 🔴 **엠블럼은 바깥쪽이다** (S15P21A503-655) — 원정은 점수 왼쪽, 홈은 점수 오른쪽. 두 팀이
+ * 가운데 모여 있어 양 끝이 비어 있었고, 그 자리를 로고가 채우면서 **어느 쪽이 어느 팀인지가
+ * 글자를 읽기 전에 보인다.** `alt` 는 비운다 — 팀 이름이 바로 옆에 글자로 있다.
  */
-function TeamScore({ side, name, score }: { side: string; name: string; score: number }) {
+function TeamScore({
+  side,
+  name,
+  score,
+  align,
+}: {
+  side: string
+  name: string
+  score: number
+  align: 'left' | 'right'
+}) {
   const color = teamAccentOf(name)
+  const logo = teamLogoOf(name)
 
   return (
-    <p className="text-center">
-      <span className="block text-body-sm text-n-400">{side}</span>
-      <span className="block break-words text-body font-medium">{name}</span>
-      <span
-        className="block text-metric-xl tabular-nums"
-        style={color === undefined ? undefined : { color }}
-      >
-        {score}
-      </span>
-    </p>
+    <div
+      className={`flex items-center gap-3 sm:gap-5 ${align === 'left' ? '' : 'flex-row-reverse'}`}
+    >
+      {logo === undefined ? null : (
+        <img alt="" src={logo} className="h-14 w-14 shrink-0 object-contain sm:h-20 sm:w-20" />
+      )}
+      <p className="text-center">
+        <span className="block text-body-sm text-n-400">{side}</span>
+        <span className="block break-keep text-body font-medium">{name}</span>
+        <span
+          className="block text-metric-xl tabular-nums"
+          style={color === undefined ? undefined : { color }}
+        >
+          {score}
+        </span>
+      </p>
+    </div>
   )
 }
 
@@ -324,7 +346,7 @@ function RecentPlays({ plays }: { plays: string[] }) {
       */}
       <ol className="mt-2 space-y-1">
         {plays.map((play, index) => (
-          <li className="break-words text-body" key={`${index}-${play}`}>
+          <li className="break-keep text-body" key={`${index}-${play}`}>
             {play}
           </li>
         ))}

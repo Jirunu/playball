@@ -6,7 +6,7 @@ import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
 import InfoPanel, { PanelLoginNotice, PanelNotice } from '@/features/game-info/components/InfoPanel'
 import { isEmptyBrief, toPregameRows, type PregameRow } from '@/features/game-info/lib/pregameRows'
-import { teamAccentOf } from '@/features/game-info/lib/teamAccent'
+import { teamAccentOf, teamLogoOf } from '@/features/game-info/lib/teamAccent'
 import { PREGAME_BRIEF_NOT_READY, type PregameBrief } from '@/features/game-info/model/types'
 
 type PanelState =
@@ -180,10 +180,15 @@ function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }
 }
 
 /**
- * 팀 머리글 — 이름 · 원정/홈 · 구단색 띠.
+ * 팀 머리글 — 엠블럼 · 이름 · 원정/홈 · 구단색 띠.
  *
- * 띠는 **장식이 아니라 좌우를 구분하는 표시**다. 그래서 색을 모르면 회색으로 두고 지어내지
- * 않는다 — 팀 이름이 글자로 함께 있어 색이 유일한 전달 수단은 아니다.
+ * 띠와 엠블럼은 **장식이 아니라 좌우를 구분하는 표시**다. 그래서 색을 모르면 회색으로 두고
+ * 로고가 없으면 아무것도 그리지 않는다 — 지어내지 않는다. 팀 이름이 글자로 함께 있어 색과
+ * 그림이 유일한 전달 수단은 아니다.
+ *
+ * 🔴 **엠블럼은 바깥쪽에 둔다** (S15P21A503-655). 원정은 왼쪽 끝, 홈은 오른쪽 끝 —
+ * 좌우 대칭 표라 비어 있던 양 끝이 그 자리다. `alt` 를 비우는 이유는 바로 옆에 팀 이름이
+ * 글자로 있어서다. 읽어 주면 같은 말을 두 번 한다.
  */
 function TeamHeader({
   team,
@@ -195,16 +200,26 @@ function TeamHeader({
   align: 'left' | 'right'
 }) {
   const color = teamAccentOf(team)
+  const logo = teamLogoOf(team)
 
   return (
-    <th scope="col" className={`pb-3 ${align === 'left' ? 'text-left' : 'text-right'}`}>
+    <th scope="col" className="pb-3">
       <span
         aria-hidden="true"
         className="mb-2 block h-1 rounded-full bg-n-300"
         style={color === undefined ? undefined : { backgroundColor: color }}
       />
-      <span className="break-words text-h5">{team}</span>{' '}
-      <span className="text-body-sm font-normal text-n-400">({side})</span>
+      <span
+        className={`flex items-center gap-2 sm:gap-3 ${align === 'left' ? '' : 'flex-row-reverse'}`}
+      >
+        {logo === undefined ? null : (
+          <img alt="" src={logo} className="h-10 w-10 shrink-0 object-contain sm:h-12 sm:w-12" />
+        )}
+        <span className={align === 'left' ? 'text-left' : 'text-right'}>
+          <span className="break-keep text-h5">{team}</span>{' '}
+          <span className="text-body-sm font-normal text-n-400">({side})</span>
+        </span>
+      </span>
     </th>
   )
 }
@@ -241,7 +256,7 @@ function TeamNews({ team, side, summary }: { team: string; side: string; summary
         기사 제목이 그대로 온다 — 받는 쪽에서 구분할 방법이 없다고 계약서가 적었다.
         구분하려 시도하지 않는다.
       */}
-      <p className="mt-2 text-body whitespace-pre-line text-n-500">{summary}</p>
+      <p className="mt-2 text-body break-keep whitespace-pre-line text-n-500">{summary}</p>
     </div>
   )
 }

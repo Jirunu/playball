@@ -60,7 +60,7 @@ import { KBO_TEAMS } from '@/features/betting-events/model/types'
  * 이름이 바뀌면 `TEAM_COLORS` 에서 먼저 에러가 난다 — 안 그러면 새 팀 칸만 조용히
  * 회색으로 나오고 아무도 모른다.
  */
-type KboTeamCode = (typeof KBO_TEAMS)[number]['value']
+export type KboTeamCode = (typeof KBO_TEAMS)[number]['value']
 
 const TEAM_COLORS: Record<KboTeamCode, string> = {
   한화: '#FC4E00',
@@ -90,32 +90,4 @@ const TEAM_COLORS: Record<KboTeamCode, string> = {
  */
 export function teamColorOf(teamName: string): string | undefined {
   return Object.hasOwn(TEAM_COLORS, teamName) ? TEAM_COLORS[teamName as KboTeamCode] : undefined
-}
-
-/**
- * 짧은 이름으로도 대표색을 찾는다 (S15P21A503-655).
- *
- * AI 사전 정보와 중계 응답은 구단명 **앞부분만** 준다 — `SSG`·`키움`·`LG`. 반면
- * `teamColorOf` 가 받는 것은 선택지 라벨에서 뽑은 풀네임(`SSG 랜더스`)이다. 같은 경기를 한
- * 화면에서 세 번 보는데 베팅 카드만 구단색이고 AI 영역이 회색이면 색이 알려주던 것이 사라진다.
- *
- * **정확히 일치하는 이름을 먼저 본다** — BE·AI 가 풀네임으로 바꿔 보내도 그대로 동작한다.
- *
- * 🔴 **접두사가 두 팀 이상에 맞으면 `undefined` 다.** `K` 는 KT·KIA 양쪽에 맞는다. 하나를
- * 골라 주면 절반은 다른 팀 색이 되고, 색이 틀렸다는 것을 아무도 알려주지 않는다.
- */
-export function teamColorOfShortName(name: string): string | undefined {
-  const exact = teamColorOf(name)
-  if (exact !== undefined) return exact
-
-  const trimmed = name.trim()
-  if (trimmed === '') return undefined
-
-  const matched = (Object.keys(TEAM_COLORS) as KboTeamLabel[]).filter((label) =>
-    label.startsWith(trimmed),
-  )
-  const [only] = matched
-  if (matched.length !== 1 || only === undefined) return undefined
-
-  return TEAM_COLORS[only]
 }
