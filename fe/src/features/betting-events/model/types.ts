@@ -19,6 +19,38 @@ export const EVENT_CATEGORIES = [{ value: 'KBO', label: 'KBO' }] as const
 
 export type EventCategory = (typeof EVENT_CATEGORIES)[number]['value']
 
+/**
+ * KBO 10개 구단 (S15P21A503-631). 목록의 팀 선택 드롭다운이 쓴다.
+ *
+ * 🔴 **`value` 는 축약명이고 그대로 `q`(제목 부분 일치)로 나간다.** 정식명을 보내지 않는
+ * 이유가 둘이다 — ① 제목이 `한화 이글스 vs 롯데 자이언츠` 라 축약명으로도 걸린다
+ * ② 관리자가 손으로 만든 이벤트 제목이 `한화 vs 롯데` 처럼 축약일 수 있는데, 그때
+ * 정식명은 0건이다. **관대한 쪽이 안전하다.**
+ *
+ * `label` 은 드롭다운에 보이는 글자다. 사용자는 팀을 정식명으로 인식한다.
+ *
+ * ⚠️ **축약명끼리 부분 문자열 관계가 없어야 한다.** 한 팀을 골랐는데 다른 팀이 딸려오면
+ * 조건이 조용히 틀린다. 지금 10개는 겹치지 않는다 — 구단이 바뀌면 다시 확인한다.
+ *
+ * 목업 씨앗(`adapters/mockEventSeeds.ts` 의 `HOME_VENUES`)에도 10구단이 있지만 **거기서
+ * 가져오지 않는다.** 목업 파일이라 연동 후 걷어낼 때 화면이 깨진다.
+ *
+ * BE 가 팀 전용 파라미터를 주면(`fe/docs/api/betting-events-list-filters.md` §4) 이 상수는
+ * 그대로 두고 보내는 칸만 바뀐다.
+ */
+export const KBO_TEAMS = [
+  { value: '한화', label: '한화 이글스' },
+  { value: '롯데', label: '롯데 자이언츠' },
+  { value: '두산', label: '두산 베어스' },
+  { value: 'LG', label: 'LG 트윈스' },
+  { value: '삼성', label: '삼성 라이온즈' },
+  { value: 'KIA', label: 'KIA 타이거즈' },
+  { value: 'SSG', label: 'SSG 랜더스' },
+  { value: 'KT', label: 'KT 위즈' },
+  { value: 'NC', label: 'NC 다이노스' },
+  { value: '키움', label: '키움 히어로즈' },
+] as const
+
 /* ── API 요청/응답 ── */
 
 export type CreateBettingEventRequest = {
