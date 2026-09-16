@@ -72,6 +72,10 @@ export class ReplayService {
    * @returns 리플레이 실행 결과 통계
    */
   async run(batchSize = 1000): Promise<ReplayResult> {
+    // 🔴 **보고용이지 루프 종료 조건이 아니다** (S15P21A503-471). 커서 전환 전에는
+    // 이 값이 `for (offset < total)` 의 상한이기도 해서 둘이 같을 수밖에 없었다.
+    // 지금은 순회가 커서로 끝나므로, 이 `COUNT` 는 로그와 `ReplayResult.total` 만 쓴다.
+    // 같은 트랜잭션 밖에서 읽지만 replay 는 단일 인스턴스 전용이라 실제로는 같다.
     const total = await this.prisma.chainEvent.count();
     let applied = 0;
     let skipped = 0;
@@ -90,14 +94,44 @@ export class ReplayService {
           );
         }
 
-        for (let offset = 0; offset < total; offset += batchSize) {
-          const batch = await tx.chainEvent.findMany({
+        // 🔴 **커서는 `id` 가 아니라 정렬 키 자체다** (S15P21A503-471).
+        //
+        // 완료 기준은 *"마지막 id 기준"* 이라고 적었지만 그렇게 하면 **순서가 바뀐다.**
+        // `id` 는 삽입 순서이고, 이 루프의 정렬은 `(blockNumber, logIndex)` 다. 평소에는
+        // 둘이 일치하지만 재조직 뒤 늦게 적재된 줄이 있으면 갈린다 — 갈리는 순간
+        // 핸들러 적용 순서가 달라지고, 그것은 **결과가 달라진다는 뜻**이다.
+        //
+        // `(blockNumber, logIndex)` 는 한 체인에서 유일하므로 건너뛰거나 겹치는 줄이 없다.
+        // Prisma 의 `cursor` + `skip: 1` 은 **유일 필드 하나**를 요구해 복합 키에 맞지
+        // 않는다 — 거기에 `id` 를 넘기면 위 문제로 돌아간다.
+        let cursor: { blockNumber: bigint; logIndex: number } | null = null;
+
+        for (;;) {
+          // 🔴 타입을 명시한다. 생략하면 `batch → last → cursor → where → batch` 가
+          // 자기 자신을 참조하는 꼴이 되어 TS7022 로 추론이 멈춘다.
+          const batch: ChainEvent[] = await tx.chainEvent.findMany({
             // 폴러가 처리한 순서와 같아야 결과가 같다.
-            // schema 의 @@index([blockNumber, logIndex]) 가 이 정렬을 받쳐준다.
+            // schema 의 @@index([blockNumber, logIndex]) 가 이 정렬과 아래 `where` 를
+            // 함께 받쳐준다 — 그래서 마이그레이션이 필요 없다(감사 DB-11).
+            where:
+              cursor === null
+                ? {}
+                : {
+                    OR: [
+                      { blockNumber: { gt: cursor.blockNumber } },
+                      {
+                        blockNumber: cursor.blockNumber,
+                        logIndex: { gt: cursor.logIndex },
+                      },
+                    ],
+                  },
             orderBy: [{ blockNumber: 'asc' }, { logIndex: 'asc' }],
-            skip: offset,
             take: batchSize,
           });
+
+          const last = batch[batch.length - 1];
+          if (last === undefined) break;
+          cursor = { blockNumber: last.blockNumber, logIndex: last.logIndex };
 
           for (const row of batch) {
             const handler = HANDLERS[row.eventName];
@@ -109,6 +143,10 @@ export class ReplayService {
             await handler(tx, toNormalized(row));
             applied += 1;
           }
+
+          // 마지막 배치가 상한보다 짧으면 뒤가 없다. 이 줄이 없으면 매 실행마다
+          // 빈 배치를 한 번 더 읽는다.
+          if (batch.length < batchSize) break;
         }
       },
       // 기본 5 초로는 원장이 조금만 커져도 터진다.
