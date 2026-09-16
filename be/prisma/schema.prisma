@@ -72,6 +72,14 @@ model User {
   tokenVersion   Int    @default(0)
   nickname       String @unique @db.VarChar(50)
   role           String @default("USER") @db.VarChar(20)
+  // 응원 구단 코드 (S15P21A503-617, ADR-0013). NULL = 미선택이고 기본값을 두지 않는다 —
+  // 이 칸이 생기기 전 가입자는 전부 NULL 로 남는다. 백필하지 않는다.
+  //
+  // 값은 @app/shared 의 KBO_TEAMS 코드다. **한글 축약명이다** ('한화' · 'LG' · '키움').
+  // teams 테이블을 만들지 않기로 해서(2026-09-15 팀 회의) FK 가 없고, VarChar 라
+  // CHECK 도 없다 — 즉 **DB 는 아무 문자열이나 받는다.** 막는 곳은 입구(DTO)뿐이다
+  // (S15P21A503-619 의 가입 요청 검증).
+  supportedTeam  String? @db.VarChar(20)
   // 가입 = 지갑 바인딩. UPDATE 금지는 애플리케이션에서 강제한다.
   //
   // 🔴 **소문자만 저장된다** — DB 에 `users_walletAddress_lowercase` CHECK 가 걸려 있다
