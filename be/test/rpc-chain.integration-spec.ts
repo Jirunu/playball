@@ -1,3 +1,7 @@
+import {
+  assertChainE2eIfRequired,
+  chainE2eReady,
+} from './fixtures/chain-e2e-ready';
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
 import {
@@ -117,13 +121,13 @@ const ADMIN_KEY = process.env.CHAIN_E2E_ADMIN_PRIVATE_KEY ?? '';
 const RELAYER_KEY = process.env.CHAIN_E2E_RELAYER_PRIVATE_KEY ?? '';
 const CHAIN_ID = Number(process.env.CHAIN_E2E_CHAIN_ID ?? '31337');
 
-const READY =
-  RPC_URL !== '' &&
-  MARKET_ADDRESS !== '' &&
-  TOKEN_ADDRESS !== '' &&
-  ADMIN_KEY !== '';
+// 🔴 판정을 여기서 조립하지 않는다 (S15P21A503-463). 배너(`jest-e2e.teardown.ts`)가
+// 같은 판정을 다시 쓰면 갈라져, 스펙은 건너뛰는데 배너는 안 뜨는 일이 생긴다.
+assertChainE2eIfRequired('rpc-chain.integration-spec.ts');
+const READY = chainE2eReady();
 
-const READY_BATCH = READY && RELAYER_KEY !== '';
+// 배치 전송은 릴레이어 키까지 있어야 한다. 공용 판정이 그 키를 이미 요구하므로 같은 값이다.
+const READY_BATCH = READY;
 
 /** 최소 ABI 만 들고 온다 — `contracts/` 산출물에 이 스펙을 묶지 않는다. */
 const TOKEN_ABI = ['function mint(address to, uint256 amount) external'];

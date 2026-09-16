@@ -1,4 +1,8 @@
 import {
+  assertChainE2eIfRequired,
+  chainE2eReady,
+} from './fixtures/chain-e2e-ready';
+import {
   Contract,
   JsonRpcProvider,
   Wallet,
@@ -73,12 +77,9 @@ const ADMIN_KEY = process.env.CHAIN_E2E_ADMIN_PRIVATE_KEY ?? '';
 const RELAYER_KEY = process.env.CHAIN_E2E_RELAYER_PRIVATE_KEY ?? '';
 const CHAIN_ID = Number(process.env.CHAIN_E2E_CHAIN_ID ?? '31337');
 
-const READY =
-  RPC_URL !== '' &&
-  MARKET_ADDRESS !== '' &&
-  TOKEN_ADDRESS !== '' &&
-  ADMIN_KEY !== '' &&
-  RELAYER_KEY !== '';
+// 🔴 판정을 여기서 조립하지 않는다 (S15P21A503-463). 근거는 공용 모듈 주석에 있다.
+assertChainE2eIfRequired('rpc-withdrawal.integration-spec.ts');
+const READY = chainE2eReady();
 
 /** 최소 ABI 만 들고 온다 — `contracts/` 산출물에 이 스펙을 묶지 않는다. */
 const TOKEN_ABI = [
