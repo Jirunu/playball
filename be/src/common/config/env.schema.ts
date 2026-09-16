@@ -117,6 +117,18 @@ export const envSchema = z
       .regex(/^0x[0-9a-fA-F]{64}$/, '개인키는 0x + 64자 hex 여야 합니다')
       .optional(),
     /**
+     * 수수료 회수 지갑 **주소** (S15P21A503-557, `docs/adr/0012-rake-sweep.md`).
+     * `PredictionMarket.sweepRake(to)` 에 넣을 값이다.
+     *
+     * 🔴 **개인키가 아니라 주소다.** 위 둘과 달리 이 지갑은 받기만 하고 아무것도 보내지
+     * 않으므로 서버가 서명할 일이 없다 — 키를 여기 두면 서버 침해 시 회수한 포인트까지
+     * 함께 털린다. 관리자·릴레이어와 다른 계정으로 둔다.
+     */
+    CHAIN_TREASURY_ADDRESS: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
+      .optional(),
+    /**
      * 블록 최종성 확인 블록수. **두 곳이 쓰지만 이제 둘 다 폴백 전용이다**
      * (S15P21A503-430 · S15P21A503-509).
      *

@@ -43,6 +43,8 @@ export {
   type ServerRejectReasonCode,
 } from './reject-reasons.js';
 
+export { NO_WINNER_OPTION_INDEX } from './settlement.js';
+
 export {
   BETTING_EVENT_STATUSES,
   BET_STATUSES,

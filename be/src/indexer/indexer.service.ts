@@ -136,6 +136,13 @@ export class IndexerService {
         this.finality.getFinalizedHead(this.chainId),
       ]);
 
+      // 🔴 **모든 early return 앞이다** (S15P21A503-596). 아래 `UNKNOWN` 분기로 내려가면
+      // **태그가 멈춘 바로 그 구간에서 격차가 안 보인다** — 정작 봐야 할 때 숫자가 없다.
+      //
+      // 머리를 읽은 것은 틱의 성공이 아니라서 `recordSuccess` 와 따로 둔다. 자세한
+      // 이유는 `IndexerStatusStore.recordChainHead` 주석에 있다.
+      this.status?.recordChainHead(latest);
+
       // 🔴 태그를 **못 주는 노드**와 태그를 **이번에 못 받은 것**은 다르게 처리한다
       // (S15P21A503-509). 후자에서 확인 수 마진으로 내려가면, 태그를 주는 노드의 일시적
       // 조회 실패 하나가 그 틱을 확률적 규칙으로 끌어내려 **확정 전 블록으로 프로젝션을

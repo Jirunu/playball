@@ -113,15 +113,25 @@ export default function LoginPage() {
         </div>
       </form>
 
-      <p className="text-center text-body-sm text-n-400">
-        아직 계정이 없나요?{' '}
-        <Link
-          className="font-medium text-navy-l1 underline underline-offset-4 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-          to={ROUTE_PATHS.signup}
-        >
-          회원가입
-        </Link>
-      </p>
+      <div className="space-y-1 text-center text-body-sm text-n-400">
+        <p>
+          아직 계정이 없나요?{' '}
+          <Link
+            className="font-medium text-navy-l1 underline underline-offset-4 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
+            to={ROUTE_PATHS.signup}
+          >
+            회원가입
+          </Link>
+        </p>
+        {/*
+          🔴 **가입 화면에 들어가기 전에 한 번 알린다** (S15P21A503-664). MetaMask 설치는
+          확장 설치에 시드구문 백업까지 수 분짜리 일인데, 가입 1단계에 가서야 처음 들으면
+          그 자리에서 떠난다. 동선에서 미리 말해 주면 마음의 준비를 하고 온다.
+
+          **accent 를 쓰지 않는다.** 이 화면의 accent 는 `로그인` 버튼 하나다 (§6).
+        */}
+        <p className="break-words">가입에는 MetaMask 지갑이 필요해요</p>
+      </div>
     </section>
   )
 }

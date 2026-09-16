@@ -155,3 +155,105 @@ describe('HealthController', () => {
     await expect(controller.check()).rejects.toThrow('연결 끊김');
   });
 });
+
+/**
+ * 🔴 **태그 정체를 `lag` 과 구분해 본다** (S15P21A503-596).
+ *
+ * ## 왜 `lag` 만으로는 안 되나
+ *
+ * 509 이후 `safeHead` 는 `finalized` 태그다. 태그가 멈추면 인덱싱 전체가 멈추는데,
+ * **커서가 그 멈춘 경계를 따라잡아 `lag` 이 0 이 된다** — 가장 건강한 숫자와 완전한
+ * 정지가 같은 값으로 보인다. 369 가 Amoy 공개 노드에서 격차 10시간을 실측했다.
+ *
+ * ```
+ * chainHead ──finalityLag──> safeHead ──lag──> lastProcessedBlock
+ *   (latest)   노드·제공자 문제  (finalized)   인덱서 문제
+ * ```
+ */
+describe('HealthController — 확정 태그 격차 (S15P21A503-596)', () => {
+  const findFirst = jest.fn();
+
+  function build() {
+    findFirst.mockReset().mockResolvedValue(null);
+    const prisma = {
+      indexerCursor: { findFirst },
+    } as unknown as PrismaService;
+    const status = new IndexerStatusStore();
+
+    return { controller: new HealthController(prisma, status), status };
+  }
+
+  /**
+   * 🔴 **이 단정이 완료 기준 그 자체다.**
+   *
+   * 태그가 멈춘 채 머리만 전진하는 상황을 만든다. 커서는 멈춘 경계까지 다 처리했다 —
+   * 그래서 `lag` 은 **0** 이다. 그 상태에서 `finalityLag` 만이 정지를 말한다.
+   */
+  it('🔴 태그가 멈추면 lag 은 0 인데 finalityLag 만 커진다', async () => {
+    const { controller, status } = build();
+    // 커서는 멈춘 경계(1250)까지 다 처리했다.
+    findFirst.mockResolvedValue({ lastProcessedBlock: 1250n });
+    status.recordSuccess(1250n); // 태그가 1250 에 멈췄다
+    status.recordChainHead(3850n); // 머리는 계속 전진한다
+
+    const { indexer } = await controller.check();
+
+    // 지금 지표로는 "가장 건강한 상태" 로 보인다.
+    expect(indexer.lag).toBe(0);
+    // 🔴 실제로는 2,600 블록 뒤처져 있다.
+    expect(indexer.finalityLag).toBe(2600);
+    expect(indexer.chainHead).toBe('3850');
+    expect(indexer.safeHead).toBe('1250');
+  });
+
+  it('둘 다 알면 격차를 숫자로 답한다', async () => {
+    const { controller, status } = build();
+    status.recordSuccess(1250n);
+    status.recordChainHead(1266n);
+
+    expect((await controller.check()).indexer.finalityLag).toBe(16);
+  });
+
+  /**
+   * 🔴 **모르면 0 이 아니라 null 이다.** 0 을 쓰면 *"모른다"* 와 *"따라잡았다"* 가 같은
+   * 값이 되어 정지를 건강으로 읽는다 — 기존 `lag` 이 같은 판단을 한다.
+   */
+  it.each<[string, (s: IndexerStatusStore) => void]>([
+    ['틱 전이라 둘 다 모름', () => {}],
+    [
+      '머리만 앎 (태그가 UNKNOWN 인 채로만 돌았다)',
+      (s) => s.recordChainHead(1266n),
+    ],
+    ['safeHead 만 앎', (s) => s.recordSuccess(1250n)],
+  ])('🔴 %s 이면 finalityLag 이 null 이다', async (_label, arrange) => {
+    const { controller, status } = build();
+    arrange(status);
+
+    expect((await controller.check()).indexer.finalityLag).toBeNull();
+  });
+
+  /**
+   * `finalized` 가 `latest` 를 앞설 수는 없지만, 둘을 **다른 시점에** 기록하므로
+   * (머리는 매 틱, safeHead 는 성공한 틱만) 순간적으로 역전이 보일 수 있다.
+   * 음수 격차는 뜻이 없어 0 으로 눕힌다 — 기존 `lag` 과 같은 이유다.
+   */
+  it('머리보다 safeHead 가 앞서면 finalityLag 은 0 이다', async () => {
+    const { controller, status } = build();
+    status.recordChainHead(1250n);
+    status.recordSuccess(1266n);
+
+    expect((await controller.check()).indexer.finalityLag).toBe(0);
+  });
+
+  /**
+   * 🔴 **`/health` 에서 RPC 를 새로 부르지 않는다.**
+   *
+   * 이 경로는 `@SkipThrottle` 이라 모니터가 주기적으로 두드린다. 여기서 체인을 부르면
+   * 그 호출량이 그대로 노드로 가 레이트리밋을 스스로 유발한다(S15P21A503-608).
+   * 값은 인덱서 틱이 이미 읽어 둔 것을 보관소에서 꺼내 쓴다.
+   */
+  it('🔴 체인 포트를 주입받지 않는다 — 값은 보관소에서만 온다', () => {
+    // 생성자 인자가 둘(prisma, status)뿐이면 체인을 부를 방법 자체가 없다.
+    expect(HealthController.length).toBe(2);
+  });
+});

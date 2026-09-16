@@ -36,7 +36,9 @@ type HealthBody = {
     db: 'ok';
     indexer: {
       lastProcessedBlock: string | null;
+      chainHead: string | null;
       safeHead: string | null;
+      finalityLag: number | null;
       lag: number | null;
       lastTickAt: string | null;
       consecutiveFailures: number;
@@ -106,7 +108,9 @@ describe('헬스체크 — 인덱서 지연 노출 (e2e)', () => {
     expect(health.db).toBe('ok');
     expect(health.indexer).toEqual({
       lastProcessedBlock: null,
+      chainHead: null,
       safeHead: null,
+      finalityLag: null,
       lag: null,
       lastTickAt: null,
       consecutiveFailures: 0,

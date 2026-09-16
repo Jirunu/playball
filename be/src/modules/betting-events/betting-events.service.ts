@@ -10,6 +10,7 @@ import {
   BET_STATUSES,
   BETTING_EVENT_STATUSES,
   computeMetadataHash,
+  NO_WINNER_OPTION_INDEX,
   overpromisesAgainstChain,
   quotePayout,
 } from '@app/shared';
@@ -1009,16 +1010,24 @@ export class BettingEventsService {
       );
     }
 
-    // 상한은 이벤트마다 달라 DTO 가 볼 수 없다. 선언된 선택지에 그 번호가 실제로 있는지 본다.
-    const declared = event.options.some(
-      (option) => option.optionIndex === winningOptionIndex,
-    );
-    if (!declared) {
-      throw new AppException(
-        ERROR_CODES.EVENT_INVALID_OPTION,
-        HttpStatus.UNPROCESSABLE_ENTITY,
-        '그 경기에 없는 선택지입니다.',
+    // 무승부는 선언된 선택지 중 하나가 아니다 — **고를 선택지가 없는 것이 무승부다**
+    // (S15P21A503-557). 그래서 예약 번호만 아래 검사를 건너뛴다. 그 번호가 왜 안전한지는
+    // `NO_WINNER_OPTION_INDEX` 에 있다.
+    //
+    // 예외를 이 한 값으로 좁히는 것이 중요하다. 아래 검사는 **관리자 오타로 엉뚱한 팀에
+    // 배당이 나가는 것**을 막는 자리이고, 넓히면 그 방어가 사라진다.
+    if (winningOptionIndex !== NO_WINNER_OPTION_INDEX) {
+      // 상한은 이벤트마다 달라 DTO 가 볼 수 없다. 선언된 선택지에 그 번호가 실제로 있는지 본다.
+      const declared = event.options.some(
+        (option) => option.optionIndex === winningOptionIndex,
       );
+      if (!declared) {
+        throw new AppException(
+          ERROR_CODES.EVENT_INVALID_OPTION,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          '그 경기에 없는 선택지입니다.',
+        );
+      }
     }
 
     return this.sendFinalization(

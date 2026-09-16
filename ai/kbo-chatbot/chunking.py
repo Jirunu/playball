@@ -239,28 +239,33 @@ def build_team_rank_chunks() -> list[tuple[str, str, dict]]:
     return chunks
 
 
-def _team_head_to_head_text(r: dict) -> str:
-    matchups = ", ".join(f"{opponent} {record}" for opponent, record in r["vs"].items())
-    return (
-        f"2026시즌 {r['team']} 팀간 상대전적(승-패-무 순): {matchups}. "
-        f"{r['team']} 시즌 전체 성적 {r['total']}."
-    )
+def _team_head_to_head_text(team: str, opponent: str, record: str) -> str:
+    return f"2026시즌 {team} vs {opponent} 상대전적(승-패-무 순): {record}."
 
 
 def build_team_head_to_head_chunks() -> list[tuple[str, str, dict]]:
+    """팀당 상대팀 하나씩 별도 청크로 만든다. 원래는 한 팀의 상대팀 9개를 전부
+    한 문장에 몰아넣었는데(예: "삼성 9-5-0, KT 3-6-0, ..., 키움 11-4-0"), 이렇게
+    조밀한 숫자 목록에서 LLM이 특정 상대팀 항목을 인접한 다른 팀 기록과 섞어버리는
+    문제가 실측으로 확인됐다(S15P21A503-670, "KIA vs NC"를 물었는데 근거 없는
+    "11승 2패"로 답변 - "11"은 같은 문장의 "키움" 기록에서 옴). 상대팀 하나당
+    청크 하나면 이런 혼선 자체가 구조적으로 생길 수 없다."""
     chunks = []
     for r in load_team_head_to_head():
         team_name = r["team"]
         team_code = TEAM_NAME_TO_CODE.get(team_name)
-        chunk_id = f"teamh2h-2026-{team_code or team_name}"
-        metadata = {
-            "category": "team_head_to_head",
-            "year": 2026,
-            "team": team_name,
-            "teamCode": team_code or "",
-            "player": "",
-        }
-        chunks.append((chunk_id, _team_head_to_head_text(r), metadata))
+        for opponent, record in r["vs"].items():
+            opponent_code = TEAM_NAME_TO_CODE.get(opponent)
+            chunk_id = f"teamh2h-2026-{team_code or team_name}-{opponent_code or opponent}"
+            metadata = {
+                "category": "team_head_to_head",
+                "year": 2026,
+                "team": team_name,
+                "teamCode": team_code or "",
+                "player": "",
+            }
+            text = _team_head_to_head_text(team_name, opponent, record)
+            chunks.append((chunk_id, text, metadata))
     return chunks
 
 

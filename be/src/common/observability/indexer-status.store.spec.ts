@@ -18,6 +18,7 @@ describe('IndexerStatusStore', () => {
   it('처음에는 관측값이 없고 실패도 0 이다', () => {
     expect(store.snapshot()).toEqual({
       lastSafeHead: null,
+      lastChainHead: null,
       lastTickAt: null,
       consecutiveFailures: 0,
     });
@@ -75,5 +76,78 @@ describe('IndexerStatusStore', () => {
     store.recordFailure();
 
     expect(store.snapshot().lastTickAt).toBeInstanceOf(Date);
+  });
+});
+
+/**
+ * 🔴 **체인 머리를 따로 기록한다** (S15P21A503-596).
+ *
+ * `safeHead` 는 `finalized` 태그다(509). 태그가 멈추면 인덱싱 전체가 멈추는데 커서가 그
+ * 멈춘 경계를 따라잡아 `/health` 의 `lag` 은 **0** 이 된다 — 가장 건강한 숫자와 완전한
+ * 정지가 같은 값으로 보인다. 정체를 보려면 머리를 따로 들고 있어야 한다.
+ */
+describe('IndexerStatusStore — 체인 머리 (S15P21A503-596)', () => {
+  let store: IndexerStatusStore;
+
+  beforeEach(() => {
+    store = new IndexerStatusStore();
+  });
+
+  it('머리를 기록하면 스냅샷에 남는다', () => {
+    store.recordChainHead(1266n);
+
+    expect(store.snapshot().lastChainHead).toBe(1266n);
+  });
+
+  /**
+   * 🔴 **`lastTickAt` 은 갱신한다.** 그 값의 정의가 *"성공·실패를 가리지 않고 틱이 돈
+   * 시각"* 이고, 머리를 정상 조회했다면 폴링 루프는 명백히 살아 있다. 갱신하지 않으면
+   * 태그만 멈춘 상황이 *"루프 자체가 죽었다"* 로 읽혀 엉뚱한 곳을 고치러 간다.
+   */
+  it('🔴 lastTickAt 을 갱신한다 — 루프가 살아 있다는 증거다', () => {
+    store.recordChainHead(1266n);
+
+    expect(store.snapshot().lastTickAt).toBeInstanceOf(Date);
+  });
+
+  /**
+   * 🔴 **머리를 읽은 것은 틱의 성공이 아니다.**
+   *
+   * 태그가 `UNKNOWN` 인 틱은 머리만 알고 빠져나간다. 그때 실패 연쇄가 끊기면
+   * *"계속 실패 중인가"* 의 답이 틀린다.
+   */
+  it('🔴 실패 연쇄를 끊지 않는다', () => {
+    store.recordFailure();
+    store.recordFailure();
+
+    store.recordChainHead(1266n);
+
+    expect(store.snapshot().consecutiveFailures).toBe(2);
+  });
+
+  /**
+   * 🔴 **멈춘 경계를 지우면 격차가 사라진다.**
+   *
+   * `lastSafeHead` 를 덮으면 태그가 멈춘 동안 격차가 계속 0 으로 보인다 — 정작 봐야 할
+   * 때 숫자가 없어진다.
+   */
+  it('🔴 lastSafeHead 를 건드리지 않는다', () => {
+    store.recordSuccess(1250n);
+
+    store.recordChainHead(1266n);
+    store.recordChainHead(1280n);
+
+    expect(store.snapshot().lastSafeHead).toBe(1250n);
+    expect(store.snapshot().lastChainHead).toBe(1280n);
+  });
+
+  it('성공 기록은 머리를 건드리지 않는다', () => {
+    store.recordChainHead(1266n);
+
+    store.recordSuccess(1250n);
+
+    // 둘은 서로 독립이다 — 갱신 시점이 다른 것이 이 설계의 요점이다.
+    expect(store.snapshot().lastChainHead).toBe(1266n);
+    expect(store.snapshot().lastSafeHead).toBe(1250n);
   });
 });
