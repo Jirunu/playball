@@ -1412,9 +1412,13 @@ export class BettingEventsService {
    *
    * 부수적으로 쿼리가 둘에서 하나로 줄고, 거대 `IN` 절도 사라진다.
    *
-   * ⚠️ **인덱스는 아직 없다** (`pending_event_metadata.createdAt`,
-   * `betting_events.metadataHash`). 상한이 붙어 스캔량이 유계가 됐으므로 급하지 않다 —
-   * 규모가 실제로 커질 때 판단한다 (감사 DB-12 의 남은 절반).
+   * ✅ **인덱스가 붙었다** (S15P21A503-588) — `pending_event_metadata.createdAt` 과
+   * `betting_events.metadataHash`. 앞은 `WHERE` + `ORDER BY` 를, 뒤는 `NOT EXISTS` 를
+   * 받친다. **상한만으로는 부족했다** — 바깥이 유계여도 안쪽 `NOT EXISTS` 가 후보 줄마다
+   * `betting_events` 를 훑으면 곱이 무계다.
+   *
+   * 🔴 뒤쪽은 `@unique` 가 **아니다.** 걸면 같은 해시의 온체인 이벤트가 둘 왔을 때
+   * 인덱서 틱이 롤백돼 커서가 선다 — 근거는 `schema.prisma` 의 그 인덱스 주석에 있다.
    *
    * @param staleMinutes 지연 판단 기준 시간 (분)
    * @returns 미체결 잔류 대기 이벤트 목록. 상한을 넘으면 `truncated` 가 `true` 다
