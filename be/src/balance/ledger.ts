@@ -230,6 +230,62 @@ export async function grantSoft(
 }
 
 /**
+ * 그 사용자가 `since` 이후 **실제로 지급받은** 충전 금액의 합 (S15P21A503-648 · 649).
+ *
+ * ## 🔴 판정과 조회가 같은 답을 내야 한다
+ *
+ * 이 합이 일일 충전 한도의 분모다. 쓰는 곳이 둘이고 **어긋나면 조용히 틀린다.**
+ *
+ * | 부르는 곳 | 쓰임 |
+ * |---|---|
+ * | {@link grantSoft} 의 실패 진단 | *"왜 막혔나"* — 자기 줄을 제외한다 |
+ * | 잔액 조회 (S15P21A503-649) | *"오늘 얼마나 더 되나"* — 제외할 줄이 없다 |
+ *
+ * 갈리면 **화면이 "1,000 남았다"고 한 금액이 서버에서 거절되고**, 그 거절은 결제가 승인된
+ * 뒤라 `REFUND_REQUIRED:`(사람이 환불해야 하는 실패)로 남는다. 그래서 두 곳이 각자 질의를
+ * 들지 않고 이 함수 하나를 쓴다.
+ *
+ * ⚠️ **{@link grantSoft} 의 `UPDATE` 안 서브쿼리는 여전히 따로다.** 판정과 갱신이 한
+ * 문장이어야 동시 요청 둘이 함께 통과하지 못하므로 함수로 뺄 수 없다. 남은 중복은 그
+ * 하나뿐이고, 고칠 때 **이 함수와 함께** 고쳐야 한다.
+ *
+ * ## 세는 집합
+ *
+ * `PAID` · `COMPLETED` 만 — **포인트를 실제로 받은 줄**이다. 거절·한도 초과로 `FAILED` 가
+ * 된 줄은 받지 못한 포인트라 한도를 깎지 않는다. 합산 대상은 `amount` 이지 `softGranted`
+ * 가 아니다 — 확정된 줄은 그 칸이 0 으로 비워진다.
+ *
+ * @param client 트랜잭션 클라이언트 또는 평범한 Prisma 클라이언트. **자기 트랜잭션을 열지 않는다**
+ * @param userId 사용자
+ * @param since 하루의 시작. `common/kst-day.ts` 의 `kstDayStart` 가 만든다
+ * @param excludeChargeId 집계에서 뺄 줄. 판정 경로가 **자기 자신**을 빼는 데 쓴다
+ * @returns 합계. 해당하는 줄이 없으면 `0n`
+ */
+export async function chargedAmountSince(
+  client: Prisma.TransactionClient,
+  userId: bigint,
+  since: Date,
+  excludeChargeId?: bigint,
+): Promise<bigint> {
+  const result = await client.pointTransaction.aggregate({
+    _sum: { amount: true },
+    where: {
+      userId,
+      direction: CHARGE,
+      status: { in: [PAID, COMPLETED] },
+      createdAt: { gte: since },
+      ...(excludeChargeId === undefined
+        ? {}
+        : { id: { not: excludeChargeId } }),
+    },
+  });
+
+  // 해당 줄이 없으면 Prisma 가 null 을 준다. 호출자마다 `?? 0n` 을 들면 한 곳만 빠뜨렸을 때
+  // 조용히 NaN 이 아니라 **타입 오류 없는 undefined 연산**이 된다.
+  return result._sum.amount ?? 0n;
+}
+
+/**
  * 실패 경로 전용 — 세 한도 중 어느 쪽이 걸렸는지 되읽는다.
  *
  * ## 🔴 순서가 곧 사용자에게 할 말이다
@@ -256,19 +312,9 @@ async function diagnoseGrantFailure(
   | 'SOFT_PENDING_LIMIT_EXCEEDED'
   | 'DAILY_CHARGE_LIMIT_EXCEEDED'
 > {
-  // 조건은 위 UPDATE 의 세 번째 절과 **같아야 한다.** 한쪽만 고치면 판정과 설명이 갈린다.
-  const today = await tx.pointTransaction.aggregate({
-    _sum: { amount: true },
-    where: {
-      userId,
-      direction: CHARGE,
-      status: { in: [PAID, COMPLETED] },
-      id: { not: chargeId },
-      createdAt: { gte: limits.dayStart },
-    },
-  });
+  const today = await chargedAmountSince(tx, userId, limits.dayStart, chargeId);
 
-  if (amount + (today._sum.amount ?? 0n) > limits.dailyMax) {
+  if (amount + today > limits.dailyMax) {
     return 'DAILY_CHARGE_LIMIT_EXCEEDED';
   }
 
