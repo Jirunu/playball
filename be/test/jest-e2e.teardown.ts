@@ -24,6 +24,7 @@ import {
   chainE2eRequired,
   missingChainE2eEnv,
 } from './fixtures/chain-e2e-ready';
+import { releaseE2eLock } from './fixtures/e2e-lock';
 
 /** 배너가 가리키는 스펙. 파일이 늘면 여기에 더한다. */
 const GUARDED_SPECS = [
@@ -32,7 +33,12 @@ const GUARDED_SPECS = [
   'rpc-withdrawal.integration-spec.ts',
 ];
 
-export default function teardown(): void {
+export default async function teardown(): Promise<void> {
+  // 🔴 **배너보다 먼저 푼다.** 아래는 `CHAIN_E2E_REQUIRED=1` 일 때 throw 하므로, 순서가
+  // 반대면 그 경로에서 락이 해제 없이 남는다. (프로세스가 죽으며 커넥션이 닫혀 결국은
+  // 풀리지만, 의도한 해제가 건너뛰어지는 것은 그 자체로 읽기 어려운 코드다.)
+  await releaseE2eLock();
+
   if (chainE2eReady()) return;
 
   const lines = [
