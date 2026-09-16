@@ -9,14 +9,13 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { verifyMessage } from 'ethers';
 
+import { KST_OFFSET_MS } from '../../common/time/kst';
+
 /** 챌린지 논스 유효 시간 (초 단위, 5분) */
 const TTL_SECONDS = 300;
 
 /** 논스 구성 요소 구분자 (base64url 문자와 겹치지 않는 '.' 사용) */
 const NONCE_SEPARATOR = '.';
-
-/** 한국 표준시(KST, UTC+9) 오프셋 (밀리초) */
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 /**
  * 지갑 챌린지 발급 정보

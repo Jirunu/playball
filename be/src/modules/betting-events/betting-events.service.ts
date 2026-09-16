@@ -34,6 +34,7 @@ import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { KST_OFFSET_MS } from '../../common/time/kst';
 import { Prisma } from '../../generated/prisma/client';
 import type {
   AdminBettingEventItemDto,
@@ -76,21 +77,6 @@ const [QUEUED, CONFIRMED] = BET_STATUSES;
  * 감당하는"* 수로 잡았다. 넘치면 응답의 `truncated` 가 그 사실을 알린다.
  */
 const STALE_PENDING_LIMIT = 200;
-
-/**
- * 한국 표준시(KST, UTC+9) 오프셋 (밀리초).
- *
- * `Date` 는 타임존을 들고 다니지 않으므로, **9시간 밀어 놓고 `getUTC*`·`toISOString` 으로
- * 읽으면 KST 달력으로 읽은 것과 같아진다.** 목록의 경기일 필터가 받는 `from`·`to` 는 KST
- * 달력 날짜이고 `startsAt` 은 UTC 라 이 변환이 필요하다.
- *
- * ⚠️ **저장소에서 다섯 번째 복사본이다** — `auth/wallet-challenge.ts` ·
- * `kbo-games/pregame-collect.worker.ts` · `kbo-games/schedule-collect.worker.ts` ·
- * `kbo-games/result-summary-collect.worker.ts` 에 같은 줄이 있다. 공용화는 별건으로
- * 남겼다 (S15P21A503-583 계획서 2-5) — 워커 4개와 그 스펙을 건드리는 변경이라
- * 목록 필터 MR 에 섞을 수 없었다.
- */
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 /** 하루 (밀리초). `to` 상한을 다음 날 자정으로 잡는 데 쓴다. */
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;

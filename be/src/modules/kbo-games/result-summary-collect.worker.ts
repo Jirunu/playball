@@ -19,6 +19,7 @@ import {
 } from '../../common/ai-content-types';
 import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { kstCalendarDate, kstDateString } from '../../common/time/kst';
 import { Prisma } from '../../generated/prisma/client';
 
 /** 한 번 실행한 결과. 스케줄러가 로그를 남길지 판단하는 데 쓴다. */
@@ -31,7 +32,6 @@ export interface ResultSummaryCollectResult {
   failed: number;
 }
 
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 복기를 만들 수 있는 유일한 상태. 일정 응답으로만 판정한다 (머리말 참고). */
@@ -43,8 +43,9 @@ const FINISHED: KboGameStatus = 'FINISHED';
  * ## 왜 `kbo_games.status` 를 보지 않는가
  *
  * **그걸로 고르면 대상이 0건이다.** 일정 수집 잡(-490)은 06시에 **그날 날짜만** 받고 지난
- * 날짜를 다시 받지 않는다(`schedule-collect.worker.ts` 의 `kstDateString(now)`). 그래서 저녁에
- * 경기가 끝나도 그 줄은 `SCHEDULED` 로 남고, 아무도 `FINISHED` 로 갱신하지 않는다.
+ * 날짜를 다시 받지 않는다(`schedule-collect.worker.ts` 가 `kstDateString(now)` 로 오늘만
+ * 조회한다). 그래서 저녁에 경기가 끝나도 그 줄은 `SCHEDULED` 로 남고, 아무도 `FINISHED` 로
+ * 갱신하지 않는다.
  *
  * 그래서 **후보는 DB 에서 고르고, 종료 여부와 점수는 일정 응답으로 판정한다.**
  *
@@ -315,21 +316,4 @@ export class ResultSummaryCollectWorker {
 /** 일정 응답과 DB 줄을 맞추는 키. 팀명은 양쪽 다 스크래퍼 원본 그대로라 변환이 없다. */
 function teamKey(awayTeam: string, homeTeam: string): string {
   return `${awayTeam}|${homeTeam}`;
-}
-
-/** KST 달력 날짜를 `@db.Date` 비교용 UTC 자정 값으로 만든다. */
-function kstCalendarDate(at: Date): Date {
-  const shifted = new Date(at.getTime() + KST_OFFSET_MS);
-  return new Date(
-    Date.UTC(
-      shifted.getUTCFullYear(),
-      shifted.getUTCMonth(),
-      shifted.getUTCDate(),
-    ),
-  );
-}
-
-/** KST 달력 날짜를 `YYYY-MM-DD` 로. AI 의 `date` 파라미터와 복기 요청이 이걸 공유한다. */
-function kstDateString(at: Date): string {
-  return new Date(at.getTime() + KST_OFFSET_MS).toISOString().slice(0, 10);
 }

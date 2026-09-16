@@ -14,6 +14,7 @@ import {
 } from '../../clients/ai/ai.port';
 import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { kstDateString, kstHour } from '../../common/time/kst';
 import { SCHEDULE_COLLECT_HOUR_KST } from './kbo-games.constants';
 
 /** 한 번 실행한 결과. 스케줄러가 로그를 남길지 판단하는 데 쓴다. */
@@ -23,8 +24,6 @@ export interface ScheduleCollectResult {
   /** 저장하지 않고 넘긴 경기 수 (모르는 상태 · 시각 없는 신규 경기) */
   skipped: number;
 }
-
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 /**
  * 경기 일정 수집 처리기 (S15P21A503-490).
@@ -229,19 +228,4 @@ export class ScheduleCollectWorker {
 /** `@app/shared` 의 3종 안에 드는 값인가. AI 가 흘려보낸 한글을 여기서 거른다. */
 function isKboGameStatus(status: string): status is KboGameStatus {
   return (KBO_GAME_STATUSES as readonly string[]).includes(status);
-}
-
-/** KST 기준 시(0-23) */
-function kstHour(now: Date): number {
-  return new Date(now.getTime() + KST_OFFSET_MS).getUTCHours();
-}
-
-/**
- * KST 달력 날짜를 `YYYY-MM-DD` 로. AI 의 `date` 파라미터와 `@db.Date` 값이 이걸 공유한다.
- *
- * ⚠️ 위 `kstHour` 는 `pregame-collect.worker.ts` 에도 같은 모양으로 있다. 공용 모듈로 빼지
- * 않은 것은 남의 티켓 파일을 건드리게 되기 때문이다 — 세 번째 잡이 생기면 그때 뺀다.
- */
-function kstDateString(now: Date): string {
-  return new Date(now.getTime() + KST_OFFSET_MS).toISOString().slice(0, 10);
 }
