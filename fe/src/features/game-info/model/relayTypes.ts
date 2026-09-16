@@ -67,7 +67,17 @@ export type GameRelay = {
   status: RelayGameStatus
   /** 서버가 네이버에서 값을 받아온 시각(ISO UTC). 화면이 "언제 기준" 으로 쓴다. */
   fetchedAt: string
-  /** 축약 팀명(`"LG"`). 이벤트 제목·선택지 라벨의 정식명과 형식이 다르다. */
+  /**
+   * 축약 팀명(`"LG"`). **이벤트 제목·선택지 라벨과 같은 형식이다** (S15P21A503-685).
+   *
+   * 세 값이 전부 `kbo_games` 의 팀 칸에서 나온다 — 스크래퍼가 KBO 에서 긁은 축약명이고,
+   * 생성 워커가 제목(`10/2 SSG vs 키움`)과 라벨(`['SSG', '키움']`)을 거기서 만든다.
+   * 저장소 규칙도 같은 방향이다 (`docs/adr/0013-team-name-notation.md` — 기능은 축약명,
+   * 정식명은 표시에만).
+   *
+   * ⚠️ 전에 이 주석은 *"이벤트 제목·선택지 라벨의 정식명과 형식이 다르다"* 였다. 틀렸을 뿐
+   * 아니라 **맞춰 볼 수 없다는 뜻으로 읽혀서** 더 나빴다 — 같은 문자열이라 그냥 비교된다.
+   */
   awayTeamName: string
   homeTeamName: string
   awayScore: number
