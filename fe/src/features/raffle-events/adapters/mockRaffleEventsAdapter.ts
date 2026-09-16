@@ -133,7 +133,7 @@ function seedRows(): MockRow[] {
   return [
     {
       id: '12',
-      title: '9월 KBO 구단 굿즈 세트 응모',
+      title: '9월 가을야구 기념 응모',
       stored: 'OPEN',
       opensAt: at(-3 * DAY),
       closesAt: at(4 * DAY),
@@ -153,7 +153,7 @@ function seedRows(): MockRow[] {
     },
     {
       id: '11',
-      title: '10월 잠실 직관 티켓 응모',
+      title: '10월 야구장 나들이 응모',
       stored: 'OPEN',
       // 아직 열리지 않았다. 그래도 status 는 OPEN 으로 나간다.
       opensAt: at(2 * DAY),
@@ -174,7 +174,7 @@ function seedRows(): MockRow[] {
     },
     {
       id: '10',
-      title: '8월 사인볼 응모',
+      title: '8월 팬 감사 응모',
       stored: 'OPEN',
       opensAt: at(-20 * DAY),
       // 마감은 지났는데 아직 추첨을 돌리지 않았다. 관리자 추첨(-374)이 노리는 줄이다.
@@ -195,6 +195,14 @@ function seedRows(): MockRow[] {
     },
     {
       id: '9',
+      /*
+        🔴 **이 줄만 제목과 상품이 거의 같다. 일부러 남긴다** (S15P21A503-692).
+
+        다른 씨앗은 제목이 상품명을 되풀이하지 않게 고쳤지만, **백엔드 시드가 실제로 이
+        형식을 쓴다** (`be/prisma/seed.ts` 의 `8월 잠실 시즌권 응모`). 전부 고치면 목업이
+        실제 응답보다 깨끗해져서, 제목과 상품이 겹치는 카드가 어떻게 보이는지 연동 전까지
+        한 번도 눈에 띄지 않는다. 제목은 관리자 자유 입력이라 FE 가 막을 수도 없다.
+      */
       title: '8월 잠실 시즌권 응모',
       stored: 'DRAWN',
       opensAt: at(-40 * DAY),
@@ -231,7 +239,7 @@ function seedRows(): MockRow[] {
         것이 아니라 이벤트를 나눠 둔다 — 번호 하나가 확인할 경우 하나다.
       */
       id: '8',
-      title: '7월 올스타전 티켓 응모',
+      title: '7월 올스타 위크 응모',
       stored: 'DRAWN',
       opensAt: at(-70 * DAY),
       closesAt: at(-60 * DAY),
@@ -266,7 +274,7 @@ function seedRows(): MockRow[] {
         다른 화면이어야 한다.
       */
       id: '7',
-      title: '7월 구단 유니폼 응모',
+      title: '7월 여름 팬 이벤트 응모',
       stored: 'DRAWN',
       opensAt: at(-80 * DAY),
       closesAt: at(-72 * DAY),

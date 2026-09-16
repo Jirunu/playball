@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { ROUTE_PATHS } from '@/app/routePaths'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
 import type { RaffleEventsPage } from '@/features/raffle-events/model/types'
 
@@ -17,10 +19,37 @@ import RaffleCard from './RaffleCard'
 const PAGE = 1
 const PAGE_SIZE = 20
 
+/**
+ * 라임 면 위의 네이비 버튼 (S15P21A503-692).
+ *
+ * **라임 위에 라임 버튼을 두면 경계가 안 보인다** — `AppHeader` 의 충전 버튼이 같은 이유로
+ * 네이비를 쓴다. `focus-visible:ring-offset-lime` 도 그래서 필요하다: 기본 오프셋은 흰색이라
+ * 라임 위에서 흰 테두리가 떠 보인다.
+ */
+const GO_BET_BUTTON =
+  'shrink-0 rounded-full bg-navy px-5 py-2.5 font-medium text-n-0 outline-none hover:bg-navy-l1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 focus-visible:ring-offset-lime'
+
 export default function RaffleListPage() {
   const [result, setResult] = useState<RaffleEventsPage | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
   const [retryCount, setRetryCount] = useState(0)
+
+  /*
+    마감 카운트다운이 쓰는 시각 (S15P21A503-692).
+
+    **타이머는 이 화면에 하나뿐이다.** 카드마다 걸면 한 화면에 20개가 생기고, 값이 서로
+    미세하게 어긋나 같은 순간에 다른 분을 가리킨다. 시작 전 판정(`isBeforeOpen`)도 같은
+    값을 본다 — 한 카드가 두 시계를 볼 이유가 없다.
+
+    1초 간격이다. 표기는 분까지라 60번 중 59번은 같은 글자를 다시 그리지만, 12시간 경계를
+    초 단위로 정확히 잡으려면 이 간격이 필요하다 (`PublicEventList` 와 같은 판단).
+  */
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -38,13 +67,48 @@ export default function RaffleListPage() {
   return (
     <section aria-labelledby="raffle-events-title">
       <div>
-        <p className="text-body-sm font-medium text-n-400">응모 이벤트</p>
-        <h1 id="raffle-events-title" className="mt-1 text-h1">
-          응모 목록
+        {/*
+          눈썹 문구(`응모 이벤트`)를 뺐다 (S15P21A503-692). 바로 아래 제목이 같은 말을 한 번
+          더 하고 있었다.
+        */}
+        <h1 id="raffle-events-title" className="text-h1">
+          응모 이벤트 목록
         </h1>
-        <p className="mt-2 text-body-sm text-n-400">
-          마일리지를 넣고 추첨을 기다립니다. 로그인 없이도 열려 있는 이벤트를 확인할 수 있습니다.
-        </p>
+        {/*
+          설명이 무엇을 말해야 하는가 (S15P21A503-692). 전에는 *"마일리지를 넣고 추첨을
+          기다립니다"* 로 **무엇인지**를 말했는데, 사용자가 실제로 몰라서 헷갈리는 것은
+          **여러 번 넣어도 되는가**다. 비로그인 조회 가능 여부는 화면이 이미 증명한다.
+        */}
+        <p className="mt-2 text-body-sm text-n-400">응모는 마감 전까지 여러 번 참여할 수 있어요.</p>
+      </div>
+
+      {/*
+        마일리지를 어디서 얻는지 알린다 (S15P21A503-692).
+
+        🔴 **충전이 아니라 베팅으로 쌓인다.** `mileage_grants.betId` 가 UNIQUE 이고 백엔드
+        DTO 가 *"베팅액의 10% 를 적립 시점에 계산해 둔 값"* 이라고 적어 두었다 — 충전에는
+        적립이 붙지 않는다. 충전으로 안내하면 돈을 넣고도 마일리지가 안 생긴다.
+
+        **라임 면을 쓴다.** 응모 화면에 온 사람은 마일리지를 쓰러 왔는데 **그것을 어디서
+        얻는지 모르는 것**이 이 화면에서 막히는 첫 지점이고, 답이 이 화면 밖(베팅)에 있다.
+        작은 회색 한 줄로는 그 길을 알릴 수 없다.
+
+        ⚠️ 헤더의 `충전 ›` 과 카드의 `진행 중` 칩도 라임이다. 면이 가장 넓은 이것이 먼저
+        읽히지만, **한 화면의 라임이 셋**이라는 사실은 남는다 (결과 문서에 적었다).
+      */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-lg bg-lime px-6 py-4">
+        <div className="min-w-0">
+          {/*
+            **어디서 쌓이는가**를 크게 쓴다. 비율(10%)은 그 다음 질문이라 괄호로 내린다 —
+            이 화면에서 막히는 것은 "얼마나" 가 아니라 "어디서" 다.
+          */}
+          <p className="break-keep text-h3 text-navy">마일리지는 베팅 참여 시 쌓여요!</p>
+          {/* 라임 위에서는 `n-400` 이 흐려진다. 디자인시스템의 라임 전용 글자색을 쓴다. */}
+          <p className="mt-0.5 break-keep text-body-sm text-lime-tx">(베팅액의 10%)</p>
+        </div>
+        <Link className={GO_BET_BUTTON} to={ROUTE_PATHS.events}>
+          베팅하러 가기 <span aria-hidden="true">›</span>
+        </Link>
       </div>
 
       {/*
@@ -93,14 +157,26 @@ export default function RaffleListPage() {
         )}
         {result && result.items.length > 0 && (
           <>
+            {/*
+              🔴 **`items.length` 를 쓰지 않는다** (S15P21A503-692). 목록에는 마감·추첨 완료도
+              함께 오므로, 그 수를 `진행 중 이벤트 N개` 라고 부르면 **틀린 말**이 된다.
+              시작 전(`opensAt` 이 미래)도 빼고 센다 — 서버 `status` 에는 그 구분이 없다.
+            */}
             <p className="mb-3 text-body-sm text-n-400">
-              최신 이벤트{' '}
-              <span className="text-metric-sm tabular-nums text-navy">{result.items.length}</span>개
+              진행 중 이벤트{' '}
+              <span className="text-metric-sm tabular-nums text-navy">
+                {
+                  result.items.filter(
+                    (event) => event.status === 'OPEN' && new Date(event.opensAt).getTime() <= now,
+                  ).length
+                }
+              </span>
+              개
             </p>
             <ul className="space-y-3">
               {result.items.map((event) => (
                 <li key={event.id}>
-                  <RaffleCard event={event} />
+                  <RaffleCard event={event} now={now} />
                 </li>
               ))}
             </ul>
