@@ -257,6 +257,22 @@ export default function EventOddsPanel({
           {options.map((option) => {
             const odds = formatOdds(scaleOdds(option.oddsBp, progress))
             const selected = selectedOptionIndex === option.optionIndex
+            const teamColor = teamColorOf(teamNameOf(option.label))
+
+            /*
+              고른 카드는 **그 팀의 구단색**을 입는다 — 바에서 고른 칸과 같은 색이라 무엇을
+              골랐는지 두 번 확인할 필요가 없다.
+
+              면을 꽉 채우지 않고 8%(`14`) 만 깐다. 꽉 채우면 글자를 흰색으로 바꿔야 하는데
+              한화 이글스는 흰 글씨 대비가 3.37 로 AA 미달이다(`teamColor.ts`). 테두리만
+              원색으로 세우면 비텍스트 대비 3:1 은 열 팀 모두 넘는다.
+
+              색표에 없는 팀은 `OPTION_SELECTED`(네이비)로 남는다. 색을 지어내지 않는다.
+            */
+            const selectedTone =
+              selected && teamColor !== undefined
+                ? { borderColor: teamColor, backgroundColor: `${teamColor}14` }
+                : undefined
 
             /*
               배당은 카드 **오른쪽 아래**에 둔다. 팀 이름과 한 줄로 맞추면 긴 팀 이름이 배당을
@@ -265,14 +281,19 @@ export default function EventOddsPanel({
             const figure = (
               <span className="mt-4 flex items-baseline justify-end gap-1.5">
                 <span className="text-body-sm text-n-400">{label}</span>
-                <span className="text-metric-md tabular-nums">{oddsText(odds)}</span>
+                {/*
+                  이 화면에서 **가장 큰 숫자**다 (`text-metric-lg`, 디자인 시스템의 최대치).
+                  제목과 같은 크기이고 그 위는 없다 — 토큰에 없는 크기를 지어내지 않는다
+                  (`styling.md`).
+                */}
+                <span className="text-metric-lg tabular-nums">{oddsText(odds)}</span>
               </span>
             )
 
             return (
               <li className="min-w-0" key={option.optionIndex}>
                 {selectable ? (
-                  <label className={selected ? OPTION_SELECTED : OPTION_IDLE}>
+                  <label className={selected ? OPTION_SELECTED : OPTION_IDLE} style={selectedTone}>
                     {/*
                       라디오를 감추지 않는다. 테두리 색만으로 선택을 알리면 색을 구분하지
                       못하는 사용자에게 아무것도 전달되지 않는다.
