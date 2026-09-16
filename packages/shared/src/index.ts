@@ -5,6 +5,8 @@
 // TypeScript 는 './x.js' 를 './x.ts' 로 해석하므로 CJS 산출물도 그대로 동작한다.
 // 스펙 파일은 빌드 대상이 아니라(tsconfig.build.json 이 제외) 확장자를 붙이지 않았다.
 
+export { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from './charge-amount.js';
+
 export {
   BET_EIP712_TYPES,
   CLAIM_EIP712_TYPES,

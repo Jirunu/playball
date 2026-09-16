@@ -2,6 +2,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from '@app/shared';
 import { BALANCE_SELECT, availableForBet } from '../src/balance/ledger';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
@@ -250,12 +251,40 @@ describe('포인트 충전 (e2e)', () => {
       // 형식은 멀쩡한 정수라 정규식을 통과하고 BigInt 변환도 성공한다. 그대로 INSERT 하면
       // point_transactions.amount 의 BIGINT 범위를 벗어나 500 이 난다 (S15P21A503-306).
       ['금액이 BIGINT 범위 초과', { amount: '99999999999999999999' }],
+      // 건당 상·하한 (S15P21A503-660). 접수한 뒤 누적 한도에서 떨어지면 결과가
+      // REFUND_REQUIRED: 로 남아 사람이 환불을 확인해야 한다 — 그 전에 끊는다.
+      [
+        '금액이 건당 하한 미만',
+        { amount: (BigInt(CHARGE_AMOUNT_MIN) - 1n).toString() },
+      ],
+      [
+        '금액이 건당 상한 초과',
+        { amount: (BigInt(CHARGE_AMOUNT_MAX) + 1n).toString() },
+      ],
       ['결제 결과가 목록 밖', { paymentResult: 'PENDING' }],
       ['결제 식별자가 빈 문자열', { paymentId: '' }],
     ])('%s 이면 400 이다', async (_label, overrides) => {
       const response = await post(token, body(overrides)).expect(400);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    /**
+     * 🔴 **400 과 `REFUND_REQUIRED:` 는 다른 실패다.** 건당 범위 밖은 원장 줄을 만들지
+     * 않고, 누적 한도 초과는 줄을 만든 뒤 `FAILED` 로 남긴다(201). 화면이나 운영이 둘을
+     * 같게 다루면 환불 대상을 놓치거나 없는 대상을 찾는다.
+     */
+    it('건당 범위 밖은 원장 줄을 만들지 않는다', async () => {
+      const where = { paymentId: 'mock-pay-out-of-range' };
+      await post(
+        token,
+        body({
+          ...where,
+          amount: (BigInt(CHARGE_AMOUNT_MAX) + 1n).toString(),
+        }),
+      ).expect(400);
+
+      expect(await prisma.pointTransaction.count({ where })).toBe(0);
     });
 
     it('정의되지 않은 필드를 보내면 400 이다', async () => {

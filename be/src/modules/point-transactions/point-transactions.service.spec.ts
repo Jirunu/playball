@@ -1,5 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from '@app/shared';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
@@ -566,15 +567,105 @@ describe('PointTransactionsService.createCharge — amount 범위', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('경계값(BIGINT 최댓값)은 정상 처리한다', async () => {
+  /**
+   * ⚠️ **이 스펙은 S15P21A503-660 에서 기대가 뒤집혔다.**
+   *
+   * 660 이전에는 업무 상한이 없어서 `BIGINT` 최댓값이 정상 접수됐다. 이제 건당 상한
+   * (`CHARGE_AMOUNT_MAX`)이 생겨 그 값은 거절된다 — **`MAX_BIGINT` 가드가 죽은 것이 아니라
+   * 더 좁은 검사가 뒤이어 걸리는 것이다.** 가드 자체의 동작은 그대로다(위 스펙).
+   */
+  it('BIGINT 최댓값은 이제 건당 상한에 걸린다', async () => {
+    const { service, create } = createService();
+
+    await expect(
+      service.createCharge(USER, request({ amount: '9223372036854775807' })),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.VALIDATION_FAILED,
+      status: HttpStatus.BAD_REQUEST,
+    });
+
+    expect(create).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 건당 금액 상·하한 (S15P21A503-660).
+ *
+ * 🔴 **원장 줄을 만들기 전에 끊는다.** 접수한 뒤 누적 한도에서 떨어지면 결과가
+ * `FAILED` + `REFUND_REQUIRED:`(사람이 환불해야 하는 표식)로 남는다 — 입력값 실수 때문에
+ * 운영 업무가 생기는 것을 막는 것이 이 검사의 목적이다.
+ *
+ * 값은 `@app/shared` 한 벌이다. 화면과 서버가 같은 파일을 보므로 여기서도 상수를 import 해
+ * 쓴다 — 숫자를 다시 적으면 그 순간 두 벌이 된다.
+ */
+describe('PointTransactionsService.createCharge — 건당 금액 상·하한', () => {
+  const MIN = BigInt(CHARGE_AMOUNT_MIN);
+  const MAX = BigInt(CHARGE_AMOUNT_MAX);
+
+  it('하한 미만은 400 이고 원장 줄을 만들지 않는다', async () => {
+    const { service, create } = createService();
+
+    await expect(
+      service.createCharge(USER, request({ amount: (MIN - 1n).toString() })),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.VALIDATION_FAILED,
+      status: HttpStatus.BAD_REQUEST,
+    });
+
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('상한 초과는 400 이고 원장 줄을 만들지 않는다', async () => {
+    const { service, create } = createService();
+
+    await expect(
+      service.createCharge(USER, request({ amount: (MAX + 1n).toString() })),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.VALIDATION_FAILED,
+      status: HttpStatus.BAD_REQUEST,
+    });
+
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  // 경계에서 한 칸 어긋나면 실제로 허용해야 하는 금액이 영영 거절된다.
+  it('하한·상한 경계값은 통과한다', async () => {
+    for (const amount of [MIN, MAX]) {
+      const { service } = createService();
+
+      const response = await service.createCharge(
+        USER,
+        request({ amount: amount.toString() }),
+      );
+
+      expect(response.status).toBe('PAID');
+    }
+  });
+
+  /**
+   * 🔴 거절 경로도 막는다. `REJECTED` 는 원장 줄을 `FAILED` 로 **바로 넣는데**, 범위 밖
+   * 금액이 그 줄에 적히면 나중에 금액으로 조회·집계할 때 말이 안 되는 값이 섞인다.
+   */
+  it('결제 거절 요청도 범위 밖이면 400 이다', async () => {
+    const { service, create } = createService();
+
+    await expect(
+      service.createCharge(
+        USER,
+        request({ amount: '1', paymentResult: 'REJECTED' }),
+      ),
+    ).rejects.toMatchObject({ code: ERROR_CODES.VALIDATION_FAILED });
+
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('어느 필드가 틀렸는지 details 로 알린다', async () => {
     const { service } = createService();
 
-    // 경계에서 한 칸 어긋나면 실재 가능한 금액이 영영 거절된다.
-    const response = await service.createCharge(
-      USER,
-      request({ amount: '9223372036854775807' }),
-    );
-
-    expect(response.status).toBe('PAID');
+    await expect(
+      service.createCharge(USER, request({ amount: '1' })),
+    ).rejects.toMatchObject({
+      details: [{ field: 'amount', reasons: expect.any(Array) as string[] }],
+    });
   });
 });

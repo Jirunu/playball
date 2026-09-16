@@ -1,6 +1,8 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  CHARGE_AMOUNT_MAX,
+  CHARGE_AMOUNT_MIN,
   CHARGE_STATUSES,
   MOCK_PAYMENT_RESULTS,
   POINT_DIRECTIONS,
@@ -44,6 +46,12 @@ const REJECTED = MOCK_PAYMENT_RESULTS[1];
 
 /** 화면의 자산 축 중 원장이 답할 수 없는 쪽. 마일리지는 이 표에 줄이 없다(ADR-0008). */
 const MILEAGE = ASSETS[1];
+
+// 건당 충전 금액의 상·하한 (S15P21A503-660). 값은 `@app/shared` 한 벌이고 화면도 같은 것을
+// 본다 — 여기서 숫자를 다시 적으면 그 순간 두 벌이 되어 "화면은 통과, 서버는 거절" 이 난다.
+// 비교는 `BIGINT` 컬럼과 같은 bigint 로 한다.
+const MIN_CHARGE = BigInt(CHARGE_AMOUNT_MIN);
+const MAX_CHARGE = BigInt(CHARGE_AMOUNT_MAX);
 
 /**
  * 한도 초과 사유별 사용자 문구 (S15P21A503-648).
@@ -215,6 +223,32 @@ export class PointTransactionsService {
           {
             field: 'amount',
             reasons: ['amount 가 처리 가능한 범위를 넘었습니다.'],
+          },
+        ],
+      );
+    }
+
+    // 🔴 **업무 상·하한** (S15P21A503-660). 위 가드보다 좁아서 사실상 여기서 걸린다 —
+    // 그래도 **위쪽을 지우면 안 된다.** 저쪽은 *"컬럼에 담을 수 없다"*, 이쪽은 *"업무가
+    // 허용하지 않는다"* 로 판단 근거가 다르고, 업무 상한이 나중에 올라가도 컬럼 보호는
+    // 남아야 한다.
+    //
+    // **원장 줄을 만들기 전에 끊는 것이 요점이다.** 접수한 뒤 누적 한도(`grantSoft`)에서
+    // 떨어지면 결과가 `FAILED` + `REFUND_REQUIRED:` — 사람이 환불을 확인해야 하는 표식이
+    // 입력값 실수 때문에 찍힌다. 거절(`REJECTED`) 분기보다 앞에 둔 이유도 같다. 그쪽은
+    // 줄을 바로 `FAILED` 로 넣는데, 범위 밖 금액이 그 줄에 적히면 나중에 금액으로
+    // 조회·집계할 때 말이 안 되는 값이 섞인다.
+    if (amount < MIN_CHARGE || amount > MAX_CHARGE) {
+      throw new AppException(
+        ERROR_CODES.VALIDATION_FAILED,
+        HttpStatus.BAD_REQUEST,
+        '입력값이 올바르지 않습니다.',
+        [
+          {
+            field: 'amount',
+            reasons: [
+              `amount 는 ${CHARGE_AMOUNT_MIN} 이상 ${CHARGE_AMOUNT_MAX} 이하여야 합니다.`,
+            ],
           },
         ],
       );
