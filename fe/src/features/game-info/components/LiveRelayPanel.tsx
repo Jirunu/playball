@@ -20,14 +20,21 @@ import type { GameRelay, RelayBases, RelayGameStatus } from '@/features/game-inf
  * `model/relayTypes.ts` 의 `GameRelay` 주석에 있다. 여기 있는 것은 전부 지금 경기장에서
  * 벌어지고 있는 사실이다.
  */
-export default function LiveRelayPanel({ eventId }: { eventId: string }) {
+export default function LiveRelayPanel({
+  eventId,
+  startsCollapsed,
+}: {
+  eventId: string
+  /** 이벤트 상태가 정한다 (S15P21A503-656) */
+  startsCollapsed?: boolean
+}) {
   /*
     🔴 **`key` 로 경기마다 새로 만든다** (S15P21A503-655). 아래 껍데기가 "접힘" 을 상태로
     들고 있어서, 다른 경기로 옮겼는데 그 상태가 남아 있으면 **중계가 있는 경기에서 영역이
     안 보인다.** 효과 안에서 되돌리면 렌더가 한 번 더 돌고 oxlint 의
     `react/set-state-in-effect` 에 걸린다.
   */
-  return <RelayPanelShell key={eventId} eventId={eventId} />
+  return <RelayPanelShell key={eventId} eventId={eventId} startsCollapsed={startsCollapsed} />
 }
 
 /**
@@ -37,7 +44,13 @@ export default function LiveRelayPanel({ eventId }: { eventId: string }) {
  * 않는다 — 카드 면이 생기면서(`-655`) 그 빈 껍데기가 눈에 띄게 됐다. 접는 **판단** 자체는
  * 원래 있던 규칙이고(`RelayFeed` 의 `onUnavailable`), 카드가 없던 때는 본문만 비우면 됐다.
  */
-function RelayPanelShell({ eventId }: { eventId: string }) {
+function RelayPanelShell({
+  eventId,
+  startsCollapsed,
+}: {
+  eventId: string
+  startsCollapsed?: boolean
+}) {
   const [collapsed, setCollapsed] = useState(false)
   /** 폴링 효과가 이 함수를 의존성으로 들고 있다. **매 렌더 새로 만들면 폴링이 다시 시작된다.** */
   const collapse = useCallback(() => setCollapsed(true), [])
@@ -49,6 +62,7 @@ function RelayPanelShell({ eventId }: { eventId: string }) {
       id="live-relay-title"
       title="실시간 중계"
       note="중계사가 제공하는 경기 기록입니다. 승부 예측이나 추천을 제공하지 않습니다."
+      startsCollapsed={startsCollapsed}
     >
       {/*
           🔴 **로그인한 방문자에게만 조회한다.**

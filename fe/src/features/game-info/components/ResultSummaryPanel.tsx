@@ -28,11 +28,19 @@ type PanelState =
  * 균형을 맞춰 쓴 문단이고, 프론트는 **그대로 렌더한다** — 자르거나 일부만 강조하지 않는다.
  * 화면이 새로 만드는 표현(제목·부제)에도 예측·추천을 넣지 않는다.
  */
-export default function ResultSummaryPanel({ eventId }: { eventId: string }) {
+export default function ResultSummaryPanel({
+  eventId,
+  startsCollapsed,
+}: {
+  eventId: string
+  /** 이벤트 상태가 정한다 (S15P21A503-656) */
+  startsCollapsed?: boolean
+}) {
   return (
     <InfoPanel
       id="result-summary-title"
       title="경기 결과 요약"
+      startsCollapsed={startsCollapsed}
       note="경기 기록을 바탕으로 정리한 내용입니다. 승부 예측이나 추천을 제공하지 않습니다."
     >
       {/*

@@ -25,11 +25,19 @@ type PanelState =
  * 🔴 **승패 예측·확률·추천 문구를 넣지 않는다** (`ai/CLAUDE.md`). 여기 있는 것은 전부 이미
  * 공개된 사실이고, 판단은 사용자 몫이다.
  */
-export default function PregameBriefPanel({ eventId }: { eventId: string }) {
+export default function PregameBriefPanel({
+  eventId,
+  startsCollapsed,
+}: {
+  eventId: string
+  /** 이벤트 상태가 정한다 (S15P21A503-656) */
+  startsCollapsed?: boolean
+}) {
   return (
     <InfoPanel
       id="pregame-brief-title"
       title="경기 정보"
+      startsCollapsed={startsCollapsed}
       note="이미 공개된 기록입니다. 승부 예측이나 추천을 제공하지 않습니다."
     >
       {/*

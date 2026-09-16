@@ -19,7 +19,12 @@ import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/p
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import { formatPool } from '@/features/betting-events/lib/odds'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
-import { LiveRelayPanel, PregameBriefPanel, ResultSummaryPanel } from '@/features/game-info'
+import {
+  aiPanelVisibility,
+  LiveRelayPanel,
+  PregameBriefPanel,
+  ResultSummaryPanel,
+} from '@/features/game-info'
 import BettingEventStatusChip from './BettingEventStatusChip'
 import EventOddsPanel from './EventOddsPanel'
 
@@ -131,55 +136,69 @@ function EventDetailContent({ id }: { id: string }) {
           */}
           <BettingSection event={state.event} fetchedAt={state.fetchedAt} />
           {/*
-            사전 정보는 **스스로 조회한다.** 여기서 함께 받아 내려주면 그 조회가 실패할 때
-            상세 화면 전체가 실패한다 — 배당과 베팅은 이 정보 없이도 멀쩡해야 한다
+            AI 정보 영역 셋. 시간 순서(경기 전 → 경기 중 → 경기 후)대로 둔다.
+
+            셋 다 **스스로 조회한다.** 여기서 함께 받아 내려주면 그 조회가 실패할 때 상세
+            화면 전체가 실패한다 — 배당과 베팅은 이 정보 없이도 멀쩡해야 한다
             (S15P21A503-323).
 
-            🔴 **`game` 이 없으면 영역 자체를 만들지 않는다** (S15P21A503-580). `null` 은
-            관리자가 손으로 만든 이벤트라는 뜻이고, 붙일 경기가 없으니 사전 정보도 **영원히
-            생기지 않는다.** 그래도 그리면 404 를 받아 "준비 중" 으로 접히는데, 그 문구는
-            *기다리면 생긴다*(`PREGAME_BRIEF_NOT_READY`)는 뜻이라 사용자가 오지 않을 것을
-            기다리게 된다. 두 상태는 다르다.
-
-            **`game.status` 로는 거르지 않는다.** 종료·취소된 경기에 사전 정보를 보여줄
-            것인가는 별개 판단이고, 이 티켓은 지금 동작을 바꾸지 않는다.
-          */}
-          {state.event.game !== null && <PregameBriefPanel eventId={id} />}
-          {/*
-            실시간 중계 (S15P21A503-581). 사전 정보와 같은 스위치를 쓴다 — `game` 이 `null`
-            이면 붙일 경기가 없어 중계도 영원히 생기지 않는다.
-
-            **`game.status` 로는 거르지 않는다.** 경기 시작 전에도 200 이고 스코어보드(팀·
-            구장·선발)는 채워져 온다. 애초에 그 값에는 *"진행 중"* 이 없어서 지금 경기 중인지
-            판정할 수도 없다 — 그것은 중계 응답의 `status` 만 말해 준다.
+            🔴 **무엇을 띄울지는 `aiPanelVisibility` 하나가 정한다** (S15P21A503-656).
+            전에는 조건이 세 줄로 흩어져 있었고 상태를 제대로 보지 않아, 정산까지 끝난
+            경기에도 순위·전적이 베팅 전과 똑같이 펼쳐져 있었다.
 
             🔴 **로그인 조건은 패널 안에 있다.** 이 영역만 인증이 필요하고, 비로그인으로
-            부르면 401 이 멀쩡한 방문자의 세션을 내린다. 조회하는 컴포넌트를 아예 마운트하지
-            않는 방식으로 `LiveRelayPanel` 이 막는다 — 그 파일의 🔴 주석을 읽는다.
+            부르면 401 이 멀쩡한 방문자의 세션을 내린다 (S15P21A503-602). 그래서 안 보이는
+            패널은 **그리지 않는다** — 숨긴 것도, 접힌 것도 열기 전에는 요청이 안 나간다.
           */}
-          {state.event.game !== null && <LiveRelayPanel eventId={id} />}
-          {/*
-            경기 결과 요약 (S15P21A503-582).
-
-            🔴 **여기만 `game.status` 로 거른다.** 위의 둘은 일부러 거르지 않았고 그 이유가
-            각각 적혀 있는데, 사후 요약은 그 이유가 둘 다 성립하지 않는다.
-
-              SCHEDULED  아직 안 끝났으니 404 가 확정이다
-              CANCELLED  결과가 없으니 404 가 **영원하다**
-              FINISHED   여기서만 의미가 있다
-
-            🔴 취소된 경기에 "아직 준비되지 않았습니다" 를 띄우면 **거짓말이다** — 오지 않을
-            것을 기다리게 만든다. 예정된 경기도 마찬가지로, 시작도 안 한 경기 밑에 "경기 결과
-            요약" 이라는 제목이 붙는 것 자체가 노이즈다. 그 시점에 볼 것은 사전 정보다.
-
-            요청이 주는 것은 부수 효과이고, 판단 근거는 **화면이 거짓말을 하지 않는 것**이다.
-
-            시간 순서(경기 전 → 경기 중 → 경기 후)대로 중계 아래에 둔다.
-          */}
-          {state.event.game?.status === 'FINISHED' && <ResultSummaryPanel eventId={id} />}
+          <AiInfoPanels event={state.event} eventId={id} />
         </div>
       )}
     </section>
+  )
+}
+
+/**
+ * 경기 정보 · 실시간 중계 · 경기 결과 요약 (S15P21A503-656).
+ *
+ * 규칙표는 `features/game-info/lib/aiPanelVisibility.ts` 에 있다. 여기서는 **읽어서 그리기만**
+ * 한다 — 조건을 이 파일에 다시 적으면 규칙이 두 곳으로 갈라진다.
+ *
+ * 🔴 **`game` 이 없으면 상태와 무관하게 셋 다 없다** (S15P21A503-580). `null` 은 관리자가 손으로
+ * 만든 이벤트라는 뜻이고, 붙일 경기가 없으니 세 정보는 **영원히 생기지 않는다.** 그래도 그리면
+ * 404 를 받아 "아직 준비되지 않았습니다" 로 접히는데, 그 문구는 *기다리면 생긴다*는 뜻이라
+ * 사용자가 오지 않을 것을 기다리게 된다. 이 조건이 상태 규칙보다 먼저다.
+ */
+function AiInfoPanels({ event, eventId }: { event: BettingEventDetail; eventId: string }) {
+  if (event.game === null) return null
+
+  const visibility = aiPanelVisibility(event.status)
+
+  return (
+    <>
+      {visibility.pregame !== 'hidden' && (
+        <PregameBriefPanel eventId={eventId} startsCollapsed={visibility.pregame === 'collapsed'} />
+      )}
+      {visibility.relay !== 'hidden' && (
+        <LiveRelayPanel eventId={eventId} startsCollapsed={visibility.relay === 'collapsed'} />
+      )}
+      {visibility.summary !== 'hidden' && (
+        <ResultSummaryPanel
+          eventId={eventId}
+          startsCollapsed={visibility.summary === 'collapsed'}
+        />
+      )}
+      {/*
+        🔴 **취소된 이벤트에는 왜 없는지를 말한다.** 중계와 결과 요약이 통째로 사라지는데
+        아무 말이 없으면 "안 뜬 것" 처럼 보인다. 여기서 `"아직 준비되지 않았습니다"` 를 쓰지
+        않는 이유는 그것이 *기다리면 생긴다*는 뜻이기 때문이다 — 취소된 경기에는 영원히
+        생기지 않는다.
+      */}
+      {event.status === 'CANCELLED' && (
+        <p className="mt-4 rounded-lg border border-n-100 bg-n-0 px-6 py-4 text-body text-n-400">
+          취소된 경기입니다. 중계와 결과 요약은 제공되지 않습니다.
+        </p>
+      )}
+    </>
   )
 }
 

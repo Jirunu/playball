@@ -3,6 +3,10 @@ export { default as LiveRelayPanel } from './components/LiveRelayPanel'
 export { default as PregameBriefPanel } from './components/PregameBriefPanel'
 export { default as ResultSummaryPanel } from './components/ResultSummaryPanel'
 export type { PregameBrief, PregameTeamBrief, ResultSummary } from './model/types'
+// 상세 화면이 세 패널을 어떻게 띄울지 정하는 규칙 (S15P21A503-656). 판정 대상이 이 feature 의
+// 패널이라 규칙도 여기 둔다 — 부르는 쪽은 이벤트 상태만 넘긴다.
+export { aiPanelVisibility } from './lib/aiPanelVisibility'
+export type { AiPanelVisibility, PanelVisibility } from './lib/aiPanelVisibility'
 
 /*
   질의응답은 **다른 feature(`chatbot`)가 부른다.** 사전 정보·중계와 달리 화면이 이 feature

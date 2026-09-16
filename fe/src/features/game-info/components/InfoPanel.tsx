@@ -1,22 +1,31 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
 
+/*
+  🔴 **태그는 `h2` 로 두고 크기만 `text-h3` 로 낮춘다.** 문서 구조(`h1` 아래 `h2`)는 맞는데
+  `text-h2` 는 상세 제목(`h1`)과 같은 2rem 이라, 그대로 두면 AI 정보 영역이 베팅 카드보다
+  중요해 보인다.
+*/
+const PANEL = 'mt-4 rounded-lg border border-n-100 bg-n-0 p-6'
+const NOTE = 'mt-1 text-body-sm text-n-400'
+
 /**
- * AI 정보 영역 세 개가 공유하는 껍데기 (S15P21A503-655).
+ * AI 정보 영역 세 개가 공유하는 껍데기 (S15P21A503-655 · 접기는 S15P21A503-656).
  *
  * **세 곳에서 실제로 반복되던 모양**이라 추출했다 (`styling.md` §Socket Boundaries). 껍데기가
  * 세 벌로 흩어져 있어 이미 한 곳만 고쳐지는 중이었다 — `LoginNotice` 세 벌 중 한 벌에만
  * `underline-offset-4` 가 붙어 있었다.
  *
- * 🔴 **`-656`(이벤트 상태별 노출 규칙)이 이 파일을 이어받는다.** 접기/펴기가 붙을 자리도
- * 여기다. 그래서 지금은 **카드 면 · 제목 · 부제까지만** 둔다.
+ * `startsCollapsed` 를 주면 접힌 채로 시작하고 제목이 여닫는 버튼이 된다. 주지 않으면 늘
+ * 펼쳐져 있고 버튼도 없다 — **접을 수 있어야 하는 패널만 접힌다**(`lib/aiPanelVisibility.ts`).
  */
 export default function InfoPanel({
   id,
   title,
   note,
+  startsCollapsed,
   children,
 }: {
   /** `aria-labelledby` 로 제목과 영역을 잇는다. 셋이 한 화면에 있어 이름이 필요하다. */
@@ -24,21 +33,82 @@ export default function InfoPanel({
   title: string
   /** 🔴 승부 예측·추천을 제공하지 않는다는 고지. 문구는 부르는 쪽이 준다 */
   note: string
+  /** 접힌 채로 시작한다. 이벤트 상태가 정한다 (S15P21A503-656) */
+  startsCollapsed?: boolean
   children: ReactNode
 }) {
-  return (
-    <section aria-labelledby={id} className="mt-4 rounded-lg border border-n-100 bg-n-0 p-6">
-      {/*
-        🔴 **태그는 `h2` 로 두고 크기만 `text-h3` 로 낮춘다.** 문서 구조(`h1` 아래 `h2`)는
-        맞는데 `text-h2` 는 상세 제목(`h1`)과 같은 2rem 이라, 그대로 두면 AI 정보 영역이
-        베팅 카드보다 중요해 보인다.
-      */}
-      <h2 id={id} className="text-h3">
-        {title}
-      </h2>
-      <p className="mt-1 text-body-sm text-n-400">{note}</p>
+  if (startsCollapsed !== true) {
+    return (
+      <section aria-labelledby={id} className={PANEL}>
+        <h2 id={id} className="text-h3">
+          {title}
+        </h2>
+        <p className={NOTE}>{note}</p>
 
-      <div className="mt-4">{children}</div>
+        <div className="mt-4">{children}</div>
+      </section>
+    )
+  }
+
+  return (
+    <CollapsedPanel id={id} title={title} note={note}>
+      {children}
+    </CollapsedPanel>
+  )
+}
+
+/**
+ * 접힌 채로 시작하는 껍데기.
+ *
+ * 🔴 **닫혀 있으면 `children` 을 렌더하지 않는다.** 이 한 줄이 이 티켓의 핵심이다 —
+ * 패널이 마운트되는 순간 스스로 조회하므로, 그려 두고 숨기기만 하면 **안 보이는 영역이
+ * 요청을 보낸다.** 그 요청이 비로그인에게 401 로 돌아오면 멀쩡한 방문자의 세션이 내려간다
+ * (S15P21A503-602).
+ *
+ * 그래서 `<details>` 를 쓰지 않았다. 접근성·키보드가 공짜로 따라오지만 **접힌 동안에도 자식이
+ * DOM 에 있다.**
+ *
+ * 아이콘 대신 **글자로** 여닫는 상태를 말한다 (`styling.md` 의 아이콘 세트 미합의).
+ */
+function CollapsedPanel({
+  id,
+  title,
+  note,
+  children,
+}: {
+  id: string
+  title: string
+  note: string
+  children: ReactNode
+}) {
+  const [isOpen, setIsOpen] = useState(false)
+  const bodyId = `${id}-body`
+
+  return (
+    <section aria-labelledby={id} className={PANEL}>
+      {/* 제목이 버튼을 감싼다 — 버튼 안에 제목을 넣으면 `h2` 가 버튼의 내용 모델에 안 맞는다 */}
+      <h2 className="text-h3">
+        <button
+          id={id}
+          type="button"
+          aria-expanded={isOpen}
+          aria-controls={bodyId}
+          onClick={() => setIsOpen((previous) => !previous)}
+          className="flex w-full items-center justify-between gap-4 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-navy"
+        >
+          {title}
+          <span className="shrink-0 text-body-sm font-normal text-navy-l1 underline underline-offset-4">
+            {isOpen ? '접기' : '펼치기'}
+          </span>
+        </button>
+      </h2>
+      <p className={NOTE}>{note}</p>
+
+      {isOpen && (
+        <div className="mt-4" id={bodyId}>
+          {children}
+        </div>
+      )}
     </section>
   )
 }

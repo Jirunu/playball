@@ -31,7 +31,8 @@ const LATENCY_MS = 200
  * | `57` | 9/30 두산 vs LG | **한쪽만 비어 있다** — 대칭 확인용 |
  * | `56` | 9/28 삼성 vs KIA | 값이 하나도 없다 — 영역을 접는다 |
  * | `54` | 8/14 NC vs KT | 끝난 경기. **세 영역이 한 화면에 다 뜬다** |
- * | 그 외(`55`·`53`) | — | 씨앗 없음 → 404 `PREGAME_BRIEF_NOT_READY` |
+ * | `53` | 8/31 키움 vs SSG | 취소된 경기. **CANCELLED 노출 규칙 확인용** (S15P21A503-656) |
+ * | 그 외(`55`) | — | 씨앗 없음 → 404 `PREGAME_BRIEF_NOT_READY` |
  */
 const SEEDS: Record<string, unknown> = {
   // ① 전부 채워진 정상 경기
@@ -139,6 +140,44 @@ const SEEDS: Record<string, unknown> = {
     },
   },
 
+  /*
+    ⑤ 취소된 경기 (S15P21A503-656).
+
+    노출 규칙이 `CANCELLED` 에서 **경기 정보만 펼친다.** 중계도 결과 요약도 영원히 생기지
+    않지만 사전 정보는 취소 전에 이미 만들어져 있고, 그것은 여전히 사실이다.
+
+    🔴 **씨앗이 없으면 그 자리에 `"아직 준비되지 않았습니다"` 가 뜬다** — 취소된 경기에
+    *기다리면 생긴다*고 말하는 셈이라, 규칙이 의도한 것과 정반대가 된다. 그래서 채운다.
+  */
+  '53': {
+    gameId: '53',
+    generatedAt: '2026-08-31T03:00:00Z',
+    away: {
+      team: '키움',
+      rank: '9',
+      wins: '4',
+      losses: '11',
+      draws: '0',
+      winRate: '0.267',
+      gamesBehind: '6.5',
+      newsSummary: '키움은 최근 5경기에서 1승 4패를 기록했다.',
+      recentForm: '최근 5경기 1승 4패',
+      headToHead: '4승 0무 8패',
+    },
+    home: {
+      team: 'SSG',
+      rank: '3',
+      wins: '8',
+      losses: '7',
+      draws: '0',
+      winRate: '0.533',
+      gamesBehind: '2.0',
+      newsSummary: 'SSG는 최근 5경기에서 3승 2패를 기록했다.',
+      recentForm: '최근 5경기 3승 2패',
+      headToHead: '8승 0무 4패',
+    },
+  },
+
   // ③ 표에 쓸 값이 하나도 없다 — 영역을 "이용 불가" 로 접는 갈래
   '56': {
     gameId: '56',
@@ -185,7 +224,8 @@ const SEEDS: Record<string, unknown> = {
  * | `57` | `BEFORE` | 경기 전. 스코어보드만 있고 중계는 비어 있다. 30초 주기 |
  * | `56` | `RESULT` | 종료. **폴링이 멈추는 것을 본다** (검증 4) |
  * | `54` | `RESULT` | 끝난 경기. 사전 정보·결과 요약과 **같은 화면에 함께** 뜬다 |
- * | 그 외(`55`·`53`) | — | 씨앗 없음 → 404 `RELAY_NOT_AVAILABLE` (검증 6) |
+ * | `55` | `STARTED` | 베팅 마감 + 경기 진행 중. **CLOSED 노출 규칙 확인용** (S15P21A503-656) |
+ * | 그 외(`53`) | — | 씨앗 없음 → 404 `RELAY_NOT_AVAILABLE` (검증 6) |
  *
  * 🔴 **팀 이름은 `원정 vs 홈` 규칙을 따른다** (S15P21A503-590). 이벤트 목업의 제목·선택지가
  * BE 생성 워커와 같은 순서(`labels = [awayTeam, homeTeam]`)가 되면서, 그래서 `58` 은
@@ -199,13 +239,16 @@ const SEEDS: Record<string, unknown> = {
 /*
   경기 종료 후 요약 씨앗 (S15P21A503-582).
 
-  🔴 **`54` 하나만 둔다.** 목업 이벤트 중 `game.status` 가 `FINISHED` 인 것이 `54` 이고,
-  화면은 `FINISHED` 일 때만 이 영역을 그린다. 씨앗이 없는 다른 FINISHED 이벤트(시드 범위
-  밖의 id 는 전부 FINISHED 다)는 **"아직 준비되지 않음"** 갈래로 떨어져, 그 화면도 목업만으로
-  볼 수 있다.
+  🔴 **`54` 하나만 둔다.** 화면은 **이벤트가 `SETTLED` 일 때만** 이 영역을 그리고
+  (S15P21A503-656 `lib/aiPanelVisibility.ts`), 목업 이벤트 중 그 상태인 것이 `54` 뿐이다.
+  씨앗이 없는 다른 정산 이벤트(시드 범위 밖의 id)는 **"아직 준비되지 않음"** 갈래로 떨어져,
+  그 화면도 목업만으로 볼 수 있다.
 
-  ⚠️ **`53`(CANCELLED)·`58`(SCHEDULED)에는 두지 않는다.** 둬도 화면이 부르지 않는다 —
-  그쪽은 영역 자체가 안 그려진다. 씨앗을 두면 "왜 안 보이지" 를 씨앗에서 찾게 만든다.
+  ⚠️ 전에는 판정 근거가 `game.status === 'FINISHED'`(경기) 였다. `-656` 이 이벤트 상태로
+  옮겼다 — 둘은 다른 축이다.
+
+  ⚠️ **`53`(CANCELLED)·`58`(OPEN)에는 두지 않는다.** 둬도 화면이 부르지 않는다 — 그쪽은
+  영역 자체가 안 그려진다. 씨앗을 두면 "왜 안 보이지" 를 씨앗에서 찾게 만든다.
 
   문장은 사실 서술만 담는다. 승패 예측·추천 표현을 넣지 않는다 (`ai/CLAUDE.md`).
 */
@@ -307,6 +350,46 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
     stadium: '광주 기아 챔피언스 필드',
     weather: '맑음',
     broadChannel: 'KBSN',
+  },
+
+  /*
+    ⑤ 🔴 **베팅은 마감됐고 경기는 진행 중** (S15P21A503-656).
+
+    `55` 는 목업에서 **유일한 `CLOSED` 이벤트**이고, 노출 규칙이 그 상태에서 중계를 펼치라고
+    한다. 씨앗이 없으면 404 로 영역이 통째로 접혀 **규칙을 눈으로 확인할 수 없다.**
+
+    ⚠️ `gameStatus` 는 `SCHEDULED` 인데 중계는 `STARTED` 다 — **어긋난 것이 아니다.**
+    `KBO_GAME_STATUSES` 에는 *"진행 중"* 이 없어서(`SCHEDULED`·`FINISHED`·`CANCELLED`) 경기가
+    도는 동안에도 `SCHEDULED` 로 남는다. 지금 경기 중인지는 중계 응답만 안다.
+
+    홈이 한화(`#FC4E00`)라 **40px 점수의 대비가 가장 아슬아슬한 조합**도 여기서 보인다.
+  */
+  '55': {
+    status: 'STARTED',
+    awayTeamName: '롯데',
+    homeTeamName: '한화',
+    awayScore: 2,
+    homeScore: 4,
+    inning: 5,
+    topBottom: 'bottom',
+    ball: 1,
+    strike: 2,
+    out: 2,
+    bases: { first: false, second: true, third: false },
+    inningLine: {
+      away: ['0', '0', '1', '0', '1'],
+      home: ['2', '0', '0', '1', '1'],
+    },
+    // 초는 원정(롯데), 말은 홈(한화) 타자다.
+    recentPlays: [
+      '5회말 2사 2루, 문현빈 우전 안타로 1점 추가',
+      '5회말 1사, 채은성 좌익수 뜬공 아웃',
+      '5회초 2사 1루, 전준우 삼진',
+      '4회말 무사, 노시환 좌월 솔로 홈런',
+    ],
+    stadium: '대전 한화생명 볼파크',
+    weather: '흐림',
+    broadChannel: 'SBS Sports',
   },
 
   /*
