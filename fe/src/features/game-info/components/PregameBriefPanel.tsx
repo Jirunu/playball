@@ -133,40 +133,52 @@ function PanelBody({ state }: { state: PanelState }) {
 function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }) {
   return (
     <>
-      <table className="w-full table-fixed border-collapse text-body">
-        <caption className="sr-only">
-          {brief.away.team}와 {brief.home.team}의 경기 전 기록 비교
-        </caption>
-        <thead>
-          <tr>
-            <TeamHeader team={brief.away.team} side="원정" align="left" />
-            {/* 가운데 열에는 머리글을 두지 않는다. 행마다 범주 이름이 `th` 로 들어간다 */}
-            <th scope="col" className="w-24 pb-3">
-              <span className="sr-only">항목</span>
-            </th>
-            <TeamHeader team={brief.home.team} side="홈" align="right" />
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.label} className="border-t border-n-100">
-              {/* 양쪽 다 없는 행은 흐리게. 감추지는 않는다 — 감추면 비교 범주가 달라진다 */}
-              <td className={`py-2.5 text-right ${row.bothMissing ? 'text-n-400' : ''}`}>
-                {row.away}
-              </td>
-              <th
-                scope="row"
-                className="py-2.5 text-center text-body-sm font-medium whitespace-nowrap text-n-400"
-              >
-                {row.label}
+      {/*
+        🔴 **엠블럼을 표 뒤에 깐다** (S15P21A503-655). 값이 중앙선 쪽으로 붙는 좌우 대칭
+        표라 바깥쪽 절반이 늘 비어 있다 — 거기에 큰 엠블럼을 **연하게** 둔다.
+
+        표가 `relative` 라 워터마크 위에 그려진다 (둘 다 위치 지정 요소일 때 나중 것이
+        위로 온다). 겹치는 자리는 거의 없지만, 겹쳐도 10% 면 글자를 가리지 않는다.
+      */}
+      <div className="relative">
+        <TeamWatermark team={brief.away.team} side="left" />
+        <TeamWatermark team={brief.home.team} side="right" />
+
+        <table className="relative w-full table-fixed border-collapse text-body">
+          <caption className="sr-only">
+            {brief.away.team}와 {brief.home.team}의 경기 전 기록 비교
+          </caption>
+          <thead>
+            <tr>
+              <TeamHeader team={brief.away.team} side="원정" align="left" />
+              {/* 가운데 열에는 머리글을 두지 않는다. 행마다 범주 이름이 `th` 로 들어간다 */}
+              <th scope="col" className="w-24 pb-3">
+                <span className="sr-only">항목</span>
               </th>
-              <td className={`py-2.5 text-left ${row.bothMissing ? 'text-n-400' : ''}`}>
-                {row.home}
-              </td>
+              <TeamHeader team={brief.home.team} side="홈" align="right" />
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.label} className="border-t border-n-100">
+                {/* 양쪽 다 없는 행은 흐리게. 감추지는 않는다 — 감추면 비교 범주가 달라진다 */}
+                <td className={`py-2.5 text-right ${row.bothMissing ? 'text-n-400' : ''}`}>
+                  {row.away}
+                </td>
+                <th
+                  scope="row"
+                  className="py-2.5 text-center text-body-sm font-medium whitespace-nowrap text-n-400"
+                >
+                  {row.label}
+                </th>
+                <td className={`py-2.5 text-left ${row.bothMissing ? 'text-n-400' : ''}`}>
+                  {row.home}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
 
       {/* 뉴스 요약은 문단이라 표에 넣지 않는다. 두 팀을 같은 모양으로 나란히 둔다 */}
       <div className="mt-6 grid gap-4 sm:grid-cols-2">
@@ -180,15 +192,42 @@ function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }
 }
 
 /**
- * 팀 머리글 — 엠블럼 · 이름 · 원정/홈 · 구단색 띠.
+ * 표 뒤에 깔리는 큰 엠블럼 (S15P21A503-655).
  *
- * 띠와 엠블럼은 **장식이 아니라 좌우를 구분하는 표시**다. 그래서 색을 모르면 회색으로 두고
- * 로고가 없으면 아무것도 그리지 않는다 — 지어내지 않는다. 팀 이름이 글자로 함께 있어 색과
- * 그림이 유일한 전달 수단은 아니다.
+ * 🔴 **순수한 장식이다.** `alt=""` + `aria-hidden` 으로 보조기술에서 지운다 — 팀 이름은
+ * 머리글과 `caption` 에 글자로 있고, 이 그림은 같은 말을 흐리게 반복할 뿐이다. 클릭도
+ * 가로채지 않는다(`pointer-events-none`).
  *
- * 🔴 **엠블럼은 바깥쪽에 둔다** (S15P21A503-655). 원정은 왼쪽 끝, 홈은 오른쪽 끝 —
- * 좌우 대칭 표라 비어 있던 양 끝이 그 자리다. `alt` 를 비우는 이유는 바로 옆에 팀 이름이
- * 글자로 있어서다. 읽어 주면 같은 말을 두 번 한다.
+ * **10% 로 둔다.** 더 진하면 값 읽기를 방해하고, 더 옅으면 보이지 않는다. 구단색이 검정에
+ * 가까운 팀(KT·두산)과 밝은 팀(한화)이 같은 값에서 비슷하게 읽히는 지점이다.
+ *
+ * 좁은 화면에서는 **그리지 않는다** — 값이 화면 끝까지 차서 깔 자리가 없다.
+ */
+function TeamWatermark({ team, side }: { team: string; side: 'left' | 'right' }) {
+  const logo = teamLogoOf(team)
+  if (logo === undefined) return null
+
+  return (
+    <img
+      aria-hidden="true"
+      alt=""
+      src={logo}
+      className={`pointer-events-none absolute top-1/2 hidden w-40 -translate-y-1/2 opacity-10 select-none sm:block lg:w-52 ${
+        side === 'left' ? 'left-0' : 'right-0'
+      }`}
+    />
+  )
+}
+
+/**
+ * 팀 머리글 — 이름 · 원정/홈 · 구단색 띠.
+ *
+ * 띠는 **장식이 아니라 좌우를 구분하는 표시**다. 그래서 색을 모르면 회색으로 두고 지어내지
+ * 않는다 — 팀 이름이 글자로 함께 있어 색이 유일한 전달 수단은 아니다.
+ *
+ * 🔴 **여기에는 작은 엠블럼을 두지 않는다.** 같은 팀 로고가 머리글과 워터마크로 두 번 나오면
+ * 어지럽다. 이 영역에서 로고는 `TeamWatermark` 하나다 (중계 스코어보드는 워터마크가 없어서
+ * 거기서는 로고를 또렷하게 쓴다).
  */
 function TeamHeader({
   team,
@@ -200,26 +239,16 @@ function TeamHeader({
   align: 'left' | 'right'
 }) {
   const color = teamAccentOf(team)
-  const logo = teamLogoOf(team)
 
   return (
-    <th scope="col" className="pb-3">
+    <th scope="col" className={`pb-3 ${align === 'left' ? 'text-left' : 'text-right'}`}>
       <span
         aria-hidden="true"
         className="mb-2 block h-1 rounded-full bg-n-300"
         style={color === undefined ? undefined : { backgroundColor: color }}
       />
-      <span
-        className={`flex items-center gap-2 sm:gap-3 ${align === 'left' ? '' : 'flex-row-reverse'}`}
-      >
-        {logo === undefined ? null : (
-          <img alt="" src={logo} className="h-10 w-10 shrink-0 object-contain sm:h-12 sm:w-12" />
-        )}
-        <span className={align === 'left' ? 'text-left' : 'text-right'}>
-          <span className="break-keep text-h5">{team}</span>{' '}
-          <span className="text-body-sm font-normal text-n-400">({side})</span>
-        </span>
-      </span>
+      <span className="break-keep text-h5">{team}</span>{' '}
+      <span className="text-body-sm font-normal text-n-400">({side})</span>
     </th>
   )
 }
