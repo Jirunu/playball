@@ -7,6 +7,7 @@
   "setupFiles": ["<rootDir>/setup-env.ts"],
   "globalSetup": "<rootDir>/jest-e2e.setup.ts",
   "globalTeardown": "<rootDir>/jest-e2e.teardown.ts",
+  "testSequencer": "<rootDir>/e2e-sequencer.ts",
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   }
