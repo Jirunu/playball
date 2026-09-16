@@ -4,7 +4,10 @@
  */
 
 import { Logger } from '@nestjs/common';
+import { BET_STATUSES } from '@app/shared';
 import type { Prisma } from '../../generated/prisma/client';
+
+const CONFIRMED = BET_STATUSES[1];
 
 /** 베팅 금액 대비 마일리지 지급 비율 (10%) */
 export const MILEAGE_RATE_PERCENT = 10n;
@@ -38,7 +41,7 @@ export async function grantMileageForSettledEvent(
   const confirmedBets = await tx.bet.findMany({
     where: {
       eventId,
-      status: 'CONFIRMED',
+      status: CONFIRMED,
     },
     select: {
       id: true,
