@@ -14,6 +14,8 @@ import {
 } from '../clients/chain/finality.port';
 import type { Env } from '../common/config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
+import type { Prisma } from '../generated/prisma/client';
+import { parseBetRejected } from '../indexer/handlers/args';
 import { REORG_REASON, truncateReason } from './reorg-reason';
 
 const CHARGE = POINT_DIRECTIONS[0];
@@ -43,6 +45,38 @@ interface ReorgedEvent {
   eventName: string;
   txHash: string;
   logIndex: number;
+  /**
+   * 로그 인수. `BET_ARGS` 갈래만 읽는다 (S15P21A503-640).
+   *
+   * 스키마가 `args Json` 이라 널이 아니다 — 선택 필드로 두면 도달하지 않는 분기가 생긴다.
+   */
+  args: Prisma.JsonValue;
+}
+
+/**
+ * 표식 시도 한 건의 결과 (S15P21A503-640).
+ *
+ * 🔴 **`flagged` 와 `alerted` 는 따로다.** 예전에는 건수만 돌려주고 호출자가
+ * `flagged > 0` 으로 경보를 셌는데, 거절 갈래는 **0건일 때 경보가 난다**. 하나로 묶으면
+ * 로그는 나가는데 스케줄러가 찍는 집계(`경보=…`)가 0 이 된다.
+ */
+interface FlagOutcome {
+  /** 표식을 남긴 줄 수 */
+  flagged: number;
+  /** 사람이 봐야 할 일이 있었는가 */
+  alerted: boolean;
+}
+
+/**
+ * Prisma `Json` 을 인수 파서가 받는 모양으로 좁힌다.
+ *
+ * 스키마가 `args Json` 이라 널은 아니지만 배열·원시값일 수는 있다 — 그때는 빈 객체를
+ * 주고 파서가 *"키가 없다"* 로 실패하게 둔다. 여기서 던지면 재조직 처리 전체가 멈춘다.
+ */
+function asArgsRecord(args: Prisma.JsonValue): Record<string, unknown> {
+  return typeof args === 'object' && args !== null && !Array.isArray(args)
+    ? args
+    : {};
 }
 
 /**
@@ -55,10 +89,23 @@ interface ReorgedEvent {
  * `Transfer` 는 여기 없다. 충전 처방(①)이 좌표로 직접 조인해 처리하고, 인출 소각의 원장
  * 반영은 `Withdrawn` 이 한다 — 두 곳에서 같은 줄을 집으면 경보가 두 번 뜬다.
  */
-const FLAG_TARGET: Record<string, 'BET_COORD' | 'BET_CLAIM' | 'WITHDRAW'> = {
-  // `bets` 가 확정·거절 시 좌표 3칸을 채운다 → 유니크 조인이 된다.
+const FLAG_TARGET: Record<
+  string,
+  'BET_COORD' | 'BET_ARGS' | 'BET_CLAIM' | 'WITHDRAW'
+> = {
+  // `bets` 가 **확정 시에만** 좌표 3칸을 채운다 → 그때만 유니크 조인이 된다.
   BetPlaced: 'BET_COORD',
-  BetRejected: 'BET_COORD',
+  /**
+   * 🔴 거절은 좌표를 안 남긴다 (S15P21A503-640).
+   *
+   * 예전에는 이것도 `BET_COORD` 였는데, `handleBetRejected` 가 `status` 와 `failReason`
+   * 만 쓰고 좌표는 비워 둔다 — 스키마도 *"프로젝션 공통 4종 — CONFIRMED 시 인덱서가
+   * 채운다"* 로 못 박았다. 그래서 조회가 **항상 0건**이었고, `flagRows` 가 *"되돌릴 것도
+   * 없다"* 경로로 조용히 빠졌다. **선언만 있고 효과가 없었다.**
+   *
+   * 512 가 `git log -S` 로 전 이력을 훑어 *"처음부터 안 썼다"* 를 확인했다.
+   */
+  BetRejected: 'BET_ARGS',
   // 수령은 좌표를 안 남기고 `claimTxHash` 만 남는다 (§2-2). 그것으로 찾는다.
   Claimed: 'BET_CLAIM',
   Refunded: 'BET_CLAIM',
@@ -502,7 +549,7 @@ export class ReorgService {
     const events = await this.prisma.chainEvent.findMany({
       where: { chainId: this.chainId, blockNumber: block.blockNumber },
       orderBy: { logIndex: 'asc' },
-      select: { eventName: true, txHash: true, logIndex: true },
+      select: { eventName: true, txHash: true, logIndex: true, args: true },
     });
 
     for (const event of events) {
@@ -523,9 +570,11 @@ export class ReorgService {
         continue;
       }
 
-      const flagged = await this.flagRows(block, event, target);
+      const { flagged, alerted } = await this.flagRows(block, event, target);
       result.flagged += flagged;
-      if (flagged > 0) result.alerts += 1;
+      // 🔴 0건이어도 경보가 날 수 있다 (S15P21A503-640). 스케줄러가 이 수를 찍으므로
+      // `flagged > 0` 으로 세면 로그는 나가는데 집계가 0 이 된다.
+      if (alerted) result.alerts += 1;
     }
   }
 
@@ -537,8 +586,8 @@ export class ReorgService {
   private async flagRows(
     block: ObservedBlock,
     event: ReorgedEvent,
-    target: 'BET_COORD' | 'BET_CLAIM' | 'WITHDRAW',
-  ): Promise<number> {
+    target: 'BET_COORD' | 'BET_ARGS' | 'BET_CLAIM' | 'WITHDRAW',
+  ): Promise<FlagOutcome> {
     const reason = truncateReason(
       `${REORG_REASON.MANUAL_REVIEW} ${event.eventName} 이 재조직으로 뒤집혔습니다. ` +
         `blockNumber=${block.blockNumber.toString()} txHash=${event.txHash}`,
@@ -546,9 +595,30 @@ export class ReorgService {
 
     const ids = await this.findAffectedIds(event, target);
     if (ids.length === 0) {
-      // 뒤집힌 이벤트를 반영한 줄이 없다. 인덱서가 그 이벤트를 아직 안 읽었거나 핸들러가
-      // 건너뛴 경우다 — 되돌릴 것도 없으므로 경보 없이 넘어간다.
-      return 0;
+      // 🔴 `BET_ARGS` 는 0건의 뜻이 다르다 (S15P21A503-640).
+      //
+      // 다른 갈래에서 0건은 *"인덱서가 아직 안 읽었거나 핸들러가 건너뛴 경우"* 라 흔하고,
+      // 되돌릴 것도 없으므로 조용히 넘어간다.
+      //
+      // 거절은 다르다. `(지갑, 논스)` 로 찾는데 없다는 것은 **그 행이 사라졌거나 재활용
+      // 됐다**는 뜻이다(`bets.service.ts` 가 거절 행을 재활용하며 논스를 갈아 끼운다).
+      // 거절이 뒤집혔는데 그 베팅이 이미 다른 베팅으로 바뀌어 있다 — 표식을 찍을 자리가
+      // 없고, **바로 그것이 사람을 불러야 하는 상황이다.**
+      //
+      // ⚠️ 재활용된 새 베팅에 찍으면 안 된다. 그것은 다른 베팅이고, S15P21A503-512 가
+      // 다룬 *"엉뚱한 행에 표식"* 이 된다.
+      if (target === 'BET_ARGS') {
+        this.logger.error(
+          `🔴 재조직 — 거절이 뒤집혔는데 대상 베팅을 찾지 못했다 ` +
+            `blockNumber=${block.blockNumber.toString()} ` +
+            `event=${event.eventName} txHash=${event.txHash} ` +
+            `logIndex=${event.logIndex} ` +
+            `(행이 사라졌거나 재활용됐다. 표식을 남기지 않았다. 수동 확인 필요)`,
+        );
+        return { flagged: 0, alerted: true };
+      }
+
+      return { flagged: 0, alerted: false };
     }
 
     const table = target === 'WITHDRAW' ? 'point_transactions' : 'bets';
@@ -576,18 +646,22 @@ export class ReorgService {
       this.logger.warn(`재조직 표식 기록 실패 — ${table} ${String(error)}`);
     }
 
-    return ids.length;
+    return { flagged: ids.length, alerted: true };
   }
 
   /**
    * 뒤집힌 이벤트가 반영된 도메인 줄의 id 를 찾는다.
    *
-   * 셋 다 **인수(`args`)를 파싱하지 않는다.** 핸들러가 남겨 둔 좌표나 `claimTxHash` 로 바로
-   * 조인되므로, ABI 해석을 이쪽에 복제할 이유가 없다.
+   * **넷 중 셋은 인수(`args`)를 파싱하지 않는다.** 핸들러가 남겨 둔 좌표나 `claimTxHash`
+   * 로 바로 조인되므로 ABI 해석을 이쪽에 복제할 이유가 없다.
+   *
+   * 🔴 **`BET_ARGS` 만 예외다** (S15P21A503-640). 거절 핸들러가 좌표를 안 남겨 조인할 값이
+   * 없다. 복제가 아니라 `indexer/handlers/args.ts` 의 파서를 **그대로 재사용**한다 —
+   * 이유는 {@link ReorgService.findRejectedBetIds} 에 있다.
    */
   private async findAffectedIds(
     event: ReorgedEvent,
-    target: 'BET_COORD' | 'BET_CLAIM' | 'WITHDRAW',
+    target: 'BET_COORD' | 'BET_ARGS' | 'BET_CLAIM' | 'WITHDRAW',
   ): Promise<bigint[]> {
     const coord = {
       chainId: this.chainId,
@@ -601,6 +675,10 @@ export class ReorgService {
         select: { id: true },
       });
       return bet === null ? [] : [bet.id];
+    }
+
+    if (target === 'BET_ARGS') {
+      return this.findRejectedBetIds(event);
     }
 
     if (target === 'WITHDRAW') {
@@ -618,6 +696,59 @@ export class ReorgService {
       select: { id: true },
     });
     return bets.map((bet) => bet.id);
+  }
+
+  /**
+   * 뒤집힌 `BetRejected` 가 가리키는 베팅을 **인수로** 찾는다 (S15P21A503-640).
+   *
+   * ## 왜 좌표가 아니라 인수인가
+   *
+   * 거절 핸들러가 좌표를 안 남긴다(`FLAG_TARGET.BetRejected` 주석). 좌표를 쓰게 고치는 길도
+   * 있었지만 그러면 **거절 행 재활용이 낡은 좌표를 물려받아** 엉뚱한 베팅에 표식이 붙는다 —
+   * S15P21A503-512 가 *"거절 행에 좌표가 없어서"* 성립하지 않는다고 닫은 바로 그 문제다.
+   *
+   * ## 🔴 같은 파서를 쓰는 이유는 DRY 가 아니다
+   *
+   * `(walletAddress, nonce)` 조회는 **표기가 한 칸만 달라도 조용히 0건**이 된다.
+   * `args.ts` 의 `address()` 가 `getAddress(value).toLowerCase()` 를 돌려주고
+   * `handleBetRejected` 가 **이미 그 값으로** 행을 찾고 있다. 파서를 복제하면 언젠가 한쪽만
+   * 고쳐져 조용히 어긋난다.
+   *
+   * ## 모호하면 찍지 않는다
+   *
+   * `(지갑, 논스)` 는 유니크가 아니다 — `handleBetRejected` 의 `findBet` 도 `take: 2` 로
+   * 읽고 `'ambiguous'` 를 따로 다룬다. 같은 판단을 따른다. 어느 쪽인지 모르는 채 찍으면
+   * 틀린 행을 건드리고, 그건 아무것도 안 하는 것보다 나쁘다.
+   *
+   * @returns 표식을 남길 베팅 id. 못 찾거나 모호하면 빈 배열 — 호출자가 경보를 낸다
+   */
+  private async findRejectedBetIds(event: ReorgedEvent): Promise<bigint[]> {
+    const parsed = parseBetRejected(asArgsRecord(event.args));
+    if (!parsed.ok) {
+      this.logger.error(
+        `🔴 재조직 — BetRejected 인수 파싱 실패로 대상을 찾지 못했다 ` +
+          `txHash=${event.txHash} logIndex=${event.logIndex} ${parsed.reason} ` +
+          `(수동 확인 필요)`,
+      );
+      return [];
+    }
+
+    const rows = await this.prisma.bet.findMany({
+      where: { walletAddress: parsed.value.bettor, nonce: parsed.value.nonce },
+      take: 2,
+      select: { id: true },
+    });
+
+    if (rows.length > 1) {
+      this.logger.error(
+        `🔴 재조직 — 같은 (지갑, 논스) 베팅이 둘 이상이라 표식을 남기지 않았다 ` +
+          `txHash=${event.txHash} bettor=${parsed.value.bettor} ` +
+          `nonce=${parsed.value.nonce} (수동 확인 필요)`,
+      );
+      return [];
+    }
+
+    return rows.map((row) => row.id);
   }
 
   /**

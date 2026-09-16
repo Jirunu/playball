@@ -186,6 +186,19 @@ function createService(): Mocks {
 }
 
 /**
+ * 서비스가 한 블록에서 읽는 이벤트 한 건.
+ *
+ * `args` 는 `BetRejected` 갈래만 읽는다 (S15P21A503-640). 스키마가 `args Json` 이라
+ * 실제로는 항상 있지만, 기존 시나리오를 전부 고치지 않으려고 기본값을 둔다.
+ */
+interface ObservedEvent {
+  eventName: string;
+  txHash: string;
+  logIndex: number;
+  args?: Record<string, unknown>;
+}
+
+/**
  * 관측 블록 목록과 그 블록의 이벤트 목록을 한 목에서 나눠 준다.
  *
  * 서비스가 `chainEvent.findMany` 를 두 번 다르게 부른다 — 감지는 `distinct` 로 블록만,
@@ -194,10 +207,11 @@ function createService(): Mocks {
 function stubChainEvents(
   chainEventFindMany: jest.Mock,
   blocks: { blockNumber: bigint; blockHash: string }[],
-  events: { eventName: string; txHash: string; logIndex: number }[],
+  events: ObservedEvent[],
 ): void {
+  const withArgs = events.map((event) => ({ args: {}, ...event }));
   chainEventFindMany.mockImplementation((args: { distinct?: unknown }) =>
-    Promise.resolve(args.distinct === undefined ? events : blocks),
+    Promise.resolve(args.distinct === undefined ? withArgs : blocks),
   );
 }
 
@@ -213,7 +227,7 @@ function betReasonOf(steps: Step[]): string {
 /** 뒤집힌 블록 하나를 세팅한다. */
 function reorgedBlock(
   mocks: Mocks,
-  events: { eventName: string; txHash: string; logIndex: number }[] = [],
+  events: ObservedEvent[] = [],
   blockNumber = 900n,
 ): void {
   mocks.finality.setVerdict(blockNumber, 'REORGED');
@@ -561,5 +575,157 @@ describe('ReorgService — 나머지 도메인은 잔액을 건드리지 않는�
     // 인덱서가 그 이벤트를 아직 안 읽었다 — 되돌릴 것이 없다.
     expect(result.flagged).toBe(0);
     expect(result.alerts).toBe(1);
+  });
+});
+
+/**
+ * 🔴 **재조직된 `BetRejected` 가 표식을 남긴다** (S15P21A503-640).
+ *
+ * ## 이 describe 가 생긴 이유
+ *
+ * 431 이 재조직 표식을 만든 뒤로 **`BetRejected` 시나리오가 한 건도 없었다**(grep 0건).
+ * 그 사이 `FLAG_TARGET.BetRejected` 는 `'BET_COORD'` 였는데, 거절 핸들러는 좌표를 안
+ * 남긴다 — 즉 **조회가 언제나 0건**이라 선언만 있고 효과가 없었다. 테스트가 없어서
+ * 아무도 몰랐다.
+ *
+ * ## 무엇으로 찾는가
+ *
+ * `chain_events.args` 의 `(bettor, nonce)` 다. 좌표를 쓰게 고치는 길도 있었지만, 그러면
+ * **거절 행 재활용이 낡은 좌표를 물려받아** 엉뚱한 베팅에 표식이 붙는다 —
+ * S15P21A503-512 가 *"거절 행에 좌표가 없어서"* 성립하지 않는다고 닫은 그 문제다.
+ */
+describe('ReorgService — 재조직된 BetRejected (S15P21A503-640)', () => {
+  const BETTOR = `0x${'1'.repeat(40)}`;
+  const NONCE = '12345678901234567890';
+
+  /** 뒤집힌 `BetRejected` 한 건이 든 블록. */
+  function rejectedBlock(mocks: Mocks, args: Record<string, unknown>): void {
+    reorgedBlock(mocks, [
+      { eventName: 'BetRejected', txHash: TX_HASH, logIndex: 3, args },
+    ]);
+  }
+
+  /**
+   * 정상 인수.
+   *
+   * ⚠️ **`reason` 이 문자열이다.** 체인 인수는 `chain_events.args` 에 JSON 으로 저장되고
+   * 수치는 문자열로 직렬화된다 — 파서도 그렇게 검사한다(`숫자를 주면 "문자열이 아니다"`).
+   * 주소는 파서가 `getAddress().toLowerCase()` 로 정규화한다.
+   */
+  function validArgs(): Record<string, unknown> {
+    return { bettor: BETTOR, nonce: NONCE, reason: '1' };
+  }
+
+  /**
+   * 뒤집힌 블록 하나가 **그 자체로** 남기는 경보 수.
+   *
+   * `runOnce` 가 재조직을 감지한 자리에서 이미 `alerts += 1` 을 한다(`reorg.service.ts`
+   * 의 *"재조직 감지 — blockNumber=…"*). 아래 단정이 이 값을 더해 세는 이유다 —
+   * 빼고 쓰면 **기준선을 내 경보로 착각**한다.
+   */
+  const BLOCK_ALERT = 1;
+
+  it('🔴 그 베팅에 REORG_MANUAL_REVIEW 표식을 남긴다', async () => {
+    const mocks = createService();
+    rejectedBlock(mocks, validArgs());
+    mocks.betFindMany.mockResolvedValue([{ id: 77n }]);
+
+    const result = await mocks.service.runOnce();
+
+    // 🔴 이 단정이 이 티켓의 전부다. 고치기 전에는 언제나 0건이었다.
+    expect(betReasonOf(mocks.steps)).toContain(REORG_REASON.MANUAL_REVIEW);
+    expect(result.flagged).toBe(1);
+    expect(result.alerts).toBe(BLOCK_ALERT + 1);
+
+    const marked = mocks.steps.find((s) => s.step === 'betUpdateMany');
+    expect(marked?.step === 'betUpdateMany' && marked.where).toEqual({
+      id: { in: [77n] },
+    });
+  });
+
+  it('좌표가 아니라 (지갑, 논스) 로 찾는다', async () => {
+    const mocks = createService();
+    rejectedBlock(mocks, validArgs());
+    mocks.betFindMany.mockResolvedValue([{ id: 77n }]);
+
+    await mocks.service.runOnce();
+
+    // 🔴 좌표 조회를 쓰면 안 된다 — 거절 행에는 좌표가 없다.
+    expect(mocks.betFindUnique).not.toHaveBeenCalled();
+    expect(mocks.betFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        // 파서가 getAddress().toLowerCase() 를 돌려준다. 표기가 어긋나면 조용히 0건이 된다.
+        where: { walletAddress: BETTOR.toLowerCase(), nonce: NONCE },
+        take: 2,
+      }),
+    );
+  });
+
+  /**
+   * 🔴 **가장 위험한 경우다.**
+   *
+   * 거절된 행은 사용자가 다시 베팅하면 **재활용된다**(`bets.service.ts`). 재활용은 논스를
+   * 갈아 끼우므로 옛 논스로는 안 찾힌다. 그 베팅은 이미 없다 — 표식을 찍을 자리가 없다.
+   *
+   * ⚠️ **재활용된 새 베팅에 찍으면 안 된다.** 그것은 다른 베팅이고, 찍으면 512 가 다룬
+   * *"엉뚱한 행에 표식"* 이 된다. 그래서 **표식 없이 경보만** 남긴다.
+   *
+   * 고치기 전에는 이 경우가 `flagged=0, alerts=0` 으로 **완전히 조용**했다.
+   */
+  it('🔴 대상을 못 찾으면 표식 없이 경보만 남긴다 (재활용된 경우)', async () => {
+    const mocks = createService();
+    rejectedBlock(mocks, validArgs());
+    mocks.betFindMany.mockResolvedValue([]);
+
+    const result = await mocks.service.runOnce();
+
+    expect(mocks.steps.some((s) => s.step === 'betUpdateMany')).toBe(false);
+    expect(result.flagged).toBe(0);
+    // 🔴 여기가 요점이다. 0건이어도 사람을 불러야 한다.
+    expect(result.alerts).toBe(BLOCK_ALERT + 1);
+  });
+
+  /**
+   * `(지갑, 논스)` 는 유니크가 아니다 — `handleBetRejected` 의 `findBet` 도 `take: 2` 로
+   * 읽고 `'ambiguous'` 를 따로 다룬다. 어느 쪽인지 모르는 채 찍으면 틀린 행을 건드린다.
+   */
+  it('같은 (지갑, 논스) 가 둘이면 찍지 않고 경보만 남긴다', async () => {
+    const mocks = createService();
+    rejectedBlock(mocks, validArgs());
+    mocks.betFindMany.mockResolvedValue([{ id: 77n }, { id: 78n }]);
+
+    const result = await mocks.service.runOnce();
+
+    expect(mocks.steps.some((s) => s.step === 'betUpdateMany')).toBe(false);
+    expect(result.flagged).toBe(0);
+    expect(result.alerts).toBe(BLOCK_ALERT + 1);
+  });
+
+  it('인수가 깨져 있어도 멈추지 않고 경보만 남긴다', async () => {
+    const mocks = createService();
+    // bettor 가 주소가 아니다 — 파서가 실패한다.
+    rejectedBlock(mocks, {
+      bettor: 'not-an-address',
+      nonce: NONCE,
+      reason: '1',
+    });
+
+    const result = await mocks.service.runOnce();
+
+    // 🔴 던지면 그 블록의 나머지 도메인 처방까지 멈춘다.
+    expect(mocks.steps.some((s) => s.step === 'betUpdateMany')).toBe(false);
+    expect(result.alerts).toBe(BLOCK_ALERT + 1);
+    expect(mocks.betFindMany).not.toHaveBeenCalled();
+  });
+
+  it('잔액을 한 칸도 건드리지 않는다', async () => {
+    const mocks = createService();
+    rejectedBlock(mocks, validArgs());
+    mocks.betFindMany.mockResolvedValue([{ id: 77n }]);
+
+    await mocks.service.runOnce();
+
+    // 431 의 규칙 — 자동 처방이 없는 도메인은 표식만 남긴다.
+    expect(mocks.executeRaw).not.toHaveBeenCalled();
   });
 });
