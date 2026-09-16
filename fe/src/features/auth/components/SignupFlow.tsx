@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
+import { subscribeToAccountChange } from '@/features/wallet'
 import SignupInformationStep from '@/features/auth/components/SignupInformationStep'
 import SignupSignatureStep, {
   type SignupSignature,
@@ -18,7 +19,8 @@ import {
 } from '@/features/auth/components/signupInformationFields'
 
 export default function SignupFlow() {
-  const [currentStep, setCurrentStep] = useState<SignupStep>('information')
+  // 🔴 지갑 연결이 첫 단계다 (S15P21A503-603). 이유는 signupSteps.ts 주석에 있다.
+  const [currentStep, setCurrentStep] = useState<SignupStep>('wallet')
   const [information, setInformation] = useState<SignupInformationDraft>(
     createEmptySignupInformation,
   )
@@ -27,9 +29,45 @@ export default function SignupFlow() {
   // 서명 결과. S15P21A503-124 가 가입 요청에 싣는다.
   const [signature, setSignature] = useState<SignupSignature | null>(null)
 
+  /**
+   * 계정이 바뀌어 지갑 단계로 되돌렸다는 표시. 사용자가 그 단계에서 다음으로 넘어가면 지운다.
+   * 안내 없이 단계만 되돌리면 "왜 뒤로 갔지" 가 된다.
+   */
+  const [revertedByAccountChange, setRevertedByAccountChange] = useState(false)
+
   const handleInformationChange = (field: SignupInformationKey, value: string) => {
     setInformation((current) => updateSignupInformation(current, field, value))
   }
+
+  /*
+    🔴 **지갑 단계를 떠나 있는 동안에도 계정 변경을 감시한다** (S15P21A503-603).
+
+    지갑 연결이 첫 단계가 되면서 **연결과 서명 사이에 정보 입력(7칸)이 끼었다.** 그 구간이
+    수 분일 수 있는데, 구독이 SignupWalletStep 안에만 있으면 그 단계를 떠나는 순간 감시가
+    끊긴다. 그 사이 사용자가 MetaMask 에서 계정을 바꾸면 walletAddress 가 옛 주소로 남고,
+    서명 때 recoverSigner 불일치로 SIGNATURE_ADDRESS_MISMATCH 가 난다 — 안전하게 실패하지만
+    **사용자는 이유를 모른다.**
+
+    그래서 컨테이너에서도 구독한다. 지갑 단계에 있을 때는 그 단계의 구독이 화면 상태까지
+    갱신하므로, 여기서는 **그 단계를 떠나 있을 때만** 되돌린다(아래 조건).
+
+    walletAddress·currentStep 이 바뀌면 다시 구독한다. 리스너를 붙였다 떼는 것뿐이라 싸고,
+    최신 값을 클로저에 담는 가장 단순한 방법이다.
+  */
+  useEffect(() => {
+    return subscribeToAccountChange((address) => {
+      if (address === walletAddress) return
+
+      setWalletAddress(address)
+      // 서명은 특정 주소에 묶인 값이라 주소가 바뀌면 무효다 (아래 handleWalletConnected 와 같은 이유).
+      setSignature(null)
+
+      if (currentStep !== 'wallet') {
+        setCurrentStep('wallet')
+        setRevertedByAccountChange(true)
+      }
+    })
+  }, [walletAddress, currentStep])
 
   /**
    * 지갑 주소가 바뀌면 서명을 버린다.
@@ -104,38 +142,55 @@ export default function SignupFlow() {
         {/*
           제목과 부제목은 1단계에서만 보여준다. 2단계부터는 단계 제목이 무엇을 해야
           하는지 말해 주므로, 같은 화면에서 두 번 안내하는 셈이 된다.
+
+          🔴 1단계가 지갑 연결로 바뀌었다 (S15P21A503-603). 부제가 **왜 지갑부터인지**를
+          말해 주는 유일한 자리다 — 없으면 서비스 설명 없이 지갑을 요구하는 화면이 된다.
         */}
-        {currentStep === 'information' ? (
+        {currentStep === 'wallet' ? (
           <header className="space-y-2">
-            <h1 className="text-h1 break-words">서비스 이용 정보를 입력해주세요</h1>
+            <h1 className="text-h1 break-words">먼저 지갑을 연결해주세요</h1>
             <p className="break-words text-n-400">
-              정보 입력 후 지갑 연결과 서명 단계를 차례로 진행합니다.
+              이 서비스는 지갑 연결이 필요합니다. 연결한 뒤 정보 입력과 서명 단계를 차례로
+              진행합니다.
             </p>
           </header>
         ) : null}
 
+        {/*
+          계정이 바뀌어 되돌려 보냈을 때만 뜬다. 단계만 되돌리고 아무 말이 없으면 사용자는
+          "왜 뒤로 갔지" 가 된다.
+        */}
+        {revertedByAccountChange ? (
+          <p className="rounded-lg bg-n-50 p-4 text-body text-n-500" role="status">
+            지갑 계정이 바뀌어 연결 단계로 돌아왔습니다. 입력한 정보는 그대로 있습니다.
+          </p>
+        ) : null}
+
         <div className="rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised">
-          {currentStep === 'information' ? (
-            <SignupInformationStep
-              fields={SIGNUP_INFORMATION_FIELDS}
-              onChange={handleInformationChange}
-              onContinue={() => setCurrentStep('wallet')}
-              values={information}
+          {currentStep === 'wallet' ? (
+            <SignupWalletStep
+              onConnected={handleWalletConnected}
+              onContinue={() => {
+                setRevertedByAccountChange(false)
+                setCurrentStep('information')
+              }}
+              walletAddress={walletAddress}
             />
           ) : null}
 
-          {currentStep === 'wallet' ? (
-            <SignupWalletStep
-              onBack={() => setCurrentStep('information')}
-              onConnected={handleWalletConnected}
+          {currentStep === 'information' ? (
+            <SignupInformationStep
+              fields={SIGNUP_INFORMATION_FIELDS}
+              onBack={() => setCurrentStep('wallet')}
+              onChange={handleInformationChange}
               onContinue={() => setCurrentStep('signature')}
-              walletAddress={walletAddress}
+              values={information}
             />
           ) : null}
 
           {currentStep === 'signature' ? (
             <SignupSignatureStep
-              onBack={() => setCurrentStep('wallet')}
+              onBack={() => setCurrentStep('information')}
               onContinue={() => setCurrentStep('submit')}
               onSigned={setSignature}
               signature={signature}
