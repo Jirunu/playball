@@ -2,6 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import { BET_STATUSES } from '@app/shared';
 import type { BetStatus } from '@app/shared';
 import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared';
+import { MANUAL_REVIEW_MARKERS } from '../../../common/manual-review-markers';
 import { CLAIM_STATUSES, type ClaimStatus } from '../claim-status';
 
 /**
@@ -218,8 +219,12 @@ export class MyClaimItemDto {
       '`SERVER_REJECT_REASONS`(서버 발행 사유, `SOFT_CLAWBACK`) 코드값이다 — 화면 문구는 ' +
       '둘을 합친 `REJECT_REASON_MESSAGES` 로 만든다. **만료와 온체인 거절이 같은 ' +
       '`REJECTED` 라, 둘을 구분하는 것은 이 값뿐이다.**\n\n' +
-      '🔴 `bets.failReason` 에는 운영자용 표식(`STRANDED_MANUAL_REVIEW:` · ' +
-      '`REORG_MANUAL_REVIEW:`)도 들어가지만 **그것들은 여기로 나오지 않는다** ' +
+      // 🔴 `bets.failReason` 에 붙는 **둘만** 적는다. MINT_DELAY 는
+      // `point_transactions.failReason` 쪽이라 이 문장의 주어가 아니다 —
+      // `MANUAL_REVIEW_MARKERS` 를 통째로 펼치면 문서가 틀린 말을 하게 된다.
+      '🔴 `bets.failReason` 에는 운영자용 표식' +
+      `(\`${MANUAL_REVIEW_MARKERS.STRANDED}\` · \`${MANUAL_REVIEW_MARKERS.REORG}\`)` +
+      '도 들어가지만 **그것들은 여기로 나오지 않는다** ' +
       '(S15P21A503-458) — `REJECTED` 가 아닌 행에 붙기 때문이다.',
     example: 'DEADLINE_EXPIRED',
     nullable: true,

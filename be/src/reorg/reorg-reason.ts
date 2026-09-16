@@ -24,6 +24,8 @@
  * | `point_transactions.failReason` · `bets.failReason` | {@link REORG_REASON.MANUAL_REVIEW} | 사람 |
  */
 
+import { MANUAL_REVIEW_MARKERS } from '../common/manual-review-markers';
+
 /** `point_transactions.failReason` · `bets.failReason` 이 둘 다 `VarChar(255)` 다. */
 const FAIL_REASON_MAX = 255;
 
@@ -59,7 +61,7 @@ export const REORG_REASON = {
    * 남긴다. 자동 되돌림을 만들지 않은 이유는 431 계획서 §1-3(인덱서가 이미 확인 수 아래에서만
    * 프로젝션하므로 실행될 일이 없다) 과 §3-4(만들어도 안전하지 않다) 에 있다.
    */
-  MANUAL_REVIEW: 'REORG_MANUAL_REVIEW:',
+  MANUAL_REVIEW: MANUAL_REVIEW_MARKERS.REORG,
 } as const;
 
 /**
