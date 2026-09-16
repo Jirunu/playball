@@ -91,6 +91,12 @@ export async function handleEventSettled(
     );
   }
 
+  // 무승부면 `winningOptionIndex` 가 예약 번호(`NO_WINNER_OPTION_INDEX`)로 들어온다
+  // (S15P21A503-557). **번역하지 않고 그대로 저장한다** — 관리자가 보낸 값, 온체인 로그의
+  // 값, DB 값, 응답 값이 전부 같아야 어디서 갈라졌는지 추적할 수 있다.
+  //
+  // 이 값은 `betting_options` 에 없는 번호다. 화면은 그것으로 무승부를 판정한다
+  // (`fe/src/features/bets/api/betsApi.ts` 의 `settlementTypeOf`).
   await tx.bettingEvent.update({
     where: { id: eventRow.id },
     data: {
