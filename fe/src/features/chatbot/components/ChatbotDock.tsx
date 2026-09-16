@@ -9,7 +9,12 @@ import { useBallFlight } from '@/features/chatbot/hooks/useBallFlight'
 import { useBallPlacement } from '@/features/chatbot/hooks/useBallPlacement'
 import { useChatSession } from '@/features/chatbot/hooks/useChatSession'
 import { useTeaser } from '@/features/chatbot/hooks/useTeaser'
-import { MYBALL_NAME, TEASER_HOVER_TEXT, TEASER_TEXT } from '@/features/chatbot/lib/copy'
+import {
+  askLabelFor,
+  MYBALL_NAME,
+  TEASER_HOVER_TEXT,
+  teaserTextFor,
+} from '@/features/chatbot/lib/copy'
 import { useAuth } from '@/features/auth'
 import '@/features/chatbot/chatbot.css'
 
@@ -44,6 +49,15 @@ export default function ChatbotDock() {
   const { status } = useAuth()
   const { pathname } = useLocation()
   const eventDetail = useMatch(ROUTE_PATHS.eventDetail)
+  /*
+    지금 화면이 경기 상세인가 (S15P21A503-680). **자유 질문이 되는 화면은 여기뿐**이고,
+    그 사실을 문구가 알린다 (`copy.ts`).
+
+    🔴 **베팅 화면(`/events/:id/bet`)은 "그 외" 다.** `eventId` 가 있어 AI 를 부를 수는
+    있지만, 거기는 **결정을 내리는 자리**라 대화창이 열리면 답이 사실 정보뿐이어도 참고
+    의견처럼 읽힌다. 이 `useMatch` 는 그 경로에 매칭되지 않으므로 따로 막을 것이 없다.
+  */
+  const screen = { onEventDetail: eventDetail !== null }
 
   const isAnonymous = status === 'anonymous'
   const { placement, heroBox } = useBallPlacement(pathname === ROUTE_PATHS.home && isAnonymous)
@@ -74,7 +88,7 @@ export default function ChatbotDock() {
     커서를 올리면 주기와 무관하게 즉시 뜨므로, 뜸을 들이지 않고 바로 반응하는 것처럼 보인다.
   */
   const showTeaser = isInCorner && !isOpen && (isHovered || cycling)
-  const teaserText = isHovered ? TEASER_HOVER_TEXT : TEASER_TEXT
+  const teaserText = isHovered ? TEASER_HOVER_TEXT : teaserTextFor(screen)
 
   // 창이 열려 있을 때만 듣는다.
   useEffect(() => {
@@ -147,7 +161,7 @@ export default function ChatbotDock() {
           type="button"
         >
           <span className="sr-only">
-            {isOpen ? `${MYBALL_NAME} 대화창 닫기` : `${MYBALL_NAME}에게 물어보기`}
+            {isOpen ? `${MYBALL_NAME} 대화창 닫기` : askLabelFor(screen)}
           </span>
           <MyballCharacter animated={!isOpen} dockRef={dockRef} squashRef={squashRef} />
         </button>
@@ -203,6 +217,7 @@ export default function ChatbotDock() {
                 setIsOpen(false)
                 buttonRef.current?.focus()
               }}
+              screen={screen}
               session={session}
               titleId={PANEL_TITLE_ID}
             />

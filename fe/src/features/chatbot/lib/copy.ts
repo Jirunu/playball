@@ -3,8 +3,34 @@
 /** 캐릭터 이름. 대화창 제목·접근성 이름·인사말이 같은 값을 본다. */
 export const MYBALL_NAME = '마이볼'
 
-/** 창을 열면 먼저 있는 인사. */
-export const GREETING = `안녕하세요! ${MYBALL_NAME}이에요.\n언제든 저에게 궁금한 점을 물어보세요!`
+/**
+ * 화면별로 문구를 가른다 (S15P21A503-680).
+ *
+ * **자유 질문은 경기 상세에서만 된다.** 다른 화면에서는 AI 를 부를 경로가 없다 — 전역
+ * 질의 경로는 열지 않기로 정해졌다(`chatbot-screen-modes.md`). 그런데 챗봇이 어디서나 같은
+ * 말을 하면 사용자는 그 차이를 알 방법이 없다.
+ *
+ * 🔴 **의미는 전부 문구가 준다.** 캐릭터 모습만으로는 *"불이 켜졌다 = 자유 질문이 된다"* 를
+ * 유추할 사람이 없다. 캐릭터는 눈길을 끌고, 뜻은 이 파일이 맡는다.
+ *
+ * 고르는 일은 화면을 이미 아는 `ChatbotDock` 이 한다 (`useMatch(ROUTE_PATHS.eventDetail)`).
+ */
+type Screen = { onEventDetail: boolean }
+
+/**
+ * 창을 열면 먼저 있는 인사.
+ *
+ * ⚠️ **경기 이름을 넣지 못한다.** `ChatbotDock` 이 들고 있는 것은 경로에서 뽑은 `id` 뿐이고
+ * 제목을 얻을 경로가 없다. 이름 대신 `이 경기` 로 가리킨다 — 창을 연 사람은 그 경기 화면을
+ * 보고 있으므로 무엇을 가리키는지 안다.
+ */
+export function greetingFor({ onEventDetail }: Screen): string {
+  if (onEventDetail) {
+    return `안녕하세요! ${MYBALL_NAME}이에요.\n이 경기에 대해 뭐든 물어보세요!`
+  }
+
+  return `안녕하세요! ${MYBALL_NAME}이에요.\n경기 기록은 경기 상세에서 물어볼 수 있어요.`
+}
 
 /**
  * 예시 질문.
@@ -13,14 +39,20 @@ export const GREETING = `안녕하세요! ${MYBALL_NAME}이에요.\n언제든 �
  * 정보 제공만 한다는 서비스 원칙(루트 `CLAUDE.md` §7)이 **화면에서** 깨진다. 실제로는
  * AI 가 거절하겠지만, 사용자는 서비스가 예측을 해 준다고 읽은 뒤 거절당한다.
  *
- * 전부 **사실 조회이거나 이용 안내**다. 늘릴 때도 그 둘 중 하나여야 한다.
+ * 전부 **사실 조회**다. 늘릴 때도 KBO 기록이어야 한다.
+ *
+ * 🔴 **이용 안내 질문 둘을 뺐다** (S15P21A503-680). `포인트는 어떻게 충전해?` ·
+ * `마일리지는 어디에 써?` 는 **AI 가 답할 수 없다** — RAG 에 KBO 기록만 들어 있고 시스템
+ * 프롬프트가 *"근거 불충분하면 지어내지 말고 sufficient=false"* 라, 폴백 한 줄이 나간다.
+ * 화면이 물어보라고 해 놓고 못 답하는 질문을 예시로 두고 있었다.
+ *
+ * 없앤 것이 아니라 **고정 질문 패널로 옮긴다**(`-681`). 그 패널이 생기기 전까지는 어디에도
+ * 안 보인다.
  */
 export const EXAMPLE_QUESTIONS = [
   '오늘 경기 일정 알려줘',
   '두 팀 최근 전적이 어때?',
   '오늘 선발투수는 누구야?',
-  '포인트는 어떻게 충전해?',
-  '마일리지는 어디에 써?',
 ] as const
 
 /**
@@ -38,7 +70,9 @@ export const EXAMPLE_QUESTIONS = [
  * > 결정). 한 번 열어 본 뒤로는 말풍선이 다시 뜨지 않아, 개발 중에 "5초마다 안 나온다" 로
  * > 보였다.
  */
-export const TEASER_TEXT = '저에게 뭐든 물어보세요!'
+export function teaserTextFor({ onEventDetail }: Screen): string {
+  return onEventDetail ? '이 경기, 저에게 물어보세요!' : '저에게 뭐든 물어보세요!'
+}
 
 /**
  * 캐릭터에 마우스를 올렸을 때.
@@ -48,6 +82,20 @@ export const TEASER_TEXT = '저에게 뭐든 물어보세요!'
  * 다음 동작을 일러 주는 편이 쓸모 있다.
  */
 export const TEASER_HOVER_TEXT = '저를 눌러보세요!'
+
+/**
+ * 캐릭터 버튼의 낭독기 이름 (S15P21A503-680).
+ *
+ * 🔴 **이쪽이 실제 접근성 해법이다.** 티저 말풍선은 `aria-hidden="true"` 라 안 읽히고,
+ * 캐릭터 모습에는 의미를 싣지 않았다. 화면에서 무엇이 달라졌는지를 낭독기에 전하는 통로는
+ * 이 문자열 하나뿐이다 — `prefers-reduced-motion` 으로 연출이 빠져도 의미가 남는 것과 같은
+ * 이유다.
+ */
+export function askLabelFor({ onEventDetail }: Screen): string {
+  return onEventDetail
+    ? `이 경기에 대해 ${MYBALL_NAME}에게 물어보기`
+    : `${MYBALL_NAME}에게 물어보기`
+}
 
 /** 처음 뜨기까지. 화면에 들어오자마자 말을 걸면 읽던 것을 방해한다. */
 export const TEASER_FIRST_DELAY_MS = 2600
