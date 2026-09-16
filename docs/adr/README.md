@@ -22,6 +22,7 @@
 | [0008](./0008-raffle-mileage-deduction.md) | 응모 마일리지 차감은 별도 원장을 두지 않고 entryPrice 불변성으로 역산 무결성을 유지한다 | 승인 |
 | [0009](./0009-soft-hard-balance.md) | 포인트 잔액을 Soft·Hard 두 칸으로 쪼개고 예약은 잠금으로 표현한다 | 승인 |
 | [0010](./0010-balance-check-constraints.md) | 잔액 무결성을 DB 층에서 강제한다 — 규칙마다 검사 시점을 다르게 | 승인 |
+| [0012](./0012-rake-sweep.md) | 정산 수수료는 마켓에 잠그지 않고 회수한다 | 승인 |
 
 ## 쓰는 법
 
