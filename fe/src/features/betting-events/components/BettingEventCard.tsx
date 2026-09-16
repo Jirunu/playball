@@ -52,52 +52,119 @@ const OPEN_TONE = 'bg-lime text-navy group-hover:bg-navy group-hover:text-n-0'
 const HOT_TAG = 'rounded-full bg-failed px-2 py-0.5 text-body-sm font-bold text-n-0'
 
 /**
- * `참여 완료` 고무도장 (S15P21A503-579). 비율 바 **바로 위, 가운데에 찍힌다.**
+ * `참여 완료` 원형 고무도장 (S15P21A503-579 → -646 에서 모양을 바꿨다).
  *
- * 모양은 고무도장을 따른다 — **글자 위아래로만 이중선**이 지나고 좌우는 트여 있다
- * (`border-y` + `border-double`). 사방을 두른 상자는 뱃지로 읽히고, 이 카드에는 이미
- * 뱃지가 둘(HOT·상태) 있다.
+ * ## 왜 원형이고 왜 카드 뒤로 갔나
  *
- * **회색이다.** 카드에서 채워진 면은 이미 HOT(빨강)·상태 뱃지(라임)·비율 칸이라 색을 하나
- * 더 들이면 무엇을 먼저 볼지가 흐려진다. 참여 완료는 **이미 끝난 사실**이라 앞으로 나설
- * 이유도 없다 — 끝난 상태를 중립색으로 두는 `STATUS_STYLES` 와 같은 판단이다.
+ * 앞서는 비율 바 위쪽에 가로로 찍히는 도장이었다. 그 자리를 비우려면 바 위에 80px 짜리
+ * 여백이 있어야 했는데, **그 여백이 카드를 한 화면에 한 장밖에 안 보이게 만드는 가장 큰
+ * 원인**이었다. 도장을 카드 왼쪽 위 **배경으로** 내리면 그 80px 이 통째로 사라진다.
  *
- * **바탕이 없다** (S15P21A503-646). 원래는 `bg-n-0`(흰 면)이었다 — 비율 칸이 연한 색이라
- * 흰 사각형이 티가 안 났고, 뒤의 글자가 비치는 것을 막아 주었다. 칸이 구단 원색으로
- * 채워지면서 그 흰 사각형이 색 위에 얹혀 **도장이 아니라 라벨처럼** 보이게 됐다.
+ * ## 글자 아래에 깔린다
  *
- * **바 위에 얹지 않는다.** `한화 이글스 66.66%` 처럼 팀 이름이 길면 양쪽 퍼센트를 가리는데,
- * 팀 조합에 따라서만 깨져 **지금 멀쩡하고 나중에 터지는** 종류다. 바 밖으로 빼면 글자를
- * 하나도 안 가리면서 "찍었다" 는 느낌은 그대로다.
+ * 🔴 **`-z-10` 이 동작하려면 카드에 `isolate` 가 있어야 한다.** `position: relative` 만으로는
+ * 쌓임 맥락(stacking context)이 안 생겨서, 음수 z-index 가 이 카드가 아니라 **문서 루트를
+ * 기준으로** 내려간다. 그러면 도장이 카드의 흰 배경(`bg-n-0`) 뒤로 숨어 아무것도 안 보인다.
+ * `isolate` 가 카드를 맥락으로 만들어 "카드 배경 위 · 모든 글자 아래" 에 놓이게 한다.
  *
- * 🔴 **한동안 실제로는 가리고 있었다** (S15P21A503-646 에서 드러났다). 640px 이상에서
- * `-translate-y-1/2` 로 경계에 반만 걸쳐 두었는데, 기울어진 도장이 화면에서 74px 을
- * 차지해 **38px 짜리 바를 사실상 전부 덮고 있었다.** 흰 바탕(`bg-n-0`)이 그 아래 퍼센트를
- * 가려 놓아 눈에 안 띄었을 뿐이고, 바탕을 빼자마자 드러났다.
+ * 그래서 도장은 제목·경기 정보와 겹쳐도 글자를 가리지 않는다. **비율 바는 불투명한 면이라
+ * 도장을 가린다** — 바에 닿는 부분은 안 보인다.
  *
- * 그래서 `sm:-translate-y-[118%]` 로 **바 위로 완전히 뺐다.** 도장의 실제 높이는 56px 이고
- * 8도 기울어 화면에서는 74px 이 된다. `top-0` 이 도장 위쪽을 바 위 끝에 붙이므로, 기운
- * 상자의 아래 끝이 바에 닿지 않으려면 `(56 + 74) / 2 / 56 ≒ 116%` 이상 올려야 한다.
- * 118% 면 1.2px 이 남는다.
+ * ## 색
  *
- * 🔴 **올린 만큼의 자리는 래퍼의 `sm:mt-20` 이 낸다.** 둘 중 하나만 바꾸면 도장이 경기
- * 일시 글자를 파고든다.
+ * `n-200`(#C2CCD9) 이다. 레퍼런스는 붉은 도장이지만 **이 카드에 붉은 것은 이미 둘**
+ * (HOT 태그 · 마감 임박 문구)이고, 참여 완료는 이미 끝난 사실이라 앞으로 나설 이유가 없다 —
+ * 끝난 상태를 중립색으로 두는 `STATUS_STYLES` 와 같은 판단이다.
  *
- * ## 화면 폭에 따라 크기가 다르다
+ * ⚠️ **글자가 도장 위에 겹치는 자리는 대비가 떨어진다.** 네이비 제목은 7.6 으로 넉넉하지만
+ * 경기장·일시 줄(`n-400`)이 도장 위에 놓이면 3.3 으로 AA(4.5) 밑이다. 도장을 카드 **왼쪽**에
+ * 두고 그 줄들은 가운데 정렬이라 넓은 화면에서는 안 겹치지만, 좁은 화면에서는 겹친다.
+ * 더 옅게(`n-100`) 하면 도장이 거의 안 보이고, 더 진하게 하면 겹침이 더 나빠진다.
  *
- * 640px 이상에서 크게(`text-h3`, 약 138×74), 그 아래에서는 작게(`text-body-sm`, 약 74×47)
- * 찍는다. **좁은 화면에서는 비율 바 자체가 309px 밖에 안 되어**, 큰 도장을 그대로 쓰면
- * 팀 이름과 퍼센트를 실제로 덮는다.
+ * ⚠️ 레퍼런스의 **거친 질감(잉크가 번지고 끊긴 자국)은 재현하지 않았다.** CSS·SVG 로는 안
+ * 되고 이미지가 필요한데, 도장 하나 때문에 래스터 자산을 들이는 값이 크다고 봤다.
+ */
+
+/**
+ * 꼭짓점 다섯 개짜리 별 하나. 중심이 원점이고 바깥 반지름이 1 이다.
  *
- * 좁은 화면(`-translate-y-[78%]`)은 도장이 작아 올리는 양도 적다. 회전 때문에 아래쪽
- * 모서리가 바 위 끝을 몇 px 스치지만 글자를 덮지는 않는다.
+ * 좌표는 `-90° + 36°n` 마다 바깥(1)과 안쪽(0.382)을 번갈아 찍은 값이다. 0.382 는 정오각별의
+ * 안쪽 반지름 비율이고, 이 값이 아니면 별의 팔 두께가 어긋난다.
+ */
+const STAR_PATH =
+  'M0 -1 L.225 -.309 L.951 -.309 L.363 .118 L.588 .809 L0 .382 L-.588 .809 L-.363 .118 L-.951 -.309 L-.225 -.309 Z'
+
+/**
+ * 별이 놓이는 각도(도)와 크기. 위 호와 아래 호에 일곱 개씩이고 **좌우는 비운다** —
+ * 글자가 그쪽으로 지나가서 겹치면 둘 다 안 읽힌다.
  *
- * ⚠️ 이 요소는 카드에서 **유일하게 기울어져 있다.** 도장 느낌의 핵심이라 남겨 두었다.
- * ⚠️ 레퍼런스의 **거친 질감은 재현하지 않았다.** CSS 로는 안 되고 이미지가 필요한데,
- * 도장 하나 때문에 래스터 자산을 들이는 값이 크다고 봤다.
+ * 크기를 6 → 8 → 6 으로 부풀리는 것은 레퍼런스를 따른 것이다. 다 같은 크기면 기계가 찍은
+ * 눈금처럼 보인다.
+ */
+const STARS = [-145, -130, -115, -100, -85, -70, -55, 35, 50, 65, 80, 95, 110, 125].map(
+  (degree, index) => ({ degree, size: [6, 7, 8, 8, 8, 7, 6][index % 7] ?? 7 }),
+)
+
+/** 별이 놓이는 원의 반지름. 두 안쪽 테두리 사이다. */
+const STAR_RADIUS = 79
+
+/**
+ * 도장의 자리. 카드 왼쪽 위에서 **밖으로 삐져나가고, 카드의 `overflow-hidden` 이 자른다.**
+ * 잘린 단면이 도장을 "찍다 만" 것처럼 보이게 한다.
+ *
+ * 좁은 화면에서는 작다(`size-56`). 카드 폭이 343px 밖에 안 되어 큰 도장을 그대로 쓰면
+ * 카드가 통째로 회색 무늬가 된다.
  */
 const PLACED_STAMP =
-  'pointer-events-none absolute left-1/2 top-0 -translate-x-1/2 -translate-y-[78%] sm:-translate-y-[118%] -rotate-[8deg] border-y-[6px] sm:border-y-[10px] border-double border-n-400 px-2 sm:px-6 py-0.5 sm:py-1 text-body-sm sm:text-h3 tracking-wide sm:tracking-widest whitespace-nowrap text-n-400'
+  'pointer-events-none absolute -left-10 -top-20 -z-10 size-56 -rotate-12 text-n-200 sm:-left-14 sm:-top-26 sm:size-72'
+
+function PlacedStamp() {
+  return (
+    <svg
+      aria-hidden="true"
+      className={PLACED_STAMP}
+      fill="none"
+      stroke="currentColor"
+      viewBox="0 0 200 200"
+    >
+      {/* 바깥 굵은 테두리와 그 안쪽 가는 선 — 레퍼런스의 이중 원이다. */}
+      <circle cx="100" cy="100" r="96" strokeWidth="7" />
+      <circle cx="100" cy="100" r="87" strokeWidth="3" />
+      {/* 안쪽 원. 글자가 이 원을 가로질러 넘어간다. */}
+      <circle cx="100" cy="100" r="64" strokeWidth="4" />
+      {STARS.map(({ degree, size }) => {
+        const radian = (degree * Math.PI) / 180
+
+        return (
+          <path
+            d={STAR_PATH}
+            fill="currentColor"
+            key={degree}
+            stroke="none"
+            transform={`translate(${100 + STAR_RADIUS * Math.cos(radian)} ${100 + STAR_RADIUS * Math.sin(radian)}) scale(${size})`}
+          />
+        )
+      })}
+      {/*
+        글자만 한 번 더 기울인다. 레퍼런스는 **테두리는 똑바로, 글자만 기울어** 있어서
+        손으로 찍은 느낌이 난다.
+      */}
+      <text
+        dominantBaseline="central"
+        fill="currentColor"
+        fontSize="34"
+        fontWeight="800"
+        stroke="none"
+        textAnchor="middle"
+        transform="rotate(-14 100 100)"
+        x="100"
+        y="100"
+      >
+        참여완료
+      </text>
+    </svg>
+  )
+}
 
 /** 홈 팀 표시. 제목 안에 끼우므로 `inline-flex` 다. */
 const HOME_BADGE =
@@ -336,12 +403,16 @@ function MinorityBubble({ event }: { event: BettingEvent }) {
   const shows = event.status === 'OPEN' && odds?.kind === 'value'
 
   /*
-    🔴 **말풍선이 없어도 자리를 차지한다** (`h-8`). 카드 세로폭이 모두 같아야 하는데,
+    🔴 **말풍선이 없어도 자리를 차지한다** (`h-9`). 카드 세로폭이 모두 같아야 하는데,
     소수 쪽이 없는 반반 판과 이미 끝난 경기에는 이 줄이 붙지 않는다. 없을 때 줄을 접으면
-    그 카드만 38px 짧아진다.
+    그 카드만 짧아진다.
+
+    `mt-3 h-10`(52px)에서 `mt-2 h-9`(44px)로 줄였다 (S15P21A503-646). 말풍선 자체가 30px 라
+    h-10 은 아래위로 5px 씩 남았고, 그 여유가 카드마다 쌓여 한 화면에 한 장밖에 안 보이는
+    데 한몫했다. **h-9 밑으로는 못 내린다** — 말풍선이 잘린다.
   */
   return (
-    <div className={`mt-3 flex h-10 ${index === 0 ? 'justify-start' : 'justify-end'}`}>
+    <div className={`mt-2 flex h-9 ${index === 0 ? 'justify-start' : 'justify-end'}`}>
       {shows ? (
         <div className="relative">
           {/*
@@ -377,7 +448,23 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
       `relative` 는 그 뱃지를 모서리에 고정하기 위한 것이다 — 흐름에 두면 가운데 정렬한
       제목을 옆으로 밀어낸다.
     */
-    <article className="group relative overflow-hidden rounded-lg border border-n-100 bg-n-0 p-4 hover:border-navy-l2">
+    <article className="group relative isolate overflow-hidden rounded-lg border border-n-100 bg-n-0 px-4 py-2.5 hover:border-navy-l2">
+      {/*
+        🔴 **도장이 다른 것보다 먼저 온다.** 음수 z-index 라 순서가 화면에 드러나지는 않지만,
+        낭독기와 DOM 순서에서 배경 장식이 내용 앞에 있어야 자연스럽다. 시각적으로 어디에
+        놓이는지는 `PLACED_STAMP` 가 정한다.
+
+        `=== true` 로만 본다. `null`(비로그인)과 `undefined`(칸이 없던 시절의 응답)에는
+        아무것도 그리지 않는다 — 둘 다 "안 걸었다" 가 아니라 **"알 수 없다"** 이다.
+      */}
+      {event.myBetPlaced === true ? (
+        <>
+          <PlacedStamp />
+          {/* 도장은 그림이라 낭독기가 못 읽는다. 사실 자체는 글자로도 남긴다. */}
+          <span className="sr-only">참여 완료</span>
+        </>
+      ) : null}
+
       <span
         className={`${CORNER_BADGE} ${
           event.status === 'OPEN' ? OPEN_TONE : STATUS_STYLES[event.status]
@@ -387,11 +474,17 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
       </span>
 
       {/*
-        태그 줄. **높이를 못 박는다** (`h-7`) — 카드 세로폭이 모두 같아야 하므로, 태그가
-        없다고 줄이 사라지거나 태그 높이만큼 늘어나서는 안 된다.
+        `HOT` 태그는 **흐름 밖이다** (S15P21A503-646). 전에는 `h-7` 짜리 줄을 만들어 담았는데,
+        태그가 없는 카드도 그 28px 을 그대로 물고 있었다. 오른쪽 위 상태 뱃지와 같은 방식으로
+        모서리에 띄우면 그 줄이 통째로 사라진다.
+
+        🔴 **640px 미만에서는 줄을 그대로 둔다** (`h-7`). 좁은 화면에서는 가운데 정렬한
+        제목이 카드 폭을 거의 다 쓰기 때문에, 태그를 왼쪽 위에 띄우면 **제목 첫 글자를
+        덮는다** — 375px 에서 `한화 이글스` 의 `한화` 가 가려지는 것을 확인했다.
+        `sm:h-0` 으로 줄만 접고 태그를 띄우는 것은 640px 이상에서만 한다.
       */}
-      <div className="flex h-7 items-center justify-start gap-1.5">
-        {hot ? <span className={HOT_TAG}>HOT</span> : null}
+      <div className="flex h-7 items-center sm:h-0">
+        {hot ? <span className={`${HOT_TAG} sm:absolute sm:left-4 sm:top-2.5`}>HOT</span> : null}
       </div>
 
       {/*
@@ -408,12 +501,13 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
         어느 쪽을 눌러도 사용자가 느끼는 결과는 하나다 — 칸을 누르면 그 선택지가 골라져 있을
         뿐이다.
 
-        🔴 **`after:z-[1]` 이 필요하다.** 비율 바를 감싼 상자가 `relative`(도장을 놓으려고)
-        라서, 쌓임 순서상 나중에 오는 그쪽이 이 면을 덮는다. 그러면 **이미 건 경기에서 바
-        영역만 클릭이 죽는다** — 칸이 링크가 아닌데 면도 가려져 아무 일도 안 일어난다.
-        `1` 이면 바 상자 위로 올라오고, 살아 있는 칸(`z-10`)에는 여전히 진다.
+        `after:z-[1]` 은 이 면을 바 상자 위로 올리고, 살아 있는 칸(`z-10`)에는 여전히 지게
+        한다. 예전에는 바 상자가 `relative`(도장을 놓으려고)라서 **이미 건 경기에서 바
+        영역만 클릭이 죽는** 문제가 있었고 이 값이 그것을 막았다. 도장이 카드 배경으로
+        내려가며(S15P21A503-646) 그 `relative` 는 사라졌지만, 값은 그대로 둔다 — 순서를
+        글로 못 박아 두는 편이 나중에 누가 다시 `relative` 를 붙였을 때 안전하다.
       */}
-      <h2 className="mt-1 text-center text-h3">
+      <h2 className="text-center text-h3">
         <Link
           // 밑줄을 걸지 않는다. 카드 전체가 눌리므로 제목만 밑줄이 그어져 있으면 거기만
           // 링크처럼 보인다. 포커스 링은 그대로 둔다.
@@ -435,27 +529,17 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
       </p>
 
       {/*
-        비율 바와 그 위에 놓이는 `참여 완료` 도장 (S15P21A503-579).
+        비율 바.
 
-        **여백은 도장이 없어도 그대로다.** 도장이 있을 때만 벌리면 카드 높이가 갈린다 —
-        이 카드는 태그 줄도 `h-7` 로 못 박아 높이를 지키고 있다. 대가는 도장 없는 카드도
-        그만큼 벌어지는 것이고, 그쪽이 목록이 들쭉날쭉해지는 것보다 낫다.
+        **여백이 `mt-4`(16px)까지 내려왔다** (S15P21A503-646). `mt-10` → `sm:mt-20` 까지
+        올라갔던 것은 전부 **바 위에 찍히던 도장이 설 자리**였다. 도장이 카드 배경으로
+        내려가면서(`PlacedStamp`) 그 자리가 필요 없어졌고, 카드 한 장이 80px 짧아졌다.
 
-        `mt-5`(20px)에서 두 단계 올렸다. 도장이 이중선(위아래 7px)이라 키가 커서, 그 값에서는
-        경기 일시 글자와 도장 사이가 **3px** 밖에 안 남아 붙어 보였다 — 기울어져 있어
-        한쪽 모서리가 가장 가깝다.
-
-        🔴 **`sm:mt-20` 은 큰 도장이 설 자리다** (S15P21A503-646). 640px 이상에서 도장은
-        키가 56px(회전 포함 74px)이라, 바로 위에 통째로 올리려면 `mt-10`(40px)으로는 모자라
-        경기 일시 글자를 파고든다. 80px 이면 도장 위로 **5px** 이 남는다. 도장 크기(`sm:`
-        변형)를 바꾸면 이 값도 같이 재야 한다.
-
-        `=== true` 로만 본다. `null`(비로그인)과 `undefined`(칸이 없던 시절의 응답)에는
-        아무것도 그리지 않는다 — 둘 다 "안 걸었다" 가 아니라 **"알 수 없다"** 이다.
+        래퍼를 남겨 둔 이유는 여백이 **카드의 사정**이지 비율 바의 사정이 아니어서다.
+        `OptionSplit` 은 자기가 카드 어디에 놓이는지 몰라야 한다.
       */}
-      <div className="relative mt-10 sm:mt-20">
+      <div className="mt-3">
         <OptionSplit event={event} />
-        {event.myBetPlaced === true ? <span className={PLACED_STAMP}>참여 완료</span> : null}
       </div>
       <MinorityBubble event={event} />
 
@@ -463,7 +547,7 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
         아래 줄은 참여 인원(왼쪽)과 마감(오른쪽)이다. 한 줄에 두 값을 두면 카드 높이가
         늘지 않고, 마감이 가장 마지막에 읽힌다.
       */}
-      <div className="mt-3 flex items-baseline justify-between gap-3 text-body-sm">
+      <div className="mt-2 flex items-baseline justify-between gap-3 text-body-sm">
         <p className="tabular-nums text-n-400">
           {event.participantCount === undefined
             ? null
