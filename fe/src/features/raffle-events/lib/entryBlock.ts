@@ -39,23 +39,23 @@ export function describeStageBlock(stage: RaffleStage, opensAtText: string): Ent
     case 'BEFORE_OPEN':
       return {
         tone: 'neutral',
-        message: '아직 응모가 시작되지 않았습니다.',
-        hint: `${opensAtText}부터 넣을 수 있습니다.`,
+        message: '아직 응모가 시작되지 않았어요.',
+        hint: `${opensAtText}부터 넣을 수 있어요.`,
         action: 'detail',
       }
 
     case 'CLOSED':
       return {
         tone: 'neutral',
-        message: '응모가 마감되었습니다.',
-        hint: '추첨이 끝나면 결과를 확인할 수 있습니다.',
+        message: '응모가 마감됐어요.',
+        hint: '추첨이 끝나면 결과를 확인할 수 있어요.',
         action: 'detail',
       }
 
     case 'DRAWN':
       return {
         tone: 'neutral',
-        message: '이미 추첨이 끝난 이벤트입니다.',
+        message: '이미 추첨이 끝난 이벤트예요.',
         hint: null,
         action: 'result',
       }
@@ -74,7 +74,7 @@ export function describeStageBlock(stage: RaffleStage, opensAtText: string): Ent
 export function describeRequestIdConflict(): EntryBlock {
   return {
     tone: 'failed',
-    message: '이 요청은 이미 다른 내용으로 처리되었습니다.',
+    message: '이 요청은 이미 다른 내용으로 처리됐어요.',
     hint: '화면을 새로 열고 다시 시도해 주세요.',
     action: 'detail',
   }
@@ -96,7 +96,7 @@ export function describeRequestIdConflict(): EntryBlock {
 export function describeEntryInProgress(): EntryBlock {
   return {
     tone: 'pending',
-    message: '이미 처리 중인 요청입니다.',
+    message: '이미 처리 중인 요청이에요.',
     hint: '잠시 뒤 같은 화면에서 다시 시도해 주세요.',
     action: 'none',
   }
@@ -116,8 +116,8 @@ export function describeEntryInProgress(): EntryBlock {
 export function describeInsufficientMileage(): EntryBlock {
   return {
     tone: 'pending',
-    message: '마일리지가 부족합니다.',
-    hint: '마일리지는 예측 이벤트에 참여하면 정산 뒤에 적립됩니다. 충전으로는 늘지 않습니다.',
+    message: '마일리지가 부족해요.',
+    hint: '마일리지는 베팅에 참여하면 정산 뒤에 쌓여요. 충전으로는 늘지 않아요.',
     action: 'events',
   }
 }
@@ -169,7 +169,7 @@ export function describeEntryConflict(code: string, opensAtText: string): EntryB
 function describeUnknownConflict(): EntryBlock {
   return {
     tone: 'failed',
-    message: '지금은 응모할 수 없습니다.',
+    message: '지금은 응모할 수 없어요.',
     hint: '이벤트 상태를 다시 확인해 주세요.',
     action: 'detail',
   }

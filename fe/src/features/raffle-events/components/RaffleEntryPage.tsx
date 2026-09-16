@@ -103,7 +103,7 @@ export default function RaffleEntryPage() {
         }
         setLoaded({
           id,
-          state: { kind: 'error', error: toErrorView(cause, '이벤트를 불러오지 못했습니다.') },
+          state: { kind: 'error', error: toErrorView(cause, '이벤트를 불러오지 못했어요.') },
         })
       })
 
@@ -122,9 +122,18 @@ export default function RaffleEntryPage() {
 
   return (
     <section aria-labelledby="raffle-entry-title" aria-live="polite">
-      <p className="text-body-sm font-medium text-n-400">응모 이벤트</p>
-      <h1 className="mt-1 text-h1" id="raffle-entry-title">
-        마일리지 넣기
+      {/*
+        🔴 **넣는 것은 `응모권` 이다** (S15P21A503-708). 마일리지는 그 응모권을 사는 데 쓰는
+        화폐이고, 화면의 다른 자리(폼 제목·프리셋·완료 화면)는 전부 응모권으로 센다 —
+        제목만 다른 단위로 세면 한 화면 안에서 말이 갈린다.
+
+        마일리지가 빠져나간다는 사실은 버튼 바로 위 `차감될 마일리지` 줄이 말한다. 누르기
+        직전에 반드시 읽히는 자리다.
+
+        눈썹 문구(`응모 이벤트`)는 뺐다 — 목록·상세에서 같은 이유로 지웠다.
+      */}
+      <h1 className="text-h1" id="raffle-entry-title">
+        응모권 넣기
       </h1>
 
       <div className="mt-6">
@@ -134,7 +143,7 @@ export default function RaffleEntryPage() {
 
         {state.kind === 'missing' && (
           <div className={`${CARD} text-center`}>
-            <p className="text-body-sm font-medium text-n-500">이벤트를 찾을 수 없습니다.</p>
+            <p className="text-body-sm font-medium text-n-500">이벤트를 찾을 수 없어요.</p>
             <Link className={`${SECONDARY_ACTION} mt-4`} to={ROUTE_PATHS.raffles}>
               응모 목록으로
             </Link>
@@ -355,7 +364,7 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
         // 나머지는 시스템 오류다. **키는 놓지 않는다** — 다시 누르면 같은 키가 나가야 한다.
         setSubmit({
           kind: 'failed',
-          error: toErrorView(cause, '응모하지 못했습니다.'),
+          error: toErrorView(cause, '응모하지 못했어요.'),
           intentKey: intent.key,
         })
       })
@@ -394,12 +403,17 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
     <>
       <div className={CARD}>
         <h2 className="break-words text-h2 text-navy">{event.title}</h2>
-        <p className="mt-2 text-body-sm text-n-400">
-          상품 <span className="font-medium text-n-500">{event.prize.name}</span> · 당첨{' '}
+        {/*
+          상품 줄을 목록·상세와 같은 묶음으로 쓴다 (S15P21A503-708). `상품` 이라는 라벨을
+          뺀 것은 이 화면이 상세를 거쳐 들어온 자리이기 때문이다 — 무엇인지 이미 봤다.
+        */}
+        <p className="mt-2 break-keep text-body-sm text-n-400">
+          <span className="font-medium text-n-500">{event.prize.name}</span> · 당첨{' '}
           {event.prize.quantity}명
         </p>
+        {/* 단가는 한 줄에 붙여 쓴다 — 등호가 있어야 "1장이 얼마인가" 가 읽힌다 (상세와 같다). */}
         <p className="mt-4 text-body-sm text-n-400">
-          1엔트리{' '}
+          응모권 1장 ={' '}
           <span className="text-metric-sm tabular-nums text-navy">
             {formatMileage(event.entryPrice)} M
           </span>
@@ -407,7 +421,7 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
       </div>
 
       <form className={`${CARD} mt-4`} onSubmit={handleSubmit}>
-        <h2 className="text-h4">넣을 엔트리 수</h2>
+        <h2 className="text-h4">넣을 응모권 수</h2>
 
         {/* 프리셋은 입력창을 채운다. 값을 두 곳에 담으면 어느 쪽이 나가는지 모호해진다. */}
         <div className="mt-3 flex flex-wrap gap-2">
@@ -421,14 +435,14 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
               }}
               type="button"
             >
-              {preset}개
+              {preset}장
             </button>
           ))}
         </div>
 
         <div className="mt-4">
           <label className="block text-body-sm font-medium" htmlFor={inputId}>
-            직접 입력 (개)
+            직접 입력 (장)
           </label>
           <div className="mt-1">
             <input
@@ -485,8 +499,8 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
         </button>
         {isRetry && (
           <p className="mt-2 text-body-sm text-n-400">
-            앞선 요청이 서버에 닿았을 수 있어 같은 요청으로 다시 보냅니다. 마일리지가 두 번 빠지지
-            않습니다.
+            앞선 요청이 서버에 닿았을 수 있어 같은 요청으로 다시 보내요. 마일리지가 두 번 빠지지
+            않아요.
           </p>
         )}
       </form>
@@ -544,7 +558,7 @@ function EntryDone({
         <span className="rounded-full bg-success-bg px-3 py-1 text-body-sm font-medium text-success">
           응모 완료
         </span>
-        <p className="text-body font-medium">{formatMileage(spent)} M 을 넣었습니다.</p>
+        <p className="text-body font-medium">{formatMileage(spent)} M 을 넣었어요.</p>
       </div>
 
       {/* 응답이 준 차감 후 잔액. 재조회하지 않는다 — 투입은 즉시 확정이다. */}
@@ -554,8 +568,11 @@ function EntryDone({
       </dl>
 
       <dl className="mt-2 flex items-baseline justify-between gap-2">
-        <dt className="text-body-sm text-n-400">이 이벤트에 넣은 총 엔트리</dt>
-        <dd className="text-metric-md tabular-nums text-navy">{myEntries}</dd>
+        <dt className="text-body-sm text-n-400">내가 넣은 응모권</dt>
+        <dd className="text-metric-md tabular-nums text-navy">
+          {myEntries.toLocaleString('ko-KR')}
+          <span className="text-body-sm font-normal text-n-500">장</span>
+        </dd>
       </dl>
 
       <Link className={`${SECONDARY_ACTION} mt-4`} to={raffleDetailPath(event.id)}>
