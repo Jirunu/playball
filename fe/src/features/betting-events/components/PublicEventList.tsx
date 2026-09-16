@@ -10,6 +10,7 @@ import BettingEventCard from '@/features/betting-events/components/BettingEventC
 import { STATUS_LABELS } from '@/features/betting-events/lib/eventStatus'
 import {
   BETTING_EVENT_STATUSES,
+  KBO_TEAMS,
   type BettingEvent,
   type BettingEventPage,
   type BettingEventStatus,
@@ -61,6 +62,87 @@ function formatPoint(value: string): string {
     // 읽을 수 없으면 원본을 그대로 보여준다. 금액 하나로 화면을 죽이지 않는다.
     return value
   }
+}
+
+/**
+ * 두 팀이 붙는 경기를 찾을 때 제목 사이에 들어가는 글자 (S15P21A503-631).
+ *
+ * 이벤트 제목이 `한화 이글스 vs 롯데 자이언츠` 형태라, 이 구분자를 끼워 만든 문자열이
+ * **제목에 통째로 들어 있다.** `q` 는 연속 문자열을 찾으므로 그대로 걸린다.
+ */
+const VERSUS = ' vs '
+/** 홈만 고른 경우. `한화 이글스 vs` — **제목에서 `vs` 앞에 있는 팀이 홈**이다. */
+const VERSUS_AFTER = ' vs'
+/** 원정만 고른 경우. `vs 롯데 자이언츠` */
+const VERSUS_BEFORE = 'vs '
+
+function teamByValue(value: string) {
+  return KBO_TEAMS.find((item) => item.value === value)
+}
+
+function teamByLabel(label: string | undefined) {
+  return KBO_TEAMS.find((item) => item.label === label)
+}
+
+/**
+ * 고른 팀을 `q` 로 만든다.
+ *
+ * | 홈팀 | 원정팀 | `q` | 뜻 |
+ * |---|---|---|---|
+ * | — | — | `''` | 조건 없음 |
+ * | 한화 | — | `한화 이글스 vs` | 한화 **홈경기** |
+ * | — | 한화 | `vs 한화 이글스` | 한화 **원정경기** |
+ * | 한화 | 롯데 | `한화 이글스 vs 롯데 자이언츠` | 맞대결 |
+ *
+ * 🔴 **`vs` 를 함께 보내는 것이 핵심이다.** 팀 이름만 보내면 홈·원정이 섞이므로
+ * `홈팀`·`원정팀` 이라는 라벨이 거짓말이 된다. 제목이 `{홈} vs {원정}` 형식이라
+ * `vs` 의 **어느 쪽에 붙어 있는지**가 곧 홈/원정이다.
+ *
+ * **정식명**을 쓴다. 축약명으로 `한화 vs 롯데` 를 만들면 제목(`한화 이글스 vs
+ * 롯데 자이언츠`)과 글자가 달라 0건이 된다.
+ */
+function buildTeamQuery(home: string, away: string): string {
+  const homeTeam = teamByValue(home)
+  const awayTeam = teamByValue(away)
+
+  if (homeTeam !== undefined && awayTeam !== undefined) {
+    return `${homeTeam.label}${VERSUS}${awayTeam.label}`
+  }
+  if (homeTeam !== undefined) return `${homeTeam.label}${VERSUS_AFTER}`
+  if (awayTeam !== undefined) return `${VERSUS_BEFORE}${awayTeam.label}`
+  return ''
+}
+
+/**
+ * 검색어에서 드롭다운 둘의 선택을 되읽는다. {@link buildTeamQuery} 의 역방향이다.
+ *
+ * **드롭다운이 상태를 갖지 않기 때문에 필요하다.** 덕분에 검색창에 직접 쳐도 드롭다운이
+ * 따라온다.
+ *
+ * 맞대결을 먼저 본다 — `한화 이글스 vs 롯데 자이언츠` 는 `vs` 로 끝나지도 시작하지도
+ * 않으므로 뒤의 두 검사에 걸리지 않지만, 순서를 뒤집으면 판정이 꼬인다.
+ */
+function parseTeamPair(keyword: string): { home: string; away: string } {
+  const parts = keyword.split(VERSUS)
+  if (parts.length === 2) {
+    const home = teamByLabel(parts[0])
+    const away = teamByLabel(parts[1])
+    if (home !== undefined && away !== undefined) {
+      return { home: home.value, away: away.value }
+    }
+  }
+
+  if (keyword.endsWith(VERSUS_AFTER)) {
+    const home = teamByLabel(keyword.slice(0, -VERSUS_AFTER.length))
+    if (home !== undefined) return { home: home.value, away: '' }
+  }
+
+  if (keyword.startsWith(VERSUS_BEFORE)) {
+    const away = teamByLabel(keyword.slice(VERSUS_BEFORE.length))
+    if (away !== undefined) return { home: '', away: away.value }
+  }
+
+  return { home: '', away: '' }
 }
 
 /**
@@ -288,6 +370,32 @@ export default function PublicEventList() {
   }
 
   /**
+   * 팀을 고른다 (S15P21A503-631). **검색어 칸을 팀명으로 채우는 것이 전부**다 —
+   * 팀 선택은 별도 조건이 아니라 **검색어를 채워 주는 단축키**다.
+   *
+   * 🔴 **`appliedKeyword` 까지 한 번에 세운다.** 클릭은 타이핑과 달리 이미 "끝난 입력"이라
+   * 400ms 를 기다릴 이유가 없다. 디바운스 effect 첫 줄이 `next === appliedKeyword` 면
+   * 타이머를 안 잡으므로 **여기서 둘을 맞춰 두면 조회가 한 번만 나간다.**
+   */
+  function applyTeamPair(home: string, away: string): void {
+    const next = buildTeamQuery(home, away)
+    applyCondition(() => {
+      setKeyword(next)
+      setAppliedKeyword(next)
+    })
+  }
+
+  /**
+   * 드롭다운 둘에 지금 무엇이 선택돼 보여야 하는가. **상태로 두지 않고 `keyword` 에서
+   * 파생한다.**
+   *
+   * 팀 선택과 키워드가 같은 `q` 한 칸을 쓰기 때문이다. 상태를 따로 두면 둘 다 걸렸을 때
+   * 하나가 조용히 무시된다. 하나만 두면 어긋날 수가 없고, 덤으로 **사용자가 검색창에 직접
+   * 쳐도 드롭다운이 따라온다** — 모든 컨트롤이 같은 사실을 본다.
+   */
+  const { home: selectedHome, away: selectedAway } = parseTeamPair(keyword)
+
+  /**
    * 걸려 있는 조건들. **정렬은 넣지 않는다** — 칩은 *"무엇이 걸러졌는가"* 를 말하는 자리고,
    * 정렬은 거르지 않는다. 정렬까지 칩으로 만들면 항상 칩이 하나 떠 있어 "조건이 걸렸다" 는
    * 신호가 무뎌진다.
@@ -400,10 +508,16 @@ export default function PublicEventList() {
         className={`${chips.length === 0 ? 'mt-6' : 'mt-3'} flex flex-wrap items-center gap-2 rounded-lg border border-n-100 bg-n-0 p-2`}
       >
         <label className="sr-only" htmlFor="public-event-keyword">
-          팀 이름 · 제목 검색
+          궁금한 경기 검색
         </label>
         <input
-          className={`${CONTROL} min-w-40 grow`}
+          /*
+            `grow` 에 상한을 둔다. 상한이 없으면 넓은 화면에서 이 칸이 남는 폭을 전부 먹어,
+            **뒤따르는 드롭다운 셋이 오른쪽 끝으로 밀려난다** — 조건 바가 한 덩어리로 안
+            읽히고 눈이 좌우로 크게 움직인다. 좁은 화면에서는 상한에 닿지 않아 예전처럼
+            한 줄을 다 쓴다.
+          */
+          className={`${CONTROL} min-w-40 max-w-xs grow`}
           id="public-event-keyword"
           /*
             길이를 여기서 막는다. BE 상한(200자)을 넘겨 보내면 400 이 나 목록이 통째로
@@ -411,7 +525,7 @@ export default function PublicEventList() {
           */
           maxLength={KEYWORD_MAX_LENGTH}
           onChange={(event) => setKeyword(event.target.value)}
-          placeholder="팀 이름이나 제목 검색"
+          placeholder="궁금한 경기를 검색해 보세요"
           type="search"
           value={keyword}
         />
@@ -443,6 +557,72 @@ export default function PublicEventList() {
           type="date"
           value={to}
         />
+
+        {/*
+          팀 (S15P21A503-631). **검색어 칸의 단축키**라, 고르면 위 입력창에 팀명이 들어간다.
+          그래서 칩도 `검색어 "한화"` 하나로 뜬다 — 실제로 검색어이기 때문이다.
+
+          값이 `keyword` 에서 파생되므로 검색어를 직접 고치면 이 드롭다운도 함께 움직인다.
+        */}
+        {/*
+          홈팀 (S15P21A503-631). 하나만 골라도 `{팀} vs` 로 나가므로 **정말 홈경기만**
+          걸린다 — 라벨이 사실과 어긋나지 않는다.
+        */}
+        <label className="sr-only" htmlFor="public-event-home">
+          홈팀
+        </label>
+        <select
+          className={CONTROL}
+          id="public-event-home"
+          onChange={(event) => applyTeamPair(event.target.value, selectedAway)}
+          value={selectedHome}
+        >
+          <option value="">홈팀 전체</option>
+          {KBO_TEAMS.filter((team) => team.value !== selectedAway).map((team) => (
+            <option key={team.value} value={team.value}>
+              {team.label}
+            </option>
+          ))}
+        </select>
+
+        {/*
+          홈·원정을 맞바꾼다. **두 드롭다운의 값을 교환할 뿐**이라 `swapped` 같은 상태를
+          새로 만들지 않는다.
+
+          **두 드롭다운 사이에 둔다** — 바꾸는 대상이 양옆에 있어야 무엇이 뒤집히는지
+          눈으로 읽힌다. 끝에 두면 그냥 버튼 하나가 더 있는 것으로 보인다.
+        */}
+        <button
+          aria-label="홈팀과 원정팀 맞바꾸기"
+          className={`${CONTROL} px-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-25`}
+          disabled={selectedHome === '' && selectedAway === ''}
+          onClick={() => applyTeamPair(selectedAway, selectedHome)}
+          title="홈팀과 원정팀 맞바꾸기"
+          type="button"
+        >
+          <span aria-hidden="true">⇄</span>
+        </button>
+
+        {/*
+          원정팀 (S15P21A503-631). 둘을 고르면 `{홈} vs {원정}` 을 통째로 검색한다 —
+          제목이 그 형식이라 연속 문자열로 걸린다.
+        */}
+        <label className="sr-only" htmlFor="public-event-away">
+          원정팀
+        </label>
+        <select
+          className={CONTROL}
+          id="public-event-away"
+          onChange={(event) => applyTeamPair(selectedHome, event.target.value)}
+          value={selectedAway}
+        >
+          <option value="">원정팀 전체</option>
+          {KBO_TEAMS.filter((team) => team.value !== selectedHome).map((team) => (
+            <option key={team.value} value={team.value}>
+              {team.label}
+            </option>
+          ))}
+        </select>
 
         <label className="sr-only" htmlFor="public-event-status">
           이벤트 상태
