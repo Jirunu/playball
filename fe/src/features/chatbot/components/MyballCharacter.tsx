@@ -19,6 +19,42 @@ const EYE = {
 } as const
 
 /**
+ * 경기 상세에서 공 위에 얹히는 헬멧과 불꽃 (S15P21A503-680).
+ *
+ * ## 왜 덧레이어인가
+ *
+ * 🔴 **몸통 이미지를 갈아 끼우지 않는다.** 몸통은 굴림 때문에 회전하는데, 헬멧이 공과 같이
+ * 도는 것은 어색하다. 별개 층으로 두면 **실밥만 돌고 헬멧은 제자리**다 — 눈을 따로 얹는
+ * 이유와 같다. `EYE` 좌표를 다시 잴 필요도 없다.
+ *
+ * `mb-squash` 안에 있으므로 착지할 때 공과 함께 눌린다. 쓰고 있는 것이니 같이 눌리는 게 맞다.
+ *
+ * ## 이 숫자들은 어디서 왔나
+ *
+ * 🔴 **완성본 렌더와 헬멧 자산은 같은 그림이 아니다.** 둘 다 받아서 비교해 보니 헬멧이
+ * 서로 다른 크기·다른 높이에 그려져 있었다(중심 세로줄에서 완성본 226~499, 헬멧 자산
+ * 324~647). 가로 배율까지 행마다 0.90~0.95 로 흔들려 **한 번의 확대·이동으로는 겹칠 수
+ * 없다.** 그래서 "완성본 좌표를 그대로 옮긴다" 는 방법을 버렸다.
+ *
+ * 대신 **두 지점만 맞춘다.**
+ *
+ * | | 기준 | 값 |
+ * |---|---|---|
+ * | 크기·가로 | 두 눈 사이 거리 | 완성본 228px : 우리 122.9px → 배율 0.539 → 폭 **132%** |
+ * | 세로 | 챙 아래끝과 눈 위끝 사이 | 완성본에서 공 지름의 **12.9%** → 우리도 12.7% (`top -36%`) |
+ *
+ * 가로는 원본도 우리도 눈이 한가운데라 `-(132-100)/2 = -16%` 로 떨어진다.
+ *
+ * ⚠️ **챙 아래끝은 자산마다 다른 자리에 있다.** 헬멧 자산에서는 `y=647/1254` 다. 처음에
+ * 완성본 값(`y=506`)으로 계산해 **챙이 눈을 덮는 자리에 놓았었다** — 화면으로 보고서야
+ * 알았다. 다시 잴 때 이 값을 자산에서 직접 확인한다.
+ *
+ * 🔴 **이미지를 갈아 끼우거나 `EYE` 를 건드리면 세 값을 다시 재야 한다.**
+ */
+const HELMET =
+  'pointer-events-none absolute left-[-16%] top-[-36%] h-[132%] w-[132%] max-w-none select-none'
+
+/**
  * 마이볼 — 몸통 + 눈.
  *
  * ## 왜 눈만 따로 얹나
@@ -39,6 +75,7 @@ export default function MyballCharacter({
   squashRef,
   dockRef,
   animated,
+  onEventDetail = false,
 }: {
   /** 착지 연출이 눌림을 걸 층. */
   squashRef: RefObject<HTMLElement | null>
@@ -46,6 +83,16 @@ export default function MyballCharacter({
   dockRef: RefObject<HTMLElement | null>
   /** 꺼지면 시선·굴림이 멈춘다. 바운스는 CSS 가 맡는다. */
   animated: boolean
+  /**
+   * 지금 화면이 경기 상세인가 (S15P21A503-680). **자유 질문이 되는 화면은 거기뿐**이라
+   * 그때만 헬멧과 불꽃을 얹는다.
+   *
+   * ⚠️ **다른 화면을 약화로 그리지 않는다.** 흐리게 하거나 꺼진 것처럼 보이면 고정 질문은
+   * 되는데 안 되는 것처럼 읽힌다. 상세 쪽을 더하는 방향으로만 가른다.
+   *
+   * 기본값이 `false` 인 것은 이 컴포넌트를 정지 화면(장식)으로도 쓰기 때문이다.
+   */
+  onEventDetail?: boolean
 }) {
   const bodyRef = useRef<HTMLImageElement>(null)
   const eyesRef = useRef<HTMLSpanElement>(null)
@@ -83,6 +130,10 @@ export default function MyballCharacter({
               </span>
             ))}
           </span>
+          {/* 눈 뒤에 두지 않는다 — 헬멧은 공 앞에 있는 물건이다. */}
+          {onEventDetail ? (
+            <img alt="" className={HELMET} draggable={false} src="/chatbot/helmet-flames.png" />
+          ) : null}
         </span>
       </span>
 

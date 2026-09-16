@@ -163,7 +163,12 @@ export default function ChatbotDock() {
           <span className="sr-only">
             {isOpen ? `${MYBALL_NAME} 대화창 닫기` : askLabelFor(screen)}
           </span>
-          <MyballCharacter animated={!isOpen} dockRef={dockRef} squashRef={squashRef} />
+          <MyballCharacter
+            animated={!isOpen}
+            dockRef={dockRef}
+            onEventDetail={screen.onEventDetail}
+            squashRef={squashRef}
+          />
         </button>
       </div>
 
