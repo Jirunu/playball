@@ -1,7 +1,7 @@
 /**
  * @file list-betting-events.query.dto.ts
  * @description 베팅 이벤트 목록 조회 쿼리 파라미터 DTO.
- * 페이지 번호, 페이지 크기, 상태 · 키워드 · 경기일 범위 필터링 조건을 검증한다.
+ * 페이지 번호, 페이지 크기, 상태 · 키워드 · 경기일 범위 · 내 참여 여부 필터링 조건을 검증한다.
  */
 
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -45,9 +45,22 @@ export type EventSort = (typeof EVENT_SORTS)[number];
 const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
+ * 내 참여 여부 필터 값 (S15P21A503-634).
+ *
+ * `betPlaced=true|false` 같은 boolean 이 아니라 문자열 열거인 이유는 **쿼리스트링에 boolean
+ * 이 없어서**다. `true`/`1`/`yes` 중 무엇을 참으로 볼지 변환 규칙을 따로 얹어야 하고, 값이
+ * 셋으로 늘 때 타입을 바꿔야 한다. `status`·`sort` 와 같은 모양으로 둔다.
+ *
+ * ⚠️ **판정 기준은 여기가 아니라 서비스의 `PLACED_BET_STATUSES` 다.** 이 열거는 값 집합만
+ * 정한다 — `placed` 가 무엇을 뜻하는지는 카드의 `myBetPlaced` 와 같은 상수가 정해야 한다.
+ */
+export const MINE_FILTERS = ['placed', 'unplaced'] as const;
+export type MineFilter = (typeof MINE_FILTERS)[number];
+
+/**
  * 이벤트 목록 조회 쿼리 DTO.
  *
- * `status` · `q` · `from` · `to` 는 전부 선택이고 **서로 AND 로 묶인다.**
+ * `status` · `q` · `from` · `to` · `mine` 은 전부 선택이고 **서로 AND 로 묶인다.**
  *
  * 정렬 기본값은 **경로마다 다르다** — 공개 목록은 `closesAt`, 관리자 목록은 `createdAt` 이다
  * (S15P21A503-584). 그래서 여기에 `default` 를 적지 않는다. 적으면 DTO 가 값을 채워 버려
@@ -133,4 +146,21 @@ export class ListBettingEventsQueryDto {
   @IsOptional()
   @Matches(CALENDAR_DATE, { message: 'to must be formatted as YYYY-MM-DD' })
   to?: string;
+
+  @ApiPropertyOptional({
+    description:
+      '**조회자 본인**의 참여 여부로 거른다 (S15P21A503-634). `placed` 는 건 것만, ' +
+      '`unplaced` 는 안 건 것만이다. 생략하면 걸지 않는다.\n\n' +
+      '판정은 카드의 `myBetPlaced` 와 **같은 기준**이다 — 접수(`QUEUED`)와 확정(`CONFIRMED`) ' +
+      '만 "걸었다" 로 본다. 거절(`REJECTED`)만 있는 이벤트는 다시 걸 수 있으므로 ' +
+      '`unplaced` 에 나오고, 그 카드의 `myBetPlaced` 도 `false` 다.\n\n' +
+      '⚠️ **비로그인 요청에 이 값이 오면 400** 이다 (`VALIDATION_FAILED`). 조건을 조용히 ' +
+      '무시하면 사용자가 건 줄 아는 조건이 안 걸리고, 빈 목록을 주면 "안 건 경기가 하나도 ' +
+      '없다" 는 사실과 반대가 된다. 401 이 아닌 이유는 **인증 실패가 아니라 입력 오류**여서다 ' +
+      '— 401 은 세션 종료를 뜻해 프론트가 로그인 상태를 내린다.',
+    enum: MINE_FILTERS,
+  })
+  @IsOptional()
+  @IsIn(MINE_FILTERS)
+  mine?: MineFilter;
 }

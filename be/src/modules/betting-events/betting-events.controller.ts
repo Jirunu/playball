@@ -6,7 +6,7 @@
  */
 
 import { Controller, Get, Param, Query } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MaybeCurrentUser } from '../../common/auth/maybe-current-user.decorator';
 import { OptionalAuth } from '../../common/auth/optional-auth.decorator';
@@ -32,8 +32,21 @@ import { ListBettingEventsQueryDto } from './dto/list-betting-events.query.dto';
  * 메서드에 `@Public()` 을 남겼다가 S15P21A503-570 에서 다시 지우는 왕복이 되므로 한 번에
  * 바꿨다 — 응모 이벤트(`RaffleEventsController`)와 같은 배선이다. **그 전제대로 -570 이 상세에
  * `myBet` 을 실었고, 지금은 두 라우트 모두 조회자를 쓴다.**
+ *
+ * ## `@ApiBearerAuth()` 가 `@OptionalAuth()` 와 함께 붙어 있는 이유 (S15P21A503-634)
+ *
+ * **모순이 아니다. 지우지 마라.** 이것은 *"토큰이 필요하다"* 가 아니라 **문서에 대고
+ * "이 요청은 토큰을 받을 수 있다"** 고 말하는 데코레이터다. 인증 강제는 가드가 하고,
+ * 가드는 그대로 `@OptionalAuth()` 라 **비로그인 200 은 바뀌지 않는다.**
+ *
+ * 없으면 **Swagger UI 가 이 경로에만 `Authorization` 헤더를 안 싣는다.** `main.ts` 의
+ * `DocumentBuilder` 는 `.addBearerAuth()` 로 수단을 정의만 하고 전역 요구사항을 걸지 않아,
+ * 토큰은 이 데코레이터가 붙은 오퍼레이션에만 실린다. 그래서 -634 전까지 **Authorize 를 채워도
+ * 이 목록의 `myBetPlaced` 와 상세의 `myBet` 이 늘 `null` 로 보였다** — 조용히 비어서 아무도
+ * 몰랐다. `mine` 필터가 그 구간을 400 으로 바꾸면서 드러났다.
  */
 @ApiTags('betting-events')
+@ApiBearerAuth()
 @Controller('betting-events')
 @OptionalAuth()
 export class BettingEventsController {
@@ -79,7 +92,15 @@ export class BettingEventsController {
       '카드가 나온다" 가 된다.\n\n' +
       '`myBetPlaced` 는 **로그인했을 때만 채워지고 비로그인이면 `null`** 이다. ' +
       '토큰을 실어 보냈는데 만료·위조면 익명 처리가 아니라 **401** 이다 — 세션이 끊긴 것을 ' +
-      '개인 필드가 빈 화면으로 알리면 원인이 드러나지 않는다.',
+      '개인 필드가 빈 화면으로 알리면 원인이 드러나지 않는다.\n\n' +
+      '**`mine` 은 조회자 본인의 참여 여부로 거른다** (S15P21A503-634). `placed` 는 건 것만, ' +
+      '`unplaced` 는 안 건 것만이고 위 넷과 함께 AND 로 묶인다. 판정은 `myBetPlaced` 와 ' +
+      '**같은 기준**이라(접수·확정만 "걸었다") 도장이 찍힌 카드가 `unplaced` 에 섞이지 않는다. ' +
+      '거절된 베팅만 있는 이벤트는 다시 걸 수 있으므로 `unplaced` 쪽이다.\n\n' +
+      '⚠️ **비로그인 요청에 `mine` 이 오면 400** 이다. 화면은 비로그인일 때 이 컨트롤을 ' +
+      '그리지 않으면 되고, 그래도 온 요청은 버그라 드러나는 편이 낫다. ' +
+      '401 이 아닌 이유는 **인증 실패가 아니라 입력 오류**여서다 — 401 은 세션 종료를 뜻해 ' +
+      '프론트가 로그인 상태를 내린다.',
   })
   @ApiEnvelope(BettingEventsPageDto, {
     description:
@@ -89,7 +110,8 @@ export class BettingEventsController {
     400,
     '`page` · `size` · `status` · `q` 가 규칙을 벗어났다(VALIDATION_FAILED). ' +
       '`from`·`to` 가 `YYYY-MM-DD` 가 아니거나, 달력에 없는 날짜이거나, `from > to` 인 ' +
-      '경우도 같다. 정의되지 않은 파라미터를 보낸 경우도 포함한다',
+      '경우도 같다. **비로그인 요청에 `mine` 을 실은 경우**도 같다. ' +
+      '정의되지 않은 파라미터를 보낸 경우도 포함한다',
   )
   @ApiErrorEnvelope(401, '토큰을 실어 보냈는데 만료됐거나 위조됐다')
   listEvents(
