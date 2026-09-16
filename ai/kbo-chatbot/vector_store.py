@@ -45,6 +45,10 @@ def _ensure_table() -> None:
     # 더 이상 근사 검색을 쓰지 않으므로(위 SET, S15P21A503-544) HNSW 인덱스는
     # upsert()마다 갱신 비용만 드는 죽은 인덱스다 - 제거한다.
     _conn.execute(f"DROP INDEX IF EXISTS {TABLE_NAME}_embedding_hnsw")
+    # 사전요약(category='pregame') 청크가 며칠 경기 것인지 저장하는 컬럼
+    # (S15P21A503-695) - ADD COLUMN IF NOT EXISTS라 이미 존재하는 운영
+    # 테이블에도 안전하게 적용된다(별도 수동 마이그레이션 불필요).
+    _conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN IF NOT EXISTS game_date DATE")
 
 
 _ensure_table()
@@ -80,6 +84,50 @@ def upsert(rows: list[dict]) -> None:
             """,
             rows,
         )
+
+
+def upsert_pregame_chunk(event_id: str, text: str, vector: list[float], game_date: str) -> None:
+    """경기 하나의 사전요약 전체를 청크 하나로 upsert한다(S15P21A503-695). id는
+    event_id 기준이라 같은 경기를 다시 보내면 덮어쓰고, 다른 경기는 별도 행으로
+    쌓인다. category/year/team 등 다른 카테고리가 쓰는 필터 컬럼은 이 청크와
+    무관해 NULL로 둔다 - 조회는 유사도 검색이 아니라 event_id 직접 매칭으로
+    하기 때문."""
+    chunk_id = f"pregame-{event_id}"
+    with _conn.cursor() as cur:
+        cur.execute(
+            f"""
+            INSERT INTO {TABLE_NAME} (id, text, embedding, category, game_date)
+            VALUES (%(id)s, %(text)s, %(vector)s, 'pregame', %(game_date)s)
+            ON CONFLICT (id) DO UPDATE SET
+                text = EXCLUDED.text,
+                embedding = EXCLUDED.embedding,
+                game_date = EXCLUDED.game_date
+            """,
+            {"id": chunk_id, "text": text, "vector": vector, "game_date": game_date},
+        )
+
+
+def list_pregame_chunks() -> list[dict]:
+    """저장된 사전요약 청크 목록(S15P21A503-695) - 로컬 테스트 도구에서 눈으로
+    확인하는 용도."""
+    rows = _conn.execute(
+        f"SELECT id, game_date, text FROM {TABLE_NAME} WHERE category = 'pregame' ORDER BY id"
+    ).fetchall()
+    return [
+        {"id": r[0], "game_date": r[1].isoformat() if r[1] else None, "text": r[2]}
+        for r in rows
+    ]
+
+
+def cleanup_stale_pregame_chunks() -> list[str]:
+    """오늘 날짜가 아닌 사전요약 청크를 지운다(S15P21A503-695). 별도 배치 없이
+    새 청크를 upsert할 때마다 같이 호출해서 자연스럽게 정리한다."""
+    with _conn.cursor() as cur:
+        cur.execute(
+            f"DELETE FROM {TABLE_NAME} WHERE category = 'pregame' AND game_date < CURRENT_DATE "
+            "RETURNING id"
+        )
+        return [row[0] for row in cur.fetchall()]
 
 
 def search(query_vector: list[float], k: int, where: str | None) -> list[dict]:
