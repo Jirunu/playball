@@ -60,7 +60,7 @@ import { KBO_TEAMS } from '@/features/betting-events/model/types'
  * 이름이 바뀌면 `TEAM_COLORS` 에서 먼저 에러가 난다 — 안 그러면 새 팀 칸만 조용히
  * 회색으로 나오고 아무도 모른다.
  */
-type KboTeamCode = (typeof KBO_TEAMS)[number]['value']
+export type KboTeamCode = (typeof KBO_TEAMS)[number]['value']
 
 const TEAM_COLORS: Record<KboTeamCode, string> = {
   한화: '#FC4E00',

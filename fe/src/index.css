@@ -93,6 +93,10 @@
   --text-body-sm--line-height: 1.375rem;
 
   /* Metric — font-weight 700 + tabular-nums */
+  /* metric-xl 은 한 영역의 주인공 숫자에만 쓴다 (S15P21A503-655 중계 점수). */
+  --text-metric-xl--font-weight: 700;
+  --text-metric-xl: 2.5rem;
+  --text-metric-xl--line-height: 3rem;
   --text-metric-lg--font-weight: 700;
   --text-metric-lg: 2rem;
   --text-metric-lg--line-height: 2.375rem;

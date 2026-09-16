@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react'
-import { Link } from 'react-router'
+import { useCallback, useEffect, useState } from 'react'
 
 import { isRetryableError } from '@/app/api/errorView'
 import { formatDateTime } from '@/app/datetime'
-import { ROUTE_PATHS } from '@/app/routePaths'
 import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
+import InfoPanel, { PanelLoginNotice } from '@/features/game-info/components/InfoPanel'
 import { relayPollIntervalMs } from '@/features/game-info/lib/relayPolling'
+import { teamAccentOf, teamLogoOf } from '@/features/game-info/lib/teamAccent'
 import type { GameRelay, RelayBases, RelayGameStatus } from '@/features/game-info/model/relayTypes'
 
 /**
@@ -21,17 +21,36 @@ import type { GameRelay, RelayBases, RelayGameStatus } from '@/features/game-inf
  * 벌어지고 있는 사실이다.
  */
 export default function LiveRelayPanel({ eventId }: { eventId: string }) {
-  return (
-    <section aria-labelledby="live-relay-title" className="mt-10">
-      <h2 id="live-relay-title" className="text-h2">
-        실시간 중계
-      </h2>
-      <p className="mt-1 text-body-sm text-n-400">
-        중계사가 제공하는 경기 기록입니다. 승부 예측이나 추천을 제공하지 않습니다.
-      </p>
+  /*
+    🔴 **`key` 로 경기마다 새로 만든다** (S15P21A503-655). 아래 껍데기가 "접힘" 을 상태로
+    들고 있어서, 다른 경기로 옮겼는데 그 상태가 남아 있으면 **중계가 있는 경기에서 영역이
+    안 보인다.** 효과 안에서 되돌리면 렌더가 한 번 더 돌고 oxlint 의
+    `react/set-state-in-effect` 에 걸린다.
+  */
+  return <RelayPanelShell key={eventId} eventId={eventId} />
+}
 
-      <div className="mt-4">
-        {/*
+/**
+ * 껍데기 — 카드 · 제목 · 인증 판정.
+ *
+ * 🔴 **중계를 줄 수 없으면 영역을 통째로 접는다.** 제목과 부제만 남은 **빈 카드**를 두지
+ * 않는다 — 카드 면이 생기면서(`-655`) 그 빈 껍데기가 눈에 띄게 됐다. 접는 **판단** 자체는
+ * 원래 있던 규칙이고(`RelayFeed` 의 `onUnavailable`), 카드가 없던 때는 본문만 비우면 됐다.
+ */
+function RelayPanelShell({ eventId }: { eventId: string }) {
+  const [collapsed, setCollapsed] = useState(false)
+  /** 폴링 효과가 이 함수를 의존성으로 들고 있다. **매 렌더 새로 만들면 폴링이 다시 시작된다.** */
+  const collapse = useCallback(() => setCollapsed(true), [])
+
+  if (collapsed) return null
+
+  return (
+    <InfoPanel
+      id="live-relay-title"
+      title="실시간 중계"
+      note="중계사가 제공하는 경기 기록입니다. 승부 예측이나 추천을 제공하지 않습니다."
+    >
+      {/*
           🔴 **로그인한 방문자에게만 조회한다.**
 
           상세 화면 자체는 공개인데 이 영역만 인증이다 — 3초 폴링이라 남용 표면이 가장 크고
@@ -48,48 +67,31 @@ export default function LiveRelayPanel({ eventId }: { eventId: string }) {
           뭉치지 않는 것 — 두 이유는 그 파일 주석에 있다. 여기는 원래 같은 판정을 인라인으로
           들고 있었고, 사후 요약(-582)이 세 번째가 될 것이라 공용으로 옮겼다.
         */}
-        <AuthGate
-          anonymous={<LoginNotice />}
-          loading={<p className="text-body text-n-400">로그인 상태를 확인하는 중입니다…</p>}
-        >
-          <RelayFeed eventId={eventId} />
-        </AuthGate>
-      </div>
-    </section>
-  )
-}
-
-function LoginNotice() {
-  return (
-    <div className="rounded-lg bg-n-50 p-4">
-      <p className="text-body text-n-500">실시간 중계는 로그인한 회원에게만 제공됩니다.</p>
-      <Link
-        to={ROUTE_PATHS.login}
-        className="mt-2 inline-block rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy"
+      <AuthGate
+        anonymous={<PanelLoginNotice subject="실시간 중계" linkLabel="로그인하고 중계 보기" />}
+        loading={<p className="text-body text-n-400">로그인 상태를 확인하는 중입니다…</p>}
       >
-        로그인하고 중계 보기
-      </Link>
-    </div>
+        <RelayFeed eventId={eventId} onUnavailable={collapse} />
+      </AuthGate>
+    </InfoPanel>
   )
 }
 
-type FeedState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; relay: GameRelay }
-  /** 중계를 줄 수 없다. **영역을 통째로 접는다** — 오류 상자를 남기지 않는다. */
-  | { kind: 'collapsed' }
+type FeedState = { kind: 'loading' } | { kind: 'ready'; relay: GameRelay }
 
 /**
  * 폴링해서 그리는 부분.
  *
  * 마운트 조건이 곧 호출 조건이다 — 위 `LiveRelayPanel` 의 🔴 주석을 함께 읽는다.
  */
-function RelayFeed({ eventId }: { eventId: string }) {
+function RelayFeed({ eventId, onUnavailable }: { eventId: string; onUnavailable: () => void }) {
   const [state, setState] = useState<FeedState>({ kind: 'loading' })
 
   useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    /** 한 번이라도 중계를 받았는지. 받은 뒤의 실패는 영역을 접지 않는다 (아래 주석). */
+    let hasRelay = false
 
     /*
       마지막으로 확인한 경기 상태. **다음 폴까지의 간격을 정하는 유일한 근거**다.
@@ -111,16 +113,12 @@ function RelayFeed({ eventId }: { eventId: string }) {
       timer = setTimeout(poll, intervalMs)
     }
 
-    /** 실패해도 화면에 그리던 값은 지우지 않는다. 아직 아무것도 없을 때만 영역을 접는다. */
-    const collapseIfEmpty = () => {
-      setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'collapsed' }))
-    }
-
     function poll() {
       void gameInfoAdapter.getRelay(eventId, controller.signal).then(
         (relay) => {
           if (controller.signal.aborted) return
           setState({ kind: 'ready', relay })
+          hasRelay = true
           lastStatus = relay.status
           scheduleNext()
         },
@@ -139,7 +137,8 @@ function RelayFeed({ eventId }: { eventId: string }) {
             401 은 여기까지 오지 않는다 — `client.ts` 가 세션을 내리고 `status` 가
             `anonymous` 로 바뀌면서 이 컴포넌트가 언마운트된다(아래 cleanup 이 멈춘다).
           */
-          collapseIfEmpty()
+          // 실패해도 화면에 그리던 값은 지우지 않는다. 아직 아무것도 못 받았을 때만 접는다.
+          if (!hasRelay) onUnavailable()
           if (isRetryableError(cause)) scheduleNext()
         },
       )
@@ -157,7 +156,7 @@ function RelayFeed({ eventId }: { eventId: string }) {
       controller.abort()
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [eventId])
+  }, [eventId, onUnavailable])
 
   if (state.kind === 'loading') {
     return (
@@ -167,9 +166,8 @@ function RelayFeed({ eventId }: { eventId: string }) {
     )
   }
 
-  // 영역만 접는다. 상세 화면은 그대로 둔다 (완료 기준 3).
-  if (state.kind === 'collapsed') return null
-
+  // 접는 판단은 껍데기가 한다 (`onUnavailable`) — 영역만 접고 상세 화면은 그대로 둔다
+  // (완료 기준 3).
   return <RelayBody relay={state.relay} />
 }
 
@@ -182,14 +180,24 @@ function RelayFeed({ eventId }: { eventId: string }) {
 function RelayBody({ relay }: { relay: GameRelay }) {
   return (
     <>
-      <div className="rounded-lg bg-n-50 p-4">
-        <p className="text-body-sm text-n-400">{STATUS_LABELS[relay.status]}</p>
-        <div className="mt-2 flex items-start justify-center gap-10">
-          <TeamScore name={relay.awayTeamName} score={relay.awayScore} side="원정" />
-          <TeamScore name={relay.homeTeamName} score={relay.homeScore} side="홈" />
+      {/*
+        🔴 **점수가 이 영역의 주인공이다** (S15P21A503-655). 사람이 중계에서 찾는 값은
+        점수 하나라서 40px 구단색으로 세웠다. `-653` 이 "이 화면의 가장 큰 숫자는
+        배당(32px)" 이라고 적었는데 그것을 뒤집은 것이다 — 두 숫자는 다른 카드에서 다른
+        질문에 답한다(배당은 *얼마를 받나*, 점수는 *지금 이기고 있나*).
+
+        면(`bg-n-50`)을 뺐다. 영역 전체가 카드가 되면서 **면 안의 면**이 됐다.
+      */}
+      <div>
+        <p className="text-center text-body-sm text-n-400">
+          {STATUS_LABELS[relay.status]} · {inningLabel(relay)}
+        </p>
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-6 sm:gap-10">
+          <TeamScore align="left" name={relay.awayTeamName} score={relay.awayScore} side="원정" />
+          <TeamScore align="right" name={relay.homeTeamName} score={relay.homeScore} side="홈" />
         </div>
         <p className="mt-3 text-center text-body-sm text-n-500">
-          {inningLabel(relay)} · {countLabel(relay)} · {basesLabel(relay.bases)}
+          {countLabel(relay)} · {basesLabel(relay.bases)}
         </p>
       </div>
 
@@ -204,13 +212,49 @@ function RelayBody({ relay }: { relay: GameRelay }) {
   )
 }
 
-function TeamScore({ side, name, score }: { side: string; name: string; score: number }) {
+/**
+ * 팀 하나의 점수 — 엠블럼 · 원정/홈 · 팀 이름 · 점수.
+ *
+ * 점수에 구단색을 입힌다. **색을 모르면 기본 글자색으로 둔다** — 지어내지 않는다.
+ * 한화(`#FC4E00`)는 흰 배경 대비가 3.37 로 본문 기준(4.5:1)에 미달이지만, 40px 굵은 글씨는
+ * WCAG large text(3:1)에 해당해 이 자리에서는 통과한다 (`lib/teamColor.ts` 대비표).
+ *
+ * 🔴 **엠블럼은 바깥쪽이다** (S15P21A503-655) — 원정은 점수 왼쪽, 홈은 점수 오른쪽. 두 팀이
+ * 가운데 모여 있어 양 끝이 비어 있었고, 그 자리를 로고가 채우면서 **어느 쪽이 어느 팀인지가
+ * 글자를 읽기 전에 보인다.** `alt` 는 비운다 — 팀 이름이 바로 옆에 글자로 있다.
+ */
+function TeamScore({
+  side,
+  name,
+  score,
+  align,
+}: {
+  side: string
+  name: string
+  score: number
+  align: 'left' | 'right'
+}) {
+  const color = teamAccentOf(name)
+  const logo = teamLogoOf(name)
+
   return (
-    <p className="text-center">
-      <span className="block text-body-sm text-n-400">{side}</span>
-      <span className="block break-words text-body font-medium">{name}</span>
-      <span className="block text-metric-md tabular-nums">{score}</span>
-    </p>
+    <div
+      className={`flex items-center gap-3 sm:gap-5 ${align === 'left' ? '' : 'flex-row-reverse'}`}
+    >
+      {logo === undefined ? null : (
+        <img alt="" src={logo} className="h-14 w-14 shrink-0 object-contain sm:h-20 sm:w-20" />
+      )}
+      <p className="text-center">
+        <span className="block text-body-sm text-n-400">{side}</span>
+        <span className="block break-keep text-body font-medium">{name}</span>
+        <span
+          className="block text-metric-xl tabular-nums"
+          style={color === undefined ? undefined : { color }}
+        >
+          {score}
+        </span>
+      </p>
+    </div>
   )
 }
 
@@ -221,7 +265,8 @@ function InningLineTable({ relay }: { relay: GameRelay }) {
   if (columns === 0) return null
 
   return (
-    <div className="mt-4 overflow-x-auto">
+    // 점수와 기록 사이에 선을 둔다 — 점수가 주인공이 되면서 그 아래가 부록으로 읽혀야 한다.
+    <div className="mt-6 overflow-x-auto border-t border-n-100 pt-4">
       <table className="w-full border-collapse text-body-sm">
         <caption className="sr-only">이닝별 득점</caption>
         <thead>
@@ -287,6 +332,23 @@ function InningLineRow({
   )
 }
 
+/**
+ * 최근 플레이 (S15P21A503-655 가 읽기 쉽게 손봤다).
+ *
+ * 🔴 **문장을 쪼개지 않는다.** `7회초 1사 1·3루, 최정 좌전 안타로…` 를 쉼표에서 잘라
+ * *상황* 과 *내용* 으로 나누면 훨씬 표처럼 보이겠지만, 계약이 보장하는 것은
+ * **"최신순 · 최대 30줄의 문자열"** 뿐이다(`model/relayTypes.ts`). 중계사가 표기를 바꾸면
+ * 조용히 깨지고, 그때 화면에는 반쪽짜리 문장이 남는다. 사전 정보 표에서 문자열을 파싱하지
+ * 않기로 한 것과 같은 판단이다.
+ *
+ * 그래서 **구조로만** 읽기를 돕는다.
+ *
+ * - **줄마다 구분선** — 다섯 문장이 같은 무게로 붙어 있어서 어디서 한 줄이 끝나는지
+ *   눈으로 못 찾았다. 특히 한 플레이가 두 줄로 접히면 **다음 플레이인지 이어지는 말인지**
+ *   구분이 안 된다. 위 이닝 표와 같은 선(`n-100`)을 써서 언어를 맞춘다
+ * - **행 높이를 넓힌다** (`space-y-1` 4px → `py-2.5`)
+ * - **`최신순` 을 적는다** — 이닝이 거꾸로 내려가는 것을 눈치채야만 알 수 있던 사실이다
+ */
 function RecentPlays({ plays }: { plays: string[] }) {
   if (plays.length === 0) {
     return <p className="mt-4 text-body-sm text-n-400">아직 중계가 시작되지 않았습니다.</p>
@@ -294,14 +356,17 @@ function RecentPlays({ plays }: { plays: string[] }) {
 
   return (
     <div className="mt-6">
-      <h3 className="text-h5">최근 플레이</h3>
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-h5">최근 플레이</h3>
+        <span className="text-body-sm text-n-400">최신순</span>
+      </div>
       {/*
         서버가 **최신순**으로 준다. 뒤집지 않는다 — 순서를 화면에서 다시 정하면 중계사의
         중복 제거 기준과 어긋난다.
       */}
-      <ol className="mt-2 space-y-1">
+      <ol className="mt-2 divide-y divide-n-100 border-t border-n-100">
         {plays.map((play, index) => (
-          <li className="break-words text-body" key={`${index}-${play}`}>
+          <li className="break-keep py-2.5 text-body" key={`${index}-${play}`}>
             {play}
           </li>
         ))}
