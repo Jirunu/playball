@@ -202,18 +202,47 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
     },
   );
 
+  /**
+   * 의도적으로 감시하지 않는 이벤트와 그 이유.
+   *
+   * **빠뜨린 것과 안 보기로 한 것은 다르다.** 이름만 빼면 다음 사람은 어느 쪽인지
+   * 알 수 없으므로 여기에 이유를 적는다. 적히지 않은 이벤트는 아래 테스트가 잡는다.
+   */
+  const UNWATCHED_BY_DESIGN: Record<string, string> = {
+    Approval:
+      'PointToken 은 고정 operator 설계라 승인 흐름을 쓰지 않는다. ' +
+      'approve 가 항상 revert 해서 방출될 수 없다 (S15P21A503-173)',
+    RakeSwept:
+      '수수료 회수는 사용자 잔액도 베팅 상태도 바꾸지 않아 반영할 프로젝션이 없다. ' +
+      '회수액은 EventSettled 의 rake 를 합해 되짚을 수 있다 (S15P21A503-557)',
+  };
+
   it('컨트랙트의 이벤트를 빠짐없이 감시한다', () => {
     // 컨트랙트에만 있고 카탈로그에 없는 이벤트가 생기면 인덱서가 조용히 놓친다.
-    // PointToken 의 Approval 은 의도적 제외다 — 고정 operator 설계라 승인 흐름을
-    // 쓰지 않으므로 인덱서가 볼 이유가 없다(S15P21A503-173).
     const onChain: string[] = [];
     market.forEachEvent((e) => onChain.push(e.name));
     token.forEachEvent((e) => onChain.push(e.name));
 
     const watched = new Set<string>(WATCHED_EVENT_NAMES);
-    const missed = onChain.filter((n) => !watched.has(n) && n !== 'Approval');
+    const missed = onChain.filter(
+      (n) => !watched.has(n) && !(n in UNWATCHED_BY_DESIGN),
+    );
 
     expect(missed).toEqual([]);
+  });
+
+  it('감시 제외 목록에 사라진 이벤트가 남아 있지 않다', () => {
+    // 컨트랙트에서 지워진 이벤트의 제외 사유가 남으면, 나중에 같은 이름이 다른 뜻으로
+    // 생겼을 때 조용히 면제된다.
+    const onChain = new Set<string>();
+    market.forEachEvent((e) => onChain.add(e.name));
+    token.forEachEvent((e) => onChain.add(e.name));
+
+    const gone = Object.keys(UNWATCHED_BY_DESIGN).filter(
+      (n) => !onChain.has(n),
+    );
+
+    expect(gone).toEqual([]);
   });
 });
 
