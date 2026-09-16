@@ -87,6 +87,8 @@ class FakeAi implements AiPort {
   /** 팀 → 남은 실패 횟수. `Infinity` 면 계속 실패한다 */
   private recapFailOn = new Map<string, number>();
   private invalidRecap = false;
+  /** 남은 일정 호출 실패 횟수. `null` 이면 무한 (S15P21A503-545) */
+  private scheduleFailuresLeft: number | null = null;
 
   returns(games: ScheduleGame[]): void {
     this.games = games;
@@ -96,6 +98,12 @@ class FakeAi implements AiPort {
     this.scheduleFailure = new AiError(
       'AI 경기 일정 호출 실패 — HTTP 502 스크래퍼 실패',
     );
+  }
+
+  /** 일정 호출이 처음 `times` 번만 실패한다 (S15P21A503-545). */
+  failsScheduleTimes(times: number): void {
+    this.failsSchedule();
+    this.scheduleFailuresLeft = times;
   }
 
   /**
@@ -117,7 +125,15 @@ class FakeAi implements AiPort {
   fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
     this.scheduleCalls.push(params);
 
-    if (this.scheduleFailure) return Promise.reject(this.scheduleFailure);
+    if (this.scheduleFailure) {
+      if (this.scheduleFailuresLeft === null) {
+        return Promise.reject(this.scheduleFailure);
+      }
+      if (this.scheduleFailuresLeft > 0) {
+        this.scheduleFailuresLeft -= 1;
+        return Promise.reject(this.scheduleFailure);
+      }
+    }
 
     return Promise.resolve({ date: params.date, games: this.games });
   }
@@ -578,17 +594,42 @@ describe('ResultSummaryCollectWorker', () => {
       expect(result).toEqual({ collected: 0, skipped: 1, failed: 0 });
     });
 
-    it('일정 호출은 재시도 대상이 아니다 — 회차당 1회 그대로', async () => {
-      const { worker, ai } = createWorker(
+    /**
+     * 일정 호출도 감싼다 (S15P21A503-545).
+     *
+     * -546 은 이 호출을 맨몸으로 두고 `scheduleCalls` 1을 지켰다. 그 후보 가정을 -545 가
+     * 뷐었다 — 이 호출은 **최종 점수의 유일한 출처**라 한 번 실패하면 `createRecap` 을
+     * 한 번도 못 부른다.
+     */
+    it('일정 호출이 1회 실패해도 복구해 복기를 만든다', async () => {
+      const { worker, ai, create } = createWorker(
+        [candidate(1n, 'SSG', '두산')],
+        RETRY,
+      );
+      ai.failsScheduleTimes(1);
+      ai.returns([finished('SSG', '두산')]);
+
+      const result = await worker.runOnce(AT_MIDNIGHT);
+
+      expect(ai.scheduleCalls).toHaveLength(2);
+      expect(ai.recapCalls).toHaveLength(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ collected: 1, skipped: 0, failed: 0 });
+    });
+
+    it('일정 호출이 소진하면 여전히 회차를 통째로 포기한다', async () => {
+      const { worker, ai, create } = createWorker(
         [candidate(1n, 'SSG', '두산')],
         RETRY,
       );
       ai.failsSchedule();
 
+      // 바뀐 것은 *몇 번 만에 포기하는가* 뿐이다. 그 응답이 없으면 여전히 판정할 것이
+      // 없어 경기를 도는 대신 스케줄러의 catch 로 올려 보낸다.
       await expect(worker.runOnce(AT_MIDNIGHT)).rejects.toBeInstanceOf(AiError);
-
-      // 티켓이 "일정 호출이 1회로 끝난다는 -494 의 전제는 그대로 둔다" 로 못 박았다.
-      expect(ai.scheduleCalls).toHaveLength(1);
+      expect(ai.scheduleCalls).toHaveLength(3);
+      expect(ai.recapCalls).toHaveLength(0);
+      expect(create).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,4 +1,6 @@
 import { Logger } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+import type { AiRetryOptions } from '../../clients/ai/ai-retry';
 import {
   AiError,
   type AiPort,
@@ -7,6 +9,7 @@ import {
   type PregameBrief,
   type ScheduleGame,
 } from '../../clients/ai/ai.port';
+import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ScheduleCollectWorker } from './schedule-collect.worker';
 
@@ -77,6 +80,10 @@ class FakeAi implements AiPort {
   readonly calls: FetchScheduleParams[] = [];
   private games: ScheduleGame[] = [];
   private failure: AiError | null = null;
+  /** 남은 실패 횟수. `null` 이면 무한(= `fails()` 의 기존 동작) */
+  private failuresLeft: number | null = null;
+  /** 재시도 대상이 아닌 예외 (S15P21A503-545) */
+  private fatal: Error | null = null;
 
   returns(games: ScheduleGame[]): void {
     this.games = games;
@@ -88,10 +95,29 @@ class FakeAi implements AiPort {
     );
   }
 
+  /** 처음 `times` 번만 실패하고 그 뒤에는 성공한다 (S15P21A503-545). */
+  failsTimes(times: number): void {
+    this.fails();
+    this.failuresLeft = times;
+  }
+
+  /** `AiError` 가 아닌 예외를 던진다 — `retryAiCall` 이 재시도하지 않아야 한다. */
+  failsFatally(): void {
+    this.fatal = new TypeError('재시도 대상이 아닌 실패');
+  }
+
   fetchSchedule(params: FetchScheduleParams): Promise<DailySchedule> {
     this.calls.push(params);
 
-    if (this.failure) return Promise.reject(this.failure);
+    if (this.fatal) return Promise.reject(this.fatal);
+
+    if (this.failure) {
+      if (this.failuresLeft === null) return Promise.reject(this.failure);
+      if (this.failuresLeft > 0) {
+        this.failuresLeft -= 1;
+        return Promise.reject(this.failure);
+      }
+    }
 
     return Promise.resolve({ date: params.date, games: this.games });
   }
@@ -123,7 +149,14 @@ type Mocks = {
   warn: jest.SpyInstance;
 };
 
-function createWorker(options: { updatedRows?: number } = {}): Mocks {
+/**
+ * @param options.updatedRows `updateMany` 가 돌려줄 `count`
+ * @param options.retry 재시도 설정. **기본값은 재시도 없음** — S15P21A503-545 이전
+ *   동작이다. 간격을 0 으로 두어 가짜 타이머 없이 돌린다 (간격 자체는 `ai-retry.spec.ts` 가 본다)
+ */
+function createWorker(
+  options: { updatedRows?: number; retry?: AiRetryOptions } = {},
+): Mocks {
   const ai = new FakeAi();
   const upsert = jest.fn().mockResolvedValue({ id: 1n });
   const updateMany = jest
@@ -134,16 +167,28 @@ function createWorker(options: { updatedRows?: number } = {}): Mocks {
     kboGame: { upsert, updateMany },
   } as unknown as PrismaService;
 
+  const retry = options.retry ?? { maxAttempts: 1, baseDelayMs: 0 };
+  const config = {
+    get: (key: keyof AiRetryEnv) =>
+      key === 'AI_RETRY_MAX_ATTEMPTS' ? retry.maxAttempts : retry.baseDelayMs,
+  } as unknown as ConfigService<Env, true>;
+
   const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
   return {
-    worker: new ScheduleCollectWorker(prisma, ai),
+    worker: new ScheduleCollectWorker(prisma, ai, config),
     ai,
     upsert,
     updateMany,
     warn,
   };
 }
+
+/** 워커가 `ConfigService` 에서 읽는 칸. 스턴이 이 둘만 안다. */
+type AiRetryEnv = {
+  AI_RETRY_MAX_ATTEMPTS: number;
+  AI_RETRY_BASE_DELAY_MS: number;
+};
 
 interface UpsertArg {
   where: unknown;
@@ -401,6 +446,59 @@ describe('ScheduleCollectWorker', () => {
       // 하루 한 번뿐인 호출이라 격리할 나머지가 없다 — 스케줄러의 catch 가 로그를 남긴다.
       await expect(worker.runOnce(AT_SIX)).rejects.toThrow(AiError);
       expect(upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * 재시도 (S15P21A503-545).
+   *
+   * 이 잡의 실패는 **그날 베팅이 하나도 안 열리는 것**으로 끝난다 — `kbo_games` 에
+   * 줄이 없으면 이벤트 생성 워커(-491)의 후보가 0건이다. 재시도가 그 경로를 막는다.
+   */
+  describe('재시도', () => {
+    const RETRY: AiRetryOptions = { maxAttempts: 3, baseDelayMs: 0 };
+
+    it('1회 실패 뒤 복구하면 그날 일정을 수집한다', async () => {
+      const { worker, ai, upsert } = createWorker({ retry: RETRY });
+      ai.failsTimes(1);
+      ai.returns([scheduled('두산', 'LG')]);
+
+      // 완료 기준 그 자체다 — 일시적 실패 뒤 재시도로 그날 일정이 수집된다.
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(ai.calls).toHaveLength(2);
+      expect(result).toEqual({ saved: 1, skipped: 0 });
+      expect(upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('소진하면 여전히 스케줄러로 올려 보낸다', async () => {
+      const { worker, ai, upsert } = createWorker({ retry: RETRY });
+      ai.fails();
+
+      // 바뀐 것은 *몇 번 만에 포기하는가* 뿐이다. -490 의 "예외를 삼키지 않는다" 는 그대로다.
+      await expect(worker.runOnce(AT_SIX)).rejects.toThrow(AiError);
+      expect(ai.calls).toHaveLength(3);
+      expect(upsert).not.toHaveBeenCalled();
+    });
+
+    it('재시도 대상이 아닌 예외는 첫 시도에서 그대로 던진다', async () => {
+      const { worker, ai } = createWorker({ retry: RETRY });
+      ai.failsFatally();
+
+      // `retryAiCall` 의 계약이 이 자리에서도 유지되는가 — 3번 반복되면 원인만 늦게 드러난다.
+      await expect(worker.runOnce(AT_SIX)).rejects.toThrow(TypeError);
+      expect(ai.calls).toHaveLength(1);
+    });
+
+    it('정상 회차는 여전히 한 번만 부른다', async () => {
+      const { worker, ai } = createWorker({ retry: RETRY });
+      ai.returns([scheduled('두산', 'LG')]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      // 재시도 장치가 정상 경로를 건드리지 않는다.
+      expect(ai.calls).toHaveLength(1);
+      expect(result).toEqual({ saved: 1, skipped: 0 });
     });
   });
 });

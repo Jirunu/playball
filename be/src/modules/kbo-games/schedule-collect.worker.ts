@@ -4,12 +4,15 @@
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { KBO_GAME_STATUSES, type KboGameStatus } from '@app/shared';
+import { retryAiCall, type AiRetryOptions } from '../../clients/ai/ai-retry';
 import {
   AI_PORT,
   type AiPort,
   type ScheduleGame,
 } from '../../clients/ai/ai.port';
+import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { SCHEDULE_COLLECT_HOUR_KST } from './kbo-games.constants';
 
@@ -42,15 +45,37 @@ const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
  * 한글→영문 변환표는 **AI 에 있다** (2026-09-11 결정). BE 에 표를 두면 두 곳이 어긋난다.
  * 여기서 하는 것은 변환이 아니라 **검증**이다 — `KBO_GAME_STATUSES` 밖의 값은 저장하지
  * 않고 로그를 남긴다. 로그가 새 상태값(서스펜디드 등)이 등장했다는 유일한 신호다.
+ *
+ * ## 일정 호출만 같은 회차에서 재시도한다 (S15P21A503-545)
+ *
+ * 원래는 재시도가 없었다. 06시에 `fetchSchedule` 을 한 번 부르고 실패하면 회차를 포기하는데,
+ * 🔴 **그러면 `kbo_games` 에 그날 줄이 생기지 않아 이벤트 생성 워커(-491)의 후보가 0건이
+ * 되고 그날 베팅이 하나도 열리지 않는다.** 복구 경로가 서버 재기동(아래 스케줄러의 부팅 보충
+ * 실행)뿐이라, 06시 장애를 아침에 발견하면 08시 이벤트 생성은 이미 지나가 있다.
+ *
+ * 지금은 그 호출을 지수 백오프로 다시 시도한다(`clients/ai/ai-retry.ts`). 설정은 복기 수집
+ * 잡(-546)과 **같은 env 두 칸을 공유한다** — 잡별로 나누지 않았다.
+ *
+ * ⚠️ **바뀐 것은 몇 번 만에 포기하는가뿐이다.** 끝내 실패하면 여전히 그대로 throw 한다 —
+ * 아래 `runOnce` 주석의 *"AI 호출이 하루 한 번뿐이라 실패하면 할 일이 없다"* 는 그대로다.
  */
 @Injectable()
 export class ScheduleCollectWorker {
   private readonly logger = new Logger(ScheduleCollectWorker.name);
 
+  /** 일정 호출 하나의 인내심. 회차마다 같은 값이라 한 번만 읽는다. */
+  private readonly retry: AiRetryOptions;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(AI_PORT) private readonly ai: AiPort,
-  ) {}
+    config: ConfigService<Env, true>,
+  ) {
+    this.retry = {
+      maxAttempts: config.get('AI_RETRY_MAX_ATTEMPTS', { infer: true }),
+      baseDelayMs: config.get('AI_RETRY_BASE_DELAY_MS', { infer: true }),
+    };
+  }
 
   /**
    * 한 번 실행한다.
@@ -68,7 +93,19 @@ export class ScheduleCollectWorker {
 
     const date = kstDateString(now);
     // 휴식일은 games: [] 로 온다 — 실패가 아니다. 그대로 0건 결과가 된다.
-    const schedule = await this.ai.fetchSchedule({ date });
+    //
+    // ⚠️ 재시도가 감싸는 것은 **AI 호출 하나뿐이다.** 아래의 중복 경고와 경기별 저장은
+    // 다시 해도 결과가 같고(같은 경고 · 같은 upsert), 여기 묶으면 그것들까지 세 번씩 돌는다.
+    const schedule = await retryAiCall(
+      () => this.ai.fetchSchedule({ date }),
+      this.retry,
+      (attempt, delayMs, error) =>
+        // 끝내 실패한 회차만 스케줄러의 error 로 남는다. 넘긴 실패는 debug 다.
+        this.logger.debug(
+          `경기 일정 조회 재시도 — ${date} ${attempt}회차 실패, ${delayMs}ms 뒤 다시 시도 ` +
+            `(${error.message})`,
+        ),
+    );
     // `@db.Date` 비교·저장용 UTC 자정 값. 문자열로 두 번 만들지 않으려고 여기서 한 번 만든다.
     const gameDate = new Date(`${date}T00:00:00.000Z`);
 

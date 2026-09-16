@@ -75,8 +75,19 @@ const FINISHED: KboGameStatus = 'FINISHED';
  * 손으로 INSERT 하는 것뿐이었다.
  *
  * 지금은 `createRecap` 실패를 지수 백오프로 다시 시도한다(`clients/ai/ai-retry.ts`).
- * **늘어나는 것은 실패한 경기의 재호출뿐이다** — 대상이 "어제 하루" 로 고정되고 일정 호출이
- * 1회로 끝난다는 전제는 그대로다.
+ * **늘어나는 것은 실패한 경기의 재호출뿐이다** — 대상이 "어제 하루" 로 고정된다는 전제는
+ * 그대로다.
+ *
+ * ## 일정 호출도 같은 장치로 감싼다 (S15P21A503-545)
+ *
+ * -546 은 *"일정 호출이 1회로 끝난다"* 는 -494 의 전제를 건드리지 않기로 하고 그 호출을
+ * 맨몸으로 두었다. 그런데 🔴 **그게 이 회차의 급소다** — 이 잡의 `fetchSchedule` 은 단순히
+ * 종료 여부만 보는 게 아니라 **최종 점수의 유일한 출처다**(`kbo_games` 에 점수 칸이 없다).
+ * 한 번 실패하면 후보를 아무리 골라 놓았어도 `createRecap` 을 **한 번도 못 부른다.**
+ *
+ * 그래서 일정 호출도 같은 `retryAiCall` 로 감싼다. **회차당 1회라는 전제는 유지된다** —
+ * 성공하면 여전히 한 번이고, 늘어나는 것은 실패했을 때의 재호출뿐이다. 끝내 실패하면
+ * 여전히 회차를 통째로 포기한다 — 그 응답이 없으면 어느 경기도 판정할 수 없기 때문이다.
  *
  * ⚠️ **AI 호출 실패만 재시도 대상이다.** 아직 안 끝난 경기 · 점수 없음 · 일정에 없음은 다시
  * 불러도 같은 답이라 그대로 건너뛴다(`toFinalScores`). 그 경기들에는 여전히 **로그가 유일한
@@ -89,7 +100,7 @@ const FINISHED: KboGameStatus = 'FINISHED';
 export class ResultSummaryCollectWorker {
   private readonly logger = new Logger(ResultSummaryCollectWorker.name);
 
-  /** 복기 호출 하나의 인내심. 회차마다 같은 값이라 한 번만 읽는다. */
+  /** AI 호출 하나의 인내심. 일정·복기 두 호출이 같은 값을 쓴다 (S15P21A503-545). */
   private readonly retry: AiRetryOptions;
 
   constructor(
@@ -107,8 +118,8 @@ export class ResultSummaryCollectWorker {
    * 한 번 실행한다.
    *
    * **한 경기의 실패가 나머지를 막지 않는다.** 경기마다 따로 잡고 다음으로 넘어간다.
-   * 다만 **일정 호출이 실패하면 회차를 통째로 포기한다** — 그 응답이 없으면 어느 경기도
-   * 판정할 수 없어, 경기마다 같은 실패를 반복해 봐야 로그만 늘어난다.
+   * 다만 **일정 호출이 재시도까지 소진하면 회차를 통째로 포기한다** — 그 응답이 없으면
+   * 어느 경기도 판정할 수 없어, 경기마다 같은 실패를 반복해 봐야 로그만 늘어난다.
    *
    * @param now 판정 기준 시각. 테스트가 주입한다
    */
@@ -139,7 +150,16 @@ export class ResultSummaryCollectWorker {
     if (games.length === 0) return { collected: 0, skipped: 0, failed: 0 };
 
     const date = kstDateString(yesterday);
-    const schedule = await this.ai.fetchSchedule({ date });
+    // 🔴 이 호출이 최종 점수의 유일한 출처다 (S15P21A503-545). 머리말 참고.
+    const schedule = await retryAiCall(
+      () => this.ai.fetchSchedule({ date }),
+      this.retry,
+      (attempt, delayMs, error) =>
+        this.logger.debug(
+          `경기 일정 조회 재시도 — ${date} ${attempt}회차 실패, ${delayMs}ms 뒤 다시 시도 ` +
+            `(${error.message})`,
+        ),
+    );
     const finals = new Map(
       schedule.games.map((game) => [
         teamKey(game.awayTeam, game.homeTeam),
