@@ -238,7 +238,9 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
     market.forEachEvent((e) => onChain.add(e.name));
     token.forEachEvent((e) => onChain.add(e.name));
 
-    const gone = Object.keys(UNWATCHED_BY_DESIGN).filter((n) => !onChain.has(n));
+    const gone = Object.keys(UNWATCHED_BY_DESIGN).filter(
+      (n) => !onChain.has(n),
+    );
 
     expect(gone).toEqual([]);
   });
