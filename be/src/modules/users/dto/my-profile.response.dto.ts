@@ -5,6 +5,7 @@
  */
 
 import { ApiProperty } from '@nestjs/swagger';
+import { USER_ROLES } from '@app/shared';
 
 /**
  * 마이페이지 내 프로필 조회 응답 DTO.
@@ -30,7 +31,7 @@ export class MyProfileResponseDto {
 
   @ApiProperty({
     description: '권한',
-    enum: ['USER', 'ADMIN'],
+    enum: USER_ROLES,
     example: 'USER',
   })
   role!: string;

@@ -39,6 +39,18 @@ export type BettingEventStatus = (typeof BETTING_EVENT_STATUSES)[number];
 export const BET_STATUSES = ['QUEUED', 'CONFIRMED', 'REJECTED'] as const;
 export type BetStatus = (typeof BET_STATUSES)[number];
 
+/**
+ * 사용자 역할. **상태가 아니라 역할이지만 이 파일에 둔다** — 머리말의 자격(ERD 가
+ * `String @db.VarChar` 로 저장하고 Prisma enum 도 CHECK 제약도 걸지 않는다)에 정확히
+ * 맞기 때문이다. `users.role` 은 `VarChar(20)` 이고 기본값은 `'USER'` 다.
+ *
+ * 🔴 **이 배열의 순서에 의미를 싣지 마라.** 인가 판정을 `USER_ROLES[1]` 처럼 인덱스로
+ * 쓰면, 누군가 목록을 재정렬했을 때 관리자 가드가 조용히 일반 사용자를 통과시킨다.
+ * 특정 역할을 가리킬 때는 `const ADMIN_ROLE: UserRole = 'ADMIN'` 처럼 **타입으로** 쓴다.
+ */
+export const USER_ROLES = ['USER', 'ADMIN'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
 /** 포인트 원장의 방향. 1:1 고정 환율이라 금액 변환은 없다. */
 export const POINT_DIRECTIONS = ['CHARGE', 'WITHDRAW'] as const;
 export type PointDirection = (typeof POINT_DIRECTIONS)[number];
