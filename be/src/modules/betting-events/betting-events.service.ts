@@ -63,6 +63,7 @@ import {
   DEFAULT_SIZE,
   type EventSort,
   type ListBettingEventsQueryDto,
+  type MineFilter,
 } from './dto/list-betting-events.query.dto';
 import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
 import type { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
@@ -700,7 +701,8 @@ export class BettingEventsService {
    * 목록 한 페이지를 읽는다 — 공개·관리자 목록이 공유하는 부분.
    *
    * @param query 페이지네이션 및 필터 조건 DTO
-   * @param user 조회자. 비로그인이면 null 이고 `myBets` 가 null 로 나간다
+   * @param user 조회자. 비로그인이면 null 이고 `myBets` 가 null 로 나간다.
+   *   `mine` 필터도 이 값을 보므로 비로그인 + `mine` 은 400 이다 (S15P21A503-634)
    * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 내 베팅 · 페이지 메타데이터
    */
   private async queryEventPage(
@@ -715,7 +717,7 @@ export class BettingEventsService {
     const closingThreshold = new Date(
       Date.now() + this.closeMarginSeconds * 1000,
     );
-    const where = buildEventListFilter(query, closingThreshold);
+    const where = buildEventListFilter(query, closingThreshold, user);
 
     const closingSoon = (query.sort ?? defaultSort) === 'closesAt';
     const { totalElements, rows } = closingSoon
@@ -1807,26 +1809,31 @@ function eventNotFound(): AppException {
 }
 
 /**
- * 목록 조회의 Where 조건을 조립한다 — 상태 · 키워드 · 경기일 범위 (S15P21A503-583).
+ * 목록 조회의 Where 조건을 조립한다 — 상태 · 키워드 · 경기일 범위 · 내 참여 여부
+ * (S15P21A503-583 · -634).
  *
- * 세 조각은 **AND 로 묶인다.** Prisma 는 한 Where 객체 안의 형제 필드를 전부 AND 로
- * 이어 붙이므로, 최상위 `OR` 을 쓰는 상태 조각 옆에 `title`·`startsAt` 을 얹어도
- * `(닫힘 OR 마감지남) AND 제목 AND 날짜` 로 나간다.
+ * 네 조각은 **AND 로 묶인다.** Prisma 는 한 Where 객체 안의 형제 필드를 전부 AND 로
+ * 이어 붙이므로, 최상위 `OR` 을 쓰는 상태 조각 옆에 `title`·`startsAt`·`bets` 를 얹어도
+ * `(닫힘 OR 마감지남) AND 제목 AND 날짜 AND 내가_걺` 으로 나간다.
  *
  * ⚠️ **조각을 스프레드로 합친다.** 조각끼리 같은 키를 쓰면 뒤엣것이 앞엣것을 조용히
- * 덮어쓴다 — 타입 에러도 런타임 에러도 나지 않는다. 지금은 상태 조각만 최상위 `OR` 을
- * 쓰고 키워드·날짜는 쓰지 않아 안전하다. **`OR` 을 쓰는 조각이 하나라도 더 생기면
- * 그때 `AND: [ ... ]` 로 바꿔야 한다** — 예를 들어 `q` 를 팀명까지 넓히면
+ * 덮어쓴다 — 타입 에러도 런타임 에러도 나지 않는다. 지금 쓰이는 최상위 키는 상태 조각의
+ * `OR`·`status`·`closesAt`, 키워드의 `title`, 날짜의 `startsAt`, 참여 여부의 `bets` 로
+ * **서로 겹치지 않아** 안전하다. **`OR` 을 쓰는 조각이 하나라도 더 생기면 그때
+ * `AND: [ ... ]` 로 바꿔야 한다** — 예를 들어 `q` 를 팀명까지 넓히면
  * (`OR: [제목, 홈팀, 원정팀]`) 상태 조건이 통째로 사라진다.
  *
- * @param query 상태 · 키워드 · 경기일 범위 필터 조건 DTO
+ * @param query 상태 · 키워드 · 경기일 범위 · 내 참여 여부 필터 조건 DTO
  * @param closingThreshold 마감 임계 기준 일시
+ * @param user 조회자. 비로그인이면 null
  * @returns Prisma BettingEventWhereInput 필터 객체
- * @throws {AppException} 400 `from`·`to` 가 없는 날짜이거나 `from > to` 일 때
+ * @throws {AppException} 400 `from`·`to` 가 없는 날짜이거나 `from > to` 일 때,
+ *   또는 비로그인 요청에 `mine` 이 왔을 때
  */
 function buildEventListFilter(
   query: ListBettingEventsQueryDto,
   closingThreshold: Date,
+  user: AuthenticatedUser | null,
 ): Prisma.BettingEventWhereInput {
   const startsAt = buildStartsAtRange(query.from, query.to);
 
@@ -1836,7 +1843,73 @@ function buildEventListFilter(
       ? {}
       : { title: { contains: query.q, mode: 'insensitive' } }),
     ...(startsAt === undefined ? {} : { startsAt }),
+    ...buildMineFilter(query.mine, user),
   };
+}
+
+/**
+ * 조회자의 참여 여부로 거르는 조각을 만든다 (S15P21A503-634).
+ *
+ * ## 기준이 `myBetPlaced` 와 **같은 상수**여야 한다
+ *
+ * {@link PLACED_BET_STATUSES} 를 그대로 쓴다. 여기서 따로 정하면 *"참여 완료 도장이 찍힌
+ * 카드가 '안 건 것' 목록에 나오는"* 화면이 된다. 그래서 **거절(`REJECTED`)만 있는 이벤트는
+ * `unplaced` 에 나온다** — 그 행은 재접수로 재활용되므로(S15P21A503-315) 아직 걸 수 있고,
+ * 카드의 `myBetPlaced` 도 `false` 다. 필터와 도장이 네 경우 모두에서 일치한다.
+ *
+ * ## `none` 은 "내 베팅이 없다" 가 아니다
+ *
+ * **조건 전체를 만족하는 행이 없다**는 뜻이라, 정확히는 *"내 접수·확정 베팅이 없다"* 다.
+ * 상태가 조건 안에 들어 있어서 위의 `REJECTED` 갈래가 성립한다. `some` 과 `none` 은 서로의
+ * 정확한 부정이므로 두 값이 전체를 빈틈없이 반으로 가른다.
+ *
+ * ## 비로그인은 400 이지 401 이 아니다
+ *
+ * 공개 목록은 `@OptionalAuth()` 라 **비로그인이 정상 경로**다. 그 상태로 `mine` 이 오면
+ * 답이 없다 — 조건을 무시하면 사용자가 건 줄 아는 조건이 조용히 안 걸리고, 빈 목록을 주면
+ * *"안 건 경기가 하나도 없다"* 는 사실과 반대다(전부 안 걸었으므로).
+ *
+ * **401 로 내면 안 된다.** `UNAUTHORIZED` 401 은 이 저장소에서 *"세션이 끝났다"* 를 뜻하고
+ * 프론트가 그것을 잡아 로그인 상태를 내린다 — 로그인 실패만 `INVALID_CREDENTIALS` 로 덜어낸
+ * 이유가 그 부작용이었다(S15P21A503-514, `common/errors/codes.ts`). 보내면 안 되는 파라미터를
+ * 보낸 것은 인증 실패가 아니라 **입력 오류**라, 401 이면 목록을 보던 멀쩡한 화면이 로그아웃된다.
+ *
+ * ⚠️ `mine === undefined` 검사가 **반드시 먼저**다. 순서를 뒤집으면 비로그인 사용자가
+ * 목록을 아예 못 본다.
+ *
+ * @param mine 참여 여부 필터 값. 생략하면 걸지 않는다
+ * @param user 조회자. 비로그인이면 null
+ * @returns Prisma BettingEventWhereInput 조각. `mine` 이 없으면 빈 객체
+ * @throws {AppException} 400 비로그인 요청에 `mine` 이 왔을 때
+ */
+function buildMineFilter(
+  mine: MineFilter | undefined,
+  user: AuthenticatedUser | null,
+): Prisma.BettingEventWhereInput {
+  if (mine === undefined) return {};
+
+  if (user === null) {
+    // `buildStartsAtRange` 와 같은 클래스·같은 코드로 던진다 — 전역 ValidationPipe 의
+    // exceptionFactory 도 AppException 을 만들어서, 프론트가 보는 봉투가 일관된다.
+    throw new AppException(
+      ERROR_CODES.VALIDATION_FAILED,
+      HttpStatus.BAD_REQUEST,
+      '조회 조건이 올바르지 않습니다.',
+      [{ field: 'mine', reasons: ['mine requires an authenticated request'] }],
+    );
+  }
+
+  // `walletAddress` 가 아니라 `userId` 로 좁히는 이유는 `fetchMyBets` 와 같다 — 둘 다 같은
+  // 답을 주지만 `userId` 가 FK 이고, `bets` 의 `@@index([userId, createdAt])` 이 조회자 행을
+  // 먼저 좁혀 준다. 그래서 이 조건에 새 인덱스를 두지 않았다.
+  const myPlacedBet = {
+    userId: BigInt(user.userId),
+    status: { in: PLACED_BET_STATUSES },
+  };
+
+  return mine === 'placed'
+    ? { bets: { some: myPlacedBet } }
+    : { bets: { none: myPlacedBet } };
 }
 
 /**

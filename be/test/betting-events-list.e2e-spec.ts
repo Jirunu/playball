@@ -555,6 +555,146 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     });
   });
 
+  /**
+   * `mine` — 참여 여부로 거르기 (S15P21A503-634).
+   *
+   * 단위 스펙은 Prisma 를 목으로 두고 **`where` 가 옳게 조립되는지**만 본다. 여기서 보는
+   * 것은 그 조건이 **실제 DB 에서 무엇을 돌려주는지**다 — `some`/`none` 이 내는
+   * `EXISTS`/`NOT EXISTS` 가 상태 조건까지 안쪽에 담고 있는지는 목으로 증명되지 않는다.
+   *
+   * **`totalElements` 를 매번 함께 본다.** FE 가 이 필터를 요청한 이유가 *"한 쪽만 걸러내면
+   * 건수와 쪽 수가 거짓말이 된다"* 였고, 그 약속은 `count` 가 같은 `where` 를 볼 때만 지켜진다.
+   */
+  describe('mine — 참여 여부로 거르기', () => {
+    /** 안 건 것 · 확정 · 접수 · 거절 넷을 심는다. 앞의 셋이 판정 기준을 가른다. */
+    async function seedFourEvents() {
+      const [untouched, confirmed, queued, rejected] = await Promise.all([
+        seedEvent({
+          key: '30',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '31',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '32',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '33',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+      ]);
+
+      for (const [eventId, status] of [
+        [confirmed, 'CONFIRMED'],
+        [queued, 'QUEUED'],
+        [rejected, 'REJECTED'],
+      ] as const) {
+        await seedBet({
+          eventId,
+          userId: memberId,
+          walletAddress: MEMBER.walletAddress,
+          optionIndex: 0,
+          amount: 5000n,
+          status,
+        });
+      }
+
+      return { untouched, confirmed, queued, rejected };
+    }
+
+    function idsOf(page: PageData): string[] {
+      return page.items.map((row) => row.id as string).sort();
+    }
+
+    // 접수도 "걸었다" 다 — 체인에 없어도 사용자는 이미 걸었고 포인트가 예약돼 있다.
+    it('placed 는 확정·접수만 돌려준다', async () => {
+      const { confirmed, queued } = await seedFourEvents();
+
+      const page = asPage(await get(memberToken, '?mine=placed').expect(200));
+
+      expect(idsOf(page)).toEqual(
+        [confirmed.toString(), queued.toString()].sort(),
+      );
+      expect(page.totalElements).toBe(2);
+    });
+
+    // 거절 행은 재접수가 제자리에서 재활용하므로(S15P21A503-315) 아직 걸 수 있는 경기다.
+    // 같은 응답의 myBetPlaced 도 false 라, 필터와 도장이 여기서 함께 증명된다.
+    it('unplaced 는 안 건 것과 거절만 남은 것을 돌려준다', async () => {
+      const { untouched, rejected } = await seedFourEvents();
+
+      const page = asPage(await get(memberToken, '?mine=unplaced').expect(200));
+
+      expect(idsOf(page)).toEqual(
+        [untouched.toString(), rejected.toString()].sort(),
+      );
+      expect(page.totalElements).toBe(2);
+      expect(page.items.every((row) => row.myBetPlaced === false)).toBe(true);
+    });
+
+    // 남의 베팅으로 내 목록이 걸러지면 "안 건 경기" 에서 걸 수 있는 경기가 사라진다.
+    it('남의 베팅은 내 필터에 걸리지 않는다', async () => {
+      const eventId = await seedEvent({
+        key: '34',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: adminId,
+        walletAddress: ADMIN.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'CONFIRMED',
+      });
+
+      const placed = asPage(await get(memberToken, '?mine=placed').expect(200));
+      const unplaced = asPage(
+        await get(memberToken, '?mine=unplaced').expect(200),
+      );
+
+      expect(placed.totalElements).toBe(0);
+      expect(idsOf(unplaced)).toEqual([eventId.toString()]);
+    });
+
+    // 스프레드로 조각을 합치는 구조라, 열쇠가 겹치면 한쪽이 조용히 사라진다.
+    it('다른 조건과 AND 로 묶인다', async () => {
+      const { untouched } = await seedFourEvents();
+
+      const page = asPage(
+        await get(memberToken, '?mine=unplaced&status=OPEN&q=두산').expect(200),
+      );
+
+      // 넷 다 OPEN 이고 제목에 두산이 있다. mine 이 살아 있어야 둘로 좁혀진다.
+      expect(page.totalElements).toBe(2);
+      expect(idsOf(page)).toContain(untouched.toString());
+    });
+
+    /**
+     * 401 이 아니라 400 이다. 401 은 이 저장소에서 *"세션이 끝났다"* 를 뜻해 프론트가
+     * 토큰을 지우고 로그인 상태를 내린다 — 목록을 보던 멀쩡한 화면이 로그아웃된다.
+     */
+    it('비로그인 요청에 mine 이 오면 400 이다', async () => {
+      const response = await get(undefined, '?mine=unplaced').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    // DTO 의 값 집합 밖은 전역 ValidationPipe 가 막는다. 오타를 조용히 삼키지 않는다.
+    it('값 집합 밖은 400 이다', async () => {
+      const response = await get(memberToken, '?mine=all').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
   describe('관리자 목록과 pendingFinalization 하나만 다르다', () => {
     /**
      * 두 경로가 같은 페이지 조회를 공유하는 것이 지금 설계다(285 계획서 §3-6).

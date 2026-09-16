@@ -1161,6 +1161,184 @@ describe('BettingEventsService.listEvents', () => {
   });
 
   /**
+   * 내 참여 여부 필터 (S15P21A503-634).
+   *
+   * 아래 `내 참여 여부` 블록이 보는 것은 **응답의 `myBetPlaced` 칸**이고, 여기서 보는 것은
+   * **거르는 조건**이다. 둘이 갈리면 *"참여 완료 도장이 찍힌 카드가 '안 건 것' 목록에 나오는"*
+   * 화면이 되므로, 같은 상태 집합을 쓰는지 직접 대조하는 스펙을 아래에 둔다.
+   */
+  describe('내 참여 여부 필터', () => {
+    const VIEWER: AuthenticatedUser = {
+      userId: '42',
+      nickname: '조회자',
+      walletAddress: '0x00000000000000000000000000000000000000aa',
+      role: 'USER',
+      tokenVersion: 0,
+    };
+
+    /** 조회자의 "걸었다" 한 행. `userId` 는 BigInt 로 바뀌어 나가야 한다. */
+    const MY_PLACED_BET = {
+      userId: 42n,
+      status: { in: ['QUEUED', 'CONFIRMED'] },
+    };
+
+    // count 가 같은 where 를 봐야 totalElements·totalPages 가 함께 맞는다. 한쪽만 걸리면
+    // 목록은 걸러지는데 "42건" 과 "1 / 6 쪽" 이 그대로 남는다.
+    it('placed 는 건 것만 남기고 건수도 같은 조건으로 센다', async () => {
+      const { service, findMany, count } = createService();
+
+      await service.listEvents(VIEWER, { mine: 'placed', sort: 'createdAt' });
+
+      const where = { bets: { some: MY_PLACED_BET } };
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(count).toHaveBeenCalledWith({ where });
+    });
+
+    it('unplaced 는 안 건 것만 남기고 건수도 같은 조건으로 센다', async () => {
+      const { service, findMany, count } = createService();
+
+      await service.listEvents(VIEWER, { mine: 'unplaced', sort: 'createdAt' });
+
+      const where = { bets: { none: MY_PLACED_BET } };
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(count).toHaveBeenCalledWith({ where });
+    });
+
+    /**
+     * 이 스펙이 이 블록의 핵심이다. 상수를 두 벌 적어 두고 한쪽만 고치는 사고를 막는다 —
+     * 거르는 조건과 도장을 찍는 조회가 **같은 상태 집합**을 쓰는지 값으로 대조한다.
+     */
+    it('거르는 기준이 myBetPlaced 를 읽는 기준과 같다', async () => {
+      const { service, findMany, betFindMany } = createService();
+      findMany.mockResolvedValue([eventRow()]);
+
+      await service.listEvents(VIEWER, { mine: 'placed', sort: 'createdAt' });
+
+      const [filterArgs] = findMany.mock.calls[0] as [
+        { where: { bets: { some: { status: { in: string[] } } } } },
+      ];
+      const [stampArgs] = betFindMany.mock.calls[0] as [
+        { where: { status: { in: string[] } } },
+      ];
+
+      const filterStatuses = filterArgs.where.bets.some.status.in;
+      expect(filterStatuses).toEqual(stampArgs.where.status.in);
+      expect(filterStatuses).not.toContain('REJECTED');
+    });
+
+    // 스프레드로 합치는 구조라 조각끼리 열쇠가 겹치면 뒤엣것이 앞엣것을 조용히 덮어쓴다.
+    // status=CLOSED 는 최상위 `OR` 을 쓰는 유일한 갈래라 여기서 함께 건다.
+    it('status · q · from 과 AND 로 묶이고 어느 조각도 덮어쓰지 않는다', async () => {
+      const { service, findMany } = createService();
+      const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+
+      await service.listEvents(VIEWER, {
+        status: 'CLOSED',
+        q: '한화',
+        from: '2026-09-14',
+        mine: 'unplaced',
+        sort: 'createdAt',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            OR: [
+              { status: 'CLOSED' },
+              { status: 'OPEN', closesAt: { lte: threshold } },
+            ],
+            title: { contains: '한화', mode: 'insensitive' },
+            startsAt: { gte: new Date('2026-09-13T15:00:00.000Z') },
+            bets: { none: MY_PLACED_BET },
+          },
+        }),
+      );
+    });
+
+    // 기본 정렬 경로는 where 를 AND 로 한 겹 감싸 두 그룹으로 나눈다. 한쪽에만 걸리면
+    // 참여 가능한 이벤트만 걸러지고 끝난 경기는 그대로 나온다.
+    it('마감 임박순 경로에서도 두 그룹 모두에 걸린다', async () => {
+      const { service, findMany, count } = createService();
+      const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+      const mine = { bets: { none: MY_PLACED_BET } };
+      const participable = { status: 'OPEN', closesAt: { gt: threshold } };
+      count.mockResolvedValueOnce(12).mockResolvedValueOnce(5);
+
+      await service.listEvents(VIEWER, { mine: 'unplaced', size: 8 });
+
+      expect(findMany).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ where: { AND: [mine, participable] } }),
+      );
+      expect(findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: { AND: [mine, { NOT: participable }] },
+        }),
+      );
+    });
+
+    /**
+     * 401 이 아니라 400 이다. `UNAUTHORIZED` 401 은 이 저장소에서 *"세션이 끝났다"* 를 뜻해
+     * 프론트가 로그인 상태를 내린다(S15P21A503-514) — 목록을 보던 멀쩡한 화면이 로그아웃된다.
+     * 조건을 무시하거나 빈 목록을 주는 대안은 각각 "조용히 안 걸림" · "사실과 반대" 다.
+     */
+    it.each(['placed', 'unplaced'] as const)(
+      '비로그인 요청에 mine=%s 가 오면 400 이다',
+      async (mine) => {
+        const { service, findMany, count } = createService();
+
+        const call = service.listEvents(null, { mine });
+
+        await expect(call).rejects.toBeInstanceOf(AppException);
+        await expect(call).rejects.toMatchObject({
+          code: ERROR_CODES.VALIDATION_FAILED,
+          status: HttpStatus.BAD_REQUEST,
+          details: [
+            {
+              field: 'mine',
+              reasons: ['mine requires an authenticated request'],
+            },
+          ],
+        });
+        expect(findMany).not.toHaveBeenCalled();
+        expect(count).not.toHaveBeenCalled();
+      },
+    );
+
+    // mine 검사보다 비로그인 검사를 먼저 하면 로그인 안 한 사람이 목록을 아예 못 본다.
+    it('비로그인이라도 mine 이 없으면 거르지 않는다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { sort: 'createdAt' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: {} }),
+      );
+    });
+
+    // 두 경로가 같은 DTO 와 같은 페이지 조회를 공유한다. 여기서 "나" 는 이 관리자 본인이다.
+    it('관리자 목록에도 같은 필터가 관리자 기준으로 걸린다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        mine: 'placed',
+        sort: 'createdAt',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            bets: {
+              some: { userId: 7n, status: { in: ['QUEUED', 'CONFIRMED'] } },
+            },
+          },
+        }),
+      );
+    });
+  });
+
+  /**
    * 마감 임박순 기본 정렬 (S15P21A503-584).
    *
    * *"참여 가능"* 이 컬럼이 아니라 파생값이라 Prisma `orderBy` 로 표현되지 않는다. 그래서
