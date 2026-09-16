@@ -122,12 +122,12 @@ function describeEvent(eventId: string): { eventTitle: string; optionLabel: stri
   if (eventId === '56') {
     // 진행 중 이벤트라 `MOCK_PAST_EVENTS` 에 없다. 목록 씨앗의 제목·라벨을 그대로 적는다
     // (제목은 BE 형식 `M/D {원정} vs {홈}`, S15P21A503-590).
-    return { eventTitle: '9/28 삼성 vs KIA', optionLabel: 'KIA 타이거즈 승' }
+    return { eventTitle: '9/28 삼성 vs KIA', optionLabel: 'KIA' }
   }
   return {
     eventTitle: mockEventTitle(eventId) ?? `지난 경기 #${eventId}`,
     // `1` 은 홈이다 (S15P21A503-590). 씨앗이 없는 번호에만 폴백 문구가 쓰인다.
-    optionLabel: mockOptionLabel(eventId, 1) ?? '홈 팀 승',
+    optionLabel: mockOptionLabel(eventId, 1) ?? '홈 팀',
   }
 }
 
