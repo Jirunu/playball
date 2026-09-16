@@ -4,6 +4,7 @@ import { expectInvariants as expectInvariantsFor } from './fixtures/invariants';
 import {
   availableForBet,
   availableForWithdraw,
+  chargedAmountSince,
   clawbackSoft,
   confirmToHard,
   consumeReservation,
@@ -716,6 +717,65 @@ describe('잔액·예약 원장 (Real DB on port 5443)', () => {
         reason: 'DAILY_CHARGE_LIMIT_EXCEEDED',
       });
       await expectInvariants();
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 오늘 사용액 집계 (S15P21A503-649)
+  // ───────────────────────────────────────────────────────────
+
+  /**
+   * 일일 한도의 분모를 구하는 함수. **판정(`grantSoft` 의 실패 진단)과 조회(잔액 API)가
+   * 같이 쓴다** — 두 곳이 각자 질의를 들면 조건이 갈리고, 갈리는 순간 화면이 "남았다"고 한
+   * 금액이 서버에서 거절된다(그 거절은 결제 승인 뒤라 환불 대상이다).
+   *
+   * 위 `일일 충전 한도` 블록이 **판정 쪽**을 보고, 여기는 **조회 쪽이 쓰는 모양**(제외 없음)을
+   * 본다. 제외 인자의 유무가 이 함수의 유일한 분기다.
+   */
+  describe('chargedAmountSince', () => {
+    it('제외 없이 부르면 오늘 지급된 줄을 전부 더한다', async () => {
+      await putCharge(1000n);
+      await putCharge(2500n, { status: 'COMPLETED' });
+
+      const total = await chargedAmountSince(
+        prisma,
+        userId,
+        kstDayStart(new Date()),
+      );
+
+      expect(total).toBe(3500n);
+    });
+
+    it('제외 줄을 주면 그 줄만 빠진다', async () => {
+      await putCharge(1000n);
+      const mine = await putCharge(2500n);
+
+      const total = await chargedAmountSince(
+        prisma,
+        userId,
+        kstDayStart(new Date()),
+        mine,
+      );
+
+      expect(total).toBe(1000n);
+    });
+
+    it('포인트를 받지 못한 줄(FAILED)과 어제 줄은 세지 않는다', async () => {
+      const todayStart = kstDayStart(new Date());
+      await putCharge(9000n, { status: 'FAILED' });
+      await putCharge(7000n, {
+        status: 'COMPLETED',
+        createdAt: new Date(todayStart.getTime() - 1),
+      });
+      await putCharge(300n);
+
+      expect(await chargedAmountSince(prisma, userId, todayStart)).toBe(300n);
+    });
+
+    it('오늘 충전이 없으면 null 이 아니라 0n 이다', async () => {
+      expect(
+        await chargedAmountSince(prisma, userId, kstDayStart(new Date())),
+      ).toBe(0n);
     });
   });
 

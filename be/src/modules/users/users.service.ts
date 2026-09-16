@@ -13,7 +13,9 @@ import {
   availableForWithdraw,
   type BalanceColumns,
 } from '../../balance/ledger';
+import { chargedAmountSince } from '../../balance/ledger';
 import type { Env } from '../../common/config/env.schema';
+import { kstDayStart, kstNextDayStart } from '../../common/kst-day';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { Prisma } from '../../generated/prisma/client';
@@ -236,7 +238,13 @@ export class UsersService {
   async getMyBalance(userId: string): Promise<MyBalanceResponseDto> {
     const id = BigInt(userId);
 
-    const [user, softPendingCount] = await Promise.all([
+    // 🔴 **시각을 한 번만 잡는다** (S15P21A503-649). 하루의 시작과 리셋 시각을 각각
+    // 계산하면 자정 직전 요청에서 둘이 다른 날을 가리켜 *"오늘 사용액은 0 인데 리셋은
+    // 이미 지났다"* 같은 조합이 나간다. 충전 쪽 `softGrantLimits()` 도 같은 처리를 한다.
+    const now = new Date();
+    const dayStart = kstDayStart(now);
+
+    const [user, softPendingCount, dailyCharged] = await Promise.all([
       this.prisma.user.findUnique({
         where: { id },
         select: BALANCE_SELECT,
@@ -246,6 +254,10 @@ export class UsersService {
       this.prisma.pointTransaction.count({
         where: { userId: id, direction: CHARGE, status: PAID },
       }),
+      // 🔴 **충전 판정과 같은 함수를 쓴다** — 질의를 여기 다시 적으면 조건이 갈릴 수 있고,
+      // 갈리는 순간 화면이 "남았다"고 한 금액이 서버에서 거절된다(그 거절은 환불이 필요한
+      // 실패다). 제외할 줄이 없으므로 네 번째 인자를 넘기지 않는다.
+      chargedAmountSince(this.prisma, id, dayStart),
     ]);
 
     if (user === null) {
@@ -256,18 +268,30 @@ export class UsersService {
       );
     }
 
-    return this.toBalanceResponse(user, softPendingCount);
+    return this.toBalanceResponse(user, softPendingCount, dailyCharged, now);
   }
 
   /**
    * 네 칸을 응답으로 옮긴다. **금액은 전부 문자열이고 건수만 숫자다** — `BIGINT` 를
-   * JSON number 로 내보내면 정밀도를 잃는다(`api_convention.md` §5).
+   * JSON number 로 내보내면 정밀도를 잃는다(`api_convention.md` §5). 시각은 ISO 8601 이다.
+   *
+   * @param dailyCharged 오늘(KST) 지급된 충전의 합
+   * @param now 호출자가 잡은 기준 시각. **여기서 다시 `new Date()` 를 부르지 않는다**
    */
   private toBalanceResponse(
     balance: BalanceColumns,
     softPendingCount: number,
+    dailyCharged: bigint,
+    now: Date,
   ): MyBalanceResponseDto {
     const forBet = availableForBet(balance);
+    const dailyLimit = BigInt(
+      this.config.get('DAILY_CHARGE_MAX_PER_USER', { infer: true }),
+    );
+    // ⚠️ **0 에서 자른다.** 운영이 한도를 내리면 이미 쓴 금액이 한도를 넘을 수 있고,
+    // 그대로 빼면 음수 금액 문자열이 화면으로 나간다.
+    const remaining =
+      dailyLimit > dailyCharged ? dailyLimit - dailyCharged : 0n;
 
     return {
       // 같은 수를 두 이름으로 준다. 기존 이름(`pointBalance`)은 프론트가 새 이름으로
@@ -286,6 +310,10 @@ export class UsersService {
       softPendingLimit: this.config.get('SOFT_PENDING_MAX_COUNT', {
         infer: true,
       }),
+      dailyChargeLimit: dailyLimit.toString(),
+      dailyCharged: dailyCharged.toString(),
+      dailyChargeRemaining: remaining.toString(),
+      dailyChargeResetAt: kstNextDayStart(now).toISOString(),
     };
   }
 

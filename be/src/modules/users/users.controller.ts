@@ -135,10 +135,10 @@ export class UsersController {
   }
 
   /**
-   * 잔액만 조회한다 (S15P21A503-356).
+   * 잔액만 조회한다 (S15P21A503-356 · 649).
    *
    * @param user 현재 인증된 사용자 컨텍스트
-   * @returns 잔액 네 칸 · 파생 두 값 · 한도 세 값
+   * @returns 잔액 네 칸 · 파생 두 값 · 한도 네 값 · 일일 사용 현황 세 값
    */
   @Get('balance')
   @ApiBearerAuth()
@@ -153,10 +153,13 @@ export class UsersController {
       '소각할 수 없다.\n\n' +
       '`pointBalance` 는 `availableForBet` 과 같은 값이다. `GET /users/{userId}` 와의 호환을 위해 ' +
       '두 이름을 함께 준다.\n\n' +
-      '**금액은 전부 문자열, 건수 둘만 숫자다.**',
+      '🔴 **한도가 셋이고 풀리는 시점이 다르다.** `softLimit`·`softPendingLimit` 은 민팅이 ' +
+      '확정되면 풀리지만 `dailyChargeLimit` 은 **자정(KST)까지 유지된다.** 기본값이 같아서 ' +
+      '헷갈리기 쉽다 — 화면이 *"언제 다시 되나"* 를 말하려면 `dailyChargeResetAt` 을 쓴다.\n\n' +
+      '**금액은 전부 문자열, 건수 둘만 숫자, 시각은 ISO 8601 이다.**',
   })
   @ApiEnvelope(MyBalanceResponseDto, {
-    description: '조회 성공. 열 필드가 모두 실린다',
+    description: '조회 성공. 열네 필드가 모두 실린다',
   })
   @ApiErrorEnvelope(
     400,
