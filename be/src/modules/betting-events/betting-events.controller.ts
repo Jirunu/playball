@@ -6,7 +6,7 @@
  */
 
 import { Controller, Get, Param, Query } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MaybeCurrentUser } from '../../common/auth/maybe-current-user.decorator';
 import { OptionalAuth } from '../../common/auth/optional-auth.decorator';
@@ -32,8 +32,21 @@ import { ListBettingEventsQueryDto } from './dto/list-betting-events.query.dto';
  * 메서드에 `@Public()` 을 남겼다가 S15P21A503-570 에서 다시 지우는 왕복이 되므로 한 번에
  * 바꿨다 — 응모 이벤트(`RaffleEventsController`)와 같은 배선이다. **그 전제대로 -570 이 상세에
  * `myBet` 을 실었고, 지금은 두 라우트 모두 조회자를 쓴다.**
+ *
+ * ## `@ApiBearerAuth()` 가 `@OptionalAuth()` 와 함께 붙어 있는 이유 (S15P21A503-634)
+ *
+ * **모순이 아니다. 지우지 마라.** 이것은 *"토큰이 필요하다"* 가 아니라 **문서에 대고
+ * "이 요청은 토큰을 받을 수 있다"** 고 말하는 데코레이터다. 인증 강제는 가드가 하고,
+ * 가드는 그대로 `@OptionalAuth()` 라 **비로그인 200 은 바뀌지 않는다.**
+ *
+ * 없으면 **Swagger UI 가 이 경로에만 `Authorization` 헤더를 안 싣는다.** `main.ts` 의
+ * `DocumentBuilder` 는 `.addBearerAuth()` 로 수단을 정의만 하고 전역 요구사항을 걸지 않아,
+ * 토큰은 이 데코레이터가 붙은 오퍼레이션에만 실린다. 그래서 -634 전까지 **Authorize 를 채워도
+ * 이 목록의 `myBetPlaced` 와 상세의 `myBet` 이 늘 `null` 로 보였다** — 조용히 비어서 아무도
+ * 몰랐다. `mine` 필터가 그 구간을 400 으로 바꾸면서 드러났다.
  */
 @ApiTags('betting-events')
+@ApiBearerAuth()
 @Controller('betting-events')
 @OptionalAuth()
 export class BettingEventsController {

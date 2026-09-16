@@ -62,7 +62,7 @@ GET /api/v1/betting-events?mine=unplaced&status=OPEN
 |---|---|---|
 | [`dto/list-betting-events.query.dto.ts`](../../../be/src/modules/betting-events/dto/list-betting-events.query.dto.ts) | `MINE_FILTERS`·`MineFilter` 상수, `mine` 칸 | +34 |
 | [`betting-events.service.ts`](../../../be/src/modules/betting-events/betting-events.service.ts) | `buildMineFilter` 신설, `buildEventListFilter` 에 `user` 인자, 호출부 1곳 | +95 |
-| [`betting-events.controller.ts`](../../../be/src/modules/betting-events/betting-events.controller.ts) | Swagger 설명·400 문구 (**로직 변경 없음**) | +13 |
+| [`betting-events.controller.ts`](../../../be/src/modules/betting-events/betting-events.controller.ts) | Swagger 설명·400 문구 + `@ApiBearerAuth()` (§3-7) (**로직 변경 없음**) | +27 |
 | [`admin-betting-events.controller.ts`](../../../be/src/modules/betting-events/admin-betting-events.controller.ts) | 같음 | +12 |
 | [`betting-events.service.spec.ts`](../../../be/src/modules/betting-events/betting-events.service.spec.ts) | 유닛 스펙 9개 | +178 |
 | [`test/betting-events-list.e2e-spec.ts`](../../../be/test/betting-events-list.e2e-spec.ts) | e2e 스펙 6개 | +140 |
@@ -200,6 +200,28 @@ FE 는 비로그인일 때 이 컨트롤을 아예 그리지 않으므로 이 40
 
 `bets` 의 `@@index([userId, createdAt])` 이 조회자 행을 먼저 좁힌다. 규모가 KBO 정규시즌 연 720경기라, `-583` 이 같은 이유로 `q` 에 인덱스를 두지 않은 판단과 같다. **마이그레이션이 없으므로 `pnpm migrate`·`pnpm generate` 는 실행 대상이 아니다.**
 
+### 3-7. 🔴 구현 중 드러난 것 — Swagger 가 이 경로에 토큰을 안 싣고 있었다
+
+**증상** — 로그인하고 Swagger 의 Authorize 를 채웠는데도 `?mine=unplaced` 가 400 을 냈다.
+
+**원인은 `mine` 이 아니라 문서 배선이었다.** `main.ts` 의 `DocumentBuilder` 는 `.addBearerAuth()` 로 **인증 수단을 정의만** 하고 전역 요구사항(`addSecurityRequirements`)을 걸지 않는다. 그래서 Swagger UI 는 `@ApiBearerAuth()` 가 붙은 오퍼레이션에만 `Authorization` 헤더를 싣는다. 관리자 컨트롤러엔 그게 있었고 **공개 컨트롤러엔 없었다.**
+
+생성된 OpenAPI 문서로 확인한 값이다.
+
+```
+고치기 전                              고친 뒤
+/admin/betting-events → [{"bearer":[]}]   /admin/betting-events → [{"bearer":[]}]
+/betting-events       → null              /betting-events       → [{"bearer":[]}]
+```
+
+**원래 있던 구멍이고 이번에 드러난 것이다.** S15P21A503-554 이후로 Swagger 에서 이 목록의 `myBetPlaced` 와 상세의 `myBet` 은 **늘 `null`** 이었다. 조용히 비어 있어 아무도 몰랐다. `mine` 이 그 구간을 400 으로 바꾸면서 보였다 — 티켓이 400 을 고른 근거(*"그래도 온 요청은 버그라 드러나는 편이 낫다"*)가 자기 자신에게 먼저 걸린 셈이다.
+
+**고침** — `BettingEventsController` 에 `@ApiBearerAuth()` 를 붙였다.
+
+⚠️ **`@OptionalAuth()` 와 나란히 있어 모순처럼 보이지만 아니다.** `@ApiBearerAuth()` 는 *"토큰이 필요하다"* 가 아니라 **문서에 대고 "이 요청은 토큰을 받을 수 있다"** 고 말하는 데코레이터다. 인증 강제는 가드가 하고 가드는 그대로라 **비로그인 200 은 바뀌지 않았다**(e2e 가 계속 통과한다). 지우지 않도록 컨트롤러 JSDoc 에 이유를 적어 뒀다.
+
+**회귀 테스트는 안 만들었다.** OpenAPI 문서를 검사하는 스펙이 이 저장소에 하나도 없어 **새 테스트 층을 만드는 일**이 되는데, `mine` 이 생긴 지금은 데코레이터가 빠지면 증상이 조용하지 않다 — Swagger 에서 바로 400 이 난다. 자기 드러냄이 생겼으므로 층을 새로 여는 값이 낮다고 봤다. 다르게 보면 추가할 수 있는 자리다.
+
 ## 4. 검증 결과
 
 ### 4-1. 유닛 스펙 9개 — `where` 가 옳게 조립되는가
@@ -275,4 +297,5 @@ FE 요청 문서(`betting-events-list-filters.md`)는 넷을 냈고 **이 티켓
 - **성능은 규모 가정에 기대고 있다.** 인덱스를 추가하지 않은 근거가 *"정규시즌 연 720경기"* 다. 이벤트가 수만 건으로 늘면 `unplaced` 의 `NOT EXISTS` 가 먼저 느려질 자리다. **측정한 적은 없다** — `-583` 의 `q` 와 같은 상태다.
 - **`AND: []` 전환이 미뤄져 있다.** 지금은 안전하지만 다음에 `OR` 을 쓰는 조각을 더하는 사람이 주석을 안 읽으면 **타입 에러도 런타임 에러도 없이** 상태 조건이 사라진다. 유닛 스펙 *"네 조각이 다 살아 있다"* 가 그때 깨지도록 걸어 뒀다.
 - **관리자 목록 e2e 는 안 더했다.** `admin-betting-events-list.e2e-spec.ts` 가 따로 있지만 `mine` 케이스를 넣지 않았다. 유닛이 관리자 경로의 `where` 를 보고, 두 경로가 같은 코드를 공유하므로 위험이 낮다고 판단했다.
+- **같은 Swagger 구멍이 응모 이벤트에 남아 있다.** `RaffleEventsController` 도 `@OptionalAuth()` 인데 `@ApiBearerAuth()` 가 없다(생성 문서에서 `/raffle-events` → `security: null` 확인). 거기는 `mine` 같은 조건이 없어 **개인 필드가 조용히 `null` 로 보일 뿐 400 이 나지 않는다.** 이 티켓 범위 밖이라 **보고만 하고 고치지 않았다** — 별 티켓이 필요하다.
 - **`mine` 은 조회자 기준이라 캐시 대상이 아니다.** 지금 목록에 캐시가 없어 문제가 없지만, 나중에 목록 응답을 캐시하면 **사용자별로 갈라야 한다.** 캐시 키에 `mine` 만 넣고 `userId` 를 빠뜨리면 남의 목록이 섞인다.
