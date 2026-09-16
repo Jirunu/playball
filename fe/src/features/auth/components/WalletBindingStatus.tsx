@@ -95,8 +95,10 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
   if (binding.kind === 'DISCONNECTED') {
     return (
       <div className="mt-5">
+        {/* 두 문장을 각자 한 줄로 끊는다. 흘려 두면 폭에 따라 첫 문장 끝이 둘째 줄로 넘어간다. */}
         <p className="text-body-sm break-words text-n-400">
-          이 브라우저에 연결되어 있지 않습니다. 아래에서 MetaMask 를 열어 연결해 주세요.
+          <span className="block">이 브라우저에 연결되어 있지 않습니다.</span>
+          <span className="block">아래에서 MetaMask 를 열어 연결해 주세요.</span>
         </p>
       </div>
     )
@@ -104,7 +106,8 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
 
   return (
     <p className="mt-5 text-body-sm break-words text-n-400">
-      이 브라우저에 MetaMask 가 설치되어 있지 않습니다. 등록된 지갑은 그대로 유지됩니다.
+      <span className="block">이 브라우저에 MetaMask 가 설치되어 있지 않습니다.</span>
+      <span className="block">등록된 지갑은 그대로 유지됩니다.</span>
     </p>
   )
 }
