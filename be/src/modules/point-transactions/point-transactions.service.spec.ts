@@ -47,6 +47,8 @@ type Mocks = {
   findMany: jest.Mock;
   /** `grantSoft` · `clawbackSoft` 의 원시 문장. 갱신 건수를 돌려준다 */
   executeRaw: jest.Mock;
+  /** 한도 초과 진단이 읽는 오늘 사용량 합계 (S15P21A503-648) */
+  aggregate: jest.Mock;
   /** 지금 트랜잭션 콜백 안인가. 원장 줄과 선지급이 한 트랜잭션인지 보는 데 쓴다 */
   inTransaction: { value: boolean };
 };
@@ -54,16 +56,21 @@ type Mocks = {
 /**
  * 이 서비스가 읽는 설정 키 셋.
  *
- * 한도 둘은 {@link PointTransactionsService} 가 `grantSoft` 에 **넘기기만** 하고 판정은
- * 원장 모듈이 한다(S15P21A503-356). 그래서 여기서 값을 바꿔도 목의 `$executeRaw` 결과가
- * 판정을 결정한다 — 한도 판정 자체는 `be/test/balance-ledger.integration-spec.ts` 와
+ * 한도 셋은 {@link PointTransactionsService} 가 `grantSoft` 에 **넘기기만** 하고 판정은
+ * 원장 모듈이 한다(S15P21A503-356 · 648). 그래서 여기서 값을 바꿔도 목의 `$executeRaw`
+ * 결과가 판정을 결정한다 — 한도 판정 자체는 `be/test/balance-ledger.integration-spec.ts` 와
  * `charge-soft-grant.e2e-spec.ts` 가 실 DB 로 본다.
+ *
+ * ⚠️ **키가 빠지면 `undefined` 가 흘러간다.** `softGrantLimits()` 가 금액 키를 `BigInt()`
+ * 로 감싸므로 그 자리에서 `TypeError` 가 나고, 실패가 이 서비스의 관심사와 무관한 곳에서
+ * 터진다. 서비스가 읽는 키가 늘면 여기도 늘려야 한다.
  */
 function fakeConfig(remintAfterMinutes: number): ConfigService<Env, true> {
   const values: Record<string, number> = {
     CHARGE_REMINT_AFTER_MINUTES: remintAfterMinutes,
     SOFT_BALANCE_MAX_PER_USER: 100_000,
     SOFT_PENDING_MAX_COUNT: 5,
+    DAILY_CHARGE_MAX_PER_USER: 100_000,
   };
 
   return {
@@ -97,8 +104,13 @@ function createService(remintAfterMinutes = 30): Mocks {
 
   const inTransaction = { value: false };
 
+  // 한도 초과 진단이 오늘 사용량을 되읽는다(S15P21A503-648). 이 서비스의 관심사는
+  // **어느 한도였는지가 아니라 실패했을 때 줄을 어떻게 남기는가**라, 기본값은 "오늘 충전
+  // 없음"으로 둔다 — 그러면 진단이 기존 두 한도 분기로 떨어져 옛 스펙의 기대가 유지된다.
+  const aggregate = jest.fn().mockResolvedValue({ _sum: { amount: null } });
+
   const prisma = {
-    pointTransaction: { create, update, findFirst, findMany },
+    pointTransaction: { create, update, findFirst, findMany, aggregate },
     // `clawbackSoft` 가 회수 뒤 초과분을 확인할 때 읽는다. 예약이 없는 상태를 기본으로 둔다.
     user: {
       findUniqueOrThrow: jest
@@ -129,6 +141,7 @@ function createService(remintAfterMinutes = 30): Mocks {
     findFirst,
     findMany,
     executeRaw,
+    aggregate,
     inTransaction,
   };
 }
@@ -300,6 +313,30 @@ describe('PointTransactionsService.createCharge — 선지급 한도 초과', ()
     // 목의 Soft 총액이 0 이라 원장 모듈은 건수 쪽으로 진단한다(둘 중 하나를 고르는
     // 판정은 `balance-ledger.integration-spec.ts` 가 실 DB 로 본다).
     expect(response.failReason).toContain('SOFT_PENDING_LIMIT_EXCEEDED');
+  });
+
+  /**
+   * 🔴 **일일 한도만 문구가 달라야 한다** (S15P21A503-648).
+   *
+   * 앞의 두 한도는 민팅이 확정되면 풀리지만 일일 한도는 자정까지 유지된다. 세 사유를 같은
+   * 문구로 묶으면 사용자가 *"조금 기다리면 된다"* 는 **틀린 기대**를 갖는다. 사유 코드는
+   * 운영용이고 화면에 보이는 것은 이 꼬리말이라, 여기가 그 구별이 남는 유일한 자리다.
+   *
+   * 오늘 사용량을 한도 이상으로 돌려주면 원장 모듈의 진단이 일일 쪽으로 떨어진다 —
+   * 어느 쪽으로 떨어지는지 자체는 `balance-ledger.integration-spec.ts` 가 실 DB 로 본다.
+   */
+  it('일일 한도에 걸리면 사유와 문구가 다른 두 한도와 구별된다', async () => {
+    const { service, executeRaw, aggregate } = createService();
+    executeRaw.mockResolvedValue(0);
+    // fakeConfig 의 DAILY_CHARGE_MAX_PER_USER 가 100_000 이다.
+    aggregate.mockResolvedValue({ _sum: { amount: 100_000n } });
+
+    const response = await service.createCharge(USER, request());
+
+    expect(response.failReason).toMatch(/^REFUND_REQUIRED: /);
+    expect(response.failReason).toContain('DAILY_CHARGE_LIMIT_EXCEEDED');
+    expect(response.failReason).toContain('일일 충전 한도를 초과했습니다.');
+    expect(response.failReason).not.toContain('선지급 한도');
   });
 
   // 롤백하면 원장 줄까지 사라져 "결제는 승인됐는데 아무 기록이 없는" 상태가 된다.

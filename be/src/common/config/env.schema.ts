@@ -347,6 +347,27 @@ export const envSchema = z
      */
     SOFT_PENDING_MAX_COUNT: z.coerce.number().int().min(1).default(5),
     /**
+     * 사용자 한 명이 **하루(KST 달력일)에** 충전할 수 있는 총액 상한
+     * (S15P21A503-648). 매일 00:00 KST 에 0 으로 돌아간다.
+     *
+     * 🔴 위 `SOFT_BALANCE_MAX_PER_USER` 와 **기본값이 같지만 세는 대상이 다르다.**
+     * 저쪽은 *지금 미확정인 Soft* 라 민팅이 확정되면 풀리고, 이쪽은 확정돼도 자정까지
+     * 유지된다. 값이 같다고 한쪽을 지우면 **확정이 빠른 날에 무제한 충전이 열린다.**
+     *
+     * `BIGINT` 컬럼과 비교되는 값이라 읽는 쪽이 `bigint` 로 변환해 쓴다
+     * (`point-transactions.service.ts` 의 `softGrantLimits`).
+     *
+     * ⚠️ **`.max()` 가 붙어 있다.** 2^53 을 넘는 값은 `Number` 단계에서 조용히 반올림된 뒤
+     * bigint 가 되어, 설정한 값과 다른 한도로 돌아간다(감사 CMN-07). 위 두 키에는 아직
+     * 이 방어가 없다 — 별개 결함이라 이 티켓에서 고치지 않았다.
+     */
+    DAILY_CHARGE_MAX_PER_USER: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(100_000),
+    /**
      * 인출 접수 후 이 시간만큼 지나도 `REQUESTED` + `txHash` 가 비어 있으면
      * 전송이 안 나간 것으로 보고 판별에 들어간다 (S15P21A503-199).
      *
