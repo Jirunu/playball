@@ -13,6 +13,7 @@ import {
 } from '@app/shared';
 import { releaseReservation } from '../balance/ledger';
 import type { Env } from '../common/config/env.schema';
+import { MANUAL_REVIEW_MARKERS } from '../common/manual-review-markers';
 import { PrismaService } from '../common/prisma/prisma.service';
 import {
   CHAIN_PORT,
@@ -139,7 +140,7 @@ const STRANDED_SCAN_LIMIT = 20;
  * **이 값과 그 파일을 함께 봐야 한다** — 접두사가 두 파일에 흩어져 있으면 운영 질의가
  * 절반을 놓친다(`charge-fail-reason.ts` 가 같은 경고를 적어 두었다).
  */
-const STRANDED_MANUAL_REVIEW = 'STRANDED_MANUAL_REVIEW:';
+const STRANDED_MANUAL_REVIEW = MANUAL_REVIEW_MARKERS.STRANDED;
 
 /**
  * 릴레이어 1회 틱 처리 결과 통계.

@@ -23,6 +23,7 @@
  * 접두사를 추가하고 어느 분류에도 안 넣으면 `charge-fail-reason.spec.ts` 가 잡는다.
  */
 
+import { MANUAL_REVIEW_MARKERS } from '../../common/manual-review-markers';
 import { REORG_REASON } from '../../reorg/reorg-reason';
 
 /** `point_transactions.failReason` 이 VarChar(255) 다. */
@@ -82,7 +83,7 @@ export const CHARGE_FAIL_REASON = {
    * 민팅이 잔액 없이 확정된다. 상한의 역할은 *"노드를 무의미하게 두드리는 것을 멈추고
    * 사람을 부르는 것"* 이지 잔액 판단이 아니다.
    */
-  MINT_DELAY_MANUAL_REVIEW: 'MINT_DELAY_MANUAL_REVIEW:',
+  MINT_DELAY_MANUAL_REVIEW: MANUAL_REVIEW_MARKERS.MINT_DELAY,
 
   /**
    * `PAID` — **체인은 민팅에 성공했는데 원장에 연결되지 않았다** (S15P21A503-359).

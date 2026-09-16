@@ -72,6 +72,10 @@ export type RejectReasonCode = (typeof REJECT_REASONS)[number]['code'];
  * `STRANDED_MANUAL_REVIEW:`(S15P21A503-450) · `REORG_MANUAL_REVIEW:`(S15P21A503-431).
  * 그것들은 `REJECTED` 가 **아닌** 행에 붙고 사람이 SQL 로 찾는 값이며, 배치 id 같은 내부
  * 식별자를 달고 있다. **여기 넣지 마라** — 이 표는 화면 문구로 번역되는 표다.
+ *
+ * 그 셋의 자리는 **`be/src/common/manual-review-markers.ts`** 다 (S15P21A503-642). FE 가
+ * 보지 않는 값이라 백엔드 안에 둔다 — 금지만 하고 대안을 안 적으면 다음 사람이 또 여기를
+ * 후보로 올린다.
  */
 export const SERVER_REJECT_REASONS = [
   {
