@@ -2,6 +2,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { CHARGE_AMOUNT_MIN } from '@app/shared';
 import { AppModule } from '../src/app.module';
 import { reserveForBet } from '../src/balance/ledger';
 import { configureApp } from '../src/bootstrap';
@@ -59,6 +60,14 @@ const PENDING_MAX = 5;
  * 초과로 떨어진다. 한도 판정 자체는 `balance-ledger.integration-spec.ts` 가 본다.
  */
 const DAILY_MAX = 100_000_000n;
+/**
+ * 건수 상한을 보는 케이스들이 쓰는 금액 (S15P21A503-660).
+ *
+ * 예전에는 `100n` 같은 아무 값이나 썼는데, 건당 하한이 생기면서 **범위 밖 금액은 400 으로
+ * 끊긴다.** 금액 자체는 그 케이스들의 관심사가 아니므로 하한을 그대로 쓴다 — 숫자를 다시
+ * 적으면 하한이 바뀔 때 또 깨진다.
+ */
+const SMALL = BigInt(CHARGE_AMOUNT_MIN);
 
 type SuccessBody = { success: true; data: Record<string, unknown> };
 type ErrorBody = { success: false; error: { code: string } };
@@ -248,41 +257,57 @@ describe('충전 선지급 (e2e)', () => {
    * 전부 죽는다.
    */
   describe('한도 초과', () => {
+    /**
+     * ⚠️ **S15P21A503-660 이후 한 건으로는 이 한도를 넘길 수 없다.**
+     *
+     * 건당 상한(`CHARGE_AMOUNT_MAX`)이 Soft 총액 상한과 같은 `100,000` 이라,
+     * `SOFT_MAX + 1` 짜리 요청은 여기 오기 전에 **400 으로 끊긴다.** 그래서 **누적**으로
+     * 넘긴다 — 상한만큼 한 번, 그 위에 조금 더.
+     *
+     * 이것은 테스트 편의가 아니라 실제 동작이다. 두 한도가 같은 값인 한, 단일 충전으로
+     * Soft 한도에 걸리는 경로는 존재하지 않는다.
+     */
     it('Soft 총액 상한을 넘으면 FAILED 로 남기고 지급하지 않는다', async () => {
-      const response = await charge(SOFT_MAX + 1n).expect(201);
+      await charge(SOFT_MAX).expect(201);
+
+      const response = await charge(SMALL).expect(201);
       await settleMint();
 
       const data = asSuccess(response).data;
       expect(data.status).toBe('FAILED');
       // 운영이 환불 대상을 찾는 질의가 `LIKE 'REFUND_REQUIRED:%'` 다(정책 §5-2).
       expect(data.failReason).toMatch(/^REFUND_REQUIRED: SOFT_LIMIT_EXCEEDED/);
-      expect((await columns()).softBalance).toBe(0n);
+      // 거절된 건은 한 푼도 더하지 않는다 — 앞선 충전분 그대로다.
+      expect((await columns()).softBalance).toBe(SOFT_MAX);
     });
 
     it('미확정 충전 건수 상한까지는 지급하고 그 다음을 거절한다', async () => {
       for (let i = 0; i < PENDING_MAX; i += 1) {
-        const allowed = await charge(100n).expect(201);
+        const allowed = await charge(SMALL).expect(201);
         expect(asSuccess(allowed).data.status).toBe('PAID');
       }
       await settleMint();
 
       // 🔴 상한이 5 면 5건까지 지급된다. 원장 모듈이 자기 줄을 세면 4건에서 막혀
       // 설정값과 실제 허용치가 어긋난다(S15P21A503-356 이 고친 off-by-one).
-      expect((await columns()).softBalance).toBe(100n * BigInt(PENDING_MAX));
+      expect((await columns()).softBalance).toBe(SMALL * BigInt(PENDING_MAX));
 
-      const rejected = await charge(100n).expect(201);
+      const rejected = await charge(SMALL).expect(201);
       await settleMint();
 
       expect(asSuccess(rejected).data.failReason).toMatch(
         /^REFUND_REQUIRED: SOFT_PENDING_LIMIT_EXCEEDED/,
       );
-      expect((await columns()).softBalance).toBe(100n * BigInt(PENDING_MAX));
+      expect((await columns()).softBalance).toBe(SMALL * BigInt(PENDING_MAX));
     });
 
     // 결제는 이미 승인된 뒤 API 가 호출된다. 롤백하면 "돈은 받았는데 기록이 없는" 상태가
     // 되고, 같은 paymentId 로 재시도하면 그 사이 확정이 진행됐다면 이번엔 통과한다.
     it('거절해도 원장 줄은 남는다 — 되감지 않는다', async () => {
-      const response = await charge(SOFT_MAX + 1n).expect(201);
+      // 위와 같은 이유로 누적해서 넘긴다 (S15P21A503-660).
+      await charge(SOFT_MAX).expect(201);
+
+      const response = await charge(SMALL).expect(201);
       await settleMint();
 
       const row = await prisma.pointTransaction.findUniqueOrThrow({
@@ -429,8 +454,8 @@ describe('충전 선지급 (e2e)', () => {
     });
 
     it('미확정 건수를 그때그때 센다', async () => {
-      await charge(100n).expect(201);
-      await charge(100n).expect(201);
+      await charge(SMALL).expect(201);
+      await charge(SMALL).expect(201);
       await settleMint();
 
       const data = asSuccess(await readBalance().expect(200)).data;
