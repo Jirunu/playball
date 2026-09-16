@@ -36,7 +36,5 @@ const TEAM_LOGOS: Record<KboTeamCode, string> = {
  * ⚠️ 색표와 같은 한계를 갖는다 — **정식명(`두산 베어스`)에는 로고가 없다** (ADR-0013).
  */
 export function teamLogoOf(teamName: string): string | undefined {
-  return Object.hasOwn(TEAM_LOGOS, teamName)
-    ? TEAM_LOGOS[teamName as KboTeamCode]
-    : undefined
+  return Object.hasOwn(TEAM_LOGOS, teamName) ? TEAM_LOGOS[teamName as KboTeamCode] : undefined
 }

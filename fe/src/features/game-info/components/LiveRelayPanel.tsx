@@ -332,6 +332,23 @@ function InningLineRow({
   )
 }
 
+/**
+ * 최근 플레이 (S15P21A503-655 가 읽기 쉽게 손봤다).
+ *
+ * 🔴 **문장을 쪼개지 않는다.** `7회초 1사 1·3루, 최정 좌전 안타로…` 를 쉼표에서 잘라
+ * *상황* 과 *내용* 으로 나누면 훨씬 표처럼 보이겠지만, 계약이 보장하는 것은
+ * **"최신순 · 최대 30줄의 문자열"** 뿐이다(`model/relayTypes.ts`). 중계사가 표기를 바꾸면
+ * 조용히 깨지고, 그때 화면에는 반쪽짜리 문장이 남는다. 사전 정보 표에서 문자열을 파싱하지
+ * 않기로 한 것과 같은 판단이다.
+ *
+ * 그래서 **구조로만** 읽기를 돕는다.
+ *
+ * - **줄마다 구분선** — 다섯 문장이 같은 무게로 붙어 있어서 어디서 한 줄이 끝나는지
+ *   눈으로 못 찾았다. 특히 한 플레이가 두 줄로 접히면 **다음 플레이인지 이어지는 말인지**
+ *   구분이 안 된다. 위 이닝 표와 같은 선(`n-100`)을 써서 언어를 맞춘다
+ * - **행 높이를 넓힌다** (`space-y-1` 4px → `py-2.5`)
+ * - **`최신순` 을 적는다** — 이닝이 거꾸로 내려가는 것을 눈치채야만 알 수 있던 사실이다
+ */
 function RecentPlays({ plays }: { plays: string[] }) {
   if (plays.length === 0) {
     return <p className="mt-4 text-body-sm text-n-400">아직 중계가 시작되지 않았습니다.</p>
@@ -339,14 +356,17 @@ function RecentPlays({ plays }: { plays: string[] }) {
 
   return (
     <div className="mt-6">
-      <h3 className="text-h5">최근 플레이</h3>
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-h5">최근 플레이</h3>
+        <span className="text-body-sm text-n-400">최신순</span>
+      </div>
       {/*
         서버가 **최신순**으로 준다. 뒤집지 않는다 — 순서를 화면에서 다시 정하면 중계사의
         중복 제거 기준과 어긋난다.
       */}
-      <ol className="mt-2 space-y-1">
+      <ol className="mt-2 divide-y divide-n-100 border-t border-n-100">
         {plays.map((play, index) => (
-          <li className="break-keep text-body" key={`${index}-${play}`}>
+          <li className="break-keep py-2.5 text-body" key={`${index}-${play}`}>
             {play}
           </li>
         ))}
