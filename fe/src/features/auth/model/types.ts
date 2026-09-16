@@ -1,10 +1,16 @@
 // 인증 도메인 타입. 필드는 설계 문서의 users 테이블에서 가져왔고 백엔드 확정본과 일치한다.
 //
-// @app/shared 가 생겼지만 인증 DTO 는 거기 없다 — 배팅 상태값·거절 사유·EIP-712 도메인만 있다.
-// 이 파일은 프론트가 계속 들고 간다. 백엔드가 인증 DTO 를 공유 패키지로 올리면 그때 교체한다.
+// 역할(USER_ROLES)은 @app/shared 로 옮겨 갔다 (S15P21A503-644). 이 파일은 그것을 그대로
+// 재수출만 한다 — 소비처가 '../model/types' 에서 가져오고 있어 정면을 유지하는 편이
+// 변경 범위가 작다.
+//
+// 🔴 나머지 인증 DTO(AuthUser·MyProfile 등)는 여전히 프론트 것이다. 화면 전용 모양이
+// 섞여 있어 공유 패키지로 올릴지는 별도 판단이 필요하다 — 역할 하나가 옮겨 갔다고
+// 전부 따라가야 한다는 뜻이 아니다.
+import { USER_ROLES, type UserRole } from '@app/shared'
 
-export const USER_ROLES = ['USER', 'ADMIN'] as const
-export type UserRole = (typeof USER_ROLES)[number]
+export { USER_ROLES }
+export type { UserRole }
 
 /** 로그인한 사용자. 설계 문서의 AuthContext 와 필드를 맞춘다. */
 export type AuthUser = {
