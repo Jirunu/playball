@@ -401,6 +401,24 @@ export const envSchema = z
     WITHDRAW_RECOVER_AFTER_MINUTES: z.coerce.number().int().min(1).default(30),
     /** 미전송 인출 복구 루틴 폴링 주기 (ms) */
     WITHDRAW_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    /**
+     * 목록 배당률 조회 **한 번**이 만들 수 있는 `eth_call` 상한
+     * (S15P21A503-641, 감사 CHN-10).
+     *
+     * `fetchOdds` 는 이벤트 × 선택지만큼 `previewOdds` 를 부르는데 **총량에 상한이 없었다.**
+     * 페이지 상한이 100(`MAX_SIZE`)이고 선택지는 최대 255(`@ArrayMaxSize(255)`)라
+     * 한 번의 목록 조회가 **최대 25,500 건**을 만들 수 있었다.
+     *
+     * 넘으면 배당률을 **아예 묻지 않고** 센티널로 응답한다 — 기존 조회 실패 경로와 같은 모양이라
+     * 화면이 새로 배울 것이 없다.
+     *
+     * 🔴 **기본값 200 의 근거**: KBO 승/패 2선택지 × 최대 페이지 100 = 200. 현실의 최대
+     * 페이지를 그대로 덮는다. ethers 기본 배치(`batchMaxCount` 100)로는 POST 2개다.
+     *
+     * ⚠️ **`batchMaxCount` 를 낮추는 것과 다른 처방이다.** 그쪽은 배치를 쪼갤 뿐 총 콜 수를
+     * 줄이지 않아 왕복만 늘어난다 — S15P21A503-472 의 완료 기준과 방향이 반대다.
+     */
+    ODDS_MAX_CALLS: z.coerce.number().int().min(1).default(200),
     /** 화면 마감 여유 마진 (초). 화면 마감 = closesAt - CLOSE_MARGIN_SECONDS */
     CLOSE_MARGIN_SECONDS: z.coerce
       .number({

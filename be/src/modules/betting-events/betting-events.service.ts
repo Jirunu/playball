@@ -294,6 +294,9 @@ export class BettingEventsService {
   /** 배당률을 물어볼 마켓 주소. mock 모드에서는 자리표시자다. */
   private readonly marketAddress: string;
 
+  /** 배당률 조회 한 번이 만들 수 있는 `eth_call` 상한 (S15P21A503-641). */
+  private readonly oddsMaxCalls: number;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ADMIN_TX_PORT) private readonly adminTx: AdminTxPort,
@@ -304,6 +307,7 @@ export class BettingEventsService {
     this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
       infer: true,
     });
+    this.oddsMaxCalls = config.get('ODDS_MAX_CALLS', { infer: true });
 
     // 주소를 설정에서 새로 읽지 않는다. 인덱서가 보는 주소와 갈라지면 배당은 A 컨트랙트에
     // 묻고 로그는 B 에서 받는 셈이 된다.
@@ -335,7 +339,35 @@ export class BettingEventsService {
       options: readonly { optionIndex: number }[];
     }[],
   ): Promise<OddsSnapshot> {
+    // 🔴 **총 콜 수에 상한을 둔다** (S15P21A503-641, 감사 CHN-10).
+    //
+    // 아래 `Promise.all` 은 이벤트 × 선택지만큼 `eth_call` 을 만드는데 **총량에 상한이
+    // 없었다.** 페이지 상한이 100(`MAX_SIZE`)이고 선택지는 최대 255(`@ArrayMaxSize(255)`)라,
+    // 한 번의 목록 조회가 최대 **25,500 건**을 만들 수 있었다.
+    //
+    // ⚠️ 감사가 제안한 `batchMaxCount` 낮추기는 배치를 쪼갤 뿐 **총 콜 수를 1건도 줄이지
+    // 않는다** — 오히려 왕복이 늘어 S15P21A503-472 와 방향이 반대다. 막아야 하는 것은 총량이다.
+    //
+    // 넘으면 기존 실패 경로(`ODDS_UNREACHABLE`)를 그대로 탄다. 화면은 *"배당을 못 가져왔다"*
+    // 를 이미 그릴 줄 알고, **느리게 성공하는 것보다 빠르게 비는 편이 낫다.**
+    const calls = rows.reduce(
+      (total, row) =>
+        total + (DECIMAL.test(row.chainEventId) ? row.options.length : 0),
+      0,
+    );
+
+    // 온체인 이벤트가 아니면 애초에 묻지 않으므로 세지 않는다 — 세면 물어보지도 않을 콜
+    // 때문에 정상 페이지가 막힌다.
+    if (calls > this.oddsMaxCalls) {
+      this.logger.warn(
+        `배당률 조회 생략 — eth_call ${String(calls)}건이 상한 ${String(this.oddsMaxCalls)}건을 넘었다`,
+      );
+
+      return ODDS_UNREACHABLE;
+    }
+
     try {
+      // 상한을 넘을 것을 아는데 블록 번호를 물을 이유가 없다 — 그래서 위에서 먼저 끊는다.
       const blockNumber = await this.chain.getLatestBlockNumber();
 
       const entries = await Promise.all(
