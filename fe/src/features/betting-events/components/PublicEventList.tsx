@@ -1,9 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
-import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, useAuth } from '@/features/auth'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { PUBLIC_PAGE_SIZE } from '@/features/betting-events/api/publicBettingEventsApi'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
@@ -46,22 +43,6 @@ const KEYWORD_MAX_LENGTH = 200
 function dateRangeLabel(from: string, to: string): string {
   if (from !== '' && to !== '') return `${from} ~ ${to}`
   return from !== '' ? `${from}부터` : `${to}까지`
-}
-
-/**
- * 포인트 표시용. **`features/bets` 의 같은 이름 함수를 가져오지 않는다** — feature 배럴에
- * 없고, 배럴을 넓히면 이 화면 하나 때문에 두 feature 가 붙는다.
- *
- * ⚠️ 같은 함수가 이미 `bets`·`claims`·`point-withdrawal` 세 곳에 있다. 네 번째다.
- * 공용 자리로 모으는 것은 이 티켓 범위가 아니라 보고만 한다.
- */
-function formatPoint(value: string): string {
-  try {
-    return BigInt(value).toLocaleString('ko-KR')
-  } catch {
-    // 읽을 수 없으면 원본을 그대로 보여준다. 금액 하나로 화면을 죽이지 않는다.
-    return value
-  }
 }
 
 /**
@@ -172,7 +153,6 @@ function hotEventId(items: BettingEvent[]): string | null {
 }
 
 export default function PublicEventList() {
-  const { user } = useAuth()
   const [result, setResult] = useState<BettingEventPage | null>(null)
   /**
    * 보고 있는 쪽. **1부터**다 (BE 가 0 을 400 으로 막는다).
@@ -215,17 +195,6 @@ export default function PublicEventList() {
    * 조용히 옛 정렬을 고집한다.
    */
   const [sort, setSort] = useState<EventSort | ''>('')
-  /**
-   * 베팅에 쓸 수 있는 포인트. **비로그인이면 `null` 이고 카드를 아예 내지 않는다** — 0 을
-   * 그리면 "가진 게 없다" 로 읽힌다 (응모 목록과 같은 판단).
-   *
-   * 🔴 `availableForBet` 이다. 인출 가용액(`availableForWithdraw`)과 다를 수 있다 —
-   * 충전이 아직 블록체인에 반영되지 않은 몫은 베팅에는 쓸 수 있고 인출에는 못 쓴다.
-   *
-   * ⚠️ 응모 목록은 이 값을 **목록 응답에 실어 받는다**(`myMileageBalance`). 베팅 목록
-   * 응답에는 그 칸이 없어 따로 부른다. 나중에 모양을 맞추려면 BE 에 요청해야 한다.
-   */
-  const [availableForBet, setAvailableForBet] = useState<string | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
@@ -245,23 +214,6 @@ export default function PublicEventList() {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
-
-  // 잔액은 곁들이다. 못 읽어도 목록은 그대로 보여준다 — 오류 문구를 하나 더 띄울 자리가 아니다.
-  useEffect(() => {
-    if (user === null) return
-
-    const controller = new AbortController()
-    void authAdapter.getMyBalance(user.userId, controller.signal).then(
-      (balance) => {
-        if (!controller.signal.aborted) setAvailableForBet(balance.availableForBet)
-      },
-      () => {
-        if (!controller.signal.aborted) setAvailableForBet(null)
-      },
-    )
-
-    return () => controller.abort()
-  }, [user])
 
   /*
     키워드를 서버에 올린다. **타이핑이 멈춘 뒤 한 번만** 나간다.
@@ -449,27 +401,13 @@ export default function PublicEventList() {
         베팅 이벤트 목록
       </h1>
 
-      {/* 응모 목록과 같은 자리·같은 모양이다. 두 목록이 다르게 생길 이유가 없다. */}
-      {availableForBet !== null && (
-        <div className="mt-6 flex items-center justify-between gap-4 rounded-lg bg-lime p-6">
-          <div>
-            <p className="text-body-sm font-medium text-navy">베팅 가능 포인트</p>
-            <p className="mt-1 text-metric-md tabular-nums text-navy">
-              {formatPoint(availableForBet)} P
-            </p>
-          </div>
-          {/*
-            라임 면 위라 버튼을 네이비로 채운다. 라임 위에 라임 버튼을 두면 경계가 안 보이고,
-            이 화면의 accent 는 이미 이 카드 전체다.
-          */}
-          <Link
-            className="shrink-0 rounded-md bg-navy px-5 py-3 font-medium text-n-0 outline-none hover:bg-navy-l1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-            to={ROUTE_PATHS.charge}
-          >
-            충전하러 가기 <span aria-hidden="true">›</span>
-          </Link>
-        </div>
-      )}
+      {/*
+        **잔액 패널이 여기 있었다** (S15P21A503-661 에서 걷어냈다). 헤더 자산 칩과 **같은
+        값**을 그리면서(`pointBalance` 와 `availableForBet` 은 서버가 같은 함수로 계산한다)
+        목록을 126px 밀어 카드가 한 화면에 두 장밖에 안 들어왔다. 갱신 방식도 달라서 —
+        헤더는 `onBalanceChanged` 를 듣고 여기는 진입 시 한 번만 읽었다 — 베팅하고 돌아오면
+        한 화면의 두 숫자가 어긋날 수 있었다. 충전 진입점은 헤더 칩으로 옮겼다.
+      */}
 
       {/*
         걸려 있는 조건을 칩으로 되비춘다. **바를 보지 않고도 무엇이 걸렸는지** 알아야 한다 —

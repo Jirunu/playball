@@ -7,16 +7,42 @@ import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/feature
 import type { MyProfile } from '@/features/auth'
 
 /**
- * 닉네임 옆 잔액.
+ * 자산 칩의 면. **라임이다** (S15P21A503-661).
+ *
+ * 전에는 잉크 면 위의 작은 흰 글씨라 눈에 잘 안 띄었고, 그래서 목록 화면마다 같은 숫자를
+ * 다시 그리는 라임 패널(126px)을 따로 두고 있었다. 헤더에서 한 번 제대로 보여주면 그 패널이
+ * 필요 없어진다.
+ *
+ * ⚠️ **헤더는 전역이라 이 라임이 모든 화면에 상시로 뜬다.** 디자인 시스템의 `화면당 accent
+ * 1개` 와 부딪힐 수 있다 — 랜딩 CTA·카드의 `베팅 중` 뱃지도 라임이다. 눈으로 확인하고
+ * 남겨 둔 선택이며, 낮추려면 `lime-l2` 가 다음 후보다.
+ *
+ * 높이를 `로그아웃` 버튼(36px)에 맞춘다. 헤더가 칩 때문에 높아지면 모든 화면이 내려간다.
+ */
+const ASSET_CHIP = 'flex shrink-0 items-center gap-2 rounded-full bg-lime px-3 py-1'
+
+/**
+ * 칩 안의 숫자 링크.
+ *
+ * 🔴 **라임 위에서는 글자도 포커스 링도 네이비다.** 흰 글자는 대비 1.17, 라임 링은 라임 면
+ * 위에서 아예 보이지 않는다. 헤더의 다른 링크(잉크 면)와 규칙이 반대라, 이 둘을 같은 상수로
+ * 묶지 않는다. 링 오프셋도 `lime` 이어야 링 둘레에 잉크색 테가 생기지 않는다.
+ */
+const ASSET_LINK =
+  'text-body-sm flex items-baseline gap-0.5 rounded-sm text-navy outline-none hover:text-navy-d2 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 focus-visible:ring-offset-lime'
+
+/** 충전 버튼. 라임 면 위라 네이비로 채운다. */
+const CHARGE_BUTTON =
+  'shrink-0 rounded-full bg-navy px-3 py-1 text-body-sm font-medium text-n-0 outline-none hover:bg-navy-l1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 focus-visible:ring-offset-lime'
+
+/**
+ * 닉네임 옆 자산 칩 — 포인트 · 충전 · 마일리지.
  *
  * 포인트와 마일리지는 **쓰임이 다른 별개 화폐**라(하나는 베팅, 하나는 응모) 둘 다 보여야
- * 한다. 헤더는 좁으므로 칩이나 카드 없이 숫자와 단위만 둔다 — 자세한 것은 `/me` 가 맡는다.
+ * 한다. 자세한 것은 `/me` 가 맡는다.
  *
- * **잉크 면 위라 숫자는 `n-0`, 단위·구분점은 `n-200`** 이다. 숫자가 읽는 값이고 나머지는
- * 거드는 글자라 명도로 위계를 준다.
- *
- * **못 불러오면 이 줄만 사라진다.** 헤더의 본체는 이동 링크라, 잔액 조회가 실패했다고
- * 모든 화면 상단에 오류를 띄울 이유가 없다.
+ * **이름이 `HeaderBalance` 가 아니다** (S15P21A503-661). 잔액만 보여주는 것이 아니라 충전
+ * 진입점을 함께 들고 있어서다.
  *
  * ⚠️ 이 컴포넌트는 **로그인이 확정된 자리에서만** 렌더된다. `useCurrentUserId` 가
  * 비로그인 상태에서 던지기 때문이다(그 훅의 주석 참고).
@@ -25,7 +51,7 @@ import type { MyProfile } from '@/features/auth'
  * 이 effect 가 앱 로드 때 한 번 돌고 끝이었다. 충전·베팅을 해도 헤더 값이 그대로였다
  * (S15P21A503-604). 그래서 잔액을 바꾸는 어댑터가 보내는 신호를 함께 듣는다.
  */
-function HeaderBalance() {
+function HeaderAssets() {
   const userId = useCurrentUserId()
   const [profile, setProfile] = useState<MyProfile | null>(null)
 
@@ -60,31 +86,60 @@ function HeaderBalance() {
     }
   }, [userId])
 
-  if (profile === null) return null
-
-  const point = formatBalance(profile.pointBalance)
-  const mileage = formatBalance(profile.mileageBalance)
+  /*
+    🔴 **못 불러왔다고 칩째로 비우지 않는다** (S15P21A503-661). 전에는 여기서
+    `if (profile === null) return null` 로 끝냈는데, 충전 버튼이 이 안으로 들어온 지금
+    그렇게 하면 **잔액을 못 읽는 날 충전 가는 길까지 사라진다.** 숫자 두 덩어리만 조건부로
+    그리고 칩과 버튼은 그대로 둔다 — 숫자가 없으면 `[충전 ›]` 만 남은 칩이 된다.
+  */
+  const point = profile === null ? null : formatBalance(profile.pointBalance)
+  const mileage = profile === null ? null : formatBalance(profile.mileageBalance)
 
   return (
-    /*
-      **눌러서 `/me` 로 간다.** 잔액을 본 사람이 다음에 하려는 일(충전·인출·내역 확인)이
-      전부 거기 있다. 헤더의 `내 정보` 와 같은 곳이지만, 숫자를 보고 바로 누르는 동선이
-      링크 이름을 찾아 옮겨 가는 것보다 짧다.
+    <div className={ASSET_CHIP}>
+      {/*
+        **눌러서 `/me` 로 간다.** 잔액을 본 사람이 다음에 하려는 일(충전·인출·내역 확인)이
+        전부 거기 있다. 헤더의 `내 정보` 와 같은 곳이지만, 숫자를 보고 바로 누르는 동선이
+        링크 이름을 찾아 옮겨 가는 것보다 짧다.
 
-      `aria-label` 이 필요하다 — 링크 글자가 "12,000 P / 1,200 M" 뿐이라 그대로 읽으면
-      **어디로 가는 링크인지 알 수 없다.**
-    */
-    <Link
-      aria-label={`내 정보에서 자산 보기. 포인트 ${point}, 마일리지 ${mileage}`}
-      className="text-body-sm flex items-baseline gap-1 text-n-200 outline-none hover:text-n-0 focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2"
-      to={ROUTE_PATHS.me}
-    >
-      <span className="font-medium text-n-0 tabular-nums">{point}</span>P
-      <span aria-hidden="true" className="px-1 text-n-300">
-        /
-      </span>
-      <span className="font-medium text-n-0 tabular-nums">{mileage}</span>M
-    </Link>
+        `aria-label` 이 필요하다 — 링크 글자가 "12,000 P" 뿐이라 그대로 읽으면 **어디로
+        가는 링크인지 알 수 없다.** 포인트와 마일리지가 각각 링크라 라벨도 따로 준다.
+      */}
+      {point === null ? null : (
+        <Link
+          aria-label={`내 정보에서 자산 보기. 베팅 가능 포인트 ${point}`}
+          className={ASSET_LINK}
+          to={ROUTE_PATHS.me}
+        >
+          <span className="font-bold tabular-nums">{point}</span>P
+        </Link>
+      )}
+
+      {/*
+        🔴 **충전은 포인트 바로 뒤다** (S15P21A503-661). 충전으로 늘어나는 것은 포인트이고
+        마일리지는 응모에서 쌓이는 별개 화폐라, 버튼이 포인트 옆에 붙어야 **무엇을 충전하는
+        것인지가 자리로** 드러난다.
+
+        라임 면 위라 버튼을 네이비로 채운다. 라임 위에 라임 버튼을 두면 경계가 안 보인다.
+      */}
+      <Link className={CHARGE_BUTTON} to={ROUTE_PATHS.charge}>
+        충전 <span aria-hidden="true">›</span>
+      </Link>
+
+      {mileage === null ? null : (
+        <>
+          {/* 구분선. 왼쪽(포인트·충전)과 오른쪽(마일리지)이 다른 화폐라는 표시다. */}
+          <span aria-hidden="true" className="h-4 w-px bg-navy/25" />
+          <Link
+            aria-label={`내 정보에서 자산 보기. 마일리지 ${mileage}`}
+            className={ASSET_LINK}
+            to={ROUTE_PATHS.me}
+          >
+            <span className="font-bold tabular-nums">{mileage}</span>M
+          </Link>
+        </>
+      )}
+    </div>
   )
 }
 
@@ -264,7 +319,13 @@ export default function AppHeader() {
         ) : null}
 
         {status === 'authenticated' && user !== null ? (
-          <div className="flex items-center gap-3">
+          /*
+            🔴 **`flex-wrap` 이 필요하다** (S15P21A503-661). 이 묶음은 줄바꿈 없이 `flex` 라,
+            폭이 모자라면 항목들이 **글자 하나씩 세로로 쥐어짜였다** — 390px 에서 `내 베팅` 이
+            세 줄이 되고 헤더가 166px 로 부풀었다. 자산 칩이 들어오며 200px 을 더 쓰는 바람에
+            드러났지만, 원인은 그 전부터 있던 것이다.
+          */
+          <div className="flex flex-wrap items-center justify-end gap-3">
             {/*
               내 참가 내역(`-335`)은 화면이 있는데 진입점이 **베팅 완료 화면 하나뿐**이었다.
               한 번 그 화면을 떠나면 주소를 직접 치지 않고는 돌아갈 수 없었다.
@@ -279,7 +340,7 @@ export default function AppHeader() {
               내 정보
             </Link>
             <span className="text-body-sm break-all text-n-200">{user.nickname}님</span>
-            <HeaderBalance />
+            <HeaderAssets />
             {/*
               테두리가 유일한 식별 수단이라 3:1 이 필요하다 (design-system §6). 잉크 면 위의
               `n-300` 은 5:1 로 충족한다 — 흰 바탕에서 쓰던 `n-400` 은 여기서 2:1 로 떨어진다.
