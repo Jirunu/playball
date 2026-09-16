@@ -63,6 +63,28 @@ export type MyBalance = {
    * 기다리는 충전이다(선지급 S15P21A503-356).
    */
   availableForWithdraw: string
+
+  /*
+    일일 충전 한도 현황 (S15P21A503-649 가 응답에 넣었고 -666 이 읽는다).
+
+    🔴 **네 칸 모두 `null` 일 수 있다.** 서버가 아직 안 내려주는 배포와 섞일 수 있어서,
+    없으면 없는 대로 두고 **화면이 막지 않는다.** 조회는 편의이지 권한 판정이 아니고,
+    최종 판정은 서버가 한다 (S15P21A503-647 과 같은 판단).
+  */
+
+  /** 하루에 충전할 수 있는 총액. */
+  dailyChargeLimit: string | null
+  /** 오늘(KST) 이미 충전한 금액. */
+  dailyCharged: string | null
+  /** 오늘 더 충전할 수 있는 금액 — `limit − charged`, 최소 `0`. */
+  dailyChargeRemaining: string | null
+  /**
+   * 한도가 초기화되는 시각(ISO 8601). **KST 자정**이다.
+   *
+   * ⚠️ 화면에 시각을 그대로 쓰지 않는다 — "내일 0시" 로 적는다. 서버가 KST 로 계산한 값을
+   * 브라우저 시간대로 다시 그리면 자정이 아닌 시각이 나온다.
+   */
+  dailyChargeResetAt: string | null
 }
 
 /** 아이디와 닉네임 둘 다 UNIQUE 제약이 있어 중복 확인 대상이다. */

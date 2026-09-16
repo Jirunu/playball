@@ -1,44 +1,77 @@
-import { useId, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
+import {
+  authAdapter,
+  ConnectedWalletCard,
+  useAuth,
+  useCurrentUserId,
+  useWalletBinding,
+} from '@/features/auth'
 import { checkAmount, formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import {
   CHARGE_AMOUNT_MAX,
   CHARGE_AMOUNT_MIN,
   CHARGE_AMOUNT_PRESETS,
+  CHARGE_AMOUNT_STEP,
 } from '@/features/point-charge/model/types'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
 const PRESET_BUTTON =
-  'rounded-md border px-3 py-2 text-body-sm font-medium tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+  'rounded-md border px-3 py-2 text-body-sm font-medium tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
 const PRESET_BUTTON_STYLE = `${PRESET_BUTTON} border-n-400 bg-n-0 hover:bg-n-50`
-
-/**
- * 프리셋을 현재 입력값에 더한다.
- *
- * 숫자로 읽을 수 없는 입력(빈 값, `abc`)은 0 으로 보고 프리셋 값으로 시작한다 — 어차피
- * 충전할 수 없는 값이라 지켜 줄 것이 없다.
- *
- * **상한에서 멈춘다.** 버튼이 스스로 검증에 걸리는 값을 만들면, 사용자는 안내대로 눌렀는데
- * 빨간 문구를 보게 된다. 상한은 입력창 아래에 늘 적혀 있다.
- */
-function addPreset(current: string, preset: string): string {
-  const trimmed = current.trim()
-  const base = /^\d+$/.test(trimmed) ? BigInt(trimmed) : 0n
-  const max = BigInt(CHARGE_AMOUNT_MAX)
-  const next = base + BigInt(preset)
-
-  return (next > max ? max : next).toString()
-}
+const RESET_BUTTON_STYLE = `${PRESET_BUTTON} border-transparent text-n-400 underline hover:bg-n-50`
 
 const START_BUTTON =
   'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
 
-const AMOUNT_INPUT =
-  'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed'
+/**
+ * 오늘 더 올릴 수 있는 천장 — `min(정적 상한, 잔여를 만 단위로 내림)`.
+ *
+ * **내림인 이유**: 넘는 값을 못 만들게 하는 것이 목적이다. 잔여가 45,000 이면 천장은
+ * 40,000 이고, 남는 5,000 은 만 단위 규칙 때문에 어차피 충전할 수 없다.
+ *
+ * 🔴 **잔여를 모르면(`null`) 막지 않는다** — 정적 상한만 남는다. 서버가 아직 그 칸을 안
+ * 주는 배포이거나 조회가 실패한 경우인데, 그때 0 으로 취급하면 **충전 자체가 불가능해진다.**
+ * 최종 판정은 서버가 한다 (S15P21A503-647 과 같은 판단).
+ */
+function ceilingOf(remaining: string | null): bigint {
+  const staticMax = BigInt(CHARGE_AMOUNT_MAX)
+  if (remaining === null) return staticMax
+
+  let parsed: bigint
+  try {
+    parsed = BigInt(remaining)
+  } catch {
+    // 서버 값이 숫자가 아니면 정적 상한만 남긴다. 파서는 문자열인지만 본다.
+    return staticMax
+  }
+  if (parsed <= 0n) return 0n
+
+  const step = BigInt(CHARGE_AMOUNT_STEP)
+  const floored = (parsed / step) * step
+  return floored < staticMax ? floored : staticMax
+}
+
+/**
+ * 프리셋을 현재 금액에 더하고 **천장에서 자른다.**
+ *
+ * 버튼을 잠그는 대신 자른다 — 잠그면 "왜 안 눌리지" 가 되고, 자르면 **눌린 결과가 눈에
+ * 보인다.** 천장이 얼마인지는 금액 아래 안내가 늘 말하고 있다.
+ *
+ * `current` 는 이 화면이 만든 값이라 항상 숫자 문자열이다 (입력칸이 없다).
+ */
+function addPreset(current: string, preset: string, ceiling: bigint): string {
+  const next = BigInt(current) + BigInt(preset)
+  return (next > ceiling ? ceiling : next).toString()
+}
+
+/** `10000` → `+1만`. 프리셋이 전부 만 단위라 나눗셈이 딱 떨어진다. */
+function presetLabel(preset: string): string {
+  return `+${BigInt(preset) / BigInt(CHARGE_AMOUNT_STEP)}만`
+}
 
 export default function ChargePage() {
   const { user } = useAuth()
@@ -50,21 +83,58 @@ export default function ChargePage() {
   return <ChargeForm boundAddress={user.walletAddress} />
 }
 
+/** 서버가 알려준 오늘의 한도 현황. 못 받았으면 통째로 `null` 이다. */
+type DailyLimit = { remaining: string; resetAt: string | null }
+
 function ChargeForm({ boundAddress }: { boundAddress: string }) {
   const navigate = useNavigate()
-  const inputId = useId()
-  const errorId = useId()
+  const userId = useCurrentUserId()
 
-  const [input, setInput] = useState('')
+  // 입력칸이 없다. 이 값은 프리셋 버튼 누적으로만 만들어진다 (S15P21A503-666).
+  const [amount, setAmount] = useState('0')
   // 검증 사유를 처음부터 띄우지 않는다. 화면에 들어서자마자 "금액을 입력해 주세요" 가
   // 빨갛게 떠 있으면 사용자가 뭔가 잘못한 것처럼 보인다.
   const [isDirty, setIsDirty] = useState(false)
+  const [daily, setDaily] = useState<DailyLimit | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    /*
+      일일 충전 한도 현황을 읽는다 (S15P21A503-666).
+
+      🔴 **실패를 삼킨다.** 인출 화면은 조회에 실패하면 폼 대신 오류를 보여주는데, 이 화면은
+      그러면 안 된다 — 전에는 조회 자체를 하지 않았으므로, 조회 실패로 충전을 막으면
+      **없던 장애를 새로 만드는 것**이다. 못 읽으면 정적 상한만 남고 서버가 최종 판정한다.
+    */
+    void authAdapter.getMyBalance(userId, controller.signal).then(
+      (balance) => {
+        if (controller.signal.aborted) return
+        // 서버가 이 칸을 안 주는 배포일 수 있다. 그때는 세우지 않는다 — `null` 로 둔다.
+        if (balance.dailyChargeRemaining === null) return
+        setDaily({
+          remaining: balance.dailyChargeRemaining,
+          resetAt: balance.dailyChargeResetAt,
+        })
+      },
+      () => {
+        // 조회 실패·취소·401 을 전부 삼킨다. 위 주석의 이유다.
+      },
+    )
+
+    return () => controller.abort()
+  }, [userId])
 
   // 옆 지갑 카드(ConnectedWalletCard)와 같은 훅을 쓴다. 인스턴스는 여럿이지만 같은
   // accountsChanged 이벤트에서 파생되므로 두 표시가 갈라지지 않는다.
   const { binding } = useWalletBinding(boundAddress)
 
-  const check = checkAmount(input)
+  const ceiling = ceilingOf(daily?.remaining ?? null)
+  // 천장이 0 이면 눌러도 값이 안 변한다. 이때만 버튼을 잠근다 — 계획서 §3-3 의 예외다.
+  // 자르기가 통하려면 **눌린 결과가 달라져야** 하는데, 여기서는 달라질 수 없다.
+  const isExhausted = ceiling === 0n
+
+  const check = checkAmount(amount)
   const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
 
   /*
@@ -119,63 +189,75 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
           <h2 className="text-h4">충전 금액</h2>
 
           {/*
-            프리셋은 입력창을 채운다. 값을 두 곳에 따로 담으면 어느 쪽이 충전되는지 모호해진다.
+            🔴 **직접 입력칸을 없앴다** (S15P21A503-666). 금액은 버튼 누적으로만 만들어지고,
+            그래서 **만 단위가 아닌 값·오타·붙여넣기·지수 표기가 구조적으로 생기지 않는다.**
+            모바일에서 키보드가 올라오지 않는 것은 덤이다.
 
-            누르면 **현재 값에 더한다** — 같은 버튼을 세 번 누르면 그 단위로 세 번 커진다.
-            골라 놓은 값을 덮어쓰는 것보다 금액을 쌓아 올리는 편이 실제 사용에 맞다.
-            그래서 라벨에 `+` 를 붙이고 선택 표시(`aria-pressed`)를 두지 않는다 — 이제
-            프리셋은 상태가 아니라 동작이다.
+            대신 값이 바뀌었다는 사실을 **읽어 줘야 한다** — 입력칸이 없으면 스크린 리더에
+            변화를 알릴 자리가 없다. `aria-live` 가 그 자리다.
           */}
-          <div className="mt-3 flex flex-wrap gap-2">
+          <p aria-live="polite" className="mt-3 text-h2 tabular-nums">
+            {formatAmount(amount)} P
+          </p>
+
+          {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
+          {reason === null ? (
+            <p className="mt-1 text-body-sm text-n-400">{describeCeiling(daily)}</p>
+          ) : (
+            <p className="mt-1 text-body-sm break-words text-failed" role="alert">
+              {reason}
+            </p>
+          )}
+
+          {/*
+            누르면 **현재 금액에 더한다** — 같은 버튼을 세 번 누르면 그 단위로 세 번 커진다.
+            그래서 라벨이 `+` 로 시작하고 선택 표시(`aria-pressed`)를 두지 않는다. 프리셋은
+            상태가 아니라 동작이다.
+
+            🔴 **초기화가 같이 있어야 한다.** 입력칸이 없어지면서 잘못 누른 것을 되돌릴
+            수단이 이것뿐이 됐다.
+          */}
+          <div className="mt-4 flex flex-wrap gap-2">
             {CHARGE_AMOUNT_PRESETS.map((preset) => (
               <button
                 className={PRESET_BUTTON_STYLE}
+                disabled={isExhausted}
                 key={preset}
                 onClick={() => {
-                  // 함수형 갱신이어야 한다. `addPreset(input, preset)` 로 쓰면 한 프레임에 두 번
-                  // 누른 클릭이 **같은 `input` 을 보고** 계산해 한 번으로 먹힌다.
-                  setInput((current) => addPreset(current, preset))
+                  // 함수형 갱신이어야 한다. `addPreset(amount, …)` 로 쓰면 한 프레임에 두 번
+                  // 누른 클릭이 **같은 `amount` 를 보고** 계산해 한 번으로 먹힌다.
+                  setAmount((current) => addPreset(current, preset, ceiling))
                   setIsDirty(true)
                 }}
                 type="button"
               >
-                + {formatAmount(preset)} P
+                {presetLabel(preset)}
               </button>
             ))}
+            <button
+              className={RESET_BUTTON_STYLE}
+              onClick={() => {
+                setAmount('0')
+                // 사유 표시도 같이 거둔다. 0 으로 되돌린 것은 사용자의 의도이지 오류가 아니다.
+                setIsDirty(false)
+              }}
+              type="button"
+            >
+              초기화
+            </button>
           </div>
 
-          <div className="mt-4">
-            <label className="block text-body-sm font-medium" htmlFor={inputId}>
-              직접 입력 (P)
-            </label>
-            <div className="mt-1">
-              <input
-                aria-describedby={reason === null ? undefined : errorId}
-                aria-invalid={reason === null ? undefined : true}
-                className={AMOUNT_INPUT}
-                id={inputId}
-                // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
-                // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
-                inputMode="numeric"
-                onChange={(event) => {
-                  setInput(event.target.value)
-                  setIsDirty(true)
-                }}
-                type="text"
-                value={input}
-              />
+          {/*
+            🔴 **"잠시 후" 라고 쓰지 않는다.** 일일 한도는 자정까지 유지되므로 다른 실패
+            사유와 같은 문구로 묶으면 "조금 기다리면 된다" 는 틀린 기대를 준다.
+          */}
+          {isExhausted ? (
+            <div className="mt-4 rounded-md border border-n-400 bg-n-50 p-3" role="status">
+              <p className="text-body-sm break-words">
+                오늘 더 충전할 수 있는 금액이 없습니다. 내일 0시에 초기화됩니다.
+              </p>
             </div>
-            {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
-            {reason === null ? (
-              <p className="mt-1 text-body-sm text-n-400">
-                {formatAmount(CHARGE_AMOUNT_MIN)} ~ {formatAmount(CHARGE_AMOUNT_MAX)} P
-              </p>
-            ) : (
-              <p className="mt-1 text-body-sm break-words text-failed" id={errorId} role="alert">
-                {reason}
-              </p>
-            )}
-          </div>
+          ) : null}
 
           {/*
             버튼을 누르기 직전에 알린다. 옆 카드에도 같은 사실이 있지만, 금액을 채우고 나면
@@ -203,4 +285,21 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
       </div>
     </section>
   )
+}
+
+/**
+ * 금액 아래 한 줄.
+ *
+ * 한도를 못 읽었으면 **정적 범위**를 적는다 — 아무것도 안 적으면 상한이 어디인지 알 수 없다.
+ *
+ * 🔴 **`resetAt` 의 시각을 그대로 쓰지 않는다.** 서버가 KST 자정으로 계산한 값이라 브라우저
+ * 시간대로 다시 그리면 자정이 아닌 시각이 나온다. 값이 있다는 사실만 쓰고 문구는 고정이다.
+ */
+function describeCeiling(daily: DailyLimit | null): string {
+  if (daily === null) {
+    return `${formatAmount(CHARGE_AMOUNT_MIN)} ~ ${formatAmount(CHARGE_AMOUNT_MAX)} P`
+  }
+
+  const remaining = `오늘 남은 충전 가능액 ${formatAmount(daily.remaining)} P`
+  return daily.resetAt === null ? remaining : `${remaining} · 내일 0시 초기화`
 }

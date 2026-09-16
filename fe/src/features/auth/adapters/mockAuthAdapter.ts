@@ -43,6 +43,14 @@ type MockUser = {
    */
   withdrawableBalance: string
   mileageBalance: string
+  /**
+   * 오늘(KST) 이미 충전한 금액 (S15P21A503-666).
+   *
+   * 🔴 **`null` 은 "0" 이 아니라 "서버가 이 칸을 안 준다"** 는 뜻이다. 일일 한도 네 칸이
+   * 응답에서 통째로 빠진 배포를 목업에서 눌러 보려고 둔 씨앗이다 — 그 경우 화면은
+   * 막히지 않고 정적 상한만 적용해야 한다(완료 기준 3).
+   */
+  dailyCharged: string | null
 }
 
 const MOCK_PASSWORD = 'password1'
@@ -71,6 +79,8 @@ const MOCK_USERS: MockUser[] = [
     // 지금 실서버와 같은 상태 — Soft 가 0 이라 두 값이 같다.
     withdrawableBalance: '12000',
     mileageBalance: '1200',
+    // 오늘 아직 충전하지 않았다 — 잔여가 한도 전액(100,000)이다.
+    dailyCharged: '0',
   },
   {
     userId: 'user_002',
@@ -85,6 +95,8 @@ const MOCK_USERS: MockUser[] = [
     pointBalance: '0',
     withdrawableBalance: '0',
     mileageBalance: '0',
+    // 🔴 오늘 한도를 다 썼다. 버튼이 잠기고 "내일 0시에 초기화" 안내가 뜨는 계정이다.
+    dailyCharged: '100000',
   },
   /*
     실제 MetaMask 로 "일치" 를 볼 수 있는 유일한 계정.
@@ -115,6 +127,11 @@ const MOCK_USERS: MockUser[] = [
     */
     withdrawableBalance: '30000',
     mileageBalance: '3000',
+    /*
+      🔴 **잔여가 40,000 인 계정이다.** `+10만` 을 눌러도 40,000 에서 잘리는 것을 확인하는
+      자리다 (S15P21A503-666 검증 1). 지갑 일치까지 볼 수 있는 유일한 계정이라 여기에 뒀다.
+    */
+    dailyCharged: '60000',
   },
   {
     userId: 'admin_001',
@@ -129,6 +146,9 @@ const MOCK_USERS: MockUser[] = [
     pointBalance: '0',
     withdrawableBalance: '0',
     mileageBalance: '0',
+    // 🔴 **서버가 한도 칸을 안 주는 배포**를 흉내 낸다 (완료 기준 3). 화면이 깨지지 않고
+    // 정적 상한(100,000)만 적용되어야 한다.
+    dailyCharged: null,
   },
 ]
 
@@ -153,6 +173,24 @@ function toWireProfile(user: MockUser): unknown {
   }
 }
 
+/** 백엔드의 `DAILY_CHARGE_MAX_PER_USER` 기본값과 같은 값. */
+const MOCK_DAILY_CHARGE_LIMIT = '100000'
+
+/**
+ * 다음 **KST 자정**의 ISO 8601 시각.
+ *
+ * 서버가 `kstDayStart` 로 경계를 잡으므로 목업도 같은 경계를 만든다. 브라우저 시간대와
+ * 무관하게 계산해야 해서 UTC 밀리초에 +9시간을 더해 날짜를 자른다.
+ */
+function nextKstMidnight(): string {
+  const KST_OFFSET_MS = 9 * 60 * 60 * 1000
+  const DAY_MS = 24 * 60 * 60 * 1000
+  const kstNow = Date.now() + KST_OFFSET_MS
+  const nextKstDayStart = Math.floor(kstNow / DAY_MS) * DAY_MS + DAY_MS
+
+  return new Date(nextKstDayStart - KST_OFFSET_MS).toISOString()
+}
+
 /**
  * 잔액 자원의 응답 모양 (S15P21A503-434).
  *
@@ -160,12 +198,27 @@ function toWireProfile(user: MockUser): unknown {
  * 밖으로 나갈 때는 서버가 쓰는 `availableForWithdraw` 가 된다. 목업도 실제 파서를 거쳐야
  * 연동 시점에 검증 안 된 채로 붙는 일이 없다.
  *
- * 서버는 열 칸을 주지만 파서가 두 칸만 보므로 두 칸만 만든다.
+ * 서버는 열 칸을 주지만 파서가 보는 것만 만든다 — 두 잔액과 일일 충전 한도 네 칸이다.
+ * 🔴 **`dailyCharged` 가 `null` 인 씨앗은 그 네 칸을 통째로 뺀다** (S15P21A503-666).
  */
 function toWireBalance(user: MockUser): unknown {
-  return {
+  const balance = {
     availableForBet: user.pointBalance,
     availableForWithdraw: user.withdrawableBalance,
+  }
+  if (user.dailyCharged === null) return balance
+
+  const limit = BigInt(MOCK_DAILY_CHARGE_LIMIT)
+  const charged = BigInt(user.dailyCharged)
+  // 서버도 음수를 내리지 않는다. 한도를 낮춘 직후에는 쓴 금액이 한도를 넘을 수 있다.
+  const remaining = charged >= limit ? 0n : limit - charged
+
+  return {
+    ...balance,
+    dailyChargeLimit: MOCK_DAILY_CHARGE_LIMIT,
+    dailyCharged: user.dailyCharged,
+    dailyChargeRemaining: remaining.toString(),
+    dailyChargeResetAt: nextKstMidnight(),
   }
 }
 
@@ -295,6 +348,7 @@ export class MockAuthAdapter implements AuthAdapter {
       pointBalance: '0',
       withdrawableBalance: '0',
       mileageBalance: '0',
+      dailyCharged: '0',
     }
     MOCK_USERS.push(created)
 
