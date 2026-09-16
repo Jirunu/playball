@@ -12,6 +12,7 @@ import { AI_PORT, AiError, type AiPort } from '../../clients/ai/ai.port';
 import { PRE_INFO_TYPE } from '../../common/ai-content-types';
 import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { kstCalendarDate, kstHour } from '../../common/time/kst';
 import {
   COLLECT_HOUR_KST,
   EVENT_CREATION_LEAD_MS,
@@ -24,8 +25,6 @@ export interface PregameCollectResult {
   /** AI 조회·저장이 실패한 경기 수 */
   failed: number;
 }
-
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 /** 사전 정보를 만들 이유가 있는 유일한 상태. 취소·종료 경기는 대상이 아니다. */
 const SCHEDULED: KboGameStatus = 'SCHEDULED';
@@ -192,21 +191,4 @@ export class PregameCollectWorker {
       return 'failed';
     }
   }
-}
-
-/** KST 기준 시(0-23) */
-function kstHour(now: Date): number {
-  return new Date(now.getTime() + KST_OFFSET_MS).getUTCHours();
-}
-
-/** KST 달력 날짜를 `@db.Date` 비교용 UTC 자정 값으로 만든다. */
-function kstCalendarDate(now: Date): Date {
-  const shifted = new Date(now.getTime() + KST_OFFSET_MS);
-  return new Date(
-    Date.UTC(
-      shifted.getUTCFullYear(),
-      shifted.getUTCMonth(),
-      shifted.getUTCDate(),
-    ),
-  );
 }
