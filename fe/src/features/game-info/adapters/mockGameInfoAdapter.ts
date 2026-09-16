@@ -30,7 +30,8 @@ const LATENCY_MS = 200
  * | `58` | 10/2 SSG vs 키움 | 전부 채워진 정상 표 |
  * | `57` | 9/30 두산 vs LG | **한쪽만 비어 있다** — 대칭 확인용 |
  * | `56` | 9/28 삼성 vs KIA | 값이 하나도 없다 — 영역을 접는다 |
- * | 그 외(`55`·`54`·`53`) | — | 씨앗 없음 → 404 `PREGAME_BRIEF_NOT_READY` |
+ * | `54` | 8/14 NC vs KT | 끝난 경기. **세 영역이 한 화면에 다 뜬다** |
+ * | 그 외(`55`·`53`) | — | 씨앗 없음 → 404 `PREGAME_BRIEF_NOT_READY` |
  */
 const SEEDS: Record<string, unknown> = {
   // ① 전부 채워진 정상 경기
@@ -102,6 +103,42 @@ const SEEDS: Record<string, unknown> = {
     },
   },
 
+  /*
+    ④ 끝난 경기 (S15P21A503-655).
+
+    `54` 는 `game.status` 가 `FINISHED` 라 **세 영역이 한 화면에 다 뜨는 유일한 번호**다.
+    전에는 결과 요약만 씨앗이 있어서, 세 패널의 모양을 나란히 놓고 볼 수가 없었다.
+  */
+  '54': {
+    gameId: '54',
+    generatedAt: '2026-08-14T03:00:00Z',
+    away: {
+      team: 'NC',
+      rank: '4',
+      wins: '9',
+      losses: '6',
+      draws: '0',
+      winRate: '0.600',
+      gamesBehind: '1.5',
+      newsSummary:
+        'NC는 최근 5경기에서 3승 2패를 기록했다. 이 경기 선발투수로는 구창모가 예고됐다.',
+      recentForm: '최근 5경기 3승 2패',
+      headToHead: '7승 1무 5패',
+    },
+    home: {
+      team: 'KT',
+      rank: '6',
+      wins: '7',
+      losses: '8',
+      draws: '0',
+      winRate: '0.467',
+      gamesBehind: '3.5',
+      newsSummary: 'KT는 최근 5경기에서 2승 3패를 기록했다. 선발투수는 고영표가 예고됐다.',
+      recentForm: '최근 5경기 2승 3패',
+      headToHead: '5승 1무 7패',
+    },
+  },
+
   // ③ 표에 쓸 값이 하나도 없다 — 영역을 "이용 불가" 로 접는 갈래
   '56': {
     gameId: '56',
@@ -147,7 +184,8 @@ const SEEDS: Record<string, unknown> = {
  * | `58` | `STARTED` | 진행 중. 3초마다 갱신되는 것을 본다 (검증 1) |
  * | `57` | `BEFORE` | 경기 전. 스코어보드만 있고 중계는 비어 있다. 30초 주기 |
  * | `56` | `RESULT` | 종료. **폴링이 멈추는 것을 본다** (검증 4) |
- * | 그 외(`55`·`54`·`53`) | — | 씨앗 없음 → 404 `RELAY_NOT_AVAILABLE` (검증 6) |
+ * | `54` | `RESULT` | 끝난 경기. 사전 정보·결과 요약과 **같은 화면에 함께** 뜬다 |
+ * | 그 외(`55`·`53`) | — | 씨앗 없음 → 404 `RELAY_NOT_AVAILABLE` (검증 6) |
  *
  * 🔴 **팀 이름은 `원정 vs 홈` 규칙을 따른다** (S15P21A503-590). 이벤트 목업의 제목·선택지가
  * BE 생성 워커와 같은 순서(`labels = [awayTeam, homeTeam]`)가 되면서, 그래서 `58` 은
@@ -175,10 +213,12 @@ const RESULT_SUMMARY_SEEDS: Record<string, Record<string, unknown>> = {
   '54': {
     eventId: '54',
     generatedAt: '2026-09-12T15:00:00.000Z',
+    // ⚠️ 전에는 이 문단이 두산·한화 경기였다 — `54` 는 `8/14 NC vs KT` 다. 대진에 맞게
+    //    고쳤다 (S15P21A503-655). 점수는 아래 RELAY_SEEDS['54'] 와 같아야 한다.
     summary:
-      '두산이 5대 3으로 앞선 채 경기를 마쳤다. 선발 곽빈은 6이닝 2실점으로 물러났고 타선에서는 ' +
-      '양석환이 2안타 3타점을 기록했다. 한화는 8회 문동주를 올려 추가 실점을 막았으나 9회 공격에서 ' +
-      '주자를 두고 득점하지 못했다. 양 팀 합계 안타는 두산 11개, 한화 8개였다.',
+      'NC가 6대 4로 앞선 채 경기를 마쳤다. 선발 구창모는 6이닝 3실점으로 물러났고 타선에서는 ' +
+      '손아섭이 3안타 2타점을 기록했다. KT는 8회 박영현을 올려 추가 실점을 막았으나 9회 공격에서 ' +
+      '주자를 두고 득점하지 못했다. 양 팀 합계 안타는 NC 12개, KT 9개였다.',
   },
 }
 
@@ -267,6 +307,39 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
     stadium: '광주 기아 챔피언스 필드',
     weather: '맑음',
     broadChannel: 'KBSN',
+  },
+
+  /*
+    ④ 끝난 경기 — 세 영역이 한 화면에 다 뜨는 번호 (S15P21A503-655).
+
+    점수는 `RESULT_SUMMARY_SEEDS['54']` 의 문단(`6대 4`)과 같아야 한다. 어긋나면 같은 화면이
+    같은 경기를 두 가지로 말한다. 폴링은 `RESULT` 라 `56` 과 같이 멈춘다.
+  */
+  '54': {
+    status: 'RESULT',
+    awayTeamName: 'NC',
+    homeTeamName: 'KT',
+    awayScore: 6,
+    homeScore: 4,
+    inning: 9,
+    topBottom: 'bottom',
+    ball: 0,
+    strike: 0,
+    out: 3,
+    bases: { first: false, second: false, third: false },
+    inningLine: {
+      away: ['2', '0', '1', '0', '0', '1', '0', '2', '0'],
+      home: ['0', '1', '0', '2', '0', '0', '1', '0', '0'],
+    },
+    // 초는 원정(NC), 말은 홈(KT) 타자다.
+    recentPlays: [
+      '9회말 2사 1·2루, 황재균 중견수 뜬공으로 경기 종료',
+      '9회말 1사, 강백호 좌전 안타로 출루',
+      '9회초 2사 2루, 손아섭 우중간 2루타로 추가 득점',
+    ],
+    stadium: '수원 KT 위즈 파크',
+    weather: '맑음',
+    broadChannel: 'SPOTV2',
   },
 }
 
@@ -364,7 +437,11 @@ export class MockGameInfoAdapter implements GameInfoAdapter {
     if (seed === undefined) {
       // 씨앗이 없으면 "아직 안 만들어짐" 으로 둔다. 실서버에서도 경기 다음 날 자정 전까지는
       // 이 응답이라 가장 흔한 갈래다.
-      throw new ApiError(RESULT_SUMMARY_NOT_READY, 404, '경기 결과 요약이 아직 준비되지 않았습니다.')
+      throw new ApiError(
+        RESULT_SUMMARY_NOT_READY,
+        404,
+        '경기 결과 요약이 아직 준비되지 않았습니다.',
+      )
     }
 
     return parseResultSummary(seed)

@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
-import { ROUTE_PATHS } from '@/app/routePaths'
 import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
+import InfoPanel, { PanelLoginNotice, PanelNotice } from '@/features/game-info/components/InfoPanel'
 import { isEmptyBrief, toPregameRows, type PregameRow } from '@/features/game-info/lib/pregameRows'
+import { teamAccentOf } from '@/features/game-info/lib/teamAccent'
 import { PREGAME_BRIEF_NOT_READY, type PregameBrief } from '@/features/game-info/model/types'
 
 type PanelState =
@@ -27,14 +27,11 @@ type PanelState =
  */
 export default function PregameBriefPanel({ eventId }: { eventId: string }) {
   return (
-    <section aria-labelledby="pregame-brief-title" className="mt-10">
-      <h2 id="pregame-brief-title" className="text-h2">
-        경기 정보
-      </h2>
-      <p className="mt-1 text-body-sm text-n-400">
-        이미 공개된 기록입니다. 승부 예측이나 추천을 제공하지 않습니다.
-      </p>
-
+    <InfoPanel
+      id="pregame-brief-title"
+      title="경기 정보"
+      note="이미 공개된 기록입니다. 승부 예측이나 추천을 제공하지 않습니다."
+    >
       {/*
         🔴 **로그인한 방문자에게만 조회한다** (S15P21A503-602).
 
@@ -46,26 +43,12 @@ export default function PregameBriefPanel({ eventId }: { eventId: string }) {
         `loading` 자리표시를 넘기지 않는다 — 아래 PregameBriefBody 에 자체 로딩 문구가
         있어서, 둘 다 그리면 판정이 끝나는 찰나에 문구가 두 번 바뀐다.
       */}
-      <div className="mt-4">
-        <AuthGate anonymous={<LoginNotice />}>
-          <PregameBriefBody eventId={eventId} />
-        </AuthGate>
-      </div>
-    </section>
-  )
-}
-
-function LoginNotice() {
-  return (
-    <div className="rounded-lg bg-n-50 p-4">
-      <p className="text-body text-n-500">경기 정보는 로그인한 회원에게만 제공됩니다.</p>
-      <Link
-        to={ROUTE_PATHS.login}
-        className="mt-2 inline-block rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy"
+      <AuthGate
+        anonymous={<PanelLoginNotice subject="경기 정보" linkLabel="로그인하고 경기 정보 보기" />}
       >
-        로그인하고 경기 정보 보기
-      </Link>
-    </div>
+        <PregameBriefBody eventId={eventId} />
+      </AuthGate>
+    </InfoPanel>
   )
 }
 
@@ -117,67 +100,76 @@ function PanelBody({ state }: { state: PanelState }) {
   }
 
   if (state.kind === 'unavailable') {
-    return (
-      <p className="rounded-lg bg-n-50 p-4 text-body text-n-400">
-        이 경기의 정보가 아직 준비되지 않았습니다.
-      </p>
-    )
+    return <PanelNotice>이 경기의 정보가 아직 준비되지 않았습니다.</PanelNotice>
   }
 
   if (state.kind === 'error') {
     return (
-      <p className="rounded-lg bg-n-50 p-4 text-body text-n-400">
+      <PanelNotice>
         {state.error.message}
         {state.error.requestId === undefined ? null : (
           <span className="mt-1 block text-body-sm">요청 번호: {state.error.requestId}</span>
         )}
-      </p>
+      </PanelNotice>
     )
   }
 
   return <BriefTable brief={state.brief} rows={state.rows} />
 }
 
+/**
+ * 좌우 대칭 비교표 (S15P21A503-655).
+ *
+ * 범주가 **가운데**에 서고 두 팀 값이 중앙선에서 좌우로 갈린다. 전에는 `항목 | 원정 | 홈` 이라
+ * 값 두 개가 화면 왼쪽 절반에 몰려 있어서 **같은 눈높이에서 맞붙지 않았다.**
+ *
+ * 🔴 **표 구조는 그대로다** — 범주가 행이고 양쪽이 팀이라 한쪽 칸이 비어도 행 자체가
+ * 사라지지 않는다. 감추면 값이 있는 팀만 그 범주가 보여서 비교가 기운다 (선별 편향 금지).
+ *
+ * 🔴 **값에 비례하는 막대를 그리지 않는다.** `lib/pregameRows.ts` 가 문자열을 파싱하지 않기로
+ * 정해 뒀다 — `순위 '3'`·`승률 '0.533'` 을 숫자로 뽑는 순간 AI 표기가 바뀌면 조용히 깨진다.
+ * **구단색은 "어느 쪽이 어느 팀인지" 만 말한다.**
+ */
 function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }) {
   return (
     <>
-      {/*
-        표로 그린다. 범주가 행이고 팀이 열이라 **두 팀이 같은 줄에서 비교**된다 —
-        한쪽 칸이 비어도 행 자체가 사라지지 않아 편향이 생기지 않는다.
-      */}
       <table className="w-full table-fixed border-collapse text-body">
         <caption className="sr-only">
           {brief.away.team}와 {brief.home.team}의 경기 전 기록 비교
         </caption>
         <thead>
-          <tr className="border-b border-n-200">
-            <th scope="col" className="w-1/4 py-2 text-left text-body-sm font-medium text-n-400">
-              항목
+          <tr>
+            <TeamHeader team={brief.away.team} side="원정" align="left" />
+            {/* 가운데 열에는 머리글을 두지 않는다. 행마다 범주 이름이 `th` 로 들어간다 */}
+            <th scope="col" className="w-24 pb-3">
+              <span className="sr-only">항목</span>
             </th>
-            <th scope="col" className="py-2 text-left">
-              {brief.away.team} <span className="text-body-sm text-n-400">(원정)</span>
-            </th>
-            <th scope="col" className="py-2 text-left">
-              {brief.home.team} <span className="text-body-sm text-n-400">(홈)</span>
-            </th>
+            <TeamHeader team={brief.home.team} side="홈" align="right" />
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.label} className="border-b border-n-100">
-              <th scope="row" className="py-2 text-left text-body-sm font-medium text-n-400">
+            <tr key={row.label} className="border-t border-n-100">
+              {/* 양쪽 다 없는 행은 흐리게. 감추지는 않는다 — 감추면 비교 범주가 달라진다 */}
+              <td className={`py-2.5 text-right ${row.bothMissing ? 'text-n-400' : ''}`}>
+                {row.away}
+              </td>
+              <th
+                scope="row"
+                className="py-2.5 text-center text-body-sm font-medium whitespace-nowrap text-n-400"
+              >
                 {row.label}
               </th>
-              {/* 양쪽 다 없는 행은 흐리게. 감추지는 않는다 — 감추면 비교 범주가 달라진다 */}
-              <td className={row.bothMissing ? 'py-2 text-n-400' : 'py-2'}>{row.away}</td>
-              <td className={row.bothMissing ? 'py-2 text-n-400' : 'py-2'}>{row.home}</td>
+              <td className={`py-2.5 text-left ${row.bothMissing ? 'text-n-400' : ''}`}>
+                {row.home}
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
 
       {/* 뉴스 요약은 문단이라 표에 넣지 않는다. 두 팀을 같은 모양으로 나란히 둔다 */}
-      <div className="mt-6 grid grid-cols-2 gap-4">
+      <div className="mt-6 grid gap-4 sm:grid-cols-2">
         <TeamNews team={brief.away.team} side="원정" summary={brief.away.newsSummary} />
         <TeamNews team={brief.home.team} side="홈" summary={brief.home.newsSummary} />
       </div>
@@ -187,9 +179,39 @@ function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }
   )
 }
 
+/**
+ * 팀 머리글 — 이름 · 원정/홈 · 구단색 띠.
+ *
+ * 띠는 **장식이 아니라 좌우를 구분하는 표시**다. 그래서 색을 모르면 회색으로 두고 지어내지
+ * 않는다 — 팀 이름이 글자로 함께 있어 색이 유일한 전달 수단은 아니다.
+ */
+function TeamHeader({
+  team,
+  side,
+  align,
+}: {
+  team: string
+  side: string
+  align: 'left' | 'right'
+}) {
+  const color = teamAccentOf(team)
+
+  return (
+    <th scope="col" className={`pb-3 ${align === 'left' ? 'text-left' : 'text-right'}`}>
+      <span
+        aria-hidden="true"
+        className="mb-2 block h-1 rounded-full bg-n-300"
+        style={color === undefined ? undefined : { backgroundColor: color }}
+      />
+      <span className="break-words text-h5">{team}</span>{' '}
+      <span className="text-body-sm font-normal text-n-400">({side})</span>
+    </th>
+  )
+}
+
 function TeamNews({ team, side, summary }: { team: string; side: string; summary: string }) {
   return (
-    <div className="rounded-lg bg-n-50 p-4">
+    <div className="rounded-md bg-n-50 p-4">
       <h3 className="text-body-sm font-medium text-n-400">
         {team} <span className="font-normal">({side})</span>
       </h3>
@@ -198,7 +220,7 @@ function TeamNews({ team, side, summary }: { team: string; side: string; summary
         기사 제목이 그대로 온다 — 받는 쪽에서 구분할 방법이 없다고 계약서가 적었다.
         구분하려 시도하지 않는다.
       */}
-      <p className="mt-2 whitespace-pre-line text-body">{summary}</p>
+      <p className="mt-2 text-body whitespace-pre-line">{summary}</p>
     </div>
   )
 }

@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
-import { ROUTE_PATHS } from '@/app/routePaths'
 import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
+import InfoPanel, { PanelLoginNotice, PanelNotice } from '@/features/game-info/components/InfoPanel'
 import { RESULT_SUMMARY_NOT_READY, type ResultSummary } from '@/features/game-info/model/types'
 
 type PanelState =
@@ -31,14 +30,11 @@ type PanelState =
  */
 export default function ResultSummaryPanel({ eventId }: { eventId: string }) {
   return (
-    <section aria-labelledby="result-summary-title" className="mt-10">
-      <h2 id="result-summary-title" className="text-h2">
-        경기 결과 요약
-      </h2>
-      <p className="mt-1 text-body-sm text-n-400">
-        경기 기록을 바탕으로 정리한 내용입니다. 승부 예측이나 추천을 제공하지 않습니다.
-      </p>
-
+    <InfoPanel
+      id="result-summary-title"
+      title="경기 결과 요약"
+      note="경기 기록을 바탕으로 정리한 내용입니다. 승부 예측이나 추천을 제공하지 않습니다."
+    >
       {/*
         🔴 **로그인한 방문자에게만 조회한다** (S15P21A503-602). 상세 화면 자체는 공개인데 이
         영역만 인증이다. 비로그인으로 부르면 401 이 세션 만료 신호가 되어 **토큰이 만료된
@@ -47,26 +43,14 @@ export default function ResultSummaryPanel({ eventId }: { eventId: string }) {
         `loading` 자리표시를 넘기지 않는다 — 아래 본문에 자체 로딩 문구가 있어서, 둘 다
         그리면 판정이 끝나는 찰나에 문구가 두 번 바뀐다 (사전 정보와 같은 판단).
       */}
-      <div className="mt-4">
-        <AuthGate anonymous={<LoginNotice />}>
-          <ResultSummaryBody eventId={eventId} />
-        </AuthGate>
-      </div>
-    </section>
-  )
-}
-
-function LoginNotice() {
-  return (
-    <div className="rounded-lg bg-n-50 p-4">
-      <p className="text-body text-n-500">경기 결과 요약은 로그인한 회원에게만 제공됩니다.</p>
-      <Link
-        to={ROUTE_PATHS.login}
-        className="mt-2 inline-block rounded-md text-body-sm text-navy-l1 underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-navy"
+      <AuthGate
+        anonymous={
+          <PanelLoginNotice subject="경기 결과 요약" linkLabel="로그인하고 결과 요약 보기" />
+        }
       >
-        로그인하고 결과 요약 보기
-      </Link>
-    </div>
+        <ResultSummaryBody eventId={eventId} />
+      </AuthGate>
+    </InfoPanel>
   )
 }
 
@@ -126,21 +110,17 @@ function PanelBody({ state }: { state: PanelState }) {
       없음*을 구분하지 않으므로(`model/types.ts`), 생긴다고 단정하면 오지 않을 것을 기다리는
       사람이 생긴다. "아직" 까지만 말한다.
     */
-    return (
-      <p className="rounded-lg bg-n-50 p-4 text-body text-n-400">
-        이 경기의 결과 요약이 아직 준비되지 않았습니다.
-      </p>
-    )
+    return <PanelNotice>이 경기의 결과 요약이 아직 준비되지 않았습니다.</PanelNotice>
   }
 
   if (state.kind === 'error') {
     return (
-      <p className="rounded-lg bg-n-50 p-4 text-body text-n-400">
+      <PanelNotice>
         {state.error.message}
         {state.error.requestId === undefined ? null : (
           <span className="mt-1 block text-body-sm">요청 번호: {state.error.requestId}</span>
         )}
-      </p>
+      </PanelNotice>
     )
   }
 
@@ -149,11 +129,14 @@ function PanelBody({ state }: { state: PanelState }) {
       {/*
         🔴 문단 그대로 쓴다. `summary` 는 구조가 없는 3~5문장 한 문단이라 나누거나 목록으로
         바꿀 근거가 없고, 손대면 AI 가 맞춘 양 팀 균형이 깨진다.
+
+        **그래서 이 영역에 할 수 있는 일은 읽기 폭을 잡는 것뿐이다** (S15P21A503-655).
+        카드 폭 전체(1000px 가까이)로 한 줄이 늘어나면 눈이 다음 줄 첫 글자를 못 찾는다.
+        문장에서 점수·기록을 뽑아 카드로 만드는 것은 위 규칙 위반이다 — 한쪽 팀 기록만
+        커 보이게 만드는 길이다.
       */}
-      <p className="text-body whitespace-pre-line">{state.summary.summary}</p>
-      <p className="mt-4 text-body-sm text-n-400">
-        {formatGeneratedAt(state.summary.generatedAt)}
-      </p>
+      <p className="max-w-prose text-body whitespace-pre-line">{state.summary.summary}</p>
+      <p className="mt-4 text-body-sm text-n-400">{formatGeneratedAt(state.summary.generatedAt)}</p>
     </>
   )
 }
