@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 
-import { formatDateTime } from '@/app/datetime'
+import { formatDateTime, remainingTime } from '@/app/datetime'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
 /*
@@ -18,7 +18,6 @@ import type { BetStatus } from '@/features/bets/model/types'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import { formatPool } from '@/features/betting-events/lib/odds'
-import { remainingTime } from '@/features/betting-events/lib/remainingTime'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
 import { LiveRelayPanel, PregameBriefPanel, ResultSummaryPanel } from '@/features/game-info'
 import BettingEventStatusChip from './BettingEventStatusChip'
