@@ -1,5 +1,5 @@
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import { expectInvariantsForAllUsers } from './fixtures/invariants';
 import {
   FINALITY_PORT,
@@ -7,7 +7,6 @@ import {
   type FinalityPort,
   type FinalizedHead,
 } from '../src/clients/chain/finality.port';
-import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { ReorgService } from '../src/reorg/reorg.service';
 
@@ -98,12 +97,7 @@ describe('재조직 감지·처방 (통합)', () => {
     finality = new FakeFinality();
 
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-      ],
+      imports: [testConfigModule()],
       providers: [
         ReorgService,
         PrismaService,
