@@ -54,9 +54,11 @@
 | 2.4 추첨 | `POST /admin/raffle-events/{id}/draw` |
 | 2.5 결과 | `GET /raffle-events/{id}/result` |
 | 3.1 내 정보 † | `GET /users/{userId}`, `GET /users/{userId}/point-transactions`, `GET /users/{userId}/claims`, `GET /users/{userId}/entries` |
+| 3.1 내 정보 수정 | `PATCH /users/{userId}` |
 
-> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 9 개이고
-> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` 가 더 있다),
+> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 10 개이고
+> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` 와
+> **`PATCH /users/{userId}`**(S15P21A503-621)가 더 있다),
 > 나머지는 각자 자기 플로우에 속한다 — 인출 이력은 1.8 이다. 전체 목록은 아래 문단대로
 > [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 가 가진다.
 
@@ -183,6 +185,15 @@
 | 429 | 요청이 너무 잦음 |
 
 **409 와 422 의 구분** — 리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422.
+
+**`PATCH` 는 200 이다** (S15P21A503-621, `PATCH /users/{userId}`). 리소스를 만들지 않으므로
+201 이 아니고, **204 를 쓰지 않는다** — `ResponseInterceptor` 가 모든 응답에 봉투를 씌우는
+구조라 본문 없는 응답이 §3 계약과 어긋난다. 수정된 리소스를 그대로 돌려준다.
+
+> 🔴 **부분 수정 DTO 는 "받지 않는 것" 이 곧 방어다.** 바꿀 수 없는 필드를 DTO 에 두지
+> 않으면 전역 `ValidationPipe` 의 `forbidNonWhitelisted` 가 400 을 낸다 — 서비스에 검사를
+> 따로 쓰지 않는다. 그 대신 **그 400 이 나오는 것을 e2e 로 고정한다.** 방어가 전역 설정
+> 한 줄에 매달려 있어, 설정이 바뀌면 코드 어디에서도 티가 나지 않는다.
 
 이 표는 `be/src/common/filters/all-exceptions.filter.ts` 의 `STATUS_FALLBACK_CODE` 와
 같은 목록이다. 다만 그 표는 **폴백**이다 — 코드는 던지는 쪽이 싣는다(§4).
