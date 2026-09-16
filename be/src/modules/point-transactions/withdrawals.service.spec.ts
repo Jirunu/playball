@@ -277,10 +277,14 @@ function makePrisma(
   };
 }
 
+/** 한 배출 틱이 다룰 최대 건수 (S15P21A503-609). */
+const SEND_BATCH_SIZE = 20;
+
 const config = {
   get: (key: string) => {
     if (key === 'CHAIN_ID') return CHAIN_ID;
     if (key === 'WITHDRAW_RECOVER_AFTER_MINUTES') return RECOVER_AFTER_MINUTES;
+    if (key === 'WITHDRAW_SEND_BATCH_SIZE') return SEND_BATCH_SIZE;
     return undefined as unknown;
   },
 } as unknown as ConfigService<Env, true>;
@@ -360,7 +364,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
   });
 
   describe('createWithdrawal — 접수와 예약', () => {
-    it('원장 줄을 만들고 Hard 를 예약한 뒤 개별 전송한다', async () => {
+    it('원장 줄을 만들고 Hard 를 예약한다 — 전송은 하지 않는다', async () => {
       const { prisma, executeRaw, ptUpdate, ptCreate } = makePrisma();
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
@@ -392,25 +396,40 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         },
         select: { id: true, status: true },
       });
-      // 배치가 아니라 단건이다 — 완료 기준 ③
-      expect(relayer.withdrawals).toHaveLength(1);
+      // 🔴 **접수는 보내지 않는다** (S15P21A503-609). 요청 안에서 보내면 그 대기가
+      // 그대로 HTTP 응답 지연이 된다. 전송은 `drainQueuedWithdrawals` 가 한다.
+      expect(relayer.withdrawals).toHaveLength(0);
       expect(relayer.batches).toHaveLength(0);
       expect(response.id).toBe(WITHDRAWAL_ID.toString());
       expect(response.status).toBe('REQUESTED');
-      expect(response.txHash).toBe(TX_HASH);
+      // 아직 안 보냈으니 좌표가 없다. 둘 다 이미 nullable 이라 규약은 그대로다.
+      expect(response.txHash).toBeNull();
+      expect(response.chainId).toBeNull();
     });
 
-    it('서명한 금액 그대로 체인에 보낸다', async () => {
-      const { prisma } = makePrisma();
+    it('서명 재료를 그대로 원장 줄에 남긴다 — 배출기가 이것으로 보낸다', async () => {
+      const { prisma, ptCreate } = makePrisma();
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
       const signed = await sign();
 
       await service.createWithdrawal(user, signed);
 
-      expect(relayer.withdrawals[0]?.amount).toBe(5000n);
-      expect(relayer.withdrawals[0]?.account).toBe(WALLET_ADDRESS);
-      expect(relayer.withdrawals[0]?.signature).toBe(signed.signature);
+      // 🔴 큐가 성립하는 근거다. 서명·논스·마감이 행에 남아야 나중에 보낼 수 있다 —
+      // 백엔드가 다시 서명할 수 없기 때문이다.
+      expect(ptCreate).toHaveBeenCalledWith({
+        data: {
+          userId: USER_ID,
+          direction: 'WITHDRAW',
+          amount: 5000n,
+          status: 'REQUESTED',
+          signature: signed.signature,
+          nonce: signed.nonce,
+          deadline: new Date(signed.deadline * 1000),
+        },
+        select: { id: true, status: true },
+      });
+      expect(relayer.withdrawals).toHaveLength(0);
     });
 
     it('잔액과 정확히 같은 금액은 통과한다', async () => {
@@ -418,9 +437,10 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
 
-      await service.createWithdrawal(user, await sign());
+      const response = await service.createWithdrawal(user, await sign());
 
-      expect(relayer.withdrawals).toHaveLength(1);
+      expect(response.status).toBe('REQUESTED');
+      expect(relayer.withdrawals).toHaveLength(0);
     });
 
     it('1 이라도 모자라면 422 이고 전송하지 않는다', async () => {
@@ -565,79 +585,147 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     });
   });
 
-  describe('createWithdrawal — 전송 실패와 예약 해제 (완료 기준 ⑤)', () => {
-    it.each<[RelayerTxFailure, string, HttpStatus]>([
-      ['REVERTED', ERROR_CODES.WITHDRAW_CHAIN_REJECTED, HttpStatus.CONFLICT],
-      [
-        'INSUFFICIENT_GAS_FUNDS',
-        ERROR_CODES.CHAIN_SEND_FAILED,
-        HttpStatus.BAD_GATEWAY,
-      ],
-    ])(
-      '%s — 체인에 안 갔음이 확실하므로 예약을 푼다',
-      async (failure, code, status) => {
-        const { prisma, userUpdate, ptUpdate } = makePrisma();
-        const relayer = new FakeRelayer();
-        const service = makeService(prisma, relayer);
-        relayer.failNext(failure);
+  /**
+   * 🔴 **배출(큐) 경로** (S15P21A503-609).
+   *
+   * 예전에는 이 판정이 `createWithdrawal` 안에서 일어났다. 전송이 워커로 옮겨가면서
+   * 실패 처리도 함께 옮겨 왔다 — **판정표(`RESTORE_ON`)는 그대로다.**
+   *
+   * ⚠️ 다만 결론이 하나 달라진다. 요청 경로는 실패를 **예외로 사용자에게** 돌려줬지만,
+   * 배출기는 던지지 않는다. 한 줄의 실패가 나머지 배출을 막으면 안 되기 때문이다.
+   */
+  describe('drainQueuedWithdrawals — 배출 (S15P21A503-609)', () => {
+    const FUTURE = new Date(Date.now() + 5 * 60 * 1000);
+    const PAST = new Date(Date.now() - 1000);
 
-        await expectAppError(
-          service.createWithdrawal(user, await sign()),
-          code,
-          status,
-        );
+    /** 배출 후보 한 줄. `makePrisma` 의 `findMany` 가 이것을 돌려준다. */
+    function queued(deadline: Date) {
+      return [
+        {
+          id: WITHDRAWAL_ID,
+          amount: 5000n,
+          nonce: '12345678901234567890',
+          deadline,
+          signature: `0x${'f'.repeat(130)}`,
+          user: { walletAddress: WALLET_ADDRESS },
+        },
+      ];
+    }
 
-        // 증액이 아니라 해제다 — 소각이 나가지 않았으므로 되돌릴 잔액이 없다.
-        // 해제한 줄의 예약 칸이 0 으로 돌아오는 것이 그 증거다 (멱등의 근거이기도 하다).
-        expect(ptUpdate).toHaveBeenCalledWith({
-          where: { id: WITHDRAWAL_ID },
-          data: { reservedHard: 0n },
-        });
-        expect(userUpdate).not.toHaveBeenCalled();
-        expect(ptUpdate).toHaveBeenCalledWith({
-          where: { id: WITHDRAWAL_ID },
-          data: {
-            status: 'FAILED',
-            failReason: '체인이 인출 요청을 거절했습니다.',
-          },
-          select: { userId: true },
-        });
-      },
-    );
+    it('🔴 마감 안에 있는 줄을 릴레이어로 보내고 좌표를 적는다', async () => {
+      const { prisma, ptUpdate } = makePrisma({ stale: queued(FUTURE) });
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
 
-    // `UNKNOWN` 을 넣은 것이 S15P21A503-442 의 요점이다. 예전에는 노드 다운·레이트리밋이
-    // `REVERTED` 로 분류돼 `RESTORE_ON` 에 걸렸고, 그래서 나중에 소각돼도
-    // `consumeReservation` 이 돌지 않았다(감사 WD-02).
+      const result = await service.drainQueuedWithdrawals();
+
+      expect(relayer.withdrawals).toHaveLength(1);
+      expect(relayer.withdrawals[0]?.amount).toBe(5000n);
+      expect(relayer.withdrawals[0]?.account).toBe(WALLET_ADDRESS);
+      expect(result).toEqual({ scanned: 1, sent: 1, expired: 0 });
+      expect(ptUpdate).toHaveBeenCalledWith({
+        where: { id: WITHDRAWAL_ID },
+        data: { chainId: CHAIN_ID, txHash: TX_HASH },
+      });
+    });
+
+    /**
+     * 🔴 **이 티켓이 새로 들이는 실패 모드다.**
+     *
+     * 사용자 서명의 마감은 10분이고 백엔드는 다시 서명할 수 없다. 마감이 지난 줄을
+     * 보내면 컨트랙트가 되돌리고 릴레이어 가스만 탄다 — 보내지 않고 **잠긴 가용
+     * 인출액을 즉시 풀어 준다.**
+     */
+    it('🔴 마감이 지난 줄은 보내지 않고 예약을 푼다', async () => {
+      const { prisma, ptUpdate } = makePrisma({ stale: queued(PAST) });
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+
+      const result = await service.drainQueuedWithdrawals();
+
+      expect(relayer.withdrawals).toHaveLength(0);
+      expect(result).toEqual({ scanned: 1, sent: 0, expired: 1 });
+      // 증액이 아니라 해제다 — 소각이 나가지 않았으므로 되돌릴 잔액이 없다.
+      expect(ptUpdate).toHaveBeenCalledWith({
+        where: { id: WITHDRAWAL_ID },
+        data: { reservedHard: 0n },
+      });
+      expect(ptUpdate).toHaveBeenCalledWith({
+        where: { id: WITHDRAWAL_ID },
+        data: {
+          status: 'FAILED',
+          // 문구를 그대로 적는다. 사용자에게 나가는 말이라 바뀌면 여기서 걸리는 편이 낫다
+          // — 스펙이 매처로 뭉개면 문구가 조용히 달라진다 (기존 실패 사유 단정과 같은 형태).
+          failReason:
+            '서명 마감이 지나 전송하지 못했습니다. 다시 요청해 주세요.',
+        },
+        select: { userId: true },
+      });
+    });
+
+    it('후보는 REQUESTED + txHash NULL 이고 배치 크기로 묶는다', async () => {
+      const { prisma, ptFindMany } = makePrisma({ stale: [] });
+      const service = makeService(prisma, new FakeRelayer());
+
+      await service.drainQueuedWithdrawals();
+
+      expect(ptFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { direction: 'WITHDRAW', status: 'REQUESTED', txHash: null },
+          // 완료 기준 ② — 배출 속도를 설정으로 조절한다.
+          take: 20,
+        }),
+      );
+    });
+
+    it.each<[RelayerTxFailure, string]>([
+      ['REVERTED', '체인이 인출 요청을 거절했습니다.'],
+      ['INSUFFICIENT_GAS_FUNDS', '체인이 인출 요청을 거절했습니다.'],
+    ])('%s — 체인에 안 갔음이 확실하므로 예약을 푼다', async (failure) => {
+      const { prisma, userUpdate, ptUpdate } = makePrisma({
+        stale: queued(FUTURE),
+      });
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+      relayer.failNext(failure);
+
+      const result = await service.drainQueuedWithdrawals();
+
+      // 🔴 던지지 않는다. 한 줄의 실패가 나머지 배출을 막으면 안 된다.
+      expect(result).toEqual({ scanned: 1, sent: 0, expired: 0 });
+      expect(ptUpdate).toHaveBeenCalledWith({
+        where: { id: WITHDRAWAL_ID },
+        data: { reservedHard: 0n },
+      });
+      expect(userUpdate).not.toHaveBeenCalled();
+    });
+
+    /**
+     * `UNKNOWN` 이 여기 있는 것이 S15P21A503-442 의 요점이다. 예전에는 노드 다운·
+     * 레이트리밋이 `REVERTED` 로 분류돼 `RESTORE_ON` 에 걸렸고, 그래서 나중에 소각돼도
+     * `consumeReservation` 이 돌지 않았다(감사 WD-02).
+     */
     it.each<RelayerTxFailure>([
       'NONCE_CONFLICT',
       'CHAIN_UNREACHABLE',
       'UNKNOWN',
-    ])(
-      '%s — 갔는지 모르므로 예약을 유지하고 REQUESTED 로 남긴다',
-      async (failure) => {
-        const { prisma, executeRaw, userUpdate, ptUpdate } = makePrisma();
-        const relayer = new FakeRelayer();
-        const service = makeService(prisma, relayer);
-        relayer.failNext(failure);
+    ])('%s — 갔는지 모르므로 손대지 않고 다음 틱에 맡긴다', async (failure) => {
+      const { prisma, executeRaw, userUpdate, ptUpdate } = makePrisma({
+        stale: queued(FUTURE),
+      });
+      const relayer = new FakeRelayer();
+      const service = makeService(prisma, relayer);
+      relayer.failNext(failure);
 
-        await expectAppError(
-          service.createWithdrawal(user, await sign()),
-          ERROR_CODES.CHAIN_SEND_FAILED,
-          HttpStatus.BAD_GATEWAY,
-        );
+      const result = await service.drainQueuedWithdrawals();
 
-        // 🔴 여기서 예약을 풀면 실제로 소각됐을 때 그 금액을 두 번 쓸 수 있게 된다.
-        // 접수의 예약 한 번만 나가고 해제 문장은 나가지 않아야 한다.
-        expect(executeRaw).toHaveBeenCalledTimes(1);
-        expect(userUpdate).not.toHaveBeenCalled();
-        // 접수가 예약을 적은 한 번뿐 — 상태를 FAILED 로 넘기지도, 예약을 0 으로 되돌리지도 않는다.
-        expect(ptUpdate).toHaveBeenCalledTimes(1);
-        expect(ptUpdate).toHaveBeenCalledWith({
-          where: { id: WITHDRAWAL_ID },
-          data: { reservedHard: 5000n },
-        });
-      },
-    );
+      // 🔴 여기서 예약을 풀면 실제로 소각됐을 때 그 금액을 두 번 쓸 수 있게 된다.
+      expect(result).toEqual({ scanned: 1, sent: 0, expired: 0 });
+      expect(executeRaw).not.toHaveBeenCalled();
+      expect(userUpdate).not.toHaveBeenCalled();
+      // 상태도 좌표도 건드리지 않는다 — REQUESTED + txHash NULL 그대로 남는다.
+      expect(ptUpdate).not.toHaveBeenCalled();
+    });
   });
 
   describe('조회', () => {
