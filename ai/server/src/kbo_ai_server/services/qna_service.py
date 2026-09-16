@@ -9,16 +9,29 @@
 
 import json
 import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from openai import OpenAI, OpenAIError
 
 from kbo_ai_server.config import GMS_OPENAI_BASE_URL, settings
 from kbo_ai_server.guardrails.input_filter import validate_question
 from kbo_ai_server.guardrails.prediction_filter import contains_banned_prediction_language
+from kbo_ai_server.models.pregame import PregameBriefResponse
 from kbo_ai_server.models.qna import QnaRequest, QnaResponse
+from kbo_ai_server.routers.pregame import get_pregame_brief
 from kbo_ai_server.services.naver_news_service import search_news
-from kbo_ai_server.services.rag_client import RagChunk, retrieve_chunks
+from kbo_ai_server.services.rag_client import (
+    RagChunk,
+    get_pregame_chunk,
+    index_pregame_chunk,
+    retrieve_chunks,
+)
 from kbo_ai_server.services.session_store import append_turn, get_history
+
+# 컨테이너 시스템 타임존과 무관하게 항상 한국 날짜 기준으로 저장하기 위해
+# routers/pregame.py와 동일하게 KST를 명시한다(S15P21A503-560, S15P21A503-696).
+_KST = ZoneInfo("Asia/Seoul")
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +199,68 @@ def _retrieve_with_context(
     return sorted(seen.values(), key=lambda c: c.distance)[:k]
 
 
+def _pregame_evidence_lines(brief: PregameBriefResponse) -> list[str]:
+    """/api/pregame 구조화 응답을 근거 문장 목록으로 바꾼다(S15P21A503-696). 있는
+    필드만 담고 없는 건 그냥 생략한다 - 사전요약이 항상 모든 필드를 채우는 건
+    아니라서(예: 오늘 경기가 없으면 라인업·선발투수 분석 등은 전부 None)."""
+    lines: list[str] = []
+    for rank_info, recent_form, head_to_head, starter, lineup, key_players in (
+        (brief.team_a, brief.recent_form_a, brief.head_to_head_a,
+         brief.starter_analysis_a, brief.recent_lineup_a, brief.key_players_a),
+        (brief.team_b, brief.recent_form_b, brief.head_to_head_b,
+         brief.starter_analysis_b, brief.recent_lineup_b, brief.key_players_b),
+    ):
+        team = rank_info.team
+        if rank_info.rank:
+            lines.append(
+                f"{team} 순위: {rank_info.rank}위 · {rank_info.w}승 {rank_info.l}패 "
+                f"{rank_info.d}무 · 승률 {rank_info.wpct} · 게임차 {rank_info.gb}"
+            )
+        if recent_form:
+            lines.append(f"{team} {recent_form}")
+        if head_to_head:
+            # "9승 0무 4패"처럼 레이블이 섞인 형식은 LLM이 숫자를 잘못 옮기는 경우가
+            # 실측으로 확인됐다(4번 중 1번 오답) - S15P21A503-670이 이미 검증한
+            # "승-패-무" 숫자 형식으로 통일해서 정확도를 높인다.
+            w, d, l = head_to_head.replace("승", "-").replace("무", "-").replace("패", "").split("-")
+            lines.append(f"{team} 시점 상대전적(승-패-무 순): {w.strip()}-{l.strip()}-{d.strip()}")
+        if starter and starter.pitcher.player:
+            p = starter.pitcher
+            lines.append(f"{team} 오늘 선발투수: {p.player}, 시즌 {p.record}, 평균자책점 {p.era}")
+        if lineup:
+            order = ", ".join(f"{e.order}번 {e.position} {e.player}" for e in lineup)
+            lines.append(f"{team} 최근 라인업: {order}")
+        if key_players:
+            kp = ", ".join(f"{k.category} {k.rank}위 {k.player}({k.value})" for k in key_players)
+            lines.append(f"{team} 키플레이어: {kp}")
+    return lines
+
+
+def _fetch_pregame_evidence(request: QnaRequest) -> list[str]:
+    """game_id로 저장된 사전요약 캐시를 먼저 찾고, 없으면 team_a/team_b로
+    실시간 조회해서 그 자리에서 근거로 쓰는 동시에 다음을 위해 저장해둔다
+    (write-through, S15P21A503-696). 어느 쪽도 없으면 빈 리스트."""
+    if not request.game_id:
+        return []
+
+    cached = get_pregame_chunk(request.game_id)
+    if cached:
+        return cached.split("\n")
+
+    if not (request.team_a and request.team_b):
+        return []
+
+    brief = get_pregame_brief(request.team_a, request.team_b)
+    lines = _pregame_evidence_lines(brief)
+    if not lines:
+        return []
+
+    text = "\n".join(lines)
+    game_date = datetime.now(_KST).date().isoformat()
+    index_pregame_chunk(request.game_id, text, game_date)
+    return lines
+
+
 def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaResponse:
     question = request.question.strip()
 
@@ -205,9 +280,14 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
 
     history = get_history(request.session_id)
 
+    # 0순위: 경기 상세 페이지 질문이면 그 경기 사전요약을 질문 종류와 무관하게
+    # 항상 근거에 포함시킨다(S15P21A503-696) - RAG보다 앞에 둬서 top-k 경쟁으로
+    # 밀려날 여지 자체를 없앤다.
+    pregame_evidence = _fetch_pregame_evidence(request)
+
     # 1순위: 내부 RAG
     rag_chunks: list[RagChunk] = _retrieve_with_context(question, history, _TOP_K)
-    evidence = [chunk.text for chunk in rag_chunks]
+    evidence = pregame_evidence + [chunk.text for chunk in rag_chunks]
     evidence_label = "내부 데이터(RAG)"
     result = _call_llm(active_client, question, evidence, evidence_label, history)
 

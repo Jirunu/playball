@@ -107,6 +107,16 @@ def upsert_pregame_chunk(event_id: str, text: str, vector: list[float], game_dat
         )
 
 
+def get_pregame_chunk(event_id: str) -> str | None:
+    """event_id 하나로 사전요약 청크를 단건 조회한다(S15P21A503-696) -
+    qna_service가 질문마다 부르는 경로라 목록 전체를 긁는 list_pregame_chunks()
+    보다 이 함수를 쓴다."""
+    row = _conn.execute(
+        f"SELECT text FROM {TABLE_NAME} WHERE id = %s", (f"pregame-{event_id}",)
+    ).fetchone()
+    return row[0] if row else None
+
+
 def list_pregame_chunks() -> list[dict]:
     """저장된 사전요약 청크 목록(S15P21A503-695) - 로컬 테스트 도구에서 눈으로
     확인하는 용도."""
