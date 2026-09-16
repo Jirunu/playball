@@ -16,7 +16,7 @@ import { grantSoft, type SoftGrantLimits } from '../../balance/ledger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import type { Env } from '../../common/config/env.schema';
 import { MAX_BIGINT } from '../../common/bigint-range';
-import { kstDayStart } from '../../common/kst-day';
+import { kstDayStart } from '../../common/time/kst';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';

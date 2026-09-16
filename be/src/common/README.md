@@ -3,7 +3,7 @@
 응답 봉투(`interceptors/`), 예외 필터(`filters/`), 에러 코드(`errors/`), `PrismaService`(`prisma/`),
 env 스키마(`config/`), 인증 가드와 `@Public()`(`guards/` · `auth/`), 헬스 체크(`health/`),
 인덱서 상태 저장소(`observability/`), Swagger 봉투 헬퍼(`swagger/`), BigInt 범위 상수(`bigint-range.ts`),
-KST 달력 좌표 헬퍼(`time/`).
+KST 달력 좌표와 하루 경계 헬퍼(`time/`).
 
 **도메인 로직이 들어오면 안 되는 자리다.** 판정·계산·상태 전이가 여기 있으면 잘못된 것이다.
 

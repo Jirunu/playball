@@ -113,7 +113,7 @@ export interface SoftGrantLimits {
    */
   dailyMax: bigint;
   /**
-   * {@link dailyMax} 를 재는 하루가 시작된 순간. `common/kst-day.ts` 의 `kstDayStart` 가
+   * {@link dailyMax} 를 재는 하루가 시작된 순간. `common/time/kst.ts` 의 `kstDayStart` 가
    * 만든다.
    *
    * 🔴 **경계를 이 모듈이 계산하지 않는다.** 조회 쪽(S15P21A503-649)이 화면에 내려줄
@@ -257,7 +257,7 @@ export async function grantSoft(
  *
  * @param client 트랜잭션 클라이언트 또는 평범한 Prisma 클라이언트. **자기 트랜잭션을 열지 않는다**
  * @param userId 사용자
- * @param since 하루의 시작. `common/kst-day.ts` 의 `kstDayStart` 가 만든다
+ * @param since 하루의 시작. `common/time/kst.ts` 의 `kstDayStart` 가 만든다
  * @param excludeChargeId 집계에서 뺄 줄. 판정 경로가 **자기 자신**을 빼는 데 쓴다
  * @returns 합계. 해당하는 줄이 없으면 `0n`
  */
