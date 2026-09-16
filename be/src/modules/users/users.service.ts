@@ -15,7 +15,7 @@ import {
 } from '../../balance/ledger';
 import { chargedAmountSince } from '../../balance/ledger';
 import type { Env } from '../../common/config/env.schema';
-import { kstDayStart, kstNextDayStart } from '../../common/kst-day';
+import { kstDayStart, kstNextDayStart } from '../../common/time/kst';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { Prisma } from '../../generated/prisma/client';

@@ -16,7 +16,7 @@ import {
   reserveForWithdraw,
   type SoftGrantLimits,
 } from '../src/balance/ledger';
-import { kstDayStart } from '../src/common/kst-day';
+import { kstDayStart } from '../src/common/time/kst';
 import { PrismaModule } from '../src/common/prisma/prisma.module';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 

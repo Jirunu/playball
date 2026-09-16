@@ -51,3 +51,48 @@ export function kstCalendarDate(at: Date): Date {
     ),
   );
 }
+
+// ─────────────────────────────────────────────────────────────
+// 하루의 경계 — 일일 충전 한도가 쓴다 (S15P21A503-648)
+//
+// 🔴 **위의 달력 좌표 헬퍼와 목적이 다르다.** 저쪽은 *"이 시각을 한국 달력으로 읽으면
+// 몇 시·며칠인가"*, 이쪽은 *"그 하루가 언제 시작하고 언제 끝나는가"* 다. 원래 별도 파일
+// (`common/kst-day.ts`)이었는데 `KST_OFFSET_MS` 가 두 벌이 되어 여기로 합쳤다
+// (S15P21A503-673).
+// ─────────────────────────────────────────────────────────────
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * `now` 가 속한 KST 달력일이 시작된 순간.
+ *
+ * 돌려주는 `Date` 는 그 순간의 **절대 시각**이다 — KST 자정은 UTC 로 전날 15:00 이므로
+ * `2026-09-17 00:00 KST` 는 `2026-09-16T15:00:00.000Z` 로 나온다. 원장 조회의
+ * `createdAt >= ?` 에 그대로 넣을 수 있다(`point_transactions.createdAt` 이 timestamptz 다).
+ *
+ * 🔴 **`Date` 의 로컬 시간 메서드(`getHours`·`setHours`)를 쓰지 않는다.** 그것들은 서버의
+ * TZ 환경변수를 따르므로 배포 환경이 UTC 면 경계가 9시간 밀린다. 예외가 나지 않고 조용히
+ * 틀리는 종류라, 계산을 전부 epoch 밀리초 산술로 한다.
+ *
+ * @param now 기준 시각
+ * @returns 그 시각이 속한 KST 달력일의 00:00
+ */
+export function kstDayStart(now: Date): Date {
+  // KST 로 옮겨 놓고 자르면 "KST 기준 자정" 이 된다. 자른 뒤 다시 UTC 로 되돌린다.
+  const shifted = now.getTime() + KST_OFFSET_MS;
+
+  return new Date(Math.floor(shifted / DAY_MS) * DAY_MS - KST_OFFSET_MS);
+}
+
+/**
+ * `now` 가 속한 KST 달력일의 **다음** 자정 — 곧 일일 충전 한도가 리셋되는 시각이다.
+ *
+ * 화면이 *"오늘 한도를 다 썼습니다. HH:mm 에 초기화됩니다"* 를 그리는 근거로 쓴다
+ * (S15P21A503-649).
+ *
+ * @param now 기준 시각
+ * @returns 다음 KST 자정
+ */
+export function kstNextDayStart(now: Date): Date {
+  return new Date(kstDayStart(now).getTime() + DAY_MS);
+}
