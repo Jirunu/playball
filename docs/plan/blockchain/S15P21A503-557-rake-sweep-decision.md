@@ -328,6 +328,175 @@ uint256 private _sweepable;   // settle 이 rake 만큼만 올린다
 있어야 하지만(`env.schema.ts:473-479` 가 둘이 같으면 부팅을 막는다), **3번은 받기만 하므로
 주소만 있으면 된다.** 개인키를 서버에 둘 이유가 없고 가스도 필요 없다. ADR-0012 §근거에 적었다.
 
-**완료 기준 2 는 아직 절반이다.** 회수 대상 범위와 수령자는 확정했고 전달 형태가 남았다.
-그래서 이 티켓은 결과 문서를 쓴 뒤에도 **`완료` 로 올리지 않는다.**
-자세한 것은 결과 문서 §6-1.
+### 8-3. 범위 변경 — 구현을 이 티켓에서 함께 한다 (2026-09-16)
+
+⚠️ **§5-3 "하지 않을 것" 의 첫 항목(`.sol` 을 고치지 않는다)이 뒤집혔다.** 담당자 판단으로
+후속 티켓([S15P21A503-632](https://ssafy.atlassian.net/browse/S15P21A503-632))을 따로 두지 않고
+**한 티켓에서 결정과 구현을 함께** 하기로 했다. 계획서를 조용히 두지 않고 여기 적는다.
+
+**바뀌는 것**
+
+| 항목 | 계획 | 실제 |
+|---|---|---|
+| `.sol` 변경 | ❌ 하지 않는다 | ✅ `_sweepable` · `sweepRake` · `RakeSwept` · `NothingToSweep` |
+| 테스트 | — | 표면 고정 갱신 + 동작 8건 |
+| `.env` | ❌ 건드리지 않는다 | ✅ `CHAIN_TREASURY_ADDRESS` (`.env` · `.env.example` · `env.schema.ts`) |
+| 수령 주소 전달 형태 | 미결 | **(다) 확정** — 컨트랙트는 `address to` 를 받고 값은 설정에서 온다 |
+| 티켓 완료 기준 3 | "구현은 후속 티켓으로 분리한다" | **충족하지 않는다.** 아래 |
+
+**바뀌지 않는 것** — 재배포 판단은 여전히 606 이다. 이 티켓은 **소스만** 고치고
+**Amoy 에 올리지 않는다.**
+
+**완료 기준 3 을 충족하지 못한다.** *"구현(`sweepRake`)은 후속 티켓으로 분리한다"* 가
+티켓 원문인데 분리하지 않았다. 담당자 지시에 따른 것이고, ADR-0012 와 결과 문서에
+그 사실을 적었다. 632 의 처리는 사용자 결정이 필요하다 (결과 문서 §7).
+
+**새로 생긴 제약 하나.** `.sol` 이 바뀌면 `deployments/*.json` 의 ABI 사본이 낡는다
+(`-564` 가 세운 드리프트 검사). 로컬(31337)은 재배포로 맞췄지만 **Amoy(80002)는 맞출 수 없다**
+— 그것이 606 이 결정할 재배포 그 자체다. 그래서 **테스트 1건이 빨간 채로 남는다.**
+자세한 것은 결과 문서 §6.
+
+---
+
+## 9. 2차 범위 확장 — 무승부 = 하우스 전액 회수 (2026-09-16)
+
+담당자 지시로 **무승부 처리**까지 이 티켓에서 다룬다. 632 는 폐기했다.
+
+### 9-1. 왜 필요한가 — 지금은 무승부를 표현할 수 없다
+
+| 사실 | 근거 |
+|---|---|
+| KBO 이벤트의 선택지는 **정확히 2개** (`[원정팀, 홈팀]`) | `event-creation.worker.ts:187` |
+| `settle` 은 `winningOption >= optionCount` 를 되돌린다 | `PredictionMarket.sol:646` `InvalidOption` |
+| 백엔드도 `betting_options` 에 없는 번호를 거부한다 | `EVENT_INVALID_OPTION` (422) |
+| `winner: 'DRAW'` 는 **중계 화면 표시용**이고 정산에 연결되지 않는다 | `kbo-relay.port.ts:141` |
+
+**무승부 경기에서 관리자가 할 수 있는 것은 (a) 한쪽으로 정산 — 이기지 않은 팀에 배당이
+나간다, (b) 취소 — 전액 환불뿐이다.** 원하는 동작(양쪽 다 틀림 → 하우스 전액)은 **불가능하다.**
+
+### 9-2. 핵심 — 배관은 이미 깔려 있다
+
+| 계층 | 이미 있는 것 |
+|---|---|
+| 컨트랙트 | `_rake()` 가 `winnerPool == 0` 이면 **`totalPool` 전체**를 반환한다 |
+| 컨트랙트 | `claimFor` 는 안 맞힌 사람 전원을 `NothingToClaim` 으로 떨어뜨린다 |
+| `-557` | `_sweepable += rake` 가 그 전액을 회수 대상으로 올린다 |
+| 인덱서 | `settle.ts:105` 이 **이미 `winnerPool === 0n` 분기를 갖고 있다** |
+| **FE** | `betsApi.ts:398` 이 **이미 `NO_WINNER` 종류를 갖고 있다** |
+
+없는 것은 *"그 상태를 만들 `winningOption` 값"* 하나뿐이다.
+
+### 9-3. 설계 — 고정 예약 번호 255
+
+```solidity
+/// 무승부 등 "적중자 없음". 베팅 번호로는 절대 나올 수 없다.
+uint8 private constant _NO_WINNER = type(uint8).max;   // 255
+```
+
+`settle` 의 범위 검사에만 예외를 둔다.
+
+```solidity
+if (winningOption != _NO_WINNER && winningOption >= betEvent.optionCount) revert InvalidOption();
+```
+
+**왜 255 가 안전한가.** `optionCount` 는 `uint8` 이고 베팅은 `optionIndex >= optionCount` 면
+거절된다(`:1387`). 따라서 성립하는 베팅 번호는 최대 `optionCount − 1 ≤ 254` 다.
+**255 인 베팅은 존재할 수 없다.** 그래서 연쇄가 자동으로 맞는다.
+
+```
+winningOption = 255
+  → _optionPool[id][255] == 0  →  winnerPool == 0  →  rake == totalPool
+  → _sweepable += totalPool                     (전액 회수 대상)
+  → claimFor 는 전원 NothingToClaim
+  → 인덱서는 winnerPool === 0n 분기로 전원 미지급 + 마일리지
+```
+
+**왜 `optionCount`(2지선다에서 2)가 아닌가.** 관리자 생성 API 는 선택지 개수를 고정하지
+않는다 — `create-betting-event.request.dto.ts` 가 `@ArrayMaxSize(255)` 이고
+`betting-events.service.ts:644` 가 `optionCount: request.labels.length` 다.
+
+| 이벤트 | `2` 의 뜻 |
+|---|---|
+| 2지선다 (KBO) | 무승부 (센티널) |
+| 3지선다 | **3번째 선택지 — 진짜 베팅 대상** |
+
+3지선다 이벤트에서 무승부 의도로 `2` 를 보내면 **2번에 건 사람들이 배당을 받고 하우스는
+5% 만 가져간다. 에러 없이 조용히 틀린다.** 고정 255 는 그 가능성이 구조적으로 없다.
+
+### 9-4. API — `winningOptionIndex: 255`
+
+승리 선택지를 0·1 로 보내던 **그 자리에** 예약 번호를 보낸다. 새 필드도 새 엔드포인트도 없다.
+
+```
+POST /admin/betting-events/:id/settlement
+  { "winningOptionIndex": 0   }   → 원정팀 승
+  { "winningOptionIndex": 255 }   → 무승부
+```
+
+**끝에서 끝까지 같은 값이다.**
+
+```
+FE   →  { winningOptionIndex: 255 }      ← 0·1 을 보내던 그 자리
+BE   →  adminTx.settle(id, 255)          ← 그대로 싣는다
+체인  →  EventSettled(…, 255, …)
+인덱서 →  번역 없이 DB 에 저장
+FE   ←  { winningOptionIndex: 255 }      ← 응답도 같은 값
+```
+
+번역 지점이 없어서 **어디서 갈라졌는지 추적할 수 있다.** 그래서 이 상수를 컨트랙트·백엔드·
+프론트가 함께 쓴다(9-5).
+
+**기각한 안**
+
+| 안 | 기각 이유 |
+|---|---|
+| `{ isDraw: true }` | `winningOptionIndex` 가 필수라 **두 필드가 모순된다** |
+| 별도 엔드포인트 | 드롭다운 하나뿐인 화면에 이유 없는 분기를 만든다 |
+| API 는 `null`, 백엔드가 255 로 번역 | **한때 이렇게 구현했다가 되돌렸다.** 필드가 이미 `number` 인데 무승부만 다른 모양을 들이고, 보낸 값과 저장된 값이 달라 추적이 끊긴다 |
+
+⚠️ **대가 하나.** `betsApi.ts:398` 의 `settlementTypeOf` 가 `winningOptionIndex === null` 을
+`NO_WINNER` 로 판정하고 있다. 서버가 `null` 이 아니라 예약 번호를 내려주므로 **그 줄을
+고쳐야 한다.** FE 는 다른 파트 영역이라 `-659` 의 완료 기준에 넣었다.
+### 9-5. 255 를 두는 자리
+
+값이 갈라지면 **에러 없이** 무승부가 일반 정산으로 처리된다. 감사 `XPT-01` 과 같은 모양이라
+`-558` 이 만든 자리를 따른다.
+
+| 곳 | 무엇 |
+|---|---|
+| `contracts/.../PredictionMarket.sol` | `uint8 private constant _NO_WINNER = type(uint8).max;` |
+| `packages/shared/src/settlement.ts` **(신규)** | `NO_WINNER_OPTION_INDEX = 255` — 백엔드·프론트가 쓴다 |
+
+> `contracts` 는 `@app/shared` 를 import 할 수 없다(`reject-reasons.ts` 머리말). 값이 두 벌이
+> 되는 것은 피할 수 없고, **거울이라는 사실을 양쪽 주석에 적는다.**
+
+### 9-6. 파일 단위
+
+| # | 파일 | 하는 일 |
+|---|---|---|
+| 1 | `contracts/contracts/PredictionMarket.sol` | `_NO_WINNER` + `settle` 검사 예외 |
+| 2 | `contracts/test/PredictionMarket.ts` | 무승부 동작 테스트 |
+| 3 | `contracts/abi/` · `deployments/31337.json` | 재생성 · 로컬 재배포 |
+| 4 | `packages/shared/src/settlement.ts` · `index.ts` | 공용 상수 |
+| 5 | `be/.../dto/settle-betting-event.request.dto.ts` | 상한을 예약 번호까지 (`@Max`) |
+| 6 | `be/.../betting-events.service.ts` | 예약 번호만 선택지 검증을 건너뛴다 |
+| 7 | `be/src/indexer/handlers/settle.ts` | 로그의 값을 **번역 없이** 그대로 저장한다 (변경 없음) |
+| 8 | `docs/adr/0012-rake-sweep.md` | 회수 대상에 "무승부 전액" 추가 |
+
+### 9-7. 검증
+
+| 단계 | 확인 방법 |
+|---|---|
+| 무승부 정산이 판돈 전체를 회수 대상으로 만든다 | `settle(1, 255)` → `sweepRake` 가 전액 |
+| 무승부에서 **양쪽 다** 수령 실패 | 원정·홈에 건 두 사람 모두 `NothingToClaim` |
+| 255 로는 베팅할 수 없다 | `placeBetBatch` 가 `EVENT_NOT_OPEN` 으로 거절 |
+| 취소와 구분된다 | 취소는 `_sweepable` 을 안 올리고 전액 환불 대상 |
+| 컨트랙트와 공용 상수가 같다 | 양쪽 값 대조 |
+| 기존 정산이 안 깨진다 | 전체 테스트 · `pnpm lint` · `pnpm typecheck` |
+
+### 9-8. 범위 밖 — 하지 않을 것
+
+- ❌ KBO 결과에서 **자동으로** 무승부를 감지해 정산하지 않는다 (정산은 지금도 수동이다)
+- ❌ FE 화면에 "무승부" 선택지를 넣지 않는다 — **다른 파트 영역, 별도 티켓**
+- ❌ 선택지 개수를 3개로 바꾸지 않는다
+- ❌ Amoy 재배포를 하지 않는다 (여전히 `-606`)
