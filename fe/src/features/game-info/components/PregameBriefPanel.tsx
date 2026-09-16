@@ -209,18 +209,39 @@ function TeamHeader({
   )
 }
 
+/**
+ * 팀 뉴스 상자 — 왼쪽 굵은 구단색 띠 + 옅은 구단색 면 (S15P21A503-655).
+ *
+ * 전에는 두 상자가 똑같은 회색이라 **어느 쪽이 어느 팀 글인지 제목을 읽어야만 알았다.**
+ * 위 비교표와 같은 색표를 써서 눈으로 먼저 갈리게 한다.
+ *
+ * 🔴 **색은 면과 띠로만 쓰고 글자에는 안 쓴다.** 본문 대비 기준은 4.5:1 인데 한화
+ * (`#FC4E00`)가 3.37 이라 구단색 글씨는 읽기 어려워진다 (`lib/teamColor.ts` 대비표).
+ * 면은 `14`(8% 알파)라 어느 구단색이든 거의 흰 바탕이 되어 본문 대비가 그대로 남는다 —
+ * `-653` 이 선택된 선택지 카드에 쓰는 것과 같은 값이다.
+ *
+ * 제목은 표 머리글과 같은 모양(`text-h5` + 회색 원정/홈)으로 맞췄다. 전에는 14px 회색이라
+ * 본문보다도 흐렸다.
+ */
 function TeamNews({ team, side, summary }: { team: string; side: string; summary: string }) {
+  const color = teamAccentOf(team)
+
   return (
-    <div className="rounded-md bg-n-50 p-4">
-      <h3 className="text-body-sm font-medium text-n-400">
-        {team} <span className="font-normal">({side})</span>
+    <div
+      className="rounded-md border-l-4 border-n-300 bg-n-50 p-4"
+      style={
+        color === undefined ? undefined : { borderLeftColor: color, backgroundColor: `${color}14` }
+      }
+    >
+      <h3 className="break-words text-h5">
+        {team} <span className="text-body-sm font-normal text-n-400">({side})</span>
       </h3>
       {/*
         문자열을 그대로 보여준다. 값이 없으면 "관련 뉴스 없음" 이 오고, LLM 생성이 실패하면
         기사 제목이 그대로 온다 — 받는 쪽에서 구분할 방법이 없다고 계약서가 적었다.
         구분하려 시도하지 않는다.
       */}
-      <p className="mt-2 text-body whitespace-pre-line">{summary}</p>
+      <p className="mt-2 text-body whitespace-pre-line text-n-500">{summary}</p>
     </div>
   )
 }
