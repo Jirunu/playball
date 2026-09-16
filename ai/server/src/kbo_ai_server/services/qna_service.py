@@ -89,7 +89,10 @@ def _build_messages(
     history: list[tuple[str, str]],
 ) -> list[dict]:
     messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
-    for prev_question, prev_answer in history:
+    # 6턴 전부를 그대로 넣으면 세션에 쌓인 무관한 이전 질문들이 노이즈로 작용해
+    # 잘못 거절하는 문제가 실측으로 확인됐다(S15P21A503-668) - _context_query()
+    # (S15P21A503-662)와 같은 이유로 직전 질문 1개만 보여준다.
+    for prev_question, prev_answer in history[-1:]:
         messages.append({"role": "user", "content": prev_question})
         messages.append({"role": "assistant", "content": prev_answer})
 
