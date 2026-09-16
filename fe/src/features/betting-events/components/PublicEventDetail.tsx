@@ -21,6 +21,9 @@ import { formatPool } from '@/features/betting-events/lib/odds'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
 import {
   aiPanelVisibility,
+  AiInfoLink,
+  BackToBettingLink,
+  BETTING_OPTIONS_ID,
   LiveRelayPanel,
   PregameBriefPanel,
   ResultSummaryPanel,
@@ -213,6 +216,11 @@ function AiInfoPanels({ event, eventId }: { event: BettingEventDetail; eventId: 
           취소된 경기입니다. 중계와 결과 요약은 제공되지 않습니다.
         </p>
       )}
+      {/*
+        왕복을 닫는다 (S15P21A503-706). 위에서 내려보내는 링크만 있고 돌아오는 길이 없으면,
+        그 링크가 **사용자를 아래로 버리는 장치**가 된다.
+      */}
+      <BackToBettingLink status={event.status} />
     </>
   )
 }
@@ -279,7 +287,11 @@ function OptionsCard({
   onSelect?: (optionIndex: number) => void
 }) {
   return (
-    <div className="relative overflow-hidden rounded-lg border border-n-100 bg-n-0 p-6">
+    // `scroll-mt-20` 은 sticky 헤더가 카드 머리를 덮지 않게 하는 여백이다 (S15P21A503-706).
+    <div
+      className="relative scroll-mt-20 overflow-hidden rounded-lg border border-n-100 bg-n-0 p-6"
+      id={BETTING_OPTIONS_ID}
+    >
       {/* 모서리 뱃지는 카드의 p-6 바깥, 오른쪽 위 모서리에 붙는다. 목록 카드와 같은 모양이다. */}
       <BettingEventStatusChip openAsAccent status={event.status} variant="corner" />
       {/* `pr-16` 은 모서리 뱃지의 아랫부분이 덮는 폭이다. 그만큼만 비워 뱃지에 붙인다. */}
@@ -295,6 +307,13 @@ function OptionsCard({
         selectedOptionIndex={selected}
         onSelect={onSelect}
       />
+      {/*
+        AI 정보로 가는 길잡이 (S15P21A503-706). 숫자를 설명하는 ※ 주석 **아래**에 둔다 —
+        길잡이는 다음 행동이지 숫자 설명이 아니다.
+
+        `game` 이 없으면 AI 영역 자체가 없다 (S15P21A503-580).
+      */}
+      {event.game !== null && <AiInfoLink status={event.status} />}
     </div>
   )
 }

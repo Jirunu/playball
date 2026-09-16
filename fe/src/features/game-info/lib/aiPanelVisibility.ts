@@ -51,3 +51,17 @@ const VISIBILITY: Record<BettingEventStatus, AiPanelVisibility> = {
 export function aiPanelVisibility(status: BettingEventStatus): AiPanelVisibility {
   return VISIBILITY[status]
 }
+
+/**
+ * 패널마다 제목과 **제목 요소의 id**. 길잡이 링크가 이 둘을 쓴다 (S15P21A503-706).
+ *
+ * 🔴 **id 는 각 패널이 `InfoPanel` 에 넘기는 값과 같아야 한다.** 갈라지면 링크가 아무 데도
+ * 데려가지 못하고, 그 실패는 조용하다(`getElementById` 가 `null` 을 준다).
+ */
+export const AI_PANELS = {
+  pregame: { title: '경기 정보', headingId: 'pregame-brief-title' },
+  relay: { title: '실시간 중계', headingId: 'live-relay-title' },
+  summary: { title: '경기 결과 요약', headingId: 'result-summary-title' },
+} as const
+
+export type AiPanelKey = keyof AiPanelVisibility
