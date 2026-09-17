@@ -33,6 +33,11 @@ import { MARKET_ADDRESS } from './fixtures/chain-events';
 const WALLET = getAddress('0x00000000000000000000000000000000000e2eb1');
 const LOGIN_ID = 'e2e-replay-claimer';
 const CHAIN_EVENT_ID = '7701';
+/**
+ * 댓글만 달린 이벤트 (S15P21A503-723). 베팅도 AI 복기도 없어서 `resetProjections` 의
+ * 삭제 조건에 정확히 걸리는 모양이다 — 보존 조건이 빠지면 여기서 FK 위반이 난다.
+ */
+const COMMENT_ONLY_CHAIN_EVENT_ID = '7702';
 const FIXTURE_CHAIN_ID = 31337;
 
 /** 시작 Hard. 수령 전 지갑에 이미 있던 몫이다. */
@@ -165,6 +170,9 @@ describe('ReplayService — 잔액 (Real DB: 5443)', () => {
   });
 
   async function cleanUp(): Promise<void> {
+    await prisma.eventComment.deleteMany({
+      where: { user: { loginId: LOGIN_ID } },
+    });
     await prisma.bet.deleteMany({ where: { user: { loginId: LOGIN_ID } } });
     await prisma.pointTransaction.deleteMany({
       where: { user: { loginId: LOGIN_ID } },
@@ -173,7 +181,9 @@ describe('ReplayService — 잔액 (Real DB: 5443)', () => {
       where: { event: { chainEventId: CHAIN_EVENT_ID } },
     });
     await prisma.bettingEvent.deleteMany({
-      where: { chainEventId: CHAIN_EVENT_ID },
+      where: {
+        chainEventId: { in: [CHAIN_EVENT_ID, COMMENT_ONLY_CHAIN_EVENT_ID] },
+      },
     });
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
@@ -317,6 +327,60 @@ describe('ReplayService — 잔액 (Real DB: 5443)', () => {
     expect(result.skipped).toBe(5);
     // 원장의 Claimed 는 여전히 적용된다 — 순회를 고치면서 재생을 망가뜨리지 않았다.
     expect(result.applied).toBe(1);
+  });
+
+  /**
+   * 🔴 **댓글이 replay 를 죽이지 않는지 본다** (S15P21A503-723).
+   *
+   * `resetProjections` 는 *"재구축 불가한 데이터가 붙지 않은 행만 지운다"* 는 원칙으로
+   * `bets: none` · `aiContents: none` 인 이벤트를 지운다. 댓글은 사용자가 쓴 것이고 체인
+   * 로그에 대응물이 없어 **정확히 그 원칙이 보호해야 할 부류**인데, 보존 조건에 들어 있지
+   * 않으면 삭제 대상이 되어 **FK 위반으로 replay 트랜잭션 전체가 롤백된다.**
+   *
+   * 댓글이 안 되는 게 아니라 **replay 가 아예 안 도는** 증상이고, 에러 메시지만 봐서는
+   * 댓글 때문인 줄 모른다. 로컬·개발에서 특히 잦다 — 시드 이벤트에 댓글만 달아 테스트하는
+   * 흐름이 기본이고 replay 를 제일 자주 돌리는 곳도 거기다.
+   *
+   * ADR-0011 이 `mileage_grants.betId` 에 대해 같은 양상을 적어 두었다.
+   */
+  it('🔴 댓글만 달린 이벤트는 replay 후에도 남는다', async () => {
+    const commentOnly = await prisma.bettingEvent.create({
+      data: {
+        chainEventId: COMMENT_ONLY_CHAIN_EVENT_ID,
+        category: 'BASEBALL',
+        title: 'e2e 댓글만 달린 경기',
+        status: 'OPEN',
+        startsAt: new Date('2026-09-11T09:00:00.000Z'),
+        closesAt: new Date('2026-09-11T08:50:00.000Z'),
+        metadataHash: `0x${'a'.repeat(64)}`,
+        minBet: 100n,
+        maxBet: 10000n,
+        createdBy: userId,
+        chainId: FIXTURE_CHAIN_ID,
+        txHash: `0x${'b'.repeat(64)}`,
+        logIndex: 0,
+        blockNumber: 2n,
+      },
+      select: { id: true },
+    });
+
+    await prisma.eventComment.create({
+      data: { eventId: commentOnly.id, userId, body: '오늘 선발 누구예요' },
+    });
+
+    // 보존 조건이 빠져 있으면 이 호출이 FK 위반으로 던진다.
+    await expect(replay.run()).resolves.toBeDefined();
+
+    const survived = await prisma.bettingEvent.count({
+      where: { id: commentOnly.id },
+    });
+    expect(survived).toBe(1);
+
+    // 댓글도 그대로다 — 이벤트만 남고 댓글이 사라지면 보존한 의미가 없다.
+    const comments = await prisma.eventComment.count({
+      where: { eventId: commentOnly.id },
+    });
+    expect(comments).toBe(1);
   });
 
   it.todo('프로젝션이 망가진 뒤에도 원장만으로 복구된다');

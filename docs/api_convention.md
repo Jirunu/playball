@@ -44,6 +44,7 @@
 | 1.3 사전 정보 ‡ | `GET /betting-events/{id}/pregame-brief` |
 | 1.3 질의응답 ‡ | `POST /betting-events/{id}/ai-questions` |
 | 1.3 실시간 중계 ‡ | `GET /betting-events/{id}/relay` |
+| 1.3 댓글 § | `GET`·`POST /betting-events/{id}/comments` · `DELETE /comments/{commentId}` |
 | 1.3 경기 요약 ‡ | `GET /betting-events/{id}/result-summary` |
 | 1.4 베팅 | `POST /bets/intents` · `POST /bets` |
 | 1.5 확정 | `POST /admin/betting-events/{id}/settlement` |
@@ -55,6 +56,15 @@
 | 2.5 결과 | `GET /raffle-events/{id}/result` |
 | 3.1 내 정보 † | `GET /users/{userId}`, `GET /users/{userId}/point-transactions`, `GET /users/{userId}/claims`, `GET /users/{userId}/entries` |
 | 3.1 내 정보 수정 | `PATCH /users/{userId}` |
+
+> § **1.3 댓글은 정본에 없던 기능이다** (S15P21A503-723). `design_priority.md` · 이 문서 ·
+> `README.md` 어디에도 댓글·커뮤니티가 없었고, 진행 결정에 따라 이 표에 자리를 만들었다
+> (`design_priority.md` §3-4 *"문서 갱신 책임"*).
+>
+> 목록만 이벤트 하위이고 **삭제는 최상위**다 — 댓글 id 가 전역 유일해서 경로에 `eventId` 를
+> 끼워도 검증에 쓰이지 않는 장식이 된다. 베팅·수령이 최상위로 나간 것과 같은 판단이다.
+>
+> 🔴 **이 목록은 `page`/`size` 를 쓰지 않는다** — §7 의 커서 예외를 함께 읽는다.
 
 > † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 10 개이고
 > (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` 와
@@ -463,6 +473,45 @@ deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
 > 정의되지 않은 파라미터(`pageSize` 등)도 400 이다 — 전역 `ValidationPipe` 의
 > `forbidNonWhitelisted: true`(`be/src/bootstrap.ts`). 이름을 잘못 안 클라이언트가 조용히
 > 기본값으로 도는 대신 즉시 드러난다.
+
+### ⟲ 예외 — 베팅 이벤트 댓글은 커서를 쓴다 (S15P21A503-723)
+
+**`page`/`size` 를 쓰지 않는 유일한 목록이다.** 새 항목이 계속 **앞에** 꽂히는 목록이라
+offset 이 어긋난다:
+
+```
+1페이지 읽음:  [C10 C9 C8]          ← 이때 C11 이 달린다
+2페이지 요청:  skip 3 → [C8 C7 C6]  ← C8 을 두 번 본다
+```
+
+대신 **id 커서**를 쓴다. `id` 는 `BIGSERIAL` 이라 단조 증가하고, `createdAt` 과 달리
+**동시 삽입에도 동률이 없어서** 커서 키로 맞다.
+
+| 요청 | 뜻 |
+|---|---|
+| `?size=20` | 최초 진입 · 재개 |
+| `?after=<id>` | **폴링** — 그보다 새 댓글 + 상위 50개 중 지워진 것의 id |
+| `?before=<id>&size=20` | 이전 댓글 더 보기 |
+
+**모드는 `after`/`before` 의 유무만으로 갈린다.** 별도의 모드 파라미터를 두지 않는다 —
+`after` 를 쓰는 곳이 폴링뿐이라 그 존재 자체가 모드를 뜻한다.
+
+> ⚠️ **불린 쿼리 파라미터를 만들지 않았다.** 설계 원안에는 `refresh=1` 이 있었는데,
+> §5의 `mine` 이 남긴 근거(*"쿼리스트링에 boolean 이 없어서 `true`/`1`/`yes` 중 무엇을
+> 참으로 볼지 변환 규칙을 얹어야 한다"*)가 그대로 적용된다. 저장소에 불린 쿼리
+> 파라미터는 **하나도 없다.**
+
+**응답의 개수 필드도 다르다** — `totalElements`/`totalPages` 가 아니라
+`totalCount`/`hasMore` 다. 페이지가 없으므로 `totalPages` 가 성립하지 않고, 짝 중
+하나만 같은 이름을 쓰면 "페이지 응답인가" 하는 오해를 부른다.
+
+- `size` 의 기본값 20 · 최대 100 은 **다른 목록과 같다**
+- `hasMore` 는 `size + 1` 개를 조회해 넘치는지로 판정한다. `items.length < size` 로
+  추론하면 남은 게 정확히 `size` 개일 때 어긋난다 — 버튼이 그대로 있고 눌렀을 때 0개가 온다
+- `items` 는 **항상 `id` 내림차순**이고 화면 표시 순서와 무관하다. 서버는 화면 방향을 모른다
+
+**근거**: `be/src/modules/comments/dto/list-comments.query.dto.ts` ·
+`be/src/modules/comments/comments.service.ts`
 
 ## 8. 요청 헤더
 

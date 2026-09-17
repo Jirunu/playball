@@ -80,6 +80,17 @@
 - 질문은 테이블 없이 소스 상수다(`chatbot.questions.ts`). 목록에 없는 `:id` 는 404 가 아니라
   **400** 이다 — 있다가 없어지는 상태가 존재하지 않아서다.
 
+### 6. `comments` (베팅 이벤트 댓글)
+- **책임**: 베팅 이벤트 상세의 댓글 조회·작성·본인 삭제. **전부 오프체인**이고 체인 의존이 없다.
+- **주요 엔드포인트**:
+  - `GET /api/v1/betting-events/:eventId/comments`: 댓글 목록 조회 (**공개**). 한 라우트가 세 모드를 겸하고 **`after`/`before` 의 유무만으로** 갈린다 — 없으면 최초 진입, `after` 면 폴링(지워진 id 를 `deletedIds` 로 함께 준다), `before` 면 이전 댓글 더 보기
+  - `POST /api/v1/betting-events/:eventId/comments`: 댓글 작성 (**201**, 로그인 필요). 부적절한 표현은 **400 `COMMENT_PROFANITY_DETECTED`** 이고 저장되지 않는다
+  - `DELETE /api/v1/comments/:commentId`: 내 댓글 삭제 (**204**). **소프트 삭제**라 행은 남고 `deletedAt` 만 찍힌다
+- 🔴 **`page`/`size` 페이지네이션이 아니다** (`api_convention` §7 예외). 새 댓글이 계속 앞에 꽂히는 목록이라 offset 이 어긋난다 — id 커서를 쓴다.
+- 🔴 **목록 컨트롤러가 `betting-events` 가 아니라 이 모듈에 있다.** 거기 두면 `betting-events` 가 이 모듈의 서비스를 import 해야 해서 `no-cross-module-import` 에 걸린다. Nest 의 `@Controller()` 경로는 폴더와 무관하다 — `claims` 가 `users/:userId/claims` 를 갖는 것과 같은 모양이고, 덕분에 **`betting-events` 모듈은 한 줄도 바뀌지 않았다.**
+- 🔴 **이 스키마의 첫 소프트 삭제다.** `deletedAt` 을 보는 방식이 조회마다 다르다 — 목록·댓글 수는 `IS NULL` 로 거르고 **폴링의 `deletedIds` 만 거르지 않는다.** 거기서 걸러 버리면 삭제 반영이 **조용히** 멈춘다. 그래서 조회를 `comments.service.ts` 한 곳으로 묶는다.
+- **레이트리밋이 조회와 작성으로 갈린다** — 화면이 1초마다 폴링하므로 조회 상한(`THROTTLE_COMMENT_POLL_LIMIT`)이 기본 묶음보다 넉넉하다. 추적 단위가 **IP** 라 같은 회선을 여럿이 쓰면 올려야 한다.
+
 ---
 
 ## 아키텍처 불변식 및 개발 규칙

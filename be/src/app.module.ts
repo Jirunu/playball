@@ -20,6 +20,7 @@ import { BetsModule } from './modules/bets/bets.module';
 import { BettingEventsModule } from './modules/betting-events/betting-events.module';
 import { ChatbotModule } from './modules/chatbot/chatbot.module';
 import { ClaimsModule } from './modules/claims/claims.module';
+import { CommentsModule } from './modules/comments/comments.module';
 import { KboGamesModule } from './modules/kbo-games/kbo-games.module';
 import { PointTransactionsModule } from './modules/point-transactions/point-transactions.module';
 import { RaffleEventsModule } from './modules/raffle-events/raffle-events.module';
@@ -37,6 +38,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     BettingEventsModule,
     BetsModule,
     ClaimsModule,
+    CommentsModule,
     PointTransactionsModule,
     RaffleEventsModule,
     KboGamesModule,
