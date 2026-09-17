@@ -643,7 +643,7 @@ function InlineBetForm({
 
             {submit.kind === 'placed' && (
               <div className="mt-4">
-                <BetReceiptCard receipt={submit.receipt} showOddsStaleNote />
+                <BetReceiptCard receipt={submit.receipt} showPendingEffectNote />
               </div>
             )}
 

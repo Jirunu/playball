@@ -48,7 +48,7 @@ const LINK =
 export default function BetReceiptCard({
   receipt,
   /**
-   * "위 배당과 참여 현황은 …" 한 줄을 붙일지.
+   * "반영이 확정되면 …" 한 줄을 붙일지.
    *
    * 이벤트 상세에서만 참이다 — 그 화면은 배당·지분을 **같은 화면에 남겨 둔 채** 이 카드를
    * 띄우므로, 방금 넣은 참여가 빠진 숫자가 그대로 보인다. 조용히 다시 불러오지 않는다: 접수는
@@ -58,15 +58,24 @@ export default function BetReceiptCard({
    * 전용 베팅 화면에는 배당 패널이 없어 붙일 이유가 없다. **이 한 줄 때문에 카드 전체가
    * 복제돼 있었다.**
    */
-  showOddsStaleNote = false,
+  showPendingEffectNote = false,
 }: {
   receipt: BetReceipt
-  showOddsStaleNote?: boolean
+  showPendingEffectNote?: boolean
 }) {
   return (
     <div className={CARD} role="status">
       <div className="flex flex-wrap items-center gap-2">
-        <span className={CHIP}>접수됨</span>
+        {/*
+          접수 번호가 칩 안에 있다. 확정·거절 조회가 붙기 전까지 **사용자가 이 베팅을 가리킬
+          수 있는 유일한 값**인데, 아래 설명 문단들 사이에 한 줄로 섞여 있어 찾기 어려웠다.
+
+          "접수 번호" 라는 말은 `sr-only` 로 남긴다 — 눈으로는 `#` 로 충분하지만 스크린리더에
+          "샵 삼십이" 만 읽히면 무슨 번호인지 알 수 없다.
+        */}
+        <span className={CHIP}>
+          접수됨 <span className="sr-only">접수 번호 </span>#{receipt.id}
+        </span>
         <p className="text-body font-medium">
           {formatPoint(receipt.amount)} P 베팅이 접수되었습니다.
         </p>
@@ -104,11 +113,17 @@ export default function BetReceiptCard({
           온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면 묶인{' '}
           {formatPoint(receipt.amount)} P 가 풀립니다.
         </p>
-        {/* 확정·거절 조회가 붙기 전까지 사용자가 이 베팅을 가리킬 수 있는 유일한 값이다. */}
-        <p className="mt-1 text-body-sm text-n-200">접수 번호 {receipt.id}</p>
-        {showOddsStaleNote ? (
-          <p className="mt-1 text-body-sm text-n-200">
-            위 배당과 참여 현황은 방금 참여가 반영되기 전 기준입니다.
+        {/*
+          바로 위 줄이 **실패했을 때**를 말하므로 여기서 **확정됐을 때**를 말한다. 둘이 짝이
+          되어야 사용자가 지금 어느 갈래에 서 있는지 안다 (S15P21A503-711).
+
+          ⚠️ "차감" 은 **총 보유 포인트**에서 빠진다는 뜻이다. 위에 적힌 "지금 쓸 수 있는
+          잔액" 은 예약이 이미 빠진 값이라 확정돼도 그 숫자는 변하지 않는다.
+        */}
+        {showPendingEffectNote ? (
+          <p className="mt-2 text-body-sm break-words text-n-200">
+            반영이 확정되면 {formatPoint(receipt.amount)} P 가 정상적으로 차감되고, 배당과 참여
+            현황도 달라집니다.
           </p>
         ) : null}
         {/* 지금은 이 링크가 참가 내역으로 가는 유일한 경로다(내비게이션 추가는 별도 결정). */}
