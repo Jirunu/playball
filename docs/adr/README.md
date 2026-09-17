@@ -27,6 +27,7 @@
 | [0014](./0014-nft-image-pin-on-mint.md) | NFT 이미지는 민팅 시점에만 IPFS 에 올리고 메타데이터는 온체인에 둔다 | 제안 |
 | [0015](./0015-player-card-contract.md) | PlayerCard 는 전송할 수 없는 ERC-721 이고, 발행은 사용자 서명을 릴레이어가 대납한다 | 승인 |
 | [0016](./0016-nft-mint-mileage-deduction.md) | NFT 발행 마일리지는 관문 트랜잭션 안에서 차감하고, 차감액을 행에 스냅샷으로 남긴다 | 승인 |
+| [0017](./0017-odds-batch-read.md) | 목록 배당률은 컨트랙트의 묶음 view 로 한 번에 읽는다 | 승인 |
 
 ## 쓰는 법
 
