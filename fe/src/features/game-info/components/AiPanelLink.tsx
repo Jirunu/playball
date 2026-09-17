@@ -1,4 +1,5 @@
 import type { BettingEventStatus } from '@/features/betting-events'
+import type { CSSProperties } from 'react'
 import { AI_PANELS, type AiPanelKey } from '@/features/game-info/lib/aiPanelVisibility'
 
 /**
@@ -30,7 +31,7 @@ export const BETTING_OPTIONS_ID = 'betting-options'
  * 이미 펼쳐져 있는 패널이다 (`lib/aiPanelVisibility.ts`).
  */
 const WAYFINDING: Record<BettingEventStatus, { message: string; panel: AiPanelKey } | null> = {
-  OPEN: { message: '어느 팀을 고를지 고민 될 땐?', panel: 'pregame' },
+  OPEN: { message: '어느 팀을 고를지 고민될 땐?', panel: 'pregame' },
   CLOSED: { message: '누가 이길지 같이 지켜봐요!', panel: 'relay' },
   SETTLED: null,
   CANCELLED: null,
@@ -45,12 +46,27 @@ const WAYFINDING: Record<BettingEventStatus, { message: string; panel: AiPanelKe
  * 도착 지점의 여백은 `scroll-mt-20` 이 만든다 (`InfoPanel` · 선택지 카드). `AppHeader` 가
  * `sticky` 라, 없으면 도착했는데 제목이 헤더 뒤에 가려 **아무 데도 안 간 것처럼 보인다.**
  */
+/**
+ * 고정 헤더(64px) 아래로 얼마나 더 띄울지 (S15P21A503-721).
+ *
+ * 🔴 `scrollIntoView({ block: 'start' })` 만으로는 부족했다. 제목이 화면 맨 위에 붙어서
+ * **헤더가 카드 머리를 덮었고**, 제목은 카드 안쪽 여백(`p-6`) 아래에 있어 카드 윗변은 아예
+ * 화면 밖으로 나갔다. 96 - 24(카드 여백) = 72px 이라 카드 윗변이 헤더 바로 아래 8px 에 선다.
+ *
+ * `block: 'center'` 로 두지 않는다 — 경기 정보 카드는 화면보다 길어서, 가운데 맞추면 위쪽
+ * 절반이 화면 밖으로 밀려난다.
+ */
+const HEADER_CLEARANCE = 96
+
 function scrollToHeading(headingId: string): void {
   const target = document.getElementById(headingId)
   if (target === null) return
 
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  target.scrollIntoView({ block: 'start', behavior: prefersReduced ? 'auto' : 'smooth' })
+  window.scrollTo({
+    top: window.scrollY + target.getBoundingClientRect().top - HEADER_CLEARANCE,
+    behavior: prefersReduced ? 'auto' : 'smooth',
+  })
 }
 
 const LINK =
@@ -67,8 +83,9 @@ const LINK =
  * `focus-visible` 링은 네이비 면 위라 `ring-offset` 을 네이비로 맞춘다. 흰 테두리가 뜨면
  * 면 위에 흰 띠가 생긴다.
  */
+// 면이 흰 카드가 되면서 포커스 링도 바뀐다 — 네이비 면 위에서 쓰던 흰 링은 흰 면에서 안 보인다.
 const WAYFINDING_BUTTON =
-  'shrink-0 rounded-md bg-lime px-4 py-2 text-body font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-n-0 focus-visible:ring-offset-2 focus-visible:ring-offset-navy'
+  'shrink-0 rounded-md bg-lime px-4 py-2 text-body font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 focus-visible:ring-offset-n-0'
 
 /**
  * 선택지 카드 아래에 붙는 길잡이.
@@ -86,18 +103,92 @@ export function AiInfoLink({ status }: { status: BettingEventStatus }) {
   const { title, headingId } = AI_PANELS[wayfinding.panel]
 
   return (
-    // 가운데로 모은다 (2026-09-16 지영님 지시). 양 끝으로 벌리면 넓은 화면에서 문구와 버튼이
-    // 멀어져 **한 덩어리로 안 읽힌다** — 묻는 말과 그 답이라 붙어 있어야 한다.
-    <div className="mt-4 flex flex-wrap items-center justify-center gap-3 rounded-md bg-navy p-4">
-      <p className="min-w-0 text-center text-body font-medium text-n-0">{wayfinding.message}</p>
-      <button
-        className={WAYFINDING_BUTTON}
-        onClick={() => scrollToHeading(headingId)}
-        type="button"
-      >
-        {title} 보기 ↓
-      </button>
+    /*
+      **단독 카드다** (S15P21A503-721). 전에는 배당 카드 안에 면을 깔아 두었는데, 배당·선택지와
+      한 상자에 있으면 "숫자 설명의 연장" 처럼 읽혔다. 이건 다음 행동이라 자기 상자를 가진다.
+
+      가운데로 모으는 것은 그대로 둔다 (2026-09-16 지영님 지시) — 묻는 말과 그 답이라 붙어
+      있어야 한다.
+    */
+    <div className="relative mt-4 overflow-hidden rounded-lg border border-n-100 bg-n-0 p-6">
+      {/*
+        점 무늬. **그라데이션 면이 아니다** — 디자인 시스템 §7-11 이 막는 것은 색이 번지는 면이고
+        이건 `radial-gradient` 로 그린 **반복 패턴**이다. 면 색은 `n-0` 단색 그대로다.
+
+        점은 `navy` 를 옅게 깐다. 흰 면 위라 라임 점은 1.17 대비로 아예 안 보인다.
+        `dot-drift` 로 천천히 옆으로 흐른다 (키프레임은 `index.css`).
+
+        🔴 무늬를 **따로 깐 층**에 둔다. 카드에 직접 `mask-image` 를 걸면 글자와 버튼까지 같이
+        흐려진다. 층을 나누면 무늬만 오른쪽으로 갈수록 사라진다.
+
+        `aria-hidden` + `pointer-events-none` — 장식이라 읽히거나 눌릴 이유가 없다.
+      */}
+      <div
+        aria-hidden="true"
+        className="dot-drift pointer-events-none absolute inset-0 opacity-15"
+        style={{
+          backgroundImage: 'radial-gradient(var(--color-navy) 1.5px, transparent 1.6px)',
+          backgroundSize: '10px 10px',
+          maskImage: 'linear-gradient(to right, black, transparent 72%)',
+          WebkitMaskImage: 'linear-gradient(to right, black, transparent 72%)',
+        }}
+      />
+      {/*
+        물음표 둘. **카드 밖으로 나가 잘린다** (`overflow-hidden`) — 다 보이면 그림이 되고,
+        잘리면 무늬가 된다. 둘 다 **문구 앞쪽(왼쪽)** 에 둔다 — 가운데로 모인 글자 앞에서 큰 것은 아래, 작은 것은 위로
+        엇갈리게 놓는다.
+
+        둘 다 장식이라 `aria-hidden`(`BlockQuestionMark` 안) + `pointer-events-none` 이다.
+      */}
+      <BlockQuestionMark
+        className="pointer-events-none absolute -bottom-12 left-4 h-40 opacity-15"
+        style={{ transform: 'rotate(-12deg)' }}
+      />
+      <BlockQuestionMark
+        className="pointer-events-none absolute -top-5 left-40 h-20 opacity-15"
+        style={{ transform: 'rotate(14deg)' }}
+      />
+      <div className="relative flex flex-wrap items-center justify-center gap-3">
+        <p className="min-w-0 text-center text-body font-medium text-navy">{wayfinding.message}</p>
+        <button
+          className={WAYFINDING_BUTTON}
+          onClick={() => scrollToHeading(headingId)}
+          type="button"
+        >
+          {title} 보기 ↓
+        </button>
+      </div>
     </div>
+  )
+}
+
+/*
+  각진 물음표 하나. 획을 **두 번 긋는다** — 굵게 한 번(테두리), 그 위에 가늘게 한 번(속).
+  도형을 두 개 그리는 것보다 좌표가 하나라 모양이 어긋날 일이 없다.
+
+  `stroke-linejoin="miter"` 라 꺾이는 데가 둥글지 않고 각져서, 유니폼 등번호 같은 느낌이 난다.
+  `vectorEffect` 는 쓰지 않는다 — 크기를 바꿀 때 획도 같이 굵어져야 한다.
+*/
+function BlockQuestionMark({ className, style }: { className?: string; style?: CSSProperties }) {
+  const stroke = 'M20 42 V28 L34 12 H66 L84 30 V54 L54 84 V104'
+
+  return (
+    <svg
+      aria-hidden="true"
+      className={className}
+      fill="none"
+      style={style}
+      viewBox="0 0 104 140"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <g strokeLinecap="butt" strokeLinejoin="miter">
+        <path d={stroke} stroke="var(--color-lime)" strokeWidth={36} />
+        <path d={stroke} stroke="var(--color-navy)" strokeWidth={22} />
+      </g>
+      {/* 아래 점. 획과 같은 두 겹이라 같은 규칙으로 읽힌다. */}
+      <path d="M44 122 H76" stroke="var(--color-lime)" strokeWidth={30} />
+      <path d="M46 122 H74" stroke="var(--color-navy)" strokeWidth={16} />
+    </svg>
   )
 }
 

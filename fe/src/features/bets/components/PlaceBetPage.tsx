@@ -14,6 +14,8 @@ import { usePayoutQuote } from '@/features/bets/hooks/usePayoutQuote'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 import { findMyBetStatus } from '@/features/bets/lib/findMyBetStatus'
 import type { BetStatus } from '@/features/bets/model/types'
+import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
+import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
@@ -29,6 +31,20 @@ const AMOUNT_INPUT =
 
 const BACK_LINK =
   'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
+
+/*
+  확인 값이 갖춰지면 상자가 되고, 아니면 버튼만 남는 줄.
+
+  **상자는 내용 폭에 맞춰 줄이고 오른쪽에 붙인다**(`w-fit ml-auto`). 카드 폭을 다 쓰면 빈 면이
+  넓어 무엇을 눌러야 하는지가 흐려진다 — 마지막으로 보는 것이 "무엇을 얼마에" 와 "누르는 것"
+  이라 둘만 묶어 둔다.
+
+  🔴 버튼만 남는 쪽도 `justify-end` 다. 왼쪽에 두면 금액을 다 치는 순간 버튼이 왼쪽에서
+  오른쪽으로 **튄다.**
+*/
+const SUBMIT_ROW_IDLE = 'flex items-center justify-end gap-3'
+const SUBMIT_ROW_READY =
+  'ml-auto flex w-fit flex-wrap items-center justify-end gap-x-5 gap-y-2 rounded-md border border-navy bg-n-50 px-4 py-2'
 
 const SUBMIT_BUTTON =
   'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
@@ -198,6 +214,12 @@ function BetForm({
     isOpen: gate.kind === 'OPEN',
   })
 
+  /*
+    고른 팀의 구단색. 표시용이라 훅(`useBetSubmission`)에 넣지 않는다 — 그쪽은 돈이 움직이는
+    절차이고 이건 글자 색이다. 못 찾으면 `undefined` 이고, 그때는 기본 먹색으로 떨어진다.
+  */
+  const confirmTeamColor =
+    confirmation === null ? undefined : teamColorOf(teamNameOf(confirmation.option.label))
   if (gate.kind === 'BLOCKED') {
     return (
       <div className={CARD}>
@@ -329,33 +351,6 @@ function BetForm({
         ) : null}
 
         {/*
-          제출 전 재확인 (Slice 1.4.1). 값이 다 갖춰졌을 때만 나타난다 — 빈 요약을 미리
-          띄우면 무엇이 남았는지 알려주지 못한다.
-
-          ⚠️ 실행 버튼은 S15P21A503-333 이 붙인다. 동작하지 않는 버튼이나 "준비 중" 문구를
-          지금 두지 않는다.
-        */}
-        {confirmation === null ? null : (
-          <div className="rounded-md border border-navy bg-n-50 p-4" role="status">
-            <h3 className="text-body-sm font-medium text-n-400">베팅 내용 확인</h3>
-            <dl className="mt-2 space-y-1 text-body">
-              <div className="flex gap-2">
-                <dt className="shrink-0 text-n-400">경기</dt>
-                <dd className="break-words font-medium">{event.title}</dd>
-              </div>
-              <div className="flex gap-2">
-                <dt className="shrink-0 text-n-400">선택</dt>
-                <dd className="break-words font-medium">{confirmation.option.label}</dd>
-              </div>
-              <div className="flex gap-2">
-                <dt className="shrink-0 text-n-400">금액</dt>
-                <dd className="font-medium tabular-nums">{formatPoint(confirmation.amount)} P</dd>
-              </div>
-            </dl>
-          </div>
-        )}
-
-        {/*
           지갑이 준비되지 않은 이유를 버튼 위에 둔다. 옆 카드에도 같은 사실이 있지만, 값을
           채우고 나면 시선이 버튼에 가 있다. MISMATCHED 는 위에서 이미 알렸다.
         */}
@@ -378,24 +373,70 @@ function BetForm({
 
         {submit.kind === 'placed' ? <BetReceiptCard receipt={submit.receipt} /> : null}
 
-        <div className="flex items-center gap-3">
-          <button className={SUBMIT_BUTTON} disabled={!canPress} type="submit">
-            {submit.kind === 'placed'
-              ? '접수 완료'
-              : busyLabel !== null
-                ? busyLabel
-                : submit.kind === 'failed' && submit.canRetry
-                  ? '다시 시도'
-                  : check.kind === 'VALID'
-                    ? `${formatPoint(check.amount)} P 베팅하기`
-                    : '베팅하기'}
-          </button>
-          {/* 진행 중임을 버튼 밖에서도 알린다 — 스크린리더가 버튼 라벨 변화를 놓칠 수 있다. */}
-          {busyLabel === null ? null : (
-            <p aria-live="polite" className="text-body-sm text-n-400">
-              {busyLabel}
-            </p>
+        {/*
+          제출 전 재확인과 실행 버튼을 **한 줄에** 둔다 (S15P21A503-721).
+
+          값이 다 갖춰졌을 때만 상자가 생긴다 — 빈 요약을 미리 띄우면 무엇이 남았는지 알려주지
+          못한다. 반대로 **버튼은 늘 있다**(못 누를 때는 잠긴 채로). 그래서 상자가 생기고 사라져도
+          버튼은 **같은 자리의 같은 element** 다 — 트리를 갈아끼우면 다시 마운트되어 포커스가 날아간다.
+
+          🔴 버튼 글자에서 금액을 뺐다. 바로 왼쪽에 `5,000 P` 가 24px 로 있는데 버튼이 같은 말을
+          또 하면 한 값을 두 번 읽게 된다. 값이 안 갖춰졌을 때는 옆에 보여줄 것이 없으므로 그냥
+          "베팅하기" 다.
+        */}
+        <div className={confirmation === null ? SUBMIT_ROW_IDLE : SUBMIT_ROW_READY}>
+          {confirmation === null ? null : (
+            <h3 className="text-body font-medium text-n-500">베팅 내용 확인</h3>
           )}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+            {confirmation === null ? null : (
+              <dl className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1" role="status">
+                <dt className="sr-only">선택</dt>
+                {/*
+                  🔴 **라벨 문자열을 가공하지 않는다.** 이벤트마다 `SSG` 이기도 `한화 이글스 승`
+                  이기도 하다(관리자가 적는 값이다). 화면이 다시 쓰기 시작하면 실제로 걸린 것과 다른
+                  말이 나온다 — `teamNameOf` 는 **색을 찾을 때만** 쓴다.
+
+                  색을 못 찾으면 `style` 을 아예 걸지 않는다 → 기본 먹색. 관리자 자유 입력·정식명
+                  라벨이 그 경우다 (`teamColorOf` 가 `undefined` 를 준다).
+
+                  ⚠️ 한화(#FC4E00)만 이 면 위에서 2.97 로 AA large(3.0) 미달이다. `teamColor.ts` 가
+                  같은 상황에서 **원색 유지**를 이미 결정해 두었고(2026-09-16), 근거는 "색이 유일한
+                  전달 수단이 아니다" 였다 — 여기서는 글자 자체가 팀 이름이라 그 근거가 그대로 선다.
+                */}
+                <dd
+                  className="text-metric-md break-words"
+                  style={confirmTeamColor === undefined ? undefined : { color: confirmTeamColor }}
+                >
+                  {confirmation.option.label}
+                </dd>
+                <dt className="sr-only">금액</dt>
+                {/* 금액에는 구단색을 쓰지 않는다 — 빨강 계열 구단에서 `failed`(시스템 오류)와 뜻이 부딪힌다. */}
+                <dd className="text-metric-md border-l border-n-200 pl-3 tabular-nums">
+                  {formatPoint(confirmation.amount)} P
+                </dd>
+              </dl>
+            )}
+            <div className="flex items-center gap-3">
+              <button className={SUBMIT_BUTTON} disabled={!canPress} type="submit">
+                {submit.kind === 'placed'
+                  ? '접수 완료'
+                  : busyLabel !== null
+                    ? busyLabel
+                    : submit.kind === 'failed' && submit.canRetry
+                      ? '다시 시도'
+                      : confirmation !== null
+                        ? '이대로 베팅하기'
+                        : '베팅하기'}
+              </button>
+              {/* 진행 중임을 버튼 밖에서도 알린다 — 스크린리더가 버튼 라벨 변화를 놓칠 수 있다. */}
+              {busyLabel === null ? null : (
+                <p aria-live="polite" className="text-body-sm text-n-400">
+                  {busyLabel}
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       </form>
 
