@@ -65,6 +65,46 @@ export const WATCHED_EVENTS = [
 ] as const;
 
 /**
+ * ERC-20 `Transfer` 의 topic0.
+ *
+ * 🔴 **ERC-721 의 `Transfer` 도 같은 값이다** (S15P21A503-714). 시그니처 문자열이 둘 다
+ * `Transfer(address,address,uint256)` 라 keccak 해시가 같고, 다른 것은 `indexed` 배치뿐이다.
+ *
+ * 리터럴로 박지 않고 **선언에서 뽑는다** — 조각이 바뀌면 이 값도 따라 바뀌어야 한다.
+ */
+const TRANSFER_TOPIC0 = ((): string => {
+  const fragment = new Interface(TOKEN_EVENT_FRAGMENTS).getEvent('Transfer');
+  if (fragment === null) {
+    throw new Error('TOKEN_EVENT_FRAGMENTS 에 Transfer 조각이 없습니다');
+  }
+  return fragment.topicHash;
+})();
+
+/** ERC-20 `Transfer` 로그의 topic 개수 — topic0 + `indexed` 2개(`from`·`to`). */
+const ERC20_TRANSFER_TOPIC_COUNT = 3;
+
+/**
+ * ERC-721 의 `Transfer` 로그인지 판별합니다 (S15P21A503-714).
+ *
+ * 구분은 **topic 개수**로 한다. ERC-721 은 `tokenId` 까지 `indexed` 라 topic 이 하나 더
+ * 붙고 `data` 가 비어 있다.
+ *
+ * | | 세 번째 인자 | topics | data |
+ * |---|---|---|---|
+ * | ERC-20 | `uint256 value` | 3개 | 32바이트 |
+ * | ERC-721 | `uint256 indexed tokenId` | **4개** | **비어 있음** |
+ *
+ * ⚠️ **`topic0` 가 `Transfer` 인 로그에만 적용한다.** 개수만 보고 거르면 topic 이 4개인
+ * 다른 이벤트까지 함께 사라진다. 지금 감시 목록에는 그런 이벤트가 없지만, 이 함수는
+ * 그것에 기대지 않는다.
+ */
+function isErc721Transfer(topics: readonly string[]): boolean {
+  return (
+    topics[0] === TRANSFER_TOPIC0 && topics.length > ERC20_TRANSFER_TOPIC_COUNT
+  );
+}
+
+/**
  * 파싱된 이벤트 로그 인자에서 BigInt 값을 10진수 문자열로 변환하여 JSON 안전한 객체로 정규화합니다.
  *
  * @param parsed - ethers에서 파싱된 로그 디스크립션
@@ -329,10 +369,21 @@ export class RpcChainAdapter implements ChainPort {
     const events: NormalizedChainEvent[] = [];
 
     for (const log of logs) {
-      const parsed = this.iface.parseLog({
-        topics: [...log.topics],
-        data: log.data,
-      });
+      // 🔴 **ERC-721 의 Transfer 를 먼저 가려낸다** (S15P21A503-714). ERC-20 과 topic0 가
+      // 같아 `getLogs` 의 주소 필터도 `Interface` 의 topic0 조회도 둘을 구분하지 못한다.
+      // 아래 `parseLog` 로 내려보내면 빈 `data` 에서 `uint256 value` 를 꺼내려다 던진다.
+      //
+      // 우리 관심사가 아니므로 **원장에도 넣지 않는다.** 적재하는 순간 replay 와 reorg 가
+      // 같은 행을 함께 보게 되는데(`replay.service.ts` · `reorg.service.ts` 의 `FLAG_TARGET`),
+      // 지금 그 둘에 줄 의미가 없다. NFT 를 **읽어야** 할 때 그 티켓이 이름을 붙여 넣는다.
+      if (isErc721Transfer(log.topics)) {
+        this.logger.debug(
+          `ERC-721 Transfer 로그 건너뜀 — ${log.address} ${log.transactionHash}#${log.index}`,
+        );
+        continue;
+      }
+
+      const parsed = this.parseLogSafely(log);
       // 미등록 또는 알 수 없는 이벤트는 무시하고 건너뜁니다.
       if (parsed === null) continue;
 
@@ -349,5 +400,47 @@ export class RpcChainAdapter implements ChainPort {
     }
 
     return events;
+  }
+
+  /**
+   * 로그를 디코딩합니다. **실패해도 던지지 않습니다** (S15P21A503-714).
+   *
+   * ## 왜 감싸는가
+   *
+   * 여기서 던지면 `getEvents` 가 던지고 → `tick()` 이 던지고 → **커서가 전진하지 않으므로
+   * 다음 틱이 같은 블록 범위를 다시 묻는다.** 문제의 로그가 그 범위에 계속 있으므로 스스로
+   * 빠져나올 길이 없다 — `eth_getLogs` 상한 거절이 만들던 영구 정지와 **같은 모양**이다
+   * (S15P21A503-456, 위 `fetchLogsByHalving` 주석).
+   *
+   * ## 🔴 그래서 ERC-721 은 이 앞에서 가려낸다
+   *
+   * 이 `catch` 는 **알아보지 못한** 실패를 위한 마지막 방어선이라 `warn` 이다. 알아본
+   * 실패(ERC-721)까지 여기로 흘려보내면 두 가지가 동시에 나빠진다 — 정상 동작이 발행마다
+   * 경고를 남기고, 그 소음에 **진짜 `PointToken` Transfer 의 디코드 실패가 묻힌다.**
+   * 뒤쪽이 묻히면 충전이 원장 줄에 연결되지 않은 채로 지나간다.
+   *
+   * `null` 반환은 호출부에서 *"미등록 이벤트"* 와 같은 갈래로 합쳐지지만, **뜻은 다르다** —
+   * 그쪽은 *"우리가 안 보는 이벤트"* (정상), 이쪽은 *"보려 했는데 실패"* (비정상)다. 그래서
+   * 로그를 남기는 쪽은 여기뿐이다.
+   */
+  private parseLogSafely(log: {
+    topics: readonly string[];
+    data: string;
+    address: string;
+    transactionHash: string;
+    index: number;
+  }): LogDescription | null {
+    try {
+      return this.iface.parseLog({
+        topics: [...log.topics],
+        data: log.data,
+      });
+    } catch (cause) {
+      this.logger.warn(
+        `로그 디코딩 실패로 건너뜀 — ${log.address} ${log.transactionHash}#${log.index} ` +
+          `topics=${log.topics.length} ${String(cause)}`,
+      );
+      return null;
+    }
   }
 }
