@@ -25,7 +25,6 @@ export const ROUTE_PATHS = {
   withdrawConfirm: '/withdraw/confirm',
   events: '/events',
   eventDetail: '/events/:id',
-  eventBet: '/events/:id/bet',
   /*
     응모(래플) — 화면은 2.x 가 만든다. 여기서는 헤더가 가리킬 경로와 자리표시만 둔다
     (S15P21A503-396). 이름은 그 티켓들이 이미 적어 둔 것을 그대로 쓴다:
@@ -73,10 +72,6 @@ export function raffleEntryPath(id: string): string {
 
 export function raffleResultPath(id: string): string {
   return ROUTE_PATHS.raffleResult.replace(':id', encodeURIComponent(id))
-}
-
-export function eventBetPath(id: string): string {
-  return ROUTE_PATHS.eventBet.replace(':id', encodeURIComponent(id))
 }
 
 export function claimPath(eventId: string): string {
