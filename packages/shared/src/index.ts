@@ -8,12 +8,6 @@
 export { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from './charge-amount.js';
 
 export {
-  CONSENT_TYPES,
-  CONSENT_VERSIONS,
-  type ConsentType,
-} from './consents.js';
-
-export {
   BET_EIP712_TYPES,
   CLAIM_EIP712_TYPES,
   EIP712_DOMAIN_NAME,

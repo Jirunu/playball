@@ -1,7 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { CONSENT_VERSIONS } from '@app/shared';
 import { Wallet } from 'ethers';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
@@ -196,9 +195,6 @@ describe('내 정보 수정 (e2e)', () => {
       .post('/api/v1/auth/sign-up')
       .send({
         ...A,
-        // 필수 동의 (S15P21A503-722). 리터럴을 박지 않고 상수를 읽는다.
-        agreedTermsVersion: CONSENT_VERSIONS.TERMS_OF_SERVICE,
-        agreedPrivacyVersion: CONSENT_VERSIONS.PRIVACY_COLLECTION,
         password: PASSWORD,
         walletAddress: walletA.address,
         nonce,

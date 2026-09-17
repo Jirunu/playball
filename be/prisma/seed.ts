@@ -211,7 +211,7 @@ async function main(): Promise<void> {
     'raffle_events, raffle_prizes, raffle_entries, raffle_winners',
   );
   console.log(
-    '  (CASCADE 로 bets · point_transactions · mileage_grants · user_consents 도 함께 지워집니다)',
+    '  (CASCADE 로 bets · point_transactions · mileage_grants 도 함께 지워집니다)',
   );
 
   // RESTART IDENTITY 가 핵심이다. 이게 없으면 재실행마다 ID 가 밀린다.

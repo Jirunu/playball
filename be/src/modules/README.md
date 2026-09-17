@@ -14,8 +14,7 @@
 - **주요 엔드포인트** (`/api/v1/auth`):
   - `GET /availability`: 아이디·닉네임 사용 가능 여부 확인
   - `POST /wallet-nonce`: 지갑 소유권 챌린지 발급 (**200** — 저장소 없는 stateless 논스)
-  - `POST /sign-up`: 회원가입 (비밀번호 scrypt 해싱). 이용약관·개인정보 수집이용 **동의가 필수**이고
-    `user_consents` 에 사용자와 같은 트랜잭션으로 기록된다 (S15P21A503-722)
+  - `POST /sign-up`: 회원가입 (비밀번호 scrypt 해싱)
   - `POST /log-in`: 로그인 (**200**). 응답의 `accessToken` 을 이후 요청에 쓴다
   - `POST /log-out`: 로그아웃 (**200**, 인증 필요)
   - `GET /session`: 세션 조회 (인증 필요)
