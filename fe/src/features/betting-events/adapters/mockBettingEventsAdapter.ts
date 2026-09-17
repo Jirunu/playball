@@ -416,6 +416,43 @@ function mockStalePendingItems(): unknown {
  * `startsAt` 을 문자열로 자르지 않는다 — 씨앗은 `+09:00` 과 UTC(`closingSoon`)가 섞여 있어
  * 자르면 UTC 로 적힌 쪽만 하루 어긋난다. `kstDate` 가 환산한다.
  */
+/**
+ * 구장 별칭 (S15P21A503-645). **BE 의 `STADIUM_SEARCH_ALIASES` 와 같은 표**다.
+ *
+ * 축약명이 정식명에서 사라진 두 구장만 되살린다. 나머지 일곱은 축약명이 정식명 안에 그대로
+ * 있어 부분 일치로 걸린다. ⚠️ **`부산` 은 여기 없다** — 저장값이 `사직야구장` 이라 `사직` 으로
+ * 쳐야 한다. BE 에 한 줄 추가를 물어봐야 할 자리다.
+ */
+const MOCK_STADIUM_ALIASES: Record<string, string | undefined> = {
+  대전: '한화생명 볼파크',
+  문학: '인천SSG랜더스필드',
+}
+
+/**
+ * 구장이 검색어에 걸리는가. **BE 의 `buildStadiumFilter` 를 그대로 흉내 낸다.**
+ *
+ * 입력을 공백으로 쪼개 **조각을 전부 포함**하는 구장만 남긴다(토큰 AND). 그래서 `잠실 야구장` 이
+ * `잠실야구장` 에 걸리고 순서도 안 가린다. 대소문자를 가리지 않는 것은 정식명에 영문이 섞여
+ * 있어서다(`수원KT위즈파크`).
+ *
+ * 별칭은 **치환이 아니라 OR 로 더한다** — BE 와 같다. 바꿔치기하면 원래 의미의 `대전` 이 사라진다.
+ * 별칭 열쇠는 **입력 전체 정확 일치**로 본다: `대전` 은 별칭이고 `대전 한화생명 볼파크` 는 아니다.
+ */
+function matchesStadium(venue: string, keyword: string): boolean {
+  const tokens = keyword
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token !== '')
+  if (tokens.length === 0) return true
+
+  const haystack = venue.toLowerCase()
+  const allTokens = tokens.every((token) => haystack.includes(token.toLowerCase()))
+
+  const alias = MOCK_STADIUM_ALIASES[keyword.trim()]
+  if (alias === undefined) return allTokens
+  return allTokens || haystack.includes(alias.toLowerCase())
+}
+
 function matchesConditions(event: MockEventSeed, query: BettingEventListQuery): boolean {
   if (query.status !== undefined && event.status !== query.status) return false
   // BE 도 대소문자를 가리지 않는다(`mode: 'insensitive'`).
@@ -439,6 +476,23 @@ function matchesConditions(event: MockEventSeed, query: BettingEventListQuery): 
   */
   if (query.mine !== undefined && mockBetPlaced(event.id) !== (query.mine === 'placed')) {
     return false
+  }
+
+  /*
+    구장 (S15P21A503-645).
+
+    🔴 **연결된 경기가 없으면 통째로 빠진다.** BE 의 조건이 `kboGame: { is: … }` 라 `kboGame` 이
+    `NULL` 인 이벤트(관리자 수동 생성분)는 *"구장이 X 인 이벤트"* 에 넣을 근거가 없다. 목업에서
+    그 신호는 `gameStatus === null` 이다 — 이 줄이 없으면 목업만 관리자 이벤트를 내보내고,
+    연동하는 날 "목업에서는 나오던 게 안 나온다" 가 된다.
+
+    구장은 씨앗에 적혀 있지 않고 **홈 팀에서 파생**된다(`withDerived` 와 같은 길). 여기서 따로
+    적으면 같은 경기가 카드와 필터에서 다른 구장이 된다.
+  */
+  if (query.stadium !== undefined) {
+    if (event.gameStatus === null) return false
+    const venue = mockVenue(teamNameOf(event.options[1]?.label ?? ''))
+    if (venue === undefined || !matchesStadium(venue, query.stadium)) return false
   }
 
   return true

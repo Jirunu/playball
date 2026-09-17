@@ -25,7 +25,7 @@ const PAGE_BUTTON =
  * 달라야 하기 때문이다({@link GROUPED_CONTROL}).
  */
 const CONTROL_BASE =
-  'rounded-md px-3 py-2 text-body-sm text-n-500 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+  'rounded-md px-2 py-2 text-body-sm text-n-500 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
 
 /** 조건 바의 입력·셀렉트. 같은 모양이어야 한 줄로 읽힌다. */
 const CONTROL = `${CONTROL_BASE} bg-n-25 hover:bg-n-50`
@@ -117,6 +117,31 @@ const KEYWORD_DEBOUNCE_MS = 400
  * 넘겨 보내면 400 이 나 목록이 통째로 오류 화면이 된다 — 입력 단계에서 막는다.
  */
 const KEYWORD_MAX_LENGTH = 200
+
+/**
+ * 구장 선택지 (S15P21A503-645). **축약명 아홉 개**다.
+ *
+ * 정본은 AI 의 `_STADIUM_ABBR_TO_FULL` 이고 BE 가 이 값들을 전부 걸리게 해 두었다 —
+ * 일곱은 축약명이 정식명에 그대로 있어서(`잠실` → `잠실야구장`), `대전`·`문학` 은 BE 의 별칭으로.
+ *
+ * **축약명을 보내는 것이 정식명보다 안전하다.** 수집 원본이라 정식명이 개명돼도 화면을 안 고쳐도
+ * 된다 — `대전` → `한화생명 볼파크` 가 실제로 그랬다.
+ *
+ * 🔴 **드롭다운이라 표 밖 구장은 못 고른다.** 제2구장(울산·포항·청주)은 축약명이 그대로 흘러오는데
+ * 여기 없으니 선택지가 없다. 입력창이면 칠 수 있었지만, 대신 **`부산` 처럼 없는 말을 쳐서 오류
+ * 없이 0건을 만나는 함정**이 사라진다 (2026-09-17 지시). 제2구장 경기가 실제로 들어오면 그때 더한다.
+ */
+const STADIUM_OPTIONS = [
+  '잠실',
+  '고척',
+  '수원',
+  '창원',
+  '대전',
+  '대구',
+  '사직',
+  '광주',
+  '문학',
+] as const
 
 /**
  * 참여 여부 필터의 화면 문구 (S15P21A503-638).
@@ -282,6 +307,14 @@ export default function PublicEventList() {
   /** 디바운스를 통과해 **서버에 실제로 실리는** 값. 조회 effect 는 이쪽만 본다. */
   const [appliedKeyword, setAppliedKeyword] = useState('')
   /**
+   * 구장 (S15P21A503-645). **`''` 가 "전체"** 다 — `status`·`mine` 과 같은 꼴이다.
+   *
+   * 🔴 **`keyword` 와 합칠 수 없다.** `q` 는 제목만 보고 구장은 경기 조인인데 BE 에서 **AND 로
+   * 묶인다** — 같은 값을 양쪽에 보내면 *"제목에 잠실이 있고 동시에 구장이 잠실"* 이 되어 항상
+   * 0건이다. 검색창 하나로 되돌리려면 BE 가 `q` 범위를 넓혀 줘야 한다.
+   */
+  const [stadium, setStadium] = useState('')
+  /**
    * 경기일 범위. `<input type="date">` 가 주는 `YYYY-MM-DD` 원본을 그대로 들고 있다가
    * **그대로 보낸다.**
    *
@@ -410,6 +443,7 @@ export default function PublicEventList() {
           ...(to === '' ? {} : { to }),
           ...(sort === '' ? {} : { sort }),
           ...(appliedMine === '' ? {} : { mine: appliedMine }),
+          ...(stadium === '' ? {} : { stadium }),
         },
         controller.signal,
       )
@@ -419,7 +453,18 @@ export default function PublicEventList() {
         setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
       })
     return () => controller.abort()
-  }, [appliedKeyword, appliedMine, dateRangeInvalid, from, page, retryCount, sort, status, to])
+  }, [
+    appliedKeyword,
+    appliedMine,
+    dateRangeInvalid,
+    from,
+    page,
+    retryCount,
+    sort,
+    stadium,
+    status,
+    to,
+  ])
 
   // 목록이 한 번 고르고 카드에 내려 준다. 카드마다 계산하면 "가장" 을 알 수 없다.
   const hotId = result === null ? null : hotEventId(result.items)
@@ -513,6 +558,13 @@ export default function PublicEventList() {
           setKeyword('')
           setAppliedKeyword('')
         }),
+    })
+  }
+  if (stadium !== '') {
+    chips.push({
+      key: 'stadium',
+      label: `${stadium} 구장`,
+      clear: () => applyCondition(() => setStadium('')),
     })
   }
   if (from !== '' || to !== '') {
@@ -711,6 +763,15 @@ export default function PublicEventList() {
             홈팀 (S15P21A503-631). 하나만 골라도 `vs {팀}` 으로 나가므로 **정말 홈경기만**
             걸린다 — 라벨이 사실과 어긋나지 않는다. 제목이 `{원정} vs {홈}` 이라
             `vs` **뒤**가 홈이다 (S15P21A503-590 에서 바로잡았다).
+
+            🔴 **옵션 글자가 `label`(`한화 이글스`)이 아니라 `value`(`한화`)다**
+            (S15P21A503-645). 셀렉트 폭은 **가장 긴 옵션**에 맞춰지므로 정식명을 쓰면 드롭다운
+            둘이 72px 을 더 먹고, 구장 입력창이 들어온 만큼 조건 바가 더 일찍 두 줄이 된다.
+            **`KBO_TEAMS` 는 안 건드린다** — 공용 상수라 다른 화면까지 바뀐다. 이 화면에서만
+            짧게 그린다.
+
+            보내는 값은 원래부터 `value`(축약명)였다(`buildTeamQuery`). BE 제목의 팀 이름이
+            축약명이라 그래야 걸린다 — **표시를 보내는 값에 맞춘 것**이지 뜻이 바뀌지 않았다.
           */}
           <label className="sr-only" htmlFor="public-event-home">
             홈팀
@@ -725,7 +786,7 @@ export default function PublicEventList() {
             <option value="">홈팀 전체</option>
             {KBO_TEAMS.filter((team) => team.value !== selectedAway).map((team) => (
               <option key={team.value} value={team.value}>
-                {team.label}
+                {team.value}
               </option>
             ))}
           </select>
@@ -765,11 +826,43 @@ export default function PublicEventList() {
             <option value="">원정팀 전체</option>
             {KBO_TEAMS.filter((team) => team.value !== selectedHome).map((team) => (
               <option key={team.value} value={team.value}>
-                {team.label}
+                {team.value}
               </option>
             ))}
           </select>
         </div>
+
+        {/*
+          구장 (S15P21A503-645). **상태 바로 앞**이다 (2026-09-17 지시).
+
+          🔴 **입력창이 아니라 드롭다운이다.** 처음에는 검색창 옆 입력칸으로 만들었는데
+          *"검색창이 왜 둘이냐"* 는 지적을 받았다. 합칠 수는 없다 — `q` 는 제목만 보고 구장은
+          경기 조인인데 BE 에서 **AND 로 묶여** 같은 값을 양쪽에 보내면 항상 0건이다. 그래서
+          입력칸을 늘리는 대신 **고르는 칸**으로 바꿨다. 치는 칸은 검색창 하나로 돌아온다.
+
+          고정 목록이라 **없는 말을 쳐서 오류 없이 0건을 만나는 일**도 없어진다 — 입력창 시절
+          `부산` 이 그랬다(저장값이 `사직야구장` 이라 `사직` 으로 쳐야 했다).
+
+          ⚠️ 검색창 하나로 되돌리려면 BE 가 `q` 범위를 구장까지 넓혀 줘야 한다. 그날이 오면
+          이 칸을 통째로 지우면 된다.
+        */}
+        <label className="sr-only" htmlFor="public-event-stadium">
+          구장
+        </label>
+        <select
+          className={CONTROL}
+          id="public-event-stadium"
+          style={SELECT_ARROW}
+          onChange={(event) => applyCondition(() => setStadium(event.target.value))}
+          value={stadium}
+        >
+          <option value="">구장 전체</option>
+          {STADIUM_OPTIONS.map((value) => (
+            <option key={value} value={value}>
+              {value}
+            </option>
+          ))}
+        </select>
 
         <label className="sr-only" htmlFor="public-event-status">
           이벤트 상태
