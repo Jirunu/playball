@@ -33,6 +33,12 @@ VITE_CLAIMS_ADAPTER=http
 VITE_MILEAGE_ADAPTER=http
 VITE_RAFFLE_EVENTS_ADAPTER=http
 
+# 🔴 이 키가 빠지면 **앱 전체가 빈 번들로 나간다** (S15P21A503-747). 선택자의 throw 가 모듈
+#    최상위라 값이 없으면 정적으로 확정되고 rollup 이 앱 트리를 통째로 지운다. 실측으로
+#    284KB(정상 693KB)가 나왔고 화면 문자열이 하나도 남지 않았다.
+#    ⚠️ 그때도 CI 의 번들 표지 검사(`/api/v1`)는 통과한다 — 그 문자열이 살아남는다.
+VITE_EVENT_COMMENTS_ADAPTER=http
+
 # S15P21A503-732 로 mock 에서 http 로 전환했다. 네 경로(사전 정보·질의응답·중계·사후 요약)가
 # 전부 BE 에 있어서다 — betting-events/{id} 아래의 pregame-brief · ai-questions · relay ·
 # result-summary 넷이다. 배포 환경에서는 BE 뒤의 AI 서비스까지 이어져야 실제 응답이 온다.
