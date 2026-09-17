@@ -66,6 +66,41 @@ const KST_GAME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul',
 })
 
+/**
+ * 기한을 또박또박. `2026년 09월 20일 00시` 꼴이다 (S15P21A503-727).
+ *
+ * 당첨 안내가 "언제까지 고쳐야 하는가" 를 말할 때 쓴다. `formatDateTime` 의
+ * `2026. 9. 20. 오전 12:00` 은 **읽는 사람이 날짜인지 시각인지 한 번 더 생각해야** 하고,
+ * 기한처럼 한 번에 박혀야 하는 값에는 약하다.
+ *
+ * 24시간제다(`hourCycle: 'h23'`). `오전 12시` 같은 표기가 자정인지 정오인지 헷갈리는 것을
+ * 피한다. **새 `Intl` 인스턴스를 화면에서 만들지 않는다** — 타임존은 이 파일에서만 정한다.
+ */
+const KST_DEADLINE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'Asia/Seoul',
+})
+
+export function formatDeadline(value: string | Date, invalidFallback = '확인 필요'): string {
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return invalidFallback
+
+  /*
+    `ko-KR` 은 `2026. 09. 20. 00시` 로 내주지 그 자체로 `년 월 일` 을 붙여 주지 않는다.
+    조각을 받아 직접 잇는다 — 문자열을 정규식으로 주무르면 로케일 데이터가 바뀔 때 조용히
+    깨진다.
+  */
+  const parts = KST_DEADLINE_FORMATTER.formatToParts(date)
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? ''
+
+  return `${pick('year')}년 ${pick('month')}월 ${pick('day')}일 ${pick('hour')}시`
+}
+
 export function formatGameDateTime(value: string, invalidFallback = '확인 필요'): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return invalidFallback

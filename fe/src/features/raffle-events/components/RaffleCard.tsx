@@ -163,19 +163,6 @@ function panelLine(
 }
 
 /**
- * 추첨이 끝났고 **내가 응모권을 넣었는가.**
- *
- * 🔴 **`null`(비로그인)과 `0`(로그인·미참여)을 둘 다 뺀다.** 비로그인에게는 "참여했다" 고
- * 말할 근거가 없고, 안 넣은 사람에게 남의 당첨자 명단을 권할 이유가 없다.
- */
-function isDrawnAndEntered(event: RaffleEvent): boolean {
-  if (event.status !== 'DRAWN') return false
-
-  const mine = event.myEntries
-  return mine !== null && mine > 0
-}
-
-/**
  * `결과 확인` 원형 스티커 (S15P21A503-718).
  *
  * ## 붙이는 것이지 자리를 차지하는 것이 아니다
@@ -261,9 +248,18 @@ export default function RaffleCard({ event, now }: RaffleCardProps) {
   const beforeOpen = isBeforeOpen(event, now)
   const panel = panelLine(event, beforeOpen)
 
-  /* 스티커를 붙일지와 목적지를 **한 값으로** 가른다 (S15P21A503-718). 두 곳에서 각자
-     판정하면 스티커를 보여주면서 상세로 보내는 카드가 생긴다. */
-  const showResult = isDrawnAndEntered(event)
+  /*
+    스티커·목적지·마감 시각 줄 셋을 **한 값으로** 가른다 (S15P21A503-718). 여러 곳에서 각자
+    판정하면 스티커를 보여주면서 상세로 보내는 카드가 생긴다.
+
+    ⚠️ **참여 여부를 보지 않는다** (S15P21A503-727). 처음에는 `myEntries > 0` 을 함께 봤지만,
+    당첨자 명단은 원래 공개이고 결과 화면은 비로그인도 보게 설계돼 있다 — `myResult` 가
+    `null` 이면 개인 결과 영역만 빠진다. 추첨이 끝났으면 누구에게나 보여줄 것이 있다.
+
+    🔴 **`CLOSED`(마감·추첨 전)는 넣지 않는다.** 결과 API 가 409 라 "아직 추첨 전이에요"
+    안내만 보이는 막다른 길이 된다.
+  */
+  const showResult = event.status === 'DRAWN'
 
   return (
     /*
@@ -274,9 +270,8 @@ export default function RaffleCard({ event, now }: RaffleCardProps) {
     */
     <Link
       /*
-        추첨이 끝났고 내가 넣은 카드만 결과로 간다 (S15P21A503-718). 그 카드에서 상세로 갈
-        방법은 없어지는데, 추첨이 끝난 이벤트의 상세에 남은 정보는 결과 페이지가 더 많이
-        보여준다.
+        추첨이 끝난 카드는 결과로 간다 (S15P21A503-718, -727). 그 카드에서 상세로 갈 방법은
+        없어지는데, 추첨이 끝난 이벤트의 상세에 남은 정보는 결과 페이지가 더 많이 보여준다.
       */
       to={showResult ? raffleResultPath(event.id) : raffleDetailPath(event.id)}
       className="block rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
