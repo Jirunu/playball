@@ -72,7 +72,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
   const trimmed = raw.trim()
 
   if (trimmed === '') {
-    return { kind: 'INVALID', code: 'EMPTY', reason: '넣을 엔트리 수를 입력해 주세요.' }
+    return { kind: 'INVALID', code: 'EMPTY', reason: '넣을 응모권 수를 입력해 주세요.' }
   }
 
   // 숫자만 받는다. 음수 기호·소수점·쉼표를 여기서 함께 걸러낸다. 입력값은 정규식을 통과한
@@ -81,14 +81,14 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
     return {
       kind: 'INVALID',
       code: 'FORMAT',
-      reason: '1 이상의 정수만 입력해 주세요. 소수점과 쉼표는 쓸 수 없습니다.',
+      reason: '1 이상의 정수만 입력해 주세요. 소수점과 쉼표는 쓸 수 없어요.',
     }
   }
 
   const quantity = BigInt(trimmed)
 
   if (quantity < 1n) {
-    return { kind: 'INVALID', code: 'TOO_SMALL', reason: '엔트리는 1개 이상부터 넣을 수 있습니다.' }
+    return { kind: 'INVALID', code: 'TOO_SMALL', reason: '응모권은 1장부터 넣을 수 있어요.' }
   }
 
   /*
@@ -97,7 +97,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
     걸릴 값이지만 **형식 오류를 잔액 부족으로 말하지 않으려고** 여기서 가른다.
   */
   if (quantity > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return { kind: 'INVALID', code: 'TOO_LARGE', reason: '한 번에 넣을 수 있는 수를 넘었습니다.' }
+    return { kind: 'INVALID', code: 'TOO_LARGE', reason: '한 번에 넣을 수 있는 수를 넘었어요.' }
   }
 
   /*
@@ -114,7 +114,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
     return {
       kind: 'INVALID',
       code: 'UNREADABLE',
-      reason: '응모 조건을 확인할 수 없습니다. 새로고침 후 다시 시도해 주세요.',
+      reason: '응모 조건을 확인할 수 없어요. 새로고침 후 다시 시도해 주세요.',
     }
   }
 
@@ -124,7 +124,7 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
     return {
       kind: 'INVALID',
       code: 'INSUFFICIENT',
-      reason: `보유 마일리지가 ${format(mileageBalance)} M 입니다. ${format(cost)} M 이 필요합니다.`,
+      reason: `보유 마일리지가 ${format(mileageBalance)} M 이에요. ${format(cost)} M 이 필요해요.`,
     }
   }
 

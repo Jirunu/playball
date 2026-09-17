@@ -239,7 +239,12 @@ function DetailBody({ event, now }: { event: RaffleEvent; now: number }) {
           "무엇을" 과 "몇 명에게" 가 갈라져 확률이 안 읽힌다 — 목록 카드가
           `상품명 · 당첨 3명` 을 한 덩어리로 읽히게 한 것과 같다.
         */}
-        <h2 className="break-keep text-h2 text-navy">
+        {/*
+          🔴 **오른쪽에 뱃지만큼 자리를 비운다** (`pr-24`). 모서리 뱃지는 흐름 밖(`absolute`)
+          이라 제목을 밀어내지 않는다 — 375px 에서 `추첨 완료` 뱃지가 `· 당첨 3명` 위를
+          덮는 것을 확인했다.
+        */}
+        <h2 className="break-keep pr-24 text-h2 text-navy">
           {event.prize.name}
           <span className="font-normal text-n-400">
             {' · '}당첨 {event.prize.quantity}명
@@ -273,19 +278,15 @@ function DetailBody({ event, now }: { event: RaffleEvent; now: number }) {
         저절로 설명한다. 필드명(`totalEntries`·`entryPrice`·`myEntries`)은 그대로 둔다 —
         목록(S15P21A503-692)과 같은 판단이다.
       */}
-      <dl className={`${CARD} mt-4 grid grid-cols-2 gap-4`}>
-        {/*
-          단가는 **한 줄에 붙여 쓴다** — `응모권 1장` 과 `100 M` 을 위아래로 나누면 등호가
-          사라져서 "1장이 얼마인가" 라는 관계가 안 읽힌다. 아래 두 칸(쌓인 것 · 내가 넣은 것)이
-          나란히 견줘지는 값이라, 성격이 다른 이 줄은 위에서 폭을 다 쓴다.
-        */}
-        <div className="col-span-2 flex items-baseline gap-2">
-          <dt className="text-body-sm text-n-400">응모권 1장 =</dt>
-          <dd className="text-metric-sm tabular-nums text-navy">
-            {formatMileage(event.entryPrice)} M
-          </dd>
-        </div>
-        {/* 쌓인 것과 내가 넣은 것은 **나란히** 둔다 — 견줘 봐야 내 몫이 얼마나 되는지 읽힌다. */}
+      {/*
+        🔴 **이 카드에는 견줄 값 둘만 둔다** (S15P21A503-708). 단가는 성격이 다르다 —
+        쌓인 것과 내가 넣은 것은 **이 이벤트의 형편**이고 단가는 **가격표**다. 셋을 한 카드에
+        담으면 눈이 어느 숫자끼리 견줘야 하는지 한 번 더 판단해야 한다. 단가는 버튼 위로
+        내려보냈다.
+
+        **두 값의 크기를 같게 둔다.** 한쪽만 크면 견주는 값이 아니라 주·부로 읽힌다.
+      */}
+      <dl className={`${CARD} mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3`}>
         <div>
           <dt className="text-body-sm text-n-400">총 쌓인 응모권</dt>
           {/* 자리 구분을 붙인다. 그냥 찍으면 `1240` 이라 자릿수를 눈으로 세야 한다. */}
@@ -298,15 +299,32 @@ function DetailBody({ event, now }: { event: RaffleEvent; now: number }) {
         {event.myEntries !== null && (
           <div>
             <dt className="text-body-sm text-n-400">내가 넣은 응모권</dt>
-            <dd className="mt-1 text-metric-sm tabular-nums text-navy">
+            <dd className="mt-1 text-metric-md tabular-nums text-navy">
               {event.myEntries.toLocaleString('ko-KR')}
               <span className="text-body-sm font-normal text-n-500">장</span>
             </dd>
           </div>
         )}
+        {/*
+          단가도 이 카드 안이다 (S15P21A503-708). 앞의 둘과 함께 **이 응모의 숫자 셋**이고,
+          `내가 넣은 응모권` 오른쪽에 있어야 "내 몫 × 단가" 가 눈앞에서 이어진다.
+        */}
+        <div>
+          <dt className="text-body-sm text-n-400">응모권 1장</dt>
+          <dd className="mt-1 text-metric-md tabular-nums text-navy">
+            {formatMileage(event.entryPrice)}
+            <span className="text-body-sm font-normal text-n-500"> M</span>
+          </dd>
+        </div>
       </dl>
 
-      <div className="mt-6">
+      {/*
+        ⚠️ **진입점을 한 덩어리로 감싼다.** `StageAction` 은 단계에 따라 버튼 하나가 아니라
+        버튼 + 안내 문구를 함께 낸다(시작 전). 감싸지 않으면 그 문구가 흐름에서 갈라진다.
+
+        카드에 넣지 않는다 — 카드는 **읽을 것**이고 이 줄은 **할 일**이다.
+      */}
+      <div className="mt-6 flex flex-col items-start gap-1">
         <StageAction event={event} stage={stage} />
       </div>
     </>
@@ -328,7 +346,8 @@ function StageAction({ event, stage }: { event: RaffleEvent; stage: RaffleStage 
           <button className={PRIMARY_CTA} disabled type="button">
             응모하기
           </button>
-          <p className="mt-2 break-keep text-body-sm text-n-400">
+          {/* 여백은 감싸는 쪽이 `gap` 으로 준다 — 여기서 `mt-2` 를 또 주면 두 번 벌어진다. */}
+          <p className="break-keep text-body-sm text-n-400">
             {formatDateTime(event.opensAt)}부터 응모할 수 있어요.
           </p>
         </>
