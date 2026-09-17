@@ -11,7 +11,8 @@ import { CommentsService } from './comments.service';
  * Prisma 는 목이다. 여기서 보려는 것은 **어떤 쿼리를 만드는가**이고, 그 셋이 이 티켓에서
  * 가장 틀리기 쉬운 자리다:
  *
- * 1. `deletedAt` 필터가 조회마다 다르다 — 목록·댓글 수는 거르고 `deletedIds` 는 **안 거른다**
+ * 1. `deletedAt` 필터가 조회마다 다르다 — **댓글 수만** 거르고 목록·`deletedIds` 는 안 거른다
+ *    (S15P21A503-743 에서 목록이 "거른다" 에서 "안 거른다" 로 뒤집혔다)
  * 2. `hasMore` 는 `size + 1` 로 조회해 넘치는지로 판정한다 (경계에서 어긋나기 쉽다)
  * 3. `after`/`before` 의 유무가 모드를 정한다
  *
@@ -36,8 +37,17 @@ function row(id: bigint, userId = 7n) {
     id,
     body: `댓글 ${id.toString()}`,
     createdAt: new Date('2026-09-17T09:14:22.000Z'),
+    deletedAt: null,
     userId,
     user: { id: userId, nickname: '타이거즈팬' },
+  };
+}
+
+/** 지워진 행 하나. 응답에서 묘비가 되어야 한다 (S15P21A503-743). */
+function deletedRow(id: bigint, userId = 7n) {
+  return {
+    ...row(id, userId),
+    deletedAt: new Date('2026-09-17T10:00:00.000Z'),
   };
 }
 
@@ -83,7 +93,7 @@ describe('CommentsService', () => {
       const [args] = mocks.findMany.mock.calls[0] as [
         { where: Record<string, unknown>; orderBy: unknown; take: number },
       ];
-      expect(args.where).toEqual({ eventId: EVENT_ID, deletedAt: null });
+      expect(args.where).toEqual({ eventId: EVENT_ID });
       expect(args.orderBy).toEqual({ id: 'desc' });
     });
 
@@ -119,7 +129,13 @@ describe('CommentsService', () => {
   });
 
   describe('🔴 deletedAt 필터가 조회마다 다르다', () => {
-    it('목록과 댓글 수는 지워진 것을 거른다', async () => {
+    /*
+      🔴 **댓글 수만 거른다** (S15P21A503-743 에서 목록이 빠졌다).
+
+      목록이 거르면 지워진 댓글이 화면에 도착조차 못 해서 묘비를 그릴 수 없다. 댓글 수는
+      반대다 — 묘비까지 세면 "댓글 42개" 가 부푼다.
+    */
+    it('댓글 수만 지워진 것을 거르고, 목록은 안 거른다', async () => {
       const { service, mocks } = build();
       await service.list(EVENT_ID, {}, null);
 
@@ -129,8 +145,28 @@ describe('CommentsService', () => {
       const [countArgs] = mocks.count.mock.calls[0] as [
         { where: { deletedAt?: unknown } },
       ];
-      expect(listArgs.where.deletedAt).toBeNull();
+      expect(listArgs.where).not.toHaveProperty('deletedAt');
       expect(countArgs.where.deletedAt).toBeNull();
+    });
+
+    it('after 폴링의 목록도 안 거른다', async () => {
+      const { service, mocks } = build();
+      await service.list(EVENT_ID, { after: '1024' }, null);
+
+      const [listArgs] = mocks.findMany.mock.calls[0] as [
+        { where: { deletedAt?: unknown } },
+      ];
+      expect(listArgs.where).not.toHaveProperty('deletedAt');
+    });
+
+    it('before 조회의 목록도 안 거른다', async () => {
+      const { service, mocks } = build();
+      await service.list(EVENT_ID, { before: '1004' }, null);
+
+      const [listArgs] = mocks.findMany.mock.calls[0] as [
+        { where: { deletedAt?: unknown } },
+      ];
+      expect(listArgs.where).not.toHaveProperty('deletedAt');
     });
 
     /*
@@ -252,6 +288,62 @@ describe('CommentsService', () => {
     });
   });
 
+  /*
+    🔴 **지워진 본문이 밖으로 나가지 않는지** (S15P21A503-743).
+
+    `toItem` 한 곳에서 끊으므로 세 모드가 같은 보장을 받는다. 그 한 곳이 뚫리면 세 모드가
+    **동시에** 샌다 — 그래서 여기 검사가 촘촘하다.
+  */
+  describe('🔴 묘비 — 지워진 댓글은 내용 없이 실린다', () => {
+    it('본문과 작성자가 응답에 없다', async () => {
+      const { service, mocks } = build();
+      mocks.findMany.mockResolvedValueOnce([deletedRow(1025n, 7n)]);
+
+      const page = await service.list(EVENT_ID, {}, viewer('7'));
+      const [item] = page.items;
+
+      expect(item?.deleted).toBe(true);
+      expect(item?.body).toBe('');
+      expect(item?.author).toBeUndefined();
+      expect(JSON.stringify(page)).not.toContain('댓글 1025');
+      expect(JSON.stringify(page)).not.toContain('타이거즈팬');
+    });
+
+    it('내가 쓴 것이어도 mine 은 false 다', async () => {
+      const { service, mocks } = build();
+      mocks.findMany.mockResolvedValueOnce([deletedRow(1025n, 7n)]);
+
+      const page = await service.list(EVENT_ID, {}, viewer('7'));
+      expect(page.items[0]?.mine).toBe(false);
+    });
+
+    it('id 와 작성 시각은 남는다 — 자리를 지켜야 한다', async () => {
+      const { service, mocks } = build();
+      mocks.findMany.mockResolvedValueOnce([deletedRow(1025n)]);
+
+      const page = await service.list(EVENT_ID, {}, null);
+      expect(page.items[0]?.id).toBe('1025');
+      expect(page.items[0]?.createdAt).toBe('2026-09-17T09:14:22.000Z');
+    });
+
+    it('살아 있는 댓글은 deleted 가 false 다', async () => {
+      const { service, mocks } = build();
+      mocks.findMany.mockResolvedValueOnce([row(1025n)]);
+
+      const page = await service.list(EVENT_ID, {}, null);
+      expect(page.items[0]?.deleted).toBe(false);
+    });
+
+    it('묘비와 살아 있는 것이 섞여도 각각 맞게 나간다', async () => {
+      const { service, mocks } = build();
+      mocks.findMany.mockResolvedValueOnce([deletedRow(1026n), row(1025n)]);
+
+      const page = await service.list(EVENT_ID, {}, null);
+      expect(page.items.map((item) => item.deleted)).toEqual([true, false]);
+      expect(page.items.map((item) => item.body)).toEqual(['', '댓글 1025']);
+    });
+  });
+
   describe('create', () => {
     it('부적절한 표현은 400 이고 저장하지 않는다', async () => {
       const { service, mocks } = build();
@@ -277,7 +369,7 @@ describe('CommentsService', () => {
       expect(mocks.create).not.toHaveBeenCalled();
     });
 
-    it('정상 본문은 저장하고 방금 만든 줄을 mine=true 로 돌려준다', async () => {
+    it('정상 본문은 저장하고 방금 만든 줄을 mine=true · deleted=false 로 돌려준다', async () => {
       const { service, mocks } = build();
       mocks.create.mockResolvedValueOnce(row(1030n, 7n));
 
@@ -288,6 +380,9 @@ describe('CommentsService', () => {
         }),
       );
       expect(item.mine).toBe(true);
+      // 갓 만든 행이라 묘비일 수 없다 — 화면이 이 응답을 그대로 목록에 붙인다.
+      expect(item.deleted).toBe(false);
+      expect(item.author).toEqual({ userId: '7', nickname: '타이거즈팬' });
     });
   });
 
