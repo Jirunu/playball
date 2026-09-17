@@ -42,6 +42,7 @@ const PROFILE_SELECT = {
   nickname: true,
   walletAddress: true,
   role: true,
+  supportedTeam: true,
   address: true,
   email: true,
   phone: true,
@@ -55,6 +56,8 @@ type ProfileRow = {
   nickname: string;
   walletAddress: string;
   role: string;
+  /** 고르지 않았으면 NULL 이다 (S15P21A503-617·620). */
+  supportedTeam: string | null;
   /** 가입 때 받지 않으므로 `PATCH` 로 채우기 전까지 NULL 이다 (S15P21A503-651). */
   address: string | null;
   email: string;
@@ -198,6 +201,7 @@ export class UsersService {
       nickname: user.nickname,
       walletAddress: user.walletAddress,
       role: user.role,
+      supportedTeam: user.supportedTeam,
       address: user.address,
       email: user.email,
       phone: user.phone,

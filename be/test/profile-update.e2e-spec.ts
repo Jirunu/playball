@@ -296,7 +296,7 @@ describe('내 정보 수정 (e2e)', () => {
      * 수정 직후 화면이 `GET` 을 한 번 더 부르지 않아도 되게 하려는 계약이다.
      * 잔액 두 칸이 빠지면 화면이 조회와 수정에서 다른 모양을 받는다.
      */
-    it('응답이 GET 과 같은 아홉 필드다', async () => {
+    it('응답이 GET 과 같은 열 필드다', async () => {
       const response = await patchMe(
         { address: '광주광역시 서구 상무중앙로 1' },
         tokenA,
@@ -311,6 +311,7 @@ describe('내 정보 수정 (e2e)', () => {
           'phone',
           'pointBalance',
           'role',
+          'supportedTeam',
           'userId',
           'walletAddress',
         ].sort(),

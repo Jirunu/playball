@@ -13,12 +13,14 @@ import { UsersService } from './users.service';
  * `be/test/my-profile.e2e-spec.ts` 가 본다.
  */
 
-/** 목이 돌려주는 유저 행. `select` 가 꺼내는 아홉 컬럼과 같은 모양이다. */
+/** 목이 돌려주는 유저 행. `select` 가 꺼내는 열 컬럼과 같은 모양이다. */
 const ROW = {
   id: 7n,
   nickname: '유저06',
   walletAddress: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
   role: 'USER',
+  // 구단 미선택. 선택 케이스는 실 DB e2e 가 맡는다 (S15P21A503-620).
+  supportedTeam: null,
   address: '서울특별시 강남구 테헤란로 212',
   email: 'user06@example.com',
   phone: '010-1234-5678',
@@ -67,7 +69,7 @@ function createService(
 }
 
 describe('UsersService.getMyProfile', () => {
-  it('토큰의 유저 하나만 조회하고 아홉 필드를 돌려준다', async () => {
+  it('토큰의 유저 하나만 조회하고 열 필드를 돌려준다', async () => {
     const findUnique = jest.fn().mockResolvedValue(ROW);
 
     await expect(createService(findUnique).getMyProfile('7')).resolves.toEqual({
@@ -75,6 +77,7 @@ describe('UsersService.getMyProfile', () => {
       nickname: '유저06',
       walletAddress: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
       role: 'USER',
+      supportedTeam: null,
       address: '서울특별시 강남구 테헤란로 212',
       email: 'user06@example.com',
       phone: '010-1234-5678',
@@ -85,7 +88,7 @@ describe('UsersService.getMyProfile', () => {
 
   // passwordHash 가 섞여 나가지 않게 하는 것이 select 의 요점이다. 모델 전체를 가져와
   // 응답에서 골라 담는 방식이면, 담는 쪽을 한 번 잘못 고쳤을 때 해시가 그대로 나간다.
-  it('아홉 컬럼만 select 한다 — passwordHash·tokenVersion 은 꺼내지도 않는다', async () => {
+  it('열 컬럼만 select 한다 — passwordHash·tokenVersion 은 꺼내지도 않는다', async () => {
     const findUnique = jest.fn().mockResolvedValue(ROW);
 
     await createService(findUnique).getMyProfile('7');
@@ -97,6 +100,7 @@ describe('UsersService.getMyProfile', () => {
         nickname: true,
         walletAddress: true,
         role: true,
+        supportedTeam: true,
         address: true,
         email: true,
         phone: true,
