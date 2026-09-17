@@ -182,6 +182,12 @@ fe/src/features/game-info/api/aiQuestionApi.ts    호출 + 응답 런타임 검�
 
 ### 1. 🔴 이벤트에 묶이지 않은 질의응답 경로 — BE 회신 대기
 
+> 🚫 **2026-09-17 — 전역 질의 경로는 열지 않기로 정리됐다**
+> ([S15P21A503-683](https://ssafy.atlassian.net/browse/S15P21A503-683)). 경기 상세 밖에서는
+> 자유 질문 자체를 열지 않고, 그 화면들은 BE 가 서빙하는 고정 질문을 쓴다
+> (`fe/docs/chatbot-screen-modes.md` §2 · [`-681`](https://ssafy.atlassian.net/browse/S15P21A503-681)).
+> **아래는 당시 판단이다 — 고쳐 쓰지 않고 남겨 둔다.**
+
 `fe/docs/api/ai-questions-global-endpoint.md` 로 요청한다.
 **이것이 이번 작업의 유일한 외부 의존이다.**
 

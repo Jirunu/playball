@@ -217,6 +217,17 @@ setIsAsking(true)                  // ② state (버튼 disabled)
 
 ### 3-5. `aiQuestionApi.ts` — 경로가 둘인 이유
 
+> 🚫 **2026-09-17 — 전역 질의 경로는 열지 않기로 정리됐다**
+> ([S15P21A503-683](https://ssafy.atlassian.net/browse/S15P21A503-683)). 경기 상세 밖에서는
+> 자유 질문 자체를 열지 않고, 그 화면들은 BE 가 서빙하는 고정 질문을 쓴다
+> (`fe/docs/chatbot-screen-modes.md` §2 · [`-681`](https://ssafy.atlassian.net/browse/S15P21A503-681)).
+> **아래는 당시 판단이다 — 고쳐 쓰지 않고 남겨 둔다.**
+
+> ⛔ **함께 무효가 된 것** — 아래의 *"답변 내용은 달라지지 않는다"* 는
+> [S15P21A503-719](https://ssafy.atlassian.net/browse/S15P21A503-719) 로 사실이 아니게 됐다.
+> BE 가 `{id}` 로 `kbo_games.id` 를 찾아 AI 에 넘기고, 그 경기의 사전요약이 답변 근거 맨 앞에
+> 꽂힌다. **경로는 이제 하나뿐이고, `eventId` 는 답변을 가른다.**
+
 ```ts
 params.eventId === undefined
   ? '/api/v1/ai-questions'                               // BE 에 아직 없다
@@ -337,6 +348,12 @@ dev 서버(5173)에서 실제로 확인했다. 좌표·크기는 화면이 아�
 ## 5. 아직 안 끝난 것 / 남은 위험
 
 ### 5-1. 🔴 이벤트에 묶이지 않은 질의 경로가 BE 에 없다
+
+> 🚫 **2026-09-17 — 전역 질의 경로는 열지 않기로 정리됐다**
+> ([S15P21A503-683](https://ssafy.atlassian.net/browse/S15P21A503-683)). 경기 상세 밖에서는
+> 자유 질문 자체를 열지 않고, 그 화면들은 BE 가 서빙하는 고정 질문을 쓴다
+> (`fe/docs/chatbot-screen-modes.md` §2 · [`-681`](https://ssafy.atlassian.net/browse/S15P21A503-681)).
+> **아래는 당시 판단이다 — 고쳐 쓰지 않고 남겨 둔다.**
 
 **이번 작업의 유일한 외부 의존이다.** `fe/docs/api/ai-questions-global-endpoint.md` 로
 요청해 두었다.
