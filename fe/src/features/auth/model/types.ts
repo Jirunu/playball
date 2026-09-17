@@ -129,6 +129,17 @@ export type SignUpRequest = {
   phone: string
   /** 소문자 주소로 보낸다. */
   walletAddress: string
+  /*
+    동의한 약관의 판 (S15P21A503-722·-726). **둘 다 필수다.**
+
+    🔴 불리언이 아니라 버전 문자열인 이유 — 불리언이면 서버가 현재 버전을 찍게 되고,
+    *"구버전 약관을 띄운 채 동의를 받았다"* 가 **신버전 동의로 기록된다.** 값을 보내면
+    서버의 `@IsIn` 이 그 경우를 400 으로 잡는다.
+
+    값은 `@app/shared` 의 `CONSENT_VERSIONS` 에서 읽는다. **날짜를 손으로 적지 않는다.**
+  */
+  agreedTermsVersion: string
+  agreedPrivacyVersion: string
   /** 논스에 대한 개인 서명. 서버가 서명자 주소를 복구해 대조한다. */
   walletSignature: string
   nonce: string

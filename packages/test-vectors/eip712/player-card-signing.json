@@ -1,0 +1,20 @@
+{
+  "description": "PlayerCard EIP-712 서명 규약 거울 (S15P21A503-700). 원천은 packages/shared/src/eip712.ts 의 PLAYER_CARD_* 상수와 MINT_CARD_EIP712_TYPES 이고 이 파일은 그 사본이 아니라 '검사받는 거울'이다 — packages/shared/src/eip712.spec.ts 가 둘이 같은지 단언하므로 한쪽만 고치면 be 레인이 깨진다. 소비자는 contracts/test/PlayerCard.ts 로, 이 값으로 서명해 PlayerCard.sol 의 _MINT_CARD_TYPEHASH 에 넣어 본다. 즉 .sol · eip712.ts · 이 파일 셋이 갈라지는 모든 경로가 CI 에서 막힌다.",
+  "notes": {
+    "whySeparateFile": "signing.json 과 합치지 않았다. 도메인이 다르면 서명이 서로 호환되지 않으므로 — PredictionMarket 용 서명을 PlayerCard 에 넣어도 복원 주소가 달라져 거부된다 — 파일이 둘인 편이 사실에 가깝다. 합치면 signing.json 을 읽는 contracts/test/PredictionMarket.ts 와 eip712.spec.ts 의 '타입이 정확히 세 종류다' 단언까지 함께 고쳐야 한다.",
+    "domain": "컨트랙트의 EIP712Domain name·version 과 글자 하나까지 같아야 한다. 다르면 서명은 정상적으로 만들어지고 컨트랙트만 거부한다. chainId·verifyingContract 는 체인·배포마다 달라지는 값이라 여기 고정하지 않는다 — 읽는 쪽이 런타임 값을 채운다. verifyingContract 에는 PlayerCard 주소가 들어간다. 마켓 주소를 넣으면 서명이 전부 거부된다.",
+    "types": "ethers signTypedData 의 types 인자에 그대로 들어간다. 필드 이름·타입뿐 아니라 **순서**까지 같아야 한다 — typehash 는 이 순서로 만든 문자열의 keccak256 이라 순서만 바뀌어도 다른 해시가 나온다. signature 는 어디에도 없다: 서명 대상에 서명을 담을 수 없다. cid 는 mintFor 에 넘기는 CID 원문이고 ipfs:// 접두사를 붙이지 않는다 — EIP-712 가 동적 문자열을 keccak256(bytes(cid)) 로 인코딩하는 것은 ethers 와 컨트랙트가 알아서 한다."
+  },
+  "domain": {
+    "name": "PlayerCard",
+    "version": "1"
+  },
+  "types": {
+    "MintCard": [
+      { "name": "owner", "type": "address" },
+      { "name": "cid", "type": "string" },
+      { "name": "nonce", "type": "uint256" },
+      { "name": "deadline", "type": "uint64" }
+    ]
+  }
+}

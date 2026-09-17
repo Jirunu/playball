@@ -25,7 +25,8 @@
 | `payout/settlement.json` | 정산 산식 — 배당·환불 금액. 시나리오 8개 |
 | `payout/preview.json` | 현재 풀 기준 팀별 배당률 — 스냅샷 4개, 산정 불가 입력 5건, 종결 상태 및 정산 산식 대조 (`-316`) |
 | `betting/acceptance.json` | 베팅 수락 경계 — 금액 범위·마감 시각. 답이 금액이 아니라 수락/거절이다 |
-| `eip712/signing.json` | EIP-712 도메인(name·version)과 타입 3종(Bet·Claim·Withdraw) (`-558`) |
+| `eip712/signing.json` | `PredictionMarket` 도메인(name·version)과 타입 3종(Bet·Claim·Withdraw) (`-558`) |
+| `eip712/player-card-signing.json` | `PlayerCard` 도메인과 타입 1종(MintCard) (`-700`) |
 | `eip712/reject-reasons.json` | 온체인 거절 사유 번호 ↔ 코드. 문구는 담지 않는다 (`-558`) |
 
 `payout/settlement.json` 의 시나리오는 **인덱스로 참조된다.** 순서를 바꾸거나 중간에 끼워 넣지 말고
@@ -68,9 +69,21 @@ const vectors = JSON.parse(
 packages/shared/src/eip712.ts          ← 사람이 고치는 곳은 여기 하나
      ↕  eip712.spec.ts 가 "같은가" 를 단언                     (be 레인)
 packages/test-vectors/eip712/*.json    ← 거울
-     ↓  contracts/test/PredictionMarket.ts 가 이 값으로 서명   (contracts 레인)
-contracts/contracts/PredictionMarket.sol 의 typehash 가 검증한다
+     ↓  contracts/test/*.ts 가 이 값으로 서명                  (contracts 레인)
+contracts/contracts/*.sol 의 typehash 가 검증한다
 ```
+
+**도메인이 둘이라 거울도 둘이다** (S15P21A503-700).
+
+| 거울 | 도메인 | 소비자 |
+|---|---|---|
+| `signing.json` | `PredictionMarket` — 베팅·수령·인출 | `contracts/test/PredictionMarket.ts` |
+| `player-card-signing.json` | `PlayerCard` — 카드 발행 | `contracts/test/PlayerCard.ts` |
+
+**파일을 합치지 않았다.** 도메인이 다르면 서명이 서로 호환되지 않는다 — 마켓용 서명을
+`PlayerCard` 에 넣어도 복원 주소가 달라져 거부된다. 파일이 둘인 편이 그 사실에 가깝고,
+합치면 `signing.json` 을 읽는 기존 테스트와 `eip712.spec.ts` 의 *"타입이 정확히 세 종류다"*
+단언까지 함께 고쳐야 한다.
 
 **왜 파일을 거쳐야 하나.** `contracts` 워크스페이스는 `@app/shared` 를 의존성으로 갖지 않는다.
 넣으면 락파일 변경과 `pnpm build` 선행이 따라온다 — JSON 은 빌드가 없다. 그래서 상수를 import

@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { subscribeToAccountChange } from '@/features/wallet'
+import SignupConsentStep from '@/features/auth/components/SignupConsentStep'
 import SignupInformationStep from '@/features/auth/components/SignupInformationStep'
 import SignupSignatureStep, {
   type SignupSignature,
@@ -27,8 +28,9 @@ import {
 const STEP_ITEM = 'block rounded-md px-3 py-2 text-left text-body-sm break-words md:w-full'
 
 export default function SignupFlow() {
-  // 🔴 지갑 연결이 첫 단계다 (S15P21A503-603). 이유는 signupSteps.ts 주석에 있다.
-  const [currentStep, setCurrentStep] = useState<SignupStep>('wallet')
+  // 🔴 약관 동의가 첫 단계다 (S15P21A503-726). 지갑 연결이 그다음이고, 두 순서의 이유는
+  // signupSteps.ts 주석에 함께 있다.
+  const [currentStep, setCurrentStep] = useState<SignupStep>('consent')
   const [information, setInformation] = useState<SignupInformationDraft>(
     createEmptySignupInformation,
   )
@@ -185,6 +187,12 @@ export default function SignupFlow() {
           🔴 1단계가 지갑 연결로 바뀌었다 (S15P21A503-603). 부제가 **왜 지갑부터인지**를
           말해 주는 유일한 자리다 — 없으면 서비스 설명 없이 지갑을 요구하는 화면이 된다.
         */}
+        {currentStep === 'consent' ? (
+          <header className="space-y-2">
+            <h1 className="text-h1 break-words">회원가입</h1>
+          </header>
+        ) : null}
+
         {currentStep === 'wallet' ? (
           <header className="space-y-2">
             <h1 className="text-h1 break-words">먼저 지갑을 연결해주세요</h1>
@@ -218,6 +226,10 @@ export default function SignupFlow() {
         ) : null}
 
         <div className="rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised">
+          {currentStep === 'consent' ? (
+            <SignupConsentStep onContinue={() => setCurrentStep('wallet')} />
+          ) : null}
+
           {currentStep === 'wallet' ? (
             <SignupWalletStep
               onConnected={handleWalletConnected}

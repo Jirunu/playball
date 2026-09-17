@@ -8,15 +8,26 @@
 export { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from './charge-amount.js';
 
 export {
+  CONSENT_TYPES,
+  CONSENT_VERSIONS,
+  type ConsentType,
+} from './consents.js';
+
+export {
   BET_EIP712_TYPES,
   CLAIM_EIP712_TYPES,
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
+  MINT_CARD_EIP712_TYPES,
+  PLAYER_CARD_EIP712_DOMAIN_NAME,
+  PLAYER_CARD_EIP712_DOMAIN_VERSION,
   WITHDRAW_EIP712_TYPES,
   buildEip712Domain,
+  buildPlayerCardEip712Domain,
   type BetSignaturePayload,
   type ClaimSignaturePayload,
   type Eip712Domain,
+  type MintCardSignaturePayload,
   type WithdrawSignaturePayload,
 } from './eip712.js';
 

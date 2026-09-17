@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
+import { CONSENT_VERSIONS } from '@app/shared'
+
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
@@ -143,9 +145,21 @@ export default function SignupSubmitStep({
 
       // AbortSignal 을 받지 않는다. POST 를 끊어도 서버 생성이 취소되지 않아,
       // 실제로 만들어진 계정을 사용자에게 못 알려주는 상태가 된다.
+      /*
+        🔴 **동의 버전을 상수에서 그대로 싣는다** (S15P21A503-726).
+
+        동의 여부를 이 자리로 들고 오지 않는다 — 동의 단계를 통과하지 못하면 이 화면에
+        도달할 수 없으므로, 여기서 다시 확인하는 것은 일어날 수 없는 상황에 대한 방어다.
+
+        **본문과 상수가 같은 번들에 실린다.** 그래서 보내는 값은 늘 *사용자가 방금 읽은
+        글의 판*이다. 서버는 현재 버전 하나만 받으므로(`@IsIn`), 구버전 약관을 띄운 채
+        배포된 FE 는 그 자리에서 400 으로 드러난다 (S15P21A503-722).
+      */
       const user = await authAdapter.signUp({
         ...account,
         ...supported,
+        agreedTermsVersion: CONSENT_VERSIONS.TERMS_OF_SERVICE,
+        agreedPrivacyVersion: CONSENT_VERSIONS.PRIVACY_COLLECTION,
         // 소문자로 보낸다. 체크섬 표기는 화면에서만 쓴다.
         walletAddress,
         walletSignature: signature.walletSignature,
