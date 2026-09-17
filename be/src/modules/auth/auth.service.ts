@@ -149,6 +149,9 @@ export class AuthService {
    * 회원가입을 처리하고 계정을 생성한다.
    * 지갑 서명 유효성을 선검증한 후 원자적으로 사용자를 생성한다.
    *
+   * 이용약관·개인정보 수집이용 동의를 `user_consents` 에 **같은 트랜잭션으로** 남긴다
+   * (S15P21A503-722). 동의 누락·구버전은 여기 닿기 전에 DTO 가 400 으로 막는다.
+   *
    * @param request 회원가입 요청 DTO
    * @returns 생성된 사용자 기본 정보
    * @throws {AppException} 400 논스 만료 또는 서명 불일치
@@ -179,6 +182,25 @@ export class AuthService {
           address: request.address,
           email: request.email,
           phone: request.phone,
+          // 🔴 **중첩 create 는 user INSERT 와 같은 트랜잭션이다** (S15P21A503-722).
+          // `$transaction` 을 따로 열지 않는다 — 열면 P2002 처리 경로가 둘로 갈린다.
+          //
+          // 동의를 못 받았으면 여기 오기 전에 DTO 가 400 으로 막는다. 그래서 "사용자는
+          // 생겼는데 동의 줄이 없다" 는 상태가 구조적으로 만들어지지 않는다.
+          //
+          // `agreedAt` 은 채우지 않는다 — `@default(now())` 로 **DB 시계**가 찍는다.
+          consents: {
+            create: [
+              {
+                type: 'TERMS_OF_SERVICE',
+                version: request.agreedTermsVersion,
+              },
+              {
+                type: 'PRIVACY_COLLECTION',
+                version: request.agreedPrivacyVersion,
+              },
+            ],
+          },
         },
         select: {
           id: true,
