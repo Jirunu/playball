@@ -384,4 +384,57 @@ describe('DB 무결성 제약 (S15P21A503-445)', () => {
     });
     return row.id;
   }
+
+  // ───────────────────────────────────────────────────────────
+  // ④ NFT 발행 1회 제한 — 부분 유니크 인덱스 (S15P21A503-715)
+  // ───────────────────────────────────────────────────────────
+
+  describe('NFT 발행 1회 제한 (부분 유니크, S15P21A503-715)', () => {
+    /**
+     * 🔴 **제한의 기준은 행의 존재가 아니라 `imageCid` 의 존재다** (ADR-0014 §결정).
+     *
+     * `userId @unique` 였다면 생성 실패·폐기·만료로 생긴 행 하나가 그 사용자의 기회를
+     * 영영 소모한다. ADR-0014 가 그것을 **대안 F 로 기각**했고, 그래서 제약이
+     * `WHERE "imageCid" IS NOT NULL` 인 부분 유니크다.
+     *
+     * 이 파일의 방침대로 **앱 코드를 거치지 않고** raw SQL 로 직접 때린다. 파이프라인이
+     * 아직 없기도 하지만, 관심사가 *"앱을 우회한 경로가 막히는가"* 이기 때문이다.
+     *
+     * `updatedAt` 을 직접 넣는 이유 — `@updatedAt` 은 **Prisma 가** 채우는 값이라 DB
+     * 기본값이 없다. raw INSERT 는 그 관리 밖이다.
+     */
+    const insertMint = (imageCid: string | null) =>
+      prisma.$executeRaw`
+        INSERT INTO "nft_mints" ("userId", "status", "imageCid", "updatedAt")
+        VALUES (${userId}, 'DECIDING', ${imageCid}, now())
+      `;
+
+    it('🔴 imageCid 가 채워진 행은 사용자당 하나뿐이다', async () => {
+      await insertMint('bafybeihgxdzljxb26q6nf3r3eif-first');
+
+      await expect(
+        insertMint('bafybeihgxdzljxb26q6nf3r3eif-second'),
+      ).rejects.toThrow(/nft_mints_user_pinned_unique/);
+    });
+
+    it('🔴 imageCid 가 NULL 인 행은 여러 개 만들 수 있다 — 핀 전이면 몇 번이든 재시도한다', async () => {
+      await insertMint(null);
+      await insertMint(null);
+      await insertMint(null);
+
+      await expect(prisma.nftMint.count({ where: { userId } })).resolves.toBe(
+        3,
+      );
+    });
+
+    it('핀 전 시도가 여러 번 쌓여 있어도 그중 하나만 핀될 수 있다', async () => {
+      await insertMint(null);
+      await insertMint(null);
+      await insertMint('bafybeihgxdzljxb26q6nf3r3eif-winner');
+
+      await expect(
+        insertMint('bafybeihgxdzljxb26q6nf3r3eif-loser'),
+      ).rejects.toThrow(/nft_mints_user_pinned_unique/);
+    });
+  });
 });

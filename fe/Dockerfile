@@ -40,7 +40,9 @@ ARG VITE_MILEAGE_ADAPTER=http
 ARG VITE_RAFFLE_EVENTS_ADAPTER=http
 # S15P21A503-732 로 기본값을 mock 에서 http 로 올렸다. 네 경로(pregame-brief · ai-questions
 # · relay · result-summary)가 전부 betting-events/{id} 아래에 있다. 질의응답은 경기 상세에서만
-# 나가고 그 밖의 화면은 입력창이 잠겨 있어(S15P21A503-683) 전역 404 가 나지 않는다.
+# 나간다 — 그 밖의 화면에는 입력창 자체가 없다(S15P21A503-681).
+# S15P21A503-681 부터 이 키가 상세 밖 고정 질문(GET /api/v1/chatbot/questions)도 함께 가른다.
+# 그 경로는 전역에서 나가지만 BE 에 실재하므로 404 가 나지 않는다.
 # 바꿀 때 infra/compose/fe.build.args · fe/.env.example 의 같은 키도 함께 바꾼다.
 ARG VITE_GAME_INFO_ADAPTER=http
 # 🔴 이 둘만 기본값을 두지 않는다 (S15P21A503-523). 환경마다 달라야 하는 값이라 기본값이

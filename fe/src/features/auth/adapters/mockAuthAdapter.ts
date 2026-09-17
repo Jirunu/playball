@@ -18,6 +18,7 @@ import {
   type MyBalance,
   type MyProfile,
   type SignUpRequest,
+  type UpdateMyProfileRequest,
   type WalletNonce,
 } from '@/features/auth/model/types'
 
@@ -430,6 +431,42 @@ export class MockAuthAdapter implements AuthAdapter {
 
     const user = findMockUserByAccessToken()
     if (!user) throw new ApiError('UNAUTHORIZED', 401)
+
+    return parseMyProfile(toWireProfile(user))
+  }
+
+  /**
+   * 내 정보 수정 (S15P21A503-730). **보낸 칸만 바꾼다** — 실서버의 PATCH 와 같다.
+   *
+   * 🔴 **닉네임 중복 409 를 재현한다.** 이것이 화면에서 확인해야 하는 실패 경로인데
+   * (완료 기준 4), 목업이 성공만 돌려주면 그 화면을 한 번도 못 본다. `-647` 에서 목업에
+   * 없는 조합 때문에 완료 기준 하나를 코드 검수로만 닫았던 것과 같은 자리다.
+   *
+   * ⚠️ **빈 문자열·미변경 400 은 흉내 내지 않는다.** 화면이 그 요청을 만들지 않게 막는
+   * 것이 이 티켓의 설계이고(항목별 편집), 목업에 관문을 또 두면 규칙이 두 곳이 된다.
+   */
+  async updateMyProfile(_userId: string, request: UpdateMyProfileRequest): Promise<MyProfile> {
+    await Promise.resolve()
+
+    const user = findMockUserByAccessToken()
+    if (!user) throw new ApiError('UNAUTHORIZED', 401)
+
+    // 자기 것을 그대로 다시 보내는 것은 통과한다 — 실서버와 같다.
+    if (request.nickname !== undefined && request.nickname !== user.nickname) {
+      if (findByField('nickname', request.nickname)) {
+        throw new ApiError(
+          AUTH_ERROR_CODES.USER_NICKNAME_DUPLICATED,
+          409,
+          '이미 사용 중인 닉네임입니다.',
+        )
+      }
+      user.nickname = request.nickname
+    }
+
+    // `null` 이 "지움" 이라 `undefined` 와 갈라야 한다. `??` 를 쓰면 null 이 무시된다.
+    if (request.supportedTeam !== undefined) user.supportedTeam = request.supportedTeam
+    if (request.email !== undefined) user.email = request.email
+    if (request.phone !== undefined) user.phone = request.phone
 
     return parseMyProfile(toWireProfile(user))
   }

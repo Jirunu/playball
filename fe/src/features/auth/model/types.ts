@@ -105,6 +105,27 @@ export type MyBalance = {
 export const AVAILABILITY_FIELDS = ['loginId', 'nickname'] as const
 export type AvailabilityField = (typeof AVAILABILITY_FIELDS)[number]
 
+/**
+ * 내 정보 수정 요청 (S15P21A503-621·-730). `PATCH /users/{userId}`.
+ *
+ * **보낸 칸만 바뀐다.** 안 보낸 칸은 그대로 남는다.
+ *
+ * 🔴 **`supportedTeam` 만 `null` 이 유효한 값이다** — 그 칸만 지울 수 있다. 나머지는
+ * `NOT NULL` 이라 "안 보냄" 만 뜻이 있고, **빈 문자열을 보내면 400** 이다
+ * (`@Length(1, …)`). 가입에서 두 번 만난 함정과 같다 (S15P21A503-652·-725).
+ *
+ * ⚠️ **주소는 여기 없다.** 서버는 받지만 화면이 다루지 않기로 했다 (S15P21A503-730).
+ * 가입에서 주소를 안 받으므로(S15P21A503-652) 내 정보에서도 보이지 않는다.
+ *
+ * ⚠️ 지갑 주소·아이디·권한·잔액은 **스펙에 없어서 보내면 400** 이다. 조용히 무시되지 않는다.
+ */
+export type UpdateMyProfileRequest = {
+  nickname?: string
+  supportedTeam?: KboTeamCode | null
+  email?: string
+  phone?: string
+}
+
 export type SignUpRequest = {
   loginId: string
   password: string

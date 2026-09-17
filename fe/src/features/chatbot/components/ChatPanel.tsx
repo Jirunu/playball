@@ -1,56 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
 
-import {
-  EXAMPLE_QUESTIONS,
-  greetingFor,
-  INPUT_LOCKED_PLACEHOLDER,
-  MYBALL_NAME,
-} from '@/features/chatbot/lib/copy'
+import { greetingFor, MYBALL_NAME } from '@/features/chatbot/lib/copy'
 import type { ChatSession } from '@/features/chatbot/hooks/useChatSession'
 import { QUESTION_MAX_LENGTH } from '@/features/game-info'
 
 /**
- * 마이볼 대화창.
+ * 마이볼 대화창 — **경기 상세 전용** (S15P21A503-681).
  *
- * ## 🔴 한 창이 두 가지로 산다 (S15P21A503-683)
+ * ## 화면마다 창이 다르다
  *
  * **자유 입력과 고정 질문은 겹치지 않는다.** 근거 문서(`fe/docs/chatbot-screen-modes.md` §2)가
  * 각 화면이 정확히 한 가지만 하도록 갈라 두었다.
  *
  * | | 경기 상세 | 그 밖의 화면 |
  * |---|---|---|
- * | 자유 입력 | O — AI 서버까지 간다 | **X** (잠근다) |
- * | 고정 질문 | **X** | O — BE 가 서빙할 것(`-681`) |
+ * | 자유 입력 | O — AI 서버까지 간다 | **X — 입력창 자체가 없다** |
+ * | 고정 질문 | **X** | O — `FixedQuestionPanel` |
  *
- * 가르는 값은 `screen.onEventDetail` 하나다. `ChatbotDock` 이 `useMatch` 로 이미 알고 있다.
- *
- * ⚠️ **상세 밖 고정 질문은 지금 눌리지 않는다.** 서빙할 BE API(`-675`)가 아직 없다. 자리만
- * 잡아 두고 `-681` 이 서버 목록으로 갈아 끼운다.
- *
- * ## 고정 질문은 상세 밖에서 **항상** 뜬다
- *
- * 예전에는 `messages.length === 0` 조건이 하나 더 있었다 — **첫 질문을 보내면 칩이 사라진다.**
- * 대화가 쌓일수록 입력창이 밀려 내려가고, 무엇을 물어볼 수 있는지 이미 안 사람에게는 자리만
- * 차지해서였다.
- *
- * 🔴 **S15P21A503-731 이 그 조건을 죽였다.** 상세를 벗어나면 `messages` 를 비우므로 상세
- * 밖에서 대화가 쌓일 경로가 없다 — 입력창이 잠겨 있고 `useChatSession.send` 도 되돌아간다.
- * 항상 참인 항이라 지웠다. **`-681` 이 고정 질문 답변을 같은 `messages` 에 담기로 하면
- * 되살린다.**
+ * 🔴 **`-683` 의 `disabled` 잠금을 걷어냈다.** 그때는 상세 밖에서 쓸 패널이 없어 같은 창을
+ * 잠가서 썼고, 그 계획서 §4-1-3 이 *"최종 모습은 입력창 잠금이 아니라 입력창 없음"* 이라고
+ * 예고해 두었다. 이제 `ChatbotDock` 이 화면에 따라 **다른 컴포넌트**를 고르므로, 이 창은
+ * 자유 입력만 신경 쓰면 된다 — `screen` prop 도 필요 없어졌다.
  */
 export default function ChatPanel({
   session,
   onClose,
-  screen,
   titleId,
 }: {
   session: ChatSession
   onClose: () => void
-  /**
-   * 지금 화면이 경기 상세인가. 첫 인사(S15P21A503-680)와 **자유 입력 가능 여부**
-   * (S15P21A503-683)를 가른다.
-   */
-  screen: { onEventDetail: boolean }
   titleId: string
 }) {
   const [draft, setDraft] = useState('')
@@ -59,15 +37,10 @@ export default function ChatPanel({
 
   const { messages, isAsking, error, canRetry, ask, retry } = session
 
-  /** 자유 질문을 보낼 수 있는 화면인가. 경기 상세뿐이다. */
-  const canAsk = screen.onEventDetail
-
   // 열리면 바로 쓸 수 있게 한다. 창을 연 사람은 물어보려고 연 것이다.
   useEffect(() => {
-    // 잠긴 입력창에 커서를 꽂으면 쓸 수 있는 줄 알고 타이핑하게 된다.
-    if (!canAsk) return
     inputRef.current?.focus()
-  }, [canAsk])
+  }, [])
 
   /*
     새 말풍선이 생기면 아래로 따라간다. `scrollIntoView` 가 아니라 컨테이너만 굴리는 것은,
@@ -112,7 +85,7 @@ export default function ChatPanel({
         <ul className="flex flex-col gap-3">
           {/* 인사는 목록의 첫 줄이다. 별도 블록으로 두면 스크린리더가 대화 밖으로 읽는다. */}
           <li className="max-w-[86%] self-start rounded-md rounded-bl-sm bg-n-50 px-3.5 py-2.5 text-body-sm whitespace-pre-line text-navy">
-            {greetingFor(screen)}
+            {greetingFor({ onEventDetail: true })}
           </li>
 
           {messages.map((message) =>
@@ -175,25 +148,6 @@ export default function ChatPanel({
         <div ref={logEndRef} />
       </div>
 
-      {/*
-        🔴 **고정 질문은 경기 상세에 뜨지 않는다.** 거기는 자유 입력이 하는 자리다.
-        `disabled` 가 항상 참인 것은 **서빙할 BE API 가 아직 없어서**다 (`-675` → `-681`).
-      */}
-      {!canAsk ? (
-        <div className="flex flex-wrap gap-2 px-4 pb-3">
-          {EXAMPLE_QUESTIONS.map((question) => (
-            <button
-              className="rounded-full border border-n-100 px-3.5 py-1.5 text-body-sm text-navy-l1 outline-none hover:bg-n-25 focus-visible:ring-3 focus-visible:ring-navy disabled:opacity-50"
-              disabled
-              key={question}
-              type="button"
-            >
-              {question}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
       <form
         className="flex gap-2 border-t border-n-100 p-3"
         onSubmit={(event) => {
@@ -207,18 +161,13 @@ export default function ChatPanel({
         <input
           autoComplete="off"
           className="min-w-0 flex-1 rounded-md border border-n-100 bg-n-25 px-3.5 py-2.5 text-body-sm text-navy outline-none focus-visible:ring-3 focus-visible:ring-navy disabled:opacity-50"
-          /*
-            경기 상세가 아니면 잠근다 (S15P21A503-683). 부를 경로가 없는 채로 열어 두면
-            보내는 순간 실패한다 — 쓰게 해 놓고 거절하는 것보다 처음부터 막는 편이 낫다.
-          */
-          disabled={!canAsk}
           id="myball-input"
           /* BE `@Length(1, 1000)` 과 같은 값. 넘겨 보내면 400 이라 여기서 막는다. */
           maxLength={QUESTION_MAX_LENGTH}
           onChange={(event) => {
             setDraft(event.target.value)
           }}
-          placeholder={canAsk ? '무엇이 궁금하세요?' : INPUT_LOCKED_PLACEHOLDER}
+          placeholder="무엇이 궁금하세요?"
           ref={inputRef}
           value={draft}
         />
@@ -228,7 +177,7 @@ export default function ChatPanel({
         */}
         <button
           className="rounded-md bg-lime px-4 py-2.5 text-body-sm font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:opacity-50"
-          disabled={!canAsk || isAsking || draft.trim() === ''}
+          disabled={isAsking || draft.trim() === ''}
           type="submit"
         >
           보내기

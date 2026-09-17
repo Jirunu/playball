@@ -5,9 +5,14 @@ import { formatDateTime, remainingTime } from '@/app/datetime'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
 /*
-  베팅 화면과 같은 판정·절차를 쓴다. `@/features/bets`(index)가 아니라 파일을 직접 가리키는
-  이유는 index 를 거치면 순환이 생기기 때문이다 — `PlaceBetPage` 가 이 feature 의 index 를
-  부른다. 아래 모듈들은 그 index 를 거치지 않으므로 직접 가리켜도 고리가 없다.
+  `@/features/bets`(index)가 아니라 파일을 직접 가리킨다. index 를 거치면 순환이 생긴다.
+
+  ⚠️ **이유가 바뀌었다** (S15P21A503-728 에서 다시 확인). 전에는 *"`PlaceBetPage` 가 이 feature 의
+  index 를 부르기 때문"* 이라고 적혀 있었는데 그 화면을 지웠다. 그런데 고리는 **그대로 남아 있다**
+  — `bets/index` 가 `mockBetsAdapter` 를 export 하고, 그 파일이 `@/features/betting-events`
+  배럴을 부른다(`mockBetsAdapter.ts:34`). 화면이 사라졌다고 배럴로 되돌리면 고리가 생긴다.
+
+  아래 모듈들은 그 index 를 거치지 않으므로 직접 가리켜도 안전하다.
 */
 import BetReceiptCard from '@/features/bets/components/BetReceiptCard'
 import PayoutQuoteLine from '@/features/bets/components/PayoutQuoteLine'
@@ -592,9 +597,8 @@ function InlineBetForm({
   }
 
   /*
-    베팅 화면(`PlaceBetPage`)과 같은 조건으로 묻는다. `BettingSection` 이 이미 마감을 걸러
-    이 폼을 그리지만, 조건을 그쪽에 기대지 않고 여기서 다시 본다 — 두 화면의 호출 조건이
-    한 글자도 달라선 안 된다 (S15P21A503-419).
+    `BettingSection` 이 이미 마감을 걸러 이 폼을 그리지만, 조건을 그쪽에 기대지 않고 여기서
+    다시 본다 (S15P21A503-419) — 위에서 거르는 조건이 바뀌어도 이 조회가 따라 틀어지지 않는다.
   */
   const quote = usePayoutQuote({
     eventId: event.id,
@@ -655,8 +659,8 @@ function InlineBetForm({
                     aria-describedby={reason === null ? undefined : errorId}
                     aria-invalid={reason === null ? undefined : true}
                     className={AMOUNT_INPUT}
-                    // 걸 수 없는 상태에서는 금액도 못 고친다 (S15P21A503-647). 판정은 훅에 있다 —
-                    // 베팅 화면(`PlaceBetPage`)과 한 글자도 달라선 안 된다.
+                    // 걸 수 없는 상태에서는 금액도 못 고친다 (S15P21A503-647).
+                    // 판정은 훅에 있다 — 잠그는 조건이 넷이라 화면이 다시 적지 않는다.
                     disabled={!canEditAmount}
                     id={inputId}
                     // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
@@ -757,8 +761,8 @@ function InlineBetForm({
 
             {/*
         왜 잠겼는지를 말한다 (S15P21A503-647). 잠긴 칸만 덩그러니 두면 사용자는 화면이
-        고장 난 줄 안다. 문구·톤·링크는 베팅 화면(`PlaceBetPage`)과 같게 둔다 — 같은 사실을
-        들어온 경로에 따라 다른 말로 하면 안 된다 (S15P21A503-417).
+        고장 난 줄 안다. 문구는 서버가 409 로 답할 때 쓰는 것과 같게 둔다(`app/api/client.ts` 의
+        `BET_ALREADY_PLACED`) — 같은 사실을 경로에 따라 다른 말로 하면 안 된다 (S15P21A503-417).
       */}
             {alreadyPlaced && (
               <div className="mt-4 rounded-md border border-navy bg-n-50 p-4" role="status">
