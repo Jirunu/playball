@@ -1,7 +1,8 @@
 /**
  * @file list-betting-events.query.dto.ts
  * @description 베팅 이벤트 목록 조회 쿼리 파라미터 DTO.
- * 페이지 번호, 페이지 크기, 상태 · 키워드 · 경기일 범위 · 내 참여 여부 필터링 조건을 검증한다.
+ * 페이지 번호, 페이지 크기, 상태 · 키워드 · 경기일 범위 · 내 참여 여부 · 구장 필터링 조건을
+ * 검증한다.
  */
 
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -26,6 +27,8 @@ export const DEFAULT_SIZE = 20;
 export const MAX_SIZE = 100;
 /** 키워드 길이 상한. title 이 VarChar(200) 이라 그보다 긴 검색어는 어차피 0건이다. */
 export const MAX_QUERY_LENGTH = 200;
+/** 구장명 길이 상한. stadium 이 VarChar(50) 이라 그보다 긴 검색어는 어차피 0건이다. */
+export const MAX_STADIUM_LENGTH = 50;
 
 /**
  * 목록 정렬 키 (S15P21A503-584).
@@ -60,7 +63,7 @@ export type MineFilter = (typeof MINE_FILTERS)[number];
 /**
  * 이벤트 목록 조회 쿼리 DTO.
  *
- * `status` · `q` · `from` · `to` · `mine` 은 전부 선택이고 **서로 AND 로 묶인다.**
+ * `status` · `q` · `from` · `to` · `mine` · `stadium` 은 전부 선택이고 **서로 AND 로 묶인다.**
  *
  * 정렬 기본값은 **경로마다 다르다** — 공개 목록은 `closesAt`, 관리자 목록은 `createdAt` 이다
  * (S15P21A503-584). 그래서 여기에 `default` 를 적지 않는다. 적으면 DTO 가 값을 채워 버려
@@ -163,4 +166,27 @@ export class ListBettingEventsQueryDto {
   @IsOptional()
   @IsIn(MINE_FILTERS)
   mine?: MineFilter;
+
+  @ApiPropertyOptional({
+    description:
+      '경기가 열리는 구장 (S15P21A503-635). **부분 일치이고 대소문자를 가리지 않는다** — ' +
+      '`잠실` 로 `잠실야구장` 이, `kt` 로 `수원KT위즈파크` 가 걸린다.\n\n' +
+      '**공백은 무시한다.** 입력을 공백으로 쪼개 조각을 **전부 포함**하는 구장만 남기므로 ' +
+      '`잠실 야구장` 도 `잠실야구장` 에 걸리고 순서도 가리지 않는다(`야구장 잠실`). ' +
+      '⚠️ 반대 방향은 안 된다 — 저장값에 있는 공백을 빼고 붙여 친 `한화생명볼파크` 는 ' +
+      '0건이다. `한화` 나 `볼파크` 로 치면 걸린다.\n\n' +
+      '`대전` · `문학` 은 **별칭으로 잇는다.** 구장 정식명이 `한화생명 볼파크` · ' +
+      '`인천SSG랜더스필드` 라 그 지역명이 값에 남아 있지 않아서다. 나머지 일곱 구장은 ' +
+      '축약명이 정식명 안에 그대로 있어 별칭이 필요 없다 — **축약명 아홉 개가 전부 걸린다.**\n\n' +
+      '⚠️ **두 가지가 조건에서 빠진다.** ① 구장이 비어 있는 과거 경기 — AI 가 이 칸을 주기 ' +
+      '전에 쌓인 행이고 소급해 채우지 않는다(S15P21A503-555). ② **연결된 경기가 없는 ' +
+      '이벤트 전부** — 관리자가 손으로 만든 이벤트에는 구장 정보 자체가 없다. 둘 다 "틀린 ' +
+      '결과" 가 아니라 "덜 나오는 결과" 다.',
+    maxLength: MAX_STADIUM_LENGTH,
+    example: '잠실',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(MAX_STADIUM_LENGTH)
+  stadium?: string;
 }

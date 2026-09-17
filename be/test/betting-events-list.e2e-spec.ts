@@ -245,17 +245,36 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     });
   }
 
-  /** 자동 생성 이벤트가 가리키는 경기 한 줄. */
-  async function seedGame(eventId: bigint): Promise<void> {
+  /**
+   * 자동 생성 이벤트가 가리키는 경기 한 줄.
+   *
+   * `stadium` 은 AI 가 정식명으로 바꿔서 준 값이다 (S15P21A503-555). 팀명과 달리 축약명이
+   * 아니다. **`null` 을 넘기면 AI 가 이 칸을 주기 전에 쌓인 과거 경기**가 된다 — 구장
+   * 조건에서 빠지는 것이 의도인 행이다 (S15P21A503-635).
+   *
+   * ⚠️ `dayOffset` 은 **자연키를 피하려고** 있다. `@@unique([gameDate, awayTeam, homeTeam])`
+   * 이라 팀을 고정한 채 같은 날에 두 줄을 심으면 걸린다 — 구장이 서로 다른 경기 여럿을
+   * 심는 스펙(-635)이 그 경우다. 날짜를 하루씩 밀어 맞춘다.
+   */
+  async function seedGame(
+    eventId: bigint,
+    stadium: string | null = '잠실야구장',
+    dayOffset = 0,
+  ): Promise<void> {
+    const shift = dayOffset * 86_400_000;
+
     await prisma.kboGame.create({
       data: {
-        gameDate: new Date('2026-09-05T00:00:00.000Z'),
-        startsAt: new Date('2026-09-05T09:30:00.000Z'),
+        gameDate: new Date(
+          new Date('2026-09-05T00:00:00.000Z').getTime() + shift,
+        ),
+        startsAt: new Date(
+          new Date('2026-09-05T09:30:00.000Z').getTime() + shift,
+        ),
         awayTeam: '한화',
         homeTeam: 'LG',
         status: 'SCHEDULED',
-        // AI 가 정식명으로 바꿔서 준 값이다 (S15P21A503-555). 팀명과 달리 축약명이 아니다.
-        stadium: '잠실야구장',
+        stadium,
         bettingEventId: eventId,
       },
     });
@@ -690,6 +709,194 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     // DTO 의 값 집합 밖은 전역 ValidationPipe 가 막는다. 오타를 조용히 삼키지 않는다.
     it('값 집합 밖은 400 이다', async () => {
       const response = await get(memberToken, '?mine=all').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /**
+   * 구장으로 거르기 (S15P21A503-635).
+   *
+   * 유닛 스펙은 Prisma 가 목이라 *"`where` 가 옳게 조립되는가"* 까지만 본다. 여기서 보는
+   * 것은 **실 DB 가 무엇을 돌려주는가**다 — 특히 ① 공백을 넘은 부분 일치 ② `totalElements`
+   * 가 같은 기준인지 ③ **빠지기로 한 둘이 실제로 빠지는지**.
+   */
+  describe('stadium — 구장으로 거르기', () => {
+    /**
+     * 구장이 서로 다른 넷 + 구장이 비어 있는 하나. 마지막이 "빠지기로 한" 행이다.
+     *
+     * `daejeon` 과 `incheon` 은 **별칭 둘을 검증하는 행**이다 — 정식명에 `대전` · `문학`
+     * 이라는 글자가 남아 있지 않아 별칭이 없으면 못 찾는다.
+     */
+    async function seedStadiums() {
+      const [jamsil, suwon, daejeon, incheon, unknown] = await Promise.all([
+        seedEvent({
+          key: '40',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '41',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '42',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '43',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '45',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+      ]);
+
+      // 날짜를 하루씩 민다 — `@@unique([gameDate, awayTeam, homeTeam])` 때문이다.
+      await seedGame(jamsil, '잠실야구장', 0);
+      await seedGame(suwon, '수원KT위즈파크', 1);
+      await seedGame(daejeon, '한화생명 볼파크', 2);
+      await seedGame(incheon, '인천SSG랜더스필드', 4);
+      await seedGame(unknown, null, 3);
+
+      return { jamsil, suwon, daejeon, incheon, unknown };
+    }
+
+    function idsOf(page: PageData): string[] {
+      return page.items.map((row) => row.id as string).sort();
+    }
+
+    // count 와 목록이 같은 조건을 봐야 "42건" 과 "1 / 6 쪽" 이 거짓말이 되지 않는다.
+    it('구장으로 거르고 totalElements 도 같은 기준이다', async () => {
+      const { jamsil } = await seedStadiums();
+
+      const page = asPage(
+        await get(undefined, '?stadium=잠실야구장').expect(200),
+      );
+
+      expect(idsOf(page)).toEqual([jamsil.toString()]);
+      expect(page.totalElements).toBe(1);
+    });
+
+    // 사람이 입력창에 치는 값은 `잠실` 이지 `잠실야구장` 이 아니다.
+    it('축약해서 쳐도 걸린다', async () => {
+      const { jamsil } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=잠실').expect(200));
+
+      expect(idsOf(page)).toEqual([jamsil.toString()]);
+    });
+
+    /**
+     * 저장값의 띄어쓰기에 규칙이 없다 — `잠실야구장`(붙임) · `한화생명 볼파크`(공백).
+     * `contains` 는 저장값 쪽 공백을 지울 수 없어 입력을 쪼개 전부 포함을 요구한다.
+     */
+    it('공백을 무시한다', async () => {
+      const { jamsil } = await seedStadiums();
+
+      const page = asPage(
+        await get(undefined, '?stadium=잠실 야구장').expect(200),
+      );
+
+      expect(idsOf(page)).toEqual([jamsil.toString()]);
+    });
+
+    // 토큰 AND 라 순서가 조건에 들어가지 않는다.
+    it('토큰 순서를 가리지 않는다', async () => {
+      const { jamsil } = await seedStadiums();
+
+      const page = asPage(
+        await get(undefined, '?stadium=야구장 잠실').expect(200),
+      );
+
+      expect(idsOf(page)).toEqual([jamsil.toString()]);
+    });
+
+    // 정식명에 영문이 섞여 있다 — `수원KT위즈파크` · `창원NC파크` · `인천SSG랜더스필드`.
+    it('영문 대소문자를 가리지 않는다', async () => {
+      const { suwon } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=kt').expect(200));
+
+      expect(idsOf(page)).toEqual([suwon.toString()]);
+    });
+
+    /**
+     * 별칭이 없으면 **대체 경로가 아예 없는** 쪽이다. 정식명이 `한화생명 볼파크` 라
+     * `대전` 이라는 글자가 값에 남아 있지 않다.
+     */
+    it('대전을 별칭으로 잇는다', async () => {
+      const { daejeon } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=대전').expect(200));
+
+      expect(idsOf(page)).toEqual([daejeon.toString()]);
+    });
+
+    /**
+     * 별칭 나머지 하나. 정식명이 `인천SSG랜더스필드` 라 `문학` 이라는 글자가 값에 없다.
+     *
+     * ⚠️ **개발 DB 에서는 이 갈래를 확인할 수 없었다** — 그 구장의 경기에 이벤트가 붙어
+     * 있지 않아 어떤 검색어로도 0건이다. 그래서 실 DB 왕복은 여기서만 증명된다.
+     */
+    it('문학을 별칭으로 잇는다', async () => {
+      const { incheon } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=문학').expect(200));
+
+      expect(idsOf(page)).toEqual([incheon.toString()]);
+    });
+
+    /**
+     * 🔴 **의도된 누락이다.** 버그로 보고 "고치면" `-555` 가 과거분을 소급 입력하지 않기로
+     * 한 판단을 되돌리게 된다. 구장이 비어 있는 행은 어떤 구장 조건에도 넣을 근거가 없다.
+     */
+    it('구장이 비어 있는 경기는 조건에서 빠진다', async () => {
+      const { unknown } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=잠실').expect(200));
+
+      expect(idsOf(page)).not.toContain(unknown.toString());
+    });
+
+    /**
+     * 🔴 **이것도 의도된 누락이다.** 관리자가 손으로 만든 이벤트에는 연결된 경기가 없어
+     * 구장 정보 자체가 없다. 조건과 무관하게 항상 포함시키는 대안은 사용자가 건 조건을
+     * 어기는 쪽이라 더 나쁘다.
+     */
+    it('연결된 경기가 없는 이벤트는 통째로 빠진다', async () => {
+      await seedStadiums();
+      const manual = await seedEvent({
+        key: '44',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined, '?stadium=잠실').expect(200));
+
+      expect(idsOf(page)).not.toContain(manual.toString());
+    });
+
+    // 걸지 않은 것과 같아야 한다. 조건을 걸면 경기 없는 이벤트가 통째로 사라진다.
+    it('공백뿐인 입력은 거르지 않는다', async () => {
+      const { unknown } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=   ').expect(200));
+
+      expect(idsOf(page)).toContain(unknown.toString());
+    });
+
+    // stadium 이 VarChar(50) 이라 그보다 긴 검색어는 어차피 0건이다.
+    it('50자를 넘으면 400 이다', async () => {
+      const response = await get(
+        undefined,
+        `?stadium=${'가'.repeat(51)}`,
+      ).expect(400);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
     });

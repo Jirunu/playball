@@ -1339,6 +1339,230 @@ describe('BettingEventsService.listEvents', () => {
   });
 
   /**
+   * 구장 필터 (S15P21A503-635).
+   *
+   * 여기서 보는 것은 **`where` 가 옳게 조립되는가**다. 실 DB 가 무엇을 돌려주는지는
+   * e2e 가 본다 (`betting-events-list.e2e-spec.ts`).
+   */
+  describe('구장 필터', () => {
+    /** 다른 조건과 겹쳐 보는 스펙에만 쓴다. 구장 조건 자체는 로그인을 안 본다. */
+    const VIEWER: AuthenticatedUser = {
+      userId: '42',
+      nickname: '조회자',
+      walletAddress: '0x00000000000000000000000000000000000000aa',
+      role: 'USER',
+      tokenVersion: 0,
+    };
+
+    /** 토큰 하나를 거르는 조각. 부분 일치이고 대소문자를 가리지 않는다. */
+    function contains(value: string) {
+      return { stadium: { contains: value, mode: 'insensitive' } };
+    }
+
+    // count 가 같은 where 를 봐야 totalElements·totalPages 가 함께 맞는다.
+    it('구장으로 거르고 건수도 같은 조건으로 센다', async () => {
+      const { service, findMany, count } = createService();
+
+      await service.listEvents(null, { stadium: '잠실', sort: 'createdAt' });
+
+      const where = { kboGame: { is: { AND: [contains('잠실')] } } };
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(count).toHaveBeenCalledWith({ where });
+    });
+
+    /**
+     * 저장값의 띄어쓰기에 규칙이 없다(`잠실야구장` · `한화생명 볼파크` ·
+     * `광주-기아 챔피언스필드`). `contains` 는 저장값 쪽 공백을 지울 수 없으므로 입력을
+     * 쪼개 **전부 포함**을 요구한다.
+     */
+    it('공백으로 쪼개 토큰 전부를 AND 로 요구한다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, {
+        stadium: '잠실 야구장',
+        sort: 'createdAt',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            kboGame: { is: { AND: [contains('잠실'), contains('야구장')] } },
+          },
+        }),
+      );
+    });
+
+    // 토큰 AND 라 순서가 조건에 들어가지 않는다. 입력창에서 자연스러운 동작이다.
+    it('토큰 순서를 가리지 않는다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, {
+        stadium: '야구장 잠실',
+        sort: 'createdAt',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            kboGame: { is: { AND: [contains('야구장'), contains('잠실')] } },
+          },
+        }),
+      );
+    });
+
+    /**
+     * 이 스펙이 이 블록의 핵심 하나다. 별칭을 **치환**으로 구현하면 원래 입력이 사라지는데,
+     * 지금은 이름에 `대전` 이 든 구장이 없어 결과로는 드러나지 않는다. 값으로 대조한다.
+     */
+    it('별칭은 덮어쓰지 않고 OR 로 더한다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { stadium: '대전', sort: 'createdAt' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            kboGame: {
+              is: {
+                OR: [{ AND: [contains('대전')] }, contains('한화생명 볼파크')],
+              },
+            },
+          },
+        }),
+      );
+    });
+
+    // 정식명에 `문학` 이 남지 않아(`인천SSG랜더스필드`) 별칭이 없으면 못 찾는 쪽이다.
+    it('문학도 별칭으로 잇는다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { stadium: '문학', sort: 'createdAt' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            kboGame: {
+              is: {
+                OR: [
+                  { AND: [contains('문학')] },
+                  contains('인천SSG랜더스필드'),
+                ],
+              },
+            },
+          },
+        }),
+      );
+    });
+
+    // 나머지 일곱은 축약명이 정식명 안에 그대로 있어 별칭이 필요 없다.
+    it('별칭이 없는 값은 OR 을 만들지 않는다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { stadium: '고척', sort: 'createdAt' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { kboGame: { is: { AND: [contains('고척')] } } },
+        }),
+      );
+    });
+
+    /**
+     * ⚠️ 빈 입력에 조건을 걸면 **거르지 않는 것만 못하다.** `contains: ''` 는 모든 구장에
+     * 걸리지만 `kboGame: { is: ... }` 가 **연결된 경기가 없는 이벤트를 통째로 제외**한다.
+     */
+    it('공백뿐인 입력은 조건을 아예 걸지 않는다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { stadium: '   ', sort: 'createdAt' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: {} }),
+      );
+    });
+
+    /**
+     * 열쇠가 덮어써졌다면 여기서 깨진다. `status=CLOSED` 는 최상위 `OR` 을 쓰는 갈래라
+     * 스프레드 합성이 위험한 조합이고, 구장 조각의 `OR`·`AND` 는 `kboGame.is` **안쪽**이라
+     * 형제와 겹치지 않아야 한다.
+     */
+    it('기존 조건들과 AND 로 묶이고 어느 것도 덮어쓰지 않는다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(VIEWER, {
+        status: 'CLOSED',
+        q: 'kia',
+        from: '2026-09-14',
+        mine: 'placed',
+        stadium: '대전',
+        sort: 'createdAt',
+      });
+
+      const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            // 상태 조각은 최상위 OR 을 쓴다. 이것이 살아 있어야 덮어쓰기가 없는 것이다.
+            OR: [
+              { status: 'CLOSED' },
+              { status: 'OPEN', closesAt: { lte: threshold } },
+            ],
+            title: { contains: 'kia', mode: 'insensitive' },
+            startsAt: { gte: new Date('2026-09-13T15:00:00.000Z') },
+            bets: {
+              some: { userId: 42n, status: { in: ['QUEUED', 'CONFIRMED'] } },
+            },
+            kboGame: {
+              is: {
+                OR: [{ AND: [contains('대전')] }, contains('한화생명 볼파크')],
+              },
+            },
+          },
+        }),
+      );
+    });
+
+    // 두 경로가 같은 DTO 와 같은 페이지 조회를 공유한다.
+    it('관리자 목록에도 같은 필터가 걸린다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        stadium: '잠실',
+        sort: 'createdAt',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { kboGame: { is: { AND: [contains('잠실')] } } },
+        }),
+      );
+    });
+
+    // 마감 임박순 경로는 where 를 AND 로 한 겹 감싸 두 그룹으로 나눈다. 한쪽에만 걸리면
+    // 참여 가능한 이벤트만 걸러지고 끝난 경기는 그대로 나온다.
+    it('마감 임박순 경로에서도 두 그룹 모두에 걸린다', async () => {
+      const { service, findMany, count } = createService();
+      const threshold = new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000);
+      const stadium = { kboGame: { is: { AND: [contains('잠실')] } } };
+      const participable = { status: 'OPEN', closesAt: { gt: threshold } };
+      count.mockResolvedValueOnce(12).mockResolvedValueOnce(5);
+
+      await service.listEvents(null, { stadium: '잠실', size: 8 });
+
+      expect(findMany).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ where: { AND: [stadium, participable] } }),
+      );
+      expect(findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: { AND: [stadium, { NOT: participable }] },
+        }),
+      );
+    });
+  });
+
+  /**
    * 마감 임박순 기본 정렬 (S15P21A503-584).
    *
    * *"참여 가능"* 이 컬럼이 아니라 파생값이라 Prisma `orderBy` 로 표현되지 않는다. 그래서
