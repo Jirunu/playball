@@ -52,6 +52,28 @@ ai/server/src/kbo_ai_server
    기준)가 아니라, RAG가 별도로 찾아온 기존 시즌 데이터셋 청크(`teamh2h-2026-SS-KT`,
    `9-3-0`)의 숫자였다. 아래 "남은 위험" 참고.
 
+## 추가 수정 (2026-09-17) — write-through 트리거 위치 변경
+
+원래는 write-through 저장이 `qna_service.py`(챗봇이 질문 받고 캐시 미스일 때)에서만
+일어났는데, **BE가 매일 낮 12시에 `/api/pregame`을 미리 호출해서 화면에 쓸 예정**이라는
+걸 확인하고 나서 이 트리거 위치가 잘못됐다는 걸 발견했다 - BE의 그 호출은 캐싱을 전혀
+트리거하지 않고 있었다(챗봇이 실제로 열려서 질문이 들어와야만 그때 처음 캐싱됐음).
+
+**변경**: `routers/pregame.py`의 `/api/pregame`이 `game_id`(선택)를 받게 하고, 오면
+응답을 만든 김에 write-through 저장을 트리거한다. **`BackgroundTasks`로 돌려서
+저장이 이 API의 응답 시간에 영향을 주지 않는다**(BE가 정해진 시간에 호출하는
+API라 지연에 민감할 수 있어서) - 실측: 응답 자체는 그대로(스크래핑 시간만큼,
+약 28초), 캐시는 응답 이후 몇 초 뒤 백그라운드로 완성됨을 확인.
+
+이러면 BE가 매일 정오에 오늘 경기들의 `/api/pregame`을 `game_id`와 함께 미리
+호출해두면, 그 경기 상세 페이지의 챗봇이 실제로 열릴 때는 이미 캐시가 있어서
+실시간 스크래핑 없이 바로 답한다 - 원래 계획서(Desktop 구현계획.md)의 취지 그대로.
+
+`_pregame_evidence_lines`/write-through 로직은 `qna_service.py`에서
+`routers/pregame.py`로 옮겨서 두 호출부(HTTP 라우트, `/qna`의 캐시 미스 폴백)가
+공유한다 - 중복 제거. `docs/ai_api_contract.md` §4-2에 `game_id`/`team_a`/`team_b`
+계약도 반영해서 커밋했다.
+
 ## 아직 안 끝난 것 / 남은 위험
 
 - **실제 데이터 드리프트 발견 (제 코드 버그 아님)**: `/api/pregame`이 쓰는
