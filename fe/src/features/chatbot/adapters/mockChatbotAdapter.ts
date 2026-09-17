@@ -10,7 +10,7 @@ const LATENCY_MS = 200
  *
  * | 값 | 무엇이 보이나 |
  * |---|---|
- * | `'success'` | 질문 다섯. 버튼이 1개인 답변과 **6개**인 답변, 0건 문장이 모두 나온다 |
+ * | `'success'` | 질문 셋. 버튼이 1개인 답변과 **6개**인 답변, 0건 문장이 모두 나온다 |
  * | `'empty'` | 목록이 빈 배열 — 패널이 빈 상자가 아니라 안내를 보여주는지 확인한다 |
  * | `'error'` | 목록은 500, 답변은 **재시도 가능한** 502 |
  *
@@ -26,13 +26,11 @@ const MOCK_SCENARIO: 'success' | 'empty' | 'error' = 'success'
  * **같은 파서를 거친다** — 목업이 파서를 우회하면 연동 시점에 검증되지 않은 모양으로 붙는다.
  *
  * 🔴 **문장과 링크를 실서버와 같은 모양으로 맞춰 두었다.** 답변 문장은 `chatbot.service.ts` 의
- * 템플릿, 안내형 둘은 `chatbot.questions.ts` 의 상수와 글자까지 같다. 다르게 두면 목업으로
+ * 템플릿, 질문 라벨은 `chatbot.questions.ts` 의 상수와 글자까지 같다. 다르게 두면 목업으로
  * 화면을 짜 놓고 `http` 로 바꾼 뒤에야 말줄임·줄바꿈이 어긋나는 것을 본다.
  */
 const QUESTIONS: unknown = {
   questions: [
-    { id: 'charge-howto', label: '포인트 어떻게 충전해?' },
-    { id: 'mileage-usage', label: '마일리지 어디에 써?' },
     { id: 'my-bets', label: '내가 건 베팅 어떻게 됐어?' },
     { id: 'open-events', label: '지금 열린 경기 뭐 있어?' },
     { id: 'open-raffles', label: '응모할 수 있는 거 있어?' },
@@ -40,14 +38,6 @@ const QUESTIONS: unknown = {
 }
 
 const ANSWERS: Record<string, unknown> = {
-  'charge-howto': {
-    answer: '포인트는 충전 화면에서 채울 수 있어요. 충전한 포인트로 경기 예측에 참여할 수 있어요.',
-    links: [{ label: '충전하러 가기', to: '/charge' }],
-  },
-  'mileage-usage': {
-    answer: '마일리지는 응모 이벤트 참여에 쓸 수 있어요. 포인트와 달리 인출은 되지 않아요.',
-    links: [{ label: '응모 이벤트 보러 가기', to: '/raffles' }],
-  },
   // 두 숫자가 모두 0 이 아닌 쪽. 0건 분기는 실서버에서 `user02` 로 본다.
   'my-bets': {
     answer: '진행 중인 예측이 2건, 수령하지 않은 정산금이 1건 있어요.',

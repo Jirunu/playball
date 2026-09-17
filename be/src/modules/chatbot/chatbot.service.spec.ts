@@ -12,7 +12,7 @@ import { QuestionIdParamDto } from './dto/question-id.param.dto';
  * ## 이 스펙이 보는 것 다섯
  *
  * 1. **목록이 답변을 싣지 않는가.** 실으면 개인 데이터가 질문 목록 응답에 섞인다.
- * 2. **질문 다섯이 순서대로 나오는가.** 배열 순서가 곧 화면 표시 순서라는 계약이다.
+ * 2. **질문 셋이 순서대로 나오는가.** 배열 순서가 곧 화면 표시 순서라는 계약이다.
  * 3. **조건식이 맞는 것을 세는가.** 마감 여유(`open-events`)와 `opensAt`(`open-raffles`)은
  *    빼먹어도 응답이 그럴듯해서 **눈으로는 안 보인다.**
  * 4. **항목 버튼이 계약대로 나오는가** — 개수·상한·전체 보기·제목 절단.
@@ -145,12 +145,15 @@ describe('ChatbotService', () => {
       );
     });
 
-    it('다섯 질문이 안내형 둘 · 데이터형 셋 순으로 나온다', () => {
+    /*
+      `-740` 이 앞에 있던 이용 안내 둘(`charge-howto` · `mileage-usage`)을 지웠다. 위 케이스가
+      상수에서 파생한 순서를 보는 것과 달리, 여기는 **id 를 손으로 적어** 목록이 조용히
+      바뀌는 것을 잡는다.
+    */
+    it('데이터형 셋만 순서대로 나온다', () => {
       const { questions } = createService().service.listQuestions();
 
       expect(questions.map((question) => question.id)).toEqual([
-        'charge-howto',
-        'mileage-usage',
         'my-bets',
         'open-events',
         'open-raffles',
@@ -158,28 +161,7 @@ describe('ChatbotService', () => {
     });
   });
 
-  describe('getAnswer — 안내형 (회귀)', () => {
-    it('완성된 문장과 이동 버튼을 함께 준다', async () => {
-      const { service } = createService();
-
-      await expect(service.getAnswer('charge-howto', USER_ID)).resolves.toEqual(
-        {
-          answer:
-            '포인트는 충전 화면에서 채울 수 있어요. 충전한 포인트로 경기 예측에 참여할 수 있어요.',
-          links: [{ label: '충전하러 가기', to: '/charge' }],
-        },
-      );
-    });
-
-    it('DB 를 보지 않는다 — 상수만 읽는다', async () => {
-      const { service, rec } = createService();
-
-      await service.getAnswer('mileage-usage', USER_ID);
-
-      expect(rec.transactionCalls).toBe(0);
-      expect(rec.betWheres).toEqual([]);
-    });
-
+  describe('getAnswer — 공통', () => {
     it('모든 질문이 빈 답변과 빈 버튼 없이 채워져 있다', async () => {
       const { service } = createService({
         events: { total: 1, rows: rows(1) },
@@ -434,7 +416,7 @@ describe('ChatbotService', () => {
       }
     });
 
-    it('데이터형 질문 셋이 이제 통과한다 — -676 이 목록에 넣었다', async () => {
+    it('데이터형 질문 셋이 통과한다 — -676 이 목록에 넣었다', async () => {
       expect(await validateId('my-bets')).toBe(true);
       expect(await validateId('open-events')).toBe(true);
       expect(await validateId('open-raffles')).toBe(true);
@@ -442,6 +424,15 @@ describe('ChatbotService', () => {
 
     it('목록에 없는 id 를 막는다 — 그 응답이 400 이다', async () => {
       expect(await validateId('nope')).toBe(false);
+    });
+
+    /*
+      **지웠던 id 를 되살리지 않는다** (`-740`). 상수에서 한 줄만 되돌아와도 화면에 답할 수
+      없는 질문이 다시 뜨므로, 실제로 있었던 두 값을 이름으로 박아 둔다.
+    */
+    it('-740 이 지운 안내형 id 둘을 막는다', async () => {
+      expect(await validateId('charge-howto')).toBe(false);
+      expect(await validateId('mileage-usage')).toBe(false);
     });
 
     it('허용 목록이 질문 테이블에서 파생된다', () => {
