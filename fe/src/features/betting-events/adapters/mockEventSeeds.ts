@@ -56,10 +56,7 @@ const MOCK_FILLER_EVENTS: MockPastEvent[] = Array.from({ length: 24 }, (_, index
 }))
 
 /** 52 부터 18 까지. 열 이름이 경기의 사실이고, 화면 순서는 `원정 → 홈` 이다. */
-export const MOCK_PAST_EVENTS: MockPastEvent[] = [
-  ...MOCK_BRANCH_EVENTS,
-  ...MOCK_FILLER_EVENTS,
-]
+export const MOCK_PAST_EVENTS: MockPastEvent[] = [...MOCK_BRANCH_EVENTS, ...MOCK_FILLER_EVENTS]
 
 /** 취소된 경기. 참가 내역이 이 경기를 취소 환불로 말한다. */
 export const MOCK_CANCELLED_EVENT_ID = '52'
@@ -141,18 +138,41 @@ export function mockTotalPool(eventId: string): string {
  *
  * 서버에는 이 값이 `game.stadium` 으로 온다. 목업에는 경기 행이 없으므로 홈 팀에서
  * 파생시킨다 — `mockGame` 이 이 표로 `stadium` 을 채운다 (S15P21A503-590).
+ *
+ * ## 🔴 아홉 값을 실서버 정식명으로 맞췄다 (S15P21A503-645)
+ *
+ * 구장 필터가 붙으면서 **이 값들이 실서버와 같은 규칙으로 걸리는지**가 중요해졌다. 정본은 AI 의
+ * `_STADIUM_ABBR_TO_FULL` 이고, 옛 목업은 거기에 **지역 접두어를 덧붙이고 띄어쓰기를 넣은** 값이었다.
+ *
+ * 처음에는 `대전`·`부산` 접두어 둘만 떼면 된다고 봤다 — 나머지는 띄어쓰기 차이뿐이고 BE 의
+ * **토큰 AND** 가 흡수하니까. **틀렸다.** 붙여 보니 `문학` 이 0건이었다.
+ *
+ * 토큰 AND 는 *검색어* 쪽을 쪼개지 저장값 쪽을 건드리지 않는다. 그런데 **별칭은 저장값을 통째로
+ * 찾는다** — `문학` → `인천SSG랜더스필드` 를 `contains` 로 보는데, 목업 값이
+ * `인천 SSG 랜더스필드`(공백 있음)라 안 걸렸다. **경로마다 의존하는 글자가 다르다.**
+ *
+ * 그래서 *"같은 규칙으로 걸리면 된다"* 를 버리고 **글자를 같게** 뒀다. 목업과 실서버가 갈릴 여지
+ * 자체가 없어진다.
+ *
+ * ⚠️ 카드에 뜨는 글자가 바뀐다 (`대전 한화생명 볼파크` → `한화생명 볼파크`,
+ * `잠실 야구장` → `잠실야구장`). **실서버가 그렇게 준다** — `-590` 이후 카드는 `game.stadium` 을
+ * 그대로 그린다.
+ *
+ * ⚠️ **`부산` 은 목업에서도 실서버에서도 0건이다.** 저장값이 `사직야구장` 이고 BE 별칭은
+ * `대전`·`문학` 둘뿐이다. `사직` 으로 쳐야 한다 — 한 줄 추가를 BE 에 물어봐야 할 자리다
+ * (S15P21A503-645 티켓 §2).
  */
 const HOME_VENUES: Record<string, string> = {
-  LG: '잠실 야구장',
-  두산: '잠실 야구장',
-  한화: '대전 한화생명 볼파크',
-  삼성: '대구 라이온즈파크',
-  KIA: '광주 기아 챔피언스 필드',
-  SSG: '인천 SSG 랜더스필드',
-  롯데: '부산 사직 야구장',
-  KT: '수원 KT 위즈파크',
-  NC: '창원 NC 파크',
-  키움: '고척 스카이돔',
+  LG: '잠실야구장',
+  두산: '잠실야구장',
+  한화: '한화생명 볼파크',
+  삼성: '대구삼성라이온즈파크',
+  KIA: '광주-기아 챔피언스필드',
+  SSG: '인천SSG랜더스필드',
+  롯데: '사직야구장',
+  KT: '수원KT위즈파크',
+  NC: '창원NC파크',
+  키움: '고척스카이돔',
 }
 
 /**
@@ -245,9 +265,7 @@ const PLACED_EVENT_ID_MAX = 57
 /** 목업 조회자가 이 경기에 이미 걸었는가. 알 수 없는 번호면 `false` 다. */
 export function mockBetPlaced(eventId: string): boolean {
   const id = Number(eventId)
-  return (
-    Number.isInteger(id) && id >= PLACED_EVENT_ID_MIN && id <= PLACED_EVENT_ID_MAX
-  )
+  return Number.isInteger(id) && id >= PLACED_EVENT_ID_MIN && id <= PLACED_EVENT_ID_MAX
 }
 
 /**
