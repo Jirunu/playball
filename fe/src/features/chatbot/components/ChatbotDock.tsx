@@ -40,10 +40,13 @@ const CORNER_GAP = 24
  *
  * ## `eventId` 를 왜 넘기나
  *
- * **답변 내용은 달라지지 않는다.** AI 는 경기와 무관하게 답하고, BE 도 `game_id` 를 보내지
- * 않는다. 이 값이 가르는 것은 **어느 경로로 부르는가** 하나다 — 지금 BE 에 이벤트에 묶이지
- * 않은 경로가 없어서, 경기 상세에서는 그 경기 경로로 부른다.
- * 요청은 `fe/docs/api/ai-questions-global-endpoint.md` 에 넣어 두었다.
+ * **그 경기에 대해 묻는 것이기 때문이다.** BE 가 이 값으로 `kbo_games.id` 를 찾아 AI 에
+ * 넘기고, 그 경기의 사전요약이 답변 근거 맨 앞에 꽂힌다(S15P21A503-719). 세션 키도
+ * `userId`+`eventId` 다(`-674`). **경로만 가르는 값이 아니다.**
+ *
+ * 그래서 **경기 상세가 아니면 자유 질문을 부를 수 없다.** 이벤트에 묶이지 않은 전역 경로는
+ * 열지 않기로 정리됐고(`fe/docs/chatbot-screen-modes.md` §2), 그 화면들은 BE 가 서빙할
+ * 고정 질문을 쓴다(`-681`). `ChatPanel` 이 화면에 따라 입력창과 고정 질문을 가른다.
  */
 export default function ChatbotDock() {
   const { status } = useAuth()
