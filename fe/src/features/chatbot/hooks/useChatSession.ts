@@ -26,11 +26,27 @@ export type ChatSession = {
 /**
  * 대화창 하나의 상태.
  *
- * ## 대화는 이 탭에만 있다
+ * ## 말풍선은 이 탭에 있고, 맥락은 서버가 쥐고 있다
  *
- * 서버는 아무것도 저장하지 않는다. `sessionId` 는 **우리가 지어낸 이름표**일 뿐이고, AI 가
- * 그 키로 최근 6턴을 기억해 줄 뿐이다. 새로고침하면 새 키가 발급되어 맥락이 초기화된다 —
- * 대화가 사라지는 것이 고장이 아니라 설계다.
+ * **둘이 따로 논다.** 화면에 쌓이는 말풍선은 여기 `messages` 뿐이라 새로고침하면 사라진다.
+ * 반면 AI 가 기억하는 **맥락은 우리 손에 없다** — 세션 키를 BE 가 `사용자`+`경기` 로 만들고
+ * (S15P21A503-674), AI 가 그 키로 최근 6턴을 들고 있다. **그래서 이 훅이 보낼 것은 질문뿐이다**
+ * — `eventId` 는 어느 경로로 부를지를 가르는 값이고 요청 본문에 들어가지 않는다.
+ *
+ * 헷갈리기 쉬운 지점을 그대로 적어 둔다.
+ *
+ * | 한 일 | 화면의 말풍선 | AI 의 맥락 |
+ * |---|---|---|
+ * | 창을 닫았다 연다 | 남는다 | 이어진다 |
+ * | 새로고침한다 | **사라진다** | 이어진다 (초기화가 아니다) |
+ * | 다른 경기로 간다 | **남는다** | **갈린다** (키가 다르다) |
+ *
+ * 마지막 줄이 어긋나 있다 — 화면에는 이전 경기 대화가 떠 있는데 AI 는 그것을 모른다.
+ * **아직 맞추지 않았다** (S15P21A503-682 에서 범위 밖으로 뺐다). 맞추려면 `eventId` 가 바뀔 때
+ * 이 훅의 상태를 비우면 된다.
+ *
+ * 맥락을 끊는 유일한 수단은 **AI 의 유휴 TTL**(S15P21A503-616)이다. 화면에서 지우는 버튼이
+ * 있어도 AI 는 기억하므로, 그런 버튼은 만들지 않았다.
  *
  * ## `crypto.randomUUID()` 를 직접 부르지 않는다
  *
@@ -44,8 +60,6 @@ export function useChatSession(eventId: string | undefined): ChatSession {
   const [error, setError] = useState<ErrorView | null>(null)
   const [canRetry, setCanRetry] = useState(false)
 
-  // 창을 닫았다 열어도 이어진다. 새 맥락은 새로고침으로만 시작된다.
-  const sessionIdRef = useRef<string>(randomUuid())
   const lastQuestionRef = useRef<string | null>(null)
 
   /*
@@ -65,7 +79,7 @@ export function useChatSession(eventId: string | undefined): ChatSession {
       setCanRetry(false)
 
       void gameInfoAdapter
-        .askQuestion({ question, sessionId: sessionIdRef.current, eventId })
+        .askQuestion({ question, eventId })
         .then((answer) => {
           setMessages((current) => [
             ...current,
