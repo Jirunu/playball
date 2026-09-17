@@ -6,8 +6,22 @@ import { REJECT_REASON_MESSAGES, type BetStatus } from '@app/shared'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { formatDateTime } from '@/app/datetime'
 import { claimPath, eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
-import { useAuth, useCurrentUserId } from '@/features/auth'
+import { authAdapter, useAuth, useCurrentUserId } from '@/features/auth'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
+/*
+  🔴 **배럴(`@/features/betting-events`)이 아니라 파일을 직접 가리킨다** (S15P21A503-735).
+
+  그 배럴은 `PublicEventDetail` 을 내보내고, 그 컴포넌트는 `features/bets` 를 여섯 군데
+  import 한다(그쪽도 같은 이유로 `@/features/bets` 배럴을 피해 파일을 직접 부른다). 여기서
+  배럴을 거치면 **`bets ↔ betting-events` 순환**이 된다 — `game-info/lib/teamAccent.ts` 가
+  같은 함정을 같은 방법으로 피하고 있다.
+
+  `teamColor.ts` 는 사실상 leaf 다 — `betting-events/model/types` 만 보고 그 파일은
+  `@app/shared` 만 본다. 파일 수준 순환은 없다.
+
+  ⚠️ 소비처가 **둘**이 되면 `game-info` 처럼 재수출 파일로 모은다. 지금은 하나다.
+*/
+import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 // ClaimStatus 의 정의는 features/claims 에 있고, model/types 가 재수출한다.
 import type {
@@ -107,13 +121,44 @@ const SWEEP_MS = 900
 /** 반지름 25 짜리 원의 둘레. `strokeDasharray` 가 이 길이를 기준으로 조각을 자른다. */
 const PIE_CIRCUMFERENCE = 157.08
 
-/** 공 한 개. 맞힌 것은 네이비로 채우고, 빗나간 것은 테두리만 남긴다. */
+/**
+ * 공 한 개. **맞힘과 빗나감을 색이 아니라 `채움 여부` 로 가른다** (S15P21A503-735).
+ *
+ * 둘 다 응원 구단 색을 쓰고, 맞힌 것은 그 색으로 **채우고** 빗나간 것은 **테두리만** 남긴다.
+ * 빗나간 공까지 구단색으로 두는 것은 사용자 결정이다 — 회색으로 두면 "내 팀 색" 이라는
+ * 목적에서 한 군데가 빠진다. 구분은 채움이 맡는다.
+ *
+ * 색은 **호출부가 인라인 `style` 로 채운다.** 구단색은 디자인 토큰이 아니라 데이터라
+ * 유틸리티 클래스로 만들 수 없다 (`teamColor.ts` 의 판단).
+ */
 const DOT_BASE =
   // 링크는 기본이 inline 이라 size 가 먹지 않는다. block 으로 바꿔야 원이 된다.
-  'block size-7 rounded-full outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
-// 실밥 색은 `currentColor` 라 여기서 글자색으로 정한다. 네이비 공에는 흰 실, 흰 공에는 네이비.
-const DOT_HIT = `${DOT_BASE} border border-navy bg-navy text-n-0 hover:bg-navy-l1`
-const DOT_MISS = `${DOT_BASE} border border-n-400 bg-n-0 text-navy hover:bg-n-50`
+  'block size-7 rounded-full border outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+// 실밥 색은 `currentColor` 라 글자색으로 정한다. 채운 공에는 흰 실, 빈 공에는 그 색 그대로.
+const DOT_HIT = `${DOT_BASE} text-n-0`
+const DOT_MISS = `${DOT_BASE} bg-n-0 hover:bg-n-50`
+
+/**
+ * 응원 구단이 없을 때(미선택 · 색표에 없는 팀)의 색. **지금까지의 화면 그대로**다.
+ *
+ * 맞힘은 네이비 채움, 빗나감은 회색 테두리 + 네이비 실밥. 구단색이 있을 때와 달리 빗나간
+ * 공의 테두리가 회색인데, **폴백은 "원래 화면" 이어야** 미선택 회원에게 아무것도 안 바뀐다.
+ */
+const DOT_HIT_FALLBACK = 'border-navy bg-navy hover:bg-navy-l1'
+const DOT_MISS_FALLBACK = 'border-n-400 text-navy'
+
+/**
+ * 구단색을 쓸 때의 인라인 `style`.
+ *
+ * 채운 공은 면과 테두리를 같은 색으로, 빈 공은 테두리와 **실밥(`color`)** 을 그 색으로.
+ * `hover:bg-*` 유틸리티는 인라인 `style` 을 못 덮으므로 채운 공의 호버는
+ * `hover:brightness-95` 가 맡는다 (`BettingEventCard` 가 같은 문제를 같은 방법으로 풀었다).
+ */
+function dotStyle(isHit: boolean, accent: string): { [key: string]: string } {
+  return isHit
+    ? { backgroundColor: accent, borderColor: accent }
+    : { borderColor: accent, color: accent }
+}
 
 /** 마우스를 올렸을 때만 드러나는 야구공 실밥. 평소에는 민 원이다. */
 const DOT_SEAM =
@@ -275,36 +320,64 @@ function TxRecord({ bet }: { bet: MyBet }) {
  * 경기라면 `ClaimPage` 가 받을 것이 있는지 없는지를 말해 준다. 아래 카드의 버튼도 같은
  * 규칙이다 (`CLAIM_LINK_LABELS`, S15P21A503-734).
  */
-function DotRows({ bets, className = '' }: { bets: MyBet[]; className?: string }) {
+function DotRows({
+  accent,
+  bets,
+  className = '',
+}: {
+  /** 응원 구단 색. `undefined` 면 네이비 폴백 (`DOT_*_FALLBACK`). */
+  accent: string | undefined
+  bets: MyBet[]
+  className?: string
+}) {
   return (
     <ul className={`${className} mx-auto grid w-fit grid-cols-15 gap-2.5`}>
-      {bets.map((bet) => (
-        <li className="group relative" key={bet.eventId}>
-          <Link
-            aria-label={`${bet.eventTitle} ${bet.isHit === true ? '적중' : '빗나감'}`}
-            className={bet.isHit === true ? DOT_HIT : DOT_MISS}
-            to={claimPath(bet.eventId)}
-          >
-            {/* 야구공 실밥 두 줄. 원 안쪽으로 휘어야 공처럼 보인다. */}
-            <svg
-              aria-hidden="true"
-              className={DOT_SEAM}
-              fill="none"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeWidth="1.6"
-              viewBox="0 0 24 24"
+      {bets.map((bet) => {
+        const isHit = bet.isHit === true
+        const base = isHit ? DOT_HIT : DOT_MISS
+        const fallback = isHit ? DOT_HIT_FALLBACK : DOT_MISS_FALLBACK
+
+        return (
+          <li className="group relative" key={bet.eventId}>
+            <Link
+              aria-label={`${bet.eventTitle} ${isHit ? '적중' : '빗나감'}`}
+              className={
+                accent === undefined
+                  ? `${base} ${fallback}`
+                  : `${base}${isHit ? ' hover:brightness-95' : ''}`
+              }
+              style={accent === undefined ? undefined : dotStyle(isHit, accent)}
+              to={claimPath(bet.eventId)}
             >
-              <path d="M7.5 3.5c2.6 4.6 2.6 12.4 0 17" />
-              <path d="M16.5 3.5c-2.6 4.6-2.6 12.4 0 17" />
-            </svg>
-            <span className="sr-only">{bet.eventTitle}</span>
-          </Link>
-          <span aria-hidden="true" className={DOT_TOOLTIP}>
-            {bet.eventTitle}
-          </span>
-        </li>
-      ))}
+              {/* 야구공 실밥 두 줄. 원 안쪽으로 휘어야 공처럼 보인다. */}
+              <svg
+                aria-hidden="true"
+                className={DOT_SEAM}
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeWidth="1.6"
+                viewBox="0 0 24 24"
+              >
+                <path d="M7.5 3.5c2.6 4.6 2.6 12.4 0 17" />
+                <path d="M16.5 3.5c-2.6 4.6-2.6 12.4 0 17" />
+              </svg>
+              <span className="sr-only">{bet.eventTitle}</span>
+            </Link>
+            {/*
+            🔴 **툴팁은 구단색을 따르지 않는다** (S15P21A503-735). 네이비 고정이다.
+
+            여기만 **읽어야 하는 글자**라 기준이 다르다 — 도형은 비문자 3:1 이면 되는데
+            글자는 본문 4.5:1 이 필요하고, `teamColor.ts` 대비표에서 한화(#FC4E00)가 3.37 ·
+            KIA 가 4.64 다. 한화는 글자를 네이비로 바꿔도 3.64 로 여전히 미달이라
+            **글자색으로는 풀 수 없다** (S15P21A503-721 이 같은 값을 같은 결론으로 정리했다).
+          */}
+            <span aria-hidden="true" className={DOT_TOOLTIP}>
+              {bet.eventTitle}
+            </span>
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -354,6 +427,43 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
 
     return () => controller.abort()
   }, [userId])
+
+  /*
+    응원 구단 색 (S15P21A503-735).
+
+    🔴 **`useAuth()` 로는 알 수 없다.** 그 컨텍스트의 `AuthUser` 는 `userId`·`nickname`·
+    `walletAddress`·`role` 네 개뿐이고, `supportedTeam` 은 `MyProfile`(본인 조회)에만 있다.
+
+    ⚠️ **필드 하나를 위해 프로필 전체를 한 번 더 읽는다.** `AuthUser` 에 얹으면 이 요청이
+    사라지는데 **하지 않았다** — 인증 도메인의 타입·어댑터·파서를 건드리는 일이고 그 파일들은
+    S15P21A503-730 이 방금 손댔다. 색 하나 때문에 남의 영역을 고칠 범위가 아니다.
+
+    **실패해도 화면을 깨지 않는다.** 위 공 조회와 같은 판단이다 — 색은 네이비로 떨어지면
+    되고, 오류 문구를 하나 더 띄울 자리가 아니다.
+  */
+  const [supportedTeam, setSupportedTeam] = useState<string | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    void authAdapter.getMyProfile(userId, controller.signal).then(
+      (profile) => {
+        if (!controller.signal.aborted) setSupportedTeam(profile.supportedTeam)
+      },
+      () => {
+        if (!controller.signal.aborted) setSupportedTeam(null)
+      },
+    )
+
+    return () => controller.abort()
+  }, [userId])
+
+  /*
+    🔴 **모르는 팀에는 색을 지어내지 않는다.** `teamColorOf` 가 `undefined` 를 주는 경우는
+    둘이다 — 응원 구단 미선택(`null`)과 색표에 없는 팀. 그 함수의 주석이 *"폴백은 부르는 쪽이
+    고른다"* 고 정했고, 이 화면의 폴백은 **지금까지의 화면**, 즉 네이비다.
+  */
+  const accent = teamColorOf(supportedTeam ?? '')
 
   /*
     접힌 줄이 얼마나 높은지는 **그려 보기 전에는 모른다** — 공 수에 따라 줄 수가 달라진다.
@@ -462,7 +572,7 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
           {preview.length === 0 ? null : (
             <>
               {/* 각주와의 간격은 공 위에 뜨는 이름이 들어갈 자리다. 좁히면 글자가 겹친다. */}
-              <DotRows bets={preview} className="mt-10" />
+              <DotRows accent={accent} bets={preview} className="mt-10" />
 
               {/*
                 접히는 자리. **잰 높이로 움직인다.**
@@ -485,7 +595,7 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
                     윗줄 쪽에서 잘린다** — 그 글자는 공보다 위에 그려지기 때문이다.
                   */}
                   <div className="pt-2.5" ref={restRef}>
-                    <DotRows bets={rest} />
+                    <DotRows accent={accent} bets={rest} />
                   </div>
                 </div>
               )}
@@ -541,14 +651,33 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
 
             남은 조각은 흰색이다. 라임으로 두면 바탕에 묻혀 원이 반쪽으로만 보인다.
           */}
-          <svg aria-hidden="true" height="176" viewBox="0 0 100 100" width="176">
+          {/*
+            🔴 **크기를 픽셀로 못 박지 않는다** (S15P21A503-735). `width="176" height="176"`
+            이었는데, 375px 에서 **라임 면보다 넓어 카드 밖으로 삐져나왔다** — 면이
+            `w-1/3 shrink-0` 라 약 114px 인데 그 안에 `px-6`(48px) + 176px 이 들어가 있었다.
+            `viewBox` 가 비율을 지키므로 `w-full` 로 두면 면에 맞춰 줄어들고, `max-w-44`(176px)
+            가 넓은 화면에서 지금 크기를 넘지 않게 막는다.
+
+            ⚠️ **원그래프 크기가 카드 높이를 정한다.** 왼쪽 칸의 `pt-17` 이 이 크기에 맞춰
+            잡힌 값이라(그 주석 참고), 크기를 더 바꾸면 그 값도 다시 잡아야 한다. `max-w-44`
+            는 지금 크기와 같아서 넓은 화면의 높이는 그대로다.
+          */}
+          <svg
+            aria-hidden="true"
+            className="mx-auto block h-auto w-full max-w-44"
+            viewBox="0 0 100 100"
+          >
             <circle cx="50" cy="50" fill="none" r="25" stroke="#FFFFFF" strokeWidth="50" />
             <circle
               cx="50"
               cy="50"
               fill="none"
               r="25"
-              stroke="#17355F"
+              /*
+                구단색 채움. 없으면 네이비(`#17355F`)로 떨어진다 — `@theme` 토큰이 아니라
+                하드코딩인 것은 `stroke` 가 CSS 변수를 못 받던 자리를 그대로 이어받은 것이다.
+              */
+              stroke={accent ?? '#17355F'}
               strokeDasharray={`${(sweptRate * PIE_CIRCUMFERENCE).toFixed(2)} ${PIE_CIRCUMFERENCE}`}
               strokeWidth="50"
               transform="rotate(-90 50 50)"
