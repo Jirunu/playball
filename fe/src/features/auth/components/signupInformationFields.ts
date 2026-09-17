@@ -1,15 +1,33 @@
+import { KBO_TEAMS, type KboTeamCode } from '@app/shared'
+
 import type { SignUpRequest } from '@/features/auth'
 
 export type SignupInformationKey =
-  'loginId' | 'password' | 'passwordConfirmation' | 'nickname' | 'email' | 'phone'
+  | 'loginId'
+  | 'password'
+  | 'passwordConfirmation'
+  | 'nickname'
+  | 'supportedTeam'
+  | 'email'
+  | 'phone'
 
 type SignupRequestInformation = Pick<
   SignUpRequest,
   'loginId' | 'password' | 'nickname' | 'email' | 'phone'
 >
 
+/**
+ * 화면이 들고 있는 값.
+ *
+ * 🔴 **`supportedTeam` 만 요청 타입에서 가져오지 않는다.** 요청에서는 선택 입력
+ * (`KboTeamCode | undefined`)인데 폼은 **미선택을 표현할 값**이 필요하고, DOM 의 값은 늘
+ * 문자열이다. `undefined` 를 상태에 두면 제어 컴포넌트가 비제어로 바뀐다.
+ *
+ * 그래서 폼 안에서는 `''` 가 미선택이고, **보낼 때 키를 뺀다**
+ * (`SignupSubmitStep`, S15P21A503-725).
+ */
 export type SignupInformationDraft = Readonly<
-  SignupRequestInformation & { passwordConfirmation: string }
+  SignupRequestInformation & { passwordConfirmation: string; supportedTeam: string }
 >
 
 export type SignupInformationField = {
@@ -20,6 +38,15 @@ export type SignupInformationField = {
   type: 'text' | 'password' | 'email' | 'tel'
   autoComplete: string
   maxLength?: number
+  /**
+   * 고르는 칸으로 그린다. 없으면 입력창이다 (S15P21A503-725).
+   *
+   * 필드 목록에 종류를 더한 이유는 **라벨·설명·오류·폭 규칙을 한 자리에 유지**하기
+   * 위해서다. 구단 칸만 따로 그리면 같은 마크업이 두 벌이 되고 한쪽만 고쳐진다.
+   */
+  control?: 'select'
+  /** `control: 'select'` 일 때 쓴다. 첫 항목이 미선택이다. */
+  options?: readonly { value: string; label: string }[]
   /**
    * 입력창 최대 폭. 폭 자체가 "얼마나 입력하면 되는지" 알려주는 신호다.
    * 전부 같은 폭이면 아무 정보도 주지 않고, 짧은 값에도 넓은 칸을 내주면
@@ -74,6 +101,27 @@ export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
     maxLength: 50,
   },
   {
+    key: 'supportedTeam',
+    width: 'max-w-xs',
+    control: 'select',
+    /*
+      목록을 여기서 만들지 않는다 — `@app/shared` 의 `KBO_TEAMS` 가 정본이고,
+      `users.supportedTeam` 이 저장하는 값도 그 `code` 다 (S15P21A503-617).
+
+      ⚠️ 표시는 정식명(`name`), 보내는 값은 축약명(`code`)이다. 화면에 `LG` 만 띄우면
+      무엇을 고르는지 덜 분명하고, 서버는 축약명만 받는다.
+    */
+    options: [
+      { value: '', label: '선택 안 함' },
+      ...KBO_TEAMS.map((team) => ({ value: team.code, label: team.name })),
+    ],
+    label: '응원 구단',
+    placeholder: '',
+    description: '선택 사항이에요. 나중에 내 정보에서 바꿀 수 있어요.',
+    type: 'text',
+    autoComplete: 'off',
+  },
+  {
     key: 'email',
     width: 'max-w-sm',
     label: '이메일',
@@ -96,12 +144,27 @@ export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
   },
 ]
 
+/**
+ * 폼의 문자열을 **보낼 수 있는 구단 코드**로 좁힌다 (S15P21A503-725).
+ *
+ * 미선택(`''`)도, 목록에 없는 값도 `undefined` 가 된다 — 호출부는 그때 **키를 빼고**
+ * 보낸다. 서버의 `@IsIn` 이 빈 문자열을 400 으로 막기 때문이다.
+ *
+ * `find` 로 찾는 것은 단언(`as`)을 쓰지 않기 위해서다. `KBO_TEAMS` 가 `as const` 라
+ * `team.code` 의 타입이 이미 `KboTeamCode` 다.
+ */
+export function toSupportedTeam(value: string): KboTeamCode | undefined {
+  return KBO_TEAMS.find((team) => team.code === value)?.code
+}
+
 export function createEmptySignupInformation(): SignupInformationDraft {
   return {
     loginId: '',
     password: '',
     passwordConfirmation: '',
     nickname: '',
+    // 미선택. 보낼 때 키가 빠진다 (S15P21A503-725).
+    supportedTeam: '',
     email: '',
     phone: '',
   }

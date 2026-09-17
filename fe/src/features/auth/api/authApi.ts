@@ -72,6 +72,8 @@ export function parseMyProfile(value: unknown): MyProfile {
   return {
     ...user,
     address: optionalString(value.address),
+    // 미선택이면 서버가 `null` 을 준다 (S15P21A503-620). 안 주는 배포에서도 막지 않는다.
+    supportedTeam: optionalString(value.supportedTeam),
     email: value.email,
     phone: value.phone,
     pointBalance: value.pointBalance,

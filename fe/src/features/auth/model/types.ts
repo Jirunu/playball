@@ -7,7 +7,7 @@
 // 🔴 나머지 인증 DTO(AuthUser·MyProfile 등)는 여전히 프론트 것이다. 화면 전용 모양이
 // 섞여 있어 공유 패키지로 올릴지는 별도 판단이 필요하다 — 역할 하나가 옮겨 갔다고
 // 전부 따라가야 한다는 뜻이 아니다.
-import { USER_ROLES, type UserRole } from '@app/shared'
+import { USER_ROLES, type KboTeamCode, type UserRole } from '@app/shared'
 
 export { USER_ROLES }
 export type { UserRole }
@@ -34,6 +34,14 @@ export type MyProfile = AuthUser & {
    * 채우는 경로는 `PATCH /users/{userId}`(S15P21A503-621)이고 그 화면은 아직 없다.
    */
   address: string | null
+  /**
+   * 응원 구단 코드. **`null` 이 미선택이다** (S15P21A503-620·-725).
+   *
+   * 값은 `@app/shared` 의 `KBO_TEAMS[].code` — **한글 축약명**(`'LG'` · `'한화'`)이고
+   * `kbo_games` 의 팀명과 같은 문자열이다. `KboTeamCode` 로 좁히지 않는 것은 **서버가
+   * 주는 값이기 때문**이다. 좁히면 KBO 가 팀을 늘렸을 때 파서가 던진다.
+   */
+  supportedTeam: string | null
   email: string
   phone: string
   /**
@@ -108,6 +116,15 @@ export type SignUpRequest = {
     빈 문자열이 실리고, **BE 는 빈 문자열을 400 으로 막는다**(`@Length(1, 255)` 가 살아 있다).
     키가 없어야 `NULL` 로 저장된다.
   */
+  /**
+   * 응원 구단 코드. **선택 입력이다** — 보내지 않으면 미선택(`NULL`)으로 저장된다
+   * (S15P21A503-619).
+   *
+   * 🔴 **빈 문자열을 보내면 400 이다.** 서버의 `@IsIn(KBO_TEAM_CODES)` 목록에 `''` 가
+   * 없다. 주소(S15P21A503-652)와 같은 함정이고, 그래서 **고르지 않았으면 키를 빼고
+   * 보낸다** — 그 처리는 `SignupSubmitStep` 한 곳에서만 한다.
+   */
+  supportedTeam?: KboTeamCode
   email: string
   phone: string
   /** 소문자 주소로 보낸다. */
