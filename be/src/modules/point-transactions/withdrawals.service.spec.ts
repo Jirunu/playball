@@ -779,6 +779,62 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       expect(item.createdAt).toBe(createdAt.toISOString());
     });
 
+    it('🔴 아직 안 나간 인출은 회수 예정 시각을 준다 (S15P21A503-613)', async () => {
+      const deadline = new Date('2026-09-07T08:51:12.482Z');
+      const { prisma, ptFindFirst } = makePrisma({
+        row: {
+          id: WITHDRAWAL_ID,
+          status: 'REQUESTED',
+          amount: 5000n,
+          createdAt: new Date('2026-09-07T08:41:12.482Z'),
+          chainId: null,
+          txHash: null,
+          failReason: null,
+          deadline,
+        },
+      });
+      const service = makeService(prisma, new FakeRelayer());
+
+      const item = await service.getMyWithdrawal(user, '42');
+
+      // 잔액이 실제로 풀리는 시각은 복구 임계(30분)가 아니라 서명 마감이다 —
+      // 배출기가 마감을 지나는 즉시 예약을 푼다.
+      expect(item.recoverBy).toBe(deadline.toISOString());
+      // 마감을 읽지 않으면 계산할 수 없다. select 에서 빠지면 이 필드는 조용히 null 이
+      // 되므로, 모의 행에 deadline 이 들어 있다는 것만으로는 잡히지 않는다.
+      const [[query]] = ptFindFirst.mock.calls as [
+        [{ select: Record<string, boolean> }],
+      ];
+      expect(query.select.deadline).toBe(true);
+    });
+
+    it('🔴 이미 보낸 건과 끝난 건은 회수 대상이 아니다 (S15P21A503-613)', async () => {
+      for (const row of [
+        // 체인에 나갔다 — 배출기가 집지 않고, 되돌릴지는 논스 판정이 정한다.
+        { status: 'REQUESTED', txHash: TX_HASH },
+        // 이미 종결됐다 — 풀 예약이 없다.
+        { status: 'COMPLETED', txHash: TX_HASH },
+        { status: 'FAILED', txHash: null },
+      ]) {
+        const { prisma } = makePrisma({
+          row: {
+            id: WITHDRAWAL_ID,
+            amount: 5000n,
+            createdAt: new Date('2026-09-07T08:41:12.482Z'),
+            chainId: CHAIN_ID,
+            failReason: null,
+            deadline: new Date('2026-09-07T08:51:12.482Z'),
+            ...row,
+          },
+        });
+        const service = makeService(prisma, new FakeRelayer());
+
+        const item = await service.getMyWithdrawal(user, '42');
+
+        expect(item.recoverBy).toBeNull();
+      }
+    });
+
     it('남의 줄·없는 줄·충전 줄은 모두 같은 404 다', async () => {
       const { prisma } = makePrisma({ row: null });
       const service = makeService(prisma, new FakeRelayer());
