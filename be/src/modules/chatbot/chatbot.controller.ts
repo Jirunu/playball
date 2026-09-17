@@ -19,6 +19,8 @@
 
 import { Controller, Get, Header, Param } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
+import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ChatbotService } from './chatbot.service';
 import { ChatbotAnswerDto } from './dto/chatbot-answer.response.dto';
@@ -42,8 +44,8 @@ export class ChatbotController {
       '⚠️ **경기 상세 밖 화면에서 쓴다.** 경기 기록 질문은 자유 질의응답' +
       '(`POST /betting-events/{id}/ai-questions`)이 받는다. 겹치는 영역을 두지 않았다.\n\n' +
       '**배열 순서가 곧 표시 순서다** — 화면은 받은 순서대로 그린다.\n\n' +
-      '⚠️ **개수를 가정하지 않는다.** 지금은 안내형 둘뿐이고 S15P21A503-676 이 실데이터 ' +
-      '질문 셋을 더한다.',
+      '⚠️ **개수를 가정하지 않는다.** 지금은 다섯이다 — 안내형 둘(충전·마일리지)과 ' +
+      '실데이터 셋(내 베팅·열린 경기·응모 가능, S15P21A503-676).',
   })
   @ApiEnvelope(ChatbotQuestionsDto, { description: '조회 성공' })
   @ApiErrorEnvelope(
@@ -68,9 +70,13 @@ export class ChatbotController {
     description:
       '**로그인이 필요하다.**\n\n' +
       '**문장이 완성된 채로 온다.** 화면은 말풍선에 그대로 넣는다 — 숫자 포맷까지 서버가 ' +
-      '끝낸다. **목록형 응답을 만들지 않는다**(§4-2) — *"지금 열린 경기 뭐 있어?"* 에 경기를 ' +
-      '카드로 나열하는 대신 문장 하나로 요약하고 목록 화면으로 링크를 건다.\n\n' +
-      '`link` 는 **없을 수 있다.** 답을 들은 사람이 다음에 갈 곳이 있을 때만 붙는다.\n\n' +
+      '끝낸다.\n\n' +
+      '🔴 **`links` 는 배열이고 개수를 가정하면 안 된다** (S15P21A503-676). 안내형 질문은 ' +
+      '1개지만 *"지금 열린 경기 뭐 있어?"* · *"응모할 수 있는 거 있어?"* 는 **항목마다 ' +
+      '버튼 하나**가 붙어 최대 6개다 — 마감 임박순 5개에, 더 있으면 목록 화면 버튼이 하나 ' +
+      '더 붙는다. `-675` 때는 이 자리가 `link` 단수였다.\n\n' +
+      '**여전히 목록형 응답은 아니다**(§4-2) — 버튼이 싣는 것은 `label` 과 `to` 뿐이고 ' +
+      '풀·배당률·마감시각은 나가지 않는다. 늘어난 것은 개수이지 한 항목의 정보가 아니다.\n\n' +
       '⚠️ `Cache-Control: private, no-store` 로 나간다 — 개인 데이터가 실리는 경로다.\n\n' +
       '**AI 를 부르지 않는다.** 이름이 챗봇이지만 LLM 이 관여하지 않아 빠르고, ' +
       '`isGuardrailTriggered` 같은 필드도 없다.',
@@ -87,7 +93,11 @@ export class ChatbotController {
     401,
     '로그인이 필요하다(UNAUTHORIZED) 또는 토큰이 만료됐다(TOKEN_EXPIRED).',
   )
-  getAnswer(@Param() params: QuestionIdParamDto): ChatbotAnswerDto {
-    return this.chatbotService.getAnswer(params.id);
+  // `userId` 를 서비스가 받는다 — 같은 URL 이 사용자마다 다른 답을 주는 경로다.
+  getAnswer(
+    @Param() params: QuestionIdParamDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<ChatbotAnswerDto> {
+    return this.chatbotService.getAnswer(params.id, BigInt(user.userId));
   }
 }
