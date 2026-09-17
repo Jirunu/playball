@@ -7,6 +7,7 @@ import { useCurrentUserId } from '@/features/auth'
 import { MileageHistory } from '@/features/mileage'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
+import { recoverNotice, withdrawalAdapter } from '@/features/point-withdrawal'
 import type {
   HistoryAsset,
   HistoryDirection,
@@ -44,6 +45,14 @@ const PENDING_STATUSES: readonly PointTransactionStatus[] = ['REQUESTED', 'PAID'
  */
 const POLL_INTERVAL_MS = 3000
 const POLL_TIMEOUT_MS = 60_000
+
+/**
+ * 회수 예정 문구를 다시 세는 간격 (S15P21A503-709).
+ *
+ * 문구가 분 단위라 1초마다 다시 그릴 이유가 없다 — 이벤트 카드의 카운트다운(1초)과 값이 다른
+ * 것은 그래서다. 이 타이머는 화면만 다시 그리고 **조회를 부르지 않는다.**
+ */
+const RECOVER_TICK_MS = 30_000
 
 /** 한 쪽에 보여줄 줄 수. 첫 값이 기본이다. */
 const PAGE_SIZES = [5, 10, 20] as const
@@ -114,6 +123,55 @@ function statusLabel(row: WalletHistoryRow): string {
 function statusTone(row: WalletHistoryRow): string {
   if (row.direction === 'WITHDRAW' && row.status === 'REQUESTED') return 'text-pending'
   return STATUS_TONES[row.status]
+}
+
+/**
+ * 아직 체인에 나가지 않은 인출 줄 (S15P21A503-709).
+ *
+ * 배출기(`withdrawal-send.scheduler.ts`)가 집어가기 전이라 **묶인 금액이 자동 회수 대상**인
+ * 상태다. 백엔드가 `recoverBy` 를 채우는 조건과 같은 조건을 여기서도 쓴다 — 조건이 갈리면
+ * 물어볼 필요가 없는 줄까지 묻거나, 물어야 할 줄을 빠뜨린다.
+ */
+function isUnsentWithdrawal(row: WalletHistoryRow): boolean {
+  return row.direction === 'WITHDRAW' && row.status === 'REQUESTED' && row.txHash === null
+}
+
+/**
+ * 회수 예정 시각을 줄 단위로 받아 온다 (S15P21A503-709).
+ *
+ * 🔴 **원장 응답에는 `recoverBy` 가 없다.** 그 칸은 인출 전용 API 에만 있어서
+ * (`GET /users/{id}/withdrawals/{id}`, S15P21A503-613) 대상 줄만 골라 한 번 더 묻는다. 두
+ * API 의 `id` 는 **같은 원장 줄 ID** 라 그대로 이어 붙일 수 있다 — 백엔드 DTO 가
+ * *"같은 줄을 두 경로에서 볼 수 있다. 의도된 중복이다"* 라고 적어 두었다.
+ *
+ * **id 당 한 번만 묻는다.** `recoverBy` 는 접수 때 정해져 변하지 않는데 이 표는 3초마다 다시
+ * 읽으므로, 그때마다 물으면 요청이 대상 줄 수만큼 계속 늘어난다.
+ *
+ * 실패는 삼킨다 — 안내가 없는 것이 내역 표가 죽는 것보다 낫다. 다만 **끊긴 요청은 물어본
+ * 것으로 치지 않는다**. 표가 3초마다 다시 조회하면서 직전 요청을 끊는데, 그것까지 물어본
+ * 것으로 세면 안내가 영영 안 뜬다.
+ */
+function loadRecoverBys(
+  userId: string,
+  rows: WalletHistoryRow[],
+  asked: Set<string>,
+  signal: AbortSignal,
+  onLoaded: (id: string, recoverBy: string) => void,
+): void {
+  for (const row of rows) {
+    if (!isUnsentWithdrawal(row) || asked.has(row.id)) continue
+    asked.add(row.id)
+
+    void withdrawalAdapter
+      .getWithdrawal(userId, row.id, signal)
+      .then((receipt) => {
+        if (signal.aborted || receipt.recoverBy === null) return
+        onLoaded(row.id, receipt.recoverBy)
+      })
+      .catch((cause: unknown) => {
+        if (cause instanceof DOMException && cause.name === 'AbortError') asked.delete(row.id)
+      })
+  }
 }
 
 const SELECT =
@@ -202,6 +260,10 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
   const [pageNumber, setPageNumber] = useState(1)
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZES[0])
   const [error, setError] = useState<ErrorView | null>(null)
+  /** 아직 안 나간 인출 줄의 회수 예정 시각. 원장에 없는 값이라 줄 단위로 채운다 (`-709`). */
+  const [recoverBys, setRecoverBys] = useState<Record<string, string>>({})
+  /** 이미 물어본 줄. 값이 `null` 이었거나 실패한 줄도 여기 남아 다시 묻지 않는다. */
+  const askedRecoverRef = useRef(new Set<string>())
   // 재시도 트리거. 같은 값으로 setState 하면 effect 가 다시 돌지 않는다.
   const [retryCount, setRetryCount] = useState(0)
   // 자동 갱신 트리거. 확정 전 줄이 남아 있는 동안만 올라간다.
@@ -277,6 +339,17 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
         setRows(value.items)
         setTotalPages(value.totalPages)
         setError(null)
+
+        // 원장에 없는 칸 하나를 인출 API 에서 마저 받아 온다 (S15P21A503-709).
+        loadRecoverBys(
+          userId,
+          value.items,
+          askedRecoverRef.current,
+          controller.signal,
+          (id, recoverBy) => {
+            setRecoverBys((previous) => ({ ...previous, [id]: recoverBy }))
+          },
+        )
 
         /*
           진행 중인 줄이 있는 흐름에서는 **잔액도 함께 움직인다** — 충전 확정은 잔액을 올리고,
@@ -464,6 +537,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
                 setError(null)
                 setRetryCount((value) => value + 1)
               }}
+              recoverBys={recoverBys}
               rows={rows}
             />
           </div>
@@ -556,14 +630,33 @@ type HistoryBodyProps = {
   onRetry: () => void
   /** 마지막 쪽을 앞쪽과 같은 키로 맞추기 위해 덧댈 빈 줄 수. */
   blankRows: number
+  /** 아직 안 나간 인출 줄의 회수 예정 시각 (id → ISO). 없는 줄은 안내를 그리지 않는다. */
+  recoverBys: Record<string, string>
 }
 
-function HistoryBody({ rows, error, onRetry, blankRows }: HistoryBodyProps) {
+function HistoryBody({ rows, error, onRetry, blankRows, recoverBys }: HistoryBodyProps) {
   /*
     펼친 줄은 하나만 둔다. 여럿이 동시에 열리면 표가 얼마나 길어질지 예측이 안 된다.
     쪽을 넘기면 이 id 를 가진 줄이 사라지므로 따로 닫지 않아도 닫힌다.
   */
   const [openId, setOpenId] = useState<string | null>(null)
+  /*
+    회수 예정 문구가 세는 기준 시각.
+
+    **렌더 중에 `Date.now()` 를 부르지 않는다** — 줄마다 부르면 한 표 안에서 기준이 어긋나고
+    렌더가 순수하지 않아진다 (`PublicEventList` 도 같은 이유로 `now` 를 상태로 둔다).
+
+    이 타이머는 **다시 조회하지 않는다.** 표의 자동 갱신(3초)은 60초에서 멈추는데, 그 뒤에도
+    남은 시간은 계속 줄어야 한다.
+  */
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(Date.now())
+    }, RECOVER_TICK_MS)
+
+    return () => clearInterval(timer)
+  }, [])
 
   if (error !== null) {
     return (
@@ -634,6 +727,11 @@ function HistoryBody({ rows, error, onRetry, blankRows }: HistoryBodyProps) {
             */
             const rowKey = `${row.direction}-${row.id}`
             const isOpen = openId === rowKey
+            /*
+              회수 예정은 **아직 안 나간 인출 줄에만** 그린다. 전송이 나가면 `recoverBy` 는
+              `null` 이 되는데, 받아 둔 값을 계속 쓰면 이미 뜻이 없어진 약속을 보여주게 된다.
+            */
+            const notice = isUnsentWithdrawal(row) ? recoverNotice(recoverBys[row.id], now) : null
 
             return (
               <Fragment key={rowKey}>
@@ -654,6 +752,11 @@ function HistoryBody({ rows, error, onRetry, blankRows }: HistoryBodyProps) {
                     {row.status === FAILED && row.failReason !== null ? (
                       <span className="text-n-400"> · {row.failReason}</span>
                     ) : null}
+                    {/*
+                      회수 예정도 같은 자리에 이어 붙인다. 아랫줄로 내리면 이 줄만 키가 커지고,
+                      그 8px 이 세로로 훑는 표에서 줄이 어긋나 보이게 한다.
+                    */}
+                    {notice === null ? null : <span className="text-n-400"> · {notice}</span>}
                   </td>
                   <td className={CELL}>
                     {/*

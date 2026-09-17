@@ -12,6 +12,7 @@ import {
   useWalletBinding,
 } from '@/features/auth'
 import { withdrawalAdapter } from '@/features/point-withdrawal/adapters/withdrawalAdapter'
+import { recoverNotice } from '@/features/point-withdrawal/lib/recoverNotice'
 import { toSubmitRequest } from '@/features/point-withdrawal/lib/toSubmitRequest'
 import { checkWithdrawAmount, formatPoint } from '@/features/point-withdrawal/lib/withdrawAmount'
 import type { WithdrawalReceipt } from '@/features/point-withdrawal/model/types'
@@ -567,6 +568,12 @@ function WithdrawConfirmForm({
 const POLL_INTERVAL_MS = 3000
 
 /**
+ * 회수 예정 문구를 다시 세는 간격 (S15P21A503-709). 문구가 분 단위라 더 자주 그릴 이유가
+ * 없다. 화면만 다시 그리고 **조회를 부르지 않는다.**
+ */
+const RECOVER_TICK_MS = 30_000
+
+/**
  * 상한을 **횟수가 아니라 경과 시간**으로 잰다. 브라우저가 숨겨진 탭의 타이머를 조여서,
  * 횟수로 세면 다른 탭을 보는 동안 상한이 몇 배로 늘어난다 (충전 화면과 같은 판단).
  */
@@ -576,9 +583,22 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
   const userId = useCurrentUserId()
   const [receipt, setReceipt] = useState(initial)
   const [isDelayed, setIsDelayed] = useState(false)
+  /*
+    회수 예정 문구가 세는 기준 시각. **렌더 중에 `Date.now()` 를 부르지 않는다** — 렌더가
+    순수하지 않아진다. 폴링(3초)은 60초에서 멈추지만 남은 시간은 그 뒤에도 줄어야 한다.
+  */
+  const [now, setNow] = useState(() => Date.now())
   const [balance, setBalance] = useState<string | null>(null)
 
   const isPending = receipt.status === 'REQUESTED'
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(Date.now())
+    }, RECOVER_TICK_MS)
+
+    return () => clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     if (!isPending || isDelayed) return
@@ -650,6 +670,12 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
 
   const failed = receipt.status === 'FAILED'
   const completed = receipt.status === 'COMPLETED'
+  /*
+    회수 예정 (S15P21A503-709). **접수 응답에는 이 칸이 없어** 처음에는 비어 있고, 첫 폴링이
+    값을 가져오면 그때 나타난다. 접수와 전송 사이에만 값이 있으므로 전송이 나가면 다시
+    사라진다 — 그때는 "언제 풀리는지" 를 말할 수 없는 구간이다.
+  */
+  const notice = isPending ? recoverNotice(receipt.recoverBy, now) : null
 
   return (
     <section aria-labelledby="withdraw-result-heading" className="max-w-read space-y-6">
@@ -721,6 +747,16 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
             소각이 확정되면 이 화면이 바뀝니다. 인출 금액은 그때까지 쓸 수 없도록 묶여 있습니다.
           </p>
         ) : null}
+
+        {/*
+          묶인 금액이 언제 풀리는지 (S15P21A503-709). 지연 문구와 **함께** 나올 수 있게 조건을
+          나눠 둔다 — 60초가 지나 지연으로 넘어간 뒤에도 회수 예정은 여전히 유효한 정보다.
+        */}
+        {notice === null ? null : (
+          <p className="mt-2 text-body break-words text-n-400">
+            보내지 못한 채로 남으면 묶인 포인트는 {notice}.
+          </p>
+        )}
 
         {/* 상한에 닿았다. 실패로 단정하지 않는다 — 나중에 확정되거나 복구된다. */}
         {isPending && isDelayed ? (

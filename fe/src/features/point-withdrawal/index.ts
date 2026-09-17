@@ -4,4 +4,7 @@ export { withdrawalAdapter } from './adapters/withdrawalAdapter'
 export { readMockWithdrawalRows } from './adapters/mockWithdrawalAdapter'
 export { default as WithdrawConfirmPage } from './components/WithdrawConfirmPage'
 export { default as WithdrawPage } from './components/WithdrawPage'
+// 지갑 내역 표도 같은 문구를 쓴다 (S15P21A503-709). 두 벌로 갈라지면 같은 상태가 두 화면에서
+// 다르게 읽힌다.
+export { recoverNotice } from './lib/recoverNotice'
 export type { MyWithdrawalsPage, MyWithdrawalsQuery, WithdrawalReceipt } from './model/types'
