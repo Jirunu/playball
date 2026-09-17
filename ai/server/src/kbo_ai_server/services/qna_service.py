@@ -10,6 +10,7 @@
 import json
 import logging
 
+from fastapi import HTTPException
 from openai import OpenAI, OpenAIError
 
 from kbo_ai_server.config import GMS_OPENAI_BASE_URL, settings
@@ -204,7 +205,15 @@ def _fetch_pregame_evidence(request: QnaRequest) -> list[str]:
     호출할 때 이미 write-through로 채워뒀을 것으로 기대하는 경로(S15P21A503-696).
     캐시가 없으면(그 호출이 아직 안 됐거나 실패한 드문 경우) team_a/team_b로
     실시간 조회해서 그 자리에서 근거로 쓰는 동시에 다음을 위해 저장해둔다. 어느
-    쪽도 없으면 빈 리스트."""
+    쪽도 없으면 빈 리스트.
+
+    `_build_pregame_brief()`는 kbo-scraper 장애 시 `HTTPException(502)`를 던진다
+    (`/api/pregame`에서는 의도된 동작 - 순위는 핵심 데이터라 조용히 폴백하지
+    않음). 하지만 `/qna`에는 이미 RAG→웹검색→고정 보류 문구라는 자체 3단
+    폴백이 있어서, 이 예외를 여기서 잡지 않으면 그 폴백 전체를 건너뛰고 502가
+    그대로 사용자에게 나간다(S15P21A503-720 - 실측: kbo-scraper를 내린 상태로
+    재현, 3/3 502 확인). 캐시 조회(get_pregame_chunk)·저장(write_through_
+    pregame_cache)은 이미 실패를 삼키게 돼 있었는데 이 줄만 빠져 있었다."""
     if not request.game_id:
         return []
 
@@ -215,7 +224,12 @@ def _fetch_pregame_evidence(request: QnaRequest) -> list[str]:
     if not (request.team_a and request.team_b):
         return []
 
-    brief = _build_pregame_brief(request.team_a, request.team_b)
+    try:
+        brief = _build_pregame_brief(request.team_a, request.team_b)
+    except HTTPException as error:
+        logger.warning("사전요약 실시간 조회 실패, RAG 폴백으로 넘어감: %s", error.detail)
+        return []
+
     write_through_pregame_cache(request.game_id, brief)
     return _pregame_evidence_lines(brief)
 
