@@ -164,6 +164,7 @@ model User {
   raffleEntries        RaffleEntry[]
   raffleWinners        RaffleWinner[]
   claimRequests        ClaimRequest[]
+  eventComments        EventComment[]
 
   @@map("users")
 }
@@ -369,6 +370,7 @@ model BettingEvent {
   bets          Bet[]
   aiContents    AiContent[]
   claimRequests ClaimRequest[]
+  comments      EventComment[]
   // 자동 생성 이벤트에만 있다. 관리자 수동 생성이면 NULL (S15P21A503-488).
   kboGame       KboGame?
 
@@ -1036,4 +1038,61 @@ model KboGame {
   // 생성 워커의 조회 축 — "곧 시작하는데 아직 이벤트가 없는 경기".
   @@index([status, startsAt])
   @@map("kbo_games")
+}
+
+/**
+ * 베팅 이벤트 상세의 댓글 (S15P21A503-723).
+ *
+ * 전부 오프체인이다. 온체인에 올리지 않는 결정적인 이유는 가스비가 아니라 **삭제가
+ * 불가능**해서다 — 악성 댓글이 영구 박제된다. CLAUDE.md §7 이 정한 온체인 경계
+ * (참여·확정·정산·추첨) 밖이기도 하다.
+ */
+model EventComment {
+  id      BigInt @id @default(autoincrement())
+  eventId BigInt
+  userId  BigInt
+  // 야구 응원 댓글 성격에 맞춘 값이다. **줄이는 것은 어렵고 늘리는 것은 쉽다** —
+  // 200자를 넘는 행이 하나라도 생기면 VarChar 를 줄일 때 마이그레이션이 실패한다.
+  body    String @db.VarChar(200)
+
+  /**
+   * 소프트 삭제. **이 스키마의 첫 소프트 삭제다.**
+   *
+   * 물리 삭제하지 않는 이유는 신고 기능이 없어서다 — 문제 댓글을 나중에 확인할 방법이
+   * DB 뿐이다.
+   *
+   * 🔴 **이 칸을 보는 경로가 셋으로 갈린다.** 선례가 없으니 여기 적어 둔다.
+   *
+   * | 조회 | `deletedAt` |
+   * |---|---|
+   * | 목록 (최초 · after · before) | `IS NULL` 로 거른다 |
+   * | 댓글 수 (`totalCount`) | `IS NULL` 로 거른다 |
+   * | 폴링의 `deletedIds` | **거르지 않는다** — 걸러 버리면 "지워졌다" 를 알려줄 방법이 없다 |
+   *
+   * 마지막 줄에 실수로 필터를 넣으면 삭제 반영이 **조용히** 멈춘다(오류가 안 난다).
+   * 반대로 댓글 수에서 빠뜨리면 지운 댓글까지 세어 숫자가 부푼다.
+   * 그래서 조회를 `comments.service.ts` 한 곳으로 묶는다.
+   */
+  deletedAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  // 🔴 **두 관계의 onDelete 가 갈린다. 실수로 맞추면 한쪽이 깨진다.**
+  //
+  // 이벤트는 기본값 `Restrict` 다. 댓글이 붙은 이벤트가 지워지면 안 되고, 인덱서의
+  // `resetProjections` 도 같은 판단으로 그 삭제를 막는다(handlers/index.ts).
+  event BettingEvent @relation(fields: [eventId], references: [id])
+
+  // 사용자는 **Cascade** 다. 사용자 없이 댓글만 남는 상태에 의미가 없고, 무엇보다
+  // **e2e 42개 파일이 `prisma.user.deleteMany` 로 사용자를 직접 지운다.** 기본값이면
+  // 댓글을 만든 스펙이 전부 FK 위반으로 깨진다 — `UserConsent.user` 주석 ② 가 예고한
+  // *"같은 함정을 다시 만난다"* 가 이 경우다.
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // 목록·커서 조회가 전부 이것 하나를 탄다. id 가 BIGSERIAL 이라 id DESC 가 곧 최신순이다.
+  //
+  // ⚠️ **`deletedAt` 은 인덱스에 없다.** 그래서 폴링의 `deletedIds` 를
+  // `WHERE deletedAt IS NOT NULL` 로 뽑으면 후처리 필터가 되어, 지워진 것이 드물수록
+  // 그 이벤트의 댓글을 더 많이 훑는다. 조건 없이 최신 50행만 읽고 앱에서 거른다.
+  @@index([eventId, id(sort: Desc)])
+  @@map("event_comments")
 }

@@ -368,6 +368,30 @@ export const ERROR_CODES = {
    * (`api_convention` §4).
    */
   AI_UNAVAILABLE: 'AI_UNAVAILABLE',
+
+  // ── 댓글 (S15P21A503-723) ──
+  /**
+   * 요청한 댓글이 없거나 이미 지워짐 (404).
+   *
+   * 🔴 공통 `NOT_FOUND`(이벤트 자체가 없다)와 갈라 둔다. 그쪽은 화면이 목록으로 돌려보내야
+   * 하지만 이쪽은 **모달을 닫을 이유가 없다** — 남이 먼저 지웠거나 내가 두 번 눌렀을 뿐이라
+   * 목록에서 그 줄만 빼면 된다.
+   *
+   * 소프트 삭제라 **이미 지워진 댓글도 이 코드**다. 행은 남아 있지만 사용자에게는 없는 것과
+   * 같고, "있는데 못 지운다" 는 403 과 구분된다.
+   */
+  COMMENT_NOT_FOUND: 'COMMENT_NOT_FOUND',
+  /**
+   * 클린봇이 부적절한 표현을 잡음 (400). S15P21A503-723.
+   *
+   * **작성 시점에 막고 DB 에 넣지 않는다.** 그래서 목록·`deletedIds`·`totalCount` 어디에도
+   * 흔적이 없다 — "저장하되 가림" 방식이었으면 그 셋이 전부 갈라졌을 것이다.
+   *
+   * 🔴 **화면은 입력 내용을 지우면 안 된다.** 사전 기반 판정이라 오탐이 날 수 있고, 그때
+   * 사용자가 고쳐 쓸 수단이 사라진다. `VALIDATION_FAILED` 와 갈라 둔 이유가 이것이다 —
+   * 길이·빈 값 위반과 달리 **사용자가 무엇을 고쳐야 할지 모르는** 거절이다.
+   */
+  COMMENT_PROFANITY_DETECTED: 'COMMENT_PROFANITY_DETECTED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

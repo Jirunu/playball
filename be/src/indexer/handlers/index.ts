@@ -34,7 +34,7 @@ export const HANDLERS: Record<string, ProjectionHandler | undefined> = {
  * 리플레이 프로젝션 초기화 요약 결과
  */
 export interface ResetSummary {
-  /** 기존 베팅 내역 또는 AI 콘텐츠가 연결되어 삭제되지 않고 보존된 이벤트의 chainEventId 목록 */
+  /** 기존 베팅 내역·AI 콘텐츠·댓글이 연결되어 삭제되지 않고 보존된 이벤트의 chainEventId 목록 */
   keptEventIds: string[];
 }
 
@@ -43,7 +43,7 @@ export interface ResetSummary {
  *
  * 외래 키 제약 조건 및 복구 불가능한 원본 데이터 보존 원칙:
  * 1. 자식 테이블(bettingOption)을 먼저 삭제합니다.
- * 2. 베팅 참여 내역(bets)이나 AI 분석 콘텐츠(aiContents)가 연결되지 않은 순수 이벤트만 선별 삭제합니다.
+ * 2. 베팅 참여 내역(bets)·AI 분석 콘텐츠(aiContents)·댓글(comments)이 연결되지 않은 순수 이벤트만 선별 삭제합니다.
  * 3. 보존된 이벤트는 EventCreated 핸들러의 멱등한 upsert 로직을 통해 최신 메타데이터로 갱신됩니다.
  *
  * ## 🔴 이 목록을 넓히기 전에 반드시 읽는다 (S15P21A503-476, ADR-0011)
@@ -82,9 +82,27 @@ export async function resetProjections(
 ): Promise<ResetSummary> {
   await tx.bettingOption.deleteMany({});
 
-  // 재구축 불가한 데이터가 붙지 않은 행만 지운다. 참여 없는 낡은 행은 여전히 걷힌다.
+  /*
+    재구축 불가한 데이터가 붙지 않은 행만 지운다. 참여 없는 낡은 행은 여전히 걷힌다.
+
+    🔴 **`comments` 가 조건에 있는 이유** (S15P21A503-723): 댓글은 사용자가 쓴 것이고 체인
+    로그에 대응물이 없어 replay 로 재구축할 수 없다 — 위 원칙이 가리키는 바로 그 부류다.
+
+    빠뜨리면 댓글이 FK 로 붙은 이벤트를 지우려다 **replay 트랜잭션 전체가 롤백된다.**
+    댓글이 안 되는 게 아니라 **replay 가 아예 안 돈다.** 특히 로컬·개발에서 잦다 — 시드
+    이벤트에 댓글만 달아 테스트하는 흐름이 기본이고, replay 를 제일 자주 돌리는 곳이
+    거기다(운영은 아무도 베팅을 시도조차 안 한 경기에만 해당해 드물다).
+
+    ⚠️ ADR-0011 이 이 함수를 건드리려면 자기를 먼저 갱신하라고 못 박았다. 이 변경은 삭제
+    목록을 넓히는 게 아니라 **보존 조건을 더하는** 것이라 방향이 반대지만, 같은 함수라
+    각주를 남긴다. 보존되는 행이 늘어나므로 `ResetSummary.keptEventIds` 도 길어진다.
+  */
   await tx.bettingEvent.deleteMany({
-    where: { bets: { none: {} }, aiContents: { none: {} } },
+    where: {
+      bets: { none: {} },
+      aiContents: { none: {} },
+      comments: { none: {} },
+    },
   });
 
   // 위 삭제를 통과해 남은 것이 정확히 "지우지 못한 행" 이다.

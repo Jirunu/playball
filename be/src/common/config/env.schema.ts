@@ -49,6 +49,35 @@ const THROTTLE_ENV = {
   THROTTLE_AI_LIMIT: z.coerce.number().int().min(1).default(5),
   /** AI 질의 측정 구간 (ms) */
   THROTTLE_AI_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+  /**
+   * 댓글 **작성** 허용 횟수 (S15P21A503-723).
+   *
+   * 사람이 손으로 누르는 경로다. 3초에 한 번씩 써도 안 걸리는 값으로 둔다.
+   */
+  THROTTLE_COMMENT_LIMIT: z.coerce.number().int().min(1).default(20),
+  /** 댓글 작성 측정 구간 (ms) */
+  THROTTLE_COMMENT_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+  /**
+   * 댓글 **조회(폴링)** 허용 횟수 (S15P21A503-723).
+   *
+   * 🔴 **읽기 경로인데 상한을 따로 두는 이유가 있다.** 화면이 **1초마다** 부르므로 뷰어
+   * 한 명이 분당 60회이고, 같은 페이지의 중계 폴링(3초)까지 더하면 **80회**다. 기본 묶음
+   * 120회로는 **같은 공인 IP 를 쓰는 두 명이면 넘긴다** — 추적 단위가 사용자가 아니라
+   * **IP** 이기 때문이다(`ThrottlerGuard` 기본값).
+   *
+   * 400 은 **시연장 6명 × 60회 = 360** 에 여유를 더한 값이다. 더 많은 인원이 한 회선을
+   * 쓰면 이 값을 올려야 한다 — 이 파일 맨 위 주석의 시연 시나리오가 그것이다.
+   *
+   * ⚠️ **기본 묶음(`THROTTLE_DEFAULT_LIMIT`)을 올려서 해결하지 않는다.** 그러면 로그인·
+   * 충전·베팅의 상한까지 함께 풀린다.
+   */
+  THROTTLE_COMMENT_POLL_LIMIT: z.coerce.number().int().min(1).default(400),
+  /** 댓글 조회 측정 구간 (ms) */
+  THROTTLE_COMMENT_POLL_TTL_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .default(60_000),
 } as const;
 
 /**
