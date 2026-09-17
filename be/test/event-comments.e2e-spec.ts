@@ -24,8 +24,9 @@ import { hashPassword } from '../src/modules/auth/password';
  * 3. 🔴 **사용자 삭제가 FK 로 막히지 않는가** — e2e 42개 파일이 `user.deleteMany` 로
  *    정리하므로, `onDelete: Cascade` 가 없으면 **댓글을 만든 스펙이 전부 깨진다**.
  *    `UserConsent` 주석이 예고한 함정이다
- * 4. **소프트 삭제가 세 조회에서 다르게 보이는가** — 목록에서 빠지고, `totalCount` 에서
- *    빠지고, `deletedIds` 에만 나온다. 실 DB 가 아니면 셋이 함께 도는 것을 못 본다
+ * 4. **소프트 삭제가 세 조회에서 다르게 보이는가** — 목록에는 **묘비로 남고**,
+ *    `totalCount` 에서는 빠지고, `deletedIds` 에도 나온다 (S15P21A503-743 에서 첫 항목이
+ *    "목록에서 빠지고" 에서 뒤집혔다). 실 DB 가 아니면 셋이 함께 도는 것을 못 본다
  * 5. **클린봇이 400 을 내고 행이 안 생기는가**
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
@@ -57,10 +58,12 @@ const OTHER = {
 type ErrorBody = { success: false; error: { code: string } };
 type CommentItem = {
   id: string;
-  author: { userId: string; nickname: string };
+  /** 묘비에는 없다 (S15P21A503-743) */
+  author?: { userId: string; nickname: string };
   body: string;
   createdAt: string;
   mine: boolean;
+  deleted: boolean;
 };
 type Page = {
   items: CommentItem[];
@@ -337,7 +340,9 @@ describe('베팅 이벤트 댓글 (Real DB: 5443)', () => {
       const item = (response.body as { data: CommentItem }).data;
       expect(item.body).toBe('오늘 개잘하네');
       expect(item.mine).toBe(true);
-      expect(item.author.nickname).toBe(AUTHOR.nickname);
+      // 작성 응답은 절대 묘비일 수 없다 — `author` 가 선택 필드지만 여기서는 항상 있다.
+      expect(item.deleted).toBe(false);
+      expect(item.author?.nickname).toBe(AUTHOR.nickname);
     });
 
     it('앞뒤 공백을 잘라서 저장한다', async () => {
@@ -461,7 +466,13 @@ describe('베팅 이벤트 댓글 (Real DB: 5443)', () => {
   });
 
   describe('🔴 소프트 삭제 — 세 조회에서 다르게 보인다', () => {
-    it('목록·totalCount 에서 빠지고 deletedIds 에만 나온다', async () => {
+    /*
+      🔴 **목록에는 남고 `totalCount` 에서만 빠진다** (S15P21A503-743).
+
+      723 은 목록에서도 뺐다. 그러면 화면에서 상자가 통째로 사라지며 목록이 위로 당겨져
+      읽던 자리가 밀린다. 지금은 자리를 지키는 **묘비**가 된다.
+    */
+    it('목록에는 묘비로 남고 totalCount 에서만 빠진다', async () => {
       const kept = await seedComment('남는 것');
       const removed = await seedComment('지울 것');
 
@@ -472,14 +483,67 @@ describe('베팅 이벤트 댓글 (Real DB: 5443)', () => {
 
       const list = await get().expect(200);
       const listPage = (list.body as { data: Page }).data;
-      expect(listPage.items.map((item) => item.body)).toEqual(['남는 것']);
+
+      // id 내림차순이라 나중에 쓴(그리고 지운) 것이 앞이다.
+      expect(listPage.items.map((item) => item.deleted)).toEqual([true, false]);
+      expect(listPage.items.map((item) => item.body)).toEqual(['', '남는 것']);
       expect(listPage.totalCount).toBe(1);
 
-      // 폴링 응답에서만 지워진 id 가 나온다.
+      /*
+        폴링은 같은 삭제를 **두 경로로** 알린다 — `removed` 가 `after` 보다 새로워서
+        `items` 에 묘비로도 오고 `deletedIds` 에도 낀다. 화면은 둘 다 "묘비로 만들라" 로
+        해석하므로 멱등이다. 막지 않는다.
+      */
       const poll = await get(`?after=${kept.toString()}`).expect(200);
-      expect((poll.body as { data: Page }).data.deletedIds).toEqual([
-        removed.toString(),
-      ]);
+      const pollPage = (poll.body as { data: Page }).data;
+      expect(pollPage.deletedIds).toEqual([removed.toString()]);
+      expect(pollPage.items.map((item) => item.deleted)).toEqual([true]);
+    });
+
+    it('before 조회에도 묘비가 실린다', async () => {
+      const removed = await seedComment('지울 것');
+      const newest = await seedComment('가장 새 것');
+
+      await request(app.getHttpServer())
+        .delete(COMMENT_PATH(removed.toString()))
+        .set('Authorization', `Bearer ${authorToken}`)
+        .expect(204);
+
+      const page = await get(`?before=${newest.toString()}`).expect(200);
+      const items = (page.body as { data: Page }).data.items;
+      expect(items.map((item) => item.deleted)).toEqual([true]);
+    });
+
+    /*
+      🔴 **이 검사가 이 티켓의 핵심이다.**
+
+      행은 DB 에 그대로 남는다(다음 케이스가 그것을 본다). 그러니 새지 않는 유일한 근거는
+      `toItem` 이 응답 직전에 끊는다는 것뿐이다 — 그 한 곳이 뚫리면 세 모드가 **동시에**
+      샌다. 그래서 필드가 아니라 **응답 JSON 전체**를 문자열로 훑는다.
+    */
+    it('지워진 본문·닉네임이 응답 어디에도 없다', async () => {
+      const removed = await seedComment('지워질 비밀 문장');
+
+      await request(app.getHttpServer())
+        .delete(COMMENT_PATH(removed.toString()))
+        .set('Authorization', `Bearer ${authorToken}`)
+        .expect(204);
+
+      // 작성자 본인으로 조회한다 — mine 경로까지 같이 막히는지 보려면 이쪽이어야 한다.
+      const list = await request(app.getHttpServer())
+        .get(EVENT_PATH(eventId))
+        .set('Authorization', `Bearer ${authorToken}`)
+        .expect(200);
+
+      const raw = JSON.stringify(list.body);
+      expect(raw).not.toContain('지워질 비밀 문장');
+      expect(raw).not.toContain(AUTHOR.nickname);
+
+      const [item] = (list.body as { data: Page }).data.items;
+      expect(item).toBeDefined();
+      expect('author' in (item as object)).toBe(false);
+      // 내가 지운 것이어도 false 다 — 지운 사람만 묘비가 달라 보이면 오히려 눈에 띈다.
+      expect(item?.mine).toBe(false);
     });
 
     it('행 자체는 남는다 — 물리 삭제가 아니다', async () => {
