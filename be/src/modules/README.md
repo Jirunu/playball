@@ -68,6 +68,17 @@
 - 🔴 **`/me` 가 아니라 `:userId` 다** (S15P21A503-409). 남의 id 를 넣으면 `SelfOnlyGuard`
   (`app.module.ts` 의 `APP_GUARD`)가 막는다 — **경로가 열려 있는 것이 아니라 가드가 잠근다.**
 
+### 5. `chatbot` (경기 상세 밖 고정 질문)
+- **책임**: 경기 상세가 아닌 화면의 챗봇이 받을 고정 질문 목록과 그 답변.
+- **주요 엔드포인트**:
+  - `GET /api/v1/chatbot/questions`: 고정 질문 목록. **라벨만** 주고 배열 순서가 곧 화면 표시 순서다
+  - `GET /api/v1/chatbot/questions/:id`: 그 질문의 답변. `{ answer, link? }` 이고 **문장이 완성된 채로** 나간다. 개인 데이터가 실려 `Cache-Control: private, no-store` 로 응답한다
+- 🔴 **AI 를 부르지 않는다.** 이름이 챗봇이지만 LLM 이 관여하지 않는다 — 자유 질의응답은
+  `betting-events` 의 `POST /betting-events/:id/ai-questions` 이고 **경기 상세에서만** 된다.
+  화면별 역할 분리는 [`fe/docs/chatbot-screen-modes.md`](../../../fe/docs/chatbot-screen-modes.md) §2 에 있다.
+- 질문은 테이블 없이 소스 상수다(`chatbot.questions.ts`). 목록에 없는 `:id` 는 404 가 아니라
+  **400** 이다 — 있다가 없어지는 상태가 존재하지 않아서다.
+
 ---
 
 ## 아키텍처 불변식 및 개발 규칙
