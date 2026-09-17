@@ -18,6 +18,7 @@ import { findMyBetStatus } from '@/features/bets/lib/findMyBetStatus'
 import type { BetStatus } from '@/features/bets/model/types'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
+import { EventCommentsButton } from '@/features/event-comments'
 import { formatPool } from '@/features/betting-events/lib/odds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
 import { teamColorOf } from '@/features/betting-events/lib/teamColor'
@@ -206,6 +207,15 @@ function EventDetailContent({ id }: { id: string }) {
             패널은 **그리지 않는다** — 숨긴 것도, 접힌 것도 열기 전에는 요청이 안 나간다.
           */}
           <AiInfoPanels event={state.event} eventId={id} />
+
+          {/*
+            댓글은 모달이라 여기서는 버튼 하나만 그린다 (S15P21A503-724). 열림 상태·폴링·
+            목록이 전부 그 컴포넌트 안쪽에 있어 이 파일이 더 길어지지 않는다.
+
+            닫혀 있으면 모달이 언마운트되어 **폴링이 아예 안 돈다** — 상세를 연 사람 전부가
+            1초마다 부르는 일이 없다.
+          */}
+          <EventCommentsButton eventId={id} status={state.event.status} />
         </div>
       )}
     </section>
