@@ -21,6 +21,12 @@ import { IsString, Length } from 'class-validator';
  *
  * 여기 없는 필드는 전역 `ValidationPipe` 의 `forbidNonWhitelisted` 가 400 으로 막는다 —
  * `gameId` 를 보내도 무시되지 않고 거절된다(경로에 이미 있다).
+ *
+ * ## `sessionId` 가 여기 없다 (S15P21A503-674)
+ *
+ * 대화 맥락을 잇는 키는 **서버가 `사용자 번호:이벤트 번호` 로 만든다.** 클라이언트가 보낼
+ * 값이 없으므로 필드를 두지 않았고, 위 규칙에 따라 **보내면 400 이다.** 그 키를 만드는 자리와
+ * 이유는 `betting-event-ai.service.ts` 의 `askQuestion` 에 있다.
  */
 export class AiQuestionRequestDto {
   @ApiProperty({
@@ -32,22 +38,4 @@ export class AiQuestionRequestDto {
   @IsString()
   @Length(1, 1000, { message: 'question 은 1~1000자여야 합니다.' })
   question!: string;
-
-  @ApiProperty({
-    description:
-      '**대화창 하나를 가리키는 이름표다. 어디서 발급받는 값이 아니라 클라이언트가 직접 ' +
-      '지어내는 값이다** — 아무 문자열이나 넣으면 된다(`crypto.randomUUID()` 를 권한다). ' +
-      '이 값을 받는 API 도 따로 없다.\n\n' +
-      '같은 값을 계속 보내면 AI 가 그 대화의 최근 6턴을 맥락으로 쓰고, **값을 바꾸면 그것이 ' +
-      '곧 맥락 초기화**다. 프론트는 대화창을 열 때 한 번 만들어 두고 새로고침하면 새로 만든다.\n\n' +
-      '서버는 이 값을 저장하지 않는다. 다만 AI 로 넘길 때 **사용자 번호를 앞에 붙인다** — ' +
-      'AI 의 세션 저장소가 키 문자열만 보고 맥락을 꺼내 주어, 그대로 넘기면 남의 키를 찍어 ' +
-      '그 사람의 대화 맥락을 볼 수 있기 때문이다.',
-    example: 'a3f2c1e0-4b5d-4c8e-9f01-2a3b4c5d6e7f',
-    minLength: 1,
-    maxLength: 100,
-  })
-  @IsString()
-  @Length(1, 100, { message: 'sessionId 는 1~100자여야 합니다.' })
-  sessionId!: string;
 }

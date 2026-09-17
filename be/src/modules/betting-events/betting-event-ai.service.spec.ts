@@ -464,18 +464,39 @@ describe('사후 요약 조회', () => {
 });
 
 describe('질의응답', () => {
-  const body = { question: '두산 선발 누구야?', sessionId: 'abc123' };
+  const body = { question: '두산 선발 누구야?' };
 
-  it('세션 키 앞에 사용자 번호를 붙여 넘긴다', async () => {
+  it('세션 키를 사용자 번호와 이벤트 번호로 만들어 넘긴다', async () => {
     const { service, askQuestion } = makeService({ event: { id: 12n } });
 
     await service.askQuestion('12', '42', body);
 
-    // 🔴 AI 의 세션 저장소는 키 문자열만 보고 맥락을 꺼내 준다. 프론트가 준 값을 그대로
-    // 넘기면 남의 키를 찍어 그 사람의 대화 맥락을 볼 수 있다.
+    // 🔴 AI 의 세션 저장소는 키 문자열만 보고 맥락을 꺼내 준다. 이 키를 클라이언트가
+    // 정하게 두면 남의 키를 찍어 그 사람의 대화 맥락을 볼 수 있다 (S15P21A503-674).
+    //
+    // 키가 (사용자, 이벤트)만으로 정해지므로 **같은 화면에서 이어 물으면 자동으로 같은
+    // 키**가 되고, 그래야 AI 가 최근 6턴을 맥락으로 꺼내 준다.
     expect(askQuestion).toHaveBeenCalledWith({
       question: '두산 선발 누구야?',
-      sessionId: '42:abc123',
+      sessionId: '42:12',
+    });
+  });
+
+  it('사용자가 다르거나 경기가 다르면 키가 다르다', async () => {
+    const { service, askQuestion } = makeService({ event: { id: 12n } });
+
+    await service.askQuestion('12', '43', body);
+    await service.askQuestion('99', '42', body);
+
+    // 사용자로 가르지 않으면 남의 대화가 보이고, 이벤트로 가르지 않으면 경기 A 의 맥락이
+    // 경기 B 질문에 딸려 온다 (S15P21A503-682 가 FE 쪽에서 겪던 것).
+    expect(askQuestion).toHaveBeenNthCalledWith(1, {
+      question: '두산 선발 누구야?',
+      sessionId: '43:12',
+    });
+    expect(askQuestion).toHaveBeenNthCalledWith(2, {
+      question: '두산 선발 누구야?',
+      sessionId: '42:99',
     });
   });
 
