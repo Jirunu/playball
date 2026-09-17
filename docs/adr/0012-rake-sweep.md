@@ -10,9 +10,13 @@
 - **갱신** 2026-09-16 — **회수 대상에 무승부를 더했다.** 무승부는 양쪽이 다 틀린 정산이라
   판돈 전체가 회수 대상이 된다. 예약 번호 `_NO_WINNER`(255)로 표현하며 **ABI 는 늘지
   않았다** — §결정 5. 회수 여부·수령자·`_sweepable` 산정 기준은 바뀌지 않았다
+- **갱신** 2026-09-17 — **재배포를 기다리는 변경이 하나 더 생겼다.** S15P21A503-707 이
+  `previewOddsMany` 를 소스에 넣었다([ADR-0017](./0017-odds-batch-read.md)). 이 ADR 의 결정은
+  바뀌지 않는다 — **606 이 정할 재배포가 이제 둘을 함께 태운다**는 사실만 더해진다
 - **관련** [S15P21A503-557](https://ssafy.atlassian.net/browse/S15P21A503-557) ·
   [S15P21A503-543](https://ssafy.atlassian.net/browse/S15P21A503-543)(감사) ·
   [S15P21A503-606](https://ssafy.atlassian.net/browse/S15P21A503-606)(재배포 절차) ·
+  [ADR-0017](./0017-odds-batch-read.md)(같은 재배포를 기다리는 결정) ·
   [`PredictionMarket.sol`](../../contracts/contracts/PredictionMarket.sol) ·
   [ADR-0005](./0005-closed-point-token.md) §6·§9
 - **채우는 것** [ADR-0005](./0005-closed-point-token.md) §6 이 결정 항목으로 세우고 §9
