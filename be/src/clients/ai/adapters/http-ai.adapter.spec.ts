@@ -1,4 +1,4 @@
-import { AiError } from '../ai.port';
+import { AiError, type AskQuestionParams } from '../ai.port';
 import { HttpAiAdapter } from './http-ai.adapter';
 
 /**
@@ -13,8 +13,8 @@ import { HttpAiAdapter } from './http-ai.adapter';
  *    판단한다. 새는 예외가 있으면 스케줄러의 `catch` 까지 올라가 그 회차가 통째로 멈춘다.
  * 3. **값 없음(`null`)과 계약 위반(키 누락)을 가르는가** (S15P21A503-522). 전자를 후자로
  *    취급하면 전적 한 칸 때문에 응답 전체가 버려진다.
- * 4. **질의응답이 계약대로 나가는가** (S15P21A503-182). 특히 `game_id` 를 보내지 않는 것과,
- *    두 타임아웃이 각자의 호출에 붙는 것.
+ * 4. **질의응답이 계약대로 나가는가** (S15P21A503-182). 특히 경기 유무로 `game_id`·팀명
+ *    **세 키가 통째로 갈리는 것**(S15P21A503-719)과, 두 타임아웃이 각자의 호출에 붙는 것.
  */
 
 const BASE_URL = 'http://ai.test:8000';
@@ -187,6 +187,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(seen).toHaveLength(1);
@@ -194,6 +195,9 @@ describe('HttpAiAdapter', () => {
     expect(url?.pathname).toBe('/api/pregame');
     expect(url?.searchParams.get('team_a')).toBe('두산');
     expect(url?.searchParams.get('team_b')).toBe('LG');
+    // 응답에는 안 쓰이는 값이다. 이 쿼리가 있어야 AI 가 챗봇 쪽 사전요약 캐시를 채우고,
+    // 그래야 `askQuestion` 이 같은 키로 찾는다 (S15P21A503-719).
+    expect(url?.searchParams.get('game_id')).toBe('42');
   });
 
   it('응답의 a/b 를 원정/홈으로 되돌린다', async () => {
@@ -208,6 +212,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(result.away).toEqual({
@@ -299,6 +304,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(result.away.rank).toBeNull();
@@ -323,6 +329,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(result.away.recentForm).toBeNull();
@@ -360,7 +367,7 @@ describe('HttpAiAdapter', () => {
         QNA_TIMEOUT,
         SCHEDULE_TIMEOUT,
         RECAP_TIMEOUT,
-      ).fetchPregameBrief({ awayTeam: '두산', homeTeam: 'LG' });
+      ).fetchPregameBrief({ awayTeam: '두산', homeTeam: 'LG', gameId: '42' });
     }
 
     it('여덟 칸이 통째로 빠져도 응답을 버리지 않는다', async () => {
@@ -478,6 +485,7 @@ describe('HttpAiAdapter', () => {
       ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
+        gameId: '42',
       });
 
       // 분류를 나누지 않는다 — 둘 다 "저장하지 않고 다음에 다시" 로 대응이 같다.
@@ -505,6 +513,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     await expect(call).rejects.toBeInstanceOf(AiError);
@@ -531,6 +540,7 @@ describe('HttpAiAdapter', () => {
       ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
+        gameId: '42',
       });
 
       await expect(call).rejects.toBeInstanceOf(AiError);
@@ -806,7 +816,7 @@ describe('HttpAiAdapter', () => {
   });
 
   describe('질의응답 (S15P21A503-182)', () => {
-    const ask = () =>
+    const ask = (game?: AskQuestionParams['game']) =>
       new HttpAiAdapter(
         BASE_URL,
         PREGAME_TIMEOUT,
@@ -816,9 +826,19 @@ describe('HttpAiAdapter', () => {
       ).askQuestion({
         question: '두산 선발 누구야?',
         sessionId: '42:abc123',
+        game,
       });
 
-    it('POST /qna 로 question 과 session_id 만 보낸다', async () => {
+    /** 보낸 요청 본문을 JSON 으로 꺼낸다. */
+    function sentBody(init: RequestInit | undefined): unknown {
+      // `body` 는 `BodyInit` 이라 스트림일 수도 있다. 문자열인 것부터 확인하지 않으면
+      // 뒤의 JSON.parse 가 '[object Object]' 를 읽고 엉뚱하게 실패한다.
+      const body: unknown = init?.body;
+      expect(typeof body).toBe('string');
+      return JSON.parse(body as string);
+    }
+
+    it('경기가 붙어 있으면 game_id·team_a·team_b 까지 보낸다', async () => {
       let seenUrl: URL | undefined;
       let seenInit: RequestInit | undefined;
       mockFetch((url, init) => {
@@ -830,19 +850,37 @@ describe('HttpAiAdapter', () => {
         });
       });
 
-      await ask();
+      await ask({ id: 777n, awayTeam: '두산', homeTeam: 'LG' });
 
       expect(seenUrl?.pathname).toBe('/qna');
       expect(seenInit?.method).toBe('POST');
 
-      // `body` 는 `BodyInit` 이라 스트림일 수도 있다. 문자열인 것부터 확인하지 않으면
-      // 뒤의 JSON.parse 가 '[object Object]' 를 읽고 엉뚱하게 실패한다.
-      const body: unknown = seenInit?.body;
-      expect(typeof body).toBe('string');
+      // 세션 키 안의 번호(`42`)와 `game_id`(`777`)를 **일부러 다른 숫자로 둔다.** 같은
+      // 값으로 두면 `kbo_games.id` 자리에 다른 ID 를 넣는 버그가 통과한다.
+      expect(sentBody(seenInit)).toEqual({
+        question: '두산 선발 누구야?',
+        session_id: '42:abc123',
+        game_id: '777',
+        team_a: '두산',
+        team_b: 'LG',
+      });
+    });
 
-      // `game_id` 를 보내지 않는다 — AI 가 선언만 해 두고 읽지 않는다 (계약 §4-2).
-      // 보내기 시작하면 "쓰이고 있다" 는 오해가 굳는다.
-      expect(JSON.parse(body as string)).toEqual({
+    it('경기가 없으면 세 키를 아예 싣지 않는다', async () => {
+      let seenInit: RequestInit | undefined;
+      mockFetch((_url, init) => {
+        seenInit = init;
+        return jsonResponse({
+          answer: '벤자민입니다.',
+          guardrail_triggered: false,
+        });
+      });
+
+      await ask();
+
+      // `null` 이나 빈 문자열로 채우지 않는다. AI 는 `game_id` 의 **유무**로 사전요약 경로를
+      // 탈지 정하는데(`_fetch_pregame_evidence`), 빈 문자열을 보내면 그 판정이 흐려진다.
+      expect(sentBody(seenInit)).toEqual({
         question: '두산 선발 누구야?',
         session_id: '42:abc123',
       });

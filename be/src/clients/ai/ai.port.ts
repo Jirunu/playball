@@ -155,6 +155,19 @@ export interface PregameBrief {
 export interface FetchPregameBriefParams {
   awayTeam: string;
   homeTeam: string;
+  /**
+   * `kbo_games.id` 를 10진 문자열로 (S15P21A503-719).
+   *
+   * **조회 결과에는 영향이 없다.** AI 가 이 값을 받으면 응답을 만든 김에 챗봇 쪽 사전요약
+   * 캐시에 write-through 로 저장한다(`routers/pregame.py` 의 `if game_id:`). 그 캐시를
+   * 나중에 읽는 것이 `askQuestion` 이라, **두 호출이 같은 문자열을 써야 맞는다** —
+   * `AskQuestionParams.game` 주석 참고.
+   *
+   * **선택이 아니다.** 부르는 곳이 `PregameCollectWorker.collectOne` 하나뿐이고 거기서
+   * `game.id` 는 항상 있다. 옵셔널로 두면 "안 보내도 되는 호출" 이 있다는 뜻이 되는데
+   * 그런 호출이 없다.
+   */
+  gameId: string;
 }
 
 /** 일정 한 경기 (S15P21A503-490). */
@@ -249,6 +262,24 @@ export interface AskQuestionParams {
    * 키를 찍어 그 사람의 대화 맥락을 볼 수 있다. AI 입장에서는 여전히 불투명한 키 하나다.
    */
   sessionId: string;
+  /**
+   * 질문이 걸린 경기 (S15P21A503-719). **경기가 붙은 이벤트에서만 채운다** — 관리자가 손으로
+   * 만든 이벤트에는 경기가 없다. `bettingEvent.kboGame` 을 **그대로** 넘긴다.
+   *
+   * AI 는 `id` 로 사전요약 캐시를 찾고(`qna_service._fetch_pregame_evidence`), 없으면
+   * 팀명 둘로 그 자리에서 다시 만들어 쓰면서 캐시에도 저장한다. 그 캐시를 **평소에 채워 두는
+   * 것이 `fetchPregameBrief`** 라, 두 호출의 ID 가 같은 문자열이어야 맞는다.
+   *
+   * ⚠️ **`bettingEvent.id` 가 아니라 `kbo_games.id` 다.** 세션 키가 바로 위에서 `eventId` 를
+   * 쓰고 있어 제일 헷갈리기 쉬운 자리인데, 틀려도 예외가 안 난다 — 캐시만 영영 안 맞는다.
+   * 그래서 **`id` 하나가 아니라 객체로 받는다**: `bigint` 를 이 자리에 넣으면 컴파일이 막고,
+   * "셋을 같이 보내거나 같이 생략한다" 는 규칙도 쪼갤 수 없는 모양이 되어 저절로 지켜진다.
+   */
+  game?: {
+    id: bigint;
+    awayTeam: string;
+    homeTeam: string;
+  };
 }
 
 /** 질의응답 결과. */
@@ -267,6 +298,9 @@ export interface AiAnswer {
 export interface AiPort {
   /**
    * 한 경기의 사전 정보를 받아온다.
+   *
+   * **조회만 하는 호출이 아니다** (S15P21A503-719) — `gameId` 를 실어 보내므로 AI 가 그 김에
+   * 챗봇 쪽 사전요약 캐시를 채운다. 즉 **이 호출이 `askQuestion` 의 캐시를 준비하는 자리다.**
    *
    * @throws {AiError} 연결 실패 · 타임아웃 · AI 오류 응답 · 응답 형식 불일치
    */
@@ -297,7 +331,10 @@ export interface AiPort {
   createRecap(params: CreateRecapParams): Promise<GameRecap>;
 
   /**
-   * 질문 하나에 답을 받아온다. **단발이고 아무것도 저장하지 않는다.**
+   * 질문 하나에 답을 받아온다. **BE 는 아무것도 저장하지 않는다.**
+   *
+   * 저쪽은 다르다 — AI 가 세션 키로 최근 대화를 이어 두고(S15P21A503-674), `game` 을 받으면
+   * 사전요약 캐시까지 채운다(S15P21A503-719). 여기서 "단발" 인 것은 **BE 의 DB 뿐이다.**
    *
    * 승패 예측·확률 단정·추천 차단은 전부 AI 안에서 끝난다 — 여기서 문자열을 검사하지 않는다.
    *

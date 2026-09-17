@@ -527,6 +527,7 @@ AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCas
 |---|---|---|
 | `team_a` | `away` | BE가 `kbo_games.awayTeam`을 `team_a`로 보내므로 대응이 성립한다 |
 | `team_b` | `home` | |
+| `game_id` | — | **`-719`부터 BE가 보낸다**(요청 쿼리). **응답에는 영향이 없다** - AI가 이 값을 받으면 응답을 만든 김에 챗봇 쪽 사전요약 캐시를 백그라운드로 채운다(`-696`). 즉 **정오 수집 잡의 이 호출이 `/qna`의 캐시를 준비하는 자리다** - 두 호출이 같은 `kboGame.id` 문자열을 써야 맞는다 |
 | `team_*.team` | `.team` | |
 | `team_*.rank` | `.rank` | |
 | `team_*.w` `l` `d` | `.wins` `.losses` `.draws` | |
@@ -547,14 +548,14 @@ AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCas
 
 ### 4-2. 질의응답
 
-| AI `POST /qna` | FE |
-|---|---|
-| `question` | `question` |
-| `session_id` | `sessionId` |
-| `answer` | `answer` |
-| `guardrail_triggered` | `isGuardrailTriggered` |
-| `game_id` | — | **`-696`부터 AI가 읽는다.** 경기 상세 화면에서 물어보는 경우에만 채워 보낸다 - 그 경기의 사전요약 캐시를 찾는 키로 쓰인다. **`eventId`(베팅 이벤트 ID)가 아니라 `kboGame.id`(KBO 경기 ID)를 기대한다** - `askQuestion()`이 `bettingEvent → kboGame` 조회로 얻는 값(`getPregameBrief()`와 같은 조회). 안 보내면(경기 밖 일반 질문) 기존 동작 그대로 |
-| `team_a` / `team_b` | — | **`-696` 신규(선택).** `game_id` 캐시가 없을 때 AI가 `/api/pregame`을 실시간 조회하는 데 쓰는 팀명 두 개. `game_id`와 같이 오지 않으면 조용히 무시됨 |
+| AI `POST /qna` | FE | 비고 |
+|---|---|---|
+| `question` | `question` | |
+| `session_id` | `sessionId` | |
+| `answer` | `answer` | |
+| `guardrail_triggered` | `isGuardrailTriggered` | |
+| `game_id` | — | **`-719`부터 BE가 보낸다** (AI는 `-696`부터 읽었다). 그 경기의 사전요약 캐시를 찾는 키다. **`eventId`(베팅 이벤트 ID)가 아니라 `kboGame.id`(KBO 경기 ID)다** - `askQuestion()`이 `bettingEvent → kboGame` 조회로 얻는다(`getPregameBrief()`와 같은 조회). 경기가 안 붙은 이벤트면 생략하고, 그때는 기존 동작 그대로 |
+| `team_a` / `team_b` | — | **`-719`부터 BE가 보낸다** (AI는 `-696`부터). `game_id` 캐시가 없을 때 AI가 `/api/pregame`을 실시간 조회하는 데 쓰는 팀명 두 개. **`game_id`와 셋이 같이 실리거나 같이 빠진다** - BE 포트가 셋을 객체 하나(`AskQuestionParams.game`)로 받아 쪼갤 수 없다 |
 
 ### 4-3. 사후 요약
 

@@ -243,12 +243,16 @@ describe('PregameCollectWorker', () => {
   });
 
   describe('저장', () => {
-    it('원정·홈을 그대로 넘기고 받은 값을 PRE_INFO 로 저장한다', async () => {
+    it('원정·홈·경기 ID 를 그대로 넘기고 받은 값을 PRE_INFO 로 저장한다', async () => {
       const { worker, ai, create } = createWorker([game(7n, '두산', 'LG')]);
 
       await worker.runOnce(AT_NOON);
 
-      expect(ai.calls).toEqual([{ awayTeam: '두산', homeTeam: 'LG' }]);
+      // `gameId` 는 이 응답에 안 쓰인다 — AI 가 그 값으로 챗봇 쪽 사전요약 캐시를 채우고,
+      // 나중에 챗봇이 같은 문자열로 찾는다 (S15P21A503-719).
+      expect(ai.calls).toEqual([
+        { awayTeam: '두산', homeTeam: 'LG', gameId: '7' },
+      ]);
 
       const data = (
         create.mock.calls[0] as [{ data: Record<string, unknown> }]

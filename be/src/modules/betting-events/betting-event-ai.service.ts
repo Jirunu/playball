@@ -245,11 +245,15 @@ export class BettingEventAiService {
   ): Promise<AiAnswerDto> {
     const eventId = this.toEventId(rawId);
 
-    // 경로가 가리키는 리소스가 실제로 있는지만 본다. 경기 연결은 요구하지 않는다 —
-    // AI 의 `/qna` 는 경기 없이도 답하고, 계약 §2-2 의 실패 목록에도 그 경우가 없다.
+    // 경기 연결을 **요구하지는 않는다** — AI 의 `/qna` 는 경기 없이도 답하고, 계약 §2-2 의
+    // 실패 목록에도 그 경우가 없다. 다만 붙어 있으면 AI 에 같이 넘겨 그 경기의 사전요약을
+    // 근거로 쓰게 한다 (S15P21A503-719). `getPregameBrief` 와 같은 조회다.
     const event = await this.prisma.bettingEvent.findUnique({
       where: { id: eventId },
-      select: { id: true },
+      select: {
+        id: true,
+        kboGame: { select: { id: true, awayTeam: true, homeTeam: true } },
+      },
     });
 
     if (event === null) throw this.eventNotFound();
@@ -268,6 +272,13 @@ export class BettingEventAiService {
         // ⚠️ 키가 고정이라 **새로고침이 더는 맥락 초기화가 아니다.** 초기화 수단은 AI 의
         // 유휴 TTL(S15P21A503-616) 하나뿐이고 BE 에는 없다.
         sessionId: `${userId}:${eventId}`,
+        // ⚠️ 바로 위 세션 키와 **다른 ID 다.** 저쪽은 `eventId`(대화를 가르는 키), 이쪽은
+        // `kbo_games.id`(AI 가 사전요약 캐시를 찾는 키)다. 정오 수집 잡이 같은 값으로
+        // 채워 둔 것을 여기서 찾는다 (S15P21A503-719).
+        //
+        // **경기가 안 붙은 이벤트도 정상이다** — 관리자가 손으로 만든 경우다. 그때는
+        // 넘기지 않고, AI 는 사전요약 없이 RAG·웹 검색만으로 답한다.
+        game: event.kboGame ?? undefined,
       });
       return toAiAnswerDto(answer);
     } catch (error) {
