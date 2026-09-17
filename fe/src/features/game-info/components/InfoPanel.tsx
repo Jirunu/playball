@@ -8,7 +8,9 @@ import { ROUTE_PATHS } from '@/app/routePaths'
   `text-h2` 는 상세 제목(`h1`)과 같은 2rem 이라, 그대로 두면 AI 정보 영역이 베팅 카드보다
   중요해 보인다.
 */
-const PANEL = 'mt-4 rounded-lg border border-n-100 bg-n-0 p-6'
+// scroll-mt-20 은 sticky 헤더가 제목을 덮지 않게 하는 여백이다 (S15P21A503-706).
+// 없으면 길잡이 링크로 도착했는데 제목이 헤더 뒤에 가려 아무 데도 안 간 것처럼 보인다.
+const PANEL = 'mt-4 scroll-mt-20 rounded-lg border border-n-100 bg-n-0 p-6'
 const NOTE = 'mt-1 text-body-sm text-n-400'
 
 /**

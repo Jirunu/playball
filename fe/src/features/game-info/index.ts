@@ -18,3 +18,5 @@ export type { AiPanelVisibility, PanelVisibility } from './lib/aiPanelVisibility
 export { gameInfoAdapter } from './adapters/gameInfoAdapter'
 export { QUESTION_MAX_LENGTH } from './model/types'
 export type { AiAnswer, AskQuestionParams } from './model/types'
+// 베팅 자리 ↔ AI 정보 영역을 잇는 링크 (S15P21A503-706).
+export { AiInfoLink, BackToBettingLink, BETTING_OPTIONS_ID } from './components/AiPanelLink'
