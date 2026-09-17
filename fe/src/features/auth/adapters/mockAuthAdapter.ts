@@ -340,6 +340,15 @@ export class MockAuthAdapter implements AuthAdapter {
         '이미 다른 계정에 연결된 지갑입니다.',
       )
     }
+    /*
+      동의 버전(`agreedTermsVersion`·`agreedPrivacyVersion`)을 **검사하지 않는다**
+      (S15P21A503-726). 실서버는 `@IsIn` 으로 현재 버전 하나만 받고 구버전·누락을 400 으로
+      막는데(S15P21A503-722), 목업에 그 관문을 흉내 내면 상수를 두 벌 들게 된다.
+
+      🔴 **그래서 "동의를 안 보내도 가입되는" 경로는 목업에서만 성립한다.** 실서버 연동
+      확인이 따로 필요하다.
+    */
+
     // 목업은 서명에서 주소를 복구하지 않는다. 논스가 만료됐는지만 본다 —
     // 실제 서버도 저장소 없이 논스 안의 exp 로 판단하므로 "이미 쓴 논스"라는 개념이 없다.
     if (isNonceExpired(request.nonce)) {
