@@ -322,11 +322,14 @@ function OptionsCard({
   fetchedAt,
   selected,
   onSelect,
+  showAiLink = true,
 }: {
   event: BettingEventDetail
   fetchedAt: Date
   selected?: number | null
   onSelect?: (optionIndex: number) => void
+  /** 길잡이 카드를 이 카드 아래에 그릴지. 마감일 때는 위쪽이 그리므로 꺼 준다 (S15P21A503-742). */
+  showAiLink?: boolean
 }) {
   return (
     <>
@@ -351,15 +354,22 @@ function OptionsCard({
           onSelect={onSelect}
         />
       </div>
-      {/*
-        AI 정보로 가는 길잡이 (S15P21A503-706). 배당 카드 **밖**에 형제 카드로 둔다
-        (S15P21A503-721) — 안에 있으면 숫자 설명의 연장처럼 읽힌다. 이건 다음 행동이다.
-
-        `game` 이 없으면 AI 영역 자체가 없다 (S15P21A503-580).
-      */}
-      {event.game !== null && <AiInfoLink status={event.status} />}
+      {showAiLink && <AiInfoLinkSlot event={event} />}
     </>
   )
+}
+
+/**
+ * AI 정보로 가는 길잡이 (S15P21A503-706). 배당 카드 **밖**에 형제 카드로 둔다
+ * (S15P21A503-721) — 안에 있으면 숫자 설명의 연장처럼 읽힌다. 이건 다음 행동이다.
+ *
+ * `game` 이 없으면 AI 영역 자체가 없다 (S15P21A503-580). **그 가드를 여기 한 번만 적는다** —
+ * 마감일 때는 이 카드가 선택지 카드 위로 올라가서 (S15P21A503-742) 부르는 곳이 둘이다.
+ */
+function AiInfoLinkSlot({ event }: { event: BettingEventDetail }) {
+  if (event.game === null) return null
+
+  return <AiInfoLink status={event.status} />
 }
 
 /**
@@ -381,9 +391,31 @@ function BettingSection({ event, fetchedAt }: { event: BettingEventDetail; fetch
   if (gate.kind === 'BLOCKED') {
     return (
       <>
-        <OptionsCard event={event} fetchedAt={fetchedAt} />
-        {/* 바깥 컨테이너가 이미 aria-live 라 여기에 live region 을 겹치지 않는다. */}
-        <p className="mt-6 rounded-md bg-n-50 px-4 py-3 text-body-sm text-n-500">{gate.reason}</p>
+        {/*
+          못 건다는 사실을 **카드보다 먼저** 말한다 (S15P21A503-742). 전에는 선택지 카드 아래
+          회색 한 줄이었는데, 배당을 다 내려 읽은 뒤에야 못 건다는 것을 알았다. 이 칸은 성공
+          컨테이너의 첫 자식이라 여기가 곧 경기 제목 바로 아래다.
+
+          ⚠️ **빨간 경고 면을 쓰지 않는다.** 마감은 오류가 아니라 사실이고, 빨간 면은 사용자가
+          뭘 잘못한 것처럼 읽힌다. 아래 "이미 참여" 안내와 같은 모양으로 둬서 *못 거는 이유*가
+          한 종류로 읽히게 한다.
+
+          바깥 컨테이너가 이미 aria-live 라 여기에 live region 을 겹치지 않는다.
+        */}
+        <p className="rounded-md border border-navy bg-n-50 p-4 text-body-sm font-medium">
+          {gate.reason}
+        </p>
+        {/*
+          `실시간 중계 보기` 길잡이를 안내 바로 아래에 둔다 (S15P21A503-742). 걸 수 없는 경기에서
+          다음 할 일은 중계를 보는 것이라, 못 거는 카드를 끝까지 지나친 뒤에 나오면 늦다.
+
+          🔴 **옮기는 것은 길잡이 카드뿐이고 중계 패널은 제자리다.** 패널까지 올리면 이 링크가
+          거꾸로 위를 가리키는 버튼이 된다.
+        */}
+        <AiInfoLinkSlot event={event} />
+        <div className="mt-4">
+          <OptionsCard event={event} fetchedAt={fetchedAt} showAiLink={false} />
+        </div>
       </>
     )
   }
@@ -597,6 +629,60 @@ function InlineBetForm({
     isOpen: gate.kind === 'OPEN',
   })
 
+  /*
+    이미 건 경기에는 **금액을 묻지 않는다** (S15P21A503-742). 전에는 카드를 그대로 두고 입력칸과
+    버튼만 잠갔는데, 한 번만 걸 수 있는 경기에서 "얼마나 베팅하실건가요?" 가 그대로 떠 있으면
+    사용자는 화면이 고장 난 줄 안다. 카드가 통째로 없어지면서 **견적 줄과 지갑 카드도 함께
+    사라진다** — 걸 수 없는 사람에게 "지갑을 연결해 주세요" 는 할 일이 아니다.
+
+    선택지도 읽기 전용이다 (마감 가지와 같다). 골라도 갈 곳이 없어 주소창만 바뀐다.
+
+    🔴 **판정은 훅의 `alreadyPlaced` 를 그대로 쓴다.** 부르는 쪽에서 `existingBetStatus` 를 다시
+    해석하면 `!== 'REJECTED'` 규칙이 두 곳에 적히고, 거절된 베팅을 한쪽만 다르게 센다.
+
+    이번 세션에서 **방금 건** 경우는 여기 걸리지 않는다 — `alreadyPlaced` 는 진입 시 조회한
+    값이라 접수 영수증은 아래 폼에서 그대로 뜬다.
+  */
+  if (alreadyPlaced) {
+    return (
+      <>
+        <OptionsCard event={event} fetchedAt={fetchedAt} />
+        {/*
+          문구는 서버가 409 로 답할 때 쓰는 것과 같게 둔다(`app/api/client.ts` 의
+          `BET_ALREADY_PLACED`) — 같은 사실을 경로에 따라 다른 말로 하면 안 된다
+          (S15P21A503-417).
+        */}
+        <div className="mt-4 rounded-md border border-navy bg-n-50 p-4" role="status">
+          <p className="break-words text-body-sm font-medium">
+            이미 참여한 경기입니다. 한 경기에 한 번만 걸 수 있습니다.
+          </p>
+          <Link className={`${MY_BETS_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
+            내 참가 내역 보기
+          </Link>
+        </div>
+      </>
+    )
+  }
+
+  /*
+    제출 버튼은 **한 번만 만든다** (S15P21A503-742). 평소에는 남색 면 안 오른쪽 아래에 있고,
+    지갑이 불일치일 때는 남색 면이 없어져 **금액 입력 옆**으로 간다. 두 자리에 각각 적으면
+    라벨 다섯 갈래와 잠금 조건이 갈라진다.
+  */
+  const submitButton = (
+    <button className={BET_CTA} disabled={!canPress} type="submit">
+      {submit.kind === 'placed'
+        ? '접수 완료'
+        : busyLabel !== null
+          ? busyLabel
+          : submit.kind === 'failed' && submit.canRetry
+            ? '다시 시도'
+            : confirmation !== null
+              ? '이대로 베팅하기'
+              : '베팅하기'}
+    </button>
+  )
+
   return (
     <form
       onSubmit={(formEvent) => {
@@ -645,23 +731,32 @@ function InlineBetForm({
                   <label className="mt-3 block text-body-sm font-medium" htmlFor={inputId}>
                     걸 포인트 (P)
                   </label>
-                  <input
-                    aria-describedby={reason === null ? undefined : errorId}
-                    aria-invalid={reason === null ? undefined : true}
-                    className={AMOUNT_INPUT}
-                    // 걸 수 없는 상태에서는 금액도 못 고친다 (S15P21A503-647).
-                    // 판정은 훅에 있다 — 잠그는 조건이 넷이라 화면이 다시 적지 않는다.
-                    disabled={!canEditAmount}
-                    id={inputId}
-                    // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
-                    // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
-                    inputMode="numeric"
-                    onChange={(changeEvent) => {
-                      setInput(changeEvent.target.value)
-                    }}
-                    type="text"
-                    value={input}
-                  />
+                  {/*
+                    지갑이 불일치일 때는 남색 면이 없어져 **버튼이 갈 곳이 여기뿐**이다
+                    (S15P21A503-742). 평소에는 입력칸 혼자라 `flex-1` 이 예전의 `w-full` 과
+                    같은 폭이 된다 — 모양이 바뀌지 않는다.
+                  */}
+                  <div className="flex items-start gap-3">
+                    <input
+                      aria-describedby={reason === null ? undefined : errorId}
+                      aria-invalid={reason === null ? undefined : true}
+                      className={`${AMOUNT_INPUT} min-w-0 flex-1`}
+                      // 걸 수 없는 상태에서는 금액도 못 고친다 (S15P21A503-647).
+                      // 판정은 훅에 있다 — 잠그는 조건이 넷이라 화면이 다시 적지 않는다.
+                      disabled={!canEditAmount}
+                      id={inputId}
+                      // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
+                      // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
+                      inputMode="numeric"
+                      onChange={(changeEvent) => {
+                        setInput(changeEvent.target.value)
+                      }}
+                      type="text"
+                      value={input}
+                    />
+                    {/* `mt-1` 은 입력칸(`AMOUNT_INPUT`)이 가진 것과 같은 값이다 — 윗변을 맞춘다. */}
+                    {isMismatched && <div className="mt-1 shrink-0">{submitButton}</div>}
+                  </div>
                   {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
                   {reason === null ? (
                     <p className="mt-1 text-body-sm text-n-400">
@@ -687,9 +782,14 @@ function InlineBetForm({
               {/*
                 폭은 **고정이다.** 값이 갖춰질 때 넓히는 것도 해 봤는데, 면이 커지는 만큼 옆
                 입력칸이 좁아져 **글자를 읽는 중에 자리가 움직였다** (2026-09-17 되돌림).
+
+                🔴 **지갑이 불일치면 면을 통째로 그리지 않는다** (S15P21A503-742). 확인할 값이
+                영영 채워지지 않는 자리라(훅이 `!isMismatched` 일 때만 `confirmation` 을 만든다)
+                큰 남색 덩어리만 남는다. 버튼은 위 입력칸 옆으로 간다.
               */}
-              <div className="md:w-[45%] md:shrink-0">
-                {/*
+              {!isMismatched && (
+                <div className="md:w-[45%] md:shrink-0">
+                  {/*
                   제목은 왼쪽 "얼마나 베팅하실건가요?" 와 같은 위계(`text-h3`)로 둔다 — 카드 안의
                   두 갈래가 나란히 서야 어느 쪽부터 읽어야 할지 헷갈리지 않는다.
 
@@ -699,71 +799,46 @@ function InlineBetForm({
                   🔴 버튼 글자에서 금액을 뺐다. 바로 위에 크게 있는데 버튼이 같은 말을 또 하면
                   한 값을 두 번 읽게 된다.
                 */}
-                <div
-                  className={BET_PANEL}
-                  style={
-                    panelTeamColor === undefined ? undefined : { backgroundColor: panelTeamColor }
-                  }
-                >
-                  <h3 className="text-h3">베팅 내용 확인</h3>
-                  {confirmation === null ? null : (
-                    <dl
-                      className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1"
-                      role="status"
-                    >
-                      <dt className="sr-only">선택</dt>
-                      {/*
+                  <div
+                    className={BET_PANEL}
+                    style={
+                      panelTeamColor === undefined ? undefined : { backgroundColor: panelTeamColor }
+                    }
+                  >
+                    <h3 className="text-h3">베팅 내용 확인</h3>
+                    {confirmation === null ? null : (
+                      <dl
+                        className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1"
+                        role="status"
+                      >
+                        <dt className="sr-only">선택</dt>
+                        {/*
                         🔴 **라벨 문자열을 가공하지 않는다.** 이벤트마다 `SSG` 이기도
                         `한화 이글스 승` 이기도 하다(관리자가 적는 값이다). 화면이 다시 쓰기
                         시작하면 실제로 걸린 것과 다른 말이 나온다 — `teamNameOf` 는 **색을
                         찾을 때만** 쓴다.
                       */}
-                      <dd className="text-metric-lg break-words">{confirmation.option.label}</dd>
-                      <dt className="sr-only">금액</dt>
-                      {/* 구분자는 `|` 글자가 아니라 선이다 — 글자면 스크린리더가 세로줄을 읽는다. */}
-                      <dd className="text-metric-lg border-l border-n-0/40 pl-3 tabular-nums">
-                        {formatPoint(confirmation.amount)} P
-                      </dd>
-                    </dl>
-                  )}
-                  <div className="mt-auto flex flex-wrap items-center justify-end gap-3">
-                    {/* 진행 중임을 버튼 밖에서도 알린다 — 스크린리더가 버튼 라벨 변화를 놓칠 수 있다. */}
-                    {busyLabel === null ? null : (
-                      <p aria-live="polite" className="text-body-sm">
-                        {busyLabel}
-                      </p>
+                        <dd className="text-metric-lg break-words">{confirmation.option.label}</dd>
+                        <dt className="sr-only">금액</dt>
+                        {/* 구분자는 `|` 글자가 아니라 선이다 — 글자면 스크린리더가 세로줄을 읽는다. */}
+                        <dd className="text-metric-lg border-l border-n-0/40 pl-3 tabular-nums">
+                          {formatPoint(confirmation.amount)} P
+                        </dd>
+                      </dl>
                     )}
-                    <button className={BET_CTA} disabled={!canPress} type="submit">
-                      {submit.kind === 'placed'
-                        ? '접수 완료'
-                        : busyLabel !== null
-                          ? busyLabel
-                          : submit.kind === 'failed' && submit.canRetry
-                            ? '다시 시도'
-                            : confirmation !== null
-                              ? '이대로 베팅하기'
-                              : '베팅하기'}
-                    </button>
+                    <div className="mt-auto flex flex-wrap items-center justify-end gap-3">
+                      {/* 진행 중임을 버튼 밖에서도 알린다 — 스크린리더가 버튼 라벨 변화를 놓칠 수 있다. */}
+                      {busyLabel === null ? null : (
+                        <p aria-live="polite" className="text-body-sm">
+                          {busyLabel}
+                        </p>
+                      )}
+                      {submitButton}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
-
-            {/*
-        왜 잠겼는지를 말한다 (S15P21A503-647). 잠긴 칸만 덩그러니 두면 사용자는 화면이
-        고장 난 줄 안다. 문구는 서버가 409 로 답할 때 쓰는 것과 같게 둔다(`app/api/client.ts` 의
-        `BET_ALREADY_PLACED`) — 같은 사실을 경로에 따라 다른 말로 하면 안 된다 (S15P21A503-417).
-      */}
-            {alreadyPlaced && (
-              <div className="mt-4 rounded-md border border-navy bg-n-50 p-4" role="status">
-                <p className="break-words text-body-sm font-medium">
-                  이미 참여한 경기입니다. 한 경기에 한 번만 걸 수 있습니다.
-                </p>
-                <Link className={`${MY_BETS_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
-                  내 참가 내역 보기
-                </Link>
-              </div>
-            )}
 
             {isMismatched && (
               <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
@@ -806,7 +881,16 @@ function InlineBetForm({
       */}
           </div>
           {!walletReady && (
-            <div className="sm:w-72 sm:shrink-0">
+            /*
+              불일치일 때만 넓힌다 (S15P21A503-742). 그때만 카드 안에 **주소 두 개**가 들어가는데,
+              42자리 16진수가 `w-72` 에서는 각각 두 줄로 접혀 카드가 옆 칸보다 한참 길어졌다.
+              `27rem` 이면 한 줄에 들어가 네 줄이 두 줄이 되고, 카드 높이가 44px 줄어 옆 칸과 맞는다.
+              주소가 없는 상태(미설치·미연결)는 접힐 것이 없으므로 그대로 둔다.
+
+              🔴 **`lg` 부터다.** `sm`(640) 에 걸면 900px 안팎에서 왼쪽 입력칸이 240px 까지
+              눌려 버튼과 붙는다. 그 구간에서는 주소가 접히더라도 `w-72` 가 낫다.
+            */
+            <div className={`sm:w-72 sm:shrink-0 ${isMismatched ? 'lg:w-[27rem]' : ''}`}>
               <ConnectedWalletCard
                 boundAddress={boundAddress}
                 note="베팅은 이 지갑으로 서명합니다."
