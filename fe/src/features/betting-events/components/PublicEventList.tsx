@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { useAuth } from '@/features/auth'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { PUBLIC_PAGE_SIZE } from '@/features/betting-events/api/publicBettingEventsApi'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
@@ -12,6 +13,7 @@ import {
   type BettingEventPage,
   type BettingEventStatus,
   type EventSort,
+  type MineFilter,
 } from '@/features/betting-events/model/types'
 
 /** 쪽 이동 버튼. `MyBetsPage`·`AdminEventList` 와 같은 모양이다 — 세 목록이 달라질 이유가 없다. */
@@ -21,6 +23,39 @@ const PAGE_BUTTON =
 /** 조건 바의 입력·셀렉트. 넷이 같은 모양이어야 한 줄로 읽힌다. */
 const CONTROL =
   'rounded-md bg-n-25 px-3 py-2 text-body-sm text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/**
+ * 셀렉트의 `⌄` 를 글자 쪽으로 당긴다 (S15P21A503-638).
+ *
+ * 🔴 **`CONTROL` 에 넣으면 안 된다.** 그 상수는 `<input type="date">` 두 칸도 함께 쓰는데,
+ * `appearance: none` 이 걸리면 **브라우저 달력 아이콘이 같이 사라진다** — 날짜 칸을 여는
+ * 유일한 단서다. 그래서 셀렉트에만 따로 얹는다.
+ *
+ * 클래스가 아니라 `style` 인 이유: 값이 data URI 라 Tailwind 의 임의값 대괄호 안에서
+ * 따옴표·쉼표가 어떻게 파싱될지에 기대게 된다. 한 곳에서만 쓰는 배경이라 객체가 확실하다.
+ *
+ * ## 얼마나 당겨지는가
+ *
+ * 크롬이 네이티브 화살표에 잡아 두는 자리가 **약 20px** 이다(측정값: 상태 셀렉트가
+ * `96 - 좌우 padding 24 - 가장 긴 옵션 51.9 ≈ 20`). 여기서는 12px 화살표를 오른쪽 6px 에
+ * 두고 `padding-right` 를 24px 로 잡아 **그 자리를 24px 로 줄인다** — 글자 끝에서 화살표까지
+ * 6px 이다.
+ *
+ * ⚠️ **남는 틈은 이 방법으로 못 없앤다.** 셀렉트 폭은 **가장 긴 옵션**에 맞춰지므로
+ * (`홈팀 전체` 를 고르면 `한화 이글스` 만큼의 폭이 남는다) 짧은 값을 고른 동안의 빈자리는
+ * 구조적인 것이다. 없애려면 고른 값에 따라 폭이 변해야 하고, 그러면 조건을 바꿀 때마다
+ * 오른쪽 칸들이 가로로 흔들린다 — S15P21A503-712 가 세로로 고친 것과 같은 종류의 문제다.
+ */
+const SELECT_ARROW: CSSProperties = {
+  appearance: 'none',
+  // `#3B4757` 은 `text-n-500` 이다. 글자와 같은 색이어야 한 덩어리로 읽힌다.
+  backgroundImage:
+    "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%233B4757' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\")",
+  backgroundRepeat: 'no-repeat',
+  backgroundPosition: 'right 0.375rem center',
+  backgroundSize: '0.75rem 0.5rem',
+  paddingRight: '1.5rem',
+}
 
 /**
  * 키워드를 서버에 올리기까지 기다리는 시간 (S15P21A503-574).
@@ -35,6 +70,18 @@ const KEYWORD_DEBOUNCE_MS = 400
  * 넘겨 보내면 400 이 나 목록이 통째로 오류 화면이 된다 — 입력 단계에서 막는다.
  */
 const KEYWORD_MAX_LENGTH = 200
+
+/**
+ * 참여 여부 필터의 화면 문구 (S15P21A503-638).
+ *
+ * **`안 한 경기` 를 먼저 보여 준다.** 이 기능이 필요했던 쪽이 그것이다 — *"아직 걸 수 있는
+ * 경기 찾기"* 는 다른 수단이 없고, 반대편(`참여한 경기`)은 `/me/bets` 가 이미 한다.
+ * 그래서 `MINE_FILTERS` 를 순회하지 않고 옵션을 손으로 적는다.
+ */
+const MINE_LABELS: Record<MineFilter, string> = {
+  unplaced: '안 한 경기',
+  placed: '참여한 경기',
+}
 
 /**
  * 걸린 기간을 칩에 적는다. 한쪽만 고른 경우가 흔해서 세 문구가 필요하다 —
@@ -157,6 +204,14 @@ function hotEventId(items: BettingEvent[]): string | null {
 }
 
 export default function PublicEventList() {
+  /**
+   * 세션 상태 (S15P21A503-638). **별칭을 준다** — 아래 `status` 는 이벤트 상태 필터라
+   * 같은 이름이 두 뜻으로 쓰이면 조건 바 코드가 읽히지 않는다.
+   *
+   * `user !== null` 로 대신하지 않는다. 조회 중과 비로그인이 둘 다 `null` 이라 구분되지
+   * 않고, 그러면 세션을 읽는 동안 컨트롤이 "비로그인" 취급을 받는다.
+   */
+  const { status: authStatus } = useAuth()
   const [result, setResult] = useState<BettingEventPage | null>(null)
   /**
    * 보고 있는 쪽. **1부터**다 (BE 가 0 을 400 으로 막는다).
@@ -199,6 +254,14 @@ export default function PublicEventList() {
    * 조용히 옛 정렬을 고집한다.
    */
   const [sort, setSort] = useState<EventSort | ''>('')
+  /**
+   * 내 참여 여부 (S15P21A503-638). **`''` 가 "전체"** 이고 그때는 `mine` 을 안 싣는다 —
+   * `status`·`sort` 와 같은 꼴이다.
+   *
+   * 🔴 **세션이 있을 때만 값을 가질 수 있다.** 비로그인 요청에 실리면 BE 가 400 을 내고
+   * 목록이 통째로 오류 화면이 된다. 아래 effect 가 그것을 막는다.
+   */
+  const [mine, setMine] = useState<MineFilter | ''>('')
   const [error, setError] = useState<ErrorView | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
@@ -248,6 +311,25 @@ export default function PublicEventList() {
   }, [appliedKeyword, keyword])
 
   /**
+   * 실제로 걸려 있는 참여 조건 (S15P21A503-638). **세션이 없으면 없는 것으로 친다.**
+   *
+   * 🔴 **컨트롤을 숨기는 것만으로는 부족하다.** 셀렉트가 사라져도 state 에 남은 `mine` 은
+   * 다음 조회에 실리고, 비로그인 요청에 `mine` 이 오면 BE 가 400 을 낸다 — 사용자는
+   * 로그아웃만 했는데 **목록 전체가 오류 화면**이 된다. 흔한 경우가 아니라 실제 경로다:
+   * 401 응답과 다른 탭 로그아웃은 **화면을 옮기지 않고** 상태만 `anonymous` 로 바꾼다
+   * (`AuthProvider.tsx` 의 `dropSession`). 이 목록은 그대로 떠 있다.
+   *
+   * state 를 effect 로 되돌리지 않고 **렌더에서 파생**한다. 되돌리면 세션이 끊길 때마다
+   * 렌더가 한 번 더 돌고(`react/set-state-in-effect`), 조회 effect 도 두 번 돈다. 여기서
+   * 파생하면 `authStatus` 가 바뀌는 그 렌더에서 값이 이미 `''` 이라 **400 요청은 애초에
+   * 만들어지지 않는다.**
+   *
+   * 쪽 번호는 되돌리지 않아도 된다. 조건이 풀리면 결과가 **넓어지기만** 하므로 보고 있던
+   * 쪽이 사라지지 않는다.
+   */
+  const appliedMine = authStatus === 'authenticated' ? mine : ''
+
+  /**
    * 고른 기간이 뒤집혔는가. `YYYY-MM-DD` 는 **사전순 비교가 곧 날짜 비교**라 `Date` 를
    * 만들지 않는다.
    *
@@ -280,6 +362,7 @@ export default function PublicEventList() {
           ...(from === '' ? {} : { from }),
           ...(to === '' ? {} : { to }),
           ...(sort === '' ? {} : { sort }),
+          ...(appliedMine === '' ? {} : { mine: appliedMine }),
         },
         controller.signal,
       )
@@ -289,7 +372,7 @@ export default function PublicEventList() {
         setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
       })
     return () => controller.abort()
-  }, [appliedKeyword, dateRangeInvalid, from, page, retryCount, sort, status, to])
+  }, [appliedKeyword, appliedMine, dateRangeInvalid, from, page, retryCount, sort, status, to])
 
   // 목록이 한 번 고르고 카드에 내려 준다. 카드마다 계산하면 "가장" 을 알 수 없다.
   const hotId = result === null ? null : hotEventId(result.items)
@@ -364,6 +447,13 @@ export default function PublicEventList() {
       key: 'status',
       label: STATUS_LABELS[status],
       clear: () => applyCondition(() => setStatus('')),
+    })
+  }
+  if (appliedMine !== '') {
+    chips.push({
+      key: 'mine',
+      label: MINE_LABELS[appliedMine],
+      clear: () => applyCondition(() => setMine('')),
     })
   }
   if (appliedKeyword !== '') {
@@ -526,6 +616,7 @@ export default function PublicEventList() {
         <select
           className={CONTROL}
           id="public-event-home"
+          style={SELECT_ARROW}
           onChange={(event) => applyTeamPair(event.target.value, selectedAway)}
           value={selectedHome}
         >
@@ -565,6 +656,7 @@ export default function PublicEventList() {
         <select
           className={CONTROL}
           id="public-event-away"
+          style={SELECT_ARROW}
           onChange={(event) => applyTeamPair(selectedHome, event.target.value)}
           value={selectedAway}
         >
@@ -582,6 +674,7 @@ export default function PublicEventList() {
         <select
           className={CONTROL}
           id="public-event-status"
+          style={SELECT_ARROW}
           onChange={(event) =>
             applyCondition(() => setStatus(event.target.value as BettingEventStatus | ''))
           }
@@ -594,6 +687,40 @@ export default function PublicEventList() {
             </option>
           ))}
         </select>
+
+        {/*
+          참여 여부 (S15P21A503-638). **상태 필터 바로 옆**이다 — 둘 다 *"지금 이 경기가
+          나에게 어떤가"* 를 묻고, 홈·원정·날짜는 *"어떤 경기인가"* 라 결이 다르다.
+
+          🔴 **비로그인이면 그리지 않는다.** 서버가 조회자를 모르면 거를 수 없고, 실어 보내면
+          400 이다. 컨트롤이 없으면 사용자가 만들 방법도 없다.
+
+          `loading` 에도 그리지 않는다. 세션이 확인되면 나타나면서 조건 바가 한 번 재배치되는데,
+          `flex-wrap` 이라 다른 칸이 밀리는 정도다. 자리를 미리 비워 두면 **비로그인 사용자에게는
+          영영 빈 칸**이 남는다.
+
+          🔴 **숨기는 것으로 끝내지 않는다** — 로그아웃 시 값도 내린다. 위 effect 참고.
+        */}
+        {authStatus === 'authenticated' && (
+          <>
+            <label className="sr-only" htmlFor="public-event-mine">
+              참여 여부
+            </label>
+            <select
+              className={CONTROL}
+              id="public-event-mine"
+              style={SELECT_ARROW}
+              onChange={(event) =>
+                applyCondition(() => setMine(event.target.value as MineFilter | ''))
+              }
+              value={appliedMine}
+            >
+              <option value="">참여 전체</option>
+              <option value="unplaced">{MINE_LABELS.unplaced}</option>
+              <option value="placed">{MINE_LABELS.placed}</option>
+            </select>
+          </>
+        )}
 
         {/*
           정렬. **빈 값이 기본이고 그때 `sort` 를 안 싣는다** — 공개 목록의 기본 정렬을
@@ -610,6 +737,7 @@ export default function PublicEventList() {
         <select
           className={CONTROL}
           id="public-event-sort"
+          style={SELECT_ARROW}
           onChange={(event) => applyCondition(() => setSort(event.target.value as EventSort | ''))}
           value={sort}
         >

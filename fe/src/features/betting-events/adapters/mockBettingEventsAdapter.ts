@@ -428,6 +428,19 @@ function matchesConditions(event: MockEventSeed, query: BettingEventListQuery): 
   if (query.from !== undefined && gameDate < query.from) return false
   if (query.to !== undefined && gameDate > query.to) return false
 
+  /*
+    참여 여부 (S15P21A503-638). **카드의 `myBetPlaced` 를 만드는 것과 같은 함수**를 쓴다 —
+    다른 근거로 거르면 목업에서 `참여 완료` 도장과 필터가 어긋나, BE 가 상수를 공유해 막아
+    둔 바로 그 모순을 목업이 만들어 낸다.
+
+    ⚠️ **비로그인 400 은 흉내 내지 못한다.** 이 어댑터는 로그인 상태를 모른다
+    (`mockEventSeeds.ts` 의 `mockBetPlaced` 주석). 화면이 세션을 보고 `mine` 을 싣지 않는
+    쪽으로 막으므로, 그 방어가 뚫렸는지는 `http` 모드에서만 드러난다.
+  */
+  if (query.mine !== undefined && mockBetPlaced(event.id) !== (query.mine === 'placed')) {
+    return false
+  }
+
   return true
 }
 
