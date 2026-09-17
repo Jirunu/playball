@@ -133,6 +133,31 @@ const POOLED_BET_STATUSES = [CONFIRMED];
 const PLACED_BET_STATUSES = [QUEUED, CONFIRMED];
 
 /**
+ * 구장 검색 별칭 (S15P21A503-635).
+ *
+ * **임의로 고른 둘이 아니다.** AI 변환표(`ai/.../routers/schedule.py` 의
+ * `_STADIUM_ABBR_TO_FULL`)가 쓰는 축약명 아홉 중, **정식명에 그 글자가 남지 않은 전부**다.
+ * 나머지 일곱은 축약명이 정식명 안에 그대로 있어(`잠실` → `잠실야구장`) 부분 일치만으로
+ * 걸린다. 그래서 이 표는 *"새 매핑표"* 가 아니라 **"이미 있는 표에서 빠진 글자를 되살린
+ * 것"** 이고, 규칙상 더 늘 수 없다.
+ *
+ * ## 구장→지역 매핑표를 두지 않기로 한 판단과 충돌하지 않는다
+ *
+ * 그 판단(`kbo_games.awayTeam` 주석)이 막으려던 것은 *"두 곳이 어긋나 **틀린 값**이 나오는
+ * 것"* 이다. 이 표의 실패 모드는 틀린 값이 아니라 **넓히기 실패**다 — AI 가 정식명을 또
+ * 개명하면 `대전` 검색이 0건이 되는데, **그건 이 기능이 생기기 전과 같은 상태**다. 더
+ * 나빠지는 경로가 없다. 그래서 `region` 파라미터는 여전히 만들지 않는다.
+ *
+ * ⚠️ 값 타입에 `| undefined` 를 적는다. 이 저장소의 tsconfig 에는
+ * `noUncheckedIndexedAccess` 가 없어(`strict` 만 켜져 있다) `Record<string, string>` 이면
+ * 없는 열쇠도 `string` 으로 보이고, 조회 결과의 `undefined` 검사를 타입이 도와주지 않는다.
+ */
+const STADIUM_SEARCH_ALIASES: Record<string, string | undefined> = {
+  대전: '한화생명 볼파크',
+  문학: '인천SSG랜더스필드',
+};
+
+/**
  * 목록 카드가 읽는 칸. **세 조회(최신순 · 참여 가능 · 나머지)가 같은 것을 읽어야** 한 쪽 안에서
  * 카드 모양이 갈리지 않는다 (S15P21A503-584).
  */
@@ -1841,21 +1866,27 @@ function eventNotFound(): AppException {
 }
 
 /**
- * 목록 조회의 Where 조건을 조립한다 — 상태 · 키워드 · 경기일 범위 · 내 참여 여부
- * (S15P21A503-583 · -634).
+ * 목록 조회의 Where 조건을 조립한다 — 상태 · 키워드 · 경기일 범위 · 내 참여 여부 · 구장
+ * (S15P21A503-583 · -634 · -635).
  *
- * 네 조각은 **AND 로 묶인다.** Prisma 는 한 Where 객체 안의 형제 필드를 전부 AND 로
- * 이어 붙이므로, 최상위 `OR` 을 쓰는 상태 조각 옆에 `title`·`startsAt`·`bets` 를 얹어도
- * `(닫힘 OR 마감지남) AND 제목 AND 날짜 AND 내가_걺` 으로 나간다.
+ * 다섯 조각은 **AND 로 묶인다.** Prisma 는 한 Where 객체 안의 형제 필드를 전부 AND 로
+ * 이어 붙이므로, 최상위 `OR` 을 쓰는 상태 조각 옆에 `title`·`startsAt`·`bets`·`kboGame` 을
+ * 얹어도 `(닫힘 OR 마감지남) AND 제목 AND 날짜 AND 내가_걺 AND 구장` 으로 나간다.
  *
  * ⚠️ **조각을 스프레드로 합친다.** 조각끼리 같은 키를 쓰면 뒤엣것이 앞엣것을 조용히
  * 덮어쓴다 — 타입 에러도 런타임 에러도 나지 않는다. 지금 쓰이는 최상위 키는 상태 조각의
- * `OR`·`status`·`closesAt`, 키워드의 `title`, 날짜의 `startsAt`, 참여 여부의 `bets` 로
- * **서로 겹치지 않아** 안전하다. **`OR` 을 쓰는 조각이 하나라도 더 생기면 그때
- * `AND: [ ... ]` 로 바꿔야 한다** — 예를 들어 `q` 를 팀명까지 넓히면
- * (`OR: [제목, 홈팀, 원정팀]`) 상태 조건이 통째로 사라진다.
+ * `OR`·`status`·`closesAt`, 키워드의 `title`, 날짜의 `startsAt`, 참여 여부의 `bets`,
+ * 구장의 `kboGame` 으로 **서로 겹치지 않아** 안전하다.
  *
- * @param query 상태 · 키워드 · 경기일 범위 · 내 참여 여부 필터 조건 DTO
+ * **`OR` 을 쓰는 조각이 하나라도 더 생기면 그때 `AND: [ ... ]` 로 바꿔야 한다** — 예를 들어
+ * `q` 를 팀명까지 넓히면 (`OR: [제목, 홈팀, 원정팀]`) 상태 조건이 통째로 사라진다.
+ *
+ * ⚠️ **위험한 것은 최상위 `OR` 이지 중첩된 `OR` 이 아니다.** 구장 조각은 안쪽에서
+ * `OR`·`AND` 를 쓰지만(`buildStadiumFilter`) 최상위 키는 `kboGame` 하나뿐이라 형제와 겹칠
+ * 수 없다. **다만 `q` 를 팀명까지 넓히는 작업이 `kboGame` 을 쓰게 되면 그때는 구장 조각과
+ * 열쇠가 정면으로 겹친다** — 그 티켓에서 `AND: [ ... ]` 전환이 필요한 이유가 하나 더 있다.
+ *
+ * @param query 상태 · 키워드 · 경기일 범위 · 내 참여 여부 · 구장 필터 조건 DTO
  * @param closingThreshold 마감 임계 기준 일시
  * @param user 조회자. 비로그인이면 null
  * @returns Prisma BettingEventWhereInput 필터 객체
@@ -1876,6 +1907,77 @@ function buildEventListFilter(
       : { title: { contains: query.q, mode: 'insensitive' } }),
     ...(startsAt === undefined ? {} : { startsAt }),
     ...buildMineFilter(query.mine, user),
+    ...buildStadiumFilter(query.stadium),
+  };
+}
+
+/**
+ * 구장으로 거르는 조각을 만든다 (S15P21A503-635).
+ *
+ * ## 정확 일치가 아니라 부분 일치다
+ *
+ * 값을 정하는 것은 **AI 의 변환표**라 BE 에 열거로 복사하지 않는다(`stadium` DTO 주석).
+ * 그리고 목록 화면의 구장 컨트롤은 **입력창**이다 — 팀 드롭다운이 이미 *"검색어 칸을
+ * 채우는 단축키"* 로 만들어져 있고(S15P21A503-631) 사용자가 직접 칠 수 있다. **사람이
+ * 치는 값은 `잠실` 이지 `잠실야구장` 이 아니다.**
+ *
+ * 저장값의 띄어쓰기에 규칙이 없다는 것도 이유다 — `잠실야구장`(붙임) · `한화생명
+ * 볼파크`(공백) · `광주-기아 챔피언스필드`(하이픈). 정확 일치는 이것을 한 글자도 안 틀리게
+ * 요구하는데 외울 방법이 없다. `mode: 'insensitive'` 는 정식명에 영문이 섞여 있어서다
+ * (`수원KT위즈파크` · `창원NC파크` · `인천SSG랜더스필드`).
+ *
+ * ## 공백을 무시하는 방법 — 토큰 AND
+ *
+ * `contains` 는 리터럴이라 **저장값 쪽의 공백을 지울 수 없다.** 그래서 반대로 **입력을
+ * 쪼갠다** — 조각을 전부 포함하는 구장만 남기므로 `잠실 야구장` 이 `잠실야구장` 에 걸리고,
+ * 덤으로 순서도 안 가린다(`야구장 잠실`). AND 라서 **더 치면 좁아진다** — 검색창의 기대와
+ * 맞는 방향이다.
+ *
+ * ⚠️ **반대 방향은 못 푼다.** 저장값에 있는 공백을 빼고 붙여 친 `한화생명볼파크` 는 토큰이
+ * 하나인데 저장값에는 공백이 있어 0건이다. 이것까지 풀려면 정규화 컬럼을 두거나 raw SQL 로
+ * 가야 하는데, 후자는 `count` 와 `findMany` 가 **같은 where 객체를 공유하는** 지금 구조와
+ * 정렬 두 경로를 전부 다시 짜야 한다. `한화` 나 `볼파크` 로 치면 걸리므로 감수한다.
+ *
+ * ## 빈 입력에 조건을 걸면 안 된다
+ *
+ * 공백뿐인 입력에 `contains: ''` 를 걸면 거르지는 않지만 **`kboGame: { is: ... }` 가 연결된
+ * 경기가 없는 이벤트를 통째로 제외해 버린다.** 거르지 않느니만 못하므로 빈 객체를 준다.
+ *
+ * ## 무엇이 조건에서 빠지는가
+ *
+ * ① `stadium` 이 비어 있는 과거 경기(S15P21A503-555 가 소급 입력을 안 하기로 했다)
+ * ② **연결된 경기가 없는 이벤트 전부** — 관리자 수동 생성분에는 구장 정보 자체가 없어
+ * *"구장이 X 인 이벤트"* 에 넣을 근거가 없다. 둘 다 **틀린 결과가 아니라 덜 나오는 결과**라
+ * 막지 않고 Swagger 에 적는다.
+ *
+ * @param stadium 구장 검색어. 생략하거나 공백뿐이면 걸지 않는다
+ * @returns Prisma BettingEventWhereInput 조각. 걸 것이 없으면 빈 객체
+ */
+function buildStadiumFilter(
+  stadium: string | undefined,
+): Prisma.BettingEventWhereInput {
+  if (stadium === undefined) return {};
+
+  const keyword = stadium.trim();
+  const tokens = keyword.split(/\s+/).filter((token) => token !== '');
+  if (tokens.length === 0) return {};
+
+  const contains = (value: string) => ({
+    stadium: { contains: value, mode: 'insensitive' as const },
+  });
+  const allTokens = { AND: tokens.map(contains) };
+
+  // 별칭 열쇠는 정확 일치로 본다 — `대전` 은 별칭이고 `대전구장` 은 아니다. 검색 자체는
+  // 부분 일치라 공백이 섞여도 되지만, 열쇠 대조는 어긋날 여지를 두지 않는다.
+  const alias = STADIUM_SEARCH_ALIASES[keyword];
+
+  // ⚠️ 치환이 아니라 OR 로 **더한다.** `대전` 을 정식명으로 바꿔치기하면 원래 의미의
+  // `대전` 이 사라진다 — 지금은 이름에 `대전` 이 든 구장이 없지만 생기면 조용히 샌다.
+  return {
+    kboGame: {
+      is:
+        alias === undefined ? allTokens : { OR: [allTokens, contains(alias)] },
+    },
   };
 }
 
