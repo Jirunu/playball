@@ -686,7 +686,7 @@ function HistoryBody({ rows, error, onRetry, blankRows, recoverBys }: HistoryBod
       `MileageHistory` 가 자기 빈 상태를 그린다 (S15P21A503-400).
 
       포인트 사용(베팅) 내역은 이 표의 축이 아니다. 원장이 아니라 `bets` 테이블이고,
-      헤더의 **내 베팅**(`/me/bets`)에서 본다.
+      헤더의 **내 베팅**(`/account/bets`)에서 본다.
     */
     return <p className="py-8 text-center text-body-sm text-n-400">조건에 맞는 내역이 없습니다.</p>
   }
