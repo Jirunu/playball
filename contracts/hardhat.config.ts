@@ -46,6 +46,37 @@ const config: HardhatUserConfig = {
         enabled: true,
         runs: 200,
       },
+
+      // ─────────────────────────────────────────────────────────────
+      // evmVersion 을 Cancun 으로 올린다 (S15P21A503-700)
+      //
+      // **왜 필요한가.** OpenZeppelin 5.6.1 의 `utils/Bytes.sol` 이 `mcopy`(EIP-5656)를
+      // 쓴다. 그것은 Cancun 명령이고, Hardhat 이 solc 에 넘기는 기본값은 보수적으로
+      // `paris` 다. 그대로 두면 `PlayerCard` 가 컴파일조차 되지 않는다.
+      //
+      //   TypeError: The "mcopy" instruction is only available for Cancun-compatible VMs
+      //
+      // **실행 환경은 막고 있지 않다.** 테스트용 인메모리 체인의 기본 하드포크는
+      // `osaka` 이고, Polygon Amoy 는 Napoli 업그레이드(2024)로 `mcopy`·`tstore` 를
+      // 이미 지원한다. 막고 있던 것은 **컴파일 타깃 설정 하나**다.
+      //
+      // **왜 PlayerCard 만 따로 올리지 못하는가.** `overrides` 는 파일 단위인데,
+      // Hardhat 2 는 의존 파일마다 그 파일의 설정으로 컴파일 작업을 따로 만든다.
+      // `PlayerCard.sol` 만 지정하면 `@openzeppelin/**` 은 여전히 기본값(paris) 작업에
+      // 들어가 같은 에러가 난다. OZ 파일 전부를 열거하는 것은 현실적이지 않다.
+      //
+      // ⚠️ **감수하는 것: 기존 두 컨트랙트의 산출 바이트코드가 달라진다.**
+      //    `paris` 는 `push0` 조차 쓰지 않으므로 같은 소스라도 결과가 바뀐다.
+      //    `PointToken`·`PredictionMarket` 은 **이미 Amoy 에 배포돼 있어**, 지금
+      //    소스에서 다시 컴파일해도 배포분이 재현되지 않는다.
+      //
+      //    - **ABI 는 바뀌지 않는다** — `abi/*.json` 과 `deployments/*.json` 대조
+      //      테스트는 영향을 받지 않는다. 함수 표면·동작도 그대로다.
+      //    - 영향이 가는 곳은 **탐색기 소스 검증**(S15P21A503-565) 하나다. 아직
+      //      배포된 그 둘을 검증하려면 `evmVersion: 'paris'` 를 명시해야 한다.
+      //    - S15P21A503-704 가 세 컨트랙트를 한 번에 재배포하면 그 차이도 사라진다.
+      // ─────────────────────────────────────────────────────────────
+      evmVersion: 'cancun',
     },
   },
 
