@@ -73,12 +73,15 @@
 - **책임**: 경기 상세가 아닌 화면의 챗봇이 받을 고정 질문 목록과 그 답변.
 - **주요 엔드포인트**:
   - `GET /api/v1/chatbot/questions`: 고정 질문 목록. **라벨만** 주고 배열 순서가 곧 화면 표시 순서다
-  - `GET /api/v1/chatbot/questions/:id`: 그 질문의 답변. `{ answer, link? }` 이고 **문장이 완성된 채로** 나간다. 개인 데이터가 실려 `Cache-Control: private, no-store` 로 응답한다
+  - `GET /api/v1/chatbot/questions/:id`: 그 질문의 답변. `{ answer, links[] }` 이고 **문장이 완성된 채로** 나간다. 개인 데이터가 실려 `Cache-Control: private, no-store` 로 응답한다. 🔴 **`links` 는 개수를 가정하면 안 된다** — 열린 경기·응모는 **항목마다 버튼 하나**가 붙어 최대 6개다(S15P21A503-676)
 - 🔴 **AI 를 부르지 않는다.** 이름이 챗봇이지만 LLM 이 관여하지 않는다 — 자유 질의응답은
   `betting-events` 의 `POST /betting-events/:id/ai-questions` 이고 **경기 상세에서만** 된다.
   화면별 역할 분리는 [`fe/docs/chatbot-screen-modes.md`](../../../fe/docs/chatbot-screen-modes.md) §2 에 있다.
 - 질문은 테이블 없이 소스 상수다(`chatbot.questions.ts`). 목록에 없는 `:id` 는 404 가 아니라
   **400** 이다 — 있다가 없어지는 상태가 존재하지 않아서다.
+- 🔴 **다른 모듈의 서비스를 거치지 않고 Prisma 로 직접 읽는다**(`no-cross-module-import`).
+  그래서 *"참여 가능"* · *"응모 가능"* 판정이 `betting-events` · `raffle-events` 와 **두 벌로
+  존재한다** — 저쪽 기준이 바뀌면 여기는 조용히 갈라진다.
 
 ### 6. `comments` (베팅 이벤트 댓글)
 - **책임**: 베팅 이벤트 상세의 댓글 조회·작성·본인 삭제. **전부 오프체인**이고 체인 의존이 없다.
