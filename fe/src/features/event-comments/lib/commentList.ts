@@ -50,14 +50,34 @@ export function prependOlder(
   return older.length === 0 ? [...current] : [...older, ...current]
 }
 
-/** 지워진 댓글을 목록에서 뺀다. 모르는 id 는 그냥 무시된다. */
-export function removeDeleted(
+/**
+ * 지워진 댓글을 **묘비로 바꾼다.** 모르는 id 는 그냥 무시된다.
+ *
+ * 🔴 **목록에서 빼지 않는다** (S15P21A503-743 에서 바뀌었다). 빼면 그 줄이 사라지면서
+ * 아래 내용이 위로 딸려 올라와 **읽던 자리가 밀린다.** 자리를 지키고 내용만 비운다.
+ *
+ * 이 함수가 도는 경로는 하나뿐이다 — **이미 받아 둔 댓글이 지워진 경우.** 폴링의 `items`
+ * 는 `after` 보다 새 것만 주므로 그 경우를 못 알린다. 그래서 서버가 `deletedIds` 를 따로
+ * 실어 준다.
+ *
+ * 이미 묘비인 줄이 다시 들어와도 같은 결과다 — 멱등이라 중복 신호를 막을 필요가 없다.
+ *
+ * 🔴 **`mine` 을 옮겨 준다.** 안 그러면 내 댓글을 지우는 순간 말풍선이 오른쪽 네이비에서
+ * 왼쪽 흰색으로 **화면을 가로질러 건너뛴다** — 자리를 지키려고 묘비를 만든 것인데 정작
+ * 자리를 옮기는 셈이다. 서버는 묘비에 `mine` 을 안 주므로(작성자를 싣지 않는다) 이
+ * 정보를 아는 곳은 **지우기 직전의 줄** 뿐이다.
+ */
+export function markDeleted(
   current: readonly EventComment[],
   deletedIds: readonly string[],
 ): EventComment[] {
   if (deletedIds.length === 0) return [...current]
   const gone = new Set(deletedIds)
-  return current.filter((item) => !gone.has(item.id))
+  return current.map((item) =>
+    gone.has(item.id) && !item.deleted
+      ? { id: item.id, deleted: true, createdAt: item.createdAt, mine: item.mine }
+      : item,
+  )
 }
 
 /**

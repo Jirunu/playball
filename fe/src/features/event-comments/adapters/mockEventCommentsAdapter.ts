@@ -20,7 +20,7 @@ import type {
  * | 몇 초에 한 번 **남이 쓴 댓글이 도착** | 맨 아래 따라 내려가기 · "새 댓글 N개 ↓" |
  * | 시드 60개 (한 번에 20개씩) | "이전 댓글 더 보기" 와 **스크롤 보정** |
  * | 특정 단어에 **400 `COMMENT_PROFANITY_DETECTED`** | 낙관적 말풍선 되돌리기 · 입력 보존 |
- * | 가끔 남의 댓글이 지워짐 | `deletedIds` 반영 · 안 본 개수 깎기 |
+ * | 가끔 남의 댓글이 지워짐 | `deletedIds` 반영 · 묘비 렌더링 · 안 본 개수 깎기 |
  */
 
 /** 목업이 쓰는 가짜 로그인 사용자. `mine` 판정을 이 값으로 흉내 낸다. */
@@ -146,9 +146,21 @@ class Store {
     return this.rows.filter((row) => row.deletedAt === null)
   }
 
+  /**
+   * 🔴 **지워진 줄도 목록에 실어야 한다** (S15P21A503-743). 서버가 그렇게 바뀌었고,
+   * 목업이 살아 있는 것만 주면 화면에서 묘비를 한 번도 못 보고 지나간다.
+   *
+   * 지워진 본문·작성자를 **여기서 끊는 것**도 서버와 같다. 목업이 더 많이 주면 화면이
+   * 목업에서만 되는 코드를 갖게 된다.
+   */
   private toItem(row: Row): EventComment {
+    if (row.deletedAt !== null) {
+      // 서버와 같이 묘비의 `mine` 은 항상 false 다 — 작성자를 싣지 않으므로 알 수 없다.
+      return { id: row.id.toString(), deleted: true, createdAt: row.createdAt, mine: false }
+    }
     return {
       id: row.id.toString(),
+      deleted: false,
       author: row.author,
       body: row.body,
       createdAt: row.createdAt,
@@ -165,7 +177,7 @@ class Store {
     if (request.after !== undefined) {
       const after = BigInt(request.after)
       // 서버와 같이 id 내림차순으로 준다.
-      const items = this.alive()
+      const items = this.rows
         .filter((row) => row.id > after)
         .sort((a, b) => (a.id < b.id ? 1 : -1))
         .slice(0, 50)
@@ -181,7 +193,8 @@ class Store {
       return { items, deletedIds, totalCount }
     }
 
-    const pool = this.alive()
+    // 🔴 `alive()` 가 아니다 — 묘비도 한 줄을 차지한다 (743). `totalCount` 만 살아 있는 수다.
+    const pool = this.rows
       .filter((row) => (request.before === undefined ? true : row.id < BigInt(request.before)))
       .sort((a, b) => (a.id < b.id ? 1 : -1))
 

@@ -32,6 +32,34 @@ import type { EventComment } from '@/features/event-comments/model/types'
  * 내 댓글에는 닉네임을 그리지 않는다 — 오른쪽 네이비 말풍선이라는 것 자체가 이미 "내 것"
  * 이라 이름을 또 적으면 같은 말을 두 번 한다. 그래서 머리줄이 `1분 전 · 삭제` 만 남는다.
  *
+ * ## 🔴 묘비 — 지워진 댓글 (S15P21A503-743)
+ *
+ * 지워진 댓글은 목록에서 빠지지 않고 **자리를 지킨 채 내용만 비워진다.** 빼면 아래 내용이
+ * 위로 딸려 올라와 읽던 자리가 밀린다.
+ *
+ * 묘비는 `EventComment` 타입상 **본문도 작성자도 없다.** 그래서 아래 코드는 그것들을
+ * 그리려 해도 컴파일이 막는다 — 선택 필드(`author?`)로 뒀다면 `undefined` 가 조용히
+ * 그려지고 끝났을 자리다.
+ *
+ * 🔴 **묘비는 원래 말풍선의 좌우·색을 그대로 물려받는다.** 내 댓글을 지우면 오른쪽
+ * 네이비에 그대로 남고, 남의 것은 왼쪽 흰색에 남는다. 좌우를 통일하면 지우는 순간
+ * 말풍선이 **화면을 가로질러 건너뛴다** — 자리를 지키려고 묘비를 만든 것인데 정작 자리를
+ * 옮기는 셈이다.
+ *
+ * 남이 보는 화면에서는 어차피 전부 왼쪽·흰색이다. 서버가 묘비에 작성자를 싣지 않아
+ * `mine` 이 늘 `false` 로 오기 때문이다 — 내 화면에서만 `markDeleted` 가 그 값을 물려준다.
+ *
+ * | | 자리·색 | 문구 |
+ * |---|---|---|
+ * | 내가 지운 것 | 오른쪽 · 네이비 | **삭제한 댓글입니다** |
+ * | 남이 지운 것 | 왼쪽 · 흰색 | **작성자가 삭제한 댓글입니다** |
+ *
+ * 문구를 가르는 이유는 **내 행동의 결과인지 남의 것인지**가 다르기 때문이다. 내 묘비에
+ * "작성자가" 라고 쓰면 남 얘기처럼 읽힌다.
+ *
+ * 흐리게 두는 것(`opacity`)이 **살아 있는 댓글과 구분하는 신호**다. 자리는 지키되 읽을
+ * 것이 있는 줄보다 먼저 눈에 걸리면 안 된다.
+ *
  * 내 댓글은 오른쪽·네이비, 남의 댓글은 왼쪽·흰색이다. 챗봇 대화창과 같은 언어인데
  * **남의 말풍선만 다르다** — 챗봇은 `bg-n-50`(옅은 회색)을 쓰지만 그건 흰 판 위라서
  * 성립한다. 이 도크는 흰 베일 판이라 회색이 묻혀서 흰색으로 띄운다.
@@ -68,6 +96,37 @@ export default function CommentBubble({
   animationDelayMs,
 }: Props) {
   const [collapsed, setCollapsed] = useState(true)
+
+  const animationClass = animation === null ? '' : `ec-bubble-${animation}`
+  const animationStyle =
+    animation === null ? undefined : { animationDelay: `${animationDelayMs}ms` }
+
+  if (comment.deleted) {
+    const tone = comment.mine ? 'text-n-200' : 'text-n-400'
+    return (
+      <li
+        className={`flex opacity-60 ${
+          comment.mine ? 'justify-end' : 'justify-start'
+        } ${animationClass}`}
+        style={animationStyle}
+      >
+        <div
+          className={`ec-raised max-w-[86%] rounded-md px-3.5 py-2 ${
+            comment.mine ? 'rounded-br-sm bg-navy' : 'rounded-bl-sm bg-n-0'
+          }`}
+        >
+          <div className={`ec-meta flex items-baseline gap-2 ${tone}`}>
+            <time dateTime={comment.createdAt}>{formatRelativeTime(comment.createdAt)}</time>
+          </div>
+          {/* 기울임으로 **댓글이 아니라 안내문**임을 보인다 */}
+          <p className={`mt-0.5 text-body-sm italic ${tone}`}>
+            {comment.mine ? '삭제한 댓글입니다' : '작성자가 삭제한 댓글입니다'}
+          </p>
+        </div>
+      </li>
+    )
+  }
+
   const long = comment.body.length > COLLAPSE_THRESHOLD
   const clamped = long && collapsed
 
@@ -80,10 +139,8 @@ export default function CommentBubble({
 
   return (
     <li
-      className={`flex ${comment.mine ? 'justify-end' : 'justify-start'} ${
-        animation === null ? '' : `ec-bubble-${animation}`
-      }`}
-      style={animation === null ? undefined : { animationDelay: `${animationDelayMs}ms` }}
+      className={`flex ${comment.mine ? 'justify-end' : 'justify-start'} ${animationClass}`}
+      style={animationStyle}
     >
       <div
         className={`ec-raised max-w-[86%] rounded-md px-3.5 py-2 ${

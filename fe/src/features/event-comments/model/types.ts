@@ -3,14 +3,57 @@
  *
  * `id` 는 서버가 `BIGINT` 를 문자열로 직렬화한 값이다 — 숫자로 바꾸지 않는다. JS number
  * 정밀도를 넘을 수 있고, 폴링 커서로도 그대로 쓴다.
+ *
+ * ## 🔴 `deleted` 로 갈리는 **판별 유니온**이다 (S15P21A503-743)
+ *
+ * 서버가 지워진 댓글을 목록에서 빼지 않고 **내용만 비워서** 준다. 상자가 통째로 사라지면
+ * 목록이 위로 당겨져 읽던 자리가 밀리기 때문이다. 화면은 그 자리에
+ * `작성자에 의해 삭제되었습니다` 를 그린다.
+ *
+ * 평범한 선택 필드(`author?`)로 두지 않고 유니온으로 가른 이유는 **컴파일러에게 분기를
+ * 강제시키기 위해서**다. 선택 필드면 `comment.author?.nickname` 이 조용히 `undefined` 를
+ * 그리고 끝난다 — 묘비를 안 만든 것이 오류로 드러나지 않는다.
+ *
+ * | | 살아 있는 댓글 | 묘비 |
+ * |---|---|---|
+ * | `deleted` | `false` | `true` |
+ * | `author` · `body` | 있다 | **타입에 없다** |
+ * | `id` · `createdAt` · `mine` | 있다 | 있다 — **자리를 지켜야 한다** |
  */
-export type EventComment = {
+export type EventComment = LiveComment | DeletedComment
+
+/** 살아 있는 댓글. */
+export type LiveComment = {
   id: string
+  deleted: false
   author: { userId: string; nickname: string }
   body: string
   /** UTC ISO. 화면이 "2분 전" 으로 바꿔 그린다 */
   createdAt: string
   /** 삭제 버튼 노출 판정용. 비로그인이면 전부 false */
+  mine: boolean
+}
+
+/**
+ * 묘비 — 지워진 댓글.
+ *
+ * 🔴 **본문도 작성자도 없다.** 서버가 안 보낸다. 없는 것을 그리려 하면 컴파일이 막힌다.
+ */
+export type DeletedComment = {
+  id: string
+  deleted: true
+  createdAt: string
+  /**
+   * 내가 쓴 것이었는지. **말풍선의 좌우와 색을 그대로 두기 위해서만** 쓴다.
+   *
+   * 🔴 **서버는 묘비에 항상 `false` 를 준다** — 지워진 행의 작성자를 응답에 싣지 않기로
+   * 했기 때문이다(S15P21A503-743). 그래서 이 값이 `true` 가 되는 경로는 하나뿐이다:
+   * **화면이 이미 들고 있던 줄을 묘비로 바꿀 때** `markDeleted` 가 옮겨 준다.
+   *
+   * ⚠️ 그래서 **새로고침하면 내 묘비도 남의 것처럼 왼쪽에 앉는다.** 고치려면 서버가
+   * 묘비에도 `mine` 을 실어 줘야 한다. 지금 이 값이 막는 것은 *"지우는 순간 상자가
+   * 화면을 가로질러 건너뛰는 것"* 이고, 그게 실제로 눈에 거슬리는 쪽이다.
+   */
   mine: boolean
 }
 

@@ -5,9 +5,9 @@ import type { BettingEventStatus } from '@/features/betting-events/model/types'
 import { eventCommentsAdapter } from '@/features/event-comments/adapters/eventCommentsAdapter'
 import {
   appendNewer,
+  markDeleted,
   maxCursor,
   prependOlder,
-  removeDeleted,
   replaceAll,
 } from '@/features/event-comments/lib/commentList'
 import {
@@ -182,11 +182,16 @@ export function useEventComments(
         if (cancelled) return
 
         failuresRef.current = 0
-        const arrived = page.items.length
+        /*
+          🔴 **묘비는 "새 댓글" 이 아니다** (S15P21A503-743). 지워진 댓글도 `items` 에
+          실려 오므로 그냥 세면 **읽을 것이 없는데 "새 댓글 1개 ↓" 가 뜬다.** 목록에는
+          붙이되(자리를 지켜야 한다) 알림에서만 뺀다.
+        */
+        const arrived = page.items.filter((item) => !item.deleted).length
 
         setComments((current) => {
           const withNew = appendNewer(current, page.items)
-          return removeDeleted(withNew, page.deletedIds ?? [])
+          return markDeleted(withNew, page.deletedIds ?? [])
         })
         setTotalCount(page.totalCount)
 
@@ -313,17 +318,27 @@ export function useEventComments(
     [eventId, markActive],
   )
 
+  /**
+   * 내 댓글을 지운다.
+   *
+   * 🔴 **줄을 빼지 않고 묘비로 바꾼다** (S15P21A503-743). 빼면 아래 내용이 위로 딸려
+   * 올라와 읽던 자리가 밀린다 — 서버가 지워진 댓글을 계속 내려주는 이유가 그것이다.
+   *
+   * 여기서는 **먼저 바꾸고 나중에 보낸다.** 작성(`submit`)과 반대인데, 이유가 갈린다:
+   * 작성은 클린봇에 걸려 **거절당할 수 있어서** 먼저 그리면 떴다가 사라지지만, 삭제는
+   * 내 댓글에만 뜨는 버튼이라 거의 실패하지 않는다. 실패하면 되돌린다.
+   */
   const remove = useCallback(
     async (commentId: string) => {
       markActive()
       const snapshot = comments
-      setComments((current) => current.filter((item) => item.id !== commentId))
+      setComments((current) => markDeleted(current, [commentId]))
       setTotalCount((count) => Math.max(0, count - 1))
 
       try {
         await eventCommentsAdapter.remove(commentId)
       } catch (cause) {
-        // 이미 지워진 것이면 화면에서 빠진 상태가 맞다 — 되돌리지 않는다.
+        // 이미 지워진 것이면 묘비가 된 상태가 맞다 — 되돌리지 않는다.
         if (cause instanceof ApiError && cause.code === 'COMMENT_NOT_FOUND') return
         setComments(snapshot)
         setTotalCount((count) => count + 1)
