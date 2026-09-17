@@ -270,6 +270,9 @@ export async function getPublicBettingEvents(
   if (query.from !== undefined) search.set('from', query.from)
   if (query.to !== undefined) search.set('to', query.to)
   if (query.sort !== undefined) search.set('sort', query.sort)
+  // 비로그인에 실으면 400 이다(S15P21A503-638). 실을지 말지는 화면이 세션을 보고 정한다 —
+  // 여기는 도메인 계층이라 세션을 모른다.
+  if (query.mine !== undefined) search.set('mine', query.mine)
 
   const response = await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}?${search}`, { signal })
   return parseBettingEventPage(response)

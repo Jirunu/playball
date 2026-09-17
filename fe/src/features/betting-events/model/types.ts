@@ -329,6 +329,24 @@ export type BettingEventDetail = Omit<BettingEvent, 'options'> & {
 export type EventSort = 'closesAt' | 'createdAt'
 
 /**
+ * 내 참여 여부 필터 (S15P21A503-638).
+ *
+ * **원본은 BE 의 `list-betting-events.query.dto.ts` 의 `MINE_FILTERS` 다.** `EventSort` 와
+ * 같은 사정으로 `@app/shared` 에 없어서 여기 다시 적는다 — 값이 갈라지면 `@IsIn` 이 400 을
+ * 낸다.
+ *
+ * 🔴 **판정은 서버가 한다.** `placed` 는 접수(`QUEUED`)·확정(`CONFIRMED`) 베팅이 있는 것이고,
+ * 이는 카드의 `myBetPlaced` **와 같은 상수**(BE `PLACED_BET_STATUSES`)다. 화면이 같은 판정을
+ * 다시 계산하면 두 기준이 갈라지는 날 *"참여 완료 도장이 찍힌 카드가 '안 한 경기' 에 뜨는"*
+ * 화면이 된다.
+ *
+ * ⚠️ **비로그인 요청에 실으면 400** 이다(`VALIDATION_FAILED`). 401 이 아니다 — 인증 실패가
+ * 아니라 입력 오류이기 때문이다. 세션이 없으면 이 조건을 만들지 않아야 한다.
+ */
+export const MINE_FILTERS = ['placed', 'unplaced'] as const
+export type MineFilter = (typeof MINE_FILTERS)[number]
+
+/**
  * 목록 조회 조건. `page`·`size` 를 뺀 나머지는 전부 선택이고 **서로 AND 로 묶인다.**
  *
  * 🔴 **값이 없으면 키 자체를 빼야 한다.** BE 의 `ValidationPipe` 가 `forbidNonWhitelisted`
@@ -350,6 +368,11 @@ export type BettingEventListQuery = {
    * `createdAt` 이다. 공개 목록의 기본 진입은 그래서 이 값을 싣지 않는다.
    */
   sort?: EventSort
+  /**
+   * 조회자 본인의 참여 여부. **세션이 있을 때만 실을 수 있다** — 비로그인이면 400 이다.
+   * 자세한 사정은 {@link MINE_FILTERS}.
+   */
+  mine?: MineFilter
 }
 
 /**
