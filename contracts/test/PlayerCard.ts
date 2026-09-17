@@ -6,7 +6,7 @@ import { artifacts, ethers } from 'hardhat';
 import { Interface, type InterfaceAbi } from 'ethers';
 
 /**
- * PlayerCard 검증 — S15P21A503-700.
+ * PlayerCard 검증 — S15P21A503-700 · -701.
  *
  * `PointToken.ts`·`PredictionMarket.ts` 와 같은 두 층이다.
  *
@@ -14,17 +14,19 @@ import { Interface, type InterfaceAbi } from 'ethers';
  *      셀렉터를 리터럴로 못 박는다. 백엔드는 전체 ABI 를 런타임에 들고 오지 않고
  *      필요한 조각만 문자열로 선언하므로, 컨트랙트가 바뀌었는데 백엔드가 모르는
  *      상태가 가능하다. 여기서 값을 고정해 막는다.
- *   2. **동작** — 발행이 실제로 되는지, 거부 경로 다섯이 실제로 막는지 본다.
+ *   2. **동작** — 발행이 실제로 되는지, 거부 경로들이 실제로 막는지 본다.
+ *
+ * 거부 경로가 **두 벌**이라는 데 주의한다. 이름이 겹쳐서 헷갈리기 쉽다.
+ *
+ *   발행 거부 5 (`-700`)  호출자 · 서명 · 만료 · 논스 · CID     → §8
+ *   전송 거부 5 (`-701`)  전송 3 · 승인 2                      → §9
  *
  * ⚠️ **`abi/PlayerCard.json` 과 대조하지 않는다.** 그 파일은 아직 없다 —
  *    `export-abi` 에 `PlayerCard` 를 넣는 것은 S15P21A503-703 의 완료 기준이고,
- *    `-701`(전송 차단)·`-702`(tokenURI)가 표면을 두 번 더 바꾼다. 지금 커밋하면
- *    같은 파일이 세 MR 에 걸쳐 흔들린다. 그래서 계약층이 **컴파일 산출물**을 읽는다.
+ *    `-702`(tokenURI)가 표면을 한 번 더 바꾼다. 지금 커밋하면 같은 파일이 여러 MR 에
+ *    걸쳐 흔들린다. 그래서 계약층이 **컴파일 산출물**을 읽는다.
  *    *"커밋된 ABI 가 컴파일 산출물과 같다"* 한 겹만 `-703` 으로 미뤄진 것이고,
  *    셀렉터·topic0·mutability 를 고정하는 목적은 그대로 달성된다.
- *
- * 🔴 **이 시점의 PlayerCard 는 아직 소울바운드가 아니다.** 전송 차단은 `-701` 이다.
- *    그래서 전송 거부 테스트가 여기 없다. 그쪽 티켓이 다섯 경로를 채운다.
  */
 describe('PlayerCard', () => {
   // ───────────────────────────────────────────────────────────
@@ -141,12 +143,23 @@ describe('PlayerCard', () => {
   // ───────────────────────────────────────────────────────────
   // 1. 계약(ABI) 층 — 표면
   //
-  // 상속받은 ERC-721 표면 9개 + ERC-165 + ERC-5267(`eip712Domain`) + 우리가 더한 둘.
+  // 상속받은 ERC-721 표면 9개 + ERC-165 + ERC-5267(`eip712Domain`) + 우리가 더한 셋.
   // 목록을 통째로 고정하는 이유는 **늘어나는 것도 막기 위해서**다. 완료 기준이
   // "관리자 권한을 두지 않는다" 인데, 권한 변경 함수가 하나라도 생기면 여기서 걸린다.
   //
   // `tokenURI` 는 지금 OZ 의 기본 구현(빈 baseURI)이다. `-702` 가 오버라이드한다 —
   // **표면은 그때도 바뀌지 않는다.**
+  //
+  // 🔴 **승인 계열 넷의 `stateMutability` 가 `pure` 다.** 상속받은 것은 `nonpayable`·`view`
+  //    인데 `-701` 이 오버라이드하면서 바뀌었다. 되돌리거나 상수를 읽게 고치면 여기서
+  //    걸린다 — 그것이 이 값을 고정하는 목적이다.
+  //
+  //      approve · setApprovalForAll      되돌리기만 한다       → pure
+  //      getApproved · isApprovedForAll   상수를 돌려준다       → pure
+  //
+  //    백엔드·프론트가 `view` 로 알고 `eth_call` 을 붙일 수 있으므로 ABI 에 드러나는
+  //    차이다. `pure` 도 `eth_call` 로 읽히지만, 선언이 다르면 타입 생성기가 다른
+  //    시그니처를 만든다.
   // ───────────────────────────────────────────────────────────
 
   const FUNCTIONS: Record<string, string> = {
@@ -156,20 +169,22 @@ describe('PlayerCard', () => {
     'name()': 'view',
     'symbol()': 'view',
     'tokenURI(uint256)': 'view',
-    'approve(address,uint256)': 'nonpayable',
-    'getApproved(uint256)': 'view',
-    'setApprovalForAll(address,bool)': 'nonpayable',
-    'isApprovedForAll(address,address)': 'view',
     'transferFrom(address,address,uint256)': 'nonpayable',
     'safeTransferFrom(address,address,uint256)': 'nonpayable',
     'safeTransferFrom(address,address,uint256,bytes)': 'nonpayable',
-    // ERC-165 (상속)
+    // 승인 계열 넷 — `-701` 이 오버라이드해 `pure` 가 됐다 (위 🔴)
+    'approve(address,uint256)': 'pure',
+    'setApprovalForAll(address,bool)': 'pure',
+    'getApproved(uint256)': 'pure',
+    'isApprovedForAll(address,address)': 'pure',
+    // ERC-165 (상속). `-701` 이 오버라이드했지만 `super` 를 부르므로 `view` 그대로다.
     'supportsInterface(bytes4)': 'view',
     // ERC-5267 — OZ 의 EIP712 가 함께 들여온다. 도메인을 외부에서 읽을 수 있게 한다.
     'eip712Domain()': 'view',
-    // 우리가 더한 것 — 둘뿐이다
+    // 우리가 더한 것 — 셋뿐이다
     'relayer()': 'view',
     'mintFor(address,string,uint256,uint64,bytes)': 'nonpayable',
+    'locked(uint256)': 'view', // ERC-5192. `_requireOwned` 를 부르므로 `view` 다
   };
 
   async function compiledInterface(): Promise<Interface> {
@@ -178,7 +193,7 @@ describe('PlayerCard', () => {
     return new Interface(abi as InterfaceAbi);
   }
 
-  it('external 함수는 계획한 16개뿐이다', async () => {
+  it('external 함수는 계획한 17개뿐이다', async () => {
     const found: string[] = [];
     (await compiledInterface()).forEachFunction((f) =>
       found.push(f.format('sighash')),
@@ -234,12 +249,19 @@ describe('PlayerCard', () => {
     // 도메인이 immutable 이라 바뀔 일이 없다.
     'EIP712DomainChanged()':
       '0x0a6387c9ea3628b88a633bb4f3b151770f70085117a15f9bf3787cda53f13d31',
+    // ERC-5192 (`IERC5192` 상속). `Locked` 는 발행 때 방출된다.
+    'Locked(uint256)':
+      '0x032bc66be43dbccb7487781d168eb7bda224628a3b2c3388bdf69b532a3a1611',
+    // `Unlocked` 는 EIP 원문을 그대로 옮기느라 선언만 했다 — 잠금이 풀리는 상태 전이가
+    // 없어 **영원히 방출되지 않는다.** 위 EIP712DomainChanged 와 같은 종류의 항목이다.
+    'Unlocked(uint256)':
+      '0xf27b6ce5b2f5e68ddb2fd95a8a909d4ecf1daaac270935fff052feacb24f1842',
     // 우리가 더한 것
     'CardMinted(uint256,address,string)':
       '0xd8734743ed0c1c7547379b55d892e5cea71bc5371832ffa4149a506fbc1aa6d0',
   };
 
-  it('이벤트는 계획한 5종뿐이다', async () => {
+  it('이벤트는 계획한 7종뿐이다', async () => {
     const found: string[] = [];
     (await compiledInterface()).forEachEvent((e) =>
       found.push(e.format('sighash')),
@@ -304,6 +326,7 @@ describe('PlayerCard', () => {
     'NonceAlreadyUsed()': '0x1fb09b80',
     'CardAlreadyMinted()': '0xaf6085b8',
     'ZeroAddress()': '0xd92e233d',
+    'Soulbound()': '0xa4420a95',
   };
 
   Object.entries(ERROR_SELECTORS).forEach(([sighash, selector]) => {
@@ -314,7 +337,7 @@ describe('PlayerCard', () => {
     });
   });
 
-  it('우리 커스텀 에러 6종이 전부 ABI 에 있다', async () => {
+  it('우리 커스텀 에러 7종이 전부 ABI 에 있다', async () => {
     // OZ 가 자기 에러(ERC721*·ECDSA*·InvalidShortString 등)를 함께 들여오므로
     // 목록 전체를 고정하지 않는다 — OZ 버전을 올릴 때 이 테스트가 이유 없이
     // 깨지면 고정의 값어치보다 비용이 크다. 우리 것의 존재만 본다.
@@ -357,7 +380,105 @@ describe('PlayerCard', () => {
   });
 
   // ───────────────────────────────────────────────────────────
-  // 5. 동작 층 — 생성자
+  // 5. 계약(ABI) 층 — 인터페이스 판정 (ERC-165)
+  //
+  // ADR-0015 §결정 2 의 ⚠️ 가 요구한 방식이다. 문서에 적힌 ID 를 그대로 베껴 와
+  // `supportsInterface` 에 넣어 보면, **실제 ABI 가 다른데 상수만 맞는 상태**를 놓친다.
+  // 함수 하나를 빠뜨리거나 시그니처를 틀리게 써도 리터럴 대조는 통과하기 때문이다.
+  //
+  // 그래서 **컨트랙트의 실제 셀렉터를 XOR** 해서 ID 를 만든 뒤 둘 다 본다.
+  //
+  //   ① 계산한 ID == 문서의 리터럴      → 우리 ABI 가 표준의 함수 목록과 같다
+  //   ② supportsInterface(ID) == true    → 컨트랙트가 그 인터페이스를 신고한다
+  //
+  // ①만 보면 신고 여부를 모르고, ②만 보면 ID 가 옳은지 모른다.
+  // ───────────────────────────────────────────────────────────
+
+  /** ADR-0015 §결정 2 의 표에 적힌 값. **아래 테스트가 셀렉터로 계산해 대조한다.** */
+  const INTERFACE_IDS: Record<string, string> = {
+    'ERC-165': '0x01ffc9a7',
+    'ERC-721': '0x80ac58cd',
+    'ERC-721Metadata': '0x5b5e139f',
+    'ERC-5192': '0xb45a3c0e',
+  };
+
+  /** 각 인터페이스를 이루는 함수들. 컨트랙트 ABI 에서 셀렉터를 꺼내 XOR 한다. */
+  const INTERFACE_MEMBERS: Record<string, readonly string[]> = {
+    'ERC-165': ['supportsInterface(bytes4)'],
+    'ERC-721': [
+      'balanceOf(address)',
+      'ownerOf(uint256)',
+      'safeTransferFrom(address,address,uint256,bytes)',
+      'safeTransferFrom(address,address,uint256)',
+      'transferFrom(address,address,uint256)',
+      'approve(address,uint256)',
+      'setApprovalForAll(address,bool)',
+      'getApproved(uint256)',
+      'isApprovedForAll(address,address)',
+    ],
+    'ERC-721Metadata': ['name()', 'symbol()', 'tokenURI(uint256)'],
+    // 함수가 하나라 셀렉터가 곧 인터페이스 ID 다.
+    'ERC-5192': ['locked(uint256)'],
+  };
+
+  /**
+   * 컨트랙트의 실제 셀렉터를 XOR 해 인터페이스 ID 를 만든다.
+   *
+   * `getFunction` 은 ABI 에 없는 시그니처에 `null` 을 돌려주므로, 함수가 사라지면
+   * 여기서 던진다 — 조용히 0 으로 취급해 ID 가 우연히 맞는 일이 없다.
+   */
+  async function computeInterfaceId(name: string): Promise<string> {
+    const iface = await compiledInterface();
+    let acc = 0;
+
+    for (const sighash of INTERFACE_MEMBERS[name]!) {
+      const selector = iface.getFunction(sighash)?.selector;
+
+      if (selector === undefined) {
+        throw new Error(`${name}: ABI 에 ${sighash} 가 없다`);
+      }
+
+      acc ^= Number(BigInt(selector));
+    }
+
+    // >>> 0 으로 부호 없는 32비트로 되돌린다. XOR 결과가 음수일 수 있다.
+    return `0x${(acc >>> 0).toString(16).padStart(8, '0')}`;
+  }
+
+  Object.entries(INTERFACE_IDS).forEach(([name, id]) => {
+    it(`${name} 의 ID 를 셀렉터로 계산하면 ${id} 다`, async () => {
+      expect(await computeInterfaceId(name)).to.equal(
+        id,
+        `${name} 의 함수 목록이 표준과 어긋났다. ADR-0015 §결정 2 의 표를 보라.`,
+      );
+    });
+
+    it(`supportsInterface 가 ${name} 에 true 를 돌려준다`, async () => {
+      const { card } = await deployCard();
+
+      expect(await card.supportsInterface(await computeInterfaceId(name))).to.be
+        .true;
+    });
+  });
+
+  it('supportsInterface 가 모르는 ID 에 false 를 돌려준다', async () => {
+    // ERC-165 필수 조항이다. `0xffffffff` 는 표준이 명시적으로 false 를 요구한다.
+    const { card } = await deployCard();
+
+    expect(await card.supportsInterface('0xffffffff')).to.be.false;
+    expect(await card.supportsInterface('0xdeadbeef')).to.be.false;
+  });
+
+  it('ERC-721Enumerable 을 신고하지 않는다', async () => {
+    // ADR-0015 §결정 2 가 "쓰지 않는 것" 으로 분류했다. 신고하면 지갑이 tokenOfOwnerByIndex
+    // 를 부르고 없는 함수라 실패한다.
+    const { card } = await deployCard();
+
+    expect(await card.supportsInterface('0x780e9d63')).to.be.false;
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 6. 동작 층 — 생성자
   // ───────────────────────────────────────────────────────────
 
   it('relayer() 가 생성자 인자를 그대로 돌려준다', async () => {
@@ -382,7 +503,7 @@ describe('PlayerCard', () => {
   });
 
   // ───────────────────────────────────────────────────────────
-  // 6. 동작 층 — 발행 성공 경로
+  // 7. 동작 층 — 발행 성공 경로
   // ───────────────────────────────────────────────────────────
 
   it('릴레이어가 유효한 서명으로 발행하면 소유권이 생긴다', async () => {
@@ -441,10 +562,12 @@ describe('PlayerCard', () => {
   });
 
   // ───────────────────────────────────────────────────────────
-  // 7. 동작 층 — 거부 경로 다섯
+  // 8. 동작 층 — **발행** 거부 경로 다섯
   //
   // 순서가 `PredictionMarket.claimFor` 와 같다 —
   // 호출자 → 서명 → 만료 → 논스 → CID.
+  //
+  // ⚠️ §9 의 "전송 거부 다섯" 과 다른 벌이다. 이름이 겹치니 주의한다.
   // ───────────────────────────────────────────────────────────
 
   it('① 릴레이어가 아닌 호출자를 NotRelayer 로 거부한다', async () => {
@@ -662,5 +785,215 @@ describe('PlayerCard', () => {
       ctx.card,
       'CardMinted',
     );
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 9. 동작 층 — **전송·승인** 거부 경로 다섯 (S15P21A503-701)
+  //
+  // ADR-0015 결정 1. 다섯을 각각 본다 — `_update` 가 앞의 셋을 한 지점에서 닫아도
+  // `approve` 계열 둘은 `_update` 를 지나지 않아 따로 막아야 하기 때문이다.
+  //
+  //   ① transferFrom
+  //   ② safeTransferFrom(address,address,uint256)
+  //   ③ safeTransferFrom(address,address,uint256,bytes)
+  //   ④ approve
+  //   ⑤ setApprovalForAll
+  //
+  // 🔴 **①②③ 은 소유자 본인과 제3자를 나눠서 본다.** 컨트랙트가 검사를
+  //    `super._update` **앞**에 둔 이유가 후자다. 뒤에 두면 OZ 의 `_checkAuthorized` 가
+  //    먼저 돌아 제3자 호출이 `ERC721InsufficientApproval` 로 실패한다 — 완료 기준은
+  //    "나머지 소유권 이동을 `Soulbound()` 로 거부한다" 이므로 그 차이가 기준 미달이다.
+  //    아래 제3자 테스트가 그 선택을 붙잡는다.
+  // ───────────────────────────────────────────────────────────
+
+  /** 소울바운드 테스트의 공통 준비 — userA 가 1번 토큰을 가진 상태를 만든다. */
+  async function mintedCard() {
+    const ctx = await deployCard();
+    await mint(ctx, ctx.userA, CID_A, 1n);
+
+    return ctx;
+  }
+
+  it('① 소유자의 transferFrom 을 Soulbound 로 거부한다', async () => {
+    const ctx = await mintedCard();
+
+    await expect(
+      ctx.card
+        .connect(ctx.userA)
+        .transferFrom(ctx.userA.address, ctx.userB.address, 1n),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+  });
+
+  it('① 제3자의 transferFrom 도 Soulbound 로 거부한다 — OZ 에러가 아니다', async () => {
+    // 검사를 super._update 앞에 둔 이유가 이것이다. 뒤에 두면 _checkAuthorized 가
+    // 먼저 돌아 ERC721InsufficientApproval 이 나온다.
+    const ctx = await mintedCard();
+
+    await expect(
+      ctx.card
+        .connect(ctx.userB)
+        .transferFrom(ctx.userA.address, ctx.userB.address, 1n),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+  });
+
+  it('② safeTransferFrom(3인자)을 Soulbound 로 거부한다', async () => {
+    const ctx = await mintedCard();
+
+    // ethers 는 오버로드를 시그니처로 구분한다.
+    await expect(
+      ctx.card
+        .connect(ctx.userA)
+        ['safeTransferFrom(address,address,uint256)'](
+          ctx.userA.address,
+          ctx.userB.address,
+          1n,
+        ),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+  });
+
+  it('② 제3자의 safeTransferFrom(3인자)도 Soulbound 로 거부한다', async () => {
+    const ctx = await mintedCard();
+
+    await expect(
+      ctx.card
+        .connect(ctx.userB)
+        ['safeTransferFrom(address,address,uint256)'](
+          ctx.userA.address,
+          ctx.userB.address,
+          1n,
+        ),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+  });
+
+  it('③ safeTransferFrom(4인자)을 Soulbound 로 거부한다', async () => {
+    const ctx = await mintedCard();
+
+    await expect(
+      ctx.card
+        .connect(ctx.userA)
+        ['safeTransferFrom(address,address,uint256,bytes)'](
+          ctx.userA.address,
+          ctx.userB.address,
+          1n,
+          '0x',
+        ),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+  });
+
+  it('③ 제3자의 safeTransferFrom(4인자)도 Soulbound 로 거부한다', async () => {
+    const ctx = await mintedCard();
+
+    await expect(
+      ctx.card
+        .connect(ctx.userB)
+        ['safeTransferFrom(address,address,uint256,bytes)'](
+          ctx.userA.address,
+          ctx.userB.address,
+          1n,
+          '0x',
+        ),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+  });
+
+  it('④ approve 를 Soulbound 로 거부한다 — _update 를 지나지 않는 경로다', async () => {
+    const ctx = await mintedCard();
+
+    await expect(
+      ctx.card.connect(ctx.userA).approve(ctx.userB.address, 1n),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+  });
+
+  it('⑤ setApprovalForAll 을 Soulbound 로 거부한다 — _update 를 지나지 않는 경로다', async () => {
+    const ctx = await mintedCard();
+
+    await expect(
+      ctx.card.connect(ctx.userA).setApprovalForAll(ctx.userB.address, true),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+
+    // false 로 끄는 것도 막힌다. 켤 수 없으니 끌 것도 없다.
+    await expect(
+      ctx.card.connect(ctx.userA).setApprovalForAll(ctx.userB.address, false),
+    ).to.be.revertedWithCustomError(ctx.card, 'Soulbound');
+  });
+
+  it('승인이 막혀도 토큰은 소유자에게 그대로 있다', async () => {
+    // 거부된 시도가 상태를 건드리지 않았음을 본다.
+    const ctx = await mintedCard();
+
+    await expect(
+      ctx.card
+        .connect(ctx.userA)
+        .transferFrom(ctx.userA.address, ctx.userB.address, 1n),
+    ).to.be.reverted;
+
+    expect(await ctx.card.ownerOf(1n)).to.equal(ctx.userA.address);
+    expect(await ctx.card.balanceOf(ctx.userA.address)).to.equal(1n);
+    expect(await ctx.card.balanceOf(ctx.userB.address)).to.equal(0n);
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 10. 동작 층 — 잠금 상태 (ERC-5192)
+  // ───────────────────────────────────────────────────────────
+
+  it('발행 시 Locked(tokenId) 가 방출된다', async () => {
+    const ctx = await deployCard();
+
+    await expect(mint(ctx, ctx.userA, CID_A, 1n))
+      .to.emit(ctx.card, 'Locked')
+      .withArgs(1n);
+  });
+
+  it('locked(tokenId) 가 true 다', async () => {
+    const ctx = await mintedCard();
+
+    expect(await ctx.card.locked(1n)).to.be.true;
+  });
+
+  it('없는 토큰의 locked() 는 ERC721NonexistentToken 으로 되돌린다', async () => {
+    // EIP-5192 원문이 locked() 에 대해서만 명시적으로 요구한 것이다 —
+    // "queries about them do throw". 아래 getApproved 와 의도적으로 방향이 다르다.
+    const ctx = await mintedCard();
+
+    await expect(ctx.card.locked(999n)).to.be.revertedWithCustomError(
+      ctx.card,
+      'ERC721NonexistentToken',
+    );
+  });
+
+  it('getApproved 는 있는 토큰에도 없는 토큰에도 address(0) 이다', async () => {
+    // ⚠️ 없는 토큰에 되돌리지 않는 것은 **ERC-721 원문에서 이탈하는 지점**이다.
+    //    완료 기준이 "항상 address(0)" 이고, 승인이 구조적으로 불가능하므로
+    //    "승인 없음" 은 없는 토큰에도 참이다. 존재 여부는 ownerOf 가 답한다.
+    const ctx = await mintedCard();
+
+    expect(await ctx.card.getApproved(1n)).to.equal(ethers.ZeroAddress);
+    expect(await ctx.card.getApproved(999n)).to.equal(ethers.ZeroAddress);
+  });
+
+  it('isApprovedForAll 은 어떤 조합에도 false 다', async () => {
+    const ctx = await mintedCard();
+
+    expect(await ctx.card.isApprovedForAll(ctx.userA.address, ctx.userB.address))
+      .to.be.false;
+    // 자기 자신에 대해서도, 릴레이어에 대해서도 false 다.
+    expect(await ctx.card.isApprovedForAll(ctx.userA.address, ctx.userA.address))
+      .to.be.false;
+    expect(
+      await ctx.card.isApprovedForAll(ctx.userA.address, ctx.relayer.address),
+    ).to.be.false;
+  });
+
+  it('소울바운드가 붙어도 발행은 그대로 된다 — 두 번째 카드까지', async () => {
+    // _update 오버라이드가 발행까지 막아 버리는 사고를 잡는다. 발행은 _update 를
+    // 지나는 경로이므로, 조건을 잘못 쓰면 컨트랙트 전체가 죽는다.
+    const ctx = await deployCard();
+
+    await mint(ctx, ctx.userA, CID_A, 1n);
+    await mint(ctx, ctx.userB, CID_B, 2n);
+
+    expect(await ctx.card.ownerOf(1n)).to.equal(ctx.userA.address);
+    expect(await ctx.card.ownerOf(2n)).to.equal(ctx.userB.address);
+    expect(await ctx.card.locked(1n)).to.be.true;
+    expect(await ctx.card.locked(2n)).to.be.true;
   });
 });
