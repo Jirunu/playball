@@ -8,6 +8,7 @@ import {
   type MyBalance,
   type MyProfile,
   type SignUpRequest,
+  type UpdateMyProfileRequest,
   type UserRole,
   type WalletNonce,
 } from '@/features/auth/model/types'
@@ -201,6 +202,27 @@ export async function getSession(signal?: AbortSignal): Promise<AuthUser | null>
 
 export async function getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
   const response = await apiRequest<unknown>(usersBase(userId), { signal })
+  return parseMyProfile(response)
+}
+
+/**
+ * 내 정보 수정 (S15P21A503-730).
+ *
+ * 🔴 **응답을 그대로 화면에 쓴다.** 서버가 조회와 같은 아홉 필드를 돌려주므로 수정 뒤 다시
+ * 조회하지 않는다 — 요청을 하나 아끼는 것보다, 두 번 읽는 사이에 값이 갈라지는 창을 없애는
+ * 것이 이유다.
+ *
+ * `request` 에 없는 키는 보내지 않는다. **부르는 쪽이 바꿀 칸 하나만 담아 넘긴다** —
+ * 빈 문자열을 담으면 서버가 400 을 낸다.
+ */
+export async function updateMyProfile(
+  userId: string,
+  request: UpdateMyProfileRequest,
+): Promise<MyProfile> {
+  const response = await apiRequest<unknown>(usersBase(userId), {
+    method: 'PATCH',
+    body: request,
+  })
   return parseMyProfile(response)
 }
 
