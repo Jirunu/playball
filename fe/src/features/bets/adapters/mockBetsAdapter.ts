@@ -139,6 +139,7 @@ function mockMyBetRows(): unknown[] {
       | 'no-payout'
       | 'no-winner'
       | 'cancelled-refund'
+      | 'accepted'
       | 'claiming'
       | 'claimed',
     settledAt: string,
@@ -210,6 +211,28 @@ function mockMyBetRows(): unknown[] {
         // 승리 선택지가 없으니 맞고 틀리고를 말할 수 없다. `false` 가 아니다.
         isHit: null,
         claimStatus: 'NOTHING_TO_CLAIM',
+        claimedAt: null,
+        claimTxHash: null,
+      } as const
+    }
+    /*
+      접수됐지만 아직 체인에 안 보낸 상태 (S15P21A503-693 이 만든 큐 단계).
+
+      🔴 **시드가 없어서 버그가 숨어 있었다** (S15P21A503-734). `CLAIM_LINK_LABELS` 에
+      `ACCEPTED` 가 빠져 있어 배지는 "수령 처리 중" 인데 들어갈 버튼이 없는 카드가 됐는데,
+      목업이 이 상태를 한 번도 만들지 않아 로컬에서 드러나지 않았다. **목업이 서버 상태
+      집합을 덜 덮으면 그만큼이 BE 붙는 날로 미뤄진다.**
+
+      `claiming` 과 한 곳만 다르다 — 아직 안 보냈으니 `claimTxHash` 가 없다.
+    */
+    if (kind === 'accepted') {
+      return {
+        eventStatus: 'SETTLED',
+        winningOptionIndex,
+        settledAt,
+        payoutAmount: '2375',
+        isHit: true,
+        claimStatus: 'ACCEPTED',
         claimedAt: null,
         claimTxHash: null,
       } as const
@@ -362,7 +385,10 @@ function mockMyBetRows(): unknown[] {
     수령 실패 분기(48~43)는 목록에서는 전부 `수령 가능` 으로 같아 보인다 — 갈리는 것은 수령
     화면에 들어간 뒤이고, 어느 번호가 무엇인지는 `mockClaimsAdapter` 의 표에 있다.
   */
-  const pastBets: [string, 'claimed' | 'claiming' | 'no-payout' | 'payout' | 'unsettled'][] = [
+  const pastBets: [
+    string,
+    'accepted' | 'claimed' | 'claiming' | 'no-payout' | 'payout' | 'unsettled',
+  ][] = [
     ['51', 'no-payout'], // 0 P 인데 마일리지는 적립 (S15P21A503-338)
     ['50', 'claimed'],
     ['49', 'claiming'],
@@ -383,7 +409,18 @@ function mockMyBetRows(): unknown[] {
       번호는 51 부터 한 칸씩 내려가는 자리를 이어받는다 — `eventId = 51 - index` 가 끊기면
       수령 목업의 금액 계산(`seedAmount`)이 목록과 다른 값을 말한다.
     */
-    ['41', 'payout'],
+    /*
+      41 만 `accepted` 다 (S15P21A503-734). 채움 행에서 한 자리를 빌린다 — 42~51 은 전부 수령
+      실패 분기에 배정돼 있어 하나를 빼앗으면 그 분기를 확인할 수 없게 된다.
+
+      `payout` 이던 자리라 `isHit` 이 그대로 `true` 다 — **적중률 62% 와 공 개수가 흔들리지
+      않는다.** 그게 이 자리를 고른 이유다.
+
+      ⚠️ 41 의 **수령 화면**은 `mockClaimsAdapter` 의 `isClaimableEventId` 가 42~51 만 인정해
+      "결과 대기 중" 으로 뜬다. 채움 행 전체가 원래 그렇다(두 목업은 서로를 읽지 않는다).
+      여기서 확인할 것은 카드의 버튼이다.
+    */
+    ['41', 'accepted'],
     ['40', 'no-payout'],
     ['39', 'payout'],
     ['38', 'payout'],
