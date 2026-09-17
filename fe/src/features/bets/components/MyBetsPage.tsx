@@ -82,6 +82,9 @@ const DOT_TOGGLE =
 const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
   PENDING_SETTLEMENT: '결과 대기 중',
   CLAIMABLE: '수령 가능',
+  // 접수됐지만 아직 안 보냈다 (S15P21A503-693). 사용자에게는 둘 다 "처리 중" 이다 —
+  // 큐에 있는지 체인에 있는지는 알 필요가 없고, 기다리라는 뜻은 같다.
+  ACCEPTED: '수령 처리 중',
   CLAIMING: '수령 처리 중',
   CLAIMED: '수령 완료',
   NOTHING_TO_CLAIM: '수령할 금액 없음',
@@ -90,6 +93,7 @@ const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
 const CLAIM_STATUS_STYLES: Record<ClaimStatus, string> = {
   PENDING_SETTLEMENT: 'bg-pending-bg text-pending',
   CLAIMABLE: 'bg-info-bg text-info',
+  ACCEPTED: 'bg-pending-bg text-pending',
   CLAIMING: 'bg-pending-bg text-pending',
   CLAIMED: 'bg-success-bg text-success',
   NOTHING_TO_CLAIM: 'bg-n-50 text-n-500',

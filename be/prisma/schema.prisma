@@ -154,6 +154,7 @@ model User {
   raffleEvents         RaffleEvent[]
   raffleEntries        RaffleEntry[]
   raffleWinners        RaffleWinner[]
+  claimRequests        ClaimRequest[]
 
   @@map("users")
 }
@@ -354,12 +355,13 @@ model BettingEvent {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  creator    User            @relation(fields: [createdBy], references: [id])
-  options    BettingOption[]
-  bets       Bet[]
-  aiContents AiContent[]
+  creator       User            @relation(fields: [createdBy], references: [id])
+  options       BettingOption[]
+  bets          Bet[]
+  aiContents    AiContent[]
+  claimRequests ClaimRequest[]
   // 자동 생성 이벤트에만 있다. 관리자 수동 생성이면 NULL (S15P21A503-488).
-  kboGame    KboGame?
+  kboGame       KboGame?
 
   @@unique([chainId, txHash, logIndex])
   @@index([status, closesAt])
@@ -542,6 +544,60 @@ model Bet {
 // ─────────────────────────────────────────────────────────────
 // 7. point_transactions — 혼합형 (도메인 원장)
 // ─────────────────────────────────────────────────────────────
+
+/// 수령 접수 큐 (S15P21A503-693).
+///
+/// ## 왜 `bets` 가 아니라 별도 표인가
+///
+/// `bets` 는 **베팅 참여 원장**이고 이미 베팅용 `signature`·`nonce`·`deadline` 을 들고
+/// 있다. 거기에 수령용 같은 이름 셋을 더하면 한 행에 **성격이 다른 서명 두 벌**이 생겨
+/// 어느 것이 무엇인지 이름으로 구분되지 않는다.
+///
+/// 그리고 수령은 실패 후 **새 서명으로 다시** 할 수 있다. 베팅 원장을 덮어쓰면 그 이력이
+/// 사라진다 — 인출이 `point_transactions` 에 시도마다 줄을 남기는 것과 같은 이유다.
+///
+/// ## 🔴 미결 접수는 (이벤트, 지갑) 당 하나다
+///
+/// Prisma 가 **부분 유니크를 표현하지 못해** 마이그레이션 SQL 에 직접 썼다
+/// (`claim_requests_event_wallet_pending_unique`, `WHERE status = 'ACCEPTED'`).
+/// `bets` 의 CHECK 제약(`..._balance_integrity_constraints`)과 같은 방식이다.
+///
+/// 없으면 접수 둘이 쌓여 **배출기가 같은 수령을 두 번 보낸다** — 예전에는 요청 안에서
+/// 즉시 보내 구조적으로 불가능했던 일이다.
+model ClaimRequest {
+  id BigInt @id @default(autoincrement())
+
+  eventId       BigInt
+  /// 체인 로그 대조 기준값. 소문자로 보관한다 (`bets.walletAddress` 와 같다)
+  walletAddress String @db.VarChar(42)
+  userId        BigInt
+
+  /// 사용자 EIP-712 서명 재료. 🔴 **백엔드가 다시 서명할 수 없다** — 배출기는 이 값을
+  /// 그대로 보내고, `deadline` 이 지나면 보내지 않고 접수를 끝낸다.
+  signature String
+  nonce     String   @db.VarChar(78)
+  deadline  DateTime @db.Timestamptz(3)
+
+  /// ACCEPTED(배출 대기) → SENT / FAILED. 화면이 쓰는 수령 상태는 이 값이 아니라
+  /// `claim-status.ts` 가 계산하는 파생값이다.
+  status     String  @db.VarChar(20)
+  failReason String? @db.VarChar(255)
+
+  /// 배출이 성공한 뒤에만 채운다.
+  chainId Int?
+  txHash  String? @db.VarChar(66)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  event BettingEvent @relation(fields: [eventId], references: [id])
+  user  User         @relation(fields: [userId], references: [id])
+
+  /// 배출기의 후보 질의가 쓴다 — ACCEPTED 를 마감 순으로 본다.
+  @@index([status, deadline])
+  @@index([eventId, walletAddress])
+  @@map("claim_requests")
+}
 
 // 충전은 결제(오프체인) → mint(온체인), 인출은 burn(온체인) → 지급(오프체인).
 // 순서가 반대라 체인 컬럼 NULL 구간이 정상 상태다.

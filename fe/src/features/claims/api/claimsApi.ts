@@ -115,19 +115,31 @@ export function parseClaimSigningDocument(value: unknown): ClaimSigningDocument 
   }
 }
 
-/** 접수증 파서. `txHash` 는 화면이 그대로 보여주므로 문자열임을 여기서 확인한다. */
+/**
+ * 접수증 파서.
+ *
+ * 🔴 **`chainId`·`txHash` 가 `null` 일 수 있다** (S15P21A503-693). 백엔드가 수령을 큐로
+ * 바꾸면서 전송이 워커로 옮겨갔다 — 접수 응답이 돌아오는 시점에는 아직 트랜잭션이 없다.
+ *
+ * 화면은 이 값을 쓰지 않고 곧바로 수령 현황을 다시 읽는다. 진행은 그 조회의
+ * `claimStatus` 로 본다 — `ACCEPTED`(대기) → `CLAIMING`(전송됨) → `CLAIMED`(확정).
+ */
 export function parseClaimTxReceipt(value: unknown): ClaimTxReceipt {
   if (
     !isRecord(value) ||
-    typeof value.chainId !== 'number' ||
-    typeof value.txHash !== 'string' ||
+    (typeof value.chainId !== 'number' && value.chainId !== null) ||
+    (typeof value.txHash !== 'string' && value.txHash !== null) ||
     // 계정 논스도 문자열이다 — BIGINT 라 number 로 다루면 정밀도를 잃는다.
     (typeof value.nonce !== 'string' && typeof value.nonce !== 'number')
   ) {
     throw new TypeError('수령 접수 응답 형식이 올바르지 않습니다.')
   }
 
-  return { chainId: value.chainId, txHash: value.txHash, nonce: String(value.nonce) }
+  return {
+    chainId: value.chainId,
+    txHash: value.txHash,
+    nonce: String(value.nonce),
+  }
 }
 
 /**

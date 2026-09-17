@@ -13,6 +13,7 @@ import {
 import type { SentTx } from '../../clients/chain/admin-tx.port';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import type { Env } from '../../common/config/env.schema';
+import { Prisma } from '../../generated/prisma/client';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import type { PrismaService } from '../../common/prisma/prisma.service';
@@ -129,14 +130,23 @@ function makePrisma(
   over: {
     event?: { id: bigint; chainEventId: string } | null;
     bet?: BetRow | null;
+    /** 그 (이벤트, 지갑) 의 미결 수령 접수 (S15P21A503-693) */
+    pendingRequests?: { eventId: bigint; status: string }[];
   } = {},
 ) {
   const {
     event = { id: EVENT_DB_ID, chainEventId: CHAIN_EVENT_ID },
     bet = { status: 'CONFIRMED', payoutAmount: 2375n, claimedAt: null },
+    /** 그 (이벤트, 지갑) 의 미결 수령 접수 (S15P21A503-693). 기본은 없음 */
+    pendingRequests = [] as { eventId: bigint; status: string }[],
   } = over;
 
   const betUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+  // 큐 전환(S15P21A503-693) 이후 조회가 미결 접수를 함께 읽는다. 기본은 "접수 없음" 이라
+  // 상태 판정이 전환 이전과 같아진다.
+  const claimRequestCreate = jest.fn().mockResolvedValue({ id: 1n });
+  const claimRequestFindMany = jest.fn().mockResolvedValue(pendingRequests);
+  const claimRequestUpdate = jest.fn().mockResolvedValue({ id: 1n });
 
   const prisma = {
     bettingEvent: { findUnique: jest.fn().mockResolvedValue(event) },
@@ -146,6 +156,11 @@ function makePrisma(
       count: jest.fn().mockResolvedValue(0),
       updateMany: betUpdateMany,
     },
+    claimRequest: {
+      create: claimRequestCreate,
+      findMany: claimRequestFindMany,
+      update: claimRequestUpdate,
+    },
   };
 
   return {
@@ -154,12 +169,22 @@ function makePrisma(
     betFindUnique: prisma.bet.findUnique,
     betFindMany: prisma.bet.findMany,
     betCount: prisma.bet.count,
+    claimRequestCreate,
+    claimRequestFindMany,
+    claimRequestUpdate,
   };
 }
 
+/** 한 배출 틱이 다룰 최대 건수 (S15P21A503-693). */
+const SEND_BATCH_SIZE = 20;
+
 const config = {
   get: (key: string) =>
-    key === 'CHAIN_ID' ? CHAIN_ID : (undefined as unknown),
+    key === 'CHAIN_ID'
+      ? CHAIN_ID
+      : key === 'CLAIM_SEND_BATCH_SIZE'
+        ? SEND_BATCH_SIZE
+        : (undefined as unknown),
 } as unknown as ConfigService<Env, true>;
 
 function makeService(prisma: PrismaService, relayer: RelayerTxPort) {
@@ -316,28 +341,36 @@ describe('ClaimsService (S15P21A503-196)', () => {
   });
 
   describe('createClaim', () => {
-    it('릴레이어에 claimFor 를 단 한 번 부른다 (배치를 거치지 않는다)', async () => {
-      const { prisma } = makePrisma();
+    it('🔴 접수만 하고 보내지 않는다 (S15P21A503-693)', async () => {
+      const { prisma, claimRequestCreate, betUpdateMany } = makePrisma();
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
       const signed = await sign();
 
       await service.createClaim(user, { eventId: '12', ...signed });
 
-      expect(relayer.claims).toHaveLength(1);
+      // 예전에는 여기서 보냈다. 그 대기가 그대로 HTTP 응답 지연이 됐다.
+      expect(relayer.claims).toHaveLength(0);
       expect(relayer.batches).toHaveLength(0);
-      expect(relayer.claims[0]).toMatchObject({
-        eventId: BigInt(CHAIN_EVENT_ID),
-        bettor: WALLET_ADDRESS,
-        nonce: signed.nonce,
-        signature: signed.signature,
+      // 해시도 아직 없다 — 배출기가 붙인다.
+      expect(betUpdateMany).not.toHaveBeenCalled();
+
+      // 🔴 서명 재료가 행에 남아야 나중에 보낼 수 있다. 백엔드는 다시 서명할 수 없다.
+      expect(claimRequestCreate).toHaveBeenCalledWith({
+        data: {
+          eventId: EVENT_DB_ID,
+          walletAddress: WALLET_ADDRESS,
+          userId: BigInt(user.userId),
+          signature: signed.signature,
+          nonce: signed.nonce,
+          deadline: new Date(signed.deadline * 1000),
+          status: 'ACCEPTED',
+        },
+        select: { id: true },
       });
-      expect(relayer.claims[0].deadline).toEqual(
-        new Date(signed.deadline * 1000),
-      );
     });
 
-    it('접수증을 돌려준다 — 계정 논스는 문자열이다', async () => {
+    it('접수증의 좌표는 null 이고 논스는 서명 논스를 돌려준다', async () => {
       const { prisma } = makePrisma();
       const service = makeService(prisma, new FakeRelayer());
       const signed = await sign();
@@ -347,30 +380,38 @@ describe('ClaimsService (S15P21A503-196)', () => {
         ...signed,
       });
 
+      // 아직 안 보냈으니 좌표가 없다. FE 파서가 null 을 받아들이도록 함께 고쳤다.
       expect(receipt).toEqual({
-        chainId: CHAIN_ID,
-        txHash: TX_HASH,
-        nonce: '9',
+        chainId: null,
+        txHash: null,
+        nonce: signed.nonce,
       });
     });
 
-    it('전송 성공 뒤 claimTxHash 만 쓴다 — claimedAt 은 건드리지 않는다', async () => {
-      const { prisma, betUpdateMany } = makePrisma();
+    /**
+     * 🔴 **큐가 새로 들이는 위험이다** (S15P21A503-693).
+     *
+     * 전에는 요청 안에서 즉시 보냈으므로 중복 접수가 무해했다 — 같은 논스를 컨트랙트
+     * 비트맵이 막았다. 큐에서는 접수 둘이 쌓이면 배출기가 **둘 다 보낸다.**
+     *
+     * 부분 유니크(`claim_requests_event_wallet_pending_unique`)가 DB 에서 막고, 서비스가
+     * 그 P2002 를 409 로 옮긴다.
+     */
+    it('🔴 이미 접수된 수령을 또 접수하면 409 다', async () => {
+      const { prisma, claimRequestCreate } = makePrisma();
+      claimRequestCreate.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('unique', {
+          code: 'P2002',
+          clientVersion: 'test',
+        }),
+      );
       const service = makeService(prisma, new FakeRelayer());
-      const signed = await sign();
 
-      await service.createClaim(user, { eventId: '12', ...signed });
-
-      expect(betUpdateMany).toHaveBeenCalledTimes(1);
-      expect(betUpdateMany).toHaveBeenCalledWith({
-        // 그 사이 인덱서가 확정을 마쳤다면 건드리지 않는다.
-        where: {
-          eventId: EVENT_DB_ID,
-          walletAddress: WALLET_ADDRESS,
-          claimedAt: null,
-        },
-        data: { claimTxHash: TX_HASH },
-      });
+      await expectAppError(
+        service.createClaim(user, { eventId: '12', ...(await sign()) }),
+        ERROR_CODES.CLAIM_ALREADY_REQUESTED,
+        HttpStatus.CONFLICT,
+      );
     });
 
     it('남의 서명은 400 SIGNATURE_INVALID 다', async () => {
@@ -417,36 +458,6 @@ describe('ClaimsService (S15P21A503-196)', () => {
         HttpStatus.BAD_REQUEST,
       );
       expect(relayer.claims).toHaveLength(0);
-    });
-
-    it('체인이 되돌리면 409 CLAIM_CHAIN_REJECTED 다', async () => {
-      const { prisma, betUpdateMany } = makePrisma();
-      const relayer = new FakeRelayer();
-      relayer.failNext('REVERTED');
-      const service = makeService(prisma, relayer);
-      const signed = await sign();
-
-      await expectAppError(
-        service.createClaim(user, { eventId: '12', ...signed }),
-        ERROR_CODES.CLAIM_CHAIN_REJECTED,
-        HttpStatus.CONFLICT,
-      );
-      // 실패한 전송의 해시를 남기면 화면이 영영 "처리 중" 이 된다.
-      expect(betUpdateMany).not.toHaveBeenCalled();
-    });
-
-    it('가스가 마르면 502 CHAIN_SEND_FAILED 다', async () => {
-      const { prisma } = makePrisma();
-      const relayer = new FakeRelayer();
-      relayer.failNext('INSUFFICIENT_GAS_FUNDS');
-      const service = makeService(prisma, relayer);
-      const signed = await sign();
-
-      await expectAppError(
-        service.createClaim(user, { eventId: '12', ...signed }),
-        ERROR_CODES.CHAIN_SEND_FAILED,
-        HttpStatus.BAD_GATEWAY,
-      );
     });
 
     it('발급과 같은 판정을 다시 돈다 — 이미 수령한 건은 전송하지 않는다', async () => {
@@ -895,4 +906,172 @@ describe('ClaimsService (S15P21A503-196)', () => {
       );
     });
   });
+});
+
+/**
+ * 🔴 **배출(큐) 경로** (S15P21A503-693).
+ *
+ * 609 가 인출에서 한 전환을 수령에 적용한 것이다. 제약은 같다 — 사용자 서명의 마감이
+ * 10분이고 **백엔드는 다시 서명할 수 없다.**
+ *
+ * ⚠️ 다만 뒤처리가 다르다. 인출은 접수가 잔액을 잠그므로 만료 시 **예약을 풀어야** 하지만,
+ * 수령은 잠그는 것이 없어 접수 줄을 끝내는 것으로 충분하다. 그러면 부분 유니크가 풀려
+ * 사용자가 새 서명으로 다시 접수할 수 있다.
+ */
+describe('ClaimsService — 배출 (S15P21A503-693)', () => {
+  const FUTURE = new Date(Date.now() + 5 * 60 * 1000);
+  const PAST = new Date(Date.now() - 1000);
+
+  /** 배출 후보 한 줄. */
+  function queued(deadline: Date) {
+    return [
+      {
+        id: 7n,
+        eventId: EVENT_DB_ID,
+        walletAddress: WALLET_ADDRESS,
+        signature: `0x${'f'.repeat(130)}`,
+        nonce: '12345678901234567890',
+        deadline,
+        event: { chainEventId: CHAIN_EVENT_ID },
+      },
+    ];
+  }
+
+  it('🔴 마감 안에 있는 줄을 보내고 해시를 베팅에 남긴다', async () => {
+    const { prisma, betUpdateMany, claimRequestUpdate, claimRequestFindMany } =
+      makePrisma();
+    const relayer = new FakeRelayer();
+    const service = makeService(prisma, relayer);
+    claimRequestFindMany.mockResolvedValue(queued(FUTURE));
+
+    const result = await service.drainQueuedClaims();
+
+    expect(relayer.claims).toHaveLength(1);
+    expect(relayer.claims[0]).toMatchObject({
+      eventId: BigInt(CHAIN_EVENT_ID),
+      bettor: WALLET_ADDRESS,
+    });
+    expect(result).toEqual({ scanned: 1, sent: 1, expired: 0 });
+
+    // 화면의 `CLAIMING` 판정 재료다. 확정된 행은 건드리지 않는다.
+    expect(betUpdateMany).toHaveBeenCalledWith({
+      where: {
+        eventId: EVENT_DB_ID,
+        walletAddress: WALLET_ADDRESS,
+        claimedAt: null,
+      },
+      data: { claimTxHash: TX_HASH },
+    });
+    expect(claimRequestUpdate).toHaveBeenCalledWith({
+      where: { id: 7n },
+      data: {
+        status: 'SENT',
+        failReason: null,
+        chainId: CHAIN_ID,
+        txHash: TX_HASH,
+      },
+      select: { id: true },
+    });
+  });
+
+  /**
+   * 🔴 **이 티켓이 새로 들이는 실패 모드다.** 마감이 지난 줄을 보내면 컨트랙트가
+   * 되돌리고 릴레이어 가스만 탄다.
+   */
+  it('🔴 마감이 지난 줄은 보내지 않고 끝낸다', async () => {
+    const { prisma, betUpdateMany, claimRequestUpdate, claimRequestFindMany } =
+      makePrisma();
+    const relayer = new FakeRelayer();
+    const service = makeService(prisma, relayer);
+    claimRequestFindMany.mockResolvedValue(queued(PAST));
+
+    const result = await service.drainQueuedClaims();
+
+    expect(relayer.claims).toHaveLength(0);
+    expect(betUpdateMany).not.toHaveBeenCalled();
+    expect(result).toEqual({ scanned: 1, sent: 0, expired: 1 });
+    expect(claimRequestUpdate).toHaveBeenCalledWith({
+      where: { id: 7n },
+      data: {
+        status: 'FAILED',
+        // 문구를 그대로 적는다 — 사용자에게 나가는 말이라 바뀌면 여기서 걸리는 편이 낫다.
+        failReason: '서명 마감이 지나 전송하지 못했습니다. 다시 요청해 주세요.',
+      },
+      select: { id: true },
+    });
+  });
+
+  it('후보는 ACCEPTED 이고 배치 크기로 묶는다', async () => {
+    const { prisma, claimRequestFindMany } = makePrisma();
+    const service = makeService(prisma, new FakeRelayer());
+
+    await service.drainQueuedClaims();
+
+    expect(claimRequestFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { status: 'ACCEPTED' },
+        // 마감이 임박한 것부터 — 늦게 접수됐어도 먼저 죽을 것을 먼저 보낸다.
+        orderBy: { deadline: 'asc' },
+        take: SEND_BATCH_SIZE,
+      }),
+    );
+  });
+
+  it.each<RelayerTxFailure>(['REVERTED', 'INSUFFICIENT_GAS_FUNDS'])(
+    '%s — 체인에 안 갔음이 확실하므로 접수를 끝낸다',
+    async (failure) => {
+      const {
+        prisma,
+        betUpdateMany,
+        claimRequestUpdate,
+        claimRequestFindMany,
+      } = makePrisma();
+      const relayer = new FakeRelayer();
+      relayer.failNext(failure);
+      const service = makeService(prisma, relayer);
+      claimRequestFindMany.mockResolvedValue(queued(FUTURE));
+
+      // 🔴 던지지 않는다 — 한 줄의 실패가 나머지 배출을 막으면 안 된다.
+      const result = await service.drainQueuedClaims();
+
+      expect(result).toEqual({ scanned: 1, sent: 0, expired: 0 });
+      expect(betUpdateMany).not.toHaveBeenCalled();
+      expect(claimRequestUpdate).toHaveBeenCalledWith({
+        where: { id: 7n },
+        data: {
+          status: 'FAILED',
+          failReason: '체인이 수령 요청을 거절했습니다.',
+        },
+        select: { id: true },
+      });
+    },
+  );
+
+  /**
+   * 🔴 **갔는지 모르는 것을 끝내면 실제로 성사된 수령을 놓친다** (S15P21A503-442).
+   * 그대로 두면 다음 틱이 다시 보고, 마감이 지나면 만료로 정리된다 — **마감 자체가
+   * 상한**이라 재시도 횟수를 따로 두지 않았다.
+   */
+  it.each<RelayerTxFailure>(['NONCE_CONFLICT', 'CHAIN_UNREACHABLE', 'UNKNOWN'])(
+    '%s — 갔는지 모르므로 손대지 않는다',
+    async (failure) => {
+      const {
+        prisma,
+        betUpdateMany,
+        claimRequestUpdate,
+        claimRequestFindMany,
+      } = makePrisma();
+      const relayer = new FakeRelayer();
+      relayer.failNext(failure);
+      const service = makeService(prisma, relayer);
+      claimRequestFindMany.mockResolvedValue(queued(FUTURE));
+
+      const result = await service.drainQueuedClaims();
+
+      expect(result).toEqual({ scanned: 1, sent: 0, expired: 0 });
+      expect(betUpdateMany).not.toHaveBeenCalled();
+      // 상태를 안 바꿔야 다음 틱이 같은 줄을 다시 집는다.
+      expect(claimRequestUpdate).not.toHaveBeenCalled();
+    },
+  );
 });
