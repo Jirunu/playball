@@ -104,16 +104,18 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 | `PlayerCard.mintFor` (사용자 서명 기반 발행 · CID 중복 가드) | ✅ **구현 완료** (`-700`, 설계 근거 ADR-0015 = `-699`) |
 | `PlayerCard` 전송 차단 (ERC-5192) | ✅ **구현 완료** (`-701`) |
 | `PlayerCard.tokenURI` (Base64 JSON 조립) | ✅ **구현 완료** (`-702`) |
+| `PlayerCard` 배포 배선 (`abi/` · 배포 스크립트) | ✅ **구현 완료** (`-703`). Amoy 배포는 `-704` |
 
-### `PlayerCard` — 아직 배포되지 않습니다
+### `PlayerCard` — 로컬에만 배포돼 있습니다
 
 카드 NFT 입니다. 설계는 [ADR-0015](../docs/adr/0015-player-card-contract.md) 가 확정했고
 **구현이 세 티켓으로 갈라져 있었습니다** — `-700`(발행·서명) · `-701`(전송 차단) ·
 `-702`(`tokenURI`). **셋 다 들어왔고 컨트랙트 자체는 완성됐습니다.**
 
-- **`abi/PlayerCard.json` 이 없고 배포 스크립트에도 없습니다.** 둘 다 `-703` 이 넣습니다.
-  그래서 `test/PlayerCard.ts` 의 계약층은 커밋된 ABI 가 아니라 컴파일 산출물을 읽습니다.
-  **남은 배포 전 조건은 이것 하나뿐입니다** (그다음이 `-704` Amoy 재배포).
+- **`abi/PlayerCard.json` 과 배포 스크립트가 들어왔습니다** (`-703`). 로컬(31337)에는
+  `PointToken`·`PredictionMarket` 과 함께 배포되고, `test/PlayerCard.ts` 도 이제
+  커밋된 ABI 를 대조합니다. **남은 것은 `-704` Amoy 재배포뿐입니다** —
+  `deployments/80002.json` 에는 아직 `PlayerCard` 가 없습니다.
 - **`tokenURI` 는 `data:application/json;base64,…` 를 조립해 돌려줍니다.** 메타데이터 JSON 은
   IPFS 에 없습니다(ADR-0014) — 컨트랙트가 이미지 CID 만 저장하고 JSON 은 조회 시점에
   만듭니다. 온체인 값은 `ipfs://<cid>` 뿐이고 **게이트웨이 주소를 넣지 않습니다.**
@@ -146,8 +148,8 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 - `be/.../rpc-admin-tx.adapter.spec.ts` → `abi/PredictionMarket.json`
 - `be/.../rpc-chain.adapter.spec.ts` → `abi/PredictionMarket.json` · `abi/PointToken.json`
 
-**`.sol` 을 고쳤으면 `export-abi` 를 다시 돌려야 합니다.** 잊으면
-`test/PointToken.ts` · `test/PredictionMarket.ts` 의 "ABI 가 컴파일 산출물과 같다" 가 잡습니다.
+**`.sol` 을 고쳤으면 `export-abi` 를 다시 돌려야 합니다.** 잊으면 `test/PointToken.ts` ·
+`test/PredictionMarket.ts` · `test/PlayerCard.ts`(`-703`) 의 "ABI 가 컴파일 산출물과 같다" 가 잡습니다.
 
 ### 테스트가 두 층으로 나뉘는 이유
 
@@ -177,8 +179,8 @@ ethers 는 `view`/`pure` 로 선언된 함수를 트랜잭션이 아니라 `eth_
 ## 로컬 배포 (도메인 컨트랙트)
 
 [S15P21A503-159](https://ssafy.atlassian.net/browse/S15P21A503-159).
-`PointToken` · `PredictionMarket` 을 로컬 노드에 올려 백엔드가 `CHAIN_ADAPTER=rpc` 로
-전환할 수 있게 합니다.
+`PointToken` · `PredictionMarket` · `PlayerCard`(`-703`) 를 로컬 노드에 올려 백엔드가
+`CHAIN_ADAPTER=rpc` 로 전환할 수 있게 합니다.
 
 ```powershell
 # 터미널 A — 노드를 띄워 둔 채로
@@ -204,6 +206,13 @@ CHAIN_MARKET_ADDRESS=0x...        # 출력에서 복사
 CHAIN_ADMIN_PRIVATE_KEY=0x...     # Account #0 의 키
 CHAIN_RELAYER_PRIVATE_KEY=0x...   # Account #1 의 키
 ```
+
+> ⚠️ 스크립트가 `CHAIN_PLAYER_CARD_ADDRESS` 도 함께 찍지만 **백엔드는 아직 그 키를 읽지
+> 않습니다.** 이름은 확정됐지만 `env.schema.ts` 에 아직 없어서 지금 넣어도 조용히 무시됩니다.
+> [S15P21A503-714](https://ssafy.atlassian.net/browse/S15P21A503-714)(머지 완료)가 한 일은
+> 인덱서가 ERC-721 `Transfer` 를 **가려내게** 한 것까지입니다 — ERC-20 과 `topic0` 가 같아
+> 디코딩이 터지면 커서가 멈추기 때문입니다. 카드를 실제로 감시 주소에 올리는 것은
+> [S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704) 재배포 때입니다.
 
 개인키는 **스크립트가 출력하지 않습니다.** `pnpm chain:node` 가 시작할 때 20개 계정의
 주소와 개인키를 순서대로 찍으므로 그쪽에서 복사합니다. 배포 스크립트까지 키를 찍으면
@@ -241,7 +250,18 @@ pnpm migrate
 ① PointToken 배포            constructor(minter)                  민터 = 관리자 계정
 ② PredictionMarket 배포       constructor(token, admin, relayer)
 ③ token.setMarket(마켓주소)    민터만 · 1회만 — 이후 되돌릴 수 없습니다
+④ PlayerCard 배포             constructor(relayer)                 연결 단계가 없습니다
 ```
+
+**④ 는 앞의 셋과 얽히지 않습니다** (`-703`). 토큰·마켓 어느 쪽도 참조하지 않고 참조당하지도
+않습니다 — 발행 비용(마일리지) 차감을 백엔드가 DB 에서 끝내기 때문입니다(ADR-0015 결정 7).
+그래서 연결(`setMarket` 같은 것)이 필요 없고, 순서상 뒤에 두는 이유는 하나뿐입니다:
+**①②③ 이 굳어 있어야 `PointToken`·`PredictionMarket` 주소가 재현됩니다.**
+
+> 🔴 **`PlayerCard` 에는 관리자가 없습니다.** 생성자 인자는 **릴레이어 하나뿐**이고
+> (ADR-0015 결정 6), 권한을 바꾸는 함수도 토큰을 태우는 함수도 없습니다. 그래서 배포 시
+> 주입할 주소도 하나입니다 — 기존 릴레이어를 그대로 재사용하므로 **새 지갑도 새 키도
+> 늘지 않습니다**(ADR-0015 §근거 4).
 
 **왜 ③ 이 따로 필요한가.** 두 컨트랙트는 서로의 주소를 알아야 하는데, 토큰을 배포하는
 시점에 마켓이 아직 존재하지 않습니다. 반대 방향(마켓 → 토큰)은 ② 시점에 토큰이 이미
@@ -249,7 +269,7 @@ pnpm migrate
 `setMarket` 은 `_market` 이 비어 있을 때만 통과하므로(`MarketAlreadySet`) 한 번 정하면
 바뀌지 않습니다. 근거는 [ADR-0005](../docs/adr/0005-closed-point-token.md).
 
-연결이 끝나면 스크립트가 다섯 값을 **실제로 읽어 기대값과 대조**하고, 하나라도 다르면
+연결이 끝나면 스크립트가 여섯 값을 **실제로 읽어 기대값과 대조**하고, 하나라도 다르면
 배포를 실패시킵니다 (`decimals !== 0` 을 실패로 치는 것과 같은 판단입니다).
 
 ```text
@@ -259,6 +279,7 @@ pnpm migrate
 [deploy-local]   PredictionMarket.token()   = 0x5FbD…0aa3
 [deploy-local]   PredictionMarket.admin()   = 0xf39F…2266
 [deploy-local]   PredictionMarket.relayer() = 0x70997…79C8   ← Account #1
+[deploy-local]   PlayerCard.relayer()       = 0x70997…79C8   ← 마켓과 같은 릴레이어
 ```
 
 **민터 전용 계정은 없습니다.** `mint` 는 관리자 키로 보냅니다 (ADR-0005 §근거 4).
@@ -334,11 +355,16 @@ pnpm chain:deploy:amoy
 ```
 
 로컬과 달리 노드를 띄울 필요가 없습니다. 스크립트는 `--network amoy` 가 아니면 거부합니다.
-`PointToken` → `PredictionMarket` → `setMarket` 순서로 올린 뒤 **다섯 값**
-(`market`·`minter`·`token`·`admin`·`relayer`)을 **실제로 읽어** 기대값과 비교하고,
-하나라도 다르면 배포를 실패시킵니다.
+`PointToken` → `PredictionMarket` → `setMarket` → `PlayerCard` 순서로 올린 뒤 **여섯 값**
+(`market`·`minter`·`token`·`admin`·`relayer`·`PlayerCard.relayer`)을 **실제로 읽어**
+기대값과 비교하고, 하나라도 다르면 배포를 실패시킵니다.
 
 결과는 `deployments/80002.json` 에 기록됩니다. **이 파일도 커밋합니다.**
+
+> ⚠️ **아직 실행하지 않았습니다.** `-703` 은 스크립트만 넣었고, Amoy 배포 실행은
+> [S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704) 입니다
+> (`-606` 결정과 `-713` OZ 이관에 막혀 있습니다). 그래서 지금 `deployments/80002.json` 에는
+> `PlayerCard` 가 없습니다.
 
 ### 백엔드 연결
 
@@ -385,7 +411,8 @@ CHAIN_RELAYER_PRIVATE_KEY=0x...
       "deploymentTxHash": "0xaeb7…",
       "abi": [ /* … */ ]
     },
-    "PredictionMarket": { /* … */ }
+    "PredictionMarket": { /* … */ },
+    "PlayerCard": { /* … */ }      // -703 부터. 31337 에만 있고 80002 에는 아직 없다
   }
 }
 ```
