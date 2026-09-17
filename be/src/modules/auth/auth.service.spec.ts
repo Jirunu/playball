@@ -1,6 +1,7 @@
 import { HttpStatus } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { CONSENT_VERSIONS } from '@app/shared';
 import { Wallet } from 'ethers';
 import type { Env } from '../../common/config/env.schema';
 import { ERROR_CODES } from '../../common/errors/codes';
@@ -145,6 +146,8 @@ describe('AuthService.signUp', () => {
       email: 'user06@example.com',
       phone: '010-1111-0006',
       walletAddress: ADDRESS,
+      agreedTermsVersion: CONSENT_VERSIONS.TERMS_OF_SERVICE,
+      agreedPrivacyVersion: CONSENT_VERSIONS.PRIVACY_COLLECTION,
       nonce,
       walletSignature: await WALLET.signMessage(message),
       ...overrides,
@@ -278,6 +281,69 @@ describe('AuthService.signUp', () => {
     await createService(jest.fn(), create).signUp(await buildRequest());
 
     expect(savedData(create).supportedTeam).toBeUndefined();
+  });
+
+  /*
+    🔴 **중첩 create 여야 한다** (S15P21A503-722). `user.create` 한 번에 실려야 사용자와
+    동의가 같은 트랜잭션에 들어간다. 별도 호출로 나누면 그 사이에 실패했을 때
+    **동의 없이 가입한 사용자**가 남는데, 그게 이 티켓이 없애려는 상태다.
+
+    그래서 검사 대상은 "동의가 저장됐다" 가 아니라 **"`user.create` 의 data 안에 있다"** 다.
+  */
+  it('동의 2건을 user.create 안에 중첩해서 넣는다 — 같은 트랜잭션이다', async () => {
+    const create = createMock();
+
+    await createService(jest.fn(), create).signUp(await buildRequest());
+
+    expect(savedData(create).consents).toEqual({
+      create: [
+        {
+          type: 'TERMS_OF_SERVICE',
+          version: CONSENT_VERSIONS.TERMS_OF_SERVICE,
+        },
+        {
+          type: 'PRIVACY_COLLECTION',
+          version: CONSENT_VERSIONS.PRIVACY_COLLECTION,
+        },
+      ],
+    });
+  });
+
+  /*
+    서비스가 상수를 다시 읽지 않고 **요청에 실린 값**을 그대로 저장하는지 본다.
+    상수를 읽으면 "FE 가 구버전을 보냈다" 가 신버전으로 기록된다 — DTO 의 `@IsIn` 이
+    지금은 그 경우를 400 으로 막지만, 그 방어가 사라져도 서비스가 거짓을 쓰지는 않아야 한다.
+  */
+  it('동의 버전을 지어내지 않고 요청 값을 그대로 쓴다', async () => {
+    const create = createMock();
+
+    await createService(jest.fn(), create).signUp(
+      await buildRequest({
+        agreedTermsVersion: '2020-01-01',
+        agreedPrivacyVersion: '2021-02-03',
+      }),
+    );
+
+    expect(savedData(create).consents).toMatchObject({
+      create: [
+        { type: 'TERMS_OF_SERVICE', version: '2020-01-01' },
+        { type: 'PRIVACY_COLLECTION', version: '2021-02-03' },
+      ],
+    });
+  });
+
+  // 서버 시각 오차가 기록에 섞이지 않도록 DB 시계(@default(now()))에 맡긴다.
+  it('agreedAt 을 애플리케이션이 채우지 않는다', async () => {
+    const create = createMock();
+
+    await createService(jest.fn(), create).signUp(await buildRequest());
+
+    const consents = savedData(create).consents as {
+      create: Record<string, unknown>[];
+    };
+    for (const consent of consents.create) {
+      expect(consent).not.toHaveProperty('agreedAt');
+    }
   });
 
   // 받았다면 아무나 ADMIN 으로 가입한다. DTO 에도 없고 여기서도 넣지 않는다.
