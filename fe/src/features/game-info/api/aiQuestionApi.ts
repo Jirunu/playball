@@ -55,10 +55,16 @@ export async function askAiQuestion(params: AskQuestionParams): Promise<AiAnswer
       ? AI_QUESTIONS
       : `${BETTING_EVENTS}/${encodeURIComponent(params.eventId)}/ai-questions`
 
-  // `eventId` 는 경로에만 쓴다. 본문에 넣으면 BE 의 `forbidNonWhitelisted` 가 400 으로 막는다.
+  /*
+    본문은 `question` **하나**다. `eventId` 는 경로에만 쓴다.
+
+    🔴 **`sessionId` 를 되살리지 않는다.** BE 가 세션 키를 `userId`+`eventId` 로 직접 만들면서
+    요청 DTO 에서 그 필드를 지웠고(S15P21A503-674), `forbidNonWhitelisted` 때문에 **정의되지
+    않은 필드를 보내면 무시가 아니라 400** 이다. `eventId` 를 본문에 넣는 것도 같은 이유로 막힌다.
+  */
   const response = await apiRequest<unknown>(path, {
     method: 'POST',
-    body: { question: params.question, sessionId: params.sessionId },
+    body: { question: params.question },
   })
 
   return parseAiAnswer(response)
