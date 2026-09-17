@@ -106,7 +106,7 @@ const FORMULA =
   '가중 추첨: SHA-256(seed:round) mod W(잔여 엔트리 합), 후보 userId 오름차순 구간 탐색, 1인 1당첨(당첨자 제외)'
 
 /**
- * 픽스처 4종. **네 상태를 전부 둔다** — 하나라도 빠지면 그 배지·문구는 연동 전까지 한 번도
+ * 픽스처 8종. **모든 상태를 둔다** — 하나라도 빠지면 그 배지·문구는 연동 전까지 한 번도
  * 눈에 띄지 않는다.
  *
  * | # | 무엇 | 응답 `status` |
@@ -117,6 +117,8 @@ const FORMULA =
  * | 9 | 추첨 완료 — **낙첨**(참여했고 안 됐다) | `DRAWN` |
  * | 8 | 추첨 완료 — **당첨** (S15P21A503-380) | `DRAWN` |
  * | 7 | 추첨 완료 — **미참여**(로그인했지만 안 넣었다, S15P21A503-380) | `DRAWN` |
+ * | 6 | 추첨 완료 — **정원 미달**(당첨 3명인데 1명만 뽑힘, S15P21A503-727) | `DRAWN` |
+ * | 5 | 추첨 완료 — **당첨자 0명**(아무도 안 넣었다, S15P21A503-727) | `DRAWN` |
  *
  * 결과 화면의 개인 영역은 네 갈래다 — 당첨 · 낙첨 · 미참여 · **비로그인**. 앞 셋은 이벤트로
  * 나누고, 비로그인은 로그아웃해서 본다(`myResult` 가 통째로 `null` 이 된다).
@@ -260,9 +262,17 @@ function seedRows(): MockRow[] {
         drawnAt: at(-59 * DAY),
         randomValue: `0x${'b2'.repeat(32)}`,
         formula: FORMULA,
+        /*
+          🔴 **둘째 줄이 나다** (S15P21A503-727). 전에는 `iWon: true` 인데 명단에 내 닉네임이
+          없어서, 목업이 "당신은 당첨됐다" 고 말하면서 당첨자 명단에서는 나를 빼고 있었다.
+          결과 화면이 명단에서 내 줄을 찾아 표시하므로 그 모순이 화면에 드러난다.
+
+          닉네임으로 맞춘다 — 공개 응답에는 `userId` 가 없다(서버가 지운다). 닉네임은
+          DB 에서 UNIQUE 라 한 사람만 맞는다.
+        */
         winners: [
           { userId: '1', nickname: '야구보는날', rank: 1 },
-          { userId: '5', nickname: '직관러', rank: 1 },
+          { userId: '2', nickname: '왕밤빵', rank: 1 },
         ],
         iWon: true,
       },
@@ -297,6 +307,74 @@ function seedRows(): MockRow[] {
         formula: FORMULA,
         winners: [{ userId: '9', nickname: '한여름의홈런', rank: 1 }],
         // 넣지 않았으니 당첨될 수 없다.
+        iWon: false,
+      },
+    },
+    {
+      /*
+        **정원 미달** (S15P21A503-727). 당첨 인원은 3명인데 참여자가 모자라 1명만 뽑혔다
+        — `totalWinners(1) < prize.quantity(3)`.
+
+        🔴 이 경우가 목업에 없어서 결과 화면의 정원 표기는 연동 전까지 한 번도 뜨지 않았다.
+        추첨은 1인 1당첨이라 고유 참여자가 당첨 인원보다 적으면 실제로 일어난다.
+      */
+      id: '6',
+      title: '6월 비 오는 날 응모',
+      stored: 'DRAWN',
+      opensAt: at(-100 * DAY),
+      closesAt: at(-92 * DAY),
+      createdAt: at(-101 * DAY),
+      entryPrice: '400',
+      prize: {
+        id: '10',
+        rank: 1,
+        name: '구단 응원 타월',
+        quantity: 3,
+        description: null,
+        imageUrl: null,
+      },
+      othersEntries: 3,
+      myEntries: 2,
+      participants: 1,
+      draw: {
+        drawnAt: at(-91 * DAY),
+        randomValue: `0x${'d4'.repeat(32)}`,
+        formula: FORMULA,
+        winners: [{ userId: '4', nickname: '우천취소싫어', rank: 1 }],
+        iWon: false,
+      },
+    },
+    {
+      /*
+        **당첨자 0명** (S15P21A503-727). 아무도 넣지 않은 채 추첨이 돌았다.
+        `winners` 가 빈 배열이라 화면은 `당첨자가 없어요.` 로 떨어진다.
+
+        엔트리도 참여자도 0 이어야 앞뒤가 맞는다 — 참여자가 있는데 당첨자가 0 인 상태는
+        추첨 규칙상 나올 수 없다.
+      */
+      id: '5',
+      title: '5월 어린이날 응모',
+      stored: 'DRAWN',
+      opensAt: at(-130 * DAY),
+      closesAt: at(-122 * DAY),
+      createdAt: at(-131 * DAY),
+      entryPrice: '600',
+      prize: {
+        id: '11',
+        rank: 1,
+        name: '시구 체험권',
+        quantity: 1,
+        description: null,
+        imageUrl: null,
+      },
+      othersEntries: 0,
+      myEntries: 0,
+      participants: 0,
+      draw: {
+        drawnAt: at(-121 * DAY),
+        randomValue: `0x${'e5'.repeat(32)}`,
+        formula: FORMULA,
+        winners: [],
         iWon: false,
       },
     },

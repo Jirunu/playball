@@ -37,8 +37,12 @@ const PILL = 'rounded-full px-3 py-1 text-body-sm font-medium'
  * ⚠️ 같은 클래스 문자열이 저장소에 **셋** 있다 — `BettingEventStatusChip` ·
  * `BettingEventCard` · 여기. **하나를 고치면 나머지도 고친다.** 공용으로 빼려면 `app/` 에
  * 컴포넌트 계층을 새로 만들어야 해서 S15P21A503-692 에서는 하지 않았다.
+ *
+ * **모양만 export 한다** (S15P21A503-727). 결과 화면의 당첨 카드는 같은 모서리 뱃지를
+ * 쓰면서 색은 이 칩의 상태 색이 아니라 그 카드의 색을 따라야 해서, 넷째 사본을 만드는 대신
+ * 모양을 가져다 쓴다. **색은 가져가지 않는다.**
  */
-const CORNER_BADGE =
+export const CORNER_BADGE =
   'absolute right-0 top-0 rounded-tr-lg rounded-bl-full py-2 pl-6 pr-4 text-body-sm font-medium'
 
 export default function RaffleStatusChip({
