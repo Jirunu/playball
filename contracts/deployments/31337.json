@@ -1,7 +1,7 @@
 {
   "chainId": 31337,
   "network": "localhost",
-  "deployedAt": "2026-09-17T08:10:06.080Z",
+  "deployedAt": "2026-09-17T08:40:35.620Z",
   "contracts": {
     "PointToken": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
@@ -351,7 +351,7 @@
     "PredictionMarket": {
       "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
       "deploymentBlock": 2,
-      "deploymentTxHash": "0xa02a2fc8d36153b2bcf3098d949a707bcbca305fd56ed5403f1114c6d7ce329e",
+      "deploymentTxHash": "0x5295fd38c324ac9cfa3002144e3ef0b2d155f738cb50b03062f17c31e9b30ffa",
       "abi": [
         {
           "inputs": [
@@ -930,6 +930,47 @@
           "type": "function"
         },
         {
+          "inputs": [
+            {
+              "components": [
+                {
+                  "internalType": "uint256",
+                  "name": "eventId",
+                  "type": "uint256"
+                },
+                {
+                  "internalType": "uint8",
+                  "name": "optionIndex",
+                  "type": "uint8"
+                }
+              ],
+              "internalType": "struct PredictionMarket.OddsQuery[]",
+              "name": "queries",
+              "type": "tuple[]"
+            }
+          ],
+          "name": "previewOddsMany",
+          "outputs": [
+            {
+              "internalType": "bool[]",
+              "name": "available",
+              "type": "bool[]"
+            },
+            {
+              "internalType": "uint256[]",
+              "name": "netPool",
+              "type": "uint256[]"
+            },
+            {
+              "internalType": "uint256[]",
+              "name": "optionPool",
+              "type": "uint256[]"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [],
           "name": "relayer",
           "outputs": [
@@ -1024,7 +1065,7 @@
     "PlayerCard": {
       "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
       "deploymentBlock": 4,
-      "deploymentTxHash": "0x436822fe8d2ecd58438b9eb5858e96c4ada5c76bcdfe10ea718e50e73ab23316",
+      "deploymentTxHash": "0x31bc925494620005fc560ce455ed471eb6a3abaae616940537ff8ec8d6af1673",
       "abi": [
         {
           "inputs": [

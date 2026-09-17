@@ -45,6 +45,7 @@ interface IPointToken {
 ///        claimFor               → S15P21A503-195   ✅ 구현됨 (배당 지급 · 취소 환불)
 ///        withdrawFor            → S15P21A503-198   ✅ 구현됨 (서명 검증 + 소각)
 ///        previewOdds            → S15P21A503-316   ✅ 구현됨 (예상 배당 조회)
+///        previewOddsMany        → S15P21A503-707   ✅ 구현됨 (배당 묶음 조회 · ADR-0017)
 ///
 ///      ⚠️ **`-316` 이 `-151` 이 확정한 표면을 처음으로 늘렸습니다.** 함수가 10개에서 11개가
 ///      되었고, `contracts/test/PredictionMarket.ts` §3 의 개수 고정을 함께 올렸습니다.
@@ -177,6 +178,22 @@ contract PredictionMarket {
         uint64 deadline;
         /// @dev EIP-712. 도메인 상수는 공유 패키지(S15P21A503-154)가 정합니다.
         bytes signature;
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 배당률 묶음 조회 항목 — S15P21A503-707 (ADR-0017).
+    //
+    // **두 배열(`uint256[]` + `uint8[]`)이 아니라 구조체 배열입니다.** 티켓 원문은 두 배열을
+    // 제안했는데, 그러면 **길이가 어긋날 수 있어** 검증과 새 `error` 가 필요합니다. 구조체
+    // 배열은 어긋남이 **구조적으로 불가능**해 검증도 에러도 없어도 됩니다 — ABI 표면이
+    // 함수 하나만큼만 늘어납니다. `placeBetBatch` 가 이미 같은 모양을 받습니다.
+    //
+    // ABI 인코딩 비용도 구조체 쪽이 작습니다. `uint8[]` 도 원소마다 32바이트로 패딩되므로
+    // 두 배열은 길이 워드가 하나 더 듭니다.
+    // ─────────────────────────────────────────────────────────────
+    struct OddsQuery {
+        uint256 eventId;
+        uint8 optionIndex;
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -1189,26 +1206,56 @@ contract PredictionMarket {
         uint256 eventId,
         uint8 optionIndex
     ) external view returns (bool available, uint256 netPool, uint256 optionPool) {
-        if (eventId == 0 || eventId > _eventCount) return (false, 0, 0);
+        return _previewOdds(eventId, optionIndex);
+    }
 
-        Event storage betEvent = _events[eventId];
-        if (optionIndex >= betEvent.optionCount) return (false, 0, 0);
-        if (betEvent.state == EventState.CANCELLED) return (false, 0, 0);
-        if (
-            betEvent.state == EventState.SETTLED &&
-            optionIndex != betEvent.winningOptionIndex
-        ) {
-            return (false, 0, 0);
+    /// @notice 여러 (이벤트, 선택지) 쌍의 배당률 재료를 **한 번에** 조회합니다.
+    /// @dev S15P21A503-707 · [ADR-0017](../../docs/adr/0017-odds-batch-read.md).
+    ///
+    ///      **목록 한 쪽의 `eth_call` 수를 N 에서 1 로 줄이려고 있습니다.** 단건
+    ///      `previewOdds` 만 있을 때 서버는 이벤트 × 선택지만큼 호출해야 했고,
+    ///      그 총량이 무계라 S15P21A503-641 이 상한(`ODDS_MAX_CALLS`)을 둬 **넘는 쪽은
+    ///      배당을 비운 채** 내보내게 했습니다. 이 함수가 그 상한을 실질적으로 무의미하게
+    ///      만듭니다 — 감사 `CHN-10` 이 *"컨트랙트에 묶음 view 가 없어 포트만 바꾸면 실익이
+    ///      없다"* 고 지목한 자리입니다.
+    ///
+    ///      ⚠️ **판정은 `previewOdds` 와 한 글자도 다르지 않습니다.** 둘 다
+    ///      `_previewOdds` 하나를 부르므로 같은 입력에 같은 답이 나옵니다. 본문을 복제하면
+    ///      한쪽만 고쳐져 **같은 화면의 목록과 상세가 다른 배당**을 보이게 됩니다.
+    ///
+    ///      ⚠️ **길이 상한을 두지 않습니다.** `eth_call` 은 노드의 가스 상한 안에서만
+    ///      돌고 그 값은 노드마다 다릅니다 — 컨트랙트가 고른 숫자를 박으면 그 숫자가 곧
+    ///      틀린 값이 됩니다. **몇 개씩 끊어 부를지는 호출자가 정합니다.**
+    ///
+    ///      빈 배열은 되돌리지 않고 빈 배열 셋을 돌려줍니다. 호출자가 온체인 이벤트가 없는
+    ///      쪽을 그대로 넘길 수 있어야 분기가 하나 줄어듭니다.
+    /// @param queries 조회할 (이벤트 ID, 선택지) 쌍들. 순서가 그대로 반환 배열의 순서입니다.
+    /// @return available 쌍마다의 산정 가능 여부. false 이면 같은 자리의 두 숫자는 쓰지 않습니다.
+    /// @return netPool 쌍마다의 수수료 차감 후 순풀.
+    /// @return optionPool 쌍마다의 선택지 합계.
+    function previewOddsMany(
+        OddsQuery[] calldata queries
+    )
+        external
+        view
+        returns (
+            bool[] memory available,
+            uint256[] memory netPool,
+            uint256[] memory optionPool
+        )
+    {
+        uint256 length = queries.length;
+
+        available = new bool[](length);
+        netPool = new uint256[](length);
+        optionPool = new uint256[](length);
+
+        for (uint256 i = 0; i < length; i++) {
+            (available[i], netPool[i], optionPool[i]) = _previewOdds(
+                queries[i].eventId,
+                queries[i].optionIndex
+            );
         }
-
-        uint256 pool = _optionPool[eventId][optionIndex];
-        if (pool == 0) return (false, 0, 0);
-
-        uint256 total = betEvent.totalPool;
-        uint256 net = total - _rake(total, pool);
-        if (net == 0) return (false, 0, 0);
-
-        return (true, net, pool);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -1472,5 +1519,46 @@ contract PredictionMarket {
     ///      `totalPool == 0`(참가 0건)도 같은 식으로 0 이 되어 특수 분기가 필요 없습니다.
     function _rake(uint256 totalPool, uint256 winnerPool) private pure returns (uint256) {
         return winnerPool == 0 ? totalPool : totalPool - ((totalPool * 95) / 100);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 7. 내부 — 배당률 산정 (S15P21A503-316 이 쓰고 `-707` 이 여기로 옮겼습니다)
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev 배당률 판정의 **유일한 본문**입니다. `previewOdds`(단건)와 `previewOddsMany`(묶음)
+    ///      둘 다 이것만 부릅니다.
+    ///
+    ///      `-316` 이 `previewOdds` 안에 직접 썼던 것을 `-707` 이 묶음 조회를 더하면서
+    ///      빼냈습니다. **복제하지 않은 이유**는 `_rake` 와 같습니다 — 같은 값을 두 곳에서
+    ///      계산하면 갈라지는 순간 **같은 화면의 목록과 상세가 다른 배당**을 보이는데,
+    ///      둘 다 `available: true` 라서 어느 쪽이 틀렸는지 화면이 알 수 없습니다.
+    ///
+    ///      **false 의 사유는 다섯 가지고 값으로 구분되지 않습니다** — 없는 이벤트·선택지,
+    ///      취소, 정산 후 패배 선택지, 빈 풀, 순풀 0. 되돌리지 않는 이유는 묶음 조회에서
+    ///      더 분명해집니다: 한 쌍이 되돌면 **나머지 전부가 함께 사라집니다.**
+    function _previewOdds(
+        uint256 eventId,
+        uint8 optionIndex
+    ) private view returns (bool available, uint256 netPool, uint256 optionPool) {
+        if (eventId == 0 || eventId > _eventCount) return (false, 0, 0);
+
+        Event storage betEvent = _events[eventId];
+        if (optionIndex >= betEvent.optionCount) return (false, 0, 0);
+        if (betEvent.state == EventState.CANCELLED) return (false, 0, 0);
+        if (
+            betEvent.state == EventState.SETTLED &&
+            optionIndex != betEvent.winningOptionIndex
+        ) {
+            return (false, 0, 0);
+        }
+
+        uint256 pool = _optionPool[eventId][optionIndex];
+        if (pool == 0) return (false, 0, 0);
+
+        uint256 total = betEvent.totalPool;
+        uint256 net = total - _rake(total, pool);
+        if (net == 0) return (false, 0, 0);
+
+        return (true, net, pool);
     }
 }

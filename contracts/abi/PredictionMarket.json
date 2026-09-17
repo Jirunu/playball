@@ -576,6 +576,47 @@
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "eventId",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint8",
+            "name": "optionIndex",
+            "type": "uint8"
+          }
+        ],
+        "internalType": "struct PredictionMarket.OddsQuery[]",
+        "name": "queries",
+        "type": "tuple[]"
+      }
+    ],
+    "name": "previewOddsMany",
+    "outputs": [
+      {
+        "internalType": "bool[]",
+        "name": "available",
+        "type": "bool[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "netPool",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "optionPool",
+        "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "relayer",
     "outputs": [
