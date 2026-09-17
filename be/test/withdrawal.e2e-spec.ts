@@ -822,7 +822,7 @@ describe('포인트 인출 (e2e)', () => {
         .expect(200);
 
       const page = asSuccess(response).data as unknown as {
-        items: { amount: string }[];
+        items: { amount: string; recoverBy: string | null }[];
         totalElements: number;
         totalPages: number;
       };
@@ -830,6 +830,8 @@ describe('포인트 인출 (e2e)', () => {
       expect(page.totalElements).toBe(2);
       expect(page.totalPages).toBe(1);
       expect(page.items.map((item) => item.amount)).toEqual(['2000', '1000']);
+      // 목록과 단건이 같은 변환기를 쓴다 — 한쪽에만 실리면 화면이 두 벌로 갈린다.
+      expect(page.items.every((item) => item.recoverBy !== null)).toBe(true);
       // 잔액은 여기서 말하지 않는다 — 정본은 GET /users/{userId} 다.
       expect(asSuccess(response).data).not.toHaveProperty('pointBalance');
     });
@@ -859,6 +861,34 @@ describe('포인트 인출 (e2e)', () => {
         .set('Authorization', `Bearer ${token}`)
         .expect(200);
       expect(asSuccess(done).data.status).toBe('COMPLETED');
+    });
+
+    it('🔴 안 나간 건은 회수 예정 시각을 주고, 나간 뒤에는 null 이다 (S15P21A503-613)', async () => {
+      const { id, nonce } = await requestWithdrawal();
+
+      // 예정 시각의 정본은 원장에 저장된 서명 마감이다. 응답이 그것을 그대로
+      // 직렬화하는지 본다 — 상수를 다시 쓰면 계산식을 두 벌 갖게 된다.
+      const stored = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: BigInt(id) },
+        select: { deadline: true },
+      });
+
+      const pending = await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(asSuccess(pending).data.recoverBy).toBe(
+        stored.deadline?.toISOString(),
+      );
+
+      await deliverWithdrawnLog(nonce);
+
+      // 체인에 나가 확정된 뒤에는 풀 예약이 없다.
+      const done = await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(asSuccess(done).data.recoverBy).toBeNull();
     });
 
     it('남의 줄은 403 이 아니라 404 다', async () => {

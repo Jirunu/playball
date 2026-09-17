@@ -141,6 +141,9 @@ const WITHDRAWAL_SELECT = {
   chainId: true,
   txHash: true,
   failReason: true,
+  // 회수 예정 시각(`recoverBy`)의 재료다 (S15P21A503-613). 접수 때만 채워지므로
+  // 충전 줄이나 옛 줄에서는 NULL 일 수 있다.
+  deadline: true,
 } as const;
 
 /**
@@ -948,6 +951,7 @@ function toWithdrawalItem(row: {
   chainId: number | null;
   txHash: string | null;
   failReason: string | null;
+  deadline: Date | null;
 }): MyWithdrawalItemDto {
   return {
     id: row.id.toString(),
@@ -961,7 +965,38 @@ function toWithdrawalItem(row: {
     // 정보이고**, 그것을 지우면 복구가 필요한 줄과 정상 대기 줄을 구분할 수 없게 된다.
     txHash: row.txHash,
     failReason: row.failReason,
+    recoverBy: recoverBy(row),
   };
+}
+
+/**
+ * 잠긴 인출액이 **늦어도 언제 풀리는지** (S15P21A503-613).
+ *
+ * 아직 체인에 나가지 않은 줄만 자동 회수 대상이다. {@link
+ * WithdrawalsService.drainQueuedWithdrawals} 가 `WITHDRAW_SEND_POLL_MS` 주기로 돌다가
+ * 마감을 지난 줄을 보는 순간 예약을 풀어 준다.
+ *
+ * ## 🔴 왜 복구 임계(30분)가 아니라 마감(10분)인가
+ *
+ * `WITHDRAW_RECOVER_AFTER_MINUTES` 는 배출기가 죽어 있을 때의 최후 안전망이고, 정상
+ * 상황에서 `txHash` NULL 인 줄은 **그 임계에 닿기 전에 배출기가 마감으로 정리한다.**
+ * 30분을 안내하면 실제보다 세 배 비관적인 값을 말하게 된다.
+ *
+ * ## `null` 인 경우
+ *
+ * - `txHash` 가 있다 — 배출기가 집지 않는다. 소각이 성사됐는지는 논스 판정이 정하므로
+ *   **예정 시각을 말할 수 없다** (`COMPLETED` 로 갈 수도, 되돌려질 수도 있다)
+ * - `REQUESTED` 가 아니다 — 풀 예약이 이미 없다
+ * - `deadline` 이 NULL 이다 — 배출기가 서명 재료 없음으로 걸러 내는 줄이라 자동 회수가
+ *   일어나지 않는다. 없는 시각을 지어내지 않는다
+ */
+function recoverBy(row: {
+  status: string;
+  txHash: string | null;
+  deadline: Date | null;
+}): string | null {
+  if (row.status !== REQUESTED || row.txHash !== null) return null;
+  return row.deadline?.toISOString() ?? null;
 }
 
 /** 없는 줄과 남의 줄을 같은 결론으로 묶는다. */
