@@ -16,8 +16,13 @@ from kbo_ai_server.config import GMS_OPENAI_BASE_URL, settings
 from kbo_ai_server.guardrails.input_filter import validate_question
 from kbo_ai_server.guardrails.prediction_filter import contains_banned_prediction_language
 from kbo_ai_server.models.qna import QnaRequest, QnaResponse
+from kbo_ai_server.routers.pregame import (
+    _build_pregame_brief,
+    _pregame_evidence_lines,
+    write_through_pregame_cache,
+)
 from kbo_ai_server.services.naver_news_service import search_news
-from kbo_ai_server.services.rag_client import RagChunk, retrieve_chunks
+from kbo_ai_server.services.rag_client import RagChunk, get_pregame_chunk, retrieve_chunks
 from kbo_ai_server.services.session_store import append_turn, get_history
 
 logger = logging.getLogger(__name__)
@@ -83,6 +88,14 @@ sufficient=true. 반대로 근거의 연도 숫자가 이 값과 다르면(예: 
     "OO 1위" 사실이고 연도도 일치하면(표기가 "년"이든 "시즌"이든 숫자만
     같으면 됨), 질문이 별칭을 썼다는 이유만으로 불확실하다고 보지 말고
     반드시 sufficient=true로 답함.
+11. 근거에 서로 다른 두 팀의 같은 항목이 나란히 있으면(예: "삼성 오늘 선발투수: ...",
+    "KT 오늘 선발투수: ..."처럼 두 팀 각각에 대한 사실이 함께 제공됨 - 경기 상세
+    페이지가 항상 그 경기의 두 팀 정보를 근거로 주기 때문에 흔한 상황이다) 질문에
+    특정 팀·선수 이름이 없으면 두 팀 모두에 대해 답한다(예: "A팀 선발투수는
+    ○○, B팀 선발투수는 △△입니다"). 이건 규칙 8의 "대상 하나로 좁혀서 나열
+    금지"의 예외다 - 규칙 8은 대화 맥락상 특정 대상 하나를 가리키는 지시어용이고,
+    이 규칙은 애초에 그 페이지가 다루는 두 팀 모두가 질문 대상인 경우다. 질문에
+    특정 팀명이 있으면(예: "삼성 선발투수 누구야?") 그 팀만 답한다(규칙 8 그대로 적용).
 
 출력은 아래 JSON만, 다른 키/설명 금지: {"sufficient": true|false, "answer": "답변(불충분 시 빈 문자열)"}
 """
@@ -186,6 +199,27 @@ def _retrieve_with_context(
     return sorted(seen.values(), key=lambda c: c.distance)[:k]
 
 
+def _fetch_pregame_evidence(request: QnaRequest) -> list[str]:
+    """game_id로 저장된 사전요약 캐시를 먼저 찾는다 - BE가 하루 1번 /api/pregame을
+    호출할 때 이미 write-through로 채워뒀을 것으로 기대하는 경로(S15P21A503-696).
+    캐시가 없으면(그 호출이 아직 안 됐거나 실패한 드문 경우) team_a/team_b로
+    실시간 조회해서 그 자리에서 근거로 쓰는 동시에 다음을 위해 저장해둔다. 어느
+    쪽도 없으면 빈 리스트."""
+    if not request.game_id:
+        return []
+
+    cached = get_pregame_chunk(request.game_id)
+    if cached:
+        return cached.split("\n")
+
+    if not (request.team_a and request.team_b):
+        return []
+
+    brief = _build_pregame_brief(request.team_a, request.team_b)
+    write_through_pregame_cache(request.game_id, brief)
+    return _pregame_evidence_lines(brief)
+
+
 def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaResponse:
     question = request.question.strip()
 
@@ -205,9 +239,14 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
 
     history = get_history(request.session_id)
 
+    # 0순위: 경기 상세 페이지 질문이면 그 경기 사전요약을 질문 종류와 무관하게
+    # 항상 근거에 포함시킨다(S15P21A503-696) - RAG보다 앞에 둬서 top-k 경쟁으로
+    # 밀려날 여지 자체를 없앤다.
+    pregame_evidence = _fetch_pregame_evidence(request)
+
     # 1순위: 내부 RAG
     rag_chunks: list[RagChunk] = _retrieve_with_context(question, history, _TOP_K)
-    evidence = [chunk.text for chunk in rag_chunks]
+    evidence = pregame_evidence + [chunk.text for chunk in rag_chunks]
     evidence_label = "내부 데이터(RAG)"
     result = _call_llm(active_client, question, evidence, evidence_label, history)
 

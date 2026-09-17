@@ -545,7 +545,8 @@ AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCas
 | `session_id` | `sessionId` |
 | `answer` | `answer` |
 | `guardrail_triggered` | `isGuardrailTriggered` |
-| `game_id` | — | **보내지 않는다.** AI가 선언만 하고 읽지 않는다 |
+| `game_id` | — | **`-696`부터 AI가 읽는다.** 경기 상세 화면에서 물어보는 경우에만 채워 보낸다 - 그 경기의 사전요약 캐시를 찾는 키로 쓰인다. **`eventId`(베팅 이벤트 ID)가 아니라 `kboGame.id`(KBO 경기 ID)를 기대한다** - `askQuestion()`이 `bettingEvent → kboGame` 조회로 얻는 값(`getPregameBrief()`와 같은 조회). 안 보내면(경기 밖 일반 질문) 기존 동작 그대로 |
+| `team_a` / `team_b` | — | **`-696` 신규(선택).** `game_id` 캐시가 없을 때 AI가 `/api/pregame`을 실시간 조회하는 데 쓰는 팀명 두 개. `game_id`와 같이 오지 않으면 조용히 무시됨 |
 
 ### 4-3. 사후 요약
 

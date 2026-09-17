@@ -5,7 +5,7 @@ import sys
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8")
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -116,6 +116,20 @@ class ListPregameChunksResponse(BaseModel):
 def list_pregame_chunks() -> ListPregameChunksResponse:
     """저장된 사전요약 청크 목록(S15P21A503-695) - 로컬 테스트 도구에서 확인용."""
     return ListPregameChunksResponse(chunks=[PregameChunkSummary(**r) for r in vector_store.list_pregame_chunks()])
+
+
+class PregameChunkText(BaseModel):
+    text: str
+
+
+@app.get("/api/index/{event_id}", response_model=PregameChunkText)
+def get_pregame_chunk(event_id: str) -> PregameChunkText:
+    """event_id 하나로 사전요약 청크를 단건 조회한다(S15P21A503-696) -
+    ai/server의 qna_service가 질문마다 호출하는 캐시 조회 경로."""
+    text = vector_store.get_pregame_chunk(event_id)
+    if text is None:
+        raise HTTPException(status_code=404, detail="해당 event_id의 사전요약 캐시가 없습니다.")
+    return PregameChunkText(text=text)
 
 
 @app.post("/api/index", response_model=IndexChunkResponse)

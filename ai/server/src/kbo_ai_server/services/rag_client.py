@@ -36,3 +36,34 @@ def retrieve_chunks(question: str, k: int = 3) -> list[RagChunk]:
         return []
 
     return [RagChunk(**chunk) for chunk in response.json().get("chunks", [])]
+
+
+def get_pregame_chunk(game_id: str) -> str | None:
+    """S15P21A503-696 - game_id로 저장된 사전요약 캐시를 조회한다. 없거나(404)
+    실패하면 None으로 폴백한다 - 호출부가 실시간 조회로 넘어간다."""
+    try:
+        response = httpx.get(
+            f"{settings.kbo_chatbot_base_url}/api/index/{game_id}", timeout=10.0
+        )
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        logger.warning("kbo-chatbot 사전요약 캐시 조회 실패: %s", type(error).__name__)
+        return None
+    return response.json()["text"]
+
+
+def index_pregame_chunk(game_id: str, text: str, game_date: str) -> None:
+    """S15P21A503-696 - 실시간 조회한 사전요약을 write-through로 저장한다.
+    실패해도 예외를 던지지 않는다 - 캐싱은 부가 기능이라 답변 자체를 막으면
+    안 된다."""
+    try:
+        response = httpx.post(
+            f"{settings.kbo_chatbot_base_url}/api/index",
+            json={"event_id": game_id, "text": text, "game_date": game_date},
+            timeout=15.0,
+        )
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        logger.warning("kbo-chatbot 사전요약 캐시 저장 실패: %s", type(error).__name__)
