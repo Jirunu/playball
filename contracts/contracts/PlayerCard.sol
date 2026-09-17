@@ -5,26 +5,26 @@ import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
+import {IERC5192} from "./IERC5192.sol";
+
 /// @title PlayerCard
 /// @notice 사용자 얼굴에서 만든 이미지를 담는 카드 NFT. 사용자가 EIP-712 로 서명하고
-///         릴레이어가 대신 제출해 발행합니다.
+///         릴레이어가 대신 제출해 발행합니다. **한번 받으면 넘길 수 없습니다.**
 ///
 /// @dev 설계 근거는 **ADR-0015**(`docs/adr/0015-player-card-contract.md`, 승인)와
 ///      저장 방식을 정한 **ADR-0014**(`docs/adr/0014-nft-image-pin-on-mint.md`)입니다.
 ///      구현은 세 티켓이 나눠 갖습니다.
 ///
-///          S15P21A503-700  발행 · 서명 검증 · CID 가드      ← **이 파일이 지금 담은 것**
-///          S15P21A503-701  전송 차단 (ERC-5192)            ← 아직 없습니다
+///          S15P21A503-700  발행 · 서명 검증 · CID 가드      ← 담겨 있습니다
+///          S15P21A503-701  전송 차단 (ERC-5192)            ← 담겨 있습니다
 ///          S15P21A503-702  tokenURI (Base64 JSON 조립)      ← 아직 없습니다
 ///
-///      🔴 **지금 이 컨트랙트는 전송할 수 있습니다.** ADR-0015 결정 1 은 전송 불가
-///         (ERC-5192)를 정했지만 그 구현은 `-701` 의 몫입니다. `_update` 오버라이드와
-///         `approve`·`setApprovalForAll` 거부가 붙기 전까지 상속받은 ERC-721 의 전송이
-///         그대로 열려 있습니다. **`-701` 이전에 배포하면 안 됩니다.**
-///         (배포는 `-703`·`-704` 이고, 그 앞에 `-701`·`-702` 가 있습니다.)
+///      🔴 **아직 배포하면 안 됩니다.** `tokenURI` 가 OZ 의 기본 구현(빈 `baseURI`)이라
+///         빈 문자열을 돌려줍니다. 지갑·마켓플레이스가 카드를 그리지 못합니다.
+///         그 구현은 `-702` 이고, 배포는 `-703`·`-704` 입니다.
 ///
 ///      ---
-///      **이 컨트랙트가 하는 일은 하나뿐입니다 — 서명이 유효한 발행.**
+///      **이 컨트랙트가 하는 일은 둘뿐입니다 — 서명이 유효한 발행, 그리고 그 뒤의 잠금.**
 ///
 ///      관리자가 없습니다. 생성자 인자는 릴레이어 주소 하나이고, 권한을 바꾸는 함수도
 ///      토큰을 태우는 함수도 없습니다(ADR-0015 결정 6 · 부수확정). 그래서 **관리 권한이
@@ -55,11 +55,12 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 ///
 ///      ⚠️ **버전을 정확히 고정했습니다** (`contracts/package.json` 의 `5.6.1`, 캐럿 없음).
 ///         v4 의 `_beforeTokenTransfer` 가 v5 에서 `_update` 로 대체된 전례가 있습니다.
-///         올릴 때는 `-701` 의 소울바운드 오버라이드가 여전히 유효한지 다시 봐야 합니다.
+///         **올릴 때는 아래 §전송 차단의 오버라이드 다섯이 여전히 유효한지 다시 봐야
+///         합니다** — 상속 훅이 바뀌면 오버라이드가 조용히 무력화됩니다.
 ///
 ///      기존 두 컨트랙트의 OZ 이관은 별도 티켓(S15P21A503-713)입니다. 그때까지
 ///      **저장소에 두 스타일이 공존합니다.**
-contract PlayerCard is ERC721, EIP712 {
+contract PlayerCard is ERC721, EIP712, IERC5192 {
     // ─────────────────────────────────────────────────────────────
     // 이벤트
     //
@@ -124,6 +125,11 @@ contract PlayerCard is ERC721, EIP712 {
 
     /// @dev 생성자에 0 주소를 넘겼습니다.
     error ZeroAddress();
+
+    /// @dev 카드를 넘기거나 넘길 권한을 주려 했습니다 (ADR-0015 결정 1).
+    ///      **전송 3경로와 승인 2경로가 전부 이 하나로 나옵니다** — 호출자 입장에서
+    ///      사유가 같기 때문입니다. 어느 경로로 왔는지는 트랜잭션이 이미 말해 줍니다.
+    error Soulbound();
 
     // ─────────────────────────────────────────────────────────────
     // EIP-712
@@ -310,6 +316,121 @@ contract PlayerCard is ERC721, EIP712 {
         // Transfer(0x0 → owner, tokenId) 가 여기서 나갑니다 (ERC-721 필수).
         _mint(owner, tokenId);
 
+        // 발행된 순간 이미 잠겨 있습니다. EIP-5192 는 그 경우 발행 시점에 방출하라고
+        // 적었습니다 — 상태가 바뀌는 순간이 따로 없기 때문입니다.
+        emit Locked(tokenId);
+
         emit CardMinted(tokenId, owner, cid);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 전송 차단 (ERC-5192) — S15P21A503-701
+    //
+    // ADR-0015 결정 1 입니다. 카드는 **사용자 간에 이전되지 않습니다.**
+    //
+    // 🔴 **막아야 할 경로가 다섯인데 `_update` 가 닫는 것은 셋입니다.**
+    //
+    //        _update 를 지난다          transferFrom
+    //                                   safeTransferFrom(address,address,uint256)
+    //                                   safeTransferFrom(address,address,uint256,bytes)
+    //
+    //        _update 를 지나지 않는다   approve              ← 따로 되돌립니다
+    //                                   setApprovalForAll    ← 따로 되돌립니다
+    //
+    //    `approve` 계열은 소유권을 옮기지 않으므로 `_update` 를 부르지 않습니다.
+    //    빼먹으면 **승인은 성공하고 전송만 실패하는 어중간한 상태**가 됩니다 —
+    //    지갑·마켓플레이스 UI 는 승인 성공을 보고 "전송 가능" 으로 표시합니다.
+    //
+    //    ADR-0015 §근거 2 가 OZ 를 들인 이유로 든 것이 이것입니다. 소울바운드의 위험은
+    //    전송을 구현하는 것이 아니라 **경로 하나를 빠뜨리는 것**이고, `_update` 는 그
+    //    오류 종류를 줄여 주지만 없애지는 못합니다.
+    // ─────────────────────────────────────────────────────────────
+
+    /// @inheritdoc IERC5192
+    /// @dev **항상 `true` 입니다.** 잠금이 풀리는 상태 전이가 없어 `Unlocked` 도 방출되지
+    ///      않습니다.
+    ///
+    ///      **없는 토큰에는 되돌립니다.** EIP-5192 원문이 `locked()` 에 대해서만 명시적으로
+    ///      요구한 것입니다 — *"SBTs assigned to zero address are considered invalid, and
+    ///      queries about them do throw."* 아래 `getApproved` 가 반대로 가는 것과 의도적으로
+    ///      다릅니다(그쪽 주석을 보세요).
+    function locked(uint256 tokenId) external view override returns (bool) {
+        _requireOwned(tokenId);
+
+        return true;
+    }
+
+    /// @notice ERC-165. ERC-5192 를 신고하는 것이 이 오버라이드의 전부입니다.
+    /// @dev ERC-165 · ERC-721 · ERC-721Metadata 셋은 `super` 가 이미 켜 줍니다.
+    ///
+    ///      **`0xb45a3c0e` 를 리터럴로 적지 않습니다.** `type(IERC5192).interfaceId` 는
+    ///      컴파일러가 실제 인터페이스 선언에서 계산하므로, 시그니처를 고치면 ID 도 같이
+    ///      따라옵니다. 상수로 두면 ABI 만 바뀌고 신고하는 ID 는 옛 값으로 남습니다.
+    function supportsInterface(
+        bytes4 interfaceId
+    ) public view override returns (bool) {
+        return
+            interfaceId == type(IERC5192).interfaceId ||
+            super.supportsInterface(interfaceId);
+    }
+
+    /// @dev 소유권이 움직이는 **모든** 경로가 지나는 한 지점입니다. 발행만 통과시킵니다.
+    ///
+    ///      ⚠️ **검사를 `super._update` 앞에 둔 것이 의도입니다.** 흔한 방식은 `super` 를
+    ///         먼저 부르고 반환값(이전 소유자)으로 판정하는 것이고, 그쪽이 SLOAD 한 번만큼
+    ///         쌉니다. 쓰지 않은 이유는 **에러가 달라지기 때문**입니다.
+    ///
+    ///         `super._update` 는 상태를 고치기 전에 `_checkAuthorized` 를 돌려, 승인이
+    ///         없으면 OZ 의 `ERC721InsufficientApproval` 로 되돌립니다. 그런데 이 컨트랙트는
+    ///         **승인 자체를 막으므로 소유자 본인 외에는 전부 "승인 없음"** 입니다.
+    ///         그대로 두면 제3자의 `transferFrom` 은 `Soulbound()` 가 아니라 OZ 의 에러로
+    ///         실패합니다 — 호출자가 보기에 *"승인만 받으면 되겠구나"* 로 읽히는 에러입니다.
+    ///
+    ///      `_ownerOf(tokenId) != address(0)` 은 *"토큰이 이미 존재한다"* 입니다. 발행은
+    ///      없는 토큰을 만드는 일이므로 이 조건이 곧 "발행이 아니다" 입니다. 소각(`to == 0`)도
+    ///      함께 막히는데, 태우는 함수가 없어 도달 경로가 없고 의미도 맞습니다.
+    function _update(
+        address to,
+        uint256 tokenId,
+        address auth
+    ) internal override returns (address) {
+        if (_ownerOf(tokenId) != address(0)) revert Soulbound();
+
+        return super._update(to, tokenId, auth);
+    }
+
+    /// @dev `_update` 를 지나지 않으므로 따로 되돌립니다.
+    function approve(address, uint256) public pure override {
+        revert Soulbound();
+    }
+
+    /// @dev `_update` 를 지나지 않으므로 따로 되돌립니다.
+    function setApprovalForAll(address, bool) public pure override {
+        revert Soulbound();
+    }
+
+    /// @dev **항상 `address(0)` 입니다.** 승인이 구조적으로 불가능하므로 "승인 없음" 은
+    ///      어떤 `tokenId` 에도 참입니다.
+    ///
+    ///      ⚠️ **없는 토큰에도 되돌리지 않습니다.** OZ 기본 구현은 `_requireOwned` 로
+    ///         `ERC721NonexistentToken` 을 던지고, ERC-721 원문도 *"유효하지 않은 NFT 면
+    ///         throw"* 라고 적었습니다. **여기서 그 조항을 이탈합니다.**
+    ///
+    ///         이탈하는 쪽을 고른 이유는 승인 계열 넷의 표면을 같게 두기 위해서입니다 —
+    ///         `_requireOwned` 를 남기면 넷 중 이것 하나만 다른 종류의 에러를 내게 됩니다.
+    ///         잃는 정보는 "그 토큰이 존재하는가" 인데 `ownerOf` 가 그대로 답해 줍니다.
+    ///         EIP-5192 자체가 ERC-721 의 전송 가정에서 이탈하는 표준이라는 점도 같이
+    ///         봤습니다 (ADR-0015 §결과).
+    function getApproved(uint256) public pure override returns (address) {
+        return address(0);
+    }
+
+    /// @dev **항상 `false` 입니다.** `setApprovalForAll` 이 되돌리므로 `true` 가 될 수 있는
+    ///      경로가 없습니다. 저장된 값을 읽지 않고 상수를 돌려주는 것이 그 사실을 드러냅니다.
+    function isApprovedForAll(
+        address,
+        address
+    ) public pure override returns (bool) {
+        return false;
     }
 }
