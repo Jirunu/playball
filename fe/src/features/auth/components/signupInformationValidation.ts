@@ -58,9 +58,6 @@ export function validateSignupInformation(values: SignupInformationDraft): Signu
   if (!values.nickname.trim()) errors.nickname = '닉네임을 입력해 주세요.'
   else if (values.nickname.length > 50) errors.nickname = '닉네임은 50자 이내여야 해요.'
 
-  if (!values.address.trim()) errors.address = '주소를 입력해 주세요.'
-  else if (values.address.length > 255) errors.address = '주소는 255자 이내여야 해요.'
-
   if (!values.email.trim()) errors.email = '이메일을 입력해 주세요.'
   else if (values.email.length > 100) errors.email = '이메일은 100자 이내여야 해요.'
   else if (!EMAIL_PATTERN.test(values.email)) {

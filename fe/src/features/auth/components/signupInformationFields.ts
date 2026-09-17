@@ -1,11 +1,11 @@
 import type { SignUpRequest } from '@/features/auth'
 
 export type SignupInformationKey =
-  'loginId' | 'password' | 'passwordConfirmation' | 'nickname' | 'address' | 'email' | 'phone'
+  'loginId' | 'password' | 'passwordConfirmation' | 'nickname' | 'email' | 'phone'
 
 type SignupRequestInformation = Pick<
   SignUpRequest,
-  'loginId' | 'password' | 'nickname' | 'address' | 'email' | 'phone'
+  'loginId' | 'password' | 'nickname' | 'email' | 'phone'
 >
 
 export type SignupInformationDraft = Readonly<
@@ -26,7 +26,8 @@ export type SignupInformationField = {
    * 사용자가 멈칫하며 라벨을 다시 읽는다. 그 마찰이 필드마다 쌓인다.
    *
    * 임의값(max-w-[20rem]) 대신 Tailwind 내장 컨테이너 토큰만 쓴다 (design-system.md §7-17).
-   * 생략하면 전체 폭이다 — 주소처럼 길이를 예상할 수 없는 값에 쓴다.
+   * 생략하면 전체 폭이다 — 길이를 예상할 수 없는 값에 쓴다. 지금은 그런 필드가 없다
+   * (주소를 내리면서 사라졌다 — S15P21A503-652).
    */
   width?: 'max-w-3xs' | 'max-w-xs' | 'max-w-sm'
 }
@@ -73,15 +74,6 @@ export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
     maxLength: 50,
   },
   {
-    key: 'address',
-    label: '주소',
-    placeholder: '주소를 입력하세요',
-    description: '255자 이내로 입력해 주세요.',
-    type: 'text',
-    autoComplete: 'street-address',
-    maxLength: 255,
-  },
-  {
     key: 'email',
     width: 'max-w-sm',
     label: '이메일',
@@ -110,7 +102,6 @@ export function createEmptySignupInformation(): SignupInformationDraft {
     password: '',
     passwordConfirmation: '',
     nickname: '',
-    address: '',
     email: '',
     phone: '',
   }

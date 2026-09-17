@@ -27,7 +27,13 @@ export type AuthUser = {
 
 /** 내 정보 화면(0.1.8). 잔액은 bigint 정밀도 때문에 문자열로 받는다. */
 export type MyProfile = AuthUser & {
-  address: string
+  /**
+   * 🔴 **`null` 이 정상이다** (S15P21A503-652). 가입 화면이 주소를 묻지 않게 되면서 주소가
+   * 없는 회원이 실제로 생긴다. 값이 있는 기존 회원은 그대로 온다.
+   *
+   * 채우는 경로는 `PATCH /users/{userId}`(S15P21A503-621)이고 그 화면은 아직 없다.
+   */
+  address: string | null
   email: string
   phone: string
   /**
@@ -95,7 +101,13 @@ export type SignUpRequest = {
   loginId: string
   password: string
   nickname: string
-  address: string
+  /*
+    🔴 **`address` 가 없다** (S15P21A503-652). 가입 화면이 주소를 묻지 않는다.
+
+    `address?: string` 로 남겨 두지 않은 것은 의도다 — 넣을 값이 없는데 칸만 남으면 언젠가
+    빈 문자열이 실리고, **BE 는 빈 문자열을 400 으로 막는다**(`@Length(1, 255)` 가 살아 있다).
+    키가 없어야 `NULL` 로 저장된다.
+  */
   email: string
   phone: string
   /** 소문자 주소로 보낸다. */

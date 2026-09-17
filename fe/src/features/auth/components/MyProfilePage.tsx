@@ -208,7 +208,12 @@ export default function MyProfilePage() {
           <Field label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</Field>
           <Field label="이메일">{profile.email}</Field>
           <Field label="전화번호">{profile.phone}</Field>
-          <Field label="주소">{profile.address}</Field>
+          {/*
+            주소는 **없으면 행을 그리지 않는다** (S15P21A503-652). 가입 화면이 주소를 묻지
+            않게 되면서 비어 있는 회원이 생기는데, 그때 라벨만 남기면 *"뭔가 빠졌다"* 로
+            읽힌다. 값이 있는 기존 회원에게는 그대로 보인다.
+          */}
+          {profile.address === null ? null : <Field label="주소">{profile.address}</Field>}
         </dl>
       </div>
     </section>
