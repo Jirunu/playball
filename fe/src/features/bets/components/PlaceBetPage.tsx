@@ -7,6 +7,7 @@ import { formatDateTime } from '@/app/datetime'
 import { eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/features/auth'
 import { publicBettingEventsAdapter, type BettingEventDetail } from '@/features/betting-events'
+import BetReceiptCard from '@/features/bets/components/BetReceiptCard'
 import PayoutQuoteLine from '@/features/bets/components/PayoutQuoteLine'
 import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
 import { usePayoutQuote } from '@/features/bets/hooks/usePayoutQuote'
@@ -375,54 +376,7 @@ function BetForm({
           </div>
         ) : null}
 
-        {/*
-          접수됨 카드 (S15P21A503-334).
-
-          🔴 **success 톤을 쓰지 않는다.** 접수는 끝이 아니라 대기의 시작이고, 초록 배지를
-          달면 사용자가 온체인 확정으로 읽는다. pending 토큰(황토)은 상태 칩이 CANCELLED 에
-          쓰는 것과 같은 계열이라 저장소 안에서 뜻이 어긋나지 않는다.
-        */}
-        {submit.kind === 'placed' ? (
-          <div className="rounded-md border border-pending bg-pending-bg p-4" role="status">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium text-pending">
-                접수됨
-              </span>
-              <p className="text-body font-medium">
-                {formatPoint(submit.receipt.amount)} P 베팅이 접수되었습니다.
-              </p>
-            </div>
-
-            {/*
-              두 금액을 나란히 둔다. 접수는 차감이 아니라 **예약**이라(S15P21A503-355),
-              금액은 잔액에 남아 있지만 쓸 수 없게 묶여 있다. 하나만 보여주면 "빠져나갔다"
-              거나 "아무 일도 없었다" 거나 어느 쪽이든 오해를 만든다.
-            */}
-            <dl className="mt-3 space-y-1 text-body-sm">
-              <div className="flex justify-between gap-2">
-                <dt className="text-n-500">지금 쓸 수 있는 잔액</dt>
-                <dd className="font-medium tabular-nums">
-                  {formatPoint(submit.receipt.pointBalance)} P
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-n-500">묶인 금액</dt>
-                <dd className="font-medium tabular-nums">{formatPoint(submit.receipt.amount)} P</dd>
-              </div>
-            </dl>
-
-            <p className="mt-3 text-body-sm break-words text-n-500">
-              온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면 묶인{' '}
-              {formatPoint(submit.receipt.amount)} P 가 풀립니다.
-            </p>
-            {/* 확정·거절 조회가 붙기 전까지 사용자가 이 베팅을 가리킬 수 있는 유일한 값이다. */}
-            <p className="mt-1 text-body-sm text-n-400">접수 번호 {submit.receipt.id}</p>
-            {/* 지금은 이 링크가 참가 내역으로 가는 유일한 경로다(내비게이션 추가는 별도 결정). */}
-            <Link className={`${BACK_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
-              내 참가 내역 보기
-            </Link>
-          </div>
-        ) : null}
+        {submit.kind === 'placed' ? <BetReceiptCard receipt={submit.receipt} /> : null}
 
         <div className="flex items-center gap-3">
           <button className={SUBMIT_BUTTON} disabled={!canPress} type="submit">

@@ -7,8 +7,9 @@ import { authAdapter, ConnectedWalletCard, useAuth, useCurrentUserId } from '@/f
 /*
   베팅 화면과 같은 판정·절차를 쓴다. `@/features/bets`(index)가 아니라 파일을 직접 가리키는
   이유는 index 를 거치면 순환이 생기기 때문이다 — `PlaceBetPage` 가 이 feature 의 index 를
-  부른다. 아래 두 모듈은 그 index 를 거치지 않으므로 직접 가리켜도 고리가 없다.
+  부른다. 아래 모듈들은 그 index 를 거치지 않으므로 직접 가리켜도 고리가 없다.
 */
+import BetReceiptCard from '@/features/bets/components/BetReceiptCard'
 import PayoutQuoteLine from '@/features/bets/components/PayoutQuoteLine'
 import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
 import { usePayoutQuote } from '@/features/bets/hooks/usePayoutQuote'
@@ -640,55 +641,9 @@ function InlineBetForm({
               </div>
             )}
 
-            {/*
-        접수됨 카드.
-
-        🔴 **success 톤을 쓰지 않는다.** 접수는 끝이 아니라 대기의 시작이고, 초록 배지를 달면
-        사용자가 온체인 확정으로 읽는다. 베팅 화면과 같은 pending 토큰을 쓴다.
-      */}
             {submit.kind === 'placed' && (
-              <div className="mt-4 rounded-md border border-pending bg-pending-bg p-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium text-pending">
-                    접수됨
-                  </span>
-                  <p className="text-body font-medium">
-                    {formatPoint(submit.receipt.amount)} P 베팅이 접수되었습니다.
-                  </p>
-                </div>
-                {/* 문구는 베팅 화면(`PlaceBetPage`)과 한 글자까지 같게 둔다 — 같은 베팅이 들어온
-              경로에 따라 다른 말을 하면 안 된다 (S15P21A503-417). */}
-                <dl className="mt-3 space-y-1 text-body-sm">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-n-500">지금 쓸 수 있는 잔액</dt>
-                    <dd className="font-medium tabular-nums">
-                      {formatPoint(submit.receipt.pointBalance)} P
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-n-500">묶인 금액</dt>
-                    <dd className="font-medium tabular-nums">
-                      {formatPoint(submit.receipt.amount)} P
-                    </dd>
-                  </div>
-                </dl>
-                <p className="mt-3 break-words text-body-sm text-n-500">
-                  온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면 묶인{' '}
-                  {formatPoint(submit.receipt.amount)} P 가 풀립니다.
-                </p>
-                <p className="mt-1 text-body-sm text-n-400">접수 번호 {submit.receipt.id}</p>
-                {/*
-            위 배당·지분은 조회 시점 값이라 **방금 넣은 참여가 빠져 있다.** 같은 화면에 남아
-            있어서 어긋난 숫자가 그대로 보인다. 조용히 다시 불러오지 않는다 — 접수는 아직
-            온체인 확정이 아니라 서버 값도 곧바로 바뀌지 않을 수 있고, 숫자만 슬쩍 바뀌면
-            사용자는 무엇 때문에 바뀌었는지 모른다.
-          */}
-                <p className="mt-1 text-body-sm text-n-400">
-                  위 배당과 참여 현황은 방금 참여가 반영되기 전 기준입니다.
-                </p>
-                <Link className={`${MY_BETS_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
-                  내 참가 내역 보기
-                </Link>
+              <div className="mt-4">
+                <BetReceiptCard receipt={submit.receipt} showOddsStaleNote />
               </div>
             )}
 
