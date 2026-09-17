@@ -140,12 +140,23 @@ EIP-712 · ECDSA 도 OZ 의 것을 쓴다 — 새 컨트랙트에 손으로 쓴 
 ```json
 {
   "name": "PlayerCard #<tokenId>",
-  "description": "<컨트랙트 상수 문구>",
+  "description": "KBO 예측 플랫폼에서 발행한 전송 불가 카드입니다.",
   "image": "ipfs://<cid>"
 }
 ```
 
 **`attributes` 를 넣지 않는다. 빈 배열도 넣지 않는다.**
+
+> 📝 `description` 은 이 문서 최초 승인 시 `<컨트랙트 상수 문구>` 자리표시자였다.
+> 구현 티켓 [-702](https://ssafy.atlassian.net/browse/S15P21A503-702) 에서 위 문구로
+> 확정했다 (2026-09-17).
+>
+> **`data:` URI 에 `;charset=utf-8` 을 붙이지 않는다.** 문구가 한국어지만 붙일 이유가
+> 없다 — `application/json` 에는 `charset` 파라미터가 **정의되어 있지 않고**
+> (RFC 8259 §11 — *"Adding one really has no effect on compliant recipients"*),
+> 같은 문서 §8.1 이 JSON 을 **UTF-8 로 인코딩할 것을 의무화**한다. RFC 2397 의
+> *"기본이 `text/plain;charset=US-ASCII`"* 조항은 **mediatype 을 통째로 생략했을 때**의
+> 기본값이라 해당되지 않는다.
 
 **JSON 이 깨질 수 있는 지점은 `cid` 하나뿐이고, 그럼에도 온체인 형식 검사를 두지 않는다.**
 `name` · `description` 은 컨트랙트 상수이고 `tokenId` 는 숫자라 **사용자 입력이 JSON 에
@@ -232,9 +243,17 @@ address private immutable _relayer;    // mintFor 는 onlyRelayer
 | `tokenId` 채번 | `1` 부터 순차 증가. **0 을 쓰지 않는다** — `ownerOf` 미존재와 구분이 쉬워진다 |
 | 이벤트 | `Transfer(0x0→owner, tokenId)` (ERC-721 필수) · `Locked(tokenId)` (ERC-5192) · **`CardMinted(uint256 indexed tokenId, address indexed owner, string cid)`** |
 | `burn` | **두지 않는다.** 태워도 IPFS 이미지는 남아 실효가 없고, DB 는 민팅됨으로 남아 두 장부가 어긋난다 |
-| `tokenURI(존재하지 않는 id)` | `revert NonexistentToken()` |
+| `tokenURI(존재하지 않는 id)` | `_requireOwned` 로 **OZ 의 `ERC721NonexistentToken(uint256)`** — `locked()` 와 같은 에러 |
 | 에러 | 문자열 `require` 를 쓰지 않는다 — `PointToken`·`PredictionMarket` 관례 |
 | 컴파일러 | `pragma solidity 0.8.28` · optimizer runs 200 (기존 `hardhat.config.ts` 그대로) |
+
+> 📝 **승인 후 변경 (2026-09-17, [-702](https://ssafy.atlassian.net/browse/S15P21A503-702)).**
+> `tokenURI(존재하지 않는 id)` 행이 원래 **`revert NonexistentToken()`** (커스텀 에러)였다.
+> 구현 중 **OZ 의 `ERC721NonexistentToken`** 으로 바꿨다 — `locked()` 가 이미 `_requireOwned`
+> 로 그 에러를 쓰고 있어, 커스텀 에러를 더하면 **같은 컨트랙트 안에서 *"없는 토큰"* 의
+> 사유가 두 종류**가 되고 백엔드가 선언할 에러 조각도 늘어난다. 이 변경으로 **ABI 가 한
+> 글자도 바뀌지 않았다**(커스텀 에러 7종 유지). 결과 문서
+> [`S15P21A503-702`](../result/blockchain/S15P21A503-702-player-card-token-uri.md) §2-1 참조.
 
 ## 근거
 

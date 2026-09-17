@@ -102,19 +102,26 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 | `PredictionMarket.withdrawFor` | ✅ **구현 완료** (`-198`) |
 | `PredictionMarket.previewOdds` (현재 풀 기준 팀별 배당률 조회) | ✅ **구현 완료** (`-316`) |
 | `PlayerCard.mintFor` (사용자 서명 기반 발행 · CID 중복 가드) | ✅ **구현 완료** (`-700`, 설계 근거 ADR-0015 = `-699`) |
-| `PlayerCard` 전송 차단 (ERC-5192) | ⬜ `-701` |
-| `PlayerCard.tokenURI` | ⬜ `-702` |
+| `PlayerCard` 전송 차단 (ERC-5192) | ✅ **구현 완료** (`-701`) |
+| `PlayerCard.tokenURI` (Base64 JSON 조립) | ✅ **구현 완료** (`-702`) |
 
 ### `PlayerCard` — 아직 배포되지 않습니다
 
 카드 NFT 입니다. 설계는 [ADR-0015](../docs/adr/0015-player-card-contract.md) 가 확정했고
-**구현이 세 티켓으로 갈라져 있습니다** — `-700`(발행·서명) · `-701`(전송 차단) ·
-`-702`(`tokenURI`). 지금 있는 것은 첫 번째뿐입니다.
+**구현이 세 티켓으로 갈라져 있었습니다** — `-700`(발행·서명) · `-701`(전송 차단) ·
+`-702`(`tokenURI`). **셋 다 들어왔고 컨트랙트 자체는 완성됐습니다.**
 
-- 🔴 **아직 소울바운드가 아닙니다.** ADR-0015 결정 1 은 전송 불가를 정했지만 그 구현은
-  `-701` 입니다. 그 전에 배포하면 결정이 깨진 컨트랙트가 올라갑니다.
 - **`abi/PlayerCard.json` 이 없고 배포 스크립트에도 없습니다.** 둘 다 `-703` 이 넣습니다.
   그래서 `test/PlayerCard.ts` 의 계약층은 커밋된 ABI 가 아니라 컴파일 산출물을 읽습니다.
+  **남은 배포 전 조건은 이것 하나뿐입니다** (그다음이 `-704` Amoy 재배포).
+- **`tokenURI` 는 `data:application/json;base64,…` 를 조립해 돌려줍니다.** 메타데이터 JSON 은
+  IPFS 에 없습니다(ADR-0014) — 컨트랙트가 이미지 CID 만 저장하고 JSON 은 조회 시점에
+  만듭니다. 온체인 값은 `ipfs://<cid>` 뿐이고 **게이트웨이 주소를 넣지 않습니다.**
+  게이트웨이 선택은 읽는 쪽(FE/BE) 몫입니다.
+  > `description` 은 한국어이고 **`;charset=utf-8` 을 붙이지 않은 것이 맞습니다.**
+  > `application/json` 에는 `charset` 파라미터가 정의되어 있지 않고(RFC 8259 §11),
+  > JSON 은 스펙상 UTF-8 이 의무입니다(§8.1). RFC 2397 의 US-ASCII 기본값은
+  > **mediatype 을 생략했을 때**의 이야기라 여기엔 해당되지 않습니다.
 - **관리자가 없습니다.** 생성자 인자는 릴레이어 주소 하나뿐이고, 권한을 바꾸는 함수도
   토큰을 태우는 함수도 없습니다.
 - **저장소에서 유일하게 OpenZeppelin 을 쓰는 컨트랙트입니다** (`5.6.1` 고정). 기존 둘의
