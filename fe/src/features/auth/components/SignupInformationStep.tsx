@@ -247,6 +247,31 @@ export default function SignupInformationStep({
               {field.label}
             </label>
             <div className="flex items-start gap-2">
+              {/*
+                고르는 칸은 `<select>` 로 그린다 (S15P21A503-725). 구단이 10개라 한 줄에
+                담기고, 모바일에서 네이티브 피커가 뜬다. 칩으로 늘어놓으면 세로로 길어지고
+                구단색을 쓰게 되는데 그 색표는 아직 FE 사본(`teamColor.ts`)에 label 로
+                묶여 있다 — `@app/shared` 로 옮기는 것은 S15P21A503-689 의 몫이다.
+
+                테두리·포커스 링은 입력창과 같은 값을 쓴다. 두 칸이 다르게 보이면 같은
+                폼 안에서 어느 쪽이 입력인지 매번 다시 판단하게 된다.
+              */}
+              {field.control === 'select' && field.options ? (
+                <select
+                  aria-describedby={describedBy}
+                  className={`${field.width ?? ''} w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2`}
+                  id={inputId}
+                  name={field.key}
+                  onChange={(event) => handleChange(field.key, event.currentTarget.value)}
+                  value={values[field.key]}
+                >
+                  {field.options.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
               <input
                 aria-describedby={describedBy}
                 aria-invalid={Boolean(error) || availabilityInvalid ? true : undefined}
@@ -262,6 +287,7 @@ export default function SignupInformationStep({
                 type={field.type}
                 value={values[field.key]}
               />
+              )}
               {availabilityField && availabilityState ? (
                 <button
                   className={FIELD_BUTTON}
