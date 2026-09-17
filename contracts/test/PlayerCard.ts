@@ -996,4 +996,163 @@ describe('PlayerCard', () => {
     expect(await ctx.card.locked(1n)).to.be.true;
     expect(await ctx.card.locked(2n)).to.be.true;
   });
+
+  // ───────────────────────────────────────────────────────────
+  // 11. 동작 층 — 메타데이터 (tokenURI) · S15P21A503-702
+  //
+  // 컨트랙트는 이미지 CID 만 저장하고(ADR-0014) JSON 은 tokenURI 가 조립한다.
+  // **JSON 이 IPFS 에 없으므로 여기가 틀리면 고칠 곳이 재배포뿐이다.**
+  //
+  // 아래가 무엇을 잡는지 한 줄로: 접두사 · 디코딩 가능성 · **키가 정확히 셋** ·
+  // tokenId ↔ CID 짝 · 게이트웨이 주소 유출 · 없는 토큰.
+  // ───────────────────────────────────────────────────────────
+
+  const URI_PREFIX = 'data:application/json;base64,';
+
+  /** 컨트랙트의 `_DESCRIPTION` 상수와 같아야 한다. 한글이라 왕복 인코딩까지 본다. */
+  const DESCRIPTION = 'KBO 예측 플랫폼에서 발행한 전송 불가 카드입니다.';
+
+  /**
+   * data URI 를 풀어 JSON 객체로 돌려준다.
+   *
+   * ⚠️ `Buffer.from(..., 'base64')` 는 **잘못된 base64 를 조용히 삼킨다.** 그래서
+   *    접두사 검사와 `JSON.parse` 를 분리해 두 번 본다 — 파싱이 터지면 조립 중
+   *    따옴표나 중괄호가 빠진 것이다.
+   */
+  function decodeTokenUri(uri: string): Record<string, unknown> {
+    expect(uri.startsWith(URI_PREFIX), `접두사가 다르다: ${uri.slice(0, 48)}`).to
+      .be.true;
+
+    return JSON.parse(
+      Buffer.from(uri.slice(URI_PREFIX.length), 'base64').toString('utf8'),
+    ) as Record<string, unknown>;
+  }
+
+  it('tokenURI 가 data:application/json;base64, 로 시작한다', async () => {
+    const ctx = await mintedCard();
+
+    expect(await ctx.card.tokenURI(1n)).to.match(
+      /^data:application\/json;base64,/,
+    );
+  });
+
+  it('디코딩하면 파싱 가능한 JSON 이다', async () => {
+    const ctx = await mintedCard();
+
+    // decodeTokenUri 안의 JSON.parse 가 터지면 이 테스트가 실패한다.
+    expect(decodeTokenUri(await ctx.card.tokenURI(1n))).to.be.an('object');
+  });
+
+  it('JSON 의 키가 정확히 name·description·image 셋뿐이다', async () => {
+    // 🔴 `have.property` 3번으로는 **넷째 키가 늘어난 것을 못 잡는다.**
+    //    완료 기준이 "셋만" 이므로 키 목록을 통째로 비교한다. 순서까지 고정된다.
+    const ctx = await mintedCard();
+
+    expect(Object.keys(decodeTokenUri(await ctx.card.tokenURI(1n)))).to.deep.equal(
+      ['name', 'description', 'image'],
+    );
+  });
+
+  it('attributes 를 넣지 않는다 — 빈 배열도 넣지 않는다', async () => {
+    // 위 테스트와 겹치지만 의도를 이름으로 남긴다. ADR-0015 결정 3 이 명시적으로
+    // 금지한 것이라, 실패했을 때 이유가 바로 읽히는 쪽이 낫다.
+    const ctx = await mintedCard();
+    const json = decodeTokenUri(await ctx.card.tokenURI(1n));
+
+    expect(json).to.not.have.property('attributes');
+  });
+
+  it('name 이 PlayerCard #<tokenId> 다', async () => {
+    const ctx = await mintedCard();
+
+    expect(decodeTokenUri(await ctx.card.tokenURI(1n)).name).to.equal(
+      'PlayerCard #1',
+    );
+  });
+
+  it('description 이 컨트랙트 상수 그대로다 — 한글이 왕복해도 깨지지 않는다', async () => {
+    // data: URI 에 charset 파라미터를 붙이지 않은 것이 맞다 — application/json 에는
+    // 그 파라미터가 정의되어 있지 않고(RFC 8259 §11) JSON 은 UTF-8 이 의무다(§8.1).
+    // 이 테스트는 우리 쪽 인코딩이 왕복에서 온전한지를 본다.
+    const ctx = await mintedCard();
+
+    expect(decodeTokenUri(await ctx.card.tokenURI(1n)).description).to.equal(
+      DESCRIPTION,
+    );
+  });
+
+  it('image 가 ipfs://<발행에 쓴 CID> 다', async () => {
+    const ctx = await mintedCard();
+
+    expect(decodeTokenUri(await ctx.card.tokenURI(1n)).image).to.equal(
+      `ipfs://${CID_A}`,
+    );
+  });
+
+  it('🔴 image 에 게이트웨이 주소가 들어 있지 않다', async () => {
+    // 온체인 값은 ipfs://<cid> 뿐이다 (pinata_integration.md:153-166).
+    // 게이트웨이를 박으면 그것을 바꿀 때 재배포해야 한다.
+    const ctx = await mintedCard();
+    const image = String(decodeTokenUri(await ctx.card.tokenURI(1n)).image);
+
+    expect(image).to.not.match(/https?:\/\//);
+    expect(image.toLowerCase()).to.not.include('gateway');
+    expect(image.toLowerCase()).to.not.include('pinata');
+  });
+
+  it('토큰마다 자기 tokenId 와 자기 CID 를 담는다', async () => {
+    // tokenId ↔ CID 짝이 어긋나는 사고를 잡는다. 한 장만 발행해 보면
+    // _cids[tokenId] 대신 마지막 CID 를 읽는 구현도 통과해 버린다.
+    const ctx = await deployCard();
+
+    await mint(ctx, ctx.userA, CID_A, 1n);
+    await mint(ctx, ctx.userB, CID_B, 2n);
+
+    const first = decodeTokenUri(await ctx.card.tokenURI(1n));
+    const second = decodeTokenUri(await ctx.card.tokenURI(2n));
+
+    expect(first.name).to.equal('PlayerCard #1');
+    expect(first.image).to.equal(`ipfs://${CID_A}`);
+    expect(second.name).to.equal('PlayerCard #2');
+    expect(second.image).to.equal(`ipfs://${CID_B}`);
+  });
+
+  it('없는 토큰의 tokenURI 는 ERC721NonexistentToken 으로 되돌린다', async () => {
+    const ctx = await mintedCard();
+
+    await expect(ctx.card.tokenURI(999n)).to.be.revertedWithCustomError(
+      ctx.card,
+      'ERC721NonexistentToken',
+    );
+  });
+
+  it('아직 채번되지 않은 tokenId 1 도 ERC721NonexistentToken 이다', async () => {
+    // 경계. 발행 전에는 1번도 없는 토큰이다.
+    const ctx = await deployCard();
+
+    await expect(ctx.card.tokenURI(1n)).to.be.revertedWithCustomError(
+      ctx.card,
+      'ERC721NonexistentToken',
+    );
+  });
+
+  it('없는 토큰에 대해 tokenURI 와 locked 가 같은 에러로 되돌린다', async () => {
+    // 🔴 이 파일에서 "없는 토큰" 의 사유가 **한 종류**임을 고정한다.
+    //    ADR-0015 §부수확정과 티켓 원문은 tokenURI 에 커스텀 NonexistentToken() 을
+    //    적었지만, locked() 와의 통일을 택해 뒤집었다 (계획서 §7 결정 2).
+    //    되돌리면 백엔드가 선언할 에러 조각이 하나 늘어난다.
+    const ctx = await mintedCard();
+    const iface = await compiledInterface();
+
+    expect(iface.getError('NonexistentToken()')).to.equal(null);
+
+    await expect(ctx.card.tokenURI(999n)).to.be.revertedWithCustomError(
+      ctx.card,
+      'ERC721NonexistentToken',
+    );
+    await expect(ctx.card.locked(999n)).to.be.revertedWithCustomError(
+      ctx.card,
+      'ERC721NonexistentToken',
+    );
+  });
 });
