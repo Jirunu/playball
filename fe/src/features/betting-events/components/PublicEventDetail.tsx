@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 
 import { formatDateTime, remainingTime } from '@/app/datetime'
@@ -19,6 +19,8 @@ import type { BetStatus } from '@/features/bets/model/types'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import { formatPool } from '@/features/betting-events/lib/odds'
+import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
+import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
 import {
   aiPanelVisibility,
@@ -47,6 +49,40 @@ const BET_CTA =
 // 먹지 않아, disabled 만으로는 열려 있는 것과 구분되지 않는다. 값은 위 버튼과 같은 셋이다.
 const AMOUNT_INPUT =
   'mt-1 w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
+
+/*
+  확인 값이 갖춰지면 상자가 되고, 아니면 버튼만 남는 줄.
+
+  **상자는 내용 폭에 맞춰 줄이고 오른쪽에 붙인다**(`w-fit ml-auto`). 카드 폭을 다 쓰면 빈 면이
+  넓어 무엇을 눌러야 하는지가 흐려진다 — 마지막으로 보는 것이 "무엇을 얼마에" 와 "누르는 것"
+  이라 둘만 묶어 둔다.
+
+  🔴 버튼만 남는 쪽도 `justify-end` 다. 왼쪽에 두면 금액을 다 치는 순간 버튼이 왼쪽에서
+  오른쪽으로 **튄다.**
+*/
+/*
+  확인과 실행이 사는 오른쪽 면.
+
+  🔴 **값이 없을 때도 같은 면을 둔다.** 값이 갖춰질 때만 상자를 만들면 왼쪽 입력 묶음과 높이가
+  어긋나 버튼이 붕 뜬 것처럼 보였다(2026-09-17 지적). 안이 비는 것이 아니라 **누를 것이 늘
+  거기 있는 자리**다 — 값은 갖춰졌을 때만 채운다.
+
+  면 색은 **고른 구단의 색**이다. 테두리를 없애고 색면으로 두면 무엇을 골랐는지가 글자를 읽기
+  전에 보인다. 아직 안 골랐으면 `navy` 다.
+
+  🔴 **글자는 흰색이다.** `teamColor.ts` 의 대비표가 **흰 글씨 기준**으로 측정돼 있다 — 그
+  조합이 이 색들이 원래 쓰이라고 만들어진 짝이다(KT 21.00 … 한화 3.37). 한화만 AA 미달인 것도
+  그 표에 적혀 있고, 원색 유지는 2026-09-16 에 이미 정한 것이다.
+
+  위 여백(`pt-13`)이 아래(`pb-6`)보다 한 줄만큼 크다. 제목이 반달 곡선이 가장 좁아지는 자리에
+  걸려 곡선에 끼인 것처럼 보였다 — `베팅 내용 확인` 한 줄 높이(28px)만큼 내려 곡선이 벌어진
+  구간으로 옮겼다.
+
+  왼쪽이 사각 입력칸이라 오른쪽은 반달로 둔다. 좁은 화면에서는 위아래로 쌓이므로 그냥 둥근
+  모서리로 되돌린다 — 가로로 누운 반달은 쌓였을 때 우스꽝스럽다.
+*/
+const BET_PANEL =
+  'flex h-full flex-col gap-4 rounded-md bg-navy px-6 pt-13 pb-6 text-n-0 md:rounded-l-full md:rounded-r-lg md:pl-14'
 
 const MY_BETS_LINK =
   'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
@@ -288,34 +324,36 @@ function OptionsCard({
   onSelect?: (optionIndex: number) => void
 }) {
   return (
-    // `scroll-mt-20` 은 sticky 헤더가 카드 머리를 덮지 않게 하는 여백이다 (S15P21A503-706).
-    <div
-      className="relative scroll-mt-20 overflow-hidden rounded-lg border border-n-100 bg-n-0 p-6"
-      id={BETTING_OPTIONS_ID}
-    >
-      {/* 모서리 뱃지는 카드의 p-6 바깥, 오른쪽 위 모서리에 붙는다. 목록 카드와 같은 모양이다. */}
-      <BettingEventStatusChip openAsAccent status={event.status} variant="corner" />
-      {/* `pr-16` 은 모서리 뱃지의 아랫부분이 덮는 폭이다. 그만큼만 비워 뱃지에 붙인다. */}
-      {/* 좁은 화면에서는 나란히 둘 폭이 없다. 쌓지 않으면 왼쪽 줄이 네 줄로 접힌다. */}
-      <div className="flex flex-col gap-1 pr-16 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-        <EventMeta fetchedAt={fetchedAt} />
-        <EventTotals event={event} />
+    <>
+      {/* `scroll-mt-20` 은 sticky 헤더가 카드 머리를 덮지 않게 하는 여백이다 (S15P21A503-706). */}
+      <div
+        className="relative scroll-mt-20 overflow-hidden rounded-lg border border-n-100 bg-n-0 p-6"
+        id={BETTING_OPTIONS_ID}
+      >
+        {/* 모서리 뱃지는 카드의 p-6 바깥, 오른쪽 위 모서리에 붙는다. 목록 카드와 같은 모양이다. */}
+        <BettingEventStatusChip openAsAccent status={event.status} variant="corner" />
+        {/* `pr-16` 은 모서리 뱃지의 아랫부분이 덮는 폭이다. 그만큼만 비워 뱃지에 붙인다. */}
+        {/* 좁은 화면에서는 나란히 둘 폭이 없다. 쌓지 않으면 왼쪽 줄이 네 줄로 접힌다. */}
+        <div className="flex flex-col gap-1 pr-16 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+          <EventMeta fetchedAt={fetchedAt} />
+          <EventTotals event={event} />
+        </div>
+        <EventOddsPanel
+          options={event.options}
+          totalPool={event.totalPool}
+          status={event.status}
+          selectedOptionIndex={selected}
+          onSelect={onSelect}
+        />
       </div>
-      <EventOddsPanel
-        options={event.options}
-        totalPool={event.totalPool}
-        status={event.status}
-        selectedOptionIndex={selected}
-        onSelect={onSelect}
-      />
       {/*
-        AI 정보로 가는 길잡이 (S15P21A503-706). 숫자를 설명하는 ※ 주석 **아래**에 둔다 —
-        길잡이는 다음 행동이지 숫자 설명이 아니다.
+        AI 정보로 가는 길잡이 (S15P21A503-706). 배당 카드 **밖**에 형제 카드로 둔다
+        (S15P21A503-721) — 안에 있으면 숫자 설명의 연장처럼 읽힌다. 이건 다음 행동이다.
 
         `game` 이 없으면 AI 영역 자체가 없다 (S15P21A503-580).
       */}
       {event.game !== null && <AiInfoLink status={event.status} />}
-    </div>
+    </>
   )
 }
 
@@ -483,6 +521,7 @@ function InlineBetForm({
   const {
     selected,
     setSelected,
+    selectedOption,
     input,
     setInput,
     balance,
@@ -510,10 +549,36 @@ function InlineBetForm({
     initialOptionIndex: preselected,
   })
 
+  /*
+    고른 팀의 구단색. 표시용이라 훅(`useBetSubmission`)에 넣지 않는다 — 그쪽은 돈이 움직이는
+    절차이고 이건 글자 색이다. 못 찾으면 `undefined` 이고, 그때는 기본 먹색으로 떨어진다.
+  */
+  const panelTeamColor =
+    selectedOption === undefined ? undefined : teamColorOf(teamNameOf(selectedOption.label))
+  const amountCardRef = useRef<HTMLDivElement>(null)
+
   /** 고른 것을 화면과 주소에 함께 반영한다. 둘 중 하나만 바꾸면 새로고침에서 갈라진다. */
   const selectAndSync = (optionIndex: number) => {
     setSelected(optionIndex)
     syncToUrl(optionIndex)
+
+    /*
+      고르고 나면 금액 칸으로 데려간다 (S15P21A503-721). 배당 패널이 화면을 가득 채워서, 고른
+      뒤에 스스로 굴려 내려가야 다음 할 일이 보였다.
+
+      `prefers-reduced-motion` 이면 부드럽게 굴리지 않고 즉시 옮긴다 — 저장소의 다른 움직임
+      (`useBallFlight`·`EventOddsPanel`)과 같은 판단이다.
+    */
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    amountCardRef.current?.scrollIntoView({
+      behavior: reduce ? 'auto' : 'smooth',
+      /*
+        🔴 `'start'` 가 아니라 `'center'` 다. `'start'` 로 두면 위쪽 고정 헤더(`z-sticky`)가
+        카드 머리를 덮는다. 가운데로 놓으면 헤더 높이를 몰라도 되고, 아래 입력칸까지 한눈에
+        들어온다.
+      */
+      block: 'center',
+    })
   }
 
   /*
@@ -541,7 +606,7 @@ function InlineBetForm({
         selected={selected}
       />
 
-      <div className="mt-4 rounded-lg border border-n-100 bg-n-0 p-6">
+      <div className="mt-4 rounded-lg border border-n-100 bg-n-0 p-6" ref={amountCardRef}>
         {/*
           지갑 카드를 금액 아래가 아니라 **옆**에 둔다 (S15P21A503-653). 아래에 쌓으면 이 카드가
           세로로 길어져 버튼이 화면 밖으로 밀린다. 좁은 화면에서는 나란히 둘 폭이 없어
@@ -549,44 +614,135 @@ function InlineBetForm({
         */}
         <div className="flex flex-col gap-4 sm:flex-row">
           <div className="min-w-0 flex-1">
-            <div>
-              <h2 className="text-h3">얼마나 베팅하실건가요?</h2>
-              <label className="mt-3 block text-body-sm font-medium" htmlFor={inputId}>
-                걸 포인트 (P)
-              </label>
-              <input
-                aria-describedby={reason === null ? undefined : errorId}
-                aria-invalid={reason === null ? undefined : true}
-                className={AMOUNT_INPUT}
-                // 걸 수 없는 상태에서는 금액도 못 고친다 (S15P21A503-647). 판정은 훅에 있다 —
-                // 베팅 화면(`PlaceBetPage`)과 한 글자도 달라선 안 된다.
-                disabled={!canEditAmount}
-                id={inputId}
-                // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
-                // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
-                inputMode="numeric"
-                onChange={(changeEvent) => {
-                  setInput(changeEvent.target.value)
-                }}
-                type="text"
-                value={input}
-              />
-              {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
-              {reason === null ? (
-                <p className="mt-1 text-body-sm text-n-400">
-                  {formatPoint(event.minBet)} ~ {formatPoint(event.maxBet)} P · 보유{' '}
-                  {formatPoint(balance)} P
-                </p>
-              ) : (
-                <p className="mt-1 break-words text-body-sm text-failed" id={errorId} role="alert">
-                  {reason}
-                </p>
-              )}
-            </div>
+            {/*
+              입력과 견적은 왼쪽, 확인과 실행은 오른쪽에 둔다 (S15P21A503-721). 세로로 쌓으면
+              입력칸·안내줄·견적이 카드 폭을 다 쓰면서 길어지고, 정작 눌러야 할 것이 한참 아래로
+              밀린다. 오른쪽 칸은 왼쪽 높이에 맞춰 늘어난다(`items-stretch`).
 
-            {/* 금액 바로 아래, 누르기 전에 본다. 전용 베팅 화면도 같은 자리에 같은 것을 그린다. */}
-            <div className="mt-4">
-              <PayoutQuoteLine state={quote} />
+              오른쪽 면은 **카드 모서리까지** 나간다 — `-my-6 -mr-6` 이 카드의 `p-6` 을 상쇄한다.
+              색면이 카드 안에 떠 있는 것보다 면이 카드의 한쪽을 차지하는 편이 덩어리로 읽힌다.
+              제목(`h2`)을 왼쪽 칸 안으로 넣은 것도 그래서다 — 밖에 두면 면이 그 아래에서만
+              시작해 카드 위끝까지 못 간다.
+
+              ⚠️ **지갑 카드가 떠 있으면 빼지 않는다.** 그때는 오른쪽 자리를 그 카드가 쓰므로
+              밀어내면 겹친다. 지갑이 연결된 평소에만 모서리까지 간다.
+
+              좁은 화면에서는 위아래로 되돌아간다 — 나란히 둘 폭이 없다.
+            */}
+            <div
+              className={`flex flex-col gap-4 md:flex-row md:items-stretch ${
+                walletReady ? 'md:-my-6 md:-mr-6' : 'mt-3'
+              }`}
+            >
+              {/* 입력 묶음은 카드 폭을 다 쓰지 않는다 — 나머지는 오른쪽 면이 가진다. */}
+              <div className="min-w-0 flex-1 md:py-6">
+                <div>
+                  <h2 className="text-h3">얼마나 베팅하실건가요?</h2>
+                  <label className="mt-3 block text-body-sm font-medium" htmlFor={inputId}>
+                    걸 포인트 (P)
+                  </label>
+                  <input
+                    aria-describedby={reason === null ? undefined : errorId}
+                    aria-invalid={reason === null ? undefined : true}
+                    className={AMOUNT_INPUT}
+                    // 걸 수 없는 상태에서는 금액도 못 고친다 (S15P21A503-647). 판정은 훅에 있다 —
+                    // 베팅 화면(`PlaceBetPage`)과 한 글자도 달라선 안 된다.
+                    disabled={!canEditAmount}
+                    id={inputId}
+                    // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
+                    // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
+                    inputMode="numeric"
+                    onChange={(changeEvent) => {
+                      setInput(changeEvent.target.value)
+                    }}
+                    type="text"
+                    value={input}
+                  />
+                  {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
+                  {reason === null ? (
+                    <p className="mt-1 text-body-sm text-n-400">
+                      {formatPoint(event.minBet)} ~ {formatPoint(event.maxBet)} P · 보유{' '}
+                      {formatPoint(balance)} P
+                    </p>
+                  ) : (
+                    <p
+                      className="mt-1 break-words text-body-sm text-failed"
+                      id={errorId}
+                      role="alert"
+                    >
+                      {reason}
+                    </p>
+                  )}
+                </div>
+
+                {/* 금액 바로 아래, 누르기 전에 본다. 전용 베팅 화면도 같은 자리에 같은 것을 그린다. */}
+                <div className="mt-4">
+                  <PayoutQuoteLine state={quote} />
+                </div>
+              </div>
+              {/*
+                폭은 **고정이다.** 값이 갖춰질 때 넓히는 것도 해 봤는데, 면이 커지는 만큼 옆
+                입력칸이 좁아져 **글자를 읽는 중에 자리가 움직였다** (2026-09-17 되돌림).
+              */}
+              <div className="md:w-[45%] md:shrink-0">
+                {/*
+                  제목은 왼쪽 "얼마나 베팅하실건가요?" 와 같은 위계(`text-h3`)로 둔다 — 카드 안의
+                  두 갈래가 나란히 서야 어느 쪽부터 읽어야 할지 헷갈리지 않는다.
+
+                  값은 갖춰졌을 때만 채운다. 실행 버튼은 **늘 있다**(못 누를 때는 잠긴 채로) —
+                  그래서 면의 높이가 상태에 따라 튀지 않는다.
+
+                  🔴 버튼 글자에서 금액을 뺐다. 바로 위에 크게 있는데 버튼이 같은 말을 또 하면
+                  한 값을 두 번 읽게 된다.
+                */}
+                <div
+                  className={BET_PANEL}
+                  style={
+                    panelTeamColor === undefined ? undefined : { backgroundColor: panelTeamColor }
+                  }
+                >
+                  <h3 className="text-h3">베팅 내용 확인</h3>
+                  {confirmation === null ? null : (
+                    <dl
+                      className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1"
+                      role="status"
+                    >
+                      <dt className="sr-only">선택</dt>
+                      {/*
+                        🔴 **라벨 문자열을 가공하지 않는다.** 이벤트마다 `SSG` 이기도
+                        `한화 이글스 승` 이기도 하다(관리자가 적는 값이다). 화면이 다시 쓰기
+                        시작하면 실제로 걸린 것과 다른 말이 나온다 — `teamNameOf` 는 **색을
+                        찾을 때만** 쓴다.
+                      */}
+                      <dd className="text-metric-lg break-words">{confirmation.option.label}</dd>
+                      <dt className="sr-only">금액</dt>
+                      {/* 구분자는 `|` 글자가 아니라 선이다 — 글자면 스크린리더가 세로줄을 읽는다. */}
+                      <dd className="text-metric-lg border-l border-n-0/40 pl-3 tabular-nums">
+                        {formatPoint(confirmation.amount)} P
+                      </dd>
+                    </dl>
+                  )}
+                  <div className="mt-auto flex flex-wrap items-center justify-end gap-3">
+                    {/* 진행 중임을 버튼 밖에서도 알린다 — 스크린리더가 버튼 라벨 변화를 놓칠 수 있다. */}
+                    {busyLabel === null ? null : (
+                      <p aria-live="polite" className="text-body-sm">
+                        {busyLabel}
+                      </p>
+                    )}
+                    <button className={BET_CTA} disabled={!canPress} type="submit">
+                      {submit.kind === 'placed'
+                        ? '접수 완료'
+                        : busyLabel !== null
+                          ? busyLabel
+                          : submit.kind === 'failed' && submit.canRetry
+                            ? '다시 시도'
+                            : confirmation !== null
+                              ? '이대로 베팅하기'
+                              : '베팅하기'}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/*
@@ -610,25 +766,6 @@ function InlineBetForm({
                 <p className="break-words text-body-sm font-medium text-failed">
                   등록한 지갑과 다른 지갑이 연결되어 있어 베팅할 수 없습니다.
                 </p>
-              </div>
-            )}
-
-            {/* 제출 전 재확인. 값이 다 갖춰졌을 때만 나타난다 — 빈 요약은 무엇이 남았는지 알려주지 못한다. */}
-            {confirmation !== null && (
-              <div className="mt-4 rounded-md border border-navy bg-n-50 p-4">
-                <h3 className="text-body-sm font-medium text-n-400">베팅 내용 확인</h3>
-                <dl className="mt-2 space-y-1 text-body">
-                  <div className="flex gap-2">
-                    <dt className="shrink-0 text-n-400">선택</dt>
-                    <dd className="break-words font-medium">{confirmation.option.label}</dd>
-                  </div>
-                  <div className="flex gap-2">
-                    <dt className="shrink-0 text-n-400">금액</dt>
-                    <dd className="font-medium tabular-nums">
-                      {formatPoint(confirmation.amount)} P
-                    </dd>
-                  </div>
-                </dl>
               </div>
             )}
 
@@ -658,22 +795,6 @@ function InlineBetForm({
                   : '베팅에는 지갑 서명이 필요합니다. 옆 카드에서 지갑을 연결해 주세요.'}
               </p>
             )}
-
-            <div className="mt-4 flex items-center gap-3">
-              <button className={BET_CTA} disabled={!canPress} type="submit">
-                {submit.kind === 'placed'
-                  ? '접수 완료'
-                  : busyLabel !== null
-                    ? busyLabel
-                    : submit.kind === 'failed' && submit.canRetry
-                      ? '다시 시도'
-                      : check.kind === 'VALID'
-                        ? `${formatPoint(check.amount)} P 베팅하기`
-                        : '베팅하기'}
-              </button>
-              {/* 진행 중임을 버튼 밖에서도 알린다 — 스크린리더가 버튼 라벨 변화를 놓칠 수 있다. */}
-              {busyLabel !== null && <p className="text-body-sm text-n-400">{busyLabel}</p>}
-            </div>
 
             {/*
         지갑 카드는 **필요할 때만** 편다. 이 화면의 주인공은 배당과 선택지이지 지갑이 아니다.
