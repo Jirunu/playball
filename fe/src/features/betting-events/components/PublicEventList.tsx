@@ -53,6 +53,25 @@ const GROUPED_CONTROL = `${CONTROL_BASE} bg-n-25 hover:bg-n-100`
 const TEAM_GROUP = 'flex items-center gap-2 rounded-lg bg-n-50 p-1'
 
 /**
+ * 정렬 선택지 (사용자 지시로 드롭다운에서 라디오 두 칸이 됐다).
+ *
+ * **`''` 가 기본이고 그때 `sort` 를 안 싣는다** — 공개 목록의 기본 정렬을 정하는 것은
+ * 서버다(S15P21A503-584). `closesAt` 을 골라 보낼 수 있게 만들지 않은 이유도 같다: 지금 그
+ * 값은 서버 기본값과 같아서, 선택지를 둘로 나누면 화면에 같은 뜻의 칸이 둘 생긴다.
+ *
+ * ⚠️ **첫 칸의 라벨이 서버 기본값을 단언한다.** BE 가 공개 목록 기본 정렬을 바꾸면 이 라벨도
+ * 함께 고쳐야 한다.
+ */
+const SORT_OPTIONS: { value: EventSort | ''; label: string }[] = [
+  { value: '', label: '마감 임박순' },
+  { value: 'createdAt', label: '최신순' },
+]
+
+/** 정렬 라디오 한 칸. 고른 칸만 흰 배경으로 떠오른다. */
+const SORT_SEGMENT =
+  'cursor-pointer rounded-md px-3 py-1 text-body-sm text-n-400 peer-hover:bg-n-100 peer-focus-visible:ring-3 peer-focus-visible:ring-navy peer-checked:bg-n-0 peer-checked:font-medium peer-checked:text-navy'
+
+/**
  * 셀렉트의 `⌄` 를 글자 쪽으로 당긴다 (S15P21A503-638).
  *
  * 🔴 **`CONTROL` 에 넣으면 안 된다.** 그 상수는 `<input type="date">` 두 칸도 함께 쓰는데,
@@ -566,11 +585,52 @@ export default function PublicEventList() {
             </button>
           </span>
         ))}
+
+        {/*
+          정렬 (사용자 지시로 조건 바에서 여기로 올라왔고, 드롭다운에서 라디오가 됐다).
+
+          **이 자리가 조건 바의 폭을 하나도 안 먹는다.** 컨트롤이 여덟이 되면서 1140px 아래에서
+          조건 바가 두 줄로 갈라졌는데, **검색창을 아무리 줄여도 한 줄이 안 됐다** — 검색창 뺀
+          컨트롤 합(862.8px)과 간격(56px)만으로 이미 조건 바 안쪽(882px)을 넘었기 때문이다.
+          `flex` 는 줄을 먼저 나누고 `grow` 는 **나뉜 줄 안에서만** 남는 폭을 나눠 주므로, 줄이
+          갈린 뒤에는 첫 줄에 여유가 생겨 검색창이 오히려 다시 커진다. 칩 줄은 왼쪽이 비어 있어
+          공짜다.
+
+          **자리만의 이유도 있다.** 조건 바는 전부 *거르는* 것이고 정렬은 거르지 않는다 — 그래서
+          `chips` 도 정렬만 뺀다. 칩(걸린 조건)과 나란히 두면 *"무엇이 걸렸고 어떤 순서인가"* 가
+          한 줄에서 읽힌다.
+
+          **드롭다운이 아니라 라디오인 이유**: 선택지가 둘뿐이라 펼칠 것이 없다. 클릭 한 번이면
+          되고 고르지 않은 쪽도 보인다.
+
+          `fieldset`/`legend` 로 묶어 진짜 라디오 그룹이 된다 — 화살표 키로 넘어가고 스크린
+          리더가 "정렬" 을 먼저 읽는다. `input` 은 `sr-only peer` 로 숨기고 옆 `span` 이
+          `peer-checked:` 로 모양을 받는다.
+
+          🔴 **칩이 없어도 이 줄은 자리를 지킨다**(S15P21A503-712). 이제는 이 라디오가 늘 있어
+          줄이 접힐 일 자체가 없다.
+        */}
+        <fieldset className="ml-auto flex items-center gap-1 rounded-lg bg-n-50 p-1">
+          <legend className="sr-only">정렬</legend>
+          {SORT_OPTIONS.map((option) => (
+            <label key={option.label}>
+              <input
+                checked={sort === option.value}
+                className="sr-only peer"
+                name="public-event-sort"
+                onChange={() => applyCondition(() => setSort(option.value))}
+                type="radio"
+                value={option.value}
+              />
+              <span className={SORT_SEGMENT}>{option.label}</span>
+            </label>
+          ))}
+        </fieldset>
       </div>
 
       {/*
-        조건 바 (S15P21A503-574). 네 조건이 한 상자에 있다 — 같은 쿼리를 만드는 것들이라
-        화면에서도 한 덩어리여야 한다.
+        조건 바 (S15P21A503-574). **거르는 것만 한 상자에 있다** — 같은 쿼리를 만드는 것들이라
+        화면에서도 한 덩어리여야 한다. 정렬은 거르지 않으므로 아래 건수 줄로 내려갔다.
 
         좁은 폭에서는 `flex-wrap` 으로 줄이 나뉜다. 키워드 칸만 `grow` 를 줘서 남는 폭을
         먹는다 — 제목이 긴 검색어를 치는 칸이라 가장 넓어야 할 자리다.
@@ -586,7 +646,20 @@ export default function PublicEventList() {
             읽히고 눈이 좌우로 크게 움직인다. 좁은 화면에서는 상한에 닿지 않아 예전처럼
             한 줄을 다 쓴다.
           */
-          className={`${CONTROL} min-w-40 max-w-xs grow`}
+          /*
+            🔴 **`basis-28` 이 핵심이다** (사용자 지시: 창이 좁아지면 이 칸이 먼저 줄어들 것).
+
+            `min-w-40` 만 있던 전에는 창을 줄여도 **이 칸은 그대로고 다른 칸이 아래로 내려갔다.**
+            flex 가 줄바꿈을 정할 때 보는 것은 **`flex-basis`(여기서는 `auto` = input 의 기본
+            내용 폭 ≈ 259px)** 이고, `min-width` 는 *이미 만들어진 줄 안에서* 줄어드는 하한일
+            뿐이기 때문이다. 줄이 갈리고 나면 첫 줄에 여유가 생겨 `grow` 가 이 칸을 오히려 다시
+            키운다.
+
+            기준 폭을 112px 로 낮추면 줄바꿈 계산이 그 값을 쓰고, 남는 폭은 `grow` 가 도로
+            채운다 — **넓은 화면의 모양은 그대로이고 좁아질 때만 이 칸이 준다.**
+            `min-w-28` 은 그 아래로는 안 줄고 차라리 줄을 나누라는 뜻이다.
+          */
+          className={`${CONTROL} min-w-28 max-w-xs grow basis-28`}
           id="public-event-keyword"
           /*
             길이를 여기서 막는다. BE 상한(200자)을 넘겨 보내면 400 이 나 목록이 통째로
@@ -751,29 +824,6 @@ export default function PublicEventList() {
             </select>
           </>
         )}
-
-        {/*
-          정렬. **빈 값이 기본이고 그때 `sort` 를 안 싣는다** — 공개 목록의 기본 정렬을
-          정하는 것은 서버다(S15P21A503-584). `closesAt` 을 골라 보낼 수 있게 만들지 않은
-          이유도 같다: 지금 그 값은 서버 기본값과 같아서, 옵션을 둘로 나누면 화면에 같은
-          뜻의 줄이 둘 생긴다.
-
-          ⚠️ **빈 값의 라벨이 서버 기본값을 단언한다.** BE 가 공개 목록 기본 정렬을 바꾸면
-          이 라벨도 함께 고쳐야 한다.
-        */}
-        <label className="sr-only" htmlFor="public-event-sort">
-          정렬
-        </label>
-        <select
-          className={CONTROL}
-          id="public-event-sort"
-          style={SELECT_ARROW}
-          onChange={(event) => applyCondition(() => setSort(event.target.value as EventSort | ''))}
-          value={sort}
-        >
-          <option value="">마감 임박순</option>
-          <option value="createdAt">최신순</option>
-        </select>
       </div>
 
       {/*
