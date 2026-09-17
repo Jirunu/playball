@@ -13,14 +13,17 @@ import type { BetReceipt } from '@/features/bets/model/types'
   `-on` 토큰을 쓰는 첫 자리다. 면 자체의 관례는 이미 있다(`WalletAddressReveal`·`AppHeader`) —
   본문은 `n-0`, 링크와 포커스 링은 `lime`.
 
-  대비(네이비 위): 본문 `n-0` 12.27 · 보조 `n-200` 7.58 · 칩 6.85 · `pending-on` 6.82 ·
-  `lime` 10.58. **`n-300` 은 쓰지 않는다**(§7-13) — 보조 글자를 두 톤으로 나누지 않고 `n-200`
+  강조는 `lime` 하나로 둔다 (2026-09-17). 처음에는 `pending-on`(황토)으로 "대기" 를 색으로도
+  말하려 했는데, 같은 화면에 구단색이 들어오면서 **한 화면에 색이 너무 많아졌다.** 대기라는
+  사실은 칩 글자와 두 줄의 설명이 이미 말하고 있어 색까지 따로 쓸 이유가 없다.
+
+  대비(네이비 위): 본문 `n-0` 12.27 · 보조 `n-200` 7.58 · `lime` 10.58 · 라임 면 위 `navy` 10.53. **`n-300` 은 쓰지 않는다**(§7-13) — 보조 글자를 두 톤으로 나누지 않고 `n-200`
   하나로 둔다. 위계는 크기와 위치가 만든다.
 */
 const CARD = 'rounded-md bg-navy p-4 text-n-0 sm:p-6'
 
 /* 칩은 `rounded-full` (§상태 표시). 면이 어두워 글자는 `navy` 다. */
-const CHIP = 'rounded-full bg-pending-on px-3 py-1 text-body-sm font-medium text-navy'
+const CHIP = 'rounded-full bg-lime px-3 py-1 text-body-sm font-medium text-navy'
 
 /*
   구역을 가르는 선. 세 가지를 차례로 답하는 카드다 — **무슨 일이 일어났나 / 내 돈은 어떻게
@@ -102,7 +105,7 @@ export default function BetReceiptCard({
         </div>
         <div>
           <dt className="text-body-sm text-n-200">묶인 금액</dt>
-          <dd className="mt-1 text-pending-on">
+          <dd className="mt-1 text-lime">
             <span className="text-metric-md tabular-nums">{formatPoint(receipt.amount)}</span> P
           </dd>
         </div>

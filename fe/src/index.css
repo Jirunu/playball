@@ -125,6 +125,33 @@
   --shadow-overlay: 0 2px 4px rgba(23, 53, 95, 0.08), 0 8px 24px rgba(23, 53, 95, 0.14);
 }
 
+/*
+ * 점 무늬가 천천히 옆으로 흐른다 (S15P21A503-721, AI 길잡이 카드).
+ *
+ * 토큰이 아니라 **한 곳에서만 쓰는 장식 애니메이션**이라 @theme 밖에 둔다. 이동 거리(120px)는
+ * 타일 크기(10px)의 배수여야 한 바퀴가 이어 붙는다 — 아니면 매 주기마다 점이 튄다.
+ *
+ * 🔴 prefers-reduced-motion 에서는 멈춘다. 장식이라 멈춰서 잃는 정보가 없다.
+ */
+@keyframes dot-drift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 120px 0;
+  }
+}
+
+.dot-drift {
+  animation: dot-drift 24s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-drift {
+    animation: none;
+  }
+}
+
 /* z-index — Tailwind 4 에 네임스페이스가 없어 일반 변수로 둔다.
    사용: class="z-(--z-modal)" */
 :root {
