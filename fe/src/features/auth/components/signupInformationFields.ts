@@ -59,16 +59,44 @@ export type SignupInformationField = {
   width?: 'max-w-3xs' | 'max-w-xs' | 'max-w-sm'
 }
 
+/**
+ * 닉네임 최대 길이 (S15P21A503-744).
+ *
+ * 🔴 **화면 정책이지 도메인 제약이 아니다.** `schema.prisma` 는 `VarChar(50)` 이고 가입·수정
+ * DTO 도 `@Length(1, 50)` 이라 **서버는 계속 50자를 받는다** — 다른 클라이언트나 직접 호출은
+ * 통과한다. 여기서 조이는 것은 화면에 이름이 들어갈 자리가 그만큼뿐이기 때문이다.
+ *
+ * 그래서 이 값을 올리는 것은 자유롭지만 **내리는 것은 기존 회원을 막는다** — 8자를 넘는
+ * 닉네임을 가진 사람은 내 정보에서 닉네임을 고치려면 먼저 줄여야 한다.
+ *
+ * 가입 입력칸과 검증, 내 정보 편집이 **이 상수 하나를 본다.** 숫자를 세 곳에 적으면
+ * 한쪽만 바뀌는 날 화면과 검증이 어긋난다.
+ */
+export const NICKNAME_MAX_LENGTH = 8
+
+/**
+ * 아이디 길이 (S15P21A503-744). 로그인 아이디에서 보편적인 범위를 쓴다.
+ *
+ * 🔴 **최솟값은 새 제약이다.** 서버는 `@Length(1, 50)` 이라 1자도 받는다. 그래도 화면에서
+ * 막는 것은 **한두 글자 아이디가 사실상 선점**이기 때문이다.
+ *
+ * ⚠️ **로그인 화면은 이 값을 쓰지 않는다** (`LoginPage` 가 자체 상태만 쓴다). 그래서 짧은
+ * 아이디를 가진 기존 회원이 로그인을 못 하게 되지는 않는다 — 새로 가입하는 사람만 걸린다.
+ * 로그인에도 같은 검증을 넣으면 그 사람들이 잠긴다.
+ */
+export const LOGIN_ID_MIN_LENGTH = 4
+export const LOGIN_ID_MAX_LENGTH = 20
+
 export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
   {
     key: 'loginId',
     width: 'max-w-xs',
     label: '아이디',
     placeholder: '아이디를 입력하세요',
-    description: '영문과 숫자만 쓸 수 있어요. 50자 이내로 입력해 주세요.',
+    description: `영문과 숫자만 쓸 수 있어요. ${LOGIN_ID_MIN_LENGTH}~${LOGIN_ID_MAX_LENGTH}자로 입력해 주세요.`,
     type: 'text',
     autoComplete: 'username',
-    maxLength: 50,
+    maxLength: LOGIN_ID_MAX_LENGTH,
   },
   {
     key: 'password',
@@ -95,10 +123,10 @@ export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
     width: 'max-w-xs',
     label: '닉네임',
     placeholder: '서비스에서 사용할 닉네임을 입력하세요',
-    description: '50자 이내로 입력해 주세요.',
+    description: `${NICKNAME_MAX_LENGTH}자 이내로 입력해 주세요.`,
     type: 'text',
     autoComplete: 'nickname',
-    maxLength: 50,
+    maxLength: NICKNAME_MAX_LENGTH,
   },
   {
     key: 'supportedTeam',
