@@ -54,9 +54,13 @@ export function parseAuthUser(value: unknown): AuthUser {
 export function parseMyProfile(value: unknown): MyProfile {
   const user = parseAuthUser(value)
 
+  /*
+    🔴 **`address` 를 필수로 보지 않는다** (S15P21A503-652). 가입 화면이 주소를 묻지 않게
+    되면서 서버가 `null` 을 내려주는 회원이 생긴다. 여기서 던지면 그 회원에게는 내 정보가
+    빈 칸이 아니라 **"내 정보를 불러오지 못했습니다" 오류 카드**로 보인다.
+  */
   if (
     !isRecord(value) ||
-    typeof value.address !== 'string' ||
     typeof value.email !== 'string' ||
     typeof value.phone !== 'string' ||
     typeof value.pointBalance !== 'string' ||
@@ -67,7 +71,7 @@ export function parseMyProfile(value: unknown): MyProfile {
 
   return {
     ...user,
-    address: value.address,
+    address: optionalString(value.address),
     email: value.email,
     phone: value.phone,
     pointBalance: value.pointBalance,

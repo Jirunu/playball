@@ -31,7 +31,12 @@ type MockUser = {
   nickname: string
   walletAddress: string
   role: 'USER' | 'ADMIN'
-  address: string
+  /**
+   * 🔴 **`null` 인 씨앗이 하나 있어야 한다** (S15P21A503-652). 가입 화면이 주소를 묻지 않게
+   * 되면서 주소 없는 회원이 생기는데, 전부 값을 채워 두면 **"없으면 행을 그리지 않는다"**
+   * 를 눌러 볼 자리가 사라진다. 반대로 전부 `null` 로 바꾸면 **"있으면 보인다"** 를 잃는다.
+   */
+  address: string | null
   email: string
   phone: string
   pointBalance: string
@@ -89,7 +94,8 @@ const MOCK_USERS: MockUser[] = [
     nickname: '초코송이',
     walletAddress: '0x2222222222222222222222222222222222222222',
     role: 'USER',
-    address: '부산광역시 해운대구 센텀중앙로 90',
+    // 🔴 주소 없는 회원. 내 정보에서 주소 행이 통째로 빠지는 것을 이 계정으로 확인한다.
+    address: null,
     email: 'dohyun@example.com',
     phone: '010-2222-2222',
     pointBalance: '0',
@@ -341,9 +347,10 @@ export class MockAuthAdapter implements AuthAdapter {
       nickname: request.nickname,
       walletAddress: address,
       role: 'USER',
-      address: request.address,
       email: request.email,
       phone: request.phone,
+      // 화면이 더는 주소를 받지 않는다 (S15P21A503-652). 서버도 키가 없으면 NULL 로 넣는다.
+      address: null,
       // 가입 시 재화를 지급하지 않는다.
       pointBalance: '0',
       withdrawableBalance: '0',
