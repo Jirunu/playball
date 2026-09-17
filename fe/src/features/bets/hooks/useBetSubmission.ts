@@ -89,7 +89,10 @@ export type BetSubmission = {
   /** 접수 응답으로 갈아탄 잔액. 진입 시점 값에 머물지 않는다. */
   balance: string
   check: BetAmountCheck
-  /** 보여줄 검증 사유. 아직 손대지 않은 입력에는 null 이다. */
+  /**
+   * 보여줄 검증 사유. 아직 손대지 않은 입력과 **입력칸이 잠긴 상태**에서는 null 이다
+   * (S15P21A503-710).
+   */
   reason: string | null
   gate: BetGate
   binding: WalletBindingView['binding']
@@ -183,7 +186,6 @@ export function useBetSubmission({
     maxBet: event.maxBet,
     pointBalance: balance,
   })
-  const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
 
   /*
     다른 지갑이 물려 있으면 진행시키지 않는다. 서명은 그 시점의 활성 계정으로 만들어지고,
@@ -227,6 +229,19 @@ export function useBetSubmission({
     금액이다.
   */
   const canEditAmount = !alreadyPlaced && !isBusy && !isTerminalFailure && submit.kind !== 'placed'
+  /*
+    보여줄 검증 사유. **입력칸을 고칠 수 없으면 내지 않는다** (S15P21A503-710).
+
+    🔴 접수가 성공하면 잔액이 예약분만큼 줄어드는데(`setBalance(receipt.pointBalance)`) 입력칸에는
+    방금 건 금액이 그대로 남아, 같은 값을 줄어든 잔액과 다시 비교하게 된다. 그래서 **접수됨 카드
+    바로 위에 "충전 후 다시 시도해 주세요" 가 떴다** — 보유액 절반을 넘게 걸면 항상 그랬다.
+    검증 문구는 `role="alert"` 라 스크린리더가 접수됨 카드(`role="status"`)보다 먼저 읽었다.
+
+    `submit.kind !== 'placed'` 로 좁히지 않는다. 같은 문제가 터미널 실패(마감·중복 참가)에도
+    있고, 나중에 잠금 사유가 하나 더 생기면 또 빠뜨린다. 잠긴 칸에 값을 고치라고 하지 않는다는
+    규칙 하나로 둔다 — 잠긴 이유는 각 상태가 자기 문구로 이미 말하고 있다.
+  */
+  const reason = check.kind === 'INVALID' && isDirty && canEditAmount ? check.reason : null
   const canPress =
     isReady &&
     walletReady &&
