@@ -99,8 +99,12 @@ export class UsersService {
    *
    * ## 보낸 칸만 바뀐다
    *
-   * DTO 의 네 칸이 전부 선택이므로 `data` 에 그대로 넘기면 Prisma 가 `undefined` 인 칸을
-   * 건너뛴다. 빠진 칸을 `null` 로 지우지 않는다 — 넷 다 `NOT NULL` 이다.
+   * DTO 의 다섯 칸이 전부 선택이므로 `data` 에 그대로 넘기면 Prisma 가 `undefined` 인 칸을
+   * 건너뛴다. 빠진 칸은 그대로 남는다.
+   *
+   * 🔴 **`supportedTeam` 만 예외다** (S15P21A503-665). 그 칸은 nullable 이라 `null` 을
+   * 보내면 **지운다** — 가르는 것은 Prisma 다(`undefined` 는 생략, `null` 은 기록).
+   * 나머지 넷은 `NOT NULL` 이라 `null` 이 애초에 유효한 입력이 아니다.
    *
    * ## 빈 바디를 거절하는 이유
    *
@@ -110,7 +114,7 @@ export class UsersService {
    *
    * ## 🔴 `P2002` 를 닉네임 중복으로 **단정한다**
    *
-   * 이 메서드가 건드리는 네 칸 중 UNIQUE 는 `nickname` 하나뿐이다 — `email` 은 스키마가
+   * 이 메서드가 건드리는 다섯 칸 중 UNIQUE 는 `nickname` 하나뿐이다 — `email` 은 스키마가
    * *"연락처 성격이라 인증·UNIQUE 없음"* 으로 정했고 `address`·`phone` 도 마찬가지다.
    * 그래서 어느 컬럼이 터졌는지 가려낼 필요가 없다.
    *

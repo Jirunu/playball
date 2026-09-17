@@ -5,8 +5,10 @@
  */
 
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { KBO_TEAMS } from '@app/shared';
 import {
   IsEmail,
+  IsIn,
   IsOptional,
   IsString,
   Length,
@@ -16,7 +18,7 @@ import {
 /**
  * 내 정보 수정 요청 DTO.
  *
- * ## 네 칸뿐이다 — 나머지는 **받지 않는 것**이 방어다
+ * ## 다섯 칸뿐이다 — 나머지는 **받지 않는 것**이 방어다
  *
  * `walletAddress` · `loginId` · `role` · 잔액 네 칸은 여기에 없다. 전역
  * `ValidationPipe` 가 `whitelist` + `forbidNonWhitelisted` 로 서 있어
@@ -35,6 +37,16 @@ import {
  * 모듈을 만들지 않는 대신 양쪽에 서로를 가리키는 주석을 둔다 —
  * **컬럼 길이를 바꾸려면 스키마 · 가입 · 수정 셋을 함께 고친다.**
  */
+/**
+ * `@IsIn` 과 Swagger `enum` 이 **같은 목록**을 보게 묶어 둔다.
+ *
+ * ⚠️ `modules/auth/dto/sign-up.request.dto.ts` 에 같은 상수가 있다. 공용 자리로
+ * 올리지 않은 것은 `depcruise` 가 `modules/` 간 import 를 막기 때문이고, 지금은
+ * 양쪽 두 줄이라 공용 모듈을 만드는 비용이 더 크다 — **구단 목록이 바뀌면
+ * `@app/shared` 한 곳만 고치면 되므로** 갈라질 값이 아니다.
+ */
+const KBO_TEAM_CODES = KBO_TEAMS.map((team) => team.code);
+
 export class UpdateMyProfileRequestDto {
   @ApiPropertyOptional({
     description:
@@ -46,6 +58,33 @@ export class UpdateMyProfileRequestDto {
   // `VarChar(50)`. 가입 DTO 의 `nickname` 과 같은 규칙이다.
   @Length(1, 50)
   nickname?: string;
+
+  /*
+    🔴 **이 칸만 `null` 이 유효한 값이다** (S15P21A503-665).
+
+    나머지 네 칸은 `NOT NULL` 이라 "안 보냄" 만 뜻이 있는데, 구단은 **지울 수 있어야** 한다.
+    `@IsOptional()` 이 `undefined` 와 `null` 을 둘 다 통과시키는 것이 다른 칸에서는 무해한
+    부작용이지만 여기서는 **기능**이다. 가르는 일은 Prisma 가 한다 — `undefined` 인 칸은
+    UPDATE 에서 생략하고 `null` 은 명시적으로 쓴다.
+
+    ⚠️ 빈 문자열은 400 이다. 목록에 없어서 `@IsIn` 에 걸린다 — **지움은 `null` 로만**
+    가능해야 한다. 둘이 같아지면 화면이 빈 폼을 제출했을 때 구단이 조용히 지워진다.
+
+    `@IsIn` 이 필요한 이유는 가입(S15P21A503-619)과 같다. DB 에 FK 도 CHECK 도 없어서
+    **입구가 유일한 방어선**이고, 수정 경로에도 같은 문이 서야 한다.
+  */
+  @ApiPropertyOptional({
+    description:
+      '응원 구단 코드. 보내지 않으면 그대로 두고, `null` 을 보내면 **지운다**',
+    enum: KBO_TEAM_CODES,
+    nullable: true,
+    example: 'LG',
+  })
+  @IsOptional()
+  @IsIn(KBO_TEAM_CODES, {
+    message: 'supportedTeam must be one of KBO team codes',
+  })
+  supportedTeam?: string | null;
 
   @ApiPropertyOptional({
     description: '배송지. 경품 발송이 이 값을 쓴다.',
