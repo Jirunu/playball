@@ -3,7 +3,7 @@
  *
  *   pnpm chain:deploy:amoy
  *
- * `PointToken` · `PredictionMarket` 을 배포하고 주소·배포블록·txHash·ABI 를
+ * `PointToken` · `PredictionMarket` · `PlayerCard` 를 배포하고 주소·배포블록·txHash·ABI 를
  * `deployments/<chainId>.json` 에 기록한다. 백엔드는 그 값을 `.env` 로 받아
  * `CHAIN_ADAPTER=rpc` 로 전환한다.
  *
@@ -59,10 +59,10 @@ async function main(): Promise<void> {
     '둘 다 faucet 으로 POL 을 받아 두어야 합니다.',
   ]);
 
-  const pair = await deployAndWire(ctx);
-  recordDeployment(ctx, pair);
+  const set = await deployAndWire(ctx);
+  recordDeployment(ctx, set);
 
-  printBackendEnv(ctx, pair, {
+  printBackendEnv(ctx, set, {
     // 🔴 호스트를 여기 박아 두지 않는다. 그러면 안내가 실물과 어긋나는 순간이 온다 —
     // 실제로 그랬다(S15P21A503-425). 이 배포가 방금 쓴 값을 그대로 찍는다.
     rpcUrl: process.env['AMOY_RPC_URL'] ?? '',
@@ -74,7 +74,7 @@ async function main(): Promise<void> {
     ],
   });
 
-  printPermissions(ctx, pair);
+  printPermissions(ctx, set);
 }
 
 // hardhat run 은 스크립트가 던진 예외를 조용히 삼키지 않지만,

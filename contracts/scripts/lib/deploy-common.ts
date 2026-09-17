@@ -26,8 +26,23 @@
  * 반대 방향(마켓 → 토큰)은 ② 시점에 토큰이 이미 있으므로 constructor 로 끝난다.
  * 자세한 근거는 PointToken.sol 상단 주석과 ADR-0005.
  *
- * 연결 후 다섯 값(`market`·`minter`·`token`·`admin`·`relayer`)을 **실제로 읽어**
- * 기대값과 비교하고, 하나라도 다르면 배포를 실패시킨다. `decimals !== 0` 을
+ * ─────────────────────────────────────────────────────────────
+ * ④ PlayerCard — S15P21A503-703 이 붙였다.
+ *
+ *   ④ PlayerCard 배포             constructor(relayer)
+ *
+ * **앞의 셋과 얽히지 않는다.** 토큰·마켓 어느 쪽도 참조하지 않고, 참조당하지도 않는다.
+ * 발행 비용(마일리지) 차감은 백엔드가 DB 에서 끝내므로 온체인 연결이 아예 없다
+ * (ADR-0015 결정 7). 그래서 ③ 뒤 아무 자리에나 놓을 수 있는데, **뒤에 둔다** —
+ * 앞의 ①②③ 이 굳어 있어야 PointToken·PredictionMarket 주소가 재현된다.
+ *
+ * 🔴 **인자가 릴레이어 하나뿐인 것이 설계다** (ADR-0015 결정 6). 관리자를 두지 않아
+ * 권한을 바꾸는 함수도, 태우는 함수도 없다 — **관리 권한이 유출될 표면 자체가 없다.**
+ * 그래서 여기서 주입할 것도 릴레이어 하나뿐이다.
+ * ─────────────────────────────────────────────────────────────
+ *
+ * 연결 후 여섯 값(`market`·`minter`·`token`·`admin`·`relayer`·`card.relayer`)을
+ * **실제로 읽어** 기대값과 비교하고, 하나라도 다르면 배포를 실패시킨다. `decimals !== 0` 을
  * 실패로 치는 것과 같은 판단이다 — 어긋난 배포를 성공으로 보고하면 그 주소를
  * 백엔드가 `.env` 에 넣는다.
  * ─────────────────────────────────────────────────────────────
@@ -81,10 +96,16 @@ export interface DeployContext {
   readonly relayer: DeploySigner;
 }
 
-/** 이번 실행이 배포한 두 컨트랙트. */
-export interface DeployedPair {
+/**
+ * 이번 실행이 배포한 세 컨트랙트.
+ *
+ * `-703` 이전에는 `DeployedPair` 였다. 항목이 셋이 되면서 이름을 바꿨다 —
+ * `Pair` 가 세 개를 담으면 읽는 사람이 틀린다.
+ */
+export interface DeployedSet {
   readonly token: DeployedContract;
   readonly market: DeployedContract;
+  readonly card: DeployedContract;
 }
 
 /**
@@ -104,6 +125,11 @@ interface PredictionMarketView {
   isNonceUsed(account: string, nonce: bigint): Promise<boolean>;
   token(): Promise<string>;
   admin(): Promise<string>;
+  relayer(): Promise<string>;
+}
+
+/** 조회 함수가 하나뿐이다 — 관리자가 없으므로 읽어 볼 권한도 이것 하나다. */
+interface PlayerCardView {
   relayer(): Promise<string>;
 }
 
@@ -254,14 +280,14 @@ export async function resolveContext(
 }
 
 /**
- * 두 컨트랙트를 배포하고(①②) 권한을 연결한 뒤(③) 결과를 읽어 대조한다.
+ * 세 컨트랙트를 배포하고(①②④) 권한을 연결한 뒤(③) 결과를 읽어 대조한다.
  *
  * 하나라도 어긋나면 던진다. 어긋난 배포를 성공으로 보고하면 그 주소를 백엔드가
  * `.env` 에 넣는다.
  */
 export async function deployAndWire(
   ctx: DeployContext,
-): Promise<DeployedPair> {
+): Promise<DeployedSet> {
   const { prefix, admin, relayer } = ctx;
 
   // 순서가 중요하다. 마켓이 토큰 주소를 constructor 로 받으므로 토큰이 먼저다.
@@ -335,9 +361,24 @@ export async function deployAndWire(
     );
   }
 
+  // ── ④ PlayerCard ──────────────────────────────────────────
+  // 앞의 셋과 얽히지 않으므로 연결 단계가 없다. 배포하고 릴레이어만 대조한다.
+  // 생성자가 address(0) 을 ZeroAddress 로 거부하므로 빈 주소는 여기 도달하지 못한다.
+  const card = await deployOne(prefix, 'PlayerCard', [relayer.address]);
+  console.log(
+    `[${prefix}] ${'PlayerCard'.padEnd(16)} ${card.address}  (block ${card.deploymentBlock})`,
+  );
+
+  const cardView = (await ethers.getContractAt(
+    'PlayerCard',
+    card.address,
+  )) as unknown as PlayerCardView;
+
+  assertAddress(prefix, 'PlayerCard.relayer()', await cardView.relayer(), relayer.address);
+
   console.log(`[${prefix}] 조회 함수 응답 확인 — 커밋된 ABI 와 배포 코드가 일치합니다.`);
 
-  return { token, market };
+  return { token, market, card };
 }
 
 /**
@@ -345,12 +386,13 @@ export async function deployAndWire(
  */
 export function recordDeployment(
   ctx: DeployContext,
-  pair: DeployedPair,
+  set: DeployedSet,
 ): void {
   const { prefix, chainId } = ctx;
   const deployed: Record<string, DeployedContract> = {
-    PointToken: pair.token,
-    PredictionMarket: pair.market,
+    PointToken: set.token,
+    PredictionMarket: set.market,
+    PlayerCard: set.card,
   };
 
   const outPath = join(DEPLOYMENTS_DIR, `${chainId}.json`);
@@ -412,7 +454,7 @@ export interface BackendEnvGuidance {
  */
 export function printBackendEnv(
   ctx: DeployContext,
-  pair: DeployedPair,
+  set: DeployedSet,
   guidance: BackendEnvGuidance,
 ): void {
   const { prefix, chainId, admin, relayer } = ctx;
@@ -422,10 +464,22 @@ export function printBackendEnv(
   console.log(`[${prefix}]   CHAIN_ADAPTER=rpc`);
   console.log(`[${prefix}]   CHAIN_RPC_URL=${guidance.rpcUrl}`);
   console.log(`[${prefix}]   CHAIN_ID=${chainId}`);
-  console.log(`[${prefix}]   CHAIN_POINT_TOKEN_ADDRESS=${pair.token.address}`);
-  console.log(`[${prefix}]   CHAIN_MARKET_ADDRESS=${pair.market.address}`);
+  console.log(`[${prefix}]   CHAIN_POINT_TOKEN_ADDRESS=${set.token.address}`);
+  console.log(`[${prefix}]   CHAIN_MARKET_ADDRESS=${set.market.address}`);
+  console.log(`[${prefix}]   CHAIN_PLAYER_CARD_ADDRESS=${set.card.address}`);
   console.log(
-    `[${prefix}]   INDEXER_START_BLOCK=${Math.min(pair.token.deploymentBlock, pair.market.deploymentBlock)}`,
+    `[${prefix}]   INDEXER_START_BLOCK=${Math.min(set.token.deploymentBlock, set.market.deploymentBlock, set.card.deploymentBlock)}`,
+  );
+
+  // 🔴 이 한 줄은 안내가 실물보다 앞서 있다는 사실이다. 지우지 말 것.
+  // **키 이름은 확정됐다.** 그런데 `env.schema.ts` 에는 아직 없어서 지금 `be/.env` 에
+  // 넣으면 조용히 무시된다. 경고가 없으면 "넣었는데 왜 안 되지" 가 그대로 나온다.
+  //
+  // `-714`(머지 완료)가 한 일은 인덱서가 ERC-721 `Transfer` 를 **가려내게** 한 것까지다 —
+  // ERC-20 과 topic0 가 같아 디코딩이 터지면 커서가 멈추기 때문이다. 카드를 실제로 감시
+  // 주소에 올리며 이 키를 읽는 것은 `-704` 재배포 때다.
+  console.log(
+    `[${prefix}]   ⚠️  CHAIN_PLAYER_CARD_ADDRESS 는 백엔드가 아직 읽지 않습니다 (S15P21A503-704 에서 사용).`,
   );
 
   for (const line of guidance.keyGuidance(admin.address, relayer.address)) {
@@ -434,26 +488,28 @@ export function printBackendEnv(
 }
 
 /**
- * 연결된 권한을 눈에 보이게 남긴다. 다섯 값은 `deployAndWire` 가 이미 읽어 대조했다.
+ * 연결된 권한을 눈에 보이게 남긴다. 여섯 값은 `deployAndWire` 가 이미 읽어 대조했다.
  *
  * 뒤의 "무엇이 동작하는가" 안내는 네트워크와 무관한 사실이라 양쪽 모두에서 찍는다.
  * (`-563` 이전에는 로컬에만 있었다.)
  */
 export function printPermissions(
   ctx: DeployContext,
-  pair: DeployedPair,
+  set: DeployedSet,
 ): void {
   const { prefix, admin, relayer } = ctx;
 
   console.log('');
   console.log(`[${prefix}] ── 온체인 권한 (읽어서 대조 완료) ──`);
-  console.log(`[${prefix}]   PointToken.market()        = ${pair.market.address}`);
+  console.log(`[${prefix}]   PointToken.market()        = ${set.market.address}`);
   console.log(`[${prefix}]   PointToken.minter()        = ${admin.address}`);
-  console.log(`[${prefix}]   PredictionMarket.token()   = ${pair.token.address}`);
+  console.log(`[${prefix}]   PredictionMarket.token()   = ${set.token.address}`);
   console.log(`[${prefix}]   PredictionMarket.admin()   = ${admin.address}`);
   console.log(`[${prefix}]   PredictionMarket.relayer() = ${relayer.address}`);
+  console.log(`[${prefix}]   PlayerCard.relayer()       = ${relayer.address}`);
   console.log(`[${prefix}]   → 잔액을 옮기고 소각할 수 있는 것은 market 뿐이고, 다시 바꿀 수 없습니다.`);
   console.log(`[${prefix}]   → 사용자 간 전송은 막혀 있습니다 (transfer·transferFrom·approve).`);
+  console.log(`[${prefix}]   → PlayerCard 에는 관리자가 없습니다 — 권한을 바꾸거나 태우는 함수가 없습니다.`);
 
   console.log('');
   console.log(`[${prefix}] PointToken 은 동작합니다 (mint·transfer·burnFrom, S15P21A503-173).`);
@@ -461,4 +517,6 @@ export function printPermissions(
   console.log(`[${prefix}]   관리자: createEvent(-176) · settle·cancel(-190)`);
   console.log(`[${prefix}]   릴레이어: placeBetBatch(-184) · claimFor(-195) · withdrawFor(-198)`);
   console.log(`[${prefix}] 스텁은 남아 있지 않습니다 (NotImplemented() 제거, S15P21A503-198).`);
+  console.log(`[${prefix}] PlayerCard 의 쓰기 함수는 하나입니다 — 릴레이어: mintFor(-700).`);
+  console.log(`[${prefix}]   발행된 카드는 넘길 수 없습니다 (ERC-5192, -701).`);
 }

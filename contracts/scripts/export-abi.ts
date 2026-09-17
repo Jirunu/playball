@@ -31,7 +31,7 @@ import { artifacts } from 'hardhat';
  *
  * 여기에 없는 컨트랙트는 내보내지 않는다. 백엔드가 대조하는 대상만 넣는다.
  */
-const CONTRACTS = ['PointToken', 'PredictionMarket'] as const;
+const CONTRACTS = ['PointToken', 'PredictionMarket', 'PlayerCard'] as const;
 
 /** 산출물이 쌓이는 폴더. `contracts/abi/` (커밋 대상) */
 const ABI_DIR = join(__dirname, '..', 'abi');

@@ -4,7 +4,7 @@
  *   pnpm chain:node          # 터미널 1 — 노드를 띄워 둔다
  *   pnpm chain:deploy:local  # 터미널 2 — 이 스크립트
  *
- * `PointToken` · `PredictionMarket` 을 배포하고 주소·배포블록·txHash·ABI 를
+ * `PointToken` · `PredictionMarket` · `PlayerCard` 를 배포하고 주소·배포블록·txHash·ABI 를
  * `deployments/<chainId>.json` 에 기록한다. 백엔드는 그 값을 `.env` 로 받아
  * `CHAIN_ADAPTER=rpc` 로 전환한다.
  *
@@ -36,10 +36,10 @@ async function main(): Promise<void> {
     '`pnpm chain:node` 로 띄운 노드인지 확인하세요.',
   ]);
 
-  const pair = await deployAndWire(ctx);
-  recordDeployment(ctx, pair);
+  const set = await deployAndWire(ctx);
+  recordDeployment(ctx, set);
 
-  printBackendEnv(ctx, pair, {
+  printBackendEnv(ctx, set, {
     rpcUrl: LOCAL_RPC_URL,
     // 하드햇 개인키는 **전 세계가 아는 고정값**이다. 여기서 찍으면 그 값을 테스트넷에
     // 그대로 붙이는 사고가 쉬워지므로, 어디서 복사할지만 알려 준다.
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
     ],
   });
 
-  printPermissions(ctx, pair);
+  printPermissions(ctx, set);
 }
 
 // hardhat run 은 스크립트가 던진 예외를 조용히 삼키지 않지만,
