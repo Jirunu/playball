@@ -71,11 +71,29 @@ export class HealthController {
           )
         : null;
 
+    // 🔴 **`lag` 과 다른 격차다** (S15P21A503-596).
+    //
+    //   chainHead ──finalityLag──> safeHead ──lag──> lastProcessedBlock
+    //     (latest)   태그가 뒤진 만큼   (finalized)   인덱서가 뒤진 만큼
+    //
+    // `lag` 만으로는 태그 정체가 안 보인다 — 커서가 멈춘 경계를 따라잡아 **0 이 되기**
+    // 때문이다. 509 이후 `safeHead` 가 `finalized` 태그라, 태그가 멈추면 인덱싱 전체가
+    // 멈추는데도 가장 건강한 숫자가 나온다(S15P21A503-369 가 10시간 격차를 실측했다).
+    //
+    // 음수를 0 으로 눕히는 이유는 `lag` 과 같다 — 둘을 **다른 시점에** 기록하므로
+    // (머리는 매 틱, safeHead 는 성공한 틱만) 순간적으로 역전이 보일 수 있다.
+    const finalityLag =
+      snapshot.lastChainHead !== null && snapshot.lastSafeHead !== null
+        ? Math.max(0, Number(snapshot.lastChainHead - snapshot.lastSafeHead))
+        : null;
+
     return {
       db: 'ok',
       indexer: {
         lastProcessedBlock: slowest?.lastProcessedBlock.toString() ?? null,
+        chainHead: snapshot.lastChainHead?.toString() ?? null,
         safeHead: snapshot.lastSafeHead?.toString() ?? null,
+        finalityLag,
         lag,
         lastTickAt: snapshot.lastTickAt?.toISOString() ?? null,
         consecutiveFailures: snapshot.consecutiveFailures,

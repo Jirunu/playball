@@ -7,6 +7,7 @@ import { ROUTE_PATHS } from '@/app/routePaths'
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import { toCreateRequest } from '@/features/betting-events/api/adminBettingEventsApi'
 import {
+  KBO_TEAMS,
   type CreateBettingEventResponse,
   type BettingEventForm,
 } from '@/features/betting-events/model/types'
@@ -14,22 +15,34 @@ import {
 const LABEL = 'block text-body-sm font-medium'
 const FIELD =
   'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed'
+/**
+ * 읽기 전용 선택지 칸 (S15P21A503-694).
+ *
+ * `disabled` 가 아니라 `readOnly` 인 이유: `disabled` 는 초점을 받지 못해 **키보드·낭독기
+ * 사용자가 값을 읽을 수 없다.** 여기 있는 값은 온체인에 기록되는 값이라 읽히는 편이 낫다.
+ */
+const FIELD_READONLY = `${FIELD} cursor-default bg-n-25 text-n-500`
 const PRIMARY_BUTTON =
   'w-auto rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60'
 const SECONDARY_LINK =
   'inline-block rounded-md border border-n-400 bg-n-0 px-4 py-3 font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
 
-/** 필드 하나에 오류 문구 하나. 키는 input 의 id 와 같아서 초점 이동에 그대로 쓴다. */
-type FormErrors = Partial<Record<keyof BettingEventForm | 'labels0' | 'labels1', string>>
+/**
+ * 필드 하나에 오류 문구 하나. 키는 input 의 id 와 같아서 초점 이동에 그대로 쓴다.
+ *
+ * 🔴 **선택지(`labels`)에는 오류를 달지 않는다** (S15P21A503-694). 라벨은 팀 선택에서
+ * 나오는 파생값이라 고칠 수 있는 자리가 아니다 — 빈 라벨은 곧 **팀을 안 골랐다**는 뜻이고,
+ * 오류는 고칠 수 있는 칸에 붙어야 한다.
+ */
+type FormErrors = Partial<Record<keyof BettingEventForm, string>>
 
 type SubmitError = ErrorView & { canRetry: boolean }
 
 /** 오류를 이 순서로 훑어 첫 번째 필드에 초점을 준다. 화면 배치 순서와 같다. */
 const FIELD_ORDER = [
   'title',
+  'teamA',
   'teamB',
-  'labels0',
-  'labels1',
   'startsAtDate',
   'startsAtTime',
   'closesAtDate',
@@ -55,11 +68,6 @@ const EMPTY_FORM: BettingEventForm = {
 /** 표시 단위 정수 문자열. number 로 바꾸지 않는다 — 큰 수에서 조용히 값이 틀어진다. */
 function isPositiveIntegerString(value: string): boolean {
   return /^\d+$/.test(value) && value !== '0'.repeat(value.length)
-}
-
-/** 팀명 비교용 공백 정규화. 입력값 자체는 바꾸지 않는다. */
-function normalizeTeamName(value: string): string {
-  return value.trim().replace(/\s+/g, ' ')
 }
 
 /**
@@ -99,16 +107,15 @@ function validate(form: BettingEventForm, now: string): FormErrors {
   const errors: FormErrors = {}
 
   if (!form.title.trim()) errors.title = '제목을 입력하세요.'
-  if (!form.labels[0].trim()) errors.labels0 = '첫 번째 선택지를 입력하세요.'
-  if (!form.labels[1].trim()) errors.labels1 = '두 번째 선택지를 입력하세요.'
-  if (form.labels[0].trim() && form.labels[0].trim() === form.labels[1].trim()) {
-    errors.labels1 = '두 선택지를 다르게 입력하세요.'
-  }
-  const teamA = normalizeTeamName(form.teamA)
-  const teamB = normalizeTeamName(form.teamB)
-  if (teamA && teamA === teamB) {
-    errors.teamB = '두 팀명을 다르게 입력하세요.'
-  }
+  /*
+    선택지가 아니라 **팀 선택**을 본다 (S15P21A503-694). 선택지는 여기서 파생되므로
+    빈 선택지는 곧 안 고른 팀이고, 오류는 고칠 수 있는 칸에 붙어야 한다.
+
+    **같은 팀인지는 검사하지 않는다.** 드롭다운이 반대편에서 고른 팀을 목록에서 빼므로
+    구조적으로 고를 수 없다 — 일어날 수 없는 상황에 예외 처리를 넣지 않는다.
+  */
+  if (!form.teamA) errors.teamA = '원정 팀을 고르세요.'
+  if (!form.teamB) errors.teamB = '홈 팀을 고르세요.'
 
   if (!form.startsAtDate) errors.startsAtDate = '경기 시작 날짜를 입력하세요.'
   else if (!DATE_PATTERN.test(form.startsAtDate))
@@ -188,21 +195,24 @@ export default function AdminEventCreate() {
   }
 
   /**
-   * 팀 명을 넣으면 선택지를 채운다. 다만 이미 손댄 칸은 덮지 않는다 —
-   * 관리자가 "무승부" 같은 값을 넣어 뒀는데 팀 명을 고치다 날려버리면 안 된다.
+   * 고른 구단에서 선택지를 만든다 (S15P21A503-694).
+   *
+   * 🔴 **값이 곧 라벨이다.** `KBO_TEAMS.value` 는 축약명이고, BE 생성 워커가 만드는 라벨
+   * (`labels = [game.awayTeam, game.homeTeam]`)과 **같은 문자열**이다. `승` 을 붙이지
+   * 않는다 — 붙이면 관리자가 만든 이벤트만 형식이 달라진다 (ADR-0013).
+   *
+   * 전에는 "이미 손댄 칸은 덮지 않는다" 는 분기가 있었다. 선택지를 읽기 전용으로 바꾼
+   * 뒤로는 손댈 수가 없어 **물어볼 필요가 없어졌다.** 라벨은 순수 파생값이다.
    */
   const updateTeam = (side: 'teamA' | 'teamB', value: string) => {
     const index = side === 'teamA' ? 0 : 1
-    const previousSuggestion = `${form[side].trim()} 승`
 
     setForm((current) => {
       const labels: [string, string] = [...current.labels]
-      const isUntouched = labels[index] === '' || labels[index] === previousSuggestion
-      if (isUntouched) labels[index] = value.trim() ? `${value.trim()} 승` : ''
+      labels[index] = value
       return { ...current, [side]: value, labels }
     })
-    clearError(index === 0 ? 'labels0' : 'labels1')
-    clearError('teamB')
+    clearError(side)
   }
 
   /**
@@ -222,15 +232,6 @@ export default function AdminEventCreate() {
     update(key, clamped)
     clearError('startsAtDate')
     clearError('closesAtDate')
-  }
-
-  const updateLabel = (index: 0 | 1, value: string) => {
-    setForm((current) => {
-      const labels: [string, string] = [...current.labels]
-      labels[index] = value
-      return { ...current, labels }
-    })
-    clearError(index === 0 ? 'labels0' : 'labels1')
   }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -278,11 +279,11 @@ export default function AdminEventCreate() {
               <dd className="text-body-lg break-words font-medium">{form.title}</dd>
             </div>
             <div className="space-y-1">
-              <dt className="text-body-sm text-n-400">선택지 1</dt>
+              <dt className="text-body-sm text-n-400">선택지 1 · 원정</dt>
               <dd className="break-words">{form.labels[0]}</dd>
             </div>
             <div className="space-y-1">
-              <dt className="text-body-sm text-n-400">선택지 2</dt>
+              <dt className="text-body-sm text-n-400">선택지 2 · 홈</dt>
               <dd className="break-words">{form.labels[1]}</dd>
             </div>
             <div className="space-y-1">
@@ -362,6 +363,12 @@ export default function AdminEventCreate() {
           <label className={LABEL} htmlFor="event-title">
             제목
           </label>
+          {/*
+            placeholder 가 워커의 제목 형식 `M/D {원정} vs {홈}` 을 그대로 보여준다
+            (S15P21A503-694). 제목 자체는 **자유 입력으로 남긴다** — 관리자가 자기 제목을 쓸
+            수 있어야 하고, 목록 카드의 홈 배지가 *"제목을 다시 조립하지 않는다"* 를 전제로
+            깔고 있다.
+          */}
           <input
             aria-invalid={errors.title ? true : undefined}
             className={FIELD}
@@ -370,7 +377,7 @@ export default function AdminEventCreate() {
               update('title', e.currentTarget.value)
               clearError('title')
             }}
-            placeholder="두산 베어스 vs LG 트윈스"
+            placeholder="10/2 두산 vs LG"
             type="text"
             value={form.title}
           />
@@ -382,72 +389,117 @@ export default function AdminEventCreate() {
           <dd className="text-body text-navy">야구</dd>
         </dl>
 
+        {/*
+          팀 (S15P21A503-694).
+
+          🔴 **`팀 A`·`팀 B` 가 아니라 `원정`·`홈` 이다.** `optionIndex 0` 이 원정이고
+          **그 순서가 온체인에 기록된다.** A/B 라고만 쓰면 관리자가 순서를 반대로 넣어도
+          알 방법이 없는데, 목록 카드의 홈 배지가 이 순서를 믿고 붙는다.
+
+          🔴 **자유 입력이 아니라 고정 목록이다.** 전에는 관리자가 친 글자가 그대로 선택지
+          라벨이 되었고, 폼이 거기에 `승` 까지 붙여 `두산 베어스 승` 을 만들었다. 라벨은
+          온체인 메타데이터 해시의 입력이라 **한 번 잘못 만들면 영구히 남는다** — 틀린 값을
+          만들 방법 자체를 없앴다.
+        */}
         <fieldset className="space-y-3">
-          <legend className={LABEL}>팀 명</legend>
+          <legend className={LABEL}>팀</legend>
           <p className="text-body-sm text-n-400">
-            입력하면 아래 선택지가 자동으로 채워집니다. 서버에는 보내지 않습니다.
+            고르면 아래 선택지가 채워집니다. 팀 자체는 서버에 보내지 않습니다.
           </p>
           <div className="grid grid-cols-2 gap-3">
-            <input
-              aria-label="팀 A"
-              className={FIELD}
-              id="event-teamA"
-              onChange={(e) => updateTeam('teamA', e.currentTarget.value)}
-              placeholder="두산 베어스"
-              type="text"
-              value={form.teamA}
-            />
-            <input
-              aria-describedby={errors.teamB ? 'event-teamB-error' : undefined}
-              aria-invalid={errors.teamB ? true : undefined}
-              aria-label="팀 B"
-              className={FIELD}
-              id="event-teamB"
-              onChange={(e) => updateTeam('teamB', e.currentTarget.value)}
-              placeholder="LG 트윈스"
-              type="text"
-              value={form.teamB}
-            />
+            {/*
+              반대편에서 고른 팀을 목록에서 뺀다. 목록 화면의 팀 필터와 같은 방식이고,
+              **같은 팀을 고르는 일이 구조적으로 불가능**해진다 — 그래서 `validate` 에
+              같은 팀 검사가 없다.
+            */}
+            <div className="space-y-2">
+              <label className="text-body-sm text-n-400" htmlFor="event-teamA">
+                원정 팀
+              </label>
+              <select
+                aria-invalid={errors.teamA ? true : undefined}
+                className={FIELD}
+                id="event-teamA"
+                onChange={(e) => updateTeam('teamA', e.currentTarget.value)}
+                value={form.teamA}
+              >
+                <option value="">원정 팀 선택</option>
+                {KBO_TEAMS.filter((team) => team.value !== form.teamB).map((team) => (
+                  <option key={team.value} value={team.value}>
+                    {team.label}
+                  </option>
+                ))}
+              </select>
+              {errors.teamA ? (
+                <p className="text-body-sm text-failed" role="alert">
+                  {errors.teamA}
+                </p>
+              ) : null}
+            </div>
+            <div className="space-y-2">
+              <label className="text-body-sm text-n-400" htmlFor="event-teamB">
+                홈 팀
+              </label>
+              <select
+                aria-invalid={errors.teamB ? true : undefined}
+                className={FIELD}
+                id="event-teamB"
+                onChange={(e) => updateTeam('teamB', e.currentTarget.value)}
+                value={form.teamB}
+              >
+                <option value="">홈 팀 선택</option>
+                {KBO_TEAMS.filter((team) => team.value !== form.teamA).map((team) => (
+                  <option key={team.value} value={team.value}>
+                    {team.label}
+                  </option>
+                ))}
+              </select>
+              {errors.teamB ? (
+                <p className="text-body-sm text-failed" role="alert">
+                  {errors.teamB}
+                </p>
+              ) : null}
+            </div>
           </div>
-          {errors.teamB ? (
-            <p className="text-body-sm text-failed" id="event-teamB-error" role="alert">
-              {errors.teamB}
-            </p>
-          ) : null}
         </fieldset>
 
+        {/*
+          선택지 (S15P21A503-694).
+
+          **고를 수 없다 — 위에서 고른 팀이 그대로 내려온다.** 그런데도 칸을 남기는 이유는,
+          여기 있는 값이 **온체인 메타데이터 해시의 입력**이라 무엇이 기록되는지 보여줄
+          값어치가 있어서다. 생성 후 못 바꾼다는 경고가 이미 붙어 있는 자리이기도 하다.
+
+          🔴 **`승` 을 붙이지 않는다.** BE 생성 워커는 `labels = [game.awayTeam,
+          game.homeTeam]` 로 팀 이름만 넣는다. 관리자 이벤트도 같은 형식이어야 목록 카드에
+          구단색이 칠해진다 (`lib/teamColor.ts`, S15P21A503-684).
+        */}
         <fieldset className="space-y-3">
           <legend className={LABEL}>선택지</legend>
           <p className="text-body-sm text-n-400">
-            입력 순서가 그대로 블록체인에 기록됩니다. 생성 후에는 바꿀 수 없습니다.
+            고른 팀에서 자동으로 만들어집니다. 이 순서가 그대로 블록체인에 기록되고, 생성 후에는
+            바꿀 수 없습니다.
           </p>
           <div className="space-y-2">
-            <input
-              aria-invalid={errors.labels0 ? true : undefined}
-              aria-label="첫 번째 선택지"
-              className={FIELD}
-              id="event-labels0"
-              onChange={(e) => updateLabel(0, e.currentTarget.value)}
-              placeholder="두산 베어스 승"
-              type="text"
-              value={form.labels[0]}
-            />
-            {errors.labels0 ? (
-              <p className="text-body-sm text-failed">{errors.labels0}</p>
-            ) : null}
-            <input
-              aria-invalid={errors.labels1 ? true : undefined}
-              aria-label="두 번째 선택지"
-              className={FIELD}
-              id="event-labels1"
-              onChange={(e) => updateLabel(1, e.currentTarget.value)}
-              placeholder="LG 트윈스 승"
-              type="text"
-              value={form.labels[1]}
-            />
-            {errors.labels1 ? (
-              <p className="text-body-sm text-failed">{errors.labels1}</p>
-            ) : null}
+            {(['원정', '홈'] as const).map((side, index) => (
+              <div className="space-y-1" key={side}>
+                <label className="text-body-sm text-n-400" htmlFor={`event-labels${String(index)}`}>
+                  {`선택지 ${String(index + 1)} · ${side}`}
+                </label>
+                {/*
+                  `disabled` 가 아니라 `readOnly` 다 — `disabled` 는 초점을 못 받아
+                  키보드·낭독기 사용자가 값을 읽을 수 없다.
+                */}
+                <input
+                  className={FIELD_READONLY}
+                  id={`event-labels${String(index)}`}
+                  placeholder="팀을 고르면 채워집니다"
+                  readOnly
+                  type="text"
+                  value={form.labels[index] ?? ''}
+                />
+              </div>
+            ))}
           </div>
         </fieldset>
 
@@ -550,9 +602,7 @@ export default function AdminEventCreate() {
                 type="text"
                 value={form.minBet}
               />
-              {errors.minBet ? (
-                <p className="text-body-sm text-failed">{errors.minBet}</p>
-              ) : null}
+              {errors.minBet ? <p className="text-body-sm text-failed">{errors.minBet}</p> : null}
             </div>
             <div className="space-y-2">
               <label className="text-body-sm text-n-400" htmlFor="event-maxBet">
@@ -571,9 +621,7 @@ export default function AdminEventCreate() {
                 type="text"
                 value={form.maxBet}
               />
-              {errors.maxBet ? (
-                <p className="text-body-sm text-failed">{errors.maxBet}</p>
-              ) : null}
+              {errors.maxBet ? <p className="text-body-sm text-failed">{errors.maxBet}</p> : null}
             </div>
           </div>
         </fieldset>

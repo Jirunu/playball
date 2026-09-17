@@ -237,24 +237,44 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
       data: {
         ...bet,
         signature: `0x${'1'.repeat(130)}`,
-        // 계정당 유일해야 한다. 지갑 끝자리로 갈라 둔다.
-        nonce: `${BigInt(bet.walletAddress)}`,
+        // `@@unique([walletAddress, nonce])` 때문에 **지갑 안에서 유일해야 한다.**
+        // 한 지갑이 여러 이벤트에 거는 스펙이 생겨(S15P21A503-584 정렬) 이벤트 id 를 섞는다.
+        nonce: `${BigInt(bet.walletAddress) + bet.eventId}`,
         deadline: secondsFromNow(3600),
       },
     });
   }
 
-  /** 자동 생성 이벤트가 가리키는 경기 한 줄. */
-  async function seedGame(eventId: bigint): Promise<void> {
+  /**
+   * 자동 생성 이벤트가 가리키는 경기 한 줄.
+   *
+   * `stadium` 은 AI 가 정식명으로 바꿔서 준 값이다 (S15P21A503-555). 팀명과 달리 축약명이
+   * 아니다. **`null` 을 넘기면 AI 가 이 칸을 주기 전에 쌓인 과거 경기**가 된다 — 구장
+   * 조건에서 빠지는 것이 의도인 행이다 (S15P21A503-635).
+   *
+   * ⚠️ `dayOffset` 은 **자연키를 피하려고** 있다. `@@unique([gameDate, awayTeam, homeTeam])`
+   * 이라 팀을 고정한 채 같은 날에 두 줄을 심으면 걸린다 — 구장이 서로 다른 경기 여럿을
+   * 심는 스펙(-635)이 그 경우다. 날짜를 하루씩 밀어 맞춘다.
+   */
+  async function seedGame(
+    eventId: bigint,
+    stadium: string | null = '잠실야구장',
+    dayOffset = 0,
+  ): Promise<void> {
+    const shift = dayOffset * 86_400_000;
+
     await prisma.kboGame.create({
       data: {
-        gameDate: new Date('2026-09-05T00:00:00.000Z'),
-        startsAt: new Date('2026-09-05T09:30:00.000Z'),
+        gameDate: new Date(
+          new Date('2026-09-05T00:00:00.000Z').getTime() + shift,
+        ),
+        startsAt: new Date(
+          new Date('2026-09-05T09:30:00.000Z').getTime() + shift,
+        ),
         awayTeam: '한화',
         homeTeam: 'LG',
         status: 'SCHEDULED',
-        // AI 가 정식명으로 바꿔서 준 값이다 (S15P21A503-555). 팀명과 달리 축약명이 아니다.
-        stadium: '잠실야구장',
+        stadium,
         bettingEventId: eventId,
       },
     });
@@ -554,6 +574,334 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     });
   });
 
+  /**
+   * `mine` — 참여 여부로 거르기 (S15P21A503-634).
+   *
+   * 단위 스펙은 Prisma 를 목으로 두고 **`where` 가 옳게 조립되는지**만 본다. 여기서 보는
+   * 것은 그 조건이 **실제 DB 에서 무엇을 돌려주는지**다 — `some`/`none` 이 내는
+   * `EXISTS`/`NOT EXISTS` 가 상태 조건까지 안쪽에 담고 있는지는 목으로 증명되지 않는다.
+   *
+   * **`totalElements` 를 매번 함께 본다.** FE 가 이 필터를 요청한 이유가 *"한 쪽만 걸러내면
+   * 건수와 쪽 수가 거짓말이 된다"* 였고, 그 약속은 `count` 가 같은 `where` 를 볼 때만 지켜진다.
+   */
+  describe('mine — 참여 여부로 거르기', () => {
+    /** 안 건 것 · 확정 · 접수 · 거절 넷을 심는다. 앞의 셋이 판정 기준을 가른다. */
+    async function seedFourEvents() {
+      const [untouched, confirmed, queued, rejected] = await Promise.all([
+        seedEvent({
+          key: '30',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '31',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '32',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '33',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+      ]);
+
+      for (const [eventId, status] of [
+        [confirmed, 'CONFIRMED'],
+        [queued, 'QUEUED'],
+        [rejected, 'REJECTED'],
+      ] as const) {
+        await seedBet({
+          eventId,
+          userId: memberId,
+          walletAddress: MEMBER.walletAddress,
+          optionIndex: 0,
+          amount: 5000n,
+          status,
+        });
+      }
+
+      return { untouched, confirmed, queued, rejected };
+    }
+
+    function idsOf(page: PageData): string[] {
+      return page.items.map((row) => row.id as string).sort();
+    }
+
+    // 접수도 "걸었다" 다 — 체인에 없어도 사용자는 이미 걸었고 포인트가 예약돼 있다.
+    it('placed 는 확정·접수만 돌려준다', async () => {
+      const { confirmed, queued } = await seedFourEvents();
+
+      const page = asPage(await get(memberToken, '?mine=placed').expect(200));
+
+      expect(idsOf(page)).toEqual(
+        [confirmed.toString(), queued.toString()].sort(),
+      );
+      expect(page.totalElements).toBe(2);
+    });
+
+    // 거절 행은 재접수가 제자리에서 재활용하므로(S15P21A503-315) 아직 걸 수 있는 경기다.
+    // 같은 응답의 myBetPlaced 도 false 라, 필터와 도장이 여기서 함께 증명된다.
+    it('unplaced 는 안 건 것과 거절만 남은 것을 돌려준다', async () => {
+      const { untouched, rejected } = await seedFourEvents();
+
+      const page = asPage(await get(memberToken, '?mine=unplaced').expect(200));
+
+      expect(idsOf(page)).toEqual(
+        [untouched.toString(), rejected.toString()].sort(),
+      );
+      expect(page.totalElements).toBe(2);
+      expect(page.items.every((row) => row.myBetPlaced === false)).toBe(true);
+    });
+
+    // 남의 베팅으로 내 목록이 걸러지면 "안 건 경기" 에서 걸 수 있는 경기가 사라진다.
+    it('남의 베팅은 내 필터에 걸리지 않는다', async () => {
+      const eventId = await seedEvent({
+        key: '34',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedBet({
+        eventId,
+        userId: adminId,
+        walletAddress: ADMIN.walletAddress,
+        optionIndex: 0,
+        amount: 5000n,
+        status: 'CONFIRMED',
+      });
+
+      const placed = asPage(await get(memberToken, '?mine=placed').expect(200));
+      const unplaced = asPage(
+        await get(memberToken, '?mine=unplaced').expect(200),
+      );
+
+      expect(placed.totalElements).toBe(0);
+      expect(idsOf(unplaced)).toEqual([eventId.toString()]);
+    });
+
+    // 스프레드로 조각을 합치는 구조라, 열쇠가 겹치면 한쪽이 조용히 사라진다.
+    it('다른 조건과 AND 로 묶인다', async () => {
+      const { untouched } = await seedFourEvents();
+
+      const page = asPage(
+        await get(memberToken, '?mine=unplaced&status=OPEN&q=두산').expect(200),
+      );
+
+      // 넷 다 OPEN 이고 제목에 두산이 있다. mine 이 살아 있어야 둘로 좁혀진다.
+      expect(page.totalElements).toBe(2);
+      expect(idsOf(page)).toContain(untouched.toString());
+    });
+
+    /**
+     * 401 이 아니라 400 이다. 401 은 이 저장소에서 *"세션이 끝났다"* 를 뜻해 프론트가
+     * 토큰을 지우고 로그인 상태를 내린다 — 목록을 보던 멀쩡한 화면이 로그아웃된다.
+     */
+    it('비로그인 요청에 mine 이 오면 400 이다', async () => {
+      const response = await get(undefined, '?mine=unplaced').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    // DTO 의 값 집합 밖은 전역 ValidationPipe 가 막는다. 오타를 조용히 삼키지 않는다.
+    it('값 집합 밖은 400 이다', async () => {
+      const response = await get(memberToken, '?mine=all').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /**
+   * 구장으로 거르기 (S15P21A503-635).
+   *
+   * 유닛 스펙은 Prisma 가 목이라 *"`where` 가 옳게 조립되는가"* 까지만 본다. 여기서 보는
+   * 것은 **실 DB 가 무엇을 돌려주는가**다 — 특히 ① 공백을 넘은 부분 일치 ② `totalElements`
+   * 가 같은 기준인지 ③ **빠지기로 한 둘이 실제로 빠지는지**.
+   */
+  describe('stadium — 구장으로 거르기', () => {
+    /**
+     * 구장이 서로 다른 넷 + 구장이 비어 있는 하나. 마지막이 "빠지기로 한" 행이다.
+     *
+     * `daejeon` 과 `incheon` 은 **별칭 둘을 검증하는 행**이다 — 정식명에 `대전` · `문학`
+     * 이라는 글자가 남아 있지 않아 별칭이 없으면 못 찾는다.
+     */
+    async function seedStadiums() {
+      const [jamsil, suwon, daejeon, incheon, unknown] = await Promise.all([
+        seedEvent({
+          key: '40',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '41',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '42',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '43',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+        seedEvent({
+          key: '45',
+          status: 'OPEN',
+          closesAt: secondsFromNow(3600),
+        }),
+      ]);
+
+      // 날짜를 하루씩 민다 — `@@unique([gameDate, awayTeam, homeTeam])` 때문이다.
+      await seedGame(jamsil, '잠실야구장', 0);
+      await seedGame(suwon, '수원KT위즈파크', 1);
+      await seedGame(daejeon, '한화생명 볼파크', 2);
+      await seedGame(incheon, '인천SSG랜더스필드', 4);
+      await seedGame(unknown, null, 3);
+
+      return { jamsil, suwon, daejeon, incheon, unknown };
+    }
+
+    function idsOf(page: PageData): string[] {
+      return page.items.map((row) => row.id as string).sort();
+    }
+
+    // count 와 목록이 같은 조건을 봐야 "42건" 과 "1 / 6 쪽" 이 거짓말이 되지 않는다.
+    it('구장으로 거르고 totalElements 도 같은 기준이다', async () => {
+      const { jamsil } = await seedStadiums();
+
+      const page = asPage(
+        await get(undefined, '?stadium=잠실야구장').expect(200),
+      );
+
+      expect(idsOf(page)).toEqual([jamsil.toString()]);
+      expect(page.totalElements).toBe(1);
+    });
+
+    // 사람이 입력창에 치는 값은 `잠실` 이지 `잠실야구장` 이 아니다.
+    it('축약해서 쳐도 걸린다', async () => {
+      const { jamsil } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=잠실').expect(200));
+
+      expect(idsOf(page)).toEqual([jamsil.toString()]);
+    });
+
+    /**
+     * 저장값의 띄어쓰기에 규칙이 없다 — `잠실야구장`(붙임) · `한화생명 볼파크`(공백).
+     * `contains` 는 저장값 쪽 공백을 지울 수 없어 입력을 쪼개 전부 포함을 요구한다.
+     */
+    it('공백을 무시한다', async () => {
+      const { jamsil } = await seedStadiums();
+
+      const page = asPage(
+        await get(undefined, '?stadium=잠실 야구장').expect(200),
+      );
+
+      expect(idsOf(page)).toEqual([jamsil.toString()]);
+    });
+
+    // 토큰 AND 라 순서가 조건에 들어가지 않는다.
+    it('토큰 순서를 가리지 않는다', async () => {
+      const { jamsil } = await seedStadiums();
+
+      const page = asPage(
+        await get(undefined, '?stadium=야구장 잠실').expect(200),
+      );
+
+      expect(idsOf(page)).toEqual([jamsil.toString()]);
+    });
+
+    // 정식명에 영문이 섞여 있다 — `수원KT위즈파크` · `창원NC파크` · `인천SSG랜더스필드`.
+    it('영문 대소문자를 가리지 않는다', async () => {
+      const { suwon } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=kt').expect(200));
+
+      expect(idsOf(page)).toEqual([suwon.toString()]);
+    });
+
+    /**
+     * 별칭이 없으면 **대체 경로가 아예 없는** 쪽이다. 정식명이 `한화생명 볼파크` 라
+     * `대전` 이라는 글자가 값에 남아 있지 않다.
+     */
+    it('대전을 별칭으로 잇는다', async () => {
+      const { daejeon } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=대전').expect(200));
+
+      expect(idsOf(page)).toEqual([daejeon.toString()]);
+    });
+
+    /**
+     * 별칭 나머지 하나. 정식명이 `인천SSG랜더스필드` 라 `문학` 이라는 글자가 값에 없다.
+     *
+     * ⚠️ **개발 DB 에서는 이 갈래를 확인할 수 없었다** — 그 구장의 경기에 이벤트가 붙어
+     * 있지 않아 어떤 검색어로도 0건이다. 그래서 실 DB 왕복은 여기서만 증명된다.
+     */
+    it('문학을 별칭으로 잇는다', async () => {
+      const { incheon } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=문학').expect(200));
+
+      expect(idsOf(page)).toEqual([incheon.toString()]);
+    });
+
+    /**
+     * 🔴 **의도된 누락이다.** 버그로 보고 "고치면" `-555` 가 과거분을 소급 입력하지 않기로
+     * 한 판단을 되돌리게 된다. 구장이 비어 있는 행은 어떤 구장 조건에도 넣을 근거가 없다.
+     */
+    it('구장이 비어 있는 경기는 조건에서 빠진다', async () => {
+      const { unknown } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=잠실').expect(200));
+
+      expect(idsOf(page)).not.toContain(unknown.toString());
+    });
+
+    /**
+     * 🔴 **이것도 의도된 누락이다.** 관리자가 손으로 만든 이벤트에는 연결된 경기가 없어
+     * 구장 정보 자체가 없다. 조건과 무관하게 항상 포함시키는 대안은 사용자가 건 조건을
+     * 어기는 쪽이라 더 나쁘다.
+     */
+    it('연결된 경기가 없는 이벤트는 통째로 빠진다', async () => {
+      await seedStadiums();
+      const manual = await seedEvent({
+        key: '44',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined, '?stadium=잠실').expect(200));
+
+      expect(idsOf(page)).not.toContain(manual.toString());
+    });
+
+    // 걸지 않은 것과 같아야 한다. 조건을 걸면 경기 없는 이벤트가 통째로 사라진다.
+    it('공백뿐인 입력은 거르지 않는다', async () => {
+      const { unknown } = await seedStadiums();
+
+      const page = asPage(await get(undefined, '?stadium=   ').expect(200));
+
+      expect(idsOf(page)).toContain(unknown.toString());
+    });
+
+    // stadium 이 VarChar(50) 이라 그보다 긴 검색어는 어차피 0건이다.
+    it('50자를 넘으면 400 이다', async () => {
+      const response = await get(
+        undefined,
+        `?stadium=${'가'.repeat(51)}`,
+      ).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
   describe('관리자 목록과 pendingFinalization 하나만 다르다', () => {
     /**
      * 두 경로가 같은 페이지 조회를 공유하는 것이 지금 설계다(285 계획서 §3-6).
@@ -579,7 +927,13 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
         closesAt: secondsFromNow(-3600),
       });
 
-      const publicResponse = await get(adminToken).expect(200);
+      // ⚠️ 공개 목록에 `sort=createdAt` 을 명시한다 (S15P21A503-584). 두 경로의 **기본
+      //    정렬이 다르므로**(공개 = 마감 임박순, 관리자 = 등록 최신순) 그냥 부르면 항목
+      //    순서가 달라 본문이 어긋난다. 여기서 보려는 것은 정렬이 아니라 **같은 조회자에게
+      //    같은 본문이 나가는가** 이므로 정렬을 맞춰 두고 비교한다.
+      const publicResponse = await get(adminToken, '?sort=createdAt').expect(
+        200,
+      );
       const adminResponse = await request(app.getHttpServer())
         .get(ADMIN_PATH)
         .set('Authorization', `Bearer ${adminToken}`)
@@ -668,6 +1022,143 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
 
     it('size 상한을 넘기면 400 이다', async () => {
       const response = await get(undefined, '?size=101').expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /**
+   * 마감 임박순 기본 정렬 (S15P21A503-584).
+   *
+   * **여기가 유일한 증명 자리다.** 서비스 스펙은 Prisma 를 목으로 막아 `orderBy` 인자까지만
+   * 확인할 수 있고, 그룹을 둘로 갈라 이어 붙인 결과가 실제로 그 순서인지는 DB 가 있어야
+   * 보인다. 참여자 수 동률 키(관계 집계 정렬)는 이 저장소에서 처음 쓰는 기능이라 더욱 그렇다.
+   */
+  describe('마감 임박순으로 내려준다', () => {
+    it('참여 가능한 것이 먼저 오고 그 안에서 마감이 임박한 순이다', async () => {
+      // 마감이 먼 것을 **먼저** 심는다 — 등록순으로 정렬하면 이 순서가 그대로 나온다.
+      await seedEvent({
+        key: '30',
+        status: 'OPEN',
+        closesAt: secondsFromNow(7200),
+      });
+      await seedEvent({
+        key: '31',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedEvent({
+        key: '32',
+        status: 'SETTLED',
+        closesAt: secondsFromNow(-3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items.map((item) => item.title)).toEqual([
+        '9/5 두산 vs LG (31)', // 1시간 뒤 마감
+        '9/5 두산 vs LG (30)', // 2시간 뒤 마감
+        '9/5 두산 vs LG (32)', // 참여 불가 — 뒤로 간다
+      ]);
+    });
+
+    // 화면 마감이 지난 OPEN 행을 저장값으로 정렬하면 참여 가능 그룹 맨 앞에 앉는다.
+    // 응답에 CLOSED 라고 적힌 카드가 1번째에 오는 상태다.
+    it('화면 마감이 지난 OPEN 은 참여 가능 그룹에 끼지 않는다', async () => {
+      await seedEvent({
+        key: '33',
+        status: 'OPEN',
+        closesAt: secondsFromNow(CLOSE_MARGIN_SECONDS - 5),
+      });
+      await seedEvent({
+        key: '34',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items.map((item) => item.title)).toEqual([
+        '9/5 두산 vs LG (34)',
+        '9/5 두산 vs LG (33)',
+      ]);
+      expect(page.items[0]?.status).toBe('OPEN');
+    });
+
+    /**
+     * KBO 는 같은 시각에 여러 경기가 시작한다. `closesAt = startsAt − 30분` 이라 그 경기들의
+     * 마감은 **정확히 같고**, 동률 순서를 정해 두지 않으면 DB 가 매번 다르게 준다.
+     */
+    it('마감이 같으면 참여자가 많은 쪽이 위다', async () => {
+      const closesAt = secondsFromNow(3600);
+      const twoBettors = await seedEvent({
+        key: '35',
+        status: 'OPEN',
+        closesAt,
+      });
+      await seedEvent({ key: '36', status: 'OPEN', closesAt });
+      const oneBettor = await seedEvent({
+        key: '37',
+        status: 'OPEN',
+        closesAt,
+      });
+
+      await seedBet({
+        eventId: twoBettors,
+        userId: adminId,
+        walletAddress: ADMIN.walletAddress,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'CONFIRMED',
+      });
+      await seedBet({
+        eventId: twoBettors,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'CONFIRMED',
+      });
+      await seedBet({
+        eventId: oneBettor,
+        userId: memberId,
+        walletAddress: MEMBER.walletAddress,
+        optionIndex: 0,
+        amount: 1000n,
+        status: 'CONFIRMED',
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items.map((item) => item.title)).toEqual([
+        '9/5 두산 vs LG (35)', // 2명
+        '9/5 두산 vs LG (37)', // 1명
+        '9/5 두산 vs LG (36)', // 0명
+      ]);
+    });
+
+    it('sort=createdAt 은 등록 최신순이다', async () => {
+      await seedEvent({
+        key: '38',
+        status: 'OPEN',
+        closesAt: secondsFromNow(7200),
+      });
+      await seedEvent({
+        key: '39',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined, '?sort=createdAt').expect(200));
+
+      expect(page.items.map((item) => item.title)).toEqual([
+        '9/5 두산 vs LG (39)', // 나중에 등록된 것이 먼저
+        '9/5 두산 vs LG (38)',
+      ]);
+    });
+
+    it('정의되지 않은 sort 값은 400 이다', async () => {
+      const response = await get(undefined, '?sort=title').expect(400);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
     });

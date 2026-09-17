@@ -1,15 +1,18 @@
 // 라우트 경로 문자열은 여기만 있다. 정의(routes.tsx)와 링크(components)가 같은 값을 본다.
 
 const ADMIN = '/admin'
+// 경로는 '/account' 지만 상수 이름은 ME 다 — 가리키는 것은 "내 영역" 이고,
+// ROUTE_PATHS 의 키(me·myBets·claim)를 읽는 코드가 이미 그 이름을 쓴다 (S15P21A503-729).
+const ME = '/account'
 
 export const ROUTE_PATHS = {
   home: '/',
   login: '/login',
   signup: '/signup',
-  me: '/me',
-  myBets: '/me/bets',
+  me: ME,
+  myBets: `${ME}/bets`,
   // 수령은 참가 내역 하위다. 내 참가 내역에서 눌러 들어온다 (S15P21A503-337·-339).
-  claim: '/me/bets/:eventId/claim',
+  claim: `${ME}/bets/:eventId/claim`,
   charge: '/charge',
   chargeConfirm: '/charge/confirm',
   /**
@@ -22,7 +25,6 @@ export const ROUTE_PATHS = {
   withdrawConfirm: '/withdraw/confirm',
   events: '/events',
   eventDetail: '/events/:id',
-  eventBet: '/events/:id/bet',
   /*
     응모(래플) — 화면은 2.x 가 만든다. 여기서는 헤더가 가리킬 경로와 자리표시만 둔다
     (S15P21A503-396). 이름은 그 티켓들이 이미 적어 둔 것을 그대로 쓴다:
@@ -70,10 +72,6 @@ export function raffleEntryPath(id: string): string {
 
 export function raffleResultPath(id: string): string {
   return ROUTE_PATHS.raffleResult.replace(':id', encodeURIComponent(id))
-}
-
-export function eventBetPath(id: string): string {
-  return ROUTE_PATHS.eventBet.replace(':id', encodeURIComponent(id))
 }
 
 export function claimPath(eventId: string): string {

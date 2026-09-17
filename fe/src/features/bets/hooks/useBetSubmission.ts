@@ -8,7 +8,7 @@ import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
 import { checkBetAmount, resolveBetGate } from '@/features/bets/lib/betAmount'
 import type { BetAmountCheck, BetGate } from '@/features/bets/lib/betAmount'
 import { toSubmitRequest } from '@/features/bets/lib/toSubmitRequest'
-import type { BetIntentRequest, BetReceipt } from '@/features/bets/model/types'
+import type { BetIntentRequest, BetReceipt, BetStatus } from '@/features/bets/model/types'
 // 타입만 가져온다. 값으로 가져오면 betting-events 쪽 화면이 이 훅을 쓸 때 모듈 고리가 생긴다.
 import type { BettingEventDetail } from '@/features/betting-events/model/types'
 import {
@@ -68,6 +68,15 @@ type UseBetSubmissionInput = {
    * 이벤트의 선택지 목록을 안다).
    */
   initialOptionIndex?: number | null
+  /**
+   * 이 경기에 내가 이미 건 베팅의 상태 (S15P21A503-647). 화면이 진입할 때 조회해 넘긴다
+   * (`findMyBetStatus`).
+   *
+   * 🔴 **`null` 은 "베팅한 적 없다" 가 아니라 "못 찾았다" 다.** 조회 실패·401·101번째보다
+   * 오래된 베팅이 전부 여기로 떨어지며, 그때는 **막지 않는다** — 막으면 한 번도 베팅한 적
+   * 없는 사용자가 베팅을 못 한다. 놓친 경우는 접수 후 409 와 그때의 입력칸 잠금이 받는다.
+   */
+  existingBetStatus?: BetStatus | null
 }
 
 export type BetSubmission = {
@@ -80,7 +89,10 @@ export type BetSubmission = {
   /** 접수 응답으로 갈아탄 잔액. 진입 시점 값에 머물지 않는다. */
   balance: string
   check: BetAmountCheck
-  /** 보여줄 검증 사유. 아직 손대지 않은 입력에는 null 이다. */
+  /**
+   * 보여줄 검증 사유. 아직 손대지 않은 입력과 **입력칸이 잠긴 상태**에서는 null 이다
+   * (S15P21A503-710).
+   */
   reason: string | null
   gate: BetGate
   binding: WalletBindingView['binding']
@@ -97,6 +109,20 @@ export type BetSubmission = {
   confirmation: { option: BettingEventDetail['options'][number]; amount: string } | null
   /** 진행 중 단계의 안내 문구. 진행 중이 아니면 null 이다. */
   busyLabel: string | null
+  /**
+   * 이미 참여해 되돌릴 수 없는 경기인가. 화면은 이 값으로 **안내 문구**를 낸다.
+   *
+   * `canEditAmount` 와 따로 주는 이유는 잠긴 이유가 셋이기 때문이다(이미 참여·진행 중·
+   * 터미널 실패). 나머지 둘은 각자 자기 문구를 이미 갖고 있다.
+   */
+  alreadyPlaced: boolean
+  /**
+   * 금액 입력칸을 열어 둘 수 있는가.
+   *
+   * 화면이 자기 판단으로 다시 적지 않는다 — 잠그는 조건이 넷이라(이미 참여·진행 중·터미널
+   * 실패·접수 완료) 화면에 흩어 두면 하나만 고쳐지는 날이 온다.
+   */
+  canEditAmount: boolean
   canPress: boolean
   handleSubmit: (formEvent: React.FormEvent) => Promise<void>
 }
@@ -120,6 +146,7 @@ export function useBetSubmission({
   pointBalance,
   now,
   initialOptionIndex = null,
+  existingBetStatus = null,
 }: UseBetSubmissionInput): BetSubmission {
   const [selected, setSelected] = useState<number | null>(initialOptionIndex)
   const [input, setInput] = useState('')
@@ -159,7 +186,6 @@ export function useBetSubmission({
     maxBet: event.maxBet,
     pointBalance: balance,
   })
-  const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
 
   /*
     다른 지갑이 물려 있으면 진행시키지 않는다. 서명은 그 시점의 활성 계정으로 만들어지고,
@@ -188,8 +214,41 @@ export function useBetSubmission({
     떠나야 풀리는 종류다.
   */
   const isTerminalFailure = submit.kind === 'failed' && !submit.canRetry
+  /*
+    이미 참여해 되돌릴 수 없는 경기 (S15P21A503-647).
+
+    🔴 **REJECTED 는 제외한다.** 체인에 들어가지 않았고 예약도 풀린 상태라 **다시 걸 수
+    있다** — 잠그면 정상 사용자를 막는다.
+  */
+  const alreadyPlaced = existingBetStatus !== null && existingBetStatus !== 'REJECTED'
+  /*
+    금액 입력칸을 열어 둘 조건. 버튼만 잠그던 것을 입력칸까지 넓힌다 — 눌러도 소용없는
+    상태에서 숫자를 계속 칠 수 있으면, 사용자는 값이 문제인 줄 알고 고치기를 반복한다.
+
+    진행 중(isBusy)도 잠근다. 서명 창이 열린 사이 금액을 고쳐 봐야 접수되는 것은 서명한
+    금액이다.
+  */
+  const canEditAmount = !alreadyPlaced && !isBusy && !isTerminalFailure && submit.kind !== 'placed'
+  /*
+    보여줄 검증 사유. **입력칸을 고칠 수 없으면 내지 않는다** (S15P21A503-710).
+
+    🔴 접수가 성공하면 잔액이 예약분만큼 줄어드는데(`setBalance(receipt.pointBalance)`) 입력칸에는
+    방금 건 금액이 그대로 남아, 같은 값을 줄어든 잔액과 다시 비교하게 된다. 그래서 **접수됨 카드
+    바로 위에 "충전 후 다시 시도해 주세요" 가 떴다** — 보유액 절반을 넘게 걸면 항상 그랬다.
+    검증 문구는 `role="alert"` 라 스크린리더가 접수됨 카드(`role="status"`)보다 먼저 읽었다.
+
+    `submit.kind !== 'placed'` 로 좁히지 않는다. 같은 문제가 터미널 실패(마감·중복 참가)에도
+    있고, 나중에 잠금 사유가 하나 더 생기면 또 빠뜨린다. 잠긴 칸에 값을 고치라고 하지 않는다는
+    규칙 하나로 둔다 — 잠긴 이유는 각 상태가 자기 문구로 이미 말하고 있다.
+  */
+  const reason = check.kind === 'INVALID' && isDirty && canEditAmount ? check.reason : null
   const canPress =
-    isReady && walletReady && !isBusy && submit.kind !== 'placed' && !isTerminalFailure
+    isReady &&
+    walletReady &&
+    !isBusy &&
+    submit.kind !== 'placed' &&
+    !isTerminalFailure &&
+    !alreadyPlaced
 
   /** 값을 고치면 지난 실패 문구를 지운다. 남겨 두면 방금 고친 값이 틀린 것처럼 보인다. */
   const clearRetryableFailure = () => {
@@ -310,6 +369,8 @@ export function useBetSubmission({
       submit.kind === 'issuing' || submit.kind === 'signing' || submit.kind === 'placing'
         ? STEP_LABELS[submit.kind]
         : null,
+    alreadyPlaced,
+    canEditAmount,
     canPress,
     handleSubmit,
   }

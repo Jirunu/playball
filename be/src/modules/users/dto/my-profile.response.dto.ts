@@ -5,6 +5,7 @@
  */
 
 import { ApiProperty } from '@nestjs/swagger';
+import { KBO_TEAMS, USER_ROLES } from '@app/shared';
 
 /**
  * 마이페이지 내 프로필 조회 응답 DTO.
@@ -30,16 +31,42 @@ export class MyProfileResponseDto {
 
   @ApiProperty({
     description: '권한',
-    enum: ['USER', 'ADMIN'],
+    enum: USER_ROLES,
     example: 'USER',
   })
   role!: string;
 
   @ApiProperty({
-    description: '배송지. 인증 절차 없이 가입 때 입력받은 값 그대로다.',
-    example: '서울특별시 강남구 테헤란로 212',
+    description:
+      '응원 구단 코드. **고르지 않았으면 `null` 이다** — 빈 문자열로 내리지 않는다. ' +
+      '구단 **이름은 싣지 않는다** — `@app/shared` 의 `KBO_TEAMS` 가 정본이라 ' +
+      '서버가 되풀이하면 같은 값의 사본이 런타임에 둘이 된다 (S15P21A503-620).',
+    // 바로 위 `role` 과 같은 선택이다 — 타입은 넓게, 유효값은 Swagger 로 알린다.
+    // `schema.prisma` 의 `supportedTeam` 주석대로 DB 에 FK 도 CHECK 도 없어서,
+    // `KboTeamCode` 로 좁히면 **DB 가 실제로 낼 수 있는 값을 거짓으로 말하게 된다.**
+    enum: KBO_TEAMS.map((team) => team.code),
+    nullable: true,
+    example: 'LG',
   })
-  address!: string;
+  supportedTeam!: string | null;
+
+  /*
+    🔴 **`address` 만 `null` 일 수 있다** (S15P21A503-651). 가입 단계에서 주소를 받지 않기로
+    해서, 그 뒤에 가입한 회원은 이 칸이 비어 있다. 이전 가입자·시드는 값이 그대로다.
+    `email` · `phone` 은 계속 필수라 항상 문자열이다.
+
+    ⚠️ 받는 쪽은 **빈 문자열이 아니라 `null`** 을 감당해야 한다. 프론트 `parseMyProfile` 은
+    `typeof … !== 'string'` 이면 던지도록 돼 있어, 그대로 두면 주소 미입력 회원의
+    마이페이지가 빈 값이 아니라 오류 화면이 된다 (S15P21A503-652 에서 함께 고친다).
+  */
+  @ApiProperty({
+    description:
+      '배송지. 인증 절차 없이 입력받은 값 그대로다. **미입력이면 `null` 이다** — ' +
+      '가입 때 받지 않으므로 `PATCH /users/{userId}` 로 채우기 전까지 비어 있다.',
+    example: '서울특별시 강남구 테헤란로 212',
+    nullable: true,
+  })
+  address!: string | null;
 
   @ApiProperty({
     description: '연락처 이메일. **인증하지 않으며 UNIQUE 도 아니다.**',

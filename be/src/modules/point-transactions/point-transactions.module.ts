@@ -12,6 +12,7 @@ import { MyWithdrawalsController } from './my-withdrawals.controller';
 import { PointTransactionsController } from './point-transactions.controller';
 import { PointTransactionsService } from './point-transactions.service';
 import { WithdrawalRecoveryScheduler } from './withdrawal-recovery.scheduler';
+import { WithdrawalSendScheduler } from './withdrawal-send.scheduler';
 import { WithdrawalsController } from './withdrawals.controller';
 import { WithdrawalsService } from './withdrawals.service';
 
@@ -77,6 +78,7 @@ import { WithdrawalsService } from './withdrawals.service';
     ChargeRecoveryService,
     ChargeRecoveryScheduler,
     WithdrawalRecoveryScheduler,
+    WithdrawalSendScheduler,
   ],
 })
 export class PointTransactionsModule {}

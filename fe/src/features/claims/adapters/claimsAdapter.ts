@@ -1,3 +1,4 @@
+import { notifyBalanceChanged } from '@/app/api/balanceSignal'
 import type { ClaimsAdapter } from '@/features/claims/adapters/claimsAdapterPort'
 import { HttpClaimsAdapter } from '@/features/claims/adapters/httpClaimsAdapter'
 import { MockClaimsAdapter } from '@/features/claims/adapters/mockClaimsAdapter'
@@ -13,5 +14,24 @@ if (adapterName !== 'mock' && adapterName !== 'http') {
   )
 }
 
-export const claimsAdapter: ClaimsAdapter =
+const base: ClaimsAdapter =
   adapterName === 'http' ? new HttpClaimsAdapter() : new MockClaimsAdapter()
+
+/*
+  수령 접수가 성공하면 헤더 잔액을 갱신시킨다 (S15P21A503-604). 어댑터가 보내는 이유와
+  빠뜨렸을 때의 대가는 `app/api/balanceSignal.ts` 주석에 있다.
+
+  ⚠️ 돌아오는 것은 **수령 완료가 아니라 접수증**이다 (`claimsAdapterPort.ts` ③). 지급
+  확정은 나중이라 이 시점의 값이 최종이 아닐 수 있다.
+
+  `createIntent` 는 서버에 저장되는 것이 없어 보내지 않는다.
+*/
+export const claimsAdapter: ClaimsAdapter = {
+  createIntent: (request) => base.createIntent(request),
+  async submitClaim(request) {
+    const receipt = await base.submitClaim(request)
+    notifyBalanceChanged()
+    return receipt
+  },
+  getClaim: (userId, eventId, signal) => base.getClaim(userId, eventId, signal),
+}

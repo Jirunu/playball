@@ -1,5 +1,5 @@
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import { expectInvariantsForAllUsers } from './fixtures/invariants';
 import {
   FINALITY_PORT,
@@ -7,8 +7,8 @@ import {
   type FinalityPort,
   type FinalizedHead,
 } from '../src/clients/chain/finality.port';
-import { envSchema } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
+import type { Prisma } from '../src/generated/prisma/client';
 import { ReorgService } from '../src/reorg/reorg.service';
 
 /**
@@ -98,12 +98,7 @@ describe('재조직 감지·처방 (통합)', () => {
     finality = new FakeFinality();
 
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-      ],
+      imports: [testConfigModule()],
       providers: [
         ReorgService,
         PrismaService,
@@ -235,6 +230,8 @@ describe('재조직 감지·처방 (통합)', () => {
     block = BLOCK_NUMBER,
     eventName = 'Transfer',
     txHash = TX_HASH,
+    // `BetRejected` 갈래만 읽는다 (S15P21A503-640). 나머지는 좌표로 조인한다.
+    args: Prisma.InputJsonObject = {},
   ) {
     await prisma.chainEvent.create({
       data: {
@@ -245,7 +242,7 @@ describe('재조직 감지·처방 (통합)', () => {
         logIndex,
         address: `0x${'7c'.repeat(20)}`,
         eventName,
-        args: {},
+        args,
       },
     });
   }
@@ -477,6 +474,81 @@ describe('재조직 감지·처방 (통합)', () => {
       expect(user.hardBalance).toBe(AMOUNT);
       expect(user.softBalance).toBe(0n);
       expect(result).toMatchObject({ chargeHandled: 0, flagged: 1 });
+    });
+
+    /**
+     * 🔴 **거절이 뒤집혔을 때 표식이 남는다** (S15P21A503-640).
+     *
+     * 고치기 전에는 `FLAG_TARGET.BetRejected` 가 `'BET_COORD'` 였는데 거절 핸들러가
+     * 좌표를 안 남긴다 — 조회가 **언제나 0건**이라 선언만 있고 효과가 없었다.
+     * 이 스펙 전체에 `BetRejected` 시나리오가 **한 건도 없어서** 아무도 몰랐다.
+     */
+    it('🔴 베팅 거절이 뒤집히면 그 베팅에 표식이 남는다', async () => {
+      await setBalance({ hard: AMOUNT });
+      const betId = await putBet({ status: 'REJECTED' });
+      const rejected = await betOf(betId);
+
+      // 거절은 좌표를 안 남기므로 인수로 찾는다. 수치는 JSON 에 문자열로 들어간다.
+      await putEvent(4, BLOCK_HASH, BLOCK_NUMBER, 'BetRejected', TX_HASH, {
+        bettor: rejected.walletAddress,
+        nonce: rejected.nonce,
+        reason: '1',
+      });
+      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
+
+      const result = await service.runOnce();
+
+      const bet = await betOf(betId);
+      expect(bet.failReason).toMatch(/^REORG_MANUAL_REVIEW: /);
+      // 431 의 규칙 — 표식만 남기고 상태·잔액은 한 칸도 안 건드린다.
+      expect(bet.status).toBe('REJECTED');
+      expect(result).toMatchObject({ chargeHandled: 0, flagged: 1 });
+
+      const user = await userOf();
+      expect(user.hardBalance).toBe(AMOUNT);
+      expect(user.softBalance).toBe(0n);
+    });
+
+    /**
+     * 🔴 **재활용된 자리에는 찍지 않는다** — S15P21A503-512 가 다룬 *"엉뚱한 행에 표식"*.
+     *
+     * 거절된 행은 사용자가 다시 베팅하면 재활용되고, 그때 **논스가 갈린다.** 옛 논스로
+     * 찾으면 아무것도 안 나온다 — 그 베팅은 이미 없다.
+     *
+     * ⚠️ 여기서 좌표로 찾게 만들었다면 재활용된 **새 베팅**이 잡혔을 것이다. 그것이
+     * 좌표 방식을 안 고른 이유이고, 이 테스트가 그 선택의 회귀 그물이다.
+     */
+    it('🔴 재활용돼 대상이 사라졌으면 표식 없이 경보만 남긴다', async () => {
+      await setBalance({ hard: AMOUNT });
+      const betId = await putBet({ status: 'REJECTED' });
+      const oldNonce = (await betOf(betId)).nonce;
+
+      // 사용자가 그 자리를 재활용했다 — 논스가 갈리고 다시 대기 상태가 된다.
+      await prisma.bet.update({
+        where: { id: betId },
+        data: {
+          status: 'QUEUED',
+          nonce: `${oldNonce}-recycled`,
+          failReason: null,
+        },
+      });
+
+      await putEvent(4, BLOCK_HASH, BLOCK_NUMBER, 'BetRejected', TX_HASH, {
+        bettor: WALLET,
+        nonce: oldNonce,
+        reason: '1',
+      });
+      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
+
+      const result = await service.runOnce();
+
+      const bet = await betOf(betId);
+      // 🔴 재활용된 새 베팅은 다른 베팅이다. 더럽히면 안 된다.
+      expect(bet.failReason).toBeNull();
+      expect(bet.status).toBe('QUEUED');
+      expect(result.flagged).toBe(0);
+      // 그래도 조용히 넘어가면 안 된다 — 블록 감지 1건 + 못 찾음 1건.
+      expect(result.alerts).toBe(2);
     });
 
     it('수령이 뒤집혀도 claimedAt 과 잔액이 그대로다', async () => {

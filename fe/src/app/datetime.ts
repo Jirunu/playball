@@ -66,6 +66,41 @@ const KST_GAME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul',
 })
 
+/**
+ * 기한을 또박또박. `2026년 09월 20일 00시` 꼴이다 (S15P21A503-727).
+ *
+ * 당첨 안내가 "언제까지 고쳐야 하는가" 를 말할 때 쓴다. `formatDateTime` 의
+ * `2026. 9. 20. 오전 12:00` 은 **읽는 사람이 날짜인지 시각인지 한 번 더 생각해야** 하고,
+ * 기한처럼 한 번에 박혀야 하는 값에는 약하다.
+ *
+ * 24시간제다(`hourCycle: 'h23'`). `오전 12시` 같은 표기가 자정인지 정오인지 헷갈리는 것을
+ * 피한다. **새 `Intl` 인스턴스를 화면에서 만들지 않는다** — 타임존은 이 파일에서만 정한다.
+ */
+const KST_DEADLINE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'Asia/Seoul',
+})
+
+export function formatDeadline(value: string | Date, invalidFallback = '확인 필요'): string {
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return invalidFallback
+
+  /*
+    `ko-KR` 은 `2026. 09. 20. 00시` 로 내주지 그 자체로 `년 월 일` 을 붙여 주지 않는다.
+    조각을 받아 직접 잇는다 — 문자열을 정규식으로 주무르면 로케일 데이터가 바뀔 때 조용히
+    깨진다.
+  */
+  const parts = KST_DEADLINE_FORMATTER.formatToParts(date)
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? ''
+
+  return `${pick('year')}년 ${pick('month')}월 ${pick('day')}일 ${pick('hour')}시`
+}
+
 export function formatGameDateTime(value: string, invalidFallback = '확인 필요'): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return invalidFallback
@@ -75,4 +110,79 @@ export function formatGameDateTime(value: string, invalidFallback = '확인 필�
     다듬는다 — 문자열을 손보는 것이라 로케일을 바꾸는 것이 아니다.
   */
   return KST_GAME_FORMATTER.format(date).replace(/\.\s*/g, '.').replace('.(', '(')
+}
+
+/* ── 마감까지 남은 시간 ── */
+
+/** 이 밑으로 내려가면 남은 시간이 붉어진다. */
+const URGENT_MS = 12 * 60 * 60 * 1000
+
+const MINUTE_MS = 60 * 1000
+const HOUR_MS = 60 * MINUTE_MS
+const DAY_MS = 24 * HOUR_MS
+
+/**
+ * 남은 시간의 세 가지 상태.
+ *
+ * `unreadable` 을 `closed` 로 합치지 않는다. 읽을 수 없는 시각을 마감으로 말하면
+ * **참가할 수 있는 이벤트를 마감으로 표시**하게 된다 — 틀린 쪽으로 단정하는 것이다.
+ */
+export type RemainingTime =
+  /**
+   * `duration` 은 **기간만** 담는다 — `4시간 53분`. `베팅 마감까지` 같은 앞말은 붙이지
+   * 않는다. 문구는 화면의 몫이고, 여기가 문장을 만들면 다른 자리에서 다르게 쓸 수 없다.
+   */
+  | { kind: 'remaining'; duration: string; urgent: boolean }
+  | { kind: 'closed' }
+  | { kind: 'unreadable' }
+
+/**
+ * 0인 자리는 생략한다 — `0일 3시간 12분` 이 아니라 `3시간 12분`.
+ *
+ * 분까지만 센다. 초를 보여주면 1초마다 글자가 바뀌어 목록 전체가 깜빡이는 것처럼 읽힌다.
+ * 대신 1분이 채 안 남았을 때 `0분` 이라고 쓰지 않는다 — 아직 걸 수 있는 상태다.
+ */
+function formatDuration(left: number): string {
+  const days = Math.floor(left / DAY_MS)
+  const hours = Math.floor((left % DAY_MS) / HOUR_MS)
+  const minutes = Math.floor((left % HOUR_MS) / MINUTE_MS)
+
+  if (days === 0 && hours === 0 && minutes === 0) return '1분 미만'
+
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days}일`)
+  if (hours > 0) parts.push(`${hours}시간`)
+  if (minutes > 0) parts.push(`${minutes}분`)
+
+  return parts.join(' ')
+}
+
+/**
+ * 마감까지 남은 시간 (S15P21A503-528).
+ *
+ * 목록 카드가 `2026. 10. 2. 오후 5:59` 대신 `3시간 12분` 을 보여주기 위한 계산이다.
+ * 절대 시각은 급한지 아닌지를 바로 알려주지 못한다.
+ *
+ * 🔴 **`features/betting-events/lib/remainingTime.ts` 에 있던 것을 여기로 옮겼다**
+ * (S15P21A503-692). 응모 목록도 같은 카운트다운을 쓰게 되면서 그대로 두면 feature 가
+ * feature 를 가져온다. 이 함수는 ISO 문자열과 `now` 만 받고 도메인을 모르므로 시각을
+ * 다루는 이 파일이 제자리다 — 무엇보다 **12시간 경계와 표기 규칙이 두 벌로 갈라지면 같은
+ * 급함이 두 화면에서 다르게 읽힌다.**
+ *
+ * ⚠️ **어느 시각을 세는지는 부르는 쪽이 고른다.** 베팅은 `displayClosesAt` 이다 —
+ * `closesAt` 으로 세면 실제로는 참가할 수 없는 시간까지 남은 것처럼 보여 준다(둘 사이는
+ * 막판 베팅을 체인에 밀어 넣는 여유 구간이고, 그 폭은 환경마다 달라 백엔드가 계산한다).
+ * 응모는 그 구간이 없어 `closesAt` 그대로다.
+ *
+ * `now` 를 인자로 받는다. 함수가 직접 `Date.now()` 를 부르면 화면이 언제 다시 그려지는지를
+ * 이 파일이 정하게 되고, 카드마다 값이 미세하게 어긋난다.
+ */
+export function remainingTime(closesAt: string, now: number): RemainingTime {
+  const target = new Date(closesAt).getTime()
+  if (Number.isNaN(target)) return { kind: 'unreadable' }
+
+  const left = target - now
+  if (left <= 0) return { kind: 'closed' }
+
+  return { kind: 'remaining', duration: formatDuration(left), urgent: left < URGENT_MS }
 }

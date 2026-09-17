@@ -18,6 +18,7 @@ import {
   type MyBalance,
   type MyProfile,
   type SignUpRequest,
+  type UpdateMyProfileRequest,
   type WalletNonce,
 } from '@/features/auth/model/types'
 
@@ -31,7 +32,19 @@ type MockUser = {
   nickname: string
   walletAddress: string
   role: 'USER' | 'ADMIN'
-  address: string
+  /**
+   * 🔴 **`null` 인 씨앗이 하나 있어야 한다** (S15P21A503-652). 가입 화면이 주소를 묻지 않게
+   * 되면서 주소 없는 회원이 생기는데, 전부 값을 채워 두면 **"없으면 행을 그리지 않는다"**
+   * 를 눌러 볼 자리가 사라진다. 반대로 전부 `null` 로 바꾸면 **"있으면 보인다"** 를 잃는다.
+   */
+  address: string | null
+  /**
+   * 응원 구단 코드. `null` 이 미선택이다 (S15P21A503-725).
+   *
+   * **씨앗을 섞어 둔다** — 전부 값이 있으면 "미선택 회원" 화면을, 전부 `null` 이면
+   * "고른 회원" 화면을 확인할 자리가 사라진다.
+   */
+  supportedTeam: string | null
   email: string
   phone: string
   pointBalance: string
@@ -43,6 +56,14 @@ type MockUser = {
    */
   withdrawableBalance: string
   mileageBalance: string
+  /**
+   * 오늘(KST) 이미 충전한 금액 (S15P21A503-666).
+   *
+   * 🔴 **`null` 은 "0" 이 아니라 "서버가 이 칸을 안 준다"** 는 뜻이다. 일일 한도 네 칸이
+   * 응답에서 통째로 빠진 배포를 목업에서 눌러 보려고 둔 씨앗이다 — 그 경우 화면은
+   * 막히지 않고 정적 상한만 적용해야 한다(완료 기준 3).
+   */
+  dailyCharged: string | null
 }
 
 const MOCK_PASSWORD = 'password1'
@@ -67,10 +88,13 @@ const MOCK_USERS: MockUser[] = [
     address: '서울특별시 강남구 테헤란로 212',
     email: 'yebin@example.com',
     phone: '010-1111-1111',
+    supportedTeam: 'LG',
     pointBalance: '12000',
     // 지금 실서버와 같은 상태 — Soft 가 0 이라 두 값이 같다.
     withdrawableBalance: '12000',
     mileageBalance: '1200',
+    // 오늘 아직 충전하지 않았다 — 잔여가 한도 전액(100,000)이다.
+    dailyCharged: '0',
   },
   {
     userId: 'user_002',
@@ -79,12 +103,17 @@ const MOCK_USERS: MockUser[] = [
     nickname: '초코송이',
     walletAddress: '0x2222222222222222222222222222222222222222',
     role: 'USER',
-    address: '부산광역시 해운대구 센텀중앙로 90',
+    // 🔴 주소 없는 회원. 내 정보에서 주소 행이 통째로 빠지는 것을 이 계정으로 확인한다.
+    address: null,
+    // 🔴 미선택 회원. 구단 칸이 비어 있는 화면을 이 계정으로 본다.
+    supportedTeam: null,
     email: 'dohyun@example.com',
     phone: '010-2222-2222',
     pointBalance: '0',
     withdrawableBalance: '0',
     mileageBalance: '0',
+    // 🔴 오늘 한도를 다 썼다. 버튼이 잠기고 "내일 0시에 초기화" 안내가 뜨는 계정이다.
+    dailyCharged: '100000',
   },
   /*
     실제 MetaMask 로 "일치" 를 볼 수 있는 유일한 계정.
@@ -105,6 +134,7 @@ const MOCK_USERS: MockUser[] = [
     walletAddress: '0x8c5536fed2981732808d91554c7ff09a1f159d0c',
     role: 'USER',
     address: '서울특별시 강남구 테헤란로 212',
+    supportedTeam: '한화',
     email: 'wallet@example.com',
     phone: '010-3333-3333',
     pointBalance: '50000',
@@ -115,6 +145,11 @@ const MOCK_USERS: MockUser[] = [
     */
     withdrawableBalance: '30000',
     mileageBalance: '3000',
+    /*
+      🔴 **잔여가 40,000 인 계정이다.** `+10만` 을 눌러도 40,000 에서 잘리는 것을 확인하는
+      자리다 (S15P21A503-666 검증 1). 지갑 일치까지 볼 수 있는 유일한 계정이라 여기에 뒀다.
+    */
+    dailyCharged: '60000',
   },
   {
     userId: 'admin_001',
@@ -124,11 +159,15 @@ const MOCK_USERS: MockUser[] = [
     walletAddress: '0x9999999999999999999999999999999999999999',
     role: 'ADMIN',
     address: '서울특별시 강남구 역삼로 1',
+    supportedTeam: null,
     email: 'admin@example.com',
     phone: '010-9999-9999',
     pointBalance: '0',
     withdrawableBalance: '0',
     mileageBalance: '0',
+    // 🔴 **서버가 한도 칸을 안 주는 배포**를 흉내 낸다 (완료 기준 3). 화면이 깨지지 않고
+    // 정적 상한(100,000)만 적용되어야 한다.
+    dailyCharged: null,
   },
 ]
 
@@ -146,11 +185,30 @@ function toWireProfile(user: MockUser): unknown {
   return {
     ...(toWireUser(user) as Record<string, unknown>),
     address: user.address,
+    supportedTeam: user.supportedTeam,
     email: user.email,
     phone: user.phone,
     pointBalance: user.pointBalance,
     mileageBalance: user.mileageBalance,
   }
+}
+
+/** 백엔드의 `DAILY_CHARGE_MAX_PER_USER` 기본값과 같은 값. */
+const MOCK_DAILY_CHARGE_LIMIT = '100000'
+
+/**
+ * 다음 **KST 자정**의 ISO 8601 시각.
+ *
+ * 서버가 `kstDayStart` 로 경계를 잡으므로 목업도 같은 경계를 만든다. 브라우저 시간대와
+ * 무관하게 계산해야 해서 UTC 밀리초에 +9시간을 더해 날짜를 자른다.
+ */
+function nextKstMidnight(): string {
+  const KST_OFFSET_MS = 9 * 60 * 60 * 1000
+  const DAY_MS = 24 * 60 * 60 * 1000
+  const kstNow = Date.now() + KST_OFFSET_MS
+  const nextKstDayStart = Math.floor(kstNow / DAY_MS) * DAY_MS + DAY_MS
+
+  return new Date(nextKstDayStart - KST_OFFSET_MS).toISOString()
 }
 
 /**
@@ -160,12 +218,27 @@ function toWireProfile(user: MockUser): unknown {
  * 밖으로 나갈 때는 서버가 쓰는 `availableForWithdraw` 가 된다. 목업도 실제 파서를 거쳐야
  * 연동 시점에 검증 안 된 채로 붙는 일이 없다.
  *
- * 서버는 열 칸을 주지만 파서가 두 칸만 보므로 두 칸만 만든다.
+ * 서버는 열 칸을 주지만 파서가 보는 것만 만든다 — 두 잔액과 일일 충전 한도 네 칸이다.
+ * 🔴 **`dailyCharged` 가 `null` 인 씨앗은 그 네 칸을 통째로 뺀다** (S15P21A503-666).
  */
 function toWireBalance(user: MockUser): unknown {
-  return {
+  const balance = {
     availableForBet: user.pointBalance,
     availableForWithdraw: user.withdrawableBalance,
+  }
+  if (user.dailyCharged === null) return balance
+
+  const limit = BigInt(MOCK_DAILY_CHARGE_LIMIT)
+  const charged = BigInt(user.dailyCharged)
+  // 서버도 음수를 내리지 않는다. 한도를 낮춘 직후에는 쓴 금액이 한도를 넘을 수 있다.
+  const remaining = charged >= limit ? 0n : limit - charged
+
+  return {
+    ...balance,
+    dailyChargeLimit: MOCK_DAILY_CHARGE_LIMIT,
+    dailyCharged: user.dailyCharged,
+    dailyChargeRemaining: remaining.toString(),
+    dailyChargeResetAt: nextKstMidnight(),
   }
 }
 
@@ -268,6 +341,15 @@ export class MockAuthAdapter implements AuthAdapter {
         '이미 다른 계정에 연결된 지갑입니다.',
       )
     }
+    /*
+      동의 버전(`agreedTermsVersion`·`agreedPrivacyVersion`)을 **검사하지 않는다**
+      (S15P21A503-726). 실서버는 `@IsIn` 으로 현재 버전 하나만 받고 구버전·누락을 400 으로
+      막는데(S15P21A503-722), 목업에 그 관문을 흉내 내면 상수를 두 벌 들게 된다.
+
+      🔴 **그래서 "동의를 안 보내도 가입되는" 경로는 목업에서만 성립한다.** 실서버 연동
+      확인이 따로 필요하다.
+    */
+
     // 목업은 서명에서 주소를 복구하지 않는다. 논스가 만료됐는지만 본다 —
     // 실제 서버도 저장소 없이 논스 안의 exp 로 판단하므로 "이미 쓴 논스"라는 개념이 없다.
     if (isNonceExpired(request.nonce)) {
@@ -288,13 +370,17 @@ export class MockAuthAdapter implements AuthAdapter {
       nickname: request.nickname,
       walletAddress: address,
       role: 'USER',
-      address: request.address,
       email: request.email,
       phone: request.phone,
+      // 화면이 더는 주소를 받지 않는다 (S15P21A503-652). 서버도 키가 없으면 NULL 로 넣는다.
+      address: null,
+      // 키가 없으면 미선택이다 — 서버도 같다 (S15P21A503-619).
+      supportedTeam: request.supportedTeam ?? null,
       // 가입 시 재화를 지급하지 않는다.
       pointBalance: '0',
       withdrawableBalance: '0',
       mileageBalance: '0',
+      dailyCharged: '0',
     }
     MOCK_USERS.push(created)
 
@@ -345,6 +431,42 @@ export class MockAuthAdapter implements AuthAdapter {
 
     const user = findMockUserByAccessToken()
     if (!user) throw new ApiError('UNAUTHORIZED', 401)
+
+    return parseMyProfile(toWireProfile(user))
+  }
+
+  /**
+   * 내 정보 수정 (S15P21A503-730). **보낸 칸만 바꾼다** — 실서버의 PATCH 와 같다.
+   *
+   * 🔴 **닉네임 중복 409 를 재현한다.** 이것이 화면에서 확인해야 하는 실패 경로인데
+   * (완료 기준 4), 목업이 성공만 돌려주면 그 화면을 한 번도 못 본다. `-647` 에서 목업에
+   * 없는 조합 때문에 완료 기준 하나를 코드 검수로만 닫았던 것과 같은 자리다.
+   *
+   * ⚠️ **빈 문자열·미변경 400 은 흉내 내지 않는다.** 화면이 그 요청을 만들지 않게 막는
+   * 것이 이 티켓의 설계이고(항목별 편집), 목업에 관문을 또 두면 규칙이 두 곳이 된다.
+   */
+  async updateMyProfile(_userId: string, request: UpdateMyProfileRequest): Promise<MyProfile> {
+    await Promise.resolve()
+
+    const user = findMockUserByAccessToken()
+    if (!user) throw new ApiError('UNAUTHORIZED', 401)
+
+    // 자기 것을 그대로 다시 보내는 것은 통과한다 — 실서버와 같다.
+    if (request.nickname !== undefined && request.nickname !== user.nickname) {
+      if (findByField('nickname', request.nickname)) {
+        throw new ApiError(
+          AUTH_ERROR_CODES.USER_NICKNAME_DUPLICATED,
+          409,
+          '이미 사용 중인 닉네임입니다.',
+        )
+      }
+      user.nickname = request.nickname
+    }
+
+    // `null` 이 "지움" 이라 `undefined` 와 갈라야 한다. `??` 를 쓰면 null 이 무시된다.
+    if (request.supportedTeam !== undefined) user.supportedTeam = request.supportedTeam
+    if (request.email !== undefined) user.email = request.email
+    if (request.phone !== undefined) user.phone = request.phone
 
     return parseMyProfile(toWireProfile(user))
   }

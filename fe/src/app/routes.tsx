@@ -15,7 +15,7 @@ import {
   PublicEventList,
   PublicEventDetail,
 } from '@/features/betting-events'
-import { MyBetsPage, PlaceBetPage } from '@/features/bets'
+import { MyBetsPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
 import { ChargeConfirmPage, ChargePage, ChargeResultPage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
@@ -66,15 +66,6 @@ export default function AppRoutes() {
       />
       {/* 결과는 **비로그인도 본다.** 공개 명단이라 가드를 씌우지 않는다. */}
       <Route path={ROUTE_PATHS.raffleResult} element={<RaffleResultPage />} />
-      {/* 베팅은 로그인과 바인딩 지갑이 필요하다. 조회(목록·상세)와 달리 가드를 씌운다. */}
-      <Route
-        path={ROUTE_PATHS.eventBet}
-        element={
-          <AuthRouteGuard>
-            <PlaceBetPage />
-          </AuthRouteGuard>
-        }
-      />
       <Route
         path={ROUTE_PATHS.me}
         element={

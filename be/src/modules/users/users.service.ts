@@ -1,7 +1,7 @@
 /**
  * @file users.service.ts
- * @description 사용자 프로필 조회 및 계정 관련 비즈니스 로직 서비스.
- * 사용자 상세 정보, 연락처, 지갑 주소 및 포인트/마일리지 잔액 조회를 담당한다.
+ * @description 사용자 프로필 조회·수정 및 계정 관련 비즈니스 로직 서비스.
+ * 사용자 상세 정보, 연락처, 지갑 주소 및 포인트/마일리지 잔액 조회와 연락처 네 필드의 부분 수정을 담당한다.
  */
 
 import { HttpStatus, Injectable } from '@nestjs/common';
@@ -13,9 +13,12 @@ import {
   availableForWithdraw,
   type BalanceColumns,
 } from '../../balance/ledger';
+import { chargedAmountSince } from '../../balance/ledger';
 import type { Env } from '../../common/config/env.schema';
+import { kstDayStart, kstNextDayStart } from '../../common/time/kst';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
+import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import {
   DEFAULT_PAGE,
@@ -25,10 +28,42 @@ import type { ListMyMileageGrantsQueryDto } from './dto/list-my-mileage-grants.q
 import type { MyBalanceResponseDto } from './dto/my-balance.response.dto';
 import type { MyProfileResponseDto } from './dto/my-profile.response.dto';
 import type { MyMileageGrantsPageDto } from './dto/my-mileage-grants.response.dto';
+import type { UpdateMyProfileRequestDto } from './dto/update-my-profile.request.dto';
 
 // 문자열 리터럴을 직접 쓰지 않는다 — `@app/shared` 가 상태값의 단일 정본이다.
 const CHARGE = POINT_DIRECTIONS[0];
 const PAID = CHARGE_STATUSES[1];
+
+/**
+ * 프로필 응답에 싣는 컬럼. 조회와 수정이 **같은 목록을 써야** 두 경로의 응답이 갈리지 않는다.
+ */
+const PROFILE_SELECT = {
+  id: true,
+  nickname: true,
+  walletAddress: true,
+  role: true,
+  supportedTeam: true,
+  address: true,
+  email: true,
+  phone: true,
+  ...BALANCE_SELECT,
+  mileageBalance: true,
+} as const;
+
+/** {@link PROFILE_SELECT} 가 꺼내 오는 행. */
+type ProfileRow = {
+  id: bigint;
+  nickname: string;
+  walletAddress: string;
+  role: string;
+  /** 고르지 않았으면 NULL 이다 (S15P21A503-617·620). */
+  supportedTeam: string | null;
+  /** 가입 때 받지 않으므로 `PATCH` 로 채우기 전까지 NULL 이다 (S15P21A503-651). */
+  address: string | null;
+  email: string;
+  phone: string;
+  mileageBalance: bigint;
+} & BalanceColumns;
 
 /**
  * 사용자 계정 및 프로필 서비스.
@@ -51,32 +86,126 @@ export class UsersService {
   async getMyProfile(userId: string): Promise<MyProfileResponseDto> {
     const user = await this.prisma.user.findUnique({
       where: { id: BigInt(userId) },
-      select: {
-        id: true,
-        nickname: true,
-        walletAddress: true,
-        role: true,
-        address: true,
-        email: true,
-        phone: true,
-        ...BALANCE_SELECT,
-        mileageBalance: true,
-      },
+      select: PROFILE_SELECT,
     });
 
-    if (user === null) {
+    if (user === null) throw this.sessionGone();
+
+    return this.toProfileResponse(user);
+  }
+
+  /**
+   * 내 정보를 부분 수정한다 (S15P21A503-621).
+   *
+   * ## 보낸 칸만 바뀐다
+   *
+   * DTO 의 다섯 칸이 전부 선택이므로 `data` 에 그대로 넘기면 Prisma 가 `undefined` 인 칸을
+   * 건너뛴다. 빠진 칸은 그대로 남는다.
+   *
+   * 🔴 **`supportedTeam` 만 예외다** (S15P21A503-665). 그 칸은 nullable 이라 `null` 을
+   * 보내면 **지운다** — 가르는 것은 Prisma 다(`undefined` 는 생략, `null` 은 기록).
+   * 나머지 넷은 `NOT NULL` 이라 `null` 이 애초에 유효한 입력이 아니다.
+   *
+   * ## 빈 바디를 거절하는 이유
+   *
+   * 모든 칸이 `@IsOptional` 이라 `{}` 는 `ValidationPipe` 를 통과한다. 그대로 두면 아무것도
+   * 바꾸지 않는 `UPDATE` 가 나가 `updatedAt` 만 밀린다. 화면이 실수로 빈 폼을 보낸 것이므로
+   * 조용히 200 을 주는 것보다 알려 주는 편이 낫다.
+   *
+   * ## 🔴 `P2002` 를 닉네임 중복으로 **단정한다**
+   *
+   * 이 메서드가 건드리는 다섯 칸 중 UNIQUE 는 `nickname` 하나뿐이다 — `email` 은 스키마가
+   * *"연락처 성격이라 인증·UNIQUE 없음"* 으로 정했고 `address`·`phone` 도 마찬가지다.
+   * 그래서 어느 컬럼이 터졌는지 가려낼 필요가 없다.
+   *
+   * ⚠️ **이 단정은 UNIQUE 칸이 하나 더 늘면 깨진다.** 그때는 어느 칸인지 가려내야 한다.
+   * `auth.service.ts` 에 같은 일을 하는 `duplicatedField()` 가 있지만 **가져올 수 없다** —
+   * depcruise 의 `no-cross-module-import` 가 모듈 간 직접 import 를 막는다. 공통이 필요해지는
+   * 시점이 그 헬퍼를 `common/` 으로 올릴 시점이다.
+   *
+   * 미리 `findUnique` 로 중복을 확인하지 않는다. 확인과 `UPDATE` 사이에 남이 그 닉네임을
+   * 가져갈 수 있어 어차피 `P2002` 를 잡아야 한다 — 판정은 DB 가 한다.
+   *
+   * @param userId 수정 대상 사용자의 DB ID (BigInt 문자열). **세션 값이지 경로 값이 아니다**
+   * @param request 수정할 필드. 보낸 것만 반영된다
+   * @returns 수정이 반영된 프로필 상세 DTO
+   * @throws {AppException} 400 바꿀 필드가 하나도 없는 경우
+   * @throws {AppException} 401 사용자가 DB 에 존재하지 않는 경우
+   * @throws {AppException} 409 닉네임이 이미 다른 사용자의 것인 경우
+   */
+  async updateMyProfile(
+    userId: string,
+    request: UpdateMyProfileRequestDto,
+  ): Promise<MyProfileResponseDto> {
+    if (Object.values(request).every((value) => value === undefined)) {
       throw new AppException(
-        ERROR_CODES.UNAUTHORIZED,
-        HttpStatus.UNAUTHORIZED,
-        '로그인이 필요합니다.',
+        ERROR_CODES.VALIDATION_FAILED,
+        HttpStatus.BAD_REQUEST,
+        '수정할 항목이 없습니다.',
       );
     }
 
+    try {
+      const user = await this.prisma.user.update({
+        where: { id: BigInt(userId) },
+        data: request,
+        select: PROFILE_SELECT,
+      });
+
+      return this.toProfileResponse(user);
+    } catch (cause) {
+      throw this.toUpdateError(cause);
+    }
+  }
+
+  /**
+   * 수정 중 발생한 Prisma 예외를 도메인 예외로 바꾼다. 나머지는 원본 그대로 올려보낸다.
+   *
+   * @param cause 원본 발생 예외
+   * @returns 정제된 AppException 또는 원본 예외
+   */
+  private toUpdateError(cause: unknown): unknown {
+    if (!(cause instanceof Prisma.PrismaClientKnownRequestError)) return cause;
+
+    // 수정 대상 행이 없다. 토큰은 유효한데 계정이 사라진 상태라 조회와 같은 판단을 한다.
+    if (cause.code === 'P2025') return this.sessionGone();
+
+    if (cause.code === 'P2002') {
+      return new AppException(
+        ERROR_CODES.USER_NICKNAME_DUPLICATED,
+        HttpStatus.CONFLICT,
+        '이미 사용 중인 닉네임입니다.',
+      );
+    }
+
+    return cause;
+  }
+
+  /**
+   * 토큰은 통과했는데 계정 행이 없을 때의 예외.
+   *
+   * 404 가 아니라 401 인 것은 **남의 계정을 찾는 상황이 아니기 때문**이다 — 가드가 이미
+   * 본인임을 확인했으므로, 행이 없다는 것은 세션이 가리키는 계정이 사라졌다는 뜻이다.
+   */
+  private sessionGone(): AppException {
+    return new AppException(
+      ERROR_CODES.UNAUTHORIZED,
+      HttpStatus.UNAUTHORIZED,
+      '로그인이 필요합니다.',
+    );
+  }
+
+  /**
+   * 프로필 행을 응답 DTO 로 옮긴다. **조회와 수정이 이 한 곳을 같이 쓴다** — 두 벌로 두면
+   * 필드가 하나 늘 때 한쪽만 고쳐져 화면이 부르는 메서드에 따라 다른 모양을 받는다.
+   */
+  private toProfileResponse(user: ProfileRow): MyProfileResponseDto {
     return {
       userId: user.id.toString(),
       nickname: user.nickname,
       walletAddress: user.walletAddress,
       role: user.role,
+      supportedTeam: user.supportedTeam,
       address: user.address,
       email: user.email,
       phone: user.phone,
@@ -118,7 +247,13 @@ export class UsersService {
   async getMyBalance(userId: string): Promise<MyBalanceResponseDto> {
     const id = BigInt(userId);
 
-    const [user, softPendingCount] = await Promise.all([
+    // 🔴 **시각을 한 번만 잡는다** (S15P21A503-649). 하루의 시작과 리셋 시각을 각각
+    // 계산하면 자정 직전 요청에서 둘이 다른 날을 가리켜 *"오늘 사용액은 0 인데 리셋은
+    // 이미 지났다"* 같은 조합이 나간다. 충전 쪽 `softGrantLimits()` 도 같은 처리를 한다.
+    const now = new Date();
+    const dayStart = kstDayStart(now);
+
+    const [user, softPendingCount, dailyCharged] = await Promise.all([
       this.prisma.user.findUnique({
         where: { id },
         select: BALANCE_SELECT,
@@ -128,6 +263,10 @@ export class UsersService {
       this.prisma.pointTransaction.count({
         where: { userId: id, direction: CHARGE, status: PAID },
       }),
+      // 🔴 **충전 판정과 같은 함수를 쓴다** — 질의를 여기 다시 적으면 조건이 갈릴 수 있고,
+      // 갈리는 순간 화면이 "남았다"고 한 금액이 서버에서 거절된다(그 거절은 환불이 필요한
+      // 실패다). 제외할 줄이 없으므로 네 번째 인자를 넘기지 않는다.
+      chargedAmountSince(this.prisma, id, dayStart),
     ]);
 
     if (user === null) {
@@ -138,18 +277,30 @@ export class UsersService {
       );
     }
 
-    return this.toBalanceResponse(user, softPendingCount);
+    return this.toBalanceResponse(user, softPendingCount, dailyCharged, now);
   }
 
   /**
    * 네 칸을 응답으로 옮긴다. **금액은 전부 문자열이고 건수만 숫자다** — `BIGINT` 를
-   * JSON number 로 내보내면 정밀도를 잃는다(`api_convention.md` §5).
+   * JSON number 로 내보내면 정밀도를 잃는다(`api_convention.md` §5). 시각은 ISO 8601 이다.
+   *
+   * @param dailyCharged 오늘(KST) 지급된 충전의 합
+   * @param now 호출자가 잡은 기준 시각. **여기서 다시 `new Date()` 를 부르지 않는다**
    */
   private toBalanceResponse(
     balance: BalanceColumns,
     softPendingCount: number,
+    dailyCharged: bigint,
+    now: Date,
   ): MyBalanceResponseDto {
     const forBet = availableForBet(balance);
+    const dailyLimit = BigInt(
+      this.config.get('DAILY_CHARGE_MAX_PER_USER', { infer: true }),
+    );
+    // ⚠️ **0 에서 자른다.** 운영이 한도를 내리면 이미 쓴 금액이 한도를 넘을 수 있고,
+    // 그대로 빼면 음수 금액 문자열이 화면으로 나간다.
+    const remaining =
+      dailyLimit > dailyCharged ? dailyLimit - dailyCharged : 0n;
 
     return {
       // 같은 수를 두 이름으로 준다. 기존 이름(`pointBalance`)은 프론트가 새 이름으로
@@ -168,6 +319,10 @@ export class UsersService {
       softPendingLimit: this.config.get('SOFT_PENDING_MAX_COUNT', {
         infer: true,
       }),
+      dailyChargeLimit: dailyLimit.toString(),
+      dailyCharged: dailyCharged.toString(),
+      dailyChargeRemaining: remaining.toString(),
+      dailyChargeResetAt: kstNextDayStart(now).toISOString(),
     };
   }
 

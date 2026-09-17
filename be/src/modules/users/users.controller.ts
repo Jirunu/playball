@@ -1,10 +1,10 @@
 /**
  * @file users.controller.ts
  * @description 사용자 프로필 및 계정 관련 API 컨트롤러.
- * 현재 인증된 사용자의 마이페이지 프로필 상세 정보를 조회하는 엔드포인트를 제공한다.
+ * 현재 인증된 사용자의 마이페이지 프로필 상세 정보를 조회하고 연락처 네 필드를 수정하는 엔드포인트를 제공한다.
  */
 
-import { Controller, Get, Query } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -18,6 +18,7 @@ import { ListMyMileageGrantsQueryDto } from './dto/list-my-mileage-grants.query.
 import { MyBalanceResponseDto } from './dto/my-balance.response.dto';
 import { MyMileageGrantsPageDto } from './dto/my-mileage-grants.response.dto';
 import { MyProfileResponseDto } from './dto/my-profile.response.dto';
+import { UpdateMyProfileRequestDto } from './dto/update-my-profile.request.dto';
 import { UsersService } from './users.service';
 
 /**
@@ -60,10 +61,14 @@ export class UsersController {
     description:
       '로그인한 사용자의 회원정보·바인딩 지갑·잔액 2종을 돌려준다. **지갑 주소는 소문자이고 ' +
       '잔액은 문자열이다.** 신규 회원의 잔액은 둘 다 `"0"` 이다 — 가입은 포인트·마일리지를 ' +
-      '지급하지 않는다.',
+      '지급하지 않는다.\n\n' +
+      '⚠️ **주소는 `null` 일 수 있다** (S15P21A503-651). 가입 단계에서 받지 않게 바뀌어, ' +
+      '그 뒤 가입한 회원은 `PATCH` 로 채우기 전까지 비어 있다. 이메일·전화번호는 필수라 ' +
+      '항상 문자열이다.',
   })
   @ApiEnvelope(MyProfileResponseDto, {
-    description: '조회 성공. 아홉 필드가 모두 실린다',
+    description:
+      '조회 성공. 아홉 필드가 모두 실린다 (주소는 `null` 일 수 있다)',
   })
   @ApiErrorEnvelope(
     400,
@@ -84,10 +89,60 @@ export class UsersController {
   }
 
   /**
-   * 잔액만 조회한다 (S15P21A503-356).
+   * 로그인한 본인의 연락처 정보를 부분 수정한다 (S15P21A503-621).
+   *
+   * **저장소의 첫 `PATCH` 다.** 인터셉터·예외 필터·검증 파이프는 모두 메서드를 가리지
+   * 않으므로 추가 설정이 없다. 그 가정은 `be/test/profile-update.e2e-spec.ts` 가 봉투를
+   * 실제로 확인해 고정한다.
+   *
+   * 🔴 **경로의 `userId` 를 서비스에 넘기지 않는다.** 조회 세 개와 같이 `@CurrentUser()`
+   * 의 세션 값을 쓴다 — 이것은 쓰기라서 가드에 구멍이 나면 남의 데이터 **변조**가 된다.
    *
    * @param user 현재 인증된 사용자 컨텍스트
-   * @returns 잔액 네 칸 · 파생 두 값 · 한도 세 값
+   * @param request 수정할 필드. 보낸 것만 반영된다
+   * @returns 수정이 반영된 프로필 상세 DTO
+   */
+  @Patch()
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '내 정보 수정',
+    description:
+      '**보낸 필드만 바뀐다.** 넷 다 선택이고, 빠뜨린 칸은 그대로 남는다.\n\n' +
+      '🔴 **지갑 주소 · 로그인 아이디 · 권한 · 잔액은 바꿀 수 없다.** 요청 바디에 실으면 ' +
+      '스펙에 없는 필드라 **400** 이다 — 조용히 무시하지 않는다. 지갑은 가입 때 바인딩한 ' +
+      '뒤 불변이고, 그것을 강제하는 수단이 *"바꾸는 경로를 두지 않는 것"* 이다.\n\n' +
+      '비밀번호는 여기서 바꾸지 않는다(S15P21A503-650). 바꾸면 모든 기기가 로그아웃되므로 ' +
+      '연락처 수정과 부작용이 다르다.\n\n' +
+      '응답은 `GET /users/{userId}` 와 **같은 아홉 필드**다 — 수정 직후 다시 조회하지 않아도 된다.',
+  })
+  @ApiEnvelope(MyProfileResponseDto, {
+    description: '수정 성공. 반영된 뒤의 아홉 필드가 모두 실린다',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '필드 형식이 틀렸거나, **바꿀 항목이 하나도 없거나**, 수정할 수 없는 필드를 보냈거나, `userId` 형식이 틀렸다(VALIDATION_FAILED)',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 위조·만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). **존재하지 않는 ID 도 같은 403 이다**. 관리자도 예외가 없다',
+  )
+  @ApiErrorEnvelope(
+    409,
+    '닉네임이 이미 다른 사용자의 것이다(USER_NICKNAME_DUPLICATED). **자기 닉네임을 그대로 다시 보내는 것은 통과한다**',
+  )
+  updateMyProfile(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() request: UpdateMyProfileRequestDto,
+  ): Promise<MyProfileResponseDto> {
+    return this.usersService.updateMyProfile(user.userId, request);
+  }
+
+  /**
+   * 잔액만 조회한다 (S15P21A503-356 · 649).
+   *
+   * @param user 현재 인증된 사용자 컨텍스트
+   * @returns 잔액 네 칸 · 파생 두 값 · 한도 네 값 · 일일 사용 현황 세 값
    */
   @Get('balance')
   @ApiBearerAuth()
@@ -102,10 +157,13 @@ export class UsersController {
       '소각할 수 없다.\n\n' +
       '`pointBalance` 는 `availableForBet` 과 같은 값이다. `GET /users/{userId}` 와의 호환을 위해 ' +
       '두 이름을 함께 준다.\n\n' +
-      '**금액은 전부 문자열, 건수 둘만 숫자다.**',
+      '🔴 **한도가 셋이고 풀리는 시점이 다르다.** `softLimit`·`softPendingLimit` 은 민팅이 ' +
+      '확정되면 풀리지만 `dailyChargeLimit` 은 **자정(KST)까지 유지된다.** 기본값이 같아서 ' +
+      '헷갈리기 쉽다 — 화면이 *"언제 다시 되나"* 를 말하려면 `dailyChargeResetAt` 을 쓴다.\n\n' +
+      '**금액은 전부 문자열, 건수 둘만 숫자, 시각은 ISO 8601 이다.**',
   })
   @ApiEnvelope(MyBalanceResponseDto, {
-    description: '조회 성공. 열 필드가 모두 실린다',
+    description: '조회 성공. 열네 필드가 모두 실린다',
   })
   @ApiErrorEnvelope(
     400,

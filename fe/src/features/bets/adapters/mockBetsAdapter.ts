@@ -139,6 +139,7 @@ function mockMyBetRows(): unknown[] {
       | 'no-payout'
       | 'no-winner'
       | 'cancelled-refund'
+      | 'accepted'
       | 'claiming'
       | 'claimed',
     settledAt: string,
@@ -214,6 +215,28 @@ function mockMyBetRows(): unknown[] {
         claimTxHash: null,
       } as const
     }
+    /*
+      접수됐지만 아직 체인에 안 보낸 상태 (S15P21A503-693 이 만든 큐 단계).
+
+      🔴 **시드가 없어서 버그가 숨어 있었다** (S15P21A503-734). `CLAIM_LINK_LABELS` 에
+      `ACCEPTED` 가 빠져 있어 배지는 "수령 처리 중" 인데 들어갈 버튼이 없는 카드가 됐는데,
+      목업이 이 상태를 한 번도 만들지 않아 로컬에서 드러나지 않았다. **목업이 서버 상태
+      집합을 덜 덮으면 그만큼이 BE 붙는 날로 미뤄진다.**
+
+      `claiming` 과 한 곳만 다르다 — 아직 안 보냈으니 `claimTxHash` 가 없다.
+    */
+    if (kind === 'accepted') {
+      return {
+        eventStatus: 'SETTLED',
+        winningOptionIndex,
+        settledAt,
+        payoutAmount: '2375',
+        isHit: true,
+        claimStatus: 'ACCEPTED',
+        claimedAt: null,
+        claimTxHash: null,
+      } as const
+    }
     if (kind === 'claiming') {
       return {
         eventStatus: 'SETTLED',
@@ -254,12 +277,18 @@ function mockMyBetRows(): unknown[] {
     } as const
   }
 
+  /*
+    ⚠️ **53~57 은 제목·라벨을 여기 적어 둘 수밖에 없다.** 그 번호들은 목록 목업의 인라인
+    씨앗이라 `MOCK_PAST_EVENTS` 에 없고, 씨앗 파일에서 읽을 수단이 없다. 대신 **목록과
+    글자가 같아야 한다** — 제목은 BE 형식 `M/D {원정} vs {홈}` 이고 선택지는 `0` 이 원정이다
+    (S15P21A503-590). 52 부터는 씨앗에서 읽는다.
+  */
   const rows: unknown[] = [
     {
       eventId: '57',
-      eventTitle: '두산 베어스 vs LG 트윈스',
+      eventTitle: '9/30 두산 vs LG',
       optionIndex: 0,
-      optionLabel: '두산 베어스 승',
+      optionLabel: '두산',
       amount: '3000',
       betStatus: 'QUEUED',
       createdAt: minutesAgo(1),
@@ -271,9 +300,9 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '56',
-      eventTitle: '삼성 라이온즈 vs KIA 타이거즈',
+      eventTitle: '9/28 삼성 vs KIA',
       optionIndex: 1,
-      optionLabel: 'KIA 타이거즈 승',
+      optionLabel: 'KIA',
       amount: '1000',
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(45),
@@ -284,9 +313,9 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '55',
-      eventTitle: '롯데 자이언츠 vs 한화 이글스',
+      eventTitle: '8/20 롯데 vs 한화',
       optionIndex: 1,
-      optionLabel: '한화 이글스 승',
+      optionLabel: '한화',
       amount: '500',
       betStatus: 'REJECTED',
       createdAt: minutesAgo(120),
@@ -302,9 +331,9 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '54',
-      eventTitle: 'NC 다이노스 vs KT 위즈',
+      eventTitle: '8/14 NC vs KT',
       optionIndex: 0,
-      optionLabel: 'NC 다이노스 승',
+      optionLabel: 'NC',
       amount: '2000',
       betStatus: 'REJECTED',
       createdAt: minutesAgo(200),
@@ -317,9 +346,9 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '53',
-      eventTitle: '키움 히어로즈 vs SSG 랜더스',
+      eventTitle: '8/31 키움 vs SSG',
       optionIndex: 0,
-      optionLabel: '키움 히어로즈 승',
+      optionLabel: '키움',
       amount: '1500',
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(240),
@@ -330,9 +359,12 @@ function mockMyBetRows(): unknown[] {
     },
     {
       eventId: '52',
-      eventTitle: '한화 이글스 vs 두산 베어스',
-      optionIndex: 1,
-      optionLabel: '두산 베어스 승',
+      // 52 는 `MOCK_PAST_EVENTS` 에 있다. 제목·라벨을 따로 적지 않고 씨앗에서 읽는다 —
+      // 적어 두면 목록과 갈린다. 실제로 그렇게 갈려 있었다 (S15P21A503-590).
+      eventTitle: mockEventTitle('52') ?? '지난 경기 #52',
+      // 원정(두산)에 걸었다. `0` 이 원정이다.
+      optionIndex: 0,
+      optionLabel: mockOptionLabel('52', 0) ?? '원정 팀',
       amount: '2000',
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(300),
@@ -353,7 +385,10 @@ function mockMyBetRows(): unknown[] {
     수령 실패 분기(48~43)는 목록에서는 전부 `수령 가능` 으로 같아 보인다 — 갈리는 것은 수령
     화면에 들어간 뒤이고, 어느 번호가 무엇인지는 `mockClaimsAdapter` 의 표에 있다.
   */
-  const pastBets: [string, 'claimed' | 'claiming' | 'no-payout' | 'payout' | 'unsettled'][] = [
+  const pastBets: [
+    string,
+    'accepted' | 'claimed' | 'claiming' | 'no-payout' | 'payout' | 'unsettled',
+  ][] = [
     ['51', 'no-payout'], // 0 P 인데 마일리지는 적립 (S15P21A503-338)
     ['50', 'claimed'],
     ['49', 'claiming'],
@@ -374,7 +409,18 @@ function mockMyBetRows(): unknown[] {
       번호는 51 부터 한 칸씩 내려가는 자리를 이어받는다 — `eventId = 51 - index` 가 끊기면
       수령 목업의 금액 계산(`seedAmount`)이 목록과 다른 값을 말한다.
     */
-    ['41', 'payout'],
+    /*
+      41 만 `accepted` 다 (S15P21A503-734). 채움 행에서 한 자리를 빌린다 — 42~51 은 전부 수령
+      실패 분기에 배정돼 있어 하나를 빼앗으면 그 분기를 확인할 수 없게 된다.
+
+      `payout` 이던 자리라 `isHit` 이 그대로 `true` 다 — **적중률 62% 와 공 개수가 흔들리지
+      않는다.** 그게 이 자리를 고른 이유다.
+
+      ⚠️ 41 의 **수령 화면**은 `mockClaimsAdapter` 의 `isClaimableEventId` 가 42~51 만 인정해
+      "결과 대기 중" 으로 뜬다. 채움 행 전체가 원래 그렇다(두 목업은 서로를 읽지 않는다).
+      여기서 확인할 것은 카드의 버튼이다.
+    */
+    ['41', 'accepted'],
     ['40', 'no-payout'],
     ['39', 'payout'],
     ['38', 'payout'],
@@ -408,7 +454,7 @@ function mockMyBetRows(): unknown[] {
       // 제목·선택지는 이벤트 목업과 같은 씨앗에서 온다 — 두 화면이 다른 이름을 말하지 않는다.
       eventTitle: mockEventTitle(eventId) ?? `지난 경기 #${eventId}`,
       optionIndex,
-      optionLabel: mockOptionLabel(eventId, optionIndex) ?? '홈 팀 승',
+      optionLabel: mockOptionLabel(eventId, optionIndex) ?? '홈 팀',
       amount: String(1000 + index * 100),
       betStatus: 'CONFIRMED',
       createdAt: minutesAgo(300 + index * 60),

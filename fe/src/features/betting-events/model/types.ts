@@ -1,9 +1,14 @@
-import { BETTING_EVENT_STATUSES, type BettingEventStatus } from '@app/shared'
+import {
+  BETTING_EVENT_STATUSES,
+  KBO_GAME_STATUSES,
+  type BettingEventStatus,
+  type KboGameStatus,
+} from '@app/shared'
 
 // 상태값은 @app/shared 가 원본이다. 여기서 다시 적지 않는다 —
 // DB 가 VarChar 라 CHECK 제약이 없어서 오타를 막을 곳이 타입뿐이다.
-export { BETTING_EVENT_STATUSES }
-export type { BettingEventStatus }
+export { BETTING_EVENT_STATUSES, KBO_GAME_STATUSES }
+export type { BettingEventStatus, KboGameStatus }
 
 /* ── 카테고리 ── */
 
@@ -13,6 +18,39 @@ export type { BettingEventStatus }
 export const EVENT_CATEGORIES = [{ value: 'KBO', label: 'KBO' }] as const
 
 export type EventCategory = (typeof EVENT_CATEGORIES)[number]['value']
+
+/**
+ * KBO 10개 구단 (S15P21A503-631). 목록의 팀 선택 드롭다운이 쓴다.
+ *
+ * 🔴 **`value` 는 축약명이고 그대로 `q`(제목 부분 일치)로 나간다.** 정식명을 보내지 않는
+ * 이유가 둘이다 — ① **BE 제목의 팀 이름이 축약명이다.** 생성 워커가 스크래퍼 값을 그대로
+ * 써서 `10/2 SSG vs 키움` 이 되므로, 정식명 `SSG 랜더스 vs` 로는 **한 건도 안 걸린다**
+ * (S15P21A503-590) ② 축약명은 정식명의 앞부분이라 관리자가 정식명으로 쓴 제목에도
+ * 걸린다. **관대한 쪽이 안전하다.**
+ *
+ * `label` 은 드롭다운에 보이는 글자다. 사용자는 팀을 정식명으로 인식한다.
+ *
+ * ⚠️ **축약명끼리 부분 문자열 관계가 없어야 한다.** 한 팀을 골랐는데 다른 팀이 딸려오면
+ * 조건이 조용히 틀린다. 지금 10개는 겹치지 않는다 — 구단이 바뀌면 다시 확인한다.
+ *
+ * 목업 씨앗(`adapters/mockEventSeeds.ts` 의 `HOME_VENUES`)에도 10구단이 있지만 **거기서
+ * 가져오지 않는다.** 목업 파일이라 연동 후 걷어낼 때 화면이 깨진다.
+ *
+ * BE 가 팀 전용 파라미터를 주면(`fe/docs/api/betting-events-list-filters.md` §4) 이 상수는
+ * 그대로 두고 보내는 칸만 바뀐다.
+ */
+export const KBO_TEAMS = [
+  { value: '한화', label: '한화 이글스' },
+  { value: '롯데', label: '롯데 자이언츠' },
+  { value: '두산', label: '두산 베어스' },
+  { value: 'LG', label: 'LG 트윈스' },
+  { value: '삼성', label: '삼성 라이온즈' },
+  { value: 'KIA', label: 'KIA 타이거즈' },
+  { value: 'SSG', label: 'SSG 랜더스' },
+  { value: 'KT', label: 'KT 위즈' },
+  { value: 'NC', label: 'NC 다이노스' },
+  { value: '키움', label: '키움 히어로즈' },
+] as const
 
 /* ── API 요청/응답 ── */
 
@@ -100,23 +138,76 @@ export type BettingEventOption = {
   /**
    * 전체 풀에서 이 선택지가 차지하는 비율. `10000` 이 100% 다.
    *
-   * 🔴 **목록 응답에는 아직 없다.** 상세에만 있어서 optional 이다 — BE 에 목록 추가를
-   * 요청해 둔 상태이고, 필드가 오는 날 화면이 저절로 비율 바를 그린다.
+   * **목록·상세 양쪽에 온다** — BE 목록 DTO(`BettingEventOptionDto`)에 필수로 들어와 있다
+   * (S15P21A503-553). 그런데도 optional 로 두는 이유는, 이 비율 하나가 어긋나게 왔다고
+   * 목록 전체를 `TypeError` 로 죽이는 것이 과하기 때문이다 — 없으면 비율 바를 안 그릴 뿐이다.
+   * 상세에서는 `BettingEventDetailOption` 이 필수로 좁힌다.
    *
    * `oddsBp` 에서 역산하지 않는다. 수수료율을 프론트에 박아야 하고, 무엇보다 두 값의
    * 출처가 다르다 — `poolShareBp` 는 DB 집계이고 `oddsBp` 는 체인이 센 풀이다.
    */
   poolShareBp?: number
+}
+
+/**
+ * 이벤트에 연결된 KBO 경기 (S15P21A503-492 · -580).
+ *
+ * ## 이 값이 AI 영역의 스위치다
+ *
+ * | `game` | 뜻 | 화면 |
+ * |---|---|---|
+ * | 객체 | 일정 수집이 만든 자동 생성 이벤트다 | AI 영역을 그린다 |
+ * | `null` | **관리자가 손으로 만든 이벤트다** | AI 영역을 아예 그리지 않는다 |
+ *
+ * 🔴 **`null` 과 `PREGAME_BRIEF_NOT_READY` 는 다른 상태다.** 후자는 *경기는 있는데 사전
+ * 정보가 아직 안 만들어졌다* 라서 기다리면 생기지만, `null` 은 붙일 경기 자체가 없어
+ * **영원히 생기지 않는다.** 둘을 뭉개 "준비 중" 으로 보여 주면 사용자가 오지 않을 것을
+ * 기다린다.
+ *
+ * `null` 인데도 영역을 그리면 AI API 를 불러 404 를 받는데, 그중 대부분은 로그인 API 라
+ * 비로그인 방문자에게는 401 → 세션 정리까지 간다.
+ *
+ * **이 칸 자체는 공개다.** AI 산출물이 아니라 공개된 KBO 일정 정보라 비로그인 응답에도
+ * 실린다 — 그래야 화면이 *"AI 영역이 있는 경기인데 로그인이 필요하다"* 를 그릴 수 있다.
+ */
+export type BettingEventGame = {
+  /** `kbo_games.id`. BigInt 라 **문자열**이다. 사전 정보 응답의 `gameId` 와 같은 값이다. */
+  id: string
   /**
-   * 홈 팀인가.
-   *
-   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서
-   * (`fe/docs/api/betting-events-list-card-fields.md`)에 넣어 두었다.
-   *
-   * `label` 이 `한화 이글스 승` 처럼 관리자가 자유 입력한 문자열이라 **프론트가 어느 쪽이
-   * 홈인지 짐작할 방법이 없다.**
+   * KST 달력 날짜(`YYYY-MM-DD`). **시각이 아니다** — 같은 경기를 두 줄로 만들지 않기 위한
+   * 중복 방지 키라, 우천으로 `startsAt` 이 밀려도 이 값은 안 변한다.
    */
-  isHome?: boolean
+  gameDate: string
+  /**
+   * 실제 경기 시작 시각 (ISO 8601 **UTC**).
+   *
+   * 이벤트의 `startsAt` 과 같은 시각이라고 가정하지 않는다 — 이벤트 쪽은 생성 후 변경
+   * 불가(해시에 들어간다)이고 이 값은 순연되면 바뀐다.
+   */
+  startsAt: string
+  /** 원정 팀. **축약 팀명**(`'한화'`)이고 스크래퍼 값 그대로다 — 서버가 형식을 바꾸지 않는다. */
+  awayTeam: string
+  /** 홈 팀. `awayTeam` 과 같은 규칙이다. */
+  homeTeam: string
+  /**
+   * 경기 진행 상태.
+   *
+   * ⚠️ **이벤트의 `status` 와 다른 축이다.** 둘을 합쳐 읽지 않는다 — *취소된 경기에 아직
+   * `OPEN` 인 이벤트가 붙어 있는* 조합이 실제로 성립한다.
+   *
+   * 🔴 **"진행 중" 이 없다.** 값은 `SCHEDULED`·`FINISHED`·`CANCELLED` 셋뿐이라
+   * (`packages/shared/src/statuses.ts`) 이 값만으로 *"지금 경기 중"* 을 알 수 없다.
+   * 실시간 중계(S15P21A503-581)는 여기서 판정할 수 없고 다른 근거가 필요하다.
+   */
+  status: KboGameStatus
+  /**
+   * 경기가 열리는 구장. **팀명과 달리 정식명이다** — `'대전'` 이 아니라 `'한화생명 볼파크'`.
+   *
+   * **`null` 은 "아직 모른다" 이지 "미정" 이 아니다.** 수집 잡이 이 칸을 채우기 전에 만들어진
+   * 경기 행이 그렇고 과거분 소급은 하지 않는다. 경기가 구장 없이 열린다는 뜻이 아니므로
+   * 화면에 "미정" 으로 쓰지 않는다.
+   */
+  stadium: string | null
 }
 
 /**
@@ -137,8 +228,13 @@ export type BettingEvent = {
   id: string
   title: string
   description: string | null
-  /** 정산 완료 이벤트에만 제공되는 사실 기반 경기 결과 요약. */
-  aiSummary: string | null
+  /**
+   * 연결된 KBO 경기. `null` 이면 관리자가 손으로 만든 이벤트다 — {@link BettingEventGame}.
+   *
+   * **목록·상세 응답 양쪽에 온다.** 관리자 목록 응답에만 없어서 그쪽 파서는 항상 `null` 을
+   * 싣는다 (관리자 화면에는 AI 영역이 없다).
+   */
+  game: BettingEventGame | null
   category: string
   options: BettingEventOption[]
   status: BettingEventStatus
@@ -158,15 +254,13 @@ export type BettingEvent = {
   maxBet: string
   createdAt: string
   /**
-   * 경기장 이름.
-   *
-   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서에 넣어 두었다.
-   */
-  venue?: string
-  /**
    * 이 경기에 참여한 사람 수.
    *
-   * 🔴 **서버에 없다. 지금은 목업만 채운다** — BE 요청 문서에 넣어 두었다.
+   * **서버가 필수로 보낸다** (S15P21A503-553). 그런데도 optional 로 두는 이유는
+   * `poolShareBp` 와 같다 — 이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지 않는다.
+   *
+   * **확정(`CONFIRMED`) 베팅만 센다.** 접수(`QUEUED`)를 섞으면 "참여 1명인데 풀 0" 인
+   * 카드가 생겨 같은 화면의 배당과 어긋난다.
    *
    * ⚠️ **`pool` 로 대신할 수 없다.** 금액과 사람 수는 다른 값이다 — 한 사람이 큰돈을 걸면
    * 풀은 크고 인원은 하나다.
@@ -222,10 +316,81 @@ export type BettingEventDetail = Omit<BettingEvent, 'options'> & {
   totalPool: string
 }
 
+/**
+ * 목록 정렬 키 (S15P21A503-584).
+ *
+ * **원본은 BE 의 `list-betting-events.query.dto.ts` 의 `EVENT_SORTS` 다.** 상태값과 달리
+ * `@app/shared` 에 없어서 여기 다시 적는다 — 값이 갈라지면 `@IsIn` 이 400 을 낸다.
+ *
+ * `closesAt` 은 단순 마감 오름차순이 아니다. **참여 가능한 것이 먼저**(마감 임박순) 오고
+ * 그다음 나머지가 마감 내림차순으로 붙는다. 오름차순 한 줄이면 가장 오래전에 끝난 경기가
+ * 맨 위로 온다.
+ */
+export type EventSort = 'closesAt' | 'createdAt'
+
+/**
+ * 내 참여 여부 필터 (S15P21A503-638).
+ *
+ * **원본은 BE 의 `list-betting-events.query.dto.ts` 의 `MINE_FILTERS` 다.** `EventSort` 와
+ * 같은 사정으로 `@app/shared` 에 없어서 여기 다시 적는다 — 값이 갈라지면 `@IsIn` 이 400 을
+ * 낸다.
+ *
+ * 🔴 **판정은 서버가 한다.** `placed` 는 접수(`QUEUED`)·확정(`CONFIRMED`) 베팅이 있는 것이고,
+ * 이는 카드의 `myBetPlaced` **와 같은 상수**(BE `PLACED_BET_STATUSES`)다. 화면이 같은 판정을
+ * 다시 계산하면 두 기준이 갈라지는 날 *"참여 완료 도장이 찍힌 카드가 '안 한 경기' 에 뜨는"*
+ * 화면이 된다.
+ *
+ * ⚠️ **비로그인 요청에 실으면 400** 이다(`VALIDATION_FAILED`). 401 이 아니다 — 인증 실패가
+ * 아니라 입력 오류이기 때문이다. 세션이 없으면 이 조건을 만들지 않아야 한다.
+ */
+export const MINE_FILTERS = ['placed', 'unplaced'] as const
+export type MineFilter = (typeof MINE_FILTERS)[number]
+
+/**
+ * 목록 조회 조건. `page`·`size` 를 뺀 나머지는 전부 선택이고 **서로 AND 로 묶인다.**
+ *
+ * 🔴 **값이 없으면 키 자체를 빼야 한다.** BE 의 `ValidationPipe` 가 `forbidNonWhitelisted`
+ * 라 빈 문자열도 검증을 타는데, `from=` 은 `@Matches` 에 걸려 400 이고 `q=` 는 통과해서
+ * "빈 문자열로 검색" 이 된다. 사용자가 조건을 지운 것뿐인데 오류가 날 일이 아니다.
+ */
 export type BettingEventListQuery = {
   page: number
   size: number
   status?: BettingEventStatus
+  /** 제목 부분 일치. 대소문자를 가리지 않는다. BE 상한 200자. */
+  q?: string
+  /** 경기 시작일(`startsAt`) 하한. **`YYYY-MM-DD` KST 달력 날짜**이고 그날을 포함한다. */
+  from?: string
+  /** 경기 시작일(`startsAt`) 상한. 같은 형식이고 그날을 포함한다. */
+  to?: string
+  /**
+   * 생략하면 **경로마다 기본값이 다르다** — 공개 목록은 `closesAt`, 관리자 목록은
+   * `createdAt` 이다. 공개 목록의 기본 진입은 그래서 이 값을 싣지 않는다.
+   */
+  sort?: EventSort
+  /**
+   * 조회자 본인의 참여 여부. **세션이 있을 때만 실을 수 있다** — 비로그인이면 400 이다.
+   * 자세한 사정은 {@link MINE_FILTERS}.
+   */
+  mine?: MineFilter
+  /**
+   * 경기가 열리는 구장 (S15P21A503-645). **자유 문자열이고 BE 상한은 50자다.**
+   *
+   * 🔴 **`q` 와 다른 칸이다.** `q` 는 `title` 만 보고 구장은 `kbo_games.stadium` 조인이라, 같은
+   * 값을 양쪽에 보내면 AND 로 묶여 0건이 된다.
+   *
+   * 매칭은 **토큰 AND** — 입력을 공백으로 쪼개 조각을 전부 포함하는 구장만 남는다. 그래서
+   * `잠실 야구장` 도 `잠실야구장` 에 걸리고 순서도 안 가린다(`야구장 잠실`). 반대 방향은 안
+   * 된다 — 저장값의 공백을 빼고 붙여 친 `한화생명볼파크` 는 0건이다.
+   *
+   * ⚠️ **지역명은 축약명이 정식명에 남아 있는 경우에만 걸린다.** `대전` 과 `문학` 은 BE 가
+   * 별칭으로 되살렸지만(`한화생명 볼파크` · `인천SSG랜더스필드`) **`부산` 은 0건이다** —
+   * 저장값이 `사직야구장` 이라 `사직` 으로 쳐야 한다.
+   *
+   * ⚠️ **두 가지가 결과에서 빠진다.** 구장이 비어 있는 과거 경기와, 연결된 경기가 아예 없는
+   * 이벤트(관리자 수동 생성분) 전부. "틀린 결과" 가 아니라 "덜 나오는 결과" 다.
+   */
+  stadium?: string
 }
 
 /**

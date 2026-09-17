@@ -2,6 +2,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { CHARGE_AMOUNT_MIN } from '@app/shared';
 import { AppModule } from '../src/app.module';
 import { reserveForBet } from '../src/balance/ledger';
 import { configureApp } from '../src/bootstrap';
@@ -51,6 +52,22 @@ const MEMBER = {
 /** `.env.test` 가 고정한 한도. 이 파일의 여러 케이스가 이 값에 기댄다. */
 const SOFT_MAX = 100_000n;
 const PENDING_MAX = 5;
+/**
+ * 일일 충전 한도 (S15P21A503-648 · 649).
+ *
+ * ⚠️ **프로덕션 기본값(10만)이 아니라 일부러 크게 잡은 값이다.** 이 한도는 같은 KST 날짜
+ * 안에서 누적되므로, 기본값을 넣으면 앞선 케이스가 하루치를 먹고 뒤 케이스가 줄줄이 한도
+ * 초과로 떨어진다. 한도 판정 자체는 `balance-ledger.integration-spec.ts` 가 본다.
+ */
+const DAILY_MAX = 100_000_000n;
+/**
+ * 건수 상한을 보는 케이스들이 쓰는 금액 (S15P21A503-660).
+ *
+ * 예전에는 `100n` 같은 아무 값이나 썼는데, 건당 하한이 생기면서 **범위 밖 금액은 400 으로
+ * 끊긴다.** 금액 자체는 그 케이스들의 관심사가 아니므로 하한을 그대로 쓴다 — 숫자를 다시
+ * 적으면 하한이 바뀔 때 또 깨진다.
+ */
+const SMALL = BigInt(CHARGE_AMOUNT_MIN);
 
 type SuccessBody = { success: true; data: Record<string, unknown> };
 type ErrorBody = { success: false; error: { code: string } };
@@ -240,41 +257,57 @@ describe('충전 선지급 (e2e)', () => {
    * 전부 죽는다.
    */
   describe('한도 초과', () => {
+    /**
+     * ⚠️ **S15P21A503-660 이후 한 건으로는 이 한도를 넘길 수 없다.**
+     *
+     * 건당 상한(`CHARGE_AMOUNT_MAX`)이 Soft 총액 상한과 같은 `100,000` 이라,
+     * `SOFT_MAX + 1` 짜리 요청은 여기 오기 전에 **400 으로 끊긴다.** 그래서 **누적**으로
+     * 넘긴다 — 상한만큼 한 번, 그 위에 조금 더.
+     *
+     * 이것은 테스트 편의가 아니라 실제 동작이다. 두 한도가 같은 값인 한, 단일 충전으로
+     * Soft 한도에 걸리는 경로는 존재하지 않는다.
+     */
     it('Soft 총액 상한을 넘으면 FAILED 로 남기고 지급하지 않는다', async () => {
-      const response = await charge(SOFT_MAX + 1n).expect(201);
+      await charge(SOFT_MAX).expect(201);
+
+      const response = await charge(SMALL).expect(201);
       await settleMint();
 
       const data = asSuccess(response).data;
       expect(data.status).toBe('FAILED');
       // 운영이 환불 대상을 찾는 질의가 `LIKE 'REFUND_REQUIRED:%'` 다(정책 §5-2).
       expect(data.failReason).toMatch(/^REFUND_REQUIRED: SOFT_LIMIT_EXCEEDED/);
-      expect((await columns()).softBalance).toBe(0n);
+      // 거절된 건은 한 푼도 더하지 않는다 — 앞선 충전분 그대로다.
+      expect((await columns()).softBalance).toBe(SOFT_MAX);
     });
 
     it('미확정 충전 건수 상한까지는 지급하고 그 다음을 거절한다', async () => {
       for (let i = 0; i < PENDING_MAX; i += 1) {
-        const allowed = await charge(100n).expect(201);
+        const allowed = await charge(SMALL).expect(201);
         expect(asSuccess(allowed).data.status).toBe('PAID');
       }
       await settleMint();
 
       // 🔴 상한이 5 면 5건까지 지급된다. 원장 모듈이 자기 줄을 세면 4건에서 막혀
       // 설정값과 실제 허용치가 어긋난다(S15P21A503-356 이 고친 off-by-one).
-      expect((await columns()).softBalance).toBe(100n * BigInt(PENDING_MAX));
+      expect((await columns()).softBalance).toBe(SMALL * BigInt(PENDING_MAX));
 
-      const rejected = await charge(100n).expect(201);
+      const rejected = await charge(SMALL).expect(201);
       await settleMint();
 
       expect(asSuccess(rejected).data.failReason).toMatch(
         /^REFUND_REQUIRED: SOFT_PENDING_LIMIT_EXCEEDED/,
       );
-      expect((await columns()).softBalance).toBe(100n * BigInt(PENDING_MAX));
+      expect((await columns()).softBalance).toBe(SMALL * BigInt(PENDING_MAX));
     });
 
     // 결제는 이미 승인된 뒤 API 가 호출된다. 롤백하면 "돈은 받았는데 기록이 없는" 상태가
     // 되고, 같은 paymentId 로 재시도하면 그 사이 확정이 진행됐다면 이번엔 통과한다.
     it('거절해도 원장 줄은 남는다 — 되감지 않는다', async () => {
-      const response = await charge(SOFT_MAX + 1n).expect(201);
+      // 위와 같은 이유로 누적해서 넘긴다 (S15P21A503-660).
+      await charge(SOFT_MAX).expect(201);
+
+      const response = await charge(SMALL).expect(201);
       await settleMint();
 
       const row = await prisma.pointTransaction.findUniqueOrThrow({
@@ -314,13 +347,16 @@ describe('충전 선지급 (e2e)', () => {
       expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
     });
 
-    it('열 필드를 봉투에 담아 돌려준다 — 금액은 문자열, 건수는 숫자', async () => {
+    it('열네 필드를 봉투에 담아 돌려준다 — 금액은 문자열, 건수는 숫자', async () => {
       await charge(1000n).expect(201);
       await settleMint();
 
       const data = asSuccess(await readBalance().expect(200)).data;
+      // 시각만 떼어 낸다 — 매 실행마다 달라서 상수로 비교할 수 없다. 나머지는 **정확히
+      // 일치**여야 한다(필드가 하나 더 붙거나 빠지면 걸린다).
+      const { dailyChargeResetAt, ...fixed } = data;
 
-      expect(data).toEqual({
+      expect(fixed).toEqual({
         pointBalance: '1000',
         softBalance: '1000',
         hardBalance: '0',
@@ -331,7 +367,44 @@ describe('충전 선지급 (e2e)', () => {
         softLimit: SOFT_MAX.toString(),
         softPendingCount: 1,
         softPendingLimit: PENDING_MAX,
+        // S15P21A503-649. 방금 1000 을 충전했으므로 그만큼 잡히고 잔여가 그만큼 줄어야 한다.
+        dailyChargeLimit: DAILY_MAX.toString(),
+        dailyCharged: '1000',
+        dailyChargeRemaining: (DAILY_MAX - 1000n).toString(),
       });
+      expect(dailyChargeResetAt as string).toMatch(/T15:00:00\.000Z$/);
+    });
+
+    /**
+     * 🔴 **KST 자정은 UTC 로 언제나 전날 15:00 이다.** 서버 TZ 나 로컬 시간 메서드가 섞여
+     * 들어가면 이 자리가 `00:00` 이나 `06:00` 으로 나온다 — 그러면 화면이 "오전 9시에
+     * 초기화된다"고 안내하게 된다. 값을 `kstNextDayStart` 로 다시 계산해 비교하면 구현과
+     * 같은 함수를 쓰는 셈이라 아무것도 검증하지 못하므로, **불변 성질**을 본다.
+     */
+    it('리셋 시각이 KST 자정이고 미래다', async () => {
+      const data = asSuccess(await readBalance().expect(200)).data;
+      const resetAt = data.dailyChargeResetAt as string;
+
+      expect(resetAt).toMatch(/T15:00:00\.000Z$/);
+      expect(new Date(resetAt).getTime()).toBeGreaterThan(Date.now());
+      // 하루를 넘겨 잡으면 사용자가 하루 더 기다리라는 안내를 받는다.
+      expect(new Date(resetAt).getTime() - Date.now()).toBeLessThanOrEqual(
+        24 * 60 * 60 * 1000,
+      );
+    });
+
+    /**
+     * 화면의 1차 방어가 서버 판정과 **같은 답**을 내는지 본다. 잔여가 줄지 않으면 화면은
+     * 계속 "충전 가능"이라고 말하고, 그 결제는 서버에서 거절돼 환불 대상이 된다.
+     */
+    it('충전할수록 오늘 사용액이 쌓이고 잔여가 그만큼 준다', async () => {
+      await charge(1000n).expect(201);
+      await charge(2500n).expect(201);
+
+      const data = asSuccess(await readBalance().expect(200)).data;
+
+      expect(data.dailyCharged).toBe('3500');
+      expect(data.dailyChargeRemaining).toBe((DAILY_MAX - 3500n).toString());
     });
 
     // 🔴 이 스펙이 이 설계의 핵심을 지킨다. 두 값이 같아지면 Soft 로 인출이 열렸다는 뜻이다.
@@ -381,8 +454,8 @@ describe('충전 선지급 (e2e)', () => {
     });
 
     it('미확정 건수를 그때그때 센다', async () => {
-      await charge(100n).expect(201);
-      await charge(100n).expect(201);
+      await charge(SMALL).expect(201);
+      await charge(SMALL).expect(201);
       await settleMint();
 
       const data = asSuccess(await readBalance().expect(200)).data;

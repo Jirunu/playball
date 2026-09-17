@@ -310,6 +310,8 @@ describe('포인트 인출 (e2e)', () => {
         nonce: true,
         txHash: true,
         blockNumber: true,
+        // 609 의 만료 처리가 사유로만 구분된다 — 상태는 FAILED 를 재사용한다.
+        failReason: true,
       },
     });
   }
@@ -373,9 +375,55 @@ describe('포인트 인출 (e2e)', () => {
       expect(row.status).toBe('REQUESTED');
       expect(row.amount).toBe(AMOUNT);
       expect(row.nonce).toBe(nonce);
-      // 전송 직후에는 우리가 보낸 해시가 들어간다. 확정 좌표는 아직 없다.
-      expect(row.txHash).not.toBeNull();
+      // 🔴 **접수는 보내지 않는다** (S15P21A503-609). 좌표가 비어 있는 것이 곧
+      // *"아직 배출 안 됐다"* 이고, 배출기의 후보 조건(`txHash` NULL)이기도 하다.
+      expect(row.txHash).toBeNull();
       expect(row.blockNumber).toBeNull();
+    });
+
+    /**
+     * 🔴 **큐가 실제로 흐르는지를 실 DB 로 본다** (S15P21A503-609).
+     *
+     * 단위 스펙은 배출 판단을 보지만, 접수가 남긴 행을 배출기가 **정말 집어 가는지**는
+     * 같은 DB 를 거쳐야 알 수 있다. 접수의 `select` 와 배출의 `where` 가 어긋나면
+     * 여기서만 잡힌다.
+     */
+    it('🔴 배출 틱이 돌면 그 줄에 좌표가 붙는다', async () => {
+      const { id } = await requestWithdrawal();
+      expect((await readLedger(id)).txHash).toBeNull();
+
+      const result = await withdrawals.drainQueuedWithdrawals();
+
+      expect(result).toMatchObject({ sent: 1, expired: 0 });
+      const row = await readLedger(id);
+      expect(row.txHash).not.toBeNull();
+      expect(row.status).toBe('REQUESTED');
+      // 잔액은 그대로다 — 실제 차감은 인덱서가 Withdrawn 을 볼 때다.
+      expect(await readBalance()).toBe(BALANCE - AMOUNT);
+    });
+
+    /**
+     * 🔴 **이 티켓이 새로 들이는 실패 모드다.**
+     *
+     * 사용자 서명의 마감은 10분이고 백엔드는 다시 서명할 수 없다. 마감이 지난 줄을
+     * 보내면 컨트랙트가 되돌리고 릴레이어 가스만 탄다 — 보내지 않고 잠긴 가용 인출액을
+     * 즉시 풀어 준다.
+     */
+    it('🔴 마감이 지난 접수는 보내지 않고 예약을 푼다', async () => {
+      const { id } = await requestWithdrawal();
+
+      // 서명 마감(10분)을 훌쩍 넘긴 시점에 배출한다.
+      const result = await withdrawals.drainQueuedWithdrawals(
+        new Date(Date.now() + 24 * 60 * 60 * 1000),
+      );
+
+      expect(result).toMatchObject({ sent: 0, expired: 1 });
+      const row = await readLedger(id);
+      expect(row.txHash).toBeNull();
+      expect(row.status).toBe('FAILED');
+      expect(row.failReason).toContain('서명 마감');
+      // 잠겼던 가용 인출액이 돌아온다.
+      expect(await readBalance()).toBe(BALANCE);
     });
 
     /**
@@ -729,6 +777,9 @@ describe('포인트 인출 (e2e)', () => {
 
     it('🔴 txHash 가 있는 줄은 후보가 아니다 — 전송은 성공했다', async () => {
       const { id } = await requestWithdrawal();
+      // 609 이후 좌표는 배출기가 붙인다. 접수만으로는 `txHash` 가 NULL 이라
+      // 이 테스트의 전제(전송 성공)를 만들려면 한 틱 돌려야 한다.
+      await withdrawals.drainQueuedWithdrawals();
 
       const result = await withdrawals.recoverStrandedWithdrawals(wayLater());
 
@@ -771,7 +822,7 @@ describe('포인트 인출 (e2e)', () => {
         .expect(200);
 
       const page = asSuccess(response).data as unknown as {
-        items: { amount: string }[];
+        items: { amount: string; recoverBy: string | null }[];
         totalElements: number;
         totalPages: number;
       };
@@ -779,6 +830,8 @@ describe('포인트 인출 (e2e)', () => {
       expect(page.totalElements).toBe(2);
       expect(page.totalPages).toBe(1);
       expect(page.items.map((item) => item.amount)).toEqual(['2000', '1000']);
+      // 목록과 단건이 같은 변환기를 쓴다 — 한쪽에만 실리면 화면이 두 벌로 갈린다.
+      expect(page.items.every((item) => item.recoverBy !== null)).toBe(true);
       // 잔액은 여기서 말하지 않는다 — 정본은 GET /users/{userId} 다.
       expect(asSuccess(response).data).not.toHaveProperty('pointBalance');
     });
@@ -808,6 +861,34 @@ describe('포인트 인출 (e2e)', () => {
         .set('Authorization', `Bearer ${token}`)
         .expect(200);
       expect(asSuccess(done).data.status).toBe('COMPLETED');
+    });
+
+    it('🔴 안 나간 건은 회수 예정 시각을 주고, 나간 뒤에는 null 이다 (S15P21A503-613)', async () => {
+      const { id, nonce } = await requestWithdrawal();
+
+      // 예정 시각의 정본은 원장에 저장된 서명 마감이다. 응답이 그것을 그대로
+      // 직렬화하는지 본다 — 상수를 다시 쓰면 계산식을 두 벌 갖게 된다.
+      const stored = await prisma.pointTransaction.findUniqueOrThrow({
+        where: { id: BigInt(id) },
+        select: { deadline: true },
+      });
+
+      const pending = await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(asSuccess(pending).data.recoverBy).toBe(
+        stored.deadline?.toISOString(),
+      );
+
+      await deliverWithdrawnLog(nonce);
+
+      // 체인에 나가 확정된 뒤에는 풀 예약이 없다.
+      const done = await request(app.getHttpServer())
+        .get(`${MY_WITHDRAWALS_PATH}/${id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(asSuccess(done).data.recoverBy).toBeNull();
     });
 
     it('남의 줄은 403 이 아니라 404 다', async () => {

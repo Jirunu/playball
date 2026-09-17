@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
+import { CONSENT_VERSIONS } from '@app/shared'
+
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import type { SignupSignature } from '@/features/auth/components/SignupSignatureStep'
-import type { SignupInformationDraft } from '@/features/auth/components/signupInformationFields'
+import {
+  toSupportedTeam,
+  type SignupInformationDraft,
+} from '@/features/auth/components/signupInformationFields'
 import type { SignupStep } from '@/features/auth/components/signupSteps'
 import { formatExpiry, msUntilExpiry } from '@/features/auth/lib/nonceExpiry'
 import { AUTH_ERROR_CODES, type AuthUser } from '@/features/auth/model/types'
@@ -29,24 +34,24 @@ type SubmitFailure = {
 
 const FAILURE_BY_CODE: Record<string, Omit<SubmitFailure, 'requestId'>> = {
   [AUTH_ERROR_CODES.USER_LOGIN_ID_DUPLICATED]: {
-    message: '이미 사용 중인 아이디입니다. 정보 입력 단계로 돌아가 다른 아이디를 입력해 주세요.',
+    message: '이미 사용 중인 아이디예요. 정보 입력 단계로 돌아가 다른 아이디를 입력해 주세요.',
     retryAt: 'information',
   },
   [AUTH_ERROR_CODES.USER_NICKNAME_DUPLICATED]: {
-    message: '이미 사용 중인 닉네임입니다. 정보 입력 단계로 돌아가 다른 닉네임을 입력해 주세요.',
+    message: '이미 사용 중인 닉네임이에요. 정보 입력 단계로 돌아가 다른 닉네임을 입력해 주세요.',
     retryAt: 'information',
   },
   [AUTH_ERROR_CODES.WALLET_ALREADY_BOUND]: {
     message:
-      '이미 다른 계정에 연결된 지갑입니다. 지갑 연결 단계로 돌아가 다른 지갑을 연결해 주세요.',
+      '이미 다른 계정에 연결된 지갑이에요. 지갑 연결 단계로 돌아가 다른 지갑을 연결해 주세요.',
     retryAt: 'wallet',
   },
   [AUTH_ERROR_CODES.NONCE_EXPIRED]: {
-    message: '서명이 만료되었습니다. 서명 단계로 돌아가 다시 서명해 주세요.',
+    message: '서명이 만료됐어요. 서명 단계로 돌아가 다시 서명해 주세요.',
     retryAt: 'signature',
   },
   [AUTH_ERROR_CODES.SIGNATURE_INVALID]: {
-    message: '지갑 서명을 확인할 수 없습니다. 서명 단계로 돌아가 다시 서명해 주세요.',
+    message: '지갑 서명을 확인할 수 없어요. 서명 단계로 돌아가 다시 서명해 주세요.',
     retryAt: 'signature',
   },
 }
@@ -57,7 +62,7 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
     if (known) return { ...known, requestId: cause.requestId }
   }
   // 알 수 없는 오류는 되돌려 보낼 단계가 없다. 오류 번호를 주고 문의하게 한다.
-  const view: ErrorView = toErrorView(cause, '가입을 완료하지 못했습니다.')
+  const view: ErrorView = toErrorView(cause, '가입을 완료하지 못했어요.')
   return { message: view.message, requestId: view.requestId }
 }
 
@@ -118,12 +123,43 @@ export default function SignupSubmitStep({
     try {
       // passwordConfirmation 은 화면 전용이라 보내지 않는다. 정의되지 않은 필드를
       // 보내면 서버가 400 으로 거절한다.
-      const { passwordConfirmation: _passwordConfirmation, ...account } = information
+      const {
+        passwordConfirmation: _passwordConfirmation,
+        supportedTeam,
+        ...account
+      } = information
+
+      /*
+        🔴 **고르지 않았으면 키를 아예 뺀다** (S15P21A503-725).
+
+        서버의 `@IsIn(KBO_TEAM_CODES)` 목록에 `''` 가 없어서 **빈 문자열을 보내면 400**
+        이다. 주소(S15P21A503-652)가 `@Length(1, 255)` 때문에 같은 함정을 가졌던 것과
+        똑같고, 거기서는 타입에서 키를 지워 해결했다. 여기서는 폼이 미선택을 표현해야
+        해서 값을 들고 있어야 하므로 **보내는 순간에 뺀다.**
+
+        빼는 자리를 여기 하나로 둔다. 여러 곳에서 다루면 한쪽만 고쳐지는 날 조용히
+        400 이 난다.
+      */
+      const team = toSupportedTeam(supportedTeam)
+      const supported = team === undefined ? {} : { supportedTeam: team }
 
       // AbortSignal 을 받지 않는다. POST 를 끊어도 서버 생성이 취소되지 않아,
       // 실제로 만들어진 계정을 사용자에게 못 알려주는 상태가 된다.
+      /*
+        🔴 **동의 버전을 상수에서 그대로 싣는다** (S15P21A503-726).
+
+        동의 여부를 이 자리로 들고 오지 않는다 — 동의 단계를 통과하지 못하면 이 화면에
+        도달할 수 없으므로, 여기서 다시 확인하는 것은 일어날 수 없는 상황에 대한 방어다.
+
+        **본문과 상수가 같은 번들에 실린다.** 그래서 보내는 값은 늘 *사용자가 방금 읽은
+        글의 판*이다. 서버는 현재 버전 하나만 받으므로(`@IsIn`), 구버전 약관을 띄운 채
+        배포된 FE 는 그 자리에서 400 으로 드러난다 (S15P21A503-722).
+      */
       const user = await authAdapter.signUp({
         ...account,
+        ...supported,
+        agreedTermsVersion: CONSENT_VERSIONS.TERMS_OF_SERVICE,
+        agreedPrivacyVersion: CONSENT_VERSIONS.PRIVACY_COLLECTION,
         // 소문자로 보낸다. 체크섬 표기는 화면에서만 쓴다.
         walletAddress,
         walletSignature: signature.walletSignature,
@@ -142,9 +178,9 @@ export default function SignupSubmitStep({
     return (
       <section className="space-y-4" aria-labelledby="signup-done-heading">
         <h2 className="text-h2 break-words" id="signup-done-heading">
-          가입이 완료되었습니다
+          가입이 완료됐어요
         </h2>
-        <p className="break-words text-n-400">{created.nickname}님, 이제 로그인할 수 있습니다.</p>
+        <p className="break-words text-n-400">{created.nickname}님, 이제 로그인할 수 있어요.</p>
 
         <div className="space-y-1">
           <p className="font-medium">연결된 지갑 주소</p>
@@ -169,7 +205,7 @@ export default function SignupSubmitStep({
           가입 완료
         </h2>
         <p className="break-words text-failed" role="alert">
-          지갑 서명이 필요합니다. 서명 단계로 돌아가 서명을 받아 주세요.
+          지갑 서명이 필요해요. 서명 단계로 돌아가 서명을 받아 주세요.
         </p>
         <div className="flex">
           <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
@@ -237,12 +273,12 @@ export default function SignupSubmitStep({
 
       {isExpired ? (
         <p className="break-words text-failed" role="alert">
-          서명이 만료되었습니다. 서명은 5분간만 유효합니다. 서명 단계로 돌아가 다시 서명해 주세요.
+          서명이 만료됐어요. 서명은 5분간만 유효해요. 서명 단계로 돌아가 다시 서명해 주세요.
         </p>
       ) : formatExpiry(signature.expiresAt) === null ? null : (
         <p className="text-body-sm break-words text-n-400">
           이 서명은 <strong className="font-medium">{formatExpiry(signature.expiresAt)}</strong>{' '}
-          까지 유효합니다.
+          까지 유효해요.
         </p>
       )}
 

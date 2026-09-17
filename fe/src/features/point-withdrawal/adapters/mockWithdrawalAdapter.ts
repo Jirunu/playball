@@ -65,6 +65,7 @@ const SIGNATURE_TTL_SECONDS = 600
  * | `…444` | 접수 502 `CHAIN_SEND_FAILED` — **차감 여부를 알 수 없는 경로** |
  * | `…555` | 접수 성공 후 `REQUESTED` 에서 안 변함 → 폴링 상한(60초) 확인 |
  * | `…666` | 접수 성공 후 두 번째 조회에서 `FAILED` |
+ * | `…777` | 접수 409 `WITHDRAW_NONCE_DUPLICATED` — **앞 건이 이미 접수된 경로** |
  * | 그 외 | 접수 성공 후 두 번째 조회에서 `COMPLETED` |
  *
  * 최소 인출액이 10,000 P 라 세 자리 트리거는 `10,111` 처럼 만 단위와 함께 쓴다.
@@ -76,6 +77,7 @@ const TRIGGERS = {
   SEND_FAILED: '444',
   STUCK: '555',
   FAILED: '666',
+  NONCE_DUPLICATED: '777',
 } as const
 
 function triggerOf(amount: string): string {
@@ -86,7 +88,16 @@ const MOCK_TX_HASH = `0x${'d'.repeat(64)}`
 
 type MockRow = {
   amount: string
-  /** 남은 조회 횟수. 0 이 되면 최종 상태로 바뀐다. */
+  /**
+   * 배출기가 집어가기까지 남은 조회 횟수 (S15P21A503-709).
+   *
+   * 🔴 **접수와 전송은 다른 시점이다.** 실서버는 접수에서 보내지 않고
+   * (`withdrawals.service.ts:296`) `withdrawal-send.scheduler.ts` 가 뒤늦게 배출한다 —
+   * 그 사이가 `REQUESTED` + `txHash` 가 `null` 이고, **회수 예정 안내가 나오는 유일한
+   * 구간**이다. 전에는 목업이 접수하자마자 해시를 채워서 이 구간이 아예 없었다.
+   */
+  sendsLeft: number
+  /** 남은 조회 횟수. 0 이 되면 최종 상태로 바뀐다. 전송이 나간 뒤부터 센다. */
   pollsLeft: number
   /** 최종 상태. `REQUESTED` 면 영원히 처리 중이다(폴링 상한 확인용). */
   settled: WithdrawalReceipt['status']
@@ -94,13 +105,15 @@ type MockRow = {
   released?: boolean
   /** 접수 시각(ISO). 내역이 최신순으로 세우는 기준이다. */
   createdAt: string
+  /** 서명 마감 시각(ISO) = 회수 예정 시각. 아직 안 보낸 동안만 화면에 나간다. */
+  recoverBy: string
 }
 
 /**
  * 내역 씨앗 (S15P21A503-350).
  *
  * **세 상태를 모두 둔다.** 하나라도 빠지면 그 배지·문구는 연동 전까지 한 번도 눈에 띄지
- * 않는다(`mockBetsAdapter` 가 같은 이유로 세 상태를 둔다). 12건이라 10건씩 두 쪽이 되어
+ * 않는다(`mockBetsAdapter` 가 같은 이유로 세 상태를 둔다). 13건이라 10건씩 두 쪽이 되어
  * 쪽 이동도 확인할 수 있다.
  *
  * 시각은 **호출 시점 기준 상대값**이다. 고정 문자열로 두면 며칠 뒤엔 전부 옛 기록으로 굳는다.
@@ -110,6 +123,23 @@ function seededRows(): unknown[] {
   const hash = (seed: string) => `0x${seed.repeat(16)}`
 
   const rows: unknown[] = [
+    {
+      /*
+        **아직 배출기가 집지 않은 건** (S15P21A503-709). `REQUESTED` 인데 `txHash` 가 없고,
+        그래서 `recoverBy` 가 채워진다 — 회수 예정 안내가 나오는 유일한 조합이다.
+
+        씨앗에 두는 이유는 접수 흐름으로는 이 구간이 몇 초뿐이라, 화면을 열어 놓고 확인할
+        줄이 늘 하나는 있어야 하기 때문이다. 시각은 **늘 미래**라 문구가 굳지 않는다.
+      */
+      id: '27',
+      status: 'REQUESTED',
+      amount: '12000',
+      createdAt: minutesAgo(1),
+      chainId: null,
+      txHash: null,
+      failReason: null,
+      recoverBy: new Date(Date.now() + 9 * 60_000).toISOString(),
+    },
     {
       id: '39',
       status: 'REQUESTED',
@@ -196,7 +226,21 @@ const acceptedRows = new Map<string, MockRow>()
  * 실패 확정에서 묶인 금액을 되돌리는 것도 여기서 한다 (S15P21A503-391). `released` 로 한
  * 번만 돌려준다 — 확정된 뒤에도 조회가 더 들어오고, 그때마다 돌려주면 없던 포인트가 생긴다.
  */
-function advance(row: MockRow): { settled: boolean; status: WithdrawalReceipt['status'] } {
+function advance(row: MockRow): {
+  sent: boolean
+  settled: boolean
+  status: WithdrawalReceipt['status']
+} {
+  /*
+    **전송이 먼저다** (S15P21A503-709). 배출기가 집어가기 전에는 체인에 올라간 것이 없어
+    확정도 있을 수 없다 — 실서버도 전송이 나가야 인덱서가 볼 것이 생긴다. 이 구간에서만
+    `txHash` 가 비고 회수 예정이 나간다.
+  */
+  if (row.sendsLeft > 0) {
+    row.sendsLeft -= 1
+    return { sent: false, settled: false, status: 'REQUESTED' }
+  }
+
   if (row.pollsLeft > 0) row.pollsLeft -= 1
   const settled = row.pollsLeft === 0
   const status = settled ? row.settled : 'REQUESTED'
@@ -206,7 +250,7 @@ function advance(row: MockRow): { settled: boolean; status: WithdrawalReceipt['s
     earnPoints(BigInt(row.amount))
   }
 
-  return { settled, status }
+  return { sent: true, settled, status }
 }
 
 /**
@@ -220,7 +264,7 @@ function advance(row: MockRow): { settled: boolean; status: WithdrawalReceipt['s
 export function readMockWithdrawalRows(): unknown[] {
   const accepted = [...acceptedRows.entries()]
     .map(([id, row]) => {
-      const { settled, status } = advance(row)
+      const { sent, settled, status } = advance(row)
       const failed = settled && status === 'FAILED'
 
       return {
@@ -228,9 +272,11 @@ export function readMockWithdrawalRows(): unknown[] {
         status,
         amount: row.amount,
         createdAt: row.createdAt,
-        chainId: targetChain.chainId,
-        txHash: failed ? null : MOCK_TX_HASH,
+        // 아직 안 보냈으면 체인도 해시도 없다. 실서버 접수 응답도 둘 다 `null` 이다.
+        chainId: sent ? targetChain.chainId : null,
+        txHash: sent && !failed ? MOCK_TX_HASH : null,
         failReason: failed ? '체인이 인출 요청을 거절했습니다.' : null,
+        recoverBy: sent ? null : row.recoverBy,
       }
     })
     // 접수 순서대로 들어 있으므로 뒤집으면 최신순이다. 서버도 신청 최신순으로 준다.
@@ -290,6 +336,20 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
         throw new ApiError('WITHDRAW_CHAIN_REJECTED', 409, '체인이 인출 요청을 거절했습니다.')
       case TRIGGERS.SEND_FAILED:
         throw new ApiError('CHAIN_SEND_FAILED', 502, '체인에 요청을 보내지 못했습니다.')
+      /*
+        실서버에서는 같은 논스가 두 번 접수될 때만 나온다(BE `-446` 의 (userId, nonce) UNIQUE).
+        화면이 연타를 막고 재시도마다 논스를 새로 받으므로 **정상 흐름으로는 닿지 않는다** —
+        그래서 재현 수단이 없으면 이 경로의 문구를 한 번도 확인하지 못한다.
+
+        상태를 두지 않는다. 화면이 이 코드에서 재시도를 막으므로 "첫 호출만 던지고 다음은
+        통과" 시킬 이유가 없다 (S15P21A503-526).
+      */
+      case TRIGGERS.NONCE_DUPLICATED:
+        throw new ApiError(
+          'WITHDRAW_NONCE_DUPLICATED',
+          409,
+          '이미 사용된 서명입니다. 서명 재료를 다시 받아 주세요.',
+        )
       default:
         break
     }
@@ -303,8 +363,16 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
     nextId += 1
 
     const trigger = triggerOf(request.amount)
+    /*
+      회수 예정 시각은 **서명 마감 시각 그대로**다 (S15P21A503-613). 백엔드도 같은 값을 쓴다 —
+      마감을 지나면 그 접수는 더 보낼 수 없어 배출기가 `FAILED` 로 확정하고 예약을 푼다.
+    */
+    const recoverBy = new Date(request.deadline * 1000).toISOString()
+
     acceptedRows.set(id, {
       amount: request.amount,
+      // 두 번은 안 보낸 채로 둔다. 회수 예정 안내를 눈으로 확인할 만큼은 남아 있어야 한다.
+      sendsLeft: 2,
       pollsLeft: 2,
       settled:
         trigger === TRIGGERS.STUCK
@@ -313,15 +381,20 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
             ? 'FAILED'
             : 'COMPLETED',
       createdAt: new Date().toISOString(),
+      recoverBy,
     })
 
-    // 접수 성공 = 차감 완료 + 소각 전송. 실서버와 같은 모양으로 돌려준다.
+    /*
+      접수 성공 = 차감 완료. **전송은 아직이다** — 실서버도 여기서 보내지 않고
+      (`withdrawals.service.ts:296`, S15P21A503-609) `chainId`·`txHash` 를 `null` 로 준다.
+    */
     return parseWithdrawalReceipt({
       id,
       status: 'REQUESTED',
       amount: request.amount,
-      chainId: targetChain.chainId,
-      txHash: MOCK_TX_HASH,
+      chainId: null,
+      txHash: null,
+      recoverBy,
     })
   }
 
@@ -330,23 +403,36 @@ export class MockWithdrawalAdapter implements WithdrawalAdapter {
     await Promise.resolve()
 
     const row = acceptedRows.get(id)
-    if (row === undefined) throw new ApiError('NOT_FOUND', 404, '인출 건을 찾을 수 없습니다.')
+    if (row === undefined) {
+      /*
+        씨앗 줄도 단건으로 읽을 수 있어야 한다 (S15P21A503-709). 실서버는 내 인출이면 어느
+        줄이든 돌려주는데, 목업이 이번 세션에 접수한 것만 알면 **지갑 내역이 씨앗 줄의
+        회수 예정을 물었을 때 404** 가 되어 안내가 영영 안 뜬다.
+      */
+      const seeded = seededRows()
+        .map(parseWithdrawalReceipt)
+        .find((receipt) => receipt.id === id)
+      if (seeded !== undefined) return seeded
+
+      throw new ApiError('NOT_FOUND', 404, '인출 건을 찾을 수 없습니다.')
+    }
 
     /*
       확정 판정과 **실패 시 묶인 금액 되돌리기**는 `advance()` 안에 있다
       (S15P21A503-391). 내역 표도 같은 함수를 쓴다 — 두 화면이 각자 판정하면 한쪽이
       실패라고 하는 건을 다른 쪽이 처리 중으로 보여준다.
     */
-    const { status } = advance(row)
+    const { sent, status } = advance(row)
 
     return parseWithdrawalReceipt({
       id,
       status,
       amount: row.amount,
       createdAt: row.createdAt,
-      chainId: targetChain.chainId,
-      txHash: status === 'FAILED' ? null : MOCK_TX_HASH,
+      chainId: sent ? targetChain.chainId : null,
+      txHash: sent && status !== 'FAILED' ? MOCK_TX_HASH : null,
       failReason: status === 'FAILED' ? '체인이 인출 요청을 거절했습니다.' : null,
+      recoverBy: sent ? null : row.recoverBy,
     })
   }
 

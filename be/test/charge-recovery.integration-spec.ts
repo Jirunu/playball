@@ -1,5 +1,6 @@
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { testConfigModule } from './fixtures/config';
 import {
   ADMIN_TX_PORT,
   type AdminTxPort,
@@ -13,7 +14,7 @@ import {
   type NormalizedChainEvent,
   type PreviewOdds,
 } from '../src/clients/chain/chain.port';
-import { envSchema, type Env } from '../src/common/config/env.schema';
+import type { Env } from '../src/common/config/env.schema';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { ChargeRecoveryService } from '../src/modules/point-transactions/charge-recovery.service';
 
@@ -139,12 +140,7 @@ describe('충전 장애 복구 (통합)', () => {
     chain = new FakeChain();
 
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          validate: (c) => envSchema.parse(c),
-        }),
-      ],
+      imports: [testConfigModule()],
       providers: [
         ChargeRecoveryService,
         PrismaService,

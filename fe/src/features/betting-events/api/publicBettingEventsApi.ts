@@ -1,13 +1,16 @@
 import { ApiError, apiRequest } from '@/app/api/client'
 import {
   BETTING_EVENT_STATUSES,
+  KBO_GAME_STATUSES,
   type BettingEvent,
   type BettingEventDetail,
   type BettingEventDetailOption,
+  type BettingEventGame,
   type BettingEventListQuery,
   type BettingEventOption,
   type BettingEventPage,
   type BettingEventStatus,
+  type KboGameStatus,
 } from '@/features/betting-events/model/types'
 
 const PUBLIC_BETTING_EVENTS = '/api/v1/betting-events'
@@ -36,6 +39,49 @@ function isStatus(value: unknown): value is BettingEventStatus {
   return typeof value === 'string' && BETTING_EVENT_STATUSES.some((status) => status === value)
 }
 
+function isKboGameStatus(value: unknown): value is KboGameStatus {
+  return typeof value === 'string' && KBO_GAME_STATUSES.some((status) => status === value)
+}
+
+/**
+ * 연결된 KBO 경기 (S15P21A503-580). **관리자 파서도 이것을 쓴다** — 갈라지면 한쪽만 필드
+ * 검증이 빠진다.
+ *
+ * 🔴 **필수 칸이 하나라도 어긋나면 통째로 `null`** 이다. 반쯤 채워진 객체를 내려보내면
+ * 화면이 `undefined` 를 그린다 — 객체가 있다는 것 자체가 "AI 영역을 그려도 된다" 는
+ * 신호라, 그 신호가 켜진 채로 속이 비면 안 된다.
+ *
+ * 그렇다고 `TypeError` 를 던지지도 않는다. 이 칸은 **정상적으로 `null` 이 오는 칸**이라
+ * (수동 생성 이벤트) 화면이 이미 없는 경우를 그릴 줄 알고, 경기 정보 하나 때문에 목록
+ * 전체가 안 뜨는 쪽이 더 나쁘다. `null` 로 떨어지면 AI 영역이 안 그려질 뿐이다.
+ *
+ * `stadium` 만 `null` 을 허용한다 — BE DTO 에서 나머지는 필수다.
+ */
+export function parseBettingEventGame(value: unknown): BettingEventGame | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    typeof value.gameDate !== 'string' ||
+    typeof value.startsAt !== 'string' ||
+    typeof value.awayTeam !== 'string' ||
+    typeof value.homeTeam !== 'string' ||
+    !isKboGameStatus(value.status) ||
+    !(typeof value.stadium === 'string' || value.stadium === null)
+  ) {
+    return null
+  }
+
+  return {
+    id: value.id,
+    gameDate: value.gameDate,
+    startsAt: value.startsAt,
+    awayTeam: value.awayTeam,
+    homeTeam: value.homeTeam,
+    status: value.status,
+    stadium: value.stadium,
+  }
+}
+
 function parseOption(value: unknown): BettingEventOption {
   if (
     !isRecord(value) ||
@@ -54,15 +100,16 @@ function parseOption(value: unknown): BettingEventOption {
   }
 
   /*
-    `poolShareBp` 는 상세에만 온다. 목록에 생기는 날 자동으로 켜지도록 **있으면 받는다** —
-    BE 에 추가를 요청해 둔 상태라, 필드가 오면 프론트를 다시 고치지 않아도 된다.
+    `poolShareBp` 는 목록·상세 양쪽에 온다 — BE DTO(`BettingEventOptionDto`)에 필수다.
+    그래도 **있으면 받는다** 로 두는 이유는, 형식이 어긋났을 때 던지면 비율 한 칸 때문에
+    목록 전체가 안 뜨기 때문이다. 없으면 카드가 비율 바를 안 그릴 뿐이다.
 
-    형식이 어긋나면(숫자가 아니면) 조용히 버린다. 던지면 비율 하나 때문에 목록 전체가
-    안 뜬다.
+    🔴 **홈 구분(`isHome`)은 받지 않는다. 서버에 그런 칸이 없다** (S15P21A503-590).
+    홈은 `game.homeTeam` 이다. 선택지 쪽으로 알고 싶다면 생성 워커가
+    `labels = [game.awayTeam, game.homeTeam]` 로 만드는 규칙상 **`optionIndex 1` 이 홈**
+    이지만, 그 규칙은 `game !== null` 인 자동 생성분에만 성립한다.
   */
   if (typeof value.poolShareBp === 'number') option.poolShareBp = value.poolShareBp
-  // 홈 구분도 아직 없다. 같은 이유로 있으면 받는다 (BE 요청 문서 참고).
-  if (typeof value.isHome === 'boolean') option.isHome = value.isHome
 
   return option
 }
@@ -98,7 +145,7 @@ function parseBettingEvent(value: unknown): BettingEvent {
     id: value.id,
     title: value.title,
     description: value.description,
-    aiSummary: typeof value.aiSummary === 'string' ? value.aiSummary : null,
+    game: parseBettingEventGame(value.game),
     category: value.category,
     options,
     status: value.status,
@@ -110,8 +157,13 @@ function parseBettingEvent(value: unknown): BettingEvent {
     createdAt: value.createdAt,
   }
 
-  // 경기장·참여 인원도 서버에 아직 없다. 생기는 날 자동으로 켜지도록 있으면 받는다.
-  if (typeof value.venue === 'string') event.venue = value.venue
+  /*
+    🔴 **경기장(`venue`)은 받지 않는다. 최상위에 그런 칸이 없다** (S15P21A503-590).
+    경기장은 `game.stadium` 이고 {@link parseBettingEventGame} 이 이미 검증했다.
+
+    참여 인원은 BE 가 필수로 보내지만 `poolShareBp` 와 같은 이유로 **있으면 받는다** —
+    이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지 않는다.
+  */
   if (typeof value.participantCount === 'number') event.participantCount = value.participantCount
 
   /*
@@ -129,7 +181,14 @@ function parseBettingEvent(value: unknown): BettingEvent {
   return event
 }
 
-function parseBettingEventPage(value: unknown): BettingEventPage {
+/**
+ * 목록 한 쪽. **목업 어댑터도 이 파서를 거친다** (S15P21A503-590).
+ *
+ * 전에는 목업이 `BettingEventPage` 를 직접 조립해 돌려줬다. 파서를 안 거치니 **FE 타입에만
+ * 있고 서버에는 없는 칸**(`venue`·`isHome`)을 채울 수 있었고, 그래서 화면은 멀쩡해 보이는데
+ * `http` 로 바꾸면 조용히 사라지는 상태가 한동안 남아 있었다.
+ */
+export function parseBettingEventPage(value: unknown): BettingEventPage {
   if (!isRecord(value) || !Array.isArray(value.items)) {
     throw new TypeError('이벤트 목록 응답 형식이 올바르지 않습니다.')
   }
@@ -191,9 +250,13 @@ export function parseBettingEventDetail(value: unknown): BettingEventDetail {
  *
  * `page` 는 **1부터**다. BE 가 0 이나 음수를 400 으로 막는다.
  *
- * `status` 는 값이 있을 때만 싣는다. 빈 문자열을 보내면 BE 의 `@IsIn` 이 400 을 내는데,
- * 사용자가 필터를 "전체" 로 되돌린 것뿐이라 오류가 날 일이 아니다.
- * (필터 UI 자체는 S15P21A503-572 가 만든다 — 여기서는 실어 보낼 자리만 둔다.)
+ * 조건들은 **값이 있을 때만 싣는다.** BE 의 `ValidationPipe` 는 `forbidNonWhitelisted` 라
+ * 빈 문자열도 검증을 타는데, `status=`·`from=` 은 400 이고 `q=` 는 통과해서 빈 문자열로
+ * 검색한 셈이 된다. 사용자가 조건을 "전체" 로 되돌린 것뿐이라 오류가 날 일이 아니다.
+ *
+ * `sort` 도 마찬가지다. **기본 진입에서는 보내지 않는다** — 안 보내면 BE 가 공개 목록의
+ * 기본값(`closesAt`, 마감 임박순)을 쓴다(S15P21A503-584). 여기서 `createdAt` 을 굳이
+ * 실으면 그 정렬을 화면에서 되돌리는 것이 된다.
  *
  * 조회라서 `AbortSignal` 을 받는다. 로그인 없이도 200 이다.
  */
@@ -203,6 +266,14 @@ export async function getPublicBettingEvents(
 ): Promise<BettingEventPage> {
   const search = new URLSearchParams({ page: String(query.page), size: String(query.size) })
   if (query.status !== undefined) search.set('status', query.status)
+  if (query.q !== undefined) search.set('q', query.q)
+  if (query.from !== undefined) search.set('from', query.from)
+  if (query.to !== undefined) search.set('to', query.to)
+  if (query.sort !== undefined) search.set('sort', query.sort)
+  // 비로그인에 실으면 400 이다(S15P21A503-638). 실을지 말지는 화면이 세션을 보고 정한다 —
+  // 여기는 도메인 계층이라 세션을 모른다.
+  if (query.mine !== undefined) search.set('mine', query.mine)
+  if (query.stadium !== undefined) search.set('stadium', query.stadium)
 
   const response = await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}?${search}`, { signal })
   return parseBettingEventPage(response)
@@ -224,9 +295,8 @@ export async function getPublicBettingEvent(
   // 어차피 404 인데, 왕복 한 번을 버리고 화면이 같은 오류 화면을 그린다.
   validateBettingEventId(id)
 
-  const response = await apiRequest<unknown>(
-    `${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`,
-    { signal },
-  )
+  const response = await apiRequest<unknown>(`${PUBLIC_BETTING_EVENTS}/${encodeURIComponent(id)}`, {
+    signal,
+  })
   return parseBettingEventDetail(response)
 }

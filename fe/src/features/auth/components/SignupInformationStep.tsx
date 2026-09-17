@@ -11,7 +11,11 @@ import {
   type SignupInformationErrors,
 } from '@/features/auth/components/signupInformationValidation'
 import type { AvailabilityField } from '@/features/auth/model/types'
-import { ACCENT_BUTTON, FIELD_BUTTON } from '@/features/auth/components/buttonStyles'
+import {
+  ACCENT_BUTTON,
+  FIELD_BUTTON,
+  SECONDARY_BUTTON,
+} from '@/features/auth/components/buttonStyles'
 
 type AvailabilityStatus = 'unchecked' | 'checking' | 'available' | 'unavailable' | 'error'
 
@@ -45,21 +49,21 @@ function getAvailabilityMessage(field: AvailabilityField, status: AvailabilitySt
   const label = AVAILABILITY_LABELS[field]
   switch (status) {
     case 'unchecked':
-      return `${label} 중복 확인이 필요합니다.`
+      return `${label} 중복 확인이 필요해요.`
     case 'checking':
       return `${label} 사용 가능 여부를 확인하고 있습니다.`
     case 'available':
-      return `사용 가능한 ${label}입니다.`
+      return `${label}, 사용할 수 있어요.`
     case 'unavailable':
-      return `이미 사용 중인 ${label}입니다.`
+      return `${label}, 이미 사용 중이에요.`
     case 'error':
       return `${label} 중복 확인에 실패했습니다. 다시 시도해 주세요.`
   }
 }
 
 function getAvailabilitySubmitError(field: AvailabilityField, status: AvailabilityStatus): string {
-  if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중입니다.`
-  if (status === 'unavailable') return `이미 사용 중인 ${AVAILABILITY_LABELS[field]}입니다.`
+  if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중이에요.`
+  if (status === 'unavailable') return `${AVAILABILITY_LABELS[field]}, 이미 사용 중이에요.`
   if (status === 'error') {
     return `${AVAILABILITY_LABELS[field]} 중복 확인에 실패했습니다. 다시 확인해 주세요.`
   }
@@ -71,6 +75,15 @@ type SignupInformationStepProps = {
   values: SignupInformationDraft
   onChange: (field: SignupInformationKey, value: string) => void
   onContinue: () => void | Promise<void>
+  /**
+   * 지갑 단계로 되돌아간다 (S15P21A503-603).
+   *
+   * 이 단계가 2번이 되면서 생겼다. **지갑을 고칠 수 있는 유일한 출구**다 — 잘못된 계정을
+   * 연결했거나 다른 계정으로 바꾸고 싶을 때 이것이 없으면 가입을 처음부터 다시 해야 한다.
+   *
+   * 입력값은 SignupFlow 가 들고 있으므로 돌아갔다 와도 그대로다.
+   */
+  onBack: () => void
 }
 
 export default function SignupInformationStep({
@@ -78,6 +91,7 @@ export default function SignupInformationStep({
   values,
   onChange,
   onContinue,
+  onBack,
 }: SignupInformationStepProps) {
   const [errors, setErrors] = useState<SignupInformationErrors>({})
   const [availability, setAvailability] = useState<AvailabilityStates>(INITIAL_AVAILABILITY_STATE)
@@ -233,6 +247,31 @@ export default function SignupInformationStep({
               {field.label}
             </label>
             <div className="flex items-start gap-2">
+              {/*
+                고르는 칸은 `<select>` 로 그린다 (S15P21A503-725). 구단이 10개라 한 줄에
+                담기고, 모바일에서 네이티브 피커가 뜬다. 칩으로 늘어놓으면 세로로 길어지고
+                구단색을 쓰게 되는데 그 색표는 아직 FE 사본(`teamColor.ts`)에 label 로
+                묶여 있다 — `@app/shared` 로 옮기는 것은 S15P21A503-689 의 몫이다.
+
+                테두리·포커스 링은 입력창과 같은 값을 쓴다. 두 칸이 다르게 보이면 같은
+                폼 안에서 어느 쪽이 입력인지 매번 다시 판단하게 된다.
+              */}
+              {field.control === 'select' && field.options ? (
+                <select
+                  aria-describedby={describedBy}
+                  className={`${field.width ?? ''} w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2`}
+                  id={inputId}
+                  name={field.key}
+                  onChange={(event) => handleChange(field.key, event.currentTarget.value)}
+                  value={values[field.key]}
+                >
+                  {field.options.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
               <input
                 aria-describedby={describedBy}
                 aria-invalid={Boolean(error) || availabilityInvalid ? true : undefined}
@@ -248,6 +287,7 @@ export default function SignupInformationStep({
                 type={field.type}
                 value={values[field.key]}
               />
+              )}
               {availabilityField && availabilityState ? (
                 <button
                   className={FIELD_BUTTON}
@@ -294,16 +334,22 @@ export default function SignupInformationStep({
       })}
 
       {/*
-        주 액션은 카드 오른쪽 아래에 둔다. 폼을 다 읽고 내려온 시선이 닿는 자리다.
+        되돌아가기는 왼쪽 끝, 진행은 오른쪽 끝. 읽는 방향과 진행 방향이 같아진다.
         문구는 갈 곳의 이름을 쓴다 — 다른 단계의 이동 버튼과 같은 규칙이다.
+
+        🔴 type="button" 이다. 이 폼은 submit 으로 다음 단계에 가므로, 빼면 되돌아가기가
+        폼 제출이 되어 검증을 돌리고 앞으로 가 버린다.
       */}
-      <div className="flex justify-end">
+      <div className="flex justify-between gap-2">
+        <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
+          <span aria-hidden="true">←</span> 지갑 연결
+        </button>
         <button className={ACCENT_BUTTON} disabled={isSubmitting} type="submit">
           {isSubmitting ? (
             '처리 중…'
           ) : (
             <>
-              지갑 연결 <span aria-hidden="true">→</span>
+              서명 <span aria-hidden="true">→</span>
             </>
           )}
         </button>

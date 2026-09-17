@@ -183,12 +183,13 @@ KBO 예측 플랫폼 프론트엔드. **라이트 모드 전용 · 데스크톱 
 
 **읽는 글과 훑는 글의 line-height 가 다르다.** `body` 는 1.75 로 넉넉히, `body-sm` 은 1.57 로 조여 밀도를 지킨다. 한글에 1.75 를 주는 이유는 받침이다 — 라틴은 x-height 위아래로 여백이 남지만 한글은 글자 상자를 꽉 채워 같은 값에서 훨씬 빽빽해 보인다.
 
-### Metric — 3단계, 700 + `tabular-nums`
+### Metric — 4단계, 700 + `tabular-nums`
 
 숫자 강조 전용 계열이다. **숫자를 `heading` 으로 키우지 않는다** — 의도가 토큰에 남지 않는다.
 
 | 토큰 | rem | px | line-height | 용도 |
 |---|---|---|---|---|
+| `metric-xl` | 2.5 | 40 | 48px | **한 영역의 주인공 숫자** — 지금은 중계 점수 하나 |
 | `metric-lg` | 2 | 32 | 38px | 정산 금액 · 보유 포인트 |
 | `metric-md` | 1.5 | 24 | 30px | 카드 배당 · 확률 |
 | `metric-sm` | 1.125 | 18 | 24px | 목록 행 숫자 |
@@ -467,6 +468,7 @@ Tailwind 기본 breakpoint 를 덮어쓰지 않는다. `sm:` `md:` `lg:` 접두�
   --text-body-sm: 0.875rem; --text-body-sm--line-height: 1.375rem;
 
   /* Metric — font-weight 700 + tabular-nums */
+  --text-metric-xl: 2.5rem;   --text-metric-xl--line-height: 3rem;
   --text-metric-lg: 2rem;     --text-metric-lg--line-height: 2.375rem;
   --text-metric-md: 1.5rem;   --text-metric-md--line-height: 1.875rem;
   --text-metric-sm: 1.125rem; --text-metric-sm--line-height: 1.5rem;

@@ -5,6 +5,7 @@
  */
 
 import { ApiProperty } from '@nestjs/swagger';
+import { USER_ROLES } from '@app/shared';
 
 /**
  * 인증 성공 시 반환되는 사용자 기본 정보 DTO.
@@ -29,7 +30,7 @@ export class AuthUserDto {
 
   @ApiProperty({
     description: '권한',
-    enum: ['USER', 'ADMIN'],
+    enum: USER_ROLES,
     example: 'USER',
   })
   role!: string;

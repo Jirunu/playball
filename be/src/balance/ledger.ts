@@ -81,6 +81,7 @@ const QUEUED = BET_STATUSES[0];
 const REJECTED = BET_STATUSES[2];
 const CHARGE = POINT_DIRECTIONS[0];
 const PAID = CHARGE_STATUSES[1];
+const COMPLETED = CHARGE_STATUSES[2];
 /**
  * 회수로 취소된 베팅의 거절 사유 (S15P21A503-458).
  *
@@ -104,6 +105,22 @@ export interface SoftGrantLimits {
   softMax: bigint;
   /** 사용자 한 명의 미확정(`PAID`) 충전 건수 상한 */
   pendingMax: number;
+  /**
+   * 사용자 한 명이 **하루(KST 달력일)에** 충전할 수 있는 총액 상한 (S15P21A503-648).
+   *
+   * 🔴 {@link softMax} 와 **세는 대상이 다르다.** 저쪽은 *지금 미확정인 Soft* 라 확정되면
+   * 0 으로 돌아가지만, 이쪽은 확정돼도 줄지 않는다 — 자정까지 유지된다.
+   */
+  dailyMax: bigint;
+  /**
+   * {@link dailyMax} 를 재는 하루가 시작된 순간. `common/time/kst.ts` 의 `kstDayStart` 가
+   * 만든다.
+   *
+   * 🔴 **경계를 이 모듈이 계산하지 않는다.** 조회 쪽(S15P21A503-649)이 화면에 내려줄
+   * 사용량·리셋 시각과 **같은 값이어야** *"막힌 이유"* 와 *"보여준 잔여"* 가 어긋나지
+   * 않는다. 그래서 한도값과 마찬가지로 호출자가 준다.
+   */
+  dayStart: Date;
 }
 
 export type ReserveResult =
@@ -114,7 +131,10 @@ export type GrantResult =
   | { ok: true }
   | {
       ok: false;
-      reason: 'SOFT_LIMIT_EXCEEDED' | 'SOFT_PENDING_LIMIT_EXCEEDED';
+      reason:
+        | 'SOFT_LIMIT_EXCEEDED'
+        | 'SOFT_PENDING_LIMIT_EXCEEDED'
+        | 'DAILY_CHARGE_LIMIT_EXCEEDED';
     };
 
 /**
@@ -135,7 +155,7 @@ interface AmountTextRow {
 /**
  * 결제 검증이 끝난 충전에 Soft 를 선지급한다.
  *
- * 한도 두 개를 **갱신과 같은 문장에서** 본다. 미리 읽고 비교하면 동시 요청 둘이 같은 값을
+ * 한도 **세 개**를 갱신과 같은 문장에서 본다. 미리 읽고 비교하면 동시 요청 둘이 같은 값을
  * 보고 둘 다 통과한다. 실패 시에만 어느 한도였는지 되읽는다 — 진단은 실패 경로에만 든다.
  *
  * **상한이 왜 필요한가**: 체인이 죽어 있는 동안 Soft 는 계속 쌓인다. 상한이 없으면 확정
@@ -152,9 +172,20 @@ interface AmountTextRow {
  * 이 건이 `PAID` 가 된 뒤의 총 미확정 건수가 정확히 상한 이하다. **호출 순서와 무관해지는
  * 것이 이 방식을 고른 이유다** — 줄을 아직 `PAID` 로 넣지 않은 호출자에게도 같은 뜻이다.
  *
+ * ## 일일 한도의 집계 세 조각 (S15P21A503-648)
+ *
+ * | 조각 | 없으면 |
+ * |---|---|
+ * | `id <> chargeId` | 바로 위와 같은 이유로 **금액이 두 번 세어져** 허용치가 절반이 된다 |
+ * | `COALESCE(..., 0)` | 그날 첫 충전에서 `SUM` 이 `NULL` → 조건 전체가 `NULL` → **조용히 실패**한다 |
+ * | `SUM(amount)` (`softGranted` 아님) | `COMPLETED` 줄은 `softGranted` 가 0 이라 **확정된 충전이 통째로 빠진다** |
+ *
+ * 상태 집합이 `PAID` · `COMPLETED` 뿐인 것은 **포인트를 실제로 받은 줄만 센다**는 뜻이다.
+ * 거절·한도 초과로 `FAILED` 가 된 줄은 한도를 깎지 않는다 — 받지 못한 포인트다.
+ *
  * @param tx 호출자의 트랜잭션
  * @param userId 사용자
- * @param chargeId 충전 원장 줄. **건수 집계에서 제외되는 줄이기도 하다**
+ * @param chargeId 충전 원장 줄. **건수·금액 집계에서 제외되는 줄이기도 하다**
  * @param amount 지급액
  * @param limits 한도 (값의 출처는 호출자)
  */
@@ -175,12 +206,18 @@ export async function grantSoft(
                AND "direction" = ${CHARGE}
                AND "status" = ${PAID}
                AND "id" <> ${chargeId}) < ${limits.pendingMax}
+       AND ${amount} + COALESCE((SELECT SUM("amount") FROM "point_transactions"
+             WHERE "userId" = ${userId}
+               AND "direction" = ${CHARGE}
+               AND "status" IN (${PAID}, ${COMPLETED})
+               AND "id" <> ${chargeId}
+               AND "createdAt" >= ${limits.dayStart}), 0) <= ${limits.dailyMax}
   `;
 
   if (updated === 0) {
     return {
       ok: false,
-      reason: await diagnoseGrantFailure(tx, userId, amount, limits),
+      reason: await diagnoseGrantFailure(tx, userId, chargeId, amount, limits),
     };
   }
 
@@ -192,13 +229,95 @@ export async function grantSoft(
   return { ok: true };
 }
 
-/** 실패 경로 전용 — 두 한도 중 어느 쪽이 걸렸는지 되읽는다. */
+/**
+ * 그 사용자가 `since` 이후 **실제로 지급받은** 충전 금액의 합 (S15P21A503-648 · 649).
+ *
+ * ## 🔴 판정과 조회가 같은 답을 내야 한다
+ *
+ * 이 합이 일일 충전 한도의 분모다. 쓰는 곳이 둘이고 **어긋나면 조용히 틀린다.**
+ *
+ * | 부르는 곳 | 쓰임 |
+ * |---|---|
+ * | {@link grantSoft} 의 실패 진단 | *"왜 막혔나"* — 자기 줄을 제외한다 |
+ * | 잔액 조회 (S15P21A503-649) | *"오늘 얼마나 더 되나"* — 제외할 줄이 없다 |
+ *
+ * 갈리면 **화면이 "1,000 남았다"고 한 금액이 서버에서 거절되고**, 그 거절은 결제가 승인된
+ * 뒤라 `REFUND_REQUIRED:`(사람이 환불해야 하는 실패)로 남는다. 그래서 두 곳이 각자 질의를
+ * 들지 않고 이 함수 하나를 쓴다.
+ *
+ * ⚠️ **{@link grantSoft} 의 `UPDATE` 안 서브쿼리는 여전히 따로다.** 판정과 갱신이 한
+ * 문장이어야 동시 요청 둘이 함께 통과하지 못하므로 함수로 뺄 수 없다. 남은 중복은 그
+ * 하나뿐이고, 고칠 때 **이 함수와 함께** 고쳐야 한다.
+ *
+ * ## 세는 집합
+ *
+ * `PAID` · `COMPLETED` 만 — **포인트를 실제로 받은 줄**이다. 거절·한도 초과로 `FAILED` 가
+ * 된 줄은 받지 못한 포인트라 한도를 깎지 않는다. 합산 대상은 `amount` 이지 `softGranted`
+ * 가 아니다 — 확정된 줄은 그 칸이 0 으로 비워진다.
+ *
+ * @param client 트랜잭션 클라이언트 또는 평범한 Prisma 클라이언트. **자기 트랜잭션을 열지 않는다**
+ * @param userId 사용자
+ * @param since 하루의 시작. `common/time/kst.ts` 의 `kstDayStart` 가 만든다
+ * @param excludeChargeId 집계에서 뺄 줄. 판정 경로가 **자기 자신**을 빼는 데 쓴다
+ * @returns 합계. 해당하는 줄이 없으면 `0n`
+ */
+export async function chargedAmountSince(
+  client: Prisma.TransactionClient,
+  userId: bigint,
+  since: Date,
+  excludeChargeId?: bigint,
+): Promise<bigint> {
+  const result = await client.pointTransaction.aggregate({
+    _sum: { amount: true },
+    where: {
+      userId,
+      direction: CHARGE,
+      status: { in: [PAID, COMPLETED] },
+      createdAt: { gte: since },
+      ...(excludeChargeId === undefined
+        ? {}
+        : { id: { not: excludeChargeId } }),
+    },
+  });
+
+  // 해당 줄이 없으면 Prisma 가 null 을 준다. 호출자마다 `?? 0n` 을 들면 한 곳만 빠뜨렸을 때
+  // 조용히 NaN 이 아니라 **타입 오류 없는 undefined 연산**이 된다.
+  return result._sum.amount ?? 0n;
+}
+
+/**
+ * 실패 경로 전용 — 세 한도 중 어느 쪽이 걸렸는지 되읽는다.
+ *
+ * ## 🔴 순서가 곧 사용자에게 할 말이다
+ *
+ * 일일 한도와 Soft 한도는 **기본값이 둘 다 `100,000`** 이라 대개 **함께** 걸린다
+ * (S15P21A503-648). 그때 Soft 를 답하면 사용자는 *"확정되면 다시 된다"* 로 읽지만
+ * 실제로는 자정까지 안 된다. **둘 다 참이면 더 오래 막히는 쪽을 말한다** — 그래서 일일이
+ * 맨 앞이다.
+ *
+ * 기존 둘의 상대 순서(Soft → 건수)는 그대로 두었다. 앞에 하나가 끼어들 뿐이라, 기존 두
+ * 한도만 걸리는 경우의 답은 한 글자도 바뀌지 않는다.
+ *
+ * ⚠️ **`Promise.all` 로 묶지 않는다.** 호출자의 인터랙티브 트랜잭션은 커넥션 하나를 쓰므로
+ * 동시 실행이 이득이 없고, 여기는 실패 경로라 왕복 한 번이 더 드는 것이 문제가 되지 않는다.
+ */
 async function diagnoseGrantFailure(
   tx: Prisma.TransactionClient,
   userId: bigint,
+  chargeId: bigint,
   amount: bigint,
   limits: SoftGrantLimits,
-): Promise<'SOFT_LIMIT_EXCEEDED' | 'SOFT_PENDING_LIMIT_EXCEEDED'> {
+): Promise<
+  | 'SOFT_LIMIT_EXCEEDED'
+  | 'SOFT_PENDING_LIMIT_EXCEEDED'
+  | 'DAILY_CHARGE_LIMIT_EXCEEDED'
+> {
+  const today = await chargedAmountSince(tx, userId, limits.dayStart, chargeId);
+
+  if (amount + today > limits.dailyMax) {
+    return 'DAILY_CHARGE_LIMIT_EXCEEDED';
+  }
+
   const user = await tx.user.findUniqueOrThrow({
     where: { id: userId },
     select: { softBalance: true },

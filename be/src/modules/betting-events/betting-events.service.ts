@@ -10,6 +10,7 @@ import {
   BET_STATUSES,
   BETTING_EVENT_STATUSES,
   computeMetadataHash,
+  NO_WINNER_OPTION_INDEX,
   overpromisesAgainstChain,
   quotePayout,
 } from '@app/shared';
@@ -34,6 +35,7 @@ import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { KST_OFFSET_MS } from '../../common/time/kst';
 import { Prisma } from '../../generated/prisma/client';
 import type {
   AdminBettingEventItemDto,
@@ -59,7 +61,9 @@ import type { CreateBettingEventResponseDto } from './dto/create-betting-event.r
 import {
   DEFAULT_PAGE,
   DEFAULT_SIZE,
+  type EventSort,
   type ListBettingEventsQueryDto,
+  type MineFilter,
 } from './dto/list-betting-events.query.dto';
 import { DEFAULT_STALE_MINUTES } from './dto/stale-pending-events.query.dto';
 import type { StalePendingEventsResponseDto } from './dto/stale-pending-events.response.dto';
@@ -75,6 +79,9 @@ const [QUEUED, CONFIRMED] = BET_STATUSES;
  * 감당하는"* 수로 잡았다. 넘치면 응답의 `truncated` 가 그 사실을 알린다.
  */
 const STALE_PENDING_LIMIT = 200;
+
+/** 하루 (밀리초). `to` 상한을 다음 날 자정으로 잡는 데 쓴다. */
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 장기 잔류 조회의 raw 결과 한 줄.
@@ -124,6 +131,80 @@ const POOLED_BET_STATUSES = [CONFIRMED];
  * 못 걸게 막는다.
  */
 const PLACED_BET_STATUSES = [QUEUED, CONFIRMED];
+
+/**
+ * 구장 검색 별칭 (S15P21A503-635).
+ *
+ * **임의로 고른 둘이 아니다.** AI 변환표(`ai/.../routers/schedule.py` 의
+ * `_STADIUM_ABBR_TO_FULL`)가 쓰는 축약명 아홉 중, **정식명에 그 글자가 남지 않은 전부**다.
+ * 나머지 일곱은 축약명이 정식명 안에 그대로 있어(`잠실` → `잠실야구장`) 부분 일치만으로
+ * 걸린다. 그래서 이 표는 *"새 매핑표"* 가 아니라 **"이미 있는 표에서 빠진 글자를 되살린
+ * 것"** 이고, 규칙상 더 늘 수 없다.
+ *
+ * ## 구장→지역 매핑표를 두지 않기로 한 판단과 충돌하지 않는다
+ *
+ * 그 판단(`kbo_games.awayTeam` 주석)이 막으려던 것은 *"두 곳이 어긋나 **틀린 값**이 나오는
+ * 것"* 이다. 이 표의 실패 모드는 틀린 값이 아니라 **넓히기 실패**다 — AI 가 정식명을 또
+ * 개명하면 `대전` 검색이 0건이 되는데, **그건 이 기능이 생기기 전과 같은 상태**다. 더
+ * 나빠지는 경로가 없다. 그래서 `region` 파라미터는 여전히 만들지 않는다.
+ *
+ * ⚠️ 값 타입에 `| undefined` 를 적는다. 이 저장소의 tsconfig 에는
+ * `noUncheckedIndexedAccess` 가 없어(`strict` 만 켜져 있다) `Record<string, string>` 이면
+ * 없는 열쇠도 `string` 으로 보이고, 조회 결과의 `undefined` 검사를 타입이 도와주지 않는다.
+ */
+const STADIUM_SEARCH_ALIASES: Record<string, string | undefined> = {
+  대전: '한화생명 볼파크',
+  문학: '인천SSG랜더스필드',
+};
+
+/**
+ * 목록 카드가 읽는 칸. **세 조회(최신순 · 참여 가능 · 나머지)가 같은 것을 읽어야** 한 쪽 안에서
+ * 카드 모양이 갈리지 않는다 (S15P21A503-584).
+ */
+const EVENT_CARD_SELECT = {
+  id: true,
+  chainEventId: true,
+  title: true,
+  description: true,
+  category: true,
+  status: true,
+  startsAt: true,
+  closesAt: true,
+  minBet: true,
+  maxBet: true,
+  createdAt: true,
+  options: {
+    select: { optionIndex: true, label: true },
+    orderBy: { optionIndex: 'asc' },
+  },
+  // 상세와 같은 7칸이다 (S15P21A503-553·555). 자동 생성 이벤트에만 붙어 있고,
+  // 그 null 이 카드에서 홈/원정 표시를 그릴지 정하는 스위치다.
+  kboGame: {
+    select: {
+      id: true,
+      gameDate: true,
+      startsAt: true,
+      awayTeam: true,
+      homeTeam: true,
+      status: true,
+      stadium: true,
+    },
+  },
+} satisfies Prisma.BettingEventSelect;
+
+/**
+ * 마감 시각이 같을 때 **DB 가 쓰는** 순서 — `id` 오름차순 (S15P21A503-584).
+ *
+ * `closesAt = startsAt − 30분` 으로 일정하게 계산되므로 **같은 시각에 시작하는 그날 경기들은
+ * 마감이 정확히 같다.** 동률은 예외가 아니라 일상이고, 순서를 정해 두지 않으면 DB 가 매번
+ * 다르게 줘서 쪽 경계에서 카드가 중복되거나 빠진다.
+ *
+ * **참여자 수는 여기서 쓰지 않는다.** 화면에 보이는 순서는 `reorderTiesByParticipants` 가
+ * 조회 뒤에 정확한 수로 다시 세운다 — 그 이유는 그 함수에 적혀 있다.
+ */
+const EVENT_TIE_BREAKER = [
+  { id: 'asc' },
+] satisfies Prisma.BettingEventOrderByWithRelationInput[];
 
 /**
  * 조회자가 건 이벤트의 ID 집합. **`null` 은 비로그인** 이고 빈 Set 은 "로그인했는데 없다" 다.
@@ -238,6 +319,9 @@ export class BettingEventsService {
   /** 배당률을 물어볼 마켓 주소. mock 모드에서는 자리표시자다. */
   private readonly marketAddress: string;
 
+  /** 배당률 조회 한 번이 만들 수 있는 `eth_call` 상한 (S15P21A503-641). */
+  private readonly oddsMaxCalls: number;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ADMIN_TX_PORT) private readonly adminTx: AdminTxPort,
@@ -248,6 +332,7 @@ export class BettingEventsService {
     this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
       infer: true,
     });
+    this.oddsMaxCalls = config.get('ODDS_MAX_CALLS', { infer: true });
 
     // 주소를 설정에서 새로 읽지 않는다. 인덱서가 보는 주소와 갈라지면 배당은 A 컨트랙트에
     // 묻고 로그는 B 에서 받는 셈이 된다.
@@ -279,7 +364,35 @@ export class BettingEventsService {
       options: readonly { optionIndex: number }[];
     }[],
   ): Promise<OddsSnapshot> {
+    // 🔴 **총 콜 수에 상한을 둔다** (S15P21A503-641, 감사 CHN-10).
+    //
+    // 아래 `Promise.all` 은 이벤트 × 선택지만큼 `eth_call` 을 만드는데 **총량에 상한이
+    // 없었다.** 페이지 상한이 100(`MAX_SIZE`)이고 선택지는 최대 255(`@ArrayMaxSize(255)`)라,
+    // 한 번의 목록 조회가 최대 **25,500 건**을 만들 수 있었다.
+    //
+    // ⚠️ 감사가 제안한 `batchMaxCount` 낮추기는 배치를 쪼갤 뿐 **총 콜 수를 1건도 줄이지
+    // 않는다** — 오히려 왕복이 늘어 S15P21A503-472 와 방향이 반대다. 막아야 하는 것은 총량이다.
+    //
+    // 넘으면 기존 실패 경로(`ODDS_UNREACHABLE`)를 그대로 탄다. 화면은 *"배당을 못 가져왔다"*
+    // 를 이미 그릴 줄 알고, **느리게 성공하는 것보다 빠르게 비는 편이 낫다.**
+    const calls = rows.reduce(
+      (total, row) =>
+        total + (DECIMAL.test(row.chainEventId) ? row.options.length : 0),
+      0,
+    );
+
+    // 온체인 이벤트가 아니면 애초에 묻지 않으므로 세지 않는다 — 세면 물어보지도 않을 콜
+    // 때문에 정상 페이지가 막힌다.
+    if (calls > this.oddsMaxCalls) {
+      this.logger.warn(
+        `배당률 조회 생략 — eth_call ${String(calls)}건이 상한 ${String(this.oddsMaxCalls)}건을 넘었다`,
+      );
+
+      return ODDS_UNREACHABLE;
+    }
+
     try {
+      // 상한을 넘을 것을 아는데 블록 번호를 물을 이유가 없다 — 그래서 위에서 먼저 끊는다.
       const blockNumber = await this.chain.getLatestBlockNumber();
 
       const entries = await Promise.all(
@@ -602,7 +715,7 @@ export class BettingEventsService {
     query: ListBettingEventsQueryDto,
   ): Promise<BettingEventsPageDto> {
     const { rows, closingThreshold, odds, pools, myBets, meta } =
-      await this.queryEventPage(query, user);
+      await this.queryEventPage(query, user, 'closesAt');
 
     return {
       ...meta,
@@ -630,7 +743,7 @@ export class BettingEventsService {
     query: ListBettingEventsQueryDto,
   ): Promise<AdminBettingEventsPageDto> {
     const { rows, closingThreshold, odds, pools, myBets, meta } =
-      await this.queryEventPage(query, user);
+      await this.queryEventPage(query, user, 'createdAt');
     const pending = await this.loadPendingFinalizations(rows);
 
     return {
@@ -645,69 +758,41 @@ export class BettingEventsService {
    * 목록 한 페이지를 읽는다 — 공개·관리자 목록이 공유하는 부분.
    *
    * @param query 페이지네이션 및 필터 조건 DTO
-   * @param user 조회자. 비로그인이면 null 이고 `myBets` 가 null 로 나간다
+   * @param user 조회자. 비로그인이면 null 이고 `myBets` 가 null 로 나간다.
+   *   `mine` 필터도 이 값을 보므로 비로그인 + `mine` 은 400 이다 (S15P21A503-634)
    * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 내 베팅 · 페이지 메타데이터
    */
   private async queryEventPage(
     query: ListBettingEventsQueryDto,
     user: AuthenticatedUser | null,
+    defaultSort: EventSort,
   ) {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
+    const skip = (page - 1) * size;
 
     const closingThreshold = new Date(
       Date.now() + this.closeMarginSeconds * 1000,
     );
-    const where = buildStatusFilter(query.status, closingThreshold);
+    const where = buildEventListFilter(query, closingThreshold, user);
 
-    const [totalElements, rows] = await Promise.all([
-      this.prisma.bettingEvent.count({ where }),
-      this.prisma.bettingEvent.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * size,
-        take: size,
-        select: {
-          id: true,
-          chainEventId: true,
-          title: true,
-          description: true,
-          category: true,
-          status: true,
-          startsAt: true,
-          closesAt: true,
-          minBet: true,
-          maxBet: true,
-          createdAt: true,
-          options: {
-            select: { optionIndex: true, label: true },
-            orderBy: { optionIndex: 'asc' },
-          },
-          // 상세와 같은 7칸이다 (S15P21A503-553·555). 자동 생성 이벤트에만 붙어 있고,
-          // 그 null 이 카드에서 홈/원정 표시를 그릴지 정하는 스위치다.
-          kboGame: {
-            select: {
-              id: true,
-              gameDate: true,
-              startsAt: true,
-              awayTeam: true,
-              homeTeam: true,
-              status: true,
-              stadium: true,
-            },
-          },
-        },
-      }),
-    ]);
+    const closingSoon = (query.sort ?? defaultSort) === 'closesAt';
+    const { totalElements, rows } = closingSoon
+      ? await this.readClosingSoonPage(where, closingThreshold, skip, size)
+      : await this.readNewestPage(where, skip, size);
 
-    // 페이지 결과가 나와야 집계할 ID 를 안다. 위의 Promise.all 에 넣을 수 없는 이유다.
+    // 페이지 결과가 나와야 집계할 ID 를 안다. 목록 조회와 함께 던질 수 없는 이유다.
     const eventIds = rows.map((row) => row.id);
     const pools = await this.fetchPools(eventIds);
     const myBets = await this.fetchMyBets(eventIds, user);
     const odds = await this.fetchOdds(rows);
 
     return {
-      rows,
+      // 참여자 수는 지금(`pools`)에야 정확히 알 수 있다. DB 는 그것으로 정렬할 수 없어
+      // 마감이 같은 구간만 여기서 다시 세운다 (S15P21A503-584).
+      rows: closingSoon
+        ? reorderTiesByParticipants(rows, pools, closingThreshold)
+        : rows,
       closingThreshold,
       odds,
       pools,
@@ -720,6 +805,113 @@ export class BettingEventsService {
         oddsBlockNumber: odds.blockNumber,
       },
     };
+  }
+
+  /**
+   * 등록 최신순 한 쪽 (`sort=createdAt`). 관리자 목록의 기본이다.
+   *
+   * @param where 목록 필터
+   * @param skip 건너뛸 행 수
+   * @param size 한 쪽 건수
+   * @returns 전체 건수와 그 쪽의 행
+   */
+  private async readNewestPage(
+    where: Prisma.BettingEventWhereInput,
+    skip: number,
+    size: number,
+  ) {
+    const [totalElements, rows] = await Promise.all([
+      this.prisma.bettingEvent.count({ where }),
+      this.prisma.bettingEvent.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: size,
+        select: EVENT_CARD_SELECT,
+      }),
+    ]);
+
+    return { totalElements, rows };
+  }
+
+  /**
+   * 마감 임박순 한 쪽 (`sort=closesAt`). 공개 목록의 기본이다 (S15P21A503-584).
+   *
+   * ## 왜 쿼리를 둘로 가르나
+   *
+   * *"참여 가능"* 은 컬럼이 아니라 두 컬럼의 조합(`status='OPEN' AND closesAt > 임계`)이라
+   * Prisma `orderBy` 로 표현되지 않는다. **저장된 `status` 로 정렬하면 화면 마감이 지난
+   * `OPEN` 행이 참여 가능 그룹 맨 앞에 앉는다** — 응답에는 `CLOSED` 라고 적힌 카드가.
+   * 그래서 그룹을 쿼리로 갈라 각각 DB 가 정렬하게 하고, 쪽에 걸친 만큼씩 잘라 잇는다.
+   *
+   * SQL 이라면 `ORDER BY` 식 하나로 끝나지만 그러면 **필터 조건을 손으로 쓴 SQL 에 한 벌 더
+   * 적게 된다**(`buildEventListFilter` 와 두 벌이 되어 조용히 갈라진다). 왕복 한 번을 더
+   * 쓰더라도 필터의 정본을 하나로 두는 쪽을 골랐다 (계획서 6-2).
+   *
+   * ## 왜 한 트랜잭션인가
+   *
+   * 네 쿼리가 **같은 스냅샷**을 봐야 한다. 두 조회 사이에 인덱서가 `status` 를 커밋하면
+   * 1그룹에서 읽힌 행이 2그룹에서도 읽혀 **한 쪽에 같은 카드가 두 번** 실린다. 마감 임계는
+   * 요청 시각으로 고정돼 있어 시간이 흘러서 생기는 문제가 아니라, 커밋이 그 사이에 끼는
+   * 문제다. 읽기 전용이라 직렬화 실패는 나지 않는다.
+   *
+   * @param where 목록 필터
+   * @param closingThreshold 마감 판정 기준 시각. 두 그룹이 같은 값을 본다
+   * @param skip 건너뛸 행 수
+   * @param size 한 쪽 건수
+   * @returns 전체 건수와 그 쪽의 행 (참여 가능 → 나머지 순서로 이어 붙인 것)
+   */
+  private async readClosingSoonPage(
+    where: Prisma.BettingEventWhereInput,
+    closingThreshold: Date,
+    skip: number,
+    size: number,
+  ) {
+    // 참여 가능의 정의를 다시 적지 않는다 — `?status=OPEN` 이 쓰는 바로 그 조각이다.
+    const participable = buildStatusFilter(OPEN, closingThreshold);
+    // ⚠️ 스프레드가 아니라 AND 다. where 는 status=CLOSED 일 때 최상위 `OR` 을 쓰고
+    //    participable 은 status·closesAt 키를 써서, 합치면 서로를 덮어쓴다.
+    const openWhere = { AND: [where, participable] };
+    const restWhere = { AND: [where, { NOT: participable }] };
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        const [totalElements, openCount] = await Promise.all([
+          tx.bettingEvent.count({ where }),
+          tx.bettingEvent.count({ where: openWhere }),
+        ]);
+
+        // 요청한 쪽이 두 그룹에 걸친 만큼씩 자른다. 한쪽이 0칸이면 그 쿼리는 보내지 않는다.
+        const openTake = Math.min(Math.max(openCount - skip, 0), size);
+        const restTake = size - openTake;
+        const restSkip = Math.max(skip - openCount, 0);
+        const restCount = totalElements - openCount;
+
+        const [openRows, restRows] = await Promise.all([
+          openTake === 0
+            ? []
+            : tx.bettingEvent.findMany({
+                where: openWhere,
+                orderBy: [{ closesAt: 'asc' }, ...EVENT_TIE_BREAKER],
+                skip,
+                take: openTake,
+                select: EVENT_CARD_SELECT,
+              }),
+          restTake === 0 || restSkip >= restCount
+            ? []
+            : tx.bettingEvent.findMany({
+                where: restWhere,
+                orderBy: [{ closesAt: 'desc' }, ...EVENT_TIE_BREAKER],
+                skip: restSkip,
+                take: restTake,
+                select: EVENT_CARD_SELECT,
+              }),
+        ]);
+
+        return { totalElements, rows: [...openRows, ...restRows] };
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
   }
 
   /**
@@ -877,16 +1069,24 @@ export class BettingEventsService {
       );
     }
 
-    // 상한은 이벤트마다 달라 DTO 가 볼 수 없다. 선언된 선택지에 그 번호가 실제로 있는지 본다.
-    const declared = event.options.some(
-      (option) => option.optionIndex === winningOptionIndex,
-    );
-    if (!declared) {
-      throw new AppException(
-        ERROR_CODES.EVENT_INVALID_OPTION,
-        HttpStatus.UNPROCESSABLE_ENTITY,
-        '그 경기에 없는 선택지입니다.',
+    // 무승부는 선언된 선택지 중 하나가 아니다 — **고를 선택지가 없는 것이 무승부다**
+    // (S15P21A503-557). 그래서 예약 번호만 아래 검사를 건너뛴다. 그 번호가 왜 안전한지는
+    // `NO_WINNER_OPTION_INDEX` 에 있다.
+    //
+    // 예외를 이 한 값으로 좁히는 것이 중요하다. 아래 검사는 **관리자 오타로 엉뚱한 팀에
+    // 배당이 나가는 것**을 막는 자리이고, 넓히면 그 방어가 사라진다.
+    if (winningOptionIndex !== NO_WINNER_OPTION_INDEX) {
+      // 상한은 이벤트마다 달라 DTO 가 볼 수 없다. 선언된 선택지에 그 번호가 실제로 있는지 본다.
+      const declared = event.options.some(
+        (option) => option.optionIndex === winningOptionIndex,
       );
+      if (!declared) {
+        throw new AppException(
+          ERROR_CODES.EVENT_INVALID_OPTION,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          '그 경기에 없는 선택지입니다.',
+        );
+      }
     }
 
     return this.sendFinalization(
@@ -903,8 +1103,8 @@ export class BettingEventsService {
    * 마감 전에 결정되는 일이라, 마감 후로 제한하면 정작 그 상황에서 할 수 있는 일이 없어진다.
    *
    * 아직 체인에 못 간 `QUEUED` 베팅은 릴레이어가 그대로 보내고 컨트랙트가
-   * `EVENT_NOT_OPEN` 으로 거절하며, 그 `BetRejected` 로그를 받은 인덱서가 선반영 차감을
-   * 되돌린다. 확정된 베팅의 원금 환불은 수령(`claimFor`) 경로이고 아직 열려 있지 않다.
+   * `EVENT_NOT_OPEN` 으로 거절하며, 그 `BetRejected` 로그를 받은 인덱서가 접수 때 잡아 둔
+   * 예약을 푼다. 확정된 베팅의 원금 환불은 수령(`claimFor`) 경로이고 아직 열려 있지 않다.
    *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
    * @returns 온체인 트랜잭션 접수증
@@ -1159,7 +1359,6 @@ export class BettingEventsService {
     const options = row.options.map((option) => ({
       ...option,
       pool: byOption?.get(option.optionIndex)?.amount ?? 0n,
-      bettors: byOption?.get(option.optionIndex)?.bettors ?? 0,
     }));
     const totalPool = options.reduce((sum, option) => sum + option.pool, 0n);
 
@@ -1182,11 +1381,9 @@ export class BettingEventsService {
       minBet: row.minBet.toString(),
       maxBet: row.maxBet.toString(),
       createdAt: row.createdAt.toISOString(),
-      // 이벤트당 유저는 최대 1행이라 선택지별 행 수를 더하면 그것이 참여 인원이다.
-      participantCount: options.reduce(
-        (sum, option) => sum + option.bettors,
-        0,
-      ),
+      // 마감 동률 재배열(`reorderTiesByParticipants`)이 보는 수와 **같은 함수**여야 한다.
+      // 두 곳에서 따로 세면 순서와 표시가 갈린다.
+      participantCount: countParticipants(pools, row),
       game: toGameDto(row.kboGame),
       // 로그인했는데 안 건 경우가 false 이고, 비로그인은 null 이다.
       myBetPlaced: myBets === null ? null : myBets.has(row.id),
@@ -1269,9 +1466,13 @@ export class BettingEventsService {
    *
    * 부수적으로 쿼리가 둘에서 하나로 줄고, 거대 `IN` 절도 사라진다.
    *
-   * ⚠️ **인덱스는 아직 없다** (`pending_event_metadata.createdAt`,
-   * `betting_events.metadataHash`). 상한이 붙어 스캔량이 유계가 됐으므로 급하지 않다 —
-   * 규모가 실제로 커질 때 판단한다 (감사 DB-12 의 남은 절반).
+   * ✅ **인덱스가 붙었다** (S15P21A503-588) — `pending_event_metadata.createdAt` 과
+   * `betting_events.metadataHash`. 앞은 `WHERE` + `ORDER BY` 를, 뒤는 `NOT EXISTS` 를
+   * 받친다. **상한만으로는 부족했다** — 바깥이 유계여도 안쪽 `NOT EXISTS` 가 후보 줄마다
+   * `betting_events` 를 훑으면 곱이 무계다.
+   *
+   * 🔴 뒤쪽은 `@unique` 가 **아니다.** 걸면 같은 해시의 온체인 이벤트가 둘 왔을 때
+   * 인덱서 틱이 롤백돼 커서가 선다 — 근거는 `schema.prisma` 의 그 인덱스 주석에 있다.
    *
    * @param staleMinutes 지연 판단 기준 시간 (분)
    * @returns 미체결 잔류 대기 이벤트 목록. 상한을 넘으면 `truncated` 가 `true` 다
@@ -1482,6 +1683,90 @@ function deriveStatus(
   return stored as BettingEventStatus;
 }
 
+/** 이 이벤트의 참여 인원. **이벤트에 선언된 선택지만** 센다 — 카드의 `pool` 과 같은 규칙이다. */
+function countParticipants(
+  pools: PoolSnapshot,
+  row: { id: bigint; options: { optionIndex: number }[] },
+): number {
+  const byOption = pools.get(row.id);
+
+  // 이벤트당 유저는 최대 1행이라(`@@unique([eventId, walletAddress])`) 선택지별 행 수를
+  // 더하면 그것이 참여 인원이다.
+  return row.options.reduce(
+    (sum, option) => sum + (byOption?.get(option.optionIndex)?.bettors ?? 0),
+    0,
+  );
+}
+
+/**
+ * 마감이 같은 구간만 **정확한 참여자 수**로 다시 세운다 (S15P21A503-584).
+ *
+ * ## 왜 DB 가 아니라 여기서 하나
+ *
+ * 카드에 찍히는 참여자 수는 확정된 베팅만 센다(`POOLED_BET_STATUSES`). 그런데 **Prisma 의
+ * 관계 `_count` 정렬에는 조건을 걸 수 없어**(`BetOrderByRelationAggregateInput` 에 `where`
+ * 칸이 없다) DB 에게 그 수로 정렬시키면 접수·거절 행까지 세어진다. 그러면 *"2명 카드가 3명
+ * 카드 위에 있는"* 화면이 만들어진다 — **보이는 값과 순서가 어긋나는 것이 가장 나쁘다.**
+ *
+ * 그래서 DB 는 마감과 `id` 로만 세우고(정확하고 결정적이다), 정확한 수를 손에 쥔 뒤
+ * **마감이 같은 구간 안에서만** 다시 세운다. 구간 밖은 건드리지 않으므로 그룹 순서와 마감
+ * 순서는 DB 가 정한 그대로다.
+ *
+ * ## 남는 한 가지
+ *
+ * ⚠️ **마감이 같은 묶음이 쪽 경계에 걸치면 그 너머는 손이 닿지 않는다.** DB 가 쪽을 자를 때
+ * `id` 로 갈랐으므로, 1쪽에 올 자격이 있는 카드가 2쪽 머리에 남을 수 있다. 한 묶음은 보통
+ * 같은 시각 시작 경기 수(≈5)이고 한 쪽은 8건이라 자주 걸리지는 않는다. 쪽과 무관하게
+ * 정확하려면 참여자 수를 컬럼으로 들고 있어야 하고, 그건 별건이다.
+ *
+ * @param rows 조회 순서 그대로의 행 (그룹 → 마감 → id)
+ * @param pools 이 쪽의 확정 베팅 집계
+ * @param closingThreshold 마감 판정 기준 시각. 그룹 경계를 다시 알아내는 데 쓴다
+ * @returns 마감 동률 구간만 재배열한 행
+ */
+function reorderTiesByParticipants<
+  T extends {
+    id: bigint;
+    status: string;
+    closesAt: Date;
+    options: { optionIndex: number }[];
+  },
+>(rows: T[], pools: PoolSnapshot, closingThreshold: Date): T[] {
+  /** 참여 가능 여부. 두 그룹의 경계를 넘어 섞지 않기 위해 본다. */
+  const participable = (row: T) =>
+    deriveStatus(row.status, row.closesAt, closingThreshold) === OPEN;
+
+  const ordered: T[] = [];
+  let tied: T[] = [];
+
+  const flush = () => {
+    if (tied.length > 1) {
+      tied.sort(
+        (a, b) =>
+          countParticipants(pools, b) - countParticipants(pools, a) ||
+          // id 는 BigInt 다. 빼서 Number 로 바꾸면 큰 값에서 부호가 흐려진다.
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
+    }
+    ordered.push(...tied);
+    tied = [];
+  };
+
+  for (const row of rows) {
+    const head = tied[0];
+    const sameTie =
+      head !== undefined &&
+      head.closesAt.getTime() === row.closesAt.getTime() &&
+      participable(head) === participable(row);
+
+    if (!sameTie) flush();
+    tied.push(row);
+  }
+  flush();
+
+  return ordered;
+}
+
 /**
  * 선택지 하나의 응답 항목을 만든다 — **상세와 목록이 공유한다** (S15P21A503-553).
  *
@@ -1578,6 +1863,273 @@ function eventNotFound(): AppException {
     HttpStatus.NOT_FOUND,
     '경기를 찾을 수 없습니다.',
   );
+}
+
+/**
+ * 목록 조회의 Where 조건을 조립한다 — 상태 · 키워드 · 경기일 범위 · 내 참여 여부 · 구장
+ * (S15P21A503-583 · -634 · -635).
+ *
+ * 다섯 조각은 **AND 로 묶인다.** Prisma 는 한 Where 객체 안의 형제 필드를 전부 AND 로
+ * 이어 붙이므로, 최상위 `OR` 을 쓰는 상태 조각 옆에 `title`·`startsAt`·`bets`·`kboGame` 을
+ * 얹어도 `(닫힘 OR 마감지남) AND 제목 AND 날짜 AND 내가_걺 AND 구장` 으로 나간다.
+ *
+ * ⚠️ **조각을 스프레드로 합친다.** 조각끼리 같은 키를 쓰면 뒤엣것이 앞엣것을 조용히
+ * 덮어쓴다 — 타입 에러도 런타임 에러도 나지 않는다. 지금 쓰이는 최상위 키는 상태 조각의
+ * `OR`·`status`·`closesAt`, 키워드의 `title`, 날짜의 `startsAt`, 참여 여부의 `bets`,
+ * 구장의 `kboGame` 으로 **서로 겹치지 않아** 안전하다.
+ *
+ * **`OR` 을 쓰는 조각이 하나라도 더 생기면 그때 `AND: [ ... ]` 로 바꿔야 한다** — 예를 들어
+ * `q` 를 팀명까지 넓히면 (`OR: [제목, 홈팀, 원정팀]`) 상태 조건이 통째로 사라진다.
+ *
+ * ⚠️ **위험한 것은 최상위 `OR` 이지 중첩된 `OR` 이 아니다.** 구장 조각은 안쪽에서
+ * `OR`·`AND` 를 쓰지만(`buildStadiumFilter`) 최상위 키는 `kboGame` 하나뿐이라 형제와 겹칠
+ * 수 없다. **다만 `q` 를 팀명까지 넓히는 작업이 `kboGame` 을 쓰게 되면 그때는 구장 조각과
+ * 열쇠가 정면으로 겹친다** — 그 티켓에서 `AND: [ ... ]` 전환이 필요한 이유가 하나 더 있다.
+ *
+ * @param query 상태 · 키워드 · 경기일 범위 · 내 참여 여부 · 구장 필터 조건 DTO
+ * @param closingThreshold 마감 임계 기준 일시
+ * @param user 조회자. 비로그인이면 null
+ * @returns Prisma BettingEventWhereInput 필터 객체
+ * @throws {AppException} 400 `from`·`to` 가 없는 날짜이거나 `from > to` 일 때,
+ *   또는 비로그인 요청에 `mine` 이 왔을 때
+ */
+function buildEventListFilter(
+  query: ListBettingEventsQueryDto,
+  closingThreshold: Date,
+  user: AuthenticatedUser | null,
+): Prisma.BettingEventWhereInput {
+  const startsAt = buildStartsAtRange(query.from, query.to);
+
+  return {
+    ...buildStatusFilter(query.status, closingThreshold),
+    ...(query.q === undefined
+      ? {}
+      : { title: { contains: query.q, mode: 'insensitive' } }),
+    ...(startsAt === undefined ? {} : { startsAt }),
+    ...buildMineFilter(query.mine, user),
+    ...buildStadiumFilter(query.stadium),
+  };
+}
+
+/**
+ * 구장으로 거르는 조각을 만든다 (S15P21A503-635).
+ *
+ * ## 정확 일치가 아니라 부분 일치다
+ *
+ * 값을 정하는 것은 **AI 의 변환표**라 BE 에 열거로 복사하지 않는다(`stadium` DTO 주석).
+ * 그리고 목록 화면의 구장 컨트롤은 **입력창**이다 — 팀 드롭다운이 이미 *"검색어 칸을
+ * 채우는 단축키"* 로 만들어져 있고(S15P21A503-631) 사용자가 직접 칠 수 있다. **사람이
+ * 치는 값은 `잠실` 이지 `잠실야구장` 이 아니다.**
+ *
+ * 저장값의 띄어쓰기에 규칙이 없다는 것도 이유다 — `잠실야구장`(붙임) · `한화생명
+ * 볼파크`(공백) · `광주-기아 챔피언스필드`(하이픈). 정확 일치는 이것을 한 글자도 안 틀리게
+ * 요구하는데 외울 방법이 없다. `mode: 'insensitive'` 는 정식명에 영문이 섞여 있어서다
+ * (`수원KT위즈파크` · `창원NC파크` · `인천SSG랜더스필드`).
+ *
+ * ## 공백을 무시하는 방법 — 토큰 AND
+ *
+ * `contains` 는 리터럴이라 **저장값 쪽의 공백을 지울 수 없다.** 그래서 반대로 **입력을
+ * 쪼갠다** — 조각을 전부 포함하는 구장만 남기므로 `잠실 야구장` 이 `잠실야구장` 에 걸리고,
+ * 덤으로 순서도 안 가린다(`야구장 잠실`). AND 라서 **더 치면 좁아진다** — 검색창의 기대와
+ * 맞는 방향이다.
+ *
+ * ⚠️ **반대 방향은 못 푼다.** 저장값에 있는 공백을 빼고 붙여 친 `한화생명볼파크` 는 토큰이
+ * 하나인데 저장값에는 공백이 있어 0건이다. 이것까지 풀려면 정규화 컬럼을 두거나 raw SQL 로
+ * 가야 하는데, 후자는 `count` 와 `findMany` 가 **같은 where 객체를 공유하는** 지금 구조와
+ * 정렬 두 경로를 전부 다시 짜야 한다. `한화` 나 `볼파크` 로 치면 걸리므로 감수한다.
+ *
+ * ## 빈 입력에 조건을 걸면 안 된다
+ *
+ * 공백뿐인 입력에 `contains: ''` 를 걸면 거르지는 않지만 **`kboGame: { is: ... }` 가 연결된
+ * 경기가 없는 이벤트를 통째로 제외해 버린다.** 거르지 않느니만 못하므로 빈 객체를 준다.
+ *
+ * ## 무엇이 조건에서 빠지는가
+ *
+ * ① `stadium` 이 비어 있는 과거 경기(S15P21A503-555 가 소급 입력을 안 하기로 했다)
+ * ② **연결된 경기가 없는 이벤트 전부** — 관리자 수동 생성분에는 구장 정보 자체가 없어
+ * *"구장이 X 인 이벤트"* 에 넣을 근거가 없다. 둘 다 **틀린 결과가 아니라 덜 나오는 결과**라
+ * 막지 않고 Swagger 에 적는다.
+ *
+ * @param stadium 구장 검색어. 생략하거나 공백뿐이면 걸지 않는다
+ * @returns Prisma BettingEventWhereInput 조각. 걸 것이 없으면 빈 객체
+ */
+function buildStadiumFilter(
+  stadium: string | undefined,
+): Prisma.BettingEventWhereInput {
+  if (stadium === undefined) return {};
+
+  const keyword = stadium.trim();
+  const tokens = keyword.split(/\s+/).filter((token) => token !== '');
+  if (tokens.length === 0) return {};
+
+  const contains = (value: string) => ({
+    stadium: { contains: value, mode: 'insensitive' as const },
+  });
+  const allTokens = { AND: tokens.map(contains) };
+
+  // 별칭 열쇠는 정확 일치로 본다 — `대전` 은 별칭이고 `대전구장` 은 아니다. 검색 자체는
+  // 부분 일치라 공백이 섞여도 되지만, 열쇠 대조는 어긋날 여지를 두지 않는다.
+  const alias = STADIUM_SEARCH_ALIASES[keyword];
+
+  // ⚠️ 치환이 아니라 OR 로 **더한다.** `대전` 을 정식명으로 바꿔치기하면 원래 의미의
+  // `대전` 이 사라진다 — 지금은 이름에 `대전` 이 든 구장이 없지만 생기면 조용히 샌다.
+  return {
+    kboGame: {
+      is:
+        alias === undefined ? allTokens : { OR: [allTokens, contains(alias)] },
+    },
+  };
+}
+
+/**
+ * 조회자의 참여 여부로 거르는 조각을 만든다 (S15P21A503-634).
+ *
+ * ## 기준이 `myBetPlaced` 와 **같은 상수**여야 한다
+ *
+ * {@link PLACED_BET_STATUSES} 를 그대로 쓴다. 여기서 따로 정하면 *"참여 완료 도장이 찍힌
+ * 카드가 '안 건 것' 목록에 나오는"* 화면이 된다. 그래서 **거절(`REJECTED`)만 있는 이벤트는
+ * `unplaced` 에 나온다** — 그 행은 재접수로 재활용되므로(S15P21A503-315) 아직 걸 수 있고,
+ * 카드의 `myBetPlaced` 도 `false` 다. 필터와 도장이 네 경우 모두에서 일치한다.
+ *
+ * ## `none` 은 "내 베팅이 없다" 가 아니다
+ *
+ * **조건 전체를 만족하는 행이 없다**는 뜻이라, 정확히는 *"내 접수·확정 베팅이 없다"* 다.
+ * 상태가 조건 안에 들어 있어서 위의 `REJECTED` 갈래가 성립한다. `some` 과 `none` 은 서로의
+ * 정확한 부정이므로 두 값이 전체를 빈틈없이 반으로 가른다.
+ *
+ * ## 비로그인은 400 이지 401 이 아니다
+ *
+ * 공개 목록은 `@OptionalAuth()` 라 **비로그인이 정상 경로**다. 그 상태로 `mine` 이 오면
+ * 답이 없다 — 조건을 무시하면 사용자가 건 줄 아는 조건이 조용히 안 걸리고, 빈 목록을 주면
+ * *"안 건 경기가 하나도 없다"* 는 사실과 반대다(전부 안 걸었으므로).
+ *
+ * **401 로 내면 안 된다.** `UNAUTHORIZED` 401 은 이 저장소에서 *"세션이 끝났다"* 를 뜻하고
+ * 프론트가 그것을 잡아 로그인 상태를 내린다 — 로그인 실패만 `INVALID_CREDENTIALS` 로 덜어낸
+ * 이유가 그 부작용이었다(S15P21A503-514, `common/errors/codes.ts`). 보내면 안 되는 파라미터를
+ * 보낸 것은 인증 실패가 아니라 **입력 오류**라, 401 이면 목록을 보던 멀쩡한 화면이 로그아웃된다.
+ *
+ * ⚠️ `mine === undefined` 검사가 **반드시 먼저**다. 순서를 뒤집으면 비로그인 사용자가
+ * 목록을 아예 못 본다.
+ *
+ * @param mine 참여 여부 필터 값. 생략하면 걸지 않는다
+ * @param user 조회자. 비로그인이면 null
+ * @returns Prisma BettingEventWhereInput 조각. `mine` 이 없으면 빈 객체
+ * @throws {AppException} 400 비로그인 요청에 `mine` 이 왔을 때
+ */
+function buildMineFilter(
+  mine: MineFilter | undefined,
+  user: AuthenticatedUser | null,
+): Prisma.BettingEventWhereInput {
+  if (mine === undefined) return {};
+
+  if (user === null) {
+    // `buildStartsAtRange` 와 같은 클래스·같은 코드로 던진다 — 전역 ValidationPipe 의
+    // exceptionFactory 도 AppException 을 만들어서, 프론트가 보는 봉투가 일관된다.
+    throw new AppException(
+      ERROR_CODES.VALIDATION_FAILED,
+      HttpStatus.BAD_REQUEST,
+      '조회 조건이 올바르지 않습니다.',
+      [{ field: 'mine', reasons: ['mine requires an authenticated request'] }],
+    );
+  }
+
+  // `walletAddress` 가 아니라 `userId` 로 좁히는 이유는 `fetchMyBets` 와 같다 — 둘 다 같은
+  // 답을 주지만 `userId` 가 FK 이고, `bets` 의 `@@index([userId, createdAt])` 이 조회자 행을
+  // 먼저 좁혀 준다. 그래서 이 조건에 새 인덱스를 두지 않았다.
+  const myPlacedBet = {
+    userId: BigInt(user.userId),
+    status: { in: PLACED_BET_STATUSES },
+  };
+
+  return mine === 'placed'
+    ? { bets: { some: myPlacedBet } }
+    : { bets: { none: myPlacedBet } };
+}
+
+/**
+ * KST 달력 날짜 범위를 `startsAt`(UTC) 조건으로 바꾼다.
+ *
+ * ## 왜 `closesAt` 이 아니라 `startsAt` 인가
+ *
+ * 카드에 날짜로 찍히는 값이 `startsAt` 이다. `closesAt` 으로 거르면 마감과 경기가 날짜
+ * 경계를 넘는 이벤트에서 *"9월 14일로 검색했는데 09.15 카드가 나온다"* 가 된다.
+ * **필터 기준과 눈에 보이는 값은 같아야 한다.**
+ *
+ * ## 왜 상한이 `lte 23:59:59.999` 가 아니라 `lt 다음 날 자정` 인가
+ *
+ * 결과는 같고(`startsAt` 은 밀리초 정밀도), 밀리초 미만 정밀도에서 새는 구멍이 없다.
+ *
+ * @param from KST 달력 날짜 하한 `YYYY-MM-DD`. 생략하면 하한을 걸지 않는다
+ * @param to KST 달력 날짜 상한 `YYYY-MM-DD`. 생략하면 상한을 걸지 않는다
+ * @returns Prisma DateTime 필터. 둘 다 생략이면 undefined
+ * @throws {AppException} 400 없는 날짜이거나 `from > to` 일 때
+ */
+function buildStartsAtRange(
+  from: string | undefined,
+  to: string | undefined,
+): Prisma.DateTimeFilter | undefined {
+  if (from === undefined && to === undefined) return undefined;
+
+  const details: { field: string; reasons: string[] }[] = [];
+  const gte = from === undefined ? undefined : kstMidnightUtc(from);
+  const toMidnight = to === undefined ? undefined : kstMidnightUtc(to);
+
+  if (from !== undefined && gte === null) {
+    details.push({ field: 'from', reasons: ['from must be a real date'] });
+  }
+  if (to !== undefined && toMidnight === null) {
+    details.push({ field: 'to', reasons: ['to must be a real date'] });
+  }
+
+  if (
+    gte != null &&
+    toMidnight != null &&
+    gte.getTime() > toMidnight.getTime()
+  ) {
+    details.push({
+      field: 'from',
+      reasons: ['from must be earlier than or equal to to'],
+    });
+  }
+
+  if (details.length > 0) {
+    // 전역 ValidationPipe 와 **같은 클래스·같은 코드**로 던진다 (bootstrap.ts 의
+    // exceptionFactory 도 AppException 을 만든다). 두 필드를 함께 봐야 하는 판정이라
+    // 데코레이터로는 커스텀 validator 를 새로 만들어야 해서 여기서 본다 —
+    // 같은 파일 `assertConsistent` 와 같은 자리다.
+    throw new AppException(
+      ERROR_CODES.VALIDATION_FAILED,
+      HttpStatus.BAD_REQUEST,
+      '조회 조건이 올바르지 않습니다.',
+      details,
+    );
+  }
+
+  return {
+    ...(gte == null ? {} : { gte }),
+    ...(toMidnight == null
+      ? {}
+      : { lt: new Date(toMidnight.getTime() + ONE_DAY_MS) }),
+  };
+}
+
+/**
+ * `YYYY-MM-DD`(KST 달력)를 그날 00:00:00 KST 의 UTC 시각으로 바꾼다.
+ *
+ * 달력에 없는 날짜(`2026-02-31`)는 `Date.UTC` 가 다음 달로 굴려 버리므로 **왕복 비교로
+ * 걸러 `null` 을 돌려준다.** 모양(`\d{4}-\d{2}-\d{2}`)은 DTO 가 이미 봤다.
+ *
+ * @param date KST 달력 날짜 `YYYY-MM-DD`
+ * @returns 그날 00:00 KST 에 해당하는 UTC Date. 없는 날짜면 null
+ */
+function kstMidnightUtc(date: string): Date | null {
+  const [year, month, day] = date.split('-').map(Number);
+  const midnightKst = Date.UTC(year, month - 1, day);
+
+  // 굴러간 날짜를 잡는다 — 2026-02-31 은 2026-03-03 이 되어 원문과 달라진다.
+  if (new Date(midnightKst).toISOString().slice(0, 10) !== date) return null;
+
+  return new Date(midnightKst - KST_OFFSET_MS);
 }
 
 /**

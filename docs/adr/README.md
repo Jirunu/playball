@@ -22,6 +22,11 @@
 | [0008](./0008-raffle-mileage-deduction.md) | 응모 마일리지 차감은 별도 원장을 두지 않고 entryPrice 불변성으로 역산 무결성을 유지한다 | 승인 |
 | [0009](./0009-soft-hard-balance.md) | 포인트 잔액을 Soft·Hard 두 칸으로 쪼개고 예약은 잠금으로 표현한다 | 승인 |
 | [0010](./0010-balance-check-constraints.md) | 잔액 무결성을 DB 층에서 강제한다 — 규칙마다 검사 시점을 다르게 | 승인 |
+| [0012](./0012-rake-sweep.md) | 정산 수수료는 마켓에 잠그지 않고 회수한다 | 승인 |
+| [0013](./0013-team-name-notation.md) | 팀 이름은 기능에 축약명, 표시에만 정식명을 쓴다 | 승인 |
+| [0014](./0014-nft-image-pin-on-mint.md) | NFT 이미지는 민팅 시점에만 IPFS 에 올리고 메타데이터는 온체인에 둔다 | 제안 |
+| [0015](./0015-player-card-contract.md) | PlayerCard 는 전송할 수 없는 ERC-721 이고, 발행은 사용자 서명을 릴레이어가 대납한다 | 승인 |
+| [0016](./0016-nft-mint-mileage-deduction.md) | NFT 발행 마일리지는 관문 트랜잭션 안에서 차감하고, 차감액을 행에 스냅샷으로 남긴다 | 승인 |
 
 ## 쓰는 법
 

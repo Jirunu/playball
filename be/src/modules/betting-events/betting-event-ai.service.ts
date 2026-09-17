@@ -73,6 +73,69 @@ const teamBriefSchema = z.object({
   newsSummary: z.string(),
   recentForm: z.string().nullable(),
   headToHead: z.string().nullable(),
+  // 🔴 아래 네 칸만 `.nullable()` 이 아니라 `.nullish()` 다 (S15P21A503-597).
+  //
+  // 위 주석의 *"앞으로 필드가 늘면 옛 줄에는 그 키가 없다"* 가 현실이 된 자리다. 이 배포
+  // 이전에 수집된 줄에는 네 키가 아예 없고, 수집은 경기당 한 번뿐이라 채워질 일도 없다.
+  // `.nullable()` 로 받으면 **그 경기들의 사전 정보 조회가 전부 500 이 된다.**
+  //
+  // `.transform` 이 붙은 것은 타입 때문이다 — `undefined` 인 채로 통과하면 DTO 에
+  // `undefined` 가 실려 나가고, 응답 계약("값이 없으면 `null`")과 어긋난다.
+  recentLineup: z
+    .array(
+      z.object({
+        order: z.number(),
+        position: z.string(),
+        player: z.string(),
+        war: z.number().nullable(),
+      }),
+    )
+    .nullish()
+    .transform((value) => value ?? null),
+  keyPlayers: z
+    .array(
+      z.object({
+        category: z.string(),
+        rank: z.string(),
+        player: z.string(),
+        value: z.string().nullable(),
+        detail: z.string().nullable(),
+      }),
+    )
+    .nullish()
+    .transform((value) => value ?? null),
+  teamRecord: z
+    .object({
+      era: z.number().nullable(),
+      avg: z.number().nullable(),
+      avgRunsScored: z.number().nullable(),
+      avgRunsAllowed: z.number().nullable(),
+    })
+    .nullish()
+    .transform((value) => value ?? null),
+  starterAnalysis: z
+    .object({
+      pitcher: z.object({
+        player: z.string().nullable(),
+        style: z.string().nullable(),
+        record: z.string().nullable(),
+        era: z.number().nullable(),
+        war: z.number().nullable(),
+        games: z.number().nullable(),
+        avgInnings: z.number().nullable(),
+        qs: z.number().nullable(),
+        whip: z.number().nullable(),
+      }),
+      pitches: z.array(
+        z.object({
+          type: z.string(),
+          usageRate: z.string(),
+          avgSpeed: z.string(),
+        }),
+      ),
+    })
+    .nullish()
+    .transform((value) => value ?? null),
 });
 
 const storedBriefSchema = z.object({
@@ -167,6 +230,9 @@ export class BettingEventAiService {
   /**
    * 질문 하나에 답한다. **DB 에 아무것도 쓰지 않는다.**
    *
+   * 대화 맥락은 **사용자 · 이벤트 단위**로 서버가 잇는다 (S15P21A503-674) — 요청 본문에
+   * `question` 밖에 없는 이유다.
+   *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열
    * @param userId 로그인한 사용자의 `users.id`
    * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
@@ -177,11 +243,17 @@ export class BettingEventAiService {
     userId: string,
     body: AiQuestionRequestDto,
   ): Promise<AiAnswerDto> {
-    // 경로가 가리키는 리소스가 실제로 있는지만 본다. 경기 연결은 요구하지 않는다 —
-    // AI 의 `/qna` 는 경기 없이도 답하고, 계약 §2-2 의 실패 목록에도 그 경우가 없다.
+    const eventId = this.toEventId(rawId);
+
+    // 경기 연결을 **요구하지는 않는다** — AI 의 `/qna` 는 경기 없이도 답하고, 계약 §2-2 의
+    // 실패 목록에도 그 경우가 없다. 다만 붙어 있으면 AI 에 같이 넘겨 그 경기의 사전요약을
+    // 근거로 쓰게 한다 (S15P21A503-719). `getPregameBrief` 와 같은 조회다.
     const event = await this.prisma.bettingEvent.findUnique({
-      where: { id: this.toEventId(rawId) },
-      select: { id: true },
+      where: { id: eventId },
+      select: {
+        id: true,
+        kboGame: { select: { id: true, awayTeam: true, homeTeam: true } },
+      },
     });
 
     if (event === null) throw this.eventNotFound();
@@ -189,7 +261,24 @@ export class BettingEventAiService {
     try {
       const answer = await this.ai.askQuestion({
         question: body.question,
-        sessionId: `${userId}:${body.sessionId}`,
+        // 🔴 AI 의 세션 저장소는 **키 문자열만 보고** 맥락을 꺼내 준다. 그래서 이 키를
+        // 클라이언트가 정하게 두면 남의 키를 찍어 그 사람의 대화를 볼 수 있다 —
+        // S15P21A503-674 가 `sessionId` 를 요청 본문에서 없애고 여기서 만들게 한 이유다.
+        //
+        // **둘을 붙이는 이유가 각각 있다.** `userId` 는 키 공간을 사람별로 가른다.
+        // `eventId` 는 화면별로 가른다 — 이것만 빼면 한 사람의 모든 경기 질문이 한
+        // 대화로 섞이고, `eventId` 만 쓰면 그 경기를 보는 전원이 한 대화를 쓴다.
+        //
+        // ⚠️ 키가 고정이라 **새로고침이 더는 맥락 초기화가 아니다.** 초기화 수단은 AI 의
+        // 유휴 TTL(S15P21A503-616) 하나뿐이고 BE 에는 없다.
+        sessionId: `${userId}:${eventId}`,
+        // ⚠️ 바로 위 세션 키와 **다른 ID 다.** 저쪽은 `eventId`(대화를 가르는 키), 이쪽은
+        // `kbo_games.id`(AI 가 사전요약 캐시를 찾는 키)다. 정오 수집 잡이 같은 값으로
+        // 채워 둔 것을 여기서 찾는다 (S15P21A503-719).
+        //
+        // **경기가 안 붙은 이벤트도 정상이다** — 관리자가 손으로 만든 경우다. 그때는
+        // 넘기지 않고, AI 는 사전요약 없이 RAG·웹 검색만으로 답한다.
+        game: event.kboGame ?? undefined,
       });
       return toAiAnswerDto(answer);
     } catch (error) {

@@ -8,6 +8,7 @@ import {
   type MyBalance,
   type MyProfile,
   type SignUpRequest,
+  type UpdateMyProfileRequest,
   type UserRole,
   type WalletNonce,
 } from '@/features/auth/model/types'
@@ -54,9 +55,13 @@ export function parseAuthUser(value: unknown): AuthUser {
 export function parseMyProfile(value: unknown): MyProfile {
   const user = parseAuthUser(value)
 
+  /*
+    🔴 **`address` 를 필수로 보지 않는다** (S15P21A503-652). 가입 화면이 주소를 묻지 않게
+    되면서 서버가 `null` 을 내려주는 회원이 생긴다. 여기서 던지면 그 회원에게는 내 정보가
+    빈 칸이 아니라 **"내 정보를 불러오지 못했습니다" 오류 카드**로 보인다.
+  */
   if (
     !isRecord(value) ||
-    typeof value.address !== 'string' ||
     typeof value.email !== 'string' ||
     typeof value.phone !== 'string' ||
     typeof value.pointBalance !== 'string' ||
@@ -67,7 +72,9 @@ export function parseMyProfile(value: unknown): MyProfile {
 
   return {
     ...user,
-    address: value.address,
+    address: optionalString(value.address),
+    // 미선택이면 서버가 `null` 을 준다 (S15P21A503-620). 안 주는 배포에서도 막지 않는다.
+    supportedTeam: optionalString(value.supportedTeam),
     email: value.email,
     phone: value.phone,
     pointBalance: value.pointBalance,
@@ -76,10 +83,22 @@ export function parseMyProfile(value: unknown): MyProfile {
 }
 
 /**
+ * 문자열이면 그대로, 아니면 `null`.
+ *
+ * 🔴 **던지지 않는다.** 일일 충전 한도 네 칸(S15P21A503-649)은 서버가 아직 안 내려주는
+ * 배포와 섞일 수 있어서, **없으면 없는 대로 두고 화면이 막지 않는다.** 여기서 던지면 그
+ * 배포에서 잔액 조회가 통째로 실패해 충전·인출 화면이 함께 죽는다.
+ */
+function optionalString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+/**
  * 잔액 응답 검증.
  *
- * 열 칸 중 **두 칸만 확인한다.** 안 쓰는 칸까지 필수로 두면 서버가 필드를 하나 늘리거나
- * 이름을 바꿀 때 화면이 죽는데, 그중 우리가 실제로 읽는 것은 두 개뿐이다.
+ * 필수로 보는 것은 **두 칸뿐이다.** 안 쓰는 칸까지 필수로 두면 서버가 필드를 하나 늘리거나
+ * 이름을 바꿀 때 화면이 죽는다. 일일 충전 한도 네 칸은 **있으면 읽고 없으면 `null`** 이다
+ * (S15P21A503-666 완료 기준 3).
  */
 export function parseMyBalance(value: unknown): MyBalance {
   if (
@@ -93,6 +112,10 @@ export function parseMyBalance(value: unknown): MyBalance {
   return {
     availableForBet: value.availableForBet,
     availableForWithdraw: value.availableForWithdraw,
+    dailyChargeLimit: optionalString(value.dailyChargeLimit),
+    dailyCharged: optionalString(value.dailyCharged),
+    dailyChargeRemaining: optionalString(value.dailyChargeRemaining),
+    dailyChargeResetAt: optionalString(value.dailyChargeResetAt),
   }
 }
 
@@ -179,6 +202,27 @@ export async function getSession(signal?: AbortSignal): Promise<AuthUser | null>
 
 export async function getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
   const response = await apiRequest<unknown>(usersBase(userId), { signal })
+  return parseMyProfile(response)
+}
+
+/**
+ * 내 정보 수정 (S15P21A503-730).
+ *
+ * 🔴 **응답을 그대로 화면에 쓴다.** 서버가 조회와 같은 아홉 필드를 돌려주므로 수정 뒤 다시
+ * 조회하지 않는다 — 요청을 하나 아끼는 것보다, 두 번 읽는 사이에 값이 갈라지는 창을 없애는
+ * 것이 이유다.
+ *
+ * `request` 에 없는 키는 보내지 않는다. **부르는 쪽이 바꿀 칸 하나만 담아 넘긴다** —
+ * 빈 문자열을 담으면 서버가 400 을 낸다.
+ */
+export async function updateMyProfile(
+  userId: string,
+  request: UpdateMyProfileRequest,
+): Promise<MyProfile> {
+  const response = await apiRequest<unknown>(usersBase(userId), {
+    method: 'PATCH',
+    body: request,
+  })
   return parseMyProfile(response)
 }
 

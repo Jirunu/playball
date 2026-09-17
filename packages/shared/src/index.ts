@@ -5,16 +5,29 @@
 // TypeScript 는 './x.js' 를 './x.ts' 로 해석하므로 CJS 산출물도 그대로 동작한다.
 // 스펙 파일은 빌드 대상이 아니라(tsconfig.build.json 이 제외) 확장자를 붙이지 않았다.
 
+export { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from './charge-amount.js';
+
+export {
+  CONSENT_TYPES,
+  CONSENT_VERSIONS,
+  type ConsentType,
+} from './consents.js';
+
 export {
   BET_EIP712_TYPES,
   CLAIM_EIP712_TYPES,
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
+  MINT_CARD_EIP712_TYPES,
+  PLAYER_CARD_EIP712_DOMAIN_NAME,
+  PLAYER_CARD_EIP712_DOMAIN_VERSION,
   WITHDRAW_EIP712_TYPES,
   buildEip712Domain,
+  buildPlayerCardEip712Domain,
   type BetSignaturePayload,
   type ClaimSignaturePayload,
   type Eip712Domain,
+  type MintCardSignaturePayload,
   type WithdrawSignaturePayload,
 } from './eip712.js';
 
@@ -43,6 +56,8 @@ export {
   type ServerRejectReasonCode,
 } from './reject-reasons.js';
 
+export { NO_WINNER_OPTION_INDEX } from './settlement.js';
+
 export {
   BETTING_EVENT_STATUSES,
   BET_STATUSES,
@@ -52,6 +67,7 @@ export {
   POINT_TRANSACTION_STATUSES,
   RAFFLE_EVENT_STATUSES,
   TX_BATCH_STATUSES,
+  USER_ROLES,
   WITHDRAW_STATUSES,
   type BetStatus,
   type BettingEventStatus,
@@ -62,5 +78,8 @@ export {
   type PointTransactionStatus,
   type RaffleEventStatus,
   type TxBatchStatus,
+  type UserRole,
   type WithdrawStatus,
 } from './statuses.js';
+
+export { KBO_TEAMS, type KboTeamCode } from './teams.js';

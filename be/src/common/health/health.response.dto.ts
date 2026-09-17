@@ -24,12 +24,36 @@ export class IndexerHealthDto {
 
   @ApiProperty({
     description:
+      '인덱서가 마지막 틱에서 관측한 체인 머리(latest). 아직 틱이 안 돌았으면 null. ' +
+      '🔴 **safeHead 와 갱신 시점이 다르다** — 머리는 틱이 latest 를 읽자마자, ' +
+      'safeHead 는 틱이 끝까지 성공해야 남는다. 그 차이가 finalityLag 를 만든다. ' +
+      'BIGINT 라 문자열이다.',
+    nullable: true,
+    example: '1266',
+  })
+  chainHead!: string | null;
+
+  @ApiProperty({
+    description:
       '인덱서가 마지막 틱에서 관측한 안전 블록(safeHead). 아직 틱이 안 돌았으면 null. ' +
       '틱이 실패해도 마지막으로 알았던 값을 유지한다 — 지워 버리면 정지가 길어질수록 격차가 안 보인다.',
     nullable: true,
     example: '1250',
   })
   safeHead!: string | null;
+
+  @ApiProperty({
+    description:
+      '🔴 확정 태그가 체인 머리보다 얼마나 뒤졌나 (chainHead − safeHead, S15P21A503-596). ' +
+      '아래 `lag` 과 **뜻이 다르다** — 이 값이 크면 **노드·제공자 문제**이고, ' +
+      '`lag` 이 크면 **인덱서가 밀린 것**이다. ' +
+      '⚠️ 태그가 멈추면 커서가 그 멈춘 경계를 따라잡아 `lag` 은 **0** 이 된다. ' +
+      '가장 건강한 숫자와 완전한 정지가 같은 값으로 보이는데, 그 구분이 이 필드의 존재 이유다. ' +
+      '둘 중 하나라도 모르면 0 이 아니라 null 이다.',
+    nullable: true,
+    example: 16,
+  })
+  finalityLag!: number | null;
 
   @ApiProperty({
     description:

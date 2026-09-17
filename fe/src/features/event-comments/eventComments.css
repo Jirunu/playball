@@ -1,0 +1,457 @@
+/*
+  댓글 도크 (S15P21A503-724).
+
+  Tailwind 유틸로 표현할 수 없는 것만 여기 둔다 — 챗봇(`chatbot.css`)도 같은 이유로 자기
+  CSS 파일을 갖고 있다.
+*/
+
+/*
+  🔴 **흰 베일 판.** 한동안 `backdrop-filter: blur()` 로 뒤 내용을 흐려서 배경을 만들었는데,
+  **걷어냈다** (2026-09-17 결정).
+
+  ## 왜 걷어냈나
+
+  `position: fixed` + `backdrop-filter` 는 뒤 화면이 굴러갈 때마다 **뒤 픽셀을 다시 떠서
+  흐린다.** 그 스냅숏이 프레임마다 한 박자씩 어긋나면 화면이 지지직거리는데, 레이어 승격
+  (`translateZ(0)` · `will-change` · `backface-visibility`)으로는 잡히지 않았다.
+
+  그런데 **이 페이지는 전체가 흰색이다.** 흰 화면을 흐려도 결과는 흰색이라, 블러는
+  **눈에 보이는 일은 거의 하지 않으면서** 매 프레임 비용만 내고 있었다. 실제로 대비를
+  만들던 것은 위에 얹은 흰색이었다.
+
+  그래서 흰색을 80% 로 올려 그 일을 **혼자** 하게 하고 블러를 뺐다. 생김새는 거의 그대로고
+  지지직거림은 원인째 사라진다. `@supports` 대체 경로도 같이 없앴다 — 기댈 기능이 없다.
+
+  ⚠️ **뒤에 사진이 깔리는 화면이 생기면 다시 생각할 값이다.** 그때는 블러가 실제로 일을
+  하게 되므로, 아래 `background` 한 줄을 `backdrop-filter` 로 되돌리면 된다. 지지직거림도
+  같이 돌아온다는 것만 알고 있으면 된다.
+
+  선은 여전히 하나도 없다. 테두리도 헤더 막대도 구분선도 없고, 둥근 모서리와 흐림만으로
+  "판" 이 읽힌다.
+
+  🔴 **판이 도크 전체를 덮는다** (2026-09-17 결정). 전에는 목록만 흐리고 입력창과 여닫이
+  버튼은 판 밖에 떠 있어서 **한 물건으로 안 읽혔다.** 지금은 판의 아래 끝을 버튼 줄까지
+  내리고, 그 안에 `DOCK_BUTTON_SIZE` 만큼 **빈 자리**를 남겨 버튼이 그 위에 앉게 한다
+  (버튼은 여전히 판 바깥의 `fixed` 요소다 — 닫혀 있을 때도 혼자 남아야 하므로).
+
+*/
+.ec-dock-panel {
+  /*
+    🔴 **테두리를 녹이는 여백** (2026-09-17 결정).
+
+    판이 사방으로 이만큼 **더 크고**, 그 띠에서 흐림이 0 까지 빠진다. 안쪽 내용은 같은
+    값만큼 `padding` 으로 밀어 넣으므로 **글자 위치는 하나도 안 움직인다** — 커진 것은
+    "흐림이 사라지는 구간" 뿐이다.
+
+    ⚠️ 이 값은 `lib/dockLayout.ts` 의 `DOCK_FADE` 와 **같아야 한다.** 거기서 판의 좌표를
+    이만큼 바깥으로 밀어 두었기 때문에, 한쪽만 고치면 판이 버튼과 어긋난다.
+  */
+  --ec-fade: 20px;
+
+  width: calc(400px + 2 * var(--ec-fade));
+  max-width: calc(100vw - 2rem);
+  height: min(70vh, 560px);
+  padding: 0 var(--ec-fade) var(--ec-fade);
+
+  background: color-mix(in srgb, var(--color-n-0) 80%, transparent);
+  border-radius: var(--radius-md);
+
+  /*
+    🔴 **마스크가 판에 걸려 있는 것이 핵심이다** (2026-09-17 결정).
+
+    전에는 마스크가 안쪽 목록(`.comment-feed`)에만 있어서 **글씨는 사라지는데 판은 그대로
+    남았다** — 위쪽에 내용 없는 사각형이 떠 있었다. 마스크를 판으로 올리면 글씨와 면이
+    **같은 곡선으로 함께** 옅어진다.
+
+    🔴 **네 변이 전부 녹는다.** 전에는 위만 옅어지고 좌·우·아래는 칼로 자른 듯 끊겨서
+    직사각형 윤곽이 그대로 보였다. 겹을 셋 깔고 `mask-composite: intersect` 로 **가장
+    어두운 쪽을 택하게** 한다 — 어느 한 겹이라도 투명하면 그 지점이 투명해진다.
+
+    | 겹 | 하는 일 |
+    |---|---|
+    | ① 위→아래 | 오래된 댓글이 옅어지는 **긴** 그라데이션 (22%) |
+    | ② 좌↔우 | 양 옆 `--ec-fade` 띠 |
+    | ③ 아래 | 바닥 `--ec-fade` 띠 |
+
+    ⚠️ `mask-composite` 를 모르는 브라우저에서는 **첫 겹만** 먹어서 예전 모습이 된다.
+    깨지지 않고 덜 예뻐질 뿐이라 대체 경로를 따로 두지 않았다.
+  */
+  -webkit-mask-image:
+    linear-gradient(to bottom, transparent 0, black 22%),
+    linear-gradient(
+      to right,
+      transparent 0,
+      black var(--ec-fade),
+      black calc(100% - var(--ec-fade)),
+      transparent 100%
+    ),
+    linear-gradient(to top, transparent 0, black var(--ec-fade));
+  mask-image:
+    linear-gradient(to bottom, transparent 0, black 22%),
+    linear-gradient(
+      to right,
+      transparent 0,
+      black var(--ec-fade),
+      black calc(100% - var(--ec-fade)),
+      transparent 100%
+    ),
+    linear-gradient(to top, transparent 0, black var(--ec-fade));
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+/*
+  목록. **스크롤 기능은 그대로 두고 막대만 감춘다** (2026-09-17 결정).
+
+  🔴 감추는 이유가 미관만은 아니다 — 아래 `mask-image` 가 **스크롤바까지 마스킹**해서
+  위쪽에서 막대가 반쯤 사라진 채 보인다. 기능을 없애면 "이전 댓글 더 보기" 로 불러온 것을
+  볼 방법이 사라지므로, 굴리기는 남기고 막대만 숨기는 쪽이 맞다.
+*/
+/*
+  🔴 **맨 위 댓글을 그라데이션 밖으로 밀어낸다** (2026-09-17).
+
+  마스크는 판 높이의 22% 지점에서야 완전히 불투명해진다. 목록이 판 맨 위에서 시작하면
+  **첫 댓글이 항상 그 구간 안에 갇혀** 스크롤을 끝까지 올려도 흐린 채로 남았다.
+
+  그래서 목록 위에 그만큼 빈 자리를 둔다. 스크롤을 올리면 첫 댓글이 이 여백만큼 내려와
+  또렷해지고, 중간 댓글들은 지나가면서 여전히 옅어진다 — 연출은 그대로다.
+
+  ⚠️ 22% 는 판 높이에 비례하는데 이 값은 고정이다. 판이 560px 일 때 123px 이라 그 언저리로
+  잡았다. 판을 크게 줄이면 여백이 남아돈다.
+*/
+.comment-feed {
+  padding-top: 120px;
+  overscroll-behavior: contain;
+
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* 구형 Edge */
+}
+
+.comment-feed::-webkit-scrollbar {
+  display: none;
+}
+
+/*
+  위쪽 페이드는 **판(`.ec-dock-panel`)에 있다.** 여기 두면 블러가 따라오지 않는다 — 위 참고.
+
+  🔴 **마스크는 스크롤해도 걷히지 않는다.** 요소의 박스 기준으로 그려지고 내용과 함께
+  움직이지 않으므로 **보이는 영역 위쪽은 언제나 옅다.** 맨 위까지 올려도 첫 댓글은 옅은 채로
+  남는다 — 그 줄을 읽으려면 스크롤을 내려 아래쪽으로 보내야 한다.
+
+  방향이 "최신이 맨 아래" 라서 성립한다: 위로 갈수록 옅어진다 = **오래된 것이 옅어진다.**
+*/
+
+/*
+  🔴 **떠 있는 글씨의 가독성은 그림자가 만든다** (2026-09-17 결정).
+
+  "이전 댓글 더 보기" · "새 댓글 N개" · "계속 보기" 는 알약 배경을 걷어내고 글자만 남겼다.
+  블러 판 위라도 뒤 내용에 따라 밝기가 들쭉날쭉해서, **글자 색과 반대되는 후광**을 둘러
+  어떤 배경에서도 읽히게 한다.
+
+  진한 글씨(네이비)에는 흰 후광을 두른다. 테두리를 그리는 것이 아니라 사방으로 번지게 해
+  선처럼 보이지 않는다.
+*/
+.ec-floating-text {
+  text-shadow:
+    0 0 3px var(--color-n-0),
+    0 0 6px var(--color-n-0),
+    0 1px 2px color-mix(in srgb, var(--color-n-0) 90%, transparent);
+}
+
+/*
+  옅어진 글자는 대비가 떨어진다. 여기서 흐림은 **상태가 아니라 장식**이고 스크롤하면 선명하게
+  읽을 수 있지만, 대비를 높여 쓰는 사용자에게는 방해가 되므로 끈다.
+  같은 이유로 판도 불투명하게 만든다.
+
+  `prefers-reduced-motion` 이 아닌 이유는 이것이 움직임이 아니기 때문이다.
+*/
+@media (prefers-contrast: more) {
+  .ec-dock-panel {
+    background: var(--color-n-0);
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .ec-floating-text {
+    text-shadow: none;
+  }
+}
+
+/*
+  🔴 **버튼에서 자라나고 버튼으로 빨려 들어간다.**
+
+  판의 `transform-origin` 이 **왼쪽 아래**다 — 그 지점이 곧 여닫이 버튼 자리라서, 판이
+  버튼에서 펼쳐지는 것처럼 보인다(챗봇의 `.mb-pop` 은 오른쪽 아래가 원점이다). 입력창이
+  판 안에 들어와 있으므로 **판이 자라면 입력창이 먼저 보이고**, 말풍선은 지연을 받아
+  그 뒤에 하나씩 따라온다.
+
+  ⏱️ 여기 시간은 `lib/dockMotion.ts` 의 `PANEL_MS`·`BUBBLE_MS` 와 **같아야 한다.**
+  지연(`animation-delay`)은 JS 가 인라인으로 준다 — 말풍선마다 다르기 때문이다.
+*/
+@keyframes ec-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ec-panel-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.86);
+  }
+}
+
+.ec-panel-in {
+  animation: ec-panel-in 0.18s cubic-bezier(0.34, 1.2, 0.64, 1);
+  /* 판이 `--ec-fade` 만큼 바깥으로 나가 있으므로, 버튼 자리는 그만큼 안쪽이다 */
+  transform-origin: var(--ec-fade) calc(100% - var(--ec-fade));
+}
+
+.ec-panel-out {
+  /*
+    🔴 `both` 가 없으면 **지연 동안 판이 멀쩡히 보이다가** 말풍선이 다 빠진 뒤에야
+    접히기 시작한다 — 그건 맞지만, 끝난 뒤 `opacity: 0` 을 유지하는 쪽이 중요하다.
+    언마운트는 JS 타이머가 하는데 한 프레임이라도 늦으면 판이 도로 나타난다.
+  */
+  animation: ec-panel-out 0.18s ease-in both;
+  transform-origin: var(--ec-fade) calc(100% - var(--ec-fade));
+}
+
+/*
+  말풍선은 **아래 왼쪽(버튼 쪽)으로** 움직인다. 빨려 들어가는 방향이 버튼과 어긋나면
+  그냥 "사라지는" 것으로 보여서 연출이 성립하지 않는다.
+*/
+@keyframes ec-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ec-bubble-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translate(-28px, 28px) scale(0.5);
+  }
+}
+
+.ec-bubble-in {
+  animation: ec-bubble-in 0.18s cubic-bezier(0.34, 1.2, 0.64, 1) both;
+}
+
+.ec-bubble-out {
+  animation: ec-bubble-out 0.18s ease-in both;
+}
+
+/*
+  움직임을 줄이도록 설정한 사용자에게는 연출을 끈다.
+
+  ⚠️ **CSS 만으로 끝나지 않는다.** 닫기 타이머는 JS 에 있어서, 여기서 애니메이션만 끄면
+  아무 일도 안 일어나는 0.6초가 남는다. `dockMotion.prefersReducedMotion()` 이 그 타이머를
+  건너뛴다.
+*/
+@media (prefers-reduced-motion: reduce) {
+  .ec-panel-in,
+  .ec-panel-out,
+  .ec-bubble-in,
+  .ec-bubble-out {
+    animation: none;
+  }
+
+  .ec-dock-button {
+    transition: none;
+  }
+}
+
+/*
+  🔴 **입력 거절 흔들림** (S15P21A503-724).
+
+  경고를 입력칸 **아래**에 띄우면 줄이 하나 생기면서 입력창이 위로 밀린다 — 도크가 화면
+  아래에 붙어 있어 그 움직임이 크게 보인다. 그래서 자리를 차지하지 않는 신호로 바꿨다:
+  **빨간 테두리 + 짧은 흔들림 + 입력칸 안의 빨간 문구.**
+
+  진폭을 4px 로 작게 둔다. 크게 흔들면 오류가 아니라 고장처럼 보인다.
+*/
+@keyframes ec-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-4px);
+  }
+  40% {
+    transform: translateX(4px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+
+.ec-shake {
+  animation: ec-shake 0.3s ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ec-shake {
+    animation: none;
+  }
+}
+
+/*
+  🔴 **말풍선과 입력창은 `shadow-overlay` 를 쓴다** (2026-09-17 결정).
+
+  페이지가 온통 흰색인데 남의 말풍선도 흰색이라 `shadow-raised` 로는 상자가 안 보였다.
+  디자인 시스템의 그림자는 두 단계뿐이고 `overlay` 가 더 짙은 쪽이다 — 새 값을 만드는
+  대신 그것을 쓴다. 이름이 말해 주듯 **떠 있는 면**에 주라고 있는 값이고, 도크가 정확히
+  그런 물건이다.
+
+  클래스를 따로 두는 이유는 말풍선과 입력창이 **같이 움직여야** 하기 때문이다. 한쪽만
+  짙어지면 같은 판 위에서 재질이 달라 보인다.
+*/
+.ec-raised {
+  box-shadow: var(--shadow-overlay);
+}
+
+/*
+  🔴 **여닫이 버튼** (2026-09-17 재설계).
+
+  전에는 이모지(💬)와 글자 `×` 를 썼는데 **OS 마다 다른 그림이 나오고** 글자 `×` 는
+  세로 중심이 폰트 기준이라 원 안에서 미세하게 떠 보였다. 둘 다 SVG 로 바꿨다 — 획
+  두께·끝모양이 우리가 정한 값으로 고정된다.
+
+  색은 **네이비 바탕에 라임 아이콘**이다. 브랜드 두 색이고, 흰 페이지 위에서 원이 확실히
+  떠 보인다. 누르는 느낌은 크기로만 준다 — 색까지 바뀌면 시선이 과하게 끌린다.
+*/
+.ec-dock-button {
+  transition:
+    transform 0.18s cubic-bezier(0.34, 1.2, 0.64, 1),
+    box-shadow 0.18s ease;
+}
+
+.ec-dock-button:hover {
+  transform: scale(1.06);
+}
+
+.ec-dock-button:active {
+  transform: scale(0.94);
+}
+
+/* 아이콘이 바뀔 때 살짝 돌며 갈린다 — 말풍선과 × 가 그냥 툭 바뀌면 딱딱하다 */
+.ec-dock-icon {
+  animation: ec-icon-swap 0.18s ease-out;
+}
+
+@keyframes ec-icon-swap {
+  from {
+    opacity: 0;
+    transform: rotate(-90deg) scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ec-dock-icon {
+    animation: none;
+  }
+}
+
+/*
+  🔴 **불러오는 중은 문구가 아니라 여닫이 버튼을 도는 선으로 알린다** (2026-09-17 결정).
+
+  두 번 옮겼다. 처음에는 판 한가운데 "댓글을 불러오는 중…" 문구였는데 응답이 빨라서
+  **떴다 사라지며 깜빡였다.** 다음에는 입력창 테두리로 옮겼는데 이번에는 **포커스 링과
+  같은 자리에 같은 네이비 굵기**로 겹쳤다 — 열자마자 `autoFocus` 로 포커스가 들어오니
+  둘이 포개져서 "포커스 테두리가 회전한다" 로 보였다.
+
+  그래서 입력창에서 떼어 **버튼 바깥 3px 띠**로 보냈다. 지금 이 신호는
+
+  | | |
+  |---|---|
+  | 자리 | 버튼 **바깥쪽** — 어떤 포커스 링과도 안 겹친다 |
+  | 색 | **라임** — 네이비 버튼·네이비 포커스 링과 헷갈릴 수 없다 |
+  | 크기 | 자리를 차지하지 않는 `fixed` 라 나타나고 사라져도 아무것도 안 밀린다 |
+
+  🔴 **띠가 버튼에 가려지지 않는 이유**: 링은 버튼보다 3px 크고 가운데가 뚫려 있어서
+  보이는 부분이 전부 버튼 원 **바깥**이다. 버튼이 DOM 상 나중에 그려져 위에 오지만
+  겹치는 픽셀이 없다.
+
+  🔴 **둥근 테두리에 그라데이션을 넣는 방법**: 배경을 원소 전체에 깔고 마스크 두 겹을
+  `exclude` 로 빼서 **가운데를 뚫는다.** 남는 것은 `padding` 두께의 링뿐이다.
+  `border-image` 로는 둥근 모서리를 따라갈 수 없어서 이 방법을 쓴다.
+*/
+.ec-loading-ring {
+  border-radius: 9999px;
+  padding: 3px; /* = 링 두께 */
+
+  background: conic-gradient(
+    from 0deg,
+    transparent 0 55%,
+    var(--color-lime-d1) 80%,
+    var(--color-lime) 100%
+  );
+
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+
+  animation: ec-spin 0.9s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes ec-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* 도는 것이 곧 "진행 중" 이라 끌 수가 없다. 대신 느리게 돌려 자극을 줄인다. */
+@media (prefers-reduced-motion: reduce) {
+  .ec-loading-ring {
+    animation-duration: 2.4s;
+  }
+}
+
+/*
+  🔴 **이름·시각은 본문보다 확실히 작다** (2026-09-17 결정).
+
+  ⚠️ **디자인 시스템 밖의 크기다.** 타이포 스케일의 최소는 `body-sm`(14px)인데 본문이
+  `body`(16px)라 2px 차이로는 위계가 보이지 않는다 — 요청도 "확실하게 줄여 달라" 였다.
+  토큰을 늘리는 대신 이 기능 안에서만 쓰는 클래스로 가둔다. 채팅 말풍선의 부가 정보라
+  다른 화면에 퍼질 값이 아니다.
+
+  (참고: 전에 쓰던 `text-caption` 은 **이 저장소에 없는 클래스**였다. Tailwind 가 아무
+  것도 만들지 않아 조용히 상속값 16px 로 렌더됐다 — 본문과 같은 크기였던 원인이다.)
+*/
+.ec-meta {
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}

@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Interface, type FetchRequest, type InterfaceAbi } from 'ethers';
+import {
+  Interface,
+  getAddress,
+  type FetchRequest,
+  type InterfaceAbi,
+} from 'ethers';
 import { DEFAULT_READ_RPC_OPTIONS } from './rpc-connection';
 import {
   MARKET_EVENT_FRAGMENTS,
@@ -202,18 +207,47 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
     },
   );
 
+  /**
+   * 의도적으로 감시하지 않는 이벤트와 그 이유.
+   *
+   * **빠뜨린 것과 안 보기로 한 것은 다르다.** 이름만 빼면 다음 사람은 어느 쪽인지
+   * 알 수 없으므로 여기에 이유를 적는다. 적히지 않은 이벤트는 아래 테스트가 잡는다.
+   */
+  const UNWATCHED_BY_DESIGN: Record<string, string> = {
+    Approval:
+      'PointToken 은 고정 operator 설계라 승인 흐름을 쓰지 않는다. ' +
+      'approve 가 항상 revert 해서 방출될 수 없다 (S15P21A503-173)',
+    RakeSwept:
+      '수수료 회수는 사용자 잔액도 베팅 상태도 바꾸지 않아 반영할 프로젝션이 없다. ' +
+      '회수액은 EventSettled 의 rake 를 합해 되짚을 수 있다 (S15P21A503-557)',
+  };
+
   it('컨트랙트의 이벤트를 빠짐없이 감시한다', () => {
     // 컨트랙트에만 있고 카탈로그에 없는 이벤트가 생기면 인덱서가 조용히 놓친다.
-    // PointToken 의 Approval 은 의도적 제외다 — 고정 operator 설계라 승인 흐름을
-    // 쓰지 않으므로 인덱서가 볼 이유가 없다(S15P21A503-173).
     const onChain: string[] = [];
     market.forEachEvent((e) => onChain.push(e.name));
     token.forEachEvent((e) => onChain.push(e.name));
 
     const watched = new Set<string>(WATCHED_EVENT_NAMES);
-    const missed = onChain.filter((n) => !watched.has(n) && n !== 'Approval');
+    const missed = onChain.filter(
+      (n) => !watched.has(n) && !(n in UNWATCHED_BY_DESIGN),
+    );
 
     expect(missed).toEqual([]);
+  });
+
+  it('감시 제외 목록에 사라진 이벤트가 남아 있지 않다', () => {
+    // 컨트랙트에서 지워진 이벤트의 제외 사유가 남으면, 나중에 같은 이름이 다른 뜻으로
+    // 생겼을 때 조용히 면제된다.
+    const onChain = new Set<string>();
+    market.forEachEvent((e) => onChain.add(e.name));
+    token.forEachEvent((e) => onChain.add(e.name));
+
+    const gone = Object.keys(UNWATCHED_BY_DESIGN).filter(
+      (n) => !onChain.has(n),
+    );
+
+    expect(gone).toEqual([]);
   });
 });
 
@@ -378,5 +412,138 @@ describe('배포 검증 캐시 (S15P21A503-452)', () => {
       [1, 5],
       [6, 10],
     ]);
+  });
+});
+
+// ───────────────────────────────────────────────────────────
+// ERC-721 Transfer 분기 (S15P21A503-714)
+//
+// ERC-20 과 ERC-721 의 `Transfer` 는 시그니처 문자열이 글자 그대로 같아 **topic0 가 같은
+// 값**이다. 다른 것은 `indexed` 배치뿐이고, 그래서 `getLogs` 의 주소 필터도 `Interface` 의
+// topic0 조회도 둘을 구분하지 못한다.
+//
+//   ERC-20  Transfer(address indexed, address indexed, uint256)         → topics 3개 · data 32바이트
+//   ERC-721 Transfer(address indexed, address indexed, uint256 indexed) → topics 4개 · data 비어 있음
+//
+// 🔴 고치기 전에는 `parseLog` 가 topic0 로 ERC-20 조각을 **찾아낸 뒤** 빈 data 에서
+// `uint256 value` 를 꺼내려다 `BUFFER_OVERRUN` 으로 던졌다. 그러면 `getEvents` 가 던지고
+// → `tick()` 이 던지고 → **커서가 전진하지 않으므로 다음 틱이 같은 범위를 다시 묻는다.**
+// 위 `상한 거절` 테스트와 정확히 같은 모양의 영구 정지다.
+// ───────────────────────────────────────────────────────────
+describe('ERC-721 Transfer 로그 분기 (S15P21A503-714)', () => {
+  const TOKEN = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
+  /** 세 번째 감시 주소가 될 자리. 아직 배포도 설정도 없어 **합성 로그로만** 재현한다. */
+  const PLAYER_CARD = '0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512';
+
+  /** 선언에서 가져온다 — 리터럴로 박으면 선언이 바뀌어도 이 테스트가 눈치채지 못한다. */
+  const TRANSFER_TOPIC0 = (() => {
+    const fragment = new Interface(WATCHED_EVENTS).getEvent('Transfer');
+    if (fragment === null) throw new Error('Transfer 조각이 선언에 없다');
+    return fragment.topicHash;
+  })();
+
+  const word = (hex: string): string => `0x${hex.padStart(64, '0')}`;
+
+  // 같은 주소가 두 모양으로 나타난다 — **로그 topic 은 32바이트 워드**이고,
+  // **디코딩 결과는 20바이트 체크섬 주소**다. 워드를 주소에서 유도해 둘을 묶어 둔다.
+  const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
+  const USER_ADDRESS = getAddress('0x0000000000000000000000000000000000000abc');
+  const ZERO = word('0');
+  const USER = word(USER_ADDRESS.slice(2));
+
+  type FakeLog = {
+    topics: string[];
+    data: string;
+    blockNumber: number;
+    blockHash: string;
+    transactionHash: string;
+    index: number;
+    address: string;
+  };
+
+  const baseLog = (
+    index: number,
+    address: string,
+  ): Omit<FakeLog, 'topics' | 'data'> => ({
+    blockNumber: 7,
+    blockHash: '0xbb',
+    transactionHash: `0xtx${index}`,
+    index,
+    address,
+  });
+
+  /** PointToken 민팅 — topics 3개 · data 에 금액 */
+  const erc20Transfer = (index: number): FakeLog => ({
+    ...baseLog(index, TOKEN),
+    topics: [TRANSFER_TOPIC0, ZERO, USER],
+    data: word('64'), // 100
+  });
+
+  /** PlayerCard 발행 — topics 4개(tokenId 가 indexed) · data 비어 있음 */
+  const erc721Transfer = (index: number): FakeLog => ({
+    ...baseLog(index, PLAYER_CARD),
+    topics: [TRANSFER_TOPIC0, ZERO, USER, word('1')],
+    data: '0x',
+  });
+
+  type FakeProvider = {
+    getCode: jest.Mock;
+    getLogs: jest.Mock;
+    call: jest.Mock;
+  };
+
+  function createAdapter(logs: FakeLog[]): RpcChainAdapter {
+    const provider: FakeProvider = {
+      getCode: jest.fn().mockResolvedValue('0x60806040'),
+      getLogs: jest.fn().mockResolvedValue(logs),
+      call: jest.fn(),
+    };
+    const adapter = new RpcChainAdapter('http://127.0.0.1:8545', 31337);
+    (adapter as unknown as { provider: FakeProvider }).provider = provider;
+    return adapter;
+  }
+
+  const read = (logs: FakeLog[]) =>
+    createAdapter(logs).getEvents(1n, 2n, [TOKEN, PLAYER_CARD]);
+
+  it('🔴 ERC-721 Transfer 로그를 만나도 던지지 않는다 — 틱이 죽지 않는다', async () => {
+    await expect(read([erc721Transfer(0)])).resolves.toEqual([]);
+  });
+
+  it('🔴 ERC-721 Transfer 는 이벤트로 나오지 않는다 — 충전 연결 경로에 도달할 수 없다', async () => {
+    const events = await read([erc721Transfer(0)]);
+
+    // 이벤트가 만들어지지 않으면 `chain_events` 적재도, `HANDLERS['Transfer']`(=
+    // `handleTransfer`) 호출도 일어나지 않는다. 핸들러는 `event.address` 를 보지 않으므로
+    // (`transfer.ts`) **여기서 끊는 것이 유일한 방어선**이다.
+    expect(events).toHaveLength(0);
+  });
+
+  it('같은 배치에 섞여 와도 PointToken Transfer 는 그대로 디코드된다', async () => {
+    const events = await read([
+      erc721Transfer(0),
+      erc20Transfer(1),
+      erc721Transfer(2),
+    ]);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      eventName: 'Transfer',
+      address: TOKEN,
+      logIndex: 1,
+      args: { from: ZERO_ADDRESS, to: USER_ADDRESS, value: '100' },
+    });
+  });
+
+  it('ERC-721 이 아닌 디코드 실패도 던지지 않고 건너뛴다', async () => {
+    // topic0 는 Transfer 인데 topics 가 3개이고 data 가 비어 있다 — ERC-721 도 아니고
+    // 정상 ERC-20 도 아니다. 알아보지 못하는 실패는 **경고로 남기고** 넘어가야 한다.
+    const broken: FakeLog = {
+      ...baseLog(0, TOKEN),
+      topics: [TRANSFER_TOPIC0, ZERO, USER],
+      data: '0x',
+    };
+
+    await expect(read([broken, erc20Transfer(1)])).resolves.toHaveLength(1);
   });
 });

@@ -9,7 +9,9 @@
 # 로컬 개발 전용이다. 테스트넷·운영에 쓰라고 만든 이미지가 아니다.
 FROM node:22-alpine
 
-# corepack 이 package.json 의 packageManager 필드를 읽어 pnpm 버전을 맞춰 준다.
+# corepack 이 packageManager 필드를 읽어 pnpm 버전을 맞춰 준다.
+# 필드는 루트 package.json 에만 있다 — corepack 은 현재 디렉터리에서 위로 올라가며
+# 찾으므로, 아래 (3) 이 /repo/contracts 로 옮겨 간 뒤에도 같은 값을 쓴다.
 RUN corepack enable
 
 WORKDIR /repo
@@ -18,8 +20,12 @@ WORKDIR /repo
 #     소스가 바뀌어도 의존성이 그대로면 아래 install 레이어가 캐시에 맞는다.
 #
 #     be/ · fe/ 매니페스트까지 복사하는 이유:
-#     pnpm 은 --filter 를 줘도 워크스페이스 전체를 락파일과 대조한다.
-#     매니페스트가 하나라도 없으면 --frozen-lockfile 이 불일치로 실패한다.
+#     pnpm 은 --filter 를 줘도 워크스페이스 전체를 락파일과 대조하므로,
+#     빠진 매니페스트가 많을수록 --frozen-lockfile 이 불일치로 떨어질 여지가 커진다.
+#
+#     ⚠️ "하나라도 없으면 실패한다" 는 아니다 — packages/shared/package.json 은
+#     여기서 복사하지 않는데도 설치가 통과한다 (S15P21A503-543 감사 §7-2 재현 확인).
+#     그러니 이 목록은 보증이 아니라 안전 여유다. 설치가 깨지면 여기부터 의심한다.
 #     (packages/test-vectors 는 package.json 이 없어 워크스페이스 프로젝트가 아니다.)
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY be/package.json        be/

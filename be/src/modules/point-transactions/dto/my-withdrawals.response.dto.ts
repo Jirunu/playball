@@ -70,6 +70,20 @@ export class MyWithdrawalItemDto {
     nullable: true,
   })
   failReason!: string | null;
+
+  @ApiProperty({
+    description:
+      '**잠긴 인출액이 늦어도 언제 돌아오는지** (ISO 8601). 아직 체인에 나가지 않은 건 ' +
+      '(`REQUESTED` + `txHash` 가 `null`)에만 채워지고, 그 밖에는 `null` 이다.\n\n' +
+      '값은 사용자 서명의 마감 시각이다. 이 시각을 지나면 그 접수는 더 보낼 수 없어 ' +
+      '**배출기가 수 초 안에 `FAILED` 로 확정하고 예약을 푼다** — 초 단위로 정확한 약속이 ' +
+      '아니라 "이때쯤 풀린다" 는 예정이다.\n\n' +
+      '`null` 은 "안 풀린다" 가 아니라 **자동 회수 대상이 아니다** 라는 뜻이다. 이미 체인에 ' +
+      '나간 건은 소각이 성사됐는지부터 가려야 해서 예정 시각을 말할 수 없다.',
+    example: '2026-09-07T08:51:12.482Z',
+    nullable: true,
+  })
+  recoverBy!: string | null;
 }
 
 /**

@@ -5,7 +5,7 @@
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { computeMetadataHash } from '@app/shared';
-import type { KboGameStatus } from '@app/shared';
+import type { KboGameStatus, UserRole } from '@app/shared';
 import {
   ADMIN_TX_PORT,
   AdminTxError,
@@ -36,13 +36,8 @@ export interface EventCreationResult {
 /** 이벤트를 만들 이유가 있는 유일한 상태. 취소·종료 경기는 대상이 아니다. */
 const SCHEDULED: KboGameStatus = 'SCHEDULED';
 
-/**
- * `users.role` 관리자 값.
- *
- * `common/auth/admin.guard.ts` 가 같은 문자열을 파일 지역 상수로 들고 있다. 한 곳으로
- * 합치는 것은 인가 계층을 건드리는 일이라 이 티켓의 범위 밖이다 (CLAUDE.md 2-3).
- */
-const ADMIN_ROLE = 'ADMIN';
+/** `users.role` 관리자 값. 타입이 `@app/shared` 의 `USER_ROLES` 에 묶여 오타를 막는다. */
+const ADMIN_ROLE: UserRole = 'ADMIN';
 
 /**
  * 대기 줄을 지워도 되는 전송 실패 사유. `betting-events.service.ts` 의 `DISCARD_PENDING_ON`

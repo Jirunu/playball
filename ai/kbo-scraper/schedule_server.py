@@ -14,7 +14,8 @@ import re
 import sys
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8")
@@ -29,6 +30,11 @@ from selenium.webdriver.support import expected_conditions as EC
 
 BASE_URL = "https://www.koreabaseball.com/Schedule/Schedule.aspx"
 CACHE_TTL_SECONDS = 120
+
+# 컨테이너 시스템 타임존이 뭐든(EC2 호스트는 KST여도 컨테이너는 TZ 환경변수가
+# 없어 UTC로 도는 경우가 흔함) 항상 한국 날짜 기준으로 "오늘"을 계산하기 위해
+# 명시적으로 KST를 지정한다(ai/server의 S15P21A503-560과 동일한 이유).
+_KST = ZoneInfo("Asia/Seoul")
 
 # 팀 순위는 경기 결과에 따라 하루 한 번 정도만 바뀌므로 일정 캐시(120초)보다 훨씬 길게 잡는다.
 TEAMRANK_SEASON = 2026
@@ -170,8 +176,9 @@ def _get_month_games(year: int, month: int) -> list[dict]:
 @app.get("/schedule-today")
 def get_today_schedule():
     """당일 경기 목록. 월요일 등 휴식일이면 games가 빈 배열로 온다(정상 - 에러 아님)."""
-    today = date.today().isoformat()
-    games = [g for g in _get_month_games(date.today().year, date.today().month) if g["date"] == today]
+    today_date = datetime.now(_KST).date()
+    today = today_date.isoformat()
+    games = [g for g in _get_month_games(today_date.year, today_date.month) if g["date"] == today]
     return {"date": today, "count": len(games), "games": games}
 
 
@@ -179,7 +186,7 @@ def get_today_schedule():
 def get_latest_result():
     """직전 경기 결과. 어제부터 거슬러 올라가며 실제 경기(완료)가 있었던 가장 최근 날짜를
     찾는다 - 어제가 월요일(휴식일)이면 자동으로 일요일로 넘어간다."""
-    d = date.today() - timedelta(days=1)
+    d = datetime.now(_KST).date() - timedelta(days=1)
 
     for _ in range(14):
         games = [g for g in _get_month_games(d.year, d.month) if g["date"] == d.isoformat()]
@@ -198,6 +205,16 @@ def get_boxscore(game_date: str, away_team: str, home_team: str, away_score: int
         return scrape_box_score(game_date, away_team, home_team, away_score, home_score)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"박스스코어 조회 실패: {e}")
+
+
+@app.get("/pregame-preview")
+def get_pregame_preview(game_date: str, away_team: str, home_team: str):
+    from pregame_preview_service import scrape_pregame_preview
+
+    try:
+        return scrape_pregame_preview(game_date, away_team, home_team)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"사전 요약 라인업/키플레이어 조회 실패: {e}")
 
 
 def _get_teamrank() -> dict:
@@ -247,7 +264,7 @@ def get_schedule(target_date: str):
 @app.get("/schedule")
 def get_recent_schedule(days: int = 3):
     """오늘 기준 최근 N일(오늘 포함, 과거 방향) 일정을 한 번에 반환."""
-    today = date.today()
+    today = datetime.now(_KST).date()
     result = []
     seen_months = set()
 
@@ -266,7 +283,7 @@ def get_recent_games(team: str, count: int = 5):
     """지정한 팀의 최근 완료 경기를 최대 count개(기본 5개), 날짜 역순으로 반환한다.
     시즌 초반이라 count개가 안 쌓였으면 있는 만큼만 반환한다(에러 아님)."""
     collected: list[dict] = []
-    d = date.today()
+    d = datetime.now(_KST).date()
 
     for _ in range(6):  # 최대 6개월 거슬러 올라감 (시즌 중이면 충분)
         games = _get_month_games(d.year, d.month)

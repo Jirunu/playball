@@ -1,14 +1,22 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
+import { KBO_TEAMS } from '@app/shared'
+
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
+import ProfileFieldRow, { ReadOnlyRow } from '@/features/auth/components/ProfileFieldRow'
+import {
+  formatPhoneNumber,
+  NICKNAME_MAX_LENGTH,
+  toSupportedTeam,
+} from '@/features/auth/components/signupInformationFields'
 import WalletAddressReveal from '@/features/auth/components/WalletAddressReveal'
 import { useCurrentUserId } from '@/features/auth/hooks/useCurrentUserId'
 import { formatBalance } from '@/features/auth/lib/formatBalance'
-import type { MyBalance, MyProfile } from '@/features/auth/model/types'
+import type { MyBalance, MyProfile, UpdateMyProfileRequest } from '@/features/auth/model/types'
 import { WalletHistory } from '@/features/point-charge'
 
 /*
@@ -53,18 +61,13 @@ const CURRENCY_UNITS: Record<Currency, string> = {
   MILEAGE: 'M',
 }
 
-type FieldProps = {
-  label: string
-  children: React.ReactNode
-}
+/** 계정 카드에서 고칠 수 있는 칸. 서버가 받는 네 칸 중 주소를 뺀 것이다 (S15P21A503-730). */
+type EditableField = 'nickname' | 'supportedTeam' | 'email' | 'phone'
 
-function Field({ label, children }: FieldProps) {
-  return (
-    <div className="border-b border-n-100 py-3 last:border-b-0">
-      <dt className="text-body-sm text-n-400">{label}</dt>
-      <dd className="mt-1 break-all">{children}</dd>
-    </div>
-  )
+/** 구단 코드를 사람이 읽는 이름으로. 모르는 코드는 그대로 보여준다 — 숨기면 원인을 못 찾는다. */
+function teamName(code: string | null): string | null {
+  if (code === null) return null
+  return KBO_TEAMS.find((team) => team.code === code)?.name ?? code
 }
 
 export default function MyProfilePage() {
@@ -81,6 +84,48 @@ export default function MyProfilePage() {
   const [balance, setBalance] = useState<MyBalance | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
   const [reloadCount, setReloadCount] = useState(0)
+
+  /*
+    🔴 **한 번에 한 행만 연다** (S15P21A503-730). 여러 칸을 동시에 열면 저장하지 않은 값이
+    쌓이고, 다른 칸을 저장하는 순간 그 값들이 조용히 사라진다.
+  */
+  const [editingField, setEditingField] = useState<EditableField | null>(null)
+  const [isSaving, setIsSaving] = useState(false)
+  /** 저장 실패 사유. 편집 중인 행에만 보여준다 (완료 기준 4). */
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  const openEditing = (field: EditableField) => {
+    setEditingField(field)
+    setSaveError(null)
+  }
+
+  const closeEditing = () => {
+    setEditingField(null)
+    setSaveError(null)
+  }
+
+  /**
+   * 한 칸을 저장한다.
+   *
+   * 🔴 **낙관적 갱신을 하지 않는다.** 응답이 온 뒤에만 화면 값을 바꾼다 — 실패하면 이전
+   * 값이 그대로 남아야 한다(완료 기준 4). 그리고 **다시 조회하지 않는다** — 서버가 조회와
+   * 같은 아홉 필드를 돌려주므로(S15P21A503-621) 그 응답이 곧 새 상태다(완료 기준 5).
+   */
+  const save = async (request: UpdateMyProfileRequest) => {
+    if (isSaving) return
+
+    setIsSaving(true)
+    setSaveError(null)
+    try {
+      const updated = await authAdapter.updateMyProfile(userId, request)
+      setProfile(updated)
+      setEditingField(null)
+    } catch (cause: unknown) {
+      setSaveError(toErrorView(cause, '저장하지 못했습니다.').message)
+    } finally {
+      setIsSaving(false)
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -201,14 +246,75 @@ export default function MyProfilePage() {
         </div>
       </div>
 
+      {/*
+        🔴 **행마다 따로 저장한다** (S15P21A503-730). 서버가 부분 수정을 받으므로
+        (`PATCH /users/{userId}`) 화면도 한 칸씩 보낸다. 그래야 *"빈 값"* 과 *"바뀐 것 없음"*
+        을 화면이 따로 걸러낼 필요가 없다 — 둘 다 서버가 400 으로 막는 요청이다.
+
+        ⚠️ **주소 행은 없다.** 가입에서 주소를 안 받기로 했으므로(S15P21A503-652) 내 정보
+        에서도 보여주지 않는다. 서버는 값을 계속 내려주고 타입·파서도 그대로다.
+      */}
       <div className={CARD}>
         <h2 className="text-h4">계정</h2>
         <dl className="mt-2">
-          <Field label="닉네임">{profile.nickname}</Field>
-          <Field label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</Field>
-          <Field label="이메일">{profile.email}</Field>
-          <Field label="전화번호">{profile.phone}</Field>
-          <Field label="주소">{profile.address}</Field>
+          <ProfileFieldRow
+            error={editingField === 'nickname' ? saveError : null}
+            isEditing={editingField === 'nickname'}
+            isLocked={editingField !== null}
+            isSaving={isSaving}
+            label="닉네임"
+            maxLength={NICKNAME_MAX_LENGTH}
+            onCancel={closeEditing}
+            onEdit={() => openEditing('nickname')}
+            onSave={(next) => void save({ nickname: next ?? '' })}
+            value={profile.nickname}
+          />
+          {/* 권한은 서버가 정한다. 수정 경로에 그 필드가 없고, 보내면 400 이다. */}
+          <ReadOnlyRow label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</ReadOnlyRow>
+          <ProfileFieldRow
+            control="select"
+            error={editingField === 'supportedTeam' ? saveError : null}
+            isEditing={editingField === 'supportedTeam'}
+            isLocked={editingField !== null}
+            isSaving={isSaving}
+            label="응원 구단"
+            onCancel={closeEditing}
+            onEdit={() => openEditing('supportedTeam')}
+            // 🔴 이 칸만 `null` 이 유효하다 — 지움을 뜻한다 (S15P21A503-665).
+            onSave={(next) =>
+              void save({ supportedTeam: next === null ? null : (toSupportedTeam(next) ?? null) })
+            }
+            display={teamName(profile.supportedTeam)}
+            value={profile.supportedTeam}
+          />
+          <ProfileFieldRow
+            error={editingField === 'email' ? saveError : null}
+            isEditing={editingField === 'email'}
+            isLocked={editingField !== null}
+            isSaving={isSaving}
+            label="이메일"
+            maxLength={100}
+            onCancel={closeEditing}
+            onEdit={() => openEditing('email')}
+            onSave={(next) => void save({ email: next ?? '' })}
+            type="email"
+            value={profile.email}
+          />
+          <ProfileFieldRow
+            error={editingField === 'phone' ? saveError : null}
+            // 가입과 같은 자동 하이픈을 쓴다. 갈라지면 같은 사람 값이 화면마다 달라 보인다.
+            format={formatPhoneNumber}
+            isEditing={editingField === 'phone'}
+            isLocked={editingField !== null}
+            isSaving={isSaving}
+            label="전화번호"
+            maxLength={13}
+            onCancel={closeEditing}
+            onEdit={() => openEditing('phone')}
+            onSave={(next) => void save({ phone: next ?? '' })}
+            type="tel"
+            value={profile.phone}
+          />
         </dl>
       </div>
     </section>

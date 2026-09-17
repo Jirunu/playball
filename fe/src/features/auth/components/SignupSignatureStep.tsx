@@ -98,7 +98,7 @@ export default function SignupSignatureStep({
         return
       }
       // 지갑 오류(WalletError)에는 오류 번호가 없다. 논스 발급 실패 같은 서버 오류에만 붙는다.
-      setError(toErrorView(cause, '서명을 받지 못했습니다.'))
+      setError(toErrorView(cause, '서명을 받지 못했어요.'))
     } finally {
       signLockRef.current = false
       setIsSigning(false)
@@ -110,11 +110,11 @@ export default function SignupSignatureStep({
       <section className="space-y-4" aria-live="polite">
         <h2 className="text-h3">서명</h2>
         <p className="break-words text-n-400">
-          연결된 지갑이 없습니다. 지갑 연결 단계로 돌아가 주세요.
+          연결된 지갑이 없어요. 앞 단계로 돌아가 지갑을 연결해 주세요.
         </p>
         <div className="flex">
           <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
-            <span aria-hidden="true">←</span> 지갑 연결
+            <span aria-hidden="true">←</span> 정보 입력
           </button>
         </div>
       </section>
@@ -137,15 +137,15 @@ export default function SignupSignatureStep({
           {isExpired ? (
             // 만료된 서명값은 보여주지 않는다. 이미 못 쓰는 값이라 남겨 두면 헷갈린다.
             <p className="break-words text-failed" role="alert">
-              서명이 만료되었습니다. 서명은 5분간만 유효합니다. 다시 서명해 주세요.
+              서명이 만료됐어요. 서명은 5분간만 유효해요. 다시 서명해 주세요.
             </p>
           ) : (
             // 사용자가 겁내는 것은 "기록" 이 아니라 "돈" 이다. 서명 팝업이 송금 팝업과
             // 비슷하게 생겨서 나오는 걱정이라, 무료·비기록 같은 용어 대신 무엇이 일어나지
             // 않는지를 직접 말한다.
             <p className="break-words text-n-400">
-              이 지갑이 본인 것인지 확인합니다. 수수료가 들지 않고, 지갑에서 자산이 빠져나가지
-              않습니다.
+              이 지갑이 본인 것인지 확인할게요. 수수료가 들지 않고, 지갑에서 자산이 빠져나가지
+              않아요.
             </p>
           )}
           {error === null ? null : (
@@ -171,7 +171,7 @@ export default function SignupSignatureStep({
             서명값 자체는 여기서 보여주지 않는다. 서명에 성공하면 곧바로 넘어가므로 이
             화면은 되돌아왔을 때만 보이고, 요약(4단계)이 실제로 읽히는 화면이다.
           */}
-          <p className="break-words text-n-400">서명이 완료되었습니다.</p>
+          <p className="break-words text-n-400">서명이 완료됐어요.</p>
           {/*
             서명해 두고 가입 완료를 늦게 누르면 논스가 만료돼 실패한다. 만료가 언제인지
             먼저 알려 두면 사용자가 그 실패를 안 겪는다.
@@ -179,7 +179,7 @@ export default function SignupSignatureStep({
           {formatExpiry(signature.expiresAt) === null ? null : (
             <p className="text-body-sm break-words text-n-400">
               이 서명은 <strong className="font-medium">{formatExpiry(signature.expiresAt)}</strong>{' '}
-              까지 유효합니다. 그 전에 가입을 완료해 주세요.
+              까지 유효해요. 그 전에 가입을 완료해 주세요.
             </p>
           )}
           {/*
@@ -195,7 +195,7 @@ export default function SignupSignatureStep({
           동작이지 다음 단계로 가는 것이 아니다. */}
       <div className="flex justify-between gap-2">
         <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
-          <span aria-hidden="true">←</span> 지갑 연결
+          <span aria-hidden="true">←</span> 정보 입력
         </button>
         {signature === null || isExpired ? (
           <button className={ACCENT_BUTTON} disabled={isSigning} onClick={handleSign} type="button">

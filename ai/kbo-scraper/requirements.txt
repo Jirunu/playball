@@ -6,3 +6,4 @@ uvicorn[standard]
 openai
 python-dotenv
 httpx
+tzdata

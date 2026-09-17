@@ -131,6 +131,9 @@ export function parseWithdrawalReceipt(value: unknown): WithdrawalReceipt {
     amount: value.amount,
     chainId: value.chainId ?? null,
     txHash: optionalString(value.txHash),
+    // 접수 응답에는 이 칸이 없다. 없으면 `null` — "자동 회수 대상이 아니다" 와 같은 결론이라
+    // 화면은 어느 쪽이든 안내를 그리지 않는다.
+    recoverBy: optionalString(value.recoverBy),
   }
 
   if (typeof value.createdAt === 'string') receipt.createdAt = value.createdAt

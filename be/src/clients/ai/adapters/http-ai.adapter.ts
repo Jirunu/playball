@@ -14,9 +14,13 @@ import {
   type FetchPregameBriefParams,
   type FetchScheduleParams,
   type GameRecap,
+  type KeyPlayer,
+  type LineupEntry,
   type PregameBrief,
   type PregameTeamBrief,
   type ScheduleGame,
+  type StarterAnalysis,
+  type TeamRecord,
 } from '../ai.port';
 
 /**
@@ -33,6 +37,67 @@ const teamRankSchema = z.object({
   d: z.string().nullish(),
   wpct: z.string().nullish(),
   gb: z.string().nullish(),
+});
+
+/** `LineupEntry` (S15P21A503-597). `war` 만 AI 쪽에서 `float | None` 이다. */
+const lineupEntrySchema = z.object({
+  order: z.number(),
+  position: z.string(),
+  player: z.string(),
+  war: z.number().nullish(),
+});
+
+/** `KeyPlayer` (S15P21A503-597). `category` 를 `z.enum` 으로 좁히지 않는 이유는 포트 주석에. */
+const keyPlayerSchema = z.object({
+  category: z.string(),
+  rank: z.string(),
+  player: z.string(),
+  value: z.string().nullish(),
+  detail: z.string().nullish(),
+});
+
+/**
+ * `TeamRecord` (S15P21A503-597). **AI 가 주는 일곱 칸 중 넷만 적는다.**
+ *
+ * `team`·`season_record`·`recent_form` 은 이미 `TeamRankInfo`·`recent_form_a/b` 에 같은
+ * 사실이 있다(포트의 `TeamRecord` 주석). **버리는 코드를 따로 쓰지 않는다** — zod 는 스키마에
+ * 없는 키를 잘라내므로, 여기 안 적는 것이 곧 버리는 것이다.
+ */
+const teamRecordSchema = z.object({
+  era: z.number().nullish(),
+  avg: z.number().nullish(),
+  avg_runs_scored: z.number().nullish(),
+  avg_runs_allowed: z.number().nullish(),
+});
+
+/** `PitcherRecord` (S15P21A503-597). 아홉 칸 전부 AI 쪽 기본값이 `None` 이다. */
+const pitcherRecordSchema = z.object({
+  player: z.string().nullish(),
+  style: z.string().nullish(),
+  record: z.string().nullish(),
+  era: z.number().nullish(),
+  war: z.number().nullish(),
+  games: z.number().nullish(),
+  avg_innings: z.number().nullish(),
+  qs: z.number().nullish(),
+  whip: z.number().nullish(),
+});
+
+/**
+ * `StarterAnalysis` (S15P21A503-597).
+ *
+ * `pitches` 만 `.nullish()` 가 아니다. AI 라우터가 `data.get("pitches") or []` 로 **항상
+ * 배열을 채워** 보내므로 키가 빠지면 계약 위반이 맞다. 빈 배열은 정상값이라 그대로 싣는다.
+ */
+const starterAnalysisSchema = z.object({
+  pitcher: pitcherRecordSchema,
+  pitches: z.array(
+    z.object({
+      type: z.string(),
+      usage_rate: z.string(),
+      avg_speed: z.string(),
+    }),
+  ),
 });
 
 /**
@@ -54,6 +119,19 @@ const pregameResponseSchema = z.object({
   recent_form_b: z.string().nullable(),
   head_to_head_a: z.string().nullable(),
   head_to_head_b: z.string().nullable(),
+  // S15P21A503-597 이 더한 여덟 칸. 전적 네 칸과 달리 `.nullish()` 다 — `stadium`(-555)과
+  // 같은 이유로, **키가 통째로 없는 응답이 실제로 도는 경로가 둘 남아 있다**(배포
+  // healthcheck 실패 시 롤백 이미지 · 옛 로컬 `ai` 컨테이너). `.nullable()` 로 막으면
+  // 라인업 키 하나 때문에 그 경기의 사전 정보가 통째로 버려지고, 수집은 경기당 한 번뿐이라
+  // 다시 채울 기회가 없다.
+  recent_lineup_a: z.array(lineupEntrySchema).nullish(),
+  recent_lineup_b: z.array(lineupEntrySchema).nullish(),
+  key_players_a: z.array(keyPlayerSchema).nullish(),
+  key_players_b: z.array(keyPlayerSchema).nullish(),
+  team_record_a: teamRecordSchema.nullish(),
+  team_record_b: teamRecordSchema.nullish(),
+  starter_analysis_a: starterAnalysisSchema.nullish(),
+  starter_analysis_b: starterAnalysisSchema.nullish(),
 });
 
 /**
@@ -146,6 +224,9 @@ export class HttpAiAdapter implements AiPort {
     const url = new URL('/api/pregame', this.baseUrl);
     url.searchParams.set('team_a', params.awayTeam);
     url.searchParams.set('team_b', params.homeTeam);
+    // 응답에는 영향이 없다. AI 가 이 값을 받으면 응답을 만든 김에 챗봇 쪽 사전요약 캐시를
+    // 백그라운드로 채운다 (S15P21A503-719 · 포트의 `gameId` 주석).
+    url.searchParams.set('game_id', params.gameId);
 
     const payload = await this.send(url, this.pregameTimeoutMs, '사전 정보');
     return toBrief(this.parse(pregameResponseSchema, payload, '사전 정보'));
@@ -157,11 +238,17 @@ export class HttpAiAdapter implements AiPort {
     const payload = await this.send(url, this.qnaTimeoutMs, '질의응답', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      // `game_id` 를 보내지 않는다 — AI 가 선언만 해 두고 `answer_question` 이 읽지 않는다
-      // (`docs/ai_api_contract.md` §4-2).
       body: JSON.stringify({
         question: params.question,
         session_id: params.sessionId,
+        // 경기가 붙은 이벤트에서만 실린다 (S15P21A503-719). **셋을 같이 얹는다** — AI 는
+        // `game_id` 없이 온 팀명을 조용히 무시하고, `game_id` 만 오면 캐시가 없을 때
+        // 근거를 다시 만들 재료가 없다 (`qna_service._fetch_pregame_evidence`).
+        ...(params.game && {
+          game_id: params.game.id.toString(),
+          team_a: params.game.awayTeam,
+          team_b: params.game.homeTeam,
+        }),
       }),
     });
 
@@ -294,28 +381,57 @@ function toStartsAt(raw: string | null): Date | null {
 
 /** AI 의 a/b 를 원정/홈으로 되돌린다. 보낼 때 `awayTeam → team_a` 로 맞춘 것의 역이다. */
 function toBrief(response: PregameResponse): PregameBrief {
+  // 양 팀을 같이 봐야 정해지는 값이라 팀별 변환 밖에서 먼저 구한다.
+  const [keyPlayersA, keyPlayersB] = toBalancedKeyPlayers(
+    response.key_players_a,
+    response.key_players_b,
+  );
+
   return {
-    away: toTeamBrief(
-      response.team_a,
-      response.news_summary_a,
-      response.recent_form_a,
-      response.head_to_head_a,
-    ),
-    home: toTeamBrief(
-      response.team_b,
-      response.news_summary_b,
-      response.recent_form_b,
-      response.head_to_head_b,
-    ),
+    away: toTeamBrief({
+      rank: response.team_a,
+      newsSummary: response.news_summary_a,
+      recentForm: response.recent_form_a,
+      headToHead: response.head_to_head_a,
+      lineup: response.recent_lineup_a,
+      keyPlayers: keyPlayersA,
+      teamRecord: response.team_record_a,
+      starter: response.starter_analysis_a,
+    }),
+    home: toTeamBrief({
+      rank: response.team_b,
+      newsSummary: response.news_summary_b,
+      recentForm: response.recent_form_b,
+      headToHead: response.head_to_head_b,
+      lineup: response.recent_lineup_b,
+      keyPlayers: keyPlayersB,
+      teamRecord: response.team_record_b,
+      starter: response.starter_analysis_b,
+    }),
   };
 }
 
-function toTeamBrief(
-  rank: TeamRank,
-  newsSummary: string,
-  recentForm: string | null,
-  headToHead: string | null,
-): PregameTeamBrief {
+/**
+ * 한 팀 몫의 입력. **인자 나열이 아니라 객체다** (S15P21A503-597).
+ *
+ * 칸이 여덟이 되면서 같은 타입의 인자가 줄줄이 붙었는데, 이 파일에서 제일 비싼 실수가
+ * **a/b 를 뒤바꿔 넘기는 것**이다 — 경기당 한 번 저장되고 그대로 굳어 화면에 나가기 전까지
+ * 아무도 모른다. 이름을 붙여 자리 바뀜이 눈에 띄게 한다.
+ */
+interface TeamBriefInput {
+  rank: TeamRank;
+  newsSummary: string;
+  recentForm: string | null;
+  headToHead: string | null;
+  lineup: PregameResponse['recent_lineup_a'];
+  keyPlayers: KeyPlayer[] | null;
+  teamRecord: PregameResponse['team_record_a'];
+  starter: PregameResponse['starter_analysis_a'];
+}
+
+function toTeamBrief(input: TeamBriefInput): PregameTeamBrief {
+  const { rank } = input;
+
   return {
     team: rank.team,
     rank: rank.rank ?? null,
@@ -324,8 +440,100 @@ function toTeamBrief(
     draws: rank.d ?? null,
     winRate: rank.wpct ?? null,
     gamesBehind: rank.gb ?? null,
-    newsSummary,
-    recentForm,
-    headToHead,
+    newsSummary: input.newsSummary,
+    recentForm: input.recentForm,
+    headToHead: input.headToHead,
+    recentLineup: input.lineup?.map(toLineupEntry) ?? null,
+    keyPlayers: input.keyPlayers,
+    teamRecord: toTeamRecord(input.teamRecord),
+    starterAnalysis: toStarterAnalysis(input.starter),
+  };
+}
+
+/**
+ * 키플레이어를 **양 팀 개수가 같을 때만** 통과시킨다 (S15P21A503-597).
+ *
+ * 스크래퍼(`_parse_key_players`)가 한 행에서 원정·홈 셀을 따로 처리하고 파싱 실패한 쪽만
+ * 건너뛴다 — **원정 9명 / 홈 8명**이 정상 응답으로 나갈 수 있다. 그대로 흘리면 한 팀에만
+ * 더 많은 선수가 보여서 `ai/CLAUDE.md` 의 *"양 팀에 동일한 카테고리로 균형 있게"* 를 화면이
+ * 어긴다. 화면이 막을 수 있는 자리가 아니라 여기서 눕힌다.
+ *
+ * **라인업에는 같은 검사를 걸지 않는다.** 저쪽은 개수가 크롤링된 만큼이라 차이가 정상이고,
+ * 타순은 "고른 선수" 가 아니라 위치 목록이라 한 칸 빠진 것이 한 팀에 유리한 서술이 되지 않는다.
+ */
+function toBalancedKeyPlayers(
+  a: PregameResponse['key_players_a'],
+  b: PregameResponse['key_players_b'],
+): [KeyPlayer[] | null, KeyPlayer[] | null] {
+  if (!a || !b || a.length !== b.length) return [null, null];
+  return [a.map(toKeyPlayer), b.map(toKeyPlayer)];
+}
+
+function toLineupEntry(entry: {
+  order: number;
+  position: string;
+  player: string;
+  war?: number | null;
+}): LineupEntry {
+  return {
+    order: entry.order,
+    position: entry.position,
+    player: entry.player,
+    war: entry.war ?? null,
+  };
+}
+
+function toKeyPlayer(player: {
+  category: string;
+  rank: string;
+  player: string;
+  value?: string | null;
+  detail?: string | null;
+}): KeyPlayer {
+  return {
+    category: player.category,
+    rank: player.rank,
+    player: player.player,
+    value: player.value ?? null,
+    detail: player.detail ?? null,
+  };
+}
+
+function toTeamRecord(
+  record: PregameResponse['team_record_a'],
+): TeamRecord | null {
+  if (!record) return null;
+  return {
+    era: record.era ?? null,
+    avg: record.avg ?? null,
+    avgRunsScored: record.avg_runs_scored ?? null,
+    avgRunsAllowed: record.avg_runs_allowed ?? null,
+  };
+}
+
+function toStarterAnalysis(
+  starter: PregameResponse['starter_analysis_a'],
+): StarterAnalysis | null {
+  if (!starter) return null;
+
+  const { pitcher } = starter;
+  return {
+    pitcher: {
+      player: pitcher.player ?? null,
+      style: pitcher.style ?? null,
+      record: pitcher.record ?? null,
+      era: pitcher.era ?? null,
+      war: pitcher.war ?? null,
+      games: pitcher.games ?? null,
+      avgInnings: pitcher.avg_innings ?? null,
+      qs: pitcher.qs ?? null,
+      whip: pitcher.whip ?? null,
+    },
+    // 빈 배열을 `null` 로 눕히지 않는다 — 포트의 `StarterAnalysis.pitches` 주석 참고.
+    pitches: starter.pitches.map((pitch) => ({
+      type: pitch.type,
+      usageRate: pitch.usage_rate,
+      avgSpeed: pitch.avg_speed,
+    })),
   };
 }

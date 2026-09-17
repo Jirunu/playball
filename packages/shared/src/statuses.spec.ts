@@ -1,3 +1,4 @@
+import { CONSENT_TYPES, CONSENT_VERSIONS } from './consents';
 import {
   BETTING_EVENT_STATUSES,
   BET_STATUSES,
@@ -7,14 +8,16 @@ import {
   POINT_TRANSACTION_STATUSES,
   RAFFLE_EVENT_STATUSES,
   TX_BATCH_STATUSES,
+  USER_ROLES,
   WITHDRAW_STATUSES,
 } from './statuses';
+import { KBO_TEAMS } from './teams';
 
 // 이 파일이 지키는 것은 "DB 가 못 지켜주는 것" 이다.
 // ERD v4.3 은 상태를 VarChar 로 두고 CHECK 제약을 걸지 않으므로,
 // 값이 컬럼 폭을 넘거나 오타가 나도 저장 시점에는 아무 일도 일어나지 않는다.
 
-describe('상태값이 ERD v4.3 컬럼 폭에 들어간다', () => {
+describe('상수가 ERD v4.3 컬럼 폭에 들어간다', () => {
   it.each<[string, readonly string[], number]>([
     ['betting_events.status', BETTING_EVENT_STATUSES, 20],
     ['bets.status', BET_STATUSES, 20],
@@ -23,6 +26,10 @@ describe('상태값이 ERD v4.3 컬럼 폭에 들어간다', () => {
     ['tx_batches.status', TX_BATCH_STATUSES, 20],
     ['raffle_events.status', RAFFLE_EVENT_STATUSES, 20],
     ['kbo_games.status', KBO_GAME_STATUSES, 20],
+    ['users.role', USER_ROLES, 20],
+    ['users.supportedTeam', KBO_TEAMS.map((team) => team.code), 20],
+    ['user_consents.type', CONSENT_TYPES, 30],
+    ['user_consents.version', Object.values(CONSENT_VERSIONS), 20],
   ])('%s — VarChar(%s)', (_column, values, width) => {
     for (const value of values) {
       expect(value.length).toBeLessThanOrEqual(width);
@@ -65,8 +72,19 @@ describe('값 목록에 중복이 없다', () => {
     ['TX_BATCH_STATUSES', TX_BATCH_STATUSES],
     ['RAFFLE_EVENT_STATUSES', RAFFLE_EVENT_STATUSES],
     ['KBO_GAME_STATUSES', KBO_GAME_STATUSES],
+    ['CONSENT_TYPES', CONSENT_TYPES],
   ])('%s', (_name, values) => {
     expect(new Set(values).size).toBe(values.length);
+  });
+});
+
+describe('동의 항목마다 현재 버전이 있다', () => {
+  // 키 누락 자체는 `consents.ts` 의 `satisfies Record<ConsentType, string>` 이 컴파일
+  // 시점에 막는다. 여기서 보는 것은 타입이 `string` 까지만 보장하는 **값의 모양**이다.
+  it.each(CONSENT_TYPES)('%s — YYYY-MM-DD 형식이다', (type) => {
+    // 버전은 사전순 정렬이 곧 시간순이라는 전제로 쓴다. 'v1' · '2026-9-17' 이 섞이면
+    // 그 전제가 조용히 깨진다 — DB 는 VarChar 라 무엇이든 받는다.
+    expect(CONSENT_VERSIONS[type]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 });
 

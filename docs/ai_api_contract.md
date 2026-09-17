@@ -149,6 +149,32 @@ KBO 공식 사이트 ──→ kbo-scraper:8020 ──→ ai:8000 ──→ BE �
 | `.newsSummary` | `string` | 뉴스 기반 3~5문장 요약. **이 칸만 `null`이 안 온다** — 아래 참고 |
 | `.recentForm` | `string \| null` | `"최근 5경기 3승 2패"` — **경기 수가 앞에 붙는다** |
 | `.headToHead` | `string \| null` | `"8승 0무 4패"` — **승-무-패 순서다.** 흔히 쓰는 승-패-무가 아니다 |
+| `.recentLineup` | `object[] \| null` | 최근 라인업. `{ order, position, player, war }` — **9개 고정이 아니다** |
+| `.keyPlayers` | `object[] \| null` | 타자 승리기여·타율·OPS 상위 3명씩(팀당 9명). `{ category, rank, player, value, detail }` |
+| `.teamRecord` | `object \| null` | 팀 전력비교. `{ era, avg, avgRunsScored, avgRunsAllowed }` — **전부 숫자다** |
+| `.starterAnalysis` | `object \| null` | 오늘 선발투수. `{ pitcher, pitches }` |
+
+#### 라인업·키플레이어·전력분석 네 칸 (S15P21A503-597)
+
+자세한 칸 설명은 Swagger(`/docs`)에 있다. 화면이 먼저 알아야 할 것만 넷.
+
+**⚠️ 네 칸은 서로 독립으로 `null` 이다.** "다 있거나 다 없거나" 가 아니다. AI가 KBO 게임센터
+탭을 순서대로 눌러 모으는데 탭마다 성공 여부가 갈려서, **라인업만 비고 나머지 셋은 찬** 응답이
+정상 경로로 나온다. 하나가 `null` 이라고 나머지를 접지 않는다.
+
+**⚠️ `keyPlayers`는 양 팀이 같이 있거나 같이 없다.** BE가 양 팀 인원이 어긋나면 **양쪽 다
+`null`** 로 만든다 — 한쪽만 보여 주면 비교가 그 팀 쪽으로 기울기 때문이다(`ai/CLAUDE.md`의
+선별 편향 금지). 화면은 "원정만 있고 홈은 없는" 상태를 만날 일이 없다.
+**`recentLineup`은 다르다** — 이쪽은 개수가 크롤링된 만큼이라 원정 9명 / 홈 8명이 정상이다.
+
+**⚠️ `starterAnalysis.pitches: []`와 `starterAnalysis: null`은 다른 뜻이다.** 앞은 "구종
+정보만 없음"(투수 기록은 `pitcher`에 있다), 뒤는 "선발투수 정보 자체가 없음"이다. 접을 범위가
+다르다.
+
+**⚠️ 표기를 BE가 손대지 않는다.** `keyPlayers.category`는 `"win_contribution"`·`"avg"`·
+`"ops"` **영문 그대로**이고 한글 라벨은 화면이 정한다. `keyPlayers.rank`는 `"1위"`인데 같은
+응답의 팀 순위 `rank`는 `"3"`이다 — **표기가 다르고, 맞추지 않는다.** `usageRate`(`"35.2%"`)·
+`avgSpeed`(`"145.3km/h"`)도 단위가 붙은 문자열 그대로다.
 
 #### ⚠️ `winRate`는 **승률**이다
 
@@ -189,8 +215,7 @@ KBO 공식 사이트 ──→ kbo-scraper:8020 ──→ ai:8000 ──→ BE �
 ```jsonc
 // 요청 — 이게 전부다
 {
-  "question": "두산 선발 누구야?",
-  "sessionId": "a3f2c1e0-..."
+  "question": "두산 선발 누구야?"
 }
 
 // 응답
@@ -202,9 +227,17 @@ KBO 공식 사이트 ──→ kbo-scraper:8020 ──→ ai:8000 ──→ BE �
 
 | 필드 | 설명 |
 |---|---|
-| `sessionId` | **프론트가 발급한다.** 같은 대화창에서만 유효하고, 새로 발급하면 그것이 곧 **맥락 초기화**다. 서버는 저장하지 않는다 |
 | `answer` | **항상 채워져 있다.** 빈 문자열이 오는 경우가 없다 |
 | `isGuardrailTriggered` | `true`면 가드레일이 걸려 정형 응답이 나갔다는 뜻 |
+
+**맥락은 서버가 잇는다** (-674). 대화 키는 **로그인한 사용자 × 경로의 `id`** 로 정해지므로
+프론트가 보낼 값이 없다 — `sessionId`는 **요청에도 응답에도 없고, 보내면 400이다**(정의되지
+않은 필드). 같은 화면에서 이어 물으면 AI가 최근 6턴을 맥락으로 쓰고, 다른 경기로 가면
+이어지지 않는다.
+
+> ⚠️ **새로고침이 더는 맥락 초기화가 아니다.** 키가 고정이라 창을 닫았다 열어도 이어지고,
+> 같은 사용자의 탭 두 개가 한 대화를 공유한다. 초기화 수단은 **AI의 유휴 세션 TTL**(-616)
+> 하나뿐이고 BE에는 없다.
 
 **`isGuardrailTriggered: true`가 되는 세 경우** — ① 유도성 질문(`"누가 이길 것 같아?"`)
 ② 입력 검증 거부(욕설·과도한 길이) ③ 생성된 답변에서 금지 표현 감지.
@@ -218,6 +251,7 @@ KBO 공식 사이트 ──→ kbo-scraper:8020 ──→ ai:8000 ──→ BE �
 
 | 상황 | 응답 |
 |---|---|
+| `sessionId` 처럼 정의되지 않은 필드를 보냈다 | `400` `VALIDATION_FAILED` |
 | AI 서버 호출 실패 (연결·타임아웃·5xx) | `502` `AI_UNAVAILABLE` — **재시도 가능하다** |
 
 ---
@@ -493,6 +527,7 @@ AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCas
 |---|---|---|
 | `team_a` | `away` | BE가 `kbo_games.awayTeam`을 `team_a`로 보내므로 대응이 성립한다 |
 | `team_b` | `home` | |
+| `game_id` | — | **`-719`부터 BE가 보낸다**(요청 쿼리). **응답에는 영향이 없다** - AI가 이 값을 받으면 응답을 만든 김에 챗봇 쪽 사전요약 캐시를 백그라운드로 채운다(`-696`). 즉 **정오 수집 잡의 이 호출이 `/qna`의 캐시를 준비하는 자리다** - 두 호출이 같은 `kboGame.id` 문자열을 써야 맞는다 |
 | `team_*.team` | `.team` | |
 | `team_*.rank` | `.rank` | |
 | `team_*.w` `l` `d` | `.wins` `.losses` `.draws` | |
@@ -501,18 +536,26 @@ AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCas
 | `news_summary_a/b` | `away/home.newsSummary` | 선발투수가 이 문장 안에 녹아 있다 · 값이 없으면 `"관련 뉴스 없음"` **문자열** |
 | `recent_form_a/b` | `away/home.recentForm` | 값이 없으면 `null` |
 | `head_to_head_a/b` | `away/home.headToHead` | 승-무-패 순서 · 값이 없으면 `null` |
+| `recent_lineup_a/b` | `away/home.recentLineup` | `-597`. `war`만 `null` 가능 · 개수는 크롤링된 만큼 |
+| `key_players_a/b` | `away/home.keyPlayers` | `-597`. **양 팀 인원이 다르면 BE가 양쪽 다 `null`로 만든다** |
+| `team_record_a/b` | `away/home.teamRecord` | `-597`. **일곱 칸 중 넷만 싣는다** — 아래 |
+| `starter_analysis_a/b` | `away/home.starterAnalysis` | `-597`. `pitches: []`는 정상값(≠ `null`) |
+| ~~`team_record_*.team`~~ | — | **BE가 뺐다.** `away/home.team`과 같은 사실인데 HTML 정규식 결과라 신뢰도가 낮다 |
+| ~~`team_record_*.season_record`~~ | — | **BE가 뺐다.** `"53승 69패 2무"` = `wins`/`losses`/`draws` |
+| ~~`team_record_*.recent_form`~~ | — | **BE가 뺐다.** `"승패패승패"` — `recentForm`과 같은 최근 5경기다(형식만 다르다) |
 | ~~`key_absence_a/b`~~ | — | **`-474`가 제거했다** (부상자) |
 | ~~`notable_facts_a/b`~~ | — | **`-474`가 제거했다** (특이사항) |
 
 ### 4-2. 질의응답
 
-| AI `POST /qna` | FE |
-|---|---|
-| `question` | `question` |
-| `session_id` | `sessionId` |
-| `answer` | `answer` |
-| `guardrail_triggered` | `isGuardrailTriggered` |
-| `game_id` | — | **보내지 않는다.** AI가 선언만 하고 읽지 않는다 |
+| AI `POST /qna` | FE | 비고 |
+|---|---|---|
+| `question` | `question` | |
+| `session_id` | `sessionId` | |
+| `answer` | `answer` | |
+| `guardrail_triggered` | `isGuardrailTriggered` | |
+| `game_id` | — | **`-719`부터 BE가 보낸다** (AI는 `-696`부터 읽었다). 그 경기의 사전요약 캐시를 찾는 키다. **`eventId`(베팅 이벤트 ID)가 아니라 `kboGame.id`(KBO 경기 ID)다** - `askQuestion()`이 `bettingEvent → kboGame` 조회로 얻는다(`getPregameBrief()`와 같은 조회). 경기가 안 붙은 이벤트면 생략하고, 그때는 기존 동작 그대로 |
+| `team_a` / `team_b` | — | **`-719`부터 BE가 보낸다** (AI는 `-696`부터). `game_id` 캐시가 없을 때 AI가 `/api/pregame`을 실시간 조회하는 데 쓰는 팀명 두 개. **`game_id`와 셋이 같이 실리거나 같이 빠진다** - BE 포트가 셋을 객체 하나(`AskQuestionParams.game`)로 받아 쪼갤 수 없다 |
 
 ### 4-3. 사후 요약
 
@@ -521,8 +564,9 @@ AI 응답 (snake_case, 흔들림)  →  [BE 어댑터]  →  FE 계약 (camelCas
 | `summary` | `summary` (`GET .../result-summary`) |
 
 **실패는 200으로 오지 않는다.** AI가 `kbo-scraper`의 안내 문구 3종을 감지해 `502`로 바꾼다
-(`-499`). BE는 502를 받으면 저장하지 않는다 — **그리고 재시도하지 않는다**(`-494`). 그 경기는
-요약 없이 남는다.
+(`-499`). BE는 502를 받으면 저장하지 않고 **같은 회차 안에서 지수 백오프로 다시 부른다**
+(`-546`, 기본 3회). 그래도 실패하면 그 경기는 요약 없이 남는다 — 후보가 "어제 경기"라 다음
+회차가 다시 집지 않는다.
 
 ### 4-4. 중계
 

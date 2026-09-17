@@ -12,7 +12,7 @@ import type { MyProfile } from '@/features/auth'
   - secondary 는 테두리가 유일한 식별 수단이라 `navy`(12.27). `n-100`·`n-200` 은 3:1 미달
   - 포커스 링은 `navy` 3px (§6 포커스)
 
-  `/me` 의 충전·인출 버튼과 같은 조합이되 **랜딩은 첫 행동을 받는 자리라 한 단계 크다** —
+  `/account` 의 충전·인출 버튼과 같은 조합이되 **랜딩은 첫 행동을 받는 자리라 한 단계 크다** —
   글자 `body-lg`(18px), 여백 `px-8 py-4`. §6 은 버튼 글자를 `body`/`body-sm` 으로 적지만
   그 크기로는 32px 짜리 제목 아래에서 눌러야 할 것으로 보이지 않는다.
 
@@ -31,7 +31,7 @@ const SECONDARY_BUTTON = `${BUTTON_BASE} border border-navy text-navy hover:bg-n
  *
  * **실패해도 화면을 죽이지 않는다.** 잔액은 랜딩의 곁가지고 버튼이 본체다. 못 읽으면
  * 이 줄만 사라진다 — 오류 문구를 랜딩 첫 화면에 띄우는 것보다 낫다. 정확한 잔액과
- * 그 실패 안내는 `/me` 가 맡는다.
+ * 그 실패 안내는 `/account` 가 맡는다.
  */
 function BalanceLine() {
   const userId = useCurrentUserId()

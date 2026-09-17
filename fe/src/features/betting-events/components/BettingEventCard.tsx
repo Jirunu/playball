@@ -1,10 +1,10 @@
 import { Link } from 'react-router'
-import { formatDateTime, formatGameDateTime } from '@/app/datetime'
+import { formatDateTime, formatGameDateTime, remainingTime } from '@/app/datetime'
 import { eventDetailPath } from '@/app/routePaths'
 import { STATUS_LABELS, STATUS_STYLES } from '@/features/betting-events/lib/eventStatus'
 import { formatOdds, formatPoolShare } from '@/features/betting-events/lib/odds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
-import { remainingTime } from '@/features/betting-events/lib/remainingTime'
+import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 import type { BettingEvent, BettingEventOption } from '@/features/betting-events/model/types'
 
 type BettingEventCardProps = {
@@ -51,39 +51,119 @@ const OPEN_TONE = 'bg-lime text-navy group-hover:bg-navy group-hover:text-n-0'
 const HOT_TAG = 'rounded-full bg-failed px-2 py-0.5 text-body-sm font-bold text-n-0'
 
 /**
- * `참여 완료` 고무도장 (S15P21A503-579). 비율 바의 **위쪽 경계에 가운데로 걸친다.**
+ * `참여 완료` 원형 고무도장 (S15P21A503-579 → -646 에서 모양을 바꿨다).
  *
- * 모양은 고무도장을 따른다 — **글자 위아래로만 이중선**이 지나고 좌우는 트여 있다
- * (`border-y` + `border-double`). 사방을 두른 상자는 뱃지로 읽히고, 이 카드에는 이미
- * 뱃지가 둘(HOT·상태) 있다.
+ * ## 왜 원형이고 왜 카드 뒤로 갔나
  *
- * **회색이다.** 카드에서 채워진 면은 이미 HOT(빨강)·상태 뱃지(라임)·비율 칸이라 색을 하나
- * 더 들이면 무엇을 먼저 볼지가 흐려진다. 참여 완료는 **이미 끝난 사실**이라 앞으로 나설
- * 이유도 없다 — 끝난 상태를 중립색으로 두는 `STATUS_STYLES` 와 같은 판단이다.
+ * 앞서는 비율 바 위쪽에 가로로 찍히는 도장이었다. 그 자리를 비우려면 바 위에 80px 짜리
+ * 여백이 있어야 했는데, **그 여백이 카드를 한 화면에 한 장밖에 안 보이게 만드는 가장 큰
+ * 원인**이었다. 도장을 카드 왼쪽 위 **배경으로** 내리면 그 80px 이 통째로 사라진다.
  *
- * `bg-n-0` 은 투명하면 뒤의 비율 글자가 비쳐 지저분해서다. 레퍼런스 도장은 바탕이 없지만
- * 그건 종이 위에 찍힌 것이고, 여기는 글자 위에 얹힌다.
+ * ## 글자 아래에 깔린다
  *
- * **바 한가운데에 얹지 않는다.** `한화 이글스 66.66%` 처럼 팀 이름이 길면 양쪽 퍼센트를
- * 가리는데, 팀 조합에 따라서만 깨져 **지금 멀쩡하고 나중에 터지는** 종류다. 경계에 걸치면
- * 글자를 하나도 안 가리면서 "찍었다" 는 느낌은 그대로다.
+ * 🔴 **`-z-10` 이 동작하려면 카드에 `isolate` 가 있어야 한다.** `position: relative` 만으로는
+ * 쌓임 맥락(stacking context)이 안 생겨서, 음수 z-index 가 이 카드가 아니라 **문서 루트를
+ * 기준으로** 내려간다. 그러면 도장이 카드의 흰 배경(`bg-n-0`) 뒤로 숨어 아무것도 안 보인다.
+ * `isolate` 가 카드를 맥락으로 만들어 "카드 배경 위 · 모든 글자 아래" 에 놓이게 한다.
  *
- * ## 화면 폭에 따라 크기가 다르다
+ * 그래서 도장은 제목·경기 정보와 겹쳐도 글자를 가리지 않는다. **비율 바는 불투명한 면이라
+ * 도장을 가린다** — 바에 닿는 부분은 안 보인다.
  *
- * 640px 이상에서 크게(`text-h3`, 약 138×74), 그 아래에서는 작게(`text-body-sm`, 약 74×47)
- * 찍는다. **좁은 화면에서는 비율 바 자체가 309px 밖에 안 되어**, 큰 도장을 그대로 쓰면
- * 팀 이름과 퍼센트를 실제로 덮는다.
+ * ## 색
  *
- * 좁은 화면에서는 위로 더 올린다(`-translate-y-[78%]`). 회전 때문에 아래쪽 모서리가
- * 예상보다 내려와, 경계에 반씩 걸치면 글자를 몇 px 파고든다 — **처음에는 그것을 경계상자
- * 착시로 잘못 읽었다.** 회전각을 넣어 다시 재 보니 실제로 겹치고 있었다.
+ * `n-200`(#C2CCD9) 이다. 레퍼런스는 붉은 도장이지만 **이 카드에 붉은 것은 이미 둘**
+ * (HOT 태그 · 마감 임박 문구)이고, 참여 완료는 이미 끝난 사실이라 앞으로 나설 이유가 없다 —
+ * 끝난 상태를 중립색으로 두는 `STATUS_STYLES` 와 같은 판단이다.
  *
- * ⚠️ 이 요소는 카드에서 **유일하게 기울어져 있다.** 도장 느낌의 핵심이라 남겨 두었다.
- * ⚠️ 레퍼런스의 **거친 질감은 재현하지 않았다.** CSS 로는 안 되고 이미지가 필요한데,
- * 도장 하나 때문에 래스터 자산을 들이는 값이 크다고 봤다.
+ * ⚠️ **글자가 도장 위에 겹치는 자리는 대비가 떨어진다.** 네이비 제목은 7.6 으로 넉넉하지만
+ * 경기장·일시 줄(`n-400`)이 도장 위에 놓이면 3.3 으로 AA(4.5) 밑이다. 도장을 카드 **왼쪽**에
+ * 두고 그 줄들은 가운데 정렬이라 넓은 화면에서는 안 겹치지만, 좁은 화면에서는 겹친다.
+ * 더 옅게(`n-100`) 하면 도장이 거의 안 보이고, 더 진하게 하면 겹침이 더 나빠진다.
+ *
+ * ⚠️ 레퍼런스의 **거친 질감(잉크가 번지고 끊긴 자국)은 재현하지 않았다.** CSS·SVG 로는 안
+ * 되고 이미지가 필요한데, 도장 하나 때문에 래스터 자산을 들이는 값이 크다고 봤다.
+ */
+
+/**
+ * 꼭짓점 다섯 개짜리 별 하나. 중심이 원점이고 바깥 반지름이 1 이다.
+ *
+ * 좌표는 `-90° + 36°n` 마다 바깥(1)과 안쪽(0.382)을 번갈아 찍은 값이다. 0.382 는 정오각별의
+ * 안쪽 반지름 비율이고, 이 값이 아니면 별의 팔 두께가 어긋난다.
+ */
+const STAR_PATH =
+  'M0 -1 L.225 -.309 L.951 -.309 L.363 .118 L.588 .809 L0 .382 L-.588 .809 L-.363 .118 L-.951 -.309 L-.225 -.309 Z'
+
+/**
+ * 별이 놓이는 각도(도)와 크기. 위 호와 아래 호에 일곱 개씩이고 **좌우는 비운다** —
+ * 글자가 그쪽으로 지나가서 겹치면 둘 다 안 읽힌다.
+ *
+ * 크기를 6 → 8 → 6 으로 부풀리는 것은 레퍼런스를 따른 것이다. 다 같은 크기면 기계가 찍은
+ * 눈금처럼 보인다.
+ */
+const STARS = [-145, -130, -115, -100, -85, -70, -55, 35, 50, 65, 80, 95, 110, 125].map(
+  (degree, index) => ({ degree, size: [6, 7, 8, 8, 8, 7, 6][index % 7] ?? 7 }),
+)
+
+/** 별이 놓이는 원의 반지름. 두 안쪽 테두리 사이다. */
+const STAR_RADIUS = 79
+
+/**
+ * 도장의 자리. 카드 왼쪽 위에서 **밖으로 삐져나가고, 카드의 `overflow-hidden` 이 자른다.**
+ * 잘린 단면이 도장을 "찍다 만" 것처럼 보이게 한다.
+ *
+ * 좁은 화면에서는 작다(`size-56`). 카드 폭이 343px 밖에 안 되어 큰 도장을 그대로 쓰면
+ * 카드가 통째로 회색 무늬가 된다.
  */
 const PLACED_STAMP =
-  'pointer-events-none absolute left-1/2 top-0 -translate-x-1/2 -translate-y-[78%] sm:-translate-y-1/2 -rotate-[8deg] border-y-[6px] sm:border-y-[10px] border-double border-n-400 bg-n-0 px-2 sm:px-6 py-0.5 sm:py-1 text-body-sm sm:text-h3 tracking-wide sm:tracking-widest whitespace-nowrap text-n-400'
+  'pointer-events-none absolute -left-10 -top-20 -z-10 size-56 -rotate-12 text-n-200 sm:-left-14 sm:-top-26 sm:size-72'
+
+function PlacedStamp() {
+  return (
+    <svg
+      aria-hidden="true"
+      className={PLACED_STAMP}
+      fill="none"
+      stroke="currentColor"
+      viewBox="0 0 200 200"
+    >
+      {/* 바깥 굵은 테두리와 그 안쪽 가는 선 — 레퍼런스의 이중 원이다. */}
+      <circle cx="100" cy="100" r="96" strokeWidth="7" />
+      <circle cx="100" cy="100" r="87" strokeWidth="3" />
+      {/* 안쪽 원. 글자가 이 원을 가로질러 넘어간다. */}
+      <circle cx="100" cy="100" r="64" strokeWidth="4" />
+      {STARS.map(({ degree, size }) => {
+        const radian = (degree * Math.PI) / 180
+
+        return (
+          <path
+            d={STAR_PATH}
+            fill="currentColor"
+            key={degree}
+            stroke="none"
+            transform={`translate(${100 + STAR_RADIUS * Math.cos(radian)} ${100 + STAR_RADIUS * Math.sin(radian)}) scale(${size})`}
+          />
+        )
+      })}
+      {/*
+        글자만 한 번 더 기울인다. 레퍼런스는 **테두리는 똑바로, 글자만 기울어** 있어서
+        손으로 찍은 느낌이 난다.
+      */}
+      <text
+        dominantBaseline="central"
+        fill="currentColor"
+        fontSize="34"
+        fontWeight="800"
+        stroke="none"
+        textAnchor="middle"
+        transform="rotate(-14 100 100)"
+        x="100"
+        y="100"
+      >
+        참여완료
+      </text>
+    </svg>
+  )
+}
 
 /** 홈 팀 표시. 제목 안에 끼우므로 `inline-flex` 다. */
 const HOME_BADGE =
@@ -94,14 +174,22 @@ const HOME_BADGE =
  *
  * 사진처럼 **홈 팀 이름 바로 뒤**에 붙여야 어느 쪽이 홈인지 한눈에 보인다.
  *
- * 🔴 **제목을 옵션 라벨로 다시 조립하지 않는다.** `title` 은 관리자가 자유 입력한 값이고
- * 옵션 라벨과 다를 수 있어, 조립하면 관리자가 쓴 제목이 화면에서 사라진다. 대신 **홈 팀
+ * 🔴 **제목을 다시 조립하지 않는다.** `title` 은 서버가 저장해 둔 값이고, 관리자가 만든
+ * 이벤트에서는 자유 입력이라 조립하면 관리자가 쓴 제목이 화면에서 사라진다. 대신 **홈 팀
  * 이름이 제목 안에 실제로 있는지 확인하고**, 있을 때만 그 뒤에 끼운다. 없으면 제목만 쓴다.
+ *
+ * 🔴 **홈 팀 이름을 `game.homeTeam` 에서 읽는다** (S15P21A503-590). 옵션 라벨이 아니다 —
+ * 제목을 만든 값이 곧 `game.homeTeam` 이라 그것으로 찾는 것이 정확하다. 자동 생성분은
+ * 지금 라벨도 같은 축약명이라 결과가 같지만(S15P21A503-684), **관리자 수동 생성분은
+ * 라벨이 자유 입력**(`한화 이글스 승`)이라 제목과 어긋날 수 있다.
+ *
+ * **`game === null` 인 수동 생성 이벤트에는 배지가 안 붙는다** — 판정 근거가 없다.
+ *
+ * `lastIndexOf` 로 찾는다. 홈 팀은 `vs` 뒤, 즉 제목의 마지막 토큰이다.
  */
 function TitleWithHomeBadge({ event }: { event: BettingEvent }) {
-  const home = event.options.find((option) => option.isHome === true)
-  const homeName = home === undefined ? null : teamNameOf(home.label)
-  const at = homeName === null ? -1 : event.title.indexOf(homeName)
+  const homeName = event.game?.homeTeam ?? null
+  const at = homeName === null ? -1 : event.title.lastIndexOf(homeName)
 
   if (homeName === null || at < 0) return <>{event.title}</>
 
@@ -179,11 +267,19 @@ function minorityOptionIndex(options: BettingEventOption[]): number | null {
 /**
  * 비율 바 한 칸. **링크다** — 누르면 그 선택지가 골라진 상태로 상세에 들어간다.
  *
- * 왼쪽은 네이비 면, 오른쪽은 회색 면이다. 색이 선택지의 성격을 뜻하지는 않는다 — 두 칸을
- * 눈으로 가르는 역할만 한다.
+ * 면 색은 **구단 대표색**이다 (S15P21A503-646, `lib/teamColor.ts`). 그전에는 왼쪽이
+ * 연네이비 · 오른쪽이 회색이라 카드를 열 장 늘어놓아도 색이 아무것도 알려주지 않았다 —
+ * 어느 팀 칸인지는 글자를 읽어야만 알 수 있었다. 색표에 없는 팀은 그 옛 중립색으로
+ * 돌아간다. **색을 지어내지 않는다.**
+ *
+ * `justify-between` 이라 팀 이름과 퍼센트가 칸의 양 끝으로 벌어진다. 오른쪽 칸만
+ * `flex-row-reverse` 를 더해 뒤집으므로, 바 전체로 보면 **팀 이름 둘은 바깥 양 끝, 퍼센트
+ * 둘은 가운데 경계를 사이에 두고 마주 본다.** 견줄 값 둘을 붙여 놓는 것이 목적이다 —
+ * 가운데 정렬이던 때는 값 네 개가 바 가운데 뭉쳐 어느 칸의 값인지 눈이 한 번 더 따라가야
+ * 했다.
  */
 const SHARE_CELL =
-  'flex min-w-0 items-center justify-center gap-1 px-3 py-2 text-body-sm outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-inset'
+  'flex min-w-0 items-center justify-between gap-2 px-3 py-2 text-body-sm outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-inset'
 
 /**
  * 선택지 두 칸.
@@ -202,6 +298,23 @@ function OptionSplit({ event }: { event: BettingEvent }) {
 
   const shares = [first.poolShareBp, second.poolShareBp]
   const hasShares = shares.every((share) => share !== undefined)
+
+  /*
+    🔴 **한쪽에만 돈이 몰린 판** (S15P21A503-712). 이때 0% 칸을 그리지 않는다.
+
+    아래 `flexGrow` 의 `|| 1` 이 0 을 1 로 바꾸므로 `100 : 0` 은 `10000 : 1` 로 그려진다.
+    0% 칸의 폭은 바의 0.01% 인데 **그 안의 글자는 줄지 않는다** — 퍼센트가 `shrink-0` 고
+    `SHARE_CELL` 의 `px-3` 도 그대로라, 옆 칸 위로 얹혀 `100.0000%` 처럼 겹쳐 읽혔다.
+    값을 보여주려던 타협이 값을 못 읽게 만들고 있었다.
+
+    상세의 `EventOddsPanel` 은 처음부터 `poolShareBp > 0` 인 칸만 그린다. 목록이 그쪽을
+    따라간다 — 같은 판을 두 화면이 다르게 그릴 이유가 없다.
+
+    **양쪽 다 0% (참여 0건)는 걸리지 않는다.** 두 번째 조건이 거짓이다. 그 판은 `1 : 1`
+    반반에 양쪽 `0.00%` 인 게 사실이고, 폭이 반반이라 겹치지도 않는다.
+  */
+  const oneSided =
+    hasShares && shares.some((share) => share === 0) && shares.some((share) => share !== 0)
 
   /*
     🔴 **걸 수 있는 경기에서만 누를 수 있다.** 마감·정산·취소에서 칸을 누르면 "그 선택지로
@@ -225,21 +338,56 @@ function OptionSplit({ event }: { event: BettingEvent }) {
     // 잘리므로 도장은 래퍼에 붙고, 위로 내미는 만큼의 자리도 래퍼가 마련한다.
     <div className="flex overflow-hidden rounded-md">
       {[first, second].map((option, index) => {
+        /*
+          0% 칸을 빼는 자리 (`oneSided` 주석). **걸러 낸 배열을 `map` 하지 않고 `null` 을
+          돌려준다** — 아래 `direction` 과 `tone` 폴백이 배열 인덱스에 묶여 있어서다.
+          걸러 내면 살아남은 칸이 무조건 `index 0` 이 되어, **오른쪽 팀이 100% 인 판에서
+          팀 이름이 왼쪽으로 튄다.**
+        */
+        if (oneSided && option.poolShareBp === 0) return null
+
+        const teamName = teamNameOf(option.label)
+        const teamColor = teamColorOf(teamName)
+
+        /*
+          아는 팀은 구단색을 꽉 채우고 흰 글씨를 얹는다. **모르는 팀은 옛 중립색 그대로**다 —
+          라벨은 관리자 자유 입력이라 표에 없는 이름이 올 수 있고, 그때 색을 지어내면
+          구단색인 척하는 가짜 색이 생긴다.
+
+          호버가 `hover:brightness-95` 인 이유: 배경색이 인라인 `style` 이라 `hover:bg-*`
+          유틸리티로는 못 덮는다(인라인이 이긴다).
+        */
         const tone =
-          index === 0
-            ? `bg-navy-l2/20 text-navy${joinable ? ' hover:bg-navy-l2/35' : ''}`
-            : `bg-n-50 text-n-500${joinable ? ' hover:bg-n-100' : ''}`
+          teamColor === undefined
+            ? index === 0
+              ? `bg-navy-l2/20 text-navy${joinable ? ' hover:bg-navy-l2/35' : ''}`
+              : `bg-n-50 text-n-500${joinable ? ' hover:bg-n-100' : ''}`
+            : `text-n-0${joinable ? ' hover:brightness-95' : ''}`
+        // 오른쪽 칸만 뒤집어 팀 이름을 바깥쪽 끝으로 보낸다 (`SHARE_CELL` 주석).
+        const direction = index === 0 ? '' : ' flex-row-reverse'
         // 비율을 알면 그 비율로 폭을 나눈다. 모르면 반반이지만 퍼센트를 쓰지 않는다.
-        const style = { flexGrow: hasShares ? (shares[index] ?? 0) || 1 : 1, flexBasis: 0 }
+        // `|| 1` 이 걸리는 경우는 이제 **양쪽 다 0% (참여 0건)** 하나뿐이다 — 한쪽만 0% 인
+        // 칸은 위에서 이미 빠졌다. 그 판은 반반이 맞는 그림이다.
+        const style = {
+          flexGrow: hasShares ? (shares[index] ?? 0) || 1 : 1,
+          flexBasis: 0,
+          ...(teamColor === undefined ? {} : { backgroundColor: teamColor }),
+        }
         const content = (
           <>
             {/*
               바가 좁아서 `승` 까지 넣으면 잘린다. 팀 이름과 퍼센트만 읽히면 된다.
               홈 표시는 제목에 있다 — 여기 또 넣으면 한 카드에 같은 정보가 두 번 나온다.
             */}
-            <span className="truncate font-medium">{teamNameOf(option.label)}</span>
+            <span className="truncate font-medium">{teamName}</span>
+            {/*
+              `shrink-0` 다 — 한쪽에 돈이 몰려 칸이 좁아져도 퍼센트는 줄지 않는다. 줄어들
+              수 있게 두면 좁은 칸에서 `66.66%` 가 `66.…` 로 눌린다.
+            */}
             {hasShares ? (
-              <span className="tabular-nums">{formatPoolShare(shares[index] ?? 0) ?? ''}</span>
+              <span className="shrink-0 tabular-nums">
+                {formatPoolShare(shares[index] ?? 0) ?? ''}
+              </span>
             ) : null}
           </>
         )
@@ -249,7 +397,7 @@ function OptionSplit({ event }: { event: BettingEvent }) {
             aria-label={`${option.label} 골라서 베팅하기`}
             // `relative z-10` 은 제목 링크가 깔아 둔 카드 전체 면 위로 이 칸을 띄운다.
             // 없으면 칸을 눌러도 선택지 없는 상세로 간다.
-            className={`${SHARE_CELL} ${tone} relative z-10`}
+            className={`${SHARE_CELL}${direction} ${tone} relative z-10`}
             key={option.optionIndex}
             style={style}
             to={`${eventDetailPath(event.id)}?option=${option.optionIndex}`}
@@ -257,7 +405,11 @@ function OptionSplit({ event }: { event: BettingEvent }) {
             {content}
           </Link>
         ) : (
-          <div className={`${SHARE_CELL} ${tone}`} key={option.optionIndex} style={style}>
+          <div
+            className={`${SHARE_CELL}${direction} ${tone}`}
+            key={option.optionIndex}
+            style={style}
+          >
             {content}
           </div>
         )
@@ -285,12 +437,16 @@ function MinorityBubble({ event }: { event: BettingEvent }) {
   const shows = event.status === 'OPEN' && odds?.kind === 'value'
 
   /*
-    🔴 **말풍선이 없어도 자리를 차지한다** (`h-8`). 카드 세로폭이 모두 같아야 하는데,
+    🔴 **말풍선이 없어도 자리를 차지한다** (`h-9`). 카드 세로폭이 모두 같아야 하는데,
     소수 쪽이 없는 반반 판과 이미 끝난 경기에는 이 줄이 붙지 않는다. 없을 때 줄을 접으면
-    그 카드만 38px 짧아진다.
+    그 카드만 짧아진다.
+
+    `mt-3 h-10`(52px)에서 `mt-2 h-9`(44px)로 줄였다 (S15P21A503-646). 말풍선 자체가 30px 라
+    h-10 은 아래위로 5px 씩 남았고, 그 여유가 카드마다 쌓여 한 화면에 한 장밖에 안 보이는
+    데 한몫했다. **h-9 밑으로는 못 내린다** — 말풍선이 잘린다.
   */
   return (
-    <div className={`mt-3 flex h-10 ${index === 0 ? 'justify-start' : 'justify-end'}`}>
+    <div className={`mt-2 flex h-9 ${index === 0 ? 'justify-start' : 'justify-end'}`}>
       {shows ? (
         <div className="relative">
           {/*
@@ -326,7 +482,23 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
       `relative` 는 그 뱃지를 모서리에 고정하기 위한 것이다 — 흐름에 두면 가운데 정렬한
       제목을 옆으로 밀어낸다.
     */
-    <article className="group relative overflow-hidden rounded-lg border border-n-100 bg-n-0 p-4 hover:border-navy-l2">
+    <article className="group relative isolate overflow-hidden rounded-lg border border-n-100 bg-n-0 px-4 py-2.5 hover:border-navy-l2">
+      {/*
+        🔴 **도장이 다른 것보다 먼저 온다.** 음수 z-index 라 순서가 화면에 드러나지는 않지만,
+        낭독기와 DOM 순서에서 배경 장식이 내용 앞에 있어야 자연스럽다. 시각적으로 어디에
+        놓이는지는 `PLACED_STAMP` 가 정한다.
+
+        `=== true` 로만 본다. `null`(비로그인)과 `undefined`(칸이 없던 시절의 응답)에는
+        아무것도 그리지 않는다 — 둘 다 "안 걸었다" 가 아니라 **"알 수 없다"** 이다.
+      */}
+      {event.myBetPlaced === true ? (
+        <>
+          <PlacedStamp />
+          {/* 도장은 그림이라 낭독기가 못 읽는다. 사실 자체는 글자로도 남긴다. */}
+          <span className="sr-only">참여 완료</span>
+        </>
+      ) : null}
+
       <span
         className={`${CORNER_BADGE} ${
           event.status === 'OPEN' ? OPEN_TONE : STATUS_STYLES[event.status]
@@ -336,11 +508,17 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
       </span>
 
       {/*
-        태그 줄. **높이를 못 박는다** (`h-7`) — 카드 세로폭이 모두 같아야 하므로, 태그가
-        없다고 줄이 사라지거나 태그 높이만큼 늘어나서는 안 된다.
+        `HOT` 태그는 **흐름 밖이다** (S15P21A503-646). 전에는 `h-7` 짜리 줄을 만들어 담았는데,
+        태그가 없는 카드도 그 28px 을 그대로 물고 있었다. 오른쪽 위 상태 뱃지와 같은 방식으로
+        모서리에 띄우면 그 줄이 통째로 사라진다.
+
+        🔴 **640px 미만에서는 줄을 그대로 둔다** (`h-7`). 좁은 화면에서는 가운데 정렬한
+        제목이 카드 폭을 거의 다 쓰기 때문에, 태그를 왼쪽 위에 띄우면 **제목 첫 글자를
+        덮는다** — 375px 에서 `한화 이글스` 의 `한화` 가 가려지는 것을 확인했다.
+        `sm:h-0` 으로 줄만 접고 태그를 띄우는 것은 640px 이상에서만 한다.
       */}
-      <div className="flex h-7 items-center justify-start gap-1.5">
-        {hot ? <span className={HOT_TAG}>HOT</span> : null}
+      <div className="flex h-7 items-center sm:h-0">
+        {hot ? <span className={`${HOT_TAG} sm:absolute sm:left-4 sm:top-2.5`}>HOT</span> : null}
       </div>
 
       {/*
@@ -357,12 +535,13 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
         어느 쪽을 눌러도 사용자가 느끼는 결과는 하나다 — 칸을 누르면 그 선택지가 골라져 있을
         뿐이다.
 
-        🔴 **`after:z-[1]` 이 필요하다.** 비율 바를 감싼 상자가 `relative`(도장을 놓으려고)
-        라서, 쌓임 순서상 나중에 오는 그쪽이 이 면을 덮는다. 그러면 **이미 건 경기에서 바
-        영역만 클릭이 죽는다** — 칸이 링크가 아닌데 면도 가려져 아무 일도 안 일어난다.
-        `1` 이면 바 상자 위로 올라오고, 살아 있는 칸(`z-10`)에는 여전히 진다.
+        `after:z-[1]` 은 이 면을 바 상자 위로 올리고, 살아 있는 칸(`z-10`)에는 여전히 지게
+        한다. 예전에는 바 상자가 `relative`(도장을 놓으려고)라서 **이미 건 경기에서 바
+        영역만 클릭이 죽는** 문제가 있었고 이 값이 그것을 막았다. 도장이 카드 배경으로
+        내려가며(S15P21A503-646) 그 `relative` 는 사라졌지만, 값은 그대로 둔다 — 순서를
+        글로 못 박아 두는 편이 나중에 누가 다시 `relative` 를 붙였을 때 안전하다.
       */}
-      <h2 className="mt-1 text-center text-h3">
+      <h2 className="text-center text-h3">
         <Link
           // 밑줄을 걸지 않는다. 카드 전체가 눌리므로 제목만 밑줄이 그어져 있으면 거기만
           // 링크처럼 보인다. 포커스 링은 그대로 둔다.
@@ -375,31 +554,30 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
       {/*
         경기장과 일시를 두 줄로 나눈다 (사진 구조).
 
-        🔴 **경기장 줄은 값이 없어도 자리를 차지한다** (`h-5`). 서버에 아직 없는 칸이라
-        (BE 요청 문서) 목업만 채우는데, 없을 때 줄을 접으면 그 카드만 짧아진다.
+        🔴 **경기장은 `game.stadium` 이다** (S15P21A503-590). 최상위에 `venue` 라는 칸은
+        서버에 없다.
+
+        🔴 **값이 없어도 자리를 차지한다** (`h-5`). `game` 이 `null`(수동 생성)이거나
+        `stadium` 이 `null`(수집 잡이 채우기 전 행)인 경우가 정상적으로 있는데, 그때 줄을
+        접으면 그 카드만 짧아져 목록이 들쭉날쭉해진다.
       */}
-      <p className="mt-1 h-5 text-center text-body-sm text-n-400">{event.venue ?? ''}</p>
+      <p className="mt-1 h-5 text-center text-body-sm text-n-400">{event.game?.stadium ?? ''}</p>
       <p className="text-center text-body-sm tabular-nums text-n-500">
         {formatGameDateTime(event.startsAt)}
       </p>
 
       {/*
-        비율 바와 그 위에 걸치는 `참여 완료` 도장 (S15P21A503-579).
+        비율 바.
 
-        **여백 `mt-10` 는 도장이 없어도 그대로다.** 도장이 있을 때만 벌리면 카드 높이가
-        갈린다 — 이 카드는 태그 줄도 `h-7` 로 못 박아 높이를 지키고 있다. 대가는 도장
-        없는 카드도 28px 더 벌어지는 것이고, 그쪽이 목록이 들쭉날쭉해지는 것보다 낫다.
+        **여백이 `mt-4`(16px)까지 내려왔다** (S15P21A503-646). `mt-10` → `sm:mt-20` 까지
+        올라갔던 것은 전부 **바 위에 찍히던 도장이 설 자리**였다. 도장이 카드 배경으로
+        내려가면서(`PlacedStamp`) 그 자리가 필요 없어졌고, 카드 한 장이 80px 짧아졌다.
 
-        `mt-5`(20px)에서 두 단계 올렸다. 도장이 이중선(위아래 7px)이라 키가 커서, 그 값에서는
-        경기 일시 글자와 도장 사이가 **3px** 밖에 안 남아 붙어 보였다 — 기울어져 있어
-        한쪽 모서리가 가장 가깝다.
-
-        `=== true` 로만 본다. `null`(비로그인)과 `undefined`(칸이 없던 시절의 응답)에는
-        아무것도 그리지 않는다 — 둘 다 "안 걸었다" 가 아니라 **"알 수 없다"** 이다.
+        래퍼를 남겨 둔 이유는 여백이 **카드의 사정**이지 비율 바의 사정이 아니어서다.
+        `OptionSplit` 은 자기가 카드 어디에 놓이는지 몰라야 한다.
       */}
-      <div className="relative mt-10">
+      <div className="mt-3">
         <OptionSplit event={event} />
-        {event.myBetPlaced === true ? <span className={PLACED_STAMP}>참여 완료</span> : null}
       </div>
       <MinorityBubble event={event} />
 
@@ -407,7 +585,7 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
         아래 줄은 참여 인원(왼쪽)과 마감(오른쪽)이다. 한 줄에 두 값을 두면 카드 높이가
         늘지 않고, 마감이 가장 마지막에 읽힌다.
       */}
-      <div className="mt-3 flex items-baseline justify-between gap-3 text-body-sm">
+      <div className="mt-2 flex items-baseline justify-between gap-3 text-body-sm">
         <p className="tabular-nums text-n-400">
           {event.participantCount === undefined
             ? null

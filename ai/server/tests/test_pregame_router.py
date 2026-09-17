@@ -141,7 +141,13 @@ def test_pregame_endpoint_assembles_response_from_dependencies(monkeypatch: pyte
     monkeypatch.setattr(pregame_module, "_fetch_teamrank_data", lambda: fake_teamrank_data)
     monkeypatch.setattr(pregame_module, "_recent_form", lambda team: f"{team} 최근 폼")
     monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
-    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b: (None, None))
+    monkeypatch.setattr(pregame_module, "_find_todays_game", lambda team_a, team_b: None)
+    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b, game: (None, None))
+    monkeypatch.setattr(
+        pregame_module,
+        "_fetch_pregame_preview",
+        lambda team_a, team_b, game: pregame_module._EMPTY_PREGAME_PREVIEW,
+    )
     monkeypatch.setattr(
         pregame_module,
         "extract_team_info",
@@ -183,7 +189,13 @@ def test_pregame_endpoint_returns_null_for_missing_recent_form_and_head_to_head(
     monkeypatch.setattr(pregame_module, "_fetch_teamrank_data", lambda: fake_teamrank_data)
     monkeypatch.setattr(pregame_module, "_recent_form", lambda team: None)
     monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
-    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b: (None, None))
+    monkeypatch.setattr(pregame_module, "_find_todays_game", lambda team_a, team_b: None)
+    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b, game: (None, None))
+    monkeypatch.setattr(
+        pregame_module,
+        "_fetch_pregame_preview",
+        lambda team_a, team_b, game: pregame_module._EMPTY_PREGAME_PREVIEW,
+    )
 
     def fake_extract_team_info(
         team_name: str, recent_form: str, rank_line: str, news: list, starter: str | None = None
@@ -221,7 +233,13 @@ def test_pregame_endpoint_accepts_full_name_and_kbo_code(monkeypatch: pytest.Mon
     monkeypatch.setattr(pregame_module, "_fetch_teamrank_data", lambda: fake_teamrank_data)
     monkeypatch.setattr(pregame_module, "_recent_form", lambda team: f"{team} 최근 폼")
     monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
-    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b: (None, None))
+    monkeypatch.setattr(pregame_module, "_find_todays_game", lambda team_a, team_b: None)
+    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b, game: (None, None))
+    monkeypatch.setattr(
+        pregame_module,
+        "_fetch_pregame_preview",
+        lambda team_a, team_b, game: pregame_module._EMPTY_PREGAME_PREVIEW,
+    )
     monkeypatch.setattr(
         pregame_module,
         "extract_team_info",
@@ -253,7 +271,13 @@ def test_pregame_endpoint_accepts_betting_option_label(monkeypatch: pytest.Monke
     monkeypatch.setattr(pregame_module, "_fetch_teamrank_data", lambda: fake_teamrank_data)
     monkeypatch.setattr(pregame_module, "_recent_form", lambda team: f"{team} 최근 폼")
     monkeypatch.setattr(pregame_module, "_team_news", lambda team: [])
-    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b: (None, None))
+    monkeypatch.setattr(pregame_module, "_find_todays_game", lambda team_a, team_b: None)
+    monkeypatch.setattr(pregame_module, "_fetch_starters", lambda team_a, team_b, game: (None, None))
+    monkeypatch.setattr(
+        pregame_module,
+        "_fetch_pregame_preview",
+        lambda team_a, team_b, game: pregame_module._EMPTY_PREGAME_PREVIEW,
+    )
     monkeypatch.setattr(
         pregame_module,
         "extract_team_info",
@@ -270,10 +294,7 @@ def test_pregame_endpoint_accepts_betting_option_label(monkeypatch: pytest.Monke
     assert body["team_b"]["team"] == "LG"
 
 
-def test_fetch_starters_maps_home_and_away_correctly(monkeypatch: pytest.MonkeyPatch) -> None:
-    """실제 경기(두산=홈=벤자민, 키움=원정=박준현)를 재현 - team_a/team_b 순서와
-    무관하게 각 팀이 자기 자신의 선발투수를 받아야 한다(홈/원정 뒤바뀜 방지)."""
-
+def test_find_todays_game_returns_game_when_found(monkeypatch: pytest.MonkeyPatch) -> None:
     class _FakeResponse:
         def __init__(self, data: dict) -> None:
             self._data = data
@@ -314,12 +335,13 @@ def test_fetch_starters_maps_home_and_away_correctly(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
 
-    assert pregame_module._fetch_starters("두산", "키움") == ("벤자민", "박준현")
-    # team_a/team_b 순서를 뒤집어도 각자 자기 선발투수를 받아야 한다.
-    assert pregame_module._fetch_starters("키움", "두산") == ("박준현", "벤자민")
+    game = pregame_module._find_todays_game("두산", "키움")
+
+    assert game is not None
+    assert game["homeStarterName"] == "벤자민"
 
 
-def test_fetch_starters_returns_none_when_game_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_find_todays_game_returns_none_when_no_game_today(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         pregame_module.httpx,
         "get",
@@ -328,16 +350,136 @@ def test_fetch_starters_returns_none_when_game_not_found(monkeypatch: pytest.Mon
         ),
     )
 
-    assert pregame_module._fetch_starters("두산", "키움") == (None, None)
+    assert pregame_module._find_todays_game("두산", "키움") is None
 
 
-def test_fetch_starters_returns_none_on_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_find_todays_game_returns_none_on_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_get(*_args: object, **_kwargs: object) -> None:
         raise httpx.ConnectError("boom")
 
     monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
 
-    assert pregame_module._fetch_starters("두산", "키움") == (None, None)
+    assert pregame_module._find_todays_game("두산", "키움") is None
+
+
+def test_fetch_starters_maps_home_and_away_correctly() -> None:
+    """실제 경기(두산=홈=벤자민, 키움=원정=박준현)를 재현 - team_a/team_b 순서와
+    무관하게 각 팀이 자기 자신의 선발투수를 받아야 한다(홈/원정 뒤바뀜 방지).
+    `game`은 호출부(`get_pregame_brief`)가 `_find_todays_game()`으로 미리 찾아
+    넘긴다는 전제라 여기서는 httpx를 mock할 필요가 없다(S15P21A503-607)."""
+    game = {
+        "homeTeamName": "두산",
+        "homeStarterName": "벤자민",
+        "awayStarterName": "박준현",
+    }
+
+    assert pregame_module._fetch_starters("두산", "키움", game) == ("벤자민", "박준현")
+    # team_a/team_b 순서를 뒤집어도 각자 자기 선발투수를 받아야 한다.
+    assert pregame_module._fetch_starters("키움", "두산", game) == ("박준현", "벤자민")
+
+
+def test_fetch_starters_returns_none_when_game_is_none() -> None:
+    assert pregame_module._fetch_starters("두산", "키움", None) == (None, None)
+
+
+def test_fetch_pregame_preview_maps_home_and_away_correctly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """team_a/team_b 순서와 무관하게 각 팀이 자기 자신의 라인업·키플레이어를
+    받아야 한다(_fetch_starters의 홈/원정 뒤바뀜 방지 테스트와 같은 취지).
+    `game`은 호출부가 미리 찾아 넘긴다는 전제라(S15P21A503-607) 여기서는
+    `/pregame-preview` 호출만 mock하면 된다 - 오늘 경기 조회(`/schedule/games*`)는
+    더 이상 이 함수 책임이 아니다."""
+    game = {"homeTeamName": "두산"}
+
+    class _FakeResponse:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._data
+
+    def fake_get(url: str, **_kwargs: object) -> "_FakeResponse":
+        return _FakeResponse(
+            {
+                "recentLineupAway": [{"order": 1, "position": "중견수", "player": "키움선수", "war": 1.0}],
+                "recentLineupHome": [{"order": 1, "position": "포수", "player": "두산선수", "war": 2.0}],
+                "keyPlayersAway": [
+                    {"category": "avg", "rank": "1위", "player": "키움선수", "value": "0.300", "detail": None}
+                ],
+                "keyPlayersHome": [
+                    {"category": "avg", "rank": "1위", "player": "두산선수", "value": "0.320", "detail": None}
+                ],
+                "teamRecordAway": {
+                    "team": "키움", "seasonRecord": "4승 11패", "recentForm": "패패패패승",
+                    "era": 5.0, "avg": 0.250, "avgRunsScored": 3.0, "avgRunsAllowed": 6.0,
+                },
+                "teamRecordHome": {
+                    "team": "두산", "seasonRecord": "8승 7패", "recentForm": "승승패승패",
+                    "era": 3.5, "avg": 0.280, "avgRunsScored": 5.0, "avgRunsAllowed": 4.0,
+                },
+                "starterAway": {
+                    "pitcher": {
+                        "player": "키움선발", "style": "우투우타", "record": "시즌 1승 3패",
+                        "era": 4.5, "war": 0.5, "games": 10, "avgInnings": 4.5, "qs": 2, "whip": 1.4,
+                    },
+                    "pitches": [{"type": "직구", "usageRate": "40.0%", "avgSpeed": "140km/h"}],
+                },
+                "starterHome": {
+                    "pitcher": {
+                        "player": "두산선발", "style": "좌투좌타", "record": "시즌 5승 2패",
+                        "era": 3.0, "war": 2.0, "games": 15, "avgInnings": 6.0, "qs": 8, "whip": 1.1,
+                    },
+                    "pitches": [{"type": "슬라이더", "usageRate": "30.0%", "avgSpeed": "130km/h"}],
+                },
+            }
+        )
+
+    monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
+
+    preview = pregame_module._fetch_pregame_preview("두산", "키움", game)
+    assert preview.lineup_a[0].player == "두산선수"
+    assert preview.lineup_b[0].player == "키움선수"
+    assert preview.key_players_a[0].player == "두산선수"
+    assert preview.key_players_b[0].player == "키움선수"
+    assert preview.team_record_a.team == "두산"
+    assert preview.team_record_b.team == "키움"
+    assert preview.starter_analysis_a.pitcher.player == "두산선발"
+    assert preview.starter_analysis_b.pitcher.player == "키움선발"
+
+    # team_a/team_b 순서를 뒤집어도 각자 자기 데이터를 받아야 한다.
+    preview2 = pregame_module._fetch_pregame_preview("키움", "두산", game)
+    assert preview2.lineup_a[0].player == "키움선수"
+    assert preview2.lineup_b[0].player == "두산선수"
+    assert preview2.key_players_a[0].player == "키움선수"
+    assert preview2.key_players_b[0].player == "두산선수"
+    assert preview2.team_record_a.team == "키움"
+    assert preview2.team_record_b.team == "두산"
+    assert preview2.starter_analysis_a.pitcher.player == "키움선발"
+    assert preview2.starter_analysis_b.pitcher.player == "두산선발"
+
+
+def test_fetch_pregame_preview_returns_none_when_game_is_none() -> None:
+    assert (
+        pregame_module._fetch_pregame_preview("두산", "키움", None)
+        == pregame_module._EMPTY_PREGAME_PREVIEW
+    )
+
+
+def test_fetch_pregame_preview_returns_none_when_kbo_scraper_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_get(*_args: object, **_kwargs: object) -> None:
+        raise httpx.ConnectError("boom")
+
+    monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
+
+    game = {"homeTeamName": "두산"}
+    assert (
+        pregame_module._fetch_pregame_preview("두산", "키움", game)
+        == pregame_module._EMPTY_PREGAME_PREVIEW
+    )
 
 
 def test_team_news_filters_out_snippets_without_team_name_in_title(

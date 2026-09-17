@@ -3,6 +3,22 @@ import {
   availableForWithdraw,
 } from '../../src/balance/ledger';
 import type { PrismaService } from '../../src/common/prisma/prisma.service';
+import {
+  CHECK_LABEL,
+  type ReconcileChainTarget,
+  reconcileUser,
+} from '../../src/reconcile/reconcile.report';
+
+/**
+ * I7 을 함께 보려면 주는 것 (S15P21A503-371).
+ *
+ * **선택 사항이다.** I7(`hardBalance = balanceOf`)만 체인을 읽어야 성립하는데, 통합 스펙
+ * 대부분은 목 체인 위에서 돌아 그 비교가 아무것도 말해 주지 않는다. 그래서 **실 RPC 에
+ * 붙은 스펙만** 이 인자를 준다.
+ *
+ * 정의는 `src/reconcile/reconcile.report.ts` 에 있다 — 판정식과 같은 곳에 둔다.
+ */
+export type { ReconcileChainTarget };
 
 /**
  * 회계 불변식 I1~I9 전수 검사 (정책 문서
@@ -22,19 +38,33 @@ import type { PrismaService } from '../../src/common/prisma/prisma.service';
  *
  * 그래서 한 곳으로 옮겨, 사슬을 가로지르는 스펙이 **매 시나리오 종료 시점마다** 부른다.
  *
+ * ## 🔴 판정식은 여기 없다 — 운영 코드에 있다 (S15P21A503-586)
+ *
+ * I3·I4·I5·I7 의 대조식은 `src/reconcile/reconcile.report.ts` 의 {@link reconcileUser} 가
+ * 갖는다. 이 파일은 그 결과를 `expect` 로 바꾸기만 한다.
+ *
+ * 그렇게 나눈 이유는 **판정이 테스트 전용이면 운영에서 손이 닿지 않기** 때문이다. 잔액이
+ * 어긋난 것은 사고 때 확인해야 하는 일인데, 그때 이 파일은 부를 수 없다. 반대로 사본을
+ * 만들면 두 벌이 갈라지고 갈라진 쪽은 아무것도 지키지 못한다.
+ *
+ * 남은 넷(I1·I2·I8·I9)은 *"값의 대조"* 가 아니라 **범위 검사**라 성질이 달라 여기 남는다.
+ *
  * ## 소유자
  *
- * S15P21A503-363(이정태). 불변식 정의가 바뀌면 354 정책 문서와 이 파일을 함께 고친다.
- * 사본을 만들지 않는다 — 두 벌이 되면 갈라지고, 갈라진 쪽은 아무것도 지키지 못한다.
+ * S15P21A503-363(이정태). 불변식 정의가 바뀌면 354 정책 문서와 **`reconcile.report.ts`** 를
+ * 함께 고친다.
  */
 
 /**
  * @param prisma 실 DB 에 연결된 클라이언트
  * @param userId 검사 대상 사용자. 불변식은 **사용자 단위**로 성립한다
+ * @param chain 주면 **I7 까지** 본다 (S15P21A503-371). 생략하면 I1~I6 · I8 · I9 만 —
+ *   목 체인 위의 기존 스펙은 이 인자를 주지 않으므로 동작이 그대로다
  */
 export async function expectInvariants(
   prisma: PrismaService,
   userId: bigint,
+  chain?: ReconcileChainTarget,
 ): Promise<void> {
   const user = await prisma.user.findUniqueOrThrow({
     where: { id: userId },
@@ -45,40 +75,12 @@ export async function expectInvariants(
       hardReserved: true,
     },
   });
-  const bets = await prisma.bet.findMany({
-    where: { userId, status: 'QUEUED' },
-    select: { reservedSoft: true, reservedHard: true },
-  });
-  const withdrawals = await prisma.pointTransaction.findMany({
-    where: {
-      userId,
-      direction: 'WITHDRAW',
-      status: { in: ['REQUESTED', 'BURNED'] },
-    },
-    select: { reservedHard: true },
-  });
-  const charges = await prisma.pointTransaction.findMany({
-    where: { userId, direction: 'CHARGE' },
-    select: { softGranted: true },
-  });
-
-  const sum = (xs: bigint[]) => xs.reduce((a, b) => a + b, 0n);
 
   // I1 · I2 — 가진 것보다 많이 잠글 수 없다.
   expect(user.softReserved).toBeGreaterThanOrEqual(0n);
   expect(user.softReserved).toBeLessThanOrEqual(user.softBalance);
   expect(user.hardReserved).toBeGreaterThanOrEqual(0n);
   expect(user.hardReserved).toBeLessThanOrEqual(user.hardBalance);
-
-  // I3 — Soft 총액은 미확정 충전들의 합이다.
-  expect(user.softBalance).toBe(sum(charges.map((c) => c.softGranted)));
-
-  // I4 · I5 — 집계는 실제 예약의 합이다. 베팅과 인출이 Hard 한 칸을 나눠 쓴다.
-  expect(user.softReserved).toBe(sum(bets.map((b) => b.reservedSoft)));
-  expect(user.hardReserved).toBe(
-    sum(bets.map((b) => b.reservedHard)) +
-      sum(withdrawals.map((w) => w.reservedHard)),
-  );
 
   // I8 — 가용액은 음수가 될 수 없다 (I1·I2 의 따름정리).
   expect(availableForBet(user)).toBeGreaterThanOrEqual(0n);
@@ -89,6 +91,18 @@ export async function expectInvariants(
   if (user.softReserved > 0n) {
     expect(availableForWithdraw(user)).toBe(0n);
   }
+
+  // I3 · I4 · I5 · I7 — 운영 코드의 판정식을 그대로 쓴다 (S15P21A503-586).
+  const report = await reconcileUser(prisma, userId, chain);
+
+  // 실패 메시지에 **무엇이 얼마나 어긋났는지**를 담는다. `toEqual([])` 만 쓰면
+  // 객체 덤프가 나와 읽기 어렵다.
+  const described = report.mismatches.map(
+    (m) =>
+      `${m.check}(${CHECK_LABEL[m.check]}): DB ${m.actual} ≠ 기대 ${m.expected}` +
+      ` [${m.detail}]`,
+  );
+  expect(described).toEqual([]);
 }
 
 /**
@@ -133,10 +147,13 @@ export async function expectInvariants(
  *   돈다 (`_callCircusHook` 이 훅별로 오류를 담아 두고 루프를 계속한다).
  *
  * @param loginIds 이 스펙이 만드는 계정 전부. 하나라도 빠지면 그 사용자는 검사되지 않는다
+ * @param chain 주면 **I7 까지** 본다 (S15P21A503-371). 여기까지 전파해 두지 않으면 실 체인
+ *   스펙이 다중 사용자 I7 을 볼 방법이 없다 — 위 구경꾼 구멍과 같은 이유다
  */
 export async function expectInvariantsForAllUsers(
   prisma: PrismaService,
   loginIds: readonly string[],
+  chain?: ReconcileChainTarget,
 ): Promise<void> {
   const users = await prisma.user.findMany({
     where: { loginId: { in: [...loginIds] } },
@@ -148,6 +165,6 @@ export async function expectInvariantsForAllUsers(
   expect(users.length).toBeGreaterThan(0);
 
   for (const { id } of users) {
-    await expectInvariants(prisma, id);
+    await expectInvariants(prisma, id, chain);
   }
 }

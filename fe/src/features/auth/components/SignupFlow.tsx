@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
+import { subscribeToAccountChange } from '@/features/wallet'
+import SignupConsentStep from '@/features/auth/components/SignupConsentStep'
 import SignupInformationStep from '@/features/auth/components/SignupInformationStep'
 import SignupSignatureStep, {
   type SignupSignature,
@@ -17,8 +19,18 @@ import {
   type SignupInformationKey,
 } from '@/features/auth/components/signupInformationFields'
 
+/**
+ * 단계 기둥의 한 칸. 버튼이든 글자든 **같은 상자**여야 면과 여백이 어긋나지 않는다.
+ *
+ * 좁은 화면에서는 `<ol>` 이 `flex` 라 내용만큼만 차지하고, `md:` 부터는 기둥이 세로라
+ * 폭을 채운다(`md:w-full`). `text-left` 는 버튼의 기본 가운데 정렬을 되돌린다.
+ */
+const STEP_ITEM = 'block rounded-md px-3 py-2 text-left text-body-sm break-words md:w-full'
+
 export default function SignupFlow() {
-  const [currentStep, setCurrentStep] = useState<SignupStep>('information')
+  // 🔴 약관 동의가 첫 단계다 (S15P21A503-726). 지갑 연결이 그다음이고, 두 순서의 이유는
+  // signupSteps.ts 주석에 함께 있다.
+  const [currentStep, setCurrentStep] = useState<SignupStep>('consent')
   const [information, setInformation] = useState<SignupInformationDraft>(
     createEmptySignupInformation,
   )
@@ -27,9 +39,45 @@ export default function SignupFlow() {
   // 서명 결과. S15P21A503-124 가 가입 요청에 싣는다.
   const [signature, setSignature] = useState<SignupSignature | null>(null)
 
+  /**
+   * 계정이 바뀌어 지갑 단계로 되돌렸다는 표시. 사용자가 그 단계에서 다음으로 넘어가면 지운다.
+   * 안내 없이 단계만 되돌리면 "왜 뒤로 갔지" 가 된다.
+   */
+  const [revertedByAccountChange, setRevertedByAccountChange] = useState(false)
+
   const handleInformationChange = (field: SignupInformationKey, value: string) => {
     setInformation((current) => updateSignupInformation(current, field, value))
   }
+
+  /*
+    🔴 **지갑 단계를 떠나 있는 동안에도 계정 변경을 감시한다** (S15P21A503-603).
+
+    지갑 연결이 첫 단계가 되면서 **연결과 서명 사이에 정보 입력(7칸)이 끼었다.** 그 구간이
+    수 분일 수 있는데, 구독이 SignupWalletStep 안에만 있으면 그 단계를 떠나는 순간 감시가
+    끊긴다. 그 사이 사용자가 MetaMask 에서 계정을 바꾸면 walletAddress 가 옛 주소로 남고,
+    서명 때 recoverSigner 불일치로 SIGNATURE_ADDRESS_MISMATCH 가 난다 — 안전하게 실패하지만
+    **사용자는 이유를 모른다.**
+
+    그래서 컨테이너에서도 구독한다. 지갑 단계에 있을 때는 그 단계의 구독이 화면 상태까지
+    갱신하므로, 여기서는 **그 단계를 떠나 있을 때만** 되돌린다(아래 조건).
+
+    walletAddress·currentStep 이 바뀌면 다시 구독한다. 리스너를 붙였다 떼는 것뿐이라 싸고,
+    최신 값을 클로저에 담는 가장 단순한 방법이다.
+  */
+  useEffect(() => {
+    return subscribeToAccountChange((address) => {
+      if (address === walletAddress) return
+
+      setWalletAddress(address)
+      // 서명은 특정 주소에 묶인 값이라 주소가 바뀌면 무효다 (아래 handleWalletConnected 와 같은 이유).
+      setSignature(null)
+
+      if (currentStep !== 'wallet') {
+        setCurrentStep('wallet')
+        setRevertedByAccountChange(true)
+      }
+    })
+  }, [walletAddress, currentStep])
 
   /**
    * 지갑 주소가 바뀌면 서명을 버린다.
@@ -76,23 +124,54 @@ export default function SignupFlow() {
         </p>
 
         <ol className="flex flex-wrap gap-1 md:block md:space-y-1">
-          {SIGNUP_STEPS.map((step, index) => (
-            <li
-              aria-current={currentStep === step ? 'step' : undefined}
-              // 색만으로 구분하지 않는다. 면과 굵기를 함께 바꿔 색각 이상에서도 읽힌다.
-              //
-              // 현재 단계를 라임이 아니라 navy 로 칠한다. 라임은 "다음에 무엇을 하면
-              // 되나" 라는 신호이고 단계 표시는 "지금 어디에 있나" 라는 구조 정보다 (§1).
-              // 둘 다 라임이면 화면에 라임 면이 둘이 되어 §7 을 어긴다.
-              className={`rounded-md px-3 py-2 text-body-sm break-words ${
-                currentStep === step ? 'bg-navy font-medium text-n-0' : 'text-n-400'
-              }`}
-              key={step}
-            >
-              {index + 1}. {STEP_LABELS[step]}
-              {currentStep === step ? <span className="sr-only"> (현재 단계)</span> : null}
-            </li>
-          ))}
+          {SIGNUP_STEPS.map((step, index) => {
+            const isCurrent = currentStep === step
+            /*
+              🔴 **지나온 단계만 누를 수 있다** (S15P21A503-664). 앞 단계로 건너뛰면 그
+              사이 단계의 검증을 지나치게 된다 — 정보 입력을 건너뛰고 서명으로 가면 빈 값이
+              제출까지 흘러간다. 되돌아가기는 각 카드의 `← 이전 단계` 버튼과 같은 동작이다.
+
+              `가입 완료`(4단계)를 따로 다루지 않는다. 마지막이라 **지나온 단계가 될 수 없고**,
+              그 앞에 있을 때는 그냥 안 지난 단계다. 분기가 필요 없다.
+            */
+            const isVisited = index < SIGNUP_STEPS.indexOf(currentStep)
+            const label = `${index + 1}. ${STEP_LABELS[step]}`
+
+            return (
+              <li aria-current={isCurrent ? 'step' : undefined} key={step}>
+                {isVisited ? (
+                  /*
+                    밑줄로 누를 수 있음을 알린다 — 색만으로 전달하지 않는다 (§7-10).
+                    지나온 단계는 `bg-navy` 가 아니라서 현재 단계와 면으로도 구분된다.
+                  */
+                  <button
+                    className={`${STEP_ITEM} text-n-400 underline underline-offset-4 outline-none hover:bg-n-50 hover:text-navy focus-visible:ring-3 focus-visible:ring-navy`}
+                    onClick={() => {
+                      setCurrentStep(step)
+                    }}
+                    type="button"
+                  >
+                    {label}
+                    <span className="sr-only"> 단계로 돌아가기</span>
+                  </button>
+                ) : (
+                  // 색만으로 구분하지 않는다. 면과 굵기를 함께 바꿔 색각 이상에서도 읽힌다.
+                  //
+                  // 현재 단계를 라임이 아니라 navy 로 칠한다. 라임은 "다음에 무엇을 하면
+                  // 되나" 라는 신호이고 단계 표시는 "지금 어디에 있나" 라는 구조 정보다 (§1).
+                  // 둘 다 라임이면 화면에 라임 면이 둘이 되어 §7 을 어긴다.
+                  <span
+                    className={`${STEP_ITEM} ${
+                      isCurrent ? 'bg-navy font-medium text-n-0' : 'text-n-400'
+                    }`}
+                  >
+                    {label}
+                    {isCurrent ? <span className="sr-only"> (현재 단계)</span> : null}
+                  </span>
+                )}
+              </li>
+            )
+          })}
         </ol>
       </nav>
 
@@ -104,38 +183,77 @@ export default function SignupFlow() {
         {/*
           제목과 부제목은 1단계에서만 보여준다. 2단계부터는 단계 제목이 무엇을 해야
           하는지 말해 주므로, 같은 화면에서 두 번 안내하는 셈이 된다.
+
+          🔴 1단계가 지갑 연결로 바뀌었다 (S15P21A503-603). 부제가 **왜 지갑부터인지**를
+          말해 주는 유일한 자리다 — 없으면 서비스 설명 없이 지갑을 요구하는 화면이 된다.
         */}
-        {currentStep === 'information' ? (
+        {currentStep === 'consent' ? (
           <header className="space-y-2">
-            <h1 className="text-h1 break-words">서비스 이용 정보를 입력해주세요</h1>
+            <h1 className="text-h1 break-words">회원가입</h1>
+          </header>
+        ) : null}
+
+        {currentStep === 'wallet' ? (
+          <header className="space-y-2">
+            <h1 className="text-h1 break-words">먼저 지갑을 연결해주세요</h1>
+            {/*
+              🔴 **"필요합니다" 라고 쓰지 않는다** (S15P21A503-664). 앞 문장은
+              *"이 서비스는 지갑 연결이 필요합니다"* 였는데, 그것은 이유가 아니라 제목의
+              반복이다. 사용자가 궁금한 것은 **"내가 왜 브라우저 확장을 깔아야 하지"** 다.
+
+              ⚠️ **사실만 쓴다.** 수익·당첨을 약속하는 표현을 넣지 않는다.
+
+              마지막 문장 앞에서 **줄을 바꾼다.** 앞 두 문장은 *무엇이 남는가*이고 마지막은
+              *그래서 지갑이 필요하다* 라, 결론을 제 줄에 세우면 훑어볼 때 그것만 읽힌다.
+              문단을 나누지 않고 `<br>` 로 끊는다 — `<p>` 를 하나 더 만들면 `space-y-2` 만큼
+              벌어져 결론이 따로 노는 안내문처럼 보인다.
+            */}
             <p className="break-words text-n-400">
-              정보 입력 후 지갑 연결과 서명 단계를 차례로 진행합니다.
+              참여부터 정산까지 블록체인에 그대로 남아요. 운영자도 결과를 바꿀 수 없어요.
+              <br />그 기록에 서명하려면 지갑이 필요해요.
             </p>
           </header>
         ) : null}
 
+        {/*
+          계정이 바뀌어 되돌려 보냈을 때만 뜬다. 단계만 되돌리고 아무 말이 없으면 사용자는
+          "왜 뒤로 갔지" 가 된다.
+        */}
+        {revertedByAccountChange ? (
+          <p className="rounded-lg bg-n-50 p-4 text-body text-n-500" role="status">
+            지갑 계정이 바뀌어 연결 단계로 돌아왔어요. 입력한 정보는 그대로 있어요.
+          </p>
+        ) : null}
+
         <div className="rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised">
-          {currentStep === 'information' ? (
-            <SignupInformationStep
-              fields={SIGNUP_INFORMATION_FIELDS}
-              onChange={handleInformationChange}
-              onContinue={() => setCurrentStep('wallet')}
-              values={information}
-            />
+          {currentStep === 'consent' ? (
+            <SignupConsentStep onContinue={() => setCurrentStep('wallet')} />
           ) : null}
 
           {currentStep === 'wallet' ? (
             <SignupWalletStep
-              onBack={() => setCurrentStep('information')}
               onConnected={handleWalletConnected}
-              onContinue={() => setCurrentStep('signature')}
+              onContinue={() => {
+                setRevertedByAccountChange(false)
+                setCurrentStep('information')
+              }}
               walletAddress={walletAddress}
+            />
+          ) : null}
+
+          {currentStep === 'information' ? (
+            <SignupInformationStep
+              fields={SIGNUP_INFORMATION_FIELDS}
+              onBack={() => setCurrentStep('wallet')}
+              onChange={handleInformationChange}
+              onContinue={() => setCurrentStep('signature')}
+              values={information}
             />
           ) : null}
 
           {currentStep === 'signature' ? (
             <SignupSignatureStep
-              onBack={() => setCurrentStep('wallet')}
+              onBack={() => setCurrentStep('information')}
               onContinue={() => setCurrentStep('submit')}
               onSigned={setSignature}
               signature={signature}

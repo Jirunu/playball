@@ -286,7 +286,7 @@ export class RaffleEventsService {
     return {
       id: row.id.toString(),
       title: row.title,
-      status: 'DRAWN',
+      status: DRAWN,
       opensAt: row.opensAt.toISOString(),
       closesAt: row.closesAt.toISOString(),
       drawnAt: row.drawnAt?.toISOString() ?? '',

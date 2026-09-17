@@ -1,0 +1,188 @@
+import { useEffect, useRef, useState } from 'react'
+
+import { greetingFor, MYBALL_NAME } from '@/features/chatbot/lib/copy'
+import type { ChatSession } from '@/features/chatbot/hooks/useChatSession'
+import { QUESTION_MAX_LENGTH } from '@/features/game-info'
+
+/**
+ * 마이볼 대화창 — **경기 상세 전용** (S15P21A503-681).
+ *
+ * ## 화면마다 창이 다르다
+ *
+ * **자유 입력과 고정 질문은 겹치지 않는다.** 근거 문서(`fe/docs/chatbot-screen-modes.md` §2)가
+ * 각 화면이 정확히 한 가지만 하도록 갈라 두었다.
+ *
+ * | | 경기 상세 | 그 밖의 화면 |
+ * |---|---|---|
+ * | 자유 입력 | O — AI 서버까지 간다 | **X — 입력창 자체가 없다** |
+ * | 고정 질문 | **X** | O — `FixedQuestionPanel` |
+ *
+ * 🔴 **`-683` 의 `disabled` 잠금을 걷어냈다.** 그때는 상세 밖에서 쓸 패널이 없어 같은 창을
+ * 잠가서 썼고, 그 계획서 §4-1-3 이 *"최종 모습은 입력창 잠금이 아니라 입력창 없음"* 이라고
+ * 예고해 두었다. 이제 `ChatbotDock` 이 화면에 따라 **다른 컴포넌트**를 고르므로, 이 창은
+ * 자유 입력만 신경 쓰면 된다 — `screen` prop 도 필요 없어졌다.
+ */
+export default function ChatPanel({
+  session,
+  onClose,
+  titleId,
+}: {
+  session: ChatSession
+  onClose: () => void
+  titleId: string
+}) {
+  const [draft, setDraft] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const logEndRef = useRef<HTMLDivElement>(null)
+
+  const { messages, isAsking, error, canRetry, ask, retry } = session
+
+  // 열리면 바로 쓸 수 있게 한다. 창을 연 사람은 물어보려고 연 것이다.
+  useEffect(() => {
+    inputRef.current?.focus()
+  }, [])
+
+  /*
+    새 말풍선이 생기면 아래로 따라간다. `scrollIntoView` 가 아니라 컨테이너만 굴리는 것은,
+    전자가 **페이지 전체를 함께 스크롤**해 버려 랜딩에서 캐릭터가 화면 밖으로 밀려나기
+    때문이다.
+  */
+  useEffect(() => {
+    const end = logEndRef.current
+    const log = end?.parentElement
+    if (log) log.scrollTop = log.scrollHeight
+  }, [messages, isAsking, error])
+
+  const submit = () => {
+    ask(draft)
+    setDraft('')
+  }
+
+  return (
+    <div className="flex max-h-[70vh] w-[344px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-n-0 shadow-overlay">
+      <header className="flex items-center gap-2 bg-navy px-4 py-3 text-n-0">
+        <h2 className="text-h5" id={titleId}>
+          {MYBALL_NAME}
+        </h2>
+        <button
+          aria-label="대화창 닫기"
+          className="ml-auto rounded-sm px-2 text-n-200 outline-none hover:bg-n-0/12 hover:text-n-0 focus-visible:ring-3 focus-visible:ring-lime"
+          onClick={onClose}
+          type="button"
+        >
+          {/* 장식이라 감춘다. 이름은 aria-label 이 준다. */}
+          <span aria-hidden="true" className="text-h4 leading-none">
+            ×
+          </span>
+        </button>
+      </header>
+
+      {/*
+        `aria-live="polite"` 로 새 답변을 읽어 준다. `assertive` 가 아닌 이유는 사용자가
+        직접 물어서 온 답이라 하던 일을 끊을 이유가 없어서다.
+      */}
+      <div aria-live="polite" className="flex-1 overflow-y-auto px-4 py-4">
+        <ul className="flex flex-col gap-3">
+          {/* 인사는 목록의 첫 줄이다. 별도 블록으로 두면 스크린리더가 대화 밖으로 읽는다. */}
+          <li className="max-w-[86%] self-start rounded-md rounded-bl-sm bg-n-50 px-3.5 py-2.5 text-body-sm whitespace-pre-line text-navy">
+            {greetingFor({ onEventDetail: true })}
+          </li>
+
+          {messages.map((message) =>
+            message.author === 'user' ? (
+              <li
+                className="max-w-[86%] self-end rounded-md rounded-br-sm bg-navy px-3.5 py-2.5 text-body-sm text-n-0"
+                key={message.id}
+              >
+                {message.text}
+              </li>
+            ) : (
+              <li className="max-w-[86%] self-start" key={message.id}>
+                <p className="rounded-md rounded-bl-sm bg-n-50 px-3.5 py-2.5 text-body-sm text-navy">
+                  {message.text}
+                </p>
+                {/*
+                  🔴 **가드레일 응답을 오류처럼 보이게 하지 않는다.** 이건 고장이 아니라
+                  "답하지 않기로 한 것" 이다. 표시가 없으면 사용자는 AI 가 모른다고 읽고
+                  같은 질문을 말만 바꿔 계속 시도한다.
+                */}
+                {message.isGuardrailTriggered === true ? (
+                  <p className="mt-1.5 text-body-sm text-n-400">
+                    예측과 추천은 답하지 않아요. 기록과 일정은 얼마든지 물어보세요.
+                  </p>
+                ) : null}
+              </li>
+            ),
+          )}
+
+          {isAsking ? (
+            /*
+              로딩을 반드시 보여준다 — 실서버 응답이 **5초 안팎**이라 없으면 눌리지 않은
+              줄 알고 다시 누른다.
+            */
+            <li className="self-start rounded-md rounded-bl-sm bg-n-50 px-3.5 py-2.5 text-body-sm text-n-400">
+              <span className="sr-only">답변을 기다리는 중</span>
+              <span aria-hidden="true">답변을 쓰는 중이에요…</span>
+            </li>
+          ) : null}
+
+          {error !== null ? (
+            <li className="self-start rounded-md bg-failed-bg px-3.5 py-2.5 text-body-sm text-failed">
+              <p>{error.message}</p>
+              {canRetry ? (
+                <button
+                  className="mt-2 rounded-sm font-medium underline outline-none focus-visible:ring-3 focus-visible:ring-navy"
+                  onClick={retry}
+                  type="button"
+                >
+                  다시 시도
+                </button>
+              ) : null}
+              {/* 문의할 때 쓸 번호. 서버가 준 경우에만 있다. */}
+              {error.requestId === undefined ? null : (
+                <p className="mt-1 text-n-400">오류 번호 {error.requestId}</p>
+              )}
+            </li>
+          ) : null}
+        </ul>
+        <div ref={logEndRef} />
+      </div>
+
+      <form
+        className="flex gap-2 border-t border-n-100 p-3"
+        onSubmit={(event) => {
+          event.preventDefault()
+          submit()
+        }}
+      >
+        <label className="sr-only" htmlFor="myball-input">
+          {MYBALL_NAME}에게 질문하기
+        </label>
+        <input
+          autoComplete="off"
+          className="min-w-0 flex-1 rounded-md border border-n-100 bg-n-25 px-3.5 py-2.5 text-body-sm text-navy outline-none focus-visible:ring-3 focus-visible:ring-navy disabled:opacity-50"
+          id="myball-input"
+          /* BE `@Length(1, 1000)` 과 같은 값. 넘겨 보내면 400 이라 여기서 막는다. */
+          maxLength={QUESTION_MAX_LENGTH}
+          onChange={(event) => {
+            setDraft(event.target.value)
+          }}
+          placeholder="무엇이 궁금하세요?"
+          ref={inputRef}
+          value={draft}
+        />
+        {/*
+          비어 있거나 요청 중이면 잠근다. 잠그지 않으면 연타 한 번이 LLM 호출 두 번이고
+          요금도 두 번이다 (`useChatSession` 이 ref 로 한 번 더 막는다).
+        */}
+        <button
+          className="rounded-md bg-lime px-4 py-2.5 text-body-sm font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:opacity-50"
+          disabled={isAsking || draft.trim() === ''}
+          type="submit"
+        >
+          보내기
+        </button>
+      </form>
+    </div>
+  )
+}

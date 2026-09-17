@@ -59,8 +59,10 @@ export class PointTransactionsController {
     status: 201,
     description:
       '기록 완료. `status` 가 `PAID` 면 선지급됐고 민팅 전송이 시작된 것이다. ' +
-      '`FAILED` 면 결제가 거절됐거나 **선지급 한도를 초과**한 것이고, 그때 `failReason` 이 ' +
+      '`FAILED` 면 결제가 거절됐거나 **한도를 초과**한 것이고, 그때 `failReason` 이 ' +
       '`REFUND_REQUIRED:` 로 시작한다 — 결제는 승인됐는데 포인트를 주지 못한 경우다. ' +
+      '한도는 셋이다 — Soft 총액 · 미확정 건수 · **일일 충전 총액**(KST 달력일, 매일 00:00 리셋). ' +
+      '앞의 둘은 민팅이 확정되면 풀리지만 **일일 한도는 자정까지 유지된다.** ' +
       '**체결 여부는 이 응답이 보장하지 않는다**',
   })
   @ApiErrorEnvelope(

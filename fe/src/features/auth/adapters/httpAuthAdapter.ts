@@ -8,6 +8,7 @@ import type {
   MyBalance,
   MyProfile,
   SignUpRequest,
+  UpdateMyProfileRequest,
   WalletNonce,
 } from '@/features/auth/model/types'
 
@@ -42,6 +43,10 @@ export class HttpAuthAdapter implements AuthAdapter {
 
   getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile> {
     return authApi.getMyProfile(userId, signal)
+  }
+
+  updateMyProfile(userId: string, request: UpdateMyProfileRequest): Promise<MyProfile> {
+    return authApi.updateMyProfile(userId, request)
   }
 
   getMyBalance(userId: string, signal?: AbortSignal): Promise<MyBalance> {

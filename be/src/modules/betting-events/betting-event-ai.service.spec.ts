@@ -33,6 +33,55 @@ const STORED_TEAM = {
   newsSummary: '두산은 최근 5경기 중 3승을 거뒀다.',
   recentForm: '최근 5경기 3승 2패',
   headToHead: '8승 0무 4패',
+  recentLineup: [{ order: 1, position: '중견수', player: '두산1번', war: 1.2 }],
+  keyPlayers: [
+    {
+      category: 'win_contribution',
+      rank: '1위',
+      player: '두산타자',
+      value: '+41.0% (07월19일)',
+      detail: '4타수 2안타',
+    },
+  ],
+  teamRecord: {
+    era: 4.82,
+    avg: 0.269,
+    avgRunsScored: 4.7,
+    avgRunsAllowed: 5.3,
+  },
+  starterAnalysis: {
+    pitcher: {
+      player: '두산선발',
+      style: '우투우타',
+      record: '시즌 3승 9패',
+      era: 5.01,
+      war: 1.36,
+      games: 22,
+      avgInnings: 5.1,
+      qs: 9,
+      whip: 1.51,
+    },
+    pitches: [{ type: '직구', usageRate: '35.2%', avgSpeed: '145.3km/h' }],
+  },
+};
+
+/**
+ * S15P21A503-597 **이전에** 수집된 줄. 네 칸이 통째로 없다.
+ *
+ * `ai_contents` 는 경기당 한 줄이 한 번 쓰이고 끝이라 **이 모양이 계속 남는다** — 덮어쓰기도
+ * 마이그레이션도 없다. 저장 스키마가 네 칸을 필수로 요구하면 지난 경기 전부가 500 이 된다.
+ */
+const STORED_TEAM_BEFORE_597 = {
+  team: '두산',
+  rank: '3',
+  wins: '8',
+  losses: '7',
+  draws: '0',
+  winRate: '0.533',
+  gamesBehind: '2.0',
+  newsSummary: '두산은 최근 5경기 중 3승을 거뒀다.',
+  recentForm: '최근 5경기 3승 2패',
+  headToHead: '8승 0무 4패',
 };
 
 const STORED_BRIEF: PregameBrief = {
@@ -44,7 +93,13 @@ const GENERATED_AT = new Date('2026-09-11T03:00:00.000Z');
 
 /** Prisma 두 모델과 포트를 얇게 목으로 세운다. */
 function makeService(options: {
-  event?: { kboGame: { id: bigint } | null } | { id: bigint } | null;
+  event?:
+    | { kboGame: { id: bigint } | null }
+    | {
+        id: bigint;
+        kboGame?: { id: bigint; awayTeam: string; homeTeam: string } | null;
+      }
+    | null;
   stored?: { content: string; createdAt: Date } | null;
   askQuestion?: AiPort['askQuestion'];
 }): {
@@ -245,6 +300,49 @@ describe('저장된 JSON 이 깨졌을 때 — 404 로 감추지 않는다', () 
       away: { team: '두산' },
     });
   });
+
+  /**
+   * S15P21A503-597 이 네 칸을 더하면서 생긴 자리.
+   *
+   * 위 "쓰이지 않게 된 키" 와 **방향이 반대다** — 저쪽은 옛 줄에 키가 남는 경우고 이쪽은
+   * 옛 줄에 키가 **없는** 경우다. 저쪽은 zod 가 알아서 버리지만 이쪽은 막지 않으면 던진다.
+   */
+  it('597 이전에 저장된 줄도 500 이 아니라 정상 응답이다', async () => {
+    const { service } = makeService({
+      event: { kboGame: { id: 7n } },
+      stored: storedRow({
+        away: STORED_TEAM_BEFORE_597,
+        home: { ...STORED_TEAM_BEFORE_597, team: '키움' },
+      }),
+    });
+
+    const result = await service.getPregameBrief('12');
+
+    // 네 칸이 `undefined` 가 아니라 `null` 이어야 한다 — 응답 계약이 "값이 없으면 null" 이다.
+    expect(result.away.recentLineup).toBeNull();
+    expect(result.away.keyPlayers).toBeNull();
+    expect(result.away.teamRecord).toBeNull();
+    expect(result.away.starterAnalysis).toBeNull();
+    // 기존 칸은 그대로 나간다.
+    expect(result.away.headToHead).toBe('8승 0무 4패');
+  });
+
+  it('597 이후에 저장된 줄은 네 칸을 그대로 돌려준다', async () => {
+    const { service } = makeService({
+      event: { kboGame: { id: 7n } },
+      stored: storedRow(),
+    });
+
+    const result = await service.getPregameBrief('12');
+
+    expect(result.away.recentLineup).toEqual([
+      { order: 1, position: '중견수', player: '두산1번', war: 1.2 },
+    ]);
+    expect(result.away.teamRecord?.era).toBe(4.82);
+    expect(result.away.starterAnalysis?.pitches).toEqual([
+      { type: '직구', usageRate: '35.2%', avgSpeed: '145.3km/h' },
+    ]);
+  });
 });
 
 describe('사후 요약 조회', () => {
@@ -372,18 +470,39 @@ describe('사후 요약 조회', () => {
 });
 
 describe('질의응답', () => {
-  const body = { question: '두산 선발 누구야?', sessionId: 'abc123' };
+  const body = { question: '두산 선발 누구야?' };
 
-  it('세션 키 앞에 사용자 번호를 붙여 넘긴다', async () => {
+  it('세션 키를 사용자 번호와 이벤트 번호로 만들어 넘긴다', async () => {
     const { service, askQuestion } = makeService({ event: { id: 12n } });
 
     await service.askQuestion('12', '42', body);
 
-    // 🔴 AI 의 세션 저장소는 키 문자열만 보고 맥락을 꺼내 준다. 프론트가 준 값을 그대로
-    // 넘기면 남의 키를 찍어 그 사람의 대화 맥락을 볼 수 있다.
+    // 🔴 AI 의 세션 저장소는 키 문자열만 보고 맥락을 꺼내 준다. 이 키를 클라이언트가
+    // 정하게 두면 남의 키를 찍어 그 사람의 대화 맥락을 볼 수 있다 (S15P21A503-674).
+    //
+    // 키가 (사용자, 이벤트)만으로 정해지므로 **같은 화면에서 이어 물으면 자동으로 같은
+    // 키**가 되고, 그래야 AI 가 최근 6턴을 맥락으로 꺼내 준다.
     expect(askQuestion).toHaveBeenCalledWith({
       question: '두산 선발 누구야?',
-      sessionId: '42:abc123',
+      sessionId: '42:12',
+    });
+  });
+
+  it('사용자가 다르거나 경기가 다르면 키가 다르다', async () => {
+    const { service, askQuestion } = makeService({ event: { id: 12n } });
+
+    await service.askQuestion('12', '43', body);
+    await service.askQuestion('99', '42', body);
+
+    // 사용자로 가르지 않으면 남의 대화가 보이고, 이벤트로 가르지 않으면 경기 A 의 맥락이
+    // 경기 B 질문에 딸려 온다 (S15P21A503-682 가 FE 쪽에서 겪던 것).
+    expect(askQuestion).toHaveBeenNthCalledWith(1, {
+      question: '두산 선발 누구야?',
+      sessionId: '43:12',
+    });
+    expect(askQuestion).toHaveBeenNthCalledWith(2, {
+      question: '두산 선발 누구야?',
+      sessionId: '42:99',
     });
   });
 
@@ -412,11 +531,40 @@ describe('질의응답', () => {
     expect(aiContentCreate).not.toHaveBeenCalled();
   });
 
-  it('경기가 안 붙은 이벤트에서도 답한다', async () => {
+  it('경기가 붙어 있으면 그 경기를 같이 넘긴다', async () => {
+    // ⚠️ 이벤트 번호(12)와 경기 번호(777)를 **일부러 다르게** 둔다. 같은 숫자로 두면
+    // `eventId` 를 `game` 자리에 넣는 버그가 이 테스트를 통과한다 — 그 실수는 예외를
+    // 내지 않고 AI 쪽 사전요약 캐시만 영영 안 맞게 만든다 (S15P21A503-719).
+    const { service, askQuestion } = makeService({
+      event: {
+        id: 12n,
+        kboGame: { id: 777n, awayTeam: '두산', homeTeam: 'LG' },
+      },
+    });
+
+    await service.askQuestion('12', '42', body);
+
+    expect(askQuestion).toHaveBeenCalledWith({
+      question: '두산 선발 누구야?',
+      sessionId: '42:12',
+      game: { id: 777n, awayTeam: '두산', homeTeam: 'LG' },
+    });
+  });
+
+  it('경기가 안 붙은 이벤트에서도 답한다 — 경기는 안 넘긴다', async () => {
     // AI 의 /qna 는 경기 없이도 답하고, 계약 §2-2 의 실패 목록에도 그 경우가 없다.
-    const { service } = makeService({ event: { id: 12n } });
+    // 관리자가 손으로 만든 이벤트가 이 경우다.
+    const { service, askQuestion } = makeService({
+      event: { id: 12n, kboGame: null },
+    });
 
     await expect(service.askQuestion('12', '42', body)).resolves.toBeDefined();
+    expect(askQuestion).toHaveBeenCalledWith({
+      question: '두산 선발 누구야?',
+      sessionId: '42:12',
+      // `null` 로 넘기지 않는다 — 포트가 옵셔널이라 `undefined` 가 "없음" 의 모양이다.
+      game: undefined,
+    });
   });
 
   it('그 ID 의 이벤트가 없으면 NOT_FOUND 다', async () => {

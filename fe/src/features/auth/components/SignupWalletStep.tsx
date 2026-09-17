@@ -16,18 +16,33 @@ import { ACCENT_BUTTON, SECONDARY_BUTTON } from '@/features/auth/components/butt
 
 const METAMASK_DOWNLOAD_URL = 'https://metamask.io/download/'
 
+/**
+ * 상태별 제목 (S15P21A503-664).
+ *
+ * 🔴 **바깥 `h1` 과 겹치지 않아야 한다.** `SignupFlow` 가 이 단계에서
+ * `먼저 지갑을 연결해주세요` 를 이미 띄우므로, 여기서 또 "연결해주세요" 라고 하면 한 화면이
+ * 같은 요구를 두 번 한다. 그래서 **지금 무엇을 해야 하는지**로 갈라 쓴다.
+ *
+ * `CHECKING` 은 `WalletStatus` 에 없는 키다 — `status` 가 `null`(조회 중)인 경우를 같은
+ * 표에서 다루려고 여기서만 쓴다.
+ */
+const STATUS_HEADINGS: Record<WalletStatus['kind'] | 'CHECKING', string> = {
+  CHECKING: '지갑을 확인하는 중이에요',
+  NOT_INSTALLED: 'MetaMask 설치가 필요해요',
+  DISCONNECTED: '사용할 계정을 선택해주세요',
+  CONNECTED: '지갑 연결이 확인됐어요.',
+}
+
 type SignupWalletStepProps = {
   walletAddress: string | null
   onConnected: (address: string | null) => void
   onContinue: () => void
-  onBack: () => void
 }
 
 export default function SignupWalletStep({
   walletAddress,
   onConnected,
   onContinue,
-  onBack,
 }: SignupWalletStepProps) {
   // null 은 "아직 조회 중". 미설치와 미연결을 구분해야 해서 boolean 으로는 부족하다.
   const [status, setStatus] = useState<WalletStatus | null>(null)
@@ -149,66 +164,136 @@ export default function SignupWalletStep({
         onClick={onContinue}
         type="button"
       >
-        서명 <span aria-hidden="true">→</span>
+        {/*
+          🔴 **다음은 `정보 입력` 이다** (S15P21A503-664). `-603` 이 지갑을 1단계로 올리면서
+          `SignupFlow` 의 `onContinue` 는 `'information'` 으로 바꿨는데 이 라벨이 `서명` 인
+          채로 남아, 왼쪽 단계 기둥과 버튼이 서로 다른 말을 하고 있었다.
+
+          `STEP_LABELS` 에서 끌어오지 않는다 — 이 컴포넌트가 *"내가 몇 번째인지"* 를 알아야
+          해서 `signupSteps` 의존이 늘고, 얻는 것은 문자열 하나의 자동 동기화뿐이다.
+        */}
+        정보 입력 <span aria-hidden="true">→</span>
       </button>
+    ) : status?.kind === 'NOT_INSTALLED' ? (
+      /*
+        설치 페이지가 이 갈래의 accent 다 — 순서상 ①이고, 이 화면을 처음 보는 사람이
+        압도적으로 많다. 설치하고 돌아온 사람이 누를 `새로고침` 은 보조로 옆에 둔다.
+
+        링크지만 버튼처럼 보인다. 여기서 할 일이 "이동" 이라 `<a>` 가 맞고, 새 탭으로
+        나가므로 이 화면의 입력 상태는 그대로 남는다.
+      */
+      <a
+        className={`${ACCENT_BUTTON} inline-block`}
+        href={METAMASK_DOWNLOAD_URL}
+        rel="noreferrer noopener"
+        target="_blank"
+      >
+        설치 페이지 열기 <span aria-hidden="true">↗</span>
+        <span className="sr-only">(새 탭에서 열림)</span>
+      </a>
     ) : null
 
   return (
     <section className="space-y-4" aria-live="polite">
-      <h2 className="text-h3 break-words">MetaMask 지갑을 연결해주세요.</h2>
+      {/*
+        🔴 **상태마다 다른 제목을 쓴다** (S15P21A503-664). 앞서는 상태와 무관하게
+        `MetaMask 지갑을 연결해주세요.` 하나였는데, 바깥 `h1`(`먼저 지갑을 연결해주세요`)과
+        같은 말이라 한 화면에서 같은 요구를 두 번 했다.
 
-      {status === null ? <p className="text-n-400">지갑 상태를 확인하는 중입니다…</p> : null}
+        이 영역이 `aria-live="polite"` 라서 제목이 바뀌면 **스크린리더가 그것도 읽어 준다** —
+        상태가 바뀐 것을 알리는 것이 목적이므로 그 편이 낫다.
+      */}
+      <h2 className="text-h3 break-words">{STATUS_HEADINGS[status?.kind ?? 'CHECKING']}</h2>
+
+      {status === null ? <p className="text-n-400">잠시만 기다려 주세요.</p> : null}
 
       {status?.kind === 'NOT_INSTALLED' ? (
-        <div className="space-y-3">
-          <p className="break-words text-n-400">
-            MetaMask 가 설치되어 있지 않습니다. 설치한 뒤 이 화면을 새로 고쳐 주세요.
-          </p>
-          <a
-            className="inline-block font-medium text-navy-l1 underline outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
-            href={METAMASK_DOWNLOAD_URL}
-            rel="noreferrer noopener"
-            target="_blank"
-          >
-            MetaMask 설치 페이지 열기
-          </a>
+        <div className="space-y-4">
+          {/*
+            🔴 **이탈이 가장 큰 자리라 순서를 눈에 보이게 쓴다** (S15P21A503-664). 앞서는
+            "설치한 뒤 새로 고쳐 주세요" 한 줄과 링크가 전부였다.
+
+            `<ol>` 을 쓴다 — 숫자를 글자로 찍으면 순서가 있다는 사실이 접근성 트리에 안 남는다.
+          */}
+          {/*
+            🔴 **새로고침을 없앨 수는 없다.** 확장이 주입하는 `window.ethereum` 은 페이지
+            로드 시점에 붙어서, 설치만 하고 이 화면에 머물면 아무리 다시 눌러도 객체 자체가
+            없다. 없앨 수 없으니 ② 로 예고하고 아래에 버튼을 준다.
+
+            왜 새로고침이 필요한지를 덧붙여 설명하지 않는다 — 사용자가 알아야 할 것은
+            **무엇을 하면 되는지**이고, 브라우저 확장의 주입 시점은 그 답이 아니다.
+          */}
+          <ol className="list-decimal space-y-1 pl-5 text-n-500">
+            <li className="break-words">MetaMask 설치 페이지에서 확장 프로그램을 설치하세요</li>
+            <li className="break-words">설치가 끝나면 이 화면을 새로고침하세요</li>
+          </ol>
         </div>
       ) : null}
 
       {status?.kind === 'DISCONNECTED' ? (
+        /*
+          🔴 **`h2` 와 같은 말을 하지 않는다** (S15P21A503-664). 앞 문장은
+          *"MetaMask 에서 사용할 계정을 선택해 주세요"* 였는데, 제목이 상태별로 바뀌면서
+          그 말을 제목이 이미 한다. 본문은 **제목이 말하지 않는 것**을 말해야 한다.
+
+          연결이 무엇을 하는지가 그 자리다 — `connectWallet` 은 `eth_requestAccounts` 만
+          부르므로 실제로 주소만 읽어 온다. 서명은 3단계에서 따로 요청한다.
+        */
         <p className="break-words text-n-400">
-          가입에는 지갑 주소가 필요합니다. MetaMask 에서 사용할 계정을 선택해 주세요.
+          연결하면 지갑 주소만 읽어 와요. 서명은 다음 단계에서 따로 요청해요.
         </p>
       ) : null}
 
       {status?.kind === 'CONNECTED' ? (
         <div className="space-y-4">
-          <div className="space-y-1">
-            <p className="text-body-sm font-medium">연결된 지갑 주소</p>
-            {/* 축약하지 않는다. 사용자가 자기 지갑이 맞는지 대조하는 화면이다. */}
-            <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
-              {toChecksumAddress(status.address)}
-            </p>
-          </div>
+          {/*
+            라벨(`연결된 지갑 주소`)을 뗐다 (S15P21A503-664). 제목 바로 아래 `font-mono` 에
+            회색 면이라 라벨 없이도 주소임이 읽힌다.
 
+            축약하지 않는다. 사용자가 자기 지갑이 맞는지 대조하는 화면이다.
+          */}
+          <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
+            {toChecksumAddress(status.address)}
+          </p>
+
+          {/*
+            정상 연결일 때는 설명을 덧붙이지 않는다 (S15P21A503-664). 제목이 이미
+            *"확인됐다"* 를 말하고 다음 할 일은 `정보 입력 →` 버튼이 말한다 — 서명 단계에서
+            무엇을 하는지는 **그 단계에 가면 그 화면이** 말한다.
+
+            잘못된 네트워크일 때만 남긴다. 그때는 버튼이 `전환` 으로 바뀌는데, 왜 전환해야
+            하는지는 버튼만으로 알 수 없다.
+          */}
           {isWrongNetwork ? (
             <p className="break-words text-failed">
-              지원하지 않는 네트워크에 연결되어 있습니다. {targetChain.name} 으로 전환해야 다음
-              단계로 갈 수 있습니다.
+              지원하지 않는 네트워크에 연결되어 있어요. {targetChain.name} 으로 전환해야 다음 단계로
+              갈 수 있어요.
             </p>
-          ) : (
-            <p className="break-words text-n-400">다음 서명 단계에서 지갑의 소유권을 인증합니다.</p>
-          )}
+          ) : null}
         </div>
       ) : null}
 
       {errorMessage}
 
-      {/* 되돌아가기는 왼쪽 끝, 진행은 오른쪽 끝. 읽는 방향과 진행 방향이 같아진다. */}
-      <div className="flex justify-between gap-2">
-        <button className={SECONDARY_BUTTON} onClick={onBack} type="button">
-          <span aria-hidden="true">←</span> 정보 입력
-        </button>
+      {/*
+        🔴 되돌아가기가 없다 — 이 단계가 1번이다 (S15P21A503-603). 진행만 오른쪽 끝에 둔다.
+        읽는 방향과 진행 방향은 그대로 같다.
+
+        미설치 갈래에만 보조 버튼이 하나 더 붙는다 (S15P21A503-664). 설치하고 돌아온
+        사람이 주소창을 만지지 않아도 되게 하는 자리다 — accent 는 설치 페이지 쪽이다.
+      */}
+      <div className="flex flex-wrap justify-end gap-2">
+        {status?.kind === 'NOT_INSTALLED' ? (
+          <button
+            className={SECONDARY_BUTTON}
+            onClick={() => {
+              window.location.reload()
+            }}
+            type="button"
+          >
+            새로고침
+          </button>
+        ) : null}
         {primaryAction}
       </div>
     </section>

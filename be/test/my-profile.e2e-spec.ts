@@ -1,6 +1,7 @@
 ﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { CONSENT_VERSIONS } from '@app/shared';
 import { Wallet } from 'ethers';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
@@ -42,6 +43,20 @@ import { hashPassword } from '../src/modules/auth/password';
 
 const PASSWORD = 'password1234!';
 
+/**
+ * 가입 요청의 필수 동의 두 칸 (S15P21A503-722).
+ *
+ * 🔴 **400 을 기대하는 검사에도 넣는다.** 빼면 ValidationPipe 가 동의 누락으로 먼저
+ * 400 을 내서 기대값은 그대로 통과하는데 **원래 보려던 것(이메일 누락·구단 오타 등)은
+ * 검증되지 않는다.** 실패가 아니라 침묵으로 새는 종류의 사고다.
+ *
+ * 리터럴을 박지 않고 상수를 읽는다 — 버전이 오르면 이 파일이 함께 따라 오른다.
+ */
+const CONSENTS = {
+  agreedTermsVersion: CONSENT_VERSIONS.TERMS_OF_SERVICE,
+  agreedPrivacyVersion: CONSENT_VERSIONS.PRIVACY_COLLECTION,
+} as const;
+
 /** 가입 API 로 만드는 계정. 지갑은 매 실행마다 새로 뽑아 UNIQUE 충돌을 피한다. */
 const A = {
   loginId: 'e2e-me-signup',
@@ -54,12 +69,68 @@ const A = {
 /** 시드로 만드는 계정. 잔액이 0 이 아닌 경우를 맡는다. */
 const B = {
   loginId: 'e2e-me-seeded',
+  /*
+    🔴 **구단을 심는 유일한 경로가 지금은 이것뿐이다** (S15P21A503-620). 가입(619)도
+    수정(665)도 아직 없어서 API 로는 값을 넣을 수 없다. 그 둘이 들어오면 B 는 그대로
+    두고 각자의 스펙이 자기 입구를 검사한다 — 여기는 **조회가 값을 싣는가**만 본다.
+  */
+  supportedTeam: 'LG',
   nickname: 'e2e내정보시드',
   walletAddress: '0x00000000000000000000000000000000000e2e04',
   address: '부산광역시 해운대구 센텀중앙로 90',
   email: 'e2e-me-seeded@example.com',
   phone: '010-0000-0004',
 };
+
+/**
+ * 주소 없이 가입하는 계정 (S15P21A503-651).
+ *
+ * `address` **키를 아예 싣지 않는다.** 빈 문자열은 `@Length(1, 255)` 에 걸려 400 이 되므로
+ * 그 구분이 여기서 중요하다. 이메일·전화번호는 **필수라 그대로 보낸다** — 정책상 가입에서
+ * 빠진 것은 주소뿐이다.
+ */
+const C = {
+  loginId: 'e2e-me-minimal',
+  nickname: 'e2e내정보미입력',
+  email: 'e2e-me-minimal@example.com',
+  phone: '010-0000-0005',
+};
+
+/**
+ * 응원 구단을 **고르고** 가입하는 계정 (S15P21A503-619).
+ *
+ * 619 의 완료 기준 — *"저장된 값이 내 정보 조회에 나타난다"* — 을 끝까지 잇는 계정이다.
+ * B 는 픽스처로 심은 값을 조회가 싣는지만 봤고(620), D 는 **가입 API 로 들어간 값**이
+ * 같은 경로로 되나오는지를 본다.
+ */
+const D = {
+  loginId: 'e2e-me-team',
+  nickname: 'e2e내정보구단',
+  email: 'e2e-me-team@example.com',
+  phone: '010-0000-0006',
+  supportedTeam: 'LG',
+};
+
+/**
+ * 구단을 **명시적 `null`** 로 보내며 가입하는 계정 (S15P21A503-619).
+ *
+ * 가입 시점에는 지울 값이 없어 *"안 보냄"* 과 *"null"* 이 같은 뜻이므로 통과시킨다.
+ * `PATCH`(S15P21A503-665)는 `null` 이 *"지운다"* 라 사정이 다르다.
+ */
+const E = {
+  loginId: 'e2e-me-nullteam',
+  nickname: 'e2e내정보구단널',
+  email: 'e2e-me-nullteam@example.com',
+  phone: '010-0000-0007',
+};
+
+/**
+ * 구단 검증에 걸려 **만들어지면 안 되는** 가입 시도들 (S15P21A503-619).
+ *
+ * 검사가 무너지면 이 계정들이 DB 에 남아 다음 실행을 UNIQUE 로 깨뜨린다. 정리 목록에
+ * 넣어 두는 것이 그 2차 피해를 막는다 — 정상 동작에서는 지울 것이 없다.
+ */
+const REJECTED_LOGIN_IDS = ['e2e-me-badteam', 'e2e-me-blankteam'];
 
 /**
  * `Number.MAX_SAFE_INTEGER + 2`.
@@ -94,6 +165,10 @@ describe('내 정보 조회 (e2e)', () => {
 
   /** 매 실행 새로 뽑는다. `.address` 는 EIP-55 체크섬 표기라 대소문자가 섞여 있다. */
   const walletA = Wallet.createRandom();
+  /** C 도 같은 이유로 매 실행 새로 뽑는다. */
+  const walletC = Wallet.createRandom();
+  /** D 도 마찬가지 (S15P21A503-619). */
+  const walletD = Wallet.createRandom();
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -116,6 +191,7 @@ describe('내 정보 조회 (e2e)', () => {
         passwordHash: await hashPassword(PASSWORD),
         nickname: B.nickname,
         walletAddress: B.walletAddress,
+        supportedTeam: B.supportedTeam,
         address: B.address,
         email: B.email,
         phone: B.phone,
@@ -143,7 +219,18 @@ describe('내 정보 조회 (e2e)', () => {
 
   async function cleanUp(): Promise<void> {
     await prisma.user.deleteMany({
-      where: { loginId: { in: [A.loginId, B.loginId] } },
+      where: {
+        loginId: {
+          in: [
+            A.loginId,
+            B.loginId,
+            C.loginId,
+            D.loginId,
+            E.loginId,
+            ...REJECTED_LOGIN_IDS,
+          ],
+        },
+      },
     });
   }
 
@@ -167,6 +254,7 @@ describe('내 정보 조회 (e2e)', () => {
       .post('/api/v1/auth/sign-up')
       .send({
         ...A,
+        ...CONSENTS,
         password: PASSWORD,
         walletAddress: walletA.address,
         nonce,
@@ -175,14 +263,69 @@ describe('내 정보 조회 (e2e)', () => {
       .expect(201);
   }
 
+  /**
+   * **주소를 보내지 않고** 가입한다 (S15P21A503-651). 이메일·전화번호는 함께 보낸다.
+   *
+   * `signUpA` 와 거의 같지만 일부러 따로 둔다 — A 는 "주소를 보낸 경로", C 는 "안 보낸
+   * 경로" 를 각각 잠그므로, 하나로 합치면 한쪽을 고칠 때 다른 쪽이 딸려 바뀐다.
+   */
+  async function signUpC(): Promise<void> {
+    const nonceResponse = await request(app.getHttpServer())
+      .post('/api/v1/auth/wallet-nonce')
+      .send({ walletAddress: walletC.address })
+      .expect(200);
+
+    const { nonce, message } = (
+      nonceResponse.body as { data: { nonce: string; message: string } }
+    ).data;
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/sign-up')
+      .send({
+        ...C,
+        ...CONSENTS,
+        password: PASSWORD,
+        walletAddress: walletC.address,
+        nonce,
+        walletSignature: await walletC.signMessage(message),
+      })
+      .expect(201);
+  }
+
+  /** {@link issueToken} 이 계정별로 한 번만 받아 두는 토큰. */
+  const tokens = new Map<string, string>();
+
+  /**
+   * 로그인해서 액세스 토큰을 받는다. **같은 계정은 한 번만 로그인한다.**
+   *
+   * 🔴 `POST /auth/log-in` 은 `@Throttle(AUTH_THROTTLE)` 이 걸려 있어 **60초에 10회**다
+   * (`be/.env.test` 의 `THROTTLE_AUTH_LIMIT=10`). 검사마다 새로 로그인하면 검사 수가 곧
+   * 로그인 수라, 한도(10)에 닿는 순간 **원인과 상관없는 뒤쪽 검사가 429 로 무너진다** —
+   * S15P21A503-620 에서 검사 둘을 더하다 실제로 겪었고, 그때 깨진 것은 더한 검사가 아니라
+   * 맨 마지막 검사였다. 계정별로 한 번만 받으면 둘이 분리된다.
+   *
+   * ⚠️ **로그아웃은 `tokenVersion` 을 올려 그 계정의 토큰을 전부 죽인다.** 로그아웃하는
+   * 검사가 {@link forgetToken} 으로 캐시를 직접 비운다 — 안 비우면 그 뒤 검사가 죽은
+   * 토큰을 들고 401 을 맞는다.
+   */
   async function issueToken(loginId: string): Promise<string> {
+    const cached = tokens.get(loginId);
+    if (cached !== undefined) return cached;
+
     const response = await request(app.getHttpServer())
       .post('/api/v1/auth/log-in')
       .send({ loginId, password: PASSWORD })
       .expect(200);
 
-    return (response.body as { data: { accessToken: string } }).data
+    const token = (response.body as { data: { accessToken: string } }).data
       .accessToken;
+    tokens.set(loginId, token);
+    return token;
+  }
+
+  /** 토큰을 무효화한 검사가 캐시를 비운다. */
+  function forgetToken(loginId: string): void {
+    tokens.delete(loginId);
   }
 
   /**
@@ -225,6 +368,8 @@ describe('내 정보 조회 (e2e)', () => {
         .post('/api/v1/auth/log-out')
         .set('Authorization', `Bearer ${token}`)
         .expect(200);
+
+      forgetToken(B.loginId);
 
       const response = await getMe(token).expect(401);
 
@@ -283,6 +428,21 @@ describe('내 정보 조회 (e2e)', () => {
       });
     });
 
+    /*
+      🔴 **위의 "아홉 필드" 검사에 구단을 넣지 않는다** (S15P21A503-620). 그 검사는 목록을
+      돌며 전부 `typeof === 'string'` 을 단언하는데, 이 칸은 `null` 일 수 있는 열 번째
+      칸이라 여기서 바로 깨진다. 그 검사가 잠그는 것은 *"BigInt·숫자가 섞여 나오지
+      않는다"* 이지 *"필드가 아홉 개다"* 가 아니라서, 성격이 다른 이 칸은 따로 세운다.
+    */
+    it('구단을 고르지 않았으면 supportedTeam 이 null 이다 — 빈 문자열이 아니다', async () => {
+      const response = await getMe(await issueToken(A.loginId)).expect(200);
+      const { data } = asMe(response);
+
+      expect(data.supportedTeam).toBeNull();
+      // 키 자체는 있어야 한다. 빠지면 프론트가 "미선택" 과 "구버전 응답" 을 못 가른다.
+      expect(data).toHaveProperty('supportedTeam');
+    });
+
     it('비밀번호 해시와 내부 필드가 새지 않는다', async () => {
       const response = await getMe(await issueToken(A.loginId)).expect(200);
       const { data } = asMe(response);
@@ -294,6 +454,268 @@ describe('내 정보 조회 (e2e)', () => {
     });
   });
 
+  /*
+    가입 단계에서 **주소만** 받지 않는다 (S15P21A503-651). 이메일·전화번호는 필수 그대로다.
+
+    🔴 **A 의 "아홉 필드가 모두 문자열" 검사를 지우지 않는다.** 주소를 보낸 경로는 지금과
+    똑같이 동작해야 하고, 그 검사가 그것을 잠근다. 여기 C 는 안 보낸 경로만 맡는다.
+  */
+  describe('주소 없이 가입한 계정 (C)', () => {
+    it('주소를 보내지 않아도 가입되고, 조회하면 주소만 null 이다', async () => {
+      await signUpC();
+      const idC = await readId(C.loginId);
+
+      const response = await getMe(await issueToken(C.loginId), idC).expect(
+        200,
+      );
+      const { data } = asMe(response);
+
+      expect(data.address).toBeNull();
+      /*
+        🔴 **이메일·전화번호가 함께 비지 않는다는 것까지 본다.** 세 칸을 한꺼번에
+        nullable 로 만들었다가 주소만 남기는 쪽으로 정책이 바뀌었으므로, 되돌리다 만
+        상태를 이 두 줄이 잡는다.
+      */
+      expect(data.email).toBe(C.email);
+      expect(data.phone).toBe(C.phone);
+      // 나머지는 평소 가입과 같다 — 빠진 것이 주소뿐이라는 것까지 확인한다.
+      expect(data).toMatchObject({
+        nickname: C.nickname,
+        role: 'USER',
+        walletAddress: walletC.address.toLowerCase(),
+        pointBalance: '0',
+        mileageBalance: '0',
+      });
+    });
+
+    /*
+      이메일·전화번호는 **여전히 필수다.** 정책이 "주소만 안 받는다" 로 좁혀졌으므로,
+      되돌림이 덜 된 채로 머지되는 것을 여기서 막는다.
+    */
+    it('이메일을 빼면 400 이다 — 주소와 달리 선택 입력이 아니다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          loginId: 'e2e-me-noemail',
+          nickname: 'e2e내정보이메일없음',
+          phone: '010-0000-0006',
+          ...CONSENTS,
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    /*
+      "안 보냄" 과 "빈 문자열" 은 다르다 — `@IsOptional()` 은 값이 없을 때만 검사를
+      건너뛰고, `''` 는 `@Length(1, 255)` 에 걸린다. DTO 주석이 프론트에 **키를 빼고
+      보내라**고 요구하는 근거가 이것이라, 말로만 두지 않고 여기서 잠근다.
+
+      ⚠️ **이메일·전화번호를 함께 보낸다.** 빼면 그쪽 누락 때문에 400 이 나서, 주소가
+      원인이라는 것을 증명하지 못한다.
+    */
+    it('주소를 빈 문자열로 보내면 400 이다 — 생략과 같지 않다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          loginId: 'e2e-me-blank',
+          nickname: 'e2e내정보빈값',
+          address: '',
+          email: 'e2e-me-blank@example.com',
+          phone: '010-0000-0007',
+          ...CONSENTS,
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /*
+    응원 구단은 **선택 입력**이다 (S15P21A503-619).
+
+    🔴 **DB 가 값을 검사하지 않는다.** `schema.prisma` 의 `supportedTeam` 주석대로 teams
+    테이블을 두지 않기로 해서 FK 도 CHECK 도 없다 — `@IsIn` 이 뚫리면 `'엘지'` 같은 값이
+    그대로 저장되고, 화면이 코드를 못 찾아 **아무것도 못 그리는데 오류는 나지 않는다.**
+    그래서 거절 경로를 성공 경로만큼 촘촘히 잠근다.
+
+    B(620)는 픽스처로 심은 값을 조회가 싣는지만 봤다. 여기 D 는 **가입 API 로 들어간 값**이
+    같은 경로로 되나오는지를 본다 — 619 완료 기준의 "저장된 값이 내 정보 조회에 나타난다".
+  */
+  describe('구단을 고르고 가입한 계정 (D)', () => {
+    it('고른 구단이 저장되고 내 정보 조회에 나타난다', async () => {
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: walletD.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          ...D,
+          ...CONSENTS,
+          password: PASSWORD,
+          walletAddress: walletD.address,
+          nonce,
+          walletSignature: await walletD.signMessage(message),
+        })
+        .expect(201);
+
+      const idD = await readId(D.loginId);
+      const response = await getMe(await issueToken(D.loginId), idD).expect(
+        200,
+      );
+
+      expect(asMe(response).data.supportedTeam).toBe(D.supportedTeam);
+    });
+
+    /*
+      "안 보냄" 과 "null" 이 가입에서는 같은 뜻이다 — 지울 값이 없기 때문이다.
+      `@IsOptional()` 이 둘 다 통과시키는 것을 **의도로 확정**한다 (계획서 §6).
+    */
+    it('구단을 null 로 보내도 가입된다 — 미선택으로 저장된다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          ...E,
+          ...CONSENTS,
+          supportedTeam: null,
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(201);
+
+      const saved = await prisma.user.findUniqueOrThrow({
+        where: { loginId: E.loginId },
+        select: { supportedTeam: true },
+      });
+
+      expect(saved.supportedTeam).toBeNull();
+    });
+
+    /*
+      🔴 **`@IsIn` 이 뚫리면 되돌릴 방법이 수동뿐이다.** 400 만 보지 않고 **계정이 생기지
+      않았는지**까지 확인하는 이유다 — DB 가 막아 주지 않으므로, 한 번 저장되면 화면은
+      조용히 비고 원인은 DB 를 뒤져야 나온다.
+    */
+    it('상수에 없는 구단 코드는 400 이다 — 계정이 생기지 않는다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          loginId: 'e2e-me-badteam',
+          nickname: 'e2e내정보잘못된구단',
+          email: 'e2e-me-badteam@example.com',
+          phone: '010-0000-0008',
+          // 정식명도 축약명도 아닌 값. 사람이 가장 쉽게 저지르는 오타다.
+          supportedTeam: '엘지',
+          ...CONSENTS,
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+      await expect(
+        prisma.user.findUnique({ where: { loginId: 'e2e-me-badteam' } }),
+      ).resolves.toBeNull();
+    });
+
+    // 빈 문자열은 목록에 없어서 `@IsIn` 에 걸린다 — `address` 와 같은 규칙이다.
+    it('구단을 빈 문자열로 보내면 400 이다 — null 과 같지 않다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          loginId: 'e2e-me-blankteam',
+          nickname: 'e2e내정보빈구단',
+          email: 'e2e-me-blankteam@example.com',
+          phone: '010-0000-0009',
+          supportedTeam: '',
+          ...CONSENTS,
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+      await expect(
+        prisma.user.findUnique({ where: { loginId: 'e2e-me-blankteam' } }),
+      ).resolves.toBeNull();
+    });
+  });
+
   describe('시드 계정 (B)', () => {
     // number 로 직렬화하면 마지막 자리가 조용히 바뀐다.
     it('안전 정수를 넘는 잔액도 정확한 문자열로 온다', async () => {
@@ -302,6 +724,17 @@ describe('내 정보 조회 (e2e)', () => {
       );
 
       expect(asMe(response).data.pointBalance).toBe('9007199254740993');
+    });
+
+    it('고른 구단이 코드로 온다 — 이름은 싣지 않는다', async () => {
+      const response = await getMe(await issueToken(B.loginId), idB).expect(
+        200,
+      );
+      const { data } = asMe(response);
+
+      expect(data.supportedTeam).toBe('LG');
+      // 이름을 함께 내리면 `@app/shared` 의 사본이 런타임에 둘이 된다 (S15P21A503-620).
+      expect(JSON.stringify(data)).not.toContain('트윈스');
     });
   });
 

@@ -1,6 +1,6 @@
 /**
  * @file WithdrawalRecoveryScheduler
- * @description 전송 결과가 불명인 인출 건의 판별·차감 복구를 주기적으로 실행하고 안전한 종료를 관리하는 스케줄러.
+ * @description 전송 결과가 불명인 인출 건의 판별·예약 해제를 주기적으로 실행하고 안전한 종료를 관리하는 스케줄러.
  */
 
 import {

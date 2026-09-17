@@ -33,6 +33,11 @@ import { MARKET_ADDRESS } from './fixtures/chain-events';
 const WALLET = getAddress('0x00000000000000000000000000000000000e2eb1');
 const LOGIN_ID = 'e2e-replay-claimer';
 const CHAIN_EVENT_ID = '7701';
+/**
+ * 댓글만 달린 이벤트 (S15P21A503-723). 베팅도 AI 복기도 없어서 `resetProjections` 의
+ * 삭제 조건에 정확히 걸리는 모양이다 — 보존 조건이 빠지면 여기서 FK 위반이 난다.
+ */
+const COMMENT_ONLY_CHAIN_EVENT_ID = '7702';
 const FIXTURE_CHAIN_ID = 31337;
 
 /** 시작 Hard. 수령 전 지갑에 이미 있던 몫이다. */
@@ -165,6 +170,9 @@ describe('ReplayService — 잔액 (Real DB: 5443)', () => {
   });
 
   async function cleanUp(): Promise<void> {
+    await prisma.eventComment.deleteMany({
+      where: { user: { loginId: LOGIN_ID } },
+    });
     await prisma.bet.deleteMany({ where: { user: { loginId: LOGIN_ID } } });
     await prisma.pointTransaction.deleteMany({
       where: { user: { loginId: LOGIN_ID } },
@@ -173,7 +181,9 @@ describe('ReplayService — 잔액 (Real DB: 5443)', () => {
       where: { event: { chainEventId: CHAIN_EVENT_ID } },
     });
     await prisma.bettingEvent.deleteMany({
-      where: { chainEventId: CHAIN_EVENT_ID },
+      where: {
+        chainEventId: { in: [CHAIN_EVENT_ID, COMMENT_ONLY_CHAIN_EVENT_ID] },
+      },
     });
     await prisma.chainEvent.deleteMany({});
     await prisma.indexerCursor.deleteMany({});
@@ -262,7 +272,116 @@ describe('ReplayService — 잔액 (Real DB: 5443)', () => {
     expect(cursor.lastProcessedBlock).toBe(CURSOR_BLOCK);
   });
 
-  it.todo('원장이 블록 역순으로 쌓여 있어도 블록 순서대로 재생한다');
-  it.todo('핸들러가 없는 이벤트는 건너뛴다');
+  /**
+   * 🔴 **커서 순회가 한 줄도 빠뜨리거나 겹치지 않는다** (S15P21A503-471).
+   *
+   * ## 왜 삽입 순서를 일부러 뒤집는가
+   *
+   * 완료 기준은 커서를 *"마지막 id 기준"* 으로 적었는데 **그렇게 하면 순서가 바뀐다.**
+   * `id` 는 삽입 순서이고 이 루프의 정렬은 `(blockNumber, logIndex)` 다. 평소에는 둘이
+   * 일치해서 `id` 커서로도 통과해 버린다 — 그래서 **일치하지 않는 원장을 일부러 만든다.**
+   * 재조직 뒤 늦게 적재된 줄이 실제로 이 모양이다.
+   *
+   * ## 왜 `(30, 0)` 과 `(30, 1)` 이 배치 경계를 걸치게 두는가
+   *
+   * `batchSize = 5` 라 첫 배치가 `(30, 0)` 에서 끝나고 커서가 거기 선다. 다음 배치는
+   * *"같은 블록에서 `logIndex` 가 더 큰 줄"* 을 집어야 `(30, 1)` 을 가져온다. 커서 조건의
+   * 둘째 항을 지우면 **그 줄이 통째로 사라진다** — 한 블록에 로그가 둘 이상인 것은
+   * 일상이므로, 이 경계가 없으면 조용히 유실된다.
+   *
+   * 핸들러가 없는 이벤트를 쓰는 것은 **부수효과 없이 순회만 재기 위해서**다.
+   * 그 줄들이 `skipped` 로 세어지는 것 자체가 *"핸들러 없는 이벤트는 건너뛴다"* 의 확인이다.
+   */
+  it('🔴 삽입 순서와 블록 순서가 어긋나도 모든 줄을 정확히 한 번씩 재생한다', async () => {
+    // 삽입 순서(id)는 아래 배열 순서, 블록 순서는 그 역이다.
+    const scattered: { blockNumber: bigint; logIndex: number }[] = [
+      { blockNumber: 30n, logIndex: 1 },
+      { blockNumber: 30n, logIndex: 0 },
+      { blockNumber: 20n, logIndex: 0 },
+      { blockNumber: 12n, logIndex: 0 },
+      { blockNumber: 11n, logIndex: 0 },
+    ];
+
+    for (const at of scattered) {
+      await prisma.chainEvent.create({
+        data: {
+          chainId: FIXTURE_CHAIN_ID,
+          blockNumber: at.blockNumber,
+          blockHash: `0x${'8'.repeat(64)}`,
+          txHash: `0x${at.blockNumber.toString().padStart(64, '9')}`,
+          logIndex: at.logIndex,
+          address: MARKET_ADDRESS.toLowerCase(),
+          // 핸들러가 없는 이름이라 프로젝션을 건드리지 않는다.
+          eventName: 'UnhandledForOrderProbe',
+          args: {},
+        },
+      });
+    }
+
+    // 정렬하면 (10,0)Claimed · (11,0) · (12,0) · (20,0) · (30,0) · (30,1) 여섯 줄이고,
+    // 상한 5 라 첫 배치가 (30,0) 에서 끊긴다.
+    const result = await replay.run(5);
+
+    expect(result.total).toBe(6);
+    // 빠뜨리면 5보다 작고, 겹치면 5보다 크다.
+    expect(result.skipped).toBe(5);
+    // 원장의 Claimed 는 여전히 적용된다 — 순회를 고치면서 재생을 망가뜨리지 않았다.
+    expect(result.applied).toBe(1);
+  });
+
+  /**
+   * 🔴 **댓글이 replay 를 죽이지 않는지 본다** (S15P21A503-723).
+   *
+   * `resetProjections` 는 *"재구축 불가한 데이터가 붙지 않은 행만 지운다"* 는 원칙으로
+   * `bets: none` · `aiContents: none` 인 이벤트를 지운다. 댓글은 사용자가 쓴 것이고 체인
+   * 로그에 대응물이 없어 **정확히 그 원칙이 보호해야 할 부류**인데, 보존 조건에 들어 있지
+   * 않으면 삭제 대상이 되어 **FK 위반으로 replay 트랜잭션 전체가 롤백된다.**
+   *
+   * 댓글이 안 되는 게 아니라 **replay 가 아예 안 도는** 증상이고, 에러 메시지만 봐서는
+   * 댓글 때문인 줄 모른다. 로컬·개발에서 특히 잦다 — 시드 이벤트에 댓글만 달아 테스트하는
+   * 흐름이 기본이고 replay 를 제일 자주 돌리는 곳도 거기다.
+   *
+   * ADR-0011 이 `mileage_grants.betId` 에 대해 같은 양상을 적어 두었다.
+   */
+  it('🔴 댓글만 달린 이벤트는 replay 후에도 남는다', async () => {
+    const commentOnly = await prisma.bettingEvent.create({
+      data: {
+        chainEventId: COMMENT_ONLY_CHAIN_EVENT_ID,
+        category: 'BASEBALL',
+        title: 'e2e 댓글만 달린 경기',
+        status: 'OPEN',
+        startsAt: new Date('2026-09-11T09:00:00.000Z'),
+        closesAt: new Date('2026-09-11T08:50:00.000Z'),
+        metadataHash: `0x${'a'.repeat(64)}`,
+        minBet: 100n,
+        maxBet: 10000n,
+        createdBy: userId,
+        chainId: FIXTURE_CHAIN_ID,
+        txHash: `0x${'b'.repeat(64)}`,
+        logIndex: 0,
+        blockNumber: 2n,
+      },
+      select: { id: true },
+    });
+
+    await prisma.eventComment.create({
+      data: { eventId: commentOnly.id, userId, body: '오늘 선발 누구예요' },
+    });
+
+    // 보존 조건이 빠져 있으면 이 호출이 FK 위반으로 던진다.
+    await expect(replay.run()).resolves.toBeDefined();
+
+    const survived = await prisma.bettingEvent.count({
+      where: { id: commentOnly.id },
+    });
+    expect(survived).toBe(1);
+
+    // 댓글도 그대로다 — 이벤트만 남고 댓글이 사라지면 보존한 의미가 없다.
+    const comments = await prisma.eventComment.count({
+      where: { eventId: commentOnly.id },
+    });
+    expect(comments).toBe(1);
+  });
+
   it.todo('프로젝션이 망가진 뒤에도 원장만으로 복구된다');
 });

@@ -128,5 +128,11 @@ function emptyTeamBrief(team: string): PregameTeamBrief {
     newsSummary: NO_NEWS,
     recentForm: null,
     headToHead: null,
+    // S15P21A503-597 의 네 칸. 전적 두 칸과 같이 `null` 이다 — AI 도 오늘 경기를 못 찾으면
+    // 여기를 비워 보낸다. 지어낼 값이 없다.
+    recentLineup: null,
+    keyPlayers: null,
+    teamRecord: null,
+    starterAnalysis: null,
   };
 }

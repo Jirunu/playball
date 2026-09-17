@@ -1,3 +1,7 @@
+import {
+  assertChainE2eIfRequired,
+  chainE2eReady,
+} from './fixtures/chain-e2e-ready';
 import { Test } from '@nestjs/testing';
 import { testConfigModule } from './fixtures/config';
 import {
@@ -29,6 +33,7 @@ import {
 import { FINALITY_PORT } from '../src/clients/chain/finality.port';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { IndexerService } from '../src/indexer/indexer.service';
+import { MintFinalityService } from '../src/indexer/mint-finality.service';
 import {
   betPlaced,
   betRejected,
@@ -116,13 +121,13 @@ const ADMIN_KEY = process.env.CHAIN_E2E_ADMIN_PRIVATE_KEY ?? '';
 const RELAYER_KEY = process.env.CHAIN_E2E_RELAYER_PRIVATE_KEY ?? '';
 const CHAIN_ID = Number(process.env.CHAIN_E2E_CHAIN_ID ?? '31337');
 
-const READY =
-  RPC_URL !== '' &&
-  MARKET_ADDRESS !== '' &&
-  TOKEN_ADDRESS !== '' &&
-  ADMIN_KEY !== '';
+// 🔴 판정을 여기서 조립하지 않는다 (S15P21A503-463). 배너(`jest-e2e.teardown.ts`)가
+// 같은 판정을 다시 쓰면 갈라져, 스펙은 건너뛰는데 배너는 안 뜨는 일이 생긴다.
+assertChainE2eIfRequired('rpc-chain.integration-spec.ts');
+const READY = chainE2eReady();
 
-const READY_BATCH = READY && RELAYER_KEY !== '';
+// 배치 전송은 릴레이어 키까지 있어야 한다. 공용 판정이 그 키를 이미 요구하므로 같은 값이다.
+const READY_BATCH = READY;
 
 /** 최소 ABI 만 들고 온다 — `contracts/` 산출물에 이 스펙을 묶지 않는다. */
 const TOKEN_ABI = ['function mint(address to, uint256 amount) external'];
@@ -212,6 +217,48 @@ maybe('실제 체인 어댑터 (통합)', () => {
     provider?.destroy();
   });
 
+  /**
+   * **블록을 하나 찍고 그 시각**을 돌려준다 — 마감·서명 만료의 기준점이다.
+   *
+   * 🔴 **낡은 머리를 그냥 읽으면 안 된다** (S15P21A503-585). 컨트랙트는 두 자리에서 이 값을
+   * 되돌린다.
+   *
+   * | 검사 | 되돌리는 오류 |
+   * |---|---|
+   * | `closesAt <= block.timestamp` | `InvalidClosesAt` (`PredictionMarket.sol:532`) |
+   * | `deadline < block.timestamp` | `SignatureExpired` |
+   *
+   * 그런데 **머리의 시각과 다음 블록의 시각은 같지 않다.** 하드햇은 새 블록을
+   * `max(벽시계, 직전 + 1)` 로 찍으므로 둘은 양쪽으로 어긋날 수 있다.
+   *
+   * | 상황 | 머리가 |
+   * |---|---|
+   * | 노드가 놀고 있었다 | 벽시계보다 **뒤** — 실측 −5시간 |
+   * | `hardhat_mine` 을 많이 썼다 | 벽시계보다 **앞** — 실측 +190초 |
+   *
+   * 뒤처진 쪽이 실제로 스펙을 깼다. 5시간 놀던 노드에서 첫 `createEvent` 가
+   * `InvalidClosesAt` 으로 되돌아왔고, 그것이 첫 describe 의 `beforeAll` 을 통째로 터뜨렸다.
+   * **갓 띄운 노드에서는 두 시각이 같아 이 결함이 보이지 않는다.**
+   *
+   * ## 재지 않고 **맞춘다**
+   *
+   * 두 시각을 견줘 큰 쪽을 고를 수도 있지만, 블록을 하나 찍으면 *"머리 = 방금 찍힌 시각"*
+   * 이 되어 **원래 가정이 복원된다.** 그 뒤로는 머리만 보면 되고, 읽는 사람이 시계 두 개를
+   * 머릿속에서 굴리지 않아도 된다.
+   *
+   * ⚠️ 한 번만 찍는다. `hardhat_mine` 은 블록당 1~2초씩 체인 시계를 앞으로 밀고(위 표의
+   * +190초가 그 누적이다), 이 파일은 `cleanUp` 이 커서를 지워 **매 실행 블록 1부터 다시
+   * 훑는다.** 블록을 늘리는 것에는 값이 붙는다.
+   */
+  async function chainClockNow(): Promise<number> {
+    await mineBlocks(1);
+
+    const head = await provider.getBlock('latest');
+    if (head === null) throw new Error('최신 블록을 읽지 못했습니다');
+
+    return head.timestamp;
+  }
+
   /** 확정 대기(`CHAIN_CONFIRMATIONS`)를 넘기려면 블록을 더 쌓아야 한다. */
   async function mineBlocks(count: number): Promise<void> {
     // `hardhat_mine` 은 하드햇 노드 전용이다. 테스트넷에서는 기다려야 한다.
@@ -235,6 +282,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
       ],
       providers: [
         IndexerService,
+        MintFinalityService,
         prismaReady
           ? { provide: PrismaService, useValue: prisma }
           : PrismaService,
@@ -246,8 +294,34 @@ maybe('실제 체인 어댑터 (통합)', () => {
 
     return {
       indexer: moduleRef.get(IndexerService),
+      mintFinality: moduleRef.get(MintFinalityService),
       prisma: moduleRef.get(PrismaService),
     };
+  }
+
+  /**
+   * 한 틱을 **끝까지** 돌린다 — 인덱서 프로젝션 다음에 민팅 확정 판정까지.
+   *
+   * 🔴 **두 번째 호출이 빠지면 충전이 `PAID` 에 머문다** (S15P21A503-585).
+   * `handleTransfer` 의 `linkMint` 는 일부러 좌표만 채우고 상태를 `PAID` 로 남긴다 —
+   * 핸들러는 외부 네트워크 호출이 금지된 순수 프로젝션 함수라 최종 확정을 판정할 수 없다.
+   * `COMPLETED` 전이와 Soft→Hard 전환은 {@link MintFinalityService} 가 폴링으로 맡는다
+   * (S15P21A503-453). 이 스펙이 그 서비스를 배선하지 않아 판정 틱이 한 번도 돌지 않았고,
+   * **`PAID` 는 정상 동작인데 단정만 `COMPLETED` 를 기대하고 있었다.**
+   *
+   * 목 경로인 `mint-confirm.integration-spec.ts` 는 처음부터 둘을 함께 배선한다. 이 파일이
+   * `describe.skip` 이라 그 변경에 끌려오지 않았을 뿐이다.
+   *
+   * ⚠️ 판정 대상은 `CHAIN_ID` 가 **설정값과 같은** 줄뿐이다(`mint-finality.service.ts` 의
+   * `where`). `.env.test` 의 `CHAIN_ID` 와 `CHAIN_E2E_CHAIN_ID` 가 어긋나면 이 틱이
+   * 아무것도 집지 않아 다시 `PAID` 로 남는다 — 둘 다 31337 이라 지금은 맞는다.
+   */
+  async function tickAll(built: {
+    indexer: IndexerService;
+    mintFinality: MintFinalityService;
+  }): Promise<void> {
+    await built.indexer.tick();
+    await built.mintFinality.tick();
   }
 
   async function cleanUp(chainEventId: string): Promise<void> {
@@ -413,10 +487,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
         admin,
       ) as unknown as TypedMarketContract;
 
-      // 컨트랙트가 `closesAt <= block.timestamp` 를 되돌린다. 체인 시각 기준으로 잡는다.
-      const head = await provider.getBlock('latest');
-      if (head === null) throw new Error('최신 블록을 읽지 못했습니다');
-      closesAtSeconds = head.timestamp + 3600;
+      closesAtSeconds = (await chainClockNow()) + 3600;
 
       // ── ① 실제 트랜잭션 두 개 ────────────────────────────
       const mintTx = await token.mint(userAddress, MINT_AMOUNT);
@@ -465,7 +536,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
         { label: 'market', address: MARKET_ADDRESS },
         { label: 'token', address: TOKEN_ADDRESS },
       ]);
-      await real.indexer.tick();
+      await tickAll(real);
       adapter.close();
 
       realSnapshot = await snapshot(chainEventId);
@@ -581,7 +652,7 @@ maybe('실제 체인 어댑터 (통합)', () => {
         address: MARKET_ADDRESS,
       });
       chain.advanceBlocks(10);
-      await mock.indexer.tick();
+      await tickAll(mock);
 
       // 좌표·id·타임스탬프는 비교하지 않는다 — 같을 수 없다. 내용만 본다.
       await expect(snapshot(chainEventId)).resolves.toEqual(realSnapshot);
@@ -598,7 +669,6 @@ maybe('실제 체인 어댑터 (통합)', () => {
     let tokenAsAdmin: TypedTokenContract;
     let marketAsRelayer: TypedMarketContract;
     let batchEventId: string;
-    let batchEventRowId: bigint;
 
     let userAWallet: HDNodeWallet;
     let userBWallet: HDNodeWallet;
@@ -624,6 +694,183 @@ maybe('실제 체인 어댑터 (통합)', () => {
 
     let realBatchSnapshot: BatchSnapshot;
 
+    /** {@link seedBatchRows} 가 받는 좌표·서명. 실체인과 목이 다른 값을 넣는 자리다. */
+    interface BatchSeed {
+      closesAt: Date;
+      deadline: Date;
+      signatureA: string;
+      signatureB: string;
+      txHash: string;
+      eventLogIndex: number;
+      blockNumber: bigint;
+    }
+
+    /**
+     * 접수 API(S15P21A503-185)가 만들었을 상태를 손으로 심는다 — 사용자 둘 · 경기 하나 ·
+     * `QUEUED` 베팅 두 건.
+     *
+     * ## 🔴 시딩이 한 벌인 것이 요점이다 (S15P21A503-585)
+     *
+     * 원래 이 시딩은 `beforeAll` 과 아래 목 비교 테스트에 **똑같이 두 벌** 있었다. 한쪽만
+     * 고치면 실패가 아니라 **조용한 통과**로 끝난다 — 비교 테스트는 *"두 스냅샷이 같다"* 만
+     * 보므로 양쪽이 나란히 틀려도 초록불이 켜진다. 한 벌로 모아 그 비대칭을 구조적으로
+     * 없앤다.
+     *
+     * ## 잔액은 **차감이 아니라 예약**이다
+     *
+     * ADR-0009 · S15P21A503-354·355 가 접수를 차감에서 예약으로 바꿨다.
+     *
+     * ```text
+     * 옛 모델:  접수 → 잔액 −  ⋯ 거절 → 잔액 +
+     * 새 모델:  접수 → 예약 +  ⋯ 거절 → 예약 −   (잔액은 안 움직인다)
+     * ```
+     *
+     * 옛 픽스처는 *"이미 깎인 잔액"* 한 값만 넣었다. 그 상태에는 **풀 예약이 없어서**
+     * `handleBetRejected` → `releaseReservation` 이 아무것도 하지 않고, B 의 가용액이 700 으로
+     * 돌아오지 않는다. 그 함수는 증액하지 않으므로 0 에 머문다 — 이 티켓의 실패 ② 다.
+     *
+     * 그래서 {@link reserveHard} 로 총액과 잠금을 **같은 금액만큼 함께** 올린다
+     * (`bet-confirm-reject.integration-spec.ts` 의 같은 이름 헬퍼와 같은 모양이다).
+     * ⚠️ 위 `hardBalance` 리터럴은 그대로 두었지만 **뜻이 바뀌었다** — 이제 *"예약을 뺀
+     * 가용액"* 이고, 총액은 `reserveHard` 가 얹은 뒤의 값이다.
+     *
+     * ## User B 의 `hardBalance` 700 이 온체인 0 과 어긋나는 것은 의도다
+     *
+     * 체인이 `INSUFFICIENT_BALANCE` 로 거절했다는 사실 자체가 *DB 미러가 체인과 어긋나
+     * 있었다*는 뜻이다(정책 I7 이 깨진 상태). 그리고 릴레이어는 `reservedSoft > 0` 인 건을
+     * 배치에 싣지 않으므로(`ledger.ts` 의 `consumeReservation` 주석), **B 가 체인까지 갔다는
+     * 사실이 그 예약이 Hard 였음을 함의한다.** Soft 로 심으면 그 경로가 재현되지 않는다.
+     */
+    async function seedBatchRows(seed: BatchSeed): Promise<{
+      userAId: bigint;
+      userBId: bigint;
+    }> {
+      const uA = await prisma.user.create({
+        data: {
+          loginId: LOGIN_ID_BETTOR_A,
+          passwordHash: 'dummy',
+          walletAddress: userAWallet.address.toLowerCase(),
+          nickname: '배치베터A',
+          // 🔴 **예약을 뺀 가용액**이다. 아래 `reserveHard` 가 총액과 잠금을 함께 300 올려
+          // `hardBalance` 10,000 · `hardReserved` 300 으로 만든다 — 총액이 온체인 민팅액
+          // 10,000 과 맞고(정책 I7), 가용액은 이 값 그대로다.
+          hardBalance: 9700n,
+          address: '서울시 강남구',
+          email: 'bettor-a@example.com',
+          phone: '010-1111-2001',
+        },
+        select: { id: true },
+      });
+
+      const uB = await prisma.user.create({
+        data: {
+          loginId: LOGIN_ID_BETTOR_B,
+          passwordHash: 'dummy',
+          walletAddress: userBWallet.address.toLowerCase(),
+          nickname: '배치베터B',
+          // 마찬가지로 가용액 0 이다 — 700 을 전부 예약에 넣었다. `reserveHard` 뒤에
+          // `hardBalance` 700 · `hardReserved` 700 이 되고, 거절이 잠금을 풀면 700 이 뜬다.
+          hardBalance: 0n,
+          address: '서울시 서초구',
+          email: 'bettor-b@example.com',
+          phone: '010-2222-2002',
+        },
+        select: { id: true },
+      });
+
+      const evRow = await prisma.bettingEvent.create({
+        data: {
+          chainEventId: batchEventId,
+          category: 'KBO',
+          title: '배치 실체인 검증 경기',
+          startsAt: STARTS_AT,
+          closesAt: seed.closesAt,
+          metadataHash: METADATA_HASH,
+          minBet: MIN_BET,
+          maxBet: MAX_BET,
+          status: 'OPEN',
+          createdBy: uA.id,
+          chainId: CHAIN_ID,
+          txHash: seed.txHash,
+          logIndex: seed.eventLogIndex,
+          blockNumber: seed.blockNumber,
+          options: {
+            create: LABELS.map((label, idx) => ({
+              optionIndex: idx,
+              label,
+              chainId: CHAIN_ID,
+              txHash: seed.txHash,
+              logIndex: idx,
+              blockNumber: seed.blockNumber,
+            })),
+          },
+        },
+        select: { id: true },
+      });
+
+      const betA = await prisma.bet.create({
+        data: {
+          eventId: evRow.id,
+          userId: uA.id,
+          walletAddress: userAWallet.address.toLowerCase(),
+          optionIndex: 0,
+          amount: AMOUNT_A,
+          nonce: NONCE_A,
+          deadline: seed.deadline,
+          signature: seed.signatureA,
+          status: 'QUEUED',
+        },
+        select: { id: true },
+      });
+      await reserveHard(betA.id, uA.id, AMOUNT_A);
+
+      const betB = await prisma.bet.create({
+        data: {
+          eventId: evRow.id,
+          userId: uB.id,
+          walletAddress: userBWallet.address.toLowerCase(),
+          optionIndex: 1,
+          amount: AMOUNT_B,
+          nonce: NONCE_B,
+          deadline: seed.deadline,
+          signature: seed.signatureB,
+          status: 'QUEUED',
+        },
+        select: { id: true },
+      });
+      await reserveHard(betB.id, uB.id, AMOUNT_B);
+
+      return { userAId: uA.id, userBId: uB.id };
+    }
+
+    /**
+     * 접수가 만들었을 예약 상태를 심는다.
+     *
+     * 총액과 잠금을 **같은 금액만큼 함께** 올린다. 그래야 가용액이 예약 전 그대로이고,
+     * 거절이 잠금만 풀었을 때 정확히 그 금액만큼 는다.
+     *
+     * ```text
+     * 가용 = (hardBalance + amount) − (hardReserved + amount) = 예약 전 가용액
+     * ```
+     */
+    async function reserveHard(
+      betId: bigint,
+      owner: bigint,
+      amount: bigint,
+    ): Promise<void> {
+      await prisma.bet.update({
+        where: { id: betId },
+        data: { reservedHard: amount },
+      });
+      await prisma.user.update({
+        where: { id: owner },
+        data: {
+          hardBalance: { increment: amount },
+          hardReserved: { increment: amount },
+        },
+      });
+    }
+
     beforeAll(async () => {
       relayer = new Wallet(RELAYER_KEY, provider);
       tokenAsAdmin = new Contract(
@@ -641,8 +888,9 @@ maybe('실제 체인 어댑터 (통합)', () => {
       userBWallet = Wallet.createRandom().connect(provider);
 
       // 온체인 이벤트 생성: 마감 1시간 뒤
-      const block = await provider.getBlock('latest');
-      const now = BigInt(block?.timestamp ?? Math.floor(Date.now() / 1000));
+      // 마감과 아래 서명 만료(`deadline`)가 같은 기준점을 쓴다. 낡은 머리를 그냥 읽으면
+      // 놀고 있던 노드에서 둘 다 이미 지난 값이 된다 — `chainClockNow` 주석 참고.
+      const now = BigInt(await chainClockNow());
       const closesAt = Number(now + 3600n);
 
       const marketAsAdmin = new Contract(
@@ -687,73 +935,8 @@ maybe('실제 체인 어댑터 (통합)', () => {
       const mintTx = await tokenAsAdmin.mint(userAWallet.address, 10_000n);
       await mintTx.wait();
 
-      // DB 유저 생성: User A(잔액 9,700), User B(잔액 0) — 접수 시점에 300, 700이 이미 차감된 상태 표현
-      const uA = await prisma.user.create({
-        data: {
-          loginId: LOGIN_ID_BETTOR_A,
-          passwordHash: 'dummy',
-          walletAddress: userAWallet.address.toLowerCase(),
-          nickname: '배치베터A',
-          hardBalance: 9700n,
-          address: '서울시 강남구',
-          email: 'bettor-a@example.com',
-          phone: '010-1111-2001',
-        },
-        select: { id: true },
-      });
-      userAId = uA.id;
-
-      const uB = await prisma.user.create({
-        data: {
-          loginId: LOGIN_ID_BETTOR_B,
-          passwordHash: 'dummy',
-          walletAddress: userBWallet.address.toLowerCase(),
-          nickname: '배치베터B',
-          hardBalance: 0n,
-          address: '서울시 서초구',
-          email: 'bettor-b@example.com',
-          phone: '010-2222-2002',
-        },
-        select: { id: true },
-      });
-      userBId = uB.id;
-
-      // DB 이벤트 생성
-      const evRow = await prisma.bettingEvent.create({
-        data: {
-          chainEventId: batchEventId,
-          category: 'KBO',
-          title: '배치 실체인 검증 경기',
-          startsAt: STARTS_AT,
-          closesAt: new Date(closesAt * 1000),
-          metadataHash: METADATA_HASH,
-          minBet: MIN_BET,
-          maxBet: MAX_BET,
-          status: 'OPEN',
-          createdBy: userAId,
-          chainId: CHAIN_ID,
-          txHash: receipt.hash,
-          logIndex: eventLogIndex,
-          blockNumber: BigInt(receipt.blockNumber),
-          options: {
-            create: LABELS.map((label, idx) => ({
-              optionIndex: idx,
-              label,
-              chainId: CHAIN_ID,
-              txHash: receipt.hash,
-              logIndex: idx,
-              blockNumber: BigInt(receipt.blockNumber),
-            })),
-          },
-        },
-        select: { id: true },
-      });
-      batchEventRowId = evRow.id;
-
-      // 접수 API가 만든 QUEUED 상태의 베팅 2건 생성
+      // 접수 API(S15P21A503-185)가 만들 서명과 마감을 먼저 만든다 — 시딩이 그 값을 받는다.
       const deadline = now + 1800n;
-
-      // EIP-712 서명 생성
       const domain = buildEip712Domain(CHAIN_ID, MARKET_ADDRESS);
       const eip712Types = BET_EIP712_TYPES as unknown as Record<
         string,
@@ -777,33 +960,18 @@ maybe('실제 체인 어댑터 (통합)', () => {
         deadline: Number(deadline),
       });
 
-      await prisma.bet.create({
-        data: {
-          eventId: batchEventRowId,
-          userId: userAId,
-          walletAddress: userAWallet.address.toLowerCase(),
-          optionIndex: 0,
-          amount: AMOUNT_A,
-          nonce: NONCE_A,
-          deadline: new Date(Number(deadline) * 1000),
-          signature: sigA,
-          status: 'QUEUED',
-        },
+      // 실체인 좌표로 심는다. 목 비교 테스트가 **같은 함수**를 가짜 좌표로 부른다.
+      const seeded = await seedBatchRows({
+        closesAt: new Date(closesAt * 1000),
+        deadline: new Date(Number(deadline) * 1000),
+        signatureA: sigA,
+        signatureB: sigB,
+        txHash: receipt.hash,
+        eventLogIndex,
+        blockNumber: BigInt(receipt.blockNumber),
       });
-
-      await prisma.bet.create({
-        data: {
-          eventId: batchEventRowId,
-          userId: userBId,
-          walletAddress: userBWallet.address.toLowerCase(),
-          optionIndex: 1,
-          amount: AMOUNT_B,
-          nonce: NONCE_B,
-          deadline: new Date(Number(deadline) * 1000),
-          signature: sigB,
-          status: 'QUEUED',
-        },
-      });
+      userAId = seeded.userAId;
+      userBId = seeded.userBId;
 
       // ── 실제 체인에 릴레이어가 placeBetBatch 전송 ──
       const batchTx = await marketAsRelayer.placeBetBatch([
@@ -987,91 +1155,20 @@ maybe('실제 체인 어댑터 (통합)', () => {
     it('동일 시나리오를 목 어댑터(MockChainAdapter)로 돌리면 비즈니스 프로젝션이 일치한다 (완료 기준 ⑤)', async () => {
       await cleanUp(batchEventId);
 
-      // 동일한 DB 상태 재시딩
-      const uA = await prisma.user.create({
-        data: {
-          loginId: LOGIN_ID_BETTOR_A,
-          passwordHash: 'dummy',
-          walletAddress: userAWallet.address.toLowerCase(),
-          nickname: '배치베터A',
-          hardBalance: 9700n,
-          address: '서울시 강남구',
-          email: 'bettor-a@example.com',
-          phone: '010-1111-2001',
-        },
-        select: { id: true },
+      // 🔴 **실체인 쪽과 같은 함수로 심는다** (S15P21A503-585). 시딩이 두 벌이던 시절에는
+      // 한쪽만 고쳐도 이 비교가 조용히 통과했다 — 양쪽이 나란히 틀려도 "같다" 는 성립한다.
+      // 좌표·서명만 가짜로 바꾼다. 그 셋은 어차피 비교 대상이 아니다.
+      const seeded = await seedBatchRows({
+        closesAt: new Date(Date.now() + 3600_000),
+        deadline: new Date(Date.now() + 1800_000),
+        signatureA: '0xdummy',
+        signatureB: '0xdummy',
+        txHash: `0x${'7'.repeat(64)}`,
+        eventLogIndex: 0,
+        blockNumber: 1n,
       });
-      const uB = await prisma.user.create({
-        data: {
-          loginId: LOGIN_ID_BETTOR_B,
-          passwordHash: 'dummy',
-          walletAddress: userBWallet.address.toLowerCase(),
-          nickname: '배치베터B',
-          hardBalance: 0n,
-          address: '서울시 서초구',
-          email: 'bettor-b@example.com',
-          phone: '010-2222-2002',
-        },
-        select: { id: true },
-      });
-
-      const evRow = await prisma.bettingEvent.create({
-        data: {
-          chainEventId: batchEventId,
-          category: 'KBO',
-          title: '배치 실체인 검증 경기',
-          startsAt: STARTS_AT,
-          closesAt: new Date(Date.now() + 3600_000),
-          metadataHash: METADATA_HASH,
-          minBet: MIN_BET,
-          maxBet: MAX_BET,
-          status: 'OPEN',
-          createdBy: uA.id,
-          chainId: CHAIN_ID,
-          txHash: `0x${'7'.repeat(64)}`,
-          logIndex: 0,
-          blockNumber: 1n,
-          options: {
-            create: LABELS.map((label, idx) => ({
-              optionIndex: idx,
-              label,
-              chainId: CHAIN_ID,
-              txHash: `0x${'7'.repeat(64)}`,
-              logIndex: idx,
-              blockNumber: 1n,
-            })),
-          },
-        },
-        select: { id: true },
-      });
-
-      await prisma.bet.create({
-        data: {
-          eventId: evRow.id,
-          userId: uA.id,
-          walletAddress: userAWallet.address.toLowerCase(),
-          optionIndex: 0,
-          amount: AMOUNT_A,
-          nonce: NONCE_A,
-          deadline: new Date(Date.now() + 1800_000),
-          signature: '0xdummy',
-          status: 'QUEUED',
-        },
-      });
-
-      await prisma.bet.create({
-        data: {
-          eventId: evRow.id,
-          userId: uB.id,
-          walletAddress: userBWallet.address.toLowerCase(),
-          optionIndex: 1,
-          amount: AMOUNT_B,
-          nonce: NONCE_B,
-          deadline: new Date(Date.now() + 1800_000),
-          signature: '0xdummy',
-          status: 'QUEUED',
-        },
-      });
+      const uA = { id: seeded.userAId };
+      const uB = { id: seeded.userBId };
 
       // 목 어댑터 설정
       const mockChain = new MockChainAdapter();

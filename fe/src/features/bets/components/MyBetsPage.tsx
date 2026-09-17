@@ -6,8 +6,22 @@ import { REJECT_REASON_MESSAGES, type BetStatus } from '@app/shared'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { formatDateTime } from '@/app/datetime'
 import { claimPath, eventDetailPath, ROUTE_PATHS } from '@/app/routePaths'
-import { useAuth, useCurrentUserId } from '@/features/auth'
+import { authAdapter, useAuth, useCurrentUserId } from '@/features/auth'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
+/*
+  🔴 **배럴(`@/features/betting-events`)이 아니라 파일을 직접 가리킨다** (S15P21A503-735).
+
+  그 배럴은 `PublicEventDetail` 을 내보내고, 그 컴포넌트는 `features/bets` 를 여섯 군데
+  import 한다(그쪽도 같은 이유로 `@/features/bets` 배럴을 피해 파일을 직접 부른다). 여기서
+  배럴을 거치면 **`bets ↔ betting-events` 순환**이 된다 — `game-info/lib/teamAccent.ts` 가
+  같은 함정을 같은 방법으로 피하고 있다.
+
+  `teamColor.ts` 는 사실상 leaf 다 — `betting-events/model/types` 만 보고 그 파일은
+  `@app/shared` 만 본다. 파일 수준 순환은 없다.
+
+  ⚠️ 소비처가 **둘**이 되면 `game-info` 처럼 재수출 파일로 모은다. 지금은 하나다.
+*/
+import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 // ClaimStatus 의 정의는 features/claims 에 있고, model/types 가 재수출한다.
 import type {
@@ -20,11 +34,65 @@ import { describeChain, targetChain } from '@/features/wallet'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
+/**
+ * 참가 내역 카드 한 장 (S15P21A503-734).
+ *
+ * **베팅 목록 카드(`BettingEventCard`)에 맞춘다** — 같은 둥글기·테두리·흰 면이고
+ * `shadow-raised` 를 **쓰지 않는다.** 두 화면의 카드가 나란히 기억되는데 한쪽만 떠 있으면
+ * 같은 종류로 안 읽힌다. 안쪽 여백은 `p-6` 보다 좁은 `px-4 py-3` 이다(그 카드와 같은 계열).
+ *
+ * 🔴 **`hover:border-navy-l2` 는 가져오지 않는다.** 그 카드는 **전체가 링크**라 테두리가
+ * 밝아지는 것이 "여기를 누르면 어디로 간다" 는 신호다. 이 카드는 전체가 링크가 아니라 누를
+ * 것이 안에 여러 개다 — 테두리를 밝히면 카드 아무 데나 눌러도 될 것처럼 거짓말을 한다.
+ *
+ * `relative` · `overflow-hidden` 은 모서리 칩(`CORNER_CHIP`)을 위한 것이다. 칩은 카드
+ * 모서리에 닿아야 하고, 삐져나온 둥근 부분은 카드가 잘라 낸다.
+ */
+const BET_CARD = 'relative overflow-hidden rounded-lg border border-n-100 bg-n-0 px-4 py-3'
+
+/**
+ * 오른쪽 위 모서리 칩. **수령 상태가 여기 붙는다.**
+ *
+ * 모양은 `BettingEventCard` 의 `CORNER_BADGE` 와 같다 — 카드와 닿는 모서리(오른쪽 위)는
+ * 카드의 둥글기를 따르고 반대쪽(왼쪽 아래)만 크게 둥글린다. 두 화면의 칩이 같은 모양이어야
+ * "이 자리는 상태 자리" 라는 것이 한 번만 학습된다.
+ *
+ * 🔴 **라임을 쓰지 않는다.** 그 카드는 `베팅 중`(지금 할 수 있는 것)에 라임을 칠하는데,
+ * 이 화면에서 "지금 할 수 있는 것" 은 **수령 버튼**이다. 칩까지 라임이면 한 카드에 라임 면이
+ * 둘이 되어 눈이 어디로 가야 할지 잃는다 — 그 카드의 *규칙*(라임은 하나)을 따르는 것이
+ * 그 카드의 *색 배정*을 베끼는 것보다 맞다.
+ */
+const CORNER_CHIP =
+  'absolute right-0 top-0 rounded-tr-lg rounded-bl-full py-2 pl-6 pr-4 text-body-sm font-medium'
+
 const BACK_LINK =
   'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
 
 const PAGE_BUTTON =
   'rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm font-medium outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
+
+/**
+ * 수령으로 들어가는 버튼 (S15P21A503-734).
+ *
+ * 그전에는 `BACK_LINK` 였다 — 바로 아래 "기록 {tx해시}" 링크와 **글자 크기·색·밑줄까지 같아서**
+ * 돈을 받으러 가는 자리와 해시 구경하는 자리가 구분되지 않았다. 이 화면에서 사용자가 할 수
+ * 있는 유일한 행동인데 가장 약하게 그려져 있었다.
+ *
+ * 🔴 **`ClaimPage` 의 `PRIMARY_BUTTON` 을 import 하지 않는다.** `features/claims` 내부 상수이고
+ * 배럴에 없다. 값만 같게 맞춰 각자 갖는다 — 여기서 눌러 들어간 화면에서 같은 색 버튼을 한 번
+ * 더 누르게 되므로 색이 이어져야 한다.
+ */
+const CLAIM_PRIMARY_BUTTON =
+  'inline-block rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/**
+ * 할 일이 남지 않은 상태(처리 중 · 완료 · 받을 것 없음)의 진입.
+ *
+ * **라임을 쓰지 않는다.** 카드 안에 라임 면이 하나여야 그게 행동 자리로 읽힌다 — 보조에까지
+ * 칠하면 "지금 받을 수 있는 건" 과 "확인만 하는 건" 의 구분이 사라진다.
+ */
+const CLAIM_SECONDARY_BUTTON =
+  'inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
 
 const PAGE_SIZE = 20
 
@@ -53,13 +121,44 @@ const SWEEP_MS = 900
 /** 반지름 25 짜리 원의 둘레. `strokeDasharray` 가 이 길이를 기준으로 조각을 자른다. */
 const PIE_CIRCUMFERENCE = 157.08
 
-/** 공 한 개. 맞힌 것은 네이비로 채우고, 빗나간 것은 테두리만 남긴다. */
+/**
+ * 공 한 개. **맞힘과 빗나감을 색이 아니라 `채움 여부` 로 가른다** (S15P21A503-735).
+ *
+ * 둘 다 응원 구단 색을 쓰고, 맞힌 것은 그 색으로 **채우고** 빗나간 것은 **테두리만** 남긴다.
+ * 빗나간 공까지 구단색으로 두는 것은 사용자 결정이다 — 회색으로 두면 "내 팀 색" 이라는
+ * 목적에서 한 군데가 빠진다. 구분은 채움이 맡는다.
+ *
+ * 색은 **호출부가 인라인 `style` 로 채운다.** 구단색은 디자인 토큰이 아니라 데이터라
+ * 유틸리티 클래스로 만들 수 없다 (`teamColor.ts` 의 판단).
+ */
 const DOT_BASE =
   // 링크는 기본이 inline 이라 size 가 먹지 않는다. block 으로 바꿔야 원이 된다.
-  'block size-7 rounded-full outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
-// 실밥 색은 `currentColor` 라 여기서 글자색으로 정한다. 네이비 공에는 흰 실, 흰 공에는 네이비.
-const DOT_HIT = `${DOT_BASE} border border-navy bg-navy text-n-0 hover:bg-navy-l1`
-const DOT_MISS = `${DOT_BASE} border border-n-400 bg-n-0 text-navy hover:bg-n-50`
+  'block size-7 rounded-full border outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+// 실밥 색은 `currentColor` 라 글자색으로 정한다. 채운 공에는 흰 실, 빈 공에는 그 색 그대로.
+const DOT_HIT = `${DOT_BASE} text-n-0`
+const DOT_MISS = `${DOT_BASE} bg-n-0 hover:bg-n-50`
+
+/**
+ * 응원 구단이 없을 때(미선택 · 색표에 없는 팀)의 색. **지금까지의 화면 그대로**다.
+ *
+ * 맞힘은 네이비 채움, 빗나감은 회색 테두리 + 네이비 실밥. 구단색이 있을 때와 달리 빗나간
+ * 공의 테두리가 회색인데, **폴백은 "원래 화면" 이어야** 미선택 회원에게 아무것도 안 바뀐다.
+ */
+const DOT_HIT_FALLBACK = 'border-navy bg-navy hover:bg-navy-l1'
+const DOT_MISS_FALLBACK = 'border-n-400 text-navy'
+
+/**
+ * 구단색을 쓸 때의 인라인 `style`.
+ *
+ * 채운 공은 면과 테두리를 같은 색으로, 빈 공은 테두리와 **실밥(`color`)** 을 그 색으로.
+ * `hover:bg-*` 유틸리티는 인라인 `style` 을 못 덮으므로 채운 공의 호버는
+ * `hover:brightness-95` 가 맡는다 (`BettingEventCard` 가 같은 문제를 같은 방법으로 풀었다).
+ */
+function dotStyle(isHit: boolean, accent: string): { [key: string]: string } {
+  return isHit
+    ? { backgroundColor: accent, borderColor: accent }
+    : { borderColor: accent, color: accent }
+}
 
 /** 마우스를 올렸을 때만 드러나는 야구공 실밥. 평소에는 민 원이다. */
 const DOT_SEAM =
@@ -82,6 +181,9 @@ const DOT_TOGGLE =
 const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
   PENDING_SETTLEMENT: '결과 대기 중',
   CLAIMABLE: '수령 가능',
+  // 접수됐지만 아직 안 보냈다 (S15P21A503-693). 사용자에게는 둘 다 "처리 중" 이다 —
+  // 큐에 있는지 체인에 있는지는 알 필요가 없고, 기다리라는 뜻은 같다.
+  ACCEPTED: '수령 처리 중',
   CLAIMING: '수령 처리 중',
   CLAIMED: '수령 완료',
   NOTHING_TO_CLAIM: '수령할 금액 없음',
@@ -90,6 +192,7 @@ const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
 const CLAIM_STATUS_STYLES: Record<ClaimStatus, string> = {
   PENDING_SETTLEMENT: 'bg-pending-bg text-pending',
   CLAIMABLE: 'bg-info-bg text-info',
+  ACCEPTED: 'bg-pending-bg text-pending',
   CLAIMING: 'bg-pending-bg text-pending',
   CLAIMED: 'bg-success-bg text-success',
   NOTHING_TO_CLAIM: 'bg-n-50 text-n-500',
@@ -174,37 +277,107 @@ function settlementFeeLabel(type: SettlementType): string {
   return '수수료 (5%)'
 }
 
-/** 공 한 묶음. 한 줄에 15개씩 접힌다. 공을 누르면 그 경기의 내 내역으로 간다. */
-function DotRows({ bets, className = '' }: { bets: MyBet[]; className?: string }) {
+/**
+ * 확정 건의 기록(트랜잭션 해시).
+ *
+ * 🔴 **해시를 줄이지 않는다** (사용자 지시, 2026-09-17). 한 번 앞 10자·뒤 6자로 줄였다가
+ * 되돌렸다 — 온체인 기록은 **그대로여야 쓸 수 있는 값**이고, 줄이면 다른 곳에 붙여 넣어
+ * 확인하는 길이 막힌다. 대신 **자리를 옮겨** 카드에서 안 보이게 했다(`SettlementBreakdown`
+ * 의 마지막 줄, 접힌 정산 표 안).
+ *
+ * 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 — 로컬 체인에는 열어 볼 곳이
+ * 없다. 체인은 줄마다 다를 수 있다 (S15P21A503-399): 서버가 준 값을 먼저 쓰고 없으면 설정된
+ * 체인으로 떨어진다(충전 내역과 같은 판단).
+ */
+function TxRecord({ bet }: { bet: MyBet }) {
+  if (bet.betTxHash === null) return null
+
+  const explorerUrl = describeChain(bet.chainId ?? targetChain.chainId)?.explorerUrl ?? null
+
+  return (
+    <p className="mt-4 text-body-sm break-all text-n-400">
+      기록{' '}
+      {explorerUrl === null ? (
+        <span className="tabular-nums">{bet.betTxHash}</span>
+      ) : (
+        <a
+          className={BACK_LINK}
+          href={`${explorerUrl}/tx/${bet.betTxHash}`}
+          rel="noreferrer"
+          target="_blank"
+        >
+          {bet.betTxHash}
+        </a>
+      )}
+    </p>
+  )
+}
+
+/**
+ * 공 한 묶음. 한 줄에 15개씩 접힌다.
+ *
+ * **공을 누르면 그 경기의 수령 화면으로 간다.** 적중·빗나감을 가리지 않는다 — 판정이 끝난
+ * 경기라면 `ClaimPage` 가 받을 것이 있는지 없는지를 말해 준다. 아래 카드의 버튼도 같은
+ * 규칙이다 (`CLAIM_LINK_LABELS`, S15P21A503-734).
+ */
+function DotRows({
+  accent,
+  bets,
+  className = '',
+}: {
+  /** 응원 구단 색. `undefined` 면 네이비 폴백 (`DOT_*_FALLBACK`). */
+  accent: string | undefined
+  bets: MyBet[]
+  className?: string
+}) {
   return (
     <ul className={`${className} mx-auto grid w-fit grid-cols-15 gap-2.5`}>
-      {bets.map((bet) => (
-        <li className="group relative" key={bet.eventId}>
-          <Link
-            aria-label={`${bet.eventTitle} ${bet.isHit === true ? '적중' : '빗나감'}`}
-            className={bet.isHit === true ? DOT_HIT : DOT_MISS}
-            to={claimPath(bet.eventId)}
-          >
-            {/* 야구공 실밥 두 줄. 원 안쪽으로 휘어야 공처럼 보인다. */}
-            <svg
-              aria-hidden="true"
-              className={DOT_SEAM}
-              fill="none"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeWidth="1.6"
-              viewBox="0 0 24 24"
+      {bets.map((bet) => {
+        const isHit = bet.isHit === true
+        const base = isHit ? DOT_HIT : DOT_MISS
+        const fallback = isHit ? DOT_HIT_FALLBACK : DOT_MISS_FALLBACK
+
+        return (
+          <li className="group relative" key={bet.eventId}>
+            <Link
+              aria-label={`${bet.eventTitle} ${isHit ? '적중' : '빗나감'}`}
+              className={
+                accent === undefined
+                  ? `${base} ${fallback}`
+                  : `${base}${isHit ? ' hover:brightness-95' : ''}`
+              }
+              style={accent === undefined ? undefined : dotStyle(isHit, accent)}
+              to={claimPath(bet.eventId)}
             >
-              <path d="M7.5 3.5c2.6 4.6 2.6 12.4 0 17" />
-              <path d="M16.5 3.5c-2.6 4.6-2.6 12.4 0 17" />
-            </svg>
-            <span className="sr-only">{bet.eventTitle}</span>
-          </Link>
-          <span aria-hidden="true" className={DOT_TOOLTIP}>
-            {bet.eventTitle}
-          </span>
-        </li>
-      ))}
+              {/* 야구공 실밥 두 줄. 원 안쪽으로 휘어야 공처럼 보인다. */}
+              <svg
+                aria-hidden="true"
+                className={DOT_SEAM}
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeWidth="1.6"
+                viewBox="0 0 24 24"
+              >
+                <path d="M7.5 3.5c2.6 4.6 2.6 12.4 0 17" />
+                <path d="M16.5 3.5c-2.6 4.6-2.6 12.4 0 17" />
+              </svg>
+              <span className="sr-only">{bet.eventTitle}</span>
+            </Link>
+            {/*
+            🔴 **툴팁은 구단색을 따르지 않는다** (S15P21A503-735). 네이비 고정이다.
+
+            여기만 **읽어야 하는 글자**라 기준이 다르다 — 도형은 비문자 3:1 이면 되는데
+            글자는 본문 4.5:1 이 필요하고, `teamColor.ts` 대비표에서 한화(#FC4E00)가 3.37 ·
+            KIA 가 4.64 다. 한화는 글자를 네이비로 바꿔도 3.64 로 여전히 미달이라
+            **글자색으로는 풀 수 없다** (S15P21A503-721 이 같은 값을 같은 결론으로 정리했다).
+          */}
+            <span aria-hidden="true" className={DOT_TOOLTIP}>
+              {bet.eventTitle}
+            </span>
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -254,6 +427,43 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
 
     return () => controller.abort()
   }, [userId])
+
+  /*
+    응원 구단 색 (S15P21A503-735).
+
+    🔴 **`useAuth()` 로는 알 수 없다.** 그 컨텍스트의 `AuthUser` 는 `userId`·`nickname`·
+    `walletAddress`·`role` 네 개뿐이고, `supportedTeam` 은 `MyProfile`(본인 조회)에만 있다.
+
+    ⚠️ **필드 하나를 위해 프로필 전체를 한 번 더 읽는다.** `AuthUser` 에 얹으면 이 요청이
+    사라지는데 **하지 않았다** — 인증 도메인의 타입·어댑터·파서를 건드리는 일이고 그 파일들은
+    S15P21A503-730 이 방금 손댔다. 색 하나 때문에 남의 영역을 고칠 범위가 아니다.
+
+    **실패해도 화면을 깨지 않는다.** 위 공 조회와 같은 판단이다 — 색은 네이비로 떨어지면
+    되고, 오류 문구를 하나 더 띄울 자리가 아니다.
+  */
+  const [supportedTeam, setSupportedTeam] = useState<string | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    void authAdapter.getMyProfile(userId, controller.signal).then(
+      (profile) => {
+        if (!controller.signal.aborted) setSupportedTeam(profile.supportedTeam)
+      },
+      () => {
+        if (!controller.signal.aborted) setSupportedTeam(null)
+      },
+    )
+
+    return () => controller.abort()
+  }, [userId])
+
+  /*
+    🔴 **모르는 팀에는 색을 지어내지 않는다.** `teamColorOf` 가 `undefined` 를 주는 경우는
+    둘이다 — 응원 구단 미선택(`null`)과 색표에 없는 팀. 그 함수의 주석이 *"폴백은 부르는 쪽이
+    고른다"* 고 정했고, 이 화면의 폴백은 **지금까지의 화면**, 즉 네이비다.
+  */
+  const accent = teamColorOf(supportedTeam ?? '')
 
   /*
     접힌 줄이 얼마나 높은지는 **그려 보기 전에는 모른다** — 공 수에 따라 줄 수가 달라진다.
@@ -362,7 +572,7 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
           {preview.length === 0 ? null : (
             <>
               {/* 각주와의 간격은 공 위에 뜨는 이름이 들어갈 자리다. 좁히면 글자가 겹친다. */}
-              <DotRows bets={preview} className="mt-10" />
+              <DotRows accent={accent} bets={preview} className="mt-10" />
 
               {/*
                 접히는 자리. **잰 높이로 움직인다.**
@@ -385,7 +595,7 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
                     윗줄 쪽에서 잘린다** — 그 글자는 공보다 위에 그려지기 때문이다.
                   */}
                   <div className="pt-2.5" ref={restRef}>
-                    <DotRows bets={rest} />
+                    <DotRows accent={accent} bets={rest} />
                   </div>
                 </div>
               )}
@@ -422,7 +632,6 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
             </>
           )}
         </div>
-
       </div>
 
       {/*
@@ -442,14 +651,33 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
 
             남은 조각은 흰색이다. 라임으로 두면 바탕에 묻혀 원이 반쪽으로만 보인다.
           */}
-          <svg aria-hidden="true" height="176" viewBox="0 0 100 100" width="176">
+          {/*
+            🔴 **크기를 픽셀로 못 박지 않는다** (S15P21A503-735). `width="176" height="176"`
+            이었는데, 375px 에서 **라임 면보다 넓어 카드 밖으로 삐져나왔다** — 면이
+            `w-1/3 shrink-0` 라 약 114px 인데 그 안에 `px-6`(48px) + 176px 이 들어가 있었다.
+            `viewBox` 가 비율을 지키므로 `w-full` 로 두면 면에 맞춰 줄어들고, `max-w-44`(176px)
+            가 넓은 화면에서 지금 크기를 넘지 않게 막는다.
+
+            ⚠️ **원그래프 크기가 카드 높이를 정한다.** 왼쪽 칸의 `pt-17` 이 이 크기에 맞춰
+            잡힌 값이라(그 주석 참고), 크기를 더 바꾸면 그 값도 다시 잡아야 한다. `max-w-44`
+            는 지금 크기와 같아서 넓은 화면의 높이는 그대로다.
+          */}
+          <svg
+            aria-hidden="true"
+            className="mx-auto block h-auto w-full max-w-44"
+            viewBox="0 0 100 100"
+          >
             <circle cx="50" cy="50" fill="none" r="25" stroke="#FFFFFF" strokeWidth="50" />
             <circle
               cx="50"
               cy="50"
               fill="none"
               r="25"
-              stroke="#17355F"
+              /*
+                구단색 채움. 없으면 네이비(`#17355F`)로 떨어진다 — `@theme` 토큰이 아니라
+                하드코딩인 것은 `stroke` 가 CSS 변수를 못 받던 자리를 그대로 이어받은 것이다.
+              */
+              stroke={accent ?? '#17355F'}
               strokeDasharray={`${(sweptRate * PIE_CIRCUMFERENCE).toFixed(2)} ${PIE_CIRCUMFERENCE}`}
               strokeWidth="50"
               transform="rotate(-90 50 50)"
@@ -492,7 +720,7 @@ export default function MyBetsPage() {
     <section aria-labelledby="my-bets-heading" className="max-w-content space-y-6">
       <div>
         <Link className={BACK_LINK} to={ROUTE_PATHS.events}>
-          이벤트 목록으로
+          베팅 목록으로
         </Link>
         <h1 className="mt-4 text-h1" id="my-bets-heading">
           내 참가 내역
@@ -533,7 +761,7 @@ export default function MyBetsPage() {
           <ul className="space-y-3">
             {/* 한 사람이 한 경기에 한 번만 걸 수 있어 eventId 가 유일 키다(응답에 베팅 id 가 없다). */}
             {state.page.items.map((bet) => (
-              <li className={CARD} key={bet.eventId}>
+              <li className={BET_CARD} key={bet.eventId}>
                 <MyBetRow bet={bet} />
               </li>
             ))}
@@ -567,98 +795,143 @@ export default function MyBetsPage() {
 }
 
 /**
- * 수령 화면으로 보내는 링크 문구. **여기 없는 상태에는 링크를 걸지 않는다.**
+ * 수령 화면으로 보내는 버튼 문구. **여기 없는 상태에는 버튼을 두지 않는다.**
  *
- * `PENDING_SETTLEMENT` 는 결과가 안 나와 들어가도 할 일이 없고, `NOTHING_TO_CLAIM` 은
- * 종결된 판정이라 들어가게 하면 받을 것이 있다는 기대를 준다. `null`(확정 안 된 베팅)도 같다.
+ * 🔴 **정산이 끝난 상태는 전부 연다** (S15P21A503-734). 그전에는 `NOTHING_TO_CLAIM` 을 닫아
+ * 뒀는데 — *"종결된 판정이라 들어가게 하면 받을 것이 있다는 기대를 준다"* 는 이유였다 — 위쪽
+ * 공(`DotRows`)은 같은 경기를 이 화면으로 보내고 있어서 **한 화면이 같은 질문에 두 답을 줬다.**
+ * 기대를 만든 것은 진입이 아니라 "배당 수령하기" 라는 문구였고, 문구를 "결과 보기" 로 바꾸면
+ * 받을 것이 있다는 말을 하지 않는다. 경기별 내 베팅 상세 화면은 `ClaimPage` 가 유일하므로
+ * 빗나간 경기를 닫아 두면 볼 곳이 아예 없어진다.
+ *
+ * `ACCEPTED` 는 **빠져 있었다.** `-693` 이 큐 방식으로 바꾸며 `ACCEPTED`(접수, 전송 전) →
+ * `CLAIMING`(전송됨) 으로 갈랐을 때 배지 맵(`CLAIM_STATUS_LABELS`)에는 넣고 이 맵에는 넣지
+ * 않았다. 그래서 배지는 "수령 처리 중" 인데 들어갈 버튼이 없는 카드가 생긴다 — `ClaimPage` 는
+ * 두 상태를 똑같이 폴링하는데 거기로 가는 길만 끊겨 있었다. 목업에 시드가 없어 로컬에서는
+ * 안 보였다. `CLAIMING` 과 같은 문구로 함께 연다.
+ *
+ * 여전히 닫아 두는 것 — `PENDING_SETTLEMENT` 와 `null`(거절되어 예치가 없는 베팅)은 정산 전이라
+ * 들어가도 할 일이 없다. 공도 `isHit !== null` 로 걸러 **애초에 그려지지 않는다.** 두 자리의
+ * 규칙이 여기서 자동으로 맞는다.
  */
 const CLAIM_LINK_LABELS: Partial<Record<ClaimStatus | 'NONE', string>> = {
   CLAIMABLE: '배당 수령하기',
+  ACCEPTED: '수령 처리 확인',
   CLAIMING: '수령 처리 확인',
   CLAIMED: '수령 내역 보기',
+  NOTHING_TO_CLAIM: '결과 보기',
 }
 
 function MyBetRow({ bet }: { bet: MyBet }) {
-  // 체인은 줄마다 다를 수 있다 (S15P21A503-399). 서버가 준 값을 먼저 쓰고, 없으면 설정된
-  // 체인으로 떨어진다 — 로컬처럼 탐색기가 없는 체인이면 링크 없이 해시만 보여준다(충전 내역과
-  // 같은 판단).
-  const explorerUrl = describeChain(bet.chainId ?? targetChain.chainId)?.explorerUrl ?? null
   const claimLabel = CLAIM_LINK_LABELS[bet.claimStatus ?? 'NONE']
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+    /*
+      🔴 **모서리 칩이 `space-y-2` 흐름 밖이다.** `space-y-*` 는 "첫 자식을 뺀 모두" 에 위쪽
+      여백을 주는데, 칩이 그 안에 있으면 칩이 있는 카드와 없는 카드(거절)의 **첫 줄 위쪽
+      여백이 달라진다** — 칩은 `absolute` 라 안 보이면서 순서만 차지한다. 조각(fragment)으로
+      갈라 두면 흐름은 늘 같다.
+    */
+    <>
+      {/*
+        🔴 **수령 상태가 모서리 칩이다** (S15P21A503-734). 배지가 둘(베팅 상태 · 수령 상태)이라
+        한 줄에 나란히 두면 목록을 훑을 때 어느 쪽이 어느 축인지 매번 읽어야 했다. 자리를
+        갈라 둔다 — **모서리는 항상 돈 얘기, 왼쪽은 항상 내 베팅이 체인에 실렸는지.**
+
+        모서리 뱃지는 `BettingEventCard` 의 `CORNER_BADGE` 와 같은 모양이다. 그 카드는 여기에
+        **이벤트 단계**(베팅 중/마감/정산)를 두는데, 이 화면에서 같은 자리가 말할 값은
+        이벤트가 아니라 **내 수령 상태**다 — 이벤트 단계는 이미 지난 경기라 알 이유가 적다.
+
+        `claimStatus` 가 `null`(거절된 베팅)이면 칩이 없다. 예치된 돈이 없어 수령을 말할
+        자리가 아니다.
+      */}
+      {bet.claimStatus === null ? null : (
+        <span className={`${CORNER_CHIP} ${CLAIM_STATUS_STYLES[bet.claimStatus]}`}>
+          {CLAIM_STATUS_LABELS[bet.claimStatus]}
+        </span>
+      )}
+
+      <div className="space-y-2">
+        {/*
+        왼쪽 줄 = 베팅 상태. **모서리 칩과 같은 높이대에 나란히 선다.**
+
+        `pr-28` 로 칩 폭만큼 비워 둔다 — 칩은 `absolute` 라 자리를 안 먹으므로, 비워 두지
+        않으면 375px 에서 배지와 칩이 겹친다.
+      */}
+        <div className="flex h-7 items-center pr-28">
           <span
             className={`rounded-full px-3 py-1 text-body-sm font-medium ${STATUS_STYLES[bet.betStatus]}`}
           >
             {STATUS_LABELS[bet.betStatus]}
           </span>
-          <Link className={BACK_LINK} to={eventDetailPath(bet.eventId)}>
+        </div>
+
+        {/*
+        제목·경기 정보는 가운데다 (`BettingEventCard` 와 같다).
+
+        🔴 **카드 전체를 링크로 만들지 않는다.** 그 카드는 제목에 투명한 면을 깔아 카드
+        전체를 누르게 하는데(stretched link), 이 카드에는 누를 것이 이미 셋이다 — 수령
+        버튼 · 정산 표 펼치기 · 탐색기 링크. 전체를 덮으면 그 셋을 하나하나 위로 띄워야
+        하고, 잘못 누르면 엉뚱한 곳으로 간다. 제목만 링크로 둔다.
+
+        그래서 **밑줄을 남긴다.** 카드 전체가 링크인 쪽은 밑줄을 뺐지만(제목만 링크처럼
+        보이면 안 되니까), 여기서는 반대다 — 밑줄이 없으면 누를 수 있다는 것을 알 수 없다.
+      */}
+        <h3 className="text-center text-h3">
+          <Link
+            className="rounded-md break-words text-navy underline decoration-n-300 underline-offset-4 outline-none hover:decoration-navy focus-visible:ring-3 focus-visible:ring-navy"
+            to={eventDetailPath(bet.eventId)}
+          >
             {bet.eventTitle}
           </Link>
-        </div>
-        <p className="text-body font-medium tabular-nums">{formatPoint(bet.amount)} P</p>
+        </h3>
+        {/* 내가 고른 것과 건 금액. 이 카드에서 "내 베팅" 을 규정하는 두 값이라 한 줄에 붙인다. */}
+        <p className="text-center text-body break-words">
+          <span className="font-medium">{bet.optionLabel}</span>
+          <span className="text-n-300"> · </span>
+          <span className="tabular-nums">{formatPoint(bet.amount)} P</span>
+        </p>
+        <p className="text-center text-body-sm tabular-nums text-n-400">
+          {formatDateTime(bet.createdAt)}
+        </p>
+
+        {/*
+        상태 문구는 **왼쪽 정렬로 남긴다.** 가운데 정렬은 짧은 값(제목·금액·시각)에는 맞지만
+        두 줄로 넘어가는 문장에는 읽기 시작점이 매 줄 달라져서 나쁘다.
+      */}
+        {bet.betStatus === 'QUEUED' ? (
+          <p className="text-body-sm text-n-400">
+            온체인 확정을 기다리는 중입니다. 금액은 그때까지 묶여 있습니다.
+          </p>
+        ) : null}
+
+        {bet.betStatus === 'REJECTED' ? (
+          <p className="text-body-sm break-words text-failed">
+            {describeRejectReason(bet.rejectReason)}
+          </p>
+        ) : null}
+
+        {/*
+        🔴 **수령 블록이 정산 표보다 위다** (S15P21A503-734). 전에는 5칸 정산 표가 먼저 와서,
+        받을 것이 있는지(결론)를 근거 더미 아래에서 찾아야 했다. 카드가 길어질수록 행동이
+        스크롤 밖으로 밀렸다. 근거는 결론 뒤에 둔다.
+      */}
+        {bet.claimStatus === null ? null : <ClaimStatusSummary bet={bet} claimLabel={claimLabel} />}
+        <SettlementBreakdown bet={bet} />
+
+        {/*
+          🔴 **기록은 정산 표 안으로 들어갔다** (사용자 지시, 2026-09-17) — `SettlementBreakdown`
+          의 마지막 줄이다. 66자짜리 해시가 카드에서 가장 긴 줄인데 **읽을 일이 거의 없는
+          값**이라, 접히는 자리로 내리면 값을 줄이지 않고도 카드가 짧아진다.
+
+          여기 남은 것은 **정산 표가 없는 카드**뿐이다 — 접수됨·거절. `betStatus` 로만 갈린다
+          (그 함수가 `CONFIRMED` 가 아니면 아무것도 안 그린다). 지금 그 두 상태에는 해시가
+          `null` 이라 아무것도 안 나오는데, 서버가 해시를 주는 배포에서 값이 사라지지 않게
+          자리를 남겨 둔다.
+        */}
+        {bet.betStatus === 'CONFIRMED' ? null : <TxRecord bet={bet} />}
       </div>
-
-      <p className="text-body-sm break-words text-n-500">
-        {bet.optionLabel} · {formatDateTime(bet.createdAt)}
-      </p>
-
-      {bet.betStatus === 'QUEUED' ? (
-        <p className="text-body-sm text-n-400">
-          온체인 확정을 기다리는 중입니다. 금액은 그때까지 묶여 있습니다.
-        </p>
-      ) : null}
-
-      {bet.betStatus === 'REJECTED' ? (
-        <p className="text-body-sm break-words text-failed">
-          {describeRejectReason(bet.rejectReason)}
-        </p>
-      ) : null}
-
-      <SettlementBreakdown bet={bet} />
-      {bet.claimStatus === null ? null : <ClaimStatusSummary bet={bet} />}
-
-      {/*
-        수령 진입 (S15P21A503-337·-339).
-
-        **금액도 배지도 여기서 만들지 않는다** — 그것은 S15P21A503-343~-347 이 이 행에 붙인다.
-        여기 있는 것은 링크 한 줄뿐이고, 판단 근거인 `claimStatus` 도 서버가 준 값을 그대로
-        읽는다. 정산 전(`PENDING_SETTLEMENT`)·미적중(`NOTHING_TO_CLAIM`)에는 들어갈 이유가
-        없어 링크를 걸지 않는다.
-      */}
-      {claimLabel === undefined ? null : (
-        <Link className={`${BACK_LINK} block`} to={claimPath(bet.eventId)}>
-          {/* 취소 환불에 "배당" 이라고 쓰지 않는다. 받는 것이 원금이라 뜻이 다르다. */}
-          {bet.settlementType === 'CANCELLED_REFUND'
-            ? claimLabel.replace('배당', '환불')
-            : claimLabel}
-        </Link>
-      )}
-
-      {/*
-        확정 건의 기록. 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 —
-        로컬 체인에는 열어 볼 곳이 없다.
-      */}
-      {bet.betTxHash === null ? null : (
-        <p className="text-body-sm break-all text-n-400">
-          기록{' '}
-          {explorerUrl === null ? (
-            <span className="tabular-nums">{bet.betTxHash}</span>
-          ) : (
-            <a
-              className={BACK_LINK}
-              href={`${explorerUrl}/tx/${bet.betTxHash}`}
-              rel="noreferrer"
-              target="_blank"
-            >
-              {bet.betTxHash}
-            </a>
-          )}
-        </p>
-      )}
-    </div>
+    </>
   )
 }
 
@@ -667,21 +940,85 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
 
   if (bet.settlementType === 'UNSETTLED') {
     return (
-      <p className="text-body-sm text-n-400" role="status">
-        정산 전입니다. 결과가 확정되면 수령 가능 포인트와 산정 근거가 표시됩니다.
-      </p>
+      <>
+        <p className="text-body-sm text-n-400" role="status">
+          정산 전입니다. 결과가 확정되면 수령 가능 포인트와 산정 근거가 표시됩니다.
+        </p>
+        {/* 정산 전에도 베팅은 체인에 실렸다. 접을 표가 없으니 여기가 마지막 줄이다. */}
+        <TxRecord bet={bet} />
+      </>
     )
   }
 
   return (
-    <section aria-label="정산 정보" className="rounded-md bg-n-25 p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <h3 className="text-h5">정산 결과</h3>
-          <p className="mt-1 text-body-sm text-n-400">{SETTLEMENT_LABELS[bet.settlementType]}</p>
-        </div>
-        <p className="text-metric-sm text-right tabular-nums">{settlementAmountLabel(bet)}</p>
-      </div>
+    /*
+      🔴 **접어 둔다** (S15P21A503-734). 5칸 표가 카드에서 가장 큰 덩어리인데 **근거 자료**다 —
+      받을 것이 있는지는 위 수령 블록이 이미 말한다. 목록을 훑을 때는 전부 펼쳐져 있을 이유가
+      없고, 스무 장이 쌓이면 화면이 표로 덮인다.
+
+      `<details>` 를 쓴다 — 열고 닫기 · 키보드 · 스크린리더의 "확장/축소" 안내가 **브라우저에
+      이미 들어 있다.** 랜딩 FAQ(`LandingPage.tsx`)와 같은 방식이고, `useState` 를 쓰면 이
+      화면에 여닫는 상태가 적중률 카드와 **두 벌** 생긴다.
+
+      `name` 을 주지 않는다 — 주면 한 장을 펼칠 때 다른 장이 닫힌다(FAQ 는 그걸 노렸다).
+      여기서는 두 경기의 정산을 나란히 놓고 비교하는 것이 자연스럽다.
+    */
+    <details className="group rounded-md bg-n-25 p-4">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 outline-none focus-visible:ring-3 focus-visible:ring-navy">
+        <span>
+          {/*
+            `<h3>` 을 쓰지 않는다. 카드마다 하나씩 붙으면 문서 개요에 스무 개가 끼어들고,
+            `<summary>` 안의 제목은 낭독기에서 "버튼 안의 표제" 로 이상하게 읽힌다.
+          */}
+          <span className="text-h5 block">정산 결과</span>
+          {/*
+            🔴 **받을 것이 없는 정산만 이 줄을 키운다** (S15P21A503-734, 사용자 지시).
+
+            `NO_WINNER`(적중자 0명 · 미지급) · `NO_PAYOUT`(미적중 · 미지급) 두 경우에는 이
+            줄이 **카드에서 유일하게 "왜 0원인가" 를 말하는 자리**다. 전에는 수령 블록에
+            *"미적중 또는 받을 금액이 없는 정산입니다"* 라는 문장이 따로 있었는데, 이 줄과
+            같은 말을 하면서 **이 줄보다 크고 위에 있었다** — 그 문장을 지우고 대신 근거를
+            말하는 이 줄을 키웠다. 그쪽 문장은 둘을 뭉개서 `또는` 으로 말했고, 이 줄은
+            적중자가 없었는지 내가 틀렸는지를 **갈라서** 말한다.
+
+            나머지 정산(`PAYOUT`·`CANCELLED_REFUND`)은 그대로 둔다. 그 카드들은 위 액션 줄의
+            금액이 이미 결론을 말하므로 이 줄이 튀면 볼 곳이 둘이 된다.
+          */}
+          <span
+            className={
+              bet.settlementType === 'NO_WINNER' || bet.settlementType === 'NO_PAYOUT'
+                ? 'mt-1 block text-body font-medium text-n-500'
+                : 'mt-1 block text-body-sm text-n-400'
+            }
+          >
+            {SETTLEMENT_LABELS[bet.settlementType]}
+          </span>
+          {/*
+            🔴 **수령 블록이 있으면 여기서 금액을 말하지 않는다** (S15P21A503-734). 같은
+            `payoutAmount` 를 한 카드에 두 번 찍고 있었다. 결론은 위 블록이 말하고 이 표는
+            "어떻게 그 금액이 나왔나" 만 말한다.
+
+            `claimStatus` 가 `null` 일 때만 남긴다 — 그때는 위 블록이 아예 그려지지 않아 금액을
+            말할 자리가 여기밖에 없다. 지금 목업에서는 거절된 베팅만 `null` 이고 그것은
+            `betStatus !== 'CONFIRMED'` 로 이 함수가 먼저 빠져나가므로 실제로는 안 그려진다.
+            서버가 다른 조합을 주는 배포에서 금액이 통째로 사라지지 않게 두는 안전장치다.
+
+            **접힌 채로도 보여야 하므로 `<summary>` 안에 둔다.**
+          */}
+          {bet.claimStatus !== null ? null : (
+            <span className="text-metric-sm mt-1 block tabular-nums">
+              {settlementAmountLabel(bet)}
+            </span>
+          )}
+        </span>
+        {/* `+` 가 열리면 `×` 가 된다 — 45도 돌리기만 하면 아이콘 두 벌이 필요 없다 (랜딩 FAQ 와 같다). */}
+        <span
+          aria-hidden="true"
+          className="text-h3 shrink-0 text-n-300 transition-transform group-open:rotate-45 motion-reduce:transition-none"
+        >
+          +
+        </span>
+      </summary>
 
       <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-body-sm">
         <div>
@@ -719,52 +1056,115 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
       <p className="mt-1 text-body-sm text-n-400">
         정수 나눗셈으로 생긴 잔여분은 분배되지 않습니다.
       </p>
-    </section>
+      {/*
+        🔴 **기록이 표의 마지막 줄이다** (사용자 지시, 2026-09-17). 해시는 온체인 근거라
+        "어떻게 그 금액이 나왔나" 를 말하는 이 표의 마지막 항목으로 맞다 — 총 풀·수수료가
+        서버 계산이고 해시가 그 계산이 실린 자리를 가리킨다.
+
+        접혀 있으니 **카드에서는 안 보이고 값은 그대로다.** 줄이지 않은 66자를 그대로 두는
+        대신 자리를 옮긴 것이 이 결정의 요점이다.
+      */}
+      <TxRecord bet={bet} />
+    </details>
   )
 }
 
-function ClaimStatusSummary({ bet }: { bet: MyBet }) {
+/**
+ * 카드에서 수령 금액을 말하는 자리는 **여기 하나다** (S15P21A503-734). 전에는 정산 표 머리에도
+ * 같은 `payoutAmount` 가 찍혀 한 카드에 같은 금액이 두 번 나왔다 — 두 번 적혀 있으면 사용자는
+ * 먼저 "왜 두 번인가" 를 찾는다.
+ *
+ * **`payoutAmount` 가 `null` 이면 줄을 그리지 않는다.** 정산 전이 그 경우이고, 그때 할 말은
+ * 금액이 아니라 아래 문구다 — 여기서 `settlementAmountLabel` 을 부르면 "수령 가능액 확인할 수
+ * 없음" 이 되어 값을 못 읽은 것처럼 보인다.
+ */
+function claimAmountLabel(bet: MyBet): string | null {
+  if (bet.payoutAmount === null) return null
+  // 이미 받은 건에 "수령 가능액" 이라고 쓰지 않는다. 시제가 틀린다.
+  if (bet.claimStatus === 'CLAIMED') return `수령 완료액 ${formatPoint(bet.payoutAmount)} P`
+  return settlementAmountLabel(bet)
+}
+
+function ClaimStatusSummary({ bet, claimLabel }: { bet: MyBet; claimLabel: string | undefined }) {
   if (bet.claimStatus === null) return null
 
-  return (
-    <div className="space-y-2" aria-label="수령 상태">
-      <span
-        className={`inline-flex rounded-full px-3 py-1 text-body-sm font-medium ${CLAIM_STATUS_STYLES[bet.claimStatus]}`}
-      >
-        {CLAIM_STATUS_LABELS[bet.claimStatus]}
-      </span>
+  const amountLabel = claimAmountLabel(bet)
 
+  return (
+    /*
+      🔴 **상태 배지가 여기 없다.** 모서리 칩(`CORNER_CHIP`)으로 올라갔다 — 카드마다 같은
+      자리에 있어야 목록을 훑을 때 눈이 한 곳만 본다.
+
+      남은 것은 **금액과 행동**이다. 아래 `ACTION_ROW` 가 그 둘을 한 줄 양 끝에 놓는다.
+    */
+    <div aria-label="수령 상태" className="space-y-2">
       {bet.claimStatus === 'PENDING_SETTLEMENT' ? (
         <p className="text-body-sm text-n-400">경기 결과가 확정되면 수령 가능 금액이 정해집니다.</p>
       ) : null}
 
-      {bet.claimStatus === 'CLAIMABLE' && bet.payoutAmount !== null ? (
-        <p className="text-body-sm tabular-nums text-info">
-          수령 가능액 {formatPoint(bet.payoutAmount)} P
-        </p>
-      ) : null}
-
-      {bet.claimStatus === 'CLAIMING' ? (
+      {bet.claimStatus === 'ACCEPTED' || bet.claimStatus === 'CLAIMING' ? (
         <p className="text-body-sm text-pending">
           수령 요청을 처리하고 있습니다. 온체인 반영을 기다려 주세요.
         </p>
       ) : null}
 
       {bet.claimStatus === 'CLAIMED' ? (
-        <div className="space-y-1 text-body-sm text-success">
-          <p>
-            수령 시각{' '}
-            {bet.claimedAt === null ? '확인할 수 없습니다' : formatDateTime(bet.claimedAt)}
-          </p>
-          {bet.payoutAmount === null ? null : (
-            <p className="tabular-nums">수령 완료액 {formatPoint(bet.payoutAmount)} P</p>
-          )}
-        </div>
+        <p className="text-body-sm text-success">
+          수령 시각 {bet.claimedAt === null ? '확인할 수 없습니다' : formatDateTime(bet.claimedAt)}
+        </p>
       ) : null}
 
-      {bet.claimStatus === 'NOTHING_TO_CLAIM' ? (
-        <p className="text-body-sm text-n-500">미적중 또는 받을 금액이 없는 정산입니다.</p>
-      ) : null}
+      {/*
+        🔴 `NOTHING_TO_CLAIM` 에는 설명 문장을 두지 않는다 (사용자 지시, 2026-09-17).
+
+        *"미적중 또는 받을 금액이 없는 정산입니다"* 가 있었는데 **정산 표 머리가 이미 같은 말을
+        한다** — 게다가 그쪽은 `적중자 0명 · 미지급` / `미적중 · 미지급` 으로 **갈라서** 말하고
+        이 문장은 `또는` 으로 뭉갰다. 덜 정확한 쪽을 지우고 정확한 쪽을 키웠다
+        (`SettlementBreakdown` 의 `<summary>`).
+      */}
+
+      {/*
+        🔴 **금액과 행동을 가운데로 모은다** (S15P21A503-734). **이 카드에서 제일 잘 보여야 할
+        줄이다** (사용자 지시).
+
+        한때 양 끝(`justify-between`)이었다 — `BettingEventCard` 의 마지막 줄이 참여 인원
+        (왼쪽)과 마감(오른쪽)을 그렇게 놓기 때문이다. 그런데 **그 카드에서 양 끝인 두 값은
+        서로 무관한 값**(몇 명 참여했나 / 언제 마감인가)이고, 여기 두 값은 **하나의 일**이다 —
+        `2,375 P` 를 `받는다`. 떼어 놓으면 눈이 카드 폭을 한 번 건너야 하고, 위의 제목·선택지
+        ·시각이 전부 가운데라 이 줄만 양 끝으로 벌어져 축이 어긋났다.
+
+        `gap-x-4` 로 붙여 두면 금액과 버튼이 한 덩어리로 읽힌다.
+
+        `flex-wrap` 은 375px 대비다 — 한 줄에 다 안 들어가면 버튼이 아래로 떨어지고,
+        `justify-center` 라 그때도 가운데에 선다.
+
+        금액은 `text-metric-md`(24px)로 **카드에서 가장 큰 글자**다 — 제목(`text-h3`)이 20px 라
+        경기 이름보다 크다. 의도한 것이다(사용자 지시): 이 화면에 온 이유는 경기 이름을 읽는
+        것이 아니라 **받을 것이 있는지 확인하는 것**이고, 그 값 옆이 카드의 유일한 라임 면이다.
+
+        어느 상태에 버튼이 있는지는 `CLAIM_LINK_LABELS` 한 곳이 정한다. `claimStatus` 는
+        서버가 준 값을 그대로 읽는다.
+      */}
+      {amountLabel === null && claimLabel === undefined ? null : (
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1">
+          {amountLabel === null ? null : (
+            <p className="text-metric-md tabular-nums">{amountLabel}</p>
+          )}
+          {claimLabel === undefined ? null : (
+            <Link
+              className={
+                bet.claimStatus === 'CLAIMABLE' ? CLAIM_PRIMARY_BUTTON : CLAIM_SECONDARY_BUTTON
+              }
+              to={claimPath(bet.eventId)}
+            >
+              {/* 취소 환불에 "배당" 이라고 쓰지 않는다. 받는 것이 원금이라 뜻이 다르다. */}
+              {bet.settlementType === 'CANCELLED_REFUND'
+                ? claimLabel.replace('배당', '환불')
+                : claimLabel}
+            </Link>
+          )}
+        </div>
+      )}
     </div>
   )
 }

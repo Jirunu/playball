@@ -49,6 +49,35 @@ const THROTTLE_ENV = {
   THROTTLE_AI_LIMIT: z.coerce.number().int().min(1).default(5),
   /** AI 질의 측정 구간 (ms) */
   THROTTLE_AI_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+  /**
+   * 댓글 **작성** 허용 횟수 (S15P21A503-723).
+   *
+   * 사람이 손으로 누르는 경로다. 3초에 한 번씩 써도 안 걸리는 값으로 둔다.
+   */
+  THROTTLE_COMMENT_LIMIT: z.coerce.number().int().min(1).default(20),
+  /** 댓글 작성 측정 구간 (ms) */
+  THROTTLE_COMMENT_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
+  /**
+   * 댓글 **조회(폴링)** 허용 횟수 (S15P21A503-723).
+   *
+   * 🔴 **읽기 경로인데 상한을 따로 두는 이유가 있다.** 화면이 **1초마다** 부르므로 뷰어
+   * 한 명이 분당 60회이고, 같은 페이지의 중계 폴링(3초)까지 더하면 **80회**다. 기본 묶음
+   * 120회로는 **같은 공인 IP 를 쓰는 두 명이면 넘긴다** — 추적 단위가 사용자가 아니라
+   * **IP** 이기 때문이다(`ThrottlerGuard` 기본값).
+   *
+   * 400 은 **시연장 6명 × 60회 = 360** 에 여유를 더한 값이다. 더 많은 인원이 한 회선을
+   * 쓰면 이 값을 올려야 한다 — 이 파일 맨 위 주석의 시연 시나리오가 그것이다.
+   *
+   * ⚠️ **기본 묶음(`THROTTLE_DEFAULT_LIMIT`)을 올려서 해결하지 않는다.** 그러면 로그인·
+   * 충전·베팅의 상한까지 함께 풀린다.
+   */
+  THROTTLE_COMMENT_POLL_LIMIT: z.coerce.number().int().min(1).default(400),
+  /** 댓글 조회 측정 구간 (ms) */
+  THROTTLE_COMMENT_POLL_TTL_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .default(60_000),
 } as const;
 
 /**
@@ -115,6 +144,18 @@ export const envSchema = z
     CHAIN_RELAYER_PRIVATE_KEY: z
       .string()
       .regex(/^0x[0-9a-fA-F]{64}$/, '개인키는 0x + 64자 hex 여야 합니다')
+      .optional(),
+    /**
+     * 수수료 회수 지갑 **주소** (S15P21A503-557, `docs/adr/0012-rake-sweep.md`).
+     * `PredictionMarket.sweepRake(to)` 에 넣을 값이다.
+     *
+     * 🔴 **개인키가 아니라 주소다.** 위 둘과 달리 이 지갑은 받기만 하고 아무것도 보내지
+     * 않으므로 서버가 서명할 일이 없다 — 키를 여기 두면 서버 침해 시 회수한 포인트까지
+     * 함께 털린다. 관리자·릴레이어와 다른 계정으로 둔다.
+     */
+    CHAIN_TREASURY_ADDRESS: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
     /**
      * 블록 최종성 확인 블록수. **두 곳이 쓰지만 이제 둘 다 폴백 전용이다**
@@ -347,6 +388,27 @@ export const envSchema = z
      */
     SOFT_PENDING_MAX_COUNT: z.coerce.number().int().min(1).default(5),
     /**
+     * 사용자 한 명이 **하루(KST 달력일)에** 충전할 수 있는 총액 상한
+     * (S15P21A503-648). 매일 00:00 KST 에 0 으로 돌아간다.
+     *
+     * 🔴 위 `SOFT_BALANCE_MAX_PER_USER` 와 **기본값이 같지만 세는 대상이 다르다.**
+     * 저쪽은 *지금 미확정인 Soft* 라 민팅이 확정되면 풀리고, 이쪽은 확정돼도 자정까지
+     * 유지된다. 값이 같다고 한쪽을 지우면 **확정이 빠른 날에 무제한 충전이 열린다.**
+     *
+     * `BIGINT` 컬럼과 비교되는 값이라 읽는 쪽이 `bigint` 로 변환해 쓴다
+     * (`point-transactions.service.ts` 의 `softGrantLimits`).
+     *
+     * ⚠️ **`.max()` 가 붙어 있다.** 2^53 을 넘는 값은 `Number` 단계에서 조용히 반올림된 뒤
+     * bigint 가 되어, 설정한 값과 다른 한도로 돌아간다(감사 CMN-07). 위 두 키에는 아직
+     * 이 방어가 없다 — 별개 결함이라 이 티켓에서 고치지 않았다.
+     */
+    DAILY_CHARGE_MAX_PER_USER: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(100_000),
+    /**
      * 인출 접수 후 이 시간만큼 지나도 `REQUESTED` + `txHash` 가 비어 있으면
      * 전송이 안 나간 것으로 보고 판별에 들어간다 (S15P21A503-199).
      *
@@ -356,9 +418,45 @@ export const envSchema = z
      * *브로드캐스트 직후 아직 채굴 전인 건을 건드리지 않기 위한 여유*일 뿐이라,
      * 틀려도 조용한 오작동으로 이어지지 않는다.
      */
+    /**
+     * 접수된 인출을 릴레이어로 배출하는 주기 (ms, S15P21A503-609).
+     *
+     * 🔴 **서명 마감이 10분이다.** 이 값이 그에 비해 크면 접수가 마감을 넘겨 죽는다 —
+     * 사용자가 다시 서명해야 한다. 초 단위로 둔다.
+     */
+    /**
+     * 접수된 수령을 릴레이어로 배출하는 주기 (ms, S15P21A503-693).
+     *
+     * 🔴 인출과 같은 이유로 초 단위다 — 사용자 서명의 마감이 10분이라, 이 값이 크면
+     * 접수가 마감을 넘겨 죽고 사용자가 다시 서명해야 한다.
+     */
+    CLAIM_SEND_POLL_MS: z.coerce.number().int().min(1000).default(3000),
+    /** 한 배출 틱이 다룰 최대 수령 건수. 체인으로 나가는 속도를 이 값이 정한다 */
+    CLAIM_SEND_BATCH_SIZE: z.coerce.number().int().min(1).default(20),
+    WITHDRAW_SEND_POLL_MS: z.coerce.number().int().min(1000).default(3000),
+    /** 한 배출 틱이 다룰 최대 건수. 체인으로 나가는 속도를 이 값이 정한다 */
+    WITHDRAW_SEND_BATCH_SIZE: z.coerce.number().int().min(1).default(20),
     WITHDRAW_RECOVER_AFTER_MINUTES: z.coerce.number().int().min(1).default(30),
     /** 미전송 인출 복구 루틴 폴링 주기 (ms) */
     WITHDRAW_RECOVERY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    /**
+     * 목록 배당률 조회 **한 번**이 만들 수 있는 `eth_call` 상한
+     * (S15P21A503-641, 감사 CHN-10).
+     *
+     * `fetchOdds` 는 이벤트 × 선택지만큼 `previewOdds` 를 부르는데 **총량에 상한이 없었다.**
+     * 페이지 상한이 100(`MAX_SIZE`)이고 선택지는 최대 255(`@ArrayMaxSize(255)`)라
+     * 한 번의 목록 조회가 **최대 25,500 건**을 만들 수 있었다.
+     *
+     * 넘으면 배당률을 **아예 묻지 않고** 센티널로 응답한다 — 기존 조회 실패 경로와 같은 모양이라
+     * 화면이 새로 배울 것이 없다.
+     *
+     * 🔴 **기본값 200 의 근거**: KBO 승/패 2선택지 × 최대 페이지 100 = 200. 현실의 최대
+     * 페이지를 그대로 덮는다. ethers 기본 배치(`batchMaxCount` 100)로는 POST 2개다.
+     *
+     * ⚠️ **`batchMaxCount` 를 낮추는 것과 다른 처방이다.** 그쪽은 배치를 쪼갤 뿐 총 콜 수를
+     * 줄이지 않아 왕복만 늘어난다 — S15P21A503-472 의 완료 기준과 방향이 반대다.
+     */
+    ODDS_MAX_CALLS: z.coerce.number().int().min(1).default(200),
     /** 화면 마감 여유 마진 (초). 화면 마감 = closesAt - CLOSE_MARGIN_SECONDS */
     CLOSE_MARGIN_SECONDS: z.coerce
       .number({
@@ -386,32 +484,73 @@ export const envSchema = z
     // ⚠️ AI 쪽에는 상한이 없다 — qna_service 의 OpenAI 클라이언트가 timeout 인자를 주지 않아
     // SDK 기본값(600초 + 재시도 2회)으로 돈다. **이 값이 /qna 호출 경로의 유일한 상한이다.**
     AI_TIMEOUT_MS: z.coerce.number().int().default(15000),
-    // 사전 정보 조회(GET /api/pregame) 전용 타임아웃 (S15P21A503-504).
+    // 사전 정보 조회(GET /api/pregame) 전용 타임아웃 (S15P21A503-504 · 값 재산정 -605).
     //
-    // AI_TIMEOUT_MS 와 나눠 둔 이유는 두 호출의 성격이 다르기 때문이다. 사전 정보 한 번은
-    // 순위표 조회 30초 + 최근 5경기 20초 ×2 + 뉴스 2회 + LLM 추출 2회라 15초로도 끝나지
-    // 않는다. 그렇다고 AI_TIMEOUT_MS 를 60초로 올리면 챗봇(S15P21A503-182)이 60초짜리
-    // 사용자 요청이 된다. 한쪽은 백그라운드 잡, 한쪽은 화면이 기다리는 요청이다.
-    AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(60000),
+    // AI_TIMEOUT_MS 와 나눠 둔 이유는 두 호출의 성격이 다르기 때문이다. 이 값을 AI_TIMEOUT_MS
+    // 에 쓰면 챗봇(S15P21A503-182)이 분 단위 사용자 요청이 된다. 한쪽은 백그라운드 잡,
+    // 한쪽은 화면이 기다리는 요청이다.
+    //
+    // 140초 = AI 쪽 상한 합계 120초 + 왕복 여유 20초. AI_SCHEDULE_TIMEOUT_MS(30+5)·
+    // AI_RECAP_TIMEOUT_MS(60+10)와 같은 규칙이다. 120초 내역은 routers/pregame.py 기준
+    // 순위표 30 + 최근 5경기 20×2 + 오늘 경기 조회 10 + /pregame-preview 30 + 뉴스 5×2 이며,
+    // -595(/pregame-preview 추가)와 -607(오늘 경기 중복 조회 제거)이 반영된 값이다.
+    //
+    // ⚠️ LLM 추출 2회는 이 합계에 없다 — 상한이 아예 없기 때문이다. extract_team_info 의
+    // OpenAI 클라이언트에 timeout·max_retries 가 없어 SDK 기본값(600초 · 재시도 2회)으로
+    // 돌고 앱이 한 번 더 재시도해서, 최악이 팀당 3600초 · 양 팀 2시간이다. **이 값이 그
+    // 경로를 끊는 유일한 장치다.**
+    //
+    // 🔴 짧게 잡으면 조용히 잃는다. 사전 정보는 경기당 한 번만 수집되고, 정오 잡과 이벤트
+    // 생성 워커를 합쳐도 실질 기회가 두 번뿐이라(pregame-collect.worker.ts) 여기서 끊긴
+    // 경기는 AI 요약이 빈 채로 굳는다.
+    //
+    // ⚠️ 이 값이 AI_RETRY_MAX_ATTEMPTS 만큼 곱해진다 (S15P21A503-547). 한 경기 최악이
+    // 140×3 + 백오프 6초 = 426초이고, 그 대기는 정오 잡뿐 아니라 **이벤트 생성 워커의 5분
+    // 틱 안에서도** 일어난다. 밀린 틱보다 사전 정보가 비는 쪽이 나쁘다고 보고 그대로 뒀다.
+    AI_PREGAME_TIMEOUT_MS: z.coerce.number().int().default(140000),
     // 경기 일정 조회(GET /api/schedule) 전용 타임아웃 (S15P21A503-490).
     //
     // 위 둘 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(3초)로는 못 끝난다 — AI 가
     // kbo-scraper 를 부를 때 자기 쪽 httpx 타임아웃이 30초라, 스크래퍼가 느린 날은
-    // 3초에서 잘리고 그날 일정이 통째로 빈다. 그렇다고 AI_PREGAME_TIMEOUT_MS(60초, LLM
+    // 3초에서 잘리고 그날 일정이 통째로 빈다. 그렇다고 AI_PREGAME_TIMEOUT_MS(140초, LLM
     // 추출용)를 쓰면 이름이 거짓말이 되고 한쪽을 조정할 때 다른 쪽이 딸려 움직인다.
     // 35초 = 저쪽 30초 + 왕복 여유.
     AI_SCHEDULE_TIMEOUT_MS: z.coerce.number().int().default(35000),
     // 경기 복기 생성(POST /api/recap) 전용 타임아웃 (S15P21A503-494).
     //
     // 앞의 셋 어느 쪽도 재사용할 수 없다. AI_TIMEOUT_MS(15초)·AI_SCHEDULE_TIMEOUT_MS(35초)로는
-    // 못 끝나고, 남는 AI_PREGAME_TIMEOUT_MS(60초)는 **AI 자신의 상한과 같은 값이다** —
-    // routers/recap.py 가 httpx 30초짜리 호출을 둘 연달아 한다(박스스코어 → 복기 생성).
-    // 60초를 걸면 AI 가 502 를 돌려주기 직전에 BE 가 먼저 끊어, 로그에 남는 실패 원인이
-    // 타임아웃으로 뭉개진다.
+    // 못 끝난다 — routers/recap.py 가 httpx 30초짜리 호출을 둘 연달아 한다(박스스코어 →
+    // 복기 생성). 남는 AI_PREGAME_TIMEOUT_MS(140초)는 이름이 거짓말이 되고 한쪽을 조정할 때
+    // 다른 쪽이 딸려 움직인다 — AI_SCHEDULE_TIMEOUT_MS 와 같은 이유다.
     //
-    // ⚠️ 이 잡은 **재시도하지 않는다.** 실패한 경기는 요약 없이 그대로 남고 로그가 유일한
-    // 흔적이라, 실패 원인이 구분되는 데 값을 치를 이유가 있다. 70초 = 저쪽 60초 + 왕복 여유.
+    // 📝 S15P21A503-605 이전에는 이유가 하나 더 있었다. 그때 AI_PREGAME_TIMEOUT_MS 가 60초로
+    //    **AI 자신의 상한과 같은 값**이라, 그것을 쓰면 AI 가 502 를 돌려주기 직전에 BE 가
+    //    먼저 끊어 실패 원인이 타임아웃으로 뭉개졌다. 140초로 올라가 그 문제는 없어졌다.
+    //
+    // ⚠️ 이 값이 AI_RETRY_MAX_ATTEMPTS 만큼 곱해진다 (S15P21A503-546). 70초 = 저쪽 60초 +
+    // 왕복 여유이고, 한 경기 최악이 70×3 + 백오프 6초 = 216초다.
     AI_RECAP_TIMEOUT_MS: z.coerce.number().int().default(70000),
+    // AI 수집 잡이 한 호출을 최대 몇 번 시도하는가 (S15P21A503-546).
+    //
+    // 1 이면 재시도하지 않는다 — S15P21A503-546 이전의 동작이다. 복기 수집은 후보 조건이
+    // "어제 경기 중 요약이 없는 것" 이라 자정이 지나면 그 경기는 영영 후보가 아니고,
+    // 🔴 한 번 실패하면 되살릴 경로가 ai_contents 에 손으로 INSERT 하는 것뿐이었다.
+    //
+    // 일정 수집(-545)은 대가가 다르다 — 06시 호출이 실패하면 kbo_games 에 그날 줄이 없어
+    // 이벤트 생성 워커(-491)의 후보가 0건이 되고 🔴 **그날 베팅이 하나도 안 열린다.**
+    //
+    // ⚠️ 잡별로 나누지 않았다. **AI 수집 호출 네 자리가 전부 이 값을 쓴다** — 일정 수집 잡의
+    // 06시 호출과 복기 수집 잡의 일정 호출(-545), 복기 생성(-546), 사전 정보 수집(-547).
+    //
+    // 일정 호출은 한 회차 최악이 35초(`AI_SCHEDULE_TIMEOUT_MS`) × 3 + 백오프 6초 = 111초다.
+    // 가장 긴 것은 사전 정보로 경기당 426초다 (`AI_PREGAME_TIMEOUT_MS` 주석).
+    AI_RETRY_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3),
+    // 재시도 사이의 첫 대기 (ms). 시도마다 2배가 된다 (S15P21A503-546).
+    //
+    // 기본값 2000 이면 2초 → 4초다. 이 값이 노리는 것은 스크래퍼·LLM 의 순간 장애를 넘기는
+    // 것이지 **AI 컨테이너가 다시 뜨는 시간이 아니다.** 저쪽이 통째로 내려가 있으면 회차
+    // 안의 재시도로는 못 넘기고, 스케줄러의 부팅 보충 실행이 맡는다.
+    AI_RETRY_BASE_DELAY_MS: z.coerce.number().int().min(0).default(2000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {

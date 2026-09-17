@@ -65,7 +65,11 @@ class FakeChain implements ChainPort {
     this.results.set(optionIndex, result);
   }
 
+  /** 블록 번호를 몇 번 물었나. 견적 캐시(S15P21A503-472)를 여기서 본다 */
+  blockNumberCalls = 0;
+
   getLatestBlockNumber(): Promise<bigint> {
+    this.blockNumberCalls += 1;
     if (this.failing) return Promise.reject(new Error('RPC 끊김'));
     return Promise.resolve(BLOCK);
   }
@@ -201,6 +205,65 @@ describe('BetsService.getPayoutQuote', () => {
         blockTag: BLOCK,
       },
     ]);
+  });
+
+  /**
+   * 🔴 **연타해도 블록 번호는 한 번만 묻는다** (S15P21A503-472, 감사 BET-14).
+   *
+   * 견적 한 번에 RPC 왕복이 둘이고 이 경로는 **금액 한 글자마다** 불린다. 캐시가 없으면
+   * 타자 수만큼 `eth_blockNumber` 가 나간다.
+   *
+   * `previewOdds` 는 **매번 불려야 한다** — 금액이 바뀌면 답이 달라지므로 그쪽을 캐시하면
+   * 틀린 견적이 나온다. 그래서 둘을 함께 단언한다.
+   */
+  it('🔴 금액을 연달아 바꿔도 블록 번호는 한 번만 묻는다', async () => {
+    const { service, chain, groupBy } = createService();
+    seedSnapshotA(chain, groupBy);
+
+    for (const amount of ['1000', '2000', '3000']) {
+      await service.getPayoutQuote({ eventId: '12', optionIndex: 0, amount });
+    }
+
+    expect(chain.blockNumberCalls).toBe(1);
+    expect(chain.previewCalls).toHaveLength(3);
+    // 캐시된 번호가 **실재한 블록**이라 풀과 번호가 어긋나지 않는다.
+    expect(chain.previewCalls.map((c) => c.blockTag)).toEqual([
+      BLOCK,
+      BLOCK,
+      BLOCK,
+    ]);
+  });
+
+  /**
+   * 🔴 **실패는 캐시에 남기지 않는다** (S15P21A503-472).
+   *
+   * 남기면 RPC 가 한 번 끊긴 것이 TTL 내내 **모든 견적을 막는다.** 체인이 돌아온 뒤 곧바로
+   * 다시 물어야 한다 — `rpc-chain.adapter.ts` 의 배포 검증 캐시가 같은 이유로
+   * *"성공만 캐시한다"* 를 택했다(S15P21A503-452).
+   */
+  it('🔴 블록 번호 조회가 실패하면 그 실패를 캐시하지 않는다', async () => {
+    const { service, chain, groupBy } = createService();
+    seedSnapshotA(chain, groupBy);
+
+    chain.failing = true;
+    const failed = await service.getPayoutQuote({
+      eventId: '12',
+      optionIndex: 0,
+      amount: '5000',
+    });
+    expect(failed.available).toBe(false);
+
+    // 체인이 돌아왔다. 실패가 캐시돼 있으면 여기서도 견적이 안 나온다.
+    chain.failing = false;
+    const recovered = await service.getPayoutQuote({
+      eventId: '12',
+      optionIndex: 0,
+      amount: '5000',
+    });
+
+    expect(recovered.available).toBe(true);
+    expect(recovered.oddsBlockNumber).toBe(BLOCK.toString());
+    expect(chain.blockNumberCalls).toBe(2);
   });
 
   it('확정 베팅만 합친다', async () => {

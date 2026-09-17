@@ -13,17 +13,17 @@
 릴레이어 스케줄러(`RelayerScheduler`)는 설정된 주기(`RELAYER_POLL_MS`, 기본값 1초)마다 `processBatches` 파이프라인을 실행합니다. 한 틱당 아래 5단계를 순차적으로 수행합니다.
 
 ```text
-① expireStaleBets              접수 후 장기 방치된 베팅 만료 및 환불
+① expireStaleBets              접수 후 장기 방치된 베팅 거절 및 예약 해제
 ② closeExpiredEvents           화면 마감 시각 도달 이벤트 CLOSED 전이
 ③ drainClosedEventsBatches     마감 이벤트의 잔여 대기 베팅 즉시 연속 강제 플러시
 ④ recoverStaleSubmittedBatches  장기 미채굴 SUBMITTED 배치 영수증 확인 및 복구
 ⑤ planAndSubmitBatch           일반 대기 베팅 배치 편성 및 온체인 전송
 ```
 
-1. **`expireStaleBets`**: 서명 만료일시가 지나도록 제출되지 못하고 장기 방치된 PENDING 베팅을 `EXPIRED`로 처리하고 가예치 포인트를 즉시 환불합니다.
+1. **`expireStaleBets`**: 서명 만료일시가 지나도록 제출되지 못하고 장기 방치된 `QUEUED` 베팅을 `REJECTED`(`failReason = DEADLINE_EXPIRED`)로 처리하고 **잡아 둔 예약을 해제**합니다. 🔴 **증액이 아니다** — 전송된 적이 없으므로 토큰이 나간 적도 없고, 되돌릴 차감도 없습니다. 예약이 풀리면서 가용액이 돌아오는 것입니다.
 2. **`closeExpiredEvents`**: 화면 마감 시각(`closesAt - CLOSE_MARGIN_SECONDS`)에 도달한 이벤트를 `CLOSED` 상태로 전이하여 추가 베팅 유입을 차단합니다.
 3. **`drainClosedEventsBatches`**: 마감된 이벤트에 걸려 있는 잔여 대기 베팅들은 마감 후 더 이상 들어올 베팅이 없으므로, 배치 크기 임계치(`RELAYER_BATCH_SIZE`)를 기다리지 않고 즉시 연속으로 강제 플러시 제출합니다.
-4. **`recoverStaleSubmittedBatches`**: 전송 후 일정 시간 이상 채굴되지 않은 `SUBMITTED` 배치의 영수증을 `relayer-tx` 포트로 조회하여, Revert된 경우 `FAILED`로 전이하고 포함된 베팅들을 환불 처리합니다.
+4. **`recoverStaleSubmittedBatches`**: 전송 후 일정 시간 이상 채굴되지 않은 `SUBMITTED` 배치의 영수증을 `relayer-tx` 포트로 조회하여, Revert된 경우 `FAILED`로 전이하고 포함된 베팅들을 **배치에서 떼어 대기열(`QUEUED`)로 환원**합니다. 🔴 **환불이 아니다** — 베팅은 살아 있고 **예약도 그대로 잡혀 있어** 다음 틱에 다시 편성됩니다.
 5. **`planAndSubmitBatch`**: 일반 대기 베팅들을 모아 배치 크기(`RELAYER_BATCH_SIZE`)에 도달했거나 최대 대기 시간(`RELAYER_MAX_WAIT_MS`)을 초과한 경우 새 배치를 생성하고 온체인으로 전송합니다.
 
 ---
@@ -33,7 +33,7 @@
 배치(`TxBatch`)는 아래 상태 머신에 따라 엄격히 전이됩니다.
 
 ```text
-[ 대기열 PENDING 베팅들 ]
+[ 대기열 QUEUED 베팅들 ]
           │
           ▼
      ┌──────────┐
@@ -48,7 +48,7 @@
           │ 체인 정상 채굴             │ Revert 또는 장기 실패
           ▼                          ▼
     ┌───────────┐              ┌──────────┐
-    │ CONFIRMED │              │  FAILED  │ (베팅 실패/환불)
+    │ CONFIRMED │              │  FAILED  │ (배치 실패 / 대기열 환원)
     └───────────┘              └──────────┘
 ```
 
@@ -66,7 +66,7 @@
 서버가 비정상 종료(크래시, 배포 재기동 등)되었을 때, 트랜잭션 전송 전에 `BUILDING` 상태로 멈춘 고아 배치가 존재할 수 있습니다.
 
 - `RelayerScheduler.onModuleInit()` 시점에 `recoverBuildingBatchesOnBoot()`를 가장 먼저 실행합니다.
-- `BUILDING` 상태의 배치를 즉시 해체하고, 해당 배치에 묶여 있던 베팅 항목들을 다시 대기 상태(`PENDING`)로 안전하게 환원시킵니다.
+- `BUILDING` 상태의 배치를 즉시 해체하고, 해당 배치에 묶여 있던 베팅 항목들을 다시 대기 상태(`QUEUED`)로 안전하게 환원시킵니다.
 - `SUBMITTED` 배치는 체인 노드에 이미 날아갔을 가능성이 있으므로 건드리지 않고, 정기 복구기(`recoverStaleSubmittedBatches`)가 온체인 영수증을 확인한 후 확정 또는 실패로 처리합니다.
 
 ---

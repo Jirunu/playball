@@ -1,4 +1,8 @@
-import { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from '@/features/point-charge/model/types'
+import {
+  CHARGE_AMOUNT_MAX,
+  CHARGE_AMOUNT_MIN,
+  CHARGE_AMOUNT_STEP,
+} from '@/features/point-charge/model/types'
 
 /**
  * 금액 표시·검증. 아무것도 import 하지 않는 순수 함수만 둔다(상수 제외).
@@ -54,7 +58,21 @@ export function checkAmount(raw: string): AmountCheck {
     }
   }
 
-  // 문자열로 되돌린다. "01000" 을 "1000" 으로 정규화해 쿼리·요청에 실리는 값과 화면 표시를
+  /*
+    만 단위만 받는다 (S15P21A503-666).
+
+    충전 화면에는 **직접 입력칸이 없고** 프리셋 버튼 누적으로만 금액을 만들므로, 그쪽에서는
+    이 검사에 걸릴 값이 애초에 생기지 않는다. 이 줄이 필요한 자리는 **확인 화면**이다 —
+    쿼리 문자열로 금액을 받아(`?amount=15000`) 사용자가 주소창에서 직접 고칠 수 있다.
+  */
+  if (amount % BigInt(CHARGE_AMOUNT_STEP) !== 0n) {
+    return {
+      kind: 'INVALID',
+      reason: `${formatAmount(CHARGE_AMOUNT_STEP)} P 단위로만 충전할 수 있습니다.`,
+    }
+  }
+
+  // 문자열로 되돌린다. "010000" 을 "10000" 으로 정규화해 쿼리·요청에 실리는 값과 화면 표시를
   // 맞춘다. 백엔드도 앞자리 0 을 400 으로 막는다(`/^[1-9][0-9]*$/`).
   return { kind: 'VALID', amount: amount.toString() }
 }

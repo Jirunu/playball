@@ -4,7 +4,9 @@
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { KboGameStatus } from '@app/shared';
+import { retryAiCall, type AiRetryOptions } from '../../clients/ai/ai-retry';
 import {
   AI_PORT,
   AiError,
@@ -15,7 +17,9 @@ import {
   RESULT_SUMMARY_TYPE,
   resultSummaryContentSchema,
 } from '../../common/ai-content-types';
+import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { kstCalendarDate, kstDateString } from '../../common/time/kst';
 import { Prisma } from '../../generated/prisma/client';
 
 /** 한 번 실행한 결과. 스케줄러가 로그를 남길지 판단하는 데 쓴다. */
@@ -28,7 +32,6 @@ export interface ResultSummaryCollectResult {
   failed: number;
 }
 
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 복기를 만들 수 있는 유일한 상태. 일정 응답으로만 판정한다 (머리말 참고). */
@@ -40,8 +43,9 @@ const FINISHED: KboGameStatus = 'FINISHED';
  * ## 왜 `kbo_games.status` 를 보지 않는가
  *
  * **그걸로 고르면 대상이 0건이다.** 일정 수집 잡(-490)은 06시에 **그날 날짜만** 받고 지난
- * 날짜를 다시 받지 않는다(`schedule-collect.worker.ts` 의 `kstDateString(now)`). 그래서 저녁에
- * 경기가 끝나도 그 줄은 `SCHEDULED` 로 남고, 아무도 `FINISHED` 로 갱신하지 않는다.
+ * 날짜를 다시 받지 않는다(`schedule-collect.worker.ts` 가 `kstDateString(now)` 로 오늘만
+ * 조회한다). 그래서 저녁에 경기가 끝나도 그 줄은 `SCHEDULED` 로 남고, 아무도 `FINISHED` 로
+ * 갱신하지 않는다.
  *
  * 그래서 **후보는 DB 에서 고르고, 종료 여부와 점수는 일정 응답으로 판정한다.**
  *
@@ -65,30 +69,58 @@ const FINISHED: KboGameStatus = 'FINISHED';
  * 정보라 정산을 기다릴 이유가 없다. 정산 API 경로에 매달지 않는 이유는 따로 있다 — 그 API 는
  * 온체인 전송 접수증만 돌려주는 자리라 수 초짜리 호출을 얹을 수 없다.
  *
- * ## 재시도하지 않는다 (2026-09-11 결정)
+ * ## AI 호출만 같은 회차에서 재시도한다 (S15P21A503-546)
  *
- * 한 번 실패한 경기는 요약 없이 남는다. 그 대가로 **대상이 "어제 하루" 로 고정되어 일정
- * 호출이 1회로 끝난다.** 그래서 **로그가 유일한 흔적**이고, 건너뛴 이유를 경기 단위로 남기는
- * 것이 그만큼 중요하다.
+ * 원래는 재시도가 없었다(2026-09-11 결정). 한 번 실패한 경기는 요약 없이 남는데, **후보
+ * 조건이 "어제 경기" 라 자정이 지나면 영영 후보가 아니어서** 되살릴 경로가 `ai_contents` 에
+ * 손으로 INSERT 하는 것뿐이었다.
  *
- * 스케줄러의 부팅 보충 실행은 이 결정과 어긋나지 않는다. 후보 조건이 *"요약이 없는 경기"* 라
+ * 지금은 `createRecap` 실패를 지수 백오프로 다시 시도한다(`clients/ai/ai-retry.ts`).
+ * **늘어나는 것은 실패한 경기의 재호출뿐이다** — 대상이 "어제 하루" 로 고정된다는 전제는
+ * 그대로다.
+ *
+ * ## 일정 호출도 같은 장치로 감싼다 (S15P21A503-545)
+ *
+ * -546 은 *"일정 호출이 1회로 끝난다"* 는 -494 의 전제를 건드리지 않기로 하고 그 호출을
+ * 맨몸으로 두었다. 그런데 🔴 **그게 이 회차의 급소다** — 이 잡의 `fetchSchedule` 은 단순히
+ * 종료 여부만 보는 게 아니라 **최종 점수의 유일한 출처다**(`kbo_games` 에 점수 칸이 없다).
+ * 한 번 실패하면 후보를 아무리 골라 놓았어도 `createRecap` 을 **한 번도 못 부른다.**
+ *
+ * 그래서 일정 호출도 같은 `retryAiCall` 로 감싼다. **회차당 1회라는 전제는 유지된다** —
+ * 성공하면 여전히 한 번이고, 늘어나는 것은 실패했을 때의 재호출뿐이다. 끝내 실패하면
+ * 여전히 회차를 통째로 포기한다 — 그 응답이 없으면 어느 경기도 판정할 수 없기 때문이다.
+ *
+ * ⚠️ **AI 호출 실패만 재시도 대상이다.** 아직 안 끝난 경기 · 점수 없음 · 일정에 없음은 다시
+ * 불러도 같은 답이라 그대로 건너뛴다(`toFinalScores`). 그 경기들에는 여전히 **로그가 유일한
+ * 흔적**이고, 건너뛴 이유를 경기 단위로 남기는 것이 그만큼 중요하다.
+ *
+ * 스케줄러의 부팅 보충 실행은 이것과 별개로 남는다. 후보 조건이 *"요약이 없는 경기"* 라
  * 대상도 호출 횟수도 늘지 않고, 채워진 뒤에는 후보 0건으로 끝나 AI 를 아예 부르지 않는다.
  */
 @Injectable()
 export class ResultSummaryCollectWorker {
   private readonly logger = new Logger(ResultSummaryCollectWorker.name);
 
+  /** AI 호출 하나의 인내심. 일정·복기 두 호출이 같은 값을 쓴다 (S15P21A503-545). */
+  private readonly retry: AiRetryOptions;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(AI_PORT) private readonly ai: AiPort,
-  ) {}
+    config: ConfigService<Env, true>,
+  ) {
+    this.retry = {
+      maxAttempts: config.get('AI_RETRY_MAX_ATTEMPTS', { infer: true }),
+      baseDelayMs: config.get('AI_RETRY_BASE_DELAY_MS', { infer: true }),
+    };
+  }
 
   /**
    * 한 번 실행한다.
    *
    * **한 경기의 실패가 나머지를 막지 않는다.** 경기마다 따로 잡고 다음으로 넘어간다.
-   * 다만 **일정 호출이 실패하면 회차를 통째로 포기한다** — 그 응답이 없으면 어느 경기도
-   * 판정할 수 없어, 경기마다 같은 실패를 반복해 봐야 로그만 늘어난다.
+   * 다만 **일정 호출이 재시도까지 소진하면 회차를 통째로 포기한다** — 그 응답이 없으면
+   * 어느 경기도 판정할 수 없어, 경기마다 같은 실패를 반복해 봐야 로그만 늘어난다.
    *
    * @param now 판정 기준 시각. 테스트가 주입한다
    */
@@ -119,7 +151,16 @@ export class ResultSummaryCollectWorker {
     if (games.length === 0) return { collected: 0, skipped: 0, failed: 0 };
 
     const date = kstDateString(yesterday);
-    const schedule = await this.ai.fetchSchedule({ date });
+    // 🔴 이 호출이 최종 점수의 유일한 출처다 (S15P21A503-545). 머리말 참고.
+    const schedule = await retryAiCall(
+      () => this.ai.fetchSchedule({ date }),
+      this.retry,
+      (attempt, delayMs, error) =>
+        this.logger.debug(
+          `경기 일정 조회 재시도 — ${date} ${attempt}회차 실패, ${delayMs}ms 뒤 다시 시도 ` +
+            `(${error.message})`,
+        ),
+    );
     const finals = new Map(
       schedule.games.map((game) => [
         teamKey(game.awayTeam, game.homeTeam),
@@ -156,7 +197,9 @@ export class ResultSummaryCollectWorker {
    * 일정 응답에서 최종 점수를 꺼낸다. 복기를 만들 수 없으면 `null` 이다.
    *
    * 🔴 **점수가 없으면 0 으로 메우지 않는다.** 0:0 짜리 복기가 만들어지면 이벤트당 한 번만
-   * 쓰이는 줄에 틀린 내용이 영구 저장되고, 재시도가 없어 고칠 기회도 없다.
+   * 쓰이는 줄에 틀린 내용이 영구 저장된다. **S15P21A503-546 의 재시도가 이것을 구해 주지
+   * 않는다** — 재시도는 AI 호출 실패를 다시 부르는 것이고, 저장에 성공한 틀린 줄은 후보
+   * 조건에서 빠져 덮어쓸 경로가 없다.
    *
    * 상태와 점수를 **둘 다** 본다. 스크래퍼에서 `완료` 는 점수 유무에서 파생되므로 사실상 같은
    * 조건이지만(`ai.port.ts` 의 `awayScore` 주석), 한쪽이 어긋나는 날 대가가 위와 같다.
@@ -212,12 +255,24 @@ export class ResultSummaryCollectWorker {
     if (eventId === null) return 'failed';
 
     try {
-      const recap = await this.ai.createRecap({
-        gameDate: date,
-        awayTeam: game.awayTeam,
-        homeTeam: game.homeTeam,
-        ...scores,
-      });
+      // ⚠️ 재시도가 감싸는 것은 **AI 호출 하나뿐이다.** 아래의 zod 검증과 INSERT 는 다시
+      // 해도 결과가 같고(형식 불일치 · P2002), 여기 묶으면 그것들까지 세 번씩 돈다.
+      const recap = await retryAiCall(
+        () =>
+          this.ai.createRecap({
+            gameDate: date,
+            awayTeam: game.awayTeam,
+            homeTeam: game.homeTeam,
+            ...scores,
+          }),
+        this.retry,
+        (attempt, delayMs, error) =>
+          // 끝내 실패한 경기만 warn 으로 남긴다 (완료 기준). 넘긴 실패는 debug 다.
+          this.logger.debug(
+            `경기 복기 재시도 — ${label} ${attempt}회차 실패, ${delayMs}ms 뒤 다시 시도 ` +
+              `(${error.message})`,
+          ),
+      );
 
       // 어댑터가 이미 검증한 값이라 형식이 어긋날 리 없지만, **읽는 쪽이 파싱에 실패하면
       // 500 이 나고 그 줄은 고칠 기회가 없다** (S15P21A503-492 의 `getResultSummary`).
@@ -247,7 +302,8 @@ export class ResultSummaryCollectWorker {
         return 'skipped';
       }
 
-      // 다시 시도하지 않으므로 이 줄이 그 경기에 요약이 없는 유일한 이유가 된다.
+      // 재시도를 소진했거나(AiError) 재시도 대상이 아닌 실패다. 이 줄이 그 경기에 요약이
+      // 없는 유일한 흔적이 된다.
       this.logger.warn(
         `경기 복기 생성 실패 — eventId=${eventId.toString()} ${label} ` +
           (error instanceof AiError ? error.message : String(error)),
@@ -260,21 +316,4 @@ export class ResultSummaryCollectWorker {
 /** 일정 응답과 DB 줄을 맞추는 키. 팀명은 양쪽 다 스크래퍼 원본 그대로라 변환이 없다. */
 function teamKey(awayTeam: string, homeTeam: string): string {
   return `${awayTeam}|${homeTeam}`;
-}
-
-/** KST 달력 날짜를 `@db.Date` 비교용 UTC 자정 값으로 만든다. */
-function kstCalendarDate(at: Date): Date {
-  const shifted = new Date(at.getTime() + KST_OFFSET_MS);
-  return new Date(
-    Date.UTC(
-      shifted.getUTCFullYear(),
-      shifted.getUTCMonth(),
-      shifted.getUTCDate(),
-    ),
-  );
-}
-
-/** KST 달력 날짜를 `YYYY-MM-DD` 로. AI 의 `date` 파라미터와 복기 요청이 이걸 공유한다. */
-function kstDateString(at: Date): string {
-  return new Date(at.getTime() + KST_OFFSET_MS).toISOString().slice(0, 10);
 }

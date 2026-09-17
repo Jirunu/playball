@@ -10,15 +10,24 @@
 ## 구현된 모듈 목록
 
 ### 1. `auth` (인증 및 계정 관리)
-- **책임**: 회원가입, 로그인/로그아웃, 지갑 소유권 증명, JWT 세션 쿠키 발급 및 인가 가드 제공.
+- **책임**: 회원가입, 로그인/로그아웃, 지갑 소유권 증명, **Bearer 액세스 토큰** 발급 및 인가 가드 제공.
 - **주요 엔드포인트** (`/api/v1/auth`):
-  - `POST /check-duplicate`: 로그인 ID 및 닉네임 중복 확인
-  - `POST /wallet-challenge`: 지갑 서명 검증용 일회성 난수 챌린지 발급
-  - `POST /wallet-challenge/verify`: 서명 검증 및 임시 토큰 발급
-  - `POST /signup`: 일반 회원가입 (비밀번호 scrypt 해싱)
-  - `POST /login`: 로그인 및 HTTP-only JWT 쿠키 발급
-  - `POST /logout`: 쿠키 만료를 통한 로그아웃
-  - `GET /me`: 현재 로그인된 사용자 기본 세션 정보 확인
+  - `GET /availability`: 아이디·닉네임 사용 가능 여부 확인
+  - `POST /wallet-nonce`: 지갑 소유권 챌린지 발급 (**200** — 저장소 없는 stateless 논스)
+  - `POST /sign-up`: 회원가입 (비밀번호 scrypt 해싱). 이용약관·개인정보 수집이용 **동의가 필수**이고
+    `user_consents` 에 사용자와 같은 트랜잭션으로 기록된다 (S15P21A503-722)
+  - `POST /log-in`: 로그인 (**200**). 응답의 `accessToken` 을 이후 요청에 쓴다
+  - `POST /log-out`: 로그아웃 (**200**, 인증 필요)
+  - `GET /session`: 세션 조회 (인증 필요)
+- 🔴 **토큰은 쿠키가 아니라 `Authorization: Bearer <accessToken>` 헤더다.** 브라우저가
+  자동으로 붙여 주지 않으므로 **클라이언트가 직접 실어야 한다.** `auth/` 와 `common/guards/`
+  어디에도 쿠키를 다루는 코드가 없다.
+- **가드 동작**: `JwtAuthGuard` 가 `APP_GUARD` 로 **전역 적용**된다. 그래서 기본값이
+  *"인증 필요"* 이고, 열어 두려면 `@Public()` 을 붙인다 — 위 목록에서 `availability` ·
+  `wallet-nonce` · `sign-up` · `log-in` 넷이 그렇다. **빠뜨리면 닫히는 쪽으로 실패한다.**
+- 🔴 **로그아웃은 토큰을 지우지 않는다.** 서버가 `users.tokenVersion` 을 1 올려 **이전에
+  발급된 토큰을 전부 무효화**한다(`auth.service.ts` 의 `logOut`). 클라이언트가 들고 있는
+  문자열 자체는 그대로이므로 **클라이언트도 버려야 한다.**
 
 ### 2. `betting-events` (예측 이벤트 관리)
 - **책임**: 예측 경기 이벤트의 공개 조회 및 관리자 오프체인 이벤트 생성/결과 확정·취소 체인 제출.
@@ -39,8 +48,8 @@
 - **주요 엔드포인트**:
   - `POST /api/v1/claims/intents`: 지갑이 서명할 EIP-712 `Claim` 문서 발급. **DB 에 아무것도 쓰지 않는다** (200). 논스도 남기지 않는다
   - `POST /api/v1/claims`: 서명 검증 후 릴레이어가 `claimFor` 를 **단건** 전송. **202** — 접수증만 돌려준다. **배치를 거치지 않는다**
-  - `GET /api/v1/me/claims`: 체결된 내 베팅 전부를 `claimStatus` 5종과 함께 조회. 화면 진입 시 1회
-  - `GET /api/v1/me/claims/:eventId`: 같은 항목의 단건. **확정 폴링 전용**(3초 간격 / 60초 상한)
+  - `GET /api/v1/users/:userId/claims`: 체결된 내 베팅 전부를 `claimStatus` 5종과 함께 조회. 화면 진입 시 1회
+  - `GET /api/v1/users/:userId/claims/:eventId`: 같은 항목의 단건. **확정 폴링 전용**(3초 간격 / 60초 상한)
 - **불변식**: 이 모듈이 DB 에 쓰는 것은 `bets.claimTxHash` **하나뿐**이다. `claimedAt` 과
   `users.hardBalance` 는 인덱서가 온체인 `Claimed` / `Refunded` 로그를 보고 쓴다(불변식 2).
   상금은 체인에서 지갑으로 실제 들어온 토큰이라 Soft 를 거치지 않는다(S15P21A503-355).
@@ -52,9 +61,38 @@
   `BetsService` 도 릴레이어를 주입받을 수 있게 되어 그 경계가 무너진다.
 
 ### 4. `users` (사용자 프로필)
-- **책임**: 로그인한 사용자의 상세 프로필 및 포인트 잔액 조회.
-- **주요 엔드포인트** (`/api/v1/users`):
-  - `GET /me`: 사용자 프로필, 지갑 주소, 현재 보유 포인트 잔액 조회
+- **책임**: 로그인한 사용자의 상세 프로필 및 포인트 잔액·마일리지 적립 내역 조회.
+- **주요 엔드포인트**:
+  - `GET /api/v1/users/:userId`: 사용자 프로필과 지갑 주소
+  - `GET /api/v1/users/:userId/balance`: 포인트 잔액
+  - `GET /api/v1/users/:userId/mileage-grants`: 마일리지 적립 내역
+- 🔴 **`/me` 가 아니라 `:userId` 다** (S15P21A503-409). 남의 id 를 넣으면 `SelfOnlyGuard`
+  (`app.module.ts` 의 `APP_GUARD`)가 막는다 — **경로가 열려 있는 것이 아니라 가드가 잠근다.**
+
+### 5. `chatbot` (경기 상세 밖 고정 질문)
+- **책임**: 경기 상세가 아닌 화면의 챗봇이 받을 고정 질문 목록과 그 답변.
+- **주요 엔드포인트**:
+  - `GET /api/v1/chatbot/questions`: 고정 질문 목록. **라벨만** 주고 배열 순서가 곧 화면 표시 순서다
+  - `GET /api/v1/chatbot/questions/:id`: 그 질문의 답변. `{ answer, links[] }` 이고 **문장이 완성된 채로** 나간다. 개인 데이터가 실려 `Cache-Control: private, no-store` 로 응답한다. 🔴 **`links` 는 개수를 가정하면 안 된다** — 열린 경기·응모는 **항목마다 버튼 하나**가 붙어 최대 6개다(S15P21A503-676)
+- 🔴 **AI 를 부르지 않는다.** 이름이 챗봇이지만 LLM 이 관여하지 않는다 — 자유 질의응답은
+  `betting-events` 의 `POST /betting-events/:id/ai-questions` 이고 **경기 상세에서만** 된다.
+  화면별 역할 분리는 [`fe/docs/chatbot-screen-modes.md`](../../../fe/docs/chatbot-screen-modes.md) §2 에 있다.
+- 질문은 테이블 없이 소스 상수다(`chatbot.questions.ts`). 목록에 없는 `:id` 는 404 가 아니라
+  **400** 이다 — 있다가 없어지는 상태가 존재하지 않아서다.
+- 🔴 **다른 모듈의 서비스를 거치지 않고 Prisma 로 직접 읽는다**(`no-cross-module-import`).
+  그래서 *"참여 가능"* · *"응모 가능"* 판정이 `betting-events` · `raffle-events` 와 **두 벌로
+  존재한다** — 저쪽 기준이 바뀌면 여기는 조용히 갈라진다.
+
+### 6. `comments` (베팅 이벤트 댓글)
+- **책임**: 베팅 이벤트 상세의 댓글 조회·작성·본인 삭제. **전부 오프체인**이고 체인 의존이 없다.
+- **주요 엔드포인트**:
+  - `GET /api/v1/betting-events/:eventId/comments`: 댓글 목록 조회 (**공개**). 한 라우트가 세 모드를 겸하고 **`after`/`before` 의 유무만으로** 갈린다 — 없으면 최초 진입, `after` 면 폴링(지워진 id 를 `deletedIds` 로 함께 준다), `before` 면 이전 댓글 더 보기
+  - `POST /api/v1/betting-events/:eventId/comments`: 댓글 작성 (**201**, 로그인 필요). 부적절한 표현은 **400 `COMMENT_PROFANITY_DETECTED`** 이고 저장되지 않는다
+  - `DELETE /api/v1/comments/:commentId`: 내 댓글 삭제 (**204**). **소프트 삭제**라 행은 남고 `deletedAt` 만 찍힌다
+- 🔴 **`page`/`size` 페이지네이션이 아니다** (`api_convention` §7 예외). 새 댓글이 계속 앞에 꽂히는 목록이라 offset 이 어긋난다 — id 커서를 쓴다.
+- 🔴 **목록 컨트롤러가 `betting-events` 가 아니라 이 모듈에 있다.** 거기 두면 `betting-events` 가 이 모듈의 서비스를 import 해야 해서 `no-cross-module-import` 에 걸린다. Nest 의 `@Controller()` 경로는 폴더와 무관하다 — `claims` 가 `users/:userId/claims` 를 갖는 것과 같은 모양이고, 덕분에 **`betting-events` 모듈은 한 줄도 바뀌지 않았다.**
+- 🔴 **이 스키마의 첫 소프트 삭제다.** `deletedAt` 을 보는 방식이 조회마다 다르다 — 목록·댓글 수는 `IS NULL` 로 거르고 **폴링의 `deletedIds` 만 거르지 않는다.** 거기서 걸러 버리면 삭제 반영이 **조용히** 멈춘다. 그래서 조회를 `comments.service.ts` 한 곳으로 묶는다.
+- **레이트리밋이 조회와 작성으로 갈린다** — 화면이 1초마다 폴링하므로 조회 상한(`THROTTLE_COMMENT_POLL_LIMIT`)이 기본 묶음보다 넉넉하다. 추적 단위가 **IP** 라 같은 회선을 여럿이 쓰면 올려야 한다.
 
 ---
 

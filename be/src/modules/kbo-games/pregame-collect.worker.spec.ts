@@ -1,3 +1,5 @@
+import type { ConfigService } from '@nestjs/config';
+import type { AiRetryOptions } from '../../clients/ai/ai-retry';
 import {
   AiError,
   type AiPort,
@@ -5,6 +7,7 @@ import {
   type FetchPregameBriefParams,
   type PregameBrief,
 } from '../../clients/ai/ai.port';
+import type { Env } from '../../common/config/env.schema';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { PregameCollectWorker } from './pregame-collect.worker';
@@ -52,6 +55,11 @@ function teamBrief(team: string) {
     newsSummary: `${team} 선발 발표`,
     recentForm: '최근 5경기 3승 2패',
     headToHead: '4승 0무 2패',
+    // S15P21A503-597 의 네 칸. 이 스펙이 보는 것과 무관해서 전부 `null` 로 둔다.
+    recentLineup: null,
+    keyPlayers: null,
+    teamRecord: null,
+    starterAnalysis: null,
   };
 }
 
@@ -59,9 +67,23 @@ function teamBrief(team: string) {
 class FakeAi implements AiPort {
   readonly calls: FetchPregameBriefParams[] = [];
   private failOn = new Set<string>();
+  /** 팀별로 앞의 몇 번만 실패시킨다 — 일시적 장애 (S15P21A503-547) */
+  private transientFailsLeft = new Map<string, number>();
+  /** 재시도 대상이 아닌 예외를 던질 팀 (S15P21A503-547) */
+  private fatalOn = new Set<string>();
 
   failFor(awayTeam: string): void {
     this.failOn.add(awayTeam);
+  }
+
+  /** 앞의 `times` 번은 `AiError` 로 실패하고 그다음 성공한다. */
+  failTimesFor(awayTeam: string, times: number): void {
+    this.transientFailsLeft.set(awayTeam, times);
+  }
+
+  /** `AiError` 가 아닌 예외를 던진다 — `retryAiCall` 이 재시도하지 않아야 한다. */
+  fatalFor(awayTeam: string): void {
+    this.fatalOn.add(awayTeam);
   }
 
   /** 수집 잡은 챗봇을 부르지 않는다. 불리면 그 자체가 버그라 던진다. */
@@ -73,6 +95,18 @@ class FakeAi implements AiPort {
 
   fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief> {
     this.calls.push(params);
+
+    if (this.fatalOn.has(params.awayTeam)) {
+      return Promise.reject(new TypeError('재시도 대상이 아닌 실패'));
+    }
+
+    const transient = this.transientFailsLeft.get(params.awayTeam) ?? 0;
+    if (transient > 0) {
+      this.transientFailsLeft.set(params.awayTeam, transient - 1);
+      return Promise.reject(
+        new AiError('AI 사전 정보 조회 실패 — HTTP 502 일시적'),
+      );
+    }
 
     if (this.failOn.has(params.awayTeam)) {
       return Promise.reject(
@@ -107,7 +141,14 @@ type Mocks = {
   create: jest.Mock;
 };
 
-function createWorker(games: ReturnType<typeof game>[]): Mocks {
+/**
+ * @param options.retry 재시도 설정. **기본값은 재시도 없음** — S15P21A503-547 이전
+ *   동작이다. 간격을 0 으로 두어 가짜 타이머 없이 돌린다 (간격 자체는 `ai-retry.spec.ts` 가 본다)
+ */
+function createWorker(
+  games: ReturnType<typeof game>[],
+  options: { retry?: AiRetryOptions } = {},
+): Mocks {
   const ai = new FakeAi();
   const findMany = jest.fn().mockResolvedValue(games);
   const create = jest.fn().mockResolvedValue({ id: 1n });
@@ -117,13 +158,25 @@ function createWorker(games: ReturnType<typeof game>[]): Mocks {
     aiContent: { create },
   } as unknown as PrismaService;
 
+  const retry = options.retry ?? { maxAttempts: 1, baseDelayMs: 0 };
+  const config = {
+    get: (key: keyof AiRetryEnv) =>
+      key === 'AI_RETRY_MAX_ATTEMPTS' ? retry.maxAttempts : retry.baseDelayMs,
+  } as unknown as ConfigService<Env, true>;
+
   return {
-    worker: new PregameCollectWorker(prisma, ai),
+    worker: new PregameCollectWorker(prisma, ai, config),
     ai,
     findMany,
     create,
   };
 }
+
+/** 워커가 `ConfigService` 에서 읽는 칸. 스턴이 이 둘만 안다. */
+type AiRetryEnv = {
+  AI_RETRY_MAX_ATTEMPTS: number;
+  AI_RETRY_BASE_DELAY_MS: number;
+};
 
 describe('PregameCollectWorker', () => {
   describe('시각 게이트', () => {
@@ -190,12 +243,16 @@ describe('PregameCollectWorker', () => {
   });
 
   describe('저장', () => {
-    it('원정·홈을 그대로 넘기고 받은 값을 PRE_INFO 로 저장한다', async () => {
+    it('원정·홈·경기 ID 를 그대로 넘기고 받은 값을 PRE_INFO 로 저장한다', async () => {
       const { worker, ai, create } = createWorker([game(7n, '두산', 'LG')]);
 
       await worker.runOnce(AT_NOON);
 
-      expect(ai.calls).toEqual([{ awayTeam: '두산', homeTeam: 'LG' }]);
+      // `gameId` 는 이 응답에 안 쓰인다 — AI 가 그 값으로 챗봇 쪽 사전요약 캐시를 채우고,
+      // 나중에 챗봇이 같은 문자열로 찾는다 (S15P21A503-719).
+      expect(ai.calls).toEqual([
+        { awayTeam: '두산', homeTeam: 'LG', gameId: '7' },
+      ]);
 
       const data = (
         create.mock.calls[0] as [{ data: Record<string, unknown> }]
@@ -240,6 +297,74 @@ describe('PregameCollectWorker', () => {
       const result = await worker.runOnce(AT_NOON);
 
       // 덮지 않고 넘어간다. 완료 기준 그대로 "이미 채워짐" 이다.
+      expect(result).toEqual({ collected: 0, failed: 0 });
+    });
+  });
+
+  /**
+   * 재시도 (S15P21A503-547).
+   *
+   * 사전 정보는 경기당 AI 호출 한 번이 전부고, 이벤트가 만들어진 뒤에는 이 잡도 생성
+   * 워커도 그 경기를 다시 집지 않는다. 재시도가 그 한 방 승부를 막는다.
+   */
+  describe('재시도', () => {
+    const RETRY: AiRetryOptions = { maxAttempts: 3, baseDelayMs: 0 };
+
+    it('일시적 실패 뒤 재시도로 수집된다', async () => {
+      const { worker, ai, create } = createWorker([game(1n, '두산', 'LG')], {
+        retry: RETRY,
+      });
+      ai.failTimesFor('두산', 1);
+
+      const result = await worker.runOnce(AT_NOON);
+
+      // 완료 기준 그 자체다 — 502 한 번으로 그 경기의 사전 정보가 영영 비지 않는다.
+      expect(ai.calls).toHaveLength(2);
+      expect(result).toEqual({ collected: 1, failed: 0 });
+      expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it('상한까지 실패하면 저장하지 않는다 — 다음 실행이 다시 후보로 집는다', async () => {
+      const { worker, ai, create } = createWorker([game(1n, '두산', 'LG')], {
+        retry: RETRY,
+      });
+      ai.failFor('두산');
+
+      const result = await worker.runOnce(AT_NOON);
+
+      expect(ai.calls).toHaveLength(3);
+      expect(create).not.toHaveBeenCalled();
+      expect(result).toEqual({ collected: 0, failed: 1 });
+    });
+
+    it('재시도 대상이 아닌 예외는 다시 부르지 않는다', async () => {
+      const { worker, ai } = createWorker([game(1n, '두산', 'LG')], {
+        retry: RETRY,
+      });
+      ai.fatalFor('두산');
+
+      const result = await worker.runOnce(AT_NOON);
+
+      // `collectOne` 이 모든 예외를 삼키므로 호출 횟수로만 구분된다.
+      expect(ai.calls).toHaveLength(1);
+      expect(result).toEqual({ collected: 0, failed: 1 });
+    });
+
+    it('P2002 은 AI 를 다시 부르지 않는다', async () => {
+      const { worker, ai, create } = createWorker([game(1n, '두산', 'LG')], {
+        retry: RETRY,
+      });
+      create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('중복', {
+          code: 'P2002',
+          clientVersion: 'test',
+        }),
+      );
+
+      const result = await worker.runOnce(AT_NOON);
+
+      // 재시도가 감싸는 것은 AI 호출뿐이다. 중복은 다시 불러도 중복이다.
+      expect(ai.calls).toHaveLength(1);
       expect(result).toEqual({ collected: 0, failed: 0 });
     });
   });

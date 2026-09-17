@@ -44,6 +44,7 @@
 | 1.3 사전 정보 ‡ | `GET /betting-events/{id}/pregame-brief` |
 | 1.3 질의응답 ‡ | `POST /betting-events/{id}/ai-questions` |
 | 1.3 실시간 중계 ‡ | `GET /betting-events/{id}/relay` |
+| 1.3 댓글 § | `GET`·`POST /betting-events/{id}/comments` · `DELETE /comments/{commentId}` |
 | 1.3 경기 요약 ‡ | `GET /betting-events/{id}/result-summary` |
 | 1.4 베팅 | `POST /bets/intents` · `POST /bets` |
 | 1.5 확정 | `POST /admin/betting-events/{id}/settlement` |
@@ -54,9 +55,20 @@
 | 2.4 추첨 | `POST /admin/raffle-events/{id}/draw` |
 | 2.5 결과 | `GET /raffle-events/{id}/result` |
 | 3.1 내 정보 † | `GET /users/{userId}`, `GET /users/{userId}/point-transactions`, `GET /users/{userId}/claims`, `GET /users/{userId}/entries` |
+| 3.1 내 정보 수정 | `PATCH /users/{userId}` |
 
-> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 9 개이고
-> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` 가 더 있다),
+> § **1.3 댓글은 정본에 없던 기능이다** (S15P21A503-723). `design_priority.md` · 이 문서 ·
+> `README.md` 어디에도 댓글·커뮤니티가 없었고, 진행 결정에 따라 이 표에 자리를 만들었다
+> (`design_priority.md` §3-4 *"문서 갱신 책임"*).
+>
+> 목록만 이벤트 하위이고 **삭제는 최상위**다 — 댓글 id 가 전역 유일해서 경로에 `eventId` 를
+> 끼워도 검증에 쓰이지 않는 장식이 된다. 베팅·수령이 최상위로 나간 것과 같은 판단이다.
+>
+> 🔴 **이 목록은 `page`/`size` 를 쓰지 않는다** — §7 의 커서 예외를 함께 읽는다.
+
+> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 10 개이고
+> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` 와
+> **`PATCH /users/{userId}`**(S15P21A503-621)가 더 있다),
 > 나머지는 각자 자기 플로우에 속한다 — 인출 이력은 1.8 이다. 전체 목록은 아래 문단대로
 > [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 가 가진다.
 
@@ -183,6 +195,15 @@
 | 429 | 요청이 너무 잦음 |
 
 **409 와 422 의 구분** — 리소스 상태 때문이면 409, 요청 값 자체가 규칙 위반이면 422.
+
+**`PATCH` 는 200 이다** (S15P21A503-621, `PATCH /users/{userId}`). 리소스를 만들지 않으므로
+201 이 아니고, **204 를 쓰지 않는다** — `ResponseInterceptor` 가 모든 응답에 봉투를 씌우는
+구조라 본문 없는 응답이 §3 계약과 어긋난다. 수정된 리소스를 그대로 돌려준다.
+
+> 🔴 **부분 수정 DTO 는 "받지 않는 것" 이 곧 방어다.** 바꿀 수 없는 필드를 DTO 에 두지
+> 않으면 전역 `ValidationPipe` 의 `forbidNonWhitelisted` 가 400 을 낸다 — 서비스에 검사를
+> 따로 쓰지 않는다. 그 대신 **그 400 이 나오는 것을 e2e 로 고정한다.** 방어가 전역 설정
+> 한 줄에 매달려 있어, 설정이 바뀌면 코드 어디에서도 티가 나지 않는다.
 
 이 표는 `be/src/common/filters/all-exceptions.filter.ts` 의 `STATUS_FALLBACK_CODE` 와
 같은 목록이다. 다만 그 표는 **폴백**이다 — 코드는 던지는 쪽이 싣는다(§4).
@@ -358,6 +379,15 @@ deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
 > **⟲ 원문 정정** — 원문은 *"`pointBalance` 하나만 내려주고, 베팅 접수 즉시 차감하므로
 > 인출 가능액이 `pointBalance` 와 같다"* 였다. **두 값이 같은 것은 선지급이 없던
 > 동안뿐이다.** 근거: ADR-0009 · S15P21A503-354 §7-2 · S15P21A503-356 구현.
+>
+> **⟲ 원문 정정 2 (S15P21A503-589)** — 같은 문장의 *"접수 즉시 차감"* 도 틀렸다.
+> **접수는 차감하지 않고 예약한다** — 총액(`softBalance`·`hardBalance`)은 그대로이고
+> 예약(`softReserved`·`hardReserved`)이 늘어 **가용액만 준다.** 실제 차감은 온체인
+> 확정 때다. 근거: ADR-0009 · S15P21A503-355 구현 · S15P21A503-467 (Swagger 정합).
+>
+> 🔴 **정정이 둘로 나뉜 것 자체가 이 문서의 교훈이다.** 원문에는 오류가 둘 있었는데
+> 첫 정정이 하나만 고쳤고, 그래서 남은 *"즉시 차감"* 이 **정정을 통과한 것처럼** 보였다.
+> 아래 산식은 줄곧 예약 모델이었으므로 문서 안에서 서로 모순된 채 남아 있었다.
 
 충전은 결제 검증 직후 **Soft**(체인 최종 확정 전 포인트)를 선지급한다. Soft 로는 베팅
 **접수·예약**만 되고 **인출은 되지 않는다** — 체인에 없는 토큰은 소각할 수 없다. 그래서
@@ -367,6 +397,24 @@ deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
 가용 베팅액 = (soft − softReserved) + (hard − hardReserved)
 가용 인출액 =                         hard − hardReserved
 ```
+
+#### 세 층위가 언제 움직이는가
+
+*"접수는 예약"* 만으로는 **어느 숫자가 바뀌는지** 알 수 없다. 총액·예약·가용액 세 층위는
+시점에 따라 이렇게 움직인다 — **베팅과 인출이 같다.**
+
+| 시점 | 동작 | 총액<br>`softBalance`·`hardBalance` | 예약<br>`softReserved`·`hardReserved` | 가용액<br>`availableForBet`·`availableForWithdraw` |
+|---|---|---|---|---|
+| **접수** (API 호출) | 예약(잠금) | 그대로 | **증가** | **감소** |
+| **온체인 확정** (인덱서) | 차감(소비) | **감소** | **감소** | 그대로 |
+| **거절 · 만료 · 실패** | 예약 해제 | 그대로 | **감소** | **회복** |
+
+- **인출도 같다.** 접수는 Hard 를 예약하고(`hardReserved` 증가), 실제 차감은 소각 확정
+  때다(`hardBalance`·`hardReserved` 함께 감소). 접수 응답이 200 이어도 **총액은 아직
+  그대로**이므로, 화면이 "빠져나갔다" 로 그리면 어긋난다.
+- **가용액은 저장값이 아니라 파생값이다.** 위 산식으로 총액과 예약에서 계산한다.
+- 이 표가 API 관점의 정본이다. Swagger 서술(S15P21A503-467)과 ADR-0009 가 같은 말을
+  하는지 의심되면 **여기를 기준으로 맞춘다.**
 
 | 엔드포인트 | 잔액 필드 |
 |---|---|
@@ -401,7 +449,23 @@ deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
 > 근거: S15P21A503-233 확정본.
 
 - 기본 `size` 20, **최대 100** — 초과 시 400 `VALIDATION_FAILED`
-- 정렬은 최신순 고정이므로 `sort` 파라미터 없음
+- ~~정렬은 최신순 고정이므로 `sort` 파라미터 없음~~ → **아래 정정**
+
+> **⟲ 원문 정정** — 베팅 이벤트 목록은 **`sort` 파라미터를 받는다** (S15P21A503-584).
+> `sort=closesAt` / `sort=createdAt` 이고 **그 외 값은 400** 이다.
+>
+> **기본값이 경로마다 다르다.** 공개 목록(`GET /betting-events`)은 `closesAt`, 관리자
+> 목록(`GET /admin/betting-events`)은 `createdAt` 이다 — 같은 조회 코드를 공유하되 기본값만
+> 호출자가 정한다. 공개 목록은 *"지금 들어갈까"* 를 정하는 자리라 등록 시각이 판단에
+> 쓸모없고, 관리자 목록은 방금 만든 이벤트를 확인하는 일이 잦다.
+>
+> `closesAt` 은 단순 오름차순이 아니다 — **참여 가능한 것 먼저**(마감 임박 오름차순),
+> 그다음 나머지(마감 내림차순)다. 전 상태를 마감 오름차순으로 세우면 가장 오래전에 끝난
+> 경기가 1번째로 온다. 마감이 같으면 참여자가 많은 쪽이 위다 — 그 수는 카드의
+> `participantCount` 와 같은 값(확정된 베팅만)이다.
+>
+> 근거: `be/src/modules/betting-events/dto/list-betting-events.query.dto.ts`(`EVENT_SORTS`) ·
+> `betting-events.service.ts`(`readClosingSoonPage`).
 
 > **✅ 구현됐다** — S15P21A503-285 가 `be/src/modules/betting-events/dto/list-betting-events.query.dto.ts`
 > 에 넣었다. 첫 소비처는 `GET /api/v1/admin/betting-events` 다.
@@ -409,6 +473,55 @@ deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
 > 정의되지 않은 파라미터(`pageSize` 등)도 400 이다 — 전역 `ValidationPipe` 의
 > `forbidNonWhitelisted: true`(`be/src/bootstrap.ts`). 이름을 잘못 안 클라이언트가 조용히
 > 기본값으로 도는 대신 즉시 드러난다.
+
+### ⟲ 예외 — 베팅 이벤트 댓글은 커서를 쓴다 (S15P21A503-723)
+
+**`page`/`size` 를 쓰지 않는 유일한 목록이다.** 새 항목이 계속 **앞에** 꽂히는 목록이라
+offset 이 어긋난다:
+
+```
+1페이지 읽음:  [C10 C9 C8]          ← 이때 C11 이 달린다
+2페이지 요청:  skip 3 → [C8 C7 C6]  ← C8 을 두 번 본다
+```
+
+대신 **id 커서**를 쓴다. `id` 는 `BIGSERIAL` 이라 단조 증가하고, `createdAt` 과 달리
+**동시 삽입에도 동률이 없어서** 커서 키로 맞다.
+
+| 요청 | 뜻 |
+|---|---|
+| `?size=20` | 최초 진입 · 재개 |
+| `?after=<id>` | **폴링** — 그보다 새 댓글 + 상위 50개 중 지워진 것의 id |
+| `?before=<id>&size=20` | 이전 댓글 더 보기 |
+
+> 🔴 **지워진 댓글도 실린다** (S15P21A503-743). 세 모드 모두 `deleted: true` · `body: ""` ·
+> `author` 없음으로 내려간다 — 화면이 상자를 그대로 두고 "작성자에 의해 삭제되었습니다" 를
+> 그리기 위해서다. 목록에서 빼면 상자가 사라지며 **읽던 자리가 밀린다.**
+>
+> 그래서 `totalCount`(살아 있는 수)와 `items.length` 의 간극이 더 벌어진다. 극단적으로
+> **`items` 가 차 있는데 `totalCount` 가 0** 일 수 있다.
+>
+> `deletedIds` 는 그대로 남는다 — `items` 는 `after` 보다 새 것만 주므로 **이미 받아 둔
+> 댓글이 지워진 것**을 알릴 길이 그것뿐이다.
+
+**모드는 `after`/`before` 의 유무만으로 갈린다.** 별도의 모드 파라미터를 두지 않는다 —
+`after` 를 쓰는 곳이 폴링뿐이라 그 존재 자체가 모드를 뜻한다.
+
+> ⚠️ **불린 쿼리 파라미터를 만들지 않았다.** 설계 원안에는 `refresh=1` 이 있었는데,
+> §5의 `mine` 이 남긴 근거(*"쿼리스트링에 boolean 이 없어서 `true`/`1`/`yes` 중 무엇을
+> 참으로 볼지 변환 규칙을 얹어야 한다"*)가 그대로 적용된다. 저장소에 불린 쿼리
+> 파라미터는 **하나도 없다.**
+
+**응답의 개수 필드도 다르다** — `totalElements`/`totalPages` 가 아니라
+`totalCount`/`hasMore` 다. 페이지가 없으므로 `totalPages` 가 성립하지 않고, 짝 중
+하나만 같은 이름을 쓰면 "페이지 응답인가" 하는 오해를 부른다.
+
+- `size` 의 기본값 20 · 최대 100 은 **다른 목록과 같다**
+- `hasMore` 는 `size + 1` 개를 조회해 넘치는지로 판정한다. `items.length < size` 로
+  추론하면 남은 게 정확히 `size` 개일 때 어긋난다 — 버튼이 그대로 있고 눌렀을 때 0개가 온다
+- `items` 는 **항상 `id` 내림차순**이고 화면 표시 순서와 무관하다. 서버는 화면 방향을 모른다
+
+**근거**: `be/src/modules/comments/dto/list-comments.query.dto.ts` ·
+`be/src/modules/comments/comments.service.ts`
 
 ## 8. 요청 헤더
 

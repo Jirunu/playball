@@ -7,36 +7,37 @@
  *
  * **번호 하나가 확인할 경우 하나**다. 어느 번호가 무엇을 재현하는지는 쓰는 쪽 표에 있다 —
  * `mockBetsAdapter`(참가 상태·정산 종류)와 `mockClaimsAdapter`(수령 분기).
+ *
+ * 🔴 **팀 이름은 축약명으로 적는다** (S15P21A503-684). `kbo_games` 의 팀 칸이 스크래퍼가 준
+ * 축약명이고, 제목·선택지 라벨·구단 색 조회가 전부 그 값을 그대로 쓴다 (ADR-0013).
+ *
+ * 전에는 정식명으로 적고 **쓰는 자리마다 깎았다.** 깎는 자리가 흩어져 있어 라벨만 안 깎인
+ * 채로 남았고, 그래서 구단색이 목업에서만 칠해졌다 — 실서버에서 안 칠해지는 것을 로컬에서
+ * 볼 방법이 없었다.
  */
 export type MockPastEvent = { id: string; home: string; away: string }
 
-/** 52 부터 42 까지. 앞이 홈, 뒤가 원정이다. 번호마다 재현하는 분기가 따로 있다. */
+/**
+ * 52 부터 42 까지. 번호마다 재현하는 분기가 따로 있다.
+ *
+ * ⚠️ 표의 열 이름(`home`·`away`)은 **경기의 사실**이지 화면 순서가 아니다. 제목과 선택지는
+ * BE 규칙대로 `원정 → 홈` 순서로 만든다 (S15P21A503-590) — `mockEventTitle`·`mockOptionLabel`.
+ */
 const MOCK_BRANCH_EVENTS: MockPastEvent[] = [
-  { id: '52', home: '한화 이글스', away: '두산 베어스' },
-  { id: '51', home: 'LG 트윈스', away: '삼성 라이온즈' },
-  { id: '50', home: 'KT 위즈', away: '롯데 자이언츠' },
-  { id: '49', home: 'SSG 랜더스', away: 'NC 다이노스' },
-  { id: '48', home: 'KIA 타이거즈', away: '키움 히어로즈' },
-  { id: '47', home: '두산 베어스', away: 'KT 위즈' },
-  { id: '46', home: '삼성 라이온즈', away: 'SSG 랜더스' },
-  { id: '45', home: '롯데 자이언츠', away: 'LG 트윈스' },
-  { id: '44', home: 'NC 다이노스', away: '한화 이글스' },
-  { id: '43', home: '키움 히어로즈', away: 'KIA 타이거즈' },
-  { id: '42', home: 'LG 트윈스', away: 'NC 다이노스' },
+  { id: '52', home: '한화', away: '두산' },
+  { id: '51', home: 'LG', away: '삼성' },
+  { id: '50', home: 'KT', away: '롯데' },
+  { id: '49', home: 'SSG', away: 'NC' },
+  { id: '48', home: 'KIA', away: '키움' },
+  { id: '47', home: '두산', away: 'KT' },
+  { id: '46', home: '삼성', away: 'SSG' },
+  { id: '45', home: '롯데', away: 'LG' },
+  { id: '44', home: 'NC', away: '한화' },
+  { id: '43', home: '키움', away: 'KIA' },
+  { id: '42', home: 'LG', away: 'NC' },
 ]
 
-const KBO_TEAMS = [
-  'LG 트윈스',
-  '한화 이글스',
-  '삼성 라이온즈',
-  'KIA 타이거즈',
-  '두산 베어스',
-  'SSG 랜더스',
-  '롯데 자이언츠',
-  'KT 위즈',
-  'NC 다이노스',
-  '키움 히어로즈',
-]
+const KBO_TEAMS = ['LG', '한화', '삼성', 'KIA', '두산', 'SSG', '롯데', 'KT', 'NC', '키움']
 
 /**
  * 41 부터 18 까지 — **분기가 아니라 분량이다** (S15P21A503-511).
@@ -50,15 +51,12 @@ const KBO_TEAMS = [
  */
 const MOCK_FILLER_EVENTS: MockPastEvent[] = Array.from({ length: 24 }, (_, index) => ({
   id: String(41 - index),
-  home: KBO_TEAMS[index % KBO_TEAMS.length] ?? 'LG 트윈스',
-  away: KBO_TEAMS[(index * 3 + 1) % KBO_TEAMS.length] ?? 'NC 다이노스',
+  home: KBO_TEAMS[index % KBO_TEAMS.length] ?? 'LG',
+  away: KBO_TEAMS[(index * 3 + 1) % KBO_TEAMS.length] ?? 'NC',
 }))
 
-/** 52 부터 18 까지. 앞이 홈, 뒤가 원정이다. */
-export const MOCK_PAST_EVENTS: MockPastEvent[] = [
-  ...MOCK_BRANCH_EVENTS,
-  ...MOCK_FILLER_EVENTS,
-]
+/** 52 부터 18 까지. 열 이름이 경기의 사실이고, 화면 순서는 `원정 → 홈` 이다. */
+export const MOCK_PAST_EVENTS: MockPastEvent[] = [...MOCK_BRANCH_EVENTS, ...MOCK_FILLER_EVENTS]
 
 /** 취소된 경기. 참가 내역이 이 경기를 취소 환불로 말한다. */
 export const MOCK_CANCELLED_EVENT_ID = '52'
@@ -138,25 +136,48 @@ export function mockTotalPool(eventId: string): string {
 /**
  * 홈 팀의 홈 구장 (S15P21A503-528).
  *
- * 🔴 **서버에 경기장 칸이 없어 목업이 대신 만든다.** BE 요청 문서에 넣어 두었고, 필드가
- * 오면 이 표를 지운다.
+ * 서버에는 이 값이 `game.stadium` 으로 온다. 목업에는 경기 행이 없으므로 홈 팀에서
+ * 파생시킨다 — `mockGame` 이 이 표로 `stadium` 을 채운다 (S15P21A503-590).
+ *
+ * ## 🔴 아홉 값을 실서버 정식명으로 맞췄다 (S15P21A503-645)
+ *
+ * 구장 필터가 붙으면서 **이 값들이 실서버와 같은 규칙으로 걸리는지**가 중요해졌다. 정본은 AI 의
+ * `_STADIUM_ABBR_TO_FULL` 이고, 옛 목업은 거기에 **지역 접두어를 덧붙이고 띄어쓰기를 넣은** 값이었다.
+ *
+ * 처음에는 `대전`·`부산` 접두어 둘만 떼면 된다고 봤다 — 나머지는 띄어쓰기 차이뿐이고 BE 의
+ * **토큰 AND** 가 흡수하니까. **틀렸다.** 붙여 보니 `문학` 이 0건이었다.
+ *
+ * 토큰 AND 는 *검색어* 쪽을 쪼개지 저장값 쪽을 건드리지 않는다. 그런데 **별칭은 저장값을 통째로
+ * 찾는다** — `문학` → `인천SSG랜더스필드` 를 `contains` 로 보는데, 목업 값이
+ * `인천 SSG 랜더스필드`(공백 있음)라 안 걸렸다. **경로마다 의존하는 글자가 다르다.**
+ *
+ * 그래서 *"같은 규칙으로 걸리면 된다"* 를 버리고 **글자를 같게** 뒀다. 목업과 실서버가 갈릴 여지
+ * 자체가 없어진다.
+ *
+ * ⚠️ 카드에 뜨는 글자가 바뀐다 (`대전 한화생명 볼파크` → `한화생명 볼파크`,
+ * `잠실 야구장` → `잠실야구장`). **실서버가 그렇게 준다** — `-590` 이후 카드는 `game.stadium` 을
+ * 그대로 그린다.
+ *
+ * ⚠️ **`부산` 은 목업에서도 실서버에서도 0건이다.** 저장값이 `사직야구장` 이고 BE 별칭은
+ * `대전`·`문학` 둘뿐이다. `사직` 으로 쳐야 한다 — 한 줄 추가를 BE 에 물어봐야 할 자리다
+ * (S15P21A503-645 티켓 §2).
  */
 const HOME_VENUES: Record<string, string> = {
-  'LG 트윈스': '잠실 야구장',
-  '두산 베어스': '잠실 야구장',
-  '한화 이글스': '대전 한화생명 볼파크',
-  '삼성 라이온즈': '대구 라이온즈파크',
-  'KIA 타이거즈': '광주 기아 챔피언스 필드',
-  'SSG 랜더스': '인천 SSG 랜더스필드',
-  '롯데 자이언츠': '부산 사직 야구장',
-  'KT 위즈': '수원 KT 위즈파크',
-  'NC 다이노스': '창원 NC 파크',
-  '키움 히어로즈': '고척 스카이돔',
+  LG: '잠실야구장',
+  두산: '잠실야구장',
+  한화: '한화생명 볼파크',
+  삼성: '대구삼성라이온즈파크',
+  KIA: '광주-기아 챔피언스필드',
+  SSG: '인천SSG랜더스필드',
+  롯데: '사직야구장',
+  KT: '수원KT위즈파크',
+  NC: '창원NC파크',
+  키움: '고척스카이돔',
 }
 
 /**
- * 경기장. **홈 팀 이름으로 찾는다** — 목업의 `title` 은 `홈 vs 원정` 이고 `options[0]` 이
- * 홈이라, 그 라벨에서 팀 이름을 얻는다.
+ * 경기장. **홈 팀 이름으로 찾는다** — 목업의 제목은 `원정 vs 홈` 이고 `options[1]` 이
+ * 홈이라, 그 라벨에서 팀 이름을 얻는다 (S15P21A503-590).
  */
 export function mockVenue(homeTeam: string): string | undefined {
   return HOME_VENUES[homeTeam]
@@ -177,12 +198,48 @@ export function mockParticipantCount(eventId: string): number {
   return Math.max(1, Number(totalPool / 1_000n))
 }
 
-const BY_ID = new Map(MOCK_PAST_EVENTS.map((event) => [event.id, event]))
+const BY_ID = new Map(MOCK_PAST_EVENTS.map((event, index) => [event.id, { event, index }]))
 
-/** 목록·상세와 같은 제목. 모르는 번호면 `null` 이다 — 부르는 쪽이 자기 씨앗을 쓴다. */
+/**
+ * 지난 경기의 KST 달력 날짜(`YYYY-MM-DD`). `2026-08-20` 에서 하루씩 거슬러 올라간다.
+ *
+ * **목록 씨앗과 제목이 같은 값을 봐야 한다** — 제목에 날짜가 들어가기 때문이다. 날짜 칸만
+ * 쓰므로 UTC 로 계산해도 표시가 흔들리지 않는다.
+ *
+ * `20 - index` 로 날짜 칸만 깎지 않는다. 씨앗이 20건을 넘기면 **0 과 음수 날짜**가 나와
+ * `2026-08--3` 같은 문자열이 된다. 달을 넘기도록 날짜로 센다.
+ */
+export function mockPastGameDate(index: number): string {
+  return new Date(Date.UTC(2026, 7, 20) - index * 86_400_000).toISOString().slice(0, 10)
+}
+
+/**
+ * BE 제목 형식 `M/D {원정} vs {홈}` (S15P21A503-590).
+ *
+ * 🔴 **BE 가 실제로 만드는 문자열이다** — `event-creation.worker.ts:327` 의
+ * `${month}/${day} ${game.awayTeam} vs ${game.homeTeam}`. 목업이 다른 형식을 쓰면
+ * **목록의 팀 필터가 목업에서만 걸린다** — 그 조건은 `q` 로 `SSG vs` 같은 조각을
+ * 보내는 것이라 제목 형식에 그대로 달려 있다.
+ *
+ * 월·일에 앞자리 0 을 붙이지 않는다. BE 가 `getUTCMonth() + 1` 을 그대로 넣는다.
+ */
+export function buildMockEventTitle(gameDate: string, away: string, home: string): string {
+  const [, month, day] = gameDate.split('-')
+
+  return `${Number(month)}/${Number(day)} ${away} vs ${home}`
+}
+
+/**
+ * 목록·상세와 같은 제목. 모르는 번호면 `null` 이다 — 부르는 쪽이 자기 씨앗을 쓴다.
+ *
+ * `mockBettingEventsAdapter.pastEvents` 가 **같은 두 함수**로 만든다 — 갈라지면 같은
+ * 경기가 목록과 참가 내역에서 다른 이름으로 나온다.
+ */
 export function mockEventTitle(eventId: string): string | null {
-  const event = BY_ID.get(eventId)
-  return event === undefined ? null : `${event.home} vs ${event.away}`
+  const found = BY_ID.get(eventId)
+  if (found === undefined) return null
+
+  return buildMockEventTitle(mockPastGameDate(found.index), found.event.away, found.event.home)
 }
 
 /*
@@ -208,14 +265,22 @@ const PLACED_EVENT_ID_MAX = 57
 /** 목업 조회자가 이 경기에 이미 걸었는가. 알 수 없는 번호면 `false` 다. */
 export function mockBetPlaced(eventId: string): boolean {
   const id = Number(eventId)
-  return (
-    Number.isInteger(id) && id >= PLACED_EVENT_ID_MIN && id <= PLACED_EVENT_ID_MAX
-  )
+  return Number.isInteger(id) && id >= PLACED_EVENT_ID_MIN && id <= PLACED_EVENT_ID_MAX
 }
 
-/** 그 경기의 선택지 라벨. `optionIndex` 는 0 이 홈이다. */
+/**
+ * 그 경기의 선택지 라벨. **`optionIndex` 는 0 이 원정, 1 이 홈이다** (S15P21A503-590).
+ *
+ * BE 생성 워커가 `labels = [game.awayTeam, game.homeTeam]` 로 만드는 규칙을 따른다.
+ *
+ * 🔴 **글자까지 BE 와 같다** (S15P21A503-684). 전에는 `키움 히어로즈 승` 이었다 — 화면이
+ * `teamNameOf` 로 `승` 을 떼므로 견디긴 했고, 그때는 *"이 형식에 달린 조건이 없다"* 가
+ * 이유였다. **조건이 생겼다.** 구단 색 조회가 이 글자에 달려 있고, 열쇠는 축약명이다
+ * (`lib/teamColor.ts`, ADR-0013). 목업만 정식명이면 **실서버에서만 색이 빠지는 것을
+ * 로컬에서 영영 못 본다** — 646 이 실제로 그렇게 통과했다.
+ */
 export function mockOptionLabel(eventId: string, optionIndex: number): string | null {
-  const event = BY_ID.get(eventId)
-  if (event === undefined) return null
-  return `${optionIndex === 0 ? event.home : event.away} 승`
+  const found = BY_ID.get(eventId)
+  if (found === undefined) return null
+  return optionIndex === 0 ? found.event.away : found.event.home
 }

@@ -1,4 +1,4 @@
-import { AiError } from '../ai.port';
+import { AiError, type AskQuestionParams } from '../ai.port';
 import { HttpAiAdapter } from './http-ai.adapter';
 
 /**
@@ -13,8 +13,8 @@ import { HttpAiAdapter } from './http-ai.adapter';
  *    판단한다. 새는 예외가 있으면 스케줄러의 `catch` 까지 올라가 그 회차가 통째로 멈춘다.
  * 3. **값 없음(`null`)과 계약 위반(키 누락)을 가르는가** (S15P21A503-522). 전자를 후자로
  *    취급하면 전적 한 칸 때문에 응답 전체가 버려진다.
- * 4. **질의응답이 계약대로 나가는가** (S15P21A503-182). 특히 `game_id` 를 보내지 않는 것과,
- *    두 타임아웃이 각자의 호출에 붙는 것.
+ * 4. **질의응답이 계약대로 나가는가** (S15P21A503-182). 특히 경기 유무로 `game_id`·팀명
+ *    **세 키가 통째로 갈리는 것**(S15P21A503-719)과, 두 타임아웃이 각자의 호출에 붙는 것.
  */
 
 const BASE_URL = 'http://ai.test:8000';
@@ -28,7 +28,13 @@ const QNA_TIMEOUT = 500;
 const SCHEDULE_TIMEOUT = 2000;
 const RECAP_TIMEOUT = 3000;
 
-/** `GET /api/pregame` 정상 응답 (`models/pregame.py` 와 같은 8필드) */
+/**
+ * `GET /api/pregame` 정상 응답 (`models/pregame.py` 와 같은 16필드).
+ *
+ * 뒤쪽 여덟 칸이 S15P21A503-597 이 더한 것이다. `team_record_*` 에는 **BE 가 버리는 세 칸**
+ * (`team`·`season_record`·`recent_form`)도 넣어 둔다 — 실제 AI 응답에 있는 값이고, 빼면
+ * "버린다" 를 검증할 수 없다.
+ */
 const RESPONSE = {
   team_a: {
     team: '두산',
@@ -54,6 +60,93 @@ const RESPONSE = {
   recent_form_b: '최근 5경기 4승 1패',
   head_to_head_a: '4승 0무 2패',
   head_to_head_b: '2승 0무 4패',
+  recent_lineup_a: [
+    { order: 1, position: '중견수', player: '두산1번', war: 1.2 },
+    { order: 2, position: '좌익수', player: '두산2번', war: null },
+  ],
+  recent_lineup_b: [
+    { order: 1, position: '중견수', player: 'LG1번', war: 3.6 },
+  ],
+  key_players_a: [
+    {
+      category: 'win_contribution',
+      rank: '1위',
+      player: '두산타자',
+      value: '+41.0% (07월19일)',
+      detail: '4타수 2안타',
+    },
+    {
+      category: 'avg',
+      rank: '1위',
+      player: '두산타자2',
+      value: '0.308',
+      detail: null,
+    },
+  ],
+  key_players_b: [
+    {
+      category: 'win_contribution',
+      rank: '1위',
+      player: 'LG타자',
+      value: '+28.8% (03월29일)',
+      detail: null,
+    },
+    {
+      category: 'avg',
+      rank: '1위',
+      player: 'LG타자2',
+      value: '0.289',
+      detail: null,
+    },
+  ],
+  team_record_a: {
+    team: '롯데',
+    season_record: '53승 69패 2무',
+    recent_form: '승패패승패',
+    era: 4.82,
+    avg: 0.269,
+    avg_runs_scored: 4.7,
+    avg_runs_allowed: 5.3,
+  },
+  team_record_b: {
+    team: '삼성',
+    season_record: '70승 50패 2무',
+    recent_form: '승승패승패',
+    era: 4.18,
+    avg: 0.278,
+    avg_runs_scored: 5.7,
+    avg_runs_allowed: 4.5,
+  },
+  starter_analysis_a: {
+    pitcher: {
+      player: '두산선발',
+      style: '우투우타',
+      record: '시즌 3승 9패 VS LG 1패',
+      era: 5.01,
+      war: 1.36,
+      games: 22,
+      avg_innings: 5.1,
+      qs: 9,
+      whip: 1.51,
+    },
+    pitches: [{ type: '직구', usage_rate: '35.2%', avg_speed: '145.3km/h' }],
+  },
+  starter_analysis_b: {
+    pitcher: {
+      player: 'LG선발',
+      style: '좌투좌타',
+      record: '시즌 10승 4패',
+      era: 2.9,
+      war: 4.1,
+      games: 24,
+      avg_innings: 6.0,
+      qs: 18,
+      whip: 1.05,
+    },
+    pitches: [
+      { type: '체인지업', usage_rate: '21.7%', avg_speed: '135.5km/h' },
+    ],
+  },
 };
 
 function mockFetch(
@@ -94,6 +187,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(seen).toHaveLength(1);
@@ -101,6 +195,9 @@ describe('HttpAiAdapter', () => {
     expect(url?.pathname).toBe('/api/pregame');
     expect(url?.searchParams.get('team_a')).toBe('두산');
     expect(url?.searchParams.get('team_b')).toBe('LG');
+    // 응답에는 안 쓰이는 값이다. 이 쿼리가 있어야 AI 가 챗봇 쪽 사전요약 캐시를 채우고,
+    // 그래야 `askQuestion` 이 같은 키로 찾는다 (S15P21A503-719).
+    expect(url?.searchParams.get('game_id')).toBe('42');
   });
 
   it('응답의 a/b 를 원정/홈으로 되돌린다', async () => {
@@ -115,6 +212,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(result.away).toEqual({
@@ -128,10 +226,57 @@ describe('HttpAiAdapter', () => {
       newsSummary: '두산 선발 발표',
       recentForm: '최근 5경기 3승 2패',
       headToHead: '4승 0무 2패',
+      recentLineup: [
+        { order: 1, position: '중견수', player: '두산1번', war: 1.2 },
+        { order: 2, position: '좌익수', player: '두산2번', war: null },
+      ],
+      keyPlayers: [
+        {
+          category: 'win_contribution',
+          rank: '1위',
+          player: '두산타자',
+          value: '+41.0% (07월19일)',
+          detail: '4타수 2안타',
+        },
+        {
+          category: 'avg',
+          rank: '1위',
+          player: '두산타자2',
+          value: '0.308',
+          detail: null,
+        },
+      ],
+      // `team`·`seasonRecord`·`recentForm` 이 없다 — 있으면 `toEqual` 이 잡는다.
+      teamRecord: {
+        era: 4.82,
+        avg: 0.269,
+        avgRunsScored: 4.7,
+        avgRunsAllowed: 5.3,
+      },
+      starterAnalysis: {
+        pitcher: {
+          player: '두산선발',
+          style: '우투우타',
+          record: '시즌 3승 9패 VS LG 1패',
+          era: 5.01,
+          war: 1.36,
+          games: 22,
+          avgInnings: 5.1,
+          qs: 9,
+          whip: 1.51,
+        },
+        pitches: [{ type: '직구', usageRate: '35.2%', avgSpeed: '145.3km/h' }],
+      },
     });
     expect(result.home.team).toBe('LG');
     expect(result.home.newsSummary).toBe('LG 불펜 소식');
     expect(result.home.headToHead).toBe('2승 0무 4패');
+    // 새 네 칸도 a/b 가 뒤바뀌지 않았는지 본다. 뒤바뀌면 두 팀의 라인업이 서로 바뀐 채로
+    // 저장되고, 경기당 한 번 저장이라 그대로 굳는다.
+    expect(result.home.recentLineup).toEqual([
+      { order: 1, position: '중견수', player: 'LG1번', war: 3.6 },
+    ]);
+    expect(result.home.starterAnalysis?.pitcher.player).toBe('LG선발');
   });
 
   it('순위 칸이 null 이어도 받는다 (순위표에 없는 신생 팀 등)', async () => {
@@ -159,6 +304,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(result.away.rank).toBeNull();
@@ -183,6 +329,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(result.away.recentForm).toBeNull();
@@ -191,6 +338,134 @@ describe('HttpAiAdapter', () => {
     expect(result.away.rank).toBe('3');
     expect(result.away.newsSummary).toBe('두산 선발 발표');
     expect(result.home.recentForm).toBe('최근 5경기 4승 1패');
+  });
+
+  /**
+   * S15P21A503-597 이 더한 여덟 칸.
+   *
+   * 여기서 보는 것은 **"값을 옮긴다" 가 아니라 "옮기지 않기로 한 것들"** 이다 — 키가 없는
+   * 옛 이미지, 탭 하나만 실패한 부분 성공, 양 팀 비대칭, 버리는 세 칸. 전부 정상 200 안에서
+   * 일어나는 일이라 오류로 드러나지 않고, 틀리면 경기당 한 번 저장돼 그대로 굳는다.
+   */
+  describe('라인업·키플레이어·전력분석 (S15P21A503-597)', () => {
+    /** 여덟 칸이 통째로 빠진 옛 응답. 롤백 이미지·옛 로컬 컨테이너에서 실제로 온다. */
+    const WITHOUT_EXTRAS = {
+      team_a: RESPONSE.team_a,
+      team_b: RESPONSE.team_b,
+      news_summary_a: RESPONSE.news_summary_a,
+      news_summary_b: RESPONSE.news_summary_b,
+      recent_form_a: RESPONSE.recent_form_a,
+      recent_form_b: RESPONSE.recent_form_b,
+      head_to_head_a: RESPONSE.head_to_head_a,
+      head_to_head_b: RESPONSE.head_to_head_b,
+    };
+
+    function fetchBrief() {
+      return new HttpAiAdapter(
+        BASE_URL,
+        PREGAME_TIMEOUT,
+        QNA_TIMEOUT,
+        SCHEDULE_TIMEOUT,
+        RECAP_TIMEOUT,
+      ).fetchPregameBrief({ awayTeam: '두산', homeTeam: 'LG', gameId: '42' });
+    }
+
+    it('여덟 칸이 통째로 빠져도 응답을 버리지 않는다', async () => {
+      mockFetch(() => jsonResponse(WITHOUT_EXTRAS));
+
+      const result = await fetchBrief();
+
+      // 던지면 그 경기의 사전 정보가 영영 안 채워진다 (`stadium` -555 와 같은 판단).
+      expect(result.away.recentLineup).toBeNull();
+      expect(result.away.keyPlayers).toBeNull();
+      expect(result.away.teamRecord).toBeNull();
+      expect(result.away.starterAnalysis).toBeNull();
+      expect(result.home.starterAnalysis).toBeNull();
+      // 기존 열 칸은 멀쩡해야 한다.
+      expect(result.away.rank).toBe('3');
+      expect(result.home.newsSummary).toBe('LG 불펜 소식');
+    });
+
+    it('탭 하나만 실패한 부분 성공에서 나머지를 살린다', async () => {
+      // AI 문서는 "8개가 한꺼번에 null" 이라고 하지만, 스크래퍼는 탭을 순서대로 클릭하며
+      // 마지막이 라인업이라 **라인업만 비는 응답**이 실제 경로다. 넷을 묶어 판정하면
+      // 나머지 셋까지 같이 버려진다.
+      mockFetch(() =>
+        jsonResponse({
+          ...RESPONSE,
+          recent_lineup_a: null,
+          recent_lineup_b: null,
+        }),
+      );
+
+      const result = await fetchBrief();
+
+      expect(result.away.recentLineup).toBeNull();
+      expect(result.home.recentLineup).toBeNull();
+      expect(result.away.keyPlayers).toHaveLength(2);
+      expect(result.away.teamRecord?.era).toBe(4.82);
+      expect(result.home.starterAnalysis?.pitcher.player).toBe('LG선발');
+    });
+
+    it('키플레이어 수가 양 팀에서 다르면 양쪽 다 null 이다', async () => {
+      // 스크래퍼가 한쪽 셀만 파싱 실패하면 원정 2명 / 홈 1명이 정상 200 으로 나온다.
+      // 그대로 흘리면 한 팀 선수만 더 보여서 비교가 기운다.
+      mockFetch(() =>
+        jsonResponse({
+          ...RESPONSE,
+          key_players_b: RESPONSE.key_players_b.slice(0, 1),
+        }),
+      );
+
+      const result = await fetchBrief();
+
+      expect(result.away.keyPlayers).toBeNull();
+      expect(result.home.keyPlayers).toBeNull();
+      // 키플레이어만 눕힌다 — 나머지 셋은 멀쩡하다.
+      expect(result.away.recentLineup).toHaveLength(2);
+      expect(result.away.teamRecord).not.toBeNull();
+    });
+
+    it('라인업 수는 양 팀에서 달라도 그대로 둔다', async () => {
+      // 키플레이어와 갈리는 자리다. 라인업은 "크롤링된 만큼" 이라 개수 차이가 정상이고,
+      // 타순은 고른 선수가 아니라 위치 목록이라 한쪽이 길어도 편향이 되지 않는다.
+      mockFetch(() => jsonResponse(RESPONSE));
+
+      const result = await fetchBrief();
+
+      expect(result.away.recentLineup).toHaveLength(2);
+      expect(result.home.recentLineup).toHaveLength(1);
+    });
+
+    it('팀명·시즌성적·최근5경기는 teamRecord 에 싣지 않는다', async () => {
+      mockFetch(() => jsonResponse(RESPONSE));
+
+      const result = await fetchBrief();
+
+      // 셋 다 이 응답에 같은 사실이 이미 있다. 두 번 실으면 화면이 어느 쪽을 믿을지 정해야 한다.
+      expect(result.away.teamRecord).toEqual({
+        era: 4.82,
+        avg: 0.269,
+        avgRunsScored: 4.7,
+        avgRunsAllowed: 5.3,
+      });
+    });
+
+    it('구종만 비면 빈 배열로 둔다 — starterAnalysis 를 null 로 만들지 않는다', async () => {
+      // "구종 정보 없음" 과 "선발투수 정보 자체가 없음" 은 화면이 접을 범위가 다르다.
+      mockFetch(() =>
+        jsonResponse({
+          ...RESPONSE,
+          starter_analysis_a: { ...RESPONSE.starter_analysis_a, pitches: [] },
+        }),
+      );
+
+      const result = await fetchBrief();
+
+      expect(result.away.starterAnalysis).not.toBeNull();
+      expect(result.away.starterAnalysis?.pitches).toEqual([]);
+      expect(result.away.starterAnalysis?.pitcher.whip).toBe(1.51);
+    });
   });
 
   it.each([
@@ -210,6 +485,7 @@ describe('HttpAiAdapter', () => {
       ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
+        gameId: '42',
       });
 
       // 분류를 나누지 않는다 — 둘 다 "저장하지 않고 다음에 다시" 로 대응이 같다.
@@ -237,6 +513,7 @@ describe('HttpAiAdapter', () => {
     ).fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     await expect(call).rejects.toBeInstanceOf(AiError);
@@ -263,6 +540,7 @@ describe('HttpAiAdapter', () => {
       ).fetchPregameBrief({
         awayTeam: '두산',
         homeTeam: 'LG',
+        gameId: '42',
       });
 
       await expect(call).rejects.toBeInstanceOf(AiError);
@@ -538,7 +816,7 @@ describe('HttpAiAdapter', () => {
   });
 
   describe('질의응답 (S15P21A503-182)', () => {
-    const ask = () =>
+    const ask = (game?: AskQuestionParams['game']) =>
       new HttpAiAdapter(
         BASE_URL,
         PREGAME_TIMEOUT,
@@ -548,9 +826,19 @@ describe('HttpAiAdapter', () => {
       ).askQuestion({
         question: '두산 선발 누구야?',
         sessionId: '42:abc123',
+        game,
       });
 
-    it('POST /qna 로 question 과 session_id 만 보낸다', async () => {
+    /** 보낸 요청 본문을 JSON 으로 꺼낸다. */
+    function sentBody(init: RequestInit | undefined): unknown {
+      // `body` 는 `BodyInit` 이라 스트림일 수도 있다. 문자열인 것부터 확인하지 않으면
+      // 뒤의 JSON.parse 가 '[object Object]' 를 읽고 엉뚱하게 실패한다.
+      const body: unknown = init?.body;
+      expect(typeof body).toBe('string');
+      return JSON.parse(body as string);
+    }
+
+    it('경기가 붙어 있으면 game_id·team_a·team_b 까지 보낸다', async () => {
       let seenUrl: URL | undefined;
       let seenInit: RequestInit | undefined;
       mockFetch((url, init) => {
@@ -562,19 +850,37 @@ describe('HttpAiAdapter', () => {
         });
       });
 
-      await ask();
+      await ask({ id: 777n, awayTeam: '두산', homeTeam: 'LG' });
 
       expect(seenUrl?.pathname).toBe('/qna');
       expect(seenInit?.method).toBe('POST');
 
-      // `body` 는 `BodyInit` 이라 스트림일 수도 있다. 문자열인 것부터 확인하지 않으면
-      // 뒤의 JSON.parse 가 '[object Object]' 를 읽고 엉뚱하게 실패한다.
-      const body: unknown = seenInit?.body;
-      expect(typeof body).toBe('string');
+      // 세션 키 안의 번호(`42`)와 `game_id`(`777`)를 **일부러 다른 숫자로 둔다.** 같은
+      // 값으로 두면 `kbo_games.id` 자리에 다른 ID 를 넣는 버그가 통과한다.
+      expect(sentBody(seenInit)).toEqual({
+        question: '두산 선발 누구야?',
+        session_id: '42:abc123',
+        game_id: '777',
+        team_a: '두산',
+        team_b: 'LG',
+      });
+    });
 
-      // `game_id` 를 보내지 않는다 — AI 가 선언만 해 두고 읽지 않는다 (계약 §4-2).
-      // 보내기 시작하면 "쓰이고 있다" 는 오해가 굳는다.
-      expect(JSON.parse(body as string)).toEqual({
+    it('경기가 없으면 세 키를 아예 싣지 않는다', async () => {
+      let seenInit: RequestInit | undefined;
+      mockFetch((_url, init) => {
+        seenInit = init;
+        return jsonResponse({
+          answer: '벤자민입니다.',
+          guardrail_triggered: false,
+        });
+      });
+
+      await ask();
+
+      // `null` 이나 빈 문자열로 채우지 않는다. AI 는 `game_id` 의 **유무**로 사전요약 경로를
+      // 탈지 정하는데(`_fetch_pregame_evidence`), 빈 문자열을 보내면 그 판정이 흐려진다.
+      expect(sentBody(seenInit)).toEqual({
         question: '두산 선발 누구야?',
         session_id: '42:abc123',
       });

@@ -1,4 +1,4 @@
-// ERD v4.3 — 13테이블 + 기구축 원장 2테이블
+// ERD v4.3 — 15테이블 + 기구축 원장 2테이블 (chain_events · indexer_cursors)
 //
 // 설계 정본: ERD v4.3 및 상태머신 규칙 최우선 (docs/design_priority.md 참조)
 // 세대 간 설계 상충 시 본 스키마와 @app/shared 정의가 최우선 단일 진실 공급원(SSOT)이다.
@@ -72,6 +72,14 @@ model User {
   tokenVersion   Int    @default(0)
   nickname       String @unique @db.VarChar(50)
   role           String @default("USER") @db.VarChar(20)
+  // 응원 구단 코드 (S15P21A503-617, ADR-0013). NULL = 미선택이고 기본값을 두지 않는다 —
+  // 이 칸이 생기기 전 가입자는 전부 NULL 로 남는다. 백필하지 않는다.
+  //
+  // 값은 @app/shared 의 KBO_TEAMS 코드다. **한글 축약명이다** ('한화' · 'LG' · '키움').
+  // teams 테이블을 만들지 않기로 해서(2026-09-15 팀 회의) FK 가 없고, VarChar 라
+  // CHECK 도 없다 — 즉 **DB 는 아무 문자열이나 받는다.** 막는 곳은 입구(DTO)뿐이다
+  // (S15P21A503-619 의 가입 요청 검증).
+  supportedTeam  String? @db.VarChar(20)
   // 가입 = 지갑 바인딩. UPDATE 금지는 애플리케이션에서 강제한다.
   //
   // 🔴 **소문자만 저장된다** — DB 에 `users_walletAddress_lowercase` CHECK 가 걸려 있다
@@ -130,8 +138,17 @@ model User {
    * 또 후보가 되어 조건이 무의미해진다 — `ledger.ts` 가 `$executeRaw` 로 이 칸만 쓴다.
    */
   reconciledAt DateTime? @db.Timestamptz(3)
-  address        String @db.VarChar(255)
-  // 연락처 성격이라 인증·UNIQUE 없음.
+  // 연락처·배송지 성격이라 인증·UNIQUE 없음.
+  //
+  // 🔴 **`address` 만 nullable 이다** (S15P21A503-651). 가입 단계에서 주소를 받지 않기로
+  // 해서, 값이 있는 회원(이전 가입자·시드)과 NULL 인 회원이 같은 표에 섞여 산다.
+  // `email` · `phone` 은 계속 필수다 — 정책상 받지 않기로 한 것은 주소뿐이다.
+  //
+  // 주소를 채우는 경로는 `PATCH /users/{userId}` 하나다 (S15P21A503-621).
+  //
+  // ⚠️ NULL 인 줄이 하나라도 생기면 `SET NOT NULL` 로 되돌릴 수 없다. 다시 필수화하려면
+  // 백필이 먼저다.
+  address        String? @db.VarChar(255)
   email          String @db.VarChar(100)
   phone          String @db.VarChar(20)
 
@@ -146,8 +163,58 @@ model User {
   raffleEvents         RaffleEvent[]
   raffleEntries        RaffleEntry[]
   raffleWinners        RaffleWinner[]
+  claimRequests        ClaimRequest[]
+  consents             UserConsent[]
+  eventComments        EventComment[]
+  nftMints             NftMint[]
 
   @@map("users")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 16. user_consents — DB 원본
+// ─────────────────────────────────────────────────────────────
+
+// 가입 시 받은 동의를 **항목 하나당 한 줄**로 남긴다 (S15P21A503-722).
+//
+// `users` 에 칸을 늘리지 않은 이유는 두 가지다. 항목이 늘어도 스키마가 그대로이고,
+// 재동의가 **덮어쓰기가 아니라 새 줄**이 된다 — 동의 기록에서 중요한 것은 "동의했는가"
+// 가 아니라 **"언제 · 어느 버전에 동의했는가"** 이고, 덮어쓰면 그 답이 사라진다.
+//
+// ⚠️ **이 칸이 생기기 전 가입자는 줄이 아예 없다.** 백필하지 않는다. 시드 사용자도
+// 마찬가지다(`prisma/seed.ts` 는 가입 API 를 거치지 않는다). 즉 "동의 기록이 없는 회원"
+// 이 영구히 섞여 산다 — 재동의를 요구하는 경로는 아직 없다.
+model UserConsent {
+  id     BigInt @id @default(autoincrement())
+  userId BigInt
+
+  // @app/shared 의 CONSENT_TYPES 값. `role` · `supportedTeam` 과 같이 **FK 도 CHECK 도
+  // 없다** — DB 는 아무 문자열이나 받는다. 막는 곳은 입구(SignUpRequestDto)뿐이다.
+  type String @db.VarChar(30)
+  // 동의 시점의 약관 버전. 날짜 문자열이다 ('2026-09-17').
+  // 정본은 @app/shared 의 CONSENT_VERSIONS 이고, 폭 검사는 statuses.spec.ts 의 표가 한다.
+  version String @db.VarChar(20)
+
+  // 🔴 **이 줄의 존재 이유 자체가 이 칸이다.** `createdAt`/`updatedAt` 을 따로 두지 않는다 —
+  // 이 행은 만들어진 뒤 갱신되지 않고, `agreedAt` 이 곧 생성 시각이면서 법적 의미를 가진
+  // 이름이다. 다른 모델의 `createdAt`/`updatedAt` 관례에서 **의도적으로** 벗어난다.
+  //
+  // 애플리케이션이 채우지 않는다. DB 시계가 찍어야 서버 시각 오차가 기록에 안 섞인다.
+  agreedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  // 🔴 **`onDelete: Cascade` 는 이 저장소에서 두 번째 사용이다** (다른 하나는
+  // `AiContent.game` 의 `Restrict`). 관례에서 벗어나므로 근거를 남긴다.
+  //
+  // ① 사용자 없이 동의 기록만 남는 상태에 의미가 없다.
+  // ② Prisma 의 필수 관계 기본값은 `Restrict` 인데, e2e 41개 파일이 `prisma.user.deleteMany`
+  //    로 사용자를 직접 지운다. 기본값이면 **가입 API 를 태운 스펙이 FK 위반으로 깨진다** —
+  //    지금은 3개지만 가입 API 를 쓰는 스펙이 생길 때마다 같은 함정을 다시 만난다.
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // 같은 항목의 같은 버전에 두 번 동의할 수 없다. 재동의(버전 상승)는 새 줄이다.
+  // 선두가 userId 라 "내 동의 목록" 조회도 이 인덱스로 덮인다 — 별도 @@index 를 두지 않는다.
+  @@unique([userId, type, version])
+  @@map("user_consents")
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -271,6 +338,12 @@ model PendingEventMetadata {
   creator User     @relation(fields: [createdBy], references: [id])
   game    KboGame? @relation(fields: [gameId], references: [id])
 
+  // 장기 잔류 조회 (S15P21A503-588, 감사 DB-12). `betting-events.service.ts` 의
+  // `listStalePending` 이 `createdAt < 임계` 로 거르고 같은 칸으로 정렬한다.
+  //
+  // 이 표는 **결합 후에도 줄이 남는 설계**라 단조 증가한다 — 인덱스가 없으면 임계를 넘긴
+  // 줄이 곧 사실상 전체가 되어 표 전체를 읽고 정렬하게 된다.
+  @@index([createdAt])
   @@map("pending_event_metadata")
 }
 
@@ -340,16 +413,38 @@ model BettingEvent {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  creator    User            @relation(fields: [createdBy], references: [id])
-  options    BettingOption[]
-  bets       Bet[]
-  aiContents AiContent[]
+  creator       User            @relation(fields: [createdBy], references: [id])
+  options       BettingOption[]
+  bets          Bet[]
+  aiContents    AiContent[]
+  claimRequests ClaimRequest[]
+  comments      EventComment[]
   // 자동 생성 이벤트에만 있다. 관리자 수동 생성이면 NULL (S15P21A503-488).
-  kboGame    KboGame?
+  kboGame       KboGame?
 
   @@unique([chainId, txHash, logIndex])
   @@index([status, closesAt])
   @@index([createdAt])
+  // 목록의 경기일 필터(`?from=`·`?to=`)가 쓰는 범위 조회 (S15P21A503-583).
+  @@index([startsAt])
+  // 장기 잔류 조회의 `NOT EXISTS` (S15P21A503-588, 감사 DB-12). `listStalePending` 이
+  // *"이 해시로 결합된 이벤트가 있나"* 를 후보 줄마다 묻는다 — 바깥 `LIMIT` 이 유계여도
+  // 안쪽이 무계면 곱이 무계다.
+  //
+  // 🔴 **`@unique` 가 아니다.** 인덱서의 `upsert` 키는 `chainEventId` 이고
+  // (`indexer/handlers/event-created.ts`) `metadataHash` 는 검사 없이 복사된다.
+  // 컨트랙트가 해시 유일성을 강제하지 않으므로 같은 해시의 온체인 이벤트가 둘 생길 수
+  // 있고 — 같은 생성 트랜잭션이 다른 논스로 두 번 나가는 경우 — 그때 UNIQUE 가 있으면
+  // **인덱서 틱이 롤백돼 커서가 선다.** 그러면 이벤트 생성만이 아니라 충전 확정·베팅
+  // 확정·정산·수령이 전부 멈춘다.
+  //
+  // `point_transactions` 의 `@@unique([userId, nonce])`(S15P21A503-446)와 **판단이 갈리는
+  // 지점**이다: 거기서는 같은 논스 두 줄이 이중 지급이라 멈추는 쪽이 안전했지만, 여기서
+  // 중복 해시는 데이터를 망가뜨리지 않는다 — 그냥 이벤트가 둘일 뿐이다.
+  //
+  // 관리자 API 로 들어오는 중복은 `pending_event_metadata.metadataHash` 의 `@unique` 가
+  // 이미 막는다 (P2002 → 409 `EVENT_METADATA_DUPLICATED`).
+  @@index([metadataHash])
   @@map("betting_events")
 }
 
@@ -484,7 +579,22 @@ model Bet {
   @@unique([walletAddress, nonce])
   @@unique([chainId, txHash, logIndex])
   // 대기열 조회: eventId + status=QUEUED + batchId IS NULL
+  //
+  // ✅ **이 주석은 맞다** (S15P21A503-468 이 `EXPLAIN ANALYZE` 로 확인). 감사 DB-02 는
+  // *"대기열 조회는 `eventId` 로 좁히지 않으니 주석이 낡았다"* 고 했지만, 편성 질의의
+  // `event: { status }` 조건을 플래너가 **이벤트를 먼저 훑고 그 id 로 이 인덱스를 타는**
+  // 중첩 루프로 푼다. 실측 `Index Cond` 가 이 주석 그대로다.
   @@index([eventId, status, batchId])
+  // 만료 판정 (S15P21A503-468): `relayer.service.ts` 의 `expireStaleBets`.
+  //
+  // 🔴 **이 인덱스가 필요한 이유는 대기열 편성이 아니다.** 편성은 위 인덱스로 이미
+  // 충분하다(실측: 계획·비용이 이 인덱스 유무와 무관하게 동일). 만료 판정만이
+  // **이벤트 조인이 없어** `eventId` 를 공급받지 못하고, 그래서 위 인덱스로는 전체
+  // 인덱스 스캔이 된다 — 20만 행 기준 1.81ms → 0.68ms (비용 8735 → 3605).
+  //
+  // 세 번째 칸이 `deadline` 이 아니라 `createdAt` 인 것은 편성 두 갈래가 그 순서를
+  // 쓰기 때문이다. 만료는 `(status, batchId)` 접두사만으로 충분히 좁혀진다.
+  @@index([status, batchId, createdAt])
   @@index([userId, createdAt])
   @@index([batchId])
   @@map("bets")
@@ -493,6 +603,60 @@ model Bet {
 // ─────────────────────────────────────────────────────────────
 // 7. point_transactions — 혼합형 (도메인 원장)
 // ─────────────────────────────────────────────────────────────
+
+/// 수령 접수 큐 (S15P21A503-693).
+///
+/// ## 왜 `bets` 가 아니라 별도 표인가
+///
+/// `bets` 는 **베팅 참여 원장**이고 이미 베팅용 `signature`·`nonce`·`deadline` 을 들고
+/// 있다. 거기에 수령용 같은 이름 셋을 더하면 한 행에 **성격이 다른 서명 두 벌**이 생겨
+/// 어느 것이 무엇인지 이름으로 구분되지 않는다.
+///
+/// 그리고 수령은 실패 후 **새 서명으로 다시** 할 수 있다. 베팅 원장을 덮어쓰면 그 이력이
+/// 사라진다 — 인출이 `point_transactions` 에 시도마다 줄을 남기는 것과 같은 이유다.
+///
+/// ## 🔴 미결 접수는 (이벤트, 지갑) 당 하나다
+///
+/// Prisma 가 **부분 유니크를 표현하지 못해** 마이그레이션 SQL 에 직접 썼다
+/// (`claim_requests_event_wallet_pending_unique`, `WHERE status = 'ACCEPTED'`).
+/// `bets` 의 CHECK 제약(`..._balance_integrity_constraints`)과 같은 방식이다.
+///
+/// 없으면 접수 둘이 쌓여 **배출기가 같은 수령을 두 번 보낸다** — 예전에는 요청 안에서
+/// 즉시 보내 구조적으로 불가능했던 일이다.
+model ClaimRequest {
+  id BigInt @id @default(autoincrement())
+
+  eventId       BigInt
+  /// 체인 로그 대조 기준값. 소문자로 보관한다 (`bets.walletAddress` 와 같다)
+  walletAddress String @db.VarChar(42)
+  userId        BigInt
+
+  /// 사용자 EIP-712 서명 재료. 🔴 **백엔드가 다시 서명할 수 없다** — 배출기는 이 값을
+  /// 그대로 보내고, `deadline` 이 지나면 보내지 않고 접수를 끝낸다.
+  signature String
+  nonce     String   @db.VarChar(78)
+  deadline  DateTime @db.Timestamptz(3)
+
+  /// ACCEPTED(배출 대기) → SENT / FAILED. 화면이 쓰는 수령 상태는 이 값이 아니라
+  /// `claim-status.ts` 가 계산하는 파생값이다.
+  status     String  @db.VarChar(20)
+  failReason String? @db.VarChar(255)
+
+  /// 배출이 성공한 뒤에만 채운다.
+  chainId Int?
+  txHash  String? @db.VarChar(66)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  event BettingEvent @relation(fields: [eventId], references: [id])
+  user  User         @relation(fields: [userId], references: [id])
+
+  /// 배출기의 후보 질의가 쓴다 — ACCEPTED 를 마감 순으로 본다.
+  @@index([status, deadline])
+  @@index([eventId, walletAddress])
+  @@map("claim_requests")
+}
 
 // 충전은 결제(오프체인) → mint(온체인), 인출은 burn(온체인) → 지급(오프체인).
 // 순서가 반대라 체인 컬럼 NULL 구간이 정상 상태다.
@@ -618,6 +782,16 @@ model PointTransaction {
   // 다른 값으로 취급한다. 위 `paymentId` 주석이 같은 근거를 이미 설명한다.
   @@unique([userId, nonce])
   @@index([userId, createdAt])
+  // 폴링 스캔 5종 (S15P21A503-468, 감사 DB-06). **전부 `(direction, status)` 동등 조건으로
+  // 시작하고** 정렬만 갈린다 — 그래서 접두사를 공유하는 인덱스 둘로 덮인다.
+  //
+  //   updatedAt · 인출 미전송 복구(`withdrawals.service.ts`) · 민팅 확정(`mint-finality.service.ts`)
+  //   createdAt · 민팅 미전송(`charge-mint.worker.ts`) · 충전 좌표 복구(`charge-recovery.service.ts`)
+  //
+  // ⚠️ `charge-mint.worker.ts` 의 재전송 스캔은 `mintNonce` 로 정렬해 어느 쪽도 정렬을
+  // 받치지 못한다. 그래도 접두사가 후보를 극소수로 줄이므로 전용 인덱스를 두지 않았다.
+  @@index([direction, status, updatedAt])
+  @@index([direction, status, createdAt])
   @@map("point_transactions")
 }
 
@@ -762,6 +936,10 @@ model RaffleEntry {
   user        User        @relation(fields: [userId], references: [id])
 
   @@index([raffleEventId, userId])
+  // 내 응모 내역 (S15P21A503-468, 감사 DB-10). `where: { userId }` 만으로 조회하고
+  // `findMany` + `count` 를 함께 도는데, 위 인덱스는 선두가 `raffleEventId` 라 못 쓴다.
+  // 다른 "내 …" 목록들(`bets` · `point_transactions` · `mileage_grants`)과 같은 모양이다.
+  @@index([userId, createdAt])
   @@map("raffle_entries")
 }
 
@@ -908,4 +1086,155 @@ model KboGame {
   // 생성 워커의 조회 축 — "곧 시작하는데 아직 이벤트가 없는 경기".
   @@index([status, startsAt])
   @@map("kbo_games")
+}
+
+/**
+ * 베팅 이벤트 상세의 댓글 (S15P21A503-723).
+ *
+ * 전부 오프체인이다. 온체인에 올리지 않는 결정적인 이유는 가스비가 아니라 **삭제가
+ * 불가능**해서다 — 악성 댓글이 영구 박제된다. CLAUDE.md §7 이 정한 온체인 경계
+ * (참여·확정·정산·추첨) 밖이기도 하다.
+ */
+model EventComment {
+  id      BigInt @id @default(autoincrement())
+  eventId BigInt
+  userId  BigInt
+  // 야구 응원 댓글 성격에 맞춘 값이다. **줄이는 것은 어렵고 늘리는 것은 쉽다** —
+  // 200자를 넘는 행이 하나라도 생기면 VarChar 를 줄일 때 마이그레이션이 실패한다.
+  body    String @db.VarChar(200)
+
+  /**
+   * 소프트 삭제. **이 스키마의 첫 소프트 삭제다.**
+   *
+   * 물리 삭제하지 않는 이유는 신고 기능이 없어서다 — 문제 댓글을 나중에 확인할 방법이
+   * DB 뿐이다.
+   *
+   * 🔴 **이 칸을 보는 경로가 셋으로 갈린다.** 선례가 없으니 여기 적어 둔다.
+   *
+   * | 조회 | `deletedAt` |
+   * |---|---|
+   * | 목록 (최초 · after · before) | `IS NULL` 로 거른다 |
+   * | 댓글 수 (`totalCount`) | `IS NULL` 로 거른다 |
+   * | 폴링의 `deletedIds` | **거르지 않는다** — 걸러 버리면 "지워졌다" 를 알려줄 방법이 없다 |
+   *
+   * 마지막 줄에 실수로 필터를 넣으면 삭제 반영이 **조용히** 멈춘다(오류가 안 난다).
+   * 반대로 댓글 수에서 빠뜨리면 지운 댓글까지 세어 숫자가 부푼다.
+   * 그래서 조회를 `comments.service.ts` 한 곳으로 묶는다.
+   */
+  deletedAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  // 🔴 **두 관계의 onDelete 가 갈린다. 실수로 맞추면 한쪽이 깨진다.**
+  //
+  // 이벤트는 기본값 `Restrict` 다. 댓글이 붙은 이벤트가 지워지면 안 되고, 인덱서의
+  // `resetProjections` 도 같은 판단으로 그 삭제를 막는다(handlers/index.ts).
+  event BettingEvent @relation(fields: [eventId], references: [id])
+
+  // 사용자는 **Cascade** 다. 사용자 없이 댓글만 남는 상태에 의미가 없고, 무엇보다
+  // **e2e 42개 파일이 `prisma.user.deleteMany` 로 사용자를 직접 지운다.** 기본값이면
+  // 댓글을 만든 스펙이 전부 FK 위반으로 깨진다 — `UserConsent.user` 주석 ② 가 예고한
+  // *"같은 함정을 다시 만난다"* 가 이 경우다.
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // 목록·커서 조회가 전부 이것 하나를 탄다. id 가 BIGSERIAL 이라 id DESC 가 곧 최신순이다.
+  //
+  // ⚠️ **`deletedAt` 은 인덱스에 없다.** 그래서 폴링의 `deletedIds` 를
+  // `WHERE deletedAt IS NOT NULL` 로 뽑으면 후처리 필터가 되어, 지워진 것이 드물수록
+  // 그 이벤트의 댓글을 더 많이 훑는다. 조건 없이 최신 50행만 읽고 앱에서 거른다.
+  @@index([eventId, id(sort: Desc)])
+  @@map("event_comments")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 17. nft_mints — DB 원본 + 인덱서 연결 (혼합형)
+// ─────────────────────────────────────────────────────────────
+
+/// NFT 카드 발행 파이프라인 (S15P21A503-715, [ADR-0014](../../docs/adr/0014-nft-image-pin-on-mint.md)).
+///
+/// ## 이 표는 되돌릴 수 있는 것과 없는 것의 경계다
+///
+/// ```text
+/// ① 진행 중 행 확인
+///       ↓
+/// ② Pinata 업로드          여기까지는 되돌릴 수 있다 (unpin)
+///       ↓
+/// ③ imageCid 기록          🔴 관문. 아래 부분 유니크 인덱스가 1인 1민팅을 강제
+///       ↓
+/// ④ 실패하면 unpin
+///       ↓
+/// ⑤ 체인 전송              여기부터 되돌릴 수 없다
+/// ```
+///
+/// ## 🔴 1회 제한의 기준은 **행의 존재가 아니라 `imageCid` 의 존재**다
+///
+/// Prisma 가 **부분 유니크를 표현하지 못해** 마이그레이션 SQL 에 직접 썼다
+/// (`nft_mints_user_pinned_unique`, `WHERE "imageCid" IS NOT NULL`).
+/// `claim_requests` 의 미결 접수 유니크(S15P21A503-693)와 같은 방식이다.
+///
+/// `userId @unique` 로 하면 **생성 재시도가 불가능해진다** — 생성 실패·폐기·만료로 행은
+/// 여러 개 생기고, 사용자는 핀 전이면 몇 번이든 다시 시도할 수 있어야 한다.
+/// ADR-0014 가 그것을 대안 F 로 기각했다.
+///
+/// ## ⚠️ 이 표는 `Bytes` 를 쓰는 **첫 모델**이다
+///
+/// `sourceImage` · `generatedImage` 가 Postgres `bytea` 이고 이미지 하나가 수 MB 다.
+/// **Prisma 는 `select` 를 주지 않으면 모든 컬럼을 가져온다** — 목록 조회에서 무심코
+/// 읽으면 이미지가 통째로 딸려 온다. 조회하는 쪽이 `select` 를 반드시 명시한다.
+model NftMint {
+  id     BigInt @id @default(autoincrement())
+  userId BigInt
+
+  /// 사용자가 올린 원본 사진. 🔴 **생성 성공 즉시 `NULL` 로 비운다** (ADR-0014 §결정).
+  /// 얼굴 사진이라 파기 요구가 성립하는 데이터다. 생성이 실패하면 재시도를 위해 남는다.
+  sourceImage    Bytes?
+  /// AI 가 재생성한 이미지. 30분 안에 결정하지 않으면 폐기하고, 민팅이 확정되면 비운다.
+  generatedImage Bytes?
+
+  /// 🔴 **관문.** 채워지는 순간 이 사용자의 발행이 잠긴다. 값은 `ipfs://` 접두사 없는 CID 다.
+  imageCid     String? @db.VarChar(100)
+  /// Pinata 파일 id. ⚠️ **삭제에 필요하다 — CID 로는 Pinata 파일을 지울 수 없다**
+  /// (`pinata_integration.md` §3). 이 값이 없으면 경합 정리도, 한도(500개) 관리도 못 한다.
+  pinataFileId String? @db.VarChar(64)
+
+  /// GENERATING → DECIDING → MINTING → MINTED / FAILED.
+  ///
+  /// ⚠️ **잠정이다.** ADR-0014 가 `DECIDING`·`MINTING` 을, ADR-0016 이 `FAILED` 를 못 박았고
+  /// 나머지는 이 티켓이 채웠다. 상수 정의와 전이 로직은 파이프라인 티켓이 만든다.
+  ///
+  /// 🔴 만료 배치는 **`DECIDING` 만** 지워야 한다. `MINTING` 으로 넘어간 행을 30분 경계에서
+  /// 건드리면 파이프라인이 중간에 손을 잃는다 (ADR-0014 §결과).
+  status String @db.VarChar(20)
+
+  /// 발행 비용의 **차감 시점 스냅샷** ([ADR-0016](../../docs/adr/0016-nft-mint-mileage-deduction.md) §결정 1).
+  /// 상수를 나중에 바꿔도 과거 차감액이 왜곡되지 않게 한다 — `mileage_grants.amount` 와 같은 이유다.
+  /// 차감은 ③ 관문과 **같은 트랜잭션**에서 일어난다. 구현은 후속 티켓.
+  spentMileage BigInt?
+
+  /// 체인이 정해 주는 토큰 번호. **1부터 순차이고 0 을 쓰지 않는다** (ADR-0015 §부수 확정).
+  /// 워커는 `txHash` 까지만 알고, 이 값은 채굴돼야 정해지므로 **인덱서가 채운다**(ADR-0002).
+  tokenId BigInt?
+
+  // 프로젝션 공통 4종 — 체인 전송 뒤 인덱서가 채운다.
+  chainId     Int?
+  txHash      String? @db.VarChar(66)
+  logIndex    Int?
+  blockNumber BigInt?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  // 🔴 **`onDelete: Cascade` 다. 관례(`Restrict`)에서 벗어나므로 근거를 남긴다.**
+  //
+  // `UserConsent.user` · `EventComment.user` 와 같은 이유다 — **e2e 42개 파일이
+  // `prisma.user.deleteMany` 로 사용자를 직접 지운다.** 기본값이면 발행 파이프라인을 태운
+  // 스펙이 전부 FK 위반으로 깨진다. `UserConsent` 주석이 *"같은 함정을 다시 만난다"* 로
+  // 예고한 경우다.
+  //
+  // ⚠️ **대가가 있다.** 행이 사라지면 `pinataFileId` 도 사라져 **그 핀을 영영 정리할 수
+  // 없다**(무료 한도 500개). 운영에 사용자 삭제 경로가 생기면 그때 다시 봐야 한다.
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// 인덱서가 `Transfer(0x0 → 사용자, tokenId)` 로그로 이 행을 되짚는다.
+  @@index([status, createdAt])
+  @@map("nft_mints")
 }

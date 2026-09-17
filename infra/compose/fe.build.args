@@ -15,7 +15,11 @@
 # 파일을 나눈다.
 #
 # ⚠️ 이 파일이 바뀌면 FE CI 와 dev CD 가 자동으로 돈다 (has-changes.sh 의 fe 패턴에
-#    infra/compose/ 가 있다). 빌드 인자가 바뀌면 다시 빌드되어야 하므로 의도된 동작이다.
+#    infra/compose/ 가 통째로 있다). 빌드 인자가 바뀌면 다시 빌드되어야 하므로 의도된 동작이다.
+#
+#    BE CI·CD 는 돌지 않는다. be 패턴은 infra/compose/ 를 통째로 보지 않고, BE 배포가 실제로
+#    읽는 compose.yml · compose.dev.yml · compose.prod.yml 만 열거하기 때문이다. FE 전용
+#    파일이 남의 파트 배포를 끌고 오지 않게 하는 장치이니 be 패턴을 다시 넓히지 않는다.
 
 # 호스트 nginx 가 /api/v1/ 을 백엔드로 넘긴다. 프론트는 상대 경로로 부르므로 비워 둔다.
 VITE_API_BASE_URL=
@@ -29,18 +33,22 @@ VITE_CLAIMS_ADAPTER=http
 VITE_MILEAGE_ADAPTER=http
 VITE_RAFFLE_EVENTS_ADAPTER=http
 
-# 🔴 이 하나만 mock 이고, 0.1.0 은 이 값으로 내보낸다 — 빠뜨린 것이 아니라 결정이다.
-#    사전 정보 화면(S15P21A503-323)은 이미 있고 목업 데이터를 그린다. 붙을 API
-#    (GET /api/v1/betting-events/{id}/pregame-brief)도 S15P21A503-182 로 이미 있지만,
-#    AI 경기 정보 FE 작업이 0.1.0 범위 밖이다 (스토리 S15P21A503-135 · 챗봇 화면
-#    S15P21A503-324 둘 다 '해야 할 일' 이고 0.1.0 에 묶여 있지 않다).
+# 🔴 이 키가 빠지면 **앱 전체가 빈 번들로 나간다** (S15P21A503-747). 선택자의 throw 가 모듈
+#    최상위라 값이 없으면 정적으로 확정되고 rollup 이 앱 트리를 통째로 지운다. 실측으로
+#    284KB(정상 693KB)가 나왔고 화면 문자열이 하나도 남지 않았다.
+#    ⚠️ 그때도 CI 의 번들 표지 검사(`/api/v1`)는 통과한다 — 그 문자열이 살아남는다.
+VITE_EVENT_COMMENTS_ADAPTER=http
+
+# S15P21A503-732 로 mock 에서 http 로 전환했다. 네 경로(사전 정보·질의응답·중계·사후 요약)가
+# 전부 BE 에 있어서다 — betting-events/{id} 아래의 pregame-brief · ai-questions · relay ·
+# result-summary 넷이다. 배포 환경에서는 BE 뒤의 AI 서비스까지 이어져야 실제 응답이 온다.
 #
-# 🔴 릴리즈 도중에 이 값을 http 로 바꾸지 않는다. 전환을 맡은 티켓은 지금 없다.
-#    아래 셋이 갖춰졌을 때 FE 담당이 티켓을 열어서 바꾼다.
-#      1. AI 경기 정보 FE 작업이 릴리즈 범위로 들어온다
-#      2. 배포 환경에서 위 API 가 실제 응답을 준다 (BE → AI 서비스까지 이어져야 한다)
-#      3. fe/Dockerfile 의 ARG 기본값 · fe/.env.example · 이 파일을 함께 바꾼다
-VITE_GAME_INFO_ADAPTER=mock
+# 질의응답은 경기 상세에서만 나간다. 이벤트에 묶이지 않은 전역 경로는 열지 않기로 정리됐고
+# (fe/docs/chatbot-screen-modes.md §2), 상세 밖에서는 화면이 입력창을 잠근다
+# (S15P21A503-683). 그래서 전역으로 떠 있는 챗봇이 http 에서 404 를 내지 않는다.
+#
+# 🔴 이 키는 세 곳에 있다. fe/Dockerfile 의 ARG 기본값 · fe/.env.example 을 항상 함께 바꾼다.
+VITE_GAME_INFO_ADAPTER=http
 
 # 배포는 Polygon Amoy 다 (ADR-0003). 컨트랙트 주소는 contracts/deployments/80002.json.
 VITE_CHAIN_ID=80002

@@ -18,6 +18,7 @@
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
     "replay": "ts-node -r tsconfig-paths/register src/indexer/replay/replay.cli.ts",
+    "reconcile": "ts-node -r tsconfig-paths/register src/reconcile/reconcile.cli.ts",
     "seed": "ts-node prisma/seed.ts",
     "lint": "eslint \"{src,apps,libs,test,prisma}/**/*.{ts,mts}\"",
     "lint:fix": "eslint \"{src,apps,libs,test,prisma}/**/*.{ts,mts}\" --fix",
@@ -44,6 +45,7 @@
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "ethers": "6.17.0",
+    "korcen": "^1.0.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "zod": "^4.4.3"

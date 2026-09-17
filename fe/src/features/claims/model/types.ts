@@ -40,7 +40,17 @@ export const CLAIM_STATUSES = [
   'PENDING_SETTLEMENT',
   /** 수령 버튼을 띄운다. */
   'CLAIMABLE',
-  /** 보냈고 확정 대기. **이 상태일 때만 폴링한다.** */
+  /**
+   * 접수됐고 **아직 안 보냈다** (S15P21A503-693).
+   *
+   * 백엔드가 수령을 큐로 바꾸면서 생긴 구간이다 — 전에는 요청 안에서 즉시 보내
+   * `CLAIMABLE` 다음이 곧 `CLAIMING` 이었다.
+   *
+   * 🔴 **`CLAIMING` 과 함께 폴링해야 한다.** 여기서 멈추면 배출을 기다리는 동안 화면이
+   * 죽은 것처럼 보이고, 사용자가 수령 버튼을 다시 누른다.
+   */
+  'ACCEPTED',
+  /** 보냈고 확정 대기. `ACCEPTED` 와 함께 폴링한다. */
   'CLAIMING',
   /** 수령 완료. 폴링을 멈추고 잔액을 다시 읽는다. */
   'CLAIMED',
@@ -125,8 +135,10 @@ export type ClaimSubmitRequest = {
  * 수령 성사 여부는 인덱서가 로그로 확인한다. 이 응답이 말하는 것은 "체인으로 보냈다" 까지다.
  */
 export type ClaimTxReceipt = {
-  chainId: number
-  txHash: string
+  /** 🔴 접수 시점에는 `null` 이다 (S15P21A503-693) — 전송을 워커가 배출한다 */
+  chainId: number | null
+  /** 🔴 접수 시점에는 `null` 이다. 진행은 `claimStatus` 로 본다 */
+  txHash: string | null
   /**
    * 이 트랜잭션에 배정된 **계정 논스**(릴레이어 전송 순번).
    * ⚠️ 요청에 실은 서명 논스(비트맵 논스)와 다른 값이다.

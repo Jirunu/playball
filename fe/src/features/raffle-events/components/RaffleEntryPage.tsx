@@ -74,6 +74,12 @@ export default function RaffleEntryPage() {
   const userId = useCurrentUserId()
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [openedAt] = useState(() => Date.now())
+  /*
+    응모가 끝나면 제목이 바뀐다 (S15P21A503-708). 제목은 이 화면 맨 위 한 곳뿐이라
+    성공 여부를 여기까지 올려야 한다 — 완료 카드가 자기 제목을 또 달면 한 화면에 h1 이
+    둘이 된다.
+  */
+  const [isDone, setIsDone] = useState(false)
 
   useEffect(() => {
     if (id === undefined) return
@@ -103,7 +109,7 @@ export default function RaffleEntryPage() {
         }
         setLoaded({
           id,
-          state: { kind: 'error', error: toErrorView(cause, '이벤트를 불러오지 못했습니다.') },
+          state: { kind: 'error', error: toErrorView(cause, '이벤트를 불러오지 못했어요.') },
         })
       })
 
@@ -122,9 +128,18 @@ export default function RaffleEntryPage() {
 
   return (
     <section aria-labelledby="raffle-entry-title" aria-live="polite">
-      <p className="text-body-sm font-medium text-n-400">응모 이벤트</p>
-      <h1 className="mt-1 text-h1" id="raffle-entry-title">
-        마일리지 넣기
+      {/*
+        🔴 **넣는 것은 `응모권` 이다** (S15P21A503-708). 마일리지는 그 응모권을 사는 데 쓰는
+        화폐이고, 화면의 다른 자리(폼 제목·프리셋·완료 화면)는 전부 응모권으로 센다 —
+        제목만 다른 단위로 세면 한 화면 안에서 말이 갈린다.
+
+        마일리지가 빠져나간다는 사실은 버튼 바로 위 `차감될 마일리지` 줄이 말한다. 누르기
+        직전에 반드시 읽히는 자리다.
+
+        눈썹 문구(`응모 이벤트`)는 뺐다 — 목록·상세에서 같은 이유로 지웠다.
+      */}
+      <h1 className="break-keep text-h1" id="raffle-entry-title">
+        {isDone ? `응모가 완료됐어요!` : `응모권 넣기`}
       </h1>
 
       <div className="mt-6">
@@ -134,7 +149,7 @@ export default function RaffleEntryPage() {
 
         {state.kind === 'missing' && (
           <div className={`${CARD} text-center`}>
-            <p className="text-body-sm font-medium text-n-500">이벤트를 찾을 수 없습니다.</p>
+            <p className="text-body-sm font-medium text-n-500">이벤트를 찾을 수 없어요.</p>
             <Link className={`${SECONDARY_ACTION} mt-4`} to={ROUTE_PATHS.raffles}>
               응모 목록으로
             </Link>
@@ -156,7 +171,12 @@ export default function RaffleEntryPage() {
         )}
 
         {state.kind === 'ready' && (
-          <EntrySection event={state.event} mileageBalance={state.mileageBalance} now={openedAt} />
+          <EntrySection
+            event={state.event}
+            mileageBalance={state.mileageBalance}
+            now={openedAt}
+            onDone={() => setIsDone(true)}
+          />
         )}
       </div>
     </section>
@@ -167,10 +187,12 @@ function EntrySection({
   event,
   mileageBalance,
   now,
+  onDone,
 }: {
   event: RaffleEvent
   mileageBalance: string
   now: number
+  onDone: () => void
 }) {
   const stage = resolveRaffleStage(event, now)
   // 넣을 수 없는 판이면 폼을 아예 그리지 않는다. 채워 넣고 나서 거절당하는 것보다 낫다.
@@ -185,7 +207,7 @@ function EntrySection({
     )
   }
 
-  return <EntryForm event={event} mileageBalance={mileageBalance} />
+  return <EntryForm event={event} mileageBalance={mileageBalance} onDone={onDone} />
 }
 
 /**
@@ -226,7 +248,7 @@ function BlockLink({ action, eventId }: { action: BlockAction; eventId: string }
       /* 🔴 충전이 아니라 예측 이벤트다. 마일리지는 충전으로 생기지 않는다. */
       return (
         <Link className={`${SECONDARY_ACTION} mt-4`} to={ROUTE_PATHS.events}>
-          예측 이벤트 보러 가기
+          베팅하러 가기
         </Link>
       )
   }
@@ -237,7 +259,14 @@ type SubmitState =
   | { kind: 'idle' }
   | { kind: 'submitting' }
   /** 응답이 준 값 그대로. 이 셋이면 재조회 없이 결과를 다 그릴 수 있다. */
-  | { kind: 'done'; spentMileage: string; myMileageBalance: string; myEntries: number }
+  | {
+      kind: 'done'
+      spentMileage: string
+      myMileageBalance: string
+      /** 이번에 넣은 응모권 수. **누적(`myEntries`)과 갈라 둔다** — 화면이 둘을 따로 말한다. */
+      quantity: number
+      myEntries: number
+    }
   /**
    * `intentKey` 를 함께 들고 있는다. **재시도 판정을 렌더 중에 해야 하는데** `useRef` 를
    * 렌더에서 읽으면 React 가 갱신을 보장하지 않는다(린터 `react(refs)`). 키를 상태에 담으면
@@ -250,7 +279,15 @@ type SubmitState =
    */
   | { kind: 'blocked'; block: EntryBlock }
 
-function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalance: string }) {
+function EntryForm({
+  event,
+  mileageBalance,
+  onDone,
+}: {
+  event: RaffleEvent
+  mileageBalance: string
+  onDone: () => void
+}) {
   const inputId = useId()
   const errorId = useId()
   const [input, setInput] = useState('1')
@@ -274,6 +311,8 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
   const limits = { entryPrice: event.entryPrice, mileageBalance }
   const check = checkEntryQuantity(input, limits)
   const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
+  /** 넣고 나면 남을 잔액. 모자라거나 읽을 수 없으면 `null` 이다. */
+  const remaining = remainingAfterEntry(mileageBalance, previewCost(event.entryPrice, input))
   const isBusy = submit.kind === 'submitting'
 
   /*
@@ -327,8 +366,11 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
           kind: 'done',
           spentMileage: receipt.spentMileage,
           myMileageBalance: receipt.myMileageBalance,
+          quantity: receipt.quantity,
           myEntries: receipt.myEntries,
         })
+        // 제목을 바꾸는 것은 화면 맨 위라 부모가 한다.
+        onDone()
         // 성공한 의도는 놓는다. 같은 수량으로 한 번 더 넣으면 그것은 새 의도다.
         intentRef.current = null
       })
@@ -355,7 +397,7 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
         // 나머지는 시스템 오류다. **키는 놓지 않는다** — 다시 누르면 같은 키가 나가야 한다.
         setSubmit({
           kind: 'failed',
-          error: toErrorView(cause, '응모하지 못했습니다.'),
+          error: toErrorView(cause, '응모하지 못했어요.'),
           intentKey: intent.key,
         })
       })
@@ -365,13 +407,22 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
   }
 
   if (submit.kind === 'done') {
+    /*
+      완료 화면에도 **같은 유도 카드**를 옆에 둔다 (S15P21A503-708). 응모를 막 끝낸 사람이
+      다음에 막히는 지점은 "마일리지가 더 없다" 이고, 그 답이 이 화면 밖(베팅)에 있다.
+      폼 화면과 같은 비율(2:1)이라 두 화면의 뼈대가 같다.
+    */
     return (
-      <EntryDone
-        balance={submit.myMileageBalance}
-        event={event}
-        myEntries={submit.myEntries}
-        spent={submit.spentMileage}
-      />
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="lg:col-span-2">
+          <EntryDone
+            myEntries={submit.myEntries}
+            quantity={submit.quantity}
+            spent={submit.spentMileage}
+          />
+        </div>
+        <MileageBoostCard />
+      </div>
     )
   }
 
@@ -393,105 +444,231 @@ function EntryForm({ event, mileageBalance }: { event: RaffleEvent; mileageBalan
   return (
     <>
       <div className={CARD}>
-        <h2 className="break-words text-h2 text-navy">{event.title}</h2>
-        <p className="mt-2 text-body-sm text-n-400">
-          상품 <span className="font-medium text-n-500">{event.prize.name}</span> · 당첨{' '}
-          {event.prize.quantity}명
-        </p>
-        <p className="mt-4 text-body-sm text-n-400">
-          1엔트리{' '}
-          <span className="text-metric-sm tabular-nums text-navy">
-            {formatMileage(event.entryPrice)} M
+        {/*
+          🔴 **앞 화면과 위계를 맞춘다** (S15P21A503-708). 상세에서 큰 글자는 **상품**이고
+          이벤트 제목은 그 위 작은 줄이었다. 여기서 뒤집으면 같은 이벤트인데 넘어올 때마다
+          눈이 다른 줄로 먼저 간다.
+
+          상품 줄의 묶음(`상품명 · 당첨 N명`)도 목록·상세와 같다.
+        */}
+        <p className="break-keep text-body-sm text-n-400">{event.title}</p>
+        <h2 className="mt-1 break-keep text-h2 text-navy">
+          {event.prize.name}
+          <span className="font-normal text-n-400">
+            {' · '}당첨 {event.prize.quantity}명
           </span>
-        </p>
+        </h2>
       </div>
 
-      <form className={`${CARD} mt-4`} onSubmit={handleSubmit}>
-        <h2 className="text-h4">넣을 엔트리 수</h2>
+      {/*
+        폼과 마일리지 안내를 **나란히** 둔다 (S15P21A503-708). 마일리지가 모자라서 막히는
+        사람이 실제로 막히는 자리가 여기이고, 그때 필요한 답(어디서 얻나)이 화면 밖에 있으면
+        되돌아 나가야 한다.
 
-        {/* 프리셋은 입력창을 채운다. 값을 두 곳에 담으면 어느 쪽이 나가는지 모호해진다. */}
-        <div className="mt-3 flex flex-wrap gap-2">
-          {PRESETS.map((preset) => (
-            <button
-              className={PRESET_BUTTON}
-              key={preset}
-              onClick={() => {
-                setInput(String(preset))
-                setIsDirty(true)
-              }}
-              type="button"
-            >
-              {preset}개
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-4">
-          <label className="block text-body-sm font-medium" htmlFor={inputId}>
-            직접 입력 (개)
-          </label>
-          <div className="mt-1">
-            <input
-              aria-describedby={reason === null ? undefined : errorId}
-              aria-invalid={reason === null ? undefined : true}
-              className={NUMBER_INPUT}
-              disabled={isBusy}
-              id={inputId}
-              // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
-              // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
-              inputMode="numeric"
-              onChange={(changeEvent) => {
-                setInput(changeEvent.target.value)
-                setIsDirty(true)
-                // 값을 고치면 지난 실패 문구를 지운다. 남겨 두면 방금 고친 값이 틀린 것처럼 보인다.
-                if (submit.kind === 'failed') setSubmit({ kind: 'idle' })
-              }}
-              type="text"
-              value={input}
-            />
-          </div>
-          {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
-          {reason === null ? (
-            <p className="mt-1 text-body-sm text-n-400">보유 {formatMileage(mileageBalance)} M</p>
-          ) : (
-            <p className="mt-1 break-words text-body-sm text-failed" id={errorId} role="alert">
-              {reason}
+        `lg:` 에서만 두 칸이다 — 그보다 좁으면 폼이 반 폭으로 눌려 프리셋 버튼과 숫자가
+        비좁아진다. 좁은 화면에서는 안내가 폼 아래로 내려온다.
+      */}
+      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+        <form className={`${CARD} lg:col-span-2`} onSubmit={handleSubmit}>
+          {/*
+            단가를 **폼 오른쪽 위**에 둔다 (S15P21A503-708). 위 카드에서 빼낸 것은 그것이
+            이벤트를 소개하는 값이 아니라 **지금 채울 수를 정하는 데 쓰는 값**이어서다.
+            수를 고르는 자리에 단가가 있어야 곱셈이 눈앞에서 된다.
+          */}
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <h2 className="text-h4">넣을 응모권 수</h2>
+            <p className="flex items-baseline gap-2 break-keep">
+              <span className="text-body-sm text-n-400">응모권 1장 =</span>
+              <span className="text-metric-sm tabular-nums text-navy">
+                {formatMileage(event.entryPrice)} M
+              </span>
             </p>
-          )}
-        </div>
+          </div>
 
-        {/*
+          {/* 프리셋은 입력창을 채운다. 값을 두 곳에 담으면 어느 쪽이 나가는지 모호해진다. */}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {PRESETS.map((preset) => (
+              <button
+                className={PRESET_BUTTON}
+                key={preset}
+                onClick={() => {
+                  setInput(String(preset))
+                  setIsDirty(true)
+                }}
+                type="button"
+              >
+                {preset}장
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-4">
+            <label className="block text-body-sm font-medium" htmlFor={inputId}>
+              직접 입력 (장)
+            </label>
+            <div className="mt-1">
+              <input
+                aria-describedby={reason === null ? undefined : errorId}
+                aria-invalid={reason === null ? undefined : true}
+                className={NUMBER_INPUT}
+                disabled={isBusy}
+                id={inputId}
+                // type="number" 를 쓰지 않는다. 스피너와 지수 표기(1e5)가 붙고, 브라우저가
+                // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
+                inputMode="numeric"
+                onChange={(changeEvent) => {
+                  setInput(changeEvent.target.value)
+                  setIsDirty(true)
+                  // 값을 고치면 지난 실패 문구를 지운다. 남겨 두면 방금 고친 값이 틀린 것처럼 보인다.
+                  if (submit.kind === 'failed') setSubmit({ kind: 'idle' })
+                }}
+                type="text"
+                value={input}
+              />
+            </div>
+            {/*
+            색만으로 알리지 않는다 — 문구가 사유를 말한다.
+
+            **보유 잔액은 여기 두지 않는다** (S15P21A503-708). 아래 `차감될 마일리지` 와 같은
+            성격(마일리지 수치)이라 둘을 같은 자리에 나란히 두어야 **얼마 있고 얼마 나가는지**
+            가 한눈에 견줘진다.
+          */}
+            {reason === null ? null : (
+              <p className="mt-1 break-words text-body-sm text-failed" id={errorId} role="alert">
+                {reason}
+              </p>
+            )}
+          </div>
+
+          {/*
           차감액 미리보기. **검증을 통과하지 못한 값에도 보여준다** — 얼마가 드는지는
           살 수 있는지와 별개이고, 모자란 사용자에게 "얼마가 필요한지" 를 알려야 한다.
         */}
-        <dl className="mt-4 flex items-baseline justify-between gap-2">
-          <dt className="text-body-sm text-n-400">차감될 마일리지</dt>
-          <dd className="text-metric-md tabular-nums text-navy">
-            {formatMileage(previewCost(event.entryPrice, input))} M
-          </dd>
-        </dl>
+          {/*
+            **세 줄을 같은 크기로 둔다** (S15P21A503-708). 있는 것 → 나가는 것 → 남는 것이
+            한 흐름이라, 하나만 크면 나머지가 곁다리로 읽힌다.
+          */}
+          <dl className="mt-4 space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <dt className="text-body-sm text-n-400">보유 마일리지</dt>
+              <dd className="text-metric-sm tabular-nums text-n-500">
+                {formatMileage(mileageBalance)} M
+              </dd>
+            </div>
+            {/*
+              차감액은 **라벨 없이 부호로** 말한다 (S15P21A503-708). 위아래가 `보유` 와
+              `차감 후` 라 이 줄이 무엇인지는 자리와 `-` 가 이미 말한다 — 셋이 세로로 놓인
+              뺄셈 한 벌로 읽힌다.
 
-        {submit.kind === 'failed' && (
-          <div className={`${BANNER.failed} mt-4`} role="alert">
-            <p className="break-words font-medium">{submit.error.message}</p>
-            {submit.error.requestId === undefined ? null : (
-              <p className="mt-1 break-all">오류 번호: {submit.error.requestId}</p>
-            )}
-          </div>
-        )}
+              ⚠️ **라벨을 지우는 것이 아니라 감춘다.** `dd` 혼자 있는 `dl` 은 규칙 위반이고,
+              낭독기에는 "무엇을 뺀 값인지" 가 남아야 한다.
+            */}
+            <div className="flex items-baseline justify-end gap-2">
+              <dt className="sr-only">차감될 마일리지</dt>
+              <dd className="text-metric-sm tabular-nums text-navy">
+                - {formatMileage(previewCost(event.entryPrice, input))} M
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-2">
+              <dt className="text-body-sm text-n-400">차감 후 마일리지</dt>
+              {/*
+                🔴 **모자라면 숫자를 쓰지 않는다.** 음수를 그대로 찍으면 "마이너스 잔액" 이라는
+                없는 상태를 말하게 되고, 0 으로 깎으면 거짓이다. 모자란다는 사실만 말한다 —
+                얼마나 모자란지는 위 입력창 아래 문구가 이미 말한다.
+              */}
+              <dd
+                className={`text-metric-sm tabular-nums ${
+                  remaining === null ? 'text-failed' : 'text-n-500'
+                }`}
+              >
+                {remaining === null ? '모자라요' : `${formatMileage(remaining)} M`}
+              </dd>
+            </div>
+          </dl>
 
-        <button className={`${PRIMARY_CTA} mt-4`} disabled={!canSubmit} type="submit">
-          {isBusy ? '응모하는 중…' : submit.kind === 'failed' ? '다시 시도' : '응모하기'}
-        </button>
-        {isRetry && (
-          <p className="mt-2 text-body-sm text-n-400">
-            앞선 요청이 서버에 닿았을 수 있어 같은 요청으로 다시 보냅니다. 마일리지가 두 번 빠지지
-            않습니다.
-          </p>
-        )}
-      </form>
+          {submit.kind === 'failed' && (
+            <div className={`${BANNER.failed} mt-4`} role="alert">
+              <p className="break-words font-medium">{submit.error.message}</p>
+              {submit.error.requestId === undefined ? null : (
+                <p className="mt-1 break-all">오류 번호: {submit.error.requestId}</p>
+              )}
+            </div>
+          )}
+
+          <button className={`${PRIMARY_CTA} mt-4`} disabled={!canSubmit} type="submit">
+            {isBusy ? '응모하는 중…' : submit.kind === 'failed' ? '다시 시도' : '응모하기'}
+          </button>
+          {isRetry && (
+            <p className="mt-2 text-body-sm text-n-400">
+              앞선 요청이 서버에 닿았을 수 있어 같은 요청으로 다시 보내요. 마일리지가 두 번 빠지지
+              않아요.
+            </p>
+          )}
+        </form>
+
+        <MileageBoostCard />
+      </div>
     </>
   )
+}
+
+/**
+ * 마일리지를 더 얻는 길 (S15P21A503-708).
+ *
+ * 🔴 **충전이 아니라 베팅이다.** 마일리지는 베팅 정산 뒤에 베팅액의 10% 가 쌓인다
+ * (`mileage_grants.betId` UNIQUE). 충전으로 보내면 돈을 넣고도 마일리지가 안 생긴다 —
+ * `entryBlock` 의 잔액 부족 안내가 같은 이유로 `/events` 를 가리킨다.
+ *
+ * **모자란 뒤에 보여주지 않고 늘 둔다.** 막히고 나서 안내하면 이미 되돌아 나갈 마음이
+ * 든 다음이다. 응모 목록의 라임 배너와 같은 말을, 실제로 막히는 자리에서 한 번 더 한다.
+ *
+ * ⚠️ **연한 라임이다(`bg-lime/20`).** 목록 배너는 라임을 꽉 채웠지만 그쪽에는 버튼이
+ * 없었다. 이 화면의 accent 는 `응모하기` 하나여야 한다(§6) — 고르는 순간 눈이 갈 곳이
+ * 둘이면 둘 다 신호가 아니다.
+ */
+const BOOST_CARD = 'flex h-full flex-col rounded-lg bg-lime/20 p-6'
+
+/** 라임 면 위의 네이비 버튼. 목록 배너와 같은 판단이다 — 라임 위 라임은 경계가 안 보인다. */
+const BOOST_BUTTON =
+  'inline-block shrink-0 rounded-full bg-navy px-5 py-2.5 font-medium text-n-0 outline-none hover:bg-navy-l1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+function MileageBoostCard() {
+  return (
+    <aside className={BOOST_CARD}>
+      <h2 className="break-keep text-h3 text-navy">
+        베팅에 참여하면 마일리지를 더 받을 수 있어요!
+      </h2>
+      <p className="mt-2 break-keep text-body-sm text-n-500">베팅액의 10%가 마일리지로 적립돼요.</p>
+      {/*
+        버튼은 **카드 아래 왼쪽**이다 (`mt-auto`). 옆 카드와 높이를 맞추면 남는 자리가
+        생기는데, 버튼이 글 바로 밑에 붙어 있으면 그 아래가 통째로 빈 면이 된다.
+
+        여백을 감싸는 `div` 가 드는 이유: `mt-auto` 와 `mt-4` 를 한 요소에 같이 주면 둘 중
+        무엇이 이길지 클래스 순서로 정해지지 않는다.
+      */}
+      <div className="mt-auto pt-6">
+        <Link className={BOOST_BUTTON} to={ROUTE_PATHS.events}>
+          베팅하러 가기 <span aria-hidden="true">›</span>
+        </Link>
+      </div>
+    </aside>
+  )
+}
+
+/**
+ * 넣고 나면 남을 잔액 (S15P21A503-708).
+ *
+ * 🔴 **모자라면 숫자를 내지 않는다.** 음수를 그대로 내면 화면이 "마이너스 잔액" 이라는
+ * 없는 상태를 말하게 되고, 0 으로 깎으면 거짓이다. 읽을 수 없는 값도 같은 갈래로 떨어뜨린다 —
+ * 어느 쪽이든 "이 수로는 못 넣는다" 는 같은 사실이고, 얼마나 모자란지는 검증 문구가 말한다.
+ */
+function remainingAfterEntry(balance: string, cost: string): string | null {
+  try {
+    const left = BigInt(balance) - BigInt(cost)
+    return left < 0n ? null : left.toString()
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -528,38 +705,68 @@ function parseQuantity(raw: string): number | null {
  * 적립만 보여준다. 그래서 응답값과 상세 화면으로 확인시킨다.
  */
 function EntryDone({
-  balance,
-  event,
   myEntries,
+  quantity,
   spent,
 }: {
-  balance: string
-  event: RaffleEvent
   myEntries: number
+  quantity: number
   spent: string
 }) {
+  /*
+    이번이 처음인가, 더 넣은 것인가 (S15P21A503-708). 누적이 이번 수보다 많으면 앞서 넣은
+    적이 있다는 뜻이다. **여러 번 넣을 수 있다는 것이 이 도메인에서 가장 안 알려진 규칙**이라,
+    방금 그렇게 한 사람에게는 그 사실을 문장으로 확인해 준다.
+  */
+  const isAdditional = myEntries > quantity
+
   return (
     <div className={CARD} role="status">
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded-full bg-success-bg px-3 py-1 text-body-sm font-medium text-success">
           응모 완료
         </span>
-        <p className="text-body font-medium">{formatMileage(spent)} M 을 넣었습니다.</p>
+        {/*
+          **얼마로 몇 장을 넣었는지를 한 문장에 담는다** (S15P21A503-708). 금액을 따로 한 줄
+          더 두면 같은 한 번의 일을 두 문장이 나눠 말하게 된다.
+        */}
+        <p className="break-keep text-body font-medium">
+          {formatMileage(spent)}M로 응모권 {quantity.toLocaleString('ko-KR')}장을{' '}
+          {isAdditional ? '더 ' : ''}넣었어요.
+        </p>
       </div>
 
-      {/* 응답이 준 차감 후 잔액. 재조회하지 않는다 — 투입은 즉시 확정이다. */}
-      <dl className="mt-4 flex items-baseline justify-between gap-2">
-        <dt className="text-body-sm text-n-400">남은 마일리지</dt>
-        <dd className="text-metric-sm tabular-nums text-navy">{formatMileage(balance)} M</dd>
+      {/*
+        **이번 것과 누적을 함께 보여준다.** 둘 중 하나만 있으면 "내가 지금 몇 장을 가진
+        건가" 를 계산해야 한다. **두 값의 크기는 같다** — 견주는 값이라 한쪽만 크면 주·부로
+        읽힌다.
+
+        잔액은 두지 않는다 — 헤더 자산 칩이 늘 같은 값을 보여주고, 이 화면에서 방금 한 일은
+        응모권을 넣은 것이다.
+      */}
+      <dl className="mt-4 space-y-2">
+        <div className="flex items-baseline justify-between gap-2">
+          <dt className="text-body-sm text-n-400">이번에 넣은 응모권</dt>
+          <dd className="text-metric-md tabular-nums text-navy">
+            {quantity.toLocaleString('ko-KR')}
+            <span className="text-body-sm font-normal text-n-500">장</span>
+          </dd>
+        </div>
+        <div className="flex items-baseline justify-between gap-2">
+          <dt className="text-body-sm text-n-400">이 응모에 넣은 총 응모권</dt>
+          <dd className="text-metric-md tabular-nums text-navy">
+            {myEntries.toLocaleString('ko-KR')}
+            <span className="text-body-sm font-normal text-n-500">장</span>
+          </dd>
+        </div>
       </dl>
 
-      <dl className="mt-2 flex items-baseline justify-between gap-2">
-        <dt className="text-body-sm text-n-400">이 이벤트에 넣은 총 엔트리</dt>
-        <dd className="text-metric-md tabular-nums text-navy">{myEntries}</dd>
-      </dl>
-
-      <Link className={`${SECONDARY_ACTION} mt-4`} to={raffleDetailPath(event.id)}>
-        이벤트 상세로
+      {/*
+        다음 갈 곳은 **하나만** 낸다. 베팅으로 가는 길은 옆 카드가 맡는다 — 같은 목적지로
+        가는 버튼이 한 화면에 둘이면 어느 쪽을 눌러야 하는지 생각하게 된다.
+      */}
+      <Link className={`${SECONDARY_ACTION} mt-6`} to={ROUTE_PATHS.raffles}>
+        응모 이벤트 목록으로
       </Link>
     </div>
   )

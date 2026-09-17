@@ -16,8 +16,10 @@ import type { PredictionMarket } from '../typechain-types';
  * 두 층으로 나뉜다 (`PointToken.ts` 와 같은 구성).
  *
  *   1. **계약(ABI)** — §1~9. S15P21A503-151 이 확정한 표면을 지킨다.
- *   2. **동작** — §10. S15P21A503-176 이 채운 `createEvent` 본문.
- *      나머지 쓰기 함수는 아직 `NotImplemented` 로 되돌린다(§8).
+ *   2. **동작** — §10~16. 쓰기 함수 6개와 조회 하나가 전부 여기 있다 —
+ *      `createEvent`(§10, `-176`) · `placeBetBatch`(§11, `-184`) · 비트맵 논스(§12, `-183`) ·
+ *      `settle`/`cancel`(§13, `-190`) · `claimFor`(§14, `-195`) · `withdrawFor`(§15, `-198`) ·
+ *      `previewOdds`(§16, `-316`).
  *
  * ABI 를 리터럴로 못 박는 것이 왜 값어치가 있나: 백엔드는 전체 ABI 를 런타임에 들고 오지
  * 않고 필요한 조각만 문자열로 선언한다(`be/.../rpc-admin-tx.adapter.ts` 의
@@ -327,8 +329,7 @@ describe('PredictionMarket', () => {
   // stateMutability 를 함께 고정하는 이유가 중요하다. 그것은 **JSON ABI 의 일부**이고,
   // ethers 는 `view`/`pure` 로 선언된 함수를 트랜잭션이 아니라 `eth_call` 로 보낸다.
   // 즉 셀렉터가 맞아도 mutability 가 틀리면 목 어댑터가 조용히 다르게 동작한다.
-  // 스텁의 본문이 전부 revert 라서 컴파일러가 "pure 로 좁혀라" 고 권하는데,
-  // 그 권유를 따르면 여기서 깨진다. (컨트랙트의 `_stub()` 주석 참조)
+  // 컴파일러가 자리에 따라 "pure 로 좁혀라" 고 권하는데, 그 권유를 따르면 여기서 깨진다.
   // ───────────────────────────────────────────────────────────
 
   const FUNCTIONS: Record<string, string> = {
@@ -349,9 +350,13 @@ describe('PredictionMarket', () => {
     // 아래 개수 고정이 10 → 11 이 된 이유이고, 그 잠금이 노린 것(조회 헬퍼가 슬쩍 늘어나는
     // 것)과 이번 추가는 다르다 — **백엔드가 기대는 것이 목적**이다 (`-317` 이 이 값을 내려준다).
     'previewOdds(uint256,uint8)': 'view',
+    // 수수료 회수 — S15P21A503-557 (ADR-0012). 감사 `PM-01` 이 지적한 "마켓에 쌓이는 돈을
+    // 꺼낼 경로가 없다" 를 해소한다. 11 → 12 가 된 이유다. 조회 헬퍼가 아니라 **관리자
+    // 쓰기 경로**이므로 위 잠금의 취지에 어긋나지 않는다.
+    'sweepRake(address)': 'nonpayable',
   };
 
-  it('external 함수는 계획한 11개뿐이다', () => {
+  it('external 함수는 계획한 12개뿐이다', () => {
     const found: string[] = [];
     committedInterface().forEachFunction((f) => found.push(f.format('sighash')));
 
@@ -398,9 +403,13 @@ describe('PredictionMarket', () => {
       '0x7ca5472b7ea78c2c0141c5a12ee6d170cf4ce8ed06be3d22c8252ddfc7a6a2c4',
     'Withdrawn(address,uint256,uint256)':
       '0x92ccf450a286a957af52509bc1c9939d1a6a481783e142e41e2499f0bb66ebc6',
+    // 수수료 회수 — S15P21A503-557 (ADR-0012). 인덱서가 아직 구독하지 않는다.
+    // 회수는 사용자 잔액을 바꾸지 않아 프로젝션에 반영할 것이 없기 때문이다.
+    'RakeSwept(address,uint256)':
+      '0x7e46a54c7b8433736a8a6fd016b7cb9f64120d933791ca28c6cd0f084f84f1c0',
   };
 
-  it('도메인 이벤트는 8종뿐이다', () => {
+  it('도메인 이벤트는 9종뿐이다', () => {
     const found: string[] = [];
     committedInterface().forEachEvent((e) => found.push(e.format('sighash')));
 
@@ -433,6 +442,8 @@ describe('PredictionMarket', () => {
     Claimed: ['eventId', 'user'],
     Refunded: ['eventId', 'user'],
     Withdrawn: ['user'],
+    // 수령 주소별로 걸러 볼 수 있어야 한다 — eventId 가 없어 다른 축이 없다.
+    RakeSwept: ['to'],
   };
 
   Object.entries(INDEXED).forEach(([name, indexedNames]) => {
@@ -1789,7 +1800,10 @@ describe('PredictionMarket', () => {
         market,
         'InvalidOption',
       );
-      await expect(market.settle(1n, 255)).to.be.revertedWithCustomError(
+      // ⚠️ 여기 있던 255 검사를 254 로 옮겼다. **255 는 `-557` 이 "적중자 없음" 예약
+      // 번호(`_NO_WINNER`)로 가져갔다** — 이제 되돌리지 않는다. 그 동작은 아래
+      // "무승부 정산" describe 가 고정한다. 254 는 여전히 그냥 범위 밖이다.
+      await expect(market.settle(1n, 254)).to.be.revertedWithCustomError(
         market,
         'InvalidOption',
       );
@@ -2100,6 +2114,365 @@ describe('PredictionMarket', () => {
       )
         .to.emit(market, 'BetRejected')
         .withArgs(bob.address, 201n, REASON.AMOUNT_OUT_OF_RANGE);
+    });
+
+    // ── 13-4. sweepRake — S15P21A503-557 (ADR-0012) ──
+    //
+    // `settle` 안에 있는 describe 다. `_sweepable` 을 올리는 유일한 경로가 `settle` 이라
+    // 이 블록의 픽스처(`deployWired`·`openEvent`·`place`)가 그대로 필요하다. 밖으로 빼면
+    // 100줄짜리 헬퍼를 6벌째 복제하게 된다 (감사 `TST-02`, 정리는 `-568`).
+    describe('sweepRake (S15P21A503-557)', () => {
+      /** 회수 지갑. 관리자·릴레이어와 별개다 (ADR-0012 §결정 3). */
+      async function treasury(): Promise<Signer> {
+        const signers = await ethers.getSigners();
+
+        return signers[5]!;
+      }
+
+      it('관리자가 아니면 NotAdmin 으로 되돌린다', async () => {
+        const { market, relayer, alice } = await deployWired();
+        const to = await treasury();
+
+        // 릴레이어도 막힌다 — 회수는 관리자 경로다.
+        for (const signer of [relayer, alice]) {
+          await expect(
+            market.connect(signer).sweepRake(await to.getAddress()),
+          ).to.be.revertedWithCustomError(market, 'NotAdmin');
+        }
+      });
+
+      it('수령 주소가 0 이면 ZeroAddress 로 되돌린다', async () => {
+        const { market } = await deployWired();
+
+        await expect(
+          market.sweepRake(ethers.ZeroAddress),
+        ).to.be.revertedWithCustomError(market, 'ZeroAddress');
+      });
+
+      it('정산 전에는 회수할 것이 없어 NothingToSweep 으로 되돌린다', async () => {
+        const { market } = await deployWired();
+        const to = await treasury();
+
+        // 0 을 전송하고 RakeSwept(to, 0) 을 남기면 "회수했다" 는 기록만 남는다.
+        await expect(
+          market.sweepRake(await to.getAddress()),
+        ).to.be.revertedWithCustomError(market, 'NothingToSweep');
+      });
+
+      it('정산이 뗀 rake 5% 를 지정한 주소로 옮긴다', async () => {
+        const { token, market, relayer, alice, bob } = await deployWired();
+        const to = await treasury();
+        const toAddress = await to.getAddress();
+
+        const closesAt = (await now()) + 3_600n;
+        await openEvent(market, closesAt);
+        await place(market, relayer, 1n, [
+          { signer: alice, optionIndex: 0, amount: 6_000n },
+          { signer: bob, optionIndex: 1, amount: 4_000n },
+        ]);
+        await time.increaseTo(closesAt + 1n);
+        await market.settle(1n, 0);
+
+        // totalPool 10,000 → rake = 10,000 − floor(10,000 × 95 / 100) = 500
+        const rake = 500n;
+
+        await expect(market.sweepRake(toAddress))
+          .to.emit(market, 'RakeSwept')
+          .withArgs(toAddress, rake);
+
+        expect(await token.balanceOf(toAddress)).to.equal(rake);
+        // 적중자(alice)의 배당 9,500 은 그대로 남아 있어야 한다.
+        expect(await token.balanceOf(await market.getAddress())).to.equal(
+          9_500n,
+        );
+      });
+
+      it('적중자 0명 정산에서는 판돈 전체를 회수한다', async () => {
+        const { token, market, relayer, alice, bob } = await deployWired();
+        const to = await treasury();
+        const toAddress = await to.getAddress();
+
+        const closesAt = (await now()) + 3_600n;
+        await openEvent(market, closesAt);
+        await place(market, relayer, 1n, [
+          { signer: alice, optionIndex: 0, amount: 6_000n },
+          { signer: bob, optionIndex: 1, amount: 4_000n },
+        ]);
+        await time.increaseTo(closesAt + 1n);
+
+        // 아무도 걸지 않은 2번을 적중으로 확정한다. winnerPool == 0 이라 rake == totalPool 이다.
+        await market.settle(1n, 2);
+
+        await expect(market.sweepRake(toAddress))
+          .to.emit(market, 'RakeSwept')
+          .withArgs(toAddress, 10_000n);
+
+        expect(await token.balanceOf(toAddress)).to.equal(10_000n);
+        expect(await token.balanceOf(await market.getAddress())).to.equal(0n);
+      });
+
+      it('취소된 이벤트의 예치금은 회수 대상이 아니다', async () => {
+        const { token, market, relayer, alice, bob } = await deployWired();
+        const to = await treasury();
+
+        await openEvent(market, (await now()) + 3_600n);
+        await place(market, relayer, 1n, [
+          { signer: alice, optionIndex: 0, amount: 6_000n },
+          { signer: bob, optionIndex: 1, amount: 4_000n },
+        ]);
+        await market.cancel(1n);
+
+        // `cancel` 은 `_rake` 를 부르지 않는다 — 전액 환불이라는 `-190` 완료 기준이
+        // 회수 경로에서도 지켜지는지 본다.
+        await expect(
+          market.sweepRake(await to.getAddress()),
+        ).to.be.revertedWithCustomError(market, 'NothingToSweep');
+
+        expect(await token.balanceOf(await market.getAddress())).to.equal(
+          10_000n,
+        );
+      });
+
+      it('여러 정산의 rake 가 누적되고, 회수 후에는 0 에서 다시 쌓인다', async () => {
+        const { token, market, relayer, alice, bob, carol } =
+          await deployWired();
+        const to = await treasury();
+        const toAddress = await to.getAddress();
+
+        const closesAt = (await now()) + 3_600n;
+        await openEvent(market, closesAt);
+        await openEvent(market, closesAt);
+
+        await place(market, relayer, 1n, [
+          { signer: alice, optionIndex: 0, amount: 6_000n },
+          { signer: bob, optionIndex: 1, amount: 4_000n },
+        ]);
+        await place(market, relayer, 2n, [
+          { signer: carol, optionIndex: 0, amount: 2_000n },
+        ]);
+        await time.increaseTo(closesAt + 1n);
+
+        await market.settle(1n, 0); // rake 500
+        await market.settle(2n, 0); // rake 100
+
+        await expect(market.sweepRake(toAddress))
+          .to.emit(market, 'RakeSwept')
+          .withArgs(toAddress, 600n);
+
+        // 두 번째 회수는 남은 것이 없다. 누적값이 0 으로 돌아갔다는 증거다.
+        await expect(
+          market.sweepRake(toAddress),
+        ).to.be.revertedWithCustomError(market, 'NothingToSweep');
+
+        expect(await token.balanceOf(toAddress)).to.equal(600n);
+      });
+
+      it('회수해도 적중자가 배당을 그대로 받는다', async () => {
+        const { token, market, relayer, alice, bob } = await deployWired();
+        const to = await treasury();
+
+        const closesAt = (await now()) + 3_600n;
+        await openEvent(market, closesAt);
+        await place(market, relayer, 1n, [
+          { signer: alice, optionIndex: 0, amount: 6_000n },
+          { signer: bob, optionIndex: 1, amount: 4_000n },
+        ]);
+        await time.increaseTo(closesAt + 1n);
+        await market.settle(1n, 0);
+
+        // 회수를 **먼저** 한다. `_sweepable` 이 사용자 몫을 침범했다면 아래 수령이 깨진다.
+        // 이 테스트가 `마켓 잔액 ≥ Σ rake` 부등식의 실측판이다.
+        await market.sweepRake(await to.getAddress());
+
+        // `claimFor` 서명. 그 블록의 `signClaim` 은 이 스코프에서 안 보여 여기서 만든다
+        // (`CLAIM_TYPES` 는 최상위에 있다).
+        const { chainId } = await ethers.provider.getNetwork();
+        const fields = {
+          eventId: 1n,
+          bettor: alice.address,
+          nonce: 1_001n,
+          deadline: (await now()) + 7_200n,
+        };
+        const signature = await alice.signTypedData(
+          {
+            name: DOMAIN_NAME,
+            version: DOMAIN_VERSION,
+            chainId,
+            verifyingContract: await market.getAddress(),
+          },
+          CLAIM_TYPES,
+          fields,
+        );
+
+        await expect(
+          market
+            .connect(relayer)
+            .claimFor(
+              fields.eventId,
+              fields.bettor,
+              fields.nonce,
+              fields.deadline,
+              signature,
+            ),
+        )
+          .to.emit(market, 'Claimed')
+          .withArgs(1n, alice.address, 9_500n);
+
+        expect(await token.balanceOf(alice.address)).to.equal(
+          MINTED - 6_000n + 9_500n,
+        );
+      });
+    });
+
+    // ── 13-5. 무승부 정산 — S15P21A503-557 (ADR-0012) ──
+    //
+    // 무승부는 "선택지" 가 아니라 **"승자가 없다"** 다. KBO 이벤트의 선택지는 2개뿐이고
+    // 무승부면 양쪽 다 틀리는데, 그 사실을 넣을 값이 없었다. 예약 번호 255 가 그 자리다.
+    describe('무승부 정산 (S15P21A503-557)', () => {
+      /** 컨트랙트의 `_NO_WINNER`. `packages/shared` 의 NO_WINNER_OPTION_INDEX 와 같은 값이다. */
+      const NO_WINNER = 255;
+
+      async function treasury(): Promise<Signer> {
+        const signers = await ethers.getSigners();
+
+        return signers[5]!;
+      }
+
+      /** 2지선다 이벤트를 열고 양쪽에 한 명씩 건다. 무승부의 전형적인 모양이다. */
+      async function bothSidesBacked() {
+        const wired = await deployWired();
+        const closesAt = (await now()) + 3_600n;
+
+        await openEvent(wired.market, closesAt, 2);
+        await place(wired.market, wired.relayer, 1n, [
+          { signer: wired.alice, optionIndex: 0, amount: 6_000n },
+          { signer: wired.bob, optionIndex: 1, amount: 4_000n },
+        ]);
+        await time.increaseTo(closesAt + 1n);
+
+        return wired;
+      }
+
+      it('판돈 전체가 회수 대상이 된다', async () => {
+        const { token, market } = await bothSidesBacked();
+        const toAddress = await (await treasury()).getAddress();
+
+        await expect(market.settle(1n, NO_WINNER))
+          .to.emit(market, 'EventSettled')
+          // winnerPool = 0, rake = totalPool. 기존 "적중자 0명" 산식 그대로다.
+          .withArgs(1n, NO_WINNER, 10_000n, 0n, 10_000n);
+
+        await expect(market.sweepRake(toAddress))
+          .to.emit(market, 'RakeSwept')
+          .withArgs(toAddress, 10_000n);
+
+        expect(await token.balanceOf(await market.getAddress())).to.equal(0n);
+      });
+
+      it('양쪽에 건 사람이 **둘 다** 수령하지 못한다', async () => {
+        const { market, relayer, alice, bob } = await bothSidesBacked();
+        await market.settle(1n, NO_WINNER);
+
+        // 이긴 쪽이 없으므로 `bet.optionIndex != winningOptionIndex` 가 전원에게 참이다.
+        for (const [index, bettor] of [alice, bob].entries()) {
+          const { chainId } = await ethers.provider.getNetwork();
+          const fields = {
+            eventId: 1n,
+            bettor: bettor.address,
+            nonce: 2_000n + BigInt(index),
+            deadline: (await now()) + 7_200n,
+          };
+          const signature = await bettor.signTypedData(
+            {
+              name: DOMAIN_NAME,
+              version: DOMAIN_VERSION,
+              chainId,
+              verifyingContract: await market.getAddress(),
+            },
+            CLAIM_TYPES,
+            fields,
+          );
+
+          await expect(
+            market
+              .connect(relayer)
+              .claimFor(
+                fields.eventId,
+                fields.bettor,
+                fields.nonce,
+                fields.deadline,
+                signature,
+              ),
+          ).to.be.revertedWithCustomError(market, 'NothingToClaim');
+        }
+      });
+
+      it('예약 번호에는 베팅할 수 없다', async () => {
+        const { market, relayer, alice } = await deployWired();
+        await openEvent(market, (await now()) + 3_600n, 2);
+
+        // 이 거절이 255 의 안전성을 떠받친다 — 255 에 건 돈이 있으면 winnerPool 이 0 이
+        // 아니게 되고, 무승부 정산이 그 사람에게 배당을 주게 된다.
+        await expect(
+          place(market, relayer, 1n, [
+            { signer: alice, optionIndex: NO_WINNER, amount: 2_000n },
+          ]),
+        )
+          .to.emit(market, 'BetRejected')
+          .withArgs(alice.address, 101n, REASON.EVENT_NOT_OPEN);
+      });
+
+      it('예약 번호가 아닌 범위 밖 값은 여전히 InvalidOption 이다', async () => {
+        const { market } = await bothSidesBacked();
+
+        // 2지선다에서 2·3 은 무승부가 아니라 **오타**다. 254 까지 전부 막혀야 한다.
+        for (const option of [2, 3, 254]) {
+          await expect(
+            market.settle(1n, option),
+          ).to.be.revertedWithCustomError(market, 'InvalidOption');
+        }
+      });
+
+      it('3지선다에서 2번은 무승부가 아니라 진짜 선택지다', async () => {
+        const { token, market, relayer, alice, carol } = await deployWired();
+        const closesAt = (await now()) + 3_600n;
+
+        // **이 테스트가 "왜 255 이고 optionCount 가 아닌가" 의 근거다.**
+        // 예약 번호를 `optionCount` 로 뒀다면 아래 2번이 무승부로 읽혀 carol 의 배당이
+        // 하우스로 넘어갔을 것이다.
+        await openEvent(market, closesAt, 3);
+        await place(market, relayer, 1n, [
+          { signer: alice, optionIndex: 0, amount: 6_000n },
+          { signer: carol, optionIndex: 2, amount: 4_000n },
+        ]);
+        await time.increaseTo(closesAt + 1n);
+
+        await expect(market.settle(1n, 2))
+          .to.emit(market, 'EventSettled')
+          // winnerPool = 4,000 이고 rake 는 5% 다 — 전액 회수가 아니다.
+          .withArgs(1n, 2, 10_000n, 4_000n, 500n);
+
+        const toAddress = await (await treasury()).getAddress();
+        await expect(market.sweepRake(toAddress))
+          .to.emit(market, 'RakeSwept')
+          .withArgs(toAddress, 500n);
+
+        // 적중자 몫 9,500 은 그대로 남아 있다.
+        expect(await token.balanceOf(await market.getAddress())).to.equal(
+          9_500n,
+        );
+      });
+
+      it('취소와 구분된다 — 취소는 회수 대상을 만들지 않는다', async () => {
+        const { market } = await bothSidesBacked();
+        const toAddress = await (await treasury()).getAddress();
+
+        await market.cancel(1n);
+
+        await expect(
+          market.sweepRake(toAddress),
+        ).to.be.revertedWithCustomError(market, 'NothingToSweep');
+      });
     });
   });
 

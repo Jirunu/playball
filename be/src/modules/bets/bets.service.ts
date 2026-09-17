@@ -1,7 +1,7 @@
 /**
  * @file 베팅 접수 서비스
- * @description 서명할 문서를 발급하고, 서명된 요청을 받아 포인트를 선반영 차감하며 대기열에 넣는다.
- * 차감과 접수를 한 트랜잭션으로 확정하고, 접수 시점에 1인 1이벤트·금액 범위를 검증한다.
+ * @description 서명할 문서를 발급하고, 서명된 요청을 받아 포인트를 예약하며 대기열에 넣는다.
+ * 예약과 접수를 한 트랜잭션으로 확정하고, 접수 시점에 1인 1이벤트·금액 범위를 검증한다.
  */
 
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
@@ -56,9 +56,9 @@ const DECIMAL = /^\d+$/;
 /**
  * 발급하는 서명의 유효 기간(초).
  *
- * **상한이 필요한 이유는 잔액이 묶이기 때문이다.** 접수는 포인트를 먼저 깎는다. 배치가
- * 계속 실패하면 그 건은 `QUEUED` 로 남는데, 릴레이어가 되돌려 주는 시점은 `deadline` 이
- * 임박했을 때다(`relayer.service.ts` 의 `expireStaleBets`). 만료가 멀수록 **깎인 포인트가
+ * **상한이 필요한 이유는 잔액이 묶이기 때문이다.** 접수는 포인트를 먼저 예약한다. 배치가
+ * 계속 실패하면 그 건은 `QUEUED` 로 남는데, 릴레이어가 예약을 풀어 주는 시점은 `deadline` 이
+ * 임박했을 때다(`relayer.service.ts` 의 `expireStaleBets`). 만료가 멀수록 **예약된 포인트가
  * 오래 묶인다.**
  *
  * 환경변수로 빼지 않는다 — 환경마다 달라야 할 이유가 없고, 요청받지 않은 설정 옵션을
@@ -66,6 +66,30 @@ const DECIMAL = /^\d+$/;
  * (`RELAYER_MAX_WAIT_MS` 기본 5000ms).
  */
 const SIGNATURE_TTL_SECONDS = 600;
+
+/**
+ * 견적이 블록 번호를 다시 묻지 않고 재사용하는 시간(ms) (S15P21A503-472, 감사 BET-14).
+ *
+ * ## 왜 캐시인가 — 이 경로는 **금액 한 글자마다** 불린다
+ *
+ * 견적 한 번에 RPC 왕복이 둘이다 — `getLatestBlockNumber` 로 시점을 잡고 그 블록에서
+ * `previewOdds` 를 읽는다. 감사가 *"서버 측 캐시·레이트리밋 없음"* 을 결함의 일부로 들었다.
+ *
+ * 🔴 **`'latest'` 로 바꿔 왕복을 없앨 수는 없다.** 그 번호는 버리는 값이 아니라 응답의
+ * `oddsBlockNumber` 로 나가고(`payout-quote.response.dto.ts`), *"이 견적이 언제의 판인지"*
+ * 를 가리킨다. `eth_call` 은 평가된 블록을 알려주지 않으므로 **한 왕복으로 둘 다 얻을 수
+ * 없다** — 그러려면 컨트랙트가 `block.number` 를 함께 반환해야 하고 그건 체인 쪽 작업이다.
+ *
+ * ## 정확성을 잃지 않는다
+ *
+ * 캐시된 번호는 **여전히 실재한 블록**이고 `previewOdds` 가 그 블록에 고정되므로, 풀과
+ * 번호가 어긋나지 않는다. 대가는 견적이 최대 이 시간만큼 뒤처지는 것뿐이고, 응답 DTO 가
+ * 이미 *"확정값이 아니다 — 뒤에 들어오는 남의 베팅이 풀을 다시 바꾼다"* 라고 적고 있다.
+ *
+ * Amoy 블록 시간이 약 2초라 그보다 짧게 잡는다. 환경변수로 빼지 않는다 — 환경마다 달라야
+ * 할 이유가 없고 요청받지 않은 설정 옵션을 만들지 않는다(CLAUDE.md §2-2).
+ */
+const BLOCK_NUMBER_TTL_MS = 1000;
 
 /**
  * 접수 응답이 필요로 하는 열.
@@ -112,6 +136,16 @@ export class BetsService {
   /** 풀을 물어볼 마켓 주소. mock 모드에서는 자리표시자다. */
   private readonly marketAddress: string;
 
+  /**
+   * 최근에 물어본 블록 번호 (S15P21A503-472). {@link BLOCK_NUMBER_TTL_MS} 참조.
+   *
+   * **값이 아니라 진행 중인 프로미스를 담는다.** 금액을 연타하면 견적 요청이 거의 동시에
+   * 여러 개 들어오는데, 값만 담으면 전부 캐시 미스라 **그 수만큼 RPC 가 나간다.**
+   * 프로미스를 담으면 뒤따라온 요청들이 앞선 한 번의 결과를 함께 기다린다.
+   */
+  private blockNumberCache: { at: number; value: Promise<bigint> } | null =
+    null;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(CHAIN_PORT) private readonly chain: ChainPort,
@@ -136,6 +170,34 @@ export class BetsService {
       throw new Error('감시 주소 목록에 market 이 없습니다');
     }
     this.marketAddress = market.address;
+  }
+
+  /**
+   * 견적이 쓸 블록 번호를 얻는다. 짧은 시간 동안 재사용한다 (S15P21A503-472).
+   *
+   * 🔴 **실패는 캐시에 남기지 않는다.** 남기면 RPC 가 한 번 끊긴 것이 TTL 내내 모든 견적을
+   * 막는다 — `rpc-chain.adapter.ts` 의 `assertContractDeployed` 캐시가 같은 이유로
+   * *"성공만 캐시한다"* 를 택했다(S15P21A503-452).
+   *
+   * @returns 최신(또는 최대 {@link BLOCK_NUMBER_TTL_MS} 이전) 블록 번호
+   */
+  private latestBlockNumber(): Promise<bigint> {
+    const now = Date.now();
+    const cached = this.blockNumberCache;
+    if (cached !== null && now - cached.at < BLOCK_NUMBER_TTL_MS) {
+      return cached.value;
+    }
+
+    const pending = this.chain.getLatestBlockNumber();
+    const entry = { at: now, value: pending };
+    this.blockNumberCache = entry;
+
+    void pending.catch(() => {
+      // 그 사이 다른 요청이 새로 채웠으면 그것을 지우지 않는다.
+      if (this.blockNumberCache === entry) this.blockNumberCache = null;
+    });
+
+    return pending;
   }
 
   /**
@@ -188,7 +250,7 @@ export class BetsService {
     if (!DECIMAL.test(event.chainEventId)) return unavailableQuote(echo);
 
     try {
-      const blockNumber = await this.chain.getLatestBlockNumber();
+      const blockNumber = await this.latestBlockNumber();
       const preview = await this.chain.previewOdds(
         this.marketAddress,
         BigInt(event.chainEventId),
@@ -284,7 +346,7 @@ export class BetsService {
    * 서명할 문서를 발급한다 (Slice 1.4.1).
    *
    * **DB 에 아무것도 쓰지 않는다.** 논스가 영속화되는 지점은 {@link createBet} 의 트랜잭션
-   * 하나뿐이다. 발급용 저장소를 두면 쓰이지 않은 논스를 청소해야 하고, 차감과 논스 저장이
+   * 하나뿐이다. 발급용 저장소를 두면 쓰이지 않은 논스를 청소해야 하고, 예약과 논스 저장이
    * 서로 다른 트랜잭션으로 갈라진다 — 완료 기준 ②가 금지하는 상태다.
    *
    * 여기서 도는 검사는 **헛서명을 막기 위한 빠른 실패**다. 사용자가 지갑 창을 띄우고 승인한
@@ -330,7 +392,7 @@ export class BetsService {
   }
 
   /**
-   * 베팅을 접수하고 포인트를 선반영 차감한다 (Slice 1.4.1 ~ 1.4.3).
+   * 베팅을 접수하고 포인트를 예약한다 (Slice 1.4.1 ~ 1.4.3).
    *
    * ## 검사 순서가 곧 안전장치다
    *
@@ -342,7 +404,7 @@ export class BetsService {
    * ⑤ 금액 범위          ← 여기서 amount 가 BIGINT 안에 들어옴이 보장된다
    * ⑥ deadline 범위
    * ⑦ 서명 검증
-   * ⑧ 단일 트랜잭션: 조건부 차감 → 접수 행
+   * ⑧ 단일 트랜잭션: 접수 행 → 조건부 예약
    * ```
    *
    * 🔴 **⑤가 ⑧보다 앞이어야 한다.** `amount` 가 DB 로 가는 유일한 지점이 ⑧이고, 그때는
@@ -351,7 +413,7 @@ export class BetsService {
    *
    * @param user 베팅하는 사용자
    * @param request 서명 재료 발급 응답을 그대로 실은 접수 요청
-   * @returns 접수된 베팅과 차감 직후 잔액
+   * @returns 접수된 베팅과 예약 직후 가용 베팅액
    * @throws {AppException} 400 VALIDATION_FAILED 선택지가 없거나 deadline 이 범위 밖일 때
    * @throws {AppException} 400 SIGNATURE_INVALID 서명자가 바인딩 지갑과 다를 때
    * @throws {AppException} 404 NOT_FOUND 그런 이벤트가 없을 때
@@ -425,14 +487,14 @@ export class BetsService {
   }
 
   /**
-   * 차감과 접수를 한 트랜잭션으로 확정한다 (완료 기준 ①·②).
+   * 예약과 접수를 한 트랜잭션으로 확정한다 (완료 기준 ①·②).
    *
    * @param userId 사용자
    * @param walletAddress 바인딩 지갑(소문자)
    * @param eventId 대상 이벤트
    * @param request 접수 요청
    * @param amount 베팅 금액
-   * @returns 만들어진 접수 행과 차감 직후 잔액
+   * @returns 만들어진 접수 행과 예약 직후 가용 베팅액
    */
   private async placeBet(
     userId: bigint,
@@ -504,7 +566,7 @@ export class BetsService {
    * 순서를 뒤집어 **P2002 에서 재활용으로 넘어갈 수는 없다.** PostgreSQL 은 트랜잭션 안에서
    * 에러가 나면 트랜잭션 전체를 abort 시켜 이후 쿼리를 받지 않는다.
    *
-   * @param tx 활성 트랜잭션 클라이언트 (차감과 같은 트랜잭션이어야 한다)
+   * @param tx 활성 트랜잭션 클라이언트 (예약과 같은 트랜잭션이어야 한다)
    * @param userId 사용자
    * @param walletAddress 바인딩 지갑(소문자)
    * @param eventId 대상 이벤트

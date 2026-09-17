@@ -38,10 +38,14 @@ ARG VITE_POINT_WITHDRAWAL_ADAPTER=http
 ARG VITE_CLAIMS_ADAPTER=http
 ARG VITE_MILEAGE_ADAPTER=http
 ARG VITE_RAFFLE_EVENTS_ADAPTER=http
-# 🔴 이 하나만 기본값이 mock 이다. 붙을 API(GET /betting-events/{id}/pregame-brief)가
-# 없던 동안의 값이다. S15P21A503-182 가 머지되어 API 는 생겼고, http 전환은 별도 FE
-# 티켓에서 다룬다. 바꿀 때 infra/compose/fe.build.args 의 같은 키도 함께 바꾼다.
-ARG VITE_GAME_INFO_ADAPTER=mock
+ARG VITE_EVENT_COMMENTS_ADAPTER=http
+# S15P21A503-732 로 기본값을 mock 에서 http 로 올렸다. 네 경로(pregame-brief · ai-questions
+# · relay · result-summary)가 전부 betting-events/{id} 아래에 있다. 질의응답은 경기 상세에서만
+# 나간다 — 그 밖의 화면에는 입력창 자체가 없다(S15P21A503-681).
+# S15P21A503-681 부터 이 키가 상세 밖 고정 질문(GET /api/v1/chatbot/questions)도 함께 가른다.
+# 그 경로는 전역에서 나가지만 BE 에 실재하므로 404 가 나지 않는다.
+# 바꿀 때 infra/compose/fe.build.args · fe/.env.example 의 같은 키도 함께 바꾼다.
+ARG VITE_GAME_INFO_ADAPTER=http
 # 🔴 이 둘만 기본값을 두지 않는다 (S15P21A503-523). 환경마다 달라야 하는 값이라 기본값이
 # 있으면 --build-arg 를 빠뜨렸을 때 로컬 hardhat 설정(31337 · RPC 없음)이 조용히 배포된다.
 # 배포 화면에서 서명이 필요한 구간이 전부 막히는데 원인은 화면에 드러나지 않는다.
@@ -57,6 +61,7 @@ ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
     VITE_CLAIMS_ADAPTER=${VITE_CLAIMS_ADAPTER} \
     VITE_MILEAGE_ADAPTER=${VITE_MILEAGE_ADAPTER} \
     VITE_RAFFLE_EVENTS_ADAPTER=${VITE_RAFFLE_EVENTS_ADAPTER} \
+    VITE_EVENT_COMMENTS_ADAPTER=${VITE_EVENT_COMMENTS_ADAPTER} \
     VITE_GAME_INFO_ADAPTER=${VITE_GAME_INFO_ADAPTER} \
     VITE_CHAIN_ID=${VITE_CHAIN_ID} \
     VITE_CHAIN_RPC_URL=${VITE_CHAIN_RPC_URL}

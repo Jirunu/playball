@@ -1,5 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from '@app/shared';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
@@ -47,6 +48,8 @@ type Mocks = {
   findMany: jest.Mock;
   /** `grantSoft` · `clawbackSoft` 의 원시 문장. 갱신 건수를 돌려준다 */
   executeRaw: jest.Mock;
+  /** 한도 초과 진단이 읽는 오늘 사용량 합계 (S15P21A503-648) */
+  aggregate: jest.Mock;
   /** 지금 트랜잭션 콜백 안인가. 원장 줄과 선지급이 한 트랜잭션인지 보는 데 쓴다 */
   inTransaction: { value: boolean };
 };
@@ -54,16 +57,21 @@ type Mocks = {
 /**
  * 이 서비스가 읽는 설정 키 셋.
  *
- * 한도 둘은 {@link PointTransactionsService} 가 `grantSoft` 에 **넘기기만** 하고 판정은
- * 원장 모듈이 한다(S15P21A503-356). 그래서 여기서 값을 바꿔도 목의 `$executeRaw` 결과가
- * 판정을 결정한다 — 한도 판정 자체는 `be/test/balance-ledger.integration-spec.ts` 와
+ * 한도 셋은 {@link PointTransactionsService} 가 `grantSoft` 에 **넘기기만** 하고 판정은
+ * 원장 모듈이 한다(S15P21A503-356 · 648). 그래서 여기서 값을 바꿔도 목의 `$executeRaw`
+ * 결과가 판정을 결정한다 — 한도 판정 자체는 `be/test/balance-ledger.integration-spec.ts` 와
  * `charge-soft-grant.e2e-spec.ts` 가 실 DB 로 본다.
+ *
+ * ⚠️ **키가 빠지면 `undefined` 가 흘러간다.** `softGrantLimits()` 가 금액 키를 `BigInt()`
+ * 로 감싸므로 그 자리에서 `TypeError` 가 나고, 실패가 이 서비스의 관심사와 무관한 곳에서
+ * 터진다. 서비스가 읽는 키가 늘면 여기도 늘려야 한다.
  */
 function fakeConfig(remintAfterMinutes: number): ConfigService<Env, true> {
   const values: Record<string, number> = {
     CHARGE_REMINT_AFTER_MINUTES: remintAfterMinutes,
     SOFT_BALANCE_MAX_PER_USER: 100_000,
     SOFT_PENDING_MAX_COUNT: 5,
+    DAILY_CHARGE_MAX_PER_USER: 100_000,
   };
 
   return {
@@ -97,8 +105,13 @@ function createService(remintAfterMinutes = 30): Mocks {
 
   const inTransaction = { value: false };
 
+  // 한도 초과 진단이 오늘 사용량을 되읽는다(S15P21A503-648). 이 서비스의 관심사는
+  // **어느 한도였는지가 아니라 실패했을 때 줄을 어떻게 남기는가**라, 기본값은 "오늘 충전
+  // 없음"으로 둔다 — 그러면 진단이 기존 두 한도 분기로 떨어져 옛 스펙의 기대가 유지된다.
+  const aggregate = jest.fn().mockResolvedValue({ _sum: { amount: null } });
+
   const prisma = {
-    pointTransaction: { create, update, findFirst, findMany },
+    pointTransaction: { create, update, findFirst, findMany, aggregate },
     // `clawbackSoft` 가 회수 뒤 초과분을 확인할 때 읽는다. 예약이 없는 상태를 기본으로 둔다.
     user: {
       findUniqueOrThrow: jest
@@ -129,6 +142,7 @@ function createService(remintAfterMinutes = 30): Mocks {
     findFirst,
     findMany,
     executeRaw,
+    aggregate,
     inTransaction,
   };
 }
@@ -300,6 +314,30 @@ describe('PointTransactionsService.createCharge — 선지급 한도 초과', ()
     // 목의 Soft 총액이 0 이라 원장 모듈은 건수 쪽으로 진단한다(둘 중 하나를 고르는
     // 판정은 `balance-ledger.integration-spec.ts` 가 실 DB 로 본다).
     expect(response.failReason).toContain('SOFT_PENDING_LIMIT_EXCEEDED');
+  });
+
+  /**
+   * 🔴 **일일 한도만 문구가 달라야 한다** (S15P21A503-648).
+   *
+   * 앞의 두 한도는 민팅이 확정되면 풀리지만 일일 한도는 자정까지 유지된다. 세 사유를 같은
+   * 문구로 묶으면 사용자가 *"조금 기다리면 된다"* 는 **틀린 기대**를 갖는다. 사유 코드는
+   * 운영용이고 화면에 보이는 것은 이 꼬리말이라, 여기가 그 구별이 남는 유일한 자리다.
+   *
+   * 오늘 사용량을 한도 이상으로 돌려주면 원장 모듈의 진단이 일일 쪽으로 떨어진다 —
+   * 어느 쪽으로 떨어지는지 자체는 `balance-ledger.integration-spec.ts` 가 실 DB 로 본다.
+   */
+  it('일일 한도에 걸리면 사유와 문구가 다른 두 한도와 구별된다', async () => {
+    const { service, executeRaw, aggregate } = createService();
+    executeRaw.mockResolvedValue(0);
+    // fakeConfig 의 DAILY_CHARGE_MAX_PER_USER 가 100_000 이다.
+    aggregate.mockResolvedValue({ _sum: { amount: 100_000n } });
+
+    const response = await service.createCharge(USER, request());
+
+    expect(response.failReason).toMatch(/^REFUND_REQUIRED: /);
+    expect(response.failReason).toContain('DAILY_CHARGE_LIMIT_EXCEEDED');
+    expect(response.failReason).toContain('일일 충전 한도를 초과했습니다.');
+    expect(response.failReason).not.toContain('선지급 한도');
   });
 
   // 롤백하면 원장 줄까지 사라져 "결제는 승인됐는데 아무 기록이 없는" 상태가 된다.
@@ -529,15 +567,105 @@ describe('PointTransactionsService.createCharge — amount 범위', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('경계값(BIGINT 최댓값)은 정상 처리한다', async () => {
+  /**
+   * ⚠️ **이 스펙은 S15P21A503-660 에서 기대가 뒤집혔다.**
+   *
+   * 660 이전에는 업무 상한이 없어서 `BIGINT` 최댓값이 정상 접수됐다. 이제 건당 상한
+   * (`CHARGE_AMOUNT_MAX`)이 생겨 그 값은 거절된다 — **`MAX_BIGINT` 가드가 죽은 것이 아니라
+   * 더 좁은 검사가 뒤이어 걸리는 것이다.** 가드 자체의 동작은 그대로다(위 스펙).
+   */
+  it('BIGINT 최댓값은 이제 건당 상한에 걸린다', async () => {
+    const { service, create } = createService();
+
+    await expect(
+      service.createCharge(USER, request({ amount: '9223372036854775807' })),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.VALIDATION_FAILED,
+      status: HttpStatus.BAD_REQUEST,
+    });
+
+    expect(create).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 건당 금액 상·하한 (S15P21A503-660).
+ *
+ * 🔴 **원장 줄을 만들기 전에 끊는다.** 접수한 뒤 누적 한도에서 떨어지면 결과가
+ * `FAILED` + `REFUND_REQUIRED:`(사람이 환불해야 하는 표식)로 남는다 — 입력값 실수 때문에
+ * 운영 업무가 생기는 것을 막는 것이 이 검사의 목적이다.
+ *
+ * 값은 `@app/shared` 한 벌이다. 화면과 서버가 같은 파일을 보므로 여기서도 상수를 import 해
+ * 쓴다 — 숫자를 다시 적으면 그 순간 두 벌이 된다.
+ */
+describe('PointTransactionsService.createCharge — 건당 금액 상·하한', () => {
+  const MIN = BigInt(CHARGE_AMOUNT_MIN);
+  const MAX = BigInt(CHARGE_AMOUNT_MAX);
+
+  it('하한 미만은 400 이고 원장 줄을 만들지 않는다', async () => {
+    const { service, create } = createService();
+
+    await expect(
+      service.createCharge(USER, request({ amount: (MIN - 1n).toString() })),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.VALIDATION_FAILED,
+      status: HttpStatus.BAD_REQUEST,
+    });
+
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('상한 초과는 400 이고 원장 줄을 만들지 않는다', async () => {
+    const { service, create } = createService();
+
+    await expect(
+      service.createCharge(USER, request({ amount: (MAX + 1n).toString() })),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.VALIDATION_FAILED,
+      status: HttpStatus.BAD_REQUEST,
+    });
+
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  // 경계에서 한 칸 어긋나면 실제로 허용해야 하는 금액이 영영 거절된다.
+  it('하한·상한 경계값은 통과한다', async () => {
+    for (const amount of [MIN, MAX]) {
+      const { service } = createService();
+
+      const response = await service.createCharge(
+        USER,
+        request({ amount: amount.toString() }),
+      );
+
+      expect(response.status).toBe('PAID');
+    }
+  });
+
+  /**
+   * 🔴 거절 경로도 막는다. `REJECTED` 는 원장 줄을 `FAILED` 로 **바로 넣는데**, 범위 밖
+   * 금액이 그 줄에 적히면 나중에 금액으로 조회·집계할 때 말이 안 되는 값이 섞인다.
+   */
+  it('결제 거절 요청도 범위 밖이면 400 이다', async () => {
+    const { service, create } = createService();
+
+    await expect(
+      service.createCharge(
+        USER,
+        request({ amount: '1', paymentResult: 'REJECTED' }),
+      ),
+    ).rejects.toMatchObject({ code: ERROR_CODES.VALIDATION_FAILED });
+
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('어느 필드가 틀렸는지 details 로 알린다', async () => {
     const { service } = createService();
 
-    // 경계에서 한 칸 어긋나면 실재 가능한 금액이 영영 거절된다.
-    const response = await service.createCharge(
-      USER,
-      request({ amount: '9223372036854775807' }),
-    );
-
-    expect(response.status).toBe('PAID');
+    await expect(
+      service.createCharge(USER, request({ amount: '1' })),
+    ).rejects.toMatchObject({
+      details: [{ field: 'amount', reasons: expect.any(Array) as string[] }],
+    });
   });
 });

@@ -1,6 +1,11 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
-import { MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared';
+import {
+  CHARGE_AMOUNT_MAX,
+  CHARGE_AMOUNT_MIN,
+  MOCK_PAYMENT_RESULTS,
+  type MockPaymentResult,
+} from '@app/shared';
 
 /**
  * 포인트 충전 요청 (Slice 1.0.1 ~ 1.0.3).
@@ -37,9 +42,15 @@ export class CreateChargeRequestDto {
   @ApiProperty({
     description:
       '충전 금액. **정수 문자열이다** — 포인트 토큰은 decimals 0 이라 값이 곧 포인트 수이고, ' +
-      'number 로 다루면 정밀도를 잃는다. 1:1 고정 환율이라 결제액이 그대로 민팅량이 된다. ' +
-      '**업무 상한은 두지 않았다** — 프론트가 정한 값을 받으면 그때 맞춘다. ' +
-      '다만 원장 컬럼이 `BIGINT` 라 `9223372036854775807` 을 넘으면 400 이다(S15P21A503-306).',
+      'number 로 다루면 정밀도를 잃는다. 1:1 고정 환율이라 결제액이 그대로 민팅량이 된다.\n\n' +
+      `**건당 범위는 ${CHARGE_AMOUNT_MIN} ~ ${CHARGE_AMOUNT_MAX} 다** — 벗어나면 원장 줄을 ` +
+      '만들기 전에 400 이다(S15P21A503-660). 값은 `@app/shared` 한 벌이라 화면이 보는 범위와 ' +
+      '같다.\n\n' +
+      '🔴 **범위 안이어도 누적 한도에 걸릴 수 있다** — 그때는 400 이 아니라 **201 + ' +
+      '`status: FAILED`** 이고 `failReason` 이 `REFUND_REQUIRED:` 로 시작한다. ' +
+      '두 실패는 결과가 다르다.\n\n' +
+      '원장 컬럼이 `BIGINT` 라 `9223372036854775807` 초과도 400 이다(S15P21A503-306). ' +
+      '위 상한이 더 좁아 실제로는 그쪽이 먼저 걸린다.',
     example: '10000',
   })
   @Matches(/^[1-9][0-9]*$/, {

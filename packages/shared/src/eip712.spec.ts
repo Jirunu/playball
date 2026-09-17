@@ -6,8 +6,12 @@ import {
   CLAIM_EIP712_TYPES,
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
+  MINT_CARD_EIP712_TYPES,
+  PLAYER_CARD_EIP712_DOMAIN_NAME,
+  PLAYER_CARD_EIP712_DOMAIN_VERSION,
   WITHDRAW_EIP712_TYPES,
   buildEip712Domain,
+  buildPlayerCardEip712Domain,
 } from './eip712';
 
 // 공용 거울 대조 — S15P21A503-558 (감사 XPT-01)
@@ -98,6 +102,99 @@ describe('EIP-712 서명 규약 거울 대조 (S15P21A503-558)', () => {
       for (const fields of Object.values(MIRROR.types)) {
         expect(fields.map((f) => f.name)).not.toContain('signature');
       }
+    });
+  });
+});
+
+// PlayerCard 거울 대조 — S15P21A503-700
+//
+// 위 블록과 **같은 사고를 막는데 파일이 다르다.** 도메인이 둘로 늘면서 거울도 둘이
+// 됐다(`signing.json` / `player-card-signing.json`). 합치지 않은 이유는 거울 파일의
+// `notes.whySeparateFile` 에 적혀 있다.
+//
+//   ① contracts/contracts/PlayerCard.sol    _MINT_CARD_TYPEHASH · EIP712('PlayerCard','1')
+//   ② packages/shared/src/eip712.ts         ← 원천. BE 가 import 해서 쓸 곳
+//   ③ contracts/test/PlayerCard.ts          ← 거울을 읽어 서명한다
+//
+// ③ 이 ① 을 검증하므로, ② 가 혼자 바뀌면 컨트랙트 테스트는 초록인 채로 실서비스
+// 서명만 깨진다. 그 틈을 아래가 막는다.
+describe('PlayerCard EIP-712 서명 규약 거울 대조 (S15P21A503-700)', () => {
+  interface PlayerCardSigningVectors {
+    domain: { name: string; version: string };
+    types: Record<string, ReadonlyArray<{ name: string; type: string }>>;
+  }
+
+  // contracts/test/PlayerCard.ts 의 `loadVector()` 와 **같은 파일**을 읽는다.
+  const MIRROR = JSON.parse(
+    readFileSync(
+      join(
+        __dirname,
+        '..',
+        '..',
+        'test-vectors',
+        'eip712',
+        'player-card-signing.json',
+      ),
+      'utf8',
+    ),
+  ) as PlayerCardSigningVectors;
+
+  describe('도메인', () => {
+    it('거울의 name 이 PLAYER_CARD_EIP712_DOMAIN_NAME 과 같다', () => {
+      expect(MIRROR.domain.name).toBe(PLAYER_CARD_EIP712_DOMAIN_NAME);
+    });
+
+    it('거울의 version 이 PLAYER_CARD_EIP712_DOMAIN_VERSION 과 같다', () => {
+      expect(MIRROR.domain.version).toBe(PLAYER_CARD_EIP712_DOMAIN_VERSION);
+    });
+
+    it('buildPlayerCardEip712Domain 이 거울과 같은 name·version 을 싣는다', () => {
+      const domain = buildPlayerCardEip712Domain(
+        31337,
+        '0x0000000000000000000000000000000000000002',
+      );
+
+      expect(domain.name).toBe(MIRROR.domain.name);
+      expect(domain.version).toBe(MIRROR.domain.version);
+    });
+
+    it('PredictionMarket 도메인과 name 이 다르다', () => {
+      // 같아지면 두 컨트랙트가 서로의 서명을 받아들인다. 카드 발행 서명으로
+      // 인출이 통과하는 식의 교차 사용이 생긴다.
+      expect(PLAYER_CARD_EIP712_DOMAIN_NAME).not.toBe(EIP712_DOMAIN_NAME);
+    });
+  });
+
+  describe('타입 정의', () => {
+    it('MintCard 가 거울과 필드·타입·순서까지 같다', () => {
+      // 순서까지 보는 toEqual 이다. typehash 는 이 순서로 만든 문자열의 keccak256 이라
+      // 필드 순서만 바뀌어도 다른 해시가 나오고 컨트랙트가 모든 서명을 거절한다.
+      expect(MIRROR.types.MintCard).toEqual(MINT_CARD_EIP712_TYPES.MintCard);
+    });
+
+    it('거울이 담은 타입이 MintCard 하나뿐이다', () => {
+      // PredictionMarket 의 세 타입이 이 파일로 새어 들어오는 것을 막는다.
+      expect(Object.keys(MIRROR.types)).toEqual(['MintCard']);
+    });
+
+    it('어느 타입에도 signature 필드가 없다', () => {
+      // 서명 대상에 서명을 담을 수 없다.
+      for (const fields of Object.values(MIRROR.types)) {
+        expect(fields.map((f) => f.name)).not.toContain('signature');
+      }
+    });
+
+    it('cid 가 string 이고 owner 가 첫 필드다', () => {
+      // .sol 의 abi.encode 순서와 맞물린 자리다. cid 를 bytes32 로 바꾸면 사용자가
+      // 지갑에서 읽을 수 없는 값에 서명하게 된다.
+      expect(MINT_CARD_EIP712_TYPES.MintCard[0]).toEqual({
+        name: 'owner',
+        type: 'address',
+      });
+      expect(MINT_CARD_EIP712_TYPES.MintCard[1]).toEqual({
+        name: 'cid',
+        type: 'string',
+      });
     });
   });
 });
