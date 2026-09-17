@@ -2,6 +2,8 @@
 pragma solidity 0.8.28;
 
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import {Base64} from "@openzeppelin/contracts/utils/Base64.sol";
+import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
@@ -17,11 +19,10 @@ import {IERC5192} from "./IERC5192.sol";
 ///
 ///          S15P21A503-700  발행 · 서명 검증 · CID 가드      ← 담겨 있습니다
 ///          S15P21A503-701  전송 차단 (ERC-5192)            ← 담겨 있습니다
-///          S15P21A503-702  tokenURI (Base64 JSON 조립)      ← 아직 없습니다
+///          S15P21A503-702  tokenURI (Base64 JSON 조립)      ← 담겨 있습니다
 ///
-///      🔴 **아직 배포하면 안 됩니다.** `tokenURI` 가 OZ 의 기본 구현(빈 `baseURI`)이라
-///         빈 문자열을 돌려줍니다. 지갑·마켓플레이스가 카드를 그리지 못합니다.
-///         그 구현은 `-702` 이고, 배포는 `-703`·`-704` 입니다.
+///      **컨트랙트 자체는 완성됐습니다.** 남은 것은 배포 배선입니다 —
+///      `abi/PlayerCard.json` 과 배포 스크립트가 `-703`, Amoy 재배포가 `-704` 입니다.
 ///
 ///      ---
 ///      **이 컨트랙트가 하는 일은 둘뿐입니다 — 서명이 유효한 발행, 그리고 그 뒤의 잠금.**
@@ -39,7 +40,7 @@ import {IERC5192} from "./IERC5192.sol";
 ///      **저장하는 것 (ADR-0014)**
 ///
 ///      Pinata 에 핀된 **이미지 CID 하나**입니다. 메타데이터 JSON 을 IPFS 에 올리지 않고
-///      `tokenURI()` 가 저장된 CID 로 조립합니다(`-702`). 그래서 `ERC721URIStorage` 를
+///      `tokenURI()` 가 저장된 CID 로 조립합니다(아래 §메타데이터). 그래서 `ERC721URIStorage` 를
 ///      쓰지 않습니다 — 그쪽은 토큰마다 URI 문자열 전체를 저장해 "CID 만 저장한다" 와
 ///      정면으로 어긋납니다.
 ///
@@ -200,9 +201,9 @@ contract PlayerCard is ERC721, EIP712, IERC5192 {
     ///      DB 와 컨트랙트 둘이 되어, 정책 변경이 재배포 사안이 됩니다(ADR-0015 §근거 3).
     mapping(bytes32 => bool) private _mintedCids;
 
-    /// @dev 토큰별 이미지 CID. `-702` 의 `tokenURI` 가 읽습니다.
+    /// @dev 토큰별 이미지 CID. 아래 `tokenURI` 가 읽습니다.
     ///      `ipfs://` 접두사를 붙이지 않은 **CID 원문**을 담습니다 — 접두사 조립은
-    ///      읽는 쪽의 몫이고, 온체인에 게이트웨이 주소를 넣지 않습니다.
+    ///      `tokenURI` 의 몫이고, 온체인에 게이트웨이 주소를 넣지 않습니다.
     mapping(uint256 => string) private _cids;
 
     /// @param relayer_ 사용자 서명을 대신 제출할 계정.
@@ -432,5 +433,90 @@ contract PlayerCard is ERC721, EIP712, IERC5192 {
         address
     ) public pure override returns (bool) {
         return false;
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 메타데이터 (tokenURI) — S15P21A503-702
+    //
+    // ADR-0014 가 *"민팅한 이미지만 IPFS 에 핀하고 컨트랙트는 이미지 CID 만 저장한다"* 로
+    // 정했습니다. **그 결정의 대가가 이 함수입니다** — 메타데이터 JSON 이 IPFS 에 없으므로
+    // 조립 책임이 컨트랙트로 넘어옵니다.
+    //
+    //     _cids[tokenId]  ──▶  {"name":…,"description":…,"image":"ipfs://…"}
+    //                     ──▶  base64
+    //                     ──▶  data:application/json;base64,<...>
+    //
+    // `view` 라 가스가 들지 않습니다. 지갑·마켓플레이스가 `eth_call` 로 읽습니다.
+    //
+    // 🔴 **온체인에 게이트웨이 주소를 넣지 않습니다.** `ipfs://<cid>` 까지만 씁니다
+    //    (`pinata_integration.md:153-166`). 어느 게이트웨이로 읽을지는 **읽는 쪽(FE/BE)이
+    //    고를 문제**이고, 여기에 박으면 게이트웨이를 바꿀 때 재배포해야 합니다.
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev `tokenURI` JSON 의 `description`. **토큰마다 같습니다** (ADR-0015 결정 3).
+    ///      한글이라 `unicode""` 리터럴입니다 — Solidity 는 일반 `""` 안의 비 ASCII
+    ///      바이트를 컴파일 에러로 거부합니다.
+    ///
+    ///      **아래 접두사에 `;charset=utf-8` 을 붙이지 않은 것이 맞습니다.**
+    ///      `application/json` 에는 **`charset` 파라미터가 정의되어 있지 않습니다** —
+    ///      RFC 8259 §11 이 *"No 'charset' parameter is defined for this registration.
+    ///      Adding one really has no effect on compliant recipients."* 라고 적었고,
+    ///      같은 문서 §8.1 이 JSON 을 **UTF-8 로 인코딩할 것을 의무화**합니다.
+    ///      즉 UTF-8 이 이미 유일하게 올바른 해석이고, 파라미터를 더해도 바뀌는 것이
+    ///      없습니다.
+    ///
+    ///      ⚠️ RFC 2397 의 *"기본이 `text/plain;charset=US-ASCII`"* 조항은
+    ///         **mediatype 을 통째로 생략했을 때**의 기본값입니다. 우리는
+    ///         `application/json` 을 명시하므로 해당되지 않습니다.
+    string private constant _DESCRIPTION =
+        unicode"KBO 예측 플랫폼에서 발행한 전송 불가 카드입니다.";
+
+    /// @notice 카드의 메타데이터를 `data:application/json;base64,…` 로 조립해 돌려줍니다.
+    ///
+    /// @dev **JSON 필드는 셋뿐입니다** — `name` · `description` · `image`.
+    ///      `attributes` 를 넣지 않습니다. **빈 배열도 넣지 않습니다** (ADR-0015 결정 3).
+    ///
+    ///      **없는 토큰에는 `_requireOwned` 가 OZ 의 `ERC721NonexistentToken(uint256)` 으로
+    ///      되돌립니다.** 위 `locked()` 와 **같은 에러**입니다 — 같은 파일 안에서 *"없는
+    ///      토큰"* 의 사유가 한 종류로 남습니다. 백엔드가 선언할 에러 조각도 늘지 않습니다.
+    ///
+    ///      ⚠️ ADR-0015 §부수확정과 티켓 원문은 여기에 **`NonexistentToken()` 커스텀 에러**를
+    ///         적었습니다. 구현 중 `locked()` 와의 통일을 택해 뒤집은 결정입니다
+    ///         (계획서 `docs/plan/blockchain/S15P21A503-702-player-card-token-uri.md` §7 결정 2).
+    ///
+    ///      **JSON 이 깨질 수 있는 지점에 형식 검사를 두지 않습니다.** `name` 은 상수 +
+    ///      숫자, `description` 은 상수라 **사용자 입력이 JSON 에 들어가는 자리는 `cid`
+    ///      하나뿐**이고, 그 `cid` 는 사용자가 EIP-712 로 직접 서명한 값이라 릴레이어가
+    ///      바꿔 넣을 수 없습니다. 길이·문자 검사를 두면 Pinata 가 돌려주는 CID 형식을
+    ///      영구히 고정하게 됩니다 (`mintFor` 의 같은 주석을 보세요).
+    ///
+    ///      `super.tokenURI` 를 부르지 않습니다 — OZ 구현은 `_baseURI() + tokenId` 이고
+    ///      우리와 겹치는 부분이 없습니다. 같은 이유로 `_baseURI()` 도 오버라이드하지
+    ///      않습니다. 도달 경로가 없습니다.
+    ///
+    /// @param tokenId 조회할 토큰 번호.
+    /// @return 디코딩하면 `{"name":…,"description":…,"image":"ipfs://<cid>"}` 인 data URI.
+    function tokenURI(
+        uint256 tokenId
+    ) public view override returns (string memory) {
+        _requireOwned(tokenId);
+
+        return
+            string.concat(
+                "data:application/json;base64,",
+                Base64.encode(
+                    bytes(
+                        string.concat(
+                            '{"name":"PlayerCard #',
+                            Strings.toString(tokenId),
+                            '","description":"',
+                            _DESCRIPTION,
+                            '","image":"ipfs://',
+                            _cids[tokenId],
+                            '"}'
+                        )
+                    )
+                )
+            );
     }
 }
