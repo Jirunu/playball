@@ -6,6 +6,7 @@ import type {
   MyBalance,
   MyProfile,
   SignUpRequest,
+  UpdateMyProfileRequest,
   WalletNonce,
 } from '@/features/auth/model/types'
 
@@ -39,6 +40,16 @@ export interface AuthAdapter {
   getSession(signal?: AbortSignal): Promise<AuthUser | null>
 
   getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile>
+
+  /**
+   * 내 정보 수정 (S15P21A503-730). **보낸 칸만 바뀐다.**
+   *
+   * `AbortSignal` 을 받지 않는다 — 쓰기 요청이라 끊어도 서버 처리가 취소되지 않는다.
+   * 화면이 응답을 기다리는 동안 버튼을 잠근다(`coding.md` 규칙 9, 가입과 같은 판단).
+   *
+   * 🔴 **응답이 조회와 같은 아홉 필드다.** 수정 뒤 다시 조회하지 않는다.
+   */
+  updateMyProfile(userId: string, request: UpdateMyProfileRequest): Promise<MyProfile>
 
   /**
    * 잔액만 조회한다 (S15P21A503-434).
