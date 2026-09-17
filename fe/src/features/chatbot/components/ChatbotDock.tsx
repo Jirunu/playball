@@ -3,11 +3,13 @@ import { useLocation, useMatch } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
 import ChatPanel from '@/features/chatbot/components/ChatPanel'
+import FixedQuestionPanel from '@/features/chatbot/components/FixedQuestionPanel'
 import LoginInvitePanel from '@/features/chatbot/components/LoginInvitePanel'
 import MyballCharacter from '@/features/chatbot/components/MyballCharacter'
 import { useBallFlight } from '@/features/chatbot/hooks/useBallFlight'
 import { useBallPlacement } from '@/features/chatbot/hooks/useBallPlacement'
 import { useChatSession } from '@/features/chatbot/hooks/useChatSession'
+import { useFixedQuestions } from '@/features/chatbot/hooks/useFixedQuestions'
 import { useTeaser } from '@/features/chatbot/hooks/useTeaser'
 import {
   askLabelFor,
@@ -45,11 +47,22 @@ const CORNER_GAP = 24
  * `userId`+`eventId` 다(`-674`). **경로만 가르는 값이 아니다.**
  *
  * 그래서 **경기 상세가 아니면 자유 질문을 부를 수 없다.** 이벤트에 묶이지 않은 전역 경로는
- * 열지 않기로 정리됐고(`fe/docs/chatbot-screen-modes.md` §2), 그 화면들은 BE 가 서빙할
- * 고정 질문을 쓴다(`-681`). `ChatPanel` 이 화면에 따라 입력창과 고정 질문을 가른다.
+ * 열지 않기로 정리됐고(`fe/docs/chatbot-screen-modes.md` §2), 그 화면들은 BE 가 서빙하는
+ * **고정 질문**을 쓴다(`-681`).
+ *
+ * ## 창을 고르는 것이 이 컴포넌트의 일이다
+ *
+ * | 상태 | 창 |
+ * |---|---|
+ * | 비로그인 | `LoginInvitePanel` |
+ * | 경기 상세 | `ChatPanel` — 자유 입력 |
+ * | 그 밖의 화면 | `FixedQuestionPanel` — **입력창이 없다** |
+ *
+ * 세션 훅 둘(`useChatSession` · `useFixedQuestions`)도 여기서 부른다. 창을 닫아도 대화가
+ * 남아야 하는데, 패널은 닫히면 언마운트되기 때문이다.
  */
 export default function ChatbotDock() {
-  const { status } = useAuth()
+  const { status, user } = useAuth()
   const { pathname } = useLocation()
   const eventDetail = useMatch(ROUTE_PATHS.eventDetail)
   /*
@@ -78,6 +91,25 @@ export default function ChatbotDock() {
   const [isHovered, setIsHovered] = useState(false)
 
   const session = useChatSession(eventDetail?.params.id)
+  /*
+    고정 질문 세션 (S15P21A503-681). **훅을 여기서 부르는 이유가 둘이다.**
+
+    ① 패널은 창을 닫으면 언마운트되는데, 받은 답변은 다시 열었을 때 남아 있어야 한다
+    ② 목록을 **창이 처음 열릴 때** 한 번만 받는다 — 이 컴포넌트는 모든 화면에 상시로 떠
+       있어서, 마운트에서 부르면 페이지를 열 때마다 요청이 하나씩 나간다
+
+    🔴 **비로그인에는 켜지 않는다.** 두 경로 다 인증이 필요하고, 401 은 `client.ts` 가 세션
+    만료로 해석해 로그아웃까지 간다(S15P21A503-602). 비로그인 화면은 `LoginInvitePanel` 이라
+    어차피 패널이 그려지지도 않는다.
+
+    🔴 **`userId` 를 넘기는 것은 화면 분기용이 아니라 비우기 기준이다** — `내가 건 베팅…` 의
+    답에는 그 사람의 건수가 들어 있는데, 이 컴포넌트는 로그아웃해도 언마운트되지 않는다.
+    `-731` 이 `-681` 에게 넘긴 결정이고 근거는 `useFixedQuestions` 머리말에 있다.
+  */
+  const fixedQuestions = useFixedQuestions(
+    isOpen && !screen.onEventDetail && !isAnonymous,
+    user?.userId ?? null,
+  )
 
   /*
     말풍선은 **코너에 있을 때만** 뜬다. 히어로 자리에서는 옆에 진짜 말풍선(`HeroPrompt`)이
@@ -212,6 +244,11 @@ export default function ChatbotDock() {
           role="dialog"
           style={{ right: CORNER_GAP, bottom: CORNER_GAP + CORNER_SIZE + 12 }}
         >
+          {/*
+            창이 셋으로 갈린다 — 비로그인 · 경기 상세(자유 입력) · 그 밖(고정 질문).
+            🔴 **한 컴포넌트가 분기로 셋을 다 그리지 않는다** (S15P21A503-681): 입력창이 있는
+            창과 없는 창은 공유하는 것이 머리말과 말풍선 모양뿐이다.
+          */}
           {isAnonymous ? (
             <LoginInvitePanel
               onClose={() => {
@@ -219,14 +256,22 @@ export default function ChatbotDock() {
               }}
               titleId={PANEL_TITLE_ID}
             />
-          ) : (
+          ) : screen.onEventDetail ? (
             <ChatPanel
               onClose={() => {
                 setIsOpen(false)
                 buttonRef.current?.focus()
               }}
-              screen={screen}
               session={session}
+              titleId={PANEL_TITLE_ID}
+            />
+          ) : (
+            <FixedQuestionPanel
+              onClose={() => {
+                setIsOpen(false)
+                buttonRef.current?.focus()
+              }}
+              session={fixedQuestions}
               titleId={PANEL_TITLE_ID}
             />
           )}
