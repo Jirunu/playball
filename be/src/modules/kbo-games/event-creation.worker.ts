@@ -198,8 +198,13 @@ export class EventCreationWorker {
       // 돌려준다 — 즉 AI 가 불통이어도 여기서 던지지 않고 이벤트 생성이 이어진다. 그게
       // 맞는 동작이다. 정보가 비는 것보다 **베팅 자체가 안 열리는 쪽이 나쁘고**, 여기서
       // 멈추면 다음 틱에 다시 시도하다 마감(시작 30분 전)을 넘겨 영영 안 만들어진다.
+      //
+      // **`storeEmpty` 를 켜는 유일한 자리다** (S15P21A503-549). 정오 잡은 최근 전적이
+      // 양 팀 다 비면 저장을 미루고 다음 회차를 노리는데, 여기는 그 "다음 회차" 가
+      // 없다 — 이벤트가 생기면 두 워커 모두 이 경기를 다시 보지 않는다. 여기서 막으면
+      // 최근 전적 두 칸을 아끼려다 순위·상대 전적·뉴스·선발까지 통째로 잃는다.
       if (game.aiContents.length === 0) {
-        await this.pregame.collectOne(game);
+        await this.pregame.collectOne(game, { storeEmpty: true });
       }
 
       await this.prisma.pendingEventMetadata.create({

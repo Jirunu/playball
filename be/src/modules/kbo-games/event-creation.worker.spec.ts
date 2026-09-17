@@ -314,8 +314,12 @@ describe('EventCreationWorker', () => {
 
       // 수집은 경기당 한 번뿐이다. 이벤트만 먼저 만들면 그 경기는 영영 못 받는다.
       expect(order).toEqual(['collect', 'pending']);
+      // ⚠️ `storeEmpty` 가 조용히 빠지면 여기가 유일하게 잡는 자리다 (S15P21A503-549).
+      // 이 경로에는 다음 회차가 없어서, 최근 전적이 비었다고 저장을 막으면 그 경기는
+      // 사전 정보가 통째로 0 이 된다.
       expect(collectOne).toHaveBeenCalledWith(
         expect.objectContaining({ id: 5n, awayTeam: '두산', homeTeam: 'LG' }),
+        { storeEmpty: true },
       );
     });
 

@@ -92,9 +92,13 @@ export class PregameCollectScheduler implements OnModuleInit, OnModuleDestroy {
     this.isRunning = true;
     try {
       const result = await this.worker.runOnce();
-      if (result.collected > 0 || result.failed > 0) {
+      // empty 를 조건에 넣지 않으면 그날 경기가 전부 빈 응답인 회차에 스케줄러가
+      // 아무 말도 없이 끝난다 (S15P21A503-549). failed 로 뭉치지 않는 이유도 같다 —
+      // "AI 가 불통이었다" 와 "AI 는 답했는데 최근 전적이 없더라" 는 다른 사건이다.
+      if (result.collected > 0 || result.failed > 0 || result.empty > 0) {
         this.logger.log(
-          `경기 사전 정보 수집 — collected=${result.collected} failed=${result.failed}`,
+          `경기 사전 정보 수집 — collected=${result.collected} ` +
+            `failed=${result.failed} empty=${result.empty}`,
         );
       }
     } catch (error) {
