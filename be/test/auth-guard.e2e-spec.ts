@@ -1,7 +1,6 @@
 ﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { CONSENT_VERSIONS } from '@app/shared';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
@@ -164,11 +163,6 @@ describe('인증 가드와 세션 조회 (e2e)', () => {
             address: '서울시 강남구',
             email: 'hostile@example.com',
             phone: '01000000000',
-            // 🔴 **빠뜨리면 이 검사가 공허해진다** (S15P21A503-722). 동의가 없으면
-            // ValidationPipe 가 먼저 400 을 내고 **논스는 파싱조차 되지 않는다** —
-            // 기대값 400 은 그대로 통과하지만 AUTH-01 회귀는 아무것도 검증하지 못한다.
-            agreedTermsVersion: CONSENT_VERSIONS.TERMS_OF_SERVICE,
-            agreedPrivacyVersion: CONSENT_VERSIONS.PRIVACY_COLLECTION,
             nonce,
             walletSignature: `0x${'11'.repeat(65)}`,
           });

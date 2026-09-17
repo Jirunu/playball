@@ -1,7 +1,6 @@
 ﻿import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { CONSENT_VERSIONS } from '@app/shared';
 import { Wallet } from 'ethers';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
@@ -42,20 +41,6 @@ import { hashPassword } from '../src/modules/auth/password';
  */
 
 const PASSWORD = 'password1234!';
-
-/**
- * 가입 요청의 필수 동의 두 칸 (S15P21A503-722).
- *
- * 🔴 **400 을 기대하는 검사에도 넣는다.** 빼면 ValidationPipe 가 동의 누락으로 먼저
- * 400 을 내서 기대값은 그대로 통과하는데 **원래 보려던 것(이메일 누락·구단 오타 등)은
- * 검증되지 않는다.** 실패가 아니라 침묵으로 새는 종류의 사고다.
- *
- * 리터럴을 박지 않고 상수를 읽는다 — 버전이 오르면 이 파일이 함께 따라 오른다.
- */
-const CONSENTS = {
-  agreedTermsVersion: CONSENT_VERSIONS.TERMS_OF_SERVICE,
-  agreedPrivacyVersion: CONSENT_VERSIONS.PRIVACY_COLLECTION,
-} as const;
 
 /** 가입 API 로 만드는 계정. 지갑은 매 실행마다 새로 뽑아 UNIQUE 충돌을 피한다. */
 const A = {
@@ -254,7 +239,6 @@ describe('내 정보 조회 (e2e)', () => {
       .post('/api/v1/auth/sign-up')
       .send({
         ...A,
-        ...CONSENTS,
         password: PASSWORD,
         walletAddress: walletA.address,
         nonce,
@@ -283,7 +267,6 @@ describe('내 정보 조회 (e2e)', () => {
       .post('/api/v1/auth/sign-up')
       .send({
         ...C,
-        ...CONSENTS,
         password: PASSWORD,
         walletAddress: walletC.address,
         nonce,
@@ -510,7 +493,6 @@ describe('내 정보 조회 (e2e)', () => {
           loginId: 'e2e-me-noemail',
           nickname: 'e2e내정보이메일없음',
           phone: '010-0000-0006',
-          ...CONSENTS,
           password: PASSWORD,
           walletAddress: wallet.address,
           nonce,
@@ -549,7 +531,6 @@ describe('내 정보 조회 (e2e)', () => {
           address: '',
           email: 'e2e-me-blank@example.com',
           phone: '010-0000-0007',
-          ...CONSENTS,
           password: PASSWORD,
           walletAddress: wallet.address,
           nonce,
@@ -587,7 +568,6 @@ describe('내 정보 조회 (e2e)', () => {
         .post('/api/v1/auth/sign-up')
         .send({
           ...D,
-          ...CONSENTS,
           password: PASSWORD,
           walletAddress: walletD.address,
           nonce,
@@ -623,7 +603,6 @@ describe('내 정보 조회 (e2e)', () => {
         .post('/api/v1/auth/sign-up')
         .send({
           ...E,
-          ...CONSENTS,
           supportedTeam: null,
           password: PASSWORD,
           walletAddress: wallet.address,
@@ -666,7 +645,6 @@ describe('내 정보 조회 (e2e)', () => {
           phone: '010-0000-0008',
           // 정식명도 축약명도 아닌 값. 사람이 가장 쉽게 저지르는 오타다.
           supportedTeam: '엘지',
-          ...CONSENTS,
           password: PASSWORD,
           walletAddress: wallet.address,
           nonce,
@@ -701,7 +679,6 @@ describe('내 정보 조회 (e2e)', () => {
           email: 'e2e-me-blankteam@example.com',
           phone: '010-0000-0009',
           supportedTeam: '',
-          ...CONSENTS,
           password: PASSWORD,
           walletAddress: wallet.address,
           nonce,
