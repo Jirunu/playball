@@ -230,6 +230,9 @@ export class BettingEventAiService {
   /**
    * 질문 하나에 답한다. **DB 에 아무것도 쓰지 않는다.**
    *
+   * 대화 맥락은 **사용자 · 이벤트 단위**로 서버가 잇는다 (S15P21A503-674) — 요청 본문에
+   * `question` 밖에 없는 이유다.
+   *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열
    * @param userId 로그인한 사용자의 `users.id`
    * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
@@ -240,10 +243,12 @@ export class BettingEventAiService {
     userId: string,
     body: AiQuestionRequestDto,
   ): Promise<AiAnswerDto> {
+    const eventId = this.toEventId(rawId);
+
     // 경로가 가리키는 리소스가 실제로 있는지만 본다. 경기 연결은 요구하지 않는다 —
     // AI 의 `/qna` 는 경기 없이도 답하고, 계약 §2-2 의 실패 목록에도 그 경우가 없다.
     const event = await this.prisma.bettingEvent.findUnique({
-      where: { id: this.toEventId(rawId) },
+      where: { id: eventId },
       select: { id: true },
     });
 
@@ -252,7 +257,17 @@ export class BettingEventAiService {
     try {
       const answer = await this.ai.askQuestion({
         question: body.question,
-        sessionId: `${userId}:${body.sessionId}`,
+        // 🔴 AI 의 세션 저장소는 **키 문자열만 보고** 맥락을 꺼내 준다. 그래서 이 키를
+        // 클라이언트가 정하게 두면 남의 키를 찍어 그 사람의 대화를 볼 수 있다 —
+        // S15P21A503-674 가 `sessionId` 를 요청 본문에서 없애고 여기서 만들게 한 이유다.
+        //
+        // **둘을 붙이는 이유가 각각 있다.** `userId` 는 키 공간을 사람별로 가른다.
+        // `eventId` 는 화면별로 가른다 — 이것만 빼면 한 사람의 모든 경기 질문이 한
+        // 대화로 섞이고, `eventId` 만 쓰면 그 경기를 보는 전원이 한 대화를 쓴다.
+        //
+        // ⚠️ 키가 고정이라 **새로고침이 더는 맥락 초기화가 아니다.** 초기화 수단은 AI 의
+        // 유휴 TTL(S15P21A503-616) 하나뿐이고 BE 에는 없다.
+        sessionId: `${userId}:${eventId}`,
       });
       return toAiAnswerDto(answer);
     } catch (error) {
