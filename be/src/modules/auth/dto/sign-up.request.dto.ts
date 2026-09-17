@@ -4,11 +4,12 @@
  * 기본 회원 정보 및 지갑 소유권 서명 검증 입력을 정의한다.
  */
 
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEmail,
   IsEthereumAddress,
   IsNotEmpty,
+  IsOptional,
   IsString,
   Length,
   Matches,
@@ -47,10 +48,25 @@ export class SignUpRequestDto {
   @Length(1, 50)
   nickname!: string;
 
-  @ApiProperty({ description: '주소', example: '서울특별시 송파구 올림픽로 6' })
+  /*
+    🔴 **주소만 선택 입력이다** (S15P21A503-651). 가입 화면이 주소를 묻지 않기로 했다.
+    이메일·전화번호는 계속 필수다 — 정책상 빠진 것은 주소뿐이다.
+
+    🔴 **키를 빼고 보내야 한다. 빈 문자열은 400 이다** — `@Length(1, 255)` 를 그대로 두었기
+    때문이다. 보낸 경우의 검사를 느슨하게 만들 이유가 없어서 남겼다.
+
+    받지 않으면 `undefined` 로 서비스에 닿고, Prisma 가 INSERT 에서 그 칸을 생략해 NULL 이
+    들어간다(컬럼이 nullable 이다). 나중에 채우는 경로는 `PATCH /users/{userId}` 다
+    (S15P21A503-621).
+  */
+  @ApiPropertyOptional({
+    description: '주소. 보내지 않아도 된다 — 보내면 그대로 저장한다',
+    example: '서울특별시 송파구 올림픽로 6',
+  })
+  @IsOptional()
   @IsString()
   @Length(1, 255)
-  address!: string;
+  address?: string;
 
   @ApiProperty({
     description: '이메일. 연락처 성격이라 인증하지 않고 UNIQUE 도 아니다',

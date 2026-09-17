@@ -55,7 +55,8 @@ type ProfileRow = {
   nickname: string;
   walletAddress: string;
   role: string;
-  address: string;
+  /** 가입 때 받지 않으므로 `PATCH` 로 채우기 전까지 NULL 이다 (S15P21A503-651). */
+  address: string | null;
   email: string;
   phone: string;
   mileageBalance: bigint;

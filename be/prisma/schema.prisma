@@ -138,8 +138,17 @@ model User {
    * 또 후보가 되어 조건이 무의미해진다 — `ledger.ts` 가 `$executeRaw` 로 이 칸만 쓴다.
    */
   reconciledAt DateTime? @db.Timestamptz(3)
-  address        String @db.VarChar(255)
-  // 연락처 성격이라 인증·UNIQUE 없음.
+  // 연락처·배송지 성격이라 인증·UNIQUE 없음.
+  //
+  // 🔴 **`address` 만 nullable 이다** (S15P21A503-651). 가입 단계에서 주소를 받지 않기로
+  // 해서, 값이 있는 회원(이전 가입자·시드)과 NULL 인 회원이 같은 표에 섞여 산다.
+  // `email` · `phone` 은 계속 필수다 — 정책상 받지 않기로 한 것은 주소뿐이다.
+  //
+  // 주소를 채우는 경로는 `PATCH /users/{userId}` 하나다 (S15P21A503-621).
+  //
+  // ⚠️ NULL 인 줄이 하나라도 생기면 `SET NOT NULL` 로 되돌릴 수 없다. 다시 필수화하려면
+  // 백필이 먼저다.
+  address        String? @db.VarChar(255)
   email          String @db.VarChar(100)
   phone          String @db.VarChar(20)
 

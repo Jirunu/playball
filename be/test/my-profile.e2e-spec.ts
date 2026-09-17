@@ -62,6 +62,20 @@ const B = {
 };
 
 /**
+ * 주소 없이 가입하는 계정 (S15P21A503-651).
+ *
+ * `address` **키를 아예 싣지 않는다.** 빈 문자열은 `@Length(1, 255)` 에 걸려 400 이 되므로
+ * 그 구분이 여기서 중요하다. 이메일·전화번호는 **필수라 그대로 보낸다** — 정책상 가입에서
+ * 빠진 것은 주소뿐이다.
+ */
+const C = {
+  loginId: 'e2e-me-minimal',
+  nickname: 'e2e내정보미입력',
+  email: 'e2e-me-minimal@example.com',
+  phone: '010-0000-0005',
+};
+
+/**
  * `Number.MAX_SAFE_INTEGER + 2`.
  *
  * number 를 거치면 9007199254740992 로 내려앉는 값이다. 잔액을 문자열로 내보내는 것이
@@ -94,6 +108,8 @@ describe('내 정보 조회 (e2e)', () => {
 
   /** 매 실행 새로 뽑는다. `.address` 는 EIP-55 체크섬 표기라 대소문자가 섞여 있다. */
   const walletA = Wallet.createRandom();
+  /** C 도 같은 이유로 매 실행 새로 뽑는다. */
+  const walletC = Wallet.createRandom();
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -143,7 +159,7 @@ describe('내 정보 조회 (e2e)', () => {
 
   async function cleanUp(): Promise<void> {
     await prisma.user.deleteMany({
-      where: { loginId: { in: [A.loginId, B.loginId] } },
+      where: { loginId: { in: [A.loginId, B.loginId, C.loginId] } },
     });
   }
 
@@ -171,6 +187,34 @@ describe('내 정보 조회 (e2e)', () => {
         walletAddress: walletA.address,
         nonce,
         walletSignature: await walletA.signMessage(message),
+      })
+      .expect(201);
+  }
+
+  /**
+   * **주소를 보내지 않고** 가입한다 (S15P21A503-651). 이메일·전화번호는 함께 보낸다.
+   *
+   * `signUpA` 와 거의 같지만 일부러 따로 둔다 — A 는 "주소를 보낸 경로", C 는 "안 보낸
+   * 경로" 를 각각 잠그므로, 하나로 합치면 한쪽을 고칠 때 다른 쪽이 딸려 바뀐다.
+   */
+  async function signUpC(): Promise<void> {
+    const nonceResponse = await request(app.getHttpServer())
+      .post('/api/v1/auth/wallet-nonce')
+      .send({ walletAddress: walletC.address })
+      .expect(200);
+
+    const { nonce, message } = (
+      nonceResponse.body as { data: { nonce: string; message: string } }
+    ).data;
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/sign-up')
+      .send({
+        ...C,
+        password: PASSWORD,
+        walletAddress: walletC.address,
+        nonce,
+        walletSignature: await walletC.signMessage(message),
       })
       .expect(201);
   }
@@ -291,6 +335,111 @@ describe('내 정보 조회 (e2e)', () => {
       expect(data).not.toHaveProperty('tokenVersion');
       expect(data).not.toHaveProperty('id');
       expect(JSON.stringify(data)).not.toContain(PASSWORD);
+    });
+  });
+
+  /*
+    가입 단계에서 **주소만** 받지 않는다 (S15P21A503-651). 이메일·전화번호는 필수 그대로다.
+
+    🔴 **A 의 "아홉 필드가 모두 문자열" 검사를 지우지 않는다.** 주소를 보낸 경로는 지금과
+    똑같이 동작해야 하고, 그 검사가 그것을 잠근다. 여기 C 는 안 보낸 경로만 맡는다.
+  */
+  describe('주소 없이 가입한 계정 (C)', () => {
+    it('주소를 보내지 않아도 가입되고, 조회하면 주소만 null 이다', async () => {
+      await signUpC();
+      const idC = await readId(C.loginId);
+
+      const response = await getMe(await issueToken(C.loginId), idC).expect(
+        200,
+      );
+      const { data } = asMe(response);
+
+      expect(data.address).toBeNull();
+      /*
+        🔴 **이메일·전화번호가 함께 비지 않는다는 것까지 본다.** 세 칸을 한꺼번에
+        nullable 로 만들었다가 주소만 남기는 쪽으로 정책이 바뀌었으므로, 되돌리다 만
+        상태를 이 두 줄이 잡는다.
+      */
+      expect(data.email).toBe(C.email);
+      expect(data.phone).toBe(C.phone);
+      // 나머지는 평소 가입과 같다 — 빠진 것이 주소뿐이라는 것까지 확인한다.
+      expect(data).toMatchObject({
+        nickname: C.nickname,
+        role: 'USER',
+        walletAddress: walletC.address.toLowerCase(),
+        pointBalance: '0',
+        mileageBalance: '0',
+      });
+    });
+
+    /*
+      이메일·전화번호는 **여전히 필수다.** 정책이 "주소만 안 받는다" 로 좁혀졌으므로,
+      되돌림이 덜 된 채로 머지되는 것을 여기서 막는다.
+    */
+    it('이메일을 빼면 400 이다 — 주소와 달리 선택 입력이 아니다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          loginId: 'e2e-me-noemail',
+          nickname: 'e2e내정보이메일없음',
+          phone: '010-0000-0006',
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    /*
+      "안 보냄" 과 "빈 문자열" 은 다르다 — `@IsOptional()` 은 값이 없을 때만 검사를
+      건너뛰고, `''` 는 `@Length(1, 255)` 에 걸린다. DTO 주석이 프론트에 **키를 빼고
+      보내라**고 요구하는 근거가 이것이라, 말로만 두지 않고 여기서 잠근다.
+
+      ⚠️ **이메일·전화번호를 함께 보낸다.** 빼면 그쪽 누락 때문에 400 이 나서, 주소가
+      원인이라는 것을 증명하지 못한다.
+    */
+    it('주소를 빈 문자열로 보내면 400 이다 — 생략과 같지 않다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          loginId: 'e2e-me-blank',
+          nickname: 'e2e내정보빈값',
+          address: '',
+          email: 'e2e-me-blank@example.com',
+          phone: '010-0000-0007',
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
     });
   });
 
