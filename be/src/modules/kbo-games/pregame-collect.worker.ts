@@ -150,6 +150,9 @@ export class PregameCollectWorker {
           this.ai.fetchPregameBrief({
             awayTeam: game.awayTeam,
             homeTeam: game.homeTeam,
+            // 이 호출이 챗봇 쪽 사전요약 캐시를 채우는 자리다 (S15P21A503-719). 챗봇이
+            // 나중에 같은 값으로 그 캐시를 찾으므로 **`kbo_games.id` 여야 한다.**
+            gameId: game.id.toString(),
           }),
         this.retry,
         (attempt, delayMs, error) =>

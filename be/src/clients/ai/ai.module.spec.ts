@@ -97,7 +97,11 @@ describe('AiModule 배선', () => {
     ).rejects.toThrow('timeout 500ms');
 
     await expect(
-      port.fetchPregameBrief({ awayTeam: '두산', homeTeam: 'LG' }),
+      port.fetchPregameBrief({
+        awayTeam: '두산',
+        homeTeam: 'LG',
+        gameId: '42',
+      }),
     ).rejects.toThrow('timeout 7000ms');
 
     jest.restoreAllMocks();

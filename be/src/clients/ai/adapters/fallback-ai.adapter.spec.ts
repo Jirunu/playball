@@ -15,6 +15,7 @@ describe('FallbackAiAdapter', () => {
     const result = await new FallbackAiAdapter().fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     expect(result.away.team).toBe('두산');
@@ -25,6 +26,7 @@ describe('FallbackAiAdapter', () => {
     const result = await new FallbackAiAdapter().fetchPregameBrief({
       awayTeam: '두산',
       homeTeam: 'LG',
+      gameId: '42',
     });
 
     for (const team of [result.away, result.home]) {
