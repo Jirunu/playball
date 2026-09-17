@@ -1,3 +1,9 @@
+import {
+  LOGIN_ID_MAX_LENGTH,
+  LOGIN_ID_MIN_LENGTH,
+  NICKNAME_MAX_LENGTH,
+} from '@/features/auth/components/signupInformationFields'
+
 import type {
   SignupInformationDraft,
   SignupInformationKey,
@@ -35,8 +41,12 @@ export function validateSignupInformation(values: SignupInformationDraft): Signu
   const errors: SignupInformationErrors = {}
 
   if (!values.loginId.trim()) errors.loginId = '아이디를 입력해 주세요.'
-  else if (values.loginId.length > 50) errors.loginId = '아이디는 50자 이내여야 해요.'
-  else if (!LOGIN_ID_PATTERN.test(values.loginId)) {
+  else if (
+    values.loginId.length < LOGIN_ID_MIN_LENGTH ||
+    values.loginId.length > LOGIN_ID_MAX_LENGTH
+  ) {
+    errors.loginId = `아이디는 ${LOGIN_ID_MIN_LENGTH}~${LOGIN_ID_MAX_LENGTH}자여야 해요.`
+  } else if (!LOGIN_ID_PATTERN.test(values.loginId)) {
     errors.loginId = '아이디는 영문과 숫자만 쓸 수 있어요.'
   }
 
@@ -56,7 +66,9 @@ export function validateSignupInformation(values: SignupInformationDraft): Signu
   }
 
   if (!values.nickname.trim()) errors.nickname = '닉네임을 입력해 주세요.'
-  else if (values.nickname.length > 50) errors.nickname = '닉네임은 50자 이내여야 해요.'
+  else if (values.nickname.length > NICKNAME_MAX_LENGTH) {
+    errors.nickname = `닉네임은 ${NICKNAME_MAX_LENGTH}자 이내여야 해요.`
+  }
 
   if (!values.email.trim()) errors.email = '이메일을 입력해 주세요.'
   else if (values.email.length > 100) errors.email = '이메일은 100자 이내여야 해요.'

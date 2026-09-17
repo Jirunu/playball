@@ -10,6 +10,7 @@ import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
 import ProfileFieldRow, { ReadOnlyRow } from '@/features/auth/components/ProfileFieldRow'
 import {
   formatPhoneNumber,
+  NICKNAME_MAX_LENGTH,
   toSupportedTeam,
 } from '@/features/auth/components/signupInformationFields'
 import WalletAddressReveal from '@/features/auth/components/WalletAddressReveal'
@@ -262,7 +263,7 @@ export default function MyProfilePage() {
             isLocked={editingField !== null}
             isSaving={isSaving}
             label="닉네임"
-            maxLength={50}
+            maxLength={NICKNAME_MAX_LENGTH}
             onCancel={closeEditing}
             onEdit={() => openEditing('nickname')}
             onSave={(next) => void save({ nickname: next ?? '' })}
