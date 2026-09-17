@@ -21,12 +21,14 @@ import { Interface, type InterfaceAbi } from 'ethers';
  *   발행 거부 5 (`-700`)  호출자 · 서명 · 만료 · 논스 · CID     → §8
  *   전송 거부 5 (`-701`)  전송 3 · 승인 2                      → §9
  *
- * ⚠️ **`abi/PlayerCard.json` 과 대조하지 않는다.** 그 파일은 아직 없다 —
- *    `export-abi` 에 `PlayerCard` 를 넣는 것은 S15P21A503-703 의 완료 기준이고,
- *    `-702`(tokenURI)가 표면을 한 번 더 바꾼다. 지금 커밋하면 같은 파일이 여러 MR 에
- *    걸쳐 흔들린다. 그래서 계약층이 **컴파일 산출물**을 읽는다.
- *    *"커밋된 ABI 가 컴파일 산출물과 같다"* 한 겹만 `-703` 으로 미뤄진 것이고,
- *    셀렉터·topic0·mutability 를 고정하는 목적은 그대로 달성된다.
+ * ✅ **`abi/PlayerCard.json` 대조가 붙었다 (S15P21A503-703).** `-700`·`-701` 시점에는
+ *    그 파일이 없었다 — `export-abi` 에 `PlayerCard` 를 넣는 것이 `-703` 의 완료 기준이었고,
+ *    `-702`(tokenURI)가 표면을 한 번 더 바꿀 예정이라 먼저 커밋하면 같은 파일이 여러 MR 에
+ *    걸쳐 흔들렸을 것이다. 그래서 그 한 겹만 미뤄 두고 계약층이 컴파일 산출물을 읽었다.
+ *
+ *    셋이 다 들어온 지금 `-703` 이 그 겹을 채운다. 아래 첫 `it` 이 그것이고,
+ *    나머지 계약층은 그대로 **컴파일 산출물**을 읽는다 — 두 파일이 같다는 것을
+ *    그 `it` 이 이미 보장하므로 읽는 쪽을 바꿀 이유가 없다.
  */
 describe('PlayerCard', () => {
   // ───────────────────────────────────────────────────────────
@@ -139,6 +141,26 @@ describe('PlayerCard', () => {
       .connect(ctx.relayer)
       .mintFor(owner.address, cid, nonce, dl, signature);
   }
+
+  // ───────────────────────────────────────────────────────────
+  // 0. 커밋된 ABI — S15P21A503-703
+  //
+  // 아래 계약층 전체가 컴파일 산출물을 읽으므로, **커밋된 파일이 그것과 같다**는
+  // 것을 여기서 한 번 확인해야 나머지 검증이 커밋본에도 적용된다.
+  // `test/PointToken.ts` · `test/PredictionMarket.ts` 와 같은 모양이다.
+  // ───────────────────────────────────────────────────────────
+
+  it('abi/PlayerCard.json 이 컴파일 산출물과 같다', async () => {
+    const { abi } = await artifacts.readArtifact('PlayerCard');
+    const committed = JSON.parse(
+      readFileSync(join(__dirname, '..', 'abi', 'PlayerCard.json'), 'utf8'),
+    ) as unknown;
+
+    expect(committed).to.deep.equal(
+      abi,
+      'abi/PlayerCard.json 이 낡았다. pnpm --filter contracts export-abi 를 실행하라.',
+    );
+  });
 
   // ───────────────────────────────────────────────────────────
   // 1. 계약(ABI) 층 — 표면
