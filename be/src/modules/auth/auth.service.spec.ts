@@ -256,6 +256,30 @@ describe('AuthService.signUp', () => {
     expect(savedData(create).walletAddress).toBe(ADDRESS);
   });
 
+  it('응원 구단을 보내면 그대로 저장 데이터에 실린다', async () => {
+    const create = createMock();
+
+    await createService(jest.fn(), create).signUp(
+      await buildRequest({ supportedTeam: 'LG' }),
+    );
+
+    expect(savedData(create).supportedTeam).toBe('LG');
+  });
+
+  /*
+    🔴 **`null` 이 아니라 `undefined` 여야 한다.** Prisma 는 `undefined` 인 칸을 INSERT 에서
+    **생략**하고 `null` 은 명시적으로 쓴다 — 지금은 결과가 같지만, 컬럼에 기본값이 생기면
+    갈라진다. 서비스가 DTO 값을 **그대로** 넘기는지가 이 검사의 요점이다
+    (S15P21A503-619, `address` 와 같은 방식).
+  */
+  it('응원 구단을 안 보내면 undefined 를 그대로 넘긴다 — 서비스가 값을 지어내지 않는다', async () => {
+    const create = createMock();
+
+    await createService(jest.fn(), create).signUp(await buildRequest());
+
+    expect(savedData(create).supportedTeam).toBeUndefined();
+  });
+
   // 받았다면 아무나 ADMIN 으로 가입한다. DTO 에도 없고 여기서도 넣지 않는다.
   it('role·잔액을 저장 데이터에 넣지 않는다 — 스키마 기본값에 맡긴다', async () => {
     const create = createMock();

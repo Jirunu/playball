@@ -5,9 +5,11 @@
  */
 
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { KBO_TEAMS } from '@app/shared';
 import {
   IsEmail,
   IsEthereumAddress,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -16,6 +18,12 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+
+/**
+ * `@IsIn` 과 Swagger `enum` 이 **같은 목록**을 보게 묶어 둔다. 둘이 갈라지면 문서가
+ * 허용한다고 말하는 값이 400 이 되거나 그 반대가 된다.
+ */
+const KBO_TEAM_CODES = KBO_TEAMS.map((team) => team.code);
 
 /**
  * 회원가입 요청 DTO.
@@ -47,6 +55,32 @@ export class SignUpRequestDto {
   @IsString()
   @Length(1, 50)
   nickname!: string;
+
+  /*
+    🔴 **이 `@IsIn` 이 구단 오타를 막는 유일한 지점이다** (S15P21A503-619).
+
+    `schema.prisma` 의 `supportedTeam` 주석대로 teams 테이블을 두지 않기로 해서 **FK 도
+    CHECK 도 없다** — DB 는 `'엘지'` 든 `'LG트윈스'` 든 그대로 받는다. 그렇게 저장되면
+    화면이 코드를 못 찾아 **아무것도 못 그리는데 오류는 나지 않는다.**
+
+    타입을 `KboTeamCode` 로 좁히지 않는다. 좁히면 *"데코레이터를 지워도 타입이 막아 주겠지"*
+    라는 착각이 생기는데, 런타임에 실제로 막는 것은 `@IsIn` 하나뿐이다.
+
+    ⚠️ 빈 문자열은 400 이다 — 목록에 없어서 `@IsIn` 에 걸린다. `address` 와 같은 규칙이다.
+    `null` 은 201 이고 미선택으로 저장된다 — 가입 시점에는 지울 값이 없어 "안 보냄" 과
+    뜻이 같기 때문이다. `PATCH`(S15P21A503-665)는 `null` 이 "지운다" 라 사정이 다르다.
+  */
+  @ApiPropertyOptional({
+    description:
+      '응원 구단 코드. 보내지 않아도 된다 — 보내지 않으면 미선택(NULL)이다',
+    enum: KBO_TEAM_CODES,
+    example: 'LG',
+  })
+  @IsOptional()
+  @IsIn(KBO_TEAM_CODES, {
+    message: 'supportedTeam must be one of KBO team codes',
+  })
+  supportedTeam?: string;
 
   /*
     🔴 **주소만 선택 입력이다** (S15P21A503-651). 가입 화면이 주소를 묻지 않기로 했다.
