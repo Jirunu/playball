@@ -300,6 +300,23 @@ function OptionSplit({ event }: { event: BettingEvent }) {
   const hasShares = shares.every((share) => share !== undefined)
 
   /*
+    🔴 **한쪽에만 돈이 몰린 판** (S15P21A503-712). 이때 0% 칸을 그리지 않는다.
+
+    아래 `flexGrow` 의 `|| 1` 이 0 을 1 로 바꾸므로 `100 : 0` 은 `10000 : 1` 로 그려진다.
+    0% 칸의 폭은 바의 0.01% 인데 **그 안의 글자는 줄지 않는다** — 퍼센트가 `shrink-0` 고
+    `SHARE_CELL` 의 `px-3` 도 그대로라, 옆 칸 위로 얹혀 `100.0000%` 처럼 겹쳐 읽혔다.
+    값을 보여주려던 타협이 값을 못 읽게 만들고 있었다.
+
+    상세의 `EventOddsPanel` 은 처음부터 `poolShareBp > 0` 인 칸만 그린다. 목록이 그쪽을
+    따라간다 — 같은 판을 두 화면이 다르게 그릴 이유가 없다.
+
+    **양쪽 다 0% (참여 0건)는 걸리지 않는다.** 두 번째 조건이 거짓이다. 그 판은 `1 : 1`
+    반반에 양쪽 `0.00%` 인 게 사실이고, 폭이 반반이라 겹치지도 않는다.
+  */
+  const oneSided =
+    hasShares && shares.some((share) => share === 0) && shares.some((share) => share !== 0)
+
+  /*
     🔴 **걸 수 있는 경기에서만 누를 수 있다.** 마감·정산·취소에서 칸을 누르면 "그 선택지로
     베팅하기" 로 들어가는데 거기서는 걸 수 없다 — 누를 수 있게 보여 놓고 막는 셈이다.
     그 상태에서는 칸이 그냥 비율 표시다(돈이 어디로 몰렸는지는 끝난 뒤에도 볼 값이다).
@@ -321,6 +338,14 @@ function OptionSplit({ event }: { event: BettingEvent }) {
     // 잘리므로 도장은 래퍼에 붙고, 위로 내미는 만큼의 자리도 래퍼가 마련한다.
     <div className="flex overflow-hidden rounded-md">
       {[first, second].map((option, index) => {
+        /*
+          0% 칸을 빼는 자리 (`oneSided` 주석). **걸러 낸 배열을 `map` 하지 않고 `null` 을
+          돌려준다** — 아래 `direction` 과 `tone` 폴백이 배열 인덱스에 묶여 있어서다.
+          걸러 내면 살아남은 칸이 무조건 `index 0` 이 되어, **오른쪽 팀이 100% 인 판에서
+          팀 이름이 왼쪽으로 튄다.**
+        */
+        if (oneSided && option.poolShareBp === 0) return null
+
         const teamName = teamNameOf(option.label)
         const teamColor = teamColorOf(teamName)
 
@@ -341,6 +366,8 @@ function OptionSplit({ event }: { event: BettingEvent }) {
         // 오른쪽 칸만 뒤집어 팀 이름을 바깥쪽 끝으로 보낸다 (`SHARE_CELL` 주석).
         const direction = index === 0 ? '' : ' flex-row-reverse'
         // 비율을 알면 그 비율로 폭을 나눈다. 모르면 반반이지만 퍼센트를 쓰지 않는다.
+        // `|| 1` 이 걸리는 경우는 이제 **양쪽 다 0% (참여 0건)** 하나뿐이다 — 한쪽만 0% 인
+        // 칸은 위에서 이미 빠졌다. 그 판은 반반이 맞는 그림이다.
         const style = {
           flexGrow: hasShares ? (shares[index] ?? 0) || 1 : 1,
           flexBasis: 0,

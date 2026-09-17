@@ -418,28 +418,37 @@ export default function PublicEventList() {
         키워드는 스크롤을 내리면 입력창이 화면 밖으로 나가고, 날짜는 두 칸을 각각 읽어야
         범위를 알 수 있다.
 
-        조건이 없으면 줄 자체를 내지 않는다 — 빈 줄이 조건 바를 포인트 카드에서 떼어 놓는다.
+        🔴 **조건이 없어도 줄은 자리를 지킨다** (S15P21A503-712). 예전에는 칩이 없으면 줄을
+        통째로 접었는데, 그러면 검색어를 치는 도중 디바운스가 끝나는 순간 칩이 생기면서
+        **조건 바가 30px 아래로 내려간다** — 방금 손을 올려 둔 칸이 손 아래에서 움직이고,
+        칩을 `×` 로 지우면 반대로 튀어 오른다. 조건을 이리저리 바꿔 보는 화면이라 그 흔들림이
+        조건을 바꿀 때마다 반복됐다.
+
+        접었던 이유는 "빈 줄이 조건 바를 포인트 카드에서 떼어 놓는다" 였다. 그 포인트 카드는
+        위 주석대로 `-661` 에서 걷어냈다 — **떼어 놓을 대상이 없어졌고 흔들림만 남았다.**
+
+        `min-h` 는 칩 한 줄 높이다: `text-body-sm` 의 줄높이 22px + `py-1` 위아래 8px.
+        칩이 두 줄로 넘치면 그때는 밀린다 — 조건 셋을 다 걸어야 나오는 경우라, 두 줄치를
+        미리 비워 두면 흔한 쪽(조건 하나)에서 빈 자리가 너무 커진다.
       */}
-      {chips.length > 0 && (
-        <div className="mt-6 flex flex-wrap items-center gap-2">
-          {chips.map((chip) => (
-            <span
-              className="inline-flex items-center gap-1.5 rounded-full bg-lime px-3 py-1 text-body-sm font-medium text-navy"
-              key={chip.key}
+      <div className="mt-6 flex min-h-[1.875rem] flex-wrap items-center gap-2">
+        {chips.map((chip) => (
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full bg-lime px-3 py-1 text-body-sm font-medium text-navy"
+            key={chip.key}
+          >
+            {chip.label}
+            <button
+              aria-label={`${chip.label} 조건 해제`}
+              className="rounded-full leading-none outline-none hover:text-navy-l1 focus-visible:ring-3 focus-visible:ring-navy"
+              onClick={chip.clear}
+              type="button"
             >
-              {chip.label}
-              <button
-                aria-label={`${chip.label} 조건 해제`}
-                className="rounded-full leading-none outline-none hover:text-navy-l1 focus-visible:ring-3 focus-visible:ring-navy"
-                onClick={chip.clear}
-                type="button"
-              >
-                <span aria-hidden="true">×</span>
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+              <span aria-hidden="true">×</span>
+            </button>
+          </span>
+        ))}
+      </div>
 
       {/*
         조건 바 (S15P21A503-574). 네 조건이 한 상자에 있다 — 같은 쿼리를 만드는 것들이라
@@ -448,9 +457,7 @@ export default function PublicEventList() {
         좁은 폭에서는 `flex-wrap` 으로 줄이 나뉜다. 키워드 칸만 `grow` 를 줘서 남는 폭을
         먹는다 — 제목이 긴 검색어를 치는 칸이라 가장 넓어야 할 자리다.
       */}
-      <div
-        className={`${chips.length === 0 ? 'mt-6' : 'mt-3'} flex flex-wrap items-center gap-2 rounded-lg border border-n-100 bg-n-0 p-2`}
-      >
+      <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-n-100 bg-n-0 p-2">
         <label className="sr-only" htmlFor="public-event-keyword">
           궁금한 경기 검색
         </label>
