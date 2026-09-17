@@ -82,6 +82,42 @@ const C = {
 };
 
 /**
+ * 응원 구단을 **고르고** 가입하는 계정 (S15P21A503-619).
+ *
+ * 619 의 완료 기준 — *"저장된 값이 내 정보 조회에 나타난다"* — 을 끝까지 잇는 계정이다.
+ * B 는 픽스처로 심은 값을 조회가 싣는지만 봤고(620), D 는 **가입 API 로 들어간 값**이
+ * 같은 경로로 되나오는지를 본다.
+ */
+const D = {
+  loginId: 'e2e-me-team',
+  nickname: 'e2e내정보구단',
+  email: 'e2e-me-team@example.com',
+  phone: '010-0000-0006',
+  supportedTeam: 'LG',
+};
+
+/**
+ * 구단을 **명시적 `null`** 로 보내며 가입하는 계정 (S15P21A503-619).
+ *
+ * 가입 시점에는 지울 값이 없어 *"안 보냄"* 과 *"null"* 이 같은 뜻이므로 통과시킨다.
+ * `PATCH`(S15P21A503-665)는 `null` 이 *"지운다"* 라 사정이 다르다.
+ */
+const E = {
+  loginId: 'e2e-me-nullteam',
+  nickname: 'e2e내정보구단널',
+  email: 'e2e-me-nullteam@example.com',
+  phone: '010-0000-0007',
+};
+
+/**
+ * 구단 검증에 걸려 **만들어지면 안 되는** 가입 시도들 (S15P21A503-619).
+ *
+ * 검사가 무너지면 이 계정들이 DB 에 남아 다음 실행을 UNIQUE 로 깨뜨린다. 정리 목록에
+ * 넣어 두는 것이 그 2차 피해를 막는다 — 정상 동작에서는 지울 것이 없다.
+ */
+const REJECTED_LOGIN_IDS = ['e2e-me-badteam', 'e2e-me-blankteam'];
+
+/**
  * `Number.MAX_SAFE_INTEGER + 2`.
  *
  * number 를 거치면 9007199254740992 로 내려앉는 값이다. 잔액을 문자열로 내보내는 것이
@@ -116,6 +152,8 @@ describe('내 정보 조회 (e2e)', () => {
   const walletA = Wallet.createRandom();
   /** C 도 같은 이유로 매 실행 새로 뽑는다. */
   const walletC = Wallet.createRandom();
+  /** D 도 마찬가지 (S15P21A503-619). */
+  const walletD = Wallet.createRandom();
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -166,7 +204,18 @@ describe('내 정보 조회 (e2e)', () => {
 
   async function cleanUp(): Promise<void> {
     await prisma.user.deleteMany({
-      where: { loginId: { in: [A.loginId, B.loginId, C.loginId] } },
+      where: {
+        loginId: {
+          in: [
+            A.loginId,
+            B.loginId,
+            C.loginId,
+            D.loginId,
+            E.loginId,
+            ...REJECTED_LOGIN_IDS,
+          ],
+        },
+      },
     });
   }
 
@@ -490,6 +539,157 @@ describe('내 정보 조회 (e2e)', () => {
         .expect(400);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /*
+    응원 구단은 **선택 입력**이다 (S15P21A503-619).
+
+    🔴 **DB 가 값을 검사하지 않는다.** `schema.prisma` 의 `supportedTeam` 주석대로 teams
+    테이블을 두지 않기로 해서 FK 도 CHECK 도 없다 — `@IsIn` 이 뚫리면 `'엘지'` 같은 값이
+    그대로 저장되고, 화면이 코드를 못 찾아 **아무것도 못 그리는데 오류는 나지 않는다.**
+    그래서 거절 경로를 성공 경로만큼 촘촘히 잠근다.
+
+    B(620)는 픽스처로 심은 값을 조회가 싣는지만 봤다. 여기 D 는 **가입 API 로 들어간 값**이
+    같은 경로로 되나오는지를 본다 — 619 완료 기준의 "저장된 값이 내 정보 조회에 나타난다".
+  */
+  describe('구단을 고르고 가입한 계정 (D)', () => {
+    it('고른 구단이 저장되고 내 정보 조회에 나타난다', async () => {
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: walletD.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          ...D,
+          password: PASSWORD,
+          walletAddress: walletD.address,
+          nonce,
+          walletSignature: await walletD.signMessage(message),
+        })
+        .expect(201);
+
+      const idD = await readId(D.loginId);
+      const response = await getMe(await issueToken(D.loginId), idD).expect(
+        200,
+      );
+
+      expect(asMe(response).data.supportedTeam).toBe(D.supportedTeam);
+    });
+
+    /*
+      "안 보냄" 과 "null" 이 가입에서는 같은 뜻이다 — 지울 값이 없기 때문이다.
+      `@IsOptional()` 이 둘 다 통과시키는 것을 **의도로 확정**한다 (계획서 §6).
+    */
+    it('구단을 null 로 보내도 가입된다 — 미선택으로 저장된다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          ...E,
+          supportedTeam: null,
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(201);
+
+      const saved = await prisma.user.findUniqueOrThrow({
+        where: { loginId: E.loginId },
+        select: { supportedTeam: true },
+      });
+
+      expect(saved.supportedTeam).toBeNull();
+    });
+
+    /*
+      🔴 **`@IsIn` 이 뚫리면 되돌릴 방법이 수동뿐이다.** 400 만 보지 않고 **계정이 생기지
+      않았는지**까지 확인하는 이유다 — DB 가 막아 주지 않으므로, 한 번 저장되면 화면은
+      조용히 비고 원인은 DB 를 뒤져야 나온다.
+    */
+    it('상수에 없는 구단 코드는 400 이다 — 계정이 생기지 않는다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          loginId: 'e2e-me-badteam',
+          nickname: 'e2e내정보잘못된구단',
+          email: 'e2e-me-badteam@example.com',
+          phone: '010-0000-0008',
+          // 정식명도 축약명도 아닌 값. 사람이 가장 쉽게 저지르는 오타다.
+          supportedTeam: '엘지',
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+      await expect(
+        prisma.user.findUnique({ where: { loginId: 'e2e-me-badteam' } }),
+      ).resolves.toBeNull();
+    });
+
+    // 빈 문자열은 목록에 없어서 `@IsIn` 에 걸린다 — `address` 와 같은 규칙이다.
+    it('구단을 빈 문자열로 보내면 400 이다 — null 과 같지 않다', async () => {
+      const wallet = Wallet.createRandom();
+
+      const nonceResponse = await request(app.getHttpServer())
+        .post('/api/v1/auth/wallet-nonce')
+        .send({ walletAddress: wallet.address })
+        .expect(200);
+
+      const { nonce, message } = (
+        nonceResponse.body as { data: { nonce: string; message: string } }
+      ).data;
+
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/sign-up')
+        .send({
+          loginId: 'e2e-me-blankteam',
+          nickname: 'e2e내정보빈구단',
+          email: 'e2e-me-blankteam@example.com',
+          phone: '010-0000-0009',
+          supportedTeam: '',
+          password: PASSWORD,
+          walletAddress: wallet.address,
+          nonce,
+          walletSignature: await wallet.signMessage(message),
+        })
+        .expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+      await expect(
+        prisma.user.findUnique({ where: { loginId: 'e2e-me-blankteam' } }),
+      ).resolves.toBeNull();
     });
   });
 

@@ -173,6 +173,8 @@ export class AuthService {
           loginId: request.loginId,
           passwordHash: await hashPassword(request.password),
           nickname: request.nickname,
+          // 안 보냈으면 undefined 라 Prisma 가 칸을 생략한다 → NULL (S15P21A503-619).
+          supportedTeam: request.supportedTeam,
           walletAddress: request.walletAddress.toLowerCase(),
           address: request.address,
           email: request.email,
