@@ -20,9 +20,37 @@ import {
 const PAGE_BUTTON =
   'rounded-md border border-n-200 bg-n-0 px-4 py-2 text-body-sm font-medium text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-0'
 
-/** 조건 바의 입력·셀렉트. 넷이 같은 모양이어야 한 줄로 읽힌다. */
-const CONTROL =
-  'rounded-md bg-n-25 px-3 py-2 text-body-sm text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+/**
+ * 조건 바 컨트롤의 공통 모양. **배경과 hover 만 빠져 있다** — 팀 묶음 안에서는 그 둘이
+ * 달라야 하기 때문이다({@link GROUPED_CONTROL}).
+ */
+const CONTROL_BASE =
+  'rounded-md px-3 py-2 text-body-sm text-n-500 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/** 조건 바의 입력·셀렉트. 같은 모양이어야 한 줄로 읽힌다. */
+const CONTROL = `${CONTROL_BASE} bg-n-25 hover:bg-n-50`
+
+/**
+ * 팀 묶음(`TEAM_GROUP`) **안에** 놓이는 컨트롤.
+ *
+ * 🔴 **hover 만 한 단계 더 진하다.** 묶음 배경이 `n-50` 인데 컨트롤 hover 도 `n-50` 이면
+ * 마우스를 올린 칸이 도드라지는 대신 **배경에 녹아 사라진다.** 한 단계 내려 `n-100` 을 쓴다.
+ */
+const GROUPED_CONTROL = `${CONTROL_BASE} bg-n-25 hover:bg-n-100`
+
+/**
+ * 홈팀 ⇄ 원정팀을 한 번 더 묶는 상자 (사용자 지시).
+ *
+ * 셋이 **하나의 조건**이기 때문이다 — 둘 다 `q` 한 칸을 채우고(`buildTeamQuery`) 가운데
+ * 버튼은 그 둘을 맞바꾼다. 조건 바에 나란히 놓으면 독립된 컨트롤 셋으로 읽혀 `⇄` 가 무엇을
+ * 뒤집는지 눈에 안 들어온다.
+ *
+ * 배경은 조건 바(`n-0`)보다 한 단계 진한 `n-50` 이다. 컨트롤(`n-25`)이 그 위에 떠 보인다.
+ *
+ * `flex-wrap` 의 **한 덩어리**가 되므로 좁은 화면에서 셋이 갈라지지 않는다 — 덤으로 얻는
+ * 것이고, 갈라지면 묶은 뜻이 없어진다.
+ */
+const TEAM_GROUP = 'flex items-center gap-2 rounded-lg bg-n-50 p-1'
 
 /**
  * 셀렉트의 `⌄` 를 글자 쪽으로 당긴다 (S15P21A503-638).
@@ -605,68 +633,70 @@ export default function PublicEventList() {
 
           값이 `keyword` 에서 파생되므로 검색어를 직접 고치면 이 드롭다운도 함께 움직인다.
         */}
-        {/*
-          홈팀 (S15P21A503-631). 하나만 골라도 `vs {팀}` 으로 나가므로 **정말 홈경기만**
-          걸린다 — 라벨이 사실과 어긋나지 않는다. 제목이 `{원정} vs {홈}` 이라
-          `vs` **뒤**가 홈이다 (S15P21A503-590 에서 바로잡았다).
-        */}
-        <label className="sr-only" htmlFor="public-event-home">
-          홈팀
-        </label>
-        <select
-          className={CONTROL}
-          id="public-event-home"
-          style={SELECT_ARROW}
-          onChange={(event) => applyTeamPair(event.target.value, selectedAway)}
-          value={selectedHome}
-        >
-          <option value="">홈팀 전체</option>
-          {KBO_TEAMS.filter((team) => team.value !== selectedAway).map((team) => (
-            <option key={team.value} value={team.value}>
-              {team.label}
-            </option>
-          ))}
-        </select>
+        <div className={TEAM_GROUP}>
+          {/*
+            홈팀 (S15P21A503-631). 하나만 골라도 `vs {팀}` 으로 나가므로 **정말 홈경기만**
+            걸린다 — 라벨이 사실과 어긋나지 않는다. 제목이 `{원정} vs {홈}` 이라
+            `vs` **뒤**가 홈이다 (S15P21A503-590 에서 바로잡았다).
+          */}
+          <label className="sr-only" htmlFor="public-event-home">
+            홈팀
+          </label>
+          <select
+            className={GROUPED_CONTROL}
+            id="public-event-home"
+            style={SELECT_ARROW}
+            onChange={(event) => applyTeamPair(event.target.value, selectedAway)}
+            value={selectedHome}
+          >
+            <option value="">홈팀 전체</option>
+            {KBO_TEAMS.filter((team) => team.value !== selectedAway).map((team) => (
+              <option key={team.value} value={team.value}>
+                {team.label}
+              </option>
+            ))}
+          </select>
 
-        {/*
-          홈·원정을 맞바꾼다. **두 드롭다운의 값을 교환할 뿐**이라 `swapped` 같은 상태를
-          새로 만들지 않는다.
+          {/*
+            홈·원정을 맞바꾼다. **두 드롭다운의 값을 교환할 뿐**이라 `swapped` 같은 상태를
+            새로 만들지 않는다.
 
-          **두 드롭다운 사이에 둔다** — 바꾸는 대상이 양옆에 있어야 무엇이 뒤집히는지
-          눈으로 읽힌다. 끝에 두면 그냥 버튼 하나가 더 있는 것으로 보인다.
-        */}
-        <button
-          aria-label="홈팀과 원정팀 맞바꾸기"
-          className={`${CONTROL} px-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-25`}
-          disabled={selectedHome === '' && selectedAway === ''}
-          onClick={() => applyTeamPair(selectedAway, selectedHome)}
-          title="홈팀과 원정팀 맞바꾸기"
-          type="button"
-        >
-          <span aria-hidden="true">⇄</span>
-        </button>
+            **두 드롭다운 사이에 둔다** — 바꾸는 대상이 양옆에 있어야 무엇이 뒤집히는지
+            눈으로 읽힌다. 끝에 두면 그냥 버튼 하나가 더 있는 것으로 보인다.
+          */}
+          <button
+            aria-label="홈팀과 원정팀 맞바꾸기"
+            className={`${GROUPED_CONTROL} px-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-25`}
+            disabled={selectedHome === '' && selectedAway === ''}
+            onClick={() => applyTeamPair(selectedAway, selectedHome)}
+            title="홈팀과 원정팀 맞바꾸기"
+            type="button"
+          >
+            <span aria-hidden="true">⇄</span>
+          </button>
 
-        {/*
-          원정팀 (S15P21A503-631). 둘을 고르면 `{원정} vs {홈}` 을 통째로 검색한다 —
-          제목이 그 형식이라 연속 문자열로 걸린다.
-        */}
-        <label className="sr-only" htmlFor="public-event-away">
-          원정팀
-        </label>
-        <select
-          className={CONTROL}
-          id="public-event-away"
-          style={SELECT_ARROW}
-          onChange={(event) => applyTeamPair(selectedHome, event.target.value)}
-          value={selectedAway}
-        >
-          <option value="">원정팀 전체</option>
-          {KBO_TEAMS.filter((team) => team.value !== selectedHome).map((team) => (
-            <option key={team.value} value={team.value}>
-              {team.label}
-            </option>
-          ))}
-        </select>
+          {/*
+            원정팀 (S15P21A503-631). 둘을 고르면 `{원정} vs {홈}` 을 통째로 검색한다 —
+            제목이 그 형식이라 연속 문자열로 걸린다.
+          */}
+          <label className="sr-only" htmlFor="public-event-away">
+            원정팀
+          </label>
+          <select
+            className={GROUPED_CONTROL}
+            id="public-event-away"
+            style={SELECT_ARROW}
+            onChange={(event) => applyTeamPair(selectedHome, event.target.value)}
+            value={selectedAway}
+          >
+            <option value="">원정팀 전체</option>
+            {KBO_TEAMS.filter((team) => team.value !== selectedHome).map((team) => (
+              <option key={team.value} value={team.value}>
+                {team.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <label className="sr-only" htmlFor="public-event-status">
           이벤트 상태
