@@ -54,6 +54,12 @@ const A = {
 /** 시드로 만드는 계정. 잔액이 0 이 아닌 경우를 맡는다. */
 const B = {
   loginId: 'e2e-me-seeded',
+  /*
+    🔴 **구단을 심는 유일한 경로가 지금은 이것뿐이다** (S15P21A503-620). 가입(619)도
+    수정(665)도 아직 없어서 API 로는 값을 넣을 수 없다. 그 둘이 들어오면 B 는 그대로
+    두고 각자의 스펙이 자기 입구를 검사한다 — 여기는 **조회가 값을 싣는가**만 본다.
+  */
+  supportedTeam: 'LG',
   nickname: 'e2e내정보시드',
   walletAddress: '0x00000000000000000000000000000000000e2e04',
   address: '부산광역시 해운대구 센텀중앙로 90',
@@ -132,6 +138,7 @@ describe('내 정보 조회 (e2e)', () => {
         passwordHash: await hashPassword(PASSWORD),
         nickname: B.nickname,
         walletAddress: B.walletAddress,
+        supportedTeam: B.supportedTeam,
         address: B.address,
         email: B.email,
         phone: B.phone,
@@ -219,14 +226,40 @@ describe('내 정보 조회 (e2e)', () => {
       .expect(201);
   }
 
+  /** {@link issueToken} 이 계정별로 한 번만 받아 두는 토큰. */
+  const tokens = new Map<string, string>();
+
+  /**
+   * 로그인해서 액세스 토큰을 받는다. **같은 계정은 한 번만 로그인한다.**
+   *
+   * 🔴 `POST /auth/log-in` 은 `@Throttle(AUTH_THROTTLE)` 이 걸려 있어 **60초에 10회**다
+   * (`be/.env.test` 의 `THROTTLE_AUTH_LIMIT=10`). 검사마다 새로 로그인하면 검사 수가 곧
+   * 로그인 수라, 한도(10)에 닿는 순간 **원인과 상관없는 뒤쪽 검사가 429 로 무너진다** —
+   * S15P21A503-620 에서 검사 둘을 더하다 실제로 겪었고, 그때 깨진 것은 더한 검사가 아니라
+   * 맨 마지막 검사였다. 계정별로 한 번만 받으면 둘이 분리된다.
+   *
+   * ⚠️ **로그아웃은 `tokenVersion` 을 올려 그 계정의 토큰을 전부 죽인다.** 로그아웃하는
+   * 검사가 {@link forgetToken} 으로 캐시를 직접 비운다 — 안 비우면 그 뒤 검사가 죽은
+   * 토큰을 들고 401 을 맞는다.
+   */
   async function issueToken(loginId: string): Promise<string> {
+    const cached = tokens.get(loginId);
+    if (cached !== undefined) return cached;
+
     const response = await request(app.getHttpServer())
       .post('/api/v1/auth/log-in')
       .send({ loginId, password: PASSWORD })
       .expect(200);
 
-    return (response.body as { data: { accessToken: string } }).data
+    const token = (response.body as { data: { accessToken: string } }).data
       .accessToken;
+    tokens.set(loginId, token);
+    return token;
+  }
+
+  /** 토큰을 무효화한 검사가 캐시를 비운다. */
+  function forgetToken(loginId: string): void {
+    tokens.delete(loginId);
   }
 
   /**
@@ -269,6 +302,8 @@ describe('내 정보 조회 (e2e)', () => {
         .post('/api/v1/auth/log-out')
         .set('Authorization', `Bearer ${token}`)
         .expect(200);
+
+      forgetToken(B.loginId);
 
       const response = await getMe(token).expect(401);
 
@@ -325,6 +360,21 @@ describe('내 정보 조회 (e2e)', () => {
         email: A.email,
         phone: A.phone,
       });
+    });
+
+    /*
+      🔴 **위의 "아홉 필드" 검사에 구단을 넣지 않는다** (S15P21A503-620). 그 검사는 목록을
+      돌며 전부 `typeof === 'string'` 을 단언하는데, 이 칸은 `null` 일 수 있는 열 번째
+      칸이라 여기서 바로 깨진다. 그 검사가 잠그는 것은 *"BigInt·숫자가 섞여 나오지
+      않는다"* 이지 *"필드가 아홉 개다"* 가 아니라서, 성격이 다른 이 칸은 따로 세운다.
+    */
+    it('구단을 고르지 않았으면 supportedTeam 이 null 이다 — 빈 문자열이 아니다', async () => {
+      const response = await getMe(await issueToken(A.loginId)).expect(200);
+      const { data } = asMe(response);
+
+      expect(data.supportedTeam).toBeNull();
+      // 키 자체는 있어야 한다. 빠지면 프론트가 "미선택" 과 "구버전 응답" 을 못 가른다.
+      expect(data).toHaveProperty('supportedTeam');
     });
 
     it('비밀번호 해시와 내부 필드가 새지 않는다', async () => {
@@ -451,6 +501,17 @@ describe('내 정보 조회 (e2e)', () => {
       );
 
       expect(asMe(response).data.pointBalance).toBe('9007199254740993');
+    });
+
+    it('고른 구단이 코드로 온다 — 이름은 싣지 않는다', async () => {
+      const response = await getMe(await issueToken(B.loginId), idB).expect(
+        200,
+      );
+      const { data } = asMe(response);
+
+      expect(data.supportedTeam).toBe('LG');
+      // 이름을 함께 내리면 `@app/shared` 의 사본이 런타임에 둘이 된다 (S15P21A503-620).
+      expect(JSON.stringify(data)).not.toContain('트윈스');
     });
   });
 

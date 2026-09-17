@@ -5,7 +5,7 @@
  */
 
 import { ApiProperty } from '@nestjs/swagger';
-import { USER_ROLES } from '@app/shared';
+import { KBO_TEAMS, USER_ROLES } from '@app/shared';
 
 /**
  * 마이페이지 내 프로필 조회 응답 DTO.
@@ -35,6 +35,20 @@ export class MyProfileResponseDto {
     example: 'USER',
   })
   role!: string;
+
+  @ApiProperty({
+    description:
+      '응원 구단 코드. **고르지 않았으면 `null` 이다** — 빈 문자열로 내리지 않는다. ' +
+      '구단 **이름은 싣지 않는다** — `@app/shared` 의 `KBO_TEAMS` 가 정본이라 ' +
+      '서버가 되풀이하면 같은 값의 사본이 런타임에 둘이 된다 (S15P21A503-620).',
+    // 바로 위 `role` 과 같은 선택이다 — 타입은 넓게, 유효값은 Swagger 로 알린다.
+    // `schema.prisma` 의 `supportedTeam` 주석대로 DB 에 FK 도 CHECK 도 없어서,
+    // `KboTeamCode` 로 좁히면 **DB 가 실제로 낼 수 있는 값을 거짓으로 말하게 된다.**
+    enum: KBO_TEAMS.map((team) => team.code),
+    nullable: true,
+    example: 'LG',
+  })
+  supportedTeam!: string | null;
 
   /*
     🔴 **`address` 만 `null` 일 수 있다** (S15P21A503-651). 가입 단계에서 주소를 받지 않기로
