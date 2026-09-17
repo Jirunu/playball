@@ -5,7 +5,7 @@
  */
 
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { KBO_TEAMS } from '@app/shared';
+import { CONSENT_VERSIONS, KBO_TEAMS } from '@app/shared';
 import {
   IsEmail,
   IsEthereumAddress,
@@ -123,6 +123,45 @@ export class SignUpRequestDto {
   })
   @IsEthereumAddress()
   walletAddress!: string;
+
+  /*
+    🔴 **동의를 불리언이 아니라 "동의한 버전" 으로 받는다** (S15P21A503-722).
+
+    불리언이면 서버가 현재 버전을 찍게 되는데, 그러면 *"FE 가 구버전 약관을 띄운 채 동의를
+    받았다"* 가 **신버전 동의로 기록된다.** 배포가 어긋난 순간부터 조용히 틀린 기록이 쌓이고,
+    그 기록은 나중에 되짚어도 틀렸다는 것을 알 수 없다. 버전을 받으면 그 경우가 400 이다.
+
+    `@IsIn` 에 **현재 버전 하나만** 넣는다. 구버전 동의를 받아 줄 이유가 없다 — 지금 띄운
+    약관이 정본이고, 구버전이 올라온다는 것은 FE 가 낡았다는 뜻이다.
+
+    ⚠️ 이 목록은 `KBO_TEAM_CODES` 와 마찬가지로 **클래스 로드 시점에 굳는다.**
+    `CONSENT_VERSIONS` 를 올리면 서버를 다시 띄워야 반영된다.
+
+    ⚠️ 배열(`consents: [{type, version}]`)로 받지 않는다. 필수 항목이 2개로 고정인데
+    `@ValidateNested` + 누락 항목 검사를 서비스에 따로 두는 것은 과하다. 항목이 늘면
+    필드가 는다.
+  */
+  @ApiProperty({
+    description:
+      '동의한 **이용약관** 버전. 현재 버전만 허용한다 — 구버전을 보내면 400 이다.',
+    enum: [CONSENT_VERSIONS.TERMS_OF_SERVICE],
+    example: CONSENT_VERSIONS.TERMS_OF_SERVICE,
+  })
+  @IsIn([CONSENT_VERSIONS.TERMS_OF_SERVICE], {
+    message: 'agreedTermsVersion must be the current terms version',
+  })
+  agreedTermsVersion!: string;
+
+  @ApiProperty({
+    description:
+      '동의한 **개인정보 수집·이용** 버전. 현재 버전만 허용한다 — 구버전을 보내면 400 이다.',
+    enum: [CONSENT_VERSIONS.PRIVACY_COLLECTION],
+    example: CONSENT_VERSIONS.PRIVACY_COLLECTION,
+  })
+  @IsIn([CONSENT_VERSIONS.PRIVACY_COLLECTION], {
+    message: 'agreedPrivacyVersion must be the current privacy policy version',
+  })
+  agreedPrivacyVersion!: string;
 
   @ApiProperty({
     description:

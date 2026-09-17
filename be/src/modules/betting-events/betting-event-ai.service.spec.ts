@@ -93,7 +93,13 @@ const GENERATED_AT = new Date('2026-09-11T03:00:00.000Z');
 
 /** Prisma 두 모델과 포트를 얇게 목으로 세운다. */
 function makeService(options: {
-  event?: { kboGame: { id: bigint } | null } | { id: bigint } | null;
+  event?:
+    | { kboGame: { id: bigint } | null }
+    | {
+        id: bigint;
+        kboGame?: { id: bigint; awayTeam: string; homeTeam: string } | null;
+      }
+    | null;
   stored?: { content: string; createdAt: Date } | null;
   askQuestion?: AiPort['askQuestion'];
 }): {
@@ -525,11 +531,40 @@ describe('질의응답', () => {
     expect(aiContentCreate).not.toHaveBeenCalled();
   });
 
-  it('경기가 안 붙은 이벤트에서도 답한다', async () => {
+  it('경기가 붙어 있으면 그 경기를 같이 넘긴다', async () => {
+    // ⚠️ 이벤트 번호(12)와 경기 번호(777)를 **일부러 다르게** 둔다. 같은 숫자로 두면
+    // `eventId` 를 `game` 자리에 넣는 버그가 이 테스트를 통과한다 — 그 실수는 예외를
+    // 내지 않고 AI 쪽 사전요약 캐시만 영영 안 맞게 만든다 (S15P21A503-719).
+    const { service, askQuestion } = makeService({
+      event: {
+        id: 12n,
+        kboGame: { id: 777n, awayTeam: '두산', homeTeam: 'LG' },
+      },
+    });
+
+    await service.askQuestion('12', '42', body);
+
+    expect(askQuestion).toHaveBeenCalledWith({
+      question: '두산 선발 누구야?',
+      sessionId: '42:12',
+      game: { id: 777n, awayTeam: '두산', homeTeam: 'LG' },
+    });
+  });
+
+  it('경기가 안 붙은 이벤트에서도 답한다 — 경기는 안 넘긴다', async () => {
     // AI 의 /qna 는 경기 없이도 답하고, 계약 §2-2 의 실패 목록에도 그 경우가 없다.
-    const { service } = makeService({ event: { id: 12n } });
+    // 관리자가 손으로 만든 이벤트가 이 경우다.
+    const { service, askQuestion } = makeService({
+      event: { id: 12n, kboGame: null },
+    });
 
     await expect(service.askQuestion('12', '42', body)).resolves.toBeDefined();
+    expect(askQuestion).toHaveBeenCalledWith({
+      question: '두산 선발 누구야?',
+      sessionId: '42:12',
+      // `null` 로 넘기지 않는다 — 포트가 옵셔널이라 `undefined` 가 "없음" 의 모양이다.
+      game: undefined,
+    });
   });
 
   it('그 ID 의 이벤트가 없으면 NOT_FOUND 다', async () => {

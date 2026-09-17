@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { useAuth } from '@/features/auth'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { PUBLIC_PAGE_SIZE } from '@/features/betting-events/api/publicBettingEventsApi'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
@@ -12,15 +13,96 @@ import {
   type BettingEventPage,
   type BettingEventStatus,
   type EventSort,
+  type MineFilter,
 } from '@/features/betting-events/model/types'
 
 /** 쪽 이동 버튼. `MyBetsPage`·`AdminEventList` 와 같은 모양이다 — 세 목록이 달라질 이유가 없다. */
 const PAGE_BUTTON =
   'rounded-md border border-n-200 bg-n-0 px-4 py-2 text-body-sm font-medium text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-0'
 
-/** 조건 바의 입력·셀렉트. 넷이 같은 모양이어야 한 줄로 읽힌다. */
-const CONTROL =
-  'rounded-md bg-n-25 px-3 py-2 text-body-sm text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+/**
+ * 조건 바 컨트롤의 공통 모양. **배경과 hover 만 빠져 있다** — 팀 묶음 안에서는 그 둘이
+ * 달라야 하기 때문이다({@link GROUPED_CONTROL}).
+ */
+const CONTROL_BASE =
+  'rounded-md px-3 py-2 text-body-sm text-n-500 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/** 조건 바의 입력·셀렉트. 같은 모양이어야 한 줄로 읽힌다. */
+const CONTROL = `${CONTROL_BASE} bg-n-25 hover:bg-n-50`
+
+/**
+ * 팀 묶음(`TEAM_GROUP`) **안에** 놓이는 컨트롤.
+ *
+ * 🔴 **hover 만 한 단계 더 진하다.** 묶음 배경이 `n-50` 인데 컨트롤 hover 도 `n-50` 이면
+ * 마우스를 올린 칸이 도드라지는 대신 **배경에 녹아 사라진다.** 한 단계 내려 `n-100` 을 쓴다.
+ */
+const GROUPED_CONTROL = `${CONTROL_BASE} bg-n-25 hover:bg-n-100`
+
+/**
+ * 홈팀 ⇄ 원정팀을 한 번 더 묶는 상자 (사용자 지시).
+ *
+ * 셋이 **하나의 조건**이기 때문이다 — 둘 다 `q` 한 칸을 채우고(`buildTeamQuery`) 가운데
+ * 버튼은 그 둘을 맞바꾼다. 조건 바에 나란히 놓으면 독립된 컨트롤 셋으로 읽혀 `⇄` 가 무엇을
+ * 뒤집는지 눈에 안 들어온다.
+ *
+ * 배경은 조건 바(`n-0`)보다 한 단계 진한 `n-50` 이다. 컨트롤(`n-25`)이 그 위에 떠 보인다.
+ *
+ * `flex-wrap` 의 **한 덩어리**가 되므로 좁은 화면에서 셋이 갈라지지 않는다 — 덤으로 얻는
+ * 것이고, 갈라지면 묶은 뜻이 없어진다.
+ */
+const TEAM_GROUP = 'flex items-center gap-2 rounded-lg bg-n-50 p-1'
+
+/**
+ * 정렬 선택지 (사용자 지시로 드롭다운에서 라디오 두 칸이 됐다).
+ *
+ * **`''` 가 기본이고 그때 `sort` 를 안 싣는다** — 공개 목록의 기본 정렬을 정하는 것은
+ * 서버다(S15P21A503-584). `closesAt` 을 골라 보낼 수 있게 만들지 않은 이유도 같다: 지금 그
+ * 값은 서버 기본값과 같아서, 선택지를 둘로 나누면 화면에 같은 뜻의 칸이 둘 생긴다.
+ *
+ * ⚠️ **첫 칸의 라벨이 서버 기본값을 단언한다.** BE 가 공개 목록 기본 정렬을 바꾸면 이 라벨도
+ * 함께 고쳐야 한다.
+ */
+const SORT_OPTIONS: { value: EventSort | ''; label: string }[] = [
+  { value: '', label: '마감 임박순' },
+  { value: 'createdAt', label: '최신순' },
+]
+
+/** 정렬 라디오 한 칸. 고른 칸만 흰 배경으로 떠오른다. */
+const SORT_SEGMENT =
+  'cursor-pointer rounded-md px-3 py-1 text-body-sm text-n-400 peer-hover:bg-n-100 peer-focus-visible:ring-3 peer-focus-visible:ring-navy peer-checked:bg-n-0 peer-checked:font-medium peer-checked:text-navy'
+
+/**
+ * 셀렉트의 `⌄` 를 글자 쪽으로 당긴다 (S15P21A503-638).
+ *
+ * 🔴 **`CONTROL` 에 넣으면 안 된다.** 그 상수는 `<input type="date">` 두 칸도 함께 쓰는데,
+ * `appearance: none` 이 걸리면 **브라우저 달력 아이콘이 같이 사라진다** — 날짜 칸을 여는
+ * 유일한 단서다. 그래서 셀렉트에만 따로 얹는다.
+ *
+ * 클래스가 아니라 `style` 인 이유: 값이 data URI 라 Tailwind 의 임의값 대괄호 안에서
+ * 따옴표·쉼표가 어떻게 파싱될지에 기대게 된다. 한 곳에서만 쓰는 배경이라 객체가 확실하다.
+ *
+ * ## 얼마나 당겨지는가
+ *
+ * 크롬이 네이티브 화살표에 잡아 두는 자리가 **약 20px** 이다(측정값: 상태 셀렉트가
+ * `96 - 좌우 padding 24 - 가장 긴 옵션 51.9 ≈ 20`). 여기서는 12px 화살표를 오른쪽 6px 에
+ * 두고 `padding-right` 를 24px 로 잡아 **그 자리를 24px 로 줄인다** — 글자 끝에서 화살표까지
+ * 6px 이다.
+ *
+ * ⚠️ **남는 틈은 이 방법으로 못 없앤다.** 셀렉트 폭은 **가장 긴 옵션**에 맞춰지므로
+ * (`홈팀 전체` 를 고르면 `한화 이글스` 만큼의 폭이 남는다) 짧은 값을 고른 동안의 빈자리는
+ * 구조적인 것이다. 없애려면 고른 값에 따라 폭이 변해야 하고, 그러면 조건을 바꿀 때마다
+ * 오른쪽 칸들이 가로로 흔들린다 — S15P21A503-712 가 세로로 고친 것과 같은 종류의 문제다.
+ */
+const SELECT_ARROW: CSSProperties = {
+  appearance: 'none',
+  // `#3B4757` 은 `text-n-500` 이다. 글자와 같은 색이어야 한 덩어리로 읽힌다.
+  backgroundImage:
+    "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%233B4757' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\")",
+  backgroundRepeat: 'no-repeat',
+  backgroundPosition: 'right 0.375rem center',
+  backgroundSize: '0.75rem 0.5rem',
+  paddingRight: '1.5rem',
+}
 
 /**
  * 키워드를 서버에 올리기까지 기다리는 시간 (S15P21A503-574).
@@ -35,6 +117,18 @@ const KEYWORD_DEBOUNCE_MS = 400
  * 넘겨 보내면 400 이 나 목록이 통째로 오류 화면이 된다 — 입력 단계에서 막는다.
  */
 const KEYWORD_MAX_LENGTH = 200
+
+/**
+ * 참여 여부 필터의 화면 문구 (S15P21A503-638).
+ *
+ * **`안 한 경기` 를 먼저 보여 준다.** 이 기능이 필요했던 쪽이 그것이다 — *"아직 걸 수 있는
+ * 경기 찾기"* 는 다른 수단이 없고, 반대편(`참여한 경기`)은 `/me/bets` 가 이미 한다.
+ * 그래서 `MINE_FILTERS` 를 순회하지 않고 옵션을 손으로 적는다.
+ */
+const MINE_LABELS: Record<MineFilter, string> = {
+  unplaced: '안 한 경기',
+  placed: '참여한 경기',
+}
 
 /**
  * 걸린 기간을 칩에 적는다. 한쪽만 고른 경우가 흔해서 세 문구가 필요하다 —
@@ -157,6 +251,14 @@ function hotEventId(items: BettingEvent[]): string | null {
 }
 
 export default function PublicEventList() {
+  /**
+   * 세션 상태 (S15P21A503-638). **별칭을 준다** — 아래 `status` 는 이벤트 상태 필터라
+   * 같은 이름이 두 뜻으로 쓰이면 조건 바 코드가 읽히지 않는다.
+   *
+   * `user !== null` 로 대신하지 않는다. 조회 중과 비로그인이 둘 다 `null` 이라 구분되지
+   * 않고, 그러면 세션을 읽는 동안 컨트롤이 "비로그인" 취급을 받는다.
+   */
+  const { status: authStatus } = useAuth()
   const [result, setResult] = useState<BettingEventPage | null>(null)
   /**
    * 보고 있는 쪽. **1부터**다 (BE 가 0 을 400 으로 막는다).
@@ -199,6 +301,14 @@ export default function PublicEventList() {
    * 조용히 옛 정렬을 고집한다.
    */
   const [sort, setSort] = useState<EventSort | ''>('')
+  /**
+   * 내 참여 여부 (S15P21A503-638). **`''` 가 "전체"** 이고 그때는 `mine` 을 안 싣는다 —
+   * `status`·`sort` 와 같은 꼴이다.
+   *
+   * 🔴 **세션이 있을 때만 값을 가질 수 있다.** 비로그인 요청에 실리면 BE 가 400 을 내고
+   * 목록이 통째로 오류 화면이 된다. 아래 effect 가 그것을 막는다.
+   */
+  const [mine, setMine] = useState<MineFilter | ''>('')
   const [error, setError] = useState<ErrorView | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
@@ -248,6 +358,25 @@ export default function PublicEventList() {
   }, [appliedKeyword, keyword])
 
   /**
+   * 실제로 걸려 있는 참여 조건 (S15P21A503-638). **세션이 없으면 없는 것으로 친다.**
+   *
+   * 🔴 **컨트롤을 숨기는 것만으로는 부족하다.** 셀렉트가 사라져도 state 에 남은 `mine` 은
+   * 다음 조회에 실리고, 비로그인 요청에 `mine` 이 오면 BE 가 400 을 낸다 — 사용자는
+   * 로그아웃만 했는데 **목록 전체가 오류 화면**이 된다. 흔한 경우가 아니라 실제 경로다:
+   * 401 응답과 다른 탭 로그아웃은 **화면을 옮기지 않고** 상태만 `anonymous` 로 바꾼다
+   * (`AuthProvider.tsx` 의 `dropSession`). 이 목록은 그대로 떠 있다.
+   *
+   * state 를 effect 로 되돌리지 않고 **렌더에서 파생**한다. 되돌리면 세션이 끊길 때마다
+   * 렌더가 한 번 더 돌고(`react/set-state-in-effect`), 조회 effect 도 두 번 돈다. 여기서
+   * 파생하면 `authStatus` 가 바뀌는 그 렌더에서 값이 이미 `''` 이라 **400 요청은 애초에
+   * 만들어지지 않는다.**
+   *
+   * 쪽 번호는 되돌리지 않아도 된다. 조건이 풀리면 결과가 **넓어지기만** 하므로 보고 있던
+   * 쪽이 사라지지 않는다.
+   */
+  const appliedMine = authStatus === 'authenticated' ? mine : ''
+
+  /**
    * 고른 기간이 뒤집혔는가. `YYYY-MM-DD` 는 **사전순 비교가 곧 날짜 비교**라 `Date` 를
    * 만들지 않는다.
    *
@@ -280,6 +409,7 @@ export default function PublicEventList() {
           ...(from === '' ? {} : { from }),
           ...(to === '' ? {} : { to }),
           ...(sort === '' ? {} : { sort }),
+          ...(appliedMine === '' ? {} : { mine: appliedMine }),
         },
         controller.signal,
       )
@@ -289,7 +419,7 @@ export default function PublicEventList() {
         setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
       })
     return () => controller.abort()
-  }, [appliedKeyword, dateRangeInvalid, from, page, retryCount, sort, status, to])
+  }, [appliedKeyword, appliedMine, dateRangeInvalid, from, page, retryCount, sort, status, to])
 
   // 목록이 한 번 고르고 카드에 내려 준다. 카드마다 계산하면 "가장" 을 알 수 없다.
   const hotId = result === null ? null : hotEventId(result.items)
@@ -364,6 +494,13 @@ export default function PublicEventList() {
       key: 'status',
       label: STATUS_LABELS[status],
       clear: () => applyCondition(() => setStatus('')),
+    })
+  }
+  if (appliedMine !== '') {
+    chips.push({
+      key: 'mine',
+      label: MINE_LABELS[appliedMine],
+      clear: () => applyCondition(() => setMine('')),
     })
   }
   if (appliedKeyword !== '') {
@@ -448,11 +585,52 @@ export default function PublicEventList() {
             </button>
           </span>
         ))}
+
+        {/*
+          정렬 (사용자 지시로 조건 바에서 여기로 올라왔고, 드롭다운에서 라디오가 됐다).
+
+          **이 자리가 조건 바의 폭을 하나도 안 먹는다.** 컨트롤이 여덟이 되면서 1140px 아래에서
+          조건 바가 두 줄로 갈라졌는데, **검색창을 아무리 줄여도 한 줄이 안 됐다** — 검색창 뺀
+          컨트롤 합(862.8px)과 간격(56px)만으로 이미 조건 바 안쪽(882px)을 넘었기 때문이다.
+          `flex` 는 줄을 먼저 나누고 `grow` 는 **나뉜 줄 안에서만** 남는 폭을 나눠 주므로, 줄이
+          갈린 뒤에는 첫 줄에 여유가 생겨 검색창이 오히려 다시 커진다. 칩 줄은 왼쪽이 비어 있어
+          공짜다.
+
+          **자리만의 이유도 있다.** 조건 바는 전부 *거르는* 것이고 정렬은 거르지 않는다 — 그래서
+          `chips` 도 정렬만 뺀다. 칩(걸린 조건)과 나란히 두면 *"무엇이 걸렸고 어떤 순서인가"* 가
+          한 줄에서 읽힌다.
+
+          **드롭다운이 아니라 라디오인 이유**: 선택지가 둘뿐이라 펼칠 것이 없다. 클릭 한 번이면
+          되고 고르지 않은 쪽도 보인다.
+
+          `fieldset`/`legend` 로 묶어 진짜 라디오 그룹이 된다 — 화살표 키로 넘어가고 스크린
+          리더가 "정렬" 을 먼저 읽는다. `input` 은 `sr-only peer` 로 숨기고 옆 `span` 이
+          `peer-checked:` 로 모양을 받는다.
+
+          🔴 **칩이 없어도 이 줄은 자리를 지킨다**(S15P21A503-712). 이제는 이 라디오가 늘 있어
+          줄이 접힐 일 자체가 없다.
+        */}
+        <fieldset className="ml-auto flex items-center gap-1 rounded-lg bg-n-50 p-1">
+          <legend className="sr-only">정렬</legend>
+          {SORT_OPTIONS.map((option) => (
+            <label key={option.label}>
+              <input
+                checked={sort === option.value}
+                className="sr-only peer"
+                name="public-event-sort"
+                onChange={() => applyCondition(() => setSort(option.value))}
+                type="radio"
+                value={option.value}
+              />
+              <span className={SORT_SEGMENT}>{option.label}</span>
+            </label>
+          ))}
+        </fieldset>
       </div>
 
       {/*
-        조건 바 (S15P21A503-574). 네 조건이 한 상자에 있다 — 같은 쿼리를 만드는 것들이라
-        화면에서도 한 덩어리여야 한다.
+        조건 바 (S15P21A503-574). **거르는 것만 한 상자에 있다** — 같은 쿼리를 만드는 것들이라
+        화면에서도 한 덩어리여야 한다. 정렬은 거르지 않으므로 아래 건수 줄로 내려갔다.
 
         좁은 폭에서는 `flex-wrap` 으로 줄이 나뉜다. 키워드 칸만 `grow` 를 줘서 남는 폭을
         먹는다 — 제목이 긴 검색어를 치는 칸이라 가장 넓어야 할 자리다.
@@ -468,7 +646,20 @@ export default function PublicEventList() {
             읽히고 눈이 좌우로 크게 움직인다. 좁은 화면에서는 상한에 닿지 않아 예전처럼
             한 줄을 다 쓴다.
           */
-          className={`${CONTROL} min-w-40 max-w-xs grow`}
+          /*
+            🔴 **`basis-28` 이 핵심이다** (사용자 지시: 창이 좁아지면 이 칸이 먼저 줄어들 것).
+
+            `min-w-40` 만 있던 전에는 창을 줄여도 **이 칸은 그대로고 다른 칸이 아래로 내려갔다.**
+            flex 가 줄바꿈을 정할 때 보는 것은 **`flex-basis`(여기서는 `auto` = input 의 기본
+            내용 폭 ≈ 259px)** 이고, `min-width` 는 *이미 만들어진 줄 안에서* 줄어드는 하한일
+            뿐이기 때문이다. 줄이 갈리고 나면 첫 줄에 여유가 생겨 `grow` 가 이 칸을 오히려 다시
+            키운다.
+
+            기준 폭을 112px 로 낮추면 줄바꿈 계산이 그 값을 쓰고, 남는 폭은 `grow` 가 도로
+            채운다 — **넓은 화면의 모양은 그대로이고 좁아질 때만 이 칸이 준다.**
+            `min-w-28` 은 그 아래로는 안 줄고 차라리 줄을 나누라는 뜻이다.
+          */
+          className={`${CONTROL} min-w-28 max-w-xs grow basis-28`}
           id="public-event-keyword"
           /*
             길이를 여기서 막는다. BE 상한(200자)을 넘겨 보내면 400 이 나 목록이 통째로
@@ -515,66 +706,70 @@ export default function PublicEventList() {
 
           값이 `keyword` 에서 파생되므로 검색어를 직접 고치면 이 드롭다운도 함께 움직인다.
         */}
-        {/*
-          홈팀 (S15P21A503-631). 하나만 골라도 `vs {팀}` 으로 나가므로 **정말 홈경기만**
-          걸린다 — 라벨이 사실과 어긋나지 않는다. 제목이 `{원정} vs {홈}` 이라
-          `vs` **뒤**가 홈이다 (S15P21A503-590 에서 바로잡았다).
-        */}
-        <label className="sr-only" htmlFor="public-event-home">
-          홈팀
-        </label>
-        <select
-          className={CONTROL}
-          id="public-event-home"
-          onChange={(event) => applyTeamPair(event.target.value, selectedAway)}
-          value={selectedHome}
-        >
-          <option value="">홈팀 전체</option>
-          {KBO_TEAMS.filter((team) => team.value !== selectedAway).map((team) => (
-            <option key={team.value} value={team.value}>
-              {team.label}
-            </option>
-          ))}
-        </select>
+        <div className={TEAM_GROUP}>
+          {/*
+            홈팀 (S15P21A503-631). 하나만 골라도 `vs {팀}` 으로 나가므로 **정말 홈경기만**
+            걸린다 — 라벨이 사실과 어긋나지 않는다. 제목이 `{원정} vs {홈}` 이라
+            `vs` **뒤**가 홈이다 (S15P21A503-590 에서 바로잡았다).
+          */}
+          <label className="sr-only" htmlFor="public-event-home">
+            홈팀
+          </label>
+          <select
+            className={GROUPED_CONTROL}
+            id="public-event-home"
+            style={SELECT_ARROW}
+            onChange={(event) => applyTeamPair(event.target.value, selectedAway)}
+            value={selectedHome}
+          >
+            <option value="">홈팀 전체</option>
+            {KBO_TEAMS.filter((team) => team.value !== selectedAway).map((team) => (
+              <option key={team.value} value={team.value}>
+                {team.label}
+              </option>
+            ))}
+          </select>
 
-        {/*
-          홈·원정을 맞바꾼다. **두 드롭다운의 값을 교환할 뿐**이라 `swapped` 같은 상태를
-          새로 만들지 않는다.
+          {/*
+            홈·원정을 맞바꾼다. **두 드롭다운의 값을 교환할 뿐**이라 `swapped` 같은 상태를
+            새로 만들지 않는다.
 
-          **두 드롭다운 사이에 둔다** — 바꾸는 대상이 양옆에 있어야 무엇이 뒤집히는지
-          눈으로 읽힌다. 끝에 두면 그냥 버튼 하나가 더 있는 것으로 보인다.
-        */}
-        <button
-          aria-label="홈팀과 원정팀 맞바꾸기"
-          className={`${CONTROL} px-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-25`}
-          disabled={selectedHome === '' && selectedAway === ''}
-          onClick={() => applyTeamPair(selectedAway, selectedHome)}
-          title="홈팀과 원정팀 맞바꾸기"
-          type="button"
-        >
-          <span aria-hidden="true">⇄</span>
-        </button>
+            **두 드롭다운 사이에 둔다** — 바꾸는 대상이 양옆에 있어야 무엇이 뒤집히는지
+            눈으로 읽힌다. 끝에 두면 그냥 버튼 하나가 더 있는 것으로 보인다.
+          */}
+          <button
+            aria-label="홈팀과 원정팀 맞바꾸기"
+            className={`${GROUPED_CONTROL} px-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-25`}
+            disabled={selectedHome === '' && selectedAway === ''}
+            onClick={() => applyTeamPair(selectedAway, selectedHome)}
+            title="홈팀과 원정팀 맞바꾸기"
+            type="button"
+          >
+            <span aria-hidden="true">⇄</span>
+          </button>
 
-        {/*
-          원정팀 (S15P21A503-631). 둘을 고르면 `{원정} vs {홈}` 을 통째로 검색한다 —
-          제목이 그 형식이라 연속 문자열로 걸린다.
-        */}
-        <label className="sr-only" htmlFor="public-event-away">
-          원정팀
-        </label>
-        <select
-          className={CONTROL}
-          id="public-event-away"
-          onChange={(event) => applyTeamPair(selectedHome, event.target.value)}
-          value={selectedAway}
-        >
-          <option value="">원정팀 전체</option>
-          {KBO_TEAMS.filter((team) => team.value !== selectedHome).map((team) => (
-            <option key={team.value} value={team.value}>
-              {team.label}
-            </option>
-          ))}
-        </select>
+          {/*
+            원정팀 (S15P21A503-631). 둘을 고르면 `{원정} vs {홈}` 을 통째로 검색한다 —
+            제목이 그 형식이라 연속 문자열로 걸린다.
+          */}
+          <label className="sr-only" htmlFor="public-event-away">
+            원정팀
+          </label>
+          <select
+            className={GROUPED_CONTROL}
+            id="public-event-away"
+            style={SELECT_ARROW}
+            onChange={(event) => applyTeamPair(selectedHome, event.target.value)}
+            value={selectedAway}
+          >
+            <option value="">원정팀 전체</option>
+            {KBO_TEAMS.filter((team) => team.value !== selectedHome).map((team) => (
+              <option key={team.value} value={team.value}>
+                {team.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <label className="sr-only" htmlFor="public-event-status">
           이벤트 상태
@@ -582,6 +777,7 @@ export default function PublicEventList() {
         <select
           className={CONTROL}
           id="public-event-status"
+          style={SELECT_ARROW}
           onChange={(event) =>
             applyCondition(() => setStatus(event.target.value as BettingEventStatus | ''))
           }
@@ -596,26 +792,38 @@ export default function PublicEventList() {
         </select>
 
         {/*
-          정렬. **빈 값이 기본이고 그때 `sort` 를 안 싣는다** — 공개 목록의 기본 정렬을
-          정하는 것은 서버다(S15P21A503-584). `closesAt` 을 골라 보낼 수 있게 만들지 않은
-          이유도 같다: 지금 그 값은 서버 기본값과 같아서, 옵션을 둘로 나누면 화면에 같은
-          뜻의 줄이 둘 생긴다.
+          참여 여부 (S15P21A503-638). **상태 필터 바로 옆**이다 — 둘 다 *"지금 이 경기가
+          나에게 어떤가"* 를 묻고, 홈·원정·날짜는 *"어떤 경기인가"* 라 결이 다르다.
 
-          ⚠️ **빈 값의 라벨이 서버 기본값을 단언한다.** BE 가 공개 목록 기본 정렬을 바꾸면
-          이 라벨도 함께 고쳐야 한다.
+          🔴 **비로그인이면 그리지 않는다.** 서버가 조회자를 모르면 거를 수 없고, 실어 보내면
+          400 이다. 컨트롤이 없으면 사용자가 만들 방법도 없다.
+
+          `loading` 에도 그리지 않는다. 세션이 확인되면 나타나면서 조건 바가 한 번 재배치되는데,
+          `flex-wrap` 이라 다른 칸이 밀리는 정도다. 자리를 미리 비워 두면 **비로그인 사용자에게는
+          영영 빈 칸**이 남는다.
+
+          🔴 **숨기는 것으로 끝내지 않는다** — 로그아웃 시 값도 내린다. 위 effect 참고.
         */}
-        <label className="sr-only" htmlFor="public-event-sort">
-          정렬
-        </label>
-        <select
-          className={CONTROL}
-          id="public-event-sort"
-          onChange={(event) => applyCondition(() => setSort(event.target.value as EventSort | ''))}
-          value={sort}
-        >
-          <option value="">마감 임박순</option>
-          <option value="createdAt">최신순</option>
-        </select>
+        {authStatus === 'authenticated' && (
+          <>
+            <label className="sr-only" htmlFor="public-event-mine">
+              참여 여부
+            </label>
+            <select
+              className={CONTROL}
+              id="public-event-mine"
+              style={SELECT_ARROW}
+              onChange={(event) =>
+                applyCondition(() => setMine(event.target.value as MineFilter | ''))
+              }
+              value={appliedMine}
+            >
+              <option value="">참여 전체</option>
+              <option value="unplaced">{MINE_LABELS.unplaced}</option>
+              <option value="placed">{MINE_LABELS.placed}</option>
+            </select>
+          </>
+        )}
       </div>
 
       {/*

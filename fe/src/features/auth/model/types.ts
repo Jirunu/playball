@@ -7,7 +7,7 @@
 // 🔴 나머지 인증 DTO(AuthUser·MyProfile 등)는 여전히 프론트 것이다. 화면 전용 모양이
 // 섞여 있어 공유 패키지로 올릴지는 별도 판단이 필요하다 — 역할 하나가 옮겨 갔다고
 // 전부 따라가야 한다는 뜻이 아니다.
-import { USER_ROLES, type UserRole } from '@app/shared'
+import { USER_ROLES, type KboTeamCode, type UserRole } from '@app/shared'
 
 export { USER_ROLES }
 export type { UserRole }
@@ -27,7 +27,21 @@ export type AuthUser = {
 
 /** 내 정보 화면(0.1.8). 잔액은 bigint 정밀도 때문에 문자열로 받는다. */
 export type MyProfile = AuthUser & {
-  address: string
+  /**
+   * 🔴 **`null` 이 정상이다** (S15P21A503-652). 가입 화면이 주소를 묻지 않게 되면서 주소가
+   * 없는 회원이 실제로 생긴다. 값이 있는 기존 회원은 그대로 온다.
+   *
+   * 채우는 경로는 `PATCH /users/{userId}`(S15P21A503-621)이고 그 화면은 아직 없다.
+   */
+  address: string | null
+  /**
+   * 응원 구단 코드. **`null` 이 미선택이다** (S15P21A503-620·-725).
+   *
+   * 값은 `@app/shared` 의 `KBO_TEAMS[].code` — **한글 축약명**(`'LG'` · `'한화'`)이고
+   * `kbo_games` 의 팀명과 같은 문자열이다. `KboTeamCode` 로 좁히지 않는 것은 **서버가
+   * 주는 값이기 때문**이다. 좁히면 KBO 가 팀을 늘렸을 때 파서가 던진다.
+   */
+  supportedTeam: string | null
   email: string
   phone: string
   /**
@@ -95,11 +109,37 @@ export type SignUpRequest = {
   loginId: string
   password: string
   nickname: string
-  address: string
+  /*
+    🔴 **`address` 가 없다** (S15P21A503-652). 가입 화면이 주소를 묻지 않는다.
+
+    `address?: string` 로 남겨 두지 않은 것은 의도다 — 넣을 값이 없는데 칸만 남으면 언젠가
+    빈 문자열이 실리고, **BE 는 빈 문자열을 400 으로 막는다**(`@Length(1, 255)` 가 살아 있다).
+    키가 없어야 `NULL` 로 저장된다.
+  */
+  /**
+   * 응원 구단 코드. **선택 입력이다** — 보내지 않으면 미선택(`NULL`)으로 저장된다
+   * (S15P21A503-619).
+   *
+   * 🔴 **빈 문자열을 보내면 400 이다.** 서버의 `@IsIn(KBO_TEAM_CODES)` 목록에 `''` 가
+   * 없다. 주소(S15P21A503-652)와 같은 함정이고, 그래서 **고르지 않았으면 키를 빼고
+   * 보낸다** — 그 처리는 `SignupSubmitStep` 한 곳에서만 한다.
+   */
+  supportedTeam?: KboTeamCode
   email: string
   phone: string
   /** 소문자 주소로 보낸다. */
   walletAddress: string
+  /*
+    동의한 약관의 판 (S15P21A503-722·-726). **둘 다 필수다.**
+
+    🔴 불리언이 아니라 버전 문자열인 이유 — 불리언이면 서버가 현재 버전을 찍게 되고,
+    *"구버전 약관을 띄운 채 동의를 받았다"* 가 **신버전 동의로 기록된다.** 값을 보내면
+    서버의 `@IsIn` 이 그 경우를 400 으로 잡는다.
+
+    값은 `@app/shared` 의 `CONSENT_VERSIONS` 에서 읽는다. **날짜를 손으로 적지 않는다.**
+  */
+  agreedTermsVersion: string
+  agreedPrivacyVersion: string
   /** 논스에 대한 개인 서명. 서버가 서명자 주소를 복구해 대조한다. */
   walletSignature: string
   nonce: string

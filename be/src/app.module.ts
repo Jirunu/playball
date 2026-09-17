@@ -18,6 +18,7 @@ import { PrismaModule } from './common/prisma/prisma.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BetsModule } from './modules/bets/bets.module';
 import { BettingEventsModule } from './modules/betting-events/betting-events.module';
+import { ChatbotModule } from './modules/chatbot/chatbot.module';
 import { ClaimsModule } from './modules/claims/claims.module';
 import { CommentsModule } from './modules/comments/comments.module';
 import { KboGamesModule } from './modules/kbo-games/kbo-games.module';
@@ -41,6 +42,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     PointTransactionsModule,
     RaffleEventsModule,
     KboGamesModule,
+    ChatbotModule,
     IndexerModule,
     RelayerModule,
     ReorgModule,

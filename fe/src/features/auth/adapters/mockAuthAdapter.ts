@@ -31,7 +31,19 @@ type MockUser = {
   nickname: string
   walletAddress: string
   role: 'USER' | 'ADMIN'
-  address: string
+  /**
+   * 🔴 **`null` 인 씨앗이 하나 있어야 한다** (S15P21A503-652). 가입 화면이 주소를 묻지 않게
+   * 되면서 주소 없는 회원이 생기는데, 전부 값을 채워 두면 **"없으면 행을 그리지 않는다"**
+   * 를 눌러 볼 자리가 사라진다. 반대로 전부 `null` 로 바꾸면 **"있으면 보인다"** 를 잃는다.
+   */
+  address: string | null
+  /**
+   * 응원 구단 코드. `null` 이 미선택이다 (S15P21A503-725).
+   *
+   * **씨앗을 섞어 둔다** — 전부 값이 있으면 "미선택 회원" 화면을, 전부 `null` 이면
+   * "고른 회원" 화면을 확인할 자리가 사라진다.
+   */
+  supportedTeam: string | null
   email: string
   phone: string
   pointBalance: string
@@ -75,6 +87,7 @@ const MOCK_USERS: MockUser[] = [
     address: '서울특별시 강남구 테헤란로 212',
     email: 'yebin@example.com',
     phone: '010-1111-1111',
+    supportedTeam: 'LG',
     pointBalance: '12000',
     // 지금 실서버와 같은 상태 — Soft 가 0 이라 두 값이 같다.
     withdrawableBalance: '12000',
@@ -89,7 +102,10 @@ const MOCK_USERS: MockUser[] = [
     nickname: '초코송이',
     walletAddress: '0x2222222222222222222222222222222222222222',
     role: 'USER',
-    address: '부산광역시 해운대구 센텀중앙로 90',
+    // 🔴 주소 없는 회원. 내 정보에서 주소 행이 통째로 빠지는 것을 이 계정으로 확인한다.
+    address: null,
+    // 🔴 미선택 회원. 구단 칸이 비어 있는 화면을 이 계정으로 본다.
+    supportedTeam: null,
     email: 'dohyun@example.com',
     phone: '010-2222-2222',
     pointBalance: '0',
@@ -117,6 +133,7 @@ const MOCK_USERS: MockUser[] = [
     walletAddress: '0x8c5536fed2981732808d91554c7ff09a1f159d0c',
     role: 'USER',
     address: '서울특별시 강남구 테헤란로 212',
+    supportedTeam: '한화',
     email: 'wallet@example.com',
     phone: '010-3333-3333',
     pointBalance: '50000',
@@ -141,6 +158,7 @@ const MOCK_USERS: MockUser[] = [
     walletAddress: '0x9999999999999999999999999999999999999999',
     role: 'ADMIN',
     address: '서울특별시 강남구 역삼로 1',
+    supportedTeam: null,
     email: 'admin@example.com',
     phone: '010-9999-9999',
     pointBalance: '0',
@@ -166,6 +184,7 @@ function toWireProfile(user: MockUser): unknown {
   return {
     ...(toWireUser(user) as Record<string, unknown>),
     address: user.address,
+    supportedTeam: user.supportedTeam,
     email: user.email,
     phone: user.phone,
     pointBalance: user.pointBalance,
@@ -321,6 +340,15 @@ export class MockAuthAdapter implements AuthAdapter {
         '이미 다른 계정에 연결된 지갑입니다.',
       )
     }
+    /*
+      동의 버전(`agreedTermsVersion`·`agreedPrivacyVersion`)을 **검사하지 않는다**
+      (S15P21A503-726). 실서버는 `@IsIn` 으로 현재 버전 하나만 받고 구버전·누락을 400 으로
+      막는데(S15P21A503-722), 목업에 그 관문을 흉내 내면 상수를 두 벌 들게 된다.
+
+      🔴 **그래서 "동의를 안 보내도 가입되는" 경로는 목업에서만 성립한다.** 실서버 연동
+      확인이 따로 필요하다.
+    */
+
     // 목업은 서명에서 주소를 복구하지 않는다. 논스가 만료됐는지만 본다 —
     // 실제 서버도 저장소 없이 논스 안의 exp 로 판단하므로 "이미 쓴 논스"라는 개념이 없다.
     if (isNonceExpired(request.nonce)) {
@@ -341,9 +369,12 @@ export class MockAuthAdapter implements AuthAdapter {
       nickname: request.nickname,
       walletAddress: address,
       role: 'USER',
-      address: request.address,
       email: request.email,
       phone: request.phone,
+      // 화면이 더는 주소를 받지 않는다 (S15P21A503-652). 서버도 키가 없으면 NULL 로 넣는다.
+      address: null,
+      // 키가 없으면 미선택이다 — 서버도 같다 (S15P21A503-619).
+      supportedTeam: request.supportedTeam ?? null,
       // 가입 시 재화를 지급하지 않는다.
       pointBalance: '0',
       withdrawableBalance: '0',

@@ -14,7 +14,8 @@
 - **주요 엔드포인트** (`/api/v1/auth`):
   - `GET /availability`: 아이디·닉네임 사용 가능 여부 확인
   - `POST /wallet-nonce`: 지갑 소유권 챌린지 발급 (**200** — 저장소 없는 stateless 논스)
-  - `POST /sign-up`: 회원가입 (비밀번호 scrypt 해싱)
+  - `POST /sign-up`: 회원가입 (비밀번호 scrypt 해싱). 이용약관·개인정보 수집이용 **동의가 필수**이고
+    `user_consents` 에 사용자와 같은 트랜잭션으로 기록된다 (S15P21A503-722)
   - `POST /log-in`: 로그인 (**200**). 응답의 `accessToken` 을 이후 요청에 쓴다
   - `POST /log-out`: 로그아웃 (**200**, 인증 필요)
   - `GET /session`: 세션 조회 (인증 필요)
@@ -68,7 +69,18 @@
 - 🔴 **`/me` 가 아니라 `:userId` 다** (S15P21A503-409). 남의 id 를 넣으면 `SelfOnlyGuard`
   (`app.module.ts` 의 `APP_GUARD`)가 막는다 — **경로가 열려 있는 것이 아니라 가드가 잠근다.**
 
-### 5. `comments` (베팅 이벤트 댓글)
+### 5. `chatbot` (경기 상세 밖 고정 질문)
+- **책임**: 경기 상세가 아닌 화면의 챗봇이 받을 고정 질문 목록과 그 답변.
+- **주요 엔드포인트**:
+  - `GET /api/v1/chatbot/questions`: 고정 질문 목록. **라벨만** 주고 배열 순서가 곧 화면 표시 순서다
+  - `GET /api/v1/chatbot/questions/:id`: 그 질문의 답변. `{ answer, link? }` 이고 **문장이 완성된 채로** 나간다. 개인 데이터가 실려 `Cache-Control: private, no-store` 로 응답한다
+- 🔴 **AI 를 부르지 않는다.** 이름이 챗봇이지만 LLM 이 관여하지 않는다 — 자유 질의응답은
+  `betting-events` 의 `POST /betting-events/:id/ai-questions` 이고 **경기 상세에서만** 된다.
+  화면별 역할 분리는 [`fe/docs/chatbot-screen-modes.md`](../../../fe/docs/chatbot-screen-modes.md) §2 에 있다.
+- 질문은 테이블 없이 소스 상수다(`chatbot.questions.ts`). 목록에 없는 `:id` 는 404 가 아니라
+  **400** 이다 — 있다가 없어지는 상태가 존재하지 않아서다.
+
+### 6. `comments` (베팅 이벤트 댓글)
 - **책임**: 베팅 이벤트 상세의 댓글 조회·작성·본인 삭제. **전부 오프체인**이고 체인 의존이 없다.
 - **주요 엔드포인트**:
   - `GET /api/v1/betting-events/:eventId/comments`: 댓글 목록 조회 (**공개**). 한 라우트가 세 모드를 겸하고 **`after`/`before` 의 유무만으로** 갈린다 — 없으면 최초 진입, `after` 면 폴링(지워진 id 를 `deletedIds` 로 함께 준다), `before` 면 이전 댓글 더 보기

@@ -3,15 +3,6 @@ import type { AiAnswer, AskQuestionParams } from '@/features/game-info/model/typ
 
 const BETTING_EVENTS = '/api/v1/betting-events'
 
-/**
- * 이벤트에 묶이지 않은 질의 경로.
- *
- * 🔴 **BE 에 아직 없다.** `fe/docs/api/ai-questions-global-endpoint.md` 로 요청해 둔 상태다.
- * 회신 전까지 이 경로는 404 이므로 **`VITE_GAME_INFO_ADAPTER=http` 로 켜고 경기 상세 밖에서
- * 질문하면 실패한다.** 기본값이 `mock` 인 동안에는 여기까지 오지 않는다.
- */
-const AI_QUESTIONS = '/api/v1/ai-questions'
-
 /* ── 응답 검증 ── */
 // 목업 어댑터도 이 파서를 거친다. 우회하면 연동 시점에 검증 안 된 채로 붙는다.
 
@@ -42,6 +33,10 @@ export function parseAiAnswer(value: unknown): AiAnswer {
 /**
  * 질문 하나를 보낸다.
  *
+ * 🔴 **경기 상세에서만 부른다.** 이벤트에 묶이지 않은 전역 경로는 **열지 않기로 정리됐다**
+ * (`fe/docs/chatbot-screen-modes.md` §2). 다른 화면의 챗봇은 BE 가 따로 서빙하는 고정 질문을
+ * 쓴다. 타입이 이미 막고 있다 — `AskQuestionParams.eventId` 가 필수다.
+ *
  * 🔴 **`AbortSignal` 을 받지 않는다** (`coding.md` 규칙 9 — 생성은 받지 않는다). 중간에
  * 끊어도 LLM 호출과 그 요금은 이미 나갔고, 화면만 결과를 못 받는 상태가 된다. 대신 요청이
  * 끝날 때까지 화면이 전송을 잠근다.
@@ -50,10 +45,7 @@ export function parseAiAnswer(value: unknown): AiAnswer {
  * 보여준다.
  */
 export async function askAiQuestion(params: AskQuestionParams): Promise<AiAnswer> {
-  const path =
-    params.eventId === undefined
-      ? AI_QUESTIONS
-      : `${BETTING_EVENTS}/${encodeURIComponent(params.eventId)}/ai-questions`
+  const path = `${BETTING_EVENTS}/${encodeURIComponent(params.eventId)}/ai-questions`
 
   /*
     본문은 `question` **하나**다. `eventId` 는 경로에만 쓴다.

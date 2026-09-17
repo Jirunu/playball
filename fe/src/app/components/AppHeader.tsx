@@ -39,7 +39,7 @@ const CHARGE_BUTTON =
  * 닉네임 옆 자산 칩 — 포인트 · 충전 · 마일리지.
  *
  * 포인트와 마일리지는 **쓰임이 다른 별개 화폐**라(하나는 베팅, 하나는 응모) 둘 다 보여야
- * 한다. 자세한 것은 `/me` 가 맡는다.
+ * 한다. 자세한 것은 `/account` 가 맡는다.
  *
  * **이름이 `HeaderBalance` 가 아니다** (S15P21A503-661). 잔액만 보여주는 것이 아니라 충전
  * 진입점을 함께 들고 있어서다.
@@ -98,7 +98,7 @@ function HeaderAssets() {
   return (
     <div className={ASSET_CHIP}>
       {/*
-        **눌러서 `/me` 로 간다.** 잔액을 본 사람이 다음에 하려는 일(충전·인출·내역 확인)이
+        **눌러서 `/account` 로 간다.** 잔액을 본 사람이 다음에 하려는 일(충전·인출·내역 확인)이
         전부 거기 있다. 헤더의 `내 정보` 와 같은 곳이지만, 숫자를 보고 바로 누르는 동선이
         링크 이름을 찾아 옮겨 가는 것보다 짧다.
 
@@ -156,7 +156,7 @@ function HeaderAssets() {
   | 포커스 링 | `navy` | `lime` — navy 링은 navy 면 위에서 사라진다 |
   | 링 오프셋 | 기본(흰색) | `navy-d2` — 기본 흰 오프셋이면 링 둘레에 흰 테가 생긴다 |
 
-  ⚠️ **전역이다.** 헤더는 모든 화면에 있으므로 `/events`·`/me`·`/admin/*` 의 헤더도 함께
+  ⚠️ **전역이다.** 헤더는 모든 화면에 있으므로 `/events`·`/account`·`/admin/*` 의 헤더도 함께
   바뀐다 (2026-09-11 사용자 확인).
 */
 
@@ -233,7 +233,7 @@ export default function AppHeader() {
         <div className="flex flex-wrap items-center gap-8">
           {/*
             브랜드는 PlayBall 로고다. 서비스 이름은 코드 곳곳에 이미 그 이름으로 있다
-            (`/me` 의 "나의 PlayBall 지갑").
+            (`/account` 의 "나의 PlayBall 지갑").
 
             **잉크 면 전용으로 색을 옮긴 파일을 쓴다** (`playball-on-dark.svg`).
             원본은 흰 바탕용이라 P 몸통과 글자가 `navy` 여서 여기서는 보이지 않는다.

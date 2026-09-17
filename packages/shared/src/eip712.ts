@@ -1,5 +1,11 @@
 // EIP-712 서명 도메인.
 //
+// 🔴 **도메인이 둘이다** (S15P21A503-700). 이름에 도메인이 없는 쪽이 `PredictionMarket`,
+//    `PLAYER_CARD_*` 접두사가 붙은 쪽이 `PlayerCard` 다. 이 비대칭은 의도한 것이다 —
+//    도메인이 하나뿐일 때 지은 이름(`EIP712_DOMAIN_NAME`·`buildEip712Domain`)을 BE 11곳 ·
+//    FE 3곳이 이미 쓰고 있어서, 대칭을 맞추려면 다른 파트의 파일을 한꺼번에 건드려야 한다.
+//    이름 통일은 별도 티켓으로 뗀다. 파일 아래쪽 "PlayerCard 도메인" 절을 함께 읽어라.
+//
 // 도메인의 name·version 은 **컨트랙트의 EIP712Domain 과 글자 하나까지 같아야 한다.**
 // 다르면 서명 검증이 조용히 실패한다 — 서명은 만들어지고 컨트랙트만 거부한다.
 //
@@ -19,25 +25,31 @@
 //    import 할 수 없으므로, 파일이 둘을 잇는다.
 //    **여기를 고치면 그 JSON 도 같이 고쳐야 한다** — `eip712.spec.ts` 가 둘을 대조한다.
 
-/** 컨트랙트의 EIP712Domain name 과 일치해야 한다. */
+/** `PredictionMarket` 컨트랙트의 EIP712Domain name 과 일치해야 한다. */
 export const EIP712_DOMAIN_NAME = 'PredictionMarket';
 
-/** 컨트랙트의 EIP712Domain version 과 일치해야 한다. */
+/** `PredictionMarket` 컨트랙트의 EIP712Domain version 과 일치해야 한다. */
 export const EIP712_DOMAIN_VERSION = '1';
 
 export interface Eip712Domain {
   name: string;
   version: string;
   chainId: number;
-  /** PredictionMarket 주소. 체인·배포마다 달라지므로 상수가 아니다. */
+  /**
+   * 서명을 검증할 컨트랙트 주소 — `PredictionMarket` 또는 `PlayerCard`.
+   * 체인·배포마다 달라지므로 상수가 아니다.
+   */
   verifyingContract: string;
 }
 
 /**
- * 서명·검증에 넘길 도메인 객체를 만든다.
+ * `PredictionMarket` 서명·검증에 넘길 도메인 객체를 만든다.
  *
  * name·version 을 호출부가 적지 않게 하는 것이 목적이다. 양쪽에서 문자열을 직접 적으면
  * 한쪽 오타를 타입이 못 잡는다.
+ *
+ * `PlayerCard` 용은 `buildPlayerCardEip712Domain` 이다. **둘을 바꿔 쓰면 서명이 전부
+ * 거부된다** — 도메인이 다르면 복원 주소가 달라진다.
  */
 export function buildEip712Domain(
   chainId: number,
@@ -187,5 +199,105 @@ export interface WithdrawSignaturePayload {
   /** 베팅·수령과 같은 비트맵을 쓴다. **인출마다 새 값이어야 한다** (위 주석). */
   nonce: string;
   /** 유닉스 초. */
+  deadline: number;
+}
+
+// ─────────────────────────────────────────────────────────────
+// PlayerCard 도메인 — S15P21A503-700 이 확정했다 (설계는 ADR-0015 결정 4)
+// ─────────────────────────────────────────────────────────────
+//
+// **위의 셋과 도메인이 다르다.** 베팅·수령·인출은 `PredictionMarket` 한 도메인을
+// 공유하지만, 카드 발행은 다른 컨트랙트가 검증하므로 도메인이 따로다.
+//
+//   name = 'PlayerCard' · version = '1' · verifyingContract = PlayerCard 주소
+//
+// 도메인이 다르면 서명이 서로 호환되지 않는다 — 마켓용으로 만든 서명을 `PlayerCard` 에
+// 넣어도 복원 주소가 달라져 거부된다. 그것이 도메인을 나누는 목적이다.
+//
+// 🔴 **이 파일이 원천이고, 거울이 하나 있다.**
+//    `packages/test-vectors/eip712/player-card-signing.json` 이 아래 값을 옮겨 적은
+//    JSON 이고, 컨트랙트 테스트(`contracts/test/PlayerCard.ts`)가 그것으로 서명해
+//    `PlayerCard.sol` 의 typehash 에 넣어 본다. `eip712.spec.ts` 가 둘을 대조한다.
+//    **여기를 고치면 그 JSON 도 같이 고쳐야 한다.**
+//
+//    `PredictionMarket` 쪽 거울(`signing.json`)과 **파일을 합치지 않았다.** 도메인이
+//    다르면 서명이 호환되지 않으니 파일이 둘인 편이 사실에 가깝고, 합치면
+//    `signing.json` 을 읽는 기존 테스트까지 함께 고쳐야 한다.
+
+/** `PlayerCard` 컨트랙트의 EIP712Domain name 과 일치해야 한다. */
+export const PLAYER_CARD_EIP712_DOMAIN_NAME = 'PlayerCard';
+
+/** `PlayerCard` 컨트랙트의 EIP712Domain version 과 일치해야 한다. */
+export const PLAYER_CARD_EIP712_DOMAIN_VERSION = '1';
+
+/**
+ * `PlayerCard` 서명·검증에 넘길 도메인 객체를 만든다.
+ *
+ * `buildEip712Domain` 과 모양이 같고 싣는 name·version 만 다르다. 빌더를 나눈 이유는
+ * 호출부가 어느 도메인인지 **함수 이름으로 고르게** 하기 위해서다 — 문자열 키를 넘기는
+ * 방식이면 오타를 타입이 못 잡는다.
+ *
+ * @param verifyingContract `PlayerCard` 주소. 마켓 주소를 넣으면 서명이 전부 거부된다.
+ */
+export function buildPlayerCardEip712Domain(
+  chainId: number,
+  verifyingContract: string,
+): Eip712Domain {
+  return {
+    name: PLAYER_CARD_EIP712_DOMAIN_NAME,
+    version: PLAYER_CARD_EIP712_DOMAIN_VERSION,
+    chainId,
+    verifyingContract,
+  };
+}
+
+// **컨트랙트의 _MINT_CARD_TYPEHASH 와 필드 이름·타입·순서가 한 글자도 달라선 안 된다.**
+//
+//   contracts/contracts/PlayerCard.sol
+//     MintCard(address owner,string cid,uint256 nonce,uint64 deadline)
+//
+// **`mintFor` 의 인자에서 `signature` 만 뺀 전부다** — 위 셋과 같은 규칙이다. 하나라도
+// 빼면 릴레이어가 그 값을 바꿔 제출할 수 있다. `cid` 를 빼면 **사용자가 서명하지 않은
+// 이미지가 영구히 박힌다.**
+//
+// **필드 이름이 `owner` 다.** `mintFor(address owner, …)` 의 파라미터 이름이 그것이고,
+// `Withdraw` 가 `bettor` 가 아니라 `account` 인 것과 같은 이유다.
+//
+// **`cid` 만 string 이다.** EIP-712 는 동적 문자열을 `keccak256(bytes(cid))` 로
+// 인코딩한다 — ethers 가 알아서 해 주므로 호출부는 원문을 그대로 넘기면 된다.
+//
+// **`nonce`·`deadline` 의 폭을 위 셋과 맞췄다.** 다르면 공용 패키지에 예외가 하나 생긴다.
+
+/** ethers `signTypedData` 의 types 인자. primaryType 은 유일한 키인 `MintCard` 로 추론된다. */
+export const MINT_CARD_EIP712_TYPES = {
+  MintCard: [
+    { name: 'owner', type: 'address' },
+    { name: 'cid', type: 'string' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint64' },
+  ],
+} as const;
+
+/**
+ * 서명할 값. 필드 이름이 `MINT_CARD_EIP712_TYPES` 와 일대일로 맞는다.
+ *
+ * 문자열·숫자 선택은 `BetSignaturePayload` 와 같은 규칙이다.
+ */
+export interface MintCardSignaturePayload {
+  /** 카드를 받을 주소. 서명자와 같아야 하고, 컨트랙트가 복원 결과와 대조한다. */
+  owner: string;
+  /**
+   * Pinata 에 핀된 이미지의 CID. **`ipfs://` 접두사 없이** 원문을 담는다.
+   *
+   * ⚠️ **핀이 끝난 뒤에야 이 값이 생긴다.** 서명 대상에 `cid` 가 들어가므로
+   *    핀 → 서명 → 전송 순서가 강제된다 (ADR-0015 결정 4).
+   */
+  cid: string;
+  /**
+   * `issueNonce()` 가 발급한 값. 컨트랙트는 계정별 매핑으로 사용 여부만 본다
+   * (베팅·수령·인출의 비트맵과 **다른 저장소**다 — 컨트랙트가 다르다).
+   */
+  nonce: string;
+  /** 유닉스 초. 그 초까지 유효하다. */
   deadline: number;
 }

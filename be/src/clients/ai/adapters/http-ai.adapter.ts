@@ -224,6 +224,9 @@ export class HttpAiAdapter implements AiPort {
     const url = new URL('/api/pregame', this.baseUrl);
     url.searchParams.set('team_a', params.awayTeam);
     url.searchParams.set('team_b', params.homeTeam);
+    // 응답에는 영향이 없다. AI 가 이 값을 받으면 응답을 만든 김에 챗봇 쪽 사전요약 캐시를
+    // 백그라운드로 채운다 (S15P21A503-719 · 포트의 `gameId` 주석).
+    url.searchParams.set('game_id', params.gameId);
 
     const payload = await this.send(url, this.pregameTimeoutMs, '사전 정보');
     return toBrief(this.parse(pregameResponseSchema, payload, '사전 정보'));
@@ -235,11 +238,17 @@ export class HttpAiAdapter implements AiPort {
     const payload = await this.send(url, this.qnaTimeoutMs, '질의응답', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      // `game_id` 를 보내지 않는다 — AI 가 선언만 해 두고 `answer_question` 이 읽지 않는다
-      // (`docs/ai_api_contract.md` §4-2).
       body: JSON.stringify({
         question: params.question,
         session_id: params.sessionId,
+        // 경기가 붙은 이벤트에서만 실린다 (S15P21A503-719). **셋을 같이 얹는다** — AI 는
+        // `game_id` 없이 온 팀명을 조용히 무시하고, `game_id` 만 오면 캐시가 없을 때
+        // 근거를 다시 만들 재료가 없다 (`qna_service._fetch_pregame_evidence`).
+        ...(params.game && {
+          game_id: params.game.id.toString(),
+          team_a: params.game.awayTeam,
+          team_b: params.game.homeTeam,
+        }),
       }),
     });
 

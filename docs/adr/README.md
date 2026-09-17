@@ -26,6 +26,7 @@
 | [0013](./0013-team-name-notation.md) | 팀 이름은 기능에 축약명, 표시에만 정식명을 쓴다 | 승인 |
 | [0014](./0014-nft-image-pin-on-mint.md) | NFT 이미지는 민팅 시점에만 IPFS 에 올리고 메타데이터는 온체인에 둔다 | 제안 |
 | [0015](./0015-player-card-contract.md) | PlayerCard 는 전송할 수 없는 ERC-721 이고, 발행은 사용자 서명을 릴레이어가 대납한다 | 승인 |
+| [0016](./0016-nft-mint-mileage-deduction.md) | NFT 발행 마일리지는 관문 트랜잭션 안에서 차감하고, 차감액을 행에 스냅샷으로 남긴다 | 승인 |
 
 ## 쓰는 법
 

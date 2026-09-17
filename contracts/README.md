@@ -101,6 +101,31 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 | `PredictionMarket.claimFor` | ✅ **구현 완료** (`-195`) |
 | `PredictionMarket.withdrawFor` | ✅ **구현 완료** (`-198`) |
 | `PredictionMarket.previewOdds` (현재 풀 기준 팀별 배당률 조회) | ✅ **구현 완료** (`-316`) |
+| `PlayerCard.mintFor` (사용자 서명 기반 발행 · CID 중복 가드) | ✅ **구현 완료** (`-700`, 설계 근거 ADR-0015 = `-699`) |
+| `PlayerCard` 전송 차단 (ERC-5192) | ⬜ `-701` |
+| `PlayerCard.tokenURI` | ⬜ `-702` |
+
+### `PlayerCard` — 아직 배포되지 않습니다
+
+카드 NFT 입니다. 설계는 [ADR-0015](../docs/adr/0015-player-card-contract.md) 가 확정했고
+**구현이 세 티켓으로 갈라져 있습니다** — `-700`(발행·서명) · `-701`(전송 차단) ·
+`-702`(`tokenURI`). 지금 있는 것은 첫 번째뿐입니다.
+
+- 🔴 **아직 소울바운드가 아닙니다.** ADR-0015 결정 1 은 전송 불가를 정했지만 그 구현은
+  `-701` 입니다. 그 전에 배포하면 결정이 깨진 컨트랙트가 올라갑니다.
+- **`abi/PlayerCard.json` 이 없고 배포 스크립트에도 없습니다.** 둘 다 `-703` 이 넣습니다.
+  그래서 `test/PlayerCard.ts` 의 계약층은 커밋된 ABI 가 아니라 컴파일 산출물을 읽습니다.
+- **관리자가 없습니다.** 생성자 인자는 릴레이어 주소 하나뿐이고, 권한을 바꾸는 함수도
+  토큰을 태우는 함수도 없습니다.
+- **저장소에서 유일하게 OpenZeppelin 을 쓰는 컨트랙트입니다** (`5.6.1` 고정). 기존 둘의
+  이관은 `-713` 입니다. 그때까지 두 스타일이 공존합니다.
+
+> ⚠️ **`hardhat.config.ts` 의 `evmVersion` 이 `cancun` 입니다.** OZ 5.6.1 이 `mcopy`
+> (Cancun 명령)를 쓰기 때문입니다. 그 결과 `PointToken`·`PredictionMarket` 도 같은
+> 타깃으로 컴파일되어 **Amoy 에 이미 배포된 바이트코드가 지금 소스에서 재현되지
+> 않습니다.** ABI 는 그대로라 대조 테스트는 영향이 없고, 영향이 가는 곳은 탐색기
+> 소스 검증(`-565`) 하나입니다 — 그 둘을 검증하려면 `paris` 를 명시해야 합니다.
+> `-704` 가 셋을 재배포하면 차이가 사라집니다. 자세한 근거는 그 파일의 주석에 있습니다.
 
 ### `abi/` 와 `deployments/` 는 다른 것입니다
 
@@ -386,10 +411,17 @@ CHAIN_RELAYER_PRIVATE_KEY=0x...
 
 정산·미리보기 산식 테스트는 `packages/test-vectors` 의 픽스처를 백엔드와 공유한다. (규칙 1)
 
-**EIP-712 서명 규약도 같은 폴더를 거친다** (`eip712/`, S15P21A503-558). 도메인·타입 3종과
+**EIP-712 서명 규약도 같은 폴더를 거친다** (`eip712/`, S15P21A503-558). 도메인 2종·타입 4종과
 거절 사유 번호는 `packages/shared` 가 원천이고, `packages/test-vectors/eip712/*.json` 이
-그것을 옮겨 적은 거울이며, `test/PredictionMarket.ts` 가 그 거울로 서명해 `.sol` 의 typehash 에
-넣어 본다. **테스트 안에 도메인·타입·사유 번호를 리터럴로 다시 적지 않는다** — 적는 순간
+그것을 옮겨 적은 거울이며, `test/PredictionMarket.ts` · `test/PlayerCard.ts` 가 그 거울로
+서명해 `.sol` 의 typehash 에 넣어 본다.
+
+| 거울 | 도메인 | 타입 | 읽는 테스트 |
+|---|---|---|---|
+| `signing.json` | `PredictionMarket` | `Bet` · `Claim` · `Withdraw` | `test/PredictionMarket.ts` |
+| `player-card-signing.json` | `PlayerCard` | `MintCard` | `test/PlayerCard.ts` (`-700`) |
+
+**테스트 안에 도메인·타입·사유 번호를 리터럴로 다시 적지 않는다** — 적는 순간
 `packages/shared` 가 혼자 바뀌어도 이 테스트는 초록인 채로 실서비스 서명만 깨진다.
 자세한 것은 [`packages/test-vectors/README.md`](../packages/test-vectors/README.md) 의
 "거울" 절을 읽어라.
