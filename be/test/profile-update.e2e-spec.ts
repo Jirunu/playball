@@ -134,6 +134,12 @@ describe('내 정보 수정 (e2e)', () => {
         address: A.address,
         email: A.email,
         phone: A.phone,
+        /*
+          🔴 **구단도 되돌린다** (S15P21A503-665). 이 칸을 빼면 앞 검사가 붙인 `'한화'` 가
+          뒤로 새어 나가, *"안 보낸 칸은 그대로 둔다"* 검사가 **이미 값이 있는 상태**를
+          전제하지 못하고 무엇을 증명하는지 모호해진다.
+        */
+        supportedTeam: null,
       },
     });
   });
@@ -168,6 +174,8 @@ describe('내 정보 수정 (e2e)', () => {
         phone: true,
         walletAddress: true,
         role: true,
+        // S15P21A503-665 — 구단을 바꾸고 지우는 검사가 DB 값을 직접 본다.
+        supportedTeam: true,
       },
     });
   }
@@ -326,6 +334,89 @@ describe('내 정보 수정 (e2e)', () => {
 
       expect(response.body).toMatchObject({ success: true });
       expect(asProfile(response).data).toBeInstanceOf(Object);
+    });
+  });
+
+  /*
+    응원 구단은 **이 DTO 에서 유일하게 `null` 이 유효한 칸**이다 (S15P21A503-665).
+    나머지 넷은 `NOT NULL` 이라 "안 보냄" 만 뜻이 있는데, 구단은 지울 수 있어야 한다.
+
+    🔴 **가르는 것은 Prisma 다.** `undefined` 인 칸은 UPDATE 에서 생략하고 `null` 은
+    명시적으로 쓴다. 서비스에 분기가 없으므로, 그 규칙이 정말 그런지를 검사가 대신 잠근다.
+  */
+  describe('응원 구단 — 바꾸기와 지우기', () => {
+    it('구단을 바꿀 수 있다', async () => {
+      const response = await patchMe({ supportedTeam: '한화' }, tokenA).expect(
+        200,
+      );
+
+      expect(asProfile(response).data.supportedTeam).toBe('한화');
+      await expect(readUser(A.loginId)).resolves.toMatchObject({
+        supportedTeam: '한화',
+      });
+    });
+
+    it('null 을 보내면 지워진다', async () => {
+      await patchMe({ supportedTeam: 'LG' }, tokenA).expect(200);
+
+      const response = await patchMe({ supportedTeam: null }, tokenA).expect(
+        200,
+      );
+
+      expect(asProfile(response).data.supportedTeam).toBeNull();
+      await expect(readUser(A.loginId)).resolves.toMatchObject({
+        supportedTeam: null,
+      });
+    });
+
+    /*
+      🔴 **이 검사가 진짜 감시다.** "null 로 지워진다" 만 보고 넘어가면, 보내지 않은 칸까지
+      함께 지워지는 구현도 그 검사를 통과한다 — 전화번호만 바꿨는데 구단이 사라지는
+      사고가 그것이다. 여기서 **이미 값이 있는 상태**를 만들어 두고 확인한다.
+    */
+    it('구단을 안 보내면 그대로 둔다 — 다른 칸만 바꿔도 사라지지 않는다', async () => {
+      await patchMe({ supportedTeam: 'KIA' }, tokenA).expect(200);
+
+      const response = await patchMe({ phone: '010-9999-9999' }, tokenA).expect(
+        200,
+      );
+
+      expect(asProfile(response).data).toMatchObject({
+        phone: '010-9999-9999',
+        supportedTeam: 'KIA',
+      });
+      await expect(readUser(A.loginId)).resolves.toMatchObject({
+        supportedTeam: 'KIA',
+      });
+    });
+
+    // DB 에 FK 도 CHECK 도 없어서 `@IsIn` 이 뚫리면 오타가 그대로 저장된다 (가입과 같다).
+    it('상수에 없는 구단 코드는 400 이고 구단은 그대로다', async () => {
+      await patchMe({ supportedTeam: 'SSG' }, tokenA).expect(200);
+
+      const response = await patchMe({ supportedTeam: '엘지' }, tokenA).expect(
+        400,
+      );
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+      await expect(readUser(A.loginId)).resolves.toMatchObject({
+        supportedTeam: 'SSG',
+      });
+    });
+
+    /*
+      **빈 문자열은 지움이 아니다.** 둘이 같아지면 화면이 빈 폼을 그대로 제출했을 때
+      구단이 조용히 지워진다 — 지움은 명시적 `null` 로만 가능해야 한다.
+    */
+    it('구단을 빈 문자열로 보내면 400 이다 — null 과 같지 않다', async () => {
+      await patchMe({ supportedTeam: 'NC' }, tokenA).expect(200);
+
+      const response = await patchMe({ supportedTeam: '' }, tokenA).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+      await expect(readUser(A.loginId)).resolves.toMatchObject({
+        supportedTeam: 'NC',
+      });
     });
   });
 
