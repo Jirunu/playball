@@ -26,7 +26,7 @@ export class QuestionIdParamDto {
     description:
       '질문 ID. 목록 응답의 `id` 를 그대로 쓴다. **목록에 없는 값은 400 이다.**',
     enum: CHATBOT_QUESTION_IDS,
-    example: 'charge-howto',
+    example: 'my-bets',
   })
   @IsIn(CHATBOT_QUESTION_IDS, {
     message: 'id 는 고정 질문 목록에 있는 값이어야 합니다.',

@@ -4,7 +4,7 @@
  *
  * ## 왜 테이블이 아니라 소스 상수인가
  *
- * 질문이 다섯 줄이고 운영자가 화면에서 고칠 일이 없다. 표를 만들면 마이그레이션·시드·관리
+ * 질문이 세 줄이고 운영자가 화면에서 고칠 일이 없다. 표를 만들면 마이그레이션·시드·관리
  * 화면이 딸려 오는데 **그 셋 중 무엇도 필요하지 않다.**
  *
  * ## 왜 FE 가 아니라 BE 에 있나
@@ -38,7 +38,6 @@ export interface ChatbotLink {
  * `routePaths.ts` 주석이 응모 상세를 *"자리표시"* 라고 적어 두었는데 **그 주석이 낡았다.**
  */
 const ROUTES = {
-  charge: '/charge',
   raffles: '/raffles',
   events: '/events',
   myBets: '/account/bets',
@@ -72,7 +71,7 @@ export const LIST_LINKS = {
  * 답변 하나에 붙일 수 있는 **항목 버튼의 최대 개수**.
  *
  * **5 인 이유** — KBO 정규 시즌 하루 편성이 5경기라 *"지금 열린 경기"* 가 그날 경기를
- * 통째로 담는다. 고정 질문 패널 자체가 버튼 5개짜리라 화면에서도 낯설지 않다.
+ * 통째로 담는다. **질문 개수와는 무관하다** (`-740` 이 질문을 셋으로 줄인 뒤에도 그대로다).
  *
  * 넘치면 잘라 내고 **목록 화면으로 가는 버튼을 하나 덧붙인다**(`toItemLinks`).
  */
@@ -129,7 +128,7 @@ export function toItemLinks(
 export { eventDetailPath, raffleDetailPath };
 
 /**
- * 답변을 DB 에서 만들어야 하는 질문의 id.
+ * 질문의 id. **전부 답변을 DB 에서 만든다.**
  *
  * 🔴 **이 유니온이 서비스의 답변 생성기 목록을 강제한다** (`Record<DataQuestionId, …>`).
  * 여기에 id 를 더하면서 생성기를 안 만들면 **컴파일이 깨진다** — *"목록에는 뜨는데 누르면
@@ -137,37 +136,26 @@ export { eventDetailPath, raffleDetailPath };
  */
 export type DataQuestionId = 'my-bets' | 'open-events' | 'open-raffles';
 
-/** 질문 공통 칸. `label` 은 **사용자가 묻는 말이라 반말**이다 — 답변은 존댓말. */
-interface ChatbotQuestionBase {
-  id: string;
+/**
+ * 고정 질문 하나. `label` 은 **사용자가 묻는 말이라 반말**이다 — 답변은 존댓말.
+ *
+ * ## 갈래가 없다 (S15P21A503-740)
+ *
+ * `-676` 때는 `static | data` 두 갈래였다. 상수 문장으로 답하는 이용 안내(충전·마일리지)가
+ * 있어서다. `-740` 이 그 둘을 지우면서 **남은 갈래가 하나뿐이라 판별자(`kind`)를 걷어냈다** —
+ * 값이 하나뿐인 판별자는 읽는 사람에게 **없는 갈래를 찾게 만들고**, 서비스에는 절대 참이
+ * 되지 않는 분기를 남긴다.
+ */
+export interface ChatbotQuestion {
+  id: DataQuestionId;
   label: string;
 }
 
 /**
- * 고정 질문 하나. **두 갈래다** (S15P21A503-676).
- *
- * | | `static` | `data` |
- * |---|---|---|
- * | 답변 | 이 파일의 상수 | 요청 시점에 DB 로 만든다 |
- * | 예 | 충전 안내 | 지금 열린 경기 |
- *
- * `-675` 때는 한 갈래뿐이라 가르지 않았다. 변형이 하나일 때 분기 구조를 먼저 만드는 것이
- * 루트 `CLAUDE.md` §2-2 가 금지하는 예상 기반 추상화라서다 — **둘이 된 지금 가른다.**
- */
-export type ChatbotQuestion =
-  | (ChatbotQuestionBase & {
-      kind: 'static';
-      answer: string;
-      /** **비어 있지 않다.** 안내형은 갈 곳이 있어서 만든 질문이다. */
-      links: ChatbotLink[];
-    })
-  | (ChatbotQuestionBase & { kind: 'data'; id: DataQuestionId });
-
-/**
  * 목록 응답의 순서가 곧 **화면 표시 순서**다.
  *
- * **안내형 둘이 앞에 온다.** 근거 문서 §4-3 의 표 순서이고 `-675` 가 이미 그렇게 냈다 —
- * 기존 두 줄의 위치를 흔들지 않는 것이 덤이다.
+ * **`-676` 이 낸 순서 그대로다.** 앞에 있던 이용 안내 둘(충전·마일리지)을 `-740` 이 지웠고,
+ * 남은 셋의 상대 순서는 흔들지 않았다 — 화면에 이미 익은 자리를 이유 없이 바꾸지 않는다.
  *
  * 🔴 **질문을 늘릴 때의 기준 둘** (근거 문서 §4-2).
  * ① 화면에 이미 보이는 것은 묻지 않는다 — `내 포인트 얼마야?` 는 `AppHeader` 가 상시로
@@ -176,30 +164,9 @@ export type ChatbotQuestion =
  *    서비스가 예측을 해 준다고 말하는 것이 된다(루트 `CLAUDE.md` §7).
  */
 export const CHATBOT_QUESTIONS: readonly ChatbotQuestion[] = [
-  {
-    kind: 'static',
-    id: 'charge-howto',
-    label: '포인트 어떻게 충전해?',
-    answer:
-      '포인트는 충전 화면에서 채울 수 있어요. 충전한 포인트로 경기 예측에 참여할 수 있어요.',
-    links: [{ label: '충전하러 가기', to: ROUTES.charge }],
-  },
-  {
-    kind: 'static',
-    id: 'mileage-usage',
-    label: '마일리지 어디에 써?',
-    /*
-      둘째 문장이 **적립 조건이 아니라 인출 여부**인 것은, 질문이 "어디에 써" 이고 포인트와
-      가장 헷갈리는 지점이 그것이기 때문이다. 마일리지는 응모에만 쓰이고 인출 경로가 없다
-      (`fe/docs/api/signup-mileage-grant.md` §2).
-    */
-    answer:
-      '마일리지는 응모 이벤트 참여에 쓸 수 있어요. 포인트와 달리 인출은 되지 않아요.',
-    links: [LIST_LINKS.raffles],
-  },
-  { kind: 'data', id: 'my-bets', label: '내가 건 베팅 어떻게 됐어?' },
-  { kind: 'data', id: 'open-events', label: '지금 열린 경기 뭐 있어?' },
-  { kind: 'data', id: 'open-raffles', label: '응모할 수 있는 거 있어?' },
+  { id: 'my-bets', label: '내가 건 베팅 어떻게 됐어?' },
+  { id: 'open-events', label: '지금 열린 경기 뭐 있어?' },
+  { id: 'open-raffles', label: '응모할 수 있는 거 있어?' },
 ];
 
 /**

@@ -86,8 +86,8 @@ export class ChatbotService {
    * 고정 질문 목록을 돌려준다.
    *
    * **답변은 싣지 않는다.** 화면이 질문을 눌렀을 때 그 질문의 답만 받아 가면 되고,
-   * 데이터형 답변은 사용자·시각에 따라 달라져 목록에 미리 담을 수 없다. 담으면 목록 한
-   * 번에 쿼리가 다섯 번 나가고 개인 데이터가 목록 응답으로 샌다.
+   * 답변은 사용자·시각에 따라 달라져 목록에 미리 담을 수 없다. 담으면 목록 한 번에 쿼리가
+   * 질문 수만큼 나가고 개인 데이터가 목록 응답으로 샌다.
    *
    * @returns 표시 순서대로 정렬된 질문 목록
    */
@@ -120,10 +120,6 @@ export class ChatbotService {
         HttpStatus.NOT_FOUND,
         '고정 질문을 찾을 수 없습니다.',
       );
-    }
-
-    if (question.kind === 'static') {
-      return { answer: question.answer, links: question.links };
     }
 
     return this.answerers[question.id](userId);
