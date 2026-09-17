@@ -9,6 +9,7 @@ import { configureApp } from '../src/bootstrap';
 import type { Env } from '../src/common/config/env.schema';
 import { ERROR_CODES } from '../src/common/errors/codes';
 import { PrismaService } from '../src/common/prisma/prisma.service';
+import { ClaimsService } from '../src/modules/claims/claims.service';
 import { handleClaimed, handleRefunded } from '../src/indexer/handlers/claim';
 import { hashPassword } from '../src/modules/auth/password';
 import { claimed, refunded } from './fixtures/chain-events';
@@ -182,11 +183,16 @@ describe('정산 수령 (e2e)', () => {
   /**
    * 이 파일이 만든 적립 기록·베팅·이벤트를 지운다.
    *
-   * **순서가 있다.** `bets` 의 외래 키가 `ON DELETE RESTRICT` 라 이벤트를 먼저 지울 수 없다.
+   * **순서가 있다.** `bets`·`claim_requests` 의 외래 키가 `ON DELETE RESTRICT` 라 이벤트를
+   * 먼저 지울 수 없다.
    * 적립 기록(S15P21A503-407)도 `bets` 를 참조하므로 베팅보다 먼저 지운다 — 이 파일이
    * 만든 베팅에 달린 것만 지워 다른 e2e 파일의 데이터를 건드리지 않는다.
    */
   async function removeEvents(): Promise<void> {
+    // 수령 접수도 이벤트를 참조한다 (S15P21A503-693). 베팅과 같은 이유로 먼저 지운다.
+    await prisma.claimRequest.deleteMany({
+      where: { walletAddress: MEMBER_ADDRESS },
+    });
     await prisma.mileageGrant.deleteMany({
       where: { bet: { walletAddress: MEMBER_ADDRESS } },
     });
@@ -513,16 +519,21 @@ describe('정산 수령 (e2e)', () => {
   // ─────────────────────────────────────────────────────────
 
   describe('POST /claims', () => {
-    it('202 접수증을 주고 claimTxHash 만 기록한다', async () => {
+    /**
+     * 🔴 **접수는 보내지 않는다** (S15P21A503-693). 전송이 워커로 옮겨가면서 접수 시점에는
+     * 트랜잭션이 없다 — 좌표가 `null` 인 것이 곧 *"아직 배출 안 됐다"* 다.
+     */
+    it('🔴 202 접수증의 좌표는 null 이고 해시도 아직 없다', async () => {
       const eventId = await placeSettledBet(SETTLED_EVENT);
       const body = await signIntent(eventId);
 
       const response = await post(CLAIMS_PATH, body).expect(202);
 
       const receipt = asSuccess(response).data;
-      expect(receipt).toMatchObject({ chainId: CHAIN_ID });
-      expect(receipt.txHash).toMatch(/^0x[0-9a-f]{64}$/);
-      expect(typeof receipt.nonce).toBe('string');
+      expect(receipt.chainId).toBeNull();
+      expect(receipt.txHash).toBeNull();
+      // 서명 논스를 그대로 돌려준다 — 릴레이어 계정 논스는 아직 배정 전이다.
+      expect(receipt.nonce).toBe(body.nonce);
 
       const bet = await prisma.bet.findUniqueOrThrow({
         where: {
@@ -530,9 +541,62 @@ describe('정산 수령 (e2e)', () => {
         },
         select: { claimTxHash: true, claimedAt: true },
       });
-      expect(bet.claimTxHash).toBe(receipt.txHash);
-      // 확정은 인덱서 몫이다. 접수만으로 찍히면 안 된다.
+      expect(bet.claimTxHash).toBeNull();
       expect(bet.claimedAt).toBeNull();
+    });
+
+    /**
+     * 🔴 **큐가 실제로 흐르는지를 실 DB 로 본다** (S15P21A503-693).
+     *
+     * 단위 스펙은 배출 판단을 보지만, 접수가 남긴 `claim_requests` 행을 배출기가 **정말
+     * 집어 가는지**는 같은 DB 를 거쳐야 안다.
+     */
+    it('🔴 배출 틱이 돌면 그 베팅에 claimTxHash 가 붙는다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      await post(CLAIMS_PATH, await signIntent(eventId)).expect(202);
+
+      const result = await app.get(ClaimsService).drainQueuedClaims();
+
+      expect(result).toMatchObject({ sent: 1, expired: 0 });
+      const bet = await prisma.bet.findUniqueOrThrow({
+        where: {
+          eventId_walletAddress: { eventId, walletAddress: MEMBER_ADDRESS },
+        },
+        select: { claimTxHash: true, claimedAt: true },
+      });
+      expect(bet.claimTxHash).toMatch(/^0x[0-9a-f]{64}$/);
+      // 확정은 인덱서 몫이다. 배출만으로 찍히면 안 된다.
+      expect(bet.claimedAt).toBeNull();
+    });
+
+    /**
+     * 🔴 **마감이 지나면 보내지 않는다.** 백엔드는 다시 서명할 수 없어, 보내 봐야
+     * 컨트랙트가 되돌리고 릴레이어 가스만 탄다. 접수를 끝내면 부분 유니크가 풀려
+     * 사용자가 새 서명으로 다시 접수할 수 있다.
+     */
+    it('🔴 마감이 지난 접수는 보내지 않고 끝낸다', async () => {
+      const eventId = await placeSettledBet(SETTLED_EVENT);
+      await post(CLAIMS_PATH, await signIntent(eventId)).expect(202);
+
+      const result = await app
+        .get(ClaimsService)
+        .drainQueuedClaims(new Date(Date.now() + 24 * 60 * 60 * 1000));
+
+      expect(result).toMatchObject({ sent: 0, expired: 1 });
+      const bet = await prisma.bet.findUniqueOrThrow({
+        where: {
+          eventId_walletAddress: { eventId, walletAddress: MEMBER_ADDRESS },
+        },
+        select: { claimTxHash: true },
+      });
+      expect(bet.claimTxHash).toBeNull();
+
+      const request = await prisma.claimRequest.findFirstOrThrow({
+        where: { eventId, walletAddress: MEMBER_ADDRESS },
+        select: { status: true, failReason: true },
+      });
+      expect(request.status).toBe('FAILED');
+      expect(request.failReason).toContain('서명 마감');
     });
 
     it('접수해도 잔액은 그대로다 — 확정 전이다', async () => {
@@ -1157,7 +1221,13 @@ describe('정산 수령 (e2e)', () => {
   });
 
   describe('GET /users/{userId}/claims/:eventId (확정 폴링)', () => {
-    it('접수 전후로 CLAIMABLE → CLAIMING → CLAIMED 로 바뀐다', async () => {
+    /**
+     * 🔴 **`ACCEPTED` 가 새로 생긴 칸이다** (S15P21A503-693).
+     *
+     * 큐 전환 전에는 `CLAIMABLE` 다음이 곧 `CLAIMING` 이었다 — 요청 안에서 즉시 보냈기
+     * 때문이다. 이제 접수와 전송 사이가 벌어지고, 화면은 그 구간에도 폴링해야 한다.
+     */
+    it('접수 전후로 CLAIMABLE → ACCEPTED → CLAIMING → CLAIMED 로 바뀐다', async () => {
       const eventId = await placeSettledBet(SETTLED_EVENT);
       const path = `${MY_CLAIMS_PATH}/${eventId.toString()}`;
 
@@ -1169,6 +1239,16 @@ describe('정산 수령 (e2e)', () => {
       });
 
       await post(CLAIMS_PATH, await signIntent(eventId)).expect(202);
+
+      // 접수만 된 구간. 아직 체인에 안 갔으므로 해시가 없다.
+      const accepted = await get(path).expect(200);
+      expect(asSuccess(accepted).data).toMatchObject({
+        claimStatus: 'ACCEPTED',
+        claimTxHash: null,
+        claimedAt: null,
+      });
+
+      await app.get(ClaimsService).drainQueuedClaims();
 
       const claiming = await get(path).expect(200);
       expect(asSuccess(claiming).data).toMatchObject({

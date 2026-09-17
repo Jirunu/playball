@@ -135,7 +135,10 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
   const canSkipSigning = import.meta.env.DEV && skipSigning
 
   const claim = state.kind === 'ready' ? state.claim : null
-  const isClaiming = claim?.claimStatus === 'CLAIMING'
+  // 🔴 `ACCEPTED`(접수됐지만 아직 안 보냄)를 함께 본다 (S15P21A503-693). 큐 전환으로
+  // 생긴 구간이라, 빼면 배출을 기다리는 동안 폴링이 멈추고 사용자가 버튼을 다시 누른다.
+  const isClaiming =
+    claim?.claimStatus === 'CLAIMING' || claim?.claimStatus === 'ACCEPTED'
 
   const load = useCallback(
     (signal?: AbortSignal) =>
@@ -351,7 +354,9 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
                   받을 것이 아직 남아 있을 때만 "(예정)" 이다. 미적중(0 P)에 붙이면 앞으로
                   들어올 돈이 있다는 뜻이 되고, 정산 전에는 금액 자리가 이미 그 말을 한다.
                 */}
-                {current.claimStatus === 'CLAIMABLE' || current.claimStatus === 'CLAIMING'
+                {current.claimStatus === 'CLAIMABLE' ||
+                current.claimStatus === 'ACCEPTED' ||
+                current.claimStatus === 'CLAIMING'
                   ? ' (예정)'
                   : ''}
               </dt>
@@ -494,6 +499,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
 const HEADINGS: Record<MyClaim['claimStatus'], string> = {
   PENDING_SETTLEMENT: '아직 결과를 기다리는 중입니다',
   CLAIMABLE: '수령할 수 있습니다',
+  ACCEPTED: '수령을 처리하고 있습니다',
   CLAIMING: '수령을 처리하고 있습니다',
   CLAIMED: '수령이 완료되었습니다',
   NOTHING_TO_CLAIM: '수령할 배당이 없습니다',
@@ -509,6 +515,10 @@ function describe(claim: MyClaim, view: { isDelayed: boolean; isRefund: boolean 
   switch (claim.claimStatus) {
     case 'PENDING_SETTLEMENT':
       return '경기 결과가 확정되면 수령할 수 있습니다. 확정 시점은 정해져 있지 않아 이 화면을 열어 두어도 자동으로 바뀌지 않습니다.'
+    case 'ACCEPTED':
+      // 🔴 `CLAIMING` 과 문구를 나눈다. 아직 체인에 보내기 전이라 "전송했다" 고 말하면
+      // 거짓이 되고, 사용자가 탐색기에서 해시를 찾으려 한다.
+      return '수령 요청을 접수했습니다. 곧 체인으로 전송됩니다.'
     case 'CLAIMABLE':
       return view.isRefund
         ? '취소된 경기입니다. 건 금액이 그대로 돌아옵니다. 지갑 서명으로 직접 수령합니다.'

@@ -4,7 +4,7 @@
  * 수령 확정(`claimedAt`)과 잔액 증액은 이 서비스가 하지 않는다 — 인덱서가 온체인 지급 로그를 보고 한다.
  */
 
-import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   BETTING_EVENT_STATUSES,
@@ -18,12 +18,14 @@ import { MAX_BIGINT } from '../../common/bigint-range';
 import {
   RELAYER_TX_PORT,
   RelayerTxError,
+  type RelayerTxFailure,
   type RelayerTxPort,
 } from '../../clients/chain/relayer-tx.port';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { Prisma } from '../../generated/prisma/client';
 import {
   buildClaimDomain,
   buildClaimSigningPayload,
@@ -43,6 +45,47 @@ import type {
   MyClaimItemDto,
   MyClaimsPageDto,
 } from './dto/my-claims.response.dto';
+
+/**
+ * `claim_requests.status` 의 값 (S15P21A503-693).
+ *
+ * 🔴 **`@app/shared` 에 올리지 않는다.** 화면이 보는 수령 상태는 `claim-status.ts` 가
+ * 계산하는 파생값이고, 이 값은 큐의 내부 상태다 — 둘을 섞으면 저장값과 파생값의 경계가
+ * 흐려진다. 그 판단은 `CLAIM_STATUSES` 주석이 이미 적어 뒀다.
+ */
+const CLAIM_REQUEST_ACCEPTED = 'ACCEPTED';
+const CLAIM_REQUEST_SENT = 'SENT';
+const CLAIM_REQUEST_FAILED = 'FAILED';
+
+/**
+ * 🔴 **체인에 아무것도 안 갔음이 확실한** 전송 실패 (S15P21A503-693).
+ *
+ * `withdrawals.service.ts` 의 같은 이름 목록과 값이 같다. 합치지 않은 것은 그 파일이
+ * `modules/point-transactions` 라 **모듈 간 직접 import 를 `depcruise` 가 막기** 때문이고,
+ * 공용으로 올리려면 `ChainTxFailure` 소비 규칙 전체를 한 자리로 모으는 별도 결정이
+ * 필요하다. 지금은 값이 둘 다 두 개뿐이라 복제 비용이 작다.
+ *
+ * ⚠️ **`UNKNOWN` 을 넣지 마라.** 갔는지 모르는 것을 실패로 끝내면 실제로 성사된 수령을
+ * 놓친다 (S15P21A503-442).
+ */
+const RESTORE_ON: ReadonlySet<RelayerTxFailure> = new Set([
+  'REVERTED',
+  'INSUFFICIENT_GAS_FUNDS',
+]);
+
+/** {@link ClaimsService.drainQueuedClaims} 의 한 틱 결과 (S15P21A503-693). */
+export interface ClaimDrainResult {
+  /** 후보로 집은 건수 */
+  scanned: number;
+  /** 릴레이어로 내보낸 건수 */
+  sent: number;
+  /** 서명 마감이 지나 보내지 않고 끝낸 건수 */
+  expired: number;
+}
+
+/** 서명 마감이 지나 배출하지 못한 접수의 사유 (S15P21A503-693). */
+const SIGNATURE_EXPIRED_REASON =
+  '서명 마감이 지나 전송하지 못했습니다. 다시 요청해 주세요.';
 
 const CONFIRMED = BET_STATUSES[1];
 const REJECTED = BET_STATUSES[2];
@@ -113,6 +156,11 @@ export class ClaimsService {
   /** 서명 도메인. 배포마다 바뀌지 않으므로 기동 시 한 번 만든다. */
   private readonly domain: Eip712Domain;
 
+  private readonly logger = new Logger(ClaimsService.name);
+
+  /** 한 배출 틱이 다룰 최대 건수 (S15P21A503-693, 완료 기준 ②) */
+  private readonly sendBatchSize: number;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(RELAYER_TX_PORT) private readonly relayerTx: RelayerTxPort,
@@ -122,6 +170,7 @@ export class ClaimsService {
       config.get('CHAIN_ID', { infer: true }),
       config.get('CHAIN_MARKET_ADDRESS', { infer: true }),
     );
+    this.sendBatchSize = config.get('CLAIM_SEND_BATCH_SIZE', { infer: true });
   }
 
   /**
@@ -163,7 +212,12 @@ export class ClaimsService {
   }
 
   /**
-   * 서명된 수령을 릴레이어로 **개별** 전송한다 (Slice 1.7.1, 완료 기준 ②).
+   * 서명된 수령을 **접수만** 한다. 전송은 워커가 한다 (S15P21A503-693).
+   *
+   * 예전에는 이 자리에서 `claimFor` 를 보냈다. 그러면 동시 사용자 수만큼 전송이 한꺼번에
+   * 나가고, 백오프를 넣어도 그 대기가 **그대로 HTTP 응답 지연**이 된다.
+   *
+   * (원래 설명: 서명된 수령을 릴레이어로 개별 전송한다 — Slice 1.7.1, 완료 기준 ②)
    *
    * ## 이 메서드가 DB 에 쓰는 것은 `claimTxHash` 하나뿐이다
    *
@@ -215,38 +269,53 @@ export class ClaimsService {
       );
     }
 
-    let sent;
+    // 🔴 **여기서 보내지 않는다** (S15P21A503-693). 접수까지가 요청의 몫이고, 전송은
+    // `claim-send.worker.ts` 가 배출한다. 인출이 609 에서 같은 전환을 했다.
+    //
+    // ⚠️ 부분 유니크(`claim_requests_event_wallet_pending_unique`)가 **미결 접수를 하나로
+    // 묶는다.** 없으면 접수 둘이 쌓여 배출기가 같은 수령을 두 번 보낸다 — 예전에는 요청
+    // 안에서 즉시 보내 구조적으로 불가능했던 일이다.
     try {
-      sent = await this.relayerTx.claimFor({
-        eventId: BigInt(claimable.chainEventId),
-        bettor: user.walletAddress,
-        nonce: request.nonce,
-        deadline: new Date(request.deadline * 1000),
-        signature: request.signature,
+      await this.prisma.claimRequest.create({
+        data: {
+          eventId: claimable.eventDbId,
+          walletAddress: user.walletAddress,
+          userId: BigInt(user.userId),
+          signature: request.signature,
+          nonce: request.nonce,
+          deadline: new Date(request.deadline * 1000),
+          status: CLAIM_REQUEST_ACCEPTED,
+        },
+        select: { id: true },
       });
     } catch (cause) {
-      throw toChainError(cause);
+      throw this.toAcceptError(cause);
     }
 
-    // 전송에 성공한 뒤에만 쓴다. 실패한 요청의 해시를 남기면 화면이 영영 "처리 중" 이 된다.
-    //
-    // `claimedAt: null` 조건을 함께 건다. 이 사이에 인덱서가 확정을 마쳤다면 그 행은
-    // 건드리지 않는다 — 확정된 건의 해시를 접수 해시로 덮으면 **실제로 성사된 트랜잭션이
-    // 무엇이었는지 잃는다.**
-    await this.prisma.bet.updateMany({
-      where: {
-        eventId: claimable.eventDbId,
-        walletAddress: user.walletAddress,
-        claimedAt: null,
-      },
-      data: { claimTxHash: sent.txHash },
-    });
+    // 아직 보내지 않았으므로 좌표가 없다. 화면은 이 값을 쓰지 않고 곧바로 조회를 다시
+    // 부른다 — 그 조회가 `ACCEPTED` 를 돌려준다.
+    return { chainId: null, txHash: null, nonce: request.nonce };
+  }
 
-    return {
-      chainId: sent.chainId,
-      txHash: sent.txHash,
-      nonce: sent.nonce.toString(),
-    };
+  /**
+   * 접수 INSERT 가 부분 유니크에 걸렸을 때 409 로 옮긴다 (S15P21A503-693).
+   *
+   * 🔴 **이미 접수된 수령을 또 접수하는 것은 사용자 실수가 아니라 중복 요청이다.**
+   * 큐에 둘이 쌓이면 배출기가 두 번 보내고, 릴레이어 가스를 두 번 태운 뒤 둘 다
+   * *"처리 중"* 으로 보인다. 인출이 논스 UNIQUE 로 같은 것을 막는다(S15P21A503-446).
+   */
+  private toAcceptError(cause: unknown): unknown {
+    if (
+      cause instanceof Prisma.PrismaClientKnownRequestError &&
+      cause.code === 'P2002'
+    ) {
+      return new AppException(
+        ERROR_CODES.CLAIM_ALREADY_REQUESTED,
+        HttpStatus.CONFLICT,
+        '이미 접수된 수령입니다. 잠시 후 상태를 확인해 주세요.',
+      );
+    }
+    return cause;
   }
 
   /**
@@ -285,8 +354,17 @@ export class ClaimsService {
       this.computeHitStats(userId),
     ]);
 
+    // 🔴 접수는 `claim_requests` 에 있고 조회는 `bets` 를 읽는다 — 관계로 물리지 못해
+    // 한 번 더 읽는다. 지갑이 고정이라 이벤트 목록만 좁히면 된다.
+    //
+    // 페이지 단위로 한 번이라 N+1 이 아니다.
+    const pending = await this.findPendingClaimRequests(
+      user.walletAddress,
+      rows.map((row) => row.eventId),
+    );
+
     return {
-      items: rows.map(toClaimItem),
+      items: rows.map((row) => toClaimItem(row, pending.get(row.eventId))),
       page,
       size,
       totalElements,
@@ -363,6 +441,198 @@ export class ClaimsService {
    * @returns 수령 현황 한 건
    * @throws {AppException} 404 NOT_FOUND 그 경기에 확정된 내 베팅이 없을 때
    */
+  /**
+   * 접수만 된 수령을 릴레이어로 배출한다 (S15P21A503-693).
+   *
+   * ## 🔴 인출(609)과 같은 제약, 다른 뒤처리
+   *
+   * 사용자 서명의 `deadline` 이 10분이고 **백엔드는 다시 서명할 수 없다.** 그래서 마감
+   * 안에 보내거나, 지났으면 보내지 않고 접수를 끝낸다 — 보내 봐야 컨트랙트가 되돌리고
+   * 릴레이어 가스만 탄다.
+   *
+   * ⚠️ **인출과 달리 풀어 줄 예약이 없다.** 수령은 접수가 잔액을 잠그지 않는다. 만료는
+   * 접수 줄을 `FAILED` 로 끝내는 것으로 충분하고, 그러면 부분 유니크가 풀려 사용자가
+   * 새 서명으로 다시 접수할 수 있다.
+   *
+   * ## 복구 루틴이 없다는 뜻
+   *
+   * 인출에는 `recoverStrandedWithdrawals` 가 있어 경합을 따져야 했다. 수령에는 그런
+   * 루틴이 없다 — 대신 **불확실 실패를 그대로 두면** 다음 틱이 다시 집고, 마감이 지나면
+   * 만료로 정리된다. **마감 자체가 상한**이다.
+   *
+   * @param now 기준 시각 (테스트 주입점)
+   * @returns 훑은 건수와 전송·만료 건수
+   */
+  async drainQueuedClaims(now: Date = new Date()): Promise<ClaimDrainResult> {
+    const result: ClaimDrainResult = { scanned: 0, sent: 0, expired: 0 };
+
+    const rows = await this.prisma.claimRequest.findMany({
+      where: { status: CLAIM_REQUEST_ACCEPTED },
+      // 마감이 임박한 것부터. 늦게 접수됐어도 먼저 죽을 것을 먼저 보낸다.
+      orderBy: { deadline: 'asc' },
+      take: this.sendBatchSize,
+      select: {
+        id: true,
+        eventId: true,
+        walletAddress: true,
+        signature: true,
+        nonce: true,
+        deadline: true,
+        event: { select: { chainEventId: true } },
+      },
+    });
+
+    for (const row of rows) {
+      result.scanned += 1;
+
+      if (row.deadline.getTime() <= now.getTime()) {
+        await this.finishRequest(
+          row.id,
+          CLAIM_REQUEST_FAILED,
+          SIGNATURE_EXPIRED_REASON,
+        );
+        result.expired += 1;
+        continue;
+      }
+
+      // 정산 전 이벤트는 온체인 번호가 없다. 접수 때 `loadClaimable` 이 걸렀지만,
+      // 그 사이 상태가 바뀔 수 있으므로 여기서도 보낸 뒤 실패하지 않게 막는다.
+      if (row.event.chainEventId === null) {
+        this.logger.warn(
+          `수령 배출 건너뜀 — 온체인 이벤트 번호가 없다 claimRequestId=${row.id.toString()}`,
+        );
+        continue;
+      }
+
+      if (await this.sendQueuedClaim(row, row.event.chainEventId)) {
+        result.sent += 1;
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * 배출 한 건을 보낸다. **던지지 않는다** — 한 줄의 실패가 나머지 배출을 막으면 안 된다.
+   *
+   * 🔴 **성공하면 두 곳을 쓴다.** 접수 줄을 `SENT` 로 끝내고, `bets.claimTxHash` 에 해시를
+   * 남긴다. 후자가 화면의 `CLAIMING` 판정 재료다.
+   *
+   * `claimedAt: null` 조건을 함께 건다 — 그 사이 인덱서가 확정을 마쳤다면 그 행은 건드리지
+   * 않는다. 확정된 건의 해시를 접수 해시로 덮으면 **실제로 성사된 트랜잭션이 무엇이었는지
+   * 잃는다.** (요청 경로에 있던 판단을 그대로 옮겼다.)
+   *
+   * @returns 보냈으면 `true`
+   */
+  private async sendQueuedClaim(
+    row: {
+      id: bigint;
+      eventId: bigint;
+      walletAddress: string;
+      signature: string;
+      nonce: string;
+      deadline: Date;
+    },
+    chainEventId: string,
+  ): Promise<boolean> {
+    let sent;
+    try {
+      sent = await this.relayerTx.claimFor({
+        eventId: BigInt(chainEventId),
+        bettor: row.walletAddress,
+        nonce: row.nonce,
+        deadline: row.deadline,
+        signature: row.signature,
+      });
+    } catch (cause) {
+      // 🔴 확정 실패만 끝낸다. "갔는지 모른다" 는 그대로 둬야 다음 틱이 다시 보고,
+      // 마감이 지나면 만료로 정리된다 — 여기서 끝내면 실제로 나간 수령을 놓친다.
+      if (cause instanceof RelayerTxError && RESTORE_ON.has(cause.failure)) {
+        await this.finishRequest(
+          row.id,
+          CLAIM_REQUEST_FAILED,
+          cause.detail ?? '체인이 수령 요청을 거절했습니다.',
+        );
+      } else {
+        this.logger.warn(
+          `수령 배출 보류 — 전송 결과 불명 claimRequestId=${row.id.toString()} ` +
+            `${String(cause)}`,
+        );
+      }
+      return false;
+    }
+
+    await this.prisma.bet.updateMany({
+      where: {
+        eventId: row.eventId,
+        walletAddress: row.walletAddress,
+        claimedAt: null,
+      },
+      data: { claimTxHash: sent.txHash },
+    });
+
+    await this.finishRequest(row.id, CLAIM_REQUEST_SENT, null, sent);
+    return true;
+  }
+
+  /**
+   * 접수 줄을 끝낸다. 실패해도 던지지 않는다 — 나머지 배출을 막지 않기 위해서다.
+   *
+   * ⚠️ 기록이 실패하면 그 줄은 `ACCEPTED` 로 남아 다음 틱이 다시 집는다. 이미 보낸
+   * 뒤라면 두 번째 전송은 컨트랙트 논스 비트맵이 막는다 — **전송이 중복돼도 수령이
+   * 두 번 되지는 않는다.**
+   */
+  private async finishRequest(
+    id: bigint,
+    status: string,
+    failReason: string | null,
+    sent?: { chainId: number; txHash: string },
+  ): Promise<void> {
+    await this.prisma.claimRequest
+      .update({
+        where: { id },
+        data: {
+          status,
+          failReason,
+          ...(sent === undefined
+            ? {}
+            : { chainId: sent.chainId, txHash: sent.txHash }),
+        },
+        select: { id: true },
+      })
+      .catch((error: unknown) => {
+        this.logger.warn(
+          `수령 접수 상태 기록 실패 — claimRequestId=${id.toString()} ${String(error)}`,
+        );
+      });
+  }
+
+  /**
+   * 그 지갑의 **미결** 수령 접수를 이벤트별로 모은다 (S15P21A503-693).
+   *
+   * 부분 유니크(`claim_requests_event_wallet_pending_unique`)가 `ACCEPTED` 에만 걸려
+   * 있어 이벤트당 최대 하나다 — 그래서 `Map` 으로 충분하다.
+   *
+   * @returns eventId → 접수 상태
+   */
+  private async findPendingClaimRequests(
+    walletAddress: string,
+    eventIds: readonly bigint[],
+  ): Promise<Map<bigint, string>> {
+    if (eventIds.length === 0) return new Map();
+
+    const rows = await this.prisma.claimRequest.findMany({
+      where: {
+        walletAddress,
+        status: CLAIM_REQUEST_ACCEPTED,
+        eventId: { in: [...eventIds] },
+      },
+      select: { eventId: true, status: true },
+    });
+
+    return new Map(rows.map((row) => [row.eventId, row.status]));
+  }
+
   async getMyClaim(
     user: AuthenticatedUser,
     rawEventId: string,
@@ -383,7 +653,13 @@ export class ClaimsService {
     // 남의 건도, 참여하지 않은 경기도 같은 404 다 — 존재 여부를 흘리지 않는다.
     if (row === null || row.status !== CONFIRMED) throw notFound();
 
-    return toClaimItem(row);
+    // 화면이 접수 직후 이 조회를 폴링한다 — 접수를 안 보면 방금 누른 것이 `CLAIMABLE`
+    // 로 보여 사용자가 두 번 누른다 (S15P21A503-693).
+    const pending = await this.findPendingClaimRequests(user.walletAddress, [
+      eventId,
+    ]);
+
+    return toClaimItem(row, pending.get(eventId));
   }
 
   /**
@@ -492,30 +768,39 @@ export class ClaimsService {
 }
 
 /** 조회 행을 응답 항목으로 옮긴다. 목록과 단건이 같은 함수를 쓴다. */
-function toClaimItem(row: {
-  eventId: bigint;
-  optionIndex: number;
-  amount: bigint;
-  payoutAmount: bigint | null;
-  claimedAt: Date | null;
-  claimTxHash: string | null;
-  status: string;
-  createdAt: Date;
-  txHash: string | null;
-  chainId: number | null;
-  failReason: string | null;
-  event: {
-    title: string;
+function toClaimItem(
+  row: {
+    eventId: bigint;
+    optionIndex: number;
+    amount: bigint;
+    payoutAmount: bigint | null;
+    claimedAt: Date | null;
+    claimTxHash: string | null;
     status: string;
-    winningOptionIndex: number | null;
-    settledAt: Date | null;
-    totalPool: bigint | null;
-    winnerPool: bigint | null;
-    rake: bigint | null;
-    options: { optionIndex: number; label: string }[];
-  };
-  mileageGrant: { amount: bigint } | null;
-}): MyClaimItemDto {
+    createdAt: Date;
+    txHash: string | null;
+    chainId: number | null;
+    failReason: string | null;
+    event: {
+      title: string;
+      status: string;
+      winningOptionIndex: number | null;
+      settledAt: Date | null;
+      totalPool: bigint | null;
+      winnerPool: bigint | null;
+      rake: bigint | null;
+      options: { optionIndex: number; label: string }[];
+    };
+    mileageGrant: { amount: bigint } | null;
+  },
+  /**
+   * 그 (이벤트, 지갑) 의 미결 수령 접수 상태 (S15P21A503-693).
+   *
+   * 조회가 `bets` 를 읽는데 접수는 `claim_requests` 에 있어, 관계로 물리지 못하고
+   * 호출자가 따로 읽어 넘긴다. 없으면 `undefined` 이고 판정은 예전과 같아진다.
+   */
+  activeClaimRequestStatus?: string | null,
+): MyClaimItemDto {
   const option = row.event.options.find(
     (candidate) => candidate.optionIndex === row.optionIndex,
   );
@@ -545,7 +830,10 @@ function toClaimItem(row: {
     mileageAmount: row.mileageGrant?.amount.toString() ?? null,
     // 체결되지 않은 건은 수령 판정을 하지 않는다 (S15P21A503-205). `resolveClaimStatus` 는
     // `payoutAmount === null` 을 "정산 전" 으로 읽는데, 거절된 건에는 정산될 것이 없다.
-    claimStatus: row.status === CONFIRMED ? resolveClaimStatus(row) : null,
+    claimStatus:
+      row.status === CONFIRMED
+        ? resolveClaimStatus({ ...row, activeClaimRequestStatus })
+        : null,
     claimedAt: row.claimedAt?.toISOString() ?? null,
     claimTxHash: row.claimTxHash,
     betStatus: row.status as MyClaimItemDto['betStatus'],
@@ -592,38 +880,5 @@ function notFound(): AppException {
     ERROR_CODES.NOT_FOUND,
     HttpStatus.NOT_FOUND,
     '수령할 참여 내역을 찾을 수 없습니다.',
-  );
-}
-
-/**
- * 릴레이어 전송 실패를 응답으로 옮긴다.
- *
- * **`REVERTED` 를 409 로 답한다.** 관리자 확정·취소(S15P21A503-191)가 같은 자리에서 422 를
- * 쓴 것과 다른데, 되돌아오는 이유의 성질이 다르기 때문이다 — 확정은 잘못된 선택지 번호처럼
- * *요청 값* 이 틀려서 거절될 수 있지만, 수령은 서명·만료를 이미 앞에서 검증했으므로 여기까지
- * 오는 것은 사실상 **리소스 상태**뿐이다(정산 프로젝션과의 짧은 시차, 두 번 눌러 걸린
- * `AlreadyClaimed`). `api_convention` §2 의 *"리소스 상태 때문이면 409"* 를 따른다.
- * 화면이 할 일도 목록 새로고침 하나다.
- *
- * @param cause 릴레이어가 던진 오류
- * @returns 옮겨 담은 예외. 릴레이어 오류가 아니면 원래 오류를 그대로 돌려준다
- */
-function toChainError(cause: unknown): unknown {
-  if (!(cause instanceof RelayerTxError)) return cause;
-
-  if (cause.failure === 'REVERTED') {
-    return new AppException(
-      ERROR_CODES.CLAIM_CHAIN_REJECTED,
-      HttpStatus.CONFLICT,
-      '체인이 수령 요청을 거절했습니다.',
-      { failure: cause.failure, detail: cause.detail },
-    );
-  }
-
-  return new AppException(
-    ERROR_CODES.CHAIN_SEND_FAILED,
-    HttpStatus.BAD_GATEWAY,
-    '체인에 요청을 보내지 못했습니다.',
-    { failure: cause.failure },
   );
 }

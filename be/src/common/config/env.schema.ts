@@ -395,6 +395,15 @@ export const envSchema = z
      * 🔴 **서명 마감이 10분이다.** 이 값이 그에 비해 크면 접수가 마감을 넘겨 죽는다 —
      * 사용자가 다시 서명해야 한다. 초 단위로 둔다.
      */
+    /**
+     * 접수된 수령을 릴레이어로 배출하는 주기 (ms, S15P21A503-693).
+     *
+     * 🔴 인출과 같은 이유로 초 단위다 — 사용자 서명의 마감이 10분이라, 이 값이 크면
+     * 접수가 마감을 넘겨 죽고 사용자가 다시 서명해야 한다.
+     */
+    CLAIM_SEND_POLL_MS: z.coerce.number().int().min(1000).default(3000),
+    /** 한 배출 틱이 다룰 최대 수령 건수. 체인으로 나가는 속도를 이 값이 정한다 */
+    CLAIM_SEND_BATCH_SIZE: z.coerce.number().int().min(1).default(20),
     WITHDRAW_SEND_POLL_MS: z.coerce.number().int().min(1000).default(3000),
     /** 한 배출 틱이 다룰 최대 건수. 체인으로 나가는 속도를 이 값이 정한다 */
     WITHDRAW_SEND_BATCH_SIZE: z.coerce.number().int().min(1).default(20),

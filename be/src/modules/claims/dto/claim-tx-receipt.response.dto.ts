@@ -22,23 +22,32 @@ import { ApiProperty } from '@nestjs/swagger';
  */
 export class ClaimTxReceiptDto {
   @ApiProperty({
-    description: '트랜잭션을 보낸 체인 ID. 로컬 하드햇은 31337 이다.',
+    description:
+      '트랜잭션을 보낸 체인 ID. 로컬 하드햇은 31337 이다. ' +
+      '🔴 **접수 시점에는 `null` 이다** (S15P21A503-693) — 아직 보내지 않았기 때문이다. ' +
+      '전송 뒤 값은 수령 현황 조회로 확인한다.',
+    nullable: true,
     example: 31337,
   })
-  chainId!: number;
+  chainId!: number | null;
 
   @ApiProperty({
     description:
-      '트랜잭션 해시. **영수증이 아니라 접수증이다** — 수령 성사 여부는 인덱서가 로그로 확인한다. ' +
-      '이 값은 `bets.claimTxHash` 에도 기록되어, 확정이 오래 걸릴 때 체인에 직접 물어볼 단서가 된다.',
+      '트랜잭션 해시. **영수증이 아니라 접수증이다** — 수령 성사 여부는 인덱서가 로그로 확인한다.\n\n' +
+      '🔴 **접수 시점에는 `null` 이다** (S15P21A503-693). 전송을 워커가 배출하므로 요청이 ' +
+      '끝나는 시점에는 트랜잭션이 아직 없다. 값이 채워지면 `bets.claimTxHash` 에도 기록되고, ' +
+      '화면은 수령 현황 조회의 `claimStatus` 로 진행을 본다 — `ACCEPTED`(대기) → ' +
+      '`CLAIMING`(전송됨) → `CLAIMED`(확정).',
+    nullable: true,
     example: '0x' + 'a'.repeat(64),
   })
-  txHash!: string;
+  txHash!: string | null;
 
   @ApiProperty({
     description:
       '이 트랜잭션에 배정된 **계정 논스**. 갇힌 트랜잭션을 되짚을 때 쓴다. ' +
-      '⚠️ 요청에 실은 서명 논스(비트맵 논스)와 다른 값이다 — 이쪽은 릴레이어 계정의 전송 순번이다. ' +
+      '⚠️ S15P21A503-693 이후 **접수 시점에는 요청에 실린 서명 논스를 그대로 돌려준다** — ' +
+      '릴레이어 계정 논스는 아직 배정되지 않았기 때문이다. ' +
       '**문자열이다** — 프론트 파서가 `string` 으로 검증한다.',
     example: '7',
   })

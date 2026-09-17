@@ -7,6 +7,7 @@
 import { Module } from '@nestjs/common';
 import { RelayerTxModule } from '../../clients/chain/relayer-tx.module';
 import { PrismaModule } from '../../common/prisma/prisma.module';
+import { ClaimSendScheduler } from './claim-send.scheduler';
 import { ClaimsController } from './claims.controller';
 import { ClaimsService } from './claims.service';
 import { MyClaimsController } from './my-claims.controller';
@@ -32,6 +33,6 @@ import { MyClaimsController } from './my-claims.controller';
   imports: [PrismaModule, RelayerTxModule],
   // 컨트롤러가 둘이고 도메인은 하나다. 경로 접두사로 나뉜다 — `/claims` 와 `/users/{userId}/claims`.
   controllers: [ClaimsController, MyClaimsController],
-  providers: [ClaimsService],
+  providers: [ClaimsService, ClaimSendScheduler],
 })
 export class ClaimsModule {}
