@@ -166,6 +166,7 @@ model User {
   claimRequests        ClaimRequest[]
   consents             UserConsent[]
   eventComments        EventComment[]
+  nftMints             NftMint[]
 
   @@map("users")
 }
@@ -1142,4 +1143,98 @@ model EventComment {
   // 그 이벤트의 댓글을 더 많이 훑는다. 조건 없이 최신 50행만 읽고 앱에서 거른다.
   @@index([eventId, id(sort: Desc)])
   @@map("event_comments")
+}
+
+// ─────────────────────────────────────────────────────────────
+// 17. nft_mints — DB 원본 + 인덱서 연결 (혼합형)
+// ─────────────────────────────────────────────────────────────
+
+/// NFT 카드 발행 파이프라인 (S15P21A503-715, [ADR-0014](../../docs/adr/0014-nft-image-pin-on-mint.md)).
+///
+/// ## 이 표는 되돌릴 수 있는 것과 없는 것의 경계다
+///
+/// ```text
+/// ① 진행 중 행 확인
+///       ↓
+/// ② Pinata 업로드          여기까지는 되돌릴 수 있다 (unpin)
+///       ↓
+/// ③ imageCid 기록          🔴 관문. 아래 부분 유니크 인덱스가 1인 1민팅을 강제
+///       ↓
+/// ④ 실패하면 unpin
+///       ↓
+/// ⑤ 체인 전송              여기부터 되돌릴 수 없다
+/// ```
+///
+/// ## 🔴 1회 제한의 기준은 **행의 존재가 아니라 `imageCid` 의 존재**다
+///
+/// Prisma 가 **부분 유니크를 표현하지 못해** 마이그레이션 SQL 에 직접 썼다
+/// (`nft_mints_user_pinned_unique`, `WHERE "imageCid" IS NOT NULL`).
+/// `claim_requests` 의 미결 접수 유니크(S15P21A503-693)와 같은 방식이다.
+///
+/// `userId @unique` 로 하면 **생성 재시도가 불가능해진다** — 생성 실패·폐기·만료로 행은
+/// 여러 개 생기고, 사용자는 핀 전이면 몇 번이든 다시 시도할 수 있어야 한다.
+/// ADR-0014 가 그것을 대안 F 로 기각했다.
+///
+/// ## ⚠️ 이 표는 `Bytes` 를 쓰는 **첫 모델**이다
+///
+/// `sourceImage` · `generatedImage` 가 Postgres `bytea` 이고 이미지 하나가 수 MB 다.
+/// **Prisma 는 `select` 를 주지 않으면 모든 컬럼을 가져온다** — 목록 조회에서 무심코
+/// 읽으면 이미지가 통째로 딸려 온다. 조회하는 쪽이 `select` 를 반드시 명시한다.
+model NftMint {
+  id     BigInt @id @default(autoincrement())
+  userId BigInt
+
+  /// 사용자가 올린 원본 사진. 🔴 **생성 성공 즉시 `NULL` 로 비운다** (ADR-0014 §결정).
+  /// 얼굴 사진이라 파기 요구가 성립하는 데이터다. 생성이 실패하면 재시도를 위해 남는다.
+  sourceImage    Bytes?
+  /// AI 가 재생성한 이미지. 30분 안에 결정하지 않으면 폐기하고, 민팅이 확정되면 비운다.
+  generatedImage Bytes?
+
+  /// 🔴 **관문.** 채워지는 순간 이 사용자의 발행이 잠긴다. 값은 `ipfs://` 접두사 없는 CID 다.
+  imageCid     String? @db.VarChar(100)
+  /// Pinata 파일 id. ⚠️ **삭제에 필요하다 — CID 로는 Pinata 파일을 지울 수 없다**
+  /// (`pinata_integration.md` §3). 이 값이 없으면 경합 정리도, 한도(500개) 관리도 못 한다.
+  pinataFileId String? @db.VarChar(64)
+
+  /// GENERATING → DECIDING → MINTING → MINTED / FAILED.
+  ///
+  /// ⚠️ **잠정이다.** ADR-0014 가 `DECIDING`·`MINTING` 을, ADR-0016 이 `FAILED` 를 못 박았고
+  /// 나머지는 이 티켓이 채웠다. 상수 정의와 전이 로직은 파이프라인 티켓이 만든다.
+  ///
+  /// 🔴 만료 배치는 **`DECIDING` 만** 지워야 한다. `MINTING` 으로 넘어간 행을 30분 경계에서
+  /// 건드리면 파이프라인이 중간에 손을 잃는다 (ADR-0014 §결과).
+  status String @db.VarChar(20)
+
+  /// 발행 비용의 **차감 시점 스냅샷** ([ADR-0016](../../docs/adr/0016-nft-mint-mileage-deduction.md) §결정 1).
+  /// 상수를 나중에 바꿔도 과거 차감액이 왜곡되지 않게 한다 — `mileage_grants.amount` 와 같은 이유다.
+  /// 차감은 ③ 관문과 **같은 트랜잭션**에서 일어난다. 구현은 후속 티켓.
+  spentMileage BigInt?
+
+  /// 체인이 정해 주는 토큰 번호. **1부터 순차이고 0 을 쓰지 않는다** (ADR-0015 §부수 확정).
+  /// 워커는 `txHash` 까지만 알고, 이 값은 채굴돼야 정해지므로 **인덱서가 채운다**(ADR-0002).
+  tokenId BigInt?
+
+  // 프로젝션 공통 4종 — 체인 전송 뒤 인덱서가 채운다.
+  chainId     Int?
+  txHash      String? @db.VarChar(66)
+  logIndex    Int?
+  blockNumber BigInt?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  // 🔴 **`onDelete: Cascade` 다. 관례(`Restrict`)에서 벗어나므로 근거를 남긴다.**
+  //
+  // `UserConsent.user` · `EventComment.user` 와 같은 이유다 — **e2e 42개 파일이
+  // `prisma.user.deleteMany` 로 사용자를 직접 지운다.** 기본값이면 발행 파이프라인을 태운
+  // 스펙이 전부 FK 위반으로 깨진다. `UserConsent` 주석이 *"같은 함정을 다시 만난다"* 로
+  // 예고한 경우다.
+  //
+  // ⚠️ **대가가 있다.** 행이 사라지면 `pinataFileId` 도 사라져 **그 핀을 영영 정리할 수
+  // 없다**(무료 한도 500개). 운영에 사용자 삭제 경로가 생기면 그때 다시 봐야 한다.
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// 인덱서가 `Transfer(0x0 → 사용자, tokenId)` 로그로 이 행을 되짚는다.
+  @@index([status, createdAt])
+  @@map("nft_mints")
 }
