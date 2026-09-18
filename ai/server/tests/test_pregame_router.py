@@ -146,7 +146,7 @@ def test_pregame_endpoint_assembles_response_from_dependencies(monkeypatch: pyte
     monkeypatch.setattr(
         pregame_module,
         "_fetch_pregame_preview",
-        lambda team_a, team_b, game: pregame_module._EMPTY_PREGAME_PREVIEW,
+        lambda team_a, team_b: pregame_module._EMPTY_PREGAME_PREVIEW,
     )
     monkeypatch.setattr(
         pregame_module,
@@ -194,7 +194,7 @@ def test_pregame_endpoint_returns_null_for_missing_recent_form_and_head_to_head(
     monkeypatch.setattr(
         pregame_module,
         "_fetch_pregame_preview",
-        lambda team_a, team_b, game: pregame_module._EMPTY_PREGAME_PREVIEW,
+        lambda team_a, team_b: pregame_module._EMPTY_PREGAME_PREVIEW,
     )
 
     def fake_extract_team_info(
@@ -238,7 +238,7 @@ def test_pregame_endpoint_accepts_full_name_and_kbo_code(monkeypatch: pytest.Mon
     monkeypatch.setattr(
         pregame_module,
         "_fetch_pregame_preview",
-        lambda team_a, team_b, game: pregame_module._EMPTY_PREGAME_PREVIEW,
+        lambda team_a, team_b: pregame_module._EMPTY_PREGAME_PREVIEW,
     )
     monkeypatch.setattr(
         pregame_module,
@@ -276,7 +276,7 @@ def test_pregame_endpoint_accepts_betting_option_label(monkeypatch: pytest.Monke
     monkeypatch.setattr(
         pregame_module,
         "_fetch_pregame_preview",
-        lambda team_a, team_b, game: pregame_module._EMPTY_PREGAME_PREVIEW,
+        lambda team_a, team_b: pregame_module._EMPTY_PREGAME_PREVIEW,
     )
     monkeypatch.setattr(
         pregame_module,
@@ -385,10 +385,8 @@ def test_fetch_starters_returns_none_when_game_is_none() -> None:
 def test_fetch_pregame_preview_maps_home_and_away_correctly(monkeypatch: pytest.MonkeyPatch) -> None:
     """team_a/team_b 순서와 무관하게 각 팀이 자기 자신의 라인업·키플레이어를
     받아야 한다(_fetch_starters의 홈/원정 뒤바뀜 방지 테스트와 같은 취지).
-    `game`은 호출부가 미리 찾아 넘긴다는 전제라(S15P21A503-607) 여기서는
-    `/pregame-preview` 호출만 mock하면 된다 - 오늘 경기 조회(`/schedule/games*`)는
-    더 이상 이 함수 책임이 아니다."""
-    game = {"homeTeamName": "두산"}
+    홈/원정 판단을 kbo-scraper 자체 스케줄로 하도록 바뀌어서(S15P21A503-790)
+    `/schedule-today`와 `/pregame-preview` 둘 다 mock한다."""
 
     class _FakeResponse:
         def __init__(self, data: dict) -> None:
@@ -401,6 +399,8 @@ def test_fetch_pregame_preview_maps_home_and_away_correctly(monkeypatch: pytest.
             return self._data
 
     def fake_get(url: str, **_kwargs: object) -> "_FakeResponse":
+        if url.endswith("/schedule-today"):
+            return _FakeResponse({"games": [{"awayTeam": "키움", "homeTeam": "두산"}]})
         return _FakeResponse(
             {
                 "recentLineupAway": [{"order": 1, "position": "중견수", "player": "키움선수", "war": 1.0}],
@@ -438,7 +438,7 @@ def test_fetch_pregame_preview_maps_home_and_away_correctly(monkeypatch: pytest.
 
     monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
 
-    preview = pregame_module._fetch_pregame_preview("두산", "키움", game)
+    preview = pregame_module._fetch_pregame_preview("두산", "키움")
     assert preview.lineup_a[0].player == "두산선수"
     assert preview.lineup_b[0].player == "키움선수"
     assert preview.key_players_a[0].player == "두산선수"
@@ -449,7 +449,7 @@ def test_fetch_pregame_preview_maps_home_and_away_correctly(monkeypatch: pytest.
     assert preview.starter_analysis_b.pitcher.player == "키움선발"
 
     # team_a/team_b 순서를 뒤집어도 각자 자기 데이터를 받아야 한다.
-    preview2 = pregame_module._fetch_pregame_preview("키움", "두산", game)
+    preview2 = pregame_module._fetch_pregame_preview("키움", "두산")
     assert preview2.lineup_a[0].player == "키움선수"
     assert preview2.lineup_b[0].player == "두산선수"
     assert preview2.key_players_a[0].player == "키움선수"
@@ -460,9 +460,14 @@ def test_fetch_pregame_preview_maps_home_and_away_correctly(monkeypatch: pytest.
     assert preview2.starter_analysis_b.pitcher.player == "두산선발"
 
 
-def test_fetch_pregame_preview_returns_none_when_game_is_none() -> None:
+def test_fetch_pregame_preview_returns_none_when_no_game_today(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        pregame_module, "_find_todays_game_via_scraper", lambda team_a, team_b: None
+    )
     assert (
-        pregame_module._fetch_pregame_preview("두산", "키움", None)
+        pregame_module._fetch_pregame_preview("두산", "키움")
         == pregame_module._EMPTY_PREGAME_PREVIEW
     )
 
@@ -470,16 +475,60 @@ def test_fetch_pregame_preview_returns_none_when_game_is_none() -> None:
 def test_fetch_pregame_preview_returns_none_when_kbo_scraper_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """오늘 경기 조회(/schedule-today)는 성공하지만 /pregame-preview 자체가
+    실패하는 경우 - S15P21A503-790 이전엔 Naver 실패만 테스트했는데, 이제
+    kbo-scraper 프리뷰 호출 실패도 별도로 테스트해야 한다."""
+    monkeypatch.setattr(
+        pregame_module,
+        "_find_todays_game_via_scraper",
+        lambda team_a, team_b: {"awayTeam": "키움", "homeTeam": "두산"},
+    )
+
     def fake_get(*_args: object, **_kwargs: object) -> None:
         raise httpx.ConnectError("boom")
 
     monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
 
-    game = {"homeTeamName": "두산"}
     assert (
-        pregame_module._fetch_pregame_preview("두산", "키움", game)
+        pregame_module._fetch_pregame_preview("두산", "키움")
         == pregame_module._EMPTY_PREGAME_PREVIEW
     )
+
+
+def test_find_todays_game_via_scraper_returns_game_when_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        pregame_module.httpx,
+        "get",
+        lambda *_a, **_k: SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"games": [{"awayTeam": "키움", "homeTeam": "두산"}]},
+        ),
+    )
+    game = pregame_module._find_todays_game_via_scraper("두산", "키움")
+    assert game == {"awayTeam": "키움", "homeTeam": "두산"}
+
+
+def test_find_todays_game_via_scraper_returns_none_when_no_game_today(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        pregame_module.httpx,
+        "get",
+        lambda *_a, **_k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"games": []}),
+    )
+    assert pregame_module._find_todays_game_via_scraper("두산", "키움") is None
+
+
+def test_find_todays_game_via_scraper_returns_none_on_http_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_get(*_args: object, **_kwargs: object) -> None:
+        raise httpx.ConnectError("boom")
+
+    monkeypatch.setattr(pregame_module.httpx, "get", fake_get)
+    assert pregame_module._find_todays_game_via_scraper("두산", "키움") is None
 
 
 def test_team_news_filters_out_snippets_without_team_name_in_title(
