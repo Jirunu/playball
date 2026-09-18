@@ -13,6 +13,7 @@ import json
 import os
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -24,11 +25,22 @@ _browser_lock = threading.Lock()
 _browser = None
 _playwright = None
 
+# Playwright sync API는 자신을 시작(sync_playwright().start())한 OS 스레드에만 묶여 있다.
+# FastAPI의 sync 라우트는 요청마다 anyio 스레드풀의 아무 워커에서나 실행되는데, 그 풀은
+# 유휴 워커를 주기적으로 정리한다 - 브라우저를 최초로 띄운 스레드가 정리되고 나면 이후
+# 어느 스레드에서 호출하든 "cannot switch to a different thread"로 깨진다(S15P21A503-770,
+# 실측 재현). Playwright를 쓰는 모든 호출(scrape_box_score/scrape_pregame_preview)을 이
+# 전용 단일 스레드로 고정해서, 브라우저가 항상 자신을 시작한 스레드에서만 쓰이도록 한다 -
+# 이 스레드는 anyio 풀 소속이 아니라 프로세스 생존 기간 내내 유지된다.
+scrape_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="playwright-scraper")
+
 
 def _get_browser():
     """Playwright 브라우저를 프로세스 전역에서 한 번만 띄워 재사용한다
     (schedule_server.py의 Selenium _get_driver()와 같은 패턴, S15P21A503-611) -
-    브라우저 프로세스 기동이 무거운 작업이라 요청마다 새로 띄우면 낭비다."""
+    브라우저 프로세스 기동이 무거운 작업이라 요청마다 새로 띄우면 낭비다.
+    호출부는 반드시 scrape_executor를 통해서만 이 함수(및 이 함수가 반환한 브라우저)를
+    써야 한다 - 위 scrape_executor 주석 참고."""
     global _browser, _playwright
     if _browser is None:
         with _browser_lock:
