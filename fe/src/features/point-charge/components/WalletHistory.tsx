@@ -381,7 +381,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
         // 오류에서는 자동 갱신을 멈춘다. 실패하는 요청을 3초마다 반복하지 않는다 —
         // 다시 보려면 아래 `다시 시도` 를 누른다.
         pollUntilRef.current = null
-        setError(toErrorView(cause, '내역을 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '내역을 불러오지 못했어요.'))
       })
 
     return () => {
@@ -511,7 +511,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
       */}
       {isMileage && (
         <p className="mt-2 text-body-sm text-n-400">
-          마일리지 적립에는 구분·상태·트랜잭션이 없어 해당 조건을 쓰지 않습니다.
+          마일리지 적립에는 구분·상태·트랜잭션이 없어 해당 조건을 쓰지 않아요.
         </p>
       )}
 
@@ -688,7 +688,7 @@ function HistoryBody({ rows, error, onRetry, blankRows, recoverBys }: HistoryBod
       포인트 사용(베팅) 내역은 이 표의 축이 아니다. 원장이 아니라 `bets` 테이블이고,
       헤더의 **내 베팅**(`/account/bets`)에서 본다.
     */
-    return <p className="py-8 text-center text-body-sm text-n-400">조건에 맞는 내역이 없습니다.</p>
+    return <p className="py-8 text-center text-body-sm text-n-400">조건에 맞는 내역이 없어요.</p>
   }
 
   return (
