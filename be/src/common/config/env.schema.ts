@@ -750,9 +750,9 @@ export const envSchema = z
     {
       message:
         '퍼블릭 체인(로컬 31337·1337 외)에서는 INDEXER_START_BLOCK 을 1 로 둘 수 없습니다 ' +
-        '— contracts/deployments/<chainId>.json 의 배포 블록 중 앞선 값을 넣으세요 ' +
-        '(Amoy 예: 47108374). 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 차단되고, ' +
-        '그동안 아무 오류도 나지 않습니다',
+        '— contracts/deployments/ 의 그 환경 산출물(예: 80002.dev.json · 80002.prod.json)에서 ' +
+        '배포 블록 중 앞선 값을 넣으세요. 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 ' +
+        '차단되고, 그동안 아무 오류도 나지 않습니다',
     },
   )
   // 실 Pinata 를 쓰겠다고 했으면 토큰이 있어야 한다 (S15P21A503-760).

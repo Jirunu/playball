@@ -372,9 +372,12 @@ describe('envSchema', () => {
     it('무엇을 넣어야 하는지 메시지가 알려 준다', () => {
       // 부팅이 막히는 것만으로는 부족하다. 배포 블록을 어디서 찾는지 모르면
       // 다음 사람이 아무 숫자나 넣는다.
-      expect(() => envSchema.parse(amoy())).toThrow(
-        /contracts\/deployments\/<chainId>\.json/,
-      );
+      //
+      // 🔴 **디렉터리만 고정한다** (S15P21A503-793). 재배포로 산출물이 환경별로 갈라져
+      // (`80002.dev.json` · `80002.prod.json`) 파일명 모양이 바뀌었다. 파일명까지 고정하면
+      // 다음 분기 때 이 테스트가 또 깨지는데, 정작 지켜야 할 것은 **경로를 알려 준다**는
+      // 사실이다.
+      expect(() => envSchema.parse(amoy())).toThrow(/contracts\/deployments\//);
     });
 
     it('배포 블록을 주면 통과한다', () => {

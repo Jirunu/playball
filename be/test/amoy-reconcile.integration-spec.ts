@@ -44,7 +44,9 @@ import { ChargeRecoveryService } from '../src/modules/point-transactions/charge-
  * ```powershell
  * $env:CHAIN_E2E_RPC_URL="https://polygon-amoy-bor-rpc.publicnode.com"
  * $env:CHAIN_E2E_CHAIN_ID="80002"
- * $env:CHAIN_E2E_POINT_TOKEN_ADDRESS="0x06413d17171006eE42cA2948a62983c111f4bc5B"
+ * # 🔴 재배포로 dev·prod 주소가 갈라졌다 (S15P21A503-704). 검증할 환경의 산출물에서
+ * #    가져온다 — contracts/deployments/80002.dev.json 또는 80002.prod.json
+ * $env:CHAIN_E2E_POINT_TOKEN_ADDRESS="<그 환경의 PointToken.address>"
  * pnpm --filter be exec jest --config ./test/jest-e2e.json test/amoy-reconcile
  * ```
  *

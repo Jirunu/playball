@@ -94,7 +94,7 @@ function setMarket(address market_) external {
 ① 열린 이벤트를 전부 settle 또는 cancel                       ← 관리자
 ② DB 포인트 원장 초기화 범위를 확정하고 팀에 공지
 ③ pnpm chain:deploy:amoy    (PointToken · PredictionMarket · PlayerCard 셋)
-④ deployments/80002.json 갱신 · deployments.ts 의 ACCEPTED_DRIFT 줄 삭제
+④ deployments/80002.<env>.json 갱신 · deployments.ts 의 ACCEPTED_DRIFT 줄 삭제
 ⑤ be/.env : CHAIN_MARKET_ADDRESS · CHAIN_POINT_TOKEN_ADDRESS 교체
 ⑥ be/.env : INDEXER_START_BLOCK 을 배포 직전 블록으로          ← 빠뜨리면 수십만 블록을 헛읽는다
 ⑦ DB 포인트 원장 초기화 · 인덱서 기동 확인
@@ -186,7 +186,8 @@ function setMarket(address market_) external {
 |---|---|---|
 | `contracts/contracts/PointToken.sol` | **변경 없음** — `setMarket` 1회성 유지 | ✅ 현행 |
 | `contracts/contracts/PredictionMarket.sol` | **변경 없음** — `retire()` 도입하지 않음 | ✅ 현행 |
-| Amoy 재배포 (§결정 4 절차 ①~⑧) | 세 컨트랙트 배포 · DB 초기화 · `.env` · 인덱서 | ⬜ **[704](https://ssafy.atlassian.net/browse/S15P21A503-704)** — `606 blocks 704` |
-| `contracts/test/deployments.ts` | `ACCEPTED_DRIFT` 의 `80002.json` 줄 삭제 | ⬜ 재배포와 함께 |
-| `be/.env.example` | `PlayerCard` 주소 항목 추가 | ⬜ 재배포와 함께 |
-| [565](https://ssafy.atlassian.net/browse/S15P21A503-565) | Amoy verify 재실행 | ⬜ 재배포와 함께 |
+| Amoy 재배포 (§결정 4 절차 ①~⑧) | 세 컨트랙트 배포 · DB 초기화 · `.env` · 인덱서 | ✅ **[704](https://ssafy.atlassian.net/browse/S15P21A503-704)** — 2026-09-18 |
+| `contracts/deployments/` | **`80002.dev.json` · `80002.prod.json` 으로 갈라짐** | ✅ 재배포와 함께 |
+| `contracts/test/deployments.ts` | `ACCEPTED_DRIFT` 의 `80002.json` 줄 삭제 | ✅ 재배포와 함께 |
+| `be/.env.example` | `PlayerCard` 주소 항목 추가 | ✅ `CHAIN_PLAYER_CARD_ADDRESS`(주석, 아직 무동작) |
+| [565](https://ssafy.atlassian.net/browse/S15P21A503-565) | Amoy verify 재실행 | ⬜ **아직** — 새 세 컨트랙트 × 2환경 |
