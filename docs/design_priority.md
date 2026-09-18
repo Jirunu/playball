@@ -46,7 +46,7 @@
 
 > **⟲ 원문 정정**
 > - **구 조항**: 온체인 컨트랙트가 상태를 전혀 저장하지 않거나, 반대로 화면 표시용 상태(`SCHEDULED`, `CLOSED` 등)까지 온체인 트랜잭션으로 전이시킨다.
-> - **현행 정본**: 온체인은 금융 정산에 직결되는 핵심 생명주기 3상(`OPEN`, `SETTLED`, `CANCELLED`)만 보관한다. `CLOSED`(베팅 마감)는 온체인 상태가 아니라 `closesAt - CLOSE_MARGIN_SECONDS` 시각에 따라 DB 및 프론트엔드가 조회 시점에 판정하는 계산값이다.
+> - **현행 정본**: 온체인은 금융 정산에 직결되는 핵심 생명주기 3상(`OPEN`, `SETTLED`, `CANCELLED`)만 보관한다. `CLOSED`(베팅 마감)는 온체인 상태가 아니라 `closesAt - CLOSE_MARGIN_SECONDS` 시각에 따라 DB 및 프론트엔드가 조회 시점에 판정하는 계산값이다. **단, 관리자 목록(`GET /admin/betting-events`)은 온체인 마감(`closesAt`)으로 판정한다** — 그 목록이 여는 다음 동작은 베팅이 아니라 결과 확정이고, 확정 가드가 `closesAt` 을 보기 때문이다 (S15P21A503-789).
 > - **근거**: Phase 0 합의 가이드 D13 · [`packages/shared/src/statuses.ts`](../packages/shared/src/statuses.ts) · [`contracts/contracts/PredictionMarket.sol`](../contracts/contracts/PredictionMarket.sol) (`enum EventStatus`) · S15P21A503-179, S15P21A503-285
 
 **상세 해설**:

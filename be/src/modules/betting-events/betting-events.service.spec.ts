@@ -1087,6 +1087,88 @@ describe('BettingEventsService.listEvents', () => {
     );
   });
 
+  /**
+   * 관리자 목록만 온체인 마감으로 판정한다 (S15P21A503-789).
+   *
+   * **여기서 보는 것은 필터·정렬이 표시와 같은 기준을 쓰는가**다. 기준이 갈리면
+   * `?status=CLOSED` 로 부른 목록에 `OPEN` 이라고 적힌 카드가 실린다.
+   */
+  describe('관리자 목록의 마감 기준', () => {
+    it('status=OPEN 은 온체인 마감 전인 것만 고른다 — 여유 구간을 빼지 않는다', async () => {
+      const { service, findMany, count } = createService();
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        status: 'OPEN',
+        sort: 'createdAt',
+      });
+
+      const where = { status: 'OPEN', closesAt: { gt: NOW } };
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(count).toHaveBeenCalledWith({ where });
+    });
+
+    it('status=CLOSED 는 온체인 마감이 지난 행만 포함한다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        status: 'CLOSED',
+        sort: 'createdAt',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            OR: [
+              { status: 'CLOSED' },
+              { status: 'OPEN', closesAt: { lte: NOW } },
+            ],
+          },
+        }),
+      );
+    });
+
+    // 정렬이 표시와 다른 기준을 쓰면 "참여 가능" 그룹의 경계가 카드의 뱃지와 어긋난다.
+    it('마감 임박순 정렬의 그룹 가르기도 온체인 마감을 쓴다', async () => {
+      const { service, findMany, count } = createService();
+      const participable = { status: 'OPEN', closesAt: { gt: NOW } };
+      count.mockResolvedValueOnce(12).mockResolvedValueOnce(5);
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        sort: 'closesAt',
+        size: 8,
+      });
+
+      expect(findMany).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ where: { AND: [{}, participable] } }),
+      );
+      expect(findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: { AND: [{}, { NOT: participable }] },
+        }),
+      );
+    });
+
+    // 같은 질의를 공개 목록으로 부르면 지금 기준 그대로다 — 이 티켓이 바꾸지 않은 쪽.
+    it('공개 목록은 화면 마감 기준 그대로다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { status: 'OPEN', sort: 'createdAt' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            status: 'OPEN',
+            closesAt: {
+              gt: new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000),
+            },
+          },
+        }),
+      );
+    });
+  });
+
   it.each(['SETTLED', 'CANCELLED'] as const)(
     'status=%s 는 저장값 그대로 건다',
     async (status) => {

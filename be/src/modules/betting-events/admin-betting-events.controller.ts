@@ -107,9 +107,17 @@ export class AdminBettingEventsController {
     summary: '이벤트 목록 조회',
     description:
       '전 상태 이벤트를 등록 최신순으로 돌려준다. **`status` 는 저장값이 아니라 조회 시점의 판정값**이다 — ' +
-      '화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
-      '마감 잡이 폴링 주기만큼 늦게 도는 구간에서 참가할 수 없는 이벤트가 열려 보이는 것을 막는다. ' +
+      '**온체인 마감(`closesAt`)** 이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
+      '마감 잡이 폴링 주기만큼 늦게 도는 구간에서 이미 끝난 이벤트가 열려 보이는 것을 막는다. ' +
       '**생성 반영 대기 건은 여기 없다** — `GET /admin/betting-events/pending` 이 따로 있다.\n\n' +
+      '🔴 **판정 기준이 공개 목록과 다른 유일한 칸이다**(S15P21A503-789). 공개 목록은 화면 마감' +
+      '(`closesAt` − `CLOSE_MARGIN_SECONDS`)으로 판정하지만 여기는 온체인 마감을 쓴다. 이 목록이 여는 ' +
+      '다음 동작이 「결과 확정」이고 그것을 막는 것이 `POST :id/settlement` 의 `closesAt` 가드라, ' +
+      '화면 마감으로 판정하면 **마감 `CLOSE_MARGIN_SECONDS` 초 전부터 `CLOSED` 로 보이는데 확정 요청은 ' +
+      '409 `EVENT_NOT_CLOSED` 로 거절되는** 구간이 생긴다. `status` 필터와 `sort=closesAt` 정렬도 ' +
+      '같은 기준을 쓴다.\n\n' +
+      '⚠️ 그래서 **`displayClosesAt` 이 지났는데 `status` 가 아직 `OPEN` 인 구간이 있다.** 모순이 ' +
+      '아니라 *"베팅은 닫혔고 확정은 아직"* 이라는 뜻이다 — 베팅 접수는 `displayClosesAt` 에 닫힌다.\n\n' +
       '**확정·취소 요청은 `pendingFinalization` 으로 실린다**(S15P21A503-325). 요청이 나갔지만 ' +
       '인덱서가 아직 반영하지 않은 구간을 구분하기 위한 칸이고, 상태가 `SETTLED`·`CANCELLED` 가 ' +
       '되면 `null` 이 된다. **공개 목록에는 이 칸이 없다.**\n\n' +
