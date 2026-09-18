@@ -56,7 +56,7 @@ export async function signTypedData(
   }
 
   if (typeof signature !== 'string' || signature.length === 0) {
-    throw new WalletError(WALLET_ERROR_CODES.UNKNOWN, '서명 결과를 읽지 못했습니다.')
+    throw new WalletError(WALLET_ERROR_CODES.UNKNOWN, '서명 결과를 읽지 못했어요.')
   }
   return signature
 }

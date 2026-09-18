@@ -72,7 +72,7 @@ function ChargeResultLoader({ id }: { id: string }) {
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return
-        setState({ kind: 'error', error: toErrorView(cause, '충전 결과를 불러오지 못했습니다.') })
+        setState({ kind: 'error', error: toErrorView(cause, '충전 결과를 불러오지 못했어요.') })
       },
     )
 
@@ -80,7 +80,7 @@ function ChargeResultLoader({ id }: { id: string }) {
   }, [id, retryCount])
 
   if (state.kind === 'loading') {
-    return <p className="text-body text-n-400">불러오는 중입니다…</p>
+    return <p className="text-body text-n-400">불러오는 중이에요…</p>
   }
 
   if (state.kind === 'error') {
@@ -218,11 +218,7 @@ function ChargeResultView({ result: initial }: { result: ChargeResult }) {
   return (
     <section className="max-w-read space-y-6" aria-labelledby="charge-result-heading">
       <h1 className="text-h1" id="charge-result-heading">
-        {failed
-          ? '충전이 거절되었습니다'
-          : completed
-            ? '충전이 완료되었습니다'
-            : '충전을 처리하고 있습니다'}
+        {failed ? '충전이 거절됐어요' : completed ? '충전이 완료됐어요' : '충전을 처리하고 있어요'}
       </h1>
 
       <div className={CARD} role="status">
@@ -242,19 +238,19 @@ function ChargeResultView({ result: initial }: { result: ChargeResult }) {
               */}
               {failed ? (
                 <span className="text-failed">
-                  실패 — {result.failReason ?? '사유가 전달되지 않았습니다.'}
+                  실패 — {result.failReason ?? '사유가 전달되지 않았어요.'}
                 </span>
               ) : completed ? (
-                <span className="text-success">완료 — 지갑에 반영되었습니다.</span>
+                <span className="text-success">완료 — 지갑에 반영됐어요.</span>
               ) : isDelayed ? (
                 // 실패가 아니다. 상한은 "우리가 그만 물어본다" 는 뜻일 뿐이다.
                 <span className="text-pending">
-                  블록체인 반영이 예상보다 오래 걸리고 있습니다. 충전은 취소되지 않았으니 잠시 후 내
+                  블록체인 반영이 예상보다 오래 걸리고 있어요. 충전은 취소되지 않았으니 잠시 후 내
                   정보에서 확인해 주세요.
                 </span>
               ) : (
                 <span className="text-pending">
-                  블록체인에 기록되는 중입니다. 보통 몇 초면 끝납니다.
+                  블록체인에 기록되는 중이에요. 보통 몇 초면 끝나요.
                 </span>
               )}
             </dd>

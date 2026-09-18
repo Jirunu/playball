@@ -19,7 +19,7 @@ function normalizeAddress(value: unknown): string {
   // 우리는 어차피 소문자로만 비교하므로 40자리 hex 인지만 확인하면 충분하다.
   const lowered = typeof value === 'string' ? value.toLowerCase() : ''
   if (!isAddress(lowered)) {
-    throw new WalletError(WALLET_ERROR_CODES.UNKNOWN, '지갑 주소를 읽지 못했습니다.')
+    throw new WalletError(WALLET_ERROR_CODES.UNKNOWN, '지갑 주소를 읽지 못했어요.')
   }
   return lowered
 }

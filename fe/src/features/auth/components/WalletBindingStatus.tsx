@@ -63,7 +63,7 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
       // 상태다. 지금 화면은 읽기 전용이라 피해가 없지만 베팅에서 드러난다.
       <div className="mt-5" role="alert">
         <p className="font-medium break-words text-failed">
-          등록한 지갑과 다른 지갑이 연결되어 있습니다.
+          등록한 지갑과 다른 지갑이 연결되어 있어요.
         </p>
 
         {/*
@@ -97,7 +97,7 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
       <div className="mt-5">
         {/* 두 문장을 각자 한 줄로 끊는다. 흘려 두면 폭에 따라 첫 문장 끝이 둘째 줄로 넘어간다. */}
         <p className="text-body-sm break-words text-n-400">
-          <span className="block">이 브라우저에 연결되어 있지 않습니다.</span>
+          <span className="block">이 브라우저에 연결되어 있지 않아요.</span>
           <span className="block">아래에서 MetaMask 를 열어 연결해 주세요.</span>
         </p>
       </div>
@@ -106,8 +106,8 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
 
   return (
     <p className="mt-5 text-body-sm break-words text-n-400">
-      <span className="block">이 브라우저에 MetaMask 가 설치되어 있지 않습니다.</span>
-      <span className="block">등록된 지갑은 그대로 유지됩니다.</span>
+      <span className="block">이 브라우저에 MetaMask 가 설치되어 있지 않아요.</span>
+      <span className="block">등록된 지갑은 그대로 유지돼요.</span>
     </p>
   )
 }

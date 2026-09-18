@@ -153,7 +153,7 @@ type ConnectedWalletCardProps = {
 export default function ConnectedWalletCard({
   boundAddress,
   switchAsAccent = false,
-  note = '충전할 코인은 이 지갑에서 나갑니다.',
+  note = '충전할 코인은 이 지갑에서 나가요.',
 }: ConnectedWalletCardProps) {
   const { binding, error, connect, switchAccount, isConnecting } = useWalletBinding(boundAddress)
   const isMismatched = binding?.kind === 'MISMATCHED'
@@ -203,7 +203,7 @@ export default function ConnectedWalletCard({
           </p>
           <p className="flex gap-1">
             <span aria-hidden="true">*</span>
-            <span className="break-words">가입시 등록한 지갑은 바꿀 수 없습니다.</span>
+            <span className="break-words">가입시 등록한 지갑은 바꿀 수 없어요.</span>
           </p>
         </div>
       )}

@@ -134,8 +134,8 @@ const FAILURE_COPY: Record<
   }
 > = {
   WITHDRAW_INSUFFICIENT_BALANCE: {
-    headline: '지금 인출할 수 있는 포인트가 부족합니다.',
-    hint: '처리 중인 베팅·인출이 있거나, 충전이 아직 블록체인에 반영되지 않았을 수 있습니다. 잔액을 다시 확인해 주세요.',
+    headline: '지금 인출할 수 있는 포인트가 부족해요.',
+    hint: '처리 중인 베팅·인출이 있거나, 충전이 아직 블록체인에 반영되지 않았을 수 있어요. 잔액을 다시 확인해 주세요.',
   },
   SIGNATURE_INVALID: {
     hint: '연결된 지갑이 등록된 지갑과 같은지 확인한 뒤 다시 시도해 주세요.',
@@ -146,7 +146,7 @@ const FAILURE_COPY: Record<
     어긋나면(버튼은 죽어 있는데 다시 시도하라고 하면) 사용자가 할 일을 못 찾는다.
   */
   WITHDRAW_NONCE_DUPLICATED: {
-    headline: '이미 접수된 인출입니다.',
+    headline: '이미 접수된 인출이에요.',
     hint: '내 정보 > 내역 > 인출 내역을 확인해 주세요.',
     action: { label: '내 정보로', to: ROUTE_PATHS.me },
     balanceNote: null,
@@ -154,7 +154,7 @@ const FAILURE_COPY: Record<
 }
 
 function toSubmitFailure(cause: unknown): SubmitFailure {
-  const view = toErrorView(cause, '인출을 접수하지 못했습니다.')
+  const view = toErrorView(cause, '인출을 접수하지 못했어요.')
   const code = cause instanceof ApiError ? cause.code : undefined
   const status = cause instanceof ApiError ? cause.status : undefined
   const copy = code === undefined ? undefined : FAILURE_COPY[code]
@@ -184,8 +184,8 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
     copy?.balanceNote !== undefined
       ? copy.balanceNote
       : failure.deductionUnknown
-        ? '처리 결과를 확인하지 못했습니다. 내 정보에서 잔액과 인출 내역을 확인해 주세요.'
-        : '포인트는 차감되지 않았습니다.'
+        ? '처리 결과를 확인하지 못했어요. 내 정보에서 잔액과 인출 내역을 확인해 주세요.'
+        : '포인트는 차감되지 않았어요.'
 
   return failure
 }
@@ -229,7 +229,7 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return
-        setState({ kind: 'error', error: toErrorView(cause, '잔액을 불러오지 못했습니다.') })
+        setState({ kind: 'error', error: toErrorView(cause, '잔액을 불러오지 못했어요.') })
       },
     )
 
@@ -237,7 +237,7 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
   }, [userId])
 
   if (state.kind === 'loading') {
-    return <p className="text-body text-n-400">불러오는 중입니다…</p>
+    return <p className="text-body text-n-400">불러오는 중이에요…</p>
   }
 
   if (state.kind === 'error') {
@@ -374,7 +374,7 @@ function WithdrawConfirmForm({
             canRetry: true,
             deductionUnknown: false,
             // 요청을 보내기도 전에 멈춘 자리라 잔액은 확실히 그대로다.
-            balanceNote: '포인트는 차감되지 않았습니다.',
+            balanceNote: '포인트는 차감되지 않았어요.',
           },
         })
         return
@@ -457,7 +457,7 @@ function WithdrawConfirmForm({
           {walletReady ? null : (
             <div className="mt-4 rounded-md border border-n-400 bg-n-50 p-3">
               <p className="text-body-sm break-words">
-                인출은 등록한 지갑의 서명이 필요합니다. 옆 카드에서 지갑을 연결해 주세요.
+                인출은 등록한 지갑의 서명이 필요해요. 옆 카드에서 지갑을 연결해 주세요.
               </p>
             </div>
           )}
@@ -547,7 +547,7 @@ function WithdrawConfirmForm({
 
         <ConnectedWalletCard
           boundAddress={boundAddress}
-          note="인출은 이 지갑으로 서명합니다."
+          note="인출은 이 지갑으로 서명해요."
           switchAsAccent
         />
       </div>
@@ -680,11 +680,7 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
   return (
     <section aria-labelledby="withdraw-result-heading" className="max-w-read space-y-6">
       <h1 className="text-h1" id="withdraw-result-heading">
-        {failed
-          ? '인출이 실패했습니다'
-          : completed
-            ? '인출이 완료되었습니다'
-            : '인출을 처리하고 있습니다'}
+        {failed ? '인출이 실패했어요' : completed ? '인출이 완료됐어요' : '인출을 처리하고 있어요'}
       </h1>
 
       <div className={CARD} role="status">
@@ -712,7 +708,7 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
 
         {completed ? (
           <p className="mt-4 text-body break-words">
-            포인트를 소각했습니다. 코인 지급은 모킹 처리되어 실제 송금은 일어나지 않습니다.
+            포인트를 소각했어요. 코인 지급은 모킹 처리되어 실제 송금은 일어나지 않아요.
           </p>
         ) : null}
 
@@ -727,8 +723,8 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
         */}
         {failed ? (
           <p className="mt-4 text-body break-words text-failed">
-            {receipt.failReason ?? '인출이 처리되지 않았습니다.'} 묶여 있던 포인트는 다시 쓸 수
-            있습니다.
+            {receipt.failReason ?? '인출이 처리되지 않았어요.'} 묶여 있던 포인트는 다시 쓸 수
+            있어요.
           </p>
         ) : null}
 
@@ -744,7 +740,7 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
         */}
         {isPending && !isDelayed ? (
           <p className="mt-4 text-body break-words text-n-400">
-            소각이 확정되면 이 화면이 바뀝니다. 인출 금액은 그때까지 쓸 수 없도록 묶여 있습니다.
+            소각이 확정되면 이 화면이 바뀌어요. 인출 금액은 그때까지 쓸 수 없도록 묶여 있어요.
           </p>
         ) : null}
 
@@ -761,8 +757,8 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
         {/* 상한에 닿았다. 실패로 단정하지 않는다 — 나중에 확정되거나 복구된다. */}
         {isPending && isDelayed ? (
           <p className="mt-4 text-body break-words text-n-400">
-            처리가 지연되고 있습니다. 실패한 것은 아니며, 결과는 내 정보의 인출 내역에서 확인할 수
-            있습니다.
+            처리가 지연되고 있어요. 실패한 것은 아니며, 결과는 내 정보의 인출 내역에서 확인할 수
+            있어요.
           </p>
         ) : null}
       </div>

@@ -73,7 +73,7 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
         if (controller.signal.aborted) return
         setState({
           kind: 'error',
-          error: toErrorView(cause, '인출 가능액을 불러오지 못했습니다.'),
+          error: toErrorView(cause, '인출 가능액을 불러오지 못했어요.'),
           retryable: true,
         })
       },
@@ -90,17 +90,17 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
           포인트 인출
         </h1>
         {/* 충전(1코인 = 1P)의 반대 방향이다. 환율은 같은 고정값이다. */}
-        <p className="mt-2 text-body text-n-400">포인트를 코인으로 인출합니다. 1P = 1코인</p>
+        <p className="mt-2 text-body text-n-400">포인트를 코인으로 인출해요. 1P = 1코인</p>
         {/*
           실제 송금이 없다는 사실을 덮지 않는다. 포인트는 체인에서 실제로 소각되지만
           지급은 모킹이다 — 이 문구가 없으면 시연에서 오지 않을 입금을 기다린다.
         */}
         <p className="mt-1 text-body-sm text-n-400">
-          ※ 포인트는 실제로 소각되고, 코인 지급은 모킹 처리됩니다.
+          ※ 포인트는 실제로 소각되고, 코인 지급은 모킹 처리돼요.
         </p>
       </div>
 
-      {state.kind === 'loading' ? <p className="text-body text-n-400">불러오는 중입니다…</p> : null}
+      {state.kind === 'loading' ? <p className="text-body text-n-400">불러오는 중이에요…</p> : null}
 
       {state.kind === 'error' ? (
         <div className={CARD} role="alert">
@@ -152,7 +152,7 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
           */}
           <ConnectedWalletCard
             boundAddress={boundAddress}
-            note="인출은 이 지갑으로 서명합니다."
+            note="인출은 이 지갑으로 서명해요."
             switchAsAccent
           />
         </div>
@@ -186,7 +186,7 @@ function AvailableBalance({ withdrawable }: { withdrawable: string }) {
         <span className="text-body">P</span>
       </p>
       <p className="mt-1 text-body-sm text-n-400">
-        베팅에 걸어 둔 포인트와 처리 중인 인출은 이 금액에서 이미 빠져 있습니다.
+        베팅에 걸어 둔 포인트와 처리 중인 인출은 이 금액에서 이미 빠져 있어요.
       </p>
     </div>
   )
@@ -196,7 +196,7 @@ function NotEnoughBalance() {
   return (
     <div className="mt-5">
       <p className="text-body break-words">
-        인출 가능액이 최소 인출 금액({formatPoint(WITHDRAW_AMOUNT_MIN)} P)보다 적습니다.
+        인출 가능액이 최소 인출 금액({formatPoint(WITHDRAW_AMOUNT_MIN)} P)보다 적어요.
       </p>
       <Link className={`${LINK_BUTTON} mt-4`} to={ROUTE_PATHS.charge}>
         포인트 충전하기
@@ -302,7 +302,7 @@ function WithdrawForm({ available, boundAddress }: { available: string; boundAdd
       {isMismatched ? (
         <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
           <p className="text-body-sm font-medium break-words text-failed">
-            등록한 지갑과 다른 지갑이 연결되어 있어 인출할 수 없습니다.
+            등록한 지갑과 다른 지갑이 연결되어 있어 인출할 수 없어요.
           </p>
         </div>
       ) : null}
