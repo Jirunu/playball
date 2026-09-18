@@ -3,7 +3,7 @@
  * @description 결정 대기 중인 생성 결과를 IPFS 에 올리고 관문을 통과시킨다.
  */
 
-import { Controller, Param, Post } from '@nestjs/common';
+import { Controller, Get, Param, Post } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -14,7 +14,10 @@ import { NFT_MINT_COST } from '@app/shared';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
+import { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
 import { MintNftResponseDto } from './dto/mint-nft.response.dto';
+import { NftMintIdParamDto, toNftMintId } from './dto/nft-mint-id.param.dto';
+import { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
 import { NftMintsService } from './nft-mints.service';
 
 /**
@@ -39,6 +42,80 @@ import { NftMintsService } from './nft-mints.service';
 })
 export class NftMintsController {
   constructor(private readonly nftMintsService: NftMintsService) {}
+
+  /**
+   * 현재 발행 상태를 돌려준다.
+   *
+   * 🔴 **리터럴 경로를 `:mintId` 계열보다 먼저 선언한다.** 지금은 `:mintId` 라우트가 `POST`
+   * 뿐이라 충돌이 없지만, 나중에 `@Get(':mintId')` 가 생기면 `status` 가 그쪽으로 잡힌다.
+   *
+   * @param user 조회하는 사용자 (세션 값)
+   * @returns 현재 발행 상태. 시작한 적이 없으면 `status` 가 `null`
+   */
+  @Get('status')
+  @ApiOperation({
+    summary: '내 발행 현재 상태 조회',
+    description:
+      '화면 셋이 같은 값을 읽는다 — 업로드 화면의 "이미 발행했는가", 결정 화면의 ' +
+      '"남은 시간", 조회 화면의 "tokenId".\n\n' +
+      '**`status` 가 `null` 이면 발행을 시작한 적이 없다는 뜻**이고, 그것은 상태값이 아니다.\n\n' +
+      '⚠️ **생성 결과 이미지는 이 응답에 없다.** 화면이 이 API 를 폴링하므로 수 MB 짜리 ' +
+      '이미지를 실을 수 없다 — `GET :mintId/generated-image` 를 따로 부른다.',
+  })
+  @ApiEnvelope(NftMintStatusResponseDto, {
+    description: '현재 상태. 발행 이력이 없어도 200 이다',
+  })
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). 존재하지 않는 ID 도 같은 403 이다',
+  )
+  async findStatus(
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<NftMintStatusResponseDto> {
+    return this.nftMintsService.findStatus(BigInt(user.userId));
+  }
+
+  /**
+   * 결정 대기 중인 생성 결과 이미지를 돌려준다.
+   *
+   * @param user 조회하는 사용자 (세션 값)
+   * @param mintId 생성 결과를 담고 있는 발행 행
+   * @returns data URI 한 개
+   */
+  @Get(':mintId/generated-image')
+  @ApiParam({ name: 'mintId', description: '발행 행 ID', example: '7' })
+  @ApiOperation({
+    summary: '생성 결과 이미지 조회 (결정 대기 구간 전용)',
+    description:
+      '`<img src>` 에 그대로 넣을 수 있는 **data URI** 로 내려준다. ' +
+      '바이너리가 아닌 이유는 전역 응답 봉투 때문이다 — 자세한 근거는 응답 스키마 설명에 있다.\n\n' +
+      '⚠️ **민팅이 확정되면 이 이미지는 비워진다.** 그 뒤에는 `imageCid` 로 IPFS 게이트웨이에서 ' +
+      '직접 읽는다. 비워진 행은 404 다.',
+  })
+  @ApiEnvelope(GeneratedImageResponseDto, {
+    description: '생성 결과 data URI',
+  })
+  @ApiErrorEnvelope(400, '`mintId` 형식이 틀렸다(VALIDATION_FAILED)')
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). 존재하지 않는 ID 도 같은 403 이다',
+  )
+  @ApiErrorEnvelope(
+    404,
+    '볼 수 있는 생성 결과가 없다(NOT_FOUND). **없는 행 · 남의 행 · 이미 비워진 이미지가 전부 같은 404 다** — ' +
+      '가르면 남의 발행이 어느 단계인지가 응답 코드로 새어 나간다',
+  )
+  async findGeneratedImage(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param() params: NftMintIdParamDto,
+  ): Promise<GeneratedImageResponseDto> {
+    return this.nftMintsService.loadGeneratedImage(
+      BigInt(user.userId),
+      toNftMintId(params.mintId),
+    );
+  }
 
   /**
    * 생성 결과를 IPFS 에 올리고 관문을 통과시킨다.

@@ -90,11 +90,17 @@ function makePrisma(options: {
   };
 }
 
+/** 결정 시간. 조회가 `decideExpiresAt` 을 계산할 때만 쓴다. */
+const DECIDE_MINUTES = 30;
+
+/** `NFT_DECIDE_MINUTES` 하나만 답하는 가짜 설정. */
+const CONFIG = { get: () => DECIDE_MINUTES } as never;
+
 function makeService(
   prisma: ReturnType<typeof makePrisma>['prisma'],
   pinata: MockPinata,
 ): NftMintsService {
-  return new NftMintsService(prisma as never, pinata);
+  return new NftMintsService(prisma as never, pinata, CONFIG);
 }
 
 async function codeOf(run: () => Promise<unknown>): Promise<string> {
@@ -261,5 +267,201 @@ describe('NftMintsService.mint', () => {
         await codeOf(() => makeService(prisma, pinata).mint(USER_ID, MINT_ID)),
       ).toBe(ERROR_CODES.NFT_MINT_INSUFFICIENT_MILEAGE);
     });
+  });
+});
+
+/**
+ * 조회 (S15P21A503-764).
+ *
+ * ## 이 블록이 지키는 것
+ *
+ * 둘이다. **어느 행이 "현재" 인가** 하는 우선순위와, **`Bytes` 컬럼이 응답에 실리지 않는
+ * 것.** 뒤엣것은 화면이 이 API 를 폴링하기 때문에 한 번이 아니라 수 초마다 새는 문제다.
+ */
+
+const CREATED_AT = new Date('2026-09-18T07:35:00.000Z');
+
+/** `STATUS_SELECT` 가 읽는 칸만 담은 행. */
+function row(overrides: Partial<Record<string, unknown>> = {}) {
+  return {
+    id: MINT_ID,
+    status: 'DECIDING',
+    imageCid: null,
+    tokenId: null,
+    txHash: null,
+    createdAt: CREATED_AT,
+    ...overrides,
+  };
+}
+
+/**
+ * `findFirst` 를 호출 순서대로 답하게 만든다.
+ *
+ * 세 번의 호출이 각각 §우선순위 ①②③ 이다 — 앞에서 값을 주면 뒤는 불리지 않아야 한다.
+ */
+function makeReadPrisma(answers: Array<ReturnType<typeof row> | null>) {
+  const findFirst = jest.fn();
+  for (const answer of answers) findFirst.mockResolvedValueOnce(answer);
+  findFirst.mockResolvedValue(null);
+
+  return { findFirst, prisma: { nftMint: { findFirst } } };
+}
+
+describe('NftMintsService.findStatus', () => {
+  it('발행 이력이 없으면 status 가 null 이다 — "없음" 은 상태값이 아니다', async () => {
+    const { prisma } = makeReadPrisma([null, null, null]);
+
+    await expect(
+      makeService(prisma as never, makePinata()).findStatus(USER_ID),
+    ).resolves.toEqual({
+      mintId: null,
+      status: null,
+      imageCid: null,
+      tokenId: null,
+      txHash: null,
+      decideExpiresAt: null,
+      createdAt: null,
+    });
+  });
+
+  /**
+   * 🔴 되돌릴 수 없는 구간에 들어간 발행이 있으면 그것이 언제나 "현재" 다.
+   * 그 사용자는 이미 마일리지를 냈고 재발행이 잠겨 있다.
+   */
+  it('🔴 핀된 행이 있으면 그것을 돌려주고 뒤를 묻지 않는다', async () => {
+    const pinned = row({ status: 'MINTING', imageCid: 'bafy-x' });
+    const { prisma, findFirst } = makeReadPrisma([pinned]);
+
+    const result = await makeService(prisma as never, makePinata()).findStatus(
+      USER_ID,
+    );
+
+    expect(result.imageCid).toBe('bafy-x');
+    expect(findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('핀된 행이 없으면 진행 중인 행을 돌려준다', async () => {
+    const { prisma, findFirst } = makeReadPrisma([null, row()]);
+
+    const result = await makeService(prisma as never, makePinata()).findStatus(
+      USER_ID,
+    );
+
+    expect(result.status).toBe('DECIDING');
+    expect(findFirst).toHaveBeenCalledTimes(2);
+  });
+
+  it('진행 중인 행도 없으면 가장 최근 이력을 돌려준다', async () => {
+    const { prisma } = makeReadPrisma([null, null, row({ status: 'EXPIRED' })]);
+
+    const result = await makeService(prisma as never, makePinata()).findStatus(
+      USER_ID,
+    );
+
+    expect(result.status).toBe('EXPIRED');
+  });
+
+  /**
+   * 🔴 `select` 가 빠지면 Prisma 가 모든 컬럼을 가져온다. 화면이 이 API 를 폴링하므로
+   * 수 MB 짜리 이미지가 수 초마다 실려 나간다.
+   */
+  it('🔴 Bytes 컬럼을 select 하지 않는다', async () => {
+    const { prisma, findFirst } = makeReadPrisma([row()]);
+    await makeService(prisma as never, makePinata()).findStatus(USER_ID);
+
+    const [[args]] = findFirst.mock.calls as [
+      [{ select: Record<string, unknown> }],
+    ];
+    expect(args.select).not.toHaveProperty('generatedImage');
+    expect(args.select).not.toHaveProperty('sourceImage');
+  });
+
+  it('결정 대기면 만료 시각을 함께 준다 — 남은 초가 아니다', async () => {
+    const { prisma } = makeReadPrisma([null, row()]);
+
+    const result = await makeService(prisma as never, makePinata()).findStatus(
+      USER_ID,
+    );
+
+    expect(result.decideExpiresAt).toBe('2026-09-18T08:05:00.000Z');
+  });
+
+  it('결정 대기가 아니면 만료 시각이 null 이다', async () => {
+    const { prisma } = makeReadPrisma([
+      row({ status: 'MINTING', imageCid: 'c' }),
+    ]);
+
+    const result = await makeService(prisma as never, makePinata()).findStatus(
+      USER_ID,
+    );
+
+    expect(result.decideExpiresAt).toBeNull();
+  });
+
+  it('BigInt 를 문자열로 내린다 — uint256 이 정밀도를 잃지 않는다', async () => {
+    const { prisma } = makeReadPrisma([
+      row({ status: 'MINTED', imageCid: 'c', tokenId: 9007199254740993n }),
+    ]);
+
+    const result = await makeService(prisma as never, makePinata()).findStatus(
+      USER_ID,
+    );
+
+    expect(result.mintId).toBe('7');
+    expect(result.tokenId).toBe('9007199254740993');
+  });
+});
+
+describe('NftMintsService.loadGeneratedImage', () => {
+  function makeImagePrisma(value: unknown) {
+    return {
+      nftMint: { findUnique: jest.fn().mockResolvedValue(value) },
+    };
+  }
+
+  it('생성 결과를 data URI 로 돌려준다', async () => {
+    const prisma = makeImagePrisma({ userId: USER_ID, generatedImage: IMAGE });
+
+    await expect(
+      makeService(prisma as never, makePinata()).loadGeneratedImage(
+        USER_ID,
+        MINT_ID,
+      ),
+    ).resolves.toEqual({
+      image: `data:image/png;base64,${Buffer.from(IMAGE).toString('base64')}`,
+    });
+  });
+
+  /**
+   * 🔴 셋을 가르면 남의 발행이 어느 단계인지가 응답 코드로 새어 나간다.
+   */
+  it.each([
+    ['행이 없다', null],
+    ['남의 행이다', { userId: 99n, generatedImage: IMAGE }],
+    ['이미 비워졌다', { userId: USER_ID, generatedImage: null }],
+  ])('🔴 %s — 전부 같은 404 다', async (_label, value) => {
+    const prisma = makeImagePrisma(value);
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).loadGeneratedImage(
+          USER_ID,
+          MINT_ID,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NOT_FOUND);
+  });
+
+  it('🔴 원본 사진(sourceImage)을 select 하지 않는다', async () => {
+    const prisma = makeImagePrisma({ userId: USER_ID, generatedImage: IMAGE });
+    await makeService(prisma as never, makePinata()).loadGeneratedImage(
+      USER_ID,
+      MINT_ID,
+    );
+
+    const [[args]] = prisma.nftMint.findUnique.mock.calls as [
+      [{ select: Record<string, unknown> }],
+    ];
+    expect(args.select).not.toHaveProperty('sourceImage');
   });
 });
