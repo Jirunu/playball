@@ -435,11 +435,30 @@ function Section({
           aria-expanded={isOpen}
           aria-controls={bodyId}
           onClick={onToggle}
-          className="flex w-full items-center justify-between gap-4 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-navy"
+          className="flex w-full items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-navy"
         >
           {title}
-          <span className="shrink-0 text-body-sm font-normal text-navy-l1 underline underline-offset-4">
-            {isOpen ? '접기' : '펼치기'}
+          {/*
+            여닫기 표시는 **`>` 하나**이고 제목 **바로 옆**에 붙는다 — 열리면 90° 돌아
+            아래를 가리킨다.
+
+            버튼은 `w-full` 로 남겨 **줄 전체가 눌리게** 둔다. 기호만 오른쪽 끝으로 밀지
+            않으면서도 손가락으로 맞히기 쉬운 크기를 유지하려는 것이다.
+
+            🔴 **보조기술에서는 지운다**(`aria-hidden`). 상태는 위 `aria-expanded` 가 이미
+            말하고 있어서, 글자든 기호든 여기서 또 읽어 주면 같은 말이 두 번 들린다.
+
+            ⚠️ `InfoPanel` 의 패널 단위 여닫기는 **글자**(`접기`/`펼치기`)로 남아 있다 —
+            거기는 영역 전체를 여는 큰 동작이라 이름이 붙어 있는 편이 낫다고 보았다.
+            생김새가 갈리는 것은 알고 한 선택이다.
+          */}
+          <span
+            aria-hidden="true"
+            className={`shrink-0 text-body font-normal text-navy-l1 transition-transform ${
+              isOpen ? 'rotate-90' : ''
+            }`}
+          >
+            &gt;
           </span>
         </button>
       </h3>
