@@ -4,9 +4,14 @@
  */
 
 import { Module } from '@nestjs/common';
+import { RelayerTxModule } from '../../clients/chain/relayer-tx.module';
 import { PinataModule } from '../../clients/pinata/pinata.module';
 import { PrismaModule } from '../../common/prisma/prisma.module';
+import { NftChainSendScheduler } from './nft-chain-send.scheduler';
+import { NftChainSendWorker } from './nft-chain-send.worker';
 import { NftExpiryScheduler } from './nft-expiry.scheduler';
+import { NftRefundScheduler } from './nft-refund.scheduler';
+import { NftRefundService } from './nft-refund.service';
 import { NftExpiryService } from './nft-expiry.service';
 import { NftMintsController } from './nft-mints.controller';
 import { NftMintsService } from './nft-mints.service';
@@ -23,8 +28,19 @@ import { NftMintsService } from './nft-mints.service';
   // 드러내는 것이 이 저장소의 방식이다(`prisma.module.ts` 머리말). 빠뜨리면 `PrismaService`
   // 주입이 실패해 **앱 부팅이 통째로 깨진다** — 단위 테스트는 서비스를 직접 생성하므로
   // 잡히지 않고, e2e 에서야 드러난다. 실제로 그렇게 드러났다.
-  imports: [PrismaModule, PinataModule],
+  //
+  // `RelayerTxModule` 은 전송 워커가 쓴다. 릴레이어 계정과 그 안의 `NonceManager` 는
+  // **하나여야 하므로** 새 포트를 만들지 않고 수령·인출·배치가 쓰는 것을 그대로 탄다.
+  imports: [PrismaModule, PinataModule, RelayerTxModule],
   controllers: [NftMintsController],
-  providers: [NftMintsService, NftExpiryService, NftExpiryScheduler],
+  providers: [
+    NftMintsService,
+    NftExpiryService,
+    NftExpiryScheduler,
+    NftChainSendWorker,
+    NftChainSendScheduler,
+    NftRefundService,
+    NftRefundScheduler,
+  ],
 })
 export class NftModule {}

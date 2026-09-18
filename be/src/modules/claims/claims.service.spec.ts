@@ -10,7 +10,7 @@ import {
   type RelayerTxPort,
   type ChainTxReceipt,
 } from '../../clients/chain/relayer-tx.port';
-import type { SentTx } from '../../clients/chain/admin-tx.port';
+import type { SentTx, SignedTx } from '../../clients/chain/admin-tx.port';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import type { Env } from '../../common/config/env.schema';
 import { Prisma } from '../../generated/prisma/client';
@@ -85,6 +85,20 @@ class FakeRelayer implements RelayerTxPort {
   readonly claims: ClaimParam[] = [];
   readonly batches: PlaceBetParam[][] = [];
   private failure: RelayerTxFailure | null = null;
+
+  /**
+   * 카드 발행은 이 스펙의 관심사가 아니다. 포트를 만족시키려고 둔 자리다 —
+   * 불리면 그 자체가 **이 서비스가 부르면 안 되는 것을 불렀다**는 신호라 던진다.
+   */
+  signMintCard(): Promise<SignedTx> {
+    return Promise.reject(new Error('이 스펙은 카드 발행 서명을 쓰지 않는다'));
+  }
+
+  broadcast(): Promise<void> {
+    return Promise.reject(
+      new Error('이 스펙은 서명본 브로드캐스트를 쓰지 않는다'),
+    );
+  }
 
   failNext(failure: RelayerTxFailure): void {
     this.failure = failure;

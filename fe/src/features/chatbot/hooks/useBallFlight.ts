@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 import { buildFlightFrames, type Perch } from '@/features/chatbot/lib/flightFrames'
 import type { BallPlacement } from '@/features/chatbot/model/types'
@@ -40,6 +40,24 @@ const HOP_MS = 560
  * "돌아다니다가 자리 잡는다" 는 **끝이 있는 동작**이다. 스크롤에 묶으면 되감을 때마다
  * 되돌아가 영영 자리를 못 잡는다. 일회성이고 5초 미만(2.8초)이라 WCAG 2.2.2 의 예외에
  * 들어가, 멈출 수단을 따로 두지 않아도 된다. 동작 줄이기에서는 연출 없이 바로 놓는다.
+ *
+ * ## 나는 중인지 밖에서 알 수 있다 (S15P21A503-777)
+ *
+ * 🔴 **FLIP 이라 나는 동안 `placement` 는 이미 목적지(`corner`)다.** 요소를 목적지에 놓고
+ * 거기서부터 되돌려 움직이기 때문이다. 그래서 `placement` 만 보고는 *"공이 지금 코너에 앉아
+ * 있다"* 와 *"코너를 향해 날아가는 중이다"* 가 **구분되지 않는다.** 코너 기준 고정 좌표에
+ * 매달린 것들 — 대화창과 말풍선 — 이 **공이 공중에 있는 동안 코너에 뜬다.**
+ *
+ * | 새는 곳 | 어떻게 보였나 |
+ * |---|---|
+ * | 대화창 | 나는 도중에 누르면 창이 코너에 열린다. 창 아래 꼬리가 아무것도 안 가리킨다 |
+ * | 말풍선 | 날아가는 공이 커서 밑을 지나가면 `pointerEnter` 가 떠서 `저를 눌러보세요!` 가 코너에 뜬다 |
+ *
+ * **상태(`useState`)로 준다.** 말풍선은 이벤트가 아니라 **렌더에서 쓰는 값**이라 `ref` 로는
+ * 막을 수 없다 — 값이 바뀌어도 화면이 따라오지 않는다. 비행 하나에 리렌더 2회(출발·착지)가
+ * 들지만, 2.8초에 두 번이고 연출 자체는 컴포지터에서 돌아 영향을 받지 않는다.
+ *
+ * @returns 지금 비행 중인가
  */
 export function useBallFlight(
   dockRef: RefObject<HTMLElement | null>,
@@ -53,10 +71,11 @@ export function useBallFlight(
    * 때문이다. 비로그인으로 랜딩을 보다 나가면 공이 아무 화면에서나 통통 튀어 다녔다.
    */
   sceneKey: string,
-): void {
+): boolean {
   /** 직전 배치에서의 화면상 위치. 첫 렌더에는 없다(= 연출 없이 그 자리에 나타난다). */
   const previous = useRef<{ placement: BallPlacement; box: DOMRect; sceneKey: string } | null>(null)
   const flight = useRef<Animation | null>(null)
+  const [isFlying, setIsFlying] = useState(false)
 
   useLayoutEffect(() => {
     const dock = dockRef.current
@@ -94,6 +113,7 @@ export function useBallFlight(
     dock.classList.add('mb-flying')
     const animation = dock.animate(dockFrames, { duration: durationMs, easing: 'linear' })
     flight.current = animation
+    setIsFlying(true)
 
     // 눌림은 같은 길이의 별도 트랙이다. 같은 요소에 두면 이동과 축소가 서로를 덮어쓴다.
     squashRef.current?.animate(squashFrames, { duration: durationMs, easing: 'linear' })
@@ -103,6 +123,7 @@ export function useBallFlight(
       if (flight.current !== animation) return
       dock.classList.remove('mb-flying')
       flight.current = null
+      setIsFlying(false)
     }
     animation.addEventListener('finish', land)
     animation.addEventListener('cancel', land)
@@ -114,4 +135,6 @@ export function useBallFlight(
     },
     [],
   )
+
+  return isFlying
 }

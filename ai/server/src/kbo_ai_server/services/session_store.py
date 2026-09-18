@@ -14,7 +14,7 @@
 import time
 from collections import deque
 
-_MAX_TURNS_PER_SESSION = 6
+_MAX_TURNS_PER_SESSION = 20
 _SESSION_TTL_SECONDS = 30 * 60
 
 _sessions: dict[str, tuple[float, deque[tuple[str, str]]]] = {}

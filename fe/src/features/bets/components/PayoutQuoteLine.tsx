@@ -47,7 +47,7 @@ function renderBody(state: Exclude<PayoutQuoteState, { kind: 'idle' }>) {
   if (state.kind === 'unavailable') {
     return (
       <p className="text-body-sm text-n-500">
-        지금은 예상 수령액을 낼 수 없습니다. 베팅은 그대로 하실 수 있습니다.
+        지금은 예상 수령액을 낼 수 없어요. 베팅은 그대로 하실 수 있어요.
       </p>
     )
   }
@@ -56,7 +56,7 @@ function renderBody(state: Exclude<PayoutQuoteState, { kind: 'idle' }>) {
     return (
       <>
         <p className="text-body-sm break-words text-n-500">
-          예상 수령액을 불러오지 못했습니다. 베팅은 그대로 하실 수 있습니다.
+          예상 수령액을 불러오지 못했어요. 베팅은 그대로 하실 수 있어요.
         </p>
         {state.error.requestId === undefined ? null : (
           <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
@@ -84,14 +84,14 @@ function renderBody(state: Exclude<PayoutQuoteState, { kind: 'idle' }>) {
         `expectedPayout` 은 원금을 포함한다 — 5,000 을 걸어 6,650 이면 순이익은 1,650 이다.
         이 말이 없으면 수익으로 읽힌다.
       */}
-      <p className="mt-1 text-body-sm text-n-400">원금 포함 금액입니다.</p>
+      <p className="mt-1 text-body-sm text-n-400">원금 포함 금액이에요.</p>
       {/*
         🔴 확정값이 아니다. 뒤에 들어오는 남의 베팅이 풀을 바꾸므로 실제 지급액은 마감 시점
         풀로 정해진다. 그리고 이 값은 **내 베팅을 이미 더한** 판 기준이라, 같은 화면 배당
         패널의 배당률로 곱한 값보다 작다 — 그 차이를 설명하는 것이 이 문장이다.
       */}
       <p className="mt-1 text-body-sm break-words text-n-500">
-        내 베팅을 반영한 현재 판 기준입니다. 마감까지 다른 참여가 들어오면 내려갑니다.
+        내 베팅을 반영한 현재 판 기준이에요. 마감까지 다른 참여가 들어오면 내려가요.
       </p>
     </>
   )

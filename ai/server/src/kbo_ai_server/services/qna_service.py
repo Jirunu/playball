@@ -9,6 +9,7 @@
 
 import json
 import logging
+import re
 
 from fastapi import HTTPException
 from openai import OpenAI, OpenAIError
@@ -33,6 +34,248 @@ _EVASIVE_RESPONSE = (
     "대신 최근 전적, 순위 같은 사실 정보를 참고해서 직접 판단해 보세요."
 )
 _INSUFFICIENT_RESPONSE = "죄송하지만 현재 제공되는 데이터로는 확인이 어렵습니다."
+# S15P21A503-784 - 오프토픽 차단은 "데이터가 없어서"가 아니라 "질문 자체가 범위
+# 밖이라서"라 _INSUFFICIENT_RESPONSE와 사유가 다르다. 욕설(validate_question)이
+# 이미 별도 문구를 쓰는 것과 같은 이유로 분리한다 - 사용자가 어떻게 다시 물어야
+# 하는지 알 수 있게.
+_OFFTOPIC_RESPONSE = (
+    "저는 KBO 야구 관련 질문에만 답변할 수 있어요. 야구와 관련된 질문을 해주세요."
+)
+
+# S15P21A503-784 - 규칙 6(b)만으로는 안 지켜져서 evidence 맨 앞에 다시 못박는 문구.
+_CONTEXT_TERM_REMINDER = (
+    "[참고: 직전 대화에서 특정 선수/팀이 이미 언급됐다면, 이번 질문이 \"WHIP은?\"처럼"
+    " 짧은 용어만 있어도 그 선수/팀의 실제 수치를 묻는 후속 질문입니다. 아래 근거에"
+    " 그 선수/팀의 해당 수치가 있으면 반드시 그 값으로 답하고, 용어 뜻 설명으로"
+    " 답하지 않습니다."
+)
+
+# S15P21A503-784 - "OO가 뭐야?" 형태에서 일반 지식으로 뜻을 설명해도 되는 용어
+# 목록(규칙 6과 동일). 프롬프트 지시만으로는(4번 시도 - 시스템 프롬프트 문구 변경
+# 2회 + evidence 맨 앞에 못박기 1회) LLM이 이 목록 밖 용어(RAG/백엔드 등)도 계속
+# 답변해버리는 게 실측으로 확인돼서, 아예 코드에서 LLM 호출 전에 걸러낸다
+# (_is_offtopic_bare_term_question 참고). S15P21A503-796 - 처음 29개에서 세이버
+# 메트릭스·경기 상황·타순·포지션까지 대폭 확장(낫아웃/매직넘버류 오탐 거절 방지).
+# 영문 약어는 전부 소문자로 넣는다 - _is_offtopic_bare_term_question()이
+# `term.lower()`로 비교하기 때문(대문자로 넣으면 절대 안 걸림).
+_TERM_WHITELIST = {
+    # 타격
+    "타율", "avg", "ba",
+    "출루율", "obp",
+    "장타율", "slg",
+    "ops", "ops+",
+    "타석", "pa",
+    "타수", "ab",
+    "안타", "h",
+    "단타",
+    "2루타", "2b",
+    "3루타", "3b",
+    "홈런", "hr",
+    "타점", "rbi",
+    "득점", "r",
+    "장타",
+    "희생타",
+    "희생번트",
+    "희생플라이", "희플", "sf",
+    "번트",
+    "병살타", "gdp",
+    "삼진", "탈삼진", "so", "k",
+    "볼넷", "bb",
+    "사구", "몸에 맞는 공", "몸맞공", "데드볼", "hbp",
+    "고의사구", "자동고의사구",
+    "득점권",
+    "출루",
+    "babip",
+    "iso",
+    "woba",
+    "wrc+",
+
+    # 투구
+    "방어율", "평균자책점", "era",
+    "whip",
+    "fip",
+    "xfip",
+    "era+",
+    "war",
+    "이닝", "ip",
+    "투구수",
+    "피안타",
+    "피홈런",
+    "실점",
+    "자책점",
+    "폭투", "wp",
+    "보크", "bk",
+    "승", "w",
+    "승리",
+    "패", "l",
+    "패배",
+    "세이브", "sv",
+    "홀드", "hld",
+    "퀄리티스타트", "퀄스", "qs",
+    "완투", "cg",
+    "완봉", "sho",
+    "노히트노런",
+    "퍼펙트게임",
+    "선발",
+    "선발투수",
+    "불펜",
+    "중간계투",
+    "마무리",
+    "마무리투수",
+    "k/9",
+    "bb/9",
+    "k/bb",
+
+    # 주루
+    "도루", "sb",
+    "도루성공",
+    "도루실패", "cs",
+    "견제",
+    "견제사",
+    "주루사",
+    "주자",
+    "포일",
+
+    # 수비
+    "실책", "e",
+    "수비율", "fpct",
+    "보살", "a",
+    "자살", "po",
+    "병살",
+    "병살플레이",
+    "더블플레이", "dp",
+    "포구",
+    "송구",
+    "인필드플라이",
+    "인필드플라이아웃",
+
+    # 경기 진행 / 상황
+    "스트라이크",
+    "볼",
+    "파울",
+    "낫아웃",
+    "스윙",
+    "루킹",
+    "끝내기",
+    "역전",
+    "동점",
+    "연장",
+    "연승",
+    "연패",
+    "게임차",
+    "승차",
+    "위닝시리즈",
+    "스윕",
+    "루징시리즈",
+    "홈경기",
+    "원정경기",
+    "서스펜디드",
+    "콜드게임",
+
+    # 주자 / 아웃카운트
+    "만루",
+    "무사",
+    "1사",
+    "2사",
+    "무사만루",
+    "1사만루",
+    "2사만루",
+
+    # 타순
+    "타순",
+    "1번타자",
+    "2번타자",
+    "3번타자",
+    "4번타자",
+    "5번타자",
+    "6번타자",
+    "7번타자",
+    "8번타자",
+    "9번타자",
+    "테이블세터",
+    "클린업",
+
+    # 포지션
+    "투수",
+    "포수",
+    "1루수",
+    "2루수",
+    "3루수",
+    "유격수",
+    "좌익수",
+    "중견수",
+    "우익수",
+    "내야수",
+    "외야수",
+    "지명타자",
+    "dh",
+}
+
+# "<용어>가/이/는/은 뭐야/뭐임/뭐예요/무엇이야?" 형태만 좁게 잡는다 - 오탐(정상
+# 질문을 이 패턴으로 잘못 잡는 것)을 피하려고 일부러 좁게 만들었다. 이 패턴에
+# 안 걸리는 다른 형태의 무관 질문(예: "RAG 설명해줘")은 기존처럼 RAG/LLM
+# 파이프라인을 그대로 타고, 근거가 없으면 규칙 2대로 자연스럽게 거절된다.
+#
+# 용어 캡처 그룹이 `[가-힣]`을 포함해서, 뒤에 오는 조사(이/가/은/는)까지 욕심껏
+# 먹어버린 채로도 전체 정규식은 매칭에 성공한다(정규식은 "의미상 올바른 분리"가
+# 아니라 "매칭 성공 여부"만 본다) - 그래서 `_PARTICLE_SUFFIX_RE`로 캡처된 용어
+# 끝의 조사를 한 번 더 떼어낸다(실측 확인: 이걸 안 하면 group(1)이 "WAR가"가
+# 돼서 화이트리스트의 "war"와 안 맞아 정상 야구 용어까지 오탐 거절됨).
+_BARE_TERM_QUESTION_RE = re.compile(
+    r"^([A-Za-z가-힣0-9]{1,12})\s*(?:이란|란)?\s*(?:이|가|은|는)?\s*"
+    r"(?:뭐(?:야|예요|임|니|죠)?|무엇(?:이야|인가요|이에요)?)\s*\??$"
+)
+_PARTICLE_SUFFIX_RE = re.compile(r"(이란|란|이|가|은|는)$")
+
+
+def _is_offtopic_bare_term_question(question: str) -> bool:
+    """"RAG가 뭐야?"처럼 용어 하나만 묻는 질문인데 화이트리스트(야구 용어)에
+    없으면 True. 이 경우 LLM을 부르지 않고 바로 보류 응답으로 처리한다."""
+    match = _BARE_TERM_QUESTION_RE.match(question.strip())
+    if not match:
+        return False
+    term = _PARTICLE_SUFFIX_RE.sub("", match.group(1))
+    return term.lower() not in _TERM_WHITELIST
+
+
+# S15P21A503-784 - "탈삼진은?"/"WHIP은?"/"도루는?"처럼 주어 없이 용어(+조사)만
+# 덜렁 있는 짧은 후속 질문. `_BARE_TERM_QUESTION_RE`와 달리 "뭐야/무엇" 여부는
+# 안 본다(용어의 뜻이 아니라 선수/팀의 실제 값을 묻는 쪽이 이 패턴의 주 대상).
+_SHORT_FOLLOWUP_RE = re.compile(r"^[A-Za-z가-힣0-9]{1,12}\s*(?:이란|란)?\s*(?:이|가|은|는)?\s*\??$")
+
+
+def _expand_short_followup(question: str, history: list[tuple[str, str]]) -> str:
+    """짧은 후속 질문("탈삼진은?")을 LLM에 보여줄 때는 직전 질문과 합쳐서 보여준다
+    (예: "류현진 WHIP 몇이야? 탈삼진은?"). RAG 검색(`_retrieve_with_context`)은
+    이미 내부적으로 같은 조합을 시도하고 있어서 근거 자체는 정확히 찾아오는데
+    (실측 확인 - 류현진 탈삼진 청크가 거리 0.35로 1위), **LLM이 그 근거를 두고도
+    "질문에 선수 이름이 없다"는 이유로 무관하다고 판단해 거절하는 경우가 실측으로
+    확인됐다**(비결정적 - 같은 입력을 다시 돌리면 성공하기도 함, 순수 프롬프트
+    지시로는 확률을 낮출 순 있어도 없앨 수는 없었음). LLM이 보는 [질문] 자체에
+    이미 맥락을 합쳐서 보여주면, "이 질문에 선수 이름이 있는가"를 LLM이 판단할
+    필요 자체가 없어져서 더 결정적이다."""
+    if not history or not _SHORT_FOLLOWUP_RE.match(question):
+        return question
+    prev_question = history[-1][0]
+    return f"{prev_question} {question}"
+
+
+# S15P21A503-792 - "다른 선수는?"/"그건?"처럼 구체적인 대상 없이 대명사·일반명사만
+# 있는 후속 질문. "김도영은?"처럼 실제 이름이 있으면 매칭 안 됨(오탐 방지, 다른
+# 정규식들과 같은 원칙).
+_CONTENTLESS_FOLLOWUP_RE = re.compile(
+    r"^(?:그(?:건|거는|럼|런데)?|저(?:건|거는)?|다른\s*(?:선수|팀|투수|타자|사람)(?:는|은)?)\s*\??$"
+)
+
+
+def _is_contentless_followup(question: str, history: list[tuple[str, str]]) -> bool:
+    """생략형 질문이 연쇄돼서 검색어에 실질 내용(선수/팀 이름)이 없는 후속
+    질문이면 True. 이 경우 웹검색 폴백을 아예 시도하지 않는다 - 검색어에 내용이
+    없으면 웹검색이 완전히 무관한 기사를 찾아오고 LLM이 그걸 그대로 요약해버리는
+    환각이 실측으로 확인됐다(예: "안타가 없어?"(직전, 역시 생략형) -> "다른
+    선수는?" 순서에서 전혀 다른 경기의 무관한 선수 얘기로 답변됨)."""
+    return bool(history) and bool(_CONTENTLESS_FOLLOWUP_RE.match(question.strip()))
+
 
 # 요구사항 5번은 원래 Top-3였으나, 답변을 여러 근거(스탯 수치 + 관련 랭킹 등)로
 # 종합해서 더 풍부하게 만들기 위해 Top-5로 넓혔다(S15P21A503-671) - 후보 폭을
@@ -68,16 +311,26 @@ sufficient=true. 반대로 근거의 연도 숫자가 이 값과 다르면(예: 
 5. 시즌 미언급 시 2026 기준, 문장 끝에 "(2026 시즌 기준)" 표기. 답변에 이미 연도가
    들어가 있으면(예: "1982년 기록은...") 중복 표기하지 않음. 경기 날짜·이닝 등
    세부사실은 자연스럽게 문장에 녹여 서술.
-6. 예외: 근거 없어도 KBO/야구 일반 상식(용어·규칙 설명)은 일반 지식으로 답변
-   가능(sufficient=true). 질문이 "WAR?"/"ERA?"처럼 완전한 문장이 아니라
-   약어·용어 하나만 덜렁 있고 특정 선수·팀 이름이 함께 언급되지 않았으면,
-   그 용어 자체의 뜻을 묻는 것으로 보고 일반 지식으로 정의를 설명한다
-   (sufficient=true) - [근거]에 마침 그 약어가 스탯 값으로 들어간 무관한
-   선수의 개별 기록(예: "WAR 0.5" 같은 특정 선수 수치)이 있어도 그 값을
-   답으로 쓰지 않고 용어의 뜻 자체를 설명한다. 반대로 질문에 선수·팀이
-   명시돼 있으면(예: "네일 WAR 얼마야?") 이건 용어 설명이 아니라 그
-   선수의 실제 수치를 묻는 것이니 근거에 있는 값으로 답한다(근거 없으면
-   규칙 2대로 sufficient=false).
+6. 예외: 근거 없어도 **실제로 존재하는 KBO/야구 용어**(스탯 약어 - WAR, ERA,
+   WHIP, OPS, FIP 등, 한글 스탯 - 타율, 방어율, 병살타 등, 경기 상황 - 낫아웃,
+   인필드플라이, 무사만루 등, 포지션 - 유격수, 지명타자 등)는 일반 지식으로 설명
+   가능(sufficient=true). **이 범위에 없는 약어·용어는 아무리 그럴듯해 보여도
+   답하지 않는다(예: RAG, API, CPU, 백엔드, 프론트엔드 - 야구 용어가 아니므로
+   규칙 2대로 무조건 sufficient=false, 야구 용어인 척 재해석 금지)** - 실제
+   존재하는 야구 용어인지 확신이 안 서면 없는 것으로 취급한다. 야구 용어라도
+   이 예외를 쓰려면 아래 두 조건을 **모두** 만족해야 한다:
+   a) 질문이 "WAR?"/"ERA?"처럼 완전한 문장이 아니라 약어·용어 하나만 덜렁 있음.
+   b) **직전 대화에 그 용어와 이어질 만한 특정 선수·팀이 없음.** 직전 대화(맥락)에
+      이미 특정 선수가 나와 있으면(예: "류현진 탈삼진 몇이야?" 다음에 "WHIP은?")
+      이건 용어 설명 요청이 아니라 **그 선수의 실제 수치를 묻는 후속 질문**으로
+      본다(규칙 8과 같은 방식) - [근거]에 그 선수의 해당 수치가 있으면 뜻 설명으로
+      새지 말고 그 값으로 답한다(근거에 없으면 규칙 2대로 sufficient=false, 뜻
+      설명으로 대신 때우지 않는다).
+   두 조건을 다 만족해서 뜻을 설명할 때도, [근거]에 마침 그 약어가 스탯 값으로
+   들어간 무관한 선수의 개별 기록이 있어도 그 값을 답으로 쓰지 않고 용어의 뜻
+   자체를 설명한다. 질문에 선수·팀이 명시돼 있으면(예: "네일 WAR 얼마야?") 이것도
+   용어 설명이 아니라 그 선수의 실제 수치를 묻는 것이니 근거에 있는 값으로
+   답한다(근거 없으면 규칙 2대로 sufficient=false).
 7. 이전 대화 맥락 이어서 답변하되, 맥락에 없는 사실은 새로 지어내지 않음.
 8. "그 선수"/"걔"/"이 팀" 등 지시어는 직전 맥락에서 대상부터 확정한 뒤, [근거]에
    다른 선수·팀 정보가 섞여 있어도 그 대상 하나에 대해서만 답함(나열·요약 금지).
@@ -97,6 +350,11 @@ sufficient=true. 반대로 근거의 연도 숫자가 이 값과 다르면(예: 
     금지"의 예외다 - 규칙 8은 대화 맥락상 특정 대상 하나를 가리키는 지시어용이고,
     이 규칙은 애초에 그 페이지가 다루는 두 팀 모두가 질문 대상인 경우다. 질문에
     특정 팀명이 있으면(예: "삼성 선발투수 누구야?") 그 팀만 답한다(규칙 8 그대로 적용).
+12. 이전 대화가 여러 턴 주어질 수 있다. 그중 **이번 질문과 실제로 이어지는 턴만** 참고하고,
+    무관한 주제였던 이전 턴은 완전히 무시한다(예: 그 턴에서 나온 선수·팀 이름을 이번 답변에
+    끌어오지 않음). 이번 질문 자체만으로 이미 대상이 명확하면(예: 선수·팀 이름이 질문에
+    직접 있음) 이전 대화를 참고할 필요가 없으니 참고하지 않는다 - 지시어(규칙 8)가 있을
+    때만 어느 턴이 그 지시어의 대상인지 찾는다.
 
 출력은 아래 JSON만, 다른 키/설명 금지: {"sufficient": true|false, "answer": "답변(불충분 시 빈 문자열)"}
 """
@@ -117,10 +375,12 @@ def _build_messages(
     history: list[tuple[str, str]],
 ) -> list[dict]:
     messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
-    # 6턴 전부를 그대로 넣으면 세션에 쌓인 무관한 이전 질문들이 노이즈로 작용해
-    # 잘못 거절하는 문제가 실측으로 확인됐다(S15P21A503-668) - _context_query()
-    # (S15P21A503-662)와 같은 이유로 직전 질문 1개만 보여준다.
-    for prev_question, prev_answer in history[-1:]:
+    # 저장된 세션 히스토리(최대 20턴, session_store.py) 전부를 그대로 넣는다. 예전엔 직전 1턴으로
+    # 좁혔었다(S15P21A503-668 - 6턴을 다 넣었더니 무관한 이전 질문들이 노이즈로
+    # 작용해 잘못 거절하는 문제가 있었음) - 이제는 그 노이즈 문제를 시스템
+    # 프롬프트 규칙 12(무관한 턴 무시 지시)로 대신 처리하고, 2턴 이상 전
+    # 맥락도 다시 참조할 수 있게 범위를 넓힌다(S15P21A503-776).
+    for prev_question, prev_answer in history:
         messages.append({"role": "user", "content": prev_question})
         messages.append({"role": "assistant", "content": prev_answer})
 
@@ -192,7 +452,20 @@ def _retrieve_with_context(
     다시 정렬한다 - 무관한 새 주제 질문("구자욱은 홈런 몇개야?")은 단독 검색만으로 이미
     정확해서(실측 거리 0.21) 맥락이 섞여도 밀려나지 않고, 주어 생략 후속 질문은 단독
     검색으론 막연하지만(거리가 나쁨) 맥락 포함 검색이 올바른 근거를 채워준다 - 어느 쪽이
-    맞는지 미리 판별하지 않고 거리 비교로 자연스럽게 정해지게 한다."""
+    맞는지 미리 판별하지 않고 거리 비교로 자연스럽게 정해지게 한다.
+
+    **과거 턴마다 따로 검색해서 병합하는 방식은 시도했다가 되돌렸다**(S15P21A503-776).
+    저장된 턴이 늘어날수록 무관한 턴(예: "SSG 순위 어때?")이 자기 주제와 거의 완벽하게
+    매칭되는 청크(거리 0.28)를 끌어와 정작 이번 질문의 정답 청크(예: 양현종 - 타자/투수
+    기록이 섞여있어 원래도 거리가 나쁨, 0.44)를 상위 k개 병합 풀에서 밀어내는 문제가
+    실측으로 확인됐다 - S15P21A503-668이 고쳤던 "잘못된 근거 불충분 거절"이 그대로
+    재발함. 거리로 "이 질문에 맥락이 필요한지"를 미리 걸러보려 해도(예: 명확한 질문은
+    맥락 검색을 안 함) 명확한 질문(양현종, 거리 0.44)이 모호한 질문(그 선수, 거리
+    0.33)보다 거리가 더 나쁘게 나와서 믿을 만한 신호가 아니었다. 그래서 맥락 쿼리는
+    직전 1턴(`_context_query()`, S15P21A503-662가 검증)으로 좁혀 되돌렸다 - 2턴 이상
+    전 맥락이 필요한 후속 질문은 RAG 검색 단계에서는 못 잡을 수 있지만(LLM 대화
+    기록에는 여전히 보인다, `_build_messages()` 참고), 멀쩡한 질문을 잘못 거절하는
+    쪽이 더 나쁜 실패라고 판단했다."""
     seen: dict[str, RagChunk] = {chunk.text: chunk for chunk in retrieve_chunks(question, k=k)}
     if history:
         for chunk in retrieve_chunks(_context_query(question, history), k=k):
@@ -237,6 +510,12 @@ def _fetch_pregame_evidence(request: QnaRequest) -> list[str]:
 def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaResponse:
     question = request.question.strip()
 
+    # 화이트리스트 밖 용어를 묻는 "OO가 뭐야?" 질문은 LLM을 부르기 전에 바로
+    # 보류 응답으로 처리한다(S15P21A503-784) - 프롬프트 지시만으로는 LLM이 이런
+    # 질문도 그럴듯하게 답해버리는 게 실측으로 확인됐다.
+    if _is_offtopic_bare_term_question(question):
+        return QnaResponse(answer=_OFFTOPIC_RESPONSE, guardrail_triggered=True)
+
     # 유도성 질문("누가 이길 것 같아?" 등)은 LLM 호출 전에 고정 회피 응답으로 바로 처리.
     if contains_banned_prediction_language(question):
         return QnaResponse(answer=_EVASIVE_RESPONSE, guardrail_triggered=True)
@@ -252,6 +531,12 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
         return QnaResponse(answer=_INSUFFICIENT_RESPONSE)
 
     history = get_history(request.session_id)
+    # "탈삼진은?"처럼 주어 없는 짧은 후속 질문은 LLM에 보여줄 [질문] 자체를 직전
+    # 질문과 합쳐서 명시적으로 만든다(S15P21A503-784, `_expand_short_followup` 참고).
+    # RAG 검색(`_retrieve_with_context`)·세션 히스토리 저장(`append_turn`)은 원래
+    # 질문(`question`)을 그대로 쓴다 - 검색은 이미 내부적으로 같은 조합을 시도하고,
+    # 세션에는 사용자가 실제로 입력한 문장이 남아야 한다.
+    llm_question = _expand_short_followup(question, history)
 
     # 0순위: 경기 상세 페이지 질문이면 그 경기 사전요약을 질문 종류와 무관하게
     # 항상 근거에 포함시킨다(S15P21A503-696) - RAG보다 앞에 둬서 top-k 경쟁으로
@@ -261,15 +546,28 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
     # 1순위: 내부 RAG
     rag_chunks: list[RagChunk] = _retrieve_with_context(question, history, _TOP_K)
     evidence = pregame_evidence + [chunk.text for chunk in rag_chunks]
+    # 시스템 프롬프트 규칙 6(b)만으로는 LLM이 "짧은 용어 질문 -> 일반 정의"로 새는
+    # 걸 안정적으로 안 막는다(실측 - 근거에 류현진 WHIP 값이 정확히 있는데도 "WHIP은?"에
+    # 일반 정의로 답해버림, S15P21A503-784). 규칙이 여러 개 섞인 시스템 프롬프트보다,
+    # 근거·질문 바로 옆에 놓인 지시를 LLM이 더 잘 따르는 경향이 있어 evidence 맨
+    # 앞에 같은 내용을 다시 짧게 못박는다. (화이트리스트 밖 용어 자체는 이미 위에서
+    # `_is_offtopic_bare_term_question()`으로 LLM 호출 전에 걸러졌다.)
+    if history:
+        evidence = [_CONTEXT_TERM_REMINDER, *evidence]
     evidence_label = "내부 데이터(RAG)"
-    result = _call_llm(active_client, question, evidence, evidence_label, history)
+    result = _call_llm(active_client, llm_question, evidence, evidence_label, history)
 
-    # 2순위: RAG가 없거나 불충분하면 웹 검색으로 한 번 더 시도
-    if result is None or not result.get("sufficient") or not result.get("answer"):
+    # 2순위: RAG가 없거나 불충분하면 웹 검색으로 한 번 더 시도. 단, 내용 없는
+    # 생략형 후속질문(S15P21A503-792)이면 웹검색 자체를 시도하지 않는다 - 검색어에
+    # 실질 내용이 없으면 무관한 기사가 걸려서 그걸 그대로 요약하는 환각으로 이어진다.
+    if (
+        (result is None or not result.get("sufficient") or not result.get("answer"))
+        and not _is_contentless_followup(question, history)
+    ):
         web_query = _context_query(question, history) if history else question
         web_evidence = _web_search_evidence(web_query)
         if web_evidence:
-            result = _call_llm(active_client, question, web_evidence, "웹 검색", history)
+            result = _call_llm(active_client, llm_question, web_evidence, "웹 검색", history)
 
     # 3순위: 그래도 안 되면 고정 보류 응답
     if result is None or not result.get("sufficient") or not result.get("answer"):

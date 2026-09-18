@@ -2,8 +2,16 @@ import { apiRequest } from '@/app/api/client'
 import type {
   GameRelay,
   RelayBases,
+  RelayBatterStats,
   RelayGameStatus,
   RelayInningLine,
+  RelayInningPlay,
+  RelayLineups,
+  RelayLineupSlot,
+  RelayPitch,
+  RelayPitcherStats,
+  RelayRheb,
+  RelayWinner,
 } from '@/features/game-info/model/relayTypes'
 
 const BETTING_EVENTS = '/api/v1/betting-events'
@@ -109,6 +117,124 @@ function parseInningLine(value: unknown): RelayInningLine {
   }
 }
 
+/* ── S15P21A503-774 에서 올린 필드들 ── */
+
+/** 숫자이거나 `null` 인 칸. `speedKmh` · 투구 좌표처럼 자주 비는 값에 쓴다. */
+function nullableNumber(value: unknown, field: string): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+}
+
+function array<T>(
+  value: unknown,
+  field: string,
+  parseItem: (item: unknown, itemField: string) => T,
+): T[] {
+  if (!Array.isArray(value)) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+  return value.map((item, index) => parseItem(item, `${field}[${index}]`))
+}
+
+function parseBatterStats(value: unknown, field: string): RelayBatterStats | null {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value)) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+
+  return {
+    name: requiredString(value.name, `${field}.name`),
+    pcode: requiredString(value.pcode, `${field}.pcode`),
+    // ".312" 그대로 둔다 — 앞의 0 을 되살리는 것도 우리가 정한 표기가 된다.
+    seasonAvg: nullableString(value.seasonAvg, `${field}.seasonAvg`),
+    todayLine: nullableString(value.todayLine, `${field}.todayLine`),
+  }
+}
+
+function parsePitcherStats(value: unknown, field: string): RelayPitcherStats | null {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value)) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+
+  return {
+    name: requiredString(value.name, `${field}.name`),
+    pcode: requiredString(value.pcode, `${field}.pcode`),
+    seasonEra: nullableString(value.seasonEra, `${field}.seasonEra`),
+    todayLine: nullableString(value.todayLine, `${field}.todayLine`),
+  }
+}
+
+function parseInningPlay(value: unknown, field: string): RelayInningPlay {
+  if (!isRecord(value)) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+
+  return {
+    inning: requiredNumber(value.inning, `${field}.inning`),
+    topBottom: parseTopBottom(value.topBottom, `${field}.topBottom`),
+    texts: stringArray(value.texts, `${field}.texts`),
+  }
+}
+
+function parsePitch(value: unknown, field: string): RelayPitch {
+  if (!isRecord(value)) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+
+  return {
+    num: requiredNumber(value.num, `${field}.num`),
+    result: requiredString(value.result, `${field}.result`),
+    resultText: requiredString(value.resultText, `${field}.resultText`),
+    stuff: nullableString(value.stuff, `${field}.stuff`),
+    speedKmh: nullableNumber(value.speedKmh, `${field}.speedKmh`),
+    // PTS 가 없는 구장이 있어 자주 null 이다. 여기서 0 으로 채우면 존 한가운데에 찍힌다.
+    x: nullableNumber(value.x, `${field}.x`),
+    z: nullableNumber(value.z, `${field}.z`),
+    // 존 경계는 PTS 가 없어도 기본값이 들어와 필수다.
+    topSz: requiredNumber(value.topSz, `${field}.topSz`),
+    bottomSz: requiredNumber(value.bottomSz, `${field}.bottomSz`),
+    stance: nullableString(value.stance, `${field}.stance`),
+  }
+}
+
+function parseLineupSlot(value: unknown, field: string): RelayLineupSlot {
+  if (!isRecord(value)) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+
+  return {
+    batOrder: requiredNumber(value.batOrder, `${field}.batOrder`),
+    pos: requiredString(value.pos, `${field}.pos`),
+    name: requiredString(value.name, `${field}.name`),
+    pcode: requiredString(value.pcode, `${field}.pcode`),
+    // 타석에 서기 전 null 이다. 0 으로 채우지 않는다.
+    todayAvg: nullableString(value.todayAvg, `${field}.todayAvg`),
+    hitAb: nullableString(value.hitAb, `${field}.hitAb`),
+  }
+}
+
+function parseLineups(value: unknown, field: string): RelayLineups | null {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value)) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+
+  return {
+    home: array(value.home, `${field}.home`, parseLineupSlot),
+    away: array(value.away, `${field}.away`, parseLineupSlot),
+  }
+}
+
+function parseRheb(value: unknown, field: string): RelayRheb | null {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value)) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+
+  return {
+    r: requiredNumber(value.r, `${field}.r`),
+    h: requiredNumber(value.h, `${field}.h`),
+    e: requiredNumber(value.e, `${field}.e`),
+    b: requiredNumber(value.b, `${field}.b`),
+  }
+}
+
+const WINNERS: readonly RelayWinner[] = ['HOME', 'AWAY', 'DRAW']
+
+/** 승패. **모르는 값은 통과시키지 않는다** — 화면이 이긴 쪽을 표시하는 근거다. */
+function parseWinner(value: unknown, field: string): RelayWinner | null {
+  if (value === null || value === undefined) return null
+  const winner = WINNERS.find((candidate) => candidate === value)
+  if (winner === undefined) throw new TypeError(`중계 정보의 ${field} 형식이 올바르지 않습니다.`)
+  return winner
+}
+
 export function parseGameRelay(value: unknown): GameRelay {
   if (!isRecord(value)) throw new TypeError('중계 정보 응답 형식이 올바르지 않습니다.')
 
@@ -130,6 +256,20 @@ export function parseGameRelay(value: unknown): GameRelay {
     stadium: nullableString(value.stadium, 'stadium'),
     weather: nullableString(value.weather, 'weather'),
     broadChannel: nullableString(value.broadChannel, 'broadChannel'),
+    // 아래는 S15P21A503-774. winRate 는 여전히 읽지 않는다 — 읽지 않는 것이 요구사항이다.
+    batterStats: parseBatterStats(value.batterStats, 'batterStats'),
+    pitcherStats: parsePitcherStats(value.pitcherStats, 'pitcherStats'),
+    currentBatterPcode: nullableString(value.currentBatterPcode, 'currentBatterPcode'),
+    inningPlays: array(value.inningPlays, 'inningPlays', parseInningPlay),
+    currentAtBatPitches: array(value.currentAtBatPitches, 'currentAtBatPitches', parsePitch),
+    lineups: parseLineups(value.lineups, 'lineups'),
+    homeRheb: parseRheb(value.homeRheb, 'homeRheb'),
+    awayRheb: parseRheb(value.awayRheb, 'awayRheb'),
+    homeStarter: nullableString(value.homeStarter, 'homeStarter'),
+    awayStarter: nullableString(value.awayStarter, 'awayStarter'),
+    winPitcher: nullableString(value.winPitcher, 'winPitcher'),
+    losePitcher: nullableString(value.losePitcher, 'losePitcher'),
+    winner: parseWinner(value.winner, 'winner'),
   }
 }
 

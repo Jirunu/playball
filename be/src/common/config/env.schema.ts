@@ -136,12 +136,11 @@ export const envSchema = z
       .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
     /**
-     * PlayerCard(카드 NFT) 컨트랙트 주소 — **인덱서의 세 번째 감시 주소**
-     * (S15P21A503-756, `docs/adr/0015-player-card-contract.md` §뒤따르는 결정).
+     * PlayerCard(카드 NFT) 스마트 컨트랙트 주소.
      *
-     * 🔴 **이 키가 없던 동안 `.env` 의 같은 이름 줄은 조용히 버려졌다.** zod 가 모르는 키라
-     * 파싱 결과에서 사라지고, 감시 목록에도 없어 `eth_getLogs` 대상이 아니었다 — 넣은 사람
-     * 입장에서는 값이 있는데 아무 일도 안 일어난다. 위 둘과 같이 rpc 필수로 두는 이유가 그것이다.
+     * 🔴 **마켓 주소와 다른 컨트랙트다.** 릴레이어는 이 주소로 `mintFor` 를 보내고,
+     * 사용자 서명의 EIP-712 도메인 `verifyingContract` 도 이 값이다 — 잘못 넣으면 서명이
+     * 전부 `InvalidSignature` 로 거부된다.
      */
     CHAIN_PLAYER_CARD_ADDRESS: z
       .string()
@@ -604,58 +603,89 @@ export const envSchema = z
     // 🔴 **결정 시간보다 짧아야 한다.** 길면 폐기가 그만큼 더 늦어져 얼굴 사진 파생물이
     // 의도한 시간보다 오래 DB 에 남는다.
     NFT_EXPIRY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    // NFT 체인 전송 폴링 주기 (ms). 생략하면 3초.
+    //
+    // 릴레이어 큐를 수령·인출·배치와 공유하므로 주기를 그쪽(`RELAYER_POLL_MS`·
+    // `WITHDRAW_SEND_POLL_MS`)과 맞춰 둔다. 다를 이유가 없다.
+    NFT_SEND_POLL_MS: z.coerce.number().int().min(500).default(3000),
+    // 서명된 전송을 다시 브로드캐스트하기까지 기다리는 시간 (분).
+    //
+    // `mintRawTx` 가 있는 줄은 *"보냈을 수도, 안 보냈을 수도"* 다. 매 틱 다시 보내면 정상
+    // 채굴 대기 중인 트랜잭션을 계속 재전송해 노드를 두드린다 — 결과는 같지만 무의미하다.
+    NFT_RESEND_AFTER_MINUTES: z.coerce.number().int().min(1).default(3),
+    // 재브로드캐스트 상한.
+    //
+    // 🔴 이 상한이 없으면 같은 줄을 영원히 다시 보낸다. 넘긴 줄은 전송 루프에서 빠지고
+    // 사람이 봐야 한다 — 자동 처리 절차는 ADR-0016 §결과가 열어 둔 채다.
+    NFT_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(5),
+    // 서명을 기다려 주는 시간 (분). 넘기면 유기로 보고 되돌린다.
+    //
+    // 🔴 이 시간 동안 사용자의 마일리지가 묶여 있다. 길게 잡을수록 지갑 앞에서 망설이는
+    // 사람에게 관대하지만, 거부하고 떠난 사람의 돈이 그만큼 오래 잠긴다.
+    //
+    // ⚠️ `NFT_DECIDE_MINUTES`(결정 시간)와 **다른 축이다.** 그쪽은 민팅 전, 이쪽은 민팅 후다.
+    NFT_SIGN_WAIT_MINUTES: z.coerce.number().int().min(1).default(10),
+    // 되돌리기 폴링 주기 (ms). 생략하면 1분.
+    //
+    // 🔴 `NFT_SIGN_WAIT_MINUTES` 보다 충분히 짧아야 회수가 그 경계 가까이에서 일어난다.
+    NFT_REFUND_POLL_MS: z.coerce.number().int().min(1000).default(60000),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
   })
-  // RPC 모드일 때 감시 대상 세 컨트랙트 주소 필수 검증 (S15P21A503-756 에서 PlayerCard 추가)
+  // RPC 모드일 때 마켓 및 포인트토큰 컨트랙트 주소 필수 검증
   .refine(
     (e) =>
       e.CHAIN_ADAPTER !== 'rpc' ||
-      (!!e.CHAIN_MARKET_ADDRESS &&
-        !!e.CHAIN_POINT_TOKEN_ADDRESS &&
-        !!e.CHAIN_PLAYER_CARD_ADDRESS),
+      (!!e.CHAIN_MARKET_ADDRESS && !!e.CHAIN_POINT_TOKEN_ADDRESS),
     {
       message:
-        'CHAIN_ADAPTER=rpc이면 CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS와 ' +
-        'CHAIN_PLAYER_CARD_ADDRESS가 필수',
+        'CHAIN_ADAPTER=rpc이면 CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS가 필수',
     },
   )
   // RPC 모드일 때 관리자 트랜잭션 서명용 개인키 필수 검증
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_ADMIN_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_ADMIN_PRIVATE_KEY가 필수',
   })
-  // 감시 주소 중복 방지 (독립 인덱서 커서 유지)
-  //
-  // 🔴 주소가 셋이 되며 **검사할 쌍도 셋이 됐다** (S15P21A503-756). 커서 id 가
-  // `chainId:주소`(`indexer.service.ts` 의 `cursorKey`)라, 어느 두 주소가 같든 두 커서 행이
-  // 서로를 덮어써 **한쪽 로그가 조용히 사라진다.** 쌍을 하나씩 나열하면 네 번째 주소가
-  // 생길 때 빠뜨리기 쉬워, 있는 주소를 모아 중복 유무만 본다.
-  //
-  // 비교 전에 소문자로 정규화한다 — 체크섬 표기만 다른 같은 주소를 통과시키면
-  // 커서 id 는 여전히 충돌한다.
+  // 마켓과 포인트토큰 주소 중복 방지 (독립 인덱서 커서 유지)
   .refine(
-    (e) => {
-      const addresses = [
-        e.CHAIN_MARKET_ADDRESS,
-        e.CHAIN_POINT_TOKEN_ADDRESS,
-        e.CHAIN_PLAYER_CARD_ADDRESS,
-      ]
-        .filter((address): address is string => !!address)
-        .map((address) => address.toLowerCase());
-
-      return new Set(addresses).size === addresses.length;
-    },
+    (e) =>
+      !e.CHAIN_MARKET_ADDRESS ||
+      !e.CHAIN_POINT_TOKEN_ADDRESS ||
+      e.CHAIN_MARKET_ADDRESS.toLowerCase() !==
+        e.CHAIN_POINT_TOKEN_ADDRESS.toLowerCase(),
     {
       message:
-        'CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS와 CHAIN_PLAYER_CARD_ADDRESS는 ' +
-        '서로 달라야 합니다',
+        'CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS는 서로 달라야 합니다',
     },
   )
   // RPC 모드일 때 릴레이어 배치 서명용 개인키 필수 검증
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RELAYER_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RELAYER_PRIVATE_KEY가 필수',
   })
+  // RPC 모드일 때 PlayerCard 주소 필수 검증.
+  //
+  // 🔴 없으면 부팅은 되고 **NFT 전송 워커의 첫 틱에서야 터진다.** 그때는 이미 사용자가
+  // 마일리지를 내고 이미지를 IPFS 에 올린 뒤다 — 부팅에서 막는 편이 훨씬 싸다.
+  .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_PLAYER_CARD_ADDRESS, {
+    message: 'CHAIN_ADAPTER=rpc이면 CHAIN_PLAYER_CARD_ADDRESS가 필수',
+  })
+  // PlayerCard 주소가 나머지 둘과 겹치지 않는지 검증.
+  //
+  // 겹치면 `mintFor` 가 엉뚱한 컨트랙트로 나가고, 사용자 서명의 EIP-712 도메인
+  // `verifyingContract` 도 어긋나 전부 거부된다.
+  .refine(
+    (e) =>
+      !e.CHAIN_PLAYER_CARD_ADDRESS ||
+      ![e.CHAIN_MARKET_ADDRESS, e.CHAIN_POINT_TOKEN_ADDRESS]
+        .filter((address): address is string => !!address)
+        .map((address) => address.toLowerCase())
+        .includes(e.CHAIN_PLAYER_CARD_ADDRESS.toLowerCase()),
+    {
+      message:
+        'CHAIN_PLAYER_CARD_ADDRESS는 CHAIN_MARKET_ADDRESS·CHAIN_POINT_TOKEN_ADDRESS와 달라야 합니다',
+    },
+  )
   // HTTP 모드일 때 AI 서버 주소 필수 검증 (S15P21A503-504).
   // 없으면 부팅은 되고 첫 수집에서야 터진다 — 그때는 정오라 사람이 안 보고 있다.
   .refine((e) => e.AI_ADAPTER !== 'http' || !!e.AI_BASE_URL, {
@@ -720,9 +750,9 @@ export const envSchema = z
     {
       message:
         '퍼블릭 체인(로컬 31337·1337 외)에서는 INDEXER_START_BLOCK 을 1 로 둘 수 없습니다 ' +
-        '— contracts/deployments/<chainId>.json 의 배포 블록 중 앞선 값을 넣으세요 ' +
-        '(Amoy 예: 47108374). 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 차단되고, ' +
-        '그동안 아무 오류도 나지 않습니다',
+        '— contracts/deployments/ 의 그 환경 산출물(예: 80002.dev.json · 80002.prod.json)에서 ' +
+        '배포 블록 중 앞선 값을 넣으세요. 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 ' +
+        '차단되고, 그동안 아무 오류도 나지 않습니다',
     },
   )
   // 실 Pinata 를 쓰겠다고 했으면 토큰이 있어야 한다 (S15P21A503-760).

@@ -61,7 +61,7 @@ export function checkBetAmount(raw: string, limits: BetLimits): BetAmountCheck {
   // 숫자만 받는다. 음수 기호·소수점·쉼표를 여기서 함께 걸러낸다. 입력값은 정규식을 통과한
   // 뒤에만 BigInt 로 넘어간다.
   if (!/^\d+$/.test(trimmed)) {
-    return { kind: 'INVALID', reason: '숫자만 입력해 주세요. 소수점과 쉼표는 쓸 수 없습니다.' }
+    return { kind: 'INVALID', reason: '숫자만 입력해 주세요. 소수점과 쉼표는 쓸 수 없어요.' }
   }
 
   const amount = BigInt(trimmed)
@@ -79,25 +79,25 @@ export function checkBetAmount(raw: string, limits: BetLimits): BetAmountCheck {
   if (minBet === null || maxBet === null || pointBalance === null) {
     return {
       kind: 'INVALID',
-      reason: '베팅 한도를 확인할 수 없습니다. 새로고침 후 다시 시도해 주세요.',
+      reason: '베팅 한도를 확인할 수 없어요. 새로고침 후 다시 시도해 주세요.',
     }
   }
 
   if (amount < minBet) {
-    return { kind: 'INVALID', reason: `최소 ${formatPoint(limits.minBet)} P 부터 걸 수 있습니다.` }
+    return { kind: 'INVALID', reason: `최소 ${formatPoint(limits.minBet)} P 부터 걸 수 있어요.` }
   }
 
   if (amount > maxBet) {
     return {
       kind: 'INVALID',
-      reason: `이 경기는 최대 ${formatPoint(limits.maxBet)} P 까지 걸 수 있습니다.`,
+      reason: `이 경기는 최대 ${formatPoint(limits.maxBet)} P 까지 걸 수 있어요.`,
     }
   }
 
   if (amount > pointBalance) {
     return {
       kind: 'INVALID',
-      reason: `보유 포인트가 ${formatPoint(limits.pointBalance)} P 입니다. 충전 후 다시 시도해 주세요.`,
+      reason: `보유 포인트가 ${formatPoint(limits.pointBalance)} P 예요. 충전 후 다시 시도해 주세요.`,
     }
   }
 
@@ -122,18 +122,18 @@ export function resolveBetGate(
   event: { status: string; displayClosesAt: string },
   now: number,
 ): BetGate {
-  if (event.status === 'CLOSED') return { kind: 'BLOCKED', reason: '베팅이 마감된 경기입니다.' }
-  if (event.status === 'SETTLED') return { kind: 'BLOCKED', reason: '정산이 끝난 경기입니다.' }
-  if (event.status === 'CANCELLED') return { kind: 'BLOCKED', reason: '취소된 경기입니다.' }
+  if (event.status === 'CLOSED') return { kind: 'BLOCKED', reason: '베팅이 마감된 경기예요.' }
+  if (event.status === 'SETTLED') return { kind: 'BLOCKED', reason: '정산이 끝난 경기예요.' }
+  if (event.status === 'CANCELLED') return { kind: 'BLOCKED', reason: '취소된 경기예요.' }
   if (event.status !== 'OPEN') {
-    return { kind: 'BLOCKED', reason: '지금은 베팅할 수 없는 경기입니다.' }
+    return { kind: 'BLOCKED', reason: '지금은 베팅할 수 없는 경기예요.' }
   }
 
   const displayClosesAt = Date.parse(event.displayClosesAt)
   // 파싱이 안 되면 시각으로 판단하지 않는다. status 가 OPEN 인데 화면이 스스로 막으면
   // 서버가 받는 베팅을 프론트만 거부하는 상태가 된다.
   if (Number.isFinite(displayClosesAt) && now >= displayClosesAt) {
-    return { kind: 'BLOCKED', reason: '베팅이 마감된 경기입니다.' }
+    return { kind: 'BLOCKED', reason: '베팅이 마감된 경기예요.' }
   }
 
   return { kind: 'OPEN' }

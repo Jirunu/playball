@@ -8,9 +8,13 @@
 | 상위 에픽 | [S15P21A503-698](https://ssafy.atlassian.net/browse/S15P21A503-698) — [DEV-블록체인] 카드 NFT 발행 |
 
 **한 줄 결과**: 인덱서의 감시 주소가 **둘에서 셋으로** 늘었다. `CHAIN_PLAYER_CARD_ADDRESS` 가
-env 스키마의 정식 키가 되어 rpc 모드에서 **없으면 부팅이 실패**하고, `WatchedAddress.label` 에
-`playerCard` 갈래가 생겼다. **화면 동작은 하나도 바뀌지 않는다** — 로그를 실제로 읽어 쓰는 것은
+`WATCHED_ADDRESSES` 에 들어가고 `WatchedAddress.label` 에 `playerCard` 갈래가 생겼다.
+**화면 동작은 하나도 바뀌지 않는다** — 로그를 실제로 읽어 쓰는 것은
 [-757](https://ssafy.atlassian.net/browse/S15P21A503-757) 이다.
+
+> ⚠️ **완료 기준 1번(env 스키마 · rpc 필수 검증)은 이 MR 이 아니라
+> [-761](https://ssafy.atlassian.net/browse/S15P21A503-761) 이 먼저 채웠다.** 착수 뒤에 그쪽이
+> 머지돼 병합에서 드러났고, 내 중복 구현은 버렸다 — §1 · §3-1.
 
 ---
 
@@ -37,8 +41,24 @@ env 스키마의 정식 키가 되어 rpc 모드에서 **없으면 부팅이 실
    ⇒ 값은 있는데 아무 일도 안 일어난다. 에러도 경고도 없다.
 ```
 
-`be/.env.example` 이 이 상태를 스스로 *"지금 넣어도 **조용히 무시된다**"* 라고 적어 두고, 해소를
-이 티켓 번호로 지목하고 있었다. 이 티켓은 **그 배관만** 잇는다.
+### 🔴 착수 뒤에 절반이 다른 티켓에서 해결됐다 — [-761](https://ssafy.atlassian.net/browse/S15P21A503-761)
+
+이 문서를 처음 쓴 뒤 `develop` 을 병합하면서 드러난 사실이다. **`-761`(NFT 발행 전송)이
+같은 env 키를 먼저 필요로 해서, 위 두 줄 중 첫 줄을 이미 없앴다.** 그쪽은 감시 주소가 아니라
+**릴레이어의 `mintFor` 대상이자 사용자 서명의 EIP-712 도메인 `verifyingContract`** 로 이 값을 쓴다.
+
+| 티켓 | 한 일 |
+|---|---|
+| **-761** (먼저 머지됨) | `CHAIN_PLAYER_CARD_ADDRESS` 키 선언 · rpc 필수 `refine` · 나머지 두 주소와 중복 금지 `refine` |
+| **-756** (이 티켓) | **감시 주소 목록에 추가** · `label` 유니온 확장 · 커서 시작 블록 결정 · 문서 정리 |
+
+그래서 **완료 기준 1번(env 스키마 · rpc 검증)은 이 MR 이 아니라 `-761` 이 채웠다.** 병합 과정에서
+내가 먼저 쓴 중복 구현(키 선언 · 합친 필수 refine · 집합 기반 중복 검사)은 **전부 버리고 `-761`
+쪽을 남겼다** — 검증 범위가 같고, 그쪽 주석이 EIP-712 맥락까지 담고 있어 더 많은 것을 설명한다.
+자세한 내용은 §3-1.
+
+남은 문제는 두 번째 줄이다. **감시 목록에 없으니 `eth_getLogs` 대상이 아니고, NFT 로그는 여전히
+한 줄도 들어오지 않는다.** 이 티켓은 그 배관을 잇는다.
 
 ## 2. 구조 — 무엇이 어디에 생겼나
 
@@ -48,7 +68,7 @@ env 스키마의 정식 키가 되어 rpc 모드에서 **없으면 부팅이 실
  be/.env*
     │  CHAIN_MARKET_ADDRESS · CHAIN_POINT_TOKEN_ADDRESS · CHAIN_PLAYER_CARD_ADDRESS ✏️
     ▼
- env.schema.ts (zod)            ✏️ 키 선언 + rpc 필수 refine + 주소 3자 중복 금지 refine
+ env.schema.ts (zod)            ← 키 선언 + rpc 필수 refine + 중복 금지 refine (**-761 이 이미 해 뒀다**)
     ▼
  ConfigService
     ▼
@@ -64,12 +84,12 @@ env 스키마의 정식 키가 되어 rpc 모드에서 **없으면 부팅이 실
 
 | 구분 | 파일 | 무엇을 |
 |---|---|---|
-| 코드 | [`be/src/common/config/env.schema.ts`](../../../be/src/common/config/env.schema.ts) | 키 선언 · rpc 필수 · 중복 금지 3자 확장 |
 | 코드 | [`be/src/clients/chain/chain.port.ts`](../../../be/src/clients/chain/chain.port.ts) | `label` 유니온에 `'playerCard'` |
 | 코드 | [`be/src/clients/chain/chain.module.ts`](../../../be/src/clients/chain/chain.module.ts) | mock·rpc 목록에 세 번째 주소 |
-| 테스트 | `env.schema.spec.ts` · `chain.module.spec.ts` | 새 키·새 주소를 직접 검증 |
-| 테스트(부수) | `admin-tx.module.spec.ts` · `relayer-tx.module.spec.ts` · `test/reconcile.integration-spec.ts` | rpc 픽스처에 새 키 추가 (§3-5) |
-| 문서 | `be/.env.example` · `be/src/clients/README.md` | *"조용히 무시된다"* 문단 교체 |
+| 테스트 | `chain.module.spec.ts` | 목록이 셋인지 · 라벨-주소 짝 유지 |
+| 문서 | `be/.env.example` · `be/src/clients/README.md` | 낡은 *"조용히 무시된다"* 문단 교체 · `-761`/`-756` 역할 구분 |
+
+`env.schema.ts` 는 **이 MR 이 건드리지 않는다.** `-761` 이 이미 해 뒀다(§1).
 
 **인덱서 본체(`indexer.service.ts`)는 한 줄도 바뀌지 않았다.** `planAddresses` 가 `this.watched` 를
 `map` 하고 `getEvents` 를 주소마다 `Promise.all` 로 부르므로, 목록에 하나를 더 넣는 것으로 끝난다.
@@ -90,47 +110,30 @@ env 스키마의 정식 키가 되어 rpc 모드에서 **없으면 부팅이 실
 
 ## 3. 코드 — 파일별로 무엇을 왜
 
-### 3-1. `env.schema.ts` — 키 선언
+### 3-1. `env.schema.ts` — **이 MR 은 손대지 않았다**
 
-기존 두 주소와 **같은 모양**으로 뒀다 (`0x` + 40자 hex, `optional`). `optional` 인 이유는 `mock`
-모드에서는 없어도 서버가 떠야 하기 때문이고, rpc 강제는 아래 `refine` 이 맡는다 — 기존 관례 그대로다.
+착수 시점에는 여기에 키가 없어서 내가 직접 넣었지만, `develop` 을 병합해 보니
+[-761](https://ssafy.atlassian.net/browse/S15P21A503-761) 이 먼저 같은 일을 해 뒀다(§1).
+**중복 구현을 남기지 않고 전부 `-761` 쪽으로 되돌렸다.**
 
-### 3-2. `env.schema.ts` — rpc 필수 (완료 기준 1번)
+| 내가 썼던 것 | `-761` 이 이미 가진 것 | 판단 |
+|---|---|---|
+| 키 선언 + 인덱서 관점 주석 | 키 선언 + EIP-712 `verifyingContract` 관점 주석 | **`-761` 채택** — 같은 검증에 설명이 더 많다 |
+| 기존 "두 주소 필수" refine 에 합침 | 독립 refine (`rpc 면 PlayerCard 필수`) | **`-761` 채택** — 메시지가 원인을 더 정확히 지목한다 |
+| 세 주소를 집합으로 모아 중복 검사 | `playerCard ∉ {market, token}` refine — 기존 `market ≠ token` 과 합쳐 **3쌍 전부** 커버 | **`-761` 채택** — 커버 범위가 같다 |
+| 스펙 3건(필수 누락 · 중복 쌍 · 대소문자) | 같은 3건이 이미 있음 | **`-761` 채택** |
 
-```ts
-.refine((e) => e.CHAIN_ADAPTER !== 'rpc' ||
-  (!!e.CHAIN_MARKET_ADDRESS && !!e.CHAIN_POINT_TOKEN_ADDRESS && !!e.CHAIN_PLAYER_CARD_ADDRESS), …)
-```
+그래서 병합 뒤 이 MR 의 `env.schema.ts` · `env.schema.spec.ts` diff 는 **0줄**이다.
+`admin-tx.module.spec.ts` · `relayer-tx.module.spec.ts` · `test/reconcile.integration-spec.ts` 도
+같은 이유로 되돌렸다 — 새 키를 rpc 픽스처에 넣는 일을 `-761` 이 이미 했다.
 
-기존 "두 주소 필수" `refine` 에 **합쳤다.** 별도 `refine` 으로 떼지 않은 이유는 셋이 같은 이유로
-필요하기 때문이다 — 하나만 빠지면 그 주소의 로그만 안 들어와 **반쪽짜리 화면**이 된다.
+> **교훈 하나.** 착수 전에 확인한 것은 `develop` 의 그 시점 상태뿐이었고, **같은 에픽의 다른
+> 티켓이 같은 파일을 향해 달리고 있는지는 보지 않았다.** `-761` 과 `-756` 은 둘 다 에픽
+> [-698](https://ssafy.atlassian.net/browse/S15P21A503-698) 아래에 있고 같은 env 키를 필요로 한다.
+> 병합 시점에 드러나 잃은 것은 없지만, 착수 시점에 열려 있는 형제 티켓을 훑었다면 중복 구현
+> 자체를 안 썼을 것이다.
 
-> 🔴 **이것은 동작이 바뀌는 변경이다.** `CHAIN_PLAYER_CARD_ADDRESS` 없이 `CHAIN_ADAPTER=rpc` 로
-> 띄우던 환경은 **이 브랜치 머지 후 부팅이 실패한다.** *"조용히 무시"* 대신 *"부팅 실패"* 를 고른 것이고,
-> 이 저장소가 반복해서 같은 방향을 택해 왔다(`INDEXER_START_BLOCK` · `PINATA_JWT` 등). 배포 전 확인
-> 항목은 §6 에 적었다.
-
-### 3-3. `env.schema.ts` — 주소 중복 금지를 3자로 (완료 기준 4번이 걸리는 곳)
-
-커서 id 가 `chainId:주소` 라서 **어느 두 주소가 같으면 커서 행이 서로를 덮어쓴다.** 한쪽 로그가
-조용히 사라지는데 에러는 없다. 기존에 `market ≠ token` 검사가 있던 이유가 그것이고, 주소가 셋이 되면
-검사할 쌍도 셋이다(`market-token` · `market-playerCard` · `token-playerCard`).
-
-쌍을 세 줄로 나열하는 대신 **있는 주소를 모아 중복 유무만 본다.**
-
-```ts
-const addresses = [e.CHAIN_MARKET_ADDRESS, e.CHAIN_POINT_TOKEN_ADDRESS, e.CHAIN_PLAYER_CARD_ADDRESS]
-  .filter((address): address is string => !!address)
-  .map((address) => address.toLowerCase());
-return new Set(addresses).size === addresses.length;
-```
-
-- **왜 집합인가**: 네 번째 주소가 생기면 쌍은 여섯이 된다. 나열식은 그때 빠뜨리기 쉽다.
-- **왜 `toLowerCase()` 인가**: 커서 id 가 소문자로 정규화되므로, 체크섬 표기만 다른 같은 주소는
-  검증을 통과하면서 **커서는 여전히 충돌한다.** 기존 검사가 하던 것을 그대로 유지했다.
-- **왜 `filter` 인가**: `mock` 모드에서는 셋 다 없을 수 있다. 없는 값은 비교 대상이 아니다.
-
-### 3-4. `chain.port.ts` · `chain.module.ts`
+### 3-2. `chain.port.ts` · `chain.module.ts` — **이 MR 의 본체**
 
 `label` 유니온을 `'market' | 'token' | 'playerCard'` 로 넓혔다(완료 기준 2번). **닫힌 유니온을
 넓혔는데 기존 소비자가 안 깨지는 이유**는, `label` 을 읽는 코드가
@@ -149,14 +152,7 @@ return new Set(addresses).size === addresses.length;
 mock 에도 넣은 이유: 로컬 개발은 `CHAIN_ADAPTER=mock` 이라(`be/.env`), 여기에만 빠뜨리면
 **로컬에서 NFT 경로가 영영 돌지 않는데 에러도 안 난다.** -757 의 목 기반 스펙이 설 자리도 함께 마련된다.
 
-### 3-5. 손대야 했던 다른 스펙 — 새 키를 필수로 만든 파급
-
-`admin-tx.module.spec.ts` · `relayer-tx.module.spec.ts` · `test/reconcile.integration-spec.ts` 는
-rpc 환경을 손으로 조립해 `envSchema.parse` 를 통과시킨다. 새 키가 필수가 되면서 **이 셋이 부팅에
-실패**하므로 픽스처에 값을 더했다. 세 파일 모두 **읽기 주소를 쓰지 않는 모듈**인데도 넣어야 하는데,
-이는 관리자·릴레이어 키를 서로 안 쓰면서도 넣어 두는 기존 관례와 같은 성질이라 주석으로 이유를 남겼다.
-
-### 3-6. 커서 시작 블록 — **정한 것** (완료 기준 3번)
+### 3-3. 커서 시작 블록 — **정한 것** (완료 기준 3번)
 
 티켓이 이 자리에서 정하라고 한 항목이다. **`INDEXER_START_BLOCK` 을 그대로 쓴다. 코드도 env 도 늘리지 않는다.**
 
@@ -175,13 +171,15 @@ rpc 환경을 손으로 조립해 `envSchema.parse` 를 통과시킨다. 새 키
 
 ## 4. 검증 결과 — 실제로 돌린 것
 
+아래는 **`develop` 병합 이후** 다시 돌린 결과다 (병합 전 수치: 단위 1720 · e2e 992).
+
 | 명령 | 결과 |
 |---|---|
-| `pnpm exec jest`(대상 4개 스펙) | ✅ 4 suites / **68 tests** 통과 |
-| `pnpm --filter be test` (단위 전체) | ✅ 78 suites / **1720 tests** 통과 |
-| `pnpm --filter be test:e2e` | ✅ 49 suites / **992 tests** 통과 · 44 skipped (§5 참고) |
+| `pnpm --filter be test` (단위 전체) | ✅ 80 suites / **1770 tests** 통과 |
+| `pnpm --filter be test:e2e` | ✅ 51 suites / **1009 tests** 통과 · 44 skipped (§5-1) |
 | `pnpm typecheck` | ✅ be · fe · contracts · shared 전부 통과 |
 | `pnpm lint` | ✅ 통과 |
+| `pnpm depcruise` | ✅ 403 modules · 위반 0 |
 
 lint · typecheck 는 MR 직전에 **각각 한 번만** 돌렸다 (CLAUDE.md §5).
 
@@ -211,7 +209,7 @@ lint · typecheck 는 MR 직전에 **각각 한 번만** 돌렸다 (CLAUDE.md §
 알려진 비용으로 인정한 부분이라 최적화하지 않았다(주소를 묶어 한 번에 부르려면 주소별 커서 구조를
 갈아엎어야 한다). **Alchemy 무료 티어의 분당 한도를 쓰고 있다면 이 증가분을 함께 봐야 한다.**
 
-### 5-3. 커서 따라잡기 지연 — §3-6 결정의 대가
+### 5-3. 커서 따라잡기 지연 — §3-3 결정의 대가
 
 새 커서는 `INDEXER_START_BLOCK` 에서 출발한다. **이미 한참 돌던 서버**에 이 변경을 얹으면 기존 두
 커서는 머리 근처인데 새 커서만 뒤에서 시작해, 그 간격을 배치 10 · 3초로 따라잡아야 한다

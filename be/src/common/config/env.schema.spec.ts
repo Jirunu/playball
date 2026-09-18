@@ -33,7 +33,6 @@ const KEY_B =
 
 const ADDRESS_A = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
 const ADDRESS_B = '0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512';
-const ADDRESS_C = '0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9';
 
 /** 어댑터와 무관하게 항상 필수인 값. 값이 늘면 여기도 늘어난다. */
 const BASE = {
@@ -54,7 +53,8 @@ const RPC = {
   CHAIN_RPC_URL: 'http://127.0.0.1:8545',
   CHAIN_MARKET_ADDRESS: ADDRESS_A,
   CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_B,
-  CHAIN_PLAYER_CARD_ADDRESS: ADDRESS_C,
+  // 🔴 S15P21A503-761 부터 rpc 모드의 필수 값이다. 없으면 env 검증에서 막힌다.
+  CHAIN_PLAYER_CARD_ADDRESS: '0x0000000000000000000000000000000000000761',
   CHAIN_ADMIN_PRIVATE_KEY: KEY_A,
   CHAIN_RELAYER_PRIVATE_KEY: KEY_B,
 };
@@ -102,21 +102,26 @@ describe('envSchema', () => {
     });
 
     /**
-     * 주소 셋은 함께 요구한다. 하나만 빠져도 그쪽 로그가 안 들어와 **반쪽짜리 화면**이 된다
+     * 주소 둘은 함께 요구한다. 하나만 있으면 그쪽 로그만 들어와 **반쪽짜리 화면**이 된다
      * (S15P21A503-157 이 커서를 주소마다 나눴다).
-     *
-     * `CHAIN_PLAYER_CARD_ADDRESS` 는 S15P21A503-756 에서 합류했다. 그전에는 **스키마에 키가
-     * 없어 `.env` 에 적어도 조용히 버려졌다** — "넣었는데 왜 안 되지" 를 부팅 실패로 바꾼 것이
-     * 이 줄이다.
      */
-    it.each([
-      ['CHAIN_MARKET_ADDRESS'],
-      ['CHAIN_POINT_TOKEN_ADDRESS'],
-      ['CHAIN_PLAYER_CARD_ADDRESS'],
-    ])('%s 만 빠져도 거부한다', (key) => {
-      expect(() => envSchema.parse(without(RPC, key))).toThrow(
-        /CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS와 CHAIN_PLAYER_CARD_ADDRESS/,
-      );
+    it.each([['CHAIN_MARKET_ADDRESS'], ['CHAIN_POINT_TOKEN_ADDRESS']])(
+      '%s 만 빠져도 거부한다',
+      (key) => {
+        expect(() => envSchema.parse(without(RPC, key))).toThrow(
+          /CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS/,
+        );
+      },
+    );
+
+    /**
+     * 🔴 없으면 부팅은 되고 **NFT 전송 워커의 첫 틱에서야 터진다.** 그때는 이미 사용자가
+     * 마일리지를 내고 이미지를 IPFS 에 올린 뒤다 — 부팅에서 막는 편이 훨씬 싸다.
+     */
+    it('CHAIN_PLAYER_CARD_ADDRESS 가 없으면 거부한다', () => {
+      expect(() =>
+        envSchema.parse(without(RPC, 'CHAIN_PLAYER_CARD_ADDRESS')),
+      ).toThrow(/CHAIN_PLAYER_CARD_ADDRESS/);
     });
 
     it('mock 이면 체인 값이 없어도 요구하지 않는다', () => {
@@ -128,18 +133,10 @@ describe('envSchema', () => {
    * **이 블록이 이 파일의 핵심이다.** 셋 다 지워도 기존 230건이 전부 통과했다.
    */
   describe('서로 달라야 하는 것', () => {
-    /**
-     * 셋으로 늘며 **검사할 쌍도 셋이 됐다** (S15P21A503-756). 어느 쌍이 겹치든 커서 두 행이
-     * 서로를 덮어써 한쪽 로그가 사라지므로, 쌍을 하나씩 전부 본다.
-     */
-    it.each([
-      ['market = token', { CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_A }],
-      ['market = playerCard', { CHAIN_PLAYER_CARD_ADDRESS: ADDRESS_A }],
-      ['token = playerCard', { CHAIN_PLAYER_CARD_ADDRESS: ADDRESS_B }],
-    ])('%s 이면 거부한다 — 커서 두 행이 서로를 덮어쓴다', (_name, override) => {
-      expect(() => envSchema.parse({ ...RPC, ...override })).toThrow(
-        /서로 달라야 합니다/,
-      );
+    it('두 주소가 같으면 거부한다 — 커서 두 행이 서로를 덮어쓴다', () => {
+      expect(() =>
+        envSchema.parse({ ...RPC, CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_A }),
+      ).toThrow(/서로 달라야 합니다/);
     });
 
     /**
@@ -154,6 +151,31 @@ describe('envSchema', () => {
           CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_A.toLowerCase(),
         }),
       ).toThrow(/서로 달라야 합니다/);
+    });
+
+    /**
+     * 🔴 겹치면 `mintFor` 가 엉뚱한 컨트랙트로 나가고, 사용자 서명의 EIP-712 도메인
+     * `verifyingContract` 도 어긋나 **모든 서명이 거부된다.**
+     */
+    it.each([['CHAIN_MARKET_ADDRESS'], ['CHAIN_POINT_TOKEN_ADDRESS']])(
+      'PlayerCard 주소가 %s 와 같으면 거부한다',
+      (key) => {
+        expect(() =>
+          envSchema.parse({
+            ...RPC,
+            CHAIN_PLAYER_CARD_ADDRESS: (RPC as Record<string, string>)[key],
+          }),
+        ).toThrow(/CHAIN_PLAYER_CARD_ADDRESS/);
+      },
+    );
+
+    it('PlayerCard 주소가 대소문자만 다른 경우도 거부한다', () => {
+      expect(() =>
+        envSchema.parse({
+          ...RPC,
+          CHAIN_PLAYER_CARD_ADDRESS: ADDRESS_A.toLowerCase(),
+        }),
+      ).toThrow(/CHAIN_PLAYER_CARD_ADDRESS/);
     });
 
     it('관리자키와 릴레이어키가 같으면 거부한다', () => {
@@ -350,9 +372,12 @@ describe('envSchema', () => {
     it('무엇을 넣어야 하는지 메시지가 알려 준다', () => {
       // 부팅이 막히는 것만으로는 부족하다. 배포 블록을 어디서 찾는지 모르면
       // 다음 사람이 아무 숫자나 넣는다.
-      expect(() => envSchema.parse(amoy())).toThrow(
-        /contracts\/deployments\/<chainId>\.json/,
-      );
+      //
+      // 🔴 **디렉터리만 고정한다** (S15P21A503-793). 재배포로 산출물이 환경별로 갈라져
+      // (`80002.dev.json` · `80002.prod.json`) 파일명 모양이 바뀌었다. 파일명까지 고정하면
+      // 다음 분기 때 이 테스트가 또 깨지는데, 정작 지켜야 할 것은 **경로를 알려 준다**는
+      // 사실이다.
+      expect(() => envSchema.parse(amoy())).toThrow(/contracts\/deployments\//);
     });
 
     it('배포 블록을 주면 통과한다', () => {

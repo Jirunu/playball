@@ -450,7 +450,7 @@ export default function PublicEventList() {
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '이벤트 목록을 불러오지 못했어요.'))
       })
     return () => controller.abort()
   }, [
@@ -939,7 +939,7 @@ export default function PublicEventList() {
         */}
         {dateRangeInvalid && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6 text-center">
-            <p className="text-body-sm text-failed">시작일이 종료일보다 뒤입니다.</p>
+            <p className="text-body-sm text-failed">시작일이 종료일보다 뒤예요.</p>
             <p className="mt-1 text-body-sm text-failed">기간을 다시 골라 주세요.</p>
           </div>
         )}
@@ -977,13 +977,11 @@ export default function PublicEventList() {
           */
           <div className="rounded-lg border border-dashed border-n-400 bg-n-0 py-12 text-center">
             <p className="text-body-sm font-medium text-n-500">
-              {chips.length === 0
-                ? '현재 공개된 이벤트가 없습니다.'
-                : '조건에 맞는 이벤트가 없습니다.'}
+              {chips.length === 0 ? '현재 공개된 이벤트가 없어요.' : '조건에 맞는 이벤트가 없어요.'}
             </p>
             <p className="mt-1 text-body-sm text-n-400">
               {chips.length === 0
-                ? '새로운 이벤트가 열리면 이곳에 표시됩니다.'
+                ? '새로운 이벤트가 열리면 이곳에 표시돼요.'
                 : '검색어나 기간을 바꿔 보세요.'}
             </p>
           </div>

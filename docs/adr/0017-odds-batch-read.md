@@ -132,6 +132,8 @@ function previewOddsMany(OddsQuery[] calldata queries)
   (`previewOdds` 를 더한 S15P21A503-316 과 같은 예외)
 - **`deployments/80002.json` 의 ABI 드리프트가 한 항목 더 늘었다.** `test/deployments.ts` 의
   `ACCEPTED_DRIFT` 에 사유를 갱신했다. 재배포가 끝나면 그 줄을 지워야 검사가 다시 켜진다
+  > ✅ **2026-09-18 해소.** S15P21A503-704 의 재배포로 산출물이 `80002.dev.json` ·
+  > `80002.prod.json` 으로 갈라졌고 `ACCEPTED_DRIFT` 는 비었다.
 
 ### 측정값
 

@@ -4,10 +4,24 @@ import { isRetryableError } from '@/app/api/errorView'
 import { formatDateTime } from '@/app/datetime'
 import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
-import InfoPanel, { PanelLoginNotice } from '@/features/game-info/components/InfoPanel'
+import InfoPanel, {
+  ExpandAllButton,
+  PanelLoginNotice,
+  PanelSection,
+} from '@/features/game-info/components/InfoPanel'
 import { relayPollIntervalMs } from '@/features/game-info/lib/relayPolling'
+import { toZoneLayout, ZONE_VIEW, type PitchKindGroup } from '@/features/game-info/lib/strikeZone'
 import { teamAccentOf, teamLogoOf } from '@/features/game-info/lib/teamAccent'
-import type { GameRelay, RelayBases, RelayGameStatus } from '@/features/game-info/model/relayTypes'
+import type {
+  GameRelay,
+  RelayBases,
+  RelayGameStatus,
+  RelayInningPlay,
+  RelayLineups,
+  RelayLineupSlot,
+  RelayPitch,
+  RelayRheb,
+} from '@/features/game-info/model/relayTypes'
 
 /**
  * 실시간 중계 영역 (S15P21A503-581).
@@ -185,6 +199,9 @@ function RelayFeed({ eventId, onUnavailable }: { eventId: string; onUnavailable:
   return <RelayBody relay={state.relay} />
 }
 
+/** 접었다 펴는 구획 (S15P21A503-774). 순서가 화면 순서다. */
+type RelaySectionKey = 'inningPlays' | 'lineups'
+
 /*
   ⚠️ **이 아래에 `aria-live` 를 걸지 않는다.**
 
@@ -192,6 +209,22 @@ function RelayFeed({ eventId, onUnavailable }: { eventId: string; onUnavailable:
   최근 플레이 전체를 3초마다 읽는다. 사용자가 화면의 다른 곳을 읽을 수 없게 된다.
 */
 function RelayBody({ relay }: { relay: GameRelay }) {
+  /*
+    ⚠️ **없는 구획은 목록에 넣지 않는다.** 넣으면 영원히 열리지 않는 칸 때문에 "전부
+    열렸는가" 가 참이 되지 못해, 다 펼쳐 놓고도 버튼이 계속 `전체 펼치기` 라고 말한다.
+    판정 기준은 각 구획의 렌더 조건과 **같아야 한다.**
+  */
+  const sections: RelaySectionKey[] = []
+  if (relay.inningPlays.length > 0) sections.push('inningPlays')
+  if (relay.lineups !== null) sections.push('lineups')
+
+  const [openKeys, setOpenKeys] = useState<readonly RelaySectionKey[]>([])
+  const toggle = (key: RelaySectionKey): void =>
+    setOpenKeys((previous) =>
+      previous.includes(key) ? previous.filter((item) => item !== key) : [...previous, key],
+    )
+  const allOpen = sections.length > 0 && sections.every((key) => openKeys.includes(key))
+
   return (
     <>
       {/*
@@ -207,16 +240,52 @@ function RelayBody({ relay }: { relay: GameRelay }) {
           {STATUS_LABELS[relay.status]} · {inningLabel(relay)}
         </p>
         <div className="mt-3 flex flex-wrap items-center justify-center gap-6 sm:gap-10">
-          <TeamScore align="left" name={relay.awayTeamName} score={relay.awayScore} side="원정" />
-          <TeamScore align="right" name={relay.homeTeamName} score={relay.homeScore} side="홈" />
+          <TeamScore
+            align="left"
+            name={relay.awayTeamName}
+            pitcher={pitcherLine(relay, 'away')}
+            score={relay.awayScore}
+            side="원정"
+          />
+          <TeamScore
+            align="right"
+            name={relay.homeTeamName}
+            pitcher={pitcherLine(relay, 'home')}
+            score={relay.homeScore}
+            side="홈"
+          />
         </div>
         <p className="mt-3 text-center text-body-sm text-n-500">
           {countLabel(relay)} · {basesLabel(relay.bases)}
         </p>
       </div>
 
+      <CurrentAtBat relay={relay} />
       <InningLineTable relay={relay} />
       <RecentPlays plays={relay.recentPlays} />
+
+      {/*
+        접는 구획은 둘뿐이다 (S15P21A503-774). **현재 타석은 접지 않는다** — 진행 중 경기에서
+        가장 자주 보는 값이라 한 번 더 눌러야 보이면 손해다.
+      */}
+      {sections.length === 0 ? null : (
+        <ExpandAllButton allOpen={allOpen} onToggle={() => setOpenKeys(allOpen ? [] : sections)} />
+      )}
+      <InningPlaysSection
+        plays={relay.inningPlays}
+        currentInning={relay.inning}
+        isOpen={openKeys.includes('inningPlays')}
+        onToggle={() => toggle('inningPlays')}
+      />
+      <LineupsSection
+        lineups={relay.lineups}
+        awayTeamName={relay.awayTeamName}
+        homeTeamName={relay.homeTeamName}
+        currentBatterPcode={relay.currentBatterPcode}
+        isOpen={openKeys.includes('lineups')}
+        onToggle={() => toggle('lineups')}
+      />
+
       <GameFacts relay={relay} />
 
       <p className="mt-4 text-body-sm text-n-400">
@@ -242,11 +311,14 @@ function TeamScore({
   name,
   score,
   align,
+  pitcher,
 }: {
   side: string
   name: string
   score: number
   align: 'left' | 'right'
+  /** 선발 또는 승패투수 한 줄. 없으면 `null` (S15P21A503-774) */
+  pitcher: string | null
 }) {
   const color = teamAccentOf(name)
   const logo = teamLogoOf(name)
@@ -267,16 +339,57 @@ function TeamScore({
         >
           {score}
         </span>
+        {/*
+          투수 줄 (S15P21A503-774). **값이 없으면 줄 자체가 없다** — 발표 전 선발과
+          경기 중 승패투수는 둘 다 `null` 이고, 빈 자리를 만들면 두 팀의 높이가 어긋난다.
+        */}
+        {pitcher === null ? null : (
+          <span className="mt-1 block break-keep text-body-sm text-n-400">{pitcher}</span>
+        )}
       </p>
     </div>
   )
 }
+
+/**
+ * 스코어보드에 적을 투수 한 줄 (S15P21A503-774).
+ *
+ * **경기가 끝났으면 승패투수, 아니면 선발이다.** 둘을 같이 적지 않는다 — 끝난 경기에서
+ * 선발과 승리투수가 같은 사람인 경우가 흔해서 이름이 두 번 나온다.
+ *
+ * `winner` 로 이긴 쪽을 짚는다. **결과지 예측이 아니다** — 경기가 끝나야 오는 값이다.
+ */
+function pitcherLine(relay: GameRelay, side: 'away' | 'home'): string | null {
+  const isFinished = relay.winPitcher !== null || relay.losePitcher !== null
+  if (!isFinished) {
+    const starter = side === 'away' ? relay.awayStarter : relay.homeStarter
+    return starter === null ? null : `선발 ${starter}`
+  }
+
+  const won = relay.winner === (side === 'away' ? 'AWAY' : 'HOME')
+  const pitcher = won ? relay.winPitcher : relay.losePitcher
+  if (pitcher === null) return null
+  return `${won ? '승' : '패'} ${pitcher}`
+}
+
+/**
+ * 득점표 오른쪽에 붙는 열 (S15P21A503-774). `R` 은 위 표가 이미 갖고 있다.
+ *
+ * 안타 · 실책 · 볼넷. 야구 기록판의 관례 순서다.
+ */
+const RHEB_COLUMNS = ['h', 'e', 'b'] as const
 
 function InningLineTable({ relay }: { relay: GameRelay }) {
   const { away, home } = relay.inningLine
   // 경기 전에는 양쪽 다 빈 배열이다. 빈 표를 그리지 않는다.
   const columns = Math.max(away.length, home.length)
   if (columns === 0) return null
+
+  /*
+    🔴 **한쪽이라도 없으면 열을 안 만든다.** `rheb` 는 경기 전 `null` 이다. 한 팀만 그리면
+    표가 좌우로 어긋나고, 빈 칸으로 채우면 "0안타" 로 읽힌다.
+  */
+  const hasRheb = relay.awayRheb !== null && relay.homeRheb !== null
 
   return (
     // 점수와 기록 사이에 선을 둔다 — 점수가 주인공이 되면서 그 아래가 부록으로 읽혀야 한다.
@@ -294,22 +407,33 @@ function InningLineTable({ relay }: { relay: GameRelay }) {
               </th>
             ))}
             {/* 득점 합계. 이닝 칸을 더하지 않고 스코어보드와 같은 값을 쓴다 — 더하면
-                아직 치르지 않은 `-` 칸을 어떻게 셀지부터 정해야 한다. */}
+                아직 치르지 않은 `-` 칸을 어떻게 셀지부터 정해야 한다.
+
+                🔴 **`rheb.r` 로 갈아타지 않는다** (S15P21A503-774). 같은 값이 오겠지만
+                출처를 바꾸면 스코어보드와 이 칸이 갈릴 여지가 생긴다. H·E·B 만 더한다. */}
             <th className="py-2 text-center font-medium text-n-400" scope="col">
               R
             </th>
+            {hasRheb &&
+              RHEB_COLUMNS.map((column) => (
+                <th className="py-2 text-center font-medium text-n-400" key={column} scope="col">
+                  {column.toUpperCase()}
+                </th>
+              ))}
           </tr>
         </thead>
         <tbody>
           <InningLineRow
             columns={columns}
             line={away}
+            rheb={relay.awayRheb}
             team={relay.awayTeamName}
             total={relay.awayScore}
           />
           <InningLineRow
             columns={columns}
             line={home}
+            rheb={relay.homeRheb}
             team={relay.homeTeamName}
             total={relay.homeScore}
           />
@@ -324,11 +448,13 @@ function InningLineRow({
   line,
   columns,
   total,
+  rheb,
 }: {
   team: string
   line: string[]
   columns: number
   total: number
+  rheb: RelayRheb | null
 }) {
   return (
     <tr className="border-b border-n-100">
@@ -342,6 +468,12 @@ function InningLineRow({
         </td>
       ))}
       <td className="py-2 text-center font-medium tabular-nums">{total}</td>
+      {rheb !== null &&
+        RHEB_COLUMNS.map((column) => (
+          <td className="py-2 text-center tabular-nums text-n-500" key={column}>
+            {rheb[column]}
+          </td>
+        ))}
     </tr>
   )
 }
@@ -363,6 +495,18 @@ function InningLineRow({
  * - **행 높이를 넓힌다** (`space-y-1` 4px → `py-2.5`)
  * - **`최신순` 을 적는다** — 이닝이 거꾸로 내려가는 것을 눈치채야만 알 수 있던 사실이다
  */
+/**
+ * 최근 플레이에서 보여줄 줄 수 (S15P21A503-774).
+ *
+ * 🔴 **전에는 서버가 준 30줄을 다 그렸다.** `inningPlays`(이닝별 중계)가 들어오면서 **같은
+ * 문장이 두 벌** 보이게 됐다 — 중계사가 준 같은 텍스트다. 전체는 이닝별이 맡고, 여기는
+ * *"방금 뭐 있었지"* 만 남긴다.
+ *
+ * 3 줄인 이유: 한 타석에서 일어나는 일이 보통 1~3 줄이라, 이닝 탭을 열지 않고도 **직전 타석
+ * 하나**가 통째로 보이는 최소 길이다.
+ */
+const RECENT_PLAY_LIMIT = 3
+
 function RecentPlays({ plays }: { plays: string[] }) {
   if (plays.length === 0) {
     return <p className="mt-4 text-body-sm text-n-400">아직 중계가 시작되지 않았습니다.</p>
@@ -377,13 +521,369 @@ function RecentPlays({ plays }: { plays: string[] }) {
       {/*
         서버가 **최신순**으로 준다. 뒤집지 않는다 — 순서를 화면에서 다시 정하면 중계사의
         중복 제거 기준과 어긋난다.
+
+        ⚠️ 아래 이닝별 중계는 **오래된 순**이다. 방향이 반대라 라벨을 서로 옮겨 쓰면 안 된다.
       */}
       <ol className="mt-2 divide-y divide-n-100 border-t border-n-100">
-        {plays.map((play, index) => (
+        {plays.slice(0, RECENT_PLAY_LIMIT).map((play, index) => (
           <li className="break-keep py-2.5 text-body" key={`${index}-${play}`}>
             {play}
           </li>
         ))}
+      </ol>
+    </div>
+  )
+}
+
+/**
+ * 현재 타석 — 타자·투수 기록과 투구 (S15P21A503-774).
+ *
+ * ⚠️ **둘 다 `null` 이면 영역째 접는다.** 경기 전과 이닝 교대 중이 같은 모양으로 오고,
+ * 화면이 둘을 구분할 근거가 없다 — 문구를 지어내지 않는다.
+ */
+function CurrentAtBat({ relay }: { relay: GameRelay }) {
+  const { batterStats, pitcherStats, currentAtBatPitches } = relay
+  if (batterStats === null && pitcherStats === null) return null
+
+  return (
+    <section aria-labelledby="relay-at-bat" className="mt-6 border-t border-n-100 pt-4">
+      <h3 className="text-h5" id="relay-at-bat">
+        현재 타석
+      </h3>
+
+      <div className="mt-3 grid gap-4 sm:grid-cols-2">
+        <PlayerCard
+          role="타자"
+          name={batterStats?.name ?? null}
+          season={batterStats?.seasonAvg ?? null}
+          seasonLabel="타율"
+          today={batterStats?.todayLine ?? null}
+        />
+        <PlayerCard
+          role="투수"
+          name={pitcherStats?.name ?? null}
+          season={pitcherStats?.seasonEra ?? null}
+          seasonLabel="평균자책점"
+          today={pitcherStats?.todayLine ?? null}
+        />
+      </div>
+
+      <StrikeZone pitches={currentAtBatPitches} />
+    </section>
+  )
+}
+
+/**
+ * 타자 또는 투수 한 칸.
+ *
+ * 🔴 **`seasonAvg`·`todayLine` 을 파싱하지 않는다.** 타율은 `.312` 라는 야구 관례 표기이고
+ * 오늘 성적은 값이 있는 항목만 이어 붙인 문자열이라 규칙이 없다 (`model/relayTypes.ts`).
+ */
+function PlayerCard({
+  role,
+  name,
+  season,
+  seasonLabel,
+  today,
+}: {
+  role: string
+  name: string | null
+  season: string | null
+  seasonLabel: string
+  today: string | null
+}) {
+  return (
+    <div className="rounded-md bg-n-50 p-3">
+      <p className="text-body-sm text-n-400">{role}</p>
+      <p className="break-keep text-body font-medium">{name ?? '정보 없음'}</p>
+      {season === null ? null : (
+        <p className="mt-1 text-body-sm text-n-500">
+          시즌 {seasonLabel} <span className="tabular-nums">{season}</span>
+        </p>
+      )}
+      {today === null ? null : <p className="break-keep text-body-sm text-n-500">{today}</p>}
+    </div>
+  )
+}
+
+/**
+ * 스트라이크존과 투구 목록.
+ *
+ * 🔴 **틀은 투구가 없어도 항상 그린다.** 타석이 바뀌어 배열이 비는 일이 잦은데, 그때마다
+ * 영역이 사라지면 화면이 들썩인다.
+ *
+ * 🔴 **좌표가 없는 투구도 목록에는 남는다.** 존에만 못 찍는다 — PTS 를 주지 않는 구장이 있고,
+ * 목록에서까지 빼면 투구 수가 카운트와 안 맞는다. 몇 개가 빠졌는지도 적는다.
+ *
+ * 글자는 응답이 준 `resultText` 를 그대로 쓴다. 색만 `result` 코드로 가른다 —
+ * 이유는 `lib/strikeZone.ts` 의 `pitchGroupOf` 주석에 있다.
+ */
+const PITCH_GROUP_FILL: Record<PitchKindGroup, string> = {
+  ball: 'var(--color-navy-l1)',
+  strike: 'var(--color-n-500)',
+  inPlay: 'var(--color-lime)',
+}
+
+function StrikeZone({ pitches }: { pitches: RelayPitch[] }) {
+  const layout = toZoneLayout(pitches)
+
+  return (
+    <div className="mt-4 flex flex-wrap items-start gap-4">
+      <svg
+        className="h-40 w-40 shrink-0 rounded-md bg-n-50"
+        viewBox={`0 0 ${ZONE_VIEW.width} ${ZONE_VIEW.height}`}
+        role="img"
+        aria-label={`현재 타석 투구 위치. 표시된 투구 ${layout.points.length}개`}
+      >
+        <rect
+          x={layout.zone.x}
+          y={layout.zone.y}
+          width={layout.zone.width}
+          height={layout.zone.height}
+          fill="none"
+          stroke="var(--color-n-300)"
+          strokeWidth="2"
+        />
+        {layout.points.map((point) => (
+          <circle
+            key={point.num}
+            cx={point.cx}
+            cy={point.cy}
+            r="9"
+            fill={PITCH_GROUP_FILL[point.group]}
+          />
+        ))}
+        {layout.points.map((point) => (
+          <text
+            key={`n-${point.num}`}
+            x={point.cx}
+            y={point.cy + 4}
+            textAnchor="middle"
+            fontSize="11"
+            fill="var(--color-n-0)"
+          >
+            {point.num}
+          </text>
+        ))}
+      </svg>
+
+      <div className="min-w-40 grow">
+        {pitches.length === 0 ? (
+          <p className="text-body-sm text-n-400">이 타석의 투구 기록이 아직 없습니다.</p>
+        ) : (
+          <ol className="divide-y divide-n-100 border-t border-n-100 text-body-sm">
+            {pitches.map((pitch) => (
+              <li className="flex items-baseline gap-2 py-1.5" key={pitch.num}>
+                <span className="w-5 shrink-0 tabular-nums text-n-400">{pitch.num}</span>
+                <span className="grow break-keep">{pitch.resultText}</span>
+                {pitch.stuff === null ? null : (
+                  <span className="shrink-0 break-keep text-n-400">{pitch.stuff}</span>
+                )}
+                {pitch.speedKmh === null ? null : (
+                  <span className="shrink-0 tabular-nums text-n-400">{pitch.speedKmh}km/h</span>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+        {layout.missingCount === 0 ? null : (
+          <p className="mt-2 text-body-sm text-n-400">
+            투구 위치가 없는 {layout.missingCount}개는 그림에 표시되지 않았습니다.
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 이닝별 중계 — 이닝을 가로 탭으로 고른다 (S15P21A503-774).
+ *
+ * 구조는 프로토타입(`InningPlayByPlay`)을 참고했다. **UI 는 새로 짰다.**
+ *
+ * 🔴 **`texts` 는 오래된 순이다.** 위 최근 플레이(최신순)와 방향이 반대라 뒤집지 않는다 —
+ * 한 이닝 안에서는 일어난 순서대로 읽는 것이 맞다.
+ */
+function InningPlaysSection({
+  plays,
+  currentInning,
+  isOpen,
+  onToggle,
+}: {
+  plays: RelayInningPlay[]
+  currentInning: number
+  isOpen: boolean
+  onToggle: () => void
+}) {
+  // 🔴 이 조건은 `RelayBody` 의 `sections` 판정과 같아야 한다.
+  if (plays.length === 0) return null
+
+  return (
+    <PanelSection id="relay-inning-plays" title="이닝별 중계" isOpen={isOpen} onToggle={onToggle}>
+      <InningPlaysTabs plays={plays} currentInning={currentInning} />
+    </PanelSection>
+  )
+}
+
+function InningPlaysTabs({
+  plays,
+  currentInning,
+}: {
+  plays: RelayInningPlay[]
+  currentInning: number
+}) {
+  const innings = [...new Set(plays.map((play) => play.inning))].sort((a, b) => a - b)
+  /*
+    기본 선택은 **현재 이닝**이다. 그래야 탭을 열자마자 최신 내용이 보인다.
+    현재 이닝에 아직 중계가 없으면(이닝이 막 바뀐 순간) 마지막 이닝으로 떨어진다.
+  */
+  const fallback = innings.includes(currentInning)
+    ? currentInning
+    : (innings.at(-1) ?? currentInning)
+  const [selected, setSelected] = useState(fallback)
+  const active = innings.includes(selected) ? selected : fallback
+
+  // 초를 먼저, 말을 나중에. 실제로 벌어지는 순서다.
+  const halfOrder = (play: RelayInningPlay): number => (play.topBottom === 'top' ? 0 : 1)
+  const halves = plays
+    .filter((play) => play.inning === active)
+    .sort((a, b) => halfOrder(a) - halfOrder(b))
+
+  return (
+    <>
+      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="이닝 선택">
+        {innings.map((inning) => (
+          <button
+            key={inning}
+            type="button"
+            role="tab"
+            aria-selected={inning === active}
+            onClick={() => setSelected(inning)}
+            className={`rounded-md px-2.5 py-1 text-body-sm tabular-nums outline-none focus-visible:ring-3 focus-visible:ring-navy ${
+              inning === active ? 'bg-navy text-n-0' : 'bg-n-50 text-n-500'
+            }`}
+          >
+            {inning}회
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-3 space-y-3">
+        {halves.map((half) => (
+          <div key={`${half.inning}-${half.topBottom}`}>
+            <p className="text-body-sm font-medium text-n-400">
+              {half.inning}회{half.topBottom === 'top' ? '초' : '말'}
+            </p>
+            <ol className="mt-1 divide-y divide-n-100 border-t border-n-100">
+              {half.texts.map((text, index) => (
+                <li className="break-keep py-2 text-body" key={`${index}-${text}`}>
+                  {text}
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))}
+      </div>
+    </>
+  )
+}
+
+/**
+ * 양 팀 타순표 (S15P21A503-774).
+ *
+ * ⚠️ **라인업 발표 전에는 `lineups` 가 통째로 `null`** 이라 구획째 사라진다.
+ */
+function LineupsSection({
+  lineups,
+  awayTeamName,
+  homeTeamName,
+  currentBatterPcode,
+  isOpen,
+  onToggle,
+}: {
+  lineups: RelayLineups | null
+  awayTeamName: string
+  homeTeamName: string
+  currentBatterPcode: string | null
+  isOpen: boolean
+  onToggle: () => void
+}) {
+  // 🔴 이 조건은 `RelayBody` 의 `sections` 판정과 같아야 한다.
+  if (lineups === null) return null
+
+  return (
+    <PanelSection id="relay-lineups" title="타순표" isOpen={isOpen} onToggle={onToggle}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <LineupTable
+          team={awayTeamName}
+          side="원정"
+          slots={lineups.away}
+          currentBatterPcode={currentBatterPcode}
+        />
+        <LineupTable
+          team={homeTeamName}
+          side="홈"
+          slots={lineups.home}
+          currentBatterPcode={currentBatterPcode}
+        />
+      </div>
+    </PanelSection>
+  )
+}
+
+function LineupTable({
+  team,
+  side,
+  slots,
+  currentBatterPcode,
+}: {
+  team: string
+  side: string
+  slots: RelayLineupSlot[]
+  currentBatterPcode: string | null
+}) {
+  const color = teamAccentOf(team)
+
+  return (
+    <div>
+      <span
+        aria-hidden="true"
+        className="mb-2 block h-1 rounded-full bg-n-300"
+        style={color === undefined ? undefined : { backgroundColor: color }}
+      />
+      <h4 className="mb-2 break-keep text-body font-medium">
+        {team} <span className="text-body-sm font-normal text-n-400">({side})</span>
+      </h4>
+      <ol className="text-body-sm">
+        {slots.map((slot) => {
+          // 현재 타자는 **한 명뿐**이라 양 팀 중 한쪽에서만 걸린다.
+          const isCurrent = currentBatterPcode !== null && slot.pcode === currentBatterPcode
+          return (
+            <li
+              key={slot.batOrder}
+              className={`flex items-baseline gap-2 border-t border-n-100 py-1.5 first:border-t-0 ${
+                isCurrent ? 'font-medium' : ''
+              }`}
+            >
+              <span className="w-5 shrink-0 tabular-nums text-n-400">{slot.batOrder}</span>
+              <span className="w-5 shrink-0 text-n-400">{slot.pos}</span>
+              <span className="grow break-keep">
+                {/* 지금 타석에 선 선수를 짚는다. 글자로도 알 수 있게 `▸` 를 붙인다 */}
+                {isCurrent ? '▸ ' : ''}
+                {slot.name}
+              </span>
+              {/* 타석에 서기 전에는 null 이다. 0 으로 채우면 "0할" 로 읽힌다 */}
+              {slot.todayAvg === null ? null : (
+                <span className="shrink-0 tabular-nums text-n-400">{slot.todayAvg}</span>
+              )}
+              {slot.hitAb === null ? null : (
+                <span className="w-10 shrink-0 text-right tabular-nums text-n-400">
+                  {slot.hitAb}
+                </span>
+              )}
+            </li>
+          )
+        })}
       </ol>
     </div>
   )

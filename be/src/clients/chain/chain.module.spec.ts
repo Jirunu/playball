@@ -59,6 +59,9 @@ const RPC = {
   CHAIN_RPC_URL: 'http://127.0.0.1:8545',
   CHAIN_MARKET_ADDRESS: MARKET,
   CHAIN_POINT_TOKEN_ADDRESS: TOKEN,
+  // 🔴 S15P21A503-761 부터 rpc 모드의 필수 값이다. 없으면 env 검증에서 막힌다.
+  // S15P21A503-756 이 이 값을 **감시 주소로도** 쓰기 시작해, 아래 단정들이 주소를 직접
+  // 확인하므로 이름 있는 상수로 둔다.
   CHAIN_PLAYER_CARD_ADDRESS: PLAYER_CARD,
   CHAIN_ADMIN_PRIVATE_KEY: HARDHAT_KEY_A,
   CHAIN_RELAYER_PRIVATE_KEY: HARDHAT_KEY_B,

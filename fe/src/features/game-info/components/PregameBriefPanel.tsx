@@ -1,13 +1,29 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
-import InfoPanel, { PanelLoginNotice, PanelNotice } from '@/features/game-info/components/InfoPanel'
-import { isEmptyBrief, toPregameRows, type PregameRow } from '@/features/game-info/lib/pregameRows'
+import InfoPanel, {
+  ExpandAllButton,
+  PanelLoginNotice,
+  PanelNotice,
+  PanelSection,
+} from '@/features/game-info/components/InfoPanel'
+import { toKeyPlayerGroups, type KeyPlayerGroup } from '@/features/game-info/lib/keyPlayerRows'
+import {
+  isEmptyBrief,
+  NO_DATA,
+  toPregameRows,
+  type PregameRow,
+} from '@/features/game-info/lib/pregameRows'
 import { teamAccentOf, teamLogoOf } from '@/features/game-info/lib/teamAccent'
-import { PREGAME_BRIEF_NOT_READY, type PregameBrief } from '@/features/game-info/model/types'
+import {
+  PREGAME_BRIEF_NOT_READY,
+  type PregameBrief,
+  type PregameLineupEntry,
+  type PregameStarterAnalysis,
+} from '@/features/game-info/model/types'
 
 type PanelState =
   | { kind: 'loading' }
@@ -139,6 +155,26 @@ function PanelBody({ state }: { state: PanelState }) {
  * **구단색은 "어느 쪽이 어느 팀인지" 만 말한다.**
  */
 function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }) {
+  const groups = toKeyPlayerGroups(brief)
+
+  /*
+    🔴 **접기 상태를 여기서 들고 있다.** 블록마다 `useState` 를 두면 "전체 펼치기" 가 그것들을
+    한꺼번에 뒤집을 방법이 없다.
+
+    ⚠️ **없는 블록은 목록에 넣지 않는다.** 넣으면 영원히 열리지 않는 칸 때문에 `allOpen` 이
+    참이 되지 못해서, 다 펼쳐 놓고도 버튼이 계속 "전체 펼치기" 라고 말한다.
+  */
+  const present = presentSections(brief, groups)
+  const [openKeys, setOpenKeys] = useState<readonly BriefSectionKey[]>([])
+
+  const isOpen = (key: BriefSectionKey): boolean => openKeys.includes(key)
+  const toggle = (key: BriefSectionKey): void =>
+    setOpenKeys((previous) =>
+      previous.includes(key) ? previous.filter((item) => item !== key) : [...previous, key],
+    )
+
+  const allOpen = present.length > 0 && present.every(isOpen)
+
   return (
     <>
       {/*
@@ -187,6 +223,42 @@ function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }
           </tbody>
         </table>
       </div>
+
+      {/*
+        아래 세 블록이 S15P21A503-773 이다. 순서는 **경기 직전에 궁금한 순서** —
+        오늘 누가 나오는가(주요 선수·선발) → 타순 → 맥락(뉴스).
+
+        주요 선수를 맨 앞에 둔 것은 그것만 위 표와 같은 3열 대칭이라 **표 바로 아래 붙어야
+        시선이 안 끊기기** 때문이다.
+      */}
+
+      {/*
+        전체 펼치기 — **접히는 블록 바로 위**에 둔다 (S15P21A503-774 에서 자리를 옮겼다).
+
+        처음에는 본문 맨 위(비교표보다도 위)에 뒀는데, 그 자리에서는 **무엇을 펼치는 버튼인지
+        가리키는 것이 없었다.** 위 비교표는 접히지 않으므로 버튼과 상관이 없고, 정작 대상인
+        세 블록은 표 아래에 한참 떨어져 있었다. 중계 패널(`-774`)도 같은 규칙으로 맞췄다.
+
+        🔴 **`InfoPanel` 머리글에는 둘 수 없다.** 그 자리에는 이미 패널 자체의 `접기`/`펼치기`
+        가 있고(이벤트 상태가 정한다 — `lib/aiPanelVisibility.ts`) 그것이 `h2` 를 감싼
+        `button` 이라, 얹으면 **버튼 안에 버튼**이 된다.
+
+        **접을 블록이 하나도 없으면 버튼도 없다** — 눌러도 아무 일이 안 일어나는 버튼을
+        두지 않는다.
+      */}
+      {present.length === 0 ? null : (
+        // 셋 다 열려 있으면 전체 접기로 뒤집힌다.
+        <ExpandAllButton allOpen={allOpen} onToggle={() => setOpenKeys(allOpen ? [] : present)} />
+      )}
+
+      <KeyPlayersBlock
+        brief={brief}
+        groups={groups}
+        isOpen={isOpen('keyPlayers')}
+        onToggle={() => toggle('keyPlayers')}
+      />
+      <StarterBlock brief={brief} isOpen={isOpen('starter')} onToggle={() => toggle('starter')} />
+      <LineupBlock brief={brief} isOpen={isOpen('lineup')} onToggle={() => toggle('lineup')} />
 
       {/* 뉴스 요약은 문단이라 표에 넣지 않는다. 두 팀을 같은 모양으로 나란히 둔다 */}
       <div className="mt-6 grid gap-4 sm:grid-cols-2">
@@ -295,6 +367,300 @@ function TeamNews({ team, side, summary }: { team: string; side: string; summary
       */}
       <p className="mt-2 text-body break-keep whitespace-pre-line text-n-500">{summary}</p>
     </div>
+  )
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   S15P21A503-773 — 주요 선수 · 선발 분석 · 최근 라인업
+   ───────────────────────────────────────────────────────────────────────────── */
+
+/** 접었다 펼 수 있는 블록. 순서가 화면 순서다. */
+type BriefSectionKey = 'keyPlayers' | 'starter' | 'lineup'
+
+/**
+ * 지금 화면에 **실제로 그려지는** 블록만 고른다.
+ *
+ * 양쪽 다 값이 없는 블록은 애초에 렌더되지 않으므로 "전체 펼치기" 의 대상도 아니다.
+ * 판정 기준은 각 블록의 렌더 조건과 **같아야 한다** — 어긋나면 버튼이 없는 블록을 세거나
+ * 있는 블록을 빠뜨린다.
+ */
+function presentSections(brief: PregameBrief, groups: KeyPlayerGroup[]): BriefSectionKey[] {
+  const keys: BriefSectionKey[] = []
+
+  if (groups.length > 0) keys.push('keyPlayers')
+  if (brief.away.starterAnalysis !== null || brief.home.starterAnalysis !== null) {
+    keys.push('starter')
+  }
+  if (brief.away.recentLineup !== null || brief.home.recentLineup !== null) keys.push('lineup')
+
+  return keys
+}
+
+/**
+ * 2단 블록의 한 쪽.
+ *
+ * 위 비교표의 `TeamHeader` 와 **같은 모양**(구단색 띠 + 이름 + 원정/홈)으로 맞춘다. 한 화면에서
+ * 같은 팀을 여러 번 보는데 표기가 갈리면 어느 쪽이 어느 팀인지 매번 다시 읽어야 한다.
+ *
+ * 🔴 **색은 띠로만 쓴다.** 구단색 글씨는 본문 대비 4.5:1 을 못 넘는 팀이 있다
+ * (`lib/teamColor.ts` 대비표 — 한화 3.37).
+ */
+function TeamColumn({ team, side, children }: { team: string; side: string; children: ReactNode }) {
+  const color = teamAccentOf(team)
+
+  return (
+    <div>
+      <span
+        aria-hidden="true"
+        className="mb-2 block h-1 rounded-full bg-n-300"
+        style={color === undefined ? undefined : { backgroundColor: color }}
+      />
+      <h4 className="mb-2 break-keep text-body font-medium">
+        {team} <span className="text-body-sm font-normal text-n-400">({side})</span>
+      </h4>
+      {children}
+    </div>
+  )
+}
+
+/** 값이 없는 쪽. **블록을 감추는 대신 이것을 적는다** (선별 편향 금지). */
+function NoData() {
+  return <p className="text-body-sm text-n-400">{NO_DATA}</p>
+}
+
+/**
+ * 주요 선수 (타자 승리기여 · 타율 · OPS).
+ *
+ * 🔴 **범주마다 3열 대칭 표다.** 위 비교표와 같은 구조라 한쪽 칸이 비어도 줄이 사라지지
+ * 않는다. `lib/keyPlayerRows.ts` 가 범주·순위 목록을 먼저 세운다.
+ *
+ * 🔴 **`value` 를 파싱하지 않는다.** `win_contribution` 은 `"+41.0% (07월19일)"`, `avg`·`ops`
+ * 는 `"0.308"` 이라 모양이 다르다 — 한 규칙으로 읽으려 들면 표기 변경에 조용히 깨진다.
+ */
+function KeyPlayersBlock({
+  brief,
+  groups,
+  isOpen,
+  onToggle,
+}: {
+  brief: PregameBrief
+  groups: KeyPlayerGroup[]
+  isOpen: boolean
+  onToggle: () => void
+}) {
+  // 양쪽 다 없으면 블록째 접는다. BE 가 한쪽만 주는 일이 없어서 이 판정으로 충분하다.
+  // 🔴 이 조건은 `presentSections` 의 판정과 같아야 한다.
+  if (groups.length === 0) return null
+
+  return (
+    <PanelSection id="pregame-key-players" title="주요 선수" isOpen={isOpen} onToggle={onToggle}>
+      <div className="space-y-5">
+        {groups.map((group) => (
+          <div key={group.category}>
+            <p className="mb-1 text-body-sm font-medium text-n-400">{group.label}</p>
+            <table className="w-full table-fixed border-collapse text-body-sm">
+              <caption className="sr-only">
+                {group.label} 부문 {brief.away.team}와 {brief.home.team} 상위 선수
+              </caption>
+              <tbody>
+                {group.rows.map((row) => (
+                  <tr key={row.rank} className="border-t border-n-100 align-top">
+                    <td className="py-2 text-right">
+                      <KeyPlayerCellView cell={row.away} align="right" />
+                    </td>
+                    <th
+                      scope="row"
+                      className="w-16 py-2 text-center text-body-sm font-medium whitespace-nowrap text-n-400"
+                    >
+                      {row.rank}
+                    </th>
+                    <td className="py-2 text-left">
+                      <KeyPlayerCellView cell={row.home} align="left" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+    </PanelSection>
+  )
+}
+
+/** 선수 한 칸 — 이름 · 수치 · (1위에만) 그날 기록. */
+function KeyPlayerCellView({
+  cell,
+  align,
+}: {
+  cell: KeyPlayerGroup['rows'][number]['away']
+  align: 'left' | 'right'
+}) {
+  if (cell === null) return <span className="text-n-400">{NO_DATA}</span>
+
+  return (
+    <span className={`block ${align === 'right' ? 'text-right' : 'text-left'}`}>
+      <span className="block break-keep text-body">{cell.player}</span>
+      {cell.value === null ? null : (
+        // `win_contribution` 값은 `"+41.0% (07월19일)"` 처럼 길다. 좁은 화면에서 날짜가
+        // `(07월` / `19일)` 로 갈리지 않게 `break-keep` 을 준다.
+        <span className="block break-keep tabular-nums text-n-500">{cell.value}</span>
+      )}
+      {/* `win_contribution` 1위에만 붙는다. 없는 쪽에 자리를 만들지 않는다 */}
+      {cell.detail === null ? null : (
+        <span className="block break-keep text-n-400">{cell.detail}</span>
+      )}
+    </span>
+  )
+}
+
+/**
+ * 오늘 선발투수 전력분석.
+ *
+ * 🔴 **`pitches: []` 와 바깥 `null` 을 구분한다.** `[]` 는 *구종 정보만* 없다는 뜻이라 투수
+ * 기록은 그대로 보여야 한다. 같이 처리하면 그 경우에 투수 기록까지 사라진다.
+ *
+ * ⚠️ **뉴스 요약 문장 속 선발투수와 출처가 다르다.** 둘이 어긋날 수 있고 BE 가 맞추지 않는다
+ * — 화면도 맞추거나 한쪽을 지우지 않는다.
+ */
+function StarterBlock({
+  brief,
+  isOpen,
+  onToggle,
+}: {
+  brief: PregameBrief
+  isOpen: boolean
+  onToggle: () => void
+}) {
+  const { away, home } = brief
+  if (away.starterAnalysis === null && home.starterAnalysis === null) return null
+
+  return (
+    <PanelSection id="pregame-starter" title="선발 분석" isOpen={isOpen} onToggle={onToggle}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <TeamColumn team={away.team} side="원정">
+          <StarterDetail analysis={away.starterAnalysis} />
+        </TeamColumn>
+        <TeamColumn team={home.team} side="홈">
+          <StarterDetail analysis={home.starterAnalysis} />
+        </TeamColumn>
+      </div>
+    </PanelSection>
+  )
+}
+
+/** 투수 기록 칸. `null` 인 칸은 줄째 빠진다 — 빈 칸을 남기지 않는다. */
+const PITCHER_STATS: {
+  label: string
+  pick: (record: PregameStarterAnalysis['pitcher']) => unknown
+}[] = [
+  { label: '평균자책점', pick: (p) => p.era },
+  { label: 'WAR', pick: (p) => p.war },
+  { label: '등판', pick: (p) => p.games },
+  { label: '평균 이닝', pick: (p) => p.avgInnings },
+  { label: 'QS', pick: (p) => p.qs },
+  { label: 'WHIP', pick: (p) => p.whip },
+]
+
+function StarterDetail({ analysis }: { analysis: PregameStarterAnalysis | null }) {
+  if (analysis === null) return <NoData />
+
+  const { pitcher, pitches } = analysis
+  const stats = PITCHER_STATS.map((stat) => ({
+    label: stat.label,
+    value: stat.pick(pitcher),
+  })).filter((stat) => stat.value !== null)
+
+  return (
+    <div className="space-y-2 text-body-sm">
+      <p className="break-keep text-body">
+        {pitcher.player ?? NO_DATA}
+        {pitcher.style === null ? null : (
+          <span className="ml-2 text-body-sm text-n-400">{pitcher.style}</span>
+        )}
+      </p>
+      {/* 시즌 성적과 상대전적이 한 문자열이다. 쪼개지 않는다 */}
+      {pitcher.record === null ? null : <p className="break-keep text-n-500">{pitcher.record}</p>}
+
+      {stats.length === 0 ? null : (
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1">
+          {stats.map((stat) => (
+            <div key={stat.label} className="flex justify-between gap-2">
+              <dt className="text-n-400">{stat.label}</dt>
+              <dd className="tabular-nums">{String(stat.value)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      {/* 빈 배열이면 이 줄만 빠진다. 위 투수 기록은 남는다 */}
+      {pitches.length === 0 ? null : (
+        <ul className="flex flex-wrap gap-1.5 pt-1">
+          {pitches.map((pitch) => (
+            <li key={pitch.type} className="rounded-md bg-n-50 px-2 py-1 text-n-500">
+              {/* 단위가 붙은 문자열이다. 숫자를 뜯어내지 않는다 */}
+              <span className="font-medium text-n-600">{pitch.type}</span> {pitch.usageRate} ·{' '}
+              {pitch.avgSpeed}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/**
+ * 최근 라인업.
+ *
+ * 🔴 **3열 대칭으로 못 그린다.** 9개 고정이 아니고 **양 팀 개수가 달라도 정상**이라, 타순을
+ * 행으로 세우면 한쪽이 빈 줄이 생긴다. 뉴스 요약처럼 좌/우 2단으로 둔다.
+ */
+function LineupBlock({
+  brief,
+  isOpen,
+  onToggle,
+}: {
+  brief: PregameBrief
+  isOpen: boolean
+  onToggle: () => void
+}) {
+  const { away, home } = brief
+  if (away.recentLineup === null && home.recentLineup === null) return null
+
+  return (
+    <PanelSection id="pregame-lineup" title="최근 라인업" isOpen={isOpen} onToggle={onToggle}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <TeamColumn team={away.team} side="원정">
+          <LineupList entries={away.recentLineup} />
+        </TeamColumn>
+        <TeamColumn team={home.team} side="홈">
+          <LineupList entries={home.recentLineup} />
+        </TeamColumn>
+      </div>
+    </PanelSection>
+  )
+}
+
+function LineupList({ entries }: { entries: PregameLineupEntry[] | null }) {
+  if (entries === null) return <NoData />
+
+  return (
+    <ol className="text-body-sm">
+      {entries.map((entry) => (
+        <li
+          key={entry.order}
+          className="flex items-baseline gap-2 border-t border-n-100 py-1.5 first:border-t-0"
+        >
+          <span className="w-5 shrink-0 tabular-nums text-n-400">{entry.order}</span>
+          <span className="w-14 shrink-0 break-keep text-n-400">{entry.position}</span>
+          <span className="grow break-keep">{entry.player}</span>
+          {/* WAR 은 숫자다. 없으면 자리를 만들지 않는다 */}
+          {entry.war === null ? null : (
+            <span className="shrink-0 tabular-nums text-n-400">WAR {entry.war}</span>
+          )}
+        </li>
+      ))}
+    </ol>
   )
 }
 
