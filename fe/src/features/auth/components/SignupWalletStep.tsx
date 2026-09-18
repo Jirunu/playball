@@ -68,7 +68,7 @@ export default function SignupWalletStep({
       } catch (cause) {
         if (!isActive) return
         setStatus({ kind: 'DISCONNECTED' })
-        setError(cause instanceof Error ? cause.message : '지갑 상태를 확인하지 못했습니다.')
+        setError(cause instanceof Error ? cause.message : '지갑 상태를 확인하지 못했어요.')
       }
     }
 
@@ -105,7 +105,7 @@ export default function SignupWalletStep({
       await action()
     } catch (cause) {
       // WalletError 가 코드별 문구를 이미 들고 있어 화면이 다시 분기할 이유가 없다.
-      setError(cause instanceof Error ? cause.message : '요청을 처리하지 못했습니다.')
+      setError(cause instanceof Error ? cause.message : '요청을 처리하지 못했어요.')
     } finally {
       busyLockRef.current = false
       setIsBusy(false)

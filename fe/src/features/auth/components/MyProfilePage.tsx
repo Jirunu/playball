@@ -121,7 +121,7 @@ export default function MyProfilePage() {
       setProfile(updated)
       setEditingField(null)
     } catch (cause: unknown) {
-      setSaveError(toErrorView(cause, '저장하지 못했습니다.').message)
+      setSaveError(toErrorView(cause, '저장하지 못했어요.').message)
     } finally {
       setIsSaving(false)
     }
@@ -139,7 +139,7 @@ export default function MyProfilePage() {
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(toErrorView(cause, '잔액을 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '잔액을 불러오지 못했어요.'))
       })
 
     void authAdapter
@@ -150,7 +150,7 @@ export default function MyProfilePage() {
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(toErrorView(cause, '내 정보를 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '내 정보를 불러오지 못했어요.'))
       })
 
     return () => controller.abort()
@@ -227,15 +227,13 @@ export default function MyProfilePage() {
         */}
         <ConnectedWalletCard
           boundAddress={profile.walletAddress}
-          note="충전한 코인은 이 지갑에서 나가고, 인출한 코인은 이 지갑으로 들어옵니다."
+          note="충전한 코인은 이 지갑에서 나가고, 인출한 코인은 이 지갑으로 들어와요."
         />
       </div>
 
       <div className={CARD}>
         <h2 className="text-h4">내역</h2>
-        <p className="mt-1 text-body-sm text-n-400">
-          충전·인출 기록을 조건으로 찾아볼 수 있습니다.
-        </p>
+        <p className="mt-1 text-body-sm text-n-400">충전·인출 기록을 조건으로 찾아볼 수 있어요.</p>
         <div className="mt-4">
           {/*
             확정이 뒤늦게 오는 흐름(충전 민팅·인출 소각)에서 표는 스스로 다시 읽는데,
@@ -420,7 +418,7 @@ function PlayBallWallet({ balance, profile }: { balance: MyBalance; profile: MyP
             <p className="mt-3 flex gap-1 text-body-sm text-n-400">
               <span aria-hidden="true">*</span>
               <span className="break-words">
-                인출 가능 포인트를 뺀 나머지는 블록체인 반영을 기다리고 있습니다.
+                인출 가능 포인트를 뺀 나머지는 블록체인 반영을 기다리고 있어요.
               </span>
             </p>
           ) : null}
