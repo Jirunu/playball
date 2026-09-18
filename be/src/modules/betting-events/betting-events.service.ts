@@ -714,8 +714,17 @@ export class BettingEventsService {
     user: AuthenticatedUser | null,
     query: ListBettingEventsQueryDto,
   ): Promise<BettingEventsPageDto> {
-    const { rows, closingThreshold, odds, pools, myBets, meta } =
-      await this.queryEventPage(query, user, 'closesAt');
+    // **화면 마감 기준이다.** 베팅 접수를 거절하는 시각(`bets.service.ts`)과 같아야
+    // 카드가 `CLOSED` 로 바뀌는 순간과 접수가 닫히는 순간이 맞는다.
+    const closingThreshold = new Date(
+      Date.now() + this.closeMarginSeconds * 1000,
+    );
+    const { rows, odds, pools, myBets, meta } = await this.queryEventPage(
+      query,
+      user,
+      'closesAt',
+      closingThreshold,
+    );
 
     return {
       ...meta,
@@ -735,6 +744,17 @@ export class BettingEventsService {
    * 취소는 마감 전에도 가능하다. 아직 체인에 박히지도 않은 관리자의 취소 의도가 로그인 없이
    * 부르는 목록에 실리면, 확정되지 않은 사실로 일반 사용자의 판단이 바뀐다.
    *
+   * ## 마감 판정만 공개 목록과 다르다 (S15P21A503-789)
+   *
+   * **여기만 온체인 마감(`closesAt`)으로 판정한다.** 이 목록이 여는 다음 동작이 「결과 확정」
+   * 이고, 그것을 막는 것은 `settleEvent` 의 `closesAt` 가드이기 때문이다. 화면 마감으로
+   * 판정하면 마감 `CLOSE_MARGIN_SECONDS` 초 전부터 목록은 `CLOSED` 라고 내주는데 확정 요청은
+   * 409 `EVENT_NOT_CLOSED` 로 거절되는 구간이 생긴다. KBO 는 경기가 같은 시각에 마감되므로
+   * 그날 경기가 한꺼번에 걸린다.
+   *
+   * 공개 목록은 반대로 화면 마감이 맞다 — 그쪽이 여는 다음 동작은 베팅 접수이고, 접수는
+   * 화면 마감에 닫힌다. **두 목록은 "다음에 할 수 있는 일" 이 달라서 기준도 다르다.**
+   *
    * @param query 페이지네이션 및 필터 조건 DTO
    * @returns 이벤트 목록 및 페이지 메타데이터
    */
@@ -742,8 +762,15 @@ export class BettingEventsService {
     user: AuthenticatedUser,
     query: ListBettingEventsQueryDto,
   ): Promise<AdminBettingEventsPageDto> {
-    const { rows, closingThreshold, odds, pools, myBets, meta } =
-      await this.queryEventPage(query, user, 'createdAt');
+    // **온체인 마감 기준이다 — `settleEvent` 가드와 같은 값을 본다.** 여유 구간을 빼면
+    // 누를 수 없는 「결과 확정」 버튼이 열린다. 위 주석 참고 (S15P21A503-789).
+    const closingThreshold = new Date();
+    const { rows, odds, pools, myBets, meta } = await this.queryEventPage(
+      query,
+      user,
+      'createdAt',
+      closingThreshold,
+    );
     const pending = await this.loadPendingFinalizations(rows);
 
     return {
@@ -760,20 +787,22 @@ export class BettingEventsService {
    * @param query 페이지네이션 및 필터 조건 DTO
    * @param user 조회자. 비로그인이면 null 이고 `myBets` 가 null 로 나간다.
    *   `mine` 필터도 이 값을 보므로 비로그인 + `mine` 은 400 이다 (S15P21A503-634)
-   * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 내 베팅 · 페이지 메타데이터
+   * @param closingThreshold 마감 판정 기준 시각. **부르는 쪽이 정한다** — 공개 목록은 화면
+   *   마감, 관리자 목록은 온체인 마감이다 (S15P21A503-789). 이 한 값이 표시(`deriveStatus`) ·
+   *   필터(`buildStatusFilter`) · 정렬(그룹 가르기와 동률 재배열) 네 곳에 모두 흘러가므로,
+   *   여기서 계산하지 않는 것만으로 한 경로 안에서는 기준이 갈리지 않는다
+   * @returns 조회된 행 · 배당률 묶음 · 내 베팅 · 페이지 메타데이터
    */
   private async queryEventPage(
     query: ListBettingEventsQueryDto,
     user: AuthenticatedUser | null,
     defaultSort: EventSort,
+    closingThreshold: Date,
   ) {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
     const skip = (page - 1) * size;
 
-    const closingThreshold = new Date(
-      Date.now() + this.closeMarginSeconds * 1000,
-    );
     const where = buildEventListFilter(query, closingThreshold, user);
 
     const closingSoon = (query.sort ?? defaultSort) === 'closesAt';
@@ -793,7 +822,6 @@ export class BettingEventsService {
       rows: closingSoon
         ? reorderTiesByParticipants(rows, pools, closingThreshold)
         : rows,
-      closingThreshold,
       odds,
       pools,
       myBets,

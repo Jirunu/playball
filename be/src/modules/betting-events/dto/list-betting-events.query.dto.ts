@@ -97,7 +97,8 @@ export class ListBettingEventsQueryDto {
   @ApiPropertyOptional({
     description:
       '생략하면 전 상태를 돌려준다. **판정은 파생 상태 기준**이다 — 화면 마감이 지난 ' +
-      '`OPEN` 행은 `CLOSED` 로 조회된다. 그래야 필터와 응답의 `status` 가 어긋나지 않는다.',
+      '`OPEN` 행은 `CLOSED` 로 조회된다. 그래야 필터와 응답의 `status` 가 어긋나지 않는다. ' +
+      '**관리자 목록에서는 그 기준이 온체인 마감(`closesAt`)이다**(S15P21A503-789).',
     enum: BETTING_EVENT_STATUSES,
   })
   @IsOptional()

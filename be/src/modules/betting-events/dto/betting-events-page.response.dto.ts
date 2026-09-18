@@ -109,7 +109,10 @@ export class BettingEventItemDto {
   @ApiProperty({
     description:
       '**저장된 값이 아니라 조회 시점에 판정한 값이다.** 화면 마감이 지난 `OPEN` 행은 ' +
-      '`CLOSED` 로 나온다 — 마감 잡이 폴링 주기만큼 늦게 도는 구간을 메운다.',
+      '`CLOSED` 로 나온다 — 마감 잡이 폴링 주기만큼 늦게 도는 구간을 메운다.\n\n' +
+      '⚠️ **관리자 목록(`GET /admin/betting-events`)만 화면 마감이 아니라 온체인 마감' +
+      '(`closesAt`)으로 판정한다**(S15P21A503-789). 그쪽이 여는 다음 동작은 베팅이 아니라 ' +
+      '결과 확정이고, 확정 가드가 `closesAt` 을 보기 때문이다.',
     enum: BETTING_EVENT_STATUSES,
     example: 'OPEN',
   })
