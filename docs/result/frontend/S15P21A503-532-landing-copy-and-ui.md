@@ -182,13 +182,30 @@ const team = KBO_TEAMS[index] ?? KBO_TEAMS[0]
 
 ```tsx
 <div className="flex items-center gap-8">
-  <div className="max-w-read min-w-0 flex-1"> …제목·설명·CTA… </div>
+  <div className="w-full max-w-read min-w-0"> …제목·설명·CTA… </div>
   <div className="flex flex-1 justify-center"><TeamEmblem code={team.code} /></div>
 </div>
 ```
 
 엠블럼을 제목 바로 옆에 붙이지 않고 **남는 폭의 가운데**에 둔다. 붙이면 읽는 글 오른쪽
 끝과 맞닿아 문장을 밀어내는 것처럼 보인다.
+
+🔴 **텍스트 칸에 `flex-1` 을 주면 안 된다.** 처음에는 두 칸 모두 `flex-1` 이었는데, 그러면
+**50:50 으로 갈려 읽는 글이 568px 가 된다** — `max-w-read`(720)보다 좁아서 그 상한이 아예
+작동하지 않는다. 디자인 시스템이 정한 폭보다 152px(21%) 좁은 채로 문장이 일찍 접혔다.
+
+`w-full` + `max-w-read` 면 기준 폭이 "가능한 만큼" 이 되어 720 에서 잘리고, 남는 폭
+(1280 기준 416px)을 `flex-1` 인 엠블럼 칸이 가져간다. 좁아지면 기본 `flex-shrink: 1` 로
+함께 줄어든다.
+
+| | 잘못 | 고친 뒤 |
+|---|---|---|
+| 읽는 글 칸 | 568px | **720px** |
+| 엠블럼 칸 | 568px | 416px |
+
+**설명문에 `break-keep`(`word-break: keep-all`)을 걸었다.** 없으면 폭이 모자랄 때
+`믿을 수 있어` / `요.` 처럼 낱말 가운데가 잘린다. 815px 로 좁혀도 2줄이 유지되는 것을
+확인했다. `LiveRelayPanel` 의 팀명도 같은 유틸리티를 쓴다.
 
 ⚠️ **375px 분기를 만들지 않았다.** 티켓 §지킬 것 7 이 "숨길지 제목 위로 올릴지 정한다"
 고 했고, **정한 답이 "분기하지 않는다"** 다. design-system §7-21 이 1280px 미만 분기를
