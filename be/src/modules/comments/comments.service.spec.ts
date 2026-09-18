@@ -309,12 +309,46 @@ describe('CommentsService', () => {
       expect(JSON.stringify(page)).not.toContain('타이거즈팬');
     });
 
-    it('내가 쓴 것이어도 mine 은 false 다', async () => {
+    /*
+      🔴 **`mine` 만은 묘비에도 실린다** (S15P21A503-745 에서 743 의 `false` 고정을 풀었다).
+
+      `author` 를 빼는 것과 모순처럼 보이지만 **노출 범위가 다르다** — `author` 는 모든
+      조회자가 보고, `mine` 은 본인에게만 `true` 다. 남에게는 늘 `false` 라 밖으로 나가는
+      정보가 늘지 않는다. 화면은 이 값으로 말풍선 좌우·색을 정하므로, 빼면 내가 지운
+      댓글이 새로고침 후 반대편으로 건너간다.
+    */
+    it('내가 쓴 것이면 mine 이 true 다', async () => {
       const { service, mocks } = build();
       mocks.findMany.mockResolvedValueOnce([deletedRow(1025n, 7n)]);
 
       const page = await service.list(EVENT_ID, {}, viewer('7'));
+      expect(page.items[0]?.mine).toBe(true);
+    });
+
+    it('남이 쓴 것이면 mine 이 false 다', async () => {
+      const { service, mocks } = build();
+      mocks.findMany.mockResolvedValueOnce([deletedRow(1025n, 9n)]);
+
+      const page = await service.list(EVENT_ID, {}, viewer('7'));
       expect(page.items[0]?.mine).toBe(false);
+    });
+
+    it('비로그인이면 묘비도 전부 false 다', async () => {
+      const { service, mocks } = build();
+      mocks.findMany.mockResolvedValueOnce([deletedRow(1025n, 7n)]);
+
+      const page = await service.list(EVENT_ID, {}, null);
+      expect(page.items[0]?.mine).toBe(false);
+    });
+
+    it('mine 이 true 여도 본문·작성자는 여전히 안 나간다', async () => {
+      const { service, mocks } = build();
+      mocks.findMany.mockResolvedValueOnce([deletedRow(1025n, 7n)]);
+
+      const page = await service.list(EVENT_ID, {}, viewer('7'));
+      expect(page.items[0]?.body).toBe('');
+      expect(page.items[0]?.author).toBeUndefined();
+      expect(JSON.stringify(page)).not.toContain('댓글 1025');
     });
 
     it('id 와 작성 시각은 남는다 — 자리를 지켜야 한다', async () => {
