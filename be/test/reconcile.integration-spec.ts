@@ -48,6 +48,9 @@ describe('잔액 대사 도구 (통합)', () => {
           CHAIN_RPC_URL: 'http://127.0.0.1:8545',
           CHAIN_MARKET_ADDRESS: `0x${'1'.repeat(40)}`,
           CHAIN_POINT_TOKEN_ADDRESS: `0x${'2'.repeat(40)}`,
+          // 🔴 S15P21A503-761 부터 rpc 모드의 필수 값이다. 이 스펙의 관심사는 아니지만
+          // 없으면 env 검증이 모듈 조립 자체를 막는다.
+          CHAIN_PLAYER_CARD_ADDRESS: `0x${'5'.repeat(40)}`,
           CHAIN_ADMIN_PRIVATE_KEY: `0x${'3'.repeat(64)}`,
           CHAIN_RELAYER_PRIVATE_KEY: `0x${'4'.repeat(64)}`,
         }),

@@ -135,6 +135,17 @@ export const envSchema = z
       .string()
       .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
+    /**
+     * PlayerCard(카드 NFT) 스마트 컨트랙트 주소.
+     *
+     * 🔴 **마켓 주소와 다른 컨트랙트다.** 릴레이어는 이 주소로 `mintFor` 를 보내고,
+     * 사용자 서명의 EIP-712 도메인 `verifyingContract` 도 이 값이다 — 잘못 넣으면 서명이
+     * 전부 `InvalidSignature` 로 거부된다.
+     */
+    CHAIN_PLAYER_CARD_ADDRESS: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
+      .optional(),
     /** 관리자 전송용 계정 개인키 (이벤트 생성, 정산, 취소 및 포인트 충전 민팅 트랜잭션 서명) */
     CHAIN_ADMIN_PRIVATE_KEY: z
       .string()
@@ -592,6 +603,21 @@ export const envSchema = z
     // 🔴 **결정 시간보다 짧아야 한다.** 길면 폐기가 그만큼 더 늦어져 얼굴 사진 파생물이
     // 의도한 시간보다 오래 DB 에 남는다.
     NFT_EXPIRY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    // NFT 체인 전송 폴링 주기 (ms). 생략하면 3초.
+    //
+    // 릴레이어 큐를 수령·인출·배치와 공유하므로 주기를 그쪽(`RELAYER_POLL_MS`·
+    // `WITHDRAW_SEND_POLL_MS`)과 맞춰 둔다. 다를 이유가 없다.
+    NFT_SEND_POLL_MS: z.coerce.number().int().min(500).default(3000),
+    // 서명된 전송을 다시 브로드캐스트하기까지 기다리는 시간 (분).
+    //
+    // `mintRawTx` 가 있는 줄은 *"보냈을 수도, 안 보냈을 수도"* 다. 매 틱 다시 보내면 정상
+    // 채굴 대기 중인 트랜잭션을 계속 재전송해 노드를 두드린다 — 결과는 같지만 무의미하다.
+    NFT_RESEND_AFTER_MINUTES: z.coerce.number().int().min(1).default(3),
+    // 재브로드캐스트 상한.
+    //
+    // 🔴 이 상한이 없으면 같은 줄을 영원히 다시 보낸다. 넘긴 줄은 전송 루프에서 빠지고
+    // 사람이 봐야 한다 — 자동 처리 절차는 ADR-0016 §결과가 열어 둔 채다.
+    NFT_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(5),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
@@ -626,6 +652,29 @@ export const envSchema = z
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RELAYER_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RELAYER_PRIVATE_KEY가 필수',
   })
+  // RPC 모드일 때 PlayerCard 주소 필수 검증.
+  //
+  // 🔴 없으면 부팅은 되고 **NFT 전송 워커의 첫 틱에서야 터진다.** 그때는 이미 사용자가
+  // 마일리지를 내고 이미지를 IPFS 에 올린 뒤다 — 부팅에서 막는 편이 훨씬 싸다.
+  .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_PLAYER_CARD_ADDRESS, {
+    message: 'CHAIN_ADAPTER=rpc이면 CHAIN_PLAYER_CARD_ADDRESS가 필수',
+  })
+  // PlayerCard 주소가 나머지 둘과 겹치지 않는지 검증.
+  //
+  // 겹치면 `mintFor` 가 엉뚱한 컨트랙트로 나가고, 사용자 서명의 EIP-712 도메인
+  // `verifyingContract` 도 어긋나 전부 거부된다.
+  .refine(
+    (e) =>
+      !e.CHAIN_PLAYER_CARD_ADDRESS ||
+      ![e.CHAIN_MARKET_ADDRESS, e.CHAIN_POINT_TOKEN_ADDRESS]
+        .filter((address): address is string => !!address)
+        .map((address) => address.toLowerCase())
+        .includes(e.CHAIN_PLAYER_CARD_ADDRESS.toLowerCase()),
+    {
+      message:
+        'CHAIN_PLAYER_CARD_ADDRESS는 CHAIN_MARKET_ADDRESS·CHAIN_POINT_TOKEN_ADDRESS와 달라야 합니다',
+    },
+  )
   // HTTP 모드일 때 AI 서버 주소 필수 검증 (S15P21A503-504).
   // 없으면 부팅은 되고 첫 수집에서야 터진다 — 그때는 정오라 사람이 안 보고 있다.
   .refine((e) => e.AI_ADAPTER !== 'http' || !!e.AI_BASE_URL, {

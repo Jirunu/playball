@@ -7,14 +7,16 @@ import {
   Contract,
   JsonRpcProvider,
   NonceManager,
+  Transaction,
   Wallet,
   type ContractTransactionResponse,
 } from 'ethers';
-import type { SentTx } from '../admin-tx.port';
+import type { SentTx, SignedTx } from '../admin-tx.port';
 import {
   RelayerTxError,
   type ChainTxReceipt,
   type ClaimParam,
+  type MintCardParam,
   type PlaceBetParam,
   type RelayerTxPort,
   type WithdrawParam,
@@ -32,6 +34,29 @@ export const RELAYER_FUNCTIONS = [
   'function claimFor(uint256 eventId, address bettor, uint256 nonce, uint64 deadline, bytes signature)',
   'function withdrawFor(address account, uint256 amount, uint256 nonce, uint64 deadline, bytes signature)',
 ] as const;
+
+/**
+ * PlayerCard 릴레이어 권한 메서드 ABI 시그니처 조각 (S15P21A503-761).
+ *
+ * **마켓과 다른 컨트랙트라 조각을 따로 둔다.** 인자 순서가 사용자가 서명한 순서와 같아야
+ * 한다 — `MintCard(address owner, string cid, uint256 nonce, uint64 deadline)`.
+ */
+export const PLAYER_CARD_RELAYER_FUNCTIONS = [
+  'function mintFor(address owner, string cid, uint256 nonce, uint64 deadline, bytes signature) returns (uint256)',
+] as const;
+
+/** ethers PlayerCard 메서드 타입 바인딩 */
+interface PlayerCardRelayer {
+  mintFor: {
+    populateTransaction(
+      owner: string,
+      cid: string,
+      nonce: bigint,
+      deadline: bigint,
+      signature: string,
+    ): Promise<{ to?: string; data?: string }>;
+  };
+}
 
 /** ethers 릴레이어 컨트랙트 메서드 타입 바인딩 */
 interface PredictionMarketRelayer {
@@ -128,6 +153,15 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
    */
   private chain: Promise<unknown> = Promise.resolve();
 
+  /**
+   * 카드 NFT 컨트랙트. **마켓과 다른 주소다.**
+   *
+   * `undefined` 인 경우가 있다 — 배선되지 않은 환경(로컬 목 등)에서는 `signMintCard` 가
+   * 즉시 거절한다. `CHAIN_ADAPTER=rpc` 에서는 env 검증이 부팅에서 막으므로 실제로 비어
+   * 있는 채로 운영에 올라가지 않는다.
+   */
+  private readonly playerCard?: PlayerCardRelayer;
+
   constructor(
     rpcUrl: string,
     marketAddress: string,
@@ -138,6 +172,13 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
      * 근거는 `rpc-connection.ts` 의 `DEFAULT_WRITE_RPC_OPTIONS`.
      */
     connection: RpcConnectionOptions = DEFAULT_WRITE_RPC_OPTIONS,
+    /**
+     * PlayerCard 주소 (S15P21A503-761).
+     *
+     * **마지막 인자다.** 주소끼리 모으는 편이 읽기는 좋지만, 중간에 끼우면 기존 호출부와
+     * 스펙의 위치 인자가 전부 밀린다 — 이 티켓의 관심사가 아닌 파일을 건드리게 된다.
+     */
+    playerCardAddress?: string,
   ) {
     // `cacheTimeout: -1` 은 그대로 둔다 — 이쪽 관심사(응답 캐시 금지)와 다른 축이다.
     this.provider = new JsonRpcProvider(
@@ -156,6 +197,17 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
       RELAYER_FUNCTIONS,
       this.signer,
     ) as unknown as PredictionMarketRelayer;
+
+    // 🔴 **같은 `signer` 를 넘긴다.** 새로 만들면 `NonceManager` 가 둘이 되어 같은 계정에
+    //    논스를 각자 배정하고, 한 트랜잭션이 다른 것을 밀어낸다.
+    this.playerCard =
+      playerCardAddress === undefined
+        ? undefined
+        : (new Contract(
+            playerCardAddress,
+            PLAYER_CARD_RELAYER_FUNCTIONS,
+            this.signer,
+          ) as unknown as PlayerCardRelayer);
   }
 
   /**
@@ -235,6 +287,93 @@ export class RpcRelayerTxAdapter implements RelayerTxPort {
         request.signature,
       ),
     );
+  }
+
+  /**
+   * 발행 트랜잭션을 **서명만** 한다 (S15P21A503-761).
+   *
+   * 논스를 소비하므로 {@link send} 와 **같은 줄에 선다** — 둘이 섞이면 같은 계정 논스를
+   * 각자 배정해 하나가 다른 것을 밀어낸다.
+   */
+  signMintCard(param: MintCardParam): Promise<SignedTx> {
+    const next = this.chain.then(() => this.signMintCardNow(param));
+
+    // 근거는 {@link send} 의 같은 줄에 적어 두었다.
+    this.chain = next.catch(() => undefined);
+
+    return next;
+  }
+
+  /**
+   * 실제 서명. **직렬화된 뒤에만 불린다.**
+   *
+   * 순서가 `rpc-admin-tx.adapter.ts` 의 `signMintNow` 와 같다 — 논스를 먼저 예약하고
+   * populate 한 뒤 서명한다. 해시는 서명된 RLP 의 keccak256 이라 **보내기 전에 확정**된다.
+   */
+  private async signMintCardNow(param: MintCardParam): Promise<SignedTx> {
+    if (this.playerCard === undefined) {
+      throw new RelayerTxError(
+        'REVERTED',
+        'CHAIN_PLAYER_CARD_ADDRESS 가 배선되지 않았습니다',
+      );
+    }
+
+    try {
+      const noncePromise = this.signer.getNonce('pending');
+      this.signer.increment();
+
+      const populated = await this.playerCard.mintFor.populateTransaction(
+        param.owner,
+        param.cid,
+        BigInt(param.nonce),
+        toUnixSeconds(param.deadline),
+        param.signature,
+      );
+      const request = await this.signer.populateTransaction({
+        ...populated,
+        nonce: await noncePromise,
+      });
+      const rawTx = await this.signer.signTransaction(request);
+
+      // 서명본을 다시 파싱해 해시를 읽는다 — 우리가 계산하지 않고 ethers 가 계산하게 한다.
+      const signed = Transaction.from(rawTx);
+      if (signed.hash === null) {
+        // 서명된 트랜잭션에는 해시가 있다. 없다면 위 서명이 실제로는 서명이 아니었다는
+        // 뜻이라, 계속 진행하면 식별자 없는 줄이 만들어진다.
+        throw new RelayerTxError(
+          'REVERTED',
+          '서명된 트랜잭션에 해시가 없습니다',
+        );
+      }
+
+      return {
+        chainId: this.chainId,
+        txHash: signed.hash,
+        nonce: request.nonce ?? 0,
+        rawTx,
+      };
+    } catch (error) {
+      // 서명 단계에서 터졌으면 논스 예약만 남는다. 리셋하지 않으면 그 뒤 전송이 전부
+      // 체인이 기대하는 번호보다 큰 값을 달고 나간다 — {@link sendNow} 와 같은 이유다.
+      this.signer.reset();
+      throw error instanceof RelayerTxError ? error : mapEthersError(error);
+    }
+  }
+
+  /**
+   * 이미 서명된 바이트를 브로드캐스트한다 (S15P21A503-761).
+   *
+   * ⚠️ **직렬화 큐에 서지 않는다.** 논스를 소비하지 않으므로 줄을 세울 이유가 없고,
+   * 세우면 재전송이 신규 서명 뒤에서 기다리게 되어 막힌 논스를 뚫는 일이 늦어진다.
+   */
+  async broadcast(rawTx: string): Promise<void> {
+    try {
+      await this.provider.broadcastTransaction(rawTx);
+    } catch (error) {
+      // 🔴 **`reset()` 을 부르지 않는다.** 이 경로는 논스를 예약하지 않았다. 여기서
+      //    리셋하면 in-flight 인 남의 예약을 지운다.
+      throw mapEthersError(error);
+    }
   }
 
   /**

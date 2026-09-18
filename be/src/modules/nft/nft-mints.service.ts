@@ -8,6 +8,8 @@ import { ConfigService } from '@nestjs/config';
 import {
   NFT_MINT_COST,
   NFT_MINT_STATUSES,
+  issueNonce,
+  type Eip712Domain,
   type NftMintStatus,
 } from '@app/shared';
 import {
@@ -22,6 +24,14 @@ import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
 import type { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
+import type { SubmitMintSignatureRequestDto } from './dto/submit-mint-signature.request.dto';
+import {
+  MINT_SIGNATURE_TTL_SECONDS,
+  buildMintCardDomain,
+  buildMintCardSigningPayload,
+  recoverMintCardSigner,
+  type MintCardSigningPayload,
+} from './mint-card-signature';
 
 // 문자열 리터럴을 직접 쓰지 않는다 — `@app/shared` 가 상태값의 단일 정본이다.
 const GENERATING = NFT_MINT_STATUSES[0];
@@ -101,6 +111,10 @@ export class NftMintsService {
 
   /** 결정 시간. 만료 배치(`NftExpiryService`)와 **같은 값을 봐야** 화면과 서버가 어긋나지 않는다. */
   private readonly decideMinutes: number;
+  /** 서명 도메인. 부팅 시 한 번 만든다 — 값이 바뀌지 않는다. */
+  private readonly domain: Eip712Domain;
+  /** 마감 여유. 수령·인출 서명과 같은 값을 쓴다 — 마감 판정이 도메인마다 다를 이유가 없다. */
+  private readonly expiryMarginSeconds: number;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -108,6 +122,181 @@ export class NftMintsService {
     config: ConfigService<Env, true>,
   ) {
     this.decideMinutes = config.get('NFT_DECIDE_MINUTES', { infer: true });
+    this.domain = buildMintCardDomain(
+      config.get('CHAIN_ID', { infer: true }),
+      config.get('CHAIN_PLAYER_CARD_ADDRESS', { infer: true }),
+    );
+    this.expiryMarginSeconds = config.get('RELAYER_EXPIRY_MARGIN_SECONDS', {
+      infer: true,
+    });
+  }
+
+  /**
+   * 지갑에 그대로 넘길 `MintCard` 서명 문서를 만든다 (S15P21A503-761).
+   *
+   * ## 🔴 논스와 마감을 **서버가 정한다**
+   *
+   * 클라이언트가 정하게 두면 마감을 몇 시간으로 늘려 서명이 오래 살아 있게 만들 수 있다.
+   * 베팅·수령·인출이 전부 서버 발급이고(`withdrawals.service.ts` 의 `SIGNATURE_TTL_SECONDS`),
+   * 그 규약을 그대로 따른다.
+   *
+   * ⚠️ **발급한 값을 저장하지 않는다.** 사용자가 서명과 함께 되돌려주고, 서버는 그 값으로
+   * 서명을 검증한다 — 인출과 같은 방식이다. 값이 바뀌면 복원 주소가 달라져 거절된다.
+   *
+   * @param walletAddress 카드를 받을 주소 (세션 값)
+   * @param cid 관문을 통과하며 확정된 이미지 CID
+   * @returns 지갑이 `eth_signTypedData_v4` 로 바로 받을 수 있는 문서
+   */
+  buildSigningPayload(
+    walletAddress: string,
+    cid: string,
+  ): MintCardSigningPayload {
+    return buildMintCardSigningPayload(this.domain, {
+      owner: walletAddress,
+      cid,
+      nonce: issueNonce(),
+      deadline: Math.floor(Date.now() / 1000) + MINT_SIGNATURE_TTL_SECONDS,
+    });
+  }
+
+  /**
+   * 사용자가 만든 `MintCard` 서명을 접수한다 (S15P21A503-761).
+   *
+   * ## 이 호출이 전송의 방아쇠다
+   *
+   * 관문을 지난 행은 `MINTING` 이지만 **서명이 없으면 워커가 집지 않는다.** 여기서 세 칸이
+   * 채워지는 순간 전송 대상이 된다.
+   *
+   * ## 🔴 서명을 서버에서 한 번 검증한다 — 중복이지만 공짜가 아니다
+   *
+   * 컨트랙트도 같은 검사를 한다. 그래도 여기서 막는 이유는 **잘못된 서명이 릴레이어 가스를
+   * 태우는 것**을 막기 위해서다. 그리고 컨트랙트까지 가면 `InvalidSignature` 로 revert 하는데,
+   * 그 분류(`REVERTED`)가 곧 환불 조건이라 **사용자 실수가 환불 경로를 깨운다.**
+   *
+   * @param userId 제출하는 사용자 (세션 값)
+   * @param mintId 관문을 통과한 발행 행
+   * @param input 서명 세 칸
+   * @returns 갱신된 현재 상태
+   * @throws {AppException} NOT_FOUND 행이 없거나 남의 행일 때
+   * @throws {AppException} NFT_MINT_NOT_READY 관문 전이거나 이미 서명이 있을 때
+   * @throws {AppException} NFT_MINT_SIGNATURE_EXPIRED 마감이 지났거나 임박할 때
+   * @throws {AppException} NFT_MINT_SIGNATURE_INVALID 복원한 주소가 본인 지갑이 아닐 때
+   */
+  async submitSignature(
+    userId: bigint,
+    mintId: bigint,
+    input: SubmitMintSignatureRequestDto,
+  ): Promise<NftMintStatusResponseDto> {
+    const row = await this.prisma.nftMint.findUnique({
+      where: { id: mintId },
+      select: {
+        userId: true,
+        status: true,
+        imageCid: true,
+        mintSignature: true,
+      },
+    });
+
+    // 남의 행과 없는 행은 **같은 404** 다 — `loadForMint` 와 같은 규약.
+    if (row === null || row.userId !== userId) {
+      throw new AppException(
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        '발행 대상을 찾을 수 없습니다.',
+      );
+    }
+
+    // 관문을 지나지 않았거나(=`cid` 가 없어 서명할 대상이 없다) 이미 서명이 있다.
+    // 덮어쓰기를 막는 것이 중요하다 — 서명이 바뀌면 이미 서명된 `mintRawTx` 와 어긋난다.
+    if (
+      row.status !== MINTING ||
+      row.imageCid === null ||
+      row.mintSignature !== null
+    ) {
+      throw new AppException(
+        ERROR_CODES.NFT_MINT_NOT_READY,
+        HttpStatus.CONFLICT,
+        '지금은 서명을 제출할 수 있는 상태가 아닙니다.',
+      );
+    }
+
+    const deadline = new Date(input.deadline);
+    // 🔴 지금 지나지 않았더라도 **전송 전에 지날 여유**까지 본다. 여기서 통과시키면
+    //    릴레이어가 가스를 태운 뒤 컨트랙트의 `SignatureExpired` 로 되돌아온다.
+    if (deadline.getTime() <= Date.now() + this.expiryMarginSeconds * 1000) {
+      throw new AppException(
+        ERROR_CODES.NFT_MINT_SIGNATURE_EXPIRED,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        '서명 유효 시간이 지났습니다. 다시 서명해 주세요.',
+      );
+    }
+
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { walletAddress: true },
+    });
+
+    this.assertSignedByOwner(user.walletAddress, row.imageCid, deadline, input);
+
+    const moved = await this.prisma.nftMint.updateMany({
+      // `mintSignature: null` 을 조건에 실어 **동시 제출 경합을 DB 에 맡긴다.** 위 선검사는
+      // 편의이고, 둘이 동시에 오면 뒤엣것이 0행을 갱신한다.
+      where: {
+        id: mintId,
+        userId,
+        status: MINTING,
+        imageCid: { not: null },
+        mintSignature: null,
+      },
+      data: {
+        mintSignature: input.signature,
+        signatureNonce: input.nonce,
+        signatureDeadline: deadline,
+      },
+    });
+
+    if (moved.count === 0) {
+      throw new AppException(
+        ERROR_CODES.NFT_MINT_NOT_READY,
+        HttpStatus.CONFLICT,
+        '지금은 서명을 제출할 수 있는 상태가 아닙니다.',
+      );
+    }
+
+    return this.findStatus(userId);
+  }
+
+  /**
+   * 서명에서 주소를 복원해 본인 지갑과 대조한다.
+   *
+   * 🔴 **서명 대상 네 칸 중 셋을 서버가 채운다** — `owner` 는 세션의 지갑, `cid` 는 행에
+   * 적힌 값이다. 클라이언트가 보낸 것을 그대로 쓰면 *"무엇에 서명했는지"* 를 클라이언트가
+   * 정하게 되어 검증이 의미를 잃는다.
+   */
+  private assertSignedByOwner(
+    walletAddress: string,
+    cid: string,
+    deadline: Date,
+    input: SubmitMintSignatureRequestDto,
+  ): void {
+    const recovered = recoverMintCardSigner(
+      this.domain,
+      {
+        owner: walletAddress,
+        cid,
+        nonce: input.nonce,
+        deadline: Math.floor(deadline.getTime() / 1000),
+      },
+      input.signature,
+    );
+
+    if (recovered !== walletAddress.toLowerCase()) {
+      throw new AppException(
+        ERROR_CODES.NFT_MINT_SIGNATURE_INVALID,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        '본인 지갑으로 서명한 값이 아닙니다.',
+      );
+    }
   }
 
   /**
