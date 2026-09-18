@@ -31,10 +31,12 @@ describe('FallbackAiAdapter', () => {
 
     for (const team of [result.away, result.home]) {
       // 고정값뿐이라 예측·추천 표현이 섞일 여지가 없다 (CLAUDE.md §7).
-      // 실제 AI 응답과 같은 모양이다 — 전적은 null, 뉴스 요약만 문자열 (S15P21A503-522).
+      // 실제 AI 응답과 같은 모양이다 — 대부분 null, 뉴스 요약은 문자열 (S15P21A503-522).
       expect(team.newsSummary).toBe('관련 뉴스 없음');
-      expect(team.recentForm).toBeNull();
-      expect(team.headToHead).toBeNull();
+      // ⚠️ 전적 두 칸만 값이 있다 (S15P21A503-549). `recentForm` 이 양 팀 다 비면 수집
+      // 처리기가 저장을 막으므로, null 로 두면 로컬에 ai_contents 가 한 줄도 안 쌓인다.
+      expect(team.recentForm).toBe('최근 5경기 3승 2패');
+      expect(team.headToHead).toBe('4승 0무 2패');
       expect(team.rank).toBeNull();
       expect(team.wins).toBeNull();
       expect(team.losses).toBeNull();
