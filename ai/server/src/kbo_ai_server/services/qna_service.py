@@ -110,6 +110,24 @@ def _expand_short_followup(question: str, history: list[tuple[str, str]]) -> str
     prev_question = history[-1][0]
     return f"{prev_question} {question}"
 
+
+# S15P21A503-792 - "다른 선수는?"/"그건?"처럼 구체적인 대상 없이 대명사·일반명사만
+# 있는 후속 질문. "김도영은?"처럼 실제 이름이 있으면 매칭 안 됨(오탐 방지, 다른
+# 정규식들과 같은 원칙).
+_CONTENTLESS_FOLLOWUP_RE = re.compile(
+    r"^(?:그(?:건|거는|럼|런데)?|저(?:건|거는)?|다른\s*(?:선수|팀|투수|타자|사람)(?:는|은)?)\s*\??$"
+)
+
+
+def _is_contentless_followup(question: str, history: list[tuple[str, str]]) -> bool:
+    """생략형 질문이 연쇄돼서 검색어에 실질 내용(선수/팀 이름)이 없는 후속
+    질문이면 True. 이 경우 웹검색 폴백을 아예 시도하지 않는다 - 검색어에 내용이
+    없으면 웹검색이 완전히 무관한 기사를 찾아오고 LLM이 그걸 그대로 요약해버리는
+    환각이 실측으로 확인됐다(예: "안타가 없어?"(직전, 역시 생략형) -> "다른
+    선수는?" 순서에서 전혀 다른 경기의 무관한 선수 얘기로 답변됨)."""
+    return bool(history) and bool(_CONTENTLESS_FOLLOWUP_RE.match(question.strip()))
+
+
 # 요구사항 5번은 원래 Top-3였으나, 답변을 여러 근거(스탯 수치 + 관련 랭킹 등)로
 # 종합해서 더 풍부하게 만들기 위해 Top-5로 넓혔다(S15P21A503-671) - 후보 폭을
 # 넓혀야 관련 랭킹 청크 등이 함께 검색에 걸릴 가능성이 커진다.
@@ -391,8 +409,13 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
     evidence_label = "내부 데이터(RAG)"
     result = _call_llm(active_client, llm_question, evidence, evidence_label, history)
 
-    # 2순위: RAG가 없거나 불충분하면 웹 검색으로 한 번 더 시도
-    if result is None or not result.get("sufficient") or not result.get("answer"):
+    # 2순위: RAG가 없거나 불충분하면 웹 검색으로 한 번 더 시도. 단, 내용 없는
+    # 생략형 후속질문(S15P21A503-792)이면 웹검색 자체를 시도하지 않는다 - 검색어에
+    # 실질 내용이 없으면 무관한 기사가 걸려서 그걸 그대로 요약하는 환각으로 이어진다.
+    if (
+        (result is None or not result.get("sufficient") or not result.get("answer"))
+        and not _is_contentless_followup(question, history)
+    ):
         web_query = _context_query(question, history) if history else question
         web_evidence = _web_search_evidence(web_query)
         if web_evidence:
