@@ -130,8 +130,12 @@ CHAIN_ADAPTER=rpc
 CHAIN_ID=80002
 # 🔴 아카이브 RPC 여야 한다. 공개 RPC 를 그대로 쓰면 인덱서가 죽는다 — 아래 "RPC" 소절
 CHAIN_RPC_URL=<Alchemy Amoy HTTPS 엔드포인트 — 키가 포함된 서버 전용 값>
-CHAIN_MARKET_ADDRESS=0x86B21106779D0A24317bb338A0e8fbfd0e3c8438
-CHAIN_POINT_TOKEN_ADDRESS=0x06413d17171006eE42cA2948a62983c111f4bc5B
+# 🔴 prod 산출물에서 그대로 옮긴다 — contracts/deployments/80002.prod.json
+#    dev 와 **다른 배포**다 (S15P21A503-704). dev 주소를 넣으면 두 환경이 같은 컨트랙트를
+#    보게 되어 CI-CD.md 11-1 의 금지 상태가 된다.
+# ⚠️ 두 값이 같으면 부팅이 거부된다 — env.schema.ts 의 refine 이 막는다.
+CHAIN_MARKET_ADDRESS=<80002.prod.json 의 PredictionMarket.address>
+CHAIN_POINT_TOKEN_ADDRESS=<80002.prod.json 의 PointToken.address>
 CHAIN_CONFIRMATIONS=5
 INDEXER_BATCH_BLOCKS=10
 INDEXER_POLL_MS=3000
@@ -164,7 +168,7 @@ AI_BASE_URL=http://ai:8000
 | `CHAIN_CONFIRMATIONS` | `5` 유지 — Alchemy 는 `finalized` 태그를 지원한다 (폴백 노드면 `64` — 1-7) | [`../be/.env.example`](../be/.env.example) Amoy 절 · 578 실환경 확인 |
 | `INDEXER_BATCH_BLOCKS` | `10` | 🆕 Alchemy 무료 티어의 `eth_getLogs` 상한이 **10 블록**이다. 생략하면 기본 500 이라 매 틱 거절된다 — 아래 "RPC" 소절 |
 | `INDEXER_POLL_MS` | `3000` (기본값과 같지만 명시한다) | 위 배치 값과 짝이다 — 아래 "RPC" 소절 |
-| `INDEXER_START_BLOCK` | 🔴 **배포 직전 블록.** `47108374`(배포 블록)로 두지 않는다 | 아래 "RPC" 소절. `env.schema.ts:434-445` 가 1 을 거부한다 |
+| `INDEXER_START_BLOCK` | 🔴 **배포 직전 블록.** `80002.prod.json` 의 `deploymentBlock` 중 앞선 값 | 아래 "RPC" 소절. `env.schema.ts` 가 1 을 거부한다 |
 | `CLOSE_MARGIN_SECONDS` | `45` | Amoy 절 — S15P21A503-370 실측 |
 | `RELAYER_EXPIRY_MARGIN_SECONDS` | `20` | 같은 근거. `CLOSE_MARGIN_SECONDS` 보다 **작아야 한다** (`env.schema.ts:418`) |
 | `CHARGE_REMINT_AFTER_MINUTES` | `30` | `env.schema.ts:171-177` — **필수 · 기본값 없음.** Amoy 도 30 |
@@ -207,10 +211,14 @@ AI_BASE_URL=http://ai:8000
 된다. 이 줄이 없으면 기본값 500 으로 매 틱 거절당한다. 짝인 `INDEXER_POLL_MS=3000` 은
 Amoy 가 1초에 1블록이므로 **3초마다 10블록 = 생산 속도의 3배**라 머리를 따라잡는다.
 
-**④ `INDEXER_START_BLOCK` 은 배포 직전 블록으로 넣는다.** 배포 블록(`47108374`)으로 두면
-배치 10 에서 **45,000 틱 · 약 37시간**이 걸려 사실상 동작하지 않는다. prod DB 는 비어
-있고 과거 `EventCreated` 는 대응하는 대기 줄이 없어 어차피 건너뛰므로 **잃는 것이 없다.**
-`sudoedit` 로 이 파일을 쓰는 시점의 Amoy 현재 블록을 넣으면 된다.
+**④ `INDEXER_START_BLOCK` 은 배포 직전 블록으로 넣는다.** 배치 10 은 초당 3.3 블록이라
+**10만 블록만 뒤처져도 약 8시간**이고, 재배포 전 블록을 그대로 두면 사실상 멈춘 것과 같다.
+prod DB 는 비어 있고 과거 `EventCreated` 는 대응하는 대기 줄이 없어 어차피 건너뛰므로
+**잃는 것이 없다.**
+
+🔴 **dev·prod 가 서로 다른 배포를 쓴다** (S15P21A503-704, 2026-09-18). prod 는
+[`../contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) 의
+`deploymentBlock` 중 앞선 값(`PointToken`)을 넣는다. dev 는 `80002.dev.json` 을 본다.
 
 > ⚠️ **FE 의 `VITE_CHAIN_RPC_URL` 은 바꾸지 않는다.** 지갑 네트워크 등록에만 쓰이고
 > `eth_getLogs` 를 하지 않는다. `VITE_` 값은 **브라우저 번들에 그대로 박히므로** 키가 든
