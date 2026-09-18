@@ -71,6 +71,15 @@ export function useBallFlight(
    * 때문이다. 비로그인으로 랜딩을 보다 나가면 공이 아무 화면에서나 통통 튀어 다녔다.
    */
   sceneKey: string,
+  /**
+   * 연출을 켤 것인가 (S15P21A503-741).
+   *
+   * 🔴 **비로그인 랜딩에서는 끈다.** 거기서는 큰 공이 히어로 자리에 **박혀 있고**, 그 자리를
+   * 지나면 작은 공이 **떨어져 내려와** 돌아다닌다 — 정해진 경로로 코너까지 날아가는 이
+   * 연출과 역할이 겹친다. 둘을 함께 켜면 2.8초 동안 날아간 뒤에야 물리가 시작돼, 공이
+   * 두 번 움직이는 것처럼 보인다.
+   */
+  enabled = true,
 ): boolean {
   /** 직전 배치에서의 화면상 위치. 첫 렌더에는 없다(= 연출 없이 그 자리에 나타난다). */
   const previous = useRef<{ placement: BallPlacement; box: DOMRect; sceneKey: string } | null>(null)
@@ -83,6 +92,12 @@ export function useBallFlight(
 
     const before = previous.current
     const box = dock.getBoundingClientRect()
+
+    // 꺼져 있어도 **자리는 기록한다** — 다시 켜졌을 때 출발점이 있어야 한다.
+    if (!enabled) {
+      previous.current = { placement, box, sceneKey }
+      return
+    }
 
     // 다음 전환을 위해 **지금 자리**를 기록해 둔다. 아래에서 일찍 빠져나가도 해야 한다.
     previous.current = { placement, box, sceneKey }
@@ -127,7 +142,7 @@ export function useBallFlight(
     }
     animation.addEventListener('finish', land)
     animation.addEventListener('cancel', land)
-  }, [dockRef, squashRef, placement, sceneKey])
+  }, [dockRef, squashRef, placement, sceneKey, enabled])
 
   useLayoutEffect(
     () => () => {
