@@ -136,7 +136,7 @@ export const LOGIN_REQUIRED_BODY =
   '경기 일정, 팀 순위, 선발투수 같은 정보를 알려드려요. 로그인하고 마이볼에게 물어보세요.'
 
 /** 질의 실패. 502 `AI_UNAVAILABLE` 은 재시도 가능이라 버튼과 함께 쓴다. */
-export const ASK_FAILED_FALLBACK = '답변을 받지 못했습니다. 잠시 후 다시 시도해 주세요.'
+export const ASK_FAILED_FALLBACK = '답변을 받지 못했어요. 잠시 후 다시 시도해 주세요.'
 
 /* ── 고정 질문 패널 (S15P21A503-681) ── */
 
@@ -146,10 +146,10 @@ export const ASK_FAILED_FALLBACK = '답변을 받지 못했습니다. 잠시 후
  */
 
 /** 목록 조회 실패. `ApiError` 가 아닌 것을 잡았을 때만 쓰인다. */
-export const QUESTIONS_FAILED_FALLBACK = '질문을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'
+export const QUESTIONS_FAILED_FALLBACK = '질문을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'
 
 /** 고정 질문 답변 실패. AI 가 아니라 BE 조회라 문구를 따로 둔다. */
-export const ANSWER_FAILED_FALLBACK = '답변을 받지 못했습니다. 잠시 후 다시 시도해 주세요.'
+export const ANSWER_FAILED_FALLBACK = '답변을 받지 못했어요. 잠시 후 다시 시도해 주세요.'
 
 /**
  * 서버가 질문을 **하나도 주지 않았을 때**.

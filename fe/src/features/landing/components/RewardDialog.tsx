@@ -107,13 +107,13 @@ export default function RewardDialog({ onClose }: { onClose: () => void }) {
         }}
       >
         <h2 className="text-h2 text-navy" id="reward-dialog-title">
-          축하합니다!
+          축하드려요!
         </h2>
         <p className="mt-3 text-body-lg text-navy">
           적중 보상으로 <span className="text-metric-sm tabular-nums">{SIGNUP_MILEAGE}</span>M 을
           드려요.
         </p>
-        <p className="mt-2 text-body text-n-500">마일리지로 응모 이벤트에 참여할 수 있습니다.</p>
+        <p className="mt-2 text-body text-n-500">마일리지로 응모 이벤트에 참여할 수 있어요.</p>
 
         <RafflePeek />
 

@@ -26,7 +26,7 @@ const WARNING_MS = 1000
  *
  * 입력칸 폭(약 340px)에 한 줄로 들어가야 해서 짧게 둔다. 남은 초는 오른쪽 숫자가 맡는다.
  */
-const THROTTLE_MESSAGE = '요청이 너무 잦습니다'
+const THROTTLE_MESSAGE = '요청이 너무 잦아요'
 
 type Props = {
   canWrite: boolean
@@ -196,7 +196,7 @@ export default function CommentComposer({
       const profanity = cause instanceof ApiError && cause.code === 'COMMENT_PROFANITY_DETECTED'
       warn(
         profanity
-          ? '부적절한 표현이 포함되어 있습니다'
+          ? '부적절한 표현이 포함되어 있어요'
           : cause instanceof ApiError
             ? cause.message
             : '잠시 후 다시 시도해 주세요',
@@ -283,7 +283,7 @@ export default function CommentComposer({
         한 번**만 말하게 남은 초를 문장으로 만들지 않는다.
       */}
       <span aria-live="polite" className="sr-only">
-        {throttled ? '요청이 너무 잦습니다. 잠시 뒤 다시 시도할 수 있습니다.' : ''}
+        {throttled ? '요청이 너무 잦아요. 잠시 뒤 다시 시도할 수 있어요.' : ''}
       </span>
     </div>
   )
