@@ -4,8 +4,14 @@
  */
 
 import { ApiProperty } from '@nestjs/swagger';
+import { CHATBOT_LINK_KINDS, type ChatbotLinkKind } from '@app/shared';
 
-/** 답변 아래에 붙는 이동 버튼. */
+/**
+ * 답변 아래에 붙는 이동 버튼.
+ *
+ * **프론트 경로 문자열을 싣지 않는다** (S15P21A503-733). 어디로 가는지의 **종류**만 말하고
+ * 경로 조합은 라우트 정본(`fe/src/app/routePaths.ts`)을 가진 화면이 한다.
+ */
 export class ChatbotLinkDto {
   @ApiProperty({
     description:
@@ -17,12 +23,23 @@ export class ChatbotLinkDto {
 
   @ApiProperty({
     description:
-      '이동할 **프론트 라우트 경로**. 화면은 이 값으로 라우터 이동을 건다.\n\n' +
-      '⚠️ **서버가 프론트 경로를 들고 있다.** 라우트를 바꾸면 이 값도 함께 바꿔야 한다 — ' +
-      '서버는 그 변경을 알 방법이 없다.',
-    example: '/events',
+      '이동 **대상의 종류**. 화면은 이 값을 switch 로 받아 자기 라우트 경로를 조합한다.\n\n' +
+      '`eventDetail` · `raffleDetail` 은 `id` 와 함께 온다. 나머지 셋은 목록 화면이라 `id` 가 없다.\n\n' +
+      '🔴 **모르는 값이 오면 그 버튼을 그리지 않는다.** 서버가 종류를 늘리고 화면이 아직 ' +
+      '받지 않는 창에서도 말풍선이 통째로 깨지지 않게 한다.',
+    enum: CHATBOT_LINK_KINDS,
+    example: 'events',
   })
-  to!: string;
+  kind!: ChatbotLinkKind;
+
+  @ApiProperty({
+    description:
+      '이동 대상 식별자. **상세로 가는 종류에만 있다.**\n\n' +
+      '⚠️ **문자열이다.** 내부 id 는 64비트라 JSON 수치로 실으면 큰 값에서 정밀도가 깎인다.',
+    example: '58',
+    required: false,
+  })
+  id?: string;
 }
 
 /**

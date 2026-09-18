@@ -7,6 +7,8 @@
 
 export { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from './charge-amount.js';
 
+export { CHATBOT_LINK_KINDS, type ChatbotLinkKind } from './chatbot-links.js';
+
 export {
   CONSENT_TYPES,
   CONSENT_VERSIONS,

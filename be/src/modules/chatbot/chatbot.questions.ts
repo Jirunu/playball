@@ -1,6 +1,6 @@
 /**
  * @file chatbot.questions.ts
- * @description 챗봇 고정 질문 목록과, 답변에 붙는 프론트 경로 (S15P21A503-675 · -676).
+ * @description 챗봇 고정 질문 목록과, 답변에 붙는 이동 버튼 (S15P21A503-675 · -676 · -733).
  *
  * ## 왜 테이블이 아니라 소스 상수인가
  *
@@ -14,58 +14,38 @@
  * `fe/docs/chatbot-screen-modes.md` §4-2 가 그래서 서버에서 받으라고 정했다.
  */
 
+import { type ChatbotLinkKind } from '@app/shared';
+
 /**
  * 답변에 딸려 나가는 이동 버튼.
  *
- * 🔴 **BE 가 FE 의 경로 문자열을 들고 있다.** 정본은 `fe/src/app/routePaths.ts` 이고 이
- * 파일은 그것을 베껴 둔 것이다 — 저쪽이 바뀌면 **여기는 조용히 틀린 값이 된다**(버튼을
- * 눌러야 알 수 있다). 실제로 `-729` 가 `/me` 를 `/account` 로 바꾼 적이 있다.
+ * **경로 문자열을 싣지 않는다** (S15P21A503-733). `-675` 때는 `to: '/events'` 처럼 FE 라우트
+ * 경로를 베껴 내려줬는데, 그러면 FE 가 경로를 바꿀 때 **여기가 조용히 틀린 값이 된다**
+ * (버튼을 눌러 404 를 봐야 안다). 실제로 `-729` 가 `/me` 를 `/account` 로 바꾼 적이 있다.
  *
- * 모양은 `fe/docs/chatbot-screen-modes.md` §4-2 가 `{ label, to }` 로 확정했다.
- * **경로를 이 파일 한 곳에만 두는 것**이 완화책의 전부이고, 자동 검사는 `-733` 이 맡았다.
+ * 이제 **어디로 가는지의 종류만** 말하고 경로 조합은 `routePaths.ts` 를 가진 FE 가 한다.
+ * 종류 목록(`ChatbotLinkKind`)이 두 쪽의 합의 대상이라 `@app/shared` 에 있다.
  */
 export interface ChatbotLink {
   label: string;
-  /** 프론트 라우트 경로. */
-  to: string;
-}
-
-/**
- * 답변이 가리키는 프론트 경로. **전부 여기에만 적는다.**
- *
- * ⚠️ 아래 값은 2026-09-17 `origin/develop` `8de7a4d5` 의 `fe/src/app/routePaths.ts` 와
- * 대조한 것이다. 상세 둘은 `routes.tsx` 에 실제 컴포넌트가 걸려 있는 것까지 확인했다 —
- * `routePaths.ts` 주석이 응모 상세를 *"자리표시"* 라고 적어 두었는데 **그 주석이 낡았다.**
- */
-const ROUTES = {
-  raffles: '/raffles',
-  events: '/events',
-  myBets: '/account/bets',
-} as const;
-
-/** 경기 상세. `/events/:id` 에 `PublicEventDetail` 이 걸려 있다. */
-function eventDetailPath(id: bigint): string {
-  return `${ROUTES.events}/${id}`;
-}
-
-/**
- * 응모 상세. `/raffles/:id` 에 `RaffleDetailPage` 가 걸려 있다.
- *
- * **투입(`/raffles/:id/entry`)이 아니라 상세로 보낸다.** 상품·마감·단가를 보고 결정하는
- * 자리를 건너뛰지 않는다.
- */
-function raffleDetailPath(id: bigint): string {
-  return `${ROUTES.raffles}/${id}`;
+  /** 이동 대상의 종류. */
+  kind: ChatbotLinkKind;
+  /**
+   * 대상 식별자. `eventDetail` · `raffleDetail` 에만 있다.
+   *
+   * **문자열이다.** 내부 id 는 `bigint` 인데 JSON 에 `bigint` 가 없다.
+   */
+  id?: string;
 }
 
 /** 목록 화면으로 가는 버튼. 항목이 하나도 없을 때와, 상한을 넘겨 다 못 보여줄 때 쓴다. */
 export const LIST_LINKS = {
-  events: { label: '경기 보러 가기', to: ROUTES.events },
-  allEvents: { label: '경기 전체 보기', to: ROUTES.events },
-  raffles: { label: '응모 이벤트 보러 가기', to: ROUTES.raffles },
-  allRaffles: { label: '응모 이벤트 전체 보기', to: ROUTES.raffles },
-  myBets: { label: '내 참가 내역 보기', to: ROUTES.myBets },
-} as const;
+  events: { label: '경기 보러 가기', kind: 'events' },
+  allEvents: { label: '경기 전체 보기', kind: 'events' },
+  raffles: { label: '응모 이벤트 보러 가기', kind: 'raffles' },
+  allRaffles: { label: '응모 이벤트 전체 보기', kind: 'raffles' },
+  myBets: { label: '내 참가 내역 보기', kind: 'myBets' },
+} as const satisfies Record<string, ChatbotLink>;
 
 /**
  * 답변 하나에 붙일 수 있는 **항목 버튼의 최대 개수**.
@@ -107,25 +87,24 @@ function toLabel(title: string): string {
  *
  * @param rows 이미 `ITEM_LINK_LIMIT` 개 이하로 잘려 온 행
  * @param total 조건에 맞는 전체 개수 (문장에 적히는 숫자)
- * @param toPath 행 id 를 프론트 경로로 바꾸는 함수
+ * @param kind 항목 버튼이 가리킬 상세 화면의 종류
  * @param allLink 다 못 담았을 때 덧붙일 목록 버튼
  * @returns 항목 버튼들 (+ 필요하면 목록 버튼)
  */
 export function toItemLinks(
   rows: readonly { id: bigint; title: string }[],
   total: number,
-  toPath: (id: bigint) => string,
+  kind: Extract<ChatbotLinkKind, 'eventDetail' | 'raffleDetail'>,
   allLink: ChatbotLink,
 ): ChatbotLink[] {
   const items = rows.map((row) => ({
     label: toLabel(row.title),
-    to: toPath(row.id),
+    kind,
+    id: String(row.id),
   }));
 
   return total > items.length ? [...items, allLink] : items;
 }
-
-export { eventDetailPath, raffleDetailPath };
 
 /**
  * 질문의 id. **전부 답변을 DB 에서 만든다.**

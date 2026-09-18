@@ -7,7 +7,7 @@ import { CHATBOT_QUESTIONS, CHATBOT_QUESTION_IDS } from './chatbot.questions';
 import { QuestionIdParamDto } from './dto/question-id.param.dto';
 
 /**
- * 챗봇 고정 질문 서비스 (S15P21A503-675 · -676).
+ * 챗봇 고정 질문 서비스 (S15P21A503-675 · -676 · -733).
  *
  * ## 이 스펙이 보는 것 다섯
  *
@@ -183,7 +183,7 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('my-bets', USER_ID)).resolves.toEqual({
         answer: '진행 중인 예측이 2건, 수령하지 않은 정산금이 1건 있어요.',
-        links: [{ label: '내 참가 내역 보기', to: '/account/bets' }],
+        links: [{ label: '내 참가 내역 보기', kind: 'myBets' }],
       });
     });
 
@@ -192,7 +192,7 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('my-bets', USER_ID)).resolves.toEqual({
         answer: '진행 중인 예측이 0건, 수령하지 않은 정산금이 3건 있어요.',
-        links: [{ label: '내 참가 내역 보기', to: '/account/bets' }],
+        links: [{ label: '내 참가 내역 보기', kind: 'myBets' }],
       });
     });
 
@@ -205,7 +205,7 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('my-bets', USER_ID)).resolves.toEqual({
         answer: '진행 중인 예측도, 수령하지 않은 정산금도 없어요.',
-        links: [{ label: '경기 보러 가기', to: '/events' }],
+        links: [{ label: '경기 보러 가기', kind: 'events' }],
       });
     });
 
@@ -238,7 +238,7 @@ describe('ChatbotService', () => {
   });
 
   describe('getAnswer — open-events', () => {
-    it('경기마다 버튼 하나를 상세 경로로 붙인다', async () => {
+    it('경기마다 버튼 하나를 상세 대상으로 붙인다', async () => {
       const { service } = createService({
         events: { total: 2, rows: rows(2) },
       });
@@ -246,8 +246,8 @@ describe('ChatbotService', () => {
       await expect(service.getAnswer('open-events', USER_ID)).resolves.toEqual({
         answer: '지금 참여할 수 있는 경기가 2개 있어요.',
         links: [
-          { label: '두산 베어스 vs LG 트윈스 1', to: '/events/1' },
-          { label: '두산 베어스 vs LG 트윈스 2', to: '/events/2' },
+          { label: '두산 베어스 vs LG 트윈스 1', kind: 'eventDetail', id: '1' },
+          { label: '두산 베어스 vs LG 트윈스 2', kind: 'eventDetail', id: '2' },
         ],
       });
     });
@@ -303,7 +303,7 @@ describe('ChatbotService', () => {
 
       expect(answer).toBe('지금 참여할 수 있는 경기가 7개 있어요.');
       expect(links).toHaveLength(6);
-      expect(links.at(-1)).toEqual({ label: '경기 전체 보기', to: '/events' });
+      expect(links.at(-1)).toEqual({ label: '경기 전체 보기', kind: 'events' });
     });
 
     it('딱 5개면 전체 보기를 붙이지 않는다 — 더 볼 것이 없다', async () => {
@@ -314,7 +314,11 @@ describe('ChatbotService', () => {
       const { links } = await service.getAnswer('open-events', USER_ID);
 
       expect(links).toHaveLength(5);
-      expect(links.at(-1)?.to).toBe('/events/5');
+      expect(links.at(-1)).toEqual({
+        label: '두산 베어스 vs LG 트윈스 5',
+        kind: 'eventDetail',
+        id: '5',
+      });
     });
 
     /*
@@ -336,13 +340,13 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('open-events', USER_ID)).resolves.toEqual({
         answer: '지금은 참여할 수 있는 경기가 없어요.',
-        links: [{ label: '경기 보러 가기', to: '/events' }],
+        links: [{ label: '경기 보러 가기', kind: 'events' }],
       });
     });
   });
 
   describe('getAnswer — open-raffles', () => {
-    it('이벤트마다 버튼 하나를 상세 경로로 붙인다', async () => {
+    it('이벤트마다 버튼 하나를 상세 대상으로 붙인다', async () => {
       const { service } = createService({
         raffles: { total: 1, rows: [{ id: 42n, title: '9월 KBO 굿즈 응모' }] },
       });
@@ -350,7 +354,9 @@ describe('ChatbotService', () => {
       await expect(service.getAnswer('open-raffles', USER_ID)).resolves.toEqual(
         {
           answer: '지금 응모할 수 있는 이벤트가 1개 있어요.',
-          links: [{ label: '9월 KBO 굿즈 응모', to: '/raffles/42' }],
+          links: [
+            { label: '9월 KBO 굿즈 응모', kind: 'raffleDetail', id: '42' },
+          ],
         },
       );
     });
@@ -382,7 +388,7 @@ describe('ChatbotService', () => {
       expect(links).toHaveLength(6);
       expect(links.at(-1)).toEqual({
         label: '응모 이벤트 전체 보기',
-        to: '/raffles',
+        kind: 'raffles',
       });
     });
 
@@ -392,7 +398,7 @@ describe('ChatbotService', () => {
       await expect(service.getAnswer('open-raffles', USER_ID)).resolves.toEqual(
         {
           answer: '지금은 응모할 수 있는 이벤트가 없어요.',
-          links: [{ label: '응모 이벤트 보러 가기', to: '/raffles' }],
+          links: [{ label: '응모 이벤트 보러 가기', kind: 'raffles' }],
         },
       );
     });

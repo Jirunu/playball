@@ -1,6 +1,6 @@
 /**
  * @file 챗봇 고정 질문 서비스
- * @description 고정 질문 목록과 그 답변을 돌려준다 (S15P21A503-675 · -676).
+ * @description 고정 질문 목록과 그 답변을 돌려준다 (S15P21A503-675 · -676 · -733).
  */
 
 import { HttpStatus, Injectable } from '@nestjs/common';
@@ -16,10 +16,8 @@ import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import {
   CHATBOT_QUESTIONS,
-  eventDetailPath,
   ITEM_LINK_LIMIT,
   LIST_LINKS,
-  raffleDetailPath,
   toItemLinks,
   type DataQuestionId,
 } from './chatbot.questions';
@@ -227,7 +225,7 @@ export class ChatbotService {
 
     return {
       answer: `지금 참여할 수 있는 경기가 ${total}개 있어요.`,
-      links: toItemLinks(rows, total, eventDetailPath, LIST_LINKS.allEvents),
+      links: toItemLinks(rows, total, 'eventDetail', LIST_LINKS.allEvents),
     };
   }
 
@@ -277,7 +275,7 @@ export class ChatbotService {
 
     return {
       answer: `지금 응모할 수 있는 이벤트가 ${total}개 있어요.`,
-      links: toItemLinks(rows, total, raffleDetailPath, LIST_LINKS.allRaffles),
+      links: toItemLinks(rows, total, 'raffleDetail', LIST_LINKS.allRaffles),
     };
   }
 }
