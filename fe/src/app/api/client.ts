@@ -198,6 +198,22 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   const { response, payload } = attempt
 
+  /*
+    🔴 **204 는 본문이 없는 것이 정상이다** (S15P21A503-769).
+
+    아래 `!payload` 검사에 그대로 걸리면 **성공한 요청이 실패로 던져진다.** 실제로
+    댓글 삭제(`DELETE /comments/{id}`)가 그랬다 — 화면은 낙관적으로 지운 줄을 되살렸다가
+    1초 뒤 폴링으로 다시 지웠고, 사용자에게는 "삭제가 느리다" 로 보였다. 처리되지 않은
+    Promise rejection 도 매번 났다.
+
+    ⚠️ **`!payload` 검사를 없애는 것이 아니다.** 200 인데 본문이 깨진 것은 여전히 실패다.
+    204 **만** 먼저 갈라낸다.
+
+    돌려주는 값은 `undefined` 다. 이 경로를 쓰는 곳은 `apiRequest<void>` 라 타입이 맞는다 —
+    `T` 가 `void` 가 아닌데 204 를 주는 API 가 생기면 그건 서버 쪽 계약 오류다.
+  */
+  if (response.status === 204) return undefined as T
+
   if (payload && payload.success === false) {
     throw new ApiError(payload.error.code, response.status, payload.error.message, {
       details: payload.error.details,
