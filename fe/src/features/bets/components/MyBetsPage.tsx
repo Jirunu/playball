@@ -230,11 +230,11 @@ type ListState =
  */
 function describeRejectReason(code: string | null): string {
   const known = (REJECT_REASON_MESSAGES as Record<string, string | undefined>)[code ?? '']
-  const reason = known ?? '온체인 반영에 실패했습니다'
+  const reason = known ?? '온체인 반영에 실패했어요'
   // 접수는 차감이 아니라 예약이었다(S15P21A503-355). 거절되면 백엔드가 그 예약을 풀므로
   // "차감되지 않았다" 가 아니라 "묶여 있던 것이 풀렸다" 가 실제로 일어난 일이다. 인출 실패
   // 화면(`WithdrawConfirmPage`)이 -391 에서 같은 문장으로 정리했다.
-  return `${reason}. 묶여 있던 포인트는 다시 쓸 수 있습니다.`
+  return `${reason}. 묶여 있던 포인트는 다시 쓸 수 있어요.`
 }
 
 function formatSettlementAmount(value: string | null): string {
@@ -256,10 +256,10 @@ function settlementAmountLabel(bet: MyBet): string {
 }
 
 function settlementMessage(type: SettlementType): string {
-  if (type === 'PAYOUT') return '수수료 5%가 반영된 서버 정산 결과입니다.'
-  if (type === 'NO_WINNER') return '수령액 0 P · 적중자가 없어 전원 미지급됩니다.'
-  if (type === 'NO_PAYOUT') return '수령액 0 P · 미적중으로 지급되지 않습니다.'
-  return '이벤트가 취소되어 베팅액이 수수료 없이 전액 환불됩니다.'
+  if (type === 'PAYOUT') return '수수료 5%가 반영된 서버 정산 결과예요.'
+  if (type === 'NO_WINNER') return '수령액 0 P · 적중자가 없어 전원 미지급돼요.'
+  if (type === 'NO_PAYOUT') return '수령액 0 P · 미적중으로 지급되지 않아요.'
+  return '이벤트가 취소되어 베팅액이 수수료 없이 전액 환불돼요.'
 }
 
 function settlementFeeLabel(type: SettlementType): string {
@@ -514,7 +514,7 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
     return (
       <div className={CARD}>
         <p className="text-center text-body text-n-400">
-          아직 정산이 끝난 경기가 없어요. 결과가 나오면 여기에 쌓입니다.
+          아직 정산이 끝난 경기가 없어요. 결과가 나오면 여기에 쌓여요.
         </p>
       </div>
     )
@@ -698,7 +698,7 @@ export default function MyBetsPage() {
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return
-        setState({ kind: 'error', error: toErrorView(cause, '참가 내역을 불러오지 못했습니다.') })
+        setState({ kind: 'error', error: toErrorView(cause, '참가 내역을 불러오지 못했어요.') })
       },
     )
 
@@ -721,11 +721,11 @@ export default function MyBetsPage() {
           버튼을 찾다 포기하게 두는 것보다 낫다.
         */}
         <p className="mt-2 text-body text-n-400">
-          한 경기에 한 번만 걸 수 있고, 접수된 베팅은 취소하거나 바꿀 수 없습니다.
+          한 경기에 한 번만 걸 수 있고, 접수된 베팅은 취소하거나 바꿀 수 없어요.
         </p>
       </div>
 
-      {state.kind === 'loading' ? <p className="text-body text-n-400">불러오는 중입니다…</p> : null}
+      {state.kind === 'loading' ? <p className="text-body text-n-400">불러오는 중이에요…</p> : null}
 
       {state.kind === 'error' ? (
         <div className={CARD} role="alert">
@@ -738,7 +738,7 @@ export default function MyBetsPage() {
 
       {state.kind === 'ready' && state.page.items.length === 0 ? (
         <div className={CARD}>
-          <p className="text-body text-n-400">아직 참가한 경기가 없습니다.</p>
+          <p className="text-body text-n-400">아직 참가한 경기가 없어요.</p>
           <Link className={`${BACK_LINK} mt-2 inline-block`} to={ROUTE_PATHS.events}>
             참가할 경기 보기
           </Link>
@@ -892,7 +892,7 @@ function MyBetRow({ bet }: { bet: MyBet }) {
       */}
         {bet.betStatus === 'QUEUED' ? (
           <p className="text-body-sm text-n-400">
-            온체인 확정을 기다리는 중입니다. 금액은 그때까지 묶여 있습니다.
+            온체인 확정을 기다리는 중이에요. 금액은 그때까지 묶여 있어요.
           </p>
         ) : null}
 
@@ -933,7 +933,7 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
     return (
       <>
         <p className="text-body-sm text-n-400" role="status">
-          정산 전입니다. 결과가 확정되면 수령 가능 포인트와 산정 근거가 표시됩니다.
+          정산 전이에요. 결과가 확정되면 수령 가능 포인트와 산정 근거가 표시돼요.
         </p>
         {/* 정산 전에도 베팅은 체인에 실렸다. 접을 표가 없으니 여기가 마지막 줄이다. */}
         <TxRecord bet={bet} />
@@ -1044,9 +1044,7 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
       </dl>
 
       <p className="mt-4 text-body-sm text-n-500">{settlementMessage(bet.settlementType)}</p>
-      <p className="mt-1 text-body-sm text-n-400">
-        정수 나눗셈으로 생긴 잔여분은 분배되지 않습니다.
-      </p>
+      <p className="mt-1 text-body-sm text-n-400">정수 나눗셈으로 생긴 잔여분은 분배되지 않아요.</p>
       {/*
         🔴 **기록이 표의 마지막 줄이다** (사용자 지시, 2026-09-17). 해시는 온체인 근거라
         "어떻게 그 금액이 나왔나" 를 말하는 이 표의 마지막 항목으로 맞다 — 총 풀·수수료가
@@ -1090,18 +1088,18 @@ function ClaimStatusSummary({ bet, claimLabel }: { bet: MyBet; claimLabel: strin
     */
     <div aria-label="수령 상태" className="space-y-2">
       {bet.claimStatus === 'PENDING_SETTLEMENT' ? (
-        <p className="text-body-sm text-n-400">경기 결과가 확정되면 수령 가능 금액이 정해집니다.</p>
+        <p className="text-body-sm text-n-400">경기 결과가 확정되면 수령 가능 금액이 정해져요.</p>
       ) : null}
 
       {bet.claimStatus === 'ACCEPTED' || bet.claimStatus === 'CLAIMING' ? (
         <p className="text-body-sm text-pending">
-          수령 요청을 처리하고 있습니다. 온체인 반영을 기다려 주세요.
+          수령 요청을 처리하고 있어요. 온체인 반영을 기다려 주세요.
         </p>
       ) : null}
 
       {bet.claimStatus === 'CLAIMED' ? (
         <p className="text-body-sm text-success">
-          수령 시각 {bet.claimedAt === null ? '확인할 수 없습니다' : formatDateTime(bet.claimedAt)}
+          수령 시각 {bet.claimedAt === null ? '확인할 수 없어요' : formatDateTime(bet.claimedAt)}
         </p>
       ) : null}
 

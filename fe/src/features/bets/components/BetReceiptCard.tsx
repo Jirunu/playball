@@ -80,9 +80,7 @@ export default function BetReceiptCard({
         <span className={CHIP}>
           접수됨 <span className="sr-only">접수 번호 </span>#{receipt.id}
         </span>
-        <p className="text-body font-medium">
-          {formatPoint(receipt.amount)} P 베팅이 접수되었습니다.
-        </p>
+        <p className="text-body font-medium">{formatPoint(receipt.amount)} P 베팅이 접수됐어요.</p>
       </div>
 
       {/*
@@ -114,8 +112,8 @@ export default function BetReceiptCard({
 
       <div className={SECTION}>
         <p className="text-body-sm break-words text-n-200">
-          온체인 확정은 대기열이 체인에 오른 뒤 정해집니다. 반영에 실패하면 묶인{' '}
-          {formatPoint(receipt.amount)} P 가 풀립니다.
+          온체인 확정은 대기열이 체인에 오른 뒤 정해져요. 반영에 실패하면 묶인{' '}
+          {formatPoint(receipt.amount)} P 가 풀려요.
         </p>
         {/*
           바로 위 줄이 **실패했을 때**를 말하므로 여기서 **확정됐을 때**를 말한다. 둘이 짝이
@@ -127,7 +125,7 @@ export default function BetReceiptCard({
         {showPendingEffectNote ? (
           <p className="mt-2 text-body-sm break-words text-n-200">
             반영이 확정되면 {formatPoint(receipt.amount)} P 가 정상적으로 차감되고, 배당과 참여
-            현황도 달라집니다.
+            현황도 달라져요.
           </p>
         ) : null}
         {/* 지금은 이 링크가 참가 내역으로 가는 유일한 경로다(내비게이션 추가는 별도 결정). */}
