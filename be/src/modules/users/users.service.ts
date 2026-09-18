@@ -340,8 +340,11 @@ export class UsersService {
    * ## 적립만 있고 차감이 없다
    *
    * ADR-0008 이 마일리지 차감 원장을 두지 않기로 확정했다. 그래서 **이 목록의 합은 잔액과
-   * 같지 않다** — 응모로 나간 만큼이 빠져 있다. 나간 쪽은 `GET /users/{userId}/entries` 가 수량과 단가로
-   * 보여준다.
+   * 같지 않다** — 나간 만큼이 빠져 있다.
+   *
+   * 나가는 경로가 **둘**이다 (S15P21A503-760, ADR-0016) — 응모는
+   * `GET /users/{userId}/entries` 가 수량과 단가로 **역산**하고, NFT 발행은 차감 시점 금액이
+   * `nft_mints.spentMileage` 에 **스냅샷**으로 남는다. 발행에는 역산할 단가가 없기 때문이다.
    *
    * @param userId 조회하는 사용자
    * @param query 페이지 조건
