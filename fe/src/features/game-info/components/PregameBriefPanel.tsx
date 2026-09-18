@@ -4,7 +4,12 @@ import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { AuthGate } from '@/features/auth'
 import { gameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdapter'
-import InfoPanel, { PanelLoginNotice, PanelNotice } from '@/features/game-info/components/InfoPanel'
+import InfoPanel, {
+  ExpandAllButton,
+  PanelLoginNotice,
+  PanelNotice,
+  PanelSection,
+} from '@/features/game-info/components/InfoPanel'
 import { toKeyPlayerGroups, type KeyPlayerGroup } from '@/features/game-info/lib/keyPlayerRows'
 import {
   isEmptyBrief,
@@ -173,30 +178,6 @@ function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }
   return (
     <>
       {/*
-        전체 펼치기 — 카드 우상단 (S15P21A503-773).
-
-        🔴 **`InfoPanel` 머리글이 아니라 본문 맨 위에 둔다.** 그 자리에는 이미 패널 자체의
-        `접기`/`펼치기` 가 있고(이벤트 상태에 따라 붙는다 — `lib/aiPanelVisibility.ts`),
-        거기에 얹으면 **버튼 안에 버튼**이 된다. 본문 첫 줄 오른쪽이면 패널이 접혀 있을 때
-        아예 그려지지 않아 충돌할 일이 없다.
-
-        **접을 블록이 하나도 없으면 버튼도 없다** — 눌러도 아무 일이 안 일어나는 버튼을
-        두지 않는다.
-      */}
-      {present.length === 0 ? null : (
-        <div className="mb-4 flex justify-end">
-          <button
-            type="button"
-            // 셋 다 열려 있으면 전체 접기로 뒤집힌다. 상태를 글자로 말한다 (아이콘 세트 미합의)
-            onClick={() => setOpenKeys(allOpen ? [] : present)}
-            className="rounded-md text-body-sm text-navy-l1 underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-navy"
-          >
-            {allOpen ? '전체 접기' : '전체 펼치기'}
-          </button>
-        </div>
-      )}
-
-      {/*
         🔴 **엠블럼을 표 뒤에 깐다** (S15P21A503-655). 값이 중앙선 쪽으로 붙는 좌우 대칭
         표라 바깥쪽 절반이 늘 비어 있다 — 거기에 큰 엠블럼을 **연하게** 둔다.
 
@@ -250,6 +231,26 @@ function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }
         주요 선수를 맨 앞에 둔 것은 그것만 위 표와 같은 3열 대칭이라 **표 바로 아래 붙어야
         시선이 안 끊기기** 때문이다.
       */}
+
+      {/*
+        전체 펼치기 — **접히는 블록 바로 위**에 둔다 (S15P21A503-774 에서 자리를 옮겼다).
+
+        처음에는 본문 맨 위(비교표보다도 위)에 뒀는데, 그 자리에서는 **무엇을 펼치는 버튼인지
+        가리키는 것이 없었다.** 위 비교표는 접히지 않으므로 버튼과 상관이 없고, 정작 대상인
+        세 블록은 표 아래에 한참 떨어져 있었다. 중계 패널(`-774`)도 같은 규칙으로 맞췄다.
+
+        🔴 **`InfoPanel` 머리글에는 둘 수 없다.** 그 자리에는 이미 패널 자체의 `접기`/`펼치기`
+        가 있고(이벤트 상태가 정한다 — `lib/aiPanelVisibility.ts`) 그것이 `h2` 를 감싼
+        `button` 이라, 얹으면 **버튼 안에 버튼**이 된다.
+
+        **접을 블록이 하나도 없으면 버튼도 없다** — 눌러도 아무 일이 안 일어나는 버튼을
+        두지 않는다.
+      */}
+      {present.length === 0 ? null : (
+        // 셋 다 열려 있으면 전체 접기로 뒤집힌다.
+        <ExpandAllButton allOpen={allOpen} onToggle={() => setOpenKeys(allOpen ? [] : present)} />
+      )}
+
       <KeyPlayersBlock
         brief={brief}
         groups={groups}
@@ -396,83 +397,6 @@ function presentSections(brief: PregameBrief, groups: KeyPlayerGroup[]): BriefSe
 }
 
 /**
- * 새 블록 셋의 공통 껍데기 — 제목이 여닫는 버튼이다 (S15P21A503-773).
- *
- * 제목 + 여닫기뿐이다. **안쪽 모양이 셋 다 달라서** 그 이상은 묶지 않는다 — 묶으면 설정
- * 인자만 늘고 각 블록이 무엇을 그리는지 흐려진다.
- *
- * 🔴 **여닫기 상태를 스스로 갖지 않는다.** 위에서 받는다 — 안에 두면 "전체 펼치기" 가 셋을
- * 한꺼번에 뒤집을 방법이 없다.
- *
- * `InfoPanel` 의 `CollapsedPanel` 과 **같은 모양**으로 맞췄다 (제목이 버튼을 감싸고, 오른쪽에
- * `접기`/`펼치기` 를 **글자로**). 한 화면 안에서 여닫는 것이 두 종류인데 생김새가 다르면
- * 같은 동작이라는 것이 안 읽힌다.
- *
- * ⚠️ 닫혀 있으면 자식을 렌더하지 않는다. `CollapsedPanel` 과 달리 **여기서는 성능 문제가
- * 아니다** — 이 블록들은 스스로 조회하지 않는다. 모양을 맞춘 것뿐이다.
- */
-function Section({
-  id,
-  title,
-  isOpen,
-  onToggle,
-  children,
-}: {
-  id: string
-  title: string
-  isOpen: boolean
-  onToggle: () => void
-  children: ReactNode
-}) {
-  const bodyId = `${id}-body`
-
-  return (
-    <section aria-labelledby={id} className="mt-6 border-t border-n-100 pt-4">
-      <h3 className="text-h5">
-        <button
-          id={id}
-          type="button"
-          aria-expanded={isOpen}
-          aria-controls={bodyId}
-          onClick={onToggle}
-          className="flex w-full items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-navy"
-        >
-          {title}
-          {/*
-            여닫기 표시는 **`>` 하나**이고 제목 **바로 옆**에 붙는다 — 열리면 90° 돌아
-            아래를 가리킨다.
-
-            버튼은 `w-full` 로 남겨 **줄 전체가 눌리게** 둔다. 기호만 오른쪽 끝으로 밀지
-            않으면서도 손가락으로 맞히기 쉬운 크기를 유지하려는 것이다.
-
-            🔴 **보조기술에서는 지운다**(`aria-hidden`). 상태는 위 `aria-expanded` 가 이미
-            말하고 있어서, 글자든 기호든 여기서 또 읽어 주면 같은 말이 두 번 들린다.
-
-            ⚠️ `InfoPanel` 의 패널 단위 여닫기는 **글자**(`접기`/`펼치기`)로 남아 있다 —
-            거기는 영역 전체를 여는 큰 동작이라 이름이 붙어 있는 편이 낫다고 보았다.
-            생김새가 갈리는 것은 알고 한 선택이다.
-          */}
-          <span
-            aria-hidden="true"
-            className={`shrink-0 text-body font-normal text-navy-l1 transition-transform ${
-              isOpen ? 'rotate-90' : ''
-            }`}
-          >
-            &gt;
-          </span>
-        </button>
-      </h3>
-
-      {isOpen && (
-        <div className="mt-3" id={bodyId}>
-          {children}
-        </div>
-      )}
-    </section>
-  )
-}
-
-/**
  * 2단 블록의 한 쪽.
  *
  * 위 비교표의 `TeamHeader` 와 **같은 모양**(구단색 띠 + 이름 + 원정/홈)으로 맞춘다. 한 화면에서
@@ -529,7 +453,7 @@ function KeyPlayersBlock({
   if (groups.length === 0) return null
 
   return (
-    <Section id="pregame-key-players" title="주요 선수" isOpen={isOpen} onToggle={onToggle}>
+    <PanelSection id="pregame-key-players" title="주요 선수" isOpen={isOpen} onToggle={onToggle}>
       <div className="space-y-5">
         {groups.map((group) => (
           <div key={group.category}>
@@ -560,7 +484,7 @@ function KeyPlayersBlock({
           </div>
         ))}
       </div>
-    </Section>
+    </PanelSection>
   )
 }
 
@@ -612,7 +536,7 @@ function StarterBlock({
   if (away.starterAnalysis === null && home.starterAnalysis === null) return null
 
   return (
-    <Section id="pregame-starter" title="선발 분석" isOpen={isOpen} onToggle={onToggle}>
+    <PanelSection id="pregame-starter" title="선발 분석" isOpen={isOpen} onToggle={onToggle}>
       <div className="grid gap-4 sm:grid-cols-2">
         <TeamColumn team={away.team} side="원정">
           <StarterDetail analysis={away.starterAnalysis} />
@@ -621,7 +545,7 @@ function StarterBlock({
           <StarterDetail analysis={home.starterAnalysis} />
         </TeamColumn>
       </div>
-    </Section>
+    </PanelSection>
   )
 }
 
@@ -704,7 +628,7 @@ function LineupBlock({
   if (away.recentLineup === null && home.recentLineup === null) return null
 
   return (
-    <Section id="pregame-lineup" title="최근 라인업" isOpen={isOpen} onToggle={onToggle}>
+    <PanelSection id="pregame-lineup" title="최근 라인업" isOpen={isOpen} onToggle={onToggle}>
       <div className="grid gap-4 sm:grid-cols-2">
         <TeamColumn team={away.team} side="원정">
           <LineupList entries={away.recentLineup} />
@@ -713,7 +637,7 @@ function LineupBlock({
           <LineupList entries={home.recentLineup} />
         </TeamColumn>
       </div>
-    </Section>
+    </PanelSection>
   )
 }
 
