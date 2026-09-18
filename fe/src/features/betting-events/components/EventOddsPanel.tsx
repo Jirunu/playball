@@ -106,8 +106,8 @@ function oddsLabel(status: BettingEventStatus): string {
 
 function oddsNotice(status: BettingEventStatus): string {
   return status === 'SETTLED'
-    ? '배당률은 정산 결과가 반영된 확정 값입니다.'
-    : '배당률은 현재 참여 현황 기준 예상값이며 정산 전까지 변동될 수 있습니다.'
+    ? '배당률은 정산 결과가 반영된 확정 값이에요.'
+    : '배당률은 현재 참여 현황 기준 예상값이며 정산 전까지 변동될 수 있어요.'
 }
 
 /**
@@ -225,7 +225,7 @@ export default function EventOddsPanel({
 
       {empty ? (
         <p className="mt-4 flex h-10 items-center justify-center rounded-md border border-dashed border-n-400 text-body-sm text-n-400">
-          아직 참여가 없습니다
+          아직 참여가 없어요
         </p>
       ) : (
         <>
@@ -397,7 +397,7 @@ export default function EventOddsPanel({
       */}
       <ul className="mt-4 flex flex-col gap-1 border-t border-n-100 pt-3 text-body-sm text-n-400">
         <li>※ {oddsNotice(status)}</li>
-        <li>※ 비율은 돈이 몰린 정도이며 승리 확률이 아닙니다.</li>
+        <li>※ 비율은 돈이 몰린 정도이며 승리 확률이 아니에요.</li>
       </ul>
     </section>
   )
