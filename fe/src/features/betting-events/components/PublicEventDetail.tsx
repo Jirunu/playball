@@ -265,7 +265,7 @@ function AiInfoPanels({ event, eventId }: { event: BettingEventDetail; eventId: 
       */}
       {event.status === 'CANCELLED' && (
         <p className="mt-4 rounded-lg border border-n-100 bg-n-0 px-6 py-4 text-body text-n-400">
-          취소된 경기입니다. 중계와 결과 요약은 제공되지 않습니다.
+          취소된 경기예요. 중계와 결과 요약은 제공되지 않아요.
         </p>
       )}
       {/*
@@ -436,7 +436,7 @@ function BettingSection({ event, fetchedAt }: { event: BettingEventDetail; fetch
     return (
       <>
         <OptionsCard event={event} fetchedAt={fetchedAt} />
-        <p className="mt-6 text-body-sm text-n-400">로그인 상태를 확인하는 중입니다…</p>
+        <p className="mt-6 text-body-sm text-n-400">로그인 상태를 확인하는 중이에요…</p>
       </>
     )
   }
@@ -520,8 +520,8 @@ function AuthedBetting({
         <OptionsCard event={event} fetchedAt={fetchedAt} />
         <p className="mt-6 text-body-sm text-n-400">
           {entry.kind === 'failed'
-            ? '보유 포인트를 불러오지 못해 지금은 베팅할 수 없습니다. 잠시 후 다시 시도해 주세요.'
-            : '보유 포인트를 불러오는 중입니다…'}
+            ? '보유 포인트를 불러오지 못해 지금은 베팅할 수 없어요. 잠시 후 다시 시도해 주세요.'
+            : '보유 포인트를 불러오는 중이에요…'}
         </p>
       </>
     )
@@ -664,7 +664,7 @@ function InlineBetForm({
         */}
         <div className="mt-4 rounded-md border border-navy bg-n-50 p-4" role="status">
           <p className="break-words text-body-sm font-medium">
-            이미 참여한 경기입니다. 한 경기에 한 번만 걸 수 있습니다.
+            이미 참여한 경기예요. 한 경기에 한 번만 걸 수 있어요.
           </p>
           <Link className={`${MY_BETS_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
             내 참가 내역 보기
@@ -853,7 +853,7 @@ function InlineBetForm({
             {isMismatched && (
               <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
                 <p className="break-words text-body-sm font-medium text-failed">
-                  등록한 지갑과 다른 지갑이 연결되어 있어 베팅할 수 없습니다.
+                  등록한 지갑과 다른 지갑이 연결되어 있어 베팅할 수 없어요.
                 </p>
               </div>
             )}
@@ -880,8 +880,8 @@ function InlineBetForm({
             {!walletReady && !isMismatched && binding !== null && (
               <p className="mt-4 text-body-sm text-n-400">
                 {binding.kind === 'NOT_INSTALLED'
-                  ? 'MetaMask 가 설치되어 있지 않아 서명할 수 없습니다.'
-                  : '베팅에는 지갑 서명이 필요합니다. 옆 카드에서 지갑을 연결해 주세요.'}
+                  ? 'MetaMask 가 설치되어 있지 않아 서명할 수 없어요.'
+                  : '베팅에는 지갑 서명이 필요해요. 옆 카드에서 지갑을 연결해 주세요.'}
               </p>
             )}
 
@@ -903,7 +903,7 @@ function InlineBetForm({
             <div className={`sm:w-72 sm:shrink-0 ${isMismatched ? 'lg:w-[27rem]' : ''}`}>
               <ConnectedWalletCard
                 boundAddress={boundAddress}
-                note="베팅은 이 지갑으로 서명합니다."
+                note="베팅은 이 지갑으로 서명해요."
                 switchAsAccent
               />
             </div>

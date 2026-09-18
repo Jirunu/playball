@@ -235,7 +235,7 @@ function timingLine(event: BettingEvent, now: number): string {
     읽을 수 없는 시각에는 남은 시간을 꾸며 내지 않고 원본을 그대로 보여 준다.
   */
   if (left.kind === 'unreadable') return closedAtText
-  if (left.kind === 'closed') return '베팅 마감 시각이 지났습니다'
+  if (left.kind === 'closed') return '베팅 마감 시각이 지났어요'
 
   return `베팅 마감까지 ${left.duration}`
 }

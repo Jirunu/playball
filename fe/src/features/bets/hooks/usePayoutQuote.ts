@@ -111,7 +111,7 @@ export function usePayoutQuote({
             key,
             state: {
               kind: 'failed',
-              error: toErrorView(cause, '예상 수령액을 불러오지 못했습니다.'),
+              error: toErrorView(cause, '예상 수령액을 불러오지 못했어요.'),
             },
           })
         })

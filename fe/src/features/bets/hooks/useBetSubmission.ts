@@ -315,7 +315,7 @@ export function useBetSubmission({
         return
       }
 
-      const view = toErrorView(cause, '베팅을 접수하지 못했습니다.')
+      const view = toErrorView(cause, '베팅을 접수하지 못했어요.')
       const code = cause instanceof ApiError ? cause.code : undefined
 
       setSubmit({
