@@ -252,6 +252,26 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 
 **작명**: `SCREAMING_SNAKE_CASE`. 한번 배포한 코드는 의미 변경·재사용 금지.
 
+### ⟲ `TOO_MANY_REQUESTS` 는 `details` 에 남은 시간을 싣는다 (S15P21A503-749)
+
+```json
+{ "success": false,
+  "error": { "code": "TOO_MANY_REQUESTS",
+             "message": "요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.",
+             "details": { "retryAfterSec": 60 },
+             "requestId": "…" } }
+```
+
+`retryAfterSec` 는 **제한이 풀릴 때까지 남은 초**이고 **최소 1** 이다(0 을 내보내면 화면
+카운트다운이 "0초 남음" 에서 멈춰 보인다). 전역 가드가 싣는 값이라 **모든 429 에 실린다.**
+
+> 🔴 **`Retry-After` 헤더로 주지 않는다.** 라이브러리가 헤더를 내보내기는 하지만, 교차
+> 출처 응답에서 JS 가 읽을 수 있는 헤더는 `Access-Control-Expose-Headers` 에 적힌 것뿐이고
+> 거기에 없다 — **브라우저가 못 읽는다.** 봉투에 실으면 `ApiError.details` 로 그대로
+> 들어와 프론트 배선이 필요 없다. 둘 다 하지 않는다(어느 쪽이 정본인지 흐려진다).
+
+**근거**: `be/src/common/guards/app-throttler.guard.ts` · 같은 폴더의 `.spec.ts`
+
 > **⟲ 원문 정정** — 원문은 *"트랙별 도메인 접두사"* 규약(A: `WALLET_*` `SIGNATURE_*`
 > `NONCE_*` `POINT_*` …, B: `BET_*` `EVENT_*` …, C: `RAFFLE_*` …)을 두고 *"각 트랙은 자기
 > 접두사 안에서만 코드를 추가한다"* 고 했다. **이 규약은 폐기됐다. 다시 넣지 않는다.**
