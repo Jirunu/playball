@@ -4,6 +4,7 @@
  */
 
 import { ApiProperty } from '@nestjs/swagger';
+import type { MintCardSigningPayload } from '../mint-card-signature';
 
 /**
  * 발행(관문 통과) 응답 (S15P21A503-760).
@@ -36,4 +37,37 @@ export class MintNftResponseDto {
     example: '1000',
   })
   spentMileage!: string;
+
+  @ApiProperty({
+    description:
+      '지갑에 그대로 넘기는 EIP-712 서명 문서 (S15P21A503-761). ' +
+      '`provider.request({ method: "eth_signTypedData_v4", params: [address, JSON.stringify(signingPayload)] })`.\n\n' +
+      '🔴 **`nonce` 와 `deadline` 은 서버가 발급한다.** 서명한 뒤 `POST :mintId/signature` 에 ' +
+      '그 둘을 **그대로 되돌려줘야** 한다 — 값이 바뀌면 복원한 서명자가 달라져 거절된다. ' +
+      '유효 기간은 10분이다.\n\n' +
+      '⚠️ `domain.verifyingContract` 는 `CHAIN_ADAPTER=mock` 환경에서 자리표시자 주소다. ' +
+      '실제 체인에 붙는 환경에서는 env 검증이 진짜 주소를 강제한다.',
+    type: 'object',
+    additionalProperties: true,
+    example: {
+      primaryType: 'MintCard',
+      domain: {
+        name: 'PlayerCard',
+        version: '1',
+        chainId: 31337,
+        verifyingContract: '0x0000000000000000000000000000000000000761',
+      },
+      types: {
+        EIP712Domain: [{ name: 'name', type: 'string' }],
+        MintCard: [{ name: 'owner', type: 'address' }],
+      },
+      message: {
+        owner: '0xabc…',
+        cid: 'bafkrei…',
+        nonce: '38217409128374091283740912837409128374',
+        deadline: 1789012345,
+      },
+    },
+  })
+  signingPayload!: MintCardSigningPayload;
 }

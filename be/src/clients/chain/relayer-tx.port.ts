@@ -3,7 +3,7 @@
  * @description 릴레이어 온체인 트랜잭션(사용자 가스 대납 베팅 일괄 전송) 및 채굴 영수증 조회 포트 인터페이스
  */
 
-import type { SentTx } from './admin-tx.port';
+import type { SentTx, SignedTx } from './admin-tx.port';
 
 /**
  * 릴레이어 일괄 베팅 트랜잭션 단건 매개변수
@@ -80,6 +80,37 @@ export interface WithdrawParam {
 }
 
 /**
+ * 카드 NFT 발행 전송 매개변수 (S15P21A503-761).
+ *
+ * 🔴 **`signature` 를 뺀 네 칸이 사용자가 서명한 값 그대로다.** 릴레이어가 하나라도 바꿔
+ * 보내면 컨트랙트가 복원한 서명자가 달라져 `InvalidSignature` 로 되돌아온다. 특히 `cid` 를
+ * 바꿀 수 없다는 것이 **사용자가 서명하지 않은 이미지가 영구히 박히는 것**을 막는 장치다.
+ */
+export interface MintCardParam {
+  /**
+   * 카드를 받을 주소. **서명자와 같아야 한다.**
+   *
+   * 컨트랙트 `mintFor` 의 파라미터 이름이 `owner` 이고 서명 타입 문자열에도 그 이름이
+   * 들어간다 — `Withdraw` 가 `bettor` 가 아니라 `account` 인 것과 같은 이유다.
+   */
+  owner: string;
+  /** Pinata 에 핀된 이미지의 CID. **`ipfs://` 접두사 없이** 넘긴다. */
+  cid: string;
+  /**
+   * 순서 없는 EIP-712 논스 (10진수 문자열 uint256).
+   *
+   * ⚠️ 계정 논스(`SignedTx.nonce`)와 **다른 것이다.** 이쪽은 서명 재사용을 막는 값이고,
+   * `PlayerCard` 는 계정별 매핑으로 사용 여부만 본다 — 베팅·수령·인출의 비트맵과도
+   * **다른 저장소**다(컨트랙트가 다르다).
+   */
+  nonce: string;
+  /** 서명 만료 일시 (어댑터에서 unix 초 단위로 변환) */
+  deadline: Date;
+  /** 사용자가 서명한 EIP-712 `MintCard` 서명 값 */
+  signature: string;
+}
+
+/**
  * 온체인 트랜잭션 채굴 영수증 요약 정보
  */
 export interface ChainTxReceipt {
@@ -141,6 +172,45 @@ export interface RelayerTxPort {
    * @returns 트랜잭션 브로드캐스트 결과
    */
   withdrawFor(request: WithdrawParam): Promise<SentTx>;
+
+  /**
+   * 카드 NFT 발행 트랜잭션을 **서명만** 합니다 (S15P21A503-761). 체인에는 아무것도 가지 않습니다.
+   *
+   * ## 왜 이것만 서명과 전송이 갈라져 있나
+   *
+   * 수령·인출은 실패하면 **같은 사용자 서명으로 다시 부르면 되고**, 그래서 어댑터가
+   * populate·서명·브로드캐스트를 한 번에 한다. 발행은 그럴 수 없다.
+   *
+   * ```text
+   * ① 전송 → 타임아웃 (갔는지 모른다)
+   * ② 다음 틱이 같은 사용자 서명으로 재호출
+   * ③ 그런데 ① 이 실제로는 채굴돼 있었다
+   * ④ → revert NonceAlreadyUsed → REVERTED 로 분류
+   * ⑤ 🔴 그 분류가 곧 환불 조건이라 성공한 민팅을 되돌린다
+   * ```
+   *
+   * 서명 바이트를 저장해 **같은 바이트를 다시 브로드캐스트**하면 계정 논스가 같아 두 번
+   * 채굴될 수 없고, 위 ②가 새 트랜잭션이 아니게 되어 경로 자체가 사라진다
+   * (ADR-0015 §결정 6 · `charge-mint.worker.ts` 와 같은 패턴).
+   *
+   * 🔴 **논스를 소비하므로 직렬화 큐에 선다.** 수령·인출·배치와 같은 릴레이어 계정이다.
+   *
+   * @param param - 발행 전송 매개변수
+   * @returns 서명된 트랜잭션. 해시는 서명된 RLP 의 keccak256 이라 **보내기 전에 확정**돼 있다
+   */
+  signMintCard(param: MintCardParam): Promise<SignedTx>;
+
+  /**
+   * 이미 서명된 트랜잭션 바이트를 브로드캐스트합니다 (S15P21A503-761).
+   *
+   * 같은 바이트를 몇 번 보내도 **계정 논스가 같아 두 번 채굴되지 않는다.** 그래서
+   * 재전송이 안전하다.
+   *
+   * ⚠️ **논스를 소비하지 않으므로 직렬화 큐에 서지 않는다** — 서명이 이미 끝난 바이트다.
+   *
+   * @param rawTx - `signMintCard` 가 돌려준 서명본
+   */
+  broadcast(rawTx: string): Promise<void>;
 
   /**
    * 전송된 트랜잭션의 채굴 영수증을 조회합니다.

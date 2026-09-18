@@ -1,8 +1,13 @@
 import { NFT_MINT_COST } from '@app/shared';
+import { Wallet } from 'ethers';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { Prisma } from '../../generated/prisma/client';
 import type { PinnedFile } from '../../clients/pinata/pinata.port';
+import {
+  MINT_CARD_SIGNING_TYPES,
+  buildMintCardDomain,
+} from './mint-card-signature';
 import { NftMintsService } from './nft-mints.service';
 
 /**
@@ -93,8 +98,19 @@ function makePrisma(options: {
 /** 결정 시간. 조회가 `decideExpiresAt` 을 계산할 때만 쓴다. */
 const DECIDE_MINUTES = 30;
 
-/** `NFT_DECIDE_MINUTES` 하나만 답하는 가짜 설정. */
-const CONFIG = { get: () => DECIDE_MINUTES } as never;
+/** 테스트가 쓰는 체인 ID. 서명 도메인에 들어가는 값이라 서명과 검증이 같아야 한다. */
+const CHAIN_ID = 31337;
+
+/** 키별로 답하는 가짜 설정. 서명 검증이 도메인 값을 읽으므로 하나로 뭉갤 수 없다. */
+const CONFIG = {
+  get: (key: string): unknown => {
+    if (key === 'NFT_DECIDE_MINUTES') return DECIDE_MINUTES;
+    if (key === 'CHAIN_ID') return CHAIN_ID;
+    if (key === 'RELAYER_EXPIRY_MARGIN_SECONDS') return 10;
+    // `CHAIN_PLAYER_CARD_ADDRESS` — mock 자리표시자를 쓰게 둔다.
+    return undefined;
+  },
+} as never;
 
 function makeService(
   prisma: ReturnType<typeof makePrisma>['prisma'],
@@ -463,5 +479,263 @@ describe('NftMintsService.loadGeneratedImage', () => {
       [{ select: Record<string, unknown> }],
     ];
     expect(args.select).not.toHaveProperty('sourceImage');
+  });
+});
+
+/**
+ * 서명 접수 (S15P21A503-761).
+ *
+ * ## 이 블록이 지키는 것
+ *
+ * **무엇에 서명했는지를 서버가 정한다**는 것이다. `owner` 와 `cid` 를 클라이언트가 보낸
+ * 값으로 쓰면 검증이 *"당신이 보낸 것에 서명했나"* 가 되어 아무것도 막지 못한다.
+ *
+ * 서명은 진짜 지갑으로 만든다 — 목으로 만들면 `verifyTypedData` 가 하는 일을 검사하지
+ * 못하고, 그 계산이 컨트랙트가 하는 것과 같은지가 이 티켓의 요점이다.
+ */
+
+const SIGNER = Wallet.createRandom();
+const PINNED_CID = 'bafkreitestcid';
+
+/** 서명 접수가 읽는 칸. 리터럴 타입으로 굳지 않게 명시한다 — 검사마다 값을 바꿔 덮는다. */
+type SignatureRow = {
+  userId: bigint;
+  status: string;
+  imageCid: string | null;
+  mintSignature: string | null;
+};
+
+/** 관문을 통과해 서명을 기다리는 행. */
+const AWAITING_SIGNATURE: SignatureRow = {
+  userId: USER_ID,
+  status: 'MINTING',
+  imageCid: PINNED_CID,
+  mintSignature: null,
+};
+
+/** 실제 지갑으로 `MintCard` 에 서명한다. 도메인은 서비스가 쓰는 것과 같아야 한다. */
+async function sign(deadline: Date, overrides: Partial<{ cid: string }> = {}) {
+  const domain = buildMintCardDomain(CHAIN_ID, undefined);
+  const nonce = '1234567890';
+  const message = {
+    owner: SIGNER.address,
+    cid: overrides.cid ?? PINNED_CID,
+    nonce,
+    deadline: Math.floor(deadline.getTime() / 1000),
+  };
+
+  return {
+    nonce,
+    deadline: deadline.toISOString(),
+    signature: await SIGNER.signTypedData(
+      domain,
+      MINT_CARD_SIGNING_TYPES,
+      message,
+    ),
+  };
+}
+
+function makeSignaturePrisma(row: SignatureRow | null, movedCount = 1) {
+  const updateMany = jest.fn().mockResolvedValue({ count: movedCount });
+
+  return {
+    updateMany,
+    prisma: {
+      nftMint: {
+        findUnique: jest.fn().mockResolvedValue(row),
+        updateMany,
+        // 접수 뒤 `findStatus` 가 도는 자리. 이 블록의 관심사가 아니라 빈 값으로 둔다.
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      user: {
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ walletAddress: SIGNER.address.toLowerCase() }),
+      },
+    },
+  };
+}
+
+function laterBy(minutes: number): Date {
+  return new Date(Date.now() + minutes * 60_000);
+}
+
+describe('NftMintsService.submitSignature', () => {
+  it('본인 서명이면 세 칸을 기록한다', async () => {
+    const { prisma, updateMany } = makeSignaturePrisma(AWAITING_SIGNATURE);
+    const input = await sign(laterBy(10));
+
+    await makeService(prisma as never, makePinata()).submitSignature(
+      USER_ID,
+      MINT_ID,
+      input,
+    );
+
+    const [[args]] = updateMany.mock.calls as [
+      [{ data: Record<string, unknown> }],
+    ];
+    expect(args.data).toMatchObject({
+      mintSignature: input.signature,
+      signatureNonce: input.nonce,
+    });
+  });
+
+  /**
+   * 🔴 조건이 빠지면 동시 제출 둘이 모두 통과해 뒤엣것이 앞엣것을 덮는다. 서명이 바뀌면
+   * 이미 서명된 `mintRawTx` 와 어긋난다.
+   */
+  it('🔴 경합을 DB 에 맡긴다 — where 에 mintSignature: null 이 실린다', async () => {
+    const { prisma, updateMany } = makeSignaturePrisma(AWAITING_SIGNATURE);
+
+    await makeService(prisma as never, makePinata()).submitSignature(
+      USER_ID,
+      MINT_ID,
+      await sign(laterBy(10)),
+    );
+
+    const [[args]] = updateMany.mock.calls as [
+      [{ where: Record<string, unknown> }],
+    ];
+    expect(args.where).toMatchObject({ mintSignature: null });
+  });
+
+  it('행이 없거나 남의 행이면 404 다', async () => {
+    const input = await sign(laterBy(10));
+
+    for (const row of [null, { ...AWAITING_SIGNATURE, userId: 999n }] as (
+      typeof AWAITING_SIGNATURE | null
+    )[]) {
+      const { prisma } = makeSignaturePrisma(row);
+      expect(
+        await codeOf(() =>
+          makeService(prisma as never, makePinata()).submitSignature(
+            USER_ID,
+            MINT_ID,
+            input,
+          ),
+        ),
+      ).toBe(ERROR_CODES.NOT_FOUND);
+    }
+  });
+
+  it.each<[string, Partial<SignatureRow>]>([
+    ['관문 전이다', { status: 'DECIDING', imageCid: null }],
+    ['이미 서명이 있다', { mintSignature: '0xdead' }],
+  ])('%s → 409', async (_label, overrides) => {
+    const { prisma } = makeSignaturePrisma({
+      ...AWAITING_SIGNATURE,
+      ...overrides,
+    });
+    const input = await sign(laterBy(10));
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).submitSignature(
+          USER_ID,
+          MINT_ID,
+          input,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_NOT_READY);
+  });
+
+  it('0행이 갱신되면 409 다 — 그 사이 누가 먼저 제출했다', async () => {
+    const { prisma } = makeSignaturePrisma(AWAITING_SIGNATURE, 0);
+    const input = await sign(laterBy(10));
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).submitSignature(
+          USER_ID,
+          MINT_ID,
+          input,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_NOT_READY);
+  });
+
+  /**
+   * 마감이 아직 안 지났어도 **전송 전에 지날 여유**까지 본다. 통과시키면 릴레이어가 가스를
+   * 태운 뒤 컨트랙트의 `SignatureExpired` 로 되돌아온다.
+   */
+  it.each([
+    ['이미 지났다', -1],
+    ['여유 안에 든다', 0],
+  ])('마감이 %s → 422', async (_label, minutes) => {
+    const { prisma } = makeSignaturePrisma(AWAITING_SIGNATURE);
+    const input = await sign(laterBy(minutes));
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).submitSignature(
+          USER_ID,
+          MINT_ID,
+          input,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_SIGNATURE_EXPIRED);
+  });
+
+  /**
+   * 🔴 `cid` 는 **행에 적힌 값**으로 검증한다. 다른 이미지에 서명한 값을 보내면 복원 주소가
+   * 달라져 거절돼야 한다 — 통과하면 사용자가 서명하지 않은 이미지가 영구히 박힌다.
+   */
+  it('🔴 다른 cid 에 서명한 값은 422 다', async () => {
+    const { prisma } = makeSignaturePrisma(AWAITING_SIGNATURE);
+    const input = await sign(laterBy(10), { cid: 'bafkreiotherimage' });
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).submitSignature(
+          USER_ID,
+          MINT_ID,
+          input,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_SIGNATURE_INVALID);
+  });
+
+  it('남의 지갑으로 만든 서명은 422 다', async () => {
+    const { prisma } = makeSignaturePrisma(AWAITING_SIGNATURE);
+    const stranger = Wallet.createRandom();
+    const deadline = laterBy(10);
+    const signature = await stranger.signTypedData(
+      buildMintCardDomain(CHAIN_ID, undefined),
+      MINT_CARD_SIGNING_TYPES,
+      {
+        owner: SIGNER.address,
+        cid: PINNED_CID,
+        nonce: '1234567890',
+        deadline: Math.floor(deadline.getTime() / 1000),
+      },
+    );
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).submitSignature(
+          USER_ID,
+          MINT_ID,
+          { nonce: '1234567890', deadline: deadline.toISOString(), signature },
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_SIGNATURE_INVALID);
+  });
+
+  it('형식이 깨진 서명은 500 이 아니라 422 다', async () => {
+    const { prisma } = makeSignaturePrisma(AWAITING_SIGNATURE);
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).submitSignature(
+          USER_ID,
+          MINT_ID,
+          {
+            nonce: '1234567890',
+            deadline: laterBy(10).toISOString(),
+            signature: `0x${'00'.repeat(65)}`,
+          },
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_SIGNATURE_INVALID);
   });
 });

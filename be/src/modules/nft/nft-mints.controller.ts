@@ -3,7 +3,7 @@
  * @description 결정 대기 중인 생성 결과를 IPFS 에 올리고 관문을 통과시킨다.
  */
 
-import { Controller, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -17,6 +17,7 @@ import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
 import { MintNftResponseDto } from './dto/mint-nft.response.dto';
 import { NftMintIdParamDto, toNftMintId } from './dto/nft-mint-id.param.dto';
+import { SubmitMintSignatureRequestDto } from './dto/submit-mint-signature.request.dto';
 import { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
 import { NftMintsService } from './nft-mints.service';
 
@@ -171,6 +172,76 @@ export class NftMintsController {
       BigInt(mintId),
     );
 
-    return { cid: pinned.cid, spentMileage: NFT_MINT_COST.toString() };
+    return {
+      cid: pinned.cid,
+      spentMileage: NFT_MINT_COST.toString(),
+      // 서명 문서를 여기서 함께 내려준다 — 별도 `intents` 엔드포인트를 두지 않는 이유는
+      // **이 호출이 이미 그 역할**이기 때문이다. `cid` 가 여기서야 확정되므로 서명 문서도
+      // 이 시점보다 먼저 만들어질 수 없다.
+      signingPayload: this.nftMintsService.buildSigningPayload(
+        user.walletAddress,
+        pinned.cid,
+      ),
+    };
+  }
+
+  /**
+   * 사용자가 만든 `MintCard` 서명을 접수한다.
+   *
+   * @param user 제출하는 사용자 (세션 값)
+   * @param params 경로 파라미터
+   * @param body 서명 세 칸
+   * @returns 갱신된 현재 상태
+   */
+  @Post(':mintId/signature')
+  // 리소스를 만들지 않고 기존 행을 갱신하므로 **201 이 아니라 200** 이다(api_convention §2).
+  // 204 도 쓰지 않는다 — 전역 봉투가 본문 없는 응답과 어긋난다.
+  @HttpCode(200)
+  @ApiParam({ name: 'mintId', description: '발행 행 ID', example: '7' })
+  @ApiOperation({
+    summary: '민팅 서명 제출 (전송의 방아쇠)',
+    description:
+      '`POST :mintId/mint` 가 돌려준 `cid` 로 만든 EIP-712 `MintCard` 서명을 접수한다. ' +
+      '**이 호출이 성공해야 체인 전송이 시작된다** — 관문을 지난 행이라도 서명이 없으면 ' +
+      '워커가 집지 않는다.\n\n' +
+      '서명 대상은 `MintCard(address owner, string cid, uint256 nonce, uint64 deadline)` 이고, ' +
+      '`owner`(세션 지갑)와 `cid`(행에 적힌 값)는 **서버가 채운다** — 요청 본문에 싣지 않는다.\n\n' +
+      '🔴 **서명을 서버에서 한 번 검증한다.** 컨트랙트도 같은 검사를 하지만, 여기서 막아야 ' +
+      '잘못된 서명이 릴레이어 가스를 태우지 않고 환불 경로를 잘못 깨우지 않는다.',
+  })
+  @ApiEnvelope(NftMintStatusResponseDto, {
+    description: '서명이 접수됐다. 전송은 워커가 이어서 한다',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '`mintId` 형식이나 본문이 틀렸다(VALIDATION_FAILED). `deadline` 에 UTC 오프셋이 없는 경우도 여기다',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). 존재하지 않는 ID 도 같은 403 이다',
+  )
+  @ApiErrorEnvelope(
+    404,
+    '그 발행 행이 없다(NOT_FOUND). **남의 행을 지정한 경우도 같은 404 다**',
+  )
+  @ApiErrorEnvelope(
+    409,
+    '관문을 지나지 않았거나 **이미 서명이 제출됐다**(NFT_MINT_NOT_READY). 서명은 덮어쓸 수 없다 — 바뀌면 이미 서명된 전송 바이트와 어긋난다',
+  )
+  @ApiErrorEnvelope(
+    422,
+    '서명 유효 시간이 지났거나 임박했다(NFT_MINT_SIGNATURE_EXPIRED). 또는 복원한 주소가 본인 지갑이 아니다(NFT_MINT_SIGNATURE_INVALID)',
+  )
+  async submitSignature(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param() params: NftMintIdParamDto,
+    @Body() body: SubmitMintSignatureRequestDto,
+  ): Promise<NftMintStatusResponseDto> {
+    return this.nftMintsService.submitSignature(
+      BigInt(user.userId),
+      toNftMintId(params.mintId),
+      body,
+    );
   }
 }

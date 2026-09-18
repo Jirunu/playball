@@ -423,6 +423,28 @@ export const ERROR_CODES = {
    * 읽어 둘 다 통과한다(`raffle-entries.service.ts` 와 같은 방식).
    */
   NFT_MINT_INSUFFICIENT_MILEAGE: 'NFT_MINT_INSUFFICIENT_MILEAGE',
+  /**
+   * 제출한 `MintCard` 서명의 만료가 이미 지났거나 임박함 (422). S15P21A503-761.
+   *
+   * 마감은 **FE 가 정한다** — 우리가 강제하지 않는다. 그래서 접수 시점에 여유
+   * (`RELAYER_EXPIRY_MARGIN_SECONDS`)를 두고 본다. 여기서 막지 않으면 릴레이어가 가스를
+   * 태워 보낸 뒤 컨트랙트의 `SignatureExpired` 로 되돌아온다.
+   *
+   * 사용자가 할 일은 **다시 서명하는 것** 하나다 — 마일리지는 이미 빠졌고 핀도 끝났으므로
+   * 발행 자체를 다시 시작할 필요는 없다.
+   */
+  NFT_MINT_SIGNATURE_EXPIRED: 'NFT_MINT_SIGNATURE_EXPIRED',
+  /**
+   * `MintCard` 서명에서 복원한 주소가 본인 지갑이 아님 (422). S15P21A503-761.
+   *
+   * 🔴 **컨트랙트도 같은 검사를 한다.** 여기서 먼저 막는 것은 잘못된 서명 때문에 릴레이어
+   * 가스를 태우지 않으려는 것이다 — 컨트랙트까지 가면 `InvalidSignature` 로 revert 하고,
+   * 그 분류가 환불 경로를 깨울 수 있다.
+   *
+   * 서명 대상 네 칸(`owner`·`cid`·`nonce`·`deadline`) 중 하나라도 어긋나면 복원 주소가
+   * 달라지므로, 이 코드 하나가 그 전부를 뜻한다.
+   */
+  NFT_MINT_SIGNATURE_INVALID: 'NFT_MINT_SIGNATURE_INVALID',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

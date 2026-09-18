@@ -53,6 +53,8 @@ const RPC = {
   CHAIN_RPC_URL: 'http://127.0.0.1:8545',
   CHAIN_MARKET_ADDRESS: ADDRESS_A,
   CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_B,
+  // 🔴 S15P21A503-761 부터 rpc 모드의 필수 값이다. 없으면 env 검증에서 막힌다.
+  CHAIN_PLAYER_CARD_ADDRESS: '0x0000000000000000000000000000000000000761',
   CHAIN_ADMIN_PRIVATE_KEY: KEY_A,
   CHAIN_RELAYER_PRIVATE_KEY: KEY_B,
 };
@@ -112,6 +114,16 @@ describe('envSchema', () => {
       },
     );
 
+    /**
+     * 🔴 없으면 부팅은 되고 **NFT 전송 워커의 첫 틱에서야 터진다.** 그때는 이미 사용자가
+     * 마일리지를 내고 이미지를 IPFS 에 올린 뒤다 — 부팅에서 막는 편이 훨씬 싸다.
+     */
+    it('CHAIN_PLAYER_CARD_ADDRESS 가 없으면 거부한다', () => {
+      expect(() =>
+        envSchema.parse(without(RPC, 'CHAIN_PLAYER_CARD_ADDRESS')),
+      ).toThrow(/CHAIN_PLAYER_CARD_ADDRESS/);
+    });
+
     it('mock 이면 체인 값이 없어도 요구하지 않는다', () => {
       expect(() => envSchema.parse(MOCK)).not.toThrow();
     });
@@ -139,6 +151,31 @@ describe('envSchema', () => {
           CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_A.toLowerCase(),
         }),
       ).toThrow(/서로 달라야 합니다/);
+    });
+
+    /**
+     * 🔴 겹치면 `mintFor` 가 엉뚱한 컨트랙트로 나가고, 사용자 서명의 EIP-712 도메인
+     * `verifyingContract` 도 어긋나 **모든 서명이 거부된다.**
+     */
+    it.each([['CHAIN_MARKET_ADDRESS'], ['CHAIN_POINT_TOKEN_ADDRESS']])(
+      'PlayerCard 주소가 %s 와 같으면 거부한다',
+      (key) => {
+        expect(() =>
+          envSchema.parse({
+            ...RPC,
+            CHAIN_PLAYER_CARD_ADDRESS: (RPC as Record<string, string>)[key],
+          }),
+        ).toThrow(/CHAIN_PLAYER_CARD_ADDRESS/);
+      },
+    );
+
+    it('PlayerCard 주소가 대소문자만 다른 경우도 거부한다', () => {
+      expect(() =>
+        envSchema.parse({
+          ...RPC,
+          CHAIN_PLAYER_CARD_ADDRESS: ADDRESS_A.toLowerCase(),
+        }),
+      ).toThrow(/CHAIN_PLAYER_CARD_ADDRESS/);
     });
 
     it('관리자키와 릴레이어키가 같으면 거부한다', () => {

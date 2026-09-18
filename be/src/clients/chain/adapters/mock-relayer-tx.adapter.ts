@@ -4,11 +4,12 @@
  */
 
 import { keccak256, toUtf8Bytes } from 'ethers';
-import type { SentTx } from '../admin-tx.port';
+import type { SentTx, SignedTx } from '../admin-tx.port';
 import {
   RelayerTxError,
   type ChainTxReceipt,
   type ClaimParam,
+  type MintCardParam,
   type PlaceBetParam,
   type RelayerTxFailure,
   type RelayerTxPort,
@@ -25,7 +26,8 @@ import {
 export type RelayerCallPayload =
   | { method: 'placeBetBatch'; requests: PlaceBetParam[] }
   | { method: 'claimFor'; requests: [ClaimParam] }
-  | { method: 'withdrawFor'; requests: [WithdrawParam] };
+  | { method: 'withdrawFor'; requests: [WithdrawParam] }
+  | { method: 'mintCard'; requests: [MintCardParam] };
 
 /** 기록된 릴레이어 호출 정보 */
 export type RecordedRelayerCall = RelayerCallPayload & { txHash: string };
@@ -47,6 +49,8 @@ export class MockRelayerTxAdapter implements RelayerTxPort {
   private seq = 0;
   private nextFailure: RelayerTxFailure | null = null;
   private receipts: Map<string, ChainTxReceipt | null> = new Map();
+  /** 서명은 했지만 아직 보내지 않았을 수 있는 바이트. `rawTx` → 서명한 값. */
+  private signed: Map<string, MintCardParam> = new Map();
 
   constructor(private readonly chainId: number = 31337) {}
 
@@ -97,6 +101,58 @@ export class MockRelayerTxAdapter implements RelayerTxPort {
    */
   withdrawFor(request: WithdrawParam): Promise<SentTx> {
     return this.send({ method: 'withdrawFor', requests: [request] });
+  }
+
+  /**
+   * 발행 서명을 모의 처리합니다 (S15P21A503-761).
+   *
+   * 🔴 **`send` 를 재사용하지 않는다.** 그쪽은 *"보냈다"* 를 뜻하지만 서명은 체인에 아무것도
+   * 보내지 않는다 — 같은 자리에 기록하면 **브로드캐스트 전 실패를 검사하는 테스트가
+   * 전송된 것과 구분할 수 없다.** 기록은 {@link broadcast} 가 한다.
+   *
+   * `rawTx` 는 결정적으로 만든 가짜 바이트다. **재전송이 같은 바이트를 보내는지**를
+   * 검사하려면 값이 예측 가능해야 한다.
+   */
+  signMintCard(param: MintCardParam): Promise<SignedTx> {
+    const failure = this.nextFailure;
+    this.nextFailure = null;
+    if (failure !== null) return Promise.reject(new RelayerTxError(failure));
+
+    const nonce = this.seq++;
+    const seed = `${this.chainId}:${nonce}:${stringify(param)}`;
+
+    this.signed.set(keccak256(toUtf8Bytes(`raw:${seed}`)), param);
+
+    return Promise.resolve({
+      chainId: this.chainId,
+      txHash: keccak256(toUtf8Bytes(seed)),
+      nonce,
+      rawTx: keccak256(toUtf8Bytes(`raw:${seed}`)),
+    });
+  }
+
+  /**
+   * 서명본 브로드캐스트를 모의 처리하고 기록합니다 (S15P21A503-761).
+   *
+   * 같은 `rawTx` 를 여러 번 보내면 **호출이 그만큼 쌓인다** — 재전송이 실제로 같은 바이트를
+   * 다시 보내는지 검사할 수 있게 하려는 것이다.
+   */
+  broadcast(rawTx: string): Promise<void> {
+    const failure = this.nextFailure;
+    this.nextFailure = null;
+    if (failure !== null) return Promise.reject(new RelayerTxError(failure));
+
+    const param = this.signed.get(rawTx);
+    if (param === undefined) {
+      // 서명한 적 없는 바이트다. 실제 노드도 이것을 거부한다.
+      return Promise.reject(
+        new RelayerTxError('REVERTED', '서명되지 않은 트랜잭션입니다'),
+      );
+    }
+
+    this.calls.push({ method: 'mintCard', requests: [param], txHash: rawTx });
+
+    return Promise.resolve();
   }
 
   /**
