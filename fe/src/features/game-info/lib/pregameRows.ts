@@ -36,6 +36,21 @@ function show(value: string | null): string {
 }
 
 /**
+ * 숫자 칸을 그대로 문자열로 (S15P21A503-773).
+ *
+ * 🔴 **자릿수를 지어내지 않는다.** 타율을 `.269` 로 다듬거나 평균자책점을 소수 둘째 자리로
+ * 고정하고 싶어지지만, **응답이 몇 자리까지를 의미 있는 값으로 보는지 알 방법이 없다.**
+ * 자리를 고정하면 있지도 않은 정밀도를 화면이 주장하게 된다.
+ *
+ * ⚠️ 대신 **`6.0` 이 `6` 으로 보인다** — JSON 숫자에는 애초에 뒤따르는 0 이 없어서 파싱
+ * 시점에 이미 사라진 정보다. 문자열 칸(`rank`·`winRate`)과 달리 여기서는 "원래 표기" 라는
+ * 것이 남아 있지 않다.
+ */
+function showNumber(value: number | null): string | null {
+  return value === null ? null : String(value)
+}
+
+/**
  * 승·패·무를 한 칸으로 합친다.
  *
  * **셋 중 하나라도 없으면 통째로 "정보 없음"** 이다 — `"8승 - 0무"` 처럼 반만 채운 문자열은
@@ -61,6 +76,19 @@ const CATEGORIES: { label: string; pick: (team: PregameTeamBrief) => string | nu
   { label: '최근 5경기', pick: (t) => t.recentForm },
   // 문자열을 파싱하지 않는다. 승-무-패 순서를 재해석하면 AI 표기 변경에 조용히 깨진다.
   { label: '상대전적', pick: (t) => t.headToHead },
+  /*
+    팀 전력비교 네 칸 (S15P21A503-773).
+
+    **별도 블록을 만들지 않고 이 표에 붙인다.** 숫자 넷을 양 팀 나란히 보는 것이라 이 표가
+    정확히 그 모양이고, 여기 넣으면 균형 규칙(한쪽만 있어도 양쪽 범주를 보여준다)을 공짜로
+    얻는다. 블록을 따로 세우면 그 규칙을 거기서 다시 구현해야 한다.
+
+    ⚠️ `teamRecord` 는 통째로 `null` 일 수 있다 — 네 행이 한꺼번에 "정보 없음" 이 된다.
+  */
+  { label: '팀 평균자책점', pick: (t) => showNumber(t.teamRecord?.era ?? null) },
+  { label: '팀 타율', pick: (t) => showNumber(t.teamRecord?.avg ?? null) },
+  { label: '평균 득점', pick: (t) => showNumber(t.teamRecord?.avgRunsScored ?? null) },
+  { label: '평균 실점', pick: (t) => showNumber(t.teamRecord?.avgRunsAllowed ?? null) },
 ]
 
 export function toPregameRows(brief: PregameBrief): PregameRow[] {
