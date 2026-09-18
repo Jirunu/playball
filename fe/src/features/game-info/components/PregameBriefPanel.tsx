@@ -54,7 +54,7 @@ export default function PregameBriefPanel({
       id="pregame-brief-title"
       title="경기 정보"
       startsCollapsed={startsCollapsed}
-      note="이미 공개된 기록입니다. 승부 예측이나 추천을 제공하지 않습니다."
+      note="이미 공개된 기록이에요. 승부 예측이나 추천을 제공하지 않아요."
     >
       {/*
         🔴 **로그인한 방문자에게만 조회한다** (S15P21A503-602).
@@ -104,7 +104,7 @@ function PregameBriefBody({ eventId }: { eventId: string }) {
           return
         }
 
-        setState({ kind: 'error', error: toErrorView(cause, '경기 정보를 불러오지 못했습니다.') })
+        setState({ kind: 'error', error: toErrorView(cause, '경기 정보를 불러오지 못했어요.') })
       },
     )
 
@@ -120,11 +120,11 @@ function PregameBriefBody({ eventId }: { eventId: string }) {
 
 function PanelBody({ state }: { state: PanelState }) {
   if (state.kind === 'loading') {
-    return <p className="text-body text-n-400">경기 정보를 불러오는 중입니다…</p>
+    return <p className="text-body text-n-400">경기 정보를 불러오는 중이에요…</p>
   }
 
   if (state.kind === 'unavailable') {
-    return <PanelNotice>이 경기의 정보가 아직 준비되지 않았습니다.</PanelNotice>
+    return <PanelNotice>이 경기의 정보가 아직 준비되지 않았어요.</PanelNotice>
   }
 
   if (state.kind === 'error') {
@@ -670,7 +670,7 @@ function LineupList({ entries }: { entries: PregameLineupEntry[] | null }) {
  */
 function formatGeneratedAt(iso: string): string {
   const generated = new Date(iso)
-  if (Number.isNaN(generated.getTime())) return '기준 시각을 알 수 없습니다.'
+  if (Number.isNaN(generated.getTime())) return '기준 시각을 알 수 없어요.'
 
   const hours = Math.floor((Date.now() - generated.getTime()) / (1000 * 60 * 60))
   if (hours < 1) return '방금 기준'

@@ -350,7 +350,7 @@ function MyResultCard({
       <div className={WIN_CARD} role="status">
         <CornerChip onNavy />
 
-        <p className="text-h3 text-lime">축하합니다!</p>
+        <p className="text-h3 text-lime">축하드려요!</p>
         {/* 닉네임이 없을 리 없지만, 없으면 이 줄을 지운다 — `님` 만 남기지 않는다. */}
         {nickname !== null && <p className="mt-1 break-all text-h3 text-n-0">{nickname}님</p>}
 
