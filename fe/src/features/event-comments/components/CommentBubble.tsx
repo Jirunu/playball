@@ -105,13 +105,23 @@ export default function CommentBubble({
     const tone = comment.mine ? 'text-n-200' : 'text-n-400'
     return (
       <li
-        className={`flex opacity-60 ${
-          comment.mine ? 'justify-end' : 'justify-start'
-        } ${animationClass}`}
+        className={`flex ${comment.mine ? 'justify-end' : 'justify-start'} ${animationClass}`}
         style={animationStyle}
       >
+        {/*
+          🔴 **흐림(`opacity-60`)은 안쪽 상자에 있어야 한다** (S15P21A503-769).
+
+          바깥 `<li>` 에 두면 **등장 애니메이션과 같은 요소**가 되는데, `ec-bubble-in` 의
+          키프레임이 `opacity: 0 → 1` 이고 **애니메이션 값이 클래스 값을 이긴다.**
+          `fill-mode: both` 라 끝난 뒤에도 `1` 로 남아 있다가, 도크 등장이 끝나 애니메이션
+          클래스가 떨어지는 순간 그제야 `0.6` 이 먹는다 — **원색으로 떴다가 갑자기
+          반투명해졌다.**
+
+          안쪽에 두면 두 값이 **곱해진다.** 등장 중에는 `애니메이션(0→1) × 0.6`, 끝나면
+          `0.6` 이다. 처음부터 반투명이고 튀지 않는다.
+        */}
         <div
-          className={`ec-raised max-w-[86%] rounded-md px-3.5 py-2 ${
+          className={`ec-raised max-w-[86%] rounded-md px-3.5 py-2 opacity-60 ${
             comment.mine ? 'rounded-br-sm bg-navy' : 'rounded-bl-sm bg-n-0'
           }`}
         >
