@@ -10,6 +10,8 @@ import { PrismaModule } from '../../common/prisma/prisma.module';
 import { NftChainSendScheduler } from './nft-chain-send.scheduler';
 import { NftChainSendWorker } from './nft-chain-send.worker';
 import { NftExpiryScheduler } from './nft-expiry.scheduler';
+import { NftRefundScheduler } from './nft-refund.scheduler';
+import { NftRefundService } from './nft-refund.service';
 import { NftExpiryService } from './nft-expiry.service';
 import { NftMintsController } from './nft-mints.controller';
 import { NftMintsService } from './nft-mints.service';
@@ -37,6 +39,8 @@ import { NftMintsService } from './nft-mints.service';
     NftExpiryScheduler,
     NftChainSendWorker,
     NftChainSendScheduler,
+    NftRefundService,
+    NftRefundScheduler,
   ],
 })
 export class NftModule {}

@@ -618,6 +618,17 @@ export const envSchema = z
     // 🔴 이 상한이 없으면 같은 줄을 영원히 다시 보낸다. 넘긴 줄은 전송 루프에서 빠지고
     // 사람이 봐야 한다 — 자동 처리 절차는 ADR-0016 §결과가 열어 둔 채다.
     NFT_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(5),
+    // 서명을 기다려 주는 시간 (분). 넘기면 유기로 보고 되돌린다.
+    //
+    // 🔴 이 시간 동안 사용자의 마일리지가 묶여 있다. 길게 잡을수록 지갑 앞에서 망설이는
+    // 사람에게 관대하지만, 거부하고 떠난 사람의 돈이 그만큼 오래 잠긴다.
+    //
+    // ⚠️ `NFT_DECIDE_MINUTES`(결정 시간)와 **다른 축이다.** 그쪽은 민팅 전, 이쪽은 민팅 후다.
+    NFT_SIGN_WAIT_MINUTES: z.coerce.number().int().min(1).default(10),
+    // 되돌리기 폴링 주기 (ms). 생략하면 1분.
+    //
+    // 🔴 `NFT_SIGN_WAIT_MINUTES` 보다 충분히 짧아야 회수가 그 경계 가까이에서 일어난다.
+    NFT_REFUND_POLL_MS: z.coerce.number().int().min(1000).default(60000),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
