@@ -1,23 +1,22 @@
 /**
  * @file NftModule
- * @description NFT 카드 발행 모듈. 관문(핀·차감) 경로를 제공한다.
+ * @description NFT 카드 발행 모듈. 관문(핀·차감) 경로와 생성 결과 만료 폐기를 제공한다.
  */
 
 import { Module } from '@nestjs/common';
 import { PinataModule } from '../../clients/pinata/pinata.module';
 import { PrismaModule } from '../../common/prisma/prisma.module';
+import { NftExpiryScheduler } from './nft-expiry.scheduler';
+import { NftExpiryService } from './nft-expiry.service';
 import { NftMintsController } from './nft-mints.controller';
 import { NftMintsService } from './nft-mints.service';
 
 /**
- * NFT 카드 발행 모듈 (S15P21A503-760).
+ * NFT 카드 발행 모듈 (S15P21A503-760 · S15P21A503-763).
  *
- * 🔴 **이 모듈을 `AppModule` 에 넣는 순간 `PINATA_JWT` 가 필수가 된다.** `PinataModule` 의
- * 팩토리가 조립 시점에 단언하기 때문이다(S15P21A503-716). 토큰이 없는 환경은 **부팅이
- * 깨진다** — 그 어댑터에 목이 없는 것은 *"부르는 쪽이 없어 목이 풀 문제가 아직 없다"* 는
- * 판단이었고, 이 모듈이 그 전제를 끝낸다.
- *
- * ⚠️ 로컬·CI 에 토큰을 넣을 수 없다면 `PinataModule` 에 목 갈래를 더하는 것이 그 다음 일이다.
+ * 🔴 **이 모듈을 `AppModule` 에 넣는 순간 `PinataModule` 이 함께 조립된다.**
+ * `PINATA_ADAPTER=http` 인 환경은 `PINATA_JWT` 가 없으면 **부팅이 실패한다** — env 스키마의
+ * refine 이 그것을 부팅 시 강제한다. 기본값은 `mock` 이라 토큰 없는 로컬·CI 는 그대로 돈다.
  */
 @Module({
   // 🔴 `PrismaModule` 은 **전역이 아니다.** 각 도메인 모듈이 명시적으로 import 해 DB 의존성을
@@ -26,6 +25,6 @@ import { NftMintsService } from './nft-mints.service';
   // 잡히지 않고, e2e 에서야 드러난다. 실제로 그렇게 드러났다.
   imports: [PrismaModule, PinataModule],
   controllers: [NftMintsController],
-  providers: [NftMintsService],
+  providers: [NftMintsService, NftExpiryService, NftExpiryScheduler],
 })
 export class NftModule {}
