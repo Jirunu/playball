@@ -13,6 +13,17 @@ import RewardDialog from '@/features/landing/components/RewardDialog'
  */
 const CHOICES = ['담장을 넘어간다', '수비에 걸린다'] as const
 
+/**
+ * 말풍선 블록의 DOM id (S15P21A503-739).
+ *
+ * 자동 스크롤(`useAutoIntro`)이 **어디까지 내려야 하는지**를 이 요소를 재서 정한다.
+ *
+ * **DOM id 로 잇는 것이 맞다.** 스크롤을 움직이는 쪽은 `LandingPage` 고 목표는 이 안쪽
+ * 블록인데, ref 를 넘기려면 이 컴포넌트의 API 에 구멍을 내야 한다. 챗봇이 랜딩의 자리를
+ * `HERO_SLOT_ID` 로 찾는 것과 같은 방법이다 (`useBallPlacement` 머리말).
+ */
+export const HERO_PROMPT_ID = 'hero-prompt'
+
 /*
   선택지는 **하나의 바를 색으로 반 가른다** — 라임 면과 잉크 면이 맞붙어 "둘 중 하나" 가
   한눈에 읽힌다.
@@ -90,7 +101,7 @@ export default function HeroPrompt() {
         된다 — spacing 8단계의 최대가 `*-16`(64px)이라 한 값으로는 이 간격이 안 나오므로
         위아래로 한 겹씩 나눠 얹었다 (design-system §4).
       */}
-      <section className="relative -mt-40 flex items-end gap-6 pb-16">
+      <section className="relative -mt-40 flex items-end gap-6 pb-16" id={HERO_PROMPT_ID}>
         {/*
           안쪽 여백이 `p-16`(64px)이었다. 내용이 질문 한 줄과 선택지 바 하나뿐이라 64px 는
           면을 비워 보이게 했다 — `p-12`(48px)로 줄인다 (S15P21A503-741).

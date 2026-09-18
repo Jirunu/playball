@@ -3,9 +3,10 @@ import { KBO_TEAMS } from '@app/shared'
 
 import { useAuth } from '@/features/auth'
 import { teamLogoOf } from '@/features/betting-events'
-import HeroPrompt from '@/features/landing/components/HeroPrompt'
+import HeroPrompt, { HERO_PROMPT_ID } from '@/features/landing/components/HeroPrompt'
 import LandingCta from '@/features/landing/components/LandingCta'
 import PlayballHero from '@/features/landing/components/PlayballHero'
+import { useAutoIntro } from '@/features/landing/hooks/useAutoIntro'
 
 /*
   구단 목록은 **`@app/shared` 것을 쓴다** (S15P21A503-739). 전에는 이 파일이 정식명 문자열
@@ -243,6 +244,20 @@ export default function LandingPage() {
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [])
+
+  /*
+    진입 후 잠시 뒤 말풍선까지 저절로 내려간다 (S15P21A503-739).
+
+    히어로가 680vh 라 **빠르게 굴리면 말풍선을 못 보고 지나간다.** 말풍선은 랜딩의 전환
+    지점이라 그것을 놓치면 랜딩이 하는 일이 없다.
+
+    🔴 **재생 모드를 바꾸는 것이 아니라 스크롤만 움직인다.** 히어로가 스크롤에 묶여 있어
+    페이지를 내리면 재생은 따라온다 — 자세한 근거는 `useAutoIntro` 머리말에 있다.
+
+    **비로그인 전용이다.** 로그인은 `PlayballHero` 의 `autoPlay`(반복 재생, S15P21A503-738)
+    라 굴릴 것이 없고, 말풍선도 그리지 않으므로 목표 자체가 없다.
+  */
+  useAutoIntro(status === 'anonymous', HERO_PROMPT_ID)
 
   return (
     <>
