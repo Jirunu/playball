@@ -593,6 +593,54 @@ describe('재조직 감지·처방 (통합)', () => {
       expect(result).toMatchObject({ flagged: 1 });
     });
 
+    /**
+     * 🔴 **카드 발행은 표식을 남기지 않는다** (S15P21A503-757).
+     *
+     * `nft_mints` 에서 사유를 쓸 수 있는 칸은 `mintFailReason` 뿐인데, 그 칸은 표식이
+     * 아니라 **방아쇠**다 — 채워지면 `NftRefundService` 가 마일리지를 돌려주고
+     * `imageCid` 를 비워 **1인 1민팅 잠금까지 푼다.** 카드가 살아 있을 수도 있는
+     * 상태에서 그 되돌림에는 근거가 없다. 그래서 `LOG_ONLY` 에 두고 경보만 낸다.
+     */
+    it('🔴 카드 발행이 뒤집혀도 행을 한 칸도 건드리지 않는다', async () => {
+      const mint = await prisma.nftMint.create({
+        data: {
+          userId,
+          status: 'MINTED',
+          imageCid: `bafkrei${'a'.repeat(52)}`,
+          spentMileage: 1_000n,
+          tokenId: 5n,
+          chainId: CHAIN_ID,
+          txHash: TX_HASH,
+          logIndex: 6,
+          blockNumber: BLOCK_NUMBER,
+        },
+        select: { id: true },
+      });
+      await putEvent(6, BLOCK_HASH, BLOCK_NUMBER, 'CardMinted');
+      finality.setVerdict(BLOCK_NUMBER, 'REORGED');
+
+      const result = await service.runOnce();
+
+      const row = await prisma.nftMint.findUniqueOrThrow({
+        where: { id: mint.id },
+        select: {
+          status: true,
+          tokenId: true,
+          imageCid: true,
+          mintFailReason: true,
+        },
+      });
+      expect(row.status).toBe('MINTED');
+      expect(row.tokenId).toBe(5n);
+      expect(row.imageCid).not.toBeNull();
+      // 이것이 채워지면 환불 배치가 이 행을 집는다.
+      expect(row.mintFailReason).toBeNull();
+
+      // 조용히 넘어가지도 않는다 — 블록 감지 1건 + 사유 칸 없는 도메인 1건.
+      expect(result).toMatchObject({ flagged: 0 });
+      expect(result.alerts).toBe(2);
+    });
+
     it('한 블록에서 충전 처방과 다른 도메인 표식이 함께 일어난다', async () => {
       await setBalance({ hard: AMOUNT });
       const chargeId = await putCharge({

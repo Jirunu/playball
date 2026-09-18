@@ -18,6 +18,7 @@ import {
 } from '../chain.port';
 import {
   MARKET_EVENT_FRAGMENTS,
+  PLAYER_CARD_EVENT_FRAGMENTS,
   TOKEN_EVENT_FRAGMENTS,
   WATCHED_EVENT_NAMES,
 } from '../watched-events';
@@ -62,6 +63,7 @@ const BALANCE_VIEW_ABI = [
 export const WATCHED_EVENTS = [
   ...MARKET_EVENT_FRAGMENTS,
   ...TOKEN_EVENT_FRAGMENTS,
+  ...PLAYER_CARD_EVENT_FRAGMENTS,
 ] as const;
 
 /**
