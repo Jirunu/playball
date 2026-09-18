@@ -902,20 +902,27 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     });
   });
 
-  describe('관리자 목록과 pendingFinalization 하나만 다르다', () => {
+  describe('관리자 목록과 관리자 전용 칸 둘만 다르다', () => {
     /**
      * 두 경로가 같은 페이지 조회를 공유하는 것이 지금 설계다(285 계획서 §3-6).
      * 나중에 누가 한쪽만 고치면 **조용히 갈라진다** — 그때 이 테스트가 깨진다.
      *
-     * **한 칸은 의도적으로 다르다.** 관리자 응답에만 `pendingFinalization` 이 있다
-     * (S15P21A503-325). 취소는 마감 전에도 가능해서, 체인에 박히지도 않은 관리자의 의도가
-     * 로그인 없는 목록에 실리면 확정되지 않은 사실로 사용자의 판단이 바뀐다.
+     * **두 칸은 의도적으로 다르다.** 둘 다 관리자 응답에만 있다.
+     *
+     * | 칸 | 왜 관리자에게만 |
+     * |---|---|
+     * | `pendingFinalization` (S15P21A503-325) | 취소는 마감 전에도 가능하다. 체인에 박히지도 않은 관리자의 의도가 로그인 없는 목록에 실리면 확정되지 않은 사실로 사용자의 판단이 바뀐다 |
+     * | `settleable` (S15P21A503-806) | *"지금 「결과 확정」 을 눌러도 되는가"* 라, 그 버튼이 없는 공개 목록에서는 물을 일이 없는 값이다 |
+     *
+     * 🔴 **칸을 더할 때 이 목록도 같이 늘려야 한다.** 806 이 `settleable` 을 더하고 여기를
+     * 놓쳐서 이 스펙이 빨간불이 됐다 — 덫이 제대로 울린 것이고, 고칠 것은 덫이 들고 있는
+     * *"관리자 전용 칸 목록"* 이다.
      *
      * ⚠️ **공개 경로도 관리자 토큰으로 부른다** (S15P21A503-554). `myBetPlaced` 가 조회자에
      * 따라 갈리므로 비로그인 vs 관리자로 비교하면 그 칸 때문에 어긋난다 — 보려는 것은
      * *"같은 조회자에게 같은 본문이 나가는가"* 이지 조회자가 다를 때의 차이가 아니다.
      */
-    it('그 칸을 빼면 두 경로의 본문이 같다', async () => {
+    it('그 칸들을 빼면 두 경로의 본문이 같다', async () => {
       await seedEvent({
         key: '2',
         status: 'OPEN',
@@ -949,6 +956,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
           items: adminBody.data.items.map((item) => {
             const stripped = { ...item };
             delete stripped.pendingFinalization;
+            delete stripped.settleable;
             return stripped;
           }),
         },
@@ -957,7 +965,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
       expect(publicResponse.body).toEqual(stripped);
     });
 
-    it('관리자 응답에만 그 칸이 있다', async () => {
+    it('관리자 응답에만 그 칸들이 있다', async () => {
       await seedEvent({
         key: '2',
         status: 'OPEN',
@@ -979,6 +987,9 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
 
       expect(publicItem).not.toHaveProperty('pendingFinalization');
       expect(adminItem).toHaveProperty('pendingFinalization', null);
+      // 마감이 한 시간 남은 이벤트라 확정 가드를 아직 통과하지 못한다 (S15P21A503-806).
+      expect(publicItem).not.toHaveProperty('settleable');
+      expect(adminItem).toHaveProperty('settleable', false);
     });
   });
 
