@@ -14,6 +14,7 @@ import { useFixedQuestions } from '@/features/chatbot/hooks/useFixedQuestions'
 import { useTeaser } from '@/features/chatbot/hooks/useTeaser'
 import {
   askLabelFor,
+  FOLD_LABEL,
   MYBALL_NAME,
   PLAY_IDLE_TEXTS,
   PLAY_REACTION_MS,
@@ -22,6 +23,7 @@ import {
   PLAY_THROW_TEXTS,
   TEASER_HOVER_TEXT,
   teaserTextFor,
+  UNFOLD_LABEL,
 } from '@/features/chatbot/lib/copy'
 import { useAuth } from '@/features/auth'
 import '@/features/chatbot/chatbot.css'
@@ -32,6 +34,14 @@ const PANEL_TITLE_ID = 'myball-panel-title'
 const CORNER_SIZE = 96
 /** 화면 가장자리와의 거리(px). spacing 8단계의 `*-6` 과 같은 값이다. */
 const CORNER_GAP = 24
+
+/**
+ * 말풍선이 캐릭터에서 떨어진 거리(px).
+ *
+ * 접어두기 버튼이 **말풍선과 오른쪽 변을 맞추려면** 같은 값을 봐야 해서 상수로 뺐다
+ * (S15P21A503-801). 전에는 `style` 안에 숫자로만 있었다.
+ */
+const TEASER_GAP = 12
 
 /**
  * 말풍선의 생김새. **자리 잡는 방법(`fixed` / `absolute`)만 쓰는 쪽이 붙인다.**
@@ -72,6 +82,18 @@ const TEASER_CLASS =
  * | 뜨는 화면 전부 | 오른쪽 아래 고정 |
  * | 랜딩 · 비로그인 | 히어로 구간엔 없음 → 말풍선 옆 224px → 지나가면 코너 |
  * | 랜딩 · 로그인 | `HeroPrompt` 가 없어 앉을 자리가 없다 → 처음부터 코너 |
+ *
+ * ## 접어둘 수 있다 — 랜딩 빼고 (S15P21A503-801)
+ *
+ * 말풍선 아래 `>` 를 누르면 **화면 오른쪽 끝의 손잡이 하나로 줄어든다.** 오른쪽 아래 모서리는
+ * 본문도 쓰는 자리라(베팅 상세의 `베팅하기` 버튼) 치울 수단이 필요했다.
+ *
+ * 🔴 **랜딩에서는 접을 수 없다.** 거기서 공은 치워야 할 방해물이 아니라 화면의 주인공이다.
+ * 상태를 저장하지 않는 것과 함께 근거는 아래 `isFolded` 주석에 있다.
+ *
+ * 🔴 **히어로 자리의 공은 누를 수 없다.** 대화창이 늘 코너에 열려서, 화면 한가운데의 공을
+ * 누르면 창이 공에서 떨어진 자리에 뜬다. 놀이 모드(`-741`)가 같은 이유로 버튼을 내린 것과
+ * 같은 판단이다.
  *
  * ## `eventId` 를 왜 넘기나
  *
@@ -138,6 +160,25 @@ export default function ChatbotDock() {
     터치는 `pointerleave` 가 오지 않을 수 있는데, 눌러서 창이 열리면 어차피 감춰진다.
   */
   const [isHovered, setIsHovered] = useState(false)
+  /*
+    접어 두었는가 (S15P21A503-801).
+
+    🔴 **화면 아래 오른쪽은 본문도 쓰는 자리다.** 베팅 상세의 `베팅하기` 버튼이 화면 끝에서
+    40px 안쪽에 서는데 캐릭터가 24~120px 을 차지해 **80px 이 캐릭터 뒤로 들어갔다** — 그
+    자리를 누르면 베팅이 아니라 대화창이 열렸다. 본문을 옮겨서는 못 푼다(말풍선이 화면
+    끝에서 306px 까지 닿는데 반달 카드가 그보다 좁다). **떠 있는 쪽을 치울 수단을 준다.**
+
+    🔴 **랜딩에서는 접을 수 없다** (2026-09-18 사용자 지시). 거기서 공은 치워야 할 방해물이
+    아니라 **화면의 주인공**이다 — 비로그인이면 놀이터(`-741`)이고, 로그인이어도 랜딩에는
+    가릴 본문이 오른쪽 아래에 없다.
+
+    🔴 **저장하지 않는다.** 새로고침하면 다시 펴진다 — 접어 둔 것을 영구히 기억하면 다시
+    꺼내는 손잡이를 못 찾은 사람에게 챗봇이 영영 사라진 것이 된다. 라우트를 옮기는 동안에는
+    유지된다(이 컴포넌트가 앱 셸이라 언마운트되지 않는다).
+  */
+  const [isFolded, setIsFolded] = useState(false)
+  /** 접을 수 있는 화면인가. 랜딩이 아니면 참 — 판정이 셋(주기·버튼·손잡이)에 걸려 한 곳에 둔다. */
+  const foldable = pathname !== ROUTE_PATHS.home
 
   const session = useChatSession(eventDetail?.params.id)
   /*
@@ -196,7 +237,8 @@ export default function ChatbotDock() {
   )
 
   const { visible: cycling, cycle } = useTeaser(
-    isInCorner && !isOpen && !isHovered,
+    // 접혀 있으면 주기도 멈춘다 — 그리지 않는 말풍선의 타이머를 계속 돌릴 이유가 없다.
+    isInCorner && !isOpen && !isHovered && !(isFolded && foldable),
     isPlayground ? PLAY_TEASER_VISIBLE_MS : undefined,
     isPlayground ? PLAY_TEASER_HIDDEN_MS : undefined,
   )
@@ -266,6 +308,35 @@ export default function ChatbotDock() {
   if (placement === 'hidden') return null
 
   const inHero = placement === 'hero' && heroBox !== null
+
+  /*
+    접어 두었다 — 화면 오른쪽 끝에 손잡이만 남긴다 (S15P21A503-801).
+
+    🔴 **완전히 지우지 않는다.** 지우면 다시 꺼낼 방법이 화면에 없어져, 접은 사람이 챗봇을
+    잃어버린 것이 된다. 손잡이는 가장자리에 붙어 있어 본문 어느 요소도 가리지 않는다 —
+    캐릭터가 쓰던 24~120px 구간이 통째로 비워진다.
+
+    `foldable` 이 랜딩을 막으므로 **놀이터·히어로 자리는 여기 걸리지 않는다.** 로그인 상태로
+    접어 둔 뒤 로그아웃해 랜딩으로 가도 공이 그대로 나온다.
+  */
+  if (isFolded && foldable) {
+    return (
+      <button
+        aria-label={UNFOLD_LABEL}
+        className="fixed z-(--z-dropdown) cursor-pointer rounded-l-md bg-navy py-3 pr-1 pl-1.5 text-body font-normal text-n-0 shadow-overlay outline-none hover:bg-navy-l1 focus-visible:ring-3 focus-visible:ring-navy"
+        onClick={() => {
+          setIsFolded(false)
+        }}
+        style={{ right: 0, bottom: CORNER_GAP }}
+        type="button"
+      >
+        {/* 꺾쇠는 장식이다 — 뜻은 `aria-label` 이 준다 (`PanelSection` 과 같은 규칙). */}
+        <span aria-hidden="true" className="block rotate-180">
+          &gt;
+        </span>
+      </button>
+    )
+  }
 
   return (
     <>
@@ -339,6 +410,28 @@ export default function ChatbotDock() {
               {teaserText}
             </div>
           </div>
+        ) : inHero ? (
+          /*
+            🔴 **히어로 자리의 큰 공도 버튼이 아니다** (S15P21A503-801). 바로 위 놀이 모드와
+            **같은 이유의 다른 자리**다 — 대화창은 자리와 무관하게 늘 오른쪽 아래에 열리는데
+            (아래 대화창 주석) 히어로 자리의 공은 **화면 한가운데**에 있다. 누르면 창이 공에서
+            한참 떨어진 코너에 뜨고 **창 아래 말풍선 꼬리가 아무것도 가리키지 않는다.**
+
+            **잃는 것이 없다.** 히어로는 비로그인 랜딩에만 있고 거기서 눌러 얻는 것은
+            `LoginInvitePanel` 하나인데, 같은 안내가 랜딩 본문에 이미 있다. 자리를 지나 내려오면
+            그대로 눌린다(로그인 상태) 또는 장난감이 된다(비로그인, `-741`).
+
+            🔴 **`disabled` 로 막지 않는다.** `disabled` 버튼은 탭 순서에서만 빠지고 여전히
+            버튼으로 읽힌다 — 거기서는 아예 누를 것이 아니므로 역할째 내린다.
+          */
+          <div aria-hidden="true" className="h-full w-full">
+            <MyballCharacter
+              animated={!isOpen}
+              dockRef={dockRef}
+              onEventDetail={screen.onEventDetail}
+              squashRef={squashRef}
+            />
+          </div>
         ) : (
           <button
             aria-expanded={isOpen}
@@ -406,10 +499,39 @@ export default function ChatbotDock() {
           className={`${TEASER_CLASS} fixed ${
             isHovered ? 'duration-150' : 'duration-500'
           } ${showTeaser ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-1 scale-95 opacity-0'}`}
-          style={{ right: CORNER_GAP + CORNER_SIZE + 12, bottom: CORNER_GAP + CORNER_SIZE * 0.24 }}
+          style={{
+            right: CORNER_GAP + CORNER_SIZE + TEASER_GAP,
+            bottom: CORNER_GAP + CORNER_SIZE * 0.24,
+          }}
         >
           {teaserText}
         </div>
+      )}
+
+      {/*
+        접어두기 (S15P21A503-801). **말풍선 바로 아래, 캐릭터 왼쪽**에 선다 — 오른쪽 변을
+        말풍선과 맞추고(`CORNER_GAP + CORNER_SIZE + TEASER_GAP`) 바닥에 붙는다.
+
+        🔴 **말풍선이 떠 있을 때만 그리지 않는다.** 말풍선은 몇 초 주기로 사라지는데 거기에
+        묶으면 **접고 싶을 때 버튼이 없다.** 코너에 앉아 있고 대화창이 닫혀 있으면 늘 있다.
+
+        ⚠️ 대화창이 열려 있을 때는 빼 둔다 — 그 자리를 창이 쓰고, 창에는 이미 닫기가 있다.
+        놀이터(`-741`)와 랜딩에서도 빼 둔다 — `foldable` 주석 참고.
+
+        크기는 28×28 이다. WCAG 2.5.8 의 최소 표적(24×24)보다 크게 잡았다.
+      */}
+      {!foldable || isPlayground || !isInCorner || isOpen ? null : (
+        <button
+          aria-label={FOLD_LABEL}
+          className="fixed z-(--z-dropdown) flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-navy/70 text-body font-normal text-n-0 outline-none hover:bg-navy focus-visible:ring-3 focus-visible:ring-navy"
+          onClick={() => {
+            setIsFolded(true)
+          }}
+          style={{ right: CORNER_GAP + CORNER_SIZE + TEASER_GAP, bottom: CORNER_GAP }}
+          type="button"
+        >
+          <span aria-hidden="true">&gt;</span>
+        </button>
       )}
 
       {/*
