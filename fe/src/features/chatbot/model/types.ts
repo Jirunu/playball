@@ -1,5 +1,7 @@
 // 챗봇 대화창의 화면 상태. **서버에 저장되는 것이 하나도 없다** — 전부 이 탭에만 있다.
 
+import type { ChatbotLinkKind } from '@app/shared'
+
 /** 말풍선 한 개. */
 export type ChatMessage = {
   /** 목록 `key` 용. 내용이 같은 질문을 두 번 해도 서로 다른 줄이어야 한다. */
@@ -39,15 +41,32 @@ export type BallPlacement =
  */
 export type FixedQuestion = { id: string; label: string }
 
+/** 목록 화면으로 가는 종류. `id` 를 갖지 않는다. */
+type ListLinkKind = Exclude<ChatbotLinkKind, DetailLinkKind>
+
+/** 상세 화면으로 가는 종류. **`id` 가 반드시 있다.** */
+type DetailLinkKind = Extract<ChatbotLinkKind, 'eventDetail' | 'raffleDetail'>
+
 /**
  * 답변 아래에 붙는 이동 버튼.
  *
- * `to` 는 **프론트 라우트 경로**다. 서버가 들고 있는 값이라 라우트를 바꾸면 BE 도 함께
- * 바꿔야 한다 — 그 부채는 `-676` 결과 문서 §2-2 에 적혀 있고, 실재 검사는 `-733` 이다.
+ * **서버는 경로를 주지 않는다** (S15P21A503-733). *"어느 화면인가"* 만 말하고, 주소는
+ * 라우트 정본(`routePaths.ts`)을 가진 이쪽이 만든다 — `lib/linkPath.ts`.
+ * 전에는 서버가 `to: '/events/58'` 처럼 경로를 베껴 줬고, 그래서 라우트를 바꾸면 서버가
+ * 모른 채 죽은 링크를 서빙했다(`-729` 가 `/me` → `/account` 로 바꾼 전례).
+ *
+ * 🔴 **`id` 유무를 타입으로 가른다.** 하나의 `id?: string` 으로 두면 상세로 가는 링크에
+ * `id` 가 없어도 컴파일이 통과하고, 경로 조합이 런타임에야 깨진다.
+ *
+ * ⚠️ **종류 목록을 손으로 적지 않는다.** `ChatbotLinkKind`(`@app/shared`)에서 파생하므로,
+ * 서버가 종류를 늘리면 그것이 `ListLinkKind` 로 들어오고 `chatbotLinkPath` 의 switch 가
+ * 갈래 하나를 잃어 **타입체크가 깨진다.** 조용히 안 그려지는 버튼이 생기지 않는다.
  *
  * `label` 은 **서버가 30자에서 잘라서** 준다. 화면이 다시 자르지 않는다.
  */
-export type ChatbotLink = { label: string; to: string }
+export type ChatbotLink =
+  | { label: string; kind: ListLinkKind }
+  | { label: string; kind: DetailLinkKind; id: string }
 
 /**
  * 고정 질문 하나의 답변.
