@@ -278,6 +278,7 @@ type Mocks = {
   transaction: jest.Mock;
   findUnique: jest.Mock;
   groupBy: jest.Mock;
+  commentGroupBy: jest.Mock;
   betFindMany: jest.Mock;
   betFindFirst: jest.Mock;
   eventUpdate: jest.Mock;
@@ -295,6 +296,9 @@ function createService(): Mocks {
   // 상세 조회 (S15P21A503-181). 기본은 "이벤트 있음 · 베팅 없음" 이다.
   const findUnique = jest.fn().mockResolvedValue(null);
   const groupBy = jest.fn().mockResolvedValue([]);
+  // 쪽 단위 댓글 수 집계 (S15P21A503-809). 기본은 "댓글 없음" 이라 목록을 부르는 기존
+  // 스펙들이 그대로 통과한다. **이 목이 없으면 목록 스펙 전부가 undefined 로 죽는다.**
+  const commentGroupBy = jest.fn().mockResolvedValue([]);
   // 조회자가 건 베팅 (S15P21A503-554). 기본은 "아무것도 안 걸었다" 다.
   const betFindMany = jest.fn().mockResolvedValue([]);
   // 상세 조회자 본인의 베팅 (S15P21A503-570). 기본은 "이 경기에 안 걸었다" 다.
@@ -312,6 +316,7 @@ function createService(): Mocks {
     pendingEventMetadata: { create, delete: deletePending, update },
     bettingEvent: { findMany, count, findUnique, update: eventUpdate },
     bet: { groupBy, findMany: betFindMany, findFirst: betFindFirst },
+    eventComment: { groupBy: commentGroupBy },
     eventFinalizationRequest: {
       create: finalizationCreate,
       findMany: finalizationFindMany,
@@ -339,6 +344,7 @@ function createService(): Mocks {
     transaction,
     findUnique,
     groupBy,
+    commentGroupBy,
     betFindMany,
     betFindFirst,
     eventUpdate,
@@ -2177,6 +2183,101 @@ describe('BettingEventsService.listEvents', () => {
         homeTeam: true,
         status: true,
         stadium: true,
+      });
+    });
+
+    /**
+     * 댓글 수 (S15P21A503-809).
+     *
+     * 카드가 `댓글 3개` 를 그리려면 목록 응답에 그 수가 있어야 한다. 프론트가 이벤트마다
+     * 댓글 API 를 부르면 한 쪽에 요청 20개가 나가므로, **쪽 단위로 한 번 세는가**와
+     * **`totalCount` 와 같은 기준으로 세는가** 둘을 여기서 본다.
+     */
+    describe('댓글 수', () => {
+      /** `eventComment.groupBy` 가 돌려주는 모양. `_count` 가 그 이벤트의 살아 있는 댓글 수다. */
+      function commentRow(eventId: bigint, count: number) {
+        return { eventId, _count: count };
+      }
+
+      it('이벤트별 댓글 수를 카드에 싣는다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([
+          eventRow({ id: 12n }),
+          eventRow({ id: 13n }),
+        ]);
+        count.mockResolvedValue(2);
+        commentGroupBy.mockResolvedValue([
+          commentRow(12n, 3),
+          commentRow(13n, 1),
+        ]);
+
+        const page = await service.listEvents(null, {});
+
+        expect(page.items.map((item) => item.commentCount)).toEqual([3, 1]);
+      });
+
+      // 댓글이 없는 이벤트는 집계 결과에 행이 아예 없다. 그 빈자리가 0 이어야 한다.
+      it('집계에 없는 이벤트는 0 이다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([
+          eventRow({ id: 12n }),
+          eventRow({ id: 13n }),
+        ]);
+        count.mockResolvedValue(2);
+        commentGroupBy.mockResolvedValue([commentRow(13n, 2)]);
+
+        const page = await service.listEvents(null, {});
+
+        expect(page.items.map((item) => item.commentCount)).toEqual([0, 2]);
+      });
+
+      /*
+        🔴 지워진 댓글을 세면 카드의 숫자가 댓글창 헤더(`totalCount`)보다 커진다. 두 곳이
+        같은 조건을 쓰는지는 **무엇을 물었는가**로만 확인된다 — 목이 돌려주는 수는 같기
+        때문이다.
+      */
+      it('살아 있는 댓글만 세도록 totalCount 와 같은 조건으로 묻는다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([eventRow({ id: 12n })]);
+        count.mockResolvedValue(1);
+
+        await service.listEvents(null, {});
+
+        expect(commentGroupBy).toHaveBeenCalledWith({
+          by: ['eventId'],
+          where: { eventId: { in: [12n] }, deletedAt: null },
+          _count: true,
+        });
+      });
+
+      // 이벤트마다 세면 한 쪽에 쿼리 20개다. 이 티켓이 없애려는 것이 그것이다.
+      it('이벤트가 몇 건이든 댓글 집계는 페이지당 한 번이다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([
+          eventRow({ id: 12n }),
+          eventRow({ id: 13n }),
+          eventRow({ id: 14n }),
+        ]);
+        count.mockResolvedValue(3);
+
+        await service.listEvents(null, {});
+
+        expect(commentGroupBy).toHaveBeenCalledTimes(1);
+        expect(commentGroupBy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { eventId: { in: [12n, 13n, 14n] }, deletedAt: null },
+          }),
+        );
+      });
+
+      it('페이지가 비면 댓글 집계를 아예 묻지 않는다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([]);
+        count.mockResolvedValue(0);
+
+        await service.listEvents(null, {});
+
+        expect(commentGroupBy).not.toHaveBeenCalled();
       });
     });
   });
