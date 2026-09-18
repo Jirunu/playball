@@ -86,9 +86,13 @@ const AMOUNT_INPUT =
 
   왼쪽이 사각 입력칸이라 오른쪽은 반달로 둔다. 좁은 화면에서는 위아래로 쌓이므로 그냥 둥근
   모서리로 되돌린다 — 가로로 누운 반달은 쌓였을 때 우스꽝스럽다.
+
+  아래 여백이 `pb-6`(24) 에서 `pb-10`(40) 으로 늘었다 (S15P21A503-801). 버튼이 면의 맨 아래에
+  붙어 있었는데, 거기는 반달 곡선이 다시 좁아지는 구간이라 **위 제목에 `pt-13` 을 준 것과 같은
+  이유로** 버튼도 곡선에 끼어 보였다. 위(52)보다는 여전히 작다 — 제목 쪽이 더 깊이 물린다.
 */
 const BET_PANEL =
-  'flex h-full flex-col gap-4 rounded-md bg-navy px-6 pt-13 pb-6 text-n-0 md:rounded-l-full md:rounded-r-lg md:pl-14'
+  'flex h-full flex-col gap-4 rounded-md bg-navy px-6 pt-13 pb-10 text-n-0 md:rounded-l-full md:rounded-r-lg md:pl-14'
 
 const MY_BETS_LINK =
   'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
@@ -682,6 +686,18 @@ function InlineBetForm({
     지갑이 불일치일 때는 남색 면이 없어져 **금액 입력 옆**으로 간다. 두 자리에 각각 적으면
     라벨 다섯 갈래와 잠금 조건이 갈라진다.
   */
+  /*
+    반달 면 아래에 오는 카드(접수 영수증 · 제출 실패)의 윗 여백 (S15P21A503-801).
+
+    🔴 **`md:-my-6` 가 뒤에 오는 것을 24px 끌어올린다.** 그 값은 면이 카드 아래 모서리까지
+    나가라고 붙인 것인데, 면의 아래쪽 24px 은 카드의 `p-6` 자리를 빌려 쓰는 것이라 **그 자리를
+    다음 형제도 함께 쓴다.** `mt-4`(16) 로는 8px 이 모자라 **반달 아래쪽이 접수 카드 위를
+    덮었다.** 40 이면 면의 실제 아래 끝에서 16px 이 남는다.
+
+    지갑이 안 붙은 화면에는 그 음수 여백이 없으므로(`mt-3` 가지) 그대로 둔다.
+  */
+  const belowPanelGap = walletReady ? 'mt-4 md:mt-10' : 'mt-4'
+
   const submitButton = (
     <button className={BET_CTA} disabled={!canPress} type="submit">
       {submit.kind === 'placed'
@@ -862,7 +878,10 @@ function InlineBetForm({
             )}
 
             {submit.kind === 'failed' && (
-              <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
+              <div
+                className={`${belowPanelGap} rounded-md border border-failed bg-failed-bg p-3`}
+                role="alert"
+              >
                 <p className="break-words text-body-sm font-medium text-failed">{submit.message}</p>
                 {submit.requestId !== undefined && (
                   <p className="mt-1 text-body-sm text-n-400">오류 번호 {submit.requestId}</p>
@@ -871,7 +890,7 @@ function InlineBetForm({
             )}
 
             {submit.kind === 'placed' && (
-              <div className="mt-4">
+              <div className={belowPanelGap}>
                 <BetReceiptCard receipt={submit.receipt} showPendingEffectNote />
               </div>
             )}

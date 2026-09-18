@@ -88,6 +88,19 @@ export function askLabelFor({ onEventDetail }: Screen): string {
     : `${MYBALL_NAME}에게 물어보기`
 }
 
+/* ── 접어두기 (S15P21A503-801) ── */
+
+/**
+ * 캐릭터를 화면 오른쪽 끝으로 접어 두는 버튼의 낭독기 이름.
+ *
+ * 🔴 **표시는 `>` 하나지만 이름은 글자로 준다.** 꺾쇠는 낭독기에 아무 뜻이 아니다 —
+ * 사전 정보의 `PanelSection` 이 같은 이유로 꺾쇠를 `aria-hidden` 으로 지우고 이름을 따로 단다.
+ */
+export const FOLD_LABEL = `${MYBALL_NAME} 접어두기`
+
+/** 접힌 손잡이를 눌렀을 때 하는 일. 접기와 펴기는 서로 다른 버튼이라 이름도 따로 둔다. */
+export const UNFOLD_LABEL = `${MYBALL_NAME} 다시 꺼내기`
+
 /** 처음 뜨기까지. 화면에 들어오자마자 말을 걸면 읽던 것을 방해한다. */
 export const TEASER_FIRST_DELAY_MS = 2600
 /** 떠 있는 시간 · 쉬는 시간. 5초 주기로 오간다. */
