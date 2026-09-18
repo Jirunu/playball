@@ -106,7 +106,16 @@ function IntroSection() {
   return (
     <section className="mt-16 pt-16 pb-16">
       <div className="flex items-center gap-8">
-        <div className="max-w-read min-w-0 flex-1">
+        {/*
+          🔴 **`flex-1` 을 주지 않는다.** 엠블럼 칸과 둘 다 `flex-1` 이면 **50:50 으로 갈려
+          읽는 글이 568px 가 된다** — `max-w-read`(720)보다 좁아서 그 상한이 아예 작동하지
+          않고, 문장이 720px 기준보다 일찍 접힌다 (design-system §4: 읽는 글은 720).
+
+          `w-full` + `max-w-read` 면 기준 폭이 "가능한 만큼" 이 되고 720 에서 잘린다.
+          남는 폭은 `flex-1` 인 엠블럼 칸이 가져간다. 좁아지면 기본 `flex-shrink: 1` 로
+          함께 줄어든다.
+        */}
+        <div className="w-full max-w-read min-w-0">
           {/*
             🔴 **두 줄로 나눈다** (S15P21A503-739). 구단 이름을 첫 줄 끝에 두면 이름 길이가
             바뀌어도 뒤따르는 글자가 없어 문장이 흔들리지 않는다. 한 줄로 두면 폭 고정
@@ -123,7 +132,12 @@ function IntroSection() {
             없다. heading 토큰을 크기 때문에 빌려 쓰되 `font-normal` 로 본문 굵기를 지킨다 —
             20px 짜리 본문 단계가 시스템에 생기면 그걸로 바꾼다.
           */}
-          <p className="text-h3 mt-6 font-normal text-n-500">
+          {/*
+            `break-keep`(word-break: keep-all) — **한글을 어절 단위로만 끊는다.** 없으면
+            폭이 모자랄 때 `믿을 수 있어` / `요.` 처럼 낱말 가운데가 잘린다. 저장소의
+            다른 한글 문장(`LiveRelayPanel` 팀명)도 같은 유틸리티를 쓴다.
+          */}
+          <p className="text-h3 mt-6 font-normal break-keep text-n-500">
             KBO 경기 결과를 예측하고, 베팅에 참여해보세요.
             <br />
             참가부터 정산까지 블록체인에 그대로 남아 믿을 수 있어요.
