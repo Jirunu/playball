@@ -4,20 +4,31 @@
  */
 
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
-import { NFT_MINT_COST, NFT_MINT_STATUSES } from '@app/shared';
+import { ConfigService } from '@nestjs/config';
+import {
+  NFT_MINT_COST,
+  NFT_MINT_STATUSES,
+  type NftMintStatus,
+} from '@app/shared';
 import {
   PINATA_PORT,
   type PinataPort,
   type PinnedFile,
 } from '../../clients/pinata/pinata.port';
+import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import type { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
+import type { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
 
 // 문자열 리터럴을 직접 쓰지 않는다 — `@app/shared` 가 상태값의 단일 정본이다.
+const GENERATING = NFT_MINT_STATUSES[0];
 const DECIDING = NFT_MINT_STATUSES[1];
 const MINTING = NFT_MINT_STATUSES[2];
+
+const MS_PER_MINUTE = 60_000;
 
 /**
  * 🔴 **`Bytes` 컬럼을 절대 넣지 않는다.**
@@ -32,6 +43,32 @@ const GATE_SELECT = {
   status: true,
   imageCid: true,
 } as const;
+
+/**
+ * 조회 응답이 읽는 칸. **{@link GATE_SELECT} 와 같은 이유로 `Bytes` 를 넣지 않는다.**
+ *
+ * 🔴 이쪽은 위험이 한 단계 더 크다 — 화면이 이 응답을 **폴링**하므로, 새면 한 번이 아니라
+ * 수 초마다 이미지가 실려 나간다.
+ */
+const STATUS_SELECT = {
+  id: true,
+  status: true,
+  imageCid: true,
+  tokenId: true,
+  txHash: true,
+  createdAt: true,
+} as const;
+
+/** 아직 발행을 시작한 적이 없는 사용자의 응답. `status` 가 `null` 인 것이 "없음" 이다. */
+const NO_MINT: NftMintStatusResponseDto = {
+  mintId: null,
+  status: null,
+  imageCid: null,
+  tokenId: null,
+  txHash: null,
+  decideExpiresAt: null,
+  createdAt: null,
+};
 
 /**
  * NFT 카드 발행 서비스 (S15P21A503-760).
@@ -62,10 +99,16 @@ const GATE_SELECT = {
 export class NftMintsService {
   private readonly logger = new Logger(NftMintsService.name);
 
+  /** 결정 시간. 만료 배치(`NftExpiryService`)와 **같은 값을 봐야** 화면과 서버가 어긋나지 않는다. */
+  private readonly decideMinutes: number;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(PINATA_PORT) private readonly pinata: PinataPort,
-  ) {}
+    config: ConfigService<Env, true>,
+  ) {
+    this.decideMinutes = config.get('NFT_DECIDE_MINUTES', { infer: true });
+  }
 
   /**
    * 생성 결과를 IPFS 에 올리고 관문을 통과시킨다.
@@ -91,6 +134,123 @@ export class NftMintsService {
     }
 
     return pinned;
+  }
+
+  /**
+   * 사용자의 **현재** 발행 상태를 돌려준다.
+   *
+   * ## 어느 행이 "현재" 인가 — 순서가 곧 규칙이다
+   *
+   * 1인 1민팅이지만 실패·만료 행이 쌓일 수 있어 우선순위가 필요하다.
+   *
+   * ```text
+   * ① imageCid 가 있는 행          부분 유니크 인덱스가 최대 1개를 보장한다
+   * ② GENERATING · DECIDING 중 최신
+   * ③ 그 밖의 최신 (FAILED · EXPIRED 이력)
+   * ④ 없으면 status = null
+   * ```
+   *
+   * 🔴 **① 이 ② 보다 먼저다.** 되돌릴 수 없는 구간에 들어간 발행이 있으면 그것이 언제나
+   * "현재" 여야 한다 — 그 사용자는 이미 마일리지를 냈고 재발행이 잠겨 있다.
+   *
+   * 앞에서 걸리면 뒤를 묻지 않는다. ① 은 부분 유니크 인덱스를 그대로 타므로 가장 흔한
+   * 경로가 가장 싸다.
+   *
+   * @param userId 조회하는 사용자 (세션 값)
+   * @returns 현재 상태. 발행을 시작한 적이 없으면 모든 칸이 `null`
+   */
+  async findStatus(userId: bigint): Promise<NftMintStatusResponseDto> {
+    const pinned = await this.prisma.nftMint.findFirst({
+      where: { userId, imageCid: { not: null } },
+      select: STATUS_SELECT,
+    });
+    if (pinned !== null) return this.toStatusDto(pinned);
+
+    const active = await this.prisma.nftMint.findFirst({
+      where: { userId, status: { in: [GENERATING, DECIDING] } },
+      orderBy: { createdAt: 'desc' },
+      select: STATUS_SELECT,
+    });
+    if (active !== null) return this.toStatusDto(active);
+
+    const latest = await this.prisma.nftMint.findFirst({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      select: STATUS_SELECT,
+    });
+
+    return latest === null ? NO_MINT : this.toStatusDto(latest);
+  }
+
+  /**
+   * 결정 대기 중인 생성 결과를 data URI 로 돌려준다.
+   *
+   * ⚠️ **`DECIDING` 구간 전용이다.** 민팅이 확정되면 이미지는 비워지고, 화면은 IPFS
+   * 게이트웨이에서 직접 읽는다. 비워진 행은 404 다.
+   *
+   * 🔴 `select` 에 `sourceImage` 를 넣지 않는다 — 얼굴 원본 사진이라 실어 나를 이유가 없다.
+   *
+   * @param userId 조회하는 사용자 (세션 값)
+   * @param mintId 생성 결과를 담고 있는 발행 행
+   * @returns `data:image/png;base64,…` 형태의 문자열
+   * @throws {AppException} NOT_FOUND 행이 없거나 남의 행이거나 이미지가 비어 있을 때
+   */
+  async loadGeneratedImage(
+    userId: bigint,
+    mintId: bigint,
+  ): Promise<GeneratedImageResponseDto> {
+    const row = await this.prisma.nftMint.findUnique({
+      where: { id: mintId },
+      select: { userId: true, generatedImage: true },
+    });
+
+    // 남의 행과 없는 행은 **같은 404** 다 — 기존 `loadForMint` 와 같은 규약.
+    // 이미지가 비어 있는 것도 같은 404 로 모은다: 셋을 가르면 남의 발행이 어느 단계인지가
+    // 응답 코드로 새어 나간다.
+    if (row === null || row.userId !== userId || row.generatedImage === null) {
+      throw new AppException(
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        '볼 수 있는 생성 결과가 없습니다.',
+      );
+    }
+
+    // 형식이 PNG 인 것은 파이프라인 전체의 전제다 — 업로드도 `<mintId>.png` 로 올린다.
+    const base64 = Buffer.from(row.generatedImage).toString('base64');
+
+    return { image: `data:image/png;base64,${base64}` };
+  }
+
+  /**
+   * 조회한 행을 응답 모양으로 바꾼다.
+   *
+   * `BigInt` 는 여기서 문자열로 바꾼다. `ResponseInterceptor` 도 직렬화 단계에서 같은 일을
+   * 하지만 그쪽은 **정밀도 유실을 막는 안전망**이고, 응답 타입을 실제로 맞추는 것은
+   * 서비스 몫이다 — `users.service.ts` 와 같은 방식이다. 캐스트로 타입만 속이면 DTO 가
+   * 선언한 `string` 과 런타임 값이 갈린다.
+   */
+  private toStatusDto(row: {
+    id: bigint;
+    status: string;
+    imageCid: string | null;
+    tokenId: bigint | null;
+    txHash: string | null;
+    createdAt: Date;
+  }): NftMintStatusResponseDto {
+    return {
+      mintId: row.id.toString(),
+      status: row.status as NftMintStatus,
+      imageCid: row.imageCid,
+      tokenId: row.tokenId?.toString() ?? null,
+      txHash: row.txHash,
+      decideExpiresAt:
+        row.status === DECIDING
+          ? new Date(
+              row.createdAt.getTime() + this.decideMinutes * MS_PER_MINUTE,
+            ).toISOString()
+          : null,
+      createdAt: row.createdAt.toISOString(),
+    };
   }
 
   /**

@@ -368,6 +368,11 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 | 인출 | `WITHDRAW_STATUSES` | `REQUESTED` `BURNED` `COMPLETED` `FAILED` |
 | 배치 운송 | `TX_BATCH_STATUSES` | `BUILDING` `SUBMITTED` `MINED` `CONFIRMED` `FAILED` |
 | 응모 이벤트 | `RAFFLE_EVENT_STATUSES` | `OPEN` `CLOSED` `DRAWN` |
+| **NFT 발행** | `NFT_MINT_STATUSES` | `GENERATING` `DECIDING` `MINTING` `MINTED` `FAILED` `EXPIRED` |
+
+**NFT 발행 상태에는 "없음" 이 없다.** `GET /users/{userId}/nft-mints/status` 는 발행을 시작한
+적이 없는 사용자에게 `status: null` 을 준다 — 상태값이 아니라 **행이 없다**는 뜻이다.
+`EXPIRED` 와 구분된다: 그쪽은 30분 결정 시간을 넘겨 **생성 결과가 폐기된** 이력이다.
 
 ### 6-1. 베팅 상태가 3종인 이유
 
