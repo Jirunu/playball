@@ -41,7 +41,7 @@ const ANSWERS: Record<string, unknown> = {
   // 두 숫자가 모두 0 이 아닌 쪽. 0건 분기는 실서버에서 `user02` 로 본다.
   'my-bets': {
     answer: '진행 중인 예측이 2건, 수령하지 않은 정산금이 1건 있어요.',
-    links: [{ label: '내 참가 내역 보기', to: '/account/bets' }],
+    links: [{ label: '내 참가 내역 보기', kind: 'myBets' }],
   },
   /*
     🔴 **버튼이 6개인 경우다.** 마감 임박순 5개 + `경기 전체 보기` — 화면이 첫 원소만 그리면
@@ -50,18 +50,18 @@ const ANSWERS: Record<string, unknown> = {
   'open-events': {
     answer: '지금 참여할 수 있는 경기가 7개 있어요.',
     links: [
-      { label: '두산 베어스 vs LG 트윈스', to: '/events/58' },
-      { label: 'SSG 랜더스 vs 키움 히어로즈', to: '/events/57' },
-      { label: '삼성 라이온즈 vs KIA 타이거즈', to: '/events/56' },
-      { label: 'NC 다이노스 vs KT 위즈 9월 정규시즌 마지막 맞…', to: '/events/55' },
-      { label: '롯데 자이언츠 vs 한화 이글스', to: '/events/54' },
-      { label: '경기 전체 보기', to: '/events' },
+      { label: '두산 베어스 vs LG 트윈스', kind: 'eventDetail', id: '58' },
+      { label: 'SSG 랜더스 vs 키움 히어로즈', kind: 'eventDetail', id: '57' },
+      { label: '삼성 라이온즈 vs KIA 타이거즈', kind: 'eventDetail', id: '56' },
+      { label: 'NC 다이노스 vs KT 위즈 9월 정규시즌 마지막 맞…', kind: 'eventDetail', id: '55' },
+      { label: '롯데 자이언츠 vs 한화 이글스', kind: 'eventDetail', id: '54' },
+      { label: '경기 전체 보기', kind: 'events' },
     ],
   },
   // 0건 문장. 버튼은 목록 화면 하나만 남는다.
   'open-raffles': {
     answer: '지금은 응모할 수 있는 이벤트가 없어요.',
-    links: [{ label: '응모 이벤트 보러 가기', to: '/raffles' }],
+    links: [{ label: '응모 이벤트 보러 가기', kind: 'raffles' }],
   },
 }
 

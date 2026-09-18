@@ -8,6 +8,8 @@ import {
   MYBALL_NAME,
   NO_QUESTIONS_NOTICE,
 } from '@/features/chatbot/lib/copy'
+import { chatbotLinkKey, chatbotLinkPath } from '@/features/chatbot/lib/linkPath'
+import type { ChatbotLink } from '@/features/chatbot/model/types'
 
 /**
  * 경기 상세 **밖**의 마이볼 창 (S15P21A503-681).
@@ -87,8 +89,8 @@ export default function FixedQuestionPanel({
     답변이 그대로 떠 있어, 눌린 것인지 아닌지가 화면에서 드러나지 않는다. 답변은 세션에
     남아 있어 다시 열면 그대로다.
   */
-  const goTo = (to: string) => {
-    navigate(to)
+  const goTo = (link: ChatbotLink) => {
+    navigate(chatbotLinkPath(link))
     onClose()
   }
 
@@ -165,9 +167,9 @@ export default function FixedQuestionPanel({
                     {entry.links.map((link) => (
                       <button
                         className="max-w-full truncate rounded-full border border-navy px-3 py-1 text-body-sm font-medium text-navy outline-none hover:bg-n-25 focus-visible:ring-3 focus-visible:ring-navy"
-                        key={`${link.to}|${link.label}`}
+                        key={chatbotLinkKey(link)}
                         onClick={() => {
-                          goTo(link.to)
+                          goTo(link)
                         }}
                         type="button"
                       >

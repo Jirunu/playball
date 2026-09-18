@@ -1,3 +1,5 @@
+import { CHATBOT_LINK_KINDS, type ChatbotLinkKind } from '@app/shared'
+
 import { apiRequest } from '@/app/api/client'
 import type { ChatbotAnswer, ChatbotLink, FixedQuestion } from '@/features/chatbot/model/types'
 
@@ -22,20 +24,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function parseLink(value: unknown): ChatbotLink {
+function isLinkKind(value: unknown): value is ChatbotLinkKind {
+  return CHATBOT_LINK_KINDS.some((kind) => kind === value)
+}
+
+/**
+ * 이동 버튼 하나를 읽는다. **못 쓰는 버튼은 `null` 로 떨군다.**
+ *
+ * 🔴 **버리기와 throw 를 가르는 기준** — 모양이 깨진 것(`label` 없음)은 서버가 고장 난
+ * 것이라 throw 해서 오류 갈래로 보낸다. 반면 **모르는 종류**는 서버가 종류를 늘리고 화면이
+ * 아직 안 받은 창에서 **정상적으로 생길 수 있는 값**이다. 그것 때문에 답변 전체를 오류로
+ * 만들면, 나머지 멀쩡한 버튼까지 사라진다.
+ *
+ * `-675` 때는 이 자리가 `to === ''` 를 throw 했다. 그 목적("눌러도 아무 일이 없는 버튼을
+ * 막는다")은 **버리기로도 그대로 달성된다** — 죽은 버튼이 안 그려지는 것은 같고, 답변이
+ * 살아남는 것만 다르다.
+ */
+function parseLink(value: unknown): ChatbotLink | null {
   if (!isRecord(value)) throw new TypeError('답변 응답 형식이 올바르지 않습니다.')
   if (typeof value.label !== 'string' || value.label === '') {
     throw new TypeError('답변 응답 형식이 올바르지 않습니다.')
   }
-  /*
-    `to` 는 라우터 이동에 그대로 쓰는 값이다. 빈 문자열이 오면 눌러도 아무 일이 없는 버튼이
-    생기므로 여기서 막는다 — 화면에서는 원인을 알 수 없다.
-  */
-  if (typeof value.to !== 'string' || value.to === '') {
-    throw new TypeError('답변 응답 형식이 올바르지 않습니다.')
+  if (!isLinkKind(value.kind)) return null
+
+  if (value.kind === 'eventDetail' || value.kind === 'raffleDetail') {
+    // 상세로 가려면 id 가 있어야 경로가 만들어진다. 없으면 눌러도 갈 곳이 없다.
+    if (typeof value.id !== 'string' || value.id === '') return null
+
+    return { label: value.label, kind: value.kind, id: value.id }
   }
 
-  return { label: value.label, to: value.to }
+  return { label: value.label, kind: value.kind }
 }
 
 export function parseFixedQuestions(value: unknown): FixedQuestion[] {
@@ -74,7 +93,15 @@ export function parseChatbotAnswer(value: unknown): ChatbotAnswer {
   */
   if (!Array.isArray(value.links)) throw new TypeError('답변 응답 형식이 올바르지 않습니다.')
 
-  return { answer: value.answer, links: value.links.map(parseLink) }
+  /*
+    `parseLink` 가 떨군 것(모르는 종류·id 없는 상세)을 여기서 걷어 낸다. 남은 것이 0개가 돼도
+    오류로 보지 않는다 — 위 주석대로 빈 배열은 "버튼을 그리지 않는다" 로 다루면 그만이다.
+  */
+  const links = value.links
+    .map(parseLink)
+    .filter((link): link is ChatbotLink => link !== null)
+
+  return { answer: value.answer, links }
 }
 
 /* ── 호출 ── */
