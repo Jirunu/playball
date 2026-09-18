@@ -207,7 +207,7 @@ export function ExpandAllButton({ allOpen, onToggle }: { allOpen: boolean; onTog
 export function PanelLoginNotice({ subject, linkLabel }: { subject: string; linkLabel: string }) {
   return (
     <div className="rounded-md bg-n-50 p-4">
-      <p className="text-body text-n-500">{subject}는 로그인한 회원에게만 제공됩니다.</p>
+      <p className="text-body text-n-500">{subject}는 로그인한 회원에게만 제공돼요.</p>
       <Link
         to={ROUTE_PATHS.login}
         className="mt-2 inline-block rounded-md text-body-sm text-navy-l1 underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-navy"

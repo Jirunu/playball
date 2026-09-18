@@ -57,7 +57,7 @@ export default function ResultSummaryPanel({
       id="result-summary-title"
       title="경기 결과 요약"
       startsCollapsed={startsCollapsed}
-      note="경기 기록을 바탕으로 정리한 내용입니다. 승부 예측이나 추천을 제공하지 않습니다."
+      note="경기 기록을 바탕으로 정리한 내용이에요. 승부 예측이나 추천을 제공하지 않아요."
     >
       {/*
         🔴 **로그인한 방문자에게만 조회한다** (S15P21A503-602). 상세 화면 자체는 공개인데 이
@@ -114,7 +114,7 @@ function ResultSummaryBody({
 
         setState({
           kind: 'error',
-          error: toErrorView(cause, '경기 결과 요약을 불러오지 못했습니다.'),
+          error: toErrorView(cause, '경기 결과 요약을 불러오지 못했어요.'),
         })
       },
     )
@@ -141,7 +141,7 @@ function PanelBody({
   homeTeam: string
 }) {
   if (state.kind === 'loading') {
-    return <p className="text-body text-n-400">경기 결과 요약을 불러오는 중입니다…</p>
+    return <p className="text-body text-n-400">경기 결과 요약을 불러오는 중이에요…</p>
   }
 
   if (state.kind === 'unavailable') {
@@ -150,7 +150,7 @@ function PanelBody({
       없음*을 구분하지 않으므로(`model/types.ts`), 생긴다고 단정하면 오지 않을 것을 기다리는
       사람이 생긴다. "아직" 까지만 말한다.
     */
-    return <PanelNotice>이 경기의 결과 요약이 아직 준비되지 않았습니다.</PanelNotice>
+    return <PanelNotice>이 경기의 결과 요약이 아직 준비되지 않았어요.</PanelNotice>
   }
 
   if (state.kind === 'error') {
@@ -292,7 +292,7 @@ function SummaryText({
  */
 function formatGeneratedAt(iso: string): string {
   const generated = new Date(iso)
-  if (Number.isNaN(generated.getTime())) return '기준 시각을 알 수 없습니다.'
+  if (Number.isNaN(generated.getTime())) return '기준 시각을 알 수 없어요.'
 
   const hours = Math.floor((Date.now() - generated.getTime()) / (1000 * 60 * 60))
   if (hours < 1) return '방금 기준'

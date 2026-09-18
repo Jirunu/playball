@@ -75,7 +75,7 @@ function RelayPanelShell({
     <InfoPanel
       id="live-relay-title"
       title="실시간 중계"
-      note="중계사가 제공하는 경기 기록입니다. 승부 예측이나 추천을 제공하지 않습니다."
+      note="중계사가 제공하는 경기 기록이에요. 승부 예측이나 추천을 제공하지 않아요."
       startsCollapsed={startsCollapsed}
     >
       {/*
@@ -97,7 +97,7 @@ function RelayPanelShell({
         */}
       <AuthGate
         anonymous={<PanelLoginNotice subject="실시간 중계" linkLabel="로그인하고 중계 보기" />}
-        loading={<p className="text-body text-n-400">로그인 상태를 확인하는 중입니다…</p>}
+        loading={<p className="text-body text-n-400">로그인 상태를 확인하는 중이에요…</p>}
       >
         <RelayFeed eventId={eventId} onUnavailable={collapse} />
       </AuthGate>
@@ -189,7 +189,7 @@ function RelayFeed({ eventId, onUnavailable }: { eventId: string; onUnavailable:
   if (state.kind === 'loading') {
     return (
       <p aria-busy="true" className="text-body text-n-400">
-        중계 정보를 불러오는 중입니다…
+        중계 정보를 불러오는 중이에요…
       </p>
     )
   }
@@ -509,7 +509,7 @@ const RECENT_PLAY_LIMIT = 3
 
 function RecentPlays({ plays }: { plays: string[] }) {
   if (plays.length === 0) {
-    return <p className="mt-4 text-body-sm text-n-400">아직 중계가 시작되지 않았습니다.</p>
+    return <p className="mt-4 text-body-sm text-n-400">아직 중계가 시작되지 않았어요.</p>
   }
 
   return (
@@ -669,7 +669,7 @@ function StrikeZone({ pitches }: { pitches: RelayPitch[] }) {
 
       <div className="min-w-40 grow">
         {pitches.length === 0 ? (
-          <p className="text-body-sm text-n-400">이 타석의 투구 기록이 아직 없습니다.</p>
+          <p className="text-body-sm text-n-400">이 타석의 투구 기록이 아직 없어요.</p>
         ) : (
           <ol className="divide-y divide-n-100 border-t border-n-100 text-body-sm">
             {pitches.map((pitch) => (
@@ -688,7 +688,7 @@ function StrikeZone({ pitches }: { pitches: RelayPitch[] }) {
         )}
         {layout.missingCount === 0 ? null : (
           <p className="mt-2 text-body-sm text-n-400">
-            투구 위치가 없는 {layout.missingCount}개는 그림에 표시되지 않았습니다.
+            투구 위치가 없는 {layout.missingCount}개는 그림에 표시되지 않았어요.
           </p>
         )}
       </div>
