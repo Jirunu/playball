@@ -28,6 +28,7 @@
 | [0015](./0015-player-card-contract.md) | PlayerCard 는 전송할 수 없는 ERC-721 이고, 발행은 사용자 서명을 릴레이어가 대납한다 | 승인 |
 | [0016](./0016-nft-mint-mileage-deduction.md) | NFT 발행 마일리지는 관문 트랜잭션 안에서 차감하고, 차감액을 행에 스냅샷으로 남긴다 | 승인 |
 | [0017](./0017-odds-batch-read.md) | 목록 배당률은 컨트랙트의 묶음 view 로 한 번에 읽는다 | 승인 |
+| [0018](./0018-redeploy-full-reset.md) | 고정 operator 를 유지하고, 컨트랙트 재배포는 전면 초기화로 처리한다 | 승인 |
 
 ## 쓰는 법
 
