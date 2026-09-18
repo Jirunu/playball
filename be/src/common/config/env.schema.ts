@@ -552,6 +552,25 @@ export const envSchema = z
     // 안의 재시도로는 못 넘기고, 스케줄러의 부팅 보충 실행이 맡는다.
     AI_RETRY_BASE_DELAY_MS: z.coerce.number().int().min(0).default(2000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
+    // NFT 이미지를 IPFS 에 올릴 때 쓰는 Pinata 토큰 (S15P21A503-716).
+    //
+    // 🔴 **비밀값이다.** `CHAIN_RPC_URL`·`JWT_SECRET` 과 같은 취급을 받는다 —
+    // `/etc/pred-block/prod.env` 에만 넣고 저장소에 적지 않는다. `echo`·`cat` 으로 꺼내지
+    // 않는다(셸 히스토리에 남는다). 발급은 대시보드 API Keys 에서 하고 스코프는
+    // `pinning.pinFileToIPFS`(업로드)·`pinning.unpin`(정리) 둘이면 된다
+    // (`docs/pinata_integration.md` §2).
+    //
+    // ⚠️ **`.optional()` 이다.** 필수로 두면 이 토큰이 없는 모든 로컬·CI 부팅이 즉시 깨진다.
+    // 지금 `PinataPort` 를 부르는 쪽이 없어 모듈이 조립되지도 않으므로, 없으면 **실제로 쓰는
+    // 순간에만** 실패하도록 `PinataModule` 팩토리가 던진다 (`AiModule` 이 `AI_BASE_URL` 에
+    // 하는 것과 같은 방식).
+    PINATA_JWT: z.string().min(1).optional(),
+    // 업로드·삭제 호출의 상한 (S15P21A503-716).
+    //
+    // AI 쪽 값을 빌려 쓰지 않는다 — 저쪽은 LLM 응답 대기이고 이쪽은 **수 MB 전송**이라
+    // 성격이 다르다. 30초는 실측이 아니라 넉넉한 쪽으로 잡은 값이고, 발행 파이프라인이
+    // 붙어 실제 업로드 시간이 보이면 조정한다.
+    PINATA_TIMEOUT_MS: z.coerce.number().int().default(30000),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
