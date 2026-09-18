@@ -16,6 +16,9 @@ export {
   MOCK_OFFCHAIN_EVENT_ID,
   readMockEventPools,
 } from './adapters/mockEventSeeds'
+// 구단 엠블럼 경로. 랜딩이 회전 구단의 엠블럼을 그릴 때 쓴다 (S15P21A503-739).
+// 🔴 열쇠는 **축약명**이다 (`KIA` · `두산`). 정식명을 넣으면 전부 undefined 가 된다 (ADR-0013).
+export { teamLogoOf } from './lib/teamLogo'
 export {
   canCancelBettingEvent,
   canSettleBettingEvent,

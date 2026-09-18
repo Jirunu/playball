@@ -103,6 +103,13 @@ export default function PlayballHero({ autoPlay = false }: { autoPlay?: boolean 
       스크럽 대상은 스크롤에 묶인 것만이다. `pb-hand`(손떨림)·`pb-rollk`(롤)은 시간으로
       도는 장식이라 제외한다 — 여기 섞이면 스크롤을 멈춘 순간 함께 얼어붙는다.
 
+      🔴 **`pb-cue*` 도 제외한다** (S15P21A503-738). 스크롤 유도 표시는 스크롤에 묶여
+      사라지는 것이 맞지만, **동작 줄이기에서 이 함수는 모든 대상을 `D_MS`(끝)로 보낸다** —
+      그러면 스크롤 0 에서 이미 사라진 상태가 되어 "굴리라" 는 안내가 아예 안 보인다.
+      티켓 완료 기준이 *"동작 줄이기를 켜면 움직이지 않되 문구는 남는다"* 이므로 제외한다.
+      제외된 애니메이션은 `pb-fallback` 의 `animation-play-state: paused` 에 걸려 첫
+      키프레임(불투명)에 머문다 — 즉 **표시가 계속 남는다.** 폴백 브라우저에서도 같다.
+
       `animationName` 을 얻으려면 CSSAnimation 이 필요한데, 폴백이 도는 구형 브라우저에는
       그 전역이 없을 수 있다. 그래서 `instanceof` 가 아니라 단언 + optional chaining 이다 —
       속성이 없으면 `undefined` 가 되어 필터에서 조용히 빠진다.
@@ -110,7 +117,7 @@ export default function PlayballHero({ autoPlay = false }: { autoPlay?: boolean 
     const scrubbable = () =>
       el.getAnimations({ subtree: true }).filter((a) => {
         const name = (a as CSSAnimation).animationName
-        return name?.startsWith('pb-') === true && !/pb-(hand|rollk)/.test(name)
+        return name?.startsWith('pb-') === true && !/pb-(hand|rollk|cue)/.test(name)
       })
 
     // 동작 줄이기: 연출을 재생하지 않고 결과(로고)만 보여준다.
@@ -183,6 +190,38 @@ export default function PlayballHero({ autoPlay = false }: { autoPlay?: boolean 
         </div>
 
         <div className="pb-flash pb-a" />
+
+        {/*
+          스크롤 유도 표시 (S15P21A503-738).
+
+          🔴 **비로그인일 때만 그린다.** 로그인 상태는 `autoPlay` 라 무대가 `60dvh` 로 줄어
+          아래 설명 블록이 이미 첫 화면에 들어온다 — 굴리라고 할 이유가 없다.
+
+          🔴 **`pb-a` 로 스크롤에 묶는다.** 스크롤 이벤트를 새로 듣지 않는다. 조금만 굴려도
+          (`pb-cuefade` 의 6%) 사라져서, 신호를 받은 뒤에는 연출을 가리지 않는다.
+
+          🔴 **`z-index` 를 주지 않는다.** 무대 안의 마지막 형제라 문서 순서로 프레임 위에
+          온다. 숫자를 주면 헤더(100)와 층이 겹칠 수 있고, 0 과 100 사이에 쓸 토큰이 없다
+          (design-system §5 — `HeroPrompt` 가 `relative` 만 둔 것과 같은 이유).
+
+          `aria-hidden` 인 이유 — 조작 안내이지 내용이 아니다. 아래 설명 블록은 읽기
+          순서로 이미 닿으므로 스크린리더에게 "스크롤하세요" 는 할 일을 주지 않는다.
+
+          `pointer-events-none` 이 없으면 이 띠가 무대 하단의 클릭을 가로챈다.
+        */}
+        {autoPlay ? null : (
+          <div
+            aria-hidden="true"
+            className="pb-scrollcue pb-a pointer-events-none absolute inset-x-0 bottom-16 flex flex-col items-center gap-2"
+          >
+            <p className="text-h4 font-medium text-n-0">스크롤을 내려보세요!</p>
+            {/*
+              화살표도 `n-0` 다. 라임으로 칠하면 화면의 라임이 둘이 된다 — 이 랜딩에서
+              라임 면은 말풍선 선택지 하나뿐이다 (design-system §6 · §10).
+            */}
+            <span className="pb-cuearrow text-h1 leading-none text-n-0">↓</span>
+          </div>
+        )}
 
         {/*
           무대 아래쪽을 캔버스 색으로 풀어 준다. 스크롤이 멈춘 자리에 말풍선이 걸쳐 앉는데,

@@ -1,9 +1,7 @@
-import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
-import type { MyProfile } from '@/features/auth'
+import { useAuth } from '@/features/auth'
 
 /*
   버튼 두 모양. design-system §6 의 토큰 수준 제약을 따른다.
@@ -24,65 +22,6 @@ const PRIMARY_BUTTON = `${BUTTON_BASE} bg-lime text-navy hover:bg-lime-d1`
 const SECONDARY_BUTTON = `${BUTTON_BASE} border border-navy text-navy hover:bg-n-50`
 
 /**
- * 로그인 사용자의 잔액 한 줄.
- *
- * **프로필에서 읽는다.** 잔액 자원(`getMyBalance`)에는 마일리지가 없다 — `availableForBet`
- * 과 `availableForWithdraw` 둘뿐이다(`-434`). 두 화폐를 한 줄에 보여야 해서 프로필 쪽이다.
- *
- * **실패해도 화면을 죽이지 않는다.** 잔액은 랜딩의 곁가지고 버튼이 본체다. 못 읽으면
- * 이 줄만 사라진다 — 오류 문구를 랜딩 첫 화면에 띄우는 것보다 낫다. 정확한 잔액과
- * 그 실패 안내는 `/account` 가 맡는다.
- */
-function BalanceLine() {
-  const userId = useCurrentUserId()
-  const [profile, setProfile] = useState<MyProfile | null>(null)
-
-  useEffect(() => {
-    const controller = new AbortController()
-
-    void authAdapter
-      .getMyProfile(userId, controller.signal)
-      .then((value) => {
-        if (controller.signal.aborted) return
-        setProfile(value)
-      })
-      .catch(() => {
-        // 위 주석 참고 — 잔액 줄만 비운다.
-      })
-
-    return () => controller.abort()
-  }, [userId])
-
-  if (profile === null) return null
-
-  return (
-    <div className="flex flex-wrap gap-3">
-      <BalanceChip label="포인트" unit="P" value={profile.pointBalance} />
-      <BalanceChip label="마일리지" unit="M" value={profile.mileageBalance} />
-    </div>
-  )
-}
-
-/**
- * 잔액 칩 하나.
- *
- * **`bg-n-50`(가라앉은 면)인 이유** — 캔버스(`n-25`) 위에 놓이므로 흰 칩으로 만들면
- * 경계가 흐리다. 한 단계 진한 면이라야 떠 보인다.
- *
- * **라벨을 붙였다.** 전에는 "보유 12,000 P · 1,200 M" 한 줄이라 `P`·`M` 이 무엇의 약자인지
- * 알 수 없었다. 숫자는 `metric` 계열이다 (§7-5: 숫자를 heading 으로 키우지 않는다).
- */
-function BalanceChip({ label, unit, value }: { label: string; unit: string; value: string }) {
-  return (
-    <span className="inline-flex items-baseline gap-2 rounded-full border border-n-100 bg-n-50 px-5 py-2">
-      <span className="text-body-sm text-n-400">{label}</span>
-      <span className="text-metric-sm tabular-nums text-navy">{formatBalance(value)}</span>
-      <span className="text-body-sm text-n-400">{unit}</span>
-    </span>
-  )
-}
-
-/**
  * 로그인 여부로 갈리는 다음 행동.
  *
  * 🔴 **리다이렉트하지 않는다** (티켓 완료 기준). 로그인 사용자를 `/events` 로 튕기면
@@ -91,24 +30,34 @@ function BalanceChip({ label, unit, value }: { label: string; unit: string; valu
  * `status === 'loading'` 동안 버튼을 그리지 않는다. 헤더와 같은 이유다 — 비로그인용
  * "시작하기" 가 보였다가 "예측 보러가기" 로 바뀌면 새로고침마다 깜빡인다. 자리는
  * `min-h` 로 잡아 둬서 버튼이 나타날 때 아래 내용이 밀리지 않는다.
+ *
+ * ⚠️ **잔액 칩 줄을 걷어냈다** (S15P21A503-739). 전에는 로그인 상태에서 버튼 위에
+ * `포인트 14,250 P · 마일리지 0 M` 이 붙었고, 그것을 위해 이 컴포넌트가 `getMyProfile`
+ * 을 불렀다. 랜딩에 필요한 값이 아니고 **정확한 잔액은 `/account` 와 헤더가 맡는다** —
+ * 같은 값을 세 곳이 말하면 한 곳만 갱신되는 순간이 생긴다. 조회가 사라져 이 파일은
+ * 이제 **API 를 하나도 부르지 않는다.**
  */
 export default function LandingCta() {
   const { status, user } = useAuth()
 
   return (
-    <div className="flex min-h-32 flex-col items-start gap-4">
+    // 버튼 한 줄만 남았다. 잔액 칩이 있던 시절의 `min-h-32`(128px)는 그만큼 빈 자리였다.
+    <div className="flex min-h-16 flex-col items-start gap-4">
       {status === 'authenticated' && user !== null ? (
-        <>
-          <BalanceLine />
-          <div className="flex flex-wrap gap-3">
-            <Link className={PRIMARY_BUTTON} to={ROUTE_PATHS.events}>
-              오늘의 베팅 보러가기
-            </Link>
-            <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.myBets}>
-              내 베팅
-            </Link>
-          </div>
-        </>
+        <div className="flex flex-wrap gap-3">
+          <Link className={PRIMARY_BUTTON} to={ROUTE_PATHS.events}>
+            오늘의 베팅 보러가기
+          </Link>
+          {/*
+            `내 베팅`(3자)을 `내 베팅 확인하기`(8자)로 늘렸다 (S15P21A503-532). 옆 버튼이
+            `오늘의 베팅 보러가기` 라 혼자 명사로 끝나면 한 쌍으로 읽히지 않는다 —
+            비로그인 쌍(`가입하고 시작하기` / `오늘의 베팅 구경하기`)처럼 둘 다 동사로
+            맺는다. 헤더의 `내 베팅` 은 메뉴라 그대로 둔다.
+          */}
+          <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.myBets}>
+            내 베팅 확인하기
+          </Link>
+        </div>
       ) : null}
 
       {status === 'anonymous' ? (
