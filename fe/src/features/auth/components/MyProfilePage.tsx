@@ -9,6 +9,7 @@ import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
 import ProfileFieldRow, { ReadOnlyRow } from '@/features/auth/components/ProfileFieldRow'
 import {
+  EMAIL_MAX_LENGTH,
   formatPhoneNumber,
   NICKNAME_MAX_LENGTH,
   toSupportedTeam,
@@ -291,7 +292,9 @@ export default function MyProfilePage() {
             isLocked={editingField !== null}
             isSaving={isSaving}
             label="이메일"
-            maxLength={100}
+            // 🔴 길이만 공유한다 — 형식 검증은 여기 없다. 없는 것이 의도이고
+            // (S15P21A503-730 §4-2) S15P21A503-807 도 그대로 뒀다.
+            maxLength={EMAIL_MAX_LENGTH}
             onCancel={closeEditing}
             onEdit={() => openEditing('email')}
             onSave={(next) => void save({ email: next ?? '' })}
