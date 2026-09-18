@@ -739,3 +739,188 @@ describe('NftMintsService.submitSignature', () => {
     ).toBe(ERROR_CODES.NFT_MINT_SIGNATURE_INVALID);
   });
 });
+
+/**
+ * 되돌리기 (S15P21A503-762).
+ *
+ * ## 이 블록이 지키는 것
+ *
+ * **환불이 일어나는 조건과 일어나지 않는 조건.** `imageCid` 를 비우는 것이 1인 1민팅 잠금을
+ * 푸는 일이라, 조건 하나가 느슨해지면 이중 민팅이 된다.
+ */
+
+const SPENT = 1234n;
+
+/** 되돌릴 수 있는 행. `spentMileage` 를 상수와 다르게 둬 **스냅샷을 쓰는지** 본다. */
+const REVERTABLE: {
+  userId: bigint;
+  spentMileage: bigint | null;
+  pinataFileId: string | null;
+  status: string;
+} = {
+  userId: USER_ID,
+  spentMileage: SPENT,
+  pinataFileId: 'file-id-1',
+  status: 'MINTING',
+};
+
+function makeRevertPrisma(
+  row: Partial<typeof REVERTABLE> | null,
+  movedCount = 1,
+) {
+  const nftUpdateMany = jest.fn().mockResolvedValue({ count: movedCount });
+  const userUpdate = jest.fn().mockResolvedValue({});
+  const tx = {
+    nftMint: { updateMany: nftUpdateMany },
+    user: { update: userUpdate },
+  };
+
+  return {
+    nftUpdateMany,
+    userUpdate,
+    prisma: {
+      nftMint: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue(row === null ? null : { ...REVERTABLE, ...row }),
+      },
+      $transaction: jest.fn((cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+    },
+  };
+}
+
+describe('NftMintsService.revert', () => {
+  it('상태를 FAILED 로 내리고 관문을 풀고 이미지를 비운다', async () => {
+    const { prisma, nftUpdateMany } = makeRevertPrisma({});
+
+    await expect(
+      makeService(prisma as never, makePinata()).revert(MINT_ID),
+    ).resolves.toBe(true);
+
+    const [[args]] = nftUpdateMany.mock.calls as [
+      [{ data: Record<string, unknown> }],
+    ];
+    expect(args.data).toEqual({
+      status: 'FAILED',
+      imageCid: null,
+      pinataFileId: null,
+      generatedImage: null,
+    });
+  });
+
+  /**
+   * 🔴 비용 상수를 나중에 바꿔도 과거 차감액이 왜곡되지 않아야 한다. `spentMileage` 컬럼이
+   * 있는 이유가 이것이다 (ADR-0016 §결정 1).
+   */
+  it('🔴 상수가 아니라 행의 스냅샷을 환급한다', async () => {
+    const { prisma, userUpdate } = makeRevertPrisma({});
+
+    await makeService(prisma as never, makePinata()).revert(MINT_ID);
+
+    expect(userUpdate).toHaveBeenCalledWith({
+      where: { id: USER_ID },
+      data: { mileageBalance: { increment: SPENT } },
+    });
+    expect(SPENT).not.toBe(NFT_MINT_COST);
+  });
+
+  /**
+   * 🔴 조건이 안 맞으면 0행이고, 그때 환불도 일어나면 안 된다. 이것이 이중 환불을 막는
+   * 유일한 장치다.
+   */
+  it('🔴 0행이 갱신되면 환불하지 않는다', async () => {
+    const { prisma, userUpdate } = makeRevertPrisma({}, 0);
+
+    await expect(
+      makeService(prisma as never, makePinata()).revert(MINT_ID),
+    ).resolves.toBe(false);
+    expect(userUpdate).not.toHaveBeenCalled();
+  });
+
+  it('MINTING 이 아닌 행은 건드리지 않는다', async () => {
+    const { prisma, nftUpdateMany } = makeRevertPrisma({ status: 'MINTED' });
+
+    await expect(
+      makeService(prisma as never, makePinata()).revert(MINT_ID),
+    ).resolves.toBe(false);
+    expect(nftUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('행이 없으면 건드리지 않는다', async () => {
+    const { prisma, nftUpdateMany } = makeRevertPrisma(null);
+
+    await expect(
+      makeService(prisma as never, makePinata()).revert(MINT_ID),
+    ).resolves.toBe(false);
+    expect(nftUpdateMany).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 관문이 `spentMileage` 와 `imageCid` 를 함께 쓰므로 만들어질 수 없는 행이다. 그래도
+   * **0 으로 치환하지 않는다** — 조용히 넘어가면 원인을 영영 모른다.
+   */
+  it('환불액이 비어 있으면 되돌리지 않는다', async () => {
+    const { prisma, nftUpdateMany } = makeRevertPrisma({ spentMileage: null });
+
+    await expect(
+      makeService(prisma as never, makePinata()).revert(MINT_ID),
+    ).resolves.toBe(false);
+    expect(nftUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('requireUnsigned 면 where 에 mintSignature: null 을 싣는다', async () => {
+    const { prisma, nftUpdateMany } = makeRevertPrisma({});
+
+    await makeService(prisma as never, makePinata()).revert(MINT_ID, {
+      requireUnsigned: true,
+    });
+
+    const [[args]] = nftUpdateMany.mock.calls as [
+      [{ where: Record<string, unknown> }],
+    ];
+    expect(args.where).toMatchObject({ mintSignature: null });
+  });
+
+  it('기본값이면 mintSignature 조건을 싣지 않는다', async () => {
+    const { prisma, nftUpdateMany } = makeRevertPrisma({});
+
+    await makeService(prisma as never, makePinata()).revert(MINT_ID);
+
+    const [[args]] = nftUpdateMany.mock.calls as [
+      [{ where: Record<string, unknown> }],
+    ];
+    expect(args.where).not.toHaveProperty('mintSignature');
+  });
+
+  /**
+   * 🔴 `pinataFileId` 를 트랜잭션 안에서 비우므로, 그 전에 읽어 두지 않으면 삭제할 인자를
+   * 잃는다 — CID 로는 Pinata 파일을 지울 수 없다.
+   */
+  it('🔴 비우기 전에 읽어 둔 파일 id 로 핀을 뗀다', async () => {
+    const { prisma } = makeRevertPrisma({});
+    const pinata = makePinata();
+
+    await makeService(prisma as never, pinata).revert(MINT_ID);
+
+    expect(pinata.remove).toHaveBeenCalledWith('file-id-1');
+  });
+
+  it('unpin 이 실패해도 되돌리기는 성립한다 — best-effort 다', async () => {
+    const { prisma } = makeRevertPrisma({});
+    const pinata = makePinata();
+    pinata.remove.mockRejectedValue(new Error('pinata down'));
+
+    await expect(
+      makeService(prisma as never, pinata).revert(MINT_ID),
+    ).resolves.toBe(true);
+  });
+
+  it('되돌리지 못했으면 핀을 떼지 않는다', async () => {
+    const { prisma } = makeRevertPrisma({}, 0);
+    const pinata = makePinata();
+
+    await makeService(prisma as never, pinata).revert(MINT_ID);
+
+    expect(pinata.remove).not.toHaveBeenCalled();
+  });
+});

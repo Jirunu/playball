@@ -37,6 +37,7 @@ import {
 const GENERATING = NFT_MINT_STATUSES[0];
 const DECIDING = NFT_MINT_STATUSES[1];
 const MINTING = NFT_MINT_STATUSES[2];
+const FAILED = NFT_MINT_STATUSES[4];
 
 const MS_PER_MINUTE = 60_000;
 
@@ -264,6 +265,126 @@ export class NftMintsService {
     }
 
     return this.findStatus(userId);
+  }
+
+  /**
+   * 발행을 되돌린다 — 상태를 `FAILED` 로 내리고 마일리지를 돌려주고 관문을 푼다
+   * (S15P21A503-762).
+   *
+   * ## 🔴 `imageCid` 를 비우는 것이 이 메서드의 핵심이다
+   *
+   * 그 칸이 채워져 있는 동안 부분 유니크 인덱스가 **그 사용자의 재발행을 막는다.** 비우지
+   * 않으면 *"마일리지는 돌려받았는데 NFT 는 영영 못 만드는"* 사용자가 생긴다
+   * ([ADR-0016](../../../docs/adr/0016-nft-mint-mileage-deduction.md) §결정 3).
+   *
+   * 🔴 **그 안전성은 호출부의 판정이 엄격한지에 전적으로 달려 있다.** 체인에 갔는지 모르는
+   * 행을 되돌리면 늦게 성공한 민팅과 겹쳐 진짜 이중 민팅이 된다.
+   *
+   * ## 환불액은 상수가 아니라 스냅샷이다
+   *
+   * 행의 `spentMileage` 를 쓴다. 비용 상수를 나중에 바꿔도 과거 차감액이 왜곡되지 않게
+   * 하려고 그 칸을 둔 것이다(ADR-0016 §결정 1).
+   *
+   * ## 조건이 곧 이중 환불 방어다
+   *
+   * `updateMany` 의 `where` 에 `status`·`imageCid` 를 실어 **낙관적 잠금**으로 쓴다. 조건이
+   * 안 맞으면 0행이고, 그때 트랜잭션을 통째로 되감아 환불도 일어나지 않는다.
+   *
+   * @param mintId 되돌릴 발행 행
+   * @param options `requireUnsigned` 면 **서명이 아직 없는 행만** 되돌린다 (유기 행 회수용)
+   * @returns 실제로 되돌렸으면 true. 조건이 안 맞아 건너뛰었으면 false
+   */
+  async revert(
+    mintId: bigint,
+    options: { requireUnsigned?: boolean } = {},
+  ): Promise<boolean> {
+    // 🔴 `pinataFileId` 를 **비우기 전에** 읽어 둔다. 트랜잭션 안에서 지우면 그 뒤의
+    //    `remove` 가 부를 인자를 잃는다 — CID 로는 Pinata 파일을 지울 수 없다.
+    const row = await this.prisma.nftMint.findUnique({
+      where: { id: mintId },
+      select: {
+        userId: true,
+        spentMileage: true,
+        pinataFileId: true,
+        status: true,
+      },
+    });
+
+    if (row === null || row.status !== MINTING) return false;
+
+    if (row.spentMileage === null) {
+      // 관문이 `spentMileage` 와 `imageCid` 를 한 트랜잭션에서 함께 쓰므로 만들어질 수 없는
+      // 행이다. 그래도 컬럼이 nullable 이라 분기가 필요하다. **0 으로 치환하지 않는다** —
+      // 조용히 넘어가면 원인을 영영 모른다.
+      this.logger.error(
+        `환불액이 비어 있어 되돌리지 않는다 — nftMintId=${mintId.toString()}`,
+      );
+      return false;
+    }
+
+    const refund = row.spentMileage;
+    const reverted = await this.prisma.$transaction(async (tx) => {
+      const moved = await tx.nftMint.updateMany({
+        where: {
+          id: mintId,
+          status: MINTING,
+          imageCid: { not: null },
+          // 유기 행 회수는 **서명이 들어오기 전에만** 유효하다. 9분 59초에 서명이 제출되고
+          // 10분에 배치가 집는 경합을 이 조건이 막는다 — 서명 제출은 상태를 바꾸지 않으므로
+          // `status` 조건만으로는 걸리지 않는다.
+          ...(options.requireUnsigned === true ? { mintSignature: null } : {}),
+        },
+        data: {
+          status: FAILED,
+          imageCid: null,
+          pinataFileId: null,
+          // 핀도 떼므로 DB 에 남길 이유가 없다. ⚠️ 다시 발행하려면 AI 생성부터다.
+          generatedImage: null,
+        },
+      });
+
+      if (moved.count === 0) return false;
+
+      await tx.user.update({
+        where: { id: row.userId },
+        data: { mileageBalance: { increment: refund } },
+      });
+
+      return true;
+    });
+
+    if (!reverted) return false;
+
+    // 🔴 트랜잭션 **밖**이고 best-effort 다 (ADR-0016 §결정 3 · 완료 기준 3).
+    if (row.pinataFileId !== null) {
+      await this.unpin(row.pinataFileId, '되돌림 후');
+    }
+
+    this.logger.log(
+      `발행 되돌림 — nftMintId=${mintId.toString()} 환급 ${refund.toString()} MLG`,
+    );
+
+    return true;
+  }
+
+  /**
+   * 핀을 뗀다. **실패해도 무시한다.**
+   *
+   * `unpin` 은 회수가 아니라 우리 핀을 떼는 것뿐이고(`pinata_integration.md` §4), 목적은
+   * 파일 수 한도(500개) 관리다. 실패가 관문 오류를 덮거나 환불을 되돌릴 이유가 되지 않는다 —
+   * 사용자가 받아야 할 것은 *"왜 실패했나"* 이지 *"정리에 실패했다"* 가 아니다.
+   *
+   * @param fileId Pinata 파일 id. ⚠️ **CID 로는 지울 수 없다**
+   * @param context 로그에 남길 상황 설명
+   */
+  private async unpin(fileId: string, context: string): Promise<void> {
+    try {
+      await this.pinata.remove(fileId);
+    } catch (error) {
+      this.logger.warn(
+        `${context} 핀 정리 실패 — 파일이 Pinata 에 남는다. id=${fileId} ${String(error)}`,
+      );
+    }
   }
 
   /**
@@ -577,12 +698,6 @@ export class NftMintsService {
    * 알리고 운영이 처리할 문제다.
    */
   private async cleanUp(pinned: PinnedFile): Promise<void> {
-    try {
-      await this.pinata.remove(pinned.id);
-    } catch (error) {
-      this.logger.warn(
-        `관문 실패 후 정리 실패 — 파일이 Pinata 에 남는다. id=${pinned.id} cid=${pinned.cid} ${String(error)}`,
-      );
-    }
+    await this.unpin(pinned.id, `관문 실패 후 (cid=${pinned.cid})`);
   }
 }
