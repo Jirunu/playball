@@ -33,6 +33,7 @@ const KEY_B =
 
 const ADDRESS_A = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
 const ADDRESS_B = '0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512';
+const ADDRESS_C = '0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9';
 
 /** 어댑터와 무관하게 항상 필수인 값. 값이 늘면 여기도 늘어난다. */
 const BASE = {
@@ -53,6 +54,7 @@ const RPC = {
   CHAIN_RPC_URL: 'http://127.0.0.1:8545',
   CHAIN_MARKET_ADDRESS: ADDRESS_A,
   CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_B,
+  CHAIN_PLAYER_CARD_ADDRESS: ADDRESS_C,
   CHAIN_ADMIN_PRIVATE_KEY: KEY_A,
   CHAIN_RELAYER_PRIVATE_KEY: KEY_B,
 };
@@ -100,17 +102,22 @@ describe('envSchema', () => {
     });
 
     /**
-     * 주소 둘은 함께 요구한다. 하나만 있으면 그쪽 로그만 들어와 **반쪽짜리 화면**이 된다
+     * 주소 셋은 함께 요구한다. 하나만 빠져도 그쪽 로그가 안 들어와 **반쪽짜리 화면**이 된다
      * (S15P21A503-157 이 커서를 주소마다 나눴다).
+     *
+     * `CHAIN_PLAYER_CARD_ADDRESS` 는 S15P21A503-756 에서 합류했다. 그전에는 **스키마에 키가
+     * 없어 `.env` 에 적어도 조용히 버려졌다** — "넣었는데 왜 안 되지" 를 부팅 실패로 바꾼 것이
+     * 이 줄이다.
      */
-    it.each([['CHAIN_MARKET_ADDRESS'], ['CHAIN_POINT_TOKEN_ADDRESS']])(
-      '%s 만 빠져도 거부한다',
-      (key) => {
-        expect(() => envSchema.parse(without(RPC, key))).toThrow(
-          /CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS/,
-        );
-      },
-    );
+    it.each([
+      ['CHAIN_MARKET_ADDRESS'],
+      ['CHAIN_POINT_TOKEN_ADDRESS'],
+      ['CHAIN_PLAYER_CARD_ADDRESS'],
+    ])('%s 만 빠져도 거부한다', (key) => {
+      expect(() => envSchema.parse(without(RPC, key))).toThrow(
+        /CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS와 CHAIN_PLAYER_CARD_ADDRESS/,
+      );
+    });
 
     it('mock 이면 체인 값이 없어도 요구하지 않는다', () => {
       expect(() => envSchema.parse(MOCK)).not.toThrow();
@@ -121,10 +128,18 @@ describe('envSchema', () => {
    * **이 블록이 이 파일의 핵심이다.** 셋 다 지워도 기존 230건이 전부 통과했다.
    */
   describe('서로 달라야 하는 것', () => {
-    it('두 주소가 같으면 거부한다 — 커서 두 행이 서로를 덮어쓴다', () => {
-      expect(() =>
-        envSchema.parse({ ...RPC, CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_A }),
-      ).toThrow(/서로 달라야 합니다/);
+    /**
+     * 셋으로 늘며 **검사할 쌍도 셋이 됐다** (S15P21A503-756). 어느 쌍이 겹치든 커서 두 행이
+     * 서로를 덮어써 한쪽 로그가 사라지므로, 쌍을 하나씩 전부 본다.
+     */
+    it.each([
+      ['market = token', { CHAIN_POINT_TOKEN_ADDRESS: ADDRESS_A }],
+      ['market = playerCard', { CHAIN_PLAYER_CARD_ADDRESS: ADDRESS_A }],
+      ['token = playerCard', { CHAIN_PLAYER_CARD_ADDRESS: ADDRESS_B }],
+    ])('%s 이면 거부한다 — 커서 두 행이 서로를 덮어쓴다', (_name, override) => {
+      expect(() => envSchema.parse({ ...RPC, ...override })).toThrow(
+        /서로 달라야 합니다/,
+      );
     });
 
     /**

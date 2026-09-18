@@ -48,6 +48,8 @@ describe('잔액 대사 도구 (통합)', () => {
           CHAIN_RPC_URL: 'http://127.0.0.1:8545',
           CHAIN_MARKET_ADDRESS: `0x${'1'.repeat(40)}`,
           CHAIN_POINT_TOKEN_ADDRESS: `0x${'2'.repeat(40)}`,
+          // rpc 일 때 env 검증이 요구하는 세 번째 감시 주소 (S15P21A503-756).
+          CHAIN_PLAYER_CARD_ADDRESS: `0x${'5'.repeat(40)}`,
           CHAIN_ADMIN_PRIVATE_KEY: `0x${'3'.repeat(64)}`,
           CHAIN_RELAYER_PRIVATE_KEY: `0x${'4'.repeat(64)}`,
         }),

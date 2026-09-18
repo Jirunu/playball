@@ -135,6 +135,18 @@ export const envSchema = z
       .string()
       .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
+    /**
+     * PlayerCard(카드 NFT) 컨트랙트 주소 — **인덱서의 세 번째 감시 주소**
+     * (S15P21A503-756, `docs/adr/0015-player-card-contract.md` §뒤따르는 결정).
+     *
+     * 🔴 **이 키가 없던 동안 `.env` 의 같은 이름 줄은 조용히 버려졌다.** zod 가 모르는 키라
+     * 파싱 결과에서 사라지고, 감시 목록에도 없어 `eth_getLogs` 대상이 아니었다 — 넣은 사람
+     * 입장에서는 값이 있는데 아무 일도 안 일어난다. 위 둘과 같이 rpc 필수로 두는 이유가 그것이다.
+     */
+    CHAIN_PLAYER_CARD_ADDRESS: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
+      .optional(),
     /** 관리자 전송용 계정 개인키 (이벤트 생성, 정산, 취소 및 포인트 충전 민팅 트랜잭션 서명) */
     CHAIN_ADMIN_PRIVATE_KEY: z
       .string()
@@ -596,30 +608,48 @@ export const envSchema = z
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
   })
-  // RPC 모드일 때 마켓 및 포인트토큰 컨트랙트 주소 필수 검증
+  // RPC 모드일 때 감시 대상 세 컨트랙트 주소 필수 검증 (S15P21A503-756 에서 PlayerCard 추가)
   .refine(
     (e) =>
       e.CHAIN_ADAPTER !== 'rpc' ||
-      (!!e.CHAIN_MARKET_ADDRESS && !!e.CHAIN_POINT_TOKEN_ADDRESS),
+      (!!e.CHAIN_MARKET_ADDRESS &&
+        !!e.CHAIN_POINT_TOKEN_ADDRESS &&
+        !!e.CHAIN_PLAYER_CARD_ADDRESS),
     {
       message:
-        'CHAIN_ADAPTER=rpc이면 CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS가 필수',
+        'CHAIN_ADAPTER=rpc이면 CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS와 ' +
+        'CHAIN_PLAYER_CARD_ADDRESS가 필수',
     },
   )
   // RPC 모드일 때 관리자 트랜잭션 서명용 개인키 필수 검증
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_ADMIN_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_ADMIN_PRIVATE_KEY가 필수',
   })
-  // 마켓과 포인트토큰 주소 중복 방지 (독립 인덱서 커서 유지)
+  // 감시 주소 중복 방지 (독립 인덱서 커서 유지)
+  //
+  // 🔴 주소가 셋이 되며 **검사할 쌍도 셋이 됐다** (S15P21A503-756). 커서 id 가
+  // `chainId:주소`(`indexer.service.ts` 의 `cursorKey`)라, 어느 두 주소가 같든 두 커서 행이
+  // 서로를 덮어써 **한쪽 로그가 조용히 사라진다.** 쌍을 하나씩 나열하면 네 번째 주소가
+  // 생길 때 빠뜨리기 쉬워, 있는 주소를 모아 중복 유무만 본다.
+  //
+  // 비교 전에 소문자로 정규화한다 — 체크섬 표기만 다른 같은 주소를 통과시키면
+  // 커서 id 는 여전히 충돌한다.
   .refine(
-    (e) =>
-      !e.CHAIN_MARKET_ADDRESS ||
-      !e.CHAIN_POINT_TOKEN_ADDRESS ||
-      e.CHAIN_MARKET_ADDRESS.toLowerCase() !==
-        e.CHAIN_POINT_TOKEN_ADDRESS.toLowerCase(),
+    (e) => {
+      const addresses = [
+        e.CHAIN_MARKET_ADDRESS,
+        e.CHAIN_POINT_TOKEN_ADDRESS,
+        e.CHAIN_PLAYER_CARD_ADDRESS,
+      ]
+        .filter((address): address is string => !!address)
+        .map((address) => address.toLowerCase());
+
+      return new Set(addresses).size === addresses.length;
+    },
     {
       message:
-        'CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS는 서로 달라야 합니다',
+        'CHAIN_MARKET_ADDRESS와 CHAIN_POINT_TOKEN_ADDRESS와 CHAIN_PLAYER_CARD_ADDRESS는 ' +
+        '서로 달라야 합니다',
     },
   )
   // RPC 모드일 때 릴레이어 배치 서명용 개인키 필수 검증

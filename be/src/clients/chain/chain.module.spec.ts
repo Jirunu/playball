@@ -41,6 +41,7 @@ const HARDHAT_KEY_B =
 
 const MARKET = '0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512';
 const TOKEN = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
+const PLAYER_CARD = '0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9';
 
 /** envSchema 의 무조건 필수 항목. admin-tx.module.spec.ts 와 같은 값을 쓴다. */
 const BASE = {
@@ -58,6 +59,7 @@ const RPC = {
   CHAIN_RPC_URL: 'http://127.0.0.1:8545',
   CHAIN_MARKET_ADDRESS: MARKET,
   CHAIN_POINT_TOKEN_ADDRESS: TOKEN,
+  CHAIN_PLAYER_CARD_ADDRESS: PLAYER_CARD,
   CHAIN_ADMIN_PRIVATE_KEY: HARDHAT_KEY_A,
   CHAIN_RELAYER_PRIVATE_KEY: HARDHAT_KEY_B,
 };
@@ -90,12 +92,18 @@ describe('ChainModule 배선', () => {
       expect(port).toBeInstanceOf(MockChainAdapter);
     });
 
-    it('가짜 주소 둘을 준다 — 목 어댑터가 주소로 필터링하므로 값이 있어야 한다', async () => {
+    /**
+     * 🔴 **rpc 와 개수가 같아야 한다** (S15P21A503-756). 목에만 `playerCard` 가 없으면
+     * 로컬(`CHAIN_ADAPTER=mock`)에서 NFT 경로가 영영 돌지 않는데 **에러도 안 난다** —
+     * 이 파일이 겨냥한 실패와 같은 모양이다.
+     */
+    it('가짜 주소 셋을 준다 — 목 어댑터가 주소로 필터링하므로 값이 있어야 한다', async () => {
       const { addresses } = await resolve({ ...BASE, CHAIN_ADAPTER: 'mock' });
 
       expect(addresses).toEqual([
         { label: 'market', address: 'mock-market' },
         { label: 'token', address: 'mock-token' },
+        { label: 'playerCard', address: 'mock-player-card' },
       ]);
     });
 
@@ -113,12 +121,13 @@ describe('ChainModule 배선', () => {
       expect(port).toBeInstanceOf(RpcChainAdapter);
     });
 
-    it('env 의 두 주소를 market·token 순서로 준다', async () => {
+    it('env 의 세 주소를 market·token·playerCard 순서로 준다', async () => {
       const { addresses } = await resolve(RPC);
 
       expect(addresses).toEqual([
         { label: 'market', address: MARKET },
         { label: 'token', address: TOKEN },
+        { label: 'playerCard', address: PLAYER_CARD },
       ]);
     });
 
@@ -130,11 +139,13 @@ describe('ChainModule 배선', () => {
       const { addresses } = await resolve({
         ...RPC,
         CHAIN_MARKET_ADDRESS: TOKEN,
-        CHAIN_POINT_TOKEN_ADDRESS: MARKET,
+        CHAIN_POINT_TOKEN_ADDRESS: PLAYER_CARD,
+        CHAIN_PLAYER_CARD_ADDRESS: MARKET,
       });
 
       expect(addresses[0]).toEqual({ label: 'market', address: TOKEN });
-      expect(addresses[1]).toEqual({ label: 'token', address: MARKET });
+      expect(addresses[1]).toEqual({ label: 'token', address: PLAYER_CARD });
+      expect(addresses[2]).toEqual({ label: 'playerCard', address: MARKET });
     });
 
     // 값이 빠지면 envSchema refine 이 먼저 걸러낸다. 모듈 안의 throw 는 그 뒤의 방어선이라
@@ -143,6 +154,7 @@ describe('ChainModule 배선', () => {
     it.each([
       ['CHAIN_RPC_URL', /CHAIN_RPC_URL/],
       ['CHAIN_MARKET_ADDRESS', /CHAIN_MARKET_ADDRESS/],
+      ['CHAIN_PLAYER_CARD_ADDRESS', /CHAIN_PLAYER_CARD_ADDRESS/],
     ])('%s 가 없으면 부팅이 실패한다', async (key, pattern) => {
       const broken: Record<string, string> = { ...RPC };
       delete broken[key];

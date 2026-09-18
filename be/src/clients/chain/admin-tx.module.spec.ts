@@ -23,11 +23,14 @@ const BASE = {
   JWT_SECRET: 'test-only-jwt-secret-not-a-real-value-do-not-reuse',
 };
 
-// 인덱서가 읽는 쪽. S15P21A503-157 이 주소를 둘로 나눠서, rpc 일 때 둘 다 필요하다.
+// 인덱서가 읽는 쪽. S15P21A503-157 이 주소를 둘로 나눴고 S15P21A503-756 이 PlayerCard 를
+// 더해, rpc 일 때 셋 다 필요하다. 이 모듈은 쓰기 전용이라 읽기 주소를 쓰지 않지만
+// env 검증이 요구한다 — 관리자·릴레이어 키를 함께 넣는 것과 같은 이유다.
 const RPC_READ = {
   CHAIN_ADAPTER: 'rpc',
   CHAIN_RPC_URL: 'http://127.0.0.1:8545',
   CHAIN_POINT_TOKEN_ADDRESS: '0x5FbDB2315678afecb367f032d93F642f64180aa3',
+  CHAIN_PLAYER_CARD_ADDRESS: '0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9',
 };
 
 const RPC_WRITE = {
