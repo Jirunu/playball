@@ -229,7 +229,7 @@ describe('베팅 이벤트 생성 (통합)', () => {
     const row = rows[0];
     // ★ 이 워커가 존재하는 이유 (S15P21A503-488).
     expect(row?.gameId).toBe(gameId);
-    expect(row?.title).toBe(`9/11 ${AWAY_TEAM} vs ${HOME_TEAM}`);
+    expect(row?.title).toBe(`${AWAY_TEAM} vs ${HOME_TEAM}`);
     expect(row?.category).toBe('KBO');
     expect(JSON.parse(row?.labels ?? '[]')).toEqual([AWAY_TEAM, HOME_TEAM]);
     // 전송 뒤에 기록한다. 결합되지 못한 대기 줄의 유일한 추적 단서다 (S15P21A503-271).
