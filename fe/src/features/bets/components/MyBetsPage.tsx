@@ -22,6 +22,8 @@ import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
   ⚠️ 소비처가 **둘**이 되면 `game-info` 처럼 재수출 파일로 모은다. 지금은 하나다.
 */
 import { teamColorOf } from '@/features/betting-events/lib/teamColor'
+// 수령 상태의 문구·색. 주인은 `features/claims` 다 (위 주석 참고, S15P21A503-736).
+import { CLAIM_STATUS_LABELS, CLAIM_STATUS_STYLES } from '@/features/claims'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 // ClaimStatus 의 정의는 features/claims 에 있고, model/types 가 재수출한다.
 import type {
@@ -178,25 +180,14 @@ const DOT_TOOLTIP =
 const DOT_TOGGLE =
   'mx-auto flex size-8 items-center justify-center rounded-full text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy'
 
-const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
-  PENDING_SETTLEMENT: '결과 대기 중',
-  CLAIMABLE: '수령 가능',
-  // 접수됐지만 아직 안 보냈다 (S15P21A503-693). 사용자에게는 둘 다 "처리 중" 이다 —
-  // 큐에 있는지 체인에 있는지는 알 필요가 없고, 기다리라는 뜻은 같다.
-  ACCEPTED: '수령 처리 중',
-  CLAIMING: '수령 처리 중',
-  CLAIMED: '수령 완료',
-  NOTHING_TO_CLAIM: '수령할 금액 없음',
-}
+/*
+  수령 상태의 문구·색은 **`features/claims` 가 주인이다** (S15P21A503-736). 여기 있던 두 맵을
+  그 feature 의 `lib/claimStatus.ts` 로 옮겼다 — 수령 화면(`ClaimPage`)이 같은 칩을 써야 하고,
+  두 곳에 적어 두면 한쪽만 고쳐지는 날 같은 상태가 화면마다 다른 이름으로 나온다.
 
-const CLAIM_STATUS_STYLES: Record<ClaimStatus, string> = {
-  PENDING_SETTLEMENT: 'bg-pending-bg text-pending',
-  CLAIMABLE: 'bg-info-bg text-info',
-  ACCEPTED: 'bg-pending-bg text-pending',
-  CLAIMING: 'bg-pending-bg text-pending',
-  CLAIMED: 'bg-success-bg text-success',
-  NOTHING_TO_CLAIM: 'bg-n-50 text-n-500',
-}
+  방향이 이쪽인 이유는 `ClaimStatus` 의 정의가 `features/claims` 에 있기 때문이다 — 반대로
+  두면 `claims → bets` 순환이 된다. import 는 아래 `@/features/claims` 줄에 있다.
+*/
 
 /**
  * 상태 배지.

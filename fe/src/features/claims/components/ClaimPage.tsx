@@ -12,6 +12,8 @@ import {
   useWalletBinding,
 } from '@/features/auth'
 import { claimsAdapter } from '@/features/claims/adapters/claimsAdapter'
+// 상태 칩의 문구·색. 내 참가 내역의 모서리 칩과 **같은 맵**이다 (S15P21A503-736).
+import { CLAIM_STATUS_LABELS, CLAIM_STATUS_STYLES } from '@/features/claims/lib/claimStatus'
 import { formatPoint } from '@/features/claims/lib/formatPoint'
 import { toSubmitRequest } from '@/features/claims/lib/toSubmitRequest'
 import type { MyClaim } from '@/features/claims/model/types'
@@ -81,7 +83,7 @@ type SubmitFailure = {
 }
 
 function toSubmitFailure(cause: unknown): SubmitFailure {
-  const view = toErrorView(cause, '수령을 접수하지 못했습니다.')
+  const view = toErrorView(cause, '수령을 접수하지 못했어요.')
   const code = cause instanceof ApiError ? cause.code : undefined
   const status = cause instanceof ApiError ? cause.status : undefined
 
@@ -99,9 +101,7 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
 }
 
 type LoadState =
-  | { kind: 'loading' }
-  | { kind: 'error'; error: ErrorView }
-  | { kind: 'ready'; claim: MyClaim }
+  { kind: 'loading' } | { kind: 'error'; error: ErrorView } | { kind: 'ready'; claim: MyClaim }
 
 export default function ClaimPage() {
   const { user } = useAuth()
@@ -137,8 +137,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
   const claim = state.kind === 'ready' ? state.claim : null
   // 🔴 `ACCEPTED`(접수됐지만 아직 안 보냄)를 함께 본다 (S15P21A503-693). 큐 전환으로
   // 생긴 구간이라, 빼면 배출을 기다리는 동안 폴링이 멈추고 사용자가 버튼을 다시 누른다.
-  const isClaiming =
-    claim?.claimStatus === 'CLAIMING' || claim?.claimStatus === 'ACCEPTED'
+  const isClaiming = claim?.claimStatus === 'CLAIMING' || claim?.claimStatus === 'ACCEPTED'
 
   const load = useCallback(
     (signal?: AbortSignal) =>
@@ -149,7 +148,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
         },
         (cause: unknown) => {
           if (signal?.aborted === true) return
-          setState({ kind: 'error', error: toErrorView(cause, '수령 정보를 불러오지 못했습니다.') })
+          setState({ kind: 'error', error: toErrorView(cause, '수령 정보를 불러오지 못했어요.') })
         },
       ),
     [userId, eventId],
@@ -296,7 +295,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
   }
 
   if (state.kind === 'loading') {
-    return <p className="text-body text-n-400">불러오는 중입니다…</p>
+    return <p className="text-body text-n-400">불러오는 중이에요…</p>
   }
 
   if (state.kind === 'error') {
@@ -318,6 +317,8 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
   const current = state.claim
   const failure = submit.kind === 'failed' ? submit.failure : null
   const isRefund = current.eventStatus === 'CANCELLED'
+  // 서명이 남아 있는 상태에서만 지갑 카드를 보여준다 (아래 쓰는 자리의 주석 참고).
+  const showWalletCard = current.claimStatus === 'CLAIMABLE'
 
   const busyLabel =
     submit.kind === 'issuing'
@@ -335,47 +336,87 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
         <p className="mt-2 text-body break-words text-n-400">{current.eventTitle}</p>
       </div>
 
-      {/* 좁은 화면에서는 한 칸으로 떨어뜨린다 (베팅·인출 화면과 같은 규칙). */}
+      {/*
+        좁은 화면에서는 한 칸으로 떨어뜨린다 (베팅·인출 화면과 같은 규칙).
+
+        🔴 **지갑 카드가 없으면 본문이 세 칸을 다 쓴다** (S15P21A503-736). 카드를 숨기면서
+        `md:col-span-2` 를 그대로 두면 오른쪽 한 칸이 빈 채로 남는다.
+      */}
       <div className="grid gap-6 md:grid-cols-3">
-        <div className={`${CARD} md:col-span-2`} role="status">
-          <dl>
+        <div
+          className={`${CARD} ${showWalletCard ? 'md:col-span-2' : 'md:col-span-3'}`}
+          role="status"
+        >
+          {/*
+            🔴 **상태 칩 + 금액이 카드 머리다** (S15P21A503-736).
+
+            그전에는 `<dl>` 네 줄(선택지 · 건 금액 · 수령 배당 · 현재 포인트)이 구분선만으로
+            나열돼 있었고, 이 화면에 온 이유인 **수령 금액이 세 번째 줄**이었다. 상태를 말하는
+            곳도 `h1` 문구 하나뿐이어서 네 상태가 흰 카드에 검은 글씨로 똑같아 보였다.
+
+            결론(상태·금액)을 위로, 근거(선택지·건 금액·현재 포인트)를 아래로 — 내 참가 내역
+            카드가 `-734` 에서 같은 순서로 바뀌었다.
+
+            **칩은 목록 카드와 같은 맵을 쓴다** (`features/claims/lib/claimStatus.ts`). 거기서
+            눌러 들어온 화면이라 같은 상태가 같은 색이어야 이어진다.
+          */}
+          <span
+            className={`inline-flex rounded-full px-3 py-1 text-body-sm font-medium ${CLAIM_STATUS_STYLES[current.claimStatus]}`}
+          >
+            {CLAIM_STATUS_LABELS[current.claimStatus]}
+          </span>
+
+          {/*
+            🔴 **라벨이 금액 위다** (사용자 결정). 낭독기가 `2,375 P` 를 맥락 없이 먼저 읽지
+            않게 하고, `<dl>` 의 `dt → dd` 순서와도 어긋나지 않는다.
+
+            `(예정)` 은 받을 것이 아직 남아 있을 때만 붙는다. 미적중(0 P)에 붙이면 앞으로
+            들어올 돈이 있다는 뜻이 되고, 정산 전에는 금액 자리가 이미 그 말을 한다.
+          */}
+          <dl className="mt-4">
+            <dt className="text-body-sm text-n-400">
+              {isRefund ? '환불 원금' : '수령 배당'}
+              {current.claimStatus === 'CLAIMABLE' ||
+              current.claimStatus === 'ACCEPTED' ||
+              current.claimStatus === 'CLAIMING'
+                ? ' (예정)'
+                : ''}
+            </dt>
+            <dd className="mt-1">
+              {/*
+                🔴 payoutAmount 가 null 이면 금액을 만들어 내지 않는다. "0 P" 라고 쓰면 정산 전
+                경기가 "받을 것 없음" 으로 보인다 — 서버가 둘을 구분해 주는 이유다. 그때는
+                **큰 글씨 자리를 비우고** 문장으로만 말한다.
+              */}
+              {current.payoutAmount === null ? (
+                <span className="text-body text-n-400">아직 정해지지 않았어요</span>
+              ) : (
+                <>
+                  {/*
+                    목록 카드가 `text-metric-md`(24px)였으니 전용 화면은 한 단계 크다
+                    (`text-metric-lg`, 32px) — 같은 값을 보러 들어온 화면에서 위계가 뒤집히면
+                    안 된다.
+                  */}
+                  <span className="text-metric-lg tabular-nums">
+                    {formatPoint(current.payoutAmount)}
+                  </span>{' '}
+                  P
+                </>
+              )}
+            </dd>
+          </dl>
+
+          <p className="mt-4 text-body break-words">{describe(current, { isDelayed, isRefund })}</p>
+
+          {/* 근거 줄. 결론을 읽은 뒤에 보는 값들이라 구분선 위로 내렸다. */}
+          <dl className="mt-6 border-t border-n-100">
             <div className="border-b border-n-100 py-3">
               <dt className="text-body-sm text-n-400">내가 건 선택지</dt>
               <dd className="mt-1 break-words">{current.optionLabel}</dd>
             </div>
-            <div className="border-b border-n-100 py-3">
+            <div className={balance === null ? 'py-3' : 'border-b border-n-100 py-3'}>
               <dt className="text-body-sm text-n-400">건 금액</dt>
               <dd className="mt-1 tabular-nums">{formatPoint(current.amount)} P</dd>
-            </div>
-            <div className={balance === null ? 'py-3' : 'border-b border-n-100 py-3'}>
-              <dt className="text-body-sm text-n-400">
-                {isRefund ? '환불 원금' : '수령 배당'}
-                {/*
-                  받을 것이 아직 남아 있을 때만 "(예정)" 이다. 미적중(0 P)에 붙이면 앞으로
-                  들어올 돈이 있다는 뜻이 되고, 정산 전에는 금액 자리가 이미 그 말을 한다.
-                */}
-                {current.claimStatus === 'CLAIMABLE' ||
-                current.claimStatus === 'ACCEPTED' ||
-                current.claimStatus === 'CLAIMING'
-                  ? ' (예정)'
-                  : ''}
-              </dt>
-              <dd className="mt-1">
-                {/*
-                  🔴 payoutAmount 가 null 이면 금액을 만들어 내지 않는다. "0 P" 라고 쓰면
-                  정산 전 경기가 "받을 것 없음" 으로 보인다 — 서버가 둘을 구분해 주는 이유다.
-                */}
-                {current.payoutAmount === null ? (
-                  <span className="text-body text-n-400">아직 정해지지 않았습니다</span>
-                ) : (
-                  <>
-                    <span className="text-metric-md tabular-nums">
-                      {formatPoint(current.payoutAmount)}
-                    </span>{' '}
-                    P
-                  </>
-                )}
-              </dd>
             </div>
             {balance === null ? null : (
               <div className="py-3">
@@ -385,23 +426,12 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
             )}
           </dl>
 
-          <p className="mt-4 text-body break-words">
-            {describe(current, { isDelayed, isRefund })}
-          </p>
-
-          {current.claimTxHash === null ? null : (
-            <div className="mt-4">
-              <p className="text-body-sm text-n-400">수령 트랜잭션</p>
-              <p className="mt-1 font-mono text-body-sm break-all">{current.claimTxHash}</p>
-            </div>
-          )}
-
           {/* 서명이 필요한 흐름이라 등록 지갑이 연결돼 있어야 문장이 성립한다. */}
           {current.claimStatus !== 'CLAIMABLE' || walletReady ? null : (
             <div className="mt-4 rounded-md border border-n-400 bg-n-50 p-3">
               <p className="text-body-sm break-words">
                 {/* 좁은 화면에서는 지갑 카드가 아래로 내려간다. "옆" 이라고 쓰지 않는다. */}
-                수령은 등록한 지갑의 서명이 필요합니다. 지갑 카드에서 연결해 주세요.
+                수령은 등록한 지갑의 서명이 필요해요. 지갑 카드에서 연결해 주세요.
               </p>
             </div>
           )}
@@ -414,8 +444,8 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
               )}
               <p className="mt-1 text-body-sm break-words text-n-400">
                 {failure.outcomeUnknown
-                  ? '처리 결과를 확인하지 못했습니다. 아래에서 상태를 다시 확인해 주세요.'
-                  : '수령은 이루어지지 않았고 잔액도 그대로입니다.'}
+                  ? '처리 결과를 확인하지 못했어요. 아래에서 상태를 다시 확인해 주세요.'
+                  : '수령은 이루어지지 않았고 잔액도 그대로예요.'}
               </p>
             </div>
           )}
@@ -438,7 +468,7 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
                       // 고장처럼 보인다. 무엇이 잠긴 것인지 글자로 말한다.
                       failure.canRetry
                       ? '다시 시도'
-                      : '지금은 수령할 수 없습니다'}
+                      : '지금은 수령할 수 없어요'}
               </button>
             ) : null}
 
@@ -461,6 +491,26 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
               내 참가 내역으로
             </Link>
           </div>
+
+          {/*
+            🔴 **수령 트랜잭션은 카드의 마지막 줄이다** (S15P21A503-736). 그전에는 버튼 줄
+            **위**, 본문 한가운데에 66자가 박혀 있었다 — `CLAIMED` 에서만 나오는 참고값인데
+            읽어야 할 문장과 눌러야 할 버튼 사이를 갈라 놓고 있었다.
+
+            **값은 줄이지 않는다.** 온체인 기록은 그대로여야 쓸 수 있다 — 내 참가 내역이
+            `-734` 에서 같은 판단을 했다(거기서는 접힌 정산 표의 마지막 줄로 내렸다).
+
+            ⚠️ 여기서는 **접지 않는다.** 경기 하나만 보는 전용 화면이라 목록처럼 스무 개가
+            쌓이지 않고, `<details>` 를 하나 두는 것은 얻는 것보다 복잡하다.
+          */}
+          {current.claimTxHash === null ? null : (
+            <div className="mt-6 border-t border-n-100 pt-4">
+              <p className="text-body-sm text-n-400">수령 트랜잭션</p>
+              <p className="mt-1 font-mono text-body-sm break-all text-n-400">
+                {current.claimTxHash}
+              </p>
+            </div>
+          )}
 
           {/*
             개발 전용. import.meta.env.DEV 는 Vite 가 빌드 시점에 상수로 치환하므로
@@ -486,23 +536,38 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
           ) : null}
         </div>
 
-        <ConnectedWalletCard
-          boundAddress={boundAddress}
-          note="수령은 이 지갑으로 서명하고, 이 지갑으로 받습니다."
-          switchAsAccent
-        />
+        {/*
+          🔴 **지갑 카드는 서명이 남아 있을 때만 보여준다** (S15P21A503-736).
+
+          그전에는 모든 상태에서 떠 있었다 — `CLAIMED`(이미 받음) · `NOTHING_TO_CLAIM`(받을 것
+          없음) · `PENDING_SETTLEMENT`(정산 전)에서도 *"수령은 이 지갑으로 서명하고, 이 지갑으로
+          받습니다"* 를 말했다. **미래 시제 문장인데 할 일이 남지 않은 화면**이라 뜻이 어긋난다.
+
+          `CLAIMABLE` 만 남긴다. `ACCEPTED`·`CLAIMING` 은 **서명을 이미 했고** 진행 안내 문구가
+          따로 있어서, 지갑 카드는 지금 할 일을 말하지 않는다.
+
+          ⚠️ 지갑 주소 자체는 내 정보에서 볼 수 있고, `CLAIMED` 에서 어디로 받았는지는 위
+          트랜잭션 해시가 근거가 된다.
+        */}
+        {showWalletCard ? (
+          <ConnectedWalletCard
+            boundAddress={boundAddress}
+            note="수령은 이 지갑으로 서명하고, 이 지갑으로 받아요."
+            switchAsAccent
+          />
+        ) : null}
       </div>
     </section>
   )
 }
 
 const HEADINGS: Record<MyClaim['claimStatus'], string> = {
-  PENDING_SETTLEMENT: '아직 결과를 기다리는 중입니다',
-  CLAIMABLE: '수령할 수 있습니다',
-  ACCEPTED: '수령을 처리하고 있습니다',
-  CLAIMING: '수령을 처리하고 있습니다',
-  CLAIMED: '수령이 완료되었습니다',
-  NOTHING_TO_CLAIM: '수령할 배당이 없습니다',
+  PENDING_SETTLEMENT: '아직 결과를 기다리고 있어요',
+  CLAIMABLE: '수령할 수 있어요',
+  ACCEPTED: '수령을 처리하고 있어요',
+  CLAIMING: '수령을 처리하고 있어요',
+  CLAIMED: '수령이 완료됐어요',
+  NOTHING_TO_CLAIM: '수령할 배당이 없어요',
 }
 
 /**
@@ -514,24 +579,22 @@ const HEADINGS: Record<MyClaim['claimStatus'], string> = {
 function describe(claim: MyClaim, view: { isDelayed: boolean; isRefund: boolean }): string {
   switch (claim.claimStatus) {
     case 'PENDING_SETTLEMENT':
-      return '경기 결과가 확정되면 수령할 수 있습니다. 확정 시점은 정해져 있지 않아 이 화면을 열어 두어도 자동으로 바뀌지 않습니다.'
+      return '경기 결과가 확정되면 수령할 수 있어요. 확정 시점은 정해져 있지 않아, 이 화면을 열어 두어도 자동으로 바뀌지 않아요.'
     case 'ACCEPTED':
       // 🔴 `CLAIMING` 과 문구를 나눈다. 아직 체인에 보내기 전이라 "전송했다" 고 말하면
       // 거짓이 되고, 사용자가 탐색기에서 해시를 찾으려 한다.
-      return '수령 요청을 접수했습니다. 곧 체인으로 전송됩니다.'
+      return '수령 요청을 접수했어요. 곧 체인으로 전송돼요.'
     case 'CLAIMABLE':
       return view.isRefund
-        ? '취소된 경기입니다. 건 금액이 그대로 돌아옵니다. 지갑 서명으로 직접 수령합니다.'
-        : '적중했습니다. 지갑 서명으로 직접 수령합니다 — 관리자가 대신 지급하지 않습니다.'
+        ? '취소된 경기예요. 건 금액이 그대로 돌아와요.'
+        : '축하드려요! 적중했어요.'
     case 'CLAIMING':
       return view.isDelayed
-        ? '처리가 지연되고 있습니다. 실패한 것은 아니며, 잠시 후 다시 확인해 주세요.'
-        : '체인에 요청을 보냈습니다. 지급이 확정되면 이 화면이 바뀝니다.'
+        ? '처리가 지연되고 있어요. 실패한 건 아니니 잠시 후 다시 확인해 주세요.'
+        : '체인에 요청을 보냈어요. 지급이 확정되면 이 화면이 바뀌어요.'
     case 'CLAIMED':
-      return view.isRefund
-        ? '원금이 지갑으로 돌아갔습니다.'
-        : '배당이 지갑으로 지급되었습니다.'
+      return view.isRefund ? '원금이 지갑으로 돌아갔어요.' : '배당이 지갑으로 지급됐어요.'
     case 'NOTHING_TO_CLAIM':
-      return '이 경기에서는 받을 금액이 없습니다. 적중하지 않았거나 적중자가 없어 지급이 이루어지지 않았습니다.'
+      return '이 경기에서는 받을 금액이 없어요. 적중하지 않았거나 적중자가 없어 지급이 이루어지지 않았어요.'
   }
 }
