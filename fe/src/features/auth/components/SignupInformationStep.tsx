@@ -51,13 +51,13 @@ function getAvailabilityMessage(field: AvailabilityField, status: AvailabilitySt
     case 'unchecked':
       return `${label} 중복 확인이 필요해요.`
     case 'checking':
-      return `${label} 사용 가능 여부를 확인하고 있습니다.`
+      return `${label} 사용 가능 여부를 확인하고 있어요.`
     case 'available':
       return `${label}, 사용할 수 있어요.`
     case 'unavailable':
       return `${label}, 이미 사용 중이에요.`
     case 'error':
-      return `${label} 중복 확인에 실패했습니다. 다시 시도해 주세요.`
+      return `${label} 중복 확인에 실패했어요. 다시 시도해 주세요.`
   }
 }
 
@@ -65,7 +65,7 @@ function getAvailabilitySubmitError(field: AvailabilityField, status: Availabili
   if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중이에요.`
   if (status === 'unavailable') return `${AVAILABILITY_LABELS[field]}, 이미 사용 중이에요.`
   if (status === 'error') {
-    return `${AVAILABILITY_LABELS[field]} 중복 확인에 실패했습니다. 다시 확인해 주세요.`
+    return `${AVAILABILITY_LABELS[field]} 중복 확인에 실패했어요. 다시 확인해 주세요.`
   }
   return `${AVAILABILITY_LABELS[field]} 중복 확인을 완료해 주세요.`
 }
