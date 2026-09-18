@@ -193,8 +193,12 @@ export const CHAIN_PORT = Symbol('CHAIN_PORT');
  * 인덱서 감시 대상 컨트랙트 주소 정의
  */
 export interface WatchedAddress {
-  /** 커서 식별 및 로깅에 사용되는 레이블 ('market' | 'token') */
-  label: 'market' | 'token';
+  /**
+   * 커서 식별 및 로깅에 사용되는 레이블 ('market' | 'token' | 'playerCard').
+   *
+   * `playerCard` 는 S15P21A503-756 에서 더해진 세 번째 감시 대상(카드 NFT)이다.
+   */
+  label: 'market' | 'token' | 'playerCard';
   /** 컨트랙트 주소 */
   address: string;
 }
