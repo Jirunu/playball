@@ -579,6 +579,19 @@ export const envSchema = z
     // 성격이 다르다. 30초는 실측이 아니라 넉넉한 쪽으로 잡은 값이고, 발행 파이프라인이
     // 붙어 실제 업로드 시간이 보이면 조정한다.
     PINATA_TIMEOUT_MS: z.coerce.number().int().default(30000),
+    // 생성 결과를 몇 분 동안 들고 있다가 폐기할지 (S15P21A503-763).
+    //
+    // ADR-0014 가 30분으로 정했다. 설정값으로 뺀 것은 **시연에서 짧게 쓰려는 것**이지
+    // 정책을 흔들려는 것이 아니다 — 기본값이 곧 정책이다.
+    //
+    // ⚠️ 이 값은 **최소 보장 시간**이지 정확한 만료 시각이 아니다. 실제 폐기는 폴링
+    // 주기(`NFT_EXPIRY_POLL_MS`)만큼 늦을 수 있다.
+    NFT_DECIDE_MINUTES: z.coerce.number().int().min(1).default(30),
+    // 만료 폐기 폴링 주기 (ms). 생략하면 1분.
+    //
+    // 🔴 **결정 시간보다 짧아야 한다.** 길면 폐기가 그만큼 더 늦어져 얼굴 사진 파생물이
+    // 의도한 시간보다 오래 DB 에 남는다.
+    NFT_EXPIRY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
