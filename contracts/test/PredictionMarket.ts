@@ -364,9 +364,19 @@ describe('PredictionMarket', () => {
     // 새 표면은 **함수 하나뿐**이다. 입력을 두 배열이 아니라 구조체 배열로 받아 길이
     // 불일치 검증과 그에 딸린 `error` 를 없앴다 (ADR-0017 §기각한 대안).
     'previewOddsMany((uint256,uint8)[])': 'view',
+    // ERC-5267 도메인 조회 — S15P21A503-713. 13 → 14 가 된 이유다.
+    //
+    // **우리가 더한 함수가 아니다.** OpenZeppelin `EIP712` 를 상속하면 그것이 구현하는
+    // `IERC5267` 이 이 함수를 요구한다. 빼려면 OZ `EIP712` 를 안 쓰는 수밖에 없고,
+    // 그러면 도메인 분리자 구현이 저장소에 두 벌로 남는다 — 이 티켓이 없애려던 것이다.
+    //
+    // 위 잠금("조회용 헬퍼가 슬쩍 느는 것")의 취지에 어긋나지 않는다. 백엔드가 기대는
+    // 함수가 아니고 우리 도메인 값을 하나도 노출하지 않는다 — 지갑·서명 도구가 도메인을
+    // 스스로 읽게 하는 표준 조회일 뿐이다.
+    'eip712Domain()': 'view',
   };
 
-  it('external 함수는 계획한 13개뿐이다', () => {
+  it('external 함수는 계획한 14개뿐이다', () => {
     const found: string[] = [];
     committedInterface().forEachFunction((f) => found.push(f.format('sighash')));
 
@@ -419,11 +429,36 @@ describe('PredictionMarket', () => {
       '0x7e46a54c7b8433736a8a6fd016b7cb9f64120d933791ca28c6cd0f084f84f1c0',
   };
 
+  /**
+   * 상속받은 표준 이벤트. **우리 도메인 이벤트가 아니다.**
+   *
+   * S15P21A503-713 이 OpenZeppelin `EIP712` 를 상속하면서 `IERC5267` 의 선언이
+   * 따라 들어왔다. OZ 는 이것을 **한 번도 emit 하지 않는다** — 도메인을 이루는 값
+   * (name·version·chainId·verifyingContract)이 전부 immutable 이라 바뀔 일이 없다.
+   *
+   * 그래서 인덱서가 받을 로그는 늘지 않는다. 아래 개수 고정이 지키려는 것은
+   * "도메인 이벤트가 소리 없이 느는 것" 이고, 이것은 그 대상이 아니다.
+   */
+  const INHERITED_EVENTS: readonly string[] = ['EIP712DomainChanged()'];
+
   it('도메인 이벤트는 9종뿐이다', () => {
     const found: string[] = [];
     committedInterface().forEachEvent((e) => found.push(e.format('sighash')));
 
-    expect(found.sort()).to.deep.equal(Object.keys(EVENT_TOPICS).sort());
+    expect(
+      found.filter((sighash) => !INHERITED_EVENTS.includes(sighash)).sort(),
+    ).to.deep.equal(Object.keys(EVENT_TOPICS).sort());
+  });
+
+  it('상속받은 표준 이벤트는 선언한 것뿐이다', () => {
+    // 위 필터가 **면제 목록으로 자라지 않게** 잠근다. OZ 를 올렸을 때 새 표준 이벤트가
+    // 따라 들어오면 여기서 먼저 걸린다 — 필터가 조용히 그것까지 덮으면 안 된다.
+    const found: string[] = [];
+    committedInterface().forEachEvent((e) => found.push(e.format('sighash')));
+
+    expect(
+      found.filter((sighash) => !(sighash in EVENT_TOPICS)).sort(),
+    ).to.deep.equal([...INHERITED_EVENTS].sort());
   });
 
   Object.entries(EVENT_TOPICS).forEach(([sighash, topicHash]) => {

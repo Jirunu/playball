@@ -48,8 +48,9 @@ describe('deployments 산출물', () => {
    */
   const ACCEPTED_DRIFT: Record<string, string> = {
     '80002.json':
-      'S15P21A503-557 이 sweepRake·무승부 정산을, S15P21A503-707 이 previewOddsMany 를 ' +
-      '소스에 넣었다. 둘 다 같은 재배포를 기다린다 — ' +
+      'S15P21A503-557 이 sweepRake·무승부 정산을, S15P21A503-707 이 previewOddsMany 를, ' +
+      'S15P21A503-713 이 OZ 이관(eip712Domain·에러 셀렉터)을 소스에 넣었다. ' +
+      '셋 다 같은 재배포를 기다린다 — ' +
       'Amoy 재배포는 S15P21A503-606 의 방침 결정을 기다린다. ' +
       '결정되어 재배포하면 이 줄을 지운다.',
   };
