@@ -16,11 +16,33 @@ import { QUESTION_MAX_LENGTH } from '@/features/game-info'
  * |---|---|---|
  * | 자유 입력 | O — AI 서버까지 간다 | **X — 입력창 자체가 없다** |
  * | 고정 질문 | **X** | O — `FixedQuestionPanel` |
+ * | 상단 바 | **`bg-lime`** | `bg-navy` |
  *
  * 🔴 **`-683` 의 `disabled` 잠금을 걷어냈다.** 그때는 상세 밖에서 쓸 패널이 없어 같은 창을
  * 잠가서 썼고, 그 계획서 §4-1-3 이 *"최종 모습은 입력창 잠금이 아니라 입력창 없음"* 이라고
  * 예고해 두었다. 이제 `ChatbotDock` 이 화면에 따라 **다른 컴포넌트**를 고르므로, 이 창은
  * 자유 입력만 신경 쓰면 된다 — `screen` prop 도 필요 없어졌다.
+ *
+ * ## 상단 바가 라임인 이유 (S15P21A503-778)
+ *
+ * **두 창은 절대 나란히 뜨지 않는다** — 한 번에 하나만 열린다. 그래서 어느 창인지는 옆에
+ * 놓고 비교해서가 아니라 **기억으로** 판정된다. 같은 네이비 계열 안에서 한 단계 밝히는 안
+ * (`navy-l1`)은 면-면 대비가 **1.88** 뿐이라 그 판정을 겨우 해낸다. 라임은 그 실패 모드가
+ * 없다 (2026-09-18 담당자 결정, [계획서](../../../../docs/plan/frontend/S15P21A503-778-chatbot-panel-header-color.md) §3).
+ *
+ * 🔴 **라임 위에서는 글자·호버·포커스가 전부 따라 바뀐다.** 색 한 칸만 바꾸면 조용히 셋이
+ * 깨진다 — 특히 `focus-visible:ring-lime` 은 라임 바탕에서 **대비 1.00 으로 사라진다.**
+ *
+ * | | `navy` 바에서 | `lime` 바에서 |
+ * |---|---|---|
+ * | 제목·닫기 글자 | `text-n-0` 12.27 | **`text-navy` 10.53** — 흰 글자는 1.17 로 §7-14 금지 |
+ * | 호버 배경 | `bg-n-0/12` (면-면 1.43) | **`bg-navy/20`** (1.44) — 흰색을 얹으면 더 밝아져 안 보인다 |
+ * | 포커스 링 | `ring-lime` 10.5 | **`ring-navy`** 10.53 — `ring-lime` 은 **1.00** |
+ *
+ * ⚠️ **아래 `보내기` 버튼도 라임이라 이 창에는 라임 면이 둘이다.** `LoginInvitePanel` 주석의
+ * *"화면에 라임 면은 하나뿐"* 과 어긋난다. 디자인 시스템 §6 의 강제 규칙은 **accent
+ * *버튼* 1개**여서 위반은 아니고(바는 버튼이 아니다), 티켓 범위가 상단 바라 버튼은 그대로
+ * 뒀다. 눈에 거슬리면 보내기를 primary(`bg-navy` + `text-n-0`)로 내리면 된다 — 한 줄이다.
  */
 export default function ChatPanel({
   session,
@@ -60,13 +82,13 @@ export default function ChatPanel({
 
   return (
     <div className="flex max-h-[70vh] w-[344px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-n-0 shadow-overlay">
-      <header className="flex items-center gap-2 bg-navy px-4 py-3 text-n-0">
+      <header className="flex items-center gap-2 bg-lime px-4 py-3 text-navy">
         <h2 className="text-h5" id={titleId}>
           {MYBALL_NAME}
         </h2>
         <button
           aria-label="대화창 닫기"
-          className="ml-auto rounded-sm px-2 text-n-200 outline-none hover:bg-n-0/12 hover:text-n-0 focus-visible:ring-3 focus-visible:ring-lime"
+          className="ml-auto rounded-sm px-2 outline-none hover:bg-navy/20 focus-visible:ring-3 focus-visible:ring-navy"
           onClick={onClose}
           type="button"
         >
