@@ -3331,7 +3331,9 @@ describe('BettingEventsService.listEventsForAdmin', () => {
   });
 
   /** 목록 한 행. 기본은 마감이 지난 OPEN(= 화면상 CLOSED). */
-  function listRow(overrides: Partial<{ status: string }> = {}) {
+  function listRow(
+    overrides: Partial<{ status: string; closesAt: Date }> = {},
+  ) {
     return {
       id: 5n,
       chainEventId: '42',
@@ -3442,5 +3444,71 @@ describe('BettingEventsService.listEventsForAdmin', () => {
 
     expect(page.items[0]).not.toHaveProperty('pendingFinalization');
     expect(finalizationFindMany).not.toHaveBeenCalled();
+  });
+
+  // 「결과 확정」 버튼이 이 칸으로 열린다. `status` 로는 답이 안 나오는 구간이 있다
+  // (릴레이어가 화면 마감에 저장값을 먼저 CLOSED 로 바꾼다) — S15P21A503-806.
+  describe('결산 가능 판정 (settleable)', () => {
+    // 🔴 이 티켓의 회귀 테스트다. 저장값은 이미 CLOSED 인데 온체인 마감은 아직인 구간 —
+    // 예전에는 버튼이 떠 있고 누르면 409 EVENT_NOT_CLOSED 였다.
+    it('릴레이어가 미리 닫은 여유 구간은 CLOSED 이면서 settleable 이 false 다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        listRow({
+          status: 'CLOSED',
+          closesAt: new Date(NOW.getTime() + 15_000),
+        }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.status).toBe('CLOSED');
+      expect(page.items[0]?.settleable).toBe(false);
+    });
+
+    it('온체인 마감이 지났으면 저장값이 OPEN 이어도 true 다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([listRow()]); // 기본 픽스처가 마감 지난 OPEN 이다
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.settleable).toBe(true);
+    });
+
+    it('온체인 마감이 지난 CLOSED 도 true 다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([listRow({ status: 'CLOSED' })]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.settleable).toBe(true);
+    });
+
+    it.each(['SETTLED', 'CANCELLED'])(
+      '%s 는 마감이 지났어도 false 다',
+      async (status) => {
+        const { service, findMany, count } = createService();
+        findMany.mockResolvedValue([listRow({ status })]);
+        count.mockResolvedValue(1);
+
+        const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+        expect(page.items[0]?.settleable).toBe(false);
+      },
+    );
+
+    // 공개 목록이 여는 다음 동작은 베팅이지 확정이 아니다. 이 질문을 하지 않는다.
+    it('공개 목록에는 그 칸이 없다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([listRow()]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]).not.toHaveProperty('settleable');
+    });
   });
 });

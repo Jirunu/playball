@@ -102,9 +102,23 @@ export type CancelBettingEventResponse = {
   nonce: string
 }
 
-/** 서버 status가 CLOSED일 때만 결과 확정 요청을 허용한다. closeTime으로 재계산하지 않는다. */
-export function canSettleBettingEvent(event: Pick<BettingEvent, 'status'>): boolean {
-  return event.status === 'CLOSED'
+/**
+ * 서버가 계산한 `settleable` 로 결과 확정 요청을 허용한다. 시각으로 재계산하지 않는다.
+ *
+ * 🔴 **`status === 'CLOSED'` 로 판정하면 안 된다** (S15P21A503-806). 릴레이어가 화면 마감
+ * (`closesAt` − 여유 구간)에 서버의 저장 `status` 를 먼저 `CLOSED` 로 바꾸는데, 확정 API 의
+ * 가드는 `closesAt` 을 본다. 그래서 여유 구간(로컬 15초 · 운영 45초) 동안 **버튼은 떠 있고
+ * 누르면 409 `EVENT_NOT_CLOSED`** 인 구간이 있었다.
+ *
+ * `??` 는 **목업 어댑터 전용 폴백**이다. 목업의 관리자 목록은 공개 파서를 거쳐서
+ * (`mockBettingEventsAdapter`) 이 칸이 실리지 않는다. 목업에는 릴레이어가 없어 조기
+ * `CLOSED` 자체가 생기지 않으므로 거기서는 예전 규칙이 여전히 맞다. **실서버 응답에서는
+ * 폴백이 돌지 않는다** — `adminBettingEventsApi` 의 파서가 이 칸을 필수로 검사한다.
+ */
+export function canSettleBettingEvent(
+  event: Pick<BettingEvent, 'status' | 'settleable'>,
+): boolean {
+  return event.settleable ?? event.status === 'CLOSED'
 }
 
 export const SETTLEMENT_BLOCKED_MESSAGE = '마감된 이벤트만 결과를 확정할 수 있습니다.'
@@ -284,6 +298,17 @@ export type BettingEvent = {
    * 선택 필드인 이유: 이 칸이 없던 시절의 응답이 와도 목록이 죽지 않아야 한다.
    */
   myBetPlaced?: boolean | null
+  /**
+   * 지금 결과 확정 요청을 보내면 서버의 마감 가드를 통과하는가 (S15P21A503-806).
+   *
+   * **관리자 목록 응답에만 있다.** 공개 목록·상세에는 없어서 선택 필드다 — 그쪽은 이
+   * 질문을 하지 않는다(다음 동작이 베팅이지 확정이 아니다).
+   *
+   * ⚠️ **`status` 로 대신할 수 없다.** 여유 구간에는 `status: 'CLOSED'` 인데
+   * `settleable: false` 다 — 모순이 아니라 *"베팅은 닫혔고 확정은 아직"* 이다.
+   * 판정 근거는 {@link canSettleBettingEvent} 에 있다.
+   */
+  settleable?: boolean
 }
 
 /**
