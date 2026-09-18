@@ -500,6 +500,25 @@ describe('베팅 이벤트 댓글 (Real DB: 5443)', () => {
       expect(pollPage.items.map((item) => item.deleted)).toEqual([true]);
     });
 
+    it('남이 지운 묘비는 mine 이 false 다', async () => {
+      const removed = await seedComment('남이 지울 것');
+
+      await request(app.getHttpServer())
+        .delete(COMMENT_PATH(removed.toString()))
+        .set('Authorization', `Bearer ${authorToken}`)
+        .expect(204);
+
+      // 작성자가 아닌 사람의 토큰으로 본다.
+      const list = await request(app.getHttpServer())
+        .get(EVENT_PATH(eventId))
+        .set('Authorization', `Bearer ${otherToken}`)
+        .expect(200);
+
+      const [item] = (list.body as { data: Page }).data.items;
+      expect(item?.deleted).toBe(true);
+      expect(item?.mine).toBe(false);
+    });
+
     it('before 조회에도 묘비가 실린다', async () => {
       const removed = await seedComment('지울 것');
       const newest = await seedComment('가장 새 것');
@@ -542,8 +561,12 @@ describe('베팅 이벤트 댓글 (Real DB: 5443)', () => {
       const [item] = (list.body as { data: Page }).data.items;
       expect(item).toBeDefined();
       expect('author' in (item as object)).toBe(false);
-      // 내가 지운 것이어도 false 다 — 지운 사람만 묘비가 달라 보이면 오히려 눈에 띈다.
-      expect(item?.mine).toBe(false);
+      /*
+        🔴 **`mine` 만은 실린다** (S15P21A503-745). 화면이 말풍선 좌우·색을 이 값으로
+        정하므로 빼면 내가 지운 댓글이 새로고침 후 반대편으로 건너간다. `author` 와 달리
+        **남에게는 늘 `false`** 라 밖으로 나가는 정보가 늘지 않는다.
+      */
+      expect(item?.mine).toBe(true);
     });
 
     it('행 자체는 남는다 — 물리 삭제가 아니다', async () => {
