@@ -1,5 +1,11 @@
 import { Link } from 'react-router'
-import { formatDateTime, formatGameDateTime, remainingTime } from '@/app/datetime'
+import {
+  formatDateTime,
+  formatDateTimeSeconds,
+  formatGameDateTime,
+  remainingTime,
+  secondsUntil,
+} from '@/app/datetime'
 import { eventDetailPath } from '@/app/routePaths'
 import { STATUS_LABELS, STATUS_STYLES } from '@/features/betting-events/lib/eventStatus'
 import { formatOdds, formatPoolShare } from '@/features/betting-events/lib/odds'
@@ -21,6 +27,26 @@ type BettingEventCardProps = {
    * 나오는 값이다. 카드는 받은 대로 그린다.
    */
   hot?: boolean
+  /**
+   * 마감 두 개(온체인 · 베팅)를 초 단위로 함께 적을지 (S15P21A503-791).
+   *
+   * 켜면 **마감 줄({@link timingLine})을 {@link CloseTimes} 두 줄로 갈음한다** — 베팅 마감까지
+   * 남은 시간과 마감 임박 표시가 같이 사라지고, 대신 **결과 확정이 열리기까지** 남은 초가
+   * 붙는다. 관리자가 이 카드에서 기다리는 값은 그쪽이다.
+   *
+   * 이 카드의 마감 줄({@link timingLine})은 `displayClosesAt` 하나만, 그것도 분까지만
+   * 보여준다. 두 값의 간격이 로컬 15초 · 운영 45초라 **관리자가 `11:00` 으로 만든 이벤트가
+   * 화면에서 `10:59` 로 읽힌다** — `Intl` 이 초를 버릴 때 내림하기 때문이다. 두 값을
+   * 나란히 적으면 1분 어긋난 것이 아니라 여유 구간이라는 것이 보인다.
+   *
+   * 🔴 **카드가 "관리자인지" 를 묻지 않는다.** `hot` 과 같은 규칙이다 — 판정은 부르는 쪽이
+   * 하고 카드는 받은 대로 그린다. 켜는 곳은 `AdminBettingEventCard` 하나뿐이고, 공개
+   * 목록(`PublicEventList`)은 넘기지 않아 **기본값이 꺼짐**이다.
+   *
+   * 사용자 화면에 온체인 마감을 노출하지 않는 것은 팀 결정이다 — 투명성 외에 이득이 없고,
+   * 마감이 둘로 보이면 **어디까지 걸 수 있는지**를 매번 판단하게 만든다.
+   */
+  showCloseTimes?: boolean
 }
 
 /**
@@ -474,7 +500,60 @@ function MinorityBubble({ event }: { event: BettingEvent }) {
   )
 }
 
-export default function BettingEventCard({ event, now, hot = false }: BettingEventCardProps) {
+/**
+ * 남은 시간을 초로 적어 주기 시작하는 지점 (S15P21A503-791).
+ *
+ * 마감 여유 구간이 **운영 45초**라 1분이면 그 구간을 통째로 덮는다. 이보다 멀면 절대 시각
+ * 하나로 충분하다 — 다섯 시간 뒤 마감까지 초를 세면 목록의 모든 카드가 1초마다 바뀐다.
+ */
+const COUNTDOWN_FROM_SECONDS = 60
+
+/**
+ * 관리자 카드에만 붙는 마감 두 줄 (S15P21A503-791). 왜 두 개인지는 `showCloseTimes` 주석에.
+ *
+ * **상태로 가르지 않는다.** 끝난 이벤트의 마감 시각도 관리자에게는 기록이고, 조건이 없어야
+ * 목록 전체에서 카드 높이가 같다.
+ *
+ * 이 두 줄이 켜지면 **윗줄의 마감(`timingLine`)은 그리지 않는다.** 한 카드가 같은 마감을
+ * 덜 정밀하게 한 번 더 말할 이유가 없다.
+ *
+ * ## 온체인 마감 줄에만 카운트다운이 붙는다
+ *
+ * 관리자가 이 카드에서 기다리는 것은 **결과 확정을 누를 수 있는 때** 하나다. 그 시각이
+ * `closesAt` 이고, 접수 마감(`displayClosesAt`)은 관리자가 할 일이 없는 시각이라 세어 줄
+ * 이유가 없다.
+ *
+ * 절대 시각과 남은 초를 **함께** 둔다. 둘은 답하는 질문이 다르다 — `14:14:00` 은 "기준이
+ * 언제냐", `(12초 후)` 는 "지금 기다려야 하냐" 다.
+ */
+function CloseTimes({ event, now }: { event: BettingEvent; now: number }) {
+  const secondsLeft = secondsUntil(event.closesAt, now)
+  const countdown =
+    secondsLeft !== null && secondsLeft <= COUNTDOWN_FROM_SECONDS ? ` (${secondsLeft}초 후)` : ''
+
+  return (
+    <dl className="mt-2 space-y-0.5 border-t border-n-100 pt-2 text-body-sm text-n-400">
+      <div className="flex flex-wrap justify-between gap-x-2">
+        <dt>온체인 마감 (결산 기준 · 결과 확정 가능 시각)</dt>
+        <dd className="tabular-nums">
+          {formatDateTimeSeconds(event.closesAt)}
+          {countdown}
+        </dd>
+      </div>
+      <div className="flex flex-wrap justify-between gap-x-2">
+        <dt>베팅 마감 (접수 마감)</dt>
+        <dd className="tabular-nums">{formatDateTimeSeconds(event.displayClosesAt)}</dd>
+      </div>
+    </dl>
+  )
+}
+
+export default function BettingEventCard({
+  event,
+  now,
+  hot = false,
+  showCloseTimes = false,
+}: BettingEventCardProps) {
   return (
     /*
       `group` 은 모서리 뱃지가 카드 호버를 읽기 위한 것이다 (`OPEN_TONE`).
@@ -591,10 +670,23 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
             ? null
             : `참여 ${event.participantCount.toLocaleString('ko-KR')}명`}
         </p>
-        <p className={`tabular-nums ${isUrgent(event, now) ? URGENT_TEXT : CALM_TEXT}`}>
-          {timingLine(event, now)}
-        </p>
+        {/*
+          🔴 **`showCloseTimes` 가 켜지면 이 줄을 아예 안 그린다** (S15P21A503-791).
+          아래 두 줄이 같은 마감을 초까지 적으므로, 이 줄이 남으면 한 카드가 같은 값을
+          **덜 정밀하게 한 번 더** 말한다 (`오후 2:42` 와 `14:42:02`).
+
+          ⚠️ 같이 사라지는 것이 있다 — 참여 가능한 이벤트의 **남은 시간**(`3시간 12분`)과
+          12시간 미만일 때의 붉은 글자다. 관리자 카드는 마감을 아래 두 줄로만 말하기로 했다
+          (상태마다 있다 없다 하면 "왜 지금은 없지" 를 설명할 자리가 없다).
+        */}
+        {showCloseTimes ? null : (
+          <p className={`tabular-nums ${isUrgent(event, now) ? URGENT_TEXT : CALM_TEXT}`}>
+            {timingLine(event, now)}
+          </p>
+        )}
       </div>
+
+      {showCloseTimes ? <CloseTimes event={event} now={now} /> : null}
     </article>
   )
 }
