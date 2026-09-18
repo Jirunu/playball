@@ -28,15 +28,32 @@ const CORNER_SIZE = 96
 const CORNER_GAP = 24
 
 /**
- * 어느 화면에서나 떠 있는 챗봇 진입점.
+ * 챗봇 진입점.
  *
  * ## 이 컴포넌트가 지는 책임
  *
- * **위치 판단과 열고 닫기.** 그림은 `MyballCharacter`, 대화는 `ChatPanel` 이 맡는다.
+ * **노출 판단 · 위치 판단 · 열고 닫기.** 그림은 `MyballCharacter`, 대화는 `ChatPanel` 이 맡는다.
+ *
+ * ## 누구에게 뜨는가 (S15P21A503-777)
+ *
+ * | 상태 | 랜딩(`/`) | 그 밖 |
+ * |---|---|---|
+ * | 비로그인 | 뜬다 — `LoginInvitePanel` | **안 뜬다** |
+ * | 일반 사용자 | 뜬다 | 뜬다 |
+ * | 관리자 | **안 뜬다** | **안 뜬다** |
+ *
+ * **비로그인이 공을 눌러 얻는 것은 어느 화면에서나 같은 로그인 안내 하나뿐이다** — 자유
+ * 질문도 고정 질문도 인증이 필요해 그려지지 않는다(아래 `useFixedQuestions` 주석). 그 안내가
+ * 필요한 자리는 서비스를 처음 보는 **랜딩**이고, 그 밖에서는 눌러도 소득이 없는 버튼이 화면
+ * 구석을 차지한다. `/login` · `/signup` 도 예외가 아니다 — 로그인 화면에 로그인 유도를 띄울
+ * 이유가 없다 (2026-09-18 결정).
+ *
+ * 🔴 **관리자는 경로가 아니라 역할로 막는다.** `/admin` 으로 막으면 관리자가 `/events` 를
+ * 열었을 때 공이 다시 뜨고, 관리자 경로가 늘 때마다 이 파일을 다시 고쳐야 한다.
  *
  * | 화면 | 자리 |
  * |---|---|
- * | 일반 화면 전부 | 오른쪽 아래 고정 |
+ * | 뜨는 화면 전부 | 오른쪽 아래 고정 |
  * | 랜딩 · 비로그인 | 히어로 구간엔 없음 → 말풍선 옆 224px → 지나가면 코너 |
  * | 랜딩 · 로그인 | `HeroPrompt` 가 없어 앉을 자리가 없다 → 처음부터 코너 |
  *
@@ -76,12 +93,15 @@ export default function ChatbotDock() {
   const screen = { onEventDetail: eventDetail !== null }
 
   const isAnonymous = status === 'anonymous'
+  // 헤더가 관리자 메뉴를 가르는 방식과 같다 (`AppHeader`). `UserRole` 이 리터럴 유니온이라
+  // 오타는 타입체크에서 걸린다.
+  const isAdmin = user?.role === 'ADMIN'
   const { placement, heroBox } = useBallPlacement(pathname === ROUTE_PATHS.home && isAnonymous)
 
   const dockRef = useRef<HTMLDivElement>(null)
   const squashRef = useRef<HTMLSpanElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
-  useBallFlight(dockRef, squashRef, placement, pathname)
+  const isFlying = useBallFlight(dockRef, squashRef, placement, pathname)
 
   const [isOpen, setIsOpen] = useState(false)
   /*
@@ -112,10 +132,20 @@ export default function ChatbotDock() {
   )
 
   /*
-    말풍선은 **코너에 있을 때만** 뜬다. 히어로 자리에서는 옆에 진짜 말풍선(`HeroPrompt`)이
+    말풍선은 **코너에 앉아 있을 때만** 뜬다. 히어로 자리에서는 옆에 진짜 말풍선(`HeroPrompt`)이
     이미 있고, 말풍선 위치가 코너 기준 고정값이라 그 자리에서 띄우면 캐릭터와 떨어져 뜬다.
+
+    🔴 **"앉아 있을 때" 다 — 날아가는 중은 아직 아니다** (S15P21A503-777). FLIP 이라 비행
+    내내 `placement` 가 이미 `'corner'` 여서, 그것만 보면 **공이 공중에 있는 동안 말풍선이
+    코너에 뜬다.** 날아가는 공이 커서 밑을 지나가며 `pointerEnter` 를 띄우는 경로가 특히 잘
+    보였다 — `저를 눌러보세요!` 가 공과 떨어진 자리에 떴다.
+
+    🔴 **`!isFlying` 은 여기 한 곳에만 둔다.** 말풍선을 보는 곳이 셋인데(주기 `useTeaser` ·
+    `showTeaser` · 그리는 조건) 세 곳에 따로 붙이면 하나를 빠뜨렸을 때 조용히 샌다. 주기까지
+    함께 꺼지는 것이 오히려 맞다 — 그리기만 가리면 타이머는 비행 중에도 돌아(첫 등장 2.6초 <
+    비행 2.8초) **착지하자마자 튀어나온다.** 이렇게 두면 주기가 착지 후 처음부터 시작한다.
   */
-  const isInCorner = placement === 'corner'
+  const isInCorner = placement === 'corner' && !isFlying
   const cycling = useTeaser(isInCorner && !isOpen && !isHovered)
 
   /*
@@ -145,6 +175,16 @@ export default function ChatbotDock() {
     사용자에게 로그인 유도가 잠깐 보였다 사라진다.
   */
   if (status === 'loading') return null
+  /*
+    노출 대상이 아니다 (S15P21A503-777, 머리말 표). 판정은 그리기 직전에만 하면 되므로
+    훅 호출 순서에는 영향이 없다.
+
+    🔴 **`loading` 판정보다 뒤에 와야 한다.** 조회 중에는 `user` 가 null 이라 `isAdmin` 이
+    거짓이고 `status` 도 `'anonymous'` 가 아니어서 **두 줄 다 통과한다.** 앞으로 옮기면 바로
+    위 주석이 막으려던 장면 — 로그인 사용자에게 공이 잠깐 보였다 사라지는 것 — 이 그대로 난다.
+  */
+  if (isAdmin) return null
+  if (isAnonymous && pathname !== ROUTE_PATHS.home) return null
   // 랜딩 히어로 구간. 투구 연출 위에 공이 떠 있으면 연출이 망가진다.
   if (placement === 'hidden') return null
 
@@ -181,6 +221,19 @@ export default function ChatbotDock() {
             setIsHovered(false)
           }}
           onClick={() => {
+            /*
+              날아가는 중에는 열지 않는다 (S15P21A503-777). 막지 않으면 대화창이 코너에
+              열리는데 공은 아직 공중에 있다 — 창 아래 말풍선 꼬리가 아무것도 가리키지 않는다.
+              말풍선과 같은 뿌리이고(위 `isInCorner` 주석) 막는 값도 같다.
+
+              랜딩에서만 생기는 일이다. 다른 화면은 `hero` 자리가 없어 오갈 데가 없고, 동작
+              줄이기(`prefers-reduced-motion`)에서는 비행 자체가 없어 늘 거짓이다.
+
+              🔴 **`disabled` 로 막지 않는다.** 2.8초 동안 버튼이 포커스를 잃고 탭 순서에서
+              빠진다. 공이 눈에 띄게 움직이는 중이라 반응이 없는 것이 이상하게 읽히지 않는다.
+              키보드 `Enter` 도 `click` 으로 오므로 이 한 줄에 함께 걸린다.
+            */
+            if (isFlying) return
             setIsOpen((open) => !open)
           }}
           onFocus={() => {
