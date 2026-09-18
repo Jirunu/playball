@@ -564,6 +564,14 @@ export const envSchema = z
     // 지금 `PinataPort` 를 부르는 쪽이 없어 모듈이 조립되지도 않으므로, 없으면 **실제로 쓰는
     // 순간에만** 실패하도록 `PinataModule` 팩토리가 던진다 (`AiModule` 이 `AI_BASE_URL` 에
     // 하는 것과 같은 방식).
+    // 어느 Pinata 구현을 쓸지 (S15P21A503-760). `CHAIN_ADAPTER`·`AI_ADAPTER` 와 같은 방식이다.
+    //
+    // 🔴 **기본값이 `mock` 이다.** `be/.env.test` 에 토큰이 없어 e2e·CI 가 `http` 로는 부팅조차
+    // 못 한다. 대신 운영은 `http` 를 **명시**해야 하고, 그때 `PINATA_JWT` 가 필수임을 아래
+    // refine 이 부팅 시 강제한다 — 토큰이 없는데 `http` 면 조용히 목으로 떨어지지 않고 죽는다.
+    //
+    // ⚠️ 운영에 `mock` 이 올라가면 발행이 "성공" 하고 **열리지 않는 CID 가 체인에 박힌다.**
+    PINATA_ADAPTER: z.enum(['http', 'mock']).default('mock'),
     PINATA_JWT: z.string().min(1).optional(),
     // 업로드·삭제 호출의 상한 (S15P21A503-716).
     //
@@ -673,6 +681,13 @@ export const envSchema = z
         '(Amoy 예: 47108374). 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 차단되고, ' +
         '그동안 아무 오류도 나지 않습니다',
     },
-  );
+  )
+  // 실 Pinata 를 쓰겠다고 했으면 토큰이 있어야 한다 (S15P21A503-760).
+  //
+  // 🔴 이 검사가 없으면 `http` 인데 토큰이 없을 때 **모듈 조립 시점**에야 터진다 — 부팅은
+  // 지나가고 첫 발행 요청에서 500 이 난다. 그때는 이미 사용자가 민팅을 누른 뒤다.
+  .refine((e) => e.PINATA_ADAPTER !== 'http' || !!e.PINATA_JWT, {
+    message: 'PINATA_ADAPTER=http이면 PINATA_JWT가 필수',
+  });
 
 export type Env = z.infer<typeof envSchema>;

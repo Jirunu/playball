@@ -23,6 +23,7 @@ import { ClaimsModule } from './modules/claims/claims.module';
 import { CommentsModule } from './modules/comments/comments.module';
 import { KboGamesModule } from './modules/kbo-games/kbo-games.module';
 import { PointTransactionsModule } from './modules/point-transactions/point-transactions.module';
+import { NftModule } from './modules/nft/nft.module';
 import { RaffleEventsModule } from './modules/raffle-events/raffle-events.module';
 import { SelfOnlyGuard } from './common/auth/self-only.guard';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
@@ -41,6 +42,9 @@ import { ScheduleModule } from '@nestjs/schedule';
     CommentsModule,
     PointTransactionsModule,
     RaffleEventsModule,
+    // NFT 카드 발행 (S15P21A503-760). 🔴 이 모듈이 `PinataModule` 을 끌어온다 —
+    // `PINATA_ADAPTER=http` 인 환경은 `PINATA_JWT` 가 없으면 **부팅이 실패한다.**
+    NftModule,
     KboGamesModule,
     ChatbotModule,
     IndexerModule,

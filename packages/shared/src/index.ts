@@ -36,6 +36,12 @@ export {
 export { computeMetadataHash, type EventMetadata } from './metadata-hash.js';
 
 export {
+  NFT_MINT_COST,
+  NFT_MINT_STATUSES,
+  type NftMintStatus,
+} from './nft-mint.js';
+
+export {
   MOCK_PAYMENT_RESULTS,
   type MockPaymentResult,
 } from './mock-payment.js';

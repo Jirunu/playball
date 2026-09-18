@@ -7,35 +7,43 @@ import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../common/config/env.schema';
 import { HttpPinataAdapter } from './adapters/http-pinata.adapter';
+import { MockPinataAdapter } from './adapters/mock-pinata.adapter';
 import { PINATA_PORT, type PinataPort } from './pinata.port';
 
 /**
  * `PinataPort` 제공 모듈.
  *
- * ## 🔴 어댑터 스위치가 없다 — 목 어댑터를 두지 않았다
+ * ## 어댑터 스위치 — `AI_ADAPTER`·`CHAIN_ADAPTER` 와 같은 방식이다
  *
- * `AiModule`(`AI_ADAPTER`)·`ChainModule`(`CHAIN_ADAPTER`)에는 폴백/목이 있지만 여기에는
- * 두지 않는다. **지금 이 포트를 부르는 쪽이 없어 목이 해결할 문제가 아직 없기 때문이다**
- * (CLAUDE.md §2-2 — 요청받지 않은 유연성을 만들지 않는다).
+ * [-716](https://ssafy.atlassian.net/browse/S15P21A503-716) 은 목을 **일부러 만들지 않았다** —
+ * 부르는 쪽이 없어 목이 풀 문제가 없었기 때문이다. 그러면서 *"파이프라인 티켓이 이 모듈을
+ * import 하는 순간 토큰 없는 환경의 부팅이 깨진다"* 를 남겨 뒀고,
+ * [-760](https://ssafy.atlassian.net/browse/S15P21A503-760) 이 바로 그 순간이라 여기서 붙였다.
  *
- * 발행 파이프라인이 **토큰 없이 로컬에서 돌아야 한다**고 판단하면 그 티켓에서 붙이는 것이
- * 맞다. 그때 이 팩토리에 갈래를 하나 더하면 된다.
+ * `be/.env.test` 에 `PINATA_JWT` 가 없어 **목이 없으면 e2e 와 CI 부팅이 통째로 깨진다.**
  *
- * ## 없으면 부팅이 아니라 **조립**에서 실패한다
+ * ## 🔴 기본값이 `mock` 인 것이 위험하지 않은가
  *
- * `PINATA_JWT` 는 `.optional()` 이다(env 스키마 주석 참고). 필수로 두면 토큰이 없는 모든
- * 로컬·CI 부팅이 깨지는데, 이 모듈을 **import 하는 쪽이 아직 없어** 그 대가를 치를 이유가
- * 없다. 대신 조립 시점에 단언해서, 실제로 쓰기 시작하는 순간 분명하게 실패하게 한다.
+ * 위험하다 — 운영에서 `mock` 이 선택되면 발행이 "성공" 하고 **체인에는 열리지 않는 CID 가
+ * 박힌다.** 그래서 `CHAIN_ADAPTER` 와 같은 모양을 택했다: 운영은 `http` 를 **명시**해야 하고,
+ * `http` 이면 `PINATA_JWT` 가 **필수**임을 env 스키마의 `refine` 이 부팅 시 강제한다.
+ * 토큰이 없는데 `http` 로 두면 부팅이 실패하지 조용히 목으로 떨어지지 않는다.
  */
 @Module({
   providers: [
     {
       provide: PINATA_PORT,
       useFactory: (config: ConfigService<Env, true>): PinataPort => {
+        if (config.get('PINATA_ADAPTER', { infer: true }) !== 'http') {
+          return new MockPinataAdapter();
+        }
+
+        // envSchema 의 refine 이 http 일 때 이 값의 존재를 이미 보장한다.
+        // 여기서 다시 검사하지 않는 대신, 없으면 부팅이 실패하도록 단언한다.
         const jwt = config.get('PINATA_JWT', { infer: true });
         if (!jwt) {
           throw new Error(
-            'PinataModule 을 쓰려면 PINATA_JWT 가 필요합니다 — 발급 절차는 docs/pinata_integration.md §2',
+            'PINATA_ADAPTER=http 에는 PINATA_JWT 가 필요합니다 — 발급 절차는 docs/pinata_integration.md §2',
           );
         }
 

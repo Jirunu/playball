@@ -392,6 +392,37 @@ export const ERROR_CODES = {
    * 길이·빈 값 위반과 달리 **사용자가 무엇을 고쳐야 할지 모르는** 거절이다.
    */
   COMMENT_PROFANITY_DETECTED: 'COMMENT_PROFANITY_DETECTED',
+  /**
+   * 이미 발행을 마친 사용자가 또 발행하려 함 (409). S15P21A503-760.
+   *
+   * 🔴 **판정의 정본은 앱이 아니라 DB 다.** `nft_mints_user_pinned_unique`(부분 유니크,
+   * `WHERE "imageCid" IS NOT NULL`)가 강제하고, 앱의 선검사는 업로드를 헛되게 하지 않으려는
+   * 편의 장치일 뿐이다 — **경합으로 선검사를 통과해도 관문이 막는다**(ADR-0014 §근거 2).
+   *
+   * ⚠️ `NFT_MINT_NOT_READY` 와 갈라 둔다. 이쪽은 *"기회를 이미 썼다"* 라 화면이 발행 버튼
+   * 자체를 없애야 하고, 저쪽은 *"아직 차례가 아니다"* 라 기다리면 된다.
+   */
+  NFT_ALREADY_MINTED: 'NFT_ALREADY_MINTED',
+  /**
+   * 발행을 시작할 수 있는 상태가 아님 (409). S15P21A503-760.
+   *
+   * 결정 대기(`DECIDING`)인 행에서만 민팅이 시작된다. 생성 중이거나, 이미 민팅으로 넘어갔거나,
+   * 30분이 지나 폐기된 행이 여기로 온다.
+   *
+   * **만료도 이 코드다.** 사용자에게는 "지금은 안 된다" 로 같고, 무엇이었는지는 조회
+   * API 의 상태가 말해 준다 — 409 코드를 상태 수만큼 늘리지 않는다.
+   */
+  NFT_MINT_NOT_READY: 'NFT_MINT_NOT_READY',
+  /**
+   * 발행 비용만큼의 마일리지가 없음 (422). S15P21A503-760.
+   *
+   * 🔴 **응모 부족(`UNPROCESSABLE_ENTITY`)과 갈라 둔다.** 발행은 1회뿐이라 화면이
+   * *"얼마가 더 필요한지"* 를 말해 줄 값이 하나로 정해진다(`NFT_MINT_COST`).
+   *
+   * 판정은 차감과 **한 문장**에서 일어난다 — 읽고 비교한 뒤 쓰면 동시 요청 둘이 같은 잔액을
+   * 읽어 둘 다 통과한다(`raffle-entries.service.ts` 와 같은 방식).
+   */
+  NFT_MINT_INSUFFICIENT_MILEAGE: 'NFT_MINT_INSUFFICIENT_MILEAGE',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
