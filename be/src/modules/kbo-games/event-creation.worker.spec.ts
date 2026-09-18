@@ -104,7 +104,7 @@ function game(
 /** 그 경기로 워커가 계산할 해시. 실패를 지목하거나 전송 내용을 대조하는 데 쓴다. */
 function hashOf(g: ReturnType<typeof game>): string {
   return computeMetadataHash({
-    title: `9/11 ${g.awayTeam} vs ${g.homeTeam}`,
+    title: `${g.awayTeam} vs ${g.homeTeam}`,
     description: null,
     labels: [g.awayTeam, g.homeTeam],
     startsAt: STARTS_AT,
@@ -243,8 +243,8 @@ describe('EventCreationWorker', () => {
       await worker.runOnce(NOW);
 
       const data = dataOf(createPending);
-      // gameDate(KST 달력)에서 뽑는다. startsAt 을 쓰면 UTC 변환에서 날짜가 밀린다.
-      expect(data.title).toBe('9/11 두산 vs LG');
+      // 날짜를 넣지 않는다 (S15P21A503-751). 화면이 경기 일시를 따로 찍는다.
+      expect(data.title).toBe('두산 vs LG');
       // 배열 순서가 곧 optionIndex. 원정이 0 번이다.
       expect(data.labels).toBe(JSON.stringify(['두산', 'LG']));
       expect(data.category).toBe('KBO');
