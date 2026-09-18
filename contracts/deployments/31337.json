@@ -1,12 +1,12 @@
 {
   "chainId": 31337,
   "network": "localhost",
-  "deployedAt": "2026-09-17T08:40:35.620Z",
+  "deployedAt": "2026-09-18T00:40:13.538Z",
   "contracts": {
     "PointToken": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
       "deploymentBlock": 1,
-      "deploymentTxHash": "0x42989a5a0438004693f1bdd920f2c8c313e3c5a891e9fd6f5a93e46c7550db2a",
+      "deploymentTxHash": "0xfe27019a8320cbcb88356f9bcb16793b2f758ecb14a1482c43f2627fede55664",
       "abi": [
         {
           "inputs": [
@@ -20,8 +20,89 @@
           "type": "constructor"
         },
         {
-          "inputs": [],
-          "name": "InsufficientBalance",
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "spender",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "allowance",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "needed",
+              "type": "uint256"
+            }
+          ],
+          "name": "ERC20InsufficientAllowance",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "sender",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "balance",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "needed",
+              "type": "uint256"
+            }
+          ],
+          "name": "ERC20InsufficientBalance",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "approver",
+              "type": "address"
+            }
+          ],
+          "name": "ERC20InvalidApprover",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "receiver",
+              "type": "address"
+            }
+          ],
+          "name": "ERC20InvalidReceiver",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "sender",
+              "type": "address"
+            }
+          ],
+          "name": "ERC20InvalidSender",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "spender",
+              "type": "address"
+            }
+          ],
+          "name": "ERC20InvalidSpender",
           "type": "error"
         },
         {
@@ -351,7 +432,7 @@
     "PredictionMarket": {
       "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
       "deploymentBlock": 2,
-      "deploymentTxHash": "0x5295fd38c324ac9cfa3002144e3ef0b2d155f738cb50b03062f17c31e9b30ffa",
+      "deploymentTxHash": "0xcfa5204336f6f47741db34ea6da8ed33d8270c116921984c7b9c18bfc55860b7",
       "abi": [
         {
           "inputs": [
@@ -436,6 +517,11 @@
         },
         {
           "inputs": [],
+          "name": "InvalidShortString",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "InvalidSignature",
           "type": "error"
         },
@@ -467,6 +553,17 @@
         {
           "inputs": [],
           "name": "SignatureExpired",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "string",
+              "name": "str",
+              "type": "string"
+            }
+          ],
+          "name": "StringTooLong",
           "type": "error"
         },
         {
@@ -559,6 +656,12 @@
             }
           ],
           "name": "Claimed",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [],
+          "name": "EIP712DomainChanged",
           "type": "event"
         },
         {
@@ -822,6 +925,49 @@
           "type": "function"
         },
         {
+          "inputs": [],
+          "name": "eip712Domain",
+          "outputs": [
+            {
+              "internalType": "bytes1",
+              "name": "fields",
+              "type": "bytes1"
+            },
+            {
+              "internalType": "string",
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "internalType": "string",
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "internalType": "uint256",
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "address",
+              "name": "verifyingContract",
+              "type": "address"
+            },
+            {
+              "internalType": "bytes32",
+              "name": "salt",
+              "type": "bytes32"
+            },
+            {
+              "internalType": "uint256[]",
+              "name": "extensions",
+              "type": "uint256[]"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "address",
@@ -1065,7 +1211,7 @@
     "PlayerCard": {
       "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
       "deploymentBlock": 4,
-      "deploymentTxHash": "0x31bc925494620005fc560ce455ed471eb6a3abaae616940537ff8ec8d6af1673",
+      "deploymentTxHash": "0x7d8c2c3d946126d9553167b8c408e30f12d47ae7c4b3f5564cb4f7dc68d542ae",
       "abi": [
         {
           "inputs": [

@@ -220,6 +220,10 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
     RakeSwept:
       '수수료 회수는 사용자 잔액도 베팅 상태도 바꾸지 않아 반영할 프로젝션이 없다. ' +
       '회수액은 EventSettled 의 rake 를 합해 되짚을 수 있다 (S15P21A503-557)',
+    EIP712DomainChanged:
+      'PredictionMarket 이 OpenZeppelin EIP712 를 상속하면서 IERC5267 의 선언이 ' +
+      '따라 들어온 것이다. 우리 도메인 이벤트가 아니고 OZ 가 한 번도 emit 하지 않는다 — ' +
+      '도메인을 이루는 값이 전부 immutable 이라 바뀔 일이 없다 (S15P21A503-713)',
   };
 
   it('컨트랙트의 이벤트를 빠짐없이 감시한다', () => {

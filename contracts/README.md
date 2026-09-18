@@ -126,8 +126,8 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
   > **mediatype 을 생략했을 때**의 이야기라 여기엔 해당되지 않습니다.
 - **관리자가 없습니다.** 생성자 인자는 릴레이어 주소 하나뿐이고, 권한을 바꾸는 함수도
   토큰을 태우는 함수도 없습니다.
-- **저장소에서 유일하게 OpenZeppelin 을 쓰는 컨트랙트입니다** (`5.6.1` 고정). 기존 둘의
-  이관은 `-713` 입니다. 그때까지 두 스타일이 공존합니다.
+- **OpenZeppelin 을 저장소에 처음 들여온 컨트랙트입니다** (`5.6.1` 고정). `-713` 이
+  `PointToken`(ERC20)·`PredictionMarket`(EIP-712·ECDSA)까지 이관해, 지금은 **셋 다 OZ** 입니다.
 
 > ⚠️ **`hardhat.config.ts` 의 `evmVersion` 이 `cancun` 입니다.** OZ 5.6.1 이 `mcopy`
 > (Cancun 명령)를 쓰기 때문입니다. 그 결과 `PointToken`·`PredictionMarket` 도 같은
@@ -363,7 +363,7 @@ pnpm chain:deploy:amoy
 
 > ⚠️ **아직 실행하지 않았습니다.** `-703` 은 스크립트만 넣었고, Amoy 배포 실행은
 > [S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704) 입니다
-> (`-606` 결정과 `-713` OZ 이관에 막혀 있습니다). 그래서 지금 `deployments/80002.json` 에는
+> (`-713` OZ 이관은 끝났고, 이제 `-606` 결정만 남았습니다). 그래서 지금 `deployments/80002.json` 에는
 > `PlayerCard` 가 없습니다.
 
 ### 백엔드 연결

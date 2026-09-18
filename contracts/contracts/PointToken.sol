@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.28;
 
+import {ERC20} from '@openzeppelin/contracts/token/ERC20/ERC20.sol';
+
 /// @title PointToken
 /// @notice 클로즈드 포인트 토큰. 서비스 안에서만 도는 포인트를 ERC20 형태로 담습니다.
 ///
 /// @dev 설계 근거는 **ADR-0005**(`docs/adr/0005-closed-point-token.md`, 승인)입니다.
 ///      구현은 S15P21A503-173. 표면(ABI)은 S15P21A503-151 이 먼저 확정했고
-///      이 티켓이 본문과 권한 저장 경로를 채웠습니다.
+///      그 티켓이 본문과 권한 저장 경로를 채웠습니다.
+///      **본문을 OpenZeppelin `ERC20` 상속으로 바꾼 것은 S15P21A503-713** 입니다 (아래 §OZ).
 ///
 ///      이 컨트랙트가 들고 있는 것은 **잔액 표와 총 발행량**뿐입니다. 예측 이벤트·베팅·배당은
 ///      전부 `PredictionMarket` 의 장부이고, 이 파일에는 그 개념이 없습니다.
@@ -54,6 +57,27 @@ pragma solidity 0.8.28;
 ///         클로즈드 포인트(현금 교환 불가, 서비스 내부 전용)라 허용되는 타협입니다.
 ///
 ///      ---
+///      **OpenZeppelin `ERC20` 을 상속합니다** (S15P21A503-713)
+///
+///      잔액 표·총 발행량·`name`·`symbol`·`allowance` 와 그 조회 함수 다섯은 **이 파일에
+///      없습니다.** OZ 가 들고 있습니다. 여기 남은 것은 위 세 가지 예외와 권한 배선뿐입니다.
+///
+///      **손으로 쓴 구현이 허술해서 바꾼 것이 아닙니다.** ADR-0015 §근거 2 가 `PlayerCard` 에서
+///      같은 판단을 적었습니다 — 바꾸는 이유는 **저장소에 구현 방식이 둘로 갈라져 있던 것**입니다.
+///      `PlayerCard` 가 OZ 를 쓰기 시작한 뒤로 서명·표준 코드가 두 벌이 되었고, 한쪽만 고치면
+///      다른 쪽이 조용히 뒤처집니다.
+///
+///      ⚠️ **버전을 정확히 고정했습니다** (`contracts/package.json` 의 `5.6.1`, 캐럿 없음).
+///         v4 의 `_beforeTokenTransfer` 가 v5 에서 `_update` 로 대체된 전례가 있습니다.
+///         **올릴 때는 아래 오버라이드 넷(`decimals`·`transfer`·`approve`·`transferFrom`)이
+///         여전히 유효한지 다시 봐야 합니다** — 상속 훅이 바뀌면 오버라이드가 조용히 무력화됩니다.
+///
+///      ⚠️ **잔액·수신자 관련 revert 사유는 OZ 의 것입니다.** 잔액 부족은
+///         `ERC20InsufficientBalance(sender, balance, needed)`, 0 주소 수신은
+///         `ERC20InvalidReceiver(address)` 입니다. `-713` 이전에는 각각 `InsufficientBalance()` ·
+///         `ZeroAddress()` 였습니다. 되돌아가는 조건은 그대로이고 **사유 셀렉터만 달라졌습니다.**
+///
+///      ---
 ///      **권한 저장 경로와 배포 순서** (S15P21A503-159 에서 이관된 항목)
 ///
 ///          ① PointToken 배포            constructor(minter) — 민터를 immutable 로 잠근다
@@ -70,9 +94,9 @@ pragma solidity 0.8.28;
 ///      프록시·`delegatecall` 같은 업그레이드 장치를 두지 않았기 때문입니다.
 ///      `immutable` 만큼 강하지는 않지만 "배포 후 바뀌지 않는 고정 operator" 라는
 ///      ADR-0005 결정 2의 성질은 지킵니다.
-contract PointToken {
+contract PointToken is ERC20 {
     // ─────────────────────────────────────────────────────────────
-    // 이벤트 — 표준 ERC20 두 종뿐입니다.
+    // 이벤트 — 표준 ERC20 두 종뿐입니다. **선언은 OZ `IERC20` 에 있습니다.**
     //
     // 충전(mint)·인출(burn)도 별도 이벤트를 만들지 않고 Transfer 로 표현합니다
     // (from = address(0) 이면 발행, to = address(0) 이면 소각).
@@ -82,14 +106,14 @@ contract PointToken {
     // 티켓 완료 기준이 "표준 전송 이벤트만 사용한다" 입니다.
     // ─────────────────────────────────────────────────────────────
 
-    event Transfer(address indexed from, address indexed to, uint256 value);
-    event Approval(address indexed owner, address indexed spender, uint256 value);
-
     // ─────────────────────────────────────────────────────────────
-    // 커스텀 에러
+    // 커스텀 에러 — 이 컨트랙트만의 것
     //
     // require(cond, "문자열") 대신 커스텀 에러를 씁니다. 4바이트 셀렉터로 revert 하므로
     // 가스가 싸고, 호출자가 사유를 정확히 구분할 수 있습니다.
+    //
+    // 잔액 부족·0 주소 수신은 여기 없습니다. OZ `IERC20Errors` 의
+    // `ERC20InsufficientBalance` · `ERC20InvalidReceiver` 입니다 (상단 §OZ).
     //
     // ⚠️ 백엔드 주의: ethers 는 ABI 를 모르는 커스텀 에러에 error.reason 을 채우지 않습니다.
     //    사유를 구분하려면 백엔드도 에러 조각을 선언해야 합니다 ('error NotMinter()' 등).
@@ -109,29 +133,13 @@ contract PointToken {
     ///      표면을 남기면서 "동작하지 않는다" 를 조용히가 아니라 **명시적으로** 알립니다.
     error TransfersDisabled();
 
-    error InsufficientBalance();
-
-    /// @dev address(0) 으로의 전송·발행, 또는 0 주소를 권한 대상으로 지정.
-    ///      소각은 burnFrom 으로만 합니다.
+    /// @dev 권한 대상으로 0 주소를 지정. `constructor` 와 `setMarket` 전용입니다 —
+    ///      **잔액 이동·발행 경로는 OZ `ERC20InvalidReceiver` 를 씁니다** (상단 §OZ).
     error ZeroAddress();
 
     // ─────────────────────────────────────────────────────────────
-    // 상태
+    // 상태 — 잔액·발행량·표시 문자열·allowance 는 OZ `ERC20` 이 들고 있습니다.
     // ─────────────────────────────────────────────────────────────
-
-    mapping(address => uint256) private _balances;
-    uint256 private _totalSupply;
-
-    /// @dev **항상 비어 있습니다.** `approve` 가 거부하므로 값이 들어갈 경로가 없습니다.
-    ///      그래도 두는 이유는 `allowance()` 표면을 남기기 위해서입니다 (상단 주석 2번) —
-    ///      상태를 읽어야 그 함수가 정직하게 `view` 로 남습니다.
-    mapping(address => mapping(address => uint256)) private _allowances;
-
-    /// @dev 저장된 표시 문자열. 상수로 두지 않는 이유는 조회 함수를 `view` 로 유지하기
-    ///      위해서입니다 — `stateMutability` 는 JSON ABI 의 일부이고, `pure` 로 좁히면
-    ///      `-151` 이 커밋한 ABI 가 거짓이 됩니다. OpenZeppelin ERC20 과 같은 모양입니다.
-    string private _name;
-    string private _symbol;
 
     /// @dev 고정 operator. `setMarket` 이 한 번만 채웁니다 (상단 주석).
     address private _market;
@@ -140,45 +148,26 @@ contract PointToken {
     address private immutable _minter;
 
     /// @param minter_ 발행 권한을 가질 주소. 관리자 지갑입니다 (ADR-0005 §근거 4).
-    constructor(address minter_) {
+    /// @dev 시그니처를 바꾸면 `scripts/lib/deploy-common.ts` 의 배포 순서도 함께 고쳐야 합니다.
+    constructor(address minter_) ERC20('Point', 'PNT') {
         if (minter_ == address(0)) revert ZeroAddress();
 
         _minter = minter_;
-        _name = 'Point';
-        _symbol = 'PNT';
     }
 
     // ─────────────────────────────────────────────────────────────
-    // 조회 — ERC20 표준
+    // 조회 — 표준 밖 둘과, 표준이지만 값을 바꾸는 하나
+    //
+    // `name` · `symbol` · `totalSupply` · `balanceOf` · `allowance` 는 OZ 것을 그대로 씁니다.
     // ─────────────────────────────────────────────────────────────
-
-    function name() external view returns (string memory) {
-        return _name;
-    }
-
-    function symbol() external view returns (string memory) {
-        return _symbol;
-    }
 
     /// @notice 항상 0 입니다. 포인트는 나눌 수 없습니다 (위 1번).
-    /// @dev `virtual` 은 상태를 읽지 않는 `view` 함수에 대한 경고(2018)를 억제하기 위한 것이고
-    ///      ABI 에는 나타나지 않습니다. `pure` 로 바꾸면 stateMutability 가 달라집니다.
+    /// @dev OZ 의 기본값은 18 이라 **반드시 덮어야 합니다.** `virtual` 을 유지하는 이유는
+    ///      상태를 읽지 않는 `view` 함수에 대한 경고(2018) 억제이고 ABI 에는 나타나지 않습니다.
+    ///      `pure` 로 바꾸면 stateMutability 가 달라집니다.
     ///      이 값이 틀리면 FE·BE·DB 가 동시에 어긋나므로 배포 스크립트도 0 인지 검사합니다.
-    function decimals() public view virtual returns (uint8) {
+    function decimals() public view virtual override returns (uint8) {
         return 0;
-    }
-
-    function totalSupply() external view returns (uint256) {
-        return _totalSupply;
-    }
-
-    function balanceOf(address account) external view returns (uint256) {
-        return _balances[account];
-    }
-
-    /// @notice **항상 0 입니다.** 승인 흐름을 쓰지 않습니다 (위 2번).
-    function allowance(address owner, address spender) external view returns (uint256) {
-        return _allowances[owner][spender];
     }
 
     /// @notice 고정 operator 주소. 잔액을 옮기고 소각할 수 있는 **유일한** 주소입니다 (위 2번).
@@ -219,11 +208,11 @@ contract PointToken {
     /// @notice 잔액을 옮깁니다. **마켓만 부를 수 있습니다.**
     /// @dev 마켓이 배당·환불을 지급하는 경로입니다 (S15P21A503-195).
     ///      사용자끼리 포인트를 주고받는 것은 허용하지 않습니다.
-    function transfer(address to, uint256 value) external returns (bool) {
-        if (msg.sender != _market) revert NotMarket();
+    ///      권한만 좁히고 이전 자체는 OZ 에 넘깁니다.
+    function transfer(address to, uint256 value) public virtual override returns (bool) {
+        if (_msgSender() != _market) revert NotMarket();
 
-        _transfer(msg.sender, to, value);
-        return true;
+        return super.transfer(to, value);
     }
 
     /// @notice 승인은 지원하지 않습니다. 항상 되돌립니다.
@@ -236,7 +225,7 @@ contract PointToken {
     ///      그것은 **JSON ABI 의 일부**이고, ethers 는 `pure` 함수를 트랜잭션이 아니라
     ///      `eth_call` 로 보냅니다 — 커밋된 ABI 가 거짓이 됩니다. `virtual` 은 ABI 에
     ///      나타나지 않으므로 `nonpayable` 을 지키면서 경고만 없앱니다.
-    function approve(address spender, uint256 value) external virtual returns (bool) {
+    function approve(address spender, uint256 value) public virtual override returns (bool) {
         spender;
         value;
         revert TransfersDisabled();
@@ -246,8 +235,13 @@ contract PointToken {
     /// @dev 마켓이 베팅 예치를 걷는 경로입니다 (S15P21A503-184).
     ///      승인(allowance)을 보지 않습니다 — 사용자는 가스를 낼 수 없어 `approve` 를
     ///      보낼 수 없고, 그 트랜잭션은 대납할 수도 없습니다.
-    function transferFrom(address from, address to, uint256 value) external returns (bool) {
-        if (msg.sender != _market) revert NotMarket();
+    ///
+    ///      ⚠️ **`super.transferFrom` 을 부르면 안 됩니다.** OZ 의 본문은 `_spendAllowance`
+    ///      를 먼저 돌리는데, 이 토큰의 `allowance` 는 `approve` 가 거부되어 **항상 0** 입니다.
+    ///      그러면 마켓의 모든 예치가 `ERC20InsufficientAllowance` 로 되돌아갑니다.
+    ///      승인 단계를 건너뛰는 것이 이 함수의 존재 이유이므로 `_transfer` 를 직접 부릅니다.
+    function transferFrom(address from, address to, uint256 value) public virtual override returns (bool) {
+        if (_msgSender() != _market) revert NotMarket();
 
         _transfer(from, to, value);
         return true;
@@ -255,50 +249,29 @@ contract PointToken {
 
     // ─────────────────────────────────────────────────────────────
     // 발행·소각 — 표준 밖. 관례를 비트는 지점 (상단 주석 2·3번)
+    //
+    // OZ 의 `_mint` · `_burn` 은 `internal` 이라 표면이 없습니다.
+    // 여기서 권한을 씌워 외부에 엽니다.
     // ─────────────────────────────────────────────────────────────
 
     /// @notice 포인트를 발행합니다. 오프체인 결제가 확인된 뒤 백엔드가 부릅니다.
     /// @dev onlyMinter. 충전 흐름은 S15P21A503-174.
     ///      발행 상한(cap)을 두지 않았습니다 — ADR-0005 가 실서비스 전환 항목으로 미뤘습니다.
+    ///      `to == address(0)` 은 OZ `_mint` 가 `ERC20InvalidReceiver` 로 되돌립니다.
     function mint(address to, uint256 amount) external {
         if (msg.sender != _minter) revert NotMinter();
-        if (to == address(0)) revert ZeroAddress();
 
-        _totalSupply += amount;
-        _balances[to] += amount;
-
-        emit Transfer(address(0), to, amount);
+        _mint(to, amount);
     }
 
     /// @notice 포인트를 소각합니다. 인출 시 market 이 부릅니다.
     /// @dev onlyMarket. 소각 후 오프체인 지급이 일어납니다 (S15P21A503-198).
     ///      approve 를 요구하지 않는 이유가 상단 주석 2번입니다.
     ///      `market()` 이 비어 있으면 msg.sender 가 0 일 수 없으므로 항상 NotMarket 입니다.
+    ///      잔액이 모자라면 OZ `_burn` 이 `ERC20InsufficientBalance` 로 되돌립니다.
     function burnFrom(address from, uint256 amount) external {
         if (msg.sender != _market) revert NotMarket();
 
-        uint256 balance = _balances[from];
-        if (balance < amount) revert InsufficientBalance();
-
-        _balances[from] = balance - amount;
-        _totalSupply -= amount;
-
-        emit Transfer(from, address(0), amount);
-    }
-
-    // ─────────────────────────────────────────────────────────────
-
-    /// @dev 잔액 이동의 공통부. 0 주소로 보내는 것을 막는 이유는 소각 경로를
-    ///      `burnFrom` 하나로 좁히기 위해서입니다 — 그래야 소각 권한이 실제로 지켜집니다.
-    function _transfer(address from, address to, uint256 value) private {
-        if (to == address(0)) revert ZeroAddress();
-
-        uint256 balance = _balances[from];
-        if (balance < value) revert InsufficientBalance();
-
-        _balances[from] = balance - value;
-        _balances[to] += value;
-
-        emit Transfer(from, to, value);
+        _burn(from, amount);
     }
 }
