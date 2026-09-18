@@ -12,6 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import type { Env } from '../../common/config/env.schema';
+import { WorkerStatusStore } from '../../common/observability/worker-status.store';
 import { RESULT_SUMMARY_COLLECT_HOUR_KST } from './kbo-games.constants';
 import { ResultSummaryCollectWorker } from './result-summary-collect.worker';
 
@@ -56,6 +57,7 @@ export class ResultSummaryCollectScheduler
   constructor(
     private readonly worker: ResultSummaryCollectWorker,
     private readonly config: ConfigService<Env, true>,
+    private readonly status: WorkerStatusStore,
   ) {}
 
   /**
@@ -99,6 +101,9 @@ export class ResultSummaryCollectScheduler
     this.isRunning = true;
     try {
       const result = await this.worker.runOnce();
+      // 🔴 **로그 조건문 밖이다** (S15P21A503-614). 기록까지 아래 조건에 묶으면
+      // *"0건으로 정상 종료"* 가 흔적을 안 남겨 **안 돈 것과 구별되지 않는다.**
+      this.status.recordSuccess('resultSummaryCollect', result.failed);
       if (result.collected > 0 || result.skipped > 0 || result.failed > 0) {
         this.logger.log(
           `경기 결과 요약 수집 — collected=${result.collected} ` +
@@ -107,6 +112,7 @@ export class ResultSummaryCollectScheduler
       }
     } catch (error) {
       // 일정 호출이 실패해 회차를 통째로 포기한 경우가 여기로 온다.
+      this.status.recordFailure('resultSummaryCollect');
       this.logger.error(
         '경기 결과 요약 수집 실패',
         error instanceof Error ? error.stack : String(error),

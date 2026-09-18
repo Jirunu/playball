@@ -1,5 +1,6 @@
 import type { PrismaService } from '../prisma/prisma.service';
 import { IndexerStatusStore } from '../observability/indexer-status.store';
+import { WorkerStatusStore } from '../observability/worker-status.store';
 import { HealthController } from './health.controller';
 
 /**
@@ -32,8 +33,13 @@ describe('HealthController', () => {
       indexerCursor: { findFirst },
     } as unknown as PrismaService;
     const status = new IndexerStatusStore();
+    const workers = new WorkerStatusStore();
 
-    return { controller: new HealthController(prisma, status), status };
+    return {
+      controller: new HealthController(prisma, status, workers),
+      status,
+      workers,
+    };
   }
 
   /**
@@ -64,6 +70,76 @@ describe('HealthController', () => {
     const { controller } = build();
 
     expect((await controller.check()).db).toBe('ok');
+  });
+
+  /**
+   * 🔴 **실행 기록이 없는 것과 실패한 것은 다른 상태다** (S15P21A503-614).
+   *
+   * 한 번도 안 돈 워커의 시각을 기동 시각으로 채우거나 건수를 지어내면, 밖에서
+   * *"아예 안 돌았다"* 와 *"돌았는데 실패했다"* 를 구별할 수 없다 — 그 구별이 이 칸의
+   * 존재 이유다.
+   */
+  it('🔴 기록이 없으면 워커 넷이 전부 "안 돌았다" 로 나간다', async () => {
+    const { controller } = build();
+
+    const { workers, startedAt } = await controller.check();
+
+    expect(workers.scheduleCollect).toEqual({
+      lastRunAt: null,
+      successCount: 0,
+      failureCount: 0,
+      consecutiveFailures: 0,
+      lastRunFailedItems: null,
+    });
+    expect(Object.keys(workers)).toHaveLength(4);
+    // 건수의 기준점이라 없으면 누계를 해석할 수 없다.
+    expect(startedAt).toEqual(expect.any(String));
+  });
+
+  it('보관소에 남은 회차 결과가 그대로 실린다', async () => {
+    const { controller, workers: store } = build();
+    store.recordSuccess('pregameCollect', 3);
+    store.recordFailure('eventCreation');
+
+    const { workers } = await controller.check();
+
+    expect(workers.pregameCollect.successCount).toBe(1);
+    expect(workers.pregameCollect.lastRunFailedItems).toBe(3);
+    // Date 를 그대로 내보내지 않는다 — 응답 규약이 ISO 8601 문자열이다.
+    expect(workers.pregameCollect.lastRunAt).toEqual(expect.any(String));
+    expect(workers.eventCreation.consecutiveFailures).toBe(1);
+    expect(workers.eventCreation.lastRunFailedItems).toBeNull();
+  });
+
+  /**
+   * 🔴 **워커가 전부 실패해도 200 이다.** 컨테이너 헬스체크가 이 경로의 성공 여부만 보므로
+   * (`infra/compose/compose.yml`), 여기서 던지면 **AI 서버 하나 때문에 API 컨테이너가
+   * 롤백된다.**
+   */
+  it('🔴 워커가 전부 실패해도 응답은 그대로 만들어진다', async () => {
+    const { controller, workers: store } = build();
+    store.recordFailure('scheduleCollect');
+    store.recordFailure('pregameCollect');
+    store.recordFailure('eventCreation');
+    store.recordFailure('resultSummaryCollect');
+
+    const health = await controller.check();
+
+    expect(health.db).toBe('ok');
+    expect(health.workers.resultSummaryCollect.failureCount).toBe(1);
+  });
+
+  /**
+   * 🔴 **워커 상태 때문에 DB 를 더 부르지 않는다** (완료 기준). 이 경로는 `@SkipThrottle`
+   * 이라 모니터가 주기적으로 두드리는데, 질의를 더하면 그 빈도만큼 DB 로 간다.
+   */
+  it('🔴 DB 질의는 커서 조회 한 번뿐이다', async () => {
+    const { controller, workers: store } = build();
+    store.recordSuccess('scheduleCollect');
+
+    await controller.check();
+
+    expect(findFirst).toHaveBeenCalledTimes(1);
   });
 
   /**
@@ -179,8 +255,13 @@ describe('HealthController — 확정 태그 격차 (S15P21A503-596)', () => {
       indexerCursor: { findFirst },
     } as unknown as PrismaService;
     const status = new IndexerStatusStore();
+    const workers = new WorkerStatusStore();
 
-    return { controller: new HealthController(prisma, status), status };
+    return {
+      controller: new HealthController(prisma, status, workers),
+      status,
+      workers,
+    };
   }
 
   /**
@@ -253,7 +334,8 @@ describe('HealthController — 확정 태그 격차 (S15P21A503-596)', () => {
    * 값은 인덱서 틱이 이미 읽어 둔 것을 보관소에서 꺼내 쓴다.
    */
   it('🔴 체인 포트를 주입받지 않는다 — 값은 보관소에서만 온다', () => {
-    // 생성자 인자가 둘(prisma, status)뿐이면 체인을 부를 방법 자체가 없다.
-    expect(HealthController.length).toBe(2);
+    // 생성자 인자가 prisma 와 보관소 둘(S15P21A503-614 로 워커 보관소가 늘었다)뿐이면
+    // 체인을 부를 방법 자체가 없다. 이 숫자를 올릴 때는 **무엇이 늘었는지** 확인하고 올린다.
+    expect(HealthController.length).toBe(3);
   });
 });
