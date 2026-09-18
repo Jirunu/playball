@@ -599,11 +599,11 @@ const SEEDS: Record<string, unknown> = {
  *
  * | 이벤트 | `status` | 재현하는 것 |
  * |---|---|---|
- * | `58` | `STARTED` | 진행 중. 3초마다 갱신되는 것을 본다 (검증 1) |
- * | `57` | `BEFORE` | 경기 전. 스코어보드만 있고 중계는 비어 있다. 30초 주기 |
- * | `56` | `RESULT` | 종료. **폴링이 멈추는 것을 본다** (검증 4) |
+ * | `58` | `STARTED` | 진행 중(7회**초**). 3초 갱신 (검증 1). **투구 좌표가 `null` 인 투구** 포함 |
+ * | `57` | `BEFORE` | 경기 전. `rheb`·`lineups`·현재 타석이 전부 `null`. 선발만 예고돼 있다 |
+ * | `56` | `RESULT` | 종료. **폴링이 멈추는 것을 본다** (검증 4). 승패투수·`winner` |
  * | `54` | `RESULT` | 끝난 경기. 사전 정보·결과 요약과 **같은 화면에 함께** 뜬다 |
- * | `55` | `STARTED` | 베팅 마감 + 경기 진행 중. **CLOSED 노출 규칙 확인용** (S15P21A503-656) |
+ * | `55` | `STARTED` | 진행 중(5회**말**) — `58` 과 **타자·투수의 팀이 반대**다. CLOSED 노출 규칙(S15P21A503-656) |
  * | 그 외(`53`) | — | 씨앗 없음 → 404 `RELAY_NOT_AVAILABLE` (검증 6) |
  *
  * 🔴 **팀 이름은 `원정 vs 홈` 규칙을 따른다** (S15P21A503-590). 이벤트 목업의 제목·선택지가
@@ -675,6 +675,126 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
     stadium: '고척 스카이돔',
     weather: '맑음',
     broadChannel: 'SPOTV',
+
+    /* ── S15P21A503-774 ── */
+
+    // 7회초라 타자는 원정(SSG), 투수는 홈(키움)이다.
+    batterStats: {
+      name: '최정',
+      pcode: '76290',
+      seasonAvg: '.287',
+      todayLine: '3타수 1안타 1타점',
+    },
+    pitcherStats: {
+      name: '안우진',
+      pcode: '65890',
+      seasonEra: '2.98',
+      todayLine: '6이닝 2실점 7삼진',
+    },
+    currentBatterPcode: '76290',
+    /*
+      🔴 **세 번째 투구의 좌표가 `null` 이다.** PTS 를 주지 않는 구장·경기가 있어서 실제로
+      자주 생긴다. 화면은 이 투구를 **목록에는 남기고 존에는 안 찍어야** 한다 — 목록에서까지
+      빼면 투구 수가 카운트(2볼 1스트라이크)와 안 맞는다.
+    */
+    currentAtBatPitches: [
+      {
+        num: 1,
+        result: 'B',
+        resultText: '볼',
+        stuff: '슬라이더',
+        speedKmh: 133,
+        x: -1.1,
+        z: 2.1,
+        topSz: 3.4,
+        bottomSz: 1.6,
+        stance: 'R',
+      },
+      {
+        num: 2,
+        result: 'S',
+        resultText: '스트라이크',
+        stuff: '직구',
+        speedKmh: 148,
+        x: 0.1,
+        z: 2.7,
+        topSz: 3.4,
+        bottomSz: 1.6,
+        stance: 'R',
+      },
+      {
+        num: 3,
+        result: 'B',
+        resultText: '볼',
+        stuff: '포크',
+        speedKmh: 131,
+        x: null,
+        z: null,
+        topSz: 3.4,
+        bottomSz: 1.6,
+        stance: 'R',
+      },
+    ],
+    // 오래된 순이다 — recentPlays(최신순)와 방향이 반대인 것을 화면이 견디는지 본다.
+    inningPlays: [
+      {
+        inning: 6,
+        topBottom: 'bottom',
+        texts: [
+          '6회말 무사, 이용규 중전 안타로 출루',
+          '6회말 2사 만루, 김혜성 볼넷으로 밀어내기 득점',
+          '6회말 2사 만루, 이정후 중견수 뜬공으로 이닝 종료',
+        ],
+      },
+      {
+        inning: 7,
+        topBottom: 'top',
+        texts: [
+          '7회초 무사, 박성한 3루수 땅볼 아웃',
+          '7회초 1사 1루, 한유섬 볼넷으로 출루',
+          '7회초 1사 1·3루, 최정 좌전 안타로 1루 주자 3루 진루',
+        ],
+      },
+    ],
+    lineups: {
+      away: [
+        { batOrder: 1, pos: '중', name: '최지훈', pcode: '76001', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 2, pos: '유', name: '박성한', pcode: '76002', todayAvg: '.333', hitAb: '1-3' },
+        {
+          batOrder: 3,
+          pos: '좌',
+          name: '에레디아',
+          pcode: '76003',
+          todayAvg: '.500',
+          hitAb: '2-4',
+        },
+        { batOrder: 4, pos: '3', name: '최정', pcode: '76290', todayAvg: '.333', hitAb: '1-3' },
+        { batOrder: 5, pos: '우', name: '한유섬', pcode: '76004', todayAvg: '.000', hitAb: '0-2' },
+        { batOrder: 6, pos: '1', name: '오태곤', pcode: '76005', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 7, pos: '2', name: '김성현', pcode: '76006', todayAvg: null, hitAb: null },
+        { batOrder: 8, pos: '포', name: '조형우', pcode: '76007', todayAvg: '.000', hitAb: '0-3' },
+        { batOrder: 9, pos: '지', name: '하재훈', pcode: '76008', todayAvg: '.333', hitAb: '1-3' },
+      ],
+      home: [
+        { batOrder: 1, pos: '중', name: '이용규', pcode: '65001', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 2, pos: '2', name: '김혜성', pcode: '65002', todayAvg: '.333', hitAb: '1-3' },
+        { batOrder: 3, pos: '우', name: '이정후', pcode: '65003', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 4, pos: '1', name: '최주환', pcode: '65004', todayAvg: '.000', hitAb: '0-3' },
+        { batOrder: 5, pos: '3', name: '송성문', pcode: '65005', todayAvg: '.500', hitAb: '2-4' },
+        { batOrder: 6, pos: '유', name: '김휘집', pcode: '65006', todayAvg: '.000', hitAb: '0-3' },
+        { batOrder: 7, pos: '포', name: '김재현', pcode: '65007', todayAvg: null, hitAb: null },
+        { batOrder: 8, pos: '좌', name: '임지열', pcode: '65008', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 9, pos: '지', name: '이형종', pcode: '65009', todayAvg: '.333', hitAb: '1-3' },
+      ],
+    },
+    awayRheb: { r: 3, h: 8, e: 0, b: 4 },
+    homeRheb: { r: 2, h: 6, e: 1, b: 3 },
+    awayStarter: '김광현',
+    homeStarter: '안우진',
+    // 진행 중이라 셋 다 비어 있다.
+    winPitcher: null,
+    losePitcher: null,
+    winner: null,
   },
 
   /*
@@ -700,6 +820,30 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
     stadium: '잠실 야구장',
     weather: '흐림',
     broadChannel: null,
+
+    /*
+      ── S15P21A503-774 ──
+
+      🔴 **경기 전이라 거의 다 비어 있다.** 이 씨앗이 잡는 것:
+        · `rheb` 가 `null` → 득점표에 **H·E·B 열이 아예 안 생긴다**
+        · `batterStats`·`pitcherStats` 가 `null` → **현재 타석 영역이 접힌다**
+        · `lineups` 가 `null` → **타순표만 접힌다** (다른 영역은 멀쩡해야 한다)
+
+      선발은 **예고돼 있다** — 경기 전에도 그 줄이 뜨는지 본다.
+    */
+    batterStats: null,
+    pitcherStats: null,
+    currentBatterPcode: null,
+    inningPlays: [],
+    currentAtBatPitches: [],
+    lineups: null,
+    awayRheb: null,
+    homeRheb: null,
+    awayStarter: '곽빈',
+    homeStarter: '임찬규',
+    winPitcher: null,
+    losePitcher: null,
+    winner: null,
   },
 
   // ③ 🔴 종료. **이 씨앗으로 폴링이 멈추는 것을 확인한다** (검증 4). 갱신 시각이 더 이상
@@ -729,6 +873,57 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
     stadium: '광주 기아 챔피언스 필드',
     weather: '맑음',
     broadChannel: 'KBSN',
+
+    /*
+      ── S15P21A503-774 ──
+
+      **끝난 경기라 현재 타석이 없다** — `batterStats`·`pitcherStats` 가 `null` 이고
+      투구 배열도 비어 있다. 진행 중(`58`)과 같은 코드가 이 상태에서도 안 깨지는지 본다.
+
+      승패투수와 `winner` 는 **여기서만 채워진다** (경기가 끝나야 오는 값).
+    */
+    batterStats: null,
+    pitcherStats: null,
+    currentBatterPcode: null,
+    inningPlays: [
+      {
+        inning: 9,
+        topBottom: 'top',
+        texts: ['9회초 2사 2루, 구자욱 좌중간 2루타로 추가 득점'],
+      },
+      {
+        inning: 9,
+        topBottom: 'bottom',
+        texts: ['9회말 1사, 김도영 삼진', '9회말 2사 1루, 나성범 유격수 땅볼로 경기 종료'],
+      },
+    ],
+    currentAtBatPitches: [],
+    lineups: {
+      away: [
+        { batOrder: 1, pos: '중', name: '김지찬', pcode: '55001', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 2, pos: '우', name: '구자욱', pcode: '55002', todayAvg: '.500', hitAb: '2-4' },
+        {
+          batOrder: 3,
+          pos: '1',
+          name: '르윈디아즈',
+          pcode: '55003',
+          todayAvg: '.250',
+          hitAb: '1-4',
+        },
+      ],
+      home: [
+        { batOrder: 1, pos: '좌', name: '최형우', pcode: '56001', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 2, pos: '3', name: '김도영', pcode: '56002', todayAvg: '.000', hitAb: '0-4' },
+        { batOrder: 3, pos: '우', name: '나성범', pcode: '56003', todayAvg: '.333', hitAb: '1-3' },
+      ],
+    },
+    awayRheb: { r: 5, h: 11, e: 0, b: 3 },
+    homeRheb: { r: 4, h: 9, e: 2, b: 5 },
+    awayStarter: '원태인',
+    homeStarter: '양현종',
+    winPitcher: '원태인',
+    losePitcher: '양현종',
+    winner: 'AWAY',
   },
 
   /*
@@ -769,6 +964,97 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
     stadium: '대전 한화생명 볼파크',
     weather: '흐림',
     broadChannel: 'SBS Sports',
+
+    /*
+      ── S15P21A503-774 ──
+
+      5회**말**이라 `58`(초)과 **타자·투수의 팀이 반대**다 — 타자는 홈(한화), 투수는
+      원정(롯데). 화면이 초/말로 팀을 뒤집어 읽지 않고 응답이 준 대로 쓰는지 본다.
+
+      ⚠️ 여기서는 **투구 좌표가 전부 있다.** 좌표가 빠지는 경우는 `58` 이 잡는다.
+    */
+    batterStats: {
+      name: '문현빈',
+      pcode: '77001',
+      seasonAvg: '.301',
+      todayLine: '2타수 1안타 1타점',
+    },
+    pitcherStats: { name: '박세웅', pcode: '78001', seasonEra: '3.87', todayLine: '4이닝 4실점' },
+    currentBatterPcode: '77001',
+    currentAtBatPitches: [
+      {
+        num: 1,
+        result: 'S',
+        resultText: '스트라이크',
+        stuff: '직구',
+        speedKmh: 145,
+        x: 0.2,
+        z: 2.5,
+        topSz: 3.3,
+        bottomSz: 1.5,
+        stance: 'L',
+      },
+      {
+        num: 2,
+        result: 'F',
+        resultText: '파울',
+        stuff: '커브',
+        speedKmh: 119,
+        x: -0.4,
+        z: 2.2,
+        topSz: 3.3,
+        bottomSz: 1.5,
+        stance: 'L',
+      },
+      {
+        num: 3,
+        result: 'B',
+        resultText: '볼',
+        stuff: '체인지업',
+        speedKmh: 128,
+        x: 1.3,
+        z: 1.2,
+        topSz: 3.3,
+        bottomSz: 1.5,
+        stance: 'L',
+      },
+    ],
+    inningPlays: [
+      {
+        inning: 4,
+        topBottom: 'bottom',
+        texts: ['4회말 무사, 노시환 좌월 솔로 홈런'],
+      },
+      {
+        inning: 5,
+        topBottom: 'top',
+        texts: ['5회초 2사 1루, 전준우 삼진'],
+      },
+      {
+        inning: 5,
+        topBottom: 'bottom',
+        texts: ['5회말 1사, 채은성 좌익수 뜬공 아웃', '5회말 2사 2루, 문현빈 우전 안타로 1점 추가'],
+      },
+    ],
+    lineups: {
+      away: [
+        { batOrder: 1, pos: '좌', name: '전준우', pcode: '78002', todayAvg: '.000', hitAb: '0-3' },
+        { batOrder: 2, pos: '2', name: '고승민', pcode: '78003', todayAvg: '.333', hitAb: '1-3' },
+        { batOrder: 3, pos: '1', name: '나승엽', pcode: '78004', todayAvg: '.500', hitAb: '1-2' },
+      ],
+      home: [
+        { batOrder: 1, pos: '중', name: '문현빈', pcode: '77001', todayAvg: '.500', hitAb: '1-2' },
+        { batOrder: 2, pos: '3', name: '노시환', pcode: '77002', todayAvg: '.333', hitAb: '1-3' },
+        { batOrder: 3, pos: '지', name: '채은성', pcode: '77003', todayAvg: '.000', hitAb: '0-3' },
+      ],
+    },
+    awayRheb: { r: 2, h: 5, e: 1, b: 2 },
+    homeRheb: { r: 4, h: 7, e: 0, b: 3 },
+    awayStarter: '박세웅',
+    homeStarter: '류현진',
+    winPitcher: null,
+    losePitcher: null,
+    winner: null,
   },
 
   /*
@@ -802,6 +1088,57 @@ const RELAY_SEEDS: Record<string, Record<string, unknown>> = {
     stadium: '수원 KT 위즈 파크',
     weather: '맑음',
     broadChannel: 'SPOTV2',
+
+    /*
+      ── S15P21A503-774 ──
+
+      사전 정보·결과 요약과 **한 화면에 같이 뜨는 번호**라, 세 영역이 나란히 놓였을 때
+      길이가 어떤지 여기서 본다.
+
+      승패투수는 `RESULT_SUMMARY_SEEDS['54']` 의 문단(*"선발 구창모는 6이닝 3실점"*)과
+      어긋나지 않게 맞춘다.
+    */
+    batterStats: null,
+    pitcherStats: null,
+    currentBatterPcode: null,
+    inningPlays: [
+      { inning: 8, topBottom: 'top', texts: ['8회초 1사 1·3루, 박건우 우전 적시타로 2점 추가'] },
+      {
+        inning: 9,
+        topBottom: 'top',
+        texts: ['9회초 2사 2루, 손아섭 우중간 2루타로 추가 득점'],
+      },
+      {
+        inning: 9,
+        topBottom: 'bottom',
+        texts: [
+          '9회말 1사, 강백호 좌전 안타로 출루',
+          '9회말 2사 1·2루, 황재균 중견수 뜬공으로 경기 종료',
+        ],
+      },
+    ],
+    currentAtBatPitches: [],
+    lineups: {
+      away: [
+        { batOrder: 1, pos: '우', name: '손아섭', pcode: '54001', todayAvg: '.600', hitAb: '3-5' },
+        { batOrder: 2, pos: '2', name: '박민우', pcode: '54002', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 3, pos: '1', name: '데이비슨', pcode: '54003', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 4, pos: '지', name: '박건우', pcode: '54004', todayAvg: '.500', hitAb: '2-4' },
+      ],
+      home: [
+        { batOrder: 1, pos: '중', name: '배정대', pcode: '52001', todayAvg: '.250', hitAb: '1-4' },
+        { batOrder: 2, pos: '유', name: '김상수', pcode: '52002', todayAvg: '.000', hitAb: '0-4' },
+        { batOrder: 3, pos: '1', name: '문상철', pcode: '52003', todayAvg: '.333', hitAb: '1-3' },
+        { batOrder: 4, pos: '지', name: '강백호', pcode: '52004', todayAvg: '.500', hitAb: '2-4' },
+      ],
+    },
+    awayRheb: { r: 6, h: 12, e: 0, b: 4 },
+    homeRheb: { r: 4, h: 9, e: 1, b: 3 },
+    awayStarter: '구창모',
+    homeStarter: '고영표',
+    winPitcher: '구창모',
+    losePitcher: '고영표',
+    winner: 'AWAY',
   },
 }
 
