@@ -8,6 +8,8 @@ dotenv.config();
 // verify · gas-reporter · solidity-coverage · ignition 이 한 번에 등록된다.
 import '@nomicfoundation/hardhat-toolbox';
 
+import { AMOY_KEY_NAMES, readDeployEnv } from './scripts/lib/deploy-env';
+
 /** 로컬 체인 고정값. 여러 곳에서 참조하므로 상수로 뽑아 둔다. */
 const LOCAL_CHAIN_ID = 31337;
 const LOCAL_RPC_URL = 'http://127.0.0.1:8545';
@@ -26,17 +28,27 @@ const AMOY_RPC_URL = process.env.AMOY_RPC_URL || '';
  * 쓰면 둘이 같은 논스를 집어 한쪽이 `NONCE_CONFLICT` 로 떨어진다.
  *
  * 둘 다 가스(POL)가 있어야 한다 — 릴레이어는 사용자 베팅을 대납하므로 오히려 더 자주 쓴다.
+ *
+ * ─────────────────────────────────────────────────────────────
+ * 🔴 **그 둘이 환경마다 또 따로다** (S15P21A503-704). dev·prod 는 같은 Amoy 체인에
+ * 서로 다른 컨트랙트를 올리고 서로 다른 계정으로 운영하므로, 키가 넷이다.
+ *
+ * 어느 쌍을 쓸지는 `DEPLOY_ENV` 가 고른다. 이름표와 매핑은 `scripts/lib/deploy-env.ts`
+ * 에 한 벌만 두고 `deploy-amoy.ts` 의 사전 검사가 같은 표를 읽는다.
+ * ─────────────────────────────────────────────────────────────
  */
-const AMOY_PRIVATE_KEY = process.env.AMOY_PRIVATE_KEY || '';
-const AMOY_RELAYER_PRIVATE_KEY = process.env.AMOY_RELAYER_PRIVATE_KEY || '';
+const deployEnv = readDeployEnv();
 
 /**
  * 채워진 키만 순서대로 넘긴다. 빈 문자열을 그대로 주면 ethers 가 부팅 시점에 던져,
  * Amoy 를 쓰지 않는 로컬 작업까지 막힌다.
+ *
+ * `DEPLOY_ENV` 가 없으면 빈 배열이다 — 여기서 던지지 않는 이유는 같다. `--network amoy`
+ * 로 실제로 배포할 때만 문제가 되고, 그 자리에서 `deploy-amoy.ts` 가 무엇을 채우라고 말한다.
  */
-const amoyAccounts = [AMOY_PRIVATE_KEY, AMOY_RELAYER_PRIVATE_KEY].filter(
-  (key) => key.length > 0,
-);
+const amoyAccounts = (deployEnv === undefined ? [] : AMOY_KEY_NAMES[deployEnv])
+  .map((name) => process.env[name] || '')
+  .filter((key) => key.length > 0);
 
 const config: HardhatUserConfig = {
   solidity: {

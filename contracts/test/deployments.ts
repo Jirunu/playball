@@ -47,12 +47,10 @@ describe('deployments 산출물', () => {
    * 끝났으면) 그때는 **이 표를 지우라고 실패한다.** 영구 묵음이 되지 않게 하는 장치다.
    */
   const ACCEPTED_DRIFT: Record<string, string> = {
-    '80002.json':
-      'S15P21A503-557 이 sweepRake·무승부 정산을, S15P21A503-707 이 previewOddsMany 를, ' +
-      'S15P21A503-713 이 OZ 이관(eip712Domain·에러 셀렉터)을 소스에 넣었다. ' +
-      '셋 다 같은 재배포를 기다린다 — ' +
-      'Amoy 재배포는 S15P21A503-606 의 방침 결정을 기다린다. ' +
-      '결정되어 재배포하면 이 줄을 지운다.',
+    // 지금은 비어 있다. S15P21A503-704 가 Amoy 를 dev·prod 로 재배포하면서
+    // `80002.json` 선언을 지웠다 — 그 선언이 기다리던 재배포가 실제로 일어났고,
+    // 산출물이 `80002.dev.json` · `80002.prod.json` 으로 갈라졌다.
+    // 다시 뒤처지는 구간이 생기면 여기에 파일명과 이유를 적는다.
   };
 
   const files = readdirSync(DEPLOYMENTS_DIR).filter((name) =>
