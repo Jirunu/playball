@@ -27,11 +27,11 @@ const LATENCY_MS = 200
  *
  * | 이벤트 | 제목 | 재현하는 것 |
  * |---|---|---|
- * | `58` | 10/2 SSG vs 키움 | 전부 채워진 정상 표 |
- * | `57` | 9/30 두산 vs LG | **한쪽만 비어 있다** — 대칭 확인용 |
+ * | `58` | 10/2 SSG vs 키움 | 전부 채워진 정상 표. 라인업 **개수 불일치**(9 vs 7) · `pitches: []` |
+ * | `57` | 9/30 두산 vs LG | **한쪽만 비어 있다** — 대칭 확인용. 새 세 칸이 **서로 반대 방향**으로 빈다 |
  * | `56` | 9/28 삼성 vs KIA | 값이 하나도 없다 — 영역을 접는다 |
- * | `54` | 8/14 NC vs KT | 끝난 경기. **세 영역이 한 화면에 다 뜬다** |
- * | `53` | 8/31 키움 vs SSG | 취소된 경기. **CANCELLED 노출 규칙 확인용** (S15P21A503-656) |
+ * | `54` | 8/14 NC vs KT | 끝난 경기. **세 영역이 한 화면에 다 뜬다**. **모르는 범주(`slg`)** 포함 |
+ * | `53` | 8/31 키움 vs SSG | 취소된 경기. **CANCELLED 노출 규칙 확인용** (S15P21A503-656). 팀 기록만 있다 |
  * | 그 외(`55`) | — | 씨앗 없음 → 404 `PREGAME_BRIEF_NOT_READY` |
  */
 const SEEDS: Record<string, unknown> = {
@@ -51,6 +51,69 @@ const SEEDS: Record<string, unknown> = {
         'SSG는 최근 5경기 중 3승을 거두며 상승세다. 오늘 선발투수로는 김광현이 나설 예정이다.',
       recentForm: '최근 5경기 3승 2패',
       headToHead: '8승 0무 4패',
+      // 🔴 홈(7명)과 **개수가 다르다.** 9개 고정이 아니라는 것을 화면이 견디는지 본다.
+      recentLineup: [
+        { order: 1, position: '중견수', player: '최지훈', war: 1.2 },
+        { order: 2, position: '유격수', player: '박성한', war: 3.4 },
+        { order: 3, position: '좌익수', player: '에레디아', war: 2.8 },
+        { order: 4, position: '3루수', player: '최정', war: 4.1 },
+        { order: 5, position: '우익수', player: '한유섬', war: 1.9 },
+        { order: 6, position: '1루수', player: '오태곤', war: 0.6 },
+        { order: 7, position: '2루수', player: '김성현', war: null },
+        { order: 8, position: '포수', player: '조형우', war: 0.3 },
+        { order: 9, position: '지명타자', player: '하재훈', war: 0.8 },
+      ],
+      keyPlayers: [
+        {
+          category: 'win_contribution',
+          rank: '1위',
+          player: '최정',
+          value: '+41.0% (07월19일)',
+          // detail 은 win_contribution 1위에만 붙는다.
+          detail: '4타수 2득점 2안타 3타점',
+        },
+        {
+          category: 'win_contribution',
+          rank: '2위',
+          player: '박성한',
+          value: '+28.5% (08월02일)',
+          detail: null,
+        },
+        {
+          category: 'win_contribution',
+          rank: '3위',
+          player: '한유섬',
+          value: '+22.1% (08월15일)',
+          detail: null,
+        },
+        { category: 'avg', rank: '1위', player: '에레디아', value: '0.308', detail: null },
+        { category: 'avg', rank: '2위', player: '박성한', value: '0.295', detail: null },
+        { category: 'avg', rank: '3위', player: '최지훈', value: '0.281', detail: null },
+        { category: 'ops', rank: '1위', player: '최정', value: '0.921', detail: null },
+        { category: 'ops', rank: '2위', player: '한유섬', value: '0.845', detail: null },
+        { category: 'ops', rank: '3위', player: '에레디아', value: '0.833', detail: null },
+      ],
+      teamRecord: { era: 4.82, avg: 0.269, avgRunsScored: 4.7, avgRunsAllowed: 5.3 },
+      starterAnalysis: {
+        pitcher: {
+          player: '김광현',
+          style: '좌투좌타',
+          // 시즌 성적과 상대전적이 한 문자열이다. 화면이 쪼개지 않는 것을 본다.
+          record: '시즌 9승 6패 VS 키움 2승 1패',
+          era: 3.42,
+          war: 2.81,
+          games: 24,
+          avgInnings: 5.8,
+          qs: 14,
+          whip: 1.21,
+        },
+        pitches: [
+          { type: '직구', usageRate: '48.3%', avgSpeed: '146.2km/h' },
+          { type: '슬라이더', usageRate: '27.1%', avgSpeed: '132.5km/h' },
+          { type: '커브', usageRate: '14.6%', avgSpeed: '118.9km/h' },
+          { type: '체인지업', usageRate: '10.0%', avgSpeed: '130.4km/h' },
+        ],
+      },
     },
     home: {
       team: '키움',
@@ -64,6 +127,65 @@ const SEEDS: Record<string, unknown> = {
         '키움은 최근 5경기에서 1승 4패로 부진하다. 오늘은 안우진 선수가 선발투수로 나선다.',
       recentForm: '최근 5경기 1승 4패',
       headToHead: '4승 0무 8패',
+      recentLineup: [
+        { order: 1, position: '중견수', player: '이용규', war: 0.9 },
+        { order: 2, position: '2루수', player: '김혜성', war: 3.1 },
+        { order: 3, position: '우익수', player: '이정후', war: 4.6 },
+        { order: 4, position: '1루수', player: '최주환', war: 1.1 },
+        { order: 5, position: '3루수', player: '송성문', war: 2.2 },
+        { order: 6, position: '유격수', player: '김휘집', war: 0.4 },
+        { order: 7, position: '포수', player: '김재현', war: null },
+      ],
+      keyPlayers: [
+        {
+          category: 'win_contribution',
+          rank: '1위',
+          player: '이정후',
+          value: '+38.2% (08월07일)',
+          detail: '5타수 1득점 3안타 2타점',
+        },
+        {
+          category: 'win_contribution',
+          rank: '2위',
+          player: '김혜성',
+          value: '+24.9% (07월28일)',
+          detail: null,
+        },
+        {
+          category: 'win_contribution',
+          rank: '3위',
+          player: '송성문',
+          value: '+19.4% (08월21일)',
+          detail: null,
+        },
+        { category: 'avg', rank: '1위', player: '이정후', value: '0.331', detail: null },
+        { category: 'avg', rank: '2위', player: '김혜성', value: '0.302', detail: null },
+        { category: 'avg', rank: '3위', player: '송성문', value: '0.274', detail: null },
+        { category: 'ops', rank: '1위', player: '이정후', value: '0.958', detail: null },
+        { category: 'ops', rank: '2위', player: '송성문', value: '0.802', detail: null },
+        { category: 'ops', rank: '3위', player: '김혜성', value: '0.781', detail: null },
+      ],
+      teamRecord: { era: 5.14, avg: 0.251, avgRunsScored: 4.1, avgRunsAllowed: 5.6 },
+      starterAnalysis: {
+        pitcher: {
+          player: '안우진',
+          style: '우투우타',
+          record: '시즌 11승 5패 VS SSG 1승 2패',
+          era: 2.98,
+          war: 3.44,
+          games: 25,
+          avgInnings: 6.2,
+          qs: 17,
+          whip: 1.08,
+        },
+        /*
+          🔴 **빈 배열이다 — 바깥 `null` 과 다르다.**
+
+          "구종 정보만 없음" 이고 투수 기록은 위에 있다. 화면이 둘을 같이 처리하면 이 경우에
+          투수 기록까지 사라진다. 그것을 잡는 씨앗이다.
+        */
+        pitches: [],
+      },
     },
   },
 
@@ -89,6 +211,56 @@ const SEEDS: Record<string, unknown> = {
       newsSummary: '관련 뉴스 없음',
       recentForm: null,
       headToHead: null,
+      /*
+        🔴 **`-773` 이 지켜야 할 대칭을 여기서 확인한다.**
+
+        세 칸이 **서로 독립으로** 비어 있다 — AI 가 게임센터 탭을 순서대로 누르는데 탭마다
+        성공 여부가 갈리기 때문에 실제로 이런 응답이 나온다.
+
+        | | 원정(두산) | 홈(LG) |
+        |---|---|---|
+        | `recentLineup` | 없음 | 있음 |
+        | `teamRecord` | 있음 | **없음** ← 방향이 반대다 |
+        | `starterAnalysis` | 없음 | 있음 |
+
+        화면은 셋 다 **블록을 유지하고 빈 쪽에만 "정보 없음"** 을 적어야 한다. 한쪽이 없다고
+        블록을 감추면 값이 있는 팀만 보여 비교가 기운다.
+
+        `keyPlayers` 만 양쪽 다 채운다 — 개수가 어긋나면 BE 가 양쪽 다 `null` 로 만들어서,
+        화면이 "한쪽만 있는 상태" 를 만날 일이 애초에 없다.
+      */
+      recentLineup: null,
+      keyPlayers: [
+        {
+          category: 'win_contribution',
+          rank: '1위',
+          player: '양의지',
+          value: '+33.7% (08월11일)',
+          detail: '4타수 2안타 2타점',
+        },
+        {
+          category: 'win_contribution',
+          rank: '2위',
+          player: '김재환',
+          value: '+21.2% (07월30일)',
+          detail: null,
+        },
+        {
+          category: 'win_contribution',
+          rank: '3위',
+          player: '정수빈',
+          value: '+15.8% (08월24일)',
+          detail: null,
+        },
+        { category: 'avg', rank: '1위', player: '양의지', value: '0.312', detail: null },
+        { category: 'avg', rank: '2위', player: '정수빈', value: '0.288', detail: null },
+        { category: 'avg', rank: '3위', player: '강승호', value: '0.266', detail: null },
+        { category: 'ops', rank: '1위', player: '김재환', value: '0.887', detail: null },
+        { category: 'ops', rank: '2위', player: '양의지', value: '0.874', detail: null },
+        { category: 'ops', rank: '3위', player: '정수빈', value: '0.742', detail: null },
+      ],
+      teamRecord: { era: 4.35, avg: 0.258, avgRunsScored: 4.4, avgRunsAllowed: 4.9 },
+      starterAnalysis: null,
     },
     home: {
       team: 'LG',
@@ -101,6 +273,66 @@ const SEEDS: Record<string, unknown> = {
       newsSummary: 'LG는 최근 5경기에서 4승 1패로 선두를 지키고 있다.',
       recentForm: '최근 5경기 4승 1패',
       headToHead: '9승 1무 5패',
+      recentLineup: [
+        { order: 1, position: '좌익수', player: '홍창기', war: 3.8 },
+        { order: 2, position: '2루수', player: '신민재', war: 1.4 },
+        { order: 3, position: '지명타자', player: '김현수', war: 2.0 },
+        { order: 4, position: '1루수', player: '오스틴', war: 4.3 },
+        { order: 5, position: '3루수', player: '문보경', war: 2.6 },
+        { order: 6, position: '포수', player: '박동원', war: 1.7 },
+        { order: 7, position: '중견수', player: '박해민', war: 1.1 },
+        { order: 8, position: '우익수', player: '문성주', war: 0.9 },
+        { order: 9, position: '유격수', player: '오지환', war: 2.3 },
+      ],
+      keyPlayers: [
+        {
+          category: 'win_contribution',
+          rank: '1위',
+          player: '오스틴',
+          value: '+45.3% (08월09일)',
+          detail: '4타수 3안타 4타점',
+        },
+        {
+          category: 'win_contribution',
+          rank: '2위',
+          player: '홍창기',
+          value: '+27.6% (08월18일)',
+          detail: null,
+        },
+        {
+          category: 'win_contribution',
+          rank: '3위',
+          player: '문보경',
+          value: '+20.4% (07월26일)',
+          detail: null,
+        },
+        { category: 'avg', rank: '1위', player: '홍창기', value: '0.336', detail: null },
+        { category: 'avg', rank: '2위', player: '오스틴', value: '0.319', detail: null },
+        { category: 'avg', rank: '3위', player: '김현수', value: '0.293', detail: null },
+        { category: 'ops', rank: '1위', player: '오스틴', value: '0.974', detail: null },
+        { category: 'ops', rank: '2위', player: '문보경', value: '0.861', detail: null },
+        { category: 'ops', rank: '3위', player: '홍창기', value: '0.849', detail: null },
+      ],
+      teamRecord: null,
+      starterAnalysis: {
+        pitcher: {
+          player: '임찬규',
+          style: '우투우타',
+          record: '시즌 10승 4패 VS 두산 3승 0패',
+          era: 3.11,
+          war: 3.02,
+          games: 23,
+          avgInnings: 6.0,
+          // 한 칸만 비는 경우도 섞는다 — 투수 기록 안에서도 null 은 칸 단위다.
+          qs: null,
+          whip: 1.14,
+        },
+        pitches: [
+          { type: '직구', usageRate: '42.7%', avgSpeed: '143.8km/h' },
+          { type: '체인지업', usageRate: '31.5%', avgSpeed: '128.1km/h' },
+          { type: '커브', usageRate: '25.8%', avgSpeed: '116.4km/h' },
+        ],
+      },
     },
   },
 
@@ -125,6 +357,72 @@ const SEEDS: Record<string, unknown> = {
         'NC는 최근 5경기에서 3승 2패를 기록했다. 이 경기 선발투수로는 구창모가 예고됐다.',
       recentForm: '최근 5경기 3승 2패',
       headToHead: '7승 1무 5패',
+      recentLineup: [
+        { order: 1, position: '우익수', player: '손아섭', war: 2.9 },
+        { order: 2, position: '2루수', player: '박민우', war: 2.1 },
+        { order: 3, position: '1루수', player: '데이비슨', war: 3.5 },
+        { order: 4, position: '지명타자', player: '박건우', war: 1.8 },
+        { order: 5, position: '3루수', player: '서호철', war: 0.7 },
+        { order: 6, position: '유격수', player: '김주원', war: 1.3 },
+        { order: 7, position: '좌익수', player: '권희동', war: 0.5 },
+        { order: 8, position: '포수', player: '김형준', war: 1.0 },
+        { order: 9, position: '중견수', player: '김성욱', war: 0.2 },
+      ],
+      /*
+        🔴 **모르는 범주(`slg`)를 섞어 뒀다.**
+
+        AI 가 범주를 늘리면 BE 를 거쳐 그대로 흘러온다. 화면은 던지지도 감추지도 말고
+        **영문 원문을 라벨로** 써야 한다 — 죽거나 조용히 사라지는 것보다 낫다.
+      */
+      keyPlayers: [
+        {
+          category: 'win_contribution',
+          rank: '1위',
+          player: '손아섭',
+          value: '+36.1% (08월14일)',
+          detail: '5타수 3안타 2타점',
+        },
+        {
+          category: 'win_contribution',
+          rank: '2위',
+          player: '데이비슨',
+          value: '+25.7% (07월22일)',
+          detail: null,
+        },
+        {
+          category: 'win_contribution',
+          rank: '3위',
+          player: '박민우',
+          value: '+18.3% (08월03일)',
+          detail: null,
+        },
+        { category: 'avg', rank: '1위', player: '손아섭', value: '0.324', detail: null },
+        { category: 'avg', rank: '2위', player: '박민우', value: '0.301', detail: null },
+        { category: 'avg', rank: '3위', player: '박건우', value: '0.287', detail: null },
+        { category: 'ops', rank: '1위', player: '데이비슨', value: '0.902', detail: null },
+        { category: 'ops', rank: '2위', player: '손아섭', value: '0.858', detail: null },
+        { category: 'ops', rank: '3위', player: '박건우', value: '0.796', detail: null },
+        { category: 'slg', rank: '1위', player: '데이비슨', value: '0.551', detail: null },
+      ],
+      teamRecord: { era: 4.11, avg: 0.277, avgRunsScored: 5.1, avgRunsAllowed: 4.6 },
+      starterAnalysis: {
+        pitcher: {
+          player: '구창모',
+          style: '좌투좌타',
+          record: '시즌 8승 5패 VS KT 2승 1패',
+          era: 3.05,
+          war: 2.94,
+          games: 21,
+          avgInnings: 5.9,
+          qs: 13,
+          whip: 1.12,
+        },
+        pitches: [
+          { type: '직구', usageRate: '45.9%', avgSpeed: '147.0km/h' },
+          { type: '슬라이더', usageRate: '30.2%', avgSpeed: '135.7km/h' },
+          { type: '포크', usageRate: '23.9%', avgSpeed: '133.2km/h' },
+        ],
+      },
     },
     home: {
       team: 'KT',
@@ -137,6 +435,66 @@ const SEEDS: Record<string, unknown> = {
       newsSummary: 'KT는 최근 5경기에서 2승 3패를 기록했다. 선발투수는 고영표가 예고됐다.',
       recentForm: '최근 5경기 2승 3패',
       headToHead: '5승 1무 7패',
+      recentLineup: [
+        { order: 1, position: '중견수', player: '배정대', war: 1.5 },
+        { order: 2, position: '유격수', player: '김상수', war: 1.0 },
+        { order: 3, position: '1루수', player: '문상철', war: 2.4 },
+        { order: 4, position: '지명타자', player: '강백호', war: 3.2 },
+        { order: 5, position: '우익수', player: '로하스', war: 3.9 },
+        { order: 6, position: '3루수', player: '황재균', war: 0.8 },
+        { order: 7, position: '2루수', player: '오윤석', war: 0.4 },
+        { order: 8, position: '포수', player: '장성우', war: 1.6 },
+        { order: 9, position: '좌익수', player: '송민섭', war: null },
+      ],
+      keyPlayers: [
+        {
+          category: 'win_contribution',
+          rank: '1위',
+          player: '로하스',
+          value: '+39.5% (08월06일)',
+          detail: '4타수 2안타 3타점',
+        },
+        {
+          category: 'win_contribution',
+          rank: '2위',
+          player: '강백호',
+          value: '+26.8% (07월31일)',
+          detail: null,
+        },
+        {
+          category: 'win_contribution',
+          rank: '3위',
+          player: '문상철',
+          value: '+17.2% (08월19일)',
+          detail: null,
+        },
+        { category: 'avg', rank: '1위', player: '로하스', value: '0.315', detail: null },
+        { category: 'avg', rank: '2위', player: '강백호', value: '0.298', detail: null },
+        { category: 'avg', rank: '3위', player: '장성우', value: '0.271', detail: null },
+        { category: 'ops', rank: '1위', player: '로하스', value: '0.943', detail: null },
+        { category: 'ops', rank: '2위', player: '강백호', value: '0.869', detail: null },
+        { category: 'ops', rank: '3위', player: '문상철', value: '0.788', detail: null },
+        { category: 'slg', rank: '1위', player: '로하스', value: '0.572', detail: null },
+      ],
+      teamRecord: { era: 4.63, avg: 0.264, avgRunsScored: 4.5, avgRunsAllowed: 5.0 },
+      starterAnalysis: {
+        pitcher: {
+          player: '고영표',
+          style: '우언우타',
+          record: '시즌 7승 8패 VS NC 1승 2패',
+          era: 3.87,
+          war: 2.15,
+          games: 24,
+          avgInnings: 5.6,
+          qs: 11,
+          whip: 1.27,
+        },
+        pitches: [
+          { type: '직구', usageRate: '38.4%', avgSpeed: '138.5km/h' },
+          { type: '체인지업', usageRate: '41.1%', avgSpeed: '124.8km/h' },
+          { type: '슬라이더', usageRate: '20.5%', avgSpeed: '129.3km/h' },
+        ],
+      },
     },
   },
 
@@ -163,6 +521,14 @@ const SEEDS: Record<string, unknown> = {
       newsSummary: '키움은 최근 5경기에서 1승 4패를 기록했다.',
       recentForm: '최근 5경기 1승 4패',
       headToHead: '4승 0무 8패',
+      /*
+        취소된 경기라 **라인업·선발이 나오기 전에 멈췄다.** 팀 기록만 남는 모양이 자연스럽다.
+        네 칸이 서로 독립이라는 것을 한 번 더 보여 주는 씨앗이기도 하다.
+      */
+      recentLineup: null,
+      keyPlayers: null,
+      teamRecord: { era: 5.14, avg: 0.251, avgRunsScored: 4.1, avgRunsAllowed: 5.6 },
+      starterAnalysis: null,
     },
     home: {
       team: 'SSG',
@@ -175,6 +541,10 @@ const SEEDS: Record<string, unknown> = {
       newsSummary: 'SSG는 최근 5경기에서 3승 2패를 기록했다.',
       recentForm: '최근 5경기 3승 2패',
       headToHead: '8승 0무 4패',
+      recentLineup: null,
+      keyPlayers: null,
+      teamRecord: { era: 4.82, avg: 0.269, avgRunsScored: 4.7, avgRunsAllowed: 5.3 },
+      starterAnalysis: null,
     },
   },
 
@@ -193,6 +563,11 @@ const SEEDS: Record<string, unknown> = {
       newsSummary: '관련 뉴스 없음',
       recentForm: null,
       headToHead: null,
+      // 네 칸도 함께 비운다 — 새 블록 넷이 전부 접히는지 보는 씨앗이다.
+      recentLineup: null,
+      keyPlayers: null,
+      teamRecord: null,
+      starterAnalysis: null,
     },
     home: {
       team: 'KIA',
@@ -205,6 +580,10 @@ const SEEDS: Record<string, unknown> = {
       newsSummary: '관련 뉴스 없음',
       recentForm: null,
       headToHead: null,
+      recentLineup: null,
+      keyPlayers: null,
+      teamRecord: null,
+      starterAnalysis: null,
     },
   },
 }
