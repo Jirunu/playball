@@ -94,6 +94,42 @@ export const TEASER_FIRST_DELAY_MS = 2600
 export const TEASER_VISIBLE_MS = 5000
 export const TEASER_HIDDEN_MS = 5000
 
+/* ── 놀이 모드 문구 (S15P21A503-741) ───────────────────────────────────────────
+   비로그인 랜딩에서 공이 굴러다니고 던져지는 동안만 쓴다. 그 화면에서는 공이 챗봇
+   진입점이 아니라 장난감이라, "물어보세요" 가 성립하지 않는다.
+
+   🔴 **로그인 상태와 랜딩 밖에서는 위의 기존 문구를 그대로 쓴다.** 거기서는 여전히
+   눌러서 대화창이 열리므로 안내가 사실이다.
+*/
+
+/** 놀이 모드 주기. 기존 5초보다 짧다 — 장난감은 말을 자주 건다. */
+export const PLAY_TEASER_VISIBLE_MS = 3000
+export const PLAY_TEASER_HIDDEN_MS = 3000
+
+/** 던진 뒤 반응 문구가 머무는 시간. 이 뒤로는 평소 주기로 돌아간다. */
+export const PLAY_REACTION_MS = 2500
+
+/** 가만히 있을 때. 무엇을 할 수 있는지 알려 주는 것부터 시작한다. */
+export const PLAY_IDLE_TEXTS = [
+  '저를 잡아서 던져보세요!',
+  '같이 놀까요?',
+  '심심해요…',
+  '여기 굴러가는 중이에요',
+] as const
+
+/**
+ * 던진 직후. **한 번 띄우고 평소 주기로 돌아간다.**
+ *
+ * 순서대로 돌린다 — 무작위로 고르면 같은 문구가 연달아 나올 수 있고, 두 번 던졌는데
+ * 같은 말이 나오면 반응이 아니라 고정 문구로 읽힌다.
+ */
+export const PLAY_THROW_TEXTS = [
+  '홈런~!',
+  '와, 멀리 간다!',
+  '잡을 테면 잡아봐요~',
+  '어지러워요…',
+] as const
+
 /** 비로그인이 캐릭터를 눌렀을 때. 대화창을 열지 않고 이 안내를 띄운다. */
 export const LOGIN_REQUIRED_TITLE = '로그인하면 물어볼 수 있어요'
 export const LOGIN_REQUIRED_BODY =

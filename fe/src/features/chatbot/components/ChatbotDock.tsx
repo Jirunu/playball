@@ -8,12 +8,18 @@ import LoginInvitePanel from '@/features/chatbot/components/LoginInvitePanel'
 import MyballCharacter from '@/features/chatbot/components/MyballCharacter'
 import { useBallFlight } from '@/features/chatbot/hooks/useBallFlight'
 import { useBallPlacement } from '@/features/chatbot/hooks/useBallPlacement'
+import { useBallPlay } from '@/features/chatbot/hooks/useBallPlay'
 import { useChatSession } from '@/features/chatbot/hooks/useChatSession'
 import { useFixedQuestions } from '@/features/chatbot/hooks/useFixedQuestions'
 import { useTeaser } from '@/features/chatbot/hooks/useTeaser'
 import {
   askLabelFor,
   MYBALL_NAME,
+  PLAY_IDLE_TEXTS,
+  PLAY_REACTION_MS,
+  PLAY_TEASER_HIDDEN_MS,
+  PLAY_TEASER_VISIBLE_MS,
+  PLAY_THROW_TEXTS,
   TEASER_HOVER_TEXT,
   teaserTextFor,
 } from '@/features/chatbot/lib/copy'
@@ -26,6 +32,16 @@ const PANEL_TITLE_ID = 'myball-panel-title'
 const CORNER_SIZE = 96
 /** 화면 가장자리와의 거리(px). spacing 8단계의 `*-6` 과 같은 값이다. */
 const CORNER_GAP = 24
+
+/**
+ * 말풍선의 생김새. **자리 잡는 방법(`fixed` / `absolute`)만 쓰는 쪽이 붙인다.**
+ *
+ * 놀이 모드(S15P21A503-741)에서는 공이 돌아다니므로 말풍선이 **도크 안쪽 자식**으로
+ * 들어가 도크의 `transform` 을 그대로 물려받는다 — 좌표를 따로 계산하지 않아도 따라온다.
+ * 그 밖에서는 지금처럼 코너 고정 좌표에 `fixed` 로 앉는다.
+ */
+const TEASER_CLASS =
+  'pointer-events-none z-(--z-dropdown) origin-bottom-right rounded-md rounded-br-sm bg-navy px-4 py-2.5 text-body-sm font-medium whitespace-nowrap text-n-0 shadow-overlay transition-[opacity,scale,translate] ease-out'
 
 /**
  * 챗봇 진입점.
@@ -101,7 +117,20 @@ export default function ChatbotDock() {
   const dockRef = useRef<HTMLDivElement>(null)
   const squashRef = useRef<HTMLSpanElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
-  const isFlying = useBallFlight(dockRef, squashRef, placement, pathname)
+  /*
+    놀이터 자격 (S15P21A503-741). **비로그인 랜딩이면 참.**
+
+    자리 판정을 켜는 조건과 같은 값이라 위에서 한 번 더 쓴다 — 로그인 상태는 이 값이
+    거짓이라 아래 놀이 관련 분기에 **구조적으로 들어올 수 없다.**
+  */
+  const canPlay = pathname === ROUTE_PATHS.home && isAnonymous
+
+  /*
+    🔴 **놀이터에서는 비행 연출을 끈다** (S15P21A503-741). 거기서는 큰 공이 히어로 자리에
+    박혀 있고, 그 자리를 지나면 작은 공이 떨어져 내려온다 — 코너까지 날아가는 연출과
+    역할이 겹치고, 켜 두면 2.8초 날아간 뒤에야 물리가 시작돼 공이 두 번 움직인다.
+  */
+  const isFlying = useBallFlight(dockRef, squashRef, placement, pathname, !canPlay)
 
   const [isOpen, setIsOpen] = useState(false)
   /*
@@ -146,14 +175,62 @@ export default function ChatbotDock() {
     비행 2.8초) **착지하자마자 튀어나온다.** 이렇게 두면 주기가 착지 후 처음부터 시작한다.
   */
   const isInCorner = placement === 'corner' && !isFlying
-  const cycling = useTeaser(isInCorner && !isOpen && !isHovered)
+
+  /*
+    놀이 모드 (S15P21A503-741). **비로그인 랜딩에서 히어로 자리를 지난 뒤**에만 켜진다.
+
+    🔴 조건이 `useBallPlacement` 의 `enabled` 와 같은 뿌리다 — 로그인이면 그 훅이 항상
+    `corner` 를 주지만, 여기서 `isAnonymous && 랜딩` 을 다시 확인하므로 **로그인 상태는
+    구조적으로 이 모드에 들어올 수 없다.**
+
+    🔴 **비행을 기다리지 않는다.** 위에서 `useBallFlight` 을 꺼 두었으므로 여기서 쓰는
+    `transform` 을 덮어쓸 상대가 없다. `!isFlying` 을 달아 두면 켜지지 않는 연출이
+    끝나기를 기다리는 조건이 되어, 읽는 사람에게 없는 순서를 알린다.
+  */
+  const isPlayground = canPlay && placement === 'corner'
+  const { isGrabbed, throwCount, isReacting, onPointerDown } = useBallPlay(
+    isPlayground,
+    dockRef,
+    CORNER_SIZE,
+    PLAY_REACTION_MS,
+  )
+
+  const { visible: cycling, cycle } = useTeaser(
+    isInCorner && !isOpen && !isHovered,
+    isPlayground ? PLAY_TEASER_VISIBLE_MS : undefined,
+    isPlayground ? PLAY_TEASER_HIDDEN_MS : undefined,
+  )
 
   /*
     말풍선은 두 가지가 띄운다 — **5초 주기**와 **커서 올림**. 창이 열려 있으면 둘 다 끈다.
     커서를 올리면 주기와 무관하게 즉시 뜨므로, 뜸을 들이지 않고 바로 반응하는 것처럼 보인다.
   */
-  const showTeaser = isInCorner && !isOpen && (isHovered || cycling)
-  const teaserText = isHovered ? TEASER_HOVER_TEXT : teaserTextFor(screen)
+  /*
+    놀이 문구 (S15P21A503-741).
+
+    **가만히 있을 때**는 `PLAY_IDLE_TEXTS` 를 순서대로 돌린다. 무작위로 고르면 같은 문구가
+    연달아 나올 수 있고, 그러면 반응이 아니라 고정 문구로 읽힌다.
+
+    **던진 직후**에는 반응 문구를 끼워 넣는다. `throwCount` 가 던질 때마다 늘어나므로
+    그 값으로 다음 문구를 고르고, 잠시 뒤 평소 주기로 돌아간다.
+  */
+  const playText = isReacting
+    ? (PLAY_THROW_TEXTS[(throwCount - 1) % PLAY_THROW_TEXTS.length] ?? PLAY_THROW_TEXTS[0])
+    : (PLAY_IDLE_TEXTS[cycle % PLAY_IDLE_TEXTS.length] ?? PLAY_IDLE_TEXTS[0])
+
+  /*
+    놀이 모드에서는 **잡고 있는 동안 말풍선을 감춘다** — 공을 끌고 다니는데 말풍선이 따라
+    붙어 다니면 커서 주변이 시끄럽다. 놓으면 반응 문구로 곧장 돌아온다.
+  */
+  const showTeaser = isPlayground
+    ? !isOpen && !isGrabbed && (isHovered || cycling || isReacting)
+    : isInCorner && !isOpen && (isHovered || cycling)
+
+  /*
+    🔴 놀이 모드에서는 `TEASER_HOVER_TEXT`("저를 눌러보세요!")를 쓰지 않는다. 눌러도
+    대화창이 열리지 않으므로 **없는 기능을 안내하는 문구**가 된다.
+  */
+  const teaserText = isPlayground ? playText : isHovered ? TEASER_HOVER_TEXT : teaserTextFor(screen)
 
   // 창이 열려 있을 때만 듣는다.
   useEffect(() => {
@@ -199,29 +276,79 @@ export default function ChatbotDock() {
         히어로 자리에서는 `absolute` 다 — 문서 기준 좌표라 **스크롤을 따라 자연스럽게
         움직인다.** `fixed` 로 두고 스크롤마다 위치를 다시 계산하지 않아도 된다.
       */}
+      {/*
+        🔴 **놀이 모드에서는 `right`/`bottom` 이 아니라 `left: 0; top: 0` 이다**
+        (S15P21A503-741). `useBallPlay` 가 매 프레임 `transform` 으로 좌표를 쓰는데,
+        `right` 기준으로 두면 두 좌표계가 섞여 공이 엉뚱한 데로 간다.
+      */}
       <div
         className={`z-(--z-dropdown) ${inHero ? 'absolute' : 'fixed'}`}
         ref={dockRef}
         style={
           inHero
             ? { top: heroBox.top, left: heroBox.left, width: heroBox.size, height: heroBox.size }
-            : {
-                right: CORNER_GAP,
-                bottom: CORNER_GAP,
-                width: CORNER_SIZE,
-                height: CORNER_SIZE,
-              }
+            : isPlayground
+              ? { left: 0, top: 0, width: CORNER_SIZE, height: CORNER_SIZE }
+              : {
+                  right: CORNER_GAP,
+                  bottom: CORNER_GAP,
+                  width: CORNER_SIZE,
+                  height: CORNER_SIZE,
+                }
         }
       >
-        <button
-          aria-expanded={isOpen}
-          aria-haspopup="dialog"
-          className="block h-full w-full cursor-pointer rounded-full outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-4"
-          onBlur={() => {
-            setIsHovered(false)
-          }}
-          onClick={() => {
-            /*
+        {/*
+          🔴 **놀이 모드에서는 버튼이 아니라 장식이다** (S15P21A503-741).
+
+          거기서는 눌러도 대화창이 열리지 않으므로 `aria-expanded`·`aria-haspopup` 과
+          낭독기 이름("…에게 물어보기")이 **없는 기능을 알리는 거짓말**이 된다. 역할을
+          지우고 `aria-hidden` 으로 내린다.
+
+          ⚠️ 그 화면에서는 키보드로 공을 잡을 수 없게 된다. **던지기는 마우스 놀이**이고
+          공이 전하는 정보가 없어(문구는 말풍선이 따로 그린다) 잃는 것이 없다고 봤다.
+        */}
+        {isPlayground ? (
+          <div
+            aria-hidden="true"
+            className={`block h-full w-full touch-none rounded-full ${
+              isGrabbed ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+            onPointerDown={onPointerDown}
+          >
+            <MyballCharacter
+              animated
+              dockRef={dockRef}
+              onEventDetail={screen.onEventDetail}
+              squashRef={squashRef}
+            />
+            {/*
+              🔴 **도크 안에 둔다.** 공이 돌아다니므로 코너 고정 좌표에 매달아 두면
+              말풍선만 구석에 남는다. 자식으로 두면 도크의 `transform` 을 물려받아
+              좌표 계산 없이 따라온다.
+
+              공의 **왼쪽 위**에 붙인다 — 공이 오른쪽 벽에 붙어 있을 때 말풍선이 화면
+              밖으로 나가지 않는 쪽이다.
+            */}
+            <div
+              className={`${TEASER_CLASS} absolute right-full bottom-3/4 mr-3 duration-300 ${
+                showTeaser
+                  ? 'translate-y-0 scale-100 opacity-100'
+                  : 'translate-y-1 scale-95 opacity-0'
+              }`}
+            >
+              {teaserText}
+            </div>
+          </div>
+        ) : (
+          <button
+            aria-expanded={isOpen}
+            aria-haspopup="dialog"
+            className="block h-full w-full cursor-pointer rounded-full outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-4"
+            onBlur={() => {
+              setIsHovered(false)
+            }}
+            onClick={() => {
+              /*
               날아가는 중에는 열지 않는다 (S15P21A503-777). 막지 않으면 대화창이 코너에
               열리는데 공은 아직 공중에 있다 — 창 아래 말풍선 꼬리가 아무것도 가리키지 않는다.
               말풍선과 같은 뿌리이고(위 `isInCorner` 주석) 막는 값도 같다.
@@ -233,31 +360,32 @@ export default function ChatbotDock() {
               빠진다. 공이 눈에 띄게 움직이는 중이라 반응이 없는 것이 이상하게 읽히지 않는다.
               키보드 `Enter` 도 `click` 으로 오므로 이 한 줄에 함께 걸린다.
             */
-            if (isFlying) return
-            setIsOpen((open) => !open)
-          }}
-          onFocus={() => {
-            setIsHovered(true)
-          }}
-          onPointerEnter={() => {
-            setIsHovered(true)
-          }}
-          onPointerLeave={() => {
-            setIsHovered(false)
-          }}
-          ref={buttonRef}
-          type="button"
-        >
-          <span className="sr-only">
-            {isOpen ? `${MYBALL_NAME} 대화창 닫기` : askLabelFor(screen)}
-          </span>
-          <MyballCharacter
-            animated={!isOpen}
-            dockRef={dockRef}
-            onEventDetail={screen.onEventDetail}
-            squashRef={squashRef}
-          />
-        </button>
+              if (isFlying) return
+              setIsOpen((open) => !open)
+            }}
+            onFocus={() => {
+              setIsHovered(true)
+            }}
+            onPointerEnter={() => {
+              setIsHovered(true)
+            }}
+            onPointerLeave={() => {
+              setIsHovered(false)
+            }}
+            ref={buttonRef}
+            type="button"
+          >
+            <span className="sr-only">
+              {isOpen ? `${MYBALL_NAME} 대화창 닫기` : askLabelFor(screen)}
+            </span>
+            <MyballCharacter
+              animated={!isOpen}
+              dockRef={dockRef}
+              onEventDetail={screen.onEventDetail}
+              squashRef={squashRef}
+            />
+          </button>
+        )}
       </div>
 
       {/*
@@ -266,7 +394,7 @@ export default function ChatbotDock() {
         `aria-hidden` 인 이유: 화면에 뜬 장식 문구지 사용자가 응답할 것이 아니다. 캐릭터
         버튼이 이미 "물어보기" 라는 이름을 갖고 있어 스크린리더에는 그것으로 충분하다.
       */}
-      {!isInCorner || isOpen ? null : (
+      {isPlayground || !isInCorner || isOpen ? null : (
         <div
           aria-hidden="true"
           /*
@@ -275,7 +403,7 @@ export default function ChatbotDock() {
 
             커서를 올렸을 때는 **기다리지 않는다** — 주기 전환(0.5초)보다 빠른 0.15초다.
           */
-          className={`pointer-events-none fixed z-(--z-dropdown) origin-bottom-right rounded-md rounded-br-sm bg-navy px-4 py-2.5 text-body-sm font-medium whitespace-nowrap text-n-0 shadow-overlay transition-[opacity,scale,translate] ease-out ${
+          className={`${TEASER_CLASS} fixed ${
             isHovered ? 'duration-150' : 'duration-500'
           } ${showTeaser ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-1 scale-95 opacity-0'}`}
           style={{ right: CORNER_GAP + CORNER_SIZE + 12, bottom: CORNER_GAP + CORNER_SIZE * 0.24 }}
