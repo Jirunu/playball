@@ -204,6 +204,15 @@ const CELL = 'truncate'
 /** 트랜잭션 해시를 접었을 때 남길 길이. `0x` + 앞 네 자리. */
 const TX_HEAD = 6
 
+/**
+ * 검색어 상한 (S15P21A503-805). **BE 의 `MAX_KEYWORD_LENGTH = 66` 과 같은 수**다
+ * (`list-my-point-transactions.query.dto.ts`). `txHash` 가 66자라 그보다 길면 어차피 0건이다.
+ *
+ * 🔴 **이벤트 목록 검색의 200 과 다른 수다.** 다른 엔드포인트이고 상한도 다르다 — 200 을
+ * 걸면 67~200 자 입력이 그대로 400 이 되어 목록이 통째로 오류 화면이 된다.
+ */
+const KEYWORD_MAX_LENGTH = 66
+
 /** 쪽 이동 버튼. 현재 쪽만 primary(navy 면)로 뒤집는다. */
 const PAGE_BUTTON =
   'min-w-8 rounded-md border px-3 py-2 text-body-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
@@ -477,6 +486,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
           <input
             className={`${SELECT} ${DISABLED} mt-1`}
             disabled={isMileage}
+            maxLength={KEYWORD_MAX_LENGTH}
             onChange={(event) => {
               setKeyword(event.target.value)
             }}
