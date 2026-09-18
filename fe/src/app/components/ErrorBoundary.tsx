@@ -60,9 +60,9 @@ export default class ErrorBoundary extends Component<Props, State> {
         <section className="space-y-4" role="alert">
           {/* NotFound 와 같은 구조다 — 분류 라벨은 신호(라임)가 아니라 보조 텍스트로 둔다. */}
           <p className="text-body-sm font-medium text-n-400">오류</p>
-          <h1 className="text-h2">화면을 표시하지 못했습니다</h1>
+          <h1 className="text-h2">화면을 표시하지 못했어요</h1>
           <p className="text-body text-n-400">
-            일시적인 문제일 수 있습니다. 다시 시도해 주세요. 같은 화면에서 반복되면 잠시 후 다시
+            일시적인 문제일 수 있어요. 다시 시도해 주세요. 같은 화면에서 반복되면 잠시 후 다시
             접속해 주세요.
           </p>
           {/*

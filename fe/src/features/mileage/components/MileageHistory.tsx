@@ -63,7 +63,7 @@ export default function MileageHistory() {
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(toErrorView(cause, '마일리지 적립 내역을 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '마일리지 적립 내역을 불러오지 못했어요.'))
       })
     return () => controller.abort()
   }, [userId, page, retryCount])
@@ -102,9 +102,9 @@ export default function MileageHistory() {
     */
     return (
       <div className="py-8 text-center">
-        <p className="text-body-sm text-n-400">아직 적립된 마일리지가 없습니다.</p>
+        <p className="text-body-sm text-n-400">아직 적립된 마일리지가 없어요.</p>
         <p className="mt-1 text-body-sm text-n-400">
-          경기 결과가 확정되면 참여한 베팅에 마일리지가 쌓입니다.
+          경기 결과가 확정되면 참여한 베팅에 마일리지가 쌓여요.
         </p>
       </div>
     )
@@ -149,7 +149,7 @@ export default function MileageHistory() {
         응모 화면은 2.x 가 만든다 — 아직 갈 곳이 없어 링크는 걸지 않는다.
       */}
       <p className="mt-4 text-body-sm text-n-400">
-        쌓인 내역만 보여줍니다. 사용한 마일리지는 응모 이력에서 확인할 수 있습니다.
+        쌓인 내역만 보여줘요. 사용한 마일리지는 응모 이력에서 확인할 수 있어요.
       </p>
 
       {result.totalPages > 1 && (

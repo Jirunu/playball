@@ -130,7 +130,7 @@ export default function CommentBubble({
           </div>
           {/* 기울임으로 **댓글이 아니라 안내문**임을 보인다 */}
           <p className={`mt-0.5 text-body-sm italic ${tone}`}>
-            {comment.mine ? '삭제한 댓글입니다' : '작성자가 삭제한 댓글입니다'}
+            {comment.mine ? '삭제한 댓글이에요' : '작성자가 삭제한 댓글이에요'}
           </p>
         </div>
       </li>

@@ -225,7 +225,7 @@ export default function EventCommentsDock({ eventId, status, onClose, closing }:
                     onClick={resume}
                     type="button"
                   >
-                    자동 새로고침이 멈췄습니다 — 계속 보기
+                    자동 새로고침이 멈췄어요 — 계속 보기
                   </button>
                 </div>
               )}
