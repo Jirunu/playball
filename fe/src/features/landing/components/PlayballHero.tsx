@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import '@/features/landing/hero.css'
 
@@ -58,6 +58,19 @@ const D_MS = 5200
  */
 export default function PlayballHero({ autoPlay = false }: { autoPlay?: boolean }) {
   const root = useRef<HTMLElement>(null)
+
+  /*
+    자동 재생을 멈춰 두었는가 (S15P21A503-738).
+
+    🔴 **WCAG 2.2.2 (Pause, Stop, Hide) 때문에 있다.** 자동으로 시작하고 5초 넘게 이어지며
+    다른 콘텐츠와 나란히 보이는 움직임에는 멈출 수단이 필요하다. `prefers-reduced-motion`
+    은 OS 설정이라 이 기준을 대신하지 못한다.
+
+    ⚠️ **스크롤 구동 경로(비로그인)에는 해당하지 않는다.** 거기서는 움직임이 사용자의
+    스크롤에서 나오므로 손을 떼면 그 자리에 선다 — 자동으로 움직이는 콘텐츠가 아니다.
+    그래서 이 상태도 버튼도 `autoPlay` 일 때만 쓴다.
+  */
+  const [isPaused, setIsPaused] = useState(false)
 
   /*
     히어로가 컨테이너를 빠져나갈 때 쓸 **스크롤바를 뺀 화면 폭**을 CSS 에 넘긴다.
@@ -162,7 +175,7 @@ export default function PlayballHero({ autoPlay = false }: { autoPlay?: boolean 
     */
     <section
       aria-label="PlayBall"
-      className={autoPlay ? 'pb-cinema pb-autoplay' : 'pb-cinema'}
+      className={`pb-cinema${autoPlay ? ' pb-autoplay' : ''}${isPaused ? ' pb-paused' : ''}`}
       ref={root}
     >
       <div className="pb-stage">
@@ -228,8 +241,38 @@ export default function PlayballHero({ autoPlay = false }: { autoPlay?: boolean 
           경계가 칼같이 끊기면 말풍선이 잘린 띠 위에 뜬 것처럼 보인다.
 
           `pb-a` 가 붙어 **스크롤에 묶인다** — 시퀀스가 다 넘어간 뒤(84%)에야 올라온다.
+
+          ⚠️ 자동 재생(`.pb-autoplay`)에서는 이 애니메이션을 떼고 **항상 켜 둔다.** 반복이
+          되면 바퀴가 넘어갈 때 1에서 0으로 뚝 떨어져 깜빡이기 때문이다 (`hero.css` 주석).
         */}
         <div className="pb-fade pb-a" />
+
+        {/*
+          일시정지 (S15P21A503-738). **자동 재생에서만 그린다** — 스크롤 구동은 움직임이
+          사용자 손에서 나오므로 멈출 수단이 따로 필요 없다.
+
+          🔴 **글자가 `navy` 인 이유.** 바로 위 `pb-fade` 가 자동 재생에서 항상 켜져 있어
+          **무대 아래쪽이 캔버스 색(`n-25`)으로 풀려 있다.** 어두운 무대만 보고 `n-0`(흰색)을
+          쓰면 여기서 글자가 사라진다. 이 자리는 페이드가 거의 불투명한 구간이라 `navy` 가
+          12.27 로 읽힌다.
+
+          🔴 **`z-index` 를 주지 않는다.** 무대 안의 마지막 형제라 문서 순서로 페이드 위에
+          온다 (`pb-scrollcue` 와 같은 이유).
+
+          포커스 링은 `navy` 다 — 밝은 면 위라 `lime` 링은 1.17 로 보이지 않는다
+          (design-system §6 포커스).
+        */}
+        {autoPlay ? (
+          <button
+            className="text-body-sm absolute right-4 bottom-4 rounded-full border border-navy px-3 py-2 font-medium text-navy outline-none hover:bg-navy hover:text-n-0 focus-visible:ring-3 focus-visible:ring-navy"
+            onClick={() => {
+              setIsPaused((paused) => !paused)
+            }}
+            type="button"
+          >
+            {isPaused ? '재생' : '일시정지'}
+          </button>
+        ) : null}
       </div>
     </section>
   )
