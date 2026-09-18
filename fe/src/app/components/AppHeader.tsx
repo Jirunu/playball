@@ -265,15 +265,17 @@ export default function AppHeader() {
             응모 화면은 아직 없고 자리표시로 이어진다. 링크를 먼저 올려 두는 것은, 없으면
             2.x 작업자가 자기 화면으로 가는 길을 새로 만들어야 하기 때문이다.
 
-            ⚠️ 메뉴 이름은 **아직 확정이 아니다** (2026-09-11). 길이가 비대칭이라 다듬을
-            여지가 있다.
+            메뉴 이름을 다듬었다 (S15P21A503-532). `응모 이벤트 참여`(9자)는 `베팅하기`(4자)
+            옆에서 혼자 길어 **왼쪽은 스캔되는데 오른쪽은 읽어야 했다.** `이벤트 응모`(6자)로
+            줄인다 — `응모하기`(4자)면 길이까지 맞지만 **무엇에 응모하는지가 사라진다.**
+            베팅과 달리 응모는 이 서비스에서 처음 보는 개념이라 대상을 남겼다.
           */}
           <nav className="flex flex-wrap items-center gap-6">
             <Link className={NAV_LINK} to={ROUTE_PATHS.events}>
               베팅하기
             </Link>
             <Link className={NAV_LINK} to={ROUTE_PATHS.raffles}>
-              응모 이벤트 참여
+              이벤트 응모
             </Link>
 
             {/*
