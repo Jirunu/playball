@@ -251,7 +251,7 @@ interface ChainTxReceipt {
 `CHAIN_ADAPTER` 를 `chain`, `admin-tx`, `relayer-tx` 세 포트가 **공유한다.** 전용 스위치를 두면 "목으로 읽고 실체인에 쓴다"는
 말이 안 되는 조합이 설정만으로 만들어진다.
 
-`CHAIN_ADAPTER=rpc` 면 `CHAIN_MARKET_ADDRESS`, `CHAIN_POINT_TOKEN_ADDRESS`, `CHAIN_PLAYER_CARD_ADDRESS`(S15P21A503-761 이 필수로 만들고 -756 이 감시 주소로 쓴다),
+`CHAIN_ADAPTER=rpc` 면 `CHAIN_MARKET_ADDRESS`, `CHAIN_POINT_TOKEN_ADDRESS`, `CHAIN_PLAYER_CARD_ADDRESS`(S15P21A503-761 이 필수로 만들고 -756 이 감시 주소로 쓰며 -757 이 그 주소의 `CardMinted` 를 읽는다),
 `CHAIN_ADMIN_PRIVATE_KEY`, `CHAIN_RELAYER_PRIVATE_KEY` 가 필수다(env 검증이 강제).
 `mock` 이면 전부 없어도 뜨므로, 커밋되는 `.env.test` 에 비밀값을 넣지 않아도 된다.
 

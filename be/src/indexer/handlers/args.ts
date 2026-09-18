@@ -330,4 +330,38 @@ export function parseWithdrawn(
   }));
 }
 
+/**
+ * CardMinted (PlayerCard) 이벤트 인자 정의 (S15P21A503-757).
+ *
+ * **`cid` 가 이 로그의 존재 이유다.** `tokenId` 만 필요했다면 ERC-721 의 `Transfer` 로도
+ * 충분했겠지만 그쪽은 ERC-20 과 `topic0` 가 겹친다. 컨트랙트가 발행당 약 2,500 가스를 더 써서
+ * `cid` 를 실어 보낸 것은 **핸들러가 `tokenURI()` 를 조회할 수 없기 때문**이다(불변식 1:
+ * 외부 네트워크 호출 금지). 이 값이 `nft_mints.imageCid` 와 맞물려 *"이 토큰이 정말 그 행의
+ * 것인가"* 를 답한다 (ADR-0015 §결정 5).
+ */
+export interface CardMintedArgs {
+  /** 체인이 정한 토큰 번호. 1부터 순차이고 0 을 쓰지 않는다 */
+  tokenId: bigint;
+  /** 카드를 받은 지갑 주소 (소문자 hex) */
+  owner: string;
+  /** `ipfs://` 접두사 없는 이미지 CID. `nft_mints.imageCid` 와 대조한다 */
+  cid: string;
+}
+
+/**
+ * CardMinted 이벤트 로그 인자를 파싱합니다.
+ *
+ * `cid` 에 `opaqueId` 를 쓰는 이유는 **100자 상한**이다 — `imageCid` 컬럼이 `VarChar(100)` 이라
+ * 더 긴 값은 애초에 그 행의 것일 수 없다.
+ */
+export function parseCardMinted(
+  args: Record<string, unknown>,
+): ParseResult<CardMintedArgs> {
+  return attempt(() => ({
+    tokenId: decimal(args, 'tokenId'),
+    owner: address(args, 'owner'),
+    cid: opaqueId(args, 'cid'),
+  }));
+}
+
 export { address, bytes32, decimal, opaqueId, secondsToDate, smallInt };

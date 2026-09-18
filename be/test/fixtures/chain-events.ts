@@ -46,6 +46,8 @@ export const FIXTURE_CHAIN_ID = 31337;
 
 export const MARKET_ADDRESS = addr('a');
 export const TOKEN_ADDRESS = addr('b');
+/** 카드 NFT 컨트랙트. 세 번째 감시 주소다 (S15P21A503-756). */
+export const PLAYER_CARD_ADDRESS = addr('c');
 
 export const BETTOR_A = addr('d');
 export const BETTOR_B = addr('e');
@@ -298,4 +300,37 @@ export function burned(
   meta?: LogMeta,
 ): ChainEventFixture {
   return transfer({ from: p.from, to: ZERO_ADDRESS, value: p.value }, meta);
+}
+
+// ─────────────────────────────────────────────────────────────
+// PlayerCard — CardMinted 하나뿐 (S15P21A503-757)
+//
+// ⚠️ **ERC-721 `Transfer` 픽스처를 만들지 않는다.** 같은 발행에서 함께 나오지만 어댑터가
+//    topic 개수로 가려내 건너뛰므로(S15P21A503-714) 인덱서에 도달하지 않는다. 픽스처로
+//    만들어 두면 "목으로는 흐르는데 실체인에서는 안 오는" 경로가 생긴다.
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * 카드 발행 — 릴레이어의 `mintFor` 가 성공하면 나온다.
+ *
+ * `cid` 는 `indexed` 가 아니다. 핸들러가 이 값을 `nft_mints.imageCid` 와 대조하므로
+ * **원문이 그대로 실려야 한다** (indexed 였다면 해시가 온다).
+ */
+export function cardMinted(
+  p: { tokenId: bigint | number | string; owner: string; cid: string },
+  meta: LogMeta = {},
+): ChainEventFixture {
+  return {
+    chainId: FIXTURE_CHAIN_ID,
+    blockHash: hash32('block:CardMinted'),
+    txHash: meta.txHash ?? hash32(`tx:CardMinted:${dec(p.tokenId)}`),
+    logIndex: meta.logIndex ?? 0,
+    address: PLAYER_CARD_ADDRESS,
+    eventName: 'CardMinted',
+    args: {
+      tokenId: dec(p.tokenId),
+      owner: getAddress(p.owner),
+      cid: p.cid,
+    },
+  };
 }

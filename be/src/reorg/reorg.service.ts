@@ -120,11 +120,24 @@ const FLAG_TARGET: Record<
  * 추가 전용 요청 기록이라 사후 상태를 적을 자리가 아니다. 컬럼을 새로 파지 않기로 한
  * 근거는 431 계획서 §3-5 에 있다 — 정산 재조직은 그 줄 하나가 아니라 **블록 전체가 뒤집힌
  * 사건**이고, 운영이 봐야 하는 단위도 블록이다.
+ *
+ * ## 🔴 `CardMinted` 를 `FLAG_TARGET` 이 아니라 여기 둔 이유 (S15P21A503-757)
+ *
+ * `nft_mints` 에는 표식을 쓸 칸이 `mintFailReason` 하나뿐인데, **그 칸은 표식이 아니라
+ * 방아쇠다.** 채워지는 순간 `NftRefundService` 가 그 행을 집어 마일리지를 돌려주고
+ * `imageCid` 를 비운다 — **1인 1민팅 잠금이 풀린다**(`nft-refund.service.ts`,
+ * `nft-mints.service.ts` 의 `revert`). 뒤집힌 블록을 표시하려다 **환불과 재발행 허용**을
+ * 부르는 것이고, 카드가 실제로는 살아 있을 수 있으므로 그 되돌림은 근거가 없다.
+ *
+ * 그래서 다른 칸을 새로 파지 않고(위 431 §3-5 와 같은 판단) 경보만 낸다. 노출 자체는
+ * 정산·생성과 같은 이유로 거의 없다 — 인덱서 적재 경계와 이 감시의 하한이 둘 다 `finalized`
+ * 라 되돌릴 블록이 원장에 없다(위 클래스 주석의 🔴).
  */
 const LOG_ONLY: readonly string[] = [
   'EventSettled',
   'EventCancelled',
   'EventCreated',
+  'CardMinted',
 ];
 
 /**
