@@ -91,7 +91,12 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
 
   return (
     <div>
-      <BettingEventCard event={event} now={now} />
+      {/*
+        마감 두 개를 초까지 적게 켠다 (S15P21A503-791). **관리자 화면에서만 켠다** — 결과
+        확정을 누르는 사람에게는 두 값의 간격이 곧 자기 일의 타이밍이다. 그리는 것은
+        카드가 하고 판정은 여기서 한다 (`hot` 과 같은 규칙).
+      */}
+      <BettingEventCard event={event} now={now} showCloseTimes />
       {showSettlement ? (
         <div className="mt-2 rounded-lg border border-n-100 bg-n-0 p-4">
           {settlementResult ? (
