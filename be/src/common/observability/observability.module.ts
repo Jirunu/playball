@@ -5,6 +5,7 @@
 
 import { Module } from '@nestjs/common';
 import { IndexerStatusStore } from './indexer-status.store';
+import { WorkerStatusStore } from './worker-status.store';
 
 /**
  * 관측 지표 모듈 (S15P21A503-457).
@@ -17,9 +18,12 @@ import { IndexerStatusStore } from './indexer-status.store';
  *
  * 모듈로 감싸 `exports` 하면 이 모듈을 import 한 곳들이 같은 인스턴스를 받는다.
  * `PrismaModule` 과 같은 방식이다.
+ *
+ * {@link WorkerStatusStore} 도 같은 이유로 여기 있다 (S15P21A503-614) — 쓰는 쪽이
+ * `KboGamesModule` 의 스케줄러 넷이고 읽는 쪽이 같은 헬스체크다.
  */
 @Module({
-  providers: [IndexerStatusStore],
-  exports: [IndexerStatusStore],
+  providers: [IndexerStatusStore, WorkerStatusStore],
+  exports: [IndexerStatusStore, WorkerStatusStore],
 })
 export class ObservabilityModule {}

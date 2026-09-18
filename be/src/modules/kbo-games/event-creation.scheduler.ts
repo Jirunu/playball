@@ -5,6 +5,7 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { WorkerStatusStore } from '../../common/observability/worker-status.store';
 import { EventCreationWorker } from './event-creation.worker';
 import { EVENT_CREATION_POLL_CRON } from './kbo-games.constants';
 
@@ -28,7 +29,10 @@ import { EVENT_CREATION_POLL_CRON } from './kbo-games.constants';
 export class EventCreationScheduler {
   private readonly logger = new Logger(EventCreationScheduler.name);
 
-  constructor(private readonly worker: EventCreationWorker) {}
+  constructor(
+    private readonly worker: EventCreationWorker,
+    private readonly status: WorkerStatusStore,
+  ) {}
 
   /**
    * 5분마다 발화.
@@ -46,6 +50,9 @@ export class EventCreationScheduler {
   async handleCron(): Promise<void> {
     try {
       const result = await this.worker.runOnce();
+      // 🔴 **아래 로그 조건문 밖이다** (S15P21A503-614). 기록까지 그 조건에 묶으면
+      // *"0건으로 정상 종료"* 가 흔적을 안 남겨 **안 돈 것과 구별되지 않는다.**
+      this.status.recordSuccess('eventCreation', result.failed);
       // 실제로 무언가 한 회차만 남긴다. 5분마다 "0건" 을 적으면 로그가 그걸로 덮인다.
       if (result.created > 0 || result.failed > 0) {
         this.logger.log(
@@ -53,6 +60,7 @@ export class EventCreationScheduler {
         );
       }
     } catch (error) {
+      this.status.recordFailure('eventCreation');
       // 다음 발화를 살린다. 워커가 경기마다 잡으므로 여기까지 오는 것은 후보 조회나
       // 관리자 조회가 통째로 실패한 경우다.
       this.logger.error(

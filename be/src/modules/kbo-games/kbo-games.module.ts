@@ -6,6 +6,7 @@
 import { Module } from '@nestjs/common';
 import { AiModule } from '../../clients/ai/ai.module';
 import { AdminTxModule } from '../../clients/chain/admin-tx.module';
+import { ObservabilityModule } from '../../common/observability/observability.module';
 import { PrismaModule } from '../../common/prisma/prisma.module';
 import { EventCreationScheduler } from './event-creation.scheduler';
 import { EventCreationWorker } from './event-creation.worker';
@@ -47,9 +48,14 @@ import { ScheduleCollectWorker } from './schedule-collect.worker';
  *
  * `AdminTxModule` 은 생성 잡이 온체인 `createEvent` 를 보내는 데 쓴다. 관리자 생성 API 가
  * 쓰는 것과 **같은 지갑·같은 포트**다.
+ *
+ * 🔴 `ObservabilityModule` 은 **인스턴스를 하나로 묶으려고** 넣는다 (S15P21A503-614).
+ * 스케줄러마다 `providers` 에 `WorkerStatusStore` 를 넣으면 **네 개의 서로 다른 인스턴스**가
+ * 생겨 헬스체크는 영원히 빈 값을 답하는데 **오류도 로그도 나지 않는다** — 이 티켓이
+ * 없애려는 *"조용한 실패"* 를 관측 코드가 똑같이 저지르는 셈이 된다.
  */
 @Module({
-  imports: [PrismaModule, AiModule, AdminTxModule],
+  imports: [PrismaModule, AiModule, AdminTxModule, ObservabilityModule],
   providers: [
     ScheduleCollectWorker,
     ScheduleCollectScheduler,
