@@ -196,8 +196,11 @@ export class UsersController {
       '(`betId` UNIQUE) 되돌리는 경로가 없어 취소·정정 줄이 없다.\n\n' +
       '**금액은 적립 시점 스냅샷이다** — 적립률이 바뀌어도 지난 줄은 따라 변하지 않는다.\n\n' +
       '⚠️ **차감 내역은 여기 없다.** 마일리지 차감 원장을 두지 않기로 했다(ADR-0008). ' +
-      '그래서 **이 목록의 합은 잔액과 같지 않다** — 응모로 나간 만큼이 빠져 있다. 나간 쪽은 ' +
-      '`GET /users/{userId}/entries` 가 수량과 단가로 보여준다.\n\n' +
+      '그래서 **이 목록의 합은 잔액과 같지 않다** — 나간 만큼이 빠져 있다.\n\n' +
+      '**나가는 경로가 둘이다** (S15P21A503-760, ADR-0016). 응모는 ' +
+      '`GET /users/{userId}/entries` 가 수량과 단가로 **역산**해 보여주고, NFT 발행은 차감 시점 ' +
+      '금액이 `nft_mints.spentMileage` 에 **스냅샷**으로 남는다. ' +
+      '`적립 합 − 응모 지출 합 − NFT 발행 지출 = mileageBalance` 다.\n\n' +
       '**잔액이 응답에 없다.** 정본은 `GET /users/{userId}` 의 `mileageBalance` 다.',
   })
   @ApiEnvelope(MyMileageGrantsPageDto, {
