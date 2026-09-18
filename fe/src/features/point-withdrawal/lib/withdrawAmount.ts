@@ -56,7 +56,7 @@ export function checkWithdrawAmount(raw: string, available: string): WithdrawAmo
   // 숫자만 받는다. 음수 기호·소수점·쉼표를 여기서 함께 걸러낸다. 정규식을 통과한 뒤에만
   // BigInt 를 부르므로 BigInt 가 던지는 경로가 없다.
   if (!/^\d+$/.test(trimmed)) {
-    return { kind: 'INVALID', reason: '숫자만 입력해 주세요. 소수점과 쉼표는 쓸 수 없습니다.' }
+    return { kind: 'INVALID', reason: '숫자만 입력해 주세요. 소수점과 쉼표는 쓸 수 없어요.' }
   }
 
   const amount = BigInt(trimmed)
@@ -64,14 +64,14 @@ export function checkWithdrawAmount(raw: string, available: string): WithdrawAmo
   if (amount < BigInt(WITHDRAW_AMOUNT_MIN)) {
     return {
       kind: 'INVALID',
-      reason: `최소 ${formatPoint(WITHDRAW_AMOUNT_MIN)} P 부터 인출할 수 있습니다.`,
+      reason: `최소 ${formatPoint(WITHDRAW_AMOUNT_MIN)} P 부터 인출할 수 있어요.`,
     }
   }
 
   if (amount > BigInt(available)) {
     return {
       kind: 'INVALID',
-      reason: `인출 가능액이 ${formatPoint(available)} P 입니다. 그보다 많이 인출할 수 없습니다.`,
+      reason: `인출 가능액이 ${formatPoint(available)} P 예요. 그보다 많이 인출할 수 없어요.`,
     }
   }
 
