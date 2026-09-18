@@ -755,6 +755,12 @@ export class BettingEventsService {
    * 공개 목록은 반대로 화면 마감이 맞다 — 그쪽이 여는 다음 동작은 베팅 접수이고, 접수는
    * 화면 마감에 닫힌다. **두 목록은 "다음에 할 수 있는 일" 이 달라서 기준도 다르다.**
    *
+   * ⚠️ **그런데 `status` 만으로는 여기까지다** (S15P21A503-806). 위 기준은 저장값이 `OPEN`
+   * 인 동안에만 산다 — 릴레이어 마감 잡이 화면 마감에 저장값을 `CLOSED` 로 바꾸고 나면
+   * `deriveStatus` 가 손댈 것이 없다(파생은 열린 것을 닫기만 한다). 그 조기 `CLOSED` 는
+   * 같은 틱의 잔여 베팅 드레인을 여는 방아쇠라 없앨 수 없다. **그래서 "확정을 눌러도
+   * 되는가" 는 `settleable` 이 따로 답한다** — `toAdminItem` 참고.
+   *
    * @param query 페이지네이션 및 필터 조건 DTO
    * @returns 이벤트 목록 및 페이지 메타데이터
    */
@@ -1436,6 +1442,16 @@ export class BettingEventsService {
    * @param odds 같은 블록에서 읽은 선택지별 배당률
    * @param pools 페이지를 통째로 집계한 선택지별 풀
    * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
+   * ## 확정 가능 여부를 `status` 에서 떼어낸다 (S15P21A503-806)
+   *
+   * 「결과 확정」 버튼이 마감 여유 구간(로컬 15초 · 운영 45초) 동안 미리 뜨고 누르면 409
+   * `EVENT_NOT_CLOSED` 로 거절되던 문제를 `settleable` 한 칸으로 닫는다. `status` 는
+   * *"이 이벤트가 어느 단계인가"*, `settleable` 은 *"지금 확정 요청이 통과하는가"* 로 **묻는
+   * 것이 다르다.** 한 칸으로 답하려 하면 둘 중 하나가 틀린다.
+   *
+   * `status` 는 릴레이어 것으로 둔다 — 그 조기 `CLOSED` 를 늦추면 잔여 베팅 드레인이 같이
+   * 늦어져 막판 베팅이 체인에서 거절된다.
+   *
    * @param pending `chainEventId` 로 미리 읽어 둔 요청들
    * @returns 관리자 목록 항목 DTO
    */
@@ -1465,6 +1481,12 @@ export class BettingEventsService {
 
     return {
       ...this.toItem(row, closingThreshold, odds, pools, myBets),
+      // `settleEvent` 의 마감 가드와 **같은 비교**다 — 여유 구간을 빼지 않은 `closesAt`.
+      // `deriveStatus` 를 재사용할 수 없다: 파생 `CLOSED` 는 릴레이어가 여유 구간에 미리
+      // 쓴 저장값과 진짜 마감을 구분하지 못한다. 그 구분이 이 칸의 존재 이유다
+      // (S15P21A503-806).
+      settleable:
+        !reflected && row.closesAt.getTime() <= closingThreshold.getTime(),
       pendingFinalization: reflected
         ? null
         : (pending.get(row.chainEventId) ?? null),

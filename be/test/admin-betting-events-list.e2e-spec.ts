@@ -562,4 +562,69 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
       );
     });
   });
+
+  /**
+   * 「결과 확정」 버튼이 여는 판정 (S15P21A503-806).
+   *
+   * 화면이 `status` 로 이 판정을 하면 **여유 구간 동안 버튼이 떠 있고 누르면 409
+   * `EVENT_NOT_CLOSED`** 가 된다. 릴레이어 마감 잡이 화면 마감에 저장값을 먼저 `CLOSED` 로
+   * 바꾸기 때문이다 — 목으로는 이 조합을 만들 수 있지만 **응답 계약으로 못 박는 것은
+   * 여기서만 된다.**
+   */
+  describe('결산 가능 여부를 온체인 마감으로만 답한다', () => {
+    it('릴레이어가 미리 닫은 여유 구간은 CLOSED 이면서 settleable 이 false 다', async () => {
+      await seedEvent({
+        key: '9',
+        // 릴레이어가 화면 마감에 저장값을 바꿔 둔 상태를 그대로 만든다.
+        status: 'CLOSED',
+        closesAt: secondsFromNow(CLOSE_MARGIN_SECONDS - 5),
+      });
+
+      const response = await get(adminToken).expect(200);
+      const item = asPage(response).items[0] ?? {};
+
+      // 🔴 이 두 줄이 같은 항목에 있는 것이 정상이다 — "베팅은 닫혔고 확정은 아직".
+      expect(item.status).toBe('CLOSED');
+      expect(item.settleable).toBe(false);
+    });
+
+    it('온체인 마감이 지나면 true 가 된다', async () => {
+      await seedEvent({
+        key: '9b',
+        status: 'CLOSED',
+        closesAt: secondsFromNow(-5),
+      });
+
+      const response = await get(adminToken).expect(200);
+
+      expect(asPage(response).items[0]?.settleable).toBe(true);
+    });
+
+    it('마감이 지났어도 SETTLED 는 false 다', async () => {
+      await seedEvent({
+        key: '9c',
+        status: 'SETTLED',
+        closesAt: secondsFromNow(-3600),
+      });
+
+      const response = await get(adminToken).expect(200);
+
+      expect(asPage(response).items[0]?.settleable).toBe(false);
+    });
+
+    // 공개 목록이 여는 다음 동작은 베팅이지 확정이 아니다.
+    it('공개 목록에는 그 칸이 아예 없다', async () => {
+      await seedEvent({
+        key: '9d',
+        status: 'OPEN',
+        closesAt: secondsFromNow(-60),
+      });
+
+      const response = await request(app.getHttpServer())
+        .get('/api/v1/betting-events')
+        .expect(200);
+
+      expect(asPage(response).items[0]).not.toHaveProperty('settleable');
+    });
+  });
 });
