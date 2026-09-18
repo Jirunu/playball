@@ -96,6 +96,12 @@ export default function FixedQuestionPanel({
 
   return (
     <div className="flex max-h-[70vh] w-[344px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-n-0 shadow-overlay">
+      {/*
+        🔴 **네이비인 것은 안 고친 것이 아니라 고른 것이다** (S15P21A503-778). 경기 상세의
+        `ChatPanel` 이 `bg-lime` 이고 이 창이 기본색을 지킨다 — 두 창은 한 번에 하나만 열려서
+        **기억으로** 구분되어야 하는데, 더 자주 열리는 쪽(경기 상세를 뺀 모든 화면)이 기본색을
+        갖는 편이 맞다. **두 헤더를 "통일" 하지 않는다** — 다른 것이 이 티켓의 목적이다.
+      */}
       <header className="flex items-center gap-2 bg-navy px-4 py-3 text-n-0">
         <h2 className="text-h5" id={titleId}>
           {MYBALL_NAME}
