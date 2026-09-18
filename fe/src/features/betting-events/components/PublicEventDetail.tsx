@@ -255,6 +255,9 @@ function AiInfoPanels({ event, eventId }: { event: BettingEventDetail; eventId: 
         <ResultSummaryPanel
           eventId={eventId}
           startsCollapsed={visibility.summary === 'collapsed'}
+          // 요약 응답에는 팀 정보가 없다. 문단에서 팀 이름 자리를 칠하는 데 쓴다 (-775).
+          awayTeam={event.game.awayTeam}
+          homeTeam={event.game.homeTeam}
         />
       )}
       {/*
