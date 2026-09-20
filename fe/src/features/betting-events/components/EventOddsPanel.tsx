@@ -199,6 +199,18 @@ export default function EventOddsPanel({
   /** 바에 실제로 그릴 칸. 지분이 `0` 인 선택지는 빠진다 (아래 🔴 주석). */
   const shown = options.filter((option) => option.poolShareBp > 0)
 
+  /**
+   * 두 칸 사이의 구분선 색 (S15P21A503-812). **목록 카드와 같은 판단**이고 근거도 거기
+   * 적어 두었다 — 구단색 두 개가 비슷하면 경계가 안 보이고, 구단색을 모르는 옅은 바에는
+   * 흰 선이 안 보인다.
+   *
+   * **그릴 칸만 본다.** 한 칸짜리 바에서는 선이 아예 안 그려지므로 값이 쓰이지 않지만,
+   * 빠진 칸의 색까지 세면 판정이 화면과 어긋난다.
+   */
+  const dividerTone = shown.every((option) => teamColorOf(teamNameOf(option.label)) === undefined)
+    ? 'divide-n-300'
+    : 'divide-n-0'
+
   /*
     **칸 폭은 균등 분할에서 실제 지분으로 옮겨 간다.** 바 전체 폭은 100% 로 고정이다.
 
@@ -253,7 +265,16 @@ export default function EventOddsPanel({
             ))}
           </div>
 
-          <div className="mt-1 flex overflow-hidden rounded-md">
+          {/*
+            두 칸 사이의 구분선 (S15P21A503-812). **목록 카드와 같은 규칙이다** — 근거는
+            `BettingEventCard` 의 `dividerTone` 주석에 있다.
+
+            `divide-x` 는 마지막이 아닌 칸의 바깥쪽 테두리라(Tailwind 4 의
+            `:not(:last-child)` + `border-inline-end`), 지분 0 인 칸이 `shown` 에서 빠져
+            자식이 하나면 남은 칸이 곧 `:last-child` 여서 선이 안 그려진다. 경계가
+            count-up 으로 움직여도 선이 **첫 칸의 오른쪽 끝**이라 따라간다.
+          */}
+          <div className={`mt-1 flex divide-x-2 ${dividerTone} overflow-hidden rounded-md`}>
             {/*
               🔴 지분이 `0` 인 칸은 **아예 그리지 않는다.** 폭을 0 으로 줘도 좌우 `px-3` 은
               남아서, 24px 짜리 색 사리가 옆 칸의 퍼센트 위로 겹쳐 그려진다. `100 : 0` 에서
