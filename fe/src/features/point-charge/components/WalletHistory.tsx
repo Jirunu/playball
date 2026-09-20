@@ -481,8 +481,12 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
             금액은 **완전 일치**다 — `100` 으로 `10000` 을 찾을 수 없다(서버가 `amount` 를
             BIGINT 로 두고 캐스팅을 피했다). 라벨에 그 사실을 적어 두지 않으면 사용자는
             검색이 고장난 것으로 읽는다 (S15P21A503-401).
+
+            🔴 **라벨이 검색 대상을 다 적지 않는다** (S15P21A503-815). 서버는 트랜잭션 해시도
+            찾지만 라벨에서는 뺐다 — 해시로 내역을 찾는 사용자가 없어서 개념만 자리를 쓰고
+            있었다. **기능은 그대로다.** 라벨이 불완전하다고 되돌리지 않는다.
           */}
-          <span className="block text-n-400">검색 (금액 전체·트랜잭션)</span>
+          <span className="block text-n-400">검색 (금액 전체)</span>
           <input
             className={`${SELECT} ${DISABLED} mt-1`}
             disabled={isMileage}
