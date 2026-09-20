@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 import { Navigate } from 'react-router'
 
 import { NFT_MINT_COST } from '@app/shared'
 
-import { toErrorView, isRetryableError, type ErrorView } from '@/app/api/errorView'
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { useCurrentUserId } from '@/features/auth'
 import { nftMintsAdapter } from '@/features/nft-cards/adapters/nftMintsAdapter'
+import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
 import {
   ExternalTransferConsentText,
   PermanenceConsentText,
@@ -17,7 +18,6 @@ import {
   GENERATION_TIMEOUT_SECONDS,
   PHOTO_MAX_BYTES,
   PHOTO_MIME_TYPES,
-  STATUS_POLL_INTERVAL_MS,
   type NftMint,
 } from '@/features/nft-cards/model/types'
 
@@ -35,10 +35,8 @@ const CHECKBOX =
 const FILE_INPUT =
   'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none file:mr-3 file:rounded-md file:border-0 file:bg-n-50 file:px-3 file:py-1.5 file:font-medium file:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
 
-type LoadState =
-  | { kind: 'loading' }
-  | { kind: 'error'; error: ErrorView; retryable: boolean }
-  | { kind: 'ready'; mint: NftMint }
+/** 생성이 끝나기를 기다린다. 모듈 상수여야 한다 — 훅의 effect 의존성에 들어간다. */
+const POLL_WHILE = ['GENERATING'] as const
 
 /**
  * 사진 업로드 화면 — `/card/new` (S15P21A503-766).
@@ -69,75 +67,8 @@ type LoadState =
  */
 export default function NftUploadPage() {
   const userId = useCurrentUserId()
-  const [state, setState] = useState<LoadState>({ kind: 'loading' })
-  // 재시도 트리거. 같은 값으로 setState 하면 effect 가 다시 돌지 않는다.
-  const [reloadKey, setReloadKey] = useState(0)
-
-  const status = state.kind === 'ready' ? state.mint.status : null
-
-  /* ① 진입 시 한 번 (+ 재시도). */
-  useEffect(() => {
-    const controller = new AbortController()
-
-    void nftMintsAdapter.getStatus(userId, controller.signal).then(
-      (mint) => {
-        if (!controller.signal.aborted) setState({ kind: 'ready', mint })
-      },
-      (cause: unknown) => {
-        if (controller.signal.aborted) return
-        setState({
-          kind: 'error',
-          error: toErrorView(cause, '발행 상태를 불러오지 못했어요.'),
-          retryable: isRetryableError(cause),
-        })
-      },
-    )
-
-    return () => controller.abort()
-  }, [userId, reloadKey])
-
-  /*
-    ② 생성 중일 때만 폴링한다. 의존성이 `status` 라 업로드 직후에도 **저절로** 켜진다 —
-    제출 핸들러가 타이머를 따로 챙기지 않는다.
-
-    🔴 `setInterval` 이 아니라 **끝나면 다음을 잡는 setTimeout 사슬**이다. 응답이 폴링
-    간격보다 느릴 때 interval 은 요청을 겹쳐 쌓지만 사슬은 그럴 수 없다.
-
-    상태를 덮어쓰기만 하고 오류로 떨어뜨리지 않는다. 폴링 한 번이 실패한 것과 화면을 못
-    그리는 것은 다르다 — 다음 차례에 회복되는 것을 오류 화면으로 가리지 않는다.
-  */
-  useEffect(() => {
-    if (status !== 'GENERATING') return
-
-    const controller = new AbortController()
-    let timer: number | undefined
-
-    const poll = () => {
-      timer = window.setTimeout(() => {
-        void nftMintsAdapter.getStatus(userId, controller.signal).then(
-          (mint) => {
-            if (controller.signal.aborted) return
-            setState({ kind: 'ready', mint })
-            if (mint.status === 'GENERATING') poll()
-          },
-          () => {
-            if (!controller.signal.aborted) poll()
-          },
-        )
-      }, STATUS_POLL_INTERVAL_MS)
-    }
-
-    poll()
-
-    return () => {
-      controller.abort()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [status, userId])
-
-  const handleUploaded = useCallback((mint: NftMint) => {
-    setState({ kind: 'ready', mint })
-  }, [])
+  // 조회·폴링은 결정 화면과 공유한다 (S15P21A503-767 이 두 번째 사용처를 만들며 뺐다).
+  const { state, reload, apply } = useMintStatus(userId, POLL_WHILE)
 
   if (state.kind === 'loading') {
     return <p className="text-body text-n-400">불러오는 중이에요…</p>
@@ -153,7 +84,7 @@ export default function NftUploadPage() {
         {state.retryable ? (
           <button
             className={`${OUTLINE_BUTTON} mt-3`}
-            onClick={() => setReloadKey((key) => key + 1)}
+            onClick={reload}
             type="button"
           >
             다시 시도
@@ -193,11 +124,7 @@ export default function NftUploadPage() {
       {state.mint.status === 'GENERATING' ? (
         <GeneratingPanel />
       ) : (
-        <UploadForm
-          previousStatus={state.mint.status}
-          onUploaded={handleUploaded}
-          userId={userId}
-        />
+        <UploadForm previousStatus={state.mint.status} onUploaded={apply} userId={userId} />
       )}
     </section>
   )
@@ -281,8 +208,14 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
     <form className="space-y-6" onSubmit={(event) => void handleSubmit(event)}>
       {previousStatus === null ? null : (
         <p className={`${CARD} text-body-sm break-words`} role="status">
+          {/*
+            🔴 **`EXPIRED` 가 되는 길이 둘이다** (S15P21A503-767 에서 늘었다) — 30분이 지나
+            만료 배치가 지운 경우와, 결정 화면에서 사용자가 **직접 버린** 경우. 서버 상태로는
+            구분되지 않으므로 **원인을 단정하지 않는다.** 전에는 "30분이 지나 사라졌어요" 라고
+            적혀 있었는데, 방금 스스로 버린 사람에게는 틀린 말이다.
+          */}
           {previousStatus === 'EXPIRED'
-            ? '지난번 결과는 30분이 지나 사라졌어요. 다시 만들어 보실 수 있어요.'
+            ? '지난번에 만든 결과는 남아 있지 않아요. 다시 만들어 보실 수 있어요.'
             : '지난번 발행이 끝내 실패했어요. 마일리지는 돌려드렸고, 다시 시도하실 수 있어요.'}
         </p>
       )}

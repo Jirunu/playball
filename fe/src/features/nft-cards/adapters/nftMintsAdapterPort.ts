@@ -1,23 +1,43 @@
-import type { NftMint } from '@/features/nft-cards/model/types'
+import type {
+  MintResult,
+  NftMint,
+  SubmitSignatureRequest,
+} from '@/features/nft-cards/model/types'
 
 /**
  * 화면이 호출하는 유일한 NFT 발행 경계.
  *
- * **지금 두 개뿐인 것이 의도다** (S15P21A503-766). 이 티켓의 화면은 사진을 올리고 진행을
- * 지켜보는 데까지 한다. 민팅(`mint`)·서명 제출(`submitSignature`)·폐기(`discard`)는
- * 결정 화면(S15P21A503-767)이 쓸 때 더한다 — 쓰는 사람이 만든다.
- *
  * 서명은 이 포트에 없다. 지갑 호출은 `features/wallet` 소관이고 화면이 그 사이를 잇는다
  * (`claims` 와 같은 구조).
  *
- * `AbortSignal` 은 조회만 받는다 (코드 규칙 9).
+ * `AbortSignal` 은 조회만 받는다 (코드 규칙 9). 쓰기 셋은 끊어도 서버에서 일어난 일이
+ * 취소되지 않아, 실제로 벌어진 일을 사용자에게 못 알려주는 상태가 된다.
  */
 export interface NftMintsAdapter {
   /** 내 발행 현재 상태. **이력이 없어도 성공**하고 그때 `status` 가 `null` 이다. */
   getStatus(userId: string, signal?: AbortSignal): Promise<NftMint>
   /**
    * 사진을 올려 발행을 시작한다. **되돌릴 수 있는 구간이다** — 마일리지도 빠지지 않고
-   * IPFS 에도 올라가지 않는다. 그 둘은 결정 화면의 민팅에서 한꺼번에 일어난다.
+   * IPFS 에도 올라가지 않는다.
    */
   uploadPhoto(userId: string, file: File): Promise<NftMint>
+  /** 결정 대기 중인 생성 결과. `<img src>` 에 넣는 data URI 한 개. */
+  getGeneratedImage(userId: string, mintId: string, signal?: AbortSignal): Promise<string>
+  /**
+   * 🔴 **되돌릴 수 없다.** 성공하면 마일리지가 빠지고 이미지가 IPFS 에 영구히 올라간다.
+   * 돌아온 서명 문서로 서명해 `submitSignature` 까지 가야 실제 발행이 나간다.
+   */
+  mint(userId: string, mintId: string): Promise<MintResult>
+  /** 서명 접수. **이것이 성공해야 워커가 체인 전송을 시작한다.** 덮어쓸 수 없다. */
+  submitSignature(
+    userId: string,
+    mintId: string,
+    request: SubmitSignatureRequest,
+  ): Promise<NftMint>
+  /**
+   * 생성 결과를 지금 폐기한다. 30분 만료를 당겨서 하는 것이다.
+   *
+   * ⚠️ **BE 에 아직 엔드포인트가 없다** — `fe/docs/api/nft-mints-discard.md` 참고.
+   */
+  discard(userId: string, mintId: string): Promise<void>
 }
