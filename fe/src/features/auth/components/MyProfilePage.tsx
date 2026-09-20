@@ -268,8 +268,16 @@ export default function MyProfilePage() {
             onSave={(next) => void save({ nickname: next ?? '' })}
             value={profile.nickname}
           />
-          {/* 권한은 서버가 정한다. 수정 경로에 그 필드가 없고, 보내면 400 이다. */}
-          <ReadOnlyRow label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</ReadOnlyRow>
+          {/*
+            권한은 서버가 정한다. 수정 경로에 그 필드가 없고, 보내면 400 이다.
+
+            🔴 **관리자에게만 보인다** (S15P21A503-815). 일반 회원에게 `일반 회원` 이라고
+            알려주는 것은 정보가 아니다 — 고를 수도, 바꿀 수도 없는 값이라 읽고 할 일이 없다.
+            관리자에게는 자기가 관리자라는 사실이 화면 권한과 이어지므로 남긴다.
+          */}
+          {profile.role === 'ADMIN' ? (
+            <ReadOnlyRow label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</ReadOnlyRow>
+          ) : null}
           <ProfileFieldRow
             control="select"
             error={editingField === 'supportedTeam' ? saveError : null}
