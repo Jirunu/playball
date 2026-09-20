@@ -445,6 +445,37 @@ export const ERROR_CODES = {
    * 달라지므로, 이 코드 하나가 그 전부를 뜻한다.
    */
   NFT_MINT_SIGNATURE_INVALID: 'NFT_MINT_SIGNATURE_INVALID',
+  /**
+   * 이미 진행 중인 발행이 있는데 사진을 또 올림 (409). S15P21A503-758.
+   *
+   * 🔴 **`NFT_ALREADY_MINTED` 와 화면의 행동이 다르다.** 저쪽은 *"기회를 다 썼다"* 라
+   * 발행 버튼을 없애야 하고, 이쪽은 *"이미 하고 있다"* 라 **진행 중인 화면으로 보내야**
+   * 한다 — 사용자가 잃은 것이 없다.
+   *
+   * `NFT_MINT_NOT_READY` 와도 다르다. 그쪽은 민팅(`POST :mintId/mint`)의 거절이고
+   * 이쪽은 업로드의 거절이다.
+   *
+   * 판정의 정본은 앱이 아니라 DB 다 — `nft_mints_user_active_unique`(부분 유니크,
+   * `WHERE status IN ('GENERATING','DECIDING')`)가 강제하고, 앱의 선검사는 5MB 를 헛되게
+   * 받지 않으려는 편의 장치다. **경합으로 선검사를 통과해도 INSERT 가 막힌다.**
+   */
+  NFT_MINT_IN_PROGRESS: 'NFT_MINT_IN_PROGRESS',
+  /**
+   * 올린 사진이 크기 상한을 넘음 (400). S15P21A503-758.
+   *
+   * 413 을 쓰지 않는다 — `api_convention.md` §2 표에 없고, 전역 필터의
+   * `STATUS_FALLBACK_CODE` 에도 없어 **`INTERNAL_ERROR` 로 새어 나간다.**
+   *
+   * `details.maxBytes` 에 상한을 실어 화면이 숫자를 지어내지 않게 한다.
+   */
+  NFT_IMAGE_TOO_LARGE: 'NFT_IMAGE_TOO_LARGE',
+  /**
+   * 올린 사진이 PNG·JPEG 가 아님 (400). S15P21A503-758.
+   *
+   * **두 검사가 같은 코드로 모인다** — 멀티파트 헤더(`Content-Type`)와 실제 시그니처
+   * 바이트. 사용자가 할 일이 *"다른 사진을 고르는 것"* 하나로 같아서 가르지 않는다.
+   */
+  NFT_IMAGE_UNSUPPORTED_TYPE: 'NFT_IMAGE_UNSUPPORTED_TYPE',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

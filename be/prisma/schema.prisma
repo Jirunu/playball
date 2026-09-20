@@ -1203,6 +1203,10 @@ model NftMint {
   ///
   /// 🔴 만료 배치는 **`DECIDING` 만** 지워야 한다. `MINTING` 으로 넘어간 행을 30분 경계에서
   /// 건드리면 파이프라인이 중간에 손을 잃는다 (ADR-0014 §결과).
+  ///
+  /// ⚠️ **이 컬럼에 부분 유니크 인덱스가 걸려 있다** (S15P21A503-758, 스키마에 안 보인다) —
+  /// `nft_mints_user_active_unique ON ("userId") WHERE status IN ('GENERATING','DECIDING')`.
+  /// 진행 중인 발행을 사용자당 하나로 강제한다. 상태값을 바꾸면 그 인덱스도 함께 고쳐야 한다.
   status String @db.VarChar(20)
 
   /// 발행 비용의 **차감 시점 스냅샷** ([ADR-0016](../../docs/adr/0016-nft-mint-mileage-deduction.md) §결정 1).
