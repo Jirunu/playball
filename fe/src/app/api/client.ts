@@ -116,7 +116,16 @@ type RequestOptions = {
 function buildHeaders(body: unknown, withAuth: boolean): Record<string, string> | undefined {
   const headers: Record<string, string> = {}
 
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  // 🔴 **FormData 에는 Content-Type 을 붙이지 않는다** (S15P21A503-766). 멀티파트는
+  // `boundary` 파라미터로 본문 조각을 가르는데 그 값은 브라우저가 만든다. 우리가
+  // `multipart/form-data` 만 적어 넣으면 boundary 가 빠져 **서버가 본문을 파싱하지 못한다**.
+  // 헤더를 빼면 fetch 가 boundary 를 포함한 올바른 값을 채운다.
+  //
+  // `FormData` 는 브라우저 표준 타입이지 도메인 지식이 아니다 — 이 계층이 도메인을
+  // 모른다는 성질은 그대로다.
+  if (body !== undefined && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json'
+  }
 
   // 토큰이 없으면 헤더를 아예 붙이지 않는다. 비로그인 조회(목록·상세)가 그대로 통과해야 한다.
   const token = withAuth ? getAccessToken() : null
@@ -141,7 +150,10 @@ async function sendRequest<T>(
       method,
       signal,
       headers: buildHeaders(body, withAuth),
-      body: body === undefined ? undefined : JSON.stringify(body),
+      // FormData 는 그대로 넘긴다. JSON.stringify 를 태우면 "[object FormData]" 라는
+      // 문자열이 올라가고, 서버는 파일이 없는 요청으로 본다.
+      body:
+        body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
     })
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
