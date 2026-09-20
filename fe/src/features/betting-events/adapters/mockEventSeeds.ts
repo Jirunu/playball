@@ -93,9 +93,53 @@ const DEFAULT_MOCK_POOL: [bigint, bigint] = [5_000n, 5_000n]
  */
 export const MOCK_OFFCHAIN_EVENT_ID = '58'
 
-/** 그 경기의 선택지별 풀. 모르는 번호는 기본값이다 — 목업에 없는 경기도 화면은 살아야 한다. */
+/**
+ * 시간이 지나면 풀이 조금씩 움직이는 경기 (S15P21A503-813).
+ *
+ * 🔴 **폴링이 값 변화를 그리는지 볼 유일한 방법이다.** 목업은 늘 같은 값을 주므로, 10초·30초
+ * 마다 다시 불러도 화면이 한 번도 안 움직인다 — *"변경됐을 때만 움직인다"* 가 지켜지는지
+ * 안 지켜지는지 구분할 수 없다.
+ *
+ * **두 건만 흔든다.** 나머지 고정값은 다른 화면(베팅 견적·참가 내역)이 기대는 값이라
+ * 움직이면 그쪽 판정이 흔들린다. 고른 둘은 **지금 베팅 중인 경기**라 실제로도 변하는 값이다.
+ *
+ * | 번호 | 무엇 |
+ * |---|---|
+ * | `57` | 양쪽에 베팅이 있는 보통 경기. 목록·상세 모두에 뜬다 |
+ * | `59` | 관리자가 만든 이벤트(기본 풀). 목록 맨 위의 `HOT` 카드다 |
+ *
+ * ⚠️ **참여 없음(`56`)은 건드리지 않는다.** `[0n, 0n]` 은 "아직 참여가 없어요" 화면을
+ * 재현하려고 둔 값이라, 흔들면 그 분기를 영영 못 본다.
+ */
+const DRIFTING_EVENT_IDS = new Set(['57', '59'])
+
+/** 값이 바뀌는 주기(ms). 목록 폴링(30초)보다 짧아야 눈에 띈다. */
+const DRIFT_PERIOD_MS = 20_000
+
+/** 한 칸이 한 번에 움직이는 폭. 전체 풀 대비 눈에 보일 만큼이되 비율이 뒤집히지는 않는다. */
+const DRIFT_STEP = 500n
+
+/** 어느 칸도 이 아래로는 안 내려간다. 0 이 되면 `oneSided` 분기로 빠져 그림이 통째로 바뀐다. */
+const DRIFT_FLOOR = 1_000n
+
+/**
+ * 그 경기의 선택지별 풀. 모르는 번호는 기본값이다 — 목업에 없는 경기도 화면은 살아야 한다.
+ *
+ * {@link DRIFTING_EVENT_IDS} 에 든 번호만 시간에 따라 조금씩 움직인다. 같은 20초 구간
+ * 안에서는 **몇 번을 불러도 같은 값**이라, 목록과 상세가 서로 다른 숫자를 말하지 않는다.
+ */
 export function readMockEventPools(eventId: string): [bigint, bigint] {
-  return MOCK_EVENT_POOLS[eventId] ?? DEFAULT_MOCK_POOL
+  const base = MOCK_EVENT_POOLS[eventId] ?? DEFAULT_MOCK_POOL
+  if (!DRIFTING_EVENT_IDS.has(eventId)) return base
+
+  // `-5` ~ `+5` 를 오가는 톱니. 번호를 섞어 두 경기가 같은 박자로 움직이지 않게 한다.
+  const tick = Math.floor(Date.now() / DRIFT_PERIOD_MS) + Number(eventId)
+  const wobble = BigInt(((tick % 11) + 11) % 11) - 5n
+
+  const first = base[0] + wobble * DRIFT_STEP
+  const second = base[1] - wobble * DRIFT_STEP
+
+  return [first < DRIFT_FLOOR ? DRIFT_FLOOR : first, second < DRIFT_FLOOR ? DRIFT_FLOOR : second]
 }
 
 /** 수수료 5%. 배당률은 수수료를 뺀 풀을 나눈다. */

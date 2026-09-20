@@ -7,6 +7,7 @@ import {
   secondsUntil,
 } from '@/app/datetime'
 import { eventDetailPath } from '@/app/routePaths'
+import { lerp, useValueTransition } from '@/features/betting-events/hooks/useValueTransition'
 import { STATUS_LABELS, STATUS_STYLES } from '@/features/betting-events/lib/eventStatus'
 import { formatOdds, formatPoolShare } from '@/features/betting-events/lib/odds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
@@ -319,6 +320,24 @@ const SHARE_CELL =
  * 지킨다.
  */
 function OptionSplit({ event }: { event: BettingEvent }) {
+  /*
+    지분이 바뀌면 **직전 값에서** 새 값으로 흐른다 (S15P21A503-813). 폴링이 30초마다 목록을
+    갈아끼우므로, 그냥 두면 바가 툭 바뀐다.
+
+    🔴 **훅을 조기 반환보다 먼저 부른다.** 아래 `first === undefined` 반환 뒤에 두면 선택지가
+    두 개가 아닌 이벤트에서 훅 개수가 달라져 리액트가 상태를 뒤섞는다.
+
+    🔴 **첫 진입에는 안 움직인다** — `initialFrom` 이 지금 값이다. 상세는 진입 연출이 있지만
+    (S15P21A503-653) 목록은 카드가 여덟 장이라, 들어갈 때마다 여덟 개가 한꺼번에 벌어지면
+    훑어보기를 방해한다. **값이 실제로 바뀐 폴링에서만** 움직인다.
+  */
+  const flowTarget = [event.options[0]?.poolShareBp ?? 0, event.options[1]?.poolShareBp ?? 0]
+  const { from: flowFrom, progress } = useValueTransition(
+    flowTarget,
+    flowTarget.join(':'),
+    flowTarget,
+  )
+
   const [first, second] = event.options
   if (first === undefined || second === undefined) return null
 
@@ -426,11 +445,19 @@ function OptionSplit({ event }: { event: BettingEvent }) {
             : `text-n-0${joinable ? ' hover:brightness-95' : ''}`
         // 오른쪽 칸만 뒤집어 팀 이름을 바깥쪽 끝으로 보낸다 (`SHARE_CELL` 주석).
         const direction = index === 0 ? '' : ' flex-row-reverse'
+        /*
+          흐르는 중의 지분 (S15P21A503-813). 값이 안 바뀌면 진행도가 1 이라 목표값 그대로다.
+
+          🔴 **칸을 뺄지 말지(`oneSided`)는 흐른 값이 아니라 목표값으로 판정한다.** 흐르는
+          도중에 0 을 스쳐 지나가면 칸이 한 프레임 사라졌다 나타난다.
+        */
+        const flowed = lerp(flowFrom[index] ?? 0, shares[index] ?? 0, progress)
+
         // 비율을 알면 그 비율로 폭을 나눈다. 모르면 반반이지만 퍼센트를 쓰지 않는다.
         // `|| 1` 이 걸리는 경우는 이제 **양쪽 다 0% (참여 0건)** 하나뿐이다 — 한쪽만 0% 인
         // 칸은 위에서 이미 빠졌다. 그 판은 반반이 맞는 그림이다.
         const style = {
-          flexGrow: hasShares ? (shares[index] ?? 0) || 1 : 1,
+          flexGrow: hasShares ? flowed || 1 : 1,
           flexBasis: 0,
           ...(teamColor === undefined ? {} : { backgroundColor: teamColor }),
         }
@@ -447,7 +474,7 @@ function OptionSplit({ event }: { event: BettingEvent }) {
             */}
             {hasShares ? (
               <span className="shrink-0 tabular-nums">
-                {formatPoolShare(shares[index] ?? 0) ?? ''}
+                {formatPoolShare(Math.round(flowed)) ?? ''}
               </span>
             ) : null}
           </>

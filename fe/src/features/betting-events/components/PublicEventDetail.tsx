@@ -22,6 +22,9 @@ import { formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
 import { findMyBetStatus } from '@/features/bets/lib/findMyBetStatus'
 import type { BetStatus } from '@/features/bets/model/types'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
+import { useEventPolling } from '@/features/betting-events/hooks/useEventPolling'
+import { eventDisplayKey } from '@/features/betting-events/lib/eventChanged'
+import { eventPollIntervalMs } from '@/features/betting-events/lib/eventPolling'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import { EventCommentsButton } from '@/features/event-comments'
 import { formatPool } from '@/features/betting-events/lib/odds'
@@ -121,6 +124,36 @@ function EventDetailContent({ id }: { id: string }) {
     )
     return () => controller.abort()
   }, [id, retryCount])
+
+  /*
+    10초마다 다시 당겨 온다 (S15P21A503-813).
+
+    🔴 **위 effect 의 경로를 타지 않는다.** 그쪽은 실패하면 `setState({ kind: 'error' })` 로
+    가는데, 폴링이 그 길을 타면 잠깐 끊긴 것만으로 **보고 있던 상세가 통째로 오류 화면이
+    된다.** 여기서는 실패를 되던져 훅이 백오프로 다시 시도하게 하고 화면은 그대로 둔다.
+
+    🔴 **값이 같으면 `setState` 를 하지 않는다.** 그냥 넣으면 10초마다 리렌더가 돌고, 새
+    `fetchedAt` 때문에 `event` 객체가 매번 달라져 **바와 숫자가 이유 없이 다시 흐른다.**
+
+    ⚠️ 선택지·금액은 `useBetSubmission` 안의 `useState` 라 여기서 갈아끼워도 안 지워진다 —
+    이 컴포넌트는 `id` 로만 `key` 를 받으므로 리렌더일 뿐 언마운트가 아니다.
+  */
+  useEventPolling({
+    enabled: state.kind === 'success',
+    intervalMs: () =>
+      eventPollIntervalMs('detail', state.kind === 'success' ? state.event.status : null),
+    poll: async (signal) => {
+      const event = await publicBettingEventsAdapter.getById(id, signal)
+      if (signal.aborted) return
+
+      setState((current) => {
+        if (current.kind !== 'success') return current
+        if (eventDisplayKey(current.event) === eventDisplayKey(event)) return current
+
+        return { kind: 'success', event, fetchedAt: new Date() }
+      })
+    },
+  })
 
   return (
     <section aria-labelledby="event-detail-title">

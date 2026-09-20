@@ -1,5 +1,9 @@
-import { useEffect, useState } from 'react'
-
+import {
+  lerp,
+  lerpAmount,
+  lerpOdds,
+  useValueTransition,
+} from '@/features/betting-events/hooks/useValueTransition'
 import {
   formatOdds,
   formatPool,
@@ -89,12 +93,6 @@ const UNREADABLE = '확인 필요'
 /** 배당을 산정할 수 없을 때. 서버 DTO 가 센티널에 지정한 표기다. */
 const UNAVAILABLE = '—'
 
-/** 카운트업이 도는 시간(ms). */
-const COUNT_UP_MS = 900
-
-/** 진행도를 정수로 다루는 배율. 금액은 `BigInt` 라 소수를 곱할 수 없다. */
-const PERMILLE = 1000n
-
 function oddsText(odds: OddsDisplay): string {
   if (odds.kind === 'value') return odds.text
   return odds.kind === 'unavailable' ? UNAVAILABLE : UNREADABLE
@@ -111,63 +109,17 @@ function oddsNotice(status: BettingEventStatus): string {
 }
 
 /**
- * 화면을 연 직후 한 번 0 에서 1 까지 오르는 진행도 (S15P21A503-653).
+ * 흐름 한 칸분. 선택지 번호로 찾는다 (S15P21A503-813).
  *
- * **값이 변했다는 신호가 아니라 화면을 열었다는 연출이다.** 상세는 진입할 때 한 번만
- * 조회하고 폴링하지 않으므로, 이것이 도는 동안 실제 숫자는 아무것도 바뀌지 않는다.
- *
- * 🔴 `prefers-reduced-motion: reduce` 면 **돌지 않는다.** 처음부터 1 을 돌려준다.
- *
- * ⚠️ animation 은 `fe/docs/conventions/styling.md` §Deferred Decisions 가 아직 합의 전으로
- * 둔 항목이다. 그래서 이 파일 안에 국소로 두고 **공용 훅으로 빼지 않는다.**
+ * 바 폭(`barBp`)과 퍼센트 글자(`shareBp`)를 따로 두는 것은 **첫 진입의 출발점이 다르기
+ * 때문**이다 (S15P21A503-653). 바는 균등분할에서 벌어지고 퍼센트 글자는 0 에서 올라간다 —
+ * 칸 폭처럼 균등값에서 출발시켜 봤더니 반반인 경기에서는 균등값이 곧 실제값이라 글자가
+ * 아무것도 안 움직였다. 한 번 흐르고 나면 둘이 같은 값으로 만난다.
  */
-function useCountUpProgress(): number {
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const [progress, setProgress] = useState(reduce ? 1 : 0)
+type OptionFlow = { barBp: number; shareBp: number; pool: string; oddsBp: string }
 
-  useEffect(() => {
-    if (reduce) return
-
-    let frame = 0
-    const startedAt = performance.now()
-
-    const step = (now: number) => {
-      const elapsed = Math.min(1, (now - startedAt) / COUNT_UP_MS)
-      // 끝에서 감속한다. 등속이면 멈추는 순간이 뚝 끊겨 보인다.
-      setProgress(1 - Math.pow(1 - elapsed, 3))
-      if (elapsed < 1) frame = requestAnimationFrame(step)
-    }
-
-    frame = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(frame)
-  }, [reduce])
-
-  return progress
-}
-
-/** 표시 단위 정수 문자열을 진행도만큼 줄인다. 읽을 수 없는 값은 그대로 흘려보낸다. */
-function scaleAmount(amount: string, progress: number): string {
-  if (!/^\d+$/.test(amount)) return amount
-
-  return String((BigInt(amount) * BigInt(Math.round(progress * 1000))) / PERMILLE)
-}
-
-/**
- * 배당률을 진행도만큼 줄인다.
- *
- * 🔴 **`0` 까지 떨어뜨리지 않는다.** `0` 은 "산정할 배당이 없다" 는 센티널이라, 그대로 두면
- * 첫 프레임이 `—` 로 보였다가 숫자로 튄다. 최소 `1`(= `0.00배`)에서 출발시킨다. 진짜 센티널과
- * 읽을 수 없는 값은 애초에 건드리지 않는다.
- */
-function scaleOdds(oddsBp: string, progress: number): string {
-  if (!/^\d+$/.test(oddsBp)) return oddsBp
-
-  const bp = BigInt(oddsBp)
-  if (bp === 0n) return oddsBp
-
-  const scaled = (bp * BigInt(Math.round(progress * 1000))) / PERMILLE
-  return String(scaled > 0n ? scaled : 1n)
-}
+/** 선택지 번호 → 흐름. 배열 인덱스로 두면 지분 0 인 칸이 빠질 때 자리가 밀린다. */
+type Flow = Record<number, OptionFlow>
 
 /**
  * 상세 화면의 선택지 칸. 비율 바 하나와 선택지 카드들로 그린다 (S15P21A503-653).
@@ -193,7 +145,6 @@ export default function EventOddsPanel({
 }: EventOddsPanelProps) {
   const empty = !hasAnyPool(totalPool)
   const selectable = onSelect !== undefined
-  const progress = useCountUpProgress()
   const label = oddsLabel(status)
 
   /** 바에 실제로 그릴 칸. 지분이 `0` 인 선택지는 빠진다 (아래 🔴 주석). */
@@ -219,9 +170,50 @@ export default function EventOddsPanel({
   */
   const evenShareBp = shown.length === 0 ? 0 : 10_000 / shown.length
 
+  /*
+    지금 목표값과 첫 진입의 출발점 (S15P21A503-813).
+
+    🔴 **선택지 번호로 찾는다.** 배열 인덱스로 두면 지분 0 인 칸이 생겼다 사라질 때
+    자리가 한 칸씩 밀려 **엉뚱한 칸의 값에서 흘러간다.**
+  */
+  const target: Flow = {}
+  const initialFrom: Flow = {}
+  for (const option of options) {
+    target[option.optionIndex] = {
+      barBp: option.poolShareBp,
+      shareBp: option.poolShareBp,
+      pool: option.pool,
+      oddsBp: option.oddsBp,
+    }
+    initialFrom[option.optionIndex] = {
+      barBp: evenShareBp,
+      shareBp: 0,
+      pool: '0',
+      oddsBp: '0',
+    }
+  }
+
+  /*
+    값이 바뀔 때마다 **직전 값에서** 새 값으로 흐른다 (S15P21A503-813). 첫 진입만
+    `initialFrom` 에서 출발하므로 `-653` 의 연출이 그대로 남는다.
+
+    지문에 `fetchedAt` 을 넣지 않는다 — 응답마다 바뀌어서 **폴링이 돌 때마다 값이 그대로여도
+    다시 흐른다.**
+  */
+  const changeKey = options
+    .map((o) => `${String(o.optionIndex)}:${String(o.poolShareBp)}:${o.pool}:${o.oddsBp}`)
+    .join(',')
+  const { from, progress } = useValueTransition(target, changeKey, initialFrom)
+
+  /** 그 선택지의 출발점. 처음 보는 번호면 지금 값에서 시작한다(= 안 움직인다). */
+  const flowFrom = (optionIndex: number): OptionFlow =>
+    from[optionIndex] ?? target[optionIndex] ?? { barBp: 0, shareBp: 0, pool: '0', oddsBp: '0' }
+
   const barWidthBp = (index: number): number => {
-    const share = shown[index]?.poolShareBp ?? 0
-    return Math.round(evenShareBp + (share - evenShareBp) * progress)
+    const option = shown[index]
+    if (option === undefined) return 0
+
+    return Math.round(lerp(flowFrom(option.optionIndex).barBp, option.poolShareBp, progress))
   }
 
   return (
@@ -259,7 +251,10 @@ export default function EventOddsPanel({
                 style={{ width: `${barWidthBp(index) / 100}%` }}
               >
                 <span className="block truncate">
-                  {formatPool(scaleAmount(option.pool, progress)) ?? UNREADABLE} P
+                  {formatPool(
+                    lerpAmount(flowFrom(option.optionIndex).pool, option.pool, progress),
+                  ) ?? UNREADABLE}{' '}
+                  P
                 </span>
               </div>
             ))}
@@ -309,7 +304,11 @@ export default function EventOddsPanel({
                 >
                   <span className="truncate font-medium">{teamName}</span>
                   <span>
-                    {formatPoolShare(Math.round(option.poolShareBp * progress)) ?? UNREADABLE}
+                    {formatPoolShare(
+                      Math.round(
+                        lerp(flowFrom(option.optionIndex).shareBp, option.poolShareBp, progress),
+                      ),
+                    ) ?? UNREADABLE}
                   </span>
                 </div>
               )
@@ -325,7 +324,9 @@ export default function EventOddsPanel({
       <Group selectable={selectable}>
         <ul className="mt-3 grid gap-3 sm:grid-cols-2">
           {options.map((option) => {
-            const odds = formatOdds(scaleOdds(option.oddsBp, progress))
+            const odds = formatOdds(
+              lerpOdds(flowFrom(option.optionIndex).oddsBp, option.oddsBp, progress),
+            )
             const selected = selectedOptionIndex === option.optionIndex
             const teamColor = teamColorOf(teamNameOf(option.label))
 

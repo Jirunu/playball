@@ -5,6 +5,9 @@ import { useAuth } from '@/features/auth'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { PUBLIC_PAGE_SIZE } from '@/features/betting-events/api/publicBettingEventsApi'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
+import { useEventPolling } from '@/features/betting-events/hooks/useEventPolling'
+import { eventPageDisplayKey } from '@/features/betting-events/lib/eventChanged'
+import { eventPollIntervalMs } from '@/features/betting-events/lib/eventPolling'
 import { STATUS_LABELS } from '@/features/betting-events/lib/eventStatus'
 import {
   BETTING_EVENT_STATUSES,
@@ -314,6 +317,91 @@ function compareBySort(a: BettingEvent, b: BettingEvent, sort: EventSort | ''): 
 }
 
 /**
+ * 목록 한 번 조회에 필요한 조건 전부 (S15P21A503-813).
+ *
+ * 폴링이 생기면서 **같은 요청을 두 곳에서 만들게 됐다.** 조립을 한 곳에 모으지 않으면
+ * 조건이 하나 늘 때 한쪽만 고쳐져, 폴링이 사용자가 건 조건과 다른 목록을 덮어쓴다.
+ */
+type ListQuery = {
+  page: number
+  appliedKeyword: string
+  status: BettingEventStatus | ''
+  from: string
+  to: string
+  sort: EventSort | ''
+  mine: MineFilter | ''
+  stadium: string
+}
+
+/**
+ * 목록 한 쪽을 받아 온다. **조회 effect 와 폴링이 같이 쓴다** (S15P21A503-813).
+ *
+ * 🔴 **결과를 화면에 올리지 않는다.** 성공·실패를 어떻게 다룰지는 부르는 쪽이 정한다 —
+ * 첫 조회는 스켈레톤과 오류 화면을 쓰고, 폴링은 조용히 갈아끼우거나 무시한다.
+ */
+async function fetchEventPage(
+  { page, appliedKeyword, status, from, to, sort, mine, stadium }: ListQuery,
+  signal: AbortSignal,
+): Promise<BettingEventPage> {
+  /*
+    빈 조건은 **키 자체를 뺀다.** BE 의 `ValidationPipe` 가 빈 문자열도 검증해서
+    `status=`·`from=` 은 400 이고, `q=` 는 통과해 "빈 문자열로 검색" 이 된다.
+    사용자가 조건을 지운 것뿐이라 오류가 날 일이 아니다.
+
+    `sort` 를 안 보내면 BE 가 공개 목록 기본값(마감 임박순)을 쓴다.
+  */
+  const conditions = {
+    ...(status === '' ? {} : { status }),
+    ...(from === '' ? {} : { from }),
+    ...(to === '' ? {} : { to }),
+    ...(sort === '' ? {} : { sort }),
+    ...(mine === '' ? {} : { mine }),
+    ...(stadium === '' ? {} : { stadium }),
+  }
+
+  /*
+    팀 둘을 고른 동안만 다른 길로 간다 (S15P21A503-811).
+
+    🔴 **`q` 는 연속 문자열 하나라서 두 방향을 동시에 걸 수 없다.** 제목이
+    `{원정} vs {홈}` 이라 `한화 vs 롯데` 와 `롯데 vs 한화` 가 서로 다른 글자다. 방향을
+    묻지 않기로 한 이상 둘 다 물어봐야 한다.
+
+    🔴 **쪽 번호를 서버에 넘기지 않는다.** 두 목록을 합친 뒤에야 "몇 번째 쪽" 이
+    정해지므로, 각 방향을 통째로 받아 와 프론트가 자른다. 그래서 쪽을 넘길 때마다 두
+    요청이 다시 나간다 — 한 쌍의 결과가 20건 안쪽이라 받아 둔 것을 들고 있는 복잡도가
+    더 비싸다.
+
+    **폴링도 이 길을 그대로 탄다** (S15P21A503-813) — 두 방향을 같이 새로 받아 합친다.
+  */
+  const swapped = swapTeamQuery(appliedKeyword)
+
+  if (swapped !== null) {
+    const pages = await Promise.all([
+      publicBettingEventsAdapter.getPage(
+        { ...conditions, page: 1, size: PAIR_FETCH_SIZE, q: appliedKeyword },
+        signal,
+      ),
+      publicBettingEventsAdapter.getPage(
+        { ...conditions, page: 1, size: PAIR_FETCH_SIZE, q: swapped },
+        signal,
+      ),
+    ])
+
+    return mergeTeamPages(pages, page, sort)
+  }
+
+  return publicBettingEventsAdapter.getPage(
+    {
+      ...conditions,
+      page,
+      size: PUBLIC_PAGE_SIZE,
+      ...(appliedKeyword === '' ? {} : { q: appliedKeyword }),
+    },
+    signal,
+  )
+}
+
+/**
  * `HOT` 을 붙일 이벤트를 고른다.
  *
  * 🔴 **임시 기준이다.** "인기" 를 재려면 참여 금액이나 참여자 수가 필요한데 **목록 응답에
@@ -489,66 +577,14 @@ export default function PublicEventList() {
     void retryCount
 
     /*
-      빈 조건은 **키 자체를 뺀다.** BE 의 `ValidationPipe` 가 빈 문자열도 검증해서
-      `status=`·`from=` 은 400 이고, `q=` 는 통과해 "빈 문자열로 검색" 이 된다.
-      사용자가 조건을 지운 것뿐이라 오류가 날 일이 아니다.
-
-      `sort` 를 안 보내면 BE 가 공개 목록 기본값(마감 임박순)을 쓴다.
+      🔴 **질의를 effect 안에서 조립한다.** 컴포넌트 본문에서 만들면 렌더마다 새 객체라
+      의존성에 넣는 순간 effect 가 매 렌더 다시 돈다. 아래 폴링은 ref 로 최신 클로저를
+      읽으므로 그쪽은 본문에서 만들어도 된다.
     */
-    const conditions = {
-      ...(status === '' ? {} : { status }),
-      ...(from === '' ? {} : { from }),
-      ...(to === '' ? {} : { to }),
-      ...(sort === '' ? {} : { sort }),
-      ...(appliedMine === '' ? {} : { mine: appliedMine }),
-      ...(stadium === '' ? {} : { stadium }),
-    }
-
-    /*
-      팀 둘을 고른 동안만 다른 길로 간다 (S15P21A503-811).
-
-      🔴 **`q` 는 연속 문자열 하나라서 두 방향을 동시에 걸 수 없다.** 제목이
-      `{원정} vs {홈}` 이라 `한화 vs 롯데` 와 `롯데 vs 한화` 가 서로 다른 글자다. 방향을
-      묻지 않기로 한 이상 둘 다 물어봐야 한다.
-
-      🔴 **쪽 번호를 서버에 넘기지 않는다.** 두 목록을 합친 뒤에야 "몇 번째 쪽" 이
-      정해지므로, 각 방향을 통째로 받아 와 프론트가 자른다. 그래서 쪽을 넘길 때마다 두
-      요청이 다시 나간다 — 한 쌍의 결과가 20건 안쪽이라 받아 둔 것을 들고 있는 복잡도가
-      더 비싸다.
-    */
-    const swapped = swapTeamQuery(appliedKeyword)
-
-    if (swapped !== null) {
-      void Promise.all([
-        publicBettingEventsAdapter.getPage(
-          { ...conditions, page: 1, size: PAIR_FETCH_SIZE, q: appliedKeyword },
-          controller.signal,
-        ),
-        publicBettingEventsAdapter.getPage(
-          { ...conditions, page: 1, size: PAIR_FETCH_SIZE, q: swapped },
-          controller.signal,
-        ),
-      ])
-        .then((pages) => {
-          setResult(mergeTeamPages(pages, page, sort))
-        })
-        .catch((cause: unknown) => {
-          if (cause instanceof DOMException && cause.name === 'AbortError') return
-          setError(toErrorView(cause, '이벤트 목록을 불러오지 못했어요.'))
-        })
-      return () => controller.abort()
-    }
-
-    void publicBettingEventsAdapter
-      .getPage(
-        {
-          ...conditions,
-          page,
-          size: PUBLIC_PAGE_SIZE,
-          ...(appliedKeyword === '' ? {} : { q: appliedKeyword }),
-        },
-        controller.signal,
-      )
+    void fetchEventPage(
+      { page, appliedKeyword, status, from, to, sort, mine: appliedMine, stadium },
+      controller.signal,
+    )
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
@@ -567,6 +603,37 @@ export default function PublicEventList() {
     status,
     to,
   ])
+
+  /*
+    30초마다 다시 당겨 온다 (S15P21A503-813).
+
+    🔴 **위 조회 effect 의 경로를 타지 않는다.** 그쪽은 실패하면 `setError` 로 가고 조건이
+    바뀔 때 `setResult(null)` 로 스켈레톤을 띄운다. 폴링이 그 길을 타면 **30초마다 화면이
+    깜빡이고**, 한 번 끊긴 것만으로 보고 있던 목록이 통째로 오류 화면이 된다.
+
+    🔴 **내용이 같으면 `setResult` 를 하지 않는다.** 그냥 넣으면 30초마다 카드 여덟 장이
+    전부 리렌더되고, 새 배열이라 바가 이유 없이 다시 흐른다.
+
+    ⚠️ 기간이 뒤집힌 동안에는 조회 자체를 안 하므로 폴링도 끈다 — 보내 봐야 400 이다.
+  */
+  useEventPolling({
+    enabled: result !== null && error === null && !dateRangeInvalid,
+    intervalMs: () => eventPollIntervalMs('list', null),
+    poll: async (signal) => {
+      const next = await fetchEventPage(
+        { page, appliedKeyword, status, from, to, sort, mine: appliedMine, stadium },
+        signal,
+      )
+      if (signal.aborted) return
+
+      setResult((current) => {
+        if (current === null) return current
+        if (eventPageDisplayKey(current) === eventPageDisplayKey(next)) return current
+
+        return next
+      })
+    },
+  })
 
   // 목록이 한 번 고르고 카드에 내려 준다. 카드마다 계산하면 "가장" 을 알 수 없다.
   const hotId = result === null ? null : hotEventId(result.items)
