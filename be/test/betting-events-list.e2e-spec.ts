@@ -144,6 +144,9 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
   async function clearEvents(): Promise<void> {
     await prisma.bet.deleteMany({});
     await prisma.bettingOption.deleteMany({});
+    // 댓글이 이벤트를 Restrict 로 잡는다 — 이벤트보다 먼저 끊지 않으면 아래 deleteMany 가
+    // FK 위반으로 죽고, 댓글을 심지 않은 뒤 스펙들까지 같이 넘어간다 (S15P21A503-809).
+    await prisma.eventComment.deleteMany({});
     // 경기가 이벤트를 가리키므로 이벤트보다 먼저 끊는다 (S15P21A503-553).
     await prisma.kboGame.deleteMany({});
     await prisma.bettingEvent.deleteMany({});
@@ -1172,6 +1175,88 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
       const response = await get(undefined, '?sort=title').expect(400);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /**
+   * 댓글 수 (S15P21A503-809).
+   *
+   * 카드에 `댓글 3개` 를 그리려고 더한 칸이다. 유닛이 **무엇을 물었는가**를 보므로 여기서
+   * 볼 것은 하나 — **그 조건이 실제 DB 에서 댓글창 헤더와 같은 숫자를 내는가**다.
+   * 소프트 삭제가 걸린 실 데이터라야 갈리는지가 보인다.
+   */
+  describe('댓글 수', () => {
+    /** 댓글 API 를 거치지 않는다 — 여기서 보려는 것은 **세는 쪽**이다. 욕설 필터·인증은 남의 스펙이다. */
+    async function seedComment(
+      eventId: bigint,
+      body: string,
+      deleted = false,
+    ): Promise<void> {
+      await prisma.eventComment.create({
+        data: {
+          eventId,
+          userId: memberId,
+          body,
+          deletedAt: deleted ? new Date() : null,
+        },
+      });
+    }
+
+    it('살아 있는 댓글만 센다', async () => {
+      const eventId = await seedEvent({
+        key: '40',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedComment(eventId, '오늘 선발 누구야');
+      await seedComment(eventId, '지운 댓글', true);
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items[0]?.commentCount).toBe(1);
+    });
+
+    /*
+      🔴 완료 기준 2번. 두 API 를 실제로 불러 **값끼리** 비교한다 — 상수로 단언하면 나중에
+      한쪽 기준만 바뀌어도 둘 다 초록이다.
+
+      ⚠️ `items.length` 와는 비교하지 않는다. 그쪽은 지워진 댓글도 묘비로 실어(743) 2줄이
+      오는 것이 정상이고, 카드가 맞춰야 할 상대는 헤더의 `totalCount` 다.
+    */
+    it('댓글 목록의 totalCount 와 같은 값이다', async () => {
+      const eventId = await seedEvent({
+        key: '41',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedComment(eventId, '살아 있는 댓글 1');
+      await seedComment(eventId, '살아 있는 댓글 2');
+      await seedComment(eventId, '지운 댓글', true);
+
+      const page = asPage(await get(undefined).expect(200));
+      const comments = await request(app.getHttpServer())
+        .get(`${PATH}/${eventId}/comments`)
+        .expect(200);
+      const { items, totalCount } = asSuccess(comments).data as unknown as {
+        items: unknown[];
+        totalCount: number;
+      };
+
+      expect(page.items[0]?.commentCount).toBe(totalCount);
+      // 묘비까지 실리는 목록 길이와는 원래 다르다는 것도 같이 박아 둔다.
+      expect(items).toHaveLength(3);
+    });
+
+    it('댓글이 없는 이벤트는 0 이다 (null 이 아니다)', async () => {
+      await seedEvent({
+        key: '42',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items[0]?.commentCount).toBe(0);
     });
   });
 });

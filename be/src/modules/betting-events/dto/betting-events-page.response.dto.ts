@@ -173,6 +173,22 @@ export class BettingEventItemDto {
 
   @ApiProperty({
     description:
+      '이 이벤트에 달린 댓글 수 (S15P21A503-809).\n\n' +
+      '**사람 수가 아니라 글 수다** — 한 사람이 열 번 쓰면 `10` 이다. 바로 위 ' +
+      '`participantCount` 와 세는 대상이 다르다.\n\n' +
+      '**지워진 댓글은 빼고 센다**(`deletedAt IS NULL`). ' +
+      '`GET /betting-events/:eventId/comments` 의 `totalCount` 와 **같은 기준이고 같은 ' +
+      '값**이다 — 카드의 숫자와 댓글창 헤더의 "댓글 N개" 가 어긋나면 안 된다.\n\n' +
+      '⚠️ **댓글 목록 `items` 의 길이와는 다르다.** 그쪽은 지워진 댓글도 묘비로 싣고 ' +
+      '(S15P21A503-743) 이 값은 살아 있는 것만 세므로, 둘이 다른 것이 정상이다.\n\n' +
+      '**댓글이 없으면 `0` 이고 `null` 이 아니다.**',
+    minimum: 0,
+    example: 12,
+  })
+  commentCount!: number;
+
+  @ApiProperty({
+    description:
       '이 이벤트에 연결된 KBO 경기. **`null` 이면 관리자가 손으로 만든 이벤트다** ' +
       '(S15P21A503-553). 상세 응답의 같은 이름 필드와 모양·뜻이 같다.\n\n' +
       '**홈/원정 판정 근거** — 생성 워커가 선택지를 `labels = [game.awayTeam, ' +

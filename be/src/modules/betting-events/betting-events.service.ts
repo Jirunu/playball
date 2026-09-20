@@ -295,6 +295,14 @@ interface OptionPool {
  */
 type PoolSnapshot = ReadonlyMap<bigint, ReadonlyMap<number, OptionPool>>;
 
+/**
+ * 목록 한 페이지의 이벤트별 댓글 수 — `이벤트ID` → 살아 있는 댓글 수 (S15P21A503-809).
+ *
+ * **없는 열쇠는 "0" 이다.** 댓글이 하나도 없는 이벤트는 집계 결과에 행이 아예 나오지 않으므로
+ * 읽는 쪽이 0 으로 채운다 — `PoolSnapshot` 과 같은 성질이다.
+ */
+type CommentCountSnapshot = ReadonlyMap<bigint, number>;
+
 /** `toGameDto` 가 읽는 경기 행. 목록·상세가 같은 7칸을 고른다 (S15P21A503-553·555). */
 interface GameRow {
   id: bigint;
@@ -477,6 +485,41 @@ export class BettingEventsService {
     }
 
     return byEvent;
+  }
+
+  /**
+   * 목록 한 쪽의 댓글 수를 **한 번에** 센다 (S15P21A503-809).
+   *
+   * ## 🔴 `deletedAt: null` 은 댓글창 헤더와 같은 조건이어야 한다
+   *
+   * `CommentsService.list` 의 `totalCount` 가 같은 조건으로 센다. 갈리면 카드의 `댓글 3개` 와
+   * 상세로 들어가서 보는 헤더의 `댓글 3개` 가 **서로 다른 숫자**가 된다.
+   *
+   * ⚠️ 비교 대상은 그 응답의 `items.length` 가 **아니다.** 목록은 지워진 댓글도 묘비로 싣고
+   * (S15P21A503-743) 이 값은 살아 있는 것만 세므로, 둘이 다른 것이 정상이다.
+   *
+   * ## 건마다 돌지 않는다
+   *
+   * 이벤트마다 `count` 를 부르면 한 쪽에 쿼리 20개다. `fetchPools` 와 같은 모양으로 **쪽의
+   * 이벤트 ID 들에 `IN` 을 거는 `groupBy` 한 번**으로 끝낸다.
+   * `event_comments` 의 `@@index([eventId, id DESC])` 선두 칸을 탄다.
+   *
+   * @param eventIds 집계할 이벤트 ID 들. 비어 있으면 조회하지 않는다
+   * @returns 이벤트별 댓글 수. **댓글이 없는 이벤트는 열쇠가 아예 없다** — 읽는 쪽이 0 으로 받는다
+   */
+  private async fetchCommentCounts(
+    eventIds: readonly bigint[],
+  ): Promise<CommentCountSnapshot> {
+    // 빈 페이지에 IN () 을 만들지 않는다. `fetchPools` 와 같은 이유다.
+    if (eventIds.length === 0) return new Map();
+
+    const counts = await this.prisma.eventComment.groupBy({
+      by: ['eventId'],
+      where: { eventId: { in: [...eventIds] }, deletedAt: null },
+      _count: true,
+    });
+
+    return new Map(counts.map((row) => [row.eventId, row._count]));
   }
 
   /**
@@ -719,17 +762,13 @@ export class BettingEventsService {
     const closingThreshold = new Date(
       Date.now() + this.closeMarginSeconds * 1000,
     );
-    const { rows, odds, pools, myBets, meta } = await this.queryEventPage(
-      query,
-      user,
-      'closesAt',
-      closingThreshold,
-    );
+    const { rows, odds, pools, commentCounts, myBets, meta } =
+      await this.queryEventPage(query, user, 'closesAt', closingThreshold);
 
     return {
       ...meta,
       items: rows.map((row) =>
-        this.toItem(row, closingThreshold, odds, pools, myBets),
+        this.toItem(row, closingThreshold, odds, pools, commentCounts, myBets),
       ),
     };
   }
@@ -771,18 +810,22 @@ export class BettingEventsService {
     // **온체인 마감 기준이다 — `settleEvent` 가드와 같은 값을 본다.** 여유 구간을 빼면
     // 누를 수 없는 「결과 확정」 버튼이 열린다. 위 주석 참고 (S15P21A503-789).
     const closingThreshold = new Date();
-    const { rows, odds, pools, myBets, meta } = await this.queryEventPage(
-      query,
-      user,
-      'createdAt',
-      closingThreshold,
-    );
+    const { rows, odds, pools, commentCounts, myBets, meta } =
+      await this.queryEventPage(query, user, 'createdAt', closingThreshold);
     const pending = await this.loadPendingFinalizations(rows);
 
     return {
       ...meta,
       items: rows.map((row) =>
-        this.toAdminItem(row, closingThreshold, odds, pools, myBets, pending),
+        this.toAdminItem(
+          row,
+          closingThreshold,
+          odds,
+          pools,
+          commentCounts,
+          myBets,
+          pending,
+        ),
       ),
     };
   }
@@ -819,6 +862,7 @@ export class BettingEventsService {
     // 페이지 결과가 나와야 집계할 ID 를 안다. 목록 조회와 함께 던질 수 없는 이유다.
     const eventIds = rows.map((row) => row.id);
     const pools = await this.fetchPools(eventIds);
+    const commentCounts = await this.fetchCommentCounts(eventIds);
     const myBets = await this.fetchMyBets(eventIds, user);
     const odds = await this.fetchOdds(rows);
 
@@ -830,6 +874,7 @@ export class BettingEventsService {
         : rows,
       odds,
       pools,
+      commentCounts,
       myBets,
       meta: {
         page,
@@ -1360,6 +1405,7 @@ export class BettingEventsService {
    * @param closingThreshold 마감 판정 기준 시각
    * @param odds 같은 블록에서 읽은 선택지별 배당률. 없는 선택지는 센티널이 된다
    * @param pools 페이지를 통째로 집계한 선택지별 풀. 없는 선택지는 0 이다
+   * @param commentCounts 페이지를 통째로 집계한 댓글 수. 없는 이벤트는 0 이다 (S15P21A503-809)
    * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
    * @returns 변환된 단일 이벤트 항목 DTO
    */
@@ -1381,6 +1427,7 @@ export class BettingEventsService {
     closingThreshold: Date,
     odds: OddsSnapshot,
     pools: PoolSnapshot,
+    commentCounts: CommentCountSnapshot,
     myBets: MyBetSnapshot,
   ): BettingEventItemDto {
     const displayClosesAt = new Date(
@@ -1418,6 +1465,9 @@ export class BettingEventsService {
       // 마감 동률 재배열(`reorderTiesByParticipants`)이 보는 수와 **같은 함수**여야 한다.
       // 두 곳에서 따로 세면 순서와 표시가 갈린다.
       participantCount: countParticipants(pools, row),
+      // 열쇠가 없으면 "모른다" 가 아니라 **댓글이 없다** 다 (S15P21A503-809). 집계가 실패하면
+      // 조회 전체가 던지므로, 0 이 조용한 폴백이 되는 경로는 없다.
+      commentCount: commentCounts.get(row.id) ?? 0,
       game: toGameDto(row.kboGame),
       // 로그인했는데 안 건 경우가 false 이고, 비로그인은 null 이다.
       myBetPlaced: myBets === null ? null : myBets.has(row.id),
@@ -1441,6 +1491,8 @@ export class BettingEventsService {
    * @param closingThreshold 마감 판정 기준 시각
    * @param odds 같은 블록에서 읽은 선택지별 배당률
    * @param pools 페이지를 통째로 집계한 선택지별 풀
+   * @param commentCounts 페이지를 통째로 집계한 댓글 수 (S15P21A503-809). 공개 항목이
+   *   그대로 이 응답에도 실린다 — 댓글 수는 관리자만의 사실이 아니다
    * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
    * ## 확정 가능 여부를 `status` 에서 떼어낸다 (S15P21A503-806)
    *
@@ -1474,13 +1526,14 @@ export class BettingEventsService {
     closingThreshold: Date,
     odds: OddsSnapshot,
     pools: PoolSnapshot,
+    commentCounts: CommentCountSnapshot,
     myBets: MyBetSnapshot,
     pending: ReadonlyMap<string, PendingFinalizationDto>,
   ): AdminBettingEventItemDto {
     const reflected = row.status === SETTLED || row.status === CANCELLED;
 
     return {
-      ...this.toItem(row, closingThreshold, odds, pools, myBets),
+      ...this.toItem(row, closingThreshold, odds, pools, commentCounts, myBets),
       // `settleEvent` 의 마감 가드와 **같은 비교**다 — 여유 구간을 빼지 않은 `closesAt`.
       // `deriveStatus` 를 재사용할 수 없다: 파생 `CLOSED` 는 릴레이어가 여유 구간에 미리
       // 쓴 저장값과 진짜 마감을 구분하지 못한다. 그 구분이 이 칸의 존재 이유다
