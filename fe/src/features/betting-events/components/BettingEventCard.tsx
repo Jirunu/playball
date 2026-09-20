@@ -359,10 +359,45 @@ function OptionSplit({ event }: { event: BettingEvent }) {
   */
   const joinable = event.status === 'OPEN' && event.myBetPlaced !== true
 
+  /*
+    두 칸 사이의 구분선 색 (S15P21A503-812).
+
+    🔴 **구단색 45쌍 중 15쌍이 인접 대비 1.5 미만이다.** 롯데 vs 두산은 1.02 로 사실상 같은
+    색이라, 꽉 채운 두 칸이 한 덩어리로 읽힌다. 네이비 4구단과 빨강 3구단이 서로 뭉치는
+    색표의 성질이라 **색표를 고쳐서 풀 수 없다**(구단이 가진 색이다, ADR-0013).
+
+    🔴 **옅은 바에는 흰 선이 안 보인다.** 구단색을 모르는 칸은 `#E0E8F3` · `#EDF1F5` 라
+    그 위의 흰 선이 대비 1.1 이다. 그 바도 같은 문제를 갖고 있으므로 어두운 선으로 함께
+    고친다 (2026-09-20 결정).
+
+    **한쪽만 구단색인 섞인 바는 흰 선이다.** 진한 칸과 옅은 칸이라 경계가 이미 보인다.
+
+    판정을 칸 루프 밖에서 하는 이유: 고르는 것이 칸의 색이 아니라 **바 하나가 옅은 바인가**
+    라서다. 루프 안에서는 옆 칸을 모른다.
+  */
+  const dividerTone = [first, second].every(
+    (option) => teamColorOf(teamNameOf(option.label)) === undefined,
+  )
+    ? 'divide-n-300'
+    : 'divide-n-0'
+
   return (
     // 여백은 바깥 래퍼가 든다 (S15P21A503-579). 도장이 이 상자의 `overflow-hidden` 에
     // 잘리므로 도장은 래퍼에 붙고, 위로 내미는 만큼의 자리도 래퍼가 마련한다.
-    <div className="flex overflow-hidden rounded-md">
+    /*
+      🔴 **`divide-x` 는 마지막이 아닌 칸의 바깥쪽 테두리다** (S15P21A503-812). Tailwind 4 가
+      내는 규칙이 `:where(& > :not(:last-child))` 의 `border-inline-end-width` 라, 실제로
+      그려지는 것은 **첫 칸의 오른쪽 테두리**다 (2026-09-20 브라우저에서 확인).
+
+      🔴 **그래서 칸이 하나면 선이 저절로 안 그려진다.** 지분 0 인 칸이 빠지면
+      (`oneSided`, S15P21A503-712) 남은 칸이 곧 `:last-child` 라 규칙에 안 걸린다.
+
+      ⚠️ 인덱스로 판정했으면 틀렸다 — 첫 칸이 0% 인 판에서는 살아남는 칸의 `index` 가
+      `1` 이라 `index > 0` 조건이 **칸 하나짜리 바에 선을 그린다.**
+
+      폭은 `border-box` 라 2px 이 첫 칸 안쪽에서 빠진다. 바 전체 폭은 그대로 100% 다.
+    */
+    <div className={`flex divide-x-2 ${dividerTone} overflow-hidden rounded-md`}>
       {[first, second].map((option, index) => {
         /*
           0% 칸을 빼는 자리 (`oneSided` 주석). **걸러 낸 배열을 `map` 하지 않고 `null` 을
