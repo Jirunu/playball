@@ -1,11 +1,23 @@
 /**
  * @file NFT 카드 발행 컨트롤러
- * @description 결정 대기 중인 생성 결과를 IPFS 에 올리고 관문을 통과시킨다.
+ * @description 사진을 접수해 생성을 시작하고, 결정 대기 중인 생성 결과를 IPFS 에 올려 관문을 통과시킨다.
  */
 
-import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
   ApiOperation,
   ApiParam,
   ApiTags,
@@ -13,16 +25,25 @@ import {
 import { NFT_MINT_COST } from '@app/shared';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
+import { AppException } from '../../common/errors/app.exception';
+import { ERROR_CODES } from '../../common/errors/codes';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
 import { MintNftResponseDto } from './dto/mint-nft.response.dto';
 import { NftMintIdParamDto, toNftMintId } from './dto/nft-mint-id.param.dto';
 import { SubmitMintSignatureRequestDto } from './dto/submit-mint-signature.request.dto';
 import { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
+import {
+  NFT_IMAGE_FIELD,
+  NFT_IMAGE_MAX_BYTES,
+  NFT_IMAGE_MIME_TYPES,
+  NftImageInterceptor,
+  type UploadedImage,
+} from './nft-image-upload';
 import { NftMintsService } from './nft-mints.service';
 
 /**
- * NFT 카드 발행 컨트롤러 (S15P21A503-760).
+ * NFT 카드 발행 컨트롤러 (S15P21A503-760 · 업로드는 S15P21A503-758).
  *
  * **`/users/{userId}` 하위에 둔다** — `claims`·`entries`·`withdrawals` 와 같은 배치다.
  * 소유권 검사는 전역 `SelfOnlyGuard` 가 하므로 이 파일에 `@UseGuards` 가 없는 것이 정상이다
@@ -43,6 +64,91 @@ import { NftMintsService } from './nft-mints.service';
 })
 export class NftMintsController {
   constructor(private readonly nftMintsService: NftMintsService) {}
+
+  /**
+   * 사진을 접수해 생성 대기 행을 만든다 (S15P21A503-758).
+   *
+   * **멀티파트로 받는다.** JSON 본문에 base64 로 싣지 않는 이유는 Express 의 본문 한도가
+   * 100KB 라서다 — 사진을 넣으려면 그 한도를 **전역으로** 풀어야 하고, 그러면 저장소의 모든
+   * JSON 엔드포인트가 함께 커진다. 멀티파트는 이 라우트에만 한도를 걸고 초과분을 스트림
+   * 도중에 끊는다.
+   *
+   * @param user 올리는 사용자 (세션 값)
+   * @param file 원본 사진 한 장
+   * @returns 만들어진 행의 현재 상태 (`GENERATING`)
+   */
+  @Post()
+  @UseInterceptors(NftImageInterceptor)
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: [NFT_IMAGE_FIELD],
+      properties: {
+        [NFT_IMAGE_FIELD]: {
+          type: 'string',
+          format: 'binary',
+          description: `원본 사진. ${NFT_IMAGE_MIME_TYPES.join(' · ')}, 최대 ${(
+            NFT_IMAGE_MAX_BYTES /
+            1024 /
+            1024
+          ).toString()}MB`,
+        },
+      },
+    },
+  })
+  @ApiOperation({
+    summary: '사진 업로드 (발행 시작)',
+    description:
+      '사진을 받아 발행 행을 `GENERATING` 으로 만들고 **즉시** 응답한다.\n\n' +
+      '⚠️ **응답이 왔다고 이미지가 만들어진 것이 아니다.** 생성은 수십 초가 걸려 요청 ' +
+      '안에서 끝낼 수 없고, EC2 인바운드가 막혀 있어 콜백도 받지 못한다(ADR-0014 §맥락 ④). ' +
+      '이 호출은 **접수**이고, 화면은 `GET status` 를 폴링해 `DECIDING` 이 되기를 기다린다.\n\n' +
+      '🔴 **되돌릴 수 있는 구간이다.** 마일리지도 빠지지 않고 IPFS 에도 올라가지 않는다 — ' +
+      '그 둘은 `POST :mintId/mint` 에서 한꺼번에 일어난다.\n\n' +
+      '발행은 **사용자당 1회**지만 그 기준은 핀 완료다. 생성이 실패하거나 30분 안에 ' +
+      '결정하지 않아 폐기된 사용자는 **다시 올릴 수 있다.**',
+  })
+  @ApiEnvelope(NftMintStatusResponseDto, {
+    status: 201,
+    description: '접수됐다. `status` 는 `GENERATING` 이다',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '사진이 없거나(VALIDATION_FAILED) 5MB 를 넘었거나(NFT_IMAGE_TOO_LARGE) PNG·JPEG 가 아니다(NFT_IMAGE_UNSUPPORTED_TYPE). ' +
+      '형식은 **헤더와 실제 시그니처 바이트를 모두** 본다',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). 존재하지 않는 ID 도 같은 403 이다',
+  )
+  @ApiErrorEnvelope(
+    409,
+    '이미 발행을 마쳤거나(NFT_ALREADY_MINTED) 진행 중인 발행이 있다(NFT_MINT_IN_PROGRESS). ' +
+      '**앞은 발행 버튼을 없애야 하고 뒤는 진행 화면으로 보내야 한다** — 사용자가 잃은 것이 다르다',
+  )
+  async upload(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file: UploadedImage | undefined,
+  ): Promise<NftMintStatusResponseDto> {
+    // 파일 칸이 비어 있는 요청은 인터셉터가 막지 못한다 — multer 에게는 "파일이 없는
+    // 멀티파트" 가 정상이다. 전역 `ValidationPipe` 도 본문 DTO 가 없어 돌지 않으므로
+    // 여기서 본다. 코드는 파이프가 내는 것과 같은 `VALIDATION_FAILED` 로 맞춘다.
+    if (file === undefined) {
+      throw new AppException(
+        ERROR_CODES.VALIDATION_FAILED,
+        HttpStatus.BAD_REQUEST,
+        '사진을 첨부해 주세요.',
+        [{ field: NFT_IMAGE_FIELD, reasons: ['사진 파일이 필요합니다.'] }],
+      );
+    }
+
+    return this.nftMintsService.startGeneration(
+      BigInt(user.userId),
+      file.buffer,
+    );
+  }
 
   /**
    * 현재 발행 상태를 돌려준다.

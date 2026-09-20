@@ -924,3 +924,180 @@ describe('NftMintsService.revert', () => {
     expect(pinata.remove).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * 업로드 접수 (S15P21A503-758).
+ *
+ * ## 이 블록이 지키는 것
+ *
+ * 셋이다.
+ *
+ * 1. **접수만 하고 끝난다** — 행 하나를 만들 뿐, 여기서 외부를 부르지 않는다
+ * 2. **거절 두 종류가 갈린다** — "이미 발행했다" 와 "이미 하고 있다" 는 화면의 행동이 다르다
+ * 3. **선검사를 통과해도 유니크 위반이 같은 409 가 된다** — 경합에서 막는 것은 인덱스뿐이다
+ *
+ * 인덱스가 실제로 막는지는 DB 가 판정하는 것이라 e2e(`nft-image-upload.e2e-spec.ts`)가 본다.
+ * 여기서는 **앱이 그 판정을 어떻게 다루는가**를 본다.
+ */
+
+/** PNG 시그니처로 시작하는 최소 바이트. 매직바이트 검사만 통과하면 된다. */
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** JPEG 시그니처. */
+const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+
+function makeUploadPrisma(options: {
+  existing?: { status: string; imageCid: string | null } | null;
+  createError?: unknown;
+}) {
+  const findFirst = jest.fn().mockResolvedValue(options.existing ?? null);
+  const create = jest.fn();
+  if (options.createError instanceof Error) {
+    create.mockRejectedValue(options.createError);
+  } else {
+    create.mockResolvedValue(row({ status: 'GENERATING' }));
+  }
+
+  return { findFirst, create, prisma: { nftMint: { findFirst, create } } };
+}
+
+describe('NftMintsService.startGeneration', () => {
+  it('GENERATING 행을 만들고 현재 상태를 돌려준다', async () => {
+    const { prisma, create } = makeUploadPrisma({});
+
+    const result = await makeService(
+      prisma as never,
+      makePinata(),
+    ).startGeneration(USER_ID, PNG_BYTES);
+
+    expect(result.status).toBe('GENERATING');
+
+    const [[args]] = create.mock.calls as [
+      [{ data: { userId: bigint; status: string; sourceImage: Uint8Array } }],
+    ];
+    expect(args.data.status).toBe('GENERATING');
+    expect(args.data.userId).toBe(USER_ID);
+    expect(Buffer.from(args.data.sourceImage)).toEqual(PNG_BYTES);
+  });
+
+  it('JPEG 도 받는다', async () => {
+    const { prisma } = makeUploadPrisma({});
+
+    await expect(
+      makeService(prisma as never, makePinata()).startGeneration(
+        USER_ID,
+        JPEG_BYTES,
+      ),
+    ).resolves.toHaveProperty('status', 'GENERATING');
+  });
+
+  /**
+   * 🔴 멀티파트 헤더(`Content-Type`)는 클라이언트가 지어낸 문자열이다. 그것만 믿으면
+   * `image/png` 라고 적힌 아무 파일이나 통과한다.
+   */
+  it('🔴 헤더가 아니라 시그니처로 형식을 판정한다', async () => {
+    const { prisma, create } = makeUploadPrisma({});
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          Buffer.from('PNG 라고 우기는 텍스트'),
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_IMAGE_UNSUPPORTED_TYPE);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('이미 핀된 행이 있으면 "이미 발행했다" 로 거절한다', async () => {
+    const { prisma } = makeUploadPrisma({
+      existing: { status: 'MINTED', imageCid: 'bafy-x' },
+    });
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_ALREADY_MINTED);
+  });
+
+  /**
+   * ⚠️ 위 케이스와 **같은 409 로 뭉치면 안 된다.** 이쪽은 사용자가 잃은 것이 없어
+   * 진행 중인 화면으로 보내야 하고, 저쪽은 발행 버튼 자체를 없애야 한다.
+   */
+  it('진행 중인 행이 있으면 "이미 하고 있다" 로 거절한다', async () => {
+    const { prisma } = makeUploadPrisma({
+      existing: { status: 'GENERATING', imageCid: null },
+    });
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_IN_PROGRESS);
+  });
+
+  /**
+   * 🔴 선검사와 INSERT 사이에 같은 사용자의 다른 요청이 들어오면 **선검사는 둘 다
+   * 통과한다.** 막는 것은 부분 유니크 인덱스뿐이고, 그 P2002 는 선검사와 **같은 응답**이
+   * 되어야 한다 — 사용자에게는 같은 상황이다.
+   */
+  it('🔴 선검사를 통과해도 유니크 위반이면 같은 409 다', async () => {
+    const { prisma } = makeUploadPrisma({
+      createError: new Prisma.PrismaClientKnownRequestError('dup', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
+    });
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_IN_PROGRESS);
+  });
+
+  it('P2002 가 아닌 오류는 그대로 올린다 — 409 로 뭉개지 않는다', async () => {
+    const { prisma } = makeUploadPrisma({
+      createError: new Error('connection lost'),
+    });
+
+    await expect(
+      makeService(prisma as never, makePinata()).startGeneration(
+        USER_ID,
+        PNG_BYTES,
+      ),
+    ).rejects.toThrow('connection lost');
+  });
+
+  /**
+   * 🔴 방금 넣은 5MB 를 되받으면 응답 경로로 그대로 돌아온다. 선검사 쪽도 같다 —
+   * `select` 가 빠지면 Prisma 가 모든 컬럼을 가져온다.
+   */
+  it('🔴 조회에도 INSERT 에도 Bytes 컬럼을 select 하지 않는다', async () => {
+    const { prisma, findFirst, create } = makeUploadPrisma({});
+
+    await makeService(prisma as never, makePinata()).startGeneration(
+      USER_ID,
+      PNG_BYTES,
+    );
+
+    type SelectCall = [{ select: Record<string, unknown> }];
+    const calls = [
+      ...(findFirst.mock.calls as SelectCall[]),
+      ...(create.mock.calls as SelectCall[]),
+    ];
+    for (const [args] of calls) {
+      expect(args.select).not.toHaveProperty('sourceImage');
+      expect(args.select).not.toHaveProperty('generatedImage');
+    }
+  });
+});

@@ -1,6 +1,6 @@
 /**
  * @file NftMintsService
- * @description NFT 카드 발행의 관문 처리. 이미지를 IPFS 에 올리고 마일리지 차감과 함께 1인 1민팅을 확정한다.
+ * @description NFT 카드 발행. 사진을 접수해 생성 대기 행을 만들고, 이미지를 IPFS 에 올려 마일리지 차감과 함께 1인 1민팅을 확정한다.
  */
 
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
@@ -24,6 +24,7 @@ import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
 import type { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
+import { assertImageBytes } from './nft-image-upload';
 import type { SubmitMintSignatureRequestDto } from './dto/submit-mint-signature.request.dto';
 import {
   MINT_SIGNATURE_TTL_SECONDS,
@@ -421,6 +422,58 @@ export class NftMintsService {
   }
 
   /**
+   * 사진을 접수해 생성 대기 행을 만든다 (S15P21A503-758).
+   *
+   * ## 🔴 **여기서 GPU 를 부르지 않는다**
+   *
+   * 생성은 수십 초가 걸려 요청 핸들러 안에서 끝낼 수 없고, EC2 인바운드가 막혀 있어
+   * 콜백도 못 받는다(ADR-0014 §맥락 ④). 그래서 이 메서드가 하는 일은 **행을 만드는 것
+   * 하나**이고, `GENERATING` 행 자체가 큐다 — GPU 시작 요청과 폴링은 -759 워커가 한다.
+   *
+   * 저장을 미루고 싶어도 미룰 수 없다. `job_id` 를 담을 칸이 `nft_mints` 에 없어서, 여기서
+   * `POST /nft/generate` 를 불러 봐야 그 job 을 되짚을 방법이 없다.
+   *
+   * ## 진행 중 하나는 DB 가 지킨다
+   *
+   * 선검사는 5MB 를 헛되게 받지 않으려는 **편의 장치**다. 보증은
+   * `nft_mints_user_active_unique`(부분 유니크, `WHERE status IN ('GENERATING','DECIDING')`)가
+   * 하고, 경합으로 선검사를 통과한 두 번째 요청은 INSERT 에서 막혀 같은 409 가 된다.
+   *
+   * @param userId 올리는 사용자 (세션 값)
+   * @param image 원본 사진 바이트. 크기·헤더는 인터셉터가 이미 걸렀다
+   * @returns 만들어진 행의 현재 상태 (`GENERATING`)
+   * @throws {AppException} NFT_IMAGE_UNSUPPORTED_TYPE 시그니처가 PNG·JPEG 가 아닐 때
+   * @throws {AppException} NFT_ALREADY_MINTED 이미 발행을 마쳤을 때
+   * @throws {AppException} NFT_MINT_IN_PROGRESS 진행 중인 발행이 있을 때
+   */
+  async startGeneration(
+    userId: bigint,
+    image: Buffer,
+  ): Promise<NftMintStatusResponseDto> {
+    assertImageBytes(image);
+    await this.assertCanStart(userId);
+
+    try {
+      const created = await this.prisma.nftMint.create({
+        data: {
+          userId,
+          // `Buffer` 는 `Uint8Array<ArrayBufferLike>` 이고 Prisma 의 `Bytes` 는
+          // `Uint8Array<ArrayBuffer>` 라 그대로 대입되지 않는다. 복사가 한 번 일어난다.
+          sourceImage: new Uint8Array(image),
+          status: GENERATING,
+        },
+        // 🔴 방금 넣은 `sourceImage` 를 **되받지 않는다.** `select` 를 빼면 Prisma 가 모든
+        //    컬럼을 가져와 5MB 가 응답 경로로 되돌아온다.
+        select: STATUS_SELECT,
+      });
+
+      return this.toStatusDto(created);
+    } catch (cause) {
+      throw this.toStartError(cause);
+    }
+  }
+
+  /**
    * 생성 결과를 IPFS 에 올리고 관문을 통과시킨다.
    *
    * @param userId 발행하는 사용자 (세션 값)
@@ -561,6 +614,70 @@ export class NftMintsService {
           : null,
       createdAt: row.createdAt.toISOString(),
     };
+  }
+
+  /**
+   * 업로드 선검사 (S15P21A503-758). **보증이 아니다** — `startGeneration` 머리말 참고.
+   *
+   * 한 번의 조회로 두 거절을 가른다. `imageCid` 가 있으면 *"기회를 다 썼다"* 이고, 없으면
+   * *"이미 하고 있다"* 다 — **화면이 할 일이 달라서** 코드를 가른다.
+   *
+   * @param userId 올리는 사용자
+   * @throws {AppException} NFT_ALREADY_MINTED · NFT_MINT_IN_PROGRESS
+   */
+  private async assertCanStart(userId: bigint): Promise<void> {
+    const existing = await this.prisma.nftMint.findFirst({
+      where: {
+        userId,
+        OR: [
+          { imageCid: { not: null } },
+          { status: { in: [GENERATING, DECIDING] } },
+        ],
+      },
+      // `Bytes` 를 넣지 않는다 (`GATE_SELECT` 와 같은 이유). 판정에 두 칸이면 충분하다.
+      select: { status: true, imageCid: true },
+    });
+
+    if (existing === null) return;
+
+    if (existing.imageCid !== null) {
+      throw new AppException(
+        ERROR_CODES.NFT_ALREADY_MINTED,
+        HttpStatus.CONFLICT,
+        '이미 카드를 발행했습니다.',
+      );
+    }
+
+    throw this.inProgress();
+  }
+
+  /**
+   * INSERT 가 진행 중 부분 유니크에 걸렸을 때 409 로 옮긴다.
+   *
+   * 🔴 **이 경로가 진짜 보증이다.** 선검사와 INSERT 사이에 같은 사용자의 다른 요청이
+   * 들어오면 선검사는 둘 다 통과한다 — 막는 것은 인덱스뿐이다.
+   * `claims.service.ts` 의 `toAcceptError` 와 같은 구조다.
+   *
+   * 여기서 걸릴 수 있는 유니크는 **하나뿐**이다. 핀 관문 인덱스는 `imageCid IS NOT NULL`
+   * 조건부인데 이 INSERT 는 그 칸을 채우지 않는다.
+   */
+  private toStartError(cause: unknown): unknown {
+    if (
+      cause instanceof Prisma.PrismaClientKnownRequestError &&
+      cause.code === 'P2002'
+    ) {
+      return this.inProgress();
+    }
+    return cause;
+  }
+
+  /** 진행 중 거절. 선검사와 유니크 위반이 **같은 응답**이어야 한다. */
+  private inProgress(): AppException {
+    return new AppException(
+      ERROR_CODES.NFT_MINT_IN_PROGRESS,
+      HttpStatus.CONFLICT,
+      '이미 진행 중인 발행이 있습니다.',
+    );
   }
 
   /**
