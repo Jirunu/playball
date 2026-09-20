@@ -33,6 +33,13 @@ VITE_CLAIMS_ADAPTER=http
 VITE_MILEAGE_ADAPTER=http
 VITE_RAFFLE_EVENTS_ADAPTER=http
 
+# NFT 카드 발행 (S15P21A503-766). 사진 업로드 · 상태 폴링이 BE 의
+# /users/{userId}/nft-mints 아래에 전부 있다 (-758 · -760 · -764).
+#
+# 🔴 어댑터 선택자가 모르는 값에 throw 한다. 이 줄이 빠지면 빌드가 실패하지 않고
+#    **조용히 빈 번들**이 나간다 (S15P21A503-633 · -747).
+VITE_NFT_MINTS_ADAPTER=http
+
 # 🔴 이 키가 빠지면 **앱 전체가 빈 번들로 나간다** (S15P21A503-747). 선택자의 throw 가 모듈
 #    최상위라 값이 없으면 정적으로 확정되고 rollup 이 앱 트리를 통째로 지운다. 실측으로
 #    284KB(정상 693KB)가 나왔고 화면 문자열이 하나도 남지 않았다.

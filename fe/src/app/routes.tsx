@@ -17,6 +17,7 @@ import {
 } from '@/features/betting-events'
 import { MyBetsPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
+import { NftUploadPage } from '@/features/nft-cards'
 import { ChargeConfirmPage, ChargePage, ChargeResultPage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
 import {
@@ -112,6 +113,19 @@ export default function AppRoutes() {
         element={
           <AuthRouteGuard>
             <ChargeResultPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/*
+        카드 발행은 지갑 주소에 묶이는 동작이라 비로그인이 들어올 자리가 없다.
+        조회(`/card`)와 결정(`/card/decide`)은 화면을 만드는 티켓이 함께 건다
+        (S15P21A503-768 · -767).
+      */}
+      <Route
+        path={ROUTE_PATHS.cardNew}
+        element={
+          <AuthRouteGuard>
+            <NftUploadPage />
           </AuthRouteGuard>
         }
       />
