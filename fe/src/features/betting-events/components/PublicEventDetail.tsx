@@ -203,11 +203,6 @@ function EventDetailContent({ id }: { id: string }) {
         {state.kind === 'error' && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6">
             <p className="text-body-sm text-failed">{state.error.message}</p>
-            {state.error.requestId && (
-              <p className="mt-2 break-all text-body-sm text-failed">
-                오류 번호: {state.error.requestId}
-              </p>
-            )}
             {state.error.retryable && (
               <button
                 type="button"
@@ -400,6 +395,7 @@ function OptionsCard({
           options={event.options}
           totalPool={event.totalPool}
           status={event.status}
+          winningOptionIndex={event.winningOptionIndex}
           selectedOptionIndex={selected}
           onSelect={onSelect}
         />
@@ -840,6 +836,26 @@ function InlineBetForm({
                 <div className="mt-4">
                   <PayoutQuoteLine state={quote} />
                 </div>
+                {/*
+                  🔴 **무승부 고지** (S15P21A503-659). 무승부는 양쪽이 다 틀린 정산이라
+                  판돈 전액이 회수된다 (ADR-0012). 이 줄이 없으면 사용자는 그 규칙을
+                  **모르는 채로 전액을 잃는다.**
+
+                  ⚠️ **`PayoutQuoteLine` 안에 넣지 않는다.** 그 상자는 금액을 넣기 전
+                  (`state.kind === 'idle'`) `null` 을 반환한다 — 규칙은 금액을 정하기
+                  **전에** 읽혀야 하므로 사라지는 자리에 둘 수 없다.
+
+                  🔴 **두 번째 문장을 빼지 않는다.** 화면에 이미 있는 "전액" 은 취소 환불
+                  ("건 금액이 그대로 돌아와요")뿐이라, 첫 문장만 두면 그 기억과 섞여 반대로
+                  읽힐 수 있다. 무승부와 취소를 한 줄 안에서 갈라 놓는 것이 요점이다.
+
+                  색으로 알리지 않는다 (`fe/AGENTS.md`). 빨강(`failed`)은
+                  `design-system.md` §1 이 **시스템 오류 전용**으로 못 박았고, 무승부는
+                  오류가 아니라 정상 규칙이다. 위 안내줄과 같은 무게로 두고 문장이 말한다.
+                */}
+                <p className="mt-2 text-body-sm break-words text-n-500">
+                  무승부로 확정되면 건 포인트를 전액 잃어요. 전액 환불은 경기가 취소될 때만이에요.
+                </p>
               </div>
               {/*
                 폭은 **고정이다.** 값이 갖춰질 때 넓히는 것도 해 봤는데, 면이 커지는 만큼 옆
@@ -916,9 +932,6 @@ function InlineBetForm({
                 role="alert"
               >
                 <p className="break-words text-body-sm font-medium text-failed">{submit.message}</p>
-                {submit.requestId !== undefined && (
-                  <p className="mt-1 text-body-sm text-n-400">오류 번호 {submit.requestId}</p>
-                )}
               </div>
             )}
 

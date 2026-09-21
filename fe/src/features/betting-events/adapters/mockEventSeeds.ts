@@ -15,6 +15,8 @@
  * 채로 남았고, 그래서 구단색이 목업에서만 칠해졌다 — 실서버에서 안 칠해지는 것을 로컬에서
  * 볼 방법이 없었다.
  */
+import { NO_WINNER_OPTION_INDEX } from '@app/shared'
+
 export type MockPastEvent = { id: string; home: string; away: string }
 
 /**
@@ -60,6 +62,44 @@ export const MOCK_PAST_EVENTS: MockPastEvent[] = [...MOCK_BRANCH_EVENTS, ...MOCK
 
 /** 취소된 경기. 참가 내역이 이 경기를 취소 환불로 말한다. */
 export const MOCK_CANCELLED_EVENT_ID = '52'
+
+/**
+ * 무승부로 끝난 경기 (S15P21A503-824).
+ *
+ * 🔴 **이 씨앗이 없으면 `255` 경로를 로컬에서 한 번도 볼 수 없다.** 서버는 무승부에
+ * `null` 이 아니라 예약 번호(`NO_WINNER_OPTION_INDEX`)를 번역 없이 싣는데
+ * (`betting-events-page.response.dto.ts`), 목업이 그 값을 한 번도 안 내보내면 화면이
+ * `255번 선택지 승리` 같은 것을 그리는지 **실서버에서만** 드러난다. 목업이 서버보다
+ * 좁으면 버그를 가린다는 것이 S15P21A503-659 의 교훈이다.
+ *
+ * 🔴 **`54` 를 고른 이유**는 다른 목업이 이 경기의 정산 결과를 주장하지 않는 **유일한
+ * 정산 이벤트**이기 때문이다 — `features/bets` 의 `54` 행은 거절된 베팅(정산 칸 없음)이고
+ * 수령 목업은 `54` 를 404 로 둔다. `51`~`18` 을 쓰면 참가 내역이 그 경기에 이미 배정한
+ * 적중/미적중과 어긋나고, 새 번호를 만들면 목업 세계가 하나 늘어난다.
+ *
+ * ⚠️ **`53` 이 아니다.** 참가·수령 목업은 `53` 을 무승부로 쓰지만, 이벤트 목업의 `53` 은
+ * `CANCELED` 오탈자 회귀 씨앗이고 사전 정보 목업이 그 번호를 *취소된 경기* 규칙 확인용으로
+ * 쓴다. 세 목업의 `53` 을 맞추는 일은 이 파일 밖(다른 feature)까지 건드려야 한다.
+ */
+export const MOCK_NO_WINNER_EVENT_ID = '54'
+
+/**
+ * 그 경기의 승리 선택지 번호. **정산된 경기에만 의미가 있다** (S15P21A503-824).
+ *
+ * 홀짝으로 가르는 이유는 **원정 승(`0`)과 홈 승(`1`)이 목록에 둘 다 나와야** 하기 때문이다 —
+ * 목록 카드는 이긴 쪽에 표시를 붙이므로 한쪽만 있으면 좌·우 배치를 눈으로 확인할 수 없다.
+ *
+ * ⚠️ **참가 내역·수령 목업은 자기 행에서 승자를 따로 만든다.** 그래서 목업 모드에서는 같은
+ * 경기의 적중 여부와 이 값이 어긋날 수 있다. 실서버에서는 둘 다 같은 응답 칸을 보므로
+ * 갈라지지 않는다. 맞추려면 그쪽 목업이 이 함수를 읽어야 하는데, 두 파일은 이 티켓의 범위
+ * 밖이다.
+ */
+export function mockWinningOptionIndex(eventId: string): number {
+  if (eventId === MOCK_NO_WINNER_EVENT_ID) return NO_WINNER_OPTION_INDEX
+
+  const id = Number(eventId)
+  return Number.isInteger(id) && id % 2 === 0 ? 0 : 1
+}
 
 /**
  * 진행 중 경기의 목업 풀. **선택지 순서대로** 쓴다 (S15P21A503-419 에서 이리로 옮겼다).
@@ -234,6 +274,25 @@ export function mockVenue(homeTeam: string): string | undefined {
  * `전체 10,000 P` 와 `참여 1,792명` 이 같이 뜨면 1인당 5 P 를 건 셈이 되어 서로 모순된다.
  * 1인당 평균 1,000 P 를 걸었다고 보고 나눈다.
  */
+/**
+ * 댓글 수 (S15P21A503-810). **서버에 없어 목업이 만든다.**
+ *
+ * 🔴 **댓글 목업(`features/event-comments`)을 건너다보지 않는다.** feature 경계를 넘는
+ * 의존이고, 그쪽은 어댑터 인스턴스 안에 댓글을 들고 있어 목록 조회 시점에 꺼낼 방법도
+ * 없다. 번호에서 만든다 — `mockParticipantCount` 가 풀에서 뽑는 것과 같은 방식이다.
+ *
+ * ⚠️ **그래서 카드의 수와 댓글창을 열었을 때의 개수가 목업에서는 안 맞는다** (2026-09-21
+ * 확인하고 그대로 두기로 했다). 댓글 목업은 몇 초마다 남의 댓글을 붙이므로 애초에 맞출 수
+ * 없다. 실서버에서는 둘 다 `deletedAt IS NULL` 기준이라 갈라지지 않는다.
+ *
+ * `% 7` 이라 **0 이 나오는 번호가 있다** — `댓글 0개` 가 어떻게 보이는지 볼 자리가 없으면
+ * 그 분기를 영영 확인하지 못한다.
+ */
+export function mockCommentCount(eventId: string): number {
+  const id = Number(eventId)
+  return Number.isInteger(id) ? Math.abs(id) % 7 : 0
+}
+
 export function mockParticipantCount(eventId: string): number {
   const pools = readMockEventPools(eventId)
   const totalPool = pools[0] + pools[1]

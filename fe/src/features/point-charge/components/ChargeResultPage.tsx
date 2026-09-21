@@ -91,9 +91,6 @@ function ChargeResultLoader({ id }: { id: string }) {
         </h1>
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-          )}
           {/*
             **다시 충전하라고 권하지 않는다.** 실패한 것은 조회지 충전이 아니다. 여기서 "다시
             충전" 을 내밀면 이미 끝난 충전을 한 번 더 하게 만든다 — 이 화면이 막으려는 바로 그

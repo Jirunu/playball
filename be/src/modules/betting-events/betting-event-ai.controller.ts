@@ -11,10 +11,14 @@
  *
  * 경로 충돌은 없다 — `GET :id` 와 `GET :id/pregame-brief` 는 세그먼트 수가 다르다.
  *
- * ## 라우트 셋을 한 클래스에 두는 이유
+ * ## 라우트 넷을 한 클래스에 두는 이유
  *
- * 하는 일(DB 읽기 / AI 호출)은 다르지만 **인가 범위가 같고 셋 다 경기 상세 화면의 AI 영역**
+ * 하는 일(DB 읽기 / AI 호출)은 다르지만 **인가 범위가 같고 넷 다 경기 상세 화면의 AI 영역**
  * 이다. 중계가 클래스 하나에 라우트 하나인 것은 중계가 하나였기 때문이지 규칙이 아니다.
+ *
+ * ⚠️ **`ai-availability` 만 부르는 쪽이 다르다** (S15P21A503-814). 나머지 셋은 경기 상세
+ * 화면이 부르지만 그것은 **전역 챗봇 도크**가 부른다 — *AI 영역을 그릴지 정하는 값*이라
+ * 여기 둔다. 도크도 비로그인·관리자에게는 뜨지 않아 **인가 범위는 셋과 같다.**
  */
 
 import {
@@ -34,6 +38,7 @@ import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { BettingEventAiService } from './betting-event-ai.service';
 import { AiAnswerDto } from './dto/ai-answer.response.dto';
+import { AiAvailabilityDto } from './dto/ai-availability.response.dto';
 import { AiQuestionRequestDto } from './dto/ai-question.request.dto';
 import { BettingEventIdParamDto } from './dto/betting-event-id.param.dto';
 import { PregameBriefDto } from './dto/pregame-brief.response.dto';
@@ -55,6 +60,45 @@ const AI_THROTTLE = (() => {
 @Controller('betting-events')
 export class BettingEventAiController {
   constructor(private readonly aiService: BettingEventAiService) {}
+
+  @Get(':id/ai-availability')
+  @ApiOperation({
+    summary: '이벤트의 경기 연결 여부 조회',
+    description:
+      '**로그인이 필요하다.** 같은 AI 영역의 나머지 셋과 같은 규칙이다 — 이 값을 부르는 ' +
+      '전역 챗봇 도크 자체가 비로그인·관리자에게는 그려지지 않는다.\n\n' +
+      '**이 경로가 따로 있는 이유는 비용이다** (S15P21A503-814). 같은 사실이 ' +
+      '`GET /betting-events/{id}` 응답의 `game` 에도 있지만, 그 경로는 풀 집계에 선택지마다의 ' +
+      '`eth_call` 까지 태우는 **가장 무거운 읽기**다. 여기서는 PK 조회 하나와 ' +
+      '`kbo_games.betting_event_id` 유니크 인덱스 하나만 탄다 — **배당 RPC 도 풀 집계도 ' +
+      '타지 않는다.**\n\n' +
+      '**누가 부르나** — 챗봇 도크가 경기 상세 경로에 들어갈 때 이벤트당 한 번 부른다. ' +
+      '도크는 `App.tsx` 에 전역으로 걸려 있어 상세 화면이 받아 온 `game` 에 닿지 못한다 ' +
+      '(S15P21A503-799).\n\n' +
+      '🔴 **화면 모드가 아니라 사실을 준다.** 응답은 `hasGame` 이고 `mode: "free" | "fixed"` ' +
+      '가 아니다 — 어느 창을 열지는 화면이 정한다 (S15P21A503-733 과 같은 이유).\n\n' +
+      '⚠️ **경기가 안 붙은 이벤트는 404 가 아니라 `hasGame: false` 로 200 이다.** 그것이 이 ' +
+      '경로가 답하려는 질문 자체다 — 같은 경우를 404 로 합치는 `.../pregame-brief` 와 다르다.',
+  })
+  @ApiEnvelope(AiAvailabilityDto, { description: '조회 성공' })
+  @ApiErrorEnvelope(
+    400,
+    '`id` 가 앞자리 0 이 없는 양의 정수 문자열이 아니다(VALIDATION_FAILED).',
+  )
+  @ApiErrorEnvelope(
+    401,
+    '로그인이 필요하다(UNAUTHORIZED) 또는 토큰이 만료됐다(TOKEN_EXPIRED).',
+  )
+  @ApiErrorEnvelope(
+    404,
+    '그 `id` 의 이벤트가 없다(NOT_FOUND). `BIGINT` 범위를 넘는 `id` 도 같은 응답이다 — ' +
+      '상세 조회와 같은 판단이다.',
+  )
+  getAiAvailability(
+    @Param() params: BettingEventIdParamDto,
+  ): Promise<AiAvailabilityDto> {
+    return this.aiService.getAiAvailability(params.id);
+  }
 
   @Get(':id/pregame-brief')
   @ApiOperation({
@@ -155,6 +199,11 @@ export class BettingEventAiController {
     summary: '경기 정보 질의응답',
     description:
       '**로그인이 필요하다.** 질문 수만큼 LLM 호출이 일어나므로 호출이 계정에 귀속돼야 한다.\n\n' +
+      '🔴 **경기가 연결된 이벤트에서만 답한다** (S15P21A503-800). 관리자가 손으로 만든 ' +
+      '이벤트는 **409** 로 거절한다 — AI 가 답의 근거로 쓰는 사전요약이 `kbo_games.id` 로 ' +
+      '찾아지는데(S15P21A503-719) 찾을 경기가 없으면 **이 이벤트와 무관한 경기 정보**가 ' +
+      '그럴듯하게 나가기 때문이다. 화면은 애초에 부르지 않는다 — 챗봇 도크가 ' +
+      '`GET :id/ai-availability` 로 먼저 갈라 고정 질문 창을 연다(S15P21A503-799).\n\n' +
       '**요청 본문은 `question` 하나다** (S15P21A503-674). 대화 맥락을 잇는 키는 **서버가 ' +
       '만든다** — 로그인한 사용자와 이 경기(경로의 `id`)로 정해지므로 클라이언트가 보낼 값이 ' +
       '없다. ⚠️ `sessionId` 를 실어 보내면 정의되지 않은 필드라 **400** 이다.\n\n' +
@@ -183,6 +232,15 @@ export class BettingEventAiController {
     '로그인이 필요하다(UNAUTHORIZED) 또는 토큰이 만료됐다(TOKEN_EXPIRED).',
   )
   @ApiErrorEnvelope(404, '그 `id` 의 이벤트가 없다(NOT_FOUND).')
+  @ApiErrorEnvelope(
+    409,
+    '그 이벤트에 경기가 연결돼 있지 않다(AI_QUESTION_NOT_AVAILABLE). **AI 를 부르지 않는다.** ' +
+      '⚠️ **재시도해도 달라지지 않는다** — 수동 생성 이벤트에는 경기가 영영 붙지 않으므로 ' +
+      '화면은 재시도 버튼을 띄우지 않는다. 같은 조건에 404 를 주는 `.../pregame-brief` · ' +
+      '`.../result-summary` · `.../relay` 와 **상태 코드가 다르다** — 그 셋은 GET 이라 ' +
+      '404 가 "달라는 산출물이 없다"로 성립하지만, 이 경로는 읽어 주는 것이 없는 POST 라 ' +
+      '"그 이벤트 상태에서는 할 수 없다"는 거절이다.',
+  )
   @ApiErrorEnvelope(
     502,
     'AI 서버 호출에 실패했다(AI_UNAVAILABLE). **재시도 가능하다** — 화면은 재시도 버튼을 띄운다.',

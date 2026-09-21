@@ -3,6 +3,7 @@ import { Navigate, useNavigate, useSearchParams } from 'react-router'
 import { MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
+import { toErrorMessage } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { randomUuid } from '@/app/uuid'
 import { ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
@@ -31,18 +32,18 @@ const DEV_BUTTON =
 type SubmitError =
   | { kind: 'DUPLICATE' }
   | { kind: 'UNCERTAIN' }
-  | { kind: 'RETRYABLE'; message: string; requestId?: string }
+  | { kind: 'RETRYABLE'; message: string }
 
 function toSubmitError(cause: unknown): SubmitError {
   if (cause instanceof ApiError) {
     if (cause.status === 409) return { kind: 'DUPLICATE' }
     if (cause.status === 502 || cause.code === 'CHAIN_SEND_FAILED') return { kind: 'UNCERTAIN' }
-    return { kind: 'RETRYABLE', message: cause.message, requestId: cause.requestId }
+    return { kind: 'RETRYABLE', message: cause.message }
   }
 
   return {
     kind: 'RETRYABLE',
-    message: cause instanceof Error ? cause.message : '충전 요청을 보내지 못했어요.',
+    message: toErrorMessage(cause, '충전 요청을 보내지 못했어요.'),
   }
 }
 
@@ -312,11 +313,8 @@ function SubmitErrorView({ error }: { error: SubmitError }) {
   return (
     <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
       <p className="text-body-sm font-medium break-words text-failed">{error.message}</p>
-      {error.requestId === undefined ? null : (
-        <p className="mt-1 text-body-sm text-n-400">오류 번호 {error.requestId}</p>
-      )}
       <p className="mt-1 text-body-sm break-words text-n-400">
-        위 버튼으로 다시 시도할 수 있어요. 같은 요청 번호로 보내므로 두 번 충전되지 않아요.
+        위 버튼으로 다시 시도할 수 있어요. 같은 요청으로 보내므로 두 번 충전되지 않아요.
       </p>
     </div>
   )

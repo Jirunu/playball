@@ -105,9 +105,6 @@ function WithdrawContent({ boundAddress }: { boundAddress: string }) {
       {state.kind === 'error' ? (
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-          )}
           {state.retryable ? (
             <>
               <p className="mt-1 text-body-sm text-n-400">잠시 후 다시 시도해 주세요.</p>

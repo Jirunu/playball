@@ -107,7 +107,7 @@ export default function ChatPanel({
         <ul className="flex flex-col gap-3">
           {/* 인사는 목록의 첫 줄이다. 별도 블록으로 두면 스크린리더가 대화 밖으로 읽는다. */}
           <li className="max-w-[86%] self-start rounded-md rounded-bl-sm bg-n-50 px-3.5 py-2.5 text-body-sm whitespace-pre-line text-navy">
-            {greetingFor({ onEventDetail: true })}
+            {greetingFor('free')}
           </li>
 
           {messages.map((message) =>
@@ -160,10 +160,6 @@ export default function ChatPanel({
                   다시 시도
                 </button>
               ) : null}
-              {/* 문의할 때 쓸 번호. 서버가 준 경우에만 있다. */}
-              {error.requestId === undefined ? null : (
-                <p className="mt-1 text-n-400">오류 번호 {error.requestId}</p>
-              )}
             </li>
           ) : null}
         </ul>

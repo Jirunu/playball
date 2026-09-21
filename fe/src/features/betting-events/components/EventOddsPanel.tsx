@@ -12,6 +12,7 @@ import {
   type OddsDisplay,
 } from '@/features/betting-events/lib/odds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
+import { settlementResultOf } from '@/features/betting-events/lib/settlementResult'
 import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 import type {
   BettingEventDetailOption,
@@ -22,6 +23,13 @@ type EventOddsPanelProps = {
   options: BettingEventDetailOption[]
   totalPool: string
   status: BettingEventStatus
+  /**
+   * 체인이 확정한 승리 선택지 (S15P21A503-824). 값의 뜻(`null` · 예약 번호)은
+   * `BettingEvent.winningOptionIndex` 주석에 있고, 판정은 {@link settlementResultOf} 가 한다.
+   *
+   * 선택 prop 인 이유는 응답의 그 칸과 같다 — 없으면 결과를 그리지 않을 뿐이다.
+   */
+  winningOptionIndex?: number | null
   /** 지금 고른 선택지. `onSelect` 를 줄 때만 의미가 있다. */
   selectedOptionIndex?: number | null
   /**
@@ -140,12 +148,18 @@ export default function EventOddsPanel({
   options,
   totalPool,
   status,
+  winningOptionIndex,
   selectedOptionIndex = null,
   onSelect,
 }: EventOddsPanelProps) {
   const empty = !hasAnyPool(totalPool)
   const selectable = onSelect !== undefined
   const label = oddsLabel(status)
+  /*
+    정산 결과 (S15P21A503-824). **목록 카드와 같은 함수**가 판정한다 — 두 화면이 각자
+    해석하면 같은 경기가 한쪽에서만 무승부가 된다.
+  */
+  const result = settlementResultOf(status, winningOptionIndex, options)
 
   /** 바에 실제로 그릴 칸. 지분이 `0` 인 선택지는 빠진다 (아래 🔴 주석). */
   const shown = options.filter((option) => option.poolShareBp > 0)
@@ -226,6 +240,28 @@ export default function EventOddsPanel({
       <h2 id="event-options-heading" className="text-h3">
         {selectable ? '어느 팀에 베팅하실건가요?' : '참여 현황'}
       </h2>
+
+      {/*
+        결과 줄 (S15P21A503-824). **숫자보다 먼저** 온다 — 정산이 끝난 경기를 연 사람이
+        가장 먼저 찾는 것은 배당이 아니라 *누가 이겼나* 다.
+
+        🔴 **`결과 —` 로 끊는다.** 관리자 확인 화면이 쓰는 방식과 같다
+        (`AdminBettingEventCard`) — `무승부로` / `두산 승으로` 처럼 조사가 갈리는 것을
+        피하려고 이름 앞에서 문장을 끊는다.
+
+        🔴 **무승부만 돈이 어디로 갔는지까지 말한다.** 무승부는 취소(전액 환불)와 헷갈리기
+        쉬운 상태라, 그 구별이 문장 안에 있어야 한다 — 수령 화면·내 참가 내역이 같은 말을
+        한다(S15P21A503-659). 빨간 면을 쓰지 않는다: 무승부는 시스템 오류가 아니다.
+
+        모르는 번호와 정산 전에는 이 줄 자체가 없다 (`settlementResultOf`).
+      */}
+      {result.kind === 'none' ? null : (
+        <p className="mt-2 rounded-md bg-n-50 px-4 py-2 text-body font-medium text-navy">
+          {result.kind === 'noWinner'
+            ? '결과 — 무승부 · 적중자가 없어 판돈 전액이 회수돼요.'
+            : `결과 — ${teamNameOf(result.option.label)} 승리`}
+        </p>
+      )}
 
       {empty ? (
         <p className="mt-4 flex h-10 items-center justify-center rounded-md border border-dashed border-n-400 text-body-sm text-n-400">
@@ -364,7 +400,30 @@ export default function EventOddsPanel({
                 <span className="text-metric-xl tabular-nums">{oddsText(odds)}</span>
               </span>
             )
-            const name = <span className="min-w-0 break-words text-h3">{option.label}</span>
+            /*
+              이긴 선택지에 뱃지를 붙인다 (S15P21A503-824). 위의 결과 줄이 이름을 말하지만,
+              카드 둘이 나란히 있을 때 **어느 쪽인지는 글자를 맞춰 읽어야** 알 수 있었다.
+
+              🔴 **색이 아니라 글자다.** 테두리를 이긴 쪽만 굵게 하거나 진 쪽을 흐리게 하는
+              방식은 색·명암만으로 말하는 것이라 쓰지 않는다 (`fe/AGENTS.md`).
+
+              ⚠️ 정산된 경기의 이 패널은 항상 표시 전용이다(`resolveBetGate` 가 `BLOCKED`).
+              그래서 뱃지가 구단색으로 꽉 찬 카드 위에 올라갈 일이 없다 — 네이비 면 위의
+              네이비 뱃지가 되는 조합은 만들어지지 않는다.
+            */
+            const isWinner =
+              result.kind === 'winner' && result.option.optionIndex === option.optionIndex
+
+            const name = (
+              <span className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="min-w-0 break-words text-h3">{option.label}</span>
+                {isWinner ? (
+                  <span className="shrink-0 rounded-full bg-navy px-2.5 py-0.5 text-body-sm font-medium text-n-0">
+                    승리
+                  </span>
+                ) : null}
+              </span>
+            )
 
             return (
               <li className="min-w-0" key={option.optionIndex}>

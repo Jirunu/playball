@@ -81,7 +81,6 @@ type Submit =
  */
 type SubmitFailure = {
   message: string
-  requestId?: string
   /** 원인·행동을 덧붙이는 한 줄. 서버 메시지로 부족한 코드에만 붙는다 (`FAILURE_COPY`). */
   hint?: string
   /** 같은 흐름을 다시 시도할 만한가. 발급부터 새로 시작하므로 논스도 새로 받는다. */
@@ -166,7 +165,6 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
     deductionUnknown: status === 502 || code === 'CHAIN_SEND_FAILED',
     balanceNote: null,
   }
-  if (view.requestId !== undefined) failure.requestId = view.requestId
   if (copy !== undefined) {
     failure.hint = copy.hint
     if (copy.action !== undefined) failure.action = copy.action
@@ -245,9 +243,6 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
       <section className="max-w-read space-y-4">
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-          )}
         </div>
         <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.withdraw}>
           이전으로 돌아가기
@@ -465,9 +460,6 @@ function WithdrawConfirmForm({
           {failure === null ? null : (
             <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
               <p className="text-body-sm font-medium break-words text-failed">{failure.message}</p>
-              {failure.requestId === undefined ? null : (
-                <p className="mt-1 text-body-sm text-n-400">오류 번호 {failure.requestId}</p>
-              )}
               {failure.hint === undefined ? null : (
                 <p className="mt-1 text-body-sm break-words text-n-400">{failure.hint}</p>
               )}

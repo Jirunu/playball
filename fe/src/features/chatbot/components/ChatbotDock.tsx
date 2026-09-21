@@ -10,6 +10,7 @@ import { useBallFlight } from '@/features/chatbot/hooks/useBallFlight'
 import { useBallPlacement } from '@/features/chatbot/hooks/useBallPlacement'
 import { useBallPlay } from '@/features/chatbot/hooks/useBallPlay'
 import { useChatSession } from '@/features/chatbot/hooks/useChatSession'
+import { useEventGamePresence } from '@/features/chatbot/hooks/useEventGamePresence'
 import { useFixedQuestions } from '@/features/chatbot/hooks/useFixedQuestions'
 import { useTeaser } from '@/features/chatbot/hooks/useTeaser'
 import {
@@ -24,6 +25,7 @@ import {
   TEASER_HOVER_TEXT,
   teaserTextFor,
   UNFOLD_LABEL,
+  type ChatbotMode,
 } from '@/features/chatbot/lib/copy'
 import { useAuth } from '@/features/auth'
 import '@/features/chatbot/chatbot.css'
@@ -120,20 +122,48 @@ export default function ChatbotDock() {
   const { status, user } = useAuth()
   const { pathname } = useLocation()
   const eventDetail = useMatch(ROUTE_PATHS.eventDetail)
-  /*
-    지금 화면이 경기 상세인가 (S15P21A503-680). **자유 질문이 되는 화면은 여기뿐**이고,
-    그 사실을 문구가 알린다 (`copy.ts`).
-
-    🔴 **베팅 화면(`/events/:id/bet`)은 "그 외" 다.** `eventId` 가 있어 AI 를 부를 수는
-    있지만, 거기는 **결정을 내리는 자리**라 대화창이 열리면 답이 사실 정보뿐이어도 참고
-    의견처럼 읽힌다. 이 `useMatch` 는 그 경로에 매칭되지 않으므로 따로 막을 것이 없다.
-  */
-  const screen = { onEventDetail: eventDetail !== null }
 
   const isAnonymous = status === 'anonymous'
   // 헤더가 관리자 메뉴를 가르는 방식과 같다 (`AppHeader`). `UserRole` 이 리터럴 유니온이라
   // 오타는 타입체크에서 걸린다.
   const isAdmin = user?.role === 'ADMIN'
+
+  /*
+    경기 상세인가 — 그리고 **그 이벤트에 경기가 붙어 있나** (S15P21A503-799).
+
+    🔴 **경로만으로는 모자라다.** 관리자가 손으로 만든 이벤트에는 붙은 경기가 없어
+    (`game === null`) AI 가 근거로 쓸 것이 없다. 상세 화면은 이미 그 값으로 AI 패널 셋을
+    가리는데(`-580`), 챗봇만 경로를 보고 자유 질문 창을 열고 있었다.
+
+    🔴 **베팅 화면(`/events/:id/bet`)은 "그 외" 다.** `eventId` 가 있어 AI 를 부를 수는
+    있지만, 거기는 **결정을 내리는 자리**라 대화창이 열리면 답이 사실 정보뿐이어도 참고
+    의견처럼 읽힌다. 이 `useMatch` 는 그 경로에 매칭되지 않으므로 따로 막을 것이 없다.
+  */
+  const presence = useEventGamePresence(
+    eventDetail?.params.id,
+    /*
+      🔴 **비로그인으로 부르면 멀쩡한 방문자의 세션이 내려간다.** 이 경로는 로그인이
+      필요하고(`-814`), 401 은 `notifyUnauthorized()` 로 가서 `-602` 의 세션 하차가 된다.
+      공이 안 뜨는 사람에게는 애초에 부를 이유도 없다 — 아래 early return 이 그리기를 막아도
+      훅은 그보다 위에서 이미 돌기 때문에, 조건을 여기서 한 번 더 세운다.
+
+      `status !== 'loading'` 도 그 early return 들과 같은 이유다 — 조회 중에는 `user` 가
+      null 이라 `isAdmin` 이 아직 거짓이다.
+    */
+    eventDetail !== null && !isAnonymous && !isAdmin && status !== 'loading',
+  )
+  /*
+    챗봇이 지금 무엇을 할 수 있는가. **문구 셋과 캐릭터와 패널이 이 값 하나를 본다**
+    (`copy.ts`) — 전에는 `onEventDetail` 불리언이었고, 그래서 패널만 갈아 끼우면 헬멧 쓴
+    공이 고정 질문 창을 여는 상태가 될 수 있었다.
+
+    ⚠️ **판정 전(`'unknown'`)에는 `'noGame'` 쪽에 둔다.** 자유 질문 쪽으로 기울면 헬멧 쓴
+    공이 잠깐 떴다가 고정 질문 창으로 바뀐다(완료 기준 4). 그 구간에는 창을 아예 열지
+    않으므로(아래 `onClick`) 사용자가 보는 것은 **아직 헬멧이 없는 공**뿐이다 — 약화가
+    아니라 더하기 전이라 `-680` 의 원칙과 어긋나지 않는다.
+  */
+  const mode: ChatbotMode =
+    eventDetail === null ? 'fixed' : presence === 'linked' ? 'free' : 'noGame'
   const { placement, heroBox } = useBallPlacement(pathname === ROUTE_PATHS.home && isAnonymous)
 
   const dockRef = useRef<HTMLDivElement>(null)
@@ -197,7 +227,7 @@ export default function ChatbotDock() {
     `-731` 이 `-681` 에게 넘긴 결정이고 근거는 `useFixedQuestions` 머리말에 있다.
   */
   const fixedQuestions = useFixedQuestions(
-    isOpen && !screen.onEventDetail && !isAnonymous,
+    isOpen && mode !== 'free' && !isAnonymous,
     user?.userId ?? null,
   )
 
@@ -272,7 +302,7 @@ export default function ChatbotDock() {
     🔴 놀이 모드에서는 `TEASER_HOVER_TEXT`("저를 눌러보세요!")를 쓰지 않는다. 눌러도
     대화창이 열리지 않으므로 **없는 기능을 안내하는 문구**가 된다.
   */
-  const teaserText = isPlayground ? playText : isHovered ? TEASER_HOVER_TEXT : teaserTextFor(screen)
+  const teaserText = isPlayground ? playText : isHovered ? TEASER_HOVER_TEXT : teaserTextFor(mode)
 
   // 창이 열려 있을 때만 듣는다.
   useEffect(() => {
@@ -389,7 +419,7 @@ export default function ChatbotDock() {
             <MyballCharacter
               animated
               dockRef={dockRef}
-              onEventDetail={screen.onEventDetail}
+              canAskFreely={mode === 'free'}
               squashRef={squashRef}
             />
             {/*
@@ -428,7 +458,7 @@ export default function ChatbotDock() {
             <MyballCharacter
               animated={!isOpen}
               dockRef={dockRef}
-              onEventDetail={screen.onEventDetail}
+              canAskFreely={mode === 'free'}
               squashRef={squashRef}
             />
           </div>
@@ -454,6 +484,12 @@ export default function ChatbotDock() {
               키보드 `Enter` 도 `click` 으로 오므로 이 한 줄에 함께 걸린다.
             */
               if (isFlying) return
+              /*
+                판정 전에는 열지 않는다 (S15P21A503-799, 완료 기준 4). 어느 창을 열지 모르는
+                구간이고 상세 화면도 아직 "불러오는 중…" 이다. 조회가 실패해도 `'none'` 으로
+                떨어지므로 영영 안 눌리는 상태로 남지 않는다.
+              */
+              if (eventDetail !== null && presence === 'unknown') return
               setIsOpen((open) => !open)
             }}
             onFocus={() => {
@@ -469,12 +505,12 @@ export default function ChatbotDock() {
             type="button"
           >
             <span className="sr-only">
-              {isOpen ? `${MYBALL_NAME} 대화창 닫기` : askLabelFor(screen)}
+              {isOpen ? `${MYBALL_NAME} 대화창 닫기` : askLabelFor(mode)}
             </span>
             <MyballCharacter
               animated={!isOpen}
               dockRef={dockRef}
-              onEventDetail={screen.onEventDetail}
+              canAskFreely={mode === 'free'}
               squashRef={squashRef}
             />
           </button>
@@ -559,7 +595,7 @@ export default function ChatbotDock() {
               }}
               titleId={PANEL_TITLE_ID}
             />
-          ) : screen.onEventDetail ? (
+          ) : mode === 'free' ? (
             <ChatPanel
               onClose={() => {
                 setIsOpen(false)
@@ -570,6 +606,7 @@ export default function ChatbotDock() {
             />
           ) : (
             <FixedQuestionPanel
+              mode={mode}
               onClose={() => {
                 setIsOpen(false)
                 buttonRef.current?.focus()

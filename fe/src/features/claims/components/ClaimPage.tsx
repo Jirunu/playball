@@ -1,3 +1,4 @@
+import { NO_WINNER_OPTION_INDEX } from '@app/shared'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
@@ -77,7 +78,6 @@ type Submit =
  */
 type SubmitFailure = {
   message: string
-  requestId?: string
   canRetry: boolean
   outcomeUnknown: boolean
 }
@@ -92,7 +92,6 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
     canRetry: code === undefined ? true : !TERMINAL_CODES.includes(code),
     outcomeUnknown: status === 502 || code === 'CHAIN_SEND_FAILED',
   }
-  if (view.requestId !== undefined) failure.requestId = view.requestId
 
   // 결과를 모르는 실패에는 다시 보낼 수단을 주지 않는다. 상태를 먼저 확인해야 한다.
   if (failure.outcomeUnknown) failure.canRetry = false
@@ -303,9 +302,6 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
       <section className="max-w-read space-y-4">
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-          )}
         </div>
         <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.myBets}>
           내 참가 내역으로
@@ -439,9 +435,6 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
           {failure === null ? null : (
             <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
               <p className="text-body-sm font-medium break-words text-failed">{failure.message}</p>
-              {failure.requestId === undefined ? null : (
-                <p className="mt-1 text-body-sm text-n-400">오류 번호 {failure.requestId}</p>
-              )}
               <p className="mt-1 text-body-sm break-words text-n-400">
                 {failure.outcomeUnknown
                   ? '처리 결과를 확인하지 못했어요. 아래에서 상태를 다시 확인해 주세요.'
@@ -595,6 +588,18 @@ function describe(claim: MyClaim, view: { isDelayed: boolean; isRefund: boolean 
     case 'CLAIMED':
       return view.isRefund ? '원금이 지갑으로 돌아갔어요.' : '배당이 지갑으로 지급됐어요.'
     case 'NOTHING_TO_CLAIM':
-      return '이 경기에서는 받을 금액이 없어요. 적중하지 않았거나 적중자가 없어 지급이 이루어지지 않았어요.'
+      /*
+        🔴 **둘을 `또는` 으로 뭉개지 않는다** (S15P21A503-659). 예전 문장은
+        *"적중하지 않았거나 적중자가 없어"* 로 두 경우를 합쳐 말했는데, 내 참가 내역은
+        같은 경기를 `적중자 0명 · 미지급` 과 `미적중 · 미지급` 으로 **갈라서** 보여준다
+        (`MyBetsPage` 의 `SETTLEMENT_LABELS`). 한쪽에서 가른 것을 다른 쪽에서 합치면
+        같은 경기가 화면마다 다르게 읽힌다.
+
+        판정 근거는 내 참가 내역과 같은 예약 번호다 — 서버가 무승부에 `null` 이 아니라
+        `NO_WINNER_OPTION_INDEX` 를 싣는다. 모르는 값이면 원래 문장으로 떨어진다.
+      */
+      return claim.winningOptionIndex === NO_WINNER_OPTION_INDEX
+        ? '무승부로 끝난 경기예요. 적중자가 없어 판돈 전액이 회수되고 아무에게도 지급되지 않아요.'
+        : '이 경기에서는 받을 금액이 없어요. 적중하지 않아 지급이 이루어지지 않았어요.'
   }
 }

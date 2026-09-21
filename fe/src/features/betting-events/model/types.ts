@@ -115,9 +115,7 @@ export type CancelBettingEventResponse = {
  * `CLOSED` 자체가 생기지 않으므로 거기서는 예전 규칙이 여전히 맞다. **실서버 응답에서는
  * 폴백이 돌지 않는다** — `adminBettingEventsApi` 의 파서가 이 칸을 필수로 검사한다.
  */
-export function canSettleBettingEvent(
-  event: Pick<BettingEvent, 'status' | 'settleable'>,
-): boolean {
+export function canSettleBettingEvent(event: Pick<BettingEvent, 'status' | 'settleable'>): boolean {
   return event.settleable ?? event.status === 'CLOSED'
 }
 
@@ -252,6 +250,28 @@ export type BettingEvent = {
   category: string
   options: BettingEventOption[]
   status: BettingEventStatus
+  /**
+   * 체인이 확정한 승리 선택지 번호 (S15P21A503-823 에서 서버가 주기 시작했다).
+   * `options[].optionIndex` 와 같은 축이다.
+   *
+   * | 값 | 뜻 |
+   * |---|---|
+   * | `null` | **정산되지 않았다** — 정산 전(`OPEN`·`CLOSED`)이거나 취소(`CANCELLED`) |
+   * | `0`·`1` | 그 번호의 선택지가 이겼다. 값이 있으면 `status` 는 `SETTLED` 다 |
+   * | `NO_WINNER_OPTION_INDEX` | **무승부.** 결과는 나왔고 적중자가 없다 |
+   *
+   * 🔴 **`null` 과 무승부를 같게 다루지 않는다.** 앞은 *"아직 결과가 없다"*, 뒤는 *"결과가
+   * 나왔고 아무도 못 맞혔다"* 다. 서버는 무승부에 `null` 을 주지 않는다 — 인덱서가 온체인
+   * 예약 번호를 번역 없이 저장하고 응답도 그 값을 그대로 싣는다
+   * (`packages/shared/src/settlement.ts`).
+   *
+   * 🔴 **화면 판정을 여기서 하지 않는다.** `features/betting-events/lib/settlementResult.ts`
+   * 한 곳에서만 한다 — 카드와 상세가 각자 판정하면 같은 경기가 두 화면에서 갈린다.
+   *
+   * 선택 필드인 이유는 `participantCount` 와 같다 — 관리자 목록 응답에는 이 칸이 없고,
+   * 이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지 않는다.
+   */
+  winningOptionIndex?: number | null
   /** 경기 시작 시각. 마감보다 뒤다. */
   startsAt: string
   /** 온체인 마감. 컨트랙트가 이 시각으로 판단한다. */
@@ -280,6 +300,22 @@ export type BettingEvent = {
    * 풀은 크고 인원은 하나다.
    */
   participantCount?: number
+  /**
+   * 이 이벤트에 달린 댓글 수 (S15P21A503-809 에서 서버가 주기 시작했다).
+   *
+   * 🔴 **바로 위 `participantCount` 와 세는 대상이 다르다.** 이쪽은 **사람 수가 아니라 글
+   * 수**다 — 한 사람이 열 번 쓰면 `10` 이다.
+   *
+   * **지워진 댓글은 빼고 센다**(`deletedAt IS NULL`). `GET .../comments` 의 `totalCount` 와
+   * 같은 기준이고 같은 값이다.
+   *
+   * ⚠️ **댓글 목록 `items` 의 길이와는 다르다.** 그쪽은 지워진 댓글도 묘비로 싣는다
+   * (S15P21A503-743). 둘이 다른 것이 정상이다.
+   *
+   * 서버는 `0` 을 주지 `null` 을 주지 않는다. 여기서 optional 인 것은 **이 칸이 없던 시절의
+   * 응답**과 관리자 목록 때문이다 — 그쪽 응답에는 이 칸이 없다.
+   */
+  commentCount?: number
   /**
    * 조회자가 이 이벤트에 이미 걸었는지 (S15P21A503-554 에서 서버가 주기 시작했다).
    *

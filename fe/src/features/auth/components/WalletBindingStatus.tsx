@@ -25,9 +25,6 @@ export default function WalletBindingStatus({ boundAddress }: WalletBindingStatu
     return (
       <div className="mt-5" role="alert">
         <p className="text-body-sm break-words text-failed">{error.message}</p>
-        {error.requestId === undefined ? null : (
-          <p className="mt-1 text-body-sm break-all text-failed">오류 번호: {error.requestId}</p>
-        )}
       </div>
     )
   }

@@ -1,3 +1,4 @@
+import { notifyBalanceChanged } from '@/app/api/balanceSignal'
 import { HttpNftMintsAdapter } from '@/features/nft-cards/adapters/httpNftMintsAdapter'
 import { MockNftMintsAdapter } from '@/features/nft-cards/adapters/mockNftMintsAdapter'
 import type { NftMintsAdapter } from '@/features/nft-cards/adapters/nftMintsAdapterPort'
@@ -13,10 +14,29 @@ if (adapterName !== 'mock' && adapterName !== 'http') {
   )
 }
 
-/*
-  잔액 신호(`notifyBalanceChanged`)를 보내지 않는다. **이 티켓의 두 호출은 마일리지를
-  건드리지 않는다** — 차감은 결정 화면의 민팅에서 일어난다 (ADR-0016 §결정 1). 그때
-  S15P21A503-767 이 이 파일에 신호를 더한다.
-*/
-export const nftMintsAdapter: NftMintsAdapter =
+const base: NftMintsAdapter =
   adapterName === 'http' ? new HttpNftMintsAdapter() : new MockNftMintsAdapter()
+
+/*
+  🔴 **`mint` 만 잔액 신호를 보낸다** (S15P21A503-767). 마일리지가 실제로 빠지는 지점이
+  거기 하나다 — 업로드·서명 제출·폐기는 잔액을 건드리지 않는다. 신호를 보내는 이유와
+  빠뜨렸을 때의 대가는 `app/api/balanceSignal.ts` 주석에 있다.
+
+  ⚠️ **실패하면 보내지 않는다.** 422(마일리지 부족)로 막힌 경우 차감도 핀도 남지 않는데
+  헤더 잔액만 다시 읽으면 사용자는 "뭔가 빠졌나" 하고 숫자를 대조하게 된다.
+
+  ⚠️ 서명을 끝내 내지 않아 10분 뒤 환불되는 경우는 여기서 알 수 없다. 그 시점에 화면이
+  떠 있다는 보장이 없어, 헤더 잔액은 다음 조회에서 맞춰진다.
+*/
+export const nftMintsAdapter: NftMintsAdapter = {
+  getStatus: (userId, signal) => base.getStatus(userId, signal),
+  uploadPhoto: (userId, file) => base.uploadPhoto(userId, file),
+  getGeneratedImage: (userId, mintId, signal) => base.getGeneratedImage(userId, mintId, signal),
+  async mint(userId, mintId) {
+    const result = await base.mint(userId, mintId)
+    notifyBalanceChanged()
+    return result
+  },
+  submitSignature: (userId, mintId, request) => base.submitSignature(userId, mintId, request),
+  discard: (userId, mintId) => base.discard(userId, mintId),
+}

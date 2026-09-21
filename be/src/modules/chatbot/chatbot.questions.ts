@@ -1,15 +1,15 @@
 /**
  * @file chatbot.questions.ts
- * @description 챗봇 고정 질문 목록과, 답변에 붙는 이동 버튼 (S15P21A503-675 · -676 · -733).
+ * @description 챗봇 고정 질문 목록과, 답변에 붙는 이동 버튼 (S15P21A503-675 · -676 · -733 · -804).
  *
  * ## 왜 테이블이 아니라 소스 상수인가
  *
- * 질문이 세 줄이고 운영자가 화면에서 고칠 일이 없다. 표를 만들면 마이그레이션·시드·관리
+ * 질문이 네 줄이고 운영자가 화면에서 고칠 일이 없다. 표를 만들면 마이그레이션·시드·관리
  * 화면이 딸려 오는데 **그 셋 중 무엇도 필요하지 않다.**
  *
  * ## 왜 FE 가 아니라 BE 에 있나
  *
- * 답변 셋(내 베팅·열린 경기·응모 가능)이 전부 DB 를 봐야 나오는 문장이다. 질문만 FE 에
+ * 답변 넷(내 베팅·열린 경기·응모 가능·내 응모)이 전부 DB 를 봐야 나오는 문장이다. 질문만 FE 에
  * 있으면 **문구와 답변이 서로 다른 저장소에서 갈라진다** —
  * `fe/docs/chatbot-screen-modes.md` §4-2 가 그래서 서버에서 받으라고 정했다.
  */
@@ -44,6 +44,14 @@ export const LIST_LINKS = {
   allEvents: { label: '경기 전체 보기', kind: 'events' },
   raffles: { label: '응모 이벤트 보러 가기', kind: 'raffles' },
   allRaffles: { label: '응모 이벤트 전체 보기', kind: 'raffles' },
+  /**
+   * 응모 목록이지만 **내 응모를 보러 가는 말**이다 (S15P21A503-804).
+   *
+   * 행선지는 `raffles` 와 같다 — 목록 카드가 이벤트마다 *"내 응모권 N장이 들어있어요"* 를
+   * 그리고, 추첨이 끝난 카드는 결과 페이지로 보낸다(`-718`). **응모 이력이 0건인 사람에게는
+   * 쓰지 않는다** — *"내 응모 보러 가기"* 가 빈 화면을 약속하는 말이 된다.
+   */
+  myRaffles: { label: '내 응모 보러 가기', kind: 'raffles' },
   myBets: { label: '내 참가 내역 보기', kind: 'myBets' },
 } as const satisfies Record<string, ChatbotLink>;
 
@@ -113,7 +121,8 @@ export function toItemLinks(
  * 여기에 id 를 더하면서 생성기를 안 만들면 **컴파일이 깨진다** — *"목록에는 뜨는데 누르면
  * 터지는"* 질문이 생기지 않는다.
  */
-export type DataQuestionId = 'my-bets' | 'open-events' | 'open-raffles';
+export type DataQuestionId =
+  'my-bets' | 'open-events' | 'open-raffles' | 'my-raffles';
 
 /**
  * 고정 질문 하나. `label` 은 **사용자가 묻는 말이라 반말**이다 — 답변은 존댓말.
@@ -135,6 +144,8 @@ export interface ChatbotQuestion {
  *
  * **`-676` 이 낸 순서 그대로다.** 앞에 있던 이용 안내 둘(충전·마일리지)을 `-740` 이 지웠고,
  * 남은 셋의 상대 순서는 흔들지 않았다 — 화면에 이미 익은 자리를 이유 없이 바꾸지 않는다.
+ * `-804` 가 더한 넷째도 **맨 뒤**다. 짝이 되는 `my-bets` 옆에 두면 읽기는 좋지만, 그러려고
+ * 앞의 셋을 밀면 이미 익은 자리가 셋 다 바뀐다.
  *
  * 🔴 **질문을 늘릴 때의 기준 둘** (근거 문서 §4-2).
  * ① 화면에 이미 보이는 것은 묻지 않는다 — `내 포인트 얼마야?` 는 `AppHeader` 가 상시로
@@ -146,6 +157,7 @@ export const CHATBOT_QUESTIONS: readonly ChatbotQuestion[] = [
   { id: 'my-bets', label: '내가 건 베팅 어떻게 됐어?' },
   { id: 'open-events', label: '지금 열린 경기 뭐 있어?' },
   { id: 'open-raffles', label: '응모할 수 있는 거 있어?' },
+  { id: 'my-raffles', label: '내가 응모한 거 어떻게 됐어?' },
 ];
 
 /**

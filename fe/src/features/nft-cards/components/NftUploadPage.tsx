@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useId, useState } from 'react'
-import { Navigate } from 'react-router'
+import { useId, useState } from 'react'
+import { Link, Navigate } from 'react-router'
 
 import { NFT_MINT_COST } from '@app/shared'
 
-import { toErrorView, isRetryableError, type ErrorView } from '@/app/api/errorView'
+import { ApiError } from '@/app/api/client'
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { useCurrentUserId } from '@/features/auth'
 import { nftMintsAdapter } from '@/features/nft-cards/adapters/nftMintsAdapter'
+import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
 import {
   ExternalTransferConsentText,
   PermanenceConsentText,
@@ -17,7 +19,6 @@ import {
   GENERATION_TIMEOUT_SECONDS,
   PHOTO_MAX_BYTES,
   PHOTO_MIME_TYPES,
-  STATUS_POLL_INTERVAL_MS,
   type NftMint,
 } from '@/features/nft-cards/model/types'
 
@@ -35,10 +36,38 @@ const CHECKBOX =
 const FILE_INPUT =
   'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none file:mr-3 file:rounded-md file:border-0 file:bg-n-50 file:px-3 file:py-1.5 file:font-medium file:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
 
-type LoadState =
-  | { kind: 'loading' }
-  | { kind: 'error'; error: ErrorView; retryable: boolean }
-  | { kind: 'ready'; mint: NftMint }
+/** 생성이 끝나기를 기다린다. 모듈 상수여야 한다 — 훅의 effect 의존성에 들어간다. */
+const POLL_WHILE = ['GENERATING'] as const
+
+/**
+ * 업로드 제출 실패.
+ *
+ * `teamRequired` 를 따로 두는 것은 **문구가 아니라 동선을 가르기 때문**이다. 이 실패
+ * 하나만 사용자가 다른 화면에서 고칠 수 있고, 나머지는 여기서 끝난다.
+ */
+type SubmitFailure = ErrorView & { teamRequired: boolean }
+
+/**
+ * 응원 구단 미선택 (422). **BE 가 GPU 를 부르기 전에 막는다** — 생성 파이프라인이
+ * `generate_avatar(사진, team_key)` 라 어느 구단 유니폼을 입힐지 모르면 만들 수가 없고,
+ * `team_key` 의 정본인 `users.supportedTeam` 은 **선택 항목이라 비어 있을 수 있다**
+ * (`docs/ai_api_contract.md` §7-2 · S15P21A503-665).
+ */
+const TEAM_REQUIRED_CODE = 'NFT_MINT_TEAM_REQUIRED'
+
+/*
+  사전 문구(`client.ts`)를 화면 말투로 덮는다. 사전은 합쇼체로 통일돼 있고 이 화면은
+  요체라, 그대로 띄우면 배너 한 줄만 말투가 튄다. 인출 확인 화면이 `FAILURE_COPY.headline`
+  으로 같은 자리를 만들어 뒀다 (S15P21A503-526).
+*/
+const TEAM_REQUIRED_MESSAGE = '응원 구단을 먼저 골라 주세요.'
+
+function toSubmitFailure(cause: unknown): SubmitFailure {
+  const view = toErrorView(cause, '사진을 올리지 못했어요.')
+  const teamRequired = cause instanceof ApiError && cause.code === TEAM_REQUIRED_CODE
+
+  return { ...view, message: teamRequired ? TEAM_REQUIRED_MESSAGE : view.message, teamRequired }
+}
 
 /**
  * 사진 업로드 화면 — `/card/new` (S15P21A503-766).
@@ -69,75 +98,8 @@ type LoadState =
  */
 export default function NftUploadPage() {
   const userId = useCurrentUserId()
-  const [state, setState] = useState<LoadState>({ kind: 'loading' })
-  // 재시도 트리거. 같은 값으로 setState 하면 effect 가 다시 돌지 않는다.
-  const [reloadKey, setReloadKey] = useState(0)
-
-  const status = state.kind === 'ready' ? state.mint.status : null
-
-  /* ① 진입 시 한 번 (+ 재시도). */
-  useEffect(() => {
-    const controller = new AbortController()
-
-    void nftMintsAdapter.getStatus(userId, controller.signal).then(
-      (mint) => {
-        if (!controller.signal.aborted) setState({ kind: 'ready', mint })
-      },
-      (cause: unknown) => {
-        if (controller.signal.aborted) return
-        setState({
-          kind: 'error',
-          error: toErrorView(cause, '발행 상태를 불러오지 못했어요.'),
-          retryable: isRetryableError(cause),
-        })
-      },
-    )
-
-    return () => controller.abort()
-  }, [userId, reloadKey])
-
-  /*
-    ② 생성 중일 때만 폴링한다. 의존성이 `status` 라 업로드 직후에도 **저절로** 켜진다 —
-    제출 핸들러가 타이머를 따로 챙기지 않는다.
-
-    🔴 `setInterval` 이 아니라 **끝나면 다음을 잡는 setTimeout 사슬**이다. 응답이 폴링
-    간격보다 느릴 때 interval 은 요청을 겹쳐 쌓지만 사슬은 그럴 수 없다.
-
-    상태를 덮어쓰기만 하고 오류로 떨어뜨리지 않는다. 폴링 한 번이 실패한 것과 화면을 못
-    그리는 것은 다르다 — 다음 차례에 회복되는 것을 오류 화면으로 가리지 않는다.
-  */
-  useEffect(() => {
-    if (status !== 'GENERATING') return
-
-    const controller = new AbortController()
-    let timer: number | undefined
-
-    const poll = () => {
-      timer = window.setTimeout(() => {
-        void nftMintsAdapter.getStatus(userId, controller.signal).then(
-          (mint) => {
-            if (controller.signal.aborted) return
-            setState({ kind: 'ready', mint })
-            if (mint.status === 'GENERATING') poll()
-          },
-          () => {
-            if (!controller.signal.aborted) poll()
-          },
-        )
-      }, STATUS_POLL_INTERVAL_MS)
-    }
-
-    poll()
-
-    return () => {
-      controller.abort()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [status, userId])
-
-  const handleUploaded = useCallback((mint: NftMint) => {
-    setState({ kind: 'ready', mint })
-  }, [])
+  // 조회·폴링은 결정 화면과 공유한다 (S15P21A503-767 이 두 번째 사용처를 만들며 뺐다).
+  const { state, reload, apply } = useMintStatus(userId, POLL_WHILE)
 
   if (state.kind === 'loading') {
     return <p className="text-body text-n-400">불러오는 중이에요…</p>
@@ -147,13 +109,10 @@ export default function NftUploadPage() {
     return (
       <section className={`${CARD} max-w-read`} role="alert">
         <p className="text-body break-words text-failed">{state.error.message}</p>
-        {state.error.requestId === undefined ? null : (
-          <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-        )}
         {state.retryable ? (
           <button
             className={`${OUTLINE_BUTTON} mt-3`}
-            onClick={() => setReloadKey((key) => key + 1)}
+            onClick={reload}
             type="button"
           >
             다시 시도
@@ -193,11 +152,7 @@ export default function NftUploadPage() {
       {state.mint.status === 'GENERATING' ? (
         <GeneratingPanel />
       ) : (
-        <UploadForm
-          previousStatus={state.mint.status}
-          onUploaded={handleUploaded}
-          userId={userId}
-        />
+        <UploadForm previousStatus={state.mint.status} onUploaded={apply} userId={userId} />
       )}
     </section>
   )
@@ -240,7 +195,7 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
   const [agreedPermanence, setAgreedPermanence] = useState(false)
   const [agreedTransfer, setAgreedTransfer] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [submitError, setSubmitError] = useState<ErrorView | null>(null)
+  const [submitError, setSubmitError] = useState<SubmitFailure | null>(null)
 
   const canSubmit = file !== null && fileError === null && agreedPermanence && agreedTransfer
 
@@ -271,7 +226,7 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
     try {
       onUploaded(await nftMintsAdapter.uploadPhoto(userId, file))
     } catch (cause) {
-      setSubmitError(toErrorView(cause, '사진을 올리지 못했어요.'))
+      setSubmitError(toSubmitFailure(cause))
     } finally {
       setSubmitting(false)
     }
@@ -293,8 +248,14 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
       */}
       {previousStatus === null ? null : (
         <p className={`${CARD} text-body-sm break-words`} role="status">
+          {/*
+            🔴 **`EXPIRED` 가 되는 길이 둘이다** (S15P21A503-767 에서 늘었다) — 30분이 지나
+            만료 배치가 지운 경우와, 결정 화면에서 사용자가 **직접 버린** 경우. 서버 상태로는
+            구분되지 않으므로 **원인을 단정하지 않는다.** 전에는 "30분이 지나 사라졌어요" 라고
+            적혀 있었는데, 방금 스스로 버린 사람에게는 틀린 말이다.
+          */}
           {previousStatus === 'EXPIRED'
-            ? '지난번 결과는 30분이 지나 사라졌어요. 다시 만들어 보실 수 있어요.'
+            ? '지난번에 만든 결과는 남아 있지 않아요. 다시 만들어 보실 수 있어요.'
             : '지난번 시도가 끝내 실패했어요. 마일리지는 그대로니 다시 시도하실 수 있어요.'}
         </p>
       )}
@@ -397,9 +358,26 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
       {submitError === null ? null : (
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{submitError.message}</p>
-          {submitError.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {submitError.requestId}</p>
-          )}
+          {/*
+            🔴 **고칠 자리로 보낸다.** 이 실패만 사용자가 다른 화면에서 푸는 것이라, 문구만
+            띄우면 "어디서 고치지" 로 끝난다. 인출 확인 화면이 `WITHDRAW_NONCE_DUPLICATED`
+            에 `내 정보로` 링크를 붙인 것과 같은 모양이다 (S15P21A503-526).
+
+            ⚠️ **새 탭으로 열지 않는다.** 그러면 고른 사진과 동의가 살아남지만, 이 저장소의
+            `target="_blank"` 는 전부 외부 링크라 내부 경로에 쓰면 관례가 갈리고, 새 탭이
+            열린 것을 못 본 사용자에게는 아무 일도 안 일어난 화면이 된다. 돌아와 다시 올리는
+            비용(사진 다시 고르기)은 `File` 이 내비게이션을 넘지 못해 어차피 드는 비용이다.
+          */}
+          {submitError.teamRequired ? (
+            <>
+              <p className="mt-2 text-body-sm break-words text-n-400">
+                내 정보에서 응원 구단을 고른 뒤 다시 올려 주세요.
+              </p>
+              <Link className={`${OUTLINE_BUTTON} mt-3`} to={ROUTE_PATHS.me}>
+                내 정보에서 구단 고르기
+              </Link>
+            </>
+          ) : null}
         </div>
       )}
 

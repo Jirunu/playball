@@ -395,9 +395,6 @@ export default function AdminRaffleCreate() {
                 어떤 입력이 문제인지는 서버가 알려주지 않았습니다. 위 입력을 다시 확인해 주세요.
               </p>
             )}
-            {submitError.requestId === undefined ? null : (
-              <p className="mt-1 break-all">오류 번호: {submitError.requestId}</p>
-            )}
             {submitError.canRetry && <p className="mt-1">잠시 후 다시 시도해 주세요.</p>}
           </div>
         )}

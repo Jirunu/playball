@@ -7,6 +7,7 @@ import {
   greetingFor,
   MYBALL_NAME,
   NO_QUESTIONS_NOTICE,
+  type ChatbotMode,
 } from '@/features/chatbot/lib/copy'
 import { chatbotLinkKey, chatbotLinkPath } from '@/features/chatbot/lib/linkPath'
 import type { ChatbotLink } from '@/features/chatbot/model/types'
@@ -40,10 +41,21 @@ import type { ChatbotLink } from '@/features/chatbot/model/types'
  */
 export default function FixedQuestionPanel({
   session,
+  mode,
   onClose,
   titleId,
 }: {
   session: FixedQuestionsSession
+  /**
+   * 인사말을 가른다 (S15P21A503-799).
+   *
+   * 🔴 **박아 두지 않는다.** 전에는 `greetingFor({ onEventDetail: false })` 였는데, 이 창이
+   * **경기 상세에서도 열리게 되면서**(붙은 경기가 없는 이벤트) 그대로 두면 상세를 보고 있는
+   * 사람에게 *"경기 기록은 경기 상세에서 물어볼 수 있어요"* 라고 말한다 — 이미 거기 있다.
+   *
+   * 판정은 `ChatbotDock` 이 이미 했다. 패널이 다시 하지 않는다.
+   */
+  mode: Extract<ChatbotMode, 'noGame' | 'fixed'>
   onClose: () => void
   titleId: string
 }) {
@@ -144,7 +156,7 @@ export default function FixedQuestionPanel({
         <ul aria-live="polite" className="flex flex-col gap-3">
           {/* 인사는 목록의 첫 줄이다. 별도 블록으로 두면 스크린리더가 대화 밖으로 읽는다. */}
           <li className="max-w-[86%] self-start rounded-md rounded-bl-sm bg-n-50 px-3.5 py-2.5 text-body-sm whitespace-pre-line text-navy">
-            {greetingFor({ onEventDetail: false })}
+            {greetingFor(mode)}
           </li>
 
           {entries.map((entry) =>
@@ -207,10 +219,6 @@ export default function FixedQuestionPanel({
                   다시 시도
                 </button>
               ) : null}
-              {/* 문의할 때 쓸 번호. 서버가 준 경우에만 있다. */}
-              {answerError.requestId === undefined ? null : (
-                <p className="mt-1 text-n-400">오류 번호 {answerError.requestId}</p>
-              )}
             </li>
           ) : null}
         </ul>

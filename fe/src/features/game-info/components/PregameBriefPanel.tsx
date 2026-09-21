@@ -131,9 +131,6 @@ function PanelBody({ state }: { state: PanelState }) {
     return (
       <PanelNotice>
         {state.error.message}
-        {state.error.requestId === undefined ? null : (
-          <span className="mt-1 block text-body-sm">요청 번호: {state.error.requestId}</span>
-        )}
       </PanelNotice>
     )
   }

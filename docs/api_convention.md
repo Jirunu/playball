@@ -41,6 +41,7 @@
 | 1.0 충전 | `POST /point-transactions/charges` |
 | 1.2 목록 | `GET /betting-events` |
 | 1.3 상세 | `GET /betting-events/{id}` |
+| 1.3 경기 연결 여부 | `GET /betting-events/{id}/ai-availability` |
 | 1.3 사전 정보 ‡ | `GET /betting-events/{id}/pregame-brief` |
 | 1.3 질의응답 ‡ | `POST /betting-events/{id}/ai-questions` |
 | 1.3 실시간 중계 ‡ | `GET /betting-events/{id}/relay` |
@@ -124,11 +125,11 @@
 > [`withdrawals.controller.ts`](../be/src/modules/point-transactions/withdrawals.controller.ts)
 > (`@Post('intents')` · `@Post()`) · S15P21A503-426.
 
-> ‡ AI 경기 정보 4종은 **아직 구현 전이라 Swagger 에 없다.** 응답 DTO 계약은
-> [`docs/ai_api_contract.md`](./ai_api_contract.md) 가 가진다 — 프론트가 목 어댑터로 화면을
-> 먼저 만들 수 있게 계약만 고정해 둔 문서다(S15P21A503-515). **구현되면 Swagger 가 정본이
-> 되고 그 문서는 결정 근거만 남긴다.** 구현 티켓은 `-182`(사전 정보·질의응답) ·
-> `-496`(중계) · `-492`(정산 후 요약)다.
+> ‡ AI 경기 정보 4종은 **전부 구현됐고 Swagger 가 정본이다** — `-182`(사전 정보·질의응답) ·
+> `-496`(중계) · `-492`(정산 후 요약). [`docs/ai_api_contract.md`](./ai_api_contract.md) 는
+> 프론트가 목 어댑터로 화면을 먼저 만들 수 있게 **구현 전에 계약만 고정해 둔 문서**이고
+> (S15P21A503-515), 예고대로 지금은 **결정 근거만 남긴다.** 응답 모양이 둘 사이에서
+> 어긋나면 **Swagger 가 맞다.**
 >
 > **넷 다 로그인을 요구한다** — 경기 상세 화면 자체는 공개인데 AI 영역만 막는 선택이다.
 > 그래서 정산 후 요약도 공개인 `GET /betting-events/{id}` 의 필드가 아니라 **별도 경로**로
@@ -234,6 +235,36 @@
 
 `bigint` 는 인터셉터가 문자열로 직렬화한다. `number` 로 바꾸지 않는다 — uint256 이 조용히
 정밀도를 잃는다.
+
+### ⟲ 화면은 `requestId` 를 그리지 않는다 (S15P21A503-821)
+
+**응답 계약은 그대로다.** 위의 `requestId` 줄은 지금도 사실이고, `ApiError.requestId`
+(`fe/src/app/api/client.ts`)도 그대로 있다. 바뀐 것은 **프론트가 그 값을 화면에 찍던 것을
+멈췄다**는 것뿐이다 (2026-09-21 결정).
+
+*"사용자가 알려 준 값으로 서버 로그를 찾는다"* 는 경로가 **실제로 돌아가지 않았다.**
+
+- 값을 받아 주는 문의 창구·양식이 없다. 사용자는 이 36자를 어디에 쓰는지 모른다
+- `AllExceptionsFilter` 가 오류마다 새로 발급하므로 같은 증상을 두 번 겪으면 **번호가
+  다르다.** "아까 그 번호" 를 다시 말할 수 없다
+- UUID 가 오류 배너에서 두 줄을 먹고 정작 읽어야 할 문구를 밀어냈다 (화면 36곳)
+
+**그럼 이제 어떻게 추적하는가** — `requestId` 는 여전히 응답 본문에 있다.
+
+1. **개발자 도구 → 네트워크 탭** — 실패한 요청의 응답 본문에 `error.requestId` 가 그대로
+   있다. 재현 가능한 문제는 이 경로가 화면 표시보다 정확하다(엔드포인트·상태·요청 본문이
+   함께 보인다)
+2. **서버 로그** — 사용자가 번호를 주지 못하므로 **시각 · 엔드포인트 · 유저**로 좁힌다.
+   같은 필터가 `requestId` 를 찾아 주고, 그 뒤로는 종전과 같다
+3. 화면에는 `error.code` 로 고른 한국어 문구만 남는다. 어떤 코드였는지는 네트워크 탭에서
+   본다
+
+🔴 **대가**: 사용자가 스크린샷 한 장으로 문의하면 **그 요청을 곧바로 특정할 수 없다.**
+시각과 화면으로 좁혀 들어가야 한다. 이 비용을 알고 고른 결정이다 — 되돌릴 때는 "번호를
+받아 줄 창구" 를 먼저 만든다.
+
+근거: `fe/src/app/api/errorView.ts`(`ErrorView` 에서 `requestId` 제거) ·
+`docs/result/frontend/S15P21A503-821-hide-request-id.md`
 
 ## 4. 에러 코드
 

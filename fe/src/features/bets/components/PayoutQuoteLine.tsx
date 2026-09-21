@@ -54,14 +54,9 @@ function renderBody(state: Exclude<PayoutQuoteState, { kind: 'idle' }>) {
 
   if (state.kind === 'failed') {
     return (
-      <>
-        <p className="text-body-sm break-words text-n-500">
-          예상 수령액을 불러오지 못했어요. 베팅은 그대로 하실 수 있어요.
-        </p>
-        {state.error.requestId === undefined ? null : (
-          <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-        )}
-      </>
+      <p className="text-body-sm break-words text-n-500">
+        예상 수령액을 불러오지 못했어요. 베팅은 그대로 하실 수 있어요.
+      </p>
     )
   }
 

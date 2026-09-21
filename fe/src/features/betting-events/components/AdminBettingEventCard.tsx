@@ -1,5 +1,7 @@
+import { NO_WINNER_OPTION_INDEX } from '@app/shared'
 import { useRef, useState } from 'react'
 
+import { toErrorMessage } from '@/app/api/errorView'
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
 import {
@@ -39,6 +41,17 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
     (option) => option.optionIndex === selectedOptionIndex,
   )
 
+  /*
+    🔴 **무승부는 `event.options` 에 없다** (S15P21A503-659). 고를 선택지가 없는 것이
+    무승부이고, 그래서 예약 번호(`NO_WINNER_OPTION_INDEX`)를 쓴다. `selectedOption` 은
+    그 번호에서 `undefined` 가 되므로 확인·접수 화면이 `승자: ` 뒤를 비운 채 띄운다.
+
+    **되돌릴 수 없는 요청을 확인시키는 자리라 빈 칸을 허용하지 않는다.** 표시용 이름은
+    여기 한 곳에서 정하고 아래 두 자리가 같은 값을 읽는다.
+  */
+  const isNoWinnerSelected = selectedOptionIndex === NO_WINNER_OPTION_INDEX
+  const selectedResultLabel = isNoWinnerSelected ? '무승부' : (selectedOption?.label ?? null)
+
   const handleSettlementConfirm = async () => {
     if (selectedOptionIndex === null || settlementSubmitLockRef.current) return
     if (!canSettleBettingEvent(event)) {
@@ -57,7 +70,7 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
       setSettlementResult(response)
       setIsSettlementConfirming(false)
     } catch (cause) {
-      setSettlementError(cause instanceof Error ? cause.message : '결과 확정 요청을 보내지 못했습니다.')
+      setSettlementError(toErrorMessage(cause, '결과 확정 요청을 보내지 못했습니다.'))
     } finally {
       settlementSubmitLockRef.current = false
       setIsSettlementSubmitting(false)
@@ -79,7 +92,7 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
       setCancellationResult(response)
       setIsCancellationConfirming(false)
     } catch (cause) {
-      setCancellationError(cause instanceof Error ? cause.message : '이벤트 취소 요청을 보내지 못했습니다.')
+      setCancellationError(toErrorMessage(cause, '이벤트 취소 요청을 보내지 못했습니다.'))
     } finally {
       cancellationSubmitLockRef.current = false
       setIsCancellationSubmitting(false)
@@ -101,9 +114,14 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
         <div className="mt-2 rounded-lg border border-n-100 bg-n-0 p-4">
           {settlementResult ? (
             <div className="space-y-3 text-body-sm" role="status">
+              {/*
+                `승자 확정` 이라고 단정하지 않는다 — 무승부는 승자가 없는 확정이다.
+                조사를 피해 `결과 —` 로 끊는다 (`무승부로` / `두산 베어스 승으로` 처럼
+                받침에 따라 갈리는 말을 넣지 않는다).
+              */}
               <p>
-                <span className="font-medium">{selectedOption?.label}</span> 승자 확정 요청을
-                접수했습니다. 인덱서가 결과를 반영하면 정산 완료 상태로 바뀝니다.
+                결과 확정 요청을 접수했습니다 — <span className="font-medium">{selectedResultLabel}</span>.
+                인덱서가 결과를 반영하면 정산 완료 상태로 바뀝니다.
               </p>
               <dl className="space-y-1 rounded-md bg-n-25 p-3">
                 <div>
@@ -142,8 +160,10 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
                   }}
                 >
                   <fieldset className="space-y-2">
-                    <legend className="text-body-sm font-medium">승자 선택</legend>
-                    <p className="text-body-sm text-n-400">마감된 이벤트의 승자 하나를 선택하세요.</p>
+                    <legend className="text-body-sm font-medium">결과 선택</legend>
+                    <p className="text-body-sm text-n-400">
+                      마감된 이벤트의 결과를 하나 선택하세요.
+                    </p>
                     {event.options.map((option) => (
                       <label key={option.optionIndex} className="flex items-center gap-2 text-body-sm">
                         <input
@@ -156,6 +176,28 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
                         {option.label}
                       </label>
                     ))}
+                    {/*
+                      🔴 **무승부는 선택지 목록 밖에서 온다** (S15P21A503-659). 승패 선택지
+                      뒤에 두어 `event.options` 의 순서(= 온체인 `optionIndex`)를 건드리지
+                      않는다 — 그 순서는 메타데이터 해시에 들어간다.
+
+                      보내는 값은 `NO_WINNER_OPTION_INDEX` 다. **255 를 손으로 적지 않는다** —
+                      컨트랙트(`PredictionMarket._NO_WINNER`)·BE 와 같은 상수를 써야 한쪽만
+                      바뀌었을 때 무승부가 일반 정산으로 조용히 처리되는 사고가 없다.
+
+                      괄호 안이 결과를 말한다. 관리자가 "무승부" 만 보고 취소(전액 환불)와
+                      같은 것으로 짐작하지 않게 한다.
+                    */}
+                    <label className="flex items-center gap-2 text-body-sm">
+                      <input
+                        type="radio"
+                        name={`settlement-option-${event.id}`}
+                        value={NO_WINNER_OPTION_INDEX}
+                        checked={isNoWinnerSelected}
+                        onChange={() => setSelectedOptionIndex(NO_WINNER_OPTION_INDEX)}
+                      />
+                      무승부 (적중자 0명 · 판돈 전액 회수)
+                    </label>
                   </fieldset>
                   <button
                     type="submit"
@@ -182,7 +224,18 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
                       확정 내용을 확인하세요
                     </h3>
                     <p className="mt-2 text-body-sm">이벤트 #{event.id}: {event.title}</p>
-                    <p className="text-body-sm">승자: <strong>{selectedOption?.label}</strong></p>
+                    <p className="text-body-sm">결과: <strong>{selectedResultLabel}</strong></p>
+                    {/*
+                      무승부만 **돈이 어디로 가는지**를 한 줄 더 적는다. 취소와 결과가
+                      정반대(전액 회수 ↔ 전액 환불)인데 관리자 화면에서 두 버튼이 나란히
+                      있어서, 여기서 갈라 주지 않으면 되돌릴 수 없는 요청을 바꿔 누를 수 있다.
+                    */}
+                    {isNoWinnerSelected ? (
+                      <p className="mt-2 text-body-sm">
+                        참가자 전원이 미지급되고 판돈 전액이 회수됩니다. 원금이 돌아가는
+                        이벤트 취소와 다릅니다.
+                      </p>
+                    ) : null}
                     <p className="mt-2 text-body-sm text-failed">결과 확정은 되돌릴 수 없습니다.</p>
                   </div>
                   <div className="flex flex-wrap gap-2">

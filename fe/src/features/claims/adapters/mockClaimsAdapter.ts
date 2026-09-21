@@ -3,6 +3,7 @@ import {
   EIP712_DOMAIN_VERSION,
   CLAIM_EIP712_TYPES,
   issueNonce,
+  NO_WINNER_OPTION_INDEX,
 } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
@@ -67,7 +68,7 @@ const MOCK_TX_HASH = `0x${'c'.repeat(64)}`
  * | eventId | 목록 배지 | 무엇이 일어나나 |
  * |---|---|---|
  * | `56` | 수령 가능 | 정상. 수령 → 두 번째 조회에서 `CLAIMED` |
- * | `53` | 수령할 금액 없음 | 적중자 0명. 마일리지도 없다 |
+ * | `53` | 수령할 금액 없음 | **무승부** — 적중자 0명. 판돈 전액 회수, 마일리지는 적립된다 |
  * | `52` | 수령 가능 | **취소 환불** — 원금이 그대로 돌아온다 |
  * | `51` | 수령할 금액 없음 | **미적중** — 0 P 인데 마일리지는 적립된다 |
  * | `50` | 수령 완료 | 이미 `CLAIMED`. 버튼이 없다 |
@@ -85,6 +86,7 @@ const MOCK_TX_HASH = `0x${'c'.repeat(64)}`
  * 번호는 `mockBetsAdapter` 의 참가 내역 씨앗과 1:1 이다 (S15P21A503-384).
  */
 const REFUND_EVENT_ID = '52'
+/** 무승부(적중자 0명). 승리 선택지 자리에 예약 번호가 실린다 — `seedWinningOptionIndex`. */
 const NOTHING_EVENT_ID = '53'
 /** 미적중(적중자는 있는데 내가 틀림). 목록 목업이 경기 32 를 그렇게 둔다 — 상태를 맞춘다. */
 const NO_PAYOUT_EVENT_ID = '51'
@@ -197,6 +199,26 @@ function seedRow(eventId: string): MockRow {
 
   // 정산 전. payoutAmount 가 null 인 것이 "받을 것 없음"(="0")과 다르다는 점이 요점이다.
   return { ...base, payoutAmount: null, status: 'PENDING_SETTLEMENT', claimedAt: null, claimTxHash: null }
+}
+
+/**
+ * 씨앗별 승리 선택지.
+ *
+ * 🔴 **`payoutAmount` 에서 역산하지 않는다** (S15P21A503-659). 전에는 `'0'` 이면 전부
+ * `null` 이었는데, 그러면 **무승부(`53`)와 미적중(`51`)이 같은 값**이 되어 화면이 두 경우를
+ * 가를 수 없었다. 서버는 가른다 — 무승부에는 예약 번호(`NO_WINNER_OPTION_INDEX`)를 싣고
+ * 미적중에는 실제로 이긴 선택지를 싣는다. **목업이 서버보다 좁으면 그 분기가 로컬에서
+ * 한 번도 돌지 않는다.**
+ *
+ * `null` 이 나오는 자리는 서버와 같이 **정산 전과 취소** 둘뿐이다
+ * (`be` 의 `betting-events.service.ts` 가 취소 요청에만 `winningOptionIndex: null` 을 쓴다).
+ */
+function seedWinningOptionIndex(eventId: string, row: MockRow): number | null {
+  if (row.payoutAmount === null || eventId === REFUND_EVENT_ID) return null
+  if (eventId === NOTHING_EVENT_ID) return NO_WINNER_OPTION_INDEX
+  // 미적중 — 적중자는 있고 내가 틀렸다. 내가 고르지 않은 쪽이 이겼다.
+  if (eventId === NO_PAYOUT_EVENT_ID) return row.optionIndex === 0 ? 1 : 0
+  return row.optionIndex
 }
 
 /**
@@ -354,7 +376,7 @@ export class MockClaimsAdapter implements ClaimsAdapter {
       optionIndex: row.optionIndex,
       optionLabel: row.optionLabel,
       amount: row.amount,
-      winningOptionIndex: row.payoutAmount === null || row.payoutAmount === '0' ? null : row.optionIndex,
+      winningOptionIndex: seedWinningOptionIndex(eventId, row),
       settledAt: row.payoutAmount === null ? null : new Date(Date.now() - 60 * 60_000).toISOString(),
       payoutAmount: row.payoutAmount,
       claimStatus: row.status,

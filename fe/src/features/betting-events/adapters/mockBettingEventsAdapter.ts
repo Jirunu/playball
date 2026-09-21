@@ -1,3 +1,5 @@
+import { NO_WINNER_OPTION_INDEX } from '@app/shared'
+
 import { ApiError } from '@/app/api/client'
 import {
   parseCancelResult,
@@ -12,9 +14,11 @@ import {
   buildMockEventTitle,
   mockBetPlaced,
   mockOptionOdds,
+  mockCommentCount,
   mockParticipantCount,
   mockPastGameDate,
   mockVenue,
+  mockWinningOptionIndex,
 } from '@/features/betting-events/adapters/mockEventSeeds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
 import type {
@@ -141,7 +145,15 @@ function withDerived({ gameStatus, ...event }: MockEventSeed): unknown {
 
   return {
     ...event,
+    /*
+      승리 선택지 (S15P21A503-824). **정산된 경기에만 값이 있고 나머지는 `null`** 이다 —
+      서버가 그렇게 준다(정산 전·취소는 `null`). 무승부 씨앗은 여기서 예약 번호를 그대로
+      내보낸다: 번역하면 목업이 서버보다 관대해져 `255` 를 만나는 경로가 로컬에서 안 돈다.
+    */
+    winningOptionIndex: event.status === 'SETTLED' ? mockWinningOptionIndex(event.id) : null,
     participantCount: mockParticipantCount(event.id),
+    // 댓글 수 (S15P21A503-810). 번호에서 만든다 — 근거는 `mockCommentCount` 주석에 있다.
+    commentCount: mockCommentCount(event.id),
     // 내 참여 여부 (S15P21A503-579). 씨앗 파일이 bets 목업과 같은 범위를 들고 있다.
     myBetPlaced: mockBetPlaced(event.id),
     game: gameStatus === null ? null : mockGame(event, homeTeam, awayTeam, gameStatus),
@@ -265,6 +277,13 @@ const MOCK_EVENTS: MockEventSeed[] = [
     createdAt: '2026-07-30T10:00:00+09:00',
   },
   {
+    /*
+      🔴 **무승부로 끝난 경기다** (S15P21A503-824, `MOCK_NO_WINNER_EVENT_ID`). 승리 선택지
+      자리에 예약 번호(`NO_WINNER_OPTION_INDEX`)가 실린다 — 서버가 번역 없이 그 값을 싣기
+      때문이다. 이 씨앗이 없으면 **화면의 `255` 경로를 로컬에서 한 번도 볼 수 없다.**
+
+      번호를 고른 이유와 `53` 을 쓰지 않는 이유는 `mockEventSeeds` 의 상수 주석에 있다.
+    */
     id: '54',
     title: '8/14 NC vs KT',
     description: null,
@@ -593,7 +612,19 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     if (!canSettleBettingEvent(event)) {
       throw new ApiError('INVALID_REQUEST', 400, SETTLEMENT_BLOCKED_MESSAGE)
     }
-    if (!event.options.some((option) => option.optionIndex === request.winningOptionIndex)) {
+    /*
+      🔴 **무승부만 이 검사를 건너뛴다** (S15P21A503-659). 예약 번호는 어떤 이벤트의
+      선택지도 아니어서 — 고를 선택지가 없는 것이 무승부다 — 아래 검사에 그대로 걸렸다.
+      **목업이 실서버보다 좁아 무승부를 로컬에서 한 번도 보낼 수 없었다.** BE 는 같은
+      예외를 둔다 (`betting-events.service.ts` 의 `winningOptionIndex !== NO_WINNER_OPTION_INDEX`).
+
+      예외를 이 한 값으로 좁히는 것이 중요하다. 아래 검사는 관리자 오타로 엉뚱한 팀에
+      배당이 나가는 것을 막는 자리이고, 넓히면 그 방어가 사라진다.
+    */
+    if (
+      request.winningOptionIndex !== NO_WINNER_OPTION_INDEX &&
+      !event.options.some((option) => option.optionIndex === request.winningOptionIndex)
+    ) {
       throw new ApiError('INVALID_REQUEST', 400, '이벤트에 속한 선택지를 골라 주세요.')
     }
     if (this.settlementRequests.has(request.eventId)) {
