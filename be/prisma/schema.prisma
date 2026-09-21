@@ -440,6 +440,11 @@ model BettingEvent {
   @@index([createdAt])
   // 목록의 경기일 필터(`?from=`·`?to=`)가 쓰는 범위 조회 (S15P21A503-583).
   @@index([startsAt])
+  // 랭킹 집계의 기간 필터 (S15P21A503-795). `status = 'SETTLED' AND settledAt >= ? AND < ?`
+  // 가 질의의 유일한 좁힘 조건인데, 위 `[status, closesAt]` 은 둘째 칸이 달라 `status`
+  // 까지만 쓰이고 정산 이벤트 전체를 훑은 뒤 `settledAt` 을 걸러야 했다.
+  // 일간 랭킹처럼 창이 좁을수록 손해가 커진다.
+  @@index([status, settledAt])
   // 장기 잔류 조회의 `NOT EXISTS` (S15P21A503-588, 감사 DB-12). `listStalePending` 이
   // *"이 해시로 결합된 이벤트가 있나"* 를 후보 줄마다 묻는다 — 바깥 `LIMIT` 이 유계여도
   // 안쪽이 무계면 곱이 무계다.
