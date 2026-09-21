@@ -1,6 +1,6 @@
 # ADR-0014. NFT 이미지는 민팅 시점에만 IPFS 에 올리고 메타데이터는 온체인에 둔다
 
-- **상태** 제안
+- **상태** 승인 — 2026-09-21. 결정이 구현까지 끝났고([716](https://ssafy.atlassian.net/browse/S15P21A503-716) Pinata 클라이언트 · 758~761 업로드·생성·발행·전송), [ADR-0016](./0016-nft-mint-mileage-deduction.md) 이 이 결정을 근거로 승인됐다
 - **날짜** 2026-09-16
 - **관련** [S15P21A503-691](https://ssafy.atlassian.net/browse/S15P21A503-691) · [ADR-0001](./0001-architecture.md) · [ADR-0002](./0002-indexer-single-writer.md) · [ADR-0010](./0010-balance-check-constraints.md) · [`pinata_integration.md`](../pinata_integration.md)
 

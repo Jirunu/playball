@@ -3,6 +3,18 @@
 > 작성: 임지영 (FE) · 2026-09-11 · 대상 티켓 [S15P21A503-528](https://ssafy.atlassian.net/browse/S15P21A503-528) `[FE] 이벤트 목록 카드 정리와 남은 시간 뱃지`
 > 받는 쪽: BE · 대상 엔드포인트 `GET /api/v1/betting-events?page=&size=`
 > 앞 요청: [`my-bets-settlement-pool.md`](./my-bets-settlement-pool.md) — 반영 완료
+>
+> ## ✅ 다섯 건 전부 반영됐다 (2026-09-21 확인)
+>
+> | # | 요청 | 지금 |
+> |---|---|---|
+> | 1 | `poolShareBp` · `pool` | ✅ `options[]` 에 둘 다 있다 (S15P21A503-553) |
+> | 2 | `myBetPlaced` | ✅ 항목마다 `boolean \| null` 로 온다 (S15P21A503-570) |
+> | 3 | 경기장 | ✅ `game.stadium`. **팀명과 달리 정식명**이고 변환표에 없으면 축약명이 그대로 온다 (S15P21A503-555) |
+> | 4 | 홈/원정 구분 | ✅ `game.awayTeam`·`game.homeTeam`. 선택지 순서가 `[away, home]` 이라는 근거도 응답 설명에 적혀 있다 |
+> | 5 | 참여 인원 수 | ✅ `participantCount`. **확정 베팅만 센다** — `pool` 과 같은 기준이다 |
+>
+> **아래 본문은 요청 당시의 기록으로 보존한다.** 🔴·🟡 표시는 그때의 급함이다.
 
 ---
 
