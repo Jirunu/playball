@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { notifyProfileImageChanged } from '@/app/api/profileSignal'
 import { authAdapter } from '@/features/auth'
 
 /**
@@ -56,6 +57,11 @@ export function useProfileImage(userId: string): {
       try {
         const profile = await authAdapter.setProfileImage(userId, next)
         setCid(profile.profileImageCid)
+        // 🔴 헤더 아바타를 갱신시킨다 (S15P21A503-831). `AppHeader` 는 SPA 에서
+        // 언마운트되지 않아 이 신호가 없으면 **새로고침하기 전까지 헤더가 낡은 채로 남는다**
+        // — 프로필로 걸었는데 헤더가 안 바뀌면 설정이 안 된 것으로 읽힌다.
+        // 어댑터가 아니라 여기서 보내는 이유는 `app/api/profileSignal.ts` 머리말에 있다.
+        notifyProfileImageChanged()
         return true
       } catch (cause) {
         setError(toErrorView(cause, '프로필 사진을 바꾸지 못했어요.'))
