@@ -159,11 +159,6 @@ export default function RaffleEntryPage() {
         {state.kind === 'error' && (
           <div className={`${CARD} text-center`}>
             <p className="break-words text-body-sm text-failed">{state.error.message}</p>
-            {state.error.requestId === undefined ? null : (
-              <p className="mt-1 break-all text-body-sm text-failed">
-                오류 번호: {state.error.requestId}
-              </p>
-            )}
             <Link className={`${SECONDARY_ACTION} mt-4`} to={ROUTE_PATHS.raffles}>
               응모 목록으로
             </Link>
@@ -589,9 +584,6 @@ function EntryForm({
           {submit.kind === 'failed' && (
             <div className={`${BANNER.failed} mt-4`} role="alert">
               <p className="break-words font-medium">{submit.error.message}</p>
-              {submit.error.requestId === undefined ? null : (
-                <p className="mt-1 break-all">오류 번호: {submit.error.requestId}</p>
-              )}
             </div>
           )}
 

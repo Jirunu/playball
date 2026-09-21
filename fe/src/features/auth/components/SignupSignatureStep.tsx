@@ -97,7 +97,6 @@ export default function SignupSignatureStep({
       if (cause instanceof WalletError && cause.code === WALLET_ERROR_CODES.SIGNATURE_REJECTED) {
         return
       }
-      // 지갑 오류(WalletError)에는 오류 번호가 없다. 논스 발급 실패 같은 서버 오류에만 붙는다.
       setError(toErrorView(cause, '서명을 받지 못했어요.'))
     } finally {
       signLockRef.current = false
@@ -151,12 +150,6 @@ export default function SignupSignatureStep({
           {error === null ? null : (
             <div role="alert">
               <p className="text-body-sm break-words text-failed">{error.message}</p>
-              {/* 서버가 낸 오류에만 붙는다. 지갑 오류에는 없다. */}
-              {error.requestId === undefined ? null : (
-                <p className="mt-1 text-body-sm break-all text-failed">
-                  오류 번호: {error.requestId}
-                </p>
-              )}
             </div>
           )}
         </div>

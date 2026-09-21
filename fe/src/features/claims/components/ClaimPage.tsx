@@ -78,7 +78,6 @@ type Submit =
  */
 type SubmitFailure = {
   message: string
-  requestId?: string
   canRetry: boolean
   outcomeUnknown: boolean
 }
@@ -93,7 +92,6 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
     canRetry: code === undefined ? true : !TERMINAL_CODES.includes(code),
     outcomeUnknown: status === 502 || code === 'CHAIN_SEND_FAILED',
   }
-  if (view.requestId !== undefined) failure.requestId = view.requestId
 
   // 결과를 모르는 실패에는 다시 보낼 수단을 주지 않는다. 상태를 먼저 확인해야 한다.
   if (failure.outcomeUnknown) failure.canRetry = false
@@ -304,9 +302,6 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
       <section className="max-w-read space-y-4">
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-          )}
         </div>
         <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.myBets}>
           내 참가 내역으로
@@ -440,9 +435,6 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
           {failure === null ? null : (
             <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
               <p className="text-body-sm font-medium break-words text-failed">{failure.message}</p>
-              {failure.requestId === undefined ? null : (
-                <p className="mt-1 text-body-sm text-n-400">오류 번호 {failure.requestId}</p>
-              )}
               <p className="mt-1 text-body-sm break-words text-n-400">
                 {failure.outcomeUnknown
                   ? '처리 결과를 확인하지 못했어요. 아래에서 상태를 다시 확인해 주세요.'

@@ -203,11 +203,6 @@ function EventDetailContent({ id }: { id: string }) {
         {state.kind === 'error' && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6">
             <p className="text-body-sm text-failed">{state.error.message}</p>
-            {state.error.requestId && (
-              <p className="mt-2 break-all text-body-sm text-failed">
-                오류 번호: {state.error.requestId}
-              </p>
-            )}
             {state.error.retryable && (
               <button
                 type="button"
@@ -936,9 +931,6 @@ function InlineBetForm({
                 role="alert"
               >
                 <p className="break-words text-body-sm font-medium text-failed">{submit.message}</p>
-                {submit.requestId !== undefined && (
-                  <p className="mt-1 text-body-sm text-n-400">오류 번호 {submit.requestId}</p>
-                )}
               </div>
             )}
 

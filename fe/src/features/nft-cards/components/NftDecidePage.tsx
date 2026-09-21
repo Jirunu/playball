@@ -501,9 +501,6 @@ function FlowNotice({
     return (
       <div className={CARD} role="alert">
         <p className="text-body break-words text-failed">{flow.error.message}</p>
-        {flow.error.requestId === undefined ? null : (
-          <p className="mt-1 text-body-sm text-n-400">오류 번호 {flow.error.requestId}</p>
-        )}
         <p className="mt-2 text-body-sm text-n-400">마일리지는 빠지지 않았어요.</p>
       </div>
     )

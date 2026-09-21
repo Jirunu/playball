@@ -676,9 +676,6 @@ function HistoryBody({ rows, error, onRetry, blankRows, recoverBys }: HistoryBod
     return (
       <div className="rounded-md border border-failed bg-failed-bg p-4" role="alert">
         <p className="text-body-sm break-words text-failed">{error.message}</p>
-        {error.requestId === undefined ? null : (
-          <p className="mt-1 text-body-sm break-all text-failed">오류 번호: {error.requestId}</p>
-        )}
         <button
           className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed hover:bg-n-50"
           onClick={onRetry}

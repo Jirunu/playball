@@ -662,12 +662,6 @@ export default function AdminEventCreate() {
             role="alert"
           >
             <p className="text-body-sm break-words text-failed">{submitError.message}</p>
-            {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
-            {submitError.requestId === undefined ? null : (
-              <p className="mt-1 text-body-sm break-all text-failed">
-                오류 번호: {submitError.requestId}
-              </p>
-            )}
             {submitError.canRetry ? (
               <button
                 className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"
