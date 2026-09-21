@@ -58,7 +58,9 @@ export type MyProfile = AuthUser & {
    * 모든 행을 마이그레이션해야 한다 (`docs/pinata_integration.md` §6 이 컨트랙트에 대해
    * 경고한 것과 같은 함정).
    *
-   * ⚠️ **BE 에 아직 이 칸이 없다** — `fe/docs/api/user-profile-image.md` 참고.
+   * ⚠️ **가리키는 카드가 사라질 수 있다.** 발행이 환불로 되돌려지면 서버가 이 칸도 함께
+   * 비우지만(S15P21A503-832), 그 사이에 읽어 둔 값은 게이트웨이 404 가 된다 — 받는 쪽은
+   * 기본 동그라미로 되돌린다.
    */
   profileImageCid: string | null
 }
