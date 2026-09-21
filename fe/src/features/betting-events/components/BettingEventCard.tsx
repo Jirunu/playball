@@ -11,6 +11,7 @@ import { lerp, useValueTransition } from '@/features/betting-events/hooks/useVal
 import { STATUS_LABELS, STATUS_STYLES } from '@/features/betting-events/lib/eventStatus'
 import { formatOdds, formatPoolShare } from '@/features/betting-events/lib/odds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
+import { settlementResultOf } from '@/features/betting-events/lib/settlementResult'
 import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 import type { BettingEvent, BettingEventOption } from '@/features/betting-events/model/types'
 
@@ -563,6 +564,68 @@ function MinorityBubble({ event }: { event: BettingEvent }) {
 }
 
 /**
+ * 결과 알약. 비율 바 아래 한 줄에 **승리 팀 또는 `무승부`** 를 적는다 (S15P21A503-824).
+ *
+ * 🔴 **색으로 말하지 않는다** (`fe/AGENTS.md`). 이긴 칸을 칠하거나 진 칸을 흐리게 하는
+ * 대신 `승리`·`무승부` 라는 **글자**를 둔다. 비율 바는 이미 구단색으로 꽉 차 있어서,
+ * 거기에 승패까지 색으로 얹으면 구단색과 결과색이 같은 면에서 겹친다.
+ *
+ * 🔴 **`무승부` 는 네이비가 아니라 중립색이다.** 승리가 아니기 때문이다 —
+ * `design-system.md` §2 가 `n-400`·`n-500` 을 *미적중 · 마감된 이벤트* 에 배정했다.
+ * 빨강(`failed`)은 **시스템 오류 전용**이라 여기에 쓸 수 없다.
+ *
+ * 문구는 관리자 확정 화면·내 참가 내역과 같은 말이다(S15P21A503-659) — 같은 경기를
+ * 화면마다 다른 이름으로 부르지 않는다.
+ */
+const RESULT_PILL = 'max-w-full truncate rounded-full px-3 py-1 text-body-sm font-medium'
+
+/**
+ * 비율 바 아래의 **한 줄짜리 자리**. 소수 말풍선과 결과 알약이 **번갈아** 들어간다
+ * (S15P21A503-824).
+ *
+ * 🔴 **둘을 세로로 쌓지 않는다.** 이 자리는 원래 말풍선이 없어도 `h-9` 를 차지하도록
+ * 되어 있고(`MinorityBubble` 주석 — 카드 높이를 목록 전체에서 맞추려는 것), 정산된
+ * 카드에서는 그 36px 이 **빈 채로 남아 있었다.** 결과 알약이 그 빈자리를 쓰므로 카드
+ * 높이가 1px 도 변하지 않는다.
+ *
+ * 두 표시는 애초에 같이 뜰 수 없다 — 말풍선은 `OPEN` 에서만, 결과는 `SETTLED` 에서만이다.
+ *
+ * ⚠️ **관리자 목록에서는 결과가 안 뜬다.** 그 응답에 `winningOptionIndex` 칸이 없어
+ * {@link settlementResultOf} 가 `none` 을 돌려주고, 이 자리는 지금까지처럼 비어 있다.
+ */
+function CardResultSlot({ event }: { event: BettingEvent }) {
+  const result = settlementResultOf(event.status, event.winningOptionIndex, event.options)
+
+  // 정산 전 · 취소 · 칸 없음 · 모르는 번호. 지금까지 그리던 것을 그대로 그린다.
+  if (result.kind === 'none') return <MinorityBubble event={event} />
+
+  if (result.kind === 'noWinner') {
+    return (
+      <div className="mt-2 flex h-9 items-center justify-center">
+        <span className={`${RESULT_PILL} border border-n-200 bg-n-50 text-n-500`}>무승부</span>
+      </div>
+    )
+  }
+
+  /*
+    말풍선과 같은 규칙으로 **이긴 쪽에 붙인다** — 왼쪽 선택지가 이겼으면 왼쪽, 오른쪽이
+    이겼으면 오른쪽이다. 어느 쪽을 말하는지가 화살표 없이 자리로 드러난다.
+
+    팀 이름만 쓴다(`teamNameOf`). 관리자 수동 생성 라벨(`한화 이글스 승`)을 그대로 두면
+    `한화 이글스 승 승리` 가 된다.
+  */
+  return (
+    <div
+      className={`mt-2 flex h-9 items-center ${result.position === 0 ? 'justify-start' : 'justify-end'}`}
+    >
+      <span className={`${RESULT_PILL} bg-navy text-n-0`}>
+        {teamNameOf(result.option.label)} 승리
+      </span>
+    </div>
+  )
+}
+
+/**
  * 남은 시간을 초로 적어 주기 시작하는 지점 (S15P21A503-791).
  *
  * 마감 여유 구간이 **운영 45초**라 1분이면 그 구간을 통째로 덮는다. 이보다 멀면 절대 시각
@@ -720,7 +783,8 @@ export default function BettingEventCard({
       <div className="mt-3">
         <OptionSplit event={event} />
       </div>
-      <MinorityBubble event={event} />
+      {/* 소수 말풍선(`OPEN`)과 결과 알약(`SETTLED`)이 번갈아 드는 한 줄이다. */}
+      <CardResultSlot event={event} />
 
       {/*
         아래 줄은 참여 인원(왼쪽)과 마감(오른쪽)이다. 한 줄에 두 값을 두면 카드 높이가

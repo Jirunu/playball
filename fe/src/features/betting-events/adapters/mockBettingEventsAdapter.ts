@@ -18,6 +18,7 @@ import {
   mockParticipantCount,
   mockPastGameDate,
   mockVenue,
+  mockWinningOptionIndex,
 } from '@/features/betting-events/adapters/mockEventSeeds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
 import type {
@@ -144,6 +145,12 @@ function withDerived({ gameStatus, ...event }: MockEventSeed): unknown {
 
   return {
     ...event,
+    /*
+      승리 선택지 (S15P21A503-824). **정산된 경기에만 값이 있고 나머지는 `null`** 이다 —
+      서버가 그렇게 준다(정산 전·취소는 `null`). 무승부 씨앗은 여기서 예약 번호를 그대로
+      내보낸다: 번역하면 목업이 서버보다 관대해져 `255` 를 만나는 경로가 로컬에서 안 돈다.
+    */
+    winningOptionIndex: event.status === 'SETTLED' ? mockWinningOptionIndex(event.id) : null,
     participantCount: mockParticipantCount(event.id),
     // 댓글 수 (S15P21A503-810). 번호에서 만든다 — 근거는 `mockCommentCount` 주석에 있다.
     commentCount: mockCommentCount(event.id),
@@ -270,6 +277,13 @@ const MOCK_EVENTS: MockEventSeed[] = [
     createdAt: '2026-07-30T10:00:00+09:00',
   },
   {
+    /*
+      🔴 **무승부로 끝난 경기다** (S15P21A503-824, `MOCK_NO_WINNER_EVENT_ID`). 승리 선택지
+      자리에 예약 번호(`NO_WINNER_OPTION_INDEX`)가 실린다 — 서버가 번역 없이 그 값을 싣기
+      때문이다. 이 씨앗이 없으면 **화면의 `255` 경로를 로컬에서 한 번도 볼 수 없다.**
+
+      번호를 고른 이유와 `53` 을 쓰지 않는 이유는 `mockEventSeeds` 의 상수 주석에 있다.
+    */
     id: '54',
     title: '8/14 NC vs KT',
     description: null,

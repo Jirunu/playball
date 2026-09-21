@@ -14,6 +14,7 @@ import type { BettingEvent, BettingEventPage } from '@/features/betting-events/m
  * | 넣는다 | 왜 |
  * |---|---|
  * | `status` | 뱃지·참여 가능 여부가 바뀐다 |
+ * | `winningOptionIndex` | 승리 팀 표시가 바뀐다 (S15P21A503-824). 보통 `status` 와 함께 오지만, 재정산처럼 상태가 그대로인 채 결과만 바뀌는 응답에서 옛 승자가 남지 않게 한다 |
  * | `participantCount` | 카드 아래 줄에 숫자로 보인다 |
  * | `commentCount` | 그 옆에 숫자로 보인다 (S15P21A503-810) |
  * | 선택지별 `poolShareBp` | 비율 바의 폭 |
@@ -49,7 +50,11 @@ export function eventDisplayKey(event: BettingEvent): string {
   */
   const counts = `${String(event.participantCount ?? '')}/${String(event.commentCount ?? '')}`
 
-  return `${event.id}|${event.status}|${counts}|${options}`
+  // 칸이 없는 응답(관리자 목록)과 `null`(정산 전)을 같은 빈 문자열로 둔다 — 화면도 둘을
+  // 같게 다룬다(`lib/settlementResult.ts`).
+  const winner = String(event.winningOptionIndex ?? '')
+
+  return `${event.id}|${event.status}|${winner}|${counts}|${options}`
 }
 
 /**

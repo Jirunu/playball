@@ -395,6 +395,7 @@ function OptionsCard({
           options={event.options}
           totalPool={event.totalPool}
           status={event.status}
+          winningOptionIndex={event.winningOptionIndex}
           selectedOptionIndex={selected}
           onSelect={onSelect}
         />
