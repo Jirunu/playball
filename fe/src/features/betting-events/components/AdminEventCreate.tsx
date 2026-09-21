@@ -66,13 +66,22 @@ const EMPTY_FORM: BettingEventForm = {
 }
 
 /**
- * 제목 상한 (S15P21A503-805). **BE 의 `@Length(1, 200)` 과 같은 수**다
- * (`create-betting-event.request.dto.ts`).
+ * 제목 상한 (S15P21A503-805, 2026-09-21 에 200 → 20 으로 좁혔다).
+ *
+ * 🔴 **화면 정책이지 도메인 제약이 아니다.** BE 의 생성 DTO 는 여전히 `@Length(1, 200)`
+ * 이라(`create-betting-event.request.dto.ts`) **서버는 계속 200자를 받는다** — 다른
+ * 클라이언트나 API 직접 호출은 긴 제목으로 통과한다. 여기서 조이는 것은 이 관리자 폼이
+ * 만드는 제목을 짧게 유지하려는 화면 쪽 결정이다.
+ *
+ * ⚠️ **자동 생성 제목은 이 상한을 거치지 않는다.** 워커의 `buildTitle`
+ * (`event-creation.worker.ts`)이 만드는 `{원정} vs {홈}` 은 축약 팀명이라 지금은 10자
+ * 안팎이지만, 그 경로는 이 파일을 지나지 않는다 — 형식이 길어져도 여기서는 아무것도
+ * 막히지 않는다.
  *
  * 입력칸 `maxLength` 와 `validate()` 가 **둘 다 이 값을 본다.** 숫자를 두 곳에 적으면
  * 한쪽만 바뀌는 날 입력칸과 검증이 어긋난다.
  */
-const TITLE_MAX_LENGTH = 200
+const TITLE_MAX_LENGTH = 20
 
 /** 표시 단위 정수 문자열. number 로 바꾸지 않는다 — 큰 수에서 조용히 값이 틀어진다. */
 function isPositiveIntegerString(value: string): boolean {
@@ -392,7 +401,7 @@ export default function AdminEventCreate() {
             aria-invalid={errors.title ? true : undefined}
             className={FIELD}
             id="event-title"
-            /* BE 상한(200자)을 넘겨 보내면 400 이다. 다 치고 나서 저장 단계에서 알 일이 아니다. */
+            /* 상한을 다 치고 나서 저장 단계에서 알 일이 아니다. 값의 성격은 TITLE_MAX_LENGTH 주석에 있다. */
             maxLength={TITLE_MAX_LENGTH}
             onChange={(e) => {
               update('title', e.currentTarget.value)
