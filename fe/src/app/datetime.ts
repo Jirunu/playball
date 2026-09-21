@@ -155,6 +155,26 @@ export function formatGameDateTime(value: string, invalidFallback = '확인 필�
   return KST_GAME_FORMATTER.format(date).replace(/\.\s*/g, '.').replace('.(', '(')
 }
 
+/**
+ * 지금이 **KST 기준 몇 년**인가. `2026` 같은 수를 돌려준다.
+ *
+ * 시즌 랭킹이 KST 달력 연도(1월 1일 ~ 현재)로 집계되기 때문에 필요하다 — 서버의
+ * `SEASON_START_MONTH_DAY` 가 `{ month: 1, day: 1 }` 이다
+ * (`be/src/modules/rankings/rankings.period.ts`).
+ *
+ * 🔴 **`new Date().getFullYear()` 를 쓰면 안 된다.** 그건 브라우저 로컬 연도라, 해가
+ * 바뀌는 몇 시간 동안 한국과 어긋난다 — 서버는 이미 2027 시즌을 세는데 화면은 `2026`
+ * 이라고 써 붙이게 된다. 타임존은 이 파일에서만 정한다는 규칙도 같은 이유다.
+ */
+const KST_YEAR_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  timeZone: 'Asia/Seoul',
+})
+
+export function kstYear(now: Date = new Date()): number {
+  return Number(KST_YEAR_FORMATTER.format(now))
+}
+
 /* ── 마감까지 남은 시간 ── */
 
 /** 이 밑으로 내려가면 남은 시간이 붉어진다. */

@@ -28,6 +28,7 @@ import {
   RaffleListPage,
   RaffleResultPage,
 } from '@/features/raffle-events'
+import { RankingsPage } from '@/features/rankings'
 
 export default function AppRoutes() {
   return (
@@ -52,6 +53,7 @@ export default function AppRoutes() {
       />
       <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
       <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
+      <Route path={ROUTE_PATHS.rankings} element={<RankingsPage />} />
       {/* 가드를 씌우지 않는다 — 이 슬라이스의 조건이 "비로그인도 200" 이다. */}
       <Route path={ROUTE_PATHS.raffles} element={<RaffleListPage />} />
       {/* 상세도 조회라 가드가 없다 — 비로그인도 200 이다. */}
