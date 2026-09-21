@@ -5,7 +5,7 @@
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { KBO_GAME_STATUSES, type KboGameStatus } from '@app/shared';
+import { KBO_GAME_STATUSES, KBO_TEAMS, type KboGameStatus } from '@app/shared';
 import { retryAiCall, type AiRetryOptions } from '../../clients/ai/ai-retry';
 import {
   AI_PORT,
@@ -109,6 +109,7 @@ export class ScheduleCollectWorker {
     const gameDate = new Date(`${date}T00:00:00.000Z`);
 
     this.warnOnDuplicateKeys(schedule.games, date);
+    this.warnOnUnknownTeams(schedule.games, date);
 
     let saved = 0;
     let skipped = 0;
@@ -223,7 +224,57 @@ export class ScheduleCollectWorker {
       seen.add(key);
     }
   }
+
+  /**
+   * `KBO_TEAMS` 에 없는 팀명이 오면 경고한다. **거르지 않는다** (S15P21A503-687).
+   *
+   * 순서가 중요하다 — 이 값은 그대로 이벤트 선택지 라벨로 올라가고(-491의
+   * `labels = [awayTeam, homeTeam]`), 그 제목이 온체인 메타데이터 해시의 입력이라
+   * 🔴 **이벤트가 열린 뒤에는 표기를 고칠 수 없다.** 그날 안에 알아야 하는 이유다.
+   *
+   * ## 왜 저장은 그대로 하는가
+   *
+   * 위의 `status` 가드와 **판단이 반대다.** 모르는 상태값은 저장해도 -491 이 그 경기를
+   * 못 보므로 거르는 편이 낫지만, **팀명이 틀려도 경기 자체는 유효하다.** 여기서
+   * 거부하면 표기가 하나 바뀐 날 그 경기가 통째로 안 들어와 베팅이 아예 안 열린다 —
+   * 조용한 실패를 고치려다 서비스를 멈추는 실패로 바꾸는 셈이다.
+   *
+   * ## `saveOne` 안이 아니라 여기인 이유
+   *
+   * `saveOne` 은 *저장할지 말지*를 정하는 함수이고 이 검사는 그 판정을 건드리지 않는다.
+   * 게다가 그 함수는 모르는 상태값에서 먼저 빠져나가므로, 그 뒤에 두면 **상태값과
+   * 팀명이 동시에 이상한 날 팀명 신호가 묻힌다** — 가장 알고 싶은 경우에 로그가 사라진다.
+   *
+   * ⚠️ **관리자 생성 이벤트에는 적용되지 않는다.** 그 경로는 `kbo_games` 를 지나지 않고,
+   * 라벨이 구단명일 이유도 없다(DTO 에 `@IsIn` 이 없다). 옮겨 붙이지 말 것.
+   *
+   * ⚠️ **이 경고를 자동으로 보는 사람은 없다.** 로그 집계도 알림도 없어 `docker logs` 를
+   * 뒤져야 보인다. 사전 감지가 아니라 **제보가 온 뒤 원인을 좁히는 용도**다.
+   */
+  private warnOnUnknownTeams(games: ScheduleGame[], date: string): void {
+    for (const game of games) {
+      const unknown = [game.awayTeam, game.homeTeam].filter(
+        (team) => !KBO_TEAM_CODES.has(team),
+      );
+      if (unknown.length === 0) continue;
+
+      this.logger.warn(
+        `모르는 팀명 — ${date} ${game.awayTeam} vs ${game.homeTeam} ` +
+          `unknown=${unknown.join(',')} (그대로 저장한다 — KBO_TEAMS 갱신이 필요하다)`,
+      );
+    }
+  }
 }
+
+/**
+ * `@app/shared` 의 10구단 축약명. 회차마다 다시 만들지 않으려고 모듈에 한 번 편다.
+ *
+ * `code` 가 한글 축약명(`'두산'`)이고 수집한 팀명도 같은 표기라 **변환표 없이 그대로
+ * 비교된다** (ADR-0013). 정식명으로 비교하면 한 건도 안 맞는다.
+ */
+const KBO_TEAM_CODES: ReadonlySet<string> = new Set(
+  KBO_TEAMS.map((team) => team.code),
+);
 
 /** `@app/shared` 의 3종 안에 드는 값인가. AI 가 흘려보낸 한글을 여기서 거른다. */
 function isKboGameStatus(status: string): status is KboGameStatus {

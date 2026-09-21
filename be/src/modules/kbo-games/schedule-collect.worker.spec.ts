@@ -438,6 +438,55 @@ describe('ScheduleCollectWorker', () => {
     });
   });
 
+  /**
+   * 모르는 팀명 (S15P21A503-687).
+   *
+   * 수집한 팀명은 그대로 이벤트 선택지 라벨이 되고, 그 제목이 온체인 메타데이터
+   * 해시의 입력이라 **이벤트가 열린 뒤에는 표기를 고칠 수 없다.**
+   *
+   * 그런데 여기서 모르는 상태값처럼 **거르면 안 된다** — 팀명 하나 틀렸다고 경기를
+   * 버리면 그날 베팅이 안 열린다. 그래서 이 스펙의 핵심은 경고가 남는지보다
+   * **경고를 남기고도 저장이 그대로 진행되는가**에 있다.
+   */
+  describe('모르는 팀명', () => {
+    it('KBO_TEAMS 밖의 팀명은 경고를 남기고도 그대로 저장된다', async () => {
+      const { worker, ai, upsert, warn } = createWorker();
+      // KBO 가 표기를 바꾸면 이런 모양으로 들어온다 — 스크래퍼는 원본을 그대로 준다.
+      ai.returns([scheduled('두산', '서울 LG')]);
+
+      const result = await worker.runOnce(AT_SIX);
+
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('모르는 팀명'));
+      // 핵심은 이쪽이다 — 거르면 그날 베팅이 안 열린다.
+      expect(upsert).toHaveBeenCalledTimes(1);
+      expect(upsertArg(upsert).create.homeTeam).toBe('서울 LG');
+      expect(result).toEqual({ saved: 1, skipped: 0 });
+    });
+
+    it('원정·홈이 둘 다 모르는 값이면 한 줄에 둘 다 적는다', async () => {
+      const { worker, ai, warn } = createWorker();
+      ai.returns([scheduled('서울 히어로즈', '인천 SSG')]);
+
+      await worker.runOnce(AT_SIX);
+
+      // 같은 경기에 두 줄이 나는 것보다 한 줄이 읽기 낫다.
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('unknown=서울 히어로즈,인천 SSG'),
+      );
+    });
+
+    it('알려진 팀명에는 경고하지 않는다', async () => {
+      const { worker, ai, warn } = createWorker();
+      // 축약명이 열쇠다 (ADR-0013). 정식명으로 비교했다면 여기서 전부 경고가 난다.
+      ai.returns([scheduled('두산', 'LG'), scheduled('KIA', '삼성')]);
+
+      await worker.runOnce(AT_SIX);
+
+      expect(warn).not.toHaveBeenCalled();
+    });
+  });
+
   describe('AI 실패', () => {
     it('예외를 삼키지 않고 스케줄러로 올려 보낸다', async () => {
       const { worker, ai, upsert } = createWorker();
