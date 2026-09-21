@@ -159,8 +159,6 @@ describe('내 NFT 발행 상태 조회 (e2e)', () => {
         tokenId: data.tokenId ?? null,
         txHash: data.txHash ?? null,
         generatedImage: data.generatedImage ?? null,
-        // 원본 사진이 응답에 새지 않는 것을 보려면 값이 실제로 들어 있어야 한다.
-        sourceImage: IMAGE,
         ...(data.createdAt === undefined ? {} : { createdAt: data.createdAt }),
       },
       select: { id: true },

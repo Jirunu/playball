@@ -590,6 +590,64 @@ export const envSchema = z
     // 성격이 다르다. 30초는 실측이 아니라 넉넉한 쪽으로 잡은 값이고, 발행 파이프라인이
     // 붙어 실제 업로드 시간이 보이면 조정한다.
     PINATA_TIMEOUT_MS: z.coerce.number().int().default(30000),
+    // 어느 GPU 구현을 쓸지 (S15P21A503-759). `PINATA_ADAPTER` 와 같은 방식이다.
+    //
+    // 🔴 **기본값이 `mock` 이다.** `be/.env.test` 에 주소가 없어 e2e·CI 가 `http` 로는
+    // 부팅조차 못 한다. 운영은 `http` 를 **명시**해야 하고, 그때 `GPU_BASE_URL` 이 필수임을
+    // 아래 refine 이 부팅 시 강제한다.
+    //
+    // ⚠️ 운영에 `mock` 이 올라가면 **1×1 투명 PNG 가 카드로 IPFS 에 박힌다.**
+    GPU_ADAPTER: z.enum(['http', 'mock']).default('mock'),
+    GPU_BASE_URL: z.string().url().optional(),
+    // 생성 시작·조회 호출의 상한 (S15P21A503-759).
+    //
+    // AI 쪽 값을 빌려 쓰지 않는다 — 저쪽은 `ai:8000` 의 LLM 응답 대기이고 이쪽은 **사진
+    // 5MB 가 base64 로 부푼 약 6.7MB 전송**이라 성격이 Pinata 에 가깝다.
+    //
+    // ⚠️ 생성 완료를 기다리는 시간이 **아니다.** 그건 `NFT_GENERATION_TIMEOUT_SECONDS` 다 —
+    // 계약이 폴링 구조라 개별 호출은 짧게 끝난다 (`ai_api_contract.md` §7-1).
+    GPU_TIMEOUT_MS: z.coerce.number().int().default(30000),
+    // 생성 결과 폴링 주기 (ms). 생략하면 5초.
+    //
+    // 계약 §7-4 의 권장값이다. *"더 촘촘히 불러도 상태가 자주 안 바뀔 뿐 문제는 없다"* —
+    // 줄일 이유가 생기면 GPU 부하만 확인하면 된다.
+    NFT_GENERATION_POLL_MS: z.coerce.number().int().min(1000).default(5000),
+    // GPU 에 동시에 맡겨 둘 수 있는 최대 건수 (S15P21A503-759).
+    //
+    // 🔴 **GPU 과부하를 막는 유일한 장치다** (2026-09-21 GPU 담당자 합의). 넘으면 접수
+    // 단계에서 `NFT_GENERATION_BUSY`(429)로 거절한다 — 받아 놓고 타임아웃 내는 것보다
+    // 즉시 "잠시 후 다시" 가 정직하다.
+    //
+    // ⚠️ **사용자당 1건 제약과 다른 축이다.** `nft_mints_user_active_unique` 는 한 사람이
+    // 둘을 시작하지 못하게 할 뿐, 사람이 다르면 막지 않는다. 이 값이 **시스템 전체**를 막는다.
+    //
+    // 🔴 이 값을 올리면 아래 `NFT_GENERATION_TIMEOUT_SECONDS` 도 함께 올려야 한다 —
+    // 둘의 관계는 그쪽 주석의 식에 있다.
+    NFT_GENERATION_MAX_INFLIGHT: z.coerce.number().int().min(1).default(10),
+    // 생성 한 건의 상한 (초). 넘기면 BE 가 자체적으로 실패 처리한다.
+    //
+    // ## 240 이 어디서 나왔나 (2026-09-21 실측 반영)
+    //
+    // **GPU 실측이 한 장당 10~18초**이고 **순차 처리**다(AI 파트 확인). 동시 N 건을
+    // 맡기면 마지막 것의 완료 시각이 대략 이렇다.
+    //
+    // ```text
+    // N × 18초 + 폴링 주기 5초  ≤  NFT_GENERATION_TIMEOUT_SECONDS
+    // ```
+    //
+    // 🔴 **`NFT_GENERATION_MAX_INFLIGHT`(10)와 짝을 맞춘 값이다.**
+    // `10 × 18 + 5 = 185초` 라, 이전 기본값 180 으로는 **우리가 받아 놓고 우리가 끊는다.**
+    // 240 은 거기에 55초 여유를 둔 것이다.
+    //
+    // ⚠️ 그래서 **둘 중 하나만 바꾸면 안 된다.** 상한을 올리려면 이 값도 올린다.
+    //
+    // ⚠️ 이 상한은 **시작 요청 실패의 재시도 상한도 겸한다.** 시도 횟수 칸을 따로 두지
+    // 않았으므로(`gpuJobId` 가 계속 NULL 이면 여기서 끊긴다) 너무 길게 잡으면 GPU 가 죽어
+    // 있을 때 그만큼 오래 두드린다.
+    //
+    // ⚠️ FE 에도 같은 값이 **하드코딩**돼 있다 (`fe/src/features/nft-cards/model/types.ts`
+    // 의 `GENERATION_TIMEOUT_SECONDS`, 안내 문구용). 바꾸면 양쪽을 함께 고친다.
+    NFT_GENERATION_TIMEOUT_SECONDS: z.coerce.number().int().min(1).default(240),
     // 생성 결과를 몇 분 동안 들고 있다가 폐기할지 (S15P21A503-763).
     //
     // ADR-0014 가 30분으로 정했다. 설정값으로 뺀 것은 **시연에서 짧게 쓰려는 것**이지
@@ -761,6 +819,13 @@ export const envSchema = z
   // 지나가고 첫 발행 요청에서 500 이 난다. 그때는 이미 사용자가 민팅을 누른 뒤다.
   .refine((e) => e.PINATA_ADAPTER !== 'http' || !!e.PINATA_JWT, {
     message: 'PINATA_ADAPTER=http이면 PINATA_JWT가 필수',
+  })
+  // 실 GPU 를 쓰겠다고 했으면 주소가 있어야 한다 (S15P21A503-759).
+  //
+  // 🔴 Pinata 와 같은 이유다. 이 검사가 없으면 모듈 조립 시점에야 터지고, 그때는 이미
+  // 사용자가 사진을 올린 뒤다 — 행이 `GENERATING` 에 갇혀 재업로드까지 막힌다.
+  .refine((e) => e.GPU_ADAPTER !== 'http' || !!e.GPU_BASE_URL, {
+    message: 'GPU_ADAPTER=http이면 GPU_BASE_URL이 필수',
   });
 
 export type Env = z.infer<typeof envSchema>;

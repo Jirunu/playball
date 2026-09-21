@@ -1177,18 +1177,41 @@ model EventComment {
 ///
 /// ## ⚠️ 이 표는 `Bytes` 를 쓰는 **첫 모델**이다
 ///
-/// `sourceImage` · `generatedImage` 가 Postgres `bytea` 이고 이미지 하나가 수 MB 다.
+/// `generatedImage` 가 Postgres `bytea` 이고 이미지 하나가 수 MB 다.
 /// **Prisma 는 `select` 를 주지 않으면 모든 컬럼을 가져온다** — 목록 조회에서 무심코
 /// 읽으면 이미지가 통째로 딸려 온다. 조회하는 쪽이 `select` 를 반드시 명시한다.
+///
+/// 🔴 **원본 사진은 여기 없다** (S15P21A503-759). 업로드 요청이 GPU 로 곧장 넘기고
+/// `gpuJobId` 만 남긴다 — 얼굴 사진이 DB 에 머무는 구간 자체를 없앴다.
 model NftMint {
   id     BigInt @id @default(autoincrement())
   userId BigInt
 
-  /// 사용자가 올린 원본 사진. 🔴 **생성 성공 즉시 `NULL` 로 비운다** (ADR-0014 §결정).
-  /// 얼굴 사진이라 파기 요구가 성립하는 데이터다. 생성이 실패하면 재시도를 위해 남는다.
-  sourceImage    Bytes?
   /// AI 가 재생성한 이미지. 30분 안에 결정하지 않으면 폐기하고, 민팅이 확정되면 비운다.
+  ///
+  /// ⚠️ **원본 사진을 담는 칸은 없다** (S15P21A503-759). 업로드 요청이 받은 바이트를 그대로
+  /// GPU 로 흘려보내고 **DB 에 남기지 않는다** — 아래 `gpuJobId` 주석 참고.
   generatedImage Bytes?
+
+  /// GPU 서버가 준 생성 작업 번호 (S15P21A503-759, `ai_api_contract.md` §7-2).
+  ///
+  /// ## 🔴 이 칸이 원본 사진을 대신한다
+  ///
+  /// 업로드 API 가 사진을 받은 **그 요청 안에서** GPU 에 넘기고(`POST /nft/generate` 는
+  /// 202 라 빨리 끝난다) 여기 `job_id` 만 적는다. 얼굴 사진이 Postgres 에 들어가지 않으므로
+  /// **지울 것도, 지우다 놓칠 것도 없다.**
+  ///
+  /// EC2 인바운드가 막혀 콜백을 못 받으므로(ADR-0014 §맥락 ④) 결과는 워커가 이 값으로
+  /// 폴링해 가져온다.
+  ///
+  /// ⚠️ **NULL 은 고아 행이다.** 행을 넣고 `job_id` 를 적기 전에 프로세스가 죽은 경우다.
+  /// 되살릴 사진이 없으므로 워커가 상한 뒤 `FAILED` 로 정리한다 — 재시도가 아니다.
+  gpuJobId             String? @db.VarChar(64)
+  /// 생성 실패 사유 (진단용 원문). 🔴 **사용자에게 그대로 보여주는 문구가 아니다.**
+  ///
+  /// `status=FAILED` 만으로는 생성 실패·타임아웃·구단 미선택을 구분할 수 없어서 둔다.
+  /// ⚠️ `mintFailReason`(체인 **전송** 실패)과 다른 축이다 — 이쪽은 민팅 전 구간이다.
+  generationFailReason String? @db.VarChar(200)
 
   /// 🔴 **관문.** 채워지는 순간 이 사용자의 발행이 잠긴다. 값은 `ipfs://` 접두사 없는 CID 다.
   imageCid     String? @db.VarChar(100)

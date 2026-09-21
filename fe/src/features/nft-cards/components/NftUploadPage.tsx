@@ -234,6 +234,18 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
 
   return (
     <form className="space-y-6" onSubmit={(event) => void handleSubmit(event)}>
+      {/*
+        🔴 **`FAILED` 에 이르는 길이 둘이다** (S15P21A503-759 부터).
+
+        | 어디서 | 마일리지 |
+        |---|---|
+        | 생성 실패 (`GENERATING → FAILED`) | **빠진 적이 없다.** 차감은 발행 관문에서 일어난다 |
+        | 전송 확정 실패 (`MINTING → FAILED`) | 빠졌다가 환불됐다 (-762) |
+
+        예전 문구는 *"마일리지는 돌려드렸고"* 였는데 앞쪽 경로에서는 **거짓말**이다 —
+        돌려준 적이 없다. 상태 응답은 둘을 구분할 근거를 주지 않으므로(`status` 만 온다)
+        **양쪽에 모두 참인 말**로 적는다. 결과적으로 잔액이 그대로인 것은 둘 다 같다.
+      */}
       {previousStatus === null ? null : (
         <p className={`${CARD} text-body-sm break-words`} role="status">
           {/*
@@ -244,7 +256,7 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
           */}
           {previousStatus === 'EXPIRED'
             ? '지난번에 만든 결과는 남아 있지 않아요. 다시 만들어 보실 수 있어요.'
-            : '지난번 발행이 끝내 실패했어요. 마일리지는 돌려드렸고, 다시 시도하실 수 있어요.'}
+            : '지난번 시도가 끝내 실패했어요. 마일리지는 그대로니 다시 시도하실 수 있어요.'}
         </p>
       )}
 
