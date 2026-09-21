@@ -186,6 +186,21 @@ function parseBettingEvent(value: unknown): BettingEvent {
     event.myBetPlaced = value.myBetPlaced
   }
 
+  /*
+    승리 선택지 (S15P21A503-823). **`null` 도 받는다** — 정산 전·취소라는 뜻이고, 칸이
+    아예 없는 것(관리자 목록 응답)과 구분되지는 않지만 화면 판정이 둘을 같게 다룬다.
+
+    🔴 **`options` 안의 번호인지 여기서 보지 않는다.** 무승부는 어떤 선택지도 아닌 예약
+    번호(`NO_WINNER_OPTION_INDEX`)로 오는 정상값이라, 여기서 걸러 내면 목록이 통째로
+    죽거나 무승부만 조용히 사라진다. 번호의 뜻을 가르는 일은
+    `lib/settlementResult.ts` 가 한다 — 파서는 **형식만** 본다.
+
+    형식이 아니면 조용히 버린다. 다른 선택 필드와 같은 이유다 (바로 위 주석).
+  */
+  if (typeof value.winningOptionIndex === 'number' || value.winningOptionIndex === null) {
+    event.winningOptionIndex = value.winningOptionIndex
+  }
+
   return event
 }
 

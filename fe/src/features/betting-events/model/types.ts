@@ -250,6 +250,28 @@ export type BettingEvent = {
   category: string
   options: BettingEventOption[]
   status: BettingEventStatus
+  /**
+   * 체인이 확정한 승리 선택지 번호 (S15P21A503-823 에서 서버가 주기 시작했다).
+   * `options[].optionIndex` 와 같은 축이다.
+   *
+   * | 값 | 뜻 |
+   * |---|---|
+   * | `null` | **정산되지 않았다** — 정산 전(`OPEN`·`CLOSED`)이거나 취소(`CANCELLED`) |
+   * | `0`·`1` | 그 번호의 선택지가 이겼다. 값이 있으면 `status` 는 `SETTLED` 다 |
+   * | `NO_WINNER_OPTION_INDEX` | **무승부.** 결과는 나왔고 적중자가 없다 |
+   *
+   * 🔴 **`null` 과 무승부를 같게 다루지 않는다.** 앞은 *"아직 결과가 없다"*, 뒤는 *"결과가
+   * 나왔고 아무도 못 맞혔다"* 다. 서버는 무승부에 `null` 을 주지 않는다 — 인덱서가 온체인
+   * 예약 번호를 번역 없이 저장하고 응답도 그 값을 그대로 싣는다
+   * (`packages/shared/src/settlement.ts`).
+   *
+   * 🔴 **화면 판정을 여기서 하지 않는다.** `features/betting-events/lib/settlementResult.ts`
+   * 한 곳에서만 한다 — 카드와 상세가 각자 판정하면 같은 경기가 두 화면에서 갈린다.
+   *
+   * 선택 필드인 이유는 `participantCount` 와 같다 — 관리자 목록 응답에는 이 칸이 없고,
+   * 이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지 않는다.
+   */
+  winningOptionIndex?: number | null
   /** 경기 시작 시각. 마감보다 뒤다. */
   startsAt: string
   /** 온체인 마감. 컨트랙트가 이 시각으로 판단한다. */
