@@ -3194,11 +3194,17 @@ describe('BettingEventsService 확정·취소', () => {
     jest.useRealTimers();
   });
 
-  /** 기본은 "마감이 지난 OPEN 이벤트, 선택지 2개, 온체인 번호 42". */
+  /**
+   * 기본은 "마감도 경기 시작도 지난 OPEN 이벤트, 선택지 2개, 온체인 번호 42".
+   *
+   * `startsAt` 이 `closesAt` 보다 뒤인 것이 실제 순서다 (`closesAt = startsAt - 30분`).
+   * 확정 가드가 둘 다 보므로(S15P21A503-781) 기본 픽스처는 **둘 다 지난** 상태여야 한다.
+   */
   function finalizableRow(
     overrides: Partial<{
       chainEventId: string;
       status: string;
+      startsAt: Date;
       closesAt: Date;
       options: { optionIndex: number }[];
     }> = {},
@@ -3206,6 +3212,7 @@ describe('BettingEventsService 확정·취소', () => {
     return {
       chainEventId: '42',
       status: 'OPEN',
+      startsAt: new Date(NOW.getTime() - 30_000),
       closesAt: new Date(NOW.getTime() - 60_000),
       options: [{ optionIndex: 0 }, { optionIndex: 1 }],
       ...overrides,
@@ -3259,10 +3266,15 @@ describe('BettingEventsService 확정·취소', () => {
       },
     );
 
+    // 마감 전이면 경기 시작 전이기도 하다. **두 가드 중 이쪽이 먼저**라 답이 갈린다
+    // (S15P21A503-781). 픽스처의 두 시각을 실제 순서대로 둬야 그 순서를 시험한다.
     it('온체인 마감 전이면 409 EVENT_NOT_CLOSED 이고 체인에 보내지 않는다', async () => {
       const { service, adminTx, findUnique } = createService();
       findUnique.mockResolvedValue(
-        finalizableRow({ closesAt: new Date(NOW.getTime() + 60_000) }),
+        finalizableRow({
+          closesAt: new Date(NOW.getTime() + 60_000),
+          startsAt: new Date(NOW.getTime() + 1_860_000),
+        }),
       );
 
       await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
@@ -3278,12 +3290,42 @@ describe('BettingEventsService 확정·취소', () => {
       const { service, findUnique } = createService();
       findUnique.mockResolvedValue(
         // 여유 구간(15초)보다 가까운 미래 = 화면상 CLOSED, 온체인은 아직 OPEN
-        finalizableRow({ closesAt: new Date(NOW.getTime() + 10_000) }),
+        finalizableRow({
+          closesAt: new Date(NOW.getTime() + 10_000),
+          startsAt: new Date(NOW.getTime() + 1_810_000),
+        }),
       );
 
       await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
         code: ERROR_CODES.EVENT_NOT_CLOSED,
       });
+    });
+
+    // 🔴 이 티켓의 회귀 테스트다 (S15P21A503-781). `closesAt = startsAt − 30분` 이라 마감만
+    // 보면 **결과가 나오기 30분 전부터** 승리 선택지를 박을 수 있었다. 온체인 확정은
+    // 되돌릴 수 없고 컨트랙트에는 `startsAt` 이 없어, 이 가드가 유일한 방어선이다.
+    it('마감은 지났지만 경기 시작 전이면 409 EVENT_NOT_STARTED 이고 체인에 보내지 않는다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        finalizableRow({ startsAt: new Date(NOW.getTime() + 1_800_000) }),
+      );
+
+      await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+        code: ERROR_CODES.EVENT_NOT_STARTED,
+        status: HttpStatus.CONFLICT,
+      });
+      expect(adminTx.settleCalls).toHaveLength(0);
+    });
+
+    it('경기가 시작한 뒤에는 그대로 전송한다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        finalizableRow({ startsAt: new Date(NOW.getTime() - 1_000) }),
+      );
+
+      await service.settleEvent('5', 0);
+
+      expect(adminTx.settleCalls).toHaveLength(1);
     });
 
     it('선언되지 않은 선택지 번호는 422 EVENT_INVALID_OPTION 이다', async () => {
@@ -3379,7 +3421,23 @@ describe('BettingEventsService 확정·취소', () => {
     it('온체인 마감 전이어도 취소된다', async () => {
       const { service, adminTx, findUnique } = createService();
       findUnique.mockResolvedValue(
-        finalizableRow({ closesAt: new Date(NOW.getTime() + 3_600_000) }),
+        finalizableRow({
+          closesAt: new Date(NOW.getTime() + 3_600_000),
+          startsAt: new Date(NOW.getTime() + 5_400_000),
+        }),
+      );
+
+      await service.cancelEvent('5');
+
+      expect(adminTx.cancelCalls).toEqual([{ eventId: 42n }]);
+    });
+
+    // 확정을 막는 구간(S15P21A503-781)에서도 취소는 열려 있어야 한다. 우천 취소·연기는
+    // 바로 이 구간에 결정되는 일이라, 같이 막으면 그 상황에서 할 수 있는 일이 없어진다.
+    it('마감은 지났지만 경기 시작 전이어도 취소된다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        finalizableRow({ startsAt: new Date(NOW.getTime() + 1_800_000) }),
       );
 
       await service.cancelEvent('5');
@@ -3466,6 +3524,7 @@ describe('BettingEventsService 확정·취소 요청 기록', () => {
     return {
       chainEventId: '42',
       status: 'OPEN',
+      startsAt: new Date(NOW.getTime() - 30_000),
       closesAt: new Date(NOW.getTime() - 60_000),
       options: [{ optionIndex: 0 }, { optionIndex: 1 }],
       ...overrides,
@@ -3572,7 +3631,7 @@ describe('BettingEventsService.listEventsForAdmin', () => {
 
   /** 목록 한 행. 기본은 마감이 지난 OPEN(= 화면상 CLOSED). */
   function listRow(
-    overrides: Partial<{ status: string; closesAt: Date }> = {},
+    overrides: Partial<{ status: string; startsAt: Date; closesAt: Date }> = {},
   ) {
     return {
       id: 5n,
@@ -3581,7 +3640,9 @@ describe('BettingEventsService.listEventsForAdmin', () => {
       description: null,
       category: 'KBO',
       status: 'OPEN',
-      startsAt: new Date(NOW.getTime() + 3_600_000),
+      // 마감도 경기 시작도 지난 상태가 기본이다 — 확정 가드가 둘 다 본다
+      // (S15P21A503-781). `settleable` 이 그 가드와 같은 조건을 쓴다.
+      startsAt: new Date(NOW.getTime() - 30_000),
       closesAt: new Date(NOW.getTime() - 60_000),
       minBet: 1000n,
       maxBet: 100000n,
@@ -3715,6 +3776,21 @@ describe('BettingEventsService.listEventsForAdmin', () => {
       const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
 
       expect(page.items[0]?.settleable).toBe(true);
+    });
+
+    // 🔴 781 회귀. 마감이 지나도 경기 시작 전이면 버튼이 뜨면 안 된다 — 뜨는 순간 누르면
+    // 409 EVENT_NOT_STARTED 인 30분짜리 구간이 생긴다.
+    it('마감은 지났지만 경기 시작 전이면 false 다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        listRow({ startsAt: new Date(NOW.getTime() + 1_800_000) }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.status).toBe('CLOSED');
+      expect(page.items[0]?.settleable).toBe(false);
     });
 
     it('온체인 마감이 지난 CLOSED 도 true 다', async () => {
