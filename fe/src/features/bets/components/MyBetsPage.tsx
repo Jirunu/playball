@@ -255,9 +255,19 @@ function settlementAmountLabel(bet: MyBet): string {
   return `수령 가능액 ${amount}`
 }
 
+/*
+  `NO_WINNER` 만 **판돈이 어떻게 됐는지**까지 말한다 (S15P21A503-659). 나머지 넷은 원금이
+  돌아오거나(취소) 남의 배당이 되는데(미적중), 무승부는 전액이 회수돼 아무에게도 가지
+  않는다 — 베팅 화면의 고지(`PublicEventDetail`)와 같은 사실이고, 두 자리의 말이 다르면
+  사용자가 잃은 이유를 화면에서 되짚을 수 없다.
+
+  아래 `settlementFeeLabel` 의 `수수료 (적중자 0명)` 이 그 회수액을 숫자로 보여준다.
+*/
 function settlementMessage(type: SettlementType): string {
   if (type === 'PAYOUT') return '수수료 5%가 반영된 서버 정산 결과예요.'
-  if (type === 'NO_WINNER') return '수령액 0 P · 적중자가 없어 전원 미지급돼요.'
+  if (type === 'NO_WINNER') {
+    return '수령액 0 P · 무승부처럼 적중자가 없는 정산이라 판돈 전액이 회수돼요.'
+  }
   if (type === 'NO_PAYOUT') return '수령액 0 P · 미적중으로 지급되지 않아요.'
   return '이벤트가 취소되어 베팅액이 수수료 없이 전액 환불돼요.'
 }

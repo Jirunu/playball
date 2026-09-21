@@ -1,3 +1,4 @@
+import { NO_WINNER_OPTION_INDEX } from '@app/shared'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
@@ -595,6 +596,18 @@ function describe(claim: MyClaim, view: { isDelayed: boolean; isRefund: boolean 
     case 'CLAIMED':
       return view.isRefund ? '원금이 지갑으로 돌아갔어요.' : '배당이 지갑으로 지급됐어요.'
     case 'NOTHING_TO_CLAIM':
-      return '이 경기에서는 받을 금액이 없어요. 적중하지 않았거나 적중자가 없어 지급이 이루어지지 않았어요.'
+      /*
+        🔴 **둘을 `또는` 으로 뭉개지 않는다** (S15P21A503-659). 예전 문장은
+        *"적중하지 않았거나 적중자가 없어"* 로 두 경우를 합쳐 말했는데, 내 참가 내역은
+        같은 경기를 `적중자 0명 · 미지급` 과 `미적중 · 미지급` 으로 **갈라서** 보여준다
+        (`MyBetsPage` 의 `SETTLEMENT_LABELS`). 한쪽에서 가른 것을 다른 쪽에서 합치면
+        같은 경기가 화면마다 다르게 읽힌다.
+
+        판정 근거는 내 참가 내역과 같은 예약 번호다 — 서버가 무승부에 `null` 이 아니라
+        `NO_WINNER_OPTION_INDEX` 를 싣는다. 모르는 값이면 원래 문장으로 떨어진다.
+      */
+      return claim.winningOptionIndex === NO_WINNER_OPTION_INDEX
+        ? '무승부로 끝난 경기예요. 적중자가 없어 판돈 전액이 회수되고 아무에게도 지급되지 않아요.'
+        : '이 경기에서는 받을 금액이 없어요. 적중하지 않아 지급이 이루어지지 않았어요.'
   }
 }

@@ -1,6 +1,7 @@
 import {
   BET_STATUSES,
   BETTING_EVENT_STATUSES,
+  NO_WINNER_OPTION_INDEX,
   type BetStatus,
   type BettingEventStatus,
 } from '@app/shared'
@@ -388,15 +389,24 @@ export function parseMyBetResponse(value: unknown): MyBetResponse {
  * 가 `'0'` 인지로 유추했는데, 같은 규칙이 서버와 프론트 두 곳에 생기는 모양이었다.
  * 값이 없는 응답(목업·구버전)에서는 그 유추가 그대로 남아 화면이 깨지지 않는다.
  *
- * 취소 환불과 적중자 0명을 `isHit` 보다 먼저 거르는 것은 의도다 — 둘 다 서버가 `null` 로
- * 주는 경우라, 순서를 바꾸면 유추 쪽으로 떨어져 종류를 잃는다.
+ * 🔴 **적중자 0명을 `isHit` 보다 먼저 거르는 것이 이 함수의 전부다** (S15P21A503-659).
+ * 무승부 응답은 `winningOptionIndex` 가 예약 번호(`NO_WINNER_OPTION_INDEX`)이고
+ * **`isHit` 은 `false`** 다 — 서버가 `optionIndex === 255` 로 비교해 전원 불일치가 되기
+ * 때문이다(`be` 의 `claims.service.ts` `resolveIsHit`). 그래서 이 줄을 아래로 내리면
+ * 무승부가 그대로 `NO_PAYOUT`("미적중")으로 떨어진다. 취소 환불도 같은 이유로 위에 있다.
+ *
+ * ⚠️ **`null` 을 보지 않는다.** 예전에는 그랬는데 서버는 무승부에 `null` 을 주지 않는다 —
+ * 인덱서가 온체인 로그의 예약 번호를 번역 없이 저장하고 응답도 그 값을 그대로 싣는다.
+ * `null` 이 나오는 자리는 **취소와 정산 전**뿐이고 둘 다 이 줄에 오기 전에 걸러진다.
  */
 function settlementTypeOf(value: MyBetResponse): MyBet['settlementType'] {
   if (value.payoutAmount === null || value.claimStatus === 'PENDING_SETTLEMENT') {
     return 'UNSETTLED'
   }
   if (value.eventStatus === 'CANCELLED') return 'CANCELLED_REFUND'
-  if (value.eventStatus === 'SETTLED' && value.winningOptionIndex === null) return 'NO_WINNER'
+  if (value.eventStatus === 'SETTLED' && value.winningOptionIndex === NO_WINNER_OPTION_INDEX) {
+    return 'NO_WINNER'
+  }
   if (value.isHit !== null) return value.isHit ? 'PAYOUT' : 'NO_PAYOUT'
   if (value.payoutAmount === '0') return 'NO_PAYOUT'
   return 'PAYOUT'
