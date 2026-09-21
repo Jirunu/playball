@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { onBalanceChanged } from '@/app/api/balanceSignal'
+import { onProfileImageChanged } from '@/app/api/profileSignal'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
-import { useHasCard } from '@/features/nft-cards'
+import { ipfsImageUrl, useHasCard } from '@/features/nft-cards'
 
 /**
  * 자산 칩의 면. **라임이다** (S15P21A503-661).
@@ -45,48 +46,12 @@ const CHARGE_BUTTON =
  * **이름이 `HeaderBalance` 가 아니다** (S15P21A503-661). 잔액만 보여주는 것이 아니라 충전
  * 진입점을 함께 들고 있어서다.
  *
- * ⚠️ 이 컴포넌트는 **로그인이 확정된 자리에서만** 렌더된다. `useCurrentUserId` 가
- * 비로그인 상태에서 던지기 때문이다(그 훅의 주석 참고).
- *
- * 🔴 **`userId` 만으로는 다시 조회되지 않는다.** `AppHeader` 는 SPA 에서 언마운트되지 않아
- * 이 effect 가 앱 로드 때 한 번 돌고 끝이었다. 충전·베팅을 해도 헤더 값이 그대로였다
- * (S15P21A503-604). 그래서 잔액을 바꾸는 어댑터가 보내는 신호를 함께 듣는다.
+ * 🔴 **조회를 스스로 하지 않는다** (S15P21A503-831). 전에는 이 안에 있었는데, 아바타가
+ * 닉네임 왼쪽에 생기면서 형제 둘이 같은 응답을 쓰게 됐다. 따로 읽으면 **이메일·전화·주소가
+ * 실린 응답이 두 번** 오간다 — 저장소가 폴링용으로 `/balance` 를 따로 판 바로 그 이유다
+ * (`MyProfile` 주석). 조회는 `HeaderUser` 가 들고 있다.
  */
-function HeaderAssets() {
-  const userId = useCurrentUserId()
-  const [profile, setProfile] = useState<MyProfile | null>(null)
-
-  useEffect(() => {
-    // 🔴 신호가 연달아 오면 응답이 보낸 순서대로 오지 않아 **오래된 값이 새 값을 덮을 수
-    // 있다.** 새 조회를 시작할 때 진행 중인 것을 끊는다.
-    let inFlight: AbortController | null = null
-
-    const load = () => {
-      inFlight?.abort()
-
-      const controller = new AbortController()
-      inFlight = controller
-
-      void authAdapter
-        .getMyProfile(userId, controller.signal)
-        .then((value) => {
-          if (controller.signal.aborted) return
-          setProfile(value)
-        })
-        .catch(() => {
-          // 위 주석 참고 — 잔액 줄만 비운다. 끊긴 요청도 여기로 온다.
-        })
-    }
-
-    load()
-    const offBalanceChanged = onBalanceChanged(load)
-
-    return () => {
-      offBalanceChanged()
-      inFlight?.abort()
-    }
-  }, [userId])
-
+function HeaderAssets({ profile }: { profile: MyProfile | null }) {
   /*
     🔴 **못 불러왔다고 칩째로 비우지 않는다** (S15P21A503-661). 전에는 여기서
     `if (profile === null) return null` 로 끝냈는데, 충전 버튼이 이 안으로 들어온 지금
@@ -141,6 +106,129 @@ function HeaderAssets() {
         </>
       )}
     </div>
+  )
+}
+
+/**
+ * 아바타의 공통 모양. 사진일 때와 빈 동그라미일 때가 **같은 크기·같은 테두리**여야 둘 사이를
+ * 오갈 때 옆 글자가 밀리지 않는다.
+ *
+ * 🔴 **32px 을 넘기지 않는다.** 이 줄에서 제일 높은 것이 `로그아웃` 버튼(40px 실측)이고,
+ * 그보다 커지면 **헤더가 높아져 모든 화면이 내려간다** (자산 칩이 높이를 맞추는 것과 같은 규칙).
+ *
+ * 🔴 **잉크 면이라 대비 기준이 뒤집힌다.** `/card` 화면(흰 바탕)은 빈 동그라미를 `n-50` 으로
+ * 두지만 그 값은 여기서 밝은 점이 된다. 테두리가 유일한 식별 수단이므로 3:1 이 필요하고,
+ * 잉크 면 위 `n-300` 이 5:1 로 충족한다 — `로그아웃` 버튼이 이미 같은 근거로 `n-300` 이다.
+ */
+const AVATAR = 'size-8 shrink-0 rounded-full border border-n-300'
+
+/**
+ * 닉네임 왼쪽 프로필 사진 (S15P21A503-831).
+ *
+ * `-830` 이 발행한 카드를 프로필 사진으로 걸 수 있게 했는데 **보이는 곳이 `/card` 안뿐**이라,
+ * 설정해 놓고도 평소에는 아무 데서도 보이지 않았다. 헤더 말풍선이 *"프로필 사진으로
+ * 등록해요!"* 라고 말하는 것도 이 자리가 생겨야 참이 된다.
+ *
+ * **링크가 아니다.** 바로 오른쪽에 `내 정보` 가 이미 있다.
+ *
+ * `alt=""` + `aria-hidden` 인 것은 바로 옆이 `{닉네임}님` 이기 때문이다 — 읽으면 같은 것을
+ * 두 번 말한다.
+ *
+ * @param cid 프로필로 쓰는 카드의 CID. `null` 이면 빈 동그라미
+ */
+function HeaderAvatar({ cid }: { cid: string | null }) {
+  const [imageFailed, setImageFailed] = useState(false)
+
+  /*
+    🔴 **실패를 조용히 삼킨다.** 핀이 떨어졌거나 게이트웨이가 죽으면 이미지가 안 온다.
+    헤더는 전역이라 오류 문구를 띄울 자리가 아니고, 아바타 하나 때문에 모든 화면에 경고가
+    상주하는 편이 훨씬 나쁘다.
+
+    `cid` 가 바뀌면 다시 시도해야 하므로 `key` 로 컴포넌트를 갈아 끼운다 — `imageFailed` 가
+    남아 있으면 **새 사진을 걸어도 빈 동그라미 그대로**다.
+  */
+  if (cid === null || imageFailed)
+    return <span aria-hidden="true" className={`${AVATAR} bg-navy-l1`} />
+
+  return (
+    <img
+      alt=""
+      aria-hidden="true"
+      className={`${AVATAR} bg-navy-l1 object-cover`}
+      onError={() => setImageFailed(true)}
+      // 🔴 쿼리스트링을 붙이지 않는다. CID 가 내용의 해시라 같은 URL 이 다른 내용을 줄 수
+      //    없어 캐시하기에 완벽한데, `?t=…` 하나가 그 이점을 통째로 버린다.
+      src={ipfsImageUrl(cid)}
+    />
+  )
+}
+
+/**
+ * 로그인한 사람의 헤더 묶음 — **아바타 · 닉네임 · 자산 칩**.
+ *
+ * 🔴 **프로필 조회가 여기 하나뿐이다** (S15P21A503-831). 아바타와 자산 칩이 같은 응답
+ * (`GET /users/:userId`)을 쓰는데 각자 읽으면 **이메일·전화·주소가 실린 응답이 두 번**
+ * 오간다. 셋을 한 컴포넌트로 묶은 이유가 그것이고, 나누고 싶어지면 조회를 더 위로 올릴 일이지
+ * 각자 읽을 일이 아니다.
+ *
+ * ⚠️ 이 컴포넌트는 **로그인이 확정된 자리에서만** 렌더된다. `useCurrentUserId` 가 비로그인
+ * 상태에서 던지기 때문이다(그 훅의 주석 참고). `AppHeader` 본문에서 직접 부를 수 없는 이유이자
+ * 이 컴포넌트가 존재하는 이유다.
+ *
+ * 🔴 **`userId` 만으로는 다시 조회되지 않는다.** `AppHeader` 는 SPA 에서 언마운트되지 않아
+ * 이 effect 가 앱 로드 때 한 번 돌고 끝이다. 충전·베팅을 해도 헤더 값이 그대로였고
+ * (S15P21A503-604), 프로필 사진을 걸어도 아바타가 그대로다 (S15P21A503-831). 그래서 신호
+ * **둘 다** 듣는다 — 하는 일은 양쪽이 같다. 프로필을 다시 읽는다.
+ */
+function HeaderUser({ nickname }: { nickname: string }) {
+  const userId = useCurrentUserId()
+  const [profile, setProfile] = useState<MyProfile | null>(null)
+
+  useEffect(() => {
+    // 🔴 신호가 연달아 오면 응답이 보낸 순서대로 오지 않아 **오래된 값이 새 값을 덮을 수
+    // 있다.** 새 조회를 시작할 때 진행 중인 것을 끊는다.
+    let inFlight: AbortController | null = null
+
+    const load = () => {
+      inFlight?.abort()
+
+      const controller = new AbortController()
+      inFlight = controller
+
+      void authAdapter
+        .getMyProfile(userId, controller.signal)
+        .then((value) => {
+          if (controller.signal.aborted) return
+          setProfile(value)
+        })
+        .catch(() => {
+          // 아래 주석 참고 — 잔액 줄만 비운다. 끊긴 요청도 여기로 온다.
+        })
+    }
+
+    load()
+    const offBalanceChanged = onBalanceChanged(load)
+    const offProfileImageChanged = onProfileImageChanged(load)
+
+    return () => {
+      offBalanceChanged()
+      offProfileImageChanged()
+      inFlight?.abort()
+    }
+  }, [userId])
+
+  return (
+    <>
+      {/*
+        아바타와 닉네임은 **한 덩어리**다. 바깥 묶음의 `gap-3` 을 그대로 받으면 아바타가
+        `내 정보` 링크와 닉네임 사이에 똑같이 떠 있어 어느 쪽에 붙은 것인지 읽히지 않는다.
+      */}
+      <span className="flex min-w-0 items-center gap-2">
+        <HeaderAvatar cid={profile?.profileImageCid ?? null} key={profile?.profileImageCid ?? ''} />
+        <span className="text-body-sm break-all text-n-200">{nickname}님</span>
+      </span>
+      <HeaderAssets profile={profile} />
+    </>
   )
 }
 
@@ -417,8 +505,7 @@ export default function AppHeader() {
             <Link className={NAV_LINK} to={ROUTE_PATHS.me}>
               내 정보
             </Link>
-            <span className="text-body-sm break-all text-n-200">{user.nickname}님</span>
-            <HeaderAssets />
+            <HeaderUser nickname={user.nickname} />
             {/*
               테두리가 유일한 식별 수단이라 3:1 이 필요하다 (design-system §6). 잉크 면 위의
               `n-300` 은 5:1 로 충족한다 — 흰 바탕에서 쓰던 `n-400` 은 여기서 2:1 로 떨어진다.
