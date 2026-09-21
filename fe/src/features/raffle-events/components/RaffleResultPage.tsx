@@ -198,7 +198,7 @@ function ResultBody({ result }: { result: RaffleResult }) {
           라고 쓰면 근거 없는 단정이 된다.
         */}
         <p
-          className={`mt-1 break-keep text-body-sm text-n-400 ${result.myResult === null ? 'pr-24' : ''}`}
+          className={`mt-1 break-keep wrap-anywhere text-body-sm text-n-400 ${result.myResult === null ? 'pr-24' : ''}`}
         >
           상품 <span className="font-medium text-n-500">{result.prize.name}</span> · 당첨{' '}
           <span className="text-metric-sm tabular-nums text-navy">{result.totalWinners}</span>명
