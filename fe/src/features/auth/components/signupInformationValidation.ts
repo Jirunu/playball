@@ -58,6 +58,71 @@ function topLevelDomain(email: string): string {
   return email.slice(email.lastIndexOf('.') + 1).toLowerCase()
 }
 
+/*
+  🔴 **운영 주체를 사칭하는 닉네임을 막는다** (S15P21A503-819).
+
+  닉네임은 다른 사용자에게 보이는 **유일한 이름**이다. 예측 목록·댓글·당첨자에 그대로
+  찍히므로 `운영자` 라는 이름이 남긴 글은 운영진의 말처럼 읽힌다.
+
+  ⚠️ **화면 정책이지 도메인 제약이 아니다** — `NICKNAME_MAX_LENGTH` 와 같은 성격이다.
+  BE 의 가입 DTO 는 `@Length(1, 50)` 뿐이라 금칙어라는 개념 자체가 없다
+  (`be/src/modules/auth/dto/sign-up.request.dto.ts`). API 를 직접 부르면 `admin` 계정이
+  여전히 만들어진다. 즉 이것은 **악의를 막는 장치가 아니라, 평범한 가입 흐름에서 그런
+  이름이 우연히 만들어지지 않게 하는 것**이다. 진짜 차단은 BE 에 같은 규칙이 있어야 한다.
+
+  목록에는 **운영 주체를 가리키는 말만** 담는다. 욕설 필터가 아니다.
+
+    admin · gm       티켓 지정
+    관리자 · 운영자   화면에서 실제로 운영진을 부르는 말
+    운영팀           쪽지를 보낼 때 더 자연스럽게 쓰인다
+    고객센터          정산·환불을 사칭할 때 가장 그럴듯한 이름
+
+  ⚠️ `administrator`·`superadmin` 같은 긴 말은 **넣지 않는다.** `NICKNAME_MAX_LENGTH`(8) 에
+  애초에 들어가지 않아 죽은 항목이 되고, 다음 사람이 목록의 기준을 오해한다.
+  `master`·`staff` 도 넣지 않는다 — 평범한 닉네임으로 흔히 쓰이고, 이 서비스 어디에서도
+  운영진을 그렇게 부르지 않는다.
+*/
+export const FORBIDDEN_NICKNAMES = new Set([
+  'admin',
+  'gm',
+  '관리자',
+  '운영자',
+  '운영팀',
+  '고객센터',
+])
+
+/*
+  🔴 **포함 검사가 아니라 "정규화 후 완전 일치" 다** (S15P21A503-819).
+
+  두 실패의 무게가 다르다.
+
+    정상 닉네임을 막음 — 그 사람은 **가입 자체를 못 한다.** 배포해야 풀린다
+    금칙어를 놓침     — 계정이 하나 생긴다. 운영에서 개별 조치할 수 있다
+
+  그래서 포함 검사를 쓰지 않는다. `gm` 을 포함으로 막으면 `gmail`·`gmarket`·`bigmac` 이
+  전부 막히고, `admin` 은 `admiral`·`badminton` 을 데려간다. 닉네임은 8자 상한이라 쓸 수
+  있는 이름의 풀이 이미 좁은데, 거기서 막히는 쪽은 **압도적으로 정상 사용자**다.
+
+  그렇다고 원문을 그대로 비교하지도 않는다. 문제의 본질은 **읽는 사람이 착각하는 것**이고
+  착각은 화면에 보이는 모양에서 일어난다. `_admin_`·`A D M I N`·`admin` 은 읽는 사람에게
+  같은 이름이므로, 비교하기 전에 소문자로 바꾸고 **영문자·숫자·한글이 아닌 글자를 버린다.**
+
+  ⚠️ **숫자는 버리지 않는다.** 버리면 `gm` 처럼 짧은 항목이 자석이 되어 `g1m`·`9g9m9` 가
+  전부 걸리고 무엇이 막힐지 예측할 수 없게 된다. 그리고 뒤에 붙은 숫자는 "같은 이름의 또
+  다른 사람"을 뜻하는 흔한 관행이다 (`yebin1`).
+
+  놓치는 것을 알고 넘긴다 — `admin1`·`4dmin`·`ädmin` 은 통과한다. 위에 적은 대로 이 검사는
+  완결된 방어가 아니다. 그런 닉네임이 실제로 나타나면 **목록에 한 줄 더하면 된다.**
+*/
+function normalizeNickname(value: string): string {
+  return value.toLowerCase().replace(/[^0-9a-z가-힣]/g, '')
+}
+
+/** 내 정보 수정(S15P21A503-820)이 같은 판정을 쓰도록 export 한다. */
+export function isForbiddenNickname(nickname: string): boolean {
+  return FORBIDDEN_NICKNAMES.has(normalizeNickname(nickname))
+}
+
 const ENGLISH_LETTER_PATTERN = /[A-Za-z]/
 const NUMBER_PATTERN = /[0-9]/
 
@@ -114,6 +179,9 @@ export function validateSignupInformation(values: SignupInformationDraft): Signu
   if (!values.nickname.trim()) errors.nickname = '닉네임을 입력해 주세요.'
   else if (values.nickname.length > NICKNAME_MAX_LENGTH) {
     errors.nickname = `닉네임은 ${NICKNAME_MAX_LENGTH}자 이내여야 해요.`
+  } else if (isForbiddenNickname(values.nickname)) {
+    // 왜 막혔는지 말한다. "사용할 수 없는 닉네임" 만으로는 무엇을 고쳐야 할지 모른다.
+    errors.nickname = '운영자로 오해할 수 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.'
   }
 
   if (!values.email.trim()) errors.email = '이메일을 입력해 주세요.'
