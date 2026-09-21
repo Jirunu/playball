@@ -15,6 +15,7 @@ import type { BettingEvent, BettingEventPage } from '@/features/betting-events/m
  * |---|---|
  * | `status` | 뱃지·참여 가능 여부가 바뀐다 |
  * | `participantCount` | 카드 아래 줄에 숫자로 보인다 |
+ * | `commentCount` | 그 옆에 숫자로 보인다 (S15P21A503-810) |
  * | 선택지별 `poolShareBp` | 비율 바의 폭 |
  * | 선택지별 `oddsBp` | 배당 숫자 |
  * | 선택지별 `pool` | 상세의 금액. 목록 타입에는 없어 있을 때만 읽는다 |
@@ -41,7 +42,14 @@ export function eventDisplayKey(event: BettingEvent): string {
     })
     .join(',')
 
-  return `${event.id}|${event.status}|${String(event.participantCount ?? '')}|${options}`
+  /*
+    🔴 **댓글 수를 빠뜨리면 댓글이 달려도 카드가 안 바뀐다** (S15P21A503-810). 폴링이 새
+    수를 받아 와도 지문이 같아 `setState` 를 건너뛰므로, 지분이나 참여 인원이 함께 움직일
+    때까지 옛 수가 남는다.
+  */
+  const counts = `${String(event.participantCount ?? '')}/${String(event.commentCount ?? '')}`
+
+  return `${event.id}|${event.status}|${counts}|${options}`
 }
 
 /**

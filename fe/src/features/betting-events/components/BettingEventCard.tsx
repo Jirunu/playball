@@ -727,10 +727,29 @@ export default function BettingEventCard({
         늘지 않고, 마감이 가장 마지막에 읽힌다.
       */}
       <div className="mt-2 flex items-baseline justify-between gap-3 text-body-sm">
+        {/*
+          왼쪽은 집계 수 두 개다 (S15P21A503-810 에서 댓글이 붙었다).
+
+          🔴 **세는 대상이 서로 다르다** — 참여는 사람 수, 댓글은 글 수다. 한 사람이 열 번
+          쓰면 `참여 1명 · 댓글 10개` 가 정상이다.
+
+          🔴 **모르는 값은 그 조각만 뺀다.** `0` 으로 꾸미지 않는다 — 관리자 목록 응답에는
+          댓글 칸이 아예 없고, 그때 `댓글 0개` 를 그리면 **없는 사실을 단언**하게 된다.
+          서버가 주는 `0` 은 "댓글이 없다" 라 그대로 그리는 것이 맞다.
+
+          가운뎃점은 두 조각이 다 있을 때만 들어간다. 한쪽만 있으면 줄 끝에 점이 남는다.
+        */}
         <p className="tabular-nums text-n-400">
-          {event.participantCount === undefined
-            ? null
-            : `참여 ${event.participantCount.toLocaleString('ko-KR')}명`}
+          {[
+            event.participantCount === undefined
+              ? null
+              : `참여 ${event.participantCount.toLocaleString('ko-KR')}명`,
+            event.commentCount === undefined
+              ? null
+              : `댓글 ${event.commentCount.toLocaleString('ko-KR')}개`,
+          ]
+            .filter((part) => part !== null)
+            .join(' · ')}
         </p>
         {/*
           🔴 **`showCloseTimes` 가 켜지면 이 줄을 아예 안 그린다** (S15P21A503-791).

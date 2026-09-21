@@ -12,6 +12,7 @@ import {
   buildMockEventTitle,
   mockBetPlaced,
   mockOptionOdds,
+  mockCommentCount,
   mockParticipantCount,
   mockPastGameDate,
   mockVenue,
@@ -142,6 +143,8 @@ function withDerived({ gameStatus, ...event }: MockEventSeed): unknown {
   return {
     ...event,
     participantCount: mockParticipantCount(event.id),
+    // 댓글 수 (S15P21A503-810). 번호에서 만든다 — 근거는 `mockCommentCount` 주석에 있다.
+    commentCount: mockCommentCount(event.id),
     // 내 참여 여부 (S15P21A503-579). 씨앗 파일이 bets 목업과 같은 범위를 들고 있다.
     myBetPlaced: mockBetPlaced(event.id),
     game: gameStatus === null ? null : mockGame(event, homeTeam, awayTeam, gameStatus),

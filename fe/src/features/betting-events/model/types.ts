@@ -115,9 +115,7 @@ export type CancelBettingEventResponse = {
  * `CLOSED` 자체가 생기지 않으므로 거기서는 예전 규칙이 여전히 맞다. **실서버 응답에서는
  * 폴백이 돌지 않는다** — `adminBettingEventsApi` 의 파서가 이 칸을 필수로 검사한다.
  */
-export function canSettleBettingEvent(
-  event: Pick<BettingEvent, 'status' | 'settleable'>,
-): boolean {
+export function canSettleBettingEvent(event: Pick<BettingEvent, 'status' | 'settleable'>): boolean {
   return event.settleable ?? event.status === 'CLOSED'
 }
 
@@ -280,6 +278,22 @@ export type BettingEvent = {
    * 풀은 크고 인원은 하나다.
    */
   participantCount?: number
+  /**
+   * 이 이벤트에 달린 댓글 수 (S15P21A503-809 에서 서버가 주기 시작했다).
+   *
+   * 🔴 **바로 위 `participantCount` 와 세는 대상이 다르다.** 이쪽은 **사람 수가 아니라 글
+   * 수**다 — 한 사람이 열 번 쓰면 `10` 이다.
+   *
+   * **지워진 댓글은 빼고 센다**(`deletedAt IS NULL`). `GET .../comments` 의 `totalCount` 와
+   * 같은 기준이고 같은 값이다.
+   *
+   * ⚠️ **댓글 목록 `items` 의 길이와는 다르다.** 그쪽은 지워진 댓글도 묘비로 싣는다
+   * (S15P21A503-743). 둘이 다른 것이 정상이다.
+   *
+   * 서버는 `0` 을 주지 `null` 을 주지 않는다. 여기서 optional 인 것은 **이 칸이 없던 시절의
+   * 응답**과 관리자 목록 때문이다 — 그쪽 응답에는 이 칸이 없다.
+   */
+  commentCount?: number
   /**
    * 조회자가 이 이벤트에 이미 걸었는지 (S15P21A503-554 에서 서버가 주기 시작했다).
    *
