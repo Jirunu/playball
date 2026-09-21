@@ -1012,11 +1012,26 @@ describe('BettingEventsService.listEvents', () => {
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: 40,
         take: 20,
       }),
     );
+  });
+
+  /**
+   * 🔴 동률 키가 없으면 쪽 경계에서 카드가 중복·누락된다 (S15P21A503-600).
+   *
+   * 한 인덱서 틱이 한 트랜잭션이라 그 틱이 만든 행들의 `createdAt` 은 **밀리초까지 같다.**
+   * 하루치 경기가 통째로 동률이므로, 유일한 칸을 2차 키로 주지 않으면 쪽마다 순서가 달라진다.
+   */
+  it('등록 최신순의 2차 키는 id 내림차순이다', async () => {
+    const { service, findMany } = createService();
+
+    await service.listEvents(null, { sort: 'createdAt' });
+
+    const [args] = findMany.mock.calls[0] as [{ orderBy: unknown }];
+    expect(args.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 
   it('기본값은 page 1 · size 20 이다', async () => {
@@ -1970,7 +1985,9 @@ describe('BettingEventsService.listEvents', () => {
 
       expect(findMany).toHaveBeenCalledTimes(1);
       expect(findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+        expect.objectContaining({
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        }),
       );
       expect(transaction).not.toHaveBeenCalled();
     });
