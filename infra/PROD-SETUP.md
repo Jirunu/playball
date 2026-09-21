@@ -150,7 +150,7 @@ AI_BASE_URL=http://ai:8000
 ```
 
 **각 값이 어디서 왔나.** 값을 옮겨 적을 때 원본을 확인한다 — 특히 주소 두 개는 눈으로
-베끼지 말고 [`contracts/deployments/80002.json`](../contracts/deployments/80002.json) 에서 복사한다.
+베끼지 말고 [`contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) 에서 복사한다.
 
 | 키 | 값의 출처 | 근거 |
 |---|---|---|
@@ -161,7 +161,7 @@ AI_BASE_URL=http://ai:8000
 | `CHAIN_ADAPTER` | `rpc` — prod 가 체인에 쓰는 유일한 환경 | `env.schema.ts:26` (기본값 없음) · [`CI-CD.md`](./CI-CD.md) §11 |
 | `CHAIN_ID` | `80002` | [`../be/.env.example`](../be/.env.example) 맨 아래 Amoy 절 |
 | `CHAIN_RPC_URL` | **Alchemy Amoy 엔드포인트.** 대시보드에서 복사한다 — 🔴 **URL 에 API 키가 들어 있어 저장소에 실제 값이 없다.** publicnode 를 쓰지 않는다 | 아래 "RPC 는 아카이브 노드여야 한다" (S15P21A503-578 실환경 확인) |
-| `CHAIN_MARKET_ADDRESS` | `contracts.PredictionMarket.address` | [`contracts/deployments/80002.json`](../contracts/deployments/80002.json) |
+| `CHAIN_MARKET_ADDRESS` | `contracts.PredictionMarket.address` | [`contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) |
 | `CHAIN_POINT_TOKEN_ADDRESS` | `contracts.PointToken.address` | 같은 파일. **마켓 주소와 달라야 한다** (`env.schema.ts:363-374`) |
 | `CHAIN_ADMIN_PRIVATE_KEY` | **`dev.env` 에서 복사** (1-4) | 컨트랙트 생성자가 고정했고 setter 가 없다 |
 | `CHAIN_RELAYER_PRIVATE_KEY` | **`dev.env` 에서 복사** (1-4) | 같은 근거. 관리자 키와 **달라야 한다** (`env.schema.ts:384-395`) |
@@ -252,7 +252,7 @@ prod DB 는 비어 있고 과거 `EventCreated` 는 대응하는 대기 줄이 �
 
 prod 는 dev 와 **같은 Amoy 배포를 공유한다.** `PredictionMarket` 은 생성자에서 `admin` 과
 `relayer` 를 고정하고 **그 둘을 바꾸는 setter 가 없다**
-([`contracts/deployments/80002.json`](../contracts/deployments/80002.json) 의 ABI —
+([`contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) 의 ABI —
 `admin` · `relayer` 는 `view` 함수뿐이다). 다른 키를 넣으면 컨트랙트가 `NotAdmin` ·
 `NotRelayer` 로 되돌려 이벤트 생성도 정산도 되지 않는다.
 

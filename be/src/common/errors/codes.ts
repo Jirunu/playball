@@ -562,6 +562,21 @@ export const ERROR_CODES = {
    * `details` 에 `inFlight`·`maxInFlight` 를 실어 화면이 숫자를 지어내지 않게 한다.
    */
   NFT_GENERATION_BUSY: 'NFT_GENERATION_BUSY',
+  /**
+   * 프로필 사진으로 걸려는 CID 가 그 사용자의 카드가 아님 (422). S15P21A503-832.
+   *
+   * 🔴 **이 검사가 없으면 남의 카드를 자기 프로필로 걸 수 있다.** CID 는 공개망 주소라
+   * 남의 것을 알아내는 데 아무 권한도 필요 없다 — 카드 화면에 그대로 보인다.
+   *
+   * ⚠️ `VALIDATION_FAILED`(400)와 갈라 둔다. 저쪽은 **모양** 위반(전역 `ValidationPipe`
+   * 가 내는 것)이고 이쪽은 모양은 멀쩡한데 **뜻이 틀린** 거절이다. 성격이 같은 것은
+   * `NFT_MINT_TEAM_REQUIRED`(422) · `NFT_MINT_INSUFFICIENT_MILEAGE`(422)다.
+   *
+   * **이미 지워진 카드도 여기로 온다.** 환불(S15P21A503-762)이 `nft_mints.imageCid` 를
+   * 비우므로, 설정 요청과 환불이 겹치면 진 쪽이 이 코드를 받는다
+   * (`users.service.ts` 의 `updateWithOwnedImage`).
+   */
+  PROFILE_IMAGE_NOT_OWNED: 'PROFILE_IMAGE_NOT_OWNED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

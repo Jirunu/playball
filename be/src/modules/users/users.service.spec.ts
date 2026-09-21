@@ -24,6 +24,9 @@ const ROW = {
   address: '서울특별시 강남구 테헤란로 212',
   email: 'user06@example.com',
   phone: '010-1234-5678',
+  // 프로필 사진 미설정 (S15P21A503-832). 값이 있는 쪽은 실 DB 통합이 맡는다
+  // (`be/test/profile-image.integration-spec.ts`).
+  profileImageCid: null,
   softBalance: 0n,
   hardBalance: 12000n,
   softReserved: 0n,
@@ -69,7 +72,7 @@ function createService(
 }
 
 describe('UsersService.getMyProfile', () => {
-  it('토큰의 유저 하나만 조회하고 열 필드를 돌려준다', async () => {
+  it('토큰의 유저 하나만 조회하고 열한 필드를 돌려준다', async () => {
     const findUnique = jest.fn().mockResolvedValue(ROW);
 
     await expect(createService(findUnique).getMyProfile('7')).resolves.toEqual({
@@ -83,6 +86,7 @@ describe('UsersService.getMyProfile', () => {
       phone: '010-1234-5678',
       pointBalance: '12000',
       mileageBalance: '1200',
+      profileImageCid: null,
     });
   });
 
@@ -104,6 +108,7 @@ describe('UsersService.getMyProfile', () => {
         address: true,
         email: true,
         phone: true,
+        profileImageCid: true,
         softBalance: true,
         hardBalance: true,
         softReserved: true,
@@ -377,5 +382,122 @@ describe('UsersService.getMyBalance', () => {
       code: ERROR_CODES.UNAUTHORIZED,
       status: HttpStatus.UNAUTHORIZED,
     });
+  });
+});
+
+/**
+ * 프로필 사진 설정 (S15P21A503-832).
+ *
+ * ## 여기서만 볼 수 있는 것 — **호출 순서**
+ *
+ * 소유권 확인과 저장의 순서가 이 기능의 안전성 그 자체다. 확인을 먼저 하면 그 사이에
+ * 환불(S15P21A503-762)이 지나가 *"가리키는 카드가 없는 CID"* 가 남는다. 저장을 먼저 하면
+ * `users` 행 잠금이 두 트랜잭션을 줄 세운다 — 환불도 마일리지 환급으로 같은 행을 쓴다.
+ *
+ * 🔴 **그 순서는 코드를 읽어야만 보이고, 실 DB 검사는 "결과가 맞다" 까지만 말해 준다.**
+ * 그래서 순서를 여기서 못 박는다. 실제 잠금이 걸리는지는
+ * `be/test/profile-image.integration-spec.ts` 가 본다.
+ */
+describe('UsersService.updateMyProfile — 프로필 사진', () => {
+  const CID = 'bafkreiownedbyseven';
+
+  /**
+   * 트랜잭션 목. **호출 순서를 `calls` 에 기록한다** — 이 스펙의 존재 이유다.
+   *
+   * @param owned 소유권 조회가 행을 찾았는지
+   */
+  function createUpdateService(owned: boolean) {
+    const calls: string[] = [];
+
+    const update = jest.fn().mockImplementation(() => {
+      calls.push('update');
+      return Promise.resolve(ROW);
+    });
+    const findFirst = jest.fn().mockImplementation(() => {
+      calls.push('findFirst');
+      return Promise.resolve(owned ? { id: 1n } : null);
+    });
+
+    const tx = { user: { update }, nftMint: { findFirst } };
+    const prisma = {
+      user: { update },
+      $transaction: jest.fn((cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+    } as unknown as PrismaService;
+
+    return {
+      calls,
+      update,
+      findFirst,
+      service: new UsersService(prisma, createConfig()),
+    };
+  }
+
+  it('🔴 소유권 확인보다 저장이 **먼저**다', async () => {
+    const { service, calls } = createUpdateService(true);
+
+    await service.updateMyProfile('7', { profileImageCid: CID });
+
+    expect(calls).toEqual(['update', 'findFirst']);
+  });
+
+  it('그 사용자의 카드만 찾는다 — 상태는 보지 않는다', async () => {
+    const { service, findFirst } = createUpdateService(true);
+
+    await service.updateMyProfile('7', { profileImageCid: CID });
+
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { userId: 7n, imageCid: CID },
+      select: { id: true },
+    });
+  });
+
+  it('남의 카드면 422 PROFILE_IMAGE_NOT_OWNED 다', async () => {
+    const { service } = createUpdateService(false);
+
+    await expect(
+      service.updateMyProfile('7', { profileImageCid: CID }),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.PROFILE_IMAGE_NOT_OWNED,
+      status: HttpStatus.UNPROCESSABLE_ENTITY,
+    });
+  });
+
+  // 지우는 데 확인할 것이 없다. 조회를 한 번 더 하면 해제가 카드 유무에 묶인다 —
+  // 환불로 카드가 사라진 사용자가 프로필을 못 내리게 된다.
+  it('해제(`null`)는 소유권을 조회하지 않는다', async () => {
+    const { service, findFirst } = createUpdateService(true);
+
+    await service.updateMyProfile('7', { profileImageCid: null });
+
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  // 트랜잭션은 소유권 확인이 필요할 때만 연다. 연락처 수정이 그 비용을 물 이유가 없다.
+  it('다른 칸만 보내면 트랜잭션을 열지 않는다', async () => {
+    const { service, findFirst } = createUpdateService(true);
+
+    await service.updateMyProfile('7', { phone: '010-9999-9999' });
+
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 🔴 **한 번의 `UPDATE` 여야 한다.** 프로필 사진만 따로 쓰면 거절될 때 다른 칸은 이미
+   * 바뀐 상태가 된다 — *"전화번호만 바뀌고 422 가 나가는"* 응답이다.
+   */
+  it('🔴 받은 칸을 한 번에 쓴다', async () => {
+    const { service, update } = createUpdateService(true);
+
+    await service.updateMyProfile('7', {
+      profileImageCid: CID,
+      phone: '010-9999-9999',
+    });
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 7n },
+        data: { profileImageCid: CID, phone: '010-9999-9999' },
+      }),
+    );
   });
 });

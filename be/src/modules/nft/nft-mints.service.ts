@@ -301,6 +301,15 @@ export class NftMintsService {
    * `updateMany` 의 `where` 에 `status`·`imageCid` 를 실어 **낙관적 잠금**으로 쓴다. 조건이
    * 안 맞으면 0행이고, 그때 트랜잭션을 통째로 되감아 환불도 일어나지 않는다.
    *
+   * ## 프로필 사진도 함께 내린다 (S15P21A503-832)
+   *
+   * 되돌린 카드를 프로필 사진으로 걸어 둔 상태였다면 `users.profileImageCid` 도 비운다.
+   * 안 그러면 **핀이 떨어져 게이트웨이가 404 를 주는 CID** 가 프로필에 남는다 — 화면은
+   * 조용히 기본 동그라미로 되돌리므로 사용자에게는 안 보이고, 값만 거짓인 채로 굳는다.
+   *
+   * 🔴 **판정은 한 글자도 바뀌지 않았다.** 위 `where` 는 그대로이고, 정리는 *"되돌리기로
+   * 이미 결정된 뒤"* 에만 실행된다.
+   *
    * @param mintId 되돌릴 발행 행
    * @param options `requireUnsigned` 면 **서명이 아직 없는 행만** 되돌린다 (유기 행 회수용)
    * @returns 실제로 되돌렸으면 true. 조건이 안 맞아 건너뛰었으면 false
@@ -309,14 +318,16 @@ export class NftMintsService {
     mintId: bigint,
     options: { requireUnsigned?: boolean } = {},
   ): Promise<boolean> {
-    // 🔴 `pinataFileId` 를 **비우기 전에** 읽어 둔다. 트랜잭션 안에서 지우면 그 뒤의
-    //    `remove` 가 부를 인자를 잃는다 — CID 로는 Pinata 파일을 지울 수 없다.
+    // 🔴 `pinataFileId` 와 `imageCid` 를 **비우기 전에** 읽어 둔다. 트랜잭션 안에서 지우면
+    //    그 뒤의 `remove` 가 부를 인자를 잃고(CID 로는 Pinata 파일을 지울 수 없다),
+    //    프로필 사진 정리도 무엇을 지울지 모르게 된다.
     const row = await this.prisma.nftMint.findUnique({
       where: { id: mintId },
       select: {
         userId: true,
         spentMileage: true,
         pinataFileId: true,
+        imageCid: true,
         status: true,
       },
     });
@@ -356,9 +367,29 @@ export class NftMintsService {
 
       if (moved.count === 0) return false;
 
+      // ⚠️ **이 `UPDATE` 가 프로필 사진 설정과의 경합도 막고 있다** (S15P21A503-832).
+      // `users.service.ts` 의 `updateWithOwnedImage` 가 *"우리도 같은 `users` 행을 쓰니
+      // 행 잠금에서 줄을 선다"* 에 기대어 서 있다. 환급을 다른 방식으로 바꾸면(예: 원장
+      // 테이블로 옮기기) **그쪽 방어가 조용히 사라진다** — 그때는 그 파일도 함께 고친다.
       await tx.user.update({
         where: { id: row.userId },
         data: { mileageBalance: { increment: refund } },
+      });
+
+      // 지워진 카드를 프로필 사진으로 걸어 둔 상태였다면 함께 내린다 (S15P21A503-832).
+      //
+      // 🔴 **트랜잭션 밖으로 빼면 자가 치유가 안 된다.** `imageCid` 는 이미 비워져 다음
+      // 틱이 이 행을 다시 집지 않으므로, 밖에서 실패하면 **가리키는 카드가 없는 CID** 가
+      // 영구히 남는다. `unpin` 을 밖에 둔 것과 다른 판단인데, 저쪽은 실패해도 Pinata
+      // 한도 관리 문제일 뿐이고 이쪽은 사용자에게 보이는 값이다.
+      //
+      // `where` 에 `profileImageCid` 를 싣는 것은 **다른 카드를 걸어 둔 프로필을 지우지
+      // 않기 위해서**다. 조건이 없으면 이 코드가 "환불이면 프로필을 무조건 지운다" 가 된다.
+      // `update` 가 아니라 `updateMany` 인 것은 **0행이 정상이기 때문**이다 — 프로필로
+      // 안 걸어 둔 사용자가 대부분이고, `update` 는 그때 `P2025` 로 환불을 통째로 깬다.
+      await tx.user.updateMany({
+        where: { id: row.userId, profileImageCid: row.imageCid },
+        data: { profileImageCid: null },
       });
 
       return true;

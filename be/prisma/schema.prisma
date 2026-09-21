@@ -1,4 +1,4 @@
-// ERD v4.3 — 15테이블 + 기구축 원장 2테이블 (chain_events · indexer_cursors)
+// ERD v4.3 — 19테이블 + 기구축 원장 2테이블 (chain_events · indexer_cursors)
 //
 // 설계 정본: ERD v4.3 및 상태머신 규칙 최우선 (docs/design_priority.md 참조)
 // 세대 간 설계 상충 시 본 스키마와 @app/shared 정의가 최우선 단일 진실 공급원(SSOT)이다.
@@ -151,6 +151,19 @@ model User {
   address        String? @db.VarChar(255)
   email          String @db.VarChar(100)
   phone          String @db.VarChar(20)
+
+  // 프로필 사진으로 쓰기로 한 **카드 이미지의 CID** (S15P21A503-832). NULL = 안 씀.
+  //
+  // 🔴 **URL 이 아니라 CID 다.** `https://gateway.pinata.cloud/ipfs/<cid>` 를 넣으면
+  // 게이트웨이를 바꿀 때 저장된 모든 행을 마이그레이션해야 한다 — `pinata_integration.md`
+  // §6 이 컨트랙트에 대해 경고한 것과 같은 함정이다. 열람 URL 조립은 화면 몫이다
+  // (`fe/src/features/nft-cards/lib/ipfsGateway.ts`).
+  //
+  // ⚠️ **`nft_mints.imageCid` 의 사본이고 FK 가 아니다.** 그쪽은 유니크 키가 아니라
+  // (부분 유니크는 `userId` 축이다) DB 가 지켜 줄 수 없다. 대신 두 곳이 지킨다 —
+  // 쓰기 시점 소유권 검사(`users.service.ts`)와 환불 시 정리(`nft-mints.service.ts` 의
+  // `revert`). 둘 중 하나가 빠지면 **가리키는 대상이 없는 CID** 가 남는다.
+  profileImageCid String? @db.VarChar(100)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)

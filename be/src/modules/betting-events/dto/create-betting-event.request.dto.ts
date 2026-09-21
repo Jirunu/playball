@@ -30,7 +30,7 @@ export class CreateBettingEventRequestDto {
   @ApiProperty({
     description:
       '이벤트 제목. **메타데이터 해시에 들어가 생성 후 변경할 수 없다.**',
-    example: '9/5 두산 베어스 vs LG 트윈스',
+    example: '두산 vs LG',
   })
   @IsString()
   @Length(1, 200)
@@ -47,8 +47,10 @@ export class CreateBettingEventRequestDto {
 
   @ApiProperty({
     description:
-      '선택지 라벨. 배열 순서가 곧 optionIndex(0부터)이며 메타데이터 해시에 포함된다.',
-    example: ['두산 베어스', 'LG 트윈스'],
+      '선택지 라벨. 배열 순서가 곧 optionIndex(0부터)이며 메타데이터 해시에 포함된다. ' +
+      '**팀명은 축약명으로 넣는다** — 화면 구단색과 AI 의 팀 식별이 이 값을 열쇠로 쓰고, ' +
+      '경기 수집 워커가 만드는 이벤트도 축약명이라 정식명을 섞으면 두 형식이 공존한다 (ADR-0013).',
+    example: ['두산', 'LG'],
     type: [String],
   })
   @IsArray()

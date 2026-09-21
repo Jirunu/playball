@@ -94,6 +94,54 @@
 - 🔴 **이 스키마의 첫 소프트 삭제다.** `deletedAt` 을 보는 방식이 조회마다 다르다 — 목록·댓글 수는 `IS NULL` 로 거르고 **폴링의 `deletedIds` 만 거르지 않는다.** 거기서 걸러 버리면 삭제 반영이 **조용히** 멈춘다. 그래서 조회를 `comments.service.ts` 한 곳으로 묶는다.
 - **레이트리밋이 조회와 작성으로 갈린다** — 화면이 1초마다 폴링하므로 조회 상한(`THROTTLE_COMMENT_POLL_LIMIT`)이 기본 묶음보다 넉넉하다. 추적 단위가 **IP** 라 같은 회선을 여럿이 쓰면 올려야 한다.
 
+### 7. `bets` (베팅 접수)
+
+- **책임**: 예상 수령액 견적, EIP-712 `PlaceBet` 서명 재료 발급, 서명 검증 후 접수. **전송은 하지 않는다** — 배치로 묶어 보내는 것은 `relayer/` 다.
+- **주요 엔드포인트**:
+  - `GET /api/v1/bets/quotes`: 예상 수령액 견적. **접수와 같은 판정이라 여기서 통과한 금액은 접수에서도 통과한다.** 참가할 수 없는 판이면 견적도 내지 않는다
+  - `POST /api/v1/bets/intents`: 서명 재료 발급. **DB 에 아무것도 쓰지 않는다**
+  - `POST /api/v1/bets`: 접수 (**201**). 잔액을 **예약**하고(총액은 그대로) 체인의 결말을 기다린다. 동시 요청 중 뒤늦은 쪽은 409 — 예약이 조건부 갱신이라 이중 통과가 없다
+- **모듈 경계**: `bets.module.ts` 는 **체인 포트 모듈을 import 하지 않는다.** 이것이 `claims` 를 따로 둔 이유다(위 3번).
+
+### 8. `point-transactions` (충전 · 인출)
+
+- **책임**: 모킹 PG 충전과 온체인 소각 인출, 그리고 그 원장 조회.
+- **주요 엔드포인트**:
+  - `POST /api/v1/point-transactions/charges`: 충전 (**201**). **거절도 201 이다** — 원장 줄이 `FAILED` 로 만들어지고 구분은 `status` 가 한다. 같은 `paymentId` 재요청은 409
+  - `GET /api/v1/point-transactions/charges/:id`: 충전 건 조회. 확정 폴링용
+  - `POST /api/v1/point-transactions/withdrawals/intents`: EIP-712 `Withdraw` 문서 발급. **프론트가 채워 넣을 값이 없다**
+  - `POST /api/v1/point-transactions/withdrawals`: 인출 접수. 배치를 거치지 않고 그 자리에서 `withdrawFor` 를 전송한다
+  - `GET /api/v1/users/:userId/point-transactions` · `GET /api/v1/users/:userId/withdrawals` · `GET /api/v1/users/:userId/withdrawals/:id`: 원장 조회 3종
+- 🔴 **충전은 Soft 선지급이다** (ADR-0009). 결제 검증 직후 선지급한 포인트로는 **베팅만 되고 인출은 안 된다** — 체인에 없는 토큰은 소각할 수 없다.
+
+### 9. `raffle-events` (응모 이벤트 · 추첨)
+
+- **책임**: 마일리지로 참여하는 응모 이벤트의 조회·투입·추첨. **전면 오프체인**이라 체인 지연 구간이 없다.
+- **주요 엔드포인트**:
+  - `GET /api/v1/raffle-events` · `GET /api/v1/raffle-events/:id`: 목록·상세 (**공개**). 목록 항목과 상세가 **같은 모양**이다. ⚠️ 비로그인은 200 이지만 **토큰을 보낸다면 유효해야 한다**(`@OptionalAuth`)
+  - `GET /api/v1/raffle-events/:id/result`: 추첨 결과. 당첨자 명단과 **사후 재현 검증용 감사 로그**(`randomValue`·`formula`·`drawnAt`). 추첨 전이면 409
+  - `POST /api/v1/raffle-events/:id/entries`: 응모 투입. **차감과 적립이 한 트랜잭션이라 응답 시점에 이미 확정돼 있다.** 같은 `requestId` 재요청은 이중 차감 없이 앞선 결과를 돌려준다
+  - `POST /api/v1/admin/raffle-events` · `POST /api/v1/admin/raffle-events/:id/draw`: 등록·추첨 실행. 체인을 거치지 않으므로 **접수증이 아니라 완성된 이벤트가 즉시 응답에 실린다**
+  - `GET /api/v1/users/:userId/entries`: 내 응모 이력. **`isWinner` 는 3값이다** — 추첨 전에는 `false` 가 아니라 `null`
+- 🔴 **차감 원장을 두지 않는다** (ADR-0008). `entryPrice` 불변성으로 역산한다.
+
+### 10. `nft` (카드 NFT 발행)
+
+- **책임**: 사진 업로드 → 외부 GPU 생성 → 사용자 결정 → IPFS 핀 + 마일리지 차감 → 서명 접수까지. **체인 전송은 워커가 한다.**
+- **주요 엔드포인트** (전부 `/api/v1/users/:userId/nft-mints` 하위):
+  - `POST /`: 발행 시작 (**201**). 사진을 GPU 에 넘기고 행을 `GENERATING` 으로 만든다. ⚠️ **응답이 왔다고 이미지가 만들어진 것이 아니다**
+  - `GET /status`: 내 발행 현재 상태. **이력이 없어도 200** 이고 그때 `status` 가 `null` 이다 — 상태값이 아니라 행이 없다는 뜻이다
+  - `GET /:mintId/generated-image`: 생성 결과를 **data URI** 로. 결정 대기 구간 전용
+  - `POST /:mintId/mint`: 🔴 **되돌릴 수 없는 지점.** IPFS 핀과 마일리지 차감이 한 트랜잭션이고, 1인 1회를 강제하는 것은 **DB 의 부분 유니크 인덱스**다 (ADR-0016)
+  - `POST /:mintId/signature`: EIP-712 `MintCard` 서명 접수 (**200**). **이 호출이 성공해야 체인 전송이 시작된다**
+- 🔴 **결정 시간을 넘기면 생성 결과가 폐기된다**(`EXPIRED`). 배치가 그 판정을 한다.
+
+### 11. `kbo-games` (경기 수집 · 이벤트 자동 생성)
+
+- **책임**: AI 스크래퍼에서 경기 일정·결과를 받아 `kbo_games` 에 쌓고, 경기 시작 전에 베팅 이벤트를 자동으로 연다. **API 가 아니라 워커 모듈이다.**
+- **엔드포인트가 없다.** 바깥으로 여는 경로 없이 스케줄러만 돈다 — 수집 결과는 `betting-events` 의 응답에 `game` 으로 실려 나간다.
+- 🔴 **이 워커가 팀명이 시스템에 들어오는 유일한 입구다.** 선택지 라벨이 곧 온체인 메타데이터 해시의 입력이라, 표기가 틀린 채 이벤트가 열리면 **나중에 고칠 수 없다** (ADR-0013).
+
 ---
 
 ## 아키텍처 불변식 및 개발 규칙
@@ -108,4 +156,4 @@
    - 그러나 온체인 베팅 결과, 체인 이벤트 프로젝션, 블록체인 거래 원장 등 **체인 유래 데이터는 절대 모듈에서 직접 쓰지 않으며, 오직 `indexer/`만이 DB에 기록합니다.**
 
 3. **응답 봉투 표준 준수**
-   - 모든 컨트롤러는 `common/response/response.envelope.ts` 규약에 맞는 통일된 응답 구조(`{ success: true, data: ... }`)를 반환합니다.
+   - 모든 컨트롤러는 통일된 응답 구조(`{ success: true, data: ... }`)를 반환합니다. 봉투는 컨트롤러가 만드는 것이 아니라 `common/interceptors/response.interceptor.ts` 가 전역으로 씌우고, Swagger 쪽 선언은 `common/swagger/envelope.ts` 에 있습니다.

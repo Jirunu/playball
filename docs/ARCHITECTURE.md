@@ -191,6 +191,11 @@ be/src/
 | `GET` | `/api/v1/users/{userId}/point-transactions` | **필요** | 충전·인출 원장을 `direction` 을 실어 최신순으로. 화면의 "내역" 표 하나를 채우는 자리다. **네 축이 전부 선택이고 빠진 축은 "전체" 다.** 겹칠 수 없는 조합(`?status=PAID&direction=WITHDRAW` — `PAID` 는 충전에만 있다)은 **400 이 아니라 빈 목록**이다 |
 | `GET` | `/api/v1/users/{userId}/withdrawals` | **필요** | 인출 줄만 신청 최신순으로. **충전은 섞이지 않는다** — 두 방향은 상태 집합이 달라(`PAID` 는 충전, `BURNED` 는 인출) 한 목록에 담으면 화면이 모르는 값을 받는다. 위 원장 목록과 같은 줄을 다른 DTO 로 준다 — 의도된 중복이다. **확정 폴링에는 쓰지 않는다** |
 | `GET` | `/api/v1/users/{userId}/withdrawals/{id}` | **필요** | **인출 확정 폴링용.** 접수 API 가 소각 확정 전에 응답하므로 `status` 가 늘 `REQUESTED` 다 — 그 뒤를 알려면 같은 줄을 다시 읽어야 한다. **남의 줄을 가리키면 403 이 아니라 404** 다. `id` 가 연속된 정수라 존재 여부를 흘리지 않는다 |
+| `POST` | `/api/v1/users/{userId}/nft-mints` | **필요** | NFT 카드 **발행 시작** — 사진을 받아 그 자리에서 GPU 에 넘기고 행을 `GENERATING` 으로 만든다(201). ⚠️ **응답이 왔다고 이미지가 만들어진 것이 아니다** — 넘기는 것만 즉시 끝나고 생성은 워커가 받는다. 업로드 상한과 허용 형식은 Swagger 가 상수에서 만든다 (S15P21A503-758) |
+| `GET` | `/api/v1/users/{userId}/nft-mints/status` | **필요** | 내 발행의 **현재 상태**. 업로드 화면의 *"이미 발행했는가"* · 결정 화면의 *"남은 시간"* · 조회 화면의 `tokenId` 를 **같은 값 하나로** 답한다. **발행 이력이 없어도 200** 이고 그때 `status` 가 `null` 이다 — 상태값이 아니라 **행이 없다**는 뜻이라 `EXPIRED` 와 다르다 (S15P21A503-764) |
+| `GET` | `/api/v1/users/{userId}/nft-mints/{mintId}/generated-image` | **필요** | 생성 결과 이미지. **`<img src>` 에 그대로 넣는 data URI** 로 내려준다 — 바이너리가 아닌 것은 전역 응답 봉투 때문이다. **결정 대기 구간 전용**이다 |
+| `POST` | `/api/v1/users/{userId}/nft-mints/{mintId}/mint` | **필요** | 🔴 **되돌릴 수 없는 지점.** 이미지가 IPFS 에 영구히 올라가고 마일리지가 빠진다 — 부르기 전에 사용자 동의를 받는다. 업로드 → `imageCid` 기록(관문) → 차감이 **한 트랜잭션**이고, 1인 1회를 강제하는 것은 앱이 아니라 **DB 의 부분 유니크 인덱스**다. ⚠️ **여기서 체인 전송은 일어나지 않는다** (ADR-0016) |
+| `POST` | `/api/v1/users/{userId}/nft-mints/{mintId}/signature` | **필요** | 민팅 서명 제출 — **전송의 방아쇠**(200). 위가 준 `cid` 로 만든 EIP-712 `MintCard` 서명을 접수한다. **이 호출이 성공해야 체인 전송이 시작된다** — 관문을 지난 행이라도 서명이 없으면 워커가 집지 않는다. `owner`·`cid` 는 **서버가 채운다** (ADR-0015 §결정 4) |
 | `GET` | `/api/v1/betting-events` | 공개 | 이벤트 목록. 전 상태를 최신순으로 (`?page=1&size=20&status=OPEN`). **`status` 는 저장값이 아니라 조회 시점의 판정값** — 화면 마감이 지난 `OPEN` 은 `CLOSED` 로 나온다. 화면 마감(`displayClosesAt`)을 함께 내려준다 (S15P21A503-179) |
 | `GET` | `/api/v1/betting-events/{id}` | 공개 | 이벤트 상세. 목록 필드에 **선택지별 풀 · 풀 비율 · 현재 풀 기준 배당률**을 더한다. 풀은 접수(`QUEUED`)와 확정(`CONFIRMED`)의 합이라 **확정치가 아니라 추정치**다. ⚠️ **`oddsBp` 에 요청자의 베팅은 반영돼 있지 않다** — 걸면 배당이 내려간다. 예상 수령액은 이 응답으로 계산할 수 없고 `GET /bets/quotes` 가 낸다 |
 | `GET` | `/api/v1/betting-events/{id}/ai-availability` | **필요** | 이 이벤트에 KBO 경기가 붙어 있는지(`{ hasGame }`). 같은 사실이 상세 응답의 `game` 에도 있지만 **그 경로는 풀 집계에 선택지마다의 `eth_call` 까지 태우는 가장 무거운 읽기**라, 불리언 하나를 위해 여는 싼 경로다 — PK 조회 + `kbo_games.betting_event_id` 유니크 인덱스뿐이다 (S15P21A503-814). **부르는 쪽이 경기 상세 화면이 아니라 전역 챗봇 도크**다. 도크는 `App.tsx` 에 걸려 있어 상세가 받아 온 `game` 에 닿지 못한다(S15P21A503-799). 🔴 **화면 모드가 아니라 사실을 준다** — `mode: "free"\|"fixed"` 가 아니고 어느 창을 열지는 화면이 정한다. ⚠️ **경기가 없으면 404 가 아니라 `hasGame: false` 로 200** 이다(그것이 이 경로가 답하는 질문이다). 없는 `id` 와 `BIGINT` 범위를 넘는 `id` 는 상세와 같은 404 |
@@ -198,10 +203,13 @@ be/src/
 | `GET` | `/api/v1/betting-events/{id}/pregame-brief` | **필요** | 경기 사전 정보(순위·최근 5경기·상대전적·뉴스 요약). **만들지 않고 읽기만 한다** — 정오 수집 잡(S15P21A503-504)이 `ai_contents` 에 채워 둔 `PRE_INFO` 줄을 준다. 그래서 빠른 대신 **아직 안 만들어진 구간이 있다**. `generatedAt` 은 요청 시각이 아니라 정보를 만든 시각이라 화면이 **"N시간 전 기준"** 으로 쓴다. ⚠️ 여기 `winRate` 는 **승률**(`.533`)이고 중계 응답의 `winRate`(승리 확률 0~100)와 **뜻이 다르다**. ⚠️ `newsSummary` 만 값이 없어도 `null` 이 아니다(`"관련 뉴스 없음"`). 경기 연결이 없거나 아직 안 채워졌으면 **둘 다** 404 `PREGAME_BRIEF_NOT_READY`(화면은 그 영역만 접는다) |
 | `POST` | `/api/v1/betting-events/{id}/ai-questions` | **필요** | 경기 정보 질의응답. **요청 본문은 `question` 하나다** — 맥락을 잇는 키는 **BE 가 `사용자:이벤트` 로 만든다**(S15P21A503-674). 프론트가 보낼 값이 없고 `sessionId` 를 실어 보내면 400 이다. **서버에 아무것도 저장하지 않는다.** ⚠️ 키가 고정이라 **새로고침해도 맥락이 이어지고** 초기화 수단은 AI 의 유휴 세션 TTL 뿐이다. 다른 경기로 가면 이어지지 않는다. **승패 예측·확률 단정·추천은 생성되지 않는다** — 유도성 질문·욕설·300자 초과는 **400 이 아니라 200 + 정형 문구**이고 `isGuardrailTriggered` 가 `true` 다. ⚠️ **느리다** — 보통 5초 안팎, 서버 타임아웃 15초(`AI_TIMEOUT_MS`)라 화면은 로딩을 보여야 한다. AI 호출 실패는 502 `AI_UNAVAILABLE`(재시도 가능) |
 | `GET` | `/api/v1/betting-events/{id}/result-summary` | **필요** | 경기 종료 후 복기. **만들지 않고 읽기만 한다** — 수집 워커(S15P21A503-494)가 **경기 다음 날 자정**에 어제 끝난 경기를 일괄로 채워 둔 `ai_contents` 의 `RESULT_SUMMARY` 줄을 준다. `summary` 는 **3~5문장 한 문단**이고 구조가 없어 화면이 문단 그대로 쓴다. `generatedAt` 은 요청 시각이 아니라 요약을 만든 시각이다. ⚠️ **정산 여부를 보지 않는다** — 요약은 예측·정산과 무관한 사실 정보라 `SETTLED` 가 아닌 이벤트에도 붙는다. ⚠️ 응답의 식별자가 **`eventId`** 라 사전 정보의 `gameId` 와 **키가 다르다**(요약은 경기가 아니라 이벤트마다 하나다). 경기가 끝나지 않았거나 · 경기 연결이 없거나 · 자정 생성이 아직 안 돌았으면 404 `RESULT_SUMMARY_NOT_READY`(상세는 그대로 두고 요약 영역만 접는다). 🔴 **생성에 실패한 요약은 저장되지 않고 재시도도 없어** 그 경기는 계속 404 다 |
+| `GET` | `/api/v1/betting-events/{eventId}/comments` | 공개 | 댓글 목록. **한 라우트가 세 모드를 겸하고 `after`/`before` 의 유무만으로 갈린다** — 없으면 최초 진입, `after` 면 폴링(지워진 id 를 `deletedIds` 로 함께 준다), `before` 면 이전 댓글 더 보기. 🔴 **`page`/`size` 페이지네이션이 아니다** — 새 항목이 앞에 꽂히는 목록이라 offset 이 어긋나서 **id 커서**를 쓴다(`api_convention` §7 의 유일한 예외). ⚠️ **지워진 댓글도 묘비로 실린다**(`deleted: true`·`body: ""`) — 빼면 읽던 자리가 밀린다 (S15P21A503-723 · -743) |
+| `POST` | `/api/v1/betting-events/{eventId}/comments` | **필요** | 댓글 작성(201). 부적절한 표현은 **400 `COMMENT_PROFANITY_DETECTED`** 이고 저장되지 않는다. 조회와 작성의 **레이트리밋이 갈린다** — 화면이 1초마다 폴링하므로 조회 상한이 넉넉하고, 추적 단위가 **IP** 라 같은 회선을 여럿이 쓰면 올려야 한다 |
+| `DELETE` | `/api/v1/comments/{commentId}` | **필요** | 내 댓글 삭제(204). **소프트 삭제**라 행은 남고 `deletedAt` 만 찍힌다. **이벤트 하위가 아니라 최상위인 이유**는 댓글 id 가 전역 유일해서 경로에 `eventId` 를 끼워도 검증에 쓰이지 않는 장식이 되기 때문이다 — 베팅·수령이 최상위로 나간 것과 같은 판단이다 |
 | `GET` | `/api/v1/chatbot/questions` | **필요** | 챗봇 **고정 질문 목록**. 경기 상세 **밖** 화면에서 쓴다 — 그쪽은 자유 입력이 없고 버튼으로 된 질문만 누른다(`fe/docs/chatbot-screen-modes.md` §2). **라벨만 준다**(`{ id, label }`) — 답변은 사용자·시각에 따라 달라져 목록에 미리 담을 수 없다. **배열 순서가 곧 화면 표시 순서**이고 **개수를 가정하지 않는다**(지금은 셋 — 이용 안내 둘은 신규 사용자용이라 재방문자에게 자리만 차지한다는 판단으로 S15P21A503-740 이 뺐다). ⚠️ **AI 를 부르지 않는다** — 이름이 챗봇이지만 LLM 도 RAG 도 관여하지 않는다. 질문은 테이블 없이 소스 상수다 |
 | `GET` | `/api/v1/chatbot/questions/{id}` | **필요** | 그 질문의 **답변**. `{ answer, links[] }` 이고 **문장이 완성된 채로** 온다 — 숫자 포맷까지 서버가 끝낸다. 🔴 **`links` 는 개수를 가정하면 안 된다**(S15P21A503-676) — *"내가 건 베팅"* 은 1개지만 *"지금 열린 경기"* · *"응모할 수 있는 거"* 는 **항목마다 버튼 하나**가 붙어 최대 6개다(마감 임박순 5개 + 목록 전체 보기). 버튼이 싣는 것은 `label`·`to` 뿐이고 풀·배당률은 나가지 않는다. `{id}` 가 목록 밖이면 **404 가 아니라 400** — 질문이 소스 상수라 있다가 없어지는 상태가 없다. ⚠️ 개인 데이터가 실려 `Cache-Control: private, no-store` 로 응답한다 |
 | `GET` | `/api/v1/admin/betting-events` | **관리자** | 위와 **응답이 완전히 같다.** 같은 서비스 메서드를 인가만 걸어 노출한다 — 관리자 화면과 사용자 화면을 별도 페이지·API 로 나눈 설계(S15P21A503-57)를 따른 것이고, 갈라질 때 이쪽 DTO 만 넓힌다 (S15P21A503-285) |
-| `POST` | `/api/v1/admin/betting-events` | **관리자** | 이벤트 생성. 대기소에 메타를 남기고 온체인 생성을 요청한 뒤 **즉시 응답**(201). 응답은 `chainId`·`txHash`·`nonce` 뿐 — **이벤트 번호는 채굴돼야 정해진다** (S15P21A503-177) |
+| `POST` | `/api/v1/admin/betting-events` | **관리자** | 이벤트 생성. 대기소에 메타를 남기고 온체인 생성을 요청한 뒤 **즉시 응답**(202). 응답은 `chainId`·`txHash`·`nonce` 뿐 — **이벤트 번호는 채굴돼야 정해진다** (S15P21A503-177). **201 이 아닌 이유**는 이 시점에 클라이언트가 가리킬 리소스가 없기 때문이다 — 확정·취소도 같다 (S15P21A503-191) |
 | `GET` | `/api/v1/admin/betting-events/pending` | **관리자** | 장기 잔류 대기 건. 대기소에 있는데 `betting_events` 에 짝이 없는 줄. **정상이면 비어 있다** (`?staleMinutes=10`) |
 | `POST` | `/api/v1/admin/betting-events/{id}/settlement` | **관리자** | 결과 확정. 승리 선택지를 온체인에 확정 요청한다. **응답은 접수증이고 이 시점에 DB 는 바뀌지 않는다**(202) — `SETTLED` 전이와 배당 산출은 인덱서가 `EventSettled` 로그를 받은 뒤다. **마감 기준은 화면 마감이 아니라 온체인 마감(`closesAt`)** 이다. 요청 사실은 관리자 목록의 `pendingFinalization` 으로 나온다 (S15P21A503-325) |
 | `POST` | `/api/v1/admin/betting-events/{id}/cancellation` | **관리자** | 경기 취소. 위와 같이 **접수증만 돌려준다**(202) — `CANCELLED` 전이와 환불액 산출은 인덱서가 `EventCancelled` 로그를 받은 뒤다. **마감 전에도 취소할 수 있다** — 우천 취소·연기는 마감 전에 결정되는 일이라 컨트랙트도 허용한다. **확정된 베팅의 원금 환불은 이 API 가 하지 않는다** — 수령 경로다 |
@@ -221,7 +229,7 @@ be/src/
 | `POST` | `/api/v1/point-transactions/withdrawals/intents` | **필요** | 인출 서명 재료 발급. EIP-712 `Withdraw` 문서를 통째로 만들어 준다 — **프론트가 채워 넣을 값이 없다.** 서버가 만드는 이유는 서명 대상에 마켓 컨트랙트 주소와 논스가 들어가는데 프론트가 둘 다 알 수 없고, **틀린 값으로도 서명은 정상적으로 만들어져** 실패가 온체인 거절로만 드러나기 때문이다. **아무것도 확정하지 않고 잔액도 그대로다** |
 | `POST` | `/api/v1/point-transactions/withdrawals` | **필요** | 인출 접수. 서명을 검증하고 **표시 잔액을 즉시 차감한 뒤** 배치를 거치지 않고 그 자리에서 `withdrawFor` 를 전송한다. `amount`·`nonce`·`deadline` 은 `intents` 가 준 값을 **그대로** 보내야 한다 — 셋 다 서명 대상이라 한 글자만 달라도 서명이 깨진다. **즉시 차감하는 이유**는 소각 확정까지 미루면 그 사이 같은 포인트로 베팅이 접수되기 때문이다. 소각 성사는 이 응답이 보장하지 않는다 |
 
-> **`/users/{userId}` 하위 10 개는 전부 `SelfOnlyGuard` 가 지킨다.** 경로의 `userId` 는 **인가에만**
+> **`/users/{userId}` 하위 15 개는 전부 `SelfOnlyGuard` 가 지킨다.** 경로의 `userId` 는 **인가에만**
 > 쓰고 조회 대상은 세션이 정한다 — 서비스가 경로 값을 읽기 시작하면 인가 버그가 곧 데이터 유출이 된다.
 > **`PATCH /users/{userId}` 가 들어오면서 이 중 하나는 쓰기가 됐다**(S15P21A503-621). 읽기였을 때
 > 인가 구멍의 대가는 열람이었지만, 이제는 남의 계정 변조다 — 그래서 그 핸들러도 경로 값이 아니라
@@ -340,7 +348,7 @@ Number("9007199254740993")  // → 9007199254740992   ← 틀렸는데 에러가
 | `JWT_SECRET` | — | **필수** · 32자 이상 |
 | `AI_ADAPTER` | — | **필수** · `http` \| `fallback` |
 | `AI_BASE_URL` | — | `http` 일 때 필요 |
-| `AI_TIMEOUT_MS` | `3000` | |
+| `AI_TIMEOUT_MS` | `15000` | 질의응답 호출의 상한. **사전 정보·일정·복기는 각자 다른 변수**(`AI_PREGAME_TIMEOUT_MS` 등)를 쓴다 |
 | `NOTI_ADAPTER` | `console` | |
 
 > 개인키·시크릿은 `.env` 에만 둡니다. `.env` 는 gitignore 되고, `.env.example` 과 `.env.test` 는
@@ -454,7 +462,7 @@ pnpm chain:deploy:local
 | `be/test/indexer.integration-spec.ts` | 원장 적재 · 프로젝션 갱신 · 커서 전진이 한 트랜잭션에서 함께 일어남 |
 | `be/test/replay.integration-spec.ts` | ⚠️ **일부 해소** — 잔액 멱등 · 재구축 범위 · 커서 불변은 S15P21A503-476 이 채웠습니다. 남은 `it.todo` 3건은 폴러 결과 재현 · 망가진 프로젝션 복구 · 블록 순서 정렬입니다 |
 
-**프로젝션 핸들러 6종(`EventCreated`, `BetPlaced`, `BetRejected`, `EventSettled`, `EventCancelled`, `Transfer`)이 구현되어 동작 중입니다** (S15P21A503-177, -189, -190, -175). 핸들러 레지스트리는 `be/src/indexer/handlers/index.ts` 에 정의되어 있으며, 폴러와 replay CLI 가 이 레지스트리를 공유합니다.
+**프로젝션 핸들러 10종(`EventCreated`, `BetPlaced`, `BetRejected`, `EventSettled`, `EventCancelled`, `Claimed`, `Refunded`, `Withdrawn`, `Transfer`, `CardMinted`)이 구현되어 동작 중입니다** (S15P21A503-177, -189, -190, -175, -196, -199, -757). 핸들러 레지스트리는 `be/src/indexer/handlers/index.ts` 에 정의되어 있으며, 폴러와 replay CLI 가 이 레지스트리를 공유합니다.
 
 > 🔴 **`pnpm replay` 는 잔액을 재구축하지 않습니다** ([ADR-0011](./adr/0011-replay-scope-excludes-balance.md)). 잔액 4칸과 예약 2칸은 원장에 대응물이 없어 복원 대상이 아닙니다 — *"프로젝션 망가졌으니 replay 돌리자"* 로 **잔액은 고쳐지지 않습니다.** 종료 로그가 그 사실을 알립니다.
 

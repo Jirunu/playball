@@ -15,6 +15,8 @@
 | `finality` | `chain/finality.port.ts` | 읽기 | `mock` · `rpc` | 관측한 블록의 최종 확정 판정 (확인 수 + 해시 대조) |
 | `ai` | `ai/ai.port.ts` | 읽기 | `http` · `fallback` | 경기 사전 정보 조회 · 질의응답 (AI 서버 `GET /api/pregame` · `POST /qna`) |
 | `kbo-relay` | `kbo/kbo-relay.port.ts` | 읽기 | `naver` | KBO 실시간 중계 조회 (네이버 스포츠 비공식 API) |
+| `gpu` | `gpu/gpu.port.ts` | **쓰기** | `http` · `mock` | NFT 카드 이미지 생성 요청 (외부 GPU 서버) |
+| `pinata` | `pinata/pinata.port.ts` | **쓰기** | `http` · `mock` | NFT 이미지 IPFS 핀·해제 (`docs/pinata_integration.md`) |
 | `noti` | 없음 | — | — | 부를 쪽이 생기면 만든다 |
 
 **부를 쪽이 없는 포트는 만들지 않는다.** 규칙 4 를 라이브러리뿐 아니라 포트에도 적용한다.
