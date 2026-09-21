@@ -792,7 +792,7 @@ export default function PublicEventList() {
       <div className="mt-6 flex min-h-[1.875rem] flex-wrap items-center gap-2">
         {chips.map((chip) => (
           <span
-            className="inline-flex items-center gap-1.5 rounded-full bg-lime px-3 py-1 text-body-sm font-medium text-navy"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-lime px-3 py-1 break-keep wrap-anywhere text-body-sm font-medium text-navy"
             key={chip.key}
           >
             {chip.label}
