@@ -7,7 +7,11 @@ import { formatDateTime, formatDeadline } from '@/app/datetime'
 import { raffleDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { useAuth } from '@/features/auth'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
-import { DRAW_REPRODUCIBLE_NOTE, DRAW_SEED_NOTE } from '@/features/raffle-events/lib/drawAuditText'
+import {
+  DRAW_FIXED_NOTE,
+  DRAW_INTRO_NOTE,
+  DRAW_SEED_NOTE,
+} from '@/features/raffle-events/lib/drawAuditText'
 import { BANNER, CARD, READ_WIDTH, SECONDARY_ACTION } from '@/features/raffle-events/lib/styles'
 import type { MyRaffleResult, RaffleResult } from '@/features/raffle-events/model/types'
 
@@ -427,7 +431,13 @@ function AuditLog({ result }: { result: RaffleResult }) {
         추첨 근거 보기
       </summary>
 
-      <dl className={`${READ_WIDTH} mt-4 space-y-3 text-body-sm text-n-400`}>
+      {/*
+        🔴 **설명이 값보다 먼저 온다** (S15P21A503-846, 사용자 지적). 값 셋을 먼저 보여주고
+        밑에서 설명하면, 읽는 사람은 무슨 화면인지 모르는 채로 66자 hex 를 먼저 지나친다.
+      */}
+      <p className={`${READ_WIDTH} mt-4 text-body-sm break-words text-n-400`}>{DRAW_INTRO_NOTE}</p>
+
+      <dl className={`${READ_WIDTH} mt-3 space-y-3 text-body-sm text-n-400`}>
         <div>
           <dt className="font-medium text-n-500">추첨 시각</dt>
           <dd className="mt-1">{formatDateTime(result.drawnAt)}</dd>
@@ -449,10 +459,8 @@ function AuditLog({ result }: { result: RaffleResult }) {
         </div>
       </dl>
 
-      {/* 두 값을 나열만 하면 읽는 사람이 이걸로 무엇을 할 수 있는지 모른다. */}
-      <p className={`${READ_WIDTH} mt-3 text-body-sm break-words text-n-400`}>
-        {DRAW_REPRODUCIBLE_NOTE}
-      </p>
+      {/* 값이 고정돼 있다는 사실이 무엇을 보장하는지로 닫는다. 확인을 권하지 않는다 — 길이 없다. */}
+      <p className={`${READ_WIDTH} mt-3 text-body-sm break-words text-n-400`}>{DRAW_FIXED_NOTE}</p>
     </details>
   )
 }
