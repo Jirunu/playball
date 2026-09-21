@@ -181,8 +181,33 @@ export default function CommentBubble({
           </span>
         </div>
 
+        {/*
+          🔴 **`break-keep wrap-anywhere` 는 한 벌이다** (S15P21A503-818).
+
+          댓글은 **한국어 문장과 공백 없는 문자열이 같이 오는** 자리다 — `엘두 다 모이겠네`
+          바로 다음 줄에 지갑 주소나 긴 URL 이 붙는다. 저장소의 다른 곳은 둘 중 하나로
+          갈려 있지만(한글 문단은 `break-keep`, 주소·해시는 `break-all`) 여기는 못 가른다.
+
+          | | 한국어 | 공백 없는 문자열 |
+          |---|---|---|
+          | `break-all` | 🔴 `말풍선이 넘` / `친다` 로 어절이 쪼개짐 | 끊음 |
+          | `break-keep` 단독 | 어절 단위 | 🔴 안 끊김 — 애초의 버그 |
+          | **`break-keep` + `wrap-anywhere`** | 어절 단위 | 끊음 |
+
+          둘은 싸우지 않는다. `word-break` 는 **평상시** 끊을 자리를, `overflow-wrap` 은
+          **그래도 넘칠 때** 비상으로 끊을 자리를 정한다. 그래서 한글은 공백에서만 끊기고
+          끊을 공백이 없는 토큰만 글자 단위로 접힌다.
+
+          ⚠️ **`break-words`(`overflow-wrap: break-word`)로는 이 버그가 안 고쳐진다.**
+          말풍선은 `<li class="flex">` 의 flex item 이라 `min-width: auto` = min-content 이고,
+          그 `min-width` 가 `max-w-[86%]` 를 이겨서 상자가 부푼다. CSS Text 3 은 `break-word`
+          가 만든 줄바꿈 기회를 **intrinsic size 계산에서 무시하라고** 정의한다 — min-content
+          가 안 줄어든다. `anywhere` 만 줄인다.
+
+          `whitespace-pre-line` 은 그대로 둔다. 줄바꿈 보존은 기존 동작이다.
+        */}
         <p
-          className={`mt-0.5 whitespace-pre-line text-body ${
+          className={`mt-0.5 break-keep wrap-anywhere whitespace-pre-line text-body ${
             comment.mine ? 'text-n-0' : 'text-navy'
           } ${clamped ? 'line-clamp-3' : ''}`}
         >
