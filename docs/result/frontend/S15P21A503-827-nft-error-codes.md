@@ -5,7 +5,7 @@
 | 티켓 | [S15P21A503-827](https://ssafy.atlassian.net/browse/S15P21A503-827) |
 | 브랜치 | `feature/S15P21A503-827-nft-error-codes` |
 | 계획서 | [`docs/plan/frontend/S15P21A503-827-nft-error-codes.md`](../../plan/frontend/S15P21A503-827-nft-error-codes.md) |
-| 결과 | NFT 업로드 거절 다섯 갈래가 각각 자기 문구를 갖는다. 사전(합쇼체) · 화면(요체) 두 층으로 나눴고, 목업은 문구를 버리고 코드만 던진다 |
+| 결과 | NFT 업로드 거절 **일곱** 갈래가 각각 자기 문구를 갖는다. 사전(합쇼체) · 화면(요체) 두 층으로 나눴고, 목업은 문구를 버리고 코드만 던진다 |
 
 ---
 
@@ -68,7 +68,7 @@ fe/src/
 └── features/nft-cards/
     ├── adapters/mockNftMintsAdapter.ts            ← 문구 제거 + 개발 스위치
     │     UPLOAD_REJECTIONS          코드 → HTTP 상태 표 (5줄)
-    │     SEED_UPLOAD_REJECTION      null | 다섯 코드 중 하나
+    │     SEED_UPLOAD_REJECTION      null | 일곱 코드 중 하나
     │     uploadPhoto()              네 ApiError 에서 문구 인자 삭제
     │     mint()                     NFT_ALREADY_MINTED 문구 인자 삭제
     │
@@ -77,7 +77,7 @@ fe/src/
           toSubmitFailure()          표를 보고 message 를 덮는다
 ```
 
-### 코드 다섯이 뜻하는 것
+### 코드 일곱이 뜻하는 것
 
 | 코드 | 상태 | 누가 내는가 | 사용자가 할 일 |
 |---|---|---|---|
@@ -86,12 +86,14 @@ fe/src/
 | `NFT_ALREADY_MINTED` | 409 | BE (계정당 1회 소진) | 없다 — 이미 있는 카드를 본다 |
 | `NFT_MINT_IN_PROGRESS` | 409 | BE (진행 중인 발행 있음) | 기다린다 |
 | `PAYLOAD_TOO_LARGE` | 413 | **nginx** (`client_max_body_size 6m`) | 더 작은 사진을 고른다 |
+| `NFT_GENERATION_BUSY` | 429 | BE (GPU 동시 상한 10) | 잠시 뒤 같은 버튼을 다시 누른다 |
+| `NFT_GENERATION_UNAVAILABLE` | 502 | BE (GPU 가 접수 실패) | 잠시 뒤 같은 버튼을 다시 누른다 |
 
-마지막 줄만 BE 를 거치지 않는다. **nginx 가 만든 기본 HTML 이라 봉투도 `code` 도 없다.**
+`PAYLOAD_TOO_LARGE` 만 BE 를 거치지 않는다. **nginx 가 만든 기본 HTML 이라 봉투도 `code` 도 없다.**
 
 ## 2. 코드 — 파일별로
 
-### 2-1. `fe/src/app/api/client.ts:60-95` — 사전 다섯 줄
+### 2-1. `fe/src/app/api/client.ts:60-105` — 사전 여덟 줄
 
 NFT 블록에 네 줄을 더하고, 클라이언트 코드로 `PAYLOAD_TOO_LARGE` 를 하나 더했다.
 
@@ -136,10 +138,10 @@ throw new ApiError(code, response.status)
 `NFT_MINT_SIGNATURE_EXPIRED` · NFT 맥락의 `NOT_FOUND` 는 이 티켓의 넷이 아니다. 빼면
 폴백으로 떨어져 **지금보다 나빠진다.**
 
-개발 스위치 `SEED_UPLOAD_REJECTION` 을 더했다. **다섯 갈래가 전부 평소 흐름으로 닿을 수
+개발 스위치 `SEED_UPLOAD_REJECTION` 을 더했다. **일곱 갈래가 전부 평소 흐름으로 닿을 수
 없기 때문**이다 — 자세한 것은 §4.
 
-- 값 하나짜리(`SEED_STATUS` 와 같은 모양)로 뒀다. 불리언 다섯 개면 둘을 동시에 켜는
+- 값 하나짜리(`SEED_STATUS` 와 같은 모양)로 뒀다. 불리언 일곱 개면 둘을 동시에 켜는
   조합이 생긴다.
 - `SEED_TEAM_MISSING`(-817)을 흡수하지 않았다. 남의 티켓이 쓴 스위치고 *"BE 워커가 아직
   이 코드를 내보내지 않는다"* 는 다른 맥락이 주석에 붙어 있다. 대신 새 스위치 주석에서
@@ -202,9 +204,9 @@ OK  "사진 크기는 " / " 까지예요. 더 작은 사진으로 다시 골라 
 ⚠️ **브라우저로 눈 확인은 하지 못했다.** §4 는 절차만 적은 것이고 실제로 화면을 띄워
 본 것이 아니다.
 
-## 4. 🔴 다섯 경우를 눈으로 보는 법 (1분)
+## 4. 🔴 일곱 경우를 눈으로 보는 법 (1분)
 
-**왜 스위치가 필요한가** — 다섯 다 평소 흐름으로 닿을 수 없다.
+**왜 스위치가 필요한가** — 일곱 다 평소 흐름으로 닿을 수 없다.
 
 - **형식·크기 두 개**: `checkPhotoFile` 이 파일을 고르는 순간 막고 제출 버튼이 잠긴다
   (`canSubmit`). 서버까지 갈 일이 없다.
@@ -214,7 +216,7 @@ OK  "사진 크기는 " / " 까지예요. 더 작은 사진으로 다시 골라 
 - **413**: 브라우저 검사가 5MB 에서 끊는데 nginx 상한은 6m 이다. **지금 이 화면에서
   나가는 요청은 413 을 받을 수 없다.**
 
-서버 판정이 정본이라 화면은 다섯을 다 처리해야 하고, 그것을 보는 길이 이 스위치뿐이다.
+서버 판정이 정본이라 화면은 일곱을 다 처리해야 하고, 그것을 보는 길이 이 스위치뿐이다.
 
 ### 절차
 
@@ -225,7 +227,7 @@ OK  "사진 크기는 " / " 까지예요. 더 작은 사진으로 다시 골라 
    const SEED_UPLOAD_REJECTION: keyof typeof UPLOAD_REJECTIONS | null = null
    ```
 
-3. `null` 을 아래 다섯 중 하나로 바꾼다 (따옴표 포함).
+3. `null` 을 아래 일곱 중 하나로 바꾼다 (따옴표 포함).
 4. 저장하면 HMR 로 반영된다. `pnpm fe:dev` 후 `http://localhost:5173/card/new` 로 간다.
 5. **아무 PNG·JPEG 사진**(5MB 이하)을 고르고 동의 두 개를 켠 뒤 제출한다.
 6. 빨간 배너 문구를 확인한다.
@@ -255,6 +257,54 @@ OK  "사진 크기는 " / " 까지예요. 더 작은 사진으로 다시 골라 
 `VITE_NFT_MINTS_ADAPTER=http` + nginx 를 거치는 환경에서, `PHOTO_MAX_BYTES` 를 7MB 쯤으로
 잠시 올리고 6MB 넘는 사진을 올린다. **되돌리는 것을 잊으면 BE 400 과 어긋난다** —
 이 값은 BE `NFT_IMAGE_MAX_BYTES` 와 같아야 한다.
+
+## 4-1. 🔴 작업 중 `-759` 가 머지되어 범위가 늘었다 (2026-09-21)
+
+MR 이 열려 있는 동안 [`S15P21A503-759`](https://ssafy.atlassian.net/browse/S15P21A503-759)
+(BE NFT 이미지 생성 워커)가 `develop` 에 들어왔다. `fe/src/app/api/client.ts` 의 같은
+블록을 건드려 **충돌**이 났고, 해소하면서 다음을 함께 반영했다.
+
+### 무엇이 겹쳤나
+
+`-759` 가 `ERROR_MESSAGES` 에 세 줄을 넣었다 — `NFT_MINT_TEAM_REQUIRED` ·
+`NFT_GENERATION_UNAVAILABLE` · `NFT_GENERATION_BUSY`. 이 티켓이 넣는 다섯과 **키가 하나도
+겹치지 않아** 양쪽을 순서대로 다 남겼다 (사전 8줄).
+
+### 🔴 새 코드 둘이 이 화면을 지나간다 — 표에 넣었다
+
+`nft-mints.service.ts:492 startGeneration` 이 세 코드를 전부 던진다. 즉
+`NFT_GENERATION_BUSY`(429)·`NFT_GENERATION_UNAVAILABLE`(502)도 **업로드 제출 실패로
+`toSubmitFailure` 에 도착한다.**
+
+BE 는 이 둘에도 **문구를 실어 보낸다** — 둘 다 합쇼체(`…없습니다.`)다. `ApiError` 가 실려
+온 문구를 사전보다 먼저 쓰므로, 표에 넣지 않으면 **요체 화면에 합쇼체 배너가 뜬다.** 이
+티켓이 없애려던 바로 그 증상이라 `UPLOAD_FAILURE_COPY` 에 두 줄을 더했다.
+
+### ⚠️ BE 문구를 그대로 쓰지 않은 유일한 자리
+
+| | 문장 | 사용자가 실제로 할 일 |
+|---|---|---|
+| BE | 잠시 뒤 **사진을 다시 올려** 주세요 | — |
+| 화면 | 고른 **사진은 그대로 있으니** 잠시 뒤 다시 올려 주세요 | 버튼만 다시 누른다 |
+
+서버가 원본을 들고 있지 않다는 것(ADR-0014 정정)은 맞지만, **브라우저는 고른 `File` 을
+폼 상태에 쥐고 있다** — `handleSubmit` 의 `catch` 는 `file` 을 비우지 않는다. 사진을 다시
+고르라고 하면 안 해도 될 일을 시키게 된다.
+
+### 목업 스위치도 일곱으로 늘렸다
+
+`UPLOAD_REJECTIONS` 에 `NFT_GENERATION_BUSY: 429` · `NFT_GENERATION_UNAVAILABLE: 502` 를
+더했다. 이 둘은 GPU 서버 사정이라 평소 흐름으로는 더더욱 만들 수 없다.
+
+### 🔴 `-817` 이 남긴 거짓 주석을 정정했다
+
+`mockNftMintsAdapter.ts` 의 `SEED_TEAM_MISSING` 주석이 두 가지를 틀리게 적고 있었다.
+
+1. *"BE 워커(-759)라 아직 붙지 않았다"* → **붙었다** (2026-09-21 머지)
+2. *"코드값은 `ai_api_contract.md` §7-2 에 확정돼 있다"* → **§7-2 에 코드 이름이 없다.**
+   §7-2 는 *"NULL 이면 GPU 호출 전에 막아야 한다"* 까지만 정하고 **코드·흐름은 BE/FE 가
+   정한다(계약 범위 밖)**고 명시한다. 이름이 맞은 것은 결과적으로 그렇게 된 것이고,
+   정본은 `be/src/common/errors/codes.ts` 다
 
 ## 5. 완료 기준 대조
 
@@ -290,3 +340,9 @@ OK  "사진 크기는 " / " 까지예요. 더 작은 사진으로 다시 골라 
 6. **사전 문구가 BE 문구와 갈라질 수 있다.** 지금은 같게 맞춰 뒀지만 강제하는 장치가
    없다. BE 쪽 문장을 고치면 이 사전도 같이 고쳐야 한다 (`client.ts:60-80` 주석에 적어
    뒀다).
+7. 🔴 **`-759` 가 더한 두 코드를 브라우저로 못 봤다.** 표에 넣은 근거는 BE 소스
+   (`nft-mints.service.ts:561,604` 가 던지는 문장)와 `handleSubmit` 이 `file` 을 비우지
+   않는다는 코드 확인뿐이다. `SEED_UPLOAD_REJECTION` 을 두 값으로 돌려 보는 절차는 §4 에
+   그대로 쓸 수 있다.
+8. **BE 와 화면의 문장이 한 자리에서 갈라졌다** (§4-1). 의도한 것이고 이유를 적었지만,
+   `-759` 담당자가 모르는 상태다. 리뷰에서 합의가 필요하다.
