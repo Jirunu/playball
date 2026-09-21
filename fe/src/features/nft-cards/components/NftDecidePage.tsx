@@ -5,10 +5,17 @@ import { NFT_MINT_COST } from '@app/shared'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
-import { useAuth, useCurrentUserId } from '@/features/auth'
 import {
+  ConnectedWalletCard,
+  useAuth,
+  useCurrentUserId,
+  useWalletBinding,
+} from '@/features/auth'
+import {
+  getCurrentChainId,
   recoverTypedDataSigner,
   signTypedData,
+  targetChain,
   WALLET_ERROR_CODES,
   WALLET_ERROR_MESSAGES,
   WalletError,
@@ -85,6 +92,19 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
   const navigate = useNavigate()
   const { state, reload, apply } = useMintStatus(userId, POLL_WHILE)
 
+  /*
+    🔴 **돈을 쓰기 전에 지갑부터 본다** (S15P21A503-767 구현 중 발견).
+
+    관문(`POST mint`)이 지갑 서명보다 **먼저** 일어난다. 지갑이 없거나 다른 계정이 연결돼
+    있으면 순서가 이렇게 된다 — 마일리지 1,000 M 이 빠지고 → 서명 창이 뜨지 않거나 지갑이
+    거절하고 → 사용자는 **10분 환불을 기다리는 수밖에 없다.** 잃을 것이 없는 검사를 먼저
+    해서 그 경로를 막는다.
+
+    수령(`ClaimPage`)·충전이 같은 판정으로 버튼을 잠근다.
+  */
+  const { binding } = useWalletBinding(boundAddress)
+  const walletReady = binding?.kind === 'MATCHED'
+
   const [flow, setFlow] = useState<MintFlow>({ kind: 'idle' })
   // 버튼 disabled 만으로는 부족하다 — React state 갱신 전에 두 번째 클릭이 들어오면
   // `POST mint` 가 두 번 나간다 (코드 규칙 8, ClaimPage 와 같은 방어).
@@ -138,11 +158,30 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
 
   async function handleMint(mintId: string) {
     // 진입 시 상태를 한 번 더 본다. disabled 는 렌더 뒤에야 걸린다.
-    if (inFlight.current || flow.kind === 'minting' || flow.kind === 'submitting') return
+    // 🔴 `walletReady` 를 여기서도 본다 — 이 검사를 놓치면 돈만 나가고 서명을 못 받는다.
+    if (!walletReady || inFlight.current || flow.kind === 'minting' || flow.kind === 'submitting')
+      return
     inFlight.current = true
 
     setFlow({ kind: 'minting' })
     try {
+      /*
+        🔴 **네트워크를 먼저 본다.** `walletReady` 는 주소만 대조한다(`walletBinding.ts`).
+        지갑이 다른 체인에 있으면 MetaMask 가 **서명 자체를 거절한다** — 서명 문서의
+        `domain.chainId` 와 활성 체인이 달라서다. 그 거절은 ① 뒤에 오므로 **돈만 나가고
+        10분을 기다리게 된다.** 잃을 것이 없는 이 검사를 ① 앞에 둔다.
+
+        구독하지 않고 이 자리에서 한 번 묻는다 — 사용자가 누르는 순간의 값이면 충분하고,
+        상태를 하나 더 들고 있을 이유가 없다.
+      */
+      if ((await getCurrentChainId()) !== targetChain.chainId) {
+        setFlow({
+          kind: 'mintFailed',
+          error: { message: `지갑을 ${targetChain.name} 네트워크로 바꾼 뒤 다시 눌러 주세요.` },
+        })
+        return
+      }
+
       // ① 🔴 되돌릴 수 없는 지점. 이 응답이 오면 마일리지가 이미 빠졌다.
       const result = await nftMintsAdapter.mint(userId, mintId)
       await runSigning(mintId, result.signingDocument)
@@ -238,6 +277,7 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
         <MintingPanel />
       ) : (
         <DecidePanel
+          boundAddress={boundAddress}
           flow={flow}
           locked={locked}
           mint={mint}
@@ -251,6 +291,7 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
             if (mint.mintId !== null) void runSigning(mint.mintId, document)
           }}
           userId={userId}
+          walletReady={walletReady}
         />
       )}
     </section>
@@ -279,8 +320,11 @@ function MintingPanel() {
 
 type DecidePanelProps = {
   userId: string
+  boundAddress: string
   mint: NftMint
   flow: MintFlow
+  /** 등록된 지갑이 연결돼 있는가. 아니면 발행 버튼을 잠근다. */
+  walletReady: boolean
   /** 관문을 지났다. 결정 UI 를 걷어낸다 — 근거는 호출부 주석에 있다. */
   locked: boolean
   onMint: () => void
@@ -290,9 +334,11 @@ type DecidePanelProps = {
 
 function DecidePanel({
   userId,
+  boundAddress,
   mint,
   flow,
   locked,
+  walletReady,
   onMint,
   onRetrySign,
   onDiscard,
@@ -371,6 +417,30 @@ function DecidePanel({
 
       <FlowNotice flow={flow} onRetrySign={onRetrySign} />
 
+      {/*
+        서명이 필요한 흐름이라 등록 지갑이 연결돼 있어야 문장이 성립한다. 카드를 함께 두는
+        것은 **여기서 바로 풀 수 있어야** 하기 때문이다 — 안내만 있으면 사용자가 다른 화면을
+        찾아 나갔다가 30분 결정 시간을 흘려보낸다.
+      */}
+      {locked || walletReady ? null : (
+        <div className="space-y-3">
+          <div className="rounded-md border border-n-400 bg-n-50 p-3">
+            <p className="text-body-sm break-words">
+              발행은 등록한 지갑의 서명이 필요해요. 아래에서 연결해 주세요.
+            </p>
+          </div>
+          {/*
+            `note` 기본값("충전할 코인은 이 지갑에서 나가요")은 여기서 **틀린 말**이다.
+            발행 비용은 마일리지고 지갑은 서명만 한다 — 그 prop 이 존재하는 이유가 이것이다.
+          */}
+          <ConnectedWalletCard
+            boundAddress={boundAddress}
+            note="발행 비용은 마일리지로 내고, 지갑은 서명만 해요."
+            switchAsAccent
+          />
+        </div>
+      )}
+
       {locked ? null : (
         <div className="flex flex-wrap gap-3">
           {/*
@@ -380,7 +450,7 @@ function DecidePanel({
           */}
           <button
             className={ACCENT_BUTTON}
-            disabled={busy || expired || mintId === null}
+            disabled={!walletReady || busy || expired || mintId === null}
             onClick={onMint}
             type="button"
           >
