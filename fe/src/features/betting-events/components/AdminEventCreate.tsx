@@ -90,6 +90,36 @@ function isPositiveIntegerString(value: string): boolean {
 }
 
 /**
+ * 관리자가 정할 수 있는 베팅 금액의 범위 (S15P21A503-842).
+ *
+ * 🔴 **이 둘이 사용자의 베팅 가능 범위를 그대로 정한다.** `betAmount.ts` 의
+ * `checkBetAmount` 가 서버에서 받은 `minBet`·`maxBet` 으로 판정하므로, 관리자 입력만
+ * 좁히면 사용자 쪽은 따로 막을 것이 없다.
+ *
+ * 🔴 **화면 제한이지 서버 계약이 아니다.** `create-betting-event.request.dto.ts` 는
+ * `@Matches(/^[1-9][0-9]*$/)` 뿐이라 API 를 직접 부르면 이 범위 밖도 통과한다
+ * (`TITLE_MAX_LENGTH` 와 같은 성격이다).
+ *
+ * ⚠️ **이미 만들어진 이벤트는 못 바꾼다.** 두 값은 `EventCreated` 로 체인에 실려 인덱서가
+ * `betting_events` 에 넣은 것이라, 여기서 좁히는 것은 앞으로 만들 이벤트뿐이다.
+ */
+const BET_AMOUNT_MIN = 100
+const BET_AMOUNT_MAX = 100_000
+
+/**
+ * 🔴 **두 칸 모두 같은 범위를 본다.** 티켓 문구는 *"최소는 100 이상, 최대는 100,000 이하"*
+ * 였는데 그러면 `min=200000 / max=300000` 에서 **최대 칸 오류만** 뜨고, 고치면 그제서야
+ * `min <= max` 가 깨져 관리자가 두 번 왕복한다. 같은 범위를 걸면 한 번에 다 보인다.
+ */
+function isInBetRange(value: string): boolean {
+  const amount = BigInt(value)
+  return amount >= BigInt(BET_AMOUNT_MIN) && amount <= BigInt(BET_AMOUNT_MAX)
+}
+
+/** 두 칸이 같은 문구를 쓴다. 범위가 하나라 문장도 하나다. */
+const BET_RANGE_MESSAGE = `${BET_AMOUNT_MIN.toLocaleString('ko-KR')} P 부터 ${BET_AMOUNT_MAX.toLocaleString('ko-KR')} P 사이로 정해 주세요.`
+
+/**
  * <input type="date"> 는 연도를 네 자리로 제한하지 않는다. HTML 명세가 275760년까지
  * 허용해서 "202699-09-09" 같은 값이 정상 입력으로 들어온다. max 속성을 붙여도 브라우저는
  * 막지 않고 :invalid 표시만 한다.
@@ -185,13 +215,22 @@ function validate(form: BettingEventForm, now: string): FormErrors {
 
   if (!isPositiveIntegerString(form.minBet.trim())) {
     errors.minBet = '최소 금액을 1 이상의 정수로 입력하세요.'
+  } else if (!isInBetRange(form.minBet.trim())) {
+    errors.minBet = BET_RANGE_MESSAGE
   }
   if (!isPositiveIntegerString(form.maxBet.trim())) {
     errors.maxBet = '최대 금액을 1 이상의 정수로 입력하세요.'
+  } else if (!isInBetRange(form.maxBet.trim())) {
+    errors.maxBet = BET_RANGE_MESSAGE
   }
+  /*
+    두 칸이 각자 통과한 뒤에만 본다. 앞 분기가 이미 문구를 넣었으면 덮지 않는다 —
+    "범위를 벗어났다" 가 "최대가 최소보다 작다" 보다 먼저 고칠 것이다. 앞 분기를
+    통과했다는 것이 곧 `BigInt` 가 던지지 않는다는 보장이기도 하다.
+  */
   if (
-    isPositiveIntegerString(form.minBet.trim()) &&
-    isPositiveIntegerString(form.maxBet.trim()) &&
+    errors.minBet === undefined &&
+    errors.maxBet === undefined &&
     BigInt(form.minBet.trim()) > BigInt(form.maxBet.trim())
   ) {
     errors.maxBet = '최대 금액은 최소 금액보다 크거나 같아야 합니다.'
