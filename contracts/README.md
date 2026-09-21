@@ -201,18 +201,19 @@ pnpm chain:deploy:local
 CHAIN_ADAPTER=rpc
 CHAIN_RPC_URL=http://127.0.0.1:8545
 CHAIN_ID=31337
-CHAIN_POINT_TOKEN_ADDRESS=0x...   # 출력에서 복사
-CHAIN_MARKET_ADDRESS=0x...        # 출력에서 복사
-CHAIN_ADMIN_PRIVATE_KEY=0x...     # Account #0 의 키
-CHAIN_RELAYER_PRIVATE_KEY=0x...   # Account #1 의 키
+CHAIN_POINT_TOKEN_ADDRESS=0x...     # 출력에서 복사
+CHAIN_MARKET_ADDRESS=0x...          # 출력에서 복사
+CHAIN_PLAYER_CARD_ADDRESS=0x...     # 출력에서 복사 — rpc 면 필수
+CHAIN_ADMIN_PRIVATE_KEY=0x...       # Account #0 의 키
+CHAIN_RELAYER_PRIVATE_KEY=0x...     # Account #1 의 키
 ```
 
-> ⚠️ 스크립트가 `CHAIN_PLAYER_CARD_ADDRESS` 도 함께 찍지만 **백엔드는 아직 그 키를 읽지
-> 않습니다.** 이름은 확정됐지만 `env.schema.ts` 에 아직 없어서 지금 넣어도 조용히 무시됩니다.
-> [S15P21A503-714](https://ssafy.atlassian.net/browse/S15P21A503-714)(머지 완료)가 한 일은
-> 인덱서가 ERC-721 `Transfer` 를 **가려내게** 한 것까지입니다 — ERC-20 과 `topic0` 가 같아
-> 디코딩이 터지면 커서가 멈추기 때문입니다. 카드를 실제로 감시 주소에 올리는 것은
-> [S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704) 재배포 때입니다.
+> 🔴 **`CHAIN_PLAYER_CARD_ADDRESS` 는 `CHAIN_ADAPTER=rpc` 면 필수입니다.**
+> `env.schema.ts:145` 에 있고 **`:728-729` 의 `refine` 이 없으면 부팅을 거부합니다**
+> ([-756](https://ssafy.atlassian.net/browse/S15P21A503-756) ·
+> [-761](https://ssafy.atlassian.net/browse/S15P21A503-761)).
+> 위 블록이 `rpc` 이므로 **빼먹으면 서버가 뜨지 않습니다.**
+> 같은 `refine` 이 이 주소가 마켓·포인트 토큰 주소와 **달라야 한다**는 것도 봅니다(`:737-744`).
 
 개인키는 **스크립트가 출력하지 않습니다.** `pnpm chain:node` 가 시작할 때 20개 계정의
 주소와 개인키를 순서대로 찍으므로 그쪽에서 복사합니다. 배포 스크립트까지 키를 찍으면
@@ -319,7 +320,7 @@ rpc 어댑터로 전환한 뒤 두 컨트랙트에서 무엇을 검증할 수 �
 ## Amoy 배포 (Polygon 테스트넷, chainId 80002)
 
 [S15P21A503-366](https://ssafy.atlassian.net/browse/S15P21A503-366). 공개 테스트넷은
-**Polygon Amoy 하나로 확정**됐습니다 ([ADR-0003](../docs/adr/0003-public-testnet.md)).
+**Polygon Amoy 하나로 확정**됐습니다 ([ADR-0019](../docs/adr/0019-public-testnet-amoy.md)).
 통합 검증·시연용이고, **일상 개발은 위의 로컬(31337)을 씁니다.**
 
 ### 로컬 배포와 결정적으로 다른 점
@@ -438,7 +439,7 @@ CHAIN_RELAYER_PRIVATE_KEY=0x...
       "abi": [ /* … */ ]
     },
     "PredictionMarket": { /* … */ },
-    "PlayerCard": { /* … */ }      // -703 부터. 31337 에만 있고 Amoy 에는 아직 없다
+    "PlayerCard": { /* … */ }      // -703 부터. -704 로 Amoy 에도 올라갔다 (dev·prod 둘 다)
   }
 }
 ```

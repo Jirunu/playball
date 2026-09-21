@@ -480,6 +480,6 @@ pnpm chain:deploy:local
 | [ADR-0000](./adr/0000-tech-stack.md) | 기술 스택을 왜 이걸로 골랐나 |
 | [ADR-0001](./adr/0001-architecture.md) | 모듈러 모놀리스와 인덱서·프로젝션 구조 |
 | [ADR-0002](./adr/0002-indexer-single-writer.md) | 왜 인덱서만 쓰기를 담당하나 |
-| [ADR-0003](./adr/0003-public-testnet.md) | 퍼블릭 테스트넷 선택 |
+| [ADR-0019](./adr/0019-public-testnet-amoy.md) | 퍼블릭 테스트넷 선택 (ADR-0003 을 대체) |
 | [git_convention.md](./git_convention.md) | 브랜치·커밋·MR 규칙 |
 | [jira_convention.md](./jira_convention.md) | 이슈 작성 규칙 |

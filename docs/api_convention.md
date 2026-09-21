@@ -397,7 +397,7 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 | 포인트 원장 방향 | `POINT_DIRECTIONS` | `CHARGE` `WITHDRAW` |
 | 충전 | `CHARGE_STATUSES` | `REQUESTED` `PAID` `COMPLETED` `FAILED` |
 | 인출 | `WITHDRAW_STATUSES` | `REQUESTED` `BURNED` `COMPLETED` `FAILED` |
-| 배치 운송 | `TX_BATCH_STATUSES` | `BUILDING` `SUBMITTED` `MINED` `CONFIRMED` `FAILED` |
+| **배치 운송** | `TX_BATCH_STATUSES` | `BUILDING` `SUBMITTED` `FAILED` — **3종뿐** |
 | 응모 이벤트 | `RAFFLE_EVENT_STATUSES` | `OPEN` `CLOSED` `DRAWN` |
 | **NFT 발행** | `NFT_MINT_STATUSES` | `GENERATING` `DECIDING` `MINTING` `MINTED` `FAILED` `EXPIRED` |
 | KBO 경기 | `KBO_GAME_STATUSES` | `SCHEDULED` `FINISHED` `CANCELLED` |
@@ -412,7 +412,7 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 
 ### 6-1. 베팅 상태가 3종인 이유
 
-합의 가이드 §9 가 **"FE 는 3종만 안다"** 로 못 박았다. 운송 중간 상태(편성·제출·채굴)는
+합의 가이드 §9 가 **"FE 는 3종만 안다"** 로 못 박았다. 운송 중간 상태(편성·제출)는
 응답에 없다 — `batchId` 로 `tx_batches` 를 조인해 파생한다.
 
 **만료도 `REJECTED` 다.** 별도 상태를 두지 않는다(가이드 D5).
@@ -428,6 +428,12 @@ deadline 경과        → 릴레이어가 REJECTED + 잔액 복구
 ### 6-2. 배치 운송 상태는 응답에 나가지 않는다
 
 `TX_BATCH_STATUSES` 는 릴레이어 내부 상태다. API 응답에 싣지 않는다.
+
+> 🔴 **`MINED` · `CONFIRMED` 는 없는 상태다.** 한때 표에 있었고
+> [-423](https://ssafy.atlassian.net/browse/S15P21A503-423) 이 지웠다.
+> **도달하지 않는 상태를 기다린 것이 [-368](https://ssafy.atlassian.net/browse/S15P21A503-368)
+> 장애의 원인이었다** — 배치는 `SUBMITTED` 에서 끝나고, 채굴 이후는 인덱서가 이벤트로 본다.
+> 정본은 `packages/shared/src/statuses.ts` 이고 `statuses.spec.ts` 가 3종임을 단언한다.
 
 ### 6-3. 방향에 종속된 상태는 타입으로 묶는다
 

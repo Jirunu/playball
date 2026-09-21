@@ -20,7 +20,9 @@ Soft 는 체인에 존재조차 하지 않고, Hard 는 RPC 조회(`balanceOf`)�
 재생되지 않는다.
 
 ⚠️ **그래서 *"프로젝션 망가졌으니 replay 돌리자"* 로 잔액이 고쳐지지 않는다.** 종료 로그가
-그 사실을 한 줄로 말한다. 잔액 복구는 대사(reconciliation)의 몫이고 **그 도구는 아직 없다.**
+그 사실을 한 줄로 말한다. 어긋난 잔액을 **찾는** 것은 대사(reconciliation)의 몫이고,
+그 도구는 **`pnpm reconcile` 로 있다**(`src/reconcile/`, S15P21A503-586).
+🔴 **다만 대사도 보고만 하고 고치지는 않는다**(`reconcile.service.ts:3`) — 고치는 것은 여전히 손이다.
 
 🔴 `resetProjections` 의 삭제 목록을 넓히면 사고가 난다 — `bets` 를 넣으면 사용자 데이터가
 영구히 사라지고, `mileage_grants` 를 넣으면 적립이 이중·삼중이 된다(둘 다 실측). 넓히려면
