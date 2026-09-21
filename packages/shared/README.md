@@ -11,12 +11,19 @@ FE·BE·컨트랙트가 **같은 값을 써야 하는 것**만 모아 둔다.
 
 | 파일 | 무엇 | 왜 공유해야 하나 |
 |---|---|---|
-| `statuses.ts` | 상태값 5종 + 포인트 방향 | ERD 가 `VarChar` 로 저장하고 CHECK 제약이 없다. 오타를 막을 곳이 타입뿐이다 |
+| `statuses.ts` | 상태값 8종 + 사용자 역할 + 포인트 방향 | ERD 가 `VarChar` 로 저장하고 CHECK 제약이 없다. 오타를 막을 곳이 타입뿐이다 |
 | `metadata-hash.ts` | `computeMetadataHash()` | **이벤트 생성(오프체인)과 인덱서 재계산(체인 로그 대조)이 같은 값을 내야 한다.** 구현이 둘이면 대조가 성립하지 않는다 |
 | `eip712.ts` | 도메인 `name`·`version` | 컨트랙트의 `EIP712Domain` 과 글자 하나까지 같아야 서명 검증이 통과한다 |
 | `nonce.ts` | `issueNonce()` | 논스 폭·형식이 DB 컬럼과 컨트랙트 양쪽에 걸려 있다 |
 | `reject-reasons.ts` | 사유 번호(1~9) + 코드 + 화면 문구 | **FE·BE·컨트랙트 셋이 같은 사유 코드 매핑을 공유한다** |
 | `payout-quote.ts` | `quotePayout()` · `overpromisesAgainstChain()` | **컨트랙트 `_rake`·`claimFor` 와 정수 연산이 글자 그대로 같아야 한다.** 내림 위치가 하나만 달라져도 화면에 뜬 금액과 지갑에 들어온 금액이 어긋나는데, 컴파일은 통과한다 |
+| `settlement.ts` | `NO_WINNER_OPTION_INDEX`(255) | 무승부를 뜻하는 **온체인 예약 번호**다. 관리자 요청 · 로그 · DB · 응답이 끝에서 끝까지 같은 값이어야 어디서 갈라졌는지 추적된다 |
+| `teams.ts` | `KBO_TEAMS` | **`code` 가 축약명이다**(ADR-0013). 기능은 축약명, 표시에만 정식명 — 한쪽만 정식명을 쓰면 화면 구단색이 조용히 빠진다 |
+| `nft-mint.ts` | `NFT_MINT_STATUSES` · `NFT_MINT_COST` | 발행 비용은 화면이 미리 보여주고 서버가 차감한다. 두 벌이면 *"1000 이라더니 1500 이 빠졌다"* 가 된다 |
+| `charge-amount.ts` | `CHARGE_AMOUNT_MIN` · `MAX` | 화면 검증과 서버 검증이 같은 경계를 봐야 한다 |
+| `chatbot-links.ts` | `CHATBOT_LINK_KINDS` | 답변에 붙는 버튼의 종류. 서버가 만들고 화면이 분기한다 |
+| `consents.ts` | `CONSENT_TYPES` · `CONSENT_VERSIONS` | 가입 동의 항목과 **버전**. 버전이 어긋나면 어떤 문서에 동의했는지가 흐려진다 |
+| `mock-payment.ts` | `MOCK_PAYMENT_RESULTS` | 모킹 PG 의 결과값 |
 
 ## 들어 있지 않은 것 (의도)
 

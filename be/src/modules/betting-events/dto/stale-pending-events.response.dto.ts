@@ -17,7 +17,7 @@ export class StalePendingEventDto {
   })
   metadataHash!: string;
 
-  @ApiProperty({ description: '이벤트 제목', example: '9/5 두산 vs LG' })
+  @ApiProperty({ description: '이벤트 제목', example: '두산 vs LG' })
   title!: string;
 
   @ApiProperty({ description: '종목 대분류', example: 'KBO' })

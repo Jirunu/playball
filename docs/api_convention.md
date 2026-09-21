@@ -67,9 +67,9 @@
 >
 > 🔴 **이 목록은 `page`/`size` 를 쓰지 않는다** — §7 의 커서 예외를 함께 읽는다.
 
-> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 10 개이고
-> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` 와
-> **`PATCH /users/{userId}`**(S15P21A503-621)가 더 있다),
+> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 15 개이고
+> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` ·
+> **`PATCH /users/{userId}`**(S15P21A503-621) · **NFT 발행 5종**(`/nft-mints*`)이 더 있다),
 > 나머지는 각자 자기 플로우에 속한다 — 인출 이력은 1.8 이다. 전체 목록은 아래 문단대로
 > [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 가 가진다.
 
@@ -400,6 +400,11 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 | 배치 운송 | `TX_BATCH_STATUSES` | `BUILDING` `SUBMITTED` `MINED` `CONFIRMED` `FAILED` |
 | 응모 이벤트 | `RAFFLE_EVENT_STATUSES` | `OPEN` `CLOSED` `DRAWN` |
 | **NFT 발행** | `NFT_MINT_STATUSES` | `GENERATING` `DECIDING` `MINTING` `MINTED` `FAILED` `EXPIRED` |
+| KBO 경기 | `KBO_GAME_STATUSES` | `SCHEDULED` `FINISHED` `CANCELLED` |
+
+> ⚠️ **KBO 경기 상태는 베팅 이벤트 상태와 다른 축이다** (S15P21A503-488). *취소된 경기에 아직
+> `OPEN` 인 이벤트가 붙어 있는* 조합이 실제로 성립하고, 그 조합을 찾아내는 것이 별도 티켓이다.
+> 값은 스크래퍼가 주는 한글 3종(`예정`·`완료`·`취소`)에 1:1 대응하며 변환은 일정 수집 잡이 한다.
 
 **NFT 발행 상태에는 "없음" 이 없다.** `GET /users/{userId}/nft-mints/status` 는 발행을 시작한
 적이 없는 사용자에게 `status: null` 을 준다 — 상태값이 아니라 **행이 없다**는 뜻이다.
@@ -612,12 +617,24 @@ offset 이 어긋난다:
 ```
 statuses.ts       BETTING_EVENT_STATUSES · BET_STATUSES · CHARGE_STATUSES ·
                   POINT_DIRECTIONS · POINT_TRANSACTION_STATUSES ·
-                  RAFFLE_EVENT_STATUSES · TX_BATCH_STATUSES · WITHDRAW_STATUSES
+                  RAFFLE_EVENT_STATUSES · TX_BATCH_STATUSES · WITHDRAW_STATUSES ·
+                  KBO_GAME_STATUSES · USER_ROLES
 eip712.ts         EIP712_DOMAIN_NAME · EIP712_DOMAIN_VERSION · buildEip712Domain
 metadata-hash.ts  computeMetadataHash
 nonce.ts          issueNonce
 reject-reasons.ts REJECT_REASONS · REJECT_REASON_MESSAGES · rejectReasonFromNumber
+payout-quote.ts   quotePayout · overpromisesAgainstChain
+settlement.ts     NO_WINNER_OPTION_INDEX (255 — 무승부)
+teams.ts          KBO_TEAMS (축약명이 code 다 — ADR-0013)
+nft-mint.ts       NFT_MINT_STATUSES · NFT_MINT_COST
+charge-amount.ts  CHARGE_AMOUNT_MIN · CHARGE_AMOUNT_MAX
+chatbot-links.ts  CHATBOT_LINK_KINDS
+consents.ts       CONSENT_TYPES · CONSENT_VERSIONS
+mock-payment.ts   MOCK_PAYMENT_RESULTS
 ```
+
+> ⚠️ **이 목록은 손으로 관리한다.** 어긋나면 `packages/shared/src/index.ts` 가 맞다.
+> 같은 목록이 [`packages/shared/README.md`](../packages/shared/README.md) 에도 있으므로 **함께 고친다.**
 
 > **⟲ 원문 정정 — 절반만 지켜지고 있다.**
 >
@@ -678,11 +695,13 @@ fe/src/app/api/client.ts        ERROR_MESSAGES  (사용자에게 보일 문구)
 > 컴파일이 깨져 문구를 강제한다. 그때는 공유 패키지로 올리는 것이 값을 갖는다.
 > **지금은 그 결정이 없으므로 하지 않는다.**
 
-### 9-3. 알려진 불일치 — `TOKEN_EXPIRED`
+### 9-3. `TOKEN_EXPIRED` — 해소됐다
 
-프론트는 문구(`client.ts`)와 라우팅 분기(`-128`)를 갖고 있는데 **백엔드는 이 코드를 보내지
-않는다.** 지금은 프론트에 죽은 분기다.
+~~프론트는 문구와 라우팅 분기를 갖고 있는데 백엔드는 이 코드를 보내지 않는다. 지금은
+프론트에 죽은 분기다.~~ → **백엔드가 보낸다.** 예고대로 `-171` 이 더했고
+`auth.service.ts` 가 만료·로그아웃 토큰에 이 코드를 실어 던진다(같은 파일의 스펙이 잠근다).
+프론트의 분기는 살아 있다.
 
-의도된 상태다 — `be/.../auth.service.ts` 주석이 *"`TOKEN_EXPIRED` 를 따로 두지 않은 것도
-같은 이유이며, 필요해지면 `-171` 이 더한다"* 로 계획을 남겼다. `-171` 이 그 코드를 더하면
-프론트 분기가 살아난다.
+**`UNAUTHORIZED` 와 HTTP 상태가 똑같이 401 이므로 구분은 코드로 한다.** 만료는 토큰 안에
+평문으로 적혀 있어 알려 줘도 새로 새는 정보가 없지만, 토큰이 없거나 위조된 경우는 사유를
+나누는 순간 *"어디까지 맞았는지"* 를 알려주는 셈이 된다.

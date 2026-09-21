@@ -37,14 +37,18 @@ pnpm replay            # 프로젝션 재계산
 
 ```
 src/
-├── clients/     외부 경계 — 포트와 어댑터 (chain, admin-tx, relayer-tx)
+├── clients/     외부 경계 — 포트와 어댑터 (chain, admin-tx, relayer-tx, ai, kbo, gpu, pinata)
 ├── indexer/     체인 이벤트를 DB에 쓰는 유일한 곳 (원장 + 프로젝션)
 ├── relayer/     오프체인 서명 베팅 배치 취합 및 대리 전송
-├── modules/     기능 슬라이스 (auth, betting-events, users)
+├── modules/     기능 슬라이스 (auth, betting-events, bets, claims, users, …)
+├── balance/     잔액 원장 함수 (ledger.ts) — 잔액을 바꾸는 유일한 통로
+├── reorg/       리오그 감지와 되돌림
+├── reconcile/   잔액 대사 CLI (`pnpm reconcile`) — 차이를 보고만 한다
 └── common/      응답 봉투 · 예외 필터 · env 검증 · Prisma · Swagger
 ```
 
-각 폴더에 `README.md` 가 있고, **그 폴더의 규칙**이 적혀 있습니다.
+**README 가 있는 것은 위의 다섯입니다** — `clients` · `indexer` · `relayer` · `modules` · `common`.
+`balance` · `reorg` · `reconcile` 은 파일이 적어 소스 주석이 그 역할을 합니다.
 새 코드를 넣기 전에 해당 폴더의 README를 먼저 보세요:
 - [`src/clients/`](./src/clients/README.md)
 - [`src/indexer/`](./src/indexer/README.md)
