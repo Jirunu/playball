@@ -308,7 +308,7 @@ describe('내 정보 수정 (e2e)', () => {
      * 수정 직후 화면이 `GET` 을 한 번 더 부르지 않아도 되게 하려는 계약이다.
      * 잔액 두 칸이 빠지면 화면이 조회와 수정에서 다른 모양을 받는다.
      */
-    it('응답이 GET 과 같은 열 필드다', async () => {
+    it('응답이 GET 과 같은 열한 필드다', async () => {
       const response = await patchMe(
         { address: '광주광역시 서구 상무중앙로 1' },
         tokenA,
@@ -322,6 +322,9 @@ describe('내 정보 수정 (e2e)', () => {
           'nickname',
           'phone',
           'pointBalance',
+          // S15P21A503-832. 헤더 아바타가 이 칸을 읽으므로 수정 응답에서 빠지면
+          // 프로필을 고친 직후 아바타가 사라진다.
+          'profileImageCid',
           'role',
           'supportedTeam',
           'userId',

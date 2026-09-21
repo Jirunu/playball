@@ -91,4 +91,23 @@ export class MyProfileResponseDto {
     example: '1200',
   })
   mileageBalance!: string;
+
+  /*
+    🔴 **URL 이 아니라 CID 다** (S15P21A503-832). 게이트웨이 주소를 실어 보내면 그것을
+    바꿀 때 **이미 화면에 박힌 값들이 전부 죽는다.** 조립은 화면이 한다 —
+    `fe/src/features/nft-cards/lib/ipfsGateway.ts` 에 그 함수가 있다.
+
+    ⚠️ 이 칸이 가리키는 카드가 **나중에 사라질 수 있다.** 환불(S15P21A503-762)이
+    `nft_mints.imageCid` 를 비우면서 이 칸도 함께 비우므로 정상 경로에서는 갈라지지
+    않지만, 받는 쪽은 게이트웨이 404 를 감당해야 한다(FE 는 기본 동그라미로 되돌린다).
+  */
+  @ApiProperty({
+    description:
+      '프로필 사진으로 쓰는 **카드 이미지의 CID**. **안 쓰면 `null` 이다** — ' +
+      '발행한 카드가 없거나, 골랐다가 해제했거나, 발행이 되돌려진 경우다. ' +
+      '🔴 **URL 이 아니다.** 열람 주소 조립은 화면 몫이다.',
+    nullable: true,
+    example: 'bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq',
+  })
+  profileImageCid!: string | null;
 }

@@ -774,11 +774,13 @@ const REVERTABLE: {
   userId: bigint;
   spentMileage: bigint | null;
   pinataFileId: string | null;
+  imageCid: string | null;
   status: string;
 } = {
   userId: USER_ID,
   spentMileage: SPENT,
   pinataFileId: 'file-id-1',
+  imageCid: 'bafkreirevertme',
   status: 'MINTING',
 };
 
@@ -788,14 +790,18 @@ function makeRevertPrisma(
 ) {
   const nftUpdateMany = jest.fn().mockResolvedValue({ count: movedCount });
   const userUpdate = jest.fn().mockResolvedValue({});
+  // 프로필 사진 정리 (S15P21A503-832). `update` 와 **다른 목이다** — 환급과 정리가
+  // 섞이면 "환불하지 않는다" 검사가 정리 호출만으로도 통과해 버린다.
+  const userUpdateMany = jest.fn().mockResolvedValue({ count: 0 });
   const tx = {
     nftMint: { updateMany: nftUpdateMany },
-    user: { update: userUpdate },
+    user: { update: userUpdate, updateMany: userUpdateMany },
   };
 
   return {
     nftUpdateMany,
     userUpdate,
+    userUpdateMany,
     prisma: {
       nftMint: {
         findUnique: jest
@@ -940,6 +946,34 @@ describe('NftMintsService.revert', () => {
     await makeService(prisma as never, pinata).revert(MINT_ID);
 
     expect(pinata.remove).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 되돌린 카드를 프로필 사진으로 걸어 둔 상태였다면 함께 내린다 (S15P21A503-832).
+   *
+   * 🔴 **`where` 의 `profileImageCid` 가 요점이다.** 빠지면 이 코드가 *"환불이 일어나면
+   * 프로필을 무조건 지운다"* 가 되어, 다른 카드를 걸어 둔 사용자의 설정을 날린다.
+   *
+   * ⚠️ 그 CID 는 트랜잭션이 비우기 **전에** 읽어 둔 값이어야 한다 — 안에서 읽으면 이미
+   * `NULL` 이라 아무것도 못 지운다.
+   */
+  it('🔴 걸어 둔 프로필 사진을 같은 트랜잭션에서 내린다', async () => {
+    const { prisma, userUpdateMany } = makeRevertPrisma({});
+
+    await makeService(prisma as never, makePinata()).revert(MINT_ID);
+
+    expect(userUpdateMany).toHaveBeenCalledWith({
+      where: { id: USER_ID, profileImageCid: 'bafkreirevertme' },
+      data: { profileImageCid: null },
+    });
+  });
+
+  it('되돌리지 못했으면 프로필 사진도 건드리지 않는다', async () => {
+    const { prisma, userUpdateMany } = makeRevertPrisma({}, 0);
+
+    await makeService(prisma as never, makePinata()).revert(MINT_ID);
+
+    expect(userUpdateMany).not.toHaveBeenCalled();
   });
 });
 
