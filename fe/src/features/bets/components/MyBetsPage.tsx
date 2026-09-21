@@ -208,6 +208,24 @@ const STATUS_STYLES: Record<BetStatus, string> = {
   REJECTED: 'bg-failed-bg text-failed',
 }
 
+/**
+ * 무승부 알약 (S15P21A503-837).
+ *
+ * **베팅 이벤트 목록 카드의 결과 알약과 값을 같게 맞춘다** — 그 카드(`BettingEventCard`)의
+ * `RESULT_PILL` + 무승부 변형이다. 같은 경기를 두 화면이 같은 모양으로 불러야 "이 자리는
+ * 결과 자리" 라는 것이 한 번만 학습된다 (S15P21A503-824 가 붙인 표시다).
+ *
+ * 🔴 **import 하지 않고 값만 맞춘다.** 그쪽 상수는 `BettingEventCard` 모듈 내부이고 배럴에
+ * 없다 — 배럴(`@/features/betting-events`)을 여는 것은 이 파일 머리 주석이 경고한
+ * `bets ↔ betting-events` 순환과 부딪힌다. 같은 파일의 `CLAIM_PRIMARY_BUTTON` 이 수령 화면의
+ * 버튼에 대해 이미 같은 판단을 해 두었다.
+ *
+ * `max-w-full truncate` 는 가져오지 않는다. 그쪽은 팀 이름이 들어가 길이가 데이터에 달렸지만
+ * 여기 들어가는 글자는 `무승부` 세 글자로 고정이다.
+ */
+const NO_WINNER_PILL =
+  'rounded-full border border-n-200 bg-n-50 px-3 py-1 text-body-sm font-medium text-n-500'
+
 const SETTLEMENT_LABELS: Record<SettlementType, string> = {
   UNSETTLED: '미정산',
   PAYOUT: '일반 배당',
@@ -892,6 +910,31 @@ function MyBetRow({ bet }: { bet: MyBet }) {
         <p className="text-center text-body-sm tabular-nums text-n-400">
           {formatDateTime(bet.createdAt)}
         </p>
+
+        {/*
+          🔴 **무승부만 여기서 결과를 말한다** (S15P21A503-837). 위 세 줄이 경기의 사실
+          (무슨 경기 · 내가 뭘 얼마에 · 언제)이고 무승부도 그 사실이라 같은 묶음 끝에 붙는다.
+          결론(받을 돈)과 근거(정산 표)는 아래다.
+
+          그전에는 카드 어디에도 `무승부` 라는 글자가 없었다 — 접힌 정산 표의 `적중자 0명 ·
+          미지급` 이 유일한 단서였는데, 그건 결과가 아니라 결과의 *결과*(그래서 아무도 못
+          받았다)라 경기에 무슨 일이 있었는지를 돌려 말한다. 목록 카드와 수령 화면은 둘 다
+          `무승부` 라고 부르는데 이 카드만 달랐다.
+
+          🔴 **`OO 승리` 는 여기 없다.** 내 참가 내역 응답에 `options[]` 가 없어 **이긴
+          선택지의 이름을 알 수 없다** — `winningOptionIndex`(번호)만 온다. 내가 맞힌 건만
+          승자를 알 수 있는데(내 `optionLabel`), 그것만 그리면 알약이 "누가 이겼나" 가 아니라
+          "내가 맞았나" 를 한 번 더 말하게 되고 그 답은 아래 금액과 라임 버튼이 이미 한다.
+          BE 에 `winningOptionLabel` 을 요청해 두고 그때 별도 티켓으로 붙인다.
+
+          `betStatus` 를 함께 보지 않는다 — `NO_WINNER` 는 `settlementTypeOf` 가
+          `payoutAmount !== null` 과 취소를 먼저 거른 뒤에야 나오는 값이라 이미 정산된 건이다.
+        */}
+        {bet.settlementType === 'NO_WINNER' ? (
+          <div className="flex justify-center">
+            <span className={NO_WINNER_PILL}>무승부</span>
+          </div>
+        ) : null}
 
         {/*
         상태 문구는 **왼쪽 정렬로 남긴다.** 가운데 정렬은 짧은 값(제목·금액·시각)에는 맞지만
