@@ -892,6 +892,20 @@ export class BettingEventsService {
   /**
    * 등록 최신순 한 쪽 (`sort=createdAt`). 관리자 목록의 기본이다.
    *
+   * ## 🔴 `id` 가 2차 키인 이유 — 동률은 예외가 아니라 상시다 (S15P21A503-600)
+   *
+   * **한 인덱서 틱이 통째로 한 트랜잭션이다**(`indexer.service.ts` 의 `$transaction` 루프).
+   * `createdAt` 의 `DEFAULT CURRENT_TIMESTAMP` 는 Postgres 에서 **트랜잭션 시작 시각**이라,
+   * 그 틱이 만든 `betting_events` 행은 밀리초까지 값이 같다. 이벤트 생성 워커가 그날 경기를
+   * 한 번에 만들고 틱은 블록 **범위**를 읽으므로, 하루치가 통째로 같은 `createdAt` 이 된다.
+   *
+   * 유일한 칸을 2차 키로 두지 않으면 DB 가 동률 순서를 매 쿼리 다르게 줄 수 있고, 쪽마다
+   * 쿼리가 새로 나가므로 **경계에서 카드가 중복되거나 빠진다.**
+   *
+   * ⚠️ `EVENT_TIE_BREAKER` 를 쓰지 않는다. 그쪽은 **마감** 축의 규칙이고 `id: 'asc'` 다.
+   * 여기서 `asc` 를 쓰면 최신 먼저인 목록에서 동률 구간만 가장 오래된 것부터 나온다 —
+   * 같은 `createdAt` 이면 나중에 들어온 행(`id` 가 큰 쪽)이 더 최신이다.
+   *
    * @param where 목록 필터
    * @param skip 건너뛸 행 수
    * @param size 한 쪽 건수
@@ -906,7 +920,7 @@ export class BettingEventsService {
       this.prisma.bettingEvent.count({ where }),
       this.prisma.bettingEvent.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip,
         take: size,
         select: EVENT_CARD_SELECT,
