@@ -14,6 +14,11 @@ import {
   NICKNAME_MAX_LENGTH,
   toSupportedTeam,
 } from '@/features/auth/components/signupInformationFields'
+import {
+  validateEmail,
+  validateNickname,
+  validatePhone,
+} from '@/features/auth/components/signupInformationValidation'
 import WalletAddressReveal from '@/features/auth/components/WalletAddressReveal'
 import { useCurrentUserId } from '@/features/auth/hooks/useCurrentUserId'
 import { formatBalance } from '@/features/auth/lib/formatBalance'
@@ -266,6 +271,8 @@ export default function MyProfilePage() {
             onCancel={closeEditing}
             onEdit={() => openEditing('nickname')}
             onSave={(next) => void save({ nickname: next ?? '' })}
+            // 가입과 같은 함수다 (S15P21A503-820) — 길이와 금칙어를 함께 본다.
+            validate={validateNickname}
             value={profile.nickname}
           />
           {/*
@@ -300,13 +307,17 @@ export default function MyProfilePage() {
             isLocked={editingField !== null}
             isSaving={isSaving}
             label="이메일"
-            // 🔴 길이만 공유한다 — 형식 검증은 여기 없다. 없는 것이 의도이고
-            // (S15P21A503-730 §4-2) S15P21A503-807 도 그대로 뒀다.
             maxLength={EMAIL_MAX_LENGTH}
             onCancel={closeEditing}
             onEdit={() => openEditing('email')}
             onSave={(next) => void save({ email: next ?? '' })}
             type="email"
+            /*
+              🔴 **여기에 오래 "형식 검증은 여기 없다" 고 적혀 있었다** (S15P21A503-730 §4-2).
+              2026-09-21 에 뒤집었다 — 오타 도메인(`a@x.comcom`)이 가입은 막히는데 내 정보로는
+              들어갔고, 그 사실을 저장을 눌러야 알 수 있었다 (S15P21A503-820).
+            */
+            validate={validateEmail}
             value={profile.email}
           />
           <ProfileFieldRow
@@ -322,6 +333,12 @@ export default function MyProfilePage() {
             onEdit={() => openEditing('phone')}
             onSave={(next) => void save({ phone: next ?? '' })}
             type="tel"
+            /*
+              자동 하이픈이 모양을 맞춰 주므로 이 검사가 실제로 잡는 것은 **자릿수가 덜
+              채워진 값**이다 (`0101234`). BE 는 `@Length(1, 20)` 로 형식을 안 보므로
+              이것은 화면 단독 규칙이다 (S15P21A503-820).
+            */
+            validate={validatePhone}
             value={profile.phone}
           />
         </dl>

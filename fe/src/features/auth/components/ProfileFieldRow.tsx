@@ -51,6 +51,15 @@ type ProfileFieldRowProps = {
   format?: (value: string) => string
   type?: 'text' | 'email' | 'tel'
   maxLength?: number
+  /**
+   * 값의 형식을 본다. 오류 문구를 돌려주면 저장이 잠기고 그 문구가 그 자리에 뜬다. 통과는
+   * `undefined` 다 (S15P21A503-820).
+   *
+   * 🔴 **가입과 같은 함수를 넘긴다** (`signupInformationValidation.ts` 의
+   * `validateNickname`·`validateEmail`·`validatePhone`). 여기서 정규식을 직접 쓰면 같은
+   * 규칙이 두 벌이 되고 한쪽만 고쳐진다.
+   */
+  validate?: (value: string) => string | undefined
   /** 이 행이 편집 중인가. **카드 전체에서 한 행만 참이다.** */
   isEditing: boolean
   /** 다른 행이 편집 중이면 수정 버튼을 잠근다. */
@@ -72,6 +81,7 @@ export default function ProfileFieldRow({
   format,
   type = 'text',
   maxLength,
+  validate,
   isEditing,
   isLocked,
   isSaving,
@@ -91,7 +101,8 @@ export default function ProfileFieldRow({
 
   const trimmed = draft.trim()
   /*
-    🔴 **저장 버튼이 두 경우를 막는다.**
+    🔴 **저장 버튼이 세 경우를 막는다.** ①②는 서버가 400 으로 거절할 요청이고, ③은 화면
+    정책이다(아래).
 
     ① 빈 값 — 구단을 뺀 나머지는 `@Length(1, …)` 이라 빈 문자열이 400 이다. 구단만 빈 값이
        "지움" 이라는 뜻을 갖는다.
@@ -103,7 +114,28 @@ export default function ProfileFieldRow({
   const isEmptyAllowed = control === 'select'
   const isBlank = trimmed === NO_TEAM
   const isUnchanged = trimmed === (value ?? NO_TEAM)
-  const canSave = !isSaving && !isUnchanged && (isEmptyAllowed || !isBlank)
+
+  /*
+    🔴 **③ 형식이 틀린 값** (S15P21A503-820). `-730` 은 형식을 서버에 맡겼는데, 그 대가로
+    이메일 오타를 **저장을 눌러야** 알 수 있었다. 가입 화면은 같은 값을 그 자리에서 막으므로
+    두 화면이 서로 다르게 굴었다.
+
+    ⚠️ **값이 바뀌었을 때만 본다.** 지금 값이 새 규칙에 어긋나는 기존 회원이 있을 수 있다 —
+    금칙어 닉네임(S15P21A503-819)이나 `02` 로 시작하는 전화번호를 이미 쓰는 사람이다. 열자마자
+    빨간 글씨를 띄우면 고칠 생각이 없던 사람에게 고장난 화면으로 보이고, 금칙어를 쓰는 회원은
+    *"그 이름을 그대로 두는 것"* 조차 잘못된 상태로 읽힌다. **고치려 할 때만 걸린다.**
+
+    안 바뀐 값은 어차피 ②가 저장을 잠그므로(보낼 것이 없다) 판정을 건너뛰어도 **더 느슨해지지
+    않는다.** 그리고 이 판정은 이 행 안에서만 돌기 때문에 **다른 행의 저장을 막지 않는다** —
+    한 행이 한 번의 `PATCH` 이기 때문이다.
+  */
+  const validationError = isUnchanged ? undefined : validate?.(trimmed)
+
+  const canSave =
+    !isSaving && !isUnchanged && (isEmptyAllowed || !isBlank) && validationError === undefined
+
+  /** 지금 이 순간의 오류. 방금 친 값에 대한 판정이 서버가 준 지난 사유보다 앞선다. */
+  const message = validationError ?? error
 
   if (!isEditing) {
     return (
@@ -149,8 +181,8 @@ export default function ProfileFieldRow({
           </select>
         ) : (
           <input
-            aria-describedby={error === null ? undefined : errorId}
-            aria-invalid={error === null ? undefined : true}
+            aria-describedby={message === null ? undefined : errorId}
+            aria-invalid={message === null ? undefined : true}
             className={INPUT}
             id={inputId}
             maxLength={maxLength}
@@ -162,9 +194,9 @@ export default function ProfileFieldRow({
           />
         )}
 
-        {error === null ? null : (
+        {message === null ? null : (
           <p className="text-body-sm break-words text-failed" id={errorId} role="alert">
-            {error}
+            {message}
           </p>
         )}
 
