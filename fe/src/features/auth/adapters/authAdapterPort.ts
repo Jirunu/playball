@@ -47,7 +47,8 @@ export interface AuthAdapter {
    * `imageCid: null` 이 해제다. 🔴 **URL 이 아니라 CID** 를 넘긴다.
    * `AbortSignal` 을 받지 않는다 — 쓰기다 (코드 규칙 9).
    *
-   * ⚠️ **BE 에 아직 없다** — `fe/docs/api/user-profile-image.md`.
+   * ⚠️ 그 사용자가 발행한 카드의 CID 가 아니면 **422** 다 (`PROFILE_IMAGE_NOT_OWNED`).
+   * 목업도 형식 검사로 그 분기를 재현한다 — `fe/docs/api/user-profile-image.md`.
    */
   setProfileImage(userId: string, imageCid: string | null): Promise<MyProfile>
 

@@ -46,6 +46,7 @@ const PROFILE_SELECT = {
   address: true,
   email: true,
   phone: true,
+  profileImageCid: true,
   ...BALANCE_SELECT,
   mileageBalance: true,
 } as const;
@@ -62,6 +63,8 @@ type ProfileRow = {
   address: string | null;
   email: string;
   phone: string;
+  /** 프로필 사진으로 쓰는 카드 CID. 안 쓰면 NULL 이다 (S15P21A503-832). */
+  profileImageCid: string | null;
   mileageBalance: bigint;
 } & BalanceColumns;
 
@@ -126,12 +129,22 @@ export class UsersService {
    * 미리 `findUnique` 로 중복을 확인하지 않는다. 확인과 `UPDATE` 사이에 남이 그 닉네임을
    * 가져갈 수 있어 어차피 `P2002` 를 잡아야 한다 — 판정은 DB 가 한다.
    *
+   * ## 🔴 `profileImageCid` 만 길이 둘이다 (S15P21A503-832)
+   *
+   * 나머지 칸은 받은 값을 그대로 쓰면 되지만 이 칸은 **그 사용자의 카드 CID 인지**
+   * 확인해야 한다 — 안 하면 남의 카드를 자기 프로필로 걸 수 있다. 그 확인이 DB 를
+   * 필요로 해서 DTO 가 아니라 여기 있고, 환불과의 경합까지 다뤄야 해서
+   * {@link updateWithOwnedImage} 로 나가 있다.
+   *
+   * **해제(`null`)는 갈라지지 않는다.** 지우는 데 확인할 것이 없다.
+   *
    * @param userId 수정 대상 사용자의 DB ID (BigInt 문자열). **세션 값이지 경로 값이 아니다**
    * @param request 수정할 필드. 보낸 것만 반영된다
    * @returns 수정이 반영된 프로필 상세 DTO
    * @throws {AppException} 400 바꿀 필드가 하나도 없는 경우
    * @throws {AppException} 401 사용자가 DB 에 존재하지 않는 경우
    * @throws {AppException} 409 닉네임이 이미 다른 사용자의 것인 경우
+   * @throws {AppException} 422 `profileImageCid` 가 그 사용자의 카드가 아닌 경우
    */
   async updateMyProfile(
     userId: string,
@@ -145,17 +158,95 @@ export class UsersService {
       );
     }
 
+    const id = BigInt(userId);
+    const imageCid = request.profileImageCid;
+
     try {
-      const user = await this.prisma.user.update({
-        where: { id: BigInt(userId) },
-        data: request,
-        select: PROFILE_SELECT,
-      });
+      const user =
+        typeof imageCid === 'string'
+          ? await this.updateWithOwnedImage(id, request, imageCid)
+          : await this.prisma.user.update({
+              where: { id },
+              data: request,
+              select: PROFILE_SELECT,
+            });
 
       return this.toProfileResponse(user);
     } catch (cause) {
       throw this.toUpdateError(cause);
     }
+  }
+
+  /**
+   * 카드 CID 를 프로필 사진으로 거는 경로 (S15P21A503-832).
+   *
+   * ## 🔴 쓰기가 확인보다 **먼저**다. 순서를 뒤집으면 이 방어가 사라진다
+   *
+   * 확인과 저장이 두 걸음이라 그 사이에 환불(S15P21A503-762)이 지나갈 수 있다. 환불은
+   * `nft_mints.imageCid` 를 비우고 `users.profileImageCid` 도 함께 비우는데, 그 시점에
+   * 우리 값이 아직 안 써졌으면 **지울 것을 못 찾고** 그 뒤에 우리가 쓴다 — 결과는
+   * *"가리키는 카드가 없는 CID"* 다.
+   *
+   * ```
+   * t1  설정: CID A 가 내 카드인가? → 있다
+   * t2  환불: nft_mints.imageCid = NULL, 환급, profileImageCid 가 A 면 지움 → 0행
+   * t3  설정: profileImageCid = A 저장          ← 없어진 카드를 가리킨다
+   * ```
+   *
+   * Postgres 는 **두 트랜잭션이 같은 행을 쓸 때만** 순서를 강제한다(행 잠금). 위에서는
+   * 우리가 `nft_mints` 를 읽기만 하므로 겹치는 쓰기가 없어 아무도 막지 않는다.
+   *
+   * 그래서 **`users` 행을 먼저 쓴다.** 환불도 마일리지 환급 때문에 같은 행을 쓰므로
+   * 둘이 그 잠금에서 줄을 선다. 확인은 잠금을 쥔 뒤에 하니, 그 시점 이후로는 환불이
+   * 끼어들 수 없다.
+   *
+   * | 먼저 잠근 쪽 | 결과 |
+   * |---|---|
+   * | 설정 | 환불이 환급에서 블록 → 우리가 통과·커밋 → 환불이 풀려 우리 값을 지운다 |
+   * | 환불 | 우리 `update` 가 블록 → 환불 커밋 → 우리가 확인에서 걸려 **롤백 · 422** |
+   *
+   * 어느 쪽이든 최종값은 `NULL` 이다.
+   *
+   * ⚠️ **`NftMintsService.revert` 가 `users` 행을 쓴다는 사실에 기대고 있다.** 그쪽이
+   * 마일리지를 안 건드리게 바뀌면 이 방어가 조용히 사라진다 — 그 파일에 대응 주석이 있다.
+   *
+   * @param id 수정 대상 사용자
+   * @param request 수정할 필드 전체. **`profileImageCid` 만 따로 쓰지 않는다** — 한 번의
+   *   `UPDATE` 여야 다른 칸이 별도 트랜잭션으로 갈라지지 않는다
+   * @param imageCid 소유를 확인할 CID (`request.profileImageCid` 와 같은 값)
+   * @returns 갱신된 프로필 행
+   * @throws {AppException} 422 그 사용자의 카드가 아닌 경우
+   */
+  private async updateWithOwnedImage(
+    id: bigint,
+    request: UpdateMyProfileRequestDto,
+    imageCid: string,
+  ): Promise<ProfileRow> {
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({
+        where: { id },
+        data: request,
+        select: PROFILE_SELECT,
+      });
+
+      // 부분 유니크(`nft_mints_user_pinned_unique`)가 사용자당 최대 1행을 보장하므로
+      // 결과는 0 또는 1 이다. 상태(`MINTING`/`MINTED`)는 보지 않는다 — `imageCid` 가
+      // 채워졌다는 것이 곧 "핀이 올라갔고 이 사용자 것" 이고, 화면은 체인 확정 전에 묻는다.
+      const owned = await tx.nftMint.findFirst({
+        where: { userId: id, imageCid },
+        select: { id: true },
+      });
+
+      if (owned === null) {
+        throw new AppException(
+          ERROR_CODES.PROFILE_IMAGE_NOT_OWNED,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          '이 카드의 이미지가 아닙니다.',
+        );
+      }
+
+      return user;
+    });
   }
 
   /**
@@ -217,6 +308,7 @@ export class UsersService {
       // 같은 함수(`availableForBet`)를 쓰므로 갈라지지 않는다.
       pointBalance: availableForBet(user).toString(),
       mileageBalance: user.mileageBalance.toString(),
+      profileImageCid: user.profileImageCid,
     };
   }
 
