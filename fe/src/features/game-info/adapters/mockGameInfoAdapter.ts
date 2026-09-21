@@ -1,4 +1,5 @@
 import { ApiError } from '@/app/api/client'
+import { parseAiAvailability } from '@/features/game-info/api/aiAvailabilityApi'
 import { parseAiAnswer } from '@/features/game-info/api/aiQuestionApi'
 import { parsePregameBrief } from '@/features/game-info/api/pregameBriefApi'
 import { parseGameRelay } from '@/features/game-info/api/relayApi'
@@ -9,6 +10,7 @@ import {
   PREGAME_BRIEF_NOT_READY,
   RESULT_SUMMARY_NOT_READY,
   type AiAnswer,
+  type AiAvailability,
   type AskQuestionParams,
   type PregameBrief,
   type ResultSummary,
@@ -1186,6 +1188,18 @@ const ANSWERS: readonly (readonly [string, string])[] = [
   ['정산', '경기 결과가 확정되면 스마트 컨트랙트가 정산해요. 끝나면 내 베팅에서 받아갈 수 있어요.'],
 ]
 
+/**
+ * 🔴 **경기가 붙어 있지 않은 유일한 목업 이벤트** (S15P21A503-799). 관리자가 손으로 만든
+ * 이벤트를 재현하는 자리이고, 정본은 `mockBettingEventsAdapter` 의 id `59`
+ * (`gameStatus: null`)다 — 그쪽에서 번호가 바뀌면 여기도 바꾼다. 위 표의 씨앗 키와 같은 규칙.
+ *
+ * 🔴 **연결 여부를 `SEEDS` 로 답하지 않는다.** 그 씨앗이 답하는 것은 *사전 정보가
+ * 채워졌는가*라 **질문이 다르다** — 씨앗이 없는 `55` 는 경기가 붙어 있는데 사전 정보만 없는
+ * 자리다(위 표 마지막 줄). 씨앗으로 답하면 `55` 가 `hasGame: false` 가 되어 **목업에서만
+ * 고정 질문 창이 열린다.**
+ */
+const NO_GAME_EVENT_ID = '59'
+
 export class MockGameInfoAdapter implements GameInfoAdapter {
   async getPregameBrief(eventId: string): Promise<PregameBrief> {
     await delay()
@@ -1244,6 +1258,18 @@ export class MockGameInfoAdapter implements GameInfoAdapter {
     }
 
     return parseResultSummary(seed)
+  }
+
+  /**
+   * 경기 연결 여부 목업 (S15P21A503-799).
+   *
+   * ⚠️ **404 갈래가 없다.** 없는 이벤트는 실서버에서만 404 이고, 목업 도크는 목록에 있는
+   * 이벤트에서만 이 값을 묻는다. 없는 갈래를 흉내 내려고 씨앗 표를 하나 더 만들 이유가 없다.
+   */
+  async getAiAvailability(eventId: string): Promise<AiAvailability> {
+    await delay()
+
+    return parseAiAvailability({ hasGame: eventId !== NO_GAME_EVENT_ID })
   }
 
   async askQuestion(params: AskQuestionParams): Promise<AiAnswer> {

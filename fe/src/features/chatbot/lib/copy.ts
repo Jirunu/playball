@@ -13,9 +13,21 @@ export const MYBALL_NAME = '마이볼'
  * 🔴 **의미는 전부 문구가 준다.** 캐릭터 모습만으로는 *"불이 켜졌다 = 자유 질문이 된다"* 를
  * 유추할 사람이 없다. 캐릭터는 눈길을 끌고, 뜻은 이 파일이 맡는다.
  *
- * 고르는 일은 화면을 이미 아는 `ChatbotDock` 이 한다 (`useMatch(ROUTE_PATHS.eventDetail)`).
+ * 고르는 일은 `ChatbotDock` 이 한다.
+ *
+ * 🔴 **`onEventDetail` 이라는 이름을 버렸다** (S15P21A503-799). 경기 상세인데 자유 질문이 안
+ * 되는 화면이 생겨서(관리자가 손으로 만든 이벤트 — 붙은 경기가 없다) **경로와 기능이 더는
+ * 같은 말이 아니다.** 갈래를 셋으로 나눈 것은 그 화면에 줄 인사말이 나머지 둘과 다르기
+ * 때문이고, 말풍선·낭독기 이름은 `'fixed'` 와 같은 값을 쓴다 — 둘 다 경기를 가리키지 않아
+ * 그대로 성립한다.
  */
-type Screen = { onEventDetail: boolean }
+export type ChatbotMode =
+  /** 경기 상세 · 경기가 붙어 있다. 자유 입력이 열린다. */
+  | 'free'
+  /** 경기 상세인데 붙은 경기가 없다 — 고정 질문만. */
+  | 'noGame'
+  /** 그 밖의 모든 화면 — 고정 질문만. */
+  | 'fixed'
 
 /**
  * 창을 열면 먼저 있는 인사.
@@ -24,9 +36,21 @@ type Screen = { onEventDetail: boolean }
  * 제목을 얻을 경로가 없다. 이름 대신 `이 경기` 로 가리킨다 — 창을 연 사람은 그 경기 화면을
  * 보고 있으므로 무엇을 가리키는지 안다.
  */
-export function greetingFor({ onEventDetail }: Screen): string {
-  if (onEventDetail) {
+export function greetingFor(mode: ChatbotMode): string {
+  if (mode === 'free') {
     return `안녕하세요! ${MYBALL_NAME}이에요.\n이 경기에 대해 뭐든 물어보세요!`
+  }
+
+  /*
+    🔴 **`경기 정보` 는 화면에 실제로 쓰인 말이다** (S15P21A503-799). 이 이벤트에서 안
+    그려지는 패널의 제목이 그것이다(`PregameBriefPanel`). *"연결된 경기가 없다"* 는 내부
+    용어라 쓰지 않는다 — 사용자는 이벤트와 경기가 다른 것인 줄 모른다.
+
+    ⚠️ **뭘 할 수 있는지는 덧붙이지 않는다.** 바로 아래에 질문 칩이 있어, 한 줄이 더 붙으면
+    같은 말을 두 번 하는 셈이다.
+  */
+  if (mode === 'noGame') {
+    return `안녕하세요! ${MYBALL_NAME}이에요.\n이 이벤트는 경기 정보가 없어요.`
   }
 
   return `안녕하세요! ${MYBALL_NAME}이에요.\n경기 기록은 경기 상세에서 물어볼 수 있어요.`
@@ -61,8 +85,8 @@ export function greetingFor({ onEventDetail }: Screen): string {
  * > 결정). 한 번 열어 본 뒤로는 말풍선이 다시 뜨지 않아, 개발 중에 "5초마다 안 나온다" 로
  * > 보였다.
  */
-export function teaserTextFor({ onEventDetail }: Screen): string {
-  return onEventDetail ? '이 경기, 저에게 물어보세요!' : '저에게 뭐든 물어보세요!'
+export function teaserTextFor(mode: ChatbotMode): string {
+  return mode === 'free' ? '이 경기, 저에게 물어보세요!' : '저에게 뭐든 물어보세요!'
 }
 
 /**
@@ -82,8 +106,8 @@ export const TEASER_HOVER_TEXT = '저를 눌러보세요!'
  * 이 문자열 하나뿐이다 — `prefers-reduced-motion` 으로 연출이 빠져도 의미가 남는 것과 같은
  * 이유다.
  */
-export function askLabelFor({ onEventDetail }: Screen): string {
-  return onEventDetail
+export function askLabelFor(mode: ChatbotMode): string {
+  return mode === 'free'
     ? `이 경기에 대해 ${MYBALL_NAME}에게 물어보기`
     : `${MYBALL_NAME}에게 물어보기`
 }
