@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { HttpStatus } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
-import { computeMetadataHash } from '@app/shared';
+import { NO_WINNER_OPTION_INDEX, computeMetadataHash } from '@app/shared';
 import {
   AdminTxError,
   type AdminTxFailure,
@@ -746,6 +746,9 @@ type EventRow = {
   description: string | null;
   category: string;
   status: string;
+  // 정산 결과 (S15P21A503-823). 기본값 `null` 이 "아직 정산 전" 이라 기존 스펙은 그대로
+  // 통과한다. 무승부는 `NO_WINNER_OPTION_INDEX`(255)가 그대로 들어온다.
+  winningOptionIndex: number | null;
   startsAt: Date;
   closesAt: Date;
   minBet: bigint;
@@ -784,6 +787,7 @@ function eventRow(overrides: Partial<EventRow> = {}): EventRow {
     description: null,
     category: 'KBO',
     status: 'OPEN',
+    winningOptionIndex: null,
     startsAt: new Date('2026-09-05T09:30:00.000Z'),
     closesAt: new Date('2026-09-05T09:00:00.000Z'),
     minBet: 1000n,
@@ -2379,6 +2383,95 @@ describe('BettingEventsService.listEvents', () => {
       expect(page.items[0]?.myBetPlaced).toBe(true);
     });
   });
+
+  /**
+   * 승리 선택지 번호 (S15P21A503-823).
+   *
+   * ## 여기서 지키려는 것
+   *
+   * 1. **`null` 과 `255` 가 다른 뜻으로 남는다** — 앞은 "아직 결과가 없다", 뒤는
+   *    "결과가 나왔고 아무도 못 맞혔다" 다. 255 를 `null` 로 번역하면 화면이 정산이
+   *    끝난 무승부 경기를 진행 중처럼 그린다
+   * 2. **select 에서 빠지지 않는다** — 빠지면 `undefined` 가 되고 JSON 직렬화가 칸을
+   *    통째로 버려, 타입은 초록인데 응답에만 없는 상태가 된다
+   */
+  describe('승리 선택지 번호', () => {
+    it('정산 전이면 null 이다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([eventRow({ status: 'OPEN' })]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBeNull();
+    });
+
+    it('정산됐으면 저장된 번호를 그대로 싣는다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        eventRow({ status: 'SETTLED', winningOptionIndex: 1 }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBe(1);
+    });
+
+    // 🔴 이 티켓의 핵심 회귀 테스트다. 255 는 `betting_options` 에 없는 번호라
+    // "이상한 값" 으로 보여 번역을 끼워 넣기 쉽다 — 그러면 정산된 무승부 경기가
+    // 정산 전(`null`)과 구분되지 않는다. 숫자를 직접 적지 않고 공유 상수로 단언해
+    // 상수가 바뀌면 이 스펙도 함께 따라가게 한다.
+    it('무승부는 예약 번호 그대로 나간다 — null 로 번역하지 않는다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        eventRow({
+          status: 'SETTLED',
+          winningOptionIndex: NO_WINNER_OPTION_INDEX,
+        }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBe(NO_WINNER_OPTION_INDEX);
+    });
+
+    it('취소된 경기는 null 이다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([eventRow({ status: 'CANCELLED' })]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBeNull();
+    });
+
+    it('컬럼을 select 에 넣어 조회한다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { sort: 'createdAt' });
+
+      const [args] = findMany.mock.calls[0] as [
+        { select: Record<string, unknown> },
+      ];
+      expect(args.select.winningOptionIndex).toBe(true);
+    });
+
+    // 관리자 목록은 `toItem` 을 스프레드해 만든다. 최상위의 이 칸과
+    // `pendingFinalization.winningOptionIndex` 는 **다른 값**이라 둘 다 실린다.
+    it('관리자 목록에도 같은 칸이 실린다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        eventRow({ status: 'SETTLED', winningOptionIndex: 0 }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBe(0);
+    });
+  });
 });
 
 /**
@@ -3028,6 +3121,52 @@ describe('BettingEventsService.getEvent', () => {
       // 선택지 2개 = 2회. 내 선택지를 위한 추가 조회가 없다.
       expect(chain.previewCalls).toHaveLength(2);
       expect(chain.blockNumberCallCount).toBe(1);
+    });
+  });
+
+  /**
+   * 승리 선택지 번호 (S15P21A503-823).
+   *
+   * 목록의 같은 이름 describe 와 **짝이다.** 두 응답이 같은 칸을 같은 규칙으로 실어야
+   * 같은 경기를 카드에서 볼 때와 상세에서 볼 때 결과가 달라지지 않는다.
+   */
+  describe('승리 선택지 번호', () => {
+    it('정산 전이면 null 이다', async () => {
+      const detail = await getDetail([0n, 0n], { status: 'OPEN' });
+
+      expect(detail.winningOptionIndex).toBeNull();
+    });
+
+    it('정산됐으면 저장된 번호를 그대로 싣는다', async () => {
+      const detail = await getDetail([0n, 0n], {
+        status: 'SETTLED',
+        winningOptionIndex: 1,
+      });
+
+      expect(detail.winningOptionIndex).toBe(1);
+    });
+
+    // 🔴 목록 쪽과 같은 회귀 테스트다. 번역을 끼워 넣으면 정산된 무승부 경기가
+    // 정산 전(`null`)과 구분되지 않는다.
+    it('무승부는 예약 번호 그대로 나간다 — null 로 번역하지 않는다', async () => {
+      const detail = await getDetail([0n, 0n], {
+        status: 'SETTLED',
+        winningOptionIndex: NO_WINNER_OPTION_INDEX,
+      });
+
+      expect(detail.winningOptionIndex).toBe(NO_WINNER_OPTION_INDEX);
+    });
+
+    it('컬럼을 select 에 넣어 조회한다', async () => {
+      const { service, findUnique } = createService();
+      findUnique.mockResolvedValue(eventRow());
+
+      await service.getEvent('12', null);
+
+      const [args] = findUnique.mock.calls[0] as [
+        { select: Record<string, unknown> },
+      ];
+      expect(args.select.winningOptionIndex).toBe(true);
     });
   });
 });
