@@ -167,6 +167,14 @@ function parseBettingEvent(value: unknown): BettingEvent {
   if (typeof value.participantCount === 'number') event.participantCount = value.participantCount
 
   /*
+    댓글 수 (S15P21A503-809). **참여 인원과 같은 이유로 있으면 받는다.**
+
+    관리자 목록 응답에는 이 칸이 없고, 이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지
+    않는다. 없으면 카드가 그 조각만 안 그린다.
+  */
+  if (typeof value.commentCount === 'number') event.commentCount = value.commentCount
+
+  /*
     내 참여 여부 (S15P21A503-579). **`null` 도 받는다** — 비로그인이라는 뜻이고 `false`
     와 다르다.
 

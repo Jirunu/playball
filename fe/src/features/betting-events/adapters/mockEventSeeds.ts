@@ -234,6 +234,25 @@ export function mockVenue(homeTeam: string): string | undefined {
  * `전체 10,000 P` 와 `참여 1,792명` 이 같이 뜨면 1인당 5 P 를 건 셈이 되어 서로 모순된다.
  * 1인당 평균 1,000 P 를 걸었다고 보고 나눈다.
  */
+/**
+ * 댓글 수 (S15P21A503-810). **서버에 없어 목업이 만든다.**
+ *
+ * 🔴 **댓글 목업(`features/event-comments`)을 건너다보지 않는다.** feature 경계를 넘는
+ * 의존이고, 그쪽은 어댑터 인스턴스 안에 댓글을 들고 있어 목록 조회 시점에 꺼낼 방법도
+ * 없다. 번호에서 만든다 — `mockParticipantCount` 가 풀에서 뽑는 것과 같은 방식이다.
+ *
+ * ⚠️ **그래서 카드의 수와 댓글창을 열었을 때의 개수가 목업에서는 안 맞는다** (2026-09-21
+ * 확인하고 그대로 두기로 했다). 댓글 목업은 몇 초마다 남의 댓글을 붙이므로 애초에 맞출 수
+ * 없다. 실서버에서는 둘 다 `deletedAt IS NULL` 기준이라 갈라지지 않는다.
+ *
+ * `% 7` 이라 **0 이 나오는 번호가 있다** — `댓글 0개` 가 어떻게 보이는지 볼 자리가 없으면
+ * 그 분기를 영영 확인하지 못한다.
+ */
+export function mockCommentCount(eventId: string): number {
+  const id = Number(eventId)
+  return Number.isInteger(id) ? Math.abs(id) % 7 : 0
+}
+
 export function mockParticipantCount(eventId: string): number {
   const pools = readMockEventPools(eventId)
   const totalPool = pools[0] + pools[1]
