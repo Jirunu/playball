@@ -31,6 +31,7 @@ import { UsersModule } from './modules/users/users.module';
 import { RelayerModule } from './relayer/relayer.module';
 import { ReorgModule } from './reorg/reorg.module';
 import { ScheduleModule } from '@nestjs/schedule';
+import { RankingsModule } from './modules/rankings/rankings.module';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     CommentsModule,
     PointTransactionsModule,
     RaffleEventsModule,
+    RankingsModule,
     // NFT 카드 발행 (S15P21A503-760). 🔴 이 모듈이 `PinataModule` 을 끌어온다 —
     // `PINATA_ADAPTER=http` 인 환경은 `PINATA_JWT` 가 없으면 **부팅이 실패한다.**
     NftModule,

@@ -57,6 +57,22 @@
 | 2.5 결과 | `GET /raffle-events/{id}/result` |
 | 3.1 내 정보 † | `GET /users/{userId}`, `GET /users/{userId}/point-transactions`, `GET /users/{userId}/claims`, `GET /users/{userId}/entries` |
 | 3.1 내 정보 수정 | `PATCH /users/{userId}` |
+| 3.2 랭킹 ¶ | `GET /rankings` · `GET /rankings/streaks` · `GET /rankings/teams` |
+
+> ¶ **3.2 랭킹도 정본에 없던 기능이다** (S15P21A503-795). 세 경로 모두 **비로그인 200** 이고
+> 토큰이 실려 오면 개인 칸(`me` · `myTeam`)이 채워진다 — 목록·상세와 같은 `@OptionalAuth()`
+> 배선이다.
+>
+> **경로가 셋으로 갈린 이유**는 파라미터가 아니라 **행의 의미**가 다르기 때문이다.
+>
+> | 경로 | 한 줄이 뜻하는 것 | 갖지 않는 것 |
+> |---|---|---|
+> | `/rankings` | 사람 (지표 3종 × 기간 3종) | — |
+> | `/rankings/streaks` | 사람, 단 **기간이 없다** — "현재 연속" 은 자르는 순간 뜻이 사라진다 | `period` |
+> | `/rankings/teams` | **구단** | `page` · `size` (구단이 10개뿐) |
+>
+> `?metric=STREAK` 으로 합치지 않은 것은 그 값만 `period` 를 받지 못해서다. 한 경로가
+> 파라미터 조합마다 다른 규칙을 갖는 것보다 경로를 나누는 편이 문서와 검증 모두 짧다.
 
 > § **1.3 댓글은 정본에 없던 기능이다** (S15P21A503-723). `design_priority.md` · 이 문서 ·
 > `README.md` 어디에도 댓글·커뮤니티가 없었고, 진행 결정에 따라 이 표에 자리를 만들었다
