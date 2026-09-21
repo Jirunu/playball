@@ -28,7 +28,7 @@ export class MyClaimItemDto {
   })
   eventId!: string;
 
-  @ApiProperty({ description: '경기 제목', example: '9/5 두산 vs LG' })
+  @ApiProperty({ description: '경기 제목', example: '두산 vs LG' })
   eventTitle!: string;
 
   @ApiProperty({
@@ -47,8 +47,9 @@ export class MyClaimItemDto {
   optionIndex!: number;
 
   @ApiProperty({
-    description: '내가 고른 선택지 라벨',
-    example: '두산 베어스',
+    description:
+      '내가 고른 선택지 라벨. 경기 수집 워커가 채우는 값은 축약명이다 (ADR-0013)',
+    example: '두산',
   })
   optionLabel!: string;
 

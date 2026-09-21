@@ -25,7 +25,13 @@ export class BettingEventOptionDto {
   @ApiProperty({ description: '0부터 시작하는 온체인 선택지 번호', example: 0 })
   optionIndex!: number;
 
-  @ApiProperty({ description: '표시용 라벨', example: '두산 베어스' })
+  @ApiProperty({
+    description:
+      '선택지 라벨. **온체인 메타데이터 해시의 입력이라 이벤트가 열린 뒤에는 고칠 수 없다.** ' +
+      '표시용이 아니다 — 화면 구단색도 AI 의 팀 식별도 이 값을 열쇠로 쓴다. ' +
+      '경기 수집 워커가 채우는 값은 **축약명**이다 (ADR-0013).',
+    example: '두산',
+  })
   label!: string;
 
   @ApiProperty({
@@ -85,7 +91,7 @@ export class BettingEventItemDto {
   })
   id!: string;
 
-  @ApiProperty({ description: '이벤트 제목', example: '9/5 두산 vs LG' })
+  @ApiProperty({ description: '이벤트 제목', example: '두산 vs LG' })
   title!: string;
 
   @ApiProperty({

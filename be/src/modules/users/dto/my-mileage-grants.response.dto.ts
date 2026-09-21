@@ -36,7 +36,7 @@ export class MyMileageGrantItemDto {
   @ApiProperty({
     description:
       '그 베팅이 걸린 경기의 제목. 화면이 "무엇으로 쌓였나" 를 그린다.',
-    example: '9/5 두산 vs LG',
+    example: '두산 vs LG',
   })
   eventTitle!: string;
 
