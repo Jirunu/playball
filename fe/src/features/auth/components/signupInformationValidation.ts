@@ -118,8 +118,12 @@ function normalizeNickname(value: string): string {
   return value.toLowerCase().replace(/[^0-9a-z가-힣]/g, '')
 }
 
-/** 내 정보 수정(S15P21A503-820)이 같은 판정을 쓰도록 export 한다. */
-export function isForbiddenNickname(nickname: string): boolean {
+/*
+  ⚠️ `-819` 가 내 정보 수정(S15P21A503-820)을 위해 이것을 export 했었다. **다시 모듈 안으로
+  되돌렸다** — 내 정보는 아래 `validateNickname` 을 통째로 쓰므로 이 판정만 따로 부를 자리가
+  없고, export 로 남겨 두면 *"이걸 직접 부르는 두 번째 규칙이 어딘가 있다"* 는 오해가 된다.
+*/
+function isForbiddenNickname(nickname: string): boolean {
   return FORBIDDEN_NICKNAMES.has(normalizeNickname(nickname))
 }
 
@@ -147,6 +151,49 @@ const LOGIN_ID_PATTERN = /^[A-Za-z0-9]+$/
   백엔드는 `@Length(1, 20)` 로 아무 문자열이나 받으므로 이것도 프론트 단독 규칙이다.
 */
 const PHONE_PATTERN = /^\d{3}-\d{4}-\d{4}$/
+
+/*
+  🔴 **세 칸은 필드 단위로 쪼개 두 화면이 나눠 쓴다** (S15P21A503-820).
+
+  가입은 폼 전체를 한 번에 판정하지만(`validateSignupInformation`) **내 정보 수정은 한 행이
+  한 번의 `PATCH`** 라(S15P21A503-730) 고친 칸 하나만 판정한다. 폼 단위 함수를 그대로 쓰려면
+  아이디·비밀번호를 *통과할 만한 가짜 값*으로 채워 전체를 돌리고 키로 뽑아야 하는데, 그러면
+  내 정보가 **자기와 상관없는 칸의 규칙이 바뀔 때 조용히 깨진다.**
+
+  그래서 규칙 본문을 이 세 함수에 두고 **`validateSignupInformation` 도 이것을 부른다.**
+  한쪽만 고쳐질 수 없다는 것이 요점이다 — 규칙은 한 벌이다.
+
+  ⚠️ 나머지 칸(아이디·비밀번호·비밀번호 확인)은 쪼개지 않았다. 내 정보에서 고칠 수 없는
+  값이라 두 번째 사용처가 없고, 쓰지 않을 함수를 미리 만들 이유가 없다.
+
+  반환값은 **오류 문구 또는 `undefined`** 다. `undefined` 가 "통과" 다.
+*/
+export function validateNickname(nickname: string): string | undefined {
+  if (!nickname.trim()) return '닉네임을 입력해 주세요.'
+  if (nickname.length > NICKNAME_MAX_LENGTH) {
+    return `닉네임은 ${NICKNAME_MAX_LENGTH}자 이내여야 해요.`
+  }
+  // 왜 막혔는지 말한다. "사용할 수 없는 닉네임" 만으로는 무엇을 고쳐야 할지 모른다.
+  if (isForbiddenNickname(nickname)) {
+    return '운영자로 오해할 수 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.'
+  }
+  return undefined
+}
+
+export function validateEmail(email: string): string | undefined {
+  if (!email.trim()) return '이메일을 입력해 주세요.'
+  if (email.length > EMAIL_MAX_LENGTH) return `이메일은 ${EMAIL_MAX_LENGTH}자 이내여야 해요.`
+  if (!EMAIL_PATTERN.test(email)) return '올바른 이메일 형식으로 입력해 주세요.'
+  // 형식은 맞는데 도메인 끝이 오타다. 같은 문구를 쓰면 어디를 고쳐야 할지 모른다.
+  if (MISTYPED_TLDS.has(topLevelDomain(email))) return '이메일 도메인을 다시 확인해 주세요.'
+  return undefined
+}
+
+export function validatePhone(phone: string): string | undefined {
+  if (!phone.trim()) return '전화번호를 입력해 주세요.'
+  if (!PHONE_PATTERN.test(phone)) return '숫자 11자리를 입력해 주세요. (예: 010-1234-5678)'
+  return undefined
+}
 
 export function validateSignupInformation(values: SignupInformationDraft): SignupInformationErrors {
   const errors: SignupInformationErrors = {}
@@ -176,28 +223,15 @@ export function validateSignupInformation(values: SignupInformationDraft): Signu
     errors.passwordConfirmation = '비밀번호가 일치하지 않아요.'
   }
 
-  if (!values.nickname.trim()) errors.nickname = '닉네임을 입력해 주세요.'
-  else if (values.nickname.length > NICKNAME_MAX_LENGTH) {
-    errors.nickname = `닉네임은 ${NICKNAME_MAX_LENGTH}자 이내여야 해요.`
-  } else if (isForbiddenNickname(values.nickname)) {
-    // 왜 막혔는지 말한다. "사용할 수 없는 닉네임" 만으로는 무엇을 고쳐야 할지 모른다.
-    errors.nickname = '운영자로 오해할 수 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.'
-  }
+  // 세 칸은 내 정보 수정과 **같은 함수**를 쓴다 (S15P21A503-820).
+  const nicknameError = validateNickname(values.nickname)
+  if (nicknameError !== undefined) errors.nickname = nicknameError
 
-  if (!values.email.trim()) errors.email = '이메일을 입력해 주세요.'
-  else if (values.email.length > EMAIL_MAX_LENGTH) {
-    errors.email = `이메일은 ${EMAIL_MAX_LENGTH}자 이내여야 해요.`
-  } else if (!EMAIL_PATTERN.test(values.email)) {
-    errors.email = '올바른 이메일 형식으로 입력해 주세요.'
-  } else if (MISTYPED_TLDS.has(topLevelDomain(values.email))) {
-    // 형식은 맞는데 도메인 끝이 오타다. 같은 문구를 쓰면 어디를 고쳐야 할지 모른다.
-    errors.email = '이메일 도메인을 다시 확인해 주세요.'
-  }
+  const emailError = validateEmail(values.email)
+  if (emailError !== undefined) errors.email = emailError
 
-  if (!values.phone.trim()) errors.phone = '전화번호를 입력해 주세요.'
-  else if (!PHONE_PATTERN.test(values.phone)) {
-    errors.phone = '숫자 11자리를 입력해 주세요. (예: 010-1234-5678)'
-  }
+  const phoneError = validatePhone(values.phone)
+  if (phoneError !== undefined) errors.phone = phoneError
 
   return errors
 }
