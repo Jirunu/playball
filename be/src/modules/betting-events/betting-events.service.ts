@@ -168,6 +168,9 @@ const EVENT_CARD_SELECT = {
   description: true,
   category: true,
   status: true,
+  // 정산 결과 (S15P21A503-823). **select 에서 빠지면 응답에서 칸이 통째로 사라진다** —
+  // Prisma 가 컬럼을 읽지 않아 `undefined` 가 되고 JSON 직렬화가 그것을 버린다.
+  winningOptionIndex: true,
   startsAt: true,
   closesAt: true,
   minBet: true,
@@ -1026,6 +1029,9 @@ export class BettingEventsService {
         description: true,
         category: true,
         status: true,
+        // 목록(`EVENT_CARD_SELECT`)과 같은 칸이다 (S15P21A503-823). 한쪽에만 넣으면
+        // 같은 이벤트를 목록에서 볼 때와 상세에서 볼 때 결과가 있다 없다 한다.
+        winningOptionIndex: true,
         startsAt: true,
         closesAt: true,
         minBet: true,
@@ -1094,6 +1100,9 @@ export class BettingEventsService {
         ),
       ),
       status,
+      // 목록(`toItem`)과 같은 값·같은 규칙이다 (S15P21A503-823).
+      // 🔴 무승부 255 를 번역하지 않는 이유도 같다 — 거기 적어 두었다.
+      winningOptionIndex: row.winningOptionIndex,
       startsAt: row.startsAt.toISOString(),
       closesAt: row.closesAt.toISOString(),
       displayClosesAt: displayClosesAt.toISOString(),
@@ -1416,6 +1425,8 @@ export class BettingEventsService {
       description: string | null;
       category: string;
       status: string;
+      /** 정산 결과. 정산 전·취소면 `null`, 무승부면 `255` 다 (S15P21A503-823). */
+      winningOptionIndex: number | null;
       startsAt: Date;
       closesAt: Date;
       minBet: bigint;
@@ -1456,6 +1467,19 @@ export class BettingEventsService {
         ),
       ),
       status: deriveStatus(row.status, row.closesAt, closingThreshold),
+      // 저장된 값을 **그대로** 옮긴다 (S15P21A503-823).
+      //
+      // 🔴 **무승부 255 를 `null` 로 바꾸지 않는다.** `betting_options` 에 없는 번호라
+      // 이상해 보이지만 예약 번호(`NO_WINNER_OPTION_INDEX`)이고, 그것이 "적중자 없음" 을
+      // 뜻하는 정상값이다. 번역하면 *"아직 정산 전"*(`null`)과 구분이 사라진다.
+      //
+      // `packages/shared/src/settlement.ts` 가 세운 원칙이 **"끝에서 끝까지 같은 값이다 ·
+      // 번역 지점이 없다"** 다 — 관리자가 보낸 값, 온체인 로그, 인덱서가 쓴 DB 값
+      // (`be/src/indexer/handlers/settle.ts:94`), 그리고 이 응답이 전부 같은 숫자여야
+      // 어디서 갈라졌는지 추적할 수 있다. 여기에 변환을 하나 끼우면 그 사슬이 끊긴다.
+      //
+      // 255 를 화면에서 어떻게 보여줄지는 프론트가 정한다 (S15P21A503-824).
+      winningOptionIndex: row.winningOptionIndex,
       startsAt: row.startsAt.toISOString(),
       closesAt: row.closesAt.toISOString(),
       displayClosesAt: displayClosesAt.toISOString(),
@@ -1515,6 +1539,8 @@ export class BettingEventsService {
       description: string | null;
       category: string;
       status: string;
+      /** 정산 결과. 정산 전·취소면 `null`, 무승부면 `255` 다 (S15P21A503-823). */
+      winningOptionIndex: number | null;
       startsAt: Date;
       closesAt: Date;
       minBet: bigint;
