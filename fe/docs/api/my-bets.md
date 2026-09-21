@@ -156,12 +156,22 @@ FE는 응답의 `payoutAmount`를 정수 문자열로 유지하고, `claimStatus
 |---|---|
 | `UNSETTLED` | `payoutAmount === null` 또는 `claimStatus === PENDING_SETTLEMENT` |
 | `PAYOUT` | 정산 완료이고 수령액이 양수 |
-| `NO_WINNER` | `SETTLED` 이벤트에서 `winningOptionIndex === null` |
+| `NO_WINNER` | `SETTLED` 이벤트에서 `winningOptionIndex === NO_WINNER_OPTION_INDEX` |
 | `NO_PAYOUT` | 정산 완료했지만 수령액이 `"0"`인 일반 미적중 |
 | `CANCELLED_REFUND` | 이벤트 상태가 `CANCELLED`이고 원금 환불액이 내려옴 |
 
 목업은 일반 배당·적중자 0명 미지급·취소 환불·미정산을 각각 한 건 이상 제공한다. 배당
 공식이나 환불액을 프론트에서 계산하지 않는다.
+
+🔴 **`NO_WINNER` 는 `null` 이 아니라 예약 번호로 판정한다** (S15P21A503-659). 무승부 응답의
+`winningOptionIndex` 는 `@app/shared` 의 `NO_WINNER_OPTION_INDEX`(`255`)다 — 인덱서가 온체인
+로그의 값을 번역 없이 저장하고 응답도 그 값을 그대로 싣는다. `null` 이 오는 자리는
+**정산 전과 취소** 둘뿐이고, 표에서 그 위 두 줄이 먼저 걸러낸다.
+
+⚠️ 무승부 응답은 **`isHit: false`** 다. 서버가 `optionIndex === 255` 로 비교해 참가자 전원이
+불일치가 되기 때문이며, "틀렸다" 가 아니라 "비교 대상이 없다" 는 뜻이다. 그래서 `NO_WINNER`
+판정은 반드시 `isHit` 분기보다 **위**에 있어야 한다 — 아래로 내려가면 무승부가 `NO_PAYOUT`
+으로 떨어진다.
 
 ## 4-2. 정산 산정 근거 표시 (S15P21A503-344)
 

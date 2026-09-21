@@ -1,3 +1,5 @@
+import { NO_WINNER_OPTION_INDEX } from '@app/shared'
+
 import { ApiError } from '@/app/api/client'
 import {
   parseCancelResult,
@@ -596,7 +598,19 @@ export class MockBettingEventsAdapter implements BettingEventsAdapter {
     if (!canSettleBettingEvent(event)) {
       throw new ApiError('INVALID_REQUEST', 400, SETTLEMENT_BLOCKED_MESSAGE)
     }
-    if (!event.options.some((option) => option.optionIndex === request.winningOptionIndex)) {
+    /*
+      🔴 **무승부만 이 검사를 건너뛴다** (S15P21A503-659). 예약 번호는 어떤 이벤트의
+      선택지도 아니어서 — 고를 선택지가 없는 것이 무승부다 — 아래 검사에 그대로 걸렸다.
+      **목업이 실서버보다 좁아 무승부를 로컬에서 한 번도 보낼 수 없었다.** BE 는 같은
+      예외를 둔다 (`betting-events.service.ts` 의 `winningOptionIndex !== NO_WINNER_OPTION_INDEX`).
+
+      예외를 이 한 값으로 좁히는 것이 중요하다. 아래 검사는 관리자 오타로 엉뚱한 팀에
+      배당이 나가는 것을 막는 자리이고, 넓히면 그 방어가 사라진다.
+    */
+    if (
+      request.winningOptionIndex !== NO_WINNER_OPTION_INDEX &&
+      !event.options.some((option) => option.optionIndex === request.winningOptionIndex)
+    ) {
       throw new ApiError('INVALID_REQUEST', 400, '이벤트에 속한 선택지를 골라 주세요.')
     }
     if (this.settlementRequests.has(request.eventId)) {

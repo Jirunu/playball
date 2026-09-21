@@ -3,6 +3,7 @@ import {
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
   issueNonce,
+  NO_WINNER_OPTION_INDEX,
 } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
@@ -178,11 +179,12 @@ function mockMyBetRows(): unknown[] {
     }
     if (kind === 'no-payout') {
       /*
-        미적중 — 적중자는 있는데 내가 틀린 경우다. `no-winner`(적중자 0명)와 payoutAmount 는
-        똑같이 '0' 이고, `winningOptionIndex` 가 있느냐로 갈린다(`settlementTypeOf`).
+        미적중 — 적중자는 있는데 내가 틀린 경우다. `no-winner`(적중자 0명)와 payoutAmount 도
+        `isHit` 도 똑같고, **`winningOptionIndex` 가 예약 번호냐 진짜 선택지냐**로만 갈린다
+        (`settlementTypeOf`).
 
-        **마일리지가 붙는 유일한 0원 경우다** (S15P21A503-338). 적중자 0명·취소는 원금이
-        환불되어 적립이 없지만, 미적중은 실제로 돈을 잃었으므로 10% 가 적립된다.
+        취소(`cancelled-refund`)만 마일리지가 없다. 원금이 그대로 돌아와 잃은 것이 없기
+        때문이다 — 무승부는 돌아오지 않으므로 적립된다 (§`withMileage`).
       */
       return {
         eventStatus: 'SETTLED',
@@ -200,16 +202,27 @@ function mockMyBetRows(): unknown[] {
       } as const
     }
     if (kind === 'no-winner') {
+      /*
+        무승부(= 적중자 0명). 판돈 전액이 회수되므로 `rake === totalPool` 이다.
+
+        🔴 **여기가 버그를 가리고 있던 자리다** (S15P21A503-659). 전에는
+        `winningOptionIndex: null`, `isHit: null` 이었는데 **서버는 둘 다 그렇게 주지
+        않는다.** 인덱서가 온체인 예약 번호를 그대로 저장하고(`be` 의 `settle.ts`),
+        적중 판정은 `optionIndex === 255` 라 참가자 전원이 `false` 가 된다. 목업이 서버보다
+        관대하면 화면 판정 버그가 **로컬에서만 안 보이고 실서버에서만 난다.**
+
+        그래서 이 두 값이 `settlementTypeOf` 의 순서를 실제로 시험한다 — `NO_WINNER` 판정이
+        `isHit` 분기 아래로 내려가면 이 시드가 바로 "미적중" 으로 뜬다.
+      */
       return {
         eventStatus: 'SETTLED',
-        winningOptionIndex: null,
+        winningOptionIndex: NO_WINNER_OPTION_INDEX,
         settledAt,
         payoutAmount: '0',
         totalPool: '5000',
         winnerPool: '0',
         rake: '5000',
-        // 승리 선택지가 없으니 맞고 틀리고를 말할 수 없다. `false` 가 아니다.
-        isHit: null,
+        isHit: false,
         claimStatus: 'NOTHING_TO_CLAIM',
         claimedAt: null,
         claimTxHash: null,
@@ -509,19 +522,27 @@ function withClaimState(row: unknown): unknown {
   }
 }
 
+/*
+  🔴 **적중자 0명을 제외하지 않는다** (S15P21A503-659). 전에는
+  `winningOptionIndex === null` 을 적중자 0명으로 보고 적립에서 뺐는데, 두 가지가 틀려
+  있었다 — 무승부의 그 칸은 `null` 이 아니라 예약 번호이고, **서버는 무승부에도 적립한다**
+  (`be` 의 `settle.ts` 가 `winnerPool === 0n` 경로에서도 `grantMileageForSettledEvent` 를
+  부른다: *"적중자 0명이어도 포인트 지출이 발생했으므로 10% 적립"*).
+
+  제외는 **취소 하나뿐**이다. 원금이 그대로 돌아와 잃은 것이 없고, 취소 핸들러는 적립을
+  부르지 않는다.
+*/
 function withMileage(row: unknown): unknown {
   const bet = row as {
     amount: string
     betStatus: string
     eventStatus: string
     payoutAmount: string | null
-    winningOptionIndex: number | null
   }
 
   const settled = bet.payoutAmount !== null
-  const noWinner = bet.eventStatus === 'SETTLED' && bet.winningOptionIndex === null
   const cancelled = bet.eventStatus === 'CANCELLED'
-  const granted = bet.betStatus === 'CONFIRMED' && settled && !noWinner && !cancelled
+  const granted = bet.betStatus === 'CONFIRMED' && settled && !cancelled
 
   return {
     ...(row as Record<string, unknown>),
