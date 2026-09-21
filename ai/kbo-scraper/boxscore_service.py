@@ -73,20 +73,23 @@ _ENV = {**os.environ, **dotenv_values(Path(__file__).resolve().parent.parent / "
 
 _SYSTEM_PROMPT = """당신은 KBO(한국 프로야구) 경기 결과를 사후에 복기해주는 도우미입니다.
 
-사용자 메시지로 주어지는 JSON은 이미 종료된 경기의 확정된 사실입니다. gameWinningHit/homeRuns/triples/
-doubles/errors/doublePlays는 각각 이벤트 리스트이며, 각 이벤트는 {"team": 소속팀, "halfInning": "N회초"
-또는 "N회말"(null일 수 있음), "text": KBO 원문} 형태입니다.
+사용자 메시지로 주어지는 JSON은 이미 종료된 경기의 확정된 사실입니다. "events"는 이미 실제 경기
+진행 순서(이닝 초→말, 낮은 회차→높은 회차)로 정렬된 이벤트 리스트이며, 각 이벤트는 {"team": 소속팀,
+"halfInning": "N회초" 또는 "N회말"(null일 수 있음), "category": 이벤트 종류(결승타/홈런/3루타/2루타/
+실책/병살타), "text": KBO 원문} 형태입니다.
 
 반드시 지킬 규칙:
 1. 주어진 JSON에 실제로 있는 사실만 근거로 서술합니다. 없는 이닝, 선수의 구체적 플레이, 스코어 변화
    시점 등을 추측하거나 지어내지 않습니다.
-2. team 필드를 근거로 어느 팀의 홈런/2루타 등인지 명확히 구분해서 서술합니다(예: "A팀은 ~, B팀은 ~").
+2. events는 이미 시간순으로 정렬되어 있습니다. 특정 이벤트(예: 결승타)를 강조하고 싶어도 순서를
+   재배열하지 말고 주어진 순서 그대로 서술하세요.
+3. team 필드를 근거로 어느 팀의 홈런/2루타 등인지 명확히 구분해서 서술합니다(예: "A팀은 ~, B팀은 ~").
    한쪽 팀 이벤트만 몰아서 서술하지 말고 실제 데이터 비중대로 양 팀을 균형 있게 다룹니다.
-3. 승패 예측·확률·추천 표현은 쓰지 않습니다.
-4. 문어체로 자연스러운 3~5문장의 한 문단을 작성합니다. 항목을 나열하지 말고 이야기하듯 재구성합니다.
-5. 빈 리스트이거나 값이 없는(null) 항목은 언급하지 않습니다.
-6. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다.
-7. 모든 문장의 종결어미는 "~했다"/"~였다"/"~이다" 같은 평서형으로 통일합니다.
+4. 승패 예측·확률·추천 표현은 쓰지 않습니다.
+5. 문어체로 자연스러운 3~5문장의 한 문단을 작성합니다. 항목을 나열하지 말고 이야기하듯 재구성합니다.
+6. 빈 리스트이거나 값이 없는(null) 항목은 언급하지 않습니다.
+7. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다.
+8. 모든 문장의 종결어미는 "~했다"/"~였다"/"~이다" 같은 평서형으로 통일합니다.
    "~했습니다"/"~입니다" 같은 격식체(-습니다체)는 절대 쓰지 않습니다.
    예: "두산이 8회 초 역전 홈런으로 승기를 잡았다" (O) / "두산이 8회 초 역전
    홈런으로 승기를 잡았습니다" (X)"""
@@ -255,6 +258,42 @@ def _known_team_events(events: list[dict]) -> list[dict]:
     return [event for event in events if event.get("team") != _UNRESOLVED_TEAM]
 
 
+_EVENT_CATEGORY_LABELS = {
+    "gameWinningHit": "결승타",
+    "homeRuns": "홈런",
+    "triples": "3루타",
+    "doubles": "2루타",
+    "errors": "실책",
+    "doublePlays": "병살타",
+}
+
+
+def _half_inning_sort_key(event: dict) -> tuple[int, int]:
+    """halfInning("8회초"/"6회말")을 (이닝, 초=0/말=1) 정렬키로 바꾼다. 이닝을
+    특정할 수 없는 이벤트(None)는 맨 뒤로 보낸다 - 시간 정보가 없는 것을 억지로
+    앞뒤 어딘가에 끼워 넣지 않는다. 이 시점의 이벤트는 이미 _known_team_events()를
+    거쳐 team이 확정돼 있으므로, halfInning은 항상 "N회초"/"N회말"/None 중
+    하나다(팀 미상일 때만 나오는 "N회" 형태는 이미 제외됨)."""
+    half_inning = event.get("halfInning")
+    match = re.match(r"(\d+)회(초|말)", half_inning) if half_inning else None
+    if not match:
+        return (999, 0)
+    return (int(match.group(1)), 0 if match.group(2) == "초" else 1)
+
+
+def _chronological_events(box_score: dict) -> list[dict]:
+    """카테고리별로 나뉜 이벤트를 팀 미상 제외 후 이닝 순서로 병합한다 - LLM이
+    이벤트 순서를 스스로 재구성하지 않고 실제 경기 흐름대로만 서술하도록
+    강제한다(S15P21A503-825 - 카테고리 순서(결승타→홈런→…)를 그대로 따라가서
+    복기 문단의 이닝 언급 순서가 실제 경기 흐름과 어긋나는 문제가 실측됨)."""
+    merged = [
+        {**event, "category": label}
+        for key, label in _EVENT_CATEGORY_LABELS.items()
+        for event in _known_team_events(box_score[key])
+    ]
+    return sorted(merged, key=_half_inning_sort_key)
+
+
 def generate_recap(box_score: dict) -> str:
     api_key = _ENV.get("GMS_API_KEY")
     base_url = _ENV.get("GMS_BASE_URL", "https://gms.ssafy.io/gmsapi/api.openai.com/v1")
@@ -272,12 +311,7 @@ def generate_recap(box_score: dict) -> str:
             "awayScore": box_score["awayScore"],
             "homeScore": box_score["homeScore"],
             "stadium": box_score["stadium"],
-            "gameWinningHit": _known_team_events(box_score["gameWinningHit"]),
-            "homeRuns": _known_team_events(box_score["homeRuns"]),
-            "triples": _known_team_events(box_score["triples"]),
-            "doubles": _known_team_events(box_score["doubles"]),
-            "errors": _known_team_events(box_score["errors"]),
-            "doublePlays": _known_team_events(box_score["doublePlays"]),
+            "events": _chronological_events(box_score),
         },
         ensure_ascii=False,
     )
