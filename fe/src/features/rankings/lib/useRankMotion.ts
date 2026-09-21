@@ -24,6 +24,11 @@ import { useCallback, useLayoutEffect, useRef } from 'react'
  * 움직임에 민감한 사용자에게 30초마다 목록이 미끄러지는 것은 고통이다. 그 설정이 켜져 있으면
  * **아무것도 하지 않는다** — 순위는 어차피 새 위치에 정확히 그려져 있으므로 **잃는 정보가 없다.**
  *
+ * ## 🔴 순서가 바뀐 렌더에서만 재생한다
+ *
+ * 위치가 달라졌다고 다 움직이면, 순위와 무관한 렌더(상세 열기 등)에서도 목록이 미끄러진다.
+ * 자세한 사정은 아래 `lastOrder` 주석에 있다.
+ *
  * @param keys 현재 화면에 그려진 행의 열쇠들. 순서가 곧 화면 순서다
  * @returns 각 행에 달 `ref` 를 만들어 주는 함수
  */
@@ -32,10 +37,30 @@ export function useRankMotion(keys: string[]): (key: string) => (node: HTMLEleme
   const lastTop = useRef(new Map<string, number>())
   const binders = useRef(new Map<string, (node: HTMLElement | null) => void>())
 
+  /*
+    🔴 **순서가 바뀐 렌더에서만 재생한다.**
+
+    전에는 위치가 달라지기만 하면 움직였다. 그런데 이 목록은 순위와 **무관한 이유로도**
+    렌더링된다 — 회원을 눌러 상세를 열 때가 그렇다. 그때 위치가 달라져 있으면 순위는 그대로인데
+    목록 전체가 미끄러진다.
+
+    실제로 새로고침 직후에 그랬다. 첫 렌더 때 구단 로고가 아직 안 받아져 행 높이가 덜 잡혀
+    있었고, 이미지가 들어오며 자리가 밀렸는데 **리렌더가 없어 기록은 옛 값 그대로**였다.
+    그 뒤 처음 일어나는 렌더(= 상세를 누르는 순간)가 그 차이를 전부 순위 이동으로 착각했다.
+
+    위치는 렌더마다 계속 다시 잰다 — 그래야 이런 어긋남이 쌓이지 않는다. 다만 **재생은
+    순서가 실제로 바뀌었을 때만** 한다.
+  */
+  const order = keys.join('|')
+  const lastOrder = useRef(order)
+
   useLayoutEffect(() => {
     const previous = lastTop.current
     const next = new Map<string, number>()
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    const reordered = lastOrder.current !== order
+    lastOrder.current = order
 
     for (const [key, node] of nodes.current) {
       /*
@@ -55,8 +80,8 @@ export function useRankMotion(keys: string[]): (key: string) => (node: HTMLEleme
       next.set(key, top)
 
       // 🔴 위치는 계속 기록하되 **재생만 건너뛴다.** 기록까지 멈추면 설정을 끈 순간
-      // 첫 갱신에서 화면 전체가 한꺼번에 미끄러진다.
-      if (reduced) continue
+      // 첫 갱신에서 화면 전체가 한꺼번에 미끄러진다. 순서가 그대로인 렌더도 마찬가지다.
+      if (reduced || !reordered) continue
 
       const before = previous.get(key)
       // 이번에 처음 나타난 행은 비교할 옛 위치가 없다. 튀어 들어오지 않게 그냥 둔다.
@@ -65,18 +90,15 @@ export function useRankMotion(keys: string[]): (key: string) => (node: HTMLEleme
       const delta = before - top
       if (Math.abs(delta) < 1) continue
 
-      node.animate(
-        [{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }],
-        {
-          duration: 520,
-          // 처음에 빠르고 끝에서 부드럽게 멎는다 — 순위가 "올라갔다" 는 인상을 준다.
-          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-        },
-      )
+      node.animate([{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }], {
+        duration: 520,
+        // 처음에 빠르고 끝에서 부드럽게 멎는다 — 순위가 "올라갔다" 는 인상을 준다.
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      })
     }
 
     lastTop.current = next
-  }, [keys])
+  }, [keys, order])
 
   /*
     🔴 **행마다 같은 함수를 돌려준다.**

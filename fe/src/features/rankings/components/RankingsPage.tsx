@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 
 import { formatDateTime, kstYear } from '@/app/datetime'
@@ -9,11 +9,13 @@ import { makeFormatter } from '../lib/formatMetric'
 import { useLiveRankings } from '../lib/useLiveRankings'
 import type {
   RankingPeriod,
+  RankingRow,
   RankingStats,
   RankingsBoard,
   TeamRankingsBoard,
   UiTabType,
 } from '../model/types'
+import { MemberDetailDialog } from './MemberDetailDialog'
 import { MyStandingCard } from './MyStandingCard'
 import { PersonalRankingList } from './PersonalRankingList'
 import { Podium } from './Podium'
@@ -80,25 +82,46 @@ export default function RankingsPage() {
     [metric, period, size],
   )
 
+  // 🔴 연속 적중은 기간을 타지 않는다. 열쇠에 기간을 넣으면 기간 탭을 눌러도(감춰져
+  // 있지만 URL 로는 올 수 있다) 같은 데이터를 다시 불러오게 된다.
+  const tabKey = isStreak ? 'STREAK' : `${metric}|${period}`
+
   const {
     data,
-    view: dataMetric,
+    view: dataTab,
     error,
     retry,
   } = useLiveRankings({
-    // 🔴 연속 적중은 기간을 타지 않는다. 열쇠에 기간을 넣으면 기간 탭을 눌러도(감춰져
-    // 있지만 URL 로는 올 수 있다) 같은 데이터를 다시 불러오게 된다.
-    key: isStreak ? 'STREAK' : `${metric}|${period}`,
+    key: tabKey,
     /*
-      받아 온 데이터에 **어느 지표의 것인지** 딱지를 붙여 되돌려받는다. 기간은 넣지 않는다
-      — 화면 생김새가 기간으로 갈리는 곳이 없어서(기간은 숫자에만 반영된다) 딱지에 넣을
-      이유가 없다.
+      받아 온 데이터에 **어느 조건의 것인지** 딱지를 붙여 되돌려받는다.
+
+      🔴 딱지에 **기간도 싣는다.** 한때 지표만 실었다 — 화면 생김새가 기간으로 갈리는 곳이
+      없다는 이유였는데, 시상대가 들고 나는 모션을 갖고 나니 그 모션이 *"판이 갈렸다"* 를
+      말하게 됐고, 판은 지표뿐 아니라 **기간으로도 갈린다.** 딱지가 지표만 알면 일간↔주간에
+      숫자만 툭 바뀐다.
+
+      딱지가 곧 조회 열쇠라 둘을 같은 문자열로 둔다 — 갈라 두면 한쪽만 고치는 사고가 난다.
     */
-    view: metric,
+    view: tabKey,
     load,
   })
 
+  /*
+    누른 회원의 간략 프로필. **행이 들고 있는 값을 그대로 넘긴다** — 상세 조회 API 를 따로
+    부르지 않는다. 서버가 순위표 한 행에 이미 16개 필드를 실어 주므로, 여기서 더 물으면
+    같은 값을 두 번 받는 셈이고 화면에 로딩 상태가 하나 더 생긴다.
+  */
+  const [selected, setSelected] = useState<RankingRow | null>(null)
+
   const setTab = (next: Partial<{ metric: UiTabType; period: RankingPeriod }>) => {
+    /*
+      🔴 **열려 있던 상세를 닫는다.** 모달은 누른 순간의 행을 복사해 들고 있어서, 탭만
+      바뀌면 *적중률 기준으로 뽑힌 사람*의 카드가 수익률 탭 위에 그대로 떠 있게 된다.
+      화면과 모달이 다른 조건을 말하는 상태라, 닫는 편이 정직하다.
+    */
+    setSelected(null)
+
     setSearchParams(
       (prev) => {
         if (next.metric !== undefined) prev.set('metric', next.metric)
@@ -110,14 +133,16 @@ export default function RankingsPage() {
   }
 
   /*
-    🔴 **본문은 지금 탭이 아니라 `dataMetric` — 들고 있는 데이터의 지표 — 로 그린다.**
+    🔴 **본문은 지금 탭이 아니라 `dataTab` — 들고 있는 데이터의 조건 — 으로 그린다.**
 
     탭을 누른 순간부터 새 응답이 올 때까지는 이전 탭의 데이터가 그대로 화면에 남아 있다
     (비우면 보드가 언마운트돼 높이가 무너지고 스크롤이 튄다). 그 데이터를 **새 탭의 기준**
     으로 그리면 구단 행을 개인 표에 밀어 넣는 꼴이 되므로, 라벨·포맷·분기 전부 데이터가
     들고 온 조건을 따른다. 탭 버튼의 선택 표시만 즉시 `metric` 을 따라가 반응을 남긴다.
   */
-  const shownMetric = dataMetric ?? metric
+  // 딱지가 `지표|기간` 문자열이라 지표만 떼어 쓴다. 검증기를 거치므로 형변환이 필요 없다.
+  const shownTab = dataTab ?? tabKey
+  const shownMetric = readTab(shownTab.split('|')[0] ?? null)
   const shownIsTeam = shownMetric === 'TEAM'
   const shownIsStreak = shownMetric === 'STREAK'
   const metricLabel = METRIC_LABELS[shownMetric]
@@ -223,10 +248,14 @@ export default function RankingsPage() {
             metric={shownMetric}
             metricLabel={metricLabel}
             myUserId={user?.userId}
+            onSelect={setSelected}
             onShowMore={() => setSize(MAX_SIZE)}
+            swapKey={shownTab}
           />
         )}
       </main>
+
+      {selected !== null && <MemberDetailDialog onClose={() => setSelected(null)} row={selected} />}
     </div>
   )
 }
@@ -239,7 +268,9 @@ function PersonalSection({
   myUserId,
   isAuthenticated,
   isStreak,
+  onSelect,
   onShowMore,
+  swapKey,
 }: {
   board: RankingsBoard
   metric: UiTabType
@@ -248,22 +279,32 @@ function PersonalSection({
   myUserId?: string
   isAuthenticated: boolean
   isStreak: boolean
+  onSelect: (row: RankingRow) => void
   onShowMore: () => void
+  /** 지금 그리는 판의 딱지(`지표|기간`). 바뀌면 시상대가 들고 난다 */
+  swapKey: string
 }) {
+  /*
+    🔴 **시상대에 넘길 배열은 memo 해야 한다.** `Podium` 이 "내용이 바뀌었는가" 를 배열
+    동일성으로 판단하는데, 렌더마다 새로 자르면 늘 바뀐 것이 되어 갱신이 무한히 돈다.
+    `board` 는 내용이 실제로 달라질 때만 새 객체가 되므로(`useLiveRankings` 참고) 그것을
+    의존성으로 삼는다.
+  */
+  const top3 = useMemo(() => board.items.slice(0, 3), [board])
   const rest = board.items.slice(3)
   const hasMore = board.items.length < board.totalElements
-  const rule = isStreak
-    ? `${board.minSettledBets}연속 이상`
-    : `정산 ${board.minSettledBets}건 이상`
+  const rule = isStreak ? `${board.minSettledBets}연속 이상` : `정산 ${board.minSettledBets}건 이상`
 
   return (
     <>
       {board.items.length > 0 && (
         <Podium
           formatMetric={formatMetric}
-          items={board.items.slice(0, 3)}
+          items={top3}
           metric={metric}
           metricLabel={metricLabel}
+          onSelect={onSelect}
+          swapKey={swapKey}
         />
       )}
 
@@ -311,6 +352,7 @@ function PersonalSection({
             metric={metric}
             metricLabel={metricLabel}
             myUserId={myUserId}
+            onSelect={onSelect}
             rows={rest}
           />
           {hasMore && (
@@ -345,15 +387,7 @@ function TeamSection({ board }: { board: TeamRankingsBoard }) {
   )
 }
 
-function SectionHeading({
-  count,
-  unit,
-  rule,
-}: {
-  count: number
-  unit: string
-  rule: string
-}) {
+function SectionHeading({ count, unit, rule }: { count: number; unit: string; rule: string }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h2 className="text-h3 text-navy">

@@ -354,7 +354,6 @@
     transform: none;
   }
 
-
   /* 조류도 멈춘다. 면을 넓혀 둔 덕에 제자리에서도 끝이 비지 않는다. */
   .seam-sway {
     animation: none;
@@ -373,6 +372,304 @@
   /* 전환 연출도 멈춘다. 내용은 그대로 다 보인다. */
   .board-swap {
     animation: none;
+  }
+}
+
+/**
+ * 시상대의 탭 전환 — **부위마다 다르게 바뀐다**.
+ *
+ * 목록은 순위 이동 모션(FLIP)으로 부드럽게 바뀌는데 시상대만 뚝 갈렸다. 탭을 옮길 때
+ * 화면에서 가장 큰 덩어리가 순간이동하니 전환 전체가 끊긴 것처럼 보였다.
+ *
+ * ## 🔴 자리 전체를 통째로 움직이지 않는다
+ *
+ * 처음엔 세 자리를 한 덩어리로 내렸다 올렸다. 그러면 **카드 안이 통째로 출렁여** 밑단
+ * 선까지 따라 내려가는데, 선은 자리를 지키는 구조물이라 그게 흔들리면 카드가 헐거워 보인다.
+ *
+ * 부위마다 성격이 다르다.
+ *
+ * | 부위 | 어떻게 | 왜 |
+ * |---|---|---|
+ * | 고리 · 값 · 이름 · 보조 지표 | 위에서 내려오고 아래로 빠진다 | 전부 **한 사람**을 말한다. 같이 움직여야 한 덩어리로 읽힌다 |
+ * | 밑단 선 | 제자리에서 뒤집힌다 | 자리는 그대로고 **소속 색만** 갈린다 |
+ *
+ * 뒤집기는 **아래로 돈다** — 고리가 떨어지는 방향과 같다. 나갈 때 `0 → -90°`, 들어올 때
+ * `+90° → 0` 이라 한 방향으로 계속 도는 것처럼 이어진다. 투명도를 건드리지 않는다 —
+ * 90° 에서는 이미 모로 서서 안 보이므로, 거기에 페이드를 겹치면 회전이 아니라 그냥
+ * 흐려졌다 나타난 것으로 읽힌다.
+ */
+/*
+  🔴 **거리가 짧으면 미끄러지는 것으로 안 보인다.** 18px 이던 때는 살짝 튀었다 제자리를
+  찾는 꼴이라, 내려온다기보다 자리를 고쳐 앉는 것으로 보였다. 40px 은 고리 지름의 3분의 1
+  이라 눈이 "위에서 왔다" 를 읽을 만큼은 된다.
+
+  더 늘리지 않는 이유는 **후광이 카드를 뚫기 때문**이다. 1등 후광은 고리 밖 56px 까지
+  뻗고 카드 위 여백이 그만큼뿐이라, 시작점을 더 올리면 빛이 카드 밖으로 나간다.
+*/
+@keyframes podium-drop-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-40px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/**
+ * 나갈 때는 **아래로** 빠진다. 들어오는 쪽과 방향이 같아야 한 줄기 흐름으로 읽힌다.
+ *
+ * 🔴 중간 지점을 하나 박아 **다 내려가기 전에 거의 사라지게** 한다. 끝에서야 투명해지면
+ * 마지막 순간에 툭 꺼지는 것으로 보인다. 70% 에서 이미 0.18 이라 눈에는 "멀어지면서
+ * 옅어지다 없어졌다" 로 읽히고, 이동 거리는 뒤로 갈수록 벌어져 떨어지는 가속이 된다.
+ */
+@keyframes podium-drop-leave {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  70% {
+    opacity: 0.18;
+    transform: translateY(22px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(44px);
+  }
+}
+
+/*
+  🔴 **회전 방향이 고리가 떨어지는 방향과 같아야 한다.**
+
+  처음엔 부호를 반대로 줬다. 그러면 윗변이 뒤로 젖혀져 **위로 넘어가는** 회전이 된다 —
+  고리는 아래로 떨어지는데 바로 밑의 글줄은 위로 넘어가니, 한 전환 안에서 두 방향이
+  맞부딪쳤다.
+
+  CSS 는 `y` 가 아래로 자라므로 `rotateX(-90deg)` 가 **윗변을 앞으로 당겨 아래로 넘기는**
+  쪽이다 — 공항 안내판의 플랩이 떨어지는 그 방향이다. 나갈 때 `0 → -90°`, 들어올 때
+  `+90° → 0` 이면 드럼 하나가 같은 방향으로 계속 도는 것이 된다
+  (0 → -90 → -270 ≡ +90 → -360 ≡ 0).
+*/
+@keyframes podium-flip-enter {
+  from {
+    transform: perspective(600px) rotateX(90deg);
+  }
+  to {
+    transform: perspective(600px) rotateX(0deg);
+  }
+}
+
+@keyframes podium-flip-leave {
+  from {
+    transform: perspective(600px) rotateX(0deg);
+  }
+  to {
+    transform: perspective(600px) rotateX(-90deg);
+  }
+}
+
+.podium-drop-enter {
+  animation: podium-drop-enter 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.podium-flip-enter {
+  /*
+    고리보다 조금 빨리 끝난다. 뒤집기는 회전각이 다 차면 그것으로 끝이지만, 내려오는 쪽은
+    끝에서 천천히 멎는 곡선이라 같은 길이면 고리가 더 오래 움직이는 것으로 보인다.
+  */
+  animation: podium-flip-enter 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/*
+  🔴 나가는 쪽은 `forwards` 가 필요하다. 이 동안 실제 교체를 기다리는데(`EXIT_MS`),
+  채우지 않으면 마지막 프레임에서 원래 자리로 되돌아왔다가 사라져 한 번 깜빡인다.
+
+  ⚠️ **260ms 는 `Podium.tsx` 의 `EXIT_MS` 와 같아야 한다.** 짧으면 나가는 도중에 내용이
+  갈리고, 길면 다 나간 자리가 그만큼 비어 있다.
+*/
+.podium-drop-leave {
+  animation: podium-drop-leave 260ms ease-in forwards;
+}
+
+.podium-flip-leave {
+  animation: podium-flip-leave 260ms ease-in forwards;
+}
+
+/**
+ * 시상대 메달의 **발광**.
+ *
+ * 🔴 빛이 **방사 그라데이션을 깐 면**이라 키우면 자락이 실제로 길어진다. 한때 `box-shadow`
+ * 를 두른 원을 키웠는데, 그림자는 테두리에 붙어 있어서 원을 키우면 **그림자의 안쪽 경계까지
+ * 같이 밀렸다** — 빛이 퍼지는 대신 고리가 밖으로 이동해 메달과 빛 사이에 흰 띠가 생겼다.
+ *
+ * 움직이는 것은 `transform` 과 `opacity` 뿐이라 합성 단계에서 끝난다. 그림자 값 자체를
+ * 애니메이션하면 프레임마다 다시 칠해야 한다.
+ *
+ * 폭을 1.3 까지 키웠다가 번쩍이길래 1.12 로 줄였는데, 그건 **빛이 짧아서**였다. 빛 자체가
+ * 길어진 지금(`haloReach` 56) 같은 배율이 훨씬 완만하게 보이므로 다시 늘렸다.
+ *
+ * ⚠️ **최대 배율(1.2)은 `Podium.tsx` 의 `HALO_PEAK` 와 같아야 한다.** 그 값으로 카드 위
+ * 여백을 계산하므로, 여기만 키우면 빛이 카드를 뚫는다.
+ */
+@keyframes podium-halo {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.2);
+  }
+}
+
+/**
+ * 1등만 뛴다. 2·3등은 클래스 없이 제 빛을 그대로 켜 두면 된다.
+ *
+ * 🔴 한때 들어올 때 셋 다 **한 번 크게 터뜨렸다**(`podium-halo-intro`). 걷어냈다 — 탭을
+ * 옮길 때마다 세 자리가 동시에 번쩍이니, 눈이 가야 할 곳이 세 군데가 되어 1등의 맥박이
+ * 오히려 묻혔다. 들고 나는 모션만으로 "새로 들어왔다" 는 이미 충분히 말한다.
+ */
+.podium-halo {
+  animation: podium-halo 3.2s ease-in-out infinite;
+}
+
+/**
+ * 시상대 자리에 마우스를 올렸을 때 **메달이 떠오른다**.
+ *
+ * 전에는 자리 배경을 회색으로 깔았다. 흰 카드 위에 회색 면이 생기니 **강조가 아니라 얼룩**
+ * 으로 보였고, 메달·월계관의 색을 덮어 오히려 힘을 뺐다.
+ *
+ * 색을 건드리지 않고 **높이로** 말한다. 먼저 한 번 떠오르고(`transition`), 떠 있는 동안
+ * 천천히 오르내린다(`animation`) — 멈춰 있으면 올라간 채 굳은 것으로 보인다.
+ */
+@keyframes podium-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-14px);
+  }
+}
+
+/*
+  🔴 **0 에서 시작해야 한다.** 처음에는 `0%` 를 `-6px` 로 두고 `transition` 으로 그 자리까지
+  올려 보내려 했는데, 애니메이션이 걸리는 순간 **첫 프레임이 곧바로 `-6px`** 이라 고리가
+  6px 위로 순간이동한 뒤에 흔들렸다. 애니메이션은 transition 을 기다려 주지 않는다.
+
+  제자리(0)에서 출발하면 올라갔다 내려오는 것이 전부 애니메이션 안에서 일어나 이음매가
+  없다. `transition` 도 뺀다 — 둘이 같은 속성을 다투면 이런 사고가 또 난다.
+*/
+.podium-seat:hover .podium-badge,
+.podium-seat:focus-visible .podium-badge {
+  animation: podium-float 1.9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 후광은 남기고 움직임만 멈춘다 — 후광 자체는 등수를 말하는 정보다. */
+  .podium-halo {
+    animation: none;
+  }
+
+  /* 들고 남도, 뒤집기도 멈춘다. 바뀐 내용은 그 자리에 그대로 있다. */
+  .podium-drop-enter,
+  .podium-drop-leave,
+  .podium-flip-enter,
+  .podium-flip-leave {
+    animation: none;
+  }
+
+  /* 떠오르는 것도 멈춘다. 자리를 누를 수 있다는 것은 포커스 링이 이미 말한다. */
+  .podium-seat:hover .podium-badge,
+  .podium-seat:focus-visible .podium-badge {
+    animation: none;
+  }
+}
+
+/**
+ * 상세 모달 — **카드가 아래에서 올라오고 아래로 내려간다**.
+ *
+ * 🔴 **카드에는 페이드를 걸지 않는다.** 투명해지면서 내려가면 "사라진다" 로 읽히는데,
+ * 이 모달은 순위표 위에 잠깐 올라왔다 **제자리로 돌아가는** 것이다. 불투명한 채로 화면
+ * 밖으로 밀려나야 그 관계가 보인다.
+ *
+ * 흐린 막(scrim)은 반대로 **페이드만** 한다. 그건 카드가 아니라 뒤를 가리는 장치라,
+ * 같이 미끄러지면 화면 전체가 흔들리는 것처럼 보인다.
+ *
+ * ⚠️ `.sheet-sink` 260ms 는 `MemberDetailDialog.tsx` 의 `LEAVE_MS` 와 같아야 한다.
+ * 짧으면 다 내려가기 전에 언마운트돼 카드가 중간에서 사라진다.
+ *
+ * 거리는 `100vh` 다. 카드가 가운데 정렬이라 제 높이(`100%`)만큼으로는 화면을 벗어나지
+ * 못한다 — 짧은 카드일수록 아래에 남아 어정쩡하게 걸린다.
+ */
+@keyframes sheet-rise {
+  from {
+    transform: translateY(100vh);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes sheet-sink {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(100vh);
+  }
+}
+
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes scrim-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.sheet-rise {
+  animation: sheet-rise 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sheet-sink {
+  animation: sheet-sink 260ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+}
+
+.scrim-in {
+  animation: scrim-in 200ms ease-out;
+}
+
+.scrim-out {
+  animation: scrim-out 240ms ease-in forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /*
+    🔴 **없애는 게 아니라 순간이동으로 바꾼다.** 여기서 `animation: none` 만 두면 닫힐 때
+    카드가 260ms 동안 제자리에 멀쩡히 서 있다가 툭 사라진다 — 기다림만 남는다.
+  */
+  .sheet-rise,
+  .scrim-in {
+    animation: none;
+  }
+
+  .sheet-sink,
+  .scrim-out {
+    animation: none;
+    opacity: 0;
   }
 }
 

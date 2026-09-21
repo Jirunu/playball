@@ -4,7 +4,6 @@ import { ROUTE_PATHS } from '@/app/routePaths'
 import { formatBalance } from '@/features/auth'
 
 import type { RankingMe, RankingRow, RankingStats, UiTabType } from '../model/types'
-import { formatSignedPoint } from '../lib/formatMetric'
 
 /**
  * 조회자 본인의 자리.
@@ -57,9 +56,7 @@ export function MyStandingCard({
     return (
       <Shell>
         <p className="text-h5 text-navy">아직 이 기간에 판정된 참여가 없습니다</p>
-        <p className="mt-1 text-body-sm text-n-400">
-          경기 결과가 확정되면 순위에 반영됩니다.
-        </p>
+        <p className="mt-1 text-body-sm text-n-400">경기 결과가 확정되면 순위에 반영됩니다.</p>
       </Shell>
     )
   }
@@ -87,7 +84,7 @@ export function MyStandingCard({
   }
 
   return (
-    <Shell highlight>
+    <Shell>
       <div className="flex flex-wrap items-center justify-between gap-6">
         <div className="flex items-baseline gap-3">
           <span className="text-metric-xl tabular-nums text-navy">{me.rank}</span>
@@ -97,45 +94,90 @@ export function MyStandingCard({
               상위 {Math.max(1, Math.round(me.percentile * 100))}%
             </span>
           )}
-          <span className="text-body-sm text-n-400 tabular-nums">
-            {rankedParticipants}명 중
-          </span>
+          <span className="text-body-sm text-n-400 tabular-nums">{rankedParticipants}명 중</span>
         </div>
 
+        {/*
+          🔴 **목록과 같은 칸을 같은 순서로** 보여 준다. 이 카드는 바로 아래 목록에서 제
+          행을 찾아 비교하라고 있는 것이라, 칸이 다르면 비교가 안 되고 순서가 어긋나면 눈이
+          매번 라벨을 다시 읽어야 한다.
+
+          그래서 **순수익도 순수익 탭에서만** 나온다 — 적중률을 보러 온 사람에게 순수익을
+          들이대면 지금 무엇으로 줄 세운 것인지가 흐려진다.
+        */}
         <dl className="flex flex-wrap items-center gap-8">
           <Stat label={metricLabel} value={formatMetric(me)} />
+          {metric === 'NET_PROFIT' && (
+            <Stat label="투입" value={`${formatBalance(me.stakedPoint)}P`} />
+          )}
           <Stat label="적중 / 정산" value={`${me.hitBets} / ${me.settledBets}`} />
-          <Stat label="순수익" value={formatSignedPoint(me.netProfitPoint)} />
-          <Stat label="투입" value={`${formatBalance(me.stakedPoint)}P`} />
         </dl>
       </div>
 
-      {/* 바로 위 경쟁자 — 이 화면을 다시 보게 만드는 한 줄이다. */}
-      {me.nextRank !== null && (
-        <p className="mt-4 border-t border-n-100 pt-4 text-body text-n-500">
-          {me.nextRank.rank}위{' '}
-          <strong className="text-navy">{me.nextRank.nickname}</strong>님까지{' '}
-          <strong className="text-navy tabular-nums">{gap(metric, me, me.nextRank)}</strong>{' '}
-          남았습니다.
-        </p>
-      )}
-      {me.rank === 1 && (
-        <p className="mt-4 border-t border-n-100 pt-4 text-body text-n-500">
-          현재 1위입니다.
-        </p>
+      {/*
+        바로 위 경쟁자 — 이 화면을 다시 보게 만드는 한 줄이다.
+
+        🔴 **공동 순위를 따로 말한다.** 같은 값이면 표준 경쟁 순위법상 등수가 같은데,
+        그대로 두면 *"3위 유저11님까지 0.0%p 남았습니다"* 가 나온다. 0 을 남았다고 말하는
+        문장이라 읽는 사람이 "그럼 뭘 더 해야 하지" 에서 멈춘다. 같은 자리에 있다는 것은
+        **격차가 아니라 상태**라, 아예 다른 문장이어야 한다.
+      */}
+      {me.nextRank !== null &&
+        (me.nextRank.rank === me.rank ? (
+          <p className="mt-4 border-t border-n-100 pt-4 text-body text-n-500">
+            <strong className="text-navy">{me.nextRank.nickname}</strong>님과{' '}
+            <strong className="text-navy tabular-nums">공동 {me.rank}위</strong>입니다.
+          </p>
+        ) : (
+          <p className="mt-4 border-t border-n-100 pt-4 text-body text-n-500">
+            {me.nextRank.rank}위 <strong className="text-navy">{me.nextRank.nickname}</strong>님까지{' '}
+            <strong className="text-navy tabular-nums">{gap(metric, me, me.nextRank)}</strong>{' '}
+            남았습니다.
+          </p>
+        ))}
+      {/*
+        🔴 **위 문장이 있으면 이 줄은 나오지 않는다.** 공동 1위일 때 둘 다 참이라, 전에는
+        *"…님과 공동 1위입니다"* 바로 아래 *"현재 1위입니다"* 가 한 번 더 붙었다 — 같은 말을
+        두 문단으로 하면서 구분선까지 두 줄이 그어졌다.
+      */}
+      {me.rank === 1 && me.nextRank === null && (
+        <p className="mt-4 border-t border-n-100 pt-4 text-body text-n-500">현재 1위입니다.</p>
       )}
     </Shell>
   )
 }
 
-function Shell({ children, highlight }: { children: React.ReactNode; highlight?: boolean }) {
+/**
+ * 카드 껍데기.
+ *
+ * ## 🔴 이 화면의 **라임 면은 여기 하나**다
+ *
+ * 디자인 시스템이 *라임 면적 5~8% · 화면당 라임 면 1개* 로 못박았다. 그 한 장을 **"나"** 에
+ * 쓴다 — 1등은 위치·왕관·단 높이·가장 큰 숫자로 네 번 말하지만, 100행 중 내 자리는 다른
+ * 단서가 없다. 제 순위를 모르니 위치로도 못 찾는다.
+ *
+ * 전에는 순위에 든 상태에서만 테두리를 `border-lime-d1` 로 바꿨다. 두 가지가 틀렸다.
+ *
+ * 1. `lime-d1` 은 흰 바탕에서 대비 **1.49** 라 같은 문서가 *"장식용 구분선으로만 유효"*
+ *    라고 적어 둔 값이다. 신호로 쓰기에는 안 보인다
+ * 2. 순위에 못 든 상태 — **이 카드가 가장 할 말이 많은 때** — 에는 아무 표시도 없었다
+ *
+ * 지금은 상태와 무관하게 **작은 라임 알약**이 카드 이름을 달고 선다. 면적이 작아 5~8% 안에
+ * 들고, 라임 위 글자는 규칙대로 `navy` 다 (흰 글씨는 1.17 로 안 읽힌다).
+ */
+function Shell({ children }: { children: React.ReactNode }) {
   return (
+    // 제목이 이름을 대신하므로 `aria-label` 을 따로 걸지 않는다 — 걸면 두 번 읽힌다.
     <section
-      aria-label="내 순위"
-      className={`rounded-lg border bg-n-0 px-6 py-5 shadow-raised ${
-        highlight === true ? 'border-lime-d1' : 'border-n-100'
-      }`}
+      aria-labelledby="my-standing-heading"
+      className="rounded-lg border border-n-100 bg-n-0 px-6 py-5 shadow-raised"
     >
+      <h2
+        className="mb-3 inline-flex rounded-sm bg-lime px-2.5 py-1 text-body-sm font-medium text-navy"
+        id="my-standing-heading"
+      >
+        내 순위
+      </h2>
       {children}
     </section>
   )
@@ -150,7 +192,13 @@ function Stat({ label, value }: { label: string; value: string }) {
   )
 }
 
-/** 순위 진입까지의 진행. 숫자를 함께 적어 색·길이에만 기대지 않는다. */
+/**
+ * 순위 진입까지의 진행. 숫자를 함께 적어 색·길이에만 기대지 않는다.
+ *
+ * 🔴 막대는 **네이비**다. 라임으로 채우면 카드 안에 라임 면이 둘이 되고(제목 알약과 함께),
+ * 무엇보다 이 막대가 뜻하는 것은 "나" 가 아니라 **진행**이다 — 라임을 "나" 한 뜻으로 쓰기로
+ * 한 이상 여기 쓰면 그 약속이 흐려진다. 채워진 면은 잉크색이 맡는다.
+ */
 function Progress({ current, target }: { current: number; target: number }) {
   const ratio = target === 0 ? 1 : Math.min(1, current / target)
 
@@ -158,7 +206,7 @@ function Progress({ current, target }: { current: number; target: number }) {
     <div className="w-56">
       <span aria-hidden="true" className="block h-2 rounded-sm bg-n-50">
         <span
-          className="block h-2 rounded-sm bg-lime-d1"
+          className="block h-2 rounded-sm bg-navy"
           style={{ width: `${Math.round(ratio * 100)}%` }}
         />
       </span>

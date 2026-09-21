@@ -1,9 +1,9 @@
 import { formatBalance } from '@/features/auth'
 
-import { formatSignedPoint } from '../lib/formatMetric'
-import { getTeamColor, getTeamLogo } from '../lib/teamInfo'
+import { getTeamColor, getTeamFullName, getTeamLogo } from '../lib/teamInfo'
 import { useRankMotion } from '../lib/useRankMotion'
 import type { RankingRow, RankingStats, UiTabType } from '../model/types'
+import { RecentForm } from './RecentForm'
 
 /**
  * 열 너비. **머리글과 행이 같은 상수를 본다** — 한쪽만 고치면 칸이 어긋난다.
@@ -14,8 +14,9 @@ import type { RankingRow, RankingStats, UiTabType } from '../model/types'
 const COLUMN = {
   rank: 'w-12 shrink-0 text-center',
   member: 'min-w-0 flex-1',
+  form: 'w-28 shrink-0',
   metric: 'w-28 shrink-0 text-right',
-  profit: 'w-28 shrink-0 text-right',
+  staked: 'w-28 shrink-0 text-right',
   hits: 'w-24 shrink-0 text-right',
 } as const
 
@@ -46,17 +47,29 @@ export function PersonalRankingList({
   metricLabel,
   formatMetric,
   myUserId,
+  onSelect,
 }: {
   rows: RankingRow[]
   metric: UiTabType
   metricLabel: string
   formatMetric: (row: RankingStats) => string
   myUserId?: string
+  /** 행을 누르면 그 회원을 넘긴다 — 화면이 간략 프로필을 띄운다 */
+  onSelect: (row: RankingRow) => void
 }) {
   const bindRow = useRankMotion(rows.map((row) => row.userId))
 
-  // 순수익 탭에서는 순수익이 주 지표라, 곁들이는 값을 투입으로 바꾼다.
-  const profitLabel = metric === 'NET_PROFIT' ? '투입' : '순수익'
+  /*
+    🔴 **순수익은 순수익 탭에서만 보여 준다.**
+
+    전에는 모든 탭에 순수익 열이 붙어 있었다. 적중률을 보러 온 사람에게 순수익을 들이대면
+    **지금 무엇으로 줄 세운 것인지가 흐려진다** — 옆 칸 숫자가 더 커 보이면 그게 순위 기준인
+    줄 안다. 지표마다 탭이 따로 있는데 다른 지표를 곁들일 이유가 없다.
+
+    순수익 탭에서는 순수익이 곧 주 지표이므로, 그 자리에 대신 **투입**을 둔다. 순수익만으로는
+    "크게 걸어서 번 것" 과 "적게 걸고 잘 번 것" 이 구분되지 않아서다.
+  */
+  const showStaked = metric === 'NET_PROFIT'
 
   return (
     <div className="overflow-hidden rounded-lg border border-n-100 bg-n-0 shadow-raised">
@@ -70,8 +83,14 @@ export function PersonalRankingList({
       >
         <span className={COLUMN.rank}>순위</span>
         <span className={COLUMN.member}>회원</span>
+        {/*
+          🔴 **여기가 최근 폼의 설명이다.** 전에는 회원 칸 안에 막대만 있어서, 그게 무엇을
+          센 것인지 알 방법이 없었다. 열을 따로 떼고 머리글에 이름을 붙이면 한 번만 말하고
+          모든 행이 그 뜻을 갖는다 — 행마다 라벨을 붙이지 않는 것과 같은 이유다.
+        */}
+        <span className={COLUMN.form}>최근 5경기</span>
         <span className={COLUMN.metric}>{metricLabel}</span>
-        <span className={COLUMN.profit}>{profitLabel}</span>
+        {showStaked && <span className={COLUMN.staked}>투입</span>}
         <span className={COLUMN.hits}>적중 / 정산</span>
       </div>
 
@@ -80,47 +99,70 @@ export function PersonalRankingList({
           const isMe = row.userId === myUserId
 
           return (
-            <li
-              key={row.userId}
-              ref={bindRow(row.userId)}
-              className={`flex items-center gap-4 px-6 py-3.5 ${isMe ? 'bg-lime-l2' : ''}`}
-            >
-              <span className={`${COLUMN.rank} text-h4 tabular-nums text-n-400`}>
-                <span className="sr-only">순위 </span>
-                {row.rank}
-              </span>
+            <li key={row.userId} ref={bindRow(row.userId)} className={isMe ? 'bg-lime-l2' : ''}>
+              {/*
+                🔴 **행 전체가 버튼이다.** 이름에만 링크를 걸면 표적이 100px 남짓이라 마우스로
+                집기 어렵고, 무엇보다 **눌러 볼 수 있다는 것 자체가 안 보인다.** 행을 통째로
+                버튼으로 만들면 어디를 눌러도 열리고 hover 가 줄 전체에 걸려 단서가 된다.
 
-              <span className={`${COLUMN.member} flex items-center gap-3`}>
-                <Avatar nickname={row.nickname} team={row.supportedTeam} />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2">
-                    <span className="truncate text-h5 text-navy">{row.nickname}</span>
-                    {isMe && (
-                      <span className="shrink-0 rounded-sm bg-navy px-2 py-0.5 text-body-sm text-n-0">
-                        나
-                      </span>
-                    )}
+                `<li>` 는 FLIP 이 위치를 재는 자리라 그대로 두고, 버튼을 그 안에 편다.
+              */}
+              <button
+                className="flex w-full items-center gap-4 px-6 py-3.5 text-left outline-none hover:bg-n-25 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-inset"
+                onClick={() => onSelect(row)}
+                type="button"
+              >
+                <span className="sr-only">{row.nickname} 상세 보기</span>
+                <span className={`${COLUMN.rank} text-h4 tabular-nums text-n-400`}>
+                  <span className="sr-only">순위 </span>
+                  {row.rank}
+                </span>
+
+                <span className={`${COLUMN.member} flex items-center gap-3`}>
+                  <Avatar nickname={row.nickname} team={row.supportedTeam} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2">
+                      <span className="truncate text-h5 text-navy">{row.nickname}</span>
+                      {isMe && (
+                        <span className="shrink-0 rounded-sm bg-navy px-2 py-0.5 text-body-sm text-n-0">
+                          나
+                        </span>
+                      )}
+                    </span>
+                    {/*
+                      🔴 **원값을 그대로 적지 않는다.** `supportedTeam` 은 `'KIA'` 로도
+                      `'KIA 타이거즈'` 로도 저장돼 있어서, 그대로 찍으면 같은 목록 안에서
+                      행마다 표기가 갈린다. 시상대·상세 모달이 쓰는 것과 같은 변환을 거친다.
+                    */}
+                    <span className="block truncate text-body-sm text-n-400">
+                      {row.supportedTeam === null
+                        ? '구단 미선택'
+                        : getTeamFullName(row.supportedTeam)}
+                    </span>
                   </span>
+                </span>
+
+                <span className={COLUMN.form}>
                   <RecentForm form={row.recentForm} />
                 </span>
-              </span>
 
-              <span className={`${COLUMN.metric} text-metric-sm tabular-nums text-navy`}>
-                <span className="sr-only">{metricLabel} </span>
-                {formatMetric(row)}
-              </span>
+                <span className={`${COLUMN.metric} text-metric-sm tabular-nums text-navy`}>
+                  <span className="sr-only">{metricLabel} </span>
+                  {formatMetric(row)}
+                </span>
 
-              <span className={`${COLUMN.profit} text-body tabular-nums text-n-500`}>
-                <span className="sr-only">{profitLabel} </span>
-                {metric === 'NET_PROFIT'
-                  ? `${formatBalance(row.stakedPoint)}P`
-                  : formatSignedPoint(row.netProfitPoint)}
-              </span>
+                {showStaked && (
+                  <span className={`${COLUMN.staked} text-body tabular-nums text-n-500`}>
+                    <span className="sr-only">투입 </span>
+                    {formatBalance(row.stakedPoint)}P
+                  </span>
+                )}
 
-              <span className={`${COLUMN.hits} text-body tabular-nums text-n-500`}>
-                <span className="sr-only">적중 / 정산 </span>
-                {row.hitBets} / {row.settledBets}
-              </span>
+                <span className={`${COLUMN.hits} text-body tabular-nums text-n-500`}>
+                  <span className="sr-only">적중 / 정산 </span>
+                  {row.hitBets} / {row.settledBets}
+                </span>
+              </button>
             </li>
           )
         })}
@@ -154,34 +196,6 @@ function Avatar({ nickname, team }: { nickname: string; team: string | null }) {
       ) : (
         <img alt="" className="h-6 w-6 object-contain" src={logo} />
       )}
-    </span>
-  )
-}
-
-/**
- * 최근 폼.
- *
- * 🔴 **색만으로 전달하지 않는다.** 점은 장식으로 감추고 같은 내용을 글자로 한 번 더 둔다 —
- * `title` 은 마우스를 올려야 보이고 스크린리더가 읽는다는 보장도 없다.
- */
-function RecentForm({ form }: { form: ('HIT' | 'MISS')[] }) {
-  if (form.length === 0) return <span className="text-body-sm text-n-300">최근 기록 없음</span>
-
-  const hits = form.filter((result) => result === 'HIT').length
-
-  return (
-    <span className="mt-1 flex items-center gap-1">
-      <span aria-hidden="true" className="flex items-center gap-1">
-        {form.map((result, index) => (
-          <span
-            key={index}
-            className={`h-1.5 w-4 rounded-sm ${result === 'HIT' ? 'bg-success' : 'bg-n-200'}`}
-          />
-        ))}
-      </span>
-      <span className="sr-only">
-        최근 {form.length}경기 {hits}적중 {form.length - hits}미적중
-      </span>
     </span>
   )
 }
