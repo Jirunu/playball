@@ -19,6 +19,8 @@ import type { WithdrawalReceipt } from '@/features/point-withdrawal/model/types'
 import {
   recoverTypedDataSigner,
   signTypedData,
+  TxHashLink,
+  txHashNotice,
   WALLET_ERROR_CODES,
   WALLET_ERROR_MESSAGES,
   WalletError,
@@ -693,7 +695,16 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
           {receipt.txHash === null ? null : (
             <div className="py-3">
               <dt className="text-body-sm text-n-400">소각 트랜잭션</dt>
-              <dd className="mt-1 font-mono text-body-sm break-all">{receipt.txHash}</dd>
+              <dd className="mt-1 font-mono text-body-sm break-all">
+                <TxHashLink chainId={receipt.chainId} txHash={receipt.txHash} />
+              </dd>
+              {/*
+                🔴 안내를 `<dd>` 안이 아니라 밖에 둔다 (S15P21A503-846). 그 칸은 `font-mono` 라
+                문장이 고정폭으로 나오고, 값과 설명이 같은 정의 항목으로 읽힌다.
+              */}
+              <p className="mt-2 text-body-sm break-words text-n-400">
+                {txHashNotice(receipt.chainId)}
+              </p>
             </div>
           )}
         </dl>

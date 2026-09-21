@@ -8,6 +8,7 @@ import { authAdapter, useCurrentUserId } from '@/features/auth'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import type { ChargeResult } from '@/features/point-charge/model/types'
+import { TxHashLink, txHashNotice } from '@/features/wallet'
 
 // CHARGE_STATUSES = ['REQUESTED', 'PAID', 'COMPLETED', 'FAILED'].
 // REQUESTED 는 모킹 PG 흐름에 나타나지 않아 쓰지 않는다.
@@ -267,9 +268,15 @@ function ChargeResultView({ result: initial }: { result: ChargeResult }) {
           이며(백엔드 DTO), 상태 판정은 status 로만 한다. 그래서 없으면 줄을 감춘다.
         */}
         {result.txHash === null ? null : (
-          <p className="mt-1 font-mono text-body-sm break-all text-n-400">
-            트랜잭션 {result.txHash}
-          </p>
+          <>
+            <p className="mt-1 font-mono text-body-sm break-all text-n-400">
+              트랜잭션 <TxHashLink chainId={result.chainId} txHash={result.txHash} />
+            </p>
+            {/* 글꼴은 위 줄만 mono 다. 안내는 읽는 문장이라 본문 글꼴을 쓴다. */}
+            <p className="mt-2 text-body-sm break-words text-n-400">
+              {txHashNotice(result.chainId)}
+            </p>
+          </>
         )}
       </div>
 

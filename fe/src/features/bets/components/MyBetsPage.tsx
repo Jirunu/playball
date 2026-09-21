@@ -32,7 +32,7 @@ import type {
   MyBetsPage as MyBetsPageData,
   SettlementType,
 } from '@/features/bets/model/types'
-import { describeChain, targetChain } from '@/features/wallet'
+import { TxHashLink, txHashNotice } from '@/features/wallet'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
@@ -304,31 +304,22 @@ function settlementFeeLabel(type: SettlementType): string {
  * 확인하는 길이 막힌다. 대신 **자리를 옮겨** 카드에서 안 보이게 했다(`SettlementBreakdown`
  * 의 마지막 줄, 접힌 정산 표 안).
  *
- * 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 — 로컬 체인에는 열어 볼 곳이
- * 없다. 체인은 줄마다 다를 수 있다 (S15P21A503-399): 서버가 준 값을 먼저 쓰고 없으면 설정된
- * 체인으로 떨어진다(충전 내역과 같은 판단).
+ * 해시 글자와 링크는 `TxHashLink` 가 그린다 (S15P21A503-846) — 탐색기 유무 분기와 체인 폴백이
+ * 여덟 화면에 똑같이 필요해서 `features/wallet` 로 옮겼다. 라벨(`기록`)과 자리는 여기 남는다.
+ *
+ * **안내 문구를 한 줄 붙인다.** 해시가 접힌 정산 표 안에 있어서 여기까지 펴 본 사람은 이 값을
+ * 궁금해한 사람이고, 그 자리에서 무엇을 할 수 있는지 말하지 않으면 66자는 그냥 문자열로 끝난다.
  */
 function TxRecord({ bet }: { bet: MyBet }) {
   if (bet.betTxHash === null) return null
 
-  const explorerUrl = describeChain(bet.chainId ?? targetChain.chainId)?.explorerUrl ?? null
-
   return (
-    <p className="mt-4 text-body-sm break-all text-n-400">
-      기록{' '}
-      {explorerUrl === null ? (
-        <span className="tabular-nums">{bet.betTxHash}</span>
-      ) : (
-        <a
-          className={BACK_LINK}
-          href={`${explorerUrl}/tx/${bet.betTxHash}`}
-          rel="noreferrer"
-          target="_blank"
-        >
-          {bet.betTxHash}
-        </a>
-      )}
-    </p>
+    <>
+      <p className="mt-4 text-body-sm break-all text-n-400">
+        기록 <TxHashLink chainId={bet.chainId} txHash={bet.betTxHash} />
+      </p>
+      <p className="mt-1 text-body-sm break-words text-n-400">{txHashNotice(bet.chainId)}</p>
+    </>
   )
 }
 
@@ -1094,6 +1085,19 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
       </dl>
 
       <p className="mt-4 text-body-sm text-n-500">{settlementMessage(bet.settlementType)}</p>
+      {/*
+        🔴 **산식은 `PAYOUT` 에만 붙인다** (S15P21A503-846). 위 다섯 칸이 어떻게 그 금액이
+        됐는지를 말하는 표인데, 정작 곱하고 나누는 순서는 코드 주석에만 있었다
+        (`PayoutQuoteLine`, `mockQuotePayout`, 컨트랙트 `_rake`).
+
+        나머지 셋에는 이 식이 **틀린 말이 된다** — 취소는 원금이 그대로 돌아오고, 적중자 0명과
+        미적중은 나눌 것이 없다. 그 셋은 바로 위 `settlementMessage` 가 이미 이유를 말한다.
+      */}
+      {bet.settlementType === 'PAYOUT' ? (
+        <p className="mt-1 text-body-sm break-words text-n-400">
+          내 베팅액 × (총 풀 − 수수료) ÷ 승자 측 풀 로 계산했어요.
+        </p>
+      ) : null}
       <p className="mt-1 text-body-sm text-n-400">정수 나눗셈으로 생긴 잔여분은 분배되지 않아요.</p>
       {/*
         🔴 **기록이 표의 마지막 줄이다** (사용자 지시, 2026-09-17). 해시는 온체인 근거라
