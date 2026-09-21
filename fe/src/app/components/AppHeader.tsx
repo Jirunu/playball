@@ -193,8 +193,12 @@ function NftCardNudge() {
       aria-hidden="true"
       className="pointer-events-none absolute top-1/2 left-full ml-3 hidden -translate-y-1/2 items-center xl:flex"
     >
-      {/* 꼬리. 말풍선 면과 같은 색의 정사각형을 돌려서 만든다. */}
-      <span className="size-2 -mr-1 rotate-45 rounded-xs bg-n-0" />
+      {/*
+        꼬리. **회전한 정사각형이 아니라 진짜 삼각형이다.** 알약이 `rounded-full` 이라
+        마름모를 겹치면 **위아래 모서리가 곡면 밖으로 삐져나와** 깨물린 것처럼 보인다.
+        테두리로 만든 삼각형은 오른쪽이 평평해서 알약에 그대로 붙는다.
+      */}
+      <span className="size-0 -mr-px border-y-6 border-r-7 border-y-transparent border-r-n-0" />
       <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium whitespace-nowrap text-navy">
         나만의 NFT 카드를 만들고, 프로필 사진으로 등록해요!
       </span>
