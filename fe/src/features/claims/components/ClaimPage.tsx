@@ -21,6 +21,8 @@ import type { MyClaim } from '@/features/claims/model/types'
 import {
   recoverTypedDataSigner,
   signTypedData,
+  TxHashLink,
+  txHashNotice,
   WALLET_ERROR_CODES,
   WALLET_ERROR_MESSAGES,
   WalletError,
@@ -495,13 +497,19 @@ function ClaimView({ boundAddress, eventId }: { boundAddress: string; eventId: s
 
             ⚠️ 여기서는 **접지 않는다.** 경기 하나만 보는 전용 화면이라 목록처럼 스무 개가
             쌓이지 않고, `<details>` 를 하나 두는 것은 얻는 것보다 복잡하다.
+
+            🔴 **`chainId` 를 넘기지 않는다** (S15P21A503-846). 이 화면이 읽는 `MyClaim` 에는
+            그 칸이 없다 — 접수증(`ClaimTxReceipt`)에만 있고 조회 응답에는 빠져 있다. 넘기지
+            않으면 `TxHashLink` 가 지금 설정된 체인으로 떨어지는데, 수령은 그 체인에서만
+            일어나므로 실제로 맞다. 서버가 나중에 칸을 주면 그때 넘긴다.
           */}
           {current.claimTxHash === null ? null : (
             <div className="mt-6 border-t border-n-100 pt-4">
               <p className="text-body-sm text-n-400">수령 트랜잭션</p>
               <p className="mt-1 font-mono text-body-sm break-all text-n-400">
-                {current.claimTxHash}
+                <TxHashLink txHash={current.claimTxHash} />
               </p>
+              <p className="mt-2 text-body-sm break-words text-n-400">{txHashNotice()}</p>
             </div>
           )}
 

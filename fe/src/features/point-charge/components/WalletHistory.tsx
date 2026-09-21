@@ -8,6 +8,7 @@ import { MileageHistory } from '@/features/mileage'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import { recoverNotice, withdrawalAdapter } from '@/features/point-withdrawal'
+import { TxHashLink, txHashNotice } from '@/features/wallet'
 import type {
   HistoryAsset,
   HistoryDirection,
@@ -805,8 +806,24 @@ function HistoryBody({ rows, error, onRetry, blankRows, recoverBys }: HistoryBod
                     <td className="pb-6 text-n-400" colSpan={2}>
                       트랜잭션 해시
                     </td>
-                    <td className="pb-6 font-mono break-all" colSpan={4}>
-                      {row.txHash}
+                    {/*
+                      글꼴을 `<td>` 가 아니라 해시 쪽에만 건다 (S15P21A503-846). 칸 전체가
+                      `font-mono break-all` 이면 아래 안내 문장까지 고정폭으로 글자 단위로
+                      끊긴다. 줄바꿈은 `TxHashLink` 가 자기 값에 대해 이미 갖고 있다.
+                    */}
+                    <td className="pb-6" colSpan={4}>
+                      <span className="font-mono">
+                        <TxHashLink chainId={row.chainId} txHash={row.txHash} />
+                      </span>
+                      {/*
+                        🔴 **안내는 펼친 줄에만 둔다.** 표 아래 각주로 빼면 해시가 한 줄도 없는
+                        쪽(마일리지만 있는 화면·빈 목록)에서도 떠 있고, 행마다 붙이면 같은
+                        문장이 열 번 반복된다. **펼친 사람이 그 값을 궁금해한 사람**이라 여기가
+                        맞는 자리다 (내 참가 내역과 같은 판단).
+                      */}
+                      <span className="mt-2 block break-words text-n-400">
+                        {txHashNotice(row.chainId)}
+                      </span>
                     </td>
                   </tr>
                 ) : null}

@@ -13,6 +13,18 @@ import {
   type CancelBettingEventResponse,
   type SettleBettingEventResponse,
 } from '@/features/betting-events/model/types'
+import { describeChain, TxHashLink } from '@/features/wallet'
+
+/**
+ * 체인 이름 (S15P21A503-846). 전에는 `80002` 라는 번호가 그대로 찍혔다 — 저장된 값이지만
+ * 그 번호가 어느 망인지는 관리자도 외우고 있지 않다.
+ *
+ * **모르는 체인이면 번호를 그대로 둔다.** 기록에 남은 chainId 는 지금 설정된 체인과 다를 수
+ * 있고(`describeChain` 주석), 이름을 모른다고 값을 감추면 근거가 사라진다.
+ */
+function chainLabel(chainId: number): string {
+  return describeChain(chainId)?.name ?? String(chainId)
+}
 
 type AdminBettingEventCardProps = {
   event: BettingEvent
@@ -126,11 +138,16 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
               <dl className="space-y-1 rounded-md bg-n-25 p-3">
                 <div>
                   <dt className="inline text-n-400">트랜잭션 해시 </dt>
-                  <dd className="break-all font-mono">{settlementResult.txHash}</dd>
+                  <dd className="break-all font-mono">
+                    <TxHashLink
+                      chainId={settlementResult.chainId}
+                      txHash={settlementResult.txHash}
+                    />
+                  </dd>
                 </div>
                 <div>
                   <dt className="inline text-n-400">체인 </dt>
-                  <dd className="inline tabular-nums">{settlementResult.chainId}</dd>
+                  <dd className="inline">{chainLabel(settlementResult.chainId)}</dd>
                 </div>
               </dl>
               <p className="text-n-400">
@@ -277,11 +294,16 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
               <dl className="space-y-1 rounded-md bg-n-25 p-3">
                 <div>
                   <dt className="inline text-n-400">트랜잭션 해시 </dt>
-                  <dd className="break-all font-mono">{cancellationResult.txHash}</dd>
+                  <dd className="break-all font-mono">
+                    <TxHashLink
+                      chainId={cancellationResult.chainId}
+                      txHash={cancellationResult.txHash}
+                    />
+                  </dd>
                 </div>
                 <div>
                   <dt className="inline text-n-400">체인 </dt>
-                  <dd className="inline tabular-nums">{cancellationResult.chainId}</dd>
+                  <dd className="inline">{chainLabel(cancellationResult.chainId)}</dd>
                 </div>
               </dl>
               <p className="text-n-400">

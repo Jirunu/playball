@@ -2,6 +2,11 @@ import { Link } from 'react-router'
 
 import { formatDateTime } from '@/app/datetime'
 import { raffleResultPath } from '@/app/routePaths'
+import {
+  DRAW_FIXED_NOTE,
+  DRAW_INTRO_NOTE,
+  DRAW_SEED_NOTE,
+} from '@/features/raffle-events/lib/drawAuditText'
 import { BANNER, CARD, READ_WIDTH, SECONDARY_ACTION } from '@/features/raffle-events/lib/styles'
 import type { RaffleDrawResult } from '@/features/raffle-events/model/types'
 
@@ -95,20 +100,29 @@ export default function AdminRaffleDrawResult({
       */}
       <div className={`${CARD} mt-4`}>
         <h2 className="text-h4">추첨 근거</h2>
-        <dl className="mt-4 space-y-3 text-body-sm text-n-400">
+        {/* 공개 화면과 같은 순서다 — 설명이 값보다 먼저 온다 (S15P21A503-846). */}
+        <p className="mt-2 text-body-sm break-words text-n-400">{DRAW_INTRO_NOTE}</p>
+        <dl className="mt-3 space-y-3 text-body-sm text-n-400">
           <div>
             <dt className="font-medium text-n-500">추첨 시각</dt>
             <dd className="mt-1">{formatDateTime(result.drawnAt)}</dd>
           </div>
           <div>
             <dt className="font-medium text-n-500">추첨 시드</dt>
-            <dd className="mt-1 break-all">{result.randomValue}</dd>
+            <dd className="mt-1">
+              {/* 값에만 `break-all` 을 건다 — 칸에 걸면 설명까지 글자 단위로 끊긴다. */}
+              <span className="break-all">{result.randomValue}</span>
+              <span className="mt-1 block break-words">{DRAW_SEED_NOTE}</span>
+            </dd>
           </div>
           <div>
             <dt className="font-medium text-n-500">계산식</dt>
             <dd className="mt-1 break-words">{result.formula}</dd>
           </div>
         </dl>
+
+        {/* 공개 화면과 **같은 문구를 쓴다** — 두 화면이 같은 추첨을 두고 다른 말을 하면 안 된다. */}
+        <p className="mt-3 text-body-sm break-words text-n-400">{DRAW_FIXED_NOTE}</p>
       </div>
 
       <div className="mt-6 flex flex-wrap gap-2">

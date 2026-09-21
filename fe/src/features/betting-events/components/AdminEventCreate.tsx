@@ -11,6 +11,7 @@ import {
   type CreateBettingEventResponse,
   type BettingEventForm,
 } from '@/features/betting-events/model/types'
+import { TxHashLink } from '@/features/wallet'
 
 const LABEL = 'block text-body-sm font-medium'
 const FIELD =
@@ -343,8 +344,13 @@ export default function AdminEventCreate() {
 
         <div className="space-y-2 rounded-lg border border-n-100 bg-n-0 p-4">
           <p className="text-body-sm font-medium">트랜잭션 해시</p>
+          {/*
+            안내 문구를 붙이지 않는다 (S15P21A503-846). 관리자 화면이라 해시가 무엇인지 이미
+            알고, 여기서 필요한 것은 **눌러서 확인할 길**뿐이다. 설명은 사용자 화면 다섯 곳에만
+            둔다.
+          */}
           <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
-            {created.txHash}
+            <TxHashLink chainId={created.chainId} txHash={created.txHash} />
           </p>
         </div>
 
