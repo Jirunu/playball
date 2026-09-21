@@ -565,9 +565,22 @@ function MinorityBubble({ event }: { event: BettingEvent }) {
 /**
  * 결과 알약. 비율 바 아래 한 줄에 **승리 팀 또는 `무승부`** 를 적는다 (S15P21A503-824).
  *
- * 🔴 **색으로 말하지 않는다** (`fe/AGENTS.md`). 이긴 칸을 칠하거나 진 칸을 흐리게 하는
- * 대신 `승리`·`무승부` 라는 **글자**를 둔다. 비율 바는 이미 구단색으로 꽉 차 있어서,
- * 거기에 승패까지 색으로 얹으면 구단색과 결과색이 같은 면에서 겹친다.
+ * 🔴 **승리 알약은 그 구단 색이다** (S15P21A503-847 에서 바뀌었다).
+ *
+ * 처음에는 네이비였고, 그 이유가 *"비율 바가 이미 구단색으로 꽉 차 있어서 거기에 승패까지
+ * 색으로 얹으면 구단색과 결과색이 같은 면에서 겹친다"* 였다 (S15P21A503-824). **그 지적은
+ * 지금도 맞다** — 이긴 쪽 칸과 알약이 세로로 같은 색 두 덩이가 된다.
+ *
+ * 그럼에도 뒤집은 것은 **같은 알약이 화면마다 다른 색이면 색이 뜻을 잃기 때문**이다.
+ * 내 참가 내역 카드가 먼저 구단색으로 갔고(S15P21A503-844), 같은 경기·같은 문구의 알약이
+ * 여기서만 네이비면 사용자는 두 색의 차이를 다른 뜻으로 읽는다.
+ *
+ * ⚠️ **`AGENTS.md` 의 "색상만으로 상태를 전달하지 않는다" 는 지켜진다.** 알약 안에
+ * `{팀} 승리` 라는 글자가 그대로 있어 색이 유일한 전달 수단이 아니다. 이긴 칸을 칠하거나
+ * 진 칸을 흐리게 하는 방식(글자 없이 색만으로 말하기)은 여전히 쓰지 않는다.
+ *
+ * 흰 글씨 대비는 `lib/teamColor.ts` 의 실측표를 따른다 — **한화만 AA 미달(3.37)** 이고
+ * 원색 유지가 2026-09-16 팀 결정이다. 같은 값을 이 카드의 비율 바가 이미 쓰고 있다.
  *
  * 🔴 **`무승부` 는 네이비가 아니라 중립색이다.** 승리가 아니기 때문이다 —
  * `design-system.md` §2 가 `n-400`·`n-500` 을 *미적중 · 마감된 이벤트* 에 배정했다.
@@ -577,6 +590,19 @@ function MinorityBubble({ event }: { event: BettingEvent }) {
  * 화면마다 다른 이름으로 부르지 않는다.
  */
 const RESULT_PILL = 'max-w-full truncate rounded-full px-3 py-1 text-body-sm font-medium'
+
+/**
+ * 승리 알약의 면색을 못 찾았을 때 (S15P21A503-847). **네이비 — 바뀌기 전 색 그대로**라,
+ * 색을 모르는 경기의 카드는 지금까지와 똑같이 보인다.
+ *
+ * `teamColorOf` 가 `undefined` 를 주는 경우이고(표에 없는 라벨), 같은 값을 내 참가 내역
+ * 카드가 쓴다 (`MyBetsPage` 의 `WINNER_FALLBACK_COLOR`). ⚠️ 두 화면이 **각자** 들고 있다 —
+ * 묶으려면 배럴·순환을 건드려야 해서 값만 맞춘다 (S15P21A503-837 과 같은 판단).
+ *
+ * 🔴 `bg-navy` 클래스로 되돌리지 않는다. 인라인 `style` 이 클래스를 이기므로 한쪽만
+ * 클래스로 두면 폴백이 안 먹는다.
+ */
+const RESULT_PILL_FALLBACK_COLOR = '#17355F'
 
 /**
  * 비율 바 아래의 **한 줄짜리 자리**. 소수 말풍선과 결과 알약이 **번갈아** 들어간다
@@ -611,14 +637,20 @@ function CardResultSlot({ event }: { event: BettingEvent }) {
     이겼으면 오른쪽이다. 어느 쪽을 말하는지가 화살표 없이 자리로 드러난다.
 
     팀 이름만 쓴다(`teamNameOf`). 관리자 수동 생성 라벨(`한화 이글스 승`)을 그대로 두면
-    `한화 이글스 승 승리` 가 된다.
+    `한화 이글스 승 승리` 가 된다. **그 이름이 곧 색표의 열쇠**라 여기서 한 번만 깎는다
+    (ADR-0013 · `lib/teamColor.ts`).
   */
+  const teamName = teamNameOf(result.option.label)
+
   return (
     <div
       className={`mt-2 flex h-9 items-center ${result.position === 0 ? 'justify-start' : 'justify-end'}`}
     >
-      <span className={`${RESULT_PILL} bg-navy text-n-0`}>
-        {teamNameOf(result.option.label)} 승리
+      <span
+        className={`${RESULT_PILL} text-n-0`}
+        style={{ backgroundColor: teamColorOf(teamName) ?? RESULT_PILL_FALLBACK_COLOR }}
+      >
+        {teamName} 승리
       </span>
     </div>
   )
