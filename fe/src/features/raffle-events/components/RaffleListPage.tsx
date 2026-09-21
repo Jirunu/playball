@@ -127,11 +127,6 @@ export default function RaffleListPage() {
         {error && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6 text-center">
             <p className="text-body-sm text-failed">{error.message}</p>
-            {error.requestId === undefined ? null : (
-              <p className="mt-1 break-all text-body-sm text-failed">
-                오류 번호: {error.requestId}
-              </p>
-            )}
             <button
               type="button"
               onClick={() => {

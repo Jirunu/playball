@@ -118,12 +118,6 @@ export default function AdminEventList() {
         {error && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6 text-center">
             <p className="text-body-sm text-failed">{error.message}</p>
-            {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
-            {error.requestId === undefined ? null : (
-              <p className="mt-1 text-body-sm break-all text-failed">
-                오류 번호: {error.requestId}
-              </p>
-            )}
             <button
               type="button"
               onClick={() => {

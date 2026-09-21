@@ -28,11 +28,9 @@ type SubmitFailure = {
   message: string
   /** 되돌아갈 단계. 알 수 없는 오류에는 없다 — 사용자가 고칠 수 있는 실패가 아니다. */
   retryAt?: Extract<SignupStep, 'information' | 'wallet' | 'signature'>
-  /** 서버가 낸 오류에만 있다 (S15P21A503-250). */
-  requestId?: string
 }
 
-const FAILURE_BY_CODE: Record<string, Omit<SubmitFailure, 'requestId'>> = {
+const FAILURE_BY_CODE: Record<string, SubmitFailure> = {
   [AUTH_ERROR_CODES.USER_LOGIN_ID_DUPLICATED]: {
     message: '이미 사용 중인 아이디예요. 정보 입력 단계로 돌아가 다른 아이디를 입력해 주세요.',
     retryAt: 'information',
@@ -59,11 +57,11 @@ const FAILURE_BY_CODE: Record<string, Omit<SubmitFailure, 'requestId'>> = {
 function toSubmitFailure(cause: unknown): SubmitFailure {
   if (cause instanceof ApiError) {
     const known = FAILURE_BY_CODE[cause.code]
-    if (known) return { ...known, requestId: cause.requestId }
+    if (known) return { ...known }
   }
-  // 알 수 없는 오류는 되돌려 보낼 단계가 없다. 오류 번호를 주고 문의하게 한다.
+  // 알 수 없는 오류는 되돌려 보낼 단계가 없다.
   const view: ErrorView = toErrorView(cause, '가입을 완료하지 못했어요.')
-  return { message: view.message, requestId: view.requestId }
+  return { message: view.message }
 }
 
 const STEP_LABEL_FOR_RETRY: Record<NonNullable<SubmitFailure['retryAt']>, string> = {
@@ -285,11 +283,6 @@ export default function SignupSubmitStep({
       {failure === null ? null : (
         <div role="alert">
           <p className="text-body-sm break-words text-failed">{failure.message}</p>
-          {failure.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm break-all text-failed">
-              오류 번호: {failure.requestId}
-            </p>
-          )}
           {retryAt === undefined ? null : (
             <button
               className={SECONDARY_BUTTON + ' mt-3'}

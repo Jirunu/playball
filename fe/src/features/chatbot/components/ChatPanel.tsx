@@ -160,10 +160,6 @@ export default function ChatPanel({
                   다시 시도
                 </button>
               ) : null}
-              {/* 문의할 때 쓸 번호. 서버가 준 경우에만 있다. */}
-              {error.requestId === undefined ? null : (
-                <p className="mt-1 text-n-400">오류 번호 {error.requestId}</p>
-              )}
             </li>
           ) : null}
         </ul>

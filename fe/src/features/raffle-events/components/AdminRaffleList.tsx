@@ -211,11 +211,6 @@ export default function AdminRaffleList() {
         {list.kind === 'error' && (
           <div className={`${CARD} text-center`}>
             <p className="break-words text-body-sm text-failed">{list.error.message}</p>
-            {list.error.requestId === undefined ? null : (
-              <p className="mt-1 break-all text-body-sm text-failed">
-                오류 번호: {list.error.requestId}
-              </p>
-            )}
           </div>
         )}
 
@@ -347,9 +342,6 @@ function EventRow({
       {failure !== null && (
         <div className={`${BANNER.failed} mt-4`} role="alert">
           <p className="break-words font-medium">{failure.message}</p>
-          {failure.requestId === undefined ? null : (
-            <p className="mt-1 break-all">오류 번호: {failure.requestId}</p>
-          )}
         </div>
       )}
 

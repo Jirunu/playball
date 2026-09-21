@@ -219,10 +219,6 @@ export default function FixedQuestionPanel({
                   다시 시도
                 </button>
               ) : null}
-              {/* 문의할 때 쓸 번호. 서버가 준 경우에만 있다. */}
-              {answerError.requestId === undefined ? null : (
-                <p className="mt-1 text-n-400">오류 번호 {answerError.requestId}</p>
-              )}
             </li>
           ) : null}
         </ul>

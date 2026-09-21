@@ -109,9 +109,6 @@ export default function NftUploadPage() {
     return (
       <section className={`${CARD} max-w-read`} role="alert">
         <p className="text-body break-words text-failed">{state.error.message}</p>
-        {state.error.requestId === undefined ? null : (
-          <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-        )}
         {state.retryable ? (
           <button
             className={`${OUTLINE_BUTTON} mt-3`}
@@ -349,9 +346,6 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
       {submitError === null ? null : (
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{submitError.message}</p>
-          {submitError.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {submitError.requestId}</p>
-          )}
           {/*
             🔴 **고칠 자리로 보낸다.** 이 실패만 사용자가 다른 화면에서 푸는 것이라, 문구만
             띄우면 "어디서 고치지" 로 끝난다. 인출 확인 화면이 `WITHDRAW_NONCE_DUPLICATED`
