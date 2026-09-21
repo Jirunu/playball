@@ -20,6 +20,13 @@ NON_PROFANE_EXAMPLES = [
     "안녕하세요", "선발투수 누구야", "병살타로 죽었어", "탈삼진은?", "오늘 경기 몇대몇이야",
 ]
 
+# korcen이 "시 발"(띄어쓰기 우회) 판정 때문에 "~할 시"(when) + "발-"로 시작하는
+# 한자어가 만나는 정상 문장까지 욕설로 오판하던 것을 고친 회귀 테스트
+# (be/.../profanity.ts, S15P21A503-723에서 먼저 발견된 문제를 그대로 가져옴).
+FALSE_POSITIVE_EXAMPLES = [
+    "우천 시 발권 취소", "연장 시 발생하는 규칙", "득점 시 발동되는 보너스", "경기 취소 시 발표합니다",
+]
+
 
 @pytest.mark.parametrize("text", PROFANE_EXAMPLES)
 def test_detects_profanity(text: str) -> None:
@@ -29,6 +36,16 @@ def test_detects_profanity(text: str) -> None:
 @pytest.mark.parametrize("text", NON_PROFANE_EXAMPLES)
 def test_allows_normal_baseball_questions(text: str) -> None:
     assert contains_profanity(text) is False
+
+
+@pytest.mark.parametrize("text", FALSE_POSITIVE_EXAMPLES)
+def test_allows_legitimate_si_bal_phrases(text: str) -> None:
+    assert contains_profanity(text) is False
+
+
+def test_still_detects_spaced_profanity() -> None:
+    # 정상 문장 오탐만 고치고, 띄어쓰기로 회피한 진짜 욕설까지 놓치면 안 된다.
+    assert contains_profanity("시 발 뭐야") is True
 
 
 def test_validate_question_rejects_profanity() -> None:

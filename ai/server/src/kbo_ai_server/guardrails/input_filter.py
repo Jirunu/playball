@@ -1,3 +1,5 @@
+import re
+
 from korcen import korcen
 
 # 예전엔 정규식을 손으로 하나씩 추가하는 방식이었으나(단독 "새끼" 같은 구멍이
@@ -9,9 +11,19 @@ from korcen import korcen
 # 파일에 욕설 단어를 다시 적어야 해서 이 교체의 목적과 배치됨).
 MAX_QUESTION_LENGTH = 300
 
+# korcen이 띄어쓰기 우회("시 발")를 잡으려다 "~할 시"(when) + "발-"로 시작하는
+# 한자어(발생/발표/발권/발동 등)가 만나는 정상 문장까지 욕설로 오판한다(실측
+# 확인: "우천 시 발권 취소" 등). be/src/modules/comments/lib/profanity.ts(S15P21A503-723,
+# 같은 korcen 라이브러리를 댓글 필터에 먼저 도입한 BE 쪽)가 먼저 발견하고 고친
+# 문제를 그대로 가져왔다 - "발" 바로 뒤에 한글이 붙어 있으면(발생/발표 등) 그건
+# 정상 단어이지 욕설이 아니므로, korcen에 넘기기 전에 지운다. 욕설 단어가 아니라
+# 문법 패턴이라 이 저장소 소스에 욕설을 남기지 않는다는 원칙과 배치되지 않는다.
+_LEGITIMATE_PATTERN = re.compile(r"시\s+발(?=[가-힣])")
+
 
 def contains_profanity(text: str) -> bool:
-    return korcen.check(text)
+    cleaned = _LEGITIMATE_PATTERN.sub(" ", text)
+    return korcen.check(cleaned)
 
 
 def validate_question(question: str) -> str | None:
