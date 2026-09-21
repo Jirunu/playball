@@ -38,8 +38,13 @@ const SEED_STATUS: NftMintStatus | null = null
  * 🔴 **개발 확인용 스위치.** `true` 면 업로드가 서버처럼 `422 NFT_MINT_TEAM_REQUIRED` 로
  * 거절된다 — 응원 구단(`users.supportedTeam`)을 아직 안 고른 계정이다.
  *
- * 실제로 이 코드를 내보내는 것은 BE 워커(S15P21A503-759)라 아직 붙지 않았다. 코드값은
- * 확정돼 있어서(`docs/ai_api_contract.md` §7-2) 화면 분기를 먼저 눈으로 볼 수 있다.
+ * 🔴 **BE 가 실제로 이 코드를 던진다** (S15P21A503-759, 2026-09-21 머지).
+ * `nft-mints.service.ts` 의 `startGeneration` 이 `users.supportedTeam` 이 비면 422 로
+ * 막는다. 이 스위치는 그 상태의 계정을 만들지 않고 화면만 보기 위한 것이다.
+ *
+ * ⚠️ 코드 이름은 `ai_api_contract.md` §7-2 가 정한 것이 아니다 — §7-2 는 *"NULL 이면
+ * GPU 호출 전에 막아야 한다"* 까지만 정하고 코드·흐름은 **BE/FE 가 정한다**고 명시한다.
+ * 이름이 맞은 것은 결과적으로 그렇게 된 것이고, 정본은 `be/src/common/errors/codes.ts` 다.
  *
  * ⚠️ **확인이 끝나면 `false` 로 되돌린다.** 켜 둔 채 커밋하면 목업 환경에서 아무도 사진을
  * 올리지 못한다.
@@ -47,7 +52,7 @@ const SEED_STATUS: NftMintStatus | null = null
 const SEED_TEAM_MISSING = false
 
 /**
- * 업로드 거절 다섯 갈래. 코드마다 상태와 뜻이 다르다 (S15P21A503-827).
+ * 업로드 거절 일곱 갈래. 코드마다 상태와 뜻이 다르다 (S15P21A503-827 · -759).
  *
  * `PAYLOAD_TOO_LARGE` 만 서버 코드가 아니다 — nginx 가 상한을 넘긴 본문을 끊었을 때
  * `client.ts` 가 만드는 코드다. 목업은 `client.ts` 를 거치지 않으므로 그 결과만 흉내 낸다.
@@ -58,18 +63,22 @@ const UPLOAD_REJECTIONS = {
   NFT_ALREADY_MINTED: 409,
   NFT_MINT_IN_PROGRESS: 409,
   PAYLOAD_TOO_LARGE: 413,
+  // 생성 파이프라인 쪽 거절 (S15P21A503-759). 앞 넷과 달리 사용자가 고칠 것이 없다.
+  NFT_GENERATION_BUSY: 429,
+  NFT_GENERATION_UNAVAILABLE: 502,
 } as const
 
 /**
  * 🔴 **개발 확인용 스위치.** `null` 이 아니면 업로드가 **무조건** 그 코드로 거절된다.
  *
- * 🔴 **다섯 갈래 전부 평소 흐름으로는 닿을 수 없다.** 앞 넷은 `checkPhotoFile` 과
+ * 🔴 **일곱 갈래 전부 평소 흐름으로는 닿을 수 없다.** 앞 넷은 `checkPhotoFile` 과
  * 상태별 리다이렉트가 제출 자체를 막고(형식·크기가 틀린 파일은 제출 버튼이 잠기고,
  * 이미 발행했거나 진행 중이면 이 화면에 머물지 않는다), 413 은 브라우저 검사가 5MB 에서
- * 끊는데 nginx 상한이 6m 이라 아예 나갈 수 없다. **서버 판정이 정본**이라 화면은 다섯을
- * 다 처리해야 하고, 그것을 눈으로 보는 길이 이 스위치뿐이다.
+ * 끊는데 nginx 상한이 6m 이라 아예 나갈 수 없다. 뒤 둘은 GPU 서버 사정이라 이쪽에서
+ * 만들 수 없다. **서버 판정이 정본**이라 화면은 일곱을 다 처리해야 하고, 그것을 눈으로
+ * 보는 길이 이 스위치뿐이다.
  *
- * 문구를 싣지 않는다 — 다섯 다 `client.ts` 사전에 있어서 `ApiError` 가 거기서 집어 온다.
+ * 문구를 싣지 않는다 — 일곱 다 `client.ts` 사전에 있어서 `ApiError` 가 거기서 집어 온다.
  * 사전 문구는 BE 가 실제로 던지는 문장에 맞춰 두었다.
  *
  * ⚠️ **확인이 끝나면 `null` 로 되돌린다.** 켜 둔 채 커밋하면 목업 환경에서 아무도 사진을
