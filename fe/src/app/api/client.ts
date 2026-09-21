@@ -56,6 +56,11 @@ const ERROR_MESSAGES: Record<string, string> = {
   CLAIM_NOTHING_TO_CLAIM: '이 경기에서 받을 금액이 없습니다.',
   CLAIM_ALREADY_CLAIMED: '이미 수령한 건입니다.',
   CLAIM_CHAIN_REJECTED: '체인이 수령 요청을 되돌렸습니다. 잔액은 그대로입니다.',
+
+  // NFT 발행 전용 코드(S15P21A503-817). 다시 눌러도 같은 결과라 '다시 시도' 를 권하지
+  // 않는다 — 프로필에서 응원 구단을 고르기 전에는 계속 422 다. 고칠 자리로 보내는 일은
+  // 화면이 한다(업로드 화면의 링크). 사전은 무엇이 잘못됐는지까지만 말한다.
+  NFT_MINT_TEAM_REQUIRED: '응원 구단을 먼저 선택해 주세요.',
 }
 
 export class ApiError extends Error {

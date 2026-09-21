@@ -1,8 +1,9 @@
 import { useId, useState } from 'react'
-import { Navigate } from 'react-router'
+import { Link, Navigate } from 'react-router'
 
 import { NFT_MINT_COST } from '@app/shared'
 
+import { ApiError } from '@/app/api/client'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { useCurrentUserId } from '@/features/auth'
@@ -37,6 +38,36 @@ const FILE_INPUT =
 
 /** 생성이 끝나기를 기다린다. 모듈 상수여야 한다 — 훅의 effect 의존성에 들어간다. */
 const POLL_WHILE = ['GENERATING'] as const
+
+/**
+ * 업로드 제출 실패.
+ *
+ * `teamRequired` 를 따로 두는 것은 **문구가 아니라 동선을 가르기 때문**이다. 이 실패
+ * 하나만 사용자가 다른 화면에서 고칠 수 있고, 나머지는 여기서 끝난다.
+ */
+type SubmitFailure = ErrorView & { teamRequired: boolean }
+
+/**
+ * 응원 구단 미선택 (422). **BE 가 GPU 를 부르기 전에 막는다** — 생성 파이프라인이
+ * `generate_avatar(사진, team_key)` 라 어느 구단 유니폼을 입힐지 모르면 만들 수가 없고,
+ * `team_key` 의 정본인 `users.supportedTeam` 은 **선택 항목이라 비어 있을 수 있다**
+ * (`docs/ai_api_contract.md` §7-2 · S15P21A503-665).
+ */
+const TEAM_REQUIRED_CODE = 'NFT_MINT_TEAM_REQUIRED'
+
+/*
+  사전 문구(`client.ts`)를 화면 말투로 덮는다. 사전은 합쇼체로 통일돼 있고 이 화면은
+  요체라, 그대로 띄우면 배너 한 줄만 말투가 튄다. 인출 확인 화면이 `FAILURE_COPY.headline`
+  으로 같은 자리를 만들어 뒀다 (S15P21A503-526).
+*/
+const TEAM_REQUIRED_MESSAGE = '응원 구단을 먼저 골라 주세요.'
+
+function toSubmitFailure(cause: unknown): SubmitFailure {
+  const view = toErrorView(cause, '사진을 올리지 못했어요.')
+  const teamRequired = cause instanceof ApiError && cause.code === TEAM_REQUIRED_CODE
+
+  return { ...view, message: teamRequired ? TEAM_REQUIRED_MESSAGE : view.message, teamRequired }
+}
 
 /**
  * 사진 업로드 화면 — `/card/new` (S15P21A503-766).
@@ -167,7 +198,7 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
   const [agreedPermanence, setAgreedPermanence] = useState(false)
   const [agreedTransfer, setAgreedTransfer] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [submitError, setSubmitError] = useState<ErrorView | null>(null)
+  const [submitError, setSubmitError] = useState<SubmitFailure | null>(null)
 
   const canSubmit = file !== null && fileError === null && agreedPermanence && agreedTransfer
 
@@ -198,7 +229,7 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
     try {
       onUploaded(await nftMintsAdapter.uploadPhoto(userId, file))
     } catch (cause) {
-      setSubmitError(toErrorView(cause, '사진을 올리지 못했어요.'))
+      setSubmitError(toSubmitFailure(cause))
     } finally {
       setSubmitting(false)
     }
@@ -321,6 +352,26 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
           {submitError.requestId === undefined ? null : (
             <p className="mt-1 text-body-sm text-n-400">오류 번호 {submitError.requestId}</p>
           )}
+          {/*
+            🔴 **고칠 자리로 보낸다.** 이 실패만 사용자가 다른 화면에서 푸는 것이라, 문구만
+            띄우면 "어디서 고치지" 로 끝난다. 인출 확인 화면이 `WITHDRAW_NONCE_DUPLICATED`
+            에 `내 정보로` 링크를 붙인 것과 같은 모양이다 (S15P21A503-526).
+
+            ⚠️ **새 탭으로 열지 않는다.** 그러면 고른 사진과 동의가 살아남지만, 이 저장소의
+            `target="_blank"` 는 전부 외부 링크라 내부 경로에 쓰면 관례가 갈리고, 새 탭이
+            열린 것을 못 본 사용자에게는 아무 일도 안 일어난 화면이 된다. 돌아와 다시 올리는
+            비용(사진 다시 고르기)은 `File` 이 내비게이션을 넘지 못해 어차피 드는 비용이다.
+          */}
+          {submitError.teamRequired ? (
+            <>
+              <p className="mt-2 text-body-sm break-words text-n-400">
+                내 정보에서 응원 구단을 고른 뒤 다시 올려 주세요.
+              </p>
+              <Link className={`${OUTLINE_BUTTON} mt-3`} to={ROUTE_PATHS.me}>
+                내 정보에서 구단 고르기
+              </Link>
+            </>
+          ) : null}
         </div>
       )}
 
