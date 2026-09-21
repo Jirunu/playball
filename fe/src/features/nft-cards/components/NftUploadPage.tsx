@@ -56,17 +56,55 @@ type SubmitFailure = ErrorView & { teamRequired: boolean }
 const TEAM_REQUIRED_CODE = 'NFT_MINT_TEAM_REQUIRED'
 
 /*
-  사전 문구(`client.ts`)를 화면 말투로 덮는다. 사전은 합쇼체로 통일돼 있고 이 화면은
-  요체라, 그대로 띄우면 배너 한 줄만 말투가 튄다. 인출 확인 화면이 `FAILURE_COPY.headline`
-  으로 같은 자리를 만들어 뒀다 (S15P21A503-526).
+  업로드가 거절되는 코드마다의 화면 문구.
+
+  **문구를 여기서 정하는 이유는 말투다.** 사전(`client.ts`)은 합쇼체로 통일돼 있고 이
+  화면은 요체라, 받은 문구를 그대로 띄우면 배너 한 줄만 말투가 튄다. 인출 확인 화면이
+  `FAILURE_COPY.headline` 으로 같은 자리를 만들어 뒀다 (S15P21A503-526).
+
+  🔴 **덮지 않으면 사전을 고쳐도 소용이 없다** (S15P21A503-827). BE 는 이 코드들에 자기
+  문구를 **실어서** 보내고(`nft-image-upload.ts` · `nft-mints.service.ts`) `ApiError` 는
+  실려 온 문구를 사전보다 먼저 쓴다. 배포본에서 말투를 정하는 것은 이 표뿐이다.
+
+  🔴 **크기 두 줄은 `PHOTO_MAX_BYTES` 에서 숫자를 읽는다.** `checkPhotoFile` 이 고르는
+  즉시 띄우는 문장과 **같은 말이어야** 한다 — 같은 제약을 두 문장으로 말하면 사용자는
+  한도가 둘인 줄 안다. 그래서 상수에서 만든다.
 */
-const TEAM_REQUIRED_MESSAGE = '응원 구단을 먼저 골라 주세요.'
+const UPLOAD_FAILURE_COPY: Record<string, string> = {
+  [TEAM_REQUIRED_CODE]: '응원 구단을 먼저 골라 주세요.',
+  NFT_IMAGE_UNSUPPORTED_TYPE: 'PNG 또는 JPEG 파일만 올릴 수 있어요.',
+  NFT_IMAGE_TOO_LARGE: `사진 크기는 ${formatFileSize(PHOTO_MAX_BYTES)} 까지예요. 더 작은 사진으로 다시 골라 주세요.`,
+  // 되돌릴 방법이 없다. '다시 시도' 를 권하지 않고 이미 있는 카드로 안내한다.
+  NFT_ALREADY_MINTED: '이미 카드를 발행하셨어요. 카드는 계정당 한 번만 만들 수 있어요.',
+  // 잃은 것이 없는 거절이다. 진행 중인 발행이 끝나면 이 화면이 알아서 다음 단계로 보낸다.
+  NFT_MINT_IN_PROGRESS: '이미 진행 중인 발행이 있어요. 잠시 뒤 다시 들어오시면 진행 상황을 볼 수 있어요.',
+  /*
+    아래 둘은 생성 파이프라인 쪽 거절이다 (S15P21A503-759 가 추가). 위 넷과 달리
+    **사용자가 고칠 것이 없고 시간이 해결한다.**
+
+    🔴 **"사진을 다시 골라" 라고 쓰지 않는다.** 서버가 원본을 들고 있지 않는 것은 맞지만
+    (ADR-0014 정정) 브라우저는 고른 `File` 을 폼 상태에 그대로 쥐고 있다 — 실패해도
+    `file` 을 비우지 않는다. 다시 고르라고 하면 안 해도 될 일을 시키는 것이다.
+  */
+  NFT_GENERATION_UNAVAILABLE: '지금은 카드를 만들 수 없어요. 고른 사진은 그대로 있으니 잠시 뒤 다시 올려 주세요.',
+  NFT_GENERATION_BUSY: '사용량이 많아 지금은 카드를 만들 수 없어요. 잠시 뒤 다시 올려 주세요.',
+  /*
+    🔴 **nginx 가 끊은 요청이다** (S15P21A503-827). 서버 코드가 아니라 `client.ts` 가
+    봉투 없는 413 을 보고 만든 코드다. 위 `NFT_IMAGE_TOO_LARGE` 와 **사용자가 할 일이
+    같아서** 문장도 같은 뜻으로 맞춘다 — 어느 층이 끊었는지는 사용자가 알 바 아니다.
+  */
+  PAYLOAD_TOO_LARGE: `사진이 너무 커서 올리지 못했어요. 사진 크기는 ${formatFileSize(PHOTO_MAX_BYTES)} 까지예요.`,
+}
 
 function toSubmitFailure(cause: unknown): SubmitFailure {
   const view = toErrorView(cause, '사진을 올리지 못했어요.')
-  const teamRequired = cause instanceof ApiError && cause.code === TEAM_REQUIRED_CODE
+  const code = cause instanceof ApiError ? cause.code : null
 
-  return { ...view, message: teamRequired ? TEAM_REQUIRED_MESSAGE : view.message, teamRequired }
+  // 모르는 코드면 받은 문구를 그대로 쓴다. 표에 없다고 폴백으로 떨어뜨리면 서버가 애써
+  // 실어 보낸 사유가 사라진다.
+  const copy = code === null ? undefined : UPLOAD_FAILURE_COPY[code]
+
+  return { ...view, message: copy ?? view.message, teamRequired: code === TEAM_REQUIRED_CODE }
 }
 
 /**
