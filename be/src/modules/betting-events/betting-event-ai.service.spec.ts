@@ -529,8 +529,20 @@ describe('사후 요약 조회', () => {
 describe('질의응답', () => {
   const body = { question: '두산 선발 누구야?' };
 
+  /**
+   * **이제 경기가 붙어 있어야 답한다** (S15P21A503-800). 그래서 이 묶음의 기본 픽스처에
+   * 경기를 달아 둔다 — 안 달면 아래 테스트들이 거절 갈래로 빠져 원래 보려던 것을 못 본다.
+   *
+   * ⚠️ 이벤트 번호(12)와 **일부러 다른 번호**를 쓴다. 같은 숫자로 두면 `eventId` 를 `game`
+   * 자리에 넣는 버그가 통과한다 — 그 실수는 예외를 내지 않고 AI 쪽 사전요약 캐시만 영영
+   * 안 맞게 만든다 (S15P21A503-719).
+   */
+  const LINKED_GAME = { id: 777n, awayTeam: '두산', homeTeam: 'LG' };
+
   it('세션 키를 사용자 번호와 이벤트 번호로 만들어 넘긴다', async () => {
-    const { service, askQuestion } = makeService({ event: { id: 12n } });
+    const { service, askQuestion } = makeService({
+      event: { id: 12n, kboGame: LINKED_GAME },
+    });
 
     await service.askQuestion('12', '42', body);
 
@@ -542,11 +554,14 @@ describe('질의응답', () => {
     expect(askQuestion).toHaveBeenCalledWith({
       question: '두산 선발 누구야?',
       sessionId: '42:12',
+      game: LINKED_GAME,
     });
   });
 
   it('사용자가 다르거나 경기가 다르면 키가 다르다', async () => {
-    const { service, askQuestion } = makeService({ event: { id: 12n } });
+    const { service, askQuestion } = makeService({
+      event: { id: 12n, kboGame: LINKED_GAME },
+    });
 
     await service.askQuestion('12', '43', body);
     await service.askQuestion('99', '42', body);
@@ -556,16 +571,18 @@ describe('질의응답', () => {
     expect(askQuestion).toHaveBeenNthCalledWith(1, {
       question: '두산 선발 누구야?',
       sessionId: '43:12',
+      game: LINKED_GAME,
     });
     expect(askQuestion).toHaveBeenNthCalledWith(2, {
       question: '두산 선발 누구야?',
       sessionId: '42:99',
+      game: LINKED_GAME,
     });
   });
 
   it('답을 그대로 옮긴다', async () => {
     const { service } = makeService({
-      event: { id: 12n },
+      event: { id: 12n, kboGame: LINKED_GAME },
       askQuestion: () =>
         Promise.resolve({
           answer: '예측은 하지 않아요.',
@@ -580,7 +597,9 @@ describe('질의응답', () => {
   });
 
   it('🔴 DB 에 아무것도 쓰지 않는다', async () => {
-    const { service, aiContentCreate } = makeService({ event: { id: 12n } });
+    const { service, aiContentCreate } = makeService({
+      event: { id: 12n, kboGame: LINKED_GAME },
+    });
 
     await service.askQuestion('12', '42', body);
 
@@ -589,14 +608,8 @@ describe('질의응답', () => {
   });
 
   it('경기가 붙어 있으면 그 경기를 같이 넘긴다', async () => {
-    // ⚠️ 이벤트 번호(12)와 경기 번호(777)를 **일부러 다르게** 둔다. 같은 숫자로 두면
-    // `eventId` 를 `game` 자리에 넣는 버그가 이 테스트를 통과한다 — 그 실수는 예외를
-    // 내지 않고 AI 쪽 사전요약 캐시만 영영 안 맞게 만든다 (S15P21A503-719).
     const { service, askQuestion } = makeService({
-      event: {
-        id: 12n,
-        kboGame: { id: 777n, awayTeam: '두산', homeTeam: 'LG' },
-      },
+      event: { id: 12n, kboGame: LINKED_GAME },
     });
 
     await service.askQuestion('12', '42', body);
@@ -608,19 +621,29 @@ describe('질의응답', () => {
     });
   });
 
-  it('경기가 안 붙은 이벤트에서도 답한다 — 경기는 안 넘긴다', async () => {
-    // AI 의 /qna 는 경기 없이도 답하고, 계약 §2-2 의 실패 목록에도 그 경우가 없다.
-    // 관리자가 손으로 만든 이벤트가 이 경우다.
-    const { service, askQuestion } = makeService({
-      event: { id: 12n, kboGame: null },
+  /**
+   * S15P21A503-800. 이 묶음 이전에는 *"경기가 안 붙은 이벤트에서도 답한다"* 가 테스트로
+   * 박혀 있었다 — 그 판단을 뒤집은 자리다.
+   */
+  describe('경기가 안 붙은 이벤트 — 거절한다', () => {
+    it('409 AI_QUESTION_NOT_AVAILABLE 이다', async () => {
+      const { service } = makeService({ event: { id: 12n, kboGame: null } });
+
+      await expectAppException(
+        service.askQuestion('12', '42', body),
+        ERROR_CODES.AI_QUESTION_NOT_AVAILABLE,
+        HttpStatus.CONFLICT,
+      );
     });
 
-    await expect(service.askQuestion('12', '42', body)).resolves.toBeDefined();
-    expect(askQuestion).toHaveBeenCalledWith({
-      question: '두산 선발 누구야?',
-      sessionId: '42:12',
-      // `null` 로 넘기지 않는다 — 포트가 옵셔널이라 `undefined` 가 "없음" 의 모양이다.
-      game: undefined,
+    it('🔴 AI 를 부르지 않는다', async () => {
+      const { service, askQuestion } = makeService({
+        event: { id: 12n, kboGame: null },
+      });
+
+      // 한 번 부르면 답의 근거가 다른 경기여도 LLM 요금은 그대로 나간다.
+      await expect(service.askQuestion('12', '42', body)).rejects.toBeDefined();
+      expect(askQuestion).not.toHaveBeenCalled();
     });
   });
 
@@ -637,7 +660,7 @@ describe('질의응답', () => {
 
   it('AiError 를 502 AI_UNAVAILABLE 로 바꾼다', async () => {
     const { service } = makeService({
-      event: { id: 12n },
+      event: { id: 12n, kboGame: LINKED_GAME },
       askQuestion: () => Promise.reject(new AiError('HTTP 503 서버 점검')),
     });
 
@@ -650,7 +673,7 @@ describe('질의응답', () => {
 
   it('AI 응답 본문을 사용자 메시지에 싣지 않는다', async () => {
     const { service } = makeService({
-      event: { id: 12n },
+      event: { id: 12n, kboGame: LINKED_GAME },
       askQuestion: () =>
         Promise.reject(new AiError('HTTP 500 GMS_API_KEY 인증 실패: sk-xxxx')),
     });
@@ -663,7 +686,7 @@ describe('질의응답', () => {
 
   it('AiError 가 아닌 예외는 그대로 올려보낸다', async () => {
     const { service } = makeService({
-      event: { id: 12n },
+      event: { id: 12n, kboGame: LINKED_GAME },
       askQuestion: () => Promise.reject(new TypeError('우리 버그')),
     });
 
