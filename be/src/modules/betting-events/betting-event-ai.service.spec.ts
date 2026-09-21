@@ -20,6 +20,8 @@ import { BettingEventAiService } from './betting-event-ai.service';
  * 2. **404 가 두 이유로 갈리는가.** 이벤트 자체가 없으면 화면은 목록으로 돌려보내야 하고,
  *    사전 정보만 없으면 상세는 그대로 두고 그 영역만 접는다.
  * 3. **질의응답이 DB 에 아무것도 안 쓰는가.** 완료 기준이 금지한다.
+ * 4. **연결 여부 조회가 싼가** (S15P21A503-814). 무거워지면 상세 조회를 한 번 더 부르는 것과
+ *    같아져 그 경로를 연 이유가 사라진다. 그리고 거기서는 *경기 없음* 이 404 가 아니다.
  */
 
 const STORED_TEAM = {
@@ -156,6 +158,61 @@ async function expectAppException(
   await expect(run).rejects.toMatchObject({ code, status });
   await expect(run).rejects.toBeInstanceOf(AppException);
 }
+
+describe('경기 연결 여부 조회 (S15P21A503-814)', () => {
+  it('경기가 붙어 있으면 hasGame 이 true 다', async () => {
+    const { service } = makeService({ event: { kboGame: { id: 7n } } });
+
+    await expect(service.getAiAvailability('12')).resolves.toEqual({
+      hasGame: true,
+    });
+  });
+
+  it('🔴 경기가 안 붙어 있어도 200 이고 hasGame 이 false 다', async () => {
+    const { service } = makeService({ event: { kboGame: null } });
+
+    // 관리자가 손으로 만든 이벤트다(-488). 그것이 이 경로가 답하려는 질문 자체라
+    // 404 로 합치지 않는다 — 같은 경우를 404 로 만드는 사전 정보 조회와 다르다.
+    await expect(service.getAiAvailability('12')).resolves.toEqual({
+      hasGame: false,
+    });
+  });
+
+  it('🔴 풀 집계도 AI 도 부르지 않는다', async () => {
+    const { service, findFirst, fetchPregameBrief, askQuestion } = makeService({
+      event: { kboGame: { id: 7n } },
+    });
+
+    await service.getAiAvailability('12');
+
+    // 이 경로가 따로 있는 이유가 비용이다. 무거워지면 상세 조회를 한 번 더 부르는 것과
+    // 같아져 존재 이유가 사라진다.
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(fetchPregameBrief).not.toHaveBeenCalled();
+    expect(askQuestion).not.toHaveBeenCalled();
+  });
+
+  it('그 ID 의 이벤트가 없으면 NOT_FOUND 다', async () => {
+    const { service } = makeService({ event: null });
+
+    await expectAppException(
+      service.getAiAvailability('999'),
+      ERROR_CODES.NOT_FOUND,
+      HttpStatus.NOT_FOUND,
+    );
+  });
+
+  it('BIGINT 범위를 넘는 ID 는 조회하지 않고 NOT_FOUND 다', async () => {
+    const { service, findUnique } = makeService({ event: null });
+
+    await expectAppException(
+      service.getAiAvailability((MAX_BIGINT + 1n).toString()),
+      ERROR_CODES.NOT_FOUND,
+      HttpStatus.NOT_FOUND,
+    );
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+});
 
 describe('사전 정보 조회', () => {
   it('저장된 값에 gameId 와 생성 시각을 얹어 돌려준다', async () => {

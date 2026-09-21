@@ -1,10 +1,12 @@
 /**
  * @file betting-event-ai.service.ts
- * @description 이벤트에 연결된 경기의 AI 사전 정보 · 질의응답 · 사후 요약 조회.
+ * @description 이벤트에 연결된 경기의 AI 사전 정보 · 질의응답 · 사후 요약 조회와,
+ * 그 경기가 붙어 있는지 자체를 묻는 조회.
  *
- * ## 셋 중 둘은 DB 만 읽고, 하나만 AI 를 부른다
+ * ## 넷 중 셋은 DB 만 읽고, 하나만 AI 를 부른다
  *
  * ```
+ * 연결 여부   eventId → kbo_games 존재 확인                     ← DB 만 읽는다. AI 를 안 부른다
  * 사전 정보   eventId → kbo_games → ai_contents(PRE_INFO)      ← DB 만 읽는다. AI 를 안 부른다
  * 사후 요약   eventId            → ai_contents(RESULT_SUMMARY) ← DB 만 읽는다. AI 를 안 부른다
  * 질의응답    eventId 존재 확인   → [AiPort]                    ← AI 만 부른다. DB 에 안 쓴다
@@ -37,6 +39,7 @@ import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { toAiAnswerDto, type AiAnswerDto } from './dto/ai-answer.response.dto';
+import type { AiAvailabilityDto } from './dto/ai-availability.response.dto';
 import type { AiQuestionRequestDto } from './dto/ai-question.request.dto';
 import {
   toPregameBriefDto,
@@ -151,6 +154,33 @@ export class BettingEventAiService {
     private readonly prisma: PrismaService,
     @Inject(AI_PORT) private readonly ai: AiPort,
   ) {}
+
+  /**
+   * 이벤트에 KBO 경기가 붙어 있는지만 돌려준다 (S15P21A503-814). **AI 를 부르지 않는다.**
+   *
+   * 전역 챗봇 도크가 **자유 질문 창을 열지 고정 질문 창을 열지** 가르려고 부른다
+   * (S15P21A503-799). 같은 사실이 상세 응답의 `game` 에도 있지만 그 경로는 풀 집계에
+   * 선택지마다의 `eth_call` 까지 태운다 — 여기서는 PK 조회 하나와 `kbo_games` 의
+   * `betting_event_id` 유니크 인덱스 하나뿐이다.
+   *
+   * **경기가 안 붙어 있는 것은 오류가 아니다.** 관리자가 손으로 만든 이벤트이고
+   * (S15P21A503-488) 그것이 이 경로가 답하려는 질문 자체라 `hasGame: false` 로 200 이다 —
+   * 같은 경우를 404 로 합치는 `getPregameBrief` 와 **다르다.**
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @returns 경기 연결 여부 한 칸
+   * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
+   */
+  async getAiAvailability(rawId: string): Promise<AiAvailabilityDto> {
+    const event = await this.prisma.bettingEvent.findUnique({
+      where: { id: this.toEventId(rawId) },
+      select: { kboGame: { select: { id: true } } },
+    });
+
+    if (event === null) throw this.eventNotFound();
+
+    return { hasGame: event.kboGame !== null };
+  }
 
   /**
    * 이벤트에 붙은 경기의 사전 정보를 돌려준다. **AI 를 부르지 않는다.**
