@@ -641,7 +641,8 @@ BE                                    GPU 서버
 // 요청
 {
   "mint_id": "7",                              // nft_mints.id. 로그 추적용, GPU가 저장할 필요 없음
-  "image": "data:image/jpeg;base64,/9j/4AAQ…"  // 사용자 원본 사진
+  "image": "data:image/jpeg;base64,/9j/4AAQ…",  // 사용자 원본 사진
+  "team_key": "한화"                            // 사용자의 응원 구단 (아래 참고)
 }
 
 // 응답 (202 Accepted)
@@ -658,6 +659,18 @@ BE                                    GPU 서버
   로그에 남겨두면 문제 추적에 도움이 된다는 정도.
 - **동기 응답이 아니다.** `202`를 받은 즉시 BE는 이 호출을 끝내고, 실제 결과는
   아래 폴링으로 받는다.
+- **`team_key`는 구현 중 추가됐다.** GPU 쪽 생성 파이프라인(`generate_avatar(user_photo_path,
+  team_key)`)이 어느 구단 유니폼/모자를 입힐지 알아야 해서, 계획 단계에서
+  빠졌던 걸 발견하고 채웠다. 값은 `users.supportedTeam`(응원 구단, `be/prisma/schema.prisma`) -
+  BE가 `POST /nft/generate`를 호출하기 전에 이 값을 조회해서 실어 보낸다.
+  형식은 `@app/shared`의 `KboTeamCode`(한글/영문 축약명 - '한화'·'LG'·'키움' 등
+  `KBO_TEAMS` 10개 값 중 하나, `packages/shared/src/teams.ts`)와 완전히 같고,
+  GPU 쪽 템플릿 파일명(`tem/{team_key}_tem.png`) 10개와 실측으로 1:1 대조
+  완료(변환표 불필요).
+  - **`supportedTeam`은 NULL일 수 있다**(응원 구단 미선택). 이 경우 BE가
+    `team_key` 없이 생성을 요청할 수 없으므로, **NULL이면 GPU를 호출하기 전에
+    막아야 한다** - 사용자에게 "응원 구단을 먼저 선택해주세요"를 안내하는
+    흐름은 BE/FE가 정한다(이 계약 범위 밖).
 
 ### 7-3. `GET /nft/generate/{job_id}` — 상태·결과 조회
 
