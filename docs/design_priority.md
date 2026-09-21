@@ -46,7 +46,7 @@
 
 > **⟲ 원문 정정**
 > - **구 조항**: 온체인 컨트랙트가 상태를 전혀 저장하지 않거나, 반대로 화면 표시용 상태(`SCHEDULED`, `CLOSED` 등)까지 온체인 트랜잭션으로 전이시킨다.
-> - **현행 정본**: 온체인은 금융 정산에 직결되는 핵심 생명주기 3상(`OPEN`, `SETTLED`, `CANCELLED`)만 보관한다. `CLOSED`(베팅 마감)는 온체인 상태가 아니라 `closesAt - CLOSE_MARGIN_SECONDS` 시각에 따라 DB 및 프론트엔드가 조회 시점에 판정하는 계산값이다. **단, 관리자 목록(`GET /admin/betting-events`)은 온체인 마감(`closesAt`)으로 판정한다** — 그 목록이 여는 다음 동작은 베팅이 아니라 결과 확정이고, 확정 가드가 `closesAt` 을 보기 때문이다 (S15P21A503-789). 그 판정은 **저장값이 `OPEN` 인 동안에만** 적용된다 — 릴레이어 마감 잡이 화면 마감에 저장값을 `CLOSED` 로 바꾸면 조회 시점 판정이 개입할 여지가 없다(파생은 열린 것을 닫기만 한다). 그래서 **결과 확정 가능 여부는 `status` 가 아니라 관리자 목록 응답의 `settleable` 칸이 답한다** (S15P21A503-806).
+> - **현행 정본**: 온체인은 금융 정산에 직결되는 핵심 생명주기 3상(`OPEN`, `SETTLED`, `CANCELLED`)만 보관한다. `CLOSED`(베팅 마감)는 온체인 상태가 아니라 `closesAt - CLOSE_MARGIN_SECONDS` 시각에 따라 DB 및 프론트엔드가 조회 시점에 판정하는 계산값이다. **단, 관리자 목록(`GET /admin/betting-events`)은 온체인 마감(`closesAt`)으로 판정한다** — 그 목록이 여는 다음 동작은 베팅이 아니라 결과 확정이고, 확정 가드가 `closesAt` 을 보기 때문이다 (S15P21A503-789). 그 판정은 **저장값이 `OPEN` 인 동안에만** 적용된다 — 릴레이어 마감 잡이 화면 마감에 저장값을 `CLOSED` 로 바꾸면 조회 시점 판정이 개입할 여지가 없다(파생은 열린 것을 닫기만 한다). 그래서 **결과 확정 가능 여부는 `status` 가 아니라 관리자 목록 응답의 `settleable` 칸이 답한다** (S15P21A503-806). 그 칸과 확정 가드는 **온체인 마감에 더해 경기 시작(`startsAt`)까지** 본다 — `closesAt = startsAt - 30분` 이라 마감만 보면 결과가 나오기 전에 확정할 수 있고, 온체인 `Event` 에는 `startsAt` 이 없어 컨트랙트가 막아 주지 못한다 (S15P21A503-781).
 > - **근거**: Phase 0 합의 가이드 D13 · [`packages/shared/src/statuses.ts`](../packages/shared/src/statuses.ts) · [`contracts/contracts/PredictionMarket.sol`](../contracts/contracts/PredictionMarket.sol) (`enum EventStatus`) · S15P21A503-179, S15P21A503-285
 
 **상세 해설**:
