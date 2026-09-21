@@ -46,6 +46,37 @@ const SEED_STATUS: NftMintStatus | null = null
  */
 const SEED_TEAM_MISSING = false
 
+/**
+ * 업로드 거절 다섯 갈래. 코드마다 상태와 뜻이 다르다 (S15P21A503-827).
+ *
+ * `PAYLOAD_TOO_LARGE` 만 서버 코드가 아니다 — nginx 가 상한을 넘긴 본문을 끊었을 때
+ * `client.ts` 가 만드는 코드다. 목업은 `client.ts` 를 거치지 않으므로 그 결과만 흉내 낸다.
+ */
+const UPLOAD_REJECTIONS = {
+  NFT_IMAGE_UNSUPPORTED_TYPE: 400,
+  NFT_IMAGE_TOO_LARGE: 400,
+  NFT_ALREADY_MINTED: 409,
+  NFT_MINT_IN_PROGRESS: 409,
+  PAYLOAD_TOO_LARGE: 413,
+} as const
+
+/**
+ * 🔴 **개발 확인용 스위치.** `null` 이 아니면 업로드가 **무조건** 그 코드로 거절된다.
+ *
+ * 🔴 **다섯 갈래 전부 평소 흐름으로는 닿을 수 없다.** 앞 넷은 `checkPhotoFile` 과
+ * 상태별 리다이렉트가 제출 자체를 막고(형식·크기가 틀린 파일은 제출 버튼이 잠기고,
+ * 이미 발행했거나 진행 중이면 이 화면에 머물지 않는다), 413 은 브라우저 검사가 5MB 에서
+ * 끊는데 nginx 상한이 6m 이라 아예 나갈 수 없다. **서버 판정이 정본**이라 화면은 다섯을
+ * 다 처리해야 하고, 그것을 눈으로 보는 길이 이 스위치뿐이다.
+ *
+ * 문구를 싣지 않는다 — 다섯 다 `client.ts` 사전에 있어서 `ApiError` 가 거기서 집어 온다.
+ * 사전 문구는 BE 가 실제로 던지는 문장에 맞춰 두었다.
+ *
+ * ⚠️ **확인이 끝나면 `null` 로 되돌린다.** 켜 둔 채 커밋하면 목업 환경에서 아무도 사진을
+ * 올리지 못한다. 위의 `SEED_TEAM_MISSING` 도 같은 자리를 막으므로 함께 확인한다.
+ */
+const SEED_UPLOAD_REJECTION: keyof typeof UPLOAD_REJECTIONS | null = null
+
 /** 목업이 이미지를 "만드는" 데 쓰는 시간. 실제 GPU 는 수십 초 걸린다. */
 const GENERATING_MS = 8_000
 
@@ -121,16 +152,24 @@ export class MockNftMintsAdapter implements NftMintsAdapter {
   }
 
   uploadPhoto(userId: string, file: File): Promise<NftMint> {
-    // 서버와 같은 코드로 거절한다. 화면의 오류 분기를 목업으로 확인할 수 있어야 한다.
-    if (!(PHOTO_MIME_TYPES as readonly string[]).includes(file.type)) {
+    if (SEED_UPLOAD_REJECTION !== null) {
       return Promise.reject(
-        new ApiError('NFT_IMAGE_UNSUPPORTED_TYPE', 400, 'PNG 또는 JPEG 파일만 올릴 수 있어요.'),
+        new ApiError(SEED_UPLOAD_REJECTION, UPLOAD_REJECTIONS[SEED_UPLOAD_REJECTION]),
       )
     }
+
+    /*
+      서버와 같은 코드로 거절한다. 화면의 오류 분기를 목업으로 확인할 수 있어야 한다.
+
+      **문구를 싣지 않는다** (S15P21A503-827). 네 코드 모두 `client.ts` 사전에 있고, 그
+      문구는 BE 가 실제로 던지는 문장에 맞춰 두었다. 여기서 따로 쓰면 목업 화면과 배포본
+      화면의 문장이 갈린다.
+    */
+    if (!(PHOTO_MIME_TYPES as readonly string[]).includes(file.type)) {
+      return Promise.reject(new ApiError('NFT_IMAGE_UNSUPPORTED_TYPE', 400))
+    }
     if (file.size > PHOTO_MAX_BYTES) {
-      return Promise.reject(
-        new ApiError('NFT_IMAGE_TOO_LARGE', 400, '사진 크기는 5MB 까지예요.'),
-      )
+      return Promise.reject(new ApiError('NFT_IMAGE_TOO_LARGE', 400))
     }
 
     const current = this.read(userId)
@@ -138,14 +177,10 @@ export class MockNftMintsAdapter implements NftMintsAdapter {
     // 409 를 둘로 가르는 것이 계약이다 — 앞은 기회를 다 쓴 것이고 뒤는 지금 진행 중인 것이라
     // 화면이 해야 할 일이 다르다 (BE `codes.ts`).
     if (current.status === 'MINTING' || current.status === 'MINTED') {
-      return Promise.reject(
-        new ApiError('NFT_ALREADY_MINTED', 409, '이미 카드를 발행하셨어요.'),
-      )
+      return Promise.reject(new ApiError('NFT_ALREADY_MINTED', 409))
     }
     if (current.status === 'GENERATING' || current.status === 'DECIDING') {
-      return Promise.reject(
-        new ApiError('NFT_MINT_IN_PROGRESS', 409, '진행 중인 발행이 있어요.'),
-      )
+      return Promise.reject(new ApiError('NFT_MINT_IN_PROGRESS', 409))
     }
 
     /*
@@ -154,7 +189,7 @@ export class MockNftMintsAdapter implements NftMintsAdapter {
       GPU 를 부르기 직전에야 `supportedTeam` 을 읽는다 (AI 계약 §7-2).
 
       문구를 싣지 않는다. 이 코드는 `client.ts` 사전에 있어서 `ApiError` 가 거기서 집어
-      온다 — 위 네 코드가 문구를 싣는 것은 그것들이 사전에 없어서다.
+      온다 — 위 네 코드도 사전에 들어와(S15P21A503-827) 같은 방식이 됐다.
     */
     if (SEED_TEAM_MISSING) {
       return Promise.reject(new ApiError('NFT_MINT_TEAM_REQUIRED', 422))
@@ -183,8 +218,9 @@ export class MockNftMintsAdapter implements NftMintsAdapter {
     if (current.mintId !== mintId) {
       throw new ApiError('NOT_FOUND', 404, '발행 대상을 찾을 수 없습니다.')
     }
+    // 문구는 싣지 않는다 — 업로드 쪽과 같은 코드라 문장이 갈리면 안 된다 (S15P21A503-827).
     if (current.status === 'MINTING' || current.status === 'MINTED') {
-      throw new ApiError('NFT_ALREADY_MINTED', 409, '이미 카드를 발행하셨어요.')
+      throw new ApiError('NFT_ALREADY_MINTED', 409)
     }
     if (current.status !== 'DECIDING') {
       throw new ApiError(
