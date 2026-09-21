@@ -13,6 +13,7 @@ import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MaybeCurrentUser } from '../../common/auth/maybe-current-user.decorator';
 import { OptionalAuth } from '../../common/auth/optional-auth.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
+import { canonicalTeam } from './ranking-board';
 import type { Board, MeEntry, RankedEntry, TeamBoard } from './ranking-board';
 import type { BoardResult } from './rankings.service';
 import {
@@ -40,7 +41,8 @@ function toItemDto(entry: RankedEntry): RankingItemDto {
     rank: entry.rank,
     userId: entry.userId.toString(),
     nickname: entry.nickname,
-    supportedTeam: entry.supportedTeam,
+    // 🔴 구단 순위의 `teamCode` 와 같은 표기로 맞춘다 (`canonicalTeam` 참고).
+    supportedTeam: canonicalTeam(entry.supportedTeam),
     joinedAt: entry.joinedAt.toISOString(),
     settledBets: entry.settledBets,
     hitBets: entry.hitBets,
@@ -199,9 +201,10 @@ export class RankingsController {
     description:
       '현재 몇 연승 중인지로 줄 세운다. **기간 파라미터가 없다** — "현재 연속" 은 기간을 ' +
       '자르는 순간 뜻이 사라진다.\n\n' +
-      '봉투의 `minSettledBets` 는 여기서 **연속 길이의 하한**이다 (1연승은 연속이 아니다). ' +
-      '`periodStart`·`periodEnd` 는 순위표의 통계 칸이 집계된 시즌 구간이고, `streak` 과 ' +
-      '`recentForm` 만 그 구간을 넘어 전 기간을 본다.',
+      '봉투의 `minSettledBets` 는 여기서 **연속 길이의 하한**이다 (1연승은 연속이 아니다).\n\n' +
+      '🔴 통계 칸(적중률·투입·회수)도 **전 기간**으로 집계한다 — 시즌으로 자르면 해가 바뀌는 ' +
+      '순간 지난해 연승자의 줄이 사라져, 연속은 살아 있는데 표에서 없어진다. 그래서 ' +
+      '`periodStart` 가 `1970-01-01` 이다.',
   })
   @ApiEnvelope(RankingsPageDto, { description: '조회 성공' })
   @ApiErrorEnvelope(

@@ -1,6 +1,7 @@
 import {
   buildBoard,
   buildTeamBoard,
+  canonicalTeam,
   deriveEntry,
   type RankingAggregate,
 } from './ranking-board';
@@ -504,5 +505,52 @@ describe('buildTeamBoard — 구단 표기 흔들림', () => {
     expect(
       buildTeamBoard({ rows, minSettledBets: 3, viewerTeam: null }).items,
     ).toHaveLength(0);
+  });
+});
+
+/**
+ * 개인 랭킹 한 줄의 구단 표기.
+ *
+ * 🔴 **구단 랭킹만 정규화하고 개인 랭킹은 원값을 내보내고 있었다** — 같은 응답 안에서
+ * `teamCode` 는 `'KIA'` 인데 `supportedTeam` 은 `'KIA 타이거즈'` 인 상태가 가능했다.
+ *
+ * 🔴 다만 **버리는 규칙은 가져오지 않는다.** 구단 순위는 모르는 값을 `null` 로 떨어뜨려
+ * 집계에서 빼지만, 개인 줄에서 같은 일을 하면 구단을 고른 사람이 미선택으로 바뀐다.
+ */
+describe('canonicalTeam', () => {
+  it('정식명을 코드로 맞춘다', () => {
+    expect(canonicalTeam('KIA 타이거즈')).toBe('KIA');
+  });
+
+  it('이미 코드면 그대로 둔다', () => {
+    expect(canonicalTeam('KIA')).toBe('KIA');
+  });
+
+  it('미선택은 null 그대로다', () => {
+    expect(canonicalTeam(null)).toBeNull();
+  });
+
+  it('알 수 없는 값은 지우지 않고 원값을 돌려준다', () => {
+    expect(canonicalTeam('아무거나')).toBe('아무거나');
+  });
+
+  it('구단 순위의 teamCode 와 같은 표기가 된다', () => {
+    const rows = [
+      agg({
+        userId: 1,
+        supportedTeam: 'LG 트윈스',
+        settledBets: 10,
+        hitBets: 6,
+      }),
+      agg({ userId: 2, supportedTeam: 'LG', settledBets: 10, hitBets: 4 }),
+    ];
+    const { items } = buildTeamBoard({
+      rows,
+      minSettledBets: 3,
+      viewerTeam: null,
+    });
+
+    expect(items[0]?.teamCode).toBe(canonicalTeam('LG 트윈스'));
+    expect(items[0]?.memberCount).toBe(2);
   });
 });

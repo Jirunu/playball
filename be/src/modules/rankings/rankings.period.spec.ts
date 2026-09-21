@@ -1,4 +1,8 @@
-import { SEASON_START_MONTH_DAY, periodRange } from './rankings.period';
+import {
+  SEASON_START_MONTH_DAY,
+  allTimeRange,
+  periodRange,
+} from './rankings.period';
 
 /**
  * 랭킹 기간 경계 스펙 (S15P21A503-795).
@@ -101,5 +105,30 @@ describe('periodRange — 랭킹 기간의 경계', () => {
 
       expect(from.getTime()).toBeLessThan(to.getTime());
     }
+  });
+
+  /**
+   * 연속 적중 랭킹 전용 창.
+   *
+   * 🔴 **시즌보다 앞서야 한다.** 시즌으로 자르면 1월 1일 00:00 에 지난해 연승자의 집계 줄이
+   * 사라져, 연속은 살아 있는데 표에서 없어진다. 그 사고를 막는 것이 이 함수의 존재 이유라
+   * 시작점이 시즌보다 앞이라는 사실 자체를 고정한다.
+   */
+  describe('allTimeRange', () => {
+    it('시작이 epoch 다', () => {
+      expect(allTimeRange(friday).from).toEqual(new Date(0));
+    });
+
+    it('상한은 시즌과 같다 — 둘 다 오늘 정산된 건까지다', () => {
+      expect(allTimeRange(friday).to).toEqual(periodRange('SEASON', friday).to);
+    });
+
+    it('해가 바뀌어도 시즌 시작보다 앞선다', () => {
+      const newYear = new Date('2027-01-01T00:30:00.000Z');
+
+      expect(allTimeRange(newYear).from.getTime()).toBeLessThan(
+        periodRange('SEASON', newYear).from.getTime(),
+      );
+    });
   });
 });

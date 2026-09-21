@@ -165,11 +165,16 @@ describe('RankingsService', () => {
     });
 
     /**
-     * 🔴 `periodStart` 를 1970년으로 내려보내면 **화면이 "1970년부터" 라고 적는다.**
-     * 연속 자체는 전 기간이지만 행에 실린 통계는 시즌 집계라, 봉투는 그 시즌 구간을 말해야
-     * 한다 (연속이 전 기간이라는 것은 `streak` 필드 설명이 진다).
+     * 🔴 **시즌으로 자르면 해가 바뀌는 순간 연승자가 사라진다.**
+     *
+     * 연속 길이는 폼 질의가 기간 없이 계산하는데 통계 칸은 집계 창에서 온다. 창이 시즌이면
+     * 1월 1일 00:00 에 지난해 10연승자의 줄이 통째로 없어져, **연속은 살아 있는데 표에서
+     * 사라진다** — 이 랭킹이 답하려던 질문에 정확히 반대로 답하는 상태다.
+     *
+     * 그래서 창을 전 기간으로 연다. 대가로 `periodStart` 가 1970년이 되는데, 화면이 이 값을
+     * 그리지 않는 것을 확인했고 *"전 기간"* 을 정직하게 말하는 값이 달리 없다.
      */
-    it('봉투의 기간은 행이 실제로 집계된 시즌 구간이다', async () => {
+    it('봉투의 기간이 전 기간이라 시즌보다 앞선다', async () => {
       const streaks = await service.getStreaks(1, 20, null);
       const season = await service.getRankings(
         'HIT_RATE',
@@ -179,12 +184,27 @@ describe('RankingsService', () => {
         null,
       );
 
-      expect(streaks.periodStart).toEqual(season.periodStart);
+      expect(streaks.periodStart).toEqual(new Date(0));
+      expect(streaks.periodStart.getTime()).toBeLessThan(
+        season.periodStart.getTime(),
+      );
+      // 상한은 같다 — 둘 다 "오늘 정산된 건까지" 다.
       expect(streaks.periodEnd).toEqual(season.periodEnd);
     });
 
-    it('개인 랭킹과 같은 시즌 스냅샷을 쓴다', async () => {
+    /**
+     * 창이 다르므로 시즌 스냅샷을 **재사용하지 않는다.** 질의가 한 벌 더 도는 것은
+     * 의도한 대가다 — 스냅샷은 60초 캐시라 반복 조회에서는 다시 돌지 않는다.
+     */
+    it('시즌과 별도의 스냅샷을 잡는다', async () => {
       await service.getRankings('HIT_RATE', 'SEASON', 1, 20, null);
+      await service.getStreaks(1, 20, null);
+
+      expect(fetchAggregatesMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('두 번째 연속 랭킹 조회는 캐시를 쓴다', async () => {
+      await service.getStreaks(1, 20, null);
       await service.getStreaks(1, 20, null);
 
       expect(fetchAggregatesMock).toHaveBeenCalledTimes(1);

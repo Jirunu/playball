@@ -12,7 +12,12 @@ import {
   type RankingPeriod,
   type TeamBoard,
 } from './ranking-board';
-import { periodRange, type PeriodRange } from './rankings.period';
+import {
+  type AggregateWindow,
+  allTimeRange,
+  periodRange,
+  type PeriodRange,
+} from './rankings.period';
 import { fetchAggregates, fetchForms } from './rankings.query';
 
 /** 사용자별 연속 적중과 최근 폼. */
@@ -79,7 +84,10 @@ const CACHE_TTL_MS = 60 * 1000;
  */
 @Injectable()
 export class RankingsService {
-  private readonly aggregateCache = new Map<RankingPeriod, AggregateSnapshot>();
+  private readonly aggregateCache = new Map<
+    AggregateWindow,
+    AggregateSnapshot
+  >();
   private formCache: FormSnapshot | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
@@ -103,7 +111,7 @@ export class RankingsService {
   ): Promise<BoardResult<Board>> {
     return this.buildPersonalBoard({
       metric,
-      period,
+      window: period,
       page,
       size,
       viewerId,
@@ -114,14 +122,17 @@ export class RankingsService {
   /**
    * 연속 적중 랭킹을 조회한다.
    *
-   * ## 기간 파라미터가 없는데 왜 시즌 스냅샷을 쓰는가
+   * ## 기간 파라미터가 없는데 어떤 스냅샷을 쓰는가 — **전 기간**
    *
    * 연속 길이(`streak`)는 폼 질의가 기간 없이 계산한다. 그런데 순위표의 **나머지 칸**
-   * (적중률·투입·회수)은 집계 배열에서 오므로 어떤 기간이든 하나를 골라야 한다. 가장 넓은
-   * 시즌을 쓴다.
+   * (적중률·투입·회수)은 집계 배열에서 오므로 창을 하나 골라야 한다.
    *
-   * 🔴 그래서 **봉투의 기간은 시즌 구간**이다. 1970년 같은 값을 내려보내면 화면이 그대로
-   * 적는다. *"연속 자체는 전 기간"* 이라는 사실은 `streak` 필드 설명이 진다.
+   * 🔴 한때 시즌을 썼다. **1월 1일 00:00 에 지난해 연승자가 표에서 통째로 사라진다** —
+   * 연속은 살아 있는데 집계 창에 줄이 없어 없는 사람이 된다. 이 랭킹이 답하려던 질문에
+   * 정확히 반대로 답하는 상태다. 그래서 창을 전 기간으로 열어 두 값이 같은 범위를 보게 했다
+   * (`allTimeRange`).
+   *
+   * ⚠️ 그래서 봉투의 `periodStart` 가 **1970-01-01** 이다. 화면은 이 값을 그리지 않는다.
    *
    * @param page 페이지 (1부터)
    * @param size 페이지 크기
@@ -135,7 +146,7 @@ export class RankingsService {
   ): Promise<BoardResult<Board>> {
     return this.buildPersonalBoard({
       metric: 'STREAK',
-      period: 'SEASON',
+      window: 'ALL',
       page,
       size,
       viewerId,
@@ -175,14 +186,14 @@ export class RankingsService {
   /** 개인·연속 랭킹이 공유하는 조립 경로. 둘의 차이는 지표와 하한뿐이다. */
   private async buildPersonalBoard(params: {
     metric: BoardMetric;
-    period: RankingPeriod;
+    window: AggregateWindow;
     page: number;
     size: number;
     viewerId: bigint | null;
     minSettledBets: number;
   }): Promise<BoardResult<Board>> {
     const [snapshot, forms] = await Promise.all([
-      this.getAggregates(params.period),
+      this.getAggregates(params.window),
       this.getForms(),
     ]);
 
@@ -222,20 +233,21 @@ export class RankingsService {
   }
 
   private async getAggregates(
-    period: RankingPeriod,
+    window: AggregateWindow,
   ): Promise<AggregateSnapshot> {
-    const cached = this.aggregateCache.get(period);
+    const cached = this.aggregateCache.get(window);
     if (cached !== undefined && isFresh(cached.asOf)) return cached;
 
     const now = new Date();
-    const range = periodRange(period, now);
+    const range =
+      window === 'ALL' ? allTimeRange(now) : periodRange(window, now);
     const snapshot: AggregateSnapshot = {
       rows: await fetchAggregates(this.prisma, range.from, range.to),
       range,
       asOf: now,
     };
 
-    this.aggregateCache.set(period, snapshot);
+    this.aggregateCache.set(window, snapshot);
 
     return snapshot;
   }

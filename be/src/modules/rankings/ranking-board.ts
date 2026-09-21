@@ -389,7 +389,7 @@ const MIN_TEAM_MEMBERS = 2;
  * @param value 사용자에 저장된 값
  * @returns KBO 구단 코드. 어느 구단도 아니면 `null`
  */
-function normalizeTeamCode(value: string | null): string | null {
+export function normalizeTeamCode(value: string | null): string | null {
   if (value === null) return null;
 
   const trimmed = value.trim();
@@ -398,6 +398,24 @@ function normalizeTeamCode(value: string | null): string | null {
   );
 
   return matched?.code ?? null;
+}
+
+/**
+ * 개인 랭킹 한 줄이 내보낼 구단 값.
+ *
+ * ## 🔴 구단 랭킹만 정규화하고 개인 랭킹은 원값을 내보내고 있었다
+ *
+ * 그래서 같은 응답 안에서 표기가 갈렸다 — 팀 순위의 `teamCode` 는 `'KIA'` 인데 개인 순위의
+ * `supportedTeam` 은 DB 에 저장된 그대로라 `'KIA 타이거즈'` 일 수 있었다. 화면이 두 값을
+ * 비교하거나 나란히 그리는 순간 어긋난다.
+ *
+ * 🔴 **알아보지 못한 값은 버리지 않고 그대로 돌려준다.** `normalizeTeamCode` 는 모르는
+ * 문자열에 `null` 을 주는데, 그건 구단 순위에서 *"없는 구단을 순위에 올리지 않기"* 위한
+ * 규칙이다. 개인 줄에서 같은 일을 하면 **구단을 고른 사람이 미선택으로 바뀐다** — 집계에서
+ * 빼는 것과 표시를 지우는 것은 다른 문제다.
+ */
+export function canonicalTeam(value: string | null): string | null {
+  return value === null ? null : (normalizeTeamCode(value) ?? value);
 }
 
 /**

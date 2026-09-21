@@ -10,8 +10,24 @@
  * 그 파일의 주석이 *"목록이 커져 이것이 보이면 그때 집계를 따로 뗀다"* 고 예고한 자리다.
  */
 
+import type { UserRole } from '@app/shared';
+
 import type { PrismaService } from '../../common/prisma/prisma.service';
 import type { FormResult, RankingAggregate } from './ranking-board';
+
+/**
+ * 공개 순위표에서 빼는 역할.
+ *
+ * 🔴 **운영 계정이 공개 랭킹에 섞이면 안 된다.** 관리자는 결과를 확정하는 쪽이라 같은 표에
+ * 세울 대상이 아니고, 무엇보다 시연·점검으로 넣은 베팅이 남의 등수를 한 칸씩 밀어낸다.
+ *
+ * `USER_ROLES[1]` 로 꺼내지 않는 것은 그 배열이 *"순서에 의미를 싣지 마라"* 고 못박아
+ * 두었기 때문이다. 문자열을 적되 `UserRole` 로 묶어, 역할 이름이 바뀌면 컴파일이 깨지게 한다.
+ *
+ * ⚠️ 관리자 본인이 랭킹을 열면 `me` 가 `null` 이다 — 집계에 자기 줄이 없으므로. 공개 화면의
+ * 정확함을 위해 감수한다.
+ */
+const EXCLUDED_ROLE: UserRole = 'ADMIN';
 
 /**
  * 집계 질의 한 줄의 raw 결과.
@@ -92,6 +108,7 @@ export async function fetchAggregates(
      WHERE b."status" = 'CONFIRMED'
        AND e."status" = 'SETTLED'
        AND e."winningOptionIndex" IS NOT NULL
+       AND u."role" <> ${EXCLUDED_ROLE}
        AND e."settledAt" >= ${from}
        AND e."settledAt" <  ${to}
      GROUP BY b."userId", u."nickname", u."supportedTeam", u."createdAt"
@@ -117,6 +134,10 @@ export async function fetchAggregates(
  *
  * 🔴 `ORDER BY` 의 둘째 칸 `b."id" DESC` 가 필요하다. 같은 경기에서 정산된 건들은
  * `settledAt` 이 **동일**해서, 이것이 없으면 연속 길이가 실행마다 달라질 수 있다.
+ *
+ * ⚠️ 여기서는 역할을 거르지 않는다. `users` 를 조인하지 않는 질의라 거르려면 조인을 하나
+ * 늘려야 하는데, 결과 맵은 **집계에 줄이 있는 사용자에게만** 붙으므로 관리자 항목은 어차피
+ * 아무 데도 쓰이지 않는다. 걸러서 얻는 것이 없다.
  *
  * @param prisma 프리즈마 클라이언트
  * @returns `userId` 문자열 → 연속·폼

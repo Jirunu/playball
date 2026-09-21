@@ -27,6 +27,14 @@ export const SEASON_START_MONTH_DAY = { month: 1, day: 1 } as const;
 export type PeriodRange = { from: Date; to: Date };
 
 /**
+ * 집계 스냅샷의 창. `RankingPeriod` 셋에 **전 기간**이 하나 더 있다.
+ *
+ * `'ALL'` 은 `GET /rankings` 의 `period` 값이 아니다 — 연속 적중 랭킹이 안에서만 쓴다.
+ * 그래서 `RANKING_PERIODS` 에 넣지 않는다 (넣으면 공개 파라미터가 하나 늘어난다).
+ */
+export type AggregateWindow = RankingPeriod | 'ALL';
+
+/**
  * `now` 가 속한 KST 연도의 시즌 시작 순간.
  *
  * 연·월·일을 KST 달력으로 읽어 다시 조립한 뒤 오프셋을 빼 절대 시각으로 되돌린다.
@@ -70,4 +78,24 @@ export function periodRange(period: RankingPeriod, now: Date): PeriodRange {
       // 오늘 자정으로 두면 오늘 끝난 경기가 시즌 집계에서 빠진다.
       return { from: seasonStart(now), to: kstNextDayStart(now) };
   }
+}
+
+/**
+ * 전 기간 구간. 연속 적중 랭킹 전용이다.
+ *
+ * ## 🔴 시즌으로 자르면 **해가 바뀌는 순간 연승자가 사라진다**
+ *
+ * 연속 길이는 폼 질의가 기간 없이 계산하는데, 순위표의 나머지 칸(적중률·투입·회수)은 집계
+ * 스냅샷에서 온다. 그 스냅샷이 시즌이면 **1월 1일 00:00 에 지난해 10연승자의 줄이
+ * 통째로 없어진다** — 연속은 살아 있는데 표에서 사라지는 것이라, 이 랭킹이 답하려던 질문
+ * ("지금 누가 몇 연승인가")에 정확히 반대로 답한다.
+ *
+ * 그래서 연속 적중만 창을 전 기간으로 연다. 두 값(연속과 통계)이 같은 범위를 보게 된다.
+ *
+ * ⚠️ 그래서 봉투의 `periodStart` 가 **1970-01-01** 이다. 화면이 그것을 적지 않는 것을
+ * 확인했고(`fe/src/features/rankings` 는 파싱만 하고 그리지 않는다), *"전 기간"* 을
+ * 정직하게 말하는 값이 달리 없다 — 가장 이른 정산 시각을 쓰려면 질의가 하나 더 든다.
+ */
+export function allTimeRange(now: Date): PeriodRange {
+  return { from: new Date(0), to: kstNextDayStart(now) };
 }
