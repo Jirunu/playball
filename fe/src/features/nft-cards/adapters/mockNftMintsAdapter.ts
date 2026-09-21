@@ -34,6 +34,18 @@ import {
  */
 const SEED_STATUS: NftMintStatus | null = null
 
+/**
+ * 🔴 **개발 확인용 스위치.** `true` 면 업로드가 서버처럼 `422 NFT_MINT_TEAM_REQUIRED` 로
+ * 거절된다 — 응원 구단(`users.supportedTeam`)을 아직 안 고른 계정이다.
+ *
+ * 실제로 이 코드를 내보내는 것은 BE 워커(S15P21A503-759)라 아직 붙지 않았다. 코드값은
+ * 확정돼 있어서(`docs/ai_api_contract.md` §7-2) 화면 분기를 먼저 눈으로 볼 수 있다.
+ *
+ * ⚠️ **확인이 끝나면 `false` 로 되돌린다.** 켜 둔 채 커밋하면 목업 환경에서 아무도 사진을
+ * 올리지 못한다.
+ */
+const SEED_TEAM_MISSING = false
+
 /** 목업이 이미지를 "만드는" 데 쓰는 시간. 실제 GPU 는 수십 초 걸린다. */
 const GENERATING_MS = 8_000
 
@@ -134,6 +146,18 @@ export class MockNftMintsAdapter implements NftMintsAdapter {
       return Promise.reject(
         new ApiError('NFT_MINT_IN_PROGRESS', 409, '진행 중인 발행이 있어요.'),
       )
+    }
+
+    /*
+      마지막에 본다. **진행 중인 발행이 있으면 구단 이야기를 꺼낼 자리가 아니다** — 그
+      사용자가 지금 할 일은 결과를 기다리는 것이지 프로필을 고치는 것이 아니다. BE 도
+      GPU 를 부르기 직전에야 `supportedTeam` 을 읽는다 (AI 계약 §7-2).
+
+      문구를 싣지 않는다. 이 코드는 `client.ts` 사전에 있어서 `ApiError` 가 거기서 집어
+      온다 — 위 네 코드가 문구를 싣는 것은 그것들이 사전에 없어서다.
+    */
+    if (SEED_TEAM_MISSING) {
+      return Promise.reject(new ApiError('NFT_MINT_TEAM_REQUIRED', 422))
     }
 
     const mintId = String(this.nextId)
