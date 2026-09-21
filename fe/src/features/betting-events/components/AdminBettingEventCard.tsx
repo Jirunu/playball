@@ -1,6 +1,7 @@
 import { NO_WINNER_OPTION_INDEX } from '@app/shared'
 import { useRef, useState } from 'react'
 
+import { toErrorMessage } from '@/app/api/errorView'
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
 import {
@@ -69,7 +70,7 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
       setSettlementResult(response)
       setIsSettlementConfirming(false)
     } catch (cause) {
-      setSettlementError(cause instanceof Error ? cause.message : '결과 확정 요청을 보내지 못했습니다.')
+      setSettlementError(toErrorMessage(cause, '결과 확정 요청을 보내지 못했습니다.'))
     } finally {
       settlementSubmitLockRef.current = false
       setIsSettlementSubmitting(false)
@@ -91,7 +92,7 @@ export default function AdminBettingEventCard({ event, now }: AdminBettingEventC
       setCancellationResult(response)
       setIsCancellationConfirming(false)
     } catch (cause) {
-      setCancellationError(cause instanceof Error ? cause.message : '이벤트 취소 요청을 보내지 못했습니다.')
+      setCancellationError(toErrorMessage(cause, '이벤트 취소 요청을 보내지 못했습니다.'))
     } finally {
       cancellationSubmitLockRef.current = false
       setIsCancellationSubmitting(false)

@@ -3,6 +3,7 @@ import { Navigate, useNavigate, useSearchParams } from 'react-router'
 import { MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
+import { toErrorMessage } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { randomUuid } from '@/app/uuid'
 import { ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
@@ -42,7 +43,7 @@ function toSubmitError(cause: unknown): SubmitError {
 
   return {
     kind: 'RETRYABLE',
-    message: cause instanceof Error ? cause.message : '충전 요청을 보내지 못했어요.',
+    message: toErrorMessage(cause, '충전 요청을 보내지 못했어요.'),
   }
 }
 

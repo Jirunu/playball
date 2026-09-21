@@ -38,3 +38,18 @@ export function toErrorView(cause: unknown, fallback: string): ErrorView {
   if (cause instanceof WalletError) return { message: cause.message }
   return { message: fallback }
 }
+
+/**
+ * `toErrorView` 의 문자열판. **오류 문구를 `useState<string | null>` 에 담는 화면용이다.**
+ *
+ * 🔴 **방어를 여기에 다시 쓰지 않는다.** `toErrorView` 를 그대로 부르므로 통과 규칙
+ * (`ApiError`·`WalletError` 만)이 이 파일에 한 벌로 남는다. 위를 고치면 이쪽도 같이 바뀐다.
+ *
+ * 왜 따로 두는가 (S15P21A503-829): 문자열 하나가 필요한 자리에서는
+ * `toErrorView(cause, f).message` 가 손으로 쓴 `instanceof` 삼항식보다 **길다.** 위험한 길이
+ * 안전한 길보다 짧으면 반복되고, 실제로 그렇게 우회한 자리가 다섯 줄 남아 있었다.
+ * 그래서 **안전한 길을 가장 짧게** 만든다.
+ */
+export function toErrorMessage(cause: unknown, fallback: string): string {
+  return toErrorView(cause, fallback).message
+}
