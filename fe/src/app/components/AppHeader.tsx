@@ -5,6 +5,7 @@ import { onBalanceChanged } from '@/app/api/balanceSignal'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
+import { useHasCard } from '@/features/nft-cards'
 
 /**
  * 자산 칩의 면. **라임이다** (S15P21A503-661).
@@ -160,6 +161,47 @@ function HeaderAssets() {
   바뀐다 (2026-09-11 사용자 확인).
 */
 
+/**
+ * 아직 카드가 없는 사람에게 띄우는 권유 말풍선 (S15P21A503-768).
+ *
+ * 🔴 **자리를 차지하지 않는다.** `absolute` 로 링크 오른쪽에 **얹는다** — 흐름에 넣으면
+ * 메뉴 묶음이 밀려 `베팅하기`·`이벤트 응모` 위치가 사람마다 달라진다. 클릭은
+ * `pointer-events-none` 으로 통과시킨다.
+ *
+ * ## `xl:`(1280) 아래에서는 그리지 않는다
+ *
+ * 실측으로 **1211px 아래에서 오른쪽 묶음(내 베팅·내 정보·자산 칩)을 덮는다.** 그런데
+ * design-system §Breakpoint 가 *"1280px 이상 지원, 그 아래는 가로 스크롤(비지원)"* 이라고
+ * 이미 정해 두었다 — `xl` 은 **새 breakpoint 가 아니라 문서화된 지원 하한과 같은 값**이다.
+ * (`fe/AGENTS.md` 가 breakpoint 접두사를 새로 쓰지 말라는 것은 레이아웃이 폭에 따라 변할
+ * 이유가 없어서인데, 여기는 겹침이라는 구체적 이유가 있다.)
+ *
+ * **모를 때는 그리지 않는다.** `useHasCard` 가 `null`(조회 전·실패)을 `false` 로 뭉개지
+ * 않아서, 이미 발행한 사람에게 말풍선이 깜빡이지 않는다.
+ *
+ * 라임을 쓰지 않는다 — 헤더에 이미 자산 칩이 라임이고, 한 면에 신호가 둘이면 둘 다 신호가
+ * 아니게 된다 (design-system §6). 잉크 면 위의 흰 말풍선이 대비도 가장 높다.
+ */
+function NftCardNudge() {
+  const userId = useCurrentUserId()
+  const hasCard = useHasCard(userId)
+
+  if (hasCard !== false) return null
+
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute top-1/2 left-full ml-3 hidden -translate-y-1/2 items-center xl:flex"
+    >
+      {/* 꼬리. 말풍선 면과 같은 색의 정사각형을 돌려서 만든다. */}
+      <span className="size-2 -mr-1 rotate-45 rounded-xs bg-n-0" />
+      <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium whitespace-nowrap text-navy">
+        나만의 NFT 카드를 만들고, 프로필 사진으로 등록해요!
+      </span>
+    </span>
+  )
+}
+
 /** 헤더 링크의 공통 모양. 같은 문자열을 여섯 곳에 늘어놓지 않는다. */
 const NAV_LINK =
   'text-body-sm font-medium text-n-100 outline-none hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2'
@@ -278,9 +320,9 @@ export default function AppHeader() {
               이벤트 응모
             </Link>
             {/*
-              NFT 카드 발행 (S15P21A503-766). **주 메뉴에 둔다** — 로그인 묶음(내 베팅·내
-              정보)은 "이미 한 일을 돌아보는" 자리이고, 이것은 베팅·응모와 같은 **하러 가는**
-              행동이다.
+              NFT 카드 (S15P21A503-766 · 목적지를 -768 이 `/card` 로 옮겼다).
+              **주 메뉴에 둔다** — 로그인 묶음(내 베팅·내 정보)은 "이미 한 일을 돌아보는"
+              자리이고, 이것은 베팅·응모와 같은 **하러 가는** 행동이다.
 
               ⚠️ 이 경로는 `AuthRouteGuard` 아래라 비로그인이 누르면 로그인 화면으로 간다.
               감추지 않는 것은 `베팅하기` 와 같은 판단이다 — 목록은 누구나 보지만 실제 행동은
@@ -290,12 +332,23 @@ export default function AppHeader() {
               이유가 이 자리의 스캔성인데, `발행`·`민팅` 은 이 서비스에서 처음 보는 말이라
               **무엇을 하는 메뉴인지가 먼저**라고 보고 담당자가 이 이름으로 정했다.
 
-              S15P21A503-768 이 조회 화면(`/card`)을 만들면 그 화면이 발행 진입점을 갖게 되므로
-              이 링크의 목적지를 그때 다시 본다.
+              아직 카드가 없는 사람에게는 오른쪽에 권유 말풍선을 띄운다 (`NftCardNudge`).
             */}
-            <Link className={NAV_LINK} to={ROUTE_PATHS.cardNew}>
-              NFT 사진 만들기
-            </Link>
+            <span className="relative">
+              <Link className={NAV_LINK} to={ROUTE_PATHS.card}>
+                NFT 카드
+              </Link>
+              {/*
+                🔴 **관리자에게는 띄우지 않는다.** 말풍선이 링크 오른쪽으로 320px 을 덮는데,
+                관리자 메뉴가 붙으면 `예측 관리`(642~694px)가 그 아래로 완전히 들어간다
+                (1440px 실측). `pointer-events-none` 이라 눌리기는 하지만 **보이지 않는
+                메뉴**가 된다.
+
+                폭을 줄이는 대신 조건을 건 것은, 이것이 **사용자 권유**이기 때문이다 —
+                운영 중인 관리자에게 관리 메뉴를 가려 가며 권할 이유가 없다.
+              */}
+              {status === 'authenticated' && user?.role !== 'ADMIN' ? <NftCardNudge /> : null}
+            </span>
 
             {/*
               관리 진입은 관리자에게만 보인다. 전에는 홈 카드에 있어 모두에게 보였고,

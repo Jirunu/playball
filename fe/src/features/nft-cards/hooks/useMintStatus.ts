@@ -26,12 +26,21 @@ export type MintStatusState =
  * 배열(`['MINTING']`)을 넘기면 매 렌더마다 새 참조가 되어 폴링이 계속 다시 구독된다.
  * 호출부는 모듈 상수로 둔다.
  *
+ * ## 주기도 화면이 정한다
+ *
+ * 기다리는 것의 성격이 달라서다. 생성(`GENERATING`)은 수십 초지만, 체인 확정
+ * (`MINTING`)은 **분 단위일 수 있다** — 인덱서가 `finalized` 아래만 읽는데
+ * (S15P21A503-757 · -509) Amoy 에서 그 태그가 언제 오는지 실측된 적이 없다. 태그를 주지
+ * 않는 노드면 64블록 폴백이라 2분쯤 걸린다. 그 구간을 5초로 두드리면 24회가 넘는다.
+ *
  * @param userId 조회 대상 (본인)
  * @param pollWhile 이 상태들에 있는 동안 폴링한다 (모듈 상수여야 한다)
+ * @param intervalMs 폴링 간격. 기본값은 AI 계약의 GPU 폴링 주기(5초)와 같다
  */
 export function useMintStatus(
   userId: string,
   pollWhile: readonly NftMint['status'][],
+  intervalMs: number = STATUS_POLL_INTERVAL_MS,
 ): {
   state: MintStatusState
   /** 서버를 다시 읽는다. 실패 후 재시도와, 화면이 상태를 바꾼 직후에 쓴다. */
@@ -102,7 +111,7 @@ export function useMintStatus(
             if (!controller.signal.aborted) poll()
           },
         )
-      }, STATUS_POLL_INTERVAL_MS)
+      }, intervalMs)
     }
 
     poll()
@@ -111,7 +120,7 @@ export function useMintStatus(
       controller.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [shouldPoll, userId, pollWhile])
+  }, [shouldPoll, userId, pollWhile, intervalMs])
 
   return { state, reload, apply }
 }
