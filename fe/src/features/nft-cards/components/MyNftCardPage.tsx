@@ -173,7 +173,7 @@ function CardView({ mint }: { mint: NftMint }) {
             */}
             <p className="text-center">
               <a className={TEXT_LINK} href={imageUrl} rel="noreferrer" target="_blank">
-                원본 이미지 열기
+                원본 NFT 열기
               </a>
             </p>
           </div>
