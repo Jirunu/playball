@@ -45,6 +45,10 @@ export class HttpAuthAdapter implements AuthAdapter {
     return authApi.getMyProfile(userId, signal)
   }
 
+  setProfileImage(userId: string, imageCid: string | null): Promise<MyProfile> {
+    return authApi.setProfileImage(userId, imageCid)
+  }
+
   updateMyProfile(userId: string, request: UpdateMyProfileRequest): Promise<MyProfile> {
     return authApi.updateMyProfile(userId, request)
   }

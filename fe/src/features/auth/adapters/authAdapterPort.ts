@@ -42,6 +42,16 @@ export interface AuthAdapter {
   getMyProfile(userId: string, signal?: AbortSignal): Promise<MyProfile>
 
   /**
+   * 발행한 카드를 프로필 사진으로 쓰거나 끈다 (S15P21A503-830).
+   *
+   * `imageCid: null` 이 해제다. 🔴 **URL 이 아니라 CID** 를 넘긴다.
+   * `AbortSignal` 을 받지 않는다 — 쓰기다 (코드 규칙 9).
+   *
+   * ⚠️ **BE 에 아직 없다** — `fe/docs/api/user-profile-image.md`.
+   */
+  setProfileImage(userId: string, imageCid: string | null): Promise<MyProfile>
+
+  /**
    * 내 정보 수정 (S15P21A503-730). **보낸 칸만 바뀐다.**
    *
    * `AbortSignal` 을 받지 않는다 — 쓰기 요청이라 끊어도 서버 처리가 취소되지 않는다.

@@ -4,6 +4,7 @@ import { Link, Navigate } from 'react-router'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { useCurrentUserId } from '@/features/auth'
 import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
+import { useProfileImage } from '@/features/nft-cards/hooks/useProfileImage'
 import { ipfsImageUrl } from '@/features/nft-cards/lib/ipfsGateway'
 import type { NftMint } from '@/features/nft-cards/model/types'
 
@@ -114,6 +115,66 @@ function EmptyView() {
 }
 
 /**
+ * 이 카드를 프로필 사진으로 쓰는 줄 (S15P21A503-830).
+ *
+ * **동그라미가 미리보기다.** 카드는 위에 네모로 크게 떠 있으므로, 여기 동그라미는 같은
+ * 이미지를 두 번 그리는 것이 아니라 **프로필이 되면 어떻게 잘리는지**를 보여준다.
+ *
+ * `-767` 이 발행 직후 한 번 묻지만, 거기서 `나중에` 를 골라도 **여기서 언제든 켤 수 있다.**
+ * 그 자리가 없으면 한 번 거절한 사람은 되돌릴 방법이 없다 — 발행이 계정당 한 번이라 그
+ * 화면을 다시 볼 일도 없다.
+ */
+function ProfileImageRow({ cid }: { cid: string }) {
+  const userId = useCurrentUserId()
+  const { cid: current, save, saving, error } = useProfileImage(userId)
+  const [imageFailed, setImageFailed] = useState(false)
+
+  // 조회가 끝나기 전에는 그리지 않는다 — "쓸까요?" 가 떴다가 "쓰고 있어요" 로 바뀌면
+  // 사용자가 자기가 뭘 눌렀는지 헷갈린다 (useProfileImage 머리말).
+  if (current === undefined) return null
+
+  const inUse = current === cid
+  const previewUrl = ipfsImageUrl(cid)
+
+  return (
+    <div className={`${CARD} flex flex-wrap items-center gap-4`}>
+      {/* 옆 문구가 상태를 말하므로 스크린 리더가 같은 것을 두 번 읽지 않게 한다. */}
+      {imageFailed ? (
+        <span aria-hidden="true" className="size-12 shrink-0 rounded-full bg-n-50" />
+      ) : (
+        <img
+          aria-hidden="true"
+          alt=""
+          className="size-12 shrink-0 rounded-full border border-n-100 bg-n-25 object-cover"
+          onError={() => setImageFailed(true)}
+          src={previewUrl}
+        />
+      )}
+
+      <div className="min-w-0 flex-1">
+        <p className="text-body font-medium break-words">
+          {inUse ? '프로필 사진으로 쓰고 있어요.' : '이 카드를 프로필 사진으로 쓸까요?'}
+        </p>
+        {error === null ? null : (
+          <p className="mt-1 text-body-sm break-words text-failed" role="alert">
+            {error.message}
+          </p>
+        )}
+      </div>
+
+      <button
+        className={OUTLINE_BUTTON}
+        disabled={saving}
+        onClick={() => void save(inUse ? null : cid)}
+        type="button"
+      >
+        {saving ? '바꾸는 중이에요…' : inUse ? '해제' : '쓰기'}
+      </button>
+    </div>
+  )
+}
+
+/**
  * 발행된 카드.
  *
  * **`MINTING` 에서도 이미지를 보여준다.** 핀이 이미 끝나 게이트웨이에서 읽히기 때문이다 —
@@ -199,6 +260,12 @@ function CardView({ mint }: { mint: NftMint }) {
           <dd className="mt-1 text-body font-medium">{pending ? '발행 중' : '발행 완료'}</dd>
         </div>
       </dl>
+
+      {/*
+        🔴 **`MINTING` 에서는 내지 않는다.** 아직 체인에 올라가는 중이라 프로필로 쓰라고
+        권할 자리가 아니다. `imageCid` 는 이미 있지만 카드가 완성된 것은 아니다.
+      */}
+      {pending || mint.imageCid === null ? null : <ProfileImageRow cid={mint.imageCid} />}
 
       {pending ? (
         /*
