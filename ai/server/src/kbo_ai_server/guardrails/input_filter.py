@@ -2,7 +2,7 @@ import re
 
 # 완전한 욕설 사전은 아니고, 명백한 케이스만 거른다 - 회피 표기(자모 분리, 특수문자 삽입 등)까지
 # 잡으려는 건 아님. 우회가 확인되면 패턴을 추가한다.
-MAX_QUESTION_LENGTH = 300
+MAX_QUESTION_LENGTH = 30
 
 _PROFANITY_PATTERNS = [
     re.compile(pattern)
