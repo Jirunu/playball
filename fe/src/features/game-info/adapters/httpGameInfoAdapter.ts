@@ -1,3 +1,4 @@
+import { fetchAiAvailability } from '@/features/game-info/api/aiAvailabilityApi'
 import { askAiQuestion } from '@/features/game-info/api/aiQuestionApi'
 import { fetchPregameBrief } from '@/features/game-info/api/pregameBriefApi'
 import { fetchGameRelay } from '@/features/game-info/api/relayApi'
@@ -6,6 +7,7 @@ import type { GameInfoAdapter } from '@/features/game-info/adapters/gameInfoAdap
 import type { GameRelay } from '@/features/game-info/model/relayTypes'
 import type {
   AiAnswer,
+  AiAvailability,
   AskQuestionParams,
   PregameBrief,
   ResultSummary,
@@ -22,6 +24,10 @@ export class HttpGameInfoAdapter implements GameInfoAdapter {
 
   getResultSummary(eventId: string, signal?: AbortSignal): Promise<ResultSummary> {
     return fetchResultSummary(eventId, signal)
+  }
+
+  getAiAvailability(eventId: string, signal?: AbortSignal): Promise<AiAvailability> {
+    return fetchAiAvailability(eventId, signal)
   }
 
   askQuestion(params: AskQuestionParams): Promise<AiAnswer> {
