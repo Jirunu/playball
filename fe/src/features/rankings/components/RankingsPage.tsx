@@ -209,7 +209,7 @@ export default function RankingsPage() {
         key={data === null ? 'PENDING' : shownIsTeam ? 'TEAM' : 'PERSONAL'}
       >
         {error !== null && data === null ? (
-          <ErrorPanel message={error.message} onRetry={retry} requestId={error.requestId} />
+          <ErrorPanel message={error.message} onRetry={retry} />
         ) : data === null ? (
           <LoadingPanel />
         ) : shownIsTeam ? (
@@ -595,21 +595,18 @@ function EmptyPanel({ message }: { message: string }) {
   )
 }
 
-function ErrorPanel({
-  message,
-  requestId,
-  onRetry,
-}: {
-  message: string
-  requestId?: string
-  onRetry: () => void
-}) {
+/**
+ * 🔴 **오류 번호를 적지 않는다** (S15P21A503-821).
+ *
+ * `ErrorView.requestId` 는 필드째 없앴다. 그 값은 서버 `code` 가 아니라 예외 필터가
+ * 오류마다 새로 발급하는 UUID 라, 사용자가 "아까 그 번호" 를 다시 말할 수도 없고 그 번호를
+ * 받아 주는 문의 창구도 없다. 렌더만 지우면 다음 사람이 옆 화면을 복사하며 되살아나서,
+ * **타입으로 막아 36곳을 전수 처리**한 결정이다.
+ */
+function ErrorPanel({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div className="rounded-lg border border-failed/20 bg-failed-bg p-12 text-center shadow-raised">
       <p className="text-body text-failed">{message}</p>
-      {requestId !== undefined && (
-        <p className="mt-1 text-body-sm text-failed">오류 번호: {requestId}</p>
-      )}
       <button
         className="mt-4 rounded-md border border-failed bg-n-0 px-4 py-2 text-body-sm font-medium text-failed outline-none hover:bg-failed-bg focus-visible:ring-3 focus-visible:ring-failed focus-visible:ring-offset-2"
         onClick={onRetry}
