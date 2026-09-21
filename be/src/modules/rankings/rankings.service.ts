@@ -1,0 +1,268 @@
+import { Injectable } from '@nestjs/common';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import {
+  type Board,
+  type BoardMetric,
+  buildBoard,
+  buildTeamBoard,
+  type FormResult,
+  MIN_STREAK,
+  type RankingAggregate,
+  type RankingMetric,
+  type RankingPeriod,
+  type TeamBoard,
+} from './ranking-board';
+import { periodRange, type PeriodRange } from './rankings.period';
+import { fetchAggregates, fetchForms } from './rankings.query';
+
+/** 사용자별 연속 적중과 최근 폼. */
+type FormMap = Map<string, { streak: number; recentForm: FormResult[] }>;
+
+/** 기간별 집계 스냅샷. */
+interface AggregateSnapshot {
+  rows: RankingAggregate[];
+  range: PeriodRange;
+  asOf: Date;
+}
+
+/** 기간을 타지 않는 폼 스냅샷. */
+interface FormSnapshot {
+  forms: FormMap;
+  asOf: Date;
+}
+
+/**
+ * 순위에 들기 위한 최소 정산 건수.
+ *
+ * 🔴 **이 숫자는 화면 문구가 된다.** 봉투의 `minSettledBets` 로 나가 *"정산 N건 이상 집계"*
+ * 로 그려지므로, 바꾸면 화면도 함께 바뀐다.
+ *
+ * 계획서 초안은 3 · 10 · 30 이었는데 **실제 데이터를 세어 보고 낮췄다** (§7-2). `prisma/seed.ts`
+ * 가 베팅을 의도적으로 만들지 않아(*"누가 무엇을 했는가는 넣지 않는다"*) 판정된 참여가 0건에서
+ * 시작한다 — 30건 하한은 시즌 순위표를 통째로 비운다.
+ */
+export const MIN_SETTLED_BETS: Record<RankingPeriod, number> = {
+  DAILY: 3,
+  WEEKLY: 5,
+  SEASON: 10,
+};
+
+/** 스냅샷 수명. 정산 직후 최대 이만큼 옛 순위가 보인다 — 그래서 `asOf` 를 함께 싣는다. */
+const CACHE_TTL_MS = 60 * 1000;
+
+/**
+ * 랭킹 조회 서비스.
+ *
+ * ## 질의를 언제 부르는가
+ *
+ * 요청당 한 번이 아니다. **기간별 집계 배열을 통째로 캐시하고, 페이지도 `me` 도 그 배열에서
+ * 자른다.** 지표 3종 × 페이지 N 개 요청이 전부 같은 스냅샷 한 벌을 쓴다.
+ *
+ * 🔴 **집계와 폼의 캐시를 나눈 것은 의도다.** 폼 질의(`fetchForms`)는 기간 필터가 없어 전체를
+ * 훑는 — 이 기능에서 가장 비싼 — 질의다. 기간별 스냅샷 안에 같이 넣으면 같은 결과를 얻으려고
+ * 기간 수만큼 다시 돌게 된다.
+ *
+ * ⚠️ **캐시가 프로세스 메모리다.** 인스턴스가 늘면 인스턴스마다 다른 스냅샷을 들고 있어
+ * 새로고침할 때마다 순위가 흔들릴 수 있다. 현재 배포는 단일 인스턴스다.
+ *
+ * ⚠️ 동시에 들어온 캐시 미스는 각자 질의한다. 중복 제거를 넣지 않은 것은 조회 빈도가 낮고,
+ * 넣으면 진행 중 프라미스를 들고 있어야 해서다.
+ *
+ * ⚠️ **두 스냅샷의 시각이 서로 최대 60초 어긋날 수 있다.** 캐시를 나눈 대가다 — 각자
+ * 독립적으로 만료되므로 한 행의 `settledBets`(집계)와 `streak`(폼)이 다른 순간을 가리키는
+ * 구간이 생긴다. 실측으로 확인했다: 데이터를 새로 넣은 직후 집계는 갱신됐는데 폼은 아직
+ * 살아 있는 창이 있었다.
+ *
+ * 감수하는 이유는 **둘이 다른 질문에 답하기 때문**이다. 집계는 *"이 기간에 얼마나 잘했나"*,
+ * 폼은 *"지금 몇 연승인가"* 이고, 후자는 원래 기간과 무관하다. 한 벌로 묶으면 가장 비싼
+ * 질의(전체 스캔)를 기간 수만큼 돌려야 한다. 봉투의 `asOf` 는 **집계 기준**이다.
+ */
+@Injectable()
+export class RankingsService {
+  private readonly aggregateCache = new Map<RankingPeriod, AggregateSnapshot>();
+  private formCache: FormSnapshot | null = null;
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * 개인 랭킹을 조회한다.
+   *
+   * @param metric 정렬 지표
+   * @param period 집계 기간
+   * @param page 페이지 (1부터)
+   * @param size 페이지 크기
+   * @param viewerId 조회자. 비로그인이면 `null`
+   * @returns 순위표와 봉투에 실을 기간·스냅샷 시각
+   */
+  async getRankings(
+    metric: RankingMetric,
+    period: RankingPeriod,
+    page: number,
+    size: number,
+    viewerId: bigint | null,
+  ): Promise<BoardResult<Board>> {
+    return this.buildPersonalBoard({
+      metric,
+      period,
+      page,
+      size,
+      viewerId,
+      minSettledBets: MIN_SETTLED_BETS[period],
+    });
+  }
+
+  /**
+   * 연속 적중 랭킹을 조회한다.
+   *
+   * ## 기간 파라미터가 없는데 왜 시즌 스냅샷을 쓰는가
+   *
+   * 연속 길이(`streak`)는 폼 질의가 기간 없이 계산한다. 그런데 순위표의 **나머지 칸**
+   * (적중률·투입·회수)은 집계 배열에서 오므로 어떤 기간이든 하나를 골라야 한다. 가장 넓은
+   * 시즌을 쓴다.
+   *
+   * 🔴 그래서 **봉투의 기간은 시즌 구간**이다. 1970년 같은 값을 내려보내면 화면이 그대로
+   * 적는다. *"연속 자체는 전 기간"* 이라는 사실은 `streak` 필드 설명이 진다.
+   *
+   * @param page 페이지 (1부터)
+   * @param size 페이지 크기
+   * @param viewerId 조회자. 비로그인이면 `null`
+   * @returns 순위표와 봉투에 실을 기간·스냅샷 시각
+   */
+  async getStreaks(
+    page: number,
+    size: number,
+    viewerId: bigint | null,
+  ): Promise<BoardResult<Board>> {
+    return this.buildPersonalBoard({
+      metric: 'STREAK',
+      period: 'SEASON',
+      page,
+      size,
+      viewerId,
+      // 🔴 정산 건수가 아니라 **연속 길이**의 하한이다. 0 을 실으면 화면이 "0건 이상" 이 된다.
+      minSettledBets: MIN_STREAK,
+    });
+  }
+
+  /**
+   * 구단 랭킹을 조회한다. DB 를 다시 읽지 않고 같은 스냅샷을 팀으로 재집계한다.
+   *
+   * @param period 집계 기간
+   * @param viewerId 조회자. 비로그인이면 `null`
+   * @returns 팀 순위와 봉투에 실을 기간·스냅샷 시각
+   */
+  async getTeamRankings(
+    period: RankingPeriod,
+    viewerId: bigint | null,
+  ): Promise<BoardResult<TeamBoard>> {
+    const [snapshot, viewerTeam] = await Promise.all([
+      this.getAggregates(period),
+      this.readViewerTeam(viewerId),
+    ]);
+
+    return {
+      board: buildTeamBoard({
+        rows: snapshot.rows,
+        minSettledBets: MIN_SETTLED_BETS[period],
+        viewerTeam,
+      }),
+      asOf: snapshot.asOf,
+      periodStart: snapshot.range.from,
+      periodEnd: snapshot.range.to,
+    };
+  }
+
+  /** 개인·연속 랭킹이 공유하는 조립 경로. 둘의 차이는 지표와 하한뿐이다. */
+  private async buildPersonalBoard(params: {
+    metric: BoardMetric;
+    period: RankingPeriod;
+    page: number;
+    size: number;
+    viewerId: bigint | null;
+    minSettledBets: number;
+  }): Promise<BoardResult<Board>> {
+    const [snapshot, forms] = await Promise.all([
+      this.getAggregates(params.period),
+      this.getForms(),
+    ]);
+
+    const rows = snapshot.rows.map((row) => {
+      const form = forms.get(row.userId.toString());
+
+      return { ...row, streak: form?.streak, recentForm: form?.recentForm };
+    });
+
+    return {
+      board: buildBoard({
+        rows,
+        metric: params.metric,
+        minSettledBets: params.minSettledBets,
+        viewerId: params.viewerId,
+        page: params.page,
+        size: params.size,
+      }),
+      asOf: snapshot.asOf,
+      periodStart: snapshot.range.from,
+      periodEnd: snapshot.range.to,
+    };
+  }
+
+  /** 조회자의 응원 구단. **컨트롤러가 DB 를 모르도록** 여기서 읽는다. */
+  private async readViewerTeam(
+    viewerId: bigint | null,
+  ): Promise<string | null> {
+    if (viewerId === null) return null;
+
+    const row = await this.prisma.user.findUnique({
+      where: { id: viewerId },
+      select: { supportedTeam: true },
+    });
+
+    return row?.supportedTeam ?? null;
+  }
+
+  private async getAggregates(
+    period: RankingPeriod,
+  ): Promise<AggregateSnapshot> {
+    const cached = this.aggregateCache.get(period);
+    if (cached !== undefined && isFresh(cached.asOf)) return cached;
+
+    const now = new Date();
+    const range = periodRange(period, now);
+    const snapshot: AggregateSnapshot = {
+      rows: await fetchAggregates(this.prisma, range.from, range.to),
+      range,
+      asOf: now,
+    };
+
+    this.aggregateCache.set(period, snapshot);
+
+    return snapshot;
+  }
+
+  private async getForms(): Promise<FormMap> {
+    if (this.formCache !== null && isFresh(this.formCache.asOf)) {
+      return this.formCache.forms;
+    }
+
+    const now = new Date();
+    const forms = await fetchForms(this.prisma);
+
+    this.formCache = { forms, asOf: now };
+
+    return forms;
+  }
+}
+
+/** 조회 결과에 봉투용 시각 셋이 따라붙는다. */
+export interface BoardResult<T> {
+  board: T;
+  /** 스냅샷을 만든 시각. 화면이 "19:42 기준" 을 적는다 */
+  asOf: Date;
+  periodStart: Date;
+  periodEnd: Date;
+}
+
+function isFresh(asOf: Date): boolean {
+  return Date.now() - asOf.getTime() < CACHE_TTL_MS;
+}
