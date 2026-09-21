@@ -101,22 +101,40 @@ const DECIDE_MINUTES = 30;
 /** 테스트가 쓰는 체인 ID. 서명 도메인에 들어가는 값이라 서명과 검증이 같아야 한다. */
 const CHAIN_ID = 31337;
 
+/** GPU 동시 상한. 운영 기본값(10)과 같게 둬야 계산이 헷갈리지 않는다. */
+const MAX_INFLIGHT = 10;
+
 /** 키별로 답하는 가짜 설정. 서명 검증이 도메인 값을 읽으므로 하나로 뭉갤 수 없다. */
 const CONFIG = {
   get: (key: string): unknown => {
     if (key === 'NFT_DECIDE_MINUTES') return DECIDE_MINUTES;
     if (key === 'CHAIN_ID') return CHAIN_ID;
     if (key === 'RELAYER_EXPIRY_MARGIN_SECONDS') return 10;
+    if (key === 'NFT_GENERATION_MAX_INFLIGHT') return MAX_INFLIGHT;
     // `CHAIN_PLAYER_CARD_ADDRESS` — mock 자리표시자를 쓰게 둔다.
     return undefined;
   },
 } as never;
 
+type MockGpu = { startGeneration: jest.Mock; getGeneration: jest.Mock };
+
+/**
+ * GPU 대역. **업로드 접수만 이것을 쓴다** — 원본 사진을 DB 에 두지 않기로 해서
+ * 접수가 그 자리에서 GPU 를 부른다 (S15P21A503-759).
+ */
+function makeGpu(): MockGpu {
+  return {
+    startGeneration: jest.fn(() => Promise.resolve('job-1')),
+    getGeneration: jest.fn(() => Promise.resolve({ status: 'PENDING' })),
+  };
+}
+
 function makeService(
   prisma: ReturnType<typeof makePrisma>['prisma'],
   pinata: MockPinata,
+  gpu: MockGpu = makeGpu(),
 ): NftMintsService {
-  return new NftMintsService(prisma as never, pinata, CONFIG);
+  return new NftMintsService(prisma as never, pinata, gpu, CONFIG);
 }
 
 async function codeOf(run: () => Promise<unknown>): Promise<string> {
@@ -926,15 +944,15 @@ describe('NftMintsService.revert', () => {
 });
 
 /**
- * 업로드 접수 (S15P21A503-758).
+ * 업로드 접수 (S15P21A503-758 · **-759 에서 구조 변경**).
  *
  * ## 이 블록이 지키는 것
  *
- * 셋이다.
- *
- * 1. **접수만 하고 끝난다** — 행 하나를 만들 뿐, 여기서 외부를 부르지 않는다
- * 2. **거절 두 종류가 갈린다** — "이미 발행했다" 와 "이미 하고 있다" 는 화면의 행동이 다르다
- * 3. **선검사를 통과해도 유니크 위반이 같은 409 가 된다** — 경합에서 막는 것은 인덱스뿐이다
+ * 1. 🔴 **원본 사진이 DB 로 가지 않는다** — `create` 의 `data` 에 사진 바이트가 없어야 한다
+ * 2. 🔴 **순서** — INSERT(자리 확보) → GPU 호출 → `job_id` 기록. 뒤집으면 고아 작업이 생긴다
+ * 3. 🔴 **GPU 가 실패하면 그 행을 닫는다** — 안 닫으면 사용자가 다시 올리지도 못한다
+ * 4. **거절 종류가 갈린다** — "이미 발행했다" · "이미 하고 있다" · "구단이 없다" 는 화면의 행동이 다르다
+ * 5. **선검사를 통과해도 유니크 위반이 같은 409 가 된다** — 경합에서 막는 것은 인덱스뿐이다
  *
  * 인덱스가 실제로 막는지는 DB 가 판정하는 것이라 e2e(`nft-image-upload.e2e-spec.ts`)가 본다.
  * 여기서는 **앱이 그 판정을 어떻게 다루는가**를 본다.
@@ -948,6 +966,13 @@ const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
 function makeUploadPrisma(options: {
   existing?: { status: string; imageCid: string | null } | null;
   createError?: unknown;
+  /**
+   * 사용자의 응원 구단. `undefined` 면 정상값을 준다 (S15P21A503-759).
+   * `null` 은 **미선택**이라는 정상 상태다 — 그 칸은 nullable 이고 백필도 없다.
+   */
+  supportedTeam?: string | null;
+  /** GPU 가 지금 물고 있는 건수. 상한(`MAX_INFLIGHT`)에 닿으면 거절된다. */
+  inFlight?: number;
 }) {
   const findFirst = jest.fn().mockResolvedValue(options.existing ?? null);
   const create = jest.fn();
@@ -956,8 +981,26 @@ function makeUploadPrisma(options: {
   } else {
     create.mockResolvedValue(row({ status: 'GENERATING' }));
   }
+  const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+  // GPU 가 지금 물고 있는 건수 (S15P21A503-759). 기본 0 = 한가하다.
+  const count = jest.fn().mockResolvedValue(options.inFlight ?? 0);
 
-  return { findFirst, create, prisma: { nftMint: { findFirst, create } } };
+  const userFindUnique = jest.fn().mockResolvedValue({
+    supportedTeam:
+      options.supportedTeam === undefined ? 'LG' : options.supportedTeam,
+  });
+
+  return {
+    findFirst,
+    create,
+    updateMany,
+    count,
+    userFindUnique,
+    prisma: {
+      nftMint: { findFirst, create, updateMany, count },
+      user: { findUnique: userFindUnique },
+    },
+  };
 }
 
 describe('NftMintsService.startGeneration', () => {
@@ -972,11 +1015,220 @@ describe('NftMintsService.startGeneration', () => {
     expect(result.status).toBe('GENERATING');
 
     const [[args]] = create.mock.calls as [
-      [{ data: { userId: bigint; status: string; sourceImage: Uint8Array } }],
+      [{ data: { userId: bigint; status: string } }],
     ];
     expect(args.data.status).toBe('GENERATING');
     expect(args.data.userId).toBe(USER_ID);
-    expect(Buffer.from(args.data.sourceImage)).toEqual(PNG_BYTES);
+  });
+
+  /**
+   * 🔴 **이 티켓의 핵심이다.** 얼굴 사진을 DB 에 넣지 않으므로 지울 것도, 지우다 놓칠
+   * 자리도 없다. `data` 에 바이트가 다시 들어오면 그것이 회귀다
+   * (ADR-0014 §결과 2026-09-21 정정).
+   */
+  it('🔴 원본 사진을 DB 에 저장하지 않는다', async () => {
+    const { prisma, create } = makeUploadPrisma({});
+
+    await makeService(prisma as never, makePinata()).startGeneration(
+      USER_ID,
+      PNG_BYTES,
+    );
+
+    const [[args]] = create.mock.calls as [[{ data: Record<string, unknown> }]];
+    expect(args.data).not.toHaveProperty('sourceImage');
+    for (const value of Object.values(args.data)) {
+      expect(value).not.toBeInstanceOf(Uint8Array);
+    }
+  });
+
+  it('🔴 사진과 구단을 그 요청 안에서 GPU 에 넘긴다', async () => {
+    const { prisma } = makeUploadPrisma({ supportedTeam: '한화' });
+    const gpu = makeGpu();
+
+    await makeService(prisma as never, makePinata(), gpu).startGeneration(
+      USER_ID,
+      PNG_BYTES,
+    );
+
+    const [[mintId, dataUri, teamKey]] = gpu.startGeneration.mock.calls as [
+      [bigint, string, string],
+    ];
+    expect(mintId).toBe(MINT_ID);
+    expect(teamKey).toBe('한화');
+    expect(dataUri).toMatch(/^data:image\/png;base64,/);
+  });
+
+  it('JPEG 는 data URI 의 MIME 도 JPEG 다', async () => {
+    const { prisma } = makeUploadPrisma({});
+    const gpu = makeGpu();
+
+    await makeService(prisma as never, makePinata(), gpu).startGeneration(
+      USER_ID,
+      JPEG_BYTES,
+    );
+
+    const [[, dataUri]] = gpu.startGeneration.mock.calls as [
+      [bigint, string, string],
+    ];
+    expect(dataUri).toMatch(/^data:image\/jpeg;base64,/);
+  });
+
+  /**
+   * 🔴 **순서가 설계다.** 뒤집으면 같은 사용자의 동시 요청 둘이 GPU 작업을 둘 만든 뒤
+   * 하나가 INSERT 에서 막힌다 — 고아 작업이 생긴다.
+   */
+  it('🔴 행을 먼저 만들고 그다음 GPU 를 부른다', async () => {
+    const order: string[] = [];
+    const { prisma, create } = makeUploadPrisma({});
+    create.mockImplementation(() => {
+      order.push('insert');
+      return Promise.resolve(row({ status: 'GENERATING' }));
+    });
+    const gpu = makeGpu();
+    gpu.startGeneration.mockImplementation(() => {
+      order.push('gpu');
+      return Promise.resolve('job-1');
+    });
+
+    await makeService(prisma as never, makePinata(), gpu).startGeneration(
+      USER_ID,
+      PNG_BYTES,
+    );
+
+    expect(order).toEqual(['insert', 'gpu']);
+  });
+
+  it('받은 job_id 를 기록해 워커에게 넘긴다', async () => {
+    const { prisma, updateMany } = makeUploadPrisma({});
+    const gpu = makeGpu();
+    gpu.startGeneration.mockResolvedValue('job-xyz');
+
+    await makeService(prisma as never, makePinata(), gpu).startGeneration(
+      USER_ID,
+      PNG_BYTES,
+    );
+
+    const [[args]] = updateMany.mock.calls as [
+      [{ where: { gpuJobId: null }; data: { gpuJobId: string } }],
+    ];
+    expect(args.data.gpuJobId).toBe('job-xyz');
+    expect(args.where.gpuJobId).toBeNull();
+  });
+
+  /**
+   * GPU 동시 상한 (S15P21A503-759).
+   *
+   * GPU 는 한 장당 10~18초 **순차 처리**라 많이 보낸다고 빨리 끝나지 않는다. 상한을 넘겨
+   * 받으면 뒤쪽은 어차피 타임아웃이므로 **즉시 거절**한다.
+   */
+  describe('GPU 동시 상한', () => {
+    it('🔴 상한에 닿으면 429 로 거절하고 행을 만들지 않는다', async () => {
+      const { prisma, create } = makeUploadPrisma({ inFlight: MAX_INFLIGHT });
+      const gpu = makeGpu();
+
+      expect(
+        await codeOf(() =>
+          makeService(prisma as never, makePinata(), gpu).startGeneration(
+            USER_ID,
+            PNG_BYTES,
+          ),
+        ),
+      ).toBe(ERROR_CODES.NFT_GENERATION_BUSY);
+
+      // 🔴 INSERT 전에 막아야 한다. 뒤에 두면 거절할 행을 만들었다 닫는 일이 된다.
+      expect(create).not.toHaveBeenCalled();
+      expect(gpu.startGeneration).not.toHaveBeenCalled();
+    });
+
+    it('상한 바로 아래면 통과한다 — 경계', async () => {
+      const { prisma } = makeUploadPrisma({ inFlight: MAX_INFLIGHT - 1 });
+
+      await expect(
+        makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        ),
+      ).resolves.toHaveProperty('status', 'GENERATING');
+    });
+
+    /**
+     * 🔴 `gpuJobId` 가 **있는** `GENERATING` 행만 센다.
+     *
+     * - NULL 인 행은 아직 GPU 에 안 갔다(고아). 세면 GPU 는 한가한데 우리가 막는다
+     * - `DECIDING` 은 GPU 가 이미 놓아준 행이다. 부하와 무관하다
+     */
+    it('🔴 GPU 가 실제로 물고 있는 행만 센다', async () => {
+      const { prisma, count } = makeUploadPrisma({});
+
+      await makeService(prisma as never, makePinata()).startGeneration(
+        USER_ID,
+        PNG_BYTES,
+      );
+
+      const [[args]] = count.mock.calls as [
+        [{ where: { status: string; gpuJobId: { not: null } } }],
+      ];
+      expect(args.where.status).toBe('GENERATING');
+      expect(args.where.gpuJobId).toEqual({ not: null });
+    });
+
+    it('거절 응답에 현재 건수와 상한을 실어 준다', async () => {
+      const { prisma } = makeUploadPrisma({ inFlight: MAX_INFLIGHT });
+
+      try {
+        await makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        );
+        throw new Error('던지지 않았다');
+      } catch (error) {
+        expect((error as AppException).details).toEqual({
+          inFlight: MAX_INFLIGHT,
+          maxInFlight: MAX_INFLIGHT,
+        });
+      }
+    });
+  });
+
+  describe('GPU 가 받지 못했을 때', () => {
+    it('502 NFT_GENERATION_UNAVAILABLE 로 거절한다', async () => {
+      const { prisma } = makeUploadPrisma({});
+      const gpu = makeGpu();
+      gpu.startGeneration.mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+      expect(
+        await codeOf(() =>
+          makeService(prisma as never, makePinata(), gpu).startGeneration(
+            USER_ID,
+            PNG_BYTES,
+          ),
+        ),
+      ).toBe(ERROR_CODES.NFT_GENERATION_UNAVAILABLE);
+    });
+
+    /**
+     * 🔴 방금 만든 행을 닫지 않으면 `GENERATING` 이 부분 유니크를 잡고 있어
+     * **"다시 올려 주세요" 라고 해 놓고 문을 잠그는** 셈이 된다.
+     */
+    it('🔴 방금 만든 행을 FAILED 로 닫아 재업로드를 푼다', async () => {
+      const { prisma, updateMany } = makeUploadPrisma({});
+      const gpu = makeGpu();
+      gpu.startGeneration.mockRejectedValue(new Error('boom'));
+
+      await codeOf(() =>
+        makeService(prisma as never, makePinata(), gpu).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        ),
+      );
+
+      const [[args]] = updateMany.mock.calls as [
+        [{ where: { id: bigint; status: string }; data: { status: string } }],
+      ];
+      expect(args.where.id).toBe(MINT_ID);
+      expect(args.where.status).toBe('GENERATING');
+      expect(args.data.status).toBe('FAILED');
+    });
   });
 
   it('JPEG 도 받는다', async () => {
@@ -1063,6 +1315,60 @@ describe('NftMintsService.startGeneration', () => {
         ),
       ),
     ).toBe(ERROR_CODES.NFT_MINT_IN_PROGRESS);
+  });
+
+  /**
+   * 🔴 **응원 구단 미선택** (S15P21A503-759, 계약 -816).
+   *
+   * GPU 가 어느 구단 유니폼을 입힐지 알아야 해서 `team_key` 가 필수다. 여기서 막지 않으면
+   * 사용자가 5MB 를 올리고 3분을 기다린 끝에 실패를 본다.
+   */
+  it('🔴 응원 구단을 고르지 않았으면 행을 만들지 않고 422 로 거절한다', async () => {
+    const { prisma, create } = makeUploadPrisma({ supportedTeam: null });
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_TEAM_REQUIRED);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  /** DB 에 FK 도 CHECK 도 없어 목록 밖 문자열이 들어갈 수 있다. 미선택과 같게 다룬다. */
+  it('🔴 목록에 없는 구단 문자열도 같은 422 다', async () => {
+    const { prisma } = makeUploadPrisma({ supportedTeam: '엘지' });
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_TEAM_REQUIRED);
+  });
+
+  /**
+   * 🔴 **순서가 있다.** 이미 발행했거나 진행 중인 사용자에게 *"구단을 고르세요"* 라고
+   * 하면 안 된다 — 구단을 골라도 어차피 못 올린다.
+   */
+  it('🔴 이미 발행한 사용자에게는 구단이 아니라 발행 상태로 거절한다', async () => {
+    const { prisma } = makeUploadPrisma({
+      existing: { status: 'MINTED', imageCid: 'bafy-x' },
+      supportedTeam: null,
+    });
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).startGeneration(
+          USER_ID,
+          PNG_BYTES,
+        ),
+      ),
+    ).toBe(ERROR_CODES.NFT_ALREADY_MINTED);
   });
 
   it('P2002 가 아닌 오류는 그대로 올린다 — 409 로 뭉개지 않는다', async () => {

@@ -12,6 +12,7 @@ import {
   type Eip712Domain,
   type NftMintStatus,
 } from '@app/shared';
+import { GPU_PORT, type GpuPort } from '../../clients/gpu/gpu.port';
 import {
   PINATA_PORT,
   type PinataPort,
@@ -24,7 +25,8 @@ import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
 import type { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
-import { assertImageBytes } from './nft-image-upload';
+import { assertImageBytes, toImageDataUri } from './nft-image-upload';
+import { isUsableTeamKey } from './nft-team-key';
 import type { SubmitMintSignatureRequestDto } from './dto/submit-mint-signature.request.dto';
 import {
   MINT_SIGNATURE_TTL_SECONDS,
@@ -117,10 +119,15 @@ export class NftMintsService {
   private readonly domain: Eip712Domain;
   /** 마감 여유. 수령·인출 서명과 같은 값을 쓴다 — 마감 판정이 도메인마다 다를 이유가 없다. */
   private readonly expiryMarginSeconds: number;
+  /** GPU 에 동시에 맡겨 둘 수 있는 건수. 넘으면 접수를 거절한다 (S15P21A503-759). */
+  private readonly maxInFlight: number;
 
   constructor(
     private readonly prisma: PrismaService,
     @Inject(PINATA_PORT) private readonly pinata: PinataPort,
+    // 업로드 접수가 **같은 요청 안에서** GPU 를 부른다 — 원본을 DB 에 두지 않기로 해서다
+    // (S15P21A503-759). 결과 폴링은 `NftGenerationWorker` 가 따로 한다.
+    @Inject(GPU_PORT) private readonly gpu: GpuPort,
     config: ConfigService<Env, true>,
   ) {
     this.decideMinutes = config.get('NFT_DECIDE_MINUTES', { infer: true });
@@ -129,6 +136,9 @@ export class NftMintsService {
       config.get('CHAIN_PLAYER_CARD_ADDRESS', { infer: true }),
     );
     this.expiryMarginSeconds = config.get('RELAYER_EXPIRY_MARGIN_SECONDS', {
+      infer: true,
+    });
+    this.maxInFlight = config.get('NFT_GENERATION_MAX_INFLIGHT', {
       infer: true,
     });
   }
@@ -422,16 +432,46 @@ export class NftMintsService {
   }
 
   /**
-   * 사진을 접수해 생성 대기 행을 만든다 (S15P21A503-758).
+   * 사진을 접수해 GPU 에 넘긴다 (S15P21A503-758 · **-759 에서 구조 변경**).
    *
-   * ## 🔴 **여기서 GPU 를 부르지 않는다**
+   * ## 🔴 원본 사진을 DB 에 저장하지 않는다
    *
-   * 생성은 수십 초가 걸려 요청 핸들러 안에서 끝낼 수 없고, EC2 인바운드가 막혀 있어
-   * 콜백도 못 받는다(ADR-0014 §맥락 ④). 그래서 이 메서드가 하는 일은 **행을 만드는 것
-   * 하나**이고, `GENERATING` 행 자체가 큐다 — GPU 시작 요청과 폴링은 -759 워커가 한다.
+   * -758 은 사진을 `sourceImage`(`bytea`)에 넣고 워커가 꺼내 보내는 구조였다. 근거는
+   * ADR-0014 의 *"생성에 수십 초가 걸려 요청 핸들러 안에서 끝낼 수 없다"* 였는데,
+   * **그것은 생성 완료를 기다리는 이야기다** — 계약 §7-2 의 `POST /nft/generate` 는
+   * 202 를 즉시 돌려준다. 시작은 느리지 않다.
    *
-   * 저장을 미루고 싶어도 미룰 수 없다. `job_id` 를 담을 칸이 `nft_mints` 에 없어서, 여기서
-   * `POST /nft/generate` 를 불러 봐야 그 job 을 되짚을 방법이 없다.
+   * 그래서 받은 바이트를 **이 요청 안에서** GPU 로 넘기고 `job_id` 만 남긴다. 얼굴 사진이
+   * Postgres 에 머무는 구간이 사라져 **지울 것도, 지우다 놓칠 자리도 없다.**
+   *
+   * ⚠️ 대가가 있다 — **일시적 GPU 장애의 자동 재시도가 없다.** 되살릴 사진이 우리에게
+   * 없어서, 사용자가 같은 사진을 다시 올려야 한다(`NFT_GENERATION_UNAVAILABLE`).
+   *
+   * ## 순서가 설계다
+   *
+   * ```text
+   * ① INSERT (GENERATING)   🔴 부분 유니크가 1인 1발행을 여기서 잡는다
+   *       ↓
+   * ② POST /nft/generate    🔴 외부 HTTP — 트랜잭션 밖이다 (민팅의 Pinata 업로드와 같다)
+   *       ↓
+   * ③ UPDATE gpuJobId       여기부터 워커가 폴링한다
+   * ```
+   *
+   * ①이 ②보다 먼저다. 뒤집으면 같은 사용자의 동시 요청 둘이 **GPU 작업을 둘 만든 뒤**
+   * 하나가 INSERT 에서 막힌다 — 고아 작업이 생긴다.
+   *
+   * ②와 ③ 사이에 프로세스가 죽으면 `gpuJobId` 가 빈 **고아 행**이 남는다. 되살릴 사진이
+   * 없으므로 워커가 상한 뒤 `FAILED` 로 정리한다 (`nft-generation.worker.ts`).
+   *
+   * ## 구단을 여기서 본다 (S15P21A503-759, 계약 -816)
+   *
+   * GPU 가 **어느 구단 유니폼을 입힐지** 알아야 해서 `team_key` 가 필수인데, 그 값인
+   * `users.supportedTeam` 은 미선택(`null`)이 정상값이다. 그대로 두면 사용자가 5MB 를
+   * 올리고 3분을 기다린 끝에 실패를 본다 — **시작하기 전에 끊는 편이 낫다.**
+   *
+   * 🔴 **이것만으로는 못 막는다.** `supportedTeam` 은 `PATCH /users/me` 로 언제든 `null` 이
+   * 되므로 업로드 직후 구단을 지우면 워커가 `null` 을 만난다. 워커도 같은 검사를 한다
+   * (`nft-generation.worker.ts`) — 이쪽은 **사용자 경험**, 저쪽은 **정확성**이다.
    *
    * ## 진행 중 하나는 DB 가 지킨다
    *
@@ -445,31 +485,126 @@ export class NftMintsService {
    * @throws {AppException} NFT_IMAGE_UNSUPPORTED_TYPE 시그니처가 PNG·JPEG 가 아닐 때
    * @throws {AppException} NFT_ALREADY_MINTED 이미 발행을 마쳤을 때
    * @throws {AppException} NFT_MINT_IN_PROGRESS 진행 중인 발행이 있을 때
+   * @throws {AppException} NFT_MINT_TEAM_REQUIRED 응원 구단을 고르지 않았을 때
+   * @throws {AppException} NFT_GENERATION_BUSY GPU 가 상한만큼 물고 있을 때
+   * @throws {AppException} NFT_GENERATION_UNAVAILABLE GPU 가 요청을 받지 못했을 때
    */
   async startGeneration(
     userId: bigint,
     image: Buffer,
   ): Promise<NftMintStatusResponseDto> {
     assertImageBytes(image);
+    // 🔴 순서가 있다. **이미 발행했거나 진행 중인 사용자에게 구단을 고르라고 하면 안 된다** —
+    //    구단을 골라도 어차피 못 올린다. 상태 거절이 먼저다.
     await this.assertCanStart(userId);
+    const teamKey = await this.requireTeamKey(userId);
+    // 🔴 **INSERT 전에 본다.** 뒤에 두면 거절할 행을 만들었다 닫는 일이 된다.
+    await this.assertGpuHasRoom();
 
+    let created;
     try {
-      const created = await this.prisma.nftMint.create({
-        data: {
-          userId,
-          // `Buffer` 는 `Uint8Array<ArrayBufferLike>` 이고 Prisma 의 `Bytes` 는
-          // `Uint8Array<ArrayBuffer>` 라 그대로 대입되지 않는다. 복사가 한 번 일어난다.
-          sourceImage: new Uint8Array(image),
-          status: GENERATING,
-        },
-        // 🔴 방금 넣은 `sourceImage` 를 **되받지 않는다.** `select` 를 빼면 Prisma 가 모든
-        //    컬럼을 가져와 5MB 가 응답 경로로 되돌아온다.
+      // ① 자리를 먼저 잡는다. 부분 유니크가 여기서 1인 1발행을 강제한다.
+      created = await this.prisma.nftMint.create({
+        data: { userId, status: GENERATING },
         select: STATUS_SELECT,
       });
-
-      return this.toStatusDto(created);
     } catch (cause) {
       throw this.toStartError(cause);
+    }
+
+    // ② GPU 에 넘긴다. 🔴 트랜잭션 밖이다 — 외부 HTTP 를 트랜잭션에 넣으면 커넥션이
+    //    네트워크 대기만큼 잡힌다 (민팅의 Pinata 업로드와 같은 규칙).
+    const jobId = await this.handOffToGpu(created.id, image, teamKey);
+
+    // ③ 워커에게 넘긴다. 이 줄이 실패하면 고아 행이 되고 워커가 상한 뒤 정리한다.
+    await this.prisma.nftMint.updateMany({
+      where: { id: created.id, status: GENERATING, gpuJobId: null },
+      data: { gpuJobId: jobId },
+    });
+
+    return this.toStatusDto(created);
+  }
+
+  /**
+   * GPU 가 더 받을 수 있는 상태인지 본다 (S15P21A503-759).
+   *
+   * ## 🔴 왜 세는가 — 많이 보낸다고 빨리 끝나지 않는다
+   *
+   * GPU 는 **한 장당 10~18초, 순차 처리**다(2026-09-21 AI 파트 확인). 상한 없이 받으면
+   * 뒤쪽 사용자는 몇 분을 기다리다 **타임아웃으로 실패한다.** 받아 놓고 끊는 것보다
+   * *"잠시 후 다시"* 를 즉시 말하는 편이 정직하다.
+   *
+   * ## 무엇을 세는가
+   *
+   * `gpuJobId` 가 **있는** `GENERATING` 행만 센다 — GPU 가 실제로 물고 있는 것들이다.
+   *
+   * - `gpuJobId` 가 NULL 인 행은 **아직 GPU 에 안 갔다**(고아). 세면 GPU 는 한가한데
+   *   우리가 막는다
+   * - `DECIDING` 은 **GPU 가 이미 놓아준** 행이다(사용자가 30분 안에 결정 중). 부하와 무관
+   *
+   * ⚠️ **사용자당 1건 제약과 다른 축이다.** `nft_mints_user_active_unique` 는 한 사람이
+   * 둘을 시작하지 못하게 할 뿐이라, 사람이 다르면 얼마든지 쌓인다.
+   *
+   * ⚠️ **소프트 상한이다.** 동시 요청 둘이 같은 값을 읽고 둘 다 통과할 수 있다. 1~2건
+   * 초과는 타임아웃 여유가 흡수한다 — 엄밀히 막으려면 DB 제약이 필요한데 과하다.
+   *
+   * @throws {AppException} NFT_GENERATION_BUSY
+   */
+  private async assertGpuHasRoom(): Promise<void> {
+    const inFlight = await this.prisma.nftMint.count({
+      where: { status: GENERATING, gpuJobId: { not: null } },
+    });
+
+    if (inFlight < this.maxInFlight) return;
+
+    throw new AppException(
+      ERROR_CODES.NFT_GENERATION_BUSY,
+      HttpStatus.TOO_MANY_REQUESTS,
+      '사용량이 많아 지금은 카드를 만들 수 없습니다. 잠시 후 다시 시도해 주세요.',
+      { inFlight, maxInFlight: this.maxInFlight },
+    );
+  }
+
+  /**
+   * GPU 에 생성을 맡기고 `job_id` 를 받는다.
+   *
+   * 🔴 **실패하면 방금 만든 행을 `FAILED` 로 닫는다.** 그대로 두면 `GENERATING` 이 부분
+   * 유니크를 잡고 있어 **사용자가 다시 올리지도 못한다** — 재시도하라고 안내해 놓고 문을
+   * 잠그는 셈이 된다.
+   *
+   * @throws {AppException} NFT_GENERATION_UNAVAILABLE
+   */
+  private async handOffToGpu(
+    mintId: bigint,
+    image: Buffer,
+    teamKey: string,
+  ): Promise<string> {
+    try {
+      return await this.gpu.startGeneration(
+        mintId,
+        toImageDataUri(image),
+        teamKey,
+      );
+    } catch (cause) {
+      this.logger.error(
+        `GPU 생성 시작 실패 — nftMintId=${mintId.toString()} ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+      );
+
+      await this.prisma.nftMint.updateMany({
+        where: { id: mintId, status: GENERATING },
+        data: {
+          status: FAILED,
+          generationFailReason: 'GPU 가 생성 요청을 받지 못했다',
+        },
+      });
+
+      throw new AppException(
+        ERROR_CODES.NFT_GENERATION_UNAVAILABLE,
+        HttpStatus.BAD_GATEWAY,
+        '지금은 카드를 만들 수 없습니다. 잠시 뒤 사진을 다시 올려 주세요.',
+      );
     }
   }
 
@@ -649,6 +784,42 @@ export class NftMintsService {
     }
 
     throw this.inProgress();
+  }
+
+  /**
+   * 응원 구단을 읽는다. 없으면 접수를 거절한다 (S15P21A503-759, 계약 -816).
+   *
+   * GPU 가 **어느 구단 유니폼을 입힐지** 알아야 해서 `team_key` 가 필수다. 값은
+   * `users.supportedTeam` 이고 `KBO_TEAMS` 코드와 형식이 같아 **변환표가 없다.**
+   *
+   * 🔴 **`null` 과 목록 밖 값을 같은 거절로 모은다.** 사용자가 할 일이 *"구단을 (다시)
+   * 고르는 것"* 하나로 같다 — 판정은 `isUsableTeamKey` 가 한곳에서 한다.
+   *
+   * ⚠️ **검사이면서 조달이다.** 같은 요청 안에서 GPU 를 부르므로 여기서 읽은 값이 그대로
+   * 실려 나간다 — 읽는 시점과 보내는 시점이 갈리지 않아, -759 초안이 걱정했던
+   * *"업로드 뒤 구단이 바뀌는"* 경합이 **성립하지 않는다.**
+   *
+   * @param userId 올리는 사용자
+   * @returns GPU 에 보낼 `team_key`
+   * @throws {AppException} NFT_MINT_TEAM_REQUIRED
+   */
+  private async requireTeamKey(userId: bigint): Promise<string> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { supportedTeam: true },
+    });
+
+    // 사용자가 없는 경우는 여기서 다루지 않는다 — 세션이 가리키는 id 이고, 없으면
+    // 아래 INSERT 가 FK 로 막는다. 여기서 404 를 새로 만들면 판정이 두 곳이 된다.
+    if (user !== null && isUsableTeamKey(user.supportedTeam)) {
+      return user.supportedTeam;
+    }
+
+    throw new AppException(
+      ERROR_CODES.NFT_MINT_TEAM_REQUIRED,
+      HttpStatus.UNPROCESSABLE_ENTITY,
+      '응원 구단을 먼저 선택해 주세요.',
+    );
   }
 
   /**

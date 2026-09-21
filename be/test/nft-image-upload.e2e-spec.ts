@@ -22,7 +22,8 @@ import { NFT_IMAGE_MAX_BYTES } from '../src/modules/nft/nft-image-upload';
  * 2. **크기·형식 위반이 표준 에러 봉투로 나가는가** — multer 가 던지는 413 은 전역 필터의
  *    폴백 표에 없어서, 그대로 두면 사용자 잘못이 **`INTERNAL_ERROR` 로 둔갑한다**
  * 3. **전역 가드가 이 라우트를 막는가** — `@Public()` 을 안 붙였다는 사실만으로 잠긴다
- * 4. **`sourceImage` 가 응답으로 되돌아오지 않는가** — 목은 `select` 를 해석하지 않는다
+ * 4. 🔴 **원본 사진이 DB 에도 응답에도 남지 않는가** — 목은 `select` 를 해석하지 않는다.
+ *    S15P21A503-759 부터 `sourceImage` 칸 자체가 없고, 사진은 이 요청 안에서 GPU 로 간다
  *
  * 부분 유니크 인덱스(`nft_mints_user_active_unique`)가 실제로 막는지는
  * `db-constraints.integration-spec.ts` 가 **앱을 우회한 raw SQL** 로 본다 — 그쪽이 그
@@ -101,6 +102,10 @@ describe('NFT 사진 업로드 (e2e)', () => {
         walletAddress: Wallet.createRandom().address.toLowerCase(),
         email: user.email,
         phone: user.phone,
+        // 🔴 **업로드의 전제다** (S15P21A503-759, 계약 -816). GPU 가 어느 구단 유니폼을
+        // 입힐지 알아야 해서, 이 칸이 비면 접수 자체가 422 다. 미선택 경로는 아래
+        // '응원 구단' 블록이 따로 본다.
+        supportedTeam: '한화',
       },
       select: { id: true },
     });
@@ -156,12 +161,13 @@ describe('NFT 사진 업로드 (e2e)', () => {
 
       const saved = await prisma.nftMint.findUniqueOrThrow({
         where: { id: BigInt(data.mintId as string) },
-        select: { status: true, sourceImage: true, userId: true },
+        select: { status: true, userId: true, gpuJobId: true },
       });
       expect(saved.userId).toBe(uploaderId);
       expect(saved.status).toBe('GENERATING');
-      // 🔴 원본이 그대로 들어가야 한다. 여기가 어긋나면 GPU 가 깨진 사진을 받는다.
-      expect(Buffer.from(saved.sourceImage as Uint8Array)).toEqual(PNG);
+      // 🔴 **같은 요청 안에서 GPU 에 넘겼다는 증거다** (S15P21A503-759). 원본 사진은 DB 에
+      //    들어가지 않으므로, 이 값이 비어 있으면 워커가 결과를 되짚을 방법이 없다.
+      expect(saved.gpuJobId).not.toBeNull();
     });
 
     it('JPEG 도 받는다 — 휴대폰 사진이 이쪽이다', async () => {
@@ -331,6 +337,74 @@ describe('NFT 사진 업로드 (e2e)', () => {
       });
 
       const token = await issueToken(UPLOADER.loginId);
+      await upload(token, uploaderId)
+        .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
+        .expect(201);
+    });
+  });
+
+  /**
+   * 응원 구단 (S15P21A503-759, 계약 -816).
+   *
+   * GPU 가 **어느 구단 유니폼을 입힐지** 알아야 해서 `team_key` 가 필수인데, 그 값인
+   * `users.supportedTeam` 은 미선택(`null`)이 정상값이다.
+   *
+   * 🔴 여기서 막지 않으면 사용자가 5MB 를 올리고 3분을 기다린 끝에 실패를 본다. 게다가
+   * 그동안 `GENERATING` 행이 부분 유니크를 잡고 있어 **다시 올리지도 못한다.**
+   */
+  describe('응원 구단', () => {
+    /** 이 블록만 구단을 건드리므로 끝나고 되돌린다. */
+    async function setTeam(team: string | null): Promise<void> {
+      await prisma.user.update({
+        where: { id: uploaderId },
+        data: { supportedTeam: team },
+      });
+    }
+
+    afterEach(async () => {
+      await setTeam('한화');
+    });
+
+    it('🔴 구단을 고르지 않았으면 422 이고 행이 생기지 않는다', async () => {
+      await resetMints();
+      await setTeam(null);
+      const token = await issueToken(UPLOADER.loginId);
+
+      const response = await upload(token, uploaderId)
+        .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
+        .expect(422);
+
+      expect((response.body as ErrorBody).error.code).toBe(
+        'NFT_MINT_TEAM_REQUIRED',
+      );
+
+      // 🔴 행이 생기면 그 사용자는 구단을 고른 뒤에도 다시 올리지 못한다.
+      await expect(
+        prisma.nftMint.count({ where: { userId: uploaderId } }),
+      ).resolves.toBe(0);
+    });
+
+    /** DB 에 FK 도 CHECK 도 없어 목록 밖 문자열이 들어갈 수 있다. */
+    it('🔴 목록에 없는 구단 문자열도 같은 422 다', async () => {
+      await resetMints();
+      await setTeam('엘지');
+      const token = await issueToken(UPLOADER.loginId);
+
+      await upload(token, uploaderId)
+        .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
+        .expect(422);
+    });
+
+    it('구단을 고르고 나면 올릴 수 있다', async () => {
+      await resetMints();
+      await setTeam(null);
+      const token = await issueToken(UPLOADER.loginId);
+
+      await upload(token, uploaderId)
+        .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
+        .expect(422);
+
+      await setTeam('LG');
       await upload(token, uploaderId)
         .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
         .expect(201);

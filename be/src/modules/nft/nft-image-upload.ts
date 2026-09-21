@@ -76,12 +76,38 @@ function unsupportedType(): AppException {
  * @throws {AppException} NFT_IMAGE_UNSUPPORTED_TYPE 시그니처가 PNG·JPEG 가 아닐 때
  */
 export function assertImageBytes(buffer: Buffer): void {
-  const startsWith = (magic: number[]): boolean =>
-    magic.every((byte, index) => buffer[index] === byte);
-
-  if (!startsWith(PNG_MAGIC) && !startsWith(JPEG_MAGIC)) {
+  if (!startsWith(buffer, PNG_MAGIC) && !startsWith(buffer, JPEG_MAGIC)) {
     throw unsupportedType();
   }
+}
+
+/** 시그니처 바이트로 시작하는지. */
+function startsWith(buffer: Uint8Array, magic: number[]): boolean {
+  return magic.every((byte, index) => buffer[index] === byte);
+}
+
+/**
+ * 업로드된 사진을 GPU 에 보낼 `data:` URI 로 만든다 (S15P21A503-759).
+ *
+ * 계약(`docs/ai_api_contract.md` §7-2)이 이미지를 **`data:` URI 문자열**로 주고받기로 했다.
+ * 형식은 시그니처로 되읽는다 — 클라이언트가 말한 `Content-Type` 은 믿지 않고
+ * ({@link assertImageBytes} 와 같은 이유), 바이트 안에 이미 있는 사실이라 따로 저장하지도
+ * 않는다.
+ *
+ * **판정 규칙이 {@link assertImageBytes} 와 같은 파일에 있어야** 둘이 어긋나지 않는다.
+ *
+ * ⚠️ 이 함수는 {@link assertImageBytes} 를 통과한 바이트에만 쓴다. 그 관문이 PNG·JPEG 아닌
+ * 것을 이미 걸렀으므로 `image/jpeg` 로 떨어지는 값은 실제로 JPEG 다.
+ */
+export function toImageDataUri(buffer: Buffer): string {
+  const mime: (typeof NFT_IMAGE_MIME_TYPES)[number] = startsWith(
+    buffer,
+    PNG_MAGIC,
+  )
+    ? 'image/png'
+    : 'image/jpeg';
+
+  return `data:${mime};base64,${buffer.toString('base64')}`;
 }
 
 const BaseImageInterceptor: Type<NestInterceptor> = FileInterceptor(

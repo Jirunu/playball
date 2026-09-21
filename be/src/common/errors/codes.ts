@@ -476,6 +476,54 @@ export const ERROR_CODES = {
    * 바이트. 사용자가 할 일이 *"다른 사진을 고르는 것"* 하나로 같아서 가르지 않는다.
    */
   NFT_IMAGE_UNSUPPORTED_TYPE: 'NFT_IMAGE_UNSUPPORTED_TYPE',
+  /**
+   * 응원 구단을 고르지 않아 카드를 만들 수 없음 (422). S15P21A503-759.
+   *
+   * GPU 가 **어느 구단 유니폼을 입힐지** 알아야 해서 `team_key` 가 필수다
+   * (`ai_api_contract.md` §7-2, S15P21A503-816). 값은 `users.supportedTeam` 인데 그 칸은
+   * nullable 이고 미선택이 정상값이다 — 기본값도 백필도 없다(`schema.prisma`).
+   *
+   * 🔴 **422 다.** `NFT_MINT_IN_PROGRESS`(409)와 뜻이 다르다 — 저쪽은 *"이미 하고 있다"* 라
+   * 진행 중인 화면으로 보내야 하고, 이쪽은 *"계정이 조건을 못 갖췄다"* 라 **프로필로
+   * 보내야 한다.** 성격이 같은 것은 `NFT_MINT_INSUFFICIENT_MILEAGE`(422)다.
+   *
+   * ⚠️ **이 코드가 입구에서만 나오는 것은 아니다.** `supportedTeam` 은 `PATCH /users/me` 로
+   * 언제든 `null` 이 되므로, 업로드를 통과한 뒤 구단을 지우면 워커가 그 행을 `FAILED` 로
+   * 끝낸다. 그때는 응답이 아니라 `nft_mints.generationFailReason` 에 남는다.
+   */
+  NFT_MINT_TEAM_REQUIRED: 'NFT_MINT_TEAM_REQUIRED',
+  /**
+   * GPU 서버가 생성 요청을 받지 못함 (502). S15P21A503-759.
+   *
+   * 업로드 요청이 사진을 **그 자리에서** GPU 로 넘기므로(원본을 DB 에 두지 않는다),
+   * GPU 가 죽어 있으면 접수 자체가 실패한다.
+   *
+   * 🔴 **재시도 가능한 오류다.** 사용자가 할 일은 잠시 뒤 **같은 사진을 다시 올리는 것**
+   * 하나다 — 우리가 사진을 들고 있지 않아 서버가 알아서 다시 시도할 수 없다. 그 대가로
+   * 얼굴 사진이 DB 에 남는 구간이 없어졌다(ADR-0014 §결과 2026-09-21 정정).
+   *
+   * ⚠️ `AI_UNAVAILABLE`(경기 정보 `ai:8000`)과 **다른 서버다.** 코드를 빌려 쓰면 화면이
+   * 어느 기능이 죽었는지 구분하지 못한다.
+   */
+  NFT_GENERATION_UNAVAILABLE: 'NFT_GENERATION_UNAVAILABLE',
+  /**
+   * GPU 가 이미 상한만큼 작업을 물고 있음 (429). S15P21A503-759.
+   *
+   * GPU 는 **한 장당 10~18초, 순차 처리**라 많이 보낸다고 빨리 끝나지 않는다. 상한
+   * (`NFT_GENERATION_MAX_INFLIGHT`, 기본 10)을 넘으면 **받아 놓고 타임아웃을 내는 대신
+   * 즉시 거절한다** — 사용자를 4분 세워 두고 실패를 알리는 것보다 정직하다.
+   *
+   * 🔴 **`NFT_MINT_IN_PROGRESS`(409)와 다르다.** 저쪽은 *"당신이 이미 하고 있다"* 라
+   * 진행 화면으로 보내야 하고, 이쪽은 *"서버가 바쁘다"* 라 **잠시 뒤 그대로 다시 누르면
+   * 된다.** 사용자 잘못이 아니다.
+   *
+   * ⚠️ **소프트 상한이다.** 동시 요청 둘이 같은 `count` 를 읽고 둘 다 통과할 수 있어
+   * 1~2건 초과가 가능하다. 엄밀히 막으려면 DB 제약이 필요한데, 타임아웃 여유(55초)가
+   * 그 정도를 흡수한다.
+   *
+   * `details` 에 `inFlight`·`maxInFlight` 를 실어 화면이 숫자를 지어내지 않게 한다.
+   */
+  NFT_GENERATION_BUSY: 'NFT_GENERATION_BUSY',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

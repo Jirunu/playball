@@ -73,12 +73,16 @@ export const PHOTO_MAX_BYTES = 5 * 1024 * 1024
 export const PHOTO_MIME_TYPES = ['image/png', 'image/jpeg'] as const
 
 /**
- * 생성 소요 시간 상한 (초). 안내 문구에 쓴다.
+ * 생성 소요 시간 상한 (초). 안내 문구에만 쓴다 — 판정은 서버가 한다.
  *
- * ⚠️ **잠정값이다.** `docs/ai_api_contract.md` §7-4 가 GPU 실측 전까지 보수적으로 180초를
- * 잡았고, 실측되면 그 문서와 함께 고친다.
+ * GPU 실측은 **한 장당 10~18초, 순차 처리**다(2026-09-21 확인). 동시 건수 상한이 10 이라
+ * 마지막 사람의 완료가 `10 × 18 + 폴링 5 = 185초` 이고, 서버는 여기에 여유를 둔 240초를
+ * 상한으로 쓴다 (`NFT_GENERATION_TIMEOUT_SECONDS`).
+ *
+ * 🔴 **서버 값과 같이 움직여야 한다.** 여기가 작으면 화면이 "3분" 이라 해 놓고 서버는
+ * 4분까지 기다려, 사용자가 포기한 뒤에 결과가 나온다.
  */
-export const GENERATION_TIMEOUT_SECONDS = 180
+export const GENERATION_TIMEOUT_SECONDS = 240
 
 /** 상태 폴링 간격 (ms). AI 계약의 GPU→BE 폴링 주기(5초)와 맞춘다. */
 export const STATUS_POLL_INTERVAL_MS = 5_000
