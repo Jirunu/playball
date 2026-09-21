@@ -21,18 +21,33 @@
 
 ## 1. 구조
 
+⚠️ **아래는 2차 작업(§5) 이후의 최종 구성이다.** 1차에 있던 `RankingTable.tsx` ·
+`OlympicPodium` · `PodiumCard` 는 남아 있지 않다.
+
 ```text
 fe/src/features/rankings/
-  api/rankingsApi.ts            요청 + 🔴 런타임 파서 (응답을 믿지 않는다)
+  api/rankingsApi.ts               요청 + 🔴 런타임 파서 (응답을 믿지 않는다)
   adapters/rankingsAdapterPort.ts · rankingsAdapter.ts
-  model/types.ts                화면 모델
-  lib/teamInfo.ts               구단 코드 → 로고 · 색 · 정식명
-  components/RankingsPage.tsx   탭 · 상태 분기 · 시상대 · 내 순위 카드
-  components/RankingTable.tsx   지표별 열 구성 표
+  model/types.ts                   화면 모델
+  lib/teamInfo.ts                  구단 코드 → 로고 · 색 · 정식명
+  lib/formatMetric.ts              지표별 표시 규칙 (🔴 null 을 0 으로 메우지 않는다)
+  lib/useLiveRankings.ts           30초 자동 갱신 + `view` 딱지 (§2-5)
+  lib/useRankMotion.ts             순위 이동 FLIP (§5-3)
+  lib/duelContrast.ts              구단 색 충돌 판정 (CIELab ΔE)
+  components/RankingsPage.tsx      탭 · 상태 분기 · 조립
+  components/Podium.tsx            1·2·3위 시상대 (메달 고리 · 월계관 · 후광 · 전환 모션)
+  components/PersonalRankingList.tsx  4위 이하 목록
+  components/MyStandingCard.tsx    내 순위 (🔴 화면의 유일한 라임 면)
+  components/MemberDetailDialog.tsx   회원 간략 프로필
+  components/RecentForm.tsx        최근 5경기 폼 게이지
+  components/TeamBattleBoard.tsx   구단 대결 (선두 맞대결 + 전체 표)
 
-fe/src/app/routePaths.ts        rankings: '/rankings'
-fe/src/app/routes.tsx           가드 없이 등록 (비로그인 200)
-fe/src/app/components/AppHeader.tsx   nav 4번째 항목
+fe/src/index.css                   랭킹 전용 키프레임 (불꽃 · 시상대 · 상세 모달)
+fe/public/logo/kbo-mark.svg        시즌 버튼의 KBO 엠블럼
+fe/src/app/routePaths.ts           rankings: '/rankings'
+fe/src/app/routes.tsx              가드 없이 등록 (비로그인 200)
+fe/src/app/components/AppHeader.tsx   nav 항목 (NFT 카드 앞)
+fe/src/app/datetime.ts             kstYear() — 시즌 버튼의 연도
 fe/src/features/betting-events/index.ts  teamColorOf · KBO_TEAMS 공개 (아래 §2-4)
 ```
 
@@ -92,10 +107,68 @@ fe/src/features/betting-events/index.ts  teamColorOf · KBO_TEAMS 공개 (아래
 
 타입을 고치면서 드러난 실제 결함들 — `roi` · `poolHitRate` · `memberAvgHitRate` 를 `number` 로 선언해 두어 `null * 100 === 0` 이 되던 자리 4곳이 컴파일 오류로 잡혔다.
 
-## 4. 아직 안 끝난 것 / 남은 위험
+## 4. 1차 종료 시점의 미결 (전부 §5 에서 처리)
 
-- 🔴 **화면을 띄워서 확인하지 않았다.** 계획서 §5 의 수동 검증표(탭 전환, 내 순위 고정, 세 갈래 문구, 빈 상태, 키보드 조작)가 통째로 미실행이다. `pnpm fe:dev` + `pnpm dev` 로 돌려 봐야 한다.
-- 🔴 **시상대(`OlympicPodium` · `PodiumCard`)가 디자인 시스템을 따르지 않는다.** 하드코딩된 hex(`#142642` · `#f5ede5` 등), Tailwind 기본 팔레트(`amber-400` · `slate-50`), `sm:`/`md:` 브레이크포인트, 임의값(`min-h-[250px]` · `text-[11px]` · `shadow-[0_12px_…rgba()]`)이 섞여 있다. `fe/AGENTS.md` 는 *"문서에 없는 색·크기·간격을 새로 만들지 않는다"* 와 *"데스크톱 전용이라 `sm:`·`md:` 를 새로 쓸 이유가 없다"* 를 명시한다.
-  **토큰으로만 고치면 금색 시상대의 인상이 사라지므로 디자인 결정이 먼저다** — ① 시상대를 빼고 표만 남긴다 ② 토큰 범위로 낮춘다 ③ `design-system.md` 에 필요한 토큰을 먼저 추가한다. 임의로 고르지 않고 남겨 뒀다.
-- **페이지네이션 UI 가 없다.** 서버는 `page`·`size`·`totalElements`·`totalPages` 를 주고 어댑터도 받을 수 있게 열어 뒀지만 화면은 1페이지만 그린다. 계획서 §7-3 의 열린 질문(상위 20명 + 내 순위로 충분한가)이 미정이라 그대로 뒀다.
-- 구단 탭의 적중률 열 제목이 "적중률 (금액 가중)" / "적중률 (1인1표)" 인데, 서버가 두 값을 주는 이유(§BE 2-6)를 화면에서 더 설명할지는 정하지 않았다.
+- ~~🔴 **화면을 띄워서 확인하지 않았다.**~~ → 헤드리스 크롬 + CDP 로 실제 화면을 잡아 가며 고쳤다 (§5-6).
+- ~~🔴 **시상대가 디자인 시스템을 따르지 않는다.**~~ → `OlympicPodium`·`PodiumCard` 를 버리고 `Podium.tsx` 로 다시 만들었다 (§5-1). 금·은·동은 **토큰이 아니라 파일 상수**로 남겼다 — 구단 색과 같은 성격(*우리가 고르는 색이 아니라 이미 뜻이 정해진 색*)이라 브랜드 팔레트를 늘릴 이유가 없다는 판단이고, 근거는 `Podium.tsx` 의 `MEDALS` 주석에 있다.
+- ~~**페이지네이션 UI 가 없다.**~~ → `더 보기` 한 번으로 서버 상한(100명)까지 늘린다. 페이지를 넘기지 않는 이유는 `RankingsPage` 의 `size` 주석에 있다 — 30초마다 갱신되는 화면에서 2페이지는 **구성원 자체가 바뀐다.**
+- 구단 탭의 적중률 두 값(`poolHitRate` · `memberAvgHitRate`)은 그대로다. 표에 둘 다 있고 열 제목이 구분한다.
+
+## 5. 2차 작업 — 전면 재설계
+
+1차는 "서버가 주는 칸을 표로 옮긴" 상태였다. 사용자 확인을 거쳐 **전면 재설계**로 진행했고, 아래는 그 과정에서 내린 결정 중 코드 주석만으로는 보이지 않는 것들이다.
+
+### 5-1. 시상대 — 표의 첫 세 줄이 아니라 **다른 물건**이다
+
+| 수단 | 어떻게 |
+|---|---|
+| 메달 고리 | `conic-gradient` 유광. 🔴 `box-shadow` 로는 못 만든다 — 그림자는 단색이라 겹쳐도 납작한 띠다 |
+| 월계관 | **1등에게만**. 잎은 베지어 두 개짜리 피침형 + 주맥, 가지는 밑동 1.55 → 끝 0 으로 가늘어지는 **면**(선이 아니다) |
+| 후광 | 방사 그라데이션을 깐 **면**. 1등만 맥박한다 |
+| 구단 | 밑단의 선 하나. 🔴 고리에 구단 색을 겹쳤다가 뺐다 — 두 색이 붙으니 어느 쪽이 순위고 어느 쪽이 소속인지 읽히지 않았다 |
+
+**되돌린 것들** — 순위 리본(등수를 또 말하느라 자리만 차지), 값의 네이비 알약(고리를 끊었다), 값 뒤 `backdrop-blur`(§5-4), 교차하는 월계관 밑동(값이 앉을 자리를 정확히 가렸다).
+
+### 5-2. 🔴 `null` 과 `0` 을 끝까지 나눠 옮긴다
+
+적중률·수익률은 `null`(판정할 것이 없다)과 `0`(다 틀렸다)의 뜻이 다르다. 파서(`asNullableNumber`) → 표시(`percent`) → 게이지(`HitGauge` 는 `null` 이면 **그리지 않는다**)까지 한 번도 `?? 0` 으로 메우지 않는다. 빈 막대를 그리면 "아직 없다" 와 "다 틀렸다" 가 같아 보인다.
+
+### 5-3. 모션은 **잃는 정보가 없을 때만** 넣는다
+
+- **순위 이동(FLIP)** — 값이 바뀌면 행이 미끄러진다. 🔴 `getBoundingClientRect()` 가 아니라 `offsetTop` 이다 (스크롤·조상 변형이 섞여 들어와 순위와 무관하게 전 행이 튀었다). 🔴 위치는 매 렌더 재지만 **재생은 순서가 실제로 바뀐 렌더에서만** 한다.
+- **시상대 전환** — 고리·값·이름은 아래로 빠지고 위에서 내려온다. 밑단 선만 제자리에서 뒤집힌다(소속 색만 갈리는 칸이라). 회전 방향은 낙하 방향과 같아야 한다 — `rotateX` 부호를 반대로 잡아 위로 넘어가던 것을 고쳤다.
+- **상세 모달** — 카드가 아래에서 올라오고 아래로 내려간다. 닫는 길이 셋(× · 배경 · Esc)이라 **요청을 컴포넌트 안에서 한 번 받아** 모션을 하나로 모은다.
+- 전부 `prefers-reduced-motion` 에서 멈춘다. 멈춰도 잃는 정보가 없다 — 값은 새 위치에 정확히 그려져 있다.
+
+### 5-4. 🔴 `backdrop-filter` 는 조상의 `opacity` 아래에서 죽는다
+
+시상대가 들어오는 동안 값 뒤 흐림이 **없다가 끝나는 순간 짙어졌다.** 조건을 하나씩 떼어 재현했다 — 조상에 `transform` 만 주면 살아 있고 **`opacity < 1` 이면 죽는다**(Backdrop Root 가 만들어져 걸러 낼 배경이 사라진다). 들어오는 모션이 투명도를 0 → 1 로 올리므로 끝나는 순간 되살아난 것이다.
+
+조상 투명도를 쓰는 한 어떤 구조로도 못 피해서 **흐림을 버리고 글자 후광**(`text-shadow` 5겹)으로 갔다. 찍어서 비교해 보니 그쪽이 원래 의도에도 맞았다 — 면으로 덮던 판은 **고리 아랫부분과 월계수 잎까지 지우고** 있었다.
+
+### 5-5. 🔴 실패해도 보고 있던 표를 지우지 않는다
+
+`useLiveRankings` 가 실패 시 `data: null` 로 화면을 비우는 분기를 갖고 있었다. 조건이 *"첫 로드"* 였는데, 이 effect 는 **탭·기간·크기가 바뀔 때마다 다시 걸려** 그때마다 첫 호출이었다. 그래서 오프라인에서 `더 보기` 를 누르면 멀쩡한 20행이 통째로 사라졌다 (실측).
+
+판단 재료는 호출자가 아니라 상태 자신(`prev.data`)에 있다. 분기를 지우는 것이 곧 고침이었다.
+
+### 5-6. 검증은 **헤드리스 크롬 + CDP** 로 했다
+
+`fe` 에 테스트 러너가 없어 정적 분석만으로는 이 작업의 대부분을 확인할 수 없었다. 크롬을 디버깅 포트로 띄우고 Node 22 내장 `WebSocket` 으로 CDP 를 직접 써서 — 행 클릭, 탭 전환, 애니메이션을 특정 시각에 **정지**, 네트워크 차단, 영역 확대 캡처 — 프레임을 잡아 가며 고쳤다.
+
+이 방식이 아니었으면 놓쳤을 것들: 월계관 잎이 접선 방향으로 누워 깃털로 보이던 것, 후광이 메달을 덮던 칠 순서 문제, 빛이 카드를 뚫던 것, 마지막 잎이 공중에 뜨던 것(가지 굵기가 그 지점에서 이미 0.02px), 위의 §5-4 와 §5-5.
+
+## 6. 검증 결과 (2차 종료 시점)
+
+| 검사 | 결과 |
+|---|---|
+| `pnpm lint` | ✅ 통과 (경고 0) |
+| `pnpm typecheck` | ✅ 통과 |
+| 화면 동작 | ✅ 헤드리스 크롬으로 프레임 캡처 확인 (§5-6) |
+
+**확인하지 못한 것** — `prefers-reduced-motion` 을 실제로 켜고 보지는 않았다(코드로만 처리). 모바일 폭도 보지 않았다 — 이 저장소는 데스크톱 전용이다.
+
+## 7. 남은 것
+
+- **스크린리더로 직접 읽어 보지 않았다.** `sr-only` 라벨·`aria-hidden`·랜드마크 이름은 규칙대로 달았지만 실제 낭독 순서는 미확인이다.
+- 목록 머리글을 `sticky` 로 붙이지 못했다. 앱 헤더 높이가 상수가 아니라서다(로그인하면 자산 띠가 붙고 좁은 폭에서 줄바꿈한다) — **공유 토큰이 생기면** 붙일 수 있다.
