@@ -91,30 +91,6 @@ export function formatDateTimeSeconds(
 }
 
 /**
- * 그 시각까지 남은 **초**. 이미 지났거나 읽을 수 없으면 `null` (S15P21A503-791).
- *
- * {@link remainingTime} 과 나란히 두지만 쓰임이 반대다. 그쪽은 목록 카드가 쓰는 **분 단위**
- * 표기이고 — 초를 보여주면 목록 전체가 1초마다 깜빡이는 것처럼 읽힌다 — 이쪽은 **초가
- * 정보인 자리** 전용이다. 관리자가 결과 확정을 언제부터 누를 수 있는지가 그런 자리다.
- * 마감 여유 구간이 로컬 15초 · 운영 45초라 분으로는 아예 표현되지 않는다.
- *
- * ⚠️ **부르는 쪽이 언제 보여줄지 정한다.** 이 함수는 남은 초만 돌려준다 — 다섯 시간 뒤
- * 마감까지 초로 세어 내려가면 그 자체가 소음이다.
- *
- * 올림이다. 0.4초가 남았을 때 `0초 후` 라고 쓰면 이미 된 것처럼 읽힌다.
- *
- * @param value ISO 8601 문자열
- * @param now 지금 시각. 부르는 쪽이 넘긴다 — {@link remainingTime} 과 같은 이유다
- */
-export function secondsUntil(value: string, now: number): number | null {
-  const target = new Date(value).getTime()
-  if (Number.isNaN(target)) return null
-
-  const left = target - now
-  return left > 0 ? Math.ceil(left / 1000) : null
-}
-
-/**
  * 경기 일시를 짧게. `09.11(금) 18:30` 꼴이다 (S15P21A503-528).
  *
  * 목록 카드가 쓴다. 카드 한 장에 제목·배당·마감까지 들어가는데 `2026. 9. 11. 오후 6:30` 은

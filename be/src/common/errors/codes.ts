@@ -97,8 +97,23 @@ export const ERROR_CODES = {
    * ⚠️ **화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 아니라 온체인 마감이 기준이다.**
    * 그 사이 구간에서는 목록에 `CLOSED` 로 보이는 이벤트가 아직 정산되지 않는다.
    * 취소에는 이 제약이 없다 — 컨트랙트도 마감과 무관하게 취소를 허용한다.
+   *
+   * **마감과 경기 시작 사이 구간은 `EVENT_NOT_STARTED` 가 답한다** (S15P21A503-781).
    */
   EVENT_NOT_CLOSED: 'EVENT_NOT_CLOSED',
+  /**
+   * 경기(`startsAt`) 시작 전이라 아직 확정할 수 없음 (409).
+   *
+   * `closesAt = startsAt − 30분` 이므로 마감만 보면 **결과가 나오기 30분 전부터 승리
+   * 선택지를 박을 수 있었다**. 온체인 `Event` 에는 `startsAt` 이 아예 없어
+   * (`PredictionMarket.sol` 의 `struct Event`) 컨트랙트가 막아 주지 못한다 — 이 가드가
+   * 유일한 방어선이다 (S15P21A503-781).
+   *
+   * 마감 전이면 `EVENT_NOT_CLOSED` 가 먼저 걸린다. 이 코드가 답하는 구간은 정확히
+   * `[closesAt, startsAt)` 이다. **취소에는 이 제약이 없다** — 우천 취소·연기는 경기
+   * 시작 전에 결정되는 일이고, 컨트랙트 `cancel` 도 시각을 보지 않는다.
+   */
+  EVENT_NOT_STARTED: 'EVENT_NOT_STARTED',
   /** 그 이벤트에 없는 선택지 번호로 확정 요청 (422). 상한은 이벤트마다 달라 DTO 가 아니라 서비스가 본다 */
   EVENT_INVALID_OPTION: 'EVENT_INVALID_OPTION',
   /**

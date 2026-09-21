@@ -100,8 +100,12 @@ describe('관리자 결과 확정·취소 (e2e)', () => {
 
   beforeEach(async () => {
     await clearEvents();
-    // 기본은 "마감이 지난 OPEN" — 확정과 취소 둘 다 통과하는 상태다.
-    eventId = await seedEvent({ closesAt: secondsFromNow(-60) });
+    // 기본은 "마감도 경기 시작도 지난 OPEN" — 확정과 취소 둘 다 통과하는 상태다.
+    // 확정 가드가 둘 다 보므로(S15P21A503-781) 마감만 지난 상태로는 확정이 통과하지 않는다.
+    eventId = await seedEvent({
+      closesAt: secondsFromNow(-60),
+      startsAt: secondsFromNow(-30),
+    });
   });
 
   async function seedUser(user: typeof ADMIN) {
@@ -158,6 +162,8 @@ describe('관리자 결과 확정·취소 (e2e)', () => {
    */
   async function seedEvent(overrides: {
     closesAt: Date;
+    /** 경기 시작. 기본은 실제 관계와 같은 `closesAt + 30분`(= 아직 시작 전)이다. */
+    startsAt?: Date;
     status?: string;
     optionCount?: number;
     chainEventId?: string;
@@ -175,7 +181,9 @@ describe('관리자 결과 확정·취소 (e2e)', () => {
         category: 'KBO',
         title: '9/5 두산 vs LG',
         description: null,
-        startsAt: new Date(overrides.closesAt.getTime() + 1_800_000),
+        startsAt:
+          overrides.startsAt ??
+          new Date(overrides.closesAt.getTime() + 1_800_000),
         metadataHash: `0x${'f'.repeat(64)}`,
         minBet: 1000n,
         maxBet: 100000n,
@@ -409,6 +417,34 @@ describe('관리자 결과 확정·취소 (e2e)', () => {
       const response = await settle(adminToken).expect(409);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.EVENT_NOT_CLOSED);
+    });
+  });
+
+  /**
+   * 경기 시작 전 확정 차단 (S15P21A503-781).
+   *
+   * `closesAt = startsAt − 30분` 이라 마감만 보던 때는 **결과가 나오기 30분 전부터** 승리
+   * 선택지를 박을 수 있었다. 두 요청이 같은 이벤트에서 갈리는 것이 이 티켓의 완료 기준이라
+   * 응답 계약으로 못 박는다.
+   */
+  describe('경기 시작 전에는 확정만 막는다', () => {
+    beforeEach(async () => {
+      await clearEvents();
+      eventId = await seedEvent({
+        closesAt: secondsFromNow(-60),
+        startsAt: secondsFromNow(1800),
+      });
+    });
+
+    it('확정 요청은 409 EVENT_NOT_STARTED 다', async () => {
+      const response = await settle(adminToken).expect(409);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.EVENT_NOT_STARTED);
+    });
+
+    // 우천 취소·연기가 결정되는 구간이 바로 여기다. 같이 막으면 할 수 있는 일이 없어진다.
+    it('같은 이벤트의 취소 요청은 그대로 접수된다', async () => {
+      await cancel(adminToken).expect(202);
     });
   });
 

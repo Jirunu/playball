@@ -1136,6 +1136,7 @@ export class BettingEventsService {
    * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
    * @throws {AppException} 409 EVENT_ALREADY_FINALIZED 이미 정산·취소됨
    * @throws {AppException} 409 EVENT_NOT_CLOSED 온체인 마감 전
+   * @throws {AppException} 409 EVENT_NOT_STARTED 경기 시작 전 (S15P21A503-781)
    * @throws {AppException} 422 EVENT_INVALID_OPTION 그 이벤트에 없는 선택지 번호
    * @throws {AppException} 409 EVENT_CHAIN_REJECTED 체인이 거절 (S15P21A503-196 에서 422 → 409)
    * @throws {AppException} 502 CHAIN_SEND_FAILED 체인에 보내지 못함
@@ -1154,6 +1155,21 @@ export class BettingEventsService {
         ERROR_CODES.EVENT_NOT_CLOSED,
         HttpStatus.CONFLICT,
         '아직 마감되지 않은 경기입니다.',
+      );
+    }
+
+    // **마감만으로는 부족하다** (S15P21A503-781). `closesAt = startsAt − 30분` 이라 위
+    // 검사만 두면 **결과가 나오기 30분 전부터** 승리 선택지를 박을 수 있다. 온체인 확정은
+    // 되돌릴 수 없고, 컨트랙트도 이 구간을 막지 못한다 — `Event` 구조체에 `startsAt` 이
+    // 아예 없다.
+    //
+    // 순서가 뜻을 만든다. 마감 전 구간은 두 조건을 모두 어기지만 위 검사가 먼저라
+    // `EVENT_NOT_CLOSED` 로 답하고, 이 검사가 답하는 구간은 `[closesAt, startsAt)` 이다.
+    if (event.startsAt.getTime() > Date.now()) {
+      throw new AppException(
+        ERROR_CODES.EVENT_NOT_STARTED,
+        HttpStatus.CONFLICT,
+        '경기가 시작되기 전에는 결과를 확정할 수 없습니다.',
       );
     }
 
@@ -1234,11 +1250,12 @@ export class BettingEventsService {
    * (S15P21A503-191 수동 확인) 이 검사가 그 자리를 막는다.
    *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열
-   * @returns 온체인 ID · 마감 시각 · 선언된 선택지 번호들
+   * @returns 온체인 ID · 경기 시작 시각 · 마감 시각 · 선언된 선택지 번호들
    * @throws {AppException} 404 NOT_FOUND · 409 EVENT_ALREADY_FINALIZED · 409 EVENT_NOT_ON_CHAIN
    */
   private async loadFinalizable(rawId: string): Promise<{
     chainEventId: string;
+    startsAt: Date;
     closesAt: Date;
     options: { optionIndex: number }[];
   }> {
@@ -1252,6 +1269,7 @@ export class BettingEventsService {
       select: {
         chainEventId: true,
         status: true,
+        startsAt: true,
         closesAt: true,
         options: { select: { optionIndex: true } },
       },
@@ -1560,12 +1578,21 @@ export class BettingEventsService {
 
     return {
       ...this.toItem(row, closingThreshold, odds, pools, commentCounts, myBets),
-      // `settleEvent` 의 마감 가드와 **같은 비교**다 — 여유 구간을 빼지 않은 `closesAt`.
+      // `settleEvent` 의 시각 가드와 **같은 비교**다 — 여유 구간을 빼지 않은 `closesAt`,
+      // 그리고 경기 시작(S15P21A503-781). 이 칸이 답하는 질문이 *"지금 확정 요청이
+      // 통과하는가"* 라 가드와 조건이 어긋나면 버튼이 떠 있는데 409 가 나는 구간이 생긴다.
+      //
       // `deriveStatus` 를 재사용할 수 없다: 파생 `CLOSED` 는 릴레이어가 여유 구간에 미리
       // 쓴 저장값과 진짜 마감을 구분하지 못한다. 그 구분이 이 칸의 존재 이유다
       // (S15P21A503-806).
+      //
+      // `startsAt > closesAt` 불변식 때문에 뒤 비교만으로도 논리적으로는 같지만, 그
+      // 불변식은 생성 API(`assertConsistent`)가 지키는 것이고 이 칸은 시드·수기 입력 행도
+      // 지나간다. 두 비교를 그대로 둔다.
       settleable:
-        !reflected && row.closesAt.getTime() <= closingThreshold.getTime(),
+        !reflected &&
+        row.closesAt.getTime() <= closingThreshold.getTime() &&
+        row.startsAt.getTime() <= closingThreshold.getTime(),
       pendingFinalization: reflected
         ? null
         : (pending.get(row.chainEventId) ?? null),

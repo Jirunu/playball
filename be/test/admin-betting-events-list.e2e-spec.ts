@@ -166,6 +166,8 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
     key: string;
     status: string;
     closesAt: Date;
+    /** 경기 시작. 기본은 실제 관계와 같은 `closesAt + 30분`(= 아직 시작 전)이다. */
+    startsAt?: Date;
     createdAt?: Date;
   }): Promise<void> {
     const projection = {
@@ -181,7 +183,9 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
         category: 'KBO',
         title: `9/5 두산 vs LG (${overrides.key})`,
         description: null,
-        startsAt: new Date(overrides.closesAt.getTime() + 1_800_000),
+        startsAt:
+          overrides.startsAt ??
+          new Date(overrides.closesAt.getTime() + 1_800_000),
         metadataHash: `0x${overrides.key.padStart(64, 'f')}`,
         minBet: 1000n,
         maxBet: 100000n,
@@ -588,16 +592,32 @@ describe('관리자 이벤트 목록 조회 (e2e)', () => {
       expect(item.settleable).toBe(false);
     });
 
-    it('온체인 마감이 지나면 true 가 된다', async () => {
+    it('온체인 마감과 경기 시작이 지나면 true 가 된다', async () => {
       await seedEvent({
         key: '9b',
         status: 'CLOSED',
         closesAt: secondsFromNow(-5),
+        startsAt: secondsFromNow(-1),
       });
 
       const response = await get(adminToken).expect(200);
 
       expect(asPage(response).items[0]?.settleable).toBe(true);
+    });
+
+    // 🔴 확정 가드가 경기 시작까지 본다 (S15P21A503-781). 이 구간에 버튼이 뜨면 누르는
+    // 순간 409 EVENT_NOT_STARTED 다 — 45초가 아니라 30분짜리 어긋남이 된다.
+    it('마감은 지났어도 경기 시작 전이면 false 다', async () => {
+      await seedEvent({
+        key: '9e',
+        status: 'CLOSED',
+        closesAt: secondsFromNow(-5),
+        startsAt: secondsFromNow(1800),
+      });
+
+      const response = await get(adminToken).expect(200);
+
+      expect(asPage(response).items[0]?.settleable).toBe(false);
     });
 
     it('마감이 지났어도 SETTLED 는 false 다', async () => {

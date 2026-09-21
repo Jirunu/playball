@@ -4,7 +4,6 @@ import {
   formatDateTimeSeconds,
   formatGameDateTime,
   remainingTime,
-  secondsUntil,
 } from '@/app/datetime'
 import { eventDetailPath } from '@/app/routePaths'
 import { lerp, useValueTransition } from '@/features/betting-events/hooks/useValueTransition'
@@ -33,8 +32,8 @@ type BettingEventCardProps = {
    * 마감 두 개(온체인 · 베팅)를 초 단위로 함께 적을지 (S15P21A503-791).
    *
    * 켜면 **마감 줄({@link timingLine})을 {@link CloseTimes} 두 줄로 갈음한다** — 베팅 마감까지
-   * 남은 시간과 마감 임박 표시가 같이 사라지고, 대신 **결과 확정이 열리기까지** 남은 초가
-   * 붙는다. 관리자가 이 카드에서 기다리는 값은 그쪽이다.
+   * 남은 시간과 마감 임박 표시가 같이 사라지고, 대신 두 마감이 초까지 적힌다. 관리자가 두
+   * 값의 간격을 읽어야 하는 자리다.
    *
    * 이 카드의 마감 줄({@link timingLine})은 `displayClosesAt` 하나만, 그것도 분까지만
    * 보여준다. 두 값의 간격이 로컬 15초 · 운영 45초라 **관리자가 `11:00` 으로 만든 이벤트가
@@ -626,14 +625,6 @@ function CardResultSlot({ event }: { event: BettingEvent }) {
 }
 
 /**
- * 남은 시간을 초로 적어 주기 시작하는 지점 (S15P21A503-791).
- *
- * 마감 여유 구간이 **운영 45초**라 1분이면 그 구간을 통째로 덮는다. 이보다 멀면 절대 시각
- * 하나로 충분하다 — 다섯 시간 뒤 마감까지 초를 세면 목록의 모든 카드가 1초마다 바뀐다.
- */
-const COUNTDOWN_FROM_SECONDS = 60
-
-/**
  * 관리자 카드에만 붙는 마감 두 줄 (S15P21A503-791). 왜 두 개인지는 `showCloseTimes` 주석에.
  *
  * **상태로 가르지 않는다.** 끝난 이벤트의 마감 시각도 관리자에게는 기록이고, 조건이 없어야
@@ -642,28 +633,22 @@ const COUNTDOWN_FROM_SECONDS = 60
  * 이 두 줄이 켜지면 **윗줄의 마감(`timingLine`)은 그리지 않는다.** 한 카드가 같은 마감을
  * 덜 정밀하게 한 번 더 말할 이유가 없다.
  *
- * ## 온체인 마감 줄에만 카운트다운이 붙는다
+ * ## 온체인 마감은 「확정 가능 시각」이 아니다 (S15P21A503-781)
  *
- * 관리자가 이 카드에서 기다리는 것은 **결과 확정을 누를 수 있는 때** 하나다. 그 시각이
- * `closesAt` 이고, 접수 마감(`displayClosesAt`)은 관리자가 할 일이 없는 시각이라 세어 줄
- * 이유가 없다.
+ * 확정 가드가 마감에 더해 **경기 시작**까지 보게 되면서, `closesAt` 은 *"관리자가 넣은 마감이
+ * 온체인에 이렇게 박혔다"* 를 확인하는 값으로만 남는다. 라벨이 그 사실을 말한다.
  *
- * 절대 시각과 남은 초를 **함께** 둔다. 둘은 답하는 질문이 다르다 — `14:14:00` 은 "기준이
- * 언제냐", `(12초 후)` 는 "지금 기다려야 하냐" 다.
+ * 791 이 이 줄에 붙였던 초 카운트다운은 뗐다. 그것은 **버튼이 왜 아직인지를 초 단위로 읽게
+ * 하는 인지 장치**였고, 대상이던 마감 여유 구간(운영 45초)의 어긋남은 806 이 `settleable` 로
+ * 없앴다. 확정 시점이 `closesAt + 30분` 으로 옮겨간 지금은 마감 60초 전을 세어 줘 봐야 그
+ * 시각에 관리자가 할 일이 없다. 기다리는 시각은 카드 본문의 경기 일시가 말한다.
  */
-function CloseTimes({ event, now }: { event: BettingEvent; now: number }) {
-  const secondsLeft = secondsUntil(event.closesAt, now)
-  const countdown =
-    secondsLeft !== null && secondsLeft <= COUNTDOWN_FROM_SECONDS ? ` (${secondsLeft}초 후)` : ''
-
+function CloseTimes({ event }: { event: BettingEvent }) {
   return (
     <dl className="mt-2 space-y-0.5 border-t border-n-100 pt-2 text-body-sm text-n-400">
       <div className="flex flex-wrap justify-between gap-x-2">
-        <dt>온체인 마감 (결산 기준 · 결과 확정 가능 시각)</dt>
-        <dd className="tabular-nums">
-          {formatDateTimeSeconds(event.closesAt)}
-          {countdown}
-        </dd>
+        <dt>온체인 마감 (결산 기준 · 결과 확정은 경기 시작 이후)</dt>
+        <dd className="tabular-nums">{formatDateTimeSeconds(event.closesAt)}</dd>
       </div>
       <div className="flex flex-wrap justify-between gap-x-2">
         <dt>베팅 마감 (접수 마감)</dt>
@@ -831,7 +816,7 @@ export default function BettingEventCard({
         )}
       </div>
 
-      {showCloseTimes ? <CloseTimes event={event} now={now} /> : null}
+      {showCloseTimes ? <CloseTimes event={event} /> : null}
     </article>
   )
 }

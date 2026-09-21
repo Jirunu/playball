@@ -107,8 +107,11 @@ export class AdminBettingEventItemDto extends BettingEventItemDto {
 
   @ApiProperty({
     description:
-      '지금 **결과 확정 요청을 보내면 마감 가드를 통과하는가** (S15P21A503-806). ' +
+      '지금 **결과 확정 요청을 보내면 시각 가드를 통과하는가** (S15P21A503-806). ' +
       '화면의 「결과 확정」 버튼이 이 칸으로 열린다.\n\n' +
+      '**조건은 둘이다 — 온체인 마감(`closesAt`)이 지났고, 경기가 시작(`startsAt`)했다**' +
+      '(S15P21A503-781). `closesAt = startsAt − 30분` 이라 마감만 보면 결과가 나오기 전에 ' +
+      '확정할 수 있었다. 그래서 **마감이 지난 뒤에도 경기 시작 전까지는 `false`** 다.\n\n' +
       '🔴 **`status` 로 이 질문에 답할 수 없다.** 릴레이어 마감 잡이 화면 마감' +
       '(`closesAt` − `CLOSE_MARGIN_SECONDS`)에 저장된 `status` 를 `CLOSED` 로 바꾸는데, ' +
       '확정 가드(`POST :id/settlement`)가 보는 값은 `closesAt` 이다. 그래서 여유 구간 동안 ' +
