@@ -111,7 +111,7 @@ export function useLiveRankings<T, V>({
     let timer: number | undefined
     let inFlight: AbortController | null = null
 
-    const run = (isFirst: boolean) => {
+    const run = () => {
       inFlight?.abort()
 
       const controller = new AbortController()
@@ -143,14 +143,25 @@ export function useLiveRankings<T, V>({
           if (cancelled || controller.signal.aborted) return
 
           setState((prev) => ({
-            // 🔴 **주기 갱신이 실패했다고 보고 있던 순위를 지우지 않는다.** 잠깐 끊긴 것뿐인데
-            // 표가 통째로 오류 화면이 되면, 가만히 두라고 만든 기능이 오히려 방해가 된다.
-            // 첫 로드 실패일 때만 오류 화면으로 간다.
-            //
-            // 데이터를 남길 때는 그 데이터가 속한 `view` 도 함께 남겨야 한다. 안 그러면
-            // 옛 행을 새 탭 기준으로 그리게 된다.
-            view: isFirst ? null : prev.view,
-            data: isFirst ? null : prev.data,
+            /*
+              🔴 **실패했다고 보고 있던 순위를 지우지 않는다.** 잠깐 끊긴 것뿐인데 표가
+              통째로 오류 화면이 되면, 가만히 두라고 만든 기능이 오히려 방해가 된다.
+
+              ## 🔴 "첫 로드" 를 호출자가 알려 주게 하면 안 된다
+
+              전에는 `run(isFirst)` 로 받아 `isFirst` 면 비웠다. 그런데 이 effect 는 탭·기간·
+              크기가 바뀔 때마다 **다시 걸리고 그때마다 `run(true)`** 였다 — "앱의 첫 로드"
+              가 아니라 "구독의 첫 호출" 이었던 셈이다. 그래서 오프라인에서 `더 보기` 를
+              누르면 **멀쩡히 보이던 20행과 시상대가 통째로 사라졌다.** 실측으로 확인했다.
+
+              판단 재료는 호출자가 아니라 **상태 자신**이 갖고 있다. 보여 줄 것이 아직
+              없으면(`prev.data === null`) 어차피 오류 화면이고, 있으면 남긴다. 분기를 지우는
+              것이 곧 고침이다.
+
+              데이터를 남길 때는 그 데이터가 속한 `view` 도 함께 남는다 — 안 그러면 옛 행을
+              새 탭 기준으로 그리게 된다.
+            */
+            ...prev,
             error: toErrorView(cause, '랭킹을 불러오지 못했습니다.'),
           }))
         })
@@ -158,7 +169,7 @@ export function useLiveRankings<T, V>({
 
     const start = () => {
       window.clearInterval(timer)
-      timer = window.setInterval(() => run(false), intervalMs)
+      timer = window.setInterval(run, intervalMs)
     }
 
     const onVisibilityChange = () => {
@@ -167,7 +178,7 @@ export function useLiveRankings<T, V>({
         return
       }
       // 돌아오자마자 한 번 — 다음 주기까지 옛 순위를 보고 있지 않게 한다.
-      run(false)
+      run()
       start()
     }
 
@@ -176,7 +187,7 @@ export function useLiveRankings<T, V>({
       (`react(set-state-in-effect)`), 무엇보다 비우면 안 된다 — 보드가 언마운트되는 순간
       스크롤이 튄다. 옛 값은 `view` 딱지를 달고 그대로 남아 있다가 새 값에 통째로 밀린다.
     */
-    run(true)
+    run()
     start()
     document.addEventListener('visibilitychange', onVisibilityChange)
 
