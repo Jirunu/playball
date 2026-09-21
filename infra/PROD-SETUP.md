@@ -756,12 +756,35 @@ dev 설정이 안 보이면 dev 가 nginx 를 거치지 않고 있는 것이다.
 **`X-Forwarded-For` 와 `trust proxy` 는 언제나 짝이다. 한쪽만 있으면 조용히 틀린 주소가 기록된다.**
 
 반대로 **아래는 여전히 넣지 않는다.** 관습으로 붙이는 것들이다.
+**한 줄은 뒤집혔다.** 지우지 않고 남겨 둔다 — 지우면 다음 사람이 같은 근거로 같은 판단을
+처음부터 다시 하게 된다.
 
 | 흔히 붙이는 것 | 왜 안 넣나 |
 |---|---|
 | `Upgrade` · `Connection` | 웹소켓·SSE 가 없다 |
-| `client_max_body_size` | 파일 업로드가 없다. 기본 1m 으로 충분하다 |
+| ~~`client_max_body_size`~~ | ~~파일 업로드가 없다. 기본 1m 으로 충분하다~~ → 🔴 **뒤집혔다. 지금은 `6m` 을 넣는다** (바로 아래 ⚠️) |
 | `proxy_read_timeout` | 요청을 처리하는 중에 체인 확정을 기다리는 경로가 없다 — 인덱싱과 확정 판정은 백그라운드다. 기본 60초로 충분하다 |
+
+> ⚠️ **`client_max_body_size` 항목은 한 번 뒤집혔다 (2026-09-21 ·
+> [S15P21A503-826](https://ssafy.atlassian.net/browse/S15P21A503-826)).**
+>
+> **`-535` 시점에는 맞는 말이었다.** 그때 저장소 전체에 `FileInterceptor` · `multer` ·
+> `multipart` · `FormData` 가 0건이었고, 업로드가 없으니 기본 1m 으로 충분했다.
+>
+> **그 뒤 NFT 사진 발행(S15P21A503-758)이 들어오면서 전제가 사라졌는데 이 줄이 갱신되지
+> 않았다.** FE(`fe/src/features/nft-cards/model/types.ts:138`)와
+> BE(`be/src/modules/nft/nft-image-upload.ts:31`)는 사진을 5MB 까지 받는다고 말하는데
+> nginx 만 1MB 에서 끊었다. **1~5MB 구간이 화면에서는 정상으로 보이고 서버에서 죽었고**,
+> nginx 가 먼저 끊으니 BE 의 `NFT_IMAGE_TOO_LARGE` 도 오지 않아 폴백 문구로 떨어졌다.
+> dev 도 같았다 — 8001 은 컨테이너 직결이 아니라 `pred-block-develop.conf` 의 server 블록이다.
+>
+> 지금은 **두 정본 conf 의 `location /api/v1/` 에 `client_max_body_size 6m;` 이 있다.**
+> `5m` 이 아닌 이유(멀티파트 오버헤드로 딱 5MB 파일이 걸린다)와 `10m` 이 아닌 이유
+> (nginx 의 413 에는 오류 코드가 없어서, 조금 넘긴 파일은 BE 까지 가서
+> `NFT_IMAGE_TOO_LARGE` 를 받아야 한다)는
+> [`nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf) 의 같은 자리에 적혀 있다.
+>
+> **다음에 업로드 경로가 하나 더 생기면 이 표가 아니라 그 conf 를 본다.** 값의 정본은 conf 다.
 
 > ℹ️ `Host` 는 백엔드가 **쓰지는 않는다** — 리다이렉트를 내는 곳이 없고, Swagger 도
 > `addServer()` 없이 문서를 만들어 브라우저의 현재 오리진을 쓴다. CORS 는 Host 가 아니라
@@ -1417,6 +1440,10 @@ server {
 
     location /api/v1/ {
         proxy_pass http://127.0.0.1:13000;
+
+        # 업로드 본문 상한 (S15P21A503-826). 기본값 1m 이 NFT 사진 발행을 413 으로 끊었다.
+        # 5m 이 아닌 이유·10m 이 아닌 이유는 정본 conf 의 같은 자리에 적혀 있다. §2-3 도 본다.
+        client_max_body_size 6m;
 
         proxy_http_version 1.1;
         proxy_set_header Host $host;
