@@ -79,6 +79,12 @@ export function parseMyProfile(value: unknown): MyProfile {
     phone: value.phone,
     pointBalance: value.pointBalance,
     mileageBalance: value.mileageBalance,
+    /*
+      🔴 **없어도 막지 않는다** (S15P21A503-830). BE 에 이 칸이 아직 없어서, 필수로 보면
+      **지금 당장 내 정보·헤더가 통째로 죽는다.** 안 내려주는 배포에서는 `null` 로 두고
+      화면이 "프로필 사진 안 씀" 으로 그린다 — `supportedTeam`·한도 네 칸과 같은 방식이다.
+    */
+    profileImageCid: optionalString(value.profileImageCid),
   }
 }
 
@@ -222,6 +228,34 @@ export async function updateMyProfile(
   const response = await apiRequest<unknown>(usersBase(userId), {
     method: 'PATCH',
     body: request,
+  })
+  return parseMyProfile(response)
+}
+
+/**
+ * 프로필 사진을 설정하거나 해제한다 (S15P21A503-830).
+ *
+ * 🔴 **CID 를 보낸다. URL 이 아니다.** 게이트웨이 주소를 저장에 섞지 않는다
+ * (`docs/pinata_integration.md` §6).
+ *
+ * `imageCid: null` 이 해제다. `undefined` 로 빼지 않는 것은 **"안 바꿈" 과 "지움" 이
+ * 갈려야** 하기 때문이다 — `updateMyProfile` 이 보낸 칸만 바꾸는 것과 규칙이 다르다.
+ *
+ * 응답으로 프로필을 그대로 쓴다. 수정 뒤 다시 조회하지 않는 것은 `updateMyProfile` 과 같은
+ * 이유다 — 두 번 읽는 사이에 값이 갈라지는 창을 없앤다.
+ *
+ * `AbortSignal` 을 받지 않는다 — 쓰기다 (코드 규칙 9).
+ *
+ * ⚠️ **BE 에 아직 이 경로가 없다** (2026-09-21). 계약 초안은
+ * `fe/docs/api/user-profile-image.md` 이고, 배포 환경에서는 404 가 돌아온다.
+ */
+export async function setProfileImage(
+  userId: string,
+  imageCid: string | null,
+): Promise<MyProfile> {
+  const response = await apiRequest<unknown>(`${usersBase(userId)}/profile-image`, {
+    method: 'PATCH',
+    body: { imageCid },
   })
   return parseMyProfile(response)
 }

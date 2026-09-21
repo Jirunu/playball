@@ -23,6 +23,7 @@ import {
 import { nftMintsAdapter } from '@/features/nft-cards/adapters/nftMintsAdapter'
 import { toSubmitSignatureRequest } from '@/features/nft-cards/api/nftMintsApi'
 import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
+import { useProfileImage } from '@/features/nft-cards/hooks/useProfileImage'
 import { formatRemaining, remainingMs } from '@/features/nft-cards/lib/decideCountdown'
 import type { MintCardSigningDocument, NftMint } from '@/features/nft-cards/model/types'
 
@@ -105,6 +106,15 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
   const { binding } = useWalletBinding(boundAddress)
   const walletReady = binding?.kind === 'MATCHED'
 
+  /*
+    발행이 끝난 카드의 CID. **`mint()` 응답에서 받아 들고 있는다** — 프로필 사진으로
+    쓸지 묻는 데 필요하고, 그 값이 손에 있어 추가 조회가 없다 (S15P21A503-830).
+
+    `null` 이면 아직 발행하지 않았거나 이 화면에서 발행한 것이 아니다. 새로고침하면
+    사라지는데, 그래도 되는 것은 **`/card` 에서 언제든 켤 수 있기 때문**이다.
+  */
+  const [mintedCid, setMintedCid] = useState<string | null>(null)
+
   const [flow, setFlow] = useState<MintFlow>({ kind: 'idle' })
   // 버튼 disabled 만으로는 부족하다 — React state 갱신 전에 두 번째 클릭이 들어오면
   // `POST mint` 가 두 번 나간다 (코드 규칙 8, ClaimPage 와 같은 방어).
@@ -184,6 +194,7 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
 
       // ① 🔴 되돌릴 수 없는 지점. 이 응답이 오면 마일리지가 이미 빠졌다.
       const result = await nftMintsAdapter.mint(userId, mintId)
+      setMintedCid(result.cid)
       await runSigning(mintId, result.signingDocument)
     } catch (cause) {
       // 여기서 잡히는 것은 ① 의 실패다 — 차감도 핀도 남지 않는다.
@@ -274,7 +285,15 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
       </div>
 
       {mint.status === 'MINTING' ? (
-        <MintingPanel />
+        <>
+          <MintingPanel />
+          {/*
+            방금 이 화면에서 발행한 사람에게만 묻는다. 새로고침 뒤 들어온 사람에게는
+            `mintedCid` 가 없어 나오지 않는데, **그래도 되는 것은 `/card` 에 같은 토글이
+            있기 때문**이다 (S15P21A503-830).
+          */}
+          {mintedCid === null ? null : <ProfileImageAsk cid={mintedCid} />}
+        </>
       ) : (
         <DecidePanel
           boundAddress={boundAddress}
@@ -314,6 +333,56 @@ function MintingPanel() {
       <p className="mt-2 text-body-sm text-n-400">
         서명을 마치지 않으셨다면 10분쯤 뒤에 마일리지가 자동으로 돌아가요.
       </p>
+    </div>
+  )
+}
+
+/**
+ * 발행 직후 한 번 묻기 (S15P21A503-830).
+ *
+ * **발행 흐름의 끝이라 사용자가 결과를 막 본 시점**이다. 여기서 놓치면 다시 물을 자리가
+ * 없는데, `/card` 의 토글이 그 뒤를 받는다.
+ *
+ * 🔴 **실패해도 발행은 끝난 상태다.** 문구가 발행이 되돌아간 것처럼 읽히지 않게 한다 —
+ * 여기서 잘못 쓰면 사용자는 1,000 M 을 날린 줄 안다.
+ */
+function ProfileImageAsk({ cid }: { cid: string }) {
+  const userId = useCurrentUserId()
+  const { cid: current, save, saving, error } = useProfileImage(userId)
+  const [dismissed, setDismissed] = useState(false)
+
+  // 이미 이 카드를 쓰고 있거나(재진입), 조회 전이거나, 사용자가 넘겼으면 묻지 않는다.
+  if (dismissed || current === undefined || current === cid) return null
+
+  return (
+    <div className={CARD}>
+      <p className="text-body font-medium">이 사진을 프로필 사진으로 쓸까요?</p>
+      {error === null ? (
+        <p className="mt-2 text-body-sm text-n-400">나중에 카드 화면에서도 바꿀 수 있어요.</p>
+      ) : (
+        <p className="mt-2 text-body-sm break-words text-failed" role="alert">
+          {/* 🔴 "카드는 발행됐어요" 를 반드시 함께 말한다. */}
+          프로필 사진만 설정하지 못했어요. 카드는 발행됐어요.
+        </p>
+      )}
+      <div className="mt-3 flex flex-wrap gap-3">
+        <button
+          className={ACCENT_BUTTON}
+          disabled={saving}
+          onClick={() => void save(cid)}
+          type="button"
+        >
+          {saving ? '설정하는 중이에요…' : '네, 쓸게요'}
+        </button>
+        <button
+          className={OUTLINE_BUTTON}
+          disabled={saving}
+          onClick={() => setDismissed(true)}
+          type="button"
+        >
+          나중에
+        </button>
+      </div>
     </div>
   )
 }
