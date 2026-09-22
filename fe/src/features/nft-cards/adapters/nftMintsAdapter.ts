@@ -30,7 +30,7 @@ const base: NftMintsAdapter =
 */
 export const nftMintsAdapter: NftMintsAdapter = {
   getStatus: (userId, signal) => base.getStatus(userId, signal),
-  uploadPhoto: (userId, file) => base.uploadPhoto(userId, file),
+  uploadPhoto: (userId, file, gender) => base.uploadPhoto(userId, file, gender),
   getGeneratedImage: (userId, mintId, signal) => base.getGeneratedImage(userId, mintId, signal),
   async mint(userId, mintId) {
     const result = await base.mint(userId, mintId)
