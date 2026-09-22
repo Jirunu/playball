@@ -60,6 +60,50 @@ def _head_to_head_not_found_response(name_a: str, name_b: str) -> str:
         "아직 실제 경기에서 맞붙지 않았거나 자료가 부족한 경우일 수 있습니다."
     )
 
+
+# S15P21A503-XXX - "김민준"처럼 KBO 데이터에 실제로 존재하는 동명이인을 RAG가 둘 다
+# 근거로 끌어오면, LLM이 서로 다른 사람의 사실을 하나로 합쳐서 답해버리는 게 실사용
+# 중 확인됐다(예: SSG 투수 김민준의 방어율 + SSG 타자 김민준의 타율 + 그 타자의 KT
+# 김민혁 상대 맞대결 기록을 한 사람 얘기처럼 서술). S15P21A503-889가 RAG 검색을
+# 개선하면서 근거를 더 잘 찾아오게 된 부작용으로 이 문제가 더 잘 드러났다.
+#
+# 판정 기준: **같은 이름 + 같은 연도**인데 (팀, 카테고리)가 다른 근거가 섞여
+# 있으면 동명이인으로 본다. 연도를 같이 묶는 이유 - 한 시즌 안에서는 한 사람이
+# 두 팀 소속일 수 없으니 "같은 해에 팀이 다름"은 동명이인의 확실한 증거이지만,
+# "여러 해에 걸쳐 팀이 다름"은 트레이드·FA로 이적한 같은 사람일 수 있어 오탐
+# 위험이 크다 - 연도로 묶지 않으면 커리어 내내 여러 팀을 거친 흔한 선수까지
+# 동명이인으로 잘못 걸러진다. **같은 팀·다른 카테고리**(투수 겸 타자로 동시에
+# 잡히는 경우 - 실제 KBO에서 같은 시즌에 둘 다 유의미한 기록을 남기는 건 사실상
+# 불가능하다)도 포함한다. `hit_vs_pit` 청크는 `player`가 "투수A vs 타자B" 형식이라
+# 이름 하나가 아니므로 판정에서 제외한다.
+def _name_collision(chunks: list[RagChunk]) -> tuple[str, set[str]] | None:
+    identities: dict[tuple[str, object], set[tuple[str, str]]] = {}
+    for chunk in chunks:
+        player = chunk.metadata.get("player")
+        category = chunk.metadata.get("category")
+        team = chunk.metadata.get("team")
+        year = chunk.metadata.get("year")
+        if not player or not category or category == "hit_vs_pit":
+            continue
+        identities.setdefault((player, year), set()).add((team or "", category))
+
+    for (name, _year), pairs in identities.items():
+        teams = {team for team, _ in pairs}
+        categories = {category for _, category in pairs}
+        if len(teams) >= 2 or {"hitter", "pitcher"} <= categories:
+            labels = {f"{team}·{category}" if team else category for team, category in pairs}
+            return name, labels
+    return None
+
+
+def _name_collision_response(name: str, labels: set[str]) -> str:
+    labels_str = ", ".join(sorted(labels))
+    return (
+        f"'{name}'이라는 이름의 선수가 여러 명 있어요({labels_str}). "
+        "팀 이름이나 투수/타자 구분을 같이 말씀해 주시면 정확히 답변드릴게요."
+    )
+
+
 # S15P21A503-784 - 규칙 6(b)만으로는 안 지켜져서 evidence 맨 앞에 다시 못박는 문구.
 _CONTEXT_TERM_REMINDER = (
     "[참고: 직전 대화에서 특정 선수/팀이 이미 언급됐다면, 이번 질문이 \"WHIP은?\"처럼"
@@ -613,6 +657,15 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
     # LLM에 보여줄 질문·세션 히스토리는 원래 문장 그대로 유지(위 주석 참고).
     rag_query = _normalize_casual_performance_query(question)
     rag_chunks: list[RagChunk] = _retrieve_with_context(rag_query, history, _TOP_K)
+
+    # 동명이인 근거가 섞여 있으면 LLM에 넘기지 않고 바로 구분을 요청한다
+    # (S15P21A503-XXX, 위 _name_collision 참고) - LLM에게 판단을 맡기면 서로 다른
+    # 사람의 사실을 하나로 합쳐 서술하는 게 실사용 중 확인됐다.
+    collision = _name_collision(rag_chunks)
+    if collision:
+        name, labels = collision
+        return QnaResponse(answer=_name_collision_response(name, labels))
+
     evidence = pregame_evidence + [chunk.text for chunk in rag_chunks]
     # 시스템 프롬프트 규칙 6(b)만으로는 LLM이 "짧은 용어 질문 -> 일반 정의"로 새는
     # 걸 안정적으로 안 막는다(실측 - 근거에 류현진 WHIP 값이 정확히 있는데도 "WHIP은?"에

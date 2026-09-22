@@ -8,6 +8,7 @@ from kbo_ai_server.services import qna_service
 from kbo_ai_server.services.qna_service import (
     _EVASIVE_RESPONSE,
     _INSUFFICIENT_RESPONSE,
+    _name_collision,
     _normalize_casual_performance_query,
     answer_question,
 )
@@ -390,3 +391,77 @@ def test_answer_question_returns_specific_message_for_unfound_head_to_head(
     assert "클레빈저" in response.answer
     assert "상대전적" in response.answer
     assert "맞붙지 않았거나" in response.answer
+
+
+def _chunk(player: str, category: str, team: str, year: int, text: str = "") -> RagChunk:
+    return RagChunk(
+        text=text or f"{year}시즌 {team} {category} {player}: ...",
+        distance=0.1,
+        metadata={"player": player, "category": category, "team": team, "year": year},
+    )
+
+
+def test_name_collision_detects_same_year_different_team() -> None:
+    chunks = [
+        _chunk("김민준", "hitter", "SK", 2018),
+        _chunk("김민준", "hitter", "넥센", 2018),
+    ]
+    result = _name_collision(chunks)
+    assert result is not None
+    assert result[0] == "김민준"
+
+
+def test_name_collision_detects_same_team_pitcher_and_hitter() -> None:
+    """실사용 중 재현된 실제 사례 - SSG 투수 김민준 + SSG 타자 김민준."""
+    chunks = [
+        _chunk("김민준", "pitcher", "SSG", 2026),
+        _chunk("김민준", "hitter", "SSG", 2026),
+    ]
+    result = _name_collision(chunks)
+    assert result is not None
+    name, labels = result
+    assert name == "김민준"
+    assert "SSG·pitcher" in labels
+    assert "SSG·hitter" in labels
+
+
+def test_name_collision_ignores_same_player_across_different_years() -> None:
+    """트레이드·FA로 여러 해에 걸쳐 팀을 옮긴 같은 선수는 동명이인으로 오판하면
+    안 된다 - 연도가 다르면 한 사람의 이적 이력일 수 있다."""
+    chunks = [
+        _chunk("김도영", "hitter", "KIA", 2023),
+        _chunk("김도영", "hitter", "LG", 2025),
+    ]
+    assert _name_collision(chunks) is None
+
+
+def test_name_collision_ignores_hit_vs_pit_chunks() -> None:
+    chunks = [
+        _chunk("전준표", "hit_vs_pit", "키움", 2026, text="2026시즌 투수 전준표(키움) vs 타자 김도영(KIA) 맞대결 기록: ..."),
+        _chunk("전준표", "pitcher", "키움", 2026),
+    ]
+    assert _name_collision(chunks) is None
+
+
+def test_answer_question_returns_collision_message_instead_of_merging(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """동명이인 근거가 섞이면 LLM을 부르지 않고 바로 구분을 요청해야 한다 -
+    LLM에게 맡기면 서로 다른 사람의 사실을 하나로 합쳐 서술하는 게 실사용 중
+    확인됐다."""
+    monkeypatch.setattr(
+        qna_service,
+        "retrieve_chunks",
+        lambda question, k: [
+            _chunk("김민준", "pitcher", "SSG", 2026, text="2026시즌 SSG 투수 김민준: 평균자책점 3.47..."),
+            _chunk("김민준", "hitter", "SSG", 2026, text="2026시즌 SSG 타자 김민준: 타율 0.100..."),
+        ],
+    )
+    fake_client = _FakeClient([])  # LLM이 호출되면 큐가 비어 즉시 실패해야 함
+
+    response = answer_question(_sample_request(question="김민준 잘하나?"), client=fake_client)
+
+    assert fake_client.chat.completions.calls == 0
+    assert "김민준" in response.answer
+    assert "여러 명" in response.answer
+    assert response.answer != _INSUFFICIENT_RESPONSE
