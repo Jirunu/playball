@@ -19,6 +19,7 @@ import { MyBetsPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
 import { MyNftCardPage, NftDecidePage, NftUploadPage } from '@/features/nft-cards'
 import { ChargeConfirmPage, ChargePage, ChargeResultPage } from '@/features/point-charge'
+import { MyRafflesPage } from '@/features/raffle-entries'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
 import {
   AdminRaffleCreate,
@@ -82,6 +83,18 @@ export default function AppRoutes() {
         element={
           <AuthRouteGuard>
             <MyBetsPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/*
+        내 응모 내역은 **본인 것만** 보는 화면이다 (S15P21A503-857). 조회(목록·상세·결과)에
+        가드가 없는 것과 반대다 — 서버도 남의 `userId` 를 403 으로 막는다.
+      */}
+      <Route
+        path={ROUTE_PATHS.myRaffles}
+        element={
+          <AuthRouteGuard>
+            <MyRafflesPage />
           </AuthRouteGuard>
         }
       />
