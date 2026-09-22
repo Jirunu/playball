@@ -206,6 +206,15 @@ describe('충전 민팅 전송 처리기 (통합)', () => {
   const rowOf = (id: bigint) =>
     prisma.pointTransaction.findUniqueOrThrow({ where: { id } });
 
+  /**
+   * 이 사용자 앞으로 남은 알림 전부 (S15P21A503-872).
+   *
+   * 따로 지우지 않는다 — `cleanUp` 이 사용자를 지우면 `onDelete: Cascade` 로 함께 사라지고,
+   * 사용자가 `beforeEach` 마다 새로 생기므로 매 테스트가 빈 상태에서 시작한다.
+   */
+  const notificationsOf = () =>
+    prisma.notification.findMany({ where: { userId } });
+
   /** 아직 서명하지 않은 줄 — 최초 전송 후보. **임계 시간과 무관하다** */
   const unsigned = () => putCharge(0);
 
@@ -429,6 +438,51 @@ describe('충전 민팅 전송 처리기 (통합)', () => {
 
       const second = await worker.runOnce();
       expect(second).toMatchObject({ sent: 0, failed: 0 });
+    });
+
+    // 완료 기준 전반부 — *"충전이 FAILED 로 떨어지면 해당 사용자 앞으로 알림 한 줄이
+    // 남는다"* (S15P21A503-872).
+    //
+    // 두 번째 틱까지 돌리는 것이 요점이다. 중복을 막는 것은 **후보 질의가 `status: PAID`
+    // 만 집는다**는 사실뿐이고(`appendNotification` 자체는 부르는 만큼 늘린다), 그 가드가
+    // 실제로 서는지는 틱을 한 번 더 돌려야 보인다.
+    it('확실한 실패에 알림 한 줄이 남고, 다음 틱에도 늘지 않는다', async () => {
+      const id = await unsigned();
+      adminTx.signFailure = 'REVERTED';
+
+      await worker.runOnce();
+
+      const rows = await notificationsOf();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.type).toBe('CHARGE_FAILED');
+      // `targetId` 는 `point_transactions.id` 다. 사유는 여기 싣지 않고 이 id 로 조인해서
+      // 읽는다 — 그 줄의 `failReason` 에 `REFUND_REQUIRED:` 가 이미 들어 있다.
+      expect(rows[0]?.targetId).toBe(id);
+      // 안 읽음으로 시작한다.
+      expect(rows[0]?.readAt).toBeNull();
+
+      await worker.runOnce();
+      expect(await notificationsOf()).toHaveLength(1);
+    });
+
+    // 🔴 결과 불명은 `PAID` 로 남아 다음 틱이 다시 보낸다 — 여기에 알림이 새면 결국
+    // 성공할 충전에 실패 알림이 간다.
+    it('결과 불명에는 알림이 남지 않는다', async () => {
+      await staleSigned();
+      adminTx.broadcastFailure = 'CHAIN_UNREACHABLE';
+
+      await worker.runOnce();
+
+      expect(await notificationsOf()).toHaveLength(0);
+    });
+
+    it('정상 전송에는 알림이 남지 않는다', async () => {
+      await unsigned();
+
+      const result = await worker.runOnce();
+
+      expect(result).toMatchObject({ sent: 1, failed: 0 });
+      expect(await notificationsOf()).toHaveLength(0);
     });
 
     // 🔴 관리자 논스는 순차 자원이다 — 막힌 논스 뒤에 새 서명을 쌓으면 채굴될 수 없는

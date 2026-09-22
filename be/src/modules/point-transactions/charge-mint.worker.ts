@@ -8,6 +8,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CHARGE_STATUSES, POINT_DIRECTIONS } from '@app/shared';
 import { clawbackSoft } from '../../balance/ledger';
+import { appendNotification } from '../../notifications/notification-log';
 import {
   ADMIN_TX_PORT,
   AdminTxError,
@@ -458,6 +459,22 @@ export class ChargeMintWorker {
         });
 
         await clawbackSoft(tx, row.userId, id);
+
+        // 🔴 **`confirmed` 가드 안쪽이어야 한다** (S15P21A503-872). 위 `if (!confirmed)`
+        // 에서 되돌아가는 *결과 불명* 경로는 `PAID` 로 남아 다음 틱이 다시 보낸다 — 거기서
+        // 부르면 **성공할 충전에 실패 알림이 간다.**
+        //
+        // 재호출을 막는 것은 **후보 질의가 `status: PAID` 만 집는다**는 사실이다. `FAILED`
+        // 로 바뀐 줄은 다음 틱의 후보가 아니다. ⚠️ 이 `update` 는 조건부가 아니라
+        // (`where: { id }`) 복구 서비스의 `updateMany` + `count` 보다 가드가 약하다 —
+        // 다중 인스턴스에서 두 틱이 같은 줄을 집으면 줄이 둘 남는다. 바로 위
+        // `clawbackSoft` 가 이미 같은 조건에서 이중 회수되므로 **알림이 새로 만든 위험은
+        // 아니다**(결과 문서의 남은 위험 참고).
+        await appendNotification(tx, {
+          userId: row.userId,
+          type: 'CHARGE_FAILED',
+          targetId: id,
+        });
       })
       .catch((error: unknown) => {
         // 못 바꿔도 `PAID` 로 잔류할 뿐이다. 전송은 실제로 안 나갔으므로 다음 틱이 다시

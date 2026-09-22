@@ -117,6 +117,7 @@ type Mocks = {
   findMany: jest.Mock;
   update: jest.Mock;
   executeRaw: jest.Mock;
+  notificationCreate: jest.Mock;
 };
 
 function createWorker(remintAfterMinutes = 30, maxAttempts = 3): Mocks {
@@ -140,8 +141,14 @@ function createWorker(remintAfterMinutes = 30, maxAttempts = 3): Mocks {
 
   const executeRaw = jest.fn().mockResolvedValue(1);
 
+  // S15P21A503-872 — 알림 적재. **목이어야 하는 이유는 "안 불렀다" 를 단정하기 위해서다.**
+  // 결과 불명 경로는 `PAID` 로 남아 다음 틱이 다시 보내는 정상 동작이라, 거기에 알림이
+  // 새면 성공할 충전에 실패 알림이 간다. 그것은 호출 유무로만 관찰된다.
+  const notificationCreate = jest.fn().mockResolvedValue({});
+
   const prisma = {
     pointTransaction: { findMany, update },
+    notification: { create: notificationCreate },
     // `clawbackSoft` 가 회수 뒤 초과분을 확인할 때 읽는다. 예약이 없는 상태를 기본으로 둔다.
     user: {
       findUniqueOrThrow: jest
@@ -171,6 +178,7 @@ function createWorker(remintAfterMinutes = 30, maxAttempts = 3): Mocks {
     findMany,
     update,
     executeRaw,
+    notificationCreate,
   };
 }
 
@@ -501,6 +509,84 @@ describe('ChargeMintWorker — 실패를 원장에 남기는 방식', () => {
       sent: 0,
       failed: 0,
       blocked: false,
+    });
+  });
+});
+
+/**
+ * 충전 실패 알림 적재 (S15P21A503-872).
+ *
+ * 충전 실패는 **사용자가 알 길이 없는 유일한 실패**다 — 결제까지 끝난 뒤 이 워커가
+ * 백그라운드에서 뒤늦게 접는다. 사용자는 "결제 완료" 를 보고 나갔는데 포인트가 영영
+ * 들어오지 않고, `failReason` 은 `REFUND_REQUIRED:` 로 시작한다(= 사람이 환불해야 한다).
+ *
+ * 🔴 **이 describe 의 핵심은 "부른다" 가 아니라 "안 부른다" 다.** 결과 불명 경로는 `PAID`
+ * 로 남아 다음 틱이 다시 보내는 **정상 동작**이라, 거기에 알림이 새면 결국 성공할 충전에
+ * 실패 알림이 간다. 목이 아니면 그것을 증명할 수 없다.
+ */
+describe('ChargeMintWorker — 충전 실패 알림 (S15P21A503-872)', () => {
+  it('확실한 실패에 CHARGE_FAILED 를 그 줄 앞으로 한 번 남긴다', async () => {
+    const { worker, adminTx, findMany, notificationCreate } = createWorker();
+    onlyUnsigned(findMany, [unsigned(1n)]);
+    adminTx.failNextSign('REVERTED');
+
+    await worker.runOnce();
+
+    expect(notificationCreate).toHaveBeenCalledTimes(1);
+    // `targetId` 는 `point_transactions.id` 다 — 읽는 쪽(-876)이 `type` 으로 조인할 표를
+    // 고른다. `userId` 는 상태 전이 UPDATE 가 돌려준 값이라 조회를 늘리지 않는다.
+    expect(notificationCreate).toHaveBeenCalledWith({
+      data: { userId: 7n, type: 'CHARGE_FAILED', targetId: 1n },
+    });
+  });
+
+  // 🔴 정책 §5-1 ③ — 타임아웃은 실패의 증거가 아니다. 이 줄은 `PAID` 로 남아 다음 틱이
+  // 같은 서명본을 다시 보내고, 늦게 채굴되면 그대로 `COMPLETED` 가 된다.
+  it('결과 불명에는 남기지 않는다 — 아직 실패가 아니다', async () => {
+    const { worker, adminTx, findMany, notificationCreate } = createWorker();
+    onlyUnsigned(findMany, [unsigned(1n)]);
+    adminTx.failBroadcast('CHAIN_UNREACHABLE');
+
+    await worker.runOnce();
+
+    expect(notificationCreate).not.toHaveBeenCalled();
+  });
+
+  // S15P21A503-442 — 노드 다운·레이트리밋이 여기로 온다. `FAIL_LEDGER_ON` 밖이라
+  // 상태가 그대로이고, 상태가 안 바뀌었으면 알릴 실패도 없다.
+  it('UNKNOWN 에도 남기지 않는다 — 허용목록 밖은 전부 안전 경로다', async () => {
+    const { worker, adminTx, findMany, notificationCreate } = createWorker();
+    onlyUnsigned(findMany, [unsigned(1n)]);
+    adminTx.failBroadcast('UNKNOWN');
+
+    await worker.runOnce();
+
+    expect(notificationCreate).not.toHaveBeenCalled();
+  });
+
+  it('정상 전송에는 남기지 않는다', async () => {
+    const { worker, findMany, notificationCreate } = createWorker();
+    onlyUnsigned(findMany, [unsigned(1n)]);
+
+    const result = await worker.runOnce();
+
+    expect(result.sent).toBe(1);
+    expect(notificationCreate).not.toHaveBeenCalled();
+  });
+
+  // 한 틱이 여러 줄을 돈다. 실패한 줄에만 붙는지를 본다 — `failNextSign` 은 한 번만
+  // 터지므로 둘째 줄은 정상 전송된다.
+  it('한 틱에 실패와 성공이 섞이면 실패한 줄에만 남는다', async () => {
+    const { worker, adminTx, findMany, notificationCreate } = createWorker();
+    onlyUnsigned(findMany, [unsigned(1n), unsigned(2n)]);
+    adminTx.failNextSign('REVERTED');
+
+    const result = await worker.runOnce();
+
+    expect(result).toMatchObject({ sent: 1, failed: 1 });
+    expect(notificationCreate).toHaveBeenCalledTimes(1);
+    expect(notificationCreate).toHaveBeenCalledWith({
+      data: { userId: 7n, type: 'CHARGE_FAILED', targetId: 1n },
     });
   });
 });

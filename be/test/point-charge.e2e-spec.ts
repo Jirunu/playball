@@ -472,6 +472,11 @@ describe('포인트 충전 (e2e)', () => {
       });
       expect(await balanceOf()).toBe(AMOUNT);
       expect(confirmed.softGranted).toBe(0n);
+
+      // 🔴 완료 기준 후반부 — *"`COMPLETED` 로 끝난 건에는 남지 않는다"*
+      // (S15P21A503-872). 실패 알림은 실패한 줄에만 붙는다. 성공 경로에 새면 알림함이
+      // 거짓말을 하고, 사용자가 들어오지도 않은 문제로 문의하게 된다.
+      expect(await prisma.notification.count({ where: { userId } })).toBe(0);
     });
 
     it('금액이 다르면 붙지 않는다 — Hard 도 안 는다', async () => {
