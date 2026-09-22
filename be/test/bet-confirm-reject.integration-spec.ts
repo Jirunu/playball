@@ -246,6 +246,14 @@ describe('베팅 확정·거절 (통합)', () => {
   const betRow = () =>
     prisma.bet.findFirstOrThrow({ where: { userId, nonce: NONCE } });
 
+  /**
+   * 이 사용자 앞으로 남은 알림 전부 (S15P21A503-871).
+   *
+   * 따로 지우지 않는다 — `cleanUp` 이 사용자를 지우면 `onDelete: Cascade` 로 함께 사라진다.
+   */
+  const notificationsOf = () =>
+    prisma.notification.findMany({ where: { userId } });
+
   // 접수가 차감이 아니라 예약이 됐으므로(S15P21A503-355) 단일 칸을 읽을 수 없다.
   const balanceOf = async () =>
     availableForBet(
@@ -380,6 +388,20 @@ describe('베팅 확정·거절 (통합)', () => {
       expect(user.hardReserved).toBe(0n);
       // 🔴 잔액은 움직이지 않는다. 전송된 적이 없어 토큰이 나간 적도 없다.
       expect(user.hardBalance).toBe(BALANCE_AFTER_DEDUCTION + AMOUNT);
+    });
+
+    // 완료 기준 전반부 — *"거절이 발생하면 베팅한 사용자 앞으로 알림 한 줄이 남는다"*
+    // (S15P21A503-871).
+    it('베팅한 사용자 앞으로 알림 한 줄이 남는다', async () => {
+      const rows = await notificationsOf();
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.type).toBe('BET_REJECTED');
+      // `targetId` 는 `bets.id` 다. 사유는 여기 싣지 않고 이 id 로 조인해서 읽는다 —
+      // `bets.failReason` 에 이미 `INSUFFICIENT_BALANCE` 가 들어 있다.
+      expect(rows[0]?.targetId).toBe((await betRow()).id);
+      // 안 읽음으로 시작한다.
+      expect(rows[0]?.readAt).toBeNull();
     });
   });
 
@@ -544,6 +566,27 @@ describe('베팅 확정·거절 (통합)', () => {
       );
 
       expect(await balanceOf()).toBe(BALANCE_AFTER_DEDUCTION + AMOUNT);
+    });
+
+    // 완료 기준 후반부 — *"같은 로그를 재처리해도 중복되지 않는다"* (S15P21A503-871).
+    //
+    // `appendNotification` 은 중복을 스스로 막지 않고 DB 에도 막을 제약이 없다. 잔액을
+    // 지켜 준 그 status 게이트가 알림도 함께 지킨다는 것을 본다.
+    it('replay 를 두 번 돌려도 알림은 한 줄이다', async () => {
+      expect(await notificationsOf()).toHaveLength(1);
+
+      await replay.run();
+      await replay.run();
+
+      expect(await notificationsOf()).toHaveLength(1);
+    });
+
+    it('핸들러를 직접 다시 불러도 알림이 늘지 않는다 — 게이트 단독', async () => {
+      await prisma.$transaction((tx) =>
+        handleBetRejected(tx, asChainEvent(rejected())),
+      );
+
+      expect(await notificationsOf()).toHaveLength(1);
     });
   });
 

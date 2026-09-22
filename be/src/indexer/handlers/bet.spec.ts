@@ -107,6 +107,8 @@ type Mocks = {
   betUpdate: jest.Mock;
   userUpdate: jest.Mock;
   execRaw: jest.Mock;
+  /** 거절 알림 적재 (S15P21A503-871). 게이트 밖에서 불리면 재처리 때 줄이 늘어난다. */
+  notificationCreate: jest.Mock;
   warn: jest.SpyInstance;
 };
 
@@ -139,9 +141,11 @@ function setUp(rows: ReturnType<typeof betRow>[] = [betRow()]): Mocks {
   const betUpdate = jest.fn().mockResolvedValue({});
   const userUpdate = jest.fn().mockResolvedValue({});
   const execRaw = jest.fn().mockResolvedValue(1);
+  const notificationCreate = jest.fn().mockResolvedValue({});
 
   const tx = {
     $executeRaw: execRaw,
+    notification: { create: notificationCreate },
     bet: {
       findMany,
       update: betUpdate,
@@ -160,7 +164,15 @@ function setUp(rows: ReturnType<typeof betRow>[] = [betRow()]): Mocks {
 
   const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
-  return { tx, findMany, betUpdate, userUpdate, execRaw, warn };
+  return {
+    tx,
+    findMany,
+    betUpdate,
+    userUpdate,
+    execRaw,
+    notificationCreate,
+    warn,
+  };
 }
 
 afterEach(() => {
@@ -457,6 +469,42 @@ describe('handleBetRejected', () => {
       await handleBetRejected(m.tx, rejectedEvent());
 
       expect(m.warn).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * 거절 알림 적재 (S15P21A503-871).
+   *
+   * 알림 줄이 실제로 남는지는 실 DB 가 봐야 하므로
+   * `test/bet-confirm-reject.integration-spec.ts` 가 맡는다. 여기서 보는 것은 **가드 밖으로
+   * 새지 않았는가** 하나다 — `appendNotification` 은 중복을 스스로 막지 않아서, 이 핸들러의
+   * 상태 게이트가 유일한 방어선이다. 그리고 *"안 불렀다"* 는 목으로만 증명된다.
+   */
+  describe('거절 알림 적재', () => {
+    it('거절한 사용자 앞으로 BET_REJECTED 를 남긴다', async () => {
+      const m = setUp();
+
+      await handleBetRejected(m.tx, rejectedEvent());
+
+      expect(m.notificationCreate).toHaveBeenCalledWith({
+        data: { userId: USER_ID, type: 'BET_REJECTED', targetId: BET_ID },
+      });
+    });
+
+    it('🔴 이미 거절된 건을 재처리해도 줄이 늘지 않는다', async () => {
+      const m = setUp([betRow({ status: REJECTED })]);
+
+      await handleBetRejected(m.tx, rejectedEvent());
+
+      expect(m.notificationCreate).not.toHaveBeenCalled();
+    });
+
+    it('🔴 확정된 건에 거절 로그가 와도 남기지 않는다', async () => {
+      const m = setUp([betRow({ status: CONFIRMED, chainId: CHAIN_ID })]);
+
+      await handleBetRejected(m.tx, rejectedEvent());
+
+      expect(m.notificationCreate).not.toHaveBeenCalled();
     });
   });
 

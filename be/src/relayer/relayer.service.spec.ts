@@ -94,6 +94,10 @@ interface FakePrisma {
   };
   /** 예약 해제가 쓰는 raw 문장. 문장 자체는 통합 스펙이 본다. */
   $executeRaw: jest.Mock;
+  /** 만료 거절 알림 적재 (S15P21A503-871). */
+  notification: {
+    create: jest.Mock;
+  };
   txBatch: {
     create: jest.Mock;
     update: jest.Mock;
@@ -118,6 +122,7 @@ describe('RelayerService', () => {
   const mockBetCount = jest.fn();
   const mockUserFindUniqueOrThrow = jest.fn();
   const mockExecuteRaw = jest.fn();
+  const mockNotificationCreate = jest.fn();
   const mockTxBatchCreate = jest.fn();
   const mockTxBatchUpdate = jest.fn();
   const mockTxBatchFindMany = jest.fn();
@@ -163,6 +168,7 @@ describe('RelayerService', () => {
         findUniqueOrThrow: mockUserFindUniqueOrThrow,
       },
       $executeRaw: mockExecuteRaw,
+      notification: { create: mockNotificationCreate },
       txBatch: {
         create: mockTxBatchCreate,
         update: mockTxBatchUpdate,
@@ -191,6 +197,7 @@ describe('RelayerService', () => {
       hardReserved: 0n,
     });
     mockExecuteRaw.mockReset().mockResolvedValue(1);
+    mockNotificationCreate.mockReset().mockResolvedValue({});
     mockTxBatchCreate
       .mockReset()
       .mockResolvedValue({ id: 1n, status: 'BUILDING' });
@@ -473,6 +480,72 @@ describe('RelayerService', () => {
         data: { reservedSoft: 0n, reservedHard: 0n },
       });
       expect(mockUserUpdate).not.toHaveBeenCalled();
+    });
+
+    /**
+     * 만료 거절 알림 적재 (S15P21A503-871).
+     *
+     * 줄이 실제로 남는지는 `test/relayer.integration-spec.ts` 가 본다. 여기서 보는 것은
+     * **`updateMany` 가 실제로 바꾼 건에만 붙었는가** 다. `appendNotification` 은 중복을
+     * 스스로 막지 않으므로, 조건부 `updateMany` 의 `count > 0` 이 유일한 방어선이다 —
+     * 그리고 *"안 불렀다"* 는 목으로만 증명된다.
+     */
+    it('만료 거절한 사용자 앞으로 BET_REJECTED 를 남긴다', async () => {
+      const now = new Date('2026-09-03T12:00:00.000Z');
+
+      mockBetFindMany
+        .mockResolvedValueOnce([
+          {
+            id: 101n,
+            userId: 42n,
+            amount: 500n,
+            deadline: new Date('2026-09-03T12:00:05.000Z'),
+            status: 'QUEUED',
+            walletAddress: '0x1111111111111111111111111111111111111111',
+            nonce: '7',
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+      mockBetUpdateMany.mockResolvedValue({ count: 1 });
+
+      await service.processBatches(now);
+
+      expect(mockNotificationCreate).toHaveBeenCalledWith({
+        data: { userId: 42n, type: 'BET_REJECTED', targetId: 101n },
+      });
+    });
+
+    it('🔴 갱신이 0건이면(재활용·중복 처리) 알림을 남기지 않는다', async () => {
+      // 재활용(S15P21A503-315)이 같은 행을 `QUEUED` 로 되살리며 `deadline` 을 먼 미래로
+      // 덮으면 조건부 `updateMany` 가 `count: 0` 을 돌려준다. 그 건은 거절되지 않았으므로
+      // 알림도 없어야 한다 — 남기면 멀쩡한 베팅에 "거절됨" 이 뜬다.
+      const now = new Date('2026-09-03T12:00:00.000Z');
+
+      mockBetFindMany
+        .mockResolvedValueOnce([
+          {
+            id: 101n,
+            userId: 42n,
+            amount: 500n,
+            deadline: new Date('2026-09-03T12:00:05.000Z'),
+            status: 'QUEUED',
+            walletAddress: '0x1111111111111111111111111111111111111111',
+            nonce: '7',
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockBettingEventFindMany.mockResolvedValueOnce([]);
+      mockTxBatchFindMany.mockResolvedValueOnce([]);
+      mockBetUpdateMany.mockResolvedValue({ count: 0 });
+
+      const result = await service.processBatches(now);
+
+      expect(result.expiredCount).toBe(0);
+      expect(mockNotificationCreate).not.toHaveBeenCalled();
     });
 
     it('만료 기준선이 정확히 now + margin 이고 경계를 포함한다', async () => {
