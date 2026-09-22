@@ -47,6 +47,8 @@ function row(id: bigint, type: NotificationType, targetId: bigint) {
 type Mocks = {
   findMany: jest.Mock;
   count: jest.Mock;
+  updateMany: jest.Mock;
+  findFirst: jest.Mock;
   betFindMany: jest.Mock;
   eventFindMany: jest.Mock;
 };
@@ -55,12 +57,19 @@ function build(): { service: NotificationsService; mocks: Mocks } {
   const mocks: Mocks = {
     findMany: jest.fn().mockResolvedValue([]),
     count: jest.fn().mockResolvedValue(0),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    findFirst: jest.fn().mockResolvedValue(null),
     betFindMany: jest.fn().mockResolvedValue([]),
     eventFindMany: jest.fn().mockResolvedValue([]),
   };
 
   const prisma = {
-    notification: { findMany: mocks.findMany, count: mocks.count },
+    notification: {
+      findMany: mocks.findMany,
+      count: mocks.count,
+      updateMany: mocks.updateMany,
+      findFirst: mocks.findFirst,
+    },
     bet: { findMany: mocks.betFindMany },
     bettingEvent: { findMany: mocks.eventFindMany },
   } as unknown as PrismaService;
@@ -388,5 +397,121 @@ describe('NotificationsService', () => {
     await expect(
       service.listMyNotifications(viewer(), { after: '1', before: '2' }),
     ).rejects.toBeInstanceOf(AppException);
+  });
+
+  /**
+   * 읽음 처리 (S15P21A503-877).
+   *
+   * 완료 기준 두 문장이 각각 **쿼리 한 조각**에 걸려 있다. 목 Prisma 로는 `where` 가 실제로
+   * 거르는 것을 볼 수 없으므로, 여기서는 **그 조각을 빠뜨리지 않았는지**를 본다.
+   *
+   * | 완료 기준 | 걸린 조각 |
+   * |---|---|
+   * | 남의 알림은 바꾸지 못한다 | `where.userId` |
+   * | 다시 호출해도 결과가 같다 | `where.readAt: null` |
+   *
+   * 실제로 남의 알림이 안 바뀌는지·시각이 안 덮이는지는
+   * `be/test/notification-mark-read.e2e-spec.ts` 가 실 DB 로 본다.
+   */
+  describe('markAsRead (S15P21A503-877)', () => {
+    const READ_AT = new Date('2026-09-22T06:00:00.000Z');
+
+    /** 읽음 처리 뒤 다시 읽은 행. `rowSelect` 모양이다. */
+    function readRow(id = 1025n) {
+      return { ...row(id, 'CHARGE_FAILED', 3n), readAt: READ_AT };
+    }
+
+    it('🔴 갱신 조건에 userId 와 readAt: null 이 함께 들어간다', async () => {
+      const { service, mocks } = build();
+      mocks.findFirst.mockResolvedValue(readRow());
+
+      await service.markAsRead(viewer(), 1025n);
+
+      const [args] = mocks.updateMany.mock.calls[0] as [
+        { where: Record<string, unknown>; data: { readAt: Date } },
+      ];
+      // userId 가 빠지면 남의 알림이 바뀌고, readAt 이 빠지면 읽은 시각이 덮인다.
+      expect(args.where).toEqual({ id: 1025n, userId: USER_ID, readAt: null });
+      expect(args.data.readAt).toBeInstanceOf(Date);
+    });
+
+    it('🔴 다시 읽는 조회도 내 알림으로 한정한다 — 남의 줄을 응답에 실으면 안 된다', async () => {
+      const { service, mocks } = build();
+      mocks.findFirst.mockResolvedValue(readRow());
+
+      await service.markAsRead(viewer(), 1025n);
+
+      const [args] = mocks.findFirst.mock.calls[0] as [
+        { where: Record<string, unknown> },
+      ];
+      expect(args.where).toEqual({ id: 1025n, userId: USER_ID });
+    });
+
+    it('목록 항목과 같은 모양을 돌려준다 — 화면이 그 줄을 갈아 끼운다', async () => {
+      const { service, mocks } = build();
+      mocks.findFirst.mockResolvedValue(readRow());
+
+      const item = await service.markAsRead(viewer(), 1025n);
+
+      expect(item).toEqual({
+        id: '1025',
+        type: 'CHARGE_FAILED',
+        targetId: '3',
+        targetTitle: null,
+        targetDate: null,
+        readAt: READ_AT.toISOString(),
+        createdAt: '2026-09-22T05:00:00.000Z',
+      });
+    });
+
+    it('대상이 있는 종류는 targetTitle · targetDate 도 채워서 돌려준다', async () => {
+      const { service, mocks } = build();
+      const START = new Date('2026-09-23T09:30:00.000Z');
+      mocks.findFirst.mockResolvedValue({
+        ...row(30n, 'EVENT_CANCELLED', 7n),
+        readAt: READ_AT,
+      });
+      mocks.eventFindMany.mockResolvedValue([
+        { id: 7n, title: 'KIA vs 두산', startsAt: START },
+      ]);
+
+      const item = await service.markAsRead(viewer(), 30n);
+
+      expect(item).toMatchObject({
+        targetTitle: 'KIA vs 두산',
+        targetDate: START.toISOString(),
+      });
+    });
+
+    it('🔴 이미 읽은 알림은 0건 갱신이어도 성공이고 처음 읽은 시각이 온다', async () => {
+      const { service, mocks } = build();
+      mocks.updateMany.mockResolvedValue({ count: 0 }); // readAt 이 이미 차 있었다
+      mocks.findFirst.mockResolvedValue(readRow());
+
+      const item = await service.markAsRead(viewer(), 1025n);
+
+      // 갱신 건수로 분기하지 않는다 — 0건이라고 404 가 되면 두 번째 호출이 실패한다.
+      expect(item.readAt).toBe(READ_AT.toISOString());
+    });
+
+    it('남의 알림이거나 없으면 404 NOT_FOUND 다 — 둘이 구별되지 않는다', async () => {
+      const { service, mocks } = build();
+      mocks.updateMany.mockResolvedValue({ count: 0 });
+      mocks.findFirst.mockResolvedValue(null);
+
+      await expect(service.markAsRead(viewer(), 999n)).rejects.toMatchObject({
+        code: ERROR_CODES.NOT_FOUND,
+        status: HttpStatus.NOT_FOUND,
+      });
+    });
+
+    it('AppException 으로 던진다 — 전역 필터가 봉투로 바꾸는 타입이다', async () => {
+      const { service, mocks } = build();
+      mocks.findFirst.mockResolvedValue(null);
+
+      await expect(service.markAsRead(viewer(), 999n)).rejects.toBeInstanceOf(
+        AppException,
+      );
+    });
   });
 });

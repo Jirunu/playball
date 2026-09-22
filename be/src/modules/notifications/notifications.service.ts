@@ -1,6 +1,7 @@
 /**
  * @file notifications.service.ts
- * @description 내 알림 조회. 종류별로 갈리는 대상 표를 묶어서 조회해 이름·날짜를 붙인다.
+ * @description 내 알림 조회와 읽음 처리. 조회는 종류별로 갈리는 대상 표를 묶어서 읽어
+ * 이름·날짜를 붙이고, 읽음 처리는 조건부 갱신 한 문장으로 소유권과 멱등을 함께 지킨다.
  */
 
 import { HttpStatus, Injectable } from '@nestjs/common';
@@ -31,7 +32,7 @@ type NotificationRow = {
 type TargetContext = { title: string; startsAt: Date };
 
 /**
- * 알림 서비스 (S15P21A503-876).
+ * 알림 서비스 (S15P21A503-876 조회 · -877 읽음 처리).
  *
  * ## 이 모듈과 `src/notifications/` 는 다른 것이다
  *
@@ -124,6 +125,67 @@ export class NotificationsService {
   }
 
   /**
+   * 알림 하나를 읽음으로 바꾼다 (S15P21A503-877).
+   *
+   * 🔴 **조건부 갱신 한 문장이 완료 기준 두 개를 동시에 지킨다.**
+   *
+   * ```
+   * where: { id, userId, readAt: null }
+   *              └ 남의 것을 못 바꾼다   └ 읽은 시각을 못 덮어쓴다
+   * ```
+   *
+   * - `userId` 가 `where` 에 있어서 **조회 후 검사(TOCTOU)가 아니다.** 검사와 갱신 사이에
+   *   남이 끼어들 틈이 없다.
+   * - `readAt: null` 조건이 **두 번째 호출을 0건 갱신으로 만든다.** 무조건 `now()` 를
+   *   쓰면 부를 때마다 읽은 시각이 갱신돼 *"다시 호출해도 결과가 같다"* 가 깨진다.
+   *
+   * 🔴 **남의 알림·없는 알림을 한 답(404)으로 합친다.** 댓글 삭제는 *"있는데 남의 것"* 을
+   * 403 으로 가르지만 거기선 그 댓글이 이미 화면에 보인다. 알림은 절대 남에게 보이지 않고
+   * id 가 전역 연속 정수(`BIGSERIAL`)라, 403/404 가 갈리면 번호를 훑는 것만으로 **남의
+   * 알림이 언제 몇 건 생겼는지** 추정할 수 있다. `SelfOnlyGuard` 가 존재하지 않는 계정도
+   * 같은 403 으로 답하는 것과 같은 판단이다.
+   *
+   * 🔴 **갱신 건수로 분기하지 않는다.** 0건은 *"이미 읽었다"* 와 *"내 것이 아니다"* 를
+   * 둘 다 뜻하는데, 어차피 응답에 실을 줄을 다시 읽어야 한다(`updateMany` 는 갱신된 행을
+   * 돌려주지 않는다). 그 조회 결과가 없으면 404, 있으면 성공이라 **건수는 볼 일이 없다.**
+   *
+   * 응답이 `PATCH /users/{userId}` 와 같이 **수정된 리소스 그 자체**인 것은
+   * `api_convention` §2 다 — *"`PATCH` 는 200 이고 204 를 쓰지 않는다. 수정된 리소스를
+   * 그대로 돌려준다."* 목록의 한 줄과 **같은 모양**이라 화면이 그 줄을 그대로 갈아 끼울 수
+   * 있다.
+   *
+   * @param user 요청자 (세션)
+   * @param notificationId 읽음으로 바꿀 알림 ID
+   * @returns `readAt` 이 채워진 그 알림 1건. 목록 항목과 같은 모양이다
+   * @throws {AppException} 404 `NOT_FOUND` — 없거나 내 알림이 아니다
+   */
+  async markAsRead(
+    user: AuthenticatedUser,
+    notificationId: bigint,
+  ): Promise<MyNotificationItemDto> {
+    const userId = BigInt(user.userId);
+
+    await this.prisma.notification.updateMany({
+      where: { id: notificationId, userId, readAt: null },
+      data: { readAt: new Date() },
+    });
+
+    const row = await this.prisma.notification.findFirst({
+      where: { id: notificationId, userId },
+      select: this.rowSelect,
+    });
+    if (row === null) {
+      throw new AppException(
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        '알림을 찾을 수 없습니다.',
+      );
+    }
+
+    return this.toItem(row, await this.loadTargetContexts([row]));
+  }
+
+  /**
    * 폴링 — `after` 보다 새 알림.
    *
    * `hasMore` 를 싣지 않는다. 과거 방향 정보라 폴링과 무관하다.
@@ -202,20 +264,35 @@ export class NotificationsService {
   ): Promise<MyNotificationItemDto[]> {
     const contexts = await this.loadTargetContexts(rows);
 
-    return rows.map((row) => {
-      const context = contexts.get(this.contextKey(row.type, row.targetId));
-      return {
-        id: row.id.toString(),
-        type: row.type as NotificationType,
-        targetId: row.targetId.toString(),
-        // 대상이 없는 종류이거나 가리키는 행이 지워졌으면 둘 다 `null` 이다.
-        // 두 경우를 구분하지 않는다 — 화면이 할 일이 같다.
-        targetTitle: context?.title ?? null,
-        targetDate: context?.startsAt.toISOString() ?? null,
-        readAt: row.readAt?.toISOString() ?? null,
-        createdAt: row.createdAt.toISOString(),
-      };
-    });
+    return rows.map((row) => this.toItem(row, contexts));
+  }
+
+  /**
+   * 알림 행 하나를 응답 항목으로 바꾼다.
+   *
+   * 목록(`toItems`)과 읽음 처리(`markAsRead`)가 **같은 모양을 내보내야 해서** 한 곳에 둔다 —
+   * 화면이 읽음 응답으로 목록의 그 줄을 그대로 갈아 끼우기 때문이다.
+   *
+   * @param row 알림 행
+   * @param contexts 그 묶음의 대상 맥락. 이 행의 것이 없어도 된다
+   * @returns 응답 항목 1건
+   */
+  private toItem(
+    row: NotificationRow,
+    contexts: Map<string, TargetContext>,
+  ): MyNotificationItemDto {
+    const context = contexts.get(this.contextKey(row.type, row.targetId));
+    return {
+      id: row.id.toString(),
+      type: row.type as NotificationType,
+      targetId: row.targetId.toString(),
+      // 대상이 없는 종류이거나 가리키는 행이 지워졌으면 둘 다 `null` 이다.
+      // 두 경우를 구분하지 않는다 — 화면이 할 일이 같다.
+      targetTitle: context?.title ?? null,
+      targetDate: context?.startsAt.toISOString() ?? null,
+      readAt: row.readAt?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
+    };
   }
 
   /**
