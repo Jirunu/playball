@@ -11,6 +11,13 @@ export const ROUTE_PATHS = {
   signup: '/signup',
   me: ME,
   myBets: `${ME}/bets`,
+  /**
+   * 내 응모 내역 (S15P21A503-857). `myBets` 와 짝이다.
+   *
+   * ⚠️ **서버 경로는 `/users/{id}/entries` 다.** 화면 경로를 `raffles` 로 두는 것은 사용자가
+   * 읽는 말이기 때문이고, 목록(`/raffles`)과 같은 낱말을 쓰는 편이 `entries` 보다 낫다.
+   */
+  myRaffles: `${ME}/raffles`,
   // 수령은 참가 내역 하위다. 내 참가 내역에서 눌러 들어온다 (S15P21A503-337·-339).
   claim: `${ME}/bets/:eventId/claim`,
   charge: '/charge',

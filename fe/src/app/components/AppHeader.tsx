@@ -514,6 +514,16 @@ export default function AppHeader() {
             <Link className={NAV_LINK} to={ROUTE_PATHS.myBets}>
               내 베팅
             </Link>
+            {/*
+              내 응모(S15P21A503-857)를 그 오른쪽에 둔다. 베팅과 응모는 이 서비스에서
+              **나란한 두 참여 방식**이고, 각자의 "내가 한 것" 이 헤더에서도 나란해야 한다.
+
+              ⚠️ 이 줄이 하나 늘면서 위 `flex-wrap` 주석(S15P21A503-661)의 자리가 다시
+              좁아진다. 375px 에서 항목이 세로로 쥐어짜이지 않는지 확인했다.
+            */}
+            <Link className={NAV_LINK} to={ROUTE_PATHS.myRaffles}>
+              내 응모
+            </Link>
             {/* S15P21A503-130 이 헤더 충돌을 피해 미뤄 둔 링크다. 지금 진입점이 홈 카드뿐이라
                 관리자 화면에서 내 정보로 가려면 홈을 거쳐야 했다. */}
             <Link className={NAV_LINK} to={ROUTE_PATHS.me}>
