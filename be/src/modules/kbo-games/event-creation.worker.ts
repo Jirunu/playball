@@ -119,6 +119,20 @@ export class EventCreationWorker {
    * @param now 판정 기준 시각. 테스트가 주입한다
    */
   async runOnce(now: Date = new Date()): Promise<EventCreationResult> {
+    // 🔴 **아래 네 조건은 `event-creation.rules.ts` 의 `assessCreation` 과 같은 규칙이다**
+    //    (S15P21A503-862). 여기는 필터(SQL)로, 저기는 경기별 판정(사유를 말해야 해서)으로
+    //    적혀 있을 뿐이다. **한쪽만 고치면 둘이 어긋난다** — 로봇은 만드는데 관리자 API 는
+    //    거절하는(또는 그 반대) 상태가 된다.
+    //
+    //    ⚠️ 상수(`EVENT_CLOSE_LEAD_MS` 등) 값만 바꾸는 것은 안전하다. 양쪽이 같은 상수를
+    //    쓴다. **위험한 것은 조건을 더하거나 빼거나 성격을 바꾸는 것**이다.
+    //
+    //    생성 리드타임(`EVENT_CREATION_LEAD_MS`)만은 **여기에만 있는 것이 맞다** —
+    //    관리자 경로가 그것을 면제하는 것이 862 의 전부다.
+    //
+    //    어긋남은 `be/test/admin-kbo-games.e2e-spec.ts` 의 드리프트 검사가 잡는데,
+    //    **CI 는 e2e 를 돌리지 않는다**(`run-ci.sh` 는 단위 테스트만 부른다). 즉 이 주석이
+    //    실질적인 첫 방어선이다.
     const games = await this.prisma.kboGame.findMany({
       where: {
         // 완료 기준 — 취소된 경기는 건너뛴다. `FINISHED` 는 아래 시각 조건이 함께 막는다.
