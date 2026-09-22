@@ -38,6 +38,21 @@ export const ERROR_CODES = {
   USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
   /** 이미 사용 중인 닉네임 */
   USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
+  /**
+   * 아이디·닉네임에 사용 금지어가 들어 있음 (400). S15P21A503-861.
+   *
+   * 운영 주체 사칭어(`admin09` · `관리자1`)와 욕설을 **한 코드로** 답한다. 화면이 할 일이
+   * *"그 칸으로 돌아가 고쳐라"* 로 같아서 가를 실익이 없다 — 무엇에 걸렸는지는 `message` 가
+   * 말한다. 판정은 `common/moderation/restricted-name.ts` 한 곳이다.
+   *
+   * 🔴 `VALIDATION_FAILED` 와 갈라 둔다. 길이 위반과 달리 **사용자가 무엇을 고쳐야 할지
+   * 모르는 거절**이라 화면이 입력을 지우면 안 된다 — `COMMENT_PROFANITY_DETECTED` 를 가른
+   * 이유와 같다.
+   *
+   * ⚠️ **중복확인(`GET /auth/availability`)에서는 이 코드가 안 나온다.** 그쪽은 200 에
+   * `available: false` 다 — 응답이 이유를 실을 자리가 없어 "이미 사용 중" 과 합쳐진다.
+   */
+  USER_NAME_NOT_ALLOWED: 'USER_NAME_NOT_ALLOWED',
   /** 이미 다른 계정에 바인딩된 지갑 주소 */
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',
   /** 만료되었거나 형식이 올바르지 않은 지갑 챌린지 논스 */

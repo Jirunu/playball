@@ -11,6 +11,10 @@ import { randomBytes } from 'node:crypto';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
+import {
+  assertNameAllowed,
+  isNameAllowed,
+} from '../../common/moderation/restricted-name';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
@@ -110,13 +114,23 @@ export class AuthService {
   ) {}
 
   /**
-   * 아이디 또는 닉네임의 사용 가능 여부(중복 여부)를 확인한다.
+   * 아이디 또는 닉네임의 사용 가능 여부를 확인한다.
+   *
+   * 🔴 **"중복인가" 만 보지 않는다** (S15P21A503-861). 사용 금지어도 `false` 다 — 응답이
+   * `{ available }` 뿐이라 이유를 실을 자리가 없고, 화면은 둘을 "이미 사용 중" 한 문구로
+   * 그린다. **문구는 부정확하지만 막히기는 막힌다** — 가입 화면이 이 확인의 통과를 제출
+   * 조건으로 강제하므로(`SignupInformationStep.tsx`), 사용자는 정보 입력 단계에 머문 채
+   * 고칠 수 있다. 이유를 실으려면 응답에 칸을 늘려야 하고 그건 FE 와 짝으로 가야 한다.
+   *
+   * 금지어를 **DB 조회보다 먼저** 본다. 어차피 거절할 값이라 질의를 돌릴 이유가 없다.
    *
    * @param field 확인할 대상 필드 ('loginId' | 'nickname')
    * @param value 확인할 값 (대소문자 보존)
-   * @returns 사용 가능(미중복) 여부
+   * @returns 사용 가능 여부. 중복이거나 금지어면 `false`
    */
   async isAvailable(field: AvailabilityField, value: string): Promise<boolean> {
+    if (!isNameAllowed(value)) return false;
+
     const found =
       field === 'loginId'
         ? await this.prisma.user.findUnique({
@@ -154,10 +168,21 @@ export class AuthService {
    *
    * @param request 회원가입 요청 DTO
    * @returns 생성된 사용자 기본 정보
-   * @throws {AppException} 400 논스 만료 또는 서명 불일치
+   * @throws {AppException} 400 사용 금지어, 논스 만료 또는 서명 불일치
    * @throws {AppException} 409 아이디/닉네임/지갑 주소 중복
    */
   async signUp(request: SignUpRequestDto): Promise<SignUpResponseDto> {
+    /*
+      🔴 **서명 검증보다 먼저 본다** (S15P21A503-861). 입력 모양 거절이라 암호 연산을 돌릴
+      이유가 없고, 새는 정보도 없다 — 어떤 이름이 막히는지는 공개 엔드포인트인
+      `GET /auth/availability` 가 이미 알려 준다.
+
+      DTO 데코레이터로 두지 않은 이유는 댓글 클린봇과 같다. 길이 위반과 달리 **사용자가
+      무엇을 고쳐야 할지 모르는 거절**이라 `VALIDATION_FAILED` 와 코드가 갈려야 한다.
+    */
+    assertNameAllowed('아이디', request.loginId);
+    assertNameAllowed('닉네임', request.nickname);
+
     const verdict = verifyWalletChallenge(
       this.config.get('WALLET_CHALLENGE_SECRET', { infer: true }),
       request.walletAddress,
