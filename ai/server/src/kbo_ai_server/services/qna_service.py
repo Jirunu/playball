@@ -241,7 +241,7 @@ def _is_offtopic_bare_term_question(question: str) -> bool:
 # S15P21A503-784 - "탈삼진은?"/"WHIP은?"/"도루는?"처럼 주어 없이 용어(+조사)만
 # 덜렁 있는 짧은 후속 질문. `_BARE_TERM_QUESTION_RE`와 달리 "뭐야/무엇" 여부는
 # 안 본다(용어의 뜻이 아니라 선수/팀의 실제 값을 묻는 쪽이 이 패턴의 주 대상).
-_SHORT_FOLLOWUP_RE = re.compile(r"^[A-Za-z가-힣0-9]{1,12}\s*(?:이란|란)?\s*(?:이|가|은|는)?\s*\??$")
+_SHORT_FOLLOWUP_RE = re.compile(r"^([A-Za-z가-힣0-9]{1,12})\s*(?:이란|란)?\s*(?:이|가|은|는)?\s*\??$")
 
 
 def _expand_short_followup(question: str, history: list[tuple[str, str]]) -> str:
@@ -253,8 +253,20 @@ def _expand_short_followup(question: str, history: list[tuple[str, str]]) -> str
     확인됐다**(비결정적 - 같은 입력을 다시 돌리면 성공하기도 함, 순수 프롬프트
     지시로는 확률을 낮출 순 있어도 없앨 수는 없었음). LLM이 보는 [질문] 자체에
     이미 맥락을 합쳐서 보여주면, "이 질문에 선수 이름이 있는가"를 LLM이 판단할
-    필요 자체가 없어져서 더 결정적이다."""
-    if not history or not _SHORT_FOLLOWUP_RE.match(question):
+    필요 자체가 없어져서 더 결정적이다.
+
+    **스탯 용어(`_TERM_WHITELIST`)일 때만 합친다** (S15P21A503-886). 이 정규식은
+    "안치홍은?"처럼 사람 이름에도 매칭되는데, 그 경우까지 합치면 [질문]이
+    "서건창 요즘 잘 하나? 안치홍은?"처럼 두 질문이 합쳐진 문자열이 되어 LLM이
+    둘 다 답하려다 직전 답변을 통째로 반복해버리는 문제가 실측으로 확인됐다.
+    사람 이름은 그 자체로 주어가 명확해 애초에 합칠 필요가 없다."""
+    if not history:
+        return question
+    match = _SHORT_FOLLOWUP_RE.match(question)
+    if not match:
+        return question
+    term = _PARTICLE_SUFFIX_RE.sub("", match.group(1))
+    if term.lower() not in _TERM_WHITELIST:
         return question
     prev_question = history[-1][0]
     return f"{prev_question} {question}"

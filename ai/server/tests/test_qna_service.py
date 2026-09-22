@@ -254,6 +254,41 @@ def test_answer_question_uses_context_when_question_omits_subject(
     assert "막연하게 잡힌 무관한 근거" not in last_user_message
 
 
+def test_answer_question_does_not_merge_short_followup_with_player_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"페덱은?"처럼 사람 이름만 있는 짧은 후속 질문은 직전 질문("클레빈저
+    요즘 잘해?")과 합쳐지면 안 된다 - 합쳐지면 LLM이 두 질문으로 오인해 직전
+    답변을 반복해버리는 문제가 실측으로 확인됐다(S15P21A503-886). "탈삼진은?" 같은
+    스탯 용어 후속 질문(S15P21A503-784)과 달리, 사람 이름은 그 자체로 주어가
+    명확해 합칠 필요가 없다."""
+    monkeypatch.setattr(
+        qna_service, "retrieve_chunks", lambda question, k: [RagChunk(text="근거", distance=0.1, metadata={})]
+    )
+    session_id = "player-name-followup-session"
+    first_client = _FakeClient([_sufficient("클레빈저(NC)는 평균자책점 3.00입니다.")])
+    answer_question(
+        _sample_request(question="클레빈저 요즘 잘해?", session_id=session_id), client=first_client
+    )
+
+    captured: dict = {}
+
+    class _CapturingCompletions(_FakeCompletions):
+        def create(self, **kwargs: object) -> SimpleNamespace:
+            captured["messages"] = kwargs["messages"]
+            return super().create(**kwargs)
+
+    second_client = _FakeClient([_sufficient("페덱(삼성)은 평균자책점 2.93입니다.")])
+    second_client.chat.completions = _CapturingCompletions(
+        [_sufficient("페덱(삼성)은 평균자책점 2.93입니다.")]
+    )
+    answer_question(_sample_request(question="페덱은?", session_id=session_id), client=second_client)
+
+    last_user_message = captured["messages"][-1]["content"]
+    assert "[질문]\n페덱은?" in last_user_message
+    assert "클레빈저 요즘 잘해?" not in last_user_message
+
+
 def test_answer_question_remembers_session_context(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         qna_service,
