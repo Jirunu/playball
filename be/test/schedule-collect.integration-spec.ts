@@ -40,6 +40,10 @@ const TODAY_KST = new Date(Date.UTC(2026, 8, 11));
 /** KST 18:30 시작 */
 const STARTS_AT = new Date('2026-09-11T09:30:00.000Z');
 
+/** 수동 수집(S15P21A503-863)이 고를 수 있는 오늘 아닌 날짜 */
+const TOMORROW_KST = new Date(Date.UTC(2026, 8, 12));
+const TOMORROW_STARTS_AT = new Date('2026-09-12T09:30:00.000Z');
+
 /** 이 파일이 만들고 이 파일이 지우는 전용 팀명. 시드·다른 스펙과 겹치지 않게 둔다. */
 const AWAY_TEAM = 'e2e-schedule-away';
 const HOME_TEAM = 'e2e-schedule-home';
@@ -287,5 +291,67 @@ describe('경기 일정 수집 (통합)', () => {
     await expect(
       prisma.kboGame.count({ where: { awayTeam: `${AWAY_TEAM}-2` } }),
     ).resolves.toBe(1);
+  });
+
+  /**
+   * 수동 수집 (S15P21A503-863).
+   *
+   * 유닛 스펙은 *"시킨 날짜로 AI 를 부르는가"* 까지 본다. **여기서만 보이는 것은 그 날짜로
+   * 실제 행이 앉는가** — `gameDate` 가 `@db.Date` 라 UTC 자정 값이 그대로 들어가야 하고,
+   * 오늘이 아닌 날짜로도 유니크 키가 제 몫을 하는지는 DB 가 있어야 확인된다.
+   */
+  describe('수동 수집 — collectFor', () => {
+    function findTomorrow() {
+      return prisma.kboGame.findUnique({
+        where: {
+          gameDate_awayTeam_homeTeam: {
+            gameDate: TOMORROW_KST,
+            awayTeam: AWAY_TEAM,
+            homeTeam: HOME_TEAM,
+          },
+        },
+      });
+    }
+
+    it('오늘이 아닌 날짜로도 그 날짜의 행이 앉는다', async () => {
+      ai.games = [game(TOMORROW_STARTS_AT, 'SCHEDULED')];
+
+      const result = await worker.collectFor(TOMORROW_KST);
+
+      expect(result).toEqual({ saved: 1, skipped: 0 });
+
+      const row = await findTomorrow();
+      expect(row?.gameDate).toEqual(TOMORROW_KST);
+      expect(row?.startsAt).toEqual(TOMORROW_STARTS_AT);
+      // 오늘 줄은 생기지 않았다 — 시킨 날짜만 건드린다.
+      await expect(findOne()).resolves.toBeNull();
+    });
+
+    it('같은 날짜로 두 번 불러도 한 줄이다 — 멱등', async () => {
+      ai.games = [game(TOMORROW_STARTS_AT, 'SCHEDULED')];
+
+      await worker.collectFor(TOMORROW_KST);
+      const second = await worker.collectFor(TOMORROW_KST);
+
+      // 관리자가 응답을 못 받고 다시 누르는 상황이다. 두 번째도 saved(UPDATE)다.
+      expect(second).toEqual({ saved: 1, skipped: 0 });
+      await expect(
+        prisma.kboGame.count({ where: { awayTeam: AWAY_TEAM } }),
+      ).resolves.toBe(1);
+    });
+
+    it('자동 경로가 같은 날짜를 다시 수집해도 덮어쓸 뿐이다', async () => {
+      // 내일 것을 미리 받아 뒀는데, 내일 06시 cron 이 같은 날을 다시 받는 경우다.
+      ai.games = [game(TOMORROW_STARTS_AT, 'SCHEDULED')];
+      await worker.collectFor(TOMORROW_KST);
+
+      ai.games = [game(TOMORROW_STARTS_AT, 'CANCELLED')];
+      await worker.collectFor(TOMORROW_KST);
+
+      expect((await findTomorrow())?.status).toBe('CANCELLED');
+      await expect(
+        prisma.kboGame.count({ where: { awayTeam: AWAY_TEAM } }),
+      ).resolves.toBe(1);
+    });
   });
 });

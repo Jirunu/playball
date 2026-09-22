@@ -14,7 +14,7 @@ import {
 } from '../../clients/ai/ai.port';
 import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { kstDateString, kstHour } from '../../common/time/kst';
+import { kstCalendarDate, kstHour } from '../../common/time/kst';
 import { SCHEDULE_COLLECT_HOUR_KST } from './kbo-games.constants';
 
 /** 한 번 실행한 결과. 스케줄러가 로그를 남길지 판단하는 데 쓴다. */
@@ -57,6 +57,20 @@ export interface ScheduleCollectResult {
  *
  * ⚠️ **바뀐 것은 몇 번 만에 포기하는가뿐이다.** 끝내 실패하면 여전히 그대로 throw 한다 —
  * 아래 `runOnce` 주석의 *"AI 호출이 하루 한 번뿐이라 실패하면 할 일이 없다"* 는 그대로다.
+ *
+ * ## 부르는 입구가 둘이다 (S15P21A503-863)
+ *
+ * | 입구 | 들어오는 자리 | 시각 게이트 | 날짜 |
+ * |---|---|---|---|
+ * | 스케줄러 (06시 cron · 부팅 보충) | `runOnce` | **지난다** | 오늘 |
+ * | 관리자 수동 수집 API | `collectFor` | **없다** | 요청이 정한다 |
+ *
+ * 게이트와 날짜 결정이 `runOnce` 에만 있고, 실제 수집은 `collectFor` 하나다. **수동 경로가
+ * 자동 경로와 같은 코드를 탄다** — 재시도·경고·저장 규칙이 전부 공유된다.
+ *
+ * ⚠️ **`isRunning` 중복 진입 차단은 스케줄러의 것이라 수동 경로에 적용되지 않는다.** 06시
+ * 회차와 수동 호출이 겹치면 같은 날짜를 동시에 upsert 하게 되는데, 같은 값을 쓰는 멱등
+ * 경로라 데이터는 깨지지 않는다. 최악은 유니크 충돌 한 번이다.
  */
 @Injectable()
 export class ScheduleCollectWorker {
@@ -90,7 +104,33 @@ export class ScheduleCollectWorker {
       return { saved: 0, skipped: 0 };
     }
 
-    const date = kstDateString(now);
+    return this.collectFor(kstCalendarDate(now));
+  }
+
+  /**
+   * 하루치를 수집한다 — **시각 게이트가 없다** (S15P21A503-863).
+   *
+   * `runOnce` 에서 갈라 나온 부분이다. 위가 *"지금 수집해도 되는 시각인가 · 어느 날인가"* 를
+   * 정하고, 여기는 **정해진 하루를 받아 실제로 수집한다.** 관리자 수동 수집 API 가 게이트를
+   * 지나지 않고 이쪽으로 바로 들어온다.
+   *
+   * ## 날짜를 문자열이 아니라 `Date` 로 받는 이유
+   *
+   * 수동 경로에는 `2026-02-31` 같은 값이 들어올 수 있는데 `new Date()` 는 **던지지 않고 3월로
+   * 굴러간다.** 그 검사는 `admin-kbo-games.service.ts` 의 `toCalendarDate` 가 하고, 그 함수가
+   * **검사하면서 `Date` 를 만들어 준다.** 여기가 문자열을 받으면 부르는 쪽이 검사만 하려고
+   * 그 함수를 부른 뒤 결과를 버려야 하는데, 🔴 **결과를 안 쓰는 줄은 지워도 오류가 안 나고
+   * 그러면 검사가 조용히 사라진다.** `Date` 를 받으면 값을 넘겨야 하므로 지울 수 없다.
+   *
+   * AI 가 쓰는 `YYYY-MM-DD` 는 아래에서 되만든다 — 문자열→`Date` 변환이 `toCalendarDate`
+   * 한 곳에만 남는다.
+   *
+   * @param gameDate 수집할 KST 달력일 (`@db.Date` 비교용 UTC 자정 값)
+   * @returns 넣거나 갱신한 수 · 건너뛴 수
+   * @throws {AiError} 일정 조회가 재시도까지 실패했다
+   */
+  async collectFor(gameDate: Date): Promise<ScheduleCollectResult> {
+    const date = gameDate.toISOString().slice(0, 10);
     // 휴식일은 games: [] 로 온다 — 실패가 아니다. 그대로 0건 결과가 된다.
     //
     // ⚠️ 재시도가 감싸는 것은 **AI 호출 하나뿐이다.** 아래의 중복 경고와 경기별 저장은
@@ -105,8 +145,6 @@ export class ScheduleCollectWorker {
             `(${error.message})`,
         ),
     );
-    // `@db.Date` 비교·저장용 UTC 자정 값. 문자열로 두 번 만들지 않으려고 여기서 한 번 만든다.
-    const gameDate = new Date(`${date}T00:00:00.000Z`);
 
     this.warnOnDuplicateKeys(schedule.games, date);
     this.warnOnUnknownTeams(schedule.games, date);

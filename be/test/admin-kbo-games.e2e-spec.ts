@@ -14,7 +14,7 @@ import { EventCreationWorker } from '../src/modules/kbo-games/event-creation.wor
 import { EVENT_CREATION_LEAD_MS } from '../src/modules/kbo-games/kbo-games.constants';
 
 /**
- * 관리자 경기 조회 · 이벤트 생성 (S15P21A503-862).
+ * 관리자 경기 조회 · 이벤트 생성 (S15P21A503-862) · 수동 일정 수집 (S15P21A503-863).
  *
  * ## 유닛으로는 확인할 수 없는 것
  *
@@ -28,7 +28,8 @@ import { EVENT_CREATION_LEAD_MS } from '../src/modules/kbo-games/kbo-games.const
  * 4. **경기당 이벤트 하나** — 실제 UNIQUE 가 지킨다. 목은 제약을 모른다
  * 5. **워커의 `where` 절과 판정 함수가 어긋나지 않는가** (아래 드리프트 검사)
  *
- * 체인은 `CHAIN_ADAPTER=mock`(`.env.test`)이라 실제로 나가지 않는다.
+ * 체인은 `CHAIN_ADAPTER=mock`(`.env.test`)이라 실제로 나가지 않는다. **AI 도 마찬가지로
+ * `AI_ADAPTER=fallback` 이라 빈 일정을 준다** — 수동 수집 블록이 `saved: 0` 만 보는 이유다.
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
  *
@@ -78,6 +79,17 @@ function asError(response: request.Response): ErrorBody {
 }
 function asGames(response: request.Response): GameItem[] {
   return (response.body as { data: { games: GameItem[] } }).data.games;
+}
+function asCollected(response: request.Response): {
+  date: string;
+  saved: number;
+  skipped: number;
+} {
+  return (
+    response.body as {
+      data: { date: string; saved: number; skipped: number };
+    }
+  ).data;
 }
 
 /** KST 달력 날짜를 `@db.Date` 용 UTC 자정으로. 프로덕션 헬퍼와 같은 계산이다. */
@@ -249,6 +261,15 @@ describe('관리자 경기 조회·이벤트 생성 (e2e)', () => {
     });
   }
 
+  /** 수동 일정 수집 (S15P21A503-863). `body` 를 생략하면 **아무것도 보내지 않는다.** */
+  function collect(token: string | undefined, body?: Record<string, unknown>) {
+    const call = request(app.getHttpServer()).post(`${PATH}/collections`);
+    const authed =
+      token === undefined ? call : call.set('Authorization', `Bearer ${token}`);
+
+    return body === undefined ? authed : authed.send(body);
+  }
+
   describe('관리자만 부를 수 있다', () => {
     it('토큰이 없으면 목록이 401 이다', async () => {
       const response = await get(undefined).expect(401);
@@ -307,6 +328,81 @@ describe('관리자 경기 조회·이벤트 생성 (e2e)', () => {
       const response = await post(adminToken, '99999999').expect(404);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.NOT_FOUND);
+    });
+  });
+
+  /**
+   * 수동 일정 수집 (S15P21A503-863).
+   *
+   * ⚠️ **여기서 `saved` 는 항상 0 이다.** `.env.test` 의 `AI_ADAPTER=fallback` 이고
+   * `FallbackAiAdapter.fetchSchedule` 은 빈 일정을 돌려준다. 그래서 이 블록이 보는 것은
+   * **HTTP 계약**(가드 · 입력 검증 · 응답 모양)이고, 실제로 행이 앉는지는
+   * `schedule-collect.integration-spec.ts` 가 본다.
+   */
+  describe('수동 일정 수집', () => {
+    it('토큰이 없으면 401 이다', async () => {
+      const response = await collect(undefined).expect(401);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    });
+
+    // 수집은 AI 를 부르는 경로다. 뚫리면 아무나 외부 호출을 일으킬 수 있다.
+    it('일반 회원이면 403 이다', async () => {
+      const response = await collect(memberToken).expect(403);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.FORBIDDEN);
+    });
+
+    it('정의되지 않은 칸은 400 이다 — 오타를 조용히 삼키지 않는다', async () => {
+      // `dat` 를 무시하면 `date` 가 없는 셈이 되어 **오늘이 수집되는데** 관리자는 요청한
+      // 날이 된 줄 안다.
+      const response = await collect(adminToken, {
+        dat: '2026-09-23',
+      }).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    it('date 가 YYYY-MM-DD 가 아니면 400 이다', async () => {
+      const response = await collect(adminToken, {
+        date: '2026/09/23',
+      }).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    it('🔴 달력에 없는 날짜는 400 이다 — 조용히 다른 날을 수집하지 않는다', async () => {
+      const response = await collect(adminToken, {
+        date: '2026-02-31',
+      }).expect(400);
+
+      expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+
+    it('시킨 날짜를 그대로 응답에 싣는다', async () => {
+      const response = await collect(adminToken, {
+        date: '2026-12-25',
+      }).expect(200);
+
+      // 미래 날짜에 상한이 없다 — 막는 것은 -862 의 `TOO_EARLY` 판정이지 이 경로가 아니다.
+      expect(asCollected(response)).toEqual({
+        date: '2026-12-25',
+        saved: 0,
+        skipped: 0,
+      });
+    });
+
+    it('🔴 바디를 아예 안 보내도 오늘로 수집한다', async () => {
+      // `@Body()` 가 `undefined` 로 오면 `body.date` 에서 500 이 난다. 그 자리를 막는 줄이다.
+      const response = await collect(adminToken).expect(200);
+
+      expect(asCollected(response).date).toBe(today.toISOString().slice(0, 10));
+    });
+
+    it('빈 바디도 같은 답이다', async () => {
+      const response = await collect(adminToken, {}).expect(200);
+
+      expect(asCollected(response).date).toBe(today.toISOString().slice(0, 10));
     });
   });
 
