@@ -145,13 +145,25 @@ export function MemberCard({ row, size }: { row: RankingRow; size: 'sm' | 'lg' }
   const { src, onError } = useCardImage(row.cardImageCid)
   const base = getTeamColor(row.supportedTeam) ?? FALLBACK
 
-  /* 구단 색 한 가지에서 뽑은 다섯 단계. 위가 밝고 아래로 갈수록 어둡다 — 빛은 위에서 온다. */
+  /*
+    구단 색 한 가지에서 뽑은 다섯 단계. 위가 밝고 아래로 갈수록 어둡다 — 빛은 위에서 온다.
+
+    ## 🔴 원색이 화면에 **그대로 보이는 면**이 있어야 한다
+
+    한때 `light 0.34 / mid 0.05 / base / dark −0.4` 였다. 그런데 바탕의 위 56% 가 `light`·`mid`
+    였고 `base` 띠마저 디더링에 덮여, **카드 어디에도 구단 원색이 나오지 않았다** — 삼성
+    `#074CA1` 이 화면에서는 `#5B89C1`·`#1355A6` 으로 보였다. 담당자가 *"틀 색이 구단색이랑
+    살짝 다르다"* 고 한 것이 이것이다.
+
+    지금은 **`base` 를 가운데 두고 위아래로만 벌린다.** 밝은 단은 위 30% 와 테두리에만 쓰고
+    바탕의 가장 넓은 띠(30~65%)가 원색이다. 명암을 주되 **무엇의 색인지는 잃지 않는다.**
+  */
   const tone = {
-    lightest: shade(base, 0.62),
-    light: shade(base, 0.34),
-    mid: shade(base, 0.05),
-    dark: shade(base, -0.4),
-    darkest: shade(base, -0.68),
+    lightest: shade(base, 0.55),
+    light: shade(base, 0.2),
+    dim: shade(base, -0.22),
+    dark: shade(base, -0.45),
+    darkest: shade(base, -0.7),
   }
 
   /*
@@ -192,15 +204,15 @@ export function MemberCard({ row, size }: { row: RankingRow; size: 'sm' | 'lg' }
           <rect height="32" width="56" x="0" y="48" />
         </clipPath>
 
-        {/* 바탕 — 네 단으로 끊는다. 매끄러우면 테두리만 도트인 카드가 된다. */}
+        {/* 바탕 — 네 단으로 끊는다. 가운데 가장 넓은 띠가 **구단 원색**이다. */}
         <linearGradient id={bgId} x1="0.15" y1="0" x2="0.85" y2="1">
           <stop offset="0%" stopColor={tone.light} />
-          <stop offset="28%" stopColor={tone.light} />
-          <stop offset="28%" stopColor={tone.mid} />
-          <stop offset="56%" stopColor={tone.mid} />
-          <stop offset="56%" stopColor={base} />
-          <stop offset="80%" stopColor={base} />
-          <stop offset="80%" stopColor={tone.dark} />
+          <stop offset="30%" stopColor={tone.light} />
+          <stop offset="30%" stopColor={base} />
+          <stop offset="65%" stopColor={base} />
+          <stop offset="65%" stopColor={tone.dim} />
+          <stop offset="85%" stopColor={tone.dim} />
+          <stop offset="85%" stopColor={tone.dark} />
           <stop offset="100%" stopColor={tone.dark} />
         </linearGradient>
 
@@ -208,10 +220,14 @@ export function MemberCard({ row, size }: { row: RankingRow; size: 'sm' | 'lg' }
           🔴 **디더링.** 색 단이 바뀌는 자리에 체커 무늬를 한 겹 깔면 두 단이 섞여 보인다 —
           팔레트를 늘리지 않고 계조를 만드는 도트 그림의 기본 기법이고, *"단색이라 어설프다"*
           를 푸는 것이 정확히 이 한 겹이다. 2칸 타일에 1칸만 찍는다.
+
+          ⚠️ **가장 밝은 단(`lightest`)을 22% 로 깔았다가 한 단(`light`)·12% 로 낮췄다.**
+          전자는 카드 전체를 밝은 쪽으로 끌어올려 **원색 띠까지 다른 색으로 만들었다** —
+          질감을 주려던 한 겹이 색을 바꿔 버리면 안 된다.
         */}
         <pattern height="2" id={ditherId} patternUnits="userSpaceOnUse" width="2">
-          <rect fill={tone.lightest} height="1" width="1" x="0" y="0" />
-          <rect fill={tone.lightest} height="1" width="1" x="1" y="1" />
+          <rect fill={tone.light} height="1" width="1" x="0" y="0" />
+          <rect fill={tone.light} height="1" width="1" x="1" y="1" />
         </pattern>
 
         {/*
@@ -250,7 +266,7 @@ export function MemberCard({ row, size }: { row: RankingRow; size: 'sm' | 'lg' }
       <g clipPath={`url(#${clipId})`}>
         <rect fill={`url(#${bgId})`} height="80" width="56" x="0" y="0" />
         {/* 디더링은 위쪽 밝은 구간에만 — 아래는 사진과 그림자가 덮어 보이지 않는다. */}
-        <rect fill={`url(#${ditherId})`} height="80" opacity="0.22" width="56" x="0" y="0" />
+        <rect fill={`url(#${ditherId})`} height="80" opacity="0.12" width="56" x="0" y="0" />
 
         {src === null ? (
           /*
