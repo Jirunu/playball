@@ -6,7 +6,7 @@ import { onProfileImageChanged } from '@/app/api/profileSignal'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
-import { ipfsImageUrl, useHasCard } from '@/features/nft-cards'
+import { nftImageUrl, useHasCard } from '@/features/nft-cards'
 
 /**
  * 자산 칩의 면. **라임이다** (S15P21A503-661).
@@ -158,7 +158,7 @@ function HeaderAvatar({ cid }: { cid: string | null }) {
       onError={() => setImageFailed(true)}
       // 🔴 쿼리스트링을 붙이지 않는다. CID 가 내용의 해시라 같은 URL 이 다른 내용을 줄 수
       //    없어 캐시하기에 완벽한데, `?t=…` 하나가 그 이점을 통째로 버린다.
-      src={ipfsImageUrl(cid)}
+      src={nftImageUrl(cid)}
     />
   )
 }
