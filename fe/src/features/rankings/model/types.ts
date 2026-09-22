@@ -19,6 +19,13 @@ export interface RankingRow {
   nickname: string
   /** `null` = 구단 미선택 */
   supportedTeam: string | null
+  /**
+   * 발행 완료된 카드 NFT 의 이미지 **CID**. 발행하지 않았으면 `null`.
+   *
+   * 🔴 **URL 이 아니다.** `nftImageUrl(cid)` 로 주소를 만든다 — 화면이 IPFS 게이트웨이를
+   * 몰라야 게이트웨이를 갈아끼울 때 번들을 다시 배포하지 않는다 (S15P21A503-854).
+   */
+  cardImageCid: string | null
   joinedAt: string
   settledBets: number
   hitBets: number

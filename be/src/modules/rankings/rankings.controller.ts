@@ -44,6 +44,7 @@ function toItemDto(entry: RankedEntry): RankingItemDto {
     // 🔴 구단 순위의 `teamCode` 와 같은 표기로 맞춘다 (`canonicalTeam` 참고).
     supportedTeam: canonicalTeam(entry.supportedTeam),
     joinedAt: entry.joinedAt.toISOString(),
+    cardImageCid: entry.cardImageCid,
     settledBets: entry.settledBets,
     hitBets: entry.hitBets,
     missBets: entry.missBets,

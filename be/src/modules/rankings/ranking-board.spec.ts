@@ -27,6 +27,8 @@ function agg(
     nickname: `회원${over.userId}`,
     supportedTeam: '한화',
     joinedAt: new Date('2026-08-01T00:00:00.000Z'),
+    // 기본은 카드 미발행이다. 발행자가 필요한 스펙만 덮어쓴다 (S15P21A503-858).
+    cardImageCid: null,
     settledBets: 10,
     hitBets: 5,
     staked: 100_000n,
