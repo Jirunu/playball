@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
-COPY schedule_server.py boxscore_service.py kbo_teamrank.py ./
+COPY schedule_server.py boxscore_service.py kbo_teamrank.py pregame_preview_service.py ./
 COPY static/ static/
 
 # /dataset 을 미리 만들어 app 에게 넘긴다.

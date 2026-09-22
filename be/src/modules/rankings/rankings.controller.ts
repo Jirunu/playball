@@ -165,7 +165,7 @@ export class RankingsController {
       '🔴 `me` 는 **세 갈래**다 — `null`(비로그인 또는 그 기간 참여 0건) / `rank: null` 인 ' +
       '객체(참여는 했으나 하한 미달, **통계는 살아 있다**) / 순위 있음. 앞의 둘을 같은 ' +
       '문구로 묶으면 "N건 더 참여하면 순위에 들어갑니다" 를 만들 수 없다.\n\n' +
-      '⚠️ 응답은 최대 60초 묵은 캐시다. `periodEnd` 가 아니라 **`asOf`** 가 스냅샷 시각이니 ' +
+      '⚠️ 응답은 최대 20초 묵은 캐시다. `periodEnd` 가 아니라 **`asOf`** 가 스냅샷 시각이니 ' +
       '화면은 그것을 적는다.',
   })
   @ApiEnvelope(RankingsPageDto, { description: '조회 성공' })
