@@ -42,6 +42,24 @@ _OFFTOPIC_RESPONSE = (
     "저는 KBO 야구 관련 질문에만 답변할 수 있어요. 야구와 관련된 질문을 해주세요."
 )
 
+# S15P21A503-889 - "A B 상대전적/맞대결" 형태 질문이 근거를 못 찾으면(예: 등판
+# 경기가 적어 타자vs투수 맞대결 데이터가 아예 없는 경우) 일반 _INSUFFICIENT_RESPONSE로
+# 뭉뚱그리지 않고 구체적으로 안내한다. **"둘이 한 번도 안 붙었다"고 단정하지
+# 않는다** - 크롤링이 놓친 것뿐일 수도 있어서, 확정 주장은 새로운 환각 위험이다.
+# "타자 vs 투수"처럼 카테고리를 못박지도 않는다 - 이 정규식은 팀간 상대전적
+# 질문("삼성 NC 상대전적")도 똑같이 매칭하므로, 어느 쪽이든 맞는 중립적 문구만 쓴다.
+_PLAYER_HEAD_TO_HEAD_RE = re.compile(
+    r"^(\S{2,10})\s+(\S{2,10})\s*(?:상대전적|맞대결)\s*(?:이|가)?\s*"
+    r"(?:어때|어떻대|어떻게\s*돼|궁금해)?\s*\??$"
+)
+
+
+def _head_to_head_not_found_response(name_a: str, name_b: str) -> str:
+    return (
+        f"{name_a}와 {name_b}의 상대전적 기록을 찾지 못했습니다. "
+        "아직 실제 경기에서 맞붙지 않았거나 자료가 부족한 경우일 수 있습니다."
+    )
+
 # S15P21A503-784 - 규칙 6(b)만으로는 안 지켜져서 evidence 맨 앞에 다시 못박는 문구.
 _CONTEXT_TERM_REMINDER = (
     "[참고: 직전 대화에서 특정 선수/팀이 이미 언급됐다면, 이번 질문이 \"WHIP은?\"처럼"
@@ -454,6 +472,42 @@ def _context_query(question: str, history: list[tuple[str, str]]) -> str:
     return f"{prior_questions} {question}"
 
 
+# S15P21A503-889 - "전준표 잘해?"류 캐주얼한 총평 질문은 "전준표 성적 어때?"와
+# 달리 RAG 검색에서 근거를 못 찾아오는 게 실측으로 확인됐다(성적 텍스트와
+# 어휘적으로 안 가까워서로 추정). 검색 쿼리에만 "성적 어때"를 보태 매칭을 돕는다.
+#
+# "잘해?" 한 형태만이 아니라 같은 의도의 여러 캐주얼한 총평 표현을 넓게
+# 커버한다 - 동사 어간별(하다/던지다/치다)로 종결어미가 달라 하나의 정규식
+# 안에서 어간마다 따로 나열한다. "폼/컨디션/상태 어때?"는 이미 "어때"로 끝나서
+# 기존에도 검색이 되는 걸로 보이지만(별도 확인 안 됨), 같은 계열이라 넣어도
+# 결과가 같은 목적지("성적 어때")라 해가 없다.
+_HADA_ENDINGS = r"(?:해|하나|함|하냐|하니|하고\s*있(?:어|나|니)|하는\s*중(?:이야)?|하는\s*편이야)"
+_DEONJIDA_ENDINGS = r"(?:던져|던지나|던지고\s*있(?:어|나|니))"
+_CHIDA_ENDINGS = r"(?:쳐|치나|치고\s*있(?:어|나|니))"
+_CASUAL_PERFORMANCE_RE = re.compile(
+    r"^(.{1,12}?)\s*(?:"
+    rf"(?:잘|못)\s*(?:{_HADA_ENDINGS}|{_DEONJIDA_ENDINGS}|{_CHIDA_ENDINGS})"
+    r"|폼\s*(?:어때|좋아)"
+    r"|컨디션\s*어때"
+    r"|몸\s*상태\s*어때"
+    r"|상태\s*어때"
+    r")\s*\??$"
+)
+
+
+def _normalize_casual_performance_query(question: str) -> str:
+    """검색 쿼리 전용 정규화. LLM에 보여줄 질문·세션 히스토리는 원래 문장
+    그대로 둔다(`_expand_short_followup`과 같은 원칙 - 검색용과 표시용을
+    분리한다)."""
+    match = _CASUAL_PERFORMANCE_RE.match(question)
+    if not match:
+        return question
+    subject = match.group(1).strip()
+    if not subject:
+        return question
+    return f"{subject} 성적 어때"
+
+
 def _retrieve_with_context(
     question: str, history: list[tuple[str, str]], k: int
 ) -> list[RagChunk]:
@@ -555,8 +609,10 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
     # 밀려날 여지 자체를 없앤다.
     pregame_evidence = _fetch_pregame_evidence(request)
 
-    # 1순위: 내부 RAG
-    rag_chunks: list[RagChunk] = _retrieve_with_context(question, history, _TOP_K)
+    # 1순위: 내부 RAG. 검색 쿼리만 캐주얼 총평 질문이면 정규화한다(S15P21A503-889) -
+    # LLM에 보여줄 질문·세션 히스토리는 원래 문장 그대로 유지(위 주석 참고).
+    rag_query = _normalize_casual_performance_query(question)
+    rag_chunks: list[RagChunk] = _retrieve_with_context(rag_query, history, _TOP_K)
     evidence = pregame_evidence + [chunk.text for chunk in rag_chunks]
     # 시스템 프롬프트 규칙 6(b)만으로는 LLM이 "짧은 용어 질문 -> 일반 정의"로 새는
     # 걸 안정적으로 안 막는다(실측 - 근거에 류현진 WHIP 값이 정확히 있는데도 "WHIP은?"에
@@ -581,8 +637,14 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
         if web_evidence:
             result = _call_llm(active_client, llm_question, web_evidence, "웹 검색", history)
 
-    # 3순위: 그래도 안 되면 고정 보류 응답
+    # 3순위: 그래도 안 되면 고정 보류 응답. "A B 상대전적/맞대결" 형태면
+    # 더 구체적인 문구로 대체한다(S15P21A503-889, 위 _PLAYER_HEAD_TO_HEAD_RE 참고).
     if result is None or not result.get("sufficient") or not result.get("answer"):
+        pair = _PLAYER_HEAD_TO_HEAD_RE.match(question)
+        if pair:
+            return QnaResponse(
+                answer=_head_to_head_not_found_response(pair.group(1), pair.group(2))
+            )
         return QnaResponse(answer=_INSUFFICIENT_RESPONSE)
 
     answer = result["answer"]

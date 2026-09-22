@@ -8,6 +8,7 @@ from kbo_ai_server.services import qna_service
 from kbo_ai_server.services.qna_service import (
     _EVASIVE_RESPONSE,
     _INSUFFICIENT_RESPONSE,
+    _normalize_casual_performance_query,
     answer_question,
 )
 from kbo_ai_server.services.rag_client import RagChunk
@@ -314,3 +315,78 @@ def test_answer_question_remembers_session_context(monkeypatch: pytest.MonkeyPat
     roles_and_content = [(m["role"], m["content"]) for m in captured["messages"]]
     assert ("user", "첫 질문") in roles_and_content
     assert ("assistant", "첫 번째 답변입니다.") in roles_and_content
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("전준표 잘해?", "전준표 성적 어때"),
+        ("전준표 잘하나?", "전준표 성적 어때"),
+        ("전준표 잘함", "전준표 성적 어때"),
+        ("전준표 잘하고 있어?", "전준표 성적 어때"),
+        ("전준표 잘하고있어?", "전준표 성적 어때"),
+        ("전준표 못해?", "전준표 성적 어때"),
+        ("아빌라 잘 던져?", "아빌라 성적 어때"),
+        ("아빌라 잘 던지나?", "아빌라 성적 어때"),
+        ("구자욱 잘 쳐?", "구자욱 성적 어때"),
+        ("구자욱 잘 치고 있어?", "구자욱 성적 어때"),
+        ("김도영 폼 어때?", "김도영 성적 어때"),
+        ("김도영 컨디션 어때?", "김도영 성적 어때"),
+        ("김도영 상태 어때?", "김도영 성적 어때"),
+    ],
+)
+def test_normalize_casual_performance_query_matches(question: str, expected: str) -> None:
+    assert _normalize_casual_performance_query(question) == expected
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "전준표 성적 어때?",  # 이미 정상 동작하는 형태 - 손대지 않는다
+        "김도영 홈런 몇개야?",
+        "삼성 NC 상대전적 어때",
+        "류현진 WHIP 몇이야?",
+    ],
+)
+def test_normalize_casual_performance_query_leaves_other_questions_unchanged(question: str) -> None:
+    assert _normalize_casual_performance_query(question) == question
+
+
+def test_answer_question_uses_normalized_query_for_casual_performance_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"전준표 잘해?"는 RAG 검색 쿼리만 "전준표 성적 어때"로 정규화되고, LLM에
+    보여줄 [질문]과 세션 히스토리는 원래 문장 그대로 유지돼야 한다."""
+    captured_queries: list[str] = []
+
+    def _fake_retrieve(question: str, k: int) -> list[RagChunk]:
+        captured_queries.append(question)
+        return [RagChunk(text="2026시즌 키움 투수 전준표: ...", distance=0.1, metadata={})]
+
+    monkeypatch.setattr(qna_service, "retrieve_chunks", _fake_retrieve)
+    fake_client = _FakeClient([_sufficient("전준표(키움)는 ...")])
+
+    answer_question(_sample_request(question="전준표 잘해?"), client=fake_client)
+
+    assert "전준표 성적 어때" in captured_queries
+    assert "전준표 잘해?" not in captured_queries
+
+
+def test_answer_question_returns_specific_message_for_unfound_head_to_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"A B 상대전적/맞대결" 질문이 RAG·웹검색 둘 다 근거를 못 찾으면, "둘이 한
+    번도 안 붙었다"고 단정하지 않는 중립적인 구체 안내 문구를 반환해야 한다."""
+    monkeypatch.setattr(qna_service, "retrieve_chunks", lambda question, k: [])
+    monkeypatch.setattr(qna_service, "_web_search_evidence", lambda question: [])
+    fake_client = _FakeClient([_insufficient()])
+
+    response = answer_question(
+        _sample_request(question="구자욱 클레빈저 상대전적 어때"), client=fake_client
+    )
+
+    assert response.answer != _INSUFFICIENT_RESPONSE
+    assert "구자욱" in response.answer
+    assert "클레빈저" in response.answer
+    assert "상대전적" in response.answer
+    assert "맞붙지 않았거나" in response.answer
