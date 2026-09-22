@@ -80,6 +80,8 @@ export default function ChatPanel({
     setDraft('')
   }
 
+  const isAtLimit = draft.length >= QUESTION_MAX_LENGTH
+
   return (
     <div className="flex max-h-[70vh] w-[344px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-n-0 shadow-overlay">
       <header className="flex items-center gap-2 bg-lime px-4 py-3 text-navy">
@@ -167,39 +169,74 @@ export default function ChatPanel({
       </div>
 
       <form
-        className="flex gap-2 border-t border-n-100 p-3"
+        className="border-t border-n-100 p-3"
         onSubmit={(event) => {
           event.preventDefault()
           submit()
         }}
       >
-        <label className="sr-only" htmlFor="myball-input">
-          {MYBALL_NAME}에게 질문하기
-        </label>
-        <input
-          autoComplete="off"
-          className="min-w-0 flex-1 rounded-md border border-n-100 bg-n-25 px-3.5 py-2.5 text-body-sm text-navy outline-none focus-visible:ring-3 focus-visible:ring-navy disabled:opacity-50"
-          id="myball-input"
-          /* BE `@Length(1, 1000)` 과 같은 값. 넘겨 보내면 400 이라 여기서 막는다. */
-          maxLength={QUESTION_MAX_LENGTH}
-          onChange={(event) => {
-            setDraft(event.target.value)
-          }}
-          placeholder="무엇이 궁금하세요?"
-          ref={inputRef}
-          value={draft}
-        />
+        <div className="flex gap-2">
+          <label className="sr-only" htmlFor="myball-input">
+            {MYBALL_NAME}에게 질문하기
+          </label>
+          <input
+            autoComplete="off"
+            className="min-w-0 flex-1 rounded-md border border-n-100 bg-n-25 px-3.5 py-2.5 text-body-sm text-navy outline-none focus-visible:ring-3 focus-visible:ring-navy disabled:opacity-50"
+            id="myball-input"
+            /*
+              BE `@Length(1, 50)` · AI 가드레일과 같은 값 (S15P21A503-859).
+
+              🔴 **`maxLength` 만으로는 새는 경로가 있다.** 이 속성은 사용자의 키 입력과
+              붙여넣기만 막고 **값을 직접 써 넣는 경로는 막지 않는데, 한글 IME 의 조합 중인
+              글자가 바로 그 경로로 들어온다.** 그러면 `onChange` 가 51자를 들고 오고,
+              `value={draft}` 가 그 51자를 도로 써 넣어 화면에 남는다 (실측 확인).
+
+              그래서 **상태에서 한 번 더 자른다.** `maxLength` 도 함께 남긴다 — 평범한
+              타이핑·붙여넣기는 브라우저가 막는 편이 커서가 덜 튄다.
+            */
+            maxLength={QUESTION_MAX_LENGTH}
+            onChange={(event) => {
+              setDraft(event.target.value.slice(0, QUESTION_MAX_LENGTH))
+            }}
+            placeholder="무엇이 궁금하세요?"
+            ref={inputRef}
+            value={draft}
+          />
+          {/*
+            비어 있거나 요청 중이면 잠근다. 잠그지 않으면 연타 한 번이 LLM 호출 두 번이고
+            요금도 두 번이다 (`useChatSession` 이 ref 로 한 번 더 막는다).
+          */}
+          <button
+            className="rounded-md bg-lime px-4 py-2.5 text-body-sm font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:opacity-50"
+            disabled={isAsking || draft.trim() === ''}
+            type="submit"
+          >
+            보내기
+          </button>
+        </div>
+
         {/*
-          비어 있거나 요청 중이면 잠근다. 잠그지 않으면 연타 한 번이 LLM 호출 두 번이고
-          요금도 두 번이다 (`useChatSession` 이 ref 로 한 번 더 막는다).
+          🔴 **상한을 알려 줄 수 있는 자리가 여기뿐이다.** 넘겨 보내면 BE 가 400 을 주지만
+          그 봉투의 `message` 는 `입력값이 올바르지 않습니다.` 이고, 길이를 말해 주는 문구는
+          `details` 안에 있어 화면까지 오지 않는다 (`errorView.ts` 는 `message` 만 읽는다).
+
+          상한에 닿으면 **색이 아니라 문구**로 알린다 — 색만으로 상태를 전달하지 않는다
+          (`AGENTS.md`).
         */}
-        <button
-          className="rounded-md bg-lime px-4 py-2.5 text-body-sm font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:opacity-50"
-          disabled={isAsking || draft.trim() === ''}
-          type="submit"
-        >
-          보내기
-        </button>
+        <p className="mt-2 text-right text-body-sm text-n-400">
+          {draft.length} / {QUESTION_MAX_LENGTH}
+          {isAtLimit ? ' · 더 입력할 수 없어요' : null}
+        </p>
+
+        {/*
+          카운터 자체는 조용한 글이다. 매 타자마다 읽히면 시끄러워서 live 로 두지 않고,
+          **상한에 닿는 순간만** 한 번 알린다.
+        */}
+        <span aria-live="polite" className="sr-only">
+          {isAtLimit
+            ? `질문은 ${QUESTION_MAX_LENGTH}자까지 쓸 수 있어요. 더 입력할 수 없어요.`
+            : ''}
+        </span>
       </form>
     </div>
   )
