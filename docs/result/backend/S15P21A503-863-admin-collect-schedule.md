@@ -361,13 +361,23 @@ Swagger 설명에 이 사실을 적어 뒀다.
 다른 코드가 되어 *"QA 가 확인한 것이 운영 경로"* 라는 전제가 깨진다. AI 가 정상이면 한 번에
 수 초로 끝난다.
 
-### 4-5. ⚠️ 이 API 를 부르는 FE 코드가 없다 — prod 는 `curl` 이다
+### 4-5. ⚠️ 이 API 를 부르는 FE 코드가 없다 — 소비자는 Swagger 다
 
-862 와 같다. 티켓의 용도가 QA·테스트라 의도한 것이고 짝 FE 티켓도 세우지 않았다.
+티켓의 용도가 QA·테스트라 의도한 것이고 짝 FE 티켓도 세우지 않았다.
 
-🔴 **prod 에서는 Swagger 로 부를 수 없다** — `pred-block-prod.conf` 의 `location` 이 둘뿐이라
-(`/api/v1/` → 백엔드, `/` → 프론트엔드) `/api-docs` 가 프론트엔드로 간다. 862 결과 문서 §4-2 와
-같은 이야기다.
+**prod Swagger 로 부를 수 있다.** Swagger 경로가 `api/v1/docs`(`be/src/main.ts` 의 `DOCS_PATH`)라
+`pred-block-prod.conf` 의 `location /api/v1/` 프록시에 그대로 걸린다. 실제로 확인했다.
+
+```
+GET https://j15a503.p.ssafy.io/api/v1/docs   →   200  Swagger UI
+```
+
+🔴 **862 결과 문서 §4-2 의 서술이 틀렸다.** 그 문서는 *"`/api-docs` 가 프론트엔드로 가서 prod
+에서는 Swagger 로 부를 수 없다"* 고 적었는데, **경로를 `/api-docs` 로 잘못 봤다.** 그 절의
+`curl` 안내는 여전히 쓸 수 있지만 *"Swagger 가 안 된다"* 는 전제는 사실이 아니다.
+별도 문서 정정 티켓이 필요하다.
+
+⚠️ 다만 **prod Swagger 를 닫는 순간 이 API 를 누를 수단이 사라진다** — 그때는 `curl` 뿐이다.
 
 ### 4-6. 자동 수집이 실패한 것을 이 API 가 가려 주지는 않는다
 
