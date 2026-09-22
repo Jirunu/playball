@@ -7,6 +7,7 @@ import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
 import { nftImageUrl, useHasCard } from '@/features/nft-cards'
+import { NOTIFICATIONS_MENU_ID, NotificationBell } from '@/features/notifications'
 
 /**
  * 자산 칩의 면. **라임이다** (S15P21A503-661).
@@ -717,17 +718,40 @@ export default function AppHeader() {
             세 줄이 되고 헤더가 166px 로 부풀었다. 자산 칩이 들어오며 200px 을 더 쓰는 바람에
             드러났지만, 원인은 그 전부터 있던 것이다.
           */
-          <div className="flex flex-wrap items-center justify-end gap-3">
+          <div className="relative flex flex-wrap items-center justify-end gap-3">
             {/*
               내 베팅(`-335`)·내 응모(`-857`)·내 정보(`-130`) 세 링크가 여기 나란히 있었다.
               **닉네임 아래 드롭다운으로 들어갔다** (S15P21A503-887) — 셋을 늘어놓으니 확장
               프로그램을 띄운 폭에서 헤더가 두 줄이 됐다. 이유는 `HeaderMenu` 주석에 있다.
+
+              ⚠️ `HeaderUser` 는 닉네임 메뉴와 **자산 칩까지** 그린다. 그래서 알림 벨은 이
+              뒤에 와야 칩 오른쪽에 선다.
             */}
             <HeaderUser
               menuOpen={openMenuId === 'user'}
               nickname={user.nickname}
               onMenuClose={closeMenu}
               onMenuToggle={() => toggleMenu('user')}
+            />
+            {/*
+              알림 벨 (S15P21A503-880). **자산 칩과 로그아웃 사이**다 (사용자 지정).
+
+              처음에는 닉네임 왼쪽에 뒀었다 — *"오른쪽 끝은 로그아웃이니 그 옆에 두면 나가기와
+              알림이 한 덩어리로 읽힌다"* 는 이유였는데, 실제 화면을 보고 이 자리로 정했다.
+
+              🔴 **이 묶음의 `relative` 가 알림 패널의 기준점이다.** 벨에 기준을 두면 320px
+              패널이 벨의 오른쪽 끝에 맞춰져 로그아웃 버튼 폭만큼 왼쪽으로 어긋난다. 기준을
+              여기로 올리면 패널이 헤더 오른쪽 여백에 붙는다. 레이아웃은 바뀌지 않는다
+              (`relative` 만 더했다).
+
+              🔴 **열림 상태를 위의 `openedMenu` 에 합류시킨다.** 드롭다운이 셋이 됐는데
+              동시에 열리면 안 된다 — 각자 들면 `-887` 이 잡은 버그(키보드로 여는 경로에는
+              `pointerdown` 이 없어 둘이 같이 열림)가 되살아난다.
+            */}
+            <NotificationBell
+              onClose={closeMenu}
+              onToggle={() => toggleMenu(NOTIFICATIONS_MENU_ID)}
+              open={openMenuId === NOTIFICATIONS_MENU_ID}
             />
             {/*
               로그아웃. **덜 강조한다** (S15P21A503-887, 사용자 레퍼런스). 이 자리에서 가장
