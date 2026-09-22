@@ -255,7 +255,7 @@ export class RankingsPageDto {
 
   @ApiProperty({
     description:
-      '이 응답을 만든 **스냅샷 시각**. `periodEnd` 와 다르다 — 캐시가 최대 60초 묵을 수 ' +
+      '이 응답을 만든 **스냅샷 시각**. `periodEnd` 와 다르다 — 캐시가 최대 20초 묵을 수 ' +
       '있어 화면이 "19:42 기준" 을 적을 수 있게 싣는다.',
   })
   asOf!: string;
