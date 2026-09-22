@@ -117,6 +117,10 @@ const TEASER_CLASS =
  *
  * 세션 훅 둘(`useChatSession` · `useFixedQuestions`)도 여기서 부른다. 창을 닫아도 대화가
  * 남아야 하는데, 패널은 닫히면 언마운트되기 때문이다.
+ *
+ * 🔴 **화면을 옮기면 창은 닫고 대화는 남긴다** (S15P21A503-864). 언마운트되지 않는다고 열어
+ * 둔 창까지 따라다니면, 사용자가 열지 않은 창이 도착한 화면에 떠 있는 것이 된다. 근거는
+ * 아래 `isOpen` 옆 주석에 있다.
  */
 export default function ChatbotDock() {
   const { status, user } = useAuth()
@@ -185,6 +189,35 @@ export default function ChatbotDock() {
   const isFlying = useBallFlight(dockRef, squashRef, placement, pathname, !canPlay)
 
   const [isOpen, setIsOpen] = useState(false)
+  /*
+    화면을 옮기면 대화창을 닫는다 (S15P21A503-864).
+
+    이 컴포넌트는 앱 셸이라 라우트가 바뀌어도 언마운트되지 않는데(`App.tsx`), 그래서 열어 둔
+    창이 도착한 화면까지 따라왔다 — 경기 상세에서 연 자유 질문 창이 **내용만 고정 질문 창으로
+    갈린 채** 남고, 도착한 화면의 오른쪽 아래를 그대로 덮었다.
+
+    🔴 **`useEffect` 가 아니라 렌더 중 파생이다.** effect 는 페인트 뒤에 돌아 **새 화면의 첫
+    프레임에 옛 창이 한 번 그려진다** — 고치려던 장면이 1프레임짜리로 남는다. 덤으로
+    `react/set-state-in-effect` 도 피한다. `useChatSession` 은 규칙이 권하는 셋이 거기서는 다
+    막혀 껐지만(그쪽 머리말), 여기는 ref 를 건드리지 않아 막히는 것이 없다.
+
+    🔴 **`pathname` 만 본다.** 랭킹 탭(`?metric`·`?period`)과 베팅 옵션 선택(`?option`)이
+    쿼리로 도는 자리라, `search` 까지 보면 **탭을 누를 때마다 창이 사라진다.**
+
+    🔴 **포커스를 옮기지 않는다.** `Esc` 와 닫기 버튼이 `buttonRef` 로 돌리는 것은 사용자가 창
+    안에서 닫았기 때문이다. 헤더 링크로 옮겼으면 포커스는 그 링크에 있어야 한다 — 여기서
+    끌어오면 **새 화면의 포커스가 오른쪽 아래 구석으로 튄다.**
+
+    🔴 **early return 들보다 위에 있어야 한다.** 관리자·비로그인 비랜딩은 `null` 을 반환할 뿐
+    상태는 살아 있어서, 아래에 두면 그 화면을 지나가는 동안 닫히지 않는다.
+
+    접힘(`isFolded`)은 건드리지 않는다 — 라우트를 옮겨도 유지되는 것이 `-801` 의 결정이다.
+  */
+  const [openedPathname, setOpenedPathname] = useState(pathname)
+  if (pathname !== openedPathname) {
+    setOpenedPathname(pathname)
+    setIsOpen(false)
+  }
   /*
     커서를 올렸는가. 포커스도 같이 본다 — 키보드로 도달한 사람에게도 같은 안내가 필요하다.
     터치는 `pointerleave` 가 오지 않을 수 있는데, 눌러서 창이 열리면 어차피 감춰진다.
