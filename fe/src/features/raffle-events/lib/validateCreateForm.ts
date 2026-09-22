@@ -95,11 +95,13 @@ export const PRIZE_QUANTITY_MAX = 10_000
  * 🔴 **화면 제한이지 서버 계약이 아니다.** `create-raffle-event.request.dto.ts:122` 는
  * `@Matches(/^[1-9][0-9]*$/)` 뿐이라 API 를 직접 부르면 이 상한 밖도 통과한다.
  *
- * ⚠️ 위 `PRIZE_QUANTITY_MAX` 와 달리 `export` 하지 않는다 — 파일 밖에서 쓸 곳이 없다.
- * 입력칸에 `maxLength` 를 붙이지 않기 때문이다 (당첨 인원과 같은 이유: 자릿수를 잘라내면
- * `10000` 을 치다가 조용히 다른 수가 된다).
+ * ⚠️ **`maxLength` 로 자릿수를 자르지 않는다** (당첨 인원과 같은 이유: 앞에서부터 잘라내면
+ * `10000` 을 치다가 조용히 다른 수가 된다). 대신 입력칸이 `clampNumericInput` 으로 상한값
+ * 자체에 세운다 — 그래서 S15P21A503-878 에서 `export` 로 바꿨다. `-843` 은 *"파일 밖에서
+ * 쓸 곳이 없다"* 며 비공개로 뒀는데, 입력칸이 같은 상한을 알아야 해서 전제가 바뀌었다.
+ * 숫자를 두 곳에 적는 것보다 낫다.
  */
-const ENTRY_PRICE_MAX = 10_000
+export const ENTRY_PRICE_MAX = 10_000
 
 /**
  * 네 자리 연도의 `YYYY-MM-DD`.
