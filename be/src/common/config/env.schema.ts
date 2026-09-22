@@ -590,6 +590,25 @@ export const envSchema = z
     // 성격이 다르다. 30초는 실측이 아니라 넉넉한 쪽으로 잡은 값이고, 발행 파이프라인이
     // 붙어 실제 업로드 시간이 보이면 조정한다.
     PINATA_TIMEOUT_MS: z.coerce.number().int().default(30000),
+    // 카드 이미지를 열람할 IPFS 게이트웨이의 뿌리 주소 (S15P21A503-854).
+    //
+    // ⚠️ **BE 가 이 주소로 무언가를 받아 오지 않는다.** `GET /api/v1/nft-images/{cid}` 가
+    // 이 값으로 302 Location 을 만들 뿐이고, 실제로 이미지를 가져오는 것은 브라우저다.
+    // (프록시를 만들지 않은 근거는 계획서 `docs/plan/backend/S15P21A503-854-…` §1 에 있다.)
+    //
+    // 🔴 **FE 가 아니라 여기 있는 이유가 전부다.** `VITE_*` 는 빌드 시점에 번들로 인라인돼
+    // 값을 바꾸려면 재빌드·재배포가 필요하다. 이 값은 `env_file` 로 주입되므로
+    // (`infra/compose/compose.yml`) **서버 env 한 줄을 고치고 백엔드만 재시작**하면 바뀐다.
+    // 게이트웨이가 429 를 뱉기 시작한 순간(S15P21A503-704 가 `ipfs.io` 에서 실측)
+    // 시연 중에도 갈아끼울 수 있게 하려는 것이다.
+    //
+    // 기본값은 **이 티켓 전에 화면이 쓰던 상수 그대로**다 — 통제권만 옮기고 동작은 바꾸지
+    // 않는다. `be/.env.test` 에 이 키가 없어 기본값이 없으면 e2e 부팅이 깨진다.
+    // 끝의 `/` 는 `common/ipfs/ipfs-image-url.ts` 가 벗기므로 있어도 된다.
+    IPFS_GATEWAY_BASE_URL: z
+      .string()
+      .url()
+      .default('https://gateway.pinata.cloud'),
     // 어느 GPU 구현을 쓸지 (S15P21A503-759). `PINATA_ADAPTER` 와 같은 방식이다.
     //
     // 🔴 **기본값이 `mock` 이다.** `be/.env.test` 에 주소가 없어 e2e·CI 가 `http` 로는

@@ -16,6 +16,7 @@ import { NftGenerationWorker } from './nft-generation.worker';
 import { NftRefundScheduler } from './nft-refund.scheduler';
 import { NftRefundService } from './nft-refund.service';
 import { NftExpiryService } from './nft-expiry.service';
+import { NftImagesController } from './nft-images.controller';
 import { NftMintsController } from './nft-mints.controller';
 import { NftMintsService } from './nft-mints.service';
 
@@ -39,7 +40,10 @@ import { NftMintsService } from './nft-mints.service';
   // `GpuModule` 은 생성 워커가 쓴다. `ai:8000`(`AiModule`)과 **다른 서버**라 포트를 따로
   // 둔다 — 저쪽은 경기 정보 LLM 이고 이쪽은 사진을 재생성하는 외부 GPU 다.
   imports: [PrismaModule, GpuModule, PinataModule, RelayerTxModule],
-  controllers: [NftMintsController],
+  // `NftImagesController` 는 발행과 무관하게 **카드 이미지를 보여 주는 자리**다
+  // (S15P21A503-854). 프로필 아바타도 이 경로를 쓰지만, 이미지가 NFT 카드의 것이라
+  // 도메인상 여기가 집이다. 의존은 전역 `ConfigService` 하나뿐이다.
+  controllers: [NftMintsController, NftImagesController],
   providers: [
     NftMintsService,
     NftGenerationWorker,

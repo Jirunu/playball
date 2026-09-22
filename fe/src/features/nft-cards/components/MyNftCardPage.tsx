@@ -5,7 +5,7 @@ import { ROUTE_PATHS } from '@/app/routePaths'
 import { useCurrentUserId } from '@/features/auth'
 import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
 import { useProfileImage } from '@/features/nft-cards/hooks/useProfileImage'
-import { ipfsImageUrl } from '@/features/nft-cards/lib/ipfsGateway'
+import { nftImageUrl } from '@/features/nft-cards/lib/nftImageUrl'
 import type { NftMint } from '@/features/nft-cards/model/types'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
@@ -134,7 +134,7 @@ function ProfileImageRow({ cid }: { cid: string }) {
   if (current === undefined) return null
 
   const inUse = current === cid
-  const previewUrl = ipfsImageUrl(cid)
+  const previewUrl = nftImageUrl(cid)
 
   return (
     <div className={`${CARD} flex flex-wrap items-center gap-4`}>
@@ -184,7 +184,7 @@ function ProfileImageRow({ cid }: { cid: string }) {
 function CardView({ mint }: { mint: NftMint }) {
   const [imageFailed, setImageFailed] = useState(false)
   const pending = mint.status === 'MINTING'
-  const imageUrl = mint.imageCid === null ? null : ipfsImageUrl(mint.imageCid)
+  const imageUrl = mint.imageCid === null ? null : nftImageUrl(mint.imageCid)
 
   return (
     <div className="space-y-6">

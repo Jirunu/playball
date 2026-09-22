@@ -53,10 +53,11 @@ export type MyProfile = AuthUser & {
   /**
    * 프로필 사진으로 쓰기로 한 NFT 카드의 CID (S15P21A503-830). **`null` 이 "안 씀" 이다.**
    *
-   * 🔴 **URL 이 아니라 CID 다.** 열람 주소 조립은 화면 몫이고
-   * (`features/nft-cards/lib/ipfsGateway.ts`), URL 을 저장하면 게이트웨이를 바꿀 때 저장된
-   * 모든 행을 마이그레이션해야 한다 (`docs/pinata_integration.md` §6 이 컨트랙트에 대해
-   * 경고한 것과 같은 함정).
+   * 🔴 **URL 이 아니라 CID 다.** URL 을 저장하면 게이트웨이를 바꿀 때 저장된 모든 행을
+   * 마이그레이션해야 한다 (`docs/pinata_integration.md` §6 이 컨트랙트에 대해 경고한 것과
+   * 같은 함정). 보여 줄 때는 이 CID 로 `nftImageUrl()` 을 만든다
+   * (`features/nft-cards/lib/nftImageUrl.ts`) — 그 경로가 서버의 리다이렉트를 타고
+   * 게이트웨이로 간다 (S15P21A503-854).
    *
    * ⚠️ **가리키는 카드가 사라질 수 있다.** 발행이 환불로 되돌려지면 서버가 이 칸도 함께
    * 비우지만(S15P21A503-832), 그 사이에 읽어 둔 값은 게이트웨이 404 가 된다 — 받는 쪽은

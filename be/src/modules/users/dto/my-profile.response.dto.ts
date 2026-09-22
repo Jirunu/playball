@@ -94,8 +94,11 @@ export class MyProfileResponseDto {
 
   /*
     🔴 **URL 이 아니라 CID 다** (S15P21A503-832). 게이트웨이 주소를 실어 보내면 그것을
-    바꿀 때 **이미 화면에 박힌 값들이 전부 죽는다.** 조립은 화면이 한다 —
-    `fe/src/features/nft-cards/lib/ipfsGateway.ts` 에 그 함수가 있다.
+    바꿀 때 **이미 화면에 박힌 값들이 전부 죽는다.**
+
+    화면은 이 CID 로 `GET /api/v1/nft-images/{cid}` 를 만들어 `<img src>` 에 넣고, 서버가
+    302 로 게이트웨이에 넘긴다 (S15P21A503-854, `modules/nft/nft-images.controller.ts`).
+    그래서 게이트웨이를 바꿔도 이 응답도 저장된 값도 손댈 것이 없다.
 
     ⚠️ 이 칸이 가리키는 카드가 **나중에 사라질 수 있다.** 환불(S15P21A503-762)이
     `nft_mints.imageCid` 를 비우면서 이 칸도 함께 비우므로 정상 경로에서는 갈라지지
@@ -105,7 +108,8 @@ export class MyProfileResponseDto {
     description:
       '프로필 사진으로 쓰는 **카드 이미지의 CID**. **안 쓰면 `null` 이다** — ' +
       '발행한 카드가 없거나, 골랐다가 해제했거나, 발행이 되돌려진 경우다. ' +
-      '🔴 **URL 이 아니다.** 열람 주소 조립은 화면 몫이다.',
+      '🔴 **URL 이 아니다.** 이미지를 보여 줄 때는 이 CID 로 ' +
+      '`GET /api/v1/nft-images/{cid}` 를 부른다.',
     nullable: true,
     example: 'bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq',
   })

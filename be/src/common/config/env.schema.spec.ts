@@ -85,6 +85,29 @@ describe('envSchema', () => {
         INDEXER_BATCH_BLOCKS: 500,
       });
     });
+
+    /**
+     * 🔴 **이 기본값이 곧 동작이다** (S15P21A503-854).
+     *
+     * 이 티켓은 게이트웨이 주소의 **통제권만** 화면에서 서버로 옮기고 동작은 그대로 두기로
+     * 했다. 값이 이 티켓 전에 화면이 쓰던 상수와 달라지면, 운영 env 에 키를 넣지 않은 환경
+     * — 즉 기본값으로 도는 모든 환경 — 의 이미지 주소가 **조용히** 바뀐다.
+     * `nft-images.controller.ts` 의 리다이렉트 대상이 이 값이다.
+     */
+    it('IPFS 게이트웨이 기본값이 이 티켓 전 화면 상수와 같다', () => {
+      expect(envSchema.parse(MOCK).IPFS_GATEWAY_BASE_URL).toBe(
+        'https://gateway.pinata.cloud',
+      );
+    });
+
+    it('IPFS 게이트웨이가 URL 이 아니면 거부한다', () => {
+      expect(() =>
+        envSchema.parse({
+          ...MOCK,
+          IPFS_GATEWAY_BASE_URL: 'gateway.pinata.cloud',
+        }),
+      ).toThrow();
+    });
   });
 
   describe('rpc 조건부 필수', () => {
