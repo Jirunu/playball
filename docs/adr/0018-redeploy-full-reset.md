@@ -165,9 +165,12 @@ function setMarket(address market_) external {
   그 시점의 선택지는 *"버그를 안고 시연"* 뿐이다. **배포는 시연 일정에서 충분히 떨어뜨린다.**
 - 🟠 **다른 파트원의 시연 데이터가 사라진다.** 절차 ②의 공지가 이것 때문에 있다.
   공지 없이 ③을 실행하면 다른 사람의 작업을 말없이 지우는 일이 된다.
-- 🟡 **`PlayerCard` 는 `.env` 자리가 아직 없다.** `be/.env.example` 에
-  `CHAIN_MARKET_ADDRESS`·`CHAIN_POINT_TOKEN_ADDRESS` 는 있지만 `PlayerCard` 주소 항목이
-  없다. 배포 티켓에서 함께 처리한다.
+- ~~🟡 **`PlayerCard` 는 `.env` 자리가 아직 없다.**~~ **해소됐다** —
+  `CHAIN_PLAYER_CARD_ADDRESS` 가 `be/.env.example` 과 `env.schema.ts:145` 에 있고,
+  🔴 **`CHAIN_ADAPTER=rpc` 면 필수다**(`:728-729` 의 `refine` 이 없으면 부팅을 거부한다).
+  [-756](https://ssafy.atlassian.net/browse/S15P21A503-756) ·
+  [-761](https://ssafy.atlassian.net/browse/S15P21A503-761) 이 처리했다.
+  **재배포 뒤 이 값을 갱신하지 않으면 서버가 뜨지 않는다** — §결정 4 의 절차에 포함된다.
 
 ## 이 결정이 뒤집히는 조건
 

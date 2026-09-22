@@ -1,8 +1,16 @@
 # ADR-0003. 퍼블릭 테스트넷은 Sepolia
 
-- **상태** 승인
+- **상태** 대체됨 ([ADR-0019](./0019-public-testnet-amoy.md) 로)
 - **날짜** 2026-08-27
 - **관련** [S15P21A503-33](https://ssafy.atlassian.net/browse/S15P21A503-33), [ADR-0000](./0000-tech-stack.md) "아직 안 정한 것", [ADR-0002](./0002-indexer-single-writer.md)
+
+> 🔴 **이 문서의 결정은 더 이상 유효하지 않다.** 퍼블릭 테스트넷은
+> **Polygon Amoy(80002)** 다 — [ADR-0019](./0019-public-testnet-amoy.md).
+> [-366](https://ssafy.atlassian.net/browse/S15P21A503-366) 이 2026-09-18 에 전환했고,
+> 아래 `:96-103` 의 이관 트리거가 걸린 결과다.
+>
+> **본문은 고치지 않고 남겨 둔다.** Sepolia 를 검토해서 골랐다가 버린 경위가
+> ADR-0019 의 근거를 떠받친다. 아래 내용은 **2026-08-27 시점의 기록**으로 읽는다.
 
 ## 맥락
 

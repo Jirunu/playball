@@ -1,8 +1,14 @@
 # Pinata(IPFS) 연동 — NFT 이미지 핀
 
-> **상태: 구현 전.** NFT 기능의 코드는 아직 없다.
-> BE 워커가 무엇을 호출하게 되는지를 **먼저 고정**해 두는 문서다.
+> **상태: 구현 완료.** 클라이언트는 [`be/src/clients/pinata/`](../be/src/clients/pinata/) 에 있고,
+> NFT 발행 라우트 5개가 `be/src/modules/nft/nft-mints.controller.ts` 에 있다.
+> 원래는 BE 워커가 무엇을 호출하게 되는지를 **먼저 고정**해 두려고 쓴 문서이고,
+> 지금은 **구현이 따르는 계약**으로 읽는다.
 > 작성: [S15P21A503-691](https://ssafy.atlassian.net/browse/S15P21A503-691) (2026-09-16)
+> · 구현: [-716](https://ssafy.atlassian.net/browse/S15P21A503-716)(클라이언트) ·
+> [-758](https://ssafy.atlassian.net/browse/S15P21A503-758) ·
+> [-759](https://ssafy.atlassian.net/browse/S15P21A503-759) ·
+> [-760](https://ssafy.atlassian.net/browse/S15P21A503-760)
 > · 결정 근거 [`adr/0014-nft-image-pin-on-mint.md`](./adr/0014-nft-image-pin-on-mint.md)
 > · 확인 기준 Pinata v3
 

@@ -56,7 +56,9 @@ Jenkins 가 자동으로 하는 일은 여기 없다 — 그쪽은 [`CI-CD.md`](
 
 - Docker Engine + Compose plugin, `sudo` 권한 ([`CI-CD.md`](./CI-CD.md) §2)
 - 저장소 체크아웃 `/srv/pred-block/develop` ([`CI-CD.md`](./CI-CD.md) §3)
-- **`/etc/pred-block/dev.env` 가 이미 있다** — 체인 개인키 두 개를 여기서 복사한다 (1-4)
+- **`contracts/.env` 의 `AMOY_PROD_PRIVATE_KEY` · `AMOY_PROD_RELAYER_PRIVATE_KEY` 를 확보했다**
+  — prod 체인 개인키 두 개다 (1-4). 🔴 **dev 것과 다른 값이다**
+- `/etc/pred-block/dev.env` 는 **대조용으로만** 쓴다 (1-4 의 `DIFF` 확인)
 
 ### 1-1. 이 파일을 누가 읽나
 
@@ -133,9 +135,11 @@ CHAIN_RPC_URL=<Alchemy Amoy HTTPS 엔드포인트 — 키가 포함된 서버 �
 # 🔴 prod 산출물에서 그대로 옮긴다 — contracts/deployments/80002.prod.json
 #    dev 와 **다른 배포**다 (S15P21A503-704). dev 주소를 넣으면 두 환경이 같은 컨트랙트를
 #    보게 되어 CI-CD.md 11-1 의 금지 상태가 된다.
-# ⚠️ 두 값이 같으면 부팅이 거부된다 — env.schema.ts 의 refine 이 막는다.
+# ⚠️ 세 값 중 둘이라도 같으면 부팅이 거부된다 — env.schema.ts 의 refine 이 막는다.
 CHAIN_MARKET_ADDRESS=<80002.prod.json 의 PredictionMarket.address>
 CHAIN_POINT_TOKEN_ADDRESS=<80002.prod.json 의 PointToken.address>
+# 🔴 CHAIN_ADAPTER=rpc 면 **필수**다. 빠뜨리면 서버가 뜨지 않는다 (env.schema.ts:728-729)
+CHAIN_PLAYER_CARD_ADDRESS=<80002.prod.json 의 PlayerCard.address>
 CHAIN_CONFIRMATIONS=5
 INDEXER_BATCH_BLOCKS=10
 INDEXER_POLL_MS=3000
@@ -163,8 +167,9 @@ AI_BASE_URL=http://ai:8000
 | `CHAIN_RPC_URL` | **Alchemy Amoy 엔드포인트.** 대시보드에서 복사한다 — 🔴 **URL 에 API 키가 들어 있어 저장소에 실제 값이 없다.** publicnode 를 쓰지 않는다 | 아래 "RPC 는 아카이브 노드여야 한다" (S15P21A503-578 실환경 확인) |
 | `CHAIN_MARKET_ADDRESS` | `contracts.PredictionMarket.address` | [`contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) |
 | `CHAIN_POINT_TOKEN_ADDRESS` | `contracts.PointToken.address` | 같은 파일. **마켓 주소와 달라야 한다** (`env.schema.ts:363-374`) |
-| `CHAIN_ADMIN_PRIVATE_KEY` | **`dev.env` 에서 복사** (1-4) | 컨트랙트 생성자가 고정했고 setter 가 없다 |
-| `CHAIN_RELAYER_PRIVATE_KEY` | **`dev.env` 에서 복사** (1-4) | 같은 근거. 관리자 키와 **달라야 한다** (`env.schema.ts:384-395`) |
+| `CHAIN_PLAYER_CARD_ADDRESS` | `contracts.PlayerCard.address` | 같은 파일. 🔴 **`rpc` 면 필수** (`env.schema.ts:145` · refine `:728-729`). 마켓·토큰 주소와도 **달라야 한다** (`:737-744`) |
+| `CHAIN_ADMIN_PRIVATE_KEY` | 🔴 **prod 전용 키** — `contracts/.env` 의 `AMOY_PROD_PRIVATE_KEY` (1-4) | prod 컨트랙트의 `admin` 은 **prod 키로 고정**됐고 setter 가 없다. dev 키를 넣으면 `NotAdmin` 이다 |
+| `CHAIN_RELAYER_PRIVATE_KEY` | 🔴 **prod 전용 키** — `contracts/.env` 의 `AMOY_PROD_RELAYER_PRIVATE_KEY` (1-4) | 같은 근거(`NotRelayer`). 관리자 키와도 **달라야 한다** (`env.schema.ts:384-395`) |
 | `CHAIN_CONFIRMATIONS` | `5` 유지 — Alchemy 는 `finalized` 태그를 지원한다 (폴백 노드면 `64` — 1-7) | [`../be/.env.example`](../be/.env.example) Amoy 절 · 578 실환경 확인 |
 | `INDEXER_BATCH_BLOCKS` | `10` | 🆕 Alchemy 무료 티어의 `eth_getLogs` 상한이 **10 블록**이다. 생략하면 기본 500 이라 매 틱 거절된다 — 아래 "RPC" 소절 |
 | `INDEXER_POLL_MS` | `3000` (기본값과 같지만 명시한다) | 위 배치 값과 짝이다 — 아래 "RPC" 소절 |
@@ -233,7 +238,7 @@ prod DB 는 비어 있고 과거 `EventCreated` 는 대응하는 대기 줄이 �
 
 `NOTI_ADAPTER` 는 기본값이 `console` 이라 적지 않아도 된다 (`env.schema.ts:343`).
 
-### 1-4. dev 와 반드시 달라야 하는 값 — 그리고 반드시 같아야 하는 예외 둘
+### 1-4. dev 와 반드시 달라야 하는 값 — **예외는 없다**
 
 | 키 | dev 와 | 왜 |
 |---|---|---|
@@ -241,44 +246,55 @@ prod DB 는 비어 있고 과거 `EventCreated` 는 대응하는 대기 줄이 �
 | `JWT_SECRET` | **다르다** | 같으면 dev 에서 발급한 토큰이 prod 에서 그대로 통한다 |
 | `WALLET_CHALLENGE_SECRET` | **다르다** | 같으면 dev 챌린지 서명으로 prod 지갑 소유권을 증명할 수 있다 |
 | `CORS_ORIGIN` | **다르다** | prod 는 8000, dev 는 8001 ([`CI-CD.md`](./CI-CD.md) §2) |
-| `CHAIN_ADAPTER` | **다르다** | prod `rpc` · dev `mock` — 아래 |
-| **`CHAIN_ADMIN_PRIVATE_KEY`** | 🔴 **같다** | 예외 |
-| **`CHAIN_RELAYER_PRIVATE_KEY`** | 🔴 **같다** | 예외 |
+| `CHAIN_ADAPTER` | **같다** (둘 다 `rpc`) | 분리 배포 이후의 정상 구성이다 — [`CI-CD.md`](./CI-CD.md) **§11-2** |
+| `CHAIN_MARKET_ADDRESS` · `CHAIN_POINT_TOKEN_ADDRESS` · `CHAIN_PLAYER_CARD_ADDRESS` | **다르다** | 서로 다른 배포다 — `80002.dev.json` vs `80002.prod.json` |
+| **`CHAIN_ADMIN_PRIVATE_KEY`** | 🔴 **다르다** | 아래 |
+| **`CHAIN_RELAYER_PRIVATE_KEY`** | 🔴 **다르다** | 아래 |
 
 같은 파일 안에서도 `JWT_SECRET ≠ WALLET_CHALLENGE_SECRET` 이어야 한다. 같으면 부팅이
 실패한다 (`env.schema.ts:396-398`) — 하나가 새는 순간 둘 다 무력화되는 구조를 막는 것이다.
 
-#### 개인키 두 개가 dev 와 같아야 하는 이유
+#### 🔴 개인키 두 개는 dev 와 **달라야** 한다
 
-prod 는 dev 와 **같은 Amoy 배포를 공유한다.** `PredictionMarket` 은 생성자에서 `admin` 과
-`relayer` 를 고정하고 **그 둘을 바꾸는 setter 가 없다**
-([`contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) 의 ABI —
-`admin` · `relayer` 는 `view` 함수뿐이다). 다른 키를 넣으면 컨트랙트가 `NotAdmin` ·
-`NotRelayer` 로 되돌려 이벤트 생성도 정산도 되지 않는다.
+> ⚠️ **이 절은 2026-09-21 에 뒤집혔다**([-840](https://ssafy.atlassian.net/browse/S15P21A503-840)).
+> 전에는 *"prod 는 dev 와 같은 Amoy 배포를 공유하므로 두 키를 복사하라"* 고 적혀 있었다.
+> **그 전제가 2026-09-18 에 깨졌다** — [-704](https://ssafy.atlassian.net/browse/S15P21A503-704) 가
+> dev·prod 를 **서로 다른 컨트랙트**로 갈라 배포했다.
 
-**나머지 비밀값은 전부 달라야 한다. 이 둘만 예외다.**
+`PredictionMarket` 은 생성자에서 `admin` 과 `relayer` 를 고정하고 **그 둘을 바꾸는 setter 가
+없다** — 이건 그대로다. 달라진 것은 **고정된 값이 배포마다 다르다**는 점이다.
+
+| | `PredictionMarket` | `admin()` | `relayer()` |
+|---|---|---|---|
+| dev (`80002.dev.json`) | `0x320a…65f4` | `0xca27…1606` | `0x3f75…d915` |
+| prod (`80002.prod.json`) | `0x5738…bE24` | `0x4e39…47f5` | `0xf9f6…9c75` |
+
+**네 주소가 전부 다르다.** 그래서 **dev 키를 prod 에 넣으면 컨트랙트가 `NotAdmin` ·
+`NotRelayer` 로 되돌려 이벤트 생성도 정산도 되지 않는다.** 전 판본의 결론과 정확히 반대다.
+
+prod 에 넣을 값은 `contracts/.env` 의 **`AMOY_PROD_PRIVATE_KEY` ·
+`AMOY_PROD_RELAYER_PRIVATE_KEY`** 다. 키가 넷으로 갈려 있는 이유가 이것이다
+(`contracts/scripts/lib/deploy-env.ts:38-39` · [`contracts/README.md`](../contracts/README.md) 의 Amoy 절).
+
+**나머지 비밀값과 마찬가지로 전부 달라야 한다. 예외는 없다.**
 
 ```bash
-# dev.env 에서 값을 보지 않고 그대로 옮긴다
+# 값을 출력하지 않고, 두 키가 dev 와 다른지만 본다
 for k in CHAIN_ADMIN_PRIVATE_KEY CHAIN_RELAYER_PRIVATE_KEY; do
-  sudo sed -n "s/^$k=//p" /etc/pred-block/dev.env \
-    | sed "s|^|$k=|" \
-    | sudo tee -a /etc/pred-block/prod.env >/dev/null
+  d="$(sudo sed -n "s/^$k=//p" /etc/pred-block/dev.env  | sha256sum | cut -c1-8)"
+  p="$(sudo sed -n "s/^$k=//p" /etc/pred-block/prod.env | sha256sum | cut -c1-8)"
+  if [ "$d" = "$p" ]; then echo "$k SAME  🔴 고쳐야 한다"; else echo "$k DIFF  ok"; fi
 done
-
-# 각 키가 정확히 한 줄씩 들어갔는지 (값은 출력하지 않는다)
-sudo grep -c '^CHAIN_ADMIN_PRIVATE_KEY=' /etc/pred-block/prod.env
-sudo grep -c '^CHAIN_RELAYER_PRIVATE_KEY=' /etc/pred-block/prod.env
 ```
 
-둘 다 `1` 이어야 한다. `0` 이면 dev.env 에 그 줄이 없거나 이름이 다른 것이고,
-`2` 이상이면 이 명령을 두 번 돌린 것이다 — 그때는 파일을 열어 중복 줄을 지운다.
+🔴 **`SAME` 이 나오면 prod 가 체인에 아무것도 쓰지 못하는 상태다.** 위 `AMOY_PROD_*` 값으로
+`/etc/pred-block/prod.env` 를 고치고 prod 백엔드를 재생성한다.
 
-#### 🔴 그래서 dev 백엔드를 `mock` 으로 내려야 한다
+#### dev 와 prod 가 동시에 `rpc` 인 것은 정상이다
 
-같은 키를 두 프로세스가 동시에 쓰면 논스가 충돌하고, **관리자 민팅 쪽 충돌은 오류도 로그도
-남기지 않는다.** 그 제약과 dev 를 내리는 절차는 [`CI-CD.md`](./CI-CD.md) **§11** 에 있다
-(S15P21A503-533). **여기서 다시 쓰지 않는다.**
+배포가 갈려 있으면 **관리자·릴레이어 계정도 갈라지므로 논스를 다투지 않는다.**
+근거와 *"다시 금지가 되는 조건"* 은 [`CI-CD.md`](./CI-CD.md) **§11-1 · §11-2** 에 있다
+(S15P21A503-533 · -704). **여기서 다시 쓰지 않는다.**
 
 > ⚠️ §11 은 S15P21A503-533 이 머지된 뒤에 존재한다. 이 문서를 쓴 시점의 `develop`
 > (`fdbb481`) 에서는 `CI-CD.md` 가 §10 에서 끝난다. §11 이 안 보이면 533 이 아직 머지되지
@@ -435,14 +451,15 @@ sudo stat -c '%U %G %a %n' /etc/pred-block/prod.env
 sudo cut -d= -f1 /etc/pred-block/prod.env | grep -vE '^(#|$)' | sort | uniq -c
 ```
 
-다음 21개가 **각각 정확히 1번씩** 나와야 한다 (1-3 에서 15개 · 1-4 에서 2개 · 1-5 에서 4개).
+다음 22개가 **각각 정확히 1번씩** 나와야 한다 (1-3 에서 16개 · 1-4 에서 2개 · 1-5 에서 4개).
 
 ```text
 AI_ADAPTER  AI_BASE_URL  CHAIN_ADAPTER  CHAIN_ADMIN_PRIVATE_KEY  CHAIN_CONFIRMATIONS
-CHAIN_ID  CHAIN_MARKET_ADDRESS  CHAIN_POINT_TOKEN_ADDRESS  CHAIN_RELAYER_PRIVATE_KEY
-CHAIN_RPC_URL  CHARGE_REMINT_AFTER_MINUTES  CLOSE_MARGIN_SECONDS  CORS_ORIGIN
-DATABASE_URL  INDEXER_START_BLOCK  JWT_SECRET  POSTGRES_DB  POSTGRES_PASSWORD
-POSTGRES_USER  RELAYER_EXPIRY_MARGIN_SECONDS  WALLET_CHALLENGE_SECRET
+CHAIN_ID  CHAIN_MARKET_ADDRESS  CHAIN_PLAYER_CARD_ADDRESS  CHAIN_POINT_TOKEN_ADDRESS
+CHAIN_RELAYER_PRIVATE_KEY  CHAIN_RPC_URL  CHARGE_REMINT_AFTER_MINUTES
+CLOSE_MARGIN_SECONDS  CORS_ORIGIN  DATABASE_URL  INDEXER_START_BLOCK  JWT_SECRET
+POSTGRES_DB  POSTGRES_PASSWORD  POSTGRES_USER  RELAYER_EXPIRY_MARGIN_SECONDS
+WALLET_CHALLENGE_SECRET
 ```
 
 **③ 넣으면 안 되는 키가 없다** (1-6)
@@ -492,7 +509,7 @@ done
 |---|---|
 | `POSTGRES_USER` · `POSTGRES_DB` · `POSTGRES_PASSWORD` | `DIFF` — 완료 기준 1 |
 | `JWT_SECRET` · `WALLET_CHALLENGE_SECRET` | `DIFF` — 완료 기준 2 |
-| `CHAIN_ADMIN_PRIVATE_KEY` · `CHAIN_RELAYER_PRIVATE_KEY` | 🔴 **`SAME`** — 1-4 의 예외 |
+| `CHAIN_ADMIN_PRIVATE_KEY` · `CHAIN_RELAYER_PRIVATE_KEY` | 🔴 **`DIFF`** — 1-4. `SAME` 이면 **prod 가 체인에 쓰지 못한다** |
 
 > ⚠️ 해시가 `e3b0c442` 로 나오면 **그 키가 그 파일에 없다는 뜻이다**(빈 입력의 SHA-256).
 > `DIFF` 로 보이지만 통과가 아니다.
@@ -548,9 +565,11 @@ docker compose --env-file /etc/pred-block/prod.env \
 - **이 절의 명령을 EC2 에서 실행해 보지 않았다.** 작성자에게 접속 수단이 없다. 근거는 전부
   저장소 파일이며, 명령 자체는 [`CI-CD.md`](./CI-CD.md) §2 · §11 과 [`README.md`](./README.md)
   에 이미 쓰인 방식을 따랐다.
-- **`/etc/pred-block/dev.env` 의 현재 내용을 보지 못했다.** 1-4 의 복사는 dev.env 에
-  `CHAIN_ADMIN_PRIVATE_KEY=` · `CHAIN_RELAYER_PRIVATE_KEY=` 줄이 그 이름 그대로 있다고
-  가정한다. `grep -c` 결과가 `0` 이면 그 가정이 틀린 것이다.
+- 🔴 **`/etc/pred-block/prod.env` 의 현재 내용을 보지 못했다.** 이 문서는 2026-09-21 까지
+  *"두 개인키를 dev 에서 복사하라"* 고 잘못 안내했다([-840](https://ssafy.atlassian.net/browse/S15P21A503-840)).
+  **그 안내대로 세팅된 적이 있다면 prod 는 지금도 체인에 쓰지 못하는 상태다.**
+  1-4 의 `DIFF` 확인을 **가장 먼저** 돌려서 실제 값을 판정한다 — 문서를 고쳤다고
+  운영 설정이 따라 고쳐지지는 않는다.
 - **prod PostgreSQL 볼륨이 이미 있는지 모른다.** `postgres` 이미지는 데이터 디렉터리가
   비어 있을 때만 `POSTGRES_USER`/`POSTGRES_PASSWORD` 로 초기화한다. 이전 시도로 볼륨이
   남아 있으면 여기서 정한 비밀번호가 반영되지 않고 백엔드가 인증 실패로 뜨지 않는다.
