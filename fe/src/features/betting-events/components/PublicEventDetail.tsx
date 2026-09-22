@@ -692,19 +692,33 @@ function InlineBetForm({
   if (alreadyPlaced) {
     return (
       <>
-        <OptionsCard event={event} fetchedAt={fetchedAt} />
         {/*
+          안내가 **카드보다 먼저** 온다 (S15P21A503-898). 전에는 카드 아래였는데, 배당 패널이
+          화면 한 판을 다 써서 상세로 바로 들어온 사람은 **스크롤하기 전까지 자기가 이미 건
+          경기라는 것을 몰랐다.** 위 마감 가지와 순서를 맞춘 것이기도 하다 — 둘은 "지금 이
+          경기에 걸 수 없다" 는 같은 종류의 사실인데 한쪽만 제목 밑에서 읽혔다.
+
           문구는 서버가 409 로 답할 때 쓰는 것과 같게 둔다(`app/api/client.ts` 의
           `BET_ALREADY_PLACED`) — 같은 사실을 경로에 따라 다른 말로 하면 안 된다
           (S15P21A503-417).
         */}
-        <div className="mt-4 rounded-md border border-navy bg-n-50 p-4" role="status">
+        <div className="rounded-md border border-navy bg-n-50 p-4" role="status">
           <p className="break-words text-body-sm font-medium">
             이미 참여한 경기예요. 한 경기에 한 번만 걸 수 있어요.
           </p>
           <Link className={`${MY_BETS_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
             내 참가 내역 보기
           </Link>
+        </div>
+        {/*
+          길잡이도 함께 올린다 — 마감 가지와 **완전히 같은 순서**로 둬서 "못 거는 이유 → 다음에
+          할 일 → 참고 숫자" 하나만 남긴다.
+
+          🔴 그래서 아래 카드의 `showAiLink` 를 끈다. 안 끄면 길잡이가 **두 번** 그려진다.
+        */}
+        <AiInfoLinkSlot event={event} />
+        <div className="mt-4">
+          <OptionsCard event={event} fetchedAt={fetchedAt} showAiLink={false} />
         </div>
       </>
     )
