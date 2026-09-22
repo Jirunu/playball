@@ -2,12 +2,17 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
+import { clampNumericInput } from '@/app/numericInput'
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { formatDateTime } from '@/app/datetime'
 import { raffleDetailPath, raffleResultPath, ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, useCurrentUserId } from '@/features/auth'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
-import { checkEntryQuantity, entryCost } from '@/features/raffle-events/lib/entryAmount'
+import {
+  checkEntryQuantity,
+  entryCost,
+  MAX_ENTRY_QUANTITY,
+} from '@/features/raffle-events/lib/entryAmount'
 import {
   describeEntryConflict,
   describeInsufficientMileage,
@@ -512,7 +517,7 @@ function EntryForm({
                 // 잘못된 값을 빈 문자열로 바꿔 버려 사용자가 무엇을 입력했는지 알 수 없다.
                 inputMode="numeric"
                 onChange={(changeEvent) => {
-                  setInput(changeEvent.target.value)
+                  setInput(clampNumericInput(changeEvent.target.value, MAX_ENTRY_QUANTITY))
                   setIsDirty(true)
                   // 값을 고치면 지난 실패 문구를 지운다. 남겨 두면 방금 고친 값이 틀린 것처럼 보인다.
                   if (submit.kind === 'failed') setSubmit({ kind: 'idle' })

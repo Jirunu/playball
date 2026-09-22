@@ -2,6 +2,7 @@ import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
 import { isRetryableError, toErrorView, type ErrorView } from '@/app/api/errorView'
+import { clampNumericInput } from '@/app/numericInput'
 import { ROUTE_PATHS } from '@/app/routePaths'
 
 import { adminBettingEventsAdapter } from '@/features/betting-events/adapters/adminBettingEventsAdapter'
@@ -669,7 +670,7 @@ export default function AdminEventCreate() {
                 id="event-minBet"
                 inputMode="numeric"
                 onChange={(e) => {
-                  update('minBet', e.currentTarget.value)
+                  update('minBet', clampNumericInput(e.currentTarget.value, BET_AMOUNT_MAX))
                   clearError('minBet')
                   clearError('maxBet')
                 }}
@@ -689,7 +690,7 @@ export default function AdminEventCreate() {
                 id="event-maxBet"
                 inputMode="numeric"
                 onChange={(e) => {
-                  update('maxBet', e.currentTarget.value)
+                  update('maxBet', clampNumericInput(e.currentTarget.value, BET_AMOUNT_MAX))
                   clearError('maxBet')
                 }}
                 placeholder="10000"
