@@ -5,7 +5,7 @@ import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { formatDateTime } from '@/app/datetime'
 import { raffleDetailPath, raffleResultPath, ROUTE_PATHS } from '@/app/routePaths'
 import { useCurrentUserId } from '@/features/auth'
-import { RaffleStatusChip } from '@/features/raffle-events'
+import { RaffleResultStamp, RaffleStatusChip, readSeenResults } from '@/features/raffle-events'
 import { raffleEntriesAdapter } from '@/features/raffle-entries/adapters/raffleEntriesAdapter'
 import type { MyRaffleEntriesPage, MyRaffleEntry } from '@/features/raffle-entries/model/types'
 
@@ -106,9 +106,17 @@ function resultLine(entry: MyRaffleEntry): { text: string; tone: string } {
  * 목적지는 `RaffleCard` 와 같은 규칙으로 가른다. 추첨이 끝났으면 결과 화면이고, 그 전에는
  * 상세다 — 추첨 전에 결과 API 를 부르면 409 라 막다른 길이 된다.
  */
-function EntryCard({ entry }: { entry: MyRaffleEntry }) {
+function EntryCard({ entry, seen }: { entry: MyRaffleEntry; seen: boolean }) {
   const result = resultLine(entry)
   const drawn = entry.raffleStatus === 'DRAWN'
+  /*
+    아직 결과를 안 봤으면 **결과 대신 스티커**를 붙인다 (S15P21A503-866). 응모 목록 카드와
+    같은 스티커·같은 규칙이다 — 두 화면이 같은 이벤트를 다르게 말하지 않는다.
+
+    🔴 **당락을 여기서 캐시로 읽지 않는다.** 이 화면에는 서버가 준 `isWinner` 라는 정본이
+    있다. 캐시는 "봤나" 판정에만 쓴다.
+  */
+  const showStamp = drawn && !seen
 
   return (
     <Link
@@ -123,6 +131,8 @@ function EntryCard({ entry }: { entry: MyRaffleEntry }) {
         */}
         <RaffleStatusChip status={entry.raffleStatus} variant="corner" openAsAccent />
 
+        {showStamp ? <RaffleResultStamp /> : null}
+
         {/*
           모서리 칩이 차지하는 줄. `RaffleCard` 와 같은 값(`h-7 sm:h-0`)이라 두 화면의 카드
           높이가 같다. 좁은 화면에서 이 줄이 없으면 가운데 정렬한 제목이 칩에 닿는다.
@@ -136,7 +146,11 @@ function EntryCard({ entry }: { entry: MyRaffleEntry }) {
         */}
         <h3 className="break-keep text-center text-h3 text-navy">{entry.raffleEventTitle}</h3>
 
-        <p className={result.tone}>{result.text}</p>
+        {/*
+          스티커가 붙는 카드에는 결과 문구를 쓰지 않는다. 아직 안 본 사람에게 여기서 당락을
+          말해 버리면 스티커(`결과 확인 →`)가 할 일이 없어진다.
+        */}
+        {showStamp ? null : <p className={result.tone}>{result.text}</p>}
 
         {/* `RaffleCard` 의 `총 응모권 N장이 쌓였어요.` 자리. 이쪽은 **내가 넣은 것**이다. */}
         <p className="mt-2 break-keep text-center text-body-sm tabular-nums text-n-500">
@@ -144,14 +158,22 @@ function EntryCard({ entry }: { entry: MyRaffleEntry }) {
           {formatMileage(entry.mileageSpent)} M
         </p>
 
-        {/* 아래 줄은 응모 시각(왼쪽)과 갈 곳(오른쪽). `RaffleCard` 의 단가·마감 줄 자리다. */}
+        {/*
+          아래 줄은 응모 시각(왼쪽)과 갈 곳(오른쪽). `RaffleCard` 의 단가·마감 줄 자리다.
+
+          🔴 **스티커가 붙으면 오른쪽 글자를 뺀다** (S15P21A503-866). 스티커가 그 자리를 덮어
+          `결과 보`처럼 잘린 글자만 남는데 그건 사고처럼 보인다 — 응모 목록 카드가 마감 시각
+          줄에서 같은 선택을 했다. 스티커 자체가 `결과 확인 →` 이라 갈 곳도 이미 말하고 있다.
+        */}
         <div className="mt-2 flex items-baseline justify-between gap-3 text-body-sm">
           <p className="break-keep tabular-nums text-n-400">
             {formatDateTime(entry.createdAt, entry.createdAt)}
           </p>
-          <p className="whitespace-nowrap text-n-400">
-            {drawn ? '결과 보기' : '이벤트 보기'} <span aria-hidden="true">→</span>
-          </p>
+          {showStamp ? null : (
+            <p className="whitespace-nowrap text-n-400">
+              {drawn ? '결과 보기' : '이벤트 보기'} <span aria-hidden="true">→</span>
+            </p>
+          )}
         </div>
       </article>
     </Link>
@@ -175,6 +197,13 @@ function EntryCard({ entry }: { entry: MyRaffleEntry }) {
  */
 export default function MyRafflesPage() {
   const userId = useCurrentUserId()
+  /*
+    이미 본 추첨 결과 (S15P21A503-866). **화면이 한 번 읽어 카드에 내려 준다** — 카드마다
+    읽으면 `localStorage` 접근이 줄 수만큼 생긴다 (응모 목록과 같은 방식).
+
+    여기서 쓰는 것은 **"봤나" 뿐**이다. 당락은 서버가 준 `isWinner` 를 쓴다.
+  */
+  const seenResults = readSeenResults(userId)
   const [page, setPage] = useState(1)
   const [result, setResult] = useState<MyRaffleEntriesPage | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
@@ -258,7 +287,7 @@ export default function MyRafflesPage() {
             <ul className="space-y-3">
               {result.items.map((entry) => (
                 <li key={entry.id}>
-                  <EntryCard entry={entry} />
+                  <EntryCard entry={entry} seen={seenResults[entry.raffleEventId] !== undefined} />
                 </li>
               ))}
             </ul>
