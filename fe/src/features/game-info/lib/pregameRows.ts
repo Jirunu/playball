@@ -28,6 +28,28 @@ export type PregameRow = {
   home: string
   /** 양쪽 다 값이 없는 행. 화면이 흐리게 처리할 수 있다 */
   bothMissing: boolean
+  /**
+   * 그 칸이 `정보 없음` 인가 (S15P21A503-891).
+   *
+   * 강조 행에서 **없는 값을 굵게 쓰지 않으려고** 둔다 — 한쪽만 비어 있을 때 `정보 없음` 이
+   * 진짜 값과 똑같이 진하게 보였다.
+   *
+   * ⚠️ 화면이 `value === NO_DATA` 로 비교하지 않게 하려는 것이기도 하다. 문구를 바꾸는 날
+   * 그 비교가 조용히 거짓이 된다.
+   */
+  awayMissing: boolean
+  homeMissing: boolean
+  /**
+   * 먼저 읽어야 하는 행인가 (S15P21A503-891).
+   *
+   * 🔴 **화면이 라벨 문자열로 판정하지 않게 하려고 둔다.** `row.label === '최근 5경기'` 로
+   * 쓰면 라벨을 고치는 날 **조용히 강조가 사라진다.** 어떤 범주가 강조인지는 아래
+   * `CATEGORIES` 한 곳에서 정한다.
+   *
+   * ⚠️ **행 전체에 걸리는 값이다.** 팀별 강조가 아니다 — 이 파일 머리말의 선별 편향 금지를
+   * 보라. 어느 팀 값이 나은지를 화면이 고르기 시작하면 그 원칙이 깨진다.
+   */
+  emphasis: boolean
 }
 
 /** `null` 을 문구로 바꾸는 유일한 자리. */
@@ -67,15 +89,31 @@ function record(team: PregameTeamBrief): string | null {
  *
  * `newsSummary` 는 문단이라 여기 넣지 않는다 — 팀별 블록으로 따로 그린다.
  */
-const CATEGORIES: { label: string; pick: (team: PregameTeamBrief) => string | null }[] = [
+const CATEGORIES: {
+  label: string
+  pick: (team: PregameTeamBrief) => string | null
+  emphasis?: boolean
+}[] = [
   { label: '순위', pick: (t) => t.rank },
   { label: '전적', pick: record },
   // 🔴 "승리 확률" 이 아니다. 중계 응답의 같은 이름 필드와 뜻이 다르다 (model/types.ts 참고).
   { label: '승률', pick: (t) => t.winRate },
   { label: '게임차', pick: (t) => t.gamesBehind },
-  { label: '최근 5경기', pick: (t) => t.recentForm },
+  /*
+    🔴 **이 둘이 먼저 읽혀야 한다** (S15P21A503-891).
+
+    사전 정보 중 사람들이 실제로 찾는 것은 **지금 두 팀이 어떤 흐름인가**와 **붙었을 때
+    어땠나**다. 나머지는 시즌 누적이라 오늘 경기를 가늠하는 데 덜 쓰인다.
+
+    ⚠️ **자리는 그대로 두고 강조만 한다** (2026-09-22 사용자 결정). 한 번 맨 위로 올렸다가
+    되돌렸다 — 표는 지금 순서(누적 → 최근 → 전력)로 읽는 편이 자연스럽다는 판단이다.
+
+    ⚠️ **예측을 돕는 표시가 아니다.** 이 패널은 `ai/CLAUDE.md` 가 "사실 정보만" 으로 못 박은
+    자리다. 어느 범주를 먼저 보게 할지일 뿐, 어느 팀이 유리하다는 해석은 없다.
+  */
+  { label: '최근 5경기', pick: (t) => t.recentForm, emphasis: true },
   // 문자열을 파싱하지 않는다. 승-무-패 순서를 재해석하면 AI 표기 변경에 조용히 깨진다.
-  { label: '상대전적', pick: (t) => t.headToHead },
+  { label: '상대전적', pick: (t) => t.headToHead, emphasis: true },
   /*
     팀 전력비교 네 칸 (S15P21A503-773).
 
@@ -92,15 +130,23 @@ const CATEGORIES: { label: string; pick: (team: PregameTeamBrief) => string | nu
 ]
 
 export function toPregameRows(brief: PregameBrief): PregameRow[] {
-  return CATEGORIES.map(({ label, pick }) => {
+  return CATEGORIES.map(({ label, pick, emphasis = false }) => {
     const away = pick(brief.away)
     const home = pick(brief.home)
+    const bothMissing = away === null && home === null
 
     return {
       label,
       away: show(away),
       home: show(home),
-      bothMissing: away === null && home === null,
+      bothMissing,
+      awayMissing: away === null,
+      homeMissing: home === null,
+      /*
+        🔴 **양쪽 다 없으면 강조하지 않는다.** `정보 없음 / 정보 없음` 을 굵게 쓸 이유가
+        없고, 그러면 화면이 "굵은 회색" 이라는 앞뒤 안 맞는 모습이 된다. 흐림이 이긴다.
+      */
+      emphasis: emphasis && !bothMissing,
     }
   })
 }

@@ -128,11 +128,7 @@ function PanelBody({ state }: { state: PanelState }) {
   }
 
   if (state.kind === 'error') {
-    return (
-      <PanelNotice>
-        {state.error.message}
-      </PanelNotice>
-    )
+    return <PanelNotice>{state.error.message}</PanelNotice>
   }
 
   return <BriefTable brief={state.brief} rows={state.rows} />
@@ -200,23 +196,62 @@ function BriefTable({ brief, rows }: { brief: PregameBrief; rows: PregameRow[] }
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
-              <tr key={row.label} className="border-t border-n-100">
-                {/* 양쪽 다 없는 행은 흐리게. 감추지는 않는다 — 감추면 비교 범주가 달라진다 */}
-                <td className={`py-2.5 text-right ${row.bothMissing ? 'text-n-400' : ''}`}>
-                  {row.away}
-                </td>
-                <th
-                  scope="row"
-                  className="py-2.5 text-center text-body-sm font-medium whitespace-nowrap text-n-400"
+            {rows.map((row, index) => {
+              /*
+                강조 묶음(`최근 5경기`·`상대전적`)의 **경계** (S15P21A503-891). 앞 행과
+                강조 여부가 달라지는 자리의 위 테두리만 한 단계 진하게 해서 묶음을 감싼다.
+
+                ⚠️ **묶음이 표 가운데 있다.** 처음에는 그 둘을 맨 위로 올렸다가 자리는 그대로
+                두기로 바꿔서(사용자 결정), 위·아래 **양쪽** 경계가 필요해졌다. 그래서
+                "강조 다음 행" 이 아니라 **바뀌는 자리**로 판정한다.
+
+                바탕도 함께 깐다. 굵기·테두리만으로는 약하다는 판단이다 (2026-09-22 사용자
+                결정).
+
+                🔴 **불투명한 면(`bg-n-50`)을 쓰지 않는다.** 이 표에는 구단 로고 워터마크가
+                10% 로 깔려 있고 **표가 그 위에 그려진다.** 불투명 바탕을 얹었더니 실측으로
+                로고를 **70~75% 덮었다**(SSG 94px 중 70px, 키움 118px 중 81px) — 로고가 가로로
+                잘린 것처럼 보인다.
+
+                반투명(`bg-navy/8`)이면 밴드는 남고 로고는 비쳐 보인다. 글자색(네이비)과 같은
+                계열이라 새 색을 들이는 것도 아니다.
+              */
+              const previous = rows[index - 1]
+              const isGroupEdge = previous !== undefined && previous.emphasis !== row.emphasis
+              /*
+                강조 값의 색·굵기.
+
+                🔴 **강조는 행 전체에 같은 조건으로 걸린다** — "승수가 많은 쪽을 굵게" 처럼
+                값을 보고 고르면 화면이 어느 팀이 나은지를 판정하는 셈이고, 그것이
+                `lib/pregameRows.ts` 머리말의 선별 편향 금지다. 색만으로 말하지 않게 굵기를
+                함께 준다.
+
+                ⚠️ **`정보 없음` 칸은 굵게 하지 않는다.** 한쪽만 비어 있을 때 없는 값이 진짜
+                값과 똑같이 진해 보였다. 값이 있는 쪽만 강조가 남는 것은 편향이 아니라 —
+                애초에 비교할 값이 한쪽에만 있다는 사실 그대로다.
+              */
+              const valueTone = (missing: boolean): string => {
+                if (row.bothMissing) return 'text-n-400'
+                return row.emphasis && !missing ? 'font-medium text-navy' : ''
+              }
+
+              return (
+                <tr
+                  key={row.label}
+                  className={`border-t ${isGroupEdge ? 'border-n-300' : 'border-n-100'} ${row.emphasis ? 'bg-navy/8' : ''}`}
                 >
-                  {row.label}
-                </th>
-                <td className={`py-2.5 text-left ${row.bothMissing ? 'text-n-400' : ''}`}>
-                  {row.home}
-                </td>
-              </tr>
-            ))}
+                  {/* 양쪽 다 없는 행은 흐리게. 감추지는 않는다 — 감추면 비교 범주가 달라진다 */}
+                  <td className={`py-2.5 text-right ${valueTone(row.awayMissing)}`}>{row.away}</td>
+                  <th
+                    scope="row"
+                    className={`py-2.5 text-center text-body-sm font-medium whitespace-nowrap ${row.emphasis ? 'text-n-500' : 'text-n-400'}`}
+                  >
+                    {row.label}
+                  </th>
+                  <td className={`py-2.5 text-left ${valueTone(row.homeMissing)}`}>{row.home}</td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
