@@ -1,5 +1,7 @@
 import { Link } from 'react-router'
 
+import { formatGameDateTime } from '@/app/datetime'
+
 import {
   type NotificationIcon,
   notificationCopy,
@@ -8,7 +10,7 @@ import {
 import type { Notification } from '@/features/notifications/model/types'
 
 /**
- * 새로 도착한 알림을 화면 오른쪽 위에 띄운다 (S15P21A503-881).
+ * 새로 도착한 알림을 화면 위쪽 가운데에 띄운다 (S15P21A503-881).
  *
  * ## 🔴 자리는 **위쪽 가운데**다 — 오른쪽 위는 알림함과 겹친다
  *
@@ -106,11 +108,24 @@ export default function NotificationToasts({
               복사가 되고 키보드로도 Tab 한 번에 닿는다.
             */}
             <Link
-              className="min-w-0 flex-1 rounded-sm text-body-sm font-medium text-n-0 outline-none hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-inset"
+              className="min-w-0 flex-1 rounded-sm outline-none hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-inset"
               onClick={() => onSelect(notification)}
-              to={notificationTarget(notification.type, notification.targetId)}
+              to={notificationTarget(notification.type)}
             >
-              {copy.message}
+              <span className="block text-body-sm font-medium text-n-0">{copy.message}</span>
+              {/*
+                알림함과 **같은 줄**을 붙인다 (S15P21A503-881). 토스트만 대상을 안 말하면
+                *"무슨 일이 났는지는 아는데 어느 베팅인지는 알림함을 열어야 아는"* 상태가 된다.
+                서버가 칸을 주기 전에는 없으므로 그리지 않는다.
+              */}
+              {notification.targetTitle === null ? null : (
+                <span className="mt-0.5 block truncate text-body-sm text-n-200">
+                  {notification.targetTitle}
+                  {notification.targetDate === null
+                    ? null
+                    : ` · ${formatGameDateTime(notification.targetDate, '')}`}
+                </span>
+              )}
             </Link>
 
             {/*
