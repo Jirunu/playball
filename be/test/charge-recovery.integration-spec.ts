@@ -304,6 +304,15 @@ describe('충전 장애 복구 (통합)', () => {
 
   const chargeOf = (id: bigint) =>
     prisma.pointTransaction.findUniqueOrThrow({ where: { id } });
+
+  /**
+   * 이 사용자 앞으로 남은 알림 전부 (S15P21A503-872).
+   *
+   * 따로 지우지 않는다 — `cleanUp` 이 사용자를 지우면 `onDelete: Cascade` 로 함께 사라지고,
+   * 사용자가 `beforeEach` 마다 새로 생기므로 매 테스트가 빈 상태에서 시작한다.
+   */
+  const notificationsOf = () =>
+    prisma.notification.findMany({ where: { userId } });
   const betOf = (id: bigint) => prisma.bet.findUniqueOrThrow({ where: { id } });
   const userOf = () => prisma.user.findUniqueOrThrow({ where: { id: userId } });
 
@@ -415,6 +424,37 @@ describe('충전 장애 복구 (통합)', () => {
       // 체인에는 토큰이 실재하므로 사람이 봐야 한다.
       expect(result.alerts).toBe(1);
     });
+
+    // 완료 기준 전반부 — *"충전이 FAILED 로 떨어지면 해당 사용자 앞으로 알림 한 줄이
+    // 남는다"* (S15P21A503-872).
+    //
+    // 틱을 한 번 더 돌리는 것이 요점이다. 중복을 막는 것은 상태 전이의 `count === 0`
+    // 가드뿐이고(`appendNotification` 자체는 부르는 만큼 늘리며 DB 에도 막을 제약이
+    // 없다), 그 가드가 실제로 서는지는 두 번째 틱에서만 보인다.
+    it('확정 실패에 알림 한 줄이 남고, 다음 틱에도 늘지 않는다', async () => {
+      await setBalance({ soft: AMOUNT });
+      const chargeId = await putCharge(stale(), { softGranted: AMOUNT });
+      adminTx.setReceipt(TX_HASH, {
+        blockNumber: BLOCK_NUMBER,
+        blockHash: BLOCK_HASH,
+        status: 0,
+        mint: null,
+      });
+
+      await service.runOnce();
+
+      const rows = await notificationsOf();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.type).toBe('CHARGE_FAILED');
+      // `targetId` 는 `point_transactions.id` 다. 사유는 여기 싣지 않고 이 id 로 조인해서
+      // 읽는다 — 그 줄의 `failReason` 에 `REFUND_REQUIRED:` 가 이미 들어 있다.
+      expect(rows[0]?.targetId).toBe(chargeId);
+      // 안 읽음으로 시작한다.
+      expect(rows[0]?.readAt).toBeNull();
+
+      await service.runOnce();
+      expect(await notificationsOf()).toHaveLength(1);
+    });
   });
 
   // ─────────────────────────────────────────────────────────
@@ -471,6 +511,20 @@ describe('충전 장애 복구 (통합)', () => {
       expect(charge.softGranted).toBe(AMOUNT);
       expect((await userOf()).softBalance).toBe(AMOUNT);
       expect(result).toMatchObject({ delayed: 1, failed: 0 });
+    });
+
+    // 🔴 이 describe 의 경로들은 상태를 `PAID` 로 두고 사유만 남긴다 — 아직 실패가 아니다.
+    // 늦게 채굴되면 그대로 `COMPLETED` 로 간다. 여기에 알림이 새면 결국 성공할 충전에
+    // 실패 알림이 간다 (S15P21A503-872).
+    it('상태를 바꾸지 않는 경로에는 알림이 남지 않는다', async () => {
+      await setBalance({ soft: AMOUNT });
+      // 영수증 없음(결과 불명) · 시도 상한 초과(장기 지연) 둘 다 한 틱에 태운다.
+      await putCharge(stale(), { softGranted: AMOUNT });
+      await putCharge(stale(), { softGranted: AMOUNT, mintAttempts: 99 });
+
+      await service.runOnce();
+
+      expect(await notificationsOf()).toHaveLength(0);
     });
   });
 
