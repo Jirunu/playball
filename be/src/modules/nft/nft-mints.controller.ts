@@ -32,6 +32,10 @@ import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
 import { MintNftResponseDto } from './dto/mint-nft.response.dto';
 import { NftMintIdParamDto, toNftMintId } from './dto/nft-mint-id.param.dto';
+import {
+  NFT_GENDERS,
+  StartGenerationRequestDto,
+} from './dto/start-generation.request.dto';
 import { SubmitMintSignatureRequestDto } from './dto/submit-mint-signature.request.dto';
 import { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
 import {
@@ -75,6 +79,7 @@ export class NftMintsController {
    * 도중에 끊는다.
    *
    * @param user 올리는 사용자 (세션 값)
+   * @param body 파일이 아닌 칸. 지금은 성별 하나다
    * @param file 원본 사진 한 장
    * @returns 만들어진 행의 현재 상태 (`GENERATING`)
    */
@@ -84,7 +89,7 @@ export class NftMintsController {
   @ApiBody({
     schema: {
       type: 'object',
-      required: [NFT_IMAGE_FIELD],
+      required: [NFT_IMAGE_FIELD, 'gender'],
       properties: {
         [NFT_IMAGE_FIELD]: {
           type: 'string',
@@ -94,6 +99,14 @@ export class NftMintsController {
             1024 /
             1024
           ).toString()}MB`,
+        },
+        // 🔴 **`@ApiBody` 로 스키마를 직접 쓰고 있어 DTO 의 `@ApiProperty` 가 여기에
+        //    반영되지 않는다.** 칸을 늘리면 이 목록에도 적어야 Swagger 가 보여 준다.
+        gender: {
+          type: 'string',
+          enum: [...NFT_GENDERS],
+          description:
+            '성별. **외부 GPU 계약이 정한 두 값뿐이다** — 서버에 저장되지 않고 이 요청 안에서만 쓰인다.',
         },
       },
     },
@@ -116,7 +129,11 @@ export class NftMintsController {
       '결정하지 않아 폐기된 사용자는 **다시 올릴 수 있다.**\n\n' +
       '🔴 **응원 구단을 고른 사용자만 올릴 수 있다.** GPU 가 어느 구단 유니폼을 입힐지 ' +
       '알아야 해서다(`ai_api_contract.md` §7-2). 미선택이면 422 로 막는다 — ' +
-      '화면은 프로필의 구단 선택으로 보내야 한다.',
+      '화면은 프로필의 구단 선택으로 보내야 한다.\n\n' +
+      '🔴 **`gender` 가 필수다**(S15P21A503-873). 구단과 달리 **프로필에서 읽어 오지 않고 ' +
+      '이 요청에서 받는다** — 사용자 테이블에 성별 칸이 없다. 빠지거나 목록 밖이면 400 이고, ' +
+      '구단 미선택(422)과 코드를 가른 이유는 **고치는 자리가 다르기 때문**이다. 이쪽은 ' +
+      '이 폼 안에서 고칠 수 있다.',
   })
   @ApiEnvelope(NftMintStatusResponseDto, {
     status: 201,
@@ -124,8 +141,8 @@ export class NftMintsController {
   })
   @ApiErrorEnvelope(
     400,
-    '사진이 없거나(VALIDATION_FAILED) 5MB 를 넘었거나(NFT_IMAGE_TOO_LARGE) PNG·JPEG 가 아니다(NFT_IMAGE_UNSUPPORTED_TYPE). ' +
-      '형식은 **헤더와 실제 시그니처 바이트를 모두** 본다',
+    '사진이나 성별이 없거나 성별이 목록 밖이다(VALIDATION_FAILED). 또는 사진이 5MB 를 넘었거나(NFT_IMAGE_TOO_LARGE) ' +
+      'PNG·JPEG 가 아니다(NFT_IMAGE_UNSUPPORTED_TYPE). 형식은 **헤더와 실제 시그니처 바이트를 모두** 본다',
   )
   @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
   @ApiErrorEnvelope(
@@ -155,11 +172,15 @@ export class NftMintsController {
   )
   async upload(
     @CurrentUser() user: AuthenticatedUser,
+    @Body() body: StartGenerationRequestDto,
     @UploadedFile() file: UploadedImage | undefined,
   ): Promise<NftMintStatusResponseDto> {
     // 파일 칸이 비어 있는 요청은 인터셉터가 막지 못한다 — multer 에게는 "파일이 없는
-    // 멀티파트" 가 정상이다. 전역 `ValidationPipe` 도 본문 DTO 가 없어 돌지 않으므로
-    // 여기서 본다. 코드는 파이프가 내는 것과 같은 `VALIDATION_FAILED` 로 맞춘다.
+    // 멀티파트" 가 정상이다. `@Body()` 검증은 텍스트 칸만 보므로 파일은 여기서 본다.
+    // 코드는 파이프가 내는 것과 같은 `VALIDATION_FAILED` 로 맞춘다.
+    //
+    // ⚠️ 둘 다 빠진 요청은 **파이프가 먼저 돌아** 성별 쪽 메시지가 나간다. 코드가 같아
+    // 화면이 갈릴 일은 없다.
     if (file === undefined) {
       throw new AppException(
         ERROR_CODES.VALIDATION_FAILED,
@@ -172,6 +193,7 @@ export class NftMintsController {
     return this.nftMintsService.startGeneration(
       BigInt(user.userId),
       file.buffer,
+      body.gender,
     );
   }
 

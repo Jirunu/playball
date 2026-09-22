@@ -4,7 +4,12 @@
  */
 
 import { z } from 'zod';
-import { GpuError, type GpuGenerationResult, type GpuPort } from '../gpu.port';
+import {
+  GpuError,
+  type GpuGender,
+  type GpuGenerationResult,
+  type GpuPort,
+} from '../gpu.port';
 
 /** 생성 시작·조회 경로의 공통 앞부분 (`ai_api_contract.md` §7-2 · §7-3). */
 const GENERATE_PATH = '/nft/generate';
@@ -68,6 +73,7 @@ export class HttpGpuAdapter implements GpuPort {
     mintId: bigint,
     imageDataUri: string,
     teamKey: string,
+    gender: GpuGender,
   ): Promise<string> {
     const url = `${this.baseUrl}${GENERATE_PATH}`;
 
@@ -79,6 +85,10 @@ export class HttpGpuAdapter implements GpuPort {
         mint_id: mintId.toString(),
         image: imageDataUri,
         team_key: teamKey,
+        // 🔴 **빠지면 GPU 가 400 을 낸다** (S15P21A503-873). 계약 §7-2 의 필수 칸이고,
+        //    그 400 은 여기서 `GpuError` 가 되어 발행 행이 곧바로 `FAILED` 로 닫힌다 —
+        //    사용자에게는 "잠시 뒤 다시" 로 보이지만 다시 해도 결과가 같다.
+        gender,
       }),
     });
 

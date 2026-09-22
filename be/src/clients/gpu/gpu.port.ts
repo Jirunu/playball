@@ -28,6 +28,20 @@ export type GpuGenerationResult =
   | { status: 'FAILED'; error: string };
 
 /**
+ * GPU 가 받는 성별 값 (`ai_api_contract.md` §7-2, S15P21A503-873).
+ *
+ * ## 🔴 `string` 이 아니라 유니온인 이유
+ *
+ * {@link GpuPort.startGeneration} 의 인자에 `teamKey` 와 나란히 선다. 둘 다 `string` 이면
+ * **바꿔 넣어도 컴파일이 통과하고**, 그 요청은 GPU 에서 400 으로 되돌아온다. 값이 둘뿐이라
+ * 유니온으로 적는 비용이 없다.
+ *
+ * 허용 목록의 **런타임 판정**은 `modules/nft/dto/start-generation.request.dto.ts` 의
+ * `NFT_GENDERS` 가 한다 — 이 타입이 그쪽의 타입 근거다.
+ */
+export type GpuGender = 'male' | 'female';
+
+/**
  * NFT 카드 이미지 생성 GPU 서버 연동 포트 (S15P21A503-759).
  *
  * ## 🔴 왜 두 번 부르나 — 콜백을 쓸 수 없다
@@ -64,6 +78,9 @@ export interface GpuPort {
    *   정하는 값이라 빠지면 생성이 성립하지 않는다 (S15P21A503-816). 값은
    *   `users.supportedTeam` 이고 `@app/shared` 의 `KBO_TEAMS` 코드와 형식이 같다 —
    *   **변환표가 없다.** GPU 템플릿 파일명 10개와 1:1 로 대조돼 있다
+   * @param gender 성별. 🔴 **`teamKey` 와 출처가 다르다** (S15P21A503-873) — 저쪽은
+   *   `users.supportedTeam` 을 읽어 오지만 이쪽은 **업로드 요청에서 받는다.** 사용자
+   *   테이블에 성별 칸이 없어 저장하지 않고 그 요청 안에서만 쓴다
    * @returns GPU 가 발급한 `job_id`
    * @throws {GpuError} 전송 실패 · 비정상 응답 · 형식 불일치
    */
@@ -71,6 +88,7 @@ export interface GpuPort {
     mintId: bigint,
     imageDataUri: string,
     teamKey: string,
+    gender: GpuGender,
   ): Promise<string>;
 
   /**
