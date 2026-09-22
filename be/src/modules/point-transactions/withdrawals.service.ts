@@ -20,6 +20,7 @@ import {
   releaseReservation,
   reserveForWithdraw,
 } from '../../balance/ledger';
+import { appendNotification } from '../../notifications/notification-log';
 import { CHAIN_PORT, type ChainPort } from '../../clients/chain/chain.port';
 import {
   RELAYER_TX_PORT,
@@ -819,10 +820,15 @@ export class WithdrawalsService {
   }
 
   /**
-   * 잠가 둔 Hard 예약을 풀고 원장 줄을 `FAILED` 로 확정한다 (완료 기준 ⑤).
+   * 잠가 둔 Hard 예약을 풀고 원장 줄을 `FAILED` 로 확정한 뒤, 사용자 앞으로 알림을 남긴다
+   * (완료 기준 ⑤ · S15P21A503-892).
    *
-   * **둘이 한 트랜잭션이다.** 갈라지면 *"예약은 풀렸는데 줄은 `REQUESTED`"* 이거나 그 반대가
-   * 되어, 나중에 어느 쪽이 사실인지 판별할 수 없다.
+   * **셋이 한 트랜잭션이다.** 갈라지면 *"예약은 풀렸는데 줄은 `REQUESTED`"* 이거나 그 반대가
+   * 되어, 나중에 어느 쪽이 사실인지 판별할 수 없다. 알림도 같다 — 줄만 접히고 알림이 없으면
+   * 사용자는 자기 인출이 죽은 것을 모른다.
+   *
+   * **전이는 조건부다** — `REQUESTED` 인 줄만 접는다. 이미 접혔거나 확정된 줄에는 아무것도
+   * 하지 않는다(아래 주석). 호출자가 둘 이상이고 그중 하나는 체인 조회를 기다린 뒤 도착한다.
    *
    * 실패해도 던지지 않는다 — 원래 알리려던 전송 실패를 복구 실패가 덮으면 사용자는 원인을
    * 알 수 없게 된다. 남는 것은 예약이 걸린 채 `REQUESTED` 인 줄이고, 그건 전송 성패 불명인
@@ -839,18 +845,61 @@ export class WithdrawalsService {
   ): Promise<void> {
     await this.prisma
       .$transaction(async (tx) => {
-        await tx.pointTransaction.update({
-          where: { id },
+        // 🔴 **조건부 전이다** (S15P21A503-892). 판단과 쓰기를 한 문장으로 합치고 바뀐 행
+        // 수로 최초 처리 여부를 가른다 — `Withdrawn` 핸들러가 반대 방향에 건 자물쇠와 같은
+        // 방식이고(`handlers/withdraw.ts`), {@link drainQueuedWithdrawals} 의
+        // *"양쪽 다 조건부 갱신"* 이 이것을 말한다.
+        //
+        // 무조건 `update` 였을 때 두 가지가 열려 있었다.
+        //
+        // 1. **배출기와 복구기가 같은 줄을 함께 집는 창.** 둘은 서로 다른 스케줄러라 각자의
+        //    `isRunning` 이 상대를 막지 못한다. 마감(10분)도 지나고 복구 임계값(30분)도
+        //    넘긴 줄 — 30분 넘게 죽어 있다가 재기동할 때 생긴다 — 은 양쪽 후보에 함께 든다.
+        // 2. 🔴 **`COMPLETED` 를 `FAILED` 로 뒤집는 창.** 복구기가 `isNonceUsed` 에 `false`
+        //    를 받은 뒤(공개 RPC 로드밸런싱 — 위 `recoverStrandedWithdrawals` 의 경고)
+        //    여기 닿기 전에 인덱서가 소각 로그로 그 줄을 확정하면, 실제로 태운 인출이
+        //    원장에서 실패로 남았다.
+        const { count } = await tx.pointTransaction.updateMany({
+          where: { id, status: REQUESTED },
           data: {
             status: FAILED,
             failReason: truncate(detail),
           },
-          select: { userId: true },
         });
+
+        // 이미 누가 접었거나 확정한 줄이다. 해제도 알림도 하지 않는다.
+        if (count === 0) return;
 
         // 증액이 아니라 **해제**다. 소각이 나가지 않았으므로 되돌릴 잔액이 없다 —
         // 잠금만 푼다. 해제는 멱등이라 복구 루틴이 두 번 돌아도 안전하다.
         await releaseReservation(tx, 'WITHDRAW', id);
+
+        // 🔴 **인출이 `FAILED` 가 되는 곳은 이 메서드뿐이다** (S15P21A503-892). 그래서
+        // 호출자마다 붙이지 않고 여기 한 곳에 둔다 — 배출기의 확정 실패(`RESTORE_ON`)·
+        // 서명 마감 경과, 복구기의 미전송 판별이 전부 이리로 모인다.
+        //
+        // 티켓이 제외하라고 한 둘은 **이 위치가 구조로 막는다.** 입력 검증 실패는
+        // `reserveAndInsert` 전에 던져 원장 줄 자체가 없고, 전송 성패 불명
+        // (`NONCE_CONFLICT`·`CHAIN_UNREACHABLE`·`UNKNOWN`)은 {@link RESTORE_ON} 에 없어
+        // 이 메서드를 아예 부르지 않는다. 그쪽에 알림이 새면 **나중에 `COMPLETED` 로 갈
+        // 인출에 실패 알림이 간다.**
+        //
+        // 중복을 막는 것은 **위 `count === 0` 가드**다. `appendNotification` 은 중복을 막지
+        // 않고 부르는 만큼 늘리며 DB 에도 막을 제약이 없다(`notification-log.ts` 의 경고).
+        //
+        // 한 번 더 읽는다. `updateMany` 는 갱신된 행을 돌려주지 않는다 — 바로 위
+        // `releaseReservation` 이 어차피 읽는 그 줄이고, 같은 트랜잭션이라 값이 어긋나지
+        // 않는다. 조건부 전이를 얻는 값으로 조회 한 번은 싸다.
+        const { userId } = await tx.pointTransaction.findUniqueOrThrow({
+          where: { id },
+          select: { userId: true },
+        });
+
+        await appendNotification(tx, {
+          userId,
+          type: 'WITHDRAWAL_FAILED',
+          targetId: id,
+        });
       })
       .catch((error: unknown) => {
         this.logger.error(
