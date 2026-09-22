@@ -67,5 +67,39 @@ export function retryDelayMs(consecutiveFailures: number): number {
   return Math.min(grown, RETRY_MAX_MS)
 }
 
+/**
+ * 🔴 **닫혀 있을 때의 주기** — 티저용 (S15P21A503-858 이후 추가).
+ *
+ * 위 ②번 근거("모달이 닫히면 아예 안 돈다")를 **의도적으로 깬다.** 닫힌 버튼이 새 댓글을
+ * 알리려면 누군가는 물어봐야 하기 때문이다. 대신 격차를 15배로 벌린다.
+ *
+ * | | 주기 | 분당 | 누가 |
+ * |---|---|---|---|
+ * | 열린 모달 | 1초 | 60 | 연 사람만 |
+ * | 중계 폴링 | 3초 | 20 | 상세 방문자 전원 |
+ * | **닫힌 티저** | **15초** | **4** | 상세 방문자 전원 |
+ *
+ * 같은 페이지의 중계 폴링이 이미 전원에게서 분당 20회를 받고 있다. 여기에 4회를 더하는
+ * 것이라 댓글 전용 상한(분당 400)에 여유가 크다. 요청 하나도 `size=1` + `after` 라
+ * 평소에는 `items: []` 만 돌아오는 **빈 왕복**이다.
+ *
+ * ⚠️ 이 값을 내릴 생각이면 위 "1초는 서버 설정과 한 쌍이다" 를 먼저 읽는다. 이쪽은
+ * **전원이 도는 폴링**이라 같은 숫자라도 무게가 다르다.
+ */
+const PULSE_INTERVAL_MS = 15_000
+
+/** 정산·취소된 경기의 티저 주기(ms). 새 댓글이 뜸하므로 1분에 한 번이면 충분하다 */
+const PULSE_SETTLED_INTERVAL_MS = 60_000
+
+/**
+ * 닫힌 버튼이 다음으로 물어볼 때까지의 간격(ms).
+ *
+ * @param status 이벤트 상태. 아직 모르면 `null` — 활성으로 본다
+ */
+export function pulseIntervalMs(status: BettingEventStatus | null): number {
+  if (status === 'SETTLED' || status === 'CANCELLED') return PULSE_SETTLED_INTERVAL_MS
+  return PULSE_INTERVAL_MS
+}
+
 /** 이 시간 동안 모달 안에서 아무 조작이 없으면 폴링을 멈춘다 (ms). */
 export const IDLE_STOP_MS = 5 * 60 * 1_000
