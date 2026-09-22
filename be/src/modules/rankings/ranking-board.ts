@@ -48,6 +48,18 @@ export type RankingAggregate = {
   /** `NULL` = 구단 미선택. 구단 칸이 생기기 전 가입자가 그렇다 (ADR-0013) */
   supportedTeam: string | null;
   joinedAt: Date;
+  /**
+   * 발행 완료된 카드 NFT 의 이미지 CID. 발행하지 않았으면 `null` (S15P21A503-858).
+   *
+   * **위 🔴 규칙의 예외가 아니다 — 애초에 감출 것이 아니다.** 이 값은 `PlayerCard.tokenURI()`
+   * 가 온체인에 공개하고 이미지도 IPFS 공개망에 있다. 지갑 주소처럼 신원을 묶는 값이 아니라
+   * *"이 사람이 발행한 그림"* 이고, 그 그림을 넘겨주는 엔드포인트(`GET /nft-images/{cid}`)도
+   * 같은 이유로 `@Public` 이다.
+   *
+   * ⚠️ **URL 이 아니라 CID 다.** 화면이 `nftImageUrl(cid)` 로 주소를 만든다 — 게이트웨이를
+   * 갈아끼울 때 번들을 다시 배포하지 않기 위해서다 (S15P21A503-854).
+   */
+  cardImageCid: string | null;
   settledBets: number;
   hitBets: number;
   /** 정산된 참여의 투입 합 */

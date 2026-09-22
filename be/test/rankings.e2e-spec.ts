@@ -54,6 +54,15 @@ const PAST_EVENTS = 3;
 const STAKE = 1000n;
 
 /**
+ * 알파에게만 심을 카드 CID (S15P21A503-858).
+ *
+ * 값은 아무 문자열이어도 된다 — 모양 검사는 `nft-images.controller.ts` 의 `CID_PATTERN` 이
+ * 하고 랭킹 API 는 DB 값을 그대로 흘린다. 진짜 CID 모양으로 둔 것은 읽는 사람을 위해서다.
+ */
+const ALPHA_CARD_CID =
+  'bafkreigectgq4icn5f2pon2ty7ri25ry46zwsg5ywgrlvnvslo375v6oo4';
+
+/**
  * 씨앗 사용자.
  *
  * `hits` 는 **뒤에서부터** 맞힌 개수다 — 최근 경기를 맞혀야 연속 적중이 생긴다.
@@ -115,6 +124,7 @@ type RankingItem = {
   userId: string;
   nickname: string;
   supportedTeam: string | null;
+  cardImageCid: string | null;
   settledBets: number;
   hitBets: number;
   hitRate: number | null;
@@ -181,6 +191,7 @@ describe('랭킹 조회 (e2e)', () => {
 
     await seedSeason();
     await seedPast();
+    await seedAlphaCard();
 
     alphaToken = await issueToken(ALPHA.loginId);
   }, 60_000);
@@ -339,6 +350,25 @@ describe('랭킹 조회 (e2e)', () => {
     }
   }
 
+  /**
+   * 알파에게만 발행 완료된 카드를 하나 심는다 (S15P21A503-858).
+   *
+   * 🔴 **한 명만 심는 것이 핵심이다.** 전원에게 심으면 조인이 모두를 채워도 통과해 버려,
+   * `LEFT JOIN` 이 제대로 걸렸는지(미발행자가 `null` 인지)를 못 본다.
+   *
+   * ✅ 뒷정리가 없다 — `NftMint.user` 가 `onDelete: Cascade` 라 `cleanUp` 의
+   * `user.deleteMany` 가 이 행까지 함께 지운다.
+   */
+  async function seedAlphaCard(): Promise<void> {
+    await prisma.nftMint.create({
+      data: {
+        userId: ids.get(ALPHA.loginId) ?? 0n,
+        status: 'MINTED',
+        imageCid: ALPHA_CARD_CID,
+      },
+    });
+  }
+
   // ── 문 ────────────────────────────────────────────────────────────────
 
   describe('접근', () => {
@@ -444,6 +474,28 @@ describe('랭킹 조회 (e2e)', () => {
     it('구단이 코드 한 가지로 통일돼 나온다', () => {
       expect(rowOf(page, ALPHA.nickname).supportedTeam).toBe('두산');
       expect(rowOf(page, BETA.nickname).supportedTeam).toBe('두산');
+    });
+
+    /**
+     * 🔴 **카드 조인은 e2e 만 볼 수 있다** (S15P21A503-858). 단위 스펙은 `fetchAggregates` 를
+     * 목으로 갈아 끼우므로 raw SQL 의 `LEFT JOIN` 이 맞는지 알 수 없다.
+     *
+     * 두 줄을 함께 본다 — 발행자에게 CID 가 실리는 것과, **미발행자가 `null` 인 것.** 뒤쪽이
+     * 없으면 조인이 모두를 채우는 사고(유니크 제약이 없어 행이 복제되는 경우 등)를 못 잡는다.
+     */
+    it('카드를 발행한 회원만 CID 가 실린다', () => {
+      expect(rowOf(page, ALPHA.nickname).cardImageCid).toBe(ALPHA_CARD_CID);
+      expect(rowOf(page, BETA.nickname).cardImageCid).toBeNull();
+      expect(rowOf(page, GAMMA.nickname).cardImageCid).toBeNull();
+    });
+
+    /**
+     * 🔴 `nft_mints` 에 `userId` 유니크 제약이 없어, 조인을 잘못 짜면 **집계 행이 복제되어
+     * 정산 건수가 두 배**가 된다. 카드를 가진 알파의 건수가 안 늘었는지 못 박아 둔다.
+     */
+    it('카드 조인이 집계를 부풀리지 않는다', () => {
+      expect(rowOf(page, ALPHA.nickname).settledBets).toBe(SEASON_EVENTS);
+      expect(rowOf(page, BETA.nickname).settledBets).toBe(SEASON_EVENTS);
     });
 
     it('최근 5경기가 최신순으로 다섯 칸이다', () => {

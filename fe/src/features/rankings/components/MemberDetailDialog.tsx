@@ -6,6 +6,7 @@ import { formatBalance } from '@/features/auth'
 import { formatSignedPoint, percent } from '../lib/formatMetric'
 import { getTeamColor, getTeamFullName, getTeamLogo } from '../lib/teamInfo'
 import type { RankingRow } from '../model/types'
+import { MemberCard } from './MemberCard'
 import { RecentForm } from './RecentForm'
 
 /** 구단을 모를 때의 테두리 색. 색을 지어내지 않고 잉크색으로 둔다. */
@@ -148,14 +149,19 @@ export function MemberDetailDialog({ row, onClose }: { row: RankingRow; onClose:
             흩어져 있던 때는 눈이 네 번 멈췄다.
           */}
           <div className="flex items-center gap-5">
-            <span
-              aria-hidden="true"
-              className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-n-50 text-metric-lg text-navy"
-              // 구단 색은 여기 한 겹으로 충분하다. 흰 바탕 위라 띄우는 흰 테두리가 필요 없다.
-              style={{ boxShadow: `0 0 0 3px ${teamColor}` }}
-            >
-              {row.nickname.slice(0, 1)}
-            </span>
+            {/*
+              🔴 **선수 카드다** (S15P21A503-858). 동그란 아바타였던 자리인데, 카드 NFT 를
+              원으로 자르면 프로필 사진 한 장으로 읽혀 *"내 선수 카드"* 라는 성격이 사라진다.
+
+              위 주석의 *"소속은 아바타 테두리와 로고가 말한다"* 는 그대로다 — 테두리가
+              카드 **밑단 선**으로 옮겨졌을 뿐이고, 로고는 카드 안과 이름 옆에 그대로 있다.
+            */}
+            <MemberCard
+              cardImageCid={row.cardImageCid}
+              nickname={row.nickname}
+              size="lg"
+              team={row.supportedTeam}
+            />
 
             <div className="min-w-0 flex-1">
               <h2 className="truncate text-h2 text-navy" id="member-detail-title">

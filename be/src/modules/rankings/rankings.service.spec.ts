@@ -32,6 +32,7 @@ function agg(
     nickname: `회원${over.userId}`,
     supportedTeam: '한화',
     joinedAt: new Date('2026-08-01T00:00:00.000Z'),
+    cardImageCid: null,
     settledBets: 20,
     hitBets: 10,
     staked: 100_000n,

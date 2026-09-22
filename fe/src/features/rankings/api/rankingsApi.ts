@@ -72,6 +72,7 @@ function parseRow(value: unknown): RankingRow {
     userId: asString(value.userId, '랭킹 항목'),
     nickname: asString(value.nickname, '랭킹 항목'),
     supportedTeam: asNullableString(value.supportedTeam, '랭킹 항목'),
+    cardImageCid: asNullableString(value.cardImageCid, '랭킹 항목'),
     joinedAt: asString(value.joinedAt, '랭킹 항목'),
     settledBets: asNumber(value.settledBets, '랭킹 항목'),
     hitBets: asNumber(value.hitBets, '랭킹 항목'),
