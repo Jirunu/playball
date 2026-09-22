@@ -1,4 +1,8 @@
-import { findNameViolation, isNameAllowed } from './restricted-name';
+import {
+  assertNameAllowed,
+  findNameViolation,
+  isNameAllowed,
+} from './restricted-name';
 
 /**
  * 아이디·닉네임 사용 금지어 판정 (S15P21A503-861).
@@ -154,4 +158,53 @@ describe('isNameAllowed', () => {
   it('통과하면 true 다', () => expect(isNameAllowed('yebin1')).toBe(true));
   it('사칭어면 false 다', () => expect(isNameAllowed('admin09')).toBe(false));
   it('욕설이면 false 다', () => expect(isNameAllowed('tlqkf')).toBe(false));
+});
+
+/**
+ * 🔴 **문장을 글자 그대로 고정한다.**
+ *
+ * FE 가 서버 `message` 를 가공 없이 화면에 그린다(`fe/src/app/api/errorView.ts`). 그래서 이
+ * 문자열은 내부 값이 아니라 **사용자가 읽는 문장**인데, 스펙도 e2e 도 `error.code` 만 보고
+ * 있어서 아무도 문장을 읽지 않았다 — 그 사이 `다른 닉네임를` 이 초록불 아래를 지나갔다.
+ *
+ * 여기서 보는 것은 셋이다. **조사**(받침에 따라 갈린다) · **말투**(화면과 같은 `~예요`체) ·
+ * **칸 이름**(네 문장 모두 어느 칸인지 말한다).
+ */
+describe('assertNameAllowed 의 거절 문구', () => {
+  function messageOf(label: '아이디' | '닉네임', value: string): string {
+    try {
+      assertNameAllowed(label, value);
+    } catch (cause) {
+      return (cause as Error).message;
+    }
+    throw new Error(`거절되지 않았다: ${label} = ${value}`);
+  }
+
+  it.each([
+    [
+      '아이디',
+      'admin09',
+      '운영자로 오해할 수 있는 아이디예요. 다른 아이디를 입력해 주세요.',
+    ],
+    [
+      '닉네임',
+      '관리자',
+      '운영자로 오해할 수 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.',
+    ],
+    [
+      '아이디',
+      'tlqkf',
+      '아이디에 쓸 수 없는 표현이 있어요. 다른 아이디를 입력해 주세요.',
+    ],
+    [
+      '닉네임',
+      '씨발',
+      '닉네임에 쓸 수 없는 표현이 있어요. 다른 닉네임을 입력해 주세요.',
+    ],
+  ] as const)('%s = %s', (label, value, expected) =>
+    expect(messageOf(label, value)).toBe(expected),
+  );
+
+  it('통과하는 이름에는 던지지 않는다', () =>
+    expect(() => assertNameAllowed('닉네임', '두산팬')).not.toThrow());
 });

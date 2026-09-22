@@ -129,10 +129,28 @@ PATCH /users/:userId    → users.service.ts updateMyProfile() → 400
 사칭어와 욕설을 코드로 가르지 않았다. **화면이 할 일이 "그 칸으로 돌아가 고쳐라" 로 같기**
 때문이다. 무엇에 걸렸는지는 `message` 가 말하고, FE 가 서버 `message` 를 그대로 그린다.
 
+**사유 × 칸 = 네 문장을 그대로 적는다.**
+
 ```text
-IMPERSONATION → 운영자로 오해할 수 있는 {아이디|닉네임}입니다. 다른 …를 입력해 주세요.
-PROFANITY     → 부적절한 표현이 포함되어 있습니다.
+IMPERSONATION 아이디 → 운영자로 오해할 수 있는 아이디예요.  다른 아이디를 입력해 주세요.
+IMPERSONATION 닉네임 → 운영자로 오해할 수 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.
+PROFANITY     아이디 → 아이디에 쓸 수 없는 표현이 있어요.   다른 아이디를 입력해 주세요.
+PROFANITY     닉네임 → 닉네임에 쓸 수 없는 표현이 있어요.   다른 닉네임을 입력해 주세요.
 ```
+
+🔴 **틀에 칸 이름을 끼워 넣지 않는다.** 한국어 조사가 받침에 따라 갈려서 틀 하나로는 한쪽이
+반드시 깨진다 — 처음엔 `` `다른 ${label}를` `` 로 써서 **`닉네임를`** 이 나가고 있었다.
+받침을 계산하는 함수를 두는 방법도 있지만 칸이 둘뿐이라 과하고, **문장이 통째로 보여야
+이런 것이 눈에 띈다.**
+
+말투는 `~예요`체다. 이 문자열은 로그용이 아니라 **화면에 그대로 뜨라고 만든 값**이라 화면
+말투를 따른다 ([`signupInformationValidation.ts`](../../../fe/src/features/auth/components/signupInformationValidation.ts) 의 *"…닉네임이에요"* 와 글자까지 같다).
+
+욕설 문구도 **칸 이름을 말한다.** 사칭어만 칸을 알려 주면, 가입 제출이 폼 전체 오류로
+실패했을 때 욕설 쪽만 어느 칸이 문제인지 알 수 없다.
+
+> 댓글 클린봇의 `부적절한 표현이 포함되어 있습니다.` 와 문장이 다르다. **일부러 다르다** —
+> 댓글은 *"이 글을 고쳐라"* 이고 이름은 *"다른 이름을 골라라"* 라 사용자가 할 일이 다르다.
 
 `VALIDATION_FAILED` 와는 **갈랐다.** 길이 위반과 달리 *사용자가 무엇을 고쳐야 할지 모르는
 거절*이라 화면이 입력을 지우면 안 된다 — `COMMENT_PROFANITY_DETECTED` 를 가른 이유와 같다.
@@ -185,7 +203,7 @@ const verdict = verifyWalletChallenge(/* … */);
 
 | # | 무엇을 | 명령 | 결과 |
 |---|---|---|---|
-| 1 | 판정 단위 | `jest src/common/moderation` | ✅ 2 suites / **193 passed** |
+| 1 | 판정 단위 · 거절 문구 | `jest src/common/moderation` | ✅ 2 suites / **206 passed** |
 | 2 | 백엔드 전체 단위 | `jest` | ✅ 88 suites / **2058 passed** |
 | 3 | 세 경로 HTTP | `jest --config test/jest-e2e.json restricted-name` | ✅ **16 passed** |
 | 4 | 기존 경로 회귀 | `jest --config … event-comments profile-update signup-consent auth-login auth-concurrency my-profile` | ✅ 6 suites / **93 passed** |

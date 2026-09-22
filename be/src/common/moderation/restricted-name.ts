@@ -118,25 +118,54 @@ export function isNameAllowed(value: string): boolean {
  */
 const logger = new Logger('RestrictedName');
 
+/** 사용자에게 보일 칸 이름. 문구가 칸마다 따로 있어 문자열로 열어 두지 않는다. */
+export type NameLabel = '아이디' | '닉네임';
+
 /**
  * 거절 문구. **에러 코드는 하나이고 문구로 가른다** — 화면이 할 일이 *"그 칸으로 돌아가
  * 고쳐라"* 로 같아서 코드를 가를 실익이 없다. 대신 FE 가 서버 `message` 를 그대로 그리므로
- * (`fe/src/app/api/errorView.ts`) 이 문장이 사용자에게 그대로 도착한다.
+ * (`fe/src/app/api/errorView.ts`) **이 문장이 사용자에게 글자 그대로 도착한다.**
+ *
+ * 🔴 **틀에 칸 이름을 끼워 넣지 않고 네 문장을 그대로 적는다.** 한국어 조사가 받침에 따라
+ * 갈려서 틀 하나로는 한쪽이 반드시 깨진다 — 실제로 `다른 ${label}를` 이 **`닉네임를`** 을
+ * 만들고 있었다. 받침 유무를 계산하는 함수를 두는 방법도 있지만, 칸이 둘뿐인데 그 계산을
+ * 들이는 것은 과하고 **문장이 통째로 보여야 이런 것이 눈에 띈다.**
+ *
+ * | | 받침 | 조사 |
+ * |---|---|---|
+ * | 아이디 | 없음 | …아이디**예요** · 다른 아이디**를** |
+ * | 닉네임 | 있음 | …닉네임**이에요** · 다른 닉네임**을** |
+ *
+ * ⚠️ **말투를 `~예요`체로 맞춘다.** 화면의 다른 문구가 전부 그 말투다
+ * (`signupInformationValidation.ts` 의 *"…닉네임이에요"*). 이 문자열은 로그용이 아니라
+ * **화면에 그대로 뜨라고 만든 값**이라 화면 말투를 따른다.
+ *
+ * ⚠️ 욕설 문구도 **칸 이름을 말한다.** 사칭어만 칸을 알려 주면, 가입 제출이 폼 전체 오류로
+ * 실패했을 때 욕설 쪽만 *"어느 칸이 문제인지"* 를 알 수 없다.
+ *
+ * ⚠️ 댓글 클린봇(`부적절한 표현이 포함되어 있습니다.`)과 문장이 다르다. **일부러 다르다** —
+ * 댓글은 *"이 글을 고쳐라"* 이고 이름은 *"다른 이름을 골라라"* 라 할 일이 다르다.
  */
-const MESSAGES: Record<NameViolation, (label: string) => string> = {
-  IMPERSONATION: (label) =>
-    `운영자로 오해할 수 있는 ${label}입니다. 다른 ${label}를 입력해 주세요.`,
-  PROFANITY: () => '부적절한 표현이 포함되어 있습니다.',
+const MESSAGES: Record<NameViolation, Record<NameLabel, string>> = {
+  IMPERSONATION: {
+    아이디: '운영자로 오해할 수 있는 아이디예요. 다른 아이디를 입력해 주세요.',
+    닉네임:
+      '운영자로 오해할 수 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.',
+  },
+  PROFANITY: {
+    아이디: '아이디에 쓸 수 없는 표현이 있어요. 다른 아이디를 입력해 주세요.',
+    닉네임: '닉네임에 쓸 수 없는 표현이 있어요. 다른 닉네임을 입력해 주세요.',
+  },
 };
 
 /**
  * 가입·내 정보 수정용. 걸리면 400 으로 던진다.
  *
- * @param label 사용자에게 보일 칸 이름 (`아이디` · `닉네임`)
+ * @param label 사용자에게 보일 칸 이름
  * @param value 검사할 값
  * @throws {AppException} 400 `USER_NAME_NOT_ALLOWED`
  */
-export function assertNameAllowed(label: string, value: string): void {
+export function assertNameAllowed(label: NameLabel, value: string): void {
   const violation = findNameViolation(value);
   if (violation === null) return;
 
@@ -144,6 +173,6 @@ export function assertNameAllowed(label: string, value: string): void {
   throw new AppException(
     ERROR_CODES.USER_NAME_NOT_ALLOWED,
     HttpStatus.BAD_REQUEST,
-    MESSAGES[violation](label),
+    MESSAGES[violation][label],
   );
 }
