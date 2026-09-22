@@ -122,12 +122,7 @@ export function PersonalRankingList({
                 </span>
 
                 <span className={`${COLUMN.member} flex items-center gap-3`}>
-                  <MemberCard
-                    cardImageCid={row.cardImageCid}
-                    nickname={row.nickname}
-                    size="sm"
-                    team={row.supportedTeam}
-                  />
+                  <MemberCard row={row} size="sm" />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2">
                       <span className="truncate text-h5 text-navy">{row.nickname}</span>

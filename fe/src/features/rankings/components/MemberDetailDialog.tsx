@@ -156,12 +156,7 @@ export function MemberDetailDialog({ row, onClose }: { row: RankingRow; onClose:
               위 주석의 *"소속은 아바타 테두리와 로고가 말한다"* 는 그대로다 — 테두리가
               카드 **밑단 선**으로 옮겨졌을 뿐이고, 로고는 카드 안과 이름 옆에 그대로 있다.
             */}
-            <MemberCard
-              cardImageCid={row.cardImageCid}
-              nickname={row.nickname}
-              size="lg"
-              team={row.supportedTeam}
-            />
+            <MemberCard row={row} size="lg" />
 
             <div className="min-w-0 flex-1">
               <h2 className="truncate text-h2 text-navy" id="member-detail-title">

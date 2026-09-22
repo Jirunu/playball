@@ -46,7 +46,7 @@ const THROTTLE_ENV = {
    * 🔴 **다른 것과 비용 축이 다르다** — CPU 가 아니라 **외부 API 요금**이다. 느려지는
    * 것이 아니라 청구서가 커지므로 더 좁게 잡는다.
    */
-  THROTTLE_AI_LIMIT: z.coerce.number().int().min(1).default(5),
+  THROTTLE_AI_LIMIT: z.coerce.number().int().min(1).default(10),
   /** AI 질의 측정 구간 (ms) */
   THROTTLE_AI_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
   /**
