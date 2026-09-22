@@ -12,6 +12,7 @@ import {
   TX_BATCH_STATUSES,
 } from '@app/shared';
 import { releaseReservation } from '../balance/ledger';
+import { appendNotification } from '../notifications/notification-log';
 import type { Env } from '../common/config/env.schema';
 import { MANUAL_REVIEW_MARKERS } from '../common/manual-review-markers';
 import { PrismaService } from '../common/prisma/prisma.service';
@@ -857,6 +858,17 @@ export class RelayerService {
           // 내부에서 재배정까지 한다 — 이 해제로 가용 Hard 가 늘어, Soft 에 걸려 전송되지
           // 못하던 **다른** 베팅이 곧바로 전송 가능해질 수 있다.
           await releaseReservation(tx, 'BET', bet.id);
+
+          // 🔴 **`res.count > 0` 안쪽이어야 한다** (S15P21A503-871). 위 `updateMany` 는
+          // 조건부라 이미 거절된 건·재활용된 건에는 `count = 0` 이 돌아온다. 이 블록 밖으로
+          // 나가면 그런 건에도 줄이 남는다 — `appendNotification` 은 중복을 막지 않고
+          // 부르는 만큼 늘린다(`notification-log.ts` 의 경고).
+          await appendNotification(tx, {
+            userId: bet.userId,
+            type: 'BET_REJECTED',
+            targetId: bet.id,
+          });
+
           expiredCount++;
           this.logger.warn(
             `만료 베팅 거절 및 예약 해제: betId=${bet.id}, userId=${bet.userId}, amount=${bet.amount}`,
