@@ -234,7 +234,13 @@ export class NftGenerationWorker {
           type: 'NFT_GENERATION_FAILED',
           // 🔴 `nft_mints.id` 다 — 종류가 대상 표를 정한다(`notification-log.ts`).
           targetId: row.id,
+          // `dedupeKey` 는 생략한다 — 기본값 `''` 이 곧 *"3튜플이 자연키"* 라는 뜻이고,
+          // 재업로드는 `nftMint.create` 로 새 행을 만들어 여기가 그 경우다.
         })),
+        // 🔴 **없으면 P2002 가 이 트랜잭션을 통째로 죽인다** (S15P21A503-902). 위
+        // `updateManyAndReturn` 이 조건부라 새기 어렵지만, 터질 때 죽는 것이 알림이
+        // 아니라 **고아 정리 전체**다. 이 경로만 `appendNotification` 을 우회한다.
+        skipDuplicates: true,
       });
 
       this.logger.warn(`접수되지 못한 발행 ${closed.length.toString()}건 정리`);

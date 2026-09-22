@@ -54,6 +54,8 @@ interface NotifyRow {
   userId: bigint;
   type: string;
   targetId: bigint;
+  /** 단건 경로(`appendNotification`)만 명시한다. 일괄 경로는 스키마 기본값에 맡긴다. */
+  dedupeKey?: string;
 }
 
 /** 폴 픽스처가 `userId` 를 적지 않으면 이 사람이다. */
@@ -140,12 +142,10 @@ function makeWorker(
       },
     },
     notification: {
-      // `appendNotification` 이 부르는 단건 경로.
-      create: (args: { data: NotifyRow }): Promise<unknown> => {
-        steps.push({ step: 'notify', rows: [args.data] });
-        return Promise.resolve({});
-      },
-      // 고아 정리의 일괄 경로.
+      // 단건(`appendNotification`)·일괄(고아 정리) **둘 다** 이 경로다
+      // (S15P21A503-902). `create` 를 두지 않는 것이 의도다 — 중복에서 P2002 가 나면
+      // 트랜잭션 전체가 죽으므로 적재는 `ON CONFLICT DO NOTHING` 으로만 들어와야 하고,
+      // 누가 `create` 로 되돌리면 여기서 즉시 터진다.
       createMany: (args: { data: NotifyRow[] }): Promise<{ count: number }> => {
         steps.push({ step: 'notify', rows: args.data });
         return Promise.resolve({ count: args.data.length });
@@ -401,7 +401,13 @@ describe('NftGenerationWorker.runOnce', () => {
 
       expect(h.notifications()).toEqual([
         // 🔴 `targetId` 는 `nft_mints.id` 다 — 종류가 대상 표를 정한다.
-        { userId: 99n, type: 'NFT_GENERATION_FAILED', targetId: 7n },
+        {
+          userId: 99n,
+          type: 'NFT_GENERATION_FAILED',
+          targetId: 7n,
+          // 재업로드는 새 행이라 3튜플이 곧 자연키다 (S15P21A503-902).
+          dedupeKey: '',
+        },
       ]);
     });
 

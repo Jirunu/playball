@@ -167,4 +167,111 @@ describe('알림 적재 (Real DB on port 5443)', () => {
 
     await expect(readNotifications(userId)).resolves.toHaveLength(0);
   });
+
+  // ───────────────────────────────────────────────────────────
+  // 중복 방지 유니크 키 (S15P21A503-902)
+  // ───────────────────────────────────────────────────────────
+
+  it('같은 키로 두 번 불러도 한 줄이다', async () => {
+    const input = {
+      userId,
+      type: 'CHARGE_FAILED',
+      targetId: TARGET_ID,
+    } as const;
+
+    await appendNotification(prisma, input);
+    await appendNotification(prisma, input);
+
+    await expect(readNotifications(userId)).resolves.toHaveLength(1);
+  });
+
+  it('사람이 다르면 같은 대상이어도 각자 받는다', async () => {
+    const input = { type: 'EVENT_CANCELLED', targetId: TARGET_ID } as const;
+
+    await appendNotification(prisma, { ...input, userId });
+    await appendNotification(prisma, { ...input, userId: otherUserId });
+
+    await expect(readNotifications(userId)).resolves.toHaveLength(1);
+    await expect(readNotifications(otherUserId)).resolves.toHaveLength(1);
+  });
+
+  /**
+   * 🔴 이 티켓의 핵심이다 — 유니크 키가 **정상 알림을 먹지 않는다**.
+   *
+   * 거절된 베팅은 같은 경기에 다시 걸 때 `bets.id` 가 그대로 재활용된다(S15P21A503-315).
+   * 그래서 `(userId, BET_REJECTED, betId)` 가 정상적으로 두 번 생긴다. `dedupeKey` 가
+   * 그 둘을 가르지 못하면 두 번째 거절 알림이 **조용히 사라진다.**
+   */
+  it('BET_REJECTED 는 논스가 다르면 같은 베팅이어도 두 줄이다 — 재활용 후 재거절', async () => {
+    const input = {
+      userId,
+      type: 'BET_REJECTED',
+      targetId: TARGET_ID,
+    } as const;
+
+    await appendNotification(prisma, { ...input, dedupeKey: '11' });
+    // 재활용이 논스를 새 값으로 덮은 뒤 다시 거절된 상황.
+    await appendNotification(prisma, { ...input, dedupeKey: '22' });
+
+    await expect(readNotifications(userId)).resolves.toHaveLength(2);
+  });
+
+  it('BET_REJECTED 도 같은 논스면 한 줄이다 — 같은 시도의 replay', async () => {
+    const input = {
+      userId,
+      type: 'BET_REJECTED',
+      targetId: TARGET_ID,
+    } as const;
+
+    await appendNotification(prisma, { ...input, dedupeKey: '11' });
+    await appendNotification(prisma, { ...input, dedupeKey: '11' });
+
+    await expect(readNotifications(userId)).resolves.toHaveLength(1);
+  });
+
+  /**
+   * 🔴 이 스펙이 `create` 로의 회귀를 잡는 유일한 자리다.
+   *
+   * 유니크 제약만 걸고 평범한 `INSERT` 를 쓰면 중복에서 P2002 가 나고, PostgreSQL 은
+   * **트랜잭션 전체를 abort** 시킨다. 적재가 호출자의 트랜잭션 안에서 도는 구조라
+   * 알림만 막히는 게 아니라 **그것을 감싼 상태 전이까지 롤백된다** — 베팅이 `REJECTED` 로
+   * 못 가고 잔액 해제도 되돌아간다. 제약을 거는 것보다 나쁜 상태다.
+   *
+   * 아래는 그 구조를 그대로 흉내 낸다 — 중복 적재 **뒤에** 같은 트랜잭션으로 다른 쓰기를
+   * 하고, 그것이 커밋됐는지 본다.
+   */
+  it('중복 적재가 호출자의 트랜잭션을 죽이지 않는다 — 뒤따르는 쓰기가 커밋된다', async () => {
+    const input = {
+      userId,
+      type: 'WITHDRAWAL_FAILED',
+      targetId: TARGET_ID,
+    } as const;
+
+    await appendNotification(prisma, input);
+
+    await expect(
+      prisma.$transaction(async (tx) => {
+        // 이미 있는 키다. 여기서 던지면 아래 갱신까지 함께 죽는다.
+        await appendNotification(tx, input);
+
+        await tx.user.update({
+          where: { id: userId },
+          data: { nickname: '트랜잭션생존' },
+        });
+      }),
+    ).resolves.not.toThrow();
+
+    const user = await prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { nickname: true },
+    });
+    expect(user.nickname).toBe('트랜잭션생존');
+    await expect(readNotifications(userId)).resolves.toHaveLength(1);
+
+    // 뒷 스펙이 닉네임에 기대지 않도록 되돌린다.
+    await prisma.user.update({
+      where: { id: userId },
+      data: { nickname: '알림테스터' },
+    });
+  });
 });

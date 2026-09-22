@@ -108,7 +108,7 @@ type Mocks = {
   userUpdate: jest.Mock;
   execRaw: jest.Mock;
   /** 거절 알림 적재 (S15P21A503-871). 게이트 밖에서 불리면 재처리 때 줄이 늘어난다. */
-  notificationCreate: jest.Mock;
+  notificationCreateMany: jest.Mock;
   warn: jest.SpyInstance;
 };
 
@@ -141,11 +141,11 @@ function setUp(rows: ReturnType<typeof betRow>[] = [betRow()]): Mocks {
   const betUpdate = jest.fn().mockResolvedValue({});
   const userUpdate = jest.fn().mockResolvedValue({});
   const execRaw = jest.fn().mockResolvedValue(1);
-  const notificationCreate = jest.fn().mockResolvedValue({});
+  const notificationCreateMany = jest.fn().mockResolvedValue({ count: 1 });
 
   const tx = {
     $executeRaw: execRaw,
-    notification: { create: notificationCreate },
+    notification: { createMany: notificationCreateMany },
     bet: {
       findMany,
       update: betUpdate,
@@ -170,7 +170,7 @@ function setUp(rows: ReturnType<typeof betRow>[] = [betRow()]): Mocks {
     betUpdate,
     userUpdate,
     execRaw,
-    notificationCreate,
+    notificationCreateMany,
     warn,
   };
 }
@@ -486,8 +486,18 @@ describe('handleBetRejected', () => {
 
       await handleBetRejected(m.tx, rejectedEvent());
 
-      expect(m.notificationCreate).toHaveBeenCalledWith({
-        data: { userId: USER_ID, type: 'BET_REJECTED', targetId: BET_ID },
+      expect(m.notificationCreateMany).toHaveBeenCalledWith({
+        data: [
+          {
+            userId: USER_ID,
+            type: 'BET_REJECTED',
+            targetId: BET_ID,
+            // 🔴 재활용(S15P21A503-315)이 같은 `bets.id` 를 되살리므로, 논스가 빠지면
+            // 재거절 알림이 유니크에 걸려 사라진다 (S15P21A503-902).
+            dedupeKey: NONCE,
+          },
+        ],
+        skipDuplicates: true,
       });
     });
 
@@ -496,7 +506,7 @@ describe('handleBetRejected', () => {
 
       await handleBetRejected(m.tx, rejectedEvent());
 
-      expect(m.notificationCreate).not.toHaveBeenCalled();
+      expect(m.notificationCreateMany).not.toHaveBeenCalled();
     });
 
     it('🔴 확정된 건에 거절 로그가 와도 남기지 않는다', async () => {
@@ -504,7 +514,7 @@ describe('handleBetRejected', () => {
 
       await handleBetRejected(m.tx, rejectedEvent());
 
-      expect(m.notificationCreate).not.toHaveBeenCalled();
+      expect(m.notificationCreateMany).not.toHaveBeenCalled();
     });
   });
 

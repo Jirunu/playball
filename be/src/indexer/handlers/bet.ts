@@ -282,5 +282,12 @@ export async function handleBetRejected(
     userId: bet.userId,
     type: 'BET_REJECTED',
     targetId: bet.id,
+    // 🔴 재활용(S15P21A503-315)이 같은 `bets.id` 를 되살리므로 3튜플만으로는 재거절 알림이
+    // 유니크에 걸려 사라진다. 논스는 재활용 때 반드시 새 값으로 덮이므로 시도를 가른다
+    // (S15P21A503-902).
+    //
+    // `bet.nonce` 가 아니라 `args.nonce` 인 이유 — `findBet` 이 `where: { nonce }` 로 이
+    // 값을 써서 행을 찾았으므로 **저장값과 같음이 보장된다.** `BetRow` 에 칸을 늘리지 않는다.
+    dedupeKey: args.nonce,
   });
 }
