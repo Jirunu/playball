@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from 'react'
 import { Link, Navigate } from 'react-router'
 
-import { KBO_TEAMS, NFT_MINT_COST } from '@app/shared'
+import { KBO_TEAMS, NFT_MINT_COST, type KboTeamCode } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
-import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { toErrorMessage, toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, useCurrentUserId } from '@/features/auth'
 import { nftMintsAdapter } from '@/features/nft-cards/adapters/nftMintsAdapter'
@@ -25,6 +25,10 @@ import {
 } from '@/features/nft-cards/model/types'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+/* 입력칸 공통 테두리. `AdminEventCreate`·`ProfileFieldRow` 와 같은 값이다 — 공용으로 빼지
+   않은 것은 지금 세 곳이 각자 조금씩 다른 폭 규칙을 쓰기 때문이다. */
+const FIELD =
+  'rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60'
 
 const SUBMIT_BUTTON =
   'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
@@ -303,6 +307,16 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
   const [supportedTeam, setSupportedTeam] = useState<string | null | undefined>(undefined)
 
   /*
+    구단 선택칸의 임시값 (S15P21A503-894). `supportedTeam` 과 **따로 둔다** — 저장 전까지는
+    화면에서 고른 것일 뿐 서버의 값이 아니다. 저장이 성공해야 `supportedTeam` 으로 옮긴다.
+  */
+  const [teamDraft, setTeamDraft] = useState<KboTeamCode | ''>('')
+  const [savingTeam, setSavingTeam] = useState(false)
+  /** `바꾸기` 로 연 편집 모드. 미선택일 때는 이 값과 무관하게 늘 열려 있다. */
+  const [editingTeam, setEditingTeam] = useState(false)
+  const [teamError, setTeamError] = useState<string | null>(null)
+
+  /*
     프로필을 한 번 읽는다. `GENERATING` 동안에는 이 컴포넌트가 아예 렌더되지 않으므로
     폴링 중에 딸려 도는 조회가 없다.
   */
@@ -331,6 +345,35 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
     agreedPermanence &&
     agreedTransfer &&
     !teamMissing
+
+  /**
+   * 구단을 저장한다 (S15P21A503-894).
+   *
+   * 🔴 **성공해야 `supportedTeam` 을 옮긴다.** 그 순간 `teamMissing` 이 거짓이 되고
+   * `canSubmit` 이 풀린다 — 잠금 해제를 따로 만들 필요가 없다.
+   *
+   * 🔴 **사진·동의를 건드리지 않는다.** 같은 컴포넌트 안이라 그대로 남고, 그것이 링크로
+   * 보내던 방식을 뒤집은 이유다.
+   *
+   * ⚠️ **업로드를 자동으로 이어가지 않는다** (사용자 결정 2026-09-22). 사진과 동의가 이미
+   * 채워져 있어 사용자가 버튼을 한 번 더 누르면 되고, 자동 실행은 예측하기 어렵다.
+   */
+  async function handleSaveTeam() {
+    if (savingTeam || teamDraft === '') return
+
+    setSavingTeam(true)
+    setTeamError(null)
+
+    try {
+      const profile = await authAdapter.updateMyProfile(userId, { supportedTeam: teamDraft })
+      setSupportedTeam(profile.supportedTeam)
+      setEditingTeam(false)
+    } catch (cause) {
+      setTeamError(toErrorMessage(cause, '구단을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.'))
+    } finally {
+      setSavingTeam(false)
+    }
+  }
 
   function handleFileChange(selected: File | undefined) {
     setSubmitError(null)
@@ -406,24 +449,119 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
         제출 뒤의 422 가 받는다 — 구단의 정본은 여전히 서버다.
 
         ⚠️ **새 탭으로 열지 않는다.** 아래 실패 배너의 링크와 같은 규칙이다.
+
+        ── 🔴 여기서 바로 고르게 바꿨다 (S15P21A503-894, 2026-09-22) ──
+
+        `-817` 은 *"고칠 자리로 보낸다"* 며 내 정보 링크를 뒀다. **그때는 한 화면에서 끝낼
+        수단이 없다고 봤다.** 그 뒤 `-841` 이 `getMyProfile` 조회를 넣어 이 컴포넌트가
+        구단을 알게 되면서 전제가 바뀌었다 — `authAdapter.updateMyProfile` 만 부르면 된다.
+
+        🔴 **링크로 보내면 고른 사진이 사라진다.** `File` 은 내비게이션을 넘지 못해서
+        돌아온 사용자는 처음부터 다시 한다. `-817` 이 *"어차피 드는 비용"* 이라고 적은 그
+        비용을, 이제는 안 치러도 된다.
+
+        ⚠️ **`바꾸기` 도 이 화면에서 끝낸다** (사용자 결정 2026-09-22, 브라우저 확인 뒤
+        범위를 넓혔다). 처음에는 *"이미 고른 사람은 내 정보로 보낸다"* 로 잡았는데, 고르는
+        칸이 이미 여기 있는데 바꾸러만 나가는 것이 앞뒤가 안 맞는다. **상시 노출은 여전히
+        하지 않는다** — 누르기 전에는 접혀 있다.
       */}
-      {supportedTeam === undefined ? null : teamMissing ? (
+      {supportedTeam === undefined ? null : teamMissing || editingTeam ? (
         <div className={CARD} role="status">
-          <p className="text-body break-words">{TEAM_REQUIRED_MESSAGE}</p>
-          <p className="mt-2 text-body-sm break-words text-n-400">
-            카드는 응원 구단 유니폼으로 만들어져요. 구단을 고르셔야 사진을 올릴 수 있어요.
-          </p>
-          <Link className={`${OUTLINE_BUTTON} mt-3`} to={ROUTE_PATHS.me}>
-            내 정보에서 구단 고르기
-          </Link>
+          {teamMissing ? (
+            <>
+              <p className="text-body break-words">{TEAM_REQUIRED_MESSAGE}</p>
+              <p className="mt-2 text-body-sm break-words text-n-400">
+                카드는 응원 구단 유니폼으로 만들어져요. 구단을 고르셔야 사진을 올릴 수 있어요.
+              </p>
+            </>
+          ) : (
+            <p className="text-body break-words">어느 구단 유니폼으로 만들까요?</p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <label className="sr-only" htmlFor="nft-supported-team">
+              응원 구단
+            </label>
+            <select
+              className={FIELD}
+              disabled={savingTeam}
+              id="nft-supported-team"
+              onChange={(event) => {
+                /*
+                  🔴 **`as` 로 좁히지 않는다.** 목록에서 되찾으면 값이 실제로 `KBO_TEAMS` 에
+                  있다는 것이 타입과 런타임 양쪽에서 성립한다. `features/auth` 의
+                  `toSupportedTeam` 이 같은 일을 하지만 그쪽은 public index 에 없어
+                  깊은 import 가 된다 (코드 규칙 3).
+                */
+                const picked = event.currentTarget.value
+                setTeamDraft(KBO_TEAMS.find((team) => team.code === picked)?.code ?? '')
+                setTeamError(null)
+              }}
+              value={teamDraft}
+            >
+              {/* 자리표시를 고를 수 없게 둔다. 값이 빈 문자열이라 저장 버튼도 잠긴다. */}
+              <option disabled value="">
+                구단을 골라 주세요
+              </option>
+              {KBO_TEAMS.map((team) => (
+                <option key={team.code} value={team.code}>
+                  {team.name}
+                </option>
+              ))}
+            </select>
+            <button
+              className={OUTLINE_BUTTON}
+              disabled={teamDraft === '' || savingTeam}
+              onClick={() => void handleSaveTeam()}
+              type="button"
+            >
+              {savingTeam ? '저장 중…' : '저장'}
+            </button>
+            {/*
+              미선택일 때는 취소가 없다. 닫을 곳이 없고, 고르지 않으면 어차피 제출이
+              잠겨 있어 "취소" 가 아무것도 되돌리지 않는다.
+            */}
+            {teamMissing ? null : (
+              <button
+                className={INLINE_LINK}
+                disabled={savingTeam}
+                onClick={() => {
+                  setEditingTeam(false)
+                  setTeamError(null)
+                }}
+                type="button"
+              >
+                취소
+              </button>
+            )}
+          </div>
+          {/*
+            🔴 **업로드 실패(`submitError`)와 같은 칸에 넣지 않는다.** 섞으면 프로필 저장이
+            실패한 것을 사용자가 *"사진이 잘못됐나"* 로 읽는다.
+          */}
+          {teamError === null ? null : (
+            <p className="mt-2 text-body-sm break-words text-failed">{teamError}</p>
+          )}
         </div>
       ) : (
         <p className="text-body-sm break-words text-n-400">
           카드는 <strong className="text-navy">{teamName(supportedTeam)}</strong> 유니폼으로
           만들어져요.{' '}
-          <Link className={INLINE_LINK} to={ROUTE_PATHS.me}>
+          <button
+            className={INLINE_LINK}
+            onClick={() => {
+              /*
+                지금 값을 초깃값으로 연다. 빈 칸에서 시작하면 뭘 바꾸는지 안 보인다.
+                셀렉트와 같은 방식으로 좁힌다 — 서버가 목록에 없는 코드를 주면 자리표시로
+                떨어지고, `as` 로 덮어 두면 그 값이 그대로 다시 저장된다.
+              */
+              setTeamDraft(KBO_TEAMS.find((team) => team.code === supportedTeam)?.code ?? '')
+              setTeamError(null)
+              setEditingTeam(true)
+            }}
+            type="button"
+          >
             바꾸기
-          </Link>
+          </button>
         </p>
       )}
 
