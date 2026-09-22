@@ -37,6 +37,20 @@ function isNullableString(value: unknown): value is string | null {
   return typeof value === 'string' || value === null
 }
 
+/**
+ * 아직 **서버에 없는** 칸. 없으면 `null` 로 떨어뜨린다 (S15P21A503-881).
+ *
+ * 🔴 **빠졌다고 던지지 않는다.** `targetTitle` 은 `-876` 에 요청해 둔 칸이라, 필수로 두면
+ * 서버가 먼저 배포됐을 때 **알림 목록이 통째로 죽는다.** 있으면 쓰고 없으면 화면이 그 줄을
+ * 그리지 않는다 — 양쪽 배포 순서를 맞출 필요가 없어진다.
+ *
+ * 문자열도 `null` 도 아닌 값(숫자 등)은 계약이 어긋난 것이라 그대로 거른다.
+ */
+function optionalString(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  return typeof value === 'string' ? value : null
+}
+
 export function parseNotification(value: unknown): Notification {
   if (
     !isRecord(value) ||
@@ -53,6 +67,8 @@ export function parseNotification(value: unknown): Notification {
     id: value.id,
     type: value.type,
     targetId: value.targetId,
+    targetTitle: optionalString(value.targetTitle),
+    targetDate: optionalString(value.targetDate),
     readAt: value.readAt,
     createdAt: value.createdAt,
   }

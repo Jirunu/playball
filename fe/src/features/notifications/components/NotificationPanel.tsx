@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { formatRelativeTime } from '@/app/datetime'
+import { formatGameDateTime, formatRelativeTime } from '@/app/datetime'
 import {
   type NotificationIcon,
   notificationCopy,
@@ -128,7 +128,7 @@ export default function NotificationPanel({
             className="flex gap-2 rounded-md px-3 py-2 outline-none hover:bg-navy focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-inset"
             key={notification.id}
             onClick={() => onSelect(notification)}
-            to={notificationTarget(notification.type, notification.targetId)}
+            to={notificationTarget(notification.type)}
           >
             <span className={copy.toneClass}>
               <NotificationTypeIcon icon={copy.icon} />
@@ -144,6 +144,25 @@ export default function NotificationPanel({
               >
                 {copy.message}
               </span>
+
+              {/*
+                🔴 **어느 베팅 얘기인지를 말하는 줄이다** (S15P21A503-881). 문구가 종류별
+                고정 문장이라 이 줄이 없으면 취소된 경기 셋이 똑같은 문장 세 줄로 쌓인다.
+
+                **서버가 아직 안 주므로 없으면 그리지 않는다.** 빈 줄을 남기지 않는 것이
+                중요하다 — 자리만 잡아 두면 실서버에서 모든 알림에 빈칸이 하나씩 붙는다.
+
+                날짜는 **경기 시각**이고 아래 `<time>` 은 **알림이 생긴 시각**이다. 둘이 한
+                카드에 있으므로 형식을 다르게 그려 섞이지 않게 한다.
+              */}
+              {notification.targetTitle === null ? null : (
+                <span className="mt-0.5 block truncate text-body-sm text-n-200">
+                  {notification.targetTitle}
+                  {notification.targetDate === null
+                    ? null
+                    : ` · ${formatGameDateTime(notification.targetDate, '')}`}
+                </span>
+              )}
               {/*
                 🔴 **`n-400` 을 쓰지 않는다.** 디자인시스템 표의 5.42 는 **흰 바탕 기준**이고,
                 잉크 면에서는 뒤집혀 `n-400` 이 3.18 로 본문 기준(4.5)에 미달한다. 여기서
