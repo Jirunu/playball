@@ -6,6 +6,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -177,8 +178,8 @@ export class NftMintsController {
   /**
    * 현재 발행 상태를 돌려준다.
    *
-   * 🔴 **리터럴 경로를 `:mintId` 계열보다 먼저 선언한다.** 지금은 `:mintId` 라우트가 `POST`
-   * 뿐이라 충돌이 없지만, 나중에 `@Get(':mintId')` 가 생기면 `status` 가 그쪽으로 잡힌다.
+   * 🔴 **리터럴 경로를 `:mintId` 계열보다 먼저 선언한다.** 지금은 `:mintId` 계열에 `GET` 이
+   * 없어 충돌이 없지만, 나중에 `@Get(':mintId')` 가 생기면 `status` 가 그쪽으로 잡힌다.
    *
    * @param user 조회하는 사용자 (세션 값)
    * @returns 현재 발행 상태. 시작한 적이 없으면 `status` 가 `null`
@@ -243,6 +244,59 @@ export class NftMintsController {
     @Param() params: NftMintIdParamDto,
   ): Promise<GeneratedImageResponseDto> {
     return this.nftMintsService.loadGeneratedImage(
+      BigInt(user.userId),
+      toNftMintId(params.mintId),
+    );
+  }
+
+  /**
+   * 결정 대기 중인 생성 결과를 지금 폐기한다 (S15P21A503-852).
+   *
+   * @param user 폐기하는 사용자 (세션 값)
+   * @param params 경로 파라미터
+   */
+  @Delete(':mintId')
+  // 🔴 **204 다.** 돌려줄 리소스가 없다. `api_convention` §2 의 *"204 를 쓰지 않는다"* 는
+  // `PATCH` 문단의 규칙이고 근거도 *"수정된 리소스를 그대로 돌려준다"* 라, 삭제에는 걸리지
+  // 않는다. 저장소의 다른 `DELETE`(`comments.controller.ts`)도 204 이고 FE 의 공용
+  // `client.ts` 가 204 를 이미 갈라낸다. 봉투는 인터셉터가 만들지만 Express 가 204 응답의
+  // 본문을 버린다.
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiParam({ name: 'mintId', description: '발행 행 ID', example: '7' })
+  @ApiOperation({
+    summary: '생성 결과 폐기 (결정 대기 구간 전용)',
+    description:
+      '**만료 배치가 30분 뒤 하는 일을 사용자가 당겨서 하는 것**이다. 이미지를 비우고 ' +
+      '`EXPIRED` 로 내린다 — 시간이 지나 폐기된 것과 남는 결과가 같아 새 상태값을 두지 않았다.\n\n' +
+      '🔴 **폐기하면 "다시 만들기" 가 함께 열린다.** 재업로드를 막고 있는 것은 부분 유니크 ' +
+      '인덱스인데 `EXPIRED` 는 그 조건 밖이라, 이 호출이 끝나는 즉시 같은 사용자가 사진을 ' +
+      '다시 올릴 수 있다. 화면은 폐기와 다시 만들기에 **같은 엔드포인트**를 쓴다.\n\n' +
+      '⚠️ **`DECIDING` 구간 전용이다.** 마일리지가 빠지고 IPFS 에 올라간 뒤(`MINTING` 이후)는 ' +
+      '절대 건드리지 않는다 — 지우면 사용자는 비용은 냈는데 NFT 도 없고 되돌릴 근거도 ' +
+      '사라진다. 만료 배치가 `DECIDING` 만 건드리는 이유와 같다.\n\n' +
+      '**본문이 없는 204 다.** 돌려줄 리소스가 없어 전역 봉투가 실리지 않는다.',
+  })
+  @ApiErrorEnvelope(400, '`mintId` 형식이 틀렸다(VALIDATION_FAILED)')
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). 존재하지 않는 ID 도 같은 403 이다',
+  )
+  @ApiErrorEnvelope(
+    404,
+    '그 발행 행이 없다(NOT_FOUND). **남의 행을 지정한 경우도 같은 404 다** — 남의 발행 존재 여부를 흘리지 않는다',
+  )
+  @ApiErrorEnvelope(
+    409,
+    '결정 대기 상태가 아니다(NFT_MINT_NOT_READY). 이미 폐기됐거나 30분이 지나 만료된 경우, ' +
+      '민팅으로 넘어간 경우가 모두 여기다. **화면은 현재 상태를 다시 읽어야 한다** — ' +
+      '만료 배치가 한발 먼저 내렸다면 사용자가 원한 결과는 이미 이뤄져 있다',
+  )
+  async discard(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param() params: NftMintIdParamDto,
+  ): Promise<void> {
+    await this.nftMintsService.discard(
       BigInt(user.userId),
       toNftMintId(params.mintId),
     );

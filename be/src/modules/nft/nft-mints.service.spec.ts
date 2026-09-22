@@ -501,6 +501,141 @@ describe('NftMintsService.loadGeneratedImage', () => {
 });
 
 /**
+ * 생성 결과 폐기 (S15P21A503-852).
+ *
+ * ## 이 블록이 지키는 것
+ *
+ * **`DECIDING` 밖으로 손이 나가지 않는 것**이다. `MINTING` 이후는 마일리지가 빠지고 IPFS 에
+ * 올라간 뒤라, 한 건이라도 닿으면 사용자는 비용은 냈는데 NFT 도 없고 되돌릴 근거도 잃는다.
+ * 그래서 *"거절했다"* 로 끝내지 않고 **`updateMany` 가 아예 불리지 않았음**까지 본다.
+ *
+ * ⚠️ **"폐기 뒤 재업로드가 열린다" 는 여기서 볼 수 없다.** 그것을 막고 있는 것은 서비스가
+ * 아니라 부분 유니크 인덱스이고 목 Prisma 는 인덱스를 모른다 —
+ * `be/test/nft-mint-discard.e2e-spec.ts` 가 실 DB 로 본다.
+ */
+describe('NftMintsService.discard', () => {
+  function makeDiscardPrisma(row: unknown, count = 1) {
+    const updateMany = jest.fn().mockResolvedValue({ count });
+
+    return {
+      updateMany,
+      prisma: {
+        nftMint: { findUnique: jest.fn().mockResolvedValue(row), updateMany },
+      },
+    };
+  }
+
+  it('결정 대기 행의 이미지를 비우고 EXPIRED 로 내린다', async () => {
+    const { prisma, updateMany } = makeDiscardPrisma({
+      userId: USER_ID,
+      status: 'DECIDING',
+    });
+
+    await expect(
+      makeService(prisma as never, makePinata()).discard(USER_ID, MINT_ID),
+    ).resolves.toBeUndefined();
+
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { generatedImage: null, status: 'EXPIRED' },
+      }),
+    );
+  });
+
+  /**
+   * 🔴 `status` 만으로도 걸러지지만 `imageCid` 를 함께 싣는다. 두 값이 어긋난 행이
+   * 생기더라도 **핀된 것은 절대 건드리지 않는다** — 만료 배치와 같은 이중 방어다.
+   */
+  it('🔴 갱신 조건에 status 와 imageCid 를 모두 싣는다', async () => {
+    const { prisma, updateMany } = makeDiscardPrisma({
+      userId: USER_ID,
+      status: 'DECIDING',
+    });
+
+    await makeService(prisma as never, makePinata()).discard(USER_ID, MINT_ID);
+
+    const [[args]] = updateMany.mock.calls as [
+      [{ where: Record<string, unknown> }],
+    ];
+    expect(args.where).toMatchObject({
+      id: MINT_ID,
+      userId: USER_ID,
+      status: 'DECIDING',
+      imageCid: null,
+    });
+  });
+
+  it('🔴 수 MB 짜리 generatedImage 를 select 하지 않는다', async () => {
+    const { prisma } = makeDiscardPrisma({
+      userId: USER_ID,
+      status: 'DECIDING',
+    });
+
+    await makeService(prisma as never, makePinata()).discard(USER_ID, MINT_ID);
+
+    const [[args]] = prisma.nftMint.findUnique.mock.calls as [
+      [{ select: Record<string, unknown> }],
+    ];
+    expect(args.select).not.toHaveProperty('generatedImage');
+  });
+
+  it.each([
+    ['행이 없다', null],
+    ['남의 행이다', { userId: 99n, status: 'DECIDING' }],
+  ])('%s — 같은 404 다', async (_label, row) => {
+    const { prisma, updateMany } = makeDiscardPrisma(row);
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).discard(USER_ID, MINT_ID),
+      ),
+    ).toBe(ERROR_CODES.NOT_FOUND);
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 🔴 이 네 줄이 이 파일에서 가장 중요하다. `MINTING`·`MINTED` 에 손이 닿으면 되돌릴 수
+   * 없는 구간을 지우는 것이다.
+   */
+  it.each([
+    ['🔴 MINTING', 'MINTING'],
+    ['🔴 MINTED', 'MINTED'],
+    ['이미 폐기됐다', 'EXPIRED'],
+    ['생성 중이다', 'GENERATING'],
+    ['실패했다', 'FAILED'],
+  ])('%s — 409 이고 갱신을 시도조차 하지 않는다', async (_label, status) => {
+    const { prisma, updateMany } = makeDiscardPrisma({
+      userId: USER_ID,
+      status,
+    });
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).discard(USER_ID, MINT_ID),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_NOT_READY);
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 선검사와 갱신 사이에 만료 배치나 중복 요청이 끼어든 경우다. 조건이 안 맞아 0행이고,
+   * 그때 선검사가 통과했다는 이유로 204 를 내면 **바꾸지 않은 것을 바꿨다고 답하게 된다.**
+   */
+  it('선검사 뒤 상태가 바뀌어 0행이면 409 다', async () => {
+    const { prisma } = makeDiscardPrisma(
+      { userId: USER_ID, status: 'DECIDING' },
+      0,
+    );
+
+    expect(
+      await codeOf(() =>
+        makeService(prisma as never, makePinata()).discard(USER_ID, MINT_ID),
+      ),
+    ).toBe(ERROR_CODES.NFT_MINT_NOT_READY);
+  });
+});
+
+/**
  * 서명 접수 (S15P21A503-761).
  *
  * ## 이 블록이 지키는 것
