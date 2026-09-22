@@ -16,6 +16,11 @@ export { toCreateRaffleEventRequest } from './api/adminRaffleEventsApi'
   카드 자체는 여전히 내지 않는다 — 그쪽은 보여주는 값이 달라 같은 컴포넌트가 될 수 없다.
 */
 export { default as RaffleStatusChip } from './components/RaffleStatusChip'
+// 결과 스티커도 같은 이유로 낸다 (S15P21A503-866). 내 응모 내역이 같은 것을 붙인다.
+export { default as RaffleResultStamp } from './components/RaffleResultStamp'
+// "이 결과를 봤나" 저장소. 결과 페이지가 적고, 두 목록 화면이 읽는다 (S15P21A503-866).
+export { readSeenResults } from './lib/resultSeen'
+export type { SeenResult } from './lib/resultSeen'
 export { default as RaffleListPage } from './components/RaffleListPage'
 export { default as RaffleDetailPage } from './components/RaffleDetailPage'
 export { default as RaffleEntryPage } from './components/RaffleEntryPage'
