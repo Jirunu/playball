@@ -207,7 +207,7 @@ export const RESULT_SUMMARY_NOT_READY = 'RESULT_SUMMARY_NOT_READY'
 
 /** 질의 인자. */
 export type AskQuestionParams = {
-  /** 1~1000자. 빈 문자열은 부를 이유가 없어 화면에서 막는다. */
+  /** 1~50자. 빈 문자열은 부를 이유가 없어 화면에서 막는다. */
   question: string
   /**
    * 어느 경기에 대해 묻는가.
@@ -237,8 +237,15 @@ export type AiAnswer = {
   isGuardrailTriggered: boolean
 }
 
-/** 질문 길이 상한. BE `AiQuestionRequestDto` 의 `@Length(1, 1000)` 과 같은 값이다. */
-export const QUESTION_MAX_LENGTH = 1000
+/**
+ * 질문 길이 상한.
+ *
+ * **BE·AI 와 같은 값이어야 한다** (S15P21A503-859). BE `AiQuestionRequestDto` 의
+ * `@Length(1, 50)` · AI `guardrails/input_filter.py` 의 `MAX_QUESTION_LENGTH` 와 셋이
+ * 같이 움직인다 — 여기가 더 크면 **다 쓰고 보낸 뒤에** 거부당하고, 더 작으면 AI 가 답할 수
+ * 있는 질문을 화면이 막는다.
+ */
+export const QUESTION_MAX_LENGTH = 50
 
 /* ─────────────────────────────────────────────────────────────────────────────
    경기 연결 여부 (S15P21A503-814). 칸 하나짜리지만 같은 AI 도메인이라 여기 둔다.
