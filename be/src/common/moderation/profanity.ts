@@ -1,6 +1,13 @@
 /**
  * @file profanity.ts
- * @description 댓글 클린봇 게이트 (S15P21A503-723). 사전 라이브러리를 보정해 한 겹으로 감싼다.
+ * @description 욕설 판정. 사전 라이브러리를 보정해 한 겹으로 감싼다.
+ *
+ * 댓글 클린봇(S15P21A503-723)으로 태어났고, 아래 튜닝은 전부 **야구 응원 댓글**을 기준으로
+ * 맞춘 값이다. S15P21A503-861 이 이름(아이디·닉네임) 검사에도 쓰려고 `common/` 으로 옮겼다 —
+ * `modules/` 끼리는 import 할 수 없다(`no-cross-module-import`).
+ *
+ * 🔴 **이름 쪽 사정 때문에 이 파일을 넓히지 않는다.** 여기를 한 줄 고치면 댓글이 먼저 깨진다.
+ * 이름에만 해당하는 규칙은 `restricted-name.ts` 에 둔다.
  */
 
 import { check } from 'korcen';
