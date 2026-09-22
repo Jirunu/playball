@@ -216,15 +216,17 @@ export class BettingEventAiController {
       '**승패 예측·확률 단정·추천은 절대 생성되지 않는다.** 유도성 질문에는 정형 회피 응답이 ' +
       '나가고 `isGuardrailTriggered` 가 `true` 가 된다 — 화면은 그 값으로 "답을 못 한 것"과 ' +
       '"답하지 않기로 한 것"을 구분할 수 있다.\n\n' +
-      '질문이 300자를 넘거나 부적절한 표현을 담으면 **400 이 아니라 200 + 안내 문구**가 ' +
-      '나간다(`isGuardrailTriggered: true`). 400 은 빈 질문·1000자 초과 같은 형식 오류다.',
+      '**질문은 1~50자다**(S15P21A503-860). 넘으면 **400** 이고 AI 를 부르지 않는다 — 화면도 ' +
+      '같은 값에서 입력을 막으므로(S15P21A503-859) 이 400 은 화면을 거치지 않은 요청에 닿는다. ' +
+      '**부적절한 표현은 길이와 다르다** — 400 이 아니라 **200 + 안내 문구**로 나간다' +
+      '(`isGuardrailTriggered: true`).',
   })
   @ApiEnvelope(AiAnswerDto, {
     description: '응답 성공. `answer` 는 항상 채워져 있다',
   })
   @ApiErrorEnvelope(
     400,
-    '`id` 형식이 틀렸거나 `question` 이 길이 규칙(1~1000자)을 벗어났다(VALIDATION_FAILED). ' +
+    '`id` 형식이 틀렸거나 `question` 이 길이 규칙(1~50자)을 벗어났다(VALIDATION_FAILED). ' +
       '**정의되지 않은 필드를 보낸 경우도 포함한다** — `sessionId` 가 여기 해당한다.',
   )
   @ApiErrorEnvelope(
