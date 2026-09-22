@@ -1,6 +1,7 @@
 import type {
   AuthUser,
   AvailabilityField,
+  AvailabilityResult,
   LogInRequest,
   LogInResult,
   MyBalance,
@@ -17,8 +18,17 @@ import type {
  * 사용자에게 못 알려주는 상태가 되기 때문이다.
  */
 export interface AuthAdapter {
-  /** 아이디·닉네임 중복 확인. 사용 가능하면 true. */
-  checkAvailability(field: AvailabilityField, value: string, signal?: AbortSignal): Promise<boolean>
+  /**
+   * 아이디·닉네임 사용 가능 여부 확인.
+   *
+   * ⚠️ **이름이 말하는 "중복" 보다 넓다** — 사용 금지어(운영 주체 사칭어·욕설)도
+   * `available: false` 이고, 어느 쪽인지는 `reason` 이 가른다 (S15P21A503-884).
+   */
+  checkAvailability(
+    field: AvailabilityField,
+    value: string,
+    signal?: AbortSignal,
+  ): Promise<AvailabilityResult>
 
   /**
    * 지갑 소유권 검증용 논스를 발급받는다.
