@@ -171,7 +171,7 @@ interface Mocks {
   ptUpdateMany: jest.Mock;
   queryRaw: jest.Mock;
   userFindUnique: jest.Mock;
-  notificationCreate: jest.Mock;
+  notificationCreateMany: jest.Mock;
 }
 
 function createService(maxAttempts = 3): Mocks {
@@ -199,10 +199,10 @@ function createService(maxAttempts = 3): Mocks {
   // S15P21A503-872 — 알림 적재. **목이어야 하는 이유는 "안 불렀다" 를 단정하기 위해서다.**
   // 이 서비스의 경로 대부분(`markReason`·대사)은 상태를 바꾸지 않는 관찰 전용이라,
   // 거기에 알림이 새면 아직 실패하지도 않은 충전에 실패 알림이 간다.
-  const notificationCreate = jest.fn().mockResolvedValue({});
+  const notificationCreateMany = jest.fn().mockResolvedValue({ count: 1 });
 
   const prisma = {
-    notification: { create: notificationCreate },
+    notification: { createMany: notificationCreateMany },
     pointTransaction: {
       findMany: ptFindMany,
       findFirst: ptFindFirst,
@@ -246,7 +246,7 @@ function createService(maxAttempts = 3): Mocks {
     ptUpdateMany,
     queryRaw,
     userFindUnique,
-    notificationCreate,
+    notificationCreateMany,
   };
 }
 
@@ -383,7 +383,7 @@ describe('ChargeRecoveryService — 확정 실패는 접고 회수한다', () =>
  */
 describe('ChargeRecoveryService — 충전 실패 알림 (S15P21A503-872)', () => {
   it('확정 실패에 CHARGE_FAILED 를 그 줄 앞으로 한 번 남긴다', async () => {
-    const { service, adminTx, ptFindMany, notificationCreate } =
+    const { service, adminTx, ptFindMany, notificationCreateMany } =
       createService();
     onlyStranded(ptFindMany, [stranded(1n)]);
     adminTx.setReceipt(TX_HASH, {
@@ -395,19 +395,27 @@ describe('ChargeRecoveryService — 충전 실패 알림 (S15P21A503-872)', () =
 
     await service.runOnce();
 
-    expect(notificationCreate).toHaveBeenCalledTimes(1);
+    expect(notificationCreateMany).toHaveBeenCalledTimes(1);
     // `targetId` 는 `point_transactions.id` 다 — 읽는 쪽(-876)이 `type` 으로 조인할 표를
     // 고른다. `userId` 는 후보 질의가 이미 실어 온 값이라 조회를 늘리지 않는다.
-    expect(notificationCreate).toHaveBeenCalledWith({
-      data: { userId: 7n, type: 'CHARGE_FAILED', targetId: 1n },
+    expect(notificationCreateMany).toHaveBeenCalledWith({
+      data: [
+        { userId: 7n, type: 'CHARGE_FAILED', targetId: 1n, dedupeKey: '' },
+      ],
+      skipDuplicates: true,
     });
   });
 
   // 🔴 이 티켓의 중복 방지 장치 그 자체다. `appendNotification` 은 부르는 만큼 줄을
   // 늘리고 DB 에도 막을 제약이 없다 — 막는 것은 `count === 0` 가드뿐이다.
   it('다른 틱이 먼저 접었으면(count 0) 남기지 않는다', async () => {
-    const { service, adminTx, ptFindMany, ptUpdateMany, notificationCreate } =
-      createService();
+    const {
+      service,
+      adminTx,
+      ptFindMany,
+      ptUpdateMany,
+      notificationCreateMany,
+    } = createService();
     onlyStranded(ptFindMany, [stranded(1n)]);
     adminTx.setReceipt(TX_HASH, {
       blockNumber: 900n,
@@ -419,37 +427,37 @@ describe('ChargeRecoveryService — 충전 실패 알림 (S15P21A503-872)', () =
 
     await service.runOnce();
 
-    expect(notificationCreate).not.toHaveBeenCalled();
+    expect(notificationCreateMany).not.toHaveBeenCalled();
   });
 
   // 영수증이 없으면 아직 실패가 아니다 — 늦게 채굴되면 그대로 `COMPLETED` 로 간다.
   it('결과 불명(사유만 기록)에는 남기지 않는다', async () => {
-    const { service, ptFindMany, notificationCreate } = createService();
+    const { service, ptFindMany, notificationCreateMany } = createService();
     onlyStranded(ptFindMany, [stranded(1n)]);
 
     await service.runOnce();
 
-    expect(notificationCreate).not.toHaveBeenCalled();
+    expect(notificationCreateMany).not.toHaveBeenCalled();
   });
 
   it('장기 지연 수동 확인 표시에도 남기지 않는다 — 상태가 PAID 그대로다', async () => {
-    const { service, ptFindMany, notificationCreate } = createService(3);
+    const { service, ptFindMany, notificationCreateMany } = createService(3);
     onlyStranded(ptFindMany, [stranded(1n, 3)]);
 
     await service.runOnce();
 
-    expect(notificationCreate).not.toHaveBeenCalled();
+    expect(notificationCreateMany).not.toHaveBeenCalled();
   });
 
   it('민팅이 성공한 줄(인덱서 지연·오귀속)에는 남기지 않는다', async () => {
-    const { service, adminTx, ptFindMany, notificationCreate } =
+    const { service, adminTx, ptFindMany, notificationCreateMany } =
       createService();
     onlyStranded(ptFindMany, [stranded(1n)]);
     adminTx.setReceipt(TX_HASH, okReceipt());
 
     await service.runOnce();
 
-    expect(notificationCreate).not.toHaveBeenCalled();
+    expect(notificationCreateMany).not.toHaveBeenCalled();
   });
 });
 

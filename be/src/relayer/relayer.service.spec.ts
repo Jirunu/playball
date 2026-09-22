@@ -96,7 +96,7 @@ interface FakePrisma {
   $executeRaw: jest.Mock;
   /** 만료 거절 알림 적재 (S15P21A503-871). */
   notification: {
-    create: jest.Mock;
+    createMany: jest.Mock;
   };
   txBatch: {
     create: jest.Mock;
@@ -122,7 +122,7 @@ describe('RelayerService', () => {
   const mockBetCount = jest.fn();
   const mockUserFindUniqueOrThrow = jest.fn();
   const mockExecuteRaw = jest.fn();
-  const mockNotificationCreate = jest.fn();
+  const mockNotificationCreateMany = jest.fn();
   const mockTxBatchCreate = jest.fn();
   const mockTxBatchUpdate = jest.fn();
   const mockTxBatchFindMany = jest.fn();
@@ -168,7 +168,7 @@ describe('RelayerService', () => {
         findUniqueOrThrow: mockUserFindUniqueOrThrow,
       },
       $executeRaw: mockExecuteRaw,
-      notification: { create: mockNotificationCreate },
+      notification: { createMany: mockNotificationCreateMany },
       txBatch: {
         create: mockTxBatchCreate,
         update: mockTxBatchUpdate,
@@ -197,7 +197,7 @@ describe('RelayerService', () => {
       hardReserved: 0n,
     });
     mockExecuteRaw.mockReset().mockResolvedValue(1);
-    mockNotificationCreate.mockReset().mockResolvedValue({});
+    mockNotificationCreateMany.mockReset().mockResolvedValue({ count: 1 });
     mockTxBatchCreate
       .mockReset()
       .mockResolvedValue({ id: 1n, status: 'BUILDING' });
@@ -513,8 +513,18 @@ describe('RelayerService', () => {
 
       await service.processBatches(now);
 
-      expect(mockNotificationCreate).toHaveBeenCalledWith({
-        data: { userId: 42n, type: 'BET_REJECTED', targetId: 101n },
+      expect(mockNotificationCreateMany).toHaveBeenCalledWith({
+        data: [
+          {
+            userId: 42n,
+            type: 'BET_REJECTED',
+            targetId: 101n,
+            // 🔴 재활용(S15P21A503-315)이 같은 `bets.id` 를 되살리므로, 논스가 빠지면
+            // 재거절 알림이 유니크에 걸려 사라진다 (S15P21A503-902).
+            dedupeKey: '7',
+          },
+        ],
+        skipDuplicates: true,
       });
     });
 
@@ -545,7 +555,7 @@ describe('RelayerService', () => {
       const result = await service.processBatches(now);
 
       expect(result.expiredCount).toBe(0);
-      expect(mockNotificationCreate).not.toHaveBeenCalled();
+      expect(mockNotificationCreateMany).not.toHaveBeenCalled();
     });
 
     it('만료 기준선이 정확히 now + margin 이고 경계를 포함한다', async () => {

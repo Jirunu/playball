@@ -1024,6 +1024,10 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
             { userId: 41n, type: 'EVENT_CANCELLED', targetId: EVENT_DB_ID },
             { userId: 42n, type: 'EVENT_CANCELLED', targetId: EVENT_DB_ID },
           ],
+          // 🔴 없으면 replay 때 P2002 가 인덱서 트랜잭션을 통째로 죽인다
+          // (S15P21A503-902). 이 경로만 `appendNotification` 을 우회하므로 여기에
+          // 직접 붙어 있고, 빠지면 이 단언이 잡는다.
+          skipDuplicates: true,
         });
       });
 

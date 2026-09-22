@@ -867,6 +867,11 @@ export class RelayerService {
             userId: bet.userId,
             type: 'BET_REJECTED',
             targetId: bet.id,
+            // 🔴 재활용(S15P21A503-315)이 같은 `bets.id` 를 되살리므로 3튜플만으로는
+            // 재거절 알림이 유니크에 걸려 사라진다. 논스는 재활용 때 반드시 새 값으로
+            // 덮이므로 시도를 가른다 (S15P21A503-902). 바로 위 `isNonceUsed` 가 이미
+            // 쓰는 값이라 조회가 늘지 않는다.
+            dedupeKey: bet.nonce,
           });
 
           expiredCount++;

@@ -323,7 +323,14 @@ export async function handleEventCancelled(
         // 🔴 체인의 `eventId` 가 아니라 **DB 내부 id** 다. `EVENT_CANCELLED` 의
         // `targetId` 는 `betting_events.id` 를 가리킨다(-870).
         targetId: eventRow.id,
+        // `dedupeKey` 는 생략한다 — 스키마 기본값 `''` 이 곧 *"3튜플이 자연키"* 라는 뜻이고,
+        // 한 이벤트는 한 번만 취소되므로 여기가 그 경우다 (S15P21A503-902).
       })),
+      // 🔴 **없으면 replay 때 P2002 가 인덱서 트랜잭션을 통째로 죽인다** (S15P21A503-902).
+      // 위 `alreadyCancelled` 는 읽고-나서-쓰기라 동시 실행에서 새고, 그때 터지는 것이
+      // 알림이 아니라 **취소 처리 전체**다. `appendNotification` 이 같은 이유로 같은 옵션을
+      // 쓴다 — 이 경로만 그 함수를 우회하므로(일괄 INSERT) 여기에 직접 붙인다.
+      skipDuplicates: true,
     });
   }
 
