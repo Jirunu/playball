@@ -1,0 +1,123 @@
+import { NOTIFICATION_TYPES, type NotificationType } from '@app/shared'
+
+import { apiRequest } from '@/app/api/client'
+import type {
+  Notification,
+  NotificationsPage,
+  NotificationsQuery,
+} from '@/features/notifications/model/types'
+
+/** 본인 조회 경로의 뿌리. `userId` 는 경로 조각이라 인코딩한다 (`features/raffle-entries` 와 같다). */
+const notificationsBase = (userId: string) =>
+  `/api/v1/users/${encodeURIComponent(userId)}/notifications`
+
+/**
+ * 파서를 `export` 하는 이유는 **목업 어댑터가 같은 파서를 거쳐야 하기 때문**이다 (코드 규칙 3).
+ * 우회하면 연동 시점에 검증 안 된 모양으로 붙는다.
+ */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * 모르는 종류는 **통과시키지 않는다.**
+ *
+ * 🔴 그래서 알 수 없는 값 한 건이 목록을 통째로 죽인다. 알면서 이 쪽을 택했다 — 조용히
+ * 건너뛰면 **사용자에게 영영 안 보이는 알림**이 생기고, 그건 알림 기능이 거짓말을 하는
+ * 것이다. `-870` 이 종류를 늘릴 때 적재 티켓을 함께 확정하도록 묶어 두었고 정본도
+ * `@app/shared` 하나라, 어긋날 자리는 서버가 목록에 없는 값을 적재할 때뿐이다.
+ */
+function isNotificationType(value: unknown): value is NotificationType {
+  return typeof value === 'string' && NOTIFICATION_TYPES.some((type) => type === value)
+}
+
+/** 문자열 또는 `null`. `readAt` 처럼 "없음" 이 값인 칸에 쓴다. */
+function isNullableString(value: unknown): value is string | null {
+  return typeof value === 'string' || value === null
+}
+
+export function parseNotification(value: unknown): Notification {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    !isNotificationType(value.type) ||
+    typeof value.targetId !== 'string' ||
+    !isNullableString(value.readAt) ||
+    typeof value.createdAt !== 'string'
+  ) {
+    throw new TypeError('알림 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    id: value.id,
+    type: value.type,
+    targetId: value.targetId,
+    readAt: value.readAt,
+    createdAt: value.createdAt,
+  }
+}
+
+export function parseNotificationsPage(value: unknown): NotificationsPage {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new TypeError('알림 목록 응답 형식이 올바르지 않습니다.')
+  }
+
+  const items = value.items.map(parseNotification)
+
+  if (
+    typeof value.page !== 'number' ||
+    typeof value.size !== 'number' ||
+    typeof value.totalElements !== 'number' ||
+    typeof value.totalPages !== 'number' ||
+    typeof value.unreadCount !== 'number'
+  ) {
+    throw new TypeError('알림 목록 응답 형식이 올바르지 않습니다.')
+  }
+
+  return {
+    items,
+    page: value.page,
+    size: value.size,
+    totalElements: value.totalElements,
+    totalPages: value.totalPages,
+    unreadCount: value.unreadCount,
+  }
+}
+
+/**
+ * 내 알림 한 쪽. 조회라서 `AbortSignal` 을 받는다 (코드 규칙 9).
+ *
+ * ⚠️ **`userId` 는 인가에만 쓰인다.** 서버는 조회 자체를 세션 값으로 하고, 경로의 ID 가
+ * 본인이 아니면 **403** 이다 (`SelfOnlyGuard`).
+ */
+export async function fetchMyNotifications(
+  userId: string,
+  query: NotificationsQuery,
+  signal?: AbortSignal,
+): Promise<NotificationsPage> {
+  const params = new URLSearchParams({ page: String(query.page), size: String(query.size) })
+  const data = await apiRequest<unknown>(`${notificationsBase(userId)}?${params.toString()}`, {
+    signal,
+  })
+  return parseNotificationsPage(data)
+}
+
+/**
+ * 알림 하나를 읽음으로 바꾼다.
+ *
+ * **`AbortSignal` 을 받지 않는다** (코드 규칙 9). 쓰기를 중간에 끊어도 서버 처리가 취소되지
+ * 않아, 실제로 읽음이 된 것을 화면이 모르는 상태가 된다.
+ *
+ * 응답 본문을 쓰지 않는다 — 배지 숫자는 다음 목록 조회가 `unreadCount` 로 준다. 두 곳이
+ * 개수를 말하면 한쪽만 갱신되는 순간이 생긴다.
+ *
+ * ⚠️ **이미 읽은 알림에 다시 불러도 같은 결과여야 한다** (`-877` 완료 기준). 멱등을 보장하는
+ * 것은 서버이고, 화면은 두 번 눌러도 안전하다고 가정해도 된다.
+ */
+export async function markNotificationRead(userId: string, notificationId: string): Promise<void> {
+  await apiRequest<void>(
+    `${notificationsBase(userId)}/${encodeURIComponent(notificationId)}/read`,
+    { method: 'PATCH' },
+  )
+}
