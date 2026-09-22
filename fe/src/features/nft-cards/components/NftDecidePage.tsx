@@ -74,7 +74,7 @@ type MintFlow =
  *
  * | status | 화면 |
  * |---|---|
- * | `DECIDING` | 결과 + 카운트다운 + 민팅·폐기·다시 만들기 |
+ * | `DECIDING` | 결과 + 카운트다운 + 민팅·버리고 다시 만들기 |
  * | `MINTING` · `MINTED` | 진행 안내 (`MINTED` 는 `/card`) |
  * | 그 밖 | `/card/new` 로 되돌린다 |
  */
@@ -252,13 +252,22 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
     }
   }
 
-  async function handleDiscard(mintId: string, thenUpload: boolean) {
+  /**
+   * 생성 결과를 버리고 업로드 화면으로 돌아간다.
+   *
+   * **폐기와 이동이 한 몸이다** (S15P21A503-867). 전에는 `다시 만들기`·`버리기` 두 버튼이
+   * 같은 폐기를 부르고 뒤처리만 갈렸는데(`navigate` vs `reload`), **도착지가 어차피 같았다**
+   * — 폐기된 상태는 위 가드가 전부 `/card/new` 로 보낸다. 선택은 둘인데 결과가 하나여서
+   * 합쳤다.
+   *
+   * `replace` 라 뒤로가기가 방금 버린 결정 화면으로 돌아오지 않는다.
+   */
+  async function handleDiscard(mintId: string) {
     if (inFlight.current) return
     inFlight.current = true
     try {
       await nftMintsAdapter.discard(userId, mintId)
-      if (thenUpload) void navigate(ROUTE_PATHS.cardNew, { replace: true })
-      else reload()
+      void navigate(ROUTE_PATHS.cardNew, { replace: true })
     } catch (cause) {
       setFlow({ kind: 'mintFailed', error: toErrorView(cause, '폐기하지 못했어요.') })
     } finally {
@@ -300,8 +309,8 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
           flow={flow}
           locked={locked}
           mint={mint}
-          onDiscard={(thenUpload) => {
-            if (mint.mintId !== null) void handleDiscard(mint.mintId, thenUpload)
+          onDiscard={() => {
+            if (mint.mintId !== null) void handleDiscard(mint.mintId)
           }}
           onMint={() => {
             if (mint.mintId !== null) void handleMint(mint.mintId)
@@ -398,7 +407,8 @@ type DecidePanelProps = {
   locked: boolean
   onMint: () => void
   onRetrySign: (document: MintCardSigningDocument) => void
-  onDiscard: (thenUpload: boolean) => void
+  /** 결과를 버리고 업로드 화면으로 돌아간다. 폐기와 이동이 한 몸이다 (S15P21A503-867) */
+  onDiscard: () => void
 }
 
 function DecidePanel({
@@ -527,21 +537,18 @@ function DecidePanel({
               ? '발행하는 중이에요…'
               : `${NFT_MINT_COST.toLocaleString('ko-KR')} M 내고 발행하기`}
           </button>
+          {/*
+            🔴 **문구가 두 가지를 다 말한다** (S15P21A503-867). `버리기` 만 쓰면 도착지가
+            업로드 화면이라는 것을 숨기고, `다시 만들기` 만 쓰면 **지금 결과가 사라진다는
+            사실**을 숨긴다. 되돌릴 수 없는 쪽이 이름에 남아 있어야 한다.
+          */}
           <button
             className={OUTLINE_BUTTON}
             disabled={busy || mintId === null}
-            onClick={() => onDiscard(true)}
+            onClick={onDiscard}
             type="button"
           >
-            다시 만들기
-          </button>
-          <button
-            className={OUTLINE_BUTTON}
-            disabled={busy || mintId === null}
-            onClick={() => onDiscard(false)}
-            type="button"
-          >
-            버리기
+            버리고 다시 만들기
           </button>
         </div>
       )}

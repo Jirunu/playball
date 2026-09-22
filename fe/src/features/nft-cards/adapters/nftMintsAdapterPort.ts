@@ -37,7 +37,8 @@ export interface NftMintsAdapter {
   /**
    * 생성 결과를 지금 폐기한다. 30분 만료를 당겨서 하는 것이다.
    *
-   * ⚠️ **BE 에 아직 엔드포인트가 없다** — `fe/docs/api/nft-mints-discard.md` 참고.
+   * BE `DELETE /users/{userId}/nft-mints/{mintId}` 와 짝이다 (S15P21A503-852 에서 붙었다).
+   * `DECIDING` 만 받고, 그 밖의 상태는 409 다.
    */
   discard(userId: string, mintId: string): Promise<void>
 }

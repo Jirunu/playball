@@ -292,9 +292,12 @@ export async function submitSignature(
 /**
  * 생성 결과를 지금 폐기한다. 만료 배치가 30분 뒤 하는 일을 사용자가 당겨서 하는 것이다.
  *
- * ⚠️ **BE 에 아직 이 엔드포인트가 없다** (2026-09-20). 계약 초안은
- * `fe/docs/api/nft-mints-discard.md` 에 있고, 배포 환경에서는 404 가 돌아온다.
- * 폐기하지 못해도 사용자가 갇히지는 않는다 — 30분이 지나면 자동으로 `EXPIRED` 가 된다.
+ * BE 에 엔드포인트가 있다 — `S15P21A503-852` 가 `DELETE :mintId` 로 붙였다
+ * (`be/src/modules/nft/nft-mints.controller.ts`). 계약 초안은
+ * `fe/docs/api/nft-mints-discard.md` 에 있고, **그 문서의 "BE 에 아직 없다" 전제는 낡았다.**
+ *
+ * `DECIDING` 이 아니면 409 다. 폐기하지 못해도 사용자가 갇히지는 않는다 — 30분이 지나면
+ * 자동으로 `EXPIRED` 가 된다.
  */
 export async function discard(userId: string, mintId: string): Promise<void> {
   await apiRequest<void>(`${nftMintsBase(userId)}/${encodeURIComponent(mintId)}`, {
