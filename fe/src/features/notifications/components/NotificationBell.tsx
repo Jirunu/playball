@@ -8,7 +8,16 @@ import NotificationToasts, {
   MAX_TOASTS,
 } from '@/features/notifications/components/NotificationToasts'
 import { useNotificationPolling } from '@/features/notifications/hooks/useNotificationPolling'
-import type { Notification } from '@/features/notifications/model/types'
+import {
+  appendOlder,
+  maxCursor,
+  mergeNewer,
+  oldestCursor,
+} from '@/features/notifications/lib/notificationList'
+import type {
+  ListNotificationsRequest,
+  Notification,
+} from '@/features/notifications/model/types'
 
 /**
  * 헤더의 알림 벨 + 안 읽음 배지 + 패널 (S15P21A503-880).
@@ -26,14 +35,25 @@ import type { Notification } from '@/features/notifications/model/types'
  * 링크 목록이고 이쪽은 비동기 목록이라 앞으로 갈 길이 갈린다 — 한 훅으로 묶으면 알림을 고칠
  * 때마다 닉네임 메뉴까지 확인해야 한다. 셋째 소비자가 생기면 그때 뺀다.
  *
- * ## 조회 시점
+ * ## 조회 시점 — 모드가 셋이다 (S15P21A503-904)
  *
- * | 언제 | 왜 |
- * |---|---|
- * | 마운트 | **배지가 패널을 열기 전에도 맞아야 한다.** 동시에 토스트의 기준선을 세운다 |
- * | **20초마다 (S15P21A503-881)** | 새 알림을 찾아 토스트를 띄운다 |
- * | 패널을 열 때 | 그동안 쌓인 것을 반영 |
- * | 읽음 처리 뒤 | 배지·목록을 서버 값으로 맞춘다 |
+ * | 언제 | 요청 | 목록 |
+ * |---|---|---|
+ * | 마운트 | `{ size }` | **갈아끼운다.** 배지가 패널을 열기 전에도 맞아야 하고, 동시에 토스트의 기준선을 세운다 |
+ * | **20초마다 (S15P21A503-881)** | `{ after: 커서 }` | **앞에 병합한다** |
+ * | 패널을 열 때 | `{ size }` | 갈아끼운다. 그동안 쌓인 것을 반영 |
+ * | 읽음 처리 뒤 | `{ size }` | 갈아끼운다. 배지·목록을 서버 값으로 맞춘다 |
+ * | 더 보기 | `{ before: 가장 오래된 id, size }` | **뒤에 붙인다** |
+ *
+ * ## 🔴 폴링 응답을 갈아끼우면 목록이 사라진다
+ *
+ * 커서 규약에서 `after` 응답의 `items` 는 **전체가 아니라 그 커서보다 새 것뿐**이다. 예전처럼
+ * `setItems(page.items)` 로 두면 **폴링 한 번에 목록이 새 알림 1건짜리로 줄어든다.** 그래서
+ * 폴링만 `mergeNewer` 로 앞에 붙이고, 나머지 모드는 갈아끼운다.
+ *
+ * 읽음 처리 뒤를 굳이 갈아끼우는 이유도 여기 있다 — `after` 폴링은 **이미 받아 둔 줄의
+ * `readAt` 변화를 알려주지 못한다** (댓글의 `deletedIds` 같은 칸이 알림에는 없다). 갈아끼워야
+ * 읽음 표시가 서버와 맞는다.
  *
  * ## 🔴 폴링이 토스트와 배지를 한 벌로 먹인다 (S15P21A503-881)
  *
@@ -45,7 +65,11 @@ import type { Notification } from '@/features/notifications/model/types'
 /** 헤더 드롭다운들이 공유하는 열림 식별자. `AppHeader` 의 `toggleMenu` 에 넘기는 값과 같다. */
 export const NOTIFICATIONS_MENU_ID = 'notifications'
 
-/** 한 번에 받아 오는 수. 패널에 페이지 넘김을 두지 않으므로 **최근 20건**이 전부다. */
+/**
+ * 한 번에 받아 오는 수. 서버 기본값과 같다 (`docs/api_convention.md` §7).
+ *
+ * 더 보기를 누르면 이만큼씩 과거가 더 붙는다 (S15P21A503-904).
+ */
 const PAGE_SIZE = 20
 
 /** 토스트가 저절로 사라지기까지(ms). 문장 하나를 읽고 판단할 만큼이면 된다. */
@@ -80,6 +104,14 @@ export default function NotificationBell({
   const [error, setError] = useState<string | null>(null)
   /** 지금 떠 있는 토스트. 가장 새 것이 앞이다. */
   const [toasts, setToasts] = useState<Notification[]>([])
+  /**
+   * 과거가 더 있는가. **서버가 준 `hasMore` 그대로**다 (S15P21A503-904).
+   *
+   * 받은 개수로 추측하지 않는다 — 마지막 묶음이 마침 `PAGE_SIZE` 와 딱 떨어지면 "더 있다" 로
+   * 잘못 읽는다.
+   */
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
 
   const rootRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -106,6 +138,17 @@ export default function NotificationBell({
   // 🔴 신호가 연달아 오면 응답이 보낸 순서대로 오지 않아 **오래된 값이 새 값을 덮을 수 있다.**
   // 새 조회를 시작할 때 진행 중인 것을 끊는다 (`HeaderUser` 와 같은 처리).
   const inFlightRef = useRef<AbortController | null>(null)
+  /**
+   * 폴링 커서 — **지금까지 받은 최대 id** (S15P21A503-904).
+   *
+   * 🔴 **그려진 목록에서 뽑지 않는다.** 목록은 갈아끼워지지만 커서는 줄어들면 안 된다 —
+   * 뒤로 가면 이미 본 알림을 다시 받아 **토스트가 재탕된다.** `maxCursor` 가 그것을 막는다.
+   *
+   * `null` 이면 아직 기준이 없다는 뜻이고, 그때는 폴링도 `{ size }` 로 부른다.
+   */
+  const cursorRef = useRef<string | null>(null)
+  /** 더 보기 전용. 폴링과 따로 둔다 — 폴링이 진행 중인 더 보기를 끊으면 안 된다. */
+  const moreControllerRef = useRef<AbortController | null>(null)
 
   const dismissToast = useCallback((id: string) => {
     setToasts((current) => current.filter((toast) => toast.id !== id))
@@ -117,53 +160,76 @@ export default function NotificationBell({
    * 🔴 **실패하면 다시 던진다.** 폴링 훅이 그것으로 백오프를 건다 — 여기서 삼키면 서버가
    * 아픈 동안에도 20초마다 헛요청이 나간다. 화면에 보일 오류는 던지기 전에 이미 담았다.
    */
-  const runLoad = useCallback((): Promise<void> => {
-    inFlightRef.current?.abort()
+  const runLoad = useCallback(
+    (mode: 'refresh' | 'poll'): Promise<void> => {
+      inFlightRef.current?.abort()
 
-    const controller = new AbortController()
-    inFlightRef.current = controller
+      const controller = new AbortController()
+      inFlightRef.current = controller
 
-    /*
-      🔴 `async`/`await` 로 쓰지 않는다. 그러면 oxlint `react(set-state-in-effect)` 가 아래
-      `setItems` 를 **effect 안의 동기 호출로 본다** — 이 함수를 effect 가 부르기 때문이다.
-      `.then` 콜백 안이면 비동기인 것이 드러난다. 동작은 같다.
-    */
-    return notificationsAdapter
-      .list(userId, { page: 1, size: PAGE_SIZE }, controller.signal)
-      .then((page) => {
-        if (controller.signal.aborted) return
+      /*
+        폴링이어도 **커서가 없으면 `{ size }` 로 부른다.** 첫 조회 전이거나 알림이 0건이면
+        `after` 에 넣을 id 자체가 없다.
+      */
+      const request: ListNotificationsRequest =
+        mode === 'poll' && cursorRef.current !== null
+          ? { after: cursorRef.current }
+          : { size: PAGE_SIZE }
+      const isRefresh = request.after === undefined
 
-        setItems(page.items)
-        setUnreadCount(page.unreadCount)
-        setError(null)
-        setLoading(false)
+      /*
+        🔴 `async`/`await` 로 쓰지 않는다. 그러면 oxlint `react(set-state-in-effect)` 가 아래
+        `setItems` 를 **effect 안의 동기 호출로 본다** — 이 함수를 effect 가 부르기 때문이다.
+        `.then` 콜백 안이면 비동기인 것이 드러난다. 동작은 같다.
+      */
+      return notificationsAdapter
+        .list(userId, request, controller.signal)
+        .then((page) => {
+          if (controller.signal.aborted) return
 
-        // 아직 모르는 id 만 새 것이다. 목록은 id 내림차순이라 `fresh` 도 새 것이 앞이다.
-        const fresh = page.items.filter((item) => !seenIdsRef.current.has(item.id))
-        for (const item of page.items) seenIdsRef.current.add(item.id)
+          // 커서는 **받은 것**에서만 키운다. 더 보기로 붙은 과거는 여기 영향을 주지 않는다.
+          cursorRef.current = maxCursor(cursorRef.current, page.items)
 
-        // 첫 조회는 기준선만 세운다 (위 주석).
-        if (!primedRef.current) {
-          primedRef.current = true
-          return
-        }
-        if (fresh.length === 0) return
+          if (isRefresh) {
+            setItems(page.items)
+            // `hasMore` 는 이 모드에만 실린다. 폴링 응답에는 없으므로 건드리지 않는다.
+            setHasMore(page.hasMore === true)
+          } else {
+            setItems((current) => mergeNewer(current, page.items))
+          }
 
-        // 새 것을 위에 쌓고 넘치는 만큼 오래된 것을 밀어낸다.
-        setToasts((current) => [...fresh, ...current].slice(0, MAX_TOASTS))
-        for (const item of fresh) {
-          toastTimersRef.current.push(setTimeout(() => dismissToast(item.id), TOAST_LIFETIME_MS))
-        }
-      })
-      .catch((cause: unknown) => {
-        // 끊긴 요청은 실패가 아니다. 뒤따르는 조회가 상태를 채운다.
-        if (controller.signal.aborted) return
+          setUnreadCount(page.unreadCount)
+          setError(null)
+          setLoading(false)
 
-        setError(cause instanceof ApiError ? cause.message : '알림을 불러오지 못했습니다.')
-        setLoading(false)
-        throw cause
-      })
-  }, [dismissToast, userId])
+          // 아직 모르는 id 만 새 것이다. 목록은 id 내림차순이라 `fresh` 도 새 것이 앞이다.
+          const fresh = page.items.filter((item) => !seenIdsRef.current.has(item.id))
+          for (const item of page.items) seenIdsRef.current.add(item.id)
+
+          // 첫 조회는 기준선만 세운다 (위 주석).
+          if (!primedRef.current) {
+            primedRef.current = true
+            return
+          }
+          if (fresh.length === 0) return
+
+          // 새 것을 위에 쌓고 넘치는 만큼 오래된 것을 밀어낸다.
+          setToasts((current) => [...fresh, ...current].slice(0, MAX_TOASTS))
+          for (const item of fresh) {
+            toastTimersRef.current.push(setTimeout(() => dismissToast(item.id), TOAST_LIFETIME_MS))
+          }
+        })
+        .catch((cause: unknown) => {
+          // 끊긴 요청은 실패가 아니다. 뒤따르는 조회가 상태를 채운다.
+          if (controller.signal.aborted) return
+
+          setError(cause instanceof ApiError ? cause.message : '알림을 불러오지 못했습니다.')
+          setLoading(false)
+          throw cause
+        })
+    },
+    [dismissToast, userId],
+  )
 
   /**
    * 결과를 기다리지 않는 조회. effect·핸들러가 쓴다.
@@ -172,11 +238,15 @@ export default function NotificationBell({
    * rejection 이 매번 콘솔에 쌓인다.
    */
   const load = useCallback(() => {
-    void runLoad().catch(() => {})
+    void runLoad('refresh').catch(() => {})
   }, [runLoad])
 
-  // 20초마다 (S15P21A503-881). 새 알림을 찾아 토스트를 띄우는 것이 목적이고, 배지도 함께 맞는다.
-  useNotificationPolling(runLoad)
+  /**
+   * 20초마다 (S15P21A503-881). 새 알림을 찾아 토스트를 띄우는 것이 목적이고, 배지도 함께
+   * 맞는다. **폴링만 `after` 모드**라 받은 것을 목록 앞에 병합한다 (S15P21A503-904).
+   */
+  const poll = useCallback(() => runLoad('poll'), [runLoad])
+  useNotificationPolling(poll)
 
   // 마운트 1회. 배지를 채우고 **토스트의 기준선을 세운다.**
   useEffect(() => {
@@ -191,6 +261,7 @@ export default function NotificationBell({
     load()
     return () => {
       inFlightRef.current?.abort()
+      moreControllerRef.current?.abort()
       for (const timer of timers) clearTimeout(timer)
     }
   }, [load])
@@ -226,6 +297,49 @@ export default function NotificationBell({
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [onClose, open])
+
+  /**
+   * 더 보기 — 과거를 한 묶음 더 받아 **뒤에** 붙인다 (S15P21A503-904).
+   *
+   * 🔴 **폴링의 `inFlightRef` 를 쓰지 않는다.** 그 자리를 같이 쓰면 20초 폴링이 진행 중인 더
+   * 보기를 끊어 버려, 버튼을 눌렀는데 아무 일도 일어나지 않는 것처럼 보인다.
+   *
+   * 진입에서 진행 중인지 한 번 더 본다 (코드 규칙 8) — `loadingMore` 가 반영되기 전에
+   * 연달아 눌리면 같은 커서로 두 번 나간다.
+   */
+  const handleLoadMore = () => {
+    if (moreControllerRef.current !== null) return
+
+    const before = oldestCursor(items)
+    // 목록이 비어 있으면 기준이 없다. 그때는 더 보기 버튼도 뜨지 않지만 방어해 둔다.
+    if (before === null) return
+
+    const controller = new AbortController()
+    moreControllerRef.current = controller
+    setLoadingMore(true)
+
+    void notificationsAdapter
+      .list(userId, { before, size: PAGE_SIZE }, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return
+
+        setItems((current) => appendOlder(current, page.items))
+        setHasMore(page.hasMore === true)
+        // 개수는 이 응답도 준다. 배지가 목록과 어긋난 채 남지 않게 함께 맞춘다.
+        setUnreadCount(page.unreadCount)
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return
+
+        setError(cause instanceof ApiError ? cause.message : '알림을 불러오지 못했습니다.')
+      })
+      .finally(() => {
+        if (controller.signal.aborted) return
+
+        moreControllerRef.current = null
+        setLoadingMore(false)
+      })
+  }
 
   /** 알림함 항목과 토스트가 **같은 경로**를 쓴다. 두 곳의 동작이 갈리면 안 된다. */
   const handleSelect = (notification: Notification) => {
@@ -306,8 +420,11 @@ export default function NotificationBell({
       {open ? (
         <NotificationPanel
           error={error}
+          hasMore={hasMore}
           items={items}
           loading={loading}
+          loadingMore={loadingMore}
+          onLoadMore={handleLoadMore}
           // 다시 시도는 **이벤트 핸들러**라 여기서 상태를 만져도 된다 (effect 가 아니다).
           onRetry={() => {
             setError(null)
