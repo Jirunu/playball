@@ -346,7 +346,7 @@ describe('buildBoard — 지표마다 정렬이 바뀐다', () => {
   });
 
   /** 연속 적중은 별도 경로지만 순위 조립 기계는 같은 것을 쓴다. */
-  it('STREAK 는 연속 적중 순이고 1연승은 순위에 들지 않는다', () => {
+  it('STREAK 는 연속 적중 순이다', () => {
     const withStreak = [
       agg({ userId: 1, streak: 1 }),
       agg({ userId: 2, streak: 4 }),
@@ -355,7 +355,24 @@ describe('buildBoard — 지표마다 정렬이 바뀐다', () => {
 
     const result = board(withStreak, { metric: 'STREAK', minSettledBets: 0 });
 
-    expect(result.items.map((i) => i.userId)).toEqual([2n, 3n]);
+    // `MIN_STREAK` 이 1 이라 1연승도 들어온다 (S15P21A503-855 의 유저테스트용 완화).
+    expect(result.items.map((i) => i.userId)).toEqual([2n, 3n, 1n]);
+  });
+
+  /**
+   * 🔴 **하한을 1로 내려도 이 성질은 지켜야 한다.** `MIN_STREAK` 이 0 이 되면 직전 경기를
+   * 틀린 사람까지 들어와 "연속 적중" 이라는 이름이 아무것도 뜻하지 않게 된다. 하한이
+   * 다시 움직일 때 여기가 먼저 깨지라고 둔 테스트다.
+   */
+  it('STREAK 는 연속이 끊긴 사람을 넣지 않는다', () => {
+    const withBroken = [
+      agg({ userId: 1, streak: 0 }),
+      agg({ userId: 2, streak: 1 }),
+    ];
+
+    const result = board(withBroken, { metric: 'STREAK', minSettledBets: 0 });
+
+    expect(result.items.map((i) => i.userId)).toEqual([2n]);
   });
 });
 
@@ -414,16 +431,24 @@ describe('buildTeamBoard — 구단 랭킹은 행의 의미가 다르다', () =>
     ]);
   });
 
-  /** 한 사람이 운 좋은 팀이 1위가 되면 "구단 랭킹" 이 아니라 "그 사람 랭킹" 이다. */
-  it('참여 회원이 한 명뿐인 팀은 순위에서 빠진다', () => {
+  /**
+   * ⚠️ **원래는 반대를 단언하던 자리다** — *"한 사람이 운 좋은 팀이 1위가 되면 구단 랭킹이
+   * 아니라 그 사람 랭킹"* 이라 `MIN_TEAM_MEMBERS` 가 2 였다.
+   *
+   * 유저테스트 기간에는 참가자가 열 구단으로 흩어져 2 에서 표가 통째로 비므로 1 로 내렸다
+   * (S15P21A503-855). 하한을 되돌릴 때 **이 테스트를 같이 되돌려야** 한다는 표식이다.
+   */
+  it('참여 회원이 한 명이어도 순위에 든다', () => {
     const withSolo = [
       ...rows,
       agg({ userId: 6, supportedTeam: '두산', settledBets: 10, hitBets: 10 }),
     ];
 
-    expect(
-      teams({ rows: withSolo }).items.map((t) => t.teamCode),
-    ).not.toContain('두산');
+    const solo = teams({ rows: withSolo }).items.find(
+      (t) => t.teamCode === '두산',
+    );
+
+    expect(solo?.memberCount).toBe(1);
   });
 
   it('팀 정산 건수가 하한에 못 미치면 빠진다', () => {

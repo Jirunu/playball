@@ -45,7 +45,12 @@ import { hashPassword } from '../src/modules/auth/password';
 const PASSWORD = 'password1234!';
 const PATH = '/api/v1/rankings';
 
-/** 시즌 하한(10)을 넘기려면 사람마다 이만큼 필요하다. 지갑당 이벤트 1건이라 곧 이벤트 수다. */
+/**
+ * 사람마다 심는 시즌 참여 건수. 지갑당 이벤트 1건이라 곧 이벤트 수다.
+ *
+ * 원래는 **시즌 하한(10)을 넘기려고** 12 로 잡은 값이다. 유저테스트 동안 하한이 1 로 내려가
+ * (S15P21A503-855) 지금은 여유가 크지만, 적중률 0.75·0.5·0.25 가 딱 떨어지는 수라 그대로 둔다.
+ */
 const SEASON_EVENTS = 12;
 
 /** 시즌 밖(지난해) 이벤트 수. 연속 적중이 전 기간을 보는지 가르는 데이터다. */
@@ -595,7 +600,8 @@ describe('랭킹 조회 (e2e)', () => {
 
     /** 하한이 정산 건수가 아니라 **연속 길이**다. 0 을 실으면 화면이 "0건 이상" 이 된다. */
     it('하한이 연속 길이 하한이다', () => {
-      expect(page.minSettledBets).toBe(2);
+      // 유저테스트 동안 `MIN_STREAK` 이 2 → 1 이다 (S15P21A503-855).
+      expect(page.minSettledBets).toBe(1);
     });
 
     it('관리자는 여기에도 없다', () => {
@@ -629,15 +635,19 @@ describe('랭킹 조회 (e2e)', () => {
       expect(doosan?.memberCount).toBe(2);
     });
 
-    /** 회원 2명 하한 — 감마 혼자인 LG 는 떨어진다. 한 사람 랭킹이 되면 구단 랭킹이 아니다. */
-    it('회원이 한 명뿐인 구단은 빠진다', async () => {
+    /**
+     * ⚠️ **원래는 반대를 단언하던 자리다** — 회원 2명 하한에서 감마 혼자인 LG 가 떨어졌다.
+     * 유저테스트 기간 동안 `MIN_TEAM_MEMBERS` 를 1 로 내려 LG 가 들어온다
+     * (S15P21A503-855). 하한을 되돌릴 때 이 테스트도 같이 되돌린다.
+     */
+    it('회원이 한 명뿐인 구단도 들어온다', async () => {
       const response = await request(app.getHttpServer())
         .get(`${PATH}/teams?period=SEASON`)
         .expect(200);
 
-      expect(
-        asTeams(response).items.map((team) => team.teamCode),
-      ).not.toContain('LG');
+      const lg = asTeams(response).items.find((team) => team.teamCode === 'LG');
+
+      expect(lg?.memberCount).toBe(1);
     });
 
     it('로그인하면 내 구단이 코드로 실린다', async () => {
