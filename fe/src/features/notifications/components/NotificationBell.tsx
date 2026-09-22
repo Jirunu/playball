@@ -4,6 +4,10 @@ import { ApiError } from '@/app/api/client'
 import { useCurrentUserId } from '@/features/auth'
 import { notificationsAdapter } from '@/features/notifications/adapters/notificationsAdapter'
 import NotificationPanel from '@/features/notifications/components/NotificationPanel'
+import NotificationToasts, {
+  MAX_TOASTS,
+} from '@/features/notifications/components/NotificationToasts'
+import { useNotificationPolling } from '@/features/notifications/hooks/useNotificationPolling'
 import type { Notification } from '@/features/notifications/model/types'
 
 /**
@@ -22,16 +26,20 @@ import type { Notification } from '@/features/notifications/model/types'
  * 링크 목록이고 이쪽은 비동기 목록이라 앞으로 갈 길이 갈린다 — 한 훅으로 묶으면 알림을 고칠
  * 때마다 닉네임 메뉴까지 확인해야 한다. 셋째 소비자가 생기면 그때 뺀다.
  *
- * ## 조회 시점 — 주기 폴링은 `-881` 이다
+ * ## 조회 시점
  *
  * | 언제 | 왜 |
  * |---|---|
- * | 마운트 | **배지가 패널을 열기 전에도 맞아야 한다** |
+ * | 마운트 | **배지가 패널을 열기 전에도 맞아야 한다.** 동시에 토스트의 기준선을 세운다 |
+ * | **20초마다 (S15P21A503-881)** | 새 알림을 찾아 토스트를 띄운다 |
  * | 패널을 열 때 | 그동안 쌓인 것을 반영 |
  * | 읽음 처리 뒤 | 배지·목록을 서버 값으로 맞춘다 |
  *
- * 여기서 주기 폴링을 넣지 않는다. 주기와 중복 제거는 `-881` 이 정한다 — 먼저 넣으면 그
- * 티켓이 자기 결정을 내 코드에서 되돌려야 한다.
+ * ## 🔴 폴링이 토스트와 배지를 한 벌로 먹인다 (S15P21A503-881)
+ *
+ * 토스트가 자기 폴링을 따로 돌리면 **같은 목록을 두 벌 부른다.** 배지와 토스트가 서로 다른
+ * 순간의 데이터를 보게 되어 *"토스트는 떴는데 배지는 안 오르는"* 일이 생긴다. 그래서 조회를
+ * 이미 들고 있던 이 컴포넌트가 폴링까지 맡고, 토스트는 그 결과를 받아 그리기만 한다.
  */
 
 /** 헤더 드롭다운들이 공유하는 열림 식별자. `AppHeader` 의 `toggleMenu` 에 넘기는 값과 같다. */
@@ -39,6 +47,9 @@ export const NOTIFICATIONS_MENU_ID = 'notifications'
 
 /** 한 번에 받아 오는 수. 패널에 페이지 넘김을 두지 않으므로 **최근 20건**이 전부다. */
 const PAGE_SIZE = 20
+
+/** 토스트가 저절로 사라지기까지(ms). 문장 하나를 읽고 판단할 만큼이면 된다. */
+const TOAST_LIFETIME_MS = 6_000
 
 const TRIGGER =
   'relative flex shrink-0 items-center rounded-full p-1.5 text-n-200 outline-none hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2'
@@ -67,40 +78,121 @@ export default function NotificationBell({
    */
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** 지금 떠 있는 토스트. 가장 새 것이 앞이다. */
+  const [toasts, setToasts] = useState<Notification[]>([])
 
   const rootRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
+
+  /**
+   * 🔴 **완료 기준의 "같은 알림으로 다시 표시되지 않는다" 를 지키는 것이 이 둘이다.**
+   *
+   * `seenIds` — 이미 알고 있는 알림 id. 폴링 결과에서 여기 없는 것만 "새 것" 이다.
+   * `primed` — 기준선을 세웠는가. **첫 조회는 토스트를 띄우지 않는다.**
+   *
+   * 첫 조회에서 띄우면 화면에 들어올 때마다 **쌓여 있던 알림이 한꺼번에 쏟아진다.**
+   *
+   * ⚠️ **읽음 여부로 판정하지 않는다.** 안 읽은 알림은 계속 안 읽은 채로 있으므로, 그것을
+   * 기준으로 삼으면 폴링마다 같은 알림이 다시 뜬다.
+   *
+   * 기억을 메모리에만 둔다. 티켓이 *"화면에 머무는 동안"* 이라고 적었고, 새로고침하면 그때부터
+   * 다시 기준선을 잡는다. `sessionStorage` 를 쓰지 않는 것은 **탭마다 갈리는 것이 오히려
+   * 맞기 때문**이다 — 두 탭을 열어 두면 각자 자기가 머문 동안의 새 알림을 본다.
+   */
+  const seenIdsRef = useRef<Set<string>>(new Set())
+  const primedRef = useRef(false)
+  /** 자동으로 치우는 타이머들. 언마운트에서 함께 정리한다. */
+  const toastTimersRef = useRef<ReturnType<typeof setTimeout>[]>([])
   // 🔴 신호가 연달아 오면 응답이 보낸 순서대로 오지 않아 **오래된 값이 새 값을 덮을 수 있다.**
   // 새 조회를 시작할 때 진행 중인 것을 끊는다 (`HeaderUser` 와 같은 처리).
   const inFlightRef = useRef<AbortController | null>(null)
 
-  const load = useCallback(() => {
+  const dismissToast = useCallback((id: string) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id))
+  }, [])
+
+  /**
+   * 한 번 당겨 와서 배지·목록·토스트를 맞춘다.
+   *
+   * 🔴 **실패하면 다시 던진다.** 폴링 훅이 그것으로 백오프를 건다 — 여기서 삼키면 서버가
+   * 아픈 동안에도 20초마다 헛요청이 나간다. 화면에 보일 오류는 던지기 전에 이미 담았다.
+   */
+  const runLoad = useCallback((): Promise<void> => {
     inFlightRef.current?.abort()
 
     const controller = new AbortController()
     inFlightRef.current = controller
 
-    void notificationsAdapter
+    /*
+      🔴 `async`/`await` 로 쓰지 않는다. 그러면 oxlint `react(set-state-in-effect)` 가 아래
+      `setItems` 를 **effect 안의 동기 호출로 본다** — 이 함수를 effect 가 부르기 때문이다.
+      `.then` 콜백 안이면 비동기인 것이 드러난다. 동작은 같다.
+    */
+    return notificationsAdapter
       .list(userId, { page: 1, size: PAGE_SIZE }, controller.signal)
       .then((page) => {
         if (controller.signal.aborted) return
+
         setItems(page.items)
         setUnreadCount(page.unreadCount)
         setError(null)
         setLoading(false)
+
+        // 아직 모르는 id 만 새 것이다. 목록은 id 내림차순이라 `fresh` 도 새 것이 앞이다.
+        const fresh = page.items.filter((item) => !seenIdsRef.current.has(item.id))
+        for (const item of page.items) seenIdsRef.current.add(item.id)
+
+        // 첫 조회는 기준선만 세운다 (위 주석).
+        if (!primedRef.current) {
+          primedRef.current = true
+          return
+        }
+        if (fresh.length === 0) return
+
+        // 새 것을 위에 쌓고 넘치는 만큼 오래된 것을 밀어낸다.
+        setToasts((current) => [...fresh, ...current].slice(0, MAX_TOASTS))
+        for (const item of fresh) {
+          toastTimersRef.current.push(setTimeout(() => dismissToast(item.id), TOAST_LIFETIME_MS))
+        }
       })
       .catch((cause: unknown) => {
         // 끊긴 요청은 실패가 아니다. 뒤따르는 조회가 상태를 채운다.
         if (controller.signal.aborted) return
+
         setError(cause instanceof ApiError ? cause.message : '알림을 불러오지 못했습니다.')
         setLoading(false)
+        throw cause
       })
-  }, [userId])
+  }, [dismissToast, userId])
 
-  // 마운트 1회. 배지를 채우는 것이 목적이라 패널이 닫혀 있어도 돈다.
+  /**
+   * 결과를 기다리지 않는 조회. effect·핸들러가 쓴다.
+   *
+   * 실패는 위에서 이미 화면 상태에 담았으므로 여기서는 삼킨다 — 그러지 않으면 처리되지 않은
+   * rejection 이 매번 콘솔에 쌓인다.
+   */
+  const load = useCallback(() => {
+    void runLoad().catch(() => {})
+  }, [runLoad])
+
+  // 20초마다 (S15P21A503-881). 새 알림을 찾아 토스트를 띄우는 것이 목적이고, 배지도 함께 맞는다.
+  useNotificationPolling(runLoad)
+
+  // 마운트 1회. 배지를 채우고 **토스트의 기준선을 세운다.**
   useEffect(() => {
+    /*
+      정리에서 쓸 배열을 **여기서 붙잡아 둔다.** 정리 함수가 `toastTimersRef.current` 를 직접
+      읽으면 oxlint `exhaustive-deps` 가 경고한다 — 그때는 값이 바뀌어 있을 수 있어서다.
+      이 ref 는 `.current` 를 다시 대입하지 않고 **같은 배열에 push 만** 하므로, 붙잡아 둔
+      참조로도 그동안 쌓인 타이머가 전부 보인다.
+    */
+    const timers = toastTimersRef.current
+
     load()
-    return () => inFlightRef.current?.abort()
+    return () => {
+      inFlightRef.current?.abort()
+      for (const timer of timers) clearTimeout(timer)
+    }
   }, [load])
 
   // 열릴 때마다 다시 본다. 닫혀 있는 동안 쌓인 것이 있다.
@@ -135,8 +227,11 @@ export default function NotificationBell({
     }
   }, [onClose, open])
 
+  /** 알림함 항목과 토스트가 **같은 경로**를 쓴다. 두 곳의 동작이 갈리면 안 된다. */
   const handleSelect = (notification: Notification) => {
     onClose()
+    // 누른 토스트는 치운다. 이동했는데 그 알림이 계속 떠 있으면 이상하다.
+    dismissToast(notification.id)
 
     // 이미 읽은 것에는 요청을 보내지 않는다. 서버는 멱등이지만 헛요청을 만들 이유가 없다.
     if (notification.readAt !== null) return
@@ -222,6 +317,15 @@ export default function NotificationBell({
           onSelect={handleSelect}
         />
       ) : null}
+
+      {/*
+        토스트는 이 `div` 안에 있지만 `fixed` 라 **화면 오른쪽 위**에 앉는다 (S15P21A503-881).
+        여기 두는 이유는 조회를 한 벌로 유지하기 위해서다 — 위 주석 참고.
+
+        ⚠️ 바깥 클릭 판정(`rootRef.current.contains`)에 걸리므로, **토스트를 눌러도 열려 있던
+        패널이 닫히지 않는다.** 대신 `handleSelect` 가 명시적으로 닫는다.
+      */}
+      <NotificationToasts items={toasts} onDismiss={dismissToast} onSelect={handleSelect} />
     </div>
   )
 }
