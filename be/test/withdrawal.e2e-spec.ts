@@ -144,6 +144,12 @@ describe('포인트 인출 (e2e)', () => {
     await prisma.pointTransaction.deleteMany({
       where: { userId: { in: [userId, otherUserId] } },
     });
+    // 🔴 원장 줄과 함께 지운다 (S15P21A503-892). 사용자는 `beforeAll` 에 한 번 만들고
+    // 계속 쓰므로, 여기서 안 지우면 앞 테스트가 남긴 실패 알림이 다음 테스트의 개수
+    // 단정에 섞인다. (`cleanUp` 쪽은 사용자를 지워 `onDelete: Cascade` 가 함께 치운다.)
+    await prisma.notification.deleteMany({
+      where: { userId: { in: [userId, otherUserId] } },
+    });
     // 🔴 네 칸을 **모두** 되돌린다. 옛 모델은 `pointBalance` 하나가 상태의 전부라 그 값만
     // 쓰면 초기화가 끝났지만, 새 모델은 앞 테스트가 남긴 예약이 `hardReserved` 에 남는다 —
     // 그러면 다음 테스트가 가용액 0(또는 음수)으로 시작한다.
@@ -316,6 +322,14 @@ describe('포인트 인출 (e2e)', () => {
     });
   }
 
+  /** 이 사용자 앞으로 남은 알림 전부 (S15P21A503-892). */
+  async function readNotifications(id: bigint = userId) {
+    return prisma.notification.findMany({
+      where: { userId: id },
+      select: { type: true, targetId: true, readAt: true },
+    });
+  }
+
   // ─────────────────────────────────────────────────────────
   // 발급
   // ─────────────────────────────────────────────────────────
@@ -424,6 +438,16 @@ describe('포인트 인출 (e2e)', () => {
       expect(row.failReason).toContain('서명 마감');
       // 잠겼던 가용 인출액이 돌아온다.
       expect(await readBalance()).toBe(BALANCE);
+
+      // 🔴 **잔액이 제자리로 돌아온 것이 문제다** (S15P21A503-892). 사용자 눈에는 아무 일도
+      // 없었던 것처럼 보이는데 실제로는 인출이 죽었고 다시 서명해야 한다. 그 사실을 전하는
+      // 것이 이 알림 한 줄이다.
+      const notices = await readNotifications();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]?.type).toBe('WITHDRAWAL_FAILED');
+      expect(notices[0]?.targetId).toBe(BigInt(id));
+      // 안 읽음으로 시작한다.
+      expect(notices[0]?.readAt).toBeNull();
     });
 
     /**
@@ -622,6 +646,11 @@ describe('포인트 인출 (e2e)', () => {
       expect(row.status).toBe('COMPLETED');
       expect(row.txHash).toBe(`0x${'c'.repeat(64)}`);
       expect(row.blockNumber).toBe(30n);
+
+      // 🔴 완료 기준 후반부 — *"성공한 건에는 알림이 남지 않는다"* (S15P21A503-892).
+      // 성공 경로에 새면 알림함이 거짓말을 하고, 사용자가 들어오지도 않은 문제로 문의하게
+      // 된다.
+      expect(await readNotifications()).toHaveLength(0);
     });
 
     it('🔴 잔액을 두 번 깎지 않는다', async () => {
@@ -759,6 +788,24 @@ describe('포인트 인출 (e2e)', () => {
       // 실제 컬럼이 제자리로 돌아왔다.
       expect(await readBalance()).toBe(BALANCE);
       expect((await readLedger(id.toString())).status).toBe('FAILED');
+
+      // 완료 기준 전반부 — *"인출 원장이 `FAILED` 로 확정되면 해당 사용자 앞으로 알림 한
+      // 줄이 남는다"* (S15P21A503-892).
+      const notices = await readNotifications();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        type: 'WITHDRAWAL_FAILED',
+        // `targetId` 는 `point_transactions.id` 다. 사유는 싣지 않는다 — 화면이 이 id 로
+        // 조인해 `failReason` 을 읽는다.
+        targetId: id,
+        readAt: null,
+      });
+
+      // 🔴 틱을 한 번 더 돌린다. 중복을 막는 것은 후보 질의의 `status: REQUESTED` 뿐이고
+      // (`appendNotification` 은 부르는 만큼 늘리며 DB 에도 막을 제약이 없다), 그 가드가
+      // 실제로 서는지는 두 번째 틱에서만 보인다.
+      await withdrawals.recoverStrandedWithdrawals(wayLater());
+      expect(await readNotifications()).toHaveLength(1);
     });
 
     it('🔴 논스가 이미 쓰인 건은 손대지 않는다 — 소각이 성사된 건이다', async () => {
@@ -773,6 +820,9 @@ describe('포인트 인출 (e2e)', () => {
       // 되돌리면 체인에 없는 포인트가 되살아난다.
       expect(await readBalance()).toBe(BALANCE - AMOUNT);
       expect((await readLedger(id.toString())).status).toBe('REQUESTED');
+      // 완료 기준 후반부 — *"`REQUESTED` 로 남은 건에는 알림이 남지 않는다"*
+      // (S15P21A503-892). 이 소각은 성사됐고 그 줄은 `COMPLETED` 로 간다.
+      expect(await readNotifications()).toHaveLength(0);
     });
 
     it('🔴 txHash 가 있는 줄은 후보가 아니다 — 전송은 성공했다', async () => {
