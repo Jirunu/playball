@@ -85,7 +85,7 @@ export interface RankingsBoard {
   summary: RankingSummary
   periodStart: string
   periodEnd: string
-  /** 스냅샷 시각. 최대 60초 묵을 수 있어 화면이 "19:42 기준" 을 적는다 */
+  /** 스냅샷 시각. 최대 20초 묵을 수 있어 화면이 "19:42 기준" 을 적는다 */
   asOf: string
 }
 
