@@ -158,10 +158,14 @@ describe('RankingsService', () => {
       expect(board.minSettledBets).toBe(MIN_STREAK);
     });
 
-    it('연속 1회는 순위에 들지 않는다', async () => {
+    /**
+     * ⚠️ **원래는 `[1n]` 만 기대하던 자리다** — `MIN_STREAK` 이 2 였다. 유저테스트 기간
+     * 동안 1 로 내려 연속 1회(대역의 2번)도 들어온다 (S15P21A503-855).
+     */
+    it('연속 1회도 순위에 든다', async () => {
       const { board } = await service.getStreaks(1, 20, null);
 
-      expect(board.items.map((item) => item.userId)).toEqual([1n]);
+      expect(board.items.map((item) => item.userId)).toEqual([1n, 2n]);
     });
 
     /**

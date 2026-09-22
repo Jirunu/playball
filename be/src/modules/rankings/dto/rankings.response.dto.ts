@@ -237,7 +237,7 @@ export class RankingsPageDto {
     description:
       '순위에 들기 위한 최소 정산 건수. **화면이 이 값을 그대로 문구에 적는다** — 안 적으면 ' +
       '"왜 내가 없지" 가 문의로 온다. 연속 적중 랭킹에서는 연속 길이의 하한이다.',
-    example: 10,
+    example: 1,
   })
   minSettledBets!: number;
 
@@ -330,9 +330,10 @@ export class TeamRankingsDto {
 
   @ApiProperty({
     description:
-      '팀이 순위에 들기 위한 최소 정산 건수. **참여 회원 2명 이상**이라는 조건이 함께 ' +
-      '걸린다 — 한 사람이 운 좋은 팀이 1위가 되면 구단 랭킹이 아니라 그 사람 랭킹이다.',
-    example: 10,
+      '팀이 순위에 들기 위한 최소 정산 건수. **참여 회원 1명 이상**이라는 조건이 함께 걸린다.\n\n' +
+      '⚠️ 회원 하한은 원래 2 였다 — 한 사람이 운 좋은 팀이 1위가 되면 구단 랭킹이 아니라 그 ' +
+      '사람 랭킹이기 때문이다. 유저테스트 기간 동안만 1 로 완화했다 (S15P21A503-855).',
+    example: 1,
   })
   minSettledBets!: number;
 

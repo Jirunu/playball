@@ -370,12 +370,21 @@ function PersonalSection({
   )
 }
 
+/*
+  🔴 **`회원 N명 이상` 의 숫자는 여기서 적는다.** 정산 건수 하한은 봉투(`minSettledBets`)로
+  오지만 **회원 수 하한은 안 온다** — 서버의 `ranking-board.ts` 에 있는 `MIN_TEAM_MEMBERS` 가
+  정본이고, 이 줄은 그 값을 손으로 옮겨 적은 사본이다. 한쪽만 고치면 서버는 1명 구단을
+  내보내는데 화면은 "2명 이상 집계" 라고 적는, **조용히 거짓말하는 조합**이 된다.
+
+  봉투에 실어 사본을 없애는 것이 옳지만, 이 값은 유저테스트가 끝나면 되돌릴 값이라
+  (S15P21A503-855) DTO·파서·타입을 함께 되감는 위험을 지지 않았다.
+*/
 function TeamSection({ board }: { board: TeamRankingsBoard }) {
   return (
     <>
       <SectionHeading
         count={board.items.length}
-        rule={`회원 2명 이상 · 정산 ${board.minSettledBets}건 이상`}
+        rule={`회원 1명 이상 · 정산 ${board.minSettledBets}건 이상`}
         unit="개 구단"
       />
       {board.items.length === 0 ? (
