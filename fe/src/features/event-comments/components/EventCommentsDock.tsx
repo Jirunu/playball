@@ -235,10 +235,21 @@ export default function EventCommentsDock({ eventId, status, onClose, closing }:
         {/*
           아래 줄. 왼쪽 빈 칸은 **여닫이 버튼이 겹쳐 앉을 자리**다 — 버튼은 판 바깥의
           `fixed` 요소라 여기에는 자리만 비워 둔다. 폭이 어긋나면 버튼이 입력창을 덮는다.
+
+          🔴 **`height` 가 아니라 `minHeight` 다** (S15P21A503-851). 입력창이 `textarea` 로
+          바뀌어 내용만큼 자라는데, 높이를 고정하면 자란 만큼 **판 밖으로 삐져나간다.**
+
+          | | |
+          |---|---|
+          | 한 줄(42px)일 때 | 줄 높이는 그대로 48px, `items-center` 가 오늘처럼 가운데 맞춘다 |
+          | 자랐을 때 | 줄이 따라 자라고 **목록(`flex-1 min-h-0`)이 그만큼 양보한다** — 판 높이는 고정이다 |
+
+          여닫이 버튼과는 어느 높이에서도 안 겹친다. 왼쪽 `DOCK_BUTTON_SIZE` 는 아래 빈 칸이
+          계속 잡고 있고, 버튼은 판 바깥 `fixed` 라 판 왼쪽 **아래** 모서리에 그대로 앉는다.
         */}
         <div
           className="flex shrink-0 items-center"
-          style={{ height: DOCK_BUTTON_SIZE, gap: DOCK_INNER_GAP }}
+          style={{ minHeight: DOCK_BUTTON_SIZE, gap: DOCK_INNER_GAP }}
         >
           <div aria-hidden="true" className="shrink-0" style={{ width: DOCK_BUTTON_SIZE }} />
           <div className="min-w-0 flex-1">

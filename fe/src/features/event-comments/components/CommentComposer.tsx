@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
@@ -39,11 +39,24 @@ type Props = {
 /**
  * 댓글 입력창 (S15P21A503-724).
  *
- * 🔴 **한 줄짜리 입력칸 하나가 전부다.** `등록` 버튼도 글자 수 카운터도 없다 — Enter 로
- * 보내고 상한은 placeholder 에 적는다. 감싸는 카드도 없어서 **입력칸 자체가 유일한 상자**다.
+ * 🔴 **입력칸 하나가 전부다.** `등록` 버튼도 글자 수 카운터도 없다 — Enter 로 보내고
+ * 상한은 placeholder 에 적는다. 감싸는 카드도 없어서 **입력칸 자체가 유일한 상자**다.
  *
- * 줄바꿈이 사라진 대가가 있다 — 서버는 `whitespace-pre-line` 으로 줄바꿈을 보존하지만
- * 이 입력창으로는 넣을 수 없다. 한 줄짜리 응원 댓글이 대부분이라 받아들였다.
+ * ## 🔴 한 줄 `input` 이 아니라 **자라는 `textarea`** 다 (S15P21A503-851)
+ *
+ * 처음에는 `<input type="text">` 였다. 그 선택의 대가를 이 머리말이 스스로 적어 뒀었다 —
+ * *"줄바꿈이 사라지지만 한 줄짜리 응원 댓글이 대부분이라 받아들였다"*. **그 전제가 틀렸을
+ * 때의 비용이 생각보다 컸다:** 한 줄 입력칸은 글이 길어지면 커서를 따라 왼쪽으로 흘러
+ * **앞 글자를 화면 밖으로 밀어낸다.** 본문 상한이 200자인데 입력칸에는 20자 남짓만 보이고,
+ * 등록 버튼도 미리보기도 없으니 **자기가 뭘 썼는지 확인할 방법 없이** Enter 를 치게 된다.
+ *
+ * 그래서 `textarea` 로 바꾸고 높이를 내용에 맞춰 매번 다시 잰다(아래 `useLayoutEffect`).
+ * 덤으로 `Shift+Enter` 줄바꿈이 생겼다 — 서버는 원래부터 줄바꿈을 보존하고
+ * (`whitespace-pre-line`) 말풍선도 그대로 그린다. 못 넣던 것은 입력창뿐이었다.
+ *
+ * 🔴 **높이 상한을 두지 않는다.** 5줄쯤에서 끊고 스크롤을 주면 **앞 줄이 다시 안 보여서**
+ * 애초에 고치려던 것이 그대로 돌아온다. 상한은 `maxLength` 가 대신한다 — 200자면 최대
+ * 10줄 남짓이라 판(560px) 안에 들어간다. 그만큼 목록이 줄지만 **쓰는 동안만**이다.
  *
  * ## 🔴 오류는 아래에 붙이지 않고 **입력칸 안에서** 알린다 (2026-09-17 결정)
  *
@@ -109,10 +122,29 @@ export default function CommentComposer({
   /** 레이트리밋이 풀리기까지 남은 초. `0` 이면 안 걸린 상태다 */
   const [remainSec, setRemainSec] = useState(() => remainingThrottleSec())
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   // 언마운트될 때 타이머를 정리한다. 안 그러면 사라진 컴포넌트에 상태를 쓴다.
   useEffect(() => () => clearTimeout(timerRef.current), [])
+
+  /*
+    🔴 **내용에 맞춰 높이를 다시 잰다** (S15P21A503-851).
+
+    `height: auto` 를 **먼저** 넣어야 한다. `scrollHeight` 는 *"지금 높이 기준으로 넘치는
+    양"* 이라, 풀지 않으면 **자라기만 하고 글을 지워도 안 줄어든다.**
+
+    `useLayoutEffect` 인 이유는 `useEffect` 면 **한 프레임 동안 옛 높이가 그려지기**
+    때문이다 — 목록의 스크롤 보정(`CommentFeed`)이 같은 이유로 같은 훅을 쓴다.
+
+    `draft` 만 보면 충분하다. 입력도, `warn()` 이 글을 비웠다 되살리는 경로도 전부
+    `setDraft` 를 거친다.
+  */
+  useLayoutEffect(() => {
+    const box = inputRef.current
+    if (box === null) return
+    box.style.height = 'auto'
+    box.style.height = `${box.scrollHeight}px`
+  }, [draft])
 
   /*
     🔴 **도는 동안에만** 1초 타이머를 건다. 목록이 이미 1초마다 바뀌는데 입력창까지
@@ -215,12 +247,33 @@ export default function CommentComposer({
       <label className="sr-only" htmlFor="comment-draft">
         댓글 입력
       </label>
-      <input
+      {/*
+        🔴 **`rounded-full` 이 아니라 `rounded-lg`** (S15P21A503-851). `rounded-full` 은
+        상자가 자라면 반지름도 같이 자라 **알약**이 되므로, 여러 줄이 되면 첫 줄·끝 줄
+        글자가 곡선에 파묻힌다. `rounded-lg`(24px)는 고정이다.
+
+        **한 줄일 때는 차이가 0 이다.** CSS 가 한 변의 반지름 합이 변 길이를 넘으면 비례
+        축소하므로, 높이 42px(= `10 + 22 + 10`)에서 `24 + 24 = 48 > 42` → `× 42/48` →
+        **21px** 로 눌린다. `rounded-full` 이 만들던 값과 같다.
+
+        `resize-none` 은 브라우저 기본 드래그 손잡이를 없앤다 — 높이는 내용이 정한다.
+        `overflow-hidden` 은 높이가 늘 내용과 같아서 필요 없는 스크롤바와 측정 중
+        깜빡임을 막는다.
+
+        🔴 **`block` 이 있어야 한다.** 폼 요소는 기본이 `inline-block` 이라 감싸는
+        `relative` 상자가 **글줄의 내림폭(descender)만큼 더 높아진다.** 그 상자가 아래
+        카운트다운(`absolute bottom-3`)의 기준이라, 몇 px 어긋나면 숫자가 입력칸 밖으로
+        내려간다. `block` 이면 상자 높이 = 입력창 높이다.
+      */}
+      <textarea
         autoFocus={autoFocus}
-        className={`ec-raised w-full rounded-full bg-n-0 py-2.5 pl-4 text-body-sm outline-none ${
+        className={`ec-raised block w-full resize-none overflow-hidden rounded-lg bg-n-0 py-2.5 pl-4 text-body-sm outline-none ${
           /*
             🔴 카운트다운이 도는 동안만 오른쪽을 비운다. 안 그러면 **긴 글이 숫자 밑으로
             흘러 들어간다** — 숫자는 절대 위치라 글자를 밀어내지 못한다.
+
+            `textarea` 의 `padding-right` 는 **모든 줄**에 걸리므로 여러 줄이 되어도
+            같은 성질이 유지된다.
           */
           throttled ? 'pr-16' : 'pr-4'
         } ${
@@ -234,8 +287,16 @@ export default function CommentComposer({
           setDraft(event.target.value)
           onActivity()
         }}
+        /*
+          🔴 `Enter` 는 등록, **`Shift+Enter` 는 줄바꿈**이다 (S15P21A503-851).
+          `Shift` 가 눌려 있으면 아무것도 하지 않고 `textarea` 의 기본 동작에 맡긴다.
+
+          ⚠️ `placeholder` 에 `Shift+Enter` 를 적지 않는다. 지금 문구도 입력칸 폭에
+          빠듯해서(위 `THROTTLE_MESSAGE` 주석 참고) 한 항목 더 넣으면 **빈 입력창이 두
+          줄로 시작한다** — 안 쓰는 사람에게 상시로 자리를 뺏는 값이다.
+        */
         onKeyDown={(event) => {
-          if (event.key === 'Enter') {
+          if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault()
             void send()
           }
@@ -255,7 +316,9 @@ export default function CommentComposer({
         */
         readOnly={warned || sending}
         ref={inputRef}
-        type="text"
+        /* 위 `useLayoutEffect` 가 곧바로 높이를 덮지만, 첫 그림에서 기본 2줄로 떴다가
+           줄어드는 것을 막으려면 한 줄로 시작해야 한다 */
+        rows={1}
         value={draft}
       />
 
@@ -264,11 +327,16 @@ export default function CommentComposer({
         위로 밀리지 않고, `placeholder` 와 달리 **입력 내용을 비우지 않아도 보인다.**
 
         `pointer-events-none` 이 있어야 숫자를 눌러도 입력칸에 포커스가 간다.
+
+        🔴 세로 가운데(`top-1/2`)가 아니라 **바닥에 붙인다** (S15P21A503-851). 입력창이
+        여러 줄로 자라면 가운데는 글 한복판이라, 커서가 있는 **마지막 줄** 오른쪽에
+        앉히는 쪽이 맞다. 한 줄일 때는 오늘 대비 1px 내려가는데 눈에 보이지 않아
+        `bottom-[13px]` 같은 임의값을 쓰지 않았다.
       */}
       {throttled && (
         <span
           aria-hidden="true"
-          className="ec-meta pointer-events-none absolute top-1/2 right-4 -translate-y-1/2 font-semibold text-failed tabular-nums"
+          className="ec-meta pointer-events-none absolute right-4 bottom-3 font-semibold text-failed tabular-nums"
         >
           {remainSec}초
         </span>
