@@ -65,14 +65,22 @@ function PanelNotice({ children }: { children: ReactNode }) {
 
 export default function NotificationPanel({
   error,
+  hasMore,
   items,
   loading,
+  loadingMore,
+  onLoadMore,
   onRetry,
   onSelect,
 }: {
   error: string | null
+  /** 과거가 더 있는가. 서버가 준 `hasMore` 다 — 화면이 개수로 추측하지 않는다. */
+  hasMore: boolean
   items: Notification[]
   loading: boolean
+  loadingMore: boolean
+  /** 더 보기. 커서(`before`) 조회는 벨이 맡는다. */
+  onLoadMore: () => void
   onRetry: () => void
   /** 항목을 골랐을 때. 읽음 처리와 패널 닫기는 벨이 맡는다. */
   onSelect: (notification: Notification) => void
@@ -191,6 +199,27 @@ export default function NotificationPanel({
           </Link>
         )
       })}
+
+      {/*
+        더 보기 (S15P21A503-904).
+
+        🔴 **쪽 번호가 아니다.** 커서 응답에는 `totalPages` 가 없다 — 서버가 답하는 것은
+        *"이 id 보다 오래된 N건"* 뿐이라 3쪽으로 건너뛰는 요청을 만들 수 없다. 과거로 가는
+        길은 이 버튼 하나다.
+
+        **`hasMore` 가 참일 때만 그린다.** 개수로 추측하지 않는 이유는, 마지막 묶음이
+        마침 `size` 와 딱 떨어질 때 "더 있다" 로 잘못 읽기 때문이다. 서버가 아는 것을 쓴다.
+      */}
+      {hasMore ? (
+        <button
+          className="mt-1 w-full rounded-md px-3 py-2 text-body-sm font-medium text-n-200 outline-none hover:bg-navy hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-inset disabled:text-n-300 disabled:hover:bg-transparent disabled:hover:text-n-300"
+          disabled={loadingMore}
+          onClick={onLoadMore}
+          type="button"
+        >
+          {loadingMore ? '불러오는 중…' : '더 보기'}
+        </button>
+      ) : null}
     </div>
   )
 }

@@ -13,8 +13,11 @@
  *
  * ⚠️ **두 경로는 아직 서버에 없다.** `-876`(목록)·`-877`(읽음)이 만들기 전이고, 경로 이름은
  * FE 가 `docs/api_convention.md` 를 근거로 먼저 정했다 (§1 "내 것" 조회는 `/users/{userId}`
- * 하위 · §7 `page`/`size`). 실제 구현과 다르면 고칠 곳은 `api/notificationsApi.ts` 의 경로
- * 문자열뿐이다.
+ * 하위). 실제 구현과 다르면 고칠 곳은 `api/notificationsApi.ts` 의 경로 문자열뿐이다.
+ *
+ * 🔴 **목록은 커서 방식이다** (S15P21A503-904). 착수 때는 `page`/`size` 였는데 `-876` 이
+ * 댓글(`-723`)과 같은 `after`/`before` 로 구현하기로 해서 맞췄다 — 이유는
+ * {@link NotificationsPage} 주석에 있다.
  *
  * id 는 `BIGINT` 라 **문자열**이다. `number` 로 파싱하면 정밀도가 깨진다 (코드 규칙 4).
  */
@@ -82,25 +85,63 @@ export type Notification = {
   createdAt: string
 }
 
-/** 내 알림 한 쪽. */
+/**
+ * 내 알림 한 묶음 (S15P21A503-904 에서 커서로 바뀌었다).
+ *
+ * ## 🔴 왜 `page`·`totalPages` 가 없는가
+ *
+ * 알림은 **새 항목이 앞에 꽂히는** 목록이라 offset 이 어긋난다. 2쪽을 보는 동안 새 알림
+ * 1건이 도착하면 1쪽의 마지막 줄이 2쪽의 첫 줄로 내려앉아 **같은 알림을 두 번 보게 된다.**
+ * 댓글(`-723`)이 같은 이유로 먼저 커서로 갔고 알림도 그 모양을 따른다(`-876`).
+ *
+ * 그래서 **쪽 번호를 그릴 수 없다** — 서버가 답하는 것은 *"이 id 보다 오래된 N건"* 뿐이고
+ * 전체 쪽 수를 세어 주지 않는다. 과거로 가는 길은 {@link hasMore} + 더 보기 하나다.
+ *
+ * 모드마다 실리는 필드가 다르다:
+ *
+ * | | `items` | `totalCount` | `unreadCount` | `hasMore` |
+ * |---|---|---|---|---|
+ * | 최초 진입 (`?size=20`) | ✅ | ✅ | ✅ | ✅ |
+ * | 폴링 (`?after=<id>`) | ✅ **새 것만** | ✅ | ✅ | — |
+ * | 더 보기 (`?before=<id>&size=20`) | ✅ | ✅ | ✅ | ✅ |
+ */
 export type NotificationsPage = {
-  items: Notification[]
-  page: number
-  size: number
-  totalElements: number
-  /** `ceil(totalElements / size)`. **0건이면 0 이다.** */
-  totalPages: number
   /**
-   * 안 읽음 개수. **이 쪽이 아니라 내 알림 전체 기준**이다.
+   * 알림 줄. **id 내림차순 = 최신이 앞**이고, 그것이 곧 화면 순서다.
    *
-   * 헤더 배지가 쓴다 — 1쪽만 받아도 배지가 맞아야 해서 페이지 정보와 따로 온다
-   * (`-876` 이 *"헤더 배지가 쓸 안 읽음 개수를 함께 준다"* 로 적어 둔 값).
+   * 🔴 **폴링 응답에서는 전체가 아니라 `after` 보다 새 것뿐이다.** 통째로 갈아끼우면 목록이
+   * 새 알림 몇 건짜리로 줄어든다 — 병합은 `lib/notificationList.ts` 가 맡는다.
+   */
+  items: Notification[]
+  /** 내 알림 전체 건수. **받은 `items` 길이와 다르다.** */
+  totalCount: number
+  /**
+   * 안 읽음 개수. **이 묶음이 아니라 내 알림 전체 기준**이다.
+   *
+   * 헤더 배지가 쓴다 — 한 묶음만 받아도 배지가 맞아야 해서 따로 온다.
    */
   unreadCount: number
+  /**
+   * 과거 방향으로 더 있는지. 더 보기 버튼의 노출 조건이다.
+   *
+   * 🔴 **폴링(`after`) 응답에는 없다.** 그쪽은 미래 방향이라 "과거가 더 있는지" 를 묻지
+   * 않았다. 필수로 두면 폴링이 매번 파싱에서 던진다.
+   */
+  hasMore?: boolean
 }
 
-/** `page` 는 1부터. `size` 기본 20 · 상한 100 (`docs/api_convention.md` §7). */
-export type NotificationsQuery = {
-  page: number
-  size: number
+/**
+ * 목록 조회 요청.
+ *
+ * **모드는 `after`/`before` 의 유무만으로 갈린다.** 별도 모드 파라미터가 없다 — 댓글에서
+ * BE 가 그렇게 정리했고, 화이트리스트 밖 파라미터를 보내면 400 이다
+ * (`forbidNonWhitelisted`).
+ */
+export type ListNotificationsRequest = {
+  /** 기본 20 · 상한 100 (`docs/api_convention.md` §7). `after` 모드에는 쓰지 않는다. */
+  size?: number
+  /** 폴링. **받은 최대 id** 를 보낸다 — 화면에 그린 것이 아니다 */
+  after?: string
+  /** 더 보기. 목록의 가장 오래된 id */
+  before?: string
 }

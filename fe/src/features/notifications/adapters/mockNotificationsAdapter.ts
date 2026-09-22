@@ -5,7 +5,10 @@ import { readPointBalance } from '@/features/auth'
 import { MOCK_CANCELLED_EVENT_ID, mockEventTitle } from '@/features/betting-events'
 import type { NotificationsAdapter } from '@/features/notifications/adapters/notificationsAdapterPort'
 import { parseNotificationsPage } from '@/features/notifications/api/notificationsApi'
-import type { NotificationsPage, NotificationsQuery } from '@/features/notifications/model/types'
+import type {
+  ListNotificationsRequest,
+  NotificationsPage,
+} from '@/features/notifications/model/types'
 
 /**
  * 목업 알림 어댑터 (S15P21A503-879, `-881` 에서 다시 씀).
@@ -238,30 +241,66 @@ class Store {
 
 const store = new Store()
 
+/** `size` 가 없을 때 서버가 쓰는 기본값 (`docs/api_convention.md` §7). */
+const DEFAULT_SIZE = 20
+
+/** 한 줄을 서버 응답 모양으로. **id 는 문자열**이다 — `BIGINT` 라 숫자로 내보내면 안 된다. */
+function toResponse(row: Row) {
+  return {
+    id: row.id.toString(),
+    type: row.type,
+    targetId: row.targetId.toString(),
+    targetTitle: row.targetTitle,
+    targetDate: row.targetDate,
+    readAt: row.readAt,
+    createdAt: row.createdAt,
+  }
+}
+
 export class MockNotificationsAdapter implements NotificationsAdapter {
-  async list(_userId: string, query: NotificationsQuery): Promise<NotificationsPage> {
+  /**
+   * 커서 조회 (S15P21A503-904). 세 모드를 **서버와 같은 규약**으로 흉내 낸다.
+   *
+   * 🔴 **`after` 응답에는 `hasMore` 를 싣지 않는다.** 서버가 안 주는 칸을 목업이 주면,
+   * 그 칸에 기대는 코드가 들어가도 목업에서는 멀쩡히 돌아가 연동 시점에야 드러난다.
+   *
+   * 🔴 **비교를 `bigint` 로 한다.** 문자열끼리 비교하면 `'9' > '10'` 이라 커서가 어긋난다.
+   */
+  async list(_userId: string, request: ListNotificationsRequest): Promise<NotificationsPage> {
     await new Promise((resolve) => setTimeout(resolve, LATENCY_MS))
     requireLogin()
 
+    // id 내림차순 = 최신이 앞.
     const all = store.readAll()
-    const start = (query.page - 1) * query.size
+    const totalCount = all.length
+    const unreadCount = store.unreadCount()
+
+    // 폴링 — 커서보다 **새 것만**. 개수를 자르지 않는다: 그동안 쌓인 것은 전부 알려야 한다.
+    if (request.after !== undefined) {
+      const after = BigInt(request.after)
+      return parseNotificationsPage({
+        items: all.filter((row) => row.id > after).map(toResponse),
+        totalCount,
+        unreadCount,
+      })
+    }
+
+    /*
+      더 보기(`before`) 와 최초 진입은 **같은 갈래**다. 커서가 있으면 그보다 오래된 것부터,
+      없으면 처음부터 `size` 만큼 자른다.
+
+      지역 변수로 받는 이유: `request.before` 를 콜백 안에서 바로 쓰면 좁혀진 타입이 풀린다.
+    */
+    const before = request.before
+    const size = request.size ?? DEFAULT_SIZE
+    const older = before === undefined ? all : all.filter((row) => row.id < BigInt(before))
 
     return parseNotificationsPage({
-      items: all.slice(start, start + query.size).map((row) => ({
-        id: row.id.toString(),
-        type: row.type,
-        targetId: row.targetId.toString(),
-        targetTitle: row.targetTitle,
-        targetDate: row.targetDate,
-        readAt: row.readAt,
-        createdAt: row.createdAt,
-      })),
-      page: query.page,
-      size: query.size,
-      totalElements: all.length,
-      // 0건이면 0 이다. 1 로 두면 "1쪽 중 1쪽" 이라면서 목록은 비어 있게 된다.
-      totalPages: Math.ceil(all.length / query.size),
-      unreadCount: store.unreadCount(),
+      items: older.slice(0, size).map(toResponse),
+      totalCount,
+      unreadCount,
+      // 자르고도 남았으면 과거가 더 있다.
+      hasMore: older.length > size,
     })
   }
 
