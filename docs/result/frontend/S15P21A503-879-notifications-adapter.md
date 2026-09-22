@@ -64,8 +64,32 @@ fe/src/features/notifications/
    ├─ mockNotificationsAdapter.ts             포트 → 프론트 안의 가짜 저장소
    └─ notificationsAdapter.ts                 env 로 하나 고름 (오타면 throw)
 
-fe/.env.example                               VITE_NOTIFICATIONS_ADAPTER=mock 추가
+fe/.env.example                               VITE_NOTIFICATIONS_ADAPTER=mock  (로컬 개발용)
+fe/Dockerfile                                 ARG · ENV 두 줄                  (배포 빌드용, http)
+infra/compose/fe.build.args                   VITE_NOTIFICATIONS_ADAPTER=http  (배포 빌드용)
 ```
+
+#### 🔴 어댑터를 하나 더할 때는 **다섯 곳**이다 — 처음에 두 곳만 고쳤다
+
+`infra/compose/fe.build.args` 가 못 박아 둔 규칙이다.
+
+> **어댑터를 하나 더할 때는 `fe/src` · 이 파일 · `Dockerfile ARG` · `Dockerfile ENV` ·
+> `.env.example` 다섯 곳이다.**
+
+그 바로 위에 사고 기록이 있다 — **`-882`**: `-857`(내 응모 내역)이 어댑터와 `.env.example`
+키만 넣고 이 파일·Dockerfile 을 빠뜨려 **배포 번들이 죽었다**(392KB, 정상 856KB).
+
+**이 티켓도 처음에 `fe/src` 와 `.env.example` 두 곳만 고쳤다.** 나머지 셋을 뒤늦게 채웠다.
+
+왜 위험한가 — 키가 선언되지 않으면 Vite 가 `undefined` 를 인라인하고, 어댑터 선택자의
+`throw` 가 **모듈 최상위**라 미니파이어가 그것을 무조건 실행으로 증명한다. rollup 이 앱 트리를
+통째로 지운다. **빌드도 배포도 성공하는데 화면만 백지가 된다.**
+
+> 지금 당장은 드러나지 않는다 — 아무도 이 어댑터를 import 하지 않아 번들에 안 들어간다.
+> **`-880` 이 머지되는 순간부터 다섯 곳이 맞아야 한다.**
+
+**배포 값은 `http` 다.** 나머지 키와 같은 이유이자, 배포본에 `mock` 이 나가면 **15초마다
+가짜 알림이 도착**해서 404 보다 나쁘기 때문이다.
 
 `features/raffle-entries`(`-857`)와 **똑같은 7장 구성**이다. 새 모양을 만들지 않았다.
 
@@ -304,6 +328,7 @@ dev 를 5176 에서 돌려 BE 의 `CORS_ORIGIN=http://localhost:5173` 과 오리
 | `pnpm --filter fe lint` | ✅ 통과 (oxlint, 경고 0) |
 | `pnpm fe:build` | ✅ 통과 (522 modules, 590ms) |
 | `npx prettier --write src/features/notifications/**/*.ts` | 1파일 정렬 (`notificationsAdapterPort.ts` 시그니처 한 줄로) |
+| **VITE_ 키 다섯 곳 대조** (`run-ci.sh` 의 `-748` 가드를 손으로 재현) | ✅ `fe/src`·`fe.build.args`·`Dockerfile ARG`·`Dockerfile ENV`·`.env.example` 전부 일치 |
 
 > ⚠️ **빌드는 이 feature 를 검증하지 않는다.** 아무도 import 하지 않아 트리셰이킹으로 통째로
 > 빠진다. *"아무것도 깨뜨리지 않았다"* 까지만 뜻한다. 번들 크기 경고는 이전부터 있던 것이다.
