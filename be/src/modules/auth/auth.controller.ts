@@ -58,10 +58,10 @@ export class AuthController {
 
   /**
    * 가입 전 아이디·닉네임 사용 가능 여부 확인.
-   * 중복 여부와 무관하게 200 응답을 반환하며 body의 available 필드로 가용성을 전달한다.
+   * 중복 여부와 무관하게 200 응답을 반환하며 body의 available·reason 으로 결과를 전달한다.
    *
    * @param query 중복 확인할 대상 필드 및 값
-   * @returns 사용 가능 여부 응답 객체
+   * @returns 사용 가능 여부와 거절 사유
    */
   @Public()
   @Get('availability')
@@ -71,23 +71,27 @@ export class AuthController {
       '가입 전 참고용이다. 확인과 가입 사이에 다른 사람이 같은 값으로 가입할 수 있으므로, ' +
       '최종 판정은 가입 API 의 DB UNIQUE 제약이 담당한다.\n\n' +
       '🔴 **중복만 보는 것이 아니다.** 사용 금지어(운영 주체 사칭어·욕설)도 ' +
-      '`available: false` 다 — 응답에 이유를 실을 자리가 없어 두 경우가 합쳐진다. ' +
-      '이유를 가려야 하면 가입 API 의 `USER_NAME_NOT_ALLOWED` 로 구분된다.',
+      '`available: false` 이고, 어느 쪽인지는 `reason` 이 가른다 (S15P21A503-883).\n\n' +
+      '| `reason` | 뜻 | 사용자가 할 일 |\n' +
+      '|---|---|---|\n' +
+      '| `DUPLICATED` | 이미 쓰는 사람이 있다 | 다른 값 |\n' +
+      '| `IMPERSONATION` | 운영 주체로 오해할 수 있다 (`admin09`·`관리자`) | 다른 계열의 값 |\n' +
+      '| `PROFANITY` | 쓸 수 없는 표현이 있다 | 다른 계열의 값 |\n\n' +
+      '⚠️ **세 사유를 한 문구로 그리면 안 된다.** 뒤의 둘을 "이미 사용 중" 으로 안내하면 ' +
+      '사용자가 숫자만 바꿔 계속 시도한다 — 사칭어는 접두사 일치라 `admin1`·`admin2` 도 ' +
+      '함께 막힌다.\n\n' +
+      '같은 판정이 가입 API 에서는 400 `USER_NAME_NOT_ALLOWED` 로 온다. 이 경로는 입력 중 ' +
+      '확인용이라 200 이다.',
   })
   @ApiEnvelope(AvailabilityResponseDto, {
     description:
-      '조회 성공. 중복이거나 사용 금지어면 200 이고 available 이 false 다',
+      '조회 성공. 중복이거나 사용 금지어면 200 이고 available 이 false · reason 이 사유다',
   })
   @ApiErrorEnvelope(400, 'field 가 허용값이 아니거나 value 가 비었다')
-  async checkAvailability(
+  checkAvailability(
     @Query() query: AvailabilityQueryDto,
   ): Promise<AvailabilityResponseDto> {
-    const available = await this.authService.isAvailable(
-      query.field,
-      query.value,
-    );
-
-    return { available };
+    return this.authService.checkAvailability(query.field, query.value);
   }
 
   /**

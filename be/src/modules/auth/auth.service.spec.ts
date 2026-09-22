@@ -50,33 +50,33 @@ function createService(
   return new AuthService(prisma, config, jwtForTests);
 }
 
-describe('AuthService.isAvailable', () => {
+describe('AuthService.checkAvailability', () => {
   it('같은 아이디를 쓰는 사람이 없으면 사용 가능하다', async () => {
     const findUnique = jest.fn().mockResolvedValue(null);
 
     await expect(
-      createService(findUnique).isAvailable('loginId', 'nobody'),
-    ).resolves.toBe(true);
+      createService(findUnique).checkAvailability('loginId', 'nobody'),
+    ).resolves.toEqual({ available: true, reason: null });
     expect(findUnique).toHaveBeenCalledWith({
       where: { loginId: 'nobody' },
       select: { id: true },
     });
   });
 
-  it('같은 아이디를 쓰는 사람이 있으면 사용 불가다', async () => {
+  it('같은 아이디를 쓰는 사람이 있으면 DUPLICATED 다', async () => {
     const findUnique = jest.fn().mockResolvedValue({ id: 1n });
 
     await expect(
-      createService(findUnique).isAvailable('loginId', 'yebin1'),
-    ).resolves.toBe(false);
+      createService(findUnique).checkAvailability('loginId', 'yebin1'),
+    ).resolves.toEqual({ available: false, reason: 'DUPLICATED' });
   });
 
   it('닉네임도 같은 방식으로 판정한다', async () => {
     const findUnique = jest.fn().mockResolvedValue({ id: 1n });
 
     await expect(
-      createService(findUnique).isAvailable('nickname', '예빈'),
-    ).resolves.toBe(false);
+      createService(findUnique).checkAvailability('nickname', '예빈'),
+    ).resolves.toEqual({ available: false, reason: 'DUPLICATED' });
     expect(findUnique).toHaveBeenCalledWith({
       where: { nickname: '예빈' },
       select: { id: true },
@@ -88,7 +88,7 @@ describe('AuthService.isAvailable', () => {
   it('값을 정규화하지 않고 그대로 조회한다', async () => {
     const findUnique = jest.fn().mockResolvedValue(null);
 
-    await createService(findUnique).isAvailable('loginId', '  Yebin  ');
+    await createService(findUnique).checkAvailability('loginId', '  Yebin  ');
 
     expect(findUnique).toHaveBeenCalledWith({
       where: { loginId: '  Yebin  ' },
@@ -97,25 +97,25 @@ describe('AuthService.isAvailable', () => {
   });
 
   /*
-    🔴 **금지어는 중복과 같은 `false` 로 합쳐진다** (S15P21A503-861). 응답이 `{ available }`
-    뿐이라 이유를 실을 자리가 없다.
+    🔴 **금지어와 중복은 `reason` 으로 갈린다** (S15P21A503-883). 셋 다 `available: false`
+    라서, 사유까지 재지 않으면 이 스펙은 -861 이전과 같은 것만 보게 된다.
 
     ⚠️ 위 세 스펙의 표본 값이 원래 `admin`·`관리자`·`  Admin  ` 이었다. 금지어라 DB 를 치기
     전에 걸리게 되어, **제목과 다른 것을 재는 초록 테스트**가 될 뻔했다. 여기에 값을 더할
     때는 `restricted-name.spec.ts` 의 통과 목록에 있는 이름을 쓴다.
   */
-  describe('사용 금지어는 DB 를 치지 않고 거절한다', () => {
+  describe('사용 금지어는 DB 를 치지 않고 사유와 함께 거절한다', () => {
     it.each([
-      ['loginId', 'admin09'],
-      ['loginId', 'tlqkf'],
-      ['nickname', '관리자'],
-      ['nickname', '씨발'],
-    ] as const)('%s = %s', async (field, value) => {
+      ['loginId', 'admin09', 'IMPERSONATION'],
+      ['loginId', 'tlqkf', 'PROFANITY'],
+      ['nickname', '관리자', 'IMPERSONATION'],
+      ['nickname', '씨발', 'PROFANITY'],
+    ] as const)('%s = %s → %s', async (field, value, reason) => {
       const findUnique = jest.fn().mockResolvedValue(null);
 
       await expect(
-        createService(findUnique).isAvailable(field, value),
-      ).resolves.toBe(false);
+        createService(findUnique).checkAvailability(field, value),
+      ).resolves.toEqual({ available: false, reason });
       expect(findUnique).not.toHaveBeenCalled();
     });
   });
