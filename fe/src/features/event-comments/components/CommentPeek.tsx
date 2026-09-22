@@ -1,7 +1,7 @@
 import type { Ref } from 'react'
 
+import { formatRelativeTime } from '@/app/datetime'
 import { DOCK_GAP, DOCK_PEEK_WIDTH } from '@/features/event-comments/lib/dockLayout'
-import { formatRelativeTime } from '@/features/event-comments/lib/relativeTime'
 import type { LiveComment } from '@/features/event-comments/model/types'
 
 /**
