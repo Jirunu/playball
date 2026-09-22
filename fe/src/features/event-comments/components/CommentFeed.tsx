@@ -169,13 +169,26 @@ export default function CommentFeed({
     box.scrollTop = box.scrollHeight
   }, [scrollToBottomSignal])
 
-  /** 펼치기로 높이가 바뀌면 판정을 다시 한다 */
-  const handleExpand = useCallback(() => {
-    const box = boxRef.current
-    if (box === null) return
-    const atBottom = isAtBottom(box)
-    atBottomRef.current = atBottom
-    onAtBottomChange(atBottom)
+  /**
+   * 말풍선을 펼치거나 접어 높이가 바뀌면 판정을 다시 한다.
+   *
+   * 🔴 **한 프레임 뒤에 잰다** (S15P21A503-851). 이 함수는 말풍선의 `onClick` 안에서
+   * 불리는데, 그 시점의 DOM 은 아직 **접기 전 높이**다 — React 는 핸들러가 끝난 뒤에야
+   * 다시 그린다. 그대로 재면 바뀌기 **전** 목록을 재게 된다.
+   *
+   * 접기에서 특히 티가 난다: 중간쯤 읽다가 위쪽 말풍선을 접으면 목록이 짧아지면서
+   * 브라우저가 `scrollTop` 을 끝으로 당긴다 — **실제로는 맨 아래인데** 옛 높이로 잰 값은
+   * "아니다" 라고 답한다. 그러면 `새 댓글 N개 ↓` 가 떠 있는 채로 새 댓글이 따라 내려오지
+   * 않는다.
+   */
+  const handleHeightChange = useCallback(() => {
+    requestAnimationFrame(() => {
+      const box = boxRef.current
+      if (box === null) return
+      const atBottom = isAtBottom(box)
+      atBottomRef.current = atBottom
+      onAtBottomChange(atBottom)
+    })
   }, [isAtBottom, onAtBottomChange])
 
   return (
@@ -203,7 +216,7 @@ export default function CommentFeed({
               comment={comment}
               key={comment.id}
               onDelete={onDelete}
-              onExpand={handleExpand}
+              onHeightChange={handleHeightChange}
             />
           ))}
         </ul>

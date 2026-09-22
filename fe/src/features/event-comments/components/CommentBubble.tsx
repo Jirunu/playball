@@ -60,6 +60,11 @@ import type { EventComment } from '@/features/event-comments/model/types'
  * 흐리게 두는 것(`opacity`)이 **살아 있는 댓글과 구분하는 신호**다. 자리는 지키되 읽을
  * 것이 있는 줄보다 먼저 눈에 걸리면 안 된다.
  *
+ * ## 🔴 긴 댓글은 접힌다 — 그리고 **다시 접을 수 있다** (S15P21A503-851)
+ *
+ * `COLLAPSE_THRESHOLD` 를 넘는 본문은 `line-clamp-3` 으로 접히고 아래에 토글이 붙는다.
+ * 토글은 `펼치기` ↔ `접기` 를 오가며, 되돌린 판단의 근거는 그 버튼 자리의 주석에 있다.
+ *
  * 내 댓글은 오른쪽·네이비, 남의 댓글은 왼쪽·흰색이다. 챗봇 대화창과 같은 언어인데
  * **남의 말풍선만 다르다** — 챗봇은 `bg-n-50`(옅은 회색)을 쓰지만 그건 흰 판 위라서
  * 성립한다. 이 도크는 흰 베일 판이라 회색이 묻혀서 흰색으로 띄운다.
@@ -81,8 +86,8 @@ const COLLAPSE_THRESHOLD = 90
 type Props = {
   comment: EventComment
   onDelete: (commentId: string) => void
-  /** 펼치기로 높이가 바뀌면 알린다. "맨 아래" 판정을 다시 계산해야 한다 */
-  onExpand: () => void
+  /** 펼치기·접기로 높이가 바뀌면 알린다. "맨 아래" 판정을 다시 계산해야 한다 */
+  onHeightChange: () => void
   /** 여닫이 연출. 평상시(폴링으로 붙는 새 댓글)에는 `null` 이라 지연 없이 바로 뜬다 */
   animation: 'in' | 'out' | null
   animationDelayMs: number
@@ -91,7 +96,7 @@ type Props = {
 export default function CommentBubble({
   comment,
   onDelete,
-  onExpand,
+  onHeightChange,
   animation,
   animationDelayMs,
 }: Props) {
@@ -214,24 +219,44 @@ export default function CommentBubble({
           {comment.body}
         </p>
 
-        {clamped && (
-          /*
-            다시 접는 버튼을 두지 않는다 — 같은 말풍선에 상태가 둘이 되고, **접는 순간 아래
-            내용이 위로 딸려 올라와** 읽던 자리가 흔들린다. 한 번 펼치면 그대로 둔다.
-          */
+        {/*
+          🔴 **접기를 되돌렸다** (S15P21A503-851). 원래는 `펼치기` 만 두고 다시 접는 길을
+          막아 뒀었다. 그때 근거는 이랬고, **그 현상 자체는 지금도 일어난다**:
+
+          > 같은 말풍선에 상태가 둘이 되고, **접는 순간 아래 내용이 위로 딸려 올라와**
+          > 읽던 자리가 흔들린다.
+
+          그럼에도 뒤집는다. 판 높이가 `min(70vh, 560px)` 로 **고정**인데 200자짜리
+          말풍선은 그 절반을 먹는다. 실수로 눌렀거나 다 읽은 뒤에는 그 댓글이 목록을
+          계속 가로막는데, **흔들림은 한 번이고 가로막힘은 계속이다.**
+
+          걱정했던 *"상태가 둘"* 은 감추는 대신 **드러내서** 푼다 — 글자가 `펼치기` ↔
+          `접기` 로 바뀌고 `aria-expanded` 가 같은 사실을 스크린리더에 전한다. 글자만
+          바뀌면 이게 토글이라는 것 자체가 소리로 전해지지 않는다.
+
+          🔴 렌더 조건이 `clamped`(= `long && collapsed`)가 아니라 **`long`** 이다.
+          펼친 뒤에도 버튼이 남아야 되돌아올 수 있다. `clamped` 는 위 `line-clamp-3` 을
+          붙이는 데 그대로 쓴다.
+        */}
+        {long && (
           <button
+            aria-expanded={!collapsed}
             className={`ec-meta block rounded-sm underline outline-none focus-visible:ring-3 ${
               comment.mine
                 ? 'text-n-200 hover:text-n-0 focus-visible:ring-lime'
                 : 'text-navy-l1 hover:text-navy focus-visible:ring-navy'
             }`}
             onClick={() => {
-              setCollapsed(false)
-              onExpand()
+              setCollapsed((value) => !value)
+              /*
+                접을 때도 부른다 — 목록이 짧아지면 "맨 아래" 판정이 바뀌고, 안 알리면
+                폴링으로 온 새 댓글이 더 이상 따라 내려오지 않는다.
+              */
+              onHeightChange()
             }}
             type="button"
           >
-            펼치기
+            {collapsed ? '펼치기' : '접기'}
           </button>
         )}
       </div>
