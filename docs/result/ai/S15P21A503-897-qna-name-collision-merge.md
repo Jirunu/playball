@@ -1,8 +1,9 @@
-# S15P21A503-XXX — QnA가 동명이인 근거를 한 사람 얘기로 합쳐 답하는 문제 수정 (결과)
+# S15P21A503-897 — QnA가 동명이인 근거를 한 사람 얘기로 합쳐 답하는 문제 수정 (결과)
 
-- **티켓**: 없음(사용자 요청으로 이번 건은 티켓 생략)
-- **브랜치**: `bugfix/S15P21A503-XXX-qna-name-collision-merge`
-- **계획 문서**: [plan/ai/S15P21A503-XXX-qna-name-collision-merge.md](../../plan/ai/S15P21A503-XXX-qna-name-collision-merge.md)
+- **티켓**: [S15P21A503-897](https://ssafy.atlassian.net/browse/S15P21A503-897) (소급 생성)
+- **브랜치**: `bugfix/S15P21A503-XXX-qna-name-collision-merge` (티켓 생성 전에 이미 만든
+  브랜치라 이름은 `XXX` 그대로 유지)
+- **계획 문서**: [plan/ai/S15P21A503-897-qna-name-collision-merge.md](../../plan/ai/S15P21A503-897-qna-name-collision-merge.md)
 - **결과**: RAG 근거에 동명이인(같은 이름·같은 연도인데 팀 또는 투수/타자
   카테고리가 다른 서로 다른 선수)이 섞이면, LLM을 부르지 않고 바로 "여러 명
   있다"는 안내로 응답하도록 고쳤다.
@@ -59,5 +60,3 @@ ai/server/src/kbo_ai_server/services/qna_service.py
   이번 판정 기준으로 못 잡는다(이론상 가능하나 이번 재현 사례엔 없었고, 현재
   RAG 청크 metadata에 `playerId` 같은 고유 식별자가 없어 원천적으로 구분 불가 -
   알려진 한계).
-- 이번 건은 사용자 요청으로 Jira 티켓 없이 진행했다 - 필요하면 나중에 소급
-  생성 가능.
