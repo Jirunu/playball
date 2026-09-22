@@ -16,14 +16,15 @@ import { NotificationsService } from './notifications.service';
  * | 경로 | 하는 일 | 티켓 |
  * |---|---|---|
  * | `src/notifications/notification-log.ts` | **적재** (leaf, Nest provider 아님) | -870 |
- * | `src/modules/notifications/` (여기) | **조회** | -876 |
+ * | `src/modules/notifications/` (여기) | **조회** · **읽음 처리** | -876 · -877 |
  *
  * 적재 함수가 `modules/` 밖에 있는 이유는 indexer·relayer·`modules/point-transactions`·
  * `modules/nft` 가 전부 그것을 부르기 때문이다 — `modules/` 안에 두면
  * `no-cross-module-import` 가 그 호출들을 막는다 (`.dependency-cruiser.cjs`).
  *
- * **이 모듈은 그 함수를 import 하지 않는다.** 읽기만 하므로 필요가 없고, 부르게 되는 변경은
- * 조회 경로가 알림을 만들고 있다는 뜻이라 설계가 어긋난 신호다.
+ * **이 모듈은 그 함수를 import 하지 않는다.** 여기가 쓰는 것은 이미 있는 줄의 `readAt`
+ * 하나뿐이고 **알림을 만들지는 않으므로** 필요가 없다. 부르게 되는 변경은 조회 경로가
+ * 알림을 만들고 있다는 뜻이라 설계가 어긋난 신호다.
  *
  * ## 다른 모듈을 import 하지 않는다
  *

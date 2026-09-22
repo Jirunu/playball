@@ -1,9 +1,10 @@
 /**
  * @file 내 알림 컨트롤러
- * @description 로그인한 사용자의 알림을 최신순으로, 안 읽음 개수와 함께 노출한다.
+ * @description 로그인한 사용자의 알림을 최신순으로, 안 읽음 개수와 함께 노출하고
+ * 한 건을 읽음으로 바꾼다.
  */
 
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Param, Patch, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -14,11 +15,18 @@ import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { ListMyNotificationsQueryDto } from './dto/list-my-notifications.query.dto';
-import { MyNotificationsPageDto } from './dto/my-notifications.response.dto';
+import {
+  MyNotificationItemDto,
+  MyNotificationsPageDto,
+} from './dto/my-notifications.response.dto';
+import {
+  NotificationIdParamDto,
+  toNotificationId,
+} from './dto/notification-id.param.dto';
 import { NotificationsService } from './notifications.service';
 
 /**
- * 내 알림 컨트롤러 (S15P21A503-876).
+ * 내 알림 컨트롤러 (S15P21A503-876 목록 · -877 읽음 처리).
  *
  * **`/users/{userId}` 하위에 둔다** — `api_convention` §1 이 S15P21A503-409 에서 `/me` 를
  * 뒤집은 뒤의 규칙이고, FE 어댑터(S15P21A503-879)도 그 근거로 이 경로를 먼저 정했다.
@@ -95,5 +103,61 @@ export class NotificationsController {
     @Query() query: ListMyNotificationsQueryDto,
   ): Promise<MyNotificationsPageDto> {
     return this.notificationsService.listMyNotifications(user, query);
+  }
+
+  /**
+   * 알림 하나를 읽음으로 바꾼다 (S15P21A503-877).
+   *
+   * 🔴 **경로의 `userId` 를 서비스에 넘기지 않는다.** 목록과 같이 `@CurrentUser()` 의 세션
+   * 값을 쓴다 — 이것은 쓰기라서 가드에 구멍이 나면 남의 데이터 **변조**가 된다
+   * (`users.controller.ts` 의 `PATCH` 와 같은 판단이다).
+   *
+   * @param user 요청자
+   * @param params 읽음으로 바꿀 알림 ID
+   * @returns `readAt` 이 채워진 그 알림 1건
+   */
+  @Patch(':notificationId/read')
+  @ApiOperation({
+    summary: '알림 하나를 읽음으로',
+    description:
+      '`readAt` 에 지금 시각을 찍는다. **본문이 없는 요청이다** — 바꿀 값이 하나뿐이라 ' +
+      '무엇으로 바꿀지 받을 것이 없다.\n\n' +
+      '🔴 **여러 번 불러도 결과가 같다.** 두 번째 호출은 아무것도 갱신하지 않고 **처음 읽은 ' +
+      '시각을 그대로** 돌려준다 — `readAt IS NULL` 인 행만 갱신하기 때문이다. 화면은 같은 ' +
+      '알림을 두 번 눌러도, 두 탭에서 동시에 눌러도 안전하다.\n\n' +
+      '🔴 **남의 알림은 404 다.** 없는 알림과 **구별되지 않는다** — 알림 id 가 전역 연속 ' +
+      '정수라 403 으로 갈라 주면 번호를 훑는 것만으로 남의 알림이 언제 몇 건 생겼는지 알 수 ' +
+      '있다. 발행 폐기(`DELETE /users/{userId}/nft-mints/{mintId}`)와 같은 판단이다.\n\n' +
+      '응답은 **목록 항목 한 줄과 같은 모양**이다(`api_convention` §2 — `PATCH` 는 수정된 ' +
+      '리소스를 그대로 돌려준다). 화면은 목록에서 그 줄만 갈아 끼우면 된다.\n\n' +
+      '⚠️ **`unreadCount` 를 싣지 않는다.** 개수를 말하는 곳은 목록 조회 하나로 둔다 — 두 ' +
+      '곳이 말하면 한쪽만 갱신되는 순간이 생긴다.\n\n' +
+      '**읽음을 되돌리는 경로는 없다.** 안 읽음으로 되돌리는 개념 자체가 없다.',
+  })
+  @ApiEnvelope(MyNotificationItemDto, {
+    description:
+      '읽음 처리 성공. `readAt` 이 반드시 문자열이다. **이미 읽은 알림이면 처음 읽은 시각이 온다**',
+  })
+  @ApiErrorEnvelope(
+    400,
+    '`notificationId` 또는 `userId` 가 앞자리 0 없는 양의 정수 문자열이 아니다(VALIDATION_FAILED)',
+  )
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). **존재하지 않는 ID 도 같은 403 이다**. 관리자도 예외가 없다',
+  )
+  @ApiErrorEnvelope(
+    404,
+    '그 알림이 없다(NOT_FOUND). **남의 알림을 지정한 경우도 같은 404 다** — 남의 알림 존재 여부를 흘리지 않는다',
+  )
+  markAsRead(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param() params: NotificationIdParamDto,
+  ): Promise<MyNotificationItemDto> {
+    return this.notificationsService.markAsRead(
+      user,
+      toNotificationId(params.notificationId),
+    );
   }
 }
