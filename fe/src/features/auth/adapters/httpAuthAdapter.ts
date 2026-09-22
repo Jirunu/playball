@@ -3,6 +3,7 @@ import type { AuthAdapter } from '@/features/auth/adapters/authAdapterPort'
 import type {
   AuthUser,
   AvailabilityField,
+  AvailabilityResult,
   LogInRequest,
   LogInResult,
   MyBalance,
@@ -17,7 +18,7 @@ export class HttpAuthAdapter implements AuthAdapter {
     field: AvailabilityField,
     value: string,
     signal?: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<AvailabilityResult> {
     return authApi.checkAvailability(field, value, signal)
   }
 

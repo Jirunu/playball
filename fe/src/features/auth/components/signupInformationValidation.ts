@@ -9,6 +9,7 @@ import type {
   SignupInformationDraft,
   SignupInformationKey,
 } from '@/features/auth/components/signupInformationFields'
+import type { AvailabilityField } from '@/features/auth/model/types'
 
 export type SignupInformationErrors = Partial<Record<SignupInformationKey, string>>
 
@@ -127,6 +128,60 @@ function isForbiddenNickname(nickname: string): boolean {
   return FORBIDDEN_NICKNAMES.has(normalizeNickname(nickname))
 }
 
+/*
+  🔴 **정본은 BE 에 있다. 이 표는 그것을 글자까지 옮긴 것이다** (S15P21A503-884).
+  원본: `be/src/common/moderation/restricted-name.ts` 의 `MESSAGES`.
+
+  왜 FE 가 문장을 들고 있어야 하는가 — 이름 거절 문구가 나오는 자리는 넷인데 출처가 둘이다.
+
+  | 자리 | 문장 출처 |
+  |---|---|
+  | 가입 폼 즉시검사 (`validateNickname`) | **이 표** |
+  | 중복 확인 (`getAvailabilityMessage`) | **이 표** |
+  | 가입 제출 실패 (400 `USER_NAME_NOT_ALLOWED`) | 서버 `message` |
+  | 내 정보 수정 (400 `USER_NAME_NOT_ALLOWED`) | 서버 `message` |
+
+  중복 확인 응답(`{ available, reason }`)에는 `message` 가 없어서 앞의 둘은 FE 가 직접
+  그린다. **두 출처가 갈리면 같은 거절인데 어디서 걸리냐에 따라 다른 문장이 뜬다.**
+
+  🔴 **틀에 칸 이름을 끼워 넣지 않고 네 문장을 그대로 적는다.** BE 가 같은 이유로 그렇게
+  했다 — 한국어 조사가 받침에 따라 갈려서 `다른 ${label}를` 이 실제로 **`닉네임를`** 을
+  만들었던 자리다.
+
+  | | 받침 | 조사 |
+  |---|---|---|
+  | 아이디 | 없음 | …아이디**예요** · 다른 아이디**를** |
+  | 닉네임 | 있음 | …닉네임**이에요** · 다른 닉네임**을** |
+
+  ⚠️ **여기를 고치면 BE 도 같이 고쳐야 한다.** 한쪽만 바꾸면 위 표의 두 출처가 갈린다.
+*/
+export const NAME_REJECTION_MESSAGES: Record<
+  'IMPERSONATION' | 'PROFANITY',
+  Record<AvailabilityField, string>
+> = {
+  IMPERSONATION: {
+    loginId: '운영자로 오해할 수 있는 아이디예요. 다른 아이디를 입력해 주세요.',
+    nickname: '운영자로 오해할 수 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.',
+  },
+  PROFANITY: {
+    loginId: '아이디에 쓸 수 없는 표현이 있어요. 다른 아이디를 입력해 주세요.',
+    nickname: '닉네임에 쓸 수 없는 표현이 있어요. 다른 닉네임을 입력해 주세요.',
+  },
+}
+
+/*
+  사유를 못 읽었을 때만 쓴다 — 서버가 우리가 모르는 `reason` 을 보냈거나, `reason` 키가 없는
+  배포(`-883` 이전)다 (`parseAvailability`).
+
+  ⚠️ **BE 에 없는 문장이라 위 표와 달리 대조 대상이 아니다.** 서버가 오늘 보내는 세 사유에는
+  절대 쓰이지 않는다. 이것이 없으면 모르는 사유가 온 순간 화면이 오류 상태로 죽어서,
+  "쓸 수 없다" 는 확실한 사실까지 함께 사라진다.
+*/
+export const NAME_UNAVAILABLE_FALLBACK: Record<AvailabilityField, string> = {
+  loginId: '사용할 수 없는 아이디예요. 다른 아이디를 입력해 주세요.',
+  nickname: '사용할 수 없는 닉네임이에요. 다른 닉네임을 입력해 주세요.',
+}
+
 const ENGLISH_LETTER_PATTERN = /[A-Za-z]/
 const NUMBER_PATTERN = /[0-9]/
 
@@ -174,9 +229,7 @@ export function validateNickname(nickname: string): string | undefined {
     return `닉네임은 ${NICKNAME_MAX_LENGTH}자 이내여야 해요.`
   }
   // 왜 막혔는지 말한다. "사용할 수 없는 닉네임" 만으로는 무엇을 고쳐야 할지 모른다.
-  if (isForbiddenNickname(nickname)) {
-    return '운영자로 오해할 수 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.'
-  }
+  if (isForbiddenNickname(nickname)) return NAME_REJECTION_MESSAGES.IMPERSONATION.nickname
   return undefined
 }
 

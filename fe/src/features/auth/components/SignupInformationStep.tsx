@@ -13,9 +13,11 @@ import type {
 } from '@/features/auth/components/signupInformationFields'
 import {
   validateSignupInformation,
+  NAME_REJECTION_MESSAGES,
+  NAME_UNAVAILABLE_FALLBACK,
   type SignupInformationErrors,
 } from '@/features/auth/components/signupInformationValidation'
-import type { AvailabilityField } from '@/features/auth/model/types'
+import type { AvailabilityField, AvailabilityReason } from '@/features/auth/model/types'
 import {
   ACCENT_BUTTON,
   FIELD_BUTTON,
@@ -27,6 +29,13 @@ type AvailabilityStatus = 'unchecked' | 'checking' | 'available' | 'unavailable'
 type AvailabilityState = {
   status: AvailabilityStatus
   checkedValue: string | null
+  /**
+   * `status === 'unavailable'` 일 때만 뜻이 있다. 나머지 상태에서는 `null` 이다.
+   *
+   * ⚠️ **상태를 사유별로 쪼개지 않았다.** 화면이 할 일(그 칸으로 돌아가 고쳐라)이 셋 다
+   * 같아서 `unavailable` 하나면 충분하고, 사유는 문구만 가른다 (S15P21A503-884).
+   */
+  reason: AvailabilityReason | null
 }
 
 type AvailabilityStates = Record<AvailabilityField, AvailabilityState>
@@ -42,15 +51,38 @@ const AVAILABILITY_LABELS: Record<AvailabilityField, string> = {
 }
 
 const INITIAL_AVAILABILITY_STATE: AvailabilityStates = {
-  loginId: { status: 'unchecked', checkedValue: null },
-  nickname: { status: 'unchecked', checkedValue: null },
+  loginId: { status: 'unchecked', checkedValue: null, reason: null },
+  nickname: { status: 'unchecked', checkedValue: null, reason: null },
 }
 
 function isAvailabilityField(field: SignupInformationKey): field is AvailabilityField {
   return field === 'loginId' || field === 'nickname'
 }
 
-function getAvailabilityMessage(field: AvailabilityField, status: AvailabilityStatus): string {
+/**
+ * 거절 문구를 사유로 가른다 (S15P21A503-884).
+ *
+ * 🔴 **셋을 "이미 사용 중" 한 문구로 그리면 사용자가 숫자만 바꿔 계속 시도한다.**
+ * 사칭어 판정은 **접두사 일치**라 `admin` 이 막히면 `admin1`·`admin2` 도 전부 막히는데,
+ * "이미 사용 중" 은 *"남이 먼저 가져갔다"* 로 읽혀 정확히 그 반복을 부른다.
+ *
+ * ⚠️ 중복은 기존 문구(`이미 사용 중이에요`)를 그대로 둔다 — 그 경우에는 **맞는 말**이고,
+ * 실제로 다른 값을 고르면 풀린다.
+ */
+function nameRejectionMessage(
+  field: AvailabilityField,
+  reason: AvailabilityReason | null,
+): string {
+  if (reason === 'DUPLICATED') return `${AVAILABILITY_LABELS[field]}, 이미 사용 중이에요.`
+  if (reason === null) return NAME_UNAVAILABLE_FALLBACK[field]
+  return NAME_REJECTION_MESSAGES[reason][field]
+}
+
+function getAvailabilityMessage(
+  field: AvailabilityField,
+  status: AvailabilityStatus,
+  reason: AvailabilityReason | null,
+): string {
   const label = AVAILABILITY_LABELS[field]
   switch (status) {
     case 'unchecked':
@@ -60,15 +92,20 @@ function getAvailabilityMessage(field: AvailabilityField, status: AvailabilitySt
     case 'available':
       return `${label}, 사용할 수 있어요.`
     case 'unavailable':
-      return `${label}, 이미 사용 중이에요.`
+      return nameRejectionMessage(field, reason)
     case 'error':
       return `${label} 중복 확인에 실패했어요. 다시 시도해 주세요.`
   }
 }
 
-function getAvailabilitySubmitError(field: AvailabilityField, status: AvailabilityStatus): string {
+/** 확인 없이 [다음] 을 눌렀을 때. `unavailable` 은 위와 **같은 문장**이어야 한다. */
+function getAvailabilitySubmitError(
+  field: AvailabilityField,
+  status: AvailabilityStatus,
+  reason: AvailabilityReason | null,
+): string {
   if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중이에요.`
-  if (status === 'unavailable') return `${AVAILABILITY_LABELS[field]}, 이미 사용 중이에요.`
+  if (status === 'unavailable') return nameRejectionMessage(field, reason)
   if (status === 'error') {
     return `${AVAILABILITY_LABELS[field]} 중복 확인에 실패했어요. 다시 확인해 주세요.`
   }
@@ -229,7 +266,7 @@ export default function SignupInformationStep({
       request.requestId += 1
       setAvailability((current) => ({
         ...current,
-        [field]: { status: 'unchecked', checkedValue: null },
+        [field]: { status: 'unchecked', checkedValue: null, reason: null },
       }))
     }
 
@@ -269,19 +306,20 @@ export default function SignupInformationStep({
 
     setAvailability((current) => ({
       ...current,
-      [field]: { status: 'checking', checkedValue: value },
+      [field]: { status: 'checking', checkedValue: value, reason: null },
     }))
 
     try {
-      const available = await authAdapter.checkAvailability(field, value, controller.signal)
+      const result = await authAdapter.checkAvailability(field, value, controller.signal)
       const latestRequest = availabilityRequestsRef.current[field]
       if (controller.signal.aborted || latestRequest.requestId !== requestId) return
 
       setAvailability((current) => ({
         ...current,
         [field]: {
-          status: available ? 'available' : 'unavailable',
+          status: result.available ? 'available' : 'unavailable',
           checkedValue: value,
+          reason: result.reason,
         },
       }))
     } catch (cause) {
@@ -296,7 +334,7 @@ export default function SignupInformationStep({
 
       setAvailability((current) => ({
         ...current,
-        [field]: { status: 'error', checkedValue: value },
+        [field]: { status: 'error', checkedValue: value, reason: null },
       }))
     } finally {
       const latestRequest = availabilityRequestsRef.current[field]
@@ -313,7 +351,7 @@ export default function SignupInformationStep({
       const state = availability[field]
       const confirmed = state.status === 'available' && state.checkedValue === values[field]
       if (!nextErrors[field] && !confirmed) {
-        nextErrors[field] = getAvailabilitySubmitError(field, state.status)
+        nextErrors[field] = getAvailabilitySubmitError(field, state.status, state.reason)
       }
     }
     setErrors(nextErrors)
@@ -346,7 +384,33 @@ export default function SignupInformationStep({
         const availabilityField = isAvailabilityField(field.key) ? field.key : null
         const availabilityState = availabilityField ? availability[availabilityField] : null
         const availabilityId = availabilityField ? `${inputId}-availability` : null
-        const describedBy = [descriptionId, error ? errorId : null, availabilityId]
+        /*
+          빈 칸에는 "중복 확인이 필요합니다" 를 띄우지 않는다. 아직 아무것도 하지 않은
+          사람에게 이미 떠 있는 경고이고, 필드마다 한 줄씩 쌓여 회색 소음이 된다.
+          값을 넣은 순간부터 할 일이 된다.
+        */
+        const availabilityMessage =
+          availabilityField && availabilityState
+            ? availabilityState.status === 'unchecked' && values[field.key].length === 0
+              ? ''
+              : getAvailabilityMessage(
+                  availabilityField,
+                  availabilityState.status,
+                  availabilityState.reason,
+                )
+            : ''
+        /*
+          🔴 **두 줄이 같은 문장이면 오류 줄을 그리지 않는다** (S15P21A503-884).
+
+          확인 결과 줄과 오류 줄은 원래 다른 것을 말한다 — 앞은 *"확인해 보니 이렇다"*,
+          뒤는 *"이 칸 때문에 못 넘어간다"* 다. 그런데 거절 상태에서 [서명] 을 누르면
+          `getAvailabilitySubmitError` 가 **같은 문장**을 내서 두 줄이 겹친다.
+
+          전에는 `아이디, 이미 사용 중이에요.` 한 줄짜리라 눈에 덜 띄었는데, 사유별 문구는
+          두 배 길어서 **375px 에서 같은 빨간 문장이 네 줄** 깔린다.
+        */
+        const showError = error !== undefined && error !== availabilityMessage
+        const describedBy = [descriptionId, showError ? errorId : null, availabilityId]
           .filter((id): id is string => id !== null)
           .join(' ')
         const availabilityInvalid =
@@ -415,23 +479,27 @@ export default function SignupInformationStep({
                   onClick={() => void handleAvailabilityCheck(availabilityField)}
                   type="button"
                 >
-                  {availabilityState.status === 'checking' ? '확인 중…' : '중복 확인'}
+                  {/*
+                    🔴 **"중복 확인" 이 아니다** (S15P21A503-884). 이 버튼은 중복과 사용
+                    금지어(운영 주체 사칭어·욕설)를 함께 본다. 이름이 중복만 말하면
+                    `admin` 이 막혔을 때 사용자가 *"남이 먼저 가져갔구나"* 로 읽는다.
+
+                    ⚠️ 아래 안내 문구 네 줄은 여전히 "중복 확인" 이라고 말한다
+                    (`중복 확인이 필요해요` 등). `중복 확인 및 검증이 필요해요` 는 읽기
+                    나빠서 그대로 뒀다 — **알고 남긴 불일치**다.
+                  */}
+                  {availabilityState.status === 'checking' ? '확인 중…' : '중복 확인 및 검증'}
                 </button>
               ) : null}
             </div>
             <p className="text-body-sm break-words text-n-400" id={descriptionId}>
               {field.description}
             </p>
-            {error ? (
+            {showError ? (
               <p className="text-body-sm break-words text-failed" id={errorId}>
                 {error}
               </p>
             ) : null}
-            {/*
-              빈 칸에는 "중복 확인이 필요합니다" 를 띄우지 않는다. 아직 아무것도 하지
-              않은 사람에게 이미 떠 있는 경고이고, 필드마다 한 줄씩 쌓여 회색 소음이 된다.
-              값을 넣은 순간부터 할 일이 된다.
-            */}
             {availabilityField && availabilityState && availabilityId ? (
               <p
                 aria-live="polite"
@@ -444,9 +512,7 @@ export default function SignupInformationStep({
                 }`}
                 id={availabilityId}
               >
-                {availabilityState.status === 'unchecked' && values[field.key].length === 0
-                  ? ''
-                  : getAvailabilityMessage(availabilityField, availabilityState.status)}
+                {availabilityMessage}
               </p>
             ) : null}
           </div>

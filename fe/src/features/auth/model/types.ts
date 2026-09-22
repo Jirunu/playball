@@ -120,6 +120,36 @@ export const AVAILABILITY_FIELDS = ['loginId', 'nickname'] as const
 export type AvailabilityField = (typeof AVAILABILITY_FIELDS)[number]
 
 /**
+ * 중복 확인이 거절하는 이유 (S15P21A503-883·-884).
+ *
+ * 🔴 **중복 확인은 중복만 보지 않는다.** 서버는 사용 금지어(운영 주체 사칭어·욕설)도
+ * `available: false` 로 돌려주고, 어느 쪽인지는 이 값이 가른다.
+ *
+ * | | 사용자가 해야 할 일 |
+ * |---|---|
+ * | `DUPLICATED` | **다른 값** — 숫자를 붙이면 된다 |
+ * | `IMPERSONATION` | **다른 계열의 값** — 사칭어는 접두사 일치라 `admin1` 도 함께 막힌다 |
+ * | `PROFANITY` | **다른 계열의 값** |
+ *
+ * ⚠️ **셋을 한 문구로 그리면 안 된다.** 뒤의 둘을 "이미 사용 중" 으로 안내하면 사용자가
+ * 숫자만 바꿔 계속 시도한다. 문구는 `NAME_REJECTION_MESSAGES` 에 있다.
+ */
+export const AVAILABILITY_REASONS = ['DUPLICATED', 'IMPERSONATION', 'PROFANITY'] as const
+export type AvailabilityReason = (typeof AVAILABILITY_REASONS)[number]
+
+/**
+ * 중복 확인 응답.
+ *
+ * `available: true` 면 `reason` 은 `null` 이다. 반대로 `available: false` 인데 `reason` 이
+ * `null` 인 경우가 있다 — **서버가 우리가 모르는 사유를 보냈거나, `-883` 이전 배포다.**
+ * 그때도 "쓸 수 없다" 는 사실은 확실하므로 버리지 않는다 (`parseAvailability` 참고).
+ */
+export type AvailabilityResult = {
+  available: boolean
+  reason: AvailabilityReason | null
+}
+
+/**
  * 내 정보 수정 요청 (S15P21A503-621·-730). `PATCH /users/{userId}`.
  *
  * **보낸 칸만 바뀐다.** 안 보낸 칸은 그대로 남는다.
@@ -217,6 +247,14 @@ export const AUTH_ERROR_CODES = {
   INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
   USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
   USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
+  /**
+   * 아이디·닉네임에 사용 금지어가 있다 (S15P21A503-861).
+   *
+   * 🔴 **한 코드에 네 문장이 매달려 있다** — 아이디/닉네임 × 사칭어/욕설. 그래서 화면이
+   * 고정 문구를 쓰면 넷 중 셋이 틀린다. **서버 `message` 를 그대로 그린다.**
+   * 중복 확인(`GET /auth/availability`)에서는 같은 판정이 200 + `reason` 으로 온다.
+   */
+  USER_NAME_NOT_ALLOWED: 'USER_NAME_NOT_ALLOWED',
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',
   SIGNATURE_INVALID: 'SIGNATURE_INVALID',
   NONCE_EXPIRED: 'NONCE_EXPIRED',

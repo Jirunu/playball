@@ -30,7 +30,17 @@ type SubmitFailure = {
   retryAt?: Extract<SignupStep, 'information' | 'wallet' | 'signature'>
 }
 
-const FAILURE_BY_CODE: Record<string, SubmitFailure> = {
+/**
+ * 코드 하나에 대한 처리.
+ *
+ * 🔴 **`message` 가 없으면 서버 `message` 를 그대로 쓴다** (S15P21A503-884). 한 코드에
+ * 문장이 여럿 매달린 경우가 있어서다 — `USER_NAME_NOT_ALLOWED` 하나에 아이디/닉네임 ×
+ * 사칭어/욕설로 **네 문장**이 달린다. 여기 고정 문구를 적으면 넷 중 셋이 틀린다.
+ * 되돌아갈 단계만 알려주면 되는 코드는 `retryAt` 만 적는다.
+ */
+type FailureRule = Partial<SubmitFailure>
+
+const FAILURE_BY_CODE: Record<string, FailureRule> = {
   [AUTH_ERROR_CODES.USER_LOGIN_ID_DUPLICATED]: {
     message: '이미 사용 중인 아이디예요. 정보 입력 단계로 돌아가 다른 아이디를 입력해 주세요.',
     retryAt: 'information',
@@ -52,16 +62,25 @@ const FAILURE_BY_CODE: Record<string, SubmitFailure> = {
     message: '지갑 서명을 확인할 수 없어요. 서명 단계로 돌아가 다시 서명해 주세요.',
     retryAt: 'signature',
   },
+  /*
+    아이디·닉네임에 사용 금지어가 있다 (S15P21A503-884).
+
+    🔴 **문구를 적지 않는다.** 서버가 어느 칸의 무슨 위반인지 아는 네 문장 중 하나를 주고
+    (`be/src/common/moderation/restricted-name.ts` 의 `MESSAGES`), FE 는 그것을 그대로
+    그린다. 중복 확인에서 걸렀으면 여기까지 오지 않지만, **API 를 직접 불러 제출한 경우**
+    이 경로로 온다.
+  */
+  [AUTH_ERROR_CODES.USER_NAME_NOT_ALLOWED]: { retryAt: 'information' },
 }
 
 function toSubmitFailure(cause: unknown): SubmitFailure {
-  if (cause instanceof ApiError) {
-    const known = FAILURE_BY_CODE[cause.code]
-    if (known) return { ...known }
-  }
+  const known = cause instanceof ApiError ? FAILURE_BY_CODE[cause.code] : undefined
+
   // 알 수 없는 오류는 되돌려 보낼 단계가 없다.
   const view: ErrorView = toErrorView(cause, '가입을 완료하지 못했어요.')
-  return { message: view.message }
+  const message = known?.message ?? view.message
+
+  return known?.retryAt === undefined ? { message } : { message, retryAt: known.retryAt }
 }
 
 const STEP_LABEL_FOR_RETRY: Record<NonNullable<SubmitFailure['retryAt']>, string> = {
