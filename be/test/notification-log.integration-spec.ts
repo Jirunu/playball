@@ -14,7 +14,7 @@ import { PrismaService } from '../src/common/prisma/prisma.service';
  * 불렸다는 것만 말해 주고, 표가 실제로 있는지·컬럼 이름이 맞는지·기본값이 무엇인지는
  * 아무것도 확인하지 못한다.
  *
- * 이 파일이 확인하는 네 가지가 곧 그 완료 기준의 전부다.
+ * 이 파일이 확인하는 다섯 가지가 곧 그 완료 기준과 새 알림 종류 계약의 전부다.
  *
  * ## ⚠️ 실 DB(`db-test`, 5443)가 필요하다
  *
@@ -124,7 +124,7 @@ describe('알림 적재 (Real DB on port 5443)', () => {
   it('새 줄은 안 읽음이다 — `readAt` 이 비어 있고 `createdAt` 은 채워진다', async () => {
     await appendNotification(prisma, {
       userId,
-      type: 'EVENT_CANCELLED',
+      type: 'NFT_GENERATION_FAILED',
       targetId: TARGET_ID,
     });
 
@@ -132,6 +132,16 @@ describe('알림 적재 (Real DB on port 5443)', () => {
 
     expect(row?.readAt).toBeNull();
     expect(row?.createdAt).toBeInstanceOf(Date);
+  });
+
+  it('인출 실패 종류도 같은 공통 적재 경로를 쓴다', async () => {
+    await appendNotification(prisma, {
+      userId,
+      type: 'WITHDRAWAL_FAILED',
+      targetId: TARGET_ID,
+    });
+
+    await expect(readNotifications(userId)).resolves.toHaveLength(1);
   });
 
   /**

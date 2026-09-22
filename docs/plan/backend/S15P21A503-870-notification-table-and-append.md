@@ -7,7 +7,7 @@
 | 상위 에픽 | [S15P21A503-869](https://ssafy.atlassian.net/browse/S15P21A503-869) [DEV] 5.0 사용자가 알림을 받는다 |
 | 브랜치 | `feature/S15P21A503-870-notification-table-and-append` (`develop` 기준) |
 | 티켓 담당 | 이정태 |
-| 이 티켓이 막고 있는 것 | [`-871`](https://ssafy.atlassian.net/browse/S15P21A503-871) 베팅 거절 적재 · [`-872`](https://ssafy.atlassian.net/browse/S15P21A503-872) 충전 실패 적재 · [`-874`](https://ssafy.atlassian.net/browse/S15P21A503-874) 이벤트 취소 적재 · [`-876`](https://ssafy.atlassian.net/browse/S15P21A503-876) 목록 조회 API · [`-877`](https://ssafy.atlassian.net/browse/S15P21A503-877) 읽음 처리 API |
+| 이 티켓이 막고 있는 것 | [`-871`](https://ssafy.atlassian.net/browse/S15P21A503-871) 베팅 거절 적재 · [`-872`](https://ssafy.atlassian.net/browse/S15P21A503-872) 충전 실패 적재 · [`-874`](https://ssafy.atlassian.net/browse/S15P21A503-874) 이벤트 취소 적재 · [`-876`](https://ssafy.atlassian.net/browse/S15P21A503-876) 목록 조회 API · [`-877`](https://ssafy.atlassian.net/browse/S15P21A503-877) 읽음 처리 API · [`-892`](https://ssafy.atlassian.net/browse/S15P21A503-892) 인출 실패 적재 · [`-893`](https://ssafy.atlassian.net/browse/S15P21A503-893) NFT 이미지 생성 실패 적재 |
 
 **완료 기준(티켓 원문)**
 
@@ -32,19 +32,19 @@
 | `S15P21A503-804-chatbot-my-raffles-answer.md` | *"그 사이 사용자에게 알림이 가지 않는다"* |
 
 에픽 `-869` 가 그 구멍을 메우는 묶음이고, **이 티켓이 그 묶음의 바닥돌**이다.
-아래 다섯 티켓이 전부 이 티켓의 테이블과 함수를 전제로 쓰여 있다.
+아래 일곱 티켓이 전부 이 티켓의 테이블과 함수를 전제로 쓰여 있다.
 
 ```text
                      ┌──────────────────────────────────────────────┐
   -870 (이 티켓)      │  notifications 표 + appendNotification()      │
                      └───────┬───────────────────────┬──────────────┘
                    쓰는 쪽    │                        │   읽는 쪽
-        ┌───────────┬────────┴────────┐               │
-      -871         -872             -874          -876 / -877
-   베팅 거절      충전 실패        이벤트 취소      목록 조회 / 읽음 처리
-  (릴레이어·      (충전 민팅       (인덱서              │
-   인덱서)         워커)            EventCancelled)     ▼
-                                                  -879·-880·-881 (FE)
+        ┌───────────┬────────┬────────┬────────┐        │
+      -871         -872     -892     -874     -893   -876 / -877
+   베팅 거절      충전 실패  인출 실패  이벤트 취소  NFT 생성 실패  목록 / 읽음
+  (릴레이어·      (충전 워커) (인출 서비스) (인덱서)  (NFT 워커)       │
+   인덱서)                                                          ▼
+                                                           -879·-880·-881 (FE)
 ```
 
 **지금 정하지 않으면 나중에 고칠 수 없는 것**이 하나 있다 — 적재 함수를 **어디에 두느냐**다.
@@ -115,15 +115,16 @@ import 를 **error 로 막는다**(CI 의 `pnpm depcruise`).
 
 ### 3-3. `targetId` 는 NOT NULL 로 둔다
 
-현재 확정된 종류 셋이 전부 대상을 갖는다 — 베팅 id · 충전 원장 id · 이벤트 id.
+현재 확정된 종류 다섯이 전부 대상을 갖는다 — 베팅 id · 충전/인출 원장 id · 이벤트 id ·
+NFT 발행 id.
 나중에 대상 없는 종류(공지 등)가 생기면 `DROP NOT NULL` 한 줄이면 되지만,
 반대로 나중에 NOT NULL 을 **붙이려면 백필이 먼저**다. 싼 쪽이 NOT NULL 이다.
 
 ### 3-4. 중복 방지 유니크 키를 **만들지 않는다**
 
-`-871`·`-874` 가 *"같은 로그를 재처리해도 중복되지 않는다"* 를 완료 기준으로 갖는다.
-그래서 `dedupeKey @unique` 를 지금 넣고 싶어지지만, **이 저장소의 인덱서는 그 성질을
-유니크 키가 아니라 상태 가드로 얻는다.**
+`-871`·`-874` 는 같은 로그의 재처리를, `-892`·`-893` 은 반복 복구·폴링을 견뎌야 한다.
+그래서 `dedupeKey @unique` 를 지금 넣고 싶어지지만, **이 저장소는 그 성질을 유니크 키가
+아니라 실제 상태 전이 가드로 얻는다.**
 
 ```ts
 // src/indexer/handlers/bet.ts
@@ -135,7 +136,7 @@ if (bet.status === REJECTED) { /* 이미 처리됨 — 여기서 끝낸다 */ }
 
 지금 넣으면 **쓰는 코드 없이 선언만 있는 컬럼**이 된다 — `TX_BATCH_STATUSES` 주석이
 *"선언만 늘리면 다음 사람이 또 도달 불가능한 상태를 기다린다"* 고 경고한 그 상황이다.
-→ **넣지 않는다.** `-871`·`-874` 가 상태 가드로 부족하다고 판단하면 그때 추가한다
+→ **넣지 않는다.** 후속 적재 티켓이 상태 가드로 부족하다고 판단하면 그때 추가한다
 (아래 §7 열린 질문 ①).
 
 ### 3-5. 사유 문자열(`failReason`) 칸을 만들지 않는다
@@ -151,7 +152,9 @@ if (bet.status === REJECTED) { /* 이미 처리됨 — 여기서 끝낸다 */ }
 export const NOTIFICATION_TYPES = [
   'BET_REJECTED',      // -871
   'CHARGE_FAILED',     // -872
+  'WITHDRAWAL_FAILED', // -892
   'EVENT_CANCELLED',   // -874
+  'NFT_GENERATION_FAILED', // -893
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 ```
@@ -162,7 +165,8 @@ export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 다른 문구·아이콘을 그려야 하므로 값을 양쪽이 함께 쓴다. `NFT_MINT_STATUSES` 가
 *"FE 가 화면에 보여줘야 하면 공용"* 기준으로 여기 있는 것과 같다.
 
-**왜 세 값인가** — 에픽의 적재 티켓이 정확히 셋이다. 그 밖의 값을 미리 넣지 않는다.
+**왜 다섯 값인가** — 에픽의 적재 티켓이 다섯 개로 확정됐다. 기존 세 경로에 사용자 요구로
+인출 실패(`-892`)와 NFT 이미지 생성 실패(`-893`)가 추가됐다. 그 밖의 값은 미리 넣지 않는다.
 
 ### 4-2. `be/src/notifications/notification-log.ts` (신규)
 
@@ -226,6 +230,7 @@ model Notification {
 | 한 줄이 남는다 | 호출 후 `notification.findMany({ where: { userId } })` 가 1건 |
 | 그 사용자 앞으로 남는다 | 다른 사용자로 조회하면 0건 |
 | 기본값이 안 읽음이다 | `readAt === null` |
+| 새 종류도 공통 함수로 적재된다 | `WITHDRAWAL_FAILED`·`NFT_GENERATION_FAILED` 가 타입 검사와 실 DB 적재를 통과 |
 | 호출자 트랜잭션에 묶인다 | 롤백하는 `$transaction` 안에서 부르면 0건 |
 
 ### 4-7. `be/src/modules/README.md` — 손대지 않는다
@@ -240,7 +245,7 @@ model Notification {
 | 1. shared 상수 추가 | `pnpm build`(= `@app/shared` 빌드)가 통과 |
 | 2. 스키마 + 마이그레이션 | `pnpm migrate` 실행 → `migrations/` 에 SQL 1개 생성, 개발 DB(5442)에 적용 |
 | 3. Prisma Client 재생성 | `pnpm generate` → `tx.notification` 이 타입에 나타난다 |
-| 4. 적재 함수 | `pnpm --filter be test:e2e -- notification-log` → §4-6 네 항목 통과 (테스트 DB 5443 에는 `db-sync.mts` 가 마이그레이션을 자동 적용) |
+| 4. 적재 함수 | `pnpm --filter be test:e2e -- notification-log` → §4-6 다섯 항목 통과 (테스트 DB 5443 에는 `db-sync.mts` 가 마이그레이션을 자동 적용) |
 | 5. 모듈 경계 | `pnpm depcruise` → 0 error (새 leaf 규칙 포함) |
 | 6. MR 직전 1회 | `pnpm lint` · `pnpm typecheck` |
 
@@ -249,7 +254,8 @@ model Notification {
 ## 6. 하지 않을 것
 
 - **적재 지점을 붙이지 않는다.** `relayer.service.ts` · `indexer/handlers/bet.ts` ·
-  `charge-mint.worker.ts` 는 **한 줄도 바뀌지 않는다.** 티켓 원문이 명시한 경계다(`-871`·`-872`·`-874`).
+  `charge-mint.worker.ts` · `withdrawals.service.ts` · `nft-generation.worker.ts` 는 **한 줄도
+  바뀌지 않는다.** 티켓 원문이 명시한 경계다(`-871`·`-872`·`-874`·`-892`·`-893`).
 - **조회·읽음 처리 API 를 만들지 않는다.** 컨트롤러·DTO·모듈 등록 전부 `-876`·`-877` 이다.
 - **중복 방지 유니크 키를 만들지 않는다** (§3-4).
 - **사유·본문 문자열 칸을 만들지 않는다** (§3-5). 문구는 종류로부터 FE 가 만든다.
@@ -262,10 +268,10 @@ model Notification {
 
 ## 7. 열린 질문 — 착수 전 확인 완료 (2026-09-22)
 
-**① 중복 방지 유니크 키 — 지금 넣을까, `-871`/`-874` 에 넘길까**
+**① 중복 방지 유니크 키 — 지금 넣을까, 후속 적재 티켓에 넘길까**
 
 §3-4 의 결론은 *"넘긴다"* 였다. 근거는 인덱서 핸들러의 기존 멱등성 장치(상태 가드)가 이미
-그 성질을 준다는 것이고, 대가는 **`-871`·`-874` 가 판단을 뒤집으면 마이그레이션이 하나 더
+그 성질을 준다는 것이고, 대가는 **후속 적재 티켓이 판단을 뒤집으면 마이그레이션이 하나 더
 생긴다**는 것이다. 지금은 표가 비어 있어 그 추가 마이그레이션은 안전하다(백필 없음).
 
 → ✅ **결정: 넣지 않는다.** §3-4 대로 진행한다.
@@ -281,3 +287,11 @@ model Notification {
 **③ 티켓 담당자가 이정태 님이다**
 
 → ✅ **결정: 그대로 진행한다.** 상태는 `진행 중` 으로 옮겨 두었다.
+
+**④ 인출 실패와 NFT 이미지 생성 실패도 알림 종류에 포함할까 (2026-09-22 추가)**
+
+두 실패 모두 사용자가 비동기 처리 결과를 화면을 다시 열지 않고 알아야 한다. 실제 적재 경로는
+서로 다른 코드와 완료 기준을 가지므로 `-892`·`-893` 별도 티켓으로 분리했고, `-870` 은 두
+티켓이 사용할 공통 타입만 먼저 제공한다.
+
+→ ✅ **결정: `WITHDRAWAL_FAILED`·`NFT_GENERATION_FAILED` 를 공통 목록에 추가한다.**

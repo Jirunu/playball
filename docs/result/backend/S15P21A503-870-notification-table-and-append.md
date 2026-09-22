@@ -30,7 +30,7 @@
 
 ```text
 packages/shared/src/
-  notifications.ts                          ★ 신규  알림 종류 3종 (fe·be 공용)
+  notifications.ts                          ★ 신규  알림 종류 5종 (fe·be 공용)
   index.ts                                    수정   재수출 1줄
 
 be/prisma/
@@ -57,9 +57,9 @@ be/.dependency-cruiser.cjs                    수정   notifications-must-stay-l
 알림을 남겨야 하는 지점이 세 층에 흩어져 있다.
 
 ```text
-  relayer/                indexer/handlers/        modules/point-transactions/
-  마감 경과 거절           BetRejected              charge-mint.worker
-  (-871)                  EventCancelled           (-872)
+  relayer/                indexer/handlers/        modules/
+  마감 경과 거절           BetRejected              point-transactions (-872·-892)
+  (-871)                  EventCancelled           nft (-893)
      │                    (-871 · -874)                 │
      └───────────────┬─────────┴───────────────────────┘
                      ▼
@@ -104,7 +104,9 @@ error 로 막는다.** 그래서 이 함수가 `src/modules/notifications/` 에 
 |---|---|---|
 | `BET_REJECTED` | `bets.id` | [-871](https://ssafy.atlassian.net/browse/S15P21A503-871) |
 | `CHARGE_FAILED` | `point_transactions.id` | [-872](https://ssafy.atlassian.net/browse/S15P21A503-872) |
+| `WITHDRAWAL_FAILED` | `point_transactions.id` | [-892](https://ssafy.atlassian.net/browse/S15P21A503-892) |
 | `EVENT_CANCELLED` | `betting_events.id` | [-874](https://ssafy.atlassian.net/browse/S15P21A503-874) |
+| `NFT_GENERATION_FAILED` | `nft_mints.id` | [-893](https://ssafy.atlassian.net/browse/S15P21A503-893) |
 
 대상 표가 종류마다 갈리므로 **FK 를 걸 수 없다.** 결과는 둘이다.
 
@@ -117,13 +119,15 @@ error 로 막는다.** 그래서 이 함수가 `src/modules/notifications/` 에 
 
 ## 2. 코드 — 파일별로
 
-### 2-1. `packages/shared/src/notifications.ts` — 종류 3종
+### 2-1. `packages/shared/src/notifications.ts` — 종류 5종
 
 ```ts
 export const NOTIFICATION_TYPES = [
   'BET_REJECTED',
   'CHARGE_FAILED',
+  'WITHDRAWAL_FAILED',
   'EVENT_CANCELLED',
+  'NFT_GENERATION_FAILED',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 ```
@@ -174,9 +178,9 @@ export async function appendNotification(
 
 ### 2-4. 🔴 중복 방지 키를 만들지 않았다 — 일부러다
 
-`-871`·`-874` 가 *"같은 로그를 재처리해도 중복되지 않는다"* 를 완료 기준으로 갖는다.
-그래서 `dedupeKey @unique` 를 넣고 싶어지지만, **이 저장소의 인덱서는 그 성질을 유니크
-키가 아니라 상태 가드로 얻는다.**
+후속 적재 티켓은 같은 로그의 재처리와 반복 복구·폴링을 견뎌야 한다. 그래서
+`dedupeKey @unique` 를 넣고 싶어지지만, **이 저장소는 그 성질을 유니크 키가 아니라 실제
+상태 전이 가드로 얻는다.**
 
 ```ts
 // src/indexer/handlers/bet.ts
@@ -190,7 +194,7 @@ await appendNotification(tx, { ... }); // ← 가드 안쪽. 두 번 실행되�
 *"선언만 늘리면 다음 사람이 또 도달 불가능한 상태를 기다린다"* 고 경고한 상황이다.
 
 ⚠️ **대가**: 가드 **밖에서** 부르면 재처리 때 줄이 늘어나고, 그것을 막는 장치는 DB 에 없다.
-`-871`·`-874` 가 지켜야 할 규칙이고, 두 파일(함수 머리말 · 스키마 주석)에 적어 두었다.
+모든 후속 적재 티켓이 지켜야 할 규칙이고, 두 파일(함수 머리말 · 스키마 주석)에 적어 두었다.
 (계획서 §7 ①에서 확인받은 사항이다.)
 
 ### 2-5. `be/.dependency-cruiser.cjs` — 규칙 1개
@@ -218,7 +222,8 @@ await appendNotification(tx, { ... }); // ← 가드 안쪽. 두 번 실행되�
 |---|---|
 | 호출하면 그 사용자 앞으로 한 줄이 남는다 | **완료 기준 본문** |
 | 남의 앞으로는 남지 않는다 | `userId` 가 실제로 갈린다 |
-| 새 줄은 안 읽음이다 | `readAt` 기본값이 `NULL`, `createdAt` 자동 채움 |
+| 새 NFT 실패 줄은 안 읽음이다 | `NFT_GENERATION_FAILED` 타입과 `readAt` 기본값 `NULL`, `createdAt` 자동 채움 |
+| 인출 실패도 같은 함수로 적재된다 | `WITHDRAWAL_FAILED` 타입이 공통 함수와 실 DB 적재를 통과 |
 | 호출자가 롤백하면 함께 사라진다 | **§2-3 의 계약** |
 
 ## 3. 검증 결과 — 실제로 돌린 명령
@@ -227,8 +232,8 @@ await appendNotification(tx, { ... }); // ← 가드 안쪽. 두 번 실행되�
 |---|---|
 | `pnpm migrate --name add_notifications` | ✅ `20260922064322_add_notifications` 생성·적용 (개발 DB 5442). 함께 밀려 있던 `20260921120000_betting_event_settled_at_index` 도 적용됨 |
 | `pnpm generate` | ✅ Prisma Client 7.9.1 — `tx.notification` 이 타입에 나타남 |
-| `pnpm build` (`@app/shared`) | ✅ cjs · esm |
-| `pnpm --filter be test:e2e -- notification-log` | ✅ **4 passed / 4 total** (1.128s, 테스트 DB 5443) |
+| `pnpm build` (`@app/shared`) | ✅ 최초 및 알림 종류 5종 반영 후 cjs · esm |
+| `pnpm --filter be test:e2e -- notification-log` | ✅ 최초 **4 passed / 4 total** (1.128s, 테스트 DB 5443) |
 | `pnpm depcruise` | ✅ no violations (444 modules, 1896 dependencies) — 새 leaf 규칙 포함 |
 | `pnpm lint` | ✅ shared · be · fe |
 | `pnpm typecheck` | ✅ shared · contracts · be · fe |
@@ -252,9 +257,13 @@ ALTER TABLE "notifications" ADD CONSTRAINT "notifications_userId_fkey"
 
 ### 실행하지 못한 검증
 
-- **전체 스위트(`pnpm test`)를 돌리지 않았다.** 이 티켓은 기존 코드를 한 줄도 고치지
-  않아(§1-1) 회귀 표면이 없고, CLAUDE.md §5 가 반복 실행을 금한다. 스키마 추가는
-  `depcruise`·`typecheck`·신규 스펙으로 덮었다.
+- **알림 종류 5종 반영 후 통합 스펙 5건은 재실행하지 못했다.** 현재 셸이 저장소 고정 버전
+  Node 22가 아니라 Node 24.18.0이고, 중첩 `pnpm` 이 `ERR_PNPM_UNSUPPORTED_ENGINE` 으로
+  테스트 시작 전에 차단했다. 새 타입의 cjs·esm 빌드는 통과했지만, Node 22 환경에서
+  `pnpm --filter be test:e2e -- notification-log` 재확인이 필요하다.
+- **전체 스위트(`pnpm test`)를 돌리지 않았다.** 최초 구현은 `depcruise`·`typecheck`·신규
+  스펙으로 검증했고, 추가 요구사항은 공통 문자열 유니온과 문서·스펙 입력값만 바꿨다.
+  Node 버전을 바로잡은 뒤 위 알림 통합 스펙을 우선 재확인한다.
 - **체인 경계 스펙(`CHAIN_E2E_*`)은 환경변수 미설정으로 건너뛰었다.** 이 티켓과 무관한
   상시 스킵이다.
 
@@ -272,20 +281,23 @@ ALTER TABLE "notifications" ADD CONSTRAINT "notifications_userId_fkey"
 
 ### 4-2. 🔴 이 표는 지금 **아무도 쓰지 않는다**
 
-프로덕션 호출자가 0개다. `-871`·`-872`·`-874` 가 붙기 전까지 이 표는 **영원히 비어
-있고**, `-876`·`-877` 이 붙기 전까지 **읽을 길도 없다.**
+프로덕션 호출자가 0개다. `-871`·`-872`·`-874`·`-892`·`-893` 이 붙기 전까지 이 표는
+**영원히 비어 있고**, `-876`·`-877` 이 붙기 전까지 **읽을 길도 없다.**
 
 의도한 상태이고(티켓이 경계를 명시했다) `balance/ledger.ts` 의 `grantSoft`·`clawbackSoft`
 가 한동안 겪은 것과 같다 — 그 함수들도 *"이 스펙이 유일한 호출자"* 인 구간이 있었다.
 
 ⚠️ 다만 **그 구간이 길어지면 위험이 생긴다.** 실사용 경로 없이 계약만 굳으면, 막상 붙일 때
-모양이 안 맞는 것이 그제야 드러난다. `-871`·`-872`·`-874` 를 이어서 붙이는 것이 좋다.
+모양이 안 맞는 것이 그제야 드러난다. `-871`·`-872`·`-874`·`-892`·`-893` 을 이어서
+붙이는 것이 좋다.
 
 ### 4-3. 다음 티켓이 받게 될 제약
 
 | 티켓 | 이 티켓이 넘긴 것 |
 |---|---|
 | `-871`·`-874` | **상태 가드 안쪽에서 불러야 한다.** 중복을 막는 장치가 DB 에 없다 (§2-4) |
+| `-892` | 인출 원장이 실제 `FAILED` 로 확정되는 `restore()` 안에서 적재한다. 성패 불명인 `REQUESTED` 에는 남기지 않는다 |
+| `-893` | `GENERATING → FAILED` 실제 전이에만 적재한다. 반복 폴링과 고아 정리에서도 중복되지 않아야 한다 |
 | `-874` | 베팅자 N명에게 넣는 모양(`createMany` vs 루프)은 **그 티켓이 정한다.** 지금은 단건 함수뿐이다 |
 | `-876` | `targetId` 를 **`type` 으로 분기해** 조인할 표를 골라야 한다 (§1-4) |
 | `-876` | 안 읽음 개수는 `readAt IS NULL` 집계다. ⚠️ **`readAt` 은 인덱스에 없다** — 사용자당 행 수가 작아 지금은 문제가 아니지만, 실제 쿼리 모양을 보고 부분 인덱스가 필요한지 판단해야 한다 |

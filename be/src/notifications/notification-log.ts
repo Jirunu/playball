@@ -10,7 +10,8 @@
  * |---|---|---|
  * | `relayer/` | 마감 경과로 베팅을 거절할 때 | S15P21A503-871 |
  * | `indexer/` | `BetRejected` · `EventCancelled` 로그를 받을 때 | -871 · -874 |
- * | `modules/point-transactions/` | 충전 민팅이 실패할 때 | -872 |
+ * | `modules/point-transactions/` | 충전 민팅·인출이 실패할 때 | -872 · -892 |
+ * | `modules/nft/` | NFT 이미지 생성이 실패할 때 | -893 |
  *
  * 🔴 **그래서 `src/modules/` 안에 둘 수 없다.** `.dependency-cruiser.cjs` 의
  * `no-cross-module-import` 가 모듈 간 import 를 error 로 막으므로, 이 함수가
@@ -29,8 +30,8 @@
  *
  * ## 🔴 중복 방지는 이 함수가 하지 않는다
  *
- * 부르면 부르는 만큼 줄이 늘어난다. `-871`·`-874` 가 요구하는 *"같은 로그를 재처리해도
- * 중복되지 않는다"* 는 **호출 지점의 상태 가드**가 준다.
+ * 부르면 부르는 만큼 줄이 늘어난다. 후속 적재 티켓은 **호출 지점의 실제 상태 전이 가드**로
+ * 중복을 막아야 한다. 인덱서(`-871`·`-874`)뿐 아니라 인출(`-892`)·NFT 생성(`-893`)도 같다.
  *
  * ```ts
  * // handlers/bet.ts — 이미 처리된 로그는 여기서 끝난다
@@ -55,7 +56,8 @@ export interface NotificationInput {
    * 알림이 가리키는 대상의 id.
    *
    * 🔴 **어느 표의 id 인지는 `type` 이 결정한다** — `BET_REJECTED` 면 `bets.id`,
-   * `CHARGE_FAILED` 면 `point_transactions.id`, `EVENT_CANCELLED` 면 `betting_events.id`.
+   * `CHARGE_FAILED`·`WITHDRAWAL_FAILED` 면 `point_transactions.id`, `EVENT_CANCELLED` 면
+   * `betting_events.id`, `NFT_GENERATION_FAILED` 면 `nft_mints.id`.
    * 대상 표가 갈려 FK 를 걸 수 없으므로 **DB 는 이 짝을 지켜 주지 못한다.**
    */
   targetId: bigint;

@@ -1325,7 +1325,7 @@ model NftMint {
  * 표현을 고칠 때 이미 쌓인 행이 옛 문구로 남고, 저장 시점에 쓰인 말투가 영구히 박힌다.
  *
  * ```text
- *   적재 (-871·-872·-874)            읽기 (-876·-877)
+ *   적재 (-871·-872·-874·-892·-893)   읽기 (-876·-877)
  *   appendNotification(tx, …)   →    GET  /notifications
  *     · 호출자 트랜잭션 안에서            PATCH .../read
  * ```
@@ -1336,7 +1336,9 @@ model NftMint {
  * |---|---|
  * | `BET_REJECTED` | `bets.id` |
  * | `CHARGE_FAILED` | `point_transactions.id` |
+ * | `WITHDRAWAL_FAILED` | `point_transactions.id` |
  * | `EVENT_CANCELLED` | `betting_events.id` |
+ * | `NFT_GENERATION_FAILED` | `nft_mints.id` |
  *
  * 대상 표가 종류마다 달라 **FK 를 걸 수 없다.** 즉 DB 는 이 대응을 지켜 주지 못하고, 가리키는
  * 행이 지워져도 알림은 남는다. 읽는 쪽이 종류로 분기해 조인할 표를 고른다.
@@ -1345,9 +1347,10 @@ model NftMint {
  *
  * ## 중복 방지 키가 없다 — 일부러다
  *
- * `-871`·`-874` 가 *"같은 로그를 재처리해도 중복되지 않는다"* 를 요구하지만, 이 저장소의
- * 인덱서는 그 성질을 **유니크 키가 아니라 상태 가드**로 얻는다(`handlers/bet.ts` 의
- * `if (bet.status === REJECTED)`, `handler.type.ts` 불변식 2). 적재는 그 가드 안쪽에 놓인다.
+ * 후속 적재 티켓은 같은 사건을 다시 처리해도 알림이 중복되지 않아야 한다. 이 저장소는 그
+ * 성질을 **유니크 키가 아니라 실제 상태 전이 가드**로 얻는다. 인덱서는 `handlers/bet.ts` 의
+ * `if (bet.status === REJECTED)`와 `handler.type.ts` 불변식 2를 따르고, 인출·NFT 워커도
+ * `FAILED` 로 실제 전이된 경우에만 적재한다.
  *
  * ⚠️ 가드 밖에서 부르면 재처리 때 줄이 늘어난다. **그것을 막는 장치는 DB 에 없다.**
  */

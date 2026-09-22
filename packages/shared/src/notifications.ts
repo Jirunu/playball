@@ -15,7 +15,9 @@
  * |---|---|---|---|
  * | `BET_REJECTED` | 베팅이 `REJECTED` 로 전이 | `bets.id` | [S15P21A503-871] |
  * | `CHARGE_FAILED` | 충전 원장이 `FAILED` 로 전이 | `point_transactions.id` | [S15P21A503-872] |
+ * | `WITHDRAWAL_FAILED` | 인출 원장이 `FAILED` 로 전이 | `point_transactions.id` | [S15P21A503-892] |
  * | `EVENT_CANCELLED` | 이벤트가 `CANCELLED` 로 전이 | `betting_events.id` | [S15P21A503-874] |
+ * | `NFT_GENERATION_FAILED` | NFT 이미지 생성이 `FAILED` 로 전이 | `nft_mints.id` | [S15P21A503-893] |
  *
  * 🔴 **`targetId` 가 어느 표의 id 인지는 이 값이 결정한다.** 표를 가로지르는 FK 를 걸 수 없어
  * DB 는 그 대응을 지켜 주지 못한다 — 읽는 쪽(-876)이 종류로 분기해 조인할 표를 고른다.
@@ -25,12 +27,14 @@
  * CHECK 도 없다 (`nft_mints.status` · `user_consents.type` 과 같다). 오타를 막는 곳은
  * 이 파일뿐이다.
  *
- * ⚠️ **값을 늘리려면 그 값을 실제로 적재하는 코드를 함께 넣어라.** 선언만 늘리면 화면에
+ * ⚠️ **값을 늘리려면 실제 적재 티켓을 함께 확정하라.** 호출 계획 없이 선언만 늘리면 화면에
  * 영영 나타나지 않는 종류가 목록에 남는다 — `TX_BATCH_STATUSES` 가 겪은 일이다.
  */
 export const NOTIFICATION_TYPES = [
   'BET_REJECTED',
   'CHARGE_FAILED',
+  'WITHDRAWAL_FAILED',
   'EVENT_CANCELLED',
+  'NFT_GENERATION_FAILED',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
