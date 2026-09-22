@@ -22,11 +22,12 @@ import { PrismaService } from '../src/common/prisma/prisma.service';
  *
  * | | 무엇을 | 왜 |
  * |---|---|---|
- * | **A** | 중복확인이 금지어에 `available: false` 를 준다 | 화면이 제출 전에 막는 유일한 관문이다 |
+ * | **A** | 중복확인이 금지어에 `available: false` + 사유를 준다 | 화면이 제출 전에 막는 유일한 관문이다 |
  * | **B** | 가입이 400 `USER_NAME_NOT_ALLOWED` 로 거절한다 | FE 를 건너뛴 직접 호출을 막는 진짜 문 |
  * | **C** | 🔴 **서명 검증보다 먼저** 걸린다 | 순서가 뒤집히면 암호 연산을 헛돈다 |
  * | **D** | 내 정보 수정도 같은 문을 지난다 | 입구만 지키면 가입 뒤 바꿔 버리면 그만이다 |
  * | **E** | 정상 이름은 그대로 통과한다 | 🔴 오탐은 "가입 실패" 라 가장 비싼 실패다 |
+ * | **F** | 이미 쓰는 이름은 `DUPLICATED` 다 | 금지어와 다른 사유로 갈려야 한다 |
  *
  * 판정 자체의 경계(`admiral`·`gmail` 은 통과, `admin09` 는 거절)는
  * `src/common/moderation/restricted-name.spec.ts` 가 정본이다. 여기서는 **HTTP 경계까지
@@ -53,6 +54,14 @@ describe('아이디·닉네임 사용 금지어 (S15P21A503-861)', () => {
 
   function asError(response: { body: unknown }) {
     return response.body as { error: { code: string } };
+  }
+
+  function asAvailability(response: { body: unknown }) {
+    return (
+      response.body as {
+        data: { available: boolean; reason: string | null };
+      }
+    ).data;
   }
 
   async function signedFields(signer: {
@@ -123,20 +132,21 @@ describe('아이디·닉네임 사용 금지어 (S15P21A503-861)', () => {
     /*
       🔴 **화면이 실제로 막히는 지점이 여기다.** 가입 화면은 이 확인의 통과를 제출 조건으로
       강제하므로(`SignupInformationStep.tsx`), 금지어를 친 사용자는 정보 입력 단계를 못
-      벗어난다. 다만 응답이 `{ available }` 뿐이라 화면 문구는 "이미 사용 중" 으로 나온다 —
-      **알고 넘긴 부정확이고, 이유를 실으려면 FE 와 짝으로 가야 한다.**
+      벗어난다.
+
+      **사유까지 잰다** (S15P21A503-883). `available` 만 보면 금지어와 중복이 같은 `false`
+      라 이 검사가 둘을 구분하지 못한다 — 화면이 사유별로 다른 문구를 그리는 것이 이 칸을
+      만든 이유다.
     */
     it.each([
-      ['loginId', 'admin09'],
-      ['loginId', 'tlqkf'],
-      ['nickname', '관리자'],
-      ['nickname', '씨발'],
-    ])('%s = %s → available:false', async (field, value) => {
+      ['loginId', 'admin09', 'IMPERSONATION'],
+      ['loginId', 'tlqkf', 'PROFANITY'],
+      ['nickname', '관리자', 'IMPERSONATION'],
+      ['nickname', '씨발', 'PROFANITY'],
+    ])('%s = %s → %s', async (field, value, reason) => {
       const response = await availability(field, value).expect(200);
 
-      expect((response.body as { data: { available: boolean } }).data).toEqual({
-        available: false,
-      });
+      expect(asAvailability(response)).toEqual({ available: false, reason });
     });
 
     it.each([
@@ -146,8 +156,9 @@ describe('아이디·닉네임 사용 금지어 (S15P21A503-861)', () => {
     ])('🔴 정상 이름은 %s = %s → available:true', async (field, value) => {
       const response = await availability(field, value).expect(200);
 
-      expect((response.body as { data: { available: boolean } }).data).toEqual({
+      expect(asAvailability(response)).toEqual({
         available: true,
+        reason: null,
       });
     });
   });
@@ -265,6 +276,24 @@ describe('아이디·닉네임 사용 금지어 (S15P21A503-861)', () => {
       expect(await prisma.user.count({ where: { loginId: OK_LOGIN_ID } })).toBe(
         1,
       );
+    });
+  });
+
+  /*
+    **E 가 만든 계정에 기댄다.** 중복을 재려면 실제로 존재하는 이름이 있어야 하는데, 이
+    파일이 이미 하나를 만들고 있어서 따로 심지 않는다 — 그래서 A 가 아니라 E 뒤에 있다.
+  */
+  describe('F. 이미 쓰는 이름은 DUPLICATED 다', () => {
+    it.each([
+      ['loginId', OK_LOGIN_ID],
+      ['nickname', '병살타'],
+    ])('%s = %s → DUPLICATED', async (field, value) => {
+      const response = await availability(field, value).expect(200);
+
+      expect(asAvailability(response)).toEqual({
+        available: false,
+        reason: 'DUPLICATED',
+      });
     });
   });
 });

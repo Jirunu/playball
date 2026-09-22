@@ -1,8 +1,4 @@
-import {
-  assertNameAllowed,
-  findNameViolation,
-  isNameAllowed,
-} from './restricted-name';
+import { assertNameAllowed, findNameViolation } from './restricted-name';
 
 /**
  * 아이디·닉네임 사용 금지어 판정 (S15P21A503-861).
@@ -152,12 +148,6 @@ describe('findNameViolation', () => {
       expect(findNameViolation(name)).toBeNull(),
     );
   });
-});
-
-describe('isNameAllowed', () => {
-  it('통과하면 true 다', () => expect(isNameAllowed('yebin1')).toBe(true));
-  it('사칭어면 false 다', () => expect(isNameAllowed('admin09')).toBe(false));
-  it('욕설이면 false 다', () => expect(isNameAllowed('tlqkf')).toBe(false));
 });
 
 /**

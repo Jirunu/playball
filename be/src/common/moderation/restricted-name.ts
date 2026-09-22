@@ -76,8 +76,16 @@ function normalize(value: string): string {
   return value.toLowerCase().replace(/[^0-9a-z가-힣]/g, '');
 }
 
-/** 거절 사유. 사용자가 해야 할 일이 서로 다르다. */
-export type NameViolation = 'IMPERSONATION' | 'PROFANITY';
+/**
+ * 거절 사유. 사용자가 해야 할 일이 서로 다르다.
+ *
+ * **타입이 아니라 배열이 정본이다** (S15P21A503-883). 중복확인 응답이 이 값들을 Swagger
+ * `enum` 으로 내보내는데, 타입은 컴파일하면 사라져서 목록을 손으로 한 벌 더 적게 된다.
+ * 그러면 사유가 늘 때 한쪽만 고쳐도 컴파일이 통과한다.
+ */
+export const NAME_VIOLATIONS = ['IMPERSONATION', 'PROFANITY'] as const;
+
+export type NameViolation = (typeof NAME_VIOLATIONS)[number];
 
 /**
  * 이름이 걸리는지 본다.
@@ -86,6 +94,10 @@ export type NameViolation = 'IMPERSONATION' | 'PROFANITY';
  *
  * ⚠️ **욕설 판정에는 원문을 넘긴다.** `containsProfanity` 가 자체 정규화(`squash`)와 정상어
  * 보정을 갖고 있어서, 여기서 미리 다듬으면 그 튜닝이 어긋난다.
+ *
+ * ⚠️ **던지지 않고 로그도 남기지 않는다.** 중복확인(`GET /auth/availability`)이 이것을 직접
+ * 부르는데, 입력할 때마다 도는 경로라 여기에 로그를 두면 소음이 된다. 로그는 실제로 거절이
+ * 일어나는 `assertNameAllowed` 쪽에만 있다.
  *
  * @param value 검사할 아이디 또는 닉네임
  * @returns 걸린 사유. 통과면 `null`
@@ -101,14 +113,6 @@ export function findNameViolation(value: string): NameViolation | null {
   }
 
   return containsProfanity(value) ? 'PROFANITY' : null;
-}
-
-/**
- * 중복확인(`GET /auth/availability`)용. **던지지 않고 로그도 남기지 않는다** — 버튼을 누를
- * 때마다 도는 경로라 같은 로그를 두면 소음이 된다.
- */
-export function isNameAllowed(value: string): boolean {
-  return findNameViolation(value) === null;
 }
 
 /**

@@ -13,13 +13,14 @@ import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import {
   assertNameAllowed,
-  isNameAllowed,
+  findNameViolation,
 } from '../../common/moderation/restricted-name';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { parseAccessTokenClaims, type AccessTokenClaims } from './access-token';
 import type { AvailabilityField } from './dto/availability.query.dto';
+import type { AvailabilityResponseDto } from './dto/availability.response.dto';
 import type { LogInRequestDto } from './dto/log-in.request.dto';
 import type { LogInResponseDto } from './dto/log-in.response.dto';
 import type { SignUpRequestDto } from './dto/sign-up.request.dto';
@@ -116,20 +117,23 @@ export class AuthService {
   /**
    * 아이디 또는 닉네임의 사용 가능 여부를 확인한다.
    *
-   * 🔴 **"중복인가" 만 보지 않는다** (S15P21A503-861). 사용 금지어도 `false` 다 — 응답이
-   * `{ available }` 뿐이라 이유를 실을 자리가 없고, 화면은 둘을 "이미 사용 중" 한 문구로
-   * 그린다. **문구는 부정확하지만 막히기는 막힌다** — 가입 화면이 이 확인의 통과를 제출
-   * 조건으로 강제하므로(`SignupInformationStep.tsx`), 사용자는 정보 입력 단계에 머문 채
-   * 고칠 수 있다. 이유를 실으려면 응답에 칸을 늘려야 하고 그건 FE 와 짝으로 가야 한다.
+   * 🔴 **"중복인가" 만 보지 않는다** (S15P21A503-861). 사용 금지어도 `available: false` 다.
+   * 성격이 다른 세 거절이라 **`reason` 으로 갈라 내보낸다** (S15P21A503-883) — 화면이
+   * 셋을 "이미 사용 중" 한 문구로 그리면, 접두사에 걸린 사용자가 `admin1`·`admin2` 를
+   * 끝없이 시도한다.
    *
    * 금지어를 **DB 조회보다 먼저** 본다. 어차피 거절할 값이라 질의를 돌릴 이유가 없다.
    *
    * @param field 확인할 대상 필드 ('loginId' | 'nickname')
    * @param value 확인할 값 (대소문자 보존)
-   * @returns 사용 가능 여부. 중복이거나 금지어면 `false`
+   * @returns 사용 가능 여부와 거절 사유. 사용 가능하면 `reason` 이 `null`
    */
-  async isAvailable(field: AvailabilityField, value: string): Promise<boolean> {
-    if (!isNameAllowed(value)) return false;
+  async checkAvailability(
+    field: AvailabilityField,
+    value: string,
+  ): Promise<AvailabilityResponseDto> {
+    const violation = findNameViolation(value);
+    if (violation !== null) return { available: false, reason: violation };
 
     const found =
       field === 'loginId'
@@ -142,7 +146,9 @@ export class AuthService {
             select: { id: true },
           });
 
-    return found === null;
+    return found === null
+      ? { available: true, reason: null }
+      : { available: false, reason: 'DUPLICATED' };
   }
 
   /**
