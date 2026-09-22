@@ -76,7 +76,7 @@ def _head_to_head_not_found_response(name_a: str, name_b: str) -> str:
 # 잡히는 경우 - 실제 KBO에서 같은 시즌에 둘 다 유의미한 기록을 남기는 건 사실상
 # 불가능하다)도 포함한다. `hit_vs_pit` 청크는 `player`가 "투수A vs 타자B" 형식이라
 # 이름 하나가 아니므로 판정에서 제외한다.
-def _name_collision(chunks: list[RagChunk]) -> tuple[str, set[str]] | None:
+def _name_collision(chunks: list[RagChunk]) -> tuple[str, set[tuple[str, str]]] | None:
     identities: dict[tuple[str, object], set[tuple[str, str]]] = {}
     for chunk in chunks:
         player = chunk.metadata.get("player")
@@ -91,13 +91,21 @@ def _name_collision(chunks: list[RagChunk]) -> tuple[str, set[str]] | None:
         teams = {team for team, _ in pairs}
         categories = {category for _, category in pairs}
         if len(teams) >= 2 or {"hitter", "pitcher"} <= categories:
-            labels = {f"{team}·{category}" if team else category for team, category in pairs}
-            return name, labels
+            return name, pairs
     return None
 
 
-def _name_collision_response(name: str, labels: set[str]) -> str:
-    labels_str = ", ".join(sorted(labels))
+# 화면에 보여줄 한글 라벨. 여기 없는 카테고리(팀 기록 등)는 원문 그대로 노출한다 -
+# 동명이인 판정 자체(위 _name_collision)는 이 매핑과 무관하게 원문 카테고리로 한다.
+_CATEGORY_LABELS = {"hitter": "타자", "pitcher": "투수", "defense": "수비수", "runner": "주루"}
+
+
+def _name_collision_response(name: str, pairs: set[tuple[str, str]]) -> str:
+    labels = sorted(
+        f"{team} {_CATEGORY_LABELS.get(category, category)}" if team else _CATEGORY_LABELS.get(category, category)
+        for team, category in pairs
+    )
+    labels_str = ", ".join(labels)
     return (
         f"'{name}'이라는 이름의 선수가 여러 명 있어요({labels_str}). "
         "팀 이름이나 투수/타자 구분을 같이 말씀해 주시면 정확히 답변드릴게요."

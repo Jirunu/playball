@@ -419,10 +419,10 @@ def test_name_collision_detects_same_team_pitcher_and_hitter() -> None:
     ]
     result = _name_collision(chunks)
     assert result is not None
-    name, labels = result
+    name, pairs = result
     assert name == "김민준"
-    assert "SSG·pitcher" in labels
-    assert "SSG·hitter" in labels
+    assert ("SSG", "pitcher") in pairs
+    assert ("SSG", "hitter") in pairs
 
 
 def test_name_collision_ignores_same_player_across_different_years() -> None:
@@ -464,4 +464,6 @@ def test_answer_question_returns_collision_message_instead_of_merging(
     assert fake_client.chat.completions.calls == 0
     assert "김민준" in response.answer
     assert "여러 명" in response.answer
+    assert "SSG 타자" in response.answer
+    assert "SSG 투수" in response.answer
     assert response.answer != _INSUFFICIENT_RESPONSE
