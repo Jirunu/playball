@@ -212,6 +212,11 @@ class FakeChain implements ChainPort {
       optionPool: 0n,
     });
   }
+
+  /** 이 스펙은 배당을 읽지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
+  previewOddsMany(): Promise<PreviewOdds[]> {
+    return Promise.resolve([]);
+  }
 }
 
 /**

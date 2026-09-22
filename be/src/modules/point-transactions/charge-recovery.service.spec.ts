@@ -137,6 +137,11 @@ class FakeChain implements ChainPort {
   previewOdds(): Promise<PreviewOdds> {
     return Promise.resolve({ available: false, netPool: 0n, optionPool: 0n });
   }
+
+  /** 이 스펙은 배당을 읽지 않는다. 포트를 만족시키기 위한 최소 구현이다. */
+  previewOddsMany(): Promise<PreviewOdds[]> {
+    return Promise.resolve([]);
+  }
 }
 
 /** 낙오한 충전 줄 하나 (전송은 됐고 민팅 로그는 없다). */
