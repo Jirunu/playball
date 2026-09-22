@@ -108,7 +108,7 @@ describe('NFT 이미지 생성 (통합)', () => {
 
   /** 업로드 API 를 서비스 수준에서 부른다 (멀티파트는 e2e 가 따로 본다). */
   async function upload(): Promise<bigint> {
-    const status = await mints.startGeneration(ownerId, PHOTO);
+    const status = await mints.startGeneration(ownerId, PHOTO, 'male');
     if (status.mintId === null) throw new Error('mintId 가 없다');
     return BigInt(status.mintId);
   }
@@ -181,9 +181,9 @@ describe('NFT 이미지 생성 (통합)', () => {
     it('🔴 구단이 없으면 422 이고 행이 생기지 않는다', async () => {
       await reset(null);
 
-      await expect(mints.startGeneration(ownerId, PHOTO)).rejects.toMatchObject(
-        { code: 'NFT_MINT_TEAM_REQUIRED' },
-      );
+      await expect(
+        mints.startGeneration(ownerId, PHOTO, 'male'),
+      ).rejects.toMatchObject({ code: 'NFT_MINT_TEAM_REQUIRED' });
 
       await expect(
         prisma.nftMint.count({ where: { userId: ownerId } }),
@@ -193,9 +193,9 @@ describe('NFT 이미지 생성 (통합)', () => {
     it('🔴 목록에 없는 구단 문자열도 같은 거절이다', async () => {
       await reset('엘지');
 
-      await expect(mints.startGeneration(ownerId, PHOTO)).rejects.toMatchObject(
-        { code: 'NFT_MINT_TEAM_REQUIRED' },
-      );
+      await expect(
+        mints.startGeneration(ownerId, PHOTO, 'male'),
+      ).rejects.toMatchObject({ code: 'NFT_MINT_TEAM_REQUIRED' });
     });
   });
 
@@ -246,9 +246,9 @@ describe('NFT 이미지 생성 (통합)', () => {
       await reset();
       await seedOtherInFlight(10);
 
-      await expect(mints.startGeneration(ownerId, PHOTO)).rejects.toMatchObject(
-        { code: 'NFT_GENERATION_BUSY' },
-      );
+      await expect(
+        mints.startGeneration(ownerId, PHOTO, 'male'),
+      ).rejects.toMatchObject({ code: 'NFT_GENERATION_BUSY' });
 
       await expect(
         prisma.nftMint.count({ where: { userId: ownerId } }),
@@ -280,7 +280,7 @@ describe('NFT 이미지 생성 (통합)', () => {
       });
 
       await expect(
-        mints.startGeneration(ownerId, PHOTO),
+        mints.startGeneration(ownerId, PHOTO, 'male'),
       ).resolves.toHaveProperty('status', 'GENERATING');
     });
 
@@ -311,7 +311,7 @@ describe('NFT 이미지 생성 (통합)', () => {
       }
 
       await expect(
-        mints.startGeneration(ownerId, PHOTO),
+        mints.startGeneration(ownerId, PHOTO, 'male'),
       ).resolves.toHaveProperty('status', 'GENERATING');
     });
   });

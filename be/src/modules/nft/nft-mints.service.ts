@@ -12,7 +12,11 @@ import {
   type Eip712Domain,
   type NftMintStatus,
 } from '@app/shared';
-import { GPU_PORT, type GpuPort } from '../../clients/gpu/gpu.port';
+import {
+  GPU_PORT,
+  type GpuGender,
+  type GpuPort,
+} from '../../clients/gpu/gpu.port';
 import {
   PINATA_PORT,
   type PinataPort,
@@ -511,8 +515,15 @@ export class NftMintsService {
    * `nft_mints_user_active_unique`(부분 유니크, `WHERE status IN ('GENERATING','DECIDING')`)가
    * 하고, 경합으로 선검사를 통과한 두 번째 요청은 INSERT 에서 막혀 같은 409 가 된다.
    *
+   * ## 성별은 조달하지 않고 받는다 (S15P21A503-873)
+   *
+   * `team_key` 는 여기서 DB 를 읽어 오지만 **성별은 읽을 곳이 없다** — `users` 에 그 칸이
+   * 없어서 업로드 요청의 입력으로 들어온다. 그래서 검증도 여기가 아니라 **경계(DTO)**에서
+   * 끝난다 — 이 메서드에 도달한 값은 이미 `male` · `female` 중 하나다.
+   *
    * @param userId 올리는 사용자 (세션 값)
    * @param image 원본 사진 바이트. 크기·헤더는 인터셉터가 이미 걸렀다
+   * @param gender 요청에 실려 온 성별. **저장하지 않고** GPU 로 흘려보낸다
    * @returns 만들어진 행의 현재 상태 (`GENERATING`)
    * @throws {AppException} NFT_IMAGE_UNSUPPORTED_TYPE 시그니처가 PNG·JPEG 가 아닐 때
    * @throws {AppException} NFT_ALREADY_MINTED 이미 발행을 마쳤을 때
@@ -524,6 +535,7 @@ export class NftMintsService {
   async startGeneration(
     userId: bigint,
     image: Buffer,
+    gender: GpuGender,
   ): Promise<NftMintStatusResponseDto> {
     assertImageBytes(image);
     // 🔴 순서가 있다. **이미 발행했거나 진행 중인 사용자에게 구단을 고르라고 하면 안 된다** —
@@ -546,7 +558,7 @@ export class NftMintsService {
 
     // ② GPU 에 넘긴다. 🔴 트랜잭션 밖이다 — 외부 HTTP 를 트랜잭션에 넣으면 커넥션이
     //    네트워크 대기만큼 잡힌다 (민팅의 Pinata 업로드와 같은 규칙).
-    const jobId = await this.handOffToGpu(created.id, image, teamKey);
+    const jobId = await this.handOffToGpu(created.id, image, teamKey, gender);
 
     // ③ 워커에게 넘긴다. 이 줄이 실패하면 고아 행이 되고 워커가 상한 뒤 정리한다.
     await this.prisma.nftMint.updateMany({
@@ -610,12 +622,14 @@ export class NftMintsService {
     mintId: bigint,
     image: Buffer,
     teamKey: string,
+    gender: GpuGender,
   ): Promise<string> {
     try {
       return await this.gpu.startGeneration(
         mintId,
         toImageDataUri(image),
         teamKey,
+        gender,
       );
     } catch (cause) {
       this.logger.error(

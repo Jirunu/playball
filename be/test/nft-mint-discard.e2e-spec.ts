@@ -213,6 +213,7 @@ describe('NFT 생성 결과 폐기 (e2e)', () => {
       const blocked = await request(app.getHttpServer())
         .post(`/api/v1/users/${ownerId.toString()}/nft-mints`)
         .set('Authorization', `Bearer ${token}`)
+        .field('gender', 'male')
         .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
         .expect(409);
       expect((blocked.body as ErrorBody).error.code).toBe(
@@ -224,6 +225,7 @@ describe('NFT 생성 결과 폐기 (e2e)', () => {
       await request(app.getHttpServer())
         .post(`/api/v1/users/${ownerId.toString()}/nft-mints`)
         .set('Authorization', `Bearer ${token}`)
+        .field('gender', 'male')
         .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
         .expect(201);
     });

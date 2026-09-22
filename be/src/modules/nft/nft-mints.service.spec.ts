@@ -1179,7 +1179,7 @@ describe('NftMintsService.startGeneration', () => {
     const result = await makeService(
       prisma as never,
       makePinata(),
-    ).startGeneration(USER_ID, PNG_BYTES);
+    ).startGeneration(USER_ID, PNG_BYTES, 'male');
 
     expect(result.status).toBe('GENERATING');
 
@@ -1201,6 +1201,7 @@ describe('NftMintsService.startGeneration', () => {
     await makeService(prisma as never, makePinata()).startGeneration(
       USER_ID,
       PNG_BYTES,
+      'male',
     );
 
     const [[args]] = create.mock.calls as [[{ data: Record<string, unknown> }]];
@@ -1210,21 +1211,64 @@ describe('NftMintsService.startGeneration', () => {
     }
   });
 
-  it('🔴 사진과 구단을 그 요청 안에서 GPU 에 넘긴다', async () => {
+  it('🔴 사진과 구단과 성별을 그 요청 안에서 GPU 에 넘긴다', async () => {
     const { prisma } = makeUploadPrisma({ supportedTeam: '한화' });
     const gpu = makeGpu();
 
     await makeService(prisma as never, makePinata(), gpu).startGeneration(
       USER_ID,
       PNG_BYTES,
+      'male',
     );
 
-    const [[mintId, dataUri, teamKey]] = gpu.startGeneration.mock.calls as [
-      [bigint, string, string],
-    ];
+    const [[mintId, dataUri, teamKey, gender]] = gpu.startGeneration.mock
+      .calls as [[bigint, string, string, string]];
     expect(mintId).toBe(MINT_ID);
     expect(teamKey).toBe('한화');
+    expect(gender).toBe('male');
     expect(dataUri).toMatch(/^data:image\/png;base64,/);
+  });
+
+  /**
+   * 🔴 **이 티켓의 핵심이다** (S15P21A503-873). 성별이 빠진 요청은 GPU 가 400 으로
+   * 되돌려 보내고, 그 400 은 사용자에게 "잠시 뒤 다시" 로 보이지만 다시 해도 결과가 같다.
+   *
+   * 구단과 달리 **서비스가 조달하지 않는다** — `users` 에 성별 칸이 없어서 요청으로
+   * 들어온 값이 그대로 지나간다. 그러니 여기서 확인할 것은 *"받은 값이 바뀌지 않고
+   * 나가는가"* 다.
+   */
+  it('🔴 받은 성별이 그대로 GPU 로 간다 — female 도 마찬가지다', async () => {
+    const { prisma } = makeUploadPrisma({});
+    const gpu = makeGpu();
+
+    await makeService(prisma as never, makePinata(), gpu).startGeneration(
+      USER_ID,
+      PNG_BYTES,
+      'female',
+    );
+
+    const [[, , , gender]] = gpu.startGeneration.mock.calls as [
+      [bigint, string, string, string],
+    ];
+    expect(gender).toBe('female');
+  });
+
+  /**
+   * ⚠️ 성별은 **저장하지 않는다.** 사용자 테이블에 칸이 없고, 발행 행에도 넣지 않기로
+   * 했다 — 이 요청 안에서 GPU 로 흘러가고 끝이다(원본 사진과 같은 취급).
+   */
+  it('🔴 성별을 DB 에 저장하지 않는다', async () => {
+    const { prisma, create } = makeUploadPrisma({});
+
+    await makeService(prisma as never, makePinata()).startGeneration(
+      USER_ID,
+      PNG_BYTES,
+      'female',
+    );
+
+    const [[args]] = create.mock.calls as [[{ data: Record<string, unknown> }]];
+    expect(args.data).not.toHaveProperty('gender');
+    expect(Object.values(args.data)).not.toContain('female');
   });
 
   it('JPEG 는 data URI 의 MIME 도 JPEG 다', async () => {
@@ -1234,6 +1278,7 @@ describe('NftMintsService.startGeneration', () => {
     await makeService(prisma as never, makePinata(), gpu).startGeneration(
       USER_ID,
       JPEG_BYTES,
+      'male',
     );
 
     const [[, dataUri]] = gpu.startGeneration.mock.calls as [
@@ -1262,6 +1307,7 @@ describe('NftMintsService.startGeneration', () => {
     await makeService(prisma as never, makePinata(), gpu).startGeneration(
       USER_ID,
       PNG_BYTES,
+      'male',
     );
 
     expect(order).toEqual(['insert', 'gpu']);
@@ -1275,6 +1321,7 @@ describe('NftMintsService.startGeneration', () => {
     await makeService(prisma as never, makePinata(), gpu).startGeneration(
       USER_ID,
       PNG_BYTES,
+      'male',
     );
 
     const [[args]] = updateMany.mock.calls as [
@@ -1300,6 +1347,7 @@ describe('NftMintsService.startGeneration', () => {
           makeService(prisma as never, makePinata(), gpu).startGeneration(
             USER_ID,
             PNG_BYTES,
+            'male',
           ),
         ),
       ).toBe(ERROR_CODES.NFT_GENERATION_BUSY);
@@ -1316,6 +1364,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         ),
       ).resolves.toHaveProperty('status', 'GENERATING');
     });
@@ -1332,6 +1381,7 @@ describe('NftMintsService.startGeneration', () => {
       await makeService(prisma as never, makePinata()).startGeneration(
         USER_ID,
         PNG_BYTES,
+        'male',
       );
 
       const [[args]] = count.mock.calls as [
@@ -1348,6 +1398,7 @@ describe('NftMintsService.startGeneration', () => {
         await makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         );
         throw new Error('던지지 않았다');
       } catch (error) {
@@ -1370,6 +1421,7 @@ describe('NftMintsService.startGeneration', () => {
           makeService(prisma as never, makePinata(), gpu).startGeneration(
             USER_ID,
             PNG_BYTES,
+            'male',
           ),
         ),
       ).toBe(ERROR_CODES.NFT_GENERATION_UNAVAILABLE);
@@ -1388,6 +1440,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata(), gpu).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         ),
       );
 
@@ -1407,6 +1460,7 @@ describe('NftMintsService.startGeneration', () => {
       makeService(prisma as never, makePinata()).startGeneration(
         USER_ID,
         JPEG_BYTES,
+        'male',
       ),
     ).resolves.toHaveProperty('status', 'GENERATING');
   });
@@ -1423,6 +1477,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           Buffer.from('PNG 라고 우기는 텍스트'),
+          'male',
         ),
       ),
     ).toBe(ERROR_CODES.NFT_IMAGE_UNSUPPORTED_TYPE);
@@ -1439,6 +1494,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         ),
       ),
     ).toBe(ERROR_CODES.NFT_ALREADY_MINTED);
@@ -1458,6 +1514,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         ),
       ),
     ).toBe(ERROR_CODES.NFT_MINT_IN_PROGRESS);
@@ -1481,6 +1538,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         ),
       ),
     ).toBe(ERROR_CODES.NFT_MINT_IN_PROGRESS);
@@ -1500,6 +1558,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         ),
       ),
     ).toBe(ERROR_CODES.NFT_MINT_TEAM_REQUIRED);
@@ -1515,6 +1574,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         ),
       ),
     ).toBe(ERROR_CODES.NFT_MINT_TEAM_REQUIRED);
@@ -1535,6 +1595,7 @@ describe('NftMintsService.startGeneration', () => {
         makeService(prisma as never, makePinata()).startGeneration(
           USER_ID,
           PNG_BYTES,
+          'male',
         ),
       ),
     ).toBe(ERROR_CODES.NFT_ALREADY_MINTED);
@@ -1549,6 +1610,7 @@ describe('NftMintsService.startGeneration', () => {
       makeService(prisma as never, makePinata()).startGeneration(
         USER_ID,
         PNG_BYTES,
+        'male',
       ),
     ).rejects.toThrow('connection lost');
   });
@@ -1563,6 +1625,7 @@ describe('NftMintsService.startGeneration', () => {
     await makeService(prisma as never, makePinata()).startGeneration(
       USER_ID,
       PNG_BYTES,
+      'male',
     );
 
     type SelectCall = [{ select: Record<string, unknown> }];
