@@ -9,7 +9,11 @@ import { toCreateRaffleEventRequest } from '@/features/raffle-events/api/adminRa
 import { formatMileage } from '@/features/raffle-events/lib/formatMileage'
 import {
   firstInvalidField,
+  kstToday,
   validateCreateForm,
+  PRIZE_DESCRIPTION_MAX,
+  PRIZE_IMAGE_URL_MAX,
+  PRIZE_NAME_MAX,
   type CreateFormErrors,
   type CreateFormField,
 } from '@/features/raffle-events/lib/validateCreateForm'
@@ -41,6 +45,21 @@ const EMPTY_FORM: RaffleEventForm = {
 }
 
 type SubmitError = ErrorView & { canRetry: boolean; isValidation: boolean }
+
+/**
+ * `<input type="date">` 의 연도를 네 자리로 자른다.
+ *
+ * HTML 명세가 275760년까지 허용해서 `"202699-09-09"` 가 정상 입력으로 들어오고, `max`
+ * 속성을 붙여도 브라우저는 막지 않는다. **입력 시점에 잘라** 여섯 자리가 화면에 남지 않게
+ * 한다 (`betting-events/components/AdminEventCreate.tsx` 의 같은 함수).
+ */
+function clampYear(value: string): string {
+  const parts = /^(\d+)(-\d{2}-\d{2})$/.exec(value)
+  const year = parts?.[1]
+  const rest = parts?.[2]
+  if (year === undefined || rest === undefined) return value
+  return year.length > 4 ? `${year.slice(0, 4)}${rest}` : value
+}
 
 /**
  * 오류가 있는 칸에 붙일 접근성 속성.
@@ -93,7 +112,7 @@ function FieldError({ field, errors }: { field: CreateFormField; errors: CreateF
  *
  * ## 입력값 검증 (`-382`)
  *
- * 일곱 항목을 제출 전에 본다(`lib/validateCreateForm.ts`). **첫 오류 필드로 초점을
+ * 모든 칸을 제출 전에 본다(`lib/validateCreateForm.ts`). **첫 오류 필드로 초점을
  * 옮긴다** — 카드 두 장짜리 폼이라 화면 밖의 칸이 틀렸을 수 있고, 상단 요약만으로는
  * 어디를 고쳐야 하는지 찾아 헤맨다.
  *
@@ -112,6 +131,15 @@ export default function AdminRaffleCreate() {
 
   /** React state 갱신 전에 두 번 눌리는 경우를 막는다 (코드 규칙 8). */
   const submitLockRef = useRef(false)
+
+  /*
+    달력에서 지난 날짜를 고르지 못하게 하는 **안내**다. 실제 차단은 `validateCreateForm` 이
+    한다 — 폼이 `noValidate` 라 브라우저는 `min` 밖의 값도 그대로 넘긴다.
+
+    화면을 연 순간을 한 번만 잡는다(`RaffleEntryPage` 의 `openedAt` 과 같다). 렌더마다
+    시계를 읽으면 같은 화면이 매번 다른 값을 그린다.
+  */
+  const [today] = useState(() => kstToday(Date.now()))
 
   const set = (key: keyof RaffleEventForm) => (value: string) => {
     setForm((prev) => ({ ...prev, [key]: value }))
@@ -217,7 +245,9 @@ export default function AdminRaffleCreate() {
               <input
                 className={FIELD}
                 id="raffle-opensAtDate"
-                onChange={(e) => set('opensAtDate')(e.target.value)}
+                max="9999-12-31"
+                min={today}
+                onChange={(e) => set('opensAtDate')(clampYear(e.target.value))}
                 type="date"
                 value={form.opensAtDate}
                 {...invalidProps('opensAtDate', errors)}
@@ -241,7 +271,9 @@ export default function AdminRaffleCreate() {
               <input
                 className={FIELD}
                 id="raffle-closesAtDate"
-                onChange={(e) => set('closesAtDate')(e.target.value)}
+                max="9999-12-31"
+                min={today}
+                onChange={(e) => set('closesAtDate')(clampYear(e.target.value))}
                 type="date"
                 value={form.closesAtDate}
                 {...invalidProps('closesAtDate', errors)}
@@ -290,6 +322,7 @@ export default function AdminRaffleCreate() {
             <input
               className={`${FIELD} mt-1`}
               id="raffle-prizeName"
+              maxLength={PRIZE_NAME_MAX}
               onChange={(e) => set('prizeName')(e.target.value)}
               type="text"
               value={form.prizeName}
@@ -323,10 +356,13 @@ export default function AdminRaffleCreate() {
             <textarea
               className={`${FIELD} mt-1`}
               id="raffle-prizeDescription"
+              maxLength={PRIZE_DESCRIPTION_MAX}
               onChange={(e) => set('prizeDescription')(e.target.value)}
               rows={3}
               value={form.prizeDescription}
+              {...invalidProps('prizeDescription', errors)}
             />
+            <FieldError field="prizeDescription" errors={errors} />
           </div>
 
           <div>
@@ -336,10 +372,13 @@ export default function AdminRaffleCreate() {
             <input
               className={`${FIELD} mt-1`}
               id="raffle-prizeImageUrl"
+              maxLength={PRIZE_IMAGE_URL_MAX}
               onChange={(e) => set('prizeImageUrl')(e.target.value)}
               type="text"
               value={form.prizeImageUrl}
+              {...invalidProps('prizeImageUrl', errors)}
             />
+            <FieldError field="prizeImageUrl" errors={errors} />
             {/* 안 보내면 공개 상세가 영원히 빈칸이다. 선택이지만 그 사실을 알린다. */}
             <p className="mt-1 text-body-sm text-n-400">
               비워 두면 공개 상세에 이미지가 표시되지 않습니다.
@@ -355,9 +394,6 @@ export default function AdminRaffleCreate() {
               <p className="mt-1 break-words">
                 어떤 입력이 문제인지는 서버가 알려주지 않았습니다. 위 입력을 다시 확인해 주세요.
               </p>
-            )}
-            {submitError.requestId === undefined ? null : (
-              <p className="mt-1 break-all">오류 번호: {submitError.requestId}</p>
             )}
             {submitError.canRetry && <p className="mt-1">잠시 후 다시 시도해 주세요.</p>}
           </div>

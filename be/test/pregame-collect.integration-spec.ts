@@ -5,6 +5,7 @@ import {
   type AiPort,
   type FetchPregameBriefParams,
   type PregameBrief,
+  type PregameTeamBrief,
 } from '../src/clients/ai/ai.port';
 import { PrismaService } from '../src/common/prisma/prisma.service';
 import { PregameCollectWorker } from '../src/modules/kbo-games/pregame-collect.worker';
@@ -45,14 +46,25 @@ const HOME_TEAM = 'e2e-pregame-home';
 /** 호출 횟수를 세는 포트 더블. 두 번째 실행이 AI 를 부르지 않는 것이 완료 기준이다. */
 class CountingAi implements AiPort {
   calls = 0;
+  /**
+   * 앞의 몇 회차를 `recentForm` 이 빈 응답으로 준다 (S15P21A503-549).
+   *
+   * 예외가 아니라 **200 으로 오는 빈 값**이다 — `/recent-games` 만 죽은 모양.
+   */
+  blankRecentFormRounds = 0;
 
   fetchPregameBrief(params: FetchPregameBriefParams): Promise<PregameBrief> {
     this.calls += 1;
 
-    return Promise.resolve({
-      away: teamBrief(params.awayTeam),
-      home: teamBrief(params.homeTeam),
-    });
+    const away = teamBrief(params.awayTeam);
+    const home = teamBrief(params.homeTeam);
+    if (this.blankRecentFormRounds > 0) {
+      this.blankRecentFormRounds -= 1;
+      away.recentForm = null;
+      home.recentForm = null;
+    }
+
+    return Promise.resolve({ away, home });
   }
 
   /** 사전 정보 잡은 일정을 부르지 않는다 (S15P21A503-490). 불리면 그 자체가 버그다. */
@@ -77,7 +89,7 @@ class CountingAi implements AiPort {
   }
 }
 
-function teamBrief(team: string) {
+function teamBrief(team: string): PregameTeamBrief {
   return {
     team,
     rank: '3',
@@ -180,7 +192,7 @@ describe('경기 사전 정보 수집 (통합)', () => {
   it('사전 정보를 PRE_INFO 한 줄로 저장한다', async () => {
     const result = await worker.runOnce(NOON_KST);
 
-    expect(result).toEqual({ collected: 1, failed: 0 });
+    expect(result).toEqual({ collected: 1, failed: 0, empty: 0 });
 
     const rows = await prisma.aiContent.findMany({ where: { gameId } });
     expect(rows).toHaveLength(1);
@@ -218,11 +230,32 @@ describe('경기 사전 정보 수집 (통합)', () => {
     await worker.runOnce(NOON_KST);
     const second = await worker.runOnce(NOON_KST);
 
-    expect(second).toEqual({ collected: 0, failed: 0 });
+    expect(second).toEqual({ collected: 0, failed: 0, empty: 0 });
     expect(ai.calls).toBe(1);
     await expect(prisma.aiContent.count({ where: { gameId } })).resolves.toBe(
       1,
     );
+  });
+
+  it('완료 기준 — 최근 전적이 빈 회차는 저장하지 않고 다음 실행이 다시 집는다', async () => {
+    // **DB 가 있어야만 보이는 것이다.** 유닛 스펙은 `create` 를 안 부르는 것까지만 본다 —
+    // 행이 안 생겼기 때문에 후보 조건(`aiContents: { none: PRE_INFO }`)이 그 경기를
+    // 다시 집는다는 것은 실제 행을 세야 확인된다.
+    ai.blankRecentFormRounds = 1;
+
+    const first = await worker.runOnce(NOON_KST);
+    expect(first).toEqual({ collected: 0, failed: 0, empty: 1 });
+    await expect(prisma.aiContent.count({ where: { gameId } })).resolves.toBe(
+      0,
+    );
+
+    const second = await worker.runOnce(NOON_KST);
+    expect(second).toEqual({ collected: 1, failed: 0, empty: 0 });
+    expect(ai.calls).toBe(2);
+
+    const row = await prisma.aiContent.findFirstOrThrow({ where: { gameId } });
+    const brief = JSON.parse(row.content) as PregameBrief;
+    expect(brief.away.recentForm).toBe('최근 5경기 3승 2패');
   });
 
   it('취소된 경기는 건너뛴다', async () => {
@@ -233,7 +266,7 @@ describe('경기 사전 정보 수집 (통합)', () => {
 
     const result = await worker.runOnce(NOON_KST);
 
-    expect(result).toEqual({ collected: 0, failed: 0 });
+    expect(result).toEqual({ collected: 0, failed: 0, empty: 0 });
     expect(ai.calls).toBe(0);
   });
 
@@ -250,7 +283,7 @@ describe('경기 사전 정보 수집 (통합)', () => {
 
     const result = await worker.runOnce(NOON_KST);
 
-    expect(result).toEqual({ collected: 0, failed: 0 });
+    expect(result).toEqual({ collected: 0, failed: 0, empty: 0 });
     expect(ai.calls).toBe(0);
   });
 });

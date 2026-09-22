@@ -12,8 +12,8 @@
 
 | 계층 | 문서 / 코드베이스 | 성격 | 권위 (Authority) |
 |---|---|---|---|
-| **1계층 (최우선 정본)** | • `ERD v4.3` ([`be/prisma/schema.prisma`](../be/prisma/schema.prisma))<br>• 상태머신 규칙 ([`docs/state_machine.md`](./state_machine.md) 및 합의 가이드 D1~D15)<br>• 도메인 공용 상수 ([`packages/shared/src/statuses.ts`](../packages/shared/src/statuses.ts))<br>• 온체인 확정 컨트랙트 ([`contracts/contracts/`](../contracts/contracts/)) | **절대적 단일 진실 공급원 (SSOT)** | **최우선 적용.** 다른 모든 문서에 우선하며, 코드와 스키마가 일치해야 함. |
-| **2계층** | • 확정 아키텍처 결정 기록 ([`docs/adr/`](./adr/)) — `ADR-0001` ~ `ADR-0007` | 되돌리기 어려운 핵심 결정 | 특정 영역의 구조적 결정 근거. 1계층의 불변식을 구체화함. |
+| **1계층 (최우선 정본)** | • `ERD v4.3` ([`be/prisma/schema.prisma`](../be/prisma/schema.prisma))<br>• 상태머신 규칙 (**노션 문서** 및 합의 가이드 D1~D15 — 저장소로 옮겨진 적이 없다. 저장소에서 읽을 수 있는 대응물은 [`packages/shared/src/statuses.ts`](../packages/shared/src/statuses.ts) 의 전이 주석이다)<br>• 도메인 공용 상수 ([`packages/shared/src/statuses.ts`](../packages/shared/src/statuses.ts))<br>• 온체인 확정 컨트랙트 ([`contracts/contracts/`](../contracts/contracts/)) | **절대적 단일 진실 공급원 (SSOT)** | **최우선 적용.** 다른 모든 문서에 우선하며, 코드와 스키마가 일치해야 함. |
+| **2계층** | • 확정 아키텍처 결정 기록 ([`docs/adr/`](./adr/)) — **번호를 고정하지 않는다.** 전체 목록은 [`docs/adr/README.md`](./adr/README.md) 의 표가 가진다 | 되돌리기 어려운 핵심 결정 | 특정 영역의 구조적 결정 근거. 1계층의 불변식을 구체화함. |
 | **3계층** | • API 규약 정본 ([`docs/api_convention.md`](./api_convention.md)) | HTTP 경계 및 응답 규약 | API 경로, 봉투, 상태 코드, 에러 처리 표준. |
 | **4계층** | • 시스템 아키텍처 개요 ([`docs/ARCHITECTURE.md`](./ARCHITECTURE.md)) | 시스템 전체 조망 | 컴포넌트 간 책임 분계선 및 데이터 흐름 요약. |
 | **5계층** | • 파트별 상세 문서 및 가이드 ([`fe/docs/*`](../fe/docs/), [`contracts/README.md`](../contracts/README.md), [`ai/CLAUDE.md`](../ai/CLAUDE.md) 등) | 파트 내부 구현 지침 | 상위 계층의 규칙을 구체화한 가이드. 상위 계층과 충돌 시 상위 계층이 우선. |
@@ -46,7 +46,7 @@
 
 > **⟲ 원문 정정**
 > - **구 조항**: 온체인 컨트랙트가 상태를 전혀 저장하지 않거나, 반대로 화면 표시용 상태(`SCHEDULED`, `CLOSED` 등)까지 온체인 트랜잭션으로 전이시킨다.
-> - **현행 정본**: 온체인은 금융 정산에 직결되는 핵심 생명주기 3상(`OPEN`, `SETTLED`, `CANCELLED`)만 보관한다. `CLOSED`(베팅 마감)는 온체인 상태가 아니라 `closesAt - CLOSE_MARGIN_SECONDS` 시각에 따라 DB 및 프론트엔드가 조회 시점에 판정하는 계산값이다.
+> - **현행 정본**: 온체인은 금융 정산에 직결되는 핵심 생명주기 3상(`OPEN`, `SETTLED`, `CANCELLED`)만 보관한다. `CLOSED`(베팅 마감)는 온체인 상태가 아니라 `closesAt - CLOSE_MARGIN_SECONDS` 시각에 따라 DB 및 프론트엔드가 조회 시점에 판정하는 계산값이다. **단, 관리자 목록(`GET /admin/betting-events`)은 온체인 마감(`closesAt`)으로 판정한다** — 그 목록이 여는 다음 동작은 베팅이 아니라 결과 확정이고, 확정 가드가 `closesAt` 을 보기 때문이다 (S15P21A503-789). 그 판정은 **저장값이 `OPEN` 인 동안에만** 적용된다 — 릴레이어 마감 잡이 화면 마감에 저장값을 `CLOSED` 로 바꾸면 조회 시점 판정이 개입할 여지가 없다(파생은 열린 것을 닫기만 한다). 그래서 **결과 확정 가능 여부는 `status` 가 아니라 관리자 목록 응답의 `settleable` 칸이 답한다** (S15P21A503-806). 그 칸과 확정 가드는 **온체인 마감에 더해 경기 시작(`startsAt`)까지** 본다 — `closesAt = startsAt - 30분` 이라 마감만 보면 결과가 나오기 전에 확정할 수 있고, 온체인 `Event` 에는 `startsAt` 이 없어 컨트랙트가 막아 주지 못한다 (S15P21A503-781).
 > - **근거**: Phase 0 합의 가이드 D13 · [`packages/shared/src/statuses.ts`](../packages/shared/src/statuses.ts) · [`contracts/contracts/PredictionMarket.sol`](../contracts/contracts/PredictionMarket.sol) (`enum EventStatus`) · S15P21A503-179, S15P21A503-285
 
 **상세 해설**:
@@ -60,7 +60,7 @@
 
 > **⟲ 원문 정정**
 > - **구 조항**: 초기 프로토타입 시절의 4~5개 테이블 스키마, 금액 단위의 `uint256`(Web3 라이브러리 기본값) 무분별 사용, 시각의 로컬 타임존/UTC 혼용.
-> - **현행 정본**: `ERD v4.3` (13개 핵심 도메인 테이블 + 2개 원장/인덱서 테이블)으로 확정. 포인트/마일리지 금액은 int64 범위의 `BIGINT`(@db.BigInt)로 고정하며, 시각은 밀리초 정밀도의 타임존 포함 시각(`@db.Timestamptz(3)`)으로 통일한다.
+> - **현행 정본**: `ERD v4.3` (19개 핵심 도메인 테이블 + 2개 원장/인덱서 테이블)으로 확정. 포인트/마일리지 금액은 int64 범위의 `BIGINT`(@db.BigInt)로 고정하며, 시각은 밀리초 정밀도의 타임존 포함 시각(`@db.Timestamptz(3)`)으로 통일한다.
 > - **근거**: [`be/prisma/schema.prisma`](../be/prisma/schema.prisma) · [`docs/adr/0005-closed-point-token.md`](./adr/0005-closed-point-token.md) · S15P21A503-152
 
 **상세 해설**:
@@ -101,7 +101,7 @@
 > **⟲ 원문 정정**
 > - **구 조항**: `tx_batches`와 릴레이어 시스템이 서비스 내 모든 온체인 트랜잭션(포인트 충전, 이벤트 생성, 정산, 베팅, 취소 등)의 가스비 대납 및 배치 처리를 포괄한다.
 > - **현행 정본**: `tx_batches`는 **오직 사용자의 베팅(`placeBetBatch`)에만 국한된 전용 운송 계층**이다. 포인트 충전(민팅)과 이벤트 생성·정산·취소는 관리자 지갑이 직접 온체인 트랜잭션(`AdminTxPort`)을 전송한다. 또한 경기 마감 시점에 미완성 배치는 릴레이어가 즉시 강제 플러시(`force flush`)하여 체인에 제출한다.
-> - **근거**: [`docs/adr/0006-chain-write-paths.md`](./adr/0006-chain-write-paths.md) · [`be/src/blockchain/relayer/`](../be/src/blockchain/relayer/) · S15P21A503-186, S15P21A503-187
+> - **근거**: [`docs/adr/0006-chain-write-paths.md`](./adr/0006-chain-write-paths.md) · [`be/src/relayer/`](../be/src/relayer/) · S15P21A503-186, S15P21A503-187
 
 **상세 해설**:
 - 관리자 권한의 작업(이벤트 생성, 결과 확정, 취소)은 신속성과 즉각적인 확인이 중요하므로 큐에 모아서 배치로 묶을 이유가 없으며, 관리자가 직접 트랜잭션을 서명하여 브로드캐스팅합니다.

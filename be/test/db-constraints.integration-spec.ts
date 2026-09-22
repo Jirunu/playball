@@ -389,7 +389,7 @@ describe('DB 무결성 제약 (S15P21A503-445)', () => {
   // ④ NFT 발행 1회 제한 — 부분 유니크 인덱스 (S15P21A503-715)
   // ───────────────────────────────────────────────────────────
 
-  describe('NFT 발행 1회 제한 (부분 유니크, S15P21A503-715)', () => {
+  describe('NFT 발행 제한 (부분 유니크 둘, S15P21A503-715 · S15P21A503-758)', () => {
     /**
      * 🔴 **제한의 기준은 행의 존재가 아니라 `imageCid` 의 존재다** (ADR-0014 §결정).
      *
@@ -402,11 +402,17 @@ describe('DB 무결성 제약 (S15P21A503-445)', () => {
      *
      * `updatedAt` 을 직접 넣는 이유 — `@updatedAt` 은 **Prisma 가** 채우는 값이라 DB
      * 기본값이 없다. raw INSERT 는 그 관리 밖이다.
+     *
+     * ⚠️ **`status` 를 인자로 받는다** (S15P21A503-758). 예전에는 전부 `'DECIDING'` 이었는데,
+     * 진행 중 행을 하나로 묶는 두 번째 부분 유니크가 생겨 **쌓아 둘 이력은 끝난 상태여야**
+     * 한다. 핀된 행에 `'MINTED'` 를 쓰는 것은 실제 파이프라인과도 맞는다 — 관문이
+     * `imageCid` 기록과 `MINTING` 전이를 한 트랜잭션에서 하므로 `imageCid` 가 있는데
+     * `DECIDING` 인 행은 현실에 없다.
      */
-    const insertMint = (imageCid: string | null) =>
+    const insertMint = (imageCid: string | null, status = 'MINTED') =>
       prisma.$executeRaw`
         INSERT INTO "nft_mints" ("userId", "status", "imageCid", "updatedAt")
-        VALUES (${userId}, 'DECIDING', ${imageCid}, now())
+        VALUES (${userId}, ${status}, ${imageCid}, now())
       `;
 
     it('🔴 imageCid 가 채워진 행은 사용자당 하나뿐이다', async () => {
@@ -418,9 +424,9 @@ describe('DB 무결성 제약 (S15P21A503-445)', () => {
     });
 
     it('🔴 imageCid 가 NULL 인 행은 여러 개 만들 수 있다 — 핀 전이면 몇 번이든 재시도한다', async () => {
-      await insertMint(null);
-      await insertMint(null);
-      await insertMint(null);
+      await insertMint(null, 'FAILED');
+      await insertMint(null, 'EXPIRED');
+      await insertMint(null, 'DECIDING');
 
       await expect(prisma.nftMint.count({ where: { userId } })).resolves.toBe(
         3,
@@ -428,13 +434,40 @@ describe('DB 무결성 제약 (S15P21A503-445)', () => {
     });
 
     it('핀 전 시도가 여러 번 쌓여 있어도 그중 하나만 핀될 수 있다', async () => {
-      await insertMint(null);
-      await insertMint(null);
+      await insertMint(null, 'FAILED');
+      await insertMint(null, 'EXPIRED');
       await insertMint('bafybeihgxdzljxb26q6nf3r3eif-winner');
 
       await expect(
         insertMint('bafybeihgxdzljxb26q6nf3r3eif-loser'),
       ).rejects.toThrow(/nft_mints_user_pinned_unique/);
+    });
+
+    /**
+     * 🔴 **진행 중인 발행은 사용자당 하나다** (S15P21A503-758).
+     *
+     * 위 인덱스와 **축이 다르다.** 저쪽은 `WHERE "imageCid" IS NOT NULL` 이라 핀을 마친
+     * 행만 본다 — 핀 전 구간이 비어 있어서, 업로드를 동시에 두 번 보내면 `GENERATING`
+     * 행이 둘 생기고 GPU 작업이 두 번 돈다. 앱의 선검사는 읽기 → 쓰기라 그 사이를 막지
+     * 못하므로, **막는 것은 이 인덱스뿐이다.**
+     */
+    it('🔴 진행 중(GENERATING·DECIDING) 행은 사용자당 하나뿐이다', async () => {
+      await insertMint(null, 'GENERATING');
+
+      await expect(insertMint(null, 'DECIDING')).rejects.toThrow(
+        /nft_mints_user_active_unique/,
+      );
+    });
+
+    /**
+     * 위 제한이 "평생 한 번" 이 되면 안 된다 — 생성이 실패한 사용자가 영영 카드를 못 만든다.
+     * ADR-0014 가 대안 F(`userId @unique`)를 기각한 이유가 그것이다.
+     */
+    it('끝난 이력(FAILED·EXPIRED)은 진행 중 하나를 막지 않는다', async () => {
+      await insertMint(null, 'FAILED');
+      await insertMint(null, 'EXPIRED');
+
+      await expect(insertMint(null, 'GENERATING')).resolves.toBe(1);
     });
   });
 });

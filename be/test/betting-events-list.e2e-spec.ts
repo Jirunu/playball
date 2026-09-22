@@ -144,6 +144,9 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
   async function clearEvents(): Promise<void> {
     await prisma.bet.deleteMany({});
     await prisma.bettingOption.deleteMany({});
+    // 댓글이 이벤트를 Restrict 로 잡는다 — 이벤트보다 먼저 끊지 않으면 아래 deleteMany 가
+    // FK 위반으로 죽고, 댓글을 심지 않은 뒤 스펙들까지 같이 넘어간다 (S15P21A503-809).
+    await prisma.eventComment.deleteMany({});
     // 경기가 이벤트를 가리키므로 이벤트보다 먼저 끊는다 (S15P21A503-553).
     await prisma.kboGame.deleteMany({});
     await prisma.bettingEvent.deleteMany({});
@@ -902,20 +905,27 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
     });
   });
 
-  describe('관리자 목록과 pendingFinalization 하나만 다르다', () => {
+  describe('관리자 목록과 관리자 전용 칸 둘만 다르다', () => {
     /**
      * 두 경로가 같은 페이지 조회를 공유하는 것이 지금 설계다(285 계획서 §3-6).
      * 나중에 누가 한쪽만 고치면 **조용히 갈라진다** — 그때 이 테스트가 깨진다.
      *
-     * **한 칸은 의도적으로 다르다.** 관리자 응답에만 `pendingFinalization` 이 있다
-     * (S15P21A503-325). 취소는 마감 전에도 가능해서, 체인에 박히지도 않은 관리자의 의도가
-     * 로그인 없는 목록에 실리면 확정되지 않은 사실로 사용자의 판단이 바뀐다.
+     * **두 칸은 의도적으로 다르다.** 둘 다 관리자 응답에만 있다.
+     *
+     * | 칸 | 왜 관리자에게만 |
+     * |---|---|
+     * | `pendingFinalization` (S15P21A503-325) | 취소는 마감 전에도 가능하다. 체인에 박히지도 않은 관리자의 의도가 로그인 없는 목록에 실리면 확정되지 않은 사실로 사용자의 판단이 바뀐다 |
+     * | `settleable` (S15P21A503-806) | *"지금 「결과 확정」 을 눌러도 되는가"* 라, 그 버튼이 없는 공개 목록에서는 물을 일이 없는 값이다 |
+     *
+     * 🔴 **칸을 더할 때 이 목록도 같이 늘려야 한다.** 806 이 `settleable` 을 더하고 여기를
+     * 놓쳐서 이 스펙이 빨간불이 됐다 — 덫이 제대로 울린 것이고, 고칠 것은 덫이 들고 있는
+     * *"관리자 전용 칸 목록"* 이다.
      *
      * ⚠️ **공개 경로도 관리자 토큰으로 부른다** (S15P21A503-554). `myBetPlaced` 가 조회자에
      * 따라 갈리므로 비로그인 vs 관리자로 비교하면 그 칸 때문에 어긋난다 — 보려는 것은
      * *"같은 조회자에게 같은 본문이 나가는가"* 이지 조회자가 다를 때의 차이가 아니다.
      */
-    it('그 칸을 빼면 두 경로의 본문이 같다', async () => {
+    it('그 칸들을 빼면 두 경로의 본문이 같다', async () => {
       await seedEvent({
         key: '2',
         status: 'OPEN',
@@ -949,6 +959,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
           items: adminBody.data.items.map((item) => {
             const stripped = { ...item };
             delete stripped.pendingFinalization;
+            delete stripped.settleable;
             return stripped;
           }),
         },
@@ -957,7 +968,7 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
       expect(publicResponse.body).toEqual(stripped);
     });
 
-    it('관리자 응답에만 그 칸이 있다', async () => {
+    it('관리자 응답에만 그 칸들이 있다', async () => {
       await seedEvent({
         key: '2',
         status: 'OPEN',
@@ -979,6 +990,9 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
 
       expect(publicItem).not.toHaveProperty('pendingFinalization');
       expect(adminItem).toHaveProperty('pendingFinalization', null);
+      // 마감이 한 시간 남은 이벤트라 확정 가드를 아직 통과하지 못한다 (S15P21A503-806).
+      expect(publicItem).not.toHaveProperty('settleable');
+      expect(adminItem).toHaveProperty('settleable', false);
     });
   });
 
@@ -1161,6 +1175,88 @@ describe('공개 이벤트 목록 조회 (e2e)', () => {
       const response = await get(undefined, '?sort=title').expect(400);
 
       expect(asError(response).error.code).toBe(ERROR_CODES.VALIDATION_FAILED);
+    });
+  });
+
+  /**
+   * 댓글 수 (S15P21A503-809).
+   *
+   * 카드에 `댓글 3개` 를 그리려고 더한 칸이다. 유닛이 **무엇을 물었는가**를 보므로 여기서
+   * 볼 것은 하나 — **그 조건이 실제 DB 에서 댓글창 헤더와 같은 숫자를 내는가**다.
+   * 소프트 삭제가 걸린 실 데이터라야 갈리는지가 보인다.
+   */
+  describe('댓글 수', () => {
+    /** 댓글 API 를 거치지 않는다 — 여기서 보려는 것은 **세는 쪽**이다. 욕설 필터·인증은 남의 스펙이다. */
+    async function seedComment(
+      eventId: bigint,
+      body: string,
+      deleted = false,
+    ): Promise<void> {
+      await prisma.eventComment.create({
+        data: {
+          eventId,
+          userId: memberId,
+          body,
+          deletedAt: deleted ? new Date() : null,
+        },
+      });
+    }
+
+    it('살아 있는 댓글만 센다', async () => {
+      const eventId = await seedEvent({
+        key: '40',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedComment(eventId, '오늘 선발 누구야');
+      await seedComment(eventId, '지운 댓글', true);
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items[0]?.commentCount).toBe(1);
+    });
+
+    /*
+      🔴 완료 기준 2번. 두 API 를 실제로 불러 **값끼리** 비교한다 — 상수로 단언하면 나중에
+      한쪽 기준만 바뀌어도 둘 다 초록이다.
+
+      ⚠️ `items.length` 와는 비교하지 않는다. 그쪽은 지워진 댓글도 묘비로 실어(743) 2줄이
+      오는 것이 정상이고, 카드가 맞춰야 할 상대는 헤더의 `totalCount` 다.
+    */
+    it('댓글 목록의 totalCount 와 같은 값이다', async () => {
+      const eventId = await seedEvent({
+        key: '41',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+      await seedComment(eventId, '살아 있는 댓글 1');
+      await seedComment(eventId, '살아 있는 댓글 2');
+      await seedComment(eventId, '지운 댓글', true);
+
+      const page = asPage(await get(undefined).expect(200));
+      const comments = await request(app.getHttpServer())
+        .get(`${PATH}/${eventId}/comments`)
+        .expect(200);
+      const { items, totalCount } = asSuccess(comments).data as unknown as {
+        items: unknown[];
+        totalCount: number;
+      };
+
+      expect(page.items[0]?.commentCount).toBe(totalCount);
+      // 묘비까지 실리는 목록 길이와는 원래 다르다는 것도 같이 박아 둔다.
+      expect(items).toHaveLength(3);
+    });
+
+    it('댓글이 없는 이벤트는 0 이다 (null 이 아니다)', async () => {
+      await seedEvent({
+        key: '42',
+        status: 'OPEN',
+        closesAt: secondsFromNow(3600),
+      });
+
+      const page = asPage(await get(undefined).expect(200));
+
+      expect(page.items[0]?.commentCount).toBe(0);
     });
   });
 });

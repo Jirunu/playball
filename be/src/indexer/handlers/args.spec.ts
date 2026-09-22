@@ -3,6 +3,7 @@ import {
   BETTOR_B,
   betPlaced,
   betRejected,
+  cardMinted,
   eventCreated,
   eventSettled,
   eventCancelled,
@@ -12,6 +13,7 @@ import { normalScenario } from '../../../test/fixtures/scenarios';
 import {
   parseBetPlaced,
   parseBetRejected,
+  parseCardMinted,
   parseEventCreated,
   parseEventSettled,
   parseEventCancelled,
@@ -342,6 +344,47 @@ describe('parseEventSettled', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toContain('totalPool');
+  });
+});
+
+describe('parseCardMinted', () => {
+  const CID = `bafkrei${'a'.repeat(52)}`;
+  const fixture = cardMinted({ tokenId: 7, owner: BETTOR_A, cid: CID });
+
+  it('픽스처를 통과시킨다', () => {
+    const result = parseCardMinted(fixture.args);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+
+    expect(result.value.tokenId).toBe(7n);
+    expect(result.value.cid).toBe(CID);
+    // DB 의 지갑 주소는 소문자다(S15P21A503-445 의 CHECK). 체인은 체크섬으로 준다.
+    expect(result.value.owner).toBe(BETTOR_A.toLowerCase());
+  });
+
+  it('cid 가 100자를 넘으면 거부한다', () => {
+    // `imageCid` 가 VarChar(100) 이라, 더 긴 값은 애초에 그 행의 것일 수 없다.
+    const result = parseCardMinted({ ...fixture.args, cid: 'b'.repeat(101) });
+    expect(result.ok).toBe(false);
+  });
+
+  it('cid 가 비어 있으면 거부한다', () => {
+    const result = parseCardMinted({ ...fixture.args, cid: '' });
+    expect(result.ok).toBe(false);
+  });
+
+  it('tokenId 가 10진 문자열이 아니면 던지지 않고 실패를 돌려준다', () => {
+    const result = parseCardMinted({ ...fixture.args, tokenId: '0x07' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain('tokenId');
+  });
+
+  it('필드가 없으면 던지지 않고 실패를 돌려준다', () => {
+    const result = parseCardMinted({ ...fixture.args, owner: undefined });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain('owner');
   });
 });
 

@@ -19,6 +19,7 @@ import {
 const MOCK_ADDRESSES: readonly WatchedAddress[] = [
   { label: 'market', address: 'mock-market' },
   { label: 'token', address: 'mock-token' },
+  { label: 'playerCard', address: 'mock-player-card' },
 ];
 
 /**
@@ -35,18 +36,25 @@ const MOCK_ADDRESSES: readonly WatchedAddress[] = [
           return MOCK_ADDRESSES;
         }
 
-        // envSchema 의 refine 이 rpc 일 때 둘의 존재와 서로 다름을 이미 보장한다.
+        // envSchema 의 refine 이 rpc 일 때 셋의 존재와 서로 다름을 이미 보장한다.
         const market = config.get('CHAIN_MARKET_ADDRESS', { infer: true });
         const token = config.get('CHAIN_POINT_TOKEN_ADDRESS', { infer: true });
-        if (!market || !token) {
+        const playerCard = config.get('CHAIN_PLAYER_CARD_ADDRESS', {
+          infer: true,
+        });
+        if (!market || !token || !playerCard) {
           throw new Error(
-            'CHAIN_ADAPTER=rpc 에는 CHAIN_MARKET_ADDRESS 와 CHAIN_POINT_TOKEN_ADDRESS 가 필요합니다',
+            'CHAIN_ADAPTER=rpc 에는 CHAIN_MARKET_ADDRESS 와 CHAIN_POINT_TOKEN_ADDRESS 와 CHAIN_PLAYER_CARD_ADDRESS 가 필요합니다',
           );
         }
 
+        // 🔴 주소 하나가 늘면 틱당 `eth_getLogs` 가 2회에서 3회로 늘어 RPC 소모가 약 40%
+        // 증가한다 (S15P21A503-756, ADR-0014 §뒤따르는 결정). 주소마다 커서가 따로라
+        // 한 번에 묶어 부를 수 없다 — 알려진 비용으로 받아들인 것이다.
         return [
           { label: 'market', address: market },
           { label: 'token', address: token },
+          { label: 'playerCard', address: playerCard },
         ];
       },
       inject: [ConfigService],

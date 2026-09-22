@@ -8,6 +8,7 @@ import { authAdapter, useCurrentUserId } from '@/features/auth'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import type { ChargeResult } from '@/features/point-charge/model/types'
+import { TxHashLink, txHashNotice } from '@/features/wallet'
 
 // CHARGE_STATUSES = ['REQUESTED', 'PAID', 'COMPLETED', 'FAILED'].
 // REQUESTED 는 모킹 PG 흐름에 나타나지 않아 쓰지 않는다.
@@ -72,7 +73,7 @@ function ChargeResultLoader({ id }: { id: string }) {
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return
-        setState({ kind: 'error', error: toErrorView(cause, '충전 결과를 불러오지 못했습니다.') })
+        setState({ kind: 'error', error: toErrorView(cause, '충전 결과를 불러오지 못했어요.') })
       },
     )
 
@@ -80,7 +81,7 @@ function ChargeResultLoader({ id }: { id: string }) {
   }, [id, retryCount])
 
   if (state.kind === 'loading') {
-    return <p className="text-body text-n-400">불러오는 중입니다…</p>
+    return <p className="text-body text-n-400">불러오는 중이에요…</p>
   }
 
   if (state.kind === 'error') {
@@ -91,9 +92,6 @@ function ChargeResultLoader({ id }: { id: string }) {
         </h1>
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-          )}
           {/*
             **다시 충전하라고 권하지 않는다.** 실패한 것은 조회지 충전이 아니다. 여기서 "다시
             충전" 을 내밀면 이미 끝난 충전을 한 번 더 하게 만든다 — 이 화면이 막으려는 바로 그
@@ -218,11 +216,7 @@ function ChargeResultView({ result: initial }: { result: ChargeResult }) {
   return (
     <section className="max-w-read space-y-6" aria-labelledby="charge-result-heading">
       <h1 className="text-h1" id="charge-result-heading">
-        {failed
-          ? '충전이 거절되었습니다'
-          : completed
-            ? '충전이 완료되었습니다'
-            : '충전을 처리하고 있습니다'}
+        {failed ? '충전이 거절됐어요' : completed ? '충전이 완료됐어요' : '충전을 처리하고 있어요'}
       </h1>
 
       <div className={CARD} role="status">
@@ -242,19 +236,19 @@ function ChargeResultView({ result: initial }: { result: ChargeResult }) {
               */}
               {failed ? (
                 <span className="text-failed">
-                  실패 — {result.failReason ?? '사유가 전달되지 않았습니다.'}
+                  실패 — {result.failReason ?? '사유가 전달되지 않았어요.'}
                 </span>
               ) : completed ? (
-                <span className="text-success">완료 — 지갑에 반영되었습니다.</span>
+                <span className="text-success">완료 — 지갑에 반영됐어요.</span>
               ) : isDelayed ? (
                 // 실패가 아니다. 상한은 "우리가 그만 물어본다" 는 뜻일 뿐이다.
                 <span className="text-pending">
-                  블록체인 반영이 예상보다 오래 걸리고 있습니다. 충전은 취소되지 않았으니 잠시 후 내
+                  블록체인 반영이 예상보다 오래 걸리고 있어요. 충전은 취소되지 않았으니 잠시 후 내
                   정보에서 확인해 주세요.
                 </span>
               ) : (
                 <span className="text-pending">
-                  블록체인에 기록되는 중입니다. 보통 몇 초면 끝납니다.
+                  블록체인에 기록되는 중이에요. 보통 몇 초면 끝나요.
                 </span>
               )}
             </dd>
@@ -274,9 +268,15 @@ function ChargeResultView({ result: initial }: { result: ChargeResult }) {
           이며(백엔드 DTO), 상태 판정은 status 로만 한다. 그래서 없으면 줄을 감춘다.
         */}
         {result.txHash === null ? null : (
-          <p className="mt-1 font-mono text-body-sm break-all text-n-400">
-            트랜잭션 {result.txHash}
-          </p>
+          <>
+            <p className="mt-1 font-mono text-body-sm break-all text-n-400">
+              트랜잭션 <TxHashLink chainId={result.chainId} txHash={result.txHash} />
+            </p>
+            {/* 글꼴은 위 줄만 mono 다. 안내는 읽는 문장이라 본문 글꼴을 쓴다. */}
+            <p className="mt-2 text-body-sm break-words text-n-400">
+              {txHashNotice(result.chainId)}
+            </p>
+          </>
         )}
       </div>
 

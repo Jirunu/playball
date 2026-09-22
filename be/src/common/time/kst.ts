@@ -96,3 +96,47 @@ export function kstDayStart(now: Date): Date {
 export function kstNextDayStart(now: Date): Date {
   return new Date(kstDayStart(now).getTime() + DAY_MS);
 }
+
+// ─────────────────────────────────────────────────────────────
+// 주의 경계 — 주간 랭킹이 쓴다 (S15P21A503-795)
+// ─────────────────────────────────────────────────────────────
+
+const WEEK_MS = 7 * DAY_MS;
+
+/**
+ * `now` 가 속한 KST 달력주가 시작된 순간. **한 주는 월요일에 시작한다.**
+ *
+ * 하루 경계와 같은 규칙으로 절대 시각을 돌려준다 — `2026-09-14 00:00 KST`(월)는
+ * `2026-09-13T15:00:00.000Z` 다. `settledAt >= ?` 에 그대로 넣을 수 있다.
+ *
+ * 🔴 **`getUTCDay()` 를 그대로 빼면 일요일에 틀린다.** 그 함수는 일요일에 `0` 을 주므로
+ * `dayStart − day × DAY` 로 쓰면 일요일에 아무것도 빼지 않아 **그날이 주의 시작**이 된다.
+ * 실제로는 주의 마지막 날이다. 그래서 월요일이 0 이 되도록 `(day + 6) % 7` 로 옮긴다 —
+ * 일요일은 6 이 되어 6일 전으로 간다.
+ *
+ * 요일 판정을 `kstDayStart` 의 결과 위에서 하는 것도 의도다. 원본 시각에서 바로 읽으면
+ * 그 시각의 UTC 요일이 나와 KST 자정~09:00 구간이 전날 요일로 잡힌다.
+ *
+ * @param now 기준 시각
+ * @returns 그 시각이 속한 KST 달력주의 월요일 00:00
+ */
+export function kstWeekStart(now: Date): Date {
+  const dayStart = kstDayStart(now);
+  const kstWeekday = new Date(dayStart.getTime() + KST_OFFSET_MS).getUTCDay();
+  const daysSinceMonday = (kstWeekday + 6) % 7;
+
+  return new Date(dayStart.getTime() - daysSinceMonday * DAY_MS);
+}
+
+/**
+ * `now` 가 속한 KST 달력주의 **다음** 시작 — 주간 집계의 상한이다.
+ *
+ * 상한을 `now` 가 아니라 주의 끝으로 잡는 이유는 계획서 §3-2 에 있다. `settledAt` 은
+ * 미래일 수 없어 결과가 같지만, 경계가 고정돼야 응답의 `periodEnd` 가 거짓말을 하지 않는다.
+ *
+ * @param now 기준 시각
+ * @returns 다음 KST 월요일 00:00
+ */
+export function kstNextWeekStart(now: Date): Date {
+  return new Date(kstWeekStart(now).getTime() + WEEK_MS);
+}

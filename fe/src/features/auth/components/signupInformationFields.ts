@@ -39,12 +39,15 @@ export type SignupInformationField = {
   autoComplete: string
   maxLength?: number
   /**
-   * 고르는 칸으로 그린다. 없으면 입력창이다 (S15P21A503-725).
+   * 칸의 종류. 없으면 입력창이다 (S15P21A503-725).
+   *
+   * - `select` — 목록 중 하나를 고른다 (응원 구단)
+   * - `email` — 앞부분과 도메인을 나눠 받는 한 줄 (S15P21A503-807)
    *
    * 필드 목록에 종류를 더한 이유는 **라벨·설명·오류·폭 규칙을 한 자리에 유지**하기
    * 위해서다. 구단 칸만 따로 그리면 같은 마크업이 두 벌이 되고 한쪽만 고쳐진다.
    */
-  control?: 'select'
+  control?: 'select' | 'email'
   /** `control: 'select'` 일 때 쓴다. 첫 항목이 미선택이다. */
   options?: readonly { value: string; label: string }[]
   /**
@@ -86,6 +89,38 @@ export const NICKNAME_MAX_LENGTH = 8
  */
 export const LOGIN_ID_MIN_LENGTH = 4
 export const LOGIN_ID_MAX_LENGTH = 20
+
+/**
+ * 이메일 최대 길이 (S15P21A503-807).
+ *
+ * 🔴 **이것은 도메인 제약이다** — 닉네임과 달리 화면 정책이 아니다. `schema.prisma:152` 가
+ * `VarChar(100)` 이고 가입·수정 DTO 도 `@MaxLength(100)` 이라, 넘기면 서버가 400 을 준다.
+ * 그래서 이 값은 **올릴 수 없다** — 올리려면 DB 컬럼부터 넓혀야 한다.
+ *
+ * 전에는 숫자 `100` 이 네 곳(가입 입력칸·그 설명·검증·내 정보 편집)에 흩어져 있었다.
+ * 한쪽만 바뀌는 날 화면과 검증이 어긋난다.
+ */
+export const EMAIL_MAX_LENGTH = 100
+
+/**
+ * 도메인 고르기 목록 (S15P21A503-807).
+ *
+ * ⚠️ **허용 목록이 아니다.** 여기 없는 도메인도 그대로 칠 수 있고 검증은 이 목록을 보지
+ * 않는다. 이 목록의 역할은 **가장 많이 쓰는 도메인을 타이핑에서 빼는 것**뿐이다 —
+ * 고르면 오타가 날 수 없다.
+ *
+ * 그래서 목록을 늘리고 줄이는 데 위험이 없다. 국내 가입 폼에서 흔한 순서로 둔다.
+ */
+export const COMMON_EMAIL_DOMAINS = [
+  'naver.com',
+  'gmail.com',
+  'daum.net',
+  'kakao.com',
+  'hanmail.net',
+  'nate.com',
+  'outlook.com',
+  'icloud.com',
+] as const
 
 export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
   {
@@ -152,12 +187,14 @@ export const SIGNUP_INFORMATION_FIELDS: readonly SignupInformationField[] = [
   {
     key: 'email',
     width: 'max-w-sm',
+    control: 'email',
     label: '이메일',
-    placeholder: 'example@email.com',
-    description: '100자 이내의 이메일 형식으로 입력해 주세요.',
+    // 앞부분 칸에만 붙는다. 도메인 칸은 자체 자리표시 문구를 쓴다.
+    placeholder: 'example',
+    description: `도메인은 직접 입력하거나 목록에서 고를 수 있어요. ${EMAIL_MAX_LENGTH}자 이내로 입력해 주세요.`,
     type: 'email',
     autoComplete: 'email',
-    maxLength: 100,
+    maxLength: EMAIL_MAX_LENGTH,
   },
   {
     key: 'phone',
@@ -214,6 +251,31 @@ export function formatPhoneNumber(value: string): string {
   if (digits.length <= 3) return digits
   if (digits.length <= 7) return `${digits.slice(0, 3)}-${digits.slice(3)}`
   return `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}`
+}
+
+/**
+ * 이메일을 앞부분과 도메인으로 가른다 (S15P21A503-807).
+ *
+ * **마지막 `@` 에서 가른다.** 앞부분에도 `@` 가 들어갈 수 있는 형식이라 첫 `@` 로 가르면
+ * 도메인이 잘린다.
+ *
+ * `@` 가 없으면 전부 앞부분이다 — 아직 도메인을 치기 전인 상태다.
+ */
+export function splitEmail(email: string): { localPart: string; domain: string } {
+  const at = email.lastIndexOf('@')
+  if (at < 0) return { localPart: email, domain: '' }
+  return { localPart: email.slice(0, at), domain: email.slice(at + 1) }
+}
+
+/**
+ * 가른 두 값을 다시 이메일 한 줄로 만든다 (S15P21A503-807).
+ *
+ * 🔴 **둘 다 비면 `''` 다.** `'@'` 를 돌려주면 아직 아무것도 안 친 사람에게 검증이
+ * "이메일을 입력해 주세요" 가 아니라 "형식이 틀렸다" 를 띄운다.
+ */
+export function joinEmail(localPart: string, domain: string): string {
+  if (!localPart && !domain) return ''
+  return `${localPart}@${domain}`
 }
 
 export function updateSignupInformation(

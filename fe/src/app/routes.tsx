@@ -17,6 +17,7 @@ import {
 } from '@/features/betting-events'
 import { MyBetsPage } from '@/features/bets'
 import { ClaimPage } from '@/features/claims'
+import { MyNftCardPage, NftDecidePage, NftUploadPage } from '@/features/nft-cards'
 import { ChargeConfirmPage, ChargePage, ChargeResultPage } from '@/features/point-charge'
 import { WithdrawConfirmPage, WithdrawPage } from '@/features/point-withdrawal'
 import {
@@ -27,6 +28,7 @@ import {
   RaffleListPage,
   RaffleResultPage,
 } from '@/features/raffle-events'
+import { RankingsPage } from '@/features/rankings'
 
 export default function AppRoutes() {
   return (
@@ -51,6 +53,7 @@ export default function AppRoutes() {
       />
       <Route path={ROUTE_PATHS.events} element={<PublicEventList />} />
       <Route path={ROUTE_PATHS.eventDetail} element={<PublicEventDetail />} />
+      <Route path={ROUTE_PATHS.rankings} element={<RankingsPage />} />
       {/* 가드를 씌우지 않는다 — 이 슬라이스의 조건이 "비로그인도 200" 이다. */}
       <Route path={ROUTE_PATHS.raffles} element={<RaffleListPage />} />
       {/* 상세도 조회라 가드가 없다 — 비로그인도 200 이다. */}
@@ -112,6 +115,35 @@ export default function AppRoutes() {
         element={
           <AuthRouteGuard>
             <ChargeResultPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/*
+        카드 발행·조회는 지갑 주소에 묶이는 동작이라 비로그인이 들어올 자리가 없다.
+        `/card` 가 이 흐름의 입구다 — 발행 전이면 만들러 가는 길을 낸다.
+      */}
+      <Route
+        path={ROUTE_PATHS.card}
+        element={
+          <AuthRouteGuard>
+            <MyNftCardPage />
+          </AuthRouteGuard>
+        }
+      />
+      <Route
+        path={ROUTE_PATHS.cardNew}
+        element={
+          <AuthRouteGuard>
+            <NftUploadPage />
+          </AuthRouteGuard>
+        }
+      />
+      {/* 결정 화면은 지갑 서명까지 간다. 업로드와 같은 가드를 씌운다. */}
+      <Route
+        path={ROUTE_PATHS.cardDecide}
+        element={
+          <AuthRouteGuard>
+            <NftDecidePage />
           </AuthRouteGuard>
         }
       />

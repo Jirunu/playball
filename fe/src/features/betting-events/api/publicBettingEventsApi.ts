@@ -167,6 +167,14 @@ function parseBettingEvent(value: unknown): BettingEvent {
   if (typeof value.participantCount === 'number') event.participantCount = value.participantCount
 
   /*
+    댓글 수 (S15P21A503-809). **참여 인원과 같은 이유로 있으면 받는다.**
+
+    관리자 목록 응답에는 이 칸이 없고, 이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지
+    않는다. 없으면 카드가 그 조각만 안 그린다.
+  */
+  if (typeof value.commentCount === 'number') event.commentCount = value.commentCount
+
+  /*
     내 참여 여부 (S15P21A503-579). **`null` 도 받는다** — 비로그인이라는 뜻이고 `false`
     와 다르다.
 
@@ -176,6 +184,21 @@ function parseBettingEvent(value: unknown): BettingEvent {
   */
   if (typeof value.myBetPlaced === 'boolean' || value.myBetPlaced === null) {
     event.myBetPlaced = value.myBetPlaced
+  }
+
+  /*
+    승리 선택지 (S15P21A503-823). **`null` 도 받는다** — 정산 전·취소라는 뜻이고, 칸이
+    아예 없는 것(관리자 목록 응답)과 구분되지는 않지만 화면 판정이 둘을 같게 다룬다.
+
+    🔴 **`options` 안의 번호인지 여기서 보지 않는다.** 무승부는 어떤 선택지도 아닌 예약
+    번호(`NO_WINNER_OPTION_INDEX`)로 오는 정상값이라, 여기서 걸러 내면 목록이 통째로
+    죽거나 무승부만 조용히 사라진다. 번호의 뜻을 가르는 일은
+    `lib/settlementResult.ts` 가 한다 — 파서는 **형식만** 본다.
+
+    형식이 아니면 조용히 버린다. 다른 선택 필드와 같은 이유다 (바로 위 주석).
+  */
+  if (typeof value.winningOptionIndex === 'number' || value.winningOptionIndex === null) {
+    event.winningOptionIndex = value.winningOptionIndex
   }
 
   return event

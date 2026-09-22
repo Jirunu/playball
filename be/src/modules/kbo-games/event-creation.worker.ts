@@ -171,7 +171,6 @@ export class EventCreationWorker {
   private async createOne(
     game: {
       id: bigint;
-      gameDate: Date;
       startsAt: Date;
       awayTeam: string;
       homeTeam: string;
@@ -198,8 +197,13 @@ export class EventCreationWorker {
       // 돌려준다 — 즉 AI 가 불통이어도 여기서 던지지 않고 이벤트 생성이 이어진다. 그게
       // 맞는 동작이다. 정보가 비는 것보다 **베팅 자체가 안 열리는 쪽이 나쁘고**, 여기서
       // 멈추면 다음 틱에 다시 시도하다 마감(시작 30분 전)을 넘겨 영영 안 만들어진다.
+      //
+      // **`storeEmpty` 를 켜는 유일한 자리다** (S15P21A503-549). 정오 잡은 최근 전적이
+      // 양 팀 다 비면 저장을 미루고 다음 회차를 노리는데, 여기는 그 "다음 회차" 가
+      // 없다 — 이벤트가 생기면 두 워커 모두 이 경기를 다시 보지 않는다. 여기서 막으면
+      // 최근 전적 두 칸을 아끼려다 순위·상대 전적·뉴스·선발까지 통째로 잃는다.
       if (game.aiContents.length === 0) {
-        await this.pregame.collectOne(game);
+        await this.pregame.collectOne(game, { storeEmpty: true });
       }
 
       await this.prisma.pendingEventMetadata.create({
@@ -301,23 +305,17 @@ export class EventCreationWorker {
 }
 
 /**
- * 이벤트 제목을 만든다 — `M/D {원정} vs {홈}`.
+ * 이벤트 제목을 만든다 — `{원정} vs {홈}`.
  *
  * 🔴 **`metadataHash` 대상이라 생성 후 수정할 수 없다**(상태머신 규칙 6). 형식을 바꾸면
  * 그 뒤 경기부터 다른 해시가 나오고, 이미 만들어진 이벤트의 제목은 고칠 방법이 없다.
  *
- * `gameDate` 는 KST 달력 `DATE` 라 UTC 자정으로 저장된다 — 그래서 `getUTC*` 로 읽어야
- * 시간대 보정 없이 그 날짜가 나온다. `startsAt` 을 쓰면 UTC 변환에서 날짜가 하루 밀린다.
+ * **날짜를 넣지 않는다** (S15P21A503-751). 예전에는 `M/D` 로 시작했는데, 화면이
+ * 제목 아래에 경기 일시를 따로 찍어 같은 날짜가 두 번 나왔다. 그전에 만들어진 이벤트는
+ * 위 규칙대로 `M/D ...` 로 남는다 — 두 형식의 공존을 감수한 결정이다 (ADR-0013).
  *
  * 팀명은 스크래퍼 값 그대로 쓴다. BE 는 형식을 바꾸지 않는다 (`kbo_games` 머리말).
  */
-function buildTitle(game: {
-  gameDate: Date;
-  awayTeam: string;
-  homeTeam: string;
-}): string {
-  const month = game.gameDate.getUTCMonth() + 1;
-  const day = game.gameDate.getUTCDate();
-
-  return `${month}/${day} ${game.awayTeam} vs ${game.homeTeam}`;
+function buildTitle(game: { awayTeam: string; homeTeam: string }): string {
+  return `${game.awayTeam} vs ${game.homeTeam}`;
 }

@@ -43,7 +43,7 @@ export async function getCurrentChainId(): Promise<number> {
 
   const chainId = parseChainId(raw)
   if (chainId === null) {
-    throw new WalletError(WALLET_ERROR_CODES.UNKNOWN, '연결된 네트워크를 읽지 못했습니다.')
+    throw new WalletError(WALLET_ERROR_CODES.UNKNOWN, '연결된 네트워크를 읽지 못했어요.')
   }
   return chainId
 }

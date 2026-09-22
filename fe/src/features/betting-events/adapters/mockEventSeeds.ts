@@ -15,6 +15,8 @@
  * 채로 남았고, 그래서 구단색이 목업에서만 칠해졌다 — 실서버에서 안 칠해지는 것을 로컬에서
  * 볼 방법이 없었다.
  */
+import { NO_WINNER_OPTION_INDEX } from '@app/shared'
+
 export type MockPastEvent = { id: string; home: string; away: string }
 
 /**
@@ -62,6 +64,44 @@ export const MOCK_PAST_EVENTS: MockPastEvent[] = [...MOCK_BRANCH_EVENTS, ...MOCK
 export const MOCK_CANCELLED_EVENT_ID = '52'
 
 /**
+ * 무승부로 끝난 경기 (S15P21A503-824).
+ *
+ * 🔴 **이 씨앗이 없으면 `255` 경로를 로컬에서 한 번도 볼 수 없다.** 서버는 무승부에
+ * `null` 이 아니라 예약 번호(`NO_WINNER_OPTION_INDEX`)를 번역 없이 싣는데
+ * (`betting-events-page.response.dto.ts`), 목업이 그 값을 한 번도 안 내보내면 화면이
+ * `255번 선택지 승리` 같은 것을 그리는지 **실서버에서만** 드러난다. 목업이 서버보다
+ * 좁으면 버그를 가린다는 것이 S15P21A503-659 의 교훈이다.
+ *
+ * 🔴 **`54` 를 고른 이유**는 다른 목업이 이 경기의 정산 결과를 주장하지 않는 **유일한
+ * 정산 이벤트**이기 때문이다 — `features/bets` 의 `54` 행은 거절된 베팅(정산 칸 없음)이고
+ * 수령 목업은 `54` 를 404 로 둔다. `51`~`18` 을 쓰면 참가 내역이 그 경기에 이미 배정한
+ * 적중/미적중과 어긋나고, 새 번호를 만들면 목업 세계가 하나 늘어난다.
+ *
+ * ⚠️ **`53` 이 아니다.** 참가·수령 목업은 `53` 을 무승부로 쓰지만, 이벤트 목업의 `53` 은
+ * `CANCELED` 오탈자 회귀 씨앗이고 사전 정보 목업이 그 번호를 *취소된 경기* 규칙 확인용으로
+ * 쓴다. 세 목업의 `53` 을 맞추는 일은 이 파일 밖(다른 feature)까지 건드려야 한다.
+ */
+export const MOCK_NO_WINNER_EVENT_ID = '54'
+
+/**
+ * 그 경기의 승리 선택지 번호. **정산된 경기에만 의미가 있다** (S15P21A503-824).
+ *
+ * 홀짝으로 가르는 이유는 **원정 승(`0`)과 홈 승(`1`)이 목록에 둘 다 나와야** 하기 때문이다 —
+ * 목록 카드는 이긴 쪽에 표시를 붙이므로 한쪽만 있으면 좌·우 배치를 눈으로 확인할 수 없다.
+ *
+ * ⚠️ **참가 내역·수령 목업은 자기 행에서 승자를 따로 만든다.** 그래서 목업 모드에서는 같은
+ * 경기의 적중 여부와 이 값이 어긋날 수 있다. 실서버에서는 둘 다 같은 응답 칸을 보므로
+ * 갈라지지 않는다. 맞추려면 그쪽 목업이 이 함수를 읽어야 하는데, 두 파일은 이 티켓의 범위
+ * 밖이다.
+ */
+export function mockWinningOptionIndex(eventId: string): number {
+  if (eventId === MOCK_NO_WINNER_EVENT_ID) return NO_WINNER_OPTION_INDEX
+
+  const id = Number(eventId)
+  return Number.isInteger(id) && id % 2 === 0 ? 0 : 1
+}
+
+/**
  * 진행 중 경기의 목업 풀. **선택지 순서대로** 쓴다 (S15P21A503-419 에서 이리로 옮겼다).
  *
  * 상세의 배당률(`publicBettingEventsAdapter`)과 예상 수령액(`mockBetsAdapter`)이 **같은
@@ -93,9 +133,53 @@ const DEFAULT_MOCK_POOL: [bigint, bigint] = [5_000n, 5_000n]
  */
 export const MOCK_OFFCHAIN_EVENT_ID = '58'
 
-/** 그 경기의 선택지별 풀. 모르는 번호는 기본값이다 — 목업에 없는 경기도 화면은 살아야 한다. */
+/**
+ * 시간이 지나면 풀이 조금씩 움직이는 경기 (S15P21A503-813).
+ *
+ * 🔴 **폴링이 값 변화를 그리는지 볼 유일한 방법이다.** 목업은 늘 같은 값을 주므로, 10초·30초
+ * 마다 다시 불러도 화면이 한 번도 안 움직인다 — *"변경됐을 때만 움직인다"* 가 지켜지는지
+ * 안 지켜지는지 구분할 수 없다.
+ *
+ * **두 건만 흔든다.** 나머지 고정값은 다른 화면(베팅 견적·참가 내역)이 기대는 값이라
+ * 움직이면 그쪽 판정이 흔들린다. 고른 둘은 **지금 베팅 중인 경기**라 실제로도 변하는 값이다.
+ *
+ * | 번호 | 무엇 |
+ * |---|---|
+ * | `57` | 양쪽에 베팅이 있는 보통 경기. 목록·상세 모두에 뜬다 |
+ * | `59` | 관리자가 만든 이벤트(기본 풀). 목록 맨 위의 `HOT` 카드다 |
+ *
+ * ⚠️ **참여 없음(`56`)은 건드리지 않는다.** `[0n, 0n]` 은 "아직 참여가 없어요" 화면을
+ * 재현하려고 둔 값이라, 흔들면 그 분기를 영영 못 본다.
+ */
+const DRIFTING_EVENT_IDS = new Set(['57', '59'])
+
+/** 값이 바뀌는 주기(ms). 목록 폴링(30초)보다 짧아야 눈에 띈다. */
+const DRIFT_PERIOD_MS = 20_000
+
+/** 한 칸이 한 번에 움직이는 폭. 전체 풀 대비 눈에 보일 만큼이되 비율이 뒤집히지는 않는다. */
+const DRIFT_STEP = 500n
+
+/** 어느 칸도 이 아래로는 안 내려간다. 0 이 되면 `oneSided` 분기로 빠져 그림이 통째로 바뀐다. */
+const DRIFT_FLOOR = 1_000n
+
+/**
+ * 그 경기의 선택지별 풀. 모르는 번호는 기본값이다 — 목업에 없는 경기도 화면은 살아야 한다.
+ *
+ * {@link DRIFTING_EVENT_IDS} 에 든 번호만 시간에 따라 조금씩 움직인다. 같은 20초 구간
+ * 안에서는 **몇 번을 불러도 같은 값**이라, 목록과 상세가 서로 다른 숫자를 말하지 않는다.
+ */
 export function readMockEventPools(eventId: string): [bigint, bigint] {
-  return MOCK_EVENT_POOLS[eventId] ?? DEFAULT_MOCK_POOL
+  const base = MOCK_EVENT_POOLS[eventId] ?? DEFAULT_MOCK_POOL
+  if (!DRIFTING_EVENT_IDS.has(eventId)) return base
+
+  // `-5` ~ `+5` 를 오가는 톱니. 번호를 섞어 두 경기가 같은 박자로 움직이지 않게 한다.
+  const tick = Math.floor(Date.now() / DRIFT_PERIOD_MS) + Number(eventId)
+  const wobble = BigInt(((tick % 11) + 11) % 11) - 5n
+
+  const first = base[0] + wobble * DRIFT_STEP
+  const second = base[1] - wobble * DRIFT_STEP
+
+  return [first < DRIFT_FLOOR ? DRIFT_FLOOR : first, second < DRIFT_FLOOR ? DRIFT_FLOOR : second]
 }
 
 /** 수수료 5%. 배당률은 수수료를 뺀 풀을 나눈다. */
@@ -190,6 +274,25 @@ export function mockVenue(homeTeam: string): string | undefined {
  * `전체 10,000 P` 와 `참여 1,792명` 이 같이 뜨면 1인당 5 P 를 건 셈이 되어 서로 모순된다.
  * 1인당 평균 1,000 P 를 걸었다고 보고 나눈다.
  */
+/**
+ * 댓글 수 (S15P21A503-810). **서버에 없어 목업이 만든다.**
+ *
+ * 🔴 **댓글 목업(`features/event-comments`)을 건너다보지 않는다.** feature 경계를 넘는
+ * 의존이고, 그쪽은 어댑터 인스턴스 안에 댓글을 들고 있어 목록 조회 시점에 꺼낼 방법도
+ * 없다. 번호에서 만든다 — `mockParticipantCount` 가 풀에서 뽑는 것과 같은 방식이다.
+ *
+ * ⚠️ **그래서 카드의 수와 댓글창을 열었을 때의 개수가 목업에서는 안 맞는다** (2026-09-21
+ * 확인하고 그대로 두기로 했다). 댓글 목업은 몇 초마다 남의 댓글을 붙이므로 애초에 맞출 수
+ * 없다. 실서버에서는 둘 다 `deletedAt IS NULL` 기준이라 갈라지지 않는다.
+ *
+ * `% 7` 이라 **0 이 나오는 번호가 있다** — `댓글 0개` 가 어떻게 보이는지 볼 자리가 없으면
+ * 그 분기를 영영 확인하지 못한다.
+ */
+export function mockCommentCount(eventId: string): number {
+  const id = Number(eventId)
+  return Number.isInteger(id) ? Math.abs(id) % 7 : 0
+}
+
 export function mockParticipantCount(eventId: string): number {
   const pools = readMockEventPools(eventId)
   const totalPool = pools[0] + pools[1]

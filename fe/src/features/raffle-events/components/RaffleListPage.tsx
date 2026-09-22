@@ -59,7 +59,7 @@ export default function RaffleListPage() {
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(toErrorView(cause, '응모 이벤트 목록을 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '응모 이벤트 목록을 불러오지 못했어요.'))
       })
     return () => controller.abort()
   }, [retryCount])
@@ -127,11 +127,6 @@ export default function RaffleListPage() {
         {error && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6 text-center">
             <p className="text-body-sm text-failed">{error.message}</p>
-            {error.requestId === undefined ? null : (
-              <p className="mt-1 break-all text-body-sm text-failed">
-                오류 번호: {error.requestId}
-              </p>
-            )}
             <button
               type="button"
               onClick={() => {
@@ -148,11 +143,9 @@ export default function RaffleListPage() {
         {result?.items.length === 0 && (
           <div className="rounded-lg border border-dashed border-n-400 bg-n-0 py-12 text-center">
             <p className="text-body-sm font-medium text-n-500">
-              현재 열려 있는 응모 이벤트가 없습니다.
+              현재 열려 있는 응모 이벤트가 없어요.
             </p>
-            <p className="mt-1 text-body-sm text-n-400">
-              새로운 이벤트가 열리면 이곳에 표시됩니다.
-            </p>
+            <p className="mt-1 text-body-sm text-n-400">새로운 이벤트가 열리면 이곳에 표시돼요.</p>
           </div>
         )}
         {result && result.items.length > 0 && (

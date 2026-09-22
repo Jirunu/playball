@@ -15,6 +15,8 @@
 | `finality` | `chain/finality.port.ts` | 읽기 | `mock` · `rpc` | 관측한 블록의 최종 확정 판정 (확인 수 + 해시 대조) |
 | `ai` | `ai/ai.port.ts` | 읽기 | `http` · `fallback` | 경기 사전 정보 조회 · 질의응답 (AI 서버 `GET /api/pregame` · `POST /qna`) |
 | `kbo-relay` | `kbo/kbo-relay.port.ts` | 읽기 | `naver` | KBO 실시간 중계 조회 (네이버 스포츠 비공식 API) |
+| `gpu` | `gpu/gpu.port.ts` | **쓰기** | `http` · `mock` | NFT 카드 이미지 생성 요청 (외부 GPU 서버) |
+| `pinata` | `pinata/pinata.port.ts` | **쓰기** | `http` · `mock` | NFT 이미지 IPFS 핀·해제 (`docs/pinata_integration.md`) |
 | `noti` | 없음 | — | — | 부를 쪽이 생기면 만든다 |
 
 **부를 쪽이 없는 포트는 만들지 않는다.** 규칙 4 를 라이브러리뿐 아니라 포트에도 적용한다.
@@ -251,8 +253,9 @@ interface ChainTxReceipt {
 `CHAIN_ADAPTER` 를 `chain`, `admin-tx`, `relayer-tx` 세 포트가 **공유한다.** 전용 스위치를 두면 "목으로 읽고 실체인에 쓴다"는
 말이 안 되는 조합이 설정만으로 만들어진다.
 
-`CHAIN_ADAPTER=rpc` 면 `CHAIN_MARKET_ADDRESS`, `CHAIN_ADMIN_PRIVATE_KEY`, `CHAIN_RELAYER_PRIVATE_KEY` 가 필수다(env 검증이 강제).
-`mock` 이면 셋 다 없어도 뜨므로, 커밋되는 `.env.test` 에 비밀값을 넣지 않아도 된다.
+`CHAIN_ADAPTER=rpc` 면 `CHAIN_MARKET_ADDRESS`, `CHAIN_POINT_TOKEN_ADDRESS`, `CHAIN_PLAYER_CARD_ADDRESS`(S15P21A503-761 이 필수로 만들고 -756 이 감시 주소로 쓰며 -757 이 그 주소의 `CardMinted` 를 읽는다),
+`CHAIN_ADMIN_PRIVATE_KEY`, `CHAIN_RELAYER_PRIVATE_KEY` 가 필수다(env 검증이 강제).
+`mock` 이면 전부 없어도 뜨므로, 커밋되는 `.env.test` 에 비밀값을 넣지 않아도 된다.
 
 > ⚠️ 목 어댑터는 **호출 기록기**다. `eventId` 를 배정하거나 이벤트를 방출하지 않는다.
 > 인덱서용 이벤트 픽스처는 `packages/test-vectors` 에 공용으로 정의되어 있다.

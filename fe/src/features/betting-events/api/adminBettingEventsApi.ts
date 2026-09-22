@@ -179,7 +179,14 @@ function parseBettingEvent(value: unknown): BettingEvent {
     typeof value.displayClosesAt !== 'string' ||
     typeof value.minBet !== 'string' ||
     typeof value.maxBet !== 'string' ||
-    typeof value.createdAt !== 'string'
+    typeof value.createdAt !== 'string' ||
+    /*
+      🔴 **필수로 검사한다** (S15P21A503-806). 「결과 확정」 버튼이 이 칸으로 열리는데,
+      없으면 `canSettleBettingEvent` 가 목업용 폴백(`status === 'CLOSED'`)으로 조용히
+      떨어진다 — 그 규칙이 바로 이 티켓이 고친 버그다. 서버가 칸을 빼먹으면 화면이 옛
+      동작으로 되돌아가는 대신 여기서 터져야 한다.
+    */
+    typeof value.settleable !== 'boolean'
   ) {
     throw new TypeError('이벤트 응답 형식이 올바르지 않습니다.')
   }
@@ -203,6 +210,7 @@ function parseBettingEvent(value: unknown): BettingEvent {
     minBet: value.minBet,
     maxBet: value.maxBet,
     createdAt: value.createdAt,
+    settleable: value.settleable,
   }
 }
 

@@ -124,11 +124,6 @@ export default function RaffleDetailPage() {
       {state.kind === 'error' && (
         <div className={`${CARD} text-center`}>
           <p className="break-words text-body-sm text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 break-all text-body-sm text-failed">
-              오류 번호: {state.error.requestId}
-            </p>
-          )}
           <Link className={`${SECONDARY_ACTION} mt-4`} to={ROUTE_PATHS.raffles}>
             응모 목록으로
           </Link>

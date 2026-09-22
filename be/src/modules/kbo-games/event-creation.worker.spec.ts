@@ -104,7 +104,7 @@ function game(
 /** 그 경기로 워커가 계산할 해시. 실패를 지목하거나 전송 내용을 대조하는 데 쓴다. */
 function hashOf(g: ReturnType<typeof game>): string {
   return computeMetadataHash({
-    title: `9/11 ${g.awayTeam} vs ${g.homeTeam}`,
+    title: `${g.awayTeam} vs ${g.homeTeam}`,
     description: null,
     labels: [g.awayTeam, g.homeTeam],
     startsAt: STARTS_AT,
@@ -243,8 +243,8 @@ describe('EventCreationWorker', () => {
       await worker.runOnce(NOW);
 
       const data = dataOf(createPending);
-      // gameDate(KST 달력)에서 뽑는다. startsAt 을 쓰면 UTC 변환에서 날짜가 밀린다.
-      expect(data.title).toBe('9/11 두산 vs LG');
+      // 날짜를 넣지 않는다 (S15P21A503-751). 화면이 경기 일시를 따로 찍는다.
+      expect(data.title).toBe('두산 vs LG');
       // 배열 순서가 곧 optionIndex. 원정이 0 번이다.
       expect(data.labels).toBe(JSON.stringify(['두산', 'LG']));
       expect(data.category).toBe('KBO');
@@ -314,8 +314,12 @@ describe('EventCreationWorker', () => {
 
       // 수집은 경기당 한 번뿐이다. 이벤트만 먼저 만들면 그 경기는 영영 못 받는다.
       expect(order).toEqual(['collect', 'pending']);
+      // ⚠️ `storeEmpty` 가 조용히 빠지면 여기가 유일하게 잡는 자리다 (S15P21A503-549).
+      // 이 경로에는 다음 회차가 없어서, 최근 전적이 비었다고 저장을 막으면 그 경기는
+      // 사전 정보가 통째로 0 이 된다.
       expect(collectOne).toHaveBeenCalledWith(
         expect.objectContaining({ id: 5n, awayTeam: '두산', homeTeam: 'LG' }),
+        { storeEmpty: true },
       );
     });
 

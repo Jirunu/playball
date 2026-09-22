@@ -10,9 +10,13 @@
 - **갱신** 2026-09-16 — **회수 대상에 무승부를 더했다.** 무승부는 양쪽이 다 틀린 정산이라
   판돈 전체가 회수 대상이 된다. 예약 번호 `_NO_WINNER`(255)로 표현하며 **ABI 는 늘지
   않았다** — §결정 5. 회수 여부·수령자·`_sweepable` 산정 기준은 바뀌지 않았다
+- **갱신** 2026-09-17 — **재배포를 기다리는 변경이 하나 더 생겼다.** S15P21A503-707 이
+  `previewOddsMany` 를 소스에 넣었다([ADR-0017](./0017-odds-batch-read.md)). 이 ADR 의 결정은
+  바뀌지 않는다 — **606 이 정할 재배포가 이제 둘을 함께 태운다**는 사실만 더해진다
 - **관련** [S15P21A503-557](https://ssafy.atlassian.net/browse/S15P21A503-557) ·
   [S15P21A503-543](https://ssafy.atlassian.net/browse/S15P21A503-543)(감사) ·
   [S15P21A503-606](https://ssafy.atlassian.net/browse/S15P21A503-606)(재배포 절차) ·
+  [ADR-0017](./0017-odds-batch-read.md)(같은 재배포를 기다리는 결정) ·
   [`PredictionMarket.sol`](../../contracts/contracts/PredictionMarket.sol) ·
   [ADR-0005](./0005-closed-point-token.md) §6·§9
 - **채우는 것** [ADR-0005](./0005-closed-point-token.md) §6 이 결정 항목으로 세우고 §9
@@ -234,11 +238,12 @@ POST :id/settlement { "winningOptionIndex": 255 }  → 무승부
   재배포해야 하고 모든 사용자 잔액이 0 에서 시작한다.** 이 대가를 어떻게 처리할지는
   [S15P21A503-606](https://ssafy.atlassian.net/browse/S15P21A503-606) 이 정한다 —
   **이 ADR 은 그 판단을 대신하지 않는다**
-- 🔴 **그래서 구현된 지금, 소스와 Amoy 배포분이 갈라져 있다.** `deployments/80002.json` 의
-  ABI 에는 `sweepRake` 가 없고, `-564` 가 세운 드리프트 검사(`test/deployments.ts`)가 그 사실을
-  **실패로 보고한다.** 이것은 버그가 아니라 **"배포된 컨트랙트는 아직 옛것" 이라는 사실의
-  정확한 신호**다. 606 이 재배포를 결정하고 실행할 때까지 남는다. 로컬(31337)은 재배포로
-  이미 맞췄다
+- ✅ **2026-09-18 해소.** [S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704)
+  가 Amoy 를 dev·prod 로 나눠 재배포하면서 소스와 배포분이 다시 맞았다. 산출물은
+  `deployments/80002.dev.json` · `80002.prod.json` 이고, 드리프트 검사의 `ACCEPTED_DRIFT` 는
+  비었다.
+  > 그 전까지는 `deployments/80002.json` 의 ABI 에 `sweepRake` 가 없어 검사가 **실패로
+  > 보고**했다. 버그가 아니라 *"배포된 컨트랙트는 아직 옛것"* 이라는 정확한 신호였다.
 - **관리자 키 하나가 회수를 개시할 수 있다.** 민터 키와 같은 계정이다(ADR-0005 근거 4).
   다만 그 키는 이미 `settle` 로 정산 결과를 확정할 수 있으므로 **새로 생기는 위험이 아니다.**
   그리고 **돈이 가는 곳은 관리자 지갑이 아니라 3번 지갑**이다 — 관리자 키가 새도 공격자가
@@ -291,9 +296,11 @@ CHAIN_TREASURY_ADDRESS=0x7aa17Db2361C1523276aFb80De6c432F022dF45e
 
 ## 이 결정이 뒤집히는 조건
 
-- **재배포를 영원히 하지 않기로 하면** 이 결정은 실행되지 않는다. `sweepRake` 는 `.sol` 변경이고
+- ~~**재배포를 영원히 하지 않기로 하면** 이 결정은 실행되지 않는다. `sweepRake` 는 `.sol` 변경이고
   `.sol` 변경은 재배포다. 606 이 *"재배포하지 않는다"* 로 끝나면 이 ADR 은 **집행되지 못한 채**
-  남는다 — 그때는 이 문서의 상태를 갱신한다
+  남는다 — 그때는 이 문서의 상태를 갱신한다~~ →
+  **해소됐다 (606, 2026-09-18).** [ADR-0018](./0018-redeploy-full-reset.md) 이 *"재배포한다 —
+  전면 초기화로"* 를 확정했다. 이 결정은 그 배포와 함께 집행된다
 - **2단계(ETH 담보)로 전환하면** 회수의 의미가 "포인트 회수" 에서 "ETH 수익 실현" 으로 바뀐다.
   ADR-0005 §5 가 예고한 대로 새 ADR 을 쓰면서 이 결정의 근거를 다시 쓴다
 - **수수료율 5% 가 바뀌면** `_sweepable` 산정 자체는 그대로다 — `_rake` 의 반환값을 누적할 뿐이라
@@ -315,5 +322,5 @@ CHAIN_TREASURY_ADDRESS=0x7aa17Db2361C1523276aFb80De6c432F022dF45e
 | `contracts/abi/PredictionMarket.json` | `export-abi` 재실행 | ✅ `-557` |
 | `contracts/deployments/31337.json` | 로컬 재배포로 갱신 | ✅ `-557` |
 | `be/.env.example` · `env.schema.ts` | `CHAIN_TREASURY_ADDRESS`(주소, optional) | ✅ `-557` |
-| **`contracts/deployments/80002.json`** | **Amoy 재배포로 갱신** | ⛔ **`-606` 대기** |
+| `contracts/deployments/80002.{dev,prod}.json` | Amoy 재배포로 갱신 | ✅ **`-704`** (2026-09-18) |
 | 재배포 절차 · 잔액 이전 | `retire()` · `migrateMarket()` · 운영 순서 | [S15P21A503-606](https://ssafy.atlassian.net/browse/S15P21A503-606) |

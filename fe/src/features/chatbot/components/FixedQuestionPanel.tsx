@@ -7,7 +7,10 @@ import {
   greetingFor,
   MYBALL_NAME,
   NO_QUESTIONS_NOTICE,
+  type ChatbotMode,
 } from '@/features/chatbot/lib/copy'
+import { chatbotLinkKey, chatbotLinkPath } from '@/features/chatbot/lib/linkPath'
+import type { ChatbotLink } from '@/features/chatbot/model/types'
 
 /**
  * 경기 상세 **밖**의 마이볼 창 (S15P21A503-681).
@@ -38,10 +41,21 @@ import {
  */
 export default function FixedQuestionPanel({
   session,
+  mode,
   onClose,
   titleId,
 }: {
   session: FixedQuestionsSession
+  /**
+   * 인사말을 가른다 (S15P21A503-799).
+   *
+   * 🔴 **박아 두지 않는다.** 전에는 `greetingFor({ onEventDetail: false })` 였는데, 이 창이
+   * **경기 상세에서도 열리게 되면서**(붙은 경기가 없는 이벤트) 그대로 두면 상세를 보고 있는
+   * 사람에게 *"경기 기록은 경기 상세에서 물어볼 수 있어요"* 라고 말한다 — 이미 거기 있다.
+   *
+   * 판정은 `ChatbotDock` 이 이미 했다. 패널이 다시 하지 않는다.
+   */
+  mode: Extract<ChatbotMode, 'noGame' | 'fixed'>
   onClose: () => void
   titleId: string
 }) {
@@ -87,13 +101,19 @@ export default function FixedQuestionPanel({
     답변이 그대로 떠 있어, 눌린 것인지 아닌지가 화면에서 드러나지 않는다. 답변은 세션에
     남아 있어 다시 열면 그대로다.
   */
-  const goTo = (to: string) => {
-    navigate(to)
+  const goTo = (link: ChatbotLink) => {
+    navigate(chatbotLinkPath(link))
     onClose()
   }
 
   return (
     <div className="flex max-h-[70vh] w-[344px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-n-0 shadow-overlay">
+      {/*
+        🔴 **네이비인 것은 안 고친 것이 아니라 고른 것이다** (S15P21A503-778). 경기 상세의
+        `ChatPanel` 이 `bg-lime` 이고 이 창이 기본색을 지킨다 — 두 창은 한 번에 하나만 열려서
+        **기억으로** 구분되어야 하는데, 더 자주 열리는 쪽(경기 상세를 뺀 모든 화면)이 기본색을
+        갖는 편이 맞다. **두 헤더를 "통일" 하지 않는다** — 다른 것이 이 티켓의 목적이다.
+      */}
       <header className="flex items-center gap-2 bg-navy px-4 py-3 text-n-0">
         <h2 className="text-h5" id={titleId}>
           {MYBALL_NAME}
@@ -136,7 +156,7 @@ export default function FixedQuestionPanel({
         <ul aria-live="polite" className="flex flex-col gap-3">
           {/* 인사는 목록의 첫 줄이다. 별도 블록으로 두면 스크린리더가 대화 밖으로 읽는다. */}
           <li className="max-w-[86%] self-start rounded-md rounded-bl-sm bg-n-50 px-3.5 py-2.5 text-body-sm whitespace-pre-line text-navy">
-            {greetingFor({ onEventDetail: false })}
+            {greetingFor(mode)}
           </li>
 
           {entries.map((entry) =>
@@ -165,9 +185,9 @@ export default function FixedQuestionPanel({
                     {entry.links.map((link) => (
                       <button
                         className="max-w-full truncate rounded-full border border-navy px-3 py-1 text-body-sm font-medium text-navy outline-none hover:bg-n-25 focus-visible:ring-3 focus-visible:ring-navy"
-                        key={`${link.to}|${link.label}`}
+                        key={chatbotLinkKey(link)}
                         onClick={() => {
-                          goTo(link.to)
+                          goTo(link)
                         }}
                         type="button"
                       >
@@ -199,10 +219,6 @@ export default function FixedQuestionPanel({
                   다시 시도
                 </button>
               ) : null}
-              {/* 문의할 때 쓸 번호. 서버가 준 경우에만 있다. */}
-              {answerError.requestId === undefined ? null : (
-                <p className="mt-1 text-n-400">오류 번호 {answerError.requestId}</p>
-              )}
             </li>
           ) : null}
         </ul>

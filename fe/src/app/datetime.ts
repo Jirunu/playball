@@ -48,6 +48,49 @@ export function formatDateTime(value: string | Date, invalidFallback = '확인 �
 }
 
 /**
+ * 초까지 보여주는 포맷터. `2026. 09. 18. 11:00:00` 꼴이다 (S15P21A503-791).
+ *
+ * **관리자 화면이 쓴다.** 한 이벤트에는 마감이 두 개다 — 온체인 마감(`closesAt`)과 화면
+ * 마감(`displayClosesAt` = `closesAt − CLOSE_MARGIN_SECONDS`). 그 간격이 로컬 15초 ·
+ * 운영 45초라 **분까지만 보여주면 두 값이 같아 보이거나 1분 차이로 읽힌다.**
+ * 관리자가 `11:00` 으로 만든 이벤트가 `10:59` 로 보이던 것이 그 때문이다.
+ *
+ * 24시간제다(`hourCycle: 'h23'`). 이 포맷터의 용도는 두 시각을 세로로 놓고 **눈으로 빼는**
+ * 것이라, `오전`/`오후` 가 앞에 붙으면 숫자 두 개가 멀어진다.
+ *
+ * `dateStyle`/`timeStyle` 대신 개별 옵션을 쓴다 — 바로 아래 `formatDeadline` 이 같은
+ * 방식이다. 한 파일 안에서 두 방식을 섞지 않는다.
+ */
+const KST_PRECISE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'Asia/Seoul',
+})
+
+/**
+ * 시각 한 개를 초까지. {@link formatDateTime} 과 같은 규칙으로 **읽을 수 없는 값에 화면을
+ * 죽이지 않는다.**
+ *
+ * `ko-KR` 이 `2026. 09. 18. 11:00:00` 로 내주므로 문자열을 다듬지 않는다 — 두 줄을 세로로
+ * 놓았을 때 자릿수가 이미 맞는다.
+ *
+ * @param value ISO 8601 문자열, 또는 이미 만들어 둔 `Date`
+ * @param invalidFallback 읽을 수 없을 때 대신 보여줄 문구
+ */
+export function formatDateTimeSeconds(
+  value: string | Date,
+  invalidFallback = '확인 필요',
+): string {
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? invalidFallback : KST_PRECISE_FORMATTER.format(date)
+}
+
+/**
  * 경기 일시를 짧게. `09.11(금) 18:30` 꼴이다 (S15P21A503-528).
  *
  * 목록 카드가 쓴다. 카드 한 장에 제목·배당·마감까지 들어가는데 `2026. 9. 11. 오후 6:30` 은
@@ -110,6 +153,26 @@ export function formatGameDateTime(value: string, invalidFallback = '확인 필�
     다듬는다 — 문자열을 손보는 것이라 로케일을 바꾸는 것이 아니다.
   */
   return KST_GAME_FORMATTER.format(date).replace(/\.\s*/g, '.').replace('.(', '(')
+}
+
+/**
+ * 지금이 **KST 기준 몇 년**인가. `2026` 같은 수를 돌려준다.
+ *
+ * 시즌 랭킹이 KST 달력 연도(1월 1일 ~ 현재)로 집계되기 때문에 필요하다 — 서버의
+ * `SEASON_START_MONTH_DAY` 가 `{ month: 1, day: 1 }` 이다
+ * (`be/src/modules/rankings/rankings.period.ts`).
+ *
+ * 🔴 **`new Date().getFullYear()` 를 쓰면 안 된다.** 그건 브라우저 로컬 연도라, 해가
+ * 바뀌는 몇 시간 동안 한국과 어긋난다 — 서버는 이미 2027 시즌을 세는데 화면은 `2026`
+ * 이라고 써 붙이게 된다. 타임존은 이 파일에서만 정한다는 규칙도 같은 이유다.
+ */
+const KST_YEAR_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  timeZone: 'Asia/Seoul',
+})
+
+export function kstYear(now: Date = new Date()): number {
+  return Number(KST_YEAR_FORMATTER.format(now))
 }
 
 /* ── 마감까지 남은 시간 ── */

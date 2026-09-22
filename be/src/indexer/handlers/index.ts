@@ -5,6 +5,7 @@
 
 import type { Prisma } from '../../generated/prisma/client';
 import { handleBetPlaced, handleBetRejected } from './bet';
+import { handleCardMinted } from './card-minted';
 import { handleClaimed, handleRefunded } from './claim';
 import { handleEventCreated } from './event-created';
 import { handleEventCancelled, handleEventSettled } from './settle';
@@ -28,6 +29,7 @@ export const HANDLERS: Record<string, ProjectionHandler | undefined> = {
   Refunded: handleRefunded,
   Withdrawn: handleWithdrawn,
   Transfer: handleTransfer,
+  CardMinted: handleCardMinted,
 };
 
 /**
@@ -62,6 +64,7 @@ export interface ResetSummary {
  * | `bets.claimedAt IS NULL` (claim) · `status` (bet) | `bets` | **증액 없음 + 사용자 데이터 영구 손실** |
  * | 기존 `mileage_grants` 행 (mileage) | `mileage_grants` | **이중·삼중 적립** |
  * | `point_transactions.status = REQUESTED` (withdraw) | `point_transactions` | 소비 반복 |
+ * | `nft_mints.tokenId IS NULL` (cardMinted) | `nft_mints` | **마일리지 차감·핀 기록 소실** (S15P21A503-757) |
  *
  * 두 경로 모두 **실제로 넣어 보고 확인했다.** `bets` 는 `handleBetPlaced` 가 행을 찾아서
  * 갱신만 하고(만들지 않는다) 지우면 `Claimed` 가 대상 0건으로 끝나 hardBalance 가 오르지

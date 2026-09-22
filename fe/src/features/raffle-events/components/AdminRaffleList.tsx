@@ -211,11 +211,6 @@ export default function AdminRaffleList() {
         {list.kind === 'error' && (
           <div className={`${CARD} text-center`}>
             <p className="break-words text-body-sm text-failed">{list.error.message}</p>
-            {list.error.requestId === undefined ? null : (
-              <p className="mt-1 break-all text-body-sm text-failed">
-                오류 번호: {list.error.requestId}
-              </p>
-            )}
           </div>
         )}
 
@@ -331,7 +326,16 @@ function EventRow({
     <article className={CARD}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="break-words text-h3 text-navy">{event.title}</h2>
+          {/*
+            🔴 **`break-keep wrap-anywhere` 는 한 벌이다** (S15P21A503-822, 근거는 -818).
+            `break-words`(= `overflow-wrap: break-word`)는 글자를 줄바꿈하지만 **min-content
+            계산에 반영되지 않아**, flex 자식의 최소 폭이 긴 덩어리 그대로 남아 부모를 민다.
+            min-content 를 줄이는 것은 `anywhere` 뿐이다. `break-keep` 은 한국어가 어절
+            중간에서 끊기지 않게 한다.
+
+            제목은 `AdminRaffleCreate` 에서 200자까지 들어온다 — 무공백이면 여기서 넘친다.
+          */}
+          <h2 className="break-keep wrap-anywhere text-h3 text-navy">{event.title}</h2>
           <p className="mt-1 text-body-sm text-n-400">
             상품 <span className="font-medium text-n-500">{event.prize.name}</span> · 당첨{' '}
             {event.prize.quantity}명 · 1엔트리 {formatMileage(event.entryPrice)} M
@@ -347,9 +351,6 @@ function EventRow({
       {failure !== null && (
         <div className={`${BANNER.failed} mt-4`} role="alert">
           <p className="break-words font-medium">{failure.message}</p>
-          {failure.requestId === undefined ? null : (
-            <p className="mt-1 break-all">오류 번호: {failure.requestId}</p>
-          )}
         </div>
       )}
 
@@ -403,7 +404,7 @@ function ConfirmDialog({
         <h3 className="text-h3 text-navy" id={`draw-confirm-${event.id}`}>
           추첨을 실행할까요?
         </h3>
-        <p className="mt-3 break-words text-body-sm text-n-500">{event.title}</p>
+        <p className="mt-3 break-keep wrap-anywhere text-body-sm text-n-500">{event.title}</p>
         <p className={`${BANNER.pending} mt-4`}>
           추첨은 되돌릴 수 없습니다. 실행하면 당첨자가 확정되고 다시 돌릴 수 없습니다.
         </p>

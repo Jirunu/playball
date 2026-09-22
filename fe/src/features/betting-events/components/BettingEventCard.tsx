@@ -1,9 +1,16 @@
 import { Link } from 'react-router'
-import { formatDateTime, formatGameDateTime, remainingTime } from '@/app/datetime'
+import {
+  formatDateTime,
+  formatDateTimeSeconds,
+  formatGameDateTime,
+  remainingTime,
+} from '@/app/datetime'
 import { eventDetailPath } from '@/app/routePaths'
+import { lerp, useValueTransition } from '@/features/betting-events/hooks/useValueTransition'
 import { STATUS_LABELS, STATUS_STYLES } from '@/features/betting-events/lib/eventStatus'
 import { formatOdds, formatPoolShare } from '@/features/betting-events/lib/odds'
 import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
+import { settlementResultOf } from '@/features/betting-events/lib/settlementResult'
 import { teamColorOf } from '@/features/betting-events/lib/teamColor'
 import type { BettingEvent, BettingEventOption } from '@/features/betting-events/model/types'
 
@@ -21,6 +28,26 @@ type BettingEventCardProps = {
    * 나오는 값이다. 카드는 받은 대로 그린다.
    */
   hot?: boolean
+  /**
+   * 마감 두 개(온체인 · 베팅)를 초 단위로 함께 적을지 (S15P21A503-791).
+   *
+   * 켜면 **마감 줄({@link timingLine})을 {@link CloseTimes} 두 줄로 갈음한다** — 베팅 마감까지
+   * 남은 시간과 마감 임박 표시가 같이 사라지고, 대신 두 마감이 초까지 적힌다. 관리자가 두
+   * 값의 간격을 읽어야 하는 자리다.
+   *
+   * 이 카드의 마감 줄({@link timingLine})은 `displayClosesAt` 하나만, 그것도 분까지만
+   * 보여준다. 두 값의 간격이 로컬 15초 · 운영 45초라 **관리자가 `11:00` 으로 만든 이벤트가
+   * 화면에서 `10:59` 로 읽힌다** — `Intl` 이 초를 버릴 때 내림하기 때문이다. 두 값을
+   * 나란히 적으면 1분 어긋난 것이 아니라 여유 구간이라는 것이 보인다.
+   *
+   * 🔴 **카드가 "관리자인지" 를 묻지 않는다.** `hot` 과 같은 규칙이다 — 판정은 부르는 쪽이
+   * 하고 카드는 받은 대로 그린다. 켜는 곳은 `AdminBettingEventCard` 하나뿐이고, 공개
+   * 목록(`PublicEventList`)은 넘기지 않아 **기본값이 꺼짐**이다.
+   *
+   * 사용자 화면에 온체인 마감을 노출하지 않는 것은 팀 결정이다 — 투명성 외에 이득이 없고,
+   * 마감이 둘로 보이면 **어디까지 걸 수 있는지**를 매번 판단하게 만든다.
+   */
+  showCloseTimes?: boolean
 }
 
 /**
@@ -235,7 +262,7 @@ function timingLine(event: BettingEvent, now: number): string {
     읽을 수 없는 시각에는 남은 시간을 꾸며 내지 않고 원본을 그대로 보여 준다.
   */
   if (left.kind === 'unreadable') return closedAtText
-  if (left.kind === 'closed') return '베팅 마감 시각이 지났습니다'
+  if (left.kind === 'closed') return '베팅 마감 시각이 지났어요'
 
   return `베팅 마감까지 ${left.duration}`
 }
@@ -293,6 +320,24 @@ const SHARE_CELL =
  * 지킨다.
  */
 function OptionSplit({ event }: { event: BettingEvent }) {
+  /*
+    지분이 바뀌면 **직전 값에서** 새 값으로 흐른다 (S15P21A503-813). 폴링이 30초마다 목록을
+    갈아끼우므로, 그냥 두면 바가 툭 바뀐다.
+
+    🔴 **훅을 조기 반환보다 먼저 부른다.** 아래 `first === undefined` 반환 뒤에 두면 선택지가
+    두 개가 아닌 이벤트에서 훅 개수가 달라져 리액트가 상태를 뒤섞는다.
+
+    🔴 **첫 진입에는 안 움직인다** — `initialFrom` 이 지금 값이다. 상세는 진입 연출이 있지만
+    (S15P21A503-653) 목록은 카드가 여덟 장이라, 들어갈 때마다 여덟 개가 한꺼번에 벌어지면
+    훑어보기를 방해한다. **값이 실제로 바뀐 폴링에서만** 움직인다.
+  */
+  const flowTarget = [event.options[0]?.poolShareBp ?? 0, event.options[1]?.poolShareBp ?? 0]
+  const { from: flowFrom, progress } = useValueTransition(
+    flowTarget,
+    flowTarget.join(':'),
+    flowTarget,
+  )
+
   const [first, second] = event.options
   if (first === undefined || second === undefined) return null
 
@@ -333,10 +378,45 @@ function OptionSplit({ event }: { event: BettingEvent }) {
   */
   const joinable = event.status === 'OPEN' && event.myBetPlaced !== true
 
+  /*
+    두 칸 사이의 구분선 색 (S15P21A503-812).
+
+    🔴 **구단색 45쌍 중 15쌍이 인접 대비 1.5 미만이다.** 롯데 vs 두산은 1.02 로 사실상 같은
+    색이라, 꽉 채운 두 칸이 한 덩어리로 읽힌다. 네이비 4구단과 빨강 3구단이 서로 뭉치는
+    색표의 성질이라 **색표를 고쳐서 풀 수 없다**(구단이 가진 색이다, ADR-0013).
+
+    🔴 **옅은 바에는 흰 선이 안 보인다.** 구단색을 모르는 칸은 `#E0E8F3` · `#EDF1F5` 라
+    그 위의 흰 선이 대비 1.1 이다. 그 바도 같은 문제를 갖고 있으므로 어두운 선으로 함께
+    고친다 (2026-09-20 결정).
+
+    **한쪽만 구단색인 섞인 바는 흰 선이다.** 진한 칸과 옅은 칸이라 경계가 이미 보인다.
+
+    판정을 칸 루프 밖에서 하는 이유: 고르는 것이 칸의 색이 아니라 **바 하나가 옅은 바인가**
+    라서다. 루프 안에서는 옆 칸을 모른다.
+  */
+  const dividerTone = [first, second].every(
+    (option) => teamColorOf(teamNameOf(option.label)) === undefined,
+  )
+    ? 'divide-n-300'
+    : 'divide-n-0'
+
   return (
     // 여백은 바깥 래퍼가 든다 (S15P21A503-579). 도장이 이 상자의 `overflow-hidden` 에
     // 잘리므로 도장은 래퍼에 붙고, 위로 내미는 만큼의 자리도 래퍼가 마련한다.
-    <div className="flex overflow-hidden rounded-md">
+    /*
+      🔴 **`divide-x` 는 마지막이 아닌 칸의 바깥쪽 테두리다** (S15P21A503-812). Tailwind 4 가
+      내는 규칙이 `:where(& > :not(:last-child))` 의 `border-inline-end-width` 라, 실제로
+      그려지는 것은 **첫 칸의 오른쪽 테두리**다 (2026-09-20 브라우저에서 확인).
+
+      🔴 **그래서 칸이 하나면 선이 저절로 안 그려진다.** 지분 0 인 칸이 빠지면
+      (`oneSided`, S15P21A503-712) 남은 칸이 곧 `:last-child` 라 규칙에 안 걸린다.
+
+      ⚠️ 인덱스로 판정했으면 틀렸다 — 첫 칸이 0% 인 판에서는 살아남는 칸의 `index` 가
+      `1` 이라 `index > 0` 조건이 **칸 하나짜리 바에 선을 그린다.**
+
+      폭은 `border-box` 라 2px 이 첫 칸 안쪽에서 빠진다. 바 전체 폭은 그대로 100% 다.
+    */
+    <div className={`flex divide-x-2 ${dividerTone} overflow-hidden rounded-md`}>
       {[first, second].map((option, index) => {
         /*
           0% 칸을 빼는 자리 (`oneSided` 주석). **걸러 낸 배열을 `map` 하지 않고 `null` 을
@@ -365,11 +445,19 @@ function OptionSplit({ event }: { event: BettingEvent }) {
             : `text-n-0${joinable ? ' hover:brightness-95' : ''}`
         // 오른쪽 칸만 뒤집어 팀 이름을 바깥쪽 끝으로 보낸다 (`SHARE_CELL` 주석).
         const direction = index === 0 ? '' : ' flex-row-reverse'
+        /*
+          흐르는 중의 지분 (S15P21A503-813). 값이 안 바뀌면 진행도가 1 이라 목표값 그대로다.
+
+          🔴 **칸을 뺄지 말지(`oneSided`)는 흐른 값이 아니라 목표값으로 판정한다.** 흐르는
+          도중에 0 을 스쳐 지나가면 칸이 한 프레임 사라졌다 나타난다.
+        */
+        const flowed = lerp(flowFrom[index] ?? 0, shares[index] ?? 0, progress)
+
         // 비율을 알면 그 비율로 폭을 나눈다. 모르면 반반이지만 퍼센트를 쓰지 않는다.
         // `|| 1` 이 걸리는 경우는 이제 **양쪽 다 0% (참여 0건)** 하나뿐이다 — 한쪽만 0% 인
         // 칸은 위에서 이미 빠졌다. 그 판은 반반이 맞는 그림이다.
         const style = {
-          flexGrow: hasShares ? (shares[index] ?? 0) || 1 : 1,
+          flexGrow: hasShares ? flowed || 1 : 1,
           flexBasis: 0,
           ...(teamColor === undefined ? {} : { backgroundColor: teamColor }),
         }
@@ -386,7 +474,7 @@ function OptionSplit({ event }: { event: BettingEvent }) {
             */}
             {hasShares ? (
               <span className="shrink-0 tabular-nums">
-                {formatPoolShare(shares[index] ?? 0) ?? ''}
+                {formatPoolShare(Math.round(flowed)) ?? ''}
               </span>
             ) : null}
           </>
@@ -474,7 +562,140 @@ function MinorityBubble({ event }: { event: BettingEvent }) {
   )
 }
 
-export default function BettingEventCard({ event, now, hot = false }: BettingEventCardProps) {
+/**
+ * 결과 알약. 비율 바 아래 한 줄에 **승리 팀 또는 `무승부`** 를 적는다 (S15P21A503-824).
+ *
+ * 🔴 **승리 알약은 그 구단 색이다** (S15P21A503-847 에서 바뀌었다).
+ *
+ * 처음에는 네이비였고, 그 이유가 *"비율 바가 이미 구단색으로 꽉 차 있어서 거기에 승패까지
+ * 색으로 얹으면 구단색과 결과색이 같은 면에서 겹친다"* 였다 (S15P21A503-824). **그 지적은
+ * 지금도 맞다** — 이긴 쪽 칸과 알약이 세로로 같은 색 두 덩이가 된다.
+ *
+ * 그럼에도 뒤집은 것은 **같은 알약이 화면마다 다른 색이면 색이 뜻을 잃기 때문**이다.
+ * 내 참가 내역 카드가 먼저 구단색으로 갔고(S15P21A503-844), 같은 경기·같은 문구의 알약이
+ * 여기서만 네이비면 사용자는 두 색의 차이를 다른 뜻으로 읽는다.
+ *
+ * ⚠️ **`AGENTS.md` 의 "색상만으로 상태를 전달하지 않는다" 는 지켜진다.** 알약 안에
+ * `{팀} 승리` 라는 글자가 그대로 있어 색이 유일한 전달 수단이 아니다. 이긴 칸을 칠하거나
+ * 진 칸을 흐리게 하는 방식(글자 없이 색만으로 말하기)은 여전히 쓰지 않는다.
+ *
+ * 흰 글씨 대비는 `lib/teamColor.ts` 의 실측표를 따른다 — **한화만 AA 미달(3.37)** 이고
+ * 원색 유지가 2026-09-16 팀 결정이다. 같은 값을 이 카드의 비율 바가 이미 쓰고 있다.
+ *
+ * 🔴 **`무승부` 는 네이비가 아니라 중립색이다.** 승리가 아니기 때문이다 —
+ * `design-system.md` §2 가 `n-400`·`n-500` 을 *미적중 · 마감된 이벤트* 에 배정했다.
+ * 빨강(`failed`)은 **시스템 오류 전용**이라 여기에 쓸 수 없다.
+ *
+ * 문구는 관리자 확정 화면·내 참가 내역과 같은 말이다(S15P21A503-659) — 같은 경기를
+ * 화면마다 다른 이름으로 부르지 않는다.
+ */
+const RESULT_PILL = 'max-w-full truncate rounded-full px-3 py-1 text-body-sm font-medium'
+
+/**
+ * 승리 알약의 면색을 못 찾았을 때 (S15P21A503-847). **네이비 — 바뀌기 전 색 그대로**라,
+ * 색을 모르는 경기의 카드는 지금까지와 똑같이 보인다.
+ *
+ * `teamColorOf` 가 `undefined` 를 주는 경우이고(표에 없는 라벨), 같은 값을 내 참가 내역
+ * 카드가 쓴다 (`MyBetsPage` 의 `WINNER_FALLBACK_COLOR`). ⚠️ 두 화면이 **각자** 들고 있다 —
+ * 묶으려면 배럴·순환을 건드려야 해서 값만 맞춘다 (S15P21A503-837 과 같은 판단).
+ *
+ * 🔴 `bg-navy` 클래스로 되돌리지 않는다. 인라인 `style` 이 클래스를 이기므로 한쪽만
+ * 클래스로 두면 폴백이 안 먹는다.
+ */
+const RESULT_PILL_FALLBACK_COLOR = '#17355F'
+
+/**
+ * 비율 바 아래의 **한 줄짜리 자리**. 소수 말풍선과 결과 알약이 **번갈아** 들어간다
+ * (S15P21A503-824).
+ *
+ * 🔴 **둘을 세로로 쌓지 않는다.** 이 자리는 원래 말풍선이 없어도 `h-9` 를 차지하도록
+ * 되어 있고(`MinorityBubble` 주석 — 카드 높이를 목록 전체에서 맞추려는 것), 정산된
+ * 카드에서는 그 36px 이 **빈 채로 남아 있었다.** 결과 알약이 그 빈자리를 쓰므로 카드
+ * 높이가 1px 도 변하지 않는다.
+ *
+ * 두 표시는 애초에 같이 뜰 수 없다 — 말풍선은 `OPEN` 에서만, 결과는 `SETTLED` 에서만이다.
+ *
+ * ⚠️ **관리자 목록에서는 결과가 안 뜬다.** 그 응답에 `winningOptionIndex` 칸이 없어
+ * {@link settlementResultOf} 가 `none` 을 돌려주고, 이 자리는 지금까지처럼 비어 있다.
+ */
+function CardResultSlot({ event }: { event: BettingEvent }) {
+  const result = settlementResultOf(event.status, event.winningOptionIndex, event.options)
+
+  // 정산 전 · 취소 · 칸 없음 · 모르는 번호. 지금까지 그리던 것을 그대로 그린다.
+  if (result.kind === 'none') return <MinorityBubble event={event} />
+
+  if (result.kind === 'noWinner') {
+    return (
+      <div className="mt-2 flex h-9 items-center justify-center">
+        <span className={`${RESULT_PILL} border border-n-200 bg-n-50 text-n-500`}>무승부</span>
+      </div>
+    )
+  }
+
+  /*
+    말풍선과 같은 규칙으로 **이긴 쪽에 붙인다** — 왼쪽 선택지가 이겼으면 왼쪽, 오른쪽이
+    이겼으면 오른쪽이다. 어느 쪽을 말하는지가 화살표 없이 자리로 드러난다.
+
+    팀 이름만 쓴다(`teamNameOf`). 관리자 수동 생성 라벨(`한화 이글스 승`)을 그대로 두면
+    `한화 이글스 승 승리` 가 된다. **그 이름이 곧 색표의 열쇠**라 여기서 한 번만 깎는다
+    (ADR-0013 · `lib/teamColor.ts`).
+  */
+  const teamName = teamNameOf(result.option.label)
+
+  return (
+    <div
+      className={`mt-2 flex h-9 items-center ${result.position === 0 ? 'justify-start' : 'justify-end'}`}
+    >
+      <span
+        className={`${RESULT_PILL} text-n-0`}
+        style={{ backgroundColor: teamColorOf(teamName) ?? RESULT_PILL_FALLBACK_COLOR }}
+      >
+        {teamName} 승리
+      </span>
+    </div>
+  )
+}
+
+/**
+ * 관리자 카드에만 붙는 마감 두 줄 (S15P21A503-791). 왜 두 개인지는 `showCloseTimes` 주석에.
+ *
+ * **상태로 가르지 않는다.** 끝난 이벤트의 마감 시각도 관리자에게는 기록이고, 조건이 없어야
+ * 목록 전체에서 카드 높이가 같다.
+ *
+ * 이 두 줄이 켜지면 **윗줄의 마감(`timingLine`)은 그리지 않는다.** 한 카드가 같은 마감을
+ * 덜 정밀하게 한 번 더 말할 이유가 없다.
+ *
+ * ## 온체인 마감은 「확정 가능 시각」이 아니다 (S15P21A503-781)
+ *
+ * 확정 가드가 마감에 더해 **경기 시작**까지 보게 되면서, `closesAt` 은 *"관리자가 넣은 마감이
+ * 온체인에 이렇게 박혔다"* 를 확인하는 값으로만 남는다. 라벨이 그 사실을 말한다.
+ *
+ * 791 이 이 줄에 붙였던 초 카운트다운은 뗐다. 그것은 **버튼이 왜 아직인지를 초 단위로 읽게
+ * 하는 인지 장치**였고, 대상이던 마감 여유 구간(운영 45초)의 어긋남은 806 이 `settleable` 로
+ * 없앴다. 확정 시점이 `closesAt + 30분` 으로 옮겨간 지금은 마감 60초 전을 세어 줘 봐야 그
+ * 시각에 관리자가 할 일이 없다. 기다리는 시각은 카드 본문의 경기 일시가 말한다.
+ */
+function CloseTimes({ event }: { event: BettingEvent }) {
+  return (
+    <dl className="mt-2 space-y-0.5 border-t border-n-100 pt-2 text-body-sm text-n-400">
+      <div className="flex flex-wrap justify-between gap-x-2">
+        <dt>온체인 마감 (결산 기준 · 결과 확정은 경기 시작 이후)</dt>
+        <dd className="tabular-nums">{formatDateTimeSeconds(event.closesAt)}</dd>
+      </div>
+      <div className="flex flex-wrap justify-between gap-x-2">
+        <dt>베팅 마감 (접수 마감)</dt>
+        <dd className="tabular-nums">{formatDateTimeSeconds(event.displayClosesAt)}</dd>
+      </div>
+    </dl>
+  )
+}
+
+export default function BettingEventCard({
+  event,
+  now,
+  hot = false,
+  showCloseTimes = false,
+}: BettingEventCardProps) {
   return (
     /*
       `group` 은 모서리 뱃지가 카드 호버를 읽기 위한 것이다 (`OPEN_TONE`).
@@ -579,22 +800,55 @@ export default function BettingEventCard({ event, now, hot = false }: BettingEve
       <div className="mt-3">
         <OptionSplit event={event} />
       </div>
-      <MinorityBubble event={event} />
+      {/* 소수 말풍선(`OPEN`)과 결과 알약(`SETTLED`)이 번갈아 드는 한 줄이다. */}
+      <CardResultSlot event={event} />
 
       {/*
         아래 줄은 참여 인원(왼쪽)과 마감(오른쪽)이다. 한 줄에 두 값을 두면 카드 높이가
         늘지 않고, 마감이 가장 마지막에 읽힌다.
       */}
       <div className="mt-2 flex items-baseline justify-between gap-3 text-body-sm">
+        {/*
+          왼쪽은 집계 수 두 개다 (S15P21A503-810 에서 댓글이 붙었다).
+
+          🔴 **세는 대상이 서로 다르다** — 참여는 사람 수, 댓글은 글 수다. 한 사람이 열 번
+          쓰면 `참여 1명 · 댓글 10개` 가 정상이다.
+
+          🔴 **모르는 값은 그 조각만 뺀다.** `0` 으로 꾸미지 않는다 — 관리자 목록 응답에는
+          댓글 칸이 아예 없고, 그때 `댓글 0개` 를 그리면 **없는 사실을 단언**하게 된다.
+          서버가 주는 `0` 은 "댓글이 없다" 라 그대로 그리는 것이 맞다.
+
+          가운뎃점은 두 조각이 다 있을 때만 들어간다. 한쪽만 있으면 줄 끝에 점이 남는다.
+        */}
         <p className="tabular-nums text-n-400">
-          {event.participantCount === undefined
-            ? null
-            : `참여 ${event.participantCount.toLocaleString('ko-KR')}명`}
+          {[
+            event.participantCount === undefined
+              ? null
+              : `참여 ${event.participantCount.toLocaleString('ko-KR')}명`,
+            event.commentCount === undefined
+              ? null
+              : `댓글 ${event.commentCount.toLocaleString('ko-KR')}개`,
+          ]
+            .filter((part) => part !== null)
+            .join(' · ')}
         </p>
-        <p className={`tabular-nums ${isUrgent(event, now) ? URGENT_TEXT : CALM_TEXT}`}>
-          {timingLine(event, now)}
-        </p>
+        {/*
+          🔴 **`showCloseTimes` 가 켜지면 이 줄을 아예 안 그린다** (S15P21A503-791).
+          아래 두 줄이 같은 마감을 초까지 적으므로, 이 줄이 남으면 한 카드가 같은 값을
+          **덜 정밀하게 한 번 더** 말한다 (`오후 2:42` 와 `14:42:02`).
+
+          ⚠️ 같이 사라지는 것이 있다 — 참여 가능한 이벤트의 **남은 시간**(`3시간 12분`)과
+          12시간 미만일 때의 붉은 글자다. 관리자 카드는 마감을 아래 두 줄로만 말하기로 했다
+          (상태마다 있다 없다 하면 "왜 지금은 없지" 를 설명할 자리가 없다).
+        */}
+        {showCloseTimes ? null : (
+          <p className={`tabular-nums ${isUrgent(event, now) ? URGENT_TEXT : CALM_TEXT}`}>
+            {timingLine(event, now)}
+          </p>
+        )}
       </div>
+
+      {showCloseTimes ? <CloseTimes event={event} /> : null}
     </article>
   )
 }

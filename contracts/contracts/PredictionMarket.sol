@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.28;
 
+import {ECDSA} from '@openzeppelin/contracts/utils/cryptography/ECDSA.sol';
+import {EIP712} from '@openzeppelin/contracts/utils/cryptography/EIP712.sol';
+
 /// @title IPointToken
 /// @notice 이 컨트랙트가 `PointToken` 에게 시키는 일만 추린 최소 표면 (S15P21A503-184).
 ///
@@ -45,6 +48,7 @@ interface IPointToken {
 ///        claimFor               → S15P21A503-195   ✅ 구현됨 (배당 지급 · 취소 환불)
 ///        withdrawFor            → S15P21A503-198   ✅ 구현됨 (서명 검증 + 소각)
 ///        previewOdds            → S15P21A503-316   ✅ 구현됨 (예상 배당 조회)
+///        previewOddsMany        → S15P21A503-707   ✅ 구현됨 (배당 묶음 조회 · ADR-0017)
 ///
 ///      ⚠️ **`-316` 이 `-151` 이 확정한 표면을 처음으로 늘렸습니다.** 함수가 10개에서 11개가
 ///      되었고, `contracts/test/PredictionMarket.ts` §3 의 개수 고정을 함께 올렸습니다.
@@ -108,8 +112,11 @@ interface IPointToken {
 ///
 ///          Bet(uint256 eventId,address bettor,uint8 optionIndex,uint256 amount,uint256 nonce,uint64 deadline)
 ///
-///      `eip712Domain()` 같은 조회 함수는 여전히 노출하지 않습니다 — 부를 쪽이 없고,
-///      테스트가 external 함수 10개를 고정하고 있습니다.
+///      ⚠️ **`eip712Domain()` 이 표면에 있습니다** (S15P21A503-713). 우리가 만든 것이 아니라
+///      OpenZeppelin `EIP712` 가 상속하는 `IERC5267` 이 요구하는 함수입니다. 같은 경로로
+///      `EIP712DomainChanged` 이벤트 선언도 따라 들어옵니다 — **OZ 는 그것을 한 번도 emit 하지
+///      않으므로**(도메인이 immutable 입니다) 인덱서가 받을 로그는 늘지 않습니다.
+///      그래서 아래 "도메인 이벤트 9종" 은 그대로입니다.
 ///
 ///      ---
 ///      **타입 폭의 근거는 ERD v4.3(`be/prisma/schema.prisma`)입니다.**
@@ -120,7 +127,7 @@ interface IPointToken {
 ///        amount        uint256  ← BigInt(int64). DB 가 좁은 쪽이고 컨트랙트는 표준 폭을 씁니다
 ///        nonce         uint256  ← VarChar(78) = uint256 10진수 최대 자릿수
 ///        deadline      uint64   ← closesAt 과 같은 폭으로 맞춥니다
-contract PredictionMarket {
+contract PredictionMarket is EIP712 {
     // ─────────────────────────────────────────────────────────────
     // 거절 사유 — placeBetBatch 가 항목별로 실어 보내는 코드.
     //
@@ -177,6 +184,22 @@ contract PredictionMarket {
         uint64 deadline;
         /// @dev EIP-712. 도메인 상수는 공유 패키지(S15P21A503-154)가 정합니다.
         bytes signature;
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 배당률 묶음 조회 항목 — S15P21A503-707 (ADR-0017).
+    //
+    // **두 배열(`uint256[]` + `uint8[]`)이 아니라 구조체 배열입니다.** 티켓 원문은 두 배열을
+    // 제안했는데, 그러면 **길이가 어긋날 수 있어** 검증과 새 `error` 가 필요합니다. 구조체
+    // 배열은 어긋남이 **구조적으로 불가능**해 검증도 에러도 없어도 됩니다 — ABI 표면이
+    // 함수 하나만큼만 늘어납니다. `placeBetBatch` 가 이미 같은 모양을 받습니다.
+    //
+    // ABI 인코딩 비용도 구조체 쪽이 작습니다. `uint8[]` 도 원소마다 32바이트로 패딩되므로
+    // 두 배열은 길이 워드가 하나 더 듭니다.
+    // ─────────────────────────────────────────────────────────────
+    struct OddsQuery {
+        uint256 eventId;
+        uint8 optionIndex;
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -572,7 +595,17 @@ contract PredictionMarket {
     /// @param token_ `PointToken` 주소. 이 컨트랙트보다 먼저 배포됩니다.
     /// @param admin_ 관리자 지갑 (`CHAIN_ADMIN_PRIVATE_KEY`). 민터와 같은 계정입니다.
     /// @param relayer_ 릴레이어 지갑 (`CHAIN_RELAYER_PRIVATE_KEY`).
-    constructor(address token_, address admin_, address relayer_) {
+    /// @dev `EIP712(name, version)` 인자는 `packages/shared` 의 `EIP712_DOMAIN_NAME` ·
+    ///      `EIP712_DOMAIN_VERSION` 입니다. **한 글자만 달라도 서명이 전부 거부됩니다.**
+    ///      `-713` 이전에는 이 값을 `_NAME_HASH`·`_VERSION_HASH` 상수로 들고 있었습니다.
+    ///
+    ///      배포 인자 시그니처는 그대로입니다 — `scripts/lib/deploy-common.ts` 가 이 순서에
+    ///      기대고 있습니다.
+    constructor(
+        address token_,
+        address admin_,
+        address relayer_
+    ) EIP712('PredictionMarket', '1') {
         if (token_ == address(0) || admin_ == address(0) || relayer_ == address(0)) {
             revert ZeroAddress();
         }
@@ -816,8 +849,8 @@ contract PredictionMarket {
     ///      결론이 납니다 — 통과든 거절이든. 논스를 여기서 소비해야 같은 서명이 두 번 판정되지
     ///      않습니다. 두 번 판정되면 `BetRejected` 가 두 번 나오고 인덱서가 같은 행을 두 번 봅니다.
     ///
-    ///      **⑦ 을 우리가 먼저 검사하는 것이 필수입니다.** `PointToken._transfer` 는 잔액이
-    ///      모자라면 `InsufficientBalance()` 로 **되돌립니다.** 그러면 배치 전체가 되돌아가
+    ///      **⑦ 을 우리가 먼저 검사하는 것이 필수입니다.** `PointToken` 은 잔액이
+    ///      모자라면 `ERC20InsufficientBalance` 로 **되돌립니다.** 그러면 배치 전체가 되돌아가
     ///      완료 기준("한 건이 실패해도 되돌리지 않는다")이 깨집니다. 먼저 확인해야 그 revert
     ///      가 발생할 수 없습니다.
     ///
@@ -827,15 +860,12 @@ contract PredictionMarket {
         // 항목별 거절로 다룰 수 없습니다.
         if (msg.sender != _relayer) revert NotRelayer();
 
-        // 도메인 분리자는 **배치당 한 번만** 계산합니다. 항목마다 계산해도 값이 같습니다.
-        bytes32 domainSeparator = _domainSeparator();
-
         for (uint256 i = 0; i < requests.length; i++) {
             BetRequest calldata request = requests[i];
 
             // ── ① 서명 ──
             //
-            // 0 주소를 먼저 봅니다. `ecrecover` 도 실패하면 `address(0)` 을 돌려주므로,
+            // 0 주소를 먼저 봅니다. 서명 복원도 실패하면 `address(0)` 을 돌려주므로,
             // 그 검사가 없으면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
             //
             // **이 한 줄의 로그만 서명으로 확인되지 않은 `bettor` 를 싣습니다.** 그래도 남기는
@@ -846,7 +876,7 @@ contract PredictionMarket {
             // 바뀌지는 않습니다.
             if (
                 request.bettor == address(0) ||
-                _recoverBetSigner(domainSeparator, request) != request.bettor
+                _recoverBetSigner(request) != request.bettor
             ) {
                 emit BetRejected(request.bettor, request.nonce, uint8(RejectReason.SIGNATURE_INVALID));
                 continue;
@@ -951,12 +981,11 @@ contract PredictionMarket {
 
         // ── ③ 서명 ──
         //
-        // 0 주소를 함께 봅니다. `ecrecover` 도 실패하면 `address(0)` 을 돌려주므로,
+        // 0 주소를 함께 봅니다. 서명 복원도 실패하면 `address(0)` 을 돌려주므로,
         // 그 검사가 없으면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
         if (
             bettor == address(0) ||
             _recoverSigner(
-                _domainSeparator(),
                 keccak256(abi.encode(_CLAIM_TYPEHASH, eventId, bettor, nonce, deadline)),
                 signature
             ) !=
@@ -1089,12 +1118,11 @@ contract PredictionMarket {
 
         // ── ② 서명 ──
         //
-        // 0 주소를 함께 봅니다. `ecrecover` 도 실패하면 `address(0)` 을 돌려주므로,
+        // 0 주소를 함께 봅니다. 서명 복원도 실패하면 `address(0)` 을 돌려주므로,
         // 그 검사가 없으면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
         if (
             account == address(0) ||
             _recoverSigner(
-                _domainSeparator(),
                 keccak256(abi.encode(_WITHDRAW_TYPEHASH, account, amount, nonce, deadline)),
                 signature
             ) !=
@@ -1189,26 +1217,56 @@ contract PredictionMarket {
         uint256 eventId,
         uint8 optionIndex
     ) external view returns (bool available, uint256 netPool, uint256 optionPool) {
-        if (eventId == 0 || eventId > _eventCount) return (false, 0, 0);
+        return _previewOdds(eventId, optionIndex);
+    }
 
-        Event storage betEvent = _events[eventId];
-        if (optionIndex >= betEvent.optionCount) return (false, 0, 0);
-        if (betEvent.state == EventState.CANCELLED) return (false, 0, 0);
-        if (
-            betEvent.state == EventState.SETTLED &&
-            optionIndex != betEvent.winningOptionIndex
-        ) {
-            return (false, 0, 0);
+    /// @notice 여러 (이벤트, 선택지) 쌍의 배당률 재료를 **한 번에** 조회합니다.
+    /// @dev S15P21A503-707 · [ADR-0017](../../docs/adr/0017-odds-batch-read.md).
+    ///
+    ///      **목록 한 쪽의 `eth_call` 수를 N 에서 1 로 줄이려고 있습니다.** 단건
+    ///      `previewOdds` 만 있을 때 서버는 이벤트 × 선택지만큼 호출해야 했고,
+    ///      그 총량이 무계라 S15P21A503-641 이 상한(`ODDS_MAX_CALLS`)을 둬 **넘는 쪽은
+    ///      배당을 비운 채** 내보내게 했습니다. 이 함수가 그 상한을 실질적으로 무의미하게
+    ///      만듭니다 — 감사 `CHN-10` 이 *"컨트랙트에 묶음 view 가 없어 포트만 바꾸면 실익이
+    ///      없다"* 고 지목한 자리입니다.
+    ///
+    ///      ⚠️ **판정은 `previewOdds` 와 한 글자도 다르지 않습니다.** 둘 다
+    ///      `_previewOdds` 하나를 부르므로 같은 입력에 같은 답이 나옵니다. 본문을 복제하면
+    ///      한쪽만 고쳐져 **같은 화면의 목록과 상세가 다른 배당**을 보이게 됩니다.
+    ///
+    ///      ⚠️ **길이 상한을 두지 않습니다.** `eth_call` 은 노드의 가스 상한 안에서만
+    ///      돌고 그 값은 노드마다 다릅니다 — 컨트랙트가 고른 숫자를 박으면 그 숫자가 곧
+    ///      틀린 값이 됩니다. **몇 개씩 끊어 부를지는 호출자가 정합니다.**
+    ///
+    ///      빈 배열은 되돌리지 않고 빈 배열 셋을 돌려줍니다. 호출자가 온체인 이벤트가 없는
+    ///      쪽을 그대로 넘길 수 있어야 분기가 하나 줄어듭니다.
+    /// @param queries 조회할 (이벤트 ID, 선택지) 쌍들. 순서가 그대로 반환 배열의 순서입니다.
+    /// @return available 쌍마다의 산정 가능 여부. false 이면 같은 자리의 두 숫자는 쓰지 않습니다.
+    /// @return netPool 쌍마다의 수수료 차감 후 순풀.
+    /// @return optionPool 쌍마다의 선택지 합계.
+    function previewOddsMany(
+        OddsQuery[] calldata queries
+    )
+        external
+        view
+        returns (
+            bool[] memory available,
+            uint256[] memory netPool,
+            uint256[] memory optionPool
+        )
+    {
+        uint256 length = queries.length;
+
+        available = new bool[](length);
+        netPool = new uint256[](length);
+        optionPool = new uint256[](length);
+
+        for (uint256 i = 0; i < length; i++) {
+            (available[i], netPool[i], optionPool[i]) = _previewOdds(
+                queries[i].eventId,
+                queries[i].optionIndex
+            );
         }
-
-        uint256 pool = _optionPool[eventId][optionIndex];
-        if (pool == 0) return (false, 0, 0);
-
-        uint256 total = betEvent.totalPool;
-        uint256 net = total - _rake(total, pool);
-        if (net == 0) return (false, 0, 0);
-
-        return (true, net, pool);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -1247,23 +1305,32 @@ contract PredictionMarket {
     }
 
     // ─────────────────────────────────────────────────────────────
-    // 5. 내부 — EIP-712 서명 검증 (S15P21A503-184)
+    // 5. 내부 — EIP-712 서명 검증 (S15P21A503-184 · OZ 이관 S15P21A503-713)
     //
-    // 라이브러리를 쓰지 않고 직접 씁니다. OpenZeppelin 을 들이면 `ECDSA`·`EIP712` 두 파일을
-    // 위해 의존성 트리 하나가 통째로 들어오는데, 여기서 필요한 것은 40줄입니다
-    // (`CLAUDE.md` §3 "기존 도구로 해결되면 새 의존성을 추가하지 않는다").
-    // `PointToken` 이 ERC20 을 직접 쓴 것과 같은 판단입니다.
+    // **OpenZeppelin `EIP712` 를 상속하고 `ECDSA` 를 씁니다.**
+    //
+    // `-184` 는 이것을 직접 썼고 그 코드는 65바이트 길이·`s` 가변성·`\x19\x01` 접두사를
+    // 전부 지키고 있었습니다 — **허술해서 바꾼 것이 아닙니다.** 바꾼 이유는 `PlayerCard`
+    // (`-700`)가 OZ 를 쓰기 시작하면서 **저장소에 서명 검증 코드가 두 벌이 된 것**입니다.
+    // 두 벌이면 한쪽만 고쳤을 때 다른 쪽이 조용히 뒤처집니다 — `-195` 가 `Bet`·`Claim` 의
+    // 복원 로직을 하나로 합친 것과 같은 판단을 컨트랙트 사이에 적용한 것입니다.
+    // 근거는 ADR-0015 §근거 2.
+    //
+    // 사라진 것: `_DOMAIN_TYPEHASH` · `_NAME_HASH` · `_VERSION_HASH` · `_HALF_CURVE_ORDER`
+    //            상수 넷과 `_domainSeparator()`.
+    //
+    // ⚠️ **도메인 분리자를 캐시하지 않던 이유가 OZ 쪽에서는 이미 해결돼 있습니다.**
+    //    `-184` 는 "포크되면 옛 chainId 로 만든 분리자가 남아 다른 체인의 서명이 통한다" 를
+    //    이유로 매번 재계산했습니다. OZ `_domainSeparatorV4()` 는 immutable 캐시를 쓰되
+    //    `address(this) == _cachedThis && block.chainid == _cachedChainId` 일 때만 쓰고,
+    //    아니면 다시 만듭니다. 같은 안전성이면서 정상 경로에서 keccak 한 번이 사라집니다.
+    //
+    // ⚠️ **`ECDSA.recover` 가 아니라 `tryRecoverCalldata` 를 씁니다.** `recover` 는 되돌리는데,
+    //    `placeBetBatch` 는 한 건 때문에 배치 전체를 되돌리면 안 됩니다. `tryRecover*` 는
+    //    실패 시 `address(0)` 을 돌려주므로 `-184` 의 반환 규약이 그대로 유지됩니다.
+    //    `claimFor`·`withdrawFor` 는 되돌려도 되지만 같은 것을 써야 세 호출부의 판정이
+    //    한 규약으로 남고, revert 사유도 지금의 `InvalidSignature()` 그대로입니다.
     // ─────────────────────────────────────────────────────────────
-
-    /// @dev EIP-712 표준이 정한 도메인 타입. 문자열이 규격이라 바꿀 여지가 없습니다.
-    bytes32 private constant _DOMAIN_TYPEHASH =
-        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
-
-    /// @dev `packages/shared` 의 `EIP712_DOMAIN_NAME`. 한 글자만 달라도 서명이 전부 거부됩니다.
-    bytes32 private constant _NAME_HASH = keccak256("PredictionMarket");
-
-    /// @dev `packages/shared` 의 `EIP712_DOMAIN_VERSION`.
-    bytes32 private constant _VERSION_HASH = keccak256("1");
 
     /// @dev 사용자가 서명하는 구조체. `packages/shared` 의 `BET_EIP712_TYPES` 와 같아야 합니다.
     ///
@@ -1305,64 +1372,33 @@ contract PredictionMarket {
     bytes32 private constant _WITHDRAW_TYPEHASH =
         keccak256("Withdraw(address account,uint256 amount,uint256 nonce,uint64 deadline)");
 
-    /// @dev secp256k1 위수의 절반. 서명 가변성(malleability) 차단에 씁니다.
-    bytes32 private constant _HALF_CURVE_ORDER =
-        0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
-
-    /// @dev 도메인 분리자. **immutable 에 캐시하지 않고 부를 때 계산합니다.**
-    ///
-    ///      캐시하면 체인이 포크됐을 때 옛 `chainId` 로 만든 분리자가 남아 다른 체인의 서명이
-    ///      그대로 통합니다. 그것을 막으려면 캐시 + `chainId` 대조 코드를 함께 둬야 하는데,
-    ///      그러면 같은 안전성에 코드가 두 배입니다. 배치당 keccak 한 번이면 됩니다 —
-    ///      `placeBetBatch` 가 루프 밖에서 한 번만 부릅니다.
-    function _domainSeparator() private view returns (bytes32) {
-        return
-            keccak256(
-                abi.encode(_DOMAIN_TYPEHASH, _NAME_HASH, _VERSION_HASH, block.chainid, address(this))
-            );
-    }
-
     /// @dev 서명에서 서명자를 복원합니다. **되돌리지 않습니다** — 배치가 한 건 때문에
     ///      멈추면 안 되므로, 판정할 수 없는 서명은 `address(0)` 으로 답합니다.
     ///      호출자가 `bettor` 와 대조해 `SIGNATURE_INVALID` / `InvalidSignature` 로 처리합니다.
     ///
-    ///      `ecrecover` 자체도 실패 시 `address(0)` 을 돌려주므로 반환 규약이 일관됩니다.
-    ///      **그래서 호출자는 서명자로 주장된 주소가 0 이 아닌 것도 함께 확인해야 합니다** —
-    ///      아니면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어 통과합니다.
+    ///      `ECDSA.tryRecoverCalldata` 도 실패 시 `address(0)` 을 돌려주므로 반환 규약이
+    ///      일관됩니다. **그래서 호출자는 서명자로 주장된 주소가 0 이 아닌 것도 함께
+    ///      확인해야 합니다** — 아니면 "복원 실패" 와 "0 주소가 서명자" 가 같은 값이 되어
+    ///      통과합니다. 세 호출부가 전부 그렇게 하고 있습니다.
     ///
     ///      ✅ **`-195` 가 `_recoverBetSigner` 에서 떼어냈습니다.** `Bet` 과 `Claim` 은 구조체만
     ///      다르고 ①65바이트 ②`s` 가변성 ③`\x19\x01` 다이제스트는 똑같습니다. 복제하면
     ///      가변성 검사가 두 벌이 되고, **한쪽만 고치면 다른 쪽이 조용히 뚫립니다.**
+    ///
+    ///      ✅ **`-713` 이 본문을 OZ 로 옮겼습니다.** 검사 세 가지는 그대로입니다 —
+    ///      길이 ≠ 65 와 `s > halfOrder` 는 `tryRecoverCalldata` 가, `\x19\x01` 접두사는
+    ///      `_hashTypedDataV4` 가 붙입니다. `v` 는 여기서도 따로 보지 않습니다
+    ///      (OZ 도 `ecrecover` 의 반환값에 기댑니다).
     /// @param structHash 서명 대상 구조체의 해시. 타입해시를 첫 항목으로 넣어 인코딩한 값입니다.
     /// @return 서명자 주소. 길이나 `s` 가 규격 밖이면 `address(0)`.
-    ///         `v` 가 27·28 이 아닌 경우도 `ecrecover` 가 `address(0)` 을 돌려줍니다.
+    ///         `v` 가 27·28 이 아닌 경우도 `address(0)` 입니다.
     function _recoverSigner(
-        bytes32 domainSeparator,
         bytes32 structHash,
         bytes calldata signature
-    ) private pure returns (address) {
-        // 65바이트(r 32 + s 32 + v 1)가 아니면 잘라 읽는 것 자체가 뜻이 없습니다.
-        if (signature.length != 65) return address(0);
+    ) private view returns (address) {
+        (address signer, , ) = ECDSA.tryRecoverCalldata(_hashTypedDataV4(structHash), signature);
 
-        bytes32 r = bytes32(signature[0:32]);
-        bytes32 s = bytes32(signature[32:64]);
-        uint8 v = uint8(signature[64]);
-
-        // 같은 서명의 s 를 뒤집으면 **같은 주소로 복원되는 다른 65바이트**가 만들어집니다.
-        // 논스가 재사용을 막으므로 치명적이지는 않지만, 위쪽 절반을 거부하는 것이 규격이고
-        // 두 줄이면 됩니다.
-        if (uint256(s) > uint256(_HALF_CURVE_ORDER)) return address(0);
-
-        // `v` 를 따로 검사하지 않습니다. `ecrecover` 가 27·28 이 아닌 값에 `address(0)` 을
-        // 돌려주므로 같은 결과가 나오고, 검사를 넣으면 **어떤 테스트로도 구분할 수 없는
-        // 코드**가 한 줄 늘어납니다. 실제로 넣어 두었다가 지웠습니다 — 지우고 돌려도
-        // 테스트가 전부 통과해서(§11-4-1 의 `v` 테스트가 그대로 초록), 그 줄이 아무것도
-        // 지키지 않는다는 것이 확인됐습니다. OpenZeppelin `ECDSA` 도 같은 이유로 검사하지
-        // 않고 `ecrecover` 의 반환값에 기댑니다.
-
-        // "\x19\x01" 접두사가 EIP-712 규격입니다. 이것이 있어야 서명이 트랜잭션으로
-        // 재사용될 수 없습니다.
-        return ecrecover(keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash)), v, r, s);
+        return signer;
     }
 
     /// @dev 베팅 요청의 서명자를 복원합니다. 구조체 해시를 만드는 것이 전부이고
@@ -1370,13 +1406,9 @@ contract PredictionMarket {
     ///
     ///      **`_BET_TYPEHASH` 뒤의 여섯 필드는 `BetRequest` 에서 `signature` 만 뺀 전부입니다.**
     ///      하나라도 빼면 릴레이어가 그 값을 바꿔 제출할 수 있습니다.
-    function _recoverBetSigner(
-        bytes32 domainSeparator,
-        BetRequest calldata request
-    ) private pure returns (address) {
+    function _recoverBetSigner(BetRequest calldata request) private view returns (address) {
         return
             _recoverSigner(
-                domainSeparator,
                 keccak256(
                     abi.encode(
                         _BET_TYPEHASH,
@@ -1472,5 +1504,46 @@ contract PredictionMarket {
     ///      `totalPool == 0`(참가 0건)도 같은 식으로 0 이 되어 특수 분기가 필요 없습니다.
     function _rake(uint256 totalPool, uint256 winnerPool) private pure returns (uint256) {
         return winnerPool == 0 ? totalPool : totalPool - ((totalPool * 95) / 100);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 7. 내부 — 배당률 산정 (S15P21A503-316 이 쓰고 `-707` 이 여기로 옮겼습니다)
+    // ─────────────────────────────────────────────────────────────
+
+    /// @dev 배당률 판정의 **유일한 본문**입니다. `previewOdds`(단건)와 `previewOddsMany`(묶음)
+    ///      둘 다 이것만 부릅니다.
+    ///
+    ///      `-316` 이 `previewOdds` 안에 직접 썼던 것을 `-707` 이 묶음 조회를 더하면서
+    ///      빼냈습니다. **복제하지 않은 이유**는 `_rake` 와 같습니다 — 같은 값을 두 곳에서
+    ///      계산하면 갈라지는 순간 **같은 화면의 목록과 상세가 다른 배당**을 보이는데,
+    ///      둘 다 `available: true` 라서 어느 쪽이 틀렸는지 화면이 알 수 없습니다.
+    ///
+    ///      **false 의 사유는 다섯 가지고 값으로 구분되지 않습니다** — 없는 이벤트·선택지,
+    ///      취소, 정산 후 패배 선택지, 빈 풀, 순풀 0. 되돌리지 않는 이유는 묶음 조회에서
+    ///      더 분명해집니다: 한 쌍이 되돌면 **나머지 전부가 함께 사라집니다.**
+    function _previewOdds(
+        uint256 eventId,
+        uint8 optionIndex
+    ) private view returns (bool available, uint256 netPool, uint256 optionPool) {
+        if (eventId == 0 || eventId > _eventCount) return (false, 0, 0);
+
+        Event storage betEvent = _events[eventId];
+        if (optionIndex >= betEvent.optionCount) return (false, 0, 0);
+        if (betEvent.state == EventState.CANCELLED) return (false, 0, 0);
+        if (
+            betEvent.state == EventState.SETTLED &&
+            optionIndex != betEvent.winningOptionIndex
+        ) {
+            return (false, 0, 0);
+        }
+
+        uint256 pool = _optionPool[eventId][optionIndex];
+        if (pool == 0) return (false, 0, 0);
+
+        uint256 total = betEvent.totalPool;
+        uint256 net = total - _rake(total, pool);
+        if (net == 0) return (false, 0, 0);
+
+        return (true, net, pool);
     }
 }

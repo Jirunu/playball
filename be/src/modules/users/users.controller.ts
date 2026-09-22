@@ -64,11 +64,14 @@ export class UsersController {
       '지급하지 않는다.\n\n' +
       '⚠️ **주소는 `null` 일 수 있다** (S15P21A503-651). 가입 단계에서 받지 않게 바뀌어, ' +
       '그 뒤 가입한 회원은 `PATCH` 로 채우기 전까지 비어 있다. 이메일·전화번호는 필수라 ' +
-      '항상 문자열이다.',
+      '항상 문자열이다.\n\n' +
+      '⚠️ **`profileImageCid` 도 `null` 일 수 있다** (S15P21A503-832). 발행한 카드가 ' +
+      '없거나 프로필 사진으로 쓰지 않기로 한 상태다. **헤더 아바타가 이 응답을 읽는다** — ' +
+      '따로 조회하지 않게 여기 실었다.',
   })
   @ApiEnvelope(MyProfileResponseDto, {
     description:
-      '조회 성공. 아홉 필드가 모두 실린다 (주소는 `null` 일 수 있다)',
+      '조회 성공. 열한 필드가 모두 실린다 (주소·프로필 사진은 `null` 일 수 있다)',
   })
   @ApiErrorEnvelope(
     400,
@@ -113,10 +116,14 @@ export class UsersController {
       '뒤 불변이고, 그것을 강제하는 수단이 *"바꾸는 경로를 두지 않는 것"* 이다.\n\n' +
       '비밀번호는 여기서 바꾸지 않는다(S15P21A503-650). 바꾸면 모든 기기가 로그아웃되므로 ' +
       '연락처 수정과 부작용이 다르다.\n\n' +
-      '응답은 `GET /users/{userId}` 와 **같은 아홉 필드**다 — 수정 직후 다시 조회하지 않아도 된다.',
+      '🔴 **프로필 사진(`profileImageCid`)도 이 경로다** (S15P21A503-832). 전용 ' +
+      '엔드포인트를 따로 두지 않았다 — 부분 수정 계약(`undefined` 는 안 바꿈, `null` 은 ' +
+      '해제)이 이미 여기 서 있고, 그것이 설정·해제에 그대로 필요한 규칙이다. ' +
+      '**URL 이 아니라 CID 를 보낸다.** 그 사용자가 발행한 카드의 CID 가 아니면 **422** 다.\n\n' +
+      '응답은 `GET /users/{userId}` 와 **같은 열한 필드**다 — 수정 직후 다시 조회하지 않아도 된다.',
   })
   @ApiEnvelope(MyProfileResponseDto, {
-    description: '수정 성공. 반영된 뒤의 아홉 필드가 모두 실린다',
+    description: '수정 성공. 반영된 뒤의 열한 필드가 모두 실린다',
   })
   @ApiErrorEnvelope(
     400,
@@ -130,6 +137,10 @@ export class UsersController {
   @ApiErrorEnvelope(
     409,
     '닉네임이 이미 다른 사용자의 것이다(USER_NICKNAME_DUPLICATED). **자기 닉네임을 그대로 다시 보내는 것은 통과한다**',
+  )
+  @ApiErrorEnvelope(
+    422,
+    '`profileImageCid` 가 그 사용자의 카드가 아니다(PROFILE_IMAGE_NOT_OWNED). 발행한 적이 없거나, 남의 카드이거나, **그 사이에 환불로 되돌려진** 경우다',
   )
   updateMyProfile(
     @CurrentUser() user: AuthenticatedUser,
@@ -196,8 +207,11 @@ export class UsersController {
       '(`betId` UNIQUE) 되돌리는 경로가 없어 취소·정정 줄이 없다.\n\n' +
       '**금액은 적립 시점 스냅샷이다** — 적립률이 바뀌어도 지난 줄은 따라 변하지 않는다.\n\n' +
       '⚠️ **차감 내역은 여기 없다.** 마일리지 차감 원장을 두지 않기로 했다(ADR-0008). ' +
-      '그래서 **이 목록의 합은 잔액과 같지 않다** — 응모로 나간 만큼이 빠져 있다. 나간 쪽은 ' +
-      '`GET /users/{userId}/entries` 가 수량과 단가로 보여준다.\n\n' +
+      '그래서 **이 목록의 합은 잔액과 같지 않다** — 나간 만큼이 빠져 있다.\n\n' +
+      '**나가는 경로가 둘이다** (S15P21A503-760, ADR-0016). 응모는 ' +
+      '`GET /users/{userId}/entries` 가 수량과 단가로 **역산**해 보여주고, NFT 발행은 차감 시점 ' +
+      '금액이 `nft_mints.spentMileage` 에 **스냅샷**으로 남는다. ' +
+      '`적립 합 − 응모 지출 합 − NFT 발행 지출 = mileageBalance` 다.\n\n' +
       '**잔액이 응답에 없다.** 정본은 `GET /users/{userId}` 의 `mileageBalance` 다.',
   })
   @ApiEnvelope(MyMileageGrantsPageDto, {

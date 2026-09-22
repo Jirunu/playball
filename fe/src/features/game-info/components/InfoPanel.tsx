@@ -116,6 +116,89 @@ function CollapsedPanel({
 }
 
 /**
+ * 패널 **안**의 접었다 펴는 구획 (S15P21A503-773 에서 만들고 `-774` 가 두 번째 사용자다).
+ *
+ * 위 `CollapsedPanel` 이 패널 하나를 통째로 여닫는다면 이쪽은 그 **본문 안의 한 덩어리**다.
+ * 사전 정보의 `주요 선수`·`선발 분석`·`최근 라인업`, 중계의 `이닝별 중계`·`타순표` 가 쓴다.
+ *
+ * 🔴 **여닫기 상태를 스스로 갖지 않는다.** 위에서 받는다 — 안에 두면 부모의 "전체 펼치기" 가
+ * 여러 구획을 한꺼번에 뒤집을 방법이 없다.
+ *
+ * 표시는 **`>` 하나**이고 제목 바로 옆에 붙는다. 열리면 90° 돌아 아래를 가리킨다.
+ * `aria-hidden` 으로 보조기술에서는 지운다 — 상태는 `aria-expanded` 가 이미 말한다.
+ *
+ * ⚠️ 패널 단위 여닫기(`CollapsedPanel`)는 **글자**(`접기`/`펼치기`)로 남아 있다. 영역 전체를
+ * 여는 큰 동작이라 이름이 붙어 있는 편이 낫다고 보았다 — 생김새가 갈리는 것은 알고 한 선택이다.
+ */
+export function PanelSection({
+  id,
+  title,
+  isOpen,
+  onToggle,
+  children,
+}: {
+  id: string
+  title: string
+  isOpen: boolean
+  onToggle: () => void
+  children: ReactNode
+}) {
+  const bodyId = `${id}-body`
+
+  return (
+    <section aria-labelledby={id} className="mt-6 border-t border-n-100 pt-4">
+      <h3 className="text-h5">
+        <button
+          id={id}
+          type="button"
+          aria-expanded={isOpen}
+          aria-controls={bodyId}
+          onClick={onToggle}
+          className="flex w-full items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-navy"
+        >
+          {title}
+          <span
+            aria-hidden="true"
+            className={`shrink-0 text-body font-normal text-navy-l1 transition-transform ${
+              isOpen ? 'rotate-90' : ''
+            }`}
+          >
+            &gt;
+          </span>
+        </button>
+      </h3>
+
+      {isOpen && (
+        <div className="mt-3" id={bodyId}>
+          {children}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * 구획 전체를 한 번에 여닫는 버튼 (S15P21A503-773).
+ *
+ * 🔴 **패널 머리글이 아니라 본문 맨 위에 둔다.** 머리글 오른쪽에는 이미 `CollapsedPanel` 의
+ * `접기`/`펼치기` 가 있고 그것이 `h2` 를 감싼 `button` 안이라, 거기 얹으면 **버튼 안에
+ * 버튼**이 된다. 본문 첫 줄이면 패널이 접혀 있을 때 아예 그려지지 않아 충돌하지 않는다.
+ */
+export function ExpandAllButton({ allOpen, onToggle }: { allOpen: boolean; onToggle: () => void }) {
+  return (
+    <div className="mb-4 flex justify-end">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="rounded-md text-body-sm text-navy-l1 underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-navy"
+      >
+        {allOpen ? '전체 접기' : '전체 펼치기'}
+      </button>
+    </div>
+  )
+}
+
+/**
  * 비로그인 안내. 세 패널이 같은 것을 쓴다.
  *
  * 세 영역 모두 로그인한 방문자에게만 조회한다 — 이유는 각 패널의 🔴 주석에 있다
@@ -124,7 +207,7 @@ function CollapsedPanel({
 export function PanelLoginNotice({ subject, linkLabel }: { subject: string; linkLabel: string }) {
   return (
     <div className="rounded-md bg-n-50 p-4">
-      <p className="text-body text-n-500">{subject}는 로그인한 회원에게만 제공됩니다.</p>
+      <p className="text-body text-n-500">{subject}는 로그인한 회원에게만 제공돼요.</p>
       <Link
         to={ROUTE_PATHS.login}
         className="mt-2 inline-block rounded-md text-body-sm text-navy-l1 underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-navy"

@@ -16,10 +16,10 @@ import type { PredictionMarket } from '../typechain-types';
  * 두 층으로 나뉜다 (`PointToken.ts` 와 같은 구성).
  *
  *   1. **계약(ABI)** — §1~9. S15P21A503-151 이 확정한 표면을 지킨다.
- *   2. **동작** — §10~16. 쓰기 함수 6개와 조회 하나가 전부 여기 있다 —
+ *   2. **동작** — §10~17. 쓰기 함수 6개와 조회 둘이 전부 여기 있다 —
  *      `createEvent`(§10, `-176`) · `placeBetBatch`(§11, `-184`) · 비트맵 논스(§12, `-183`) ·
  *      `settle`/`cancel`(§13, `-190`) · `claimFor`(§14, `-195`) · `withdrawFor`(§15, `-198`) ·
- *      `previewOdds`(§16, `-316`).
+ *      `previewOdds`(§16, `-316`) · `previewOddsMany`(§17, `-707`).
  *
  * ABI 를 리터럴로 못 박는 것이 왜 값어치가 있나: 백엔드는 전체 ABI 를 런타임에 들고 오지
  * 않고 필요한 조각만 문자열로 선언한다(`be/.../rpc-admin-tx.adapter.ts` 의
@@ -354,9 +354,29 @@ describe('PredictionMarket', () => {
     // 꺼낼 경로가 없다" 를 해소한다. 11 → 12 가 된 이유다. 조회 헬퍼가 아니라 **관리자
     // 쓰기 경로**이므로 위 잠금의 취지에 어긋나지 않는다.
     'sweepRake(address)': 'nonpayable',
+    // 배당률 묶음 조회 — S15P21A503-707 (ADR-0017). 12 → 13 이 된 이유다.
+    //
+    // 🔴 **이것은 위 잠금이 막으려던 "조회용 헬퍼가 슬쩍 느는 것" 에 정확히 해당한다.**
+    // 그럼에도 통과시키는 이유는 `previewOdds`(`-316`) 때와 같다 — **백엔드가 기대는 것이
+    // 목적**이고, 그 기댐이 감사 `CHN-10` 이 지목한 결함(목록 한 쪽에 eth_call N건)의
+    // 유일한 근본 해법이기 때문이다. 판단 근거는 ADR-0017 에 있다.
+    //
+    // 새 표면은 **함수 하나뿐**이다. 입력을 두 배열이 아니라 구조체 배열로 받아 길이
+    // 불일치 검증과 그에 딸린 `error` 를 없앴다 (ADR-0017 §기각한 대안).
+    'previewOddsMany((uint256,uint8)[])': 'view',
+    // ERC-5267 도메인 조회 — S15P21A503-713. 13 → 14 가 된 이유다.
+    //
+    // **우리가 더한 함수가 아니다.** OpenZeppelin `EIP712` 를 상속하면 그것이 구현하는
+    // `IERC5267` 이 이 함수를 요구한다. 빼려면 OZ `EIP712` 를 안 쓰는 수밖에 없고,
+    // 그러면 도메인 분리자 구현이 저장소에 두 벌로 남는다 — 이 티켓이 없애려던 것이다.
+    //
+    // 위 잠금("조회용 헬퍼가 슬쩍 느는 것")의 취지에 어긋나지 않는다. 백엔드가 기대는
+    // 함수가 아니고 우리 도메인 값을 하나도 노출하지 않는다 — 지갑·서명 도구가 도메인을
+    // 스스로 읽게 하는 표준 조회일 뿐이다.
+    'eip712Domain()': 'view',
   };
 
-  it('external 함수는 계획한 12개뿐이다', () => {
+  it('external 함수는 계획한 14개뿐이다', () => {
     const found: string[] = [];
     committedInterface().forEachFunction((f) => found.push(f.format('sighash')));
 
@@ -409,11 +429,36 @@ describe('PredictionMarket', () => {
       '0x7e46a54c7b8433736a8a6fd016b7cb9f64120d933791ca28c6cd0f084f84f1c0',
   };
 
+  /**
+   * 상속받은 표준 이벤트. **우리 도메인 이벤트가 아니다.**
+   *
+   * S15P21A503-713 이 OpenZeppelin `EIP712` 를 상속하면서 `IERC5267` 의 선언이
+   * 따라 들어왔다. OZ 는 이것을 **한 번도 emit 하지 않는다** — 도메인을 이루는 값
+   * (name·version·chainId·verifyingContract)이 전부 immutable 이라 바뀔 일이 없다.
+   *
+   * 그래서 인덱서가 받을 로그는 늘지 않는다. 아래 개수 고정이 지키려는 것은
+   * "도메인 이벤트가 소리 없이 느는 것" 이고, 이것은 그 대상이 아니다.
+   */
+  const INHERITED_EVENTS: readonly string[] = ['EIP712DomainChanged()'];
+
   it('도메인 이벤트는 9종뿐이다', () => {
     const found: string[] = [];
     committedInterface().forEachEvent((e) => found.push(e.format('sighash')));
 
-    expect(found.sort()).to.deep.equal(Object.keys(EVENT_TOPICS).sort());
+    expect(
+      found.filter((sighash) => !INHERITED_EVENTS.includes(sighash)).sort(),
+    ).to.deep.equal(Object.keys(EVENT_TOPICS).sort());
+  });
+
+  it('상속받은 표준 이벤트는 선언한 것뿐이다', () => {
+    // 위 필터가 **면제 목록으로 자라지 않게** 잠근다. OZ 를 올렸을 때 새 표준 이벤트가
+    // 따라 들어오면 여기서 먼저 걸린다 — 필터가 조용히 그것까지 덮으면 안 된다.
+    const found: string[] = [];
+    committedInterface().forEachEvent((e) => found.push(e.format('sighash')));
+
+    expect(
+      found.filter((sighash) => !(sighash in EVENT_TOPICS)).sort(),
+    ).to.deep.equal([...INHERITED_EVENTS].sort());
   });
 
   Object.entries(EVENT_TOPICS).forEach(([sighash, topicHash]) => {
@@ -4065,5 +4110,197 @@ describe('PredictionMarket', () => {
         }
       });
     }
+
+    // ───────────────────────────────────────────────────────────
+    // 17. previewOddsMany — 배당률 묶음 조회 (S15P21A503-707 · ADR-0017)
+    //
+    // §16 **안에** 둔다. 위 `deployWired`·`place`·`buildSnapshot`·`preview` 를 그대로
+    // 쓰기 때문이다. 밖으로 빼면 그 넷을 복제해야 하고, 그러면 **두 조회가 서로 다른
+    // 하네스에서 검증되어** "단건과 묶음이 같은 답을 준다" 는 이 절의 핵심 주장이
+    // 하네스 차이에 오염된다.
+    //
+    // 이 절이 지키려는 것은 하나다 — **묶음은 단건을 N번 부른 것과 구별되지 않는다.**
+    // 그것이 깨지면 목록(묶음)과 상세(단건)가 같은 경기에 다른 배당을 그린다.
+    // ───────────────────────────────────────────────────────────
+    describe('previewOddsMany (S15P21A503-707)', () => {
+      type Query = { eventId: bigint; optionIndex: number };
+
+      /** 묶음 결과를 단건 모양(`preview`)의 배열로 되돌린다. 두 답을 같은 자로 재기 위해서다. */
+      async function previewMany(market: PredictionMarket, queries: readonly Query[]) {
+        // typechain 이 만든 시그니처는 가변 배열을 받는다. 헬퍼 쪽을 가변으로 열면
+        // 호출자가 넘긴 배열을 여기서 고칠 수 있게 되므로, 복사해 넘긴다.
+        const [available, netPool, optionPool] = await market.previewOddsMany([...queries]);
+
+        expect(
+          [available.length, netPool.length, optionPool.length],
+          '반환 배열 셋의 길이가 입력과 같다',
+        ).to.deep.equal([queries.length, queries.length, queries.length]);
+
+        return queries.map((_, i) => ({
+          available: available[i]!,
+          netPool: netPool[i]!,
+          optionPool: optionPool[i]!,
+        }));
+      }
+
+      /** 같은 쌍들을 단건으로 N번 물어 본 답. 묶음의 기대값은 언제나 이것이다. */
+      async function previewEach(market: PredictionMarket, queries: readonly Query[]) {
+        const results = [];
+        for (const q of queries) results.push(await preview(market, q.eventId, q.optionIndex));
+
+        return results;
+      }
+
+      for (const key of ['A', 'B', 'C', 'D']) {
+        it('스냅샷 ' + key + ' — 묶음이 단건 N회와 같은 답을 준다', async () => {
+          const { market, vector } = await buildSnapshot(key);
+          const queries = vector.options.map((option) => ({
+            eventId: 1n,
+            optionIndex: option.optionIndex,
+          }));
+
+          expect(await previewMany(market, queries)).to.deep.equal(
+            await previewEach(market, queries),
+          );
+        });
+      }
+
+      it('입력 순서를 그대로 지키고 중복 쌍도 각각 답한다', async () => {
+        const { market } = await buildSnapshot('A');
+        // 오름차순이 아니고, 같은 쌍이 두 번 들어 있다. 구현이 정렬하거나 중복을
+        // 합치면 여기서 자리가 어긋난다 — 서버는 **자리로** 결과를 되짚는다.
+        const queries: Query[] = [
+          { eventId: 1n, optionIndex: 1 },
+          { eventId: 1n, optionIndex: 0 },
+          { eventId: 1n, optionIndex: 1 },
+        ];
+        const many = await previewMany(market, queries);
+
+        expect(many).to.deep.equal(await previewEach(market, queries));
+        expect(many[0], '같은 쌍은 같은 답이다').to.deep.equal(many[2]);
+        expect(many[0], '다른 선택지는 다른 답이다').to.not.deep.equal(many[1]);
+      });
+
+      it('여러 이벤트를 한 번에 섞어 물을 수 있다 — 목록 한 쪽이 곧 이 모양이다', async () => {
+        const { market, relayer, accounts } = await buildSnapshot('A');
+
+        // 두 번째 이벤트. 풀 구성이 1번과 다르도록 금액을 다르게 건다.
+        await market.createEvent(META, (await now()) + 3_600n, 2, 1_000n, 10_000n);
+        await place(market, relayer, 2n, [
+          { signer: accounts[0]!, optionIndex: 0, amount: 3_000n },
+          { signer: accounts[1]!, optionIndex: 1, amount: 1_000n },
+        ]);
+
+        const queries: Query[] = [
+          { eventId: 1n, optionIndex: 0 },
+          { eventId: 2n, optionIndex: 0 },
+          { eventId: 1n, optionIndex: 1 },
+          { eventId: 2n, optionIndex: 1 },
+        ];
+        const many = await previewMany(market, queries);
+
+        expect(many).to.deep.equal(await previewEach(market, queries));
+        expect(many[0], '이벤트가 다르면 답도 다르다').to.not.deep.equal(many[1]);
+      });
+
+      it('빈 배열은 되돌지 않고 빈 배열 셋을 준다', async () => {
+        const { market } = await buildSnapshot('A');
+
+        // 온체인 이벤트가 하나도 없는 쪽을 서버가 그대로 넘길 수 있어야 한다.
+        // 되돌면 호출자가 "빈 쪽" 분기를 따로 들고 있어야 한다.
+        expect(await market.previewOddsMany([])).to.deep.equal([[], [], []]);
+      });
+
+      it('조회 불가 쌍이 섞여도 되돌지 않고 그 자리만 false 다', async () => {
+        const { market } = await buildSnapshot('A');
+        const queries: Query[] = [
+          { eventId: 1n, optionIndex: 0 },
+          { eventId: 0n, optionIndex: 0 }, // 없는 이벤트 (id 는 1부터)
+          { eventId: 99n, optionIndex: 0 }, // 아직 만들어지지 않은 이벤트
+          { eventId: 1n, optionIndex: 200 }, // 없는 선택지
+          { eventId: 1n, optionIndex: 1 },
+        ];
+        const many = await previewMany(market, queries);
+
+        expect(many).to.deep.equal(await previewEach(market, queries));
+        // 🔴 한 쌍이 되돌면 **나머지 전부가 함께 사라진다.** 단건이 revert 하지 않기로 한
+        // 판단(`-316`)이 묶음에서 훨씬 비싸진다는 것이 이 스펙이 지키는 성질이다.
+        expect(many.map((r) => r.available)).to.deep.equal([true, false, false, false, true]);
+      });
+
+      for (const terminal of PREVIEW_VECTORS.terminalStates.cases) {
+        it('종결 상태에서도 단건과 일치한다 — ' + terminal.name, async () => {
+          const { market, closesAt } = await buildSnapshot(terminal.snapshot);
+          if (terminal.state === 'CANCELLED') await market.cancel(1n);
+          else {
+            await time.increaseTo(closesAt);
+            await market.settle(1n, terminal.winningOptionIndex!);
+          }
+
+          const queries = terminal.options.map((option) => ({
+            eventId: 1n,
+            optionIndex: option.optionIndex,
+          }));
+
+          expect(await previewMany(market, queries)).to.deep.equal(
+            await previewEach(market, queries),
+          );
+        });
+      }
+
+      it('🔴 목록 한 쪽이 eth_call 1건으로 끝난다 — 이 함수의 존재 이유다', async () => {
+        const { market } = await buildSnapshot('A');
+        const queries: Query[] = [
+          { eventId: 1n, optionIndex: 0 },
+          { eventId: 1n, optionIndex: 1 },
+        ];
+
+        // `provider.call` 이 `eth_call` 한 건과 1:1 이다. `send` 를 감싸면 세지지 않는다 —
+        // hardhat-ethers 의 프로바이더는 `call` 안에서 내부 request 로 바로 내려간다.
+        const count = { batched: 0, single: 0 };
+        const provider = ethers.provider;
+        const original = provider.call.bind(provider);
+        let bucket: 'batched' | 'single' | null = null;
+
+        provider.call = async (tx: Parameters<typeof original>[0]) => {
+          if (bucket !== null) count[bucket] += 1;
+
+          return original(tx);
+        };
+
+        try {
+          bucket = 'batched';
+          await market.previewOddsMany(queries);
+          bucket = 'single';
+          for (const q of queries) await market.previewOdds(q.eventId, q.optionIndex);
+        } finally {
+          bucket = null;
+          provider.call = original;
+        }
+
+        // 선택지 2개짜리 이벤트 하나로도 차이가 보인다. 서버 쪽 비율은 이벤트 수만큼
+        // 곱해진다 — 공개 목록 8건 × 2선택지면 16 → 1 이다 (ADR-0017 §근거).
+        expect(count).to.deep.equal({ batched: 1, single: 2 });
+      });
+
+      it('배당률 상한(ODDS_MAX_CALLS=200)만큼의 쌍이 한 번에 들어간다', async () => {
+        const { market } = await buildSnapshot('A');
+
+        // S15P21A503-641 이 둔 상한이 곧 "한 쪽이 만들 수 있는 최대 콜 수" 다.
+        // 그만큼을 한 호출에 실을 수 없으면 이 함수가 그 상한을 해소하지 못한다.
+        const queries: Query[] = Array.from({ length: 200 }, (_, i) => ({
+          eventId: 1n,
+          optionIndex: i % 2,
+        }));
+        const many = await previewMany(market, queries);
+
+        expect(many.every((r) => r.available)).to.equal(true);
+
+        // 길이 상한을 컨트랙트에 두지 않았으므로(ADR-0017) 실제 한계는 노드의 가스
+        // 상한이다. 그 값을 여기서 재서 **호출자가 몇 개씩 끊을지 정할 근거**를 남긴다.
+        const gas = await market.previewOddsMany.estimateGas(queries);
+        expect(gas, `200쌍 가스 = ${gas}`).to.be.lessThan(30_000_000n);
+      });
+    });
   });
 });

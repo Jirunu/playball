@@ -7,12 +7,12 @@ import { CHATBOT_QUESTIONS, CHATBOT_QUESTION_IDS } from './chatbot.questions';
 import { QuestionIdParamDto } from './dto/question-id.param.dto';
 
 /**
- * 챗봇 고정 질문 서비스 (S15P21A503-675 · -676).
+ * 챗봇 고정 질문 서비스 (S15P21A503-675 · -676 · -733 · -804).
  *
  * ## 이 스펙이 보는 것 다섯
  *
  * 1. **목록이 답변을 싣지 않는가.** 실으면 개인 데이터가 질문 목록 응답에 섞인다.
- * 2. **질문 셋이 순서대로 나오는가.** 배열 순서가 곧 화면 표시 순서라는 계약이다.
+ * 2. **질문 넷이 순서대로 나오는가.** 배열 순서가 곧 화면 표시 순서라는 계약이다.
  * 3. **조건식이 맞는 것을 세는가.** 마감 여유(`open-events`)와 `opensAt`(`open-raffles`)은
  *    빼먹어도 응답이 그럴듯해서 **눈으로는 안 보인다.**
  * 4. **항목 버튼이 계약대로 나오는가** — 개수·상한·전체 보기·제목 절단.
@@ -53,6 +53,14 @@ interface StubOptions {
   betCounts?: [number, number];
   events?: { total: number; rows: Row[] };
   raffles?: { total: number; rows: Row[] };
+  /**
+   * `my-raffles` 의 `[응모한 이벤트, 그중 추첨 끝난 것]`.
+   *
+   * ⚠️ **`raffles` 와 같은 `raffleEvent.count` 를 쓴다.** 그래서 이 값을 주면 그쪽 `total` 이
+   * 아니라 **호출 순서대로** 두 숫자를 돌려준다 — 한 테스트가 두 질문을 함께 묻지 않으므로
+   * 섞이지 않는다.
+   */
+  myRaffles?: [number, number];
 }
 
 /**
@@ -99,6 +107,13 @@ function createService(options: StubOptions = {}): {
     raffleEvent: {
       count: (args: { where: Where }): Promise<number> => {
         rec.raffleWheres.push(args.where);
+
+        if (options.myRaffles !== undefined) {
+          return Promise.resolve(
+            options.myRaffles[rec.raffleWheres.length - 1] ?? 0,
+          );
+        }
+
         return Promise.resolve(raffles.total);
       },
       findMany: (args: FindManyArgs): Promise<Row[]> => {
@@ -150,13 +165,14 @@ describe('ChatbotService', () => {
       상수에서 파생한 순서를 보는 것과 달리, 여기는 **id 를 손으로 적어** 목록이 조용히
       바뀌는 것을 잡는다.
     */
-    it('데이터형 셋만 순서대로 나온다', () => {
+    it('데이터형 넷만 순서대로 나온다 — 새 질문이 맨 뒤다', () => {
       const { questions } = createService().service.listQuestions();
 
       expect(questions.map((question) => question.id)).toEqual([
         'my-bets',
         'open-events',
         'open-raffles',
+        'my-raffles',
       ]);
     });
   });
@@ -183,7 +199,7 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('my-bets', USER_ID)).resolves.toEqual({
         answer: '진행 중인 예측이 2건, 수령하지 않은 정산금이 1건 있어요.',
-        links: [{ label: '내 참가 내역 보기', to: '/account/bets' }],
+        links: [{ label: '내 참가 내역 보기', kind: 'myBets' }],
       });
     });
 
@@ -192,7 +208,7 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('my-bets', USER_ID)).resolves.toEqual({
         answer: '진행 중인 예측이 0건, 수령하지 않은 정산금이 3건 있어요.',
-        links: [{ label: '내 참가 내역 보기', to: '/account/bets' }],
+        links: [{ label: '내 참가 내역 보기', kind: 'myBets' }],
       });
     });
 
@@ -205,7 +221,7 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('my-bets', USER_ID)).resolves.toEqual({
         answer: '진행 중인 예측도, 수령하지 않은 정산금도 없어요.',
-        links: [{ label: '경기 보러 가기', to: '/events' }],
+        links: [{ label: '경기 보러 가기', kind: 'events' }],
       });
     });
 
@@ -238,7 +254,7 @@ describe('ChatbotService', () => {
   });
 
   describe('getAnswer — open-events', () => {
-    it('경기마다 버튼 하나를 상세 경로로 붙인다', async () => {
+    it('경기마다 버튼 하나를 상세 대상으로 붙인다', async () => {
       const { service } = createService({
         events: { total: 2, rows: rows(2) },
       });
@@ -246,8 +262,8 @@ describe('ChatbotService', () => {
       await expect(service.getAnswer('open-events', USER_ID)).resolves.toEqual({
         answer: '지금 참여할 수 있는 경기가 2개 있어요.',
         links: [
-          { label: '두산 베어스 vs LG 트윈스 1', to: '/events/1' },
-          { label: '두산 베어스 vs LG 트윈스 2', to: '/events/2' },
+          { label: '두산 베어스 vs LG 트윈스 1', kind: 'eventDetail', id: '1' },
+          { label: '두산 베어스 vs LG 트윈스 2', kind: 'eventDetail', id: '2' },
         ],
       });
     });
@@ -303,7 +319,7 @@ describe('ChatbotService', () => {
 
       expect(answer).toBe('지금 참여할 수 있는 경기가 7개 있어요.');
       expect(links).toHaveLength(6);
-      expect(links.at(-1)).toEqual({ label: '경기 전체 보기', to: '/events' });
+      expect(links.at(-1)).toEqual({ label: '경기 전체 보기', kind: 'events' });
     });
 
     it('딱 5개면 전체 보기를 붙이지 않는다 — 더 볼 것이 없다', async () => {
@@ -314,7 +330,11 @@ describe('ChatbotService', () => {
       const { links } = await service.getAnswer('open-events', USER_ID);
 
       expect(links).toHaveLength(5);
-      expect(links.at(-1)?.to).toBe('/events/5');
+      expect(links.at(-1)).toEqual({
+        label: '두산 베어스 vs LG 트윈스 5',
+        kind: 'eventDetail',
+        id: '5',
+      });
     });
 
     /*
@@ -336,13 +356,13 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('open-events', USER_ID)).resolves.toEqual({
         answer: '지금은 참여할 수 있는 경기가 없어요.',
-        links: [{ label: '경기 보러 가기', to: '/events' }],
+        links: [{ label: '경기 보러 가기', kind: 'events' }],
       });
     });
   });
 
   describe('getAnswer — open-raffles', () => {
-    it('이벤트마다 버튼 하나를 상세 경로로 붙인다', async () => {
+    it('이벤트마다 버튼 하나를 상세 대상으로 붙인다', async () => {
       const { service } = createService({
         raffles: { total: 1, rows: [{ id: 42n, title: '9월 KBO 굿즈 응모' }] },
       });
@@ -350,7 +370,9 @@ describe('ChatbotService', () => {
       await expect(service.getAnswer('open-raffles', USER_ID)).resolves.toEqual(
         {
           answer: '지금 응모할 수 있는 이벤트가 1개 있어요.',
-          links: [{ label: '9월 KBO 굿즈 응모', to: '/raffles/42' }],
+          links: [
+            { label: '9월 KBO 굿즈 응모', kind: 'raffleDetail', id: '42' },
+          ],
         },
       );
     });
@@ -382,7 +404,7 @@ describe('ChatbotService', () => {
       expect(links).toHaveLength(6);
       expect(links.at(-1)).toEqual({
         label: '응모 이벤트 전체 보기',
-        to: '/raffles',
+        kind: 'raffles',
       });
     });
 
@@ -392,9 +414,111 @@ describe('ChatbotService', () => {
       await expect(service.getAnswer('open-raffles', USER_ID)).resolves.toEqual(
         {
           answer: '지금은 응모할 수 있는 이벤트가 없어요.',
-          links: [{ label: '응모 이벤트 보러 가기', to: '/raffles' }],
+          links: [{ label: '응모 이벤트 보러 가기', kind: 'raffles' }],
         },
       );
+    });
+  });
+
+  describe('getAnswer — my-raffles', () => {
+    it('두 숫자를 한 문장에 담고 응모 목록으로 보낸다', async () => {
+      const { service } = createService({ myRaffles: [4, 2] });
+
+      await expect(service.getAnswer('my-raffles', USER_ID)).resolves.toEqual({
+        answer: '응모한 이벤트 4개 중 결과가 나온 건 2개예요.',
+        links: [{ label: '내 응모 보러 가기', kind: 'raffles' }],
+      });
+    });
+
+    /*
+      🔴 **`결과가 나온 건 0개예요` 를 막는다.** 숫자로는 맞지만 *"다 떨어졌다"* 로 읽힌다 —
+      추첨 전과 낙첨은 다른 말이고 이 답변은 당락을 알지 못한다.
+    */
+    it('결과가 하나도 없으면 문장을 나눠 쓴다', async () => {
+      const { service } = createService({ myRaffles: [3, 0] });
+
+      await expect(service.getAnswer('my-raffles', USER_ID)).resolves.toEqual({
+        answer: '응모한 이벤트가 3개 있어요. 아직 결과가 나온 건 없어요.',
+        links: [{ label: '내 응모 보러 가기', kind: 'raffles' }],
+      });
+    });
+
+    /*
+      0건만 라벨이 다르다. 응모가 없는 사람에게 *"내 응모 보러 가기"* 는 빈 화면을 약속하는
+      말이라, 같은 화면으로 보내면서도 하는 말을 바꾼다.
+    */
+    it('이력이 0건이면 개수를 말하지 않고 응모 목록으로 보낸다', async () => {
+      const { service } = createService({ myRaffles: [0, 0] });
+
+      await expect(service.getAnswer('my-raffles', USER_ID)).resolves.toEqual({
+        answer: '아직 응모한 이벤트가 없어요.',
+        links: [{ label: '응모 이벤트 보러 가기', kind: 'raffles' }],
+      });
+    });
+
+    /*
+      🔴 **이벤트 단위로 센다.** 응모 줄(`raffle_entries`)을 세면 같은 이벤트에 나눠 넣은
+      사람이 여러 개로 잡힌다 — `UNIQUE(raffleEventId, userId)` 가 의도적으로 없다.
+      `entries: { some }` 는 `EXISTS` 라 이벤트당 한 번만 센다.
+    */
+    it('나눠 넣어도 1개로 세고, 남의 응모를 세지 않는다', async () => {
+      const { rec, service } = createService({ myRaffles: [2, 1] });
+
+      await service.getAnswer('my-raffles', USER_ID);
+
+      /*
+        한 조건이 둘을 동시에 지킨다 — `some` 이라서 이벤트당 한 번만 세고(줄 수와 무관),
+        `userId` 라서 호출자 것만 센다. **두 조회에 모두** 걸려 있어야 한다.
+      */
+      expect(rec.raffleWheres).toHaveLength(2);
+      for (const where of rec.raffleWheres) {
+        expect(where.entries).toEqual({ some: { userId: USER_ID } });
+      }
+    });
+
+    /*
+      **추첨이 끝난 것만 결과로 센다.** 응모는 `CLOSED` 를 저장하지 않아(S15P21A503-478)
+      `closesAt` 으로 파생할 일이 없다 — 저장된 `DRAWN` 이 곧 "결과가 나왔다" 이다.
+    */
+    it('결과 쪽 조회만 DRAWN 으로 좁힌다', async () => {
+      const { rec, service } = createService({ myRaffles: [2, 1] });
+
+      await service.getAnswer('my-raffles', USER_ID);
+
+      expect(rec.raffleWheres[0]?.status).toBeUndefined();
+      expect(rec.raffleWheres[1]?.status).toBe('DRAWN');
+    });
+
+    /*
+      🔴 **두 숫자를 한 스냅샷에서 읽는다.** 결과가 나온 쪽이 응모한 쪽의 **부분집합**이라,
+      두 조회 사이에 추첨이 돌면 *"4개 중 5개"* 라는 문장이 나갈 수 있다. `my-bets` 가 묶지
+      않는 것과 갈리는 지점이다 — 그쪽 두 집합은 서로 배타적이다.
+    */
+    it('개수 둘을 한 트랜잭션에서 읽는다', async () => {
+      const { rec, service } = createService({ myRaffles: [2, 1] });
+
+      await service.getAnswer('my-raffles', USER_ID);
+
+      expect(rec.transactionCalls).toBe(1);
+    });
+
+    /*
+      **항목 버튼을 붙이지 않는다** (S15P21A503-804). 다른 두 목록형 질문과 갈린다 — 결과
+      확인은 응모 목록 화면이 카드 단위로 한다(`-718`). 버튼이 늘어나면 그 결정이 조용히
+      뒤집힌 것이다.
+    */
+    it('이벤트별 버튼을 붙이지 않는다 — 버튼은 항상 하나다', async () => {
+      for (const counts of [
+        [0, 0],
+        [3, 0],
+        [9, 5],
+      ] as [number, number][]) {
+        const { service } = createService({ myRaffles: counts });
+        const { links } = await service.getAnswer('my-raffles', USER_ID);
+
+        expect(links).toHaveLength(1);
+        expect(links[0]?.kind).toBe('raffles');
+      }
     });
   });
 
@@ -416,10 +540,11 @@ describe('ChatbotService', () => {
       }
     });
 
-    it('데이터형 질문 셋이 통과한다 — -676 이 목록에 넣었다', async () => {
+    it('데이터형 질문 넷이 통과한다 — -676 셋에 -804 가 하나를 더했다', async () => {
       expect(await validateId('my-bets')).toBe(true);
       expect(await validateId('open-events')).toBe(true);
       expect(await validateId('open-raffles')).toBe(true);
+      expect(await validateId('my-raffles')).toBe(true);
     });
 
     it('목록에 없는 id 를 막는다 — 그 응답이 400 이다', async () => {

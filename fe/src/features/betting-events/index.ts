@@ -16,6 +16,15 @@ export {
   MOCK_OFFCHAIN_EVENT_ID,
   readMockEventPools,
 } from './adapters/mockEventSeeds'
+// 구단 엠블럼 경로. 랜딩이 회전 구단의 엠블럼을 그릴 때 쓴다 (S15P21A503-739).
+// 🔴 열쇠는 **축약명**이다 (`KIA` · `두산`). 정식명을 넣으면 전부 undefined 가 된다 (ADR-0013).
+export { teamLogoOf } from './lib/teamLogo'
+// 구단 대표색과 코드 목록. 랭킹이 구단 행을 그릴 때 쓴다 (S15P21A503-797).
+// 엠블럼과 같은 이유로 여기서 내보낸다 — feature 안쪽(`lib/`·`model/`)을 직접 import 하면
+// 이 파일이 말하는 "다른 feature 가 부르는 유일한 경계" 가 무의미해진다.
+export { teamColorOf } from './lib/teamColor'
+export type { KboTeamCode } from './lib/teamColor'
+export { KBO_TEAMS } from './model/types'
 export {
   canCancelBettingEvent,
   canSettleBettingEvent,

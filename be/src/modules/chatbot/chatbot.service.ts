@@ -1,6 +1,6 @@
 /**
  * @file 챗봇 고정 질문 서비스
- * @description 고정 질문 목록과 그 답변을 돌려준다 (S15P21A503-675 · -676).
+ * @description 고정 질문 목록과 그 답변을 돌려준다 (S15P21A503-675 · -676 · -733 · -804).
  */
 
 import { HttpStatus, Injectable } from '@nestjs/common';
@@ -16,10 +16,8 @@ import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import {
   CHATBOT_QUESTIONS,
-  eventDetailPath,
   ITEM_LINK_LIMIT,
   LIST_LINKS,
-  raffleDetailPath,
   toItemLinks,
   type DataQuestionId,
 } from './chatbot.questions';
@@ -28,7 +26,7 @@ import type { ChatbotQuestionsDto } from './dto/chatbot-questions.response.dto';
 
 const [QUEUED, CONFIRMED] = BET_STATUSES;
 const [EVENT_OPEN] = BETTING_EVENT_STATUSES;
-const [RAFFLE_OPEN] = RAFFLE_EVENT_STATUSES;
+const [RAFFLE_OPEN, , RAFFLE_DRAWN] = RAFFLE_EVENT_STATUSES;
 
 /** 진행 중으로 세는 베팅 상태. `REJECTED` 는 안 들어간 베팅이라 진행 중이 아니다. */
 const LIVE_BET_STATUSES = [QUEUED, CONFIRMED];
@@ -79,6 +77,7 @@ export class ChatbotService {
       'my-bets': (userId) => this.answerMyBets(userId),
       'open-events': () => this.answerOpenEvents(),
       'open-raffles': () => this.answerOpenRaffles(),
+      'my-raffles': (userId) => this.answerMyRaffles(userId),
     };
   }
 
@@ -227,7 +226,7 @@ export class ChatbotService {
 
     return {
       answer: `지금 참여할 수 있는 경기가 ${total}개 있어요.`,
-      links: toItemLinks(rows, total, eventDetailPath, LIST_LINKS.allEvents),
+      links: toItemLinks(rows, total, 'eventDetail', LIST_LINKS.allEvents),
     };
   }
 
@@ -277,7 +276,75 @@ export class ChatbotService {
 
     return {
       answer: `지금 응모할 수 있는 이벤트가 ${total}개 있어요.`,
-      links: toItemLinks(rows, total, raffleDetailPath, LIST_LINKS.allRaffles),
+      links: toItemLinks(rows, total, 'raffleDetail', LIST_LINKS.allRaffles),
     };
+  }
+
+  /**
+   * *"내가 응모한 거 어떻게 됐어?"* — 응모한 이벤트 수와 **그중 결과가 나온 수**.
+   *
+   * ## 응모 줄이 아니라 이벤트를 센다
+   *
+   * `raffle_entries` 에는 `UNIQUE(raffleEventId, userId)` 가 **의도적으로 없다** — 같은
+   * 이벤트에 나눠 넣을 수 있다. 줄을 세면 *"3개 응모했어요"* 라고 해 놓고 실제 이벤트는
+   * 하나인 상태가 된다. `entries: { some: … }` 는 `EXISTS` 로 풀려 **이벤트당 한 번만 센다** —
+   * 중복 제거를 코드가 아니라 **쿼리 모양이** 한다.
+   *
+   * ## 결과는 `DRAWN` 하나로 갈린다
+   *
+   * 다른 경로들은 노출 상태를 `closesAt` 으로 파생하지만(S15P21A503-478) 여기서는 필요 없다.
+   * 묻는 것이 *"결과가 나왔는가"* 뿐이고, 그것은 저장된 `DRAWN` 과 정확히 같다.
+   *
+   * ## 항목 버튼을 붙이지 않는다 (S15P21A503-804)
+   *
+   * 다른 두 목록형 질문과 갈린다. 이 답을 들은 사람이 확인하려는 것은 **결과**이고, 응모
+   * 목록 화면이 그것을 한 번에 보여준다 — 카드마다 *"내 응모권 N장이 들어있어요"* 가 있고
+   * 추첨이 끝난 카드는 상세를 건너뛰고 **결과 페이지로** 간다(`-718`). 상세로 흩어 보내면
+   * 결과까지 두 번 눌러야 한다.
+   *
+   * 🔴 **당락은 말하지 않는다.** `raffle_winners` 를 조인하면 *"n개 당첨됐어요"* 까지 갈 수
+   * 있지만, 조인이 하나 늘고 근거 문서 §4-2 가 기각한 목록형 응답 쪽으로 한 걸음 간다.
+   *
+   * @param userId 물어본 사용자
+   * @returns 요약 문장과 응모 목록 버튼 하나
+   */
+  private async answerMyRaffles(userId: bigint): Promise<ChatbotAnswerDto> {
+    /** 내가 한 번이라도 응모한 이벤트. 두 조회가 **같은 것을** 보게 한 곳에 둔다. */
+    const mine = { entries: { some: { userId } } };
+
+    /*
+      🔴 **두 count 를 한 스냅샷에서 읽는다.** `my-bets` 는 안 묶는데, 그쪽 두 집합은 서로
+      배타적이라 따로 읽어도 문장이 모순되지 않는다. 여기는 **결과가 나온 쪽이 응모한 쪽의
+      부분집합**이라 두 조회 사이에 추첨이 돌면 *"4개 중 5개"* 가 나간다.
+    */
+    const [entered, drawn] = await this.prisma.$transaction([
+      this.prisma.raffleEvent.count({ where: mine }),
+      this.prisma.raffleEvent.count({
+        where: { ...mine, status: RAFFLE_DRAWN },
+      }),
+    ]);
+
+    /*
+      **0 을 문장에 넣지 않는다.** *"응모한 이벤트 0개 중 결과가 나온 건 0개"* 는 읽는 사람에게
+      아무 뜻이 없다. 이 갈래만 `myRaffles` 대신 `raffles` 로 보낸다 — 응모가 없는 사람에게
+      *"내 응모 보러 가기"* 는 빈 화면을 약속하는 말이다.
+    */
+    if (entered === 0) {
+      return {
+        answer: '아직 응모한 이벤트가 없어요.',
+        links: [LIST_LINKS.raffles],
+      };
+    }
+
+    /*
+      **`결과가 나온 건 0개예요` 로 끝내지 않는다.** 숫자로는 맞지만 *"다 떨어졌다"* 로 읽힌다 —
+      추첨 전과 낙첨은 다른 말이고, 이 답변은 당락을 알지 못한다.
+    */
+    const answer =
+      drawn === 0
+        ? `응모한 이벤트가 ${entered}개 있어요. 아직 결과가 나온 건 없어요.`
+        : `응모한 이벤트 ${entered}개 중 결과가 나온 건 ${drawn}개예요.`;
+
+    return { answer, links: [LIST_LINKS.myRaffles] };
   }
 }

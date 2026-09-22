@@ -22,6 +22,9 @@ import { formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
 import { findMyBetStatus } from '@/features/bets/lib/findMyBetStatus'
 import type { BetStatus } from '@/features/bets/model/types'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
+import { useEventPolling } from '@/features/betting-events/hooks/useEventPolling'
+import { eventDisplayKey } from '@/features/betting-events/lib/eventChanged'
+import { eventPollIntervalMs } from '@/features/betting-events/lib/eventPolling'
 import { toDetailError, type DetailError } from '@/features/betting-events/lib/detailError'
 import { EventCommentsButton } from '@/features/event-comments'
 import { formatPool } from '@/features/betting-events/lib/odds'
@@ -86,9 +89,13 @@ const AMOUNT_INPUT =
 
   왼쪽이 사각 입력칸이라 오른쪽은 반달로 둔다. 좁은 화면에서는 위아래로 쌓이므로 그냥 둥근
   모서리로 되돌린다 — 가로로 누운 반달은 쌓였을 때 우스꽝스럽다.
+
+  아래 여백이 `pb-6`(24) 에서 `pb-10`(40) 으로 늘었다 (S15P21A503-801). 버튼이 면의 맨 아래에
+  붙어 있었는데, 거기는 반달 곡선이 다시 좁아지는 구간이라 **위 제목에 `pt-13` 을 준 것과 같은
+  이유로** 버튼도 곡선에 끼어 보였다. 위(52)보다는 여전히 작다 — 제목 쪽이 더 깊이 물린다.
 */
 const BET_PANEL =
-  'flex h-full flex-col gap-4 rounded-md bg-navy px-6 pt-13 pb-6 text-n-0 md:rounded-l-full md:rounded-r-lg md:pl-14'
+  'flex h-full flex-col gap-4 rounded-md bg-navy px-6 pt-13 pb-10 text-n-0 md:rounded-l-full md:rounded-r-lg md:pl-14'
 
 const MY_BETS_LINK =
   'rounded-md text-body-sm text-navy-l1 underline outline-none focus-visible:ring-3 focus-visible:ring-navy'
@@ -117,6 +124,36 @@ function EventDetailContent({ id }: { id: string }) {
     )
     return () => controller.abort()
   }, [id, retryCount])
+
+  /*
+    10초마다 다시 당겨 온다 (S15P21A503-813).
+
+    🔴 **위 effect 의 경로를 타지 않는다.** 그쪽은 실패하면 `setState({ kind: 'error' })` 로
+    가는데, 폴링이 그 길을 타면 잠깐 끊긴 것만으로 **보고 있던 상세가 통째로 오류 화면이
+    된다.** 여기서는 실패를 되던져 훅이 백오프로 다시 시도하게 하고 화면은 그대로 둔다.
+
+    🔴 **값이 같으면 `setState` 를 하지 않는다.** 그냥 넣으면 10초마다 리렌더가 돌고, 새
+    `fetchedAt` 때문에 `event` 객체가 매번 달라져 **바와 숫자가 이유 없이 다시 흐른다.**
+
+    ⚠️ 선택지·금액은 `useBetSubmission` 안의 `useState` 라 여기서 갈아끼워도 안 지워진다 —
+    이 컴포넌트는 `id` 로만 `key` 를 받으므로 리렌더일 뿐 언마운트가 아니다.
+  */
+  useEventPolling({
+    enabled: state.kind === 'success',
+    intervalMs: () =>
+      eventPollIntervalMs('detail', state.kind === 'success' ? state.event.status : null),
+    poll: async (signal) => {
+      const event = await publicBettingEventsAdapter.getById(id, signal)
+      if (signal.aborted) return
+
+      setState((current) => {
+        if (current.kind !== 'success') return current
+        if (eventDisplayKey(current.event) === eventDisplayKey(event)) return current
+
+        return { kind: 'success', event, fetchedAt: new Date() }
+      })
+    },
+  })
 
   return (
     <section aria-labelledby="event-detail-title">
@@ -166,11 +203,6 @@ function EventDetailContent({ id }: { id: string }) {
         {state.kind === 'error' && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6">
             <p className="text-body-sm text-failed">{state.error.message}</p>
-            {state.error.requestId && (
-              <p className="mt-2 break-all text-body-sm text-failed">
-                오류 번호: {state.error.requestId}
-              </p>
-            )}
             {state.error.retryable && (
               <button
                 type="button"
@@ -255,6 +287,9 @@ function AiInfoPanels({ event, eventId }: { event: BettingEventDetail; eventId: 
         <ResultSummaryPanel
           eventId={eventId}
           startsCollapsed={visibility.summary === 'collapsed'}
+          // 요약 응답에는 팀 정보가 없다. 문단에서 팀 이름 자리를 칠하는 데 쓴다 (-775).
+          awayTeam={event.game.awayTeam}
+          homeTeam={event.game.homeTeam}
         />
       )}
       {/*
@@ -265,7 +300,7 @@ function AiInfoPanels({ event, eventId }: { event: BettingEventDetail; eventId: 
       */}
       {event.status === 'CANCELLED' && (
         <p className="mt-4 rounded-lg border border-n-100 bg-n-0 px-6 py-4 text-body text-n-400">
-          취소된 경기입니다. 중계와 결과 요약은 제공되지 않습니다.
+          취소된 경기예요. 중계와 결과 요약은 제공되지 않아요.
         </p>
       )}
       {/*
@@ -360,6 +395,7 @@ function OptionsCard({
           options={event.options}
           totalPool={event.totalPool}
           status={event.status}
+          winningOptionIndex={event.winningOptionIndex}
           selectedOptionIndex={selected}
           onSelect={onSelect}
         />
@@ -436,7 +472,7 @@ function BettingSection({ event, fetchedAt }: { event: BettingEventDetail; fetch
     return (
       <>
         <OptionsCard event={event} fetchedAt={fetchedAt} />
-        <p className="mt-6 text-body-sm text-n-400">로그인 상태를 확인하는 중입니다…</p>
+        <p className="mt-6 text-body-sm text-n-400">로그인 상태를 확인하는 중이에요…</p>
       </>
     )
   }
@@ -520,8 +556,8 @@ function AuthedBetting({
         <OptionsCard event={event} fetchedAt={fetchedAt} />
         <p className="mt-6 text-body-sm text-n-400">
           {entry.kind === 'failed'
-            ? '보유 포인트를 불러오지 못해 지금은 베팅할 수 없습니다. 잠시 후 다시 시도해 주세요.'
-            : '보유 포인트를 불러오는 중입니다…'}
+            ? '보유 포인트를 불러오지 못해 지금은 베팅할 수 없어요. 잠시 후 다시 시도해 주세요.'
+            : '보유 포인트를 불러오는 중이에요…'}
         </p>
       </>
     )
@@ -664,7 +700,7 @@ function InlineBetForm({
         */}
         <div className="mt-4 rounded-md border border-navy bg-n-50 p-4" role="status">
           <p className="break-words text-body-sm font-medium">
-            이미 참여한 경기입니다. 한 경기에 한 번만 걸 수 있습니다.
+            이미 참여한 경기예요. 한 경기에 한 번만 걸 수 있어요.
           </p>
           <Link className={`${MY_BETS_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
             내 참가 내역 보기
@@ -679,6 +715,18 @@ function InlineBetForm({
     지갑이 불일치일 때는 남색 면이 없어져 **금액 입력 옆**으로 간다. 두 자리에 각각 적으면
     라벨 다섯 갈래와 잠금 조건이 갈라진다.
   */
+  /*
+    반달 면 아래에 오는 카드(접수 영수증 · 제출 실패)의 윗 여백 (S15P21A503-801).
+
+    🔴 **`md:-my-6` 가 뒤에 오는 것을 24px 끌어올린다.** 그 값은 면이 카드 아래 모서리까지
+    나가라고 붙인 것인데, 면의 아래쪽 24px 은 카드의 `p-6` 자리를 빌려 쓰는 것이라 **그 자리를
+    다음 형제도 함께 쓴다.** `mt-4`(16) 로는 8px 이 모자라 **반달 아래쪽이 접수 카드 위를
+    덮었다.** 40 이면 면의 실제 아래 끝에서 16px 이 남는다.
+
+    지갑이 안 붙은 화면에는 그 음수 여백이 없으므로(`mt-3` 가지) 그대로 둔다.
+  */
+  const belowPanelGap = walletReady ? 'mt-4 md:mt-10' : 'mt-4'
+
   const submitButton = (
     <button className={BET_CTA} disabled={!canPress} type="submit">
       {submit.kind === 'placed'
@@ -788,6 +836,26 @@ function InlineBetForm({
                 <div className="mt-4">
                   <PayoutQuoteLine state={quote} />
                 </div>
+                {/*
+                  🔴 **무승부 고지** (S15P21A503-659). 무승부는 양쪽이 다 틀린 정산이라
+                  판돈 전액이 회수된다 (ADR-0012). 이 줄이 없으면 사용자는 그 규칙을
+                  **모르는 채로 전액을 잃는다.**
+
+                  ⚠️ **`PayoutQuoteLine` 안에 넣지 않는다.** 그 상자는 금액을 넣기 전
+                  (`state.kind === 'idle'`) `null` 을 반환한다 — 규칙은 금액을 정하기
+                  **전에** 읽혀야 하므로 사라지는 자리에 둘 수 없다.
+
+                  🔴 **두 번째 문장을 빼지 않는다.** 화면에 이미 있는 "전액" 은 취소 환불
+                  ("건 금액이 그대로 돌아와요")뿐이라, 첫 문장만 두면 그 기억과 섞여 반대로
+                  읽힐 수 있다. 무승부와 취소를 한 줄 안에서 갈라 놓는 것이 요점이다.
+
+                  색으로 알리지 않는다 (`fe/AGENTS.md`). 빨강(`failed`)은
+                  `design-system.md` §1 이 **시스템 오류 전용**으로 못 박았고, 무승부는
+                  오류가 아니라 정상 규칙이다. 위 안내줄과 같은 무게로 두고 문장이 말한다.
+                */}
+                <p className="mt-2 text-body-sm break-words text-n-500">
+                  무승부로 확정되면 건 포인트를 전액 잃어요. 전액 환불은 경기가 취소될 때만이에요.
+                </p>
               </div>
               {/*
                 폭은 **고정이다.** 값이 갖춰질 때 넓히는 것도 해 봤는데, 면이 커지는 만큼 옆
@@ -853,22 +921,22 @@ function InlineBetForm({
             {isMismatched && (
               <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
                 <p className="break-words text-body-sm font-medium text-failed">
-                  등록한 지갑과 다른 지갑이 연결되어 있어 베팅할 수 없습니다.
+                  등록한 지갑과 다른 지갑이 연결되어 있어 베팅할 수 없어요.
                 </p>
               </div>
             )}
 
             {submit.kind === 'failed' && (
-              <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
+              <div
+                className={`${belowPanelGap} rounded-md border border-failed bg-failed-bg p-3`}
+                role="alert"
+              >
                 <p className="break-words text-body-sm font-medium text-failed">{submit.message}</p>
-                {submit.requestId !== undefined && (
-                  <p className="mt-1 text-body-sm text-n-400">오류 번호 {submit.requestId}</p>
-                )}
               </div>
             )}
 
             {submit.kind === 'placed' && (
-              <div className="mt-4">
+              <div className={belowPanelGap}>
                 <BetReceiptCard receipt={submit.receipt} showPendingEffectNote />
               </div>
             )}
@@ -880,8 +948,8 @@ function InlineBetForm({
             {!walletReady && !isMismatched && binding !== null && (
               <p className="mt-4 text-body-sm text-n-400">
                 {binding.kind === 'NOT_INSTALLED'
-                  ? 'MetaMask 가 설치되어 있지 않아 서명할 수 없습니다.'
-                  : '베팅에는 지갑 서명이 필요합니다. 옆 카드에서 지갑을 연결해 주세요.'}
+                  ? 'MetaMask 가 설치되어 있지 않아 서명할 수 없어요.'
+                  : '베팅에는 지갑 서명이 필요해요. 옆 카드에서 지갑을 연결해 주세요.'}
               </p>
             )}
 
@@ -903,7 +971,7 @@ function InlineBetForm({
             <div className={`sm:w-72 sm:shrink-0 ${isMismatched ? 'lg:w-[27rem]' : ''}`}>
               <ConnectedWalletCard
                 boundAddress={boundAddress}
-                note="베팅은 이 지갑으로 서명합니다."
+                note="베팅은 이 지갑으로 서명해요."
                 switchAsAccent
               />
             </div>

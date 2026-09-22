@@ -1,13 +1,15 @@
 /**
  * @file betting-event-ai.service.ts
- * @description 이벤트에 연결된 경기의 AI 사전 정보 · 질의응답 · 사후 요약 조회.
+ * @description 이벤트에 연결된 경기의 AI 사전 정보 · 질의응답 · 사후 요약 조회와,
+ * 그 경기가 붙어 있는지 자체를 묻는 조회.
  *
- * ## 셋 중 둘은 DB 만 읽고, 하나만 AI 를 부른다
+ * ## 넷 중 셋은 DB 만 읽고, 하나만 AI 를 부른다
  *
  * ```
+ * 연결 여부   eventId → kbo_games 존재 확인                     ← DB 만 읽는다. AI 를 안 부른다
  * 사전 정보   eventId → kbo_games → ai_contents(PRE_INFO)      ← DB 만 읽는다. AI 를 안 부른다
  * 사후 요약   eventId            → ai_contents(RESULT_SUMMARY) ← DB 만 읽는다. AI 를 안 부른다
- * 질의응답    eventId 존재 확인   → [AiPort]                    ← AI 만 부른다. DB 에 안 쓴다
+ * 질의응답    eventId → kbo_games 존재 확인 → [AiPort]          ← AI 만 부른다. DB 에 안 쓴다
  * ```
  *
  * **매다는 키가 다르다** — 사전 정보는 경기마다 하나라 `gameId`, 사후 요약은 이벤트마다
@@ -37,6 +39,7 @@ import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { toAiAnswerDto, type AiAnswerDto } from './dto/ai-answer.response.dto';
+import type { AiAvailabilityDto } from './dto/ai-availability.response.dto';
 import type { AiQuestionRequestDto } from './dto/ai-question.request.dto';
 import {
   toPregameBriefDto,
@@ -153,6 +156,33 @@ export class BettingEventAiService {
   ) {}
 
   /**
+   * 이벤트에 KBO 경기가 붙어 있는지만 돌려준다 (S15P21A503-814). **AI 를 부르지 않는다.**
+   *
+   * 전역 챗봇 도크가 **자유 질문 창을 열지 고정 질문 창을 열지** 가르려고 부른다
+   * (S15P21A503-799). 같은 사실이 상세 응답의 `game` 에도 있지만 그 경로는 풀 집계에
+   * 선택지마다의 `eth_call` 까지 태운다 — 여기서는 PK 조회 하나와 `kbo_games` 의
+   * `betting_event_id` 유니크 인덱스 하나뿐이다.
+   *
+   * **경기가 안 붙어 있는 것은 오류가 아니다.** 관리자가 손으로 만든 이벤트이고
+   * (S15P21A503-488) 그것이 이 경로가 답하려는 질문 자체라 `hasGame: false` 로 200 이다 —
+   * 같은 경우를 404 로 합치는 `getPregameBrief` 와 **다르다.**
+   *
+   * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
+   * @returns 경기 연결 여부 한 칸
+   * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
+   */
+  async getAiAvailability(rawId: string): Promise<AiAvailabilityDto> {
+    const event = await this.prisma.bettingEvent.findUnique({
+      where: { id: this.toEventId(rawId) },
+      select: { kboGame: { select: { id: true } } },
+    });
+
+    if (event === null) throw this.eventNotFound();
+
+    return { hasGame: event.kboGame !== null };
+  }
+
+  /**
    * 이벤트에 붙은 경기의 사전 정보를 돌려준다. **AI 를 부르지 않는다.**
    *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열 (형식은 DTO 가 이미 검증했다)
@@ -236,6 +266,7 @@ export class BettingEventAiService {
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열
    * @param userId 로그인한 사용자의 `users.id`
    * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
+   * @throws {AppException} 409 AI_QUESTION_NOT_AVAILABLE 이벤트에 경기가 연결돼 있지 않음
    * @throws {AppException} 502 AI_UNAVAILABLE AI 호출 실패 (재시도 가능)
    */
   async askQuestion(
@@ -245,9 +276,9 @@ export class BettingEventAiService {
   ): Promise<AiAnswerDto> {
     const eventId = this.toEventId(rawId);
 
-    // 경기 연결을 **요구하지는 않는다** — AI 의 `/qna` 는 경기 없이도 답하고, 계약 §2-2 의
-    // 실패 목록에도 그 경우가 없다. 다만 붙어 있으면 AI 에 같이 넘겨 그 경기의 사전요약을
-    // 근거로 쓰게 한다 (S15P21A503-719). `getPregameBrief` 와 같은 조회다.
+    // 🔴 **경기 연결을 요구한다** (S15P21A503-800). 붙어 있으면 AI 에 같이 넘겨 그 경기의
+    // 사전요약을 근거로 쓰게 하고(S15P21A503-719), **안 붙어 있으면 아예 부르지 않는다.**
+    // `getPregameBrief` 와 같은 조회다.
     const event = await this.prisma.bettingEvent.findUnique({
       where: { id: eventId },
       select: {
@@ -257,6 +288,10 @@ export class BettingEventAiService {
     });
 
     if (event === null) throw this.eventNotFound();
+
+    // 관리자가 손으로 만든 이벤트다(S15P21A503-488). **AI 를 부르기 전에 막는다** — 한 번
+    // 부르면 답의 근거가 다른 경기여도 LLM 요금은 그대로 나간다.
+    if (event.kboGame === null) throw this.questionNotAvailable();
 
     try {
       const answer = await this.ai.askQuestion({
@@ -276,9 +311,9 @@ export class BettingEventAiService {
         // `kbo_games.id`(AI 가 사전요약 캐시를 찾는 키)다. 정오 수집 잡이 같은 값으로
         // 채워 둔 것을 여기서 찾는다 (S15P21A503-719).
         //
-        // **경기가 안 붙은 이벤트도 정상이다** — 관리자가 손으로 만든 경우다. 그때는
-        // 넘기지 않고, AI 는 사전요약 없이 RAG·웹 검색만으로 답한다.
-        game: event.kboGame ?? undefined,
+        // 포트에서는 선택 필드지만 **여기서는 항상 찬다** — 위 검사가 `null` 을 걸러
+        // 타입까지 좁혀 준다.
+        game: event.kboGame,
       });
       return toAiAnswerDto(answer);
     } catch (error) {
@@ -364,6 +399,23 @@ export class BettingEventAiService {
       ERROR_CODES.RESULT_SUMMARY_NOT_READY,
       HttpStatus.NOT_FOUND,
       '이 경기의 결과 요약이 아직 준비되지 않았습니다.',
+    );
+  }
+
+  /**
+   * 이벤트는 있는데 경기가 안 붙어 있어 질문을 받을 수 없다 (S15P21A503-800).
+   *
+   * **이웃 셋과 달리 404 가 아니라 409 다.** 셋은 GET 이라 404 가 *"달라는 산출물이 없다"*
+   * 로 성립하지만, 이 경로는 아무것도 읽어 주지 않는 POST 액션이다 — 없는 것이 아니라
+   * **그 이벤트 상태에서 할 수 없는 것**이라 `api_convention` §2 의 409 쪽이다.
+   *
+   * **재시도해도 달라지지 않는다** — 수동 생성 이벤트에는 경기가 영영 붙지 않는다.
+   */
+  private questionNotAvailable(): AppException {
+    return new AppException(
+      ERROR_CODES.AI_QUESTION_NOT_AVAILABLE,
+      HttpStatus.CONFLICT,
+      '이 이벤트에는 연결된 경기가 없어 질문에 답할 수 없습니다.',
     );
   }
 

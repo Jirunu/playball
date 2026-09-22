@@ -9,6 +9,7 @@ import {
 import { DEFAULT_READ_RPC_OPTIONS } from './rpc-connection';
 import {
   MARKET_EVENT_FRAGMENTS,
+  PLAYER_CARD_EVENT_FRAGMENTS,
   TOKEN_EVENT_FRAGMENTS,
   WATCHED_EVENT_NAMES,
 } from '../watched-events';
@@ -57,7 +58,16 @@ describe('감시 이벤트 선언', () => {
       '0x92ccf450a286a957af52509bc1c9939d1a6a481783e142e41e2499f0bb66ebc6',
     Transfer:
       '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+    CardMinted:
+      '0xd8734743ed0c1c7547379b55d892e5cea71bc5371832ffa4149a506fbc1aa6d0',
   };
+
+  it('CardMinted 의 topic0 이 Transfer 와 다르다 (S15P21A503-757)', () => {
+    // 🔴 이 이벤트를 쓰는 이유 자체가 **ERC-721 Transfer 와 topic0 가 겹치기 때문**이다
+    // (ADR-0015 §결정 5). 값이 같아지면 겹침을 피하려던 설계가 무너지고, 카드 발행이
+    // 다시 충전 연결 경로로 흘러든다.
+    expect(FROZEN_TOPIC0.CardMinted).not.toBe(FROZEN_TOPIC0.Transfer);
+  });
 
   it.each(Object.keys(FROZEN_TOPIC0))(
     '%s 의 topic0 이 고정값과 같다',
@@ -69,7 +79,7 @@ describe('감시 이벤트 선언', () => {
     },
   );
 
-  it('감시 이름 9종에 조각이 모두 있다', () => {
+  it('감시 이름 10종에 조각이 모두 있다', () => {
     // 조각이 없는 이벤트는 로그가 와도 조용히 버려진다.
     // 어댑터가 부팅 경고를 내지만, 경고는 막는 장치가 아니라 알리는 장치다.
     const declared = new Set(declaredNames());
@@ -88,7 +98,9 @@ describe('감시 이벤트 선언', () => {
 
   it('조각 개수와 선언 개수가 같다 — 중복 선언이 없다', () => {
     expect(declaredNames()).toHaveLength(
-      MARKET_EVENT_FRAGMENTS.length + TOKEN_EVENT_FRAGMENTS.length,
+      MARKET_EVENT_FRAGMENTS.length +
+        TOKEN_EVENT_FRAGMENTS.length +
+        PLAYER_CARD_EVENT_FRAGMENTS.length,
     );
   });
 
@@ -154,7 +166,9 @@ describe('감시 이벤트 선언', () => {
 // contracts/ 가 없어 be-ci 가 깨어나지 않는다. 그 커밋은 contracts-ci 만 돈다.
 // 인계: S15P21A503-245 코멘트의 구멍 E.
 describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () => {
-  function committed(name: 'PredictionMarket' | 'PointToken'): Interface {
+  function committed(
+    name: 'PredictionMarket' | 'PointToken' | 'PlayerCard',
+  ): Interface {
     const path = join(__dirname, `../../../../../contracts/abi/${name}.json`);
     return new Interface(
       JSON.parse(readFileSync(path, 'utf8')) as InterfaceAbi,
@@ -163,18 +177,28 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
 
   const market = committed('PredictionMarket');
   const token = committed('PointToken');
+  const playerCard = committed('PlayerCard');
   const declared = new Interface([
     ...MARKET_EVENT_FRAGMENTS,
     ...TOKEN_EVENT_FRAGMENTS,
+    ...PLAYER_CARD_EVENT_FRAGMENTS,
   ]);
 
-  /** 이벤트가 어느 컨트랙트 것인지는 카탈로그가 이미 나눠 놓았다. */
-  const sourceOf = (name: string): Interface =>
-    (TOKEN_EVENT_FRAGMENTS as readonly string[]).some((f) =>
-      f.includes(`event ${name}(`),
-    )
-      ? token
-      : market;
+  const declaredIn = (fragments: readonly string[], name: string): boolean =>
+    fragments.some((f) => f.includes(`event ${name}(`));
+
+  /**
+   * 이벤트가 어느 컨트랙트 것인지는 카탈로그가 이미 나눠 놓았다.
+   *
+   * ⚠️ **`Transfer` 는 토큰 쪽으로 간다.** PlayerCard 에도 같은 이름이 있지만(ERC-721) 우리가
+   * 선언한 모양은 ERC-20 것이고, 카드 쪽 `Transfer` 는 어댑터가 topic 개수로 가려내
+   * 건너뛴다(S15P21A503-714). 그래서 대조 상대도 `PointToken` 이 맞다.
+   */
+  const sourceOf = (name: string): Interface => {
+    if (declaredIn(TOKEN_EVENT_FRAGMENTS, name)) return token;
+    if (declaredIn(PLAYER_CARD_EVENT_FRAGMENTS, name)) return playerCard;
+    return market;
+  };
 
   it.each([...WATCHED_EVENT_NAMES])(
     '%s 의 topic0 이 컨트랙트와 같다',
@@ -216,17 +240,36 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
   const UNWATCHED_BY_DESIGN: Record<string, string> = {
     Approval:
       'PointToken 은 고정 operator 설계라 승인 흐름을 쓰지 않는다. ' +
-      'approve 가 항상 revert 해서 방출될 수 없다 (S15P21A503-173)',
+      'approve 가 항상 revert 해서 방출될 수 없다 (S15P21A503-173). ' +
+      'PlayerCard 도 같다 — 전송이 막혀 승인 장부가 죽은 코드다 (S15P21A503-701)',
+    ApprovalForAll:
+      'PlayerCard 가 ERC721 을 상속하며 따라 들어온 선언이다. 전송이 막혀 있어 ' +
+      '승인을 받아도 할 수 있는 일이 없다 (S15P21A503-701)',
+    Locked:
+      'EIP-5192 소울바운드 표식. 발행 시점에 한 번 나가고 풀리지 않으므로 ' +
+      '반영할 상태 변화가 없다 — 같은 트랜잭션의 CardMinted 가 발행을 알린다 (S15P21A503-757)',
+    Unlocked:
+      'EIP-5192 인터페이스가 요구해 선언만 있다. PlayerCard 는 잠금을 푸는 경로가 ' +
+      '없어 방출되지 않는다 (S15P21A503-701)',
     RakeSwept:
       '수수료 회수는 사용자 잔액도 베팅 상태도 바꾸지 않아 반영할 프로젝션이 없다. ' +
       '회수액은 EventSettled 의 rake 를 합해 되짚을 수 있다 (S15P21A503-557)',
+    EIP712DomainChanged:
+      'PredictionMarket·PlayerCard 가 OpenZeppelin EIP712 를 상속하면서 IERC5267 의 ' +
+      '선언이 따라 들어온 것이다. 우리 도메인 이벤트가 아니고 OZ 가 한 번도 emit 하지 ' +
+      '않는다 — 도메인을 이루는 값이 전부 immutable 이라 바뀔 일이 없다 (S15P21A503-713)',
   };
 
   it('컨트랙트의 이벤트를 빠짐없이 감시한다', () => {
     // 컨트랙트에만 있고 카탈로그에 없는 이벤트가 생기면 인덱서가 조용히 놓친다.
+    //
+    // ⚠️ **이 검사는 이름만 본다.** PlayerCard 의 `Transfer` 는 이름이 감시 목록에 있어
+    // 그냥 통과하지만, 실제로는 어댑터가 건너뛴다(S15P21A503-714). 그 동작을 지키는 것은
+    // 아래 `ERC-721 Transfer 로그 분기` describe 다.
     const onChain: string[] = [];
     market.forEachEvent((e) => onChain.push(e.name));
     token.forEachEvent((e) => onChain.push(e.name));
+    playerCard.forEachEvent((e) => onChain.push(e.name));
 
     const watched = new Set<string>(WATCHED_EVENT_NAMES);
     const missed = onChain.filter(
@@ -242,6 +285,7 @@ describe('감시 이벤트가 커밋된 컨트랙트 ABI 와 일치한다', () =
     const onChain = new Set<string>();
     market.forEachEvent((e) => onChain.add(e.name));
     token.forEachEvent((e) => onChain.add(e.name));
+    playerCard.forEachEvent((e) => onChain.add(e.name));
 
     const gone = Object.keys(UNWATCHED_BY_DESIGN).filter(
       (n) => !onChain.has(n),

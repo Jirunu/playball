@@ -8,7 +8,7 @@ import { remainingTime } from '@/app/datetime'
  */
 const UNDER_A_MINUTE = '1분 미만'
 
-const SOON = '곧 자동으로 돌아옵니다'
+const SOON = '곧 자동으로 돌아와요'
 
 /**
  * 묶인 인출액의 회수 예정 안내 (S15P21A503-709).
@@ -34,5 +34,5 @@ export function recoverNotice(recoverBy: string | null | undefined, now: number)
   if (left.kind === 'unreadable') return null
   if (left.kind === 'closed' || left.duration === UNDER_A_MINUTE) return SOON
 
-  return `약 ${left.duration} 뒤 자동으로 돌아옵니다`
+  return `약 ${left.duration} 뒤 자동으로 돌아와요`
 }

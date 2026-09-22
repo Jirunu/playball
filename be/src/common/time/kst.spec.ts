@@ -3,6 +3,8 @@ import {
   kstCalendarDate,
   kstDateString,
   kstDayStart,
+  kstNextWeekStart,
+  kstWeekStart,
   kstHour,
   kstNextDayStart,
 } from './kst';
@@ -202,6 +204,66 @@ describe('KST 달력 좌표 헬퍼', () => {
 
       expect(kstNextDayStart(monthEnd).toISOString()).toBe(
         '2026-09-30T15:00:00.000Z',
+      );
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────
+  // 주의 경계 — 주간 랭킹이 쓴다 (S15P21A503-795)
+  // ───────────────────────────────────────────────────────────
+
+  describe('kstWeekStart — KST 달력주의 경계 (월요일 시작)', () => {
+    /** 2026-09-14 는 월요일, 2026-09-20 은 일요일, 2026-09-21 은 그다음 월요일이다. */
+    it('주 한가운데의 시각에서 그 주 월요일 00:00 KST 를 준다', () => {
+      // 2026-09-18(금) 19:00 KST
+      const friday = new Date('2026-09-18T10:00:00.000Z');
+
+      expect(kstWeekStart(friday).toISOString()).toBe(
+        '2026-09-13T15:00:00.000Z',
+      );
+    });
+
+    /**
+     * 🔴 **이 서비스의 한 주는 일요일에 끝난다.**
+     *
+     * `Date#getUTCDay()` 는 일요일에 `0` 을 준다. 그 값을 그대로 빼는 구현
+     * (`date - day * DAY`)은 일요일에 **아무것도 빼지 않아** 그날을 주의 시작으로 만든다.
+     * 예외가 나지 않고 조용히 틀리는 종류라 여기서 직접 고정한다.
+     */
+    it('일요일은 그 주의 시작이 아니라 끝이다', () => {
+      // 2026-09-20(일) 22:00 KST — 여전히 09-14 로 시작한 주에 속한다
+      const sunday = new Date('2026-09-20T13:00:00.000Z');
+
+      expect(kstWeekStart(sunday).toISOString()).toBe(
+        '2026-09-13T15:00:00.000Z',
+      );
+    });
+
+    it('월요일 자정 직후는 자기 자신이다', () => {
+      // 2026-09-14(월) 00:00 KST 정각
+      const mondayMidnight = new Date('2026-09-13T15:00:00.000Z');
+
+      expect(kstWeekStart(mondayMidnight).toISOString()).toBe(
+        '2026-09-13T15:00:00.000Z',
+      );
+    });
+
+    it('월요일 자정 직전은 이전 주에 속한다', () => {
+      // 2026-09-13(일) 23:59:59.999 KST
+      const justBefore = new Date('2026-09-13T14:59:59.999Z');
+
+      expect(kstWeekStart(justBefore).toISOString()).toBe(
+        '2026-09-06T15:00:00.000Z',
+      );
+    });
+  });
+
+  describe('kstNextWeekStart — 주간 집계의 상한', () => {
+    it('그 주의 시작에서 정확히 7일 뒤다', () => {
+      const friday = new Date('2026-09-18T10:00:00.000Z');
+
+      expect(kstNextWeekStart(friday).toISOString()).toBe(
+        '2026-09-20T15:00:00.000Z',
       );
     });
   });

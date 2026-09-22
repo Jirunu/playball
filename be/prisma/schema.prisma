@@ -1,4 +1,4 @@
-// ERD v4.3 — 15테이블 + 기구축 원장 2테이블 (chain_events · indexer_cursors)
+// ERD v4.3 — 19테이블 + 기구축 원장 2테이블 (chain_events · indexer_cursors)
 //
 // 설계 정본: ERD v4.3 및 상태머신 규칙 최우선 (docs/design_priority.md 참조)
 // 세대 간 설계 상충 시 본 스키마와 @app/shared 정의가 최우선 단일 진실 공급원(SSOT)이다.
@@ -151,6 +151,19 @@ model User {
   address        String? @db.VarChar(255)
   email          String @db.VarChar(100)
   phone          String @db.VarChar(20)
+
+  // 프로필 사진으로 쓰기로 한 **카드 이미지의 CID** (S15P21A503-832). NULL = 안 씀.
+  //
+  // 🔴 **URL 이 아니라 CID 다.** `https://gateway.pinata.cloud/ipfs/<cid>` 를 넣으면
+  // 게이트웨이를 바꿀 때 저장된 모든 행을 마이그레이션해야 한다 — `pinata_integration.md`
+  // §6 이 컨트랙트에 대해 경고한 것과 같은 함정이다. 열람 URL 조립은 화면 몫이다
+  // (`fe/src/features/nft-cards/lib/ipfsGateway.ts`).
+  //
+  // ⚠️ **`nft_mints.imageCid` 의 사본이고 FK 가 아니다.** 그쪽은 유니크 키가 아니라
+  // (부분 유니크는 `userId` 축이다) DB 가 지켜 줄 수 없다. 대신 두 곳이 지킨다 —
+  // 쓰기 시점 소유권 검사(`users.service.ts`)와 환불 시 정리(`nft-mints.service.ts` 의
+  // `revert`). 둘 중 하나가 빠지면 **가리키는 대상이 없는 CID** 가 남는다.
+  profileImageCid String? @db.VarChar(100)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -427,6 +440,11 @@ model BettingEvent {
   @@index([createdAt])
   // 목록의 경기일 필터(`?from=`·`?to=`)가 쓰는 범위 조회 (S15P21A503-583).
   @@index([startsAt])
+  // 랭킹 집계의 기간 필터 (S15P21A503-795). `status = 'SETTLED' AND settledAt >= ? AND < ?`
+  // 가 질의의 유일한 좁힘 조건인데, 위 `[status, closesAt]` 은 둘째 칸이 달라 `status`
+  // 까지만 쓰이고 정산 이벤트 전체를 훑은 뒤 `settledAt` 을 걸러야 했다.
+  // 일간 랭킹처럼 창이 좁을수록 손해가 커진다.
+  @@index([status, settledAt])
   // 장기 잔류 조회의 `NOT EXISTS` (S15P21A503-588, 감사 DB-12). `listStalePending` 이
   // *"이 해시로 결합된 이벤트가 있나"* 를 후보 줄마다 묻는다 — 바깥 `LIMIT` 이 유계여도
   // 안쪽이 무계면 곱이 무계다.
@@ -1177,18 +1195,41 @@ model EventComment {
 ///
 /// ## ⚠️ 이 표는 `Bytes` 를 쓰는 **첫 모델**이다
 ///
-/// `sourceImage` · `generatedImage` 가 Postgres `bytea` 이고 이미지 하나가 수 MB 다.
+/// `generatedImage` 가 Postgres `bytea` 이고 이미지 하나가 수 MB 다.
 /// **Prisma 는 `select` 를 주지 않으면 모든 컬럼을 가져온다** — 목록 조회에서 무심코
 /// 읽으면 이미지가 통째로 딸려 온다. 조회하는 쪽이 `select` 를 반드시 명시한다.
+///
+/// 🔴 **원본 사진은 여기 없다** (S15P21A503-759). 업로드 요청이 GPU 로 곧장 넘기고
+/// `gpuJobId` 만 남긴다 — 얼굴 사진이 DB 에 머무는 구간 자체를 없앴다.
 model NftMint {
   id     BigInt @id @default(autoincrement())
   userId BigInt
 
-  /// 사용자가 올린 원본 사진. 🔴 **생성 성공 즉시 `NULL` 로 비운다** (ADR-0014 §결정).
-  /// 얼굴 사진이라 파기 요구가 성립하는 데이터다. 생성이 실패하면 재시도를 위해 남는다.
-  sourceImage    Bytes?
   /// AI 가 재생성한 이미지. 30분 안에 결정하지 않으면 폐기하고, 민팅이 확정되면 비운다.
+  ///
+  /// ⚠️ **원본 사진을 담는 칸은 없다** (S15P21A503-759). 업로드 요청이 받은 바이트를 그대로
+  /// GPU 로 흘려보내고 **DB 에 남기지 않는다** — 아래 `gpuJobId` 주석 참고.
   generatedImage Bytes?
+
+  /// GPU 서버가 준 생성 작업 번호 (S15P21A503-759, `ai_api_contract.md` §7-2).
+  ///
+  /// ## 🔴 이 칸이 원본 사진을 대신한다
+  ///
+  /// 업로드 API 가 사진을 받은 **그 요청 안에서** GPU 에 넘기고(`POST /nft/generate` 는
+  /// 202 라 빨리 끝난다) 여기 `job_id` 만 적는다. 얼굴 사진이 Postgres 에 들어가지 않으므로
+  /// **지울 것도, 지우다 놓칠 것도 없다.**
+  ///
+  /// EC2 인바운드가 막혀 콜백을 못 받으므로(ADR-0014 §맥락 ④) 결과는 워커가 이 값으로
+  /// 폴링해 가져온다.
+  ///
+  /// ⚠️ **NULL 은 고아 행이다.** 행을 넣고 `job_id` 를 적기 전에 프로세스가 죽은 경우다.
+  /// 되살릴 사진이 없으므로 워커가 상한 뒤 `FAILED` 로 정리한다 — 재시도가 아니다.
+  gpuJobId             String? @db.VarChar(64)
+  /// 생성 실패 사유 (진단용 원문). 🔴 **사용자에게 그대로 보여주는 문구가 아니다.**
+  ///
+  /// `status=FAILED` 만으로는 생성 실패·타임아웃·구단 미선택을 구분할 수 없어서 둔다.
+  /// ⚠️ `mintFailReason`(체인 **전송** 실패)과 다른 축이다 — 이쪽은 민팅 전 구간이다.
+  generationFailReason String? @db.VarChar(200)
 
   /// 🔴 **관문.** 채워지는 순간 이 사용자의 발행이 잠긴다. 값은 `ipfs://` 접두사 없는 CID 다.
   imageCid     String? @db.VarChar(100)
@@ -1203,6 +1244,10 @@ model NftMint {
   ///
   /// 🔴 만료 배치는 **`DECIDING` 만** 지워야 한다. `MINTING` 으로 넘어간 행을 30분 경계에서
   /// 건드리면 파이프라인이 중간에 손을 잃는다 (ADR-0014 §결과).
+  ///
+  /// ⚠️ **이 컬럼에 부분 유니크 인덱스가 걸려 있다** (S15P21A503-758, 스키마에 안 보인다) —
+  /// `nft_mints_user_active_unique ON ("userId") WHERE status IN ('GENERATING','DECIDING')`.
+  /// 진행 중인 발행을 사용자당 하나로 강제한다. 상태값을 바꾸면 그 인덱스도 함께 고쳐야 한다.
   status String @db.VarChar(20)
 
   /// 발행 비용의 **차감 시점 스냅샷** ([ADR-0016](../../docs/adr/0016-nft-mint-mileage-deduction.md) §결정 1).
@@ -1210,11 +1255,38 @@ model NftMint {
   /// 차감은 ③ 관문과 **같은 트랜잭션**에서 일어난다. 구현은 후속 티켓.
   spentMileage BigInt?
 
+  /// 사용자가 `MintCard` 에 서명한 65바이트 (`0x` + 130 hex).
+  ///
+  /// 🔴 **이 값이 채워져야 전송 대상이 된다.** 릴레이어는 여기 담긴 값을 바꿀 수 없다 —
+  /// 바꾸면 컨트랙트가 복원한 서명자가 달라져 `InvalidSignature` 로 되돌아온다.
+  mintSignature     String?   @db.VarChar(132)
+  /// 서명에 들어간 EIP-712 논스 (uint256 10진 문자열).
+  /// ⚠️ 트랜잭션 순번을 뜻하는 **계정 논스와 다른 것이다.** 컨트랙트의 `_usedNonces` 가 본다.
+  signatureNonce    String?   @db.VarChar(78)
+  /// 서명 만료 시각. 컨트랙트에는 unix 초(uint64)로 넘어간다.
+  signatureDeadline DateTime? @db.Timestamptz(3)
+
+  /// 릴레이어가 서명한 트랜잭션 원본 바이트.
+  ///
+  /// 🔴 **NULL 여부가 곧 전송 단계다.** 값이 있으면 보냈을 수 있고, 없으면 확실히 안 갔다.
+  /// 재전송은 **같은 바이트를 다시 브로드캐스트**하는 것이라 계정 논스가 같아 두 번
+  /// 채굴될 수 없다 (ADR-0015 §결정 6). 새 트랜잭션을 만들면 첫 전송이 늦게 성공했을 때
+  /// `NonceAlreadyUsed` revert 가 나고, 그것이 확정 실패로 분류돼 **성공한 민팅을 환불한다.**
+  mintRawTx         String?
+  /// 재브로드캐스트 시도 횟수. 상한을 넘긴 행은 더 보내지 않는다.
+  mintAttempts      Int       @default(0)
+  /// 전송 실패 사유. 🔴 채워지면 전송 루프에서 빠지고 환불 경로의 대상이 된다.
+  mintFailReason    String?   @db.VarChar(200)
+
   /// 체인이 정해 주는 토큰 번호. **1부터 순차이고 0 을 쓰지 않는다** (ADR-0015 §부수 확정).
   /// 워커는 `txHash` 까지만 알고, 이 값은 채굴돼야 정해지므로 **인덱서가 채운다**(ADR-0002).
   tokenId BigInt?
 
-  // 프로젝션 공통 4종 — 체인 전송 뒤 인덱서가 채운다.
+  // 프로젝션 공통 4종.
+  //
+  // ⚠️ `chainId`·`txHash` 는 **워커가 서명 시점에 먼저 쓴다** — 브로드캐스트 전에 식별자를
+  // 남겨야 "보냈는지 모르는" 줄이 생기지 않기 때문이다 (`charge-mint.worker.ts` 와 같은 순서).
+  // `logIndex`·`blockNumber` 는 채굴돼야 정해지므로 인덱서 몫으로 남는다.
   chainId     Int?
   txHash      String? @db.VarChar(66)
   logIndex    Int?

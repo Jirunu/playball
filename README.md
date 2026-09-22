@@ -42,11 +42,13 @@ Node 는 **22.x** 로 고정합니다(`.nvmrc` + `engines`). pnpm 은 `packageMa
 | | `pnpm fe:dev` | 프론트엔드 개발 서버 기동 (`build` 선행) |
 | | `pnpm fe:build` | 프론트엔드 프로덕션 빌드 |
 | **블록체인** | `pnpm chain:node` | 로컬 Hardhat 노드 기동 (chainId 31337) |
-| | `pnpm chain:deploy:local` | 도메인 컨트랙트(`PointToken`, `PredictionMarket`) 로컬 배포 |
+| | `pnpm chain:deploy:local` | 도메인 컨트랙트(`PointToken`, `PredictionMarket`, `PlayerCard`) 로컬 배포 |
+| | `pnpm chain:deploy:amoy` | 같은 셋을 Polygon Amoy 에 배포. **`DEPLOY_ENV` 로 dev·prod 를 가른다** ([704](https://ssafy.atlassian.net/browse/S15P21A503-704)) |
 | **DB / 백엔드** | `pnpm migrate` | Prisma 마이그레이션 적용 |
 | | `pnpm generate` | Prisma Client 코드 생성 |
 | | `pnpm seed` | 데이터베이스 기본 시드 데이터 적재 |
-| | `pnpm replay` | 체인 이벤트 기반 프로젝션 재계산 |
+| | `pnpm replay` | 체인 이벤트 기반 프로젝션 재계산. **잔액은 재구축하지 않는다** ([ADR-0011](./docs/adr/0011-replay-scope-excludes-balance.md)) |
+| | `pnpm reconcile` | 잔액 대사 — DB 와 체인을 사용자별로 대조한다. **차이를 보고만 하고 고치지는 않는다** |
 | **품질 / 테스트** | `pnpm lint` | 백엔드 및 공유 패키지 ESLint 검사 |
 | | `pnpm typecheck` | 워크스페이스 전역 TypeScript 타입체크 |
 | | `pnpm test` | 전체 단위 및 E2E 테스트 실행 |

@@ -104,6 +104,27 @@ export class AdminBettingEventItemDto extends BettingEventItemDto {
     nullable: true,
   })
   pendingFinalization!: PendingFinalizationDto | null;
+
+  @ApiProperty({
+    description:
+      '지금 **결과 확정 요청을 보내면 시각 가드를 통과하는가** (S15P21A503-806). ' +
+      '화면의 「결과 확정」 버튼이 이 칸으로 열린다.\n\n' +
+      '**조건은 둘이다 — 온체인 마감(`closesAt`)이 지났고, 경기가 시작(`startsAt`)했다**' +
+      '(S15P21A503-781). `closesAt = startsAt − 30분` 이라 마감만 보면 결과가 나오기 전에 ' +
+      '확정할 수 있었다. 그래서 **마감이 지난 뒤에도 경기 시작 전까지는 `false`** 다.\n\n' +
+      '🔴 **`status` 로 이 질문에 답할 수 없다.** 릴레이어 마감 잡이 화면 마감' +
+      '(`closesAt` − `CLOSE_MARGIN_SECONDS`)에 저장된 `status` 를 `CLOSED` 로 바꾸는데, ' +
+      '확정 가드(`POST :id/settlement`)가 보는 값은 `closesAt` 이다. 그래서 여유 구간 동안 ' +
+      '**`status: "CLOSED"` 인데 `settleable: false`** 인 조합이 생긴다 — 모순이 아니라 ' +
+      '*"베팅은 닫혔고 확정은 아직"* 이다. 조기 `CLOSED` 는 같은 틱의 잔여 베팅 드레인을 ' +
+      '여는 방아쇠라 없앨 수 없다.\n\n' +
+      '⚠️ **"확정이 성공한다" 는 뜻이 아니다.** 마감 가드를 통과한다는 것까지다 — 체인이 ' +
+      '되돌릴 수도 있고(`EVENT_CHAIN_REJECTED`), 이미 나간 요청이 있을 수도 있다' +
+      '(`pendingFinalization`). 그 둘은 이 칸이 보지 않는다.\n\n' +
+      '상태가 `SETTLED`·`CANCELLED` 면 `false` 다.',
+    example: false,
+  })
+  settleable!: boolean;
 }
 
 /**

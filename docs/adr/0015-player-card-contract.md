@@ -366,11 +366,16 @@ address private immutable _relayer;    // mintFor 는 onlyRelayer
     전용 키(대안 H)를 골라도 달라지지 않는다.
   - **ERC-721 규격을 엄밀히는 위반한다** — `transferFrom` 이 조건부로 성공해야 한다는 조항이
     있다. EIP-5192 자체가 이 이탈을 전제로 만들어진 표준이다.
-  - **저장소에 두 스타일이 공존한다.** `PlayerCard` 는 OZ, `PointToken`·`PredictionMarket` 은
-    직접 구현이다. 읽는 사람이 둘 다 알아야 한다. 이관 티켓
-    ([S15P21A503-713](https://ssafy.atlassian.net/browse/S15P21A503-713))이 그것을 해소하지만,
-    **재배포를 수반하므로 실행 시점은 [-606](https://ssafy.atlassian.net/browse/S15P21A503-606)
-    에 묶여 있다.**
+  - ~~**저장소에 두 스타일이 공존한다.**~~ **해소됐다**
+    ([S15P21A503-713](https://ssafy.atlassian.net/browse/S15P21A503-713), 2026-09-18).
+    `PointToken` 이 OZ `ERC20` 을, `PredictionMarket` 이 OZ `EIP712`·`ECDSA` 를 쓰도록 이관해
+    **셋 다 OZ** 가 됐다. 소스만 바뀌었고 재배포는 여전히
+    [-704](https://ssafy.atlassian.net/browse/S15P21A503-704) 에 남아 있다 —
+    그 실행 시점이 [-606](https://ssafy.atlassian.net/browse/S15P21A503-606) 에 묶인 것은
+    그대로다.
+    - 대가로 `PredictionMarket` 표면이 둘 늘었다. OZ `EIP712` 가 상속하는 `IERC5267` 의
+      `eip712Domain()` 과 `EIP712DomainChanged` 다. **OZ 는 그 이벤트를 emit 하지 않는다**
+      (도메인 값이 전부 immutable). 인덱서가 받을 로그는 늘지 않는다.
   - **OZ 버전이 바뀌면 상속 훅이 바뀐다.** v4 의 `_beforeTokenTransfer` 가 v5 에서 `_update`
     로 대체됐다. **정확한 버전을 고정**하는 것이 방어선이고, 올릴 때는 소울바운드 오버라이드가
     여전히 유효한지 다시 봐야 한다.

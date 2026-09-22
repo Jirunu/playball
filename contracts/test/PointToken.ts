@@ -223,9 +223,12 @@ describe('PointToken', () => {
     it('0 주소로는 발행할 수 없다', async () => {
       const { token } = await deployToken();
 
+      // S15P21A503-713 전에는 ZeroAddress() 였다. OZ ERC20 상속으로 바꾸면서
+      // 발행·전송 경로의 수신자 검사가 OZ `_mint`/`_transfer` 안으로 들어갔다.
+      // 되돌아가는 조건은 같고 사유 셀렉터만 달라졌다.
       await expect(
         token.mint(ethers.ZeroAddress, 1n),
-      ).to.be.revertedWithCustomError(token, 'ZeroAddress');
+      ).to.be.revertedWithCustomError(token, 'ERC20InvalidReceiver');
     });
   });
 
@@ -331,7 +334,7 @@ describe('PointToken', () => {
 
       await expect(
         token.connect(relayer).transferFrom(userA.address, userB.address, 11n),
-      ).to.be.revertedWithCustomError(token, 'InsufficientBalance');
+      ).to.be.revertedWithCustomError(token, 'ERC20InsufficientBalance');
     });
 
     it('마켓이어도 0 주소로는 보낼 수 없다 — 소각은 burnFrom 하나로 좁힌다', async () => {
@@ -343,7 +346,7 @@ describe('PointToken', () => {
         token
           .connect(relayer)
           .transferFrom(userA.address, ethers.ZeroAddress, 1n),
-      ).to.be.revertedWithCustomError(token, 'ZeroAddress');
+      ).to.be.revertedWithCustomError(token, 'ERC20InvalidReceiver');
     });
   });
 
@@ -395,7 +398,7 @@ describe('PointToken', () => {
 
       await expect(
         token.connect(relayer).burnFrom(userA.address, 11n),
-      ).to.be.revertedWithCustomError(token, 'InsufficientBalance');
+      ).to.be.revertedWithCustomError(token, 'ERC20InsufficientBalance');
     });
   });
 });

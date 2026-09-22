@@ -107,9 +107,25 @@ export class AdminBettingEventsController {
     summary: '이벤트 목록 조회',
     description:
       '전 상태 이벤트를 등록 최신순으로 돌려준다. **`status` 는 저장값이 아니라 조회 시점의 판정값**이다 — ' +
-      '화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
-      '마감 잡이 폴링 주기만큼 늦게 도는 구간에서 참가할 수 없는 이벤트가 열려 보이는 것을 막는다. ' +
+      '**온체인 마감(`closesAt`)** 이 지난 `OPEN` 은 `CLOSED` 로 나온다. ' +
+      '마감 잡이 폴링 주기만큼 늦게 도는 구간에서 이미 끝난 이벤트가 열려 보이는 것을 막는다. ' +
       '**생성 반영 대기 건은 여기 없다** — `GET /admin/betting-events/pending` 이 따로 있다.\n\n' +
+      '🔴 **판정 기준이 공개 목록과 다른 유일한 칸이다**(S15P21A503-789). 공개 목록은 화면 마감' +
+      '(`closesAt` − `CLOSE_MARGIN_SECONDS`)으로 판정하지만 여기는 온체인 마감을 쓴다. ' +
+      '`status` 필터와 `sort=closesAt` 정렬도 같은 기준을 쓴다.\n\n' +
+      '⚠️ 그래서 **`displayClosesAt` 이 지났는데 `status` 가 아직 `OPEN` 인 구간이 있다.** 모순이 ' +
+      '아니라 *"베팅은 닫혔고 확정은 아직"* 이라는 뜻이다 — 베팅 접수는 `displayClosesAt` 에 닫힌다.\n\n' +
+      '🔴 **다만 그 기준은 저장값이 `OPEN` 인 동안에만 산다**(S15P21A503-806). 릴레이어 마감 잡이 ' +
+      '화면 마감에 저장된 `status` 를 `CLOSED` 로 바꾸고 나면 조회 시점 판정이 손댈 것이 없다 — ' +
+      '파생은 열린 것을 닫기만 한다. 그 조기 `CLOSED` 는 같은 틱의 잔여 베팅 드레인을 여는 방아쇠라 ' +
+      '없앨 수 없다.\n\n' +
+      '**그래서 「결과 확정」을 눌러도 되는지는 `settleable` 이 답한다.** `status` 로 그 판정을 하면 ' +
+      '마감 `CLOSE_MARGIN_SECONDS` 초 전부터 버튼이 뜨는데 확정 요청은 409 `EVENT_NOT_CLOSED` 로 ' +
+      '거절되는 구간이 생긴다. **여유 구간의 `status: "CLOSED"` + `settleable: false` 는 정상 ' +
+      '조합이다.**\n\n' +
+      '🔴 **마감이 지나도 경기 시작(`startsAt`) 전이면 `settleable` 은 `false` 다**' +
+      '(S15P21A503-781). `closesAt = startsAt − 30분` 이라 **그 30분 동안 `status` 는 ' +
+      '`CLOSED` 인데 확정은 아직**이다. 확정 요청을 보내면 409 `EVENT_NOT_STARTED` 다.\n\n' +
       '**확정·취소 요청은 `pendingFinalization` 으로 실린다**(S15P21A503-325). 요청이 나갔지만 ' +
       '인덱서가 아직 반영하지 않은 구간을 구분하기 위한 칸이고, 상태가 `SETTLED`·`CANCELLED` 가 ' +
       '되면 `null` 이 된다. **공개 목록에는 이 칸이 없다.**\n\n' +
@@ -195,9 +211,14 @@ export class AdminBettingEventsController {
     description:
       '승리 선택지를 온체인에 확정 요청한다. **응답은 접수증이고 이 시점에 DB 는 바뀌지 않는다** — ' +
       '`SETTLED` 전이와 배당 산출은 인덱서가 `EventSettled` 로그를 받은 뒤에 한다.\n\n' +
-      '**마감 기준은 온체인 마감(`closesAt`)이다.** 목록·상세가 보여주는 화면 마감' +
-      '(`closesAt − CLOSE_MARGIN_SECONDS`)이 아니다 — 그 사이 구간에서는 화면에 `CLOSED` 로 ' +
-      '보여도 아직 확정할 수 없다.\n\n' +
+      '**시각 가드가 둘이다** (S15P21A503-781).\n\n' +
+      '① **온체인 마감(`closesAt`)** — 목록·상세가 보여주는 화면 마감' +
+      '(`closesAt − CLOSE_MARGIN_SECONDS`)이 아니다. 그 사이 구간에서는 화면에 `CLOSED` 로 ' +
+      '보여도 아직 확정할 수 없다(`EVENT_NOT_CLOSED`).\n\n' +
+      '② **경기 시작(`startsAt`)** — `closesAt = startsAt − 30분` 이라 ①만으로는 **결과가 ' +
+      '나오기 30분 전부터** 승리 선택지를 박을 수 있었다. 온체인 `Event` 에 `startsAt` 이 ' +
+      '없어 컨트랙트는 이 구간을 막지 못한다(`EVENT_NOT_STARTED`).\n\n' +
+      '두 구간이 겹치면 ①이 먼저 답한다. **취소에는 두 가드가 모두 없다.**\n\n' +
       '전송에 성공하면 **요청 사실이 서버에 남아 관리자 목록의 `pendingFinalization` 으로 ' +
       '나온다**(S15P21A503-325). 새로고침해도 사라지지 않으므로 같은 요청을 두 번 보낼 ' +
       '이유가 없다. **두 번 보내도 서버가 막지는 않지만**, 앞선 트랜잭션이 먼저 실행되므로 ' +
@@ -217,6 +238,7 @@ export class AdminBettingEventsController {
   @ApiErrorEnvelope(
     409,
     '이미 정산·취소된 경기다(EVENT_ALREADY_FINALIZED) · 아직 온체인 마감 전이다(EVENT_NOT_CLOSED) · ' +
+      '**경기가 시작하지 않았다**(EVENT_NOT_STARTED) · ' +
       '**체인이 거절했다**(EVENT_CHAIN_REJECTED) — 어느 쪽이든 목록을 새로고침하면 된다',
   )
   @ApiErrorEnvelope(422, '그 경기에 없는 선택지다(EVENT_INVALID_OPTION)')

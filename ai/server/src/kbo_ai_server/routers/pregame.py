@@ -260,6 +260,29 @@ def _find_todays_game(team_a: str, team_b: str) -> dict | None:
         return None
 
 
+def _find_todays_game_via_scraper(team_a: str, team_b: str) -> dict | None:
+    """kbo-scraper의 /schedule-today로 오늘 team_a·team_b 경기를 찾는다.
+    `_fetch_pregame_preview()`가 홈/원정만 판단하면 되는 자리에서, Naver Sports
+    (`_find_todays_game()`)의 성공 여부와 무관하게 동작하도록 쓴다(S15P21A503-790).
+
+    이전엔 `_fetch_pregame_preview()`도 `_find_todays_game()`(Naver)이 찾은 `game`을
+    그대로 받아 홈/원정을 판단했는데, Naver 조회가 실패하면(경기가 오늘 날짜가
+    아니거나 Naver가 매치를 못 찾으면) kbo-scraper 호출 자체를 건너뛰고 전부
+    None으로 폴백해버렸다(실측: SSG vs NC(어제 경기)로 라인업/키플레이어/팀기록/
+    선발분석 전부 null). kbo-scraper는 애초에 자기 `/schedule-today`에 홈/원정
+    정보가 있어서 Naver가 굳이 필요 없었다."""
+    try:
+        response = httpx.get(f"{settings.kbo_scraper_base_url}/schedule-today", timeout=10.0)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        return None
+    games = response.json().get("games", [])
+    return next(
+        (g for g in games if {g.get("awayTeam"), g.get("homeTeam")} == {team_a, team_b}),
+        None,
+    )
+
+
 def _fetch_starters(
     team_a: str, team_b: str, game: dict | None
 ) -> tuple[str | None, str | None]:
@@ -334,16 +357,20 @@ class PregamePreview(NamedTuple):
 _EMPTY_PREGAME_PREVIEW = PregamePreview(None, None, None, None, None, None, None, None)
 
 
-def _fetch_pregame_preview(team_a: str, team_b: str, game: dict | None) -> PregamePreview:
+def _fetch_pregame_preview(team_a: str, team_b: str) -> PregamePreview:
     """kbo-scraper의 /pregame-preview(최근 라인업·키플레이어·팀 전력비교·선발투수
-    전력분석, S15P21A503-595)를 오늘 경기 기준으로 호출한다. `game`은 호출부가
-    `_find_todays_game()`으로 미리 찾아 넘긴다(`_fetch_starters()` 참고 -
-    S15P21A503-607). 경기가 없거나 크롤링이 실패하면 전부 None으로 폴백한다
-    (선발투수와 같은 부가 정보 취급 - 전체 요청을 502로 만들지 않는다)."""
+    전력분석, S15P21A503-595)를 오늘 경기 기준으로 호출한다. 홈/원정 판단은
+    `_find_todays_game_via_scraper()`로 kbo-scraper 자체 스케줄을 쓴다(S15P21A503-790 -
+    예전엔 Naver의 `game`을 받아 썼는데, Naver 조회 실패가 이 함수까지 전부
+    비게 만드는 불필요한 결합이었다). 경기가 없거나 크롤링이 실패하면 전부
+    None으로 폴백한다(선발투수와 같은 부가 정보 취급 - 전체 요청을 502로 만들지
+    않는다)."""
+    game = _find_todays_game_via_scraper(team_a, team_b)
     if game is None:
         return _EMPTY_PREGAME_PREVIEW
 
-    is_a_home = game.get("homeTeamName") == team_a
+    # kbo-scraper의 /schedule-today 필드명이라 Naver(homeTeamName)와 다르다 - homeTeam.
+    is_a_home = game.get("homeTeam") == team_a
     away_team, home_team = (team_b, team_a) if is_a_home else (team_a, team_b)
     game_date = datetime.now(_KST).date().isoformat()
 
@@ -445,12 +472,13 @@ def _build_pregame_brief(team_a: str, team_b: str) -> PregameBriefResponse:
     recent_form_b = _recent_form(team_b)
     head_to_head_a = _head_to_head_line(h2h, team_a, team_b)
     head_to_head_b = _head_to_head_line(h2h, team_b, team_a)
-    # 오늘 경기 조회는 _fetch_starters()/_fetch_pregame_preview() 둘 다 필요로
-    # 하지만 완전히 같은 조회라 여기서 한 번만 해서 넘긴다 - 각자 안에서 다시
-    # 조회하면 Naver Sports 호출이 요청당 2배로 나간다(S15P21A503-607).
+    # Naver 오늘 경기 조회는 _fetch_starters()(선발투수 이름, 뉴스 요약용)에만
+    # 필요하다 - _fetch_pregame_preview()는 더 이상 이 값을 안 쓴다(S15P21A503-790,
+    # kbo-scraper 자체 스케줄로 홈/원정을 독립적으로 판단하도록 바꿨다 - Naver
+    # 조회 실패가 kbo-scraper 프리뷰까지 함께 비게 만드는 결합을 없앴다).
     todays_game = _find_todays_game(team_a, team_b)
     starter_a, starter_b = _fetch_starters(team_a, team_b, todays_game)
-    preview = _fetch_pregame_preview(team_a, team_b, todays_game)
+    preview = _fetch_pregame_preview(team_a, team_b)
 
     # recent_form_a/b는 API 응답에는 None을 그대로 노출하되(S15P21A503-518), LLM
     # 프롬프트에는 기존과 동일하게 "정보 없음" 폴백을 넘겨 news_summary 생성

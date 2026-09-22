@@ -153,7 +153,7 @@ export function useEventComments(
         if (cancelled || controller.signal.aborted) return
         setState({
           kind: 'error',
-          message: cause instanceof ApiError ? cause.message : '댓글을 불러오지 못했습니다.',
+          message: cause instanceof ApiError ? cause.message : '댓글을 불러오지 못했어요.',
         })
       }
     }

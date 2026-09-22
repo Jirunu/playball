@@ -12,6 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import type { Env } from '../../common/config/env.schema';
+import { WorkerStatusStore } from '../../common/observability/worker-status.store';
 import { SCHEDULE_COLLECT_HOUR_KST } from './kbo-games.constants';
 import { ScheduleCollectWorker } from './schedule-collect.worker';
 
@@ -43,6 +44,7 @@ export class ScheduleCollectScheduler implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly worker: ScheduleCollectWorker,
     private readonly config: ConfigService<Env, true>,
+    private readonly status: WorkerStatusStore,
   ) {}
 
   /**
@@ -86,12 +88,17 @@ export class ScheduleCollectScheduler implements OnModuleInit, OnModuleDestroy {
     this.isRunning = true;
     try {
       const result = await this.worker.runOnce();
+      // 🔴 **로그 조건문 밖이다** (S15P21A503-614). 아래 로그는 무언가 한 회차만 남기는데,
+      // 기록까지 그 조건에 묶으면 *"0건으로 정상 종료"* 가 흔적을 안 남겨 **안 돈 것과
+      // 구별되지 않는다.** 이 워커는 결과에 실패 칸이 없어 항목 수를 넘기지 않는다.
+      this.status.recordSuccess('scheduleCollect');
       if (result.saved > 0 || result.skipped > 0) {
         this.logger.log(
           `경기 일정 수집 — saved=${result.saved} skipped=${result.skipped}`,
         );
       }
     } catch (error) {
+      this.status.recordFailure('scheduleCollect');
       this.logger.error(
         '경기 일정 수집 실패',
         error instanceof Error ? error.stack : String(error),

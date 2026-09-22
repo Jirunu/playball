@@ -71,6 +71,8 @@ class FakeAi implements AiPort {
   private transientFailsLeft = new Map<string, number>();
   /** 재시도 대상이 아닌 예외를 던질 팀 (S15P21A503-547) */
   private fatalOn = new Set<string>();
+  /** 팀별로 `null` 로 내보낼 칸 (S15P21A503-549) */
+  private blankCells = new Map<string, ('recentForm' | 'headToHead')[]>();
 
   failFor(awayTeam: string): void {
     this.failOn.add(awayTeam);
@@ -84,6 +86,16 @@ class FakeAi implements AiPort {
   /** `AiError` 가 아닌 예외를 던진다 — `retryAiCall` 이 재시도하지 않아야 한다. */
   fatalFor(awayTeam: string): void {
     this.fatalOn.add(awayTeam);
+  }
+
+  /**
+   * 그 팀의 칸을 `null` 로 내보낸다 (S15P21A503-549).
+   *
+   * 예외가 아니라 **200 으로 오는 빈 값**이다 — `/recent-games` 만 죽으면 AI 는
+   * `recentForm` 만 비운 정상 응답을 준다. 팀명은 원정·홈 어느 쪽이든 된다.
+   */
+  blankFor(team: string, ...cells: ('recentForm' | 'headToHead')[]): void {
+    this.blankCells.set(team, cells);
   }
 
   /** 수집 잡은 챗봇을 부르지 않는다. 불리면 그 자체가 버그라 던진다. */
@@ -114,7 +126,13 @@ class FakeAi implements AiPort {
       );
     }
 
-    return Promise.resolve(brief(params.awayTeam, params.homeTeam));
+    const result = brief(params.awayTeam, params.homeTeam);
+    for (const side of [result.away, result.home]) {
+      for (const cell of this.blankCells.get(side.team) ?? []) {
+        side[cell] = null;
+      }
+    }
+    return Promise.resolve(result);
   }
 
   /** 이 스펙은 사전 정보 잡만 본다 — 일정 수집(S15P21A503-490)은 별도 스펙이다. */
@@ -188,7 +206,7 @@ describe('PregameCollectWorker', () => {
       // 뉴스가 아직 안 떴다. 여기서 받으면 빈약한 내용이 경기당 한 번 규칙으로 굳는다.
       expect(findMany).not.toHaveBeenCalled();
       expect(ai.calls).toHaveLength(0);
-      expect(result).toEqual({ collected: 0, failed: 0 });
+      expect(result).toEqual({ collected: 0, failed: 0, empty: 0 });
     });
 
     it('정오 정각이면 수집한다', async () => {
@@ -197,7 +215,7 @@ describe('PregameCollectWorker', () => {
       const result = await worker.runOnce(AT_NOON);
 
       expect(ai.calls).toHaveLength(1);
-      expect(result).toEqual({ collected: 1, failed: 0 });
+      expect(result).toEqual({ collected: 1, failed: 0, empty: 0 });
     });
 
     it('정오를 지나 부팅해도 그날 몫을 집는다 (부팅 보충 실행)', async () => {
@@ -206,7 +224,7 @@ describe('PregameCollectWorker', () => {
       const result = await worker.runOnce(AFTER_NOON);
 
       expect(ai.calls).toHaveLength(1);
-      expect(result).toEqual({ collected: 1, failed: 0 });
+      expect(result).toEqual({ collected: 1, failed: 0, empty: 0 });
     });
   });
 
@@ -238,7 +256,7 @@ describe('PregameCollectWorker', () => {
 
       expect(ai.calls).toHaveLength(0);
       expect(create).not.toHaveBeenCalled();
-      expect(result).toEqual({ collected: 0, failed: 0 });
+      expect(result).toEqual({ collected: 0, failed: 0, empty: 0 });
     });
   });
 
@@ -267,6 +285,78 @@ describe('PregameCollectWorker', () => {
     });
   });
 
+  describe('최근 전적이 빈 응답 (S15P21A503-549)', () => {
+    /** `/recent-games` 만 죽은 응답. headToHead 는 `/teamrank` 에서 와서 차 있다. */
+    function blankRecentForm(ai: FakeAi): void {
+      ai.blankFor('두산', 'recentForm');
+      ai.blankFor('LG', 'recentForm');
+    }
+
+    it('양 팀 recentForm 이 비면 — headToHead 가 차 있어도 — 저장하지 않고 empty 로 센다', async () => {
+      // ⚠️ **이 스펙이 판정 범위를 고정한다.** 티켓 문구대로 전적 네 칸을 AND 로 묶으면
+      // headToHead 가 살아 있는 이 응답은 통과해 버리는데, `/recent-games` 만 죽는
+      // 것이 가장 흔한 실패 모양이라 정작 막아야 할 경우를 못 막는다.
+      const { worker, ai, create } = createWorker([game(7n, '두산', 'LG')]);
+      blankRecentForm(ai);
+
+      const result = await worker.runOnce(AT_NOON);
+
+      expect(create).not.toHaveBeenCalled();
+      expect(result).toEqual({ collected: 0, failed: 0, empty: 1 });
+    });
+
+    it('원정 recentForm 만 비면 저장한다', async () => {
+      // 팀마다 호출이 따로라 한쪽만 실패할 수 있다. 버리면 멀쩡한 나머지까지 잃는다.
+      const { worker, ai, create } = createWorker([game(7n, '두산', 'LG')]);
+      ai.blankFor('두산', 'recentForm');
+
+      const result = await worker.runOnce(AT_NOON);
+
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ collected: 1, failed: 0, empty: 0 });
+    });
+
+    it('headToHead 만 양 팀 다 비면 저장한다', async () => {
+      // 그 `null` 은 "맞대결 기록이 없다" 는 사실이라 다음 회차에도 같다. 저장을 미룰
+      // 이유가 되는 것은 재시도로 달라질 수 있는 칸뿐이다.
+      const { worker, ai, create } = createWorker([game(7n, '두산', 'LG')]);
+      ai.blankFor('두산', 'headToHead');
+      ai.blankFor('LG', 'headToHead');
+
+      const result = await worker.runOnce(AT_NOON);
+
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ collected: 1, failed: 0, empty: 0 });
+    });
+
+    it('빈 응답을 재시도하지 않는다', async () => {
+      // 호출은 성공했다. 원인이 스크래퍼 타임아웃이라 몇 초 뒤도 같은 답일 가능성이
+      // 높은데 비용은 AI_PREGAME_TIMEOUT_MS × 재시도 횟수다 — 다음 회차로 미룬다.
+      const { worker, ai } = createWorker([game(7n, '두산', 'LG')], {
+        retry: { maxAttempts: 3, baseDelayMs: 0 },
+      });
+      blankRecentForm(ai);
+
+      await worker.runOnce(AT_NOON);
+
+      expect(ai.calls).toHaveLength(1);
+    });
+
+    it('storeEmpty 면 비어도 저장한다 — 마지막 기회', async () => {
+      // 이벤트 생성 시점에는 다시 올 회차가 없다. 여기서 막으면 최근 전적 두 칸을
+      // 아끼려다 순위·상대 전적·뉴스·선발까지 통째로 잃는다.
+      const { worker, ai, create } = createWorker([]);
+      blankRecentForm(ai);
+
+      const outcome = await worker.collectOne(game(7n, '두산', 'LG'), {
+        storeEmpty: true,
+      });
+
+      expect(outcome).toBe('stored');
+      expect(create).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('실패 격리', () => {
     it('한 경기가 실패해도 나머지는 저장된다', async () => {
       const { worker, ai, create } = createWorker([
@@ -277,7 +367,7 @@ describe('PregameCollectWorker', () => {
 
       const result = await worker.runOnce(AT_NOON);
 
-      expect(result).toEqual({ collected: 1, failed: 1 });
+      expect(result).toEqual({ collected: 1, failed: 1, empty: 0 });
       // 실패한 경기는 저장하지 않는다 — 다음 실행이 다시 후보로 집는다.
       expect(create).toHaveBeenCalledTimes(1);
       const data = (create.mock.calls[0] as [{ data: { gameId: bigint } }])[0]
@@ -297,7 +387,7 @@ describe('PregameCollectWorker', () => {
       const result = await worker.runOnce(AT_NOON);
 
       // 덮지 않고 넘어간다. 완료 기준 그대로 "이미 채워짐" 이다.
-      expect(result).toEqual({ collected: 0, failed: 0 });
+      expect(result).toEqual({ collected: 0, failed: 0, empty: 0 });
     });
   });
 
@@ -320,7 +410,7 @@ describe('PregameCollectWorker', () => {
 
       // 완료 기준 그 자체다 — 502 한 번으로 그 경기의 사전 정보가 영영 비지 않는다.
       expect(ai.calls).toHaveLength(2);
-      expect(result).toEqual({ collected: 1, failed: 0 });
+      expect(result).toEqual({ collected: 1, failed: 0, empty: 0 });
       expect(create).toHaveBeenCalledTimes(1);
     });
 
@@ -334,7 +424,7 @@ describe('PregameCollectWorker', () => {
 
       expect(ai.calls).toHaveLength(3);
       expect(create).not.toHaveBeenCalled();
-      expect(result).toEqual({ collected: 0, failed: 1 });
+      expect(result).toEqual({ collected: 0, failed: 1, empty: 0 });
     });
 
     it('재시도 대상이 아닌 예외는 다시 부르지 않는다', async () => {
@@ -347,7 +437,7 @@ describe('PregameCollectWorker', () => {
 
       // `collectOne` 이 모든 예외를 삼키므로 호출 횟수로만 구분된다.
       expect(ai.calls).toHaveLength(1);
-      expect(result).toEqual({ collected: 0, failed: 1 });
+      expect(result).toEqual({ collected: 0, failed: 1, empty: 0 });
     });
 
     it('P2002 은 AI 를 다시 부르지 않는다', async () => {
@@ -365,7 +455,7 @@ describe('PregameCollectWorker', () => {
 
       // 재시도가 감싸는 것은 AI 호출뿐이다. 중복은 다시 불러도 중복이다.
       expect(ai.calls).toHaveLength(1);
-      expect(result).toEqual({ collected: 0, failed: 0 });
+      expect(result).toEqual({ collected: 0, failed: 0, empty: 0 });
     });
   });
 });

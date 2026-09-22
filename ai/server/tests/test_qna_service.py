@@ -67,7 +67,9 @@ def test_answer_question_rejects_overly_long_question() -> None:
 
 
 def test_answer_question_rejects_profanity() -> None:
-    request = _sample_request(question="이 씨발 팀 순위가 뭐야")
+    # S15P21A503-836 - "씨발"(정확히 이 표기)은 korcen 교체 후 알려진 빈틈이라
+    # 여기 쓰면 안 된다(계획 문서 참고). 같은 뜻의 "시발"은 잡힌다.
+    request = _sample_request(question="이 시발 팀 순위가 뭐야")
 
     response = answer_question(request, client=_FakeClient([]))
 

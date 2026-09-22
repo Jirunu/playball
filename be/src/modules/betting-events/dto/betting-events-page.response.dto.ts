@@ -25,7 +25,13 @@ export class BettingEventOptionDto {
   @ApiProperty({ description: '0부터 시작하는 온체인 선택지 번호', example: 0 })
   optionIndex!: number;
 
-  @ApiProperty({ description: '표시용 라벨', example: '두산 베어스' })
+  @ApiProperty({
+    description:
+      '선택지 라벨. **온체인 메타데이터 해시의 입력이라 이벤트가 열린 뒤에는 고칠 수 없다.** ' +
+      '표시용이 아니다 — 화면 구단색도 AI 의 팀 식별도 이 값을 열쇠로 쓴다. ' +
+      '경기 수집 워커가 채우는 값은 **축약명**이다 (ADR-0013).',
+    example: '두산',
+  })
   label!: string;
 
   @ApiProperty({
@@ -85,7 +91,7 @@ export class BettingEventItemDto {
   })
   id!: string;
 
-  @ApiProperty({ description: '이벤트 제목', example: '9/5 두산 vs LG' })
+  @ApiProperty({ description: '이벤트 제목', example: '두산 vs LG' })
   title!: string;
 
   @ApiProperty({
@@ -109,11 +115,36 @@ export class BettingEventItemDto {
   @ApiProperty({
     description:
       '**저장된 값이 아니라 조회 시점에 판정한 값이다.** 화면 마감이 지난 `OPEN` 행은 ' +
-      '`CLOSED` 로 나온다 — 마감 잡이 폴링 주기만큼 늦게 도는 구간을 메운다.',
+      '`CLOSED` 로 나온다 — 마감 잡이 폴링 주기만큼 늦게 도는 구간을 메운다.\n\n' +
+      '⚠️ **관리자 목록(`GET /admin/betting-events`)만 화면 마감이 아니라 온체인 마감' +
+      '(`closesAt`)으로 판정한다**(S15P21A503-789). 그쪽이 여는 다음 동작은 베팅이 아니라 ' +
+      '결과 확정이고, 확정 가드가 `closesAt` 을 보기 때문이다.',
     enum: BETTING_EVENT_STATUSES,
     example: 'OPEN',
   })
   status!: BettingEventStatus;
+
+  @ApiProperty({
+    description:
+      '체인이 확정한 **승리 선택지 번호** (S15P21A503-823). `options[].optionIndex` 와 ' +
+      '같은 축이다.\n\n' +
+      '**`null` 은 "정산되지 않았다" 다** — 정산 전(`OPEN`·`CLOSED`)이거나 취소된 ' +
+      '(`CANCELLED`) 경기다. 값이 있으면 `status` 는 `SETTLED` 다.\n\n' +
+      '🔴 **`255` 는 무승부다 — 서버가 번역하지 않고 그대로 싣는다.** `options[]` 에 ' +
+      '없는 번호라 "이상한 값" 으로 보이지만 `@app/shared` 의 `NO_WINNER_OPTION_INDEX` ' +
+      '이고 *"적중자 없음"* 을 뜻하는 정상값이다. **화면은 `null` 과 `255` 를 다르게 ' +
+      '다뤄야 한다** — 앞은 "아직 결과가 없다", 뒤는 "결과가 나왔고 아무도 못 맞혔다" 다.\n\n' +
+      '번역하지 않는 이유는 관리자 요청 · 온체인 로그 · DB · 응답이 **끝에서 끝까지 같은 ' +
+      '값**이어야 어디서 갈라졌는지 추적할 수 있기 때문이다 ' +
+      '(`packages/shared/src/settlement.ts`).\n\n' +
+      '⚠️ **관리자 목록의 `pendingFinalization.winningOptionIndex` 와 다른 값이다.** ' +
+      '그쪽은 *관리자가 방금 보낸 확정 요청이 지목한 번호* 라 아직 체인에 박히지 않았고, ' +
+      '요청이 되돌려지면 그쪽만 값을 가진 채 이 칸은 계속 `null` 이다.',
+    type: Number,
+    nullable: true,
+    example: 1,
+  })
+  winningOptionIndex!: number | null;
 
   @ApiProperty({
     description: '경기 시작 시각 (ISO 8601). 마감보다 뒤다.',
@@ -167,6 +198,22 @@ export class BettingEventItemDto {
     example: 1711,
   })
   participantCount!: number;
+
+  @ApiProperty({
+    description:
+      '이 이벤트에 달린 댓글 수 (S15P21A503-809).\n\n' +
+      '**사람 수가 아니라 글 수다** — 한 사람이 열 번 쓰면 `10` 이다. 바로 위 ' +
+      '`participantCount` 와 세는 대상이 다르다.\n\n' +
+      '**지워진 댓글은 빼고 센다**(`deletedAt IS NULL`). ' +
+      '`GET /betting-events/:eventId/comments` 의 `totalCount` 와 **같은 기준이고 같은 ' +
+      '값**이다 — 카드의 숫자와 댓글창 헤더의 "댓글 N개" 가 어긋나면 안 된다.\n\n' +
+      '⚠️ **댓글 목록 `items` 의 길이와는 다르다.** 그쪽은 지워진 댓글도 묘비로 싣고 ' +
+      '(S15P21A503-743) 이 값은 살아 있는 것만 세므로, 둘이 다른 것이 정상이다.\n\n' +
+      '**댓글이 없으면 `0` 이고 `null` 이 아니다.**',
+    minimum: 0,
+    example: 12,
+  })
+  commentCount!: number;
 
   @ApiProperty({
     description:

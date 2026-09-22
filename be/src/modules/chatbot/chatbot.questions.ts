@@ -1,71 +1,59 @@
 /**
  * @file chatbot.questions.ts
- * @description 챗봇 고정 질문 목록과, 답변에 붙는 프론트 경로 (S15P21A503-675 · -676).
+ * @description 챗봇 고정 질문 목록과, 답변에 붙는 이동 버튼 (S15P21A503-675 · -676 · -733 · -804).
  *
  * ## 왜 테이블이 아니라 소스 상수인가
  *
- * 질문이 세 줄이고 운영자가 화면에서 고칠 일이 없다. 표를 만들면 마이그레이션·시드·관리
+ * 질문이 네 줄이고 운영자가 화면에서 고칠 일이 없다. 표를 만들면 마이그레이션·시드·관리
  * 화면이 딸려 오는데 **그 셋 중 무엇도 필요하지 않다.**
  *
  * ## 왜 FE 가 아니라 BE 에 있나
  *
- * 답변 셋(내 베팅·열린 경기·응모 가능)이 전부 DB 를 봐야 나오는 문장이다. 질문만 FE 에
+ * 답변 넷(내 베팅·열린 경기·응모 가능·내 응모)이 전부 DB 를 봐야 나오는 문장이다. 질문만 FE 에
  * 있으면 **문구와 답변이 서로 다른 저장소에서 갈라진다** —
  * `fe/docs/chatbot-screen-modes.md` §4-2 가 그래서 서버에서 받으라고 정했다.
  */
 
+import { type ChatbotLinkKind } from '@app/shared';
+
 /**
  * 답변에 딸려 나가는 이동 버튼.
  *
- * 🔴 **BE 가 FE 의 경로 문자열을 들고 있다.** 정본은 `fe/src/app/routePaths.ts` 이고 이
- * 파일은 그것을 베껴 둔 것이다 — 저쪽이 바뀌면 **여기는 조용히 틀린 값이 된다**(버튼을
- * 눌러야 알 수 있다). 실제로 `-729` 가 `/me` 를 `/account` 로 바꾼 적이 있다.
+ * **경로 문자열을 싣지 않는다** (S15P21A503-733). `-675` 때는 `to: '/events'` 처럼 FE 라우트
+ * 경로를 베껴 내려줬는데, 그러면 FE 가 경로를 바꿀 때 **여기가 조용히 틀린 값이 된다**
+ * (버튼을 눌러 404 를 봐야 안다). 실제로 `-729` 가 `/me` 를 `/account` 로 바꾼 적이 있다.
  *
- * 모양은 `fe/docs/chatbot-screen-modes.md` §4-2 가 `{ label, to }` 로 확정했다.
- * **경로를 이 파일 한 곳에만 두는 것**이 완화책의 전부이고, 자동 검사는 `-733` 이 맡았다.
+ * 이제 **어디로 가는지의 종류만** 말하고 경로 조합은 `routePaths.ts` 를 가진 FE 가 한다.
+ * 종류 목록(`ChatbotLinkKind`)이 두 쪽의 합의 대상이라 `@app/shared` 에 있다.
  */
 export interface ChatbotLink {
   label: string;
-  /** 프론트 라우트 경로. */
-  to: string;
-}
-
-/**
- * 답변이 가리키는 프론트 경로. **전부 여기에만 적는다.**
- *
- * ⚠️ 아래 값은 2026-09-17 `origin/develop` `8de7a4d5` 의 `fe/src/app/routePaths.ts` 와
- * 대조한 것이다. 상세 둘은 `routes.tsx` 에 실제 컴포넌트가 걸려 있는 것까지 확인했다 —
- * `routePaths.ts` 주석이 응모 상세를 *"자리표시"* 라고 적어 두었는데 **그 주석이 낡았다.**
- */
-const ROUTES = {
-  raffles: '/raffles',
-  events: '/events',
-  myBets: '/account/bets',
-} as const;
-
-/** 경기 상세. `/events/:id` 에 `PublicEventDetail` 이 걸려 있다. */
-function eventDetailPath(id: bigint): string {
-  return `${ROUTES.events}/${id}`;
-}
-
-/**
- * 응모 상세. `/raffles/:id` 에 `RaffleDetailPage` 가 걸려 있다.
- *
- * **투입(`/raffles/:id/entry`)이 아니라 상세로 보낸다.** 상품·마감·단가를 보고 결정하는
- * 자리를 건너뛰지 않는다.
- */
-function raffleDetailPath(id: bigint): string {
-  return `${ROUTES.raffles}/${id}`;
+  /** 이동 대상의 종류. */
+  kind: ChatbotLinkKind;
+  /**
+   * 대상 식별자. `eventDetail` · `raffleDetail` 에만 있다.
+   *
+   * **문자열이다.** 내부 id 는 `bigint` 인데 JSON 에 `bigint` 가 없다.
+   */
+  id?: string;
 }
 
 /** 목록 화면으로 가는 버튼. 항목이 하나도 없을 때와, 상한을 넘겨 다 못 보여줄 때 쓴다. */
 export const LIST_LINKS = {
-  events: { label: '경기 보러 가기', to: ROUTES.events },
-  allEvents: { label: '경기 전체 보기', to: ROUTES.events },
-  raffles: { label: '응모 이벤트 보러 가기', to: ROUTES.raffles },
-  allRaffles: { label: '응모 이벤트 전체 보기', to: ROUTES.raffles },
-  myBets: { label: '내 참가 내역 보기', to: ROUTES.myBets },
-} as const;
+  events: { label: '경기 보러 가기', kind: 'events' },
+  allEvents: { label: '경기 전체 보기', kind: 'events' },
+  raffles: { label: '응모 이벤트 보러 가기', kind: 'raffles' },
+  allRaffles: { label: '응모 이벤트 전체 보기', kind: 'raffles' },
+  /**
+   * 응모 목록이지만 **내 응모를 보러 가는 말**이다 (S15P21A503-804).
+   *
+   * 행선지는 `raffles` 와 같다 — 목록 카드가 이벤트마다 *"내 응모권 N장이 들어있어요"* 를
+   * 그리고, 추첨이 끝난 카드는 결과 페이지로 보낸다(`-718`). **응모 이력이 0건인 사람에게는
+   * 쓰지 않는다** — *"내 응모 보러 가기"* 가 빈 화면을 약속하는 말이 된다.
+   */
+  myRaffles: { label: '내 응모 보러 가기', kind: 'raffles' },
+  myBets: { label: '내 참가 내역 보기', kind: 'myBets' },
+} as const satisfies Record<string, ChatbotLink>;
 
 /**
  * 답변 하나에 붙일 수 있는 **항목 버튼의 최대 개수**.
@@ -107,25 +95,24 @@ function toLabel(title: string): string {
  *
  * @param rows 이미 `ITEM_LINK_LIMIT` 개 이하로 잘려 온 행
  * @param total 조건에 맞는 전체 개수 (문장에 적히는 숫자)
- * @param toPath 행 id 를 프론트 경로로 바꾸는 함수
+ * @param kind 항목 버튼이 가리킬 상세 화면의 종류
  * @param allLink 다 못 담았을 때 덧붙일 목록 버튼
  * @returns 항목 버튼들 (+ 필요하면 목록 버튼)
  */
 export function toItemLinks(
   rows: readonly { id: bigint; title: string }[],
   total: number,
-  toPath: (id: bigint) => string,
+  kind: Extract<ChatbotLinkKind, 'eventDetail' | 'raffleDetail'>,
   allLink: ChatbotLink,
 ): ChatbotLink[] {
   const items = rows.map((row) => ({
     label: toLabel(row.title),
-    to: toPath(row.id),
+    kind,
+    id: String(row.id),
   }));
 
   return total > items.length ? [...items, allLink] : items;
 }
-
-export { eventDetailPath, raffleDetailPath };
 
 /**
  * 질문의 id. **전부 답변을 DB 에서 만든다.**
@@ -134,7 +121,8 @@ export { eventDetailPath, raffleDetailPath };
  * 여기에 id 를 더하면서 생성기를 안 만들면 **컴파일이 깨진다** — *"목록에는 뜨는데 누르면
  * 터지는"* 질문이 생기지 않는다.
  */
-export type DataQuestionId = 'my-bets' | 'open-events' | 'open-raffles';
+export type DataQuestionId =
+  'my-bets' | 'open-events' | 'open-raffles' | 'my-raffles';
 
 /**
  * 고정 질문 하나. `label` 은 **사용자가 묻는 말이라 반말**이다 — 답변은 존댓말.
@@ -156,6 +144,8 @@ export interface ChatbotQuestion {
  *
  * **`-676` 이 낸 순서 그대로다.** 앞에 있던 이용 안내 둘(충전·마일리지)을 `-740` 이 지웠고,
  * 남은 셋의 상대 순서는 흔들지 않았다 — 화면에 이미 익은 자리를 이유 없이 바꾸지 않는다.
+ * `-804` 가 더한 넷째도 **맨 뒤**다. 짝이 되는 `my-bets` 옆에 두면 읽기는 좋지만, 그러려고
+ * 앞의 셋을 밀면 이미 익은 자리가 셋 다 바뀐다.
  *
  * 🔴 **질문을 늘릴 때의 기준 둘** (근거 문서 §4-2).
  * ① 화면에 이미 보이는 것은 묻지 않는다 — `내 포인트 얼마야?` 는 `AppHeader` 가 상시로
@@ -167,6 +157,7 @@ export const CHATBOT_QUESTIONS: readonly ChatbotQuestion[] = [
   { id: 'my-bets', label: '내가 건 베팅 어떻게 됐어?' },
   { id: 'open-events', label: '지금 열린 경기 뭐 있어?' },
   { id: 'open-raffles', label: '응모할 수 있는 거 있어?' },
+  { id: 'my-raffles', label: '내가 응모한 거 어떻게 됐어?' },
 ];
 
 /**

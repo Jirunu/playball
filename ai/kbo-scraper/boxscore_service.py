@@ -13,6 +13,7 @@ import json
 import os
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -24,11 +25,22 @@ _browser_lock = threading.Lock()
 _browser = None
 _playwright = None
 
+# Playwright sync API는 자신을 시작(sync_playwright().start())한 OS 스레드에만 묶여 있다.
+# FastAPI의 sync 라우트는 요청마다 anyio 스레드풀의 아무 워커에서나 실행되는데, 그 풀은
+# 유휴 워커를 주기적으로 정리한다 - 브라우저를 최초로 띄운 스레드가 정리되고 나면 이후
+# 어느 스레드에서 호출하든 "cannot switch to a different thread"로 깨진다(S15P21A503-770,
+# 실측 재현). Playwright를 쓰는 모든 호출(scrape_box_score/scrape_pregame_preview)을 이
+# 전용 단일 스레드로 고정해서, 브라우저가 항상 자신을 시작한 스레드에서만 쓰이도록 한다 -
+# 이 스레드는 anyio 풀 소속이 아니라 프로세스 생존 기간 내내 유지된다.
+scrape_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="playwright-scraper")
+
 
 def _get_browser():
     """Playwright 브라우저를 프로세스 전역에서 한 번만 띄워 재사용한다
     (schedule_server.py의 Selenium _get_driver()와 같은 패턴, S15P21A503-611) -
-    브라우저 프로세스 기동이 무거운 작업이라 요청마다 새로 띄우면 낭비다."""
+    브라우저 프로세스 기동이 무거운 작업이라 요청마다 새로 띄우면 낭비다.
+    호출부는 반드시 scrape_executor를 통해서만 이 함수(및 이 함수가 반환한 브라우저)를
+    써야 한다 - 위 scrape_executor 주석 참고."""
     global _browser, _playwright
     if _browser is None:
         with _browser_lock:
@@ -61,23 +73,38 @@ _ENV = {**os.environ, **dotenv_values(Path(__file__).resolve().parent.parent / "
 
 _SYSTEM_PROMPT = """당신은 KBO(한국 프로야구) 경기 결과를 사후에 복기해주는 도우미입니다.
 
-사용자 메시지로 주어지는 JSON은 이미 종료된 경기의 확정된 사실입니다. gameWinningHit/homeRuns/triples/
-doubles/errors/doublePlays는 각각 이벤트 리스트이며, 각 이벤트는 {"team": 소속팀, "halfInning": "N회초"
-또는 "N회말"(null일 수 있음), "text": KBO 원문} 형태입니다.
+사용자 메시지로 주어지는 JSON은 이미 종료된 경기의 확정된 사실입니다. "events"는 이미 실제 경기
+진행 순서(이닝 초→말, 낮은 회차→높은 회차)로 정렬된 이벤트 리스트이며, 각 이벤트는 {"team": 소속팀,
+"halfInning": "N회초" 또는 "N회말"(null일 수 있음), "category": 이벤트 종류(결승타/홈런/3루타/2루타/
+실책/병살타), "text": KBO 원문} 형태입니다.
 
 반드시 지킬 규칙:
 1. 주어진 JSON에 실제로 있는 사실만 근거로 서술합니다. 없는 이닝, 선수의 구체적 플레이, 스코어 변화
-   시점 등을 추측하거나 지어내지 않습니다.
-2. team 필드를 근거로 어느 팀의 홈런/2루타 등인지 명확히 구분해서 서술합니다(예: "A팀은 ~, B팀은 ~").
-   한쪽 팀 이벤트만 몰아서 서술하지 말고 실제 데이터 비중대로 양 팀을 균형 있게 다룹니다.
-3. 승패 예측·확률·추천 표현은 쓰지 않습니다.
-4. 문어체로 자연스러운 3~5문장의 한 문단을 작성합니다. 항목을 나열하지 말고 이야기하듯 재구성합니다.
-5. 빈 리스트이거나 값이 없는(null) 항목은 언급하지 않습니다.
-6. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다.
-7. 모든 문장의 종결어미는 "~했다"/"~였다"/"~이다" 같은 평서형으로 통일합니다.
+   시점 등을 추측하거나 지어내지 않습니다. text 안에 있는 상황 정보(아웃카운트, 주자 상황, 그
+   플레이로 난 득점 수 등 - 예: "8회2점"은 그 안타로 2점을 냈다는 뜻)는 빠뜨리지 말고 살려서
+   서술하되, text에 없는 상황 정보는 추측하지 않습니다.
+2. events는 이미 시간순으로 정렬되어 있습니다. 특정 이벤트(예: 결승타)를 강조하고 싶어도 순서를
+   재배열하지 말고 주어진 순서 그대로 서술하세요.
+3. 선수 이름을 언급할 때마다 그 이벤트의 team 필드 값을 함께 명시하세요(예: "KIA의 나성범").
+   앞 문장의 다른 팀 이름에 기대어 생략하거나, 문장 주어의 팀과 실제 이벤트의 team이 어긋나게
+   서술하지 마세요.
+4. 한쪽 팀 이벤트만 몰아서 서술하지 말고 실제 데이터 비중대로 양 팀을 균형 있게 다룹니다.
+5. 병살타·실책처럼 상대적으로 덜 극적인 이벤트는, 문단이 이미 충분히 풍부하면 생략해도 됩니다 -
+   결승타·홈런·득점으로 이어진 안타를 우선합니다.
+6. 승패 예측·확률·추천 표현은 쓰지 않습니다.
+7. 문어체로 자연스러운 5~8문장의 한 문단을 작성합니다. 항목을 나열하지 말고 이야기하듯 재구성합니다.
+8. 마지막 문장은 반드시 최종 스코어와 승리 팀을 명시하며 마무리하세요. 예: "경기는 OO팀이
+   8대6으로 승리하며 마무리됐다."
+9. 빈 리스트이거나 값이 없는(null) 항목은 언급하지 않습니다.
+10. 출력은 요약 문단 텍스트만 반환합니다. 다른 설명이나 JSON을 덧붙이지 않습니다.
+11. 모든 문장의 종결어미는 "~했다"/"~였다"/"~이다" 같은 평서형으로 통일합니다.
    "~했습니다"/"~입니다" 같은 격식체(-습니다체)는 절대 쓰지 않습니다.
    예: "두산이 8회 초 역전 홈런으로 승기를 잡았다" (O) / "두산이 8회 초 역전
    홈런으로 승기를 잡았습니다" (X)"""
+
+_VERIFY_SYSTEM_PROMPT = """주어진 "정답표"와 "복기_문단"을 비교해, 문단이 정답표에 있는 선수를
+실제와 다른 팀 소속으로 서술한 경우를 찾으세요. 출력은 다음 JSON 스키마만 반환합니다:
+{"mismatches": ["선수명1", ...]}. 문제가 없으면 "mismatches": []."""
 
 # 격식체(-습니다체) 혼입 감지 - "~했다"체로 통일하라는 프롬프트 지시를 GMS가 매번
 # 지키지는 않아서(실측), 한 번 걸리면 재생성한다(summary_service.py의 tone_filter와
@@ -243,6 +270,78 @@ def _known_team_events(events: list[dict]) -> list[dict]:
     return [event for event in events if event.get("team") != _UNRESOLVED_TEAM]
 
 
+_EVENT_CATEGORY_LABELS = {
+    "gameWinningHit": "결승타",
+    "homeRuns": "홈런",
+    "triples": "3루타",
+    "doubles": "2루타",
+    "errors": "실책",
+    "doublePlays": "병살타",
+}
+
+
+def _half_inning_sort_key(event: dict) -> tuple[int, int]:
+    """halfInning("8회초"/"6회말")을 (이닝, 초=0/말=1) 정렬키로 바꾼다. 이닝을
+    특정할 수 없는 이벤트(None)는 맨 뒤로 보낸다 - 시간 정보가 없는 것을 억지로
+    앞뒤 어딘가에 끼워 넣지 않는다. 이 시점의 이벤트는 이미 _known_team_events()를
+    거쳐 team이 확정돼 있으므로, halfInning은 항상 "N회초"/"N회말"/None 중
+    하나다(팀 미상일 때만 나오는 "N회" 형태는 이미 제외됨)."""
+    half_inning = event.get("halfInning")
+    match = re.match(r"(\d+)회(초|말)", half_inning) if half_inning else None
+    if not match:
+        return (999, 0)
+    return (int(match.group(1)), 0 if match.group(2) == "초" else 1)
+
+
+def _chronological_events(box_score: dict) -> list[dict]:
+    """카테고리별로 나뉜 이벤트를 팀 미상 제외 후 이닝 순서로 병합한다 - LLM이
+    이벤트 순서를 스스로 재구성하지 않고 실제 경기 흐름대로만 서술하도록
+    강제한다(S15P21A503-825 - 카테고리 순서(결승타→홈런→…)를 그대로 따라가서
+    복기 문단의 이닝 언급 순서가 실제 경기 흐름과 어긋나는 문제가 실측됨)."""
+    merged = [
+        {**event, "category": label}
+        for key, label in _EVENT_CATEGORY_LABELS.items()
+        for event in _known_team_events(box_score[key])
+    ]
+    return sorted(merged, key=_half_inning_sort_key)
+
+
+def _player_team_truth(events: list[dict]) -> dict[str, str]:
+    """이벤트 리스트에서 선수명 -> team 정답표를 만든다. 팀 오귀속 검증
+    (_team_mismatches)의 근거 자료로 쓴다(S15P21A503-834)."""
+    truth: dict[str, str] = {}
+    for event in events:
+        match = _PLAYER_NAME_RE.match(event["text"])
+        if match:
+            truth[match.group(0)] = event["team"]
+    return truth
+
+
+def _team_mismatches(client: OpenAI, model: str, recap: str, truth: dict[str, str]) -> list[str]:
+    """생성된 복기 문단이 정답표(_player_team_truth)와 다르게 선수를 서술했는지
+    LLM으로 재확인한다(S15P21A503-834). 정규식 대신 LLM 판정을 쓴 이유: 대명사·
+    생략된 주어 등 자연어 변주가 많아 결정론적 매칭으로는 신뢰도 있게 못 잡는다고
+    판단함. 정답표가 비어 있으면(선수명을 하나도 못 뽑은 경우) 호출 자체를 생략한다."""
+    if not truth:
+        return []
+    user_content = json.dumps({"정답표": truth, "복기_문단": recap}, ensure_ascii=False)
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": _VERIFY_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        response_format={"type": "json_object"},
+    )
+    content = response.choices[0].message.content
+    if not content:
+        return []
+    try:
+        return json.loads(content).get("mismatches") or []
+    except json.JSONDecodeError:
+        return []
+
+
 def generate_recap(box_score: dict) -> str:
     api_key = _ENV.get("GMS_API_KEY")
     base_url = _ENV.get("GMS_BASE_URL", "https://gms.ssafy.io/gmsapi/api.openai.com/v1")
@@ -253,6 +352,8 @@ def generate_recap(box_score: dict) -> str:
 
     client = OpenAI(api_key=api_key, base_url=base_url)
 
+    events = _chronological_events(box_score)
+    truth = _player_team_truth(events)
     user_content = json.dumps(
         {
             "awayTeam": box_score["awayTeam"],
@@ -260,12 +361,7 @@ def generate_recap(box_score: dict) -> str:
             "awayScore": box_score["awayScore"],
             "homeScore": box_score["homeScore"],
             "stadium": box_score["stadium"],
-            "gameWinningHit": _known_team_events(box_score["gameWinningHit"]),
-            "homeRuns": _known_team_events(box_score["homeRuns"]),
-            "triples": _known_team_events(box_score["triples"]),
-            "doubles": _known_team_events(box_score["doubles"]),
-            "errors": _known_team_events(box_score["errors"]),
-            "doublePlays": _known_team_events(box_score["doublePlays"]),
+            "events": events,
         },
         ensure_ascii=False,
     )
@@ -284,6 +380,11 @@ def generate_recap(box_score: dict) -> str:
     try:
         recap = _call()
         if recap is not None and _POLITE_ENDING_PATTERN.search(recap):
+            recap = _call()
+        # 팀 오귀속은 프롬프트 지시만으로 안정적으로 안 지켜짐이 실측됨(S15P21A503-834) -
+        # 격식체 검증과 같은 패턴으로 1회만 재생성한다(재검증은 안 함 - 같은 문제가
+        # 반복될 위험보다 무한 재생성을 피하는 쪽을 우선함, S15P21A503-576과 동일 원칙).
+        if recap is not None and _team_mismatches(client, model, recap, truth):
             recap = _call()
         return recap if recap is not None else "요약 생성에 실패했다 (빈 응답)."
     except Exception as e:

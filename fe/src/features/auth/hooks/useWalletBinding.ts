@@ -59,7 +59,7 @@ export function useWalletBinding(boundAddress: string): WalletBindingView {
         if (alive) setStatus(value)
       })
       .catch((cause: unknown) => {
-        if (alive) setError(toErrorView(cause, '지갑 상태를 확인하지 못했습니다.'))
+        if (alive) setError(toErrorView(cause, '지갑 상태를 확인하지 못했어요.'))
       })
 
     // MetaMask 에서 계정을 바꾸면 화면을 다시 열지 않아도 반영된다.
@@ -93,8 +93,8 @@ export function useWalletBinding(boundAddress: string): WalletBindingView {
   return {
     binding: status === null ? null : resolveWalletBinding(boundAddress, status),
     error,
-    connect: () => openWallet(connectWallet, '지갑을 연결하지 못했습니다.'),
-    switchAccount: () => openWallet(requestAccountSelection, '계정을 전환하지 못했습니다.'),
+    connect: () => openWallet(connectWallet, '지갑을 연결하지 못했어요.'),
+    switchAccount: () => openWallet(requestAccountSelection, '계정을 전환하지 못했어요.'),
     isConnecting,
   }
 }

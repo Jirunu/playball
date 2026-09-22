@@ -383,10 +383,19 @@ export async function deployAndWire(
 
 /**
  * `deployments/<chainId>.json` 에 기록하고, 주소가 겹치는 낡은 항목을 경고한다.
+ *
+ * @param label 있으면 파일명이 `<chainId>.<label>.json` 이 된다 (S15P21A503-704).
+ *
+ * **왜 필요한가.** dev 와 prod 는 같은 Amoy 체인(80002)에 **서로 다른 컨트랙트**를
+ * 올린다. chainId 하나만 키로 쓰면 두 번째 배포가 첫 번째 기록을 말없이 덮어쓰고,
+ * 덮어쓴 뒤에는 **어느 주소가 어느 환경 것인지 파일만 봐서 복구할 수 없다.**
+ *
+ * 로컬(`deploy-local.ts`)은 환경이 하나뿐이라 label 을 주지 않는다 — `31337.json` 그대로다.
  */
 export function recordDeployment(
   ctx: DeployContext,
   set: DeployedSet,
+  label?: string,
 ): void {
   const { prefix, chainId } = ctx;
   const deployed: Record<string, DeployedContract> = {
@@ -395,7 +404,9 @@ export function recordDeployment(
     PlayerCard: set.card,
   };
 
-  const outPath = join(DEPLOYMENTS_DIR, `${chainId}.json`);
+  const fileName =
+    label === undefined ? `${chainId}.json` : `${chainId}.${label}.json`;
+  const outPath = join(DEPLOYMENTS_DIR, fileName);
   mkdirSync(dirname(outPath), { recursive: true });
 
   const file = readExisting(outPath, chainId, network.name);
@@ -476,10 +487,12 @@ export function printBackendEnv(
   // 넣으면 조용히 무시된다. 경고가 없으면 "넣었는데 왜 안 되지" 가 그대로 나온다.
   //
   // `-714`(머지 완료)가 한 일은 인덱서가 ERC-721 `Transfer` 를 **가려내게** 한 것까지다 —
-  // ERC-20 과 topic0 가 같아 디코딩이 터지면 커서가 멈추기 때문이다. 카드를 실제로 감시
-  // 주소에 올리며 이 키를 읽는 것은 `-704` 재배포 때다.
+  // ERC-20 과 topic0 가 같아 디코딩이 터지면 커서가 멈추기 때문이다.
+  //
+  // `-704`(재배포)는 이 값을 각 환경의 `.env` 에 **넣는 데까지**다. `env.schema.ts` 에
+  // 키를 만들고 감시 주소에 올리는 것은 `-756` 이다 — 그 전까지 이 줄은 무동작이다.
   console.log(
-    `[${prefix}]   ⚠️  CHAIN_PLAYER_CARD_ADDRESS 는 백엔드가 아직 읽지 않습니다 (S15P21A503-704 에서 사용).`,
+    `[${prefix}]   ⚠️  CHAIN_PLAYER_CARD_ADDRESS 는 백엔드가 아직 읽지 않습니다 (S15P21A503-756 에서 사용).`,
   );
 
   for (const line of guidance.keyGuidance(admin.address, relayer.address)) {

@@ -115,6 +115,13 @@ export class FallbackAiAdapter implements AiPort {
  * **실제 AI 응답의 "값 없음" 모양을 그대로 흉내낸다.** 여기서 문자열을 주면
  * `AI_ADAPTER=fallback` 인 로컬에서는 `null` 분기가 한 번도 안 밟혀, 그 분기를 붙이는
  * S15P21A503-492 를 로컬에서 확인할 수 없다.
+ *
+ * ⚠️ **전적 두 칸만 예외로 값을 준다** (S15P21A503-549). 수집 처리기가 `recentForm` 이
+ * 양 팀 다 비면 저장을 막게 되어, 여기를 `null` 로 두면 `AI_ADAPTER=fallback` 인 로컬에
+ * `ai_contents` 가 **한 줄도 안 쌓인다** — 이 어댑터의 존재 이유(AI 없이도 그것을 읽는
+ * -182 를 붙여 본다)가 그대로 깨진다. `headToHead` 는 판정 대상이 아니지만 화면의
+ * "상대 전적" 을 로컬에서 눈으로 보려고 같이 채운다. 나머지 칸은 `null` 그대로라
+ * -522 가 노린 "로컬에서도 `null` 분기를 밟는다" 는 여덟 칸으로 유지된다.
  */
 function emptyTeamBrief(team: string): PregameTeamBrief {
   return {
@@ -126,10 +133,10 @@ function emptyTeamBrief(team: string): PregameTeamBrief {
     winRate: null,
     gamesBehind: null,
     newsSummary: NO_NEWS,
-    recentForm: null,
-    headToHead: null,
-    // S15P21A503-597 의 네 칸. 전적 두 칸과 같이 `null` 이다 — AI 도 오늘 경기를 못 찾으면
-    // 여기를 비워 보낸다. 지어낼 값이 없다.
+    recentForm: '최근 5경기 3승 2패',
+    headToHead: '4승 0무 2패',
+    // S15P21A503-597 의 네 칸. `null` 이다 — AI 도 오늘 경기를 못 찾으면 여기를 비워
+    // 보낸다. 지어낼 값이 없다.
     recentLineup: null,
     keyPlayers: null,
     teamRecord: null,

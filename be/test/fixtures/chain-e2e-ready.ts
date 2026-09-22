@@ -15,11 +15,24 @@
  * *"44 skipped"* 는 다른 의도된 스킵과 섞여 **구분되지 않는다.**
  */
 
-/** 실어댑터 스펙이 요구하는 환경변수. 하나라도 비면 그 스펙은 돌 수 없다. */
+/**
+ * 실어댑터 스펙이 요구하는 환경변수. 하나라도 비면 그 스펙은 돌 수 없다.
+ *
+ * ⚠️ **스펙이 실제로 읽는 이름과 글자 단위로 같아야 한다.** 이 목록은 판정에만 쓰이고
+ * 값을 넘겨주지 않으므로, 이름이 어긋나면 **준비됐다고 판정해 놓고 스펙은 빈 문자열로
+ * 돈다.** 그러면 `describe.skip` 도 아니고 배너도 안 뜬 채 29건이 전부
+ * `UNCONFIGURED_NAME` 으로 깨진다 — 원인이 설정인데 코드 문제처럼 보인다.
+ *
+ * 실제로 그렇게 어긋나 있었다. `-463` 이 이 목록을 만들 때 토큰 주소를
+ * `CHAIN_E2E_TOKEN_ADDRESS` 로 적었는데, 스펙 다섯(`rpc-chain`·`rpc-claim`·
+ * `rpc-withdrawal`·`amoy-reconcile`·`amoy-finality`)과 `docs/SETUP.md` 는 전부
+ * `CHAIN_E2E_POINT_TOKEN_ADDRESS` 다. S15P21A503-713 이 실어댑터 검증을 돌리다 발견해
+ * 다수 쪽으로 맞췄다.
+ */
 const REQUIRED_ENV = [
   'CHAIN_E2E_RPC_URL',
   'CHAIN_E2E_MARKET_ADDRESS',
-  'CHAIN_E2E_TOKEN_ADDRESS',
+  'CHAIN_E2E_POINT_TOKEN_ADDRESS',
   'CHAIN_E2E_ADMIN_PRIVATE_KEY',
   'CHAIN_E2E_RELAYER_PRIVATE_KEY',
 ] as const;

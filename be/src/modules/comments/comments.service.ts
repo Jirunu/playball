@@ -301,8 +301,23 @@ export class CommentsService {
    * 반대로 **여기를 우회해 응답을 만드는 코드가 생기면 그 즉시 샌다.**
    *
    * 묘비에서 `author` 를 빼는 이유: 본문만 지우고 작성자를 남기면 *"누가 무언가를 썼다가
-   * 지웠다"* 가 영구히 박제된다 — 그건 삭제가 아니라 기록이다. `mine` 도 같은 이유로
-   * `false` 로 고정한다. 지운 사람만 자기 묘비를 다르게 보면 오히려 눈에 띈다.
+   * 지웠다"* 가 영구히 박제된다 — 그건 삭제가 아니라 기록이다.
+   *
+   * ## 🔴 그런데 `mine` 은 싣는다 (S15P21A503-745)
+   *
+   * 743 은 `mine` 도 같은 이유로 `false` 에 고정했다. **그 판단이 틀렸다.**
+   *
+   * | | 누가 보는가 | 무엇을 알게 되는가 |
+   * |---|---|---|
+   * | `author` | **모든 조회자** | *"심플이 무언가를 썼다가 지웠다"* — 제3자에게 남는 기록 |
+   * | `mine` | **본인만** `true` | *"이건 내가 쓴 거였다"* — 이미 아는 사실 |
+   *
+   * 남이 보는 화면에서는 어차피 `false` 다. 즉 **밖으로 나가는 정보가 하나도 늘지 않는다.**
+   * 743 이 막으려던 것은 "제3자에게 남는 기록" 이고 `mine` 은 그 범주가 아니다.
+   *
+   * 빼 두면 실제로 손해가 난다 — 화면은 내 말풍선을 오른쪽·네이비로 그리는데, 묘비에
+   * `mine` 이 없으면 **내가 지운 댓글이 새로고침 후 화면 반대편으로 건너간다.** 자리를
+   * 지키려고 묘비를 만든 것인데 정작 자리를 옮기는 셈이다.
    *
    * ⚠️ `rowSelect` 는 여전히 `body` 를 **DB 에서 읽는다.** 여기서 버릴 뿐이다. 안 읽게
    * 하려면 쿼리를 둘로 쪼개야 하는데, 새는 지점이 이 함수 하나뿐이라 값하지 않는다.
@@ -312,13 +327,16 @@ export class CommentsService {
    * 맞춰야 한다 — 호출부에서 `bigint` 로 좁혀 넘긴다.
    */
   private toItem(row: CommentRow, viewerId: bigint | null): CommentItemDto {
+    // 🔴 `mine` 판정은 살아 있는 줄과 **같은 식**이어야 한다. 갈리면 조용히 어긋난다.
+    const mine = viewerId !== null && row.userId === viewerId;
+
     if (row.deletedAt !== null) {
       return {
         id: row.id.toString(),
         deleted: true,
         body: '',
         createdAt: row.createdAt.toISOString(),
-        mine: false,
+        mine,
       };
     }
 
@@ -331,7 +349,7 @@ export class CommentsService {
       },
       body: row.body,
       createdAt: row.createdAt.toISOString(),
-      mine: viewerId !== null && row.userId === viewerId,
+      mine,
     };
   }
 }

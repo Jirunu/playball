@@ -7,6 +7,8 @@
 
 export { CHARGE_AMOUNT_MAX, CHARGE_AMOUNT_MIN } from './charge-amount.js';
 
+export { CHATBOT_LINK_KINDS, type ChatbotLinkKind } from './chatbot-links.js';
+
 export {
   CONSENT_TYPES,
   CONSENT_VERSIONS,
@@ -32,6 +34,12 @@ export {
 } from './eip712.js';
 
 export { computeMetadataHash, type EventMetadata } from './metadata-hash.js';
+
+export {
+  NFT_MINT_COST,
+  NFT_MINT_STATUSES,
+  type NftMintStatus,
+} from './nft-mint.js';
 
 export {
   MOCK_PAYMENT_RESULTS,

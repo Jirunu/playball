@@ -135,6 +135,17 @@ export const envSchema = z
       .string()
       .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
       .optional(),
+    /**
+     * PlayerCard(카드 NFT) 스마트 컨트랙트 주소.
+     *
+     * 🔴 **마켓 주소와 다른 컨트랙트다.** 릴레이어는 이 주소로 `mintFor` 를 보내고,
+     * 사용자 서명의 EIP-712 도메인 `verifyingContract` 도 이 값이다 — 잘못 넣으면 서명이
+     * 전부 `InvalidSignature` 로 거부된다.
+     */
+    CHAIN_PLAYER_CARD_ADDRESS: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{40}$/, '주소는 0x + 40자 hex 여야 합니다')
+      .optional(),
     /** 관리자 전송용 계정 개인키 (이벤트 생성, 정산, 취소 및 포인트 충전 민팅 트랜잭션 서명) */
     CHAIN_ADMIN_PRIVATE_KEY: z
       .string()
@@ -552,6 +563,130 @@ export const envSchema = z
     // 안의 재시도로는 못 넘기고, 스케줄러의 부팅 보충 실행이 맡는다.
     AI_RETRY_BASE_DELAY_MS: z.coerce.number().int().min(0).default(2000),
     NOTI_ADAPTER: z.enum(['console']).default('console'),
+    // NFT 이미지를 IPFS 에 올릴 때 쓰는 Pinata 토큰 (S15P21A503-716).
+    //
+    // 🔴 **비밀값이다.** `CHAIN_RPC_URL`·`JWT_SECRET` 과 같은 취급을 받는다 —
+    // `/etc/pred-block/prod.env` 에만 넣고 저장소에 적지 않는다. `echo`·`cat` 으로 꺼내지
+    // 않는다(셸 히스토리에 남는다). 발급은 대시보드 API Keys 에서 하고 스코프는
+    // `pinning.pinFileToIPFS`(업로드)·`pinning.unpin`(정리) 둘이면 된다
+    // (`docs/pinata_integration.md` §2).
+    //
+    // ⚠️ **`.optional()` 이다.** 필수로 두면 이 토큰이 없는 모든 로컬·CI 부팅이 즉시 깨진다.
+    // 지금 `PinataPort` 를 부르는 쪽이 없어 모듈이 조립되지도 않으므로, 없으면 **실제로 쓰는
+    // 순간에만** 실패하도록 `PinataModule` 팩토리가 던진다 (`AiModule` 이 `AI_BASE_URL` 에
+    // 하는 것과 같은 방식).
+    // 어느 Pinata 구현을 쓸지 (S15P21A503-760). `CHAIN_ADAPTER`·`AI_ADAPTER` 와 같은 방식이다.
+    //
+    // 🔴 **기본값이 `mock` 이다.** `be/.env.test` 에 토큰이 없어 e2e·CI 가 `http` 로는 부팅조차
+    // 못 한다. 대신 운영은 `http` 를 **명시**해야 하고, 그때 `PINATA_JWT` 가 필수임을 아래
+    // refine 이 부팅 시 강제한다 — 토큰이 없는데 `http` 면 조용히 목으로 떨어지지 않고 죽는다.
+    //
+    // ⚠️ 운영에 `mock` 이 올라가면 발행이 "성공" 하고 **열리지 않는 CID 가 체인에 박힌다.**
+    PINATA_ADAPTER: z.enum(['http', 'mock']).default('mock'),
+    PINATA_JWT: z.string().min(1).optional(),
+    // 업로드·삭제 호출의 상한 (S15P21A503-716).
+    //
+    // AI 쪽 값을 빌려 쓰지 않는다 — 저쪽은 LLM 응답 대기이고 이쪽은 **수 MB 전송**이라
+    // 성격이 다르다. 30초는 실측이 아니라 넉넉한 쪽으로 잡은 값이고, 발행 파이프라인이
+    // 붙어 실제 업로드 시간이 보이면 조정한다.
+    PINATA_TIMEOUT_MS: z.coerce.number().int().default(30000),
+    // 어느 GPU 구현을 쓸지 (S15P21A503-759). `PINATA_ADAPTER` 와 같은 방식이다.
+    //
+    // 🔴 **기본값이 `mock` 이다.** `be/.env.test` 에 주소가 없어 e2e·CI 가 `http` 로는
+    // 부팅조차 못 한다. 운영은 `http` 를 **명시**해야 하고, 그때 `GPU_BASE_URL` 이 필수임을
+    // 아래 refine 이 부팅 시 강제한다.
+    //
+    // ⚠️ 운영에 `mock` 이 올라가면 **1×1 투명 PNG 가 카드로 IPFS 에 박힌다.**
+    GPU_ADAPTER: z.enum(['http', 'mock']).default('mock'),
+    GPU_BASE_URL: z.string().url().optional(),
+    // 생성 시작·조회 호출의 상한 (S15P21A503-759).
+    //
+    // AI 쪽 값을 빌려 쓰지 않는다 — 저쪽은 `ai:8000` 의 LLM 응답 대기이고 이쪽은 **사진
+    // 5MB 가 base64 로 부푼 약 6.7MB 전송**이라 성격이 Pinata 에 가깝다.
+    //
+    // ⚠️ 생성 완료를 기다리는 시간이 **아니다.** 그건 `NFT_GENERATION_TIMEOUT_SECONDS` 다 —
+    // 계약이 폴링 구조라 개별 호출은 짧게 끝난다 (`ai_api_contract.md` §7-1).
+    GPU_TIMEOUT_MS: z.coerce.number().int().default(30000),
+    // 생성 결과 폴링 주기 (ms). 생략하면 5초.
+    //
+    // 계약 §7-4 의 권장값이다. *"더 촘촘히 불러도 상태가 자주 안 바뀔 뿐 문제는 없다"* —
+    // 줄일 이유가 생기면 GPU 부하만 확인하면 된다.
+    NFT_GENERATION_POLL_MS: z.coerce.number().int().min(1000).default(5000),
+    // GPU 에 동시에 맡겨 둘 수 있는 최대 건수 (S15P21A503-759).
+    //
+    // 🔴 **GPU 과부하를 막는 유일한 장치다** (2026-09-21 GPU 담당자 합의). 넘으면 접수
+    // 단계에서 `NFT_GENERATION_BUSY`(429)로 거절한다 — 받아 놓고 타임아웃 내는 것보다
+    // 즉시 "잠시 후 다시" 가 정직하다.
+    //
+    // ⚠️ **사용자당 1건 제약과 다른 축이다.** `nft_mints_user_active_unique` 는 한 사람이
+    // 둘을 시작하지 못하게 할 뿐, 사람이 다르면 막지 않는다. 이 값이 **시스템 전체**를 막는다.
+    //
+    // 🔴 이 값을 올리면 아래 `NFT_GENERATION_TIMEOUT_SECONDS` 도 함께 올려야 한다 —
+    // 둘의 관계는 그쪽 주석의 식에 있다.
+    NFT_GENERATION_MAX_INFLIGHT: z.coerce.number().int().min(1).default(10),
+    // 생성 한 건의 상한 (초). 넘기면 BE 가 자체적으로 실패 처리한다.
+    //
+    // ## 240 이 어디서 나왔나 (2026-09-21 실측 반영)
+    //
+    // **GPU 실측이 한 장당 10~18초**이고 **순차 처리**다(AI 파트 확인). 동시 N 건을
+    // 맡기면 마지막 것의 완료 시각이 대략 이렇다.
+    //
+    // ```text
+    // N × 18초 + 폴링 주기 5초  ≤  NFT_GENERATION_TIMEOUT_SECONDS
+    // ```
+    //
+    // 🔴 **`NFT_GENERATION_MAX_INFLIGHT`(10)와 짝을 맞춘 값이다.**
+    // `10 × 18 + 5 = 185초` 라, 이전 기본값 180 으로는 **우리가 받아 놓고 우리가 끊는다.**
+    // 240 은 거기에 55초 여유를 둔 것이다.
+    //
+    // ⚠️ 그래서 **둘 중 하나만 바꾸면 안 된다.** 상한을 올리려면 이 값도 올린다.
+    //
+    // ⚠️ 이 상한은 **시작 요청 실패의 재시도 상한도 겸한다.** 시도 횟수 칸을 따로 두지
+    // 않았으므로(`gpuJobId` 가 계속 NULL 이면 여기서 끊긴다) 너무 길게 잡으면 GPU 가 죽어
+    // 있을 때 그만큼 오래 두드린다.
+    //
+    // ⚠️ FE 에도 같은 값이 **하드코딩**돼 있다 (`fe/src/features/nft-cards/model/types.ts`
+    // 의 `GENERATION_TIMEOUT_SECONDS`, 안내 문구용). 바꾸면 양쪽을 함께 고친다.
+    NFT_GENERATION_TIMEOUT_SECONDS: z.coerce.number().int().min(1).default(240),
+    // 생성 결과를 몇 분 동안 들고 있다가 폐기할지 (S15P21A503-763).
+    //
+    // ADR-0014 가 30분으로 정했다. 설정값으로 뺀 것은 **시연에서 짧게 쓰려는 것**이지
+    // 정책을 흔들려는 것이 아니다 — 기본값이 곧 정책이다.
+    //
+    // ⚠️ 이 값은 **최소 보장 시간**이지 정확한 만료 시각이 아니다. 실제 폐기는 폴링
+    // 주기(`NFT_EXPIRY_POLL_MS`)만큼 늦을 수 있다.
+    NFT_DECIDE_MINUTES: z.coerce.number().int().min(1).default(30),
+    // 만료 폐기 폴링 주기 (ms). 생략하면 1분.
+    //
+    // 🔴 **결정 시간보다 짧아야 한다.** 길면 폐기가 그만큼 더 늦어져 얼굴 사진 파생물이
+    // 의도한 시간보다 오래 DB 에 남는다.
+    NFT_EXPIRY_POLL_MS: z.coerce.number().int().min(1000).default(60000),
+    // NFT 체인 전송 폴링 주기 (ms). 생략하면 3초.
+    //
+    // 릴레이어 큐를 수령·인출·배치와 공유하므로 주기를 그쪽(`RELAYER_POLL_MS`·
+    // `WITHDRAW_SEND_POLL_MS`)과 맞춰 둔다. 다를 이유가 없다.
+    NFT_SEND_POLL_MS: z.coerce.number().int().min(500).default(3000),
+    // 서명된 전송을 다시 브로드캐스트하기까지 기다리는 시간 (분).
+    //
+    // `mintRawTx` 가 있는 줄은 *"보냈을 수도, 안 보냈을 수도"* 다. 매 틱 다시 보내면 정상
+    // 채굴 대기 중인 트랜잭션을 계속 재전송해 노드를 두드린다 — 결과는 같지만 무의미하다.
+    NFT_RESEND_AFTER_MINUTES: z.coerce.number().int().min(1).default(3),
+    // 재브로드캐스트 상한.
+    //
+    // 🔴 이 상한이 없으면 같은 줄을 영원히 다시 보낸다. 넘긴 줄은 전송 루프에서 빠지고
+    // 사람이 봐야 한다 — 자동 처리 절차는 ADR-0016 §결과가 열어 둔 채다.
+    NFT_SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(5),
+    // 서명을 기다려 주는 시간 (분). 넘기면 유기로 보고 되돌린다.
+    //
+    // 🔴 이 시간 동안 사용자의 마일리지가 묶여 있다. 길게 잡을수록 지갑 앞에서 망설이는
+    // 사람에게 관대하지만, 거부하고 떠난 사람의 돈이 그만큼 오래 잠긴다.
+    //
+    // ⚠️ `NFT_DECIDE_MINUTES`(결정 시간)와 **다른 축이다.** 그쪽은 민팅 전, 이쪽은 민팅 후다.
+    NFT_SIGN_WAIT_MINUTES: z.coerce.number().int().min(1).default(10),
+    // 되돌리기 폴링 주기 (ms). 생략하면 1분.
+    //
+    // 🔴 `NFT_SIGN_WAIT_MINUTES` 보다 충분히 짧아야 회수가 그 경계 가까이에서 일어난다.
+    NFT_REFUND_POLL_MS: z.coerce.number().int().min(1000).default(60000),
   })
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RPC_URL, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RPC_URL이 필수',
@@ -586,6 +721,29 @@ export const envSchema = z
   .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_RELAYER_PRIVATE_KEY, {
     message: 'CHAIN_ADAPTER=rpc이면 CHAIN_RELAYER_PRIVATE_KEY가 필수',
   })
+  // RPC 모드일 때 PlayerCard 주소 필수 검증.
+  //
+  // 🔴 없으면 부팅은 되고 **NFT 전송 워커의 첫 틱에서야 터진다.** 그때는 이미 사용자가
+  // 마일리지를 내고 이미지를 IPFS 에 올린 뒤다 — 부팅에서 막는 편이 훨씬 싸다.
+  .refine((e) => e.CHAIN_ADAPTER !== 'rpc' || !!e.CHAIN_PLAYER_CARD_ADDRESS, {
+    message: 'CHAIN_ADAPTER=rpc이면 CHAIN_PLAYER_CARD_ADDRESS가 필수',
+  })
+  // PlayerCard 주소가 나머지 둘과 겹치지 않는지 검증.
+  //
+  // 겹치면 `mintFor` 가 엉뚱한 컨트랙트로 나가고, 사용자 서명의 EIP-712 도메인
+  // `verifyingContract` 도 어긋나 전부 거부된다.
+  .refine(
+    (e) =>
+      !e.CHAIN_PLAYER_CARD_ADDRESS ||
+      ![e.CHAIN_MARKET_ADDRESS, e.CHAIN_POINT_TOKEN_ADDRESS]
+        .filter((address): address is string => !!address)
+        .map((address) => address.toLowerCase())
+        .includes(e.CHAIN_PLAYER_CARD_ADDRESS.toLowerCase()),
+    {
+      message:
+        'CHAIN_PLAYER_CARD_ADDRESS는 CHAIN_MARKET_ADDRESS·CHAIN_POINT_TOKEN_ADDRESS와 달라야 합니다',
+    },
+  )
   // HTTP 모드일 때 AI 서버 주소 필수 검증 (S15P21A503-504).
   // 없으면 부팅은 되고 첫 수집에서야 터진다 — 그때는 정오라 사람이 안 보고 있다.
   .refine((e) => e.AI_ADAPTER !== 'http' || !!e.AI_BASE_URL, {
@@ -650,10 +808,24 @@ export const envSchema = z
     {
       message:
         '퍼블릭 체인(로컬 31337·1337 외)에서는 INDEXER_START_BLOCK 을 1 로 둘 수 없습니다 ' +
-        '— contracts/deployments/<chainId>.json 의 배포 블록 중 앞선 값을 넣으세요 ' +
-        '(Amoy 예: 47108374). 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 차단되고, ' +
-        '그동안 아무 오류도 나지 않습니다',
+        '— contracts/deployments/ 의 그 환경 산출물(예: 80002.dev.json · 80002.prod.json)에서 ' +
+        '배포 블록 중 앞선 값을 넣으세요. 1 부터 훑으면 9만 틱 이상 공회전하다 공개 RPC 에 ' +
+        '차단되고, 그동안 아무 오류도 나지 않습니다',
     },
-  );
+  )
+  // 실 Pinata 를 쓰겠다고 했으면 토큰이 있어야 한다 (S15P21A503-760).
+  //
+  // 🔴 이 검사가 없으면 `http` 인데 토큰이 없을 때 **모듈 조립 시점**에야 터진다 — 부팅은
+  // 지나가고 첫 발행 요청에서 500 이 난다. 그때는 이미 사용자가 민팅을 누른 뒤다.
+  .refine((e) => e.PINATA_ADAPTER !== 'http' || !!e.PINATA_JWT, {
+    message: 'PINATA_ADAPTER=http이면 PINATA_JWT가 필수',
+  })
+  // 실 GPU 를 쓰겠다고 했으면 주소가 있어야 한다 (S15P21A503-759).
+  //
+  // 🔴 Pinata 와 같은 이유다. 이 검사가 없으면 모듈 조립 시점에야 터지고, 그때는 이미
+  // 사용자가 사진을 올린 뒤다 — 행이 `GENERATING` 에 갇혀 재업로드까지 막힌다.
+  .refine((e) => e.GPU_ADAPTER !== 'http' || !!e.GPU_BASE_URL, {
+    message: 'GPU_ADAPTER=http이면 GPU_BASE_URL이 필수',
+  });
 
 export type Env = z.infer<typeof envSchema>;

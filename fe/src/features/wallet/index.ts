@@ -1,6 +1,8 @@
+export { TxHashLink } from './components/TxHashLink'
 export { isWalletInstalled } from './lib/ethereum'
 export { recoverSigner, signMessage } from './lib/messageSigning'
 export { getCurrentChainId, requestNetworkSwitch, subscribeToChainChange } from './lib/networkGuard'
+export { txHashNotice } from './lib/txHashNotice'
 export { recoverTypedDataSigner, signTypedData } from './lib/typedDataSigning'
 export {
   connectWallet,

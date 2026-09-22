@@ -9,11 +9,13 @@ import {
   BETTOR_A,
   BETTOR_B,
   MARKET_ADDRESS,
+  PLAYER_CARD_ADDRESS,
   TOKEN_ADDRESS,
   ZERO_ADDRESS,
   betPlaced,
   betRejected,
   burned,
+  cardMinted,
   claimed,
   eventCancelled,
   eventCreated,
@@ -54,6 +56,9 @@ import {
 // DB 는 쓰지 않는다 — 순수 인코딩·디코딩이다.
 
 const iface = new Interface(WATCHED_EVENTS);
+
+/** 59자 CIDv1 base32. `nft_mints.imageCid` 가 `VarChar(100)` 이라 길이가 의미를 갖는다. */
+const FIXTURE_CID = `bafkrei${'a'.repeat(52)}`;
 
 /**
  * 정규화된 args 를 다시 ABI 값으로 되돌린다.
@@ -96,7 +101,7 @@ function roundTrip(fixture: ChainEventFixture): Record<string, unknown> {
 }
 
 describe('픽스처가 실제 체인 로그와 같은 모양이다', () => {
-  // 9종 각각 하나씩. 인자 조합이 다양할 필요는 없다 —
+  // 10종 각각 하나씩. 인자 조합이 다양할 필요는 없다 —
   // 검증하는 것은 "값" 이 아니라 "모양" 이다.
   const cases: ReadonlyArray<[string, ChainEventFixture]> = [
     [
@@ -142,9 +147,13 @@ describe('픽스처가 실제 체인 로그와 같은 모양이다', () => {
     ['Refunded', refunded({ eventId: 1, user: BETTOR_A, amount: 300 })],
     ['Withdrawn', withdrawn({ user: BETTOR_A, amount: 2500, nonce: 9001 })],
     ['Transfer', minted({ to: BETTOR_A, value: 10_000 })],
+    [
+      'CardMinted',
+      cardMinted({ tokenId: 1, owner: BETTOR_A, cid: FIXTURE_CID }),
+    ],
   ];
 
-  it('9종을 모두 덮는다 — 감시 목록과 개수가 같다', () => {
+  it('10종을 모두 덮는다 — 감시 목록과 개수가 같다', () => {
     // 이벤트가 늘었는데 픽스처를 안 만들면 여기서 걸린다.
     expect(cases).toHaveLength(WATCHED_EVENT_NAMES.length);
     expect(new Set(cases.map(([name]) => name))).toEqual(
@@ -177,9 +186,28 @@ describe('픽스처가 실제 체인 로그와 같은 모양이다', () => {
     // EIP-55 체크섬은 a~f 글자의 대소문자만 바꾼다. 숫자뿐인 주소(0x1111…)는
     // 체크섬과 소문자가 같은 문자열이라, 위 왕복 단언이 "픽스처가 소문자를 냈다" 는
     // 실수를 **잡지 못한다.** 실제로 한 번 놓쳐서 이 단언을 넣었다.
-    for (const address of [MARKET_ADDRESS, TOKEN_ADDRESS, BETTOR_A, BETTOR_B]) {
+    for (const address of [
+      MARKET_ADDRESS,
+      TOKEN_ADDRESS,
+      PLAYER_CARD_ADDRESS,
+      BETTOR_A,
+      BETTOR_B,
+    ]) {
       expect(address).toMatch(/[A-F]/);
     }
+  });
+
+  it('CardMinted 는 PLAYER_CARD_ADDRESS 에서 나온다', () => {
+    // 커서가 주소마다 따로라(S15P21A503-157), 카드 로그가 토큰 주소에서 나오면
+    // "카드 커서만 전진하는가" 같은 성질을 시험할 수 없다.
+    const fixture = cardMinted({
+      tokenId: 1,
+      owner: BETTOR_A,
+      cid: FIXTURE_CID,
+    });
+
+    expect(fixture.address).toBe(PLAYER_CARD_ADDRESS);
+    expect(fixture.address).not.toBe(TOKEN_ADDRESS);
   });
 
   it.each(cases)('%s — 주소는 0x + 40자 hex 다', (_name, fixture) => {
@@ -386,6 +414,18 @@ describe('목 어댑터에서 재생된다', () => {
     expect(tokenOnly.map((e) => e.eventName)).toEqual(['Transfer']);
   });
 
+  /**
+   * 시나리오에 **일부러 없는** 이벤트와 그 이유.
+   *
+   * 비워 두면 새 이벤트가 시나리오에서 빠져도 아래 단언이 조용히 통과한다 —
+   * 그래서 목록을 만들고 이유를 적는다 (`UNWATCHED_BY_DESIGN` 과 같은 장치다).
+   */
+  const NOT_IN_SCENARIOS: readonly string[] = [
+    // 카드 발행은 베팅·충전 사슬과 엮이지 않는다. 사용자 한 명의 독립 흐름이라
+    // 전용 스펙(`test/nft-card-minted.integration-spec.ts`)이 따로 재생한다.
+    'CardMinted',
+  ];
+
   it('8종 + Transfer 가 한 번의 재생으로 모두 나온다', async () => {
     const events = await replayThrough(allScenarios(), [
       MARKET_ADDRESS,
@@ -393,9 +433,9 @@ describe('목 어댑터에서 재생된다', () => {
     ]);
 
     // 완료 기준의 "이벤트 8종" 이 빠짐없이 재생되는지.
-    expect(new Set(events.map((e) => e.eventName))).toEqual(
-      new Set(WATCHED_EVENT_NAMES),
-    );
+    expect(
+      new Set([...events.map((e) => e.eventName), ...NOT_IN_SCENARIOS]),
+    ).toEqual(new Set(WATCHED_EVENT_NAMES));
   });
 
   it('블록 번호가 목이 채운 값으로 붙는다', async () => {

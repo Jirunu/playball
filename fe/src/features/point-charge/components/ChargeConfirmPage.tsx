@@ -3,6 +3,7 @@ import { Navigate, useNavigate, useSearchParams } from 'react-router'
 import { MOCK_PAYMENT_RESULTS, type MockPaymentResult } from '@app/shared'
 
 import { ApiError } from '@/app/api/client'
+import { toErrorMessage } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { randomUuid } from '@/app/uuid'
 import { ConnectedWalletCard, useAuth, useWalletBinding } from '@/features/auth'
@@ -31,18 +32,18 @@ const DEV_BUTTON =
 type SubmitError =
   | { kind: 'DUPLICATE' }
   | { kind: 'UNCERTAIN' }
-  | { kind: 'RETRYABLE'; message: string; requestId?: string }
+  | { kind: 'RETRYABLE'; message: string }
 
 function toSubmitError(cause: unknown): SubmitError {
   if (cause instanceof ApiError) {
     if (cause.status === 409) return { kind: 'DUPLICATE' }
     if (cause.status === 502 || cause.code === 'CHAIN_SEND_FAILED') return { kind: 'UNCERTAIN' }
-    return { kind: 'RETRYABLE', message: cause.message, requestId: cause.requestId }
+    return { kind: 'RETRYABLE', message: cause.message }
   }
 
   return {
     kind: 'RETRYABLE',
-    message: cause instanceof Error ? cause.message : '충전 요청을 보내지 못했습니다.',
+    message: toErrorMessage(cause, '충전 요청을 보내지 못했어요.'),
   }
 }
 
@@ -189,7 +190,7 @@ function ChargeConfirmForm({ amount, boundAddress }: { amount: string; boundAddr
           {walletReady ? null : (
             <div className="mt-4 rounded-md border border-n-400 bg-n-50 p-3">
               <p className="text-body-sm break-words">
-                충전은 등록한 지갑이 연결되어 있어야 합니다. 옆 카드에서 지갑을 연결해 주세요.
+                충전은 등록한 지갑이 연결되어 있어야 해요. 옆 카드에서 지갑을 연결해 주세요.
               </p>
             </div>
           )}
@@ -287,10 +288,10 @@ function SubmitErrorView({ error }: { error: SubmitError }) {
   if (error.kind === 'DUPLICATE') {
     return (
       <div className="mt-4 rounded-md border border-pending bg-pending-bg p-3" role="alert">
-        <p className="text-body-sm font-medium break-words text-pending">이미 처리된 요청입니다.</p>
+        <p className="text-body-sm font-medium break-words text-pending">이미 처리된 요청이에요.</p>
         <p className="mt-1 text-body-sm break-words text-pending">
-          같은 충전이 두 번 처리되지 않도록 서버가 막았습니다. 처리 결과는 잠시 후 내 정보에서
-          확인할 수 있습니다.
+          같은 충전이 두 번 처리되지 않도록 서버가 막았어요. 처리 결과는 잠시 후 내 정보에서 확인할
+          수 있어요.
         </p>
       </div>
     )
@@ -300,10 +301,10 @@ function SubmitErrorView({ error }: { error: SubmitError }) {
     return (
       // 실패로 쓰지 않는다. 민팅이 나갔을 수 있어서, 사용자가 다시 시도하면 이중 지급이 된다.
       <div className="mt-4 rounded-md border border-pending bg-pending-bg p-3" role="alert">
-        <p className="text-body-sm font-medium break-words text-pending">처리 중일 수 있습니다.</p>
+        <p className="text-body-sm font-medium break-words text-pending">처리 중일 수 있어요.</p>
         <p className="mt-1 text-body-sm break-words text-pending">
-          요청은 보냈지만 결과를 확인하지 못했습니다. <strong>다시 시도하지 마시고</strong> 잠시 후
-          내 정보에서 충전 결과를 확인해 주세요.
+          요청은 보냈지만 결과를 확인하지 못했어요. <strong>다시 시도하지 마시고</strong> 잠시 후 내
+          정보에서 충전 결과를 확인해 주세요.
         </p>
       </div>
     )
@@ -312,11 +313,8 @@ function SubmitErrorView({ error }: { error: SubmitError }) {
   return (
     <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
       <p className="text-body-sm font-medium break-words text-failed">{error.message}</p>
-      {error.requestId === undefined ? null : (
-        <p className="mt-1 text-body-sm text-n-400">오류 번호 {error.requestId}</p>
-      )}
       <p className="mt-1 text-body-sm break-words text-n-400">
-        위 버튼으로 다시 시도할 수 있습니다. 같은 요청 번호로 보내므로 두 번 충전되지 않습니다.
+        위 버튼으로 다시 시도할 수 있어요. 같은 요청으로 보내므로 두 번 충전되지 않아요.
       </p>
     </div>
   )

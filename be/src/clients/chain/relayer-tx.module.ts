@@ -31,6 +31,12 @@ import { RELAYER_TX_PORT, type RelayerTxPort } from './relayer-tx.port';
         const privateKey = config.get('CHAIN_RELAYER_PRIVATE_KEY', {
           infer: true,
         });
+        // 🔴 여기서 다시 막지 않는다 — env 검증이 `CHAIN_ADAPTER=rpc` 에서 이미 필수로
+        //    강제한다. 없이 여기 닿는 경로는 검증을 끈 경우뿐이고, 그때는 어댑터가
+        //    `signMintCard` 호출 시점에 거절한다.
+        const playerCardAddress = config.get('CHAIN_PLAYER_CARD_ADDRESS', {
+          infer: true,
+        });
         if (!rpcUrl || !marketAddress || !privateKey) {
           throw new Error(
             'CHAIN_ADAPTER=rpc 에는 CHAIN_RPC_URL 과 CHAIN_MARKET_ADDRESS, CHAIN_RELAYER_PRIVATE_KEY 가 필요합니다',
@@ -48,6 +54,7 @@ import { RELAYER_TX_PORT, type RelayerTxPort } from './relayer-tx.port';
               infer: true,
             }),
           },
+          playerCardAddress,
         );
 
         new Logger(RelayerTxModule.name).log(

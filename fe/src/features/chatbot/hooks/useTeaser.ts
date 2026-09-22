@@ -24,9 +24,29 @@ import {
  * 피하려는 움직임이다.
  *
  * @param active 코너에 있고 · 창이 닫혀 있고 · 아직 한 번도 연 적이 없을 때만 참.
+ * @returns `visible` 지금 떠 있는가 · `cycle` 지금까지 몇 번 떴는가(문구 고르기용)
  */
-export function useTeaser(active: boolean): boolean {
-  const [visible, setVisible] = useState(false)
+export function useTeaser(
+  active: boolean,
+  /**
+   * 주기를 바꿔 끼울 자리 (S15P21A503-741).
+   *
+   * 놀이 모드는 3초/3초로 더 자주 말을 건다. **기본값이 기존 값이라 부르는 쪽을 고치지
+   * 않으면 동작이 한 글자도 바뀌지 않는다** — 다른 화면의 주기를 건드리지 않으려고 인자로
+   * 뺐다.
+   */
+  visibleMs: number = TEASER_VISIBLE_MS,
+  hiddenMs: number = TEASER_HIDDEN_MS,
+): { visible: boolean; cycle: number } {
+  /**
+   * 몇 번째로 떴는가 (S15P21A503-741).
+   *
+   * 🔴 **문구를 바꿔 가며 쓰려면 부르는 쪽이 "이번이 몇 번째인지" 를 알아야 한다.** 그
+   * 값을 화면에서 세면 `visible` 이 참이 되는 것을 effect 로 지켜보게 되는데, 그건
+   * 타이머로 생긴 일을 effect 로 되받는 것이라 렌더가 한 번 더 돈다. **켜는 그 자리에서**
+   * 함께 올린다.
+   */
+  const [state, setState] = useState({ visible: false, cycle: 0 })
 
   useEffect(() => {
     if (!active) return
@@ -35,12 +55,15 @@ export function useTeaser(active: boolean): boolean {
     let timer = 0
 
     const flip = (next: boolean) => {
-      setVisible(next)
+      setState((current) => ({
+        visible: next,
+        cycle: next ? current.cycle + 1 : current.cycle,
+      }))
       timer = window.setTimeout(
         () => {
           flip(!next)
         },
-        next ? TEASER_VISIBLE_MS : TEASER_HIDDEN_MS,
+        next ? visibleMs : hiddenMs,
       )
     }
 
@@ -51,12 +74,12 @@ export function useTeaser(active: boolean): boolean {
     return () => {
       clearTimeout(timer)
     }
-  }, [active])
+  }, [active, visibleMs, hiddenMs])
 
   /*
     `active` 가 꺼져도 `visible` 을 되돌리지 않는다. effect 안에서 동기로 `setState` 하면
     렌더가 한 번 더 도는데, 여기서 파생으로 판정하면 그 왕복이 없다. 창이 열리는 순간
     말풍선이 사라져야 하고 그 판단은 `active` 하나로 충분하다.
   */
-  return active && visible
+  return { visible: active && state.visible, cycle: state.cycle }
 }

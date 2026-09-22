@@ -79,6 +79,12 @@ export function parseMyProfile(value: unknown): MyProfile {
     phone: value.phone,
     pointBalance: value.pointBalance,
     mileageBalance: value.mileageBalance,
+    /*
+      🔴 **없어도 막지 않는다** (S15P21A503-830). BE 에 이 칸이 아직 없어서, 필수로 보면
+      **지금 당장 내 정보·헤더가 통째로 죽는다.** 안 내려주는 배포에서는 `null` 로 두고
+      화면이 "프로필 사진 안 씀" 으로 그린다 — `supportedTeam`·한도 네 칸과 같은 방식이다.
+    */
+    profileImageCid: optionalString(value.profileImageCid),
   }
 }
 
@@ -222,6 +228,41 @@ export async function updateMyProfile(
   const response = await apiRequest<unknown>(usersBase(userId), {
     method: 'PATCH',
     body: request,
+  })
+  return parseMyProfile(response)
+}
+
+/**
+ * 프로필 사진을 설정하거나 해제한다 (S15P21A503-830).
+ *
+ * 🔴 **CID 를 보낸다. URL 이 아니다.** 게이트웨이 주소를 저장에 섞지 않는다
+ * (`docs/pinata_integration.md` §6).
+ *
+ * `imageCid: null` 이 해제다. `undefined` 로 빼지 않는 것은 **"안 바꿈" 과 "지움" 이
+ * 갈려야** 하기 때문이다 — 이 함수는 항상 둘 중 하나를 뜻한다.
+ *
+ * 응답으로 프로필을 그대로 쓴다. 수정 뒤 다시 조회하지 않는 것은 `updateMyProfile` 과 같은
+ * 이유다 — 두 번 읽는 사이에 값이 갈라지는 창을 없앤다.
+ *
+ * `AbortSignal` 을 받지 않는다 — 쓰기다 (코드 규칙 9).
+ *
+ * 🔴 **`updateMyProfile` 과 같은 경로를 쓴다** (S15P21A503-832). BE 가 전용
+ * 엔드포인트(`/profile-image`) 대신 내 정보 수정에 칸 하나로 받기로 했다 — 부분 수정
+ * 계약(`undefined` 는 안 바꿈, `null` 은 해제)이 이미 거기 서 있어서다.
+ * **그래도 함수를 합치지 않는다.** 부르는 쪽(`useProfileImage`)의 관심사가
+ * *"카드를 프로필로 쓴다"* 하나여서, 연락처 수정과 같은 문을 쓰면 실수로 다른 칸을
+ * 함께 보낼 여지가 생긴다.
+ *
+ * ⚠️ 그 사용자가 발행한 카드의 CID 가 아니면 **422**(`PROFILE_IMAGE_NOT_OWNED`)다.
+ * 발행 뒤 환불로 되돌려진 경우도 여기 온다.
+ */
+export async function setProfileImage(
+  userId: string,
+  imageCid: string | null,
+): Promise<MyProfile> {
+  const response = await apiRequest<unknown>(usersBase(userId), {
+    method: 'PATCH',
+    body: { profileImageCid: imageCid },
   })
   return parseMyProfile(response)
 }

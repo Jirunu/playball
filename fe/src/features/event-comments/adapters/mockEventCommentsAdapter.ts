@@ -19,8 +19,9 @@ import type {
  * |---|---|
  * | 몇 초에 한 번 **남이 쓴 댓글이 도착** | 맨 아래 따라 내려가기 · "새 댓글 N개 ↓" |
  * | 시드 60개 (한 번에 20개씩) | "이전 댓글 더 보기" 와 **스크롤 보정** |
- * | 특정 단어에 **400 `COMMENT_PROFANITY_DETECTED`** | 낙관적 말풍선 되돌리기 · 입력 보존 |
+ * | 특정 단어에 **400 `COMMENT_PROFANITY_DETECTED`** | 클린봇 분기 · 입력칸 경고 · 입력 비우기 |
  * | 가끔 남의 댓글이 지워짐 | `deletedIds` 반영 · 묘비 렌더링 · 안 본 개수 깎기 |
+ * | 짧은 시간에 여러 번 쓰면 **429 `TOO_MANY_REQUESTS`** | 카운트다운 · 입력 보존 (S15P21A503-750) |
  */
 
 /** 목업이 쓰는 가짜 로그인 사용자. `mine` 판정을 이 값으로 흉내 낸다. */
@@ -74,6 +75,19 @@ const MOCK_PROFANITY = ['씨발', '시발', 'ㅅㅂ', '병신', '개새끼']
 const INCOMING_EVERY_MS = 7_000
 /** 남의 댓글이 지워지는 간격(ms). */
 const DELETE_EVERY_MS = 23_000
+
+/**
+ * 목업 레이트리밋 (S15P21A503-750).
+ *
+ * 🔴 **서버 값(20회/분)보다 훨씬 작다.** 실서버와 맞추면 카운트다운 하나를 보려고
+ * 스무 번을 타자 쳐야 한다. 목업의 목적은 **분기를 밟아 보는 것**이지 상한을 흉내 내는
+ * 것이 아니다.
+ *
+ * 풀리는 시간도 60초가 아니라 짧게 둔다 — 0 이 되고 다시 보내지는 것까지 확인해야 하는데
+ * 1분을 기다리면 그 확인을 안 하게 된다.
+ */
+const MOCK_THROTTLE_LIMIT = 3
+const MOCK_THROTTLE_WINDOW_MS = 15_000
 
 type Row = {
   id: bigint
@@ -142,6 +156,9 @@ class Store {
     }
   }
 
+  /** 내가 글을 보낸 시각들. 목업 레이트리밋 판정에 쓴다 */
+  private writeTimes: number[] = []
+
   private alive(): Row[] {
     return this.rows.filter((row) => row.deletedAt === null)
   }
@@ -209,6 +226,26 @@ class Store {
     if (MOCK_PROFANITY.some((word) => body.includes(word))) {
       throw new ApiError('COMMENT_PROFANITY_DETECTED', 400, '부적절한 표현이 포함되어 있습니다.')
     }
+
+    /*
+      🔴 레이트리밋을 흉내 낸다. 봉투 모양이 **서버와 같아야 한다** — 화면이
+      `details.retryAfterSec` 를 읽으므로 목업이 다르게 주면 **목업에서만 되는 코드**가
+      된다 (`be/src/common/guards/app-throttler.guard.ts`).
+    */
+    const now = Date.now()
+    this.writeTimes = this.writeTimes.filter((at) => now - at < MOCK_THROTTLE_WINDOW_MS)
+    if (this.writeTimes.length >= MOCK_THROTTLE_LIMIT) {
+      const oldest = this.writeTimes[0] ?? now
+      const leftMs = MOCK_THROTTLE_WINDOW_MS - (now - oldest)
+      throw new ApiError(
+        'TOO_MANY_REQUESTS',
+        429,
+        '요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.',
+        { details: { retryAfterSec: Math.max(1, Math.ceil(leftMs / 1000)) } },
+      )
+    }
+    this.writeTimes.push(now)
+
     return this.toItem(this.push(ME, body))
   }
 

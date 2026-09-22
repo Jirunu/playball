@@ -1,0 +1,555 @@
+import { useEffect, useId, useState } from 'react'
+import { Link, Navigate } from 'react-router'
+
+import { KBO_TEAMS, NFT_MINT_COST } from '@app/shared'
+
+import { ApiError } from '@/app/api/client'
+import { toErrorView, type ErrorView } from '@/app/api/errorView'
+import { ROUTE_PATHS } from '@/app/routePaths'
+import { authAdapter, useCurrentUserId } from '@/features/auth'
+import { nftMintsAdapter } from '@/features/nft-cards/adapters/nftMintsAdapter'
+import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
+import {
+  ExternalTransferConsentText,
+  PermanenceConsentText,
+} from '@/features/nft-cards/legal/NftMintConsentText'
+import { CONSENT_TITLES } from '@/features/nft-cards/legal/nftMintConsentCopy'
+import { checkPhotoFile, formatFileSize } from '@/features/nft-cards/lib/photoFile'
+import {
+  GENERATION_TIMEOUT_SECONDS,
+  PHOTO_MAX_BYTES,
+  PHOTO_MIME_TYPES,
+  type NftMint,
+} from '@/features/nft-cards/model/types'
+
+const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
+
+const SUBMIT_BUTTON =
+  'rounded-md bg-lime px-4 py-3 font-medium text-navy outline-none hover:bg-lime-d1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-n-50 disabled:text-n-300'
+
+const OUTLINE_BUTTON =
+  'inline-block rounded-md border border-navy px-4 py-3 font-medium text-navy outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+const CHECKBOX =
+  'mt-1 size-4 shrink-0 accent-navy outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/** 문장 안에 섞이는 링크. 저장소의 인라인 링크 차림새 그대로다 (`LoginPage` 등). */
+const INLINE_LINK =
+  'font-medium text-navy-l1 underline underline-offset-4 outline-none hover:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+const FILE_INPUT =
+  'w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 text-body-sm outline-none file:mr-3 file:rounded-md file:border-0 file:bg-n-50 file:px-3 file:py-1.5 file:font-medium file:text-navy focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/** 생성이 끝나기를 기다린다. 모듈 상수여야 한다 — 훅의 effect 의존성에 들어간다. */
+const POLL_WHILE = ['GENERATING'] as const
+
+/**
+ * 업로드 제출 실패.
+ *
+ * `teamRequired` 를 따로 두는 것은 **문구가 아니라 동선을 가르기 때문**이다. 이 실패
+ * 하나만 사용자가 다른 화면에서 고칠 수 있고, 나머지는 여기서 끝난다.
+ */
+type SubmitFailure = ErrorView & { teamRequired: boolean }
+
+/**
+ * 응원 구단 미선택 (422). **BE 가 GPU 를 부르기 전에 막는다** — 생성 파이프라인이
+ * `generate_avatar(사진, team_key)` 라 어느 구단 유니폼을 입힐지 모르면 만들 수가 없고,
+ * `team_key` 의 정본인 `users.supportedTeam` 은 **선택 항목이라 비어 있을 수 있다**
+ * (`docs/ai_api_contract.md` §7-2 · S15P21A503-665).
+ */
+const TEAM_REQUIRED_CODE = 'NFT_MINT_TEAM_REQUIRED'
+
+/**
+ * 구단을 고르지 않았을 때 하는 말.
+ *
+ * **제출 전 안내와 제출 후 배너가 같은 문장이어야 한다** (S15P21A503-841). 미리 막았는데도
+ * 서버가 거절하는 경우(다른 탭에서 구단을 비운 경우)에 두 문장이 다르면, 사용자는 방금 본
+ * 것과 다른 문제가 생겼다고 읽는다.
+ */
+const TEAM_REQUIRED_MESSAGE = '응원 구단을 먼저 골라 주세요.'
+
+/*
+  업로드가 거절되는 코드마다의 화면 문구.
+
+  **문구를 여기서 정하는 이유는 말투다.** 사전(`client.ts`)은 합쇼체로 통일돼 있고 이
+  화면은 요체라, 받은 문구를 그대로 띄우면 배너 한 줄만 말투가 튄다. 인출 확인 화면이
+  `FAILURE_COPY.headline` 으로 같은 자리를 만들어 뒀다 (S15P21A503-526).
+
+  🔴 **덮지 않으면 사전을 고쳐도 소용이 없다** (S15P21A503-827). BE 는 이 코드들에 자기
+  문구를 **실어서** 보내고(`nft-image-upload.ts` · `nft-mints.service.ts`) `ApiError` 는
+  실려 온 문구를 사전보다 먼저 쓴다. 배포본에서 말투를 정하는 것은 이 표뿐이다.
+
+  🔴 **크기 두 줄은 `PHOTO_MAX_BYTES` 에서 숫자를 읽는다.** `checkPhotoFile` 이 고르는
+  즉시 띄우는 문장과 **같은 말이어야** 한다 — 같은 제약을 두 문장으로 말하면 사용자는
+  한도가 둘인 줄 안다. 그래서 상수에서 만든다.
+*/
+const UPLOAD_FAILURE_COPY: Record<string, string> = {
+  [TEAM_REQUIRED_CODE]: TEAM_REQUIRED_MESSAGE,
+  NFT_IMAGE_UNSUPPORTED_TYPE: 'PNG 또는 JPEG 파일만 올릴 수 있어요.',
+  NFT_IMAGE_TOO_LARGE: `사진 크기는 ${formatFileSize(PHOTO_MAX_BYTES)} 까지예요. 더 작은 사진으로 다시 골라 주세요.`,
+  // 되돌릴 방법이 없다. '다시 시도' 를 권하지 않고 이미 있는 카드로 안내한다.
+  NFT_ALREADY_MINTED: '이미 카드를 발행하셨어요. 카드는 계정당 한 번만 만들 수 있어요.',
+  // 잃은 것이 없는 거절이다. 진행 중인 발행이 끝나면 이 화면이 알아서 다음 단계로 보낸다.
+  NFT_MINT_IN_PROGRESS: '이미 진행 중인 발행이 있어요. 잠시 뒤 다시 들어오시면 진행 상황을 볼 수 있어요.',
+  /*
+    아래 둘은 생성 파이프라인 쪽 거절이다 (S15P21A503-759 가 추가). 위 넷과 달리
+    **사용자가 고칠 것이 없고 시간이 해결한다.**
+
+    🔴 **"사진을 다시 골라" 라고 쓰지 않는다.** 서버가 원본을 들고 있지 않는 것은 맞지만
+    (ADR-0014 정정) 브라우저는 고른 `File` 을 폼 상태에 그대로 쥐고 있다 — 실패해도
+    `file` 을 비우지 않는다. 다시 고르라고 하면 안 해도 될 일을 시키는 것이다.
+  */
+  NFT_GENERATION_UNAVAILABLE: '지금은 카드를 만들 수 없어요. 고른 사진은 그대로 있으니 잠시 뒤 다시 올려 주세요.',
+  NFT_GENERATION_BUSY: '사용량이 많아 지금은 카드를 만들 수 없어요. 잠시 뒤 다시 올려 주세요.',
+  /*
+    🔴 **nginx 가 끊은 요청이다** (S15P21A503-827). 서버 코드가 아니라 `client.ts` 가
+    봉투 없는 413 을 보고 만든 코드다. 위 `NFT_IMAGE_TOO_LARGE` 와 **사용자가 할 일이
+    같아서** 문장도 같은 뜻으로 맞춘다 — 어느 층이 끊었는지는 사용자가 알 바 아니다.
+  */
+  PAYLOAD_TOO_LARGE: `사진이 너무 커서 올리지 못했어요. 사진 크기는 ${formatFileSize(PHOTO_MAX_BYTES)} 까지예요.`,
+}
+
+/**
+ * 구단 코드를 사람이 읽는 이름으로 (`'LG'` → `'LG 트윈스'`).
+ *
+ * **모르는 코드는 그대로 보여준다.** 서버가 목록에 없는 값을 주는 날 숨겨 버리면 원인을
+ * 못 찾는다 — `MyProfilePage` 의 같은 함수와 같은 판단이다. 그 함수를 꺼내 쓰지 않고 두
+ * 줄을 다시 쓰는 것은, 공용화하려면 `features/auth` 의 공개 API 를 넓혀야 하기 때문이다.
+ */
+function teamName(code: string): string {
+  return KBO_TEAMS.find((team) => team.code === code)?.name ?? code
+}
+
+function toSubmitFailure(cause: unknown): SubmitFailure {
+  const view = toErrorView(cause, '사진을 올리지 못했어요.')
+  const code = cause instanceof ApiError ? cause.code : null
+
+  // 모르는 코드면 받은 문구를 그대로 쓴다. 표에 없다고 폴백으로 떨어뜨리면 서버가 애써
+  // 실어 보낸 사유가 사라진다.
+  const copy = code === null ? undefined : UPLOAD_FAILURE_COPY[code]
+
+  return { ...view, message: copy ?? view.message, teamRequired: code === TEAM_REQUIRED_CODE }
+}
+
+/**
+ * 사진 업로드 화면 — `/card/new` (S15P21A503-766).
+ *
+ * ## 🔴 이 화면이 파일 입력 하나가 아닌 이유
+ *
+ * 뒤에 오는 일이 되돌릴 수 없다. 흐름은 *업로드 → 생성 → 결정 → **민팅(영구)*** 인데,
+ * ADR-0014 가 *"되돌릴 수 있는 단계를 앞에 두고, 되돌릴 수 없는 단계를 사용자의 명시적
+ * 선택 뒤로 미룬다"* 로 설계를 잡았다. **그 명시적 선택의 첫 지점이 여기**라서, 동의를
+ * 받지 않고 지나가면 사용자는 자기 얼굴 사진이 외부로 나가는 것도 민팅된 이미지를 지울 수
+ * 없다는 것도 모른 채 흐름에 들어간다.
+ *
+ * ## 서버 status 가 화면을 정한다
+ *
+ * 프론트가 자기 판단으로 단계를 정하지 않는다. 진입할 때마다 현재 상태를 읽고 그 값으로
+ * 가른다 — 새로고침·직접 진입·뒤로가기가 전부 같은 결과가 된다.
+ *
+ * | status | 화면 |
+ * |---|---|
+ * | `null` · `FAILED` · `EXPIRED` | 업로드 폼 (**다시 올릴 수 있다**) |
+ * | `GENERATING` | 진행 패널 + 폴링 |
+ * | `DECIDING` | `/card/decide` 로 보낸다 |
+ * | `MINTING` · `MINTED` | `/card` 로 보낸다 |
+ *
+ * `FAILED`·`EXPIRED` 에서 다시 올릴 수 있는 것은 **BE 의 부분 유니크 인덱스가 그 둘을
+ * 조건에서 뺐기 때문**이다(`nft_mints_user_active_unique`). 화면이 임의로 허용하는 것이
+ * 아니다.
+ */
+export default function NftUploadPage() {
+  const userId = useCurrentUserId()
+  // 조회·폴링은 결정 화면과 공유한다 (S15P21A503-767 이 두 번째 사용처를 만들며 뺐다).
+  const { state, reload, apply } = useMintStatus(userId, POLL_WHILE)
+
+  if (state.kind === 'loading') {
+    return <p className="text-body text-n-400">불러오는 중이에요…</p>
+  }
+
+  if (state.kind === 'error') {
+    return (
+      <section className={`${CARD} max-w-read`} role="alert">
+        <p className="text-body break-words text-failed">{state.error.message}</p>
+        {state.retryable ? (
+          <button
+            className={`${OUTLINE_BUTTON} mt-3`}
+            onClick={reload}
+            type="button"
+          >
+            다시 시도
+          </button>
+        ) : null}
+      </section>
+    )
+  }
+
+  /*
+    결정 대기는 결정 화면이, 발행을 마쳤거나 전송 중인 것은 조회 화면이 맡는다.
+    `replace` 라 뒤로가기가 이 화면으로 되돌아오지 않는다 — 되돌아와도 같은 판정을
+    다시 해 제자리로 튕길 뿐이다.
+
+    ⚠️ 두 경로의 화면은 **아직 없다**(S15P21A503-767 · -768). 그때까지는 404 가 뜬다.
+  */
+  if (state.mint.status === 'DECIDING') {
+    return <Navigate replace to={ROUTE_PATHS.cardDecide} />
+  }
+  if (state.mint.status === 'MINTING' || state.mint.status === 'MINTED') {
+    return <Navigate replace to={ROUTE_PATHS.card} />
+  }
+
+  return (
+    <section aria-labelledby="card-new-heading" className="max-w-read space-y-6">
+      <div>
+        {/* 헤더 메뉴와 같은 이름이다. 메뉴에서 누른 말과 화면 제목이 다르면 잘못 온 줄 안다. */}
+        <h1 className="break-keep text-h1" id="card-new-heading">
+          NFT 사진 만들기
+        </h1>
+        <p className="mt-2 text-body text-n-400">
+          사진을 올리면 AI 가 나만의 카드 이미지를 만들어요. 마음에 들면 NFT 로 발행할 수
+          있어요.
+        </p>
+      </div>
+
+      {state.mint.status === 'GENERATING' ? (
+        <GeneratingPanel />
+      ) : (
+        <UploadForm previousStatus={state.mint.status} onUploaded={apply} userId={userId} />
+      )}
+    </section>
+  )
+}
+
+/**
+ * 생성 중 패널.
+ *
+ * **몇 %인지 보여주지 않는다.** 서버가 주는 것은 `GENERATING` 하나뿐이고, 없는 진행률을
+ * 지어내면 멈춘 막대가 고장으로 읽힌다. 대신 기다릴 만한 시간의 상한을 말한다.
+ */
+function GeneratingPanel() {
+  return (
+    <div aria-live="polite" className={CARD}>
+      <p className="text-body font-medium">이미지를 만들고 있어요…</p>
+      <p className="mt-2 text-body-sm text-n-400">
+        보통 1분 안에 끝나고, 길어도 {Math.round(GENERATION_TIMEOUT_SECONDS / 60)}분을 넘지
+        않아요. 이 화면을 닫았다가 다시 오셔도 괜찮아요.
+      </p>
+      <p className="mt-1 text-body-sm text-n-400">
+        아직 마일리지가 빠지지 않았어요. 결과를 보고 발행할지 정하시면 돼요.
+      </p>
+    </div>
+  )
+}
+
+type UploadFormProps = {
+  userId: string
+  /** 직전 발행의 결말. `FAILED`·`EXPIRED` 면 왜 다시 올리게 됐는지 알려 준다. */
+  previousStatus: NftMint['status']
+  onUploaded: (mint: NftMint) => void
+}
+
+function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
+  const fileInputId = useId()
+  const fileErrorId = useId()
+
+  const [file, setFile] = useState<File | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
+  const [agreedPermanence, setAgreedPermanence] = useState(false)
+  const [agreedTransfer, setAgreedTransfer] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<SubmitFailure | null>(null)
+  /**
+   * 카드에 입혀질 구단 (S15P21A503-841).
+   *
+   * 🔴 **`undefined` 와 `null` 을 뭉개지 않는다.** `undefined` 는 *"아직 모른다"*(조회 전 ·
+   * 조회 실패)이고 `null` 은 *"고르지 않았다"* 는 확정이다. 뭉개면 조회가 끝나기 전에 폼이
+   * 잠겼다 풀렸다 한다. `useProfileImage` 가 같은 이유로 같은 구분을 쓴다.
+   */
+  const [supportedTeam, setSupportedTeam] = useState<string | null | undefined>(undefined)
+
+  /*
+    프로필을 한 번 읽는다. `GENERATING` 동안에는 이 컴포넌트가 아예 렌더되지 않으므로
+    폴링 중에 딸려 도는 조회가 없다.
+  */
+  useEffect(() => {
+    const controller = new AbortController()
+
+    void authAdapter.getMyProfile(userId, controller.signal).then(
+      (profile) => {
+        if (!controller.signal.aborted) setSupportedTeam(profile.supportedTeam)
+      },
+      () => {
+        // 모르는 채로 둔다. 끊긴 요청도 여기로 온다.
+      },
+    )
+
+    return () => controller.abort()
+  }, [userId])
+
+  /** 고르지 않은 것이 **확정**일 때만 참이다. 조회 실패(`undefined`)는 여기 오지 않는다. */
+  const teamMissing = supportedTeam === null
+
+  const canSubmit =
+    file !== null && fileError === null && agreedPermanence && agreedTransfer && !teamMissing
+
+  function handleFileChange(selected: File | undefined) {
+    setSubmitError(null)
+
+    if (selected === undefined) {
+      setFile(null)
+      setFileError(null)
+      return
+    }
+
+    // 고른 즉시 본다. 제출 버튼을 눌러야 알려 주면 동의까지 다 켠 뒤에 막히게 된다.
+    const reason = checkPhotoFile(selected)
+    setFile(reason === null ? selected : null)
+    setFileError(reason)
+  }
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault()
+
+    // 진입 시 한 번 더 본다. React state 갱신 전에 두 번 눌리는 것을 막는다 (코드 규칙 8).
+    if (submitting || file === null || !canSubmit) return
+
+    setSubmitting(true)
+    setSubmitError(null)
+
+    try {
+      onUploaded(await nftMintsAdapter.uploadPhoto(userId, file))
+    } catch (cause) {
+      setSubmitError(toSubmitFailure(cause))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <form className="space-y-6" onSubmit={(event) => void handleSubmit(event)}>
+      {/*
+        🔴 **`FAILED` 에 이르는 길이 둘이다** (S15P21A503-759 부터).
+
+        | 어디서 | 마일리지 |
+        |---|---|
+        | 생성 실패 (`GENERATING → FAILED`) | **빠진 적이 없다.** 차감은 발행 관문에서 일어난다 |
+        | 전송 확정 실패 (`MINTING → FAILED`) | 빠졌다가 환불됐다 (-762) |
+
+        예전 문구는 *"마일리지는 돌려드렸고"* 였는데 앞쪽 경로에서는 **거짓말**이다 —
+        돌려준 적이 없다. 상태 응답은 둘을 구분할 근거를 주지 않으므로(`status` 만 온다)
+        **양쪽에 모두 참인 말**로 적는다. 결과적으로 잔액이 그대로인 것은 둘 다 같다.
+      */}
+      {previousStatus === null ? null : (
+        <p className={`${CARD} text-body-sm break-words`} role="status">
+          {/*
+            🔴 **`EXPIRED` 가 되는 길이 둘이다** (S15P21A503-767 에서 늘었다) — 30분이 지나
+            만료 배치가 지운 경우와, 결정 화면에서 사용자가 **직접 버린** 경우. 서버 상태로는
+            구분되지 않으므로 **원인을 단정하지 않는다.** 전에는 "30분이 지나 사라졌어요" 라고
+            적혀 있었는데, 방금 스스로 버린 사람에게는 틀린 말이다.
+          */}
+          {previousStatus === 'EXPIRED'
+            ? '지난번에 만든 결과는 남아 있지 않아요. 다시 만들어 보실 수 있어요.'
+            : '지난번 시도가 끝내 실패했어요. 마일리지는 그대로니 다시 시도하실 수 있어요.'}
+        </p>
+      )}
+
+      {/*
+        ── 적용될 응원 구단 (S15P21A503-841) ──
+
+        비용 카드보다 위다. **무엇이 만들어지는지**를 알기 전에는 값이 싼지 비싼지도 모른다.
+
+        🔴 **`undefined` 에는 아무것도 그리지 않는다.** 조회 전과 조회 실패가 그 값인데,
+        안내 한 줄을 못 읽었다고 발행까지 막으면 기능이 안내에 인질로 잡힌다. 그 경우는
+        제출 뒤의 422 가 받는다 — 구단의 정본은 여전히 서버다.
+
+        ⚠️ **새 탭으로 열지 않는다.** 아래 실패 배너의 링크와 같은 규칙이다.
+      */}
+      {supportedTeam === undefined ? null : teamMissing ? (
+        <div className={CARD} role="status">
+          <p className="text-body break-words">{TEAM_REQUIRED_MESSAGE}</p>
+          <p className="mt-2 text-body-sm break-words text-n-400">
+            카드는 응원 구단 유니폼으로 만들어져요. 구단을 고르셔야 사진을 올릴 수 있어요.
+          </p>
+          <Link className={`${OUTLINE_BUTTON} mt-3`} to={ROUTE_PATHS.me}>
+            내 정보에서 구단 고르기
+          </Link>
+        </div>
+      ) : (
+        <p className="text-body-sm break-words text-n-400">
+          카드는 <strong className="text-navy">{teamName(supportedTeam)}</strong> 유니폼으로
+          만들어져요.{' '}
+          <Link className={INLINE_LINK} to={ROUTE_PATHS.me}>
+            바꾸기
+          </Link>
+        </p>
+      )}
+
+      {/*
+        ── 비용과 1회 제한. 누르기 전에 알아야 하는 것이라 폼 맨 위다. ──
+
+        응모 상세(`RaffleDetailPage`)의 지표 카드와 **같은 규격**이다 — `dt` 는
+        `body-sm/n-400`, 숫자는 `metric-md/navy/tabular-nums`, 단위는 그보다 작고 가벼운
+        `body-sm/n-500`. 마일리지 단위를 ` M` 으로 쓰는 것도 그쪽(`응모권 1장 100 M`)과
+        헤더 자산 칩을 따른다.
+
+        **두 값의 크기를 같게 둔다** (S15P21A503-708). 한쪽만 크면 견주는 값이 아니라
+        주·부로 읽힌다.
+      */}
+      <div className="space-y-2">
+        <dl className={`${CARD} grid grid-cols-2 gap-4`}>
+          <div>
+            <dt className="text-body-sm text-n-400">발행 비용</dt>
+            {/* 화면에 1,000 을 적지 않는다. 값이 바뀌면 @app/shared 한 곳만 바뀐다. */}
+            <dd className="mt-1 text-metric-md tabular-nums text-navy">
+              {NFT_MINT_COST.toLocaleString('ko-KR')}
+              <span className="text-body-sm font-normal text-n-500"> M</span>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-body-sm text-n-400">계정당 발행 횟수</dt>
+            <dd className="mt-1 text-metric-md tabular-nums text-navy">
+              1<span className="text-body-sm font-normal text-n-500">회</span>
+            </dd>
+          </div>
+        </dl>
+
+        {/*
+          카드 밖이다. 카드는 **읽을 것**(가격표)이고 이 줄은 그 값이 언제 움직이는지에 대한
+          안내다 — 응모 상세가 단가 카드와 진입점 안내를 가른 것과 같은 자리 배치다.
+          가격표에 딸린 말이라 카드와 가깝게 붙인다 (`space-y-2`).
+        */}
+        <p className="text-body-sm text-n-400">
+          마일리지는 <strong className="text-navy">지금 빠지지 않아요.</strong> 만들어진
+          이미지를 보고 발행을 누르시는 순간에 빠집니다.
+        </p>
+      </div>
+
+      {/* ── 사진 ── */}
+      <div className={CARD}>
+        <label className="text-body font-medium" htmlFor={fileInputId}>
+          사진 고르기
+        </label>
+        <p className="mt-1 text-body-sm text-n-400">
+          PNG 또는 JPEG, {formatFileSize(PHOTO_MAX_BYTES)} 까지
+        </p>
+        <input
+          accept={PHOTO_MIME_TYPES.join(',')}
+          aria-describedby={fileError === null ? undefined : fileErrorId}
+          aria-invalid={fileError !== null}
+          className={`${FILE_INPUT} mt-3`}
+          disabled={teamMissing}
+          id={fileInputId}
+          onChange={(event) => handleFileChange(event.currentTarget.files?.[0])}
+          type="file"
+        />
+        {fileError === null ? null : (
+          <p className="mt-2 text-body-sm break-words text-failed" id={fileErrorId} role="alert">
+            {fileError}
+          </p>
+        )}
+        {file === null ? null : (
+          <p className="mt-2 text-body-sm break-words text-n-400">
+            {file.name} · {formatFileSize(file.size)}
+          </p>
+        )}
+      </div>
+
+      {/* ── 동의 두 가지 ── */}
+      {/*
+        구단 미선택이면 `fieldset` 째로 잠근다 (S15P21A503-841). 체크박스마다 `disabled` 를
+        내리지 않는 것은 `ConsentBox` 에 쓰지 않을 props 를 늘리지 않기 위해서다 — 잠금은
+        `fieldset` 의 원래 기능이다.
+      */}
+      <fieldset className="space-y-3" disabled={teamMissing}>
+        {/*
+          🔴 **두 동의를 하나로 묶지 않는다.** 영속성(지울 수 없음)과 외부 전송은 사용자가
+          감수하는 것이 다르다. 하나로 묶으면 둘 중 하나만 읽고 넘어갈 자리가 생기고,
+          나중에 "무엇에 동의했는가" 를 되짚을 때도 갈라 보이지 않는다.
+        */}
+        <legend className="text-body font-medium">아래 두 가지에 동의해 주세요</legend>
+
+        <ConsentBox
+          checked={agreedPermanence}
+          onChange={setAgreedPermanence}
+          title={CONSENT_TITLES.permanence}
+        >
+          <PermanenceConsentText />
+        </ConsentBox>
+
+        <ConsentBox
+          checked={agreedTransfer}
+          onChange={setAgreedTransfer}
+          title={CONSENT_TITLES.externalTransfer}
+        >
+          <ExternalTransferConsentText />
+        </ConsentBox>
+      </fieldset>
+
+      {submitError === null ? null : (
+        <div className={CARD} role="alert">
+          <p className="text-body break-words text-failed">{submitError.message}</p>
+          {/*
+            🔴 **고칠 자리로 보낸다.** 이 실패만 사용자가 다른 화면에서 푸는 것이라, 문구만
+            띄우면 "어디서 고치지" 로 끝난다. 인출 확인 화면이 `WITHDRAW_NONCE_DUPLICATED`
+            에 `내 정보로` 링크를 붙인 것과 같은 모양이다 (S15P21A503-526).
+
+            ⚠️ **새 탭으로 열지 않는다.** 그러면 고른 사진과 동의가 살아남지만, 이 저장소의
+            `target="_blank"` 는 전부 외부 링크라 내부 경로에 쓰면 관례가 갈리고, 새 탭이
+            열린 것을 못 본 사용자에게는 아무 일도 안 일어난 화면이 된다. 돌아와 다시 올리는
+            비용(사진 다시 고르기)은 `File` 이 내비게이션을 넘지 못해 어차피 드는 비용이다.
+          */}
+          {submitError.teamRequired ? (
+            <>
+              <p className="mt-2 text-body-sm break-words text-n-400">
+                내 정보에서 응원 구단을 고른 뒤 다시 올려 주세요.
+              </p>
+              <Link className={`${OUTLINE_BUTTON} mt-3`} to={ROUTE_PATHS.me}>
+                내 정보에서 구단 고르기
+              </Link>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      <button className={SUBMIT_BUTTON} disabled={!canSubmit || submitting} type="submit">
+        {submitting ? '올리는 중이에요…' : '사진 올리고 이미지 만들기'}
+      </button>
+    </form>
+  )
+}
+
+type ConsentBoxProps = {
+  title: string
+  checked: boolean
+  onChange: (checked: boolean) => void
+  children: React.ReactNode
+}
+
+/**
+ * 동의 하나.
+ *
+ * **본문을 접지 않는다.** 가입 동의(`SignupConsentStep`)는 약관 전문이 길어 `<details>` 로
+ * 접었지만, 여기 두 글은 세 문장씩이고 **읽지 않으면 되돌릴 수 없는 내용**이다. 접으면
+ * 펼치지 않는 사람이 대부분이라는 것이 그쪽 주석에 이미 적혀 있다.
+ */
+function ConsentBox({ title, checked, onChange, children }: ConsentBoxProps) {
+  const checkboxId = useId()
+
+  return (
+    <div className="rounded-md border border-n-100 p-4">
+      <div className="flex items-start gap-2">
+        <input
+          checked={checked}
+          className={CHECKBOX}
+          id={checkboxId}
+          onChange={(event) => onChange(event.currentTarget.checked)}
+          type="checkbox"
+        />
+        <label className="text-body font-medium break-words" htmlFor={checkboxId}>
+          {title} <span className="text-body-sm text-n-400">(필수)</span>
+        </label>
+      </div>
+      <div className="mt-3 rounded-md bg-n-50 p-4 text-n-500">{children}</div>
+    </div>
+  )
+}

@@ -35,7 +35,7 @@ export type SubmitState =
   | { kind: 'placing' }
   | { kind: 'placed'; receipt: BetReceipt }
   /** `canRetry` 는 같은 화면에서 다시 눌러 볼 여지가 있는지다. */
-  | { kind: 'failed'; message: string; requestId?: string; canRetry: boolean }
+  | { kind: 'failed'; message: string; canRetry: boolean }
 
 /** 다시 눌러도 결과가 같은 오류. 버튼을 열어 두면 사용자가 헛되게 반복한다. */
 const TERMINAL_CODES = ['BET_ALREADY_PLACED', 'BET_EVENT_CLOSED', 'NOT_FOUND']
@@ -315,13 +315,12 @@ export function useBetSubmission({
         return
       }
 
-      const view = toErrorView(cause, '베팅을 접수하지 못했습니다.')
+      const view = toErrorView(cause, '베팅을 접수하지 못했어요.')
       const code = cause instanceof ApiError ? cause.code : undefined
 
       setSubmit({
         kind: 'failed',
         message: view.message,
-        requestId: view.requestId,
         /*
           BET_NONCE_DUPLICATED 는 **발급부터 다시** 받아야 하는 경우이고, 버튼을 다시 누르면
           그렇게 된다(흐름이 ①부터 시작한다). 마감·중복 참가는 다시 눌러도 결과가 같아

@@ -91,7 +91,7 @@ export type KboTeamCode = (typeof KBO_TEAMS)[number]['code'];
 ### 2-1-1. `name` 은 소비처가 없는데도 남겼다
 
 **오늘 `name` 을 읽는 코드가 없다.** 계획된 후속 티켓이 전부 `code` 만 쓴다 — 619(검증) ·
-620·622(응답) · 684(색표 열쇠) · 687(워커 경고). 색을 뺀 기준(*"읽는 코드가 하나도 없다"*)을
+620(응답) · 684(색표 열쇠) · 687(워커 경고). 색을 뺀 기준(*"읽는 코드가 하나도 없다"*)을
 그대로 적용하면 `name` 도 빠져야 하고, 그러면 이 상수는 `USER_ROLES` 와 똑같은 코드 배열이
 된다.
 
@@ -231,7 +231,7 @@ ALTER TABLE "users" ADD COLUMN     "supportedTeam" VARCHAR(20);
 
 | | |
 |---|---|
-| 읽는 곳 | 없다 — [620](https://ssafy.atlassian.net/browse/S15P21A503-620) · [622](https://ssafy.atlassian.net/browse/S15P21A503-622) 가 응답에 싣는다 |
+| 읽는 곳 | 없다 — [620](https://ssafy.atlassian.net/browse/S15P21A503-620) 이 응답에 싣는다 |
 | 쓰는 곳 | 없다 — [619](https://ssafy.atlassian.net/browse/S15P21A503-619) 가 가입에서, [665](https://ssafy.atlassian.net/browse/S15P21A503-665) 가 수정에서 |
 
 Prisma Client 는 `pnpm generate` 로 새 칸을 알고 있으므로, 네 티켓은 이 브랜치가 머지되는

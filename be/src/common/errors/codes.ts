@@ -97,8 +97,23 @@ export const ERROR_CODES = {
    * ⚠️ **화면 마감(`closesAt − CLOSE_MARGIN_SECONDS`)이 아니라 온체인 마감이 기준이다.**
    * 그 사이 구간에서는 목록에 `CLOSED` 로 보이는 이벤트가 아직 정산되지 않는다.
    * 취소에는 이 제약이 없다 — 컨트랙트도 마감과 무관하게 취소를 허용한다.
+   *
+   * **마감과 경기 시작 사이 구간은 `EVENT_NOT_STARTED` 가 답한다** (S15P21A503-781).
    */
   EVENT_NOT_CLOSED: 'EVENT_NOT_CLOSED',
+  /**
+   * 경기(`startsAt`) 시작 전이라 아직 확정할 수 없음 (409).
+   *
+   * `closesAt = startsAt − 30분` 이므로 마감만 보면 **결과가 나오기 30분 전부터 승리
+   * 선택지를 박을 수 있었다**. 온체인 `Event` 에는 `startsAt` 이 아예 없어
+   * (`PredictionMarket.sol` 의 `struct Event`) 컨트랙트가 막아 주지 못한다 — 이 가드가
+   * 유일한 방어선이다 (S15P21A503-781).
+   *
+   * 마감 전이면 `EVENT_NOT_CLOSED` 가 먼저 걸린다. 이 코드가 답하는 구간은 정확히
+   * `[closesAt, startsAt)` 이다. **취소에는 이 제약이 없다** — 우천 취소·연기는 경기
+   * 시작 전에 결정되는 일이고, 컨트랙트 `cancel` 도 시각을 보지 않는다.
+   */
+  EVENT_NOT_STARTED: 'EVENT_NOT_STARTED',
   /** 그 이벤트에 없는 선택지 번호로 확정 요청 (422). 상한은 이벤트마다 달라 DTO 가 아니라 서비스가 본다 */
   EVENT_INVALID_OPTION: 'EVENT_INVALID_OPTION',
   /**
@@ -358,6 +373,29 @@ export const ERROR_CODES = {
    */
   RESULT_SUMMARY_NOT_READY: 'RESULT_SUMMARY_NOT_READY',
   /**
+   * 이벤트에 경기가 연결돼 있지 않아 질의응답을 받지 않음 (409). S15P21A503-800.
+   *
+   * 관리자가 손으로 만든 이벤트다(S15P21A503-488). 질문에 답하려면 AI 가 `game_id` 로
+   * **정오 수집 잡이 채워 둔 사전요약 캐시**를 찾아 근거 맨 앞에 꽂아야 하는데
+   * (S15P21A503-719) 찾을 경기가 없다. 그대로 부르면 AI 는 RAG·웹 검색만으로 답하고,
+   * **이 이벤트와 무관한 경기의 정보가 그럴듯하게 나간다** — 사용자가 알아챌 수 없는 쪽이다.
+   *
+   * ⚠️ **404 가 아니라 409 인 것이 이웃 셋과 다르다.** `PREGAME_BRIEF_NOT_READY` ·
+   * `RESULT_SUMMARY_NOT_READY` · `RELAY_NOT_AVAILABLE` 은 전부 **GET** 이라 404 가
+   * *"달라는 산출물이 없다"* 는 사실 진술로 성립한다. 이 경로는 아무것도 읽어 주지 않는
+   * **POST 액션**이라 없는 것이 없다 — *"그 이벤트 상태에서는 그 동작을 할 수 없다"* 는
+   * 거절이고, `api_convention` §2 가 그 자리를 409 로 못 박았다(`BET_EVENT_CLOSED` ·
+   * `CLAIM_NOT_SETTLED` 와 같은 계열).
+   *
+   * **`_NOT_READY` 를 쓰지 않는 것도 의도다.** 그 접미사는 *"나중에는 생긴다"* 는 뜻인데
+   * 수동 생성 이벤트에는 경기가 **영영 붙지 않는다.** 영구적 불가를 뜻하는
+   * `RELAY_NOT_AVAILABLE` 쪽 이름을 따랐다 — 화면은 재시도를 권하면 안 된다.
+   *
+   * 🔴 공통 `NOT_FOUND`(이벤트 자체가 없다)와는 갈라 둔다. 한 코드로 묶으면 화면이 이벤트가
+   * 없는 것으로 읽고 사용자를 목록으로 튕긴다. 이웃 셋이 전부 같은 이유로 갈라 둔 자리다.
+   */
+  AI_QUESTION_NOT_AVAILABLE: 'AI_QUESTION_NOT_AVAILABLE',
+  /**
    * AI 서버 호출 실패 (502). 연결 실패 · 타임아웃 · 5xx · 응답 형식 불일치가 전부 여기다.
    *
    * **재시도 가능하다** — 화면은 이 코드를 받으면 재시도 버튼을 띄운다. 완료 기준의
@@ -392,6 +430,153 @@ export const ERROR_CODES = {
    * 길이·빈 값 위반과 달리 **사용자가 무엇을 고쳐야 할지 모르는** 거절이다.
    */
   COMMENT_PROFANITY_DETECTED: 'COMMENT_PROFANITY_DETECTED',
+  /**
+   * 이미 발행을 마친 사용자가 또 발행하려 함 (409). S15P21A503-760.
+   *
+   * 🔴 **판정의 정본은 앱이 아니라 DB 다.** `nft_mints_user_pinned_unique`(부분 유니크,
+   * `WHERE "imageCid" IS NOT NULL`)가 강제하고, 앱의 선검사는 업로드를 헛되게 하지 않으려는
+   * 편의 장치일 뿐이다 — **경합으로 선검사를 통과해도 관문이 막는다**(ADR-0014 §근거 2).
+   *
+   * ⚠️ `NFT_MINT_NOT_READY` 와 갈라 둔다. 이쪽은 *"기회를 이미 썼다"* 라 화면이 발행 버튼
+   * 자체를 없애야 하고, 저쪽은 *"아직 차례가 아니다"* 라 기다리면 된다.
+   */
+  NFT_ALREADY_MINTED: 'NFT_ALREADY_MINTED',
+  /**
+   * 발행을 시작할 수 있는 상태가 아님 (409). S15P21A503-760.
+   *
+   * 결정 대기(`DECIDING`)인 행에서만 민팅이 시작된다. 생성 중이거나, 이미 민팅으로 넘어갔거나,
+   * 30분이 지나 폐기된 행이 여기로 온다.
+   *
+   * **만료도 이 코드다.** 사용자에게는 "지금은 안 된다" 로 같고, 무엇이었는지는 조회
+   * API 의 상태가 말해 준다 — 409 코드를 상태 수만큼 늘리지 않는다.
+   */
+  NFT_MINT_NOT_READY: 'NFT_MINT_NOT_READY',
+  /**
+   * 발행 비용만큼의 마일리지가 없음 (422). S15P21A503-760.
+   *
+   * 🔴 **응모 부족(`UNPROCESSABLE_ENTITY`)과 갈라 둔다.** 발행은 1회뿐이라 화면이
+   * *"얼마가 더 필요한지"* 를 말해 줄 값이 하나로 정해진다(`NFT_MINT_COST`).
+   *
+   * 판정은 차감과 **한 문장**에서 일어난다 — 읽고 비교한 뒤 쓰면 동시 요청 둘이 같은 잔액을
+   * 읽어 둘 다 통과한다(`raffle-entries.service.ts` 와 같은 방식).
+   */
+  NFT_MINT_INSUFFICIENT_MILEAGE: 'NFT_MINT_INSUFFICIENT_MILEAGE',
+  /**
+   * 제출한 `MintCard` 서명의 만료가 이미 지났거나 임박함 (422). S15P21A503-761.
+   *
+   * 마감은 **FE 가 정한다** — 우리가 강제하지 않는다. 그래서 접수 시점에 여유
+   * (`RELAYER_EXPIRY_MARGIN_SECONDS`)를 두고 본다. 여기서 막지 않으면 릴레이어가 가스를
+   * 태워 보낸 뒤 컨트랙트의 `SignatureExpired` 로 되돌아온다.
+   *
+   * 사용자가 할 일은 **다시 서명하는 것** 하나다 — 마일리지는 이미 빠졌고 핀도 끝났으므로
+   * 발행 자체를 다시 시작할 필요는 없다.
+   */
+  NFT_MINT_SIGNATURE_EXPIRED: 'NFT_MINT_SIGNATURE_EXPIRED',
+  /**
+   * `MintCard` 서명에서 복원한 주소가 본인 지갑이 아님 (422). S15P21A503-761.
+   *
+   * 🔴 **컨트랙트도 같은 검사를 한다.** 여기서 먼저 막는 것은 잘못된 서명 때문에 릴레이어
+   * 가스를 태우지 않으려는 것이다 — 컨트랙트까지 가면 `InvalidSignature` 로 revert 하고,
+   * 그 분류가 환불 경로를 깨울 수 있다.
+   *
+   * 서명 대상 네 칸(`owner`·`cid`·`nonce`·`deadline`) 중 하나라도 어긋나면 복원 주소가
+   * 달라지므로, 이 코드 하나가 그 전부를 뜻한다.
+   */
+  NFT_MINT_SIGNATURE_INVALID: 'NFT_MINT_SIGNATURE_INVALID',
+  /**
+   * 이미 진행 중인 발행이 있는데 사진을 또 올림 (409). S15P21A503-758.
+   *
+   * 🔴 **`NFT_ALREADY_MINTED` 와 화면의 행동이 다르다.** 저쪽은 *"기회를 다 썼다"* 라
+   * 발행 버튼을 없애야 하고, 이쪽은 *"이미 하고 있다"* 라 **진행 중인 화면으로 보내야**
+   * 한다 — 사용자가 잃은 것이 없다.
+   *
+   * `NFT_MINT_NOT_READY` 와도 다르다. 그쪽은 민팅(`POST :mintId/mint`)의 거절이고
+   * 이쪽은 업로드의 거절이다.
+   *
+   * 판정의 정본은 앱이 아니라 DB 다 — `nft_mints_user_active_unique`(부분 유니크,
+   * `WHERE status IN ('GENERATING','DECIDING')`)가 강제하고, 앱의 선검사는 5MB 를 헛되게
+   * 받지 않으려는 편의 장치다. **경합으로 선검사를 통과해도 INSERT 가 막힌다.**
+   */
+  NFT_MINT_IN_PROGRESS: 'NFT_MINT_IN_PROGRESS',
+  /**
+   * 올린 사진이 크기 상한을 넘음 (400). S15P21A503-758.
+   *
+   * 413 을 쓰지 않는다 — `api_convention.md` §2 표에 없고, 전역 필터의
+   * `STATUS_FALLBACK_CODE` 에도 없어 **`INTERNAL_ERROR` 로 새어 나간다.**
+   *
+   * `details.maxBytes` 에 상한을 실어 화면이 숫자를 지어내지 않게 한다.
+   */
+  NFT_IMAGE_TOO_LARGE: 'NFT_IMAGE_TOO_LARGE',
+  /**
+   * 올린 사진이 PNG·JPEG 가 아님 (400). S15P21A503-758.
+   *
+   * **두 검사가 같은 코드로 모인다** — 멀티파트 헤더(`Content-Type`)와 실제 시그니처
+   * 바이트. 사용자가 할 일이 *"다른 사진을 고르는 것"* 하나로 같아서 가르지 않는다.
+   */
+  NFT_IMAGE_UNSUPPORTED_TYPE: 'NFT_IMAGE_UNSUPPORTED_TYPE',
+  /**
+   * 응원 구단을 고르지 않아 카드를 만들 수 없음 (422). S15P21A503-759.
+   *
+   * GPU 가 **어느 구단 유니폼을 입힐지** 알아야 해서 `team_key` 가 필수다
+   * (`ai_api_contract.md` §7-2, S15P21A503-816). 값은 `users.supportedTeam` 인데 그 칸은
+   * nullable 이고 미선택이 정상값이다 — 기본값도 백필도 없다(`schema.prisma`).
+   *
+   * 🔴 **422 다.** `NFT_MINT_IN_PROGRESS`(409)와 뜻이 다르다 — 저쪽은 *"이미 하고 있다"* 라
+   * 진행 중인 화면으로 보내야 하고, 이쪽은 *"계정이 조건을 못 갖췄다"* 라 **프로필로
+   * 보내야 한다.** 성격이 같은 것은 `NFT_MINT_INSUFFICIENT_MILEAGE`(422)다.
+   *
+   * ⚠️ **이 코드가 입구에서만 나오는 것은 아니다.** `supportedTeam` 은 `PATCH /users/me` 로
+   * 언제든 `null` 이 되므로, 업로드를 통과한 뒤 구단을 지우면 워커가 그 행을 `FAILED` 로
+   * 끝낸다. 그때는 응답이 아니라 `nft_mints.generationFailReason` 에 남는다.
+   */
+  NFT_MINT_TEAM_REQUIRED: 'NFT_MINT_TEAM_REQUIRED',
+  /**
+   * GPU 서버가 생성 요청을 받지 못함 (502). S15P21A503-759.
+   *
+   * 업로드 요청이 사진을 **그 자리에서** GPU 로 넘기므로(원본을 DB 에 두지 않는다),
+   * GPU 가 죽어 있으면 접수 자체가 실패한다.
+   *
+   * 🔴 **재시도 가능한 오류다.** 사용자가 할 일은 잠시 뒤 **같은 사진을 다시 올리는 것**
+   * 하나다 — 우리가 사진을 들고 있지 않아 서버가 알아서 다시 시도할 수 없다. 그 대가로
+   * 얼굴 사진이 DB 에 남는 구간이 없어졌다(ADR-0014 §결과 2026-09-21 정정).
+   *
+   * ⚠️ `AI_UNAVAILABLE`(경기 정보 `ai:8000`)과 **다른 서버다.** 코드를 빌려 쓰면 화면이
+   * 어느 기능이 죽었는지 구분하지 못한다.
+   */
+  NFT_GENERATION_UNAVAILABLE: 'NFT_GENERATION_UNAVAILABLE',
+  /**
+   * GPU 가 이미 상한만큼 작업을 물고 있음 (429). S15P21A503-759.
+   *
+   * GPU 는 **한 장당 10~18초, 순차 처리**라 많이 보낸다고 빨리 끝나지 않는다. 상한
+   * (`NFT_GENERATION_MAX_INFLIGHT`, 기본 10)을 넘으면 **받아 놓고 타임아웃을 내는 대신
+   * 즉시 거절한다** — 사용자를 4분 세워 두고 실패를 알리는 것보다 정직하다.
+   *
+   * 🔴 **`NFT_MINT_IN_PROGRESS`(409)와 다르다.** 저쪽은 *"당신이 이미 하고 있다"* 라
+   * 진행 화면으로 보내야 하고, 이쪽은 *"서버가 바쁘다"* 라 **잠시 뒤 그대로 다시 누르면
+   * 된다.** 사용자 잘못이 아니다.
+   *
+   * ⚠️ **소프트 상한이다.** 동시 요청 둘이 같은 `count` 를 읽고 둘 다 통과할 수 있어
+   * 1~2건 초과가 가능하다. 엄밀히 막으려면 DB 제약이 필요한데, 타임아웃 여유(55초)가
+   * 그 정도를 흡수한다.
+   *
+   * `details` 에 `inFlight`·`maxInFlight` 를 실어 화면이 숫자를 지어내지 않게 한다.
+   */
+  NFT_GENERATION_BUSY: 'NFT_GENERATION_BUSY',
+  /**
+   * 프로필 사진으로 걸려는 CID 가 그 사용자의 카드가 아님 (422). S15P21A503-832.
+   *
+   * 🔴 **이 검사가 없으면 남의 카드를 자기 프로필로 걸 수 있다.** CID 는 공개망 주소라
+   * 남의 것을 알아내는 데 아무 권한도 필요 없다 — 카드 화면에 그대로 보인다.
+   *
+   * ⚠️ `VALIDATION_FAILED`(400)와 갈라 둔다. 저쪽은 **모양** 위반(전역 `ValidationPipe`
+   * 가 내는 것)이고 이쪽은 모양은 멀쩡한데 **뜻이 틀린** 거절이다. 성격이 같은 것은
+   * `NFT_MINT_TEAM_REQUIRED`(422) · `NFT_MINT_INSUFFICIENT_MILEAGE`(422)다.
+   *
+   * **이미 지워진 카드도 여기로 온다.** 환불(S15P21A503-762)이 `nft_mints.imageCid` 를
+   * 비우므로, 설정 요청과 환불이 겹치면 진 쪽이 이 코드를 받는다
+   * (`users.service.ts` 의 `updateWithOwnedImage`).
+   */
+  PROFILE_IMAGE_NOT_OWNED: 'PROFILE_IMAGE_NOT_OWNED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

@@ -19,6 +19,8 @@ import type { WithdrawalReceipt } from '@/features/point-withdrawal/model/types'
 import {
   recoverTypedDataSigner,
   signTypedData,
+  TxHashLink,
+  txHashNotice,
   WALLET_ERROR_CODES,
   WALLET_ERROR_MESSAGES,
   WalletError,
@@ -81,7 +83,6 @@ type Submit =
  */
 type SubmitFailure = {
   message: string
-  requestId?: string
   /** 원인·행동을 덧붙이는 한 줄. 서버 메시지로 부족한 코드에만 붙는다 (`FAILURE_COPY`). */
   hint?: string
   /** 같은 흐름을 다시 시도할 만한가. 발급부터 새로 시작하므로 논스도 새로 받는다. */
@@ -134,8 +135,8 @@ const FAILURE_COPY: Record<
   }
 > = {
   WITHDRAW_INSUFFICIENT_BALANCE: {
-    headline: '지금 인출할 수 있는 포인트가 부족합니다.',
-    hint: '처리 중인 베팅·인출이 있거나, 충전이 아직 블록체인에 반영되지 않았을 수 있습니다. 잔액을 다시 확인해 주세요.',
+    headline: '지금 인출할 수 있는 포인트가 부족해요.',
+    hint: '처리 중인 베팅·인출이 있거나, 충전이 아직 블록체인에 반영되지 않았을 수 있어요. 잔액을 다시 확인해 주세요.',
   },
   SIGNATURE_INVALID: {
     hint: '연결된 지갑이 등록된 지갑과 같은지 확인한 뒤 다시 시도해 주세요.',
@@ -146,7 +147,7 @@ const FAILURE_COPY: Record<
     어긋나면(버튼은 죽어 있는데 다시 시도하라고 하면) 사용자가 할 일을 못 찾는다.
   */
   WITHDRAW_NONCE_DUPLICATED: {
-    headline: '이미 접수된 인출입니다.',
+    headline: '이미 접수된 인출이에요.',
     hint: '내 정보 > 내역 > 인출 내역을 확인해 주세요.',
     action: { label: '내 정보로', to: ROUTE_PATHS.me },
     balanceNote: null,
@@ -154,7 +155,7 @@ const FAILURE_COPY: Record<
 }
 
 function toSubmitFailure(cause: unknown): SubmitFailure {
-  const view = toErrorView(cause, '인출을 접수하지 못했습니다.')
+  const view = toErrorView(cause, '인출을 접수하지 못했어요.')
   const code = cause instanceof ApiError ? cause.code : undefined
   const status = cause instanceof ApiError ? cause.status : undefined
   const copy = code === undefined ? undefined : FAILURE_COPY[code]
@@ -166,7 +167,6 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
     deductionUnknown: status === 502 || code === 'CHAIN_SEND_FAILED',
     balanceNote: null,
   }
-  if (view.requestId !== undefined) failure.requestId = view.requestId
   if (copy !== undefined) {
     failure.hint = copy.hint
     if (copy.action !== undefined) failure.action = copy.action
@@ -184,8 +184,8 @@ function toSubmitFailure(cause: unknown): SubmitFailure {
     copy?.balanceNote !== undefined
       ? copy.balanceNote
       : failure.deductionUnknown
-        ? '처리 결과를 확인하지 못했습니다. 내 정보에서 잔액과 인출 내역을 확인해 주세요.'
-        : '포인트는 차감되지 않았습니다.'
+        ? '처리 결과를 확인하지 못했어요. 내 정보에서 잔액과 인출 내역을 확인해 주세요.'
+        : '포인트는 차감되지 않았어요.'
 
   return failure
 }
@@ -229,7 +229,7 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return
-        setState({ kind: 'error', error: toErrorView(cause, '잔액을 불러오지 못했습니다.') })
+        setState({ kind: 'error', error: toErrorView(cause, '잔액을 불러오지 못했어요.') })
       },
     )
 
@@ -237,7 +237,7 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
   }, [userId])
 
   if (state.kind === 'loading') {
-    return <p className="text-body text-n-400">불러오는 중입니다…</p>
+    return <p className="text-body text-n-400">불러오는 중이에요…</p>
   }
 
   if (state.kind === 'error') {
@@ -245,9 +245,6 @@ function WithdrawConfirmLoader({ amount, boundAddress }: { amount: string; bound
       <section className="max-w-read space-y-4">
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-          )}
         </div>
         <Link className={SECONDARY_BUTTON} to={ROUTE_PATHS.withdraw}>
           이전으로 돌아가기
@@ -374,7 +371,7 @@ function WithdrawConfirmForm({
             canRetry: true,
             deductionUnknown: false,
             // 요청을 보내기도 전에 멈춘 자리라 잔액은 확실히 그대로다.
-            balanceNote: '포인트는 차감되지 않았습니다.',
+            balanceNote: '포인트는 차감되지 않았어요.',
           },
         })
         return
@@ -457,7 +454,7 @@ function WithdrawConfirmForm({
           {walletReady ? null : (
             <div className="mt-4 rounded-md border border-n-400 bg-n-50 p-3">
               <p className="text-body-sm break-words">
-                인출은 등록한 지갑의 서명이 필요합니다. 옆 카드에서 지갑을 연결해 주세요.
+                인출은 등록한 지갑의 서명이 필요해요. 옆 카드에서 지갑을 연결해 주세요.
               </p>
             </div>
           )}
@@ -465,9 +462,6 @@ function WithdrawConfirmForm({
           {failure === null ? null : (
             <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
               <p className="text-body-sm font-medium break-words text-failed">{failure.message}</p>
-              {failure.requestId === undefined ? null : (
-                <p className="mt-1 text-body-sm text-n-400">오류 번호 {failure.requestId}</p>
-              )}
               {failure.hint === undefined ? null : (
                 <p className="mt-1 text-body-sm break-words text-n-400">{failure.hint}</p>
               )}
@@ -547,7 +541,7 @@ function WithdrawConfirmForm({
 
         <ConnectedWalletCard
           boundAddress={boundAddress}
-          note="인출은 이 지갑으로 서명합니다."
+          note="인출은 이 지갑으로 서명해요."
           switchAsAccent
         />
       </div>
@@ -680,11 +674,7 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
   return (
     <section aria-labelledby="withdraw-result-heading" className="max-w-read space-y-6">
       <h1 className="text-h1" id="withdraw-result-heading">
-        {failed
-          ? '인출이 실패했습니다'
-          : completed
-            ? '인출이 완료되었습니다'
-            : '인출을 처리하고 있습니다'}
+        {failed ? '인출이 실패했어요' : completed ? '인출이 완료됐어요' : '인출을 처리하고 있어요'}
       </h1>
 
       <div className={CARD} role="status">
@@ -705,14 +695,23 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
           {receipt.txHash === null ? null : (
             <div className="py-3">
               <dt className="text-body-sm text-n-400">소각 트랜잭션</dt>
-              <dd className="mt-1 font-mono text-body-sm break-all">{receipt.txHash}</dd>
+              <dd className="mt-1 font-mono text-body-sm break-all">
+                <TxHashLink chainId={receipt.chainId} txHash={receipt.txHash} />
+              </dd>
+              {/*
+                🔴 안내를 `<dd>` 안이 아니라 밖에 둔다 (S15P21A503-846). 그 칸은 `font-mono` 라
+                문장이 고정폭으로 나오고, 값과 설명이 같은 정의 항목으로 읽힌다.
+              */}
+              <p className="mt-2 text-body-sm break-words text-n-400">
+                {txHashNotice(receipt.chainId)}
+              </p>
             </div>
           )}
         </dl>
 
         {completed ? (
           <p className="mt-4 text-body break-words">
-            포인트를 소각했습니다. 코인 지급은 모킹 처리되어 실제 송금은 일어나지 않습니다.
+            포인트를 소각했어요. 코인 지급은 모킹 처리되어 실제 송금은 일어나지 않아요.
           </p>
         ) : null}
 
@@ -727,8 +726,8 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
         */}
         {failed ? (
           <p className="mt-4 text-body break-words text-failed">
-            {receipt.failReason ?? '인출이 처리되지 않았습니다.'} 묶여 있던 포인트는 다시 쓸 수
-            있습니다.
+            {receipt.failReason ?? '인출이 처리되지 않았어요.'} 묶여 있던 포인트는 다시 쓸 수
+            있어요.
           </p>
         ) : null}
 
@@ -744,7 +743,7 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
         */}
         {isPending && !isDelayed ? (
           <p className="mt-4 text-body break-words text-n-400">
-            소각이 확정되면 이 화면이 바뀝니다. 인출 금액은 그때까지 쓸 수 없도록 묶여 있습니다.
+            소각이 확정되면 이 화면이 바뀌어요. 인출 금액은 그때까지 쓸 수 없도록 묶여 있어요.
           </p>
         ) : null}
 
@@ -761,8 +760,8 @@ function WithdrawResultView({ receipt: initial }: { receipt: WithdrawalReceipt }
         {/* 상한에 닿았다. 실패로 단정하지 않는다 — 나중에 확정되거나 복구된다. */}
         {isPending && isDelayed ? (
           <p className="mt-4 text-body break-words text-n-400">
-            처리가 지연되고 있습니다. 실패한 것은 아니며, 결과는 내 정보의 인출 내역에서 확인할 수
-            있습니다.
+            처리가 지연되고 있어요. 실패한 것은 아니며, 결과는 내 정보의 인출 내역에서 확인할 수
+            있어요.
           </p>
         ) : null}
       </div>

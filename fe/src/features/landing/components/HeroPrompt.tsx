@@ -13,6 +13,17 @@ import RewardDialog from '@/features/landing/components/RewardDialog'
  */
 const CHOICES = ['담장을 넘어간다', '수비에 걸린다'] as const
 
+/**
+ * 말풍선 블록의 DOM id (S15P21A503-739).
+ *
+ * 자동 스크롤(`useAutoIntro`)이 **어디까지 내려야 하는지**를 이 요소를 재서 정한다.
+ *
+ * **DOM id 로 잇는 것이 맞다.** 스크롤을 움직이는 쪽은 `LandingPage` 고 목표는 이 안쪽
+ * 블록인데, ref 를 넘기려면 이 컴포넌트의 API 에 구멍을 내야 한다. 챗봇이 랜딩의 자리를
+ * `HERO_SLOT_ID` 로 찾는 것과 같은 방법이다 (`useBallPlacement` 머리말).
+ */
+export const HERO_PROMPT_ID = 'hero-prompt'
+
 /*
   선택지는 **하나의 바를 색으로 반 가른다** — 라임 면과 잉크 면이 맞붙어 "둘 중 하나" 가
   한눈에 읽힌다.
@@ -25,8 +36,17 @@ const CHOICES = ['담장을 넘어간다', '수비에 걸린다'] as const
 
   포커스 링도 면마다 갈린다. 라임 위 `navy` 링, 잉크 위 `lime` 링이라야 보인다.
 */
+/*
+  세로 여백이 `py-12`(48px 씩, 바 높이 128px)였다. 고를 것이 둘뿐인데 바가 화면을 한 덩어리
+  차지해 말풍선 안이 오히려 비어 보였다 (S15P21A503-741). `py-8`(32px 씩)로 줄인다 —
+  design-system §4 의 8단계 중 `*-10` 은 없는 값이라 쓰지 않는다.
+
+  `flex items-center justify-center` 를 두는 이유는 **좁은 폭 줄바꿈**이다. 한쪽 선택지만
+  두 줄이 되면 두 면의 높이는 `flex` 가 맞춰 주지만 글자가 위로 붙어 어긋나 보인다.
+  가운데로 잡으면 몇 줄이든 두 면의 글자가 같은 높이에 앉는다.
+*/
 const CHOICE_BASE =
-  'flex-1 px-8 py-12 text-h2 outline-none focus-visible:ring-3 focus-visible:ring-inset'
+  'flex-1 flex items-center justify-center px-8 py-8 text-h2 outline-none focus-visible:ring-3 focus-visible:ring-inset'
 const CHOICE_LIME = `${CHOICE_BASE} bg-lime text-navy hover:bg-lime-d1 focus-visible:ring-navy`
 const CHOICE_NAVY = `${CHOICE_BASE} bg-navy text-n-0 hover:bg-navy-d1 focus-visible:ring-lime`
 
@@ -81,8 +101,12 @@ export default function HeroPrompt() {
         된다 — spacing 8단계의 최대가 `*-16`(64px)이라 한 값으로는 이 간격이 안 나오므로
         위아래로 한 겹씩 나눠 얹었다 (design-system §4).
       */}
-      <section className="relative -mt-40 flex items-end gap-6 pb-16">
-        <div className="pb-bubble flex-1 rounded-xl p-16 shadow-overlay">
+      <section className="relative -mt-40 flex items-end gap-6 pb-16" id={HERO_PROMPT_ID}>
+        {/*
+          안쪽 여백이 `p-16`(64px)이었다. 내용이 질문 한 줄과 선택지 바 하나뿐이라 64px 는
+          면을 비워 보이게 했다 — `p-12`(48px)로 줄인다 (S15P21A503-741).
+        */}
+        <div className="pb-bubble flex-1 rounded-xl p-12 shadow-overlay">
           <p className="text-h1 text-navy" id="hero-prompt-question">
             방금 그 타구, 어디로 갈까요?
           </p>
@@ -97,9 +121,10 @@ export default function HeroPrompt() {
             `overflow-hidden` 이 두 면을 바깥 radius 로 함께 깎아, 색만 다른 **한 덩어리**
             로 보이게 한다.
           */}
+          {/* `mt-12`(48px)를 `mt-8`(32px)로 좁힌다. 질문과 답이 한 묶음으로 읽혀야 한다. */}
           <div
             aria-labelledby="hero-prompt-question"
-            className="relative mt-12 flex overflow-hidden rounded-xl"
+            className="relative mt-8 flex overflow-hidden rounded-xl"
             role="group"
           >
             <button className={CHOICE_LIME} onClick={openReward} type="button">
@@ -114,10 +139,15 @@ export default function HeroPrompt() {
               한 곳에서 묻히므로 **흰 원**에 얹어 어느 면에서도 같은 대비를 갖게 한다.
 
               `pointer-events-none` 이 없으면 이 원이 두 버튼의 가운데 클릭을 가로챈다.
+
+              테두리(`n-100`)를 두른다 (S15P21A503-741). 잉크 면 쪽은 경계가 뚜렷하지만
+              라임 면 쪽은 흰 원이 밝은 면 위에 떠서 윤곽이 풀린다. 장식용 구분선이라
+              `n-100`(1.29)으로 충분하다 — 여기서 3:1 이 필요한 것은 아니다(원은 유일한
+              식별 수단이 아니고 `VS` 글자가 이미 `navy` 다).
             */}
             <span
               aria-hidden="true"
-              className="text-h2 pointer-events-none absolute top-1/2 left-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-n-0 text-navy"
+              className="text-h2 pointer-events-none absolute top-1/2 left-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-n-100 bg-n-0 text-navy"
             >
               VS
             </span>

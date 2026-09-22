@@ -8,7 +8,12 @@ import { ConfigService } from '@nestjs/config';
 import type { KboGameStatus } from '@app/shared';
 import { Prisma } from '../../generated/prisma/client';
 import { retryAiCall, type AiRetryOptions } from '../../clients/ai/ai-retry';
-import { AI_PORT, AiError, type AiPort } from '../../clients/ai/ai.port';
+import {
+  AI_PORT,
+  AiError,
+  type AiPort,
+  type PregameBrief,
+} from '../../clients/ai/ai.port';
 import { PRE_INFO_TYPE } from '../../common/ai-content-types';
 import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -24,6 +29,27 @@ export interface PregameCollectResult {
   collected: number;
   /** AI 조회·저장이 실패한 경기 수 */
   failed: number;
+  /** 최근 전적이 비어 저장하지 않은 경기 수 (S15P21A503-549) */
+  empty: number;
+}
+
+/**
+ * 최근 전적을 양 팀 다 못 가져왔는가 (S15P21A503-549).
+ *
+ * **`headToHead` 는 보지 않는다.** 그 칸은 AI 가 `/teamrank` 응답 안에서 꺼내므로
+ * `/recent-games` 가 죽어도 멀쩡하고, `null` 이어도 "맞대결 기록이 없다" 는 **사실**이라
+ * 다음 회차에 다시 받아도 같다. 저장을 미룰 이유가 되는 것은 **재시도로 달라질 수 있는
+ * 칸뿐**이다. 네 칸을 묶어 판정하면 정작 `/recent-games` 만 죽은 흔한 경우를 못 막는다.
+ *
+ * -597 의 네 칸(라인업 · 키플레이어 · 팀 전력비교 · 선발 분석)도 보지 않는다. 그쪽
+ * `null` 은 크롤링 실패와 "오늘 경기 미발견 · 선발 미발표" 가 구분되지 않아, 넣으면
+ * 멀쩡한 경우까지 저장이 막힌다.
+ *
+ * 한 팀만 비면 저장한다 — 팀마다 호출이 따로라 한쪽만 실패할 수 있고, 버리면 멀쩡한
+ * 나머지까지 잃는다.
+ */
+function hasNoRecentForm(brief: PregameBrief): boolean {
+  return brief.away.recentForm === null && brief.home.recentForm === null;
 }
 
 /** 사전 정보를 만들 이유가 있는 유일한 상태. 취소·종료 경기는 대상이 아니다. */
@@ -92,7 +118,7 @@ export class PregameCollectWorker {
    */
   async runOnce(now: Date = new Date()): Promise<PregameCollectResult> {
     if (kstHour(now) < COLLECT_HOUR_KST) {
-      return { collected: 0, failed: 0 };
+      return { collected: 0, failed: 0, empty: 0 };
     }
 
     const games = await this.prisma.kboGame.findMany({
@@ -110,6 +136,7 @@ export class PregameCollectWorker {
 
     let collected = 0;
     let failed = 0;
+    let empty = 0;
 
     // 순차로 부른다. 한 건이 수십 초지만 하루 5건 안팎이고, 병렬로 던지면 AI 서버의
     // 뉴스 API 와 LLM 을 동시에 때린다.
@@ -117,9 +144,10 @@ export class PregameCollectWorker {
       const outcome = await this.collectOne(game);
       if (outcome === 'stored') collected += 1;
       else if (outcome === 'failed') failed += 1;
+      else if (outcome === 'empty') empty += 1;
     }
 
-    return { collected, failed };
+    return { collected, failed, empty };
   }
 
   /**
@@ -135,13 +163,21 @@ export class PregameCollectWorker {
    * **재시도가 여기 있는 이유도 그것이다** (S15P21A503-547) — 부르는 쪽 둘이 같은 장치를
    * 지나야 한다. 생성 워커 쪽 대기 시간은 클래스 주석에 적었다.
    *
-   * @returns `stored` 저장함 · `skipped` 사이에 낀 실행이 이미 넣음 · `failed` 실패
+   * @param opts.storeEmpty 최근 전적이 비어도 저장한다. **마지막 기회에서만 켠다**
+   *   (S15P21A503-549) — 이벤트 생성 시점에 버리면 그 경기는 다시 올 기회가 없어
+   *   사전 정보가 통째로 0 이 된다. 기본값을 "막는다" 로 두는 것은 예외가 한 자리뿐이라
+   *   **부르는 쪽이 눈에 보이게 적게** 하려는 것이다.
+   * @returns `stored` 저장함 · `skipped` 사이에 낀 실행이 이미 넣음 ·
+   *   `empty` 최근 전적이 비어 저장하지 않음 · `failed` 실패
    */
-  async collectOne(game: {
-    id: bigint;
-    awayTeam: string;
-    homeTeam: string;
-  }): Promise<'stored' | 'skipped' | 'failed'> {
+  async collectOne(
+    game: {
+      id: bigint;
+      awayTeam: string;
+      homeTeam: string;
+    },
+    opts: { storeEmpty?: boolean } = {},
+  ): Promise<'stored' | 'skipped' | 'empty' | 'failed'> {
     try {
       // ⚠️ 재시도가 감싸는 것은 **AI 호출 하나뿐이다.** 아래의 INSERT 는 다시 해도 결과가
       // 같고(P2002), 여기 묶으면 그것까지 세 번씩 돈다.
@@ -162,6 +198,21 @@ export class PregameCollectWorker {
               `${attempt}회차 실패, ${delayMs}ms 뒤 다시 시도 (${error.message})`,
           ),
       );
+
+      // 200 으로 온 빈 응답은 아래 catch 에 걸리지 않는다 — 호출은 성공했기 때문이다.
+      // 저장을 막는 그물이 예외뿐이라 여기에 따로 판정을 둔다 (S15P21A503-549).
+      if (hasNoRecentForm(brief)) {
+        this.logger.warn(
+          `사전 정보 최근 전적 없음 — gameId=${game.id.toString()} ` +
+            `${game.awayTeam} vs ${game.homeTeam} ` +
+            (opts.storeEmpty
+              ? '마지막 기회라 그대로 저장한다'
+              : '저장하지 않는다 (다음 실행이 다시 집는다)'),
+        );
+        if (!opts.storeEmpty) {
+          return 'empty';
+        }
+      }
 
       await this.prisma.aiContent.create({
         data: {

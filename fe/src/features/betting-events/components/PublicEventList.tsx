@@ -5,6 +5,9 @@ import { useAuth } from '@/features/auth'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { PUBLIC_PAGE_SIZE } from '@/features/betting-events/api/publicBettingEventsApi'
 import BettingEventCard from '@/features/betting-events/components/BettingEventCard'
+import { useEventPolling } from '@/features/betting-events/hooks/useEventPolling'
+import { eventPageDisplayKey } from '@/features/betting-events/lib/eventChanged'
+import { eventPollIntervalMs } from '@/features/betting-events/lib/eventPolling'
 import { STATUS_LABELS } from '@/features/betting-events/lib/eventStatus'
 import {
   BETTING_EVENT_STATUSES,
@@ -39,11 +42,11 @@ const CONTROL = `${CONTROL_BASE} bg-n-25 hover:bg-n-50`
 const GROUPED_CONTROL = `${CONTROL_BASE} bg-n-25 hover:bg-n-100`
 
 /**
- * 홈팀 ⇄ 원정팀을 한 번 더 묶는 상자 (사용자 지시).
+ * 팀 1 vs 팀 2 를 한 번 더 묶는 상자 (사용자 지시).
  *
- * 셋이 **하나의 조건**이기 때문이다 — 둘 다 `q` 한 칸을 채우고(`buildTeamQuery`) 가운데
- * 버튼은 그 둘을 맞바꾼다. 조건 바에 나란히 놓으면 독립된 컨트롤 셋으로 읽혀 `⇄` 가 무엇을
- * 뒤집는지 눈에 안 들어온다.
+ * 셋이 **하나의 조건**이기 때문이다 — 드롭다운 둘이 `q` 한 칸을 함께 채우고
+ * (`buildTeamQuery`) 가운데 `vs` 는 그 둘이 맞대결이라는 표시다. 조건 바에 나란히 놓으면
+ * 독립된 컨트롤 셋으로 읽혀 가운데 글자가 무엇을 잇는지 눈에 안 들어온다.
  *
  * 배경은 조건 바(`n-0`)보다 한 단계 진한 `n-50` 이다. 컨트롤(`n-25`)이 그 위에 떠 보인다.
  *
@@ -89,7 +92,7 @@ const SORT_SEGMENT =
  * 6px 이다.
  *
  * ⚠️ **남는 틈은 이 방법으로 못 없앤다.** 셀렉트 폭은 **가장 긴 옵션**에 맞춰지므로
- * (`홈팀 전체` 를 고르면 `한화 이글스` 만큼의 폭이 남는다) 짧은 값을 고른 동안의 빈자리는
+ * (`상태 전체` 를 고르면 `정산 완료` 만큼의 폭이 남는다) 짧은 값을 고른 동안의 빈자리는
  * 구조적인 것이다. 없애려면 고른 값에 따라 폭이 변해야 하고, 그러면 조건을 바꿀 때마다
  * 오른쪽 칸들이 가로로 흔들린다 — S15P21A503-712 가 세로로 고친 것과 같은 종류의 문제다.
  */
@@ -175,47 +178,50 @@ function dateRangeLabel(from: string, to: string): string {
  * 한 파일 안에서 두 주석이 반대말을 하고 있었다.
  */
 const VERSUS = ' vs '
-/** 원정만 고른 경우. `SSG vs` — **제목에서 `vs` 앞에 있는 팀이 원정**이다. */
-const VERSUS_AFTER = ' vs'
-/** 홈만 고른 경우. `vs 키움` — `vs` 뒤가 홈이다. */
-const VERSUS_BEFORE = 'vs '
+
+/**
+ * 한 쌍을 고른 동안 각 방향에서 받아 오는 최대 건수 (S15P21A503-811).
+ *
+ * BE 상한(`MAX_SIZE`)과 같은 값이다. 두 방향을 합쳐 **프론트가 쪽을 나누므로** 한 번에
+ * 다 받아야 한다. 한 쌍의 정규시즌 맞대결이 16경기 안팎이라 남는 값이다.
+ */
+const PAIR_FETCH_SIZE = 100
 
 function teamByValue(value: string) {
   return KBO_TEAMS.find((item) => item.value === value)
 }
 
 /**
- * 고른 팀을 `q` 로 만든다.
+ * 고른 팀을 `q` 로 만든다 (S15P21A503-811 에서 규칙이 바뀌었다).
  *
- * | 홈팀 | 원정팀 | `q` | 뜻 |
+ * | 팀 1 | 팀 2 | `q` | 뜻 |
  * |---|---|---|---|
  * | — | — | `''` | 조건 없음 |
- * | 한화 | — | `vs 한화` | 한화 **홈경기** |
- * | — | 한화 | `한화 vs` | 한화 **원정경기** |
- * | 한화 | 롯데 | `롯데 vs 한화` | 롯데(원정) 대 한화(홈) |
+ * | 한화 | — | `한화` | 한화 경기 **전부** (홈·원정) |
+ * | 한화 | 롯데 | `한화 vs 롯데` | 두 팀의 맞대결. **방향은 조회 쪽이 맡는다** |
  *
- * 🔴 **`vs` 를 함께 보내는 것이 핵심이다.** 팀 이름만 보내면 홈·원정이 섞이므로
- * `홈팀`·`원정팀` 이라는 라벨이 거짓말이 된다. `vs` 의 **어느 쪽에 붙어 있는지**가
- * 곧 홈/원정이다.
+ * 🔴 **한 팀만 골랐을 때 `vs` 를 붙이지 않는 것이 이 티켓의 핵심이다.** 전에는
+ * `vs 한화`(홈경기) · `한화 vs`(원정경기)로 방향까지 좁혔는데, 이제 방향을 묻지 않으므로
+ * 팀 이름만 보낸다 — 제목의 어느 쪽에 있든 걸린다.
  *
- * 🔴 **제목은 `{원정} vs {홈}` 이다** (S15P21A503-590). BE 생성 워커가
- * `${month}/${day} ${awayTeam} vs ${homeTeam}` 으로 만든다
- * (`kbo-games/event-creation.worker.ts:327`). **`vs` 뒤가 홈이다.**
+ * 🔴 **한 쌍을 골랐을 때 만드는 글자는 두 방향 중 하나뿐이다.** `q` 는 연속 문자열
+ * 하나라서 `A vs B` 와 `B vs A` 를 동시에 담을 수 없다. 반대 방향은 조회 effect 가
+ * {@link swapTeamQuery} 로 만들어 **두 번째 요청**을 보낸다.
  *
  * 🔴 **축약명(`value`)을 보낸다.** BE 제목의 팀 이름이 스크래퍼가 주는 축약명이라
- * (`10/2 SSG vs 키움`) 정식명 `SSG 랜더스 vs` 로는 **한 건도 안 걸린다.** 축약명은
+ * (`10/2 SSG vs 키움`) 정식명 `SSG 랜더스` 로는 **한 건도 안 걸린다.** 축약명은
  * 정식명의 앞부분이라 `한화 이글스 vs ...` 같은 관리자 수동 제목에도 걸린다 —
  * 관대한 쪽이 안전하다.
  */
-function buildTeamQuery(home: string, away: string): string {
-  const homeTeam = teamByValue(home)
-  const awayTeam = teamByValue(away)
+function buildTeamQuery(first: string, second: string): string {
+  const firstTeam = teamByValue(first)
+  const secondTeam = teamByValue(second)
 
-  if (homeTeam !== undefined && awayTeam !== undefined) {
-    return `${awayTeam.value}${VERSUS}${homeTeam.value}`
+  if (firstTeam !== undefined && secondTeam !== undefined) {
+    return `${firstTeam.value}${VERSUS}${secondTeam.value}`
   }
-  if (homeTeam !== undefined) return `${VERSUS_BEFORE}${homeTeam.value}`
-  if (awayTeam !== undefined) return `${awayTeam.value}${VERSUS_AFTER}`
+  if (firstTeam !== undefined) return firstTeam.value
+  if (secondTeam !== undefined) return secondTeam.value
   return ''
 }
 
@@ -225,30 +231,174 @@ function buildTeamQuery(home: string, away: string): string {
  * **드롭다운이 상태를 갖지 않기 때문에 필요하다.** 덕분에 검색창에 직접 쳐도 드롭다운이
  * 따라온다.
  *
- * 맞대결을 먼저 본다 — `롯데 vs 한화` 는 `vs` 로 끝나지도 시작하지도 않으므로 뒤의 두
- * 검사에 걸리지 않지만, 순서를 뒤집으면 판정이 꼬인다.
+ * 🔴 **`vs 한화` · `한화 vs` 를 더는 특별하게 읽지 않는다** (S15P21A503-811). 그 두
+ * 형식은 홈·원정을 뜻했는데 그 개념이 사라졌다. 억지로 해석하면 `팀 전체` 라는 라벨과
+ * 어긋나므로 **그냥 검색어로 둔다** — 드롭다운은 비어 보이고 글자는 그대로 나간다.
  */
-function parseTeamPair(keyword: string): { home: string; away: string } {
+function parseTeamPair(keyword: string): { first: string; second: string } {
   const parts = keyword.split(VERSUS)
   if (parts.length === 2) {
-    const away = teamByValue(parts[0] ?? '')
-    const home = teamByValue(parts[1] ?? '')
-    if (home !== undefined && away !== undefined) {
-      return { home: home.value, away: away.value }
+    const first = teamByValue(parts[0] ?? '')
+    const second = teamByValue(parts[1] ?? '')
+    if (first !== undefined && second !== undefined) {
+      return { first: first.value, second: second.value }
     }
   }
 
-  if (keyword.endsWith(VERSUS_AFTER)) {
-    const away = teamByValue(keyword.slice(0, -VERSUS_AFTER.length))
-    if (away !== undefined) return { home: '', away: away.value }
+  const single = teamByValue(keyword)
+  if (single !== undefined) return { first: single.value, second: '' }
+
+  return { first: '', second: '' }
+}
+
+/**
+ * 맞대결 검색어의 앞뒤를 뒤집는다 (S15P21A503-811).
+ *
+ * `한화 vs 롯데` → `롯데 vs 한화`. **쌍이 아니면 `null` 이다** — 부르는 쪽이 그 값으로
+ * "두 번 요청할 때인가" 를 판정한다.
+ */
+function swapTeamQuery(keyword: string): string | null {
+  const { first, second } = parseTeamPair(keyword)
+  if (first === '' || second === '') return null
+
+  return buildTeamQuery(second, first)
+}
+
+/**
+ * 두 방향의 응답을 한 쪽으로 합친다 (S15P21A503-811).
+ *
+ * 🔴 **두 결과는 겹치지 않는다.** 한 경기의 제목이 `A vs B` 와 `B vs A` 를 동시에 가질
+ * 수 없어서다. 그래서 중복 제거가 필요 없고, 합집합의 크기가 곧 두 목록의 길이 합이다.
+ *
+ * **건수를 서버가 준 `totalElements` 의 합으로 쓰지 않고 실제로 받은 개수로 센다.** 두
+ * 값은 한 방향이 {@link PAIR_FETCH_SIZE} 를 넘겼을 때만 갈라지는데(정규시즌 맞대결이
+ * 16경기라 일어나지 않는다), 그때 서버 합을 쓰면 **화면이 비어 있는 쪽을 약속한다.**
+ * 받은 것만 세면 최악이라도 뒤가 잘릴 뿐 쪽 넘김이 깨지지 않는다.
+ *
+ * 정렬은 두 응답이 **이미 같은 규칙으로** 정렬돼 오므로 같은 축으로 다시 세우면 된다.
+ */
+function mergeTeamPages(
+  pages: [BettingEventPage, BettingEventPage],
+  page: number,
+  sort: EventSort | '',
+): BettingEventPage {
+  const items = [...pages[0].items, ...pages[1].items].sort((a, b) => compareBySort(a, b, sort))
+  const start = (page - 1) * PUBLIC_PAGE_SIZE
+
+  return {
+    items: items.slice(start, start + PUBLIC_PAGE_SIZE),
+    page,
+    size: PUBLIC_PAGE_SIZE,
+    totalElements: items.length,
+    totalPages: Math.ceil(items.length / PUBLIC_PAGE_SIZE),
+  }
+}
+
+/**
+ * 합친 목록의 정렬 (S15P21A503-811). **BE 와 같은 축·같은 방향**이다.
+ *
+ * | `sort` | 축 | 방향 |
+ * |---|---|---|
+ * | `''` (기본) · `closesAt` | `closesAt` | 오름차순 — 마감이 가까운 것이 위 |
+ * | `createdAt` | `createdAt` | 내림차순 — 새것이 위 |
+ *
+ * 읽을 수 없는 시각은 **맨 뒤로 민다.** 목록에서 빼지는 않는다 — 카드가 이미 그런
+ * 값을 그릴 줄 안다(`timingLine`).
+ */
+function compareBySort(a: BettingEvent, b: BettingEvent, sort: EventSort | ''): number {
+  const newestFirst = sort === 'createdAt'
+  const left = new Date(newestFirst ? a.createdAt : a.closesAt).getTime()
+  const right = new Date(newestFirst ? b.createdAt : b.closesAt).getTime()
+
+  if (Number.isNaN(left)) return Number.isNaN(right) ? 0 : 1
+  if (Number.isNaN(right)) return -1
+
+  return newestFirst ? right - left : left - right
+}
+
+/**
+ * 목록 한 번 조회에 필요한 조건 전부 (S15P21A503-813).
+ *
+ * 폴링이 생기면서 **같은 요청을 두 곳에서 만들게 됐다.** 조립을 한 곳에 모으지 않으면
+ * 조건이 하나 늘 때 한쪽만 고쳐져, 폴링이 사용자가 건 조건과 다른 목록을 덮어쓴다.
+ */
+type ListQuery = {
+  page: number
+  appliedKeyword: string
+  status: BettingEventStatus | ''
+  from: string
+  to: string
+  sort: EventSort | ''
+  mine: MineFilter | ''
+  stadium: string
+}
+
+/**
+ * 목록 한 쪽을 받아 온다. **조회 effect 와 폴링이 같이 쓴다** (S15P21A503-813).
+ *
+ * 🔴 **결과를 화면에 올리지 않는다.** 성공·실패를 어떻게 다룰지는 부르는 쪽이 정한다 —
+ * 첫 조회는 스켈레톤과 오류 화면을 쓰고, 폴링은 조용히 갈아끼우거나 무시한다.
+ */
+async function fetchEventPage(
+  { page, appliedKeyword, status, from, to, sort, mine, stadium }: ListQuery,
+  signal: AbortSignal,
+): Promise<BettingEventPage> {
+  /*
+    빈 조건은 **키 자체를 뺀다.** BE 의 `ValidationPipe` 가 빈 문자열도 검증해서
+    `status=`·`from=` 은 400 이고, `q=` 는 통과해 "빈 문자열로 검색" 이 된다.
+    사용자가 조건을 지운 것뿐이라 오류가 날 일이 아니다.
+
+    `sort` 를 안 보내면 BE 가 공개 목록 기본값(마감 임박순)을 쓴다.
+  */
+  const conditions = {
+    ...(status === '' ? {} : { status }),
+    ...(from === '' ? {} : { from }),
+    ...(to === '' ? {} : { to }),
+    ...(sort === '' ? {} : { sort }),
+    ...(mine === '' ? {} : { mine }),
+    ...(stadium === '' ? {} : { stadium }),
   }
 
-  if (keyword.startsWith(VERSUS_BEFORE)) {
-    const home = teamByValue(keyword.slice(VERSUS_BEFORE.length))
-    if (home !== undefined) return { home: home.value, away: '' }
+  /*
+    팀 둘을 고른 동안만 다른 길로 간다 (S15P21A503-811).
+
+    🔴 **`q` 는 연속 문자열 하나라서 두 방향을 동시에 걸 수 없다.** 제목이
+    `{원정} vs {홈}` 이라 `한화 vs 롯데` 와 `롯데 vs 한화` 가 서로 다른 글자다. 방향을
+    묻지 않기로 한 이상 둘 다 물어봐야 한다.
+
+    🔴 **쪽 번호를 서버에 넘기지 않는다.** 두 목록을 합친 뒤에야 "몇 번째 쪽" 이
+    정해지므로, 각 방향을 통째로 받아 와 프론트가 자른다. 그래서 쪽을 넘길 때마다 두
+    요청이 다시 나간다 — 한 쌍의 결과가 20건 안쪽이라 받아 둔 것을 들고 있는 복잡도가
+    더 비싸다.
+
+    **폴링도 이 길을 그대로 탄다** (S15P21A503-813) — 두 방향을 같이 새로 받아 합친다.
+  */
+  const swapped = swapTeamQuery(appliedKeyword)
+
+  if (swapped !== null) {
+    const pages = await Promise.all([
+      publicBettingEventsAdapter.getPage(
+        { ...conditions, page: 1, size: PAIR_FETCH_SIZE, q: appliedKeyword },
+        signal,
+      ),
+      publicBettingEventsAdapter.getPage(
+        { ...conditions, page: 1, size: PAIR_FETCH_SIZE, q: swapped },
+        signal,
+      ),
+    ])
+
+    return mergeTeamPages(pages, page, sort)
   }
 
-  return { home: '', away: '' }
+  return publicBettingEventsAdapter.getPage(
+    {
+      ...conditions,
+      page,
+      size: PUBLIC_PAGE_SIZE,
+      ...(appliedKeyword === '' ? {} : { q: appliedKeyword }),
+    },
+    signal,
+  )
 }
 
 /**
@@ -425,32 +575,20 @@ export default function PublicEventList() {
 
     const controller = new AbortController()
     void retryCount
-    void publicBettingEventsAdapter
-      /*
-        빈 조건은 **키 자체를 뺀다.** BE 의 `ValidationPipe` 가 빈 문자열도 검증해서
-        `status=`·`from=` 은 400 이고, `q=` 는 통과해 "빈 문자열로 검색" 이 된다.
-        사용자가 조건을 지운 것뿐이라 오류가 날 일이 아니다.
 
-        `sort` 를 안 보내면 BE 가 공개 목록 기본값(마감 임박순)을 쓴다.
-      */
-      .getPage(
-        {
-          page,
-          size: PUBLIC_PAGE_SIZE,
-          ...(status === '' ? {} : { status }),
-          ...(appliedKeyword === '' ? {} : { q: appliedKeyword }),
-          ...(from === '' ? {} : { from }),
-          ...(to === '' ? {} : { to }),
-          ...(sort === '' ? {} : { sort }),
-          ...(appliedMine === '' ? {} : { mine: appliedMine }),
-          ...(stadium === '' ? {} : { stadium }),
-        },
-        controller.signal,
-      )
+    /*
+      🔴 **질의를 effect 안에서 조립한다.** 컴포넌트 본문에서 만들면 렌더마다 새 객체라
+      의존성에 넣는 순간 effect 가 매 렌더 다시 돈다. 아래 폴링은 ref 로 최신 클로저를
+      읽으므로 그쪽은 본문에서 만들어도 된다.
+    */
+    void fetchEventPage(
+      { page, appliedKeyword, status, from, to, sort, mine: appliedMine, stadium },
+      controller.signal,
+    )
       .then(setResult)
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(toErrorView(cause, '이벤트 목록을 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '이벤트 목록을 불러오지 못했어요.'))
       })
     return () => controller.abort()
   }, [
@@ -465,6 +603,37 @@ export default function PublicEventList() {
     status,
     to,
   ])
+
+  /*
+    30초마다 다시 당겨 온다 (S15P21A503-813).
+
+    🔴 **위 조회 effect 의 경로를 타지 않는다.** 그쪽은 실패하면 `setError` 로 가고 조건이
+    바뀔 때 `setResult(null)` 로 스켈레톤을 띄운다. 폴링이 그 길을 타면 **30초마다 화면이
+    깜빡이고**, 한 번 끊긴 것만으로 보고 있던 목록이 통째로 오류 화면이 된다.
+
+    🔴 **내용이 같으면 `setResult` 를 하지 않는다.** 그냥 넣으면 30초마다 카드 여덟 장이
+    전부 리렌더되고, 새 배열이라 바가 이유 없이 다시 흐른다.
+
+    ⚠️ 기간이 뒤집힌 동안에는 조회 자체를 안 하므로 폴링도 끈다 — 보내 봐야 400 이다.
+  */
+  useEventPolling({
+    enabled: result !== null && error === null && !dateRangeInvalid,
+    intervalMs: () => eventPollIntervalMs('list', null),
+    poll: async (signal) => {
+      const next = await fetchEventPage(
+        { page, appliedKeyword, status, from, to, sort, mine: appliedMine, stadium },
+        signal,
+      )
+      if (signal.aborted) return
+
+      setResult((current) => {
+        if (current === null) return current
+        if (eventPageDisplayKey(current) === eventPageDisplayKey(next)) return current
+
+        return next
+      })
+    },
+  })
 
   // 목록이 한 번 고르고 카드에 내려 준다. 카드마다 계산하면 "가장" 을 알 수 없다.
   const hotId = result === null ? null : hotEventId(result.items)
@@ -510,8 +679,8 @@ export default function PublicEventList() {
    * 400ms 를 기다릴 이유가 없다. 디바운스 effect 첫 줄이 `next === appliedKeyword` 면
    * 타이머를 안 잡으므로 **여기서 둘을 맞춰 두면 조회가 한 번만 나간다.**
    */
-  function applyTeamPair(home: string, away: string): void {
-    const next = buildTeamQuery(home, away)
+  function applyTeamPair(first: string, second: string): void {
+    const next = buildTeamQuery(first, second)
     applyCondition(() => {
       setKeyword(next)
       setAppliedKeyword(next)
@@ -526,7 +695,7 @@ export default function PublicEventList() {
    * 하나가 조용히 무시된다. 하나만 두면 어긋날 수가 없고, 덤으로 **사용자가 검색창에 직접
    * 쳐도 드롭다운이 따라온다** — 모든 컨트롤이 같은 사실을 본다.
    */
-  const { home: selectedHome, away: selectedAway } = parseTeamPair(keyword)
+  const { first: selectedFirst, second: selectedSecond } = parseTeamPair(keyword)
 
   /**
    * 걸려 있는 조건들. **정렬은 넣지 않는다** — 칩은 *"무엇이 걸러졌는가"* 를 말하는 자리고,
@@ -623,7 +792,7 @@ export default function PublicEventList() {
       <div className="mt-6 flex min-h-[1.875rem] flex-wrap items-center gap-2">
         {chips.map((chip) => (
           <span
-            className="inline-flex items-center gap-1.5 rounded-full bg-lime px-3 py-1 text-body-sm font-medium text-navy"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-lime px-3 py-1 break-keep wrap-anywhere text-body-sm font-medium text-navy"
             key={chip.key}
           >
             {chip.label}
@@ -753,16 +922,20 @@ export default function PublicEventList() {
         />
 
         {/*
-          팀 (S15P21A503-631). **검색어 칸의 단축키**라, 고르면 위 입력창에 팀명이 들어간다.
-          그래서 칩도 `검색어 "한화"` 하나로 뜬다 — 실제로 검색어이기 때문이다.
+          팀 (S15P21A503-631 → -811 에서 홈/원정을 버렸다). **검색어 칸의 단축키**라,
+          고르면 위 입력창에 팀명이 들어간다. 그래서 칩도 `검색어 "한화"` 하나로 뜬다 —
+          실제로 검색어이기 때문이다.
 
           값이 `keyword` 에서 파생되므로 검색어를 직접 고치면 이 드롭다운도 함께 움직인다.
         */}
         <div className={TEAM_GROUP}>
           {/*
-            홈팀 (S15P21A503-631). 하나만 골라도 `vs {팀}` 으로 나가므로 **정말 홈경기만**
-            걸린다 — 라벨이 사실과 어긋나지 않는다. 제목이 `{원정} vs {홈}` 이라
-            `vs` **뒤**가 홈이다 (S15P21A503-590 에서 바로잡았다).
+            팀 1 (S15P21A503-811). **어느 쪽이 홈인지 묻지 않는다** — 하나만 고르면 그 팀의
+            홈·원정이 모두 걸리고, 둘을 고르면 조회가 두 방향을 다 물어본다.
+
+            🔴 **화면 문구가 두 칸 모두 `팀 전체` 다.** 번호를 화면에 쓰면 순서에 뜻이 있는
+            것처럼 읽히는데 실제로는 없다 — 어느 칸에 넣든 결과가 같다. 낭독기 라벨만
+            번호로 가른다.
 
             🔴 **옵션 글자가 `label`(`한화 이글스`)이 아니라 `value`(`한화`)다**
             (S15P21A503-645). 셀렉트 폭은 **가장 긴 옵션**에 맞춰지므로 정식명을 쓰면 드롭다운
@@ -770,21 +943,21 @@ export default function PublicEventList() {
             **`KBO_TEAMS` 는 안 건드린다** — 공용 상수라 다른 화면까지 바뀐다. 이 화면에서만
             짧게 그린다.
 
-            보내는 값은 원래부터 `value`(축약명)였다(`buildTeamQuery`). BE 제목의 팀 이름이
-            축약명이라 그래야 걸린다 — **표시를 보내는 값에 맞춘 것**이지 뜻이 바뀌지 않았다.
+            보내는 값도 `value`(축약명)다(`buildTeamQuery`). BE 제목의 팀 이름이 축약명이라
+            그래야 걸린다.
           */}
-          <label className="sr-only" htmlFor="public-event-home">
-            홈팀
+          <label className="sr-only" htmlFor="public-event-team-1">
+            팀 1
           </label>
           <select
             className={GROUPED_CONTROL}
-            id="public-event-home"
+            id="public-event-team-1"
             style={SELECT_ARROW}
-            onChange={(event) => applyTeamPair(event.target.value, selectedAway)}
-            value={selectedHome}
+            onChange={(event) => applyTeamPair(event.target.value, selectedSecond)}
+            value={selectedFirst}
           >
-            <option value="">홈팀 전체</option>
-            {KBO_TEAMS.filter((team) => team.value !== selectedAway).map((team) => (
+            <option value="">팀 전체</option>
+            {KBO_TEAMS.filter((team) => team.value !== selectedSecond).map((team) => (
               <option key={team.value} value={team.value}>
                 {team.value}
               </option>
@@ -792,39 +965,34 @@ export default function PublicEventList() {
           </select>
 
           {/*
-            홈·원정을 맞바꾼다. **두 드롭다운의 값을 교환할 뿐**이라 `swapped` 같은 상태를
-            새로 만들지 않는다.
+            맞대결 표시 (S15P21A503-811). 전에 `⇄` 버튼이 있던 자리다.
 
-            **두 드롭다운 사이에 둔다** — 바꾸는 대상이 양옆에 있어야 무엇이 뒤집히는지
-            눈으로 읽힌다. 끝에 두면 그냥 버튼 하나가 더 있는 것으로 보인다.
+            🔴 **빈자리로 두지 않는다.** 두 드롭다운의 화면 문구가 `팀 전체` 로 같아지는데,
+            가운데 글자가 없으면 **같은 칸이 왜 둘인지** 화면이 설명하지 못한다. 검색창에
+            들어가는 글자(`한화 vs 롯데`)와 모양이 같아서, 드롭다운과 검색창이 같은 것을
+            말한다는 것도 눈으로 이어진다.
+
+            장식이라 `aria-hidden` 이다 — 두 칸의 뜻은 위아래 `sr-only` 라벨이 전한다.
           */}
-          <button
-            aria-label="홈팀과 원정팀 맞바꾸기"
-            className={`${GROUPED_CONTROL} px-2 disabled:cursor-not-allowed disabled:text-n-300 disabled:hover:bg-n-25`}
-            disabled={selectedHome === '' && selectedAway === ''}
-            onClick={() => applyTeamPair(selectedAway, selectedHome)}
-            title="홈팀과 원정팀 맞바꾸기"
-            type="button"
-          >
-            <span aria-hidden="true">⇄</span>
-          </button>
+          <span aria-hidden="true" className="px-1 text-body-sm text-n-400">
+            vs
+          </span>
 
           {/*
-            원정팀 (S15P21A503-631). 둘을 고르면 `{원정} vs {홈}` 을 통째로 검색한다 —
-            제목이 그 형식이라 연속 문자열로 걸린다.
+            팀 2 (S15P21A503-811). 팀 1 과 **역할이 같다** — 순서에 뜻이 없다.
           */}
-          <label className="sr-only" htmlFor="public-event-away">
-            원정팀
+          <label className="sr-only" htmlFor="public-event-team-2">
+            팀 2
           </label>
           <select
             className={GROUPED_CONTROL}
-            id="public-event-away"
+            id="public-event-team-2"
             style={SELECT_ARROW}
-            onChange={(event) => applyTeamPair(selectedHome, event.target.value)}
-            value={selectedAway}
+            onChange={(event) => applyTeamPair(selectedFirst, event.target.value)}
+            value={selectedSecond}
           >
-            <option value="">원정팀 전체</option>
-            {KBO_TEAMS.filter((team) => team.value !== selectedHome).map((team) => (
+            <option value="">팀 전체</option>
+            {KBO_TEAMS.filter((team) => team.value !== selectedFirst).map((team) => (
               <option key={team.value} value={team.value}>
                 {team.value}
               </option>
@@ -939,7 +1107,7 @@ export default function PublicEventList() {
         */}
         {dateRangeInvalid && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6 text-center">
-            <p className="text-body-sm text-failed">시작일이 종료일보다 뒤입니다.</p>
+            <p className="text-body-sm text-failed">시작일이 종료일보다 뒤예요.</p>
             <p className="mt-1 text-body-sm text-failed">기간을 다시 골라 주세요.</p>
           </div>
         )}
@@ -949,11 +1117,6 @@ export default function PublicEventList() {
         {error && (
           <div className="rounded-lg border border-failed bg-failed-bg p-6 text-center">
             <p className="text-body-sm text-failed">{error.message}</p>
-            {error.requestId === undefined ? null : (
-              <p className="mt-1 break-all text-body-sm text-failed">
-                오류 번호: {error.requestId}
-              </p>
-            )}
             <button
               type="button"
               onClick={() => {
@@ -977,13 +1140,11 @@ export default function PublicEventList() {
           */
           <div className="rounded-lg border border-dashed border-n-400 bg-n-0 py-12 text-center">
             <p className="text-body-sm font-medium text-n-500">
-              {chips.length === 0
-                ? '현재 공개된 이벤트가 없습니다.'
-                : '조건에 맞는 이벤트가 없습니다.'}
+              {chips.length === 0 ? '현재 공개된 이벤트가 없어요.' : '조건에 맞는 이벤트가 없어요.'}
             </p>
             <p className="mt-1 text-body-sm text-n-400">
               {chips.length === 0
-                ? '새로운 이벤트가 열리면 이곳에 표시됩니다.'
+                ? '새로운 이벤트가 열리면 이곳에 표시돼요.'
                 : '검색어나 기간을 바꿔 보세요.'}
             </p>
           </div>

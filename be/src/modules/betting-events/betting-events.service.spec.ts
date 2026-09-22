@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { HttpStatus } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
-import { computeMetadataHash } from '@app/shared';
+import { NO_WINNER_OPTION_INDEX, computeMetadataHash } from '@app/shared';
 import {
   AdminTxError,
   type AdminTxFailure,
@@ -278,6 +278,7 @@ type Mocks = {
   transaction: jest.Mock;
   findUnique: jest.Mock;
   groupBy: jest.Mock;
+  commentGroupBy: jest.Mock;
   betFindMany: jest.Mock;
   betFindFirst: jest.Mock;
   eventUpdate: jest.Mock;
@@ -295,6 +296,9 @@ function createService(): Mocks {
   // 상세 조회 (S15P21A503-181). 기본은 "이벤트 있음 · 베팅 없음" 이다.
   const findUnique = jest.fn().mockResolvedValue(null);
   const groupBy = jest.fn().mockResolvedValue([]);
+  // 쪽 단위 댓글 수 집계 (S15P21A503-809). 기본은 "댓글 없음" 이라 목록을 부르는 기존
+  // 스펙들이 그대로 통과한다. **이 목이 없으면 목록 스펙 전부가 undefined 로 죽는다.**
+  const commentGroupBy = jest.fn().mockResolvedValue([]);
   // 조회자가 건 베팅 (S15P21A503-554). 기본은 "아무것도 안 걸었다" 다.
   const betFindMany = jest.fn().mockResolvedValue([]);
   // 상세 조회자 본인의 베팅 (S15P21A503-570). 기본은 "이 경기에 안 걸었다" 다.
@@ -312,6 +316,7 @@ function createService(): Mocks {
     pendingEventMetadata: { create, delete: deletePending, update },
     bettingEvent: { findMany, count, findUnique, update: eventUpdate },
     bet: { groupBy, findMany: betFindMany, findFirst: betFindFirst },
+    eventComment: { groupBy: commentGroupBy },
     eventFinalizationRequest: {
       create: finalizationCreate,
       findMany: finalizationFindMany,
@@ -339,6 +344,7 @@ function createService(): Mocks {
     transaction,
     findUnique,
     groupBy,
+    commentGroupBy,
     betFindMany,
     betFindFirst,
     eventUpdate,
@@ -740,6 +746,9 @@ type EventRow = {
   description: string | null;
   category: string;
   status: string;
+  // 정산 결과 (S15P21A503-823). 기본값 `null` 이 "아직 정산 전" 이라 기존 스펙은 그대로
+  // 통과한다. 무승부는 `NO_WINNER_OPTION_INDEX`(255)가 그대로 들어온다.
+  winningOptionIndex: number | null;
   startsAt: Date;
   closesAt: Date;
   minBet: bigint;
@@ -778,6 +787,7 @@ function eventRow(overrides: Partial<EventRow> = {}): EventRow {
     description: null,
     category: 'KBO',
     status: 'OPEN',
+    winningOptionIndex: null,
     startsAt: new Date('2026-09-05T09:30:00.000Z'),
     closesAt: new Date('2026-09-05T09:00:00.000Z'),
     minBet: 1000n,
@@ -1002,11 +1012,26 @@ describe('BettingEventsService.listEvents', () => {
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: 40,
         take: 20,
       }),
     );
+  });
+
+  /**
+   * 🔴 동률 키가 없으면 쪽 경계에서 카드가 중복·누락된다 (S15P21A503-600).
+   *
+   * 한 인덱서 틱이 한 트랜잭션이라 그 틱이 만든 행들의 `createdAt` 은 **밀리초까지 같다.**
+   * 하루치 경기가 통째로 동률이므로, 유일한 칸을 2차 키로 주지 않으면 쪽마다 순서가 달라진다.
+   */
+  it('등록 최신순의 2차 키는 id 내림차순이다', async () => {
+    const { service, findMany } = createService();
+
+    await service.listEvents(null, { sort: 'createdAt' });
+
+    const [args] = findMany.mock.calls[0] as [{ orderBy: unknown }];
+    expect(args.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 
   it('기본값은 page 1 · size 20 이다', async () => {
@@ -1085,6 +1110,88 @@ describe('BettingEventsService.listEvents', () => {
         },
       }),
     );
+  });
+
+  /**
+   * 관리자 목록만 온체인 마감으로 판정한다 (S15P21A503-789).
+   *
+   * **여기서 보는 것은 필터·정렬이 표시와 같은 기준을 쓰는가**다. 기준이 갈리면
+   * `?status=CLOSED` 로 부른 목록에 `OPEN` 이라고 적힌 카드가 실린다.
+   */
+  describe('관리자 목록의 마감 기준', () => {
+    it('status=OPEN 은 온체인 마감 전인 것만 고른다 — 여유 구간을 빼지 않는다', async () => {
+      const { service, findMany, count } = createService();
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        status: 'OPEN',
+        sort: 'createdAt',
+      });
+
+      const where = { status: 'OPEN', closesAt: { gt: NOW } };
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(count).toHaveBeenCalledWith({ where });
+    });
+
+    it('status=CLOSED 는 온체인 마감이 지난 행만 포함한다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        status: 'CLOSED',
+        sort: 'createdAt',
+      });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            OR: [
+              { status: 'CLOSED' },
+              { status: 'OPEN', closesAt: { lte: NOW } },
+            ],
+          },
+        }),
+      );
+    });
+
+    // 정렬이 표시와 다른 기준을 쓰면 "참여 가능" 그룹의 경계가 카드의 뱃지와 어긋난다.
+    it('마감 임박순 정렬의 그룹 가르기도 온체인 마감을 쓴다', async () => {
+      const { service, findMany, count } = createService();
+      const participable = { status: 'OPEN', closesAt: { gt: NOW } };
+      count.mockResolvedValueOnce(12).mockResolvedValueOnce(5);
+
+      await service.listEventsForAdmin(ADMIN_VIEWER, {
+        sort: 'closesAt',
+        size: 8,
+      });
+
+      expect(findMany).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ where: { AND: [{}, participable] } }),
+      );
+      expect(findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: { AND: [{}, { NOT: participable }] },
+        }),
+      );
+    });
+
+    // 같은 질의를 공개 목록으로 부르면 지금 기준 그대로다 — 이 티켓이 바꾸지 않은 쪽.
+    it('공개 목록은 화면 마감 기준 그대로다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { status: 'OPEN', sort: 'createdAt' });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            status: 'OPEN',
+            closesAt: {
+              gt: new Date(NOW.getTime() + CLOSE_MARGIN_SECONDS * 1000),
+            },
+          },
+        }),
+      );
+    });
   });
 
   it.each(['SETTLED', 'CANCELLED'] as const)(
@@ -1878,7 +1985,9 @@ describe('BettingEventsService.listEvents', () => {
 
       expect(findMany).toHaveBeenCalledTimes(1);
       expect(findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+        expect.objectContaining({
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        }),
       );
       expect(transaction).not.toHaveBeenCalled();
     });
@@ -2097,6 +2206,101 @@ describe('BettingEventsService.listEvents', () => {
         stadium: true,
       });
     });
+
+    /**
+     * 댓글 수 (S15P21A503-809).
+     *
+     * 카드가 `댓글 3개` 를 그리려면 목록 응답에 그 수가 있어야 한다. 프론트가 이벤트마다
+     * 댓글 API 를 부르면 한 쪽에 요청 20개가 나가므로, **쪽 단위로 한 번 세는가**와
+     * **`totalCount` 와 같은 기준으로 세는가** 둘을 여기서 본다.
+     */
+    describe('댓글 수', () => {
+      /** `eventComment.groupBy` 가 돌려주는 모양. `_count` 가 그 이벤트의 살아 있는 댓글 수다. */
+      function commentRow(eventId: bigint, count: number) {
+        return { eventId, _count: count };
+      }
+
+      it('이벤트별 댓글 수를 카드에 싣는다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([
+          eventRow({ id: 12n }),
+          eventRow({ id: 13n }),
+        ]);
+        count.mockResolvedValue(2);
+        commentGroupBy.mockResolvedValue([
+          commentRow(12n, 3),
+          commentRow(13n, 1),
+        ]);
+
+        const page = await service.listEvents(null, {});
+
+        expect(page.items.map((item) => item.commentCount)).toEqual([3, 1]);
+      });
+
+      // 댓글이 없는 이벤트는 집계 결과에 행이 아예 없다. 그 빈자리가 0 이어야 한다.
+      it('집계에 없는 이벤트는 0 이다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([
+          eventRow({ id: 12n }),
+          eventRow({ id: 13n }),
+        ]);
+        count.mockResolvedValue(2);
+        commentGroupBy.mockResolvedValue([commentRow(13n, 2)]);
+
+        const page = await service.listEvents(null, {});
+
+        expect(page.items.map((item) => item.commentCount)).toEqual([0, 2]);
+      });
+
+      /*
+        🔴 지워진 댓글을 세면 카드의 숫자가 댓글창 헤더(`totalCount`)보다 커진다. 두 곳이
+        같은 조건을 쓰는지는 **무엇을 물었는가**로만 확인된다 — 목이 돌려주는 수는 같기
+        때문이다.
+      */
+      it('살아 있는 댓글만 세도록 totalCount 와 같은 조건으로 묻는다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([eventRow({ id: 12n })]);
+        count.mockResolvedValue(1);
+
+        await service.listEvents(null, {});
+
+        expect(commentGroupBy).toHaveBeenCalledWith({
+          by: ['eventId'],
+          where: { eventId: { in: [12n] }, deletedAt: null },
+          _count: true,
+        });
+      });
+
+      // 이벤트마다 세면 한 쪽에 쿼리 20개다. 이 티켓이 없애려는 것이 그것이다.
+      it('이벤트가 몇 건이든 댓글 집계는 페이지당 한 번이다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([
+          eventRow({ id: 12n }),
+          eventRow({ id: 13n }),
+          eventRow({ id: 14n }),
+        ]);
+        count.mockResolvedValue(3);
+
+        await service.listEvents(null, {});
+
+        expect(commentGroupBy).toHaveBeenCalledTimes(1);
+        expect(commentGroupBy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { eventId: { in: [12n, 13n, 14n] }, deletedAt: null },
+          }),
+        );
+      });
+
+      it('페이지가 비면 댓글 집계를 아예 묻지 않는다', async () => {
+        const { service, findMany, count, commentGroupBy } = createService();
+        findMany.mockResolvedValue([]);
+        count.mockResolvedValue(0);
+
+        await service.listEvents(null, {});
+
+        expect(commentGroupBy).not.toHaveBeenCalled();
+      });
+    });
   });
 
   /**
@@ -2194,6 +2398,95 @@ describe('BettingEventsService.listEvents', () => {
       const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
 
       expect(page.items[0]?.myBetPlaced).toBe(true);
+    });
+  });
+
+  /**
+   * 승리 선택지 번호 (S15P21A503-823).
+   *
+   * ## 여기서 지키려는 것
+   *
+   * 1. **`null` 과 `255` 가 다른 뜻으로 남는다** — 앞은 "아직 결과가 없다", 뒤는
+   *    "결과가 나왔고 아무도 못 맞혔다" 다. 255 를 `null` 로 번역하면 화면이 정산이
+   *    끝난 무승부 경기를 진행 중처럼 그린다
+   * 2. **select 에서 빠지지 않는다** — 빠지면 `undefined` 가 되고 JSON 직렬화가 칸을
+   *    통째로 버려, 타입은 초록인데 응답에만 없는 상태가 된다
+   */
+  describe('승리 선택지 번호', () => {
+    it('정산 전이면 null 이다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([eventRow({ status: 'OPEN' })]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBeNull();
+    });
+
+    it('정산됐으면 저장된 번호를 그대로 싣는다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        eventRow({ status: 'SETTLED', winningOptionIndex: 1 }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBe(1);
+    });
+
+    // 🔴 이 티켓의 핵심 회귀 테스트다. 255 는 `betting_options` 에 없는 번호라
+    // "이상한 값" 으로 보여 번역을 끼워 넣기 쉽다 — 그러면 정산된 무승부 경기가
+    // 정산 전(`null`)과 구분되지 않는다. 숫자를 직접 적지 않고 공유 상수로 단언해
+    // 상수가 바뀌면 이 스펙도 함께 따라가게 한다.
+    it('무승부는 예약 번호 그대로 나간다 — null 로 번역하지 않는다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        eventRow({
+          status: 'SETTLED',
+          winningOptionIndex: NO_WINNER_OPTION_INDEX,
+        }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBe(NO_WINNER_OPTION_INDEX);
+    });
+
+    it('취소된 경기는 null 이다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([eventRow({ status: 'CANCELLED' })]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBeNull();
+    });
+
+    it('컬럼을 select 에 넣어 조회한다', async () => {
+      const { service, findMany } = createService();
+
+      await service.listEvents(null, { sort: 'createdAt' });
+
+      const [args] = findMany.mock.calls[0] as [
+        { select: Record<string, unknown> },
+      ];
+      expect(args.select.winningOptionIndex).toBe(true);
+    });
+
+    // 관리자 목록은 `toItem` 을 스프레드해 만든다. 최상위의 이 칸과
+    // `pendingFinalization.winningOptionIndex` 는 **다른 값**이라 둘 다 실린다.
+    it('관리자 목록에도 같은 칸이 실린다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        eventRow({ status: 'SETTLED', winningOptionIndex: 0 }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.winningOptionIndex).toBe(0);
     });
   });
 });
@@ -2847,6 +3140,52 @@ describe('BettingEventsService.getEvent', () => {
       expect(chain.blockNumberCallCount).toBe(1);
     });
   });
+
+  /**
+   * 승리 선택지 번호 (S15P21A503-823).
+   *
+   * 목록의 같은 이름 describe 와 **짝이다.** 두 응답이 같은 칸을 같은 규칙으로 실어야
+   * 같은 경기를 카드에서 볼 때와 상세에서 볼 때 결과가 달라지지 않는다.
+   */
+  describe('승리 선택지 번호', () => {
+    it('정산 전이면 null 이다', async () => {
+      const detail = await getDetail([0n, 0n], { status: 'OPEN' });
+
+      expect(detail.winningOptionIndex).toBeNull();
+    });
+
+    it('정산됐으면 저장된 번호를 그대로 싣는다', async () => {
+      const detail = await getDetail([0n, 0n], {
+        status: 'SETTLED',
+        winningOptionIndex: 1,
+      });
+
+      expect(detail.winningOptionIndex).toBe(1);
+    });
+
+    // 🔴 목록 쪽과 같은 회귀 테스트다. 번역을 끼워 넣으면 정산된 무승부 경기가
+    // 정산 전(`null`)과 구분되지 않는다.
+    it('무승부는 예약 번호 그대로 나간다 — null 로 번역하지 않는다', async () => {
+      const detail = await getDetail([0n, 0n], {
+        status: 'SETTLED',
+        winningOptionIndex: NO_WINNER_OPTION_INDEX,
+      });
+
+      expect(detail.winningOptionIndex).toBe(NO_WINNER_OPTION_INDEX);
+    });
+
+    it('컬럼을 select 에 넣어 조회한다', async () => {
+      const { service, findUnique } = createService();
+      findUnique.mockResolvedValue(eventRow());
+
+      await service.getEvent('12', null);
+
+      const [args] = findUnique.mock.calls[0] as [
+        { select: Record<string, unknown> },
+      ];
+      expect(args.select.winningOptionIndex).toBe(true);
+    });
+  });
 });
 
 /**
@@ -2872,11 +3211,17 @@ describe('BettingEventsService 확정·취소', () => {
     jest.useRealTimers();
   });
 
-  /** 기본은 "마감이 지난 OPEN 이벤트, 선택지 2개, 온체인 번호 42". */
+  /**
+   * 기본은 "마감도 경기 시작도 지난 OPEN 이벤트, 선택지 2개, 온체인 번호 42".
+   *
+   * `startsAt` 이 `closesAt` 보다 뒤인 것이 실제 순서다 (`closesAt = startsAt - 30분`).
+   * 확정 가드가 둘 다 보므로(S15P21A503-781) 기본 픽스처는 **둘 다 지난** 상태여야 한다.
+   */
   function finalizableRow(
     overrides: Partial<{
       chainEventId: string;
       status: string;
+      startsAt: Date;
       closesAt: Date;
       options: { optionIndex: number }[];
     }> = {},
@@ -2884,6 +3229,7 @@ describe('BettingEventsService 확정·취소', () => {
     return {
       chainEventId: '42',
       status: 'OPEN',
+      startsAt: new Date(NOW.getTime() - 30_000),
       closesAt: new Date(NOW.getTime() - 60_000),
       options: [{ optionIndex: 0 }, { optionIndex: 1 }],
       ...overrides,
@@ -2937,10 +3283,15 @@ describe('BettingEventsService 확정·취소', () => {
       },
     );
 
+    // 마감 전이면 경기 시작 전이기도 하다. **두 가드 중 이쪽이 먼저**라 답이 갈린다
+    // (S15P21A503-781). 픽스처의 두 시각을 실제 순서대로 둬야 그 순서를 시험한다.
     it('온체인 마감 전이면 409 EVENT_NOT_CLOSED 이고 체인에 보내지 않는다', async () => {
       const { service, adminTx, findUnique } = createService();
       findUnique.mockResolvedValue(
-        finalizableRow({ closesAt: new Date(NOW.getTime() + 60_000) }),
+        finalizableRow({
+          closesAt: new Date(NOW.getTime() + 60_000),
+          startsAt: new Date(NOW.getTime() + 1_860_000),
+        }),
       );
 
       await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
@@ -2956,12 +3307,42 @@ describe('BettingEventsService 확정·취소', () => {
       const { service, findUnique } = createService();
       findUnique.mockResolvedValue(
         // 여유 구간(15초)보다 가까운 미래 = 화면상 CLOSED, 온체인은 아직 OPEN
-        finalizableRow({ closesAt: new Date(NOW.getTime() + 10_000) }),
+        finalizableRow({
+          closesAt: new Date(NOW.getTime() + 10_000),
+          startsAt: new Date(NOW.getTime() + 1_810_000),
+        }),
       );
 
       await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
         code: ERROR_CODES.EVENT_NOT_CLOSED,
       });
+    });
+
+    // 🔴 이 티켓의 회귀 테스트다 (S15P21A503-781). `closesAt = startsAt − 30분` 이라 마감만
+    // 보면 **결과가 나오기 30분 전부터** 승리 선택지를 박을 수 있었다. 온체인 확정은
+    // 되돌릴 수 없고 컨트랙트에는 `startsAt` 이 없어, 이 가드가 유일한 방어선이다.
+    it('마감은 지났지만 경기 시작 전이면 409 EVENT_NOT_STARTED 이고 체인에 보내지 않는다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        finalizableRow({ startsAt: new Date(NOW.getTime() + 1_800_000) }),
+      );
+
+      await expect(service.settleEvent('5', 0)).rejects.toMatchObject({
+        code: ERROR_CODES.EVENT_NOT_STARTED,
+        status: HttpStatus.CONFLICT,
+      });
+      expect(adminTx.settleCalls).toHaveLength(0);
+    });
+
+    it('경기가 시작한 뒤에는 그대로 전송한다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        finalizableRow({ startsAt: new Date(NOW.getTime() - 1_000) }),
+      );
+
+      await service.settleEvent('5', 0);
+
+      expect(adminTx.settleCalls).toHaveLength(1);
     });
 
     it('선언되지 않은 선택지 번호는 422 EVENT_INVALID_OPTION 이다', async () => {
@@ -3057,7 +3438,23 @@ describe('BettingEventsService 확정·취소', () => {
     it('온체인 마감 전이어도 취소된다', async () => {
       const { service, adminTx, findUnique } = createService();
       findUnique.mockResolvedValue(
-        finalizableRow({ closesAt: new Date(NOW.getTime() + 3_600_000) }),
+        finalizableRow({
+          closesAt: new Date(NOW.getTime() + 3_600_000),
+          startsAt: new Date(NOW.getTime() + 5_400_000),
+        }),
+      );
+
+      await service.cancelEvent('5');
+
+      expect(adminTx.cancelCalls).toEqual([{ eventId: 42n }]);
+    });
+
+    // 확정을 막는 구간(S15P21A503-781)에서도 취소는 열려 있어야 한다. 우천 취소·연기는
+    // 바로 이 구간에 결정되는 일이라, 같이 막으면 그 상황에서 할 수 있는 일이 없어진다.
+    it('마감은 지났지만 경기 시작 전이어도 취소된다', async () => {
+      const { service, adminTx, findUnique } = createService();
+      findUnique.mockResolvedValue(
+        finalizableRow({ startsAt: new Date(NOW.getTime() + 1_800_000) }),
       );
 
       await service.cancelEvent('5');
@@ -3144,6 +3541,7 @@ describe('BettingEventsService 확정·취소 요청 기록', () => {
     return {
       chainEventId: '42',
       status: 'OPEN',
+      startsAt: new Date(NOW.getTime() - 30_000),
       closesAt: new Date(NOW.getTime() - 60_000),
       options: [{ optionIndex: 0 }, { optionIndex: 1 }],
       ...overrides,
@@ -3249,7 +3647,9 @@ describe('BettingEventsService.listEventsForAdmin', () => {
   });
 
   /** 목록 한 행. 기본은 마감이 지난 OPEN(= 화면상 CLOSED). */
-  function listRow(overrides: Partial<{ status: string }> = {}) {
+  function listRow(
+    overrides: Partial<{ status: string; startsAt: Date; closesAt: Date }> = {},
+  ) {
     return {
       id: 5n,
       chainEventId: '42',
@@ -3257,7 +3657,9 @@ describe('BettingEventsService.listEventsForAdmin', () => {
       description: null,
       category: 'KBO',
       status: 'OPEN',
-      startsAt: new Date(NOW.getTime() + 3_600_000),
+      // 마감도 경기 시작도 지난 상태가 기본이다 — 확정 가드가 둘 다 본다
+      // (S15P21A503-781). `settleable` 이 그 가드와 같은 조건을 쓴다.
+      startsAt: new Date(NOW.getTime() - 30_000),
       closesAt: new Date(NOW.getTime() - 60_000),
       minBet: 1000n,
       maxBet: 100000n,
@@ -3360,5 +3762,86 @@ describe('BettingEventsService.listEventsForAdmin', () => {
 
     expect(page.items[0]).not.toHaveProperty('pendingFinalization');
     expect(finalizationFindMany).not.toHaveBeenCalled();
+  });
+
+  // 「결과 확정」 버튼이 이 칸으로 열린다. `status` 로는 답이 안 나오는 구간이 있다
+  // (릴레이어가 화면 마감에 저장값을 먼저 CLOSED 로 바꾼다) — S15P21A503-806.
+  describe('결산 가능 판정 (settleable)', () => {
+    // 🔴 이 티켓의 회귀 테스트다. 저장값은 이미 CLOSED 인데 온체인 마감은 아직인 구간 —
+    // 예전에는 버튼이 떠 있고 누르면 409 EVENT_NOT_CLOSED 였다.
+    it('릴레이어가 미리 닫은 여유 구간은 CLOSED 이면서 settleable 이 false 다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        listRow({
+          status: 'CLOSED',
+          closesAt: new Date(NOW.getTime() + 15_000),
+        }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.status).toBe('CLOSED');
+      expect(page.items[0]?.settleable).toBe(false);
+    });
+
+    it('온체인 마감이 지났으면 저장값이 OPEN 이어도 true 다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([listRow()]); // 기본 픽스처가 마감 지난 OPEN 이다
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.settleable).toBe(true);
+    });
+
+    // 🔴 781 회귀. 마감이 지나도 경기 시작 전이면 버튼이 뜨면 안 된다 — 뜨는 순간 누르면
+    // 409 EVENT_NOT_STARTED 인 30분짜리 구간이 생긴다.
+    it('마감은 지났지만 경기 시작 전이면 false 다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([
+        listRow({ startsAt: new Date(NOW.getTime() + 1_800_000) }),
+      ]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.status).toBe('CLOSED');
+      expect(page.items[0]?.settleable).toBe(false);
+    });
+
+    it('온체인 마감이 지난 CLOSED 도 true 다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([listRow({ status: 'CLOSED' })]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+      expect(page.items[0]?.settleable).toBe(true);
+    });
+
+    it.each(['SETTLED', 'CANCELLED'])(
+      '%s 는 마감이 지났어도 false 다',
+      async (status) => {
+        const { service, findMany, count } = createService();
+        findMany.mockResolvedValue([listRow({ status })]);
+        count.mockResolvedValue(1);
+
+        const page = await service.listEventsForAdmin(ADMIN_VIEWER, {});
+
+        expect(page.items[0]?.settleable).toBe(false);
+      },
+    );
+
+    // 공개 목록이 여는 다음 동작은 베팅이지 확정이 아니다. 이 질문을 하지 않는다.
+    it('공개 목록에는 그 칸이 없다', async () => {
+      const { service, findMany, count } = createService();
+      findMany.mockResolvedValue([listRow()]);
+      count.mockResolvedValue(1);
+
+      const page = await service.listEvents(null, {});
+
+      expect(page.items[0]).not.toHaveProperty('settleable');
+    });
   });
 });

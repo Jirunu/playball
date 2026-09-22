@@ -75,7 +75,7 @@ export default function MyballCharacter({
   squashRef,
   dockRef,
   animated,
-  onEventDetail = false,
+  canAskFreely = false,
 }: {
   /** 착지 연출이 눌림을 걸 층. */
   squashRef: RefObject<HTMLElement | null>
@@ -84,15 +84,18 @@ export default function MyballCharacter({
   /** 꺼지면 시선·굴림이 멈춘다. 바운스는 CSS 가 맡는다. */
   animated: boolean
   /**
-   * 지금 화면이 경기 상세인가 (S15P21A503-680). **자유 질문이 되는 화면은 거기뿐**이라
-   * 그때만 헬멧과 불꽃을 얹는다.
+   * 지금 자유 질문이 되는 상태인가 (S15P21A503-680). 그때만 헬멧과 불꽃을 얹는다.
+   *
+   * 🔴 **`onEventDetail` 에서 이름이 바뀌었다** (S15P21A503-799). 경기 상세인데 붙은 경기가
+   * 없어 자유 질문이 안 되는 화면이 생겨서, **경로와 기능이 더는 같은 말이 아니다.** 판정은
+   * `ChatbotDock` 이 한다 — 동작은 그대로고 이름만 사실에 맞췄다.
    *
    * ⚠️ **다른 화면을 약화로 그리지 않는다.** 흐리게 하거나 꺼진 것처럼 보이면 고정 질문은
-   * 되는데 안 되는 것처럼 읽힌다. 상세 쪽을 더하는 방향으로만 가른다.
+   * 되는데 안 되는 것처럼 읽힌다. 되는 쪽을 더하는 방향으로만 가른다.
    *
    * 기본값이 `false` 인 것은 이 컴포넌트를 정지 화면(장식)으로도 쓰기 때문이다.
    */
-  onEventDetail?: boolean
+  canAskFreely?: boolean
 }) {
   const bodyRef = useRef<HTMLImageElement>(null)
   const eyesRef = useRef<HTMLSpanElement>(null)
@@ -131,7 +134,7 @@ export default function MyballCharacter({
             ))}
           </span>
           {/* 눈 뒤에 두지 않는다 — 헬멧은 공 앞에 있는 물건이다. */}
-          {onEventDetail ? (
+          {canAskFreely ? (
             <img alt="" className={HELMET} draggable={false} src="/chatbot/helmet-flames.png" />
           ) : null}
         </span>

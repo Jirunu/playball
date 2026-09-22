@@ -15,6 +15,15 @@ function format(value: bigint): string {
 }
 
 /**
+ * 한 번에 넣을 수 있는 최대 엔트리 수.
+ *
+ * 🔴 **서버의 `MAX_ENTRY_QUANTITY` 와 같은 값이어야 한다**
+ * (`be/src/modules/raffle-events/dto/create-raffle-entry.request.dto.ts`). 넘으면 400 이다 —
+ * 화면이 미리 막지 않으면 사용자는 차감 직전까지 갔다가 거절당한다 (S15P21A503-808).
+ */
+export const MAX_ENTRY_QUANTITY = 10_000
+
+/**
  * 서버가 준 한계값을 읽는다. 정수 문자열이 아니면 `null` 이다.
  *
  * try/catch 로는 모자라다 — `BigInt('')` 는 던지지 않고 `0n` 이고, `BigInt('0x10')` 은 `16n`
@@ -92,12 +101,19 @@ export function checkEntryQuantity(raw: string, limits: EntryLimits): EntryCheck
   }
 
   /*
-    엔트리 수는 요청 본문에서 `number` 다(`CreateRaffleEntryRequest.quantity`). 안전 정수를
-    넘는 값을 `Number()` 로 바꾸면 조용히 다른 수가 되므로, 그 전에 막는다. 잔액 검사에
-    걸릴 값이지만 **형식 오류를 잔액 부족으로 말하지 않으려고** 여기서 가른다.
+    서버가 정한 상한을 화면에서도 본다. 전에는 안전 정수(`Number.MAX_SAFE_INTEGER`)만
+    봤는데, 그 사이 구간이 전부 **서버 400** 이었다 — 잔액이 넉넉하면 화면을 통과해 요청이
+    나갔다. 1만은 안전 정수 훨씬 아래라 `Number()` 변환 걱정도 함께 사라진다.
+
+    잔액 검사보다 **먼저** 본다. **형식 오류를 잔액 부족으로 말하지 않으려는** 것이고,
+    문구가 상한을 밝혀야 사용자가 얼마로 줄일지 안다.
   */
-  if (quantity > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return { kind: 'INVALID', code: 'TOO_LARGE', reason: '한 번에 넣을 수 있는 수를 넘었어요.' }
+  if (quantity > BigInt(MAX_ENTRY_QUANTITY)) {
+    return {
+      kind: 'INVALID',
+      code: 'TOO_LARGE',
+      reason: `한 번에 ${format(BigInt(MAX_ENTRY_QUANTITY))}장까지 넣을 수 있어요.`,
+    }
   }
 
   /*

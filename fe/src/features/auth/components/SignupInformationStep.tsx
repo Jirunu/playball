@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { authAdapter } from '@/features/auth/adapters/authAdapter'
+import {
+  COMMON_EMAIL_DOMAINS,
+  joinEmail,
+  splitEmail,
+} from '@/features/auth/components/signupInformationFields'
 import type {
   SignupInformationDraft,
   SignupInformationField,
@@ -51,13 +56,13 @@ function getAvailabilityMessage(field: AvailabilityField, status: AvailabilitySt
     case 'unchecked':
       return `${label} 중복 확인이 필요해요.`
     case 'checking':
-      return `${label} 사용 가능 여부를 확인하고 있습니다.`
+      return `${label} 사용 가능 여부를 확인하고 있어요.`
     case 'available':
       return `${label}, 사용할 수 있어요.`
     case 'unavailable':
       return `${label}, 이미 사용 중이에요.`
     case 'error':
-      return `${label} 중복 확인에 실패했습니다. 다시 시도해 주세요.`
+      return `${label} 중복 확인에 실패했어요. 다시 시도해 주세요.`
   }
 }
 
@@ -65,9 +70,115 @@ function getAvailabilitySubmitError(field: AvailabilityField, status: Availabili
   if (status === 'checking') return `${AVAILABILITY_LABELS[field]} 중복 확인이 진행 중이에요.`
   if (status === 'unavailable') return `${AVAILABILITY_LABELS[field]}, 이미 사용 중이에요.`
   if (status === 'error') {
-    return `${AVAILABILITY_LABELS[field]} 중복 확인에 실패했습니다. 다시 확인해 주세요.`
+    return `${AVAILABILITY_LABELS[field]} 중복 확인에 실패했어요. 다시 확인해 주세요.`
   }
   return `${AVAILABILITY_LABELS[field]} 중복 확인을 완료해 주세요.`
+}
+
+/*
+  이메일 칸의 테두리·포커스 링. 다른 두 분기(`<input>`·`<select>`)가 쓰는 문자열과 같은
+  값이다. 여기서 상수로 뽑은 것은 **이 분기 하나가 같은 문자열을 세 번 더 쓰기** 때문이고,
+  기존 두 분기는 건드리지 않았다 (S15P21A503-807).
+*/
+const EMAIL_CONTROL =
+  'rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 aria-invalid:border-failed'
+
+type EmailControlProps = {
+  describedBy: string
+  field: SignupInformationField
+  inputId: string
+  invalid: boolean
+  onChange: (value: string) => void
+  value: string
+}
+
+/**
+ * 앞부분과 도메인을 나눠 받는 이메일 칸 (S15P21A503-807).
+ *
+ * ```
+ * [ 앞부분 ]  @  [ 도메인 ]   [ 자주 쓰는 도메인 ▾ ]
+ * ```
+ *
+ * 🔴 **폼 상태는 지금도 `email` 문자열 하나다.** 쪼개고 합치는 것은 이 컴포넌트 안에서만
+ * 한다 — `SignupInformationDraft` 를 둘로 늘리면 `SignupFlow`·`SignupSubmitStep`·전송
+ * 경로가 전부 딸려 온다.
+ *
+ * **고르는 칸은 상태가 아니라 파생값이다.** 지금 도메인이 목록에 있으면 그것을 가리키고,
+ * 없으면 자리표시 항목에 머문다. "직접 입력 모드" 같은 것을 두지 않았기 때문에 도메인 칸이
+ * 타이핑 중에 사라지거나 나타나지 않는다 — 고르는 칸은 도메인 칸을 **채워 주는 도구**다.
+ *
+ * ⚠️ 두 칸을 합쳐 100자를 넘길 수 있다. 각 칸의 `maxLength` 는 한 칸 기준이라 합계를
+ * 막지 못하고, 그 경우는 검증 문구가 잡는다.
+ */
+function EmailControl({ describedBy, field, inputId, invalid, onChange, value }: EmailControlProps) {
+  const { localPart, domain } = splitEmail(value)
+  const preset = COMMON_EMAIL_DOMAINS.find((candidate) => candidate === domain) ?? ''
+
+  /*
+    앞부분 칸에 `@` 가 들어오면 거기서 갈라 두 칸에 나눠 넣는다.
+
+    🔴 **칸을 쪼개면 브라우저 이메일 자동완성이 앞칸에 주소를 통째로 넣는다.** 붙여넣기도
+    같다. 이 처리가 없으면 자동완성이 곧바로 형식 오류가 된다.
+  */
+  const handleLocalPartChange = (next: string) => {
+    if (!next.includes('@')) {
+      onChange(joinEmail(next, domain))
+      return
+    }
+    const split = splitEmail(next)
+    onChange(joinEmail(split.localPart, split.domain))
+  }
+
+  return (
+    <div className={`${field.width ?? ''} flex w-full items-center gap-2`}>
+      <input
+        aria-describedby={describedBy}
+        aria-invalid={invalid ? true : undefined}
+        autoComplete={field.autoComplete}
+        className={`${EMAIL_CONTROL} w-full min-w-0`}
+        id={inputId}
+        maxLength={field.maxLength}
+        name={field.key}
+        onChange={(event) => handleLocalPartChange(event.currentTarget.value)}
+        placeholder={field.placeholder}
+        type={field.type}
+        value={localPart}
+      />
+      <span aria-hidden="true">@</span>
+      <input
+        aria-invalid={invalid ? true : undefined}
+        aria-label="이메일 도메인"
+        autoComplete="off"
+        className={`${EMAIL_CONTROL} w-full min-w-0`}
+        maxLength={field.maxLength}
+        onChange={(event) => onChange(joinEmail(localPart, event.currentTarget.value))}
+        placeholder="email.com"
+        type="text"
+        value={domain}
+      />
+      {/*
+        고르는 칸에는 `aria-invalid` 를 붙이지 않는다. 값이 늘 목록 안이라 이 칸 자체가
+        틀릴 수 없고, 틀린 것은 옆의 도메인 칸이다. 세 칸이 한 줄이라 칸마다 보이는
+        `<label>` 을 세우면 줄이 무너지므로 `aria-label` 로 이름을 준다.
+      */}
+      <select
+        aria-label="자주 쓰는 도메인 고르기"
+        className={EMAIL_CONTROL}
+        onChange={(event) => onChange(joinEmail(localPart, event.currentTarget.value))}
+        value={preset}
+      >
+        {/* 고른 뒤 되돌아올 자리가 아니다 — 비우려면 도메인 칸을 지운다. */}
+        <option disabled value="">
+          도메인 고르기
+        </option>
+        {COMMON_EMAIL_DOMAINS.map((candidate) => (
+          <option key={candidate} value={candidate}>
+            {candidate}
+          </option>
+        ))}
+      </select>
+    </div>
+  )
 }
 
 type SignupInformationStepProps = {
@@ -256,7 +367,16 @@ export default function SignupInformationStep({
                 테두리·포커스 링은 입력창과 같은 값을 쓴다. 두 칸이 다르게 보이면 같은
                 폼 안에서 어느 쪽이 입력인지 매번 다시 판단하게 된다.
               */}
-              {field.control === 'select' && field.options ? (
+              {field.control === 'email' ? (
+                <EmailControl
+                  describedBy={describedBy}
+                  field={field}
+                  inputId={inputId}
+                  invalid={Boolean(error)}
+                  onChange={(next) => handleChange(field.key, next)}
+                  value={values[field.key]}
+                />
+              ) : field.control === 'select' && field.options ? (
                 <select
                   aria-describedby={describedBy}
                   className={`${field.width ?? ''} w-full rounded-md border border-n-400 bg-n-0 px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2`}

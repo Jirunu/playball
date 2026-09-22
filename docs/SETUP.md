@@ -257,8 +257,13 @@ pnpm --filter contracts test
    $env:CHAIN_E2E_MARKET_ADDRESS="<배포된 마켓 주소>"
    $env:CHAIN_E2E_POINT_TOKEN_ADDRESS="<배포된 토큰 주소>"
    $env:CHAIN_E2E_ADMIN_PRIVATE_KEY="0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+   $env:CHAIN_E2E_RELAYER_PRIVATE_KEY="<chain:node 출력의 Account #1 Private Key>"
    pnpm --filter be exec jest --config ./test/jest-e2e.json test/rpc-chain
    ```
+
+   > ⚠️ **다섯 개를 다 채워야 합니다.** 하나라도 비면 스펙이 조용히 `describe.skip` 이 되고,
+   > 실행 끝에 `🔴 CHAIN_E2E 미설정` 배너가 빠진 변수를 알려줍니다.
+   > 스킵을 실패로 승격시키려면 `$env:CHAIN_E2E_REQUIRED="1"` 를 함께 주세요.
 
 ---
 

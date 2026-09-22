@@ -13,9 +13,21 @@ export const MYBALL_NAME = '마이볼'
  * 🔴 **의미는 전부 문구가 준다.** 캐릭터 모습만으로는 *"불이 켜졌다 = 자유 질문이 된다"* 를
  * 유추할 사람이 없다. 캐릭터는 눈길을 끌고, 뜻은 이 파일이 맡는다.
  *
- * 고르는 일은 화면을 이미 아는 `ChatbotDock` 이 한다 (`useMatch(ROUTE_PATHS.eventDetail)`).
+ * 고르는 일은 `ChatbotDock` 이 한다.
+ *
+ * 🔴 **`onEventDetail` 이라는 이름을 버렸다** (S15P21A503-799). 경기 상세인데 자유 질문이 안
+ * 되는 화면이 생겨서(관리자가 손으로 만든 이벤트 — 붙은 경기가 없다) **경로와 기능이 더는
+ * 같은 말이 아니다.** 갈래를 셋으로 나눈 것은 그 화면에 줄 인사말이 나머지 둘과 다르기
+ * 때문이고, 말풍선·낭독기 이름은 `'fixed'` 와 같은 값을 쓴다 — 둘 다 경기를 가리키지 않아
+ * 그대로 성립한다.
  */
-type Screen = { onEventDetail: boolean }
+export type ChatbotMode =
+  /** 경기 상세 · 경기가 붙어 있다. 자유 입력이 열린다. */
+  | 'free'
+  /** 경기 상세인데 붙은 경기가 없다 — 고정 질문만. */
+  | 'noGame'
+  /** 그 밖의 모든 화면 — 고정 질문만. */
+  | 'fixed'
 
 /**
  * 창을 열면 먼저 있는 인사.
@@ -24,9 +36,21 @@ type Screen = { onEventDetail: boolean }
  * 제목을 얻을 경로가 없다. 이름 대신 `이 경기` 로 가리킨다 — 창을 연 사람은 그 경기 화면을
  * 보고 있으므로 무엇을 가리키는지 안다.
  */
-export function greetingFor({ onEventDetail }: Screen): string {
-  if (onEventDetail) {
+export function greetingFor(mode: ChatbotMode): string {
+  if (mode === 'free') {
     return `안녕하세요! ${MYBALL_NAME}이에요.\n이 경기에 대해 뭐든 물어보세요!`
+  }
+
+  /*
+    🔴 **`경기 정보` 는 화면에 실제로 쓰인 말이다** (S15P21A503-799). 이 이벤트에서 안
+    그려지는 패널의 제목이 그것이다(`PregameBriefPanel`). *"연결된 경기가 없다"* 는 내부
+    용어라 쓰지 않는다 — 사용자는 이벤트와 경기가 다른 것인 줄 모른다.
+
+    ⚠️ **뭘 할 수 있는지는 덧붙이지 않는다.** 바로 아래에 질문 칩이 있어, 한 줄이 더 붙으면
+    같은 말을 두 번 하는 셈이다.
+  */
+  if (mode === 'noGame') {
+    return `안녕하세요! ${MYBALL_NAME}이에요.\n이 이벤트는 경기 정보가 없어요.`
   }
 
   return `안녕하세요! ${MYBALL_NAME}이에요.\n경기 기록은 경기 상세에서 물어볼 수 있어요.`
@@ -61,8 +85,8 @@ export function greetingFor({ onEventDetail }: Screen): string {
  * > 결정). 한 번 열어 본 뒤로는 말풍선이 다시 뜨지 않아, 개발 중에 "5초마다 안 나온다" 로
  * > 보였다.
  */
-export function teaserTextFor({ onEventDetail }: Screen): string {
-  return onEventDetail ? '이 경기, 저에게 물어보세요!' : '저에게 뭐든 물어보세요!'
+export function teaserTextFor(mode: ChatbotMode): string {
+  return mode === 'free' ? '이 경기, 저에게 물어보세요!' : '저에게 뭐든 물어보세요!'
 }
 
 /**
@@ -82,11 +106,24 @@ export const TEASER_HOVER_TEXT = '저를 눌러보세요!'
  * 이 문자열 하나뿐이다 — `prefers-reduced-motion` 으로 연출이 빠져도 의미가 남는 것과 같은
  * 이유다.
  */
-export function askLabelFor({ onEventDetail }: Screen): string {
-  return onEventDetail
+export function askLabelFor(mode: ChatbotMode): string {
+  return mode === 'free'
     ? `이 경기에 대해 ${MYBALL_NAME}에게 물어보기`
     : `${MYBALL_NAME}에게 물어보기`
 }
+
+/* ── 접어두기 (S15P21A503-801) ── */
+
+/**
+ * 캐릭터를 화면 오른쪽 끝으로 접어 두는 버튼의 낭독기 이름.
+ *
+ * 🔴 **표시는 `>` 하나지만 이름은 글자로 준다.** 꺾쇠는 낭독기에 아무 뜻이 아니다 —
+ * 사전 정보의 `PanelSection` 이 같은 이유로 꺾쇠를 `aria-hidden` 으로 지우고 이름을 따로 단다.
+ */
+export const FOLD_LABEL = `${MYBALL_NAME} 접어두기`
+
+/** 접힌 손잡이를 눌렀을 때 하는 일. 접기와 펴기는 서로 다른 버튼이라 이름도 따로 둔다. */
+export const UNFOLD_LABEL = `${MYBALL_NAME} 다시 꺼내기`
 
 /** 처음 뜨기까지. 화면에 들어오자마자 말을 걸면 읽던 것을 방해한다. */
 export const TEASER_FIRST_DELAY_MS = 2600
@@ -94,13 +131,49 @@ export const TEASER_FIRST_DELAY_MS = 2600
 export const TEASER_VISIBLE_MS = 5000
 export const TEASER_HIDDEN_MS = 5000
 
+/* ── 놀이 모드 문구 (S15P21A503-741) ───────────────────────────────────────────
+   비로그인 랜딩에서 공이 굴러다니고 던져지는 동안만 쓴다. 그 화면에서는 공이 챗봇
+   진입점이 아니라 장난감이라, "물어보세요" 가 성립하지 않는다.
+
+   🔴 **로그인 상태와 랜딩 밖에서는 위의 기존 문구를 그대로 쓴다.** 거기서는 여전히
+   눌러서 대화창이 열리므로 안내가 사실이다.
+*/
+
+/** 놀이 모드 주기. 기존 5초보다 짧다 — 장난감은 말을 자주 건다. */
+export const PLAY_TEASER_VISIBLE_MS = 3000
+export const PLAY_TEASER_HIDDEN_MS = 3000
+
+/** 던진 뒤 반응 문구가 머무는 시간. 이 뒤로는 평소 주기로 돌아간다. */
+export const PLAY_REACTION_MS = 2500
+
+/** 가만히 있을 때. 무엇을 할 수 있는지 알려 주는 것부터 시작한다. */
+export const PLAY_IDLE_TEXTS = [
+  '저를 잡아서 던져보세요!',
+  '같이 놀까요?',
+  '심심해요…',
+  '여기 굴러가는 중이에요',
+] as const
+
+/**
+ * 던진 직후. **한 번 띄우고 평소 주기로 돌아간다.**
+ *
+ * 순서대로 돌린다 — 무작위로 고르면 같은 문구가 연달아 나올 수 있고, 두 번 던졌는데
+ * 같은 말이 나오면 반응이 아니라 고정 문구로 읽힌다.
+ */
+export const PLAY_THROW_TEXTS = [
+  '홈런~!',
+  '와, 멀리 간다!',
+  '잡을 테면 잡아봐요~',
+  '어지러워요…',
+] as const
+
 /** 비로그인이 캐릭터를 눌렀을 때. 대화창을 열지 않고 이 안내를 띄운다. */
 export const LOGIN_REQUIRED_TITLE = '로그인하면 물어볼 수 있어요'
 export const LOGIN_REQUIRED_BODY =
   '경기 일정, 팀 순위, 선발투수 같은 정보를 알려드려요. 로그인하고 마이볼에게 물어보세요.'
 
 /** 질의 실패. 502 `AI_UNAVAILABLE` 은 재시도 가능이라 버튼과 함께 쓴다. */
-export const ASK_FAILED_FALLBACK = '답변을 받지 못했습니다. 잠시 후 다시 시도해 주세요.'
+export const ASK_FAILED_FALLBACK = '답변을 받지 못했어요. 잠시 후 다시 시도해 주세요.'
 
 /* ── 고정 질문 패널 (S15P21A503-681) ── */
 
@@ -110,10 +183,10 @@ export const ASK_FAILED_FALLBACK = '답변을 받지 못했습니다. 잠시 후
  */
 
 /** 목록 조회 실패. `ApiError` 가 아닌 것을 잡았을 때만 쓰인다. */
-export const QUESTIONS_FAILED_FALLBACK = '질문을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'
+export const QUESTIONS_FAILED_FALLBACK = '질문을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'
 
 /** 고정 질문 답변 실패. AI 가 아니라 BE 조회라 문구를 따로 둔다. */
-export const ANSWER_FAILED_FALLBACK = '답변을 받지 못했습니다. 잠시 후 다시 시도해 주세요.'
+export const ANSWER_FAILED_FALLBACK = '답변을 받지 못했어요. 잠시 후 다시 시도해 주세요.'
 
 /**
  * 서버가 질문을 **하나도 주지 않았을 때**.

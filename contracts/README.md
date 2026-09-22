@@ -115,7 +115,7 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
 - **`abi/PlayerCard.json` 과 배포 스크립트가 들어왔습니다** (`-703`). 로컬(31337)에는
   `PointToken`·`PredictionMarket` 과 함께 배포되고, `test/PlayerCard.ts` 도 이제
   커밋된 ABI 를 대조합니다. **남은 것은 `-704` Amoy 재배포뿐입니다** —
-  `deployments/80002.json` 에는 아직 `PlayerCard` 가 없습니다.
+  Amoy 배포 기록에는 아직 `PlayerCard` 가 없습니다.
 - **`tokenURI` 는 `data:application/json;base64,…` 를 조립해 돌려줍니다.** 메타데이터 JSON 은
   IPFS 에 없습니다(ADR-0014) — 컨트랙트가 이미지 CID 만 저장하고 JSON 은 조회 시점에
   만듭니다. 온체인 값은 `ipfs://<cid>` 뿐이고 **게이트웨이 주소를 넣지 않습니다.**
@@ -126,8 +126,8 @@ pnpm --filter contracts clean       # artifacts/ cache/ 정리
   > **mediatype 을 생략했을 때**의 이야기라 여기엔 해당되지 않습니다.
 - **관리자가 없습니다.** 생성자 인자는 릴레이어 주소 하나뿐이고, 권한을 바꾸는 함수도
   토큰을 태우는 함수도 없습니다.
-- **저장소에서 유일하게 OpenZeppelin 을 쓰는 컨트랙트입니다** (`5.6.1` 고정). 기존 둘의
-  이관은 `-713` 입니다. 그때까지 두 스타일이 공존합니다.
+- **OpenZeppelin 을 저장소에 처음 들여온 컨트랙트입니다** (`5.6.1` 고정). `-713` 이
+  `PointToken`(ERC20)·`PredictionMarket`(EIP-712·ECDSA)까지 이관해, 지금은 **셋 다 OZ** 입니다.
 
 > ⚠️ **`hardhat.config.ts` 의 `evmVersion` 이 `cancun` 입니다.** OZ 5.6.1 이 `mcopy`
 > (Cancun 명령)를 쓰기 때문입니다. 그 결과 `PointToken`·`PredictionMarket` 도 같은
@@ -331,40 +331,61 @@ rpc 어댑터로 전환한 뒤 두 컨트랙트에서 무엇을 검증할 수 �
 
 ### 준비 — `contracts/.env`
 
-`.env.example` 을 복사해 셋을 채웁니다. 값마다 주의사항이 그 파일에 적혀 있으니 **먼저 읽으세요.**
+`.env.example` 을 복사해 채웁니다. 값마다 주의사항이 그 파일에 적혀 있으니 **먼저 읽으세요.**
 
 ```dotenv
 AMOY_RPC_URL=https://polygon-amoy-bor-rpc.publicnode.com  # -366 배포가 통과한 호스트
-AMOY_PRIVATE_KEY=          # 관리자(= 민터). 0x 없이 64자리
-AMOY_RELAYER_PRIVATE_KEY=  # 릴레이어. 0x 없이 64자리
+
+AMOY_DEV_PRIVATE_KEY=           # dev  관리자(= 민터). 0x 없이 64자리
+AMOY_DEV_RELAYER_PRIVATE_KEY=   # dev  릴레이어
+AMOY_PROD_PRIVATE_KEY=          # prod 관리자(= 민터)
+AMOY_PROD_RELAYER_PRIVATE_KEY=  # prod 릴레이어
 ```
 
-- 🔴 **두 키는 서로 다른 계정이어야 합니다.** 백엔드 `env.schema.ts` 가 그것을 검증하므로,
+> 🔴 **키가 넷인 것은 dev·prod 가 같은 Amoy 체인에 서로 다른 컨트랙트를 올리기 때문입니다**
+> ([S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704)).
+> 어느 쌍을 쓸지는 `DEPLOY_ENV` 가 고르고, 배포하려는 환경의 두 줄만 채우면 됩니다.
+
+- 🔴 **한 쌍 안의 두 키는 서로 다른 계정이어야 합니다.** 백엔드 `env.schema.ts` 가 그것을 검증하므로,
   같은 계정으로 배포하면 그 주소를 `be/.env` 에 넣는 순간 부팅이 실패합니다.
   근본 이유는 논스 경합입니다 — `AdminTxPort` 와 `RelayerTxPort` 가 서로를 모른 채
   트랜잭션을 보내므로 같은 계정이면 한쪽이 `NONCE_CONFLICT` 로 떨어집니다.
 - ⚠️ **테스트넷 전용 지갑을 새로 만드세요.** 이 키가 곧 배포된 컨트랙트의
   admin · minter · relayer 권한입니다.
-- **두 계정 모두** 가스(POL)가 필요합니다. 릴레이어가 사용자 베팅을 대납하므로 오히려 더 씁니다.
+- 🔴 **환경 사이에서도 겹치면 안 됩니다.** 두 백엔드가 같은 키를 쓰면 같은 논스 경합이
+  생기는데, `env.schema.ts` 는 **한 프로세스 안의 두 키만** 비교하므로 이 어긋남은
+  부팅에서 걸리지 않습니다. 지금까지 dev 가 `CHAIN_ADAPTER=mock` 으로 묶여 있던 이유가
+  이것입니다 (`infra/CI-CD.md` §11).
+- **네 계정 모두** 가스(POL)가 필요합니다. 릴레이어가 사용자 베팅을 대납하므로 오히려 더 씁니다.
   faucet 목록과 실측 가스량은 `.env.example` 에 있습니다.
 
-### 배포
+### 배포 — 환경마다 한 번씩, 모두 두 번
 
 ```powershell
-pnpm chain:deploy:amoy
+$env:DEPLOY_ENV='dev';  pnpm chain:deploy:amoy
+$env:DEPLOY_ENV='prod'; pnpm chain:deploy:amoy
 ```
+
+🔴 **`DEPLOY_ENV` 없이는 실행되지 않습니다.** 한 번의 실행은 한 환경만 올립니다.
+그 값이 ① 어느 키 쌍으로 배포할지와 ② 어느 파일에 기록할지를 함께 정합니다.
 
 로컬과 달리 노드를 띄울 필요가 없습니다. 스크립트는 `--network amoy` 가 아니면 거부합니다.
 `PointToken` → `PredictionMarket` → `setMarket` → `PlayerCard` 순서로 올린 뒤 **여섯 값**
 (`market`·`minter`·`token`·`admin`·`relayer`·`PlayerCard.relayer`)을 **실제로 읽어**
 기대값과 비교하고, 하나라도 다르면 배포를 실패시킵니다.
 
-결과는 `deployments/80002.json` 에 기록됩니다. **이 파일도 커밋합니다.**
+결과는 `deployments/80002.dev.json` · `deployments/80002.prod.json` 에 **따로** 기록됩니다.
+**두 파일 모두 커밋합니다.**
 
+> 🔴 **기록을 나눈 이유.** 파일명이 chainId 하나로 정해지면 dev·prod 가 둘 다 80002 라
+> 두 번째 배포가 첫 번째 기록을 말없이 덮어씁니다. 덮어쓴 뒤에는 **어느 주소가 어느 환경
+> 것인지 파일만 봐서 복구할 수 없습니다.**
+>
 > ⚠️ **아직 실행하지 않았습니다.** `-703` 은 스크립트만 넣었고, Amoy 배포 실행은
-> [S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704) 입니다
-> (`-606` 결정과 `-713` OZ 이관에 막혀 있습니다). 그래서 지금 `deployments/80002.json` 에는
-> `PlayerCard` 가 없습니다.
+> [S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704) 입니다.
+> 선행 조건(`-606` 결정 → [ADR-0018](../docs/adr/0018-redeploy-full-reset.md), `-713` OZ
+> 이관)은 모두 끝났고 **실행만 남았습니다.** 그래서 지금 배포 기록에는 `PlayerCard` 가
+> 없습니다.
 
 ### 백엔드 연결
 
@@ -376,11 +397,16 @@ CHAIN_RPC_URL=...                 # AMOY_RPC_URL 과 같은 값
 CHAIN_ID=80002
 CHAIN_POINT_TOKEN_ADDRESS=0x...
 CHAIN_MARKET_ADDRESS=0x...
+CHAIN_PLAYER_CARD_ADDRESS=0x...   # 백엔드가 아직 읽지 않습니다 (S15P21A503-756)
 INDEXER_START_BLOCK=...           # ← 로컬 안내에는 없는 값. 반드시 넣으세요
 CHAIN_ADMIN_PRIVATE_KEY=0x...     # 주소로 대조하세요 — 바꿔 넣으면 권한이 어긋납니다
 CHAIN_RELAYER_PRIVATE_KEY=0x...
 ```
 
+> 🔴 **넣는 파일은 `be/.env` 가 아니라 EC2 의 `/etc/pred-block/<환경>.env` 입니다.**
+> `dev` 배포분은 `dev.env` 에, `prod` 배포분은 `prod.env` 에 들어갑니다. 반대쪽 파일의
+> 주소를 베끼면 남의 환경 컨트랙트를 바라보는데, 주소 형식이 멀쩡해서 **부팅은 성공합니다.**
+>
 > 🔴 **`INDEXER_START_BLOCK` 을 빠뜨리면 인덱서가 블록 1 부터 훑습니다.** 약 78시간을
 > 헛돌다가 공개 RPC 에 차단당하는데, **에러도 로그도 나지 않습니다**
 > ([S15P21A503-368](https://ssafy.atlassian.net/browse/S15P21A503-368)).
@@ -412,14 +438,16 @@ CHAIN_RELAYER_PRIVATE_KEY=0x...
       "abi": [ /* … */ ]
     },
     "PredictionMarket": { /* … */ },
-    "PlayerCard": { /* … */ }      // -703 부터. 31337 에만 있고 80002 에는 아직 없다
+    "PlayerCard": { /* … */ }      // -703 부터. 31337 에만 있고 Amoy 에는 아직 없다
   }
 }
 ```
 
-> 파일명은 접속한 체인의 chainId 로 정해집니다. 로컬(31337)이면 `31337.json`,
-> Amoy(80002)면 `80002.json` 으로 따로 생기므로 서로를 덮어쓰지 않습니다.
-> **지금 커밋된 배포물은 이 둘입니다.**
+> 파일명은 접속한 체인의 chainId 로 정해집니다. 로컬(31337)이면 `31337.json` 입니다.
+> **Amoy 는 거기에 환경 이름이 하나 더 붙습니다** — `80002.dev.json` · `80002.prod.json`
+> ([S15P21A503-704](https://ssafy.atlassian.net/browse/S15P21A503-704)). dev·prod 가 같은
+> chainId 라 이름을 나누지 않으면 나중 배포가 앞선 기록을 덮어쓰기 때문입니다.
+> 환경이 하나뿐인 로컬에는 이 접미사가 붙지 않습니다.
 
 `hardhat node` 를 껐다 켜면 체인이 초기화되어 **주소는 같아도 배포는 사라집니다.**
 노드를 다시 띄웠다면 `pnpm chain:deploy:local` 을 다시 실행하세요.

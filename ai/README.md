@@ -54,7 +54,7 @@ koreanbaseball.com "기록·순위" 탭을 크롤링해 `dataset/`에 JSON으로
 | `/recap`(kbo-scraper) | 완료 — 단, 박스스코어 확정 사실만 근거로 씀. CLAUDE.md가 설계한 Naver 뉴스 스니펫 결합은 미구현 |
 | kbo-chatbot RAG | 완료 (35,000여 개 청크, 로컬 KURE-v1 임베딩, 저장소는 LanceDB에서 pgvector로 전환 — `ADR-0004`) |
 | 경기 일정/결과/박스스코어 | 완료 (`schedule_server.py`) |
-| 실시간 중계 | 데이터 소스(네이버 스포츠 API)는 동작 확인됨, `kbo-web-prototype`에 프로토타입으로만 있음 — FE/BE(`fe/`, `be/`) 정식 이식은 아직 안 됨, 절차는 [`kbo-web-prototype/INTEGRATION.md`](./kbo-web-prototype/INTEGRATION.md) |
+| 실시간 중계 | **이식 완료** — BE 가 네이버 스포츠에서 직접 받아 정규화하고(`be/src/clients/kbo/`, `GET /api/v1/betting-events/{id}/relay`) FE 가 3초 폴링으로 그린다(`fe/src/features/game-info/`). `kbo-web-prototype` 의 프로토타입이 원본이고 절차는 [`kbo-web-prototype/INTEGRATION.md`](./kbo-web-prototype/INTEGRATION.md) 에 남아 있다. **AI 서버는 이 경로에 관여하지 않는다** |
 
 ## 필요한 정보 / 아직 안 정해진 것
 

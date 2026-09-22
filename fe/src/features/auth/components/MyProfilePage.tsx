@@ -9,10 +9,16 @@ import { authAdapter } from '@/features/auth/adapters/authAdapter'
 import ConnectedWalletCard from '@/features/auth/components/ConnectedWalletCard'
 import ProfileFieldRow, { ReadOnlyRow } from '@/features/auth/components/ProfileFieldRow'
 import {
+  EMAIL_MAX_LENGTH,
   formatPhoneNumber,
   NICKNAME_MAX_LENGTH,
   toSupportedTeam,
 } from '@/features/auth/components/signupInformationFields'
+import {
+  validateEmail,
+  validateNickname,
+  validatePhone,
+} from '@/features/auth/components/signupInformationValidation'
 import WalletAddressReveal from '@/features/auth/components/WalletAddressReveal'
 import { useCurrentUserId } from '@/features/auth/hooks/useCurrentUserId'
 import { formatBalance } from '@/features/auth/lib/formatBalance'
@@ -121,7 +127,7 @@ export default function MyProfilePage() {
       setProfile(updated)
       setEditingField(null)
     } catch (cause: unknown) {
-      setSaveError(toErrorView(cause, '저장하지 못했습니다.').message)
+      setSaveError(toErrorView(cause, '저장하지 못했어요.').message)
     } finally {
       setIsSaving(false)
     }
@@ -139,7 +145,7 @@ export default function MyProfilePage() {
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(toErrorView(cause, '잔액을 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '잔액을 불러오지 못했어요.'))
       })
 
     void authAdapter
@@ -150,7 +156,7 @@ export default function MyProfilePage() {
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return
-        setError(toErrorView(cause, '내 정보를 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '내 정보를 불러오지 못했어요.'))
       })
 
     return () => controller.abort()
@@ -164,10 +170,6 @@ export default function MyProfilePage() {
         </h1>
         <div className="rounded-lg border border-failed bg-failed-bg p-6" role="alert">
           <p className="text-body-sm break-words text-failed">{error.message}</p>
-          {/* 서버가 낸 오류에만 붙는다 (S15P21A503-250). */}
-          {error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm break-all text-failed">오류 번호: {error.requestId}</p>
-          )}
           <button
             className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed hover:bg-n-50"
             onClick={() => {
@@ -227,15 +229,13 @@ export default function MyProfilePage() {
         */}
         <ConnectedWalletCard
           boundAddress={profile.walletAddress}
-          note="충전한 코인은 이 지갑에서 나가고, 인출한 코인은 이 지갑으로 들어옵니다."
+          note="충전한 코인은 이 지갑에서 나가고, 인출한 코인은 이 지갑으로 들어와요."
         />
       </div>
 
       <div className={CARD}>
         <h2 className="text-h4">내역</h2>
-        <p className="mt-1 text-body-sm text-n-400">
-          충전·인출 기록을 조건으로 찾아볼 수 있습니다.
-        </p>
+        <p className="mt-1 text-body-sm text-n-400">충전·인출 기록을 조건으로 찾아볼 수 있어요.</p>
         <div className="mt-4">
           {/*
             확정이 뒤늦게 오는 흐름(충전 민팅·인출 소각)에서 표는 스스로 다시 읽는데,
@@ -267,10 +267,20 @@ export default function MyProfilePage() {
             onCancel={closeEditing}
             onEdit={() => openEditing('nickname')}
             onSave={(next) => void save({ nickname: next ?? '' })}
+            // 가입과 같은 함수다 (S15P21A503-820) — 길이와 금칙어를 함께 본다.
+            validate={validateNickname}
             value={profile.nickname}
           />
-          {/* 권한은 서버가 정한다. 수정 경로에 그 필드가 없고, 보내면 400 이다. */}
-          <ReadOnlyRow label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</ReadOnlyRow>
+          {/*
+            권한은 서버가 정한다. 수정 경로에 그 필드가 없고, 보내면 400 이다.
+
+            🔴 **관리자에게만 보인다** (S15P21A503-815). 일반 회원에게 `일반 회원` 이라고
+            알려주는 것은 정보가 아니다 — 고를 수도, 바꿀 수도 없는 값이라 읽고 할 일이 없다.
+            관리자에게는 자기가 관리자라는 사실이 화면 권한과 이어지므로 남긴다.
+          */}
+          {profile.role === 'ADMIN' ? (
+            <ReadOnlyRow label="권한">{ROLE_LABELS[profile.role] ?? profile.role}</ReadOnlyRow>
+          ) : null}
           <ProfileFieldRow
             control="select"
             error={editingField === 'supportedTeam' ? saveError : null}
@@ -293,11 +303,17 @@ export default function MyProfilePage() {
             isLocked={editingField !== null}
             isSaving={isSaving}
             label="이메일"
-            maxLength={100}
+            maxLength={EMAIL_MAX_LENGTH}
             onCancel={closeEditing}
             onEdit={() => openEditing('email')}
             onSave={(next) => void save({ email: next ?? '' })}
             type="email"
+            /*
+              🔴 **여기에 오래 "형식 검증은 여기 없다" 고 적혀 있었다** (S15P21A503-730 §4-2).
+              2026-09-21 에 뒤집었다 — 오타 도메인(`a@x.comcom`)이 가입은 막히는데 내 정보로는
+              들어갔고, 그 사실을 저장을 눌러야 알 수 있었다 (S15P21A503-820).
+            */
+            validate={validateEmail}
             value={profile.email}
           />
           <ProfileFieldRow
@@ -313,6 +329,12 @@ export default function MyProfilePage() {
             onEdit={() => openEditing('phone')}
             onSave={(next) => void save({ phone: next ?? '' })}
             type="tel"
+            /*
+              자동 하이픈이 모양을 맞춰 주므로 이 검사가 실제로 잡는 것은 **자릿수가 덜
+              채워진 값**이다 (`0101234`). BE 는 `@Length(1, 20)` 로 형식을 안 보므로
+              이것은 화면 단독 규칙이다 (S15P21A503-820).
+            */
+            validate={validatePhone}
             value={profile.phone}
           />
         </dl>
@@ -420,7 +442,7 @@ function PlayBallWallet({ balance, profile }: { balance: MyBalance; profile: MyP
             <p className="mt-3 flex gap-1 text-body-sm text-n-400">
               <span aria-hidden="true">*</span>
               <span className="break-words">
-                인출 가능 포인트를 뺀 나머지는 블록체인 반영을 기다리고 있습니다.
+                인출 가능 포인트를 뺀 나머지는 블록체인 반영을 기다리고 있어요.
               </span>
             </p>
           ) : null}

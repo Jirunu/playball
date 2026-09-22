@@ -41,6 +41,7 @@
 | 1.0 충전 | `POST /point-transactions/charges` |
 | 1.2 목록 | `GET /betting-events` |
 | 1.3 상세 | `GET /betting-events/{id}` |
+| 1.3 경기 연결 여부 | `GET /betting-events/{id}/ai-availability` |
 | 1.3 사전 정보 ‡ | `GET /betting-events/{id}/pregame-brief` |
 | 1.3 질의응답 ‡ | `POST /betting-events/{id}/ai-questions` |
 | 1.3 실시간 중계 ‡ | `GET /betting-events/{id}/relay` |
@@ -56,6 +57,22 @@
 | 2.5 결과 | `GET /raffle-events/{id}/result` |
 | 3.1 내 정보 † | `GET /users/{userId}`, `GET /users/{userId}/point-transactions`, `GET /users/{userId}/claims`, `GET /users/{userId}/entries` |
 | 3.1 내 정보 수정 | `PATCH /users/{userId}` |
+| 3.2 랭킹 ¶ | `GET /rankings` · `GET /rankings/streaks` · `GET /rankings/teams` |
+
+> ¶ **3.2 랭킹도 정본에 없던 기능이다** (S15P21A503-795). 세 경로 모두 **비로그인 200** 이고
+> 토큰이 실려 오면 개인 칸(`me` · `myTeam`)이 채워진다 — 목록·상세와 같은 `@OptionalAuth()`
+> 배선이다.
+>
+> **경로가 셋으로 갈린 이유**는 파라미터가 아니라 **행의 의미**가 다르기 때문이다.
+>
+> | 경로 | 한 줄이 뜻하는 것 | 갖지 않는 것 |
+> |---|---|---|
+> | `/rankings` | 사람 (지표 3종 × 기간 3종) | — |
+> | `/rankings/streaks` | 사람, 단 **기간이 없다** — "현재 연속" 은 자르는 순간 뜻이 사라진다 | `period` |
+> | `/rankings/teams` | **구단** | `page` · `size` (구단이 10개뿐) |
+>
+> `?metric=STREAK` 으로 합치지 않은 것은 그 값만 `period` 를 받지 못해서다. 한 경로가
+> 파라미터 조합마다 다른 규칙을 갖는 것보다 경로를 나누는 편이 문서와 검증 모두 짧다.
 
 > § **1.3 댓글은 정본에 없던 기능이다** (S15P21A503-723). `design_priority.md` · 이 문서 ·
 > `README.md` 어디에도 댓글·커뮤니티가 없었고, 진행 결정에 따라 이 표에 자리를 만들었다
@@ -66,9 +83,9 @@
 >
 > 🔴 **이 목록은 `page`/`size` 를 쓰지 않는다** — §7 의 커서 예외를 함께 읽는다.
 
-> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 10 개이고
-> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` 와
-> **`PATCH /users/{userId}`**(S15P21A503-621)가 더 있다),
+> † 3.1 은 **내 정보 화면이 부르는 것**만 적었다. `users/{userId}` 하위는 실제로 15 개이고
+> (`/balance` · `/mileage-grants` · `/withdrawals` · `/withdrawals/{id}` · `/claims/{eventId}` ·
+> **`PATCH /users/{userId}`**(S15P21A503-621) · **NFT 발행 5종**(`/nft-mints*`)이 더 있다),
 > 나머지는 각자 자기 플로우에 속한다 — 인출 이력은 1.8 이다. 전체 목록은 아래 문단대로
 > [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) 가 가진다.
 
@@ -124,11 +141,11 @@
 > [`withdrawals.controller.ts`](../be/src/modules/point-transactions/withdrawals.controller.ts)
 > (`@Post('intents')` · `@Post()`) · S15P21A503-426.
 
-> ‡ AI 경기 정보 4종은 **아직 구현 전이라 Swagger 에 없다.** 응답 DTO 계약은
-> [`docs/ai_api_contract.md`](./ai_api_contract.md) 가 가진다 — 프론트가 목 어댑터로 화면을
-> 먼저 만들 수 있게 계약만 고정해 둔 문서다(S15P21A503-515). **구현되면 Swagger 가 정본이
-> 되고 그 문서는 결정 근거만 남긴다.** 구현 티켓은 `-182`(사전 정보·질의응답) ·
-> `-496`(중계) · `-492`(정산 후 요약)다.
+> ‡ AI 경기 정보 4종은 **전부 구현됐고 Swagger 가 정본이다** — `-182`(사전 정보·질의응답) ·
+> `-496`(중계) · `-492`(정산 후 요약). [`docs/ai_api_contract.md`](./ai_api_contract.md) 는
+> 프론트가 목 어댑터로 화면을 먼저 만들 수 있게 **구현 전에 계약만 고정해 둔 문서**이고
+> (S15P21A503-515), 예고대로 지금은 **결정 근거만 남긴다.** 응답 모양이 둘 사이에서
+> 어긋나면 **Swagger 가 맞다.**
 >
 > **넷 다 로그인을 요구한다** — 경기 상세 화면 자체는 공개인데 AI 영역만 막는 선택이다.
 > 그래서 정산 후 요약도 공개인 `GET /betting-events/{id}` 의 필드가 아니라 **별도 경로**로
@@ -235,6 +252,36 @@
 `bigint` 는 인터셉터가 문자열로 직렬화한다. `number` 로 바꾸지 않는다 — uint256 이 조용히
 정밀도를 잃는다.
 
+### ⟲ 화면은 `requestId` 를 그리지 않는다 (S15P21A503-821)
+
+**응답 계약은 그대로다.** 위의 `requestId` 줄은 지금도 사실이고, `ApiError.requestId`
+(`fe/src/app/api/client.ts`)도 그대로 있다. 바뀐 것은 **프론트가 그 값을 화면에 찍던 것을
+멈췄다**는 것뿐이다 (2026-09-21 결정).
+
+*"사용자가 알려 준 값으로 서버 로그를 찾는다"* 는 경로가 **실제로 돌아가지 않았다.**
+
+- 값을 받아 주는 문의 창구·양식이 없다. 사용자는 이 36자를 어디에 쓰는지 모른다
+- `AllExceptionsFilter` 가 오류마다 새로 발급하므로 같은 증상을 두 번 겪으면 **번호가
+  다르다.** "아까 그 번호" 를 다시 말할 수 없다
+- UUID 가 오류 배너에서 두 줄을 먹고 정작 읽어야 할 문구를 밀어냈다 (화면 36곳)
+
+**그럼 이제 어떻게 추적하는가** — `requestId` 는 여전히 응답 본문에 있다.
+
+1. **개발자 도구 → 네트워크 탭** — 실패한 요청의 응답 본문에 `error.requestId` 가 그대로
+   있다. 재현 가능한 문제는 이 경로가 화면 표시보다 정확하다(엔드포인트·상태·요청 본문이
+   함께 보인다)
+2. **서버 로그** — 사용자가 번호를 주지 못하므로 **시각 · 엔드포인트 · 유저**로 좁힌다.
+   같은 필터가 `requestId` 를 찾아 주고, 그 뒤로는 종전과 같다
+3. 화면에는 `error.code` 로 고른 한국어 문구만 남는다. 어떤 코드였는지는 네트워크 탭에서
+   본다
+
+🔴 **대가**: 사용자가 스크린샷 한 장으로 문의하면 **그 요청을 곧바로 특정할 수 없다.**
+시각과 화면으로 좁혀 들어가야 한다. 이 비용을 알고 고른 결정이다 — 되돌릴 때는 "번호를
+받아 줄 창구" 를 먼저 만든다.
+
+근거: `fe/src/app/api/errorView.ts`(`ErrorView` 에서 `requestId` 제거) ·
+`docs/result/frontend/S15P21A503-821-hide-request-id.md`
+
 ## 4. 에러 코드
 
 **HTTP 상태에서 역산하지 않고, 예외를 던지는 쪽이 직접 명시한다.** 400 이 전부
@@ -251,6 +298,26 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 `CommonErrorCode` 가 같은 목록이다. **양쪽을 함께 고친다**(§9).
 
 **작명**: `SCREAMING_SNAKE_CASE`. 한번 배포한 코드는 의미 변경·재사용 금지.
+
+### ⟲ `TOO_MANY_REQUESTS` 는 `details` 에 남은 시간을 싣는다 (S15P21A503-749)
+
+```json
+{ "success": false,
+  "error": { "code": "TOO_MANY_REQUESTS",
+             "message": "요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.",
+             "details": { "retryAfterSec": 60 },
+             "requestId": "…" } }
+```
+
+`retryAfterSec` 는 **제한이 풀릴 때까지 남은 초**이고 **최소 1** 이다(0 을 내보내면 화면
+카운트다운이 "0초 남음" 에서 멈춰 보인다). 전역 가드가 싣는 값이라 **모든 429 에 실린다.**
+
+> 🔴 **`Retry-After` 헤더로 주지 않는다.** 라이브러리가 헤더를 내보내기는 하지만, 교차
+> 출처 응답에서 JS 가 읽을 수 있는 헤더는 `Access-Control-Expose-Headers` 에 적힌 것뿐이고
+> 거기에 없다 — **브라우저가 못 읽는다.** 봉투에 실으면 `ApiError.details` 로 그대로
+> 들어와 프론트 배선이 필요 없다. 둘 다 하지 않는다(어느 쪽이 정본인지 흐려진다).
+
+**근거**: `be/src/common/guards/app-throttler.guard.ts` · 같은 폴더의 `.spec.ts`
 
 > **⟲ 원문 정정** — 원문은 *"트랙별 도메인 접두사"* 규약(A: `WALLET_*` `SIGNATURE_*`
 > `NONCE_*` `POINT_*` …, B: `BET_*` `EVENT_*` …, C: `RAFFLE_*` …)을 두고 *"각 트랙은 자기
@@ -348,6 +415,16 @@ CONFLICT  UNPROCESSABLE_ENTITY  TOO_MANY_REQUESTS  INTERNAL_ERROR
 | 인출 | `WITHDRAW_STATUSES` | `REQUESTED` `BURNED` `COMPLETED` `FAILED` |
 | 배치 운송 | `TX_BATCH_STATUSES` | `BUILDING` `SUBMITTED` `MINED` `CONFIRMED` `FAILED` |
 | 응모 이벤트 | `RAFFLE_EVENT_STATUSES` | `OPEN` `CLOSED` `DRAWN` |
+| **NFT 발행** | `NFT_MINT_STATUSES` | `GENERATING` `DECIDING` `MINTING` `MINTED` `FAILED` `EXPIRED` |
+| KBO 경기 | `KBO_GAME_STATUSES` | `SCHEDULED` `FINISHED` `CANCELLED` |
+
+> ⚠️ **KBO 경기 상태는 베팅 이벤트 상태와 다른 축이다** (S15P21A503-488). *취소된 경기에 아직
+> `OPEN` 인 이벤트가 붙어 있는* 조합이 실제로 성립하고, 그 조합을 찾아내는 것이 별도 티켓이다.
+> 값은 스크래퍼가 주는 한글 3종(`예정`·`완료`·`취소`)에 1:1 대응하며 변환은 일정 수집 잡이 한다.
+
+**NFT 발행 상태에는 "없음" 이 없다.** `GET /users/{userId}/nft-mints/status` 는 발행을 시작한
+적이 없는 사용자에게 `status: null` 을 준다 — 상태값이 아니라 **행이 없다**는 뜻이다.
+`EXPIRED` 와 구분된다: 그쪽은 30분 결정 시간을 넘겨 **생성 결과가 폐기된** 이력이다.
 
 ### 6-1. 베팅 상태가 3종인 이유
 
@@ -497,6 +574,11 @@ offset 이 어긋난다:
 > `author` 없음으로 내려간다 — 화면이 상자를 그대로 두고 "작성자에 의해 삭제되었습니다" 를
 > 그리기 위해서다. 목록에서 빼면 상자가 사라지며 **읽던 자리가 밀린다.**
 >
+> **`mine` 만은 묘비에도 실린다** (S15P21A503-745). `author` 를 빼면서 이것만 남기는 것이
+> 모순처럼 보이지만 **노출 범위가 다르다** — `author` 는 모든 조회자가 보고 `mine` 은
+> 본인에게만 `true` 다(남에게는 늘 `false`). 화면이 이 값으로 말풍선의 좌우·색을 정하므로
+> 빼면 내가 지운 댓글이 새로고침 후 반대편으로 건너간다.
+>
 > 그래서 `totalCount`(살아 있는 수)와 `items.length` 의 간극이 더 벌어진다. 극단적으로
 > **`items` 가 차 있는데 `totalCount` 가 0** 일 수 있다.
 >
@@ -551,12 +633,24 @@ offset 이 어긋난다:
 ```
 statuses.ts       BETTING_EVENT_STATUSES · BET_STATUSES · CHARGE_STATUSES ·
                   POINT_DIRECTIONS · POINT_TRANSACTION_STATUSES ·
-                  RAFFLE_EVENT_STATUSES · TX_BATCH_STATUSES · WITHDRAW_STATUSES
+                  RAFFLE_EVENT_STATUSES · TX_BATCH_STATUSES · WITHDRAW_STATUSES ·
+                  KBO_GAME_STATUSES · USER_ROLES
 eip712.ts         EIP712_DOMAIN_NAME · EIP712_DOMAIN_VERSION · buildEip712Domain
 metadata-hash.ts  computeMetadataHash
 nonce.ts          issueNonce
 reject-reasons.ts REJECT_REASONS · REJECT_REASON_MESSAGES · rejectReasonFromNumber
+payout-quote.ts   quotePayout · overpromisesAgainstChain
+settlement.ts     NO_WINNER_OPTION_INDEX (255 — 무승부)
+teams.ts          KBO_TEAMS (축약명이 code 다 — ADR-0013)
+nft-mint.ts       NFT_MINT_STATUSES · NFT_MINT_COST
+charge-amount.ts  CHARGE_AMOUNT_MIN · CHARGE_AMOUNT_MAX
+chatbot-links.ts  CHATBOT_LINK_KINDS
+consents.ts       CONSENT_TYPES · CONSENT_VERSIONS
+mock-payment.ts   MOCK_PAYMENT_RESULTS
 ```
+
+> ⚠️ **이 목록은 손으로 관리한다.** 어긋나면 `packages/shared/src/index.ts` 가 맞다.
+> 같은 목록이 [`packages/shared/README.md`](../packages/shared/README.md) 에도 있으므로 **함께 고친다.**
 
 > **⟲ 원문 정정 — 절반만 지켜지고 있다.**
 >
@@ -617,11 +711,13 @@ fe/src/app/api/client.ts        ERROR_MESSAGES  (사용자에게 보일 문구)
 > 컴파일이 깨져 문구를 강제한다. 그때는 공유 패키지로 올리는 것이 값을 갖는다.
 > **지금은 그 결정이 없으므로 하지 않는다.**
 
-### 9-3. 알려진 불일치 — `TOKEN_EXPIRED`
+### 9-3. `TOKEN_EXPIRED` — 해소됐다
 
-프론트는 문구(`client.ts`)와 라우팅 분기(`-128`)를 갖고 있는데 **백엔드는 이 코드를 보내지
-않는다.** 지금은 프론트에 죽은 분기다.
+~~프론트는 문구와 라우팅 분기를 갖고 있는데 백엔드는 이 코드를 보내지 않는다. 지금은
+프론트에 죽은 분기다.~~ → **백엔드가 보낸다.** 예고대로 `-171` 이 더했고
+`auth.service.ts` 가 만료·로그아웃 토큰에 이 코드를 실어 던진다(같은 파일의 스펙이 잠근다).
+프론트의 분기는 살아 있다.
 
-의도된 상태다 — `be/.../auth.service.ts` 주석이 *"`TOKEN_EXPIRED` 를 따로 두지 않은 것도
-같은 이유이며, 필요해지면 `-171` 이 더한다"* 로 계획을 남겼다. `-171` 이 그 코드를 더하면
-프론트 분기가 살아난다.
+**`UNAUTHORIZED` 와 HTTP 상태가 똑같이 401 이므로 구분은 코드로 한다.** 만료는 토큰 안에
+평문으로 적혀 있어 알려 줘도 새로 새는 정보가 없지만, 토큰이 없거나 위조된 경우는 사유를
+나누는 순간 *"어디까지 맞았는지"* 를 알려주는 셈이 된다.

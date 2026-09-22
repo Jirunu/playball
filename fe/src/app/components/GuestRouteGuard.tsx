@@ -29,7 +29,7 @@ export default function GuestRouteGuard({ children }: { children: ReactNode }) {
     여기서 children 을 그리면 로그인된 사용자에게 폼이 한 번 번쩍였다가 사라진다.
   */
   if (status === 'loading') {
-    return <p className="text-body text-n-400">로그인 상태를 확인하는 중입니다…</p>
+    return <p className="text-body text-n-400">로그인 상태를 확인하는 중이에요…</p>
   }
 
   // replace 를 쓴다. 안 쓰면 히스토리에 로그인 경로가 남아 뒤로가기가 다시 가드로 들어와

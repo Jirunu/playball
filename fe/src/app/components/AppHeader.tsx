@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { onBalanceChanged } from '@/app/api/balanceSignal'
+import { onProfileImageChanged } from '@/app/api/profileSignal'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
+import { ipfsImageUrl, useHasCard } from '@/features/nft-cards'
 
 /**
  * 자산 칩의 면. **라임이다** (S15P21A503-661).
@@ -44,48 +46,12 @@ const CHARGE_BUTTON =
  * **이름이 `HeaderBalance` 가 아니다** (S15P21A503-661). 잔액만 보여주는 것이 아니라 충전
  * 진입점을 함께 들고 있어서다.
  *
- * ⚠️ 이 컴포넌트는 **로그인이 확정된 자리에서만** 렌더된다. `useCurrentUserId` 가
- * 비로그인 상태에서 던지기 때문이다(그 훅의 주석 참고).
- *
- * 🔴 **`userId` 만으로는 다시 조회되지 않는다.** `AppHeader` 는 SPA 에서 언마운트되지 않아
- * 이 effect 가 앱 로드 때 한 번 돌고 끝이었다. 충전·베팅을 해도 헤더 값이 그대로였다
- * (S15P21A503-604). 그래서 잔액을 바꾸는 어댑터가 보내는 신호를 함께 듣는다.
+ * 🔴 **조회를 스스로 하지 않는다** (S15P21A503-831). 전에는 이 안에 있었는데, 아바타가
+ * 닉네임 왼쪽에 생기면서 형제 둘이 같은 응답을 쓰게 됐다. 따로 읽으면 **이메일·전화·주소가
+ * 실린 응답이 두 번** 오간다 — 저장소가 폴링용으로 `/balance` 를 따로 판 바로 그 이유다
+ * (`MyProfile` 주석). 조회는 `HeaderUser` 가 들고 있다.
  */
-function HeaderAssets() {
-  const userId = useCurrentUserId()
-  const [profile, setProfile] = useState<MyProfile | null>(null)
-
-  useEffect(() => {
-    // 🔴 신호가 연달아 오면 응답이 보낸 순서대로 오지 않아 **오래된 값이 새 값을 덮을 수
-    // 있다.** 새 조회를 시작할 때 진행 중인 것을 끊는다.
-    let inFlight: AbortController | null = null
-
-    const load = () => {
-      inFlight?.abort()
-
-      const controller = new AbortController()
-      inFlight = controller
-
-      void authAdapter
-        .getMyProfile(userId, controller.signal)
-        .then((value) => {
-          if (controller.signal.aborted) return
-          setProfile(value)
-        })
-        .catch(() => {
-          // 위 주석 참고 — 잔액 줄만 비운다. 끊긴 요청도 여기로 온다.
-        })
-    }
-
-    load()
-    const offBalanceChanged = onBalanceChanged(load)
-
-    return () => {
-      offBalanceChanged()
-      inFlight?.abort()
-    }
-  }, [userId])
-
+function HeaderAssets({ profile }: { profile: MyProfile | null }) {
   /*
     🔴 **못 불러왔다고 칩째로 비우지 않는다** (S15P21A503-661). 전에는 여기서
     `if (profile === null) return null` 로 끝냈는데, 충전 버튼이 이 안으로 들어온 지금
@@ -143,6 +109,129 @@ function HeaderAssets() {
   )
 }
 
+/**
+ * 아바타의 공통 모양. 사진일 때와 빈 동그라미일 때가 **같은 크기·같은 테두리**여야 둘 사이를
+ * 오갈 때 옆 글자가 밀리지 않는다.
+ *
+ * 🔴 **32px 을 넘기지 않는다.** 이 줄에서 제일 높은 것이 `로그아웃` 버튼(40px 실측)이고,
+ * 그보다 커지면 **헤더가 높아져 모든 화면이 내려간다** (자산 칩이 높이를 맞추는 것과 같은 규칙).
+ *
+ * 🔴 **잉크 면이라 대비 기준이 뒤집힌다.** `/card` 화면(흰 바탕)은 빈 동그라미를 `n-50` 으로
+ * 두지만 그 값은 여기서 밝은 점이 된다. 테두리가 유일한 식별 수단이므로 3:1 이 필요하고,
+ * 잉크 면 위 `n-300` 이 5:1 로 충족한다 — `로그아웃` 버튼이 이미 같은 근거로 `n-300` 이다.
+ */
+const AVATAR = 'size-8 shrink-0 rounded-full border border-n-300'
+
+/**
+ * 닉네임 왼쪽 프로필 사진 (S15P21A503-831).
+ *
+ * `-830` 이 발행한 카드를 프로필 사진으로 걸 수 있게 했는데 **보이는 곳이 `/card` 안뿐**이라,
+ * 설정해 놓고도 평소에는 아무 데서도 보이지 않았다. 헤더 말풍선이 *"프로필 사진으로
+ * 등록해요!"* 라고 말하는 것도 이 자리가 생겨야 참이 된다.
+ *
+ * **링크가 아니다.** 바로 오른쪽에 `내 정보` 가 이미 있다.
+ *
+ * `alt=""` + `aria-hidden` 인 것은 바로 옆이 `{닉네임}님` 이기 때문이다 — 읽으면 같은 것을
+ * 두 번 말한다.
+ *
+ * @param cid 프로필로 쓰는 카드의 CID. `null` 이면 빈 동그라미
+ */
+function HeaderAvatar({ cid }: { cid: string | null }) {
+  const [imageFailed, setImageFailed] = useState(false)
+
+  /*
+    🔴 **실패를 조용히 삼킨다.** 핀이 떨어졌거나 게이트웨이가 죽으면 이미지가 안 온다.
+    헤더는 전역이라 오류 문구를 띄울 자리가 아니고, 아바타 하나 때문에 모든 화면에 경고가
+    상주하는 편이 훨씬 나쁘다.
+
+    `cid` 가 바뀌면 다시 시도해야 하므로 `key` 로 컴포넌트를 갈아 끼운다 — `imageFailed` 가
+    남아 있으면 **새 사진을 걸어도 빈 동그라미 그대로**다.
+  */
+  if (cid === null || imageFailed)
+    return <span aria-hidden="true" className={`${AVATAR} bg-navy-l1`} />
+
+  return (
+    <img
+      alt=""
+      aria-hidden="true"
+      className={`${AVATAR} bg-navy-l1 object-cover`}
+      onError={() => setImageFailed(true)}
+      // 🔴 쿼리스트링을 붙이지 않는다. CID 가 내용의 해시라 같은 URL 이 다른 내용을 줄 수
+      //    없어 캐시하기에 완벽한데, `?t=…` 하나가 그 이점을 통째로 버린다.
+      src={ipfsImageUrl(cid)}
+    />
+  )
+}
+
+/**
+ * 로그인한 사람의 헤더 묶음 — **아바타 · 닉네임 · 자산 칩**.
+ *
+ * 🔴 **프로필 조회가 여기 하나뿐이다** (S15P21A503-831). 아바타와 자산 칩이 같은 응답
+ * (`GET /users/:userId`)을 쓰는데 각자 읽으면 **이메일·전화·주소가 실린 응답이 두 번**
+ * 오간다. 셋을 한 컴포넌트로 묶은 이유가 그것이고, 나누고 싶어지면 조회를 더 위로 올릴 일이지
+ * 각자 읽을 일이 아니다.
+ *
+ * ⚠️ 이 컴포넌트는 **로그인이 확정된 자리에서만** 렌더된다. `useCurrentUserId` 가 비로그인
+ * 상태에서 던지기 때문이다(그 훅의 주석 참고). `AppHeader` 본문에서 직접 부를 수 없는 이유이자
+ * 이 컴포넌트가 존재하는 이유다.
+ *
+ * 🔴 **`userId` 만으로는 다시 조회되지 않는다.** `AppHeader` 는 SPA 에서 언마운트되지 않아
+ * 이 effect 가 앱 로드 때 한 번 돌고 끝이다. 충전·베팅을 해도 헤더 값이 그대로였고
+ * (S15P21A503-604), 프로필 사진을 걸어도 아바타가 그대로다 (S15P21A503-831). 그래서 신호
+ * **둘 다** 듣는다 — 하는 일은 양쪽이 같다. 프로필을 다시 읽는다.
+ */
+function HeaderUser({ nickname }: { nickname: string }) {
+  const userId = useCurrentUserId()
+  const [profile, setProfile] = useState<MyProfile | null>(null)
+
+  useEffect(() => {
+    // 🔴 신호가 연달아 오면 응답이 보낸 순서대로 오지 않아 **오래된 값이 새 값을 덮을 수
+    // 있다.** 새 조회를 시작할 때 진행 중인 것을 끊는다.
+    let inFlight: AbortController | null = null
+
+    const load = () => {
+      inFlight?.abort()
+
+      const controller = new AbortController()
+      inFlight = controller
+
+      void authAdapter
+        .getMyProfile(userId, controller.signal)
+        .then((value) => {
+          if (controller.signal.aborted) return
+          setProfile(value)
+        })
+        .catch(() => {
+          // 아래 주석 참고 — 잔액 줄만 비운다. 끊긴 요청도 여기로 온다.
+        })
+    }
+
+    load()
+    const offBalanceChanged = onBalanceChanged(load)
+    const offProfileImageChanged = onProfileImageChanged(load)
+
+    return () => {
+      offBalanceChanged()
+      offProfileImageChanged()
+      inFlight?.abort()
+    }
+  }, [userId])
+
+  return (
+    <>
+      {/*
+        아바타와 닉네임은 **한 덩어리**다. 바깥 묶음의 `gap-3` 을 그대로 받으면 아바타가
+        `내 정보` 링크와 닉네임 사이에 똑같이 떠 있어 어느 쪽에 붙은 것인지 읽히지 않는다.
+      */}
+      <span className="flex min-w-0 items-center gap-2">
+        <HeaderAvatar cid={profile?.profileImageCid ?? null} key={profile?.profileImageCid ?? ''} />
+        <span className="text-body-sm break-all text-n-200">{nickname}님</span>
+      </span>
+      <HeaderAssets profile={profile} />
+    </>
+  )
+}
+
 /*
   헤더는 **잉크색 면**이다 (S15P21A503-397). 랜딩 히어로의 무대가 `navy-d2` 라, 그 위에
   흰 띠가 얹히면 화면이 위아래로 잘려 보인다. 어두운 헤더는 무대와 이어져 한 면으로 읽힌다.
@@ -159,6 +248,51 @@ function HeaderAssets() {
   ⚠️ **전역이다.** 헤더는 모든 화면에 있으므로 `/events`·`/account`·`/admin/*` 의 헤더도 함께
   바뀐다 (2026-09-11 사용자 확인).
 */
+
+/**
+ * 아직 카드가 없는 사람에게 띄우는 권유 말풍선 (S15P21A503-768).
+ *
+ * 🔴 **자리를 차지하지 않는다.** `absolute` 로 링크 오른쪽에 **얹는다** — 흐름에 넣으면
+ * 메뉴 묶음이 밀려 `베팅하기`·`이벤트 응모` 위치가 사람마다 달라진다. 클릭은
+ * `pointer-events-none` 으로 통과시킨다.
+ *
+ * ## `xl:`(1280) 아래에서는 그리지 않는다
+ *
+ * 실측으로 **1211px 아래에서 오른쪽 묶음(내 베팅·내 정보·자산 칩)을 덮는다.** 그런데
+ * design-system §Breakpoint 가 *"1280px 이상 지원, 그 아래는 가로 스크롤(비지원)"* 이라고
+ * 이미 정해 두었다 — `xl` 은 **새 breakpoint 가 아니라 문서화된 지원 하한과 같은 값**이다.
+ * (`fe/AGENTS.md` 가 breakpoint 접두사를 새로 쓰지 말라는 것은 레이아웃이 폭에 따라 변할
+ * 이유가 없어서인데, 여기는 겹침이라는 구체적 이유가 있다.)
+ *
+ * **모를 때는 그리지 않는다.** `useHasCard` 가 `null`(조회 전·실패)을 `false` 로 뭉개지
+ * 않아서, 이미 발행한 사람에게 말풍선이 깜빡이지 않는다.
+ *
+ * 라임을 쓰지 않는다 — 헤더에 이미 자산 칩이 라임이고, 한 면에 신호가 둘이면 둘 다 신호가
+ * 아니게 된다 (design-system §6). 잉크 면 위의 흰 말풍선이 대비도 가장 높다.
+ */
+function NftCardNudge() {
+  const userId = useCurrentUserId()
+  const hasCard = useHasCard(userId)
+
+  if (hasCard !== false) return null
+
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute top-1/2 left-full ml-3 hidden -translate-y-1/2 items-center xl:flex"
+    >
+      {/*
+        꼬리. **회전한 정사각형이 아니라 진짜 삼각형이다.** 알약이 `rounded-full` 이라
+        마름모를 겹치면 **위아래 모서리가 곡면 밖으로 삐져나와** 깨물린 것처럼 보인다.
+        테두리로 만든 삼각형은 오른쪽이 평평해서 알약에 그대로 붙는다.
+      */}
+      <span className="size-0 -mr-px border-y-6 border-r-7 border-y-transparent border-r-n-0" />
+      <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium whitespace-nowrap text-navy">
+        나만의 NFT 카드를 만들고, 프로필 사진으로 등록해요!
+      </span>
+    </span>
+  )
+}
 
 /** 헤더 링크의 공통 모양. 같은 문자열을 여섯 곳에 늘어놓지 않는다. */
 const NAV_LINK =
@@ -265,16 +399,62 @@ export default function AppHeader() {
             응모 화면은 아직 없고 자리표시로 이어진다. 링크를 먼저 올려 두는 것은, 없으면
             2.x 작업자가 자기 화면으로 가는 길을 새로 만들어야 하기 때문이다.
 
-            ⚠️ 메뉴 이름은 **아직 확정이 아니다** (2026-09-11). 길이가 비대칭이라 다듬을
-            여지가 있다.
+            메뉴 이름을 다듬었다 (S15P21A503-532). `응모 이벤트 참여`(9자)는 `베팅하기`(4자)
+            옆에서 혼자 길어 **왼쪽은 스캔되는데 오른쪽은 읽어야 했다.** `이벤트 응모`(6자)로
+            줄인다 — `응모하기`(4자)면 길이까지 맞지만 **무엇에 응모하는지가 사라진다.**
+            베팅과 달리 응모는 이 서비스에서 처음 보는 개념이라 대상을 남겼다.
           */}
           <nav className="flex flex-wrap items-center gap-6">
             <Link className={NAV_LINK} to={ROUTE_PATHS.events}>
               베팅하기
             </Link>
             <Link className={NAV_LINK} to={ROUTE_PATHS.raffles}>
-              응모 이벤트 참여
+              이벤트 응모
             </Link>
+            {/*
+              랭킹 (S15P21A503-797).
+
+              🔴 **`NFT 카드` 앞에 둔다.** 뒤에 두면 `NftCardNudge` 말풍선에 가린다 — 그
+              말풍선은 링크 오른쪽으로 320px 을 덮고 `pointer-events-none` 이라 **눌리기는
+              하지만 보이지 않는 메뉴**가 된다. 아래 주석이 관리자 메뉴를 두고 이미 겪은
+              문제이고, 랭킹은 비로그인에게도 보이므로 그 조건으로는 피할 수 없다.
+
+              자리로도 맞는다 — 베팅·응모와 같은 **둘러보는** 목적지이고, `NFT 카드` 는
+              그 아래 주석대로 **하러 가는** 행동이다.
+            */}
+            <Link className={NAV_LINK} to={ROUTE_PATHS.rankings}>
+              랭킹
+            </Link>
+            {/*
+              NFT 카드 (S15P21A503-766 · 목적지를 -768 이 `/card` 로 옮겼다).
+              **주 메뉴에 둔다** — 로그인 묶음(내 베팅·내 정보)은 "이미 한 일을 돌아보는"
+              자리이고, 이것은 베팅·응모와 같은 **하러 가는** 행동이다.
+
+              ⚠️ 이 경로는 `AuthRouteGuard` 아래라 비로그인이 누르면 로그인 화면으로 간다.
+              감추지 않는 것은 `베팅하기` 와 같은 판단이다 — 목록은 누구나 보지만 실제 행동은
+              로그인이 필요하고, 메뉴에서 감추면 그런 기능이 있다는 것 자체를 알 수 없다.
+
+              ⚠️ 옆 둘(4·6자)보다 길다. `S15P21A503-532` 가 `응모 이벤트 참여`(9자)를 줄인
+              이유가 이 자리의 스캔성인데, `발행`·`민팅` 은 이 서비스에서 처음 보는 말이라
+              **무엇을 하는 메뉴인지가 먼저**라고 보고 담당자가 이 이름으로 정했다.
+
+              아직 카드가 없는 사람에게는 오른쪽에 권유 말풍선을 띄운다 (`NftCardNudge`).
+            */}
+            <span className="relative">
+              <Link className={NAV_LINK} to={ROUTE_PATHS.card}>
+                NFT 카드
+              </Link>
+              {/*
+                🔴 **관리자에게는 띄우지 않는다.** 말풍선이 링크 오른쪽으로 320px 을 덮는데,
+                관리자 메뉴가 붙으면 `예측 관리`(642~694px)가 그 아래로 완전히 들어간다
+                (1440px 실측). `pointer-events-none` 이라 눌리기는 하지만 **보이지 않는
+                메뉴**가 된다.
+
+                폭을 줄이는 대신 조건을 건 것은, 이것이 **사용자 권유**이기 때문이다 —
+                운영 중인 관리자에게 관리 메뉴를 가려 가며 권할 이유가 없다.
+              */}
+              {status === 'authenticated' && user?.role !== 'ADMIN' ? <NftCardNudge /> : null}
+            </span>
 
             {/*
               관리 진입은 관리자에게만 보인다. 전에는 홈 카드에 있어 모두에게 보였고,
@@ -339,8 +519,7 @@ export default function AppHeader() {
             <Link className={NAV_LINK} to={ROUTE_PATHS.me}>
               내 정보
             </Link>
-            <span className="text-body-sm break-all text-n-200">{user.nickname}님</span>
-            <HeaderAssets />
+            <HeaderUser nickname={user.nickname} />
             {/*
               테두리가 유일한 식별 수단이라 3:1 이 필요하다 (design-system §6). 잉크 면 위의
               `n-300` 은 5:1 로 충족한다 — 흰 바탕에서 쓰던 `n-400` 은 여기서 2:1 로 떨어진다.

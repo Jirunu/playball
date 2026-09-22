@@ -117,4 +117,30 @@ export class UpdateMyProfileRequestDto {
   // `VarChar(20)`. 가입 DTO 의 `phone` 과 같은 규칙이다.
   @Length(1, 20)
   phone?: string;
+
+  /*
+    프로필 사진으로 쓸 **카드 이미지의 CID** (S15P21A503-832).
+
+    위 `supportedTeam` 과 **같은 규칙이다** — `undefined` 는 "안 바꿈", `null` 은 "해제".
+    `@IsOptional()` 이 둘 다 통과시키고 가르는 일은 Prisma 가 한다.
+
+    🔴 **형식만 보는 문이다. "내 카드인가" 는 여기서 못 막는다** — 그 판정에는 DB 가
+    필요하고, 서비스가 환불과의 경합까지 함께 다룬다(`users.service.ts` 의
+    `updateWithOwnedImage`). 없는 CID 를 보내면 **422** 이지 400 이 아니다.
+
+    ⚠️ 가입 DTO 에는 이 칸이 없다. 가입 시점에는 카드가 있을 수 없다.
+  */
+  @ApiPropertyOptional({
+    description:
+      '프로필 사진으로 쓸 **카드 이미지의 CID**. 보내지 않으면 그대로 두고, `null` 을 ' +
+      '보내면 **해제한다**. 🔴 **URL 이 아니다** — 열람 URL 조립은 화면 몫이다. ' +
+      '**그 사용자가 발행한 카드의 CID 여야 한다** (아니면 422).',
+    nullable: true,
+    example: 'bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq',
+  })
+  @IsOptional()
+  @IsString()
+  // `VarChar(100)`. `nft_mints.imageCid` 와 같은 폭이라 그쪽이 바뀌면 함께 고친다.
+  @Length(1, 100)
+  profileImageCid?: string | null;
 }

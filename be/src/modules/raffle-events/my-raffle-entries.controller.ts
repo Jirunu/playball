@@ -63,8 +63,11 @@ export class MyRaffleEntriesController {
       '그린다. 당첨은 이벤트당 1인 1회라 같은 이벤트의 여러 줄이 같은 값을 갖는다.\n\n' +
       '⚠️ **`mileageSpent` 는 저장된 값이 아니라 `quantity × entryPrice` 역산이다.** 마일리지 ' +
       '차감 원장을 두지 않기로 했고(ADR-0008), 단가가 불변이라 이 계산이 성립한다.\n\n' +
-      '쌓인 쪽은 `GET /users/{userId}/mileage-grants` 가 본다. **두 목록을 합쳐야 잔액이 설명된다** — ' +
-      '적립 합에서 이 목록의 `mileageSpent` 합을 뺀 것이 `GET /users/{userId}` 의 `mileageBalance` 다.',
+      '쌓인 쪽은 `GET /users/{userId}/mileage-grants` 가 본다.\n\n' +
+      '⚠️ **지출 경로가 둘이다** (S15P21A503-760, ADR-0016). 잔액은 이렇게 설명된다 — ' +
+      '`적립 합 − 응모 지출 합 − NFT 발행 지출 = GET /users/{userId} 의 mileageBalance`.\n\n' +
+      '두 지출은 **성격이 다르다.** 응모는 위처럼 단가로 **역산**하고, NFT 발행은 차감 시점 금액이 ' +
+      '`nft_mints.spentMileage` 에 **스냅샷**으로 남는다 — 발행에는 역산할 단가가 없기 때문이다.',
   })
   @ApiEnvelope(MyRaffleEntriesPageDto, {
     description: '응모 최신순. 0건이면 `totalPages` 도 0 이다',

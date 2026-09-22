@@ -57,6 +57,11 @@ type MockUser = {
   withdrawableBalance: string
   mileageBalance: string
   /**
+   * 프로필 사진으로 쓰는 카드 CID (S15P21A503-830). 선택 칸이라 시드에는 없다 —
+   * `setProfileImage` 가 채우고, 없으면 "안 씀" 이다.
+   */
+  profileImageCid?: string | null
+  /**
    * 오늘(KST) 이미 충전한 금액 (S15P21A503-666).
    *
    * 🔴 **`null` 은 "0" 이 아니라 "서버가 이 칸을 안 준다"** 는 뜻이다. 일일 한도 네 칸이
@@ -190,6 +195,7 @@ function toWireProfile(user: MockUser): unknown {
     phone: user.phone,
     pointBalance: user.pointBalance,
     mileageBalance: user.mileageBalance,
+    profileImageCid: user.profileImageCid ?? null,
   }
 }
 
@@ -432,6 +438,28 @@ export class MockAuthAdapter implements AuthAdapter {
     const user = findMockUserByAccessToken()
     if (!user) throw new ApiError('UNAUTHORIZED', 401)
 
+    return parseMyProfile(toWireProfile(user))
+  }
+
+  /**
+   * 프로필 사진 설정·해제 (S15P21A503-830).
+   *
+   * 🔴 **남의 CID 를 막는 검사를 목업도 한다.** 실서버가 반드시 해야 하는 검사이고
+   * (`fe/docs/api/user-profile-image.md` §2-4), 목업이 아무 값이나 받아 주면 **화면의
+   * 실패 분기를 한 번도 못 본다.** 다만 목업에는 `nft_mints` 가 없으므로 "이 사용자가
+   * 발행한 카드의 CID 인가" 를 흉내 낼 수 없다 — 형식만 본다.
+   */
+  async setProfileImage(_userId: string, imageCid: string | null): Promise<MyProfile> {
+    await Promise.resolve()
+
+    const user = findMockUserByAccessToken()
+    if (!user) throw new ApiError('UNAUTHORIZED', 401)
+
+    if (imageCid !== null && !/^[a-z0-9]{10,}$/.test(imageCid)) {
+      throw new ApiError('INVALID_REQUEST', 400, '이 카드의 이미지가 아니에요.')
+    }
+
+    user.profileImageCid = imageCid
     return parseMyProfile(toWireProfile(user))
   }
 

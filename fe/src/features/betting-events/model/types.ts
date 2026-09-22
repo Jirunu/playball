@@ -102,9 +102,21 @@ export type CancelBettingEventResponse = {
   nonce: string
 }
 
-/** 서버 status가 CLOSED일 때만 결과 확정 요청을 허용한다. closeTime으로 재계산하지 않는다. */
-export function canSettleBettingEvent(event: Pick<BettingEvent, 'status'>): boolean {
-  return event.status === 'CLOSED'
+/**
+ * 서버가 계산한 `settleable` 로 결과 확정 요청을 허용한다. 시각으로 재계산하지 않는다.
+ *
+ * 🔴 **`status === 'CLOSED'` 로 판정하면 안 된다** (S15P21A503-806). 릴레이어가 화면 마감
+ * (`closesAt` − 여유 구간)에 서버의 저장 `status` 를 먼저 `CLOSED` 로 바꾸는데, 확정 API 의
+ * 가드는 `closesAt` 을 본다. 그래서 여유 구간(로컬 15초 · 운영 45초) 동안 **버튼은 떠 있고
+ * 누르면 409 `EVENT_NOT_CLOSED`** 인 구간이 있었다.
+ *
+ * `??` 는 **목업 어댑터 전용 폴백**이다. 목업의 관리자 목록은 공개 파서를 거쳐서
+ * (`mockBettingEventsAdapter`) 이 칸이 실리지 않는다. 목업에는 릴레이어가 없어 조기
+ * `CLOSED` 자체가 생기지 않으므로 거기서는 예전 규칙이 여전히 맞다. **실서버 응답에서는
+ * 폴백이 돌지 않는다** — `adminBettingEventsApi` 의 파서가 이 칸을 필수로 검사한다.
+ */
+export function canSettleBettingEvent(event: Pick<BettingEvent, 'status' | 'settleable'>): boolean {
+  return event.settleable ?? event.status === 'CLOSED'
 }
 
 export const SETTLEMENT_BLOCKED_MESSAGE = '마감된 이벤트만 결과를 확정할 수 있습니다.'
@@ -238,6 +250,28 @@ export type BettingEvent = {
   category: string
   options: BettingEventOption[]
   status: BettingEventStatus
+  /**
+   * 체인이 확정한 승리 선택지 번호 (S15P21A503-823 에서 서버가 주기 시작했다).
+   * `options[].optionIndex` 와 같은 축이다.
+   *
+   * | 값 | 뜻 |
+   * |---|---|
+   * | `null` | **정산되지 않았다** — 정산 전(`OPEN`·`CLOSED`)이거나 취소(`CANCELLED`) |
+   * | `0`·`1` | 그 번호의 선택지가 이겼다. 값이 있으면 `status` 는 `SETTLED` 다 |
+   * | `NO_WINNER_OPTION_INDEX` | **무승부.** 결과는 나왔고 적중자가 없다 |
+   *
+   * 🔴 **`null` 과 무승부를 같게 다루지 않는다.** 앞은 *"아직 결과가 없다"*, 뒤는 *"결과가
+   * 나왔고 아무도 못 맞혔다"* 다. 서버는 무승부에 `null` 을 주지 않는다 — 인덱서가 온체인
+   * 예약 번호를 번역 없이 저장하고 응답도 그 값을 그대로 싣는다
+   * (`packages/shared/src/settlement.ts`).
+   *
+   * 🔴 **화면 판정을 여기서 하지 않는다.** `features/betting-events/lib/settlementResult.ts`
+   * 한 곳에서만 한다 — 카드와 상세가 각자 판정하면 같은 경기가 두 화면에서 갈린다.
+   *
+   * 선택 필드인 이유는 `participantCount` 와 같다 — 관리자 목록 응답에는 이 칸이 없고,
+   * 이 칸 하나가 어긋나게 왔다고 목록 전체를 죽이지 않는다.
+   */
+  winningOptionIndex?: number | null
   /** 경기 시작 시각. 마감보다 뒤다. */
   startsAt: string
   /** 온체인 마감. 컨트랙트가 이 시각으로 판단한다. */
@@ -267,6 +301,22 @@ export type BettingEvent = {
    */
   participantCount?: number
   /**
+   * 이 이벤트에 달린 댓글 수 (S15P21A503-809 에서 서버가 주기 시작했다).
+   *
+   * 🔴 **바로 위 `participantCount` 와 세는 대상이 다르다.** 이쪽은 **사람 수가 아니라 글
+   * 수**다 — 한 사람이 열 번 쓰면 `10` 이다.
+   *
+   * **지워진 댓글은 빼고 센다**(`deletedAt IS NULL`). `GET .../comments` 의 `totalCount` 와
+   * 같은 기준이고 같은 값이다.
+   *
+   * ⚠️ **댓글 목록 `items` 의 길이와는 다르다.** 그쪽은 지워진 댓글도 묘비로 싣는다
+   * (S15P21A503-743). 둘이 다른 것이 정상이다.
+   *
+   * 서버는 `0` 을 주지 `null` 을 주지 않는다. 여기서 optional 인 것은 **이 칸이 없던 시절의
+   * 응답**과 관리자 목록 때문이다 — 그쪽 응답에는 이 칸이 없다.
+   */
+  commentCount?: number
+  /**
    * 조회자가 이 이벤트에 이미 걸었는지 (S15P21A503-554 에서 서버가 주기 시작했다).
    *
    * | 값 | 뜻 |
@@ -284,6 +334,17 @@ export type BettingEvent = {
    * 선택 필드인 이유: 이 칸이 없던 시절의 응답이 와도 목록이 죽지 않아야 한다.
    */
   myBetPlaced?: boolean | null
+  /**
+   * 지금 결과 확정 요청을 보내면 서버의 마감 가드를 통과하는가 (S15P21A503-806).
+   *
+   * **관리자 목록 응답에만 있다.** 공개 목록·상세에는 없어서 선택 필드다 — 그쪽은 이
+   * 질문을 하지 않는다(다음 동작이 베팅이지 확정이 아니다).
+   *
+   * ⚠️ **`status` 로 대신할 수 없다.** 여유 구간에는 `status: 'CLOSED'` 인데
+   * `settleable: false` 다 — 모순이 아니라 *"베팅은 닫혔고 확정은 아직"* 이다.
+   * 판정 근거는 {@link canSettleBettingEvent} 에 있다.
+   */
+  settleable?: boolean
 }
 
 /**

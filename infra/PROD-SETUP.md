@@ -130,8 +130,12 @@ CHAIN_ADAPTER=rpc
 CHAIN_ID=80002
 # 🔴 아카이브 RPC 여야 한다. 공개 RPC 를 그대로 쓰면 인덱서가 죽는다 — 아래 "RPC" 소절
 CHAIN_RPC_URL=<Alchemy Amoy HTTPS 엔드포인트 — 키가 포함된 서버 전용 값>
-CHAIN_MARKET_ADDRESS=0x86B21106779D0A24317bb338A0e8fbfd0e3c8438
-CHAIN_POINT_TOKEN_ADDRESS=0x06413d17171006eE42cA2948a62983c111f4bc5B
+# 🔴 prod 산출물에서 그대로 옮긴다 — contracts/deployments/80002.prod.json
+#    dev 와 **다른 배포**다 (S15P21A503-704). dev 주소를 넣으면 두 환경이 같은 컨트랙트를
+#    보게 되어 CI-CD.md 11-1 의 금지 상태가 된다.
+# ⚠️ 두 값이 같으면 부팅이 거부된다 — env.schema.ts 의 refine 이 막는다.
+CHAIN_MARKET_ADDRESS=<80002.prod.json 의 PredictionMarket.address>
+CHAIN_POINT_TOKEN_ADDRESS=<80002.prod.json 의 PointToken.address>
 CHAIN_CONFIRMATIONS=5
 INDEXER_BATCH_BLOCKS=10
 INDEXER_POLL_MS=3000
@@ -146,7 +150,7 @@ AI_BASE_URL=http://ai:8000
 ```
 
 **각 값이 어디서 왔나.** 값을 옮겨 적을 때 원본을 확인한다 — 특히 주소 두 개는 눈으로
-베끼지 말고 [`contracts/deployments/80002.json`](../contracts/deployments/80002.json) 에서 복사한다.
+베끼지 말고 [`contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) 에서 복사한다.
 
 | 키 | 값의 출처 | 근거 |
 |---|---|---|
@@ -157,14 +161,14 @@ AI_BASE_URL=http://ai:8000
 | `CHAIN_ADAPTER` | `rpc` — prod 가 체인에 쓰는 유일한 환경 | `env.schema.ts:26` (기본값 없음) · [`CI-CD.md`](./CI-CD.md) §11 |
 | `CHAIN_ID` | `80002` | [`../be/.env.example`](../be/.env.example) 맨 아래 Amoy 절 |
 | `CHAIN_RPC_URL` | **Alchemy Amoy 엔드포인트.** 대시보드에서 복사한다 — 🔴 **URL 에 API 키가 들어 있어 저장소에 실제 값이 없다.** publicnode 를 쓰지 않는다 | 아래 "RPC 는 아카이브 노드여야 한다" (S15P21A503-578 실환경 확인) |
-| `CHAIN_MARKET_ADDRESS` | `contracts.PredictionMarket.address` | [`contracts/deployments/80002.json`](../contracts/deployments/80002.json) |
+| `CHAIN_MARKET_ADDRESS` | `contracts.PredictionMarket.address` | [`contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) |
 | `CHAIN_POINT_TOKEN_ADDRESS` | `contracts.PointToken.address` | 같은 파일. **마켓 주소와 달라야 한다** (`env.schema.ts:363-374`) |
 | `CHAIN_ADMIN_PRIVATE_KEY` | **`dev.env` 에서 복사** (1-4) | 컨트랙트 생성자가 고정했고 setter 가 없다 |
 | `CHAIN_RELAYER_PRIVATE_KEY` | **`dev.env` 에서 복사** (1-4) | 같은 근거. 관리자 키와 **달라야 한다** (`env.schema.ts:384-395`) |
 | `CHAIN_CONFIRMATIONS` | `5` 유지 — Alchemy 는 `finalized` 태그를 지원한다 (폴백 노드면 `64` — 1-7) | [`../be/.env.example`](../be/.env.example) Amoy 절 · 578 실환경 확인 |
 | `INDEXER_BATCH_BLOCKS` | `10` | 🆕 Alchemy 무료 티어의 `eth_getLogs` 상한이 **10 블록**이다. 생략하면 기본 500 이라 매 틱 거절된다 — 아래 "RPC" 소절 |
 | `INDEXER_POLL_MS` | `3000` (기본값과 같지만 명시한다) | 위 배치 값과 짝이다 — 아래 "RPC" 소절 |
-| `INDEXER_START_BLOCK` | 🔴 **배포 직전 블록.** `47108374`(배포 블록)로 두지 않는다 | 아래 "RPC" 소절. `env.schema.ts:434-445` 가 1 을 거부한다 |
+| `INDEXER_START_BLOCK` | 🔴 **배포 직전 블록.** `80002.prod.json` 의 `deploymentBlock` 중 앞선 값 | 아래 "RPC" 소절. `env.schema.ts` 가 1 을 거부한다 |
 | `CLOSE_MARGIN_SECONDS` | `45` | Amoy 절 — S15P21A503-370 실측 |
 | `RELAYER_EXPIRY_MARGIN_SECONDS` | `20` | 같은 근거. `CLOSE_MARGIN_SECONDS` 보다 **작아야 한다** (`env.schema.ts:418`) |
 | `CHARGE_REMINT_AFTER_MINUTES` | `30` | `env.schema.ts:171-177` — **필수 · 기본값 없음.** Amoy 도 30 |
@@ -207,10 +211,14 @@ AI_BASE_URL=http://ai:8000
 된다. 이 줄이 없으면 기본값 500 으로 매 틱 거절당한다. 짝인 `INDEXER_POLL_MS=3000` 은
 Amoy 가 1초에 1블록이므로 **3초마다 10블록 = 생산 속도의 3배**라 머리를 따라잡는다.
 
-**④ `INDEXER_START_BLOCK` 은 배포 직전 블록으로 넣는다.** 배포 블록(`47108374`)으로 두면
-배치 10 에서 **45,000 틱 · 약 37시간**이 걸려 사실상 동작하지 않는다. prod DB 는 비어
-있고 과거 `EventCreated` 는 대응하는 대기 줄이 없어 어차피 건너뛰므로 **잃는 것이 없다.**
-`sudoedit` 로 이 파일을 쓰는 시점의 Amoy 현재 블록을 넣으면 된다.
+**④ `INDEXER_START_BLOCK` 은 배포 직전 블록으로 넣는다.** 배치 10 은 초당 3.3 블록이라
+**10만 블록만 뒤처져도 약 8시간**이고, 재배포 전 블록을 그대로 두면 사실상 멈춘 것과 같다.
+prod DB 는 비어 있고 과거 `EventCreated` 는 대응하는 대기 줄이 없어 어차피 건너뛰므로
+**잃는 것이 없다.**
+
+🔴 **dev·prod 가 서로 다른 배포를 쓴다** (S15P21A503-704, 2026-09-18). prod 는
+[`../contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) 의
+`deploymentBlock` 중 앞선 값(`PointToken`)을 넣는다. dev 는 `80002.dev.json` 을 본다.
 
 > ⚠️ **FE 의 `VITE_CHAIN_RPC_URL` 은 바꾸지 않는다.** 지갑 네트워크 등록에만 쓰이고
 > `eth_getLogs` 를 하지 않는다. `VITE_` 값은 **브라우저 번들에 그대로 박히므로** 키가 든
@@ -244,7 +252,7 @@ Amoy 가 1초에 1블록이므로 **3초마다 10블록 = 생산 속도의 3배*
 
 prod 는 dev 와 **같은 Amoy 배포를 공유한다.** `PredictionMarket` 은 생성자에서 `admin` 과
 `relayer` 를 고정하고 **그 둘을 바꾸는 setter 가 없다**
-([`contracts/deployments/80002.json`](../contracts/deployments/80002.json) 의 ABI —
+([`contracts/deployments/80002.prod.json`](../contracts/deployments/80002.prod.json) 의 ABI —
 `admin` · `relayer` 는 `view` 함수뿐이다). 다른 키를 넣으면 컨트랙트가 `NotAdmin` ·
 `NotRelayer` 로 되돌려 이벤트 생성도 정산도 되지 않는다.
 
@@ -748,12 +756,35 @@ dev 설정이 안 보이면 dev 가 nginx 를 거치지 않고 있는 것이다.
 **`X-Forwarded-For` 와 `trust proxy` 는 언제나 짝이다. 한쪽만 있으면 조용히 틀린 주소가 기록된다.**
 
 반대로 **아래는 여전히 넣지 않는다.** 관습으로 붙이는 것들이다.
+**한 줄은 뒤집혔다.** 지우지 않고 남겨 둔다 — 지우면 다음 사람이 같은 근거로 같은 판단을
+처음부터 다시 하게 된다.
 
 | 흔히 붙이는 것 | 왜 안 넣나 |
 |---|---|
 | `Upgrade` · `Connection` | 웹소켓·SSE 가 없다 |
-| `client_max_body_size` | 파일 업로드가 없다. 기본 1m 으로 충분하다 |
+| ~~`client_max_body_size`~~ | ~~파일 업로드가 없다. 기본 1m 으로 충분하다~~ → 🔴 **뒤집혔다. 지금은 `6m` 을 넣는다** (바로 아래 ⚠️) |
 | `proxy_read_timeout` | 요청을 처리하는 중에 체인 확정을 기다리는 경로가 없다 — 인덱싱과 확정 판정은 백그라운드다. 기본 60초로 충분하다 |
+
+> ⚠️ **`client_max_body_size` 항목은 한 번 뒤집혔다 (2026-09-21 ·
+> [S15P21A503-826](https://ssafy.atlassian.net/browse/S15P21A503-826)).**
+>
+> **`-535` 시점에는 맞는 말이었다.** 그때 저장소 전체에 `FileInterceptor` · `multer` ·
+> `multipart` · `FormData` 가 0건이었고, 업로드가 없으니 기본 1m 으로 충분했다.
+>
+> **그 뒤 NFT 사진 발행(S15P21A503-758)이 들어오면서 전제가 사라졌는데 이 줄이 갱신되지
+> 않았다.** FE(`fe/src/features/nft-cards/model/types.ts:138`)와
+> BE(`be/src/modules/nft/nft-image-upload.ts:31`)는 사진을 5MB 까지 받는다고 말하는데
+> nginx 만 1MB 에서 끊었다. **1~5MB 구간이 화면에서는 정상으로 보이고 서버에서 죽었고**,
+> nginx 가 먼저 끊으니 BE 의 `NFT_IMAGE_TOO_LARGE` 도 오지 않아 폴백 문구로 떨어졌다.
+> dev 도 같았다 — 8001 은 컨테이너 직결이 아니라 `pred-block-develop.conf` 의 server 블록이다.
+>
+> 지금은 **두 정본 conf 의 `location /api/v1/` 에 `client_max_body_size 6m;` 이 있다.**
+> `5m` 이 아닌 이유(멀티파트 오버헤드로 딱 5MB 파일이 걸린다)와 `10m` 이 아닌 이유
+> (nginx 의 413 에는 오류 코드가 없어서, 조금 넘긴 파일은 BE 까지 가서
+> `NFT_IMAGE_TOO_LARGE` 를 받아야 한다)는
+> [`nginx/pred-block-prod.conf`](./nginx/pred-block-prod.conf) 의 같은 자리에 적혀 있다.
+>
+> **다음에 업로드 경로가 하나 더 생기면 이 표가 아니라 그 conf 를 본다.** 값의 정본은 conf 다.
 
 > ℹ️ `Host` 는 백엔드가 **쓰지는 않는다** — 리다이렉트를 내는 곳이 없고, Swagger 도
 > `addServer()` 없이 문서를 만들어 브라우저의 현재 오리진을 쓴다. CORS 는 Host 가 아니라
@@ -1409,6 +1440,10 @@ server {
 
     location /api/v1/ {
         proxy_pass http://127.0.0.1:13000;
+
+        # 업로드 본문 상한 (S15P21A503-826). 기본값 1m 이 NFT 사진 발행을 413 으로 끊었다.
+        # 5m 이 아닌 이유·10m 이 아닌 이유는 정본 conf 의 같은 자리에 적혀 있다. §2-3 도 본다.
+        client_max_body_size 6m;
 
         proxy_http_version 1.1;
         proxy_set_header Host $host;

@@ -11,6 +11,7 @@ import {
   type CreateBettingEventResponse,
   type BettingEventForm,
 } from '@/features/betting-events/model/types'
+import { TxHashLink } from '@/features/wallet'
 
 const LABEL = 'block text-body-sm font-medium'
 const FIELD =
@@ -65,6 +66,24 @@ const EMPTY_FORM: BettingEventForm = {
   maxBet: '',
 }
 
+/**
+ * 제목 상한 (S15P21A503-805, 2026-09-21 에 200 → 20 으로 좁혔다).
+ *
+ * 🔴 **화면 정책이지 도메인 제약이 아니다.** BE 의 생성 DTO 는 여전히 `@Length(1, 200)`
+ * 이라(`create-betting-event.request.dto.ts`) **서버는 계속 200자를 받는다** — 다른
+ * 클라이언트나 API 직접 호출은 긴 제목으로 통과한다. 여기서 조이는 것은 이 관리자 폼이
+ * 만드는 제목을 짧게 유지하려는 화면 쪽 결정이다.
+ *
+ * ⚠️ **자동 생성 제목은 이 상한을 거치지 않는다.** 워커의 `buildTitle`
+ * (`event-creation.worker.ts`)이 만드는 `{원정} vs {홈}` 은 축약 팀명이라 지금은 10자
+ * 안팎이지만, 그 경로는 이 파일을 지나지 않는다 — 형식이 길어져도 여기서는 아무것도
+ * 막히지 않는다.
+ *
+ * 입력칸 `maxLength` 와 `validate()` 가 **둘 다 이 값을 본다.** 숫자를 두 곳에 적으면
+ * 한쪽만 바뀌는 날 입력칸과 검증이 어긋난다.
+ */
+const TITLE_MAX_LENGTH = 20
+
 /** 표시 단위 정수 문자열. number 로 바꾸지 않는다 — 큰 수에서 조용히 값이 틀어진다. */
 function isPositiveIntegerString(value: string): boolean {
   return /^\d+$/.test(value) && value !== '0'.repeat(value.length)
@@ -107,6 +126,16 @@ function validate(form: BettingEventForm, now: string): FormErrors {
   const errors: FormErrors = {}
 
   if (!form.title.trim()) errors.title = '제목을 입력하세요.'
+  /*
+    서버로 나가는 값은 `toCreateRequest` 가 trim 한 제목이다(`adminBettingEventsApi.ts`).
+    원문 길이를 보면 앞뒤 공백 때문에 **서버가 받아 줄 값을 화면이 막는다.**
+
+    입력칸의 `maxLength` 와 겹치지만, `maxLength` 는 **브라우저가 사용자 입력에만** 거는
+    제한이다. 폼 상태를 코드가 채우면 그대로 통과한다 — 제목은 온체인 메타데이터 해시에
+    들어가고 생성 후 고칠 수 없어서, 제출 직전에 한 번 더 본다.
+  */
+  else if (form.title.trim().length > TITLE_MAX_LENGTH)
+    errors.title = `제목은 ${TITLE_MAX_LENGTH}자 이내여야 해요.`
   /*
     선택지가 아니라 **팀 선택**을 본다 (S15P21A503-694). 선택지는 여기서 파생되므로
     빈 선택지는 곧 안 고른 팀이고, 오류는 고칠 수 있는 칸에 붙어야 한다.
@@ -315,8 +344,13 @@ export default function AdminEventCreate() {
 
         <div className="space-y-2 rounded-lg border border-n-100 bg-n-0 p-4">
           <p className="text-body-sm font-medium">트랜잭션 해시</p>
+          {/*
+            안내 문구를 붙이지 않는다 (S15P21A503-846). 관리자 화면이라 해시가 무엇인지 이미
+            알고, 여기서 필요한 것은 **눌러서 확인할 길**뿐이다. 설명은 사용자 화면 다섯 곳에만
+            둔다.
+          */}
           <p className="rounded-md bg-n-50 px-3 py-2 font-mono text-body-sm break-all">
-            {created.txHash}
+            <TxHashLink chainId={created.chainId} txHash={created.txHash} />
           </p>
         </div>
 
@@ -373,6 +407,8 @@ export default function AdminEventCreate() {
             aria-invalid={errors.title ? true : undefined}
             className={FIELD}
             id="event-title"
+            /* 상한을 다 치고 나서 저장 단계에서 알 일이 아니다. 값의 성격은 TITLE_MAX_LENGTH 주석에 있다. */
+            maxLength={TITLE_MAX_LENGTH}
             onChange={(e) => {
               update('title', e.currentTarget.value)
               clearError('title')
@@ -632,12 +668,6 @@ export default function AdminEventCreate() {
             role="alert"
           >
             <p className="text-body-sm break-words text-failed">{submitError.message}</p>
-            {/* 서버가 낸 오류에만 붙는다. UUID 36글자라 좁은 화면에서 넘치지 않게 break-all. */}
-            {submitError.requestId === undefined ? null : (
-              <p className="mt-1 text-body-sm break-all text-failed">
-                오류 번호: {submitError.requestId}
-              </p>
-            )}
             {submitError.canRetry ? (
               <button
                 className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2"

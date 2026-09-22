@@ -168,6 +168,9 @@ const EVENT_CARD_SELECT = {
   description: true,
   category: true,
   status: true,
+  // 정산 결과 (S15P21A503-823). **select 에서 빠지면 응답에서 칸이 통째로 사라진다** —
+  // Prisma 가 컬럼을 읽지 않아 `undefined` 가 되고 JSON 직렬화가 그것을 버린다.
+  winningOptionIndex: true,
   startsAt: true,
   closesAt: true,
   minBet: true,
@@ -294,6 +297,14 @@ interface OptionPool {
  * `OddsSnapshot` 과 다른 점이다 — 이 값은 DB 라 실패하면 조회 전체가 던진다.
  */
 type PoolSnapshot = ReadonlyMap<bigint, ReadonlyMap<number, OptionPool>>;
+
+/**
+ * 목록 한 페이지의 이벤트별 댓글 수 — `이벤트ID` → 살아 있는 댓글 수 (S15P21A503-809).
+ *
+ * **없는 열쇠는 "0" 이다.** 댓글이 하나도 없는 이벤트는 집계 결과에 행이 아예 나오지 않으므로
+ * 읽는 쪽이 0 으로 채운다 — `PoolSnapshot` 과 같은 성질이다.
+ */
+type CommentCountSnapshot = ReadonlyMap<bigint, number>;
 
 /** `toGameDto` 가 읽는 경기 행. 목록·상세가 같은 7칸을 고른다 (S15P21A503-553·555). */
 interface GameRow {
@@ -477,6 +488,41 @@ export class BettingEventsService {
     }
 
     return byEvent;
+  }
+
+  /**
+   * 목록 한 쪽의 댓글 수를 **한 번에** 센다 (S15P21A503-809).
+   *
+   * ## 🔴 `deletedAt: null` 은 댓글창 헤더와 같은 조건이어야 한다
+   *
+   * `CommentsService.list` 의 `totalCount` 가 같은 조건으로 센다. 갈리면 카드의 `댓글 3개` 와
+   * 상세로 들어가서 보는 헤더의 `댓글 3개` 가 **서로 다른 숫자**가 된다.
+   *
+   * ⚠️ 비교 대상은 그 응답의 `items.length` 가 **아니다.** 목록은 지워진 댓글도 묘비로 싣고
+   * (S15P21A503-743) 이 값은 살아 있는 것만 세므로, 둘이 다른 것이 정상이다.
+   *
+   * ## 건마다 돌지 않는다
+   *
+   * 이벤트마다 `count` 를 부르면 한 쪽에 쿼리 20개다. `fetchPools` 와 같은 모양으로 **쪽의
+   * 이벤트 ID 들에 `IN` 을 거는 `groupBy` 한 번**으로 끝낸다.
+   * `event_comments` 의 `@@index([eventId, id DESC])` 선두 칸을 탄다.
+   *
+   * @param eventIds 집계할 이벤트 ID 들. 비어 있으면 조회하지 않는다
+   * @returns 이벤트별 댓글 수. **댓글이 없는 이벤트는 열쇠가 아예 없다** — 읽는 쪽이 0 으로 받는다
+   */
+  private async fetchCommentCounts(
+    eventIds: readonly bigint[],
+  ): Promise<CommentCountSnapshot> {
+    // 빈 페이지에 IN () 을 만들지 않는다. `fetchPools` 와 같은 이유다.
+    if (eventIds.length === 0) return new Map();
+
+    const counts = await this.prisma.eventComment.groupBy({
+      by: ['eventId'],
+      where: { eventId: { in: [...eventIds] }, deletedAt: null },
+      _count: true,
+    });
+
+    return new Map(counts.map((row) => [row.eventId, row._count]));
   }
 
   /**
@@ -714,13 +760,18 @@ export class BettingEventsService {
     user: AuthenticatedUser | null,
     query: ListBettingEventsQueryDto,
   ): Promise<BettingEventsPageDto> {
-    const { rows, closingThreshold, odds, pools, myBets, meta } =
-      await this.queryEventPage(query, user, 'closesAt');
+    // **화면 마감 기준이다.** 베팅 접수를 거절하는 시각(`bets.service.ts`)과 같아야
+    // 카드가 `CLOSED` 로 바뀌는 순간과 접수가 닫히는 순간이 맞는다.
+    const closingThreshold = new Date(
+      Date.now() + this.closeMarginSeconds * 1000,
+    );
+    const { rows, odds, pools, commentCounts, myBets, meta } =
+      await this.queryEventPage(query, user, 'closesAt', closingThreshold);
 
     return {
       ...meta,
       items: rows.map((row) =>
-        this.toItem(row, closingThreshold, odds, pools, myBets),
+        this.toItem(row, closingThreshold, odds, pools, commentCounts, myBets),
       ),
     };
   }
@@ -735,6 +786,23 @@ export class BettingEventsService {
    * 취소는 마감 전에도 가능하다. 아직 체인에 박히지도 않은 관리자의 취소 의도가 로그인 없이
    * 부르는 목록에 실리면, 확정되지 않은 사실로 일반 사용자의 판단이 바뀐다.
    *
+   * ## 마감 판정만 공개 목록과 다르다 (S15P21A503-789)
+   *
+   * **여기만 온체인 마감(`closesAt`)으로 판정한다.** 이 목록이 여는 다음 동작이 「결과 확정」
+   * 이고, 그것을 막는 것은 `settleEvent` 의 `closesAt` 가드이기 때문이다. 화면 마감으로
+   * 판정하면 마감 `CLOSE_MARGIN_SECONDS` 초 전부터 목록은 `CLOSED` 라고 내주는데 확정 요청은
+   * 409 `EVENT_NOT_CLOSED` 로 거절되는 구간이 생긴다. KBO 는 경기가 같은 시각에 마감되므로
+   * 그날 경기가 한꺼번에 걸린다.
+   *
+   * 공개 목록은 반대로 화면 마감이 맞다 — 그쪽이 여는 다음 동작은 베팅 접수이고, 접수는
+   * 화면 마감에 닫힌다. **두 목록은 "다음에 할 수 있는 일" 이 달라서 기준도 다르다.**
+   *
+   * ⚠️ **그런데 `status` 만으로는 여기까지다** (S15P21A503-806). 위 기준은 저장값이 `OPEN`
+   * 인 동안에만 산다 — 릴레이어 마감 잡이 화면 마감에 저장값을 `CLOSED` 로 바꾸고 나면
+   * `deriveStatus` 가 손댈 것이 없다(파생은 열린 것을 닫기만 한다). 그 조기 `CLOSED` 는
+   * 같은 틱의 잔여 베팅 드레인을 여는 방아쇠라 없앨 수 없다. **그래서 "확정을 눌러도
+   * 되는가" 는 `settleable` 이 따로 답한다** — `toAdminItem` 참고.
+   *
    * @param query 페이지네이션 및 필터 조건 DTO
    * @returns 이벤트 목록 및 페이지 메타데이터
    */
@@ -742,14 +810,25 @@ export class BettingEventsService {
     user: AuthenticatedUser,
     query: ListBettingEventsQueryDto,
   ): Promise<AdminBettingEventsPageDto> {
-    const { rows, closingThreshold, odds, pools, myBets, meta } =
-      await this.queryEventPage(query, user, 'createdAt');
+    // **온체인 마감 기준이다 — `settleEvent` 가드와 같은 값을 본다.** 여유 구간을 빼면
+    // 누를 수 없는 「결과 확정」 버튼이 열린다. 위 주석 참고 (S15P21A503-789).
+    const closingThreshold = new Date();
+    const { rows, odds, pools, commentCounts, myBets, meta } =
+      await this.queryEventPage(query, user, 'createdAt', closingThreshold);
     const pending = await this.loadPendingFinalizations(rows);
 
     return {
       ...meta,
       items: rows.map((row) =>
-        this.toAdminItem(row, closingThreshold, odds, pools, myBets, pending),
+        this.toAdminItem(
+          row,
+          closingThreshold,
+          odds,
+          pools,
+          commentCounts,
+          myBets,
+          pending,
+        ),
       ),
     };
   }
@@ -760,20 +839,22 @@ export class BettingEventsService {
    * @param query 페이지네이션 및 필터 조건 DTO
    * @param user 조회자. 비로그인이면 null 이고 `myBets` 가 null 로 나간다.
    *   `mine` 필터도 이 값을 보므로 비로그인 + `mine` 은 400 이다 (S15P21A503-634)
-   * @returns 조회된 행 · 마감 판정 기준 시각 · 배당률 묶음 · 내 베팅 · 페이지 메타데이터
+   * @param closingThreshold 마감 판정 기준 시각. **부르는 쪽이 정한다** — 공개 목록은 화면
+   *   마감, 관리자 목록은 온체인 마감이다 (S15P21A503-789). 이 한 값이 표시(`deriveStatus`) ·
+   *   필터(`buildStatusFilter`) · 정렬(그룹 가르기와 동률 재배열) 네 곳에 모두 흘러가므로,
+   *   여기서 계산하지 않는 것만으로 한 경로 안에서는 기준이 갈리지 않는다
+   * @returns 조회된 행 · 배당률 묶음 · 내 베팅 · 페이지 메타데이터
    */
   private async queryEventPage(
     query: ListBettingEventsQueryDto,
     user: AuthenticatedUser | null,
     defaultSort: EventSort,
+    closingThreshold: Date,
   ) {
     const page = query.page ?? DEFAULT_PAGE;
     const size = query.size ?? DEFAULT_SIZE;
     const skip = (page - 1) * size;
 
-    const closingThreshold = new Date(
-      Date.now() + this.closeMarginSeconds * 1000,
-    );
     const where = buildEventListFilter(query, closingThreshold, user);
 
     const closingSoon = (query.sort ?? defaultSort) === 'closesAt';
@@ -784,6 +865,7 @@ export class BettingEventsService {
     // 페이지 결과가 나와야 집계할 ID 를 안다. 목록 조회와 함께 던질 수 없는 이유다.
     const eventIds = rows.map((row) => row.id);
     const pools = await this.fetchPools(eventIds);
+    const commentCounts = await this.fetchCommentCounts(eventIds);
     const myBets = await this.fetchMyBets(eventIds, user);
     const odds = await this.fetchOdds(rows);
 
@@ -793,9 +875,9 @@ export class BettingEventsService {
       rows: closingSoon
         ? reorderTiesByParticipants(rows, pools, closingThreshold)
         : rows,
-      closingThreshold,
       odds,
       pools,
+      commentCounts,
       myBets,
       meta: {
         page,
@@ -809,6 +891,20 @@ export class BettingEventsService {
 
   /**
    * 등록 최신순 한 쪽 (`sort=createdAt`). 관리자 목록의 기본이다.
+   *
+   * ## 🔴 `id` 가 2차 키인 이유 — 동률은 예외가 아니라 상시다 (S15P21A503-600)
+   *
+   * **한 인덱서 틱이 통째로 한 트랜잭션이다**(`indexer.service.ts` 의 `$transaction` 루프).
+   * `createdAt` 의 `DEFAULT CURRENT_TIMESTAMP` 는 Postgres 에서 **트랜잭션 시작 시각**이라,
+   * 그 틱이 만든 `betting_events` 행은 밀리초까지 값이 같다. 이벤트 생성 워커가 그날 경기를
+   * 한 번에 만들고 틱은 블록 **범위**를 읽으므로, 하루치가 통째로 같은 `createdAt` 이 된다.
+   *
+   * 유일한 칸을 2차 키로 두지 않으면 DB 가 동률 순서를 매 쿼리 다르게 줄 수 있고, 쪽마다
+   * 쿼리가 새로 나가므로 **경계에서 카드가 중복되거나 빠진다.**
+   *
+   * ⚠️ `EVENT_TIE_BREAKER` 를 쓰지 않는다. 그쪽은 **마감** 축의 규칙이고 `id: 'asc'` 다.
+   * 여기서 `asc` 를 쓰면 최신 먼저인 목록에서 동률 구간만 가장 오래된 것부터 나온다 —
+   * 같은 `createdAt` 이면 나중에 들어온 행(`id` 가 큰 쪽)이 더 최신이다.
    *
    * @param where 목록 필터
    * @param skip 건너뛸 행 수
@@ -824,7 +920,7 @@ export class BettingEventsService {
       this.prisma.bettingEvent.count({ where }),
       this.prisma.bettingEvent.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip,
         take: size,
         select: EVENT_CARD_SELECT,
@@ -947,6 +1043,9 @@ export class BettingEventsService {
         description: true,
         category: true,
         status: true,
+        // 목록(`EVENT_CARD_SELECT`)과 같은 칸이다 (S15P21A503-823). 한쪽에만 넣으면
+        // 같은 이벤트를 목록에서 볼 때와 상세에서 볼 때 결과가 있다 없다 한다.
+        winningOptionIndex: true,
         startsAt: true,
         closesAt: true,
         minBet: true,
@@ -1015,6 +1114,9 @@ export class BettingEventsService {
         ),
       ),
       status,
+      // 목록(`toItem`)과 같은 값·같은 규칙이다 (S15P21A503-823).
+      // 🔴 무승부 255 를 번역하지 않는 이유도 같다 — 거기 적어 두었다.
+      winningOptionIndex: row.winningOptionIndex,
       startsAt: row.startsAt.toISOString(),
       closesAt: row.closesAt.toISOString(),
       displayClosesAt: displayClosesAt.toISOString(),
@@ -1048,6 +1150,7 @@ export class BettingEventsService {
    * @throws {AppException} 404 NOT_FOUND 그 ID 의 이벤트가 없음
    * @throws {AppException} 409 EVENT_ALREADY_FINALIZED 이미 정산·취소됨
    * @throws {AppException} 409 EVENT_NOT_CLOSED 온체인 마감 전
+   * @throws {AppException} 409 EVENT_NOT_STARTED 경기 시작 전 (S15P21A503-781)
    * @throws {AppException} 422 EVENT_INVALID_OPTION 그 이벤트에 없는 선택지 번호
    * @throws {AppException} 409 EVENT_CHAIN_REJECTED 체인이 거절 (S15P21A503-196 에서 422 → 409)
    * @throws {AppException} 502 CHAIN_SEND_FAILED 체인에 보내지 못함
@@ -1066,6 +1169,21 @@ export class BettingEventsService {
         ERROR_CODES.EVENT_NOT_CLOSED,
         HttpStatus.CONFLICT,
         '아직 마감되지 않은 경기입니다.',
+      );
+    }
+
+    // **마감만으로는 부족하다** (S15P21A503-781). `closesAt = startsAt − 30분` 이라 위
+    // 검사만 두면 **결과가 나오기 30분 전부터** 승리 선택지를 박을 수 있다. 온체인 확정은
+    // 되돌릴 수 없고, 컨트랙트도 이 구간을 막지 못한다 — `Event` 구조체에 `startsAt` 이
+    // 아예 없다.
+    //
+    // 순서가 뜻을 만든다. 마감 전 구간은 두 조건을 모두 어기지만 위 검사가 먼저라
+    // `EVENT_NOT_CLOSED` 로 답하고, 이 검사가 답하는 구간은 `[closesAt, startsAt)` 이다.
+    if (event.startsAt.getTime() > Date.now()) {
+      throw new AppException(
+        ERROR_CODES.EVENT_NOT_STARTED,
+        HttpStatus.CONFLICT,
+        '경기가 시작되기 전에는 결과를 확정할 수 없습니다.',
       );
     }
 
@@ -1146,11 +1264,12 @@ export class BettingEventsService {
    * (S15P21A503-191 수동 확인) 이 검사가 그 자리를 막는다.
    *
    * @param rawId 경로 파라미터로 받은 이벤트 ID 문자열
-   * @returns 온체인 ID · 마감 시각 · 선언된 선택지 번호들
+   * @returns 온체인 ID · 경기 시작 시각 · 마감 시각 · 선언된 선택지 번호들
    * @throws {AppException} 404 NOT_FOUND · 409 EVENT_ALREADY_FINALIZED · 409 EVENT_NOT_ON_CHAIN
    */
   private async loadFinalizable(rawId: string): Promise<{
     chainEventId: string;
+    startsAt: Date;
     closesAt: Date;
     options: { optionIndex: number }[];
   }> {
@@ -1164,6 +1283,7 @@ export class BettingEventsService {
       select: {
         chainEventId: true,
         status: true,
+        startsAt: true,
         closesAt: true,
         options: { select: { optionIndex: true } },
       },
@@ -1326,6 +1446,7 @@ export class BettingEventsService {
    * @param closingThreshold 마감 판정 기준 시각
    * @param odds 같은 블록에서 읽은 선택지별 배당률. 없는 선택지는 센티널이 된다
    * @param pools 페이지를 통째로 집계한 선택지별 풀. 없는 선택지는 0 이다
+   * @param commentCounts 페이지를 통째로 집계한 댓글 수. 없는 이벤트는 0 이다 (S15P21A503-809)
    * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
    * @returns 변환된 단일 이벤트 항목 DTO
    */
@@ -1336,6 +1457,8 @@ export class BettingEventsService {
       description: string | null;
       category: string;
       status: string;
+      /** 정산 결과. 정산 전·취소면 `null`, 무승부면 `255` 다 (S15P21A503-823). */
+      winningOptionIndex: number | null;
       startsAt: Date;
       closesAt: Date;
       minBet: bigint;
@@ -1347,6 +1470,7 @@ export class BettingEventsService {
     closingThreshold: Date,
     odds: OddsSnapshot,
     pools: PoolSnapshot,
+    commentCounts: CommentCountSnapshot,
     myBets: MyBetSnapshot,
   ): BettingEventItemDto {
     const displayClosesAt = new Date(
@@ -1375,6 +1499,19 @@ export class BettingEventsService {
         ),
       ),
       status: deriveStatus(row.status, row.closesAt, closingThreshold),
+      // 저장된 값을 **그대로** 옮긴다 (S15P21A503-823).
+      //
+      // 🔴 **무승부 255 를 `null` 로 바꾸지 않는다.** `betting_options` 에 없는 번호라
+      // 이상해 보이지만 예약 번호(`NO_WINNER_OPTION_INDEX`)이고, 그것이 "적중자 없음" 을
+      // 뜻하는 정상값이다. 번역하면 *"아직 정산 전"*(`null`)과 구분이 사라진다.
+      //
+      // `packages/shared/src/settlement.ts` 가 세운 원칙이 **"끝에서 끝까지 같은 값이다 ·
+      // 번역 지점이 없다"** 다 — 관리자가 보낸 값, 온체인 로그, 인덱서가 쓴 DB 값
+      // (`be/src/indexer/handlers/settle.ts:94`), 그리고 이 응답이 전부 같은 숫자여야
+      // 어디서 갈라졌는지 추적할 수 있다. 여기에 변환을 하나 끼우면 그 사슬이 끊긴다.
+      //
+      // 255 를 화면에서 어떻게 보여줄지는 프론트가 정한다 (S15P21A503-824).
+      winningOptionIndex: row.winningOptionIndex,
       startsAt: row.startsAt.toISOString(),
       closesAt: row.closesAt.toISOString(),
       displayClosesAt: displayClosesAt.toISOString(),
@@ -1384,6 +1521,9 @@ export class BettingEventsService {
       // 마감 동률 재배열(`reorderTiesByParticipants`)이 보는 수와 **같은 함수**여야 한다.
       // 두 곳에서 따로 세면 순서와 표시가 갈린다.
       participantCount: countParticipants(pools, row),
+      // 열쇠가 없으면 "모른다" 가 아니라 **댓글이 없다** 다 (S15P21A503-809). 집계가 실패하면
+      // 조회 전체가 던지므로, 0 이 조용한 폴백이 되는 경로는 없다.
+      commentCount: commentCounts.get(row.id) ?? 0,
       game: toGameDto(row.kboGame),
       // 로그인했는데 안 건 경우가 false 이고, 비로그인은 null 이다.
       myBetPlaced: myBets === null ? null : myBets.has(row.id),
@@ -1407,7 +1547,19 @@ export class BettingEventsService {
    * @param closingThreshold 마감 판정 기준 시각
    * @param odds 같은 블록에서 읽은 선택지별 배당률
    * @param pools 페이지를 통째로 집계한 선택지별 풀
+   * @param commentCounts 페이지를 통째로 집계한 댓글 수 (S15P21A503-809). 공개 항목이
+   *   그대로 이 응답에도 실린다 — 댓글 수는 관리자만의 사실이 아니다
    * @param myBets 조회자가 건 이벤트 ID 집합. 비로그인이면 null
+   * ## 확정 가능 여부를 `status` 에서 떼어낸다 (S15P21A503-806)
+   *
+   * 「결과 확정」 버튼이 마감 여유 구간(로컬 15초 · 운영 45초) 동안 미리 뜨고 누르면 409
+   * `EVENT_NOT_CLOSED` 로 거절되던 문제를 `settleable` 한 칸으로 닫는다. `status` 는
+   * *"이 이벤트가 어느 단계인가"*, `settleable` 은 *"지금 확정 요청이 통과하는가"* 로 **묻는
+   * 것이 다르다.** 한 칸으로 답하려 하면 둘 중 하나가 틀린다.
+   *
+   * `status` 는 릴레이어 것으로 둔다 — 그 조기 `CLOSED` 를 늦추면 잔여 베팅 드레인이 같이
+   * 늦어져 막판 베팅이 체인에서 거절된다.
+   *
    * @param pending `chainEventId` 로 미리 읽어 둔 요청들
    * @returns 관리자 목록 항목 DTO
    */
@@ -1419,6 +1571,8 @@ export class BettingEventsService {
       description: string | null;
       category: string;
       status: string;
+      /** 정산 결과. 정산 전·취소면 `null`, 무승부면 `255` 다 (S15P21A503-823). */
+      winningOptionIndex: number | null;
       startsAt: Date;
       closesAt: Date;
       minBet: bigint;
@@ -1430,13 +1584,29 @@ export class BettingEventsService {
     closingThreshold: Date,
     odds: OddsSnapshot,
     pools: PoolSnapshot,
+    commentCounts: CommentCountSnapshot,
     myBets: MyBetSnapshot,
     pending: ReadonlyMap<string, PendingFinalizationDto>,
   ): AdminBettingEventItemDto {
     const reflected = row.status === SETTLED || row.status === CANCELLED;
 
     return {
-      ...this.toItem(row, closingThreshold, odds, pools, myBets),
+      ...this.toItem(row, closingThreshold, odds, pools, commentCounts, myBets),
+      // `settleEvent` 의 시각 가드와 **같은 비교**다 — 여유 구간을 빼지 않은 `closesAt`,
+      // 그리고 경기 시작(S15P21A503-781). 이 칸이 답하는 질문이 *"지금 확정 요청이
+      // 통과하는가"* 라 가드와 조건이 어긋나면 버튼이 떠 있는데 409 가 나는 구간이 생긴다.
+      //
+      // `deriveStatus` 를 재사용할 수 없다: 파생 `CLOSED` 는 릴레이어가 여유 구간에 미리
+      // 쓴 저장값과 진짜 마감을 구분하지 못한다. 그 구분이 이 칸의 존재 이유다
+      // (S15P21A503-806).
+      //
+      // `startsAt > closesAt` 불변식 때문에 뒤 비교만으로도 논리적으로는 같지만, 그
+      // 불변식은 생성 API(`assertConsistent`)가 지키는 것이고 이 칸은 시드·수기 입력 행도
+      // 지나간다. 두 비교를 그대로 둔다.
+      settleable:
+        !reflected &&
+        row.closesAt.getTime() <= closingThreshold.getTime() &&
+        row.startsAt.getTime() <= closingThreshold.getTime(),
       pendingFinalization: reflected
         ? null
         : (pending.get(row.chainEventId) ?? null),

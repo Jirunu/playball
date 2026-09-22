@@ -25,6 +25,7 @@ export const ROUTE_PATHS = {
   withdrawConfirm: '/withdraw/confirm',
   events: '/events',
   eventDetail: '/events/:id',
+  rankings: '/rankings',
   /*
     응모(래플) — 화면은 2.x 가 만든다. 여기서는 헤더가 가리킬 경로와 자리표시만 둔다
     (S15P21A503-396). 이름은 그 티켓들이 이미 적어 둔 것을 그대로 쓴다:
@@ -46,6 +47,22 @@ export const ROUTE_PATHS = {
   */
   raffleEntry: '/raffles/:id/entry',
   raffleResult: '/raffles/:id/result',
+  /*
+    NFT 카드. 발행은 **계정당 한 장**이라 목록이 아니라 단수다 (ADR-0014 §결정).
+
+    세 경로를 함께 둔다. 화면은 티켓이 나뉘어 있지만 **업로드 화면이 나머지 둘로 보내는
+    쪽**이라, 상수를 쓰는 첫 소비자가 S15P21A503-766 이다 ("쓸 사람이 만든다").
+
+    ⚠️ `card`·`cardDecide` 는 **라우트가 아직 없다.** S15P21A503-768·-767 이 화면을 붙이기
+    전까지 그리로 보내면 404 가 뜬다. 화면 없는 경로를 미리 열어 빈 페이지를 만드는 것보다
+    404 가 정직하다.
+  */
+  /** 발행한 카드 조회. 화면은 S15P21A503-768 이 만든다. */
+  card: '/card',
+  /** 사진 업로드 (발행 시작). S15P21A503-766. */
+  cardNew: '/card/new',
+  /** 생성 결과 확인·민팅 서명. 화면은 S15P21A503-767 이 만든다. */
+  cardDecide: '/card/decide',
   admin: ADMIN,
   // 중첩 라우트에도 절대경로를 쓴다. 상대경로("events")를 쓰면 상수에 없는 조각이
   // routes.tsx 에 남아 경로를 바꿀 때 두 곳을 고쳐야 한다.

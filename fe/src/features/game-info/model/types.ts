@@ -34,6 +34,114 @@ export type PregameTeamBrief = {
   recentForm: string | null
   /** `"8승 0무 4패"` — **승-무-패 순서다.** 흔히 쓰는 승-패-무가 아니다. 없으면 `null`. */
   headToHead: string | null
+  /**
+   * 최근 라인업(타순 순). **9개 고정이 아니다** — 크롤링된 만큼 오고 **양 팀 개수가 달라도
+   * 정상**이다. 그래서 위 비교표처럼 3열 대칭으로 못 그린다.
+   */
+  recentLineup: PregameLineupEntry[] | null
+  /**
+   * 타자 승리기여·타율·OPS 상위 3명씩 (팀당 9명).
+   *
+   * 🔴 **한쪽만 있는 상태가 오지 않는다.** 양 팀 개수가 어긋나면 BE 가 양쪽 다 `null` 로
+   * 만든다 — 한쪽만 보여 주면 비교가 그 팀 쪽으로 기울기 때문이다. 아래 세 칸과 다르다.
+   */
+  keyPlayers: PregameKeyPlayer[] | null
+  /** 팀 전력비교. 넷 다 **숫자**다. */
+  teamRecord: PregameTeamRecord | null
+  /**
+   * 오늘 선발투수 기록과 구종.
+   *
+   * ⚠️ **`newsSummary` 문장 안의 선발투수 언급과 출처가 다르다.** 둘이 어긋날 수 있고 BE 가
+   * 맞추지 않는다 — 화면도 맞추려 들지 않는다.
+   */
+  starterAnalysis: PregameStarterAnalysis | null
+}
+
+/**
+ * 🔴 **위 네 칸 중 `keyPlayers` 를 뺀 셋은 서로 독립으로 `null` 이다.**
+ *
+ * AI 가 게임센터 탭을 순서대로 눌러 모으는데 탭마다 성공 여부가 갈려서, 셋 중 하나만 비고
+ * 나머지는 차 있는 응답이 **정상 경로로** 나온다. "하나가 비면 나머지도 빈다" 고 가정하고
+ * 묶어서 처리하면 안 된다.
+ */
+
+/** 라인업 한 줄. */
+export type PregameLineupEntry = {
+  order: number
+  position: string
+  player: string
+  /** 시즌 WAR. **숫자다** — 순위 칸들과 달리 AI 가 JSON number 로 준다. */
+  war: number | null
+}
+
+/** 키플레이어 한 명. */
+export type PregameKeyPlayer = {
+  /**
+   * `win_contribution` · `avg` · `ops` 셋 중 하나. **영문 그대로 온다** —
+   * 한국어 라벨은 화면이 정한다 (BE 가 표시 문구를 지어내지 않는다).
+   *
+   * ⚠️ **모르는 값이 올 수 있다.** AI 가 범주를 늘리면 그대로 흘러온다.
+   */
+  category: string
+  /** ⚠️ **`"1위"` 다 — `"1"` 이 아니다.** 팀 순위(`rank`, `"3"`)와 표기가 다르다. */
+  rank: string
+  player: string
+  /**
+   * 범주별 수치. **범주마다 모양이 다르다** — `win_contribution` 은 날짜가 붙고
+   * (`"+41.0% (07월19일)"`), `avg`·`ops` 는 숫자 문자열만(`"0.308"`)이다.
+   *
+   * 🔴 **파싱하지 않는다.** 두 모양을 한 규칙으로 읽으려 들면 표기 변경에 조용히 깨진다.
+   */
+  value: string | null
+  /** `win_contribution` **1위에만** 붙는 그날 기록. 그 외에는 항상 `null`. */
+  detail: string | null
+}
+
+/** 팀 전력비교. */
+export type PregameTeamRecord = {
+  era: number | null
+  avg: number | null
+  avgRunsScored: number | null
+  avgRunsAllowed: number | null
+}
+
+/** 선발투수 시즌 기록. */
+export type PregamePitcherRecord = {
+  player: string | null
+  /** 투타 유형(`"우투우타"`). */
+  style: string | null
+  /**
+   * 시즌 성적과 상대팀 통산이 **한 문자열**이다 (`"시즌 3승 9패 VS 삼성 1패"`).
+   *
+   * 🔴 **쪼개지 않는다.** BE 가 안 쪼갠 것을 화면이 파싱하면 표기 변경에 조용히 깨진다.
+   */
+  record: string | null
+  era: number | null
+  war: number | null
+  games: number | null
+  avgInnings: number | null
+  qs: number | null
+  whip: number | null
+}
+
+/** 구종 하나. `usageRate`·`avgSpeed` 는 **단위가 붙은 문자열**이다 (`"35.2%"` · `"145.3km/h"`). */
+export type PregamePitchKind = {
+  type: string
+  usageRate: string
+  avgSpeed: string
+}
+
+/** 오늘 선발투수 전력분석. */
+export type PregameStarterAnalysis = {
+  pitcher: PregamePitcherRecord
+  /**
+   * 구종 목록. 개수는 투수마다 다르다.
+   *
+   * 🔴 **빈 배열과 바깥 `null` 은 다른 뜻이다.** 여기가 `[]` 면 *"구종 정보만 없음"* 이고
+   * (투수 기록은 `pitcher` 에 있다), `starterAnalysis` 자체가 `null` 이면 *"선발투수 정보가
+   * 아예 없음"* 이다. 같이 처리하면 투수 기록까지 사라진다.
+   */
+  pitches: PregamePitchKind[]
 }
 
 export type PregameBrief = {
@@ -131,3 +239,21 @@ export type AiAnswer = {
 
 /** 질문 길이 상한. BE `AiQuestionRequestDto` 의 `@Length(1, 1000)` 과 같은 값이다. */
 export const QUESTION_MAX_LENGTH = 1000
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   경기 연결 여부 (S15P21A503-814). 칸 하나짜리지만 같은 AI 도메인이라 여기 둔다.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * 이 이벤트에 KBO 경기가 붙어 있는가.
+ *
+ * `GET /betting-events/{id}` 응답의 `game !== null` 과 **같은 값**이다. 같은 사실을 주는
+ * 경로가 따로 있는 이유는 비용이다 — 상세 조회는 풀 집계에 선택지마다의 `eth_call` 까지
+ * 태우는 **가장 무거운 읽기**인데, 챗봇 도크는 불리언 하나만 필요하다 (S15P21A503-799).
+ *
+ * ⚠️ **`false` 는 오류가 아니라 답이다.** 관리자가 손으로 만든 이벤트라는 뜻이고 200 으로
+ * 온다 — 같은 경우를 404 로 합치는 사전 정보·사후 요약과 **다르다.**
+ */
+export type AiAvailability = {
+  hasGame: boolean
+}

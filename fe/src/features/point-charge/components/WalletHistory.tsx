@@ -8,6 +8,7 @@ import { MileageHistory } from '@/features/mileage'
 import { chargeAdapter } from '@/features/point-charge/adapters/chargeAdapter'
 import { formatAmount } from '@/features/point-charge/lib/chargeAmount'
 import { recoverNotice, withdrawalAdapter } from '@/features/point-withdrawal'
+import { TxHashLink, txHashNotice } from '@/features/wallet'
 import type {
   HistoryAsset,
   HistoryDirection,
@@ -204,6 +205,15 @@ const CELL = 'truncate'
 /** 트랜잭션 해시를 접었을 때 남길 길이. `0x` + 앞 네 자리. */
 const TX_HEAD = 6
 
+/**
+ * 검색어 상한 (S15P21A503-805). **BE 의 `MAX_KEYWORD_LENGTH = 66` 과 같은 수**다
+ * (`list-my-point-transactions.query.dto.ts`). `txHash` 가 66자라 그보다 길면 어차피 0건이다.
+ *
+ * 🔴 **이벤트 목록 검색의 200 과 다른 수다.** 다른 엔드포인트이고 상한도 다르다 — 200 을
+ * 걸면 67~200 자 입력이 그대로 400 이 되어 목록이 통째로 오류 화면이 된다.
+ */
+const KEYWORD_MAX_LENGTH = 66
+
 /** 쪽 이동 버튼. 현재 쪽만 primary(navy 면)로 뒤집는다. */
 const PAGE_BUTTON =
   'min-w-8 rounded-md border px-3 py-2 text-body-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-n-100 disabled:bg-n-50 disabled:text-n-300'
@@ -381,7 +391,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
         // 오류에서는 자동 갱신을 멈춘다. 실패하는 요청을 3초마다 반복하지 않는다 —
         // 다시 보려면 아래 `다시 시도` 를 누른다.
         pollUntilRef.current = null
-        setError(toErrorView(cause, '내역을 불러오지 못했습니다.'))
+        setError(toErrorView(cause, '내역을 불러오지 못했어요.'))
       })
 
     return () => {
@@ -472,11 +482,16 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
             금액은 **완전 일치**다 — `100` 으로 `10000` 을 찾을 수 없다(서버가 `amount` 를
             BIGINT 로 두고 캐스팅을 피했다). 라벨에 그 사실을 적어 두지 않으면 사용자는
             검색이 고장난 것으로 읽는다 (S15P21A503-401).
+
+            🔴 **라벨이 검색 대상을 다 적지 않는다** (S15P21A503-815). 서버는 트랜잭션 해시도
+            찾지만 라벨에서는 뺐다 — 해시로 내역을 찾는 사용자가 없어서 개념만 자리를 쓰고
+            있었다. **기능은 그대로다.** 라벨이 불완전하다고 되돌리지 않는다.
           */}
-          <span className="block text-n-400">검색 (금액 전체·트랜잭션)</span>
+          <span className="block text-n-400">검색 (금액 전체)</span>
           <input
             className={`${SELECT} ${DISABLED} mt-1`}
             disabled={isMileage}
+            maxLength={KEYWORD_MAX_LENGTH}
             onChange={(event) => {
               setKeyword(event.target.value)
             }}
@@ -511,7 +526,7 @@ export default function WalletHistory({ onSettled }: { onSettled?: () => void })
       */}
       {isMileage && (
         <p className="mt-2 text-body-sm text-n-400">
-          마일리지 적립에는 구분·상태·트랜잭션이 없어 해당 조건을 쓰지 않습니다.
+          마일리지 적립에는 구분·상태·트랜잭션이 없어 해당 조건을 쓰지 않아요.
         </p>
       )}
 
@@ -662,9 +677,6 @@ function HistoryBody({ rows, error, onRetry, blankRows, recoverBys }: HistoryBod
     return (
       <div className="rounded-md border border-failed bg-failed-bg p-4" role="alert">
         <p className="text-body-sm break-words text-failed">{error.message}</p>
-        {error.requestId === undefined ? null : (
-          <p className="mt-1 text-body-sm break-all text-failed">오류 번호: {error.requestId}</p>
-        )}
         <button
           className="mt-3 rounded-md border border-failed bg-n-0 px-3 py-2 text-body-sm font-medium text-failed hover:bg-n-50"
           onClick={onRetry}
@@ -688,7 +700,7 @@ function HistoryBody({ rows, error, onRetry, blankRows, recoverBys }: HistoryBod
       포인트 사용(베팅) 내역은 이 표의 축이 아니다. 원장이 아니라 `bets` 테이블이고,
       헤더의 **내 베팅**(`/account/bets`)에서 본다.
     */
-    return <p className="py-8 text-center text-body-sm text-n-400">조건에 맞는 내역이 없습니다.</p>
+    return <p className="py-8 text-center text-body-sm text-n-400">조건에 맞는 내역이 없어요.</p>
   }
 
   return (
@@ -794,8 +806,24 @@ function HistoryBody({ rows, error, onRetry, blankRows, recoverBys }: HistoryBod
                     <td className="pb-6 text-n-400" colSpan={2}>
                       트랜잭션 해시
                     </td>
-                    <td className="pb-6 font-mono break-all" colSpan={4}>
-                      {row.txHash}
+                    {/*
+                      글꼴을 `<td>` 가 아니라 해시 쪽에만 건다 (S15P21A503-846). 칸 전체가
+                      `font-mono break-all` 이면 아래 안내 문장까지 고정폭으로 글자 단위로
+                      끊긴다. 줄바꿈은 `TxHashLink` 가 자기 값에 대해 이미 갖고 있다.
+                    */}
+                    <td className="pb-6" colSpan={4}>
+                      <span className="font-mono">
+                        <TxHashLink chainId={row.chainId} txHash={row.txHash} />
+                      </span>
+                      {/*
+                        🔴 **안내는 펼친 줄에만 둔다.** 표 아래 각주로 빼면 해시가 한 줄도 없는
+                        쪽(마일리지만 있는 화면·빈 목록)에서도 떠 있고, 행마다 붙이면 같은
+                        문장이 열 번 반복된다. **펼친 사람이 그 값을 궁금해한 사람**이라 여기가
+                        맞는 자리다 (내 참가 내역과 같은 판단).
+                      */}
+                      <span className="mt-2 block break-words text-n-400">
+                        {txHashNotice(row.chainId)}
+                      </span>
                     </td>
                   </tr>
                 ) : null}

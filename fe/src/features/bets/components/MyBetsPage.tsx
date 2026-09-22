@@ -19,9 +19,17 @@ import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
   `teamColor.ts` 는 사실상 leaf 다 — `betting-events/model/types` 만 보고 그 파일은
   `@app/shared` 만 본다. 파일 수준 순환은 없다.
 
-  ⚠️ 소비처가 **둘**이 되면 `game-info` 처럼 재수출 파일로 모은다. 지금은 하나다.
+  ⚠️ 소비처가 **둘**이 되면 `game-info` 처럼 재수출 파일로 모은다. 지금은 하나다 —
+  S15P21A503-844 가 셋을 더 가져오지만 **가져오는 파일은 여전히 이 파일 하나**다.
+  `settlementResult` · `optionLabel` · `publicBettingEventsAdapter` 셋 다 `features/bets` 를
+  import 하지 않아 파일 수준 순환은 없다.
 */
+import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
+import { teamNameOf } from '@/features/betting-events/lib/optionLabel'
+import { settlementResultOf } from '@/features/betting-events/lib/settlementResult'
 import { teamColorOf } from '@/features/betting-events/lib/teamColor'
+// 수령 상태의 문구·색. 주인은 `features/claims` 다 (위 주석 참고, S15P21A503-736).
+import { CLAIM_STATUS_LABELS, CLAIM_STATUS_STYLES } from '@/features/claims'
 import { formatPoint } from '@/features/bets/lib/betAmount'
 // ClaimStatus 의 정의는 features/claims 에 있고, model/types 가 재수출한다.
 import type {
@@ -30,7 +38,7 @@ import type {
   MyBetsPage as MyBetsPageData,
   SettlementType,
 } from '@/features/bets/model/types'
-import { describeChain, targetChain } from '@/features/wallet'
+import { TxHashLink, txHashNotice } from '@/features/wallet'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
 
@@ -178,25 +186,14 @@ const DOT_TOOLTIP =
 const DOT_TOGGLE =
   'mx-auto flex size-8 items-center justify-center rounded-full text-n-500 outline-none hover:bg-n-50 focus-visible:ring-3 focus-visible:ring-navy'
 
-const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
-  PENDING_SETTLEMENT: '결과 대기 중',
-  CLAIMABLE: '수령 가능',
-  // 접수됐지만 아직 안 보냈다 (S15P21A503-693). 사용자에게는 둘 다 "처리 중" 이다 —
-  // 큐에 있는지 체인에 있는지는 알 필요가 없고, 기다리라는 뜻은 같다.
-  ACCEPTED: '수령 처리 중',
-  CLAIMING: '수령 처리 중',
-  CLAIMED: '수령 완료',
-  NOTHING_TO_CLAIM: '수령할 금액 없음',
-}
+/*
+  수령 상태의 문구·색은 **`features/claims` 가 주인이다** (S15P21A503-736). 여기 있던 두 맵을
+  그 feature 의 `lib/claimStatus.ts` 로 옮겼다 — 수령 화면(`ClaimPage`)이 같은 칩을 써야 하고,
+  두 곳에 적어 두면 한쪽만 고쳐지는 날 같은 상태가 화면마다 다른 이름으로 나온다.
 
-const CLAIM_STATUS_STYLES: Record<ClaimStatus, string> = {
-  PENDING_SETTLEMENT: 'bg-pending-bg text-pending',
-  CLAIMABLE: 'bg-info-bg text-info',
-  ACCEPTED: 'bg-pending-bg text-pending',
-  CLAIMING: 'bg-pending-bg text-pending',
-  CLAIMED: 'bg-success-bg text-success',
-  NOTHING_TO_CLAIM: 'bg-n-50 text-n-500',
-}
+  방향이 이쪽인 이유는 `ClaimStatus` 의 정의가 `features/claims` 에 있기 때문이다 — 반대로
+  두면 `claims → bets` 순환이 된다. import 는 아래 `@/features/claims` 줄에 있다.
+*/
 
 /**
  * 상태 배지.
@@ -216,6 +213,65 @@ const STATUS_STYLES: Record<BetStatus, string> = {
   CONFIRMED: 'bg-success-bg text-success',
   REJECTED: 'bg-failed-bg text-failed',
 }
+
+/**
+ * 무승부 알약 (S15P21A503-837).
+ *
+ * **베팅 이벤트 목록 카드의 결과 알약과 값을 같게 맞춘다** — 그 카드(`BettingEventCard`)의
+ * `RESULT_PILL` + 무승부 변형이다. 같은 경기를 두 화면이 같은 모양으로 불러야 "이 자리는
+ * 결과 자리" 라는 것이 한 번만 학습된다 (S15P21A503-824 가 붙인 표시다).
+ *
+ * 🔴 **import 하지 않고 값만 맞춘다.** 그쪽 상수는 `BettingEventCard` 모듈 내부이고 배럴에
+ * 없다 — 배럴(`@/features/betting-events`)을 여는 것은 이 파일 머리 주석이 경고한
+ * `bets ↔ betting-events` 순환과 부딪힌다. 같은 파일의 `CLAIM_PRIMARY_BUTTON` 이 수령 화면의
+ * 버튼에 대해 이미 같은 판단을 해 두었다.
+ *
+ * `max-w-full truncate` 는 가져오지 않는다. 그쪽은 팀 이름이 들어가 길이가 데이터에 달렸지만
+ * 여기 들어가는 글자는 `무승부` 세 글자로 고정이다.
+ */
+const NO_WINNER_PILL =
+  'rounded-full border border-n-200 bg-n-50 px-3 py-1 text-body-sm font-medium text-n-500'
+
+/**
+ * 승리 팀 알약 (S15P21A503-844).
+ *
+ * 🔴 **구단색은 `내가 맞혔다` 는 강조다.** 두 알약의 글자는 똑같이 `OO 승리` 지만,
+ * **내가 맞힌 경기만 그 구단 색으로 채우고** 빗나간 경기는 중립색으로 둔다. 카드를 훑을 때
+ * 색이 있는 줄이 곧 내가 맞힌 줄이라, 결과와 내 성적을 한 번에 읽는다 (2026-09-21 결정).
+ *
+ * 면색이 **클래스가 아니라 인라인 `style`** 인 것은 구단색이 디자인 토큰이 아니라
+ * **데이터**이기 때문이다 (`lib/teamColor.ts` 머리말). 같은 파일의 적중/빗나감 공이 이미
+ * 같은 방식으로 칠한다.
+ *
+ * 테두리가 없는 것은 색으로 꽉 찬 면이 이미 경계를 만들어서고, `max-w-full truncate` 는
+ * 들어가는 글자가 팀 이름이라 **길이가 데이터에 달렸기** 때문이다 (`BettingEventCard` 의
+ * `RESULT_PILL` 과 같은 이유로 같은 선택).
+ */
+const HIT_WINNER_PILL =
+  'inline-block max-w-full truncate rounded-full px-3 py-1 text-body-sm font-medium text-n-0'
+
+/**
+ * 빗나간 경기의 승리 팀 알약 (S15P21A503-844).
+ *
+ * **무승부 알약과 같은 차림이다.** 둘 다 *내가 받을 것이 없는 결과*를 사실로만 전하는
+ * 자리라 같은 무게로 둔다 — 구단색을 여기까지 칠하면 색이 뜻을 잃는다(위 주석).
+ *
+ * 팀 이름이 들어가므로 `max-w-full truncate` 만 더한다. `NO_WINNER_PILL` 이 그것을 빼 둔
+ * 것은 `무승부` 가 세 글자로 고정이기 때문이었다 (S15P21A503-837).
+ */
+const MISSED_WINNER_PILL = `${NO_WINNER_PILL} inline-block max-w-full truncate`
+
+/**
+ * 구단색을 못 찾았을 때의 면색. **네이비**다 — `BettingEventCard` 의 결과 알약이 원래
+ * 쓰는 색이라, 색을 모를 때 그쪽과 같은 모습으로 떨어진다.
+ *
+ * ⚠️ **정상 경로로는 여기 오지 않는다.** 관리자 폼은 `KBO_TEAMS` 축약명 드롭다운이고
+ * (S15P21A503-694) 경기 수집 워커도 축약명이라, 라벨은 색표의 열쇠와 같은 문자열이다.
+ * 그럼에도 남기는 이유는 두 가지다 — `teamColorOf` 가 `undefined` 를 줄 수 있어 그대로
+ * 넘기면 **배경이 투명해져 흰 글자가 사라지고**, BE 의 `labels` 검증이 길이만 보므로
+ * (`create-betting-event.request.dto.ts`) API 를 직접 부르면 아무 문자열이나 들어온다.
+ */
+const WINNER_FALLBACK_COLOR = '#17355F'
 
 const SETTLEMENT_LABELS: Record<SettlementType, string> = {
   UNSETTLED: '미정산',
@@ -239,11 +295,11 @@ type ListState =
  */
 function describeRejectReason(code: string | null): string {
   const known = (REJECT_REASON_MESSAGES as Record<string, string | undefined>)[code ?? '']
-  const reason = known ?? '온체인 반영에 실패했습니다'
+  const reason = known ?? '온체인 반영에 실패했어요'
   // 접수는 차감이 아니라 예약이었다(S15P21A503-355). 거절되면 백엔드가 그 예약을 풀므로
   // "차감되지 않았다" 가 아니라 "묶여 있던 것이 풀렸다" 가 실제로 일어난 일이다. 인출 실패
   // 화면(`WithdrawConfirmPage`)이 -391 에서 같은 문장으로 정리했다.
-  return `${reason}. 묶여 있던 포인트는 다시 쓸 수 있습니다.`
+  return `${reason}. 묶여 있던 포인트는 다시 쓸 수 있어요.`
 }
 
 function formatSettlementAmount(value: string | null): string {
@@ -264,11 +320,21 @@ function settlementAmountLabel(bet: MyBet): string {
   return `수령 가능액 ${amount}`
 }
 
+/*
+  `NO_WINNER` 만 **판돈이 어떻게 됐는지**까지 말한다 (S15P21A503-659). 나머지 넷은 원금이
+  돌아오거나(취소) 남의 배당이 되는데(미적중), 무승부는 전액이 회수돼 아무에게도 가지
+  않는다 — 베팅 화면의 고지(`PublicEventDetail`)와 같은 사실이고, 두 자리의 말이 다르면
+  사용자가 잃은 이유를 화면에서 되짚을 수 없다.
+
+  아래 `settlementFeeLabel` 의 `수수료 (적중자 0명)` 이 그 회수액을 숫자로 보여준다.
+*/
 function settlementMessage(type: SettlementType): string {
-  if (type === 'PAYOUT') return '수수료 5%가 반영된 서버 정산 결과입니다.'
-  if (type === 'NO_WINNER') return '수령액 0 P · 적중자가 없어 전원 미지급됩니다.'
-  if (type === 'NO_PAYOUT') return '수령액 0 P · 미적중으로 지급되지 않습니다.'
-  return '이벤트가 취소되어 베팅액이 수수료 없이 전액 환불됩니다.'
+  if (type === 'PAYOUT') return '수수료 5%가 반영된 서버 정산 결과예요.'
+  if (type === 'NO_WINNER') {
+    return '수령액 0 P · 무승부처럼 적중자가 없는 정산이라 판돈 전액이 회수돼요.'
+  }
+  if (type === 'NO_PAYOUT') return '수령액 0 P · 미적중으로 지급되지 않아요.'
+  return '이벤트가 취소되어 베팅액이 수수료 없이 전액 환불돼요.'
 }
 
 function settlementFeeLabel(type: SettlementType): string {
@@ -285,31 +351,22 @@ function settlementFeeLabel(type: SettlementType): string {
  * 확인하는 길이 막힌다. 대신 **자리를 옮겨** 카드에서 안 보이게 했다(`SettlementBreakdown`
  * 의 마지막 줄, 접힌 정산 표 안).
  *
- * 해시는 항상 글자로 보여주고 링크는 탐색기가 있을 때만 건다 — 로컬 체인에는 열어 볼 곳이
- * 없다. 체인은 줄마다 다를 수 있다 (S15P21A503-399): 서버가 준 값을 먼저 쓰고 없으면 설정된
- * 체인으로 떨어진다(충전 내역과 같은 판단).
+ * 해시 글자와 링크는 `TxHashLink` 가 그린다 (S15P21A503-846) — 탐색기 유무 분기와 체인 폴백이
+ * 여덟 화면에 똑같이 필요해서 `features/wallet` 로 옮겼다. 라벨(`기록`)과 자리는 여기 남는다.
+ *
+ * **안내 문구를 한 줄 붙인다.** 해시가 접힌 정산 표 안에 있어서 여기까지 펴 본 사람은 이 값을
+ * 궁금해한 사람이고, 그 자리에서 무엇을 할 수 있는지 말하지 않으면 66자는 그냥 문자열로 끝난다.
  */
 function TxRecord({ bet }: { bet: MyBet }) {
   if (bet.betTxHash === null) return null
 
-  const explorerUrl = describeChain(bet.chainId ?? targetChain.chainId)?.explorerUrl ?? null
-
   return (
-    <p className="mt-4 text-body-sm break-all text-n-400">
-      기록{' '}
-      {explorerUrl === null ? (
-        <span className="tabular-nums">{bet.betTxHash}</span>
-      ) : (
-        <a
-          className={BACK_LINK}
-          href={`${explorerUrl}/tx/${bet.betTxHash}`}
-          rel="noreferrer"
-          target="_blank"
-        >
-          {bet.betTxHash}
-        </a>
-      )}
-    </p>
+    <>
+      <p className="mt-4 text-body-sm break-all text-n-400">
+        기록 <TxHashLink chainId={bet.chainId} txHash={bet.betTxHash} />
+      </p>
+      <p className="mt-1 text-body-sm break-words text-n-400">{txHashNotice(bet.chainId)}</p>
+    </>
   )
 }
 
@@ -523,7 +580,7 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
     return (
       <div className={CARD}>
         <p className="text-center text-body text-n-400">
-          아직 정산이 끝난 경기가 없어요. 결과가 나오면 여기에 쌓입니다.
+          아직 정산이 끝난 경기가 없어요. 결과가 나오면 여기에 쌓여요.
         </p>
       </div>
     )
@@ -692,10 +749,32 @@ function HitSummary({ page, userId }: { page: MyBetsPageData; userId: string }) 
   )
 }
 
+/**
+ * 승자 조회 한 번에 받아 오는 경기 수 (S15P21A503-844). **목록 API 의 상한이 100 이다.**
+ *
+ * ⚠️ 정산된 내 경기가 100건을 넘기면 오래된 줄에는 알약이 안 붙는다. 그래도 줄마다 상세를
+ * 부르는 쪽(한 쪽에 최대 {@link PAGE_SIZE} 요청)보다 낫다고 보고 상한을 택했다.
+ */
+const WINNER_LOOKUP_SIZE = 100
+
+/** 아직 못 읽었거나 조회가 실패한 상태. 모듈 상수여야 한다 — 매 렌더 새 Map 을 만들지 않는다. */
+const NO_WINNERS: ReadonlyMap<string, string> = new Map()
+
 export default function MyBetsPage() {
   const userId = useCurrentUserId()
   const [page, setPage] = useState(1)
   const [state, setState] = useState<ListState>({ kind: 'loading' })
+  /**
+   * `eventId` → **승리 팀 이름** (S15P21A503-844).
+   *
+   * 내 참가 내역 응답에는 `winningOptionIndex`(번호)만 있고 `options[]` 가 없어 이긴
+   * 선택지의 **이름**을 알 수 없다. 이름은 공개 이벤트 목록이 갖고 있고, 그 목록에는
+   * `mine=placed` 필터가 있다 (S15P21A503-634) — 내가 건 정산 완료 경기만 받아 이어 붙인다.
+   *
+   * 🔴 **무승부는 여기 담지 않는다.** 그건 `settlementType` 이 이미 말한다 (S15P21A503-837).
+   * 두 경로가 같은 말을 하면 한쪽만 고쳐지는 날 두 화면이 갈라진다.
+   */
+  const [winners, setWinners] = useState<ReadonlyMap<string, string>>(NO_WINNERS)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -707,12 +786,60 @@ export default function MyBetsPage() {
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return
-        setState({ kind: 'error', error: toErrorView(cause, '참가 내역을 불러오지 못했습니다.') })
+        setState({ kind: 'error', error: toErrorView(cause, '참가 내역을 불러오지 못했어요.') })
       },
     )
 
     return () => controller.abort()
   }, [userId, page])
+
+  /*
+    승자 조회 (S15P21A503-844).
+
+    🔴 **키가 `[userId]` 다 — `page` 가 없다.** 쪽을 넘길 때마다 다시 읽지 않는다. 한 번
+    정산된 경기의 승자는 바뀌지 않고, 한 사람이 한 경기에 한 번만 걸 수 있어 이 맵은 쪽과
+    무관하게 내 경기 전체를 덮는다.
+
+    🔴 **실패를 화면에 올리지 않는다.** 이 조회가 실패하면 알약만 안 뜨고 목록은 그대로다 —
+    참가 내역 본문이 부가 정보 조회에 인질로 잡히면 안 된다. 헤더 자산 칩이 같은 판단을
+    해 두었다 (S15P21A503-661, *"못 불러왔다고 칩째로 비우지 않는다"*).
+  */
+  useEffect(() => {
+    const controller = new AbortController()
+
+    void publicBettingEventsAdapter
+      .getPage(
+        { page: 1, size: WINNER_LOOKUP_SIZE, mine: 'placed', status: 'SETTLED' },
+        controller.signal,
+      )
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return
+
+          const next = new Map<string, string>()
+          result.items.forEach((event) => {
+            // 판정은 이벤트 목록·상세와 같은 함수가 한다 (S15P21A503-824). 여기서
+            // winningOptionIndex 를 다시 해석하면 같은 경기를 두 화면이 다르게 부를 수 있다.
+            const settlement = settlementResultOf(
+              event.status,
+              event.winningOptionIndex,
+              event.options,
+            )
+            // 이름까지 깎아서 담는다. 화면은 받은 글자를 그대로 쓴다 —
+            // `한화 이글스 승` 을 그냥 두면 `한화 이글스 승 승리` 가 된다.
+            if (settlement.kind === 'winner') {
+              next.set(event.id, teamNameOf(settlement.option.label))
+            }
+          })
+          setWinners(next)
+        },
+        () => {
+          // 모르는 채로 둔다. 끊긴 요청도 여기로 온다.
+        },
+      )
+
+    return () => controller.abort()
+  }, [userId])
 
   const totalPages = state.kind === 'ready' ? state.page.totalPages : 0
 
@@ -730,24 +857,21 @@ export default function MyBetsPage() {
           버튼을 찾다 포기하게 두는 것보다 낫다.
         */}
         <p className="mt-2 text-body text-n-400">
-          한 경기에 한 번만 걸 수 있고, 접수된 베팅은 취소하거나 바꿀 수 없습니다.
+          한 경기에 한 번만 걸 수 있고, 접수된 베팅은 취소하거나 바꿀 수 없어요.
         </p>
       </div>
 
-      {state.kind === 'loading' ? <p className="text-body text-n-400">불러오는 중입니다…</p> : null}
+      {state.kind === 'loading' ? <p className="text-body text-n-400">불러오는 중이에요…</p> : null}
 
       {state.kind === 'error' ? (
         <div className={CARD} role="alert">
           <p className="text-body break-words text-failed">{state.error.message}</p>
-          {state.error.requestId === undefined ? null : (
-            <p className="mt-1 text-body-sm text-n-400">오류 번호 {state.error.requestId}</p>
-          )}
         </div>
       ) : null}
 
       {state.kind === 'ready' && state.page.items.length === 0 ? (
         <div className={CARD}>
-          <p className="text-body text-n-400">아직 참가한 경기가 없습니다.</p>
+          <p className="text-body text-n-400">아직 참가한 경기가 없어요.</p>
           <Link className={`${BACK_LINK} mt-2 inline-block`} to={ROUTE_PATHS.events}>
             참가할 경기 보기
           </Link>
@@ -762,7 +886,7 @@ export default function MyBetsPage() {
             {/* 한 사람이 한 경기에 한 번만 걸 수 있어 eventId 가 유일 키다(응답에 베팅 id 가 없다). */}
             {state.page.items.map((bet) => (
               <li className={BET_CARD} key={bet.eventId}>
-                <MyBetRow bet={bet} />
+                <MyBetRow bet={bet} winner={winners.get(bet.eventId)} />
               </li>
             ))}
           </ul>
@@ -822,7 +946,21 @@ const CLAIM_LINK_LABELS: Partial<Record<ClaimStatus | 'NONE', string>> = {
   NOTHING_TO_CLAIM: '결과 보기',
 }
 
-function MyBetRow({ bet }: { bet: MyBet }) {
+/**
+ * @param winner 승리 팀 이름. `undefined` 는 **모른다**(정산 전 · 취소 · 무승부 · 조회 실패)는
+ *   뜻이고 "승자가 없다" 가 아니다 — 무승부는 `bet.settlementType` 이 따로 말한다.
+ */
+function MyBetRow({ bet, winner }: { bet: MyBet; winner: string | undefined }) {
+  /*
+    🔴 **적중한 줄은 맵을 보지 않는다** (S15P21A503-844). 적중이란 곧 *내가 고른 쪽이
+    이겼다* 는 뜻이라 승자 이름이 이미 이 줄 안(`optionLabel`)에 있다.
+
+    이 줄의 `isHit` 과 이름이 **같은 응답에서 온다**는 것이 이유다. 맵은 다른 응답(공개
+    이벤트 목록)이라 두 응답이 어긋나는 순간 카드가 *"적중"* 이라 말하면서 다른 팀을
+    승자로 부르는 자기모순이 된다. 목업에서는 실제로 그렇게 어긋난다 —
+    `mockEventSeeds.ts` 의 `mockWinningOptionIndex` 주석이 적어 둔 알려진 괴리다.
+  */
+  const winnerName = bet.isHit === true ? teamNameOf(bet.optionLabel) : winner
   const claimLabel = CLAIM_LINK_LABELS[bet.claimStatus ?? 'NONE']
 
   return (
@@ -896,12 +1034,54 @@ function MyBetRow({ bet }: { bet: MyBet }) {
         </p>
 
         {/*
+          🔴 **무승부만 여기서 결과를 말한다** (S15P21A503-837). 위 세 줄이 경기의 사실
+          (무슨 경기 · 내가 뭘 얼마에 · 언제)이고 무승부도 그 사실이라 같은 묶음 끝에 붙는다.
+          결론(받을 돈)과 근거(정산 표)는 아래다.
+
+          그전에는 카드 어디에도 `무승부` 라는 글자가 없었다 — 접힌 정산 표의 `적중자 0명 ·
+          미지급` 이 유일한 단서였는데, 그건 결과가 아니라 결과의 *결과*(그래서 아무도 못
+          받았다)라 경기에 무슨 일이 있었는지를 돌려 말한다. 목록 카드와 수령 화면은 둘 다
+          `무승부` 라고 부르는데 이 카드만 달랐다.
+
+          🔴 **`OO 승리` 가 S15P21A503-844 에서 붙었다.** 그전에는 이 응답에 `options[]` 가
+          없어 이긴 선택지의 **이름**을 알 수 없었다(번호만 온다). 이름은 공개 이벤트 목록이
+          갖고 있고 `mine=placed` 로 내 경기만 받을 수 있다 — `winners` 맵이 그것이다.
+          그때 적었던 *"BE 에 `winningOptionLabel` 을 요청한다"* 는 필요 없어졌다.
+
+          🔴 **둘은 배타다.** 무승부면 승자가 없고, 승자가 있으면 무승부가 아니다. 한
+          `if/else` 로 묶어 **두 알약이 같이 뜨는 모양을 만들 수 없게** 한다.
+
+          `betStatus` 를 함께 보지 않는다 — `NO_WINNER` 는 `settlementTypeOf` 가
+          `payoutAmount !== null` 과 취소를 먼저 거른 뒤에야 나오는 값이라 이미 정산된 건이다.
+          승자 쪽도 같다: 맵에는 `status === 'SETTLED'` 인 경기만 담긴다.
+        */}
+        {bet.settlementType === 'NO_WINNER' ? (
+          <div className="flex justify-center">
+            <span className={NO_WINNER_PILL}>무승부</span>
+          </div>
+        ) : winnerName === undefined ? null : (
+          <div className="flex justify-center">
+            {/* 색이 곧 "내가 맞혔다" 다. 문구는 둘이 같다 — 위 알약 상수 주석 참고. */}
+            {bet.isHit === true ? (
+              <span
+                className={HIT_WINNER_PILL}
+                style={{ backgroundColor: teamColorOf(winnerName) ?? WINNER_FALLBACK_COLOR }}
+              >
+                {winnerName} 승리
+              </span>
+            ) : (
+              <span className={MISSED_WINNER_PILL}>{winnerName} 승리</span>
+            )}
+          </div>
+        )}
+
+        {/*
         상태 문구는 **왼쪽 정렬로 남긴다.** 가운데 정렬은 짧은 값(제목·금액·시각)에는 맞지만
         두 줄로 넘어가는 문장에는 읽기 시작점이 매 줄 달라져서 나쁘다.
       */}
         {bet.betStatus === 'QUEUED' ? (
           <p className="text-body-sm text-n-400">
-            온체인 확정을 기다리는 중입니다. 금액은 그때까지 묶여 있습니다.
+            온체인 확정을 기다리는 중이에요. 금액은 그때까지 묶여 있어요.
           </p>
         ) : null}
 
@@ -942,7 +1122,7 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
     return (
       <>
         <p className="text-body-sm text-n-400" role="status">
-          정산 전입니다. 결과가 확정되면 수령 가능 포인트와 산정 근거가 표시됩니다.
+          정산 전이에요. 결과가 확정되면 수령 가능 포인트와 산정 근거가 표시돼요.
         </p>
         {/* 정산 전에도 베팅은 체인에 실렸다. 접을 표가 없으니 여기가 마지막 줄이다. */}
         <TxRecord bet={bet} />
@@ -1053,9 +1233,20 @@ function SettlementBreakdown({ bet }: { bet: MyBet }) {
       </dl>
 
       <p className="mt-4 text-body-sm text-n-500">{settlementMessage(bet.settlementType)}</p>
-      <p className="mt-1 text-body-sm text-n-400">
-        정수 나눗셈으로 생긴 잔여분은 분배되지 않습니다.
-      </p>
+      {/*
+        🔴 **산식은 `PAYOUT` 에만 붙인다** (S15P21A503-846). 위 다섯 칸이 어떻게 그 금액이
+        됐는지를 말하는 표인데, 정작 곱하고 나누는 순서는 코드 주석에만 있었다
+        (`PayoutQuoteLine`, `mockQuotePayout`, 컨트랙트 `_rake`).
+
+        나머지 셋에는 이 식이 **틀린 말이 된다** — 취소는 원금이 그대로 돌아오고, 적중자 0명과
+        미적중은 나눌 것이 없다. 그 셋은 바로 위 `settlementMessage` 가 이미 이유를 말한다.
+      */}
+      {bet.settlementType === 'PAYOUT' ? (
+        <p className="mt-1 text-body-sm break-words text-n-400">
+          내 베팅액 × (총 풀 − 수수료) ÷ 승자 측 풀 로 계산했어요.
+        </p>
+      ) : null}
+      <p className="mt-1 text-body-sm text-n-400">정수 나눗셈으로 생긴 잔여분은 분배되지 않아요.</p>
       {/*
         🔴 **기록이 표의 마지막 줄이다** (사용자 지시, 2026-09-17). 해시는 온체인 근거라
         "어떻게 그 금액이 나왔나" 를 말하는 이 표의 마지막 항목으로 맞다 — 총 풀·수수료가
@@ -1099,18 +1290,18 @@ function ClaimStatusSummary({ bet, claimLabel }: { bet: MyBet; claimLabel: strin
     */
     <div aria-label="수령 상태" className="space-y-2">
       {bet.claimStatus === 'PENDING_SETTLEMENT' ? (
-        <p className="text-body-sm text-n-400">경기 결과가 확정되면 수령 가능 금액이 정해집니다.</p>
+        <p className="text-body-sm text-n-400">경기 결과가 확정되면 수령 가능 금액이 정해져요.</p>
       ) : null}
 
       {bet.claimStatus === 'ACCEPTED' || bet.claimStatus === 'CLAIMING' ? (
         <p className="text-body-sm text-pending">
-          수령 요청을 처리하고 있습니다. 온체인 반영을 기다려 주세요.
+          수령 요청을 처리하고 있어요. 온체인 반영을 기다려 주세요.
         </p>
       ) : null}
 
       {bet.claimStatus === 'CLAIMED' ? (
         <p className="text-body-sm text-success">
-          수령 시각 {bet.claimedAt === null ? '확인할 수 없습니다' : formatDateTime(bet.claimedAt)}
+          수령 시각 {bet.claimedAt === null ? '확인할 수 없어요' : formatDateTime(bet.claimedAt)}
         </p>
       ) : null}
 

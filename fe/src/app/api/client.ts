@@ -56,6 +56,52 @@ const ERROR_MESSAGES: Record<string, string> = {
   CLAIM_NOTHING_TO_CLAIM: '이 경기에서 받을 금액이 없습니다.',
   CLAIM_ALREADY_CLAIMED: '이미 수령한 건입니다.',
   CLAIM_CHAIN_REJECTED: '체인이 수령 요청을 되돌렸습니다. 잔액은 그대로입니다.',
+
+  // NFT 발행 전용 코드(S15P21A503-817). 다시 눌러도 같은 결과라 '다시 시도' 를 권하지
+  // 않는다 — 프로필에서 응원 구단을 고르기 전에는 계속 422 다. 고칠 자리로 보내는 일은
+  // 화면이 한다(업로드 화면의 링크). 사전은 무엇이 잘못됐는지까지만 말한다.
+  NFT_MINT_TEAM_REQUIRED: '응원 구단을 먼저 선택해 주세요.',
+  //
+  // 아래 둘은 생성 파이프라인 쪽 거절이다 (S15P21A503-759). **위와 달리 시간이 해결한다** —
+  // 사용자가 고칠 것이 없어 화면이 보낼 곳도 없다.
+  //
+  // 🔴 "다시 시도" 가 아니라 **"사진을 다시"** 다. 원본을 서버에 저장하지 않아
+  // (ADR-0014 §결정 2026-09-21 정정) 서버가 알아서 재시도할 수 없다.
+  NFT_GENERATION_UNAVAILABLE: '지금은 카드를 만들 수 없습니다. 잠시 뒤 사진을 다시 올려 주세요.',
+  // GPU 가 상한(10건)만큼 물고 있다. 고른 사진이 폼에 그대로 있으므로 잠시 뒤 같은 버튼을
+  // 다시 누르면 된다 — 위 문구와 갈라 둔 이유다.
+  NFT_GENERATION_BUSY: '사용량이 많아 지금은 카드를 만들 수 없어요. 잠시 후 다시 시도해 주세요.',
+
+  /*
+    사진 업로드 거절 네 가지(S15P21A503-827).
+
+    🔴 **문구를 BE 가 던지는 문장에 맞춰 놓았다.** 서버는 이 넷에 대해 문구를 **실어서**
+    보내고(`be/src/modules/nft/nft-image-upload.ts` · `nft-mints.service.ts`) 그것이
+    사전보다 우선한다. 두 문장이 다르면 목업으로 본 화면과 배포본 화면이 달라져, 목업이
+    버그를 가리게 된다 (S15P21A503-659 의 교훈).
+
+    그래도 사전에 둔다 — 목업이 코드만 던지고, 서버가 문구를 빼는 날에도 폴백으로
+    떨어지지 않는다. 베팅·수령·인출 블록과 같은 성격이다.
+
+    `NFT_IMAGE_TOO_LARGE` 만 BE 문구(`사진은 5MB 이하만…`)에서 **숫자를 뺐다.** 상한은
+    `features/nft-cards` 의 `PHOTO_MAX_BYTES` 가 정본이고 이 계층은 그것을 몰라야 한다 —
+    숫자를 여기 적으면 상한이 바뀔 때 조용히 거짓말을 한다.
+
+    409 두 개는 다시 눌러도 같은 결과라 '다시 시도' 를 권하지 않는다.
+  */
+  NFT_IMAGE_UNSUPPORTED_TYPE: 'PNG 또는 JPEG 사진만 올릴 수 있습니다.',
+  NFT_IMAGE_TOO_LARGE: '올린 사진이 너무 큽니다.',
+  NFT_ALREADY_MINTED: '이미 카드를 발행했습니다.',
+  NFT_MINT_IN_PROGRESS: '이미 진행 중인 발행이 있습니다.',
+
+  /*
+    🔴 **서버가 주는 코드가 아니다.** 아래 `apiRequest` 가 봉투 없는 413 을 보고 만든다
+    (S15P21A503-827). `NETWORK_ERROR`·`UNEXPECTED_RESPONSE` 와 같은 부류다.
+
+    문구에 *"사진"* 도 용량 숫자도 없다. 무엇을 보냈는지는 이 계층이 모른다 — 그것을 아는
+    화면이 코드를 보고 자기 문구로 덮는다.
+  */
+  PAYLOAD_TOO_LARGE: '보낸 내용이 너무 커서 서버가 받지 못했습니다.',
 }
 
 export class ApiError extends Error {
@@ -116,7 +162,16 @@ type RequestOptions = {
 function buildHeaders(body: unknown, withAuth: boolean): Record<string, string> | undefined {
   const headers: Record<string, string> = {}
 
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  // 🔴 **FormData 에는 Content-Type 을 붙이지 않는다** (S15P21A503-766). 멀티파트는
+  // `boundary` 파라미터로 본문 조각을 가르는데 그 값은 브라우저가 만든다. 우리가
+  // `multipart/form-data` 만 적어 넣으면 boundary 가 빠져 **서버가 본문을 파싱하지 못한다**.
+  // 헤더를 빼면 fetch 가 boundary 를 포함한 올바른 값을 채운다.
+  //
+  // `FormData` 는 브라우저 표준 타입이지 도메인 지식이 아니다 — 이 계층이 도메인을
+  // 모른다는 성질은 그대로다.
+  if (body !== undefined && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json'
+  }
 
   // 토큰이 없으면 헤더를 아예 붙이지 않는다. 비로그인 조회(목록·상세)가 그대로 통과해야 한다.
   const token = withAuth ? getAccessToken() : null
@@ -141,7 +196,10 @@ async function sendRequest<T>(
       method,
       signal,
       headers: buildHeaders(body, withAuth),
-      body: body === undefined ? undefined : JSON.stringify(body),
+      // FormData 는 그대로 넘긴다. JSON.stringify 를 태우면 "[object FormData]" 라는
+      // 문자열이 올라가고, 서버는 파일이 없는 요청으로 본다.
+      body:
+        body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
     })
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
@@ -198,6 +256,22 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   const { response, payload } = attempt
 
+  /*
+    🔴 **204 는 본문이 없는 것이 정상이다** (S15P21A503-769).
+
+    아래 `!payload` 검사에 그대로 걸리면 **성공한 요청이 실패로 던져진다.** 실제로
+    댓글 삭제(`DELETE /comments/{id}`)가 그랬다 — 화면은 낙관적으로 지운 줄을 되살렸다가
+    1초 뒤 폴링으로 다시 지웠고, 사용자에게는 "삭제가 느리다" 로 보였다. 처리되지 않은
+    Promise rejection 도 매번 났다.
+
+    ⚠️ **`!payload` 검사를 없애는 것이 아니다.** 200 인데 본문이 깨진 것은 여전히 실패다.
+    204 **만** 먼저 갈라낸다.
+
+    돌려주는 값은 `undefined` 다. 이 경로를 쓰는 곳은 `apiRequest<void>` 라 타입이 맞는다 —
+    `T` 가 `void` 가 아닌데 204 를 주는 API 가 생기면 그건 서버 쪽 계약 오류다.
+  */
+  if (response.status === 204) return undefined as T
+
   if (payload && payload.success === false) {
     throw new ApiError(payload.error.code, response.status, payload.error.message, {
       details: payload.error.details,
@@ -205,7 +279,24 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     })
   }
   if (!response.ok || !payload) {
-    throw new ApiError('UNEXPECTED_RESPONSE', response.status)
+    /*
+      🔴 **413 만 따로 이름을 붙인다** (S15P21A503-827).
+
+      상한을 넘긴 업로드는 백엔드에 닿지 못하고 **nginx 가 직접 끊는다**
+      (`infra/nginx/pred-block-prod.conf` 의 `client_max_body_size`). 그 응답은 기본
+      HTML 이라 봉투도 `code` 도 없고, 여기서 `UNEXPECTED_RESPONSE` 로 뭉개면 상태 줄이
+      들고 온 **"본문이 너무 크다" 는 사실이 그 자리에서 사라진다** — 화면은 폴백 문구를
+      띄우고 사용자는 무엇을 고쳐야 할지 모른다.
+
+      ⚠️ **상태→코드 표를 만들지 않는다.** 봉투가 없는 4xx 는 이 하나뿐이고, 나머지
+      상태에 미리 이름을 붙이면 아무도 던지지 않는 코드에 화면이 분기를 만든다
+      (`docs/api_convention.md` §4).
+
+      "무엇이 컸는가" 와 "얼마까지 되는가" 는 말하지 않는다. 그건 도메인이라 호출한
+      화면이 붙인다 (`fe/AGENTS.md` — 이 파일은 도메인을 모른다).
+    */
+    const code = response.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'UNEXPECTED_RESPONSE'
+    throw new ApiError(code, response.status)
   }
 
   // 페이지 정보는 봉투가 아니라 data 안에 들어온다. 여기서 버려지는 것이 없다.

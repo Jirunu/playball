@@ -172,8 +172,8 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
           등록 지갑으로 발행(mint)한다. 각주가 그 차이를 덮지 않고 드러낸다.
           각주를 빼면 시연에서 사용자가 오지 않을 지갑 팝업을 기다린다.
         */}
-        <p className="mt-2 text-body text-n-400">코인으로 포인트를 충전합니다. 1코인 = 1P</p>
-        <p className="mt-1 text-body-sm text-n-400">※ 가상 결제입니다. 실제로 청구되지 않습니다.</p>
+        <p className="mt-2 text-body text-n-400">코인으로 포인트를 충전해요. 1코인 = 1P</p>
+        <p className="mt-1 text-body-sm text-n-400">※ 가상 결제예요. 실제로 청구되지 않아요.</p>
       </div>
 
       {/*
@@ -254,7 +254,7 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
           {isExhausted ? (
             <div className="mt-4 rounded-md border border-n-400 bg-n-50 p-3" role="status">
               <p className="text-body-sm break-words">
-                오늘 더 충전할 수 있는 금액이 없습니다. 내일 0시에 초기화됩니다.
+                오늘 더 충전할 수 있는 금액이 없어요. 내일 0시에 초기화돼요.
               </p>
             </div>
           ) : null}
@@ -266,7 +266,7 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
           {isMismatched ? (
             <div className="mt-4 rounded-md border border-failed bg-failed-bg p-3" role="alert">
               <p className="text-body-sm font-medium break-words text-failed">
-                등록한 지갑과 다른 지갑이 연결되어 있어 충전할 수 없습니다.
+                등록한 지갑과 다른 지갑이 연결되어 있어 충전할 수 없어요.
               </p>
             </div>
           ) : null}

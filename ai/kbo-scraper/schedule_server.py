@@ -199,20 +199,23 @@ def get_latest_result():
 
 @app.get("/boxscore")
 def get_boxscore(game_date: str, away_team: str, home_team: str, away_score: int, home_score: int):
-    from boxscore_service import scrape_box_score
+    from boxscore_service import scrape_box_score, scrape_executor
 
     try:
-        return scrape_box_score(game_date, away_team, home_team, away_score, home_score)
+        return scrape_executor.submit(
+            scrape_box_score, game_date, away_team, home_team, away_score, home_score
+        ).result()
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"박스스코어 조회 실패: {e}")
 
 
 @app.get("/pregame-preview")
 def get_pregame_preview(game_date: str, away_team: str, home_team: str):
+    from boxscore_service import scrape_executor
     from pregame_preview_service import scrape_pregame_preview
 
     try:
-        return scrape_pregame_preview(game_date, away_team, home_team)
+        return scrape_executor.submit(scrape_pregame_preview, game_date, away_team, home_team).result()
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"사전 요약 라인업/키플레이어 조회 실패: {e}")
 
