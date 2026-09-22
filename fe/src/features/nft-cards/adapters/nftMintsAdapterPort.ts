@@ -1,5 +1,6 @@
 import type {
   MintResult,
+  NftCardGender,
   NftMint,
   SubmitSignatureRequest,
 } from '@/features/nft-cards/model/types'
@@ -19,8 +20,10 @@ export interface NftMintsAdapter {
   /**
    * 사진을 올려 발행을 시작한다. **되돌릴 수 있는 구간이다** — 마일리지도 빠지지 않고
    * IPFS 에도 올라가지 않는다.
+   *
+   * `gender` 는 화면이 받아서 넘긴다 (S15P21A503-875). 구단과 달리 서버에 정본이 없다.
    */
-  uploadPhoto(userId: string, file: File): Promise<NftMint>
+  uploadPhoto(userId: string, file: File, gender: NftCardGender): Promise<NftMint>
   /** 결정 대기 중인 생성 결과. `<img src>` 에 넣는 data URI 한 개. */
   getGeneratedImage(userId: string, mintId: string, signal?: AbortSignal): Promise<string>
   /**

@@ -17,8 +17,10 @@ import { CONSENT_TITLES } from '@/features/nft-cards/legal/nftMintConsentCopy'
 import { checkPhotoFile, formatFileSize } from '@/features/nft-cards/lib/photoFile'
 import {
   GENERATION_TIMEOUT_SECONDS,
+  NFT_CARD_GENDERS,
   PHOTO_MAX_BYTES,
   PHOTO_MIME_TYPES,
+  type NftCardGender,
   type NftMint,
 } from '@/features/nft-cards/model/types'
 
@@ -32,6 +34,16 @@ const OUTLINE_BUTTON =
 
 const CHECKBOX =
   'mt-1 size-4 shrink-0 accent-navy outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
+
+/**
+ * 성별 라디오 (S15P21A503-875).
+ *
+ * **동그라미를 감추지 않는다.** 테두리 색만으로 선택을 알리면 색을 구분하지 못하는
+ * 사용자에게 아무것도 전달되지 않는다 — `EventOddsPanel` 의 선택지 라디오와 같은 판단이다.
+ * 위 `CHECKBOX` 와 달리 `mt-1` 이 없는 것은 한 줄짜리 라벨과 가운데를 맞추기 때문이다.
+ */
+const RADIO =
+  'size-4 shrink-0 accent-navy outline-none focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2'
 
 /** 문장 안에 섞이는 링크. 저장소의 인라인 링크 차림새 그대로다 (`LoginPage` 등). */
 const INLINE_LINK =
@@ -107,6 +119,20 @@ const UPLOAD_FAILURE_COPY: Record<string, string> = {
     같아서** 문장도 같은 뜻으로 맞춘다 — 어느 층이 끊었는지는 사용자가 알 바 아니다.
   */
   PAYLOAD_TOO_LARGE: `사진이 너무 커서 올리지 못했어요. 사진 크기는 ${formatFileSize(PHOTO_MAX_BYTES)} 까지예요.`,
+}
+
+/**
+ * 성별 선택지의 화면 문구 (S15P21A503-875).
+ *
+ * 🔴 **전송값과 보이는 말을 섞지 않는다.** `male`·`female` 은 GPU 계약이 정한 값이라
+ * 화면에 그대로 내보낼 수 없고, 반대로 한국어를 보내면 생성이 400 이 된다.
+ *
+ * 사용자의 신원 정보를 묻는 칸이 아니라 **카드 그림의 생김새를 정하는 값**이다. 아래
+ * 설명줄이 그것을 말하지 않으면 회원 정보를 요구하는 것으로 읽힌다.
+ */
+const GENDER_LABELS: Record<NftCardGender, string> = {
+  male: '남성',
+  female: '여성',
 }
 
 /**
@@ -251,9 +277,18 @@ type UploadFormProps = {
 function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
   const fileInputId = useId()
   const fileErrorId = useId()
+  /** 라디오 묶음의 `name`. 한 화면에 폼이 둘 생겨도 서로의 선택을 빼앗지 않는다. */
+  const genderName = useId()
 
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
+  /**
+   * 카드 그림의 성별 (S15P21A503-875).
+   *
+   * **미리 하나를 골라 두지 않는다.** 기본값을 넣으면 "고르지 않았다" 와 "고랐다" 가
+   * 구분되지 않아, 아무 생각 없이 지나간 값이 그대로 생성에 쓰인다.
+   */
+  const [gender, setGender] = useState<NftCardGender | null>(null)
   const [agreedPermanence, setAgreedPermanence] = useState(false)
   const [agreedTransfer, setAgreedTransfer] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -290,7 +325,12 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
   const teamMissing = supportedTeam === null
 
   const canSubmit =
-    file !== null && fileError === null && agreedPermanence && agreedTransfer && !teamMissing
+    file !== null &&
+    fileError === null &&
+    gender !== null &&
+    agreedPermanence &&
+    agreedTransfer &&
+    !teamMissing
 
   function handleFileChange(selected: File | undefined) {
     setSubmitError(null)
@@ -311,13 +351,16 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
     event.preventDefault()
 
     // 진입 시 한 번 더 본다. React state 갱신 전에 두 번 눌리는 것을 막는다 (코드 규칙 8).
-    if (submitting || file === null || !canSubmit) return
+    //
+    // `canSubmit` 안에 이미 있는 두 조건(`file`·`gender`)을 다시 적는 것은 **타입 때문**이다.
+    // 이 줄을 지나야 둘이 `File` 과 `NftCardGender` 로 좁혀져 어댑터에 넘어간다.
+    if (submitting || file === null || gender === null || !canSubmit) return
 
     setSubmitting(true)
     setSubmitError(null)
 
     try {
-      onUploaded(await nftMintsAdapter.uploadPhoto(userId, file))
+      onUploaded(await nftMintsAdapter.uploadPhoto(userId, file, gender))
     } catch (cause) {
       setSubmitError(toSubmitFailure(cause))
     } finally {
@@ -452,6 +495,48 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
             {file.name} · {formatFileSize(file.size)}
           </p>
         )}
+      </div>
+
+      {/*
+        ── 성별 (S15P21A503-875) ──
+
+        **사진 바로 아래, 동의 위다.** 사진과 같은 부류 — *무엇이 만들어지는지*를 정하는
+        입력이다. 동의는 되돌릴 수 없는 구간으로 들어가는 마지막 관문이라 그 뒤로 미루지
+        않는다.
+
+        구단 미선택이면 `fieldset` 째로 잠근다. 사진 입력·동의 묶음과 같은 규칙이다
+        (S15P21A503-841) — 구단이 없으면 어차피 올릴 수 없다.
+
+        🔴 **응원 구단처럼 서버에서 읽어 올 수 없다.** `users` 에 성별 칼럼이 없어서, BE 가
+        GPU 에 넘길 값의 출처가 이 칸뿐이다.
+      */}
+      <div className={CARD}>
+        {/*
+          ⚠️ `CARD` 를 `fieldset` 에 직접 걸지 않는다. 테두리가 있는 `fieldset` 은 브라우저가
+          `legend` 자리에 테두리를 끊어 놓아, 둥근 카드 윗변이 파인 것처럼 보인다. 카드는
+          바깥 `div` 가 그리고 `fieldset` 은 묶음과 잠금만 맡는다.
+        */}
+        <fieldset disabled={teamMissing}>
+          <legend className="text-body font-medium">성별 고르기</legend>
+          <p className="mt-1 text-body-sm break-words text-n-400">
+            AI 가 카드 이미지를 만들 때 써요.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
+            {NFT_CARD_GENDERS.map((value) => (
+              <label className="flex items-center gap-2 text-body" key={value}>
+                <input
+                  checked={gender === value}
+                  className={RADIO}
+                  name={genderName}
+                  onChange={() => setGender(value)}
+                  type="radio"
+                  value={value}
+                />
+                {GENDER_LABELS[value]}
+              </label>
+            ))}
+          </div>
+        </fieldset>
       </div>
 
       {/* ── 동의 두 가지 ── */}

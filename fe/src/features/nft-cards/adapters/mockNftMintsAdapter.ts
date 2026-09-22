@@ -18,6 +18,7 @@ import {
   PHOTO_MIME_TYPES,
   type Eip712Field,
   type MintResult,
+  type NftCardGender,
   type NftMint,
   type SubmitSignatureRequest,
 } from '@/features/nft-cards/model/types'
@@ -160,7 +161,12 @@ export class MockNftMintsAdapter implements NftMintsAdapter {
     return Promise.resolve(this.read(userId))
   }
 
-  uploadPhoto(userId: string, file: File): Promise<NftMint> {
+  /*
+    `_gender` 를 검사하지 않는다 (S15P21A503-875). 타입이 이미 두 값으로 좁혀 놓아서 여기서
+    다시 보면 **일어날 수 없는 상황에 대한 예외 처리**가 된다. 허용 범위 밖 입력을 거절하는
+    것은 API 경계의 일이다 (S15P21A503-873).
+  */
+  uploadPhoto(userId: string, file: File, _gender: NftCardGender): Promise<NftMint> {
     if (SEED_UPLOAD_REJECTION !== null) {
       return Promise.reject(
         new ApiError(SEED_UPLOAD_REJECTION, UPLOAD_REJECTIONS[SEED_UPLOAD_REJECTION]),

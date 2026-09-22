@@ -2,10 +2,12 @@ import { NFT_MINT_STATUSES, type NftMintStatus } from '@app/shared'
 
 import { apiRequest } from '@/app/api/client'
 import {
+  GENDER_FIELD_NAME,
   PHOTO_FIELD_NAME,
   type Eip712Field,
   type MintCardSigningDocument,
   type MintResult,
+  type NftCardGender,
   type NftMint,
   type NftMintResponse,
   type SubmitSignatureRequest,
@@ -105,10 +107,18 @@ export async function fetchMintStatus(userId: string, signal?: AbortSignal): Pro
  *
  * `AbortSignal` 을 받지 않는다 — 끊어도 서버가 만든 발행 행이 사라지지 않아, 실제로 생긴
  * 발행을 사용자에게 못 알려주는 상태가 된다 (코드 규칙 9).
+ *
+ * 🔴 **`gender` 를 같이 싣는다** (S15P21A503-875). 응원 구단(`team_key`)과 달리 서버가 채울
+ * 정본이 없어서다 — `users` 에 성별 칼럼이 없다. 이 값이 빠지면 BE 가 GPU 를 부를 수 없다.
  */
-export async function uploadPhoto(userId: string, file: File): Promise<NftMint> {
+export async function uploadPhoto(
+  userId: string,
+  file: File,
+  gender: NftCardGender,
+): Promise<NftMint> {
   const body = new FormData()
   body.append(PHOTO_FIELD_NAME, file)
+  body.append(GENDER_FIELD_NAME, gender)
 
   const data = await apiRequest<unknown>(nftMintsBase(userId), { method: 'POST', body })
   return mapNftMint(parseNftMintResponse(data))
