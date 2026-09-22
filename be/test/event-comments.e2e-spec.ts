@@ -404,7 +404,7 @@ describe('베팅 이벤트 댓글 (Real DB: 5443)', () => {
 
     /*
       야구 응원 어휘는 일상 대화보다 거칠다. 오탐 목록의 정본은
-      `src/modules/comments/lib/profanity.spec.ts` 이고, 여기서는 **HTTP 경계까지
+      `src/common/moderation/profanity.spec.ts` 이고, 여기서는 **HTTP 경계까지
       살아서 통과하는지**만 본다.
     */
     it('정상 응원 문구는 통과한다', async () => {

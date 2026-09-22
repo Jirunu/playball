@@ -69,10 +69,14 @@ export class AuthController {
     summary: '아이디·닉네임 사용 가능 여부 확인',
     description:
       '가입 전 참고용이다. 확인과 가입 사이에 다른 사람이 같은 값으로 가입할 수 있으므로, ' +
-      '최종 판정은 가입 API 의 DB UNIQUE 제약이 담당한다.',
+      '최종 판정은 가입 API 의 DB UNIQUE 제약이 담당한다.\n\n' +
+      '🔴 **중복만 보는 것이 아니다.** 사용 금지어(운영 주체 사칭어·욕설)도 ' +
+      '`available: false` 다 — 응답에 이유를 실을 자리가 없어 두 경우가 합쳐진다. ' +
+      '이유를 가려야 하면 가입 API 의 `USER_NAME_NOT_ALLOWED` 로 구분된다.',
   })
   @ApiEnvelope(AvailabilityResponseDto, {
-    description: '조회 성공. 중복이어도 200 이고 available 이 false 다',
+    description:
+      '조회 성공. 중복이거나 사용 금지어면 200 이고 available 이 false 다',
   })
   @ApiErrorEnvelope(400, 'field 가 허용값이 아니거나 value 가 비었다')
   async checkAvailability(
@@ -136,7 +140,8 @@ export class AuthController {
   })
   @ApiErrorEnvelope(
     400,
-    '입력값이 올바르지 않거나(VALIDATION_FAILED), 논스가 만료·위조되었거나(NONCE_EXPIRED), ' +
+    '입력값이 올바르지 않거나(VALIDATION_FAILED), 아이디·닉네임에 사용 금지어가 있거나' +
+      '(USER_NAME_NOT_ALLOWED), 논스가 만료·위조되었거나(NONCE_EXPIRED), ' +
       '서명자가 요청한 주소와 다르다(SIGNATURE_INVALID)',
   )
   @ApiErrorEnvelope(

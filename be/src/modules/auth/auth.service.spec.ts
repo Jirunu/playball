@@ -67,7 +67,7 @@ describe('AuthService.isAvailable', () => {
     const findUnique = jest.fn().mockResolvedValue({ id: 1n });
 
     await expect(
-      createService(findUnique).isAvailable('loginId', 'admin'),
+      createService(findUnique).isAvailable('loginId', 'yebin1'),
     ).resolves.toBe(false);
   });
 
@@ -75,10 +75,10 @@ describe('AuthService.isAvailable', () => {
     const findUnique = jest.fn().mockResolvedValue({ id: 1n });
 
     await expect(
-      createService(findUnique).isAvailable('nickname', '관리자'),
+      createService(findUnique).isAvailable('nickname', '예빈'),
     ).resolves.toBe(false);
     expect(findUnique).toHaveBeenCalledWith({
-      where: { nickname: '관리자' },
+      where: { nickname: '예빈' },
       select: { id: true },
     });
   });
@@ -88,11 +88,35 @@ describe('AuthService.isAvailable', () => {
   it('값을 정규화하지 않고 그대로 조회한다', async () => {
     const findUnique = jest.fn().mockResolvedValue(null);
 
-    await createService(findUnique).isAvailable('loginId', '  Admin  ');
+    await createService(findUnique).isAvailable('loginId', '  Yebin  ');
 
     expect(findUnique).toHaveBeenCalledWith({
-      where: { loginId: '  Admin  ' },
+      where: { loginId: '  Yebin  ' },
       select: { id: true },
+    });
+  });
+
+  /*
+    🔴 **금지어는 중복과 같은 `false` 로 합쳐진다** (S15P21A503-861). 응답이 `{ available }`
+    뿐이라 이유를 실을 자리가 없다.
+
+    ⚠️ 위 세 스펙의 표본 값이 원래 `admin`·`관리자`·`  Admin  ` 이었다. 금지어라 DB 를 치기
+    전에 걸리게 되어, **제목과 다른 것을 재는 초록 테스트**가 될 뻔했다. 여기에 값을 더할
+    때는 `restricted-name.spec.ts` 의 통과 목록에 있는 이름을 쓴다.
+  */
+  describe('사용 금지어는 DB 를 치지 않고 거절한다', () => {
+    it.each([
+      ['loginId', 'admin09'],
+      ['loginId', 'tlqkf'],
+      ['nickname', '관리자'],
+      ['nickname', '씨발'],
+    ] as const)('%s = %s', async (field, value) => {
+      const findUnique = jest.fn().mockResolvedValue(null);
+
+      await expect(
+        createService(findUnique).isAvailable(field, value),
+      ).resolves.toBe(false);
+      expect(findUnique).not.toHaveBeenCalled();
     });
   });
 });

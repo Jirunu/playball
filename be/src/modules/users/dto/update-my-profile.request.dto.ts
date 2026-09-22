@@ -50,7 +50,9 @@ const KBO_TEAM_CODES = KBO_TEAMS.map((team) => team.code);
 export class UpdateMyProfileRequestDto {
   @ApiPropertyOptional({
     description:
-      '표시 이름. **UNIQUE 라 다른 사람이 쓰는 값이면 409 다.** 자기 것을 그대로 다시 보내는 것은 통과한다.',
+      '표시 이름. **UNIQUE 라 다른 사람이 쓰는 값이면 409 다.** 자기 것을 그대로 다시 보내는 것은 통과한다. ' +
+      '가입과 같은 사용 금지어 규칙을 받는다 — 걸리면 **400 `USER_NAME_NOT_ALLOWED`** 다 ' +
+      '(S15P21A503-861). 입구만 지키면 가입 뒤에 바꿔 버리면 그만이라 이 경로에도 같은 문이 선다.',
     example: '유저06',
   })
   @IsOptional()

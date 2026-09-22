@@ -30,8 +30,16 @@ const KBO_TEAM_CODES = KBO_TEAMS.map((team) => team.code);
  * 권한(`role`) 및 잔액 필드는 임의 조작 방지를 위해 요청 바디에서 제외되며 스키마 기본값이 적용된다.
  */
 export class SignUpRequestDto {
+  /*
+    사용 금지어 검사는 **여기가 아니라 서비스에 있다** (S15P21A503-861,
+    `common/moderation/restricted-name.ts`). 데코레이터로 두면 `VALIDATION_FAILED` 로
+    뭉개지는데, 길이 위반과 달리 **사용자가 무엇을 고쳐야 할지 모르는 거절**이라 화면이
+    다르게 대응해야 한다 — 댓글 클린봇이 코드를 가른 이유와 같다.
+  */
   @ApiProperty({
-    description: '로그인 아이디. 대소문자를 구분한다',
+    description:
+      '로그인 아이디. 대소문자를 구분한다. ' +
+      '운영 주체 사칭어(`admin*`)·욕설이면 **400 `USER_NAME_NOT_ALLOWED`** 다',
     example: 'user06',
   })
   @IsString()
@@ -51,7 +59,12 @@ export class SignUpRequestDto {
   @Matches(/[0-9]/, { message: 'password must contain a number' })
   password!: string;
 
-  @ApiProperty({ description: '표시 이름', example: '유저06' })
+  @ApiProperty({
+    description:
+      '표시 이름. `loginId` 와 같은 사용 금지어 규칙을 받는다 — ' +
+      '걸리면 **400 `USER_NAME_NOT_ALLOWED`** 다',
+    example: '유저06',
+  })
   @IsString()
   @Length(1, 50)
   nickname!: string;

@@ -18,6 +18,7 @@ import type { Env } from '../../common/config/env.schema';
 import { kstDayStart, kstNextDayStart } from '../../common/time/kst';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
+import { assertNameAllowed } from '../../common/moderation/restricted-name';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import {
@@ -141,7 +142,7 @@ export class UsersService {
    * @param userId 수정 대상 사용자의 DB ID (BigInt 문자열). **세션 값이지 경로 값이 아니다**
    * @param request 수정할 필드. 보낸 것만 반영된다
    * @returns 수정이 반영된 프로필 상세 DTO
-   * @throws {AppException} 400 바꿀 필드가 하나도 없는 경우
+   * @throws {AppException} 400 바꿀 필드가 하나도 없거나 닉네임이 사용 금지어인 경우
    * @throws {AppException} 401 사용자가 DB 에 존재하지 않는 경우
    * @throws {AppException} 409 닉네임이 이미 다른 사용자의 것인 경우
    * @throws {AppException} 422 `profileImageCid` 가 그 사용자의 카드가 아닌 경우
@@ -156,6 +157,17 @@ export class UsersService {
         HttpStatus.BAD_REQUEST,
         '수정할 항목이 없습니다.',
       );
+    }
+
+    /*
+      닉네임을 바꿀 때만 본다 (S15P21A503-861). 가입 때 통과한 이름이라도 **여기서 바꾸면
+      그만이라** 입구를 하나만 지키면 뚫린다.
+
+      ⚠️ 아이디는 이 경로에 없다 — 바꾸는 수단을 두지 않았다. 그래서 아이디 검사는 가입
+      한 곳뿐이고, 동시에 **오탐이 나면 되돌릴 방법도 없다.**
+    */
+    if (request.nickname !== undefined) {
+      assertNameAllowed('닉네임', request.nickname);
     }
 
     const id = BigInt(userId);

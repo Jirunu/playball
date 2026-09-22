@@ -127,7 +127,7 @@ export class UsersController {
   })
   @ApiErrorEnvelope(
     400,
-    '필드 형식이 틀렸거나, **바꿀 항목이 하나도 없거나**, 수정할 수 없는 필드를 보냈거나, `userId` 형식이 틀렸다(VALIDATION_FAILED)',
+    '필드 형식이 틀렸거나, **바꿀 항목이 하나도 없거나**, 수정할 수 없는 필드를 보냈거나, `userId` 형식이 틀렸다(VALIDATION_FAILED). 닉네임에 사용 금지어가 있으면 `USER_NAME_NOT_ALLOWED` 로 갈린다 — 길이 위반과 달리 **무엇을 고쳐야 할지 모르는 거절**이라 화면이 입력을 지우면 안 된다',
   )
   @ApiErrorEnvelope(401, '토큰이 없거나 위조·만료됐다')
   @ApiErrorEnvelope(
