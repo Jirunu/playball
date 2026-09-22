@@ -40,6 +40,14 @@ VITE_RAFFLE_EVENTS_ADAPTER=http
 #    **조용히 빈 번들**이 나간다 (S15P21A503-633 · -747).
 VITE_NFT_MINTS_ADAPTER=http
 
+# 응모 참여·내 응모 내역 (S15P21A503-857).
+#
+# 🔴 이 줄이 빠진 채 머지돼 배포 번들이 죽었다 (S15P21A503-882). -857 이 어댑터와
+#    fe/.env.example 키만 넣고 이 파일·Dockerfile 을 빠뜨렸다. 실측으로 392KB(정상
+#    856KB)가 나왔고 -748 가드가 세 자리를 정확히 지목했다. **어댑터를 하나 더할 때는
+#    fe/src · 이 파일 · Dockerfile ARG · Dockerfile ENV · .env.example 다섯 곳이다.**
+VITE_RAFFLE_ENTRIES_ADAPTER=http
+
 # 🔴 이 키가 빠지면 **앱 전체가 빈 번들로 나간다** (S15P21A503-747). 선택자의 throw 가 모듈
 #    최상위라 값이 없으면 정적으로 확정되고 rollup 이 앱 트리를 통째로 지운다. 실측으로
 #    284KB(정상 693KB)가 나왔고 화면 문자열이 하나도 남지 않았다.
