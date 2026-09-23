@@ -99,8 +99,9 @@ export default function MyNftCardPage() {
   const minted = mint.status === 'MINTING' || mint.status === 'MINTED'
 
   return (
-    <section aria-labelledby="my-card-heading" className="max-w-read space-y-6">
-      <div>
+    <section aria-labelledby="my-card-heading" className="space-y-6">
+      {/* 제목은 폭 전체를 쓰되 **글줄은 좁게** 둔다 — 설명이 1200px 한 줄로 늘어나면 읽히지 않는다. */}
+      <div className="max-w-read">
         <h1 className="break-keep text-h1" id="my-card-heading">
           내 카드
         </h1>
@@ -119,11 +120,20 @@ export default function MyNftCardPage() {
 /** 아직 카드가 없다. `null`(시작한 적 없음)·`FAILED`·`EXPIRED` 가 여기로 온다. */
 function EmptyView() {
   return (
-    <div className={`${CARD} space-y-4`}>
-      <p className="text-body font-medium">아직 발행한 카드가 없어요.</p>
-      <p className="text-body-sm text-n-400">
-        좋아하는 사진으로 나만의 선수 카드를 만들어 보세요.
-      </p>
+    /*
+      🔴 **가로로 눕힌 띠다** (S15P21A503-907). 720px 상자를 왼쪽에 세워 두면 짧은 문장 두
+      줄 옆으로 화면 절반이 빈 채 남는다 — 카드가 없다는 사실보다 **빈 여백이 먼저 보인다.**
+      글은 왼쪽, 버튼은 오른쪽 끝에 두어 콘텐츠 폭을 쓰면서도 제목과 같은 선에서 시작한다.
+
+      `justify-between` 과 `flex-wrap` 이 짝이다. 좁아지면 버튼이 글 아래로 내려온다.
+    */
+    <div className={`${CARD} flex flex-wrap items-center justify-between gap-6`}>
+      <div className="min-w-0">
+        <p className="text-body font-medium">아직 발행한 카드가 없어요.</p>
+        <p className="mt-1 text-body-sm break-keep text-n-400">
+          내 사진으로 나만의 NFT 카드를 만들고 자랑해보세요!
+        </p>
+      </div>
       <Link className={ACCENT_BUTTON} to={ROUTE_PATHS.cardNew}>
         카드 만들러 가기
       </Link>
@@ -137,6 +147,15 @@ function EmptyView() {
  * **`MINTING` 에서도 이미지를 보여준다.** 핀이 이미 끝나 게이트웨이에서 읽히기 때문이다 —
  * 없는 것은 번호뿐이고, `tokenId` 가 `null` 인 구간이 정상이라고 BE 가 못 박아 두었다
  * (*"체인이 정하는 값이라 인덱서가 반영할 때까지 `null` 이다"*).
+ *
+ * ## 🔴 두 열은 `flex-wrap` 으로 흐른다. 미디어 쿼리가 아니다 (S15P21A503-907)
+ *
+ * 브라우저 확장 패널이 열리면 뷰포트가 900~1100px 로 줄어드는데, 그것은 창을 줄인 것이
+ * 아니라 흔히 쓰는 상태다. `flex-basis` 두 값이 들어갈 자리가 없으면 **저절로 한 줄씩
+ * 내려간다** — `lg:` 를 쓰지 않고도 모든 폭에서 연속적으로 대응한다.
+ *
+ * ⚠️ `design-system.md` 는 *"1280px 미만 비지원"* 이라 적고 있지만 그 문구가 확장 패널을
+ * 고려하지 않았다. 문서 갱신은 별도 건이다.
  */
 function CardView({ mint }: { mint: NftMint }) {
   const [imageFailed, setImageFailed] = useState(false)
@@ -144,8 +163,13 @@ function CardView({ mint }: { mint: NftMint }) {
   const imageUrl = mint.imageCid === null ? null : nftImageUrl(mint.imageCid)
 
   return (
-    <div className="space-y-6">
-      <div className={CARD}>
+    <div className="flex flex-wrap items-start gap-6">
+      {/*
+        카드가 주인공이라 이미지 열이 먼저다. `basis` 를 거의 같게 둔 것은 **정사각
+        이미지**여서다 — 열이 넓어지면 그만큼 세로로도 길어져, 3:2 로 벌리면 이미지 하나가
+        화면을 다 먹는다.
+      */}
+      <div className={`${CARD} flex-[1_1_340px]`}>
         {imageUrl === null || imageFailed ? (
           <div className="space-y-2 text-center">
             <p className="text-body break-words text-n-500">
@@ -176,7 +200,10 @@ function CardView({ mint }: { mint: NftMint }) {
           <div className="space-y-3">
             <img
               alt="발행한 NFT 카드"
-              className="mx-auto block w-full max-w-sm rounded-md border border-n-100 bg-n-25"
+              // `max-w-sm`(384) 를 걷었다 (S15P21A503-907). 열이 이미 이 카드의 폭이라
+              // 한 번 더 좁히면 카드 안에 여백만 남는다. radius 는 `md`(16) 위로 올리지
+              // 않는다 — 부모 카드(24)보다 작아야 동심원이 유지된다 (design-system §4).
+              className="block w-full rounded-md border border-n-100 bg-n-25"
               onError={() => setImageFailed(true)}
               src={imageUrl}
             />
@@ -198,36 +225,46 @@ function CardView({ mint }: { mint: NftMint }) {
         )}
       </div>
 
-      <dl className={`${CARD} grid grid-cols-2 gap-4`}>
-        <div>
-          <dt className="text-body-sm text-n-400">카드 번호</dt>
-          <dd className="mt-1 text-metric-md tabular-nums text-navy">
-            {mint.tokenId === null ? (
-              <span className="text-body text-n-400">배정 중</span>
-            ) : (
-              <>
-                <span className="text-body-sm font-normal text-n-500">#</span>
-                {mint.tokenId}
-              </>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-body-sm text-n-400">상태</dt>
-          <dd className="mt-1 text-body font-medium">{pending ? '발행 중' : '발행 완료'}</dd>
-        </div>
-      </dl>
+      <div className="flex-[1_1_300px] space-y-6">
+        {/*
+          🔴 **나란히가 아니라 위아래로 쌓는다** (S15P21A503-907). 옆이 정사각 이미지라 이
+          열은 세로로 길다. `grid-cols-2` 로 두면 두 값이 맨 위에 붙고 아래가 통째로 빈다.
 
-      {pending ? (
-        /*
-          ⚠️ **시간을 단정하지 않는다.** `MINTED` 로 넘어가려면 블록이 확정(`finalized`)돼야
-          하는데(S15P21A503-757), Amoy 에서 그 지연이 실측된 적이 없다(-509). "잠시만요" 류로
-          적었다가 2분이 걸리면 고장으로 읽힌다. **닫아도 된다**는 것을 말해 주는 편이 낫다.
-        */
-        <p aria-live="polite" className="text-body-sm text-n-400">
-          체인에 기록되면 카드 번호가 자동으로 붙어요. 이 화면을 닫으셔도 괜찮아요.
-        </p>
-      ) : null}
+          `dt`/`dd` 규격은 그대로다 — 라벨 `body-sm/n-400`, 숫자 `metric-md/navy/tabular-nums`.
+          숫자를 `heading` 으로 키우지 않는다 (design-system §1 · §3).
+        */}
+        <dl className={`${CARD} space-y-4`}>
+          <div>
+            <dt className="text-body-sm text-n-400">카드 번호</dt>
+            <dd className="mt-1 text-metric-md tabular-nums text-navy">
+              {mint.tokenId === null ? (
+                <span className="text-body text-n-400">배정 중</span>
+              ) : (
+                <>
+                  <span className="text-body-sm font-normal text-n-500">#</span>
+                  {mint.tokenId}
+                </>
+              )}
+            </dd>
+          </div>
+          {/* 값 사이를 선으로 가른다. 그림자 대신 테두리를 먼저 쓴다 (design-system §5). */}
+          <div className="border-t border-n-100 pt-4">
+            <dt className="text-body-sm text-n-400">상태</dt>
+            <dd className="mt-1 text-body font-medium">{pending ? '발행 중' : '발행 완료'}</dd>
+          </div>
+        </dl>
+
+        {pending ? (
+          /*
+            ⚠️ **시간을 단정하지 않는다.** `MINTED` 로 넘어가려면 블록이 확정(`finalized`)돼야
+            하는데(S15P21A503-757), Amoy 에서 그 지연이 실측된 적이 없다(-509). "잠시만요" 류로
+            적었다가 2분이 걸리면 고장으로 읽힌다. **닫아도 된다**는 것을 말해 주는 편이 낫다.
+          */
+          <p aria-live="polite" className="text-body-sm break-keep text-n-400">
+            체인에 기록되면 카드 번호가 자동으로 붙어요. 이 화면을 닫으셔도 괜찮아요.
+          </p>
+        ) : null}
+      </div>
     </div>
   )
 }
