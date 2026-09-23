@@ -3,15 +3,18 @@ import {
   fetchMyNotifications,
   markNotificationRead,
 } from '@/features/notifications/api/notificationsApi'
-import type { NotificationsPage, NotificationsQuery } from '@/features/notifications/model/types'
+import type {
+  ListNotificationsRequest,
+  NotificationsPage,
+} from '@/features/notifications/model/types'
 
 export class HttpNotificationsAdapter implements NotificationsAdapter {
   list(
     userId: string,
-    query: NotificationsQuery,
+    request: ListNotificationsRequest,
     signal?: AbortSignal,
   ): Promise<NotificationsPage> {
-    return fetchMyNotifications(userId, query, signal)
+    return fetchMyNotifications(userId, request, signal)
   }
 
   markRead(userId: string, notificationId: string): Promise<void> {

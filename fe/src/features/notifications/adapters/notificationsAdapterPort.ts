@@ -1,4 +1,7 @@
-import type { NotificationsPage, NotificationsQuery } from '@/features/notifications/model/types'
+import type {
+  ListNotificationsRequest,
+  NotificationsPage,
+} from '@/features/notifications/model/types'
 
 /**
  * 화면이 호출하는 유일한 알림 경계 (S15P21A503-879).
@@ -14,8 +17,18 @@ import type { NotificationsPage, NotificationsQuery } from '@/features/notificat
  * 말하면 한쪽만 갱신되는 순간이 생긴다.
  */
 export interface NotificationsAdapter {
-  /** 내 알림 최신순 한 쪽 + 안 읽음 개수. 조회라서 `AbortSignal` 을 받는다. */
-  list(userId: string, query: NotificationsQuery, signal?: AbortSignal): Promise<NotificationsPage>
+  /**
+   * 내 알림 최신순 한 묶음 + 안 읽음 개수. 조회라서 `AbortSignal` 을 받는다.
+   *
+   * **메서드가 셋으로 갈리지 않는다.** 최초 진입·폴링·더 보기가 전부 이 하나이고 모드는
+   * `request` 의 `after`/`before` 유무가 정한다 (S15P21A503-904). 서버가 같은 경로 하나로
+   * 셋을 받으므로 여기서 쪼개면 화면이 **서버에 없는 구분**을 알게 된다.
+   */
+  list(
+    userId: string,
+    request: ListNotificationsRequest,
+    signal?: AbortSignal,
+  ): Promise<NotificationsPage>
 
   /**
    * 알림 하나를 읽음으로. 쓰기라서 `AbortSignal` 을 받지 않는다.

@@ -908,9 +908,10 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
           return Promise.resolve({ id: EVENT_DB_ID, ...args.data });
         });
       const betFindMany = jest.fn().mockResolvedValue(
-        scenario.bets.map((b) => ({
+        scenario.bets.map((b, i) => ({
           id: BigInt(b.betId),
           amount: BigInt(b.amount),
+          userId: BigInt(900 + i),
         })),
       );
       const betUpdate = jest
@@ -921,10 +922,12 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
             return Promise.resolve({ id: args.where.id, ...args.data });
           },
         );
+      const notificationCreateMany = jest.fn().mockResolvedValue({ count: 0 });
 
       const mockTx = {
         bettingEvent: { findUnique: eventFindUnique, update: eventUpdate },
         bet: { findMany: betFindMany, update: betUpdate },
+        notification: { createMany: notificationCreateMany },
       } as unknown as Prisma.TransactionClient;
 
       await handleEventCancelled(mockTx, chainEvent(fixture));
@@ -945,16 +948,149 @@ describe('settle handlers (handleEventSettled & handleEventCancelled)', () => {
       const eventUpdate = jest.fn();
       const betFindMany = jest.fn();
       const betUpdate = jest.fn();
+      const notificationCreateMany = jest.fn();
 
       const mockTx = {
         bettingEvent: { findUnique: eventFindUnique, update: eventUpdate },
         bet: { findMany: betFindMany, update: betUpdate },
+        notification: { createMany: notificationCreateMany },
       } as unknown as Prisma.TransactionClient;
 
       await handleEventCancelled(mockTx, chainEvent(fixture));
 
       expect(eventUpdate).not.toHaveBeenCalled();
       expect(betFindMany).not.toHaveBeenCalled();
+      // 정산 가드도 알림을 막는다 — 취소된 적이 없으므로 취소 알림도 없다
+      expect(notificationCreateMany).not.toHaveBeenCalled();
+    });
+
+    /**
+     * 취소 알림 적재 (S15P21A503-874).
+     *
+     * 목을 쓰는 이유는 *"쓰면 안 될 때 쓰지 않았다"* 가 실 DB 로 증명되지 않기 때문이다.
+     * 값이 그대로인 것과 호출 자체가 없었던 것이 실 DB 에서는 구분되지 않는다.
+     */
+    describe('취소 알림 적재 (S15P21A503-874)', () => {
+      /** 취소 경로의 목 한 벌. 네 케이스가 바꾸는 것은 이벤트 상태와 확정 베팅 목록뿐이다. */
+      function buildCancelTx(
+        eventStatus: string,
+        bets: readonly { id: bigint; amount: bigint; userId: bigint }[],
+      ): {
+        mockTx: Prisma.TransactionClient;
+        notificationCreateMany: jest.Mock;
+        betUpdate: jest.Mock;
+      } {
+        const notificationCreateMany = jest
+          .fn()
+          .mockResolvedValue({ count: bets.length });
+        const betUpdate = jest.fn().mockResolvedValue({});
+
+        const mockTx = {
+          bettingEvent: {
+            findUnique: jest
+              .fn()
+              .mockResolvedValue({ id: EVENT_DB_ID, status: eventStatus }),
+            update: jest.fn().mockResolvedValue({ id: EVENT_DB_ID }),
+          },
+          bet: {
+            findMany: jest.fn().mockResolvedValue([...bets]),
+            update: betUpdate,
+          },
+          notification: { createMany: notificationCreateMany },
+        } as unknown as Prisma.TransactionClient;
+
+        return { mockTx, notificationCreateMany, betUpdate };
+      }
+
+      const TWO_BETS = [
+        { id: 1n, amount: 2500n, userId: 41n },
+        { id: 2n, amount: 7500n, userId: 42n },
+      ];
+
+      it('확정 베팅자 전원에게 EVENT_CANCELLED 를 한 줄씩 남긴다', async () => {
+        const { mockTx, notificationCreateMany } = buildCancelTx(
+          OPEN,
+          TWO_BETS,
+        );
+
+        await handleEventCancelled(
+          mockTx,
+          chainEvent(eventCancelled({ eventId: CHAIN_EVENT_ID })),
+        );
+
+        expect(notificationCreateMany).toHaveBeenCalledTimes(1);
+        expect(notificationCreateMany).toHaveBeenCalledWith({
+          data: [
+            { userId: 41n, type: 'EVENT_CANCELLED', targetId: EVENT_DB_ID },
+            { userId: 42n, type: 'EVENT_CANCELLED', targetId: EVENT_DB_ID },
+          ],
+          // 🔴 없으면 replay 때 P2002 가 인덱서 트랜잭션을 통째로 죽인다
+          // (S15P21A503-902). 이 경로만 `appendNotification` 을 우회하므로 여기에
+          // 직접 붙어 있고, 빠지면 이 단언이 잡는다.
+          skipDuplicates: true,
+        });
+      });
+
+      it('🔴 이미 CANCELLED 된 이벤트에 같은 로그가 다시 와도 남기지 않는다', async () => {
+        const { mockTx, notificationCreateMany } = buildCancelTx(
+          CANCELLED,
+          TWO_BETS,
+        );
+
+        await handleEventCancelled(
+          mockTx,
+          chainEvent(eventCancelled({ eventId: CHAIN_EVENT_ID })),
+        );
+
+        // 이 재처리 게이트가 취소 알림의 유일한 중복 방지 장치다 — `notifications` 에는
+        // 유니크 제약이 없어 가드가 사라지면 DB 는 중복을 막지 못한다
+        expect(notificationCreateMany).not.toHaveBeenCalled();
+      });
+
+      it('🔴 재처리를 막는 것은 알림뿐이다 — 환불액 기록은 그대로 다시 쓴다', async () => {
+        const { mockTx, betUpdate } = buildCancelTx(CANCELLED, TWO_BETS);
+
+        await handleEventCancelled(
+          mockTx,
+          chainEvent(eventCancelled({ eventId: CHAIN_EVENT_ID })),
+        );
+
+        // 조기 반환으로 막았다면 취소된 이벤트만 replay 로 재구축되지 않는 이벤트가 된다
+        // (-408 이 정산 근거 3종 백필에 쓴 경로). 막는 범위를 알림 한 곳으로 좁힌 이유다.
+        expect(betUpdate).toHaveBeenCalledTimes(TWO_BETS.length);
+        expect(betUpdate).toHaveBeenCalledWith({
+          where: { id: 1n },
+          data: { payoutAmount: 2500n },
+        });
+      });
+
+      it('확정 베팅이 0건이면 호출하지 않는다 — 빈 createMany 를 쏘지 않는다', async () => {
+        const { mockTx, notificationCreateMany } = buildCancelTx(OPEN, []);
+
+        await handleEventCancelled(
+          mockTx,
+          chainEvent(eventCancelled({ eventId: CHAIN_EVENT_ID })),
+        );
+
+        expect(notificationCreateMany).not.toHaveBeenCalled();
+      });
+
+      it('targetId 는 체인 eventId 가 아니라 betting_events.id 다', async () => {
+        const { mockTx, notificationCreateMany } = buildCancelTx(OPEN, [
+          { id: 1n, amount: 100n, userId: 41n },
+        ]);
+
+        await handleEventCancelled(
+          mockTx,
+          chainEvent(eventCancelled({ eventId: CHAIN_EVENT_ID })),
+        );
+
+        const [[args]] = notificationCreateMany.mock.calls as [
+          [{ data: { targetId: bigint }[] }],
+        ];
+        expect(args.data[0]?.targetId).toBe(EVENT_DB_ID);
+        expect(args.data[0]?.targetId).not.toBe(BigInt(CHAIN_EVENT_ID));
+      });
     });
   });
 });

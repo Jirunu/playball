@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { formatRelativeTime } from '@/features/event-comments/lib/relativeTime'
+import { formatRelativeTime } from '@/app/datetime'
 import type { EventComment } from '@/features/event-comments/model/types'
 
 /**

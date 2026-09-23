@@ -1,6 +1,7 @@
 /**
  * @file nft-generation.worker.ts
  * @description GPU 가 만든 카드 이미지를 받아 DECIDING 으로 옮기고, 실패·타임아웃·고아 행을 정리한다.
+ *              확정 실패는 그 사용자에게 알림 한 줄을 남긴다 (S15P21A503-893).
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -9,6 +10,7 @@ import { NFT_MINT_STATUSES } from '@app/shared';
 import { GPU_PORT, type GpuPort } from '../../clients/gpu/gpu.port';
 import type { Env } from '../../common/config/env.schema';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { appendNotification } from '../../notifications/notification-log';
 
 // 문자열 리터럴을 직접 쓰지 않는다 — `@app/shared` 가 상태값의 단일 정본이다.
 const GENERATING = NFT_MINT_STATUSES[0];
@@ -37,6 +39,9 @@ export interface NftGenerationResult {
 /** 조회 패스가 읽는 칸. 🔴 `Bytes` 를 넣지 않는다. */
 const POLL_SELECT = {
   id: true,
+  // 실패 알림을 받을 사람 (S15P21A503-893). `BigInt` 한 칸이라 조회가 무거워지지 않는다 —
+  // 🔴 `Bytes` 를 넣지 않는다는 규칙은 그대로다.
+  userId: true,
   gpuJobId: true,
   createdAt: true,
 } as const;
@@ -140,7 +145,7 @@ export class NftGenerationWorker {
         // 호출 자체가 실패했다 — 일시적일 수 있으니 다음 틱에 다시 묻는다.
         // 🔴 다만 상한은 본다. GPU 가 계속 죽어 있으면 여기서 끊긴다.
         if (this.isExpired(row.createdAt, now)) {
-          if (await this.fail(row.id, this.timeoutReason())) result.failed += 1;
+          if (await this.fail(row, this.timeoutReason())) result.failed += 1;
         }
         continue;
       }
@@ -149,7 +154,7 @@ export class NftGenerationWorker {
         const image = decodeDataUri(outcome.image);
         if (image === null) {
           // 🔴 확정 실패다. 기다린다고 형식이 고쳐지지 않는다 — `decodeDataUri` 머리말.
-          if (await this.fail(row.id, 'GPU 결과가 data URI 형식이 아니다')) {
+          if (await this.fail(row, 'GPU 결과가 data URI 형식이 아니다')) {
             result.failed += 1;
           }
           continue;
@@ -161,7 +166,7 @@ export class NftGenerationWorker {
       if (outcome.status === 'FAILED') {
         // 🔴 재시도하지 않는다 (계약 §7-3). 같은 사진이면 또 실패할 가능성이 높고,
         //    무엇보다 우리에게 그 사진이 없다.
-        if (await this.fail(row.id, `생성 실패 — ${outcome.error}`)) {
+        if (await this.fail(row, `생성 실패 — ${outcome.error}`)) {
           result.failed += 1;
         }
         continue;
@@ -170,7 +175,7 @@ export class NftGenerationWorker {
       // PENDING — 상한을 넘겼으면 우리가 끊는다. GPU 에 취소 요청은 보내지 않는다
       // (상태 없는 폴링 구조라 필요 없고, 오래된 job 정리는 GPU TTL 몫이다 — 계약 §7-4).
       if (this.isExpired(row.createdAt, now)) {
-        if (await this.fail(row.id, this.timeoutReason())) result.failed += 1;
+        if (await this.fail(row, this.timeoutReason())) result.failed += 1;
       }
     }
   }
@@ -182,6 +187,16 @@ export class NftGenerationWorker {
    * 재시도가 아니라 종료다.** 닫아야 부분 유니크가 풀려 사용자가 다시 올릴 수 있다.
    *
    * 조회 패스와 달리 **한 문장으로 끝난다** — 외부 호출이 없어 행마다 돌 이유가 없다.
+   *
+   * ## 🔴 `updateMany` 가 아니라 `updateManyAndReturn` 이다 (S15P21A503-893)
+   *
+   * 알림은 *"누구에게"* 가 필요한데 `updateMany` 는 **몇 건인지만** 돌려준다. 그렇다고
+   * 후보를 먼저 `findMany` 하면 한 문장이던 정리가 행 수만큼 늘고, 읽고-나서-쓰는 창이
+   * 새로 생긴다 — 워커 인스턴스가 둘이면 같은 행을 함께 집는다.
+   *
+   * `RETURNING` 은 **실제로 바꾼 행만** 돌려주므로 조건부 전이라는 성질이 그대로 남는다.
+   * 다른 틱이 먼저 닫은 행은 애초에 목록에 없고, 그것이 여기서 중복 알림을 막는 전부다.
+   * `bets.service.ts` 가 같은 이유로 쓰고 있다.
    */
   private async failOrphans(
     now: Date,
@@ -191,24 +206,46 @@ export class NftGenerationWorker {
       now.getTime() - this.timeoutSeconds * MS_PER_SECOND,
     );
 
-    const { count } = await this.prisma.nftMint.updateMany({
-      where: {
-        status: GENERATING,
-        gpuJobId: null,
-        // 🔴 이 조건이 빠지면 **방금 INSERT 된 행을 그 자리에서 죽인다** — 업로드 요청이
-        //    아직 ②③ 단계를 밟는 중이다.
-        createdAt: { lt: threshold },
-      },
-      data: {
-        status: FAILED,
-        generationFailReason: '생성 요청이 접수되지 못했다 (job_id 없음)',
-      },
-    });
+    await this.prisma.$transaction(async (tx) => {
+      const closed = await tx.nftMint.updateManyAndReturn({
+        where: {
+          status: GENERATING,
+          gpuJobId: null,
+          // 🔴 이 조건이 빠지면 **방금 INSERT 된 행을 그 자리에서 죽인다** — 업로드 요청이
+          //    아직 ②③ 단계를 밟는 중이다.
+          createdAt: { lt: threshold },
+        },
+        data: {
+          status: FAILED,
+          generationFailReason: '생성 요청이 접수되지 못했다 (job_id 없음)',
+        },
+        // 🔴 `Bytes` 를 부르지 않는다 — 조회 패스의 `POLL_SELECT` 와 같은 이유다.
+        select: { id: true, userId: true },
+      });
 
-    if (count > 0) {
-      this.logger.warn(`접수되지 못한 발행 ${count.toString()}건 정리`);
-      result.failed += count;
-    }
+      if (closed.length === 0) return;
+
+      // `appendNotification` 을 루프로 부르지 않는다. 고아가 여럿이면 `INSERT` 가 사람
+      // 수만큼 왕복한다 — 취소 알림(S15P21A503-874)이 확정 베팅자 전원에게 남길 때 내린
+      // 것과 같은 판단이고, `notifications` 는 문구를 담지 않아 넣을 값이 세 칸뿐이다.
+      await tx.notification.createMany({
+        data: closed.map((row) => ({
+          userId: row.userId,
+          type: 'NFT_GENERATION_FAILED',
+          // 🔴 `nft_mints.id` 다 — 종류가 대상 표를 정한다(`notification-log.ts`).
+          targetId: row.id,
+          // `dedupeKey` 는 생략한다 — 기본값 `''` 이 곧 *"3튜플이 자연키"* 라는 뜻이고,
+          // 재업로드는 `nftMint.create` 로 새 행을 만들어 여기가 그 경우다.
+        })),
+        // 🔴 **없으면 P2002 가 이 트랜잭션을 통째로 죽인다** (S15P21A503-902). 위
+        // `updateManyAndReturn` 이 조건부라 새기 어렵지만, 터질 때 죽는 것이 알림이
+        // 아니라 **고아 정리 전체**다. 이 경로만 `appendNotification` 을 우회한다.
+        skipDuplicates: true,
+      });
+
+      this.logger.warn(`접수되지 못한 발행 ${closed.length.toString()}건 정리`);
+      result.failed += closed.length;
+    });
   }
 
   /** 상태를 묻는다. **호출 실패는 `null`** 이다 — 생성 실패(`FAILED`)와 다른 것이다. */
@@ -249,20 +286,50 @@ export class NftGenerationWorker {
    * (`GENERATING`·`DECIDING`) **밖**이라 이 전이가 그 사용자의 재업로드를 푼다. 우리가
    * 사진을 들고 있지 않아 재시도는 사용자만 할 수 있고, 그 문이 열려야 한다.
    * `EXPIRED` 는 만료 배치(-763)의 값이라 뜻이 겹친다.
+   *
+   * ## 🔴 실패를 사용자에게 알리는 곳이 여기다 (S15P21A503-893)
+   *
+   * GPU 실패·형식 위반·상한 초과 세 갈래가 전부 이 메서드로 모이므로 호출부마다 붙이지 않고
+   * 한 곳에 둔다. 우리는 원본 사진을 들고 있지 않아 **재시도를 대신 해 줄 수 없다** — 다시
+   * 올리는 일은 사용자만 할 수 있고, 그러려면 실패했다는 사실이 가야 한다.
+   *
+   * **중복을 막는 것은 아래 `count === 0` 가드다.** `appendNotification` 은 중복을 막지 않고
+   * 부르는 만큼 줄을 늘리며 DB 에도 막을 제약이 없다(`notification-log.ts` 의 경고).
+   * ⚠️ 가드 밖으로 나가면 **폴링 주기마다 같은 사람에게 줄이 쌓인다.**
+   *
+   * 전이와 알림이 **한 트랜잭션**이어야 한다. 갈라지면 행은 `FAILED` 인데 알림이 없는 줄이
+   * 남고, 그 행은 다음 틱의 후보(`status: GENERATING`)가 아니라 **영영 복구되지 않는다.**
+   *
+   * @param row 닫을 행. `userId` 는 알림을 받을 사람이다
    */
-  private async fail(id: bigint, reason: string): Promise<boolean> {
-    const moved = await this.prisma.nftMint.updateMany({
-      where: { id, status: GENERATING },
-      data: {
-        status: FAILED,
-        generationFailReason: reason.slice(0, FAIL_REASON_MAX),
-      },
+  private async fail(
+    row: { id: bigint; userId: bigint },
+    reason: string,
+  ): Promise<boolean> {
+    const closed = await this.prisma.$transaction(async (tx) => {
+      const moved = await tx.nftMint.updateMany({
+        where: { id: row.id, status: GENERATING },
+        data: {
+          status: FAILED,
+          generationFailReason: reason.slice(0, FAIL_REASON_MAX),
+        },
+      });
+
+      // 이미 누가 닫았거나 사용자가 그 사이 지웠다. 알림도 남기지 않는다.
+      if (moved.count === 0) return false;
+
+      await appendNotification(tx, {
+        userId: row.userId,
+        type: 'NFT_GENERATION_FAILED',
+        targetId: row.id,
+      });
+      return true;
     });
 
-    if (moved.count > 0) {
-      this.logger.log(`생성 실패로 끝냄 — mint=${id.toString()} ${reason}`);
+    if (closed) {
+      this.logger.log(`생성 실패로 끝냄 — mint=${row.id.toString()} ${reason}`);
     }
-    return moved.count > 0;
+    return closed;
   }
 
   /** 상한을 넘겼는가. 기준은 업로드 시각이다 (클래스 머리말). */

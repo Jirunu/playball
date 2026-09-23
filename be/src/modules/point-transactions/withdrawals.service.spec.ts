@@ -233,9 +233,15 @@ function makePrisma(
     balance?: bigint;
     row?: Record<string, unknown> | null;
     stale?: Record<string, unknown>[];
+    /**
+     * `restore()` 의 조건부 전이가 바꾼 행 수 (S15P21A503-892).
+     *
+     * 0 은 **이미 누가 접었거나 확정한 줄**을 뜻한다 — 그 뒤로는 해제도 알림도 없어야 한다.
+     */
+    failedCount?: number;
   } = {},
 ) {
-  const { balance = 10000n, row = null, stale = [] } = over;
+  const { balance = 10000n, row = null, stale = [], failedCount = 1 } = over;
 
   // 예약·해제는 `balance/ledger` 가 raw SQL 한 문장으로 한다 (S15P21A503-355).
   // 예약 문장의 첫 파라미터가 금액이므로 그것을 실제로 비교해야 "잔액과 정확히 같은
@@ -250,7 +256,13 @@ function makePrisma(
     .fn()
     .mockResolvedValue({ id: WITHDRAWAL_ID, status: 'REQUESTED' });
   const ptUpdate = jest.fn().mockResolvedValue({ userId: USER_ID });
+  // `restore()` 의 조건부 전이 (S15P21A503-892). 예약 해제의 `update` 와 갈라 둬야
+  // **"전이는 안 했는데 해제는 했다"** 를 구분해 볼 수 있다.
+  const ptUpdateMany = jest.fn().mockResolvedValue({ count: failedCount });
   const userUpdate = jest.fn().mockResolvedValue({});
+  // 알림 적재 (S15P21A503-892). **목이 아니면 "안 불렀다" 를 증명할 수 없다** — 전송
+  // 성패가 불명인 경로에 알림이 새지 않는 것이 이 티켓에서 가장 중요한 단정이다.
+  const notificationCreateMany = jest.fn().mockResolvedValue({ count: 1 });
 
   const client = {
     $executeRaw: executeRaw,
@@ -272,10 +284,14 @@ function makePrisma(
     pointTransaction: {
       create: ptCreate,
       update: ptUpdate,
+      updateMany: ptUpdateMany,
       findFirst: jest.fn().mockResolvedValue(row),
       findMany: jest.fn().mockResolvedValue(stale),
       findUniqueOrThrow: jest.fn().mockResolvedValue({ userId: USER_ID }),
       count: jest.fn().mockResolvedValue(0),
+    },
+    notification: {
+      createMany: notificationCreateMany,
     },
   };
 
@@ -290,10 +306,30 @@ function makePrisma(
     userUpdate,
     ptCreate,
     ptUpdate,
+    ptUpdateMany,
     ptFindFirst: client.pointTransaction.findFirst,
     ptFindMany: client.pointTransaction.findMany,
     ptCount: client.pointTransaction.count,
+    notificationCreateMany,
   };
+}
+
+/** `WITHDRAWAL_FAILED` 한 줄이 이 원장 줄 앞으로 나갔는지 (S15P21A503-892). */
+function expectWithdrawalFailedNotice(create: jest.Mock, id: bigint): void {
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(create).toHaveBeenCalledWith({
+    // `targetId` 는 `point_transactions.id` 다. 사유는 싣지 않는다 — 화면이 이 id 로
+    // 조인해 `failReason` 을 읽는다.
+    data: [
+      {
+        userId: USER_ID,
+        type: 'WITHDRAWAL_FAILED',
+        targetId: id,
+        dedupeKey: '',
+      },
+    ],
+    skipDuplicates: true,
+  });
 }
 
 /** 한 배출 틱이 다룰 최대 건수 (S15P21A503-609). */
@@ -632,7 +668,9 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     }
 
     it('🔴 마감 안에 있는 줄을 릴레이어로 보내고 좌표를 적는다', async () => {
-      const { prisma, ptUpdate } = makePrisma({ stale: queued(FUTURE) });
+      const { prisma, ptUpdate, notificationCreateMany } = makePrisma({
+        stale: queued(FUTURE),
+      });
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
 
@@ -646,6 +684,8 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         where: { id: WITHDRAWAL_ID },
         data: { chainId: CHAIN_ID, txHash: TX_HASH },
       });
+      // 실패 알림은 실패한 줄에만 붙는다 (S15P21A503-892).
+      expect(notificationCreateMany).not.toHaveBeenCalled();
     });
 
     /**
@@ -656,7 +696,8 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
      * 인출액을 즉시 풀어 준다.**
      */
     it('🔴 마감이 지난 줄은 보내지 않고 예약을 푼다', async () => {
-      const { prisma, ptUpdate } = makePrisma({ stale: queued(PAST) });
+      const { prisma, ptUpdate, ptUpdateMany, notificationCreateMany } =
+        makePrisma({ stale: queued(PAST) });
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
 
@@ -669,8 +710,10 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         where: { id: WITHDRAWAL_ID },
         data: { reservedHard: 0n },
       });
-      expect(ptUpdate).toHaveBeenCalledWith({
-        where: { id: WITHDRAWAL_ID },
+      // 🔴 `update` 가 아니라 `updateMany` + `status: REQUESTED` 다 (S15P21A503-892).
+      // 이미 접혔거나 확정된 줄을 덮지 않는 자물쇠다.
+      expect(ptUpdateMany).toHaveBeenCalledWith({
+        where: { id: WITHDRAWAL_ID, status: 'REQUESTED' },
         data: {
           status: 'FAILED',
           // 문구를 그대로 적는다. 사용자에게 나가는 말이라 바뀌면 여기서 걸리는 편이 낫다
@@ -678,8 +721,11 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
           failReason:
             '서명 마감이 지나 전송하지 못했습니다. 다시 요청해 주세요.',
         },
-        select: { userId: true },
       });
+      // 🔴 마감 경과에도 알림을 남긴다 (S15P21A503-892 결정 ①). 티켓 설명은 이 사유를
+      // 열거하지 않았지만 완료 기준(*"`FAILED` 로 확정되면"*)이 이것도 포함하고, 무엇보다
+      // **사유가 유일하게 "다시 요청해 주세요" 라는 할 일을 담고 있다.**
+      expectWithdrawalFailedNotice(notificationCreateMany, WITHDRAWAL_ID);
     });
 
     it('후보는 REQUESTED + txHash NULL 이고 배치 크기로 묶는다', async () => {
@@ -701,9 +747,10 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       ['REVERTED', '체인이 인출 요청을 거절했습니다.'],
       ['INSUFFICIENT_GAS_FUNDS', '체인이 인출 요청을 거절했습니다.'],
     ])('%s — 체인에 안 갔음이 확실하므로 예약을 푼다', async (failure) => {
-      const { prisma, userUpdate, ptUpdate } = makePrisma({
-        stale: queued(FUTURE),
-      });
+      const { prisma, userUpdate, ptUpdate, notificationCreateMany } =
+        makePrisma({
+          stale: queued(FUTURE),
+        });
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
       relayer.failNext(failure);
@@ -717,6 +764,8 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         data: { reservedHard: 0n },
       });
       expect(userUpdate).not.toHaveBeenCalled();
+      // 티켓이 이름으로 지목한 둘이다 — *"체인 거절·가스 부족"* (S15P21A503-892).
+      expectWithdrawalFailedNotice(notificationCreateMany, WITHDRAWAL_ID);
     });
 
     /**
@@ -729,9 +778,13 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       'CHAIN_UNREACHABLE',
       'UNKNOWN',
     ])('%s — 갔는지 모르므로 손대지 않고 다음 틱에 맡긴다', async (failure) => {
-      const { prisma, executeRaw, userUpdate, ptUpdate } = makePrisma({
-        stale: queued(FUTURE),
-      });
+      const {
+        prisma,
+        executeRaw,
+        userUpdate,
+        ptUpdate,
+        notificationCreateMany,
+      } = makePrisma({ stale: queued(FUTURE) });
       const relayer = new FakeRelayer();
       const service = makeService(prisma, relayer);
       relayer.failNext(failure);
@@ -744,6 +797,38 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       expect(userUpdate).not.toHaveBeenCalled();
       // 상태도 좌표도 건드리지 않는다 — REQUESTED + txHash NULL 그대로 남는다.
       expect(ptUpdate).not.toHaveBeenCalled();
+      // 🔴 티켓이 명시적으로 제외한 경로다 — *"전송 성패가 불명인 `REQUESTED` 상태"*
+      // (S15P21A503-892). 여기에 알림이 새면 **뒤늦게 `COMPLETED` 로 갈 인출에 실패
+      // 알림이 간다.**
+      expect(notificationCreateMany).not.toHaveBeenCalled();
+    });
+
+    /**
+     * 🔴 **조건부 전이의 가드가 실제로 서는지** (S15P21A503-892).
+     *
+     * `restore()` 의 호출자는 둘이고 각자 다른 스케줄러가 돌린다 — 배출기(3초)와
+     * 복구기(60초)다. 마감(10분)도 지나고 복구 임계값(30분)도 넘긴 줄은 **양쪽 후보에
+     * 함께 든다.** 30분 넘게 죽어 있다가 재기동할 때 그 모양이 만들어진다.
+     *
+     * 그리고 더 나쁜 창이 하나 더 있었다 — 복구기가 체인 조회를 기다리는 사이 인덱서가
+     * 그 줄을 `COMPLETED` 로 확정하면, 무조건 `update` 는 **실제로 태운 인출을 실패로
+     * 뒤집었다.** `count === 0` 이 그 둘을 함께 닫는다.
+     */
+    it('🔴 이미 접혔거나 확정된 줄은 해제도 알림도 하지 않는다', async () => {
+      const { prisma, ptUpdate, notificationCreateMany } = makePrisma({
+        stale: queued(PAST),
+        // 조건(`status: REQUESTED`)에 걸려 한 행도 안 바뀐 상황.
+        failedCount: 0,
+      });
+      const service = makeService(prisma, new FakeRelayer());
+
+      const result = await service.drainQueuedWithdrawals();
+
+      // 훑기는 했다. 접은 것이 이 틱이 아닐 뿐이다.
+      expect(result).toEqual({ scanned: 1, sent: 0, expired: 1 });
+      // 예약 해제(`reservedHard: 0n`)가 돌지 않았다.
+      expect(ptUpdate).not.toHaveBeenCalled();
+      expect(notificationCreateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -917,9 +1002,13 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     });
 
     it('논스가 안 쓰였으면 예약을 풀고 FAILED 로 확정한다', async () => {
-      const { prisma, executeRaw, userUpdate, ptUpdate } = makePrisma({
-        stale: [staleRow()],
-      });
+      const {
+        prisma,
+        executeRaw,
+        userUpdate,
+        ptUpdate,
+        notificationCreateMany,
+      } = makePrisma({ stale: [staleRow()] });
       const service = makeService(prisma, new FakeRelayer(), new FakeChain());
 
       const result = await service.recoverStrandedWithdrawals();
@@ -932,6 +1021,34 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
         where: { id: WITHDRAWAL_ID },
         data: { reservedHard: 0n },
       });
+      // 티켓이 이름으로 지목한 셋째다 — *"미전송 복구"* (S15P21A503-892). 기본 30분 뒤에
+      // 도는 경로라 화면의 접수 직후 폴링은 이미 끝나 있다.
+      expectWithdrawalFailedNotice(notificationCreateMany, WITHDRAWAL_ID);
+    });
+
+    /**
+     * 🔴 복구기가 `isNonceUsed` 를 기다리는 사이 인덱서가 그 줄을 `COMPLETED` 로 확정한
+     * 경우다 (S15P21A503-892). 공개 RPC 로드밸런싱 때문에 `pending` 조회가 소각을 못 볼
+     * 수 있다고 `recoverStrandedWithdrawals` 가 이미 경고해 둔 창이다.
+     *
+     * 조건부 전이 전에는 **실제로 태운 인출을 `FAILED` 로 뒤집었다.**
+     */
+    it('🔴 조회 사이에 확정된 줄은 되돌리지 않는다', async () => {
+      const { prisma, executeRaw, ptUpdate, notificationCreateMany } =
+        makePrisma({
+          stale: [staleRow()],
+          failedCount: 0,
+        });
+      const service = makeService(prisma, new FakeRelayer(), new FakeChain());
+
+      const result = await service.recoverStrandedWithdrawals();
+
+      // 후보로 집어 복구를 시도한 것까지는 맞다.
+      expect(result).toEqual({ scanned: 1, restored: 1, pendingOnChain: 0 });
+      // 하지만 잔액도 예약도 알림도 건드리지 않았다.
+      expect(executeRaw).not.toHaveBeenCalled();
+      expect(ptUpdate).not.toHaveBeenCalled();
+      expect(notificationCreateMany).not.toHaveBeenCalled();
     });
 
     it('🔴 멤풀에만 있는 소각은 되돌리지 않는다 (S15P21A503-443)', async () => {
@@ -942,9 +1059,13 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       // 어긋났다(감사 WD-03). `pending` 으로 물으면 `true` 라 손대지 않는다.
       const chain = new FakeChain();
       chain.markPendingOnly(WALLET_ADDRESS, '17320508075688772935');
-      const { prisma, executeRaw, userUpdate, ptUpdate } = makePrisma({
-        stale: [staleRow()],
-      });
+      const {
+        prisma,
+        executeRaw,
+        userUpdate,
+        ptUpdate,
+        notificationCreateMany,
+      } = makePrisma({ stale: [staleRow()] });
       const service = makeService(prisma, new FakeRelayer(), chain);
 
       const result = await service.recoverStrandedWithdrawals();
@@ -953,6 +1074,9 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       expect(executeRaw).not.toHaveBeenCalled();
       expect(userUpdate).not.toHaveBeenCalled();
       expect(ptUpdate).not.toHaveBeenCalled();
+      // 🔴 이 소각은 착지한다 — 그 줄은 `COMPLETED` 로 간다. 실패 알림이 새면 **성공할
+      // 인출을 실패로 알리는 것**이다 (S15P21A503-892).
+      expect(notificationCreateMany).not.toHaveBeenCalled();
     });
 
     it('🔴 복구는 pending 시점으로 묻는다', async () => {
@@ -969,9 +1093,10 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
     it('🔴 논스가 이미 쓰였으면 손대지 않는다 — 소각이 성사된 건이다', async () => {
       const chain = new FakeChain();
       chain.markUsed(WALLET_ADDRESS, '17320508075688772935');
-      const { prisma, userUpdate, ptUpdate } = makePrisma({
-        stale: [staleRow()],
-      });
+      const { prisma, userUpdate, ptUpdate, notificationCreateMany } =
+        makePrisma({
+          stale: [staleRow()],
+        });
       const service = makeService(prisma, new FakeRelayer(), chain);
 
       const result = await service.recoverStrandedWithdrawals();
@@ -980,6 +1105,7 @@ describe('WithdrawalsService (S15P21A503-199)', () => {
       expect(result).toEqual({ scanned: 1, restored: 0, pendingOnChain: 1 });
       expect(userUpdate).not.toHaveBeenCalled();
       expect(ptUpdate).not.toHaveBeenCalled();
+      expect(notificationCreateMany).not.toHaveBeenCalled();
     });
 
     it('논스 조회가 실패하면 아무것도 바꾸지 않는다', async () => {

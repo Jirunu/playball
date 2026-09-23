@@ -951,7 +951,7 @@ function InlineBetForm({
 
             {submit.kind === 'placed' && (
               <div className={belowPanelGap}>
-                <BetReceiptCard receipt={submit.receipt} showPendingEffectNote />
+                <BetReceiptCard receipt={submit.receipt} />
               </div>
             )}
 

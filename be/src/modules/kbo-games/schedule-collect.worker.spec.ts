@@ -42,6 +42,10 @@ const TODAY = '2026-09-11';
 /** `@db.Date` 비교·저장용 UTC 자정 값 */
 const TODAY_DATE = new Date('2026-09-11T00:00:00.000Z');
 
+/** 수동 수집(S15P21A503-863)이 고를 수 있는 오늘 아닌 날짜 */
+const TOMORROW = '2026-09-12';
+const TOMORROW_DATE = new Date('2026-09-12T00:00:00.000Z');
+
 const SIX_THIRTY_PM = new Date('2026-09-11T09:30:00.000Z');
 
 function scheduled(
@@ -548,6 +552,78 @@ describe('ScheduleCollectWorker', () => {
       // 재시도 장치가 정상 경로를 건드리지 않는다.
       expect(ai.calls).toHaveLength(1);
       expect(result).toEqual({ saved: 1, skipped: 0 });
+    });
+  });
+
+  /**
+   * 수동 수집 입구 (S15P21A503-863).
+   *
+   * 위의 모든 블록은 `runOnce` 로 들어간다 — **시각 게이트를 지나 오늘을 보는 경로**다.
+   * 여기서 보는 것은 갈라 나온 `collectFor` 가 *"게이트 없이, 시킨 날짜를"* 수집하는가다.
+   *
+   * 🔴 **게이트가 없다는 것을 인자 모양이 증명한다.** `collectFor` 는 `now` 를 받지 않아
+   * 시각을 판정할 방법 자체가 없다. 그래서 여기 테스트는 "몇 시에 불렀나" 가 아니라
+   * **"시킨 날짜로 갔나"** 를 본다.
+   */
+  describe('수동 수집 입구 — collectFor', () => {
+    it('시킨 날짜로 AI 를 부르고 그 날짜로 저장한다', async () => {
+      const { worker, ai, upsert } = createWorker();
+      ai.returns([scheduled('두산', 'LG')]);
+
+      const result = await worker.collectFor(TOMORROW_DATE);
+
+      // 오늘이 아니다 — `runOnce` 였다면 나올 수 없는 날짜다.
+      expect(ai.calls).toEqual([{ date: TOMORROW }]);
+      expect(upsertArg(upsert).create).toMatchObject({
+        gameDate: TOMORROW_DATE,
+      });
+      expect(result).toEqual({ saved: 1, skipped: 0 });
+    });
+
+    it('미래 날짜에 상한이 없다 — 막는 것은 -862 의 판정이지 이 잡이 아니다', async () => {
+      const { worker, ai } = createWorker();
+      ai.returns([scheduled('두산', 'LG'), scheduled('KIA', '한화')]);
+
+      // 되돌릴 수 없는 것이 없어서 열어 둔다. 이벤트 생성 쪽 상한(TOO_EARLY)과 다른 판단이다.
+      const result = await worker.collectFor(
+        new Date('2026-12-25T00:00:00.000Z'),
+      );
+
+      expect(ai.calls).toEqual([{ date: '2026-12-25' }]);
+      expect(result).toEqual({ saved: 2, skipped: 0 });
+    });
+
+    it('재시도가 수동 경로에도 걸린다 — 자동 경로와 같은 코드다', async () => {
+      const { worker, ai } = createWorker({
+        retry: { maxAttempts: 3, baseDelayMs: 0 },
+      });
+      ai.failsTimes(1);
+      ai.returns([scheduled('두산', 'LG')]);
+
+      const result = await worker.collectFor(TODAY_DATE);
+
+      expect(ai.calls).toHaveLength(2);
+      expect(result).toEqual({ saved: 1, skipped: 0 });
+    });
+
+    it('소진하면 그대로 던진다 — 502 번역은 서비스가 한다', async () => {
+      const { worker, ai } = createWorker({
+        retry: { maxAttempts: 3, baseDelayMs: 0 },
+      });
+      ai.fails();
+
+      // 여기서 삼키면 관리자는 "수집했다" 는 200 을 받고 빈 테이블을 본다.
+      await expect(worker.collectFor(TODAY_DATE)).rejects.toThrow(AiError);
+    });
+
+    it('건너뛴 경기도 그대로 센다 — 저장 규칙이 자동 경로와 같다', async () => {
+      const { worker, ai } = createWorker();
+      ai.returns([scheduled('두산', 'LG'), scheduled('KIA', '한화', null)]);
+
+      const result = await worker.collectFor(TOMORROW_DATE);
+
+      // 시작 시각 없는 신규 경기는 저장하지 않는다 — 수동 경로라고 봐주지 않는다.
+      expect(result).toEqual({ saved: 1, skipped: 1 });
     });
   });
 });

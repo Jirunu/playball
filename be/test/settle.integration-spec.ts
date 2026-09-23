@@ -510,6 +510,37 @@ describe('Settle Handlers Integration (Real DB: 5443)', () => {
       where: { userId: { in: [user1Id, user2Id] } },
     });
     expect(grants).toHaveLength(0);
+
+    // ── 취소 알림 적재 (S15P21A503-874) ────────────────────────────────────
+    //
+    // 완료 기준 전반부: "베팅자 수만큼 알림이 남는다". 확정 베팅 2건 = 사용자 2명이다
+    // (`bets` 에 `@@unique([eventId, walletAddress])` 가 있어 한 사람이 한 경기에 두 번
+    // 걸 수 없다 — 중복 제거 없이도 사용자당 한 줄이다).
+    const notis = await prisma.notification.findMany({
+      where: { userId: { in: [user1Id, user2Id] } },
+      orderBy: { userId: 'asc' },
+    });
+
+    expect(notis).toHaveLength(2);
+    for (const n of notis) {
+      expect(n.type).toBe('EVENT_CANCELLED');
+      // 🔴 체인 eventId(CHAIN_EVENT_ID)가 아니라 DB 행 번호다
+      expect(n.targetId).toBe(eventRowId);
+      expect(n.readAt).toBeNull();
+    }
+    expect(notis.map((n) => n.userId)).toEqual([user1Id, user2Id]);
+
+    // 완료 기준 후반부: "같은 로그를 재처리해도 중복되지 않는다".
+    //
+    // replay 는 원장(chain_events)에 남은 같은 `EventCancelled` 로그를 핸들러에 다시
+    // 흘린다. 이벤트가 이미 CANCELLED 라 재처리 게이트에서 되돌아가야 하고, 그 게이트가
+    // 이 알림의 유일한 중복 방지 장치다 — `notifications` 에는 유니크 제약이 없다.
+    await replay.run();
+
+    const notisAfterReplay = await prisma.notification.findMany({
+      where: { userId: { in: [user1Id, user2Id] } },
+    });
+    expect(notisAfterReplay).toHaveLength(2);
   });
 
   /**

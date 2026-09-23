@@ -14,6 +14,7 @@ import { NftGenerationWorker } from './nft-generation.worker';
  * | `select` 에 `Bytes` 없음 | 들어가면 틱마다 이미지 수 MB × 20행이 메모리에 올라온다 |
  * | 상한 경계 | 넉넉하면 사용자를 세워 두고, 짧으면 정상 생성을 끊는다 |
  * | 고아 정리의 `createdAt` 조건 | 빠지면 **방금 INSERT 된 행을 그 자리에서 죽인다** |
+ * | 알림이 전이 가드 **안쪽** (S15P21A503-893) | 밖으로 새면 폴링 주기마다 같은 사람에게 줄이 쌓인다 |
  *
  * ## ⚠️ 이 워커는 GPU 에 생성을 **맡기지 않는다**
  *
@@ -38,6 +39,7 @@ const RESULT_PNG = 'data:image/png;base64,aGVsbG8=';
 type Step =
   | { step: 'poll'; where: Record<string, unknown>; select: unknown }
   | { step: 'update'; where: UpdateWhere; data: Record<string, unknown> }
+  | { step: 'notify'; rows: NotifyRow[] }
   | { step: 'gpu:get'; jobId: string };
 
 interface UpdateWhere {
@@ -47,9 +49,23 @@ interface UpdateWhere {
   createdAt?: { lt: Date };
 }
 
+/** 적재된 알림 한 줄 (S15P21A503-893). */
+interface NotifyRow {
+  userId: bigint;
+  type: string;
+  targetId: bigint;
+  /** 단건 경로(`appendNotification`)만 명시한다. 일괄 경로는 스키마 기본값에 맡긴다. */
+  dedupeKey?: string;
+}
+
+/** 폴 픽스처가 `userId` 를 적지 않으면 이 사람이다. */
+const OWNER = 42n;
+
 /** 조회 패스가 돌려줄 행. */
 interface PollRow {
   id: bigint;
+  /** 생략하면 {@link OWNER}. 알림 검사에서만 의미가 있다 */
+  userId?: bigint;
   gpuJobId: string | null;
   createdAt: Date;
 }
@@ -81,35 +97,67 @@ interface Harness {
   gpu: FakeGpu;
   steps: Step[];
   updates: () => { where: UpdateWhere; data: Record<string, unknown> }[];
+  /** 적재된 알림 전부 (단건·일괄을 구분하지 않는다). */
+  notifications: () => NotifyRow[];
   pollSelect: () => Record<string, unknown>;
 }
 
 function makeWorker(
-  options: { poll?: PollRow[]; updateCount?: number } = {},
+  options: {
+    poll?: PollRow[];
+    updateCount?: number;
+    /** 고아 정리가 실제로 닫은 행 (S15P21A503-893). 기본은 0건 */
+    orphans?: { id: bigint; userId: bigint }[];
+  } = {},
 ): Harness {
   const steps: Step[] = [];
-  const { poll = [], updateCount = 1 } = options;
+  const { poll = [], updateCount = 1, orphans = [] } = options;
 
-  const prisma = {
+  const client = {
     nftMint: {
       findMany: (args: {
         where: Record<string, unknown>;
         select: unknown;
       }): Promise<unknown[]> => {
         steps.push({ step: 'poll', where: args.where, select: args.select });
-        return Promise.resolve(poll);
+        return Promise.resolve(poll.map((row) => ({ userId: OWNER, ...row })));
       },
       updateMany: (args: {
         where: UpdateWhere;
         data: Record<string, unknown>;
       }): Promise<{ count: number }> => {
         steps.push({ step: 'update', where: args.where, data: args.data });
-        // 고아 정리는 조건부 일괄 UPDATE 다. 기본값 0 이어야 다른 검사의 집계가
-        // 흔들리지 않는다 — 고아 검사만 따로 count 를 준다.
-        const isOrphanSweep = args.where.id === undefined;
-        return Promise.resolve({ count: isOrphanSweep ? 0 : updateCount });
+        return Promise.resolve({ count: updateCount });
+      },
+      /**
+       * 고아 정리 전용이다 — 조건부 일괄 UPDATE 가 **닫은 행을 돌려준다**.
+       * 기본값이 빈 배열이어야 다른 검사의 집계가 흔들리지 않는다.
+       */
+      updateManyAndReturn: (args: {
+        where: UpdateWhere;
+        data: Record<string, unknown>;
+      }): Promise<{ id: bigint; userId: bigint }[]> => {
+        steps.push({ step: 'update', where: args.where, data: args.data });
+        return Promise.resolve(orphans);
       },
     },
+    notification: {
+      // 단건(`appendNotification`)·일괄(고아 정리) **둘 다** 이 경로다
+      // (S15P21A503-902). `create` 를 두지 않는 것이 의도다 — 중복에서 P2002 가 나면
+      // 트랜잭션 전체가 죽으므로 적재는 `ON CONFLICT DO NOTHING` 으로만 들어와야 하고,
+      // 누가 `create` 로 되돌리면 여기서 즉시 터진다.
+      createMany: (args: { data: NotifyRow[] }): Promise<{ count: number }> => {
+        steps.push({ step: 'notify', rows: args.data });
+        return Promise.resolve({ count: args.data.length });
+      },
+    },
+  };
+
+  const prisma = {
+    ...client,
+    // 전이와 알림을 묶는다. 목은 같은 클라이언트를 그대로 넘긴다.
+    $transaction: <T>(fn: (tx: typeof client) => Promise<T>): Promise<T> =>
+      fn(client),
   };
 
   const gpu = new FakeGpu(steps);
@@ -127,6 +175,12 @@ function makeWorker(
       steps.filter((s): s is Extract<Step, { step: 'update' }> =>
         Boolean(s.step === 'update'),
       ),
+    notifications: () =>
+      steps
+        .filter((s): s is Extract<Step, { step: 'notify' }> =>
+          Boolean(s.step === 'notify'),
+        )
+        .flatMap((s) => s.rows),
     pollSelect: () => {
       const found = steps.find((s) => s.step === 'poll');
       if (found === undefined || !('select' in found)) {
@@ -326,6 +380,119 @@ describe('NftGenerationWorker.runOnce', () => {
       expect(sweep?.where.createdAt?.lt.toISOString()).toBe(
         ago(TIMEOUT_SECONDS).toISOString(),
       );
+    });
+  });
+
+  /**
+   * 🔴 **중복 방지 장치는 전이 가드 그 자체다** (S15P21A503-893).
+   *
+   * `appendNotification` 은 중복을 막지 않고 부르는 만큼 줄을 늘린다
+   * (`notification-log.ts` 의 경고). 워커는 몇 초마다 다시 도므로 **알림이 `count > 0`
+   * 밖으로 새면 같은 사람에게 폴링 주기마다 줄이 쌓인다.** 아래 검사들이 그것을 잡는다.
+   */
+  describe('실패 알림 적재 (S15P21A503-893)', () => {
+    it('🔴 GPU 가 FAILED 를 주면 그 사용자에게 한 줄 남긴다', async () => {
+      const h = makeWorker({
+        poll: [{ id: 7n, userId: 99n, gpuJobId: 'job-7', createdAt: ago(10) }],
+      });
+      h.gpu.outcome = { status: 'FAILED', error: 'face not detected' };
+
+      await h.worker.runOnce(NOW);
+
+      expect(h.notifications()).toEqual([
+        // 🔴 `targetId` 는 `nft_mints.id` 다 — 종류가 대상 표를 정한다.
+        {
+          userId: 99n,
+          type: 'NFT_GENERATION_FAILED',
+          targetId: 7n,
+          // 재업로드는 새 행이라 3튜플이 곧 자연키다 (S15P21A503-902).
+          dedupeKey: '',
+        },
+      ]);
+    });
+
+    it('결과 형식 위반에도 남긴다', async () => {
+      const h = makeWorker({
+        poll: [{ id: 7n, userId: 99n, gpuJobId: 'job-7', createdAt: ago(10) }],
+      });
+      h.gpu.outcome = { status: 'DONE', image: '그냥 문자열' };
+
+      await h.worker.runOnce(NOW);
+
+      expect(h.notifications()).toHaveLength(1);
+    });
+
+    it('상한 초과에도 남긴다', async () => {
+      const h = makeWorker({
+        poll: [
+          {
+            id: 7n,
+            userId: 99n,
+            gpuJobId: 'job-7',
+            createdAt: ago(TIMEOUT_SECONDS + 1),
+          },
+        ],
+      });
+      h.gpu.outcome = { status: 'PENDING' };
+
+      await h.worker.runOnce(NOW);
+
+      expect(h.notifications()).toHaveLength(1);
+    });
+
+    /** 🔴 완료 기준 전반부의 반대쪽 — 성공한 건에는 남으면 안 된다. */
+    it('🔴 DECIDING 으로 성공한 건에는 남기지 않는다', async () => {
+      const h = makeWorker({
+        poll: [{ id: 7n, gpuJobId: 'job-7', createdAt: ago(10) }],
+      });
+      h.gpu.outcome = { status: 'DONE', image: RESULT_PNG };
+
+      await h.worker.runOnce(NOW);
+
+      expect(h.notifications()).toHaveLength(0);
+    });
+
+    /**
+     * 🔴 **이 검사가 완료 기준 후반부 그 자체다.** `updateCount = 0` 은 다른 틱이 이미
+     * 그 행을 닫았다는 뜻이다 — 알림이 가드 밖에 있으면 여기서 줄이 늘어난다.
+     */
+    it('🔴 이미 남이 닫은 행(count 0)에는 남기지 않는다', async () => {
+      const h = makeWorker({
+        poll: [{ id: 7n, userId: 99n, gpuJobId: 'job-7', createdAt: ago(10) }],
+        updateCount: 0,
+      });
+      h.gpu.outcome = { status: 'FAILED', error: 'face not detected' };
+
+      const result = await h.worker.runOnce(NOW);
+
+      expect(h.notifications()).toHaveLength(0);
+      expect(result.failed).toBe(0);
+    });
+
+    it('고아 정리는 실제로 닫은 행 수만큼 남긴다', async () => {
+      const h = makeWorker({
+        orphans: [
+          { id: 1n, userId: 11n },
+          { id: 2n, userId: 22n },
+        ],
+      });
+
+      const result = await h.worker.runOnce(NOW);
+
+      expect(h.notifications()).toEqual([
+        { userId: 11n, type: 'NFT_GENERATION_FAILED', targetId: 1n },
+        { userId: 22n, type: 'NFT_GENERATION_FAILED', targetId: 2n },
+      ]);
+      expect(result.failed).toBe(2);
+    });
+
+    it('🔴 고아가 없으면 빈 적재를 쏘지 않는다', async () => {
+      const h = makeWorker();
+
+      const result = await h.worker.runOnce(NOW);
+
+      expect(h.steps.some((s) => s.step === 'notify')).toBe(false);
+      expect(result.failed).toBe(0);
     });
   });
 

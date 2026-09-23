@@ -4,6 +4,7 @@
  */
 
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { AiError } from '../../clients/ai/ai.port';
 import { AdminTxError } from '../../clients/chain/admin-tx.port';
 import { PRE_INFO_TYPE } from '../../common/ai-content-types';
 import { AppException } from '../../common/errors/app.exception';
@@ -15,6 +16,8 @@ import {
   AdminKboGameItemDto,
   AdminKboGamesResponseDto,
 } from './dto/admin-kbo-games.response.dto';
+import { CollectScheduleBodyDto } from './dto/collect-schedule.body.dto';
+import { CollectScheduleResponseDto } from './dto/collect-schedule.response.dto';
 import { CreateGameBettingEventResponseDto } from './dto/create-game-betting-event.response.dto';
 import { ListKboGamesQueryDto } from './dto/list-kbo-games.query.dto';
 import {
@@ -22,6 +25,7 @@ import {
   type CreationBlockReason,
 } from './event-creation.rules';
 import { EventCreationWorker } from './event-creation.worker';
+import { ScheduleCollectWorker } from './schedule-collect.worker';
 
 /** 판정에 필요한 만큼만 싣는 조회 옵션. 목록과 단건이 같은 모양을 써야 판정이 같아진다. */
 const ASSESS_INCLUDE = {
@@ -55,12 +59,22 @@ const REASON_MESSAGES: Readonly<Record<CreationBlockReason, string>> = {
  *
  * 생성 절차 자체(해시 규약 · 사전 정보 선수집 · 대기 줄 · 전송)는 `createFor` 하나를 부른다.
  * **그래야 QA 가 확인한 것이 실제 운영 경로와 같은 것이 된다.**
+ *
+ * ## 수동 일정 수집도 같은 모양이다 (S15P21A503-863)
+ *
+ * `collectSchedule` 은 워커의 `collectFor` 를 부른다 — **면제하는 것은 06시 시각 게이트
+ * 하나뿐**이고 재시도·경고·저장 규칙은 자동 경로와 같다. 위의 셋 중 3번(실패를 HTTP 로
+ * 번역한다)만 다시 한다.
+ *
+ * 이 서비스가 워커 둘을 주입받는 것이 어색해 보이지만, **`kbo-games` 의 절차가 전부 워커에
+ * 있기 때문**이다. 컨트롤러가 이 모듈에 있는 이유와 같은 제약이다.
  */
 @Injectable()
 export class AdminKboGamesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly eventCreation: EventCreationWorker,
+    private readonly scheduleCollect: ScheduleCollectWorker,
   ) {}
 
   /**
@@ -144,6 +158,53 @@ export class AdminKboGamesService {
       };
     } catch (error) {
       throw toHttpError(error);
+    }
+  }
+
+  /**
+   * 경기 일정을 지금 수집한다 — **06시 시각 게이트를 지나지 않는다** (S15P21A503-863).
+   *
+   * 수집 절차 자체(재시도 · 경고 · 저장 규칙)는 워커의 `collectFor` 하나를 부른다. 자동
+   * 경로와 **같은 코드**라 QA 가 확인한 것이 실제 운영 경로가 된다.
+   *
+   * 스케줄러가 아니라 워커를 부르는 이유는 `safeRun` 이 예외를 삼키고 아무것도 돌려주지
+   * 않기 때문이다 — `saved`·`skipped` 를 응답에 실을 수 없다.
+   *
+   * ⚠️ **`WorkerStatusStore` 에 기록하지 않는다.** 헬스체크의 `scheduleCollect` 는 *"06시 잡이
+   * 돌았다"* 를 뜻하는데, 수동 호출이 그 칸을 갱신하면 **그날 cron 이 실패한 것을 관리자의
+   * 손동작이 덮어 가린다.**
+   *
+   * @param body 수집 조건. `date` 를 생략하면 오늘 KST
+   * @returns 실제로 본 날짜와 저장·건너뜀 수
+   * @throws {AppException} 400 VALIDATION_FAILED 달력에 없는 날짜
+   * @throws {AppException} 502 AI_UNAVAILABLE 일정 조회가 재시도까지 실패했다
+   */
+  async collectSchedule(
+    body: CollectScheduleBodyDto,
+  ): Promise<CollectScheduleResponseDto> {
+    const gameDate =
+      body.date === undefined
+        ? kstCalendarDate(new Date())
+        : toCalendarDate(body.date);
+
+    try {
+      const result = await this.scheduleCollect.collectFor(gameDate);
+
+      return {
+        date: gameDate.toISOString().slice(0, 10),
+        saved: result.saved,
+        skipped: result.skipped,
+      };
+    } catch (error) {
+      if (!(error instanceof AiError)) throw error;
+
+      // 재시도까지 실패한 경우다. **재시도 가능함을 알리는 502** — 챗봇 경로와 같은 번역이다
+      // (`betting-event-ai.service.ts`). 같은 AI 서버(`ai:8000`)라 코드도 같다.
+      throw new AppException(
+        ERROR_CODES.AI_UNAVAILABLE,
+        HttpStatus.BAD_GATEWAY,
+        '경기 일정을 받아오지 못했습니다. 잠시 후 다시 시도해 주세요.',
+      );
     }
   }
 }

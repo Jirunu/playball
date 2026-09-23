@@ -570,8 +570,8 @@ describe('베팅 확정·거절 (통합)', () => {
 
     // 완료 기준 후반부 — *"같은 로그를 재처리해도 중복되지 않는다"* (S15P21A503-871).
     //
-    // `appendNotification` 은 중복을 스스로 막지 않고 DB 에도 막을 제약이 없다. 잔액을
-    // 지켜 준 그 status 게이트가 알림도 함께 지킨다는 것을 본다.
+    // 이제 status 게이트 **와** `@@unique([userId, type, targetId, dedupeKey])` 가 함께
+    // 지킨다 (S15P21A503-902). 게이트가 대부분을 거르고, 새는 것을 DB 가 받는다.
     it('replay 를 두 번 돌려도 알림은 한 줄이다', async () => {
       expect(await notificationsOf()).toHaveLength(1);
 
@@ -587,6 +587,59 @@ describe('베팅 확정·거절 (통합)', () => {
       );
 
       expect(await notificationsOf()).toHaveLength(1);
+    });
+
+    /**
+     * 🔴 **유니크 키가 정상 알림을 먹지 않는지** 본다 (S15P21A503-902).
+     *
+     * 거절된 사용자가 같은 경기에 다시 걸면 `bets.service.ts` 의 `insertOrRecycleBet` 이
+     * **그 행을 제자리에서 재활용**한다(S15P21A503-315) — `bets.id` 가 그대로다. 그래서
+     * `(userId, BET_REJECTED, betId)` 가 **정상적으로** 두 번 생긴다.
+     *
+     * 3튜플만으로 유니크를 걸면 두 번째 알림이 조용히 사라지고, 사용자는 새로 건 베팅이
+     * 말없이 없어진 것을 본다 — `-871` 이 막으려던 증상 그대로다. 재활용이 `nonce` 를 반드시
+     * 새 값으로 덮는다는 사실이 그 둘을 가른다.
+     *
+     * 아래는 접수 API 를 타지 않고 재활용이 남기는 상태(같은 행 · `QUEUED` · 새 논스)만
+     * 손으로 만든다. 이 스펙이 보는 것은 접수 경로가 아니라 **알림이 두 줄 남는가** 다.
+     */
+    it('재활용된 베팅이 다시 거절되면 알림이 두 줄이다 — 유니크가 정상 알림을 먹지 않는다', async () => {
+      expect(await notificationsOf()).toHaveLength(1);
+
+      const RECYCLED_NONCE = '2002';
+      const { id } = await betRow();
+
+      // 재활용 — 같은 행을 QUEUED 로 되살리고 논스를 새 값으로 덮는다.
+      await prisma.bet.update({
+        where: { id },
+        data: { status: 'QUEUED', nonce: RECYCLED_NONCE, failReason: null },
+      });
+      await reserveHard(id, userId, AMOUNT);
+
+      chain.emit(
+        betRejected(
+          {
+            bettor: WALLET,
+            nonce: RECYCLED_NONCE,
+            reason: 'INSUFFICIENT_BALANCE',
+          },
+          // ⚠️ 좌표를 갈라 줘야 한다. 픽스처의 `txHash` 기본값이 이벤트명 해시라
+          // 그대로 두면 `chain_events` 의 `@@unique([chainId, txHash, logIndex])` 가
+          // 두 번째 로그를 **핸들러에 닿기 전에** 삼킨다. 실제로는 재베팅이 별도
+          // 트랜잭션으로 나가므로 해시가 다르다.
+          { txHash: `0x${'c'.repeat(64)}` },
+        ),
+      );
+      await advanceAndTick();
+
+      const rows = await notificationsOf();
+      expect(rows).toHaveLength(2);
+      // 같은 베팅을 가리키는 두 줄이고, 갈라 준 것은 `dedupeKey` 뿐이다.
+      expect(rows.every((row) => row.targetId === id)).toBe(true);
+      expect(rows.map((row) => row.dedupeKey).sort()).toEqual([
+        NONCE,
+        RECYCLED_NONCE,
+      ]);
     });
   });
 
