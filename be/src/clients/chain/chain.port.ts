@@ -48,6 +48,20 @@ export interface PreviewOdds {
 }
 
 /**
+ * 묶음 배당률 조회의 한 쌍 (S15P21A503-900).
+ *
+ * 컨트랙트의 `OddsQuery` 구조체와 칸 이름·순서가 같다(`PredictionMarket.sol`). 두 배열
+ * `(uint256[], uint8[])` 이 아니라 구조체 배열인 이유는 **길이가 어긋날 수 없기 때문**이다
+ * (ADR-0017 의 기각한 대안).
+ */
+export interface OddsQuery {
+  /** 온체인 이벤트 번호. DB 기본키가 아니다 */
+  eventId: bigint;
+  /** 0부터 시작하는 선택지 번호 */
+  optionIndex: number;
+}
+
+/**
  * 논스 조회 시점 (S15P21A503-443).
  *
  * - `'latest'` — **채굴된 것만** 본다. 멤풀에 떠 있는 트랜잭션은 안 보인다
@@ -151,6 +165,43 @@ export interface ChainPort {
     optionIndex: number,
     blockTag: bigint,
   ): Promise<PreviewOdds>;
+
+  /**
+   * 여러 선택지의 배당률 재료를 **한 번의 `eth_call`** 로 조회합니다 (S15P21A503-900).
+   *
+   * ## 🔴 반환 순서가 계약이다
+   *
+   * **`queries[i]` 의 답이 반환 배열의 `i` 번째다.** 컨트랙트가 입력 순서를 그대로 유지한다
+   * (`PredictionMarket.sol` 의 `previewOddsMany`). 부르는 쪽은 이 순서로만 짝을 맞춰야 하고,
+   * 반환값 안의 무엇으로도 어느 질의의 답인지 되짚을 수 없다 — 세 값에 이벤트 번호가 없다.
+   *
+   * 짝이 밀리면 **다른 경기의 배당이 표시된다.** 숫자가 그럴듯해서 화면으로는 잡히지 않으므로
+   * 구현체는 길이가 다르면 던진다.
+   *
+   * ## 왜 단건을 N번 부르지 않나
+   *
+   * 목록 한 쪽이 이벤트 × 선택지만큼 `eth_call` 을 만들었다(공개 목록 8×2 = 16건). 묶음은
+   * 페이지 크기·선택지 개수와 무관하게 1건이다 — [ADR-0017](../../../docs/adr/0017-odds-batch-read.md).
+   *
+   * 한 `eth_call` 은 원자적이라 **조회 중간에 베팅이 끼어들 수 없다.** 단건 N회가 `blockTag`
+   * 로 수동으로 지키던 성질을 구조적으로 얻는다. 그래도 `blockTag` 를 계속 받는 것은 응답의
+   * `oddsBlockNumber` 가 *"언제의 판인가"* 를 가리켜야 하기 때문이다.
+   *
+   * ⚠️ **길이 상한은 이 포트가 정하지 않는다.** 실제 한계는 노드의 `eth_call` 가스 상한이고
+   * 노드마다 다르다. 몇 개씩 끊어 부를지는 호출자가 정한다.
+   *
+   * ⚠️ `available === false` 의 사유를 알 수 없는 것은 단건과 같다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param queries - 조회할 (이벤트 번호, 선택지) 쌍들. 비어 있으면 빈 배열이 나온다
+   * @param blockTag - 조회 기준 블록
+   * @returns `queries` 와 **같은 길이·같은 순서**의 결과
+   */
+  previewOddsMany(
+    marketAddress: string,
+    queries: readonly OddsQuery[],
+    blockTag: bigint,
+  ): Promise<PreviewOdds[]>;
 
   /**
    * 지갑이 실제로 들고 있는 포인트 토큰 잔액을 조회합니다 (S15P21A503-359).

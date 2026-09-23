@@ -15,6 +15,7 @@ import {
   NormalizedChainEvent,
   PreviewOdds,
   type NonceBlockTag,
+  type OddsQuery,
 } from '../chain.port';
 import {
   MARKET_EVENT_FRAGMENTS,
@@ -47,6 +48,22 @@ const NONCE_VIEW_ABI = [
  */
 const PREVIEW_ODDS_ABI = [
   'function previewOdds(uint256 eventId, uint8 optionIndex) external view returns (bool available, uint256 netPool, uint256 optionPool)',
+] as const;
+
+/**
+ * 묶음 배당률 조회에만 쓰는 최소 ABI (S15P21A503-900).
+ *
+ * **단건과 같은 위험이 한 겹 더 있다.** 위 주석대로 반환 이름·순서가 뒤바뀌어도 컴파일과
+ * 목 테스트가 통과하는데, 여기서는 **튜플 배열 표기까지** 틀릴 수 있다. 목 어댑터는 ABI 를
+ * 타지 않으므로 단위 테스트가 전부 초록인 채로 배포에서만 깨진다 — 그 증상이 조회 실패와
+ * 똑같은 `oddsBlockNumber: null` 이라 구분도 안 된다.
+ *
+ * 🔴 `(uint256 eventId, uint8 optionIndex)[]` 는 컨트랙트의 `OddsQuery[] calldata` 와
+ * **칸 이름·순서·타입이 모두 같아야 한다.** `rpc-chain.integration-spec.ts` 가 실제 노드에서
+ * 단건과 값이 일치하는지 확인하는 것이 이것을 잡는 유일한 수단이다.
+ */
+const PREVIEW_ODDS_MANY_ABI = [
+  'function previewOddsMany((uint256 eventId, uint8 optionIndex)[] queries) external view returns (bool[] available, uint256[] netPool, uint256[] optionPool)',
 ] as const;
 
 /**
@@ -257,6 +274,67 @@ export class RpcChainAdapter implements ChainPort {
     );
 
     return { available, netPool, optionPool };
+  }
+
+  /**
+   * 여러 선택지의 배당률 재료를 한 번의 `eth_call` 로 읽습니다 (S15P21A503-900).
+   *
+   * 계약과 근거는 {@link ChainPort.previewOddsMany} 에 있다.
+   *
+   * @param marketAddress - PredictionMarket 컨트랙트 주소
+   * @param queries - 조회할 (이벤트 번호, 선택지) 쌍들
+   * @param blockTag - 조회 기준 블록
+   * @returns `queries` 와 같은 길이·같은 순서의 결과
+   */
+  async previewOddsMany(
+    marketAddress: string,
+    queries: readonly OddsQuery[],
+    blockTag: bigint,
+  ): Promise<PreviewOdds[]> {
+    // 빈 배열에 왕복하지 않는다. 컨트랙트도 빈 배열 셋을 돌려줄 뿐이다.
+    if (queries.length === 0) return [];
+
+    const market = new Contract(
+      marketAddress,
+      PREVIEW_ODDS_MANY_ABI,
+      this.provider,
+    ) as unknown as {
+      previewOddsMany(
+        queries: readonly OddsQuery[],
+        overrides: { blockTag: number },
+      ): Promise<[boolean[], bigint[], bigint[]]>;
+    };
+
+    const [available, netPool, optionPool] = await market.previewOddsMany(
+      queries,
+      { blockTag: Number(blockTag) },
+    );
+
+    /*
+      🔴 **길이를 믿지 않는다.** 세 배열 중 하나라도 입력과 길이가 다르면 `i` 번째 짝이
+      통째로 밀려 **다른 경기의 배당**이 된다. 값이 그럴듯해서 화면도 스펙도 못 잡는다.
+
+      던지면 `fetchOdds` 의 `catch` 가 받아 배당이 빈 채로 나간다. **밀린 배당을 내보내는
+      것보다 비는 편이 낫다** — 화면은 "배당을 못 가져왔다" 를 이미 그릴 줄 안다.
+    */
+    if (
+      available.length !== queries.length ||
+      netPool.length !== queries.length ||
+      optionPool.length !== queries.length
+    ) {
+      throw new Error(
+        `previewOddsMany 반환 길이가 질의와 다르다: 질의 ${String(queries.length)} → ` +
+          `available ${String(available.length)} · netPool ${String(netPool.length)} · ` +
+          `optionPool ${String(optionPool.length)}`,
+      );
+    }
+
+    return queries.map((_query, index) => ({
+      // `noUncheckedIndexedAccess` 아래서도 위 길이 검사가 존재를 보장한다.
+      available: available[index] ?? false,
+      netPool: netPool[index] ?? 0n,
+      optionPool: optionPool[index] ?? 0n,
+    }));
   }
 
   /**

@@ -13,6 +13,7 @@ import {
 import type {
   ChainPort,
   NormalizedChainEvent,
+  OddsQuery,
   PreviewOdds,
   WatchedAddress,
 } from '../../clients/chain/chain.port';
@@ -173,11 +174,15 @@ const WATCHED: readonly WatchedAddress[] = [
 class FakeChain implements ChainPort {
   /** 조회 자체가 실패하는 상황(체인 장애) */
   failing = false;
-  /** 받은 인자 기록. 모든 선택지가 같은 블록을 썼는지 여기서 본다 */
-  readonly previewCalls: {
+  /**
+   * 묶음 조회 기록 — **한 번의 호출이 한 원소다** (S15P21A503-900).
+   *
+   * 예전에는 선택지마다 한 줄이 쌓였다(`previewOdds` N회). 지금은 `eth_call` 이 1건이므로
+   * *"몇 번 불렀나"* 와 *"몇 쌍을 물었나"* 가 갈라진다 — 줄이려던 것이 앞쪽이라 둘을 따로 본다.
+   */
+  readonly previewManyCalls: {
     marketAddress: string;
-    eventId: bigint;
-    optionIndex: number;
+    queries: readonly OddsQuery[];
     blockTag: bigint;
   }[] = [];
 
@@ -189,8 +194,25 @@ class FakeChain implements ChainPort {
     return this.blockCalls;
   }
 
+  /** 이번 응답이 물어본 (이벤트, 선택지) 쌍 전부. 호출이 여러 번이어도 이어 붙인다 */
+  get queriedPairs(): readonly OddsQuery[] {
+    return this.previewManyCalls.flatMap((call) => call.queries);
+  }
+
+  /** 기본 이벤트({@link CHAIN_EVENT_ID})의 한 선택지에 심는다. */
   seed(optionIndex: number, result: PreviewOdds): void {
-    this.results.set(`${CHAIN_EVENT_ID}:${optionIndex}`, result);
+    this.seedFor(CHAIN_EVENT_ID, optionIndex, result);
+  }
+
+  /**
+   * **온체인 이벤트를 골라서** 심는다 (S15P21A503-900).
+   *
+   * 🔴 `seed` 만 있던 동안에는 모든 값이 `CHAIN_EVENT_ID` 에 붙어, *"이벤트 A 의 배당이 B 에
+   * 붙었다"* 를 **만들 수가 없었다.** 묶음 조회는 인덱스가 유일한 연결 고리라 그 실수가 가장
+   * 비싼데, 그것을 재현할 수단이 없던 것이다.
+   */
+  seedFor(eventId: bigint, optionIndex: number, result: PreviewOdds): void {
+    this.results.set(`${eventId}:${optionIndex}`, result);
   }
 
   getLatestBlockNumber(): Promise<bigint> {
@@ -199,15 +221,23 @@ class FakeChain implements ChainPort {
     return Promise.resolve(ODDS_BLOCK);
   }
 
-  previewOdds(
+  /** 이 스펙의 서비스는 단건을 쓰지 않는다 — 견적 API 전용이다. */
+  previewOdds(): Promise<PreviewOdds> {
+    return Promise.reject(new Error('목록·상세는 묶음 조회를 쓴다'));
+  }
+
+  previewOddsMany(
     marketAddress: string,
-    eventId: bigint,
-    optionIndex: number,
+    queries: readonly OddsQuery[],
     blockTag: bigint,
-  ): Promise<PreviewOdds> {
-    this.previewCalls.push({ marketAddress, eventId, optionIndex, blockTag });
+  ): Promise<PreviewOdds[]> {
+    this.previewManyCalls.push({ marketAddress, queries, blockTag });
     return Promise.resolve(
-      this.results.get(`${eventId}:${optionIndex}`) ?? UNAVAILABLE,
+      queries.map(
+        (query) =>
+          this.results.get(`${query.eventId}:${query.optionIndex}`) ??
+          UNAVAILABLE,
+      ),
     );
   }
 
@@ -851,31 +881,118 @@ describe('BettingEventsService.listEvents', () => {
     await service.listEvents(null, {});
 
     expect(chain.blockNumberCallCount).toBe(1);
-    expect(chain.previewCalls).toHaveLength(4);
+    // 🔴 이벤트 2 × 선택지 2 = 4쌍인데 **호출은 한 번**이다 (S15P21A503-900).
+    expect(chain.previewManyCalls).toHaveLength(1);
+    expect(chain.queriedPairs).toHaveLength(4);
     expect(
-      chain.previewCalls.every((call) => call.blockTag === ODDS_BLOCK),
+      chain.previewManyCalls.every((call) => call.blockTag === ODDS_BLOCK),
     ).toBe(true);
   });
 
   /**
-   * 배당률 조회 콜 수 상한 (S15P21A503-641).
+   * 🔴 **묶음 조회에서 가장 비싼 실수** (S15P21A503-900).
    *
-   * ## 왜 필요한가
+   * `previewOddsMany` 는 질의 순서 그대로 답하고, 반환값 안에는 어느 질의의 답인지 알려 주는
+   * 것이 **없다**(세 값에 이벤트 번호가 없다). 인덱스가 유일한 연결 고리다.
    *
-   * `fetchOdds` 는 이벤트 × 선택지만큼 `previewOdds` 를 부르는데 **총량에 상한이 없었다.**
-   * 페이지 상한이 100(`MAX_SIZE`)이고 선택지는 최대 255(`@ArrayMaxSize(255)`)라,
-   * 한 번의 목록 조회가 **최대 25,500 건**의 `eth_call` 을 만들 수 있었다.
+   * 짝이 한 칸이라도 밀리면 **다른 경기의 배당이 표시된다.** 타입도 통과하고 숫자도 그럴듯해
+   * 화면으로는 잡히지 않는다 — 이 스펙이 유일한 그물이다.
    *
-   * 🔴 감사(CHN-10)가 제안한 `batchMaxCount` 낮추기는 배치만 쪼갤 뿐 **총 콜 수를 1건도
-   * 줄이지 않는다.** 여기서 막는 것은 총량이다.
+   * ⚠️ **네 칸에 서로 다른 값을 심는다.** 같은 값을 심으면 순서가 섞여도 통과한다.
+   * ⚠️ **행마다 `chainEventId` 를 다르게 준다.** 기본값 하나로는 이벤트를 가를 수 없다.
+   */
+  it('🔴 이벤트가 여럿이어도 배당이 제 이벤트·제 선택지에 붙는다', async () => {
+    const { service, findMany, count, chain } = createService();
+    findMany.mockResolvedValue([
+      eventRow({ id: 12n, chainEventId: '7' }),
+      eventRow({ id: 13n, chainEventId: '8' }),
+    ]);
+    count.mockResolvedValue(2);
+
+    // 분자를 네 칸 모두 다르게 둔다. 분모는 10,000 으로 고정해 배당이 분자만 따라가게 한다.
+    chain.seedFor(7n, 0, {
+      available: true,
+      netPool: 11_000n,
+      optionPool: 10_000n,
+    });
+    chain.seedFor(7n, 1, {
+      available: true,
+      netPool: 22_000n,
+      optionPool: 10_000n,
+    });
+    chain.seedFor(8n, 0, {
+      available: true,
+      netPool: 33_000n,
+      optionPool: 10_000n,
+    });
+    chain.seedFor(8n, 1, {
+      available: true,
+      netPool: 44_000n,
+      optionPool: 10_000n,
+    });
+
+    const page = await service.listEvents(null, {});
+
+    // 질의는 행 순서 × 선택지 순서 그대로여야 한다.
+    expect(chain.queriedPairs).toEqual([
+      { eventId: 7n, optionIndex: 0 },
+      { eventId: 7n, optionIndex: 1 },
+      { eventId: 8n, optionIndex: 0 },
+      { eventId: 8n, optionIndex: 1 },
+    ]);
+
+    // 그리고 그 답이 각자의 카드·선택지에 그대로 꽂혀야 한다.
+    expect(page.items[0]?.options.map((option) => option.oddsBp)).toEqual([
+      '11000',
+      '22000',
+    ]);
+    expect(page.items[1]?.options.map((option) => option.oddsBp)).toEqual([
+      '33000',
+      '44000',
+    ]);
+  });
+
+  /**
+   * 온체인 이벤트가 하나도 없으면 묶음을 부르지 않는다 (S15P21A503-900).
+   *
+   * 컨트랙트는 빈 배열에 빈 배열 셋을 돌려줄 뿐이라 답이 같은데, 429 로 막혀 있는 동안에는
+   * 왕복 한 번도 아깝다. **그래도 `blockNumber` 는 묻는다** — 물어볼 대상이 없는 것은 조회
+   * 실패가 아니라서, `oddsBlockNumber` 를 비우면 뜻이 달라진다.
+   */
+  it('온체인 이벤트가 없으면 묶음을 부르지 않되 블록은 묻는다', async () => {
+    const { service, findMany, count, chain } = createService();
+    findMany.mockResolvedValue([eventRow({ chainEventId: 'seed-1' })]);
+    count.mockResolvedValue(1);
+
+    const page = await service.listEvents(null, {});
+
+    expect(chain.previewManyCalls).toHaveLength(0);
+    expect(chain.blockNumberCallCount).toBe(1);
+    expect(page.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
+    expect(page.items[0]?.options.map((option) => option.oddsBp)).toEqual([
+      ODDS_UNAVAILABLE,
+      ODDS_UNAVAILABLE,
+    ]);
+  });
+
+  /**
+   * 배당률 조회 질의 쌍 수 상한 (S15P21A503-641 도입 · S15P21A503-900 에서 의미 변경).
+   *
+   * ## 무엇을 막는 가드였고, 지금은 무엇을 막나
+   *
+   * 예전에는 `fetchOdds` 가 이벤트 × 선택지만큼 `previewOdds` 를 불러 **총 콜 수에 상한이
+   * 없었다.** 페이지 상한 100(`MAX_SIZE`) × 선택지 최대 255(`@ArrayMaxSize(255)`) = 25,500 건.
+   *
+   * **지금은 몇 쌍이든 `eth_call` 이 1건이다**(ADR-0017 의 `previewOddsMany`). 그래서 이 가드가
+   * 막는 것은 콜 수가 아니라 **노드의 `eth_call` 가스 상한**이다. 값과 동작은 그대로다.
    *
    * ## 넘으면 아예 묻지 않는다
    *
    * 기존 실패 경로(`ODDS_UNREACHABLE`)를 그대로 탄다 — 화면은 *"배당을 못 가져왔다"* 를
    * 이미 그릴 줄 안다. 느리게 성공하는 것보다 빠르게 비는 편이 낫다.
    */
-  describe('배당률 조회 콜 수 상한', () => {
-    /** 선택지 `count` 개짜리 이벤트 하나. 콜 수를 원하는 만큼 만든다. */
+  describe('배당률 조회 질의 쌍 수 상한', () => {
+    /** 선택지 `count` 개짜리 이벤트 하나. 질의 쌍을 원하는 만큼 만든다. */
     const wideEvent = (id: bigint, count: number) =>
       eventRow({
         id,
@@ -887,7 +1004,7 @@ describe('BettingEventsService.listEvents', () => {
 
     it('상한을 넘으면 배당률을 아예 묻지 않는다', async () => {
       const { service, findMany, count, chain } = createService();
-      // 201 콜 = 상한 200 + 1
+      // 201 쌍 = 상한 200 + 1
       findMany.mockResolvedValue([wideEvent(12n, 201)]);
       count.mockResolvedValue(1);
 
@@ -895,7 +1012,7 @@ describe('BettingEventsService.listEvents', () => {
 
       // 🔴 블록 번호조차 묻지 않는다 — 넘을 것을 아는데 왕복할 이유가 없다.
       expect(chain.blockNumberCallCount).toBe(0);
-      expect(chain.previewCalls).toHaveLength(0);
+      expect(chain.previewManyCalls).toHaveLength(0);
       expect(page.oddsBlockNumber).toBeNull();
     });
 
@@ -907,14 +1024,16 @@ describe('BettingEventsService.listEvents', () => {
 
       await service.listEvents(null, {});
 
-      expect(chain.previewCalls).toHaveLength(ODDS_MAX_CALLS);
+      // 200쌍이어도 호출은 한 번이다 — 그것이 이 티켓이 산 것이다.
+      expect(chain.previewManyCalls).toHaveLength(1);
+      expect(chain.queriedPairs).toHaveLength(ODDS_MAX_CALLS);
     });
 
     /**
      * 온체인 번호가 아닌 이벤트(시드 데이터 등)는 `fetchOdds` 가 애초에 묻지 않는다.
-     * 그런 이벤트를 합계에 세면 **물어보지도 않을 콜 때문에** 정상 페이지가 막힌다.
+     * 그런 이벤트를 합계에 세면 **물어보지도 않을 쌍 때문에** 정상 페이지가 막힌다.
      */
-    it('온체인 이벤트가 아니면 콜 수에 세지 않는다', async () => {
+    it('온체인 이벤트가 아니면 쌍 수에 세지 않는다', async () => {
       const { service, findMany, count, chain } = createService();
       findMany.mockResolvedValue([
         { ...wideEvent(12n, 300), chainEventId: 'seed-not-onchain' },
@@ -924,8 +1043,8 @@ describe('BettingEventsService.listEvents', () => {
 
       await service.listEvents(null, {});
 
-      // 온체인인 13n 의 2건만 센다 → 상한 안이라 정상 조회된다.
-      expect(chain.previewCalls).toHaveLength(2);
+      // 온체인인 13n 의 2쌍만 센다 → 상한 안이라 정상 조회된다.
+      expect(chain.queriedPairs).toHaveLength(2);
     });
   });
 
@@ -2682,7 +2801,7 @@ describe('BettingEventsService.getEvent', () => {
     expect(detail.options[1]?.oddsBp).toBe(ODDS_UNAVAILABLE);
   });
 
-  it('모든 선택지를 같은 블록에서 한 번의 블록 조회로 읽는다', async () => {
+  it('모든 선택지를 같은 블록에서 한 번의 조회로 읽는다', async () => {
     const { service, findUnique, groupBy, chain } = createService();
     findUnique.mockResolvedValue(eventRow());
     groupBy.mockResolvedValue([]);
@@ -2691,17 +2810,14 @@ describe('BettingEventsService.getEvent', () => {
 
     expect(detail.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
     expect(chain.blockNumberCallCount).toBe(1);
-    expect(chain.previewCalls).toEqual([
+    // 상세도 목록과 같은 `fetchOdds` 를 탄다 — 선택지 둘이 한 번의 `eth_call` 이다.
+    expect(chain.previewManyCalls).toEqual([
       {
         marketAddress: 'mock-market',
-        eventId: CHAIN_EVENT_ID,
-        optionIndex: 0,
-        blockTag: ODDS_BLOCK,
-      },
-      {
-        marketAddress: 'mock-market',
-        eventId: CHAIN_EVENT_ID,
-        optionIndex: 1,
+        queries: [
+          { eventId: CHAIN_EVENT_ID, optionIndex: 0 },
+          { eventId: CHAIN_EVENT_ID, optionIndex: 1 },
+        ],
         blockTag: ODDS_BLOCK,
       },
     ]);
@@ -2749,7 +2865,7 @@ describe('BettingEventsService.getEvent', () => {
 
     const detail = await service.getEvent('12', null);
 
-    expect(chain.previewCalls).toEqual([]);
+    expect(chain.previewManyCalls).toEqual([]);
     // 조회 실패가 아니므로 블록 번호는 남는다.
     expect(detail.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
     expect(detail.options.map((option) => option.oddsBp)).toEqual([
@@ -3135,8 +3251,8 @@ describe('BettingEventsService.getEvent', () => {
 
       await service.getEvent('12', BETTOR);
 
-      // 선택지 2개 = 2회. 내 선택지를 위한 추가 조회가 없다.
-      expect(chain.previewCalls).toHaveLength(2);
+      // 선택지 2개 = 2쌍. 내 선택지를 위한 추가 조회가 없다.
+      expect(chain.queriedPairs).toHaveLength(2);
       expect(chain.blockNumberCallCount).toBe(1);
     });
   });

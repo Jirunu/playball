@@ -84,6 +84,17 @@ class FakeChain implements ChainPort {
     return Promise.resolve(this.results.get(optionIndex) ?? UNAVAILABLE);
   }
 
+  /**
+   * 🔴 **견적 경로는 묶음을 쓰지 않는다.** 선택지 하나를 묻는 조회라 묶을 것이 없다
+   * (S15P21A503-900 은 목록만 바꿨다).
+   *
+   * 빈 배열 대신 던지는 이유 — 나중에 이 경로가 묶음으로 바뀌면 **빈 배열은 "배당 없음" 으로
+   * 조용히 통과해** 견적이 0 으로 나간다. 그때 스펙이 먼저 깨지는 편이 낫다.
+   */
+  previewOddsMany(): Promise<PreviewOdds[]> {
+    return Promise.reject(new Error('견적 경로는 묶음 조회를 쓰지 않는다'));
+  }
+
   getEvents(): Promise<NormalizedChainEvent[]> {
     return Promise.resolve([]);
   }

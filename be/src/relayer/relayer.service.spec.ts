@@ -70,6 +70,9 @@ class FakeChain implements ChainPort {
   previewOdds(): Promise<PreviewOdds> {
     return Promise.reject(new Error('릴레이어는 쓰지 않는다'));
   }
+  previewOddsMany(): Promise<PreviewOdds[]> {
+    return Promise.reject(new Error('릴레이어는 쓰지 않는다'));
+  }
   balanceOf(): Promise<bigint> {
     return Promise.reject(new Error('릴레이어는 쓰지 않는다'));
   }
