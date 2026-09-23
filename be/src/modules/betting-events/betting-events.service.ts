@@ -30,6 +30,7 @@ import {
   type PreviewOdds,
   type WatchedAddress,
 } from '../../clients/chain/chain.port';
+import { ChainReadBreaker } from '../../clients/chain/chain-read-breaker';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
@@ -340,6 +341,11 @@ export class BettingEventsService {
     @Inject(CHAIN_PORT) private readonly chain: ChainPort,
     @Inject(WATCHED_ADDRESSES) watched: readonly WatchedAddress[],
     config: ConfigService<Env, true>,
+    /**
+     * 체인 조회 차단기 (S15P21A503-901). `ChainModule` 이 제공하는 **한 인스턴스**를
+     * `BetsService` 와 나눠 쓴다 — 체인이 배당 조회에 죽어 있으면 견적에도 죽어 있다.
+     */
+    private readonly breaker: ChainReadBreaker,
   ) {
     this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
       infer: true,
@@ -420,8 +426,29 @@ export class BettingEventsService {
         `배당률 조회 생략 — 질의 ${String(calls)}쌍이 상한 ${String(this.oddsMaxCalls)}쌍을 넘었다`,
       );
 
+      /*
+        🔴 **브레이커를 건드리지 않는다** (S15P21A503-901).
+
+        이 경로는 체인이 죽어서가 아니라 **물어보면 안 되는 요청**이라 끊는 것이다. 실패로
+        세면 선택지가 많은 페이지를 세 번 조회한 것만으로 **멀쩡한 체인에 대해 차단이 열린다.**
+
+        성공으로도 세지 않는다 — 조회를 안 했으므로 체인이 살아 있다는 증거가 없다.
+        그래서 아래 `try` 블록 **앞에서** 반환한다. 이 순서가 분리의 전부다.
+      */
       return ODDS_UNREACHABLE;
     }
+
+    /*
+      체인이 연속 실패 중이면 **묻지 않고 바로 센티널을 준다** (S15P21A503-901).
+
+      429 로 막혀 있을 때 이 경로는 재시도 백오프(1초 → 2초)를 끝까지 기다린 뒤 어차피
+      `ODDS_UNREACHABLE` 로 떨어진다. **2~3초 기다려 빈 배당을 받느니 즉시 받는 편이 낫다** —
+      상한 가드가 *"느리게 성공하는 것보다 빠르게 비는 편이 낫다"* 고 적은 것과 같은 판단이다.
+
+      여기서 로그를 남기지 않는다. 차단 중 요청마다 찍으면 30초 동안 수십 줄이 쌓여 **정작
+      원인인 첫 실패가 묻힌다.** 여는 순간의 한 줄은 브레이커가 남긴다.
+    */
+    if (this.breaker.isOpen()) return ODDS_UNREACHABLE;
 
     /*
       질의와 열쇠를 **같은 루프에서 같은 순서로** 만든다. 위 머리말의 "순서가 곧 짝이다" 가
@@ -462,6 +489,8 @@ export class BettingEventsService {
               blockNumber,
             );
 
+      this.breaker.recordSuccess();
+
       return {
         blockNumber: blockNumber.toString(),
         byOption: new Map(
@@ -470,6 +499,16 @@ export class BettingEventsService {
         ),
       };
     } catch (cause) {
+      /*
+        ⚠️ **어댑터의 길이 검증 실패도 여기로 온다** (S15P21A503-900 의 가드). 그것은 체인
+        장애가 아니라 ABI·코드 버그인데, 브레이커는 구분하지 않고 실패로 센다.
+
+        그대로 둔다 — 차단이 열려도 결과는 같고(배당이 빔), 사유를 가르려면 예외 타입을 새로
+        만들어 계층을 하나 늘려야 한다. **아래 로그에 원래 사유가 그대로 남으므로** 운영에서는
+        둘이 구분된다.
+      */
+      this.breaker.recordFailure();
+
       this.logger.warn(
         `배당률 조회 실패 — 배당 없이 응답한다: ${String(cause)}`,
         cause instanceof Error ? cause.stack : undefined,

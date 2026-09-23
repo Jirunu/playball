@@ -17,6 +17,7 @@ import type {
   PreviewOdds,
   WatchedAddress,
 } from '../../clients/chain/chain.port';
+import { ChainReadBreaker } from '../../clients/chain/chain-read-breaker';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
@@ -300,6 +301,10 @@ type Mocks = {
   service: BettingEventsService;
   adminTx: FakeAdminTx;
   chain: FakeChain;
+  /** 체인 조회 차단기 (S15P21A503-901). 테스트마다 새 인스턴스다 */
+  breaker: ChainReadBreaker;
+  /** 차단기의 시계만 민다. `jest` 의 가짜 타이머와 별개다 — `createService` 주석 참고 */
+  advanceBreakerClock: (ms: number) => void;
   create: jest.Mock;
   deletePending: jest.Mock;
   update: jest.Mock;
@@ -356,6 +361,19 @@ function createService(): Mocks {
   const adminTx = new FakeAdminTx();
   const chain = new FakeChain();
 
+  /*
+    차단기를 **테스트마다 새로** 만든다 (S15P21A503-901). 공유하면 한 테스트에서 연 차단이
+    다음 테스트로 새어 엉뚱한 곳이 깨진다.
+
+    시계도 손으로 민다. 이 스펙은 `jest.useFakeTimers().setSystemTime(...)` 으로 시간을
+    **고정**하므로, 차단기가 `Date.now()` 를 쓰면 쿨다운이 영원히 풀리지 않는다.
+  */
+  let breakerNow = NOW.getTime();
+  const advanceBreakerClock = (ms: number) => {
+    breakerNow += ms;
+  };
+  const breaker = new ChainReadBreaker(() => breakerNow);
+
   return {
     service: new BettingEventsService(
       prisma,
@@ -363,9 +381,12 @@ function createService(): Mocks {
       chain,
       WATCHED,
       fakeConfig,
+      breaker,
     ),
     adminTx,
     chain,
+    breaker,
+    advanceBreakerClock,
     create,
     deletePending,
     update,
@@ -665,6 +686,8 @@ describe('BettingEventsService.listStalePending', () => {
         new FakeChain(),
         WATCHED,
         fakeConfig,
+        // 이 경로는 배당을 읽지 않는다. 차단기는 생성자를 만족시키기 위한 것이다.
+        new ChainReadBreaker(),
       ),
       queryRaw,
     };
@@ -950,6 +973,113 @@ describe('BettingEventsService.listEvents', () => {
       '33000',
       '44000',
     ]);
+  });
+
+  /**
+   * 체인 조회 차단기 (S15P21A503-901).
+   *
+   * ## 무엇을 단언하나 — "빨라졌다" 가 아니라 **"안 불렀다"**
+   *
+   * 응답 시간은 목 위에서 재도 의미가 없다. 실제로 사는 것은 **RPC 요청이 나가지 않는 것**
+   * 이고, 그것이 곧 대기 시간 0 이자 CU 0 이다. 그래서 호출 횟수를 본다.
+   */
+  describe('체인 조회 차단기', () => {
+    /** 차단이 열릴 때까지 실패시킨다. 임계(3)와 같은 횟수다 */
+    async function openBreaker(mocks: Mocks): Promise<void> {
+      mocks.findMany.mockResolvedValue([eventRow()]);
+      mocks.count.mockResolvedValue(1);
+      mocks.chain.failing = true;
+
+      for (let i = 0; i < 3; i += 1) await mocks.service.listEvents(null, {});
+    }
+
+    it('연속 실패로 차단이 열리면 체인을 아예 부르지 않는다', async () => {
+      const mocks = createService();
+      await openBreaker(mocks);
+
+      const before = mocks.chain.blockNumberCallCount;
+      // 체인이 되살아나도 차단 중에는 묻지 않는다 — 쿨다운이 지나야 다시 본다.
+      mocks.chain.failing = false;
+
+      const page = await mocks.service.listEvents(null, {});
+
+      expect(mocks.chain.blockNumberCallCount).toBe(before);
+      expect(mocks.chain.previewManyCalls).toHaveLength(0);
+      // 그래도 목록은 정상 응답이다. 배당 칸만 비어 있다.
+      expect(page.oddsBlockNumber).toBeNull();
+      expect(page.items[0]?.title).toBe(TITLE);
+      expect(page.items[0]?.options.map((option) => option.oddsBp)).toEqual([
+        ODDS_UNAVAILABLE,
+        ODDS_UNAVAILABLE,
+      ]);
+    });
+
+    it('쿨다운이 지나면 다시 조회하고 성공하면 배당이 돌아온다', async () => {
+      const mocks = createService();
+      await openBreaker(mocks);
+      const before = mocks.chain.blockNumberCallCount;
+
+      mocks.chain.failing = false;
+      mocks.chain.seed(0, {
+        available: true,
+        netPool: 28_500n,
+        optionPool: 20_000n,
+      });
+      mocks.chain.seed(1, {
+        available: true,
+        netPool: 28_500n,
+        optionPool: 10_000n,
+      });
+      mocks.advanceBreakerClock(30_000);
+
+      const page = await mocks.service.listEvents(null, {});
+
+      expect(mocks.chain.blockNumberCallCount).toBe(before + 1);
+      expect(page.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
+      expect(page.items[0]?.options.map((option) => option.oddsBp)).toEqual([
+        '14250',
+        '28500',
+      ]);
+    });
+
+    // 임계 미만에서 차단이 열리면 멀쩡한 체인에서도 배당이 자주 사라진다.
+    it('한 번 실패한 것만으로는 차단하지 않는다', async () => {
+      const { service, findMany, count, chain } = createService();
+      findMany.mockResolvedValue([eventRow()]);
+      count.mockResolvedValue(1);
+      chain.failing = true;
+
+      await service.listEvents(null, {});
+      const before = chain.blockNumberCallCount;
+      await service.listEvents(null, {});
+
+      expect(chain.blockNumberCallCount).toBe(before + 1);
+    });
+
+    /**
+     * 🔴 상한 초과는 **체인이 죽어서가 아니라 물어보면 안 되는 요청**이다. 실패로 세면
+     * 선택지가 많은 페이지를 세 번 조회한 것만으로 멀쩡한 체인에 차단이 열린다.
+     */
+    it('상한 초과는 차단기를 열지 않는다', async () => {
+      const { service, findMany, count, chain } = createService();
+      const wide = eventRow({
+        options: Array.from({ length: 201 }, (_, optionIndex) => ({
+          optionIndex,
+          label: `선택지 ${String(optionIndex)}`,
+        })),
+      });
+      findMany.mockResolvedValue([wide]);
+      count.mockResolvedValue(1);
+
+      for (let i = 0; i < 3; i += 1) await service.listEvents(null, {});
+
+      // 정상 페이지로 돌아오면 체인을 정상적으로 부른다.
+      findMany.mockResolvedValue([eventRow()]);
+      const page = await service.listEvents(null, {});
+
+      expect(chain.blockNumberCallCount).toBe(1);
+      expect(page.oddsBlockNumber).toBe(ODDS_BLOCK.toString());
+    });
   });
 
   /**

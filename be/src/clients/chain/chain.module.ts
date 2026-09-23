@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../common/config/env.schema';
 import { MockChainAdapter } from './adapters/mock-chain.adapter';
 import { RpcChainAdapter } from './adapters/rpc-chain.adapter';
+import { ChainReadBreaker } from './chain-read-breaker';
 import {
   CHAIN_PORT,
   ChainPort,
@@ -27,6 +28,17 @@ const MOCK_ADDRESSES: readonly WatchedAddress[] = [
  */
 @Module({
   providers: [
+    /*
+      체인 조회 서킷 브레이커 (S15P21A503-901).
+
+      🔴 **여기 한 곳에서만 제공한다.** 쓰는 모듈(`BettingEventsModule` · `BetsModule`)에 각자
+      `providers` 로 넣으면 **인스턴스가 갈라져 서로의 실패를 못 본다** — 오류도 나지 않고
+      조용히 안 듣는다. `IndexerStatusStore` 가 같은 주의를 적어 둔 것과 같은 사고다.
+
+      둘이 한 인스턴스를 나눠 쓰는 것은 의도다. 체인이 한쪽에 죽어 있으면 다른 쪽에도 죽어
+      있으므로, 각자 임계까지 헛되이 기다릴 이유가 없다.
+    */
+    ChainReadBreaker,
     {
       provide: WATCHED_ADDRESSES,
       useFactory: (
@@ -84,6 +96,6 @@ const MOCK_ADDRESSES: readonly WatchedAddress[] = [
       inject: [ConfigService],
     },
   ],
-  exports: [CHAIN_PORT, WATCHED_ADDRESSES],
+  exports: [CHAIN_PORT, WATCHED_ADDRESSES, ChainReadBreaker],
 })
 export class ChainModule {}
