@@ -273,7 +273,7 @@ export async function updateMyProfile(
  * 🔴 **`updateMyProfile` 과 같은 경로를 쓴다** (S15P21A503-832). BE 가 전용
  * 엔드포인트(`/profile-image`) 대신 내 정보 수정에 칸 하나로 받기로 했다 — 부분 수정
  * 계약(`undefined` 는 안 바꿈, `null` 은 해제)이 이미 거기 서 있어서다.
- * **그래도 함수를 합치지 않는다.** 부르는 쪽(`useProfileImage`)의 관심사가
+ * **그래도 함수를 합치지 않는다.** 부르는 쪽(`useAutoProfileImage`)의 관심사가
  * *"카드를 프로필로 쓴다"* 하나여서, 연락처 수정과 같은 문을 쓰면 실수로 다른 칸을
  * 함께 보낼 여지가 생긴다.
  *

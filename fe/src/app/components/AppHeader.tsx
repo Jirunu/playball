@@ -127,8 +127,12 @@ const AVATAR = 'size-8 shrink-0 rounded-full border border-n-300'
  * 닉네임 왼쪽 프로필 사진 (S15P21A503-831).
  *
  * `-830` 이 발행한 카드를 프로필 사진으로 걸 수 있게 했는데 **보이는 곳이 `/card` 안뿐**이라,
- * 설정해 놓고도 평소에는 아무 데서도 보이지 않았다. 헤더 말풍선이 *"프로필 사진으로
- * 등록해요!"* 라고 말하는 것도 이 자리가 생겨야 참이 된다.
+ * 설정해 놓고도 평소에는 아무 데서도 보이지 않았다. 아래 말풍선이 *"프로필 사진이 돼요"* 라고
+ * 말하는 것도 이 자리가 생겨야 참이 된다.
+ *
+ * ⚠️ `-906` 부터는 **고르는 단계가 없다.** 발행하면 자동으로 걸리므로 `cid` 가 `null` 인 것은
+ * *"안 걸기로 했다"* 가 아니라 **아직 발행하지 않았다**는 뜻이다 (이미지가 안 뜨는 경우는
+ * 아래 `imageFailed` 가 따로 받는다).
  *
  * **링크가 아니다.** 바로 오른쪽에 `내 정보` 가 이미 있다.
  *
@@ -460,7 +464,7 @@ function NftCardNudge() {
       */}
       <span className="size-0 -mr-px border-y-6 border-r-7 border-y-transparent border-r-n-0" />
       <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium whitespace-nowrap text-navy">
-        나만의 NFT 카드를 만들고, 프로필 사진으로 등록해요!
+        나만의 NFT 카드를 만들면 프로필 사진이 돼요!
       </span>
     </span>
   )
