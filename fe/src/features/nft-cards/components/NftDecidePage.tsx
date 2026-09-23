@@ -285,13 +285,14 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
   }
 
   return (
-    <section aria-labelledby="card-decide-heading" className="max-w-read space-y-6">
+    <section aria-labelledby="card-decide-heading" className="space-y-6">
       {/*
         🔴 **제목이 상태를 따라간다.** `MINTING` 으로 직접 들어온 사용자에게 "다시 만들 수
         있어요" 라고 하면 거짓이다 — 그 구간은 이미 돈이 나갔고 되돌릴 수 없다.
         서버 상태(`MINTING`)와 이 화면이 방금 한 일(`locked`) 둘 다를 본다.
       */}
-      <div>
+      {/* 제목은 폭 전체를 쓰되 **글줄은 좁게** 둔다 — 설명이 1200px 한 줄이 되면 읽히지 않는다. */}
+      <div className="max-w-read">
         <h1 className="break-keep text-h1" id="card-decide-heading">
           {minting ? '카드를 발행하고 있어요' : '카드가 만들어졌어요'}
         </h1>
@@ -338,7 +339,10 @@ function MintingPanel() {
   return (
     // 제목이 이미 "발행하고 있어요" 라고 말한다. 여기서 되풀이하지 않고 **그 다음에 무슨
     // 일이 일어나는지**만 적는다.
-    <div aria-live="polite" className={CARD}>
+    //
+    // 나눌 내용이 없어 한 열이다 (S15P21A503-907). 폭까지 1200 으로 늘리면 문장 두 줄이
+    // 화면을 가로지른다.
+    <div aria-live="polite" className={`${CARD} max-w-read`}>
       <p className="text-body font-medium">체인에 기록되면 카드를 보실 수 있어요.</p>
       <p className="mt-2 text-body-sm text-n-400">
         서명을 마치지 않으셨다면 10분쯤 뒤에 마일리지가 자동으로 돌아가요.
@@ -449,8 +453,19 @@ function DecidePanel({
   const busy = flow.kind === 'minting' || flow.kind === 'signing' || flow.kind === 'submitting'
 
   return (
-    <div className="space-y-6">
-      <div className={CARD}>
+    /*
+      🔴 **왼쪽은 보는 것, 오른쪽은 정하는 것** (S15P21A503-907). 결과를 보면서 결정하는
+      화면이라 둘이 세로로 늘어서면 이미지를 스크롤로 밀어낸 채 버튼을 누르게 된다.
+
+      `flex-wrap` 이라 좁아지면 저절로 한 줄씩 내려간다 — 확장 패널이 열려 뷰포트가
+      900~1100px 이 되는 상황을 미디어 쿼리 없이 받는다. `MyNftCardPage` 와 같은 방식이다.
+
+      두 열을 거의 같게 둔다. 이미지가 **정사각이라 넓힐수록 세로로도 길어지고**, 반대로
+      오른쪽은 카운트다운·지갑·버튼·고지가 쌓여 세로가 이미 길다 — 비슷한 폭에서 두 기둥의
+      키가 맞는다.
+    */
+    <div className="flex flex-wrap items-start gap-6">
+      <div className={`${CARD} flex-[1_1_320px]`}>
         {imageError ? (
           <p className="text-body break-words text-failed">
             결과 이미지를 불러오지 못했어요. 새로고침해 주세요.
@@ -458,89 +473,92 @@ function DecidePanel({
         ) : (
           <img
             alt="생성된 카드 이미지"
-            className="mx-auto block w-full max-w-sm rounded-md border border-n-100 bg-n-25"
+            // `max-w-sm` 을 걷었다 — 열이 곧 이 카드의 폭이다 (S15P21A503-907).
+            className="block w-full rounded-md border border-n-100 bg-n-25"
             src={image ?? undefined}
           />
         )}
       </div>
 
-      {/* 남은 시간. 숫자가 1초마다 바뀌므로 `aria-live` 를 걸지 않는다 — 매초 읽어 준다. */}
-      {locked ? null : (
-        <div className={CARD}>
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-body-sm text-n-400">결정 시간</span>
-            <span className="text-metric-md tabular-nums text-navy">
-              {expired ? '0:00' : formatRemaining(left)}
-            </span>
+      <div className="flex-[1_1_360px] space-y-6">
+        {/* 남은 시간. 숫자가 1초마다 바뀌므로 `aria-live` 를 걸지 않는다 — 매초 읽어 준다. */}
+        {locked ? null : (
+          <div className={CARD}>
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-body-sm text-n-400">결정 시간</span>
+              <span className="text-metric-md tabular-nums text-navy">
+                {expired ? '0:00' : formatRemaining(left)}
+              </span>
+            </div>
+            <p className="mt-2 text-body-sm text-n-400">
+              {expired
+                ? '시간이 지나 곧 사라져요. 처음부터 다시 만들어 주세요.'
+                : '이 시간이 지나면 만들어진 이미지는 사라져요. 발행하지 않으시면 비용도 들지 않아요.'}
+            </p>
           </div>
-          <p className="mt-2 text-body-sm text-n-400">
-            {expired
-              ? '시간이 지나 곧 사라져요. 처음부터 다시 만들어 주세요.'
-              : '이 시간이 지나면 만들어진 이미지는 사라져요. 발행하지 않으시면 비용도 들지 않아요.'}
-          </p>
-        </div>
-      )}
+        )}
 
-      <FlowNotice flow={flow} onRetrySign={onRetrySign} />
+        <FlowNotice flow={flow} onRetrySign={onRetrySign} />
 
-      {/*
+        {/*
         서명이 필요한 흐름이라 등록 지갑이 연결돼 있어야 문장이 성립한다. 카드를 함께 두는
         것은 **여기서 바로 풀 수 있어야** 하기 때문이다 — 안내만 있으면 사용자가 다른 화면을
         찾아 나갔다가 30분 결정 시간을 흘려보낸다.
       */}
-      {locked || walletReady ? null : (
-        <div className="space-y-3">
-          <div className="rounded-md border border-n-400 bg-n-50 p-3">
-            <p className="text-body-sm break-words">
-              발행은 등록한 지갑의 서명이 필요해요. 아래에서 연결해 주세요.
-            </p>
-          </div>
-          {/*
+        {locked || walletReady ? null : (
+          <div className="space-y-3">
+            <div className="rounded-md border border-n-400 bg-n-50 p-3">
+              <p className="text-body-sm break-words">
+                발행은 등록한 지갑의 서명이 필요해요. 아래에서 연결해 주세요.
+              </p>
+            </div>
+            {/*
             `note` 기본값("충전할 코인은 이 지갑에서 나가요")은 여기서 **틀린 말**이다.
             발행 비용은 마일리지고 지갑은 서명만 한다 — 그 prop 이 존재하는 이유가 이것이다.
           */}
-          <ConnectedWalletCard
-            boundAddress={boundAddress}
-            note="발행 비용은 마일리지로 내고, 지갑은 서명만 해요."
-            switchAsAccent
-          />
-        </div>
-      )}
+            <ConnectedWalletCard
+              boundAddress={boundAddress}
+              note="발행 비용은 마일리지로 내고, 지갑은 서명만 해요."
+              switchAsAccent
+            />
+          </div>
+        )}
 
-      {locked ? null : (
-        <div className="flex flex-wrap gap-3">
-          {/*
+        {locked ? null : (
+          <div className="flex flex-wrap gap-3">
+            {/*
             🔴 **버튼 문구가 확인 단계를 대신한다.** 무엇이 나가는지가 누르는 대상에 적혀
             있다. 충전·인출이 확인 화면을 따로 둔 것과 갈리는데, 그쪽은 금액을 사용자가
             입력해 오타가 가능하고 이쪽은 고정 상수라 확인할 값이 없다.
           */}
-          <button
-            className={ACCENT_BUTTON}
-            disabled={!walletReady || busy || expired || mintId === null}
-            onClick={onMint}
-            type="button"
-          >
-            {flow.kind === 'minting'
-              ? '발행하는 중이에요…'
-              : `${NFT_MINT_COST.toLocaleString('ko-KR')} M 내고 발행하기`}
-          </button>
-          {/*
+            <button
+              className={ACCENT_BUTTON}
+              disabled={!walletReady || busy || expired || mintId === null}
+              onClick={onMint}
+              type="button"
+            >
+              {flow.kind === 'minting'
+                ? '발행하는 중이에요…'
+                : `${NFT_MINT_COST.toLocaleString('ko-KR')} M 내고 발행하기`}
+            </button>
+            {/*
             🔴 **문구가 두 가지를 다 말한다** (S15P21A503-867). `버리기` 만 쓰면 도착지가
             업로드 화면이라는 것을 숨기고, `다시 만들기` 만 쓰면 **지금 결과가 사라진다는
             사실**을 숨긴다. 되돌릴 수 없는 쪽이 이름에 남아 있어야 한다.
           */}
-          <button
-            className={OUTLINE_BUTTON}
-            disabled={busy || mintId === null}
-            onClick={onDiscard}
-            type="button"
-          >
-            버리고 다시 만들기
-          </button>
-        </div>
-      )}
+            <button
+              className={OUTLINE_BUTTON}
+              disabled={busy || mintId === null}
+              onClick={onDiscard}
+              type="button"
+            >
+              버리고 다시 만들기
+            </button>
+          </div>
+        )}
 
-      {locked ? null : <MintNotice />}
+        {locked ? null : <MintNotice />}
+      </div>
     </div>
   )
 }
@@ -580,8 +598,8 @@ function FlowNotice({
         </p>
         {flow.kind === 'signing' ? (
           <p className="mt-2 text-body-sm text-n-400">
-            거부하셔도 다시 서명하실 수 있어요. 지갑 서명을 거부하시면 10분쯤 뒤에
-            마일리지가 자동으로 돌아가요.
+            거부하셔도 다시 서명하실 수 있어요. 지갑 서명을 거부하시면 10분쯤 뒤에 마일리지가
+            자동으로 돌아가요.
           </p>
         ) : null}
       </div>
