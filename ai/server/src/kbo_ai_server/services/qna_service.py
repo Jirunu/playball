@@ -159,6 +159,9 @@ _TERM_WHITELIST = {
     "iso",
     "woba",
     "wrc+",
+    "만루홈런",
+    "그랜드슬램",
+
 
     # 투구
     "방어율", "평균자책점", "era",
@@ -509,8 +512,14 @@ def _call_llm(
     return _parse_llm_output(completion.choices[0].message.content)
 
 
+# S15P21A503-905 - 네이버 뉴스 검색에 질문을 그대로 넘기면(예: "김민준 잘해?"),
+# "김민준"처럼 흔한 이름은 야구와 전혀 무관한 최신 뉴스(e스포츠 등 - sort=date라
+# 최신 화제가 더 잘 걸림)까지 근거로 들어와 LLM이 서로 다른 분야의 동명이인
+# 사실을 섞어 답하는 게 실사용 중 확인됐다. "KBO"를 붙여 검색 범위를 야구로
+# 좁힌다 - RAG(구조화 데이터) 쪽 동명이인 감지(_name_collision)는 그 데이터셋
+# 안의 인물만 다루므로, 데이터셋 밖 이름이 걸리는 이 경로는 별도 방어가 필요했다.
 def _web_search_evidence(question: str) -> list[str]:
-    news = search_news(question, display=_TOP_K)
+    news = search_news(f"KBO {question}", display=_TOP_K)
     return [f"{item.title} - {item.description}" for item in news]
 
 
