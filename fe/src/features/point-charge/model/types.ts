@@ -35,7 +35,7 @@ export const CHARGE_AMOUNT_STEP = '10000'
  * 🔴 **이 둘은 형식 검증일 뿐 실제 차단이 아니다.** 최종 판정은 서버가 한다.
  */
 export const CHARGE_AMOUNT_MIN = '10000'
-export const CHARGE_AMOUNT_MAX = '1000000'
+export const CHARGE_AMOUNT_MAX = '100000'
 
 /**
  * 충전 요청. **신청과 결제 결과를 한 번에 보낸다** — 모킹 PG 는 서버가 기다릴 대상이 없어서
