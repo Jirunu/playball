@@ -1,5 +1,6 @@
 import type {
   MintResult,
+  NftCardGender,
   NftMint,
   SubmitSignatureRequest,
 } from '@/features/nft-cards/model/types'
@@ -19,8 +20,10 @@ export interface NftMintsAdapter {
   /**
    * 사진을 올려 발행을 시작한다. **되돌릴 수 있는 구간이다** — 마일리지도 빠지지 않고
    * IPFS 에도 올라가지 않는다.
+   *
+   * `gender` 는 화면이 받아서 넘긴다 (S15P21A503-875). 구단과 달리 서버에 정본이 없다.
    */
-  uploadPhoto(userId: string, file: File): Promise<NftMint>
+  uploadPhoto(userId: string, file: File, gender: NftCardGender): Promise<NftMint>
   /** 결정 대기 중인 생성 결과. `<img src>` 에 넣는 data URI 한 개. */
   getGeneratedImage(userId: string, mintId: string, signal?: AbortSignal): Promise<string>
   /**
@@ -37,7 +40,8 @@ export interface NftMintsAdapter {
   /**
    * 생성 결과를 지금 폐기한다. 30분 만료를 당겨서 하는 것이다.
    *
-   * ⚠️ **BE 에 아직 엔드포인트가 없다** — `fe/docs/api/nft-mints-discard.md` 참고.
+   * BE `DELETE /users/{userId}/nft-mints/{mintId}` 와 짝이다 (S15P21A503-852 에서 붙었다).
+   * `DECIDING` 만 받고, 그 밖의 상태는 409 다.
    */
   discard(userId: string, mintId: string): Promise<void>
 }

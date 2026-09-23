@@ -9,6 +9,7 @@ import {
 } from '@/features/nft-cards/api/nftMintsApi'
 import type {
   MintResult,
+  NftCardGender,
   NftMint,
   SubmitSignatureRequest,
 } from '@/features/nft-cards/model/types'
@@ -19,8 +20,8 @@ export class HttpNftMintsAdapter implements NftMintsAdapter {
     return fetchMintStatus(userId, signal)
   }
 
-  uploadPhoto(userId: string, file: File): Promise<NftMint> {
-    return uploadPhoto(userId, file)
+  uploadPhoto(userId: string, file: File, gender: NftCardGender): Promise<NftMint> {
+    return uploadPhoto(userId, file, gender)
   }
 
   getGeneratedImage(userId: string, mintId: string, signal?: AbortSignal): Promise<string> {

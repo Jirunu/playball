@@ -3,7 +3,12 @@
  * @description 테스트 및 로컬 개발용 인메모리 체인 포트 어댑터. 결정적 블록 전진 및 이벤트 방출 지원.
  */
 
-import { ChainPort, NormalizedChainEvent, PreviewOdds } from '../chain.port';
+import {
+  ChainPort,
+  NormalizedChainEvent,
+  PreviewOdds,
+  type OddsQuery,
+} from '../chain.port';
 
 /** 산정 불가 응답. 컨트랙트가 사유를 구분하지 않으므로 모든 불가 조건이 이 값이다. */
 const UNAVAILABLE: PreviewOdds = {
@@ -146,6 +151,34 @@ export class MockChainAdapter implements ChainPort {
   ): Promise<PreviewOdds> {
     return Promise.resolve(
       this.previewOddsResults.get(`${eventId}:${optionIndex}`) ?? UNAVAILABLE,
+    );
+  }
+
+  /**
+   * 심어 둔 배당률을 **질의 순서 그대로** 돌려줍니다 (S15P21A503-900).
+   *
+   * 단건과 **같은 맵을 읽는다.** 묶음용 저장소를 따로 두면 같은 조합에 다른 답을 심을 수 있고,
+   * 그러면 목 위에서만 목록과 상세가 갈린다 — 실제 컨트랙트는 `_previewOdds` 하나를 공유해
+   * 그럴 수 없다.
+   *
+   * **`blockTag` 인자를 받지 않는 이유는 단건과 같다** — mock 은 블록별 과거 상태를 보관하지
+   * 않아 답이 같고, 쓰지 않는 인자를 선언하면 "블록을 지켰다" 는 인상만 남는다.
+   *
+   * @param _marketAddress - 사용하지 않는다. mock 에는 컨트랙트가 하나뿐이다
+   * @param queries - 조회할 (이벤트 번호, 선택지) 쌍들
+   * @returns `queries` 와 같은 길이·같은 순서. 심지 않은 조합은 산정 불가
+   */
+  previewOddsMany(
+    _marketAddress: string,
+    queries: readonly OddsQuery[],
+  ): Promise<PreviewOdds[]> {
+    return Promise.resolve(
+      queries.map(
+        (query) =>
+          this.previewOddsResults.get(
+            `${query.eventId}:${query.optionIndex}`,
+          ) ?? UNAVAILABLE,
+      ),
     );
   }
 

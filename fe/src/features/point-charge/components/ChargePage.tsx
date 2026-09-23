@@ -132,10 +132,15 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
   const ceiling = ceilingOf(daily?.remaining ?? null)
   // 천장이 0 이면 눌러도 값이 안 변한다. 이때만 버튼을 잠근다 — 계획서 §3-3 의 예외다.
   // 자르기가 통하려면 **눌린 결과가 달라져야** 하는데, 여기서는 달라질 수 없다.
+  //
+  // ⚠️ 일일 한도가 사실상 무제한인 동안(S15P21A503-908, 기본 1조)에는 잔여가 0 에 닿을 수
+  // 없어 **죽은 분기처럼 보이지만, 의도적으로 남긴 것이다.** 한도를 다시 쓰기로 하면
+  // 환경변수 하나로 이 잠금과 아래 소진 안내가 그대로 살아나야 한다.
   const isExhausted = ceiling === 0n
 
   const check = checkAmount(amount)
   const reason = check.kind === 'INVALID' && isDirty ? check.reason : null
+  const hint = describeCeiling(daily, ceiling)
 
   /*
     다른 지갑이 물려 있으면 진행시키지 않는다. 남의 지갑 코인으로 내 포인트를 채우는 것을
@@ -200,14 +205,15 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
             {formatAmount(amount)} P
           </p>
 
-          {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. */}
-          {reason === null ? (
-            <p className="mt-1 text-body-sm text-n-400">{describeCeiling(daily)}</p>
-          ) : (
+          {/* 색만으로 알리지 않는다 — 문구가 사유를 말한다. 사유도 안내도 없으면 빈 줄을
+              그리지 않는다 (`describeCeiling` 이 침묵하는 경우). */}
+          {reason !== null ? (
             <p className="mt-1 text-body-sm break-words text-failed" role="alert">
               {reason}
             </p>
-          )}
+          ) : hint !== null ? (
+            <p className="mt-1 text-body-sm text-n-400">{hint}</p>
+          ) : null}
 
           {/*
             누르면 **현재 금액에 더한다** — 같은 버튼을 세 번 누르면 그 단위로 세 번 커진다.
@@ -288,15 +294,31 @@ function ChargeForm({ boundAddress }: { boundAddress: string }) {
 }
 
 /**
- * 금액 아래 한 줄.
+ * 금액 아래 한 줄. **말해 줄 것이 있을 때만 말한다** — `null` 이면 그 줄을 그리지 않는다.
  *
- * 한도를 못 읽었으면 **정적 범위**를 적는다 — 아무것도 안 적으면 상한이 어디인지 알 수 없다.
+ * 판정은 `ceiling` 하나로 한다. 잔여 문자열을 여기서 다시 파싱하지 않는다 — `ceilingOf`
+ * 가 이미 안전하게 했고, 두 벌로 파싱하면 판정이 갈릴 수 있다.
+ *
+ * | `ceiling` | 문구 |
+ * |---|---|
+ * | `0` — 오늘 소진 | **없음.** 바로 아래 소진 박스가 같은 사실을 초기화 시점까지 말한다 |
+ * | 1회 상한 그대로 | 정적 범위. 일일 한도가 천장을 못 낮췄으니 말할 것이 없다 — 한도가 사실상 무제한이라(S15P21A503-908) 평상시가 이 갈래다 |
+ * | 그 사이 | 오늘 잔여 — 일일 한도가 실제로 이번 충전을 줄이고 있다 |
+ *
+ * 🔴 **소진에서 침묵하는 것은 모순을 막는 것이기도 하다.** `ceilingOf` 가 만 단위로
+ * 내림하므로 잔여 5,000 이면 천장이 0 인데, 예전에는 *"오늘 남은 충전 가능액 5,000 P"* 와
+ * 소진 박스의 *"충전할 수 있는 금액이 없어요"* 가 **동시에** 떴다.
+ *
+ * 한도를 못 읽었으면(`daily === null`) `ceiling` 이 1회 상한이라 정적 범위가 된다 —
+ * 아무것도 안 적으면 상한이 어디인지 알 수 없다.
  *
  * 🔴 **`resetAt` 의 시각을 그대로 쓰지 않는다.** 서버가 KST 자정으로 계산한 값이라 브라우저
  * 시간대로 다시 그리면 자정이 아닌 시각이 나온다. 값이 있다는 사실만 쓰고 문구는 고정이다.
  */
-function describeCeiling(daily: DailyLimit | null): string {
-  if (daily === null) {
+function describeCeiling(daily: DailyLimit | null, ceiling: bigint): string | null {
+  if (ceiling === 0n) return null
+
+  if (daily === null || ceiling >= BigInt(CHARGE_AMOUNT_MAX)) {
     return `${formatAmount(CHARGE_AMOUNT_MIN)} ~ ${formatAmount(CHARGE_AMOUNT_MAX)} P`
   }
 

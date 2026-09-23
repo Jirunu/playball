@@ -3,9 +3,9 @@ import { Link, Navigate } from 'react-router'
 
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { useCurrentUserId } from '@/features/auth'
+import { useAutoProfileImage } from '@/features/nft-cards/hooks/useAutoProfileImage'
 import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
-import { useProfileImage } from '@/features/nft-cards/hooks/useProfileImage'
-import { ipfsImageUrl } from '@/features/nft-cards/lib/ipfsGateway'
+import { nftImageUrl } from '@/features/nft-cards/lib/nftImageUrl'
 import type { NftMint } from '@/features/nft-cards/model/types'
 
 const CARD = 'rounded-lg border border-n-100 bg-n-0 p-6 shadow-raised'
@@ -53,6 +53,23 @@ export default function MyNftCardPage() {
   const userId = useCurrentUserId()
   const { state, reload } = useMintStatus(userId, POLL_WHILE, POLL_INTERVAL_MS)
 
+  /*
+    🔴 **"해제할 수 없다" 를 실제로 지키는 자리다** (S15P21A503-906).
+
+    `/card/decide` 가 발행 직후에 걸지만 그 호출은 실패해도 조용히 넘어가고, 새로고침 뒤
+    들어온 사람은 애초에 그 화면을 지나지 않는다. 카드가 있는 사람이 이 화면에 오면
+    프로필이 카드와 같은지 여기서 한 번 더 맞춘다.
+
+    ⚠️ `MINTING` 에서도 건다 — 근거는 훅 머리말에 있다. 훅이 조회부터 하므로 이미 같은
+    값이면 쓰기가 나가지 않는다.
+  */
+  const cardCid =
+    state.kind === 'ready' &&
+    (state.mint.status === 'MINTING' || state.mint.status === 'MINTED')
+      ? state.mint.imageCid
+      : null
+  useAutoProfileImage(userId, cardCid)
+
   if (state.kind === 'loading') {
     return <p className="text-body text-n-400">불러오는 중이에요…</p>
   }
@@ -82,8 +99,9 @@ export default function MyNftCardPage() {
   const minted = mint.status === 'MINTING' || mint.status === 'MINTED'
 
   return (
-    <section aria-labelledby="my-card-heading" className="max-w-read space-y-6">
-      <div>
+    <section aria-labelledby="my-card-heading" className="space-y-6">
+      {/* 제목은 폭 전체를 쓰되 **글줄은 좁게** 둔다 — 설명이 1200px 한 줄로 늘어나면 읽히지 않는다. */}
+      <div className="max-w-read">
         <h1 className="break-keep text-h1" id="my-card-heading">
           내 카드
         </h1>
@@ -102,74 +120,23 @@ export default function MyNftCardPage() {
 /** 아직 카드가 없다. `null`(시작한 적 없음)·`FAILED`·`EXPIRED` 가 여기로 온다. */
 function EmptyView() {
   return (
-    <div className={`${CARD} space-y-4`}>
-      <p className="text-body font-medium">아직 발행한 카드가 없어요.</p>
-      <p className="text-body-sm text-n-400">
-        좋아하는 사진으로 나만의 선수 카드를 만들어 보세요.
-      </p>
+    /*
+      🔴 **가로로 눕힌 띠다** (S15P21A503-907). 720px 상자를 왼쪽에 세워 두면 짧은 문장 두
+      줄 옆으로 화면 절반이 빈 채 남는다 — 카드가 없다는 사실보다 **빈 여백이 먼저 보인다.**
+      글은 왼쪽, 버튼은 오른쪽 끝에 두어 콘텐츠 폭을 쓰면서도 제목과 같은 선에서 시작한다.
+
+      `justify-between` 과 `flex-wrap` 이 짝이다. 좁아지면 버튼이 글 아래로 내려온다.
+    */
+    <div className={`${CARD} flex flex-wrap items-center justify-between gap-6`}>
+      <div className="min-w-0">
+        <p className="text-body font-medium">아직 발행한 카드가 없어요.</p>
+        <p className="mt-1 text-body-sm break-keep text-n-400">
+          내 사진으로 나만의 NFT 카드를 만들고 자랑해보세요!
+        </p>
+      </div>
       <Link className={ACCENT_BUTTON} to={ROUTE_PATHS.cardNew}>
         카드 만들러 가기
       </Link>
-    </div>
-  )
-}
-
-/**
- * 이 카드를 프로필 사진으로 쓰는 줄 (S15P21A503-830).
- *
- * **동그라미가 미리보기다.** 카드는 위에 네모로 크게 떠 있으므로, 여기 동그라미는 같은
- * 이미지를 두 번 그리는 것이 아니라 **프로필이 되면 어떻게 잘리는지**를 보여준다.
- *
- * `-767` 이 발행 직후 한 번 묻지만, 거기서 `나중에` 를 골라도 **여기서 언제든 켤 수 있다.**
- * 그 자리가 없으면 한 번 거절한 사람은 되돌릴 방법이 없다 — 발행이 계정당 한 번이라 그
- * 화면을 다시 볼 일도 없다.
- */
-function ProfileImageRow({ cid }: { cid: string }) {
-  const userId = useCurrentUserId()
-  const { cid: current, save, saving, error } = useProfileImage(userId)
-  const [imageFailed, setImageFailed] = useState(false)
-
-  // 조회가 끝나기 전에는 그리지 않는다 — "쓸까요?" 가 떴다가 "쓰고 있어요" 로 바뀌면
-  // 사용자가 자기가 뭘 눌렀는지 헷갈린다 (useProfileImage 머리말).
-  if (current === undefined) return null
-
-  const inUse = current === cid
-  const previewUrl = ipfsImageUrl(cid)
-
-  return (
-    <div className={`${CARD} flex flex-wrap items-center gap-4`}>
-      {/* 옆 문구가 상태를 말하므로 스크린 리더가 같은 것을 두 번 읽지 않게 한다. */}
-      {imageFailed ? (
-        <span aria-hidden="true" className="size-12 shrink-0 rounded-full bg-n-50" />
-      ) : (
-        <img
-          aria-hidden="true"
-          alt=""
-          className="size-12 shrink-0 rounded-full border border-n-100 bg-n-25 object-cover"
-          onError={() => setImageFailed(true)}
-          src={previewUrl}
-        />
-      )}
-
-      <div className="min-w-0 flex-1">
-        <p className="text-body font-medium break-words">
-          {inUse ? '프로필 사진으로 쓰고 있어요.' : '이 카드를 프로필 사진으로 쓸까요?'}
-        </p>
-        {error === null ? null : (
-          <p className="mt-1 text-body-sm break-words text-failed" role="alert">
-            {error.message}
-          </p>
-        )}
-      </div>
-
-      <button
-        className={OUTLINE_BUTTON}
-        disabled={saving}
-        onClick={() => void save(inUse ? null : cid)}
-        type="button"
-      >
-        {saving ? '바꾸는 중이에요…' : inUse ? '해제' : '쓰기'}
-      </button>
     </div>
   )
 }
@@ -180,15 +147,29 @@ function ProfileImageRow({ cid }: { cid: string }) {
  * **`MINTING` 에서도 이미지를 보여준다.** 핀이 이미 끝나 게이트웨이에서 읽히기 때문이다 —
  * 없는 것은 번호뿐이고, `tokenId` 가 `null` 인 구간이 정상이라고 BE 가 못 박아 두었다
  * (*"체인이 정하는 값이라 인덱서가 반영할 때까지 `null` 이다"*).
+ *
+ * ## 🔴 두 열은 `flex-wrap` 으로 흐른다. 미디어 쿼리가 아니다 (S15P21A503-907)
+ *
+ * 브라우저 확장 패널이 열리면 뷰포트가 900~1100px 로 줄어드는데, 그것은 창을 줄인 것이
+ * 아니라 흔히 쓰는 상태다. `flex-basis` 두 값이 들어갈 자리가 없으면 **저절로 한 줄씩
+ * 내려간다** — `lg:` 를 쓰지 않고도 모든 폭에서 연속적으로 대응한다.
+ *
+ * ⚠️ `design-system.md` 는 *"1280px 미만 비지원"* 이라 적고 있지만 그 문구가 확장 패널을
+ * 고려하지 않았다. 문서 갱신은 별도 건이다.
  */
 function CardView({ mint }: { mint: NftMint }) {
   const [imageFailed, setImageFailed] = useState(false)
   const pending = mint.status === 'MINTING'
-  const imageUrl = mint.imageCid === null ? null : ipfsImageUrl(mint.imageCid)
+  const imageUrl = mint.imageCid === null ? null : nftImageUrl(mint.imageCid)
 
   return (
-    <div className="space-y-6">
-      <div className={CARD}>
+    <div className="flex flex-wrap items-start gap-6">
+      {/*
+        카드가 주인공이라 이미지 열이 먼저다. `basis` 를 거의 같게 둔 것은 **정사각
+        이미지**여서다 — 열이 넓어지면 그만큼 세로로도 길어져, 3:2 로 벌리면 이미지 하나가
+        화면을 다 먹는다.
+      */}
+      <div className={`${CARD} flex-[1_1_340px]`}>
         {imageUrl === null || imageFailed ? (
           <div className="space-y-2 text-center">
             <p className="text-body break-words text-n-500">
@@ -200,8 +181,10 @@ function CardView({ mint }: { mint: NftMint }) {
                   IPFS 게이트웨이가 느릴 수 있어요. 잠시 뒤 새로고침해 주세요.
                 </p>
                 {/*
-                  🔴 **자동 재시도를 넣지 않는다.** 재시도는 쿼리스트링이나 `key` 변경을
-                  부르고, 그것이 CID 기반 캐시를 통째로 버린다 (완료 기준 3).
+                  🔴 **자동 재시도를 넣지 않는다.** 재시도는 **값이 매번 달라지는**
+                  쿼리스트링이나 `key` 변경을 부르고, 그것이 CID 기반 캐시를 통째로 버린다
+                  (완료 기준 3). 축소본 폭(`?w=`)은 값이 고정이라 해당하지 않는다
+                  (S15P21A503-912) — 다만 그것을 재시도에 쓰면 똑같은 사고다.
                   대신 주소를 직접 열 수 있게 한다 — 게이트웨이가 문제인지 아닌지 본인이
                   확인할 수 있다.
                 */}
@@ -219,7 +202,10 @@ function CardView({ mint }: { mint: NftMint }) {
           <div className="space-y-3">
             <img
               alt="발행한 NFT 카드"
-              className="mx-auto block w-full max-w-sm rounded-md border border-n-100 bg-n-25"
+              // `max-w-sm`(384) 를 걷었다 (S15P21A503-907). 열이 이미 이 카드의 폭이라
+              // 한 번 더 좁히면 카드 안에 여백만 남는다. radius 는 `md`(16) 위로 올리지
+              // 않는다 — 부모 카드(24)보다 작아야 동심원이 유지된다 (design-system §4).
+              className="block w-full rounded-md border border-n-100 bg-n-25"
               onError={() => setImageFailed(true)}
               src={imageUrl}
             />
@@ -241,42 +227,46 @@ function CardView({ mint }: { mint: NftMint }) {
         )}
       </div>
 
-      <dl className={`${CARD} grid grid-cols-2 gap-4`}>
-        <div>
-          <dt className="text-body-sm text-n-400">카드 번호</dt>
-          <dd className="mt-1 text-metric-md tabular-nums text-navy">
-            {mint.tokenId === null ? (
-              <span className="text-body text-n-400">배정 중</span>
-            ) : (
-              <>
-                <span className="text-body-sm font-normal text-n-500">#</span>
-                {mint.tokenId}
-              </>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-body-sm text-n-400">상태</dt>
-          <dd className="mt-1 text-body font-medium">{pending ? '발행 중' : '발행 완료'}</dd>
-        </div>
-      </dl>
+      <div className="flex-[1_1_300px] space-y-6">
+        {/*
+          🔴 **나란히가 아니라 위아래로 쌓는다** (S15P21A503-907). 옆이 정사각 이미지라 이
+          열은 세로로 길다. `grid-cols-2` 로 두면 두 값이 맨 위에 붙고 아래가 통째로 빈다.
 
-      {/*
-        🔴 **`MINTING` 에서는 내지 않는다.** 아직 체인에 올라가는 중이라 프로필로 쓰라고
-        권할 자리가 아니다. `imageCid` 는 이미 있지만 카드가 완성된 것은 아니다.
-      */}
-      {pending || mint.imageCid === null ? null : <ProfileImageRow cid={mint.imageCid} />}
+          `dt`/`dd` 규격은 그대로다 — 라벨 `body-sm/n-400`, 숫자 `metric-md/navy/tabular-nums`.
+          숫자를 `heading` 으로 키우지 않는다 (design-system §1 · §3).
+        */}
+        <dl className={`${CARD} space-y-4`}>
+          <div>
+            <dt className="text-body-sm text-n-400">카드 번호</dt>
+            <dd className="mt-1 text-metric-md tabular-nums text-navy">
+              {mint.tokenId === null ? (
+                <span className="text-body text-n-400">배정 중</span>
+              ) : (
+                <>
+                  <span className="text-body-sm font-normal text-n-500">#</span>
+                  {mint.tokenId}
+                </>
+              )}
+            </dd>
+          </div>
+          {/* 값 사이를 선으로 가른다. 그림자 대신 테두리를 먼저 쓴다 (design-system §5). */}
+          <div className="border-t border-n-100 pt-4">
+            <dt className="text-body-sm text-n-400">상태</dt>
+            <dd className="mt-1 text-body font-medium">{pending ? '발행 중' : '발행 완료'}</dd>
+          </div>
+        </dl>
 
-      {pending ? (
-        /*
-          ⚠️ **시간을 단정하지 않는다.** `MINTED` 로 넘어가려면 블록이 확정(`finalized`)돼야
-          하는데(S15P21A503-757), Amoy 에서 그 지연이 실측된 적이 없다(-509). "잠시만요" 류로
-          적었다가 2분이 걸리면 고장으로 읽힌다. **닫아도 된다**는 것을 말해 주는 편이 낫다.
-        */
-        <p aria-live="polite" className="text-body-sm text-n-400">
-          체인에 기록되면 카드 번호가 자동으로 붙어요. 이 화면을 닫으셔도 괜찮아요.
-        </p>
-      ) : null}
+        {pending ? (
+          /*
+            ⚠️ **시간을 단정하지 않는다.** `MINTED` 로 넘어가려면 블록이 확정(`finalized`)돼야
+            하는데(S15P21A503-757), Amoy 에서 그 지연이 실측된 적이 없다(-509). "잠시만요" 류로
+            적었다가 2분이 걸리면 고장으로 읽힌다. **닫아도 된다**는 것을 말해 주는 편이 낫다.
+          */
+          <p aria-live="polite" className="text-body-sm break-keep text-n-400">
+            체인에 기록되면 카드 번호가 자동으로 붙어요. 이 화면을 닫으셔도 괜찮아요.
+          </p>
+        ) : null}
+      </div>
     </div>
   )
 }

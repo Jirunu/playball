@@ -20,7 +20,7 @@ import { hashPassword } from '../src/modules/auth/password';
  * |---|---|
  * | 비로그인 200 · 깨진 토큰 401 | 전역 가드는 목 밖이다 |
  * | 적중률이 `/users/{id}/claims` 와 같다 | 두 모듈이 **규칙을 복제**했다. 같은 DB 를 같은 식으로 세는지는 실 DB 라야 보인다 |
- * | 관리자가 표에서 빠진다 | 역할 필터가 raw SQL 안에 있다 |
+ * | 관리자도 표에 선다 | 역할 필터가 **raw SQL 안에 있었다.** 단위 스펙은 집계를 목으로 갈아 끼워 못 본다 |
  * | 연속 적중이 **전 기간**을 본다 | 집계 창이 서비스 안쪽이고, 시즌 밖 데이터가 있어야 갈린다 |
  * | `supportedTeam` 이 코드로 나온다 | DB 에 정식명이 저장된 줄이 있어야 갈린다 |
  *
@@ -45,13 +45,27 @@ import { hashPassword } from '../src/modules/auth/password';
 const PASSWORD = 'password1234!';
 const PATH = '/api/v1/rankings';
 
-/** 시즌 하한(10)을 넘기려면 사람마다 이만큼 필요하다. 지갑당 이벤트 1건이라 곧 이벤트 수다. */
+/**
+ * 사람마다 심는 시즌 참여 건수. 지갑당 이벤트 1건이라 곧 이벤트 수다.
+ *
+ * 원래는 **시즌 하한(10)을 넘기려고** 12 로 잡은 값이다. 유저테스트 동안 하한이 1 로 내려가
+ * (S15P21A503-855) 지금은 여유가 크지만, 적중률 0.75·0.5·0.25 가 딱 떨어지는 수라 그대로 둔다.
+ */
 const SEASON_EVENTS = 12;
 
 /** 시즌 밖(지난해) 이벤트 수. 연속 적중이 전 기간을 보는지 가르는 데이터다. */
 const PAST_EVENTS = 3;
 
 const STAKE = 1000n;
+
+/**
+ * 알파에게만 심을 카드 CID (S15P21A503-858).
+ *
+ * 값은 아무 문자열이어도 된다 — 모양 검사는 `nft-images.controller.ts` 의 `CID_PATTERN` 이
+ * 하고 랭킹 API 는 DB 값을 그대로 흘린다. 진짜 CID 모양으로 둔 것은 읽는 사람을 위해서다.
+ */
+const ALPHA_CARD_CID =
+  'bafkreigectgq4icn5f2pon2ty7ri25ry46zwsg5ywgrlvnvslo375v6oo4';
 
 /**
  * 씨앗 사용자.
@@ -86,7 +100,10 @@ const GAMMA = {
   hits: 3,
 };
 
-/** 🔴 전승이라 필터가 없으면 **반드시 1위로 보인다.** 그래서 탐지력이 있다. */
+/**
+ * 🔴 **전승이라 반드시 1위로 보인다.** 그래서 탐지력이 있다 — 역할 필터가 되살아나면
+ * 이 계정이 표에서 사라지는 것으로 바로 드러난다 (S15P21A503-910).
+ */
 const ADMIN = {
   loginId: 'e2e-rank-admin',
   nickname: 'e2e랭킹관리자',
@@ -115,6 +132,7 @@ type RankingItem = {
   userId: string;
   nickname: string;
   supportedTeam: string | null;
+  cardImageCid: string | null;
   settledBets: number;
   hitBets: number;
   hitRate: number | null;
@@ -181,6 +199,7 @@ describe('랭킹 조회 (e2e)', () => {
 
     await seedSeason();
     await seedPast();
+    await seedAlphaCard();
 
     alphaToken = await issueToken(ALPHA.loginId);
   }, 60_000);
@@ -339,6 +358,25 @@ describe('랭킹 조회 (e2e)', () => {
     }
   }
 
+  /**
+   * 알파에게만 발행 완료된 카드를 하나 심는다 (S15P21A503-858).
+   *
+   * 🔴 **한 명만 심는 것이 핵심이다.** 전원에게 심으면 조인이 모두를 채워도 통과해 버려,
+   * `LEFT JOIN` 이 제대로 걸렸는지(미발행자가 `null` 인지)를 못 본다.
+   *
+   * ✅ 뒷정리가 없다 — `NftMint.user` 가 `onDelete: Cascade` 라 `cleanUp` 의
+   * `user.deleteMany` 가 이 행까지 함께 지운다.
+   */
+  async function seedAlphaCard(): Promise<void> {
+    await prisma.nftMint.create({
+      data: {
+        userId: ids.get(ALPHA.loginId) ?? 0n,
+        status: 'MINTED',
+        imageCid: ALPHA_CARD_CID,
+      },
+    });
+  }
+
   // ── 문 ────────────────────────────────────────────────────────────────
 
   describe('접근', () => {
@@ -424,17 +462,23 @@ describe('랭킹 조회 (e2e)', () => {
     });
 
     /**
-     * 🔴 **운영 계정이 공개 순위표에 서면 안 된다.** 이 씨앗의 관리자는 전승이라 필터가
-     * 없으면 반드시 1위로 보인다 — 빠졌다는 것이 눈에 띄게 만든 배치다.
+     * 🔴 **유저테스트 동안 관리자도 순위표에 선다** (S15P21A503-910).
+     *
+     * 원래는 반대를 단언하던 자리다 — *"운영 계정이 공개 순위표에 서면 안 된다"*. 그런데
+     * 유저테스트에서는 참여자 대부분이 팀 계정이라 그 규칙이 **순위표를 통째로 비웠다.**
+     * 하한을 1 로 내린 것([-855](https://ssafy.atlassian.net/browse/S15P21A503-855))과 같은 성격의 완화이고, **되돌릴 때 이 두 건도 함께
+     * 되돌린다.**
+     *
+     * 씨앗의 관리자는 전승이라 필터가 되살아나면 표에서 사라져 바로 드러난다.
      */
-    it('관리자는 순위표에 없다', () => {
-      expect(nicknames(page)).not.toContain(ADMIN.nickname);
+    it('관리자도 순위표에 선다', () => {
+      expect(nicknames(page)).toContain(ADMIN.nickname);
     });
 
-    it('관리자는 참여자 수에도 세지 않는다', () => {
-      // 알파·베타·감마 셋만 시즌 창에 줄이 있다 (베테랑은 지난해뿐).
-      expect(page.summary.rankedParticipants).toBe(3);
-      expect(page.summary.totalParticipants).toBe(3);
+    it('관리자도 참여자 수에 센다', () => {
+      // 알파·베타·감마·관리자 넷이 시즌 창에 줄이 있다 (베테랑은 지난해뿐).
+      expect(page.summary.rankedParticipants).toBe(4);
+      expect(page.summary.totalParticipants).toBe(4);
     });
 
     /**
@@ -444,6 +488,28 @@ describe('랭킹 조회 (e2e)', () => {
     it('구단이 코드 한 가지로 통일돼 나온다', () => {
       expect(rowOf(page, ALPHA.nickname).supportedTeam).toBe('두산');
       expect(rowOf(page, BETA.nickname).supportedTeam).toBe('두산');
+    });
+
+    /**
+     * 🔴 **카드 조인은 e2e 만 볼 수 있다** (S15P21A503-858). 단위 스펙은 `fetchAggregates` 를
+     * 목으로 갈아 끼우므로 raw SQL 의 `LEFT JOIN` 이 맞는지 알 수 없다.
+     *
+     * 두 줄을 함께 본다 — 발행자에게 CID 가 실리는 것과, **미발행자가 `null` 인 것.** 뒤쪽이
+     * 없으면 조인이 모두를 채우는 사고(유니크 제약이 없어 행이 복제되는 경우 등)를 못 잡는다.
+     */
+    it('카드를 발행한 회원만 CID 가 실린다', () => {
+      expect(rowOf(page, ALPHA.nickname).cardImageCid).toBe(ALPHA_CARD_CID);
+      expect(rowOf(page, BETA.nickname).cardImageCid).toBeNull();
+      expect(rowOf(page, GAMMA.nickname).cardImageCid).toBeNull();
+    });
+
+    /**
+     * 🔴 `nft_mints` 에 `userId` 유니크 제약이 없어, 조인을 잘못 짜면 **집계 행이 복제되어
+     * 정산 건수가 두 배**가 된다. 카드를 가진 알파의 건수가 안 늘었는지 못 박아 둔다.
+     */
+    it('카드 조인이 집계를 부풀리지 않는다', () => {
+      expect(rowOf(page, ALPHA.nickname).settledBets).toBe(SEASON_EVENTS);
+      expect(rowOf(page, BETA.nickname).settledBets).toBe(SEASON_EVENTS);
     });
 
     it('최근 5경기가 최신순으로 다섯 칸이다', () => {
@@ -543,11 +609,13 @@ describe('랭킹 조회 (e2e)', () => {
 
     /** 하한이 정산 건수가 아니라 **연속 길이**다. 0 을 실으면 화면이 "0건 이상" 이 된다. */
     it('하한이 연속 길이 하한이다', () => {
-      expect(page.minSettledBets).toBe(2);
+      // 유저테스트 동안 `MIN_STREAK` 이 2 → 1 이다 (S15P21A503-855).
+      expect(page.minSettledBets).toBe(1);
     });
 
-    it('관리자는 여기에도 없다', () => {
-      expect(nicknames(page)).not.toContain(ADMIN.nickname);
+    /** 개인 순위표와 같은 완화다 — 함께 되돌린다 (S15P21A503-910). */
+    it('관리자는 여기에도 선다', () => {
+      expect(nicknames(page)).toContain(ADMIN.nickname);
     });
 
     it('연속이 긴 쪽이 앞에 선다', () => {
@@ -577,15 +645,19 @@ describe('랭킹 조회 (e2e)', () => {
       expect(doosan?.memberCount).toBe(2);
     });
 
-    /** 회원 2명 하한 — 감마 혼자인 LG 는 떨어진다. 한 사람 랭킹이 되면 구단 랭킹이 아니다. */
-    it('회원이 한 명뿐인 구단은 빠진다', async () => {
+    /**
+     * ⚠️ **원래는 반대를 단언하던 자리다** — 회원 2명 하한에서 감마 혼자인 LG 가 떨어졌다.
+     * 유저테스트 기간 동안 `MIN_TEAM_MEMBERS` 를 1 로 내려 LG 가 들어온다
+     * (S15P21A503-855). 하한을 되돌릴 때 이 테스트도 같이 되돌린다.
+     */
+    it('회원이 한 명뿐인 구단도 들어온다', async () => {
       const response = await request(app.getHttpServer())
         .get(`${PATH}/teams?period=SEASON`)
         .expect(200);
 
-      expect(
-        asTeams(response).items.map((team) => team.teamCode),
-      ).not.toContain('LG');
+      const lg = asTeams(response).items.find((team) => team.teamCode === 'LG');
+
+      expect(lg?.memberCount).toBe(1);
     });
 
     it('로그인하면 내 구단이 코드로 실린다', async () => {

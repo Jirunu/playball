@@ -22,8 +22,8 @@ import {
 } from '@/features/wallet'
 import { nftMintsAdapter } from '@/features/nft-cards/adapters/nftMintsAdapter'
 import { toSubmitSignatureRequest } from '@/features/nft-cards/api/nftMintsApi'
+import { useAutoProfileImage } from '@/features/nft-cards/hooks/useAutoProfileImage'
 import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
-import { useProfileImage } from '@/features/nft-cards/hooks/useProfileImage'
 import { formatRemaining, remainingMs } from '@/features/nft-cards/lib/decideCountdown'
 import type { MintCardSigningDocument, NftMint } from '@/features/nft-cards/model/types'
 
@@ -74,7 +74,7 @@ type MintFlow =
  *
  * | status | 화면 |
  * |---|---|
- * | `DECIDING` | 결과 + 카운트다운 + 민팅·폐기·다시 만들기 |
+ * | `DECIDING` | 결과 + 카운트다운 + 민팅·버리고 다시 만들기 |
  * | `MINTING` · `MINTED` | 진행 안내 (`MINTED` 는 `/card`) |
  * | 그 밖 | `/card/new` 로 되돌린다 |
  */
@@ -108,12 +108,21 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
 
   /*
     발행이 끝난 카드의 CID. **`mint()` 응답에서 받아 들고 있는다** — 프로필 사진으로
-    쓸지 묻는 데 필요하고, 그 값이 손에 있어 추가 조회가 없다 (S15P21A503-830).
+    거는 데 필요하고, 그 값이 손에 있어 추가 조회가 없다 (S15P21A503-830).
 
     `null` 이면 아직 발행하지 않았거나 이 화면에서 발행한 것이 아니다. 새로고침하면
-    사라지는데, 그래도 되는 것은 **`/card` 에서 언제든 켤 수 있기 때문**이다.
+    사라지는데, 그래도 되는 것은 **`/card` 가 같은 훅으로 보정하기 때문**이다.
   */
   const [mintedCid, setMintedCid] = useState<string | null>(null)
+
+  /*
+    발행에 성공하면 곧바로 프로필 사진으로 건다 (S15P21A503-906). 묻지 않는 이유와
+    실패를 삼키는 이유는 훅 머리말에 있다.
+
+    🔴 **서명 흐름을 막지 않는다.** 훅이 제 effect 에서 돌고 `handleMint` 는 곧장
+    `runSigning` 으로 넘어간다 — 등록을 기다리면 그만큼 지갑 팝업이 늦게 뜬다.
+  */
+  useAutoProfileImage(userId, mintedCid)
 
   const [flow, setFlow] = useState<MintFlow>({ kind: 'idle' })
   // 버튼 disabled 만으로는 부족하다 — React state 갱신 전에 두 번째 클릭이 들어오면
@@ -252,13 +261,22 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
     }
   }
 
-  async function handleDiscard(mintId: string, thenUpload: boolean) {
+  /**
+   * 생성 결과를 버리고 업로드 화면으로 돌아간다.
+   *
+   * **폐기와 이동이 한 몸이다** (S15P21A503-867). 전에는 `다시 만들기`·`버리기` 두 버튼이
+   * 같은 폐기를 부르고 뒤처리만 갈렸는데(`navigate` vs `reload`), **도착지가 어차피 같았다**
+   * — 폐기된 상태는 위 가드가 전부 `/card/new` 로 보낸다. 선택은 둘인데 결과가 하나여서
+   * 합쳤다.
+   *
+   * `replace` 라 뒤로가기가 방금 버린 결정 화면으로 돌아오지 않는다.
+   */
+  async function handleDiscard(mintId: string) {
     if (inFlight.current) return
     inFlight.current = true
     try {
       await nftMintsAdapter.discard(userId, mintId)
-      if (thenUpload) void navigate(ROUTE_PATHS.cardNew, { replace: true })
-      else reload()
+      void navigate(ROUTE_PATHS.cardNew, { replace: true })
     } catch (cause) {
       setFlow({ kind: 'mintFailed', error: toErrorView(cause, '폐기하지 못했어요.') })
     } finally {
@@ -267,13 +285,14 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
   }
 
   return (
-    <section aria-labelledby="card-decide-heading" className="max-w-read space-y-6">
+    <section aria-labelledby="card-decide-heading" className="space-y-6">
       {/*
         🔴 **제목이 상태를 따라간다.** `MINTING` 으로 직접 들어온 사용자에게 "다시 만들 수
         있어요" 라고 하면 거짓이다 — 그 구간은 이미 돈이 나갔고 되돌릴 수 없다.
         서버 상태(`MINTING`)와 이 화면이 방금 한 일(`locked`) 둘 다를 본다.
       */}
-      <div>
+      {/* 제목은 폭 전체를 쓰되 **글줄은 좁게** 둔다 — 설명이 1200px 한 줄이 되면 읽히지 않는다. */}
+      <div className="max-w-read">
         <h1 className="break-keep text-h1" id="card-decide-heading">
           {minting ? '카드를 발행하고 있어요' : '카드가 만들어졌어요'}
         </h1>
@@ -285,23 +304,15 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
       </div>
 
       {mint.status === 'MINTING' ? (
-        <>
-          <MintingPanel />
-          {/*
-            방금 이 화면에서 발행한 사람에게만 묻는다. 새로고침 뒤 들어온 사람에게는
-            `mintedCid` 가 없어 나오지 않는데, **그래도 되는 것은 `/card` 에 같은 토글이
-            있기 때문**이다 (S15P21A503-830).
-          */}
-          {mintedCid === null ? null : <ProfileImageAsk cid={mintedCid} />}
-        </>
+        <MintingPanel />
       ) : (
         <DecidePanel
           boundAddress={boundAddress}
           flow={flow}
           locked={locked}
           mint={mint}
-          onDiscard={(thenUpload) => {
-            if (mint.mintId !== null) void handleDiscard(mint.mintId, thenUpload)
+          onDiscard={() => {
+            if (mint.mintId !== null) void handleDiscard(mint.mintId)
           }}
           onMint={() => {
             if (mint.mintId !== null) void handleMint(mint.mintId)
@@ -328,7 +339,10 @@ function MintingPanel() {
   return (
     // 제목이 이미 "발행하고 있어요" 라고 말한다. 여기서 되풀이하지 않고 **그 다음에 무슨
     // 일이 일어나는지**만 적는다.
-    <div aria-live="polite" className={CARD}>
+    //
+    // 나눌 내용이 없어 한 열이다 (S15P21A503-907). 폭까지 1200 으로 늘리면 문장 두 줄이
+    // 화면을 가로지른다.
+    <div aria-live="polite" className={`${CARD} max-w-read`}>
       <p className="text-body font-medium">체인에 기록되면 카드를 보실 수 있어요.</p>
       <p className="mt-2 text-body-sm text-n-400">
         서명을 마치지 않으셨다면 10분쯤 뒤에 마일리지가 자동으로 돌아가요.
@@ -338,51 +352,37 @@ function MintingPanel() {
 }
 
 /**
- * 발행 직후 한 번 묻기 (S15P21A503-830).
+ * 발행 버튼 아래 고지 (S15P21A503-906).
  *
- * **발행 흐름의 끝이라 사용자가 결과를 막 본 시점**이다. 여기서 놓치면 다시 물을 자리가
- * 없는데, `/card` 의 토글이 그 뒤를 받는다.
+ * **누르기 전에 알아야 하는 것이라 버튼 바로 아래다.** `-830` 이 발행 뒤에 물어보던 것을
+ * 없애면서 이 자리가 그 몫을 대신 받는다 — 자동으로 걸리고 끌 수 없으므로, 말할 기회는
+ * 누르기 전뿐이다.
  *
- * 🔴 **실패해도 발행은 끝난 상태다.** 문구가 발행이 되돌아간 것처럼 읽히지 않게 한다 —
- * 여기서 잘못 쓰면 사용자는 1,000 M 을 날린 줄 안다.
+ * 🔴 **라임을 쓰지 않는다.** 바로 위 발행 버튼이 이미 라임이고, 한 면에 신호가 둘이면
+ * 둘 다 신호가 아니게 된다 (design-system §6). 헤더의 `NftCardNudge` 가 같은 근거로
+ * 잉크 면 위에서 흰 말풍선을 쓰는데, 여기는 흰 면이라 반대로 잉크 말풍선이 된다.
+ *
+ * ⚠️ **문구는 `aria-hidden` 이 아니다.** 꼬리 조각만 감춘다 — 장식이 아니라 내용이다.
+ *
+ * ⚠️ 랭킹 노출은 **프로필 설정과 무관하게** 일어난다. 랭킹 질의가 `users.profileImageCid`
+ * 가 아니라 `nft_mints.imageCid` 를 읽기 때문이다 (S15P21A503-858). 그래서 *"등록되고,
+ * 랭킹에도 보여요"* 를 한 문장에 함께 적는다 — 둘은 사실 같은 스위치가 아니다.
  */
-function ProfileImageAsk({ cid }: { cid: string }) {
-  const userId = useCurrentUserId()
-  const { cid: current, save, saving, error } = useProfileImage(userId)
-  const [dismissed, setDismissed] = useState(false)
-
-  // 이미 이 카드를 쓰고 있거나(재진입), 조회 전이거나, 사용자가 넘겼으면 묻지 않는다.
-  if (dismissed || current === undefined || current === cid) return null
-
+function MintNotice() {
   return (
-    <div className={CARD}>
-      <p className="text-body font-medium">이 사진을 프로필 사진으로 쓸까요?</p>
-      {error === null ? (
-        <p className="mt-2 text-body-sm text-n-400">나중에 카드 화면에서도 바꿀 수 있어요.</p>
-      ) : (
-        <p className="mt-2 text-body-sm break-words text-failed" role="alert">
-          {/* 🔴 "카드는 발행됐어요" 를 반드시 함께 말한다. */}
-          프로필 사진만 설정하지 못했어요. 카드는 발행됐어요.
-        </p>
-      )}
-      <div className="mt-3 flex flex-wrap gap-3">
-        <button
-          className={ACCENT_BUTTON}
-          disabled={saving}
-          onClick={() => void save(cid)}
-          type="button"
-        >
-          {saving ? '설정하는 중이에요…' : '네, 쓸게요'}
-        </button>
-        <button
-          className={OUTLINE_BUTTON}
-          disabled={saving}
-          onClick={() => setDismissed(true)}
-          type="button"
-        >
-          나중에
-        </button>
-      </div>
+    <div className="flex flex-col items-start">
+      {/*
+        꼬리. 위를 향한다 — 말풍선이 버튼 **아래**에 붙기 때문이다. 왼쪽에서 24px 은
+        발행 버튼 가운데 언저리다. `NftCardNudge` 와 같은 이유로 회전한 정사각형이 아니라
+        테두리로 만든 삼각형을 쓴다.
+      */}
+      <span
+        aria-hidden="true"
+        className="ml-6 size-0 -mb-px border-x-7 border-b-6 border-x-transparent border-b-navy"
+      />
+      <p className="rounded-lg bg-navy px-4 py-3 text-body-sm font-medium break-keep text-n-0">
+        NFT 사진을 발행하면 내 프로필 사진으로 등록되고, 랭킹에도 보여요. 해제는 불가능해요!
+      </p>
     </div>
   )
 }
@@ -398,7 +398,8 @@ type DecidePanelProps = {
   locked: boolean
   onMint: () => void
   onRetrySign: (document: MintCardSigningDocument) => void
-  onDiscard: (thenUpload: boolean) => void
+  /** 결과를 버리고 업로드 화면으로 돌아간다. 폐기와 이동이 한 몸이다 (S15P21A503-867) */
+  onDiscard: () => void
 }
 
 function DecidePanel({
@@ -452,8 +453,19 @@ function DecidePanel({
   const busy = flow.kind === 'minting' || flow.kind === 'signing' || flow.kind === 'submitting'
 
   return (
-    <div className="space-y-6">
-      <div className={CARD}>
+    /*
+      🔴 **왼쪽은 보는 것, 오른쪽은 정하는 것** (S15P21A503-907). 결과를 보면서 결정하는
+      화면이라 둘이 세로로 늘어서면 이미지를 스크롤로 밀어낸 채 버튼을 누르게 된다.
+
+      `flex-wrap` 이라 좁아지면 저절로 한 줄씩 내려간다 — 확장 패널이 열려 뷰포트가
+      900~1100px 이 되는 상황을 미디어 쿼리 없이 받는다. `MyNftCardPage` 와 같은 방식이다.
+
+      두 열을 거의 같게 둔다. 이미지가 **정사각이라 넓힐수록 세로로도 길어지고**, 반대로
+      오른쪽은 카운트다운·지갑·버튼·고지가 쌓여 세로가 이미 길다 — 비슷한 폭에서 두 기둥의
+      키가 맞는다.
+    */
+    <div className="flex flex-wrap items-start gap-6">
+      <div className={`${CARD} flex-[1_1_320px]`}>
         {imageError ? (
           <p className="text-body break-words text-failed">
             결과 이미지를 불러오지 못했어요. 새로고침해 주세요.
@@ -461,90 +473,92 @@ function DecidePanel({
         ) : (
           <img
             alt="생성된 카드 이미지"
-            className="mx-auto block w-full max-w-sm rounded-md border border-n-100 bg-n-25"
+            // `max-w-sm` 을 걷었다 — 열이 곧 이 카드의 폭이다 (S15P21A503-907).
+            className="block w-full rounded-md border border-n-100 bg-n-25"
             src={image ?? undefined}
           />
         )}
       </div>
 
-      {/* 남은 시간. 숫자가 1초마다 바뀌므로 `aria-live` 를 걸지 않는다 — 매초 읽어 준다. */}
-      {locked ? null : (
-        <div className={CARD}>
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-body-sm text-n-400">결정 시간</span>
-            <span className="text-metric-md tabular-nums text-navy">
-              {expired ? '0:00' : formatRemaining(left)}
-            </span>
+      <div className="flex-[1_1_360px] space-y-6">
+        {/* 남은 시간. 숫자가 1초마다 바뀌므로 `aria-live` 를 걸지 않는다 — 매초 읽어 준다. */}
+        {locked ? null : (
+          <div className={CARD}>
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-body-sm text-n-400">결정 시간</span>
+              <span className="text-metric-md tabular-nums text-navy">
+                {expired ? '0:00' : formatRemaining(left)}
+              </span>
+            </div>
+            <p className="mt-2 text-body-sm text-n-400">
+              {expired
+                ? '시간이 지나 곧 사라져요. 처음부터 다시 만들어 주세요.'
+                : '이 시간이 지나면 만들어진 이미지는 사라져요. 발행하지 않으시면 비용도 들지 않아요.'}
+            </p>
           </div>
-          <p className="mt-2 text-body-sm text-n-400">
-            {expired
-              ? '시간이 지나 곧 사라져요. 처음부터 다시 만들어 주세요.'
-              : '이 시간이 지나면 만들어진 이미지는 사라져요. 발행하지 않으시면 비용도 들지 않아요.'}
-          </p>
-        </div>
-      )}
+        )}
 
-      <FlowNotice flow={flow} onRetrySign={onRetrySign} />
+        <FlowNotice flow={flow} onRetrySign={onRetrySign} />
 
-      {/*
+        {/*
         서명이 필요한 흐름이라 등록 지갑이 연결돼 있어야 문장이 성립한다. 카드를 함께 두는
         것은 **여기서 바로 풀 수 있어야** 하기 때문이다 — 안내만 있으면 사용자가 다른 화면을
         찾아 나갔다가 30분 결정 시간을 흘려보낸다.
       */}
-      {locked || walletReady ? null : (
-        <div className="space-y-3">
-          <div className="rounded-md border border-n-400 bg-n-50 p-3">
-            <p className="text-body-sm break-words">
-              발행은 등록한 지갑의 서명이 필요해요. 아래에서 연결해 주세요.
-            </p>
-          </div>
-          {/*
+        {locked || walletReady ? null : (
+          <div className="space-y-3">
+            <div className="rounded-md border border-n-400 bg-n-50 p-3">
+              <p className="text-body-sm break-words">
+                발행은 등록한 지갑의 서명이 필요해요. 아래에서 연결해 주세요.
+              </p>
+            </div>
+            {/*
             `note` 기본값("충전할 코인은 이 지갑에서 나가요")은 여기서 **틀린 말**이다.
             발행 비용은 마일리지고 지갑은 서명만 한다 — 그 prop 이 존재하는 이유가 이것이다.
           */}
-          <ConnectedWalletCard
-            boundAddress={boundAddress}
-            note="발행 비용은 마일리지로 내고, 지갑은 서명만 해요."
-            switchAsAccent
-          />
-        </div>
-      )}
+            <ConnectedWalletCard
+              boundAddress={boundAddress}
+              note="발행 비용은 마일리지로 내고, 지갑은 서명만 해요."
+              switchAsAccent
+            />
+          </div>
+        )}
 
-      {locked ? null : (
-        <div className="flex flex-wrap gap-3">
-          {/*
+        {locked ? null : (
+          <div className="flex flex-wrap gap-3">
+            {/*
             🔴 **버튼 문구가 확인 단계를 대신한다.** 무엇이 나가는지가 누르는 대상에 적혀
             있다. 충전·인출이 확인 화면을 따로 둔 것과 갈리는데, 그쪽은 금액을 사용자가
             입력해 오타가 가능하고 이쪽은 고정 상수라 확인할 값이 없다.
           */}
-          <button
-            className={ACCENT_BUTTON}
-            disabled={!walletReady || busy || expired || mintId === null}
-            onClick={onMint}
-            type="button"
-          >
-            {flow.kind === 'minting'
-              ? '발행하는 중이에요…'
-              : `${NFT_MINT_COST.toLocaleString('ko-KR')} M 내고 발행하기`}
-          </button>
-          <button
-            className={OUTLINE_BUTTON}
-            disabled={busy || mintId === null}
-            onClick={() => onDiscard(true)}
-            type="button"
-          >
-            다시 만들기
-          </button>
-          <button
-            className={OUTLINE_BUTTON}
-            disabled={busy || mintId === null}
-            onClick={() => onDiscard(false)}
-            type="button"
-          >
-            버리기
-          </button>
-        </div>
-      )}
+            <button
+              className={ACCENT_BUTTON}
+              disabled={!walletReady || busy || expired || mintId === null}
+              onClick={onMint}
+              type="button"
+            >
+              {flow.kind === 'minting'
+                ? '발행하는 중이에요…'
+                : `${NFT_MINT_COST.toLocaleString('ko-KR')} M 내고 발행하기`}
+            </button>
+            {/*
+            🔴 **문구가 두 가지를 다 말한다** (S15P21A503-867). `버리기` 만 쓰면 도착지가
+            업로드 화면이라는 것을 숨기고, `다시 만들기` 만 쓰면 **지금 결과가 사라진다는
+            사실**을 숨긴다. 되돌릴 수 없는 쪽이 이름에 남아 있어야 한다.
+          */}
+            <button
+              className={OUTLINE_BUTTON}
+              disabled={busy || mintId === null}
+              onClick={onDiscard}
+              type="button"
+            >
+              버리고 다시 만들기
+            </button>
+          </div>
+        )}
+
+        {locked ? null : <MintNotice />}
+      </div>
     </div>
   )
 }
@@ -584,8 +598,8 @@ function FlowNotice({
         </p>
         {flow.kind === 'signing' ? (
           <p className="mt-2 text-body-sm text-n-400">
-            거부하셔도 다시 서명하실 수 있어요. 지갑 서명을 거부하시면 10분쯤 뒤에
-            마일리지가 자동으로 돌아가요.
+            거부하셔도 다시 서명하실 수 있어요. 지갑 서명을 거부하시면 10분쯤 뒤에 마일리지가
+            자동으로 돌아가요.
           </p>
         ) : null}
       </div>

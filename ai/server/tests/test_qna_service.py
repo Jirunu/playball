@@ -8,6 +8,8 @@ from kbo_ai_server.services import qna_service
 from kbo_ai_server.services.qna_service import (
     _EVASIVE_RESPONSE,
     _INSUFFICIENT_RESPONSE,
+    _name_collision,
+    _normalize_casual_performance_query,
     answer_question,
 )
 from kbo_ai_server.services.rag_client import RagChunk
@@ -254,6 +256,41 @@ def test_answer_question_uses_context_when_question_omits_subject(
     assert "막연하게 잡힌 무관한 근거" not in last_user_message
 
 
+def test_answer_question_does_not_merge_short_followup_with_player_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"페덱은?"처럼 사람 이름만 있는 짧은 후속 질문은 직전 질문("클레빈저
+    요즘 잘해?")과 합쳐지면 안 된다 - 합쳐지면 LLM이 두 질문으로 오인해 직전
+    답변을 반복해버리는 문제가 실측으로 확인됐다(S15P21A503-886). "탈삼진은?" 같은
+    스탯 용어 후속 질문(S15P21A503-784)과 달리, 사람 이름은 그 자체로 주어가
+    명확해 합칠 필요가 없다."""
+    monkeypatch.setattr(
+        qna_service, "retrieve_chunks", lambda question, k: [RagChunk(text="근거", distance=0.1, metadata={})]
+    )
+    session_id = "player-name-followup-session"
+    first_client = _FakeClient([_sufficient("클레빈저(NC)는 평균자책점 3.00입니다.")])
+    answer_question(
+        _sample_request(question="클레빈저 요즘 잘해?", session_id=session_id), client=first_client
+    )
+
+    captured: dict = {}
+
+    class _CapturingCompletions(_FakeCompletions):
+        def create(self, **kwargs: object) -> SimpleNamespace:
+            captured["messages"] = kwargs["messages"]
+            return super().create(**kwargs)
+
+    second_client = _FakeClient([_sufficient("페덱(삼성)은 평균자책점 2.93입니다.")])
+    second_client.chat.completions = _CapturingCompletions(
+        [_sufficient("페덱(삼성)은 평균자책점 2.93입니다.")]
+    )
+    answer_question(_sample_request(question="페덱은?", session_id=session_id), client=second_client)
+
+    last_user_message = captured["messages"][-1]["content"]
+    assert "[질문]\n페덱은?" in last_user_message
+    assert "클레빈저 요즘 잘해?" not in last_user_message
+
+
 def test_answer_question_remembers_session_context(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         qna_service,
@@ -279,3 +316,172 @@ def test_answer_question_remembers_session_context(monkeypatch: pytest.MonkeyPat
     roles_and_content = [(m["role"], m["content"]) for m in captured["messages"]]
     assert ("user", "첫 질문") in roles_and_content
     assert ("assistant", "첫 번째 답변입니다.") in roles_and_content
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("전준표 잘해?", "전준표 성적 어때"),
+        ("전준표 잘하나?", "전준표 성적 어때"),
+        ("전준표 잘함", "전준표 성적 어때"),
+        ("전준표 잘하고 있어?", "전준표 성적 어때"),
+        ("전준표 잘하고있어?", "전준표 성적 어때"),
+        ("전준표 못해?", "전준표 성적 어때"),
+        ("아빌라 잘 던져?", "아빌라 성적 어때"),
+        ("아빌라 잘 던지나?", "아빌라 성적 어때"),
+        ("구자욱 잘 쳐?", "구자욱 성적 어때"),
+        ("구자욱 잘 치고 있어?", "구자욱 성적 어때"),
+        ("김도영 폼 어때?", "김도영 성적 어때"),
+        ("김도영 컨디션 어때?", "김도영 성적 어때"),
+        ("김도영 상태 어때?", "김도영 성적 어때"),
+    ],
+)
+def test_normalize_casual_performance_query_matches(question: str, expected: str) -> None:
+    assert _normalize_casual_performance_query(question) == expected
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "전준표 성적 어때?",  # 이미 정상 동작하는 형태 - 손대지 않는다
+        "김도영 홈런 몇개야?",
+        "삼성 NC 상대전적 어때",
+        "류현진 WHIP 몇이야?",
+    ],
+)
+def test_normalize_casual_performance_query_leaves_other_questions_unchanged(question: str) -> None:
+    assert _normalize_casual_performance_query(question) == question
+
+
+def test_answer_question_uses_normalized_query_for_casual_performance_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"전준표 잘해?"는 RAG 검색 쿼리만 "전준표 성적 어때"로 정규화되고, LLM에
+    보여줄 [질문]과 세션 히스토리는 원래 문장 그대로 유지돼야 한다."""
+    captured_queries: list[str] = []
+
+    def _fake_retrieve(question: str, k: int) -> list[RagChunk]:
+        captured_queries.append(question)
+        return [RagChunk(text="2026시즌 키움 투수 전준표: ...", distance=0.1, metadata={})]
+
+    monkeypatch.setattr(qna_service, "retrieve_chunks", _fake_retrieve)
+    fake_client = _FakeClient([_sufficient("전준표(키움)는 ...")])
+
+    answer_question(_sample_request(question="전준표 잘해?"), client=fake_client)
+
+    assert "전준표 성적 어때" in captured_queries
+    assert "전준표 잘해?" not in captured_queries
+
+
+def test_answer_question_returns_specific_message_for_unfound_head_to_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"A B 상대전적/맞대결" 질문이 RAG·웹검색 둘 다 근거를 못 찾으면, "둘이 한
+    번도 안 붙었다"고 단정하지 않는 중립적인 구체 안내 문구를 반환해야 한다."""
+    monkeypatch.setattr(qna_service, "retrieve_chunks", lambda question, k: [])
+    monkeypatch.setattr(qna_service, "_web_search_evidence", lambda question: [])
+    fake_client = _FakeClient([_insufficient()])
+
+    response = answer_question(
+        _sample_request(question="구자욱 클레빈저 상대전적 어때"), client=fake_client
+    )
+
+    assert response.answer != _INSUFFICIENT_RESPONSE
+    assert "구자욱" in response.answer
+    assert "클레빈저" in response.answer
+    assert "상대전적" in response.answer
+    assert "맞붙지 않았거나" in response.answer
+
+
+def _chunk(player: str, category: str, team: str, year: int, text: str = "") -> RagChunk:
+    return RagChunk(
+        text=text or f"{year}시즌 {team} {category} {player}: ...",
+        distance=0.1,
+        metadata={"player": player, "category": category, "team": team, "year": year},
+    )
+
+
+def test_name_collision_detects_same_year_different_team() -> None:
+    chunks = [
+        _chunk("김민준", "hitter", "SK", 2018),
+        _chunk("김민준", "hitter", "넥센", 2018),
+    ]
+    result = _name_collision(chunks)
+    assert result is not None
+    assert result[0] == "김민준"
+
+
+def test_name_collision_detects_same_team_pitcher_and_hitter() -> None:
+    """실사용 중 재현된 실제 사례 - SSG 투수 김민준 + SSG 타자 김민준."""
+    chunks = [
+        _chunk("김민준", "pitcher", "SSG", 2026),
+        _chunk("김민준", "hitter", "SSG", 2026),
+    ]
+    result = _name_collision(chunks)
+    assert result is not None
+    name, pairs = result
+    assert name == "김민준"
+    assert ("SSG", "pitcher") in pairs
+    assert ("SSG", "hitter") in pairs
+
+
+def test_name_collision_ignores_same_player_across_different_years() -> None:
+    """트레이드·FA로 여러 해에 걸쳐 팀을 옮긴 같은 선수는 동명이인으로 오판하면
+    안 된다 - 연도가 다르면 한 사람의 이적 이력일 수 있다."""
+    chunks = [
+        _chunk("김도영", "hitter", "KIA", 2023),
+        _chunk("김도영", "hitter", "LG", 2025),
+    ]
+    assert _name_collision(chunks) is None
+
+
+def test_name_collision_ignores_hit_vs_pit_chunks() -> None:
+    chunks = [
+        _chunk("전준표", "hit_vs_pit", "키움", 2026, text="2026시즌 투수 전준표(키움) vs 타자 김도영(KIA) 맞대결 기록: ..."),
+        _chunk("전준표", "pitcher", "키움", 2026),
+    ]
+    assert _name_collision(chunks) is None
+
+
+def test_answer_question_returns_collision_message_instead_of_merging(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """동명이인 근거가 섞이면 LLM을 부르지 않고 바로 구분을 요청해야 한다 -
+    LLM에게 맡기면 서로 다른 사람의 사실을 하나로 합쳐 서술하는 게 실사용 중
+    확인됐다."""
+    monkeypatch.setattr(
+        qna_service,
+        "retrieve_chunks",
+        lambda question, k: [
+            _chunk("김민준", "pitcher", "SSG", 2026, text="2026시즌 SSG 투수 김민준: 평균자책점 3.47..."),
+            _chunk("김민준", "hitter", "SSG", 2026, text="2026시즌 SSG 타자 김민준: 타율 0.100..."),
+        ],
+    )
+    fake_client = _FakeClient([])  # LLM이 호출되면 큐가 비어 즉시 실패해야 함
+
+    response = answer_question(_sample_request(question="김민준 잘하나?"), client=fake_client)
+
+    assert fake_client.chat.completions.calls == 0
+    assert "김민준" in response.answer
+    assert "여러 명" in response.answer
+    assert "SSG 타자" in response.answer
+    assert "SSG 투수" in response.answer
+    assert response.answer != _INSUFFICIENT_RESPONSE
+
+
+def test_web_search_evidence_scopes_query_to_kbo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """네이버 뉴스 검색은 "KBO"를 붙여서 야구와 무관한 동명이인 뉴스(e스포츠 등)가
+    섞이지 않게 범위를 좁혀야 한다."""
+    from kbo_ai_server.services.naver_news_service import NewsItem
+
+    captured: dict = {}
+
+    def _fake_search_news(query: str, display: int) -> list[NewsItem]:
+        captured["query"] = query
+        return [NewsItem(title="제목", description="설명", link="https://example.com", pub_date="")]
+
+    monkeypatch.setattr(qna_service, "search_news", _fake_search_news)
+
+    qna_service._web_search_evidence("김민준 잘해?")
+
+    assert captured["query"] == "KBO 김민준 잘해?"

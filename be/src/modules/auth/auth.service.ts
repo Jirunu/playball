@@ -11,11 +11,16 @@ import { randomBytes } from 'node:crypto';
 import type { Env } from '../../common/config/env.schema';
 import { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
+import {
+  assertNameAllowed,
+  findNameViolation,
+} from '../../common/moderation/restricted-name';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { parseAccessTokenClaims, type AccessTokenClaims } from './access-token';
 import type { AvailabilityField } from './dto/availability.query.dto';
+import type { AvailabilityResponseDto } from './dto/availability.response.dto';
 import type { LogInRequestDto } from './dto/log-in.request.dto';
 import type { LogInResponseDto } from './dto/log-in.response.dto';
 import type { SignUpRequestDto } from './dto/sign-up.request.dto';
@@ -110,13 +115,26 @@ export class AuthService {
   ) {}
 
   /**
-   * 아이디 또는 닉네임의 사용 가능 여부(중복 여부)를 확인한다.
+   * 아이디 또는 닉네임의 사용 가능 여부를 확인한다.
+   *
+   * 🔴 **"중복인가" 만 보지 않는다** (S15P21A503-861). 사용 금지어도 `available: false` 다.
+   * 성격이 다른 세 거절이라 **`reason` 으로 갈라 내보낸다** (S15P21A503-883) — 화면이
+   * 셋을 "이미 사용 중" 한 문구로 그리면, 접두사에 걸린 사용자가 `admin1`·`admin2` 를
+   * 끝없이 시도한다.
+   *
+   * 금지어를 **DB 조회보다 먼저** 본다. 어차피 거절할 값이라 질의를 돌릴 이유가 없다.
    *
    * @param field 확인할 대상 필드 ('loginId' | 'nickname')
    * @param value 확인할 값 (대소문자 보존)
-   * @returns 사용 가능(미중복) 여부
+   * @returns 사용 가능 여부와 거절 사유. 사용 가능하면 `reason` 이 `null`
    */
-  async isAvailable(field: AvailabilityField, value: string): Promise<boolean> {
+  async checkAvailability(
+    field: AvailabilityField,
+    value: string,
+  ): Promise<AvailabilityResponseDto> {
+    const violation = findNameViolation(value);
+    if (violation !== null) return { available: false, reason: violation };
+
     const found =
       field === 'loginId'
         ? await this.prisma.user.findUnique({
@@ -128,7 +146,9 @@ export class AuthService {
             select: { id: true },
           });
 
-    return found === null;
+    return found === null
+      ? { available: true, reason: null }
+      : { available: false, reason: 'DUPLICATED' };
   }
 
   /**
@@ -154,10 +174,21 @@ export class AuthService {
    *
    * @param request 회원가입 요청 DTO
    * @returns 생성된 사용자 기본 정보
-   * @throws {AppException} 400 논스 만료 또는 서명 불일치
+   * @throws {AppException} 400 사용 금지어, 논스 만료 또는 서명 불일치
    * @throws {AppException} 409 아이디/닉네임/지갑 주소 중복
    */
   async signUp(request: SignUpRequestDto): Promise<SignUpResponseDto> {
+    /*
+      🔴 **서명 검증보다 먼저 본다** (S15P21A503-861). 입력 모양 거절이라 암호 연산을 돌릴
+      이유가 없고, 새는 정보도 없다 — 어떤 이름이 막히는지는 공개 엔드포인트인
+      `GET /auth/availability` 가 이미 알려 준다.
+
+      DTO 데코레이터로 두지 않은 이유는 댓글 클린봇과 같다. 길이 위반과 달리 **사용자가
+      무엇을 고쳐야 할지 모르는 거절**이라 `VALIDATION_FAILED` 와 코드가 갈려야 한다.
+    */
+    assertNameAllowed('아이디', request.loginId);
+    assertNameAllowed('닉네임', request.nickname);
+
     const verdict = verifyWalletChallenge(
       this.config.get('WALLET_CHALLENGE_SECRET', { infer: true }),
       request.walletAddress,

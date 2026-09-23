@@ -2,10 +2,12 @@ import { NFT_MINT_STATUSES, type NftMintStatus } from '@app/shared'
 
 import { apiRequest } from '@/app/api/client'
 import {
+  GENDER_FIELD_NAME,
   PHOTO_FIELD_NAME,
   type Eip712Field,
   type MintCardSigningDocument,
   type MintResult,
+  type NftCardGender,
   type NftMint,
   type NftMintResponse,
   type SubmitSignatureRequest,
@@ -105,10 +107,18 @@ export async function fetchMintStatus(userId: string, signal?: AbortSignal): Pro
  *
  * `AbortSignal` 을 받지 않는다 — 끊어도 서버가 만든 발행 행이 사라지지 않아, 실제로 생긴
  * 발행을 사용자에게 못 알려주는 상태가 된다 (코드 규칙 9).
+ *
+ * 🔴 **`gender` 를 같이 싣는다** (S15P21A503-875). 응원 구단(`team_key`)과 달리 서버가 채울
+ * 정본이 없어서다 — `users` 에 성별 칼럼이 없다. 이 값이 빠지면 BE 가 GPU 를 부를 수 없다.
  */
-export async function uploadPhoto(userId: string, file: File): Promise<NftMint> {
+export async function uploadPhoto(
+  userId: string,
+  file: File,
+  gender: NftCardGender,
+): Promise<NftMint> {
   const body = new FormData()
   body.append(PHOTO_FIELD_NAME, file)
+  body.append(GENDER_FIELD_NAME, gender)
 
   const data = await apiRequest<unknown>(nftMintsBase(userId), { method: 'POST', body })
   return mapNftMint(parseNftMintResponse(data))
@@ -292,9 +302,12 @@ export async function submitSignature(
 /**
  * 생성 결과를 지금 폐기한다. 만료 배치가 30분 뒤 하는 일을 사용자가 당겨서 하는 것이다.
  *
- * ⚠️ **BE 에 아직 이 엔드포인트가 없다** (2026-09-20). 계약 초안은
- * `fe/docs/api/nft-mints-discard.md` 에 있고, 배포 환경에서는 404 가 돌아온다.
- * 폐기하지 못해도 사용자가 갇히지는 않는다 — 30분이 지나면 자동으로 `EXPIRED` 가 된다.
+ * BE 에 엔드포인트가 있다 — `S15P21A503-852` 가 `DELETE :mintId` 로 붙였다
+ * (`be/src/modules/nft/nft-mints.controller.ts`). 계약 초안은
+ * `fe/docs/api/nft-mints-discard.md` 에 있고, **그 문서의 "BE 에 아직 없다" 전제는 낡았다.**
+ *
+ * `DECIDING` 이 아니면 409 다. 폐기하지 못해도 사용자가 갇히지는 않는다 — 30분이 지나면
+ * 자동으로 `EXPIRED` 가 된다.
  */
 export async function discard(userId: string, mintId: string): Promise<void> {
   await apiRequest<void>(`${nftMintsBase(userId)}/${encodeURIComponent(mintId)}`, {

@@ -219,6 +219,12 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
     await prisma.txBatch.deleteMany({
       where: { chainId: 31337 },
     });
+    // 만료 거절이 남긴 알림도 치운다 (S15P21A503-871). 여러 테스트가 베팅을 만료시키므로
+    // 남겨 두면 "이 테스트가 남긴 한 줄" 을 셀 수 없다. 사용자는 `afterAll` 까지 살아 있어
+    // Cascade 가 대신 치워 주지 않는다.
+    await prisma.notification.deleteMany({
+      where: { user: { loginId: { in: [TEST_USER_LOGIN, 'relayer-user-2'] } } },
+    });
     // 선지급 충전 줄도 함께 지운다 (S15P21A503-461). 아래에서 `softBalance` 를 0 으로
     // 되돌리는데 충전 줄이 남아 있으면 I3(`softBalance = Σ softGranted`)이 어긋난다.
     await prisma.pointTransaction.deleteMany({
@@ -316,6 +322,24 @@ describe('RelayerService 통합 테스트 (Real DB on port 5443)', () => {
       where: { id: testUserId },
     });
     expect(availableForBet(updatedUser)).toBe(initialBalance);
+
+    // 알림 적재 검증 (S15P21A503-871). 인덱서의 체인 거절과 **같은 종류**를 남긴다 —
+    // 구분이 필요하면 `targetId` 로 `bets` 를 조인해 `failReason`(여기서는
+    // `DEADLINE_EXPIRED`)을 읽는다.
+    const notifications = await prisma.notification.findMany({
+      where: { userId: testUserId },
+    });
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]?.type).toBe('BET_REJECTED');
+    expect(notifications[0]?.targetId).toBe(bet.id);
+
+    // 두 번째 틱에서도 줄이 늘지 않는다 — 이 건은 이제 `REJECTED` 라 만료 후보 조회
+    // (`status: QUEUED`)에 걸리지 않는다. (후보로는 걸렸는데 `updateMany` 가 `count: 0`
+    // 인 경우는 `relayer.service.spec.ts` 가 목으로 본다.)
+    await relayerService.processBatches(new Date('2026-09-03T12:00:01.000Z'));
+    expect(
+      await prisma.notification.count({ where: { userId: testUserId } }),
+    ).toBe(1);
   });
 
   /**

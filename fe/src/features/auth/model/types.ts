@@ -53,10 +53,11 @@ export type MyProfile = AuthUser & {
   /**
    * 프로필 사진으로 쓰기로 한 NFT 카드의 CID (S15P21A503-830). **`null` 이 "안 씀" 이다.**
    *
-   * 🔴 **URL 이 아니라 CID 다.** 열람 주소 조립은 화면 몫이고
-   * (`features/nft-cards/lib/ipfsGateway.ts`), URL 을 저장하면 게이트웨이를 바꿀 때 저장된
-   * 모든 행을 마이그레이션해야 한다 (`docs/pinata_integration.md` §6 이 컨트랙트에 대해
-   * 경고한 것과 같은 함정).
+   * 🔴 **URL 이 아니라 CID 다.** URL 을 저장하면 게이트웨이를 바꿀 때 저장된 모든 행을
+   * 마이그레이션해야 한다 (`docs/pinata_integration.md` §6 이 컨트랙트에 대해 경고한 것과
+   * 같은 함정). 보여 줄 때는 이 CID 로 `nftImageUrl()` 을 만든다
+   * (`features/nft-cards/lib/nftImageUrl.ts`) — 그 경로가 서버의 리다이렉트를 타고
+   * 게이트웨이로 간다 (S15P21A503-854).
    *
    * ⚠️ **가리키는 카드가 사라질 수 있다.** 발행이 환불로 되돌려지면 서버가 이 칸도 함께
    * 비우지만(S15P21A503-832), 그 사이에 읽어 둔 값은 게이트웨이 404 가 된다 — 받는 쪽은
@@ -117,6 +118,36 @@ export type MyBalance = {
 /** 아이디와 닉네임 둘 다 UNIQUE 제약이 있어 중복 확인 대상이다. */
 export const AVAILABILITY_FIELDS = ['loginId', 'nickname'] as const
 export type AvailabilityField = (typeof AVAILABILITY_FIELDS)[number]
+
+/**
+ * 중복 확인이 거절하는 이유 (S15P21A503-883·-884).
+ *
+ * 🔴 **중복 확인은 중복만 보지 않는다.** 서버는 사용 금지어(운영 주체 사칭어·욕설)도
+ * `available: false` 로 돌려주고, 어느 쪽인지는 이 값이 가른다.
+ *
+ * | | 사용자가 해야 할 일 |
+ * |---|---|
+ * | `DUPLICATED` | **다른 값** — 숫자를 붙이면 된다 |
+ * | `IMPERSONATION` | **다른 계열의 값** — 사칭어는 접두사 일치라 `admin1` 도 함께 막힌다 |
+ * | `PROFANITY` | **다른 계열의 값** |
+ *
+ * ⚠️ **셋을 한 문구로 그리면 안 된다.** 뒤의 둘을 "이미 사용 중" 으로 안내하면 사용자가
+ * 숫자만 바꿔 계속 시도한다. 문구는 `NAME_REJECTION_MESSAGES` 에 있다.
+ */
+export const AVAILABILITY_REASONS = ['DUPLICATED', 'IMPERSONATION', 'PROFANITY'] as const
+export type AvailabilityReason = (typeof AVAILABILITY_REASONS)[number]
+
+/**
+ * 중복 확인 응답.
+ *
+ * `available: true` 면 `reason` 은 `null` 이다. 반대로 `available: false` 인데 `reason` 이
+ * `null` 인 경우가 있다 — **서버가 우리가 모르는 사유를 보냈거나, `-883` 이전 배포다.**
+ * 그때도 "쓸 수 없다" 는 사실은 확실하므로 버리지 않는다 (`parseAvailability` 참고).
+ */
+export type AvailabilityResult = {
+  available: boolean
+  reason: AvailabilityReason | null
+}
 
 /**
  * 내 정보 수정 요청 (S15P21A503-621·-730). `PATCH /users/{userId}`.
@@ -216,6 +247,14 @@ export const AUTH_ERROR_CODES = {
   INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
   USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
   USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
+  /**
+   * 아이디·닉네임에 사용 금지어가 있다 (S15P21A503-861).
+   *
+   * 🔴 **한 코드에 네 문장이 매달려 있다** — 아이디/닉네임 × 사칭어/욕설. 그래서 화면이
+   * 고정 문구를 쓰면 넷 중 셋이 틀린다. **서버 `message` 를 그대로 그린다.**
+   * 중복 확인(`GET /auth/availability`)에서는 같은 판정이 200 + `reason` 으로 온다.
+   */
+  USER_NAME_NOT_ALLOWED: 'USER_NAME_NOT_ALLOWED',
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',
   SIGNATURE_INVALID: 'SIGNATURE_INVALID',
   NONCE_EXPIRED: 'NONCE_EXPIRED',

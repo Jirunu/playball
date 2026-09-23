@@ -44,6 +44,7 @@ function toItemDto(entry: RankedEntry): RankingItemDto {
     // 🔴 구단 순위의 `teamCode` 와 같은 표기로 맞춘다 (`canonicalTeam` 참고).
     supportedTeam: canonicalTeam(entry.supportedTeam),
     joinedAt: entry.joinedAt.toISOString(),
+    cardImageCid: entry.cardImageCid,
     settledBets: entry.settledBets,
     hitBets: entry.hitBets,
     missBets: entry.missBets,
@@ -164,7 +165,7 @@ export class RankingsController {
       '🔴 `me` 는 **세 갈래**다 — `null`(비로그인 또는 그 기간 참여 0건) / `rank: null` 인 ' +
       '객체(참여는 했으나 하한 미달, **통계는 살아 있다**) / 순위 있음. 앞의 둘을 같은 ' +
       '문구로 묶으면 "N건 더 참여하면 순위에 들어갑니다" 를 만들 수 없다.\n\n' +
-      '⚠️ 응답은 최대 60초 묵은 캐시다. `periodEnd` 가 아니라 **`asOf`** 가 스냅샷 시각이니 ' +
+      '⚠️ 응답은 최대 20초 묵은 캐시다. `periodEnd` 가 아니라 **`asOf`** 가 스냅샷 시각이니 ' +
       '화면은 그것을 적는다.',
   })
   @ApiEnvelope(RankingsPageDto, { description: '조회 성공' })
@@ -201,7 +202,7 @@ export class RankingsController {
     description:
       '현재 몇 연승 중인지로 줄 세운다. **기간 파라미터가 없다** — "현재 연속" 은 기간을 ' +
       '자르는 순간 뜻이 사라진다.\n\n' +
-      '봉투의 `minSettledBets` 는 여기서 **연속 길이의 하한**이다 (1연승은 연속이 아니다).\n\n' +
+      '봉투의 `minSettledBets` 는 여기서 **연속 길이의 하한**이다.\n\n' +
       '🔴 통계 칸(적중률·투입·회수)도 **전 기간**으로 집계한다 — 시즌으로 자르면 해가 바뀌는 ' +
       '순간 지난해 연승자의 줄이 사라져, 연속은 살아 있는데 표에서 없어진다. 그래서 ' +
       '`periodStart` 가 `1970-01-01` 이다.',

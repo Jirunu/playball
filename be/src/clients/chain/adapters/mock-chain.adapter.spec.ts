@@ -114,4 +114,86 @@ describe('MockChainAdapter', () => {
       });
     });
   });
+
+  /**
+   * 묶음 조회 (S15P21A503-900).
+   *
+   * 실제 컨트랙트는 단건과 묶음이 `_previewOdds` 하나를 공유해 **같은 입력에 같은 답**이 나온다.
+   * 목도 같은 맵을 읽어 그 성질을 흉내 낸다 — 저장소가 갈라지면 목 위에서만 목록과 상세가
+   * 다른 배당을 보이게 된다.
+   */
+  describe('묶음 배당률 조회', () => {
+    /**
+     * 🔴 **순서가 계약이다.** 반환값에는 어느 질의의 답인지 알려 주는 것이 없어(세 값에 이벤트
+     * 번호가 없다) 인덱스가 유일한 연결 고리다. 네 칸에 서로 다른 값을 심어야 섞임이 드러난다.
+     */
+    it('질의 순서 그대로 답한다', async () => {
+      chain.setPreviewOdds(1n, 0, {
+        available: true,
+        netPool: 11n,
+        optionPool: 1n,
+      });
+      chain.setPreviewOdds(1n, 1, {
+        available: true,
+        netPool: 22n,
+        optionPool: 1n,
+      });
+      chain.setPreviewOdds(2n, 0, {
+        available: true,
+        netPool: 33n,
+        optionPool: 1n,
+      });
+
+      await expect(
+        chain.previewOddsMany(MARKET, [
+          { eventId: 2n, optionIndex: 0 },
+          { eventId: 1n, optionIndex: 1 },
+          { eventId: 1n, optionIndex: 0 },
+        ]),
+      ).resolves.toEqual([
+        { available: true, netPool: 33n, optionPool: 1n },
+        { available: true, netPool: 22n, optionPool: 1n },
+        { available: true, netPool: 11n, optionPool: 1n },
+      ]);
+    });
+
+    // 심지 않은 칸만 센티널이 되고 나머지 짝은 그대로여야 한다.
+    it('심어 두지 않은 조합은 그 자리만 산정 불가다', async () => {
+      chain.setPreviewOdds(1n, 0, {
+        available: true,
+        netPool: 11n,
+        optionPool: 1n,
+      });
+
+      await expect(
+        chain.previewOddsMany(MARKET, [
+          { eventId: 1n, optionIndex: 0 },
+          { eventId: 9n, optionIndex: 0 },
+        ]),
+      ).resolves.toEqual([
+        { available: true, netPool: 11n, optionPool: 1n },
+        { available: false, netPool: 0n, optionPool: 0n },
+      ]);
+    });
+
+    it('빈 질의에는 빈 배열로 답한다', async () => {
+      await expect(chain.previewOddsMany(MARKET, [])).resolves.toEqual([]);
+    });
+
+    // 단건과 묶음이 갈리면 같은 화면의 목록과 상세가 다른 배당을 보인다.
+    it('같은 조합에 단건과 같은 값을 준다', async () => {
+      chain.setPreviewOdds(5n, 1, {
+        available: true,
+        netPool: 28500n,
+        optionPool: 20000n,
+      });
+
+      const single = await chain.previewOdds(MARKET, 5n, 1);
+      const [batched] = await chain.previewOddsMany(MARKET, [
+        { eventId: 5n, optionIndex: 1 },
+      ]);
+
+      expect(batched).toEqual(single);
+    });
+  });
 });

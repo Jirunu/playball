@@ -17,7 +17,7 @@ import {
   POLL_LIMIT,
   type ListCommentsQueryDto,
 } from './dto/list-comments.query.dto';
-import { containsProfanity } from './lib/profanity';
+import { containsProfanity } from '../../common/moderation/profanity';
 
 /** 조회 결과 한 줄에서 응답 구성에 필요한 모양. */
 type CommentRow = {

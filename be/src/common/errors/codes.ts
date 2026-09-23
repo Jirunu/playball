@@ -38,6 +38,21 @@ export const ERROR_CODES = {
   USER_LOGIN_ID_DUPLICATED: 'USER_LOGIN_ID_DUPLICATED',
   /** 이미 사용 중인 닉네임 */
   USER_NICKNAME_DUPLICATED: 'USER_NICKNAME_DUPLICATED',
+  /**
+   * 아이디·닉네임에 사용 금지어가 들어 있음 (400). S15P21A503-861.
+   *
+   * 운영 주체 사칭어(`admin09` · `관리자1`)와 욕설을 **한 코드로** 답한다. 화면이 할 일이
+   * *"그 칸으로 돌아가 고쳐라"* 로 같아서 가를 실익이 없다 — 무엇에 걸렸는지는 `message` 가
+   * 말한다. 판정은 `common/moderation/restricted-name.ts` 한 곳이다.
+   *
+   * 🔴 `VALIDATION_FAILED` 와 갈라 둔다. 길이 위반과 달리 **사용자가 무엇을 고쳐야 할지
+   * 모르는 거절**이라 화면이 입력을 지우면 안 된다 — `COMMENT_PROFANITY_DETECTED` 를 가른
+   * 이유와 같다.
+   *
+   * ⚠️ **중복확인(`GET /auth/availability`)에서는 이 코드가 안 나온다.** 그쪽은 200 에
+   * `available: false` 다 — 응답이 이유를 실을 자리가 없어 "이미 사용 중" 과 합쳐진다.
+   */
+  USER_NAME_NOT_ALLOWED: 'USER_NAME_NOT_ALLOWED',
   /** 이미 다른 계정에 바인딩된 지갑 주소 */
   WALLET_ALREADY_BOUND: 'WALLET_ALREADY_BOUND',
   /** 만료되었거나 형식이 올바르지 않은 지갑 챌린지 논스 */
@@ -577,6 +592,22 @@ export const ERROR_CODES = {
    * (`users.service.ts` 의 `updateWithOwnedImage`).
    */
   PROFILE_IMAGE_NOT_OWNED: 'PROFILE_IMAGE_NOT_OWNED',
+  /**
+   * 그 경기에는 지금 베팅 이벤트를 만들 수 없음 (409). S15P21A503-862.
+   *
+   * **사유는 코드가 아니라 `details.reason` 이 싣는다** — `NOT_SCHEDULED` · `TOO_EARLY` ·
+   * `CLOSE_PASSED` · `EVENT_EXISTS` · `PENDING_EXISTS`
+   * (`modules/kbo-games/event-creation.rules.ts` 의 `CREATION_BLOCK_REASONS`).
+   *
+   * 🔴 **사유마다 코드를 따로 두지 않는 것이 이 티켓의 완료 기준이다.** 목록
+   * (`GET /admin/kbo-games`)이 같은 값을 `reason` 으로 내보내는데, 코드로 쪼개면 두 경로의
+   * 어휘가 갈라져 화면이 매핑 표를 두 벌 들게 된다.
+   *
+   * ⚠️ **판정을 통과한 뒤 대기 줄 UNIQUE(P2002)가 터진 경우도 여기로 온다** —
+   * `details.reason` 은 `PENDING_EXISTS` 다. 판정과 생성 사이가 트랜잭션이 아니라 워커 틱이
+   * 먼저 만들 수 있는데, 매핑이 없으면 **500 으로 나간다.**
+   */
+  GAME_EVENT_NOT_CREATABLE: 'GAME_EVENT_NOT_CREATABLE',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

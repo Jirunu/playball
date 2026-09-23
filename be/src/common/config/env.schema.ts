@@ -46,7 +46,7 @@ const THROTTLE_ENV = {
    * 🔴 **다른 것과 비용 축이 다르다** — CPU 가 아니라 **외부 API 요금**이다. 느려지는
    * 것이 아니라 청구서가 커지므로 더 좁게 잡는다.
    */
-  THROTTLE_AI_LIMIT: z.coerce.number().int().min(1).default(5),
+  THROTTLE_AI_LIMIT: z.coerce.number().int().min(1).default(10),
   /** AI 질의 측정 구간 (ms) */
   THROTTLE_AI_TTL_MS: z.coerce.number().int().min(1000).default(60_000),
   /**
@@ -388,8 +388,17 @@ export const envSchema = z
      * **기본값을 둔다.** 틀려도 조용한 오작동이 아니라 명시적 거절(`FAILED` +
      * `REFUND_REQUIRED:` 사유)로 드러난다. `CHARGE_REMINT_AFTER_MINUTES` 가 기본값을
      * 두지 않은 이유는 그쪽이 이중 지급으로 이어지기 때문이고, 이 값은 그렇지 않다.
+     *
+     * 🔴 **`CHARGE_AMOUNT_MAX`(공유 상수)와 같은 값으로 유지한다** (S15P21A503-914 에서
+     * 둘을 `100,000` → `1,000,000` 으로 함께 올렸다). 이 값만 키우면 건당 상한과 미확정
+     * 건수 상한(`SOFT_PENDING_MAX_COUNT`)의 곱에 먼저 걸려 **여기 도달할 수 없고**,
+     * `SOFT_LIMIT_EXCEEDED` 대신 `SOFT_PENDING_LIMIT_EXCEEDED` 만 나온다 — 한도가 죽는다.
      */
-    SOFT_BALANCE_MAX_PER_USER: z.coerce.number().int().min(1).default(100_000),
+    SOFT_BALANCE_MAX_PER_USER: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .default(1_000_000),
     /**
      * 사용자 한 명의 미확정(`PAID`) 충전 건수 상한 (S15P21A503-356, 정책 §5-3).
      *
@@ -402,9 +411,16 @@ export const envSchema = z
      * 사용자 한 명이 **하루(KST 달력일)에** 충전할 수 있는 총액 상한
      * (S15P21A503-648). 매일 00:00 KST 에 0 으로 돌아간다.
      *
-     * 🔴 위 `SOFT_BALANCE_MAX_PER_USER` 와 **기본값이 같지만 세는 대상이 다르다.**
-     * 저쪽은 *지금 미확정인 Soft* 라 민팅이 확정되면 풀리고, 이쪽은 확정돼도 자정까지
-     * 유지된다. 값이 같다고 한쪽을 지우면 **확정이 빠른 날에 무제한 충전이 열린다.**
+     * 🔴 **기본값 1조는 "일일 한도를 쓰지 않는다"는 결정이다** (S15P21A503-908,
+     * 2026-09-23). 도달할 수 없는 값이라 사실상 무제한이고, 판정·진단·잔액 응답의
+     * 구조는 전부 남겨 두었다 — **다시 조이려면 이 값 하나만 내리면 된다.** 그때
+     * 화면(`fe` `ChargePage`)의 한도 안내도 저절로 돌아온다.
+     *
+     * 1조인 이유: 아래 `.max()` 경계(2^53)에 딱 붙은 값을 쓰면 나중에 조금만 올려도
+     * `Number` 반올림으로 조용히 틀어진다. 네 자리 여유를 두었다.
+     *
+     * ⚠️ 위 `SOFT_BALANCE_MAX_PER_USER` 와 **세는 대상이 다르다.** 저쪽은 *지금 미확정인
+     * Soft* 라 민팅이 확정되면 풀리고, 이쪽은 확정돼도 자정까지 유지된다.
      *
      * `BIGINT` 컬럼과 비교되는 값이라 읽는 쪽이 `bigint` 로 변환해 쓴다
      * (`point-transactions.service.ts` 의 `softGrantLimits`).
@@ -418,7 +434,7 @@ export const envSchema = z
       .int()
       .min(1)
       .max(Number.MAX_SAFE_INTEGER)
-      .default(100_000),
+      .default(1_000_000_000_000),
     /**
      * 인출 접수 후 이 시간만큼 지나도 `REQUESTED` + `txHash` 가 비어 있으면
      * 전송이 안 나간 것으로 보고 판별에 들어간다 (S15P21A503-199).
@@ -590,6 +606,36 @@ export const envSchema = z
     // 성격이 다르다. 30초는 실측이 아니라 넉넉한 쪽으로 잡은 값이고, 발행 파이프라인이
     // 붙어 실제 업로드 시간이 보이면 조정한다.
     PINATA_TIMEOUT_MS: z.coerce.number().int().default(30000),
+    // 카드 이미지를 열람할 IPFS 게이트웨이의 뿌리 주소 (S15P21A503-854).
+    //
+    // ⚠️ **BE 가 이 주소로 무언가를 받아 오지 않는다.** `GET /api/v1/nft-images/{cid}` 가
+    // 이 값으로 302 Location 을 만들 뿐이고, 실제로 이미지를 가져오는 것은 브라우저다.
+    // (프록시를 만들지 않은 근거는 계획서 `docs/plan/backend/S15P21A503-854-…` §1 에 있다.)
+    //
+    // 🔴 **FE 가 아니라 여기 있는 이유가 전부다.** `VITE_*` 는 빌드 시점에 번들로 인라인돼
+    // 값을 바꾸려면 재빌드·재배포가 필요하다. 이 값은 `env_file` 로 주입되므로
+    // (`infra/compose/compose.yml`) **서버 env 한 줄을 고치고 백엔드만 재시작**하면 바뀐다.
+    // 게이트웨이가 429 를 뱉기 시작한 순간(S15P21A503-704 가 `ipfs.io` 에서 실측)
+    // 시연 중에도 갈아끼울 수 있게 하려는 것이다.
+    //
+    // 🔴 **기본값이 전용 게이트웨이다** (S15P21A503-912). 원래는 공용
+    // `gateway.pinata.cloud` 였는데 **첫 바이트까지 3.4~7.0초**가 걸렸다. 전송량 문제가
+    // 아니다 — HEAD 요청도 5.6초였고, CDN 이 `CF-Cache-Status: HIT` 를 주면서도 그랬다.
+    // 공용 게이트웨이의 스로틀링으로 본다. 전용으로 바꾸니 **0.48초**다.
+    //
+    // 전용 게이트웨이라야 `?img-width=` 축소가 동작하는 것도 크다 — 공용은 파라미터를
+    // 무시하고 원본(949KB)을 그대로 준다. 목록 카드는 48px 로 그리는 자리다.
+    //
+    // ⚠️ 이 값은 **공개 호스트명이지 비밀값이 아니다.** 브라우저가 그대로 물고 가는 주소다.
+    //
+    // env 오버라이드는 그대로 살아 있다 — 게이트웨이가 죽었을 때 **재배포 없이 갈아끼운다**
+    // 는 S15P21A503-854 의 목적이 이 키를 만든 이유다. 기본값만 빠른 쪽으로 옮겼다.
+    // `be/.env.test` 에 이 키가 없어 기본값이 없으면 e2e 부팅이 깨진다.
+    // 끝의 `/` 는 `common/ipfs/ipfs-image-url.ts` 가 벗기므로 있어도 된다.
+    IPFS_GATEWAY_BASE_URL: z
+      .string()
+      .url()
+      .default('https://tomato-broad-finch-952.mypinata.cloud'),
     // 어느 GPU 구현을 쓸지 (S15P21A503-759). `PINATA_ADAPTER` 와 같은 방식이다.
     //
     // 🔴 **기본값이 `mock` 이다.** `be/.env.test` 에 주소가 없어 e2e·CI 가 `http` 로는

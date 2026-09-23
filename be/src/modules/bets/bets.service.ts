@@ -21,6 +21,7 @@ import {
   type ChainPort,
   type WatchedAddress,
 } from '../../clients/chain/chain.port';
+import { ChainReadBreaker } from '../../clients/chain/chain-read-breaker';
 import {
   BALANCE_SELECT,
   availableForBet,
@@ -151,6 +152,11 @@ export class BetsService {
     @Inject(CHAIN_PORT) private readonly chain: ChainPort,
     @Inject(WATCHED_ADDRESSES) watched: readonly WatchedAddress[],
     config: ConfigService<Env, true>,
+    /**
+     * 체인 조회 차단기 (S15P21A503-901). `ChainModule` 이 제공하는 **한 인스턴스**를
+     * `BettingEventsService` 와 나눠 쓴다 — 체인이 배당 조회에 죽어 있으면 견적에도 죽어 있다.
+     */
+    private readonly breaker: ChainReadBreaker,
   ) {
     this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
       infer: true,
@@ -249,6 +255,17 @@ export class BetsService {
     // 체인을 부르지 않고 바로 답한다.
     if (!DECIMAL.test(event.chainEventId)) return unavailableQuote(echo);
 
+    /*
+      체인이 연속 실패 중이면 묻지 않고 바로 폴백을 준다 (S15P21A503-901).
+
+      **목록 배당과 같은 차단기를 공유한다.** 체인이 배당 조회에 죽어 있으면 견적에도 죽어
+      있으므로, 각자 임계까지 헛되이 백오프를 기다릴 이유가 없다.
+
+      ⚠️ 부작용을 알고 받는다 — 목록 조회 때문에 열린 차단이 견적의 예상 수령액도 빈칸으로
+      만든다. 그 화면에는 이미 폴백이 있고, 429 상황에서는 어차피 둘 다 실패한다.
+    */
+    if (this.breaker.isOpen()) return unavailableQuote(echo);
+
     try {
       const blockNumber = await this.latestBlockNumber();
       const preview = await this.chain.previewOdds(
@@ -257,6 +274,15 @@ export class BetsService {
         query.optionIndex,
         blockNumber,
       );
+
+      /*
+        🔴 **여기가 성공 지점이다** — 아래의 `unavailableQuote` 반환들보다 앞이다.
+
+        아래에서 견적을 못 내고 돌아가는 경우(산식이 체인보다 후함 · 체인이 모르는 풀)는
+        **체인 조회가 아니라 값 판정의 결과**다. 체인은 정상으로 답했다. 그것을 실패로 세면
+        데이터가 이상한 이벤트 셋을 조회한 것만으로 **멀쩡한 체인에 차단이 열린다.**
+      */
+      this.breaker.recordSuccess();
 
       const pools = await this.sumConfirmedPools(event.id, query.optionIndex);
       const totalPool = pools.total;
@@ -296,6 +322,9 @@ export class BetsService {
         oddsBlockNumber: blockNumber.toString(),
       };
     } catch (cause) {
+      // 체인 조회가 실패했다. 연속되면 차단이 열려 다음 견적은 기다리지 않는다 (-901).
+      this.breaker.recordFailure();
+
       // 견적 한 칸 때문에 베팅 창을 통째로 막지 않는다 (S15P21A503-317 과 같은 정책).
       this.logger.warn(
         `견적 조회 실패 — 금액 없이 응답한다: ${String(cause)}`,

@@ -83,6 +83,27 @@ export const PRIZE_IMAGE_URL_MAX = 500
 export const PRIZE_QUANTITY_MAX = 10_000
 
 /**
+ * 1엔트리당 차감 마일리지의 상한 (S15P21A503-843).
+ *
+ * 🔴 **장수 상한과 다른 것을 막는다.** `entryAmount.ts` 의 `MAX_ENTRY_QUANTITY`(10,000)는
+ * **사용자가 한 번에 넣는 응모권 수**이고, 이것은 **관리자가 정하는 한 장 가격**이다.
+ * 값이 우연히 같아 헷갈리기 쉬우니 한쪽을 고칠 때 다른 쪽을 따라 고치지 않는다.
+ *
+ * 🔴 **총 소모 마일리지(`entryPrice × quantity`)에는 상한이 없다** (사용자 결정 2026-09-21).
+ * 막는 것은 한 장 가격 하나다.
+ *
+ * 🔴 **화면 제한이지 서버 계약이 아니다.** `create-raffle-event.request.dto.ts:122` 는
+ * `@Matches(/^[1-9][0-9]*$/)` 뿐이라 API 를 직접 부르면 이 상한 밖도 통과한다.
+ *
+ * ⚠️ **`maxLength` 로 자릿수를 자르지 않는다** (당첨 인원과 같은 이유: 앞에서부터 잘라내면
+ * `10000` 을 치다가 조용히 다른 수가 된다). 대신 입력칸이 `clampNumericInput` 으로 상한값
+ * 자체에 세운다 — 그래서 S15P21A503-878 에서 `export` 로 바꿨다. `-843` 은 *"파일 밖에서
+ * 쓸 곳이 없다"* 며 비공개로 뒀는데, 입력칸이 같은 상한을 알아야 해서 전제가 바뀌었다.
+ * 숫자를 두 곳에 적는 것보다 낫다.
+ */
+export const ENTRY_PRICE_MAX = 10_000
+
+/**
  * 네 자리 연도의 `YYYY-MM-DD`.
  *
  * `<input type="date">` 는 연도를 네 자리로 제한하지 않는다 — HTML 명세가 275760년까지
@@ -228,6 +249,10 @@ export function validateCreateForm(form: CreateFormInput, now: number): CreateFo
     errors.entryPrice = '1엔트리당 마일리지를 입력해 주세요.'
   } else if (!isPositiveInteger(form.entryPrice)) {
     errors.entryPrice = '1 이상의 정수만 입력해 주세요.'
+  } else if (Number(form.entryPrice.trim()) > ENTRY_PRICE_MAX) {
+    // `PRIZE_QUANTITY_MAX` 와 같은 이유로 `Number` 다 — 위에서 숫자만 남았고 비교뿐이라
+    // 안전 정수를 넘어도 "1만보다 크다" 는 뒤집히지 않는다.
+    errors.entryPrice = `1엔트리당 마일리지는 ${format(ENTRY_PRICE_MAX)} M 이내여야 해요.`
   }
 
   const prizeName = form.prizeName.trim()

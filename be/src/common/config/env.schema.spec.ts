@@ -85,6 +85,40 @@ describe('envSchema', () => {
         INDEXER_BATCH_BLOCKS: 500,
       });
     });
+
+    /**
+     * 🔴 **이 기본값이 곧 동작이다.**
+     *
+     * 운영 env 에 키를 넣지 않은 환경 — 즉 기본값으로 도는 모든 환경 — 의 이미지 주소가
+     * 이 값이다. 바뀌면 **조용히** 달라지므로 숫자가 아니라 **문자열 자체가 계약**이다.
+     * `nft-images.controller.ts` 의 리다이렉트 대상이 여기다.
+     *
+     * ## 값이 왜 전용 게이트웨이인가 (S15P21A503-912)
+     *
+     * S15P21A503-854 는 통제권만 화면에서 서버로 옮기고 동작은 그대로 두려고 공용
+     * `gateway.pinata.cloud` 를 기본값으로 뒀다. 그 공용 게이트웨이가 **첫 바이트까지
+     * 3.4~7.0초**였다 — HEAD 요청도 5.6초였고 CDN 이 `CF-Cache-Status: HIT` 를 주면서도
+     * 그랬다. 전용으로 바꾸니 **0.48초**다.
+     *
+     * 전용이라야 `?img-width=` 축소가 동작하는 것도 크다 — 공용은 파라미터를 무시하고
+     * 원본(949KB)을 그대로 준다.
+     *
+     * ⚠️ 이 값은 **공개 호스트명이지 비밀값이 아니다.** 브라우저가 그대로 물고 가는 주소다.
+     */
+    it('IPFS 게이트웨이 기본값이 전용 게이트웨이다', () => {
+      expect(envSchema.parse(MOCK).IPFS_GATEWAY_BASE_URL).toBe(
+        'https://tomato-broad-finch-952.mypinata.cloud',
+      );
+    });
+
+    it('IPFS 게이트웨이가 URL 이 아니면 거부한다', () => {
+      expect(() =>
+        envSchema.parse({
+          ...MOCK,
+          IPFS_GATEWAY_BASE_URL: 'gateway.pinata.cloud',
+        }),
+      ).toThrow();
+    });
   });
 
   describe('rpc 조건부 필수', () => {

@@ -24,6 +24,7 @@ import { CommentsModule } from './modules/comments/comments.module';
 import { KboGamesModule } from './modules/kbo-games/kbo-games.module';
 import { PointTransactionsModule } from './modules/point-transactions/point-transactions.module';
 import { NftModule } from './modules/nft/nft.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
 import { RaffleEventsModule } from './modules/raffle-events/raffle-events.module';
 import { SelfOnlyGuard } from './common/auth/self-only.guard';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
@@ -44,6 +45,8 @@ import { RankingsModule } from './modules/rankings/rankings.module';
     PointTransactionsModule,
     RaffleEventsModule,
     RankingsModule,
+    // 알림 조회 (S15P21A503-876). 적재는 `src/notifications/` 의 leaf 함수가 맡는다 — 별개다.
+    NotificationsModule,
     // NFT 카드 발행 (S15P21A503-760). 🔴 이 모듈이 `PinataModule` 을 끌어온다 —
     // `PINATA_ADAPTER=http` 인 환경은 `PINATA_JWT` 가 없으면 **부팅이 실패한다.**
     NftModule,

@@ -1152,6 +1152,76 @@ maybe('실제 체인 어댑터 (통합)', () => {
       }
     }, 60_000);
 
+    /**
+     * 🔴 **묶음 ABI 를 잡는 유일한 그물이다** (S15P21A503-900).
+     *
+     * `PREVIEW_ODDS_MANY_ABI` 는 튜플 배열 표기(`(uint256,uint8)[]`)와 세 반환 배열의 이름·
+     * 순서를 한꺼번에 선언한다. 어느 하나가 틀려도 **목 어댑터는 ABI 를 타지 않아 단위
+     * 테스트가 전부 초록이고**, 배포에서만 디코딩이 깨진다. 그 증상이 조회 실패와 똑같은
+     * `oddsBlockNumber: null` 이라 운영에서도 원인이 드러나지 않는다.
+     *
+     * 판정 본문이 단건과 같으므로(`_previewOdds` 공유) **단건과 값이 다르면 그 자체가 버그**다.
+     * 그래서 지어낸 기댓값이 아니라 **단건 결과와 대조**한다 — 컨트랙트 수수료 산식이 바뀌어도
+     * 이 비교는 계속 옳다.
+     *
+     * 질의를 **뒤섞어** 보낸다. 순서대로 보내면 인덱스가 밀려도 우연히 맞을 수 있다.
+     */
+    it('실제 컨트랙트의 previewOddsMany 가 단건과 같은 값을 질의 순서대로 준다', async () => {
+      const adapter = new RpcChainAdapter(RPC_URL, CHAIN_ID);
+      const eventId = BigInt(batchEventId);
+
+      try {
+        const blockNumber = await adapter.getLatestBlockNumber();
+
+        // 풀이 있는 선택지 0, 빈 선택지 1, 없는 선택지 — 세 성질을 한 묶음에 섞는다.
+        const queries = [
+          { eventId, optionIndex: 1 },
+          { eventId, optionIndex: LABELS.length },
+          { eventId, optionIndex: 0 },
+        ];
+
+        const singles = [];
+        for (const query of queries) {
+          singles.push(
+            await adapter.previewOdds(
+              MARKET_ADDRESS,
+              query.eventId,
+              query.optionIndex,
+              blockNumber,
+            ),
+          );
+        }
+
+        const batched = await adapter.previewOddsMany(
+          MARKET_ADDRESS,
+          queries,
+          blockNumber,
+        );
+
+        expect(batched).toEqual(singles);
+        // 값이 전부 산정 불가면 위 비교가 공허하게 통과한다. 하나는 실제 풀이어야 한다.
+        expect(batched[2]).toEqual({
+          available: true,
+          netPool: 285n,
+          optionPool: AMOUNT_A,
+        });
+      } finally {
+        adapter.close();
+      }
+    }, 60_000);
+
+    it('빈 질의는 체인에 묻지 않고 빈 배열로 답한다', async () => {
+      const adapter = new RpcChainAdapter(RPC_URL, CHAIN_ID);
+
+      try {
+        await expect(
+          adapter.previewOddsMany(MARKET_ADDRESS, [], 0n),
+        ).resolves.toEqual([]);
+      } finally {
+        adapter.close();
+      }
+    }, 60_000);
+
     it('동일 시나리오를 목 어댑터(MockChainAdapter)로 돌리면 비즈니스 프로젝션이 일치한다 (완료 기준 ⑤)', async () => {
       await cleanUp(batchEventId);
 

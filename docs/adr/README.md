@@ -14,7 +14,7 @@
 | [0000](./0000-tech-stack.md) | 기술 스택 채택 | 승인 |
 | [0001](./0001-architecture.md) | 모듈러 모놀리스와 인덱서·프로젝션 구조 | 승인 |
 | [0002](./0002-indexer-single-writer.md) | 온체인 데이터의 단일 기록자는 인덱서 | 승인 |
-| [0003](./0003-public-testnet.md) | 퍼블릭 테스트넷은 Sepolia | 승인 |
+| [0003](./0003-public-testnet.md) | 퍼블릭 테스트넷은 Sepolia | **대체됨** ([0019](./0019-public-testnet-amoy.md) 로) |
 | [0004](./0004-request-validation.md) | HTTP 경계는 DTO 클래스와 봉투 데코레이터로 표현한다 | 승인 |
 | [0005](./0005-closed-point-token.md) | 클로즈드 포인트 토큰은 표준 ERC20 을 세 곳에서 비튼다 | 승인 |
 | [0006](./0006-chain-write-paths.md) | 체인에 쓰는 주체는 둘, DB 의 단일 기록자는 행의 생애 구간당 하나 | 승인 |
@@ -30,6 +30,7 @@
 | [0016](./0016-nft-mint-mileage-deduction.md) | NFT 발행 마일리지는 관문 트랜잭션 안에서 차감하고, 차감액을 행에 스냅샷으로 남긴다 | 승인 |
 | [0017](./0017-odds-batch-read.md) | 목록 배당률은 컨트랙트의 묶음 view 로 한 번에 읽는다 | 승인 |
 | [0018](./0018-redeploy-full-reset.md) | 고정 operator 를 유지하고, 컨트랙트 재배포는 전면 초기화로 처리한다 | 승인 |
+| [0019](./0019-public-testnet-amoy.md) | 퍼블릭 테스트넷은 Polygon Amoy | 승인 |
 
 ## 쓰는 법
 

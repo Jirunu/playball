@@ -6,6 +6,7 @@
 import { Logger } from '@nestjs/common';
 import { BET_STATUSES, rejectReasonFromNumber } from '@app/shared';
 import { consumeReservation, releaseReservation } from '../../balance/ledger';
+import { appendNotification } from '../../notifications/notification-log';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
 import { parseBetPlaced, parseBetRejected } from './args';
@@ -268,4 +269,25 @@ export async function handleBetRejected(
   // 내부에서 재배정까지 한다. 이 해제로 가용 Hard 가 늘어 Soft 에 걸려 있던 **다른**
   // 베팅이 전송 가능해질 수 있다.
   await releaseReservation(tx, 'BET', bet.id);
+
+  // 🔴 **위 두 상태 게이트 안쪽이어야 한다** (S15P21A503-871). 리오그·재처리로 같은
+  // `BetRejected` 로그가 다시 오면 `bet.status === REJECTED` 에서 되돌아가 여기까지
+  // 오지 못한다 — 그것이 이 알림의 유일한 중복 방지 장치다. `appendNotification` 자체는
+  // 부르는 만큼 줄을 늘리고 DB 에도 막을 제약이 없다(`notification-log.ts` 의 경고).
+  //
+  // 릴레이어의 마감 경과 거절(`relayer.service.ts` 의 `expireStaleBets`)도 같은 종류를
+  // 남긴다. 두 경로를 `BET_REJECTED` 하나로 묶었고, 구분이 필요하면 화면이 `targetId` 로
+  // `bets` 를 조인해 `failReason`(`DEADLINE_EXPIRED` vs 체인 사유 코드)을 본다.
+  await appendNotification(tx, {
+    userId: bet.userId,
+    type: 'BET_REJECTED',
+    targetId: bet.id,
+    // 🔴 재활용(S15P21A503-315)이 같은 `bets.id` 를 되살리므로 3튜플만으로는 재거절 알림이
+    // 유니크에 걸려 사라진다. 논스는 재활용 때 반드시 새 값으로 덮이므로 시도를 가른다
+    // (S15P21A503-902).
+    //
+    // `bet.nonce` 가 아니라 `args.nonce` 인 이유 — `findBet` 이 `where: { nonce }` 로 이
+    // 값을 써서 행을 찾았으므로 **저장값과 같음이 보장된다.** `BetRow` 에 칸을 늘리지 않는다.
+    dedupeKey: args.nonce,
+  });
 }

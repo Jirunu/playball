@@ -41,6 +41,13 @@ ARG VITE_RAFFLE_EVENTS_ADAPTER=http
 ARG VITE_EVENT_COMMENTS_ADAPTER=http
 # NFT 카드 발행 (S15P21A503-766). BE 의 nft-mints 경로 다섯이 develop 에 전부 있다.
 ARG VITE_NFT_MINTS_ADAPTER=http
+# 응모 참여·내 응모 내역 (S15P21A503-857). 누락으로 번들이 죽었다 (S15P21A503-882).
+ARG VITE_RAFFLE_ENTRIES_ADAPTER=http
+# 알림 (S15P21A503-879). 기본값을 http 로 두는 것은 나머지 키와 같은 이유다 — 배포본에서
+# mock 이 나가면 15초마다 가짜 알림이 도착해 404 보다 나쁘다.
+# ⚠️ 읽기 API(-876 목록 · -877 읽음)는 아직 없다. 화면(-880)이 붙기 전까지는 이 키를 읽는
+#    코드가 번들에 없어 값이 무엇이든 드러나지 않는다.
+ARG VITE_NOTIFICATIONS_ADAPTER=http
 # S15P21A503-732 로 기본값을 mock 에서 http 로 올렸다. 네 경로(pregame-brief · ai-questions
 # · relay · result-summary)가 전부 betting-events/{id} 아래에 있다. 질의응답은 경기 상세에서만
 # 나간다 — 그 밖의 화면에는 입력창 자체가 없다(S15P21A503-681).
@@ -65,6 +72,8 @@ ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
     VITE_RAFFLE_EVENTS_ADAPTER=${VITE_RAFFLE_EVENTS_ADAPTER} \
     VITE_EVENT_COMMENTS_ADAPTER=${VITE_EVENT_COMMENTS_ADAPTER} \
     VITE_NFT_MINTS_ADAPTER=${VITE_NFT_MINTS_ADAPTER} \
+    VITE_RAFFLE_ENTRIES_ADAPTER=${VITE_RAFFLE_ENTRIES_ADAPTER} \
+    VITE_NOTIFICATIONS_ADAPTER=${VITE_NOTIFICATIONS_ADAPTER} \
     VITE_GAME_INFO_ADAPTER=${VITE_GAME_INFO_ADAPTER} \
     VITE_CHAIN_ID=${VITE_CHAIN_ID} \
     VITE_CHAIN_RPC_URL=${VITE_CHAIN_RPC_URL}

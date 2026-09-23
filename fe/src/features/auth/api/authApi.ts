@@ -1,8 +1,11 @@
 import { ApiError, apiRequest } from '@/app/api/client'
 import {
+  AVAILABILITY_REASONS,
   USER_ROLES,
   type AuthUser,
   type AvailabilityField,
+  type AvailabilityReason,
+  type AvailabilityResult,
   type LogInRequest,
   type LogInResult,
   type MyBalance,
@@ -146,11 +149,32 @@ export function parseWalletNonce(value: unknown): WalletNonce {
   return { nonce: value.nonce, message: value.message, expiresAt: value.expiresAt }
 }
 
-export function parseAvailability(value: unknown): boolean {
+/** 우리가 문구를 들고 있는 사유인지. */
+function isAvailabilityReason(value: unknown): value is AvailabilityReason {
+  return AVAILABILITY_REASONS.includes(value as AvailabilityReason)
+}
+
+/**
+ * 중복 확인 응답을 읽는다 (S15P21A503-884).
+ *
+ * 🔴 **모르는 `reason` 에 던지지 않고 `null` 로 떨어뜨린다.** 다른 파서(`parsePredictionEvent`
+ * 의 `isStatus`)는 모르는 값에 `TypeError` 를 던지는데, 여기서 같은 방식을 쓰면 BE 가 사유를
+ * 하나 더 늘리는 날 **중복 확인이 통째로 오류 상태**가 된다 — 화면에는 "중복 확인에
+ * 실패했어요" 만 뜨고 사용자는 왜 막혔는지 영영 못 본다.
+ *
+ * `available: false` 라는 사실은 그 자체로 확실하다. 사유를 못 읽었다고 그것까지 버릴 이유가
+ * 없다. 화면은 `NAME_UNAVAILABLE_FALLBACK` 으로 "쓸 수 없다" 만 전한다.
+ *
+ * ⚠️ 키가 아예 없는 배포(`-883` 이전)도 같은 경로로 들어온다 — `undefined` 역시 `null` 이다.
+ */
+export function parseAvailability(value: unknown): AvailabilityResult {
   if (!isRecord(value) || typeof value.available !== 'boolean') {
     throw new TypeError('중복 확인 응답 형식이 올바르지 않습니다.')
   }
-  return value.available
+  return {
+    available: value.available,
+    reason: isAvailabilityReason(value.reason) ? value.reason : null,
+  }
 }
 
 /* ── HTTP 호출 ── */
@@ -159,7 +183,7 @@ export async function checkAvailability(
   field: AvailabilityField,
   value: string,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<AvailabilityResult> {
   const search = new URLSearchParams({ field, value })
   const response = await apiRequest<unknown>(`${AUTH}/availability?${search}`, { signal })
   return parseAvailability(response)
@@ -249,7 +273,7 @@ export async function updateMyProfile(
  * 🔴 **`updateMyProfile` 과 같은 경로를 쓴다** (S15P21A503-832). BE 가 전용
  * 엔드포인트(`/profile-image`) 대신 내 정보 수정에 칸 하나로 받기로 했다 — 부분 수정
  * 계약(`undefined` 는 안 바꿈, `null` 은 해제)이 이미 거기 서 있어서다.
- * **그래도 함수를 합치지 않는다.** 부르는 쪽(`useProfileImage`)의 관심사가
+ * **그래도 함수를 합치지 않는다.** 부르는 쪽(`useAutoProfileImage`)의 관심사가
  * *"카드를 프로필로 쓴다"* 하나여서, 연락처 수정과 같은 문을 쓰면 실수로 다른 칸을
  * 함께 보낼 여지가 생긴다.
  *

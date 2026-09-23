@@ -42,6 +42,17 @@ export const DOCK_FADE = 20
  */
 export const DOCK_BUTTON_SIZE = 48
 
+/**
+ * 닫혀 있을 때 떠 있는 카드(`CommentPeek`)의 너비(px).
+ *
+ * 판(`DOCK_PANEL_WIDTH` 400)보다 한참 좁다. 이 카드는 **닫혀 있는 동안 내내** 화면을
+ * 가리므로, 최신 한 줄이 읽힐 만큼만 크면 된다. 넓히면 가리는 면적이 그대로 늘어난다.
+ *
+ * ⚠️ 본문은 한 줄로 잘린다(`truncate`). 너비를 줄이면 잘리는 지점이 앞당겨질 뿐
+ * 레이아웃은 깨지지 않는다.
+ */
+export const DOCK_PEEK_WIDTH = 284
+
 /** 버튼과 입력창 사이, 그리고 버튼과 판 사이 간격(px) */
 export const DOCK_INNER_GAP = 12
 

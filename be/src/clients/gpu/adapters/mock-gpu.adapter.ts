@@ -5,7 +5,7 @@
 
 import { createHash } from 'node:crypto';
 import { Logger } from '@nestjs/common';
-import type { GpuGenerationResult, GpuPort } from '../gpu.port';
+import type { GpuGender, GpuGenerationResult, GpuPort } from '../gpu.port';
 
 /**
  * 1×1 투명 PNG. **생성 결과 자리를 채우는 최소 바이트**다.
@@ -43,16 +43,20 @@ export class MockGpuAdapter implements GpuPort {
     mintId: bigint,
     imageDataUri: string,
     teamKey: string,
+    gender: GpuGender,
   ): Promise<string> {
     // 같은 입력이 같은 job_id 를 내도록 한다 — 재시도가 같은 결과를 내는 성질을
-    // 대역에서도 지킨다 (`MockPinataAdapter` 와 같은 판단).
+    // 대역에서도 지킨다 (`MockPinataAdapter` 와 같은 판단). **입력 칸이 늘면 여기에도
+    // 넣는다** — 빠뜨리면 성별만 다른 두 요청이 같은 job_id 를 받는다.
     const digest = createHash('sha256')
-      .update(`${mintId.toString()}:${teamKey}:${imageDataUri.length}`)
+      .update(
+        `${mintId.toString()}:${teamKey}:${gender}:${imageDataUri.length}`,
+      )
       .digest('hex');
     const jobId = `mock-job-${digest.slice(0, 24)}`;
 
     this.logger.debug(
-      `[mock] 생성을 시작한 척한다 — mint=${mintId.toString()} team=${teamKey} → ${jobId}`,
+      `[mock] 생성을 시작한 척한다 — mint=${mintId.toString()} team=${teamKey} gender=${gender} → ${jobId}`,
     );
     return Promise.resolve(jobId);
   }

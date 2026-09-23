@@ -26,9 +26,11 @@ import {
   CHAIN_PORT,
   WATCHED_ADDRESSES,
   type ChainPort,
+  type OddsQuery,
   type PreviewOdds,
   type WatchedAddress,
 } from '../../clients/chain/chain.port';
+import { ChainReadBreaker } from '../../clients/chain/chain-read-breaker';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { Env } from '../../common/config/env.schema';
@@ -339,6 +341,11 @@ export class BettingEventsService {
     @Inject(CHAIN_PORT) private readonly chain: ChainPort,
     @Inject(WATCHED_ADDRESSES) watched: readonly WatchedAddress[],
     config: ConfigService<Env, true>,
+    /**
+     * 체인 조회 차단기 (S15P21A503-901). `ChainModule` 이 제공하는 **한 인스턴스**를
+     * `BetsService` 와 나눠 쓴다 — 체인이 배당 조회에 죽어 있으면 견적에도 죽어 있다.
+     */
+    private readonly breaker: ChainReadBreaker,
   ) {
     this.closeMarginSeconds = config.get('CLOSE_MARGIN_SECONDS', {
       infer: true,
@@ -355,7 +362,7 @@ export class BettingEventsService {
   }
 
   /**
-   * 여러 이벤트의 선택지별 배당률을 **같은 블록에서** 읽어 온다.
+   * 여러 이벤트의 선택지별 배당률을 **한 번의 `eth_call` 로** 읽어 온다 (S15P21A503-900).
    *
    * ## 한 건이라도 실패하면 전부 버린다
    *
@@ -364,6 +371,18 @@ export class BettingEventsService {
    *
    * 온체인 번호가 아닌 이벤트(시드 데이터 등)는 **묻지 않는다.** 조회 실패가 아니라 물어볼
    * 대상이 아니므로, `blockNumber` 는 그대로 두고 그 선택지만 센티널이 된다.
+   *
+   * ## 🔴 질의와 열쇠를 한 루프에서 만든다 — 순서가 곧 짝이다
+   *
+   * `previewOddsMany` 는 **질의 순서 그대로** 답하고, 반환값 안에는 어느 질의의 답인지 알려
+   * 주는 것이 없다(세 값에 이벤트 번호가 없다). 즉 **인덱스가 유일한 연결 고리**다.
+   *
+   * ⚠️ **열쇠와 질의가 서로 다른 ID 를 쓴다.** 열쇠(`oddsKey`)는 **DB `id`**, 질의는
+   * **`chainEventId`** 다. 둘은 다른 값이고 서로 다른 DB 이벤트가 같은 `chainEventId` 를 가질
+   * 수도 있어, 반환값을 보고 되짚어 맞추는 것은 **불가능하다.**
+   *
+   * 그래서 열쇠 배열을 따로 한 번 더 도는 코드를 쓰지 않는다. 같은 `continue` 를 두 번 적으면
+   * 한쪽만 고쳐지는 날 짝이 통째로 밀리고, **다른 경기의 배당이 그럴듯한 숫자로 표시된다.**
    *
    * @param rows 조회할 이벤트와 그 선택지 번호
    * @returns 조회 기준 블록과 선택지별 기준점 정수 문자열
@@ -375,59 +394,121 @@ export class BettingEventsService {
       options: readonly { optionIndex: number }[];
     }[],
   ): Promise<OddsSnapshot> {
-    // 🔴 **총 콜 수에 상한을 둔다** (S15P21A503-641, 감사 CHN-10).
-    //
-    // 아래 `Promise.all` 은 이벤트 × 선택지만큼 `eth_call` 을 만드는데 **총량에 상한이
-    // 없었다.** 페이지 상한이 100(`MAX_SIZE`)이고 선택지는 최대 255(`@ArrayMaxSize(255)`)라,
-    // 한 번의 목록 조회가 최대 **25,500 건**을 만들 수 있었다.
-    //
-    // ⚠️ 감사가 제안한 `batchMaxCount` 낮추기는 배치를 쪼갤 뿐 **총 콜 수를 1건도 줄이지
-    // 않는다** — 오히려 왕복이 늘어 S15P21A503-472 와 방향이 반대다. 막아야 하는 것은 총량이다.
-    //
-    // 넘으면 기존 실패 경로(`ODDS_UNREACHABLE`)를 그대로 탄다. 화면은 *"배당을 못 가져왔다"*
-    // 를 이미 그릴 줄 알고, **느리게 성공하는 것보다 빠르게 비는 편이 낫다.**
+    /*
+      🔴 **한 배치의 쌍 수에 상한을 둔다** (S15P21A503-641 도입 · S15P21A503-900 에서 의미 변경).
+
+      **콜 수를 막던 가드였다.** 예전에는 이벤트 × 선택지만큼 `eth_call` 을 만들어, 페이지
+      상한 100(`MAX_SIZE`)과 선택지 최대 255(`@ArrayMaxSize(255)`)가 곱해져 한 번의 목록
+      조회가 25,500 건까지 갈 수 있었다.
+
+      **지금은 `eth_call` 이 몇 쌍이든 1건이다**(ADR-0017 의 `previewOddsMany`). 그래서 이
+      가드가 막는 것이 바뀌었다 — 콜 수가 아니라 **노드의 `eth_call` 가스 상한**이다. ADR 이
+      200쌍 = 573,306 가스로 재 두었고(같은 이벤트 반복이라 warm 인 값이다), 실사용 경로인
+      공개 목록은 8×2 = 16쌍이라 상한의 8% 다.
+
+      ⚠️ **값과 동작은 그대로 둔다.** 바뀐 것은 이유뿐이라 `ODDS_MAX_CALLS` 라는 이름과 기본값
+      200 을 유지한다 — 이름을 고치면 env 와 배포 설정을 함께 바꿔야 하는데, 이 티켓이 사려는
+      것은 그 값이 아니다.
+
+      넘으면 기존 실패 경로(`ODDS_UNREACHABLE`)를 그대로 탄다. 화면은 *"배당을 못 가져왔다"*
+      를 이미 그릴 줄 알고, **느리게 성공하는 것보다 빠르게 비는 편이 낫다.**
+    */
     const calls = rows.reduce(
       (total, row) =>
         total + (DECIMAL.test(row.chainEventId) ? row.options.length : 0),
       0,
     );
 
-    // 온체인 이벤트가 아니면 애초에 묻지 않으므로 세지 않는다 — 세면 물어보지도 않을 콜
+    // 온체인 이벤트가 아니면 애초에 묻지 않으므로 세지 않는다 — 세면 물어보지도 않을 쌍
     // 때문에 정상 페이지가 막힌다.
     if (calls > this.oddsMaxCalls) {
       this.logger.warn(
-        `배당률 조회 생략 — eth_call ${String(calls)}건이 상한 ${String(this.oddsMaxCalls)}건을 넘었다`,
+        `배당률 조회 생략 — 질의 ${String(calls)}쌍이 상한 ${String(this.oddsMaxCalls)}쌍을 넘었다`,
       );
 
+      /*
+        🔴 **브레이커를 건드리지 않는다** (S15P21A503-901).
+
+        이 경로는 체인이 죽어서가 아니라 **물어보면 안 되는 요청**이라 끊는 것이다. 실패로
+        세면 선택지가 많은 페이지를 세 번 조회한 것만으로 **멀쩡한 체인에 대해 차단이 열린다.**
+
+        성공으로도 세지 않는다 — 조회를 안 했으므로 체인이 살아 있다는 증거가 없다.
+        그래서 아래 `try` 블록 **앞에서** 반환한다. 이 순서가 분리의 전부다.
+      */
       return ODDS_UNREACHABLE;
+    }
+
+    /*
+      체인이 연속 실패 중이면 **묻지 않고 바로 센티널을 준다** (S15P21A503-901).
+
+      429 로 막혀 있을 때 이 경로는 재시도 백오프(1초 → 2초)를 끝까지 기다린 뒤 어차피
+      `ODDS_UNREACHABLE` 로 떨어진다. **2~3초 기다려 빈 배당을 받느니 즉시 받는 편이 낫다** —
+      상한 가드가 *"느리게 성공하는 것보다 빠르게 비는 편이 낫다"* 고 적은 것과 같은 판단이다.
+
+      여기서 로그를 남기지 않는다. 차단 중 요청마다 찍으면 30초 동안 수십 줄이 쌓여 **정작
+      원인인 첫 실패가 묻힌다.** 여는 순간의 한 줄은 브레이커가 남긴다.
+    */
+    if (this.breaker.isOpen()) return ODDS_UNREACHABLE;
+
+    /*
+      질의와 열쇠를 **같은 루프에서 같은 순서로** 만든다. 위 머리말의 "순서가 곧 짝이다" 가
+      여기서 지켜진다 — 두 배열은 항상 같은 길이이고 `i` 번째끼리 대응한다.
+    */
+    const queries: OddsQuery[] = [];
+    const keys: string[] = [];
+
+    for (const row of rows) {
+      if (!DECIMAL.test(row.chainEventId)) continue;
+
+      for (const option of row.options) {
+        queries.push({
+          eventId: BigInt(row.chainEventId),
+          optionIndex: option.optionIndex,
+        });
+        keys.push(oddsKey(row.id, option.optionIndex));
+      }
     }
 
     try {
       // 상한을 넘을 것을 아는데 블록 번호를 물을 이유가 없다 — 그래서 위에서 먼저 끊는다.
       const blockNumber = await this.chain.getLatestBlockNumber();
 
-      const entries = await Promise.all(
-        rows.flatMap((row) =>
-          DECIMAL.test(row.chainEventId)
-            ? row.options.map(async (option) => {
-                const preview = await this.chain.previewOdds(
-                  this.marketAddress,
-                  BigInt(row.chainEventId),
-                  option.optionIndex,
-                  blockNumber,
-                );
+      /*
+        온체인 이벤트가 한 건도 없으면 체인에 묻지 않는다. 컨트랙트는 빈 배열에 빈 배열 셋을
+        돌려줄 뿐이라 답이 같고, 429 로 막혀 있는 동안에는 왕복 한 번도 아깝다.
 
-                return [oddsKey(row.id, option.optionIndex), preview] as const;
-              })
-            : [],
-        ),
-      );
+        ⚠️ 그래도 `blockNumber` 는 위에서 이미 물었다. `oddsBlockNumber` 는 *"조회를 했고 그
+        블록이었다"* 를 뜻하는데, **물어볼 대상이 없는 것은 조회 실패가 아니다.**
+      */
+      const previews =
+        queries.length === 0
+          ? []
+          : await this.chain.previewOddsMany(
+              this.marketAddress,
+              queries,
+              blockNumber,
+            );
+
+      this.breaker.recordSuccess();
 
       return {
         blockNumber: blockNumber.toString(),
-        byOption: new Map(entries),
+        byOption: new Map(
+          // 길이가 어긋나면 어댑터가 이미 던졌다. 여기서는 인덱스로만 짝짓는다.
+          previews.map((preview, index) => [keys[index] ?? '', preview]),
+        ),
       };
     } catch (cause) {
+      /*
+        ⚠️ **어댑터의 길이 검증 실패도 여기로 온다** (S15P21A503-900 의 가드). 그것은 체인
+        장애가 아니라 ABI·코드 버그인데, 브레이커는 구분하지 않고 실패로 센다.
+
+        그대로 둔다 — 차단이 열려도 결과는 같고(배당이 빔), 사유를 가르려면 예외 타입을 새로
+        만들어 계층을 하나 늘려야 한다. **아래 로그에 원래 사유가 그대로 남으므로** 운영에서는
+        둘이 구분된다.
+      */
+      this.breaker.recordFailure();
+
       this.logger.warn(
         `배당률 조회 실패 — 배당 없이 응답한다: ${String(cause)}`,
         cause instanceof Error ? cause.stack : undefined,

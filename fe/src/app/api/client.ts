@@ -4,7 +4,16 @@ import { getAccessToken } from '@/app/api/authToken'
 import { notifyUnauthorized } from '@/app/api/unauthorizedSignal'
 import type { ApiResponse } from '@/app/types'
 
-const BASE_URL: string = import.meta.env.VITE_API_BASE_URL ?? ''
+/**
+ * 백엔드 오리진. 비어 있으면 같은 오리진이다.
+ *
+ * `<img src>` 처럼 `apiRequest` 를 타지 않는 자리도 같은 베이스를 써야 한다
+ * (S15P21A503-854). 그래서 내보내는데, **여기까지가 이 파일이 아는 전부다** — 도메인 경로를
+ * 이 파일에 적지 않는다는 규칙은 그대로다.
+ */
+export const apiBaseUrl: string = import.meta.env.VITE_API_BASE_URL ?? ''
+
+const BASE_URL: string = apiBaseUrl
 
 const FALLBACK_MESSAGE = '요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.'
 

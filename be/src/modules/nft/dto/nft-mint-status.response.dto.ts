@@ -55,8 +55,11 @@ export class NftMintStatusResponseDto {
 
   @ApiProperty({
     description:
-      'IPFS 에 핀된 이미지 CID. **`ipfs://` 접두사가 없다** — 열람 URL 조립은 화면 몫이다. ' +
-      '채워져 있으면 그 사용자의 발행은 이미 잠겨 있다.',
+      'IPFS 에 핀된 이미지 CID. **`ipfs://` 접두사가 없다.** ' +
+      '채워져 있으면 그 사용자의 발행은 이미 잠겨 있다.\n\n' +
+      '이미지를 보여 줄 때는 이 CID 로 `GET /api/v1/nft-images/{cid}` 를 부른다 ' +
+      '(S15P21A503-854). **이 응답에 열람 URL 을 싣지 않는 것은 의도다** — ' +
+      '화면이 이 응답을 5초마다 폴링하므로 표시용 값을 얹지 않는다.',
     example: 'bafkreigectgq4icn5f2pon2ty7ri25ry46zwsg5ywgrlvnvslo375v6oo4',
     nullable: true,
     type: String,

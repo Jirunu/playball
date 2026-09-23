@@ -48,6 +48,18 @@ export type RankingAggregate = {
   /** `NULL` = 구단 미선택. 구단 칸이 생기기 전 가입자가 그렇다 (ADR-0013) */
   supportedTeam: string | null;
   joinedAt: Date;
+  /**
+   * 발행 완료된 카드 NFT 의 이미지 CID. 발행하지 않았으면 `null` (S15P21A503-858).
+   *
+   * **위 🔴 규칙의 예외가 아니다 — 애초에 감출 것이 아니다.** 이 값은 `PlayerCard.tokenURI()`
+   * 가 온체인에 공개하고 이미지도 IPFS 공개망에 있다. 지갑 주소처럼 신원을 묶는 값이 아니라
+   * *"이 사람이 발행한 그림"* 이고, 그 그림을 넘겨주는 엔드포인트(`GET /nft-images/{cid}`)도
+   * 같은 이유로 `@Public` 이다.
+   *
+   * ⚠️ **URL 이 아니라 CID 다.** 화면이 `nftImageUrl(cid)` 로 주소를 만든다 — 게이트웨이를
+   * 갈아끼울 때 번들을 다시 배포하지 않기 위해서다 (S15P21A503-854).
+   */
+  cardImageCid: string | null;
   settledBets: number;
   hitBets: number;
   /** 정산된 참여의 투입 합 */
@@ -140,12 +152,21 @@ export type BuildBoardParams = {
 const RATE_DIGITS = 4;
 
 /**
- * 연속 적중 랭킹의 하한. 1은 "직전 한 번 맞혔다" 일 뿐이라 연속이 아니다.
+ * 연속 적중 랭킹의 하한.
  *
  * **내보내는 이유** — 연속 적중 랭킹의 봉투에 실리는 `minSettledBets` 가 이 값이다.
  * 서비스가 이것을 못 읽으면 `0` 을 싣게 되고, 화면이 *"0건 이상 집계"* 라고 적는다.
+ *
+ * ## ⚠️ 지금 값(1)은 **유저테스트용 완화**다 (S15P21A503-855)
+ *
+ * 원래는 2 였다 — *"1은 직전 한 번 맞혔다 일 뿐이라 연속이 아니다"*. 그 말은 지금도 맞고,
+ * 그래서 이 탭은 당분간 사실상 *"직전 경기 적중자"* 목록이다. 참가자가 몇 경기밖에 못 하는
+ * 기간에 2 를 걸면 탭이 통째로 빈다.
+ *
+ * 🔴 **`0` 으로 내리지 않는다.** 0 이면 직전 경기를 틀린 사람까지 들어와 "연속 적중" 이라는
+ * 이름이 아무것도 뜻하지 않게 된다. 1 은 *"지금 연속 중인 사람"* 이라는 성질을 지키는 최솟값이다.
  */
-export const MIN_STREAK = 2;
+export const MIN_STREAK = 1;
 
 function round(value: number): number {
   return Number(value.toFixed(RATE_DIGITS));
@@ -372,8 +393,20 @@ export type BuildTeamBoardParams = {
   viewerTeam: string | null;
 };
 
-/** 참여 회원이 이 수에 못 미치는 팀은 순위에 넣지 않는다. */
-const MIN_TEAM_MEMBERS = 2;
+/**
+ * 참여 회원이 이 수에 못 미치는 팀은 순위에 넣지 않는다.
+ *
+ * ## ⚠️ 지금 값(1)은 **유저테스트용 완화**다 (S15P21A503-855)
+ *
+ * 원래는 2 였고 그 근거(`buildTeamBoard` 의 *"하한이 둘인 이유"*)는 여전히 맞다 — 1 이면
+ * **한 사람이 운 좋은 팀이 1위**가 될 수 있고, 그건 구단 랭킹이 아니라 그 사람 랭킹이다.
+ * 참가자가 열 구단으로 흩어지면 2 에서 표가 통째로 비므로 그 대가를 감수한다.
+ *
+ * 🔴 **이 값은 응답 봉투에 실리지 않는다.** 화면([`RankingsPage.tsx`](../../../../fe/src/features/rankings/components/RankingsPage.tsx) 의
+ * `회원 N명 이상`)과 Swagger(`rankings.response.dto.ts`)가 숫자를 따로 적어 두었으므로,
+ * 여기를 고칠 때 그 둘을 함께 고치지 않으면 화면이 조용히 거짓말을 한다.
+ */
+const MIN_TEAM_MEMBERS = 1;
 
 /**
  * `users.supportedTeam` 값을 정본 코드로 맞춘다.

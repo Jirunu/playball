@@ -384,6 +384,80 @@ function seedRows(): MockRow[] {
 const rows: MockRow[] = seedRows()
 
 /**
+ * 내가 넣은 응모 **한 번**의 기록 (S15P21A503-857).
+ *
+ * 🔴 **이벤트 줄(`MockRow.myEntries`)과 따로 두지만 같은 세계다.** `myEntries` 는 합계라
+ * "언제 몇 장씩 나눠 넣었는지" 를 복원할 수 없는데, 내 응모 내역 화면은 그 줄 하나하나를
+ * 보여준다. 그렇다고 목업을 두 벌 세우면 **"방금 응모했는데 내역에 없다"** 가 되고 그게
+ * 목업 탓인지 버그인지 구분할 수 없어진다 (`-384` 가 포인트 잔액에서 겪은 일이다).
+ * 그래서 **투입이 이 배열에도 한 줄을 붙인다** (`createEntry` 아래).
+ *
+ * 제목·단가·당락은 여기 없다 — 읽을 때 이벤트 줄에서 가져온다. 복제해 두면 관리자가 추첨을
+ * 돌린 뒤 한쪽만 바뀐다.
+ */
+type MockMyEntry = {
+  id: string
+  raffleEventId: string
+  quantity: number
+  createdAt: string
+}
+
+/**
+ * 씨앗. `myEntries > 0` 인 이벤트마다 **한 줄씩** 만든다.
+ *
+ * 응모 시각은 저장해 둔 것이 없어 **오픈 한 시간 뒤로 잡는다.** 이벤트마다 `opensAt` 이
+ * 달라 최신순 정렬이 자연스럽게 갈린다.
+ */
+function seedMyEntries(): MockMyEntry[] {
+  return rows
+    .filter((row) => row.myEntries > 0)
+    .map((row, index) => ({
+      id: String(index + 1),
+      raffleEventId: row.id,
+      quantity: row.myEntries,
+      createdAt: new Date(Date.parse(row.opensAt) + 60 * 60_000).toISOString(),
+    }))
+}
+
+const myEntryRows: MockMyEntry[] = seedMyEntries()
+
+/**
+ * 내 응모 내역 목업이 읽는 창구 (S15P21A503-857).
+ *
+ * **응답 모양 그대로** 돌려준다 — 도메인 객체를 만들지 않는다. 받는 쪽이 같은 파서를
+ * 거쳐야 하기 때문이다(코드 규칙 3). `readMockMileageGrants`(`features/bets` → 마일리지
+ * 목업)와 같은 방법이다.
+ *
+ * 최신순으로 정렬해 내보낸다. 서버가 그 순서로 준다.
+ */
+export function readMockRaffleEntries(): unknown[] {
+  return [...myEntryRows]
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .map((entry) => {
+      const row = rows.find((candidate) => candidate.id === entry.raffleEventId)
+      if (row === undefined)
+        throw new Error(`목업 응모 줄이 가리키는 이벤트가 없습니다: ${entry.raffleEventId}`)
+
+      // 추첨이 끝난 이벤트에서만 당락을 말한다. 추첨 전은 false 가 아니라 null 이다.
+      const drawn = deriveStatus(row) === 'DRAWN'
+      const isWinner = drawn ? (row.draw?.iWon ?? false) : null
+
+      return {
+        id: entry.id,
+        raffleEventId: row.id,
+        raffleEventTitle: row.title,
+        quantity: entry.quantity,
+        // 서버와 같은 역산이다 — 저장된 값이 아니다 (ADR-0008).
+        mileageSpent: (BigInt(row.entryPrice) * BigInt(entry.quantity)).toString(),
+        raffleStatus: deriveStatus(row),
+        isWinner,
+        prizeName: isWinner === true ? row.prize.name : null,
+        createdAt: entry.createdAt,
+      }
+    })
+}
+
+/**
  * 멱등키 → 앞서 만든 접수증(응답 모양).
  *
  * 새로고침하면 사라진다. 실서버는 DB UNIQUE 제약이 이 일을 하고 영구적이다 — 목업으로는
@@ -692,6 +766,17 @@ export class MockRaffleEventsAdapter implements RaffleEventsAdapter {
       myEntries: row.myEntries,
       createdAt: new Date().toISOString(),
     }
+
+    /*
+      내 응모 내역에도 한 줄 붙인다 (S15P21A503-857). **멱등 재시도는 위에서 이미 돌아가므로
+      여기까지 오지 않는다** — 같은 요청이 두 줄을 만들지 않는다.
+    */
+    myEntryRows.push({
+      id: response.id,
+      raffleEventId: row.id,
+      quantity: request.quantity,
+      createdAt: response.createdAt,
+    })
 
     receiptsByRequestId.set(request.requestId, response)
     return parseRaffleEntryReceipt(response)

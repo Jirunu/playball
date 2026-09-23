@@ -6,6 +6,7 @@ import { useWalletBinding } from '@/features/auth/hooks/useWalletBinding'
 import type { WalletBindingView } from '@/features/auth/hooks/useWalletBinding'
 import { betsAdapter } from '@/features/bets/adapters/betsAdapter'
 import { checkBetAmount, resolveBetGate } from '@/features/bets/lib/betAmount'
+import { isPlacedBet } from '@/features/bets/lib/findMyBet'
 import type { BetAmountCheck, BetGate } from '@/features/bets/lib/betAmount'
 import { toSubmitRequest } from '@/features/bets/lib/toSubmitRequest'
 import type { BetIntentRequest, BetReceipt, BetStatus } from '@/features/bets/model/types'
@@ -70,7 +71,7 @@ type UseBetSubmissionInput = {
   initialOptionIndex?: number | null
   /**
    * 이 경기에 내가 이미 건 베팅의 상태 (S15P21A503-647). 화면이 진입할 때 조회해 넘긴다
-   * (`findMyBetStatus`).
+   * (`findMyBet`).
    *
    * 🔴 **`null` 은 "베팅한 적 없다" 가 아니라 "못 찾았다" 다.** 조회 실패·401·101번째보다
    * 오래된 베팅이 전부 여기로 떨어지며, 그때는 **막지 않는다** — 막으면 한 번도 베팅한 적
@@ -215,12 +216,10 @@ export function useBetSubmission({
   */
   const isTerminalFailure = submit.kind === 'failed' && !submit.canRetry
   /*
-    이미 참여해 되돌릴 수 없는 경기 (S15P21A503-647).
-
-    🔴 **REJECTED 는 제외한다.** 체인에 들어가지 않았고 예약도 풀린 상태라 **다시 걸 수
-    있다** — 잠그면 정상 사용자를 막는다.
+    이미 참여해 되돌릴 수 없는 경기 (S15P21A503-647). REJECTED 를 빼는 규칙은 `isPlacedBet`
+    에 있다 — 상세 화면이 내가 건 카드를 칠할 때도 같은 함수를 쓴다 (S15P21A503-909).
   */
-  const alreadyPlaced = existingBetStatus !== null && existingBetStatus !== 'REJECTED'
+  const alreadyPlaced = existingBetStatus !== null && isPlacedBet(existingBetStatus)
   /*
     금액 입력칸을 열어 둘 조건. 버튼만 잠그던 것을 입력칸까지 넓힌다 — 눌러도 소용없는
     상태에서 숫자를 계속 칠 수 있으면, 사용자는 값이 문제인 줄 알고 고치기를 반복한다.
@@ -338,6 +337,11 @@ export function useBetSubmission({
     selected,
     // 선택을 바꾸는 것도 "값을 고친 것" 이다. 지난 실패 문구를 함께 지운다.
     setSelected: (optionIndex: number) => {
+      /*
+        금액 칸이 잠긴 동안은 선택도 바꾸지 않는다 (S15P21A503-911). 화면이 `onSelect` 를 빼는
+        것에만 기대지 않는다 — 접수를 마친 뒤 선택이 바뀌면 확인 패널이 건 적 없는 팀을 말한다.
+      */
+      if (!canEditAmount) return
       setSelected(optionIndex)
       clearRetryableFailure()
     },

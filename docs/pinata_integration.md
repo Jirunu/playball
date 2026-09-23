@@ -1,8 +1,14 @@
 # Pinata(IPFS) 연동 — NFT 이미지 핀
 
-> **상태: 구현 전.** NFT 기능의 코드는 아직 없다.
-> BE 워커가 무엇을 호출하게 되는지를 **먼저 고정**해 두는 문서다.
+> **상태: 구현 완료.** 클라이언트는 [`be/src/clients/pinata/`](../be/src/clients/pinata/) 에 있고,
+> NFT 발행 라우트 5개가 `be/src/modules/nft/nft-mints.controller.ts` 에 있다.
+> 원래는 BE 워커가 무엇을 호출하게 되는지를 **먼저 고정**해 두려고 쓴 문서이고,
+> 지금은 **구현이 따르는 계약**으로 읽는다.
 > 작성: [S15P21A503-691](https://ssafy.atlassian.net/browse/S15P21A503-691) (2026-09-16)
+> · 구현: [-716](https://ssafy.atlassian.net/browse/S15P21A503-716)(클라이언트) ·
+> [-758](https://ssafy.atlassian.net/browse/S15P21A503-758) ·
+> [-759](https://ssafy.atlassian.net/browse/S15P21A503-759) ·
+> [-760](https://ssafy.atlassian.net/browse/S15P21A503-760)
 > · 결정 근거 [`adr/0014-nft-image-pin-on-mint.md`](./adr/0014-nft-image-pin-on-mint.md)
 > · 확인 기준 Pinata v3
 
@@ -164,6 +170,22 @@ FE 가 `ipfs://<cid>` 를 이 형태로 바꿔 `<img src>` 에 넣는다.
 
 - `<img src>` 로 직접 쓴다. `fetch` 로 받아 blob 으로 만들면 캐시 이점이 줄어든다
 - 캐시를 깨는 쿼리스트링(`?t=…`)을 붙이지 않는다
+
+> ⚠️ **축소본 쿼리는 여기 해당하지 않는다** (S15P21A503-912). 막는 것은 *"값이 매번 달라져
+> 캐시를 무력화하는 쿼리"* 다. `?w=96` 은 **그리는 자리의 크기**라 값이 고정이고, 같은 CID +
+> 같은 폭이면 언제나 같은 바이트다 — 캐시가 그대로 완벽하고, 받는 양이 949KB → 1.8KB 라
+> **오히려 더 잘 듣는다.**
+>
+> 🔴 대신 **폭을 재시도용으로 흔들지 않는다.** 그 순간 그것이 곧 `?t=…` 다.
+
+### 게이트웨이는 전용을 쓴다 (S15P21A503-912)
+
+공용 `gateway.pinata.cloud` 는 **첫 바이트까지 3.4~7.0초**가 걸렸다. 전송량 문제가 아니다 —
+HEAD 요청도 5.6초였고, CDN 이 `CF-Cache-Status: HIT` 를 주면서도 그랬다. 전용 게이트웨이
+(`<이름>.mypinata.cloud`)로 바꾸니 **0.48초**다.
+
+전용이라야 위의 `?img-width=` 축소가 동작하는 것도 크다 — **공용은 파라미터를 무시하고
+원본을 그대로 준다.** 값은 `IPFS_GATEWAY_BASE_URL` 이고 기본값이 전용으로 맞춰져 있다.
 
 ---
 

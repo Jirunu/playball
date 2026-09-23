@@ -82,10 +82,7 @@ const KST_PRECISE_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
  * @param value ISO 8601 문자열, 또는 이미 만들어 둔 `Date`
  * @param invalidFallback 읽을 수 없을 때 대신 보여줄 문구
  */
-export function formatDateTimeSeconds(
-  value: string | Date,
-  invalidFallback = '확인 필요',
-): string {
+export function formatDateTimeSeconds(value: string | Date, invalidFallback = '확인 필요'): string {
   const date = value instanceof Date ? value : new Date(value)
   return Number.isNaN(date.getTime()) ? invalidFallback : KST_PRECISE_FORMATTER.format(date)
 }
@@ -248,4 +245,36 @@ export function remainingTime(closesAt: string, now: number): RemainingTime {
   if (left <= 0) return { kind: 'closed' }
 
   return { kind: 'remaining', duration: formatDuration(left), urgent: left < URGENT_MS }
+}
+
+/**
+ * 지난 시간을 `방금` · `3분 전` 처럼 그린다.
+ *
+ * 위의 함수들은 절대 시각(`2026. 9. 22. 오후 5:12`)이나 마감 카운트다운이라 여기 맞는 것이
+ * 없다. 대화·알림처럼 **줄이 시간순으로 쌓이는 목록**에서는 얼마나 지났는지가 읽기 편하다.
+ *
+ * 하루가 넘으면 상대 표기가 오히려 불친절해져서(`37시간 전`) 날짜로 바꾼다.
+ *
+ * 🔴 **`features/event-comments/lib/relativeTime.ts` 에서 옮겨 왔다** (S15P21A503-880).
+ * 알림함이 같은 표기를 쓰는데 그 파일은 댓글 feature 내부라 밖에서 부를 수 없었다. 베껴
+ * 두면 포맷터가 두 벌이 되어, 이 파일 머리말이 경고하는 `-433` 의 상황(같은 시각이 화면마다
+ * 다르게 보임)을 그대로 만든다. 도메인을 모르는 표시 함수라 여기가 제자리다.
+ *
+ * `now` 를 인자로 받는 이유는 `remainingTime` 과 같다.
+ */
+export function formatRelativeTime(iso: string, now: number = Date.now()): string {
+  const at = new Date(iso).getTime()
+  if (Number.isNaN(at)) return ''
+
+  const elapsedSec = Math.floor((now - at) / 1000)
+  // 시계가 살짝 어긋나 미래로 계산되는 경우가 있다. "방금" 으로 접는다.
+  if (elapsedSec < 60) return '방금'
+
+  const minutes = Math.floor(elapsedSec / 60)
+  if (minutes < 60) return `${minutes}분 전`
+
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}시간 전`
+
+  return new Date(at).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })
 }

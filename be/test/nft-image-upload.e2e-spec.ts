@@ -138,8 +138,19 @@ describe('NFT 사진 업로드 (e2e)', () => {
     await prisma.nftMint.deleteMany({ where: { userId: uploaderId } });
   }
 
-  /** `async` 로 두면 supertest 의 체이닝(`.expect()`)이 Promise 뒤로 숨는다. */
+  /**
+   * `async` 로 두면 supertest 의 체이닝(`.expect()`)이 Promise 뒤로 숨는다.
+   *
+   * 🔴 **성별을 기본으로 붙인다** (S15P21A503-873). 필수 칸이라 빼면 이 파일의 모든
+   * 검사가 400 으로 끝난다 — 성별 자체를 보는 검사는 아래 `성별` 블록이 `raw()` 로 따로
+   * 만든다.
+   */
   function upload(token: string, userId: bigint): request.Test {
+    return raw(token, userId).field('gender', 'male');
+  }
+
+  /** 성별을 붙이지 않은 요청. 그 칸을 검사하는 쪽만 쓴다. */
+  function raw(token: string, userId: bigint): request.Test {
     return request(app.getHttpServer())
       .post(`/api/v1/users/${userId.toString()}/nft-mints`)
       .set('Authorization', `Bearer ${token}`);
@@ -411,10 +422,78 @@ describe('NFT 사진 업로드 (e2e)', () => {
     });
   });
 
+  /**
+   * 성별 (S15P21A503-873, 계약 §7-2).
+   *
+   * GPU 계약에 필수 `gender`(`male`·`female`)가 추가됐다. **구단과 값의 출처가 다르다** —
+   * 저쪽은 `users.supportedTeam` 을 읽어 오지만 사용자 테이블에 성별 칸이 없어서 이 요청의
+   * 입력으로 받는다.
+   *
+   * 🔴 그래서 거절 코드도 다르다. 구단 미선택은 422 (프로필에 가서 고칠 일), 성별은
+   * **400 `VALIDATION_FAILED`** (이 폼 안에서 고칠 일)다.
+   *
+   * ⚠️ 여기서 보는 것은 **경계까지**다. 이 값이 GPU 요청 본문에 실리는지는
+   * `MockGpuAdapter` 를 타는 e2e 로는 볼 수 없고 `nft-mints.service.spec.ts` 가 본다.
+   */
+  describe('성별', () => {
+    it('🔴 성별이 없으면 400 VALIDATION_FAILED 이고 행이 생기지 않는다', async () => {
+      await resetMints();
+      const token = await issueToken(UPLOADER.loginId);
+
+      const response = await raw(token, uploaderId)
+        .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
+        .expect(400);
+
+      expect((response.body as ErrorBody).error.code).toBe(
+        ERROR_CODES.VALIDATION_FAILED,
+      );
+
+      // 🔴 행이 생기면 그 사용자는 성별을 붙여 다시 올려도 409 에 막힌다.
+      await expect(
+        prisma.nftMint.count({ where: { userId: uploaderId } }),
+      ).resolves.toBe(0);
+    });
+
+    /** 목록 밖 값은 누락과 같은 400 이다 — 사용자가 할 일이 "다시 고르기" 로 같다. */
+    it.each(['남성', 'MALE', 'other', ''])(
+      '🔴 목록에 없는 값 %p 도 같은 400 이다',
+      async (gender) => {
+        await resetMints();
+        const token = await issueToken(UPLOADER.loginId);
+
+        const response = await raw(token, uploaderId)
+          .field('gender', gender)
+          .attach('image', PNG, {
+            filename: 'me.png',
+            contentType: 'image/png',
+          })
+          .expect(400);
+
+        expect((response.body as ErrorBody).error.code).toBe(
+          ERROR_CODES.VALIDATION_FAILED,
+        );
+        await expect(
+          prisma.nftMint.count({ where: { userId: uploaderId } }),
+        ).resolves.toBe(0);
+      },
+    );
+
+    it('female 도 받는다 — 허용값 둘이 대칭이다', async () => {
+      await resetMints();
+      const token = await issueToken(UPLOADER.loginId);
+
+      await raw(token, uploaderId)
+        .field('gender', 'female')
+        .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
+        .expect(201);
+    });
+  });
+
   describe('인증·소유권', () => {
     it('토큰이 없으면 401 이다', async () => {
       await request(app.getHttpServer())
         .post(`/api/v1/users/${uploaderId.toString()}/nft-mints`)
+        .field('gender', 'male')
         .attach('image', PNG, { filename: 'me.png', contentType: 'image/png' })
         .expect(401);
     });

@@ -48,6 +48,8 @@ export {
 
 export { issueNonce } from './nonce.js';
 
+export { NOTIFICATION_TYPES, type NotificationType } from './notifications.js';
+
 export {
   overpromisesAgainstChain,
   quotePayout,

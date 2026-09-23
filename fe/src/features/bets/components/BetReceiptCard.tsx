@@ -15,7 +15,7 @@ import type { BetReceipt } from '@/features/bets/model/types'
 
   강조는 `lime` 하나로 둔다 (2026-09-17). 처음에는 `pending-on`(황토)으로 "대기" 를 색으로도
   말하려 했는데, 같은 화면에 구단색이 들어오면서 **한 화면에 색이 너무 많아졌다.** 대기라는
-  사실은 칩 글자와 두 줄의 설명이 이미 말하고 있어 색까지 따로 쓸 이유가 없다.
+  사실은 칩 글자와 바로 아래 한 줄이 이미 말하고 있어 색까지 따로 쓸 이유가 없다.
 
   대비(네이비 위): 본문 `n-0` 12.27 · 보조 `n-200` 7.58 · `lime` 10.58 · 라임 면 위 `navy` 10.53. **`n-300` 은 쓰지 않는다**(§7-13) — 보조 글자를 두 톤으로 나누지 않고 `n-200`
   하나로 둔다. 위계는 크기와 위치가 만든다.
@@ -49,24 +49,7 @@ const LINK =
  * 사용자가 온체인 확정으로 읽는다. `pending` 계열은 상태 칩이 CANCELLED 에 쓰는 것과 같은
  * 계열이라 저장소 안에서 뜻이 어긋나지 않는다.
  */
-export default function BetReceiptCard({
-  receipt,
-  /**
-   * "반영이 확정되면 …" 한 줄을 붙일지.
-   *
-   * 이벤트 상세에서만 참이다 — 그 화면은 배당·지분을 **같은 화면에 남겨 둔 채** 이 카드를
-   * 띄우므로, 방금 넣은 참여가 빠진 숫자가 그대로 보인다. 조용히 다시 불러오지 않는다: 접수는
-   * 아직 온체인 확정이 아니라 서버 값도 곧바로 바뀌지 않을 수 있고, 숫자만 슬쩍 바뀌면
-   * 사용자는 무엇 때문에 바뀌었는지 모른다.
-   *
-   * 전용 베팅 화면에는 배당 패널이 없어 붙일 이유가 없다. **이 한 줄 때문에 카드 전체가
-   * 복제돼 있었다.**
-   */
-  showPendingEffectNote = false,
-}: {
-  receipt: BetReceipt
-  showPendingEffectNote?: boolean
-}) {
+export default function BetReceiptCard({ receipt }: { receipt: BetReceipt }) {
   return (
     <div className={CARD} role="status">
       <div className="flex flex-wrap items-center gap-2">
@@ -84,15 +67,36 @@ export default function BetReceiptCard({
       </div>
 
       {/*
-        두 금액을 나란히 둔다. 접수는 차감이 아니라 **예약**이라(S15P21A503-355), 금액은 잔액에
-        남아 있지만 쓸 수 없게 묶여 있다. 하나만 보여주면 "빠져나갔다" 거나 "아무 일도 없었다"
-        거나 어느 쪽이든 오해를 만든다.
+        접수가 끝이 아니라는 사실을 **여기서** 말한다 (S15P21A503-899). 전에는 같은 내용이 카드
+        맨 아래 `text-body-sm text-n-200` 두 줄로 있었는데, 접수 번호와 금액을 다 읽고 나서야
+        닿는 자리인 데다 크기·색이 보조 문구라 읽히지 않았다. 이 카드에서 가장 먼저 닿아야 할
+        사실이다.
+
+        색을 지정하지 않는다 — 카드 루트가 이미 `text-n-0`(대비 12.27) 다. 크기는 `text-body`
+        로 두되 `font-medium` 은 주지 않는다. 위 접수 문장이 제목, 이 줄이 설명이다.
+
+        ⚠️ **`text-body-sm text-n-200` 으로 되돌리지 않는다.** 그렇게 두면 지운 두 줄과 같은
+        무게가 되어 이 티켓이 한 일이 없어진다.
+      */}
+      <p className="mt-2 text-body">
+        베팅 참여 확정은 블록체인에 오른 뒤에 정해져요. 반영에 실패하면 환불 처리가 되고, 알림을
+        드려요.
+      </p>
+
+      {/*
+        두 금액을 나란히 둔다. 하나만 보여주면 "빠져나갔다" 거나 "아무 일도 없었다" 거나 어느
+        쪽이든 오해를 만든다.
+
+        🔴 **"묶여 있다" 고 말하지 않는다** (S15P21A503-899). 원장 모델은 예약이지만
+        (S15P21A503-355) **소프트 원장은 접수 시점에 먼저 뺀다.** 사용자가 겪는 일은 "묶였다
+        풀린다" 가 아니라 "빠졌다 돌아온다", 즉 환불이다. `접수된 금액` 은 빠졌는지 묶였는지를
+        주장하지 않고 **이번에 건 금액**만 가리키므로 어느 쪽 원장이 정본이 되든 틀리지 않는다.
 
         `justify-between` 으로 한 줄에 라벨·값을 밀어 두지 않는다 — 넓은 화면에서 둘이 수백
         픽셀 떨어져 눈으로 짝을 맞춰야 했다. `dt` 위 `dd` 아래로 쌓고 두 칸으로 나눈다
         (형제 결과 화면 `ChargeResultPage` 와 같은 구조). 375px 에서는 한 칸으로 떨어진다.
 
-        🔴 **묶인 금액만 `pending-on`** 이다. 장식이 아니라 "이게 지금 묶여 있는 쪽" 이라는 뜻.
+        🔴 **접수된 금액만 `lime`** 이다. 장식이 아니라 "이번에 건 금액" 이라는 표시다.
       */}
       <dl className={`${SECTION} grid gap-4 sm:grid-cols-2`}>
         <div>
@@ -103,33 +107,24 @@ export default function BetReceiptCard({
           </dd>
         </div>
         <div>
-          <dt className="text-body-sm text-n-200">묶인 금액</dt>
+          <dt className="text-body-sm text-n-200">접수된 금액</dt>
           <dd className="mt-1 text-lime">
             <span className="text-metric-md tabular-nums">{formatPoint(receipt.amount)}</span> P
           </dd>
         </div>
       </dl>
 
-      <div className={SECTION}>
-        <p className="text-body-sm break-words text-n-200">
-          온체인 확정은 대기열이 체인에 오른 뒤 정해져요. 반영에 실패하면 묶인{' '}
-          {formatPoint(receipt.amount)} P 가 풀려요.
-        </p>
-        {/*
-          바로 위 줄이 **실패했을 때**를 말하므로 여기서 **확정됐을 때**를 말한다. 둘이 짝이
-          되어야 사용자가 지금 어느 갈래에 서 있는지 안다 (S15P21A503-711).
+      {/*
+        구분선은 문단이 사라진 뒤에도 남긴다 (S15P21A503-899). "다음에 뭘 할 수 있나" 는 금액과
+        다른 종류의 정보이고, 카드를 세 구역(무슨 일이 있었나 / 내 돈 / 다음)으로 읽히게 한
+        구조가 -711 의 의도다.
 
-          ⚠️ "차감" 은 **총 보유 포인트**에서 빠진다는 뜻이다. 위에 적힌 "지금 쓸 수 있는
-          잔액" 은 예약이 이미 빠진 값이라 확정돼도 그 숫자는 변하지 않는다.
-        */}
-        {showPendingEffectNote ? (
-          <p className="mt-2 text-body-sm break-words text-n-200">
-            반영이 확정되면 {formatPoint(receipt.amount)} P 가 정상적으로 차감되고, 배당과 참여
-            현황도 달라져요.
-          </p>
-        ) : null}
+        링크의 `mt-3` 은 뺐다 — 위에 문단이 있을 때 띄우려던 값이라, 문단이 없어진 지금은
+        구분선 `pt-4` 위에 12px 이 더 붙어 링크만 아래로 뜬다.
+      */}
+      <div className={SECTION}>
         {/* 지금은 이 링크가 참가 내역으로 가는 유일한 경로다(내비게이션 추가는 별도 결정). */}
-        <Link className={`${LINK} mt-3 inline-block`} to={ROUTE_PATHS.myBets}>
+        <Link className={`${LINK} inline-block`} to={ROUTE_PATHS.myBets}>
           내 참가 내역 보기
         </Link>
       </div>

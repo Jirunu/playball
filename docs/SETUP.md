@@ -240,11 +240,16 @@ pnpm --filter contracts test
    CHAIN_RPC_URL="http://127.0.0.1:8545"
    CHAIN_ID="31337"
    CHAIN_CONFIRMATIONS="0"            # 로컬은 0. 빠뜨리면 기본값 5로 인덱서가 멈춘다
-   CHAIN_MARKET_ADDRESS="0x..."       # deploy:local 출력 주소
-   CHAIN_POINT_TOKEN_ADDRESS="0x..."  # deploy:local 출력 주소
-   CHAIN_ADMIN_PRIVATE_KEY="0x..."    # Hardhat Account #0
-   CHAIN_RELAYER_PRIVATE_KEY="0x..."  # Hardhat Account #1
+   CHAIN_MARKET_ADDRESS="0x..."        # deploy:local 출력 주소
+   CHAIN_POINT_TOKEN_ADDRESS="0x..."   # deploy:local 출력 주소
+   CHAIN_PLAYER_CARD_ADDRESS="0x..."   # deploy:local 출력 주소. rpc 면 필수
+   CHAIN_ADMIN_PRIVATE_KEY="0x..."     # Hardhat Account #0
+   CHAIN_RELAYER_PRIVATE_KEY="0x..."   # Hardhat Account #1
    ```
+
+   > 🔴 **`CHAIN_PLAYER_CARD_ADDRESS` 를 빠뜨리면 서버가 아예 뜨지 않습니다.**
+   > `CHAIN_ADAPTER="rpc"` 일 때 필수라서 `env.schema.ts:728-729` 가 부팅을 거부합니다.
+   > 마켓·포인트 토큰 주소와 **같은 값을 넣어도 거부**됩니다(`:737-744`).
 
    > 💡 **주소에 컨트랙트 코드가 없으면 인덱서가 즉시 에러를 발생시킵니다.**
    > 노드가 리셋되어 주소가 달라졌다면 `pnpm chain:deploy:local` 로 다시 배포하고 주소를 갱신하세요.

@@ -13,6 +13,8 @@ import {
   AUTH_ERROR_CODES,
   type AuthUser,
   type AvailabilityField,
+  type AvailabilityReason,
+  type AvailabilityResult,
   type LogInRequest,
   type LogInResult,
   type MyBalance,
@@ -199,7 +201,14 @@ function toWireProfile(user: MockUser): unknown {
   }
 }
 
-/** 백엔드의 `DAILY_CHARGE_MAX_PER_USER` 기본값과 같은 값. */
+/**
+ * 목업의 일일 충전 한도.
+ *
+ * ⚠️ **백엔드 기본값(1조 — 사실상 무제한, S15P21A503-908)과 일부러 다르다.** 기본값을
+ * 따라가면 한도 갈래 화면(부분 잔여 안내 · 소진 박스)에 목업으로 닿을 수 없다 — 아래
+ * 씨앗들(`dailyCharged` 0 · 60000 · 100000)이 그 세 갈래를 하나씩 보여주는 용도라 옛
+ * 한도를 유지한다.
+ */
 const MOCK_DAILY_CHARGE_LIMIT = '100000'
 
 /**
@@ -252,6 +261,27 @@ function findByField(field: AvailabilityField, value: string): MockUser | undefi
   return MOCK_USERS.find((user) => user[field] === value)
 }
 
+/**
+ * 사용 금지어 씨앗 (S15P21A503-884).
+ *
+ * 🔴 **BE 규칙을 재현하는 것이 아니다. 화면 분기를 눈으로 보기 위한 씨앗이다.**
+ * 실제 판정은 `be/src/common/moderation/restricted-name.ts` 가 접두사 9개 + 완전일치 3개 +
+ * 욕설 사전으로 한다. 그 목록을 여기로 옮기면 **정본이 둘이 되고**, 둘이 어긋나는 날
+ * "목업에서는 되는데 실서버에서 안 되는" 값이 생긴다. 판정은 서버 일이다.
+ *
+ * 목업이 이것을 아예 안 하면 `.env` 가 `mock` 인 채로는 `IMPERSONATION`·`PROFANITY` 분기를
+ * **화면에서 한 번도 볼 수 없다.** 그래서 최소한만 둔다.
+ *
+ * ⚠️ `tlqkf` 는 한글 자판을 안 바꾸고 친 영타(`시발`)다. BE 보완 패턴에 **실제로 있는 값**
+ * 이라 실서버에서도 같은 판정이 나오고, FE 소스에 한국어 욕설을 적지 않아도 된다.
+ */
+const MOCK_NAME_VIOLATIONS: Record<string, AvailabilityReason> = {
+  admin: 'IMPERSONATION',
+  관리자: 'IMPERSONATION',
+  운영자: 'IMPERSONATION',
+  tlqkf: 'PROFANITY',
+}
+
 /** 목업 토큰 형식. 실제 서버는 JWT 를 주지만 뒤에서 사용자를 찾는다는 점은 같다. */
 const TOKEN_PREFIX = 'mock-access-token'
 
@@ -283,15 +313,25 @@ export function findMockUserByAccessToken(): MockUser | undefined {
 }
 
 export class MockAuthAdapter implements AuthAdapter {
+  /**
+   * ⚠️ **사용 금지어를 중복보다 먼저 본다** — 서버 `AuthService.checkAvailability` 와 같은
+   * 순서다. 씨앗에 `loginId: 'admin'` · `nickname: '운영자'` 유저가 있어서, 순서를 뒤집으면
+   * 목업만 `DUPLICATED` 를 내고 실서버는 `IMPERSONATION` 을 내는 차이가 생긴다.
+   */
   async checkAvailability(
     field: AvailabilityField,
     value: string,
     signal?: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<AvailabilityResult> {
     await Promise.resolve()
     if (signal?.aborted) throw new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-    return parseAvailability({ available: findByField(field, value) === undefined })
+    const violation = MOCK_NAME_VIOLATIONS[value.toLowerCase()]
+    if (violation !== undefined) return parseAvailability({ available: false, reason: violation })
+
+    return findByField(field, value) === undefined
+      ? parseAvailability({ available: true, reason: null })
+      : parseAvailability({ available: false, reason: 'DUPLICATED' })
   }
 
   /**

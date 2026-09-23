@@ -12,7 +12,11 @@ import {
   type Eip712Domain,
   type NftMintStatus,
 } from '@app/shared';
-import { GPU_PORT, type GpuPort } from '../../clients/gpu/gpu.port';
+import {
+  GPU_PORT,
+  type GpuGender,
+  type GpuPort,
+} from '../../clients/gpu/gpu.port';
 import {
   PINATA_PORT,
   type PinataPort,
@@ -41,6 +45,7 @@ const GENERATING = NFT_MINT_STATUSES[0];
 const DECIDING = NFT_MINT_STATUSES[1];
 const MINTING = NFT_MINT_STATUSES[2];
 const FAILED = NFT_MINT_STATUSES[4];
+const EXPIRED = NFT_MINT_STATUSES[5];
 
 const MS_PER_MINUTE = 60_000;
 
@@ -510,8 +515,15 @@ export class NftMintsService {
    * `nft_mints_user_active_unique`(부분 유니크, `WHERE status IN ('GENERATING','DECIDING')`)가
    * 하고, 경합으로 선검사를 통과한 두 번째 요청은 INSERT 에서 막혀 같은 409 가 된다.
    *
+   * ## 성별은 조달하지 않고 받는다 (S15P21A503-873)
+   *
+   * `team_key` 는 여기서 DB 를 읽어 오지만 **성별은 읽을 곳이 없다** — `users` 에 그 칸이
+   * 없어서 업로드 요청의 입력으로 들어온다. 그래서 검증도 여기가 아니라 **경계(DTO)**에서
+   * 끝난다 — 이 메서드에 도달한 값은 이미 `male` · `female` 중 하나다.
+   *
    * @param userId 올리는 사용자 (세션 값)
    * @param image 원본 사진 바이트. 크기·헤더는 인터셉터가 이미 걸렀다
+   * @param gender 요청에 실려 온 성별. **저장하지 않고** GPU 로 흘려보낸다
    * @returns 만들어진 행의 현재 상태 (`GENERATING`)
    * @throws {AppException} NFT_IMAGE_UNSUPPORTED_TYPE 시그니처가 PNG·JPEG 가 아닐 때
    * @throws {AppException} NFT_ALREADY_MINTED 이미 발행을 마쳤을 때
@@ -523,6 +535,7 @@ export class NftMintsService {
   async startGeneration(
     userId: bigint,
     image: Buffer,
+    gender: GpuGender,
   ): Promise<NftMintStatusResponseDto> {
     assertImageBytes(image);
     // 🔴 순서가 있다. **이미 발행했거나 진행 중인 사용자에게 구단을 고르라고 하면 안 된다** —
@@ -545,7 +558,7 @@ export class NftMintsService {
 
     // ② GPU 에 넘긴다. 🔴 트랜잭션 밖이다 — 외부 HTTP 를 트랜잭션에 넣으면 커넥션이
     //    네트워크 대기만큼 잡힌다 (민팅의 Pinata 업로드와 같은 규칙).
-    const jobId = await this.handOffToGpu(created.id, image, teamKey);
+    const jobId = await this.handOffToGpu(created.id, image, teamKey, gender);
 
     // ③ 워커에게 넘긴다. 이 줄이 실패하면 고아 행이 되고 워커가 상한 뒤 정리한다.
     await this.prisma.nftMint.updateMany({
@@ -609,12 +622,14 @@ export class NftMintsService {
     mintId: bigint,
     image: Buffer,
     teamKey: string,
+    gender: GpuGender,
   ): Promise<string> {
     try {
       return await this.gpu.startGeneration(
         mintId,
         toImageDataUri(image),
         teamKey,
+        gender,
       );
     } catch (cause) {
       this.logger.error(
@@ -748,6 +763,82 @@ export class NftMintsService {
     const base64 = Buffer.from(row.generatedImage).toString('base64');
 
     return { image: `data:image/png;base64,${base64}` };
+  }
+
+  /**
+   * 결정 대기 중인 생성 결과를 사용자가 지금 폐기한다 (S15P21A503-852).
+   *
+   * ## 만료 배치를 당겨 쓰는 것이다
+   *
+   * `NftExpiryService` 가 30분 뒤 하는 일과 **결과가 같다** — 이미지를 비우고 `EXPIRED` 로
+   * 내린다. 그래서 새 상태값을 만들지 않았다. 사용자가 버린 것과 시간이 지나 버려진 것은
+   * 남는 것이 같은데, 값을 늘리면 `@app/shared`·화면 라벨·부분 유니크 인덱스 조건이 함께
+   * 늘어난다.
+   *
+   * ## 폐기 하나로 "다시 만들기" 까지 열린다
+   *
+   * 재업로드를 막고 있는 것은 앱이 아니라 부분 유니크 인덱스 `nft_mints_user_active_unique`
+   * (`WHERE status IN ('GENERATING','DECIDING')`)다. `EXPIRED` 는 그 조건 밖이라 **이 갱신이
+   * 끝나는 순간 같은 사용자가 사진을 다시 올릴 수 있다.** 엔드포인트를 하나만 두는 이유다.
+   *
+   * ## 🔴 `DECIDING` 만 건드린다
+   *
+   * `MINTING` 이후는 **이미 마일리지가 빠지고 IPFS 에 올라간** 행이다. 지우면 사용자는 돈을
+   * 냈는데 NFT 도 없고 되돌릴 근거도 사라진다. `imageCid: null` 을 조건에 함께 싣는 것도
+   * 같은 이유다 — 상태로도 걸러지지만, 두 값이 어긋난 행이 생기더라도 **핀된 것은 절대
+   * 건드리지 않는다.** `nft-expiry.service.ts` 가 같은 조건을 같은 이유로 쓴다.
+   *
+   * ## 선검사와 갱신 조건을 둘 다 둔다
+   *
+   * 선검사만으로는 만료 배치·중복 요청과 경합한다. 갱신 조건만으로는 404 와 409 를 가를 수
+   * 없다 — 둘 다 `count === 0` 이다. `submitSignature` 가 이미 같은 짝을 쓴다.
+   *
+   * ⚠️ **만료 배치가 한발 먼저 내린 행은 409 다.** 사용자가 원한 결과는 이미 이뤄졌지만
+   * 상태가 `DECIDING` 이 아니라 거절된다. 화면을 새로 고치면 `EXPIRED` 가 보이고 재업로드도
+   * 열려 있어 갇히지는 않는다.
+   *
+   * @param userId 폐기하는 사용자 (세션 값)
+   * @param mintId 결정 대기 중인 발행 행
+   * @throws {AppException} NOT_FOUND 행이 없거나 남의 행일 때
+   * @throws {AppException} NFT_MINT_NOT_READY `DECIDING` 이 아닐 때
+   */
+  async discard(userId: bigint, mintId: bigint): Promise<void> {
+    const row = await this.prisma.nftMint.findUnique({
+      where: { id: mintId },
+      // `generatedImage` 를 읽지 않는다 — 비우기만 하면 되는데 수 MB 를 실어 올 이유가 없다.
+      select: { userId: true, status: true },
+    });
+
+    // 남의 행과 없는 행은 **같은 404** 다 — `loadGeneratedImage` 와 같은 규약.
+    // 메시지도 `toNftMintId` 의 범위 초과 404 와 같은 문자열이다. 다르면 그 차이만으로
+    // "그 ID 대는 존재한다" 가 새어 나간다.
+    if (row === null || row.userId !== userId) {
+      throw new AppException(
+        ERROR_CODES.NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        '볼 수 있는 생성 결과가 없습니다.',
+      );
+    }
+
+    if (row.status !== DECIDING) throw this.notDecidable();
+
+    const discarded = await this.prisma.nftMint.updateMany({
+      // 🔴 `status`·`imageCid` 를 조건에 실어 **낙관적 잠금**으로 쓴다. 위 선검사와 이 사이에
+      //    만료 배치나 민팅이 끼어들면 0행이 되어 아무것도 바꾸지 않는다.
+      where: { id: mintId, userId, status: DECIDING, imageCid: null },
+      data: { generatedImage: null, status: EXPIRED },
+    });
+
+    if (discarded.count === 0) throw this.notDecidable();
+  }
+
+  /** 폐기할 수 있는 상태가 아니다. 선검사와 갱신 경합이 **같은 응답**을 내야 해서 한곳에 둔다. */
+  private notDecidable(): AppException {
+    return new AppException(
+      ERROR_CODES.NFT_MINT_NOT_READY,
+      HttpStatus.CONFLICT,
+      '지금은 폐기할 수 있는 상태가 아닙니다.',
+    );
   }
 
   /**

@@ -37,6 +37,20 @@ export class RankingItemDto {
   @ApiProperty({ description: '가입 시각 (ISO 8601 UTC)' })
   joinedAt!: string;
 
+  @ApiPropertyOptional({
+    description:
+      '발행 완료된 카드 NFT 의 이미지 **CID**. 발행하지 않았으면 `null` 이고, 화면은 그때 ' +
+      '닉네임 첫 글자를 띄운다.\n\n' +
+      '🔴 **URL 이 아니다.** `GET /api/v1/nft-images/{cid}` 에 그대로 넣어 쓴다 — 게이트웨이 ' +
+      '주소를 화면이 알면 게이트웨이를 갈아끼울 때 번들을 다시 배포해야 한다 ' +
+      '(S15P21A503-854).\n\n' +
+      '⚠️ 발행 **완료(`MINTED`)** 한 것만 실린다. 결정 대기 중인 이미지는 IPFS 에 핀되지 않아 ' +
+      'CID 자체가 없다.',
+    example: 'bafkreigectgq4icn5f2pon2ty7ri25ry46zwsg5ywgrlvnvslo375v6oo4',
+    nullable: true,
+  })
+  cardImageCid!: string | null;
+
   @ApiProperty({
     description:
       '이 기간에 **판정이 끝난** 참여 수. 접수·거절 중인 건과 취소된 경기는 빠진다.',
@@ -237,7 +251,7 @@ export class RankingsPageDto {
     description:
       '순위에 들기 위한 최소 정산 건수. **화면이 이 값을 그대로 문구에 적는다** — 안 적으면 ' +
       '"왜 내가 없지" 가 문의로 온다. 연속 적중 랭킹에서는 연속 길이의 하한이다.',
-    example: 10,
+    example: 1,
   })
   minSettledBets!: number;
 
@@ -255,7 +269,7 @@ export class RankingsPageDto {
 
   @ApiProperty({
     description:
-      '이 응답을 만든 **스냅샷 시각**. `periodEnd` 와 다르다 — 캐시가 최대 60초 묵을 수 ' +
+      '이 응답을 만든 **스냅샷 시각**. `periodEnd` 와 다르다 — 캐시가 최대 20초 묵을 수 ' +
       '있어 화면이 "19:42 기준" 을 적을 수 있게 싣는다.',
   })
   asOf!: string;
@@ -330,9 +344,10 @@ export class TeamRankingsDto {
 
   @ApiProperty({
     description:
-      '팀이 순위에 들기 위한 최소 정산 건수. **참여 회원 2명 이상**이라는 조건이 함께 ' +
-      '걸린다 — 한 사람이 운 좋은 팀이 1위가 되면 구단 랭킹이 아니라 그 사람 랭킹이다.',
-    example: 10,
+      '팀이 순위에 들기 위한 최소 정산 건수. **참여 회원 1명 이상**이라는 조건이 함께 걸린다.\n\n' +
+      '⚠️ 회원 하한은 원래 2 였다 — 한 사람이 운 좋은 팀이 1위가 되면 구단 랭킹이 아니라 그 ' +
+      '사람 랭킹이기 때문이다. 유저테스트 기간 동안만 1 로 완화했다 (S15P21A503-855).',
+    example: 1,
   })
   minSettledBets!: number;
 

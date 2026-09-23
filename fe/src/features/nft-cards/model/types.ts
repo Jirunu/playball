@@ -140,6 +140,30 @@ export const PHOTO_MAX_BYTES = 5 * 1024 * 1024
 /** BE `NFT_IMAGE_MIME_TYPES` 와 같다. */
 export const PHOTO_MIME_TYPES = ['image/png', 'image/jpeg'] as const
 
+/* ── 성별 (S15P21A503-875) ── */
+
+/**
+ * 멀티파트 본문에서 성별이 실리는 칸 이름.
+ *
+ * ⚠️ **대조할 서버 코드가 아직 없다** — BE 쪽(S15P21A503-873)이 시작 전이라 근거는 티켓
+ * 본문뿐이다. 이름이 어긋나면 연동 시점에 400 이 되고, 고칠 곳은 이 한 줄이다.
+ */
+export const GENDER_FIELD_NAME = 'gender'
+
+/**
+ * 생성에 쓰는 성별.
+ *
+ * 🔴 **값의 정본은 GPU 계약이다** (`docs/ai_api_contract.md` §7-2 · S15P21A503-873).
+ * 화면에 보이는 말(`남성`·`여성`)과 섞지 않는다 — 전송값은 이 소문자 영문 둘뿐이다.
+ *
+ * **`@app/shared` 가 아니라 여기 있는 이유**는 아직 그쪽에 성별이 없어서다. 구단과 달리
+ * `users` 에 저장하는 값이 아니라 업로드마다 고르는 생성 파라미터라, 지금 이 값을 읽는 곳이
+ * FE 의 이 feature 하나다. BE 가 공용 상수를 올리면 그때 import 로 바꾼다.
+ */
+export const NFT_CARD_GENDERS = ['male', 'female'] as const
+
+export type NftCardGender = (typeof NFT_CARD_GENDERS)[number]
+
 /**
  * 생성 소요 시간 상한 (초). 안내 문구에만 쓴다 — 판정은 서버가 한다.
  *

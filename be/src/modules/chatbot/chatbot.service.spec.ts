@@ -421,12 +421,12 @@ describe('ChatbotService', () => {
   });
 
   describe('getAnswer — my-raffles', () => {
-    it('두 숫자를 한 문장에 담고 응모 목록으로 보낸다', async () => {
+    it('두 숫자를 한 문장에 담고 내 응모 내역으로 보낸다', async () => {
       const { service } = createService({ myRaffles: [4, 2] });
 
       await expect(service.getAnswer('my-raffles', USER_ID)).resolves.toEqual({
         answer: '응모한 이벤트 4개 중 결과가 나온 건 2개예요.',
-        links: [{ label: '내 응모 보러 가기', kind: 'raffles' }],
+        links: [{ label: '내 응모 보러 가기', kind: 'myRaffles' }],
       });
     });
 
@@ -439,15 +439,15 @@ describe('ChatbotService', () => {
 
       await expect(service.getAnswer('my-raffles', USER_ID)).resolves.toEqual({
         answer: '응모한 이벤트가 3개 있어요. 아직 결과가 나온 건 없어요.',
-        links: [{ label: '내 응모 보러 가기', kind: 'raffles' }],
+        links: [{ label: '내 응모 보러 가기', kind: 'myRaffles' }],
       });
     });
 
     /*
-      0건만 라벨이 다르다. 응모가 없는 사람에게 *"내 응모 보러 가기"* 는 빈 화면을 약속하는
-      말이라, 같은 화면으로 보내면서도 하는 말을 바꾼다.
+      0건만 행선지와 라벨이 다르다. 응모가 없는 사람에게 *"내 응모 보러 가기"* 는 빈 화면을
+      약속하는 말이라, 내 응모 내역 대신 공개 목록으로 보내면서 하는 말도 바꾼다.
     */
-    it('이력이 0건이면 개수를 말하지 않고 응모 목록으로 보낸다', async () => {
+    it('이력이 0건이면 개수를 말하지 않고 공개 응모 목록으로 보낸다', async () => {
       const { service } = createService({ myRaffles: [0, 0] });
 
       await expect(service.getAnswer('my-raffles', USER_ID)).resolves.toEqual({
@@ -517,7 +517,8 @@ describe('ChatbotService', () => {
         const { links } = await service.getAnswer('my-raffles', USER_ID);
 
         expect(links).toHaveLength(1);
-        expect(links[0]?.kind).toBe('raffles');
+        // 0건만 공개 목록으로 간다. 정확한 링크는 위 세 테스트가 고정한다.
+        expect(links[0]?.kind).toBe(counts[0] === 0 ? 'raffles' : 'myRaffles');
       }
     });
   });

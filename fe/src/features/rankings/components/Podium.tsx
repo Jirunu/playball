@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { CARD_IMAGE_WIDTH } from '@/features/nft-cards'
+
 import { getTeamColor, getTeamFullName, getTeamLogo } from '../lib/teamInfo'
 import type { RankingRow, RankingStats, UiTabType } from '../model/types'
+import { MemberAvatar } from './MemberAvatar'
 
 /**
  * 시상 3색 — **금 · 은 · 동**.
@@ -489,15 +492,19 @@ function PodiumSeat({
             */
             }}
           >
-            <span
-              aria-hidden="true"
-              className={`flex items-center justify-center rounded-full bg-n-50 text-navy ${
-                isFirst ? 'text-metric-lg' : 'text-metric-md'
-              }`}
+            {/*
+              카드 NFT 를 발행했으면 사진, 아니면 닉네임 첫 글자다 (S15P21A503-858).
+              **고리·후광·구단 밑단 선은 건드리지 않는다** — 위 주석이 왜 아무것도 더 두르지
+              않는지를 길게 적어 뒀다. 바뀌는 것은 원 **안**뿐이다.
+            */}
+            <MemberAvatar
+              cardImageCid={row.cardImageCid}
+              className={`bg-n-50 text-navy ${isFirst ? 'text-metric-lg' : 'text-metric-md'}`}
+              /* 1위 128px · 2·3위 96px 이라 레티나 기준이 갈린다 (S15P21A503-912). */
+              imageWidth={isFirst ? CARD_IMAGE_WIDTH.lg : CARD_IMAGE_WIDTH.md}
+              nickname={row.nickname}
               style={{ height: avatarSize, width: avatarSize }}
-            >
-              {row.nickname.slice(0, 1)}
-            </span>
+            />
           </span>
 
           {/*

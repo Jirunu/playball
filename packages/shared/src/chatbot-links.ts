@@ -17,11 +17,12 @@
  * FE 가 `ROUTE_PATHS[kind]` 로 색인하면 이름이 갈리는 날 조용히 undefined 가 된다.
  * **switch 로 받는다.**
  *
- * `eventDetail` · `raffleDetail` 은 `id` 를 함께 받는다. 나머지 셋은 목록 화면이라 `id` 가 없다.
+ * `eventDetail` · `raffleDetail` 은 `id` 를 함께 받는다. 나머지 넷은 목록 화면이라 `id` 가 없다.
  */
 export const CHATBOT_LINK_KINDS = [
   'events',
   'raffles',
+  'myRaffles',
   'myBets',
   'eventDetail',
   'raffleDetail',

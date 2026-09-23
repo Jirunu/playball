@@ -14,6 +14,7 @@ import type {
   PreviewOdds,
   WatchedAddress,
 } from '../../clients/chain/chain.port';
+import { ChainReadBreaker } from '../../clients/chain/chain-read-breaker';
 import type { Env } from '../../common/config/env.schema';
 import type { AppException } from '../../common/errors/app.exception';
 import { ERROR_CODES } from '../../common/errors/codes';
@@ -84,6 +85,17 @@ class FakeChain implements ChainPort {
     return Promise.resolve(this.results.get(optionIndex) ?? UNAVAILABLE);
   }
 
+  /**
+   * 🔴 **견적 경로는 묶음을 쓰지 않는다.** 선택지 하나를 묻는 조회라 묶을 것이 없다
+   * (S15P21A503-900 은 목록만 바꿨다).
+   *
+   * 빈 배열 대신 던지는 이유 — 나중에 이 경로가 묶음으로 바뀌면 **빈 배열은 "배당 없음" 으로
+   * 조용히 통과해** 견적이 0 으로 나간다. 그때 스펙이 먼저 깨지는 편이 낫다.
+   */
+  previewOddsMany(): Promise<PreviewOdds[]> {
+    return Promise.reject(new Error('견적 경로는 묶음 조회를 쓰지 않는다'));
+  }
+
   getEvents(): Promise<NormalizedChainEvent[]> {
     return Promise.resolve([]);
   }
@@ -127,6 +139,8 @@ function createService(): {
   chain: FakeChain;
   findUnique: jest.Mock;
   groupBy: jest.Mock;
+  /** 체인 조회 차단기 (S15P21A503-901). 테스트마다 새 인스턴스다 */
+  breaker: ChainReadBreaker;
 } {
   const findUnique = jest.fn().mockResolvedValue(eventRow());
   // 기본은 "확정 베팅 없음". 풀이 있는 판은 각 테스트가 심는다.
@@ -136,12 +150,15 @@ function createService(): {
     bet: { groupBy },
   } as unknown as PrismaService;
   const chain = new FakeChain();
+  // 테스트마다 새로 만든다 — 공유하면 한 테스트에서 연 차단이 다음으로 샌다.
+  const breaker = new ChainReadBreaker();
 
   return {
-    service: new BetsService(prisma, chain, WATCHED, fakeConfig),
+    service: new BetsService(prisma, chain, WATCHED, fakeConfig, breaker),
     chain,
     findUnique,
     groupBy,
+    breaker,
   };
 }
 
@@ -446,5 +463,55 @@ describe('BetsService.getPayoutQuote', () => {
     ).rejects.toMatchObject({
       code: ERROR_CODES.NOT_FOUND,
     } satisfies Partial<AppException>);
+  });
+
+  /**
+   * 체인 조회 차단기 (S15P21A503-901).
+   *
+   * 견적도 목록과 **같은 차단기**를 쓴다. 체인이 배당 조회에 죽어 있으면 견적에도 죽어 있어서,
+   * 각자 임계까지 백오프를 기다릴 이유가 없다.
+   *
+   * 여기서도 단언하는 것은 *"빨라졌다"* 가 아니라 **"체인을 안 불렀다"** 다.
+   */
+  describe('체인 조회 차단기', () => {
+    const quote = { eventId: '12', optionIndex: 0, amount: '5000' };
+
+    it('차단이 열리면 체인을 부르지 않고 산정 불가로 답한다', async () => {
+      const { service, chain, breaker } = createService();
+      // 목록 쪽에서 이미 열린 상황을 그대로 만든다 — 같은 인스턴스를 공유하므로 가능하다.
+      for (let i = 0; i < 3; i += 1) breaker.recordFailure();
+
+      const result = await service.getPayoutQuote(quote);
+
+      expect(chain.blockNumberCalls).toBe(0);
+      expect(chain.previewCalls).toHaveLength(0);
+      expect(result).toMatchObject({ ...quote, available: false });
+    });
+
+    it('조회가 연속 실패하면 차단이 열린다', async () => {
+      const { service, chain, breaker } = createService();
+      chain.failing = true;
+
+      for (let i = 0; i < 3; i += 1) await service.getPayoutQuote(quote);
+
+      expect(breaker.isOpen()).toBe(true);
+    });
+
+    /**
+     * 🔴 아래에서 견적을 못 내고 돌아가는 경우는 **체인 조회가 아니라 값 판정의 결과**다.
+     * 체인은 정상으로 답했으므로 실패로 세면 안 된다 — 데이터가 이상한 이벤트만 몇 번
+     * 조회해도 멀쩡한 체인에 차단이 열린다.
+     */
+    it('체인은 답했는데 견적을 못 내는 경우는 실패로 세지 않는다', async () => {
+      const { service, groupBy, breaker } = createService();
+      // 체인은 "그 선택지에 아무것도 없다" 는데 DB 에는 확정 베팅이 있다 → 견적 불가.
+      groupBy.mockResolvedValue([
+        { optionIndex: 0, _sum: { amount: 20_000n } },
+      ]);
+
+      for (let i = 0; i < 3; i += 1) await service.getPayoutQuote(quote);
+
+      expect(breaker.isOpen()).toBe(false);
+    });
   });
 });

@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
 import { ApiError } from '@/app/api/client'
+import { clampNumericInput } from '@/app/numericInput'
 import { isRetryableError, toErrorView, type ErrorView } from '@/app/api/errorView'
 import { raffleDetailPath, ROUTE_PATHS } from '@/app/routePaths'
 import { adminRaffleEventsAdapter } from '@/features/raffle-events/adapters/adminRaffleEventsAdapter'
@@ -11,9 +12,11 @@ import {
   firstInvalidField,
   kstToday,
   validateCreateForm,
+  ENTRY_PRICE_MAX,
   PRIZE_DESCRIPTION_MAX,
   PRIZE_IMAGE_URL_MAX,
   PRIZE_NAME_MAX,
+  PRIZE_QUANTITY_MAX,
   type CreateFormErrors,
   type CreateFormField,
 } from '@/features/raffle-events/lib/validateCreateForm'
@@ -301,7 +304,7 @@ export default function AdminRaffleCreate() {
               className={`${NUMBER_FIELD} mt-1`}
               id="raffle-entryPrice"
               inputMode="numeric"
-              onChange={(e) => set('entryPrice')(e.target.value)}
+              onChange={(e) => set('entryPrice')(clampNumericInput(e.target.value, ENTRY_PRICE_MAX))}
               // type="number" 를 쓰지 않는다. 스피너·지수 표기가 붙고, 브라우저가 잘못된
               // 값을 빈 문자열로 바꿔 관리자가 무엇을 입력했는지 알 수 없다.
               type="text"
@@ -339,7 +342,7 @@ export default function AdminRaffleCreate() {
               className={`${NUMBER_FIELD} mt-1`}
               id="raffle-prizeQuantity"
               inputMode="numeric"
-              onChange={(e) => set('prizeQuantity')(e.target.value)}
+              onChange={(e) => set('prizeQuantity')(clampNumericInput(e.target.value, PRIZE_QUANTITY_MAX))}
               type="text"
               value={form.prizeQuantity}
               {...invalidProps('prizeQuantity', errors)}

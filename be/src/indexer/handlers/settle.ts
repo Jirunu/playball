@@ -4,7 +4,11 @@
  */
 
 import { Logger } from '@nestjs/common';
-import { BETTING_EVENT_STATUSES, BET_STATUSES } from '@app/shared';
+import {
+  BETTING_EVENT_STATUSES,
+  BET_STATUSES,
+  NOTIFICATION_TYPES,
+} from '@app/shared';
 import { MAX_BIGINT } from '../../common/bigint-range';
 import type { NormalizedChainEvent } from '../../clients/chain/chain.port';
 import type { Prisma } from '../../generated/prisma/client';
@@ -16,6 +20,15 @@ const logger = new Logger('SettleHandler');
 const SETTLED = BETTING_EVENT_STATUSES[2]; // 'SETTLED'
 const CANCELLED = BETTING_EVENT_STATUSES[3]; // 'CANCELLED'
 const CONFIRMED = BET_STATUSES[1]; // 'CONFIRMED'
+
+/**
+ * 취소 알림의 종류 (S15P21A503-874).
+ *
+ * `appendNotification` 은 인자를 `NotificationType` 으로 받아 오타를 잡아 주지만, 아래
+ * `createMany` 는 Prisma 의 `String` 칸에 바로 들어가 **문자열 리터럴을 검사하지 않는다.**
+ * 공유 상수를 거쳐 그 검사를 되돌려 놓는다.
+ */
+const EVENT_CANCELLED_NOTIFICATION = NOTIFICATION_TYPES[3]; // 'EVENT_CANCELLED'
 
 /**
  * EventSettled 온체인 로그를 수신하여 이벤트를 SETTLED로 전이하고 승리 배당금을 산출하여 bets.payoutAmount에 기록합니다.
@@ -197,7 +210,10 @@ export async function handleEventSettled(
 }
 
 /**
- * EventCancelled 온체인 로그를 수신하여 이벤트를 CANCELLED로 전이하고 모든 확정 베팅에 원금 환불액(payoutAmount = amount)을 기록합니다.
+ * EventCancelled 온체인 로그를 수신하여 이벤트를 CANCELLED로 전이하고 모든 확정 베팅에 원금 환불액(payoutAmount = amount)을 기록하며, 확정 베팅자 전원에게 취소 알림을 적재합니다.
+ *
+ * 🔴 알림은 **처음 취소될 때 한 번만** 남는다 (S15P21A503-874). `notifications` 에 유니크
+ * 제약이 없어 재처리를 막는 것은 아래 `alreadyCancelled` 뿐이다.
  *
  * @param tx - 활성 Prisma 트랜잭션 클라이언트
  * @param event - EventCancelled 정규화 온체인 이벤트
@@ -234,6 +250,29 @@ export async function handleEventCancelled(
     return;
   }
 
+  // 🔴 재처리 게이트 — 아래 3의 알림 적재의 **유일한** 중복 방지 장치다 (S15P21A503-874).
+  //
+  // 이 핸들러의 나머지는 원래 재처리에 안전했다. 상태 전이와 환불액 기록이 같은 값을 다시
+  // 쓸 뿐이라 결과가 같다. 알림만 다르다 — `notifications` 에는 유니크 제약이 없고 insert
+  // 는 부르는 만큼 줄을 늘린다(`notification-log.ts` 의 경고). 리오그·replay 로 같은
+  // `EventCancelled` 로그가 다시 오면 베팅자 전원이 취소 알림을 한 번 더 받는다.
+  //
+  // **조기 반환이 아니라 플래그인 이유** — 여기서 `return` 하면 아래 환불액 기록까지 함께
+  // 멈춘다. 그러면 취소된 이벤트는 **replay 로 재구축되지 않는 이벤트**가 된다. -408 이
+  // 정산 근거 3종을 별도 백필 스크립트 없이 replay 로 채우기로 한 그 경로가 취소 쪽에서만
+  // 끊긴다. 이 티켓이 요청받은 것은 알림이지 취소 처리의 멱등성이 아니므로, **막는 범위를
+  // 알림 한 곳으로 좁힌다.**
+  //
+  // ⚠️ 읽고-나서-쓰는 모양이라 같은 로그를 동시에 처리하면 중복될 수 있다. 위 SETTLED
+  // 가드와 `handleBetRejected` 의 상태 게이트가 이미 같은 모양이고(`handler.type.ts`
+  // 불변식 2), 인덱서 틱은 로그를 직렬로 처리한다.
+  const alreadyCancelled = eventRow.status === CANCELLED;
+  if (alreadyCancelled) {
+    logger.warn(
+      `EventCancelled 이미 취소(CANCELLED)된 이벤트에 취소 로그 재수신 (알림은 남기지 않는다): id=${eventRow.id}`,
+    );
+  }
+
   // 1. 이벤트 상태 전이
   await tx.bettingEvent.update({
     where: { id: eventRow.id },
@@ -244,18 +283,54 @@ export async function handleEventCancelled(
   });
 
   // 2. 해당 이벤트의 모든 CONFIRMED 베팅 원금 환불액 기록
+  //
+  // `userId` 는 아래 3의 알림 적재가 쓴다 (S15P21A503-874). 조회를 따로 늘리지 않고
+  // 이미 읽는 목록에 칸 하나를 더했다.
   const confirmedBets = await tx.bet.findMany({
     where: {
       eventId: eventRow.id,
       status: CONFIRMED,
     },
-    select: { id: true, amount: true },
+    select: { id: true, amount: true, userId: true },
   });
 
   for (const bet of confirmedBets) {
     await tx.bet.update({
       where: { id: bet.id },
       data: { payoutAmount: bet.amount },
+    });
+  }
+
+  // 3. 확정 베팅자 전원에게 취소 알림 적재 (S15P21A503-874)
+  //
+  // **사용자 중복 제거가 필요 없다.** `users.walletAddress` 가 유니크고 `bets` 에
+  // `@@unique([eventId, walletAddress])` 가 걸려 있어 **한 경기에 한 사용자 베팅은 1건**
+  // 이다 — 확정 베팅 목록이 곧 사용자 목록이다.
+  //
+  // 🔴 **`QUEUED` 베팅자는 대상이 아니다.** 취소 후에는 릴레이어 후보 조회가
+  // `event.status` 를 OPEN·CLOSED 로 걸러 그 베팅을 다시 보내지 않고, 서명 만료 시
+  // `expireStaleBets` 가 거절하면서 `BET_REJECTED` 알림을 이미 남긴다(-871). 여기에도
+  // 넣으면 한 사람이 같은 사건으로 알림 두 개를 받는다.
+  //
+  // `appendNotification` 이 아니라 `createMany` 를 직접 쓰는 이유는 참가자가 수백 명인
+  // 경기에서 단건 INSERT 를 그 수만큼 왕복시키지 않기 위해서다. 인덱서 틱 하나가 열어 둔
+  // 트랜잭션 안이라 길이가 그대로 잠금 시간이 된다.
+  if (!alreadyCancelled && confirmedBets.length > 0) {
+    await tx.notification.createMany({
+      data: confirmedBets.map((bet) => ({
+        userId: bet.userId,
+        type: EVENT_CANCELLED_NOTIFICATION,
+        // 🔴 체인의 `eventId` 가 아니라 **DB 내부 id** 다. `EVENT_CANCELLED` 의
+        // `targetId` 는 `betting_events.id` 를 가리킨다(-870).
+        targetId: eventRow.id,
+        // `dedupeKey` 는 생략한다 — 스키마 기본값 `''` 이 곧 *"3튜플이 자연키"* 라는 뜻이고,
+        // 한 이벤트는 한 번만 취소되므로 여기가 그 경우다 (S15P21A503-902).
+      })),
+      // 🔴 **없으면 replay 때 P2002 가 인덱서 트랜잭션을 통째로 죽인다** (S15P21A503-902).
+      // 위 `alreadyCancelled` 는 읽고-나서-쓰기라 동시 실행에서 새고, 그때 터지는 것이
+      // 알림이 아니라 **취소 처리 전체**다. `appendNotification` 이 같은 이유로 같은 옵션을
+      // 쓴다 — 이 경로만 그 함수를 우회하므로(일괄 INSERT) 여기에 직접 붙인다.
+      skipDuplicates: true,
     });
   }
 

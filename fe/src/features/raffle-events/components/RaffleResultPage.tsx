@@ -12,6 +12,7 @@ import {
   DRAW_INTRO_NOTE,
   DRAW_SEED_NOTE,
 } from '@/features/raffle-events/lib/drawAuditText'
+import { markResultSeen } from '@/features/raffle-events/lib/resultSeen'
 import { BANNER, CARD, READ_WIDTH, SECONDARY_ACTION } from '@/features/raffle-events/lib/styles'
 import type { MyRaffleResult, RaffleResult } from '@/features/raffle-events/model/types'
 
@@ -63,6 +64,12 @@ type Loaded = { id: string; state: Exclude<LoadState, { kind: 'loading' }> }
 export default function RaffleResultPage() {
   const { id } = useParams<{ id: string }>()
   const [loaded, setLoaded] = useState<Loaded | null>(null)
+  /**
+   * 봤다고 적을 때 쓰는 사용자 (S15P21A503-866). **비로그인이면 `null`** 이고 그때는 적지
+   * 않는다 — `myResult` 가 통째로 `null` 이라 적을 당락이 없고, 키에 넣을 ID 도 없다.
+   */
+  const { user } = useAuth()
+  const userId = user?.userId ?? null
 
   useEffect(() => {
     if (id === undefined) return
@@ -98,6 +105,32 @@ export default function RaffleResultPage() {
       controller.abort()
     }
   }, [id])
+
+  /*
+    **본 결과를 적어 둔다** (S15P21A503-866). 응모 목록과 내 응모 내역이 이 값으로
+    `결과 확인 →` 스티커를 뗀다.
+
+    🔴 **조회 effect 안이 아니라 여기다.** 이 화면은 가드가 없어 **세션 조회가 결과 응답보다
+    늦게 끝날 수 있다.** 조회 안에서 적으면 그때 `userId` 가 아직 `null` 이라 조용히 건너뛰고,
+    사용자는 결과를 봤는데 스티커가 그대로 남는다. 세션이 확인되면 이 effect 가 다시 돈다.
+
+    🔴 **결과를 실제로 받았을 때만 적는다.** 404·409(추첨 전)·오류에는 볼 결과가 없었고,
+    적어 두면 보지도 않은 이벤트의 스티커가 사라진다.
+
+    비로그인이면 적지 않는다 — `myResult` 가 `null` 이라 적을 당락이 없고 키에 넣을 ID 도 없다.
+  */
+  useEffect(() => {
+    if (userId === null || loaded === null || loaded.state.kind !== 'ready') return
+
+    const { result } = loaded.state
+    if (result.myResult === null) return
+
+    markResultSeen(userId, result.id, {
+      isEntered: result.myResult.isEntered,
+      isWinner: result.myResult.isWinner,
+      prizeName: result.myResult.prize?.name ?? null,
+    })
+  }, [userId, loaded])
 
   // 렌더 중 파생. effect 로 만들면 렌더가 연쇄되고, 이동 직후 이전 결과가 한 프레임 남는다.
   const state: LoadState =

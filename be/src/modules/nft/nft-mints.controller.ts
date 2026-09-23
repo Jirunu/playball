@@ -6,6 +6,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -31,6 +32,10 @@ import { ApiEnvelope, ApiErrorEnvelope } from '../../common/swagger/envelope';
 import { GeneratedImageResponseDto } from './dto/generated-image.response.dto';
 import { MintNftResponseDto } from './dto/mint-nft.response.dto';
 import { NftMintIdParamDto, toNftMintId } from './dto/nft-mint-id.param.dto';
+import {
+  NFT_GENDERS,
+  StartGenerationRequestDto,
+} from './dto/start-generation.request.dto';
 import { SubmitMintSignatureRequestDto } from './dto/submit-mint-signature.request.dto';
 import { NftMintStatusResponseDto } from './dto/nft-mint-status.response.dto';
 import {
@@ -74,6 +79,7 @@ export class NftMintsController {
    * 도중에 끊는다.
    *
    * @param user 올리는 사용자 (세션 값)
+   * @param body 파일이 아닌 칸. 지금은 성별 하나다
    * @param file 원본 사진 한 장
    * @returns 만들어진 행의 현재 상태 (`GENERATING`)
    */
@@ -83,7 +89,7 @@ export class NftMintsController {
   @ApiBody({
     schema: {
       type: 'object',
-      required: [NFT_IMAGE_FIELD],
+      required: [NFT_IMAGE_FIELD, 'gender'],
       properties: {
         [NFT_IMAGE_FIELD]: {
           type: 'string',
@@ -93,6 +99,14 @@ export class NftMintsController {
             1024 /
             1024
           ).toString()}MB`,
+        },
+        // 🔴 **`@ApiBody` 로 스키마를 직접 쓰고 있어 DTO 의 `@ApiProperty` 가 여기에
+        //    반영되지 않는다.** 칸을 늘리면 이 목록에도 적어야 Swagger 가 보여 준다.
+        gender: {
+          type: 'string',
+          enum: [...NFT_GENDERS],
+          description:
+            '성별. **외부 GPU 계약이 정한 두 값뿐이다** — 서버에 저장되지 않고 이 요청 안에서만 쓰인다.',
         },
       },
     },
@@ -115,7 +129,11 @@ export class NftMintsController {
       '결정하지 않아 폐기된 사용자는 **다시 올릴 수 있다.**\n\n' +
       '🔴 **응원 구단을 고른 사용자만 올릴 수 있다.** GPU 가 어느 구단 유니폼을 입힐지 ' +
       '알아야 해서다(`ai_api_contract.md` §7-2). 미선택이면 422 로 막는다 — ' +
-      '화면은 프로필의 구단 선택으로 보내야 한다.',
+      '화면은 프로필의 구단 선택으로 보내야 한다.\n\n' +
+      '🔴 **`gender` 가 필수다**(S15P21A503-873). 구단과 달리 **프로필에서 읽어 오지 않고 ' +
+      '이 요청에서 받는다** — 사용자 테이블에 성별 칸이 없다. 빠지거나 목록 밖이면 400 이고, ' +
+      '구단 미선택(422)과 코드를 가른 이유는 **고치는 자리가 다르기 때문**이다. 이쪽은 ' +
+      '이 폼 안에서 고칠 수 있다.',
   })
   @ApiEnvelope(NftMintStatusResponseDto, {
     status: 201,
@@ -123,8 +141,8 @@ export class NftMintsController {
   })
   @ApiErrorEnvelope(
     400,
-    '사진이 없거나(VALIDATION_FAILED) 5MB 를 넘었거나(NFT_IMAGE_TOO_LARGE) PNG·JPEG 가 아니다(NFT_IMAGE_UNSUPPORTED_TYPE). ' +
-      '형식은 **헤더와 실제 시그니처 바이트를 모두** 본다',
+    '사진이나 성별이 없거나 성별이 목록 밖이다(VALIDATION_FAILED). 또는 사진이 5MB 를 넘었거나(NFT_IMAGE_TOO_LARGE) ' +
+      'PNG·JPEG 가 아니다(NFT_IMAGE_UNSUPPORTED_TYPE). 형식은 **헤더와 실제 시그니처 바이트를 모두** 본다',
   )
   @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
   @ApiErrorEnvelope(
@@ -154,11 +172,15 @@ export class NftMintsController {
   )
   async upload(
     @CurrentUser() user: AuthenticatedUser,
+    @Body() body: StartGenerationRequestDto,
     @UploadedFile() file: UploadedImage | undefined,
   ): Promise<NftMintStatusResponseDto> {
     // 파일 칸이 비어 있는 요청은 인터셉터가 막지 못한다 — multer 에게는 "파일이 없는
-    // 멀티파트" 가 정상이다. 전역 `ValidationPipe` 도 본문 DTO 가 없어 돌지 않으므로
-    // 여기서 본다. 코드는 파이프가 내는 것과 같은 `VALIDATION_FAILED` 로 맞춘다.
+    // 멀티파트" 가 정상이다. `@Body()` 검증은 텍스트 칸만 보므로 파일은 여기서 본다.
+    // 코드는 파이프가 내는 것과 같은 `VALIDATION_FAILED` 로 맞춘다.
+    //
+    // ⚠️ 둘 다 빠진 요청은 **파이프가 먼저 돌아** 성별 쪽 메시지가 나간다. 코드가 같아
+    // 화면이 갈릴 일은 없다.
     if (file === undefined) {
       throw new AppException(
         ERROR_CODES.VALIDATION_FAILED,
@@ -171,14 +193,15 @@ export class NftMintsController {
     return this.nftMintsService.startGeneration(
       BigInt(user.userId),
       file.buffer,
+      body.gender,
     );
   }
 
   /**
    * 현재 발행 상태를 돌려준다.
    *
-   * 🔴 **리터럴 경로를 `:mintId` 계열보다 먼저 선언한다.** 지금은 `:mintId` 라우트가 `POST`
-   * 뿐이라 충돌이 없지만, 나중에 `@Get(':mintId')` 가 생기면 `status` 가 그쪽으로 잡힌다.
+   * 🔴 **리터럴 경로를 `:mintId` 계열보다 먼저 선언한다.** 지금은 `:mintId` 계열에 `GET` 이
+   * 없어 충돌이 없지만, 나중에 `@Get(':mintId')` 가 생기면 `status` 가 그쪽으로 잡힌다.
    *
    * @param user 조회하는 사용자 (세션 값)
    * @returns 현재 발행 상태. 시작한 적이 없으면 `status` 가 `null`
@@ -243,6 +266,59 @@ export class NftMintsController {
     @Param() params: NftMintIdParamDto,
   ): Promise<GeneratedImageResponseDto> {
     return this.nftMintsService.loadGeneratedImage(
+      BigInt(user.userId),
+      toNftMintId(params.mintId),
+    );
+  }
+
+  /**
+   * 결정 대기 중인 생성 결과를 지금 폐기한다 (S15P21A503-852).
+   *
+   * @param user 폐기하는 사용자 (세션 값)
+   * @param params 경로 파라미터
+   */
+  @Delete(':mintId')
+  // 🔴 **204 다.** 돌려줄 리소스가 없다. `api_convention` §2 의 *"204 를 쓰지 않는다"* 는
+  // `PATCH` 문단의 규칙이고 근거도 *"수정된 리소스를 그대로 돌려준다"* 라, 삭제에는 걸리지
+  // 않는다. 저장소의 다른 `DELETE`(`comments.controller.ts`)도 204 이고 FE 의 공용
+  // `client.ts` 가 204 를 이미 갈라낸다. 봉투는 인터셉터가 만들지만 Express 가 204 응답의
+  // 본문을 버린다.
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiParam({ name: 'mintId', description: '발행 행 ID', example: '7' })
+  @ApiOperation({
+    summary: '생성 결과 폐기 (결정 대기 구간 전용)',
+    description:
+      '**만료 배치가 30분 뒤 하는 일을 사용자가 당겨서 하는 것**이다. 이미지를 비우고 ' +
+      '`EXPIRED` 로 내린다 — 시간이 지나 폐기된 것과 남는 결과가 같아 새 상태값을 두지 않았다.\n\n' +
+      '🔴 **폐기하면 "다시 만들기" 가 함께 열린다.** 재업로드를 막고 있는 것은 부분 유니크 ' +
+      '인덱스인데 `EXPIRED` 는 그 조건 밖이라, 이 호출이 끝나는 즉시 같은 사용자가 사진을 ' +
+      '다시 올릴 수 있다. 화면은 폐기와 다시 만들기에 **같은 엔드포인트**를 쓴다.\n\n' +
+      '⚠️ **`DECIDING` 구간 전용이다.** 마일리지가 빠지고 IPFS 에 올라간 뒤(`MINTING` 이후)는 ' +
+      '절대 건드리지 않는다 — 지우면 사용자는 비용은 냈는데 NFT 도 없고 되돌릴 근거도 ' +
+      '사라진다. 만료 배치가 `DECIDING` 만 건드리는 이유와 같다.\n\n' +
+      '**본문이 없는 204 다.** 돌려줄 리소스가 없어 전역 봉투가 실리지 않는다.',
+  })
+  @ApiErrorEnvelope(400, '`mintId` 형식이 틀렸다(VALIDATION_FAILED)')
+  @ApiErrorEnvelope(401, '토큰이 없거나 만료됐다')
+  @ApiErrorEnvelope(
+    403,
+    '`userId` 가 본인이 아니다(FORBIDDEN). 존재하지 않는 ID 도 같은 403 이다',
+  )
+  @ApiErrorEnvelope(
+    404,
+    '그 발행 행이 없다(NOT_FOUND). **남의 행을 지정한 경우도 같은 404 다** — 남의 발행 존재 여부를 흘리지 않는다',
+  )
+  @ApiErrorEnvelope(
+    409,
+    '결정 대기 상태가 아니다(NFT_MINT_NOT_READY). 이미 폐기됐거나 30분이 지나 만료된 경우, ' +
+      '민팅으로 넘어간 경우가 모두 여기다. **화면은 현재 상태를 다시 읽어야 한다** — ' +
+      '만료 배치가 한발 먼저 내렸다면 사용자가 원한 결과는 이미 이뤄져 있다',
+  )
+  async discard(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param() params: NftMintIdParamDto,
+  ): Promise<void> {
+    await this.nftMintsService.discard(
       BigInt(user.userId),
       toNftMintId(params.mintId),
     );

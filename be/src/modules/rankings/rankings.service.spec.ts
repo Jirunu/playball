@@ -32,6 +32,7 @@ function agg(
     nickname: `회원${over.userId}`,
     supportedTeam: '한화',
     joinedAt: new Date('2026-08-01T00:00:00.000Z'),
+    cardImageCid: null,
     settledBets: 20,
     hitBets: 10,
     staked: 100_000n,
@@ -158,10 +159,14 @@ describe('RankingsService', () => {
       expect(board.minSettledBets).toBe(MIN_STREAK);
     });
 
-    it('연속 1회는 순위에 들지 않는다', async () => {
+    /**
+     * ⚠️ **원래는 `[1n]` 만 기대하던 자리다** — `MIN_STREAK` 이 2 였다. 유저테스트 기간
+     * 동안 1 로 내려 연속 1회(대역의 2번)도 들어온다 (S15P21A503-855).
+     */
+    it('연속 1회도 순위에 든다', async () => {
       const { board } = await service.getStreaks(1, 20, null);
 
-      expect(board.items.map((item) => item.userId)).toEqual([1n]);
+      expect(board.items.map((item) => item.userId)).toEqual([1n, 2n]);
     });
 
     /**
@@ -194,7 +199,7 @@ describe('RankingsService', () => {
 
     /**
      * 창이 다르므로 시즌 스냅샷을 **재사용하지 않는다.** 질의가 한 벌 더 도는 것은
-     * 의도한 대가다 — 스냅샷은 60초 캐시라 반복 조회에서는 다시 돌지 않는다.
+     * 의도한 대가다 — 스냅샷은 20초 캐시라 반복 조회에서는 다시 돌지 않는다.
      */
     it('시즌과 별도의 스냅샷을 잡는다', async () => {
       await service.getRankings('HIT_RATE', 'SEASON', 1, 20, null);

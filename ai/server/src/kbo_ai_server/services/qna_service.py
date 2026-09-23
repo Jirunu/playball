@@ -42,6 +42,76 @@ _OFFTOPIC_RESPONSE = (
     "저는 KBO 야구 관련 질문에만 답변할 수 있어요. 야구와 관련된 질문을 해주세요."
 )
 
+# S15P21A503-889 - "A B 상대전적/맞대결" 형태 질문이 근거를 못 찾으면(예: 등판
+# 경기가 적어 타자vs투수 맞대결 데이터가 아예 없는 경우) 일반 _INSUFFICIENT_RESPONSE로
+# 뭉뚱그리지 않고 구체적으로 안내한다. **"둘이 한 번도 안 붙었다"고 단정하지
+# 않는다** - 크롤링이 놓친 것뿐일 수도 있어서, 확정 주장은 새로운 환각 위험이다.
+# "타자 vs 투수"처럼 카테고리를 못박지도 않는다 - 이 정규식은 팀간 상대전적
+# 질문("삼성 NC 상대전적")도 똑같이 매칭하므로, 어느 쪽이든 맞는 중립적 문구만 쓴다.
+_PLAYER_HEAD_TO_HEAD_RE = re.compile(
+    r"^(\S{2,10})\s+(\S{2,10})\s*(?:상대전적|맞대결)\s*(?:이|가)?\s*"
+    r"(?:어때|어떻대|어떻게\s*돼|궁금해)?\s*\??$"
+)
+
+
+def _head_to_head_not_found_response(name_a: str, name_b: str) -> str:
+    return (
+        f"{name_a}와 {name_b}의 상대전적 기록을 찾지 못했습니다. "
+        "아직 실제 경기에서 맞붙지 않았거나 자료가 부족한 경우일 수 있습니다."
+    )
+
+
+# S15P21A503-XXX - "김민준"처럼 KBO 데이터에 실제로 존재하는 동명이인을 RAG가 둘 다
+# 근거로 끌어오면, LLM이 서로 다른 사람의 사실을 하나로 합쳐서 답해버리는 게 실사용
+# 중 확인됐다(예: SSG 투수 김민준의 방어율 + SSG 타자 김민준의 타율 + 그 타자의 KT
+# 김민혁 상대 맞대결 기록을 한 사람 얘기처럼 서술). S15P21A503-889가 RAG 검색을
+# 개선하면서 근거를 더 잘 찾아오게 된 부작용으로 이 문제가 더 잘 드러났다.
+#
+# 판정 기준: **같은 이름 + 같은 연도**인데 (팀, 카테고리)가 다른 근거가 섞여
+# 있으면 동명이인으로 본다. 연도를 같이 묶는 이유 - 한 시즌 안에서는 한 사람이
+# 두 팀 소속일 수 없으니 "같은 해에 팀이 다름"은 동명이인의 확실한 증거이지만,
+# "여러 해에 걸쳐 팀이 다름"은 트레이드·FA로 이적한 같은 사람일 수 있어 오탐
+# 위험이 크다 - 연도로 묶지 않으면 커리어 내내 여러 팀을 거친 흔한 선수까지
+# 동명이인으로 잘못 걸러진다. **같은 팀·다른 카테고리**(투수 겸 타자로 동시에
+# 잡히는 경우 - 실제 KBO에서 같은 시즌에 둘 다 유의미한 기록을 남기는 건 사실상
+# 불가능하다)도 포함한다. `hit_vs_pit` 청크는 `player`가 "투수A vs 타자B" 형식이라
+# 이름 하나가 아니므로 판정에서 제외한다.
+def _name_collision(chunks: list[RagChunk]) -> tuple[str, set[tuple[str, str]]] | None:
+    identities: dict[tuple[str, object], set[tuple[str, str]]] = {}
+    for chunk in chunks:
+        player = chunk.metadata.get("player")
+        category = chunk.metadata.get("category")
+        team = chunk.metadata.get("team")
+        year = chunk.metadata.get("year")
+        if not player or not category or category == "hit_vs_pit":
+            continue
+        identities.setdefault((player, year), set()).add((team or "", category))
+
+    for (name, _year), pairs in identities.items():
+        teams = {team for team, _ in pairs}
+        categories = {category for _, category in pairs}
+        if len(teams) >= 2 or {"hitter", "pitcher"} <= categories:
+            return name, pairs
+    return None
+
+
+# 화면에 보여줄 한글 라벨. 여기 없는 카테고리(팀 기록 등)는 원문 그대로 노출한다 -
+# 동명이인 판정 자체(위 _name_collision)는 이 매핑과 무관하게 원문 카테고리로 한다.
+_CATEGORY_LABELS = {"hitter": "타자", "pitcher": "투수", "defense": "수비수", "runner": "주루"}
+
+
+def _name_collision_response(name: str, pairs: set[tuple[str, str]]) -> str:
+    labels = sorted(
+        f"{team} {_CATEGORY_LABELS.get(category, category)}" if team else _CATEGORY_LABELS.get(category, category)
+        for team, category in pairs
+    )
+    labels_str = ", ".join(labels)
+    return (
+        f"'{name}'이라는 이름의 선수가 여러 명 있어요({labels_str}). "
+        "팀 이름이나 투수/타자 구분을 같이 말씀해 주시면 정확히 답변드릴게요."
+    )
+
+
 # S15P21A503-784 - 규칙 6(b)만으로는 안 지켜져서 evidence 맨 앞에 다시 못박는 문구.
 _CONTEXT_TERM_REMINDER = (
     "[참고: 직전 대화에서 특정 선수/팀이 이미 언급됐다면, 이번 질문이 \"WHIP은?\"처럼"
@@ -89,6 +159,9 @@ _TERM_WHITELIST = {
     "iso",
     "woba",
     "wrc+",
+    "만루홈런",
+    "그랜드슬램",
+
 
     # 투구
     "방어율", "평균자책점", "era",
@@ -241,7 +314,7 @@ def _is_offtopic_bare_term_question(question: str) -> bool:
 # S15P21A503-784 - "탈삼진은?"/"WHIP은?"/"도루는?"처럼 주어 없이 용어(+조사)만
 # 덜렁 있는 짧은 후속 질문. `_BARE_TERM_QUESTION_RE`와 달리 "뭐야/무엇" 여부는
 # 안 본다(용어의 뜻이 아니라 선수/팀의 실제 값을 묻는 쪽이 이 패턴의 주 대상).
-_SHORT_FOLLOWUP_RE = re.compile(r"^[A-Za-z가-힣0-9]{1,12}\s*(?:이란|란)?\s*(?:이|가|은|는)?\s*\??$")
+_SHORT_FOLLOWUP_RE = re.compile(r"^([A-Za-z가-힣0-9]{1,12})\s*(?:이란|란)?\s*(?:이|가|은|는)?\s*\??$")
 
 
 def _expand_short_followup(question: str, history: list[tuple[str, str]]) -> str:
@@ -253,8 +326,20 @@ def _expand_short_followup(question: str, history: list[tuple[str, str]]) -> str
     확인됐다**(비결정적 - 같은 입력을 다시 돌리면 성공하기도 함, 순수 프롬프트
     지시로는 확률을 낮출 순 있어도 없앨 수는 없었음). LLM이 보는 [질문] 자체에
     이미 맥락을 합쳐서 보여주면, "이 질문에 선수 이름이 있는가"를 LLM이 판단할
-    필요 자체가 없어져서 더 결정적이다."""
-    if not history or not _SHORT_FOLLOWUP_RE.match(question):
+    필요 자체가 없어져서 더 결정적이다.
+
+    **스탯 용어(`_TERM_WHITELIST`)일 때만 합친다** (S15P21A503-886). 이 정규식은
+    "안치홍은?"처럼 사람 이름에도 매칭되는데, 그 경우까지 합치면 [질문]이
+    "서건창 요즘 잘 하나? 안치홍은?"처럼 두 질문이 합쳐진 문자열이 되어 LLM이
+    둘 다 답하려다 직전 답변을 통째로 반복해버리는 문제가 실측으로 확인됐다.
+    사람 이름은 그 자체로 주어가 명확해 애초에 합칠 필요가 없다."""
+    if not history:
+        return question
+    match = _SHORT_FOLLOWUP_RE.match(question)
+    if not match:
+        return question
+    term = _PARTICLE_SUFFIX_RE.sub("", match.group(1))
+    if term.lower() not in _TERM_WHITELIST:
         return question
     prev_question = history[-1][0]
     return f"{prev_question} {question}"
@@ -427,8 +512,14 @@ def _call_llm(
     return _parse_llm_output(completion.choices[0].message.content)
 
 
+# S15P21A503-905 - 네이버 뉴스 검색에 질문을 그대로 넘기면(예: "김민준 잘해?"),
+# "김민준"처럼 흔한 이름은 야구와 전혀 무관한 최신 뉴스(e스포츠 등 - sort=date라
+# 최신 화제가 더 잘 걸림)까지 근거로 들어와 LLM이 서로 다른 분야의 동명이인
+# 사실을 섞어 답하는 게 실사용 중 확인됐다. "KBO"를 붙여 검색 범위를 야구로
+# 좁힌다 - RAG(구조화 데이터) 쪽 동명이인 감지(_name_collision)는 그 데이터셋
+# 안의 인물만 다루므로, 데이터셋 밖 이름이 걸리는 이 경로는 별도 방어가 필요했다.
 def _web_search_evidence(question: str) -> list[str]:
-    news = search_news(question, display=_TOP_K)
+    news = search_news(f"KBO {question}", display=_TOP_K)
     return [f"{item.title} - {item.description}" for item in news]
 
 
@@ -440,6 +531,42 @@ def _context_query(question: str, history: list[tuple[str, str]]) -> str:
     좁힌다."""
     prior_questions = " ".join(prev_question for prev_question, _ in history[-1:])
     return f"{prior_questions} {question}"
+
+
+# S15P21A503-889 - "전준표 잘해?"류 캐주얼한 총평 질문은 "전준표 성적 어때?"와
+# 달리 RAG 검색에서 근거를 못 찾아오는 게 실측으로 확인됐다(성적 텍스트와
+# 어휘적으로 안 가까워서로 추정). 검색 쿼리에만 "성적 어때"를 보태 매칭을 돕는다.
+#
+# "잘해?" 한 형태만이 아니라 같은 의도의 여러 캐주얼한 총평 표현을 넓게
+# 커버한다 - 동사 어간별(하다/던지다/치다)로 종결어미가 달라 하나의 정규식
+# 안에서 어간마다 따로 나열한다. "폼/컨디션/상태 어때?"는 이미 "어때"로 끝나서
+# 기존에도 검색이 되는 걸로 보이지만(별도 확인 안 됨), 같은 계열이라 넣어도
+# 결과가 같은 목적지("성적 어때")라 해가 없다.
+_HADA_ENDINGS = r"(?:해|하나|함|하냐|하니|하고\s*있(?:어|나|니)|하는\s*중(?:이야)?|하는\s*편이야)"
+_DEONJIDA_ENDINGS = r"(?:던져|던지나|던지고\s*있(?:어|나|니))"
+_CHIDA_ENDINGS = r"(?:쳐|치나|치고\s*있(?:어|나|니))"
+_CASUAL_PERFORMANCE_RE = re.compile(
+    r"^(.{1,12}?)\s*(?:"
+    rf"(?:잘|못)\s*(?:{_HADA_ENDINGS}|{_DEONJIDA_ENDINGS}|{_CHIDA_ENDINGS})"
+    r"|폼\s*(?:어때|좋아)"
+    r"|컨디션\s*어때"
+    r"|몸\s*상태\s*어때"
+    r"|상태\s*어때"
+    r")\s*\??$"
+)
+
+
+def _normalize_casual_performance_query(question: str) -> str:
+    """검색 쿼리 전용 정규화. LLM에 보여줄 질문·세션 히스토리는 원래 문장
+    그대로 둔다(`_expand_short_followup`과 같은 원칙 - 검색용과 표시용을
+    분리한다)."""
+    match = _CASUAL_PERFORMANCE_RE.match(question)
+    if not match:
+        return question
+    subject = match.group(1).strip()
+    if not subject:
+        return question
+    return f"{subject} 성적 어때"
 
 
 def _retrieve_with_context(
@@ -543,8 +670,19 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
     # 밀려날 여지 자체를 없앤다.
     pregame_evidence = _fetch_pregame_evidence(request)
 
-    # 1순위: 내부 RAG
-    rag_chunks: list[RagChunk] = _retrieve_with_context(question, history, _TOP_K)
+    # 1순위: 내부 RAG. 검색 쿼리만 캐주얼 총평 질문이면 정규화한다(S15P21A503-889) -
+    # LLM에 보여줄 질문·세션 히스토리는 원래 문장 그대로 유지(위 주석 참고).
+    rag_query = _normalize_casual_performance_query(question)
+    rag_chunks: list[RagChunk] = _retrieve_with_context(rag_query, history, _TOP_K)
+
+    # 동명이인 근거가 섞여 있으면 LLM에 넘기지 않고 바로 구분을 요청한다
+    # (S15P21A503-XXX, 위 _name_collision 참고) - LLM에게 판단을 맡기면 서로 다른
+    # 사람의 사실을 하나로 합쳐 서술하는 게 실사용 중 확인됐다.
+    collision = _name_collision(rag_chunks)
+    if collision:
+        name, labels = collision
+        return QnaResponse(answer=_name_collision_response(name, labels))
+
     evidence = pregame_evidence + [chunk.text for chunk in rag_chunks]
     # 시스템 프롬프트 규칙 6(b)만으로는 LLM이 "짧은 용어 질문 -> 일반 정의"로 새는
     # 걸 안정적으로 안 막는다(실측 - 근거에 류현진 WHIP 값이 정확히 있는데도 "WHIP은?"에
@@ -569,8 +707,14 @@ def answer_question(request: QnaRequest, client: OpenAI | None = None) -> QnaRes
         if web_evidence:
             result = _call_llm(active_client, llm_question, web_evidence, "웹 검색", history)
 
-    # 3순위: 그래도 안 되면 고정 보류 응답
+    # 3순위: 그래도 안 되면 고정 보류 응답. "A B 상대전적/맞대결" 형태면
+    # 더 구체적인 문구로 대체한다(S15P21A503-889, 위 _PLAYER_HEAD_TO_HEAD_RE 참고).
     if result is None or not result.get("sufficient") or not result.get("answer"):
+        pair = _PLAYER_HEAD_TO_HEAD_RE.match(question)
+        if pair:
+            return QnaResponse(
+                answer=_head_to_head_not_found_response(pair.group(1), pair.group(2))
+            )
         return QnaResponse(answer=_INSUFFICIENT_RESPONSE)
 
     answer = result["answer"]

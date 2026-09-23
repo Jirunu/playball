@@ -23,6 +23,8 @@ import { NftMintsService } from '../src/modules/nft/nft-mints.service';
  *    `nft_mints_user_active_unique` 조건 밖이라는 것을 DB 가 판정한다
  * 3. **두 번 돌려도 한 번만 처리되는가** — 조건부 `updateMany` 가 DB 에서 판정한다
  * 4. **고아 행 정리가 상한 전에는 안 도는가** — 방금 만든 행을 죽이면 정상 경로가 깨진다
+ * 5. 🔴 **실패 알림이 한 줄만 남는가** (S15P21A503-893) — 전이와 알림이 한 트랜잭션이고
+ *    닫힌 행이 다음 틱의 후보에서 빠진다는 것을 실 DB 가 판정한다
  *
  * ## 기본 어댑터가 목이다
  *
@@ -108,7 +110,7 @@ describe('NFT 이미지 생성 (통합)', () => {
 
   /** 업로드 API 를 서비스 수준에서 부른다 (멀티파트는 e2e 가 따로 본다). */
   async function upload(): Promise<bigint> {
-    const status = await mints.startGeneration(ownerId, PHOTO);
+    const status = await mints.startGeneration(ownerId, PHOTO, 'male');
     if (status.mintId === null) throw new Error('mintId 가 없다');
     return BigInt(status.mintId);
   }
@@ -122,6 +124,19 @@ describe('NFT 이미지 생성 (통합)', () => {
         gpuJobId: true,
         generationFailReason: true,
       },
+    });
+  }
+
+  /**
+   * 그 발행 건에 달린 실패 알림 (S15P21A503-893).
+   *
+   * `targetId` 로 좁힌다 — 한 스펙 안에서 여러 건이 만들어지고 `reset()` 은 `nft_mints` 만
+   * 지우므로, 사용자로 세면 앞선 검사가 남긴 줄이 섞인다.
+   */
+  function notificationsFor(mintId: bigint) {
+    return prisma.notification.findMany({
+      where: { type: 'NFT_GENERATION_FAILED', targetId: mintId },
+      select: { userId: true, readAt: true },
     });
   }
 
@@ -163,12 +178,14 @@ describe('NFT 이미지 생성 (통합)', () => {
 
     it('🔴 두 번째 틱은 아무것도 하지 않는다 — 멱등', async () => {
       await reset();
-      await upload();
+      const id = await upload();
 
       await worker.runOnce();
       const second = await worker.runOnce();
 
       expect(second).toEqual({ done: 0, failed: 0 });
+      // 🔴 성공한 건에는 실패 알림이 없다 (S15P21A503-893 완료 기준 전반부의 반대쪽).
+      expect(await notificationsFor(id)).toHaveLength(0);
     });
   });
 
@@ -181,9 +198,9 @@ describe('NFT 이미지 생성 (통합)', () => {
     it('🔴 구단이 없으면 422 이고 행이 생기지 않는다', async () => {
       await reset(null);
 
-      await expect(mints.startGeneration(ownerId, PHOTO)).rejects.toMatchObject(
-        { code: 'NFT_MINT_TEAM_REQUIRED' },
-      );
+      await expect(
+        mints.startGeneration(ownerId, PHOTO, 'male'),
+      ).rejects.toMatchObject({ code: 'NFT_MINT_TEAM_REQUIRED' });
 
       await expect(
         prisma.nftMint.count({ where: { userId: ownerId } }),
@@ -193,9 +210,9 @@ describe('NFT 이미지 생성 (통합)', () => {
     it('🔴 목록에 없는 구단 문자열도 같은 거절이다', async () => {
       await reset('엘지');
 
-      await expect(mints.startGeneration(ownerId, PHOTO)).rejects.toMatchObject(
-        { code: 'NFT_MINT_TEAM_REQUIRED' },
-      );
+      await expect(
+        mints.startGeneration(ownerId, PHOTO, 'male'),
+      ).rejects.toMatchObject({ code: 'NFT_MINT_TEAM_REQUIRED' });
     });
   });
 
@@ -246,9 +263,9 @@ describe('NFT 이미지 생성 (통합)', () => {
       await reset();
       await seedOtherInFlight(10);
 
-      await expect(mints.startGeneration(ownerId, PHOTO)).rejects.toMatchObject(
-        { code: 'NFT_GENERATION_BUSY' },
-      );
+      await expect(
+        mints.startGeneration(ownerId, PHOTO, 'male'),
+      ).rejects.toMatchObject({ code: 'NFT_GENERATION_BUSY' });
 
       await expect(
         prisma.nftMint.count({ where: { userId: ownerId } }),
@@ -280,7 +297,7 @@ describe('NFT 이미지 생성 (통합)', () => {
       });
 
       await expect(
-        mints.startGeneration(ownerId, PHOTO),
+        mints.startGeneration(ownerId, PHOTO, 'male'),
       ).resolves.toHaveProperty('status', 'GENERATING');
     });
 
@@ -311,7 +328,7 @@ describe('NFT 이미지 생성 (통합)', () => {
       }
 
       await expect(
-        mints.startGeneration(ownerId, PHOTO),
+        mints.startGeneration(ownerId, PHOTO, 'male'),
       ).resolves.toHaveProperty('status', 'GENERATING');
     });
   });
@@ -354,6 +371,27 @@ describe('NFT 이미지 생성 (통합)', () => {
       const row = await load(id);
       expect(row.status).toBe('FAILED');
       expect(row.generationFailReason).toContain('job_id');
+
+      // 그 사용자 앞으로 안 읽은 알림 한 줄 (S15P21A503-893).
+      expect(await notificationsFor(id)).toEqual([
+        { userId: ownerId, readAt: null },
+      ]);
+    });
+
+    /**
+     * 🔴 **완료 기준 후반부다** (S15P21A503-893). 워커는 몇 초마다 다시 돈다 —
+     * `appendNotification` 은 중복을 막지 않으므로, 닫힌 행이 다음 틱의 후보에서 빠진다는
+     * 사실만이 줄이 쌓이는 것을 막는다.
+     */
+    it('🔴 틱을 더 돌려도 알림은 한 줄 그대로다', async () => {
+      await reset();
+      const id = await seedOrphan(60);
+
+      await worker.runOnce();
+      const second = await worker.runOnce();
+
+      expect(second.failed).toBe(0);
+      expect(await notificationsFor(id)).toHaveLength(1);
     });
 
     /**

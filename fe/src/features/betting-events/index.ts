@@ -13,6 +13,9 @@ export { publicBettingEventsAdapter } from './adapters/publicBettingEventsAdapte
 export {
   mockEventTitle,
   mockOptionLabel,
+  // 알림 목업이 "취소 환불" 알림을 실제로 취소된 경기에 붙일 때 쓴다 (S15P21A503-881).
+  // 번호를 베껴 적으면 씨앗이 바뀌는 날 알림만 딴 경기를 가리킨다.
+  MOCK_CANCELLED_EVENT_ID,
   MOCK_OFFCHAIN_EVENT_ID,
   readMockEventPools,
 } from './adapters/mockEventSeeds'

@@ -39,6 +39,14 @@ type EventOddsPanelProps = {
    * 없는 조합이 타입으로 만들어지지 않게 한다.
    */
   onSelect?: (optionIndex: number) => void
+  /**
+   * 내가 이미 건 선택지 (S15P21A503-909). **표시 전용일 때만** 쓴다 — 고를 수 있을 때는
+   * `selectedOptionIndex` 가 같은 모양을 그린다.
+   *
+   * 카드를 고른 카드처럼 채울 뿐 글자를 붙이지 않는다. 같은 사실을 글자로 말하는 것은 화면 위쪽
+   * 안내 상자다 (색만으로 전달하지 않는다 — `fe/docs/conventions/coding.md`).
+   */
+  myOptionIndex?: number | null
 }
 
 /**
@@ -151,6 +159,7 @@ export default function EventOddsPanel({
   winningOptionIndex,
   selectedOptionIndex = null,
   onSelect,
+  myOptionIndex = null,
 }: EventOddsPanelProps) {
   const empty = !hasAnyPool(totalPool)
   const selectable = onSelect !== undefined
@@ -364,6 +373,12 @@ export default function EventOddsPanel({
               lerpOdds(flowFrom(option.optionIndex).oddsBp, option.oddsBp, progress),
             )
             const selected = selectedOptionIndex === option.optionIndex
+            /*
+              내가 이미 건 카드 (S15P21A503-909). 고른 카드와 **같은 모양**으로 채운다 — 새 색을
+              만들지 않는다. 고를 수 있는 화면에서는 쓰지 않는다: 거기서는 `selected` 가 그린다.
+            */
+            const mine = !selectable && myOptionIndex === option.optionIndex
+            const filled = selected || mine
             const teamColor = teamColorOf(teamNameOf(option.label))
 
             /*
@@ -384,7 +399,7 @@ export default function EventOddsPanel({
             const tone =
               teamColor === undefined
                 ? undefined
-                : selected
+                : filled
                   ? { borderColor: teamColor, backgroundColor: teamColor }
                   : { borderColor: teamColor }
 
@@ -394,7 +409,7 @@ export default function EventOddsPanel({
             */
             const figure = (
               <span className="mt-4 flex items-baseline justify-end gap-1.5">
-                <span className={selected ? 'text-body-sm' : 'text-body-sm text-n-400'}>
+                <span className={filled ? 'text-body-sm' : 'text-body-sm text-n-400'}>
                   {label}
                 </span>
                 <span className="text-metric-xl tabular-nums">{oddsText(odds)}</span>
@@ -407,9 +422,9 @@ export default function EventOddsPanel({
               🔴 **색이 아니라 글자다.** 테두리를 이긴 쪽만 굵게 하거나 진 쪽을 흐리게 하는
               방식은 색·명암만으로 말하는 것이라 쓰지 않는다 (`fe/AGENTS.md`).
 
-              ⚠️ 정산된 경기의 이 패널은 항상 표시 전용이다(`resolveBetGate` 가 `BLOCKED`).
-              그래서 뱃지가 구단색으로 꽉 찬 카드 위에 올라갈 일이 없다 — 네이비 면 위의
-              네이비 뱃지가 되는 조합은 만들어지지 않는다.
+              ⚠️ **채워진 카드 위에서는 뱃지를 뒤집는다** (S15P21A503-909). 내가 건 팀이 이기면
+              정산된 경기에서도 카드가 구단색으로 찬다 — 네이비 뱃지를 그대로 두면 네이비
+              계열 구단(롯데 등) 면 위에서 안 보인다.
             */
             const isWinner =
               result.kind === 'winner' && result.option.optionIndex === option.optionIndex
@@ -418,7 +433,11 @@ export default function EventOddsPanel({
               <span className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="min-w-0 break-words text-h3">{option.label}</span>
                 {isWinner ? (
-                  <span className="shrink-0 rounded-full bg-navy px-2.5 py-0.5 text-body-sm font-medium text-n-0">
+                  <span
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-body-sm font-medium ${
+                      filled ? 'bg-n-0 text-navy' : 'bg-navy text-n-0'
+                    }`}
+                  >
                     승리
                   </span>
                 ) : null}
@@ -454,8 +473,8 @@ export default function EventOddsPanel({
                   </label>
                 ) : (
                   // 마감된 이벤트. 고를 수 없으니 퍼짐 효과도 없지만, 어느 팀 칸인지는
-                  // 그때도 알아야 하므로 구단색 테두리는 그대로 둔다.
-                  <div className={OPTION_IDLE} style={tone}>
+                  // 그때도 알아야 하므로 구단색 테두리는 그대로 둔다. 내가 건 칸은 채운다.
+                  <div className={mine ? OPTION_SELECTED : OPTION_IDLE} style={tone}>
                     {name}
                     {figure}
                   </div>

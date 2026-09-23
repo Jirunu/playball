@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { onBalanceChanged } from '@/app/api/balanceSignal'
@@ -6,7 +6,8 @@ import { onProfileImageChanged } from '@/app/api/profileSignal'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
-import { ipfsImageUrl, useHasCard } from '@/features/nft-cards'
+import { CARD_IMAGE_WIDTH, nftImageUrl, useHasCard } from '@/features/nft-cards'
+import { NOTIFICATIONS_MENU_ID, NotificationBell } from '@/features/notifications'
 
 /**
  * 자산 칩의 면. **라임이다** (S15P21A503-661).
@@ -126,8 +127,12 @@ const AVATAR = 'size-8 shrink-0 rounded-full border border-n-300'
  * 닉네임 왼쪽 프로필 사진 (S15P21A503-831).
  *
  * `-830` 이 발행한 카드를 프로필 사진으로 걸 수 있게 했는데 **보이는 곳이 `/card` 안뿐**이라,
- * 설정해 놓고도 평소에는 아무 데서도 보이지 않았다. 헤더 말풍선이 *"프로필 사진으로
- * 등록해요!"* 라고 말하는 것도 이 자리가 생겨야 참이 된다.
+ * 설정해 놓고도 평소에는 아무 데서도 보이지 않았다. 아래 말풍선이 *"프로필 사진이 돼요"* 라고
+ * 말하는 것도 이 자리가 생겨야 참이 된다.
+ *
+ * ⚠️ `-906` 부터는 **고르는 단계가 없다.** 발행하면 자동으로 걸리므로 `cid` 가 `null` 인 것은
+ * *"안 걸기로 했다"* 가 아니라 **아직 발행하지 않았다**는 뜻이다 (이미지가 안 뜨는 경우는
+ * 아래 `imageFailed` 가 따로 받는다).
  *
  * **링크가 아니다.** 바로 오른쪽에 `내 정보` 가 이미 있다.
  *
@@ -156,9 +161,11 @@ function HeaderAvatar({ cid }: { cid: string | null }) {
       aria-hidden="true"
       className={`${AVATAR} bg-navy-l1 object-cover`}
       onError={() => setImageFailed(true)}
-      // 🔴 쿼리스트링을 붙이지 않는다. CID 가 내용의 해시라 같은 URL 이 다른 내용을 줄 수
-      //    없어 캐시하기에 완벽한데, `?t=…` 하나가 그 이점을 통째로 버린다.
-      src={ipfsImageUrl(cid)}
+      // 🔴 **캐시를 깨는** 쿼리스트링을 붙이지 않는다. CID 가 내용의 해시라 같은 URL 이
+      //    다른 내용을 줄 수 없어 캐시하기에 완벽한데, `?t=…` 하나가 그 이점을 버린다.
+      //    폭(`?w=`)은 값이 고정이라 그 규칙을 어기지 않는다 — 32px 자리에 949KB 원본을
+      //    받던 것을 막는다 (S15P21A503-912).
+      src={nftImageUrl(cid, CARD_IMAGE_WIDTH.sm)}
     />
   )
 }
@@ -180,7 +187,17 @@ function HeaderAvatar({ cid }: { cid: string | null }) {
  * (S15P21A503-604), 프로필 사진을 걸어도 아바타가 그대로다 (S15P21A503-831). 그래서 신호
  * **둘 다** 듣는다 — 하는 일은 양쪽이 같다. 프로필을 다시 읽는다.
  */
-function HeaderUser({ nickname }: { nickname: string }) {
+function HeaderUser({
+  menuOpen,
+  nickname,
+  onMenuClose,
+  onMenuToggle,
+}: {
+  menuOpen: boolean
+  nickname: string
+  onMenuClose: () => void
+  onMenuToggle: () => void
+}) {
   const userId = useCurrentUserId()
   const [profile, setProfile] = useState<MyProfile | null>(null)
 
@@ -219,16 +236,177 @@ function HeaderUser({ nickname }: { nickname: string }) {
 
   return (
     <>
-      {/*
-        아바타와 닉네임은 **한 덩어리**다. 바깥 묶음의 `gap-3` 을 그대로 받으면 아바타가
-        `내 정보` 링크와 닉네임 사이에 똑같이 떠 있어 어느 쪽에 붙은 것인지 읽히지 않는다.
-      */}
-      <span className="flex min-w-0 items-center gap-2">
+      <HeaderMenu
+        items={MY_MENU_ITEMS}
+        onClose={onMenuClose}
+        onToggle={onMenuToggle}
+        open={menuOpen}
+        triggerClassName={USER_TRIGGER}
+      >
         <HeaderAvatar cid={profile?.profileImageCid ?? null} key={profile?.profileImageCid ?? ''} />
-        <span className="text-body-sm break-all text-n-200">{nickname}님</span>
-      </span>
+        <span className="break-all">{nickname}님</span>
+      </HeaderMenu>
       <HeaderAssets profile={profile} />
     </>
+  )
+}
+
+/** 드롭다운 패널 안의 항목. 헤더 링크와 같은 색 규칙을 쓴다 (`NAV_LINK` 근거 주석). */
+const MENU_ITEM =
+  'block rounded-md px-3 py-2 text-body-sm font-medium text-n-100 outline-none hover:bg-navy hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-inset'
+
+/** 닉네임 메뉴의 여는 버튼. 아바타와 닉네임이 **한 덩어리**로 읽혀야 해서 `gap-2` 다. */
+const USER_TRIGGER =
+  'flex min-w-0 items-center gap-2 rounded-md text-body-sm text-n-200 outline-none hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2'
+
+/**
+ * 닉네임 아래 항목. `내 정보` 가 먼저다 — 나머지 둘은 "무엇을 했나" 이고 이것은 "나는
+ * 누구인가" 라, 계정 메뉴에서 먼저 찾는 자리다.
+ */
+const MY_MENU_ITEMS = [
+  { label: '내 정보', to: ROUTE_PATHS.me },
+  { label: '내 베팅', to: ROUTE_PATHS.myBets },
+  { label: '내 응모', to: ROUTE_PATHS.myRaffles },
+]
+
+/**
+ * 관리 메뉴 항목 (S15P21A503-887).
+ *
+ * `예측 관리` 였던 것이 `베팅 관리` 다. 서비스의 다른 모든 자리가 "베팅" 인데 관리 메뉴만
+ * "예측" 이라 같은 것을 두 이름으로 부르고 있었다.
+ */
+const ADMIN_MENU_ITEMS = [
+  { label: '베팅 관리', to: ROUTE_PATHS.adminEvents },
+  { label: '응모 관리', to: ROUTE_PATHS.adminRaffles },
+]
+
+/**
+ * 헤더 드롭다운 (S15P21A503-887).
+ *
+ * ## 왜 묶었나
+ *
+ * `내 베팅`·`내 응모`·`내 정보` 와 관리자용 `예측 관리`·`응모 관리` 가 헤더에 그대로
+ * 늘어서 있어, 확장 프로그램(MetaMask)을 띄워 폭이 줄면 **헤더가 두 줄**이 됐다 (관리자
+ * 기준 항목 12개). `-661` 이 `flex-wrap` 으로 막은 것은 글자가 세로로 쥐어짜이는 것까지였고,
+ * 줄바꿈 자체는 남아 있었다.
+ *
+ * 묶인 것끼리 성격도 같다 — 앞의 셋은 *"내가 한 것"*, 뒤의 둘은 *"운영"* 이다.
+ *
+ * ## 🔴 hover 가 아니라 클릭으로 연다
+ *
+ * hover 전용 메뉴는 **터치 기기에서 열리지 않는다.** 참고한 레퍼런스가 hover 였지만 그대로
+ * 가져오지 않았다.
+ *
+ * ## 초점을 가두지 않는다
+ *
+ * 이건 대화상자가 아니라 메뉴다. Tab 으로 빠져나가면 그대로 닫는다 — 가두면 키보드 사용자가
+ * 헤더에서 못 빠져나온다. 대신 `Esc` 에는 **초점을 버튼으로 되돌린다**(그러지 않으면 초점이
+ * 사라진 요소에 남아 문서 처음으로 튄다).
+ *
+ * ## 🔴 열림 상태를 자기가 들지 않는다
+ *
+ * 헤더에 드롭다운이 둘(내 메뉴·관리)이고 **동시에 열리면 안 된다.** 처음에는 각자 상태를
+ * 들고 "다른 쪽을 여는 클릭은 나에게 바깥 클릭이니 아래 `pointerdown` 이 닫는다" 고 봤는데,
+ * **틀렸다** — 키보드(Enter/Space)로 여는 경로에는 `pointerdown` 이 없어서 실제로 둘 다
+ * 열렸다(검증에서 잡혔다). 그래서 "어느 것이 열렸는가" 는 `AppHeader` 가 하나로 들고,
+ * 이 컴포넌트는 받아서 그리기만 한다.
+ *
+ * @param align 패널을 버튼의 어느 쪽에 맞출지. 주 메뉴(왼쪽)는 `left`, 오른쪽 묶음은 `right`
+ */
+function HeaderMenu({
+  align = 'right',
+  children,
+  items,
+  onClose,
+  onToggle,
+  open,
+  triggerClassName,
+}: {
+  align?: 'left' | 'right'
+  children: ReactNode
+  items: { label: string; to: string }[]
+  onClose: () => void
+  onToggle: () => void
+  open: boolean
+  triggerClassName: string
+}) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+
+    /*
+      바깥을 누르면 닫는다. **`click` 이 아니라 `pointerdown`** 이다 — 누른 자리에서 손을
+      떼기 전에 닫혀야, 메뉴 뒤에 있던 것을 누르려다 메뉴가 그 클릭을 먹는 일이 없다.
+    */
+    const onPointerDown = (event: PointerEvent) => {
+      if (rootRef.current?.contains(event.target as Node) === true) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      onClose()
+      buttonRef.current?.focus()
+    }
+
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [onClose, open])
+
+  return (
+    /*
+      `relative` 는 패널을 버튼 아래에 고정하기 위한 것이다. 흐름에 두면 패널이 열릴 때
+      헤더가 그만큼 높아져 모든 화면이 내려간다.
+
+      🔴 **`onBlur` 로 닫지 않는다.** 그러면 패널 안 항목으로 초점이 옮겨 가는 순간에도
+      닫혀서 키보드로는 아무것도 고를 수 없다. 바깥 클릭과 `Esc` 로 충분하다.
+    */
+    <div className="relative" ref={rootRef}>
+      <button
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className={triggerClassName}
+        onClick={onToggle}
+        ref={buttonRef}
+        type="button"
+      >
+        {children}
+        {/*
+          누를 수 있다는 유일한 신호다. 닉네임은 전에도 지금도 그냥 글자처럼 보이고, 관리는
+          옆 링크들과 똑같이 생겼다 — 이 표시가 없으면 **메뉴가 있다는 것을 알 방법이 없다.**
+
+          열리면 뒤집는다. `aria-hidden` 이라 낭독기에는 안 읽히고, 상태는 `aria-expanded`
+          가 나른다 — 같은 사실을 두 번 말하지 않는다.
+        */}
+        <span aria-hidden="true" className={open ? 'rotate-180' : undefined}>
+          ▾
+        </span>
+      </button>
+
+      {open && (
+        <div
+          className={`absolute top-full z-20 mt-2 w-36 rounded-lg border border-n-400 bg-navy-d1 p-1 shadow-raised ${align === 'left' ? 'left-0' : 'right-0'}`}
+          role="menu"
+        >
+          {items.map((item) => (
+            <Link
+              className={MENU_ITEM}
+              key={item.to}
+              onClick={onClose}
+              role="menuitem"
+              to={item.to}
+            >
+              {item.label}
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -288,7 +466,7 @@ function NftCardNudge() {
       */}
       <span className="size-0 -mr-px border-y-6 border-r-7 border-y-transparent border-r-n-0" />
       <span className="rounded-full bg-n-0 px-3 py-1 text-body-sm font-medium whitespace-nowrap text-navy">
-        나만의 NFT 카드를 만들고, 프로필 사진으로 등록해요!
+        나만의 NFT 카드를 만들면 프로필 사진이 돼요!
       </span>
     </span>
   )
@@ -298,6 +476,16 @@ function NftCardNudge() {
 const NAV_LINK =
   'text-body-sm font-medium text-n-100 outline-none hover:text-lime focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2'
 
+/**
+ * 관리 메뉴를 여는 버튼 (S15P21A503-887).
+ *
+ * **옆 주 메뉴 링크와 같아 보여야** 하므로 `NAV_LINK` 를 그대로 쓰고 캐럿 자리만 더한다 —
+ * 이 줄에서 혼자 버튼처럼 생기면 `관리` 만 다른 종류로 읽힌다.
+ *
+ * ⚠️ `NAV_LINK` 아래에 둔다. `const` 는 끌어올려지지 않아 위에 두면 **`tsc` 가 막는다**.
+ */
+const ADMIN_TRIGGER = `flex items-center gap-1 ${NAV_LINK}`
+
 export default function AppHeader() {
   const { status, user, logOut } = useAuth()
   const navigate = useNavigate()
@@ -305,6 +493,28 @@ export default function AppHeader() {
 
   // 홈으로 이동하는 중인지. 렌더에 쓰지 않으므로 state 가 아니라 ref 다.
   const leavingRef = useRef(false)
+
+  /*
+    🔴 **어느 드롭다운이 열렸는지를 헤더가 하나로 들고 있다** (S15P21A503-887).
+
+    메뉴가 둘(내 메뉴·관리)인데 **동시에 열리면 안 된다.** 각자 상태를 들고 "다른 쪽을 여는
+    클릭은 나에게 바깥 클릭" 이라는 데 기대려 했으나, **키보드(Enter/Space)로 여는 경로에는
+    `pointerdown` 이 없어** 실제로 둘 다 열렸다. 하나로 들면 그 경로가 없어진다.
+
+    **경로를 함께 담는다.** 메뉴를 연 채 이동하거나 **뒤로가기**를 눌러도 새 화면 위에 메뉴가
+    남으면 안 되는데, 이것을 effect 로 닫으면(`useEffect(() => setOpen(null), [pathname])`)
+    렌더가 한 번 더 도는 패턴이라 oxlint 의 `react(set-state-in-effect)` 에 걸린다. 경로를
+    같이 담아 두면 **렌더 중 비교 한 줄**로 끝난다.
+
+    ⚠️ 같은 경로의 항목을 다시 누르는 경우는 경로가 그대로라 이걸로 안 닫힌다 — 그 자리는
+    항목의 `onClick`(`closeMenu`)이 맡는다.
+  */
+  const [openedMenu, setOpenedMenu] = useState<{ id: string; path: string } | null>(null)
+  const openMenuId = openedMenu?.path === location.pathname ? openedMenu.id : null
+  const closeMenu = () => setOpenedMenu(null)
+  const toggleMenu = (id: string) => {
+    setOpenedMenu(openMenuId === id ? null : { id, path: location.pathname })
+  }
 
   /**
    * 홈에 도착한 뒤에 세션을 지운다.
@@ -463,15 +673,24 @@ export default function AppHeader() {
               **`생성` 이 아니라 `관리` 를 가리킨다.** 관리자는 확정·취소·반영 대기 확인에
               시간을 쓰고 생성은 가끔이다. 생성 진입은 관리 화면 안에 이미 있다.
             */}
+            {/*
+              `예측 관리`·`응모 관리` 두 링크였다. **`관리` 하나로 묶었다**
+              (S15P21A503-887) — 닉네임 메뉴와 같은 이유이고 같은 조각(`HeaderMenu`)을 쓴다.
+
+              🔴 **패널을 왼쪽에 맞춘다**(`align="left"`). 주 메뉴는 왼쪽부터 쌓이므로
+              오른쪽 정렬하면 패널이 버튼 왼편으로 밀려 앞 항목(`NFT 카드`) 아래로 들어간다.
+            */}
             {user?.role === 'ADMIN' ? (
-              <>
-                <Link className={NAV_LINK} to={ROUTE_PATHS.adminEvents}>
-                  예측 관리
-                </Link>
-                <Link className={NAV_LINK} to={ROUTE_PATHS.adminRaffles}>
-                  응모 관리
-                </Link>
-              </>
+              <HeaderMenu
+                align="left"
+                items={ADMIN_MENU_ITEMS}
+                onClose={closeMenu}
+                onToggle={() => toggleMenu('admin')}
+                open={openMenuId === 'admin'}
+                triggerClassName={ADMIN_TRIGGER}
+              >
+                관리
+              </HeaderMenu>
             ) : null}
           </nav>
         </div>
@@ -505,31 +724,80 @@ export default function AppHeader() {
             세 줄이 되고 헤더가 166px 로 부풀었다. 자산 칩이 들어오며 200px 을 더 쓰는 바람에
             드러났지만, 원인은 그 전부터 있던 것이다.
           */
-          <div className="flex flex-wrap items-center justify-end gap-3">
+          <div className="relative flex flex-wrap items-center justify-end gap-3">
             {/*
-              내 참가 내역(`-335`)은 화면이 있는데 진입점이 **베팅 완료 화면 하나뿐**이었다.
-              한 번 그 화면을 떠나면 주소를 직접 치지 않고는 돌아갈 수 없었다.
-              내 정보 왼쪽에 둔다 — 베팅이 이 서비스의 주 행동이고, 내 정보는 그 뒤다.
+              내 베팅(`-335`)·내 응모(`-857`)·내 정보(`-130`) 세 링크가 여기 나란히 있었다.
+              **닉네임 아래 드롭다운으로 들어갔다** (S15P21A503-887) — 셋을 늘어놓으니 확장
+              프로그램을 띄운 폭에서 헤더가 두 줄이 됐다. 이유는 `HeaderMenu` 주석에 있다.
+
+              ⚠️ `HeaderUser` 는 닉네임 메뉴와 **자산 칩까지** 그린다. 그래서 알림 벨은 이
+              뒤에 와야 칩 오른쪽에 선다.
             */}
-            <Link className={NAV_LINK} to={ROUTE_PATHS.myBets}>
-              내 베팅
-            </Link>
-            {/* S15P21A503-130 이 헤더 충돌을 피해 미뤄 둔 링크다. 지금 진입점이 홈 카드뿐이라
-                관리자 화면에서 내 정보로 가려면 홈을 거쳐야 했다. */}
-            <Link className={NAV_LINK} to={ROUTE_PATHS.me}>
-              내 정보
-            </Link>
-            <HeaderUser nickname={user.nickname} />
+            <HeaderUser
+              menuOpen={openMenuId === 'user'}
+              nickname={user.nickname}
+              onMenuClose={closeMenu}
+              onMenuToggle={() => toggleMenu('user')}
+            />
             {/*
-              테두리가 유일한 식별 수단이라 3:1 이 필요하다 (design-system §6). 잉크 면 위의
-              `n-300` 은 5:1 로 충족한다 — 흰 바탕에서 쓰던 `n-400` 은 여기서 2:1 로 떨어진다.
+              알림 벨 (S15P21A503-880). **자산 칩과 로그아웃 사이**다 (사용자 지정).
+
+              처음에는 닉네임 왼쪽에 뒀었다 — *"오른쪽 끝은 로그아웃이니 그 옆에 두면 나가기와
+              알림이 한 덩어리로 읽힌다"* 는 이유였는데, 실제 화면을 보고 이 자리로 정했다.
+
+              🔴 **이 묶음의 `relative` 가 알림 패널의 기준점이다.** 벨에 기준을 두면 320px
+              패널이 벨의 오른쪽 끝에 맞춰져 로그아웃 버튼 폭만큼 왼쪽으로 어긋난다. 기준을
+              여기로 올리면 패널이 헤더 오른쪽 여백에 붙는다. 레이아웃은 바뀌지 않는다
+              (`relative` 만 더했다).
+
+              🔴 **열림 상태를 위의 `openedMenu` 에 합류시킨다.** 드롭다운이 셋이 됐는데
+              동시에 열리면 안 된다 — 각자 들면 `-887` 이 잡은 버그(키보드로 여는 경로에는
+              `pointerdown` 이 없어 둘이 같이 열림)가 되살아난다.
+            */}
+            <NotificationBell
+              onClose={closeMenu}
+              onToggle={() => toggleMenu(NOTIFICATIONS_MENU_ID)}
+              open={openMenuId === NOTIFICATIONS_MENU_ID}
+            />
+            {/*
+              로그아웃. **덜 강조한다** (S15P21A503-887, 사용자 레퍼런스). 이 자리에서 가장
+              자주 쓰는 것이 아닌데 흰 글자 + 각진 버튼이라 제일 세게 읽혔다.
+
+              | | 전 | 후 |
+              |---|---|---|
+              | 모양 | `rounded-md` | `rounded-full` |
+              | 글자 | `text-n-0` | `text-n-300` |
+              | 여백 | `px-3 py-2` | `px-3 py-1.5` |
+
+              🔴 **글자를 `n-400` 으로 더 낮추지 않는다.** 잉크 면(`navy-d2`) 위에서 `n-300`
+              은 6.47:1 로 본문 기준(4.5)을 넘지만 `n-400` 은 **3.18:1** 이라 미달이다.
+
+              테두리는 `n-300` 그대로다 — 테두리가 유일한 식별 수단이라 3:1 이 필요하고
+              (design-system §6), 낮추면 그 근거가 깨진다.
+
+              아이콘을 더한다. 글자를 낮춘 만큼 **"누르는 것" 이라는 신호는 오히려 늘린다.**
             */}
             <button
-              className="rounded-md border border-n-300 px-3 py-2 text-body-sm font-medium text-n-0 outline-none hover:bg-navy-d1 focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2"
+              className="flex shrink-0 items-center gap-1.5 rounded-full border border-n-300 px-3 py-1.5 text-body-sm font-medium text-n-300 outline-none hover:bg-navy-d1 hover:text-n-0 focus-visible:ring-3 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-navy-d2"
               onClick={handleLogOut}
               type="button"
             >
               로그아웃
+              {/* 나가기 표시. 글자가 뜻을 다 나르므로 낭독기에서는 숨긴다. */}
+              <svg
+                aria-hidden="true"
+                className="size-4"
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.5"
+                viewBox="0 0 24 24"
+              >
+                <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" />
+                <path d="M10 17l5-5-5-5" />
+                <path d="M15 12H3" />
+              </svg>
             </button>
           </div>
         ) : null}

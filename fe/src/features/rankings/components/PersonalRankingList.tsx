@@ -1,8 +1,9 @@
 import { formatBalance } from '@/features/auth'
 
-import { getTeamColor, getTeamFullName, getTeamLogo } from '../lib/teamInfo'
+import { getTeamFullName, getTeamLogo } from '../lib/teamInfo'
 import { useRankMotion } from '../lib/useRankMotion'
 import type { RankingRow, RankingStats, UiTabType } from '../model/types'
+import { MemberCard } from './MemberCard'
 import { RecentForm } from './RecentForm'
 
 /**
@@ -97,6 +98,8 @@ export function PersonalRankingList({
       <ul className="divide-y divide-n-100">
         {rows.map((row) => {
           const isMe = row.userId === myUserId
+          const teamLogo = getTeamLogo(row.supportedTeam)
+          const teamFullName = getTeamFullName(row.supportedTeam)
 
           return (
             <li key={row.userId} ref={bindRow(row.userId)} className={isMe ? 'bg-lime-l2' : ''}>
@@ -119,10 +122,27 @@ export function PersonalRankingList({
                 </span>
 
                 <span className={`${COLUMN.member} flex items-center gap-3`}>
-                  <Avatar nickname={row.nickname} team={row.supportedTeam} />
+                  <MemberCard row={row} size="sm" />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2">
                       <span className="truncate text-h5 text-navy">{row.nickname}</span>
+                      {/*
+                        🔴 **구단 로고가 여기로 왔다** (S15P21A503-858). 아바타 원은 카드
+                        사진이 쓰고, 구단은 이름 옆에서 말한다 — 시상대와 같은 배치다.
+
+                        `object-contain` 을 빼면 로고가 눌린다. 10개 구단 중 정사각은 두산
+                        하나뿐이고 SSG 는 1.69:1 이라 정사각 칸에 욱여넣으면 **41% 찌그러진다.**
+                        아바타 사진의 `object-cover` 와 **규칙이 다르다** — 사진은 잘라서
+                        채우는 것이 맞고 로고는 절대 잘리면 안 된다.
+                      */}
+                      {teamLogo !== undefined && (
+                        <img
+                          alt={teamFullName}
+                          className="h-4 w-4 shrink-0 object-contain"
+                          src={teamLogo}
+                          title={teamFullName}
+                        />
+                      )}
                       {isMe && (
                         <span className="shrink-0 rounded-sm bg-navy px-2 py-0.5 text-body-sm text-n-0">
                           나
@@ -135,9 +155,7 @@ export function PersonalRankingList({
                       행마다 표기가 갈린다. 시상대·상세 모달이 쓰는 것과 같은 변환을 거친다.
                     */}
                     <span className="block truncate text-body-sm text-n-400">
-                      {row.supportedTeam === null
-                        ? '구단 미선택'
-                        : getTeamFullName(row.supportedTeam)}
+                      {row.supportedTeam === null ? '구단 미선택' : teamFullName}
                     </span>
                   </span>
                 </span>
@@ -168,34 +186,5 @@ export function PersonalRankingList({
         })}
       </ul>
     </div>
-  )
-}
-
-/**
- * 행 아바타 — 시상대와 같은 말을 한다. **닉네임 첫 글자가 사람이고 구단은 테두리다.**
- *
- * 시상대처럼 배지를 달기에는 40px 이 너무 작아, 여기서는 테두리 색만으로 구단을 말한다.
- * 로고는 원 안에 둔다.
- */
-function Avatar({ nickname, team }: { nickname: string; team: string | null }) {
-  const logo = getTeamLogo(team)
-  const teamColor = getTeamColor(team)
-
-  return (
-    <span
-      aria-hidden="true"
-      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-n-50"
-      style={teamColor === undefined ? undefined : { boxShadow: `0 0 0 2px ${teamColor}` }}
-    >
-      {/*
-        🔴 아래 `object-contain` 을 빼면 로고가 눌린다. 10개 구단 중 정사각은 두산 하나뿐
-        이고, SSG 는 1.69:1 이라 정사각 칸에 욱여넣으면 **41% 찌그러진다.**
-      */}
-      {logo === undefined ? (
-        <span className="text-body-sm text-n-400">{nickname.slice(0, 1)}</span>
-      ) : (
-        <img alt="" className="h-6 w-6 object-contain" src={logo} />
-      )}
-    </span>
   )
 }

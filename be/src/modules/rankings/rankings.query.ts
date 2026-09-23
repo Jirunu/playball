@@ -10,24 +10,44 @@
  * 그 파일의 주석이 *"목록이 커져 이것이 보이면 그때 집계를 따로 뗀다"* 고 예고한 자리다.
  */
 
-import type { UserRole } from '@app/shared';
+import type { NftMintStatus } from '@app/shared';
 
 import type { PrismaService } from '../../common/prisma/prisma.service';
 import type { FormResult, RankingAggregate } from './ranking-board';
 
+/*
+  🔴 **여기에 역할 필터가 있었다** (S15P21A503-910 에서 걷어냄).
+
+  ```ts
+  const EXCLUDED_ROLE: UserRole = 'ADMIN';   // import 에 UserRole 도 함께 필요하다
+  ```
+  ```sql
+  AND u."role" <> ${EXCLUDED_ROLE}           -- 아래 fetchAggregates 의 WHERE
+  ```
+
+  원래 근거는 *"운영 계정이 공개 랭킹에 섞이면 안 된다 — 관리자는 결과를 확정하는 쪽이고,
+  시연·점검으로 넣은 베팅이 남의 등수를 한 칸씩 밀어낸다"* 였다. **평시에는 그대로 옳다.**
+
+  ⚠️ 유저테스트 기간에는 참여자 대부분이 팀 계정이라, 같은 규칙이 **순위표를 통째로
+  비워 버렸다.** 실측으로 확인했다 — 확정 풀 260,000 중 집계에 잡힌 것이 50,000 뿐이었고,
+  1위였던 회원이 정산을 위해 관리자가 되자 그 자리에서 사라졌다.
+
+  🔴 **되돌릴 자리다.** 지운 코드는 grep 으로 찾을 수 없으므로 이 주석이 유일한 표식이다.
+  되돌릴 때는 위 두 조각과 `UserRole` import, 그리고 `rankings.e2e-spec.ts` 의 관리자
+  단언 3건을 **함께** 되돌린다 ([-855](https://ssafy.atlassian.net/browse/S15P21A503-855) 의 하한 복구와 같은 시점이 자연스럽다).
+*/
+
 /**
- * 공개 순위표에서 빼는 역할.
+ * 순위표에 실을 카드 사진을 고를 발행 상태 (S15P21A503-858).
  *
- * 🔴 **운영 계정이 공개 랭킹에 섞이면 안 된다.** 관리자는 결과를 확정하는 쪽이라 같은 표에
- * 세울 대상이 아니고, 무엇보다 시연·점검으로 넣은 베팅이 남의 등수를 한 칸씩 밀어낸다.
+ * 🔴 **`MINTED` 여야만 한다.** `DECIDING` 단계의 이미지는 `nft_mints.generatedImage`(DB 바이트)
+ * 이고 **IPFS 에 핀되지 않아 CID 자체가 없다.** 게다가 30분 안에 결정하지 않으면 폐기되는
+ * 잠정 이미지라, 남의 화면에 실릴 물건이 아니다.
  *
- * `USER_ROLES[1]` 로 꺼내지 않는 것은 그 배열이 *"순서에 의미를 싣지 마라"* 고 못박아
- * 두었기 때문이다. 문자열을 적되 `UserRole` 로 묶어, 역할 이름이 바뀌면 컴파일이 깨지게 한다.
- *
- * ⚠️ 관리자 본인이 랭킹을 열면 `me` 가 `null` 이다 — 집계에 자기 줄이 없으므로. 공개 화면의
- * 정확함을 위해 감수한다.
+ * 문자열을 쓰되 `NftMintStatus` 로 묶는다 — 상태 이름이 바뀌면 컴파일이 깨지게 하려는 것이다.
+ * (걷어낸 `EXCLUDED_ROLE` 이 같은 방식이었다 — 위 주석 참고)
  */
-const EXCLUDED_ROLE: UserRole = 'ADMIN';
+const MINTED_STATUS: NftMintStatus = 'MINTED';
 
 /**
  * 집계 질의 한 줄의 raw 결과.
@@ -48,6 +68,8 @@ interface AggregateRow {
   bestPayout: bigint;
   firstSettledAt: Date;
   lastSettledAt: Date;
+  /** 발행 완료된 카드의 이미지 CID. 발행하지 않았으면 `NULL` (S15P21A503-858) */
+  cardImageCid: string | null;
 }
 
 interface FormRow {
@@ -75,6 +97,21 @@ const RECENT_FORM_SIZE = 5;
  * 랭킹이 모두 만들어져 질의가 하나 줄어든다. 기본키 조인이라 비용도 작다.
  *
  * ⚠️ 그래서 닉네임·구단이 **스냅샷에 갇힌다.** 바꿔도 캐시 TTL(60초) 안에는 옛 값이 보인다.
+ * 카드 CID 도 같다 — **발행 직후에는 캐시가 만료돼야 순위표에 사진이 뜬다** (S15P21A503-858).
+ *
+ * ## 카드 조인이 `DISTINCT ON` 서브쿼리인 이유 (S15P21A503-858)
+ *
+ * 🔴 **`nft_mints` 에 `userId` 유니크 제약이 없다.** 인덱스는 `[status, createdAt]` 하나뿐이라
+ * 한 사용자가 `MINTED` 행을 둘 가질 수 있다 — `NFT_ALREADY_MINTED` 가 막지만 **DB 가 보장하지
+ * 않는다.** 그냥 조인하면 **집계 행이 복제되어 정산 건수가 두 배가 된다.** `DISTINCT ON` 이
+ * 사용자당 한 줄을 보장한다.
+ *
+ * 🔴 상관 서브쿼리(`SELECT … WHERE m."userId" = b."userId"`)로 적으면 한 줄 짧지만 **그룹마다
+ * 한 번씩 돈다.** `userId` 인덱스가 없어 그때마다 스캔이다. 서브쿼리로 빼면 `nft_mints` 를
+ * **한 번만** 훑고 해시 조인한다 — 인덱스를 새로 만들 필요가 없어 **마이그레이션이 없다.**
+ *
+ * ⚠️ 여기서 읽는 NFT 칸은 **`imageCid` 하나뿐**이다. 랭킹이 NFT 도메인을 아는 범위를 그
+ * 한 칸으로 묶어 둔다.
  *
  * @param prisma 프리즈마 클라이언트
  * @param from 기간 시작 (포함)
@@ -101,17 +138,25 @@ export async function fetchAggregates(
            )::bigint                                                              AS "hitStaked",
            MAX(COALESCE(b."payoutAmount", 0))::bigint                             AS "bestPayout",
            MIN(e."settledAt")                                                     AS "firstSettledAt",
-           MAX(e."settledAt")                                                     AS "lastSettledAt"
+           MAX(e."settledAt")                                                     AS "lastSettledAt",
+           card."imageCid"                                                        AS "cardImageCid"
       FROM "bets" b
       JOIN "betting_events" e ON e."id" = b."eventId"
       JOIN "users" u ON u."id" = b."userId"
+      LEFT JOIN (
+        SELECT DISTINCT ON ("userId") "userId", "imageCid"
+          FROM "nft_mints"
+         WHERE "status" = ${MINTED_STATUS}
+           AND "imageCid" IS NOT NULL
+         ORDER BY "userId", "createdAt" DESC
+      ) card ON card."userId" = b."userId"
      WHERE b."status" = 'CONFIRMED'
        AND e."status" = 'SETTLED'
        AND e."winningOptionIndex" IS NOT NULL
-       AND u."role" <> ${EXCLUDED_ROLE}
        AND e."settledAt" >= ${from}
        AND e."settledAt" <  ${to}
-     GROUP BY b."userId", u."nickname", u."supportedTeam", u."createdAt"
+     GROUP BY b."userId", u."nickname", u."supportedTeam", u."createdAt",
+              card."imageCid"
   `;
 
   return rows;
@@ -136,8 +181,11 @@ export async function fetchAggregates(
  * `settledAt` 이 **동일**해서, 이것이 없으면 연속 길이가 실행마다 달라질 수 있다.
  *
  * ⚠️ 여기서는 역할을 거르지 않는다. `users` 를 조인하지 않는 질의라 거르려면 조인을 하나
- * 늘려야 하는데, 결과 맵은 **집계에 줄이 있는 사용자에게만** 붙으므로 관리자 항목은 어차피
- * 아무 데도 쓰이지 않는다. 걸러서 얻는 것이 없다.
+ * 늘려야 하는데, 결과 맵은 **집계에 줄이 있는 사용자에게만** 붙으므로 거를 이유가 없다.
+ *
+ * 🔴 이 자리에는 *"관리자 항목은 어차피 아무 데도 쓰이지 않는다"* 고 적혀 있었다. 집계가
+ * 관리자를 빼던 시절의 말이고, **지금은 관리자에게도 줄이 있어 그 항목이 실제로 쓰인다**
+ * (S15P21A503-910). 결론(거르지 않는다)은 그대로지만 근거가 달라졌다.
  *
  * @param prisma 프리즈마 클라이언트
  * @returns `userId` 문자열 → 연속·폼

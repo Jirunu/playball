@@ -15,6 +15,7 @@ import {
   isQuiescent,
   markReconciled,
 } from '../../balance/ledger';
+import { appendNotification } from '../../notifications/notification-log';
 import {
   ADMIN_TX_PORT,
   type AdminTxPort,
@@ -364,6 +365,23 @@ export class ChargeRecoveryService {
         if (count === 0) return;
 
         await clawbackSoft(tx, row.userId, row.id);
+
+        // 🔴 **`count === 0` 가드 안쪽이어야 한다** (S15P21A503-872). 위 `updateMany` 는
+        // 조건부라 이미 접힌 줄에는 0건이 돌아온다. 이 블록 밖으로 나가면 틱이 겹칠 때마다
+        // 줄이 늘어난다 — `appendNotification` 은 중복을 막지 않고 부르는 만큼 늘리며 DB 에도
+        // 막을 제약이 없다(`notification-log.ts` 의 경고).
+        //
+        // `markReason` 경로(상태를 바꾸지 않고 사유만 남기는 것)에는 붙이지 않는다. 그쪽은
+        // 아직 `PAID` 라 확정 실패가 아니고, 뒤늦게 채굴되면 그대로 `COMPLETED` 로 간다.
+        //
+        // 민팅 워커의 전송 실패(`charge-mint.worker.ts`)도 같은 종류를 남긴다. 사용자에게는
+        // 둘 다 *"충전이 안 됐다"* 로 같아 `CHARGE_FAILED` 하나로 묶었고, 구분이 필요하면
+        // 화면이 `targetId` 로 `point_transactions` 를 조인해 `failReason` 을 본다.
+        await appendNotification(tx, {
+          userId: row.userId,
+          type: 'CHARGE_FAILED',
+          targetId: row.id,
+        });
       })
       .catch((error: unknown) => {
         // 못 바꿔도 `PAID` 로 잔류할 뿐이다. 다음 틱이 같은 판정을 다시 내린다.

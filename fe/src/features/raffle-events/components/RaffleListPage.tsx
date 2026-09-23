@@ -3,7 +3,9 @@ import { Link } from 'react-router'
 
 import { toErrorView, type ErrorView } from '@/app/api/errorView'
 import { ROUTE_PATHS } from '@/app/routePaths'
+import { useAuth } from '@/features/auth'
 import { raffleEventsAdapter } from '@/features/raffle-events/adapters/raffleEventsAdapter'
+import { readSeenResults } from '@/features/raffle-events/lib/resultSeen'
 import type { RaffleEventsPage } from '@/features/raffle-events/model/types'
 
 import RaffleCard from './RaffleCard'
@@ -30,6 +32,18 @@ const GO_BET_BUTTON =
   'shrink-0 rounded-full bg-navy px-5 py-2.5 font-medium text-n-0 outline-none hover:bg-navy-l1 focus-visible:ring-3 focus-visible:ring-navy focus-visible:ring-offset-2 focus-visible:ring-offset-lime'
 
 export default function RaffleListPage() {
+  /*
+    이미 본 추첨 결과 (S15P21A503-866). **목록이 한 번 읽어 카드에 내려 준다** — 카드마다
+    읽으면 한 화면에 `localStorage` 접근이 20번 생긴다 (`now` 를 내려 주는 것과 같은 이유).
+
+    화면이 떠 있는 동안 바뀌지 않는다. 결과 페이지를 다녀오면 이 화면은 다시 마운트되고
+    그때 새로 읽는다 — 같은 탭에서 값이 바뀌는 경로가 그것뿐이다.
+
+    비로그인이면 빈 객체다. 개인 결과를 받지 못하니 적어 둔 것도 없다.
+  */
+  const { user } = useAuth()
+  const seenResults = readSeenResults(user?.userId ?? null)
+
   const [result, setResult] = useState<RaffleEventsPage | null>(null)
   const [error, setError] = useState<ErrorView | null>(null)
   const [retryCount, setRetryCount] = useState(0)
@@ -169,7 +183,7 @@ export default function RaffleListPage() {
             <ul className="space-y-3">
               {result.items.map((event) => (
                 <li key={event.id}>
-                  <RaffleCard event={event} now={now} />
+                  <RaffleCard event={event} now={now} seenResult={seenResults[event.id]} />
                 </li>
               ))}
             </ul>

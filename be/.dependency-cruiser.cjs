@@ -28,6 +28,17 @@ module.exports = {
             to: { path: '^src/(modules|indexer|relayer|clients)/' },
         },
         {
+            // `balance` 와 같은 처지다 — modules·indexer·relayer 가 전부 알림을 남긴다.
+            // 특히 충전 실패(S15P21A503-872)의 적재 지점이 modules/point-transactions 라,
+            // 이 함수가 modules/ 안에 있으면 no-cross-module-import 에 걸려 그 티켓이
+            // 시작부터 막힌다. 그래서 leaf 로 못 박는다.
+            name: 'notifications-must-stay-leaf',
+            comment: '알림 적재 모듈은 도메인 코드를 import 하지 않는다',
+            severity: 'error',
+            from: { path: '^src/notifications/' },
+            to: { path: '^src/(modules|indexer|relayer|clients)/' },
+        },
+        {
             name: 'ports-only-no-adapter-import',
             comment: '어댑터 구현체 직접 import 금지 — DI 토큰으로만 주입',
             severity: 'error',
