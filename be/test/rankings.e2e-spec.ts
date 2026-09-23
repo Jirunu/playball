@@ -20,7 +20,7 @@ import { hashPassword } from '../src/modules/auth/password';
  * |---|---|
  * | 비로그인 200 · 깨진 토큰 401 | 전역 가드는 목 밖이다 |
  * | 적중률이 `/users/{id}/claims` 와 같다 | 두 모듈이 **규칙을 복제**했다. 같은 DB 를 같은 식으로 세는지는 실 DB 라야 보인다 |
- * | 관리자가 표에서 빠진다 | 역할 필터가 raw SQL 안에 있다 |
+ * | 관리자도 표에 선다 | 역할 필터가 **raw SQL 안에 있었다.** 단위 스펙은 집계를 목으로 갈아 끼워 못 본다 |
  * | 연속 적중이 **전 기간**을 본다 | 집계 창이 서비스 안쪽이고, 시즌 밖 데이터가 있어야 갈린다 |
  * | `supportedTeam` 이 코드로 나온다 | DB 에 정식명이 저장된 줄이 있어야 갈린다 |
  *
@@ -100,7 +100,10 @@ const GAMMA = {
   hits: 3,
 };
 
-/** 🔴 전승이라 필터가 없으면 **반드시 1위로 보인다.** 그래서 탐지력이 있다. */
+/**
+ * 🔴 **전승이라 반드시 1위로 보인다.** 그래서 탐지력이 있다 — 역할 필터가 되살아나면
+ * 이 계정이 표에서 사라지는 것으로 바로 드러난다 (S15P21A503-910).
+ */
 const ADMIN = {
   loginId: 'e2e-rank-admin',
   nickname: 'e2e랭킹관리자',
@@ -459,17 +462,23 @@ describe('랭킹 조회 (e2e)', () => {
     });
 
     /**
-     * 🔴 **운영 계정이 공개 순위표에 서면 안 된다.** 이 씨앗의 관리자는 전승이라 필터가
-     * 없으면 반드시 1위로 보인다 — 빠졌다는 것이 눈에 띄게 만든 배치다.
+     * 🔴 **유저테스트 동안 관리자도 순위표에 선다** (S15P21A503-910).
+     *
+     * 원래는 반대를 단언하던 자리다 — *"운영 계정이 공개 순위표에 서면 안 된다"*. 그런데
+     * 유저테스트에서는 참여자 대부분이 팀 계정이라 그 규칙이 **순위표를 통째로 비웠다.**
+     * 하한을 1 로 내린 것([-855](https://ssafy.atlassian.net/browse/S15P21A503-855))과 같은 성격의 완화이고, **되돌릴 때 이 두 건도 함께
+     * 되돌린다.**
+     *
+     * 씨앗의 관리자는 전승이라 필터가 되살아나면 표에서 사라져 바로 드러난다.
      */
-    it('관리자는 순위표에 없다', () => {
-      expect(nicknames(page)).not.toContain(ADMIN.nickname);
+    it('관리자도 순위표에 선다', () => {
+      expect(nicknames(page)).toContain(ADMIN.nickname);
     });
 
-    it('관리자는 참여자 수에도 세지 않는다', () => {
-      // 알파·베타·감마 셋만 시즌 창에 줄이 있다 (베테랑은 지난해뿐).
-      expect(page.summary.rankedParticipants).toBe(3);
-      expect(page.summary.totalParticipants).toBe(3);
+    it('관리자도 참여자 수에 센다', () => {
+      // 알파·베타·감마·관리자 넷이 시즌 창에 줄이 있다 (베테랑은 지난해뿐).
+      expect(page.summary.rankedParticipants).toBe(4);
+      expect(page.summary.totalParticipants).toBe(4);
     });
 
     /**
@@ -604,8 +613,9 @@ describe('랭킹 조회 (e2e)', () => {
       expect(page.minSettledBets).toBe(1);
     });
 
-    it('관리자는 여기에도 없다', () => {
-      expect(nicknames(page)).not.toContain(ADMIN.nickname);
+    /** 개인 순위표와 같은 완화다 — 함께 되돌린다 (S15P21A503-910). */
+    it('관리자는 여기에도 선다', () => {
+      expect(nicknames(page)).toContain(ADMIN.nickname);
     });
 
     it('연속이 긴 쪽이 앞에 선다', () => {

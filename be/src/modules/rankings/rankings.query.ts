@@ -10,24 +10,32 @@
  * 그 파일의 주석이 *"목록이 커져 이것이 보이면 그때 집계를 따로 뗀다"* 고 예고한 자리다.
  */
 
-import type { NftMintStatus, UserRole } from '@app/shared';
+import type { NftMintStatus } from '@app/shared';
 
 import type { PrismaService } from '../../common/prisma/prisma.service';
 import type { FormResult, RankingAggregate } from './ranking-board';
 
-/**
- * 공개 순위표에서 빼는 역할.
- *
- * 🔴 **운영 계정이 공개 랭킹에 섞이면 안 된다.** 관리자는 결과를 확정하는 쪽이라 같은 표에
- * 세울 대상이 아니고, 무엇보다 시연·점검으로 넣은 베팅이 남의 등수를 한 칸씩 밀어낸다.
- *
- * `USER_ROLES[1]` 로 꺼내지 않는 것은 그 배열이 *"순서에 의미를 싣지 마라"* 고 못박아
- * 두었기 때문이다. 문자열을 적되 `UserRole` 로 묶어, 역할 이름이 바뀌면 컴파일이 깨지게 한다.
- *
- * ⚠️ 관리자 본인이 랭킹을 열면 `me` 가 `null` 이다 — 집계에 자기 줄이 없으므로. 공개 화면의
- * 정확함을 위해 감수한다.
- */
-const EXCLUDED_ROLE: UserRole = 'ADMIN';
+/*
+  🔴 **여기에 역할 필터가 있었다** (S15P21A503-910 에서 걷어냄).
+
+  ```ts
+  const EXCLUDED_ROLE: UserRole = 'ADMIN';   // import 에 UserRole 도 함께 필요하다
+  ```
+  ```sql
+  AND u."role" <> ${EXCLUDED_ROLE}           -- 아래 fetchAggregates 의 WHERE
+  ```
+
+  원래 근거는 *"운영 계정이 공개 랭킹에 섞이면 안 된다 — 관리자는 결과를 확정하는 쪽이고,
+  시연·점검으로 넣은 베팅이 남의 등수를 한 칸씩 밀어낸다"* 였다. **평시에는 그대로 옳다.**
+
+  ⚠️ 유저테스트 기간에는 참여자 대부분이 팀 계정이라, 같은 규칙이 **순위표를 통째로
+  비워 버렸다.** 실측으로 확인했다 — 확정 풀 260,000 중 집계에 잡힌 것이 50,000 뿐이었고,
+  1위였던 회원이 정산을 위해 관리자가 되자 그 자리에서 사라졌다.
+
+  🔴 **되돌릴 자리다.** 지운 코드는 grep 으로 찾을 수 없으므로 이 주석이 유일한 표식이다.
+  되돌릴 때는 위 두 조각과 `UserRole` import, 그리고 `rankings.e2e-spec.ts` 의 관리자
+  단언 3건을 **함께** 되돌린다 ([-855](https://ssafy.atlassian.net/browse/S15P21A503-855) 의 하한 복구와 같은 시점이 자연스럽다).
+*/
 
 /**
  * 순위표에 실을 카드 사진을 고를 발행 상태 (S15P21A503-858).
@@ -36,8 +44,8 @@ const EXCLUDED_ROLE: UserRole = 'ADMIN';
  * 이고 **IPFS 에 핀되지 않아 CID 자체가 없다.** 게다가 30분 안에 결정하지 않으면 폐기되는
  * 잠정 이미지라, 남의 화면에 실릴 물건이 아니다.
  *
- * `EXCLUDED_ROLE` 과 같은 방식으로 적는다 — 문자열을 쓰되 타입으로 묶어, 상태 이름이 바뀌면
- * 컴파일이 깨지게 한다.
+ * 문자열을 쓰되 `NftMintStatus` 로 묶는다 — 상태 이름이 바뀌면 컴파일이 깨지게 하려는 것이다.
+ * (걷어낸 `EXCLUDED_ROLE` 이 같은 방식이었다 — 위 주석 참고)
  */
 const MINTED_STATUS: NftMintStatus = 'MINTED';
 
@@ -145,7 +153,6 @@ export async function fetchAggregates(
      WHERE b."status" = 'CONFIRMED'
        AND e."status" = 'SETTLED'
        AND e."winningOptionIndex" IS NOT NULL
-       AND u."role" <> ${EXCLUDED_ROLE}
        AND e."settledAt" >= ${from}
        AND e."settledAt" <  ${to}
      GROUP BY b."userId", u."nickname", u."supportedTeam", u."createdAt",
@@ -174,8 +181,11 @@ export async function fetchAggregates(
  * `settledAt` 이 **동일**해서, 이것이 없으면 연속 길이가 실행마다 달라질 수 있다.
  *
  * ⚠️ 여기서는 역할을 거르지 않는다. `users` 를 조인하지 않는 질의라 거르려면 조인을 하나
- * 늘려야 하는데, 결과 맵은 **집계에 줄이 있는 사용자에게만** 붙으므로 관리자 항목은 어차피
- * 아무 데도 쓰이지 않는다. 걸러서 얻는 것이 없다.
+ * 늘려야 하는데, 결과 맵은 **집계에 줄이 있는 사용자에게만** 붙으므로 거를 이유가 없다.
+ *
+ * 🔴 이 자리에는 *"관리자 항목은 어차피 아무 데도 쓰이지 않는다"* 고 적혀 있었다. 집계가
+ * 관리자를 빼던 시절의 말이고, **지금은 관리자에게도 줄이 있어 그 항목이 실제로 쓰인다**
+ * (S15P21A503-910). 결론(거르지 않는다)은 그대로지만 근거가 달라졌다.
  *
  * @param prisma 프리즈마 클라이언트
  * @returns `userId` 문자열 → 연속·폼
