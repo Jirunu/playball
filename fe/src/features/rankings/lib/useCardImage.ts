@@ -23,10 +23,20 @@ import { nftImageUrl } from '@/features/nft-cards'
  * 공용 IPFS 게이트웨이는 우리 통제 밖이고 S15P21A503-704 가 `ipfs.io` 에서 **429 를 실측**
  * 했다. 100행이 전부 깨진 아이콘이 되면 폴백만 보이던 때보다 **나쁜 화면**이다.
  *
+ * ## 폭을 부르는 쪽이 정한다 (S15P21A503-912)
+ *
+ * 같은 카드가 헤더(32px) · 목록(48px) · 시상대(96~128px) · 상세(144px)에 서로 다른 크기로
+ * 그려진다. **가장 큰 자리에 맞춰 하나로 두면** 목록이 쓰지도 않을 화소를 받고, 가장 작은
+ * 자리에 맞추면 상세가 뭉갠다. 그래서 훅이 고르지 않고 **그리는 쪽이 준다.**
+ *
  * @param cardImageCid 발행 완료된 카드의 CID. `null` 이면 발행하지 않았다
+ * @param width 축소본 가로 픽셀. {@link CARD_IMAGE_WIDTH} 에서 고른다
  * @returns `src` 가 `null` 이면 폴백(닉네임 첫 글자)을 그린다
  */
-export function useCardImage(cardImageCid: string | null): {
+export function useCardImage(
+  cardImageCid: string | null,
+  width: number,
+): {
   src: string | null
   onError: () => void
 } {
@@ -34,7 +44,7 @@ export function useCardImage(cardImageCid: string | null): {
   const usable = cardImageCid !== null && cardImageCid !== failedCid
 
   return {
-    src: usable ? nftImageUrl(cardImageCid) : null,
+    src: usable ? nftImageUrl(cardImageCid, width) : null,
     onError: () => setFailedCid(cardImageCid),
   }
 }
