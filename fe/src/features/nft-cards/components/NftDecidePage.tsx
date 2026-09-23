@@ -22,8 +22,8 @@ import {
 } from '@/features/wallet'
 import { nftMintsAdapter } from '@/features/nft-cards/adapters/nftMintsAdapter'
 import { toSubmitSignatureRequest } from '@/features/nft-cards/api/nftMintsApi'
+import { useAutoProfileImage } from '@/features/nft-cards/hooks/useAutoProfileImage'
 import { useMintStatus } from '@/features/nft-cards/hooks/useMintStatus'
-import { useProfileImage } from '@/features/nft-cards/hooks/useProfileImage'
 import { formatRemaining, remainingMs } from '@/features/nft-cards/lib/decideCountdown'
 import type { MintCardSigningDocument, NftMint } from '@/features/nft-cards/model/types'
 
@@ -108,12 +108,21 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
 
   /*
     발행이 끝난 카드의 CID. **`mint()` 응답에서 받아 들고 있는다** — 프로필 사진으로
-    쓸지 묻는 데 필요하고, 그 값이 손에 있어 추가 조회가 없다 (S15P21A503-830).
+    거는 데 필요하고, 그 값이 손에 있어 추가 조회가 없다 (S15P21A503-830).
 
     `null` 이면 아직 발행하지 않았거나 이 화면에서 발행한 것이 아니다. 새로고침하면
-    사라지는데, 그래도 되는 것은 **`/card` 에서 언제든 켤 수 있기 때문**이다.
+    사라지는데, 그래도 되는 것은 **`/card` 가 같은 훅으로 보정하기 때문**이다.
   */
   const [mintedCid, setMintedCid] = useState<string | null>(null)
+
+  /*
+    발행에 성공하면 곧바로 프로필 사진으로 건다 (S15P21A503-906). 묻지 않는 이유와
+    실패를 삼키는 이유는 훅 머리말에 있다.
+
+    🔴 **서명 흐름을 막지 않는다.** 훅이 제 effect 에서 돌고 `handleMint` 는 곧장
+    `runSigning` 으로 넘어간다 — 등록을 기다리면 그만큼 지갑 팝업이 늦게 뜬다.
+  */
+  useAutoProfileImage(userId, mintedCid)
 
   const [flow, setFlow] = useState<MintFlow>({ kind: 'idle' })
   // 버튼 disabled 만으로는 부족하다 — React state 갱신 전에 두 번째 클릭이 들어오면
@@ -294,15 +303,7 @@ function DecideContent({ boundAddress }: { boundAddress: string }) {
       </div>
 
       {mint.status === 'MINTING' ? (
-        <>
-          <MintingPanel />
-          {/*
-            방금 이 화면에서 발행한 사람에게만 묻는다. 새로고침 뒤 들어온 사람에게는
-            `mintedCid` 가 없어 나오지 않는데, **그래도 되는 것은 `/card` 에 같은 토글이
-            있기 때문**이다 (S15P21A503-830).
-          */}
-          {mintedCid === null ? null : <ProfileImageAsk cid={mintedCid} />}
-        </>
+        <MintingPanel />
       ) : (
         <DecidePanel
           boundAddress={boundAddress}
@@ -347,51 +348,37 @@ function MintingPanel() {
 }
 
 /**
- * 발행 직후 한 번 묻기 (S15P21A503-830).
+ * 발행 버튼 아래 고지 (S15P21A503-906).
  *
- * **발행 흐름의 끝이라 사용자가 결과를 막 본 시점**이다. 여기서 놓치면 다시 물을 자리가
- * 없는데, `/card` 의 토글이 그 뒤를 받는다.
+ * **누르기 전에 알아야 하는 것이라 버튼 바로 아래다.** `-830` 이 발행 뒤에 물어보던 것을
+ * 없애면서 이 자리가 그 몫을 대신 받는다 — 자동으로 걸리고 끌 수 없으므로, 말할 기회는
+ * 누르기 전뿐이다.
  *
- * 🔴 **실패해도 발행은 끝난 상태다.** 문구가 발행이 되돌아간 것처럼 읽히지 않게 한다 —
- * 여기서 잘못 쓰면 사용자는 1,000 M 을 날린 줄 안다.
+ * 🔴 **라임을 쓰지 않는다.** 바로 위 발행 버튼이 이미 라임이고, 한 면에 신호가 둘이면
+ * 둘 다 신호가 아니게 된다 (design-system §6). 헤더의 `NftCardNudge` 가 같은 근거로
+ * 잉크 면 위에서 흰 말풍선을 쓰는데, 여기는 흰 면이라 반대로 잉크 말풍선이 된다.
+ *
+ * ⚠️ **문구는 `aria-hidden` 이 아니다.** 꼬리 조각만 감춘다 — 장식이 아니라 내용이다.
+ *
+ * ⚠️ 랭킹 노출은 **프로필 설정과 무관하게** 일어난다. 랭킹 질의가 `users.profileImageCid`
+ * 가 아니라 `nft_mints.imageCid` 를 읽기 때문이다 (S15P21A503-858). 그래서 *"등록되고,
+ * 랭킹에도 보여요"* 를 한 문장에 함께 적는다 — 둘은 사실 같은 스위치가 아니다.
  */
-function ProfileImageAsk({ cid }: { cid: string }) {
-  const userId = useCurrentUserId()
-  const { cid: current, save, saving, error } = useProfileImage(userId)
-  const [dismissed, setDismissed] = useState(false)
-
-  // 이미 이 카드를 쓰고 있거나(재진입), 조회 전이거나, 사용자가 넘겼으면 묻지 않는다.
-  if (dismissed || current === undefined || current === cid) return null
-
+function MintNotice() {
   return (
-    <div className={CARD}>
-      <p className="text-body font-medium">이 사진을 프로필 사진으로 쓸까요?</p>
-      {error === null ? (
-        <p className="mt-2 text-body-sm text-n-400">나중에 카드 화면에서도 바꿀 수 있어요.</p>
-      ) : (
-        <p className="mt-2 text-body-sm break-words text-failed" role="alert">
-          {/* 🔴 "카드는 발행됐어요" 를 반드시 함께 말한다. */}
-          프로필 사진만 설정하지 못했어요. 카드는 발행됐어요.
-        </p>
-      )}
-      <div className="mt-3 flex flex-wrap gap-3">
-        <button
-          className={ACCENT_BUTTON}
-          disabled={saving}
-          onClick={() => void save(cid)}
-          type="button"
-        >
-          {saving ? '설정하는 중이에요…' : '네, 쓸게요'}
-        </button>
-        <button
-          className={OUTLINE_BUTTON}
-          disabled={saving}
-          onClick={() => setDismissed(true)}
-          type="button"
-        >
-          나중에
-        </button>
-      </div>
+    <div className="flex flex-col items-start">
+      {/*
+        꼬리. 위를 향한다 — 말풍선이 버튼 **아래**에 붙기 때문이다. 왼쪽에서 24px 은
+        발행 버튼 가운데 언저리다. `NftCardNudge` 와 같은 이유로 회전한 정사각형이 아니라
+        테두리로 만든 삼각형을 쓴다.
+      */}
+      <span
+        aria-hidden="true"
+        className="ml-6 size-0 -mb-px border-x-7 border-b-6 border-x-transparent border-b-navy"
+      />
+      <p className="rounded-lg bg-navy px-4 py-3 text-body-sm font-medium break-keep text-n-0">
+        NFT 사진을 발행하면 내 프로필 사진으로 등록되고, 랭킹에도 보여요. 해제는 불가능해요!
+      </p>
     </div>
   )
 }
@@ -552,6 +539,8 @@ function DecidePanel({
           </button>
         </div>
       )}
+
+      {locked ? null : <MintNotice />}
     </div>
   )
 }

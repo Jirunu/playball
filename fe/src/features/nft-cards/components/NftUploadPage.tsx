@@ -302,7 +302,7 @@ function UploadForm({ userId, previousStatus, onUploaded }: UploadFormProps) {
    *
    * 🔴 **`undefined` 와 `null` 을 뭉개지 않는다.** `undefined` 는 *"아직 모른다"*(조회 전 ·
    * 조회 실패)이고 `null` 은 *"고르지 않았다"* 는 확정이다. 뭉개면 조회가 끝나기 전에 폼이
-   * 잠겼다 풀렸다 한다. `useProfileImage` 가 같은 이유로 같은 구분을 쓴다.
+   * 잠겼다 풀렸다 한다.
    */
   const [supportedTeam, setSupportedTeam] = useState<string | null | undefined>(undefined)
 
