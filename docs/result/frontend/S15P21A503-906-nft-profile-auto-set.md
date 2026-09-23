@@ -34,6 +34,7 @@ fe/src/features/nft-cards/
    ├─ NftDecidePage.tsx        ProfileImageAsk ✗ · MintNotice ✚ · 훅 호출 ✚
    ├─ MyNftCardPage.tsx        ProfileImageRow ✗ · 훅 호출 ✚
    └─ NftUploadPage.tsx        주석에서 낡은 이름 1곳 제거
+fe/src/app/components/AppHeader.tsx   권유 말풍선 문구 ✎ (§2-6)
 fe/src/features/auth/api/authApi.ts   주석에서 낡은 이름 1곳 갱신
 ```
 
@@ -124,6 +125,20 @@ FE 가 임의로 정한 것이 아니다.
 | `fe/src/features/auth/api/authApi.ts:276` | 이름만 `useAutoProfileImage` 로 갱신. **`setProfileImage` 함수 자체는 그대로 둔다** — `null` 경로가 살아 있어야 하고 지울 이유도 없다 |
 | `fe/src/features/nft-cards/components/NftUploadPage.tsx:305` | *"`useProfileImage` 가 같은 이유로 같은 구분을 쓴다"* 문장 삭제. 새 훅은 `undefined`/`null` 구분을 쓰지 않아 **더 이상 참이 아니다** |
 
+### 2-6. `AppHeader.tsx` — 권유 말풍선 (계획서에서 늘어난 범위)
+
+카드가 없는 사람에게만 뜨는 헤더 말풍선이 이렇게 적혀 있었다.
+
+> 나만의 NFT 카드를 만들고, **프로필 사진으로 등록해요!**
+
+자동 등록 뒤에는 *"등록해요"* 가 **사용자가 따로 하는 행동처럼** 읽힌다. 결과는 여전히 참이지만 어감이 어긋난다.
+
+> 나만의 NFT 카드를 만들면 **프로필 사진이 돼요!**
+
+계획서 §5 는 이것을 *"하지 않을 것"* 으로 뒀는데, **사용자 확인을 받아 범위에 넣었다** (2026-09-23). 한 줄이고 같은 맥락이라 별도 티켓을 만들 거리가 아니었다. 계획서도 그에 맞게 고쳤다.
+
+`HeaderAvatar` 머리말이 **옛 문구를 인용하고 있어** 함께 갱신하고, 빈 동그라미의 뜻이 달라진 것을 적었다 — 이제 `cid` 가 `null` 인 것은 *"안 걸기로 했다"* 가 아니라 **아직 발행하지 않았다**는 뜻이다.
+
 ---
 
 ## 3. 검증 결과
@@ -148,6 +163,7 @@ pnpm --filter fe lint        → 통과 (oxlint, 지적 없음)
 | 꼬리 위치 | ✅ x=40 — 발행 버튼(16~197) 안쪽을 가리킨다 |
 | 버튼과의 간격 | ✅ 버튼 아래 29px |
 | 375px | ✅ 가로 스크롤 없음(`scrollWidth === 375`), 말풍선 343px · 3줄 |
+| 헤더 권유 말풍선 (§2-6) | ✅ 1440px 에서 432~718px 를 차지해 오른쪽 묶음(900px~)과 겹치지 않는다. 가로 스크롤 없음 |
 | 콘솔 오류 | ✅ 새로 생긴 것 없음 |
 
 ### 3-3. ⚠️ 끝까지 못 본 것
