@@ -337,6 +337,11 @@ export function useBetSubmission({
     selected,
     // 선택을 바꾸는 것도 "값을 고친 것" 이다. 지난 실패 문구를 함께 지운다.
     setSelected: (optionIndex: number) => {
+      /*
+        금액 칸이 잠긴 동안은 선택도 바꾸지 않는다 (S15P21A503-911). 화면이 `onSelect` 를 빼는
+        것에만 기대지 않는다 — 접수를 마친 뒤 선택이 바뀌면 확인 패널이 건 적 없는 팀을 말한다.
+      */
+      if (!canEditAmount) return
       setSelected(optionIndex)
       clearRetryableFailure()
     },
