@@ -169,8 +169,9 @@ export class UsersController {
       '`pointBalance` 는 `availableForBet` 과 같은 값이다. `GET /users/{userId}` 와의 호환을 위해 ' +
       '두 이름을 함께 준다.\n\n' +
       '🔴 **한도가 셋이고 풀리는 시점이 다르다.** `softLimit`·`softPendingLimit` 은 민팅이 ' +
-      '확정되면 풀리지만 `dailyChargeLimit` 은 **자정(KST)까지 유지된다.** 기본값이 같아서 ' +
-      '헷갈리기 쉽다 — 화면이 *"언제 다시 되나"* 를 말하려면 `dailyChargeResetAt` 을 쓴다.\n\n' +
+      '확정되면 풀리지만 `dailyChargeLimit` 은 **자정(KST)까지 유지된다** — 화면이 *"언제 ' +
+      '다시 되나"* 를 말하려면 `dailyChargeResetAt` 을 쓴다. 일일 한도의 기본값은 1조로 ' +
+      '**사실상 무제한**이다(S15P21A503-908).\n\n' +
       '**금액은 전부 문자열, 건수 둘만 숫자, 시각은 ISO 8601 이다.**',
   })
   @ApiEnvelope(MyBalanceResponseDto, {

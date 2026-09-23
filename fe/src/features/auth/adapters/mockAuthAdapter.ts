@@ -201,7 +201,14 @@ function toWireProfile(user: MockUser): unknown {
   }
 }
 
-/** 백엔드의 `DAILY_CHARGE_MAX_PER_USER` 기본값과 같은 값. */
+/**
+ * 목업의 일일 충전 한도.
+ *
+ * ⚠️ **백엔드 기본값(1조 — 사실상 무제한, S15P21A503-908)과 일부러 다르다.** 기본값을
+ * 따라가면 한도 갈래 화면(부분 잔여 안내 · 소진 박스)에 목업으로 닿을 수 없다 — 아래
+ * 씨앗들(`dailyCharged` 0 · 60000 · 100000)이 그 세 갈래를 하나씩 보여주는 용도라 옛
+ * 한도를 유지한다.
+ */
 const MOCK_DAILY_CHARGE_LIMIT = '100000'
 
 /**

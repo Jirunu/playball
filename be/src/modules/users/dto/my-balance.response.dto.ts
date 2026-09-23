@@ -125,10 +125,11 @@ export class MyBalanceResponseDto {
   @ApiProperty({
     description:
       '하루(KST 달력일)에 충전할 수 있는 총액 상한(`DAILY_CHARGE_MAX_PER_USER`).\n\n' +
+      '기본값이 1조라 **사실상 무제한**이다 — 일일 한도를 쓰지 않기로 한 결정이고 ' +
+      '(S15P21A503-908), 화면은 이 값이 커도 동작이 달라지지 않아야 한다.\n\n' +
       '🔴 **`softLimit` 과 세는 대상이 다르다.** 저쪽은 *지금 미확정인 Soft* 라 민팅이 ' +
-      '확정되면 풀리지만, 이쪽은 **확정돼도 자정까지 줄지 않는다.** 기본값이 같아서 ' +
-      '헷갈리기 쉬운 지점이다.',
-    example: '100000',
+      '확정되면 풀리지만, 이쪽은 **확정돼도 자정까지 줄지 않는다.**',
+    example: '1000000000000',
   })
   dailyChargeLimit!: string;
 
@@ -147,7 +148,7 @@ export class MyBalanceResponseDto {
       '탭에서 충전이 들어오면 이 값은 낡는다. 그래도 화면이 먼저 막아야 하는 이유는, ' +
       '서버가 거절하는 시점에는 **결제가 이미 승인된 뒤**라 환불이 필요한 실패가 되기 ' +
       '때문이다.',
-    example: '70000',
+    example: '999999970000',
   })
   dailyChargeRemaining!: string;
 
