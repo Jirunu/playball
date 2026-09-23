@@ -770,7 +770,8 @@ function InlineBetForm({
     (S15P21A503-909). `alreadyPlaced` 가 참이면 `existingBet` 은 비어 있지 않다.
 
     이번 세션에서 **방금 건** 경우는 여기 걸리지 않는다 — `alreadyPlaced` 는 진입 시 조회한
-    값이라 접수 영수증은 아래 폼에서 그대로 뜬다.
+    값이라 접수 영수증은 아래 폼에서 그대로 뜨고, 선택지는 `canEditAmount` 로 잠긴다
+    (S15P21A503-911).
   */
   if (alreadyPlaced) {
     const myOptionIndex = existingBet?.optionIndex ?? null
@@ -852,10 +853,20 @@ function InlineBetForm({
         void handleSubmit(formEvent)
       }}
     >
+      {/*
+        금액 칸이 잠기면 선택지도 잠근다 (S15P21A503-911). 전에는 `onSelect` 를 늘 넘겨서 **접수를
+        마친 뒤에도 다른 팀을 누를 수 있었다** — 요청은 안 나가지만 "베팅 내용 확인" 이 건 적 없는
+        팀을 말했다. 조건은 훅의 `canEditAmount` 하나다(접수 완료·진행 중·터미널 실패).
+
+        잠긴 동안 고른 칸은 `myOptionIndex` 로 넘겨 채운 채 둔다 — 진입 시 이미 건 경기와 같은
+        모양이다. 진행 중·터미널 실패에서는 아직 "건" 칸이 아니지만, 채움은 고른 칸일 때와 같아
+        보이는 것이 달라지지 않는다.
+      */}
       <OptionsCard
         event={event}
         fetchedAt={fetchedAt}
-        onSelect={selectAndSync}
+        myOptionIndex={canEditAmount ? null : selected}
+        onSelect={canEditAmount ? selectAndSync : undefined}
         selected={selected}
       />
 
