@@ -22,6 +22,10 @@
  * 실패는 `REFUND_REQUIRED:`(사람이 환불)로 남기 때문이다. 일일 한도가 사실상 무제한이
  * 된 지금(S15P21A503-908)은 이 값 자체가 **1회 충전 상한이라는 제품 결정**이다.
  *
+ * `100000` → `1000000` 상향은 S15P21A503-914 다. Soft 총액 상한
+ * (`SOFT_BALANCE_MAX_PER_USER`)을 100만으로 올리면서 **같이** 올렸다 — 아래 `MAX` 주석의
+ * 이유로 둘은 붙어 다녀야 한다.
+ *
  * ## 문자열인 이유
  *
  * 금액은 API 경계에서 문자열이다(`api_convention.md` §5 — `BIGINT` 를 JSON number 로
@@ -37,5 +41,10 @@ export const CHARGE_AMOUNT_MIN = '1000';
  * 🔴 **`DAILY_CHARGE_MAX_PER_USER` 를 다시 조이는 날에는 이 값을 함께 본다.** 일일
  * 한도가 이 값보다 작아지면 통과한 금액이 누적 한도에서 떨어져 환불이 필요한 실패가
  * 된다 (머리말 「값의 근거」).
+ *
+ * 🔴 **`SOFT_BALANCE_MAX_PER_USER` 와 같은 값으로 유지한다** (S15P21A503-914). 두 값이
+ * 같아야 단일 충전으로 Soft 총액 상한에 정확히 닿는다. 이 값이 더 작으면 Soft 총액 상한은
+ * `이 값 × SOFT_PENDING_MAX_COUNT` 에 막혀 **도달할 수 없고**, `SOFT_LIMIT_EXCEEDED` 대신
+ * `SOFT_PENDING_LIMIT_EXCEEDED` 만 나온다 — 한도 하나가 조용히 죽는다.
  */
-export const CHARGE_AMOUNT_MAX = '100000';
+export const CHARGE_AMOUNT_MAX = '1000000';

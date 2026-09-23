@@ -35,7 +35,7 @@ import { ChargeMintWorker } from '../src/modules/point-transactions/charge-mint.
  * pnpm --filter be exec prisma migrate deploy
  * ```
  *
- * 한도값은 `.env.test` 가 `SOFT_BALANCE_MAX_PER_USER=100000` ·
+ * 한도값은 `.env.test` 가 `SOFT_BALANCE_MAX_PER_USER=1000000` ·
  * `SOFT_PENDING_MAX_COUNT=5` 로 고정한다. 로컬 `be/.env` 를 다르게 둔 사람만 실패하는
  * 일을 막기 위해 명시적으로 적어 둔 값이다.
  */
@@ -50,7 +50,7 @@ const MEMBER = {
 };
 
 /** `.env.test` 가 고정한 한도. 이 파일의 여러 케이스가 이 값에 기댄다. */
-const SOFT_MAX = 100_000n;
+const SOFT_MAX = 1_000_000n;
 const PENDING_MAX = 5;
 /**
  * 일일 충전 한도 (S15P21A503-648 · 649).
@@ -260,7 +260,7 @@ describe('충전 선지급 (e2e)', () => {
     /**
      * ⚠️ **S15P21A503-660 이후 한 건으로는 이 한도를 넘길 수 없다.**
      *
-     * 건당 상한(`CHARGE_AMOUNT_MAX`)이 Soft 총액 상한과 같은 `100,000` 이라,
+     * 건당 상한(`CHARGE_AMOUNT_MAX`)이 Soft 총액 상한과 같은 `1,000,000` 이라,
      * `SOFT_MAX + 1` 짜리 요청은 여기 오기 전에 **400 으로 끊긴다.** 그래서 **누적**으로
      * 넘긴다 — 상한만큼 한 번, 그 위에 조금 더.
      *

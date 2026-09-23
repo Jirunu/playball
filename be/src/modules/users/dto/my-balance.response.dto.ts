@@ -102,7 +102,7 @@ export class MyBalanceResponseDto {
       '이 사용자의 Soft 총액 상한(`SOFT_BALANCE_MAX_PER_USER`). ' +
       '`softBalance + 충전액` 이 이 값을 넘으면 **결제는 승인됐어도 포인트가 지급되지 않는다.** ' +
       '화면이 충전 전에 막는 근거로 쓴다.',
-    example: '100000',
+    example: '1000000',
   })
   softLimit!: string;
 

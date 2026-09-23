@@ -388,8 +388,17 @@ export const envSchema = z
      * **기본값을 둔다.** 틀려도 조용한 오작동이 아니라 명시적 거절(`FAILED` +
      * `REFUND_REQUIRED:` 사유)로 드러난다. `CHARGE_REMINT_AFTER_MINUTES` 가 기본값을
      * 두지 않은 이유는 그쪽이 이중 지급으로 이어지기 때문이고, 이 값은 그렇지 않다.
+     *
+     * 🔴 **`CHARGE_AMOUNT_MAX`(공유 상수)와 같은 값으로 유지한다** (S15P21A503-914 에서
+     * 둘을 `100,000` → `1,000,000` 으로 함께 올렸다). 이 값만 키우면 건당 상한과 미확정
+     * 건수 상한(`SOFT_PENDING_MAX_COUNT`)의 곱에 먼저 걸려 **여기 도달할 수 없고**,
+     * `SOFT_LIMIT_EXCEEDED` 대신 `SOFT_PENDING_LIMIT_EXCEEDED` 만 나온다 — 한도가 죽는다.
      */
-    SOFT_BALANCE_MAX_PER_USER: z.coerce.number().int().min(1).default(100_000),
+    SOFT_BALANCE_MAX_PER_USER: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .default(1_000_000),
     /**
      * 사용자 한 명의 미확정(`PAID`) 충전 건수 상한 (S15P21A503-356, 정책 §5-3).
      *
