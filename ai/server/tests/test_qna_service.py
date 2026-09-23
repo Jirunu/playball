@@ -467,3 +467,21 @@ def test_answer_question_returns_collision_message_instead_of_merging(
     assert "SSG 타자" in response.answer
     assert "SSG 투수" in response.answer
     assert response.answer != _INSUFFICIENT_RESPONSE
+
+
+def test_web_search_evidence_scopes_query_to_kbo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """네이버 뉴스 검색은 "KBO"를 붙여서 야구와 무관한 동명이인 뉴스(e스포츠 등)가
+    섞이지 않게 범위를 좁혀야 한다."""
+    from kbo_ai_server.services.naver_news_service import NewsItem
+
+    captured: dict = {}
+
+    def _fake_search_news(query: str, display: int) -> list[NewsItem]:
+        captured["query"] = query
+        return [NewsItem(title="제목", description="설명", link="https://example.com", pub_date="")]
+
+    monkeypatch.setattr(qna_service, "search_news", _fake_search_news)
+
+    qna_service._web_search_evidence("김민준 잘해?")
+
+    assert captured["query"] == "KBO 김민준 잘해?"
