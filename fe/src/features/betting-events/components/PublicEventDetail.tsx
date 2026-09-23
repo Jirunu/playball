@@ -19,8 +19,8 @@ import PayoutQuoteLine from '@/features/bets/components/PayoutQuoteLine'
 import { useBetSubmission } from '@/features/bets/hooks/useBetSubmission'
 import { usePayoutQuote } from '@/features/bets/hooks/usePayoutQuote'
 import { formatPoint, resolveBetGate } from '@/features/bets/lib/betAmount'
-import { findMyBetStatus } from '@/features/bets/lib/findMyBetStatus'
-import type { BetStatus } from '@/features/bets/model/types'
+import { findMyBet, isPlacedBet } from '@/features/bets/lib/findMyBet'
+import type { MyBet } from '@/features/bets/model/types'
 import { publicBettingEventsAdapter } from '@/features/betting-events/adapters/publicBettingEventsAdapter'
 import { useEventPolling } from '@/features/betting-events/hooks/useEventPolling'
 import { eventDisplayKey } from '@/features/betting-events/lib/eventChanged'
@@ -367,12 +367,15 @@ function OptionsCard({
   fetchedAt,
   selected,
   onSelect,
+  myOptionIndex,
   showAiLink = true,
 }: {
   event: BettingEventDetail
   fetchedAt: Date
   selected?: number | null
   onSelect?: (optionIndex: number) => void
+  /** 내가 이미 건 선택지 (S15P21A503-909). 표시 전용 카드에서 그 칸을 채운다. */
+  myOptionIndex?: number | null
   /** 길잡이 카드를 이 카드 아래에 그릴지. 마감일 때는 위쪽이 그리므로 꺼 준다 (S15P21A503-742). */
   showAiLink?: boolean
 }) {
@@ -398,6 +401,7 @@ function OptionsCard({
           winningOptionIndex={event.winningOptionIndex}
           selectedOptionIndex={selected}
           onSelect={onSelect}
+          myOptionIndex={myOptionIndex}
         />
       </div>
       {showAiLink && <AiInfoLinkSlot event={event} />}
@@ -419,6 +423,71 @@ function AiInfoLinkSlot({ event }: { event: BettingEventDetail }) {
 }
 
 /**
+ * 내가 건 팀을 글자로 말하는 한 줄 (S15P21A503-909).
+ *
+ * 선택지 카드는 내가 건 칸을 구단색으로 채우지만 **그건 색이다** — 색만으로 전달하지 않는다
+ * (`fe/docs/conventions/coding.md`). 카드에 뱃지를 붙이는 대신 이미 있는 안내 상자에 적는다.
+ * 안내가 카드보다 먼저 읽히므로 카드 안에 화면 낭독기용 글자를 또 두지 않는다.
+ *
+ * 팀 이름은 결과 줄과 같은 `teamNameOf` 로 만든다. 모르는 번호면 아무것도 그리지 않는다.
+ */
+function MyBetLine({
+  event,
+  optionIndex,
+}: {
+  event: BettingEventDetail
+  optionIndex: number | null
+}) {
+  const option = event.options.find((candidate) => candidate.optionIndex === optionIndex)
+  if (option === undefined) return null
+
+  return (
+    <p className="mt-1 break-words text-body-sm font-medium">
+      {teamNameOf(option.label)}에 베팅했어요.
+    </p>
+  )
+}
+
+/**
+ * 마감·정산된 경기에서 내가 건 선택지 (S15P21A503-909).
+ *
+ * 베팅 중인 경기는 `AuthedBetting` 이 진입 조회로 이미 알고 있다. 마감된 경기는 그 길을 타지
+ * 않아서 여기서 따로 묻는다.
+ *
+ * - `userId` 가 `null` 이면 **요청을 보내지 않는다** — 공개 화면이라 비로그인 방문자가 온다.
+ * - 답을 기다리는 동안과 실패·못 찾음은 `null` 이다. 카드는 지금처럼 그려지고, 답이 오면 그
+ *   칸만 채워진다. 이 조회 때문에 마감 화면을 늦추지 않는다.
+ * - 거절된 베팅은 건 것으로 치지 않는다 — 판정은 베팅 폼과 같은 `isPlacedBet` 이다.
+ *
+ * 답에 누구의 어느 경기였는지를 함께 적어 둔다. 로그아웃하거나 다른 경기로 옮겨 가면 새 답이
+ * 오기 전까지 **이전 값을 그리지 않는다.**
+ */
+function useMyPlacedOption(userId: string | null, eventId: string): number | null {
+  const [found, setFound] = useState<{
+    userId: string
+    eventId: string
+    optionIndex: number | null
+  } | null>(null)
+
+  useEffect(() => {
+    if (userId === null) return
+    const controller = new AbortController()
+    void findMyBet(userId, eventId, controller.signal).then((bet) => {
+      if (controller.signal.aborted) return
+      setFound({
+        userId,
+        eventId,
+        optionIndex: bet !== null && isPlacedBet(bet.betStatus) ? bet.optionIndex : null,
+      })
+    })
+    return () => controller.abort()
+  }, [userId, eventId])
+
+  if (found === null || found.userId !== userId || found.eventId !== eventId) return null
+  return found.optionIndex
+}
+
+/**
  * 선택지·배당과 베팅을 함께 그리는 칸.
  *
  * **걸 수 있는지와 막힌 이유를 여기서 정하지 않는다** — 베팅 화면이 쓰는 `resolveBetGate` 를
@@ -433,6 +502,11 @@ function AiInfoLinkSlot({ event }: { event: BettingEventDetail }) {
 function BettingSection({ event, fetchedAt }: { event: BettingEventDetail; fetchedAt: Date }) {
   const { status, user } = useAuth()
   const gate = resolveBetGate(event, fetchedAt.getTime())
+  // 마감 가지에서만 묻는다. 베팅 중인 경기는 `AuthedBetting` 이 진입 조회로 이미 안다.
+  const myOptionIndex = useMyPlacedOption(
+    gate.kind === 'BLOCKED' && user !== null ? user.userId : null,
+    event.id,
+  )
 
   if (gate.kind === 'BLOCKED') {
     return (
@@ -448,9 +522,10 @@ function BettingSection({ event, fetchedAt }: { event: BettingEventDetail; fetch
 
           바깥 컨테이너가 이미 aria-live 라 여기에 live region 을 겹치지 않는다.
         */}
-        <p className="rounded-md border border-navy bg-n-50 p-4 text-body-sm font-medium">
-          {gate.reason}
-        </p>
+        <div className="rounded-md border border-navy bg-n-50 p-4 text-body-sm font-medium">
+          <p>{gate.reason}</p>
+          <MyBetLine event={event} optionIndex={myOptionIndex} />
+        </div>
         {/*
           `실시간 중계 보기` 길잡이를 안내 바로 아래에 둔다 (S15P21A503-742). 걸 수 없는 경기에서
           다음 할 일은 중계를 보는 것이라, 못 거는 카드를 끝까지 지나친 뒤에 나오면 늦다.
@@ -460,7 +535,12 @@ function BettingSection({ event, fetchedAt }: { event: BettingEventDetail; fetch
         */}
         <AiInfoLinkSlot event={event} />
         <div className="mt-4">
-          <OptionsCard event={event} fetchedAt={fetchedAt} showAiLink={false} />
+          <OptionsCard
+            event={event}
+            fetchedAt={fetchedAt}
+            myOptionIndex={myOptionIndex}
+            showAiLink={false}
+          />
         </div>
       </>
     )
@@ -517,7 +597,7 @@ function AuthedBetting({
   const userId = useCurrentUserId()
   const [entry, setEntry] = useState<
     | { kind: 'loading' }
-    | { kind: 'ready'; balance: string; existingBetStatus: BetStatus | null }
+    | { kind: 'ready'; balance: string; existingBet: MyBet | null }
     | { kind: 'failed' }
   >({
     kind: 'loading',
@@ -532,15 +612,15 @@ function AuthedBetting({
         이미 참여한 경기인지 여기서 함께 묻는다 (S15P21A503-647). 베팅 화면과 같은 이유로
         폼이 열리기 전에 답이 와 있어야 한다.
 
-        🔴 **이 조회는 거부하지 않는다.** `findMyBetStatus` 가 실패를 삼키고 `null` 을 준다 —
+        🔴 **이 조회는 거부하지 않는다.** `findMyBet` 이 실패를 삼키고 `null` 을 준다 —
         여기서 거부하면 목록 조회 한 번 실패에 **베팅 자체가 막힌다**("불러오지 못해 지금은
         베팅할 수 없습니다"). 못 찾으면 못 찾은 대로 두고 막지 않는다.
       */
-      findMyBetStatus(userId, event.id, controller.signal),
+      findMyBet(userId, event.id, controller.signal),
     ]).then(
-      ([profile, existingBetStatus]) => {
+      ([profile, existingBet]) => {
         if (!controller.signal.aborted) {
-          setEntry({ kind: 'ready', balance: profile.pointBalance, existingBetStatus })
+          setEntry({ kind: 'ready', balance: profile.pointBalance, existingBet })
         }
       },
       () => {
@@ -567,7 +647,7 @@ function AuthedBetting({
     <InlineBetForm
       boundAddress={boundAddress}
       event={event}
-      existingBetStatus={entry.existingBetStatus}
+      existingBet={entry.existingBet}
       fetchedAt={fetchedAt}
       pointBalance={entry.balance}
     />
@@ -586,13 +666,13 @@ function AuthedBetting({
 function InlineBetForm({
   boundAddress,
   event,
-  existingBetStatus,
+  existingBet,
   fetchedAt,
   pointBalance,
 }: {
   boundAddress: string
   event: BettingEventDetail
-  existingBetStatus: BetStatus | null
+  existingBet: MyBet | null
   fetchedAt: Date
   pointBalance: string
 }) {
@@ -624,7 +704,7 @@ function InlineBetForm({
   } = useBetSubmission({
     boundAddress,
     event,
-    existingBetStatus,
+    existingBetStatus: existingBet?.betStatus ?? null,
     pointBalance,
     // 화면이 "이 시각 기준" 이라고 적어 둔 값을 그대로 판정에 쓴다. 훅이 자체 시각을 잡으면
     // 화면에 보이는 기준과 마감 판정 기준이 서로 다른 값이 된다.
@@ -683,13 +763,18 @@ function InlineBetForm({
 
     선택지도 읽기 전용이다 (마감 가지와 같다). 골라도 갈 곳이 없어 주소창만 바뀐다.
 
-    🔴 **판정은 훅의 `alreadyPlaced` 를 그대로 쓴다.** 부르는 쪽에서 `existingBetStatus` 를 다시
+    🔴 **판정은 훅의 `alreadyPlaced` 를 그대로 쓴다.** 부르는 쪽에서 `existingBet` 의 상태를 다시
     해석하면 `!== 'REJECTED'` 규칙이 두 곳에 적히고, 거절된 베팅을 한쪽만 다르게 센다.
+
+    내가 건 칸(`existingBet.optionIndex`)은 이 가지에서만 카드와 안내 줄로 넘긴다
+    (S15P21A503-909). `alreadyPlaced` 가 참이면 `existingBet` 은 비어 있지 않다.
 
     이번 세션에서 **방금 건** 경우는 여기 걸리지 않는다 — `alreadyPlaced` 는 진입 시 조회한
     값이라 접수 영수증은 아래 폼에서 그대로 뜬다.
   */
   if (alreadyPlaced) {
+    const myOptionIndex = existingBet?.optionIndex ?? null
+
     return (
       <>
         {/*
@@ -706,6 +791,7 @@ function InlineBetForm({
           <p className="break-words text-body-sm font-medium">
             이미 참여한 경기예요. 한 경기에 한 번만 걸 수 있어요.
           </p>
+          <MyBetLine event={event} optionIndex={myOptionIndex} />
           <Link className={`${MY_BETS_LINK} mt-2 inline-block`} to={ROUTE_PATHS.myBets}>
             내 참가 내역 보기
           </Link>
@@ -718,7 +804,12 @@ function InlineBetForm({
         */}
         <AiInfoLinkSlot event={event} />
         <div className="mt-4">
-          <OptionsCard event={event} fetchedAt={fetchedAt} showAiLink={false} />
+          <OptionsCard
+            event={event}
+            fetchedAt={fetchedAt}
+            myOptionIndex={myOptionIndex}
+            showAiLink={false}
+          />
         </div>
       </>
     )
