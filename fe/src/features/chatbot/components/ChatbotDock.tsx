@@ -62,13 +62,12 @@ const TEASER_CLASS =
  *
  * **노출 판단 · 위치 판단 · 열고 닫기.** 그림은 `MyballCharacter`, 대화는 `ChatPanel` 이 맡는다.
  *
- * ## 누구에게 뜨는가 (S15P21A503-777)
+ * ## 누구에게 뜨는가 (S15P21A503-777 · -908)
  *
  * | 상태 | 랜딩(`/`) | 그 밖 |
  * |---|---|---|
  * | 비로그인 | 뜬다 — `LoginInvitePanel` | **안 뜬다** |
- * | 일반 사용자 | 뜬다 | 뜬다 |
- * | 관리자 | **안 뜬다** | **안 뜬다** |
+ * | 로그인 사용자 | 뜬다 | 뜬다 |
  *
  * **비로그인이 공을 눌러 얻는 것은 어느 화면에서나 같은 로그인 안내 하나뿐이다** — 자유
  * 질문도 고정 질문도 인증이 필요해 그려지지 않는다(아래 `useFixedQuestions` 주석). 그 안내가
@@ -76,8 +75,9 @@ const TEASER_CLASS =
  * 구석을 차지한다. `/login` · `/signup` 도 예외가 아니다 — 로그인 화면에 로그인 유도를 띄울
  * 이유가 없다 (2026-09-18 결정).
  *
- * 🔴 **관리자는 경로가 아니라 역할로 막는다.** `/admin` 으로 막으면 관리자가 `/events` 를
- * 열었을 때 공이 다시 뜨고, 관리자 경로가 늘 때마다 이 파일을 다시 고쳐야 한다.
+ * **관리자도 로그인 사용자와 같다.** `-777` 이 역할(`ADMIN`)로 전 화면에서 제외했던 것을
+ * `-908` 이 되돌렸다 (2026-09-23) — 챗봇의 두 경로 모두 로그인만 요구하고 역할을 보지
+ * 않으므로, 막을 기술적 이유가 없고 관리자가 점검할 때 일반 사용자와 다른 화면을 보게 된다.
  *
  * | 화면 | 자리 |
  * |---|---|
@@ -128,9 +128,6 @@ export default function ChatbotDock() {
   const eventDetail = useMatch(ROUTE_PATHS.eventDetail)
 
   const isAnonymous = status === 'anonymous'
-  // 헤더가 관리자 메뉴를 가르는 방식과 같다 (`AppHeader`). `UserRole` 이 리터럴 유니온이라
-  // 오타는 타입체크에서 걸린다.
-  const isAdmin = user?.role === 'ADMIN'
 
   /*
     경기 상세인가 — 그리고 **그 이벤트에 경기가 붙어 있나** (S15P21A503-799).
@@ -151,10 +148,9 @@ export default function ChatbotDock() {
       공이 안 뜨는 사람에게는 애초에 부를 이유도 없다 — 아래 early return 이 그리기를 막아도
       훅은 그보다 위에서 이미 돌기 때문에, 조건을 여기서 한 번 더 세운다.
 
-      `status !== 'loading'` 도 그 early return 들과 같은 이유다 — 조회 중에는 `user` 가
-      null 이라 `isAdmin` 이 아직 거짓이다.
+      `status !== 'loading'` 도 같은 이유다 — 조회 중에는 아직 누구인지 모른다.
     */
-    eventDetail !== null && !isAnonymous && !isAdmin && status !== 'loading',
+    eventDetail !== null && !isAnonymous && status !== 'loading',
   )
   /*
     챗봇이 지금 무엇을 할 수 있는가. **문구 셋과 캐릭터와 패널이 이 값 하나를 본다**
@@ -208,7 +204,7 @@ export default function ChatbotDock() {
     안에서 닫았기 때문이다. 헤더 링크로 옮겼으면 포커스는 그 링크에 있어야 한다 — 여기서
     끌어오면 **새 화면의 포커스가 오른쪽 아래 구석으로 튄다.**
 
-    🔴 **early return 들보다 위에 있어야 한다.** 관리자·비로그인 비랜딩은 `null` 을 반환할 뿐
+    🔴 **early return 들보다 위에 있어야 한다.** 비로그인 비랜딩은 `null` 을 반환할 뿐
     상태는 살아 있어서, 아래에 두면 그 화면을 지나가는 동안 닫히지 않는다.
 
     접힘(`isFolded`)은 건드리지 않는다 — 라우트를 옮겨도 유지되는 것이 `-801` 의 결정이다.
@@ -359,13 +355,9 @@ export default function ChatbotDock() {
   if (status === 'loading') return null
   /*
     노출 대상이 아니다 (S15P21A503-777, 머리말 표). 판정은 그리기 직전에만 하면 되므로
-    훅 호출 순서에는 영향이 없다.
-
-    🔴 **`loading` 판정보다 뒤에 와야 한다.** 조회 중에는 `user` 가 null 이라 `isAdmin` 이
-    거짓이고 `status` 도 `'anonymous'` 가 아니어서 **두 줄 다 통과한다.** 앞으로 옮기면 바로
-    위 주석이 막으려던 장면 — 로그인 사용자에게 공이 잠깐 보였다 사라지는 것 — 이 그대로 난다.
+    훅 호출 순서에는 영향이 없다. 관리자를 역할로 막던 줄은 `-908` 이 걷어냈다 — 이제
+    로그인했으면 누구에게나 뜬다.
   */
-  if (isAdmin) return null
   if (isAnonymous && pathname !== ROUTE_PATHS.home) return null
   // 랜딩 히어로 구간. 투구 연출 위에 공이 떠 있으면 연출이 망가진다.
   if (placement === 'hidden') return null
