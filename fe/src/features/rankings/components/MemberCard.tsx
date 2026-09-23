@@ -1,6 +1,8 @@
 import { useId } from 'react'
 
 import { getTeamColor } from '../lib/teamInfo'
+import { CARD_IMAGE_WIDTH } from '@/features/nft-cards'
+
 import { useCardImage } from '../lib/useCardImage'
 import type { RankingRow } from '../model/types'
 
@@ -142,7 +144,10 @@ const FALLBACK = '#17355f'
  * GPU 쪽이 바뀌는 순간 화면이 깨지므로 **틀은 고정하고 사진은 `slice` 로 채운다.**
  */
 export function MemberCard({ row, size }: { row: RankingRow; size: 'sm' | 'lg' }) {
-  const { src, onError } = useCardImage(row.cardImageCid)
+  const { src, onError } = useCardImage(
+    row.cardImageCid,
+    size === 'lg' ? CARD_IMAGE_WIDTH.lg : CARD_IMAGE_WIDTH.sm,
+  )
   const base = getTeamColor(row.supportedTeam) ?? FALLBACK
 
   /*

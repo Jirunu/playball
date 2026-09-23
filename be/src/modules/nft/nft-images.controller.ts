@@ -3,9 +3,15 @@
  * @description 카드 이미지 CID 를 IPFS 게이트웨이 열람 주소로 넘겨주는 리다이렉트 컨트롤러.
  */
 
-import { Controller, Get, HttpStatus, Param, Res } from '@nestjs/common';
+import { Controller, Get, HttpStatus, Param, Query, Res } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { Response } from 'express';
 import { Public } from '../../common/auth/public.decorator';
 import type { Env } from '../../common/config/env.schema';
@@ -32,6 +38,32 @@ import { ipfsImageUrl } from '../../common/ipfs/ipfs-image-url';
 const CID_PATTERN = /^[A-Za-z0-9]{40,100}$/;
 
 /**
+ * 축소본으로 내줄 **허용 가로 픽셀** (S15P21A503-912).
+ *
+ * ## 🔴 목록으로 막는 것이 여기의 보안 경계다
+ *
+ * 이 라우트는 `@Public()` 이다. 임의 폭을 통과시키면 누구나 `?w=1,2,3…` 으로 **우리 Pinata
+ * 이미지 변환 할당량을 태우고** 게이트웨이 CDN 캐시를 서로 다른 수천 개 항목으로 오염시킬 수
+ * 있다. 위의 `CID_PATTERN` 이 *"위험한 값을 막는다"* 가 아니라 *"허용하는 것만 통과시킨다"*
+ * 로 짜여 있는 것과 같은 방식이다.
+ *
+ * ## 값이 어디서 왔나 — 실제 렌더 크기 × 2 (레티나)
+ *
+ * | 소비처 | CSS | 2x | 고른 값 |
+ * |---|---|---|---|
+ * | 헤더 아바타 | 32 | 64 | 96 |
+ * | 랭킹 목록 카드 | 48 | 96 | 96 |
+ * | 시상대 2·3위 | 96 | 192 | 192 |
+ * | 시상대 1위 | 128 | 256 | 288 |
+ * | 랭킹 상세 카드 | 144 | 288 | 288 |
+ * | 내 카드 페이지 | 원본 | — | (안 붙인다) |
+ *
+ * ⚠️ 값을 늘리고 싶어지면 **이 표를 다시 채우고 나서** 늘린다. 화면에 없는 크기를 미리 열어
+ * 두면 그만큼 캐시가 쪼개지고 변환 할당량이 샌다.
+ */
+const ALLOWED_WIDTHS = [96, 192, 288];
+
+/**
  * 리다이렉트를 브라우저가 기억하는 시간(초).
  *
  * ## 왜 5분인가 — 두 요구가 반대 방향이다
@@ -54,14 +86,17 @@ const REDIRECT_CACHE_SECONDS = 300;
  * ## 무엇을 하나
  *
  * ```text
- * <img src=".../api/v1/nft-images/bafkrei…">
+ * <img src=".../api/v1/nft-images/bafkrei…?w=96">
  *        │
  *        ▼
- *   302 Location: https://gateway.pinata.cloud/ipfs/bafkrei…
+ *   302 Location: https://<전용>.mypinata.cloud/ipfs/bafkrei…?img-width=96&img-format=webp
  *        │
  *        ▼
  *   브라우저가 게이트웨이에서 이미지를 받는다
  * ```
+ *
+ * `?w` 는 선택이다 — 없으면 원본을 준다. 붙는 이유는 **목록 카드가 48px 인데 원본이 949KB**
+ * 라서다 (S15P21A503-912). 축소본은 1.8KB 다.
  *
  * ## ⚠️ 프록시가 아니다
  *
@@ -130,12 +165,25 @@ export class NftImagesController {
     description: '카드 이미지 CID (영숫자 40~100자)',
     example: 'bafkreigectgq4icn5f2pon2ty7ri25ry46zwsg5ywgrlvnvslo375v6oo4',
   })
+  @ApiQuery({
+    name: 'w',
+    required: false,
+    enum: ALLOWED_WIDTHS,
+    description:
+      '축소본 가로 픽셀. **그리는 자리의 크기 × 2(레티나)** 에 맞춰 고른다.' +
+      ' 생략하면 원본을 준다. ⚠️ **목록에 없는 값은 400 이 아니라 원본으로 떨어진다** — ' +
+      '이 주소는 `<img src>` 라 400 이면 사진이 아예 안 뜬다.',
+  })
   @ApiResponse({ status: 302, description: '게이트웨이 열람 주소로 넘긴다' })
   @ApiResponse({
     status: 400,
     description: 'CID 모양이 아니다(VALIDATION_FAILED)',
   })
-  redirectToGateway(@Param('cid') cid: string, @Res() res: Response): void {
+  redirectToGateway(
+    @Param('cid') cid: string,
+    @Query('w') w: string | undefined,
+    @Res() res: Response,
+  ): void {
     if (!CID_PATTERN.test(cid)) {
       throw new AppException(
         ERROR_CODES.VALIDATION_FAILED,
@@ -144,7 +192,23 @@ export class NftImagesController {
       );
     }
 
+    /*
+      🔴 **모르는 폭은 400 이 아니라 원본으로 떨어뜨린다** (S15P21A503-912).
+
+      이 URL 은 `<img src>` 에 그대로 들어간다. 400 을 내면 **사진이 아예 안 뜬다.** 폭은
+      화질·대역폭 최적화이지 정확성 요구가 아니므로, 틀렸을 때 **느려질지언정 보이는 쪽**이
+      옳다. CID 와 다루는 방식이 다른 이유가 이것이다 — CID 가 틀리면 보여 줄 것이 없지만,
+      폭이 틀리면 보여 줄 것이 있다.
+
+      `Number()` 는 `''` 를 0 으로, `'abc'` 를 NaN 으로 만든다. 둘 다 목록에 없어 함께 걸린다.
+    */
+    const requested = Number(w);
+    const width = ALLOWED_WIDTHS.includes(requested) ? requested : undefined;
+
     res.setHeader('Cache-Control', `public, max-age=${REDIRECT_CACHE_SECONDS}`);
-    res.redirect(HttpStatus.FOUND, ipfsImageUrl(this.gatewayBaseUrl, cid));
+    res.redirect(
+      HttpStatus.FOUND,
+      ipfsImageUrl(this.gatewayBaseUrl, cid, width),
+    );
   }
 }

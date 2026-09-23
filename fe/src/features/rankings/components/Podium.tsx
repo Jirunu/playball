@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { CARD_IMAGE_WIDTH } from '@/features/nft-cards'
+
 import { getTeamColor, getTeamFullName, getTeamLogo } from '../lib/teamInfo'
 import type { RankingRow, RankingStats, UiTabType } from '../model/types'
 import { MemberAvatar } from './MemberAvatar'
@@ -498,6 +500,8 @@ function PodiumSeat({
             <MemberAvatar
               cardImageCid={row.cardImageCid}
               className={`bg-n-50 text-navy ${isFirst ? 'text-metric-lg' : 'text-metric-md'}`}
+              /* 1위 128px · 2·3위 96px 이라 레티나 기준이 갈린다 (S15P21A503-912). */
+              imageWidth={isFirst ? CARD_IMAGE_WIDTH.lg : CARD_IMAGE_WIDTH.md}
               nickname={row.nickname}
               style={{ height: avatarSize, width: avatarSize }}
             />

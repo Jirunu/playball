@@ -24,18 +24,26 @@ import { useCardImage } from '../lib/useCardImage'
 export function MemberAvatar({
   cardImageCid,
   nickname,
+  imageWidth,
   className = '',
   style,
 }: {
   /** `null` = 카드를 발행하지 않았다 */
   cardImageCid: string | null
   nickname: string
+  /**
+   * 사진을 요청할 가로 픽셀 (S15P21A503-912). `CARD_IMAGE_WIDTH` 에서 고른다.
+   *
+   * 🔴 **크기를 `className`·`style` 로 주는 것과 같은 이유로 여기서도 호출부가 준다.**
+   * 이 컴포넌트는 자기 크기를 모른다 — 시상대만 해도 1위 128px, 2·3위 96px 이다.
+   */
+  imageWidth: number
   /** 크기 · 글자 스타일 · 배경. 호출부가 정한다 */
   className?: string
   /** 픽셀 크기처럼 클래스로 못 쓰는 것 */
   style?: CSSProperties
 }) {
-  const { src, onError } = useCardImage(cardImageCid)
+  const { src, onError } = useCardImage(cardImageCid, imageWidth)
 
   return (
     // `aria-hidden` 이다 — 바로 아래에 닉네임이 글자로 있어 읽어 주면 두 번 들린다.

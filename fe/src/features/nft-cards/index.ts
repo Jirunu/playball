@@ -6,7 +6,7 @@
 // 쓰는 곳이 아직 이 feature 와 헤더뿐이어서다 — 옮기면 멀쩡한 import 넷이 따라 움직인다.
 // 이름이 `ipfsImageUrl` 에서 바뀐 것은 이제 **IPFS 주소가 아니라 우리 서버 경로**를
 // 만들기 때문이다 (S15P21A503-854). 게이트웨이로 넘기는 것은 서버가 한다.
-export { nftImageUrl } from './lib/nftImageUrl'
+export { CARD_IMAGE_WIDTH, nftImageUrl } from './lib/nftImageUrl'
 export { useHasCard } from './hooks/useHasCard'
 export { default as MyNftCardPage } from './components/MyNftCardPage'
 export { default as NftDecidePage } from './components/NftDecidePage'

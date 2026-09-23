@@ -6,7 +6,7 @@ import { onProfileImageChanged } from '@/app/api/profileSignal'
 import { ROUTE_PATHS } from '@/app/routePaths'
 import { authAdapter, formatBalance, useAuth, useCurrentUserId } from '@/features/auth'
 import type { MyProfile } from '@/features/auth'
-import { nftImageUrl, useHasCard } from '@/features/nft-cards'
+import { CARD_IMAGE_WIDTH, nftImageUrl, useHasCard } from '@/features/nft-cards'
 import { NOTIFICATIONS_MENU_ID, NotificationBell } from '@/features/notifications'
 
 /**
@@ -161,9 +161,11 @@ function HeaderAvatar({ cid }: { cid: string | null }) {
       aria-hidden="true"
       className={`${AVATAR} bg-navy-l1 object-cover`}
       onError={() => setImageFailed(true)}
-      // 🔴 쿼리스트링을 붙이지 않는다. CID 가 내용의 해시라 같은 URL 이 다른 내용을 줄 수
-      //    없어 캐시하기에 완벽한데, `?t=…` 하나가 그 이점을 통째로 버린다.
-      src={nftImageUrl(cid)}
+      // 🔴 **캐시를 깨는** 쿼리스트링을 붙이지 않는다. CID 가 내용의 해시라 같은 URL 이
+      //    다른 내용을 줄 수 없어 캐시하기에 완벽한데, `?t=…` 하나가 그 이점을 버린다.
+      //    폭(`?w=`)은 값이 고정이라 그 규칙을 어기지 않는다 — 32px 자리에 949KB 원본을
+      //    받던 것을 막는다 (S15P21A503-912).
+      src={nftImageUrl(cid, CARD_IMAGE_WIDTH.sm)}
     />
   )
 }

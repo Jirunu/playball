@@ -33,21 +33,43 @@ const IPFS_SCHEME = 'ipfs://';
  * (`PATCH /users/{id}` 의 `profileImageCid`), 서명 대상인 `MintNftResponseDto.cid` 도
  * CID 원문이어야 한다. URL 로 갈아치우면 그 경로들이 끊긴다.
  *
+ * ## 🔴 `width` 를 줄 때만 쿼리가 붙는다 (S15P21A503-912)
+ *
+ * 이 파일과 화면 세 곳에 *"쿼리스트링을 붙이지 않는다"* 가 적혀 있었다. 그 규칙이 막는 것은
+ * **`?t=…` 처럼 값이 매번 달라져 캐시를 무력화하는 쿼리**다 (`docs/pinata_integration.md` §6
+ * 원문도 *"캐시를 **깨는** 쿼리스트링"* 이다).
+ *
+ * `?img-width=96` 은 반대다 — **같은 CID + 같은 폭이면 언제나 같은 URL, 같은 바이트**라
+ * 캐시가 그대로 완벽하고, 받는 양이 949KB → 1.8KB 라 **오히려 더 잘 듣는다.** 폭은 그리는
+ * 자리의 크기라 렌더마다 바뀌지도 않는다.
+ *
+ * ⚠️ **전용 게이트웨이에서만 동작한다.** 공용 `gateway.pinata.cloud` 는 이 파라미터를 무시하고
+ * 원본을 그대로 준다(실측). 그래서 `IPFS_GATEWAY_BASE_URL` 기본값 교체가 선행이다.
+ *
+ * `img-format=webp` 를 함께 붙인다 — 같은 폭에서 2,324B(jpeg) → 1,838B(webp) 였다.
+ *
  * @param baseUrl 게이트웨이 뿌리 주소 (`IPFS_GATEWAY_BASE_URL`). 끝의 `/` 는 벗긴다
  * @param cid 이미지의 CID. `null` 이면 `null` 을 돌려준다 — 부르는 쪽의 분기를 줄인다
+ * @param width 축소본 가로 픽셀. **생략하면 원본**이고 쿼리도 붙지 않는다
  * @returns 열람 URL. `cid` 가 `null` 이면 `null`
  */
-export function ipfsImageUrl(baseUrl: string, cid: string): string;
-export function ipfsImageUrl(baseUrl: string, cid: null): null;
+export function ipfsImageUrl(
+  baseUrl: string,
+  cid: string,
+  width?: number,
+): string;
+export function ipfsImageUrl(baseUrl: string, cid: null, width?: number): null;
 export function ipfsImageUrl(
   baseUrl: string,
   cid: string | null,
+  width?: number,
 ): string | null;
 // 오버로드를 두는 이유: CID 가 있는 것이 확실한 자리(리다이렉트 컨트롤러)에서 `string | null`
 // 을 받으면 **일어날 수 없는 null 분기**를 쓰게 된다. 호출자가 아는 것을 타입도 알게 한다.
 export function ipfsImageUrl(
   baseUrl: string,
   cid: string | null,
+  width?: number,
 ): string | null {
   if (cid === null) return null;
 
@@ -57,5 +79,11 @@ export function ipfsImageUrl(
 
   // 🔴 끝의 `/` 를 벗긴다. 값이 **사람이 손으로 편집하는 env** 에서 오므로
   // `https://gw/` 가 들어오면 `//ipfs/…` 가 된다.
-  return `${baseUrl.replace(/\/+$/, '')}/ipfs/${bare}`;
+  const url = `${baseUrl.replace(/\/+$/, '')}/ipfs/${bare}`;
+
+  // 폭을 안 주면 **주소가 예전과 한 글자도 다르지 않다.** 원본을 받는 자리(내 카드 페이지)와
+  // 기존 캐시가 그대로 살아 있게 하려는 것이다.
+  return width === undefined
+    ? url
+    : `${url}?img-width=${width}&img-format=webp`;
 }
