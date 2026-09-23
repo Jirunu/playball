@@ -45,13 +45,13 @@ export const LIST_LINKS = {
   raffles: { label: '응모 이벤트 보러 가기', kind: 'raffles' },
   allRaffles: { label: '응모 이벤트 전체 보기', kind: 'raffles' },
   /**
-   * 응모 목록이지만 **내 응모를 보러 가는 말**이다 (S15P21A503-804).
+   * 내 응모 내역(`/account/raffles`)으로 보낸다 (S15P21A503-913).
    *
-   * 행선지는 `raffles` 와 같다 — 목록 카드가 이벤트마다 *"내 응모권 N장이 들어있어요"* 를
-   * 그리고, 추첨이 끝난 카드는 결과 페이지로 보낸다(`-718`). **응모 이력이 0건인 사람에게는
-   * 쓰지 않는다** — *"내 응모 보러 가기"* 가 빈 화면을 약속하는 말이 된다.
+   * 🔴 **응모 이력이 0건인 사람에게는 쓰지 않는다** — *"내 응모 보러 가기"* 가 빈 화면을
+   * 약속하는 말이 된다. 그 갈래만 `raffles`(공개 목록)로 보낸다 — `chatbot.service.ts` 의
+   * `answerMyRaffles`.
    */
-  myRaffles: { label: '내 응모 보러 가기', kind: 'raffles' },
+  myRaffles: { label: '내 응모 보러 가기', kind: 'myRaffles' },
   myBets: { label: '내 참가 내역 보기', kind: 'myBets' },
 } as const satisfies Record<string, ChatbotLink>;
 

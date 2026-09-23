@@ -24,6 +24,8 @@ export function chatbotLinkPath(link: ChatbotLink): string {
       return ROUTE_PATHS.events
     case 'raffles':
       return ROUTE_PATHS.raffles
+    case 'myRaffles':
+      return ROUTE_PATHS.myRaffles
     case 'myBets':
       return ROUTE_PATHS.myBets
     case 'eventDetail':
