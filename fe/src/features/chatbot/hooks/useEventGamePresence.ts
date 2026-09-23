@@ -39,7 +39,7 @@ export type GamePresence =
  * 읽는다.** `eventId` 가 바뀌는 순간 저절로 초기화되는 셈이라 되돌리는 코드가 따로 없다.
  *
  * @param eventId 지금 보고 있는 이벤트. 경기 상세가 아니면 `undefined`
- * @param enabled 지금 물어봐도 되는가. **비로그인·관리자·인증 조회 중에는 꺼야 한다** —
+ * @param enabled 지금 물어봐도 되는가. **비로그인·인증 조회 중에는 꺼야 한다** —
  *   이 경로는 로그인이 필요해서 401 이 멀쩡한 방문자의 세션을 내린다. `ChatbotDock` 이
  *   판정한다
  */

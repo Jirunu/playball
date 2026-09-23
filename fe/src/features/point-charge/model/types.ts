@@ -25,17 +25,13 @@ export const CHARGE_AMOUNT_STEP = '10000'
 /**
  * 한 번에 충전할 수 있는 하한·상한.
  *
- * 🔴 **상한은 백엔드의 일일 한도(`DAILY_CHARGE_MAX_PER_USER`, 기본 100,000)에 맞춘 값이다**
- * (S15P21A503-666). 그 전에는 1,000,000 이라 **서버 한도보다 10배 컸고**, 사용자가 결제를
- * 다 마친 뒤에야 `DAILY_CHARGE_LIMIT_EXCEEDED` 로 거절당했다. 그 거절은 결제 승인 뒤라
- * `REFUND_REQUIRED:`(사람이 환불해야 하는 실패)로 남는다.
+ * 🔴 **상한은 서버의 1회 접수 상한(`packages/shared` 의 `CHARGE_AMOUNT_MAX`)과 같은
+ * 값이어야 한다** — 서버가 그 값으로 접수를 거절한다(S15P21A503-660). 화면이 더 크면
+ * 통과시킨 금액이 서버에서 떨어진다. 처음 이 값을 잡을 때는 일일 한도
+ * (`DAILY_CHARGE_MAX_PER_USER`)에 맞춘 것이었지만(-666), 일일 한도가 사실상 무제한이
+ * 되면서(-908) 이제 근거는 1회 접수 상한 하나다.
  *
- * ⚠️ **서버가 `DAILY_CHARGE_MAX_PER_USER` 를 바꾸면 이 값도 함께 바꿔야 한다.** 응답의
- * `dailyChargeLimit` 을 쓰지 않고 상수로 둔 이유는 `ChargeConfirmPage` 가 잔액을 조회하지
- * 않기 때문이다 — 그 화면의 URL 직접 진입을 막을 수단이 이것뿐이다.
- *
- * 🔴 **이 둘은 형식 검증일 뿐 실제 차단이 아니다.** 오늘 남은 금액은 응답의
- * `dailyChargeRemaining` 이고, 최종 판정은 서버가 한다.
+ * 🔴 **이 둘은 형식 검증일 뿐 실제 차단이 아니다.** 최종 판정은 서버가 한다.
  */
 export const CHARGE_AMOUNT_MIN = '10000'
 export const CHARGE_AMOUNT_MAX = '100000'
